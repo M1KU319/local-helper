@@ -5,8 +5,8 @@
 ```
 iPhone App ─┐                           ┌─ 对象存储       原始文件；每批上传的原样封存
 邮件采集器 ─┼─► 收件接口 ─► 日志 ───────┤
-其他采集端 ─┘   (HTTP)      (records)   │   投影器：按日志顺序喂数据，可随时从头重放
-                                        ├─► 时间序列存储  每个采样点一行
+Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺序喂数据，可随时从头重放
+其他采集端 ─┘                           ├─► 时间序列存储  每个采样点一行
                                         ├─► 全文检索存储  中文按单字和两字词切
                                         ├─► 向量存储      按意思找
                                         └─► 事件存储      航班预订、订单这类结构化记录
@@ -120,8 +120,9 @@ python -m pytest -q
 
 在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
 
-- 31 项测试全部通过。
-- 建表、接口、投影器各真跑过一次（库是空的，还没灌数据）。
+- 33 项测试全部通过。
+- 接口、投影器用 launchd 常驻。
+- 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把新帧搬进总账，屏幕上出现过的字能搜到。
 
 还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：
 
@@ -134,7 +135,7 @@ python -m pytest -q
 
 ## 接下来
 
-1. 屏幕记录（Mac）：实测数字和要做的东西见 [docs/screen-capture.md](docs/screen-capture.md)。
+1. 屏幕记录（Mac）：Screenpipe + 搬运器已常驻。下一步是片段投影器，再是看图描述和总结、删除规则，见 [docs/screen-capture.md](docs/screen-capture.md)。
 2. iPhone App：按 `docs/protocol.md` 实现发件箱和上传。
 3. 提取器：把 kitinerary 和模型抽取各写成一个投影器，往 `events` 表里写。
 4. 给秘书的工具：把 `/v1/status`、`/v1/search`、`/v1/records/{seq}` 包成三个只读工具。

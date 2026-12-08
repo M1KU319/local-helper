@@ -9,8 +9,16 @@
 - 所有索引都由投影器从总账算出来，随时可以清空重算。改了投影逻辑就升投影器的版本号，会自动重放。
 - 每个读接口都返回 `freshness`：数据截至什么时候。
 - 宁可多记：原始数据全留；去重、描述、总结放在投影器里做。不要“以后再加”，要一开始就记全。
-- 文档和给用户看的说明，用简单的中文写，算数用简单的乘除。
 - 快速迭代：过期的文件、过期的说法马上删掉或改掉，文件夹里只留有用的东西。不留旧版、备份、中间文档。
+
+## 怎么干活
+
+- **指挥家**：用户开的 Fable 会话只当指挥——拆任务、写简报、验收、维护日志和待办，省自己的上下文。活全部交给 Opus xhigh 子代理做（Agent 工具：`model: opus`，`effort: xhigh`）。
+- **第一性原理**沟通。用户说的想法，想方设法去执行，用最直接的办法做。不预估工期。
+- **先找现成的**：要做一个东西之前先去 GitHub 找现成的开源仓库，能用就直接用，不自己重写；自己只写把它接进来的那一小段。
+- **不写防御性代码**：不加没人要的兜底、重试、开关、兼容层；出错就直接报错。
+- **给用户看的东西都在 `docs/`**，用户用 Obsidian 读。用简单的中文，只做简短、专业的记录，不写防御性的话；算数用简单的乘除。
+- 每次推进后更新 [docs/日志.md](docs/日志.md) 和 [docs/待办.md](docs/待办.md)。
 
 ## 跑测试
 
@@ -34,7 +42,11 @@ python -m pytest -q
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
-| `collectors/` | 采集器（现在有邮件） |
+| `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
+| `launchd/` | 接口、投影器、搬运器的 launchd 配置 |
+| `docs/日志.md` | 做了什么，按日期，新的在上 |
+| `docs/待办.md` | 接下来做什么，哪些等用户定 |
+| `docs/模型接口.md` | Windows 上本地模型的地址和用法 |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
 | `docs/local-embedding.md` | 接本地向量模型 |
 | `docs/mac.md` | 在 Mac 上跑起来 |
@@ -42,13 +54,15 @@ python -m pytest -q
 
 ## 现在做到哪了
 
-- 已有：收件接口、文件库、四个投影器、邮件采集器、检索（关键词 + 按意思）、状态。
-  在 Linux 和这台 Mac 上 31 项测试都全部通过；Docker 还没真跑过。
-- 下一步：屏幕记录。按 [docs/screen-capture.md](docs/screen-capture.md) 第三节的顺序做，第 1 步已完成，现在做第 2 步（Mac 采集程序）。
+- 已有：收件接口、文件库、四个投影器、邮件采集器、检索（关键词 + 按意思）、状态；
+  屏幕记录（Screenpipe + 搬运器，四个 launchd 任务常驻）。
+  这台 Mac 上 33 项测试全部通过；Docker 还没真跑过。
+- 下一步：按 [docs/screen-capture.md](docs/screen-capture.md) 第三节的顺序做，第 1、2 步已完成，接着是第 3 步片段投影器，再是看图描述和总结、删除规则。
 
 ## 这台机器
 
 - Mac mini，M4，16 GB 内存，一块 2K（2560×1440）屏。
 - 服务端直接跑在这台 Mac 上，不用 Docker：Homebrew 装的 PostgreSQL 18 + pgvector，开机登录时自动启动。
 - 接口用 8090 端口（8080 被别的项目占着）。
-- 本地 AI：局域网里另一台电脑上的 Qwen 35B 聊天模型。秘书、提取、总结默认接它；它不能算向量。
+- 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
+- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。秘书、提取、总结默认接它；它不能算向量。调用一律用原版档（`tier=original`），不用去对齐版。

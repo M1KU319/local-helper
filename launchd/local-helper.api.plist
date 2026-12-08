@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 收件和查询接口，127.0.0.1:8090。装法见 docs/mac.md：@REPO@ 换成项目目录后放进 ~/Library/LaunchAgents。 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local-helper.api</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@REPO@/.venv/bin/python</string>
+		<string>-m</string>
+		<string>dotenv</string>
+		<string>-f</string>
+		<string>@REPO@/.env</string>
+		<string>run</string>
+		<string>--</string>
+		<string>@REPO@/.venv/bin/python</string>
+		<string>-m</string>
+		<string>uvicorn</string>
+		<string>--factory</string>
+		<string>local_helper.api:create_app</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>8090</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@REPO@</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@REPO@/data/logs/api.log</string>
+	<key>StandardErrorPath</key>
+	<string>@REPO@/data/logs/api.log</string>
+</dict>
+</plist>

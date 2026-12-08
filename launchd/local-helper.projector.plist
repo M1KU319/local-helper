@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 投影器，常驻。装法见 docs/mac.md：@REPO@ 换成项目目录后放进 ~/Library/LaunchAgents。 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local-helper.projector</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@REPO@/.venv/bin/python</string>
+		<string>-m</string>
+		<string>dotenv</string>
+		<string>-f</string>
+		<string>@REPO@/.env</string>
+		<string>run</string>
+		<string>--</string>
+		<string>@REPO@/.venv/bin/local-helper</string>
+		<string>project</string>
+		<string>--watch</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@REPO@</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@REPO@/data/logs/projector.log</string>
+	<key>StandardErrorPath</key>
+	<string>@REPO@/data/logs/projector.log</string>
+</dict>
+</plist>
