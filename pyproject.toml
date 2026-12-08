@@ -10,6 +10,8 @@ dependencies = [
   "httpx",
   "boto3",
   "zstandard",
+  "mcp>=2.3",
+  "python-dotenv[cli]",
 ]
 
 [project.optional-dependencies]

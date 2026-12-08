@@ -29,39 +29,58 @@ log = logging.getLogger("collectors.screenpipe")
 SOURCE = "mac:screen"
 CHUNK = 20
 POLL_SECONDS = 30
+SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}   # JPEG 里写着宽高的段
+
+
+def jpeg_size(jpeg: bytes) -> tuple[int, int]:
+    """JPEG 的（宽，高），从第一个 SOF 段里读。"""
+    i = 2
+    while jpeg[i + 1] not in SOF:
+        i += 2 + int.from_bytes(jpeg[i + 2:i + 4])
+    return int.from_bytes(jpeg[i + 7:i + 9]), int.from_bytes(jpeg[i + 5:i + 7])
 
 
 def new_frames(sp: httpx.Client, after: int) -> list[dict]:
     """编号大于 after 的帧，按编号从小到大，一次最多 CHUNK 帧。"""
-    sql = ("SELECT id, timestamp, app_name, window_name, browser_url, device_name, text_source, capture_trigger"
+    sql = ("SELECT id, timestamp, app_name, window_name, browser_url, device_name, text_source, capture_trigger,"
+           " snapshot_path, video_chunk_id"
            f" FROM frames WHERE id > {int(after)} ORDER BY id LIMIT {CHUNK}")
     r = sp.post("/raw_sql", json={"query": sql})
     r.raise_for_status()
     return r.json()
 
 
-def frame_record(row: dict, text: str | None, jpeg: bytes) -> tuple[dict, dict]:
-    """Screenpipe 的一帧 →（一条 screen.frame 记录，它引用的截图）。"""
+def frame_record(row: dict, text: str | None, jpeg: bytes | None) -> tuple[dict, dict]:
+    """Screenpipe 的一帧 →（一条 screen.frame 记录，它引用的截图）。没有截图的帧只记字。"""
     t_ms = int(datetime.fromisoformat(row["timestamp"]).timestamp() * 1000)
     ext_id = f"{row['device_name']}-{t_ms}"
-    sha = hashlib.sha256(jpeg).hexdigest()
+    width, height = jpeg_size(jpeg) if jpeg else (None, None)
     rec = {
         "source": SOURCE, "kind": "screen.frame", "ext_id": ext_id, "t_event_ms": t_ms,
         "payload": {"app": row["app_name"], "window": row["window_name"], "url": row["browser_url"],
                     "text": text, "text_source": row["text_source"], "display": row["device_name"],
-                    "trigger": row["capture_trigger"], "screenpipe_frame_id": row["id"]},
-        "blobs": [{"sha256": sha, "role": "original", "mime": "image/jpeg", "name": f"{ext_id}.jpg"}],
+                    "trigger": row["capture_trigger"], "screenpipe_frame_id": row["id"],
+                    "width": width, "height": height},
+        "blobs": [],
     }
+    if not jpeg:
+        return rec, {}
+    sha = hashlib.sha256(jpeg).hexdigest()
+    rec["blobs"] = [{"sha256": sha, "role": "original", "mime": "image/jpeg", "name": f"{ext_id}.jpg"}]
     return rec, {sha: (jpeg, "image/jpeg")}
 
 
 def fetch(sp: httpx.Client, row: dict) -> tuple[dict, dict]:
-    """取这一帧的文字（Screenpipe 优先给从 App 读到的字，没有再给识别出的字）和截图。"""
+    """取这一帧的文字（Screenpipe 优先给从 App 读到的字，没有再给识别出的字）和截图。
+    设了不录的窗口后，截图时画面正好在变，Screenpipe 会扣下截图只存字（snapshot_path 和 video_chunk_id 都空）。"""
     ctx = sp.get(f"/frames/{row['id']}/context")
     ctx.raise_for_status()
-    img = sp.get(f"/frames/{row['id']}")
-    img.raise_for_status()
-    return frame_record(row, ctx.json()["text"], img.content)
+    jpeg = None
+    if row["snapshot_path"] or row["video_chunk_id"]:
+        img = sp.get(f"/frames/{row['id']}")
+        img.raise_for_status()
+        jpeg = img.content
+    return frame_record(row, ctx.json()["text"], jpeg)
 
 
 def sync(sp: httpx.Client, client: Client, after: int) -> int:

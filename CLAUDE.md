@@ -18,7 +18,11 @@
 - **先找现成的**：要做一个东西之前先去 GitHub 找现成的开源仓库，能用就直接用，不自己重写；自己只写把它接进来的那一小段。
 - **不写防御性代码**：不加没人要的兜底、重试、开关、兼容层；出错就直接报错。
 - **给用户看的东西都在 `docs/`**，用户用 Obsidian 读。用简单的中文，只做简短、专业的记录，不写防御性的话；算数用简单的乘除。
-- 每次推进后更新 [docs/日志.md](docs/日志.md) 和 [docs/待办.md](docs/待办.md)。
+- **有待办就一直往前做**：按 [docs/待办.md](docs/待办.md) 做下去，不用每条等用户说开始。
+- **决定自己定**：做法上的选择由指挥自己定，定了什么写进日志。只有自己确实定不了的才问用户，并写进待办的“等你定”。要用户亲手做的事（填密码、点系统权限）写进待办的“要你亲手做”。
+- 每做完一条并验收后，提交到本机 git，不推送。
+- 每做完一条就更新 [docs/日志.md](docs/日志.md) 和待办。用户靠日志看进度：按日期分节，新的在上；每条是一个结果、决定或关键数字，不写过程，不写废话。
+- [docs/我的想法.md](docs/我的想法.md) 是用户随手记想法的地方，里面的内容**还没决定**：不要照着做，也不要改它；等用户开口说了再做。
 
 ## 跑测试
 
@@ -42,11 +46,15 @@ python -m pytest -q
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
+| `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `.mcp.json`，Qwen Code 和 Claude Code 都读它 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `launchd/` | 接口、投影器、搬运器的 launchd 配置 |
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
 | `docs/待办.md` | 接下来做什么，哪些等用户定 |
+| `docs/我的想法.md` | 用户记想法的地方，还没决定，不照着做 |
+| `docs/新闻/` | 每天早上 9 点的新闻概要，一天一个文件（定时任务 `local-helper-daily-news` 写的，不进 git） |
 | `docs/模型接口.md` | Windows 上本地模型的地址和用法 |
+| `docs/秘书.md` | 怎么问秘书（Qwen Code + 只读工具），实测问答 |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
 | `docs/local-embedding.md` | 接本地向量模型 |
 | `docs/mac.md` | 在 Mac 上跑起来 |

@@ -89,26 +89,46 @@
 - 向量用的是替身模型（1024 维）。占的空间和真模型一样，但没算真模型的计算时间。
 - Mac 上的真数见下面一小节。
 
-### 这台 Mac 上的实测（2026-12-08，Screenpipe 0.4.58，跑了 15 分钟）
+### 这台 Mac 上的实测（2026-12-08，Screenpipe 0.4.58）
 
-Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 秒把新帧搬进 local-helper。
-下面的数是 20:32–20:44 这 12 分钟量的。这段时间你基本没动电脑，画面不变，Screenpipe 每 30 秒补一张；
-前面有 1 分钟（20:29:28–20:30:21）你在切 App、点设置，单独列出来。
+Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 秒把新帧搬进 local-helper。分两段量：
 
-| | 画面不动（12 分钟） | 在用（1 分钟） |
+- 20:26–21:09（43 分钟）：默认设置，截图 1920×1080，开着 MP4 压缩。
+- 21:09–21:17（8 分钟，一直在打字）：改成原尺寸 2560×1440，关掉 MP4 压缩，只留 7 天（见 [mac.md](mac.md) 第 7 步）。
+
+一分钟里有非定时截图（点击、打字、切 App、画面变了）算“在用”，否则算“画面不动”（每 30 秒补一张）。
+
+**MP4 压缩**：每 5 分钟检查一次，放了 10 分钟以上的 JPEG 凑够 25 张（或放满 1 小时）就压成一段 HEVC（Mac 硬件编码），
+压完删 JPEG。按时发生：20:45 压了 32 帧，21:00 压了 36 帧。68 帧 JPEG 合计 21.1 MB（每帧 310 KB），
+MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的关键帧（约 137 KB），其余只存变化。
+用同一条 ffmpeg 命令重压这 68 张原图，大小和 Screenpipe 压出来的一字节不差，下面 2560×1440 的 MP4 数就是这样算的。
+
+| 每小时 | 画面不动（1920，28 分钟） | 在用：设置、看网页（1920，13 分钟） | 在用：打字（2560，6 分钟） |
+|---|---|---|---|
+| 帧数 | 118 | 212 | 520 |
+| JPEG 每帧 | 322 KB | 290 KB | 498 KB |
+| JPEG 合计 | 38 MB | 62 MB | 259 MB |
+| MP4 每帧（默认画质 / 最高画质） | 10 KB / — | 22 KB / — | 22 KB / 57 KB |
+
+- 同一画面：1920×1080 是 286 KB，2560×1440 是 490 KB，大 1.7 倍。画面不动时 2560 的 JPEG 按 322 × 1.7 ≈ 550 KB 估。
+- `~/.screenpipe` 在 21:06 共 22 MB：数据库 10.6 MB（其中 WAL 2.9 MB）、还没压的 JPEG 10.3 MB（34 张）、MP4 1.1 MB（2 段）。
+  数据库每帧约 60–65 KB（不算 WAL），`media` 模式下一直留着。
+- 截图存了两份时（21:09 以前），文件库这份就是上表的 JPEG。
+
+按每天 10 小时，一年 ×365（2560×1440，现在的设置）：
+
+| | 画面不动 | 一直在打字 |
 |---|---|---|
-| 留下的帧 | 24 帧，每分钟 2 帧 | 9 帧，每分钟约 10 帧 |
-| 每帧截图 | JPEG，1920×1080，平均 340 KB | 约 335 KB |
-| 每帧数据库 | 约 32 KB | — |
-| Screenpipe 每小时占 | 44 MB（2 × 60 × 372 KB） | 约 220 MB（10 × 60 × 372 KB） |
+| 文件库（JPEG，长期） | 1,180 帧 × 550 KB ≈ 0.65 GB/天，约 240 GB/年 | 5,200 帧 × 498 KB ≈ 2.6 GB/天，约 0.95 TB/年 |
+| Screenpipe 截图（只留 7 天） | 约 4.5 GB 封顶 | 约 18 GB 封顶 |
+| Screenpipe 数据库（一直留） | 1,180 × 65 KB ≈ 77 MB/天，约 28 GB/年 | 5,200 × 65 KB ≈ 0.34 GB/天，约 120 GB/年 |
+| 对照：1920 + MP4 时 Screenpipe 的图 | 1,180 × 10 KB ≈ 12 MB/天，约 4 GB/年 | — |
 
-- 截图存了两份：Screenpipe 一份，local-helper 文件库一份（同一张 JPEG，约 340 KB）。按每天 10 小时算，
-  画面不动时两份加起来约 0.85 GB/天，一直在用时约 4.2 GB/天；一年（×365）约 0.3–1.5 TB。
-- Screenpipe 说 10 分钟后会把 JPEG 压进 MP4。这次 20:40 的日志写了“找到 22 张可以压的”，到 20:44 还没看到 MP4 文件，
-  压完能省多少没量到。
-- CPU：Screenpipe 12 分钟用了 15.9 秒，约占一个核的 2.2%；搬运器 0.4 秒，约 0.05%。
+- 21:09–21:17 的 64 帧里 1 帧被扣下截图只存字（设了不录的窗口后才有，见下面“隐私”）。
+- CPU：Screenpipe 在 2560、打字时 8 分钟用了 24 秒，约占一个核的 5%（1920、画面不动时约 2.2%）；搬运器约 0.05%。
 - 内存：Screenpipe 116–187 MB；搬运器 26–33 MB。
 - 识别一张：Screenpipe 自己统计平均 0.70 秒（`screenpipe profile`）。
+- 文件库里另有 94 张 2560×1440 无损 WebP（每张约 2.4 MB，共 225 MB），是 20:14–20:22 试跑自写采集程序留下的（`ext_id` 以 `d1-` 开头）。
 
 **文字质量**（同一块屏、同一批帧）：
 
@@ -137,7 +157,8 @@ Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 �
     "app": "WeChat", "window": "小王", "url": null,
     "text": "Screenpipe 给的字",
     "text_source": "accessibility",
-    "display": "monitor_3", "trigger": "visual_change", "screenpipe_frame_id": 11
+    "display": "monitor_3", "trigger": "visual_change", "screenpipe_frame_id": 11,
+    "width": 2560, "height": 1440
   },
   "blobs": [{"sha256": "…", "role": "original", "mime": "image/jpeg", "name": "monitor_3-1796761630469.jpg"}]
 }
@@ -146,8 +167,10 @@ Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 �
 - `text_source`：`accessibility` = 从 App 直接读的，`ocr` = 识别图片得来的。都是 Screenpipe 给的原值。
 - `ext_id` 用“显示器-毫秒时间”，重传不会重复。`screenpipe_frame_id` 是这一帧在 Screenpipe 里的编号，
   用它可以回 Screenpipe 取更多东西（比如 `/frames/{编号}/text`：每个词和它在屏幕上的位置）。
-- `trigger`：Screenpipe 为什么截这一张（`visual_change` 画面变了、`idle` 定时补一张、`manual` 等）。
-- Screenpipe 不记 bundle id 和屏幕尺寸，记录里就没有。
+- `trigger`：Screenpipe 为什么截这一张（`visual_change` 画面变了、`idle` 定时补一张、`click`、`key_press`、`manual` 等）。
+- `width`、`height`：截图的像素尺寸，从 JPEG 文件头读。
+- Screenpipe 扣下了截图的帧（见下面“隐私”）只记字：`blobs` 为空，`width`、`height` 为 `null`。
+- Screenpipe 不记 bundle id，记录里就没有。
 - iPhone 上自己截的图还是用 `screenshot`（见 [protocol.md](protocol.md)），每张单独建索引；
   `screen.frame` 是自动连拍，按片段建索引。
 
@@ -159,18 +182,19 @@ Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 �
 
 - 什么时候截：切换 App、点击、打字停下、画面变了时截一张；画面不动时插电情况下每 30 秒补一张。
 - 文字：先从 App 里直接读（辅助功能接口），读不到再用识别（中文 + 英文）。
-- 记下 App、窗口标题、浏览器网址，存成 JPEG + SQLite，10 分钟后把 JPEG 压进 MP4。
+- 记下 App、窗口标题、浏览器网址，截图存成原尺寸 JPEG（2560×1440，质量 80），其余存 SQLite + Parquet。
+- 截图只留 7 天，给搬运器补传；长期那一份在 local-helper 文件库。它自带的“JPEG 压进 MP4”关掉了（理由见 [mac.md](mac.md) 第 7 步）。
 - 本机接口 `http://127.0.0.1:3030`，要令牌（`screenpipe auth token`）。
 
 **搬运器**（`collectors/screenpipe.py`）：每 30 秒问一次 Screenpipe 有没有新帧
 （`/raw_sql` 查 `frames` 表里编号更大的），每帧取文字（`/frames/{编号}/context`）和截图（`/frames/{编号}`），
 按上面的格式上传。书签（搬到第几帧）存在服务器上，和记录同时生效；Screenpipe 或服务器不在时等下一轮再搬。
 
-**隐私**：Screenpipe 自带下面这些开关（`screenpipe record --help`），现在都是默认值，没有另配：
+**隐私**：Screenpipe 自带下面这些开关（`screenpipe record --help`）。
 
-| 开关 | 作用 | 默认 |
+| 开关 | 作用 | 现在 |
 |---|---|---|
-| `--ignored-windows` / `--included-windows` | 不录 / 只录某些 App 或窗口，写法 `App` 或 `App::标题` | 没设 |
+| `--ignored-windows` / `--included-windows` | 不录 / 只录某些 App 或窗口，写法 `App` 或 `App::标题` | 不录“密码”App（`Passwords::`）和“钥匙串访问”（`Keychain::`） |
 | `--url-block` / `--url-allow` | 不录 / 只录某些网站 | 没设 |
 | `--ignore-incognito-windows` | 不录浏览器无痕窗口 | 开 |
 | `--use-pii-removal` | 去掉文字里的个人信息（具体去哪些没核实） | 开 |
@@ -178,8 +202,13 @@ Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 �
 | `--disable-keyboard-capture`、`--disable-clipboard-capture` | 不存打字内容、剪贴板内容 | 开（都不存） |
 | `--pause-on-drm-content` | 看 Netflix 这类受保护的内容时暂停 | 关 |
 | `--schedule-rule` | 只在某些时段录 | 没设（全天录） |
-| `--retention-days`、`--retention-mode` | 过 N 天删 Screenpipe 自己的旧数据 | 0（全留） |
+| `--retention-days`、`--retention-mode` | 过 N 天删 Screenpipe 自己的旧数据 | 7 天，`media`（只删图） |
 | `screenpipe vault` | 把 Screenpipe 的数据加密锁起来 | 没开 |
+
+- 不录的 App 在前台时不截图；在后台时，它的窗口不进截图。截图那一刻画面正在变，Screenpipe 会扣下这张图只存字，
+  21:09–21:17 打字时 64 帧里有 1 帧这样。
+- 验证（2026-12-08 21:09）：打开“密码”App 在前台的 13 秒里，没有新帧，也没有“切到这个 App”的事件；
+  它开着时截的一张图里没有它的窗口。不录时它不写日志（只在调试级别写）。
 
 暂停：停掉 `com.screenpipe.agent`（命令见 mac.md 第 7 步）。
 
@@ -204,15 +233,14 @@ Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 �
 
 ### 4. 删除规则（服务器）
 
-- 截图存了两份：Screenpipe 那里一份（`~/.screenpipe`），local-helper 文件库一份。量见第一节 Mac 实测。
-- Screenpipe 那一份可以用它的 `--retention-days`（`--retention-mode media` 只删图，字留着）。
+- Screenpipe 那一份截图只留 7 天（`--retention-days 7 --retention-mode media`，已配）。它的数据库一直留着，量见第一节 Mac 实测。
 - local-helper 这边可以设：某些 App 的截图过 N 天删掉图片只留文字；删掉某一段时间。
 - 总账只增不改，所以“删除”是追加一条删除记录，再删掉对应的图片文件；投影器看到后把相关的索引也删掉。
 
 ## 三、做的顺序
 
 1. 在 Mac 上把项目跑起来，31 项测试通过（见 [mac.md](mac.md)）。**已完成（2026-12-08）。**
-2. 屏幕记录：装 Screenpipe（只录屏幕）+ 搬运器，都用 launchd 常驻。**已完成（2026-12-08）**，实测见第一节。
+2. 屏幕记录：装 Screenpipe（只录屏幕）+ 搬运器，都用 launchd 常驻；截图原尺寸、只在文件库长期留一份；不录密码管理器。**已完成（2026-12-08）**，实测见第一节。
 3. 片段投影器（同时让全文和向量投影器跳过 `screen.frame`）。
 4. 看图描述和总结。
 5. 删除规则。

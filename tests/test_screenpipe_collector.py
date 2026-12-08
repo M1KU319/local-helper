@@ -10,16 +10,26 @@ import httpx
 from collectors.screenpipe import SOURCE, sync
 
 
+def fake_jpeg(frame_id: int) -> bytes:
+    """JPEG 文件头：SOI、APP0、SOF0（2560×1440），后面带帧编号，让每张图不一样。"""
+    return (b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            + b"\xff\xc0\x00\x11\x08\x05\xa0\x0a\x00\x03" + bytes(9) + str(frame_id).encode())
+
+
 class FakeScreenpipe:
     """按 Screenpipe 本机接口（/raw_sql、/frames/{id}/context、/frames/{id}）应答。"""
 
     def __init__(self):
-        self.frames: dict[int, tuple[dict, str | None, bytes]] = {}
+        self.frames: dict[int, tuple[dict, str | None, bytes | None]] = {}
 
-    def add(self, frame_id: int, ts: str, app: str, window: str | None, text: str | None, url: str | None = None):
+    def add(self, frame_id: int, ts: str, app: str, window: str | None, text: str | None, url: str | None = None,
+            shot: bool = True):
+        """shot=False：Screenpipe 扣下了截图只存字，snapshot_path 为空，取图返回 404。"""
         row = {"id": frame_id, "timestamp": ts, "app_name": app, "window_name": window, "browser_url": url,
-               "device_name": "monitor_3", "text_source": "ocr", "capture_trigger": "visual_change"}
-        self.frames[frame_id] = (row, text, b"\xff\xd8\xff\xe0 jpeg " + str(frame_id).encode())
+               "device_name": "monitor_3", "text_source": "ocr", "capture_trigger": "visual_change",
+               "snapshot_path": f"/Users/li/.screenpipe/data/data/2026-12-08/{frame_id}_m3.jpg" if shot else None,
+               "video_chunk_id": None}
+        self.frames[frame_id] = (row, text, fake_jpeg(frame_id) if shot else None)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer sp-token"
@@ -34,6 +44,9 @@ class FakeScreenpipe:
         if m.group(2):
             return httpx.Response(200, json={"frame_id": row["id"], "text": text, "nodes": [], "urls": [],
                                              "text_source": "ocr"})
+        if jpeg is None:
+            return httpx.Response(404, json={"error": "Frame has no available media location",
+                                             "error_type": "frame_media_unavailable", "frame_id": row["id"]})
         return httpx.Response(200, content=jpeg, headers={"Content-Type": "image/jpeg"})
 
     def client(self) -> httpx.Client:
@@ -51,8 +64,9 @@ def test_frames_become_searchable_records(env):
     sp.add(2, "2026-12-08T20:27:13.633046+00:00", "Google Chrome", "GitHub", "screenpipe README",
            url="https://github.com/screenpipe/screenpipe")
     sp.add(3, "2026-12-08T20:27:43.981260+00:00", "Finder", None, None)      # 没识别出字的帧也照搬
-    assert sync(sp.client(), env.w, 0) == 3
-    assert saved_cursor(env) == {"frame_id": 3}
+    sp.add(4, "2026-12-08T20:27:47.101000+00:00", "Claude", "Claude", "没有截图的帧", shot=False)
+    assert sync(sp.client(), env.w, 0) == 4
+    assert saved_cursor(env) == {"frame_id": 4}
 
     env.project()
     out = env.r.get("/v1/search", q="CA938", kind="screen.frame", mode="keyword")
@@ -62,11 +76,16 @@ def test_frames_become_searchable_records(env):
     rec = env.r.get(f"/v1/records/{out['results'][0]['seq']}")
     assert rec["payload"] == {"app": "WeChat", "window": "小王", "url": None, "text": "圣诞节回国吗 航班 CA938 已出票",
                               "text_source": "ocr", "display": "monitor_3", "trigger": "visual_change",
-                              "screenpipe_frame_id": 1}
+                              "screenpipe_frame_id": 1, "width": 2560, "height": 1440}
     blob = rec["blobs"][0]
     assert (blob["role"], blob["mime"], blob["name"]) == ("original", "image/jpeg", "monitor_3-1796761630469.jpg")
     got = env.http.get(f"/v1/blobs/sha256:{blob['sha256']}", headers=env.r.headers)
     assert got.content == sp.frames[1][2]                               # 截图原样进了文件库
+
+    # Screenpipe 扣下了截图的帧：只记字，没有文件
+    out = env.r.get("/v1/search", q="没有截图的帧", kind="screen.frame", mode="keyword")
+    rec = env.r.get(f"/v1/records/{out['results'][0]['seq']}")
+    assert (rec["payload"]["width"], rec["payload"]["height"], rec["blobs"]) == (None, None, [])
 
 
 def test_resumes_from_server_cursor(env):

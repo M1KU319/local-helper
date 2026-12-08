@@ -120,9 +120,10 @@ python -m pytest -q
 
 在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
 
-- 33 项测试全部通过。
+- 34 项测试全部通过。
 - 接口、投影器用 launchd 常驻。
 - 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把新帧搬进总账，屏幕上出现过的字能搜到。
+- 秘书在真跑：Qwen Code 通过 4 个只读工具（`local_helper/mcp_server.py`，登记在 `.mcp.json`）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
 
 还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：
 
@@ -138,4 +139,3 @@ python -m pytest -q
 1. 屏幕记录（Mac）：Screenpipe + 搬运器已常驻。下一步是片段投影器，再是看图描述和总结、删除规则，见 [docs/screen-capture.md](docs/screen-capture.md)。
 2. iPhone App：按 `docs/protocol.md` 实现发件箱和上传。
 3. 提取器：把 kitinerary 和模型抽取各写成一个投影器，往 `events` 表里写。
-4. 给秘书的工具：把 `/v1/status`、`/v1/search`、`/v1/records/{seq}` 包成三个只读工具。
