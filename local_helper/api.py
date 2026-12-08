@@ -14,7 +14,7 @@
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
 
-启动：uvicorn --factory datahub.api:create_app --host 0.0.0.0 --port 8080
+启动：uvicorn --factory local_helper.api:create_app --host 0.0.0.0 --port 8080
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         yield
         pool.close()
 
-    app = FastAPI(title="datahub", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="local-helper", version=__version__, lifespan=lifespan)
     app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
 
     def need(scope: str):

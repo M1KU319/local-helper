@@ -1,7 +1,7 @@
 """收件：把一批上传的记录原样封存，再追加进日志。
 
 一批数据 = 若干行 JSON（JSONL），可以用 zstd 或 gzip 压缩。
-第一行可以是批次头：{"datahub_batch": 1, "created_ms": …, "cursors": {来源: 书签}}
+第一行可以是批次头：{"local_helper_batch": 1, "created_ms": …, "cursors": {来源: 书签}}
 其余每行一条记录，字段见 docs/protocol.md。
 """
 
@@ -98,7 +98,7 @@ def parse_batch(raw: bytes, max_bytes: int) -> tuple[dict, list[dict], str]:
             raise BatchError(f"第 {n} 行不是合法 JSON：{e}") from None
         if not isinstance(obj, dict):
             raise BatchError(f"第 {n} 行必须是一个对象")
-        if "datahub_batch" in obj:
+        if "local_helper_batch" in obj:
             if records or header:
                 raise BatchError("批次头只能出现在第一行")
             header = obj
@@ -260,7 +260,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
             )
         total_new = sum(new_by_source.values())
         cur.execute("UPDATE batches SET new_records = %s WHERE batch_sha256 = %s", (total_new, batch_sha))
-        cur.execute("NOTIFY datahub_records")
+        cur.execute("NOTIFY local_helper_records")
     return {"status": "stored", "records": len(recs), "new": total_new}
 
 

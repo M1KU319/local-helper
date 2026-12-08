@@ -4,7 +4,7 @@
 llama.cpp、TEI。测试用一个不联网的假实现。
 
 这里统一处理三件事：
-  · 维度：第一次用时问一下模型，看它原本输出几个数。设了 DATAHUB_EMBED_DIM 就只留前 N 个，
+  · 维度：第一次用时问一下模型，看它原本输出几个数。设了 LOCAL_HELPER_EMBED_DIM 就只留前 N 个，
     再把向量长度缩回 1。只对按 MRL 训练过的模型有效（Qwen3-Embedding、OpenAI text-embedding-3 等）。
   · 前缀：有的模型要求查询前面加一句任务说明（Qwen3-Embedding），有的要求查询和文档各加一个词（e5、nomic）。
   · 向量空间名（space）：模型@维度，有文档前缀时再加前缀的指纹。只有同一个空间里的向量才能互相比较。
@@ -30,7 +30,7 @@ QUERY_PAUSE = 30.0           # 检索时模型连不上：30 秒内不再试，�
 _TASK = "Given a web search query, retrieve relevant passages that answer the query"
 
 # 模型名里含有这些字（不分大小写）时，默认用这些前缀：(查询前缀, 文档前缀)。
-# 环境变量 DATAHUB_EMBED_QUERY_PREFIX / DATAHUB_EMBED_DOC_PREFIX 设了的话，以设的为准。
+# 环境变量 LOCAL_HELPER_EMBED_QUERY_PREFIX / LOCAL_HELPER_EMBED_DOC_PREFIX 设了的话，以设的为准。
 KNOWN_PREFIXES: list[tuple[str, str, str]] = [
     ("qwen3-embedding", f"Instruct: {_TASK}\nQuery:", ""),
     ("e5-large-instruct", f"Instruct: {_TASK}\nQuery: ", ""),
@@ -105,11 +105,11 @@ class BaseEmbedder:
         native = self.native_dim
         d = self.wanted_dim or native
         if d < 1 or d > native:
-            raise EmbedderError(f"DATAHUB_EMBED_DIM={d} 不行：模型 {self.model} 原本只有 {native} 维")
+            raise EmbedderError(f"LOCAL_HELPER_EMBED_DIM={d} 不行：模型 {self.model} 原本只有 {native} 维")
         if d > MAX_INDEX_DIM:
             raise EmbedderError(
                 f"模型 {self.model} 输出 {d} 维，超过向量索引的上限 {MAX_INDEX_DIM} 维。"
-                f"请设 DATAHUB_EMBED_DIM（比如 1024 或 2000），只留前面的数。"
+                f"请设 LOCAL_HELPER_EMBED_DIM（比如 1024 或 2000），只留前面的数。"
                 f"这只对支持 MRL 的模型有效，比如 Qwen3-Embedding、OpenAI text-embedding-3")
         return d
 
@@ -201,7 +201,7 @@ class OpenAICompatEmbedder(BaseEmbedder):
                                     "放模型的电脑可能关机或睡眠了") from e
             except httpx.TimeoutException as e:
                 raise EmbedderError(f"向量接口 {self.url} 超时（{type(e).__name__}）：模型太忙或太慢。"
-                                    "可以调大 DATAHUB_EMBED_TIMEOUT，或调小 DATAHUB_EMBED_BATCH") from e
+                                    "可以调大 LOCAL_HELPER_EMBED_TIMEOUT，或调小 LOCAL_HELPER_EMBED_BATCH") from e
             except httpx.HTTPError as e:  # 连接被拒、断开……
                 raise EmbedderError(f"连不上向量接口 {self.url}：{type(e).__name__} {e}") from e
             if r.status_code in (400, 413, 422):

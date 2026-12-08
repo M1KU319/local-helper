@@ -1,4 +1,4 @@
-"""datahub embed-check：正式换上一个向量模型之前，先看看它通不通、几维、找得准不准、有多快。"""
+"""local-helper embed-check：正式换上一个向量模型之前，先看看它通不通、几维、找得准不准、有多快。"""
 
 from __future__ import annotations
 

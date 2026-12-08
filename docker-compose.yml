@@ -9,8 +9,8 @@ x-app: &app
   extra_hosts:
     - "host.docker.internal:host-gateway"
   environment: &app-env
-    DATAHUB_DSN: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/datahub
-    DATAHUB_BLOB_DIR: /archive
+    LOCAL_HELPER_DSN: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/local_helper
+    LOCAL_HELPER_BLOB_DIR: /archive
   volumes:
     - ./data/archive:/archive
 
@@ -21,11 +21,11 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 里设置 POSTGRES_PASSWORD}
-      POSTGRES_DB: datahub
+      POSTGRES_DB: local_helper
     volumes:
       - pgdata:/home/postgres/pgdata
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d datahub"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d local_helper"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -38,14 +38,14 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8080:8080"
-    command: sh -c "datahub migrate && uvicorn --factory datahub.api:create_app --host 0.0.0.0 --port 8080"
+    command: sh -c "local-helper migrate && uvicorn --factory local_helper.api:create_app --host 0.0.0.0 --port 8080"
 
   # 投影器：把日志喂给时间序列、全文、向量、事件各个存储
   worker:
     <<: *app
     depends_on:
       - api
-    command: datahub project --watch
+    command: local-helper project --watch
 
   # 邮件采集器（可选）：docker compose --profile mail up -d
   mail:
@@ -55,7 +55,7 @@ services:
       - api
     environment:
       <<: *app-env
-      DATAHUB_URL: http://api:8080
+      LOCAL_HELPER_URL: http://api:8080
     command: python -m collectors.imap_mail imap
 
   # 对象存储（可选）：docker compose --profile s3 up -d，并在 .env 里把文件存储切到 s3
@@ -64,15 +64,15 @@ services:
     profiles: ["s3"]
     restart: unless-stopped
     environment:
-      AWS_ACCESS_KEY_ID: ${DATAHUB_S3_ACCESS_KEY:-admin}
-      AWS_SECRET_ACCESS_KEY: ${DATAHUB_S3_SECRET_KEY:-change-me}
-      S3_BUCKET: ${DATAHUB_S3_BUCKET:-datahub}
+      AWS_ACCESS_KEY_ID: ${LOCAL_HELPER_S3_ACCESS_KEY:-admin}
+      AWS_SECRET_ACCESS_KEY: ${LOCAL_HELPER_S3_SECRET_KEY:-change-me}
+      S3_BUCKET: ${LOCAL_HELPER_S3_BUCKET:-local-helper}
     volumes:
       - ./data/s3:/data
 
   # 本地向量模型（可选）：docker compose --profile ollama up -d
   # 然后：docker compose exec ollama ollama pull qwen3-embedding:8b
-  # 并在 .env 里写 DATAHUB_EMBED_URL=http://ollama:11434/v1（说明见 docs/local-embedding.md）
+  # 并在 .env 里写 LOCAL_HELPER_EMBED_URL=http://ollama:11434/v1（说明见 docs/local-embedding.md）
   # Mac 上 Docker 用不了显卡，在 Mac 上请直接装 Ollama 应用，不用这个。
   ollama:
     image: ollama/ollama

@@ -8,11 +8,11 @@ import json
 import pytest
 from conftest import email_record, make_eml, ms, note
 
-from datahub import auth, cjk
-from datahub.blobstore import S3BlobStore, blob_key
-from datahub.client import UploadError
-from datahub.projections import request_replay, run_all
-from datahub.projections.search import SearchProjector
+from local_helper import auth, cjk
+from local_helper.blobstore import S3BlobStore, blob_key
+from local_helper.client import UploadError
+from local_helper.projections import request_replay, run_all
+from local_helper.projections.search import SearchProjector
 
 
 # ───────────── 切词 ─────────────
@@ -389,7 +389,7 @@ def test_s3_blobstore(tmp_path):
     with mock_aws():
         client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x",
                               aws_secret_access_key="y")
-        store = S3BlobStore("datahub-test", None, None, None, client=client)
+        store = S3BlobStore("local-helper-test", None, None, None, client=client)
         key = blob_key("ab" * 32)
         assert not store.has(key)
         store.put_bytes(key, b"data")

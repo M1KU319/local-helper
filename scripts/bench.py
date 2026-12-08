@@ -3,7 +3,7 @@
   python scripts/bench.py load  --url … --write-token … [--hr 500000] [--track-days 7] [--notes 20000]
   python scripts/bench.py query --url … --read-token …
 
-load 之后运行一次 `datahub project`（它会把时间打印出来），再跑 query。
+load 之后运行一次 `local-helper project`（它会把时间打印出来），再跑 query。
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import argparse
 import random
 import time
 
-from datahub.client import Client
+from local_helper.client import Client
 
 T0 = 1764547200000          # 2026-12-01T00:00:00Z
 WORDS = ("会议 机场 航班 出票 报销 发票 快递 订单 酒店 入住 合同 周报 体检 牙医 房租 水电 健身 跑步 "

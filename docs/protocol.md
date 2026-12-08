@@ -4,15 +4,15 @@
 
 ## 1. 配对
 
-服务器上执行 `datahub pair-code`，得到一个 15 分钟内有效的一次性配对码。App 里输入它：
+服务器上执行 `local-helper pair-code`，得到一个 15 分钟内有效的一次性配对码。App 里输入它：
 
 ```
 POST /v1/pair
 {"code": "3fa1-09bc-77de", "name": "我的 iPhone", "platform": "ios"}
-→ {"device_id": "dev_…", "token": "dh_…", "scopes": ["write"]}
+→ {"device_id": "dev_…", "token": "lh_…", "scopes": ["write"]}
 ```
 
-令牌存进 iPhone 的钥匙串。此后每个请求带 `Authorization: Bearer dh_…`。
+令牌存进 iPhone 的钥匙串。此后每个请求带 `Authorization: Bearer lh_…`。
 手机的令牌只有写权限，读不到库里的任何内容。
 
 ## 2. 上传一批数据的固定步骤
@@ -46,7 +46,7 @@ POST /v1/pair
 每行一个 JSON 对象。第一行是批次头，其余每行一条记录。
 
 ```json
-{"datahub_batch": 1, "created_ms": 1764547200000, "cursors": {"iphone:health": {"anchor": "…"}}}
+{"local_helper_batch": 1, "created_ms": 1764547200000, "cursors": {"iphone:health": {"anchor": "…"}}}
 {"source": "iphone:health", "kind": "health.sample", "ext_id": "9A1F…", "t_event_ms": 1764547200000, "payload": {"type": "heart_rate", "value": 62, "unit": "count/min"}}
 ```
 

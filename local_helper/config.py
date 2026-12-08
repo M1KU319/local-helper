@@ -8,13 +8,13 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Settings:
-    dsn: str = "postgresql://datahub:datahub@127.0.0.1:5432/datahub"
+    dsn: str = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper"
 
     # 文件存储：fs = 本地目录；s3 = 任何兼容 S3 的对象存储
     blob_backend: str = "fs"
     blob_dir: str = "./data/archive"
     s3_endpoint: str | None = None
-    s3_bucket: str = "datahub"
+    s3_bucket: str = "local-helper"
     s3_access_key: str | None = None
     s3_secret_key: str | None = None
     s3_region: str = "us-east-1"
@@ -43,36 +43,36 @@ class Settings:
         env = os.environ.get
         d = cls()
 
-        # 优先用 DATAHUB_EMBED_URL（本地模型）。只配了 OPENAI_API_KEY 时接 OpenAI。
+        # 优先用 LOCAL_HELPER_EMBED_URL（本地模型）。只配了 OPENAI_API_KEY 时接 OpenAI。
         # OpenAI 的密钥只发给 OpenAI 的地址，不会发给本地模型的地址。
-        url = env("DATAHUB_EMBED_URL") or None
-        key = env("DATAHUB_EMBED_KEY") or None
+        url = env("LOCAL_HELPER_EMBED_URL") or None
+        key = env("LOCAL_HELPER_EMBED_KEY") or None
         if url is None and env("OPENAI_API_KEY"):
             url = env("OPENAI_BASE_URL") or "https://api.openai.com/v1"
             key = key or env("OPENAI_API_KEY")
 
         return cls(
-            dsn=env("DATAHUB_DSN", d.dsn),
-            blob_backend=env("DATAHUB_BLOB_BACKEND", d.blob_backend),
-            blob_dir=env("DATAHUB_BLOB_DIR", d.blob_dir),
-            s3_endpoint=env("DATAHUB_S3_ENDPOINT"),
-            s3_bucket=env("DATAHUB_S3_BUCKET", d.s3_bucket),
-            s3_access_key=env("DATAHUB_S3_ACCESS_KEY"),
-            s3_secret_key=env("DATAHUB_S3_SECRET_KEY"),
-            s3_region=env("DATAHUB_S3_REGION", d.s3_region),
+            dsn=env("LOCAL_HELPER_DSN", d.dsn),
+            blob_backend=env("LOCAL_HELPER_BLOB_BACKEND", d.blob_backend),
+            blob_dir=env("LOCAL_HELPER_BLOB_DIR", d.blob_dir),
+            s3_endpoint=env("LOCAL_HELPER_S3_ENDPOINT"),
+            s3_bucket=env("LOCAL_HELPER_S3_BUCKET", d.s3_bucket),
+            s3_access_key=env("LOCAL_HELPER_S3_ACCESS_KEY"),
+            s3_secret_key=env("LOCAL_HELPER_S3_SECRET_KEY"),
+            s3_region=env("LOCAL_HELPER_S3_REGION", d.s3_region),
             embed_url=url,
             embed_key=key,
-            embed_model=env("DATAHUB_EMBED_MODEL") or d.embed_model,
-            embed_dim=int(env("DATAHUB_EMBED_DIM")) if env("DATAHUB_EMBED_DIM") else None,
-            embed_query_prefix=_unescape(env("DATAHUB_EMBED_QUERY_PREFIX")),
-            embed_doc_prefix=_unescape(env("DATAHUB_EMBED_DOC_PREFIX")),
-            embed_batch=int(env("DATAHUB_EMBED_BATCH", str(d.embed_batch))),
-            embed_timeout=float(env("DATAHUB_EMBED_TIMEOUT", str(d.embed_timeout))),
-            chunk_chars=int(env("DATAHUB_CHUNK_CHARS", str(d.chunk_chars))),
-            chunk_overlap=int(env("DATAHUB_CHUNK_OVERLAP", str(d.chunk_overlap))),
-            stale_hours=int(env("DATAHUB_STALE_HOURS", str(d.stale_hours))),
-            max_batch_bytes=int(env("DATAHUB_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
-            max_blob_bytes=int(env("DATAHUB_MAX_BLOB_BYTES", str(d.max_blob_bytes))),
+            embed_model=env("LOCAL_HELPER_EMBED_MODEL") or d.embed_model,
+            embed_dim=int(env("LOCAL_HELPER_EMBED_DIM")) if env("LOCAL_HELPER_EMBED_DIM") else None,
+            embed_query_prefix=_unescape(env("LOCAL_HELPER_EMBED_QUERY_PREFIX")),
+            embed_doc_prefix=_unescape(env("LOCAL_HELPER_EMBED_DOC_PREFIX")),
+            embed_batch=int(env("LOCAL_HELPER_EMBED_BATCH", str(d.embed_batch))),
+            embed_timeout=float(env("LOCAL_HELPER_EMBED_TIMEOUT", str(d.embed_timeout))),
+            chunk_chars=int(env("LOCAL_HELPER_CHUNK_CHARS", str(d.chunk_chars))),
+            chunk_overlap=int(env("LOCAL_HELPER_CHUNK_OVERLAP", str(d.chunk_overlap))),
+            stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
+            max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
+            max_blob_bytes=int(env("LOCAL_HELPER_MAX_BLOB_BYTES", str(d.max_blob_bytes))),
         )
 
 

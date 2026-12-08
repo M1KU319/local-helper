@@ -11,15 +11,15 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from datahub import auth
-from datahub.api import create_app
-from datahub.client import Client
-from datahub.config import Settings
-from datahub.db import migrate
-from datahub.embedder import FakeEmbedder
-from datahub.projections import Ctx, run_all
+from local_helper import auth
+from local_helper.api import create_app
+from local_helper.client import Client
+from local_helper.config import Settings
+from local_helper.db import migrate
+from local_helper.embedder import FakeEmbedder
+from local_helper.projections import Ctx, run_all
 
-DSN = os.environ.get("DATAHUB_TEST_DSN", "postgresql://datahub:datahub@127.0.0.1:5432/datahub_test")
+DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
 
 
 @dataclass

@@ -1,13 +1,13 @@
 """命令行。
 
-  datahub migrate                      建表 / 升级表结构
-  datahub pair-code [--scopes write]   生成一次性配对码（给 iPhone App 用）
-  datahub token --name 名字 --scopes read   直接发一个令牌（给服务器上的采集器、秘书用）
-  datahub project [--watch]            运行投影器（--watch 常驻）
-  datahub replay 名字                  让某个投影器清空并从头重放
-  datahub status                       每个来源新到什么时候、各存储追到哪儿了
-  datahub embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
-  datahub revoke 设备编号              作废一台设备的全部令牌
+  local-helper migrate                      建表 / 升级表结构
+  local-helper pair-code [--scopes write]   生成一次性配对码（给 iPhone App 用）
+  local-helper token --name 名字 --scopes read   直接发一个令牌（给服务器上的采集器、秘书用）
+  local-helper project [--watch]            运行投影器（--watch 常驻）
+  local-helper replay 名字                  让某个投影器清空并从头重放
+  local-helper status                       每个来源新到什么时候、各存储追到哪儿了
+  local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
+  local-helper revoke 设备编号              作废一台设备的全部令牌
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from .projections.registry import REGISTRY
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="datahub", description="个人数据记录系统")
+    ap = argparse.ArgumentParser(prog="local-helper", description="个人数据记录系统")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate")
     p = sub.add_parser("pair-code")
@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "embed-check":
         emb = make_embedder(s)
         if emb is None:
-            print("还没配向量模型：设 DATAHUB_EMBED_URL（本地模型）或 OPENAI_API_KEY，见 docs/local-embedding.md")
+            print("还没配向量模型：设 LOCAL_HELPER_EMBED_URL（本地模型）或 OPENAI_API_KEY，见 docs/local-embedding.md")
             return 1
         return embedcheck.run(emb, samples=args.samples, total_chars=embedcheck.text_in_store(s.dsn))
 

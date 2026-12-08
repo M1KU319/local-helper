@@ -108,7 +108,7 @@ class S3BlobStore:
             region_name=region,
             config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 5}),
         )
-        self._tmp = tempfile.mkdtemp(prefix="datahub-s3-")
+        self._tmp = tempfile.mkdtemp(prefix="local-helper-s3-")
         try:
             self.client.head_bucket(Bucket=bucket)
         except Exception:

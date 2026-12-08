@@ -27,7 +27,7 @@ def create_device(conn: Connection, name: str, platform: str) -> str:
 
 
 def create_token(conn: Connection, device_id: str, scopes: list[str]) -> str:
-    token = "dh_" + secrets.token_urlsafe(32)
+    token = "lh_" + secrets.token_urlsafe(32)
     conn.execute("INSERT INTO tokens (token_sha256, device_id, scopes) VALUES (%s, %s, %s)",
                  (sha256_hex(token.encode()), device_id, _check_scopes(scopes)))
     return token

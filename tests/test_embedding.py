@@ -11,15 +11,15 @@ import pytest
 from conftest import DSN, note
 from fastapi.testclient import TestClient
 
-from datahub import auth, embedcheck
-from datahub.api import create_app
-from datahub.client import Client
-from datahub.config import Settings
-from datahub.db import SQL_DIR, migrate
-from datahub.embedder import (EmbedderError, FakeEmbedder, OpenAICompatEmbedder, fake_vector,
+from local_helper import auth, embedcheck
+from local_helper.api import create_app
+from local_helper.client import Client
+from local_helper.config import Settings
+from local_helper.db import SQL_DIR, migrate
+from local_helper.embedder import (EmbedderError, FakeEmbedder, OpenAICompatEmbedder, fake_vector,
                               make_embedder, vector_literal)
-from datahub.ingest import sha256_hex
-from datahub.projections import run_all
+from local_helper.ingest import sha256_hex
+from local_helper.projections import run_all
 
 QWEN_QUERY_PREFIX = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
 
@@ -44,8 +44,8 @@ def vectors_status(env) -> dict:
 
 # ───────────── 配置 ─────────────
 
-EMBED_ENV = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "DATAHUB_EMBED_URL", "DATAHUB_EMBED_KEY",
-             "DATAHUB_EMBED_MODEL", "DATAHUB_EMBED_DIM", "DATAHUB_EMBED_QUERY_PREFIX", "DATAHUB_EMBED_DOC_PREFIX"]
+EMBED_ENV = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "LOCAL_HELPER_EMBED_URL", "LOCAL_HELPER_EMBED_KEY",
+             "LOCAL_HELPER_EMBED_MODEL", "LOCAL_HELPER_EMBED_DIM", "LOCAL_HELPER_EMBED_QUERY_PREFIX", "LOCAL_HELPER_EMBED_DOC_PREFIX"]
 
 
 def test_settings_pick_the_vector_service(monkeypatch):
@@ -58,10 +58,10 @@ def test_settings_pick_the_vector_service(monkeypatch):
     assert (s.embed_url, s.embed_key, s.embed_model) == ("https://api.openai.com/v1", "sk-test",
                                                          "text-embedding-3-small")
 
-    monkeypatch.setenv("DATAHUB_EMBED_URL", "http://host.docker.internal:11434/v1")   # 配了本地模型
-    monkeypatch.setenv("DATAHUB_EMBED_MODEL", "qwen3-embedding:8b")
-    monkeypatch.setenv("DATAHUB_EMBED_DIM", "1024")
-    monkeypatch.setenv("DATAHUB_EMBED_QUERY_PREFIX", "Instruct: 找出相关的段落\\nQuery:")
+    monkeypatch.setenv("LOCAL_HELPER_EMBED_URL", "http://host.docker.internal:11434/v1")   # 配了本地模型
+    monkeypatch.setenv("LOCAL_HELPER_EMBED_MODEL", "qwen3-embedding:8b")
+    monkeypatch.setenv("LOCAL_HELPER_EMBED_DIM", "1024")
+    monkeypatch.setenv("LOCAL_HELPER_EMBED_QUERY_PREFIX", "Instruct: 找出相关的段落\\nQuery:")
     s = Settings.from_env()
     assert s.embed_url == "http://host.docker.internal:11434/v1"
     assert s.embed_key is None                                  # OpenAI 的密钥不会发给别的地址
@@ -143,7 +143,7 @@ def test_client_errors_say_whose_problem_it_is():
 
     # 维度：超过索引上限要明说怎么办；设得比模型原本的还大也不行
     _, transport = fake_server(native_dim=3000)
-    with pytest.raises(EmbedderError, match="DATAHUB_EMBED_DIM"):
+    with pytest.raises(EmbedderError, match="LOCAL_HELPER_EMBED_DIM"):
         _ = OpenAICompatEmbedder("http://x/v1", "m", transport=transport).dim
     _, transport = fake_server(native_dim=8)
     with pytest.raises(EmbedderError, match="原本只有 8 维"):
@@ -174,7 +174,7 @@ def test_sleeping_model_machine_does_not_stall_searches():
         raise httpx.ReadTimeout("timed out", request=request)
 
     e = OpenAICompatEmbedder("http://x/v1", "m", transport=httpx.MockTransport(slow))
-    with pytest.raises(EmbedderError, match="DATAHUB_EMBED_TIMEOUT"):
+    with pytest.raises(EmbedderError, match="LOCAL_HELPER_EMBED_TIMEOUT"):
         e.embed_documents(["甲"])
 
 
@@ -203,10 +203,10 @@ def test_switching_model_rebuilds_the_vector_store(env):
     env.ctx.embedder = FakeEmbedder("fake-big", native_dim=3000)
     env.project()
     assert stored_dim(env) == 64
-    assert "DATAHUB_EMBED_DIM" in vectors_status(env)["last_error"]
+    assert "LOCAL_HELPER_EMBED_DIM" in vectors_status(env)["last_error"]
     r = env.r.get("/v1/search", q="发布会")
     assert r["results"][0]["ext_id"] == "n1" and r["results"][0]["matched"] == ["keyword"]
-    assert r["vector"]["status"] == "unavailable" and "DATAHUB_EMBED_DIM" in r["vector"]["detail"]
+    assert r["vector"]["status"] == "unavailable" and "LOCAL_HELPER_EMBED_DIM" in r["vector"]["detail"]
 
     # 设了维度（只留前 1000 个数）就能用了
     env.ctx.embedder = FakeEmbedder("fake-big", native_dim=3000, dim=1000)

@@ -1,5 +1,5 @@
 [project]
-name = "datahub"
+name = "local-helper"
 version = "0.1.0"
 description = "个人数据记录系统：一个入口，一条只增不改的日志，多种专用存储"
 requires-python = ">=3.11"
@@ -16,17 +16,17 @@ dependencies = [
 dev = ["pytest", "moto[s3]"]
 
 [project.scripts]
-datahub = "datahub.cli:main"
+local-helper = "local_helper.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["datahub", "datahub.projections", "collectors"]
+packages = ["local_helper", "local_helper.projections", "collectors"]
 
 [tool.setuptools.package-data]
-datahub = ["sql/*.sql"]
+local_helper = ["sql/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

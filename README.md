@@ -1,4 +1,4 @@
-# datahub：个人数据记录系统
+# local-helper：个人数据记录系统
 
 一个入口，一条只增不改的日志，多种专用存储。
 
@@ -28,9 +28,9 @@ iPhone App ─┐                           ┌─ 对象存储       原始文�
 ## 为什么这样能一直加东西
 
 - **加一种数据**：App 用一个新的 `kind` 直接上传，服务器不用改。带数值的自动进时间序列，带文字的自动进检索。
-- **加一种存储**：在 `datahub/projections/` 里写一个投影器，登记进 `registry.py`。它会从日志开头把以前的全部记录补齐。
+- **加一种存储**：在 `local_helper/projections/` 里写一个投影器，登记进 `registry.py`。它会从日志开头把以前的全部记录补齐。
 - **换向量模型、改维度**：改 `.env` 重启就行。向量投影器发现设置变了，会自己清空、改表结构、从头补齐。
-- **改解析方式、换存储的实现**：把投影器的版本号加一，或执行 `datahub replay 名字`。它清空自己的存储，从头重放。
+- **改解析方式、换存储的实现**：把投影器的版本号加一，或执行 `local-helper replay 名字`。它清空自己的存储，从头重放。
 
 因为采集端送来的东西原样留着，以后任何时候想多建一种库，数据都在。
 
@@ -41,8 +41,8 @@ iPhone App ─┐                           ┌─ 对象存储       原始文�
 ```bash
 cp .env.example .env          # 改掉里面的密码
 docker compose up -d --build
-docker compose exec api datahub pair-code      # 生成配对码，给 iPhone App 用
-docker compose exec api datahub status
+docker compose exec api local-helper pair-code      # 生成配对码，给 iPhone App 用
+docker compose exec api local-helper status
 ```
 
 可选部分：
@@ -57,12 +57,12 @@ docker compose --profile s3 up -d     # 对象存储（先在 .env 里把文件�
 不接也能用，只是检索只按关键词。接本地模型（比如 Ollama 里的 `qwen3-embedding:8b`）只要在 `.env` 里写三行：
 
 ```bash
-DATAHUB_EMBED_URL=http://host.docker.internal:11434/v1
-DATAHUB_EMBED_MODEL=qwen3-embedding:8b
-DATAHUB_EMBED_DIM=1024
+LOCAL_HELPER_EMBED_URL=http://host.docker.internal:11434/v1
+LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:8b
+LOCAL_HELPER_EMBED_DIM=1024
 ```
 
-然后 `docker compose exec worker datahub embed-check` 试一下。对模型的要求、推荐哪个、换模型和模型机器关机时会怎样，
+然后 `docker compose exec worker local-helper embed-check` 试一下。对模型的要求、推荐哪个、换模型和模型机器关机时会怎样，
 见 [docs/local-embedding.md](docs/local-embedding.md)。
 
 ### 让手机连上
@@ -75,14 +75,14 @@ DATAHUB_EMBED_DIM=1024
 
 | 命令 | 作用 |
 |---|---|
-| `datahub migrate` | 建表、升级表结构 |
-| `datahub pair-code` | 生成一次性配对码 |
-| `datahub token --name 名字 --scopes read` | 直接发一个令牌（给秘书、给服务器上的采集器） |
-| `datahub project --watch` | 常驻运行投影器 |
-| `datahub replay 名字` | 让某个投影器清空并从头重放 |
-| `datahub status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
-| `datahub embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
-| `datahub revoke 设备编号` | 作废一台设备的全部令牌 |
+| `local-helper migrate` | 建表、升级表结构 |
+| `local-helper pair-code` | 生成一次性配对码 |
+| `local-helper token --name 名字 --scopes read` | 直接发一个令牌（给秘书、给服务器上的采集器） |
+| `local-helper project --watch` | 常驻运行投影器 |
+| `local-helper replay 名字` | 让某个投影器清空并从头重放 |
+| `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
+| `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
+| `local-helper revoke 设备编号` | 作废一台设备的全部令牌 |
 | `python -m collectors.imap_mail dir 文件夹` | 导入一批 .eml 文件 |
 
 上传协议和各类数据的填法见 [docs/protocol.md](docs/protocol.md)。
@@ -94,7 +94,7 @@ DATAHUB_EMBED_DIM=1024
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-export DATAHUB_TEST_DSN=postgresql://用户:密码@127.0.0.1:5432/datahub_test
+export LOCAL_HELPER_TEST_DSN=postgresql://用户:密码@127.0.0.1:5432/local_helper_test
 python -m pytest -q
 ```
 
@@ -118,13 +118,18 @@ python -m pytest -q
 | 在 20,000 篇文字里检索两个词 | 22 毫秒 |
 | 按编号精确检索 | 3 毫秒 |
 
-没有在这台机器上运行的部分：
+在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
+
+- 31 项测试全部通过。
+- 建表、接口、投影器各真跑过一次（库是空的，还没灌数据）。
+
+还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：
 
 - `docker-compose.yml`（那里没有可用的 Docker；语法用 `docker compose config` 检查过）。
 - 建表脚本里把时间序列表交给 TimescaleDB 分块和压缩的那一段（那里装不了 TimescaleDB；函数签名对照过 2.32.1 的源码）。没有 TimescaleDB 时它是一张普通表，上面的数字就是普通表的成绩。
 - 连接真实邮箱的 IMAP 取信（用一个假邮箱对象测过取信和续传的逻辑）。
-- 真实的向量模型（OpenAI，或本地的 Qwen3-Embedding）：这台机器下载不了模型。
-  模型本身找得准不准、有多快，请在你的机器上用 `datahub embed-check` 看。
+- 真实的向量模型（OpenAI，或本地的 Qwen3-Embedding）：那里下载不了模型。
+  模型本身找得准不准、有多快，请在你的机器上用 `local-helper embed-check` 看。
 - SeaweedFS（S3 后端用 moto 模拟的 S3 测过）。
 
 ## 接下来

@@ -1,10 +1,10 @@
-"""邮件采集器：把邮箱里的每封邮件原样取回来，送进 datahub。
+"""邮件采集器：把邮箱里的每封邮件原样取回来，送进 local-helper。
 
   python -m collectors.imap_mail imap        持续从邮箱取新邮件（只读，不改邮箱里的任何状态）
   python -m collectors.imap_mail dir 文件夹   导入一个文件夹里的 .eml 文件（补历史用）
 
 环境变量：
-  DATAHUB_URL、DATAHUB_TOKEN        服务器地址和一个有 write 权限的令牌
+  LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN        服务器地址和一个有 write 权限的令牌
   IMAP_HOST、IMAP_PORT（默认 993）、IMAP_USER、IMAP_PASSWORD
   IMAP_MAILBOXES（默认 INBOX，多个用逗号分隔）、IMAP_POLL_SECONDS（默认 300）
   MAIL_SOURCE（默认 mail:<IMAP_USER>）
@@ -30,7 +30,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterator
 
-from datahub.client import Client, UploadError
+from local_helper.client import Client, UploadError
 
 log = logging.getLogger("collectors.imap_mail")
 CHUNK = 20
@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] not in ("imap", "dir") or (argv[0] == "dir" and len(argv) != 2):
         print(__doc__)
         return 2
-    client = Client(os.environ["DATAHUB_URL"], os.environ["DATAHUB_TOKEN"])
+    client = Client(os.environ["LOCAL_HELPER_URL"], os.environ["LOCAL_HELPER_TOKEN"])
     source = os.environ.get("MAIL_SOURCE") or f"mail:{os.environ.get('IMAP_USER', 'import')}"
     if argv[0] == "dir":
         print(f"新增 {import_dir(client, argv[1], source)} 封")

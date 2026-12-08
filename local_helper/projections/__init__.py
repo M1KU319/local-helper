@@ -2,7 +2,7 @@
 
 每个投影器记着自己的版本号、指纹和读到日志的哪个位置（cursor_seq）。
   · 平时：只处理新增的记录；写目标存储和推进位置在同一个事务里，不重不漏。
-  · 版本号变了、指纹变了（比如换了向量模型），或执行 `datahub replay 名字`：清空自己的存储，从日志开头重放。
+  · 版本号变了、指纹变了（比如换了向量模型），或执行 `local-helper replay 名字`：清空自己的存储，从日志开头重放。
   · 新增一种存储：写一个新的投影器并登记进 REGISTRY，它会自动从头补齐。
   · 外部服务暂时用不了（比如向量模型的机器关了）：位置不动，原因记在 projections.last_error，稍后重试。
 
@@ -23,7 +23,7 @@ from psycopg_pool import ConnectionPool
 from ..blobstore import BlobStore, blob_key
 from ..embedder import Embedder
 
-log = logging.getLogger("datahub.projections")
+log = logging.getLogger("local_helper.projections")
 
 
 class RetryLater(Exception):
@@ -252,7 +252,7 @@ def request_replay(conn: Connection, name: str) -> None:
 def watch(pool: ConnectionPool, ctx: Ctx, dsn: str, poll_seconds: float = 5.0) -> None:
     """常驻运行：有新记录就处理（靠数据库通知），另外每隔几秒兜底检查一次。"""
     listen = psycopg.connect(dsn, autocommit=True)
-    listen.execute("LISTEN datahub_records")
+    listen.execute("LISTEN local_helper_records")
     log.info("投影器开始常驻运行")
     backoff: dict = {}
     while True:

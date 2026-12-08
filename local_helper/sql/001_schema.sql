@@ -1,4 +1,4 @@
--- datahub 库表 v1
+-- local-helper 库表 v1
 -- 结构：一条只增不改的日志（records）+ 多个由日志“投影”出来的专用存储。
 -- 账本层（devices … tombstones）是唯一事实来源；投影层（ts_points、search_docs、
 -- chunks、events）随时可以清空，从日志重放重建。

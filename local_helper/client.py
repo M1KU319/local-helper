@@ -78,7 +78,7 @@ class Client:
                 data, mime = blobs[sha]
                 self.put_blob(data, mime)
 
-        header = {"datahub_batch": 1, "created_ms": int(time.time() * 1000)}
+        header = {"local_helper_batch": 1, "created_ms": int(time.time() * 1000)}
         if cursors:
             header["cursors"] = cursors
         lines = [json.dumps(header, ensure_ascii=False, separators=(",", ":"))]
