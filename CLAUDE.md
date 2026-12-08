@@ -67,6 +67,7 @@ python -m pytest -q
 | `docs/模型接口.md` | Windows 上本地模型的地址和用法 |
 | `docs/秘书.md` | 怎么问秘书（Qwen Code + 只读工具），实测问答 |
 | `docs/秘书网关.md` | 秘书网关的做法：本机匿名化 → 云端大模型 → 本机换回 |
+| `docs/秘书App.md` | 秘书 App 的搭法：聊天界面、主动提醒、推送、手机连回家 |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
 | `docs/local-embedding.md` | 接本地向量模型 |
 | `docs/mac.md` | 在 Mac 上跑起来 |
