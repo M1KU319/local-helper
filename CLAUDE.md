@@ -85,4 +85,4 @@ python -m pytest -q
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
 - 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
-- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。后台任务不跟用户抢这台模型，规矩见模型接口.md。调用一律用原版档（`tier=original`），不用去对齐版。
+- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。
