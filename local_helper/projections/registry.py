@@ -8,6 +8,7 @@ from __future__ import annotations
 from . import Projector
 from .events import JsonLdEventsProjector
 from .screen import ScreenSegmentsProjector
+from .screen_video import ScreenVideoProjector
 from .search import SearchProjector
 from .timeseries import TimeseriesProjector
 from .vectors import VectorProjector
@@ -15,6 +16,7 @@ from .vectors import VectorProjector
 REGISTRY: list[Projector] = [
     TimeseriesProjector(),
     ScreenSegmentsProjector(),
+    ScreenVideoProjector(),
     SearchProjector(),
     JsonLdEventsProjector(),
     VectorProjector(),

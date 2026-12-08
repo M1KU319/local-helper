@@ -83,7 +83,8 @@ def build(http: httpx.Client) -> MCPServer:
     @server.tool(annotations=READ_ONLY, structured_output=False)
     def get_record(seq: Annotated[int, Field(description="记录编号：search 结果的 seq 或 frames，screen_timeline 的 seqs")]) -> str:
         """取一条记录的全部内容：时间、来源、种类、payload（屏幕帧的 App、窗口、网址和屏幕上的全部文字；邮件、笔记的内容）、
-        附带的文件（截图、邮件原文）的指纹、这条记录的各个版本。"""
+        附带的文件（邮件原文；早期的屏幕帧带着截图）的指纹、这条记录的各个版本。
+        屏幕帧的截图：早期的帧在 blobs 里；之后的帧在 video 里（所在 MP4 段的 seq 和第几帧），刚截的帧还没压进 MP4 时 video 为空。"""
         return get(f"/v1/records/{seq}")
 
     @server.tool(annotations=READ_ONLY, structured_output=False)

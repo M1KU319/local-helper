@@ -91,17 +91,17 @@
 
 ### 这台 Mac 上的实测（2026-12-08，Screenpipe 0.4.58）
 
-Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 秒把新帧搬进 local-helper。分两段量：
+Screenpipe 用 launchd 常驻（只录屏幕，不录音），搬运器每 30 秒把新帧搬进 local-helper。分三段：
 
 - 20:26–21:09（43 分钟）：默认设置，截图 1920×1080，开着 MP4 压缩。
-- 21:09–21:17（8 分钟，一直在打字）：改成原尺寸 2560×1440，关掉 MP4 压缩，只留 7 天（见 [mac.md](mac.md) 第 7 步）。
+- 21:09–22:11：改成原尺寸 2560×1440，关掉 MP4 压缩，只留 7 天；每帧的 JPEG 传进文件库。下面的表在 21:09–21:17（一直在打字）量。
+- 22:11 起：打开 MP4 压缩（最高画质），文件库长期只存 MP4 段，见下一小节。
 
 一分钟里有非定时截图（点击、打字、切 App、画面变了）算“在用”，否则算“画面不动”（每 30 秒补一张）。
 
-**MP4 压缩**：每 5 分钟检查一次，放了 10 分钟以上的 JPEG 凑够 25 张（或放满 1 小时）就压成一段 HEVC（Mac 硬件编码），
-压完删 JPEG。按时发生：20:45 压了 32 帧，21:00 压了 36 帧。68 帧 JPEG 合计 21.1 MB（每帧 310 KB），
+**默认画质的 MP4**：20:45 压了 32 帧，21:00 压了 36 帧。68 帧 JPEG 合计 21.1 MB（每帧 310 KB），
 MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的关键帧（约 137 KB），其余只存变化。
-用同一条 ffmpeg 命令重压这 68 张原图，大小和 Screenpipe 压出来的一字节不差，下面 2560×1440 的 MP4 数就是这样算的。
+用同一条 ffmpeg 命令重压这 68 张原图，大小和 Screenpipe 压出来的一字节不差，下表 2560×1440 的 MP4 数就是这样算的。
 
 | 每小时 | 画面不动（1920，28 分钟） | 在用：设置、看网页（1920，13 分钟） | 在用：打字（2560，6 分钟） |
 |---|---|---|---|
@@ -113,16 +113,16 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 - 同一画面：1920×1080 是 286 KB，2560×1440 是 490 KB，大 1.7 倍。画面不动时 2560 的 JPEG 按 322 × 1.7 ≈ 550 KB 估。
 - `~/.screenpipe` 在 21:06 共 22 MB：数据库 10.6 MB（其中 WAL 2.9 MB）、还没压的 JPEG 10.3 MB（34 张）、MP4 1.1 MB（2 段）。
   数据库每帧约 60–65 KB（不算 WAL），`media` 模式下一直留着。
-- 截图存了两份时（21:09 以前），文件库这份就是上表的 JPEG。
+- 22:23 以前搬的帧，文件库里存的是每帧的 JPEG（上表的 JPEG 数）。
 
-按每天 10 小时，一年 ×365（2560×1440，现在的设置）：
+按每天 10 小时，一年 ×365（2560×1440，最高画质，现在的设置；MP4 每帧按下一小节实测的约 60 KB）：
 
 | | 画面不动 | 一直在打字 |
 |---|---|---|
-| 文件库（JPEG，长期） | 1,180 帧 × 550 KB ≈ 0.65 GB/天，约 240 GB/年 | 5,200 帧 × 498 KB ≈ 2.6 GB/天，约 0.95 TB/年 |
-| Screenpipe 截图（只留 7 天） | 约 4.5 GB 封顶 | 约 18 GB 封顶 |
+| 文件库（MP4 段，长期） | 1,180 帧 × 60 KB ≈ 71 MB/天，约 26 GB/年 | 5,200 帧 × 60 KB ≈ 0.31 GB/天，约 114 GB/年 |
+| Screenpipe 的图（JPEG 压完就删，MP4 留 7 天） | 约 0.5 GB 封顶 | 约 2.2 GB 封顶 |
 | Screenpipe 数据库（一直留） | 1,180 × 65 KB ≈ 77 MB/天，约 28 GB/年 | 5,200 × 65 KB ≈ 0.34 GB/天，约 120 GB/年 |
-| 对照：1920 + MP4 时 Screenpipe 的图 | 1,180 × 10 KB ≈ 12 MB/天，约 4 GB/年 | — |
+| 对照：文件库存每帧 JPEG（22:23 以前的做法） | 1,180 × 550 KB ≈ 0.65 GB/天，约 240 GB/年 | 5,200 × 498 KB ≈ 2.6 GB/天，约 0.95 TB/年 |
 
 - 21:09–21:17 的 64 帧里 1 帧被扣下截图只存字（设了不录的窗口后才有，见下面“隐私”）。
 - CPU：Screenpipe 在 2560、打字时 8 分钟用了 24 秒，约占一个核的 5%（1920、画面不动时约 2.2%）；搬运器约 0.05%。
@@ -160,11 +160,44 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
   搜“CoreWeave”：含它的 86 帧（21:15–21:37）按关键词命中 4 段；一帧一条时是 86 条。
 - 秘书的 `screen_timeline` 一小时（20:45–21:45，292 帧）：13 段，2,289 字。同一小时 `/v1/records` 原样是 199 万字。
 
+### MP4 段：这台 Mac 上的实测（2026-12-08 22:11 起）
+
+**Screenpipe 怎么压**（0.4.58 源码 `snapshot_compaction.rs`、`compaction_encoder.rs`，和它的库表、日志对过）：
+
+- 每 5 分钟查一次（启动后先等 1 分钟）。只压放了 10 分钟以上的 JPEG，按显示器、按时间排好，100 张一段（机器过热时 50 张）。
+  不够 25 张先不压，除非最早那张已经放了 1 小时。只在插电、没锁屏、没睡眠时压。
+- 编码：Mac 硬件 HEVC（`hevc_videotoolbox`，`--video-quality max` 对应 `-q:v 85`），每 25 帧一张关键帧，没有 B 帧；
+  硬件编码不能用时改软件 H.264。分段 MP4（`frag_keyframe+empty_moov`），可以从管道直接读。
+- 一段的画面尺寸 = 段里第一张的尺寸，尺寸不同的张会被缩放成它。22:12 那段前 42 张 1920、后 58 张 2560，整段是 1920×1080。
+- 帧率 = 张数 ÷ 首尾相隔的秒数，最小 0.1，第 k 张放在第 k÷帧率 秒。取帧按解码顺序数第几张，不靠时间戳（Screenpipe 自己也这样取）。
+- 顺序：ffmpeg 写完 MP4、正常退出 → 登记这一段（`video_chunks` 加一行）→ 一个事务里把这些帧指向它
+  （`frames.video_chunk_id`、`offset_index`，`snapshot_path` 清空）→ 删 JPEG。一段压完才压下一段。所以有帧指向的段就是写完的。
+- Screenpipe 自己的 MP4 留 7 天（`--retention-mode media`）；文件库里那份一直留。
+
+**打开压缩**：21:09–22:11 关着压缩，积了 309 张 JPEG。22:12:49 第一轮压成 3 段（每段 100 张，每段 6–15 秒），剩 9 张等凑够 25 张；
+22:23 压了 38 张（21:59–22:13 截的，截下后 10–24 分钟压好）。搬运器 30 秒内把压好的段搬进文件库。
+
+| 段 | 截图时间 | 张数 | 尺寸 / 画质 | MP4 每帧 | 原 JPEG 每帧 | 小几倍 | SSIM 平均（最低） | PSNR 平均 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 20:26–20:34 | 32 | 1920 / 默认 | 20 KB | 303 KB | 15 | 0.981（0.975） | 45.6 dB |
+| 2 | 20:35–20:49 | 36 | 1920 / 默认 | 12.5 KB | 303 KB | 24 | 0.983（0.980） | 41.0 dB |
+| 3 | 20:50–21:16 | 100 | 1920（混 2560）/ 最高 | 48 KB | 408 KB | 8.4 | 0.997（0.996） | 49.1 dB |
+| 4 | 21:16–21:30 | 100 | 2560 / 最高 | 62.5 KB | 473 KB | 7.6 | 0.998（0.998） | 50.8 dB |
+| 5 | 21:30–21:59 | 100 | 2560 / 最高 | 42 KB | 494 KB | 11.7 | 0.998（0.998） | 50.8 dB |
+| 6 | 21:59–22:13 | 38 | 2560 / 最高 | 62.6 KB | 586 KB | 9.4 | 0.997（0.996） | 49.0 dB |
+
+- 比法：这 406 帧的原 JPEG 都在文件库里（22:23 以前搬的帧带着图）。从 MP4 逐帧取出，和原图比 SSIM、PSNR（段 3 先把原图缩到 1920）。
+- 对帧：每一帧都再和前后相邻的原图比。406 帧里，相邻原图的 SSIM 从没比正确那张高出 0.001；
+  “相邻的一样高”只出现在前后两张几乎一样时（画面不动、30 秒补拍）。没有错位。
+- 看字：段 4 的一帧，取出来和原 JPEG 并排放大看，界面上最小的灰字（中英文，约 11 像素高）一样清楚。
+- 取一帧（管道读 MP4、`select=eq(n,N)`、出 JPEG `-q:v 2`，约 500 KB）：段 4（2560，100 张）第 0 张 0.09 秒、第 50 张 0.19 秒、第 99 张 0.25 秒；
+  越靠后越慢（要从头解码），一段最多 100 张。试过硬件解码，不更快。
+
 ## 二、要做的东西
 
 ### 记录格式
 
-搬运器把 Screenpipe 的每一帧发成一条记录：
+搬运器发两种记录。Screenpipe 的每一帧发成一条 `screen.frame`，不带图：
 
 ```json
 {
@@ -178,8 +211,7 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
     "text_source": "accessibility",
     "display": "monitor_3", "trigger": "visual_change", "screenpipe_frame_id": 11,
     "width": 2560, "height": 1440
-  },
-  "blobs": [{"sha256": "…", "role": "original", "mime": "image/jpeg", "name": "monitor_3-1796761630469.jpg"}]
+  }
 }
 ```
 
@@ -187,11 +219,38 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 - `ext_id` 用“显示器-毫秒时间”，重传不会重复。`screenpipe_frame_id` 是这一帧在 Screenpipe 里的编号，
   用它可以回 Screenpipe 取更多东西（比如 `/frames/{编号}/text`：每个词和它在屏幕上的位置）。
 - `trigger`：Screenpipe 为什么截这一张（`visual_change` 画面变了、`idle` 定时补一张、`click`、`key_press`、`manual` 等）。
-- `width`、`height`：截图的像素尺寸，从 JPEG 文件头读。
-- Screenpipe 扣下了截图的帧（见下面“隐私”）只记字：`blobs` 为空，`width`、`height` 为 `null`。
+- `width`、`height`：截图的像素尺寸。截图还是 JPEG 时读 JPEG 文件头；搬的时候已经压进 MP4（搬运器停过 10 分钟以上）时读 MP4 的。
+- Screenpipe 扣下了截图的帧（见下面“隐私”）只记字：`width`、`height` 为 `null`，也不在任何 MP4 段里。
+- 2026-12-08 22:23 以前搬的帧自己带着图（`blobs` 里一张 JPEG；20:14–20:22 试跑的 94 帧是 WebP）。
 - Screenpipe 不记 bundle id，记录里就没有。
 - iPhone 上自己截的图还是用 `screenshot`（见 [protocol.md](protocol.md)），每张单独建索引；
   `screen.frame` 是自动连拍，按片段建索引。
+
+Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的文件：
+
+```json
+{
+  "source": "mac:screen",
+  "kind": "screen.video",
+  "ext_id": "compact_monitor_3_1796768606887",
+  "t_event_ms": 1796767172060,
+  "t_event_end_ms": 1796768006242,
+  "payload": {
+    "video_chunk": {"id": 6, "file_path": "/Users/li/.screenpipe/data/data/2026-12-08/compact_monitor_3_1796768606887.mp4",
+                    "device_name": "monitor_3", "fps": 0.1, "sync_id": null, "machine_id": null, "synced_at": null,
+                    "cloud_blob_id": null, "evicted_at": null},
+    "frames": [{"ext_id": "monitor_3-1796767172060", "screenpipe_frame_id": 374,
+                "timestamp": "2026-12-08T21:59:32.060667+00:00", "offset_index": 0}, …]
+  },
+  "blobs": [{"sha256": "…", "role": "original", "mime": "video/mp4", "name": "compact_monitor_3_1796768606887.mp4"}]
+}
+```
+
+- `ext_id`：MP4 的文件名（去掉 `.mp4`），Screenpipe 用“显示器 + 压的时刻”起名。起止时间是段里第一帧和最后一帧的时间。
+- `video_chunk`：Screenpipe `video_chunks` 表里这一段的全部字段，原样。
+- `frames`：段里每一帧：`ext_id`（对上 `screen.frame`）、Screenpipe 的帧编号和时间、`offset_index`（在 MP4 里按解码顺序是第几帧，从 0 数）。
+- 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。
+- 改版时把 Screenpipe 里已有的 6 段都搬了，其中的帧文件库里 JPEG 和 MP4 各有一份。
 
 ### 1. 屏幕记录：Screenpipe + 搬运器
 
@@ -201,13 +260,20 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 
 - 什么时候截：切换 App、点击、打字停下、画面变了时截一张；画面不动时插电情况下每 30 秒补一张。
 - 文字：先从 App 里直接读（辅助功能接口），读不到再用识别（中文 + 英文）。
-- 记下 App、窗口标题、浏览器网址，截图存成原尺寸 JPEG（2560×1440，质量 80），其余存 SQLite + Parquet。
-- 截图只留 7 天，给搬运器补传；长期那一份在 local-helper 文件库。它自带的“JPEG 压进 MP4”关掉了（理由见 [mac.md](mac.md) 第 7 步）。
+- 记下 App、窗口标题、浏览器网址，截图先存成原尺寸 JPEG（2560×1440，质量 80），其余存 SQLite + Parquet。
+- JPEG 放满 10 分钟后压进 MP4 段（HEVC，最高画质），压完删 JPEG，做法和实测见第一节。MP4 只留 7 天，长期那一份在 local-helper 文件库。
 - 本机接口 `http://127.0.0.1:3030`，要令牌（`screenpipe auth token`）。
 
-**搬运器**（`collectors/screenpipe.py`）：每 30 秒问一次 Screenpipe 有没有新帧
-（`/raw_sql` 查 `frames` 表里编号更大的），每帧取文字（`/frames/{编号}/context`）和截图（`/frames/{编号}`），
-按上面的格式上传。书签（搬到第几帧）存在服务器上，和记录同时生效；Screenpipe 或服务器不在时等下一轮再搬。
+**搬运器**（`collectors/screenpipe.py`）：每 30 秒问一次 Screenpipe（`/raw_sql`）：
+
+- 新帧（`frames` 表里编号更大的）：取文字（`/frames/{编号}/context`），截图还是 JPEG 时取来（`/frames/{编号}`）只读宽高，发 `screen.frame`。
+- 写完的 MP4 段（`video_chunks` 表里编号更大、有帧指向的）：取 MP4（`/frames/preview-media/{段编号}`）和段里每一帧是第几帧，发 `screen.video`。
+  没帧指向、后面又有写完的段，是 Screenpipe 压失败留下的，跳过并在日志里记一句。
+- 书签（搬到第几帧、第几段）存在服务器上，和记录同时生效；Screenpipe 或服务器不在时等下一轮再搬。
+- 已经压进 MP4 的帧不向 Screenpipe 要图：它从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数。
+
+**读图**：`GET /v1/frames/{seq}/image`（读令牌）。帧自己带着图（22:23 以前的）就原样给；否则从它所在的 MP4 段里用 ffmpeg 取出那一帧，给 JPEG。
+刚截的帧还没压进 MP4（10 分钟到 1 小时）、或者截图被扣下了：404。`/v1/records/{seq}` 里屏幕帧另有 `video`：所在的段（`seq`、`ext_id`、MP4 的指纹）和第几帧。
 
 **隐私**：Screenpipe 自带下面这些开关（`screenpipe record --help`）。
 
@@ -218,7 +284,7 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 | `--ignore-incognito-windows` | 不录浏览器无痕窗口 | 开 |
 | `--use-pii-removal` | 去掉文字里的个人信息（具体去哪些没核实） | 开 |
 | `--async-pii-redaction`、`--async-image-pii-redaction` | 事后再把文字、图片里的个人信息抹掉 | 关 |
-| `--disable-keyboard-capture`、`--disable-clipboard-capture` | 不存打字内容、剪贴板内容 | 开（都不存） |
+| `--disable-keyboard-capture`、`--disable-clipboard-capture` | 不存按键、打字、剪贴板事件 | 开（见下面第三条） |
 | `--pause-on-drm-content` | 看 Netflix 这类受保护的内容时暂停 | 关 |
 | `--schedule-rule` | 只在某些时段录 | 没设（全天录） |
 | `--retention-days`、`--retention-mode` | 过 N 天删 Screenpipe 自己的旧数据 | 7 天，`media`（只删图） |
@@ -228,6 +294,8 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
   21:09–21:17 打字时 64 帧里有 1 帧这样。
 - 验证（2026-12-08 21:09）：打开“密码”App 在前台的 13 秒里，没有新帧，也没有“切到这个 App”的事件；
   它开着时截的一张图里没有它的窗口。不录时它不写日志（只在调试级别写）。
+- 关了打字和剪贴板记录后，`ui_events` 里只有点击、滚动、切 App、切窗口（2026-12-08 22:20 查：186 条，没有按键、打字、剪贴板）。
+  但切 App、切窗口时会记下当时焦点输入框里的内容（`element_value`）；输入框里已经打出来的字也在屏幕上，照样进帧的文字和 `elements`。
 
 暂停：停掉 `com.screenpipe.agent`（命令见 mac.md 第 7 步）。
 
@@ -244,7 +312,7 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
   全文和向量不再一帧一条，改成一段一条（`kind` 写 `screen.segment`）。切法改了就改 `SEGMENTER`，三个一起清空重放。
 - 每一帧和它的原文字照样留在总账里，`/v1/records?kind=screen.frame` 上能翻到每一张。
 - 读接口：`GET /v1/segments`（某段时间的片段，带 `freshness`）；`/v1/search` 的片段结果里，`t_event` 到 `t_end` 是起止时间，
-  另有 `app`、`window`、`url` 和每一帧的编号 `frames`（拿去 `/v1/records/{seq}` 取那一帧和它的截图）。
+  另有 `app`、`window`、`url` 和每一帧的编号 `frames`（拿去 `/v1/records/{seq}` 取那一帧，`/v1/frames/{seq}/image` 取它的图）。
 - Screenpipe 自己有没有现成的分段：它有 `activity_intervals` / `activity_tasks` 表，但是空的（要接它的 AI 管道才填）；
   `/activity-summary` 只给一段时间里每个 App 的总分钟数和几句关键文字，没有帧列表；`frames` 表里每帧有 `content_hash`、`simhash`，只管单帧。
   所以片段自己切。
@@ -264,7 +332,7 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 
 ### 4. 删除规则（服务器）
 
-- Screenpipe 那一份截图只留 7 天（`--retention-days 7 --retention-mode media`，已配）。它的数据库一直留着，量见第一节 Mac 实测。
+- Screenpipe 那一份图（JPEG 压完就删，MP4 段）只留 7 天（`--retention-days 7 --retention-mode media`，已配）。它的数据库一直留着，量见第一节 Mac 实测。
 - local-helper 这边可以设：某些 App 的截图过 N 天删掉图片只留文字；删掉某一段时间。
 - 总账只增不改，所以“删除”是追加一条删除记录，再删掉对应的图片文件；投影器看到后把相关的索引也删掉。
 
@@ -272,6 +340,7 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 
 1. 在 Mac 上把项目跑起来，31 项测试通过（见 [mac.md](mac.md)）。**已完成（2026-12-08）。**
 2. 屏幕记录：装 Screenpipe（只录屏幕）+ 搬运器，都用 launchd 常驻；截图原尺寸、只在文件库长期留一份；不录密码管理器。**已完成（2026-12-08）**，实测见第一节。
-3. 片段投影器（同时让全文和向量投影器不再一帧一条，改成一段一条）。**已完成（2026-12-08）**，实测见第一节最后一小节。
-4. 看图描述和总结。
-5. 删除规则。
+3. 片段投影器（同时让全文和向量投影器不再一帧一条，改成一段一条）。**已完成（2026-12-08）**，实测见第一节。
+4. 截图长期只存 Screenpipe 压好的 MP4 段，读图从 MP4 里取帧。**已完成（2026-12-08）**，实测见第一节最后一小节。
+5. 看图描述和总结。
+6. 删除规则。

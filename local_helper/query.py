@@ -69,7 +69,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment）：t_event 是开始时间，另给 t_end、app、window、url
-    和这段里每一帧的编号 frames（拿去 /v1/records/{seq} 取那一帧和它的截图）。
+    和这段里每一帧的编号 frames（拿去 /v1/records/{seq} 取那一帧，/v1/frames/{seq}/image 取它的图）。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -269,8 +269,32 @@ def get_record(conn: Connection, seq: int) -> dict | None:
         " WHERE source_id = %s AND kind = %s AND ext_id = %s ORDER BY t_captured DESC, seq DESC",
         (rec["source"], rec["kind"], rec["ext_id"])).fetchall()
     rec["is_current"] = rec["versions"][0]["seq"] == seq
+    if rec["kind"] == FRAME:
+        rec["video"] = frame_video(conn, rec["source"], rec["ext_id"])
     rec["freshness"] = freshness(conn, [rec["source"]])
     return rec
+
+
+def frame_video(conn: Connection, source: str, ext_id: str) -> dict | None:
+    """这一帧的图在哪个 MP4 段的第几帧（screen_video 投影）。还没压进 MP4、或者 Screenpipe 扣下了截图：None。"""
+    return conn.execute(
+        "SELECT video_seq AS seq, video_ext_id AS ext_id, offset_index, sha256 FROM screen_frame_video"
+        " WHERE source_id = %s AND frame_ext_id = %s", (source, ext_id)).fetchone()
+
+
+def frame_image(conn: Connection, seq: int) -> dict | None:
+    """一帧的图从哪儿取。不是屏幕帧：None。
+    {"blob": {sha256, mime, byte_size}}：老帧，记录自己带着图（JPEG，最早的试跑是 WebP）；
+    {"video": {...}}：在 MP4 段里；{}：还没有图。"""
+    rec = conn.execute("SELECT source_id, kind, ext_id FROM records WHERE seq = %s", (seq,)).fetchone()
+    if not rec or rec["kind"] != FRAME:
+        return None
+    blob = conn.execute("SELECT rb.sha256, b.mime, b.byte_size FROM record_blobs rb JOIN blobs b USING (sha256)"
+                        " WHERE rb.record_seq = %s AND rb.role = 'original'", (seq,)).fetchone()
+    if blob:
+        return {"blob": blob}
+    video = frame_video(conn, rec["source_id"], rec["ext_id"])
+    return {"video": video} if video else {}
 
 
 def list_series(conn: Connection) -> list[dict]:

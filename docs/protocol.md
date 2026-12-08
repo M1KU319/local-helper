@@ -118,6 +118,15 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 | 手动记一笔 | `iphone:manual` | `note` | `text` | |
 | 邮件 | `mail:<地址>` | `email` | 由服务器上的采集器产生 | 整封邮件的原始字节 |
 
+### Mac 屏幕（由 Mac 上的 Screenpipe 搬运器产生）
+
+| 数据 | source | kind | payload | 文件 |
+|---|---|---|---|---|
+| 一帧屏幕 | `mac:screen` | `screen.frame` | `app`、`window`、`url`、`text`、`text_source`、`display`、`trigger`、`screenpipe_frame_id`、`width`、`height` | 不带（图在 `screen.video` 里）。2026-12-08 22:23 以前的帧带一张 JPEG |
+| 一个 MP4 段 | `mac:screen` | `screen.video` | `video_chunk`（Screenpipe 给这一段的全部字段）、`frames`（每一帧的 `ext_id` 和它是 MP4 的第几帧 `offset_index`） | MP4（`video/mp4`） |
+
+`ext_id`：一帧是“显示器-毫秒时间”，一段是 MP4 的文件名。`screen.frame` 按片段进检索；`screen.video` 不进检索。字段说明见 [screen-capture.md](screen-capture.md)。
+
 ### 新增一种数据
 
 App 直接用一个新的 `kind` 上传即可，服务器不用改。它会原样进日志；
@@ -131,7 +140,9 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。它会原�
 | `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
 | `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
-| `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间 |
+| `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧） |
+| `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧 |
+| `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4 时 404 |
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总 |

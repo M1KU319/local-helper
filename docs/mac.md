@@ -3,7 +3,7 @@
 全部直接跑在 Mac 上：Homebrew 装数据库和 Ollama，项目用 Python 虚拟环境。
 
 > 2026-12-08 在这台 Mac（M4，16 GB）上照着跑通了：
-> PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，33 项测试全部通过，建表、接口、投影器都真跑过。
+> PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，37 项测试全部通过，建表、接口、投影器都真跑过。
 > 接口、投影器、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
 
 **1. 装 Python 和数据库**
@@ -35,7 +35,7 @@ cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
-python -m pytest -q                 # 应该是 33 passed
+python -m pytest -q                 # 应该是 37 passed（测试要用 ffmpeg，第 7 步装）
 ```
 
 **4. 写设置文件**
@@ -96,6 +96,8 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 - 改了代码后重启一个：`launchctl kickstart -k gui/$(id -u)/local-helper.api`
 - 三个任务都直接启动 Python，由 python-dotenv（随 `uvicorn[standard]` 装上）读 `.env`，不经过 shell：
   项目在“桌面”文件夹里，系统不让 launchd 启动的 `/bin/sh` 读桌面；Python 在这台 Mac 上已经有“桌面文件夹”权限。
+- 接口（读图）和搬运器（读 MP4 的宽高）要调 Homebrew 的 ffmpeg / ffprobe：它们的配置里把 `PATH` 设成先找 `/opt/homebrew/bin`
+  （launchd 默认只给 `/usr/bin:/bin:/usr/sbin:/sbin`）。改了 `.plist` 要先 `bootout` 再 `bootstrap` 才生效，`kickstart` 不重读配置。
 - 装的时候系统会通知“python can run in the background”。这些任务在“系统设置 → 通用 → 登录项与扩展”里，关掉开关就不再启动。
 
 **7. 屏幕记录：Screenpipe**
@@ -114,19 +116,24 @@ HOMEBREW_NO_ANALYTICS=1 brew install ffmpeg
 mkdir -p ~/.local/screenpipe && curl -L https://github.com/screenpipe/screenpipe/releases/download/cli-latest/screenpipe-0.4.58-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/screenpipe
 # Screenpipe 在自己旁边找 ffmpeg；找不到会自己去网上下载，所以指向 Homebrew 的
 ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/homebrew/bin/ffprobe ~/.local/screenpipe/bin/ffprobe
-# 用它自带的命令装成 LaunchAgent（写 ~/Library/LaunchAgents/com.screenpipe.agent.plist）；改参数就再运行一次这条
-~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode media --disable-snapshot-compaction --ignored-windows Passwords:: --ignored-windows Keychain::"
+# 用它自带的命令装成 LaunchAgent（写 ~/Library/LaunchAgents/com.screenpipe.agent.plist 并启动）；改参数就再运行一次这条
+~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode media --ignored-windows Passwords:: --ignored-windows Keychain::"
 ```
 
 | 参数 | 作用 |
 |---|---|
 | `--disable-audio`、`--disable-telemetry` | 只录屏幕，不录音；不发统计 |
 | `--language chinese --language english` | 识别中文和英文 |
-| `--video-quality max` | 截图按屏幕原尺寸存（2560×1440）。默认 `balanced` 会缩到宽 1920 |
-| `--retention-days 7 --retention-mode media` | 截图只留 7 天（给搬运器补传的余量），过期删图；数据库里的字和时间线不删 |
-| `--disable-snapshot-compaction` | 不把 JPEG 压进 MP4。Homebrew 的 ffmpeg 9.1 去掉了 `-vsync`，Screenpipe 从 MP4 里取不出帧，搬运器补传会失败 |
+| `--video-quality max` | 截图按屏幕原尺寸存（2560×1440），压 MP4 用最高画质（HEVC `-q:v 85`）。默认 `balanced` 会缩到宽 1920 |
+| `--retention-days 7 --retention-mode media` | Screenpipe 自己的图（MP4 段）只留 7 天（给搬运器补传的余量），过期删图；数据库里的字和时间线不删 |
 | `--ignored-windows Passwords::`、`Keychain::` | 不录“密码”App 和“钥匙串访问”。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
 
+- JPEG 压进 MP4（snapshot compaction）开着：截图放满 10 分钟后压成 MP4 段，删掉 JPEG，搬运器把 MP4 段搬进文件库。
+  Screenpipe 自己从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数，所以它的 `/frames/{编号}` 对压过的帧取不出图；
+  local-helper 自己调 ffmpeg 取，不靠它。
+- 命令行参数会写进 `~/.screenpipe/store.bin`（`settings` 里），去掉参数不会恢复默认。2026-12-08 22:11 打开压缩时，
+  先停 Screenpipe，把里面的 `"disableSnapshotCompaction": true` 改成 `false`，再运行上面那条 `service install`。
+  确认：日志里有 `snapshot compaction worker started` 和 `snapshot compaction encoder: hevc_videotoolbox (hardware)`。
 - 设了不录的窗口后，截图那一刻画面正在变，Screenpipe 会扣下这张截图，只存字（日志里是 `window-filtered screenshot withheld`）。
   搬运器把这种帧照样搬进总账，只是没有图。
 - `/Applications` 里没有第三方密码管理器。装了 1Password、Bitwarden 等，就照样加一个 `--ignored-windows 名字::`。
@@ -155,8 +162,8 @@ SCREENPIPE_TOKEN=...
 
 | 位置 | 是什么 |
 |---|---|
-| `~/.screenpipe/data/data/<日期>/<毫秒>_m<显示器>.jpg` | 截图（JPEG，2560×1440，质量 80），留 7 天 |
-| `~/.screenpipe/data/data/<日期>/compact_monitor_3_*.mp4` | 2026-12-08 20:26–20:50 的 68 帧（关掉压缩前压的），7 天后删 |
+| `~/.screenpipe/data/data/<日期>/<毫秒>_m<显示器>.jpg` | 刚截的图（JPEG，2560×1440，质量 80），压进 MP4 后删 |
+| `~/.screenpipe/data/data/<日期>/compact_monitor_<显示器>_<毫秒>.mp4` | MP4 段（HEVC，一段 25–100 帧），7 天后删 |
 | `~/.screenpipe/storage/<编号>/index.sqlite` 和 `payloads/` | 数据库：每帧的时间、App、窗口、网址、文字、界面元素和位置（SQLite + Parquet），一直留着 |
 | `~/.screenpipe/screenpipe.<日期>.0.log` | 日志 |
 

@@ -26,10 +26,11 @@
 
 ## 跑测试
 
-需要带 pgvector 的 PostgreSQL，装法见 [docs/mac.md](docs/mac.md)。
+需要带 pgvector 的 PostgreSQL 和 ffmpeg，装法见 [docs/mac.md](docs/mac.md)。
 
 ```bash
 . .venv/bin/activate
+export PATH=/opt/homebrew/bin:$PATH   # 测试要调 ffmpeg
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
 python -m pytest -q
 ```
@@ -45,6 +46,7 @@ python -m pytest -q
 | `local_helper/projections/` | 投影器框架和各个投影器 |
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
+| `local_helper/video.py` | 从 MP4 段里取一帧（调 ffmpeg） |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `.mcp.json`，Qwen Code 和 Claude Code 都读它 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
@@ -62,8 +64,8 @@ python -m pytest -q
 
 ## 现在做到哪了
 
-- 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器）；秘书（Qwen Code + 只读工具）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
+- 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4）、邮件采集器、检索（关键词 + 按意思）、状态；
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段）；秘书（Qwen Code + 只读工具）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
 ## 这台机器

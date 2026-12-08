@@ -11,6 +11,7 @@
   GET  /v1/search                   检索
   GET  /v1/records  /v1/records/{seq}   时间线 / 单条记录
   GET  /v1/segments                 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧
+  GET  /v1/frames/{seq}/image       一帧屏幕的图：老帧给它自带的 JPEG，新帧从它所在的 MP4 段里取
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
@@ -29,11 +30,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, auth, ingest, query
+from . import __version__, auth, ingest, query, video
 from .blobstore import BlobStore, blob_key, make_blobstore
 from .config import Settings
 from .db import make_pool
@@ -277,6 +278,23 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         if not rec:
             raise HTTPException(404, "没有这条记录")
         return rec
+
+    @app.get("/v1/frames/{seq}/image")
+    def get_frame_image(seq: int, _c: Caller = Depends(need("read"))):
+        with pool.connection() as conn:
+            where = query.frame_image(conn, seq)
+        if where is None:
+            raise HTTPException(404, "没有这一帧屏幕记录")
+        if "blob" in where:
+            b = where["blob"]
+            return StreamingResponse(store.iter_bytes(blob_key(b["sha256"])), media_type=b["mime"],
+                                     headers={"content-length": str(b["byte_size"])})
+        if "video" in where:
+            v = where["video"]
+            return Response(video.frame_jpeg(store.get_bytes(blob_key(v["sha256"])), v["offset_index"]),
+                            media_type="image/jpeg")
+        raise HTTPException(404, "这一帧还没有图：Screenpipe 把截图放满 10 分钟才压进 MP4 段，搬运器随后上传；"
+                                 "或者截图被 Screenpipe 扣下了（设了不录的窗口）")
 
     @app.get("/v1/blobs/sha256:{sha}")
     def get_blob(sha: str, _c: Caller = Depends(need("read"))):
