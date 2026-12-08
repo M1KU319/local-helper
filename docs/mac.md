@@ -1,32 +1,10 @@
 # 在 Mac 上跑起来
 
-有两种方式，选一种就行：
+全部直接跑在 Mac 上：Homebrew 装数据库和 Ollama，项目用 Python 虚拟环境。
 
-- **方式一：用 Docker Desktop。** 最省事，数据库、接口、投影器一条命令全起来。
-- **方式二：不用 Docker。** 用 Homebrew 装数据库，直接在 Mac 上跑。屏幕记录（Screenpipe）本来就要直接跑在 Mac 上（要录屏权限），所以这种方式更顺手。
-
-> 现在用的是**方式二**。2026-12-08 在这台 Mac（M4，16 GB）上照着跑通了：
+> 2026-12-08 在这台 Mac（M4，16 GB）上照着跑通了：
 > PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，33 项测试全部通过，建表、接口、投影器都真跑过。
-> 方式一（Docker）**还没有真跑过**。
-> 接口、投影器、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），关掉终端也不停。
-
-## 方式一：Docker Desktop
-
-先装好 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（或者 OrbStack），然后：
-
-```bash
-cd local-helper
-cp .env.example .env            # 打开 .env，把 POSTGRES_PASSWORD 改成别的（只用字母和数字）
-docker compose up -d --build    # 第一次要下载镜像，几分钟
-docker compose exec api local-helper status
-```
-
-- 接口地址：`http://127.0.0.1:8080`
-- 文件存在 `./data/archive`；数据库存在 Docker 的 `pgdata` 卷里。
-- 向量模型：在 Mac 上直接装 [Ollama](https://ollama.com) 应用（Docker 里用不了 Mac 的显卡），
-  `.env` 里写 `LOCAL_HELPER_EMBED_URL=http://host.docker.internal:11434/v1`。详见 [local-embedding.md](local-embedding.md)。
-
-## 方式二：不用 Docker
+> 接口、投影器、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
 
 **1. 装 Python 和数据库**
 
@@ -66,17 +44,7 @@ python -m pytest -q                 # 应该是 33 passed
 cp .env.example .env
 ```
 
-打开 `.env`，在最后加上：
-
-```bash
-LOCAL_HELPER_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper
-LOCAL_HELPER_BLOB_DIR=./data/archive
-# 用 Mac 上的 Ollama 算向量时：
-# LOCAL_HELPER_EMBED_URL=http://127.0.0.1:11434/v1
-# LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:8b
-# LOCAL_HELPER_EMBED_DIM=1024
-```
-
+里面已经写好数据库、文件库和向量模型（第 8 步的 Ollama）的地址。
 `.env` 不会被提交到 git（已经写在 `.gitignore` 里），密钥可以放这里。
 
 **5. 启动**
@@ -200,6 +168,22 @@ SCREENPIPE_TOKEN=...
 | 辅助功能 | 直接从 App 里读字（比识别准），读窗口标题 | 只靠识别图里的字 |
 
 麦克风不用给（已关掉录音）。
+
+**8. 向量模型：Ollama**
+
+向量模型 `qwen3-embedding:0.6b`（639 MB，1024 维）用 Ollama 跑在这台 Mac 上，全部用 GPU。
+
+```bash
+HOMEBREW_NO_ANALYTICS=1 brew install ollama
+brew services start ollama          # 登录时自动启动，只听 127.0.0.1:11434
+ollama pull qwen3-embedding:0.6b
+local-helper embed-check            # 先读进 .env（第 5 步的两行）
+```
+
+- `.env` 里的 `LOCAL_HELPER_EMBED_URL`、`LOCAL_HELPER_EMBED_MODEL` 已在 `.env.example` 里写好。改了以后重启投影器和接口才生效。
+- 停：`brew services stop ollama`；启：`brew services start ollama`；看状态：`brew services info ollama`、`ollama ps`。
+- 日志 `/opt/homebrew/var/log/ollama.log`，模型文件在 `~/.ollama/models`。
+- 实测（2026-12-08）：小测验 4/4，每秒约 4,700 字；模型加载后约 0.9 GB，空闲 5 分钟卸载。详见 [local-embedding.md](local-embedding.md)。
 
 ## Mac 睡着了会怎样
 

@@ -20,7 +20,7 @@ Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺
 | 日志（账本） | 每条记录的每个版本，带三个时间、来源、设备、内容指纹 | PostgreSQL |
 | 时间序列 | 心率、步数、定位点、每小时每个 App 的使用时长 | PostgreSQL + TimescaleDB（按周分块，30 天后压缩） |
 | 全文检索 | 所有带文字的记录 | PostgreSQL 的 GIN 索引，词由程序切好 |
-| 向量 | 文字切成小段后的向量 | PostgreSQL + pgvector（HNSW 索引）；向量用 OpenAI 或你自己电脑上的模型算 |
+| 向量 | 文字切成小段后的向量 | PostgreSQL + pgvector（HNSW 索引）；向量由这台 Mac 上的 Ollama（`qwen3-embedding:0.6b`）算 |
 | 事件 | 字段固定的结构化记录 | PostgreSQL |
 
 日志和对象存储是唯一的事实来源。其余四种都是从日志“投影”出来的，可以随时清空重建。
@@ -36,40 +36,37 @@ Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺
 
 ## 启动
 
-在 Mac 上（用 Docker，或者不用 Docker 直接装）：见 [docs/mac.md](docs/mac.md)。下面是用 Docker 的做法。
+直接跑在 Mac 上：Homebrew 装 PostgreSQL + pgvector 和 Ollama，接口、投影器、搬运器由 launchd 常驻。
+完整步骤见 [docs/mac.md](docs/mac.md)。装好以后：
 
 ```bash
-cp .env.example .env          # 改掉里面的密码
-docker compose up -d --build
-docker compose exec api local-helper pair-code      # 生成配对码，给 iPhone App 用
-docker compose exec api local-helper status
+. .venv/bin/activate
+set -a; . ./.env; set +a
+local-helper migrate
+local-helper pair-code      # 生成配对码，给 iPhone App 用
+local-helper status
 ```
 
 可选部分：
 
-```bash
-docker compose --profile mail up -d   # 邮件采集器（先在 .env 里填邮箱和令牌）
-docker compose --profile s3 up -d     # 对象存储（先在 .env 里把文件存储切到 s3）
-```
+- 邮件采集器：在 `.env` 里填邮箱和令牌，运行 `python -m collectors.imap_mail imap`。
+- 对象存储：在 `.env` 里把文件存储切到 `s3`，填任何兼容 S3 的服务（比如 SeaweedFS）的地址和密钥。
 
 ### 按意思找：接一个向量模型
 
-不接也能用，只是检索只按关键词。接本地模型（比如 Ollama 里的 `qwen3-embedding:8b`）只要在 `.env` 里写三行：
+不接也能用，只是检索只按关键词。这台 Mac 用 Ollama 跑 `qwen3-embedding:0.6b`，`.env` 里写两行：
 
 ```bash
-LOCAL_HELPER_EMBED_URL=http://host.docker.internal:11434/v1
-LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:8b
-LOCAL_HELPER_EMBED_DIM=1024
+LOCAL_HELPER_EMBED_URL=http://127.0.0.1:11434/v1
+LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
 ```
 
-然后 `docker compose exec worker local-helper embed-check` 试一下。对模型的要求、推荐哪个、换模型和模型机器关机时会怎样，
-见 [docs/local-embedding.md](docs/local-embedding.md)。
+然后 `local-helper embed-check` 试一下。装法、实测数字、换模型和 Ollama 停了会怎样，见 [docs/local-embedding.md](docs/local-embedding.md)。
 
 ### 让手机连上
 
-接口默认只监听服务器本机的 8080 端口。用 Tailscale 这类组网工具把手机和服务器连成私有网络后，
-把 `docker-compose.yml` 里的 `127.0.0.1:8080:8080` 改成 `<服务器的组网地址>:8080:8080`。
-不要把这个端口暴露到公网。
+接口只监听本机的 8090 端口（`launchd/local-helper.api.plist` 里的 `--host 127.0.0.1`）。用 Tailscale 这类组网工具把手机和 Mac 连成私有网络后，
+把 `--host` 改成 Mac 的组网地址。不要把这个端口暴露到公网。
 
 ## 常用命令
 
@@ -124,14 +121,13 @@ python -m pytest -q
 - 接口、投影器用 launchd 常驻。
 - 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把新帧搬进总账，屏幕上出现过的字能搜到。
 - 秘书在真跑：Qwen Code 通过 4 个只读工具（`local_helper/mcp_server.py`，登记在 `.mcp.json`）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
+- 向量模型：Ollama 0.40.21 + `qwen3-embedding:0.6b`（1024 维）。`embed-check` 小测验 4/4，每秒约 4,700 字，见 [docs/local-embedding.md](docs/local-embedding.md)。
 
 还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：
 
-- `docker-compose.yml`（那里没有可用的 Docker；语法用 `docker compose config` 检查过）。
 - 建表脚本里把时间序列表交给 TimescaleDB 分块和压缩的那一段（那里装不了 TimescaleDB；函数签名对照过 2.32.1 的源码）。没有 TimescaleDB 时它是一张普通表，上面的数字就是普通表的成绩。
 - 连接真实邮箱的 IMAP 取信（用一个假邮箱对象测过取信和续传的逻辑）。
-- 真实的向量模型（OpenAI，或本地的 Qwen3-Embedding）：那里下载不了模型。
-  模型本身找得准不准、有多快，请在你的机器上用 `local-helper embed-check` 看。
+- OpenAI 的向量接口。
 - SeaweedFS（S3 后端用 moto 模拟的 S3 测过）。
 
 ## 接下来

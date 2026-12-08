@@ -52,7 +52,6 @@ python -m pytest -q
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
 | `docs/待办.md` | 接下来做什么，哪些等用户定 |
 | `docs/我的想法.md` | 用户记想法的地方，还没决定，不照着做 |
-| `docs/新闻/` | 每天早上 9 点的新闻概要，一天一个文件（定时任务 `local-helper-daily-news` 写的，不进 git） |
 | `docs/模型接口.md` | Windows 上本地模型的地址和用法 |
 | `docs/秘书.md` | 怎么问秘书（Qwen Code + 只读工具），实测问答 |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
@@ -62,15 +61,16 @@ python -m pytest -q
 
 ## 现在做到哪了
 
-- 已有：收件接口、文件库、四个投影器、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，四个 launchd 任务常驻）。
-  这台 Mac 上 33 项测试全部通过；Docker 还没真跑过。
-- 下一步：按 [docs/screen-capture.md](docs/screen-capture.md) 第三节的顺序做，第 1、2 步已完成，接着是第 3 步片段投影器，再是看图描述和总结、删除规则。
+- 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件）、邮件采集器、检索（关键词 + 按意思）、状态；
+  屏幕记录（Screenpipe + 搬运器）；秘书（Qwen Code + 只读工具）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
+- 下一步看 [docs/待办.md](docs/待办.md)。
 
 ## 这台机器
 
 - Mac mini，M4，16 GB 内存，一块 2K（2560×1440）屏。
-- 服务端直接跑在这台 Mac 上，不用 Docker：Homebrew 装的 PostgreSQL 18 + pgvector，开机登录时自动启动。
+- 服务端直接跑在这台 Mac 上：Homebrew 装的 PostgreSQL 18 + pgvector，开机登录时自动启动。
 - 接口用 8090 端口（8080 被别的项目占着）。
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
+- 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。
+- 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
 - 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。秘书、提取、总结默认接它；它不能算向量。调用一律用原版档（`tier=original`），不用去对齐版。
