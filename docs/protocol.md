@@ -1,0 +1,154 @@
+# 上传协议（给 iPhone App 和其他采集端）
+
+采集端只做三件事：读出数据、原样打包、送到服务器。不做汇总，不做解释。
+
+## 1. 配对
+
+服务器上执行 `datahub pair-code`，得到一个 15 分钟内有效的一次性配对码。App 里输入它：
+
+```
+POST /v1/pair
+{"code": "3fa1-09bc-77de", "name": "我的 iPhone", "platform": "ios"}
+→ {"device_id": "dev_…", "token": "dh_…", "scopes": ["write"]}
+```
+
+令牌存进 iPhone 的钥匙串。此后每个请求带 `Authorization: Bearer dh_…`。
+手机的令牌只有写权限，读不到库里的任何内容。
+
+## 2. 上传一批数据的固定步骤
+
+```
+1. POST /v1/blobs/held            {"sha256": ["…", "…"]}  → {"held": […], "missing": […]}
+2. PUT  /v1/blobs/sha256:<指纹>    正文 = 文件原始字节      （只传 missing 里的）
+3. PUT  /v1/batches/sha256:<指纹>  正文 = 这批记录（JSONL，建议 zstd 压缩）
+```
+
+指纹 = 正文字节的 SHA-256（64 位小写十六进制）。服务器会重算，对不上就拒收。
+因为地址里带着内容的指纹，每个请求都可以原样重发，结果不变。
+
+| 服务器回答 | 含义 | 采集端怎么办 |
+|---|---|---|
+| 200 / 201 | 成功（重复的批次也回 200，`status` 是 `duplicate`） | 删掉发件箱里这一批 |
+| 409 `missing_blobs` | 记录引用的文件还没传 | 传完 `missing` 里的文件，原样重发这批 |
+| 422 | 这批格式不对，或指纹对不上 | 不要重试；把这批挪到隔离区，等人看 |
+| 401 / 403 | 令牌失效 | 停止上传，提示重新配对 |
+| 5xx、超时、连不上 | 服务器暂时不可用 | 留在发件箱，稍后重试 |
+
+### App 必须守的四条规矩
+
+1. **先写发件箱，再挪书签。** 读到一批数据，先把它写成手机上的一个文件，再把“读到哪儿了”往前挪。
+2. **服务器回答成功之前，不删发件箱里的文件。** 服务器一周连不上也不能丢。
+3. **用系统的后台传输（background URLSession）发，一批一个请求。**
+4. **发件箱文件的保护级别设成“开机后解锁过一次即可读”**，否则锁屏时被系统唤醒读不出文件。
+
+## 3. 一批记录的格式
+
+每行一个 JSON 对象。第一行是批次头，其余每行一条记录。
+
+```json
+{"datahub_batch": 1, "created_ms": 1764547200000, "cursors": {"iphone:health": {"anchor": "…"}}}
+{"source": "iphone:health", "kind": "health.sample", "ext_id": "9A1F…", "t_event_ms": 1764547200000, "payload": {"type": "heart_rate", "value": 62, "unit": "count/min"}}
+```
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `source` | 是 | 来源，如 `iphone:health`。同一个来源的数据共用一个书签和一个“最后收到时间” |
+| `kind` | 是 | 种类，小写加点号，如 `health.sample`、`screenshot` |
+| `ext_id` | 否 | 来源自己的编号（HealthKit 的 UUID、照片的 localIdentifier……）。不填就用内容指纹 |
+| `t_event_ms` | 是 | 事情发生的时间，毫秒时间戳 |
+| `t_event_end_ms` | 否 | 结束时间（一段睡眠、一次到访） |
+| `tz_offset_min` | 否 | 当地时区与 UTC 相差的分钟数（北京是 480） |
+| `t_captured_ms` | 否 | App 读到它的时间。不填用批次头的 `created_ms` |
+| `gone` | 否 | 来源那边删除了这条时填 `true`。服务器只是记一笔，不会真的删 |
+| `payload` | 否 | 来源给的字段，原样放。上限 512 KB，更大的东西作为文件上传 |
+| `blobs` | 否 | 引用的文件：`[{"sha256": "…", "role": "original", "mime": "image/png", "name": "IMG_1.png"}]` |
+
+`cursors` 是采集端的书签。它和这批记录在服务器上同时生效。
+App 重装后调用 `POST /v1/exchange {"sources": ["iphone:health"]}` 取回书签，接着往下读。
+
+同一个 `(source, kind, ext_id)` 再次上传：内容没变，什么都不发生；内容变了，追加一个新版本，
+旧版本留着，采集时间最新的那版算当前版本。
+
+## 4. 各类数据怎么填
+
+服务器不需要认识每一种 `kind`。只要 payload 符合下面的形状，就会自动进对应的存储。
+
+### 数值和坐标 → 时间序列存储
+
+| payload 的形状 | 例子 | 进哪个序列 |
+|---|---|---|
+| `value` 加 `type` | `{"type": "heart_rate", "value": 62, "unit": "count/min"}` | `<kind>.<type>` |
+| `metrics` 加 `key` | `{"key": "com.tencent.xin", "metrics": {"seconds": 1260, "pickups": 4, "notifications": 12}}` | `<kind>.seconds` 等，`key` 是维度 |
+| `lat` 加 `lon` | `{"lat": 51.5, "lon": -0.12, "accuracy_m": 5}` | `<kind>` |
+| `samples` | `{"samples": [{"t_ms": …, "lat": …, "lon": …}, …]}` | 每个采样点一行 |
+
+**高频数据用 `samples` 成块发送**：比如每秒一个定位点，十分钟装成一条记录。
+在压力测试里，成块发送的入库速度约是“一个点一条记录”的 4.7 倍，
+日志里每个点占的空间约是八分之一（40 字节对 332 字节），细节一点不丢。
+
+建议的种类：
+
+| 数据 | source | kind | ext_id | payload |
+|---|---|---|---|---|
+| 健康采样 | `iphone:health` | `health.sample` | HealthKit 的 UUID | `type`、`value`、`unit`、`device` |
+| 睡眠、锻炼 | `iphone:health` | `health.sleep`、`health.workout` | UUID | `type`、`value`（分钟或千卡）；起止时间用 `t_event_ms` 和 `t_event_end_ms` |
+| 连续定位 | `iphone:location` | `location.track` | 块的起始时间 | `samples`，每个点带 `lat`、`lon`、`accuracy_m`、`speed`、`altitude` |
+| 到访地点 | `iphone:location` | `location.visit` | 到达时间 | `lat`、`lon`、`accuracy_m`；离开时间用 `t_event_end_ms` |
+| 屏幕使用（每小时每个 App） | `iphone:usage` | `usage.app` | `小时\|App 标识` | `key` = App 标识，`metrics` = `seconds`、`pickups`、`notifications` |
+| 网站使用 | `iphone:usage` | `usage.web` | `小时\|域名` | `key` = 域名，`metrics` = `seconds` |
+| App 打开、关闭 | `iphone:usage` | `usage.event` | 不填 | `key` = App 名，`type` = `open` 或 `close`，`value` = 1 |
+| 运动状态 | `iphone:motion` | `motion.activity` | 开始时间 | `type` = `walking` 等，`value` = 置信度 |
+
+### 文字 → 全文检索和向量存储
+
+payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`content`、`summary`、`note`、
+`transcript`、`url` 任何一个，就会被检索到。
+
+| 数据 | source | kind | payload | 文件 |
+|---|---|---|---|---|
+| 截图 | `iphone:photos` | `screenshot` | `ocr_text`（手机上识出的字，可以没有）、`width`、`height` | 原图 |
+| 照片 | `iphone:photos` | `photo` | `lat`、`lon`、`camera` | 原图 |
+| 通知 | `iphone:notifications` | `notification` | `app`、`title`、`body` | |
+| 新来的短信 | `iphone:messages` | `message` | `sender`、`text` | |
+| 分享进来的东西 | `iphone:share` | `share` | `title`、`url`、`text`、`app` | 分享的文件 |
+| 口述备忘 | `iphone:voice` | `voice.memo` | `transcript`（可以没有）、`duration_s` | 录音 |
+| 日历 | `iphone:calendar` | `calendar.event` | `title`、`place`、`note`、`calendar` | |
+| 通讯录 | `iphone:contacts` | `contact` | `name`、`phones`、`emails`、`org` | |
+| 付款 | `iphone:wallet` | `transaction` | `merchant`、`value`（金额）、`currency`、`card` | |
+| 手动记一笔 | `iphone:manual` | `note` | `text` | |
+| 邮件 | `mail:<地址>` | `email` | 由服务器上的采集器产生 | 整封邮件的原始字节 |
+
+### 新增一种数据
+
+App 直接用一个新的 `kind` 上传即可，服务器不用改。它会原样进日志；
+带数值的自动进时间序列，带文字的自动进检索。以后想为它建专门的存储，
+在服务器上加一个投影器，它会从日志开头把以前的记录全部补齐。
+
+## 5. 读取接口（给秘书用，需要 read 权限）
+
+| 接口 | 作用 |
+|---|---|
+| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
+| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector` |
+| `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
+| `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间 |
+| `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
+| `GET /v1/series` | 有哪些时间序列、各有多少个点 |
+| `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总 |
+| `GET /v1/events?type=FlightReservation&id=ABC123` | 结构化事件 |
+
+每个读接口的结果里都有 `freshness`：每个相关来源最后一次收到数据的时间（`last_received`），
+和它送来的数据里最新一条发生的时间（`last_event`）。按来源筛选时只列那个来源；按种类筛选时列记录过这些种类的来源；
+没有筛选时列全部来源。没找到结果也照样带。值是 `null` 表示这个来源从来没送过数据。
+秘书回答“截至某时”时用这个字段，不要让模型自己推断。
+
+检索结果里还有 `vector`，说明“按意思找”这部分用上没有：
+
+| `vector.status` | 含义 |
+|---|---|
+| `ok` | 用上了。`behind` 是向量库还没算到的日志条数（最多数到 10000），换模型重建期间会比较大 |
+| `off` | 没配向量模型，或者这次 `mode=keyword` |
+| `unavailable` | 向量模型暂时用不了（比如放模型的电脑关机了），`detail` 写着原因 |
+| `not_ready` | 向量库还是按别的模型建的，正在等重建 |
+
+不是 `ok` 时，结果只来自关键词。秘书应该把这一点告诉提问的人。

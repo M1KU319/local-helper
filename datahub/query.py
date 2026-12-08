@@ -1,0 +1,343 @@
+"""读取：检索、时间序列、时间线、状态。给秘书（智能体）和你自己用。"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+
+import psycopg
+from psycopg import Connection
+
+from . import cjk
+from .embedder import Embedder, EmbedderError, vector_literal
+
+RRF_K = 60
+_BUCKET_RE = re.compile(r"^(\d{1,4})(s|m|h|d)$")
+_BUCKET_UNIT = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+_AGGS = {"avg", "sum", "min", "max", "count"}
+
+
+def parse_time(v: str | None) -> datetime | None:
+    """接受毫秒时间戳，或 ISO 格式的日期/时间（没写时区按 UTC）。"""
+    if v is None or v == "":
+        return None
+    if re.fullmatch(r"-?\d{10,16}", v):
+        return datetime.fromtimestamp(int(v) / 1000, tz=timezone.utc)
+    dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _filters(alias: str, kinds, source, t_from, t_to, tcol: str = "t_event") -> tuple[str, list]:
+    sql, args = "", []
+    if kinds:
+        sql += f" AND {alias}.kind = ANY(%s)"
+        args.append(list(kinds))
+    if source:
+        sql += f" AND {alias}.source_id = %s"
+        args.append(source)
+    if t_from:
+        sql += f" AND {alias}.{tcol} >= %s"
+        args.append(t_from)
+    if t_to:
+        sql += f" AND {alias}.{tcol} < %s"
+        args.append(t_to)
+    return sql, args
+
+
+def load_synonyms(conn: Connection) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT term, alt FROM synonyms ORDER BY term, alt"):
+        out.setdefault(cjk.normalize(r["term"]), []).append(r["alt"])
+    return out
+
+
+def _snippet(body: str, terms: list[str], width: int = 90) -> str:
+    low = cjk.normalize(body)
+    hit = -1
+    for t in terms:
+        i = low.find(cjk.normalize(t))
+        if i >= 0 and (hit < 0 or i < hit):
+            hit = i
+    start = max(0, (hit if hit >= 0 else 0) - width // 2)
+    s = " ".join(body[start : start + width * 2].split())
+    return ("…" if start > 0 else "") + s + ("…" if start + width * 2 < len(body) else "")
+
+
+def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
+           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True) -> dict:
+    """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。"""
+    synonyms = load_synonyms(conn) if expand else {}
+    terms = cjk.query_terms(q, synonyms)
+    tsq = cjk.build_tsquery(q, synonyms)
+    hits: dict[tuple, dict] = {}
+
+    def add(key, row, rank, via, snippet):
+        h = hits.setdefault(key, {
+            "seq": row["record_seq"], "source": row["source_id"], "kind": row["kind"],
+            "ext_id": row["ext_id"], "t_event": row["t_event"], "title": row.get("title"),
+            "snippet": snippet, "score": 0.0, "matched": [],
+        })
+        h["score"] += 1.0 / (RRF_K + rank)
+        if via not in h["matched"]:
+            h["matched"].append(via)
+
+    if tsq and mode in ("auto", "keyword"):
+        f_sql, f_args = _filters("d", kinds, source, t_from, t_to)
+        rows = conn.execute(
+            "SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
+            " ts_rank_cd(d.tokens, x.q) AS score"
+            " FROM search_docs d, (SELECT %s::tsquery AS q) x"
+            " WHERE d.tokens @@ x.q" + f_sql +
+            " ORDER BY score DESC, d.t_event DESC LIMIT %s",
+            [tsq, *f_args, max(limit * 5, 50)],
+        ).fetchall()
+        rank = 0
+        for r in rows:
+            key = (r["source_id"], r["kind"], r["ext_id"])
+            if key not in hits:
+                rank += 1
+                add(key, r, rank, "keyword", _snippet(r["body"], terms))
+
+    if embedder is None:
+        vector = {"status": "off", "detail": "没配向量模型，只按关键词找"}
+    elif mode == "keyword" or not q.strip():
+        vector = {"status": "off", "detail": "这次只按关键词找"}
+    else:
+        f_sql, f_args = _filters("c", kinds, source, t_from, t_to)
+        rows, vector = _vector_rows(conn, embedder, q, f_sql, f_args, max(limit * 5, 50))
+        seen, rank = set(), 0
+        for r in rows:
+            key = (r["source_id"], r["kind"], r["ext_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            rank += 1
+            add(key, r, rank, "vector", _snippet(r["text"], terms))
+
+    results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
+    for h in results:
+        h["score"] = round(h["score"], 6)
+    return {
+        "query": q,
+        "expanded_terms": terms,
+        "results": results,
+        "vector": vector,
+        "freshness": freshness_for(conn, found={h["source"] for h in results}, source=source, kinds=kinds),
+    }
+
+
+def _chunks_dim(conn: Connection) -> int | None:
+    """chunks 表里向量列现在是几维（向量投影器按当前模型设的）。还没设过返回 None。"""
+    r = conn.execute("SELECT atttypmod AS d FROM pg_attribute"
+                     " WHERE attrelid = 'chunks'::regclass AND attname = 'embedding'").fetchone()
+    return r["d"] if r and r["d"] > 0 else None
+
+
+def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_args: list,
+                 n: int) -> tuple[list, dict]:
+    """按意思找。模型连不上、向量库还是按别的模型建的：都不报错，只是这部分跳过，并说明原因。"""
+    try:
+        qvec = embedder.embed_query(q)
+        space = embedder.space
+    except EmbedderError as e:
+        return [], {"status": "unavailable", "detail": f"向量模型暂时用不了，这次只按关键词找：{e}"}
+
+    p = conn.execute("SELECT fingerprint, cursor_seq FROM projections WHERE name = 'vectors'").fetchone()
+    built_for = (p["fingerprint"] if p else "").split("|")[0]
+    if built_for != space or _chunks_dim(conn) != len(qvec):
+        return [], {"status": "not_ready",
+                    "detail": f"向量库是按 {built_for or '（还没建）'} 建的，现在的模型是 {space}；"
+                              "向量投影器下次运行时会自动重建，这次只按关键词找"}
+    qv = vector_literal(qvec)
+    try:
+        with conn.transaction():
+            rows = conn.execute(
+                "SELECT c.source_id, c.kind, c.ext_id, c.record_seq, c.t_event, c.text,"
+                " c.embedding <=> %s::vector AS dist FROM chunks c WHERE c.space = %s" + f_sql +
+                " ORDER BY c.embedding <=> %s::vector LIMIT %s",
+                [qv, space, *f_args, qv, n],
+            ).fetchall()
+    except psycopg.Error as e:  # 比如正好在重建、维度刚改
+        return [], {"status": "not_ready", "detail": f"向量库正在变动，这次只按关键词找：{e}"}
+    # behind：向量投影器还没看过的日志条数（最多数到 10000）。重建期间它会比较大，按意思找到的结果不全。
+    behind = conn.execute("SELECT count(*) AS n FROM (SELECT 1 FROM records WHERE seq > %s LIMIT 10000) x",
+                          (p["cursor_seq"],)).fetchone()["n"]
+    return rows, {"status": "ok", "space": space, "behind": behind}
+
+
+def freshness(conn: Connection, sources: list[str]) -> dict:
+    """每个来源的数据新到什么时候。回答里的“截至某时”从这里取，不让模型自己编。"""
+    if not sources:
+        return {}
+    out: dict = {s: None for s in sources}   # None：这个来源从来没送过数据
+    for r in conn.execute(
+            "SELECT source_id, last_received, last_event FROM sources WHERE source_id = ANY(%s)",
+            (list(sources),)):
+        out[r["source_id"]] = {"last_received": r["last_received"], "last_event": r["last_event"]}
+    return out
+
+
+def freshness_for(conn: Connection, *, found=(), source: str | None = None, kinds=None) -> dict:
+    """每个读接口都附带的“截至某时”。
+
+    按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源。
+    都没筛选，或者按种类一个来源也对不上：给全部来源。
+    结果里出现过的来源总在里面。这样“没找到”也带着“截至某时”。
+    """
+    if source:
+        wanted = {source}
+    elif kinds:
+        wanted = {r["source_id"] for r in conn.execute(
+            "SELECT s.source_id FROM sources s WHERE EXISTS ("
+            " SELECT 1 FROM records r WHERE r.source_id = s.source_id AND r.kind = ANY(%s))",
+            (list(kinds),))}
+    else:
+        wanted = set()
+    wanted |= set(found)
+    if not wanted and not source:
+        wanted = {r["source_id"] for r in conn.execute("SELECT source_id FROM sources")}
+    return freshness(conn, sorted(wanted))
+
+
+def series_kinds(series: str) -> list[str]:
+    """时间序列名是“种类”或“种类.字段”，比如 health.sample.heart_rate。列出它可能来自的种类。"""
+    parts = series.split(".")
+    return [".".join(parts[:i]) for i in range(len(parts), 0, -1)]
+
+
+def list_records(conn: Connection, *, kinds=None, source=None, t_from=None, t_to=None,
+                 limit: int = 100, newest_first: bool = True) -> list[dict]:
+    """时间线：每条记录的当前版本（已声明删除的不列）。"""
+    f_sql, f_args = _filters("r", kinds, source, t_from, t_to)
+    order = "DESC" if newest_first else "ASC"
+    return conn.execute(
+        "SELECT r.seq, r.source_id AS source, r.kind, r.ext_id, r.t_event, r.t_event_end,"
+        " r.tz_offset_min, r.t_captured, r.t_received, r.payload"
+        " FROM records r WHERE NOT r.gone" + f_sql +
+        " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
+        "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
+        f" ORDER BY r.t_event {order}, r.seq {order} LIMIT %s",
+        [*f_args, limit],
+    ).fetchall()
+
+
+def get_record(conn: Connection, seq: int) -> dict | None:
+    rec = conn.execute(
+        "SELECT seq, source_id AS source, kind, ext_id, content_sha256, t_event, t_event_end,"
+        " tz_offset_min, t_captured, t_received, device_id, batch_sha256, gone, payload"
+        " FROM records WHERE seq = %s", (seq,)).fetchone()
+    if not rec:
+        return None
+    rec["blobs"] = conn.execute(
+        "SELECT rb.sha256, rb.role, rb.name, COALESCE(rb.mime, b.mime) AS mime, b.byte_size"
+        " FROM record_blobs rb JOIN blobs b USING (sha256) WHERE rb.record_seq = %s", (seq,)).fetchall()
+    rec["versions"] = conn.execute(
+        "SELECT seq, t_captured, t_received, gone, content_sha256 FROM records"
+        " WHERE source_id = %s AND kind = %s AND ext_id = %s ORDER BY t_captured DESC, seq DESC",
+        (rec["source"], rec["kind"], rec["ext_id"])).fetchall()
+    rec["is_current"] = rec["versions"][0]["seq"] == seq
+    rec["freshness"] = freshness(conn, [rec["source"]])
+    return rec
+
+
+def list_series(conn: Connection) -> list[dict]:
+    return conn.execute(
+        "SELECT series, count(DISTINCT key) AS keys, count(*) AS points, min(t) AS first, max(t) AS last"
+        " FROM ts_points GROUP BY series ORDER BY series").fetchall()
+
+
+def query_series(conn: Connection, series: str, *, key: str | None = None, t_from=None, t_to=None,
+                 bucket: str | None = None, agg: str = "avg", tz_offset_min: int = 0,
+                 limit: int = 10000) -> dict:
+    where, args = "series = %s", [series]
+    if key is not None:
+        where += " AND key = %s"
+        args.append(key)
+    if t_from:
+        where += " AND t >= %s"
+        args.append(t_from)
+    if t_to:
+        where += " AND t < %s"
+        args.append(t_to)
+
+    if not bucket:
+        rows = conn.execute(
+            f"SELECT t, key, value, lat, lon, t_end, attrs FROM ts_points WHERE {where}"
+            " ORDER BY t LIMIT %s", [*args, limit]).fetchall()
+        return {"series": series, "bucket": None, "points": rows}
+
+    m = _BUCKET_RE.match(bucket)
+    if not m:
+        raise ValueError("bucket 的写法：数字加单位，如 5m、1h、1d")
+    if agg not in _AGGS:
+        raise ValueError(f"agg 只能是 {sorted(_AGGS)}")
+    interval = timedelta(**{_BUCKET_UNIT[m.group(2)]: int(m.group(1))})
+    # 按当地时间对齐：把起点挪到当地的零点
+    origin = datetime(2001, 1, 1, tzinfo=timezone.utc) - timedelta(minutes=tz_offset_min)
+    rows = conn.execute(
+        f"SELECT date_bin(%s, t, %s) AS t, key, {agg}(value) AS value, count(*) AS n"
+        f" FROM ts_points WHERE {where} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT %s",
+        [interval, origin, *args, limit]).fetchall()
+    return {"series": series, "bucket": bucket, "agg": agg, "points": rows}
+
+
+def list_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None,
+                t_from=None, t_to=None, limit: int = 50) -> list[dict]:
+    where, args = "TRUE", []
+    if type_:
+        where += " AND type = %s"
+        args.append(type_)
+    if identifier:
+        where += " AND identifiers @> ARRAY[%s]"
+        args.append(identifier)
+    if t_from:
+        where += " AND t_start >= %s"
+        args.append(t_from)
+    if t_to:
+        where += " AND t_start < %s"
+        args.append(t_to)
+    return conn.execute(
+        "SELECT event_id, type, t_start, t_end, title, identifiers, data, source_id AS source,"
+        " record_seq, extractor, extractor_version FROM events"
+        f" WHERE {where} ORDER BY t_start DESC NULLS LAST LIMIT %s", [*args, limit]).fetchall()
+
+
+def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
+    now = datetime.now(timezone.utc)
+    sources = conn.execute(
+        "SELECT s.source_id, s.device_id, d.name AS device_name, s.first_received, s.last_received,"
+        " s.last_event, s.record_count FROM sources s LEFT JOIN devices d USING (device_id)"
+        " ORDER BY s.source_id").fetchall()
+    for s in sources:
+        age = (now - s["last_received"]).total_seconds() / 3600 if s["last_received"] else None
+        s["hours_since_last_received"] = round(age, 2) if age is not None else None
+        s["stale"] = age is None or age > stale_hours
+
+    head = conn.execute("SELECT COALESCE(max(seq), 0) AS head FROM records").fetchone()["head"]
+    rows = {r["name"]: r for r in conn.execute("SELECT * FROM projections")}
+    errors = {r["name"]: r["n"] for r in conn.execute(
+        "SELECT name, count(*) AS n FROM projection_errors GROUP BY name")}
+    projections = []
+    for p in projectors:
+        r = rows.get(p.name)
+        cursor = r["cursor_seq"] if r else 0
+        # 日志编号中间可能有空号（被拒的上传也会用掉编号），所以数一下，而不是拿编号相减
+        lag = conn.execute("SELECT count(*) AS n FROM records WHERE seq > %s", (cursor,)).fetchone()["n"]
+        projections.append({
+            "name": p.name, "version": p.version, "enabled": p.enabled(ctx),
+            "cursor_seq": cursor, "lag": lag,
+            "updated_at": r["updated_at"] if r else None, "errors": errors.get(p.name, 0),
+            "fingerprint": (r["fingerprint"] or None) if r else None,
+            "last_error": r["last_error"] if r else None,          # 卡住的原因，比如连不上向量模型
+            "last_error_at": r["last_error_at"] if r else None,
+        })
+    blobs = conn.execute("SELECT count(*) AS n, COALESCE(sum(byte_size), 0) AS bytes FROM blobs").fetchone()
+    return {
+        "server_time": now,
+        "log_head_seq": head,
+        "blobs": {"count": blobs["n"], "bytes": int(blobs["bytes"])},
+        "sources": sources,
+        "stale_sources": [s["source_id"] for s in sources if s["stale"]],
+        "projections": projections,
+        "embedder": ctx.embedder.describe() if ctx.embedder is not None else None,
+    }

@@ -1,0 +1,97 @@
+"""测试环境：真实的 PostgreSQL（每个测试前清空重建）+ 临时目录当文件存储。"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.message import EmailMessage
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from datahub import auth
+from datahub.api import create_app
+from datahub.client import Client
+from datahub.config import Settings
+from datahub.db import migrate
+from datahub.embedder import FakeEmbedder
+from datahub.projections import Ctx, run_all
+
+DSN = os.environ.get("DATAHUB_TEST_DSN", "postgresql://datahub:datahub@127.0.0.1:5432/datahub_test")
+
+
+@dataclass
+class Env:
+    http: TestClient
+    w: Client            # 只有写权限的采集端
+    r: Client            # 只有读权限的秘书
+    pool: object
+    ctx: Ctx
+    embedder: FakeEmbedder   # 数得出一共送进“模型”多少段文字（texts_embedded）
+
+    def project(self) -> dict:
+        return run_all(self.pool, self.ctx)
+
+    def scalar(self, sql: str, *args):
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, args).fetchone()
+            return next(iter(row.values()))
+
+
+@pytest.fixture()
+def env(tmp_path):
+    with psycopg.connect(DSN, autocommit=True) as c:
+        c.execute("DROP SCHEMA public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    migrate(DSN)
+    embedder = FakeEmbedder()
+    settings = Settings(dsn=DSN, blob_backend="fs", blob_dir=str(tmp_path / "archive"))
+    app = create_app(settings, embedder=embedder)
+    with TestClient(app) as http:
+        pool = app.state.pool
+        with pool.connection() as conn, conn.transaction():
+            dev = auth.create_device(conn, "测试设备", "server")
+            wt = auth.create_token(conn, dev, ["write"])
+            rt = auth.create_token(conn, dev, ["read"])
+        yield Env(http, Client(token=wt, http=http), Client(token=rt, http=http), pool,
+                  app.state.ctx, embedder)
+
+
+def ms(iso: str) -> int:
+    dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def note(ext_id: str, text: str, t: str = "2026-12-01T08:00:00", **extra) -> dict:
+    return {"source": "iphone:notes", "kind": "note", "ext_id": ext_id, "t_event_ms": ms(t),
+            "payload": {"text": text}, **extra}
+
+
+def make_eml(subject: str, body: str, *, sender="noreply@example.com", to="me@example.com",
+             date="Thu, 03 Dec 2026 21:30:00 +0000", html: str | None = None,
+             message_id: str | None = None) -> bytes:
+    m = EmailMessage()
+    m["Subject"], m["From"], m["To"], m["Date"] = subject, sender, to, date
+    m["Message-ID"] = message_id or f"<{abs(hash((subject, body)))}@example.com>"
+    m.set_content(body)
+    if html:
+        m.add_alternative(html, subtype="html")
+    return m.as_bytes()
+
+
+def email_record(client: Client, raw: bytes, *, source="mail:me@example.com", t="2026-12-03T21:30:00",
+                 ext_id: str | None = None) -> tuple[dict, dict]:
+    """返回（一条 email 记录，它引用的文件表）。"""
+    import hashlib
+
+    sha = hashlib.sha256(raw).hexdigest()
+    rec = {
+        "source": source, "kind": "email", "ext_id": ext_id or sha, "t_event_ms": ms(t),
+        "payload": {"mailbox": "INBOX"},
+        "blobs": [{"sha256": sha, "role": "original", "mime": "message/rfc822"}],
+    }
+    return rec, {sha: (raw, "message/rfc822")}

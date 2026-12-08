@@ -1,0 +1,81 @@
+"""全部配置都从环境变量读。"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    dsn: str = "postgresql://datahub:datahub@127.0.0.1:5432/datahub"
+
+    # 文件存储：fs = 本地目录；s3 = 任何兼容 S3 的对象存储
+    blob_backend: str = "fs"
+    blob_dir: str = "./data/archive"
+    s3_endpoint: str | None = None
+    s3_bucket: str = "datahub"
+    s3_access_key: str | None = None
+    s3_secret_key: str | None = None
+    s3_region: str = "us-east-1"
+
+    # 向量模型：任何兼容 OpenAI /v1/embeddings 的服务都行（OpenAI、Ollama、vLLM、LM Studio、llama.cpp……）。
+    # 没配时向量投影器停在原地，以后配上会从日志开头补齐。说明见 docs/local-embedding.md。
+    embed_url: str | None = None
+    embed_key: str | None = None             # 本地服务一般不用
+    embed_model: str = "text-embedding-3-small"
+    embed_dim: int | None = None             # 只留前 N 个数（模型要支持 MRL）；不设就用模型原本的
+    embed_query_prefix: str | None = None    # 查询前面加的话；不设时按模型名套用已知写法
+    embed_doc_prefix: str | None = None      # 文档前面加的话；同上
+    embed_batch: int = 64                    # 一次请求送多少段
+    embed_timeout: float = 120.0             # 一次请求最多等几秒
+    chunk_chars: int = 800                   # 每段多少个字
+    chunk_overlap: int = 100                 # 相邻两段重叠多少个字
+
+    # 一个来源超过多少小时没有新数据，就在 /v1/status 里标成 stale
+    stale_hours: int = 24
+
+    max_batch_bytes: int = 64 * 1024 * 1024
+    max_blob_bytes: int = 4 * 1024 * 1024 * 1024
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        env = os.environ.get
+        d = cls()
+
+        # 优先用 DATAHUB_EMBED_URL（本地模型）。只配了 OPENAI_API_KEY 时接 OpenAI。
+        # OpenAI 的密钥只发给 OpenAI 的地址，不会发给本地模型的地址。
+        url = env("DATAHUB_EMBED_URL") or None
+        key = env("DATAHUB_EMBED_KEY") or None
+        if url is None and env("OPENAI_API_KEY"):
+            url = env("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+            key = key or env("OPENAI_API_KEY")
+
+        return cls(
+            dsn=env("DATAHUB_DSN", d.dsn),
+            blob_backend=env("DATAHUB_BLOB_BACKEND", d.blob_backend),
+            blob_dir=env("DATAHUB_BLOB_DIR", d.blob_dir),
+            s3_endpoint=env("DATAHUB_S3_ENDPOINT"),
+            s3_bucket=env("DATAHUB_S3_BUCKET", d.s3_bucket),
+            s3_access_key=env("DATAHUB_S3_ACCESS_KEY"),
+            s3_secret_key=env("DATAHUB_S3_SECRET_KEY"),
+            s3_region=env("DATAHUB_S3_REGION", d.s3_region),
+            embed_url=url,
+            embed_key=key,
+            embed_model=env("DATAHUB_EMBED_MODEL") or d.embed_model,
+            embed_dim=int(env("DATAHUB_EMBED_DIM")) if env("DATAHUB_EMBED_DIM") else None,
+            embed_query_prefix=_unescape(env("DATAHUB_EMBED_QUERY_PREFIX")),
+            embed_doc_prefix=_unescape(env("DATAHUB_EMBED_DOC_PREFIX")),
+            embed_batch=int(env("DATAHUB_EMBED_BATCH", str(d.embed_batch))),
+            embed_timeout=float(env("DATAHUB_EMBED_TIMEOUT", str(d.embed_timeout))),
+            chunk_chars=int(env("DATAHUB_CHUNK_CHARS", str(d.chunk_chars))),
+            chunk_overlap=int(env("DATAHUB_CHUNK_OVERLAP", str(d.chunk_overlap))),
+            stale_hours=int(env("DATAHUB_STALE_HOURS", str(d.stale_hours))),
+            max_batch_bytes=int(env("DATAHUB_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
+            max_blob_bytes=int(env("DATAHUB_MAX_BLOB_BYTES", str(d.max_blob_bytes))),
+        )
+
+
+def _unescape(v: str | None) -> str | None:
+    """环境变量里写不了换行，用两个字符 \\n 代替。没设返回 None，设成空就是“不要前缀”。"""
+    return None if v is None else v.replace("\\n", "\n")

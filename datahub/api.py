@@ -1,0 +1,307 @@
+"""HTTP 接口。
+
+写（采集端用，需要 write 权限）：
+  POST /v1/pair                     用配对码换令牌
+  POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
+  POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
+  PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）
+  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：成功但什么都不改）
+读（秘书用，需要 read 权限）：
+  GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
+  GET  /v1/search                   检索
+  GET  /v1/records  /v1/records/{seq}   时间线 / 单条记录
+  GET  /v1/blobs/sha256:<指纹>      取回原始文件
+  GET  /v1/series   /v1/series/{名字}   时间序列
+  GET  /v1/events                   结构化事件
+
+启动：uvicorn --factory datahub.api:create_app --host 0.0.0.0 --port 8080
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import tempfile
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from . import __version__, auth, ingest, query
+from .blobstore import BlobStore, blob_key, make_blobstore
+from .config import Settings
+from .db import make_pool
+from .embedder import Embedder, make_embedder
+from .projections import Ctx
+from .projections.registry import REGISTRY
+
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_UNSET = object()
+
+
+@dataclass
+class Caller:
+    device_id: str
+    scopes: set[str]
+
+
+class PairIn(BaseModel):
+    code: str
+    name: str = Field(default="device", max_length=200)
+    platform: str = Field(default="unknown", max_length=50)
+
+
+class PairCodeIn(BaseModel):
+    scopes: list[str] = ["write"]
+    ttl_minutes: int = Field(default=15, ge=1, le=1440)
+
+
+class ExchangeIn(BaseModel):
+    sources: list[str] = []
+
+
+class HeldIn(BaseModel):
+    sha256: list[str]
+
+
+def _csv(v: str | None) -> list[str] | None:
+    return [x for x in v.split(",") if x] if v else None
+
+
+def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
+               blobs: BlobStore | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    pool = make_pool(settings.dsn)
+    store = blobs or make_blobstore(settings)
+    emb: Embedder | None = make_embedder(settings) if embedder is _UNSET else embedder  # type: ignore[assignment]
+    ctx = Ctx(blobs=store, embedder=emb)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        pool.close()
+
+    app = FastAPI(title="datahub", version=__version__, lifespan=lifespan)
+    app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
+
+    def need(scope: str):
+        def dep(request: Request) -> Caller:
+            header = request.headers.get("authorization", "")
+            if not header.lower().startswith("bearer "):
+                raise HTTPException(401, "缺少令牌")
+            with pool.connection() as conn:
+                row = auth.lookup_token(conn, header[7:].strip())
+            if not row:
+                raise HTTPException(401, "令牌无效或已作废")
+            scopes = set(row["scopes"])
+            if scope != "any" and scope not in scopes and "admin" not in scopes:
+                raise HTTPException(403, f"这个令牌没有 {scope} 权限")
+            return Caller(row["device_id"], scopes)
+        return dep
+
+    def times(t_from: str | None, t_to: str | None):
+        try:
+            return query.parse_time(t_from), query.parse_time(t_to)
+        except ValueError:
+            raise HTTPException(422, "时间格式不对：用毫秒时间戳或 ISO 格式") from None
+
+    # ───────────── 基础 ─────────────
+
+    @app.get("/healthz")
+    def healthz():
+        with pool.connection() as conn:
+            conn.execute("SELECT 1")
+        return {"ok": True, "version": __version__}
+
+    @app.post("/v1/pair")
+    def pair(body: PairIn):
+        with pool.connection() as conn:
+            out = auth.redeem_pair_code(conn, body.code, body.name, body.platform)
+        if not out:
+            raise HTTPException(403, "配对码不对、已过期或已用过")
+        return out
+
+    @app.post("/v1/admin/pair-codes")
+    def new_pair_code(body: PairCodeIn, _c: Caller = Depends(need("admin"))):
+        try:
+            with pool.connection() as conn:
+                code, expires = auth.create_pair_code(conn, body.scopes, body.ttl_minutes)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        return {"code": code, "expires_at": expires}
+
+    # ───────────── 写 ─────────────
+
+    @app.post("/v1/exchange")
+    def exchange(body: ExchangeIn, _c: Caller = Depends(need("write"))):
+        with pool.connection() as conn:
+            rows = {r["source_id"]: r for r in conn.execute(
+                "SELECT source_id, cursor, last_received, last_event, record_count FROM sources"
+                " WHERE source_id = ANY(%s)", (body.sources,))}
+        return {
+            "server_time_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+            "sources": {s: ({k: v for k, v in rows[s].items() if k != "source_id"} if s in rows else None)
+                        for s in body.sources},
+        }
+
+    @app.post("/v1/blobs/held")
+    def held(body: HeldIn, _c: Caller = Depends(need("write"))):
+        wanted = [s for s in body.sha256 if _SHA_RE.match(s)]
+        with pool.connection() as conn:
+            have = {r["sha256"] for r in conn.execute(
+                "SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (wanted,))}
+        return {"held": sorted(have), "missing": sorted(set(body.sha256) - have)}
+
+    def _blob_known(sha: str) -> dict | None:
+        with pool.connection() as conn:
+            return conn.execute("SELECT sha256, byte_size, mime FROM blobs WHERE sha256 = %s",
+                                (sha,)).fetchone()
+
+    def _register(sha: str, size: int, mime: str | None) -> None:
+        with pool.connection() as conn:
+            ingest.register_blob(conn, sha, size, mime)
+
+    @app.put("/v1/blobs/sha256:{sha}")
+    async def put_blob(sha: str, request: Request, _c: Caller = Depends(need("write"))):
+        if not _SHA_RE.match(sha):
+            raise HTTPException(422, "指纹必须是 64 位小写十六进制")
+        if await run_in_threadpool(_blob_known, sha):
+            async for _ in request.stream():
+                pass
+            return {"status": "exists"}
+
+        digest, size = hashlib.sha256(), 0
+        fd, tmp = tempfile.mkstemp(dir=store.tmp_dir())
+        try:
+            with os.fdopen(fd, "wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > settings.max_blob_bytes:
+                        raise HTTPException(413, "文件太大")
+                    digest.update(chunk)
+                    f.write(chunk)
+            if digest.hexdigest() != sha:
+                return JSONResponse(status_code=422, content={
+                    "error": "hash_mismatch", "expected": sha, "actual": digest.hexdigest()})
+            # 先让文件落到存储里，再登记；顺序反了会出现“有记录、没文件”
+            await run_in_threadpool(store.put_file, blob_key(sha), tmp)
+            tmp = ""
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+        mime = request.headers.get("content-type")
+        await run_in_threadpool(_register, sha, size, mime)
+        return JSONResponse(status_code=201, content={"status": "stored", "size": size})
+
+    def _append(device_id: str, sha: str, raw: bytes) -> dict:
+        with pool.connection() as conn:
+            return ingest.append_batch(conn, store, device_id, sha, raw, settings.max_batch_bytes)
+
+    @app.put("/v1/batches/sha256:{sha}")
+    async def put_batch(sha: str, request: Request, c: Caller = Depends(need("write"))):
+        if not _SHA_RE.match(sha):
+            raise HTTPException(422, "指纹必须是 64 位小写十六进制")
+        raw = await request.body()
+        if len(raw) > settings.max_batch_bytes:
+            raise HTTPException(413, "这批太大，请拆小")
+        actual = ingest.sha256_hex(raw)
+        if actual != sha:
+            return JSONResponse(status_code=422, content={
+                "error": "hash_mismatch", "expected": sha, "actual": actual})
+        try:
+            return await run_in_threadpool(_append, c.device_id, sha, raw)
+        except ingest.MissingBlobs as e:
+            return JSONResponse(status_code=409, content={"error": "missing_blobs", "missing": e.missing})
+        except ingest.BatchError as e:
+            return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e)})
+
+    # ───────────── 读 ─────────────
+
+    @app.get("/v1/status")
+    def get_status(_c: Caller = Depends(need("any"))):
+        with pool.connection() as conn:
+            return query.status(conn, settings.stale_hours, REGISTRY, ctx)
+
+    @app.get("/v1/search")
+    def get_search(q: str, kind: str | None = None, source: str | None = None,
+                   t_from: str | None = Query(None, alias="from"),
+                   t_to: str | None = Query(None, alias="to"),
+                   limit: int = Query(20, ge=1, le=200), mode: str = "auto", expand: bool = True,
+                   _c: Caller = Depends(need("read"))):
+        if mode not in ("auto", "keyword", "vector"):
+            raise HTTPException(422, "mode 只能是 auto、keyword、vector")
+        f, t = times(t_from, t_to)
+        with pool.connection() as conn:
+            return query.search(conn, ctx.embedder, q, kinds=_csv(kind), source=source, t_from=f, t_to=t,
+                                limit=limit, mode=mode, expand=expand)
+
+    @app.get("/v1/records")
+    def get_records(kind: str | None = None, source: str | None = None,
+                    t_from: str | None = Query(None, alias="from"),
+                    t_to: str | None = Query(None, alias="to"),
+                    limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                    _c: Caller = Depends(need("read"))):
+        f, t = times(t_from, t_to)
+        with pool.connection() as conn:
+            recs = query.list_records(conn, kinds=_csv(kind), source=source, t_from=f,
+                                      t_to=t, limit=limit, newest_first=order != "asc")
+            return {"records": recs,
+                    "freshness": query.freshness_for(conn, found={r["source"] for r in recs},
+                                                     source=source, kinds=_csv(kind))}
+
+    @app.get("/v1/records/{seq}")
+    def get_record(seq: int, _c: Caller = Depends(need("read"))):
+        with pool.connection() as conn:
+            rec = query.get_record(conn, seq)
+        if not rec:
+            raise HTTPException(404, "没有这条记录")
+        return rec
+
+    @app.get("/v1/blobs/sha256:{sha}")
+    def get_blob(sha: str, _c: Caller = Depends(need("read"))):
+        row = _blob_known(sha) if _SHA_RE.match(sha) else None
+        if not row:
+            raise HTTPException(404, "没有这个文件")
+        return StreamingResponse(store.iter_bytes(blob_key(sha)),
+                                 media_type=row["mime"] or "application/octet-stream",
+                                 headers={"content-length": str(row["byte_size"])})
+
+    @app.get("/v1/series")
+    def get_series_list(_c: Caller = Depends(need("read"))):
+        with pool.connection() as conn:
+            return {"series": query.list_series(conn), "freshness": query.freshness_for(conn)}
+
+    @app.get("/v1/series/{series}")
+    def get_series(series: str, key: str | None = None,
+                   t_from: str | None = Query(None, alias="from"),
+                   t_to: str | None = Query(None, alias="to"),
+                   bucket: str | None = None, agg: str = "avg", tz_offset_min: int = 0,
+                   limit: int = Query(10000, ge=1, le=200000),
+                   _c: Caller = Depends(need("read"))):
+        f, t = times(t_from, t_to)
+        try:
+            with pool.connection() as conn:
+                out = query.query_series(conn, series, key=key, t_from=f, t_to=t, bucket=bucket,
+                                         agg=agg, tz_offset_min=tz_offset_min, limit=limit)
+                out["freshness"] = query.freshness_for(conn, kinds=query.series_kinds(series))
+                return out
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+
+    @app.get("/v1/events")
+    def get_events(type: str | None = None, id: str | None = None,
+                   t_from: str | None = Query(None, alias="from"),
+                   t_to: str | None = Query(None, alias="to"),
+                   limit: int = Query(50, ge=1, le=500), _c: Caller = Depends(need("read"))):
+        f, t = times(t_from, t_to)
+        with pool.connection() as conn:
+            evs = query.list_events(conn, type_=type, identifier=id, t_from=f, t_to=t, limit=limit)
+            return {"events": evs,
+                    "freshness": query.freshness_for(conn, found={e["source"] for e in evs})}
+
+    return app

@@ -1,0 +1,135 @@
+# datahub：个人数据记录系统
+
+一个入口，一条只增不改的日志，多种专用存储。
+
+```
+iPhone App ─┐                           ┌─ 对象存储       原始文件；每批上传的原样封存
+邮件采集器 ─┼─► 收件接口 ─► 日志 ───────┤
+其他采集端 ─┘   (HTTP)      (records)   │   投影器：按日志顺序喂数据，可随时从头重放
+                                        ├─► 时间序列存储  每个采样点一行
+                                        ├─► 全文检索存储  中文按单字和两字词切
+                                        ├─► 向量存储      按意思找
+                                        └─► 事件存储      航班预订、订单这类结构化记录
+```
+
+## 六种存储
+
+| 存储 | 放什么 | 用什么实现 |
+|---|---|---|
+| 对象存储 | 邮件原文、照片、截图、录音；每批上传的原始字节 | 本地目录，或任何兼容 S3 的服务（两种后端可切换） |
+| 日志（账本） | 每条记录的每个版本，带三个时间、来源、设备、内容指纹 | PostgreSQL |
+| 时间序列 | 心率、步数、定位点、每小时每个 App 的使用时长 | PostgreSQL + TimescaleDB（按周分块，30 天后压缩） |
+| 全文检索 | 所有带文字的记录 | PostgreSQL 的 GIN 索引，词由程序切好 |
+| 向量 | 文字切成小段后的向量 | PostgreSQL + pgvector（HNSW 索引）；向量用 OpenAI 或你自己电脑上的模型算 |
+| 事件 | 字段固定的结构化记录 | PostgreSQL |
+
+日志和对象存储是唯一的事实来源。其余四种都是从日志“投影”出来的，可以随时清空重建。
+
+## 为什么这样能一直加东西
+
+- **加一种数据**：App 用一个新的 `kind` 直接上传，服务器不用改。带数值的自动进时间序列，带文字的自动进检索。
+- **加一种存储**：在 `datahub/projections/` 里写一个投影器，登记进 `registry.py`。它会从日志开头把以前的全部记录补齐。
+- **换向量模型、改维度**：改 `.env` 重启就行。向量投影器发现设置变了，会自己清空、改表结构、从头补齐。
+- **改解析方式、换存储的实现**：把投影器的版本号加一，或执行 `datahub replay 名字`。它清空自己的存储，从头重放。
+
+因为采集端送来的东西原样留着，以后任何时候想多建一种库，数据都在。
+
+## 启动
+
+在 Mac 上（用 Docker，或者不用 Docker 直接装）：见 [docs/mac.md](docs/mac.md)。下面是用 Docker 的做法。
+
+```bash
+cp .env.example .env          # 改掉里面的密码
+docker compose up -d --build
+docker compose exec api datahub pair-code      # 生成配对码，给 iPhone App 用
+docker compose exec api datahub status
+```
+
+可选部分：
+
+```bash
+docker compose --profile mail up -d   # 邮件采集器（先在 .env 里填邮箱和令牌）
+docker compose --profile s3 up -d     # 对象存储（先在 .env 里把文件存储切到 s3）
+```
+
+### 按意思找：接一个向量模型
+
+不接也能用，只是检索只按关键词。接本地模型（比如 Ollama 里的 `qwen3-embedding:8b`）只要在 `.env` 里写三行：
+
+```bash
+DATAHUB_EMBED_URL=http://host.docker.internal:11434/v1
+DATAHUB_EMBED_MODEL=qwen3-embedding:8b
+DATAHUB_EMBED_DIM=1024
+```
+
+然后 `docker compose exec worker datahub embed-check` 试一下。对模型的要求、推荐哪个、换模型和模型机器关机时会怎样，
+见 [docs/local-embedding.md](docs/local-embedding.md)。
+
+### 让手机连上
+
+接口默认只监听服务器本机的 8080 端口。用 Tailscale 这类组网工具把手机和服务器连成私有网络后，
+把 `docker-compose.yml` 里的 `127.0.0.1:8080:8080` 改成 `<服务器的组网地址>:8080:8080`。
+不要把这个端口暴露到公网。
+
+## 常用命令
+
+| 命令 | 作用 |
+|---|---|
+| `datahub migrate` | 建表、升级表结构 |
+| `datahub pair-code` | 生成一次性配对码 |
+| `datahub token --name 名字 --scopes read` | 直接发一个令牌（给秘书、给服务器上的采集器） |
+| `datahub project --watch` | 常驻运行投影器 |
+| `datahub replay 名字` | 让某个投影器清空并从头重放 |
+| `datahub status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
+| `datahub embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
+| `datahub revoke 设备编号` | 作废一台设备的全部令牌 |
+| `python -m collectors.imap_mail dir 文件夹` | 导入一批 .eml 文件 |
+
+上传协议和各类数据的填法见 [docs/protocol.md](docs/protocol.md)。
+
+## 本机开发和测试
+
+需要一个带 pgvector 的 PostgreSQL。
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+export DATAHUB_TEST_DSN=postgresql://用户:密码@127.0.0.1:5432/datahub_test
+python -m pytest -q
+```
+
+## 验证情况
+
+在一台 4 核 Linux 机器上，用 PostgreSQL 16.15 和 pgvector 0.6.0：
+
+- 31 项测试全部通过，都经过真实的 HTTP 接口和真实的数据库。
+- 接口、投影器、邮件采集器作为三个独立进程一起运行过。
+- 向量部分用一个仿 Ollama 的服务（独立进程，同样的 `/v1/embeddings` 格式，4096 维）走过一遍：
+  旧库升级、按 1024 维建库、检索、模型服务关掉后检索退回关键词、常驻投影器隔 5/10/20 秒重试、服务开回来后自动补齐。
+- 压力测试（`scripts/bench.py`）：
+
+| 项目 | 结果 |
+|---|---|
+| 写入 535,408 条记录（其中位置数据 604,800 个点装在 1,008 条记录里） | 32.5 秒 |
+| 三个投影器处理全部记录，产出 1,148,000 个采样点和 20,000 篇可检索文字 | 47.1 秒 |
+| 50 万个心率点按小时求平均 | 76 毫秒 |
+| 取某一天的原始心率点（17,280 个） | 21 毫秒 |
+| 取某一小时的每秒定位点（3,600 个） | 28 毫秒 |
+| 在 20,000 篇文字里检索两个词 | 22 毫秒 |
+| 按编号精确检索 | 3 毫秒 |
+
+没有在这台机器上运行的部分：
+
+- `docker-compose.yml`（那里没有可用的 Docker；语法用 `docker compose config` 检查过）。
+- 建表脚本里把时间序列表交给 TimescaleDB 分块和压缩的那一段（那里装不了 TimescaleDB；函数签名对照过 2.32.1 的源码）。没有 TimescaleDB 时它是一张普通表，上面的数字就是普通表的成绩。
+- 连接真实邮箱的 IMAP 取信（用一个假邮箱对象测过取信和续传的逻辑）。
+- 真实的向量模型（OpenAI，或本地的 Qwen3-Embedding）：这台机器下载不了模型。
+  模型本身找得准不准、有多快，请在你的机器上用 `datahub embed-check` 看。
+- SeaweedFS（S3 后端用 moto 模拟的 S3 测过）。
+
+## 接下来
+
+1. 屏幕记录（Mac）：实测数字和要做的东西见 [docs/screen-capture.md](docs/screen-capture.md)。
+2. iPhone App：按 `docs/protocol.md` 实现发件箱和上传。
+3. 提取器：把 kitinerary 和模型抽取各写成一个投影器，往 `events` 表里写。
+4. 给秘书的工具：把 `/v1/status`、`/v1/search`、`/v1/records/{seq}` 包成三个只读工具。
