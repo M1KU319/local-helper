@@ -71,6 +71,14 @@ def note(ext_id: str, text: str, t: str = "2026-12-01T08:00:00", **extra) -> dic
             "payload": {"text": text}, **extra}
 
 
+def frame(t: str, app: str, window: str | None, text: str | None, url: str | None = None,
+          display: str = "monitor_3", **extra) -> dict:
+    """一条 Screenpipe 搬运器发的屏幕帧（格式见 docs/screen-capture.md）。"""
+    return {"source": "mac:screen", "kind": "screen.frame", "ext_id": f"{display}-{ms(t)}", "t_event_ms": ms(t),
+            "payload": {"app": app, "window": window, "url": url, "text": text, "text_source": "accessibility",
+                        "display": display, "trigger": "idle", "screenpipe_frame_id": ms(t) % 100000}, **extra}
+
+
 def make_eml(subject: str, body: str, *, sender="noreply@example.com", to="me@example.com",
              date="Thu, 03 Dec 2026 21:30:00 +0000", html: str | None = None,
              message_id: str | None = None) -> bytes:

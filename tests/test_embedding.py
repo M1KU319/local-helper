@@ -58,12 +58,12 @@ def test_settings_pick_the_vector_service(monkeypatch):
     assert (s.embed_url, s.embed_key, s.embed_model) == ("https://api.openai.com/v1", "sk-test",
                                                          "text-embedding-3-small")
 
-    monkeypatch.setenv("LOCAL_HELPER_EMBED_URL", "http://host.docker.internal:11434/v1")   # 配了本地模型
+    monkeypatch.setenv("LOCAL_HELPER_EMBED_URL", "http://127.0.0.1:11434/v1")   # 配了本地模型
     monkeypatch.setenv("LOCAL_HELPER_EMBED_MODEL", "qwen3-embedding:8b")
     monkeypatch.setenv("LOCAL_HELPER_EMBED_DIM", "1024")
     monkeypatch.setenv("LOCAL_HELPER_EMBED_QUERY_PREFIX", "Instruct: 找出相关的段落\\nQuery:")
     s = Settings.from_env()
-    assert s.embed_url == "http://host.docker.internal:11434/v1"
+    assert s.embed_url == "http://127.0.0.1:11434/v1"
     assert s.embed_key is None                                  # OpenAI 的密钥不会发给别的地址
     assert s.embed_dim == 1024 and s.embed_query_prefix == "Instruct: 找出相关的段落\nQuery:"
     assert s.embed_doc_prefix is None                           # 没设：按模型名套用已知写法
@@ -187,7 +187,7 @@ def test_switching_model_rebuilds_the_vector_store(env):
     assert stored_dim(env) == 1536
     st = env.r.status()
     assert st["embedder"]["model"] == "fake-embedder" and st["embedder"]["space"] == "fake-embedder@1536"
-    assert vectors_status(env)["fingerprint"] == "fake-embedder@1536|chunks=800/100/v2"
+    assert vectors_status(env)["fingerprint"] == "fake-embedder@1536|chunks=800/100/v2|screen=v1"
 
     # 换成一个 64 维的模型：清空、改列的维度、重建索引、从头补齐
     small = FakeEmbedder("fake-small", native_dim=64)
@@ -324,7 +324,7 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
         c.execute("INSERT INTO schema_migrations (version) VALUES (1)")
         c.execute("INSERT INTO embed_cache (text_sha256, model, embedding) VALUES (%s, %s, %s::vector)",
                   (sha256_hex(text.encode()), "text-embedding-3-small", vector_literal(fake_vector(text, 1536))))
-    assert migrate(DSN) == [2]
+    assert migrate(DSN) == [2, 3]
 
     openai_like = FakeEmbedder("text-embedding-3-small")
     app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive")), embedder=openai_like)

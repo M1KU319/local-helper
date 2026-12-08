@@ -354,6 +354,7 @@ def test_every_read_answer_says_how_fresh(env):
     assert set(fresh("/v1/records", kind="note", **{"from": "2030-01-01"})) == {"iphone:notes"}
     assert fresh("/v1/records", source="iphone:watch") == {"iphone:watch": None}
     assert set(fresh("/v1/records")) == both
+    assert set(fresh("/v1/segments")) == both              # 还没有屏幕记录：给全部来源
     assert set(fresh("/v1/series")) == both
     assert set(fresh("/v1/series/health.sample.heart_rate", bucket="1h")) == {"iphone:health"}
     assert set(fresh("/v1/events", type="FlightReservation")) == both
@@ -370,7 +371,7 @@ def test_status_shows_freshness_and_lag(env):
     assert src["source_id"] == "iphone:notes" and src["record_count"] == 1
     assert src["stale"] is False and st["stale_sources"] == []
     assert {p["name"]: p["lag"] for p in st["projections"]} == {
-        "timeseries": 1, "search": 1, "events_jsonld": 1, "vectors": 1}
+        "timeseries": 1, "screen_segments": 1, "search": 1, "events_jsonld": 1, "vectors": 1}
 
     env.project()
     assert all(p["lag"] == 0 and p["errors"] == 0 for p in env.r.status()["projections"])

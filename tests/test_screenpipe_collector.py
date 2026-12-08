@@ -69,7 +69,7 @@ def test_frames_become_searchable_records(env):
     assert saved_cursor(env) == {"frame_id": 4}
 
     env.project()
-    out = env.r.get("/v1/search", q="CA938", kind="screen.frame", mode="keyword")
+    out = env.r.get("/v1/search", q="CA938", kind="screen.segment", mode="keyword")
     assert [h["ext_id"] for h in out["results"]] == ["monitor_3-1796761630469"]
     assert out["freshness"][SOURCE]["last_event"] is not None
 
@@ -83,7 +83,7 @@ def test_frames_become_searchable_records(env):
     assert got.content == sp.frames[1][2]                               # 截图原样进了文件库
 
     # Screenpipe 扣下了截图的帧：只记字，没有文件
-    out = env.r.get("/v1/search", q="没有截图的帧", kind="screen.frame", mode="keyword")
+    out = env.r.get("/v1/search", q="没有截图的帧", kind="screen.segment", mode="keyword")
     rec = env.r.get(f"/v1/records/{out['results'][0]['seq']}")
     assert (rec["payload"]["width"], rec["payload"]["height"], rec["blobs"]) == (None, None, [])
 

@@ -1,0 +1,4 @@
+#!/bin/sh
+# 问秘书：在项目目录里用原版档启动 Qwen Code，只带 local-helper 的工具（从 .mcp.json 直接给，不用先在 Qwen Code 里批准）。
+# ./ask 问题   问一次就退出；./ask   进交互。见 docs/秘书.md
+cd "$(dirname "$0")" && exec qwen --mcp-config .mcp.json --allowed-mcp-server-names local-helper -m qwen4-35b-a3b-ud-iq3_xxs "$@"

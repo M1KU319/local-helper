@@ -7,6 +7,7 @@
 把向量列改成新的维度，重建索引，再从头补齐。
 算过的向量按“文字指纹 + 向量空间”缓存在 embed_cache：重放、换回用过的模型时不用重算。
 一批记录的所有小段攒在一起送给模型，本地显卡一次多算一些更快。
+屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）。
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from psycopg import Cursor
 from ..embedder import EmbedderError, vector_literal
 from ..ingest import sha256_hex
 from ..textview import text_of
-from . import Ctx, Projector, RetryLater
+from . import Ctx, Projector, RetryLater, screen
 
 MAX_CHUNKS_PER_RECORD = 200
 CHUNKER = "v2"  # 切段的写法改了就改这个，让指纹变化、自动重建
@@ -37,12 +38,13 @@ def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
 
 class VectorProjector(Projector):
     name = "vectors"
-    version = 1
+    version = 2
     tables = ("chunks",)
     batch_size = 100  # 调模型慢：一批少一点，模型中途断了，白算的也少
 
     def __init__(self) -> None:
         self._pending: dict[tuple, tuple[dict, list[str]]] = {}
+        self._screen = screen.Touched()
 
     def enabled(self, ctx: Ctx) -> bool:
         return ctx.embedder is not None
@@ -54,7 +56,7 @@ class VectorProjector(Projector):
             space = e.space  # 第一次会问一下模型有几维
         except EmbedderError as err:
             raise RetryLater(str(err)) from err
-        return f"{space}|chunks={e.chunk_chars}/{e.chunk_overlap}/{CHUNKER}"
+        return f"{space}|chunks={e.chunk_chars}/{e.chunk_overlap}/{CHUNKER}|screen={screen.SEGMENTER}"
 
     def reset(self, cur: Cursor, ctx: Ctx) -> None:
         assert ctx.embedder is not None
@@ -65,25 +67,38 @@ class VectorProjector(Projector):
         cur.execute("CREATE INDEX chunks_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)")
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
+        if rec["kind"] == screen.FRAME:
+            self._screen.add_versions(cur, seqs)
+            return
         key = (rec["source_id"], rec["kind"], rec["ext_id"])
         self._pending.pop(key, None)
         cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = %s AND ext_id = %s", key)
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
-        assert ctx.embedder is not None
-        tv = text_of(head, ctx.get_blob)
-        if not tv:
+        if head["kind"] == screen.FRAME:
+            self._screen.add(head)
             return
-        title, body = tv
+        tv = text_of(head, ctx.get_blob)
+        if tv:
+            self._add(ctx, head, *tv)
+
+    def _add(self, ctx: Ctx, head: dict, title: str, body: str) -> None:
         e = ctx.embedder
+        assert e is not None
         texts = split_chunks(f"{title}\n{body}" if title else body, e.chunk_chars, e.chunk_overlap)
         if texts:
             self._pending[(head["source_id"], head["kind"], head["ext_id"])] = (head, texts)
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
+        assert ctx is not None
+        for source_id, start in self._screen.take():
+            cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = %s AND t_event >= %s AND t_event < %s",
+                        (source_id, screen.SEGMENT, start, start + screen.BUCKET))
+            for s in screen.segments(cur, source_id, start):
+                self._add(ctx, *s.doc())
         if not self._pending:
             return
-        assert ctx is not None and ctx.embedder is not None
+        assert ctx.embedder is not None
         e, items, self._pending = ctx.embedder, list(self._pending.values()), {}
         space = e.space
 
@@ -120,3 +135,4 @@ class VectorProjector(Projector):
 
     def discard(self) -> None:
         self._pending = {}
+        self._screen.clear()

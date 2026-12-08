@@ -10,6 +10,7 @@ from psycopg import Connection
 
 from . import cjk
 from .embedder import Embedder, EmbedderError, vector_literal
+from .projections.screen import BUCKET, FRAME, SEGMENT
 
 RRF_K = 60
 _BUCKET_RE = re.compile(r"^(\d{1,4})(s|m|h|d)$")
@@ -65,7 +66,11 @@ def _snippet(body: str, terms: list[str], width: int = 90) -> str:
 
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True) -> dict:
-    """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。"""
+    """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
+
+    屏幕上的字按片段找（kind = screen.segment）：t_event 是开始时间，另给 t_end、app、window、url
+    和这段里每一帧的编号 frames（拿去 /v1/records/{seq} 取那一帧和它的截图）。
+    """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
     tsq = cjk.build_tsquery(q, synonyms)
@@ -117,6 +122,14 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
     for h in results:
         h["score"] = round(h["score"], 6)
+    segs = [h for h in results if h["kind"] == SEGMENT]
+    if segs:
+        info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(
+            "SELECT source_id, ext_id, t_end, app, window_name AS window, url, frame_seqs AS frames"
+            " FROM screen_segments WHERE (source_id, ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
+            ([h["source"] for h in segs], [h["ext_id"] for h in segs]))}
+        for h in segs:
+            h.update(info.get((h["source"], h["ext_id"]), {}))   # 片段表正在重算这 10 分钟时，这一条先不带
     return {
         "query": q,
         "expanded_terms": terms,
@@ -180,7 +193,7 @@ def freshness(conn: Connection, sources: list[str]) -> dict:
 def freshness_for(conn: Connection, *, found=(), source: str | None = None, kinds=None) -> dict:
     """每个读接口都附带的“截至某时”。
 
-    按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源。
+    按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源（片段 screen.segment 算 screen.frame）。
     都没筛选，或者按种类一个来源也对不上：给全部来源。
     结果里出现过的来源总在里面。这样“没找到”也带着“截至某时”。
     """
@@ -190,7 +203,7 @@ def freshness_for(conn: Connection, *, found=(), source: str | None = None, kind
         wanted = {r["source_id"] for r in conn.execute(
             "SELECT s.source_id FROM sources s WHERE EXISTS ("
             " SELECT 1 FROM records r WHERE r.source_id = s.source_id AND r.kind = ANY(%s))",
-            (list(kinds),))}
+            ([FRAME if k == SEGMENT else k for k in kinds],))}
     else:
         wanted = set()
     wanted |= set(found)
@@ -219,6 +232,26 @@ def list_records(conn: Connection, *, kinds=None, source=None, t_from=None, t_to
         f" ORDER BY r.t_event {order}, r.seq {order} LIMIT %s",
         [*f_args, limit],
     ).fetchall()
+
+
+def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limit: int = 100,
+                  newest_first: bool = True) -> list[dict]:
+    """屏幕片段（时间线用）：和 [t_from, t_to) 有重叠的段，不带字。"""
+    sql, args = "", []
+    if source:
+        sql += " AND source_id = %s"
+        args.append(source)
+    if t_from:
+        sql += " AND t_end >= %s AND t_start >= %s"   # 一段不超过 10 分钟，后一个条件让它走时间索引
+        args += [t_from, t_from - BUCKET]
+    if t_to:
+        sql += " AND t_start < %s"
+        args.append(t_to)
+    order = "DESC" if newest_first else "ASC"
+    return conn.execute(
+        "SELECT source_id AS source, ext_id, display, t_start, t_end, app, window_name AS window, url,"
+        " frame_seqs AS frames FROM screen_segments WHERE TRUE" + sql +
+        f" ORDER BY t_start {order}, ext_id {order} LIMIT %s", [*args, limit]).fetchall()
 
 
 def get_record(conn: Connection, seq: int) -> dict | None:

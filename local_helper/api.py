@@ -10,6 +10,7 @@
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
   GET  /v1/search                   检索
   GET  /v1/records  /v1/records/{seq}   时间线 / 单条记录
+  GET  /v1/segments                 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
@@ -39,6 +40,7 @@ from .db import make_pool
 from .embedder import Embedder, make_embedder
 from .projections import Ctx
 from .projections.registry import REGISTRY
+from .projections.screen import SEGMENT
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _UNSET = object()
@@ -253,6 +255,20 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             return {"records": recs,
                     "freshness": query.freshness_for(conn, found={r["source"] for r in recs},
                                                      source=source, kinds=_csv(kind))}
+
+    @app.get("/v1/segments")
+    def get_segments(source: str | None = None,
+                     t_from: str | None = Query(None, alias="from"),
+                     t_to: str | None = Query(None, alias="to"),
+                     limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                     _c: Caller = Depends(need("read"))):
+        f, t = times(t_from, t_to)
+        with pool.connection() as conn:
+            segs = query.list_segments(conn, source=source, t_from=f, t_to=t, limit=limit,
+                                       newest_first=order != "asc")
+            return {"segments": segs,
+                    "freshness": query.freshness_for(conn, found={s["source"] for s in segs},
+                                                     source=source, kinds=[SEGMENT])}
 
     @app.get("/v1/records/{seq}")
     def get_record(seq: int, _c: Caller = Depends(need("read"))):

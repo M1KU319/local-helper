@@ -132,6 +132,6 @@ python -m pytest -q
 
 ## 接下来
 
-1. 屏幕记录（Mac）：Screenpipe + 搬运器已常驻。下一步是片段投影器，再是看图描述和总结、删除规则，见 [docs/screen-capture.md](docs/screen-capture.md)。
+1. 屏幕记录（Mac）：Screenpipe + 搬运器已常驻，按片段建索引。下一步是截图改存 MP4 段，再是看图描述和总结、删除规则，见 [docs/screen-capture.md](docs/screen-capture.md)。
 2. iPhone App：按 `docs/protocol.md` 实现发件箱和上传。
 3. 提取器：把 kitinerary 和模型抽取各写成一个投影器，往 `events` 表里写。

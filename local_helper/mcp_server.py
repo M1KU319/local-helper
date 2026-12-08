@@ -1,8 +1,8 @@
 """给秘书的只读工具：一个 stdio 的 MCP 服务。
 
 每个工具调一个本机读接口（见 api.py），把接口返回的 JSON 原样交给模型。
-screen_timeline 例外：一小时的屏幕帧有两百多条、八十多万字，模型一次读不下（Qwen Code 超过 2.5 万字的工具结果
-只给模型看开头），所以它把连续在同一个 App、同一个窗口的帧并成一段再交出去。片段投影器做好后改成查片段。
+screen_timeline 例外：它读 /v1/segments（屏幕片段），每段只留时间、App、窗口、网址、帧数和帧编号，
+帧编号写成 250-270 这样的区间。一小时保持在几千字以内：Qwen Code 对很长的工具结果只给模型看开头一小段。
 
 登记在项目根目录的 .mcp.json（Claude Code 和 Qwen Code 都读它），在项目根目录启动：
 
@@ -26,8 +26,7 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 READ_ONLY = ToolAnnotations(read_only_hint=True)
-FRAMES = 1000          # screen_timeline 一次最多看多少帧（/v1/records 的上限）
-GAP_SECONDS = 120      # 同一个窗口里两帧隔得比这久（Screenpipe 画面不动时每 30 秒补一帧），算两段
+SEGMENTS = 100         # screen_timeline 一次最多给多少段：一段约 180 字，100 段约 1.8 万字
 
 INSTRUCTIONS = """local-helper 是用户自己的数据记录：Mac 屏幕（来源 mac:screen，每一帧记着 App、窗口、网址、屏幕上的字），
 以后还有邮件、笔记、iPhone 上的数据。用户问自己做过什么、看过什么、某件事的细节时，先用这些工具查，不要猜。
@@ -36,6 +35,16 @@ INSTRUCTIONS = """local-helper 是用户自己的数据记录：Mac 屏幕（来
 
 TIME = "ISO 时间（如 2026-12-08T20:00:00Z，不写时区按 UTC）或毫秒时间戳"
 Time = Annotated[str | None, Field(description=TIME)]
+
+
+def spans(seqs: list[int]) -> str:
+    """[250, 251, 252, 260] → "250-252,260"。"""
+    out, first = [], seqs[0]
+    for prev, cur in zip(seqs, seqs[1:] + [None]):
+        if cur != prev + 1:
+            out.append(str(first) if first == prev else f"{first}-{prev}")
+            first = cur
+    return ",".join(out)
 
 
 def build(http: httpx.Client) -> MCPServer:
@@ -60,17 +69,19 @@ def build(http: httpx.Client) -> MCPServer:
         q: Annotated[str, Field(description="要找的词或一句话，中英文都行")],
         start: Time = None,
         end: Time = None,
-        kind: Annotated[str | None, Field(description="只找这些种类，逗号分隔，如 screen.frame、email、note")] = None,
+        kind: Annotated[str | None, Field(description="只找这些种类，逗号分隔，如 screen.segment（屏幕）、email、note")] = None,
         source: Annotated[str | None, Field(description="只找这个来源，如 mac:screen")] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 20,
     ) -> str:
         """按关键词（配了向量模型时也按意思）检索所有带文字的记录：屏幕上出现过的字、邮件、笔记……
-        可以只找某个时间段（start 到 end）。每条结果有 seq、时间、来源、种类和一小段原文；要看全文用 get_record。
+        可以只找某个时间段（start 到 end，按开始时间筛）。每条结果有 seq、时间、来源、种类和一小段原文；要看全文用 get_record。
+        屏幕上的字按片段找（kind 是 screen.segment，一段是同一个窗口里连续的几帧，最长 10 分钟）：
+        t_event 到 t_end 是这段的起止时间，另有 app、window、url 和这段里每一帧的 seq（frames）。
         必须有关键词；只想知道某段时间在干什么，用 screen_timeline。"""
         return get("/v1/search", q=q, kind=kind, source=source, limit=limit, **{"from": start, "to": end})
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
-    def get_record(seq: Annotated[int, Field(description="记录编号，来自 search 或 screen_timeline 的结果")]) -> str:
+    def get_record(seq: Annotated[int, Field(description="记录编号：search 结果的 seq 或 frames，screen_timeline 的 seqs")]) -> str:
         """取一条记录的全部内容：时间、来源、种类、payload（屏幕帧的 App、窗口、网址和屏幕上的全部文字；邮件、笔记的内容）、
         附带的文件（截图、邮件原文）的指纹、这条记录的各个版本。"""
         return get(f"/v1/records/{seq}")
@@ -78,24 +89,17 @@ def build(http: httpx.Client) -> MCPServer:
     @server.tool(annotations=READ_ONLY, structured_output=False)
     def screen_timeline(start: Annotated[str, Field(description=TIME)], end: Time = None) -> str:
         """某段时间里屏幕上依次是什么：用户问“我刚才 / 某段时间在电脑上看了什么、干了什么”时用。
-        连续在同一个 App、同一个窗口（和同一个网址）的帧并成一段，每段给开始和结束时间、帧数、第一帧和最后一帧的 seq。
-        这里没有屏幕上的字：要知道某段具体在看什么，用 get_record 看那段里的帧（first_seq 到 last_seq 之间任选）。
-        一次最多看 1000 帧，超过时结果里有 more，照它说的接着查。"""
-        data = json.loads(get("/v1/records", kind="screen.frame", order="asc", limit=FRAMES,
-                              **{"from": start, "to": end}))
-        runs: list[dict] = []
-        for r in data["records"]:
-            p, t = r["payload"], r["t_event"]
-            last = runs[-1] if runs else None
-            if (last and (last["app"], last["window"], last["url"]) == (p["app"], p["window"], p["url"])
-                    and (datetime.fromisoformat(t) - datetime.fromisoformat(last["end"])).total_seconds() <= GAP_SECONDS):
-                last.update(end=t, frames=last["frames"] + 1, last_seq=r["seq"])
-            else:
-                runs.append({"start": t, "end": t, "frames": 1, "first_seq": r["seq"], "last_seq": r["seq"],
-                             "app": p["app"], "window": p["window"], "url": p["url"]})
-        out = {"frames": len(data["records"]), "runs": runs, "freshness": data["freshness"]}
-        if len(data["records"]) == FRAMES:
-            out["more"] = f"只看了前 {FRAMES} 帧，到 {runs[-1]['end']}；后面的用 start={runs[-1]['end']} 接着查"
+        按片段给：一段是同一块屏上连续在同一个 App、同一个窗口（和同一个网址）里的几帧，最长到整 10 分钟
+        （一直开着同一个窗口时每 10 分钟一段）。每段给开始和结束时间、App、窗口、网址、帧数，
+        和这些帧的 seq（seqs，250-270 表示 250 到 270 每一个）。
+        这里没有屏幕上的字：要知道某段具体在看什么，用 get_record 看那段里的帧。
+        一次最多 100 段，超过时结果里有 more，照它说的接着查。"""
+        data = json.loads(get("/v1/segments", order="asc", limit=SEGMENTS + 1, **{"from": start, "to": end}))
+        segs = [{"start": s["t_start"], "end": s["t_end"], "app": s["app"], "window": s["window"], "url": s["url"],
+                 "frames": len(s["frames"]), "seqs": spans(s["frames"])} for s in data["segments"]]
+        out = {"segments": segs[:SEGMENTS], "freshness": data["freshness"]}
+        if len(segs) > SEGMENTS:
+            out["more"] = f"只给了前 {SEGMENTS} 段；后面的用 start={segs[SEGMENTS]['start']} 接着查"
         return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
     return server
