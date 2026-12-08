@@ -1,20 +1,23 @@
 """全文检索投影器：把有文字的记录切词后写进 search_docs。
 
-屏幕帧（screen.frame）不一帧一帧建，按片段建（kind 写 screen.segment，见 screen.py）。
+屏幕帧（screen.frame）不一帧一帧建，按片段建（kind 写 screen.segment，见 screen.py）；
+片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）。
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 from psycopg import Cursor
 
 from .. import cjk
 from ..textview import text_of
-from . import Ctx, Projector, screen
+from . import Ctx, Projector, describe, screen
 
 
 class SearchProjector(Projector):
     name = "search"
-    version = 2
+    version = 3
     tables = ("search_docs",)
 
     def __init__(self) -> None:
@@ -40,13 +43,20 @@ class SearchProjector(Projector):
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         for source_id, start in self._screen.take():
-            cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = %s AND t_event >= %s AND t_event < %s",
-                        (source_id, screen.SEGMENT, start, start + screen.BUCKET))
-            for s in screen.segments(cur, source_id, start):
+            cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s"
+                        " AND t_event < %s", (source_id, [screen.SEGMENT, describe.DESCRIPTION], start,
+                                              start + screen.BUCKET))
+            segs = screen.segments(cur, source_id, start)
+            for s in segs:
                 self._insert(cur, *s.doc())
+            for d in describe.docs(cur, segs):
+                self._insert(cur, *d)
 
     def discard(self) -> None:
         self._screen.clear()
+
+    def touch(self, source_id: str, bucket: datetime) -> None:
+        self._screen.add_bucket(source_id, bucket)
 
     def _insert(self, cur: Cursor, head: dict, title: str, body: str) -> None:
         full = f"{title}\n{body}" if title else body

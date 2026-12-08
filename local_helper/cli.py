@@ -3,7 +3,7 @@
   local-helper migrate                      建表 / 升级表结构
   local-helper pair-code [--scopes write]   生成一次性配对码（给 iPhone App 用）
   local-helper token --name 名字 --scopes read   直接发一个令牌（给服务器上的采集器、秘书用）
-  local-helper project [--watch]            运行投影器（--watch 常驻）
+  local-helper project [--watch]            运行投影器（--watch 常驻；看图描述这类后台活只在常驻时跑）
   local-helper replay 名字                  让某个投影器清空并从头重放
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
@@ -24,6 +24,7 @@ from .db import make_pool, migrate
 from .embedder import make_embedder
 from .projections import Ctx, request_replay, run_all, watch
 from .projections.registry import REGISTRY
+from .vision import make_vision
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
                 token = auth.create_token(conn, device_id, args.scopes.split(","))
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
         elif args.cmd == "project":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s))
+            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -86,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
                 request_replay(conn, args.name)
             print(f"{args.name} 将在投影器下次运行时清空并从头重放")
         elif args.cmd == "status":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s))
+            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s))
             with pool.connection() as conn:
                 out = query.status(conn, s.stale_hours, REGISTRY, ctx)
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))

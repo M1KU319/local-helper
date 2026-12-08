@@ -80,6 +80,15 @@ def test_secretary_tools_return_what_the_api_returns(env, monkeypatch):
     tl = json.loads(more.content[0].text)
     assert len(tl["segments"]) == 2 and "start=2026-12-08T20:10:00" in tl["more"]
 
+    # 字数超过上限（Qwen Code 会把太长的结果砍掉）：同样只给前面的
+    monkeypatch.setattr(mcp_server, "SEGMENTS", 200)
+    monkeypatch.setattr(mcp_server, "LIMIT", 700)
+    _, (more,) = call_tools(env, [("screen_timeline", {"start": "2026-12-08T19:00:00Z"})])
+    assert len(more.content[0].text) <= 700
+    tl = json.loads(more.content[0].text)
+    assert len(tl["segments"]) == 1 and "start=2026-12-08T20:01:10" in tl["more"]
+    assert tl["segments"][0]["what"] is None and tl["segments"][0]["details"] is None   # 还没写描述
+
     # 接口报错原样转给模型
     assert missing.is_error and "HTTP 404" in missing.content[0].text and "没有这条记录" in missing.content[0].text
 

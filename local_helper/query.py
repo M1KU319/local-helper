@@ -10,9 +10,19 @@ from psycopg import Connection
 
 from . import cjk
 from .embedder import Embedder, EmbedderError, vector_literal
+from .projections.describe import DESCRIPTION
 from .projections.screen import BUCKET, FRAME, SEGMENT
 
 RRF_K = 60
+SCREEN_KINDS = (SEGMENT, DESCRIPTION)
+
+# 片段的看图描述（写好了、和片段的帧对得上的），没有是 NULL
+_DESCRIPTION_JSON = (
+    "CASE WHEN d.what IS NOT NULL THEN jsonb_build_object('what', d.what, 'details', d.details,"
+    " 'entities', d.entities, 'category', d.category) END")
+_DESCRIPTION_JOIN = (
+    " LEFT JOIN screen_descriptions d ON d.source_id = s.source_id AND d.ext_id = s.ext_id"
+    " AND d.frame_seqs = s.frame_seqs")
 _BUCKET_RE = re.compile(r"^(\d{1,4})(s|m|h|d)$")
 _BUCKET_UNIT = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 _AGGS = {"avg", "sum", "min", "max", "count"}
@@ -68,8 +78,9 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
-    屏幕上的字按片段找（kind = screen.segment）：t_event 是开始时间，另给 t_end、app、window、url
-    和这段里每一帧的编号 frames（拿去 /v1/records/{seq} 取那一帧，/v1/frames/{seq}/image 取它的图）。
+    屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
+    t_event 是开始时间，另给 t_end、app、window、url、这段里每一帧的编号 frames
+    （拿去 /v1/records/{seq} 取那一帧，/v1/frames/{seq}/image 取它的图）和这段的描述 description（还没写是 null）。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -122,11 +133,12 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
     for h in results:
         h["score"] = round(h["score"], 6)
-    segs = [h for h in results if h["kind"] == SEGMENT]
+    segs = [h for h in results if h["kind"] in SCREEN_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(
-            "SELECT source_id, ext_id, t_end, app, window_name AS window, url, frame_seqs AS frames"
-            " FROM screen_segments WHERE (source_id, ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
+            "SELECT s.source_id, s.ext_id, s.t_end, s.app, s.window_name AS window, s.url, s.frame_seqs AS frames,"
+            f" {_DESCRIPTION_JSON} AS description FROM screen_segments s{_DESCRIPTION_JOIN}"
+            " WHERE (s.source_id, s.ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
             ([h["source"] for h in segs], [h["ext_id"] for h in segs]))}
         for h in segs:
             h.update(info.get((h["source"], h["ext_id"]), {}))   # 片段表正在重算这 10 分钟时，这一条先不带
@@ -193,7 +205,7 @@ def freshness(conn: Connection, sources: list[str]) -> dict:
 def freshness_for(conn: Connection, *, found=(), source: str | None = None, kinds=None) -> dict:
     """每个读接口都附带的“截至某时”。
 
-    按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源（片段 screen.segment 算 screen.frame）。
+    按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源（片段 screen.segment、描述 screen.description 算 screen.frame）。
     都没筛选，或者按种类一个来源也对不上：给全部来源。
     结果里出现过的来源总在里面。这样“没找到”也带着“截至某时”。
     """
@@ -203,7 +215,7 @@ def freshness_for(conn: Connection, *, found=(), source: str | None = None, kind
         wanted = {r["source_id"] for r in conn.execute(
             "SELECT s.source_id FROM sources s WHERE EXISTS ("
             " SELECT 1 FROM records r WHERE r.source_id = s.source_id AND r.kind = ANY(%s))",
-            ([FRAME if k == SEGMENT else k for k in kinds],))}
+            ([FRAME if k in SCREEN_KINDS else k for k in kinds],))}
     else:
         wanted = set()
     wanted |= set(found)
@@ -236,22 +248,22 @@ def list_records(conn: Connection, *, kinds=None, source=None, t_from=None, t_to
 
 def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limit: int = 100,
                   newest_first: bool = True) -> list[dict]:
-    """屏幕片段（时间线用）：和 [t_from, t_to) 有重叠的段，不带字。"""
+    """屏幕片段（时间线用）：和 [t_from, t_to) 有重叠的段，不带字，带看图描述（还没写是 null）。"""
     sql, args = "", []
     if source:
-        sql += " AND source_id = %s"
+        sql += " AND s.source_id = %s"
         args.append(source)
     if t_from:
-        sql += " AND t_end >= %s AND t_start >= %s"   # 一段不超过 10 分钟，后一个条件让它走时间索引
+        sql += " AND s.t_end >= %s AND s.t_start >= %s"   # 一段不超过 10 分钟，后一个条件让它走时间索引
         args += [t_from, t_from - BUCKET]
     if t_to:
-        sql += " AND t_start < %s"
+        sql += " AND s.t_start < %s"
         args.append(t_to)
     order = "DESC" if newest_first else "ASC"
     return conn.execute(
-        "SELECT source_id AS source, ext_id, display, t_start, t_end, app, window_name AS window, url,"
-        " frame_seqs AS frames FROM screen_segments WHERE TRUE" + sql +
-        f" ORDER BY t_start {order}, ext_id {order} LIMIT %s", [*args, limit]).fetchall()
+        "SELECT s.source_id AS source, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window_name AS window, s.url,"
+        f" s.frame_seqs AS frames, {_DESCRIPTION_JSON} AS description FROM screen_segments s{_DESCRIPTION_JOIN}"
+        " WHERE TRUE" + sql + f" ORDER BY s.t_start {order}, s.ext_id {order} LIMIT %s", [*args, limit]).fetchall()
 
 
 def get_record(conn: Connection, seq: int) -> dict | None:
@@ -387,6 +399,8 @@ def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
             "fingerprint": (r["fingerprint"] or None) if r else None,
             "last_error": r["last_error"] if r else None,          # 卡住的原因，比如连不上向量模型
             "last_error_at": r["last_error_at"] if r else None,
+            "progress": p.progress(conn) if p.enabled(ctx) else None,   # 后台活的进度，比如描述了多少段
+            "state": r["state"] if r else None,                   # 后台活自己的状态：现在在干什么、等什么
         })
     blobs = conn.execute("SELECT count(*) AS n, COALESCE(sum(byte_size), 0) AS bytes FROM blobs").fetchone()
     return {

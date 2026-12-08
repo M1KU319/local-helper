@@ -32,6 +32,12 @@ class Settings:
     chunk_chars: int = 800                   # 每段多少个字
     chunk_overlap: int = 100                 # 相邻两段重叠多少个字
 
+    # 看图模型：给屏幕片段写描述。OpenAI 格式的聊天接口（/v1），前面是 Windows 上管加载、换档、卸载的代理
+    # （/proxy/status 等，在地址去掉 /v1 的根上）。没配时不写描述。见 docs/模型接口.md。
+    vision_url: str | None = None
+    vision_model: str = ""
+    vision_key: str | None = None
+
     # 一个来源超过多少小时没有新数据，就在 /v1/status 里标成 stale
     stale_hours: int = 24
 
@@ -70,6 +76,9 @@ class Settings:
             embed_timeout=float(env("LOCAL_HELPER_EMBED_TIMEOUT", str(d.embed_timeout))),
             chunk_chars=int(env("LOCAL_HELPER_CHUNK_CHARS", str(d.chunk_chars))),
             chunk_overlap=int(env("LOCAL_HELPER_CHUNK_OVERLAP", str(d.chunk_overlap))),
+            vision_url=env("LOCAL_HELPER_VISION_URL") or None,
+            vision_model=env("LOCAL_HELPER_VISION_MODEL") or d.vision_model,
+            vision_key=env("LOCAL_HELPER_VISION_KEY") or None,
             stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
             max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
             max_blob_bytes=int(env("LOCAL_HELPER_MAX_BLOB_BYTES", str(d.max_blob_bytes))),

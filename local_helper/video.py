@@ -18,12 +18,16 @@ def size(mp4: bytes) -> tuple[int, int]:
     return int(w), int(h)
 
 
-def frame_jpeg(mp4: bytes, index: int) -> bytes:
-    """MP4 里按解码顺序的第 index 帧（从 0 数），JPEG。"""
+def frame_jpeg(data: bytes, index: int = 0, max_width: int | None = None) -> bytes:
+    """data 里按解码顺序的第 index 帧（从 0 数），JPEG。data 也可以是一张图（JPEG、WebP），这时 index 为 0。
+    max_width：比它宽就等比缩到这个宽（lanczos），不放大。"""
+    vf = f"select=eq(n\\,{index})"
+    if max_width:
+        vf += f",scale=min({max_width}\\,iw):-2:flags=lanczos"
     out = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", f"select=eq(n\\,{index})", "-frames:v", "1",
+        ["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", vf, "-frames:v", "1",
          "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"],
-        input=mp4, capture_output=True, check=True).stdout
+        input=data, capture_output=True, check=True).stdout
     if not out:
         raise ValueError(f"MP4 里没有第 {index} 帧")
     return out

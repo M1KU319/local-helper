@@ -10,7 +10,7 @@
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
   GET  /v1/search                   检索
   GET  /v1/records  /v1/records/{seq}   时间线 / 单条记录
-  GET  /v1/segments                 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧
+  GET  /v1/segments                 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧、看图描述
   GET  /v1/frames/{seq}/image       一帧屏幕的图：老帧给它自带的 JPEG，新帧从它所在的 MP4 段里取
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
@@ -42,6 +42,7 @@ from .embedder import Embedder, make_embedder
 from .projections import Ctx
 from .projections.registry import REGISTRY
 from .projections.screen import SEGMENT
+from .vision import make_vision
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _UNSET = object()
@@ -82,7 +83,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     pool = make_pool(settings.dsn)
     store = blobs or make_blobstore(settings)
     emb: Embedder | None = make_embedder(settings) if embedder is _UNSET else embedder  # type: ignore[assignment]
-    ctx = Ctx(blobs=store, embedder=emb)
+    ctx = Ctx(blobs=store, embedder=emb, vision=make_vision(settings))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

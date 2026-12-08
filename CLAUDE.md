@@ -3,6 +3,14 @@
 个人数据记录系统（“外部大脑”）。所有设备的数据从一个入口进来，写进一本只增不改的总账，
 再由投影器分发到各个专用存储（全文、向量、时间序列、事件）。最终给一个 AI 秘书查资料、回答问题用。
 
+## 秘书要做成什么样
+
+用户 2026-12-08 定的方向：
+
+- 接口是一个 App。
+- 跟用户对话的是云端的大模型（例如 Gemini）。发出去之前，本地模型先把用户的信息匿名化；回答回来后在本机换回真名。原始数据不出本机。
+- 秘书要主动：用户对它说的话，它在后台筛出要办的、要提醒的，自己去办，到点提醒。
+
 ## 规则
 
 - 总账（`records`）只增不改。原始文件按 SHA-256 存进文件库，同一个文件只存一份。
@@ -47,6 +55,7 @@ python -m pytest -q
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
 | `local_helper/video.py` | 从 MP4 段里取一帧（调 ffmpeg） |
+| `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `.mcp.json`，Qwen Code 和 Claude Code 都读它 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
@@ -64,8 +73,8 @@ python -m pytest -q
 
 ## 现在做到哪了
 
-- 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段）；秘书（Qwen Code + 只读工具）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
+- 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述）、邮件采集器、检索（关键词 + 按意思）、状态；
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述）；秘书（Qwen Code + 只读工具）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
 ## 这台机器
@@ -76,4 +85,4 @@ python -m pytest -q
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
 - 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
-- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。秘书、提取、总结默认接它；它不能算向量。调用一律用原版档（`tier=original`），不用去对齐版。
+- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。后台任务不跟用户抢这台模型，规矩见模型接口.md。调用一律用原版档（`tier=original`），不用去对齐版。

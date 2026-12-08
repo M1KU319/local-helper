@@ -18,6 +18,12 @@
 		<string>project</string>
 		<string>--watch</string>
 	</array>
+	<!-- launchd 给的 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin；看图描述要调 ffmpeg 取帧、缩图（Homebrew 装在 /opt/homebrew/bin） -->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
 	<key>WorkingDirectory</key>
 	<string>@REPO@</string>
 	<key>RunAtLoad</key>

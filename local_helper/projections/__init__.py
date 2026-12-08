@@ -5,6 +5,10 @@
   · 版本号变了、指纹变了（比如换了向量模型），或执行 `local-helper replay 名字`：清空自己的存储，从日志开头重放。
   · 新增一种存储：写一个新的投影器并登记进 REGISTRY，它会自动从头补齐。
   · 外部服务暂时用不了（比如向量模型的机器关了）：位置不动，原因记在 projections.last_error，稍后重试。
+  · 总账以外的输入变了（比如新写好一条看图描述）：往 projection_touches 里写“某个投影器重算某个 10 分钟”，
+    那个投影器下一轮和新记录一起处理。
+  · 慢的后台活（比如调看图模型）：投影器给一个 worker，常驻运行时单开一个线程跑，不挡别的投影器；
+    它自己的状态存在 projections.state，重启后接着用。
 
 投影的对象永远是一条记录的“当前版本”（采集时间最新的那版）。
 """
@@ -12,16 +16,20 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
-from typing import Iterable
+from datetime import datetime
+from typing import Callable, Iterable
 
 import psycopg
 from psycopg import Connection, Cursor
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore, blob_key
 from ..embedder import Embedder
+from ..vision import Vision
 
 log = logging.getLogger("local_helper.projections")
 
@@ -34,6 +42,7 @@ class RetryLater(Exception):
 class Ctx:
     blobs: BlobStore
     embedder: Embedder | None = None
+    vision: Vision | None = None
 
     def get_blob(self, sha256: str) -> bytes:
         return self.blobs.get_bytes(blob_key(sha256))
@@ -72,6 +81,18 @@ class Projector:
 
     def discard(self) -> None:
         """丢掉攒着但还没写的行。"""
+
+    def touch(self, source_id: str, bucket: datetime) -> None:
+        """把这个来源从 bucket 起的 10 分钟记下来，flush 时重算（projection_touches 来的）。"""
+        raise NotImplementedError
+
+    def worker(self, pool: ConnectionPool, ctx: Ctx) -> Callable[[], float] | None:
+        """后台活：常驻运行时单开一个线程反复调它，它返回过几秒再调。没有后台活是 None。"""
+        return None
+
+    def progress(self, conn: Connection) -> dict | None:
+        """/v1/status 里另外显示的进度（有后台活的投影器用）。"""
+        return None
 
 
 def _apply(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
@@ -115,6 +136,7 @@ def _reset_if_changed(conn: Connection, ctx: Ctx, p: Projector, fp: str) -> None
         p.discard()
         p.reset(cur, ctx)
         cur.execute("DELETE FROM projection_errors WHERE name = %s", (p.name,))
+        cur.execute("DELETE FROM projection_touches WHERE name = %s", (p.name,))   # 从头重放，全都会重算
         cur.execute("UPDATE projections SET version = %s, fingerprint = %s, cursor_seq = 0 WHERE name = %s",
                     (p.version, fp, p.name))
 
@@ -134,10 +156,12 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
             return 0  # 两步之间别的进程改了它；下一轮再来
         cursor_seq = row["cursor_seq"]
 
+        touches = cur.execute("DELETE FROM projection_touches WHERE name = %s RETURNING source_id, bucket",
+                              (p.name,)).fetchall()
         recs = cur.execute(
             "SELECT * FROM records WHERE seq > %s ORDER BY seq LIMIT %s", (cursor_seq, limit)
         ).fetchall()
-        if not recs:
+        if not recs and not touches:
             return 0
         seqs = [r["seq"] for r in recs]
 
@@ -158,6 +182,8 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
 
         try:
             with conn.transaction():
+                for t in touches:
+                    p.touch(t["source_id"], t["bucket"])
                 for r in recs:
                     _apply(ctx, cur, p, r, r["seq"] in multi)
                 p.flush(cur, ctx)
@@ -166,7 +192,13 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
             raise
         except Exception:
             # 整批失败：改成一条一条来，出错的那条记进 projection_errors，其余照常。
+            # 要重算的 10 分钟先单独做；它出错就整轮报错，touches 回滚，下一轮再来。
             p.discard()
+            if touches:
+                with conn.transaction():
+                    for t in touches:
+                        p.touch(t["source_id"], t["bucket"])
+                    p.flush(cur, ctx)
             for r in recs:
                 try:
                     with conn.transaction():
@@ -183,8 +215,9 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                         " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()",
                         (p.name, r["seq"], f"{type(e).__name__}: {e}"[:2000]),
                     )
-        cur.execute("UPDATE projections SET cursor_seq = %s, updated_at = now() WHERE name = %s",
-                    (seqs[-1], p.name))
+        if recs:
+            cur.execute("UPDATE projections SET cursor_seq = %s, updated_at = now() WHERE name = %s",
+                        (seqs[-1], p.name))
         return len(recs)
 
 
@@ -249,11 +282,49 @@ def request_replay(conn: Connection, name: str) -> None:
         conn.execute("UPDATE projections SET version = -1 WHERE name = %s", (name,))
 
 
+def load_state(conn: Connection, name: str) -> dict:
+    row = conn.execute("SELECT state FROM projections WHERE name = %s", (name,)).fetchone()
+    return dict(row["state"] or {}) if row else {}
+
+
+def save_state(conn: Connection, p: Projector, state: dict) -> None:
+    with conn.transaction():
+        conn.execute("INSERT INTO projections (name, version, state) VALUES (%s, %s, %s)"
+                     " ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state", (p.name, p.version, Jsonb(state)))
+
+
+def _work(pool: ConnectionPool, p: Projector, step: Callable[[], float]) -> None:
+    """后台活的线程：一直调 step()。出错记进 state.error，隔 5 秒、10 秒……最多 5 分钟再试。"""
+    wait_err = 0.0
+    while True:
+        try:
+            wait = step()
+            if wait_err:
+                with pool.connection() as conn:
+                    save_state(conn, p, {**load_state(conn, p.name), "error": None, "error_at": None})
+            wait_err = 0.0
+        except Exception as e:  # noqa: BLE001
+            wait_err = min(max(wait_err * 2, 5.0), 300.0)
+            wait = wait_err
+            log.exception("投影器 %s 的后台活出错，%.0f 秒后再试", p.name, wait)
+            with pool.connection() as conn:
+                save_state(conn, p, {**load_state(conn, p.name), "error": f"{type(e).__name__}: {e}"[:2000],
+                                     "error_at": datetime.now().astimezone().isoformat()})
+        time.sleep(wait)
+
+
 def watch(pool: ConnectionPool, ctx: Ctx, dsn: str, poll_seconds: float = 5.0) -> None:
-    """常驻运行：有新记录就处理（靠数据库通知），另外每隔几秒兜底检查一次。"""
+    """常驻运行：有新记录就处理（靠数据库通知），另外每隔几秒兜底检查一次。有后台活的投影器各开一个线程。"""
+    from .registry import REGISTRY
+
     listen = psycopg.connect(dsn, autocommit=True)
     listen.execute("LISTEN local_helper_records")
     log.info("投影器开始常驻运行")
+    for p in REGISTRY:
+        step = p.worker(pool, ctx) if p.enabled(ctx) else None
+        if step:
+            threading.Thread(target=_work, args=(pool, p, step), name=p.name, daemon=True).start()
+            log.info("投影器 %s 的后台活开始运行", p.name)
     backoff: dict = {}
     while True:
         try:

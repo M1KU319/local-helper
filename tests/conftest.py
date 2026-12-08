@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
 
+import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -18,8 +19,14 @@ from local_helper.config import Settings
 from local_helper.db import migrate
 from local_helper.embedder import FakeEmbedder
 from local_helper.projections import Ctx, run_all
+from local_helper.vision import Vision
 
 DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
+VISION_MODEL = "qwen4-35b-a3b-ud-iq3_xxs"
+
+
+def no_model_calls(request: httpx.Request) -> httpx.Response:
+    raise AssertionError(f"投影器不该调看图模型：{request.method} {request.url}")
 
 
 @dataclass
@@ -49,6 +56,8 @@ def env(tmp_path):
     embedder = FakeEmbedder()
     settings = Settings(dsn=DSN, blob_backend="fs", blob_dir=str(tmp_path / "archive"))
     app = create_app(settings, embedder=embedder)
+    # 看图描述的投影器开着；模型只在它的后台活里调（test_screen_descriptions.py 换成假的模型服务），投影器本身不调
+    app.state.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(no_model_calls))
     with TestClient(app) as http:
         pool = app.state.pool
         with pool.connection() as conn, conn.transaction():

@@ -3,7 +3,7 @@
 全部直接跑在 Mac 上：Homebrew 装数据库和 Ollama，项目用 Python 虚拟环境。
 
 > 2026-12-08 在这台 Mac（M4，16 GB）上照着跑通了：
-> PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，37 项测试全部通过，建表、接口、投影器都真跑过。
+> PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，39 项测试全部通过，建表、接口、投影器都真跑过。
 > 接口、投影器、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
 
 **1. 装 Python 和数据库**
@@ -35,7 +35,7 @@ cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
-python -m pytest -q                 # 应该是 37 passed（测试要用 ffmpeg，第 7 步装）
+python -m pytest -q                 # 应该是 39 passed（测试要用 ffmpeg，第 7 步装）
 ```
 
 **4. 写设置文件**
@@ -44,7 +44,7 @@ python -m pytest -q                 # 应该是 37 passed（测试要用 ffmpeg�
 cp .env.example .env
 ```
 
-里面已经写好数据库、文件库和向量模型（第 8 步的 Ollama）的地址。
+里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
 `.env` 不会被提交到 git（已经写在 `.gitignore` 里），密钥可以放这里。
 
 **5. 启动**
@@ -88,7 +88,7 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 | 任务 | 跑的是什么 | 日志 |
 |---|---|---|
 | `local-helper.api` | 接口，127.0.0.1:8090 | `data/logs/api.log` |
-| `local-helper.projector` | `local-helper project --watch` | `data/logs/projector.log` |
+| `local-helper.projector` | `local-helper project --watch`（含看图描述的后台活） | `data/logs/projector.log` |
 | `local-helper.screenpipe` | 搬运器 `python -m collectors.screenpipe` | `data/logs/screenpipe.log` |
 
 - 看一个任务的状态：`launchctl print gui/$(id -u)/local-helper.api | grep -E 'state|pid|last exit'`
@@ -96,7 +96,7 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 - 改了代码后重启一个：`launchctl kickstart -k gui/$(id -u)/local-helper.api`
 - 三个任务都直接启动 Python，由 python-dotenv（随 `uvicorn[standard]` 装上）读 `.env`，不经过 shell：
   项目在“桌面”文件夹里，系统不让 launchd 启动的 `/bin/sh` 读桌面；Python 在这台 Mac 上已经有“桌面文件夹”权限。
-- 接口（读图）和搬运器（读 MP4 的宽高）要调 Homebrew 的 ffmpeg / ffprobe：它们的配置里把 `PATH` 设成先找 `/opt/homebrew/bin`
+- 接口（读图）、投影器（看图描述取帧、缩图）和搬运器（读 MP4 的宽高）要调 Homebrew 的 ffmpeg / ffprobe：三个配置里都把 `PATH` 设成先找 `/opt/homebrew/bin`
   （launchd 默认只给 `/usr/bin:/bin:/usr/sbin:/sbin`）。改了 `.plist` 要先 `bootout` 再 `bootstrap` 才生效，`kickstart` 不重读配置。
 - 装的时候系统会通知“python can run in the background”。这些任务在“系统设置 → 通用 → 登录项与扩展”里，关掉开关就不再启动。
 

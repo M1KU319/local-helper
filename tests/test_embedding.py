@@ -324,7 +324,7 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
         c.execute("INSERT INTO schema_migrations (version) VALUES (1)")
         c.execute("INSERT INTO embed_cache (text_sha256, model, embedding) VALUES (%s, %s, %s::vector)",
                   (sha256_hex(text.encode()), "text-embedding-3-small", vector_literal(fake_vector(text, 1536))))
-    assert migrate(DSN) == [2, 3, 4]
+    assert migrate(DSN) == [2, 3, 4, 5]
 
     openai_like = FakeEmbedder("text-embedding-3-small")
     app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive")), embedder=openai_like)

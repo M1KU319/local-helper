@@ -5,8 +5,8 @@
 每段的字是各帧的字按行去重：每行只留第一次出现的。
 
 整 10 分钟是硬边界，所以每个 10 分钟可以单独重算：一帧新来、换了版本或被删，
-就把它所在的 10 分钟从总账重新切一遍。用到片段的三个投影器各自这样做：
-screen_segments（片段表，时间线用）、search（全文）、vectors（向量）。
+就把它所在的 10 分钟从总账重新切一遍。用到片段的四个投影器各自这样做：
+screen_segments（片段表，时间线用）、screen_descriptions（看图描述）、search（全文）、vectors（向量）。
 """
 
 from __future__ import annotations
@@ -92,6 +92,9 @@ class Touched:
 
     def add(self, rec: dict) -> None:
         self._set.add((rec["source_id"], bucket_of(rec["t_event"])))
+
+    def add_bucket(self, source_id: str, start: datetime) -> None:
+        self._set.add((source_id, start))
 
     def add_versions(self, cur: Cursor, seqs: list[int]) -> None:
         """一帧换了版本或被删：它以前的每个版本所在的 10 分钟都要重算。"""

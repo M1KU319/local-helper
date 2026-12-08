@@ -7,17 +7,20 @@
 把向量列改成新的维度，重建索引，再从头补齐。
 算过的向量按“文字指纹 + 向量空间”缓存在 embed_cache：重放、换回用过的模型时不用重算。
 一批记录的所有小段攒在一起送给模型，本地显卡一次多算一些更快。
-屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）。
+屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）；
+片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）。
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 from psycopg import Cursor
 
 from ..embedder import EmbedderError, vector_literal
 from ..ingest import sha256_hex
 from ..textview import text_of
-from . import Ctx, Projector, RetryLater, screen
+from . import Ctx, Projector, RetryLater, describe, screen
 
 MAX_CHUNKS_PER_RECORD = 200
 CHUNKER = "v2"  # 切段的写法改了就改这个，让指纹变化、自动重建
@@ -38,7 +41,7 @@ def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
 
 class VectorProjector(Projector):
     name = "vectors"
-    version = 2
+    version = 3
     tables = ("chunks",)
     batch_size = 100  # 调模型慢：一批少一点，模型中途断了，白算的也少
 
@@ -92,10 +95,13 @@ class VectorProjector(Projector):
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         assert ctx is not None
         for source_id, start in self._screen.take():
-            cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = %s AND t_event >= %s AND t_event < %s",
-                        (source_id, screen.SEGMENT, start, start + screen.BUCKET))
-            for s in screen.segments(cur, source_id, start):
+            cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s AND t_event < %s",
+                        (source_id, [screen.SEGMENT, describe.DESCRIPTION], start, start + screen.BUCKET))
+            segs = screen.segments(cur, source_id, start)
+            for s in segs:
                 self._add(ctx, *s.doc())
+            for d in describe.docs(cur, segs):
+                self._add(ctx, *d)
         if not self._pending:
             return
         assert ctx.embedder is not None
@@ -136,3 +142,6 @@ class VectorProjector(Projector):
     def discard(self) -> None:
         self._pending = {}
         self._screen.clear()
+
+    def touch(self, source_id: str, bucket: datetime) -> None:
+        self._screen.add_bucket(source_id, bucket)
