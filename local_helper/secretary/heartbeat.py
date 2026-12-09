@@ -149,7 +149,8 @@ def last_checked(conn, item: Item) -> datetime | None:
 
 def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     """看一条：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
-    写成了才推送。用到的资料在这期间被带 --turns 的删除删了（写的时候拿着收件的锁查，erase.touches_erased）：
+    写成了才推送。用到的资料、读给模型的“以前说过的”在这期间被带 --turns 的删除删了（写的时候拿着收件的锁查，
+    erase.touches_erased、拒收名单）：
     这一次作废，消息、留底、推送都没有，返回 False。"""
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
@@ -165,7 +166,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"])
         with app.pool.connection() as conn:
             said = conn.execute(
-                "SELECT t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+                "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                 " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
             ).fetchall()
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": CHECK.format(
@@ -178,12 +179,13 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         if not (isinstance(tell, bool) and isinstance(msg, str) and isinstance(alert, str) and (not tell or msg.strip())):
             raise BadAnswer(f"看清单的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
         rec["tell"] = tell
+        read = [(PROACTIVE, r["ext_id"]) for r in said]      # 读给模型的“以前说过的”：其中一条这期间被删了也作废
         if tell:
             rec["message_id"] = str(uuid.uuid4())
             app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), extra={"check_id": item.id},
-                    also=[_audit(item, now, rec, t0)], found=(rec["found"], top), message_id=rec["message_id"])
+                    also=[_audit(item, now, rec, t0)], found=(rec["found"], top), message_id=rec["message_id"], read=read)
         else:
-            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top))
+            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top), read=read)
     except Erased:
         log.info("看清单「%s」：用到的资料刚被彻底删了，这一次作废", item.id)
         return False

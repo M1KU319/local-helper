@@ -169,13 +169,14 @@ def handle(app, rid: str, now: datetime) -> str:
             origin, said_at = (q["payload"]["text"], f"{day_time(q['t_event'].astimezone(zone))} ") if q else (None, "")
         # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了
         later = conn.execute(
-            f"SELECT r.kind, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
+            f"SELECT r.kind, r.ext_id, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
             f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND r.t_event > %s AND {TRUSTED_SQL}"
             " AND coalesce(r.payload->>'reason', '') <> 'memo' ORDER BY r.seq DESC LIMIT %s",
             (SOURCE, [MESSAGE, PROACTIVE], conv, datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc), LATER)
         ).fetchall()
     lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"
              for r in reversed(later)]
+    read = [(r["kind"], r["ext_id"]) for r in later]       # 问模型的这一会儿其中一条被 --turns 删了：什么都不写
     rec = {"reminder_id": rid, "conversation": conv, "later": len(lines), "decision": None, "message_id": None,
            "model": vision.model, "prompt": FOLLOWUP_VERSION, "usage": None, "took_ms": None, "error": None}
     try:
@@ -191,18 +192,19 @@ def handle(app, rid: str, now: datetime) -> str:
                   reminder_id=rid)
         raise
     t = int(now.timestamp() * 1000)
-    try:                  # 问模型的这一会儿它的对话或这条提醒被彻底删了（删了它出自的备忘、--turns）：什么都不写（Entrance.write）
-        if out["done"]:
+    try:                  # 问模型的这一会儿它的对话或这条提醒被彻底删了（删了它出自的备忘、--turns），或者读给模型的
+        if out["done"]:   # 后来那几条被 --turns 删了：什么都不写（Entrance.write）
             rec["decision"] = "done"
             app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t)], conv=conv,
-                      reminder_id=rid)
+                      reminder_id=rid, read=read)
         else:
             rec["decision"] = "sent"
             rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"],
-                                        reminder_id=rid, also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t)])
+                                        reminder_id=rid, also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t)],
+                                        read=read)
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)
         app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
-                  reminder_id=rid)
+                  reminder_id=rid, read=read)
     except Erased:
         return "skipped"
     return rec["decision"]

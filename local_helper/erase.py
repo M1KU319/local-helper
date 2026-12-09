@@ -59,7 +59,7 @@ from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_MEMO, CONVERSATION as CHAT_CONVERSATION,
                         INBOX, MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO)
 from .projections import summary
-from .projections.screen import BUCKET, GAP, bucket_of
+from .projections.screen import BUCKET, bucket_of
 from .projections.describe import ScreenDescriptionsProjector
 from .projections.screen import ScreenSegmentsProjector
 from .projections.search import BUCKET_DOCS
@@ -398,47 +398,37 @@ def _references(cur: Cursor, erased: list[dict]) -> tuple[list[tuple[str, int]],
     found = [e for r in rows for e in r["found"]]
     if not found or not erased:
         return [], []
-    hit = _hit(cur, found, erased)
+    starts = {r["first"] for r in cur.execute(           # 片段还没重切：片段表里含被删帧的那几段
+        "SELECT frame_seqs[1] AS first FROM screen_segments WHERE frame_seqs && %s::bigint[]",
+        ([r["seq"] for r in erased if r["kind"] == FRAME],))}
+    hit = _hit(cur, found, erased, starts)
     hits = [r for r in rows if any(hit(e) for e in r["found"])]
     return ([(r["ext_id"].rsplit("/", 1)[0], int(r["ext_id"].rsplit("/", 1)[1])) for r in hits if r["kind"] == TURN],
             [r["ext_id"] for r in hits if r["kind"] == AUDIT_CHECK])
 
 
-def _hit(cur: Connection | Cursor, found: list[dict], erased: list[dict]) -> Callable[[dict], bool]:
+def _hit(cur: Connection | Cursor, found: list[dict], erased: list[dict], starts: set[int]) -> Callable[[dict], bool]:
     """引用判据（删除时找引用过的问答 _references、写问答和看清单之前查 touches_erased，共用这一份）：
     found 里的一项（{kind, seq, t}）用到了被删的内容——
       · 用到的记录被删了；
-      · 用到的屏幕片段、看图描述（片段表里第一帧是它的那一段）里有被删的帧，或者被删的帧（同一个来源）落在这一段的起止、
-        再往后一个 GAP 以内：投影器已经把这一段重切过（去掉了被删的帧）也认得出；
+      · 用到的屏幕片段、看图描述是含被删帧的那几段之一（starts：这几段的第一帧，按删除时重切以前的片段表）；
       · 用到的那一小时、那一天的总结里有被删的帧或口述备忘。"""
     seqs = {r["seq"] for r in erased}
     times = sorted(r["t_event"] for r in erased if r["kind"] in (FRAME, VOICE_MEMO))
-    frames: dict[str, list[datetime]] = {}
-    for r in sorted(erased, key=lambda r: r["t_event"]):
-        if r["kind"] == FRAME:
-            frames.setdefault(r["source_id"], []).append(r["t_event"])
-    segs = {s["frame_seqs"][0]: s for s in cur.execute(
-        "SELECT source_id, frame_seqs, t_start, t_end FROM screen_segments WHERE frame_seqs[1] = ANY(%s)",
-        ([e["seq"] for e in found if e["kind"] in SEGMENT_KINDS and e["seq"]],))}
     ends = {(s["level"], s["t_start"]): s["t_end"] for s in cur.execute(
         "SELECT level, t_start, t_end FROM screen_summaries WHERE t_start = ANY(%s)",
         ([datetime.fromisoformat(e["t"]) for e in found if e["kind"] in SUMMARY_SPAN],))}
-
-    def within(ts: list[datetime], t0: datetime, t1: datetime) -> bool:      # [t0, t1) 里有一个
-        i = bisect_left(ts, t0)
-        return i < len(ts) and ts[i] < t1
 
     def hit(e: dict) -> bool:
         if e["seq"] in seqs:
             return True
         if e["kind"] in SEGMENT_KINDS:
-            s = segs.get(e["seq"])
-            return s is not None and (bool(set(s["frame_seqs"]) & seqs)
-                                      or within(frames.get(s["source_id"], []), s["t_start"], s["t_end"] + GAP))
+            return e["seq"] in starts
         if e["kind"] in SUMMARY_SPAN:
             level, span = SUMMARY_SPAN[e["kind"]]
             start = datetime.fromisoformat(e["t"])
-            return within(times, start, ends.get((level, start), start + span))
+            i = bisect_left(times, start)
+            return i < len(times) and times[i] < ends.get((level, start), start + span)
         return False
 
     return hit
@@ -455,13 +445,13 @@ def touches_erased(conn: Connection | Cursor, found: list[dict] | None, since: i
     只能写的时候自己认。不带 --turns 的删除不算（不加不动：正在跑的照写）。"""
     if not found:
         return False
-    erased = conn.execute(
-        "SELECT r.seq, r.source_id, r.kind, r.t_event FROM records e JOIN records r ON r.erased_by = e.seq"
-        " WHERE e.source_id = %s AND e.kind = %s AND e.seq > %s AND (e.payload->'scope'->>'turns')::boolean",
-        (SOURCE, ERASE, since)).fetchall()
-    if not erased:
+    erases = conn.execute("SELECT seq, payload->'segment_starts' AS starts FROM records WHERE source_id = %s AND kind = %s"
+                          " AND seq > %s AND (payload->'scope'->>'turns')::boolean", (SOURCE, ERASE, since)).fetchall()
+    if not erases:
         return False
-    hit = _hit(conn, found, erased)
+    erased = conn.execute("SELECT seq, source_id, kind, t_event FROM records WHERE erased_by = ANY(%s)",
+                          ([e["seq"] for e in erases],)).fetchall()
+    hit = _hit(conn, found, erased, {x for e in erases for x in e["starts"] or []})
     return any(hit(e) for e in found)
 
 
@@ -804,7 +794,9 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
         lines.append(_version(v.head, v.frames, e.sha, v.mime, v.name, now))
     tz = int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
     lines.append({"source": SOURCE, "kind": ERASE, "ext_id": f"{now}-{secrets.token_hex(4)}", "t_event_ms": now,
-                  "t_captured_ms": now, "tz_offset_min": tz, "payload": {"by": by, **rep}})
+                  "t_captured_ms": now, "tz_offset_min": tz,
+                  # segment_starts：重切以前含被删帧的片段的第一帧（touches_erased 认片段用；片段这时已经重切了）
+                  "payload": {"by": by, **rep, "segment_starts": p.segments}})
     seq = ingest.append_records(conn, store, DEVICE, lines, max_bytes)[-1]
 
     erased = [r["seq"] for r in p.rows]
@@ -847,7 +839,10 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     _later(cur, [f"{DIARY}{d}" for d in days], seq)
     shots = [r["seq"] for r in p.rows if r["kind"] == FRAME]
     if shots:
-        for proj in (ScreenSegmentsProjector(), ScreenDescriptionsProjector()):
+        projs = (ScreenSegmentsProjector(), ScreenDescriptionsProjector())
+        # 和这两个投影器排队：它们每一轮先锁自己在 projections 里的那一行；正在改同一个 10 分钟的，等它提交了再切
+        cur.execute("SELECT 1 FROM projections WHERE name = ANY(%s) FOR UPDATE", ([x.name for x in projs],))
+        for proj in projs:
             proj.clear(cur, {}, shots)
             proj.flush(cur)
     s = p.scope

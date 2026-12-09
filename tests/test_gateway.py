@@ -10,7 +10,7 @@ import time
 
 import httpx
 import pytest
-from conftest import VISION_MODEL, frame
+from conftest import VISION_MODEL, frame, note
 from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
@@ -578,3 +578,30 @@ def test_candidates_come_from_description_entities(env):
         pending, keep = candidates(conn, Dictionary([("人物", ["李四"])], keep=["Claude"]), 2)
     assert pending == [("张三", 3), ("CA938", 2)]          # 大小写不同算一个；词典里有的、不到 2 次的不要
     assert keep == ["GitHub"]                             # 常见软件、网站：进「不换」
+
+
+def test_turn_in_flight_whose_earlier_turn_is_erased_with_turns(env, tmp_path):
+    """8090 的问答（不经过入口，没有“这一句删了没有”可查）：这一轮在跑的时候，带 --turns 删掉了这个对话前面的一轮
+    （它带着的历史里有那一轮）：这一轮不写，抛 Erased。"""
+    from datetime import datetime, timezone
+
+    from local_helper import erase
+    from local_helper.gateway import Erased
+    local, cloud = fakes(env, tmp_path)
+    env.w.upload([note("n1", "暗号 天王盖地虎", "2026-12-01T08:00:00")])
+    env.project()
+    local.plan = {"keywords": ["天王盖地虎"], "from": None, "to": None}
+    local.prepare = {"materials": ["暗号是天王盖地虎"], "question": "暗号是什么？", "entities": []}
+    gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, DEVICE)
+    cloud.answers.append(["记下了"])
+    assert list(gw.ask("h", 1, "暗号是什么"))[-1]["type"] == "done"
+    local.plan = {"keywords": [], "from": None, "to": None}            # 第 2 轮自己什么都没查到
+    cloud.answers.append(["接着说"])
+    run = gw.ask("h", 2, "接着说")
+    assert next(run)["stage"] == "search" and next(run)["stage"] == "pseudonymize"
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 1, 7, 59, tzinfo=timezone.utc),
+                                                       datetime(2026, 12, 1, 8, 1, tzinfo=timezone.utc),
+                                                       source="iphone:notes", turns=True), by="测试", screenpipe=None)
+    with pytest.raises(Erased):
+        list(run)
+    assert versions(env, "h/2") == [] and len(cloud.bodies) == 1

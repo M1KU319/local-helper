@@ -15,7 +15,7 @@ import httpx
 import psycopg
 import pytest
 import zstandard
-from conftest import ms, note
+from conftest import DSN, ms, note
 from test_screen_descriptions import ORIG, Clock, FakeProxy, jpeg, run, shot, video, worker
 from test_screenpipe_collector import FakeScreenpipe, check, no_jpeg_copies, sync  # noqa: F401（fixture）
 
@@ -1089,3 +1089,59 @@ def test_image_rules(env):
     assert image(env, frames[3]).status_code == 404 and zero_lag(env)
     logs = env.r.get("/v1/records", kind="ledger.erase", order="asc")["records"]
     assert len(logs) == 2 and logs[1]["payload"]["records"] == {"screen.video": 1}    # 那一段只有这一帧：整段删
+
+
+def test_turns_only_the_segments_that_held_erased_frames(env):
+    """带 --turns 按 App 删：只认真用过被删帧所在片段的问答。紧挨在前面、60 秒内结束的别的片段（Chrome 之后接着 WeChat）
+    不算，引用它的问答不删。正在跑的一轮（touches_erased，片段这时已经重切了）也一样：用 Chrome 那段的照写。"""
+    env.w.upload([shot(env, "2026-12-08T10:00:00", "Google Chrome", "GitHub", "公开 西瓜"),
+                  shot(env, "2026-12-08T10:00:20", "Google Chrome", "GitHub", "公开 西瓜 2"),
+                  shot(env, "2026-12-08T10:00:50", "WeChat", "小王", "暗号 天王盖地虎")])
+    env.project()
+    seq = seqs_by_ext(env, "screen.frame")
+    chrome, wechat = seq[f"monitor_3-{ms('2026-12-08T10:00:00')}"], seq[f"monitor_3-{ms('2026-12-08T10:00:50')}"]
+    turn(env, "c1", 1, [{"kind": "screen.segment", "seq": chrome, "t": "2026-12-08T10:00:00+00:00"}])
+    turn(env, "c2", 1, [{"kind": "screen.segment", "seq": wechat, "t": "2026-12-08T10:00:50+00:00"}])
+    env.project()
+    scope = Scope(utc("2026-12-08T10:00"), utc("2026-12-08T10:05"), app="WeChat", turns=True)
+    with env.pool.connection() as conn:
+        assert erase.report(erase.plan(conn, scope))["turns"]["referencing"] == 1
+    with env.pool.connection() as conn:
+        since = erase.ledger_top(conn)
+    rep = erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
+    assert rep["turns"]["referencing"] == 1
+    assert live(env, "kind = 'gateway.turn' AND ext_id = 'c1/1'") == 1 and live(env, "kind = 'gateway.turn' AND ext_id = 'c2/1'") == 0
+    (log,) = env.r.get("/v1/records", kind="ledger.erase")["records"]
+    assert log["payload"]["segment_starts"] == [wechat]
+    with env.pool.connection() as conn:
+        assert not erase.touches_erased(conn, [{"kind": "screen.segment", "seq": chrome, "t": "2026-12-08T10:00:00+00:00"}],
+                                        since)
+        assert erase.touches_erased(conn, [{"kind": "screen.description", "seq": wechat, "t": "2026-12-08T10:00:50+00:00"}],
+                                    since)
+
+
+def test_recut_waits_for_the_segment_projector(env):
+    """片段投影器正好在改同一个 10 分钟（还没提交）：删除等它提交了再重切，不撞主键、不回滚。"""
+    import threading
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "公开 西瓜"),
+                  shot(env, "2026-12-08T13:00:30", "Claude", "Claude", "暗号 天王盖地虎")])
+    env.project()
+    done = {}
+    with psycopg.connect(DSN) as other:
+        with other.transaction():                 # 像投影器的一轮：先锁自己那一行，再删了重插这 10 分钟的片段
+            other.execute("SELECT 1 FROM projections WHERE name = 'screen_segments' FOR UPDATE")
+            rows = other.execute("DELETE FROM screen_segments RETURNING source_id, ext_id, display, t_start, t_end, app,"
+                                 " window_name, url, frame_seqs, text").fetchall()
+            for r in rows:
+                other.execute("INSERT INTO screen_segments (source_id, ext_id, display, t_start, t_end, app, window_name, url,"
+                              " frame_seqs, text) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", r)
+            t = threading.Thread(target=lambda: done.setdefault("rep", erase.execute(
+                env.pool, env.ctx.blobs, Scope(utc("2026-12-08T13:00:20"), utc("2026-12-08T13:00:40"), app="Claude"),
+                by="测试", screenpipe=None)))
+            t.start()
+            t.join(1)
+            assert t.is_alive()                   # 在等投影器
+        t.join(10)
+    assert done["rep"]["seq"] and live(env, "kind = 'screen.frame'") == 1
+    (seg,) = env.r.get("/v1/segments", order="asc")["segments"]
+    assert len(seg["frames"]) == 1

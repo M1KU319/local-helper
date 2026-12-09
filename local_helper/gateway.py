@@ -404,7 +404,8 @@ class Gateway:
         这一轮已经彻底删了（erase.py）：不写，返回 None。gone(conn)：调用方另外认的“删了”（入口：这个对话、这一轮你发的那句
         被删了）；和写在同一个事务里、拿着收件的锁查，删除命令也拿这把锁，查完到写进去之间删不进来。
         拒收（tombstones：这一轮的身份被删过）也算删了。since：这一轮开始时总账的最大编号；这一轮用到的资料（found）
-        被这以后带 --turns 的删除删了（erase.touches_erased），也算删了：删除那一刻这一轮还没写进总账，删除命令找不到它。"""
+        被这以后带 --turns 的删除删了（erase.touches_erased），或者这个对话里有一轮在这以后进了拒收名单（这一轮带着的历史
+        里有它），也算删了：删除那一刻这一轮还没写进总账，删除命令找不到它。"""
         line = {"source": SOURCE, "kind": TURN, "ext_id": ext_id, "t_event_ms": int(t_event.timestamp() * 1000),
                 "t_captured_ms": int(time.time() * 1000),
                 "tz_offset_min": int(t_event.astimezone().utcoffset().total_seconds() // 60), "payload": payload}
@@ -413,7 +414,9 @@ class Gateway:
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
             if gone and gone(conn):
                 return None
-            if since is not None and erase.touches_erased(conn, payload.get("found"), since):
+            if since is not None and (erase.touches_erased(conn, payload.get("found"), since) or conn.execute(
+                    "SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
+                    " AND erase_seq > %s LIMIT 1", (SOURCE, TURN, ext_id.rsplit("/", 1)[0], since)).fetchone()):
                 return None
             seqs = ingest.append_batch(conn, self.ctx.blobs, DEVICE, ingest.sha256_hex(raw), raw, self.max_batch_bytes,
                                        local=True)["seqs"]

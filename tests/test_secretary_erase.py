@@ -543,3 +543,56 @@ def test_check_message_and_its_record_are_one_write(lh, env, tmp_path):
     assert msg["batch_sha256"] == audit["batch_sha256"] and audit["payload"]["message_id"] == msg["ext_id"]
     assert audit["payload"]["tell"] is True and audit["payload"]["took_ms"] >= 0
     lh.wait(lambda: lh.apns.got)
+
+
+def test_turn_in_flight_uses_a_segment_whose_later_frame_is_erased(lh, env):
+    """查到的是一个片段（它的第一帧没删、后面一帧删了）：删除当场重切了片段，这一轮照样认出它用过（删除记录里记着重切以前
+    含被删帧的片段），不写。"""
+    from test_screen_descriptions import shot
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "公开 西瓜"),
+                  shot(env, "2026-12-08T13:00:30", "Claude", "Claude", "暗号 天王盖地虎")])
+    env.project()
+    lh.local.keywords = ["天王盖地虎"]
+    conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T13:00:20"), at("2026-12-08T13:00:40"),
+                                                       app="Claude", turns=True))
+    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
+    nothing_of(env, conv)
+
+
+def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
+    """到点的跟进在问本地模型时（给它看了“后来又说了什么”），带 --turns 删掉了后来那一轮：跟进这一次什么都不写，提醒照旧等着。"""
+    from local_helper.secretary import followups
+    c = lh.client()
+    conv = uid()
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.cloud.answers.append(["好"])
+    follow(c.send(conv, uid(), "下午有个面试"))
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM chat_reminders WHERE conversation_id = %s", conv) == 1)
+    lh.local.answers[INFERRED] = {"followups": []}
+    env.w.upload([note("n1", "暗号甲乙丙", "2026-12-01T08:00:00")])
+    env.project()
+    lh.local.keywords = ["暗号甲乙丙"]
+    lh.cloud.answers.append(["嗯"])
+    follow(c.send(conv, uid(), "面试官说暗号甲乙丙"))
+    lh.local.keywords = []
+    lh.app.catch_up()
+    rid = env.scalar("SELECT reminder_id FROM chat_reminders WHERE conversation_id = %s", conv)
+    gate = threading.Event()
+    lh.local.hold = (FOLLOWUP, gate)
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "面试官说的暗号甲乙丙记住了吗？", "alert": "面试"}
+
+    def eraser():
+        lh.wait(lambda: lh.local.asked(FOLLOWUP))
+        erase.execute(env.pool, env.ctx.blobs, erase.Scope(at("2026-12-01T07:59:00"), at("2026-12-01T08:01:00"),
+                                                           source="iphone:notes", turns=True), by="测试", screenpipe=None)
+        gate.set()
+    t = threading.Thread(target=eraser)
+    t.start()
+    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3)) == "skipped"
+    t.join(10)
+    assert "暗号甲乙丙" in lh.local.asked(FOLLOWUP)[-1]
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL") == 0
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.followup'") == 0
+    head = env.scalar("SELECT payload FROM records WHERE kind = 'chat.reminder' AND ext_id = %s AND erased_by IS NULL"
+                      " ORDER BY seq DESC LIMIT 1", rid)
+    assert head["status"] == "active" and head["fired_ms"] is None
