@@ -12,8 +12,9 @@ import httpx
 import pytest
 from conftest import VISION_MODEL, frame
 from fastapi.testclient import TestClient
+from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
-from local_helper import auth, ingest
+from local_helper import auth, erase, ingest
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
@@ -46,7 +47,8 @@ DICTIONARY = """# 词典
 
 
 class FakeLocal:
-    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体），回答测试给的 JSON。"""
+    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体），回答测试给的 JSON。
+    prepare 也可以是一个函数：拿挑资料的提示词，给回答（看它拿到了什么资料）。"""
 
     def __init__(self):
         self.plan: dict = {"keywords": [], "from": None, "to": None}
@@ -60,7 +62,8 @@ class FakeLocal:
         assert body["response_format"] == {"type": "json_object"}
         text = body["messages"][0]["content"][-1]["text"]
         self.prompts.append(text)
-        ans = {"remind": False, **self.plan} if "定下怎么查" in text else self.prepare
+        ans = ({"remind": False, **self.plan} if "定下怎么查" in text
+               else self.prepare(text) if callable(self.prepare) else self.prepare)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                                          "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
 
@@ -465,6 +468,103 @@ def test_preview_sends_nothing(env, tmp_path):
     assert cloud.bodies == [] and env.scalar("SELECT count(*) FROM records WHERE kind = %s", TURN) == 0
     with pytest.raises(Exception, match="LOCAL_HELPER_CLOUD_KEY"):
         Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x")
+
+
+# ───────────── 口述备忘里听着像词典里名字的写法（homophones.py） ─────────────
+
+HEARD = ("杭一周", "老航")          # 转写把「杭一舟」「老杭」写成了这样
+
+
+def memo_heard(env, tmp_path) -> tuple[FakeLocal, FakeCloud, int]:
+    """词典里有「杭一舟 | 老杭」；一条转好了的备忘（假的转写），里面是同音写法。返回（本地模型，云端，备忘的编号）。"""
+    local, cloud = fakes(env, tmp_path)
+    (tmp_path / "词典.md").write_text(DICTIONARY.replace("- 张三 | 小张\n", "- 张三 | 小张\n- 杭一舟 | 老杭\n"))
+    rec, asr = memo(env, "h-1", "2026-12-01T09:03:00"), FakeAsr()
+    asr.said[sha(rec)] = ["明天上午十点给杭一周打电话", "老航说周五把合同带来"]
+    env.w.upload([rec])
+    env.project()
+    worker(env, asr).step()
+    env.project()
+    seq = env.scalar("SELECT record_seq FROM voice_transcripts")
+    assert env.r.get(f"/v1/records/{seq}")["transcript"]["names"] == [
+        {"heard": "杭一周", "name": "杭一舟"}, {"heard": "老航", "name": "老杭", "real": "杭一舟"}]
+    return local, cloud, seq
+
+
+def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
+    """查到的备忘的文字里有同音写法：发出去时和词典里的名字同一个代号（本地模型把它列成别的实体也一样），换回是词典的写法；
+    对照表、留底的 codes 里只有词典的写法。preview 一样。备忘没有 names：和以前一样。
+    备忘彻底删了以后再问：本地模型拿不到它，发出去的没有它的任何内容，哪张表里都没有它的同音写法。"""
+    local, cloud, seq = memo_heard(env, tmp_path)
+    headers = chat(env)
+    local.plan = {"keywords": ["杭一舟"], "from": None, "to": None}
+
+    def compress(prompt: str) -> dict:          # 像本地模型：资料里有这条备忘，才写进挑出的资料、列成实体
+        said = "杭一周" in prompt
+        return {"materials": ["12 月 1 日 9 点口述：明天上午十点给杭一周打电话，老航说周五把合同带来。"] if said else [],
+                "question": "我跟杭一舟约了什么？",
+                "entities": [{"text": "杭一周", "type": "人物"}, {"text": "老航", "type": "人物"}] if said else []}
+    local.prepare = compress
+    cloud.answers.append(["<人物1>约你明天上午十点打电话。"])
+    done = ask(env, headers, "我跟杭一舟约了什么？")[-1]
+    assert "voice.transcript｜杭一舟、老杭：杭一舟、老杭 明天上午十点给杭一周打电话 老航说" in local.prompts[1]
+    sent = cloud.bodies[0]["messages"][-1]["content"]
+    assert sent == ("我跟<人物1>约了什么?\n\n查到的资料:\n"
+                    "- 12 月 1 日 9 点口述:明天上午十点给<人物1>打电话,<人物1>说周五把合同带来。")
+    assert not any(key(w) in key(json.dumps(cloud.bodies, ensure_ascii=False)) for w in HEARD)
+    assert done["answer"] == "杭一舟约你明天上午十点打电话。" and done["caught"] == []
+    t = env.r.get("/v1/gateway/turns", conversation=done["conversation"])["turns"][0]
+    assert t["codes"] == [{"code": "<人物1>", "category": "人物", "value": "杭一舟", "turn": 1}]
+    assert t["found"] == [{"kind": "voice.transcript", "seq": seq, "t": t["found"][0]["t"]}]
+    env.project()
+    assert env.scalar("SELECT json_agg(json_build_array(code, value)) FROM gateway_codes") == [["<人物1>", "杭一舟"]]
+
+    # local-helper preview：将要发出去的一样
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True)
+    assert gw.preview(None, "我跟杭一舟约了什么？")[-1]["content"] == sent
+    # 备忘没有 names：和以前一样，本地模型列的同音写法是别的代号
+    with env.pool.connection() as conn:
+        conn.execute("UPDATE voice_transcripts SET names = NULL")
+    assert gw.preview(None, "我跟杭一舟约了什么？")[-1]["content"] == (
+        "我跟<人物1>约了什么?\n\n查到的资料:\n- 12 月 1 日 9 点口述:明天上午十点给<人物2>打电话,<人物3>说周五把合同带来。")
+
+    # 彻底删掉这条备忘（连同引用过它的问答）；再问同样的问题
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(utc("2026-12-01T09:00:00"), utc("2026-12-01T10:00:00"),
+                                                       source="iphone:voice", turns=True), by="测试", screenpipe=None)
+    env.project()
+    with env.pool.connection() as conn:
+        erase.finish_files(conn, env.ctx.blobs)
+    cloud.answers.append(["没查到。"])
+    done = ask(env, headers, "我跟杭一舟约了什么？")[-1]
+    assert "杭一周" not in local.prompts[-1] and "打电话" not in local.prompts[-1]
+    assert cloud.bodies[1]["messages"][-1]["content"] == "我跟<人物1>约了什么?\n\n查到的资料:\n(没有)"
+    env.project()
+    assert anywhere(env, [*HEARD, "打电话", "合同"]) == {}
+    assert env.scalar("SELECT json_agg(json_build_array(code, value)) FROM gateway_codes") == [["<人物1>", "杭一舟"]]
+    assert [x["turn"] for x in env.r.get("/v1/gateway/turns")["turns"]] == [1]       # 删掉的那个对话不在了
+    assert done["answer"] == "没查到。"
+
+
+def test_heard_names_in_an_hour_summary(env, tmp_path):
+    """查到的是用到这条备忘的小时总结（备忘自己没查到），总结里留着同音写法：一样换成词典里那个名字的代号。"""
+    local, cloud, seq = memo_heard(env, tmp_path)
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO screen_summaries (source_id, level, t_start, t_end, day, tz_offset_min, seq, basis, summary,"
+                     " blocks, entities, model, prompt, took_ms) VALUES ('iphone:voice', 'hour', %s, %s, '2026-12-01', 0, %s,"
+                     " 'b', '口述：「明天上午十点给杭一周打电话」，老航周五带合同来。', '[]', '{杭一周,老航}', 'm', 'p', 0)",
+                     (utc("2026-12-01T09:00:00"), utc("2026-12-01T10:00:00"), seq))
+    local.plan = {"keywords": [], "from": "2026-12-01T09:30:00+00:00", "to": "2026-12-01T10:00:00+00:00"}
+    local.prepare = {"materials": ["12 月 1 日 9 点口述：明天上午十点给杭一周打电话，老航周五带合同来。"],
+                     "question": "杭一舟找我干什么？", "entities": []}
+    cloud.answers.append(["<人物1>周五带合同来。"])
+    done = ask(env, chat(env), "杭一舟找我干什么？")[-1]
+    assert "这一小时的总结：口述：「明天上午十点给杭一周打电话」" in local.prompts[1]
+    assert cloud.bodies[0]["messages"][-1]["content"] == (
+        "<人物1>找我干什么?\n\n查到的资料:\n- 12 月 1 日 9 点口述:明天上午十点给<人物1>打电话,<人物1>周五带合同来。")
+    assert done["answer"] == "杭一舟周五带合同来。" and done["caught"] == []
+    t = env.r.get("/v1/gateway/turns", conversation=done["conversation"])["turns"][0]
+    assert [f["kind"] for f in t["found"]] == ["screen.hour"]
+    assert [c["value"] for c in t["codes"]] == ["杭一舟"]
 
 
 def test_candidates_come_from_description_entities(env):

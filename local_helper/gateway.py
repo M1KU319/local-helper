@@ -45,6 +45,7 @@ from .projections import Ctx
 from .projections.describe import DESCRIPTION
 from .projections.gateway_codes import DEVICE, SOURCE, TURN
 from .projections.screen import SEGMENT
+from .projections.voice import MEMO, TRANSCRIPT
 from .pseudonym import (ENTITY_TYPES, GLOBAL, OTHER, PUBLIC_KEYS, Codebook, Dictionary, Pseudonymizer, Restorer, codes_in,
                         key, normalize)
 from .vision import BadAnswer, ModelUnavailable
@@ -237,14 +238,27 @@ def _summary_line(s: dict) -> str:
     return out
 
 
-def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dict) -> tuple[str, list[dict], list[str]]:
-    """在本机查资料：每个关键词搜一次，整句按意思搜一次；给了时间段，再加这段时间的总结和屏幕片段。
-    返回（给本地模型的资料，一条一行带编号；用到了哪些记录：[{kind, seq, t}]；这些记录的描述、总结里认出的专有名词）。"""
-    f, t = plan["from"], plan["to"]
-    items: dict[tuple, tuple[datetime, str, dict, list[str]]] = {}
+def heard(conn: Connection, seqs: list[int], spans: list[tuple[datetime, datetime]]) -> list[tuple[str, str]]:
+    """口述备忘里听着像词典里名字的写法（homophones.py）：[(原文的写法, 词典的写法)]。备忘是 seqs 这几条，和 spans 这几段时间里
+    录的（用到它们的小时、天的总结）。每次从 voice_transcripts.names 现取，哪儿都不存：备忘彻底删了，那一行当场没了，也就没了。"""
+    return [(r["heard"], r["name"]) for r in conn.execute(
+        "SELECT DISTINCT n->>'heard' AS heard, n->>'name' AS name FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
+        " CROSS JOIN jsonb_array_elements(v.names) n WHERE r.erased_by IS NULL AND NOT r.gone AND (v.record_seq = ANY(%s)"
+        " OR EXISTS (SELECT 1 FROM unnest(%s::timestamptz[], %s::timestamptz[]) s(a, b) WHERE v.t_event >= s.a AND v.t_event < s.b))"
+        " ORDER BY 1, 2", (seqs, [a for a, _ in spans], [b for _, b in spans]))]
 
-    def add(k: tuple, when: datetime, line: str, kind: str, seq: int | None, entities) -> None:
-        items.setdefault(k, (when, line, {"kind": kind, "seq": seq, "t": when.isoformat()}, list(entities or [])))
+
+def gather(conn: Connection, embedder: Embedder | None, question: str,
+           plan: dict) -> tuple[str, list[dict], list[str], list[tuple[str, str]]]:
+    """在本机查资料：每个关键词搜一次，整句按意思搜一次；给了时间段，再加这段时间的总结和屏幕片段。
+    返回（给本地模型的资料，一条一行带编号；用到了哪些记录：[{kind, seq, t}]；这些记录的描述、总结里认出的专有名词；
+    这些资料涉及的口述备忘里听着像词典里名字的写法：备忘的文字、用到备忘的小时和天的总结，见 heard）。"""
+    f, t = plan["from"], plan["to"]
+    items: dict[tuple, tuple[datetime, str, dict, list[str], tuple | None]] = {}
+
+    def add(k: tuple, when: datetime, line: str, kind: str, seq: int | None, entities, span: tuple | None = None) -> None:
+        """span：总结的起止（那段时间里录的备忘都算用到了）。"""
+        items.setdefault(k, (when, line, {"kind": kind, "seq": seq, "t": when.isoformat()}, list(entities or []), span))
 
     hits = [h for q in plan["keywords"]
             for h in query.search(conn, embedder, q, t_from=f, t_to=t, limit=10)["results"]]
@@ -255,8 +269,9 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
                 _segment_line({**h, "t_start": h["t_event"]}, h["snippet"] if h["kind"] == SEGMENT else None),
                 h["kind"], h["seq"], (h.get("description") or {}).get("entities"))
         elif h.get("summary"):
-            add((h["source"], h["kind"], h["ext_id"]), h["t_event"], _summary_line(h["summary"]), h["kind"], h["seq"],
-                h["summary"].get("entities"))
+            s = h["summary"]
+            add((h["source"], h["kind"], h["ext_id"]), h["t_event"], _summary_line(s), h["kind"], h["seq"],
+                s.get("entities"), (s["t_start"], s["t_end"]))
         else:
             add((h["source"], h["kind"], h["ext_id"]), h["t_event"],
                 f"{_hm(h['t_event'])} {h['kind']}｜{h.get('title') or ''}：{h['snippet']}", h["kind"], h["seq"], None)
@@ -265,12 +280,12 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
             if s["summary"]:
                 kind = "screen.hour" if s["level"] == "hour" else "screen.day"
                 add((s["source"], kind, s["t_start"].astimezone(timezone.utc).isoformat()), s["t_start"],
-                    _summary_line(s), kind, None, s.get("entities"))
+                    _summary_line(s), kind, None, s.get("entities"), (s["t_start"], s["t_end"]))
         for s in query.list_segments(conn, t_from=f, t_to=t, limit=200, newest_first=False):
             add((s["source"], SEGMENT, s["ext_id"]), s["t_start"], _segment_line(s), SEGMENT, s["frames"][0],
                 (s.get("description") or {}).get("entities"))
-    lines, used, seen, size = [], [], {}, 0
-    for when, line, ref, entities in sorted(items.values(), key=lambda x: x[0]):
+    lines, used, seen, memos, spans, size = [], [], {}, [], [], 0
+    for when, line, ref, entities, span in sorted(items.values(), key=lambda x: x[0]):
         line = f"[{len(lines) + 1}] {line}"
         size += len(line) + 1
         if size > MATERIALS:
@@ -280,7 +295,11 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         for e in entities:
             if e.strip():
                 seen.setdefault(key(e), e.strip())
-    return "\n".join(lines) or "（没有查到）", used, list(seen.values())
+        if ref["kind"] in (TRANSCRIPT, MEMO):
+            memos.append(ref["seq"])
+        if span:
+            spans.append(span)
+    return "\n".join(lines) or "（没有查到）", used, list(seen.values()), heard(conn, memos, spans)
 
 
 # ───────────── 本地模型的两次回答 ─────────────
@@ -400,7 +419,8 @@ class Gateway:
              done: list[dict] | None = None, abort: Abort | None = None,
              on_plan: Callable[[dict], None] | None = None) -> dict:
         """本机的三步，结果一路记进 rec（rec 要带 usage）：定查什么 → 在本机查 → 挑出并压缩资料、改写提问、列出实体。
-        返回第三步的回答。done：这个对话前几轮（给本地模型看他前面问过的）。入口的心跳看检查清单时也用它。"""
+        返回第三步的回答，另带 heard：查到的资料涉及的口述备忘里听着像词典里名字的写法（见 heard()；不记进 rec）。
+        done：这个对话前几轮（给本地模型看他前面问过的）。入口的心跳看检查清单时也用它。"""
         clock = clock or _Clock()
         now, history = _now(t_event), _history(done or [])
         # 2. 定查什么（顺带判断他是不是要你到点提醒：remind）
@@ -415,7 +435,7 @@ class Gateway:
         _check(abort)
         # 3. 在本机查
         with self.pool.connection() as conn:
-            rec["local_materials"], rec["found"], rec["seen"] = gather(conn, self.ctx.embedder, question, plan)
+            rec["local_materials"], rec["found"], rec["seen"], names = gather(conn, self.ctx.embedder, question, plan)
         clock.mark("search")
         _check(abort)
         # 4. 挑出并压缩资料、改写提问、列出实体（屏幕上认出的专有名词列给它判断）
@@ -429,7 +449,7 @@ class Gateway:
             raise Refused(f"挑出的资料照抄了原文（连续 {rec['copied']} 个字相同，上限 {COPY_CHARS}）")
         clock.mark("prepare")
         _check(abort)
-        return prep
+        return {**prep, "heard": names}
 
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime,
                  abort: Abort | None = None, on_plan: Callable[[dict], None] | None = None,
@@ -451,10 +471,10 @@ class Gateway:
         _check(abort)
 
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
-        # 5. 换成代号（历史也再换一遍：规则可能刚补上）
+        # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号
         p = Pseudonymizer(book, Dictionary.load(self.dictionary), turn,
                           [(e["type"] if e["type"] in ENTITY_TYPES else OTHER, e["text"]) for e in prep["entities"]],
-                          rec["seen"])
+                          rec["seen"], prep["heard"])
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         for q in done[-CLOUD_HISTORY:]:

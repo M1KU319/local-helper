@@ -223,6 +223,27 @@ def test_final_check_catches_other_spellings():
     assert p.final_check(f"<人物1>说{SECRET}") == f"<人物1>说{SECRET}"           # 代号和删掉的密钥不再动
 
 
+def test_heard_spellings_from_memos():
+    """口述备忘里听着像词典里名字的写法（heard）：换成词典里那个名字的代号，压过本地模型列的实体；对照表里只有词典的写法。
+    别名按那一行换；「待确认」的按它自己；词典里已经没有、挪到「不换」的不换。最后一查漏了一处，和漏了真名一样拦下、记进 caught。"""
+    d = Dictionary([("人物", ["杭一舟", "老杭"]), ("你", ["李明"])], keep=["周芸", "云栖"], pending=["澜沧数科"])
+    heard = [("杭一周", "杭一舟"), ("老航", "老杭"), ("李鸣", "李明"), ("澜沧树科", "澜沧数科"), ("慕云记", "牧云霁"),
+             ("周云", "周芸"), ("云七", "云栖")]
+    book = Codebook()
+    p = Pseudonymizer(book, d, 1, [("人物", "杭一周")], heard=heard)
+    assert p.apply("杭一周、杭一舟、老航和李鸣去澜沧树科，慕云记和周云不去，云七") == \
+        "<人物1>、<人物1>、<人物1>和你去<其他1>,慕云记和周云不去,云七"
+    assert {c["code"]: c["value"] for c in book.codes} == {"<人物1>": "杭一舟", "<其他1>": "澜沧数科"}
+    assert p.caught == []
+    # 最后一查：人为漏一处（不经 apply），和漏了真名一样
+    assert p.final_check("杭一舟说杭一周和Hang Yizhou也来") == "<人物1>说<人物1>和<人物1>也来"
+    assert p.caught == [{"value": "杭一舟", "code": "<人物1>", "found": "杭一舟"},
+                        {"value": "杭一舟", "code": "<人物1>", "found": "杭一周"},
+                        {"value": "杭一舟", "code": "<人物1>", "found": "Hang Yizhou"}]
+    # 没有 heard：和以前一样，本地模型列了同音写法就是另一个代号
+    assert code("杭一周和杭一舟", entities=[("人物", "杭一周")], dictionary=d) == "<人物1>和<人物2>"
+
+
 def test_pinyin_forms():
     assert pinyin_forms("张三") == ["zhangsan", "sanzhang"]
     assert "nanaouyang" in pinyin_forms("欧阳娜娜") and "yuezhang" in pinyin_forms("张乐")

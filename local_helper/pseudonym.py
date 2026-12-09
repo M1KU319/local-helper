@@ -9,7 +9,8 @@ Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类�
   3. 网址（带不带协议都认）：userinfo 删掉；主机是常见公共站点的留主机、路径换成代号，别的整个网址换成代号。
   4. 邮箱（含 at/dot 写法）；路径里的用户名；很长的高熵串（删掉）；证件；银行账户；日期、金额、版本号（原样留着）；
      电话；IP；QQ、微信号、@用户名、用户@主机；设备名；车牌；英国邮编；门牌地址。
-  5. 名字：词典、这个对话已有的代号、本地模型列的实体、词典「待确认」。在折叠过的写法上找（见 fold）。
+  5. 名字：词典、口述备忘里听着像词典里名字的写法（heard，和词典里那个名字同一个代号）、这个对话已有的代号、
+     本地模型列的实体、词典「待确认」。在折叠过的写法上找（见 fold）。
   6. 兜底：7 位以上的数字串 → <号码N>；数字很多的字母数字混合编号 → <编号N>。
 Pseudonymizer.final_check()：发出前最后一查。再加上拼音、屏幕描述和总结里认出的专有名词、别的对话的对照表。查到就换，记进 caught。
 Restorer：边收边换回，见它的说明。
@@ -554,10 +555,12 @@ class Pseudonymizer:
     """一轮对话里换代号：apply() 换要发的每一段，final_check() 在发出前把整段外发内容再查一遍。
 
     entities：本地模型列的（类别，原文）；seen：查到的屏幕描述、总结里认出的专有名词（只在最后一查里用）。
+    heard：口述备忘里听着像词典里名字的写法（原文的写法，词典的写法）（homophones.py）：换成词典里那个名字的代号，
+    对照表里只记词典的写法；词典的写法现在已经不在词典里（或挪到了「不换」）的不换。
     removed：删掉的密钥（类型、几个字，不留原文）；caught：最后一查拦下的（真值、换成的代号、原文里的写法）。"""
 
     def __init__(self, book: Codebook, dictionary: Dictionary, turn: int, entities: Iterable[tuple[str, str]] = (),
-                 seen: Iterable[str] = ()):
+                 seen: Iterable[str] = (), heard: Iterable[tuple[str, str]] = ()):
         self.book, self.dictionary, self.turn = book, dictionary, turn
         self.removed: list[dict] = []
         self.caught: list[dict] = []
@@ -565,8 +568,10 @@ class Pseudonymizer:
         self._keep_words = [v for v in dictionary.keep if key(v) not in named and len(key(v)) >= 2]
         self._kept = {key(v) for v in self._keep_words}
         self._dict = {key(v): (cat, values[0], tuple(values)) for cat, values in dictionary.entries for v in values}
-        # 先到先得：词典 > 这个对话已有的代号 > 本地模型列的实体 > 词典「待确认」；「不换」压过后面三种
+        rows = {**{key(v): (OTHER, v, (v,)) for v in dictionary.pending if key(v) not in self._kept}, **self._dict}
+        # 先到先得：词典 > 备忘里的同音写法 > 这个对话已有的代号 > 本地模型列的实体 > 词典「待确认」；「不换」压过后面四种
         targets = [(cat, values[0], tuple(values), v, True) for cat, values in dictionary.entries for v in values]
+        targets += [(*rows[key(name)], h, True) for h, name in heard if key(name) in rows]
         targets += [(c["category"], c["value"], (c["value"],), c["value"], c["category"] in PERSONS)
                     for c in book.codes if c["category"] not in STRUCTURAL]
         targets += [(cat, v, (v,), v, cat in PERSONS) for cat, v in entities]
