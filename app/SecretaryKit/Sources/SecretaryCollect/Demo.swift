@@ -3,7 +3,9 @@ import SecretaryCore
 
 extension CollectHub {
     /// 演示和截图：假的数据源（编的数据）、假的 Mac。健康、位置、运动已允许，日历没问过。
-    public static func demo(root: URL) throws -> CollectHub {
+    /// `memos`：录音页放几条编的录音（两条传到了 Mac，一条传到一半断了网，一条待传）。
+    /// `recordingFor`：录音页摆成正在录（假的录音器，已录这么多秒）。
+    public static func demo(root: URL, memos: Bool = false, recordingFor: TimeInterval = 0) throws -> CollectHub {
         let now = Clock.nowMs, hour = 3_600_000
         let heart = (0..<120).map {
             FakeHealth.quantity("HKQuantityTypeIdentifierHeartRate", Double(58 + $0 % 17), unit: "count/min", atMs: now - $0 * 600_000)
@@ -23,7 +25,34 @@ extension CollectHub {
             LocationPoint(tMs: now - (40 - $0) * 15_000, lat: 37.3349 + Double($0) * 0.0001, lon: -122.0090, accuracyM: 5)
         }))
         location.send(.visit(Visit(arrivalMs: now - 5 * hour, departureMs: now - 3 * hour, lat: 37.3349, lon: -122.0090, accuracyM: 30)))
-        let sources = Collector.Sources(health: health, location: location, motion: motion, calendar: FakeCalendar(auth: .notAsked))
-        return CollectHub(collector: try Collector(root: root, sources: sources, uploader: FakeMac()))
+        let sources = Collector.Sources(health: health, location: location, motion: motion, calendar: FakeCalendar(auth: .notAsked),
+                                        microphone: FakeMicrophone())
+        let mac = FakeMac()
+        let hub = CollectHub(collector: try Collector(root: root, sources: sources, uploader: mac),
+                             recorder: VoiceRecorder(engine: FakeRecorderEngine(startAt: recordingFor)))
+        if memos {
+            Task { try! await hub.demoMemos(mac, now: now) }
+        }
+        return hub
+    }
+
+    /// 编的录音（文件里是随机的字节，不能放）：两条传到 Mac，一条大的传了两块就断网，一条待传。
+    func demoMemos(_ mac: FakeMac, now: Int) async throws {
+        let minute = 60_000
+        func add(_ size: Int, minutesAgo: Int, seconds: Double) async throws {
+            let id = UUID().uuidString.lowercased()
+            let url = collector.voice.recordingURL(id)
+            try Data((0..<size).map { _ in UInt8.random(in: 0...255) }).write(to: url)
+            let start = now - minutesAgo * minute
+            try await collector.addVoiceMemo(id: id, file: url, startMs: start, endMs: start + Int(seconds * 1000), durationS: seconds)
+        }
+        try await add(41_000, minutesAgo: 26 * 60, seconds: 5.1)
+        try await add(230_000, minutesAgo: 5 * 60, seconds: 28.7)
+        await collector.upload()
+        await mac.goOffline(afterPuts: 2)
+        try await add(2_400_000, minutesAgo: 40, seconds: 300)
+        try await add(52_000, minutesAgo: 3, seconds: 6.4)
+        await collector.upload()
+        await refresh()
     }
 }

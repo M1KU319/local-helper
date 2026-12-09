@@ -14,12 +14,16 @@ import UIKit
 public final class CollectHub {
     public private(set) var status = CollectStatus.empty
     public let collector: Collector
+    /// 录音页的录音器（只有 iPhone 版用）。
+    public let recorder: VoiceRecorder
     @ObservationIgnored private var listening: Task<Void, Never>?
     /// 启动时再做的事（iPhone 上：登记后台任务、盯健康库和日历的变化）。
     @ObservationIgnored var onStart: (CollectHub) -> Void = { _ in }
 
-    public init(collector: Collector) {
+    public init(collector: Collector, recorder: VoiceRecorder = VoiceRecorder(engine: FakeRecorderEngine())) {
         self.collector = collector
+        self.recorder = recorder
+        recorder.hub = self
     }
 
     /// App 启动时调（在 App 的 `init` 里：后台任务要在启动完成前登记）。
@@ -45,6 +49,24 @@ public final class CollectHub {
 
     public func refresh() async {
         status = await collector.status()
+    }
+
+    // MARK: - 口述备忘
+
+    /// 录完一条：写进清单和发件箱，马上试着传一次（在后台时向系统多要一点时间）。
+    public func addRecording(id: String, file: URL, startMs: Int, endMs: Int, durationS: Double,
+                             stop: VoiceMemo.Stop?) async throws {
+        try await collector.addVoiceMemo(id: id, file: file, startMs: startMs, endMs: endMs, durationS: durationS, stop: stop)
+        await refresh()
+        let collector = collector
+        await withBackgroundTime { await collector.upload() }
+        await refresh()
+    }
+
+    /// 删一条还没传到 Mac 的录音：不再传。
+    public func deleteMemo(_ id: String) async throws {
+        try await collector.deleteVoiceMemo(id)
+        await refresh()
     }
 
     /// 点“允许”：弹系统的权限框，答完接着读。

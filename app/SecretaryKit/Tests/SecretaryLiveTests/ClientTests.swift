@@ -145,6 +145,53 @@ struct ClientTests {
         #expect(gateway.with { $0.lastBodySize } <= 1_048_576)
     }
 
+    /// 照 tests/vectors/upload-python.json 一步一步发：信封里的 method、path、正文和例子里的一样，回答解出来也一样。
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "upload-python.json").path)))
+    func uploadVector() async throws {
+        let c = try await paired()
+        let v = try JSONSerialization.jsonObject(with: Data(contentsOf: vectorsDirectory.appending(path: "upload-python.json")))
+            as! [String: Any]
+        for step in v["steps"] as! [[String: Any]] {
+            let request = step["request"] as! [String: Any], body = request["body"] as! [String: Any]
+            let response = step["response"] as? [String: Any]
+            if response == nil { gateway.with { $0.dropNextAnswer = true } }
+            let path = request["path"] as! String
+            var got: Any?
+            do {
+                switch path {
+                case "/v1/blobs/held":
+                    let h = try await c.held(body["sha256"] as! [String])
+                    got = ["held": h.held, "missing": h.missing, "partial": h.partial] as [String: Any]
+                case "/v1/batches":
+                    let records = try (body["records"] as! [[String: Any]]).map { try JSONSerialization.data(withJSONObject: $0) }
+                    let r = try await c.upload(records)
+                    got = ["records": r.records, "new": r.new, "refused": r.refused]
+                default:
+                    let chunk = BlobChunk(offset: body["offset"] as! Int, size: body["size"] as! Int, mime: body["mime"] as? String,
+                                          data: Data(base64Encoded: body["data"] as! String)!)
+                    switch try await c.put(String(path.dropFirst("/v1/blobs/sha256:".count)), chunk) {
+                    case .partial(let received): got = ["status": "partial", "received": received, "size": chunk.size]
+                    case .stored: got = ["status": "stored", "size": chunk.size]
+                    case .exists: got = ["status": "exists"]
+                    }
+                }
+            } catch SecretaryError.offsetMismatch(let received) {
+                got = ["error": "offset_mismatch", "received": received]
+            } catch SecretaryError.macUnreachable {
+                got = nil
+            }
+            let sent = gateway.with { $0.envelopes.last! }
+            #expect(sent["method"] as? String == request["method"] as? String && sent["path"] as? String == path)
+            #expect((sent["body"] as! NSDictionary).isEqual(to: body), "\(step["note"]!)")
+            if var expected = response?["body"] as? [String: Any] {
+                expected["detail"] = nil
+                #expect((got as? NSDictionary)?.isEqual(to: expected) == true, "\(step["note"]!)：\(String(describing: got))")
+            } else {
+                #expect(got == nil)
+            }
+        }
+    }
+
     @Test func helloSetsTheClockOffsetAndNewKeys() async throws {
         let c = try await paired()
         // Mac 的钟快了 45 秒：hello 记下时差。

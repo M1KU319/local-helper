@@ -26,6 +26,11 @@ final class MockGateway: @unchecked Sendable {
     private(set) var envelopes: [[String: Any]] = []
     /// 收到的每批采集记录。
     private(set) var batches: [[[String: Any]]] = []
+    /// 收下的文件、传到一半的（接口 3.7）。
+    private(set) var files: [String: Data] = [:]
+    private var partial: [String: Data] = [:]
+    /// 下一个请求照常处理，但回答丢了（外层 502）。
+    var dropNextAnswer = false
     /// 外层正文多少字节（最近一个）。
     private(set) var lastBodySize = 0
     private(set) var headers: [[String: String]] = []
@@ -126,6 +131,10 @@ final class MockGateway: @unchecked Sendable {
         else { return (400, [:], Data()) }
         envelopes.append(envelope)
         let lines = route(envelope, keyID: keyID, base: base, signature: signature)
+        if dropNextAnswer {
+            dropNextAnswer = false
+            return (502, [:], Data())
+        }
         return (200, ["Content-Type": Wire.responseContentType],
                 respond(lines, recipient: decapsulator.recipient, enc: header.encapsulatedKey))
     }
@@ -179,13 +188,44 @@ final class MockGateway: @unchecked Sendable {
             }
             return [["status": 200]] + Self.events
         case ("POST", "/v1/batches"):
-            // 还没定的接口（采集）：照 ingest.py 的规矩，缺 source、kind、t_event_ms 的整批不收。
+            // 采集的一批（3.6）：缺 source、kind、t_event_ms 的整批不收；引用的文件没有回 409 missing_blobs。
             let records = body["records"] as! [[String: Any]]
             guard records.allSatisfy({ $0["source"] is String && $0["kind"] is String && $0["t_event_ms"] is Int }) else {
                 return error(422, "bad_batch", "有一条缺 source、kind 或 t_event_ms。")
             }
+            let missing = records.flatMap { ($0["blobs"] as? [[String: Any]] ?? []).map { $0["sha256"] as! String } }
+                .filter { files[$0] == nil }
+            guard missing.isEmpty else {
+                return [["status": 409], ["error": "missing_blobs", "detail": "文件还没传", "missing": missing]]
+            }
             batches.append(records)
             return [["status": 200], ["records": records.count, "new": records.count, "refused": 0]]
+        case ("POST", "/v1/blobs/held"):
+            let shas = body["sha256"] as! [String]
+            return [["status": 200], ["held": shas.filter { files[$0] != nil }, "missing": shas.filter { files[$0] == nil },
+                                      "partial": partial.filter { shas.contains($0.key) }.mapValues(\.count)]]
+        case ("PUT", _) where path.hasPrefix("/v1/blobs/sha256:"):
+            // 传文件的一块（3.7）。
+            let sha = String(path.dropFirst("/v1/blobs/sha256:".count))
+            if files[sha] != nil {
+                partial[sha] = nil
+                return [["status": 200], ["status": "exists"]]
+            }
+            let have = partial[sha] ?? Data(), size = body["size"] as! Int
+            guard body["offset"] as! Int == have.count else {
+                return [["status": 409], ["error": "offset_mismatch", "detail": "从收到的地方接着传", "received": have.count]]
+            }
+            let now = have + Data(base64Encoded: body["data"] as! String)!
+            guard now.count == size else {
+                partial[sha] = now
+                return [["status": 200], ["status": "partial", "received": now.count, "size": size]]
+            }
+            partial[sha] = nil
+            guard SHA256.hash(data: now).map({ String(format: "%02x", $0) }).joined() == sha else {
+                return [["status": 422], ["error": "hash_mismatch", "detail": "指纹对不上", "expected": sha, "actual": ""]]
+            }
+            files[sha] = now
+            return [["status": 201], ["status": "stored", "size": size]]
         case ("PUT", "/v1/push-token"):
             pushTokens[keyID] = body as? [String: String]
             return [["status": 200], [String: Any]()]

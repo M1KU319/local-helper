@@ -90,7 +90,7 @@ private struct CollectRow: View {
                 Spacer()
                 Text(auth.text).foregroundStyle(color(auth))
             }
-            Text("已记 \(status?.recorded ?? 0) 条 · 待送 \(status?.pending ?? 0) 条 · 上次送到 Mac：\(CollectView.time(status?.uploadedMs))")
+            Text("\(category == .voice ? "已录" : "已记") \(status?.recorded ?? 0) 条 · 待\(category == .voice ? "传" : "送") \(status?.pending ?? 0) 条 · 上次送到 Mac：\(CollectView.time(status?.uploadedMs))")
                 .font(.caption).foregroundStyle(.secondary)
             if let note = note(auth) {
                 Text(note).font(.caption).foregroundStyle(.secondary)
@@ -99,6 +99,8 @@ private struct CollectRow: View {
                 Text(error).font(.caption).foregroundStyle(.orange)
             }
             switch auth {
+            case .notAsked where category == .voice:
+                EmptyView()   // 第一次点录音时系统会问
             case .notAsked:
                 Button("允许读取", action: ask).buttonStyle(.borderless)
             case .denied, .whileUsing:
@@ -119,6 +121,7 @@ private struct CollectRow: View {
         case .location: "location"
         case .motion: "figure.walk"
         case .calendar: "calendar"
+        case .voice: "mic"
         }
     }
 
@@ -136,6 +139,8 @@ private struct CollectRow: View {
         case (.location, .whileUsing): "改成“始终”，锁屏和在后台时才记得到。"
         case (.location, .allowed): "到访、显著变化、移动时的连续点；不动时系统自动暂停。"
         case (.motion, .allowed): "系统只留最近 7 天：7 天没打开、也没被叫醒过，中间的就没了。"
+        case (.voice, .notAsked): "在“录音”页第一次录音时，系统会问能不能用麦克风。"
+        case (.voice, _): "录音传到 Mac 以后，手机上的就删了。"
         default: nil
         }
     }

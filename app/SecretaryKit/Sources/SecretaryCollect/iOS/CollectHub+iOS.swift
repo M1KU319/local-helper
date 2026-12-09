@@ -6,11 +6,13 @@ import SecretaryCore
 
 extension CollectHub {
     /// 读系统数据的真数据源。`uploader`：真的客户端（经加密层送到 Mac）；模拟器里验证时用假的 Mac。
-    public static func real(root: URL, uploader: any BatchUploader) throws -> CollectHub {
+    /// `chunkPause`：联调时用，传录音时每传一块停一下（好在传到一半时杀掉 App）。
+    public static func real(root: URL, uploader: any BatchUploader, chunkPause: Duration? = nil) throws -> CollectHub {
         let health = HealthKitSource()
         let sources = Collector.Sources(health: health, location: CoreLocationSource(), motion: CoreMotionSource(),
-                                        calendar: EventKitSource())
-        let hub = CollectHub(collector: try Collector(root: root, sources: sources, uploader: uploader))
+                                        calendar: EventKitSource(), microphone: AudioMicrophone())
+        let hub = CollectHub(collector: try Collector(root: root, sources: sources, uploader: uploader, chunkPause: chunkPause),
+                             recorder: VoiceRecorder(engine: AudioRecorderEngine()))
         hub.onStart = { hub in
             hub.registerBackgroundTasks()
             hub.observeChanges(health)

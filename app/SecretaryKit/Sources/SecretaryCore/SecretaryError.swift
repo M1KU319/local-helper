@@ -33,6 +33,10 @@ public enum SecretaryError: Error, Sendable, Hashable {
     case outdated
     /// 在 Mac 上彻底删了（410 erased）：本机那一份也删了。`what`：这个对话、这一轮、这条提醒。
     case erased(String)
+    /// 传文件的这一块不是接着 Mac 收到的地方（409 offset_mismatch）：从 `received` 接着传（接口 3.7）。
+    case offsetMismatch(received: Int)
+    /// 这一批引用的文件 Mac 还没有（409 missing_blobs）：传了这些再送（接口 3.6）。
+    case missingBlobs([String])
 
     public var message: String {
         switch self {
@@ -52,6 +56,16 @@ public enum SecretaryError: Error, Sendable, Hashable {
         case .badInvite(let why): why
         case .outdated: "Mac 上的后台和这个 App 版本对不上，先更新。"
         case .erased(let what): "\(what)已经在 Mac 上彻底删了，这台设备上的也删了。"
+        case .offsetMismatch(let received): "Mac 收到第 \(received) 字节，从那里接着传。"
+        case .missingBlobs(let missing): "Mac 还没有这一批引用的 \(missing.count) 个文件。"
+        }
+    }
+
+    /// 请求发出去了，回答没收到（连不上、断了、解不开）：不知道 Mac 收没收到。
+    public var lostAnswer: Bool {
+        switch self {
+        case .macUnreachable, .offline, .incomplete, .badResponse: true
+        default: false
         }
     }
 

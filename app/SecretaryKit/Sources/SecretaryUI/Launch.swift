@@ -8,7 +8,7 @@ import SecretaryCollect
 @MainActor
 @Observable
 public final class Router {
-    public enum Tab: Hashable { case chats, reminders, settings }
+    public enum Tab: Hashable { case chats, reminders, voice, settings }
     /// Mac 版侧栏里的一项。
     public enum Item: Hashable { case reminders, conversation(String) }
     /// iPhone：设置页里点进去的。
@@ -78,7 +78,7 @@ public struct Launched {
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect`：
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-list`：
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
@@ -92,7 +92,9 @@ public struct Launched {
 /// - `-LHReminder '文字:done|skip|cancel'`：同步完对这条提醒点“完成这一次 / 跳过下一次 / 以后都不提醒”。
 /// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
-/// - `-LHTab reminders|settings|collect`：切到提醒、设置，或设置里的“采集”。
+/// - `-LHTab reminders|settings|collect|voice`：切到提醒、设置、设置里的“采集”，或录音页。
+/// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 m4a 当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
+///   `-LHVoiceDelete newest`：删掉最新一条还没传的录音。
 @MainActor
 public enum Launch {
     public static func make() -> Launched {
@@ -115,7 +117,8 @@ public enum Launch {
             }
             let collect: CollectHub? = nil
             #else
-            let collect: CollectHub? = try! CollectHub.real(root: store.directory, uploader: client)
+            let pause = defaults.object(forKey: "LHUploadPause").map { _ in Duration.milliseconds(Int(defaults.double(forKey: "LHUploadPause") * 1000)) }
+            let collect: CollectHub? = try! CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
             #endif
             return Launched(model: model, router: router, notifications: notifications, collect: collect, screen: nil, fake: nil)
         }
@@ -142,7 +145,8 @@ public enum Launch {
         #if os(iOS)
         let collect: CollectHub? = defaults.string(forKey: "LHCollect") == "real"
             ? try! CollectHub.real(root: store.directory, uploader: FakeMac(log: store.directory.appending(path: "fake-mac.jsonl")))
-            : try! CollectHub.demo(root: store.directory)
+            : try! CollectHub.demo(root: store.directory, memos: screen == "voice-list" || screen == "collect",
+                                   recordingFor: screen == "voice-recording" ? 83 : 0)
         #else
         let collect: CollectHub? = nil
         #endif
@@ -197,6 +201,31 @@ public enum Launch {
             if let id = arg("-LHOpen") {
                 router.openConversation(id)
             }
+            #if os(iOS)
+            // 模拟器里不录真的声音：把现成的 m4a 当成刚录完的（-LHVoiceFile 文件，可以给几次）。
+            if let collect = app.collect {
+                // -LHVoiceDelete newest：删掉最新一条还没传到 Mac 的录音（不点屏幕上的确认框）。
+                if arg("-LHVoiceDelete") == "newest" {
+                    await collect.refresh()
+                    if let memo = collect.status.memos.first(where: { $0.state == .pending }) {
+                        router.tab = .voice
+                        do {
+                            try await collect.deleteMemo(memo.id)
+                        } catch {
+                            print("删不了录音：\(SecretaryError.message(error))")
+                        }
+                    }
+                }
+                for (i, a) in args.enumerated() where a == "-LHVoiceFile" && i + 1 < args.count {
+                    router.tab = .voice
+                    do {
+                        try await collect.importRecording(URL(filePath: args[i + 1]))
+                    } catch {
+                        print("放不进录音：\(error.localizedDescription)")
+                    }
+                }
+            }
+            #endif
             if let key = arg("-LHShowTurn")?.split(separator: "/"), key.count == 2, let turn = Int(key[1]) {
                 router.openConversation(String(key[0]))
                 router.detail = TurnKey(conversationID: String(key[0]), turn: turn)
@@ -207,6 +236,7 @@ public enum Launch {
             case "collect":
                 router.tab = .settings
                 router.settingsPath = [.collect]
+            case "voice": router.tab = .voice
             default: break
             }
             return
@@ -257,6 +287,13 @@ public enum Launch {
         case "collect":
             router.tab = .settings
             router.settingsPath = [.collect]
+        case "voice", "voice-list":
+            router.tab = .voice
+        case "voice-recording":
+            router.tab = .voice
+            #if os(iOS)
+            await app.collect?.recorder.start()
+            #endif
         default:
             break
         }

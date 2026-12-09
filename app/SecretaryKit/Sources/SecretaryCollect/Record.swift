@@ -4,6 +4,8 @@ import SecretaryCore
 /// iPhone 上采的四类，每类一个来源（docs/protocol.md 第 4 节）。
 public enum CollectCategory: String, CaseIterable, Codable, Sendable, Hashable, Identifiable {
     case health, location, motion, calendar
+    /// 口述备忘：录音页录的，录音作为文件传。
+    case voice
 
     public var id: String { rawValue }
 
@@ -16,6 +18,7 @@ public enum CollectCategory: String, CaseIterable, Codable, Sendable, Hashable, 
         case .location: "位置"
         case .motion: "运动"
         case .calendar: "日历"
+        case .voice: "口述备忘"
         }
     }
 }
@@ -34,9 +37,11 @@ public struct CollectRecord: Codable, Sendable, Hashable {
     /// 来源那边删了：`true`。
     public var gone: Bool?
     public var payload: JSONValue
+    /// 引用的文件（录音）：文件先传好，Mac 才收这条（接口 3.6、3.7）。
+    public var blobs: [BlobRef]?
 
     public init(_ category: CollectCategory, kind: String, extID: String, tEventMs: Int, tEventEndMs: Int? = nil,
-                tzOffsetMin: Int? = nil, tCapturedMs: Int, gone: Bool? = nil, payload: JSONValue) {
+                tzOffsetMin: Int? = nil, tCapturedMs: Int, gone: Bool? = nil, payload: JSONValue, blobs: [BlobRef]? = nil) {
         source = category.source
         self.kind = kind
         self.extID = extID
@@ -46,10 +51,11 @@ public struct CollectRecord: Codable, Sendable, Hashable {
         self.tCapturedMs = tCapturedMs
         self.gone = gone
         self.payload = payload
+        self.blobs = blobs
     }
 
     enum CodingKeys: String, CodingKey {
-        case source, kind, gone, payload
+        case source, kind, gone, payload, blobs
         case extID = "ext_id"
         case tEventMs = "t_event_ms"
         case tEventEndMs = "t_event_end_ms"
@@ -66,6 +72,21 @@ public struct CollectRecord: Codable, Sendable, Hashable {
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return e
+    }
+}
+
+/// 记录引用的一个文件（docs/protocol.md 第 3 节的 `blobs`）。
+public struct BlobRef: Codable, Sendable, Hashable {
+    public var sha256: String
+    public var role: String
+    public var mime: String
+    public var name: String
+
+    public init(sha256: String, role: String = "original", mime: String, name: String) {
+        self.sha256 = sha256
+        self.role = role
+        self.mime = mime
+        self.name = name
     }
 }
 

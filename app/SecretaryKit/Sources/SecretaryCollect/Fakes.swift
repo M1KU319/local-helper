@@ -137,3 +137,17 @@ public actor FakeCalendar: CalendarSource {
                      payload: ["title": .string(title), "place": .string(place), "note": "", "calendar": "工作"])
     }
 }
+
+/// 假的麦克风权限。
+public actor FakeMicrophone: MicrophoneSource {
+    var auth: CollectAuth
+
+    public init(auth: CollectAuth = .allowed) { self.auth = auth }
+
+    public func authorization() -> CollectAuth { auth }
+
+    public func requestAuthorization() -> Bool {
+        if auth == .notAsked { auth = .allowed }
+        return auth == .allowed
+    }
+}

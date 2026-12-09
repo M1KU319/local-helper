@@ -140,9 +140,25 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     /// 入口的正文最多 1 MiB（1.1）：记录 1,000,000 字节，加上信封、补齐、外层的头，还在 1 MiB 以内。
     public nonisolated var maxBatchBytes: Int { 1_000_000 }
 
-    /// `POST /v1/batches`，正文 `{"records": [记录, …]}`。后台还没做这个接口（会回 404，发件箱留着）。
+    /// `POST /v1/batches`，正文 `{"records": [记录, …]}`（接口 3.6）。
     public func upload(_ records: [Data]) async throws -> BatchReceipt {
         try await call(prepare(Envelope(method: "POST", path: "/v1/batches", json: BatchBody.json(records))))
+    }
+
+    /// 一块 512 KiB：base64 以后加上信封、补齐、加密层，外层正文约 683 KiB，在 1 MiB 以内（接口 3.7）。
+    public nonisolated var maxChunkBytes: Int { 524_288 }
+
+    public func held(_ sha256: [String]) async throws -> BlobsHeld {
+        try await call("POST", "/v1/blobs/held", HeldBody(sha256: sha256))
+    }
+
+    public func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut {
+        let r: PutResult = try await call("PUT", "/v1/blobs/sha256:\(sha256)", chunk)
+        switch r.status {
+        case "partial": return .partial(received: r.received!)
+        case "stored": return .stored
+        default: return .exists
+        }
     }
 
     // MARK: - 一个请求
@@ -250,7 +266,11 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
                             }
                             guard s == 200 || s == 201 else {
                                 let e = try JSONDecoder().decode(ErrorLine.self, from: line)
-                                throw SecretaryError.api(status: s, code: e.error, detail: e.detail, turn: e.turn)
+                                switch (s, e.error) {
+                                case (409, "offset_mismatch"): throw SecretaryError.offsetMismatch(received: e.received!)
+                                case (409, "missing_blobs"): throw SecretaryError.missingBlobs(e.missing!)
+                                default: throw SecretaryError.api(status: s, code: e.error, detail: e.detail, turn: e.turn)
+                                }
                             }
                             continuation.yield(line)
                         }
@@ -379,6 +399,19 @@ struct ErrorLine: Decodable {
     var error: String
     var detail: String
     var turn: Int?
+    /// `offset_mismatch`：Mac 已经收下的字节数。
+    var received: Int?
+    /// `missing_blobs`：Mac 还没有的文件。
+    var missing: [String]?
+}
+
+struct HeldBody: Encodable, Sendable {
+    var sha256: [String]
+}
+
+struct PutResult: Decodable {
+    var status: String
+    var received: Int?
 }
 
 struct Problem: Decodable {

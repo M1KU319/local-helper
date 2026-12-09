@@ -46,8 +46,61 @@ public protocol BatchUploader: Sendable {
     var maxBatchBytes: Int { get }
 
     /// 送一批。Mac 收下了才返回（以前收过的也算收下）。
-    /// 这批 Mac 不收（格式不对）抛 `SecretaryError.api(status: 422, …)`；其余的错原样抛，发件箱留着这批下次再送。
+    /// 这批 Mac 不收（格式不对）抛 `SecretaryError.api(status: 422, …)`；引用的文件 Mac 还没有抛 `.missingBlobs`；
+    /// 其余的错原样抛，发件箱留着这批下次再送。
     func upload(_ records: [Data]) async throws -> BatchReceipt
+
+    /// 一块最多多少字节（解开 base64 以后；接口 3.7 是 512 KiB）。
+    var maxChunkBytes: Int { get }
+
+    /// `POST /v1/blobs/held`：这些文件 Mac 有没有、这台设备传到哪儿了。
+    func held(_ sha256: [String]) async throws -> BlobsHeld
+
+    /// `PUT /v1/blobs/sha256:<指纹>`：传一块。不是接着的抛 `.offsetMismatch`；指纹对不上抛 `api(422, "hash_mismatch")`；
+    /// 太大抛 `api(413, "too_large")`。
+    func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut
+}
+
+/// `held` 的回答。
+public struct BlobsHeld: Codable, Sendable, Hashable {
+    /// Mac 已经有的：不用传。
+    public var held: [String]
+    public var missing: [String]
+    /// `missing` 里这台设备传到一半的：指纹 → Mac 已经收下的字节数。
+    public var partial: [String: Int]
+
+    public init(held: [String], missing: [String], partial: [String: Int]) {
+        self.held = held
+        self.missing = missing
+        self.partial = partial
+    }
+}
+
+/// 一块：`data` 编成 JSON 时是标准 base64（JSONEncoder 默认就是）。
+public struct BlobChunk: Codable, Sendable, Hashable {
+    /// 这一块从文件的第几字节起，要正好等于 Mac 已经收下的字节数。
+    public var offset: Int
+    /// 整个文件多少字节。
+    public var size: Int
+    public var mime: String?
+    public var data: Data
+
+    public init(offset: Int, size: Int, mime: String?, data: Data) {
+        self.offset = offset
+        self.size = size
+        self.mime = mime
+        self.data = data
+    }
+}
+
+/// 传一块的结果。
+public enum BlobPut: Sendable, Hashable {
+    /// 收下了，还没传完：下一块从 `received` 起。
+    case partial(received: Int)
+    /// 最后一块：Mac 重算指纹，对上了，进了文件库。
+    case stored
+    /// Mac 已经有这个文件。
+    case exists
 }
 
 /// `POST /v1/batches` 的正文：`{"records":[记录, …]}`。记录在发件箱里已经是 JSON，原样拼进来，不再解开重编。

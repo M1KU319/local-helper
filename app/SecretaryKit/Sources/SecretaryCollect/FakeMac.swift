@@ -21,8 +21,25 @@ public actor FakeMac: BatchUploader {
     }
 
     public nonisolated let maxBatchBytes: Int
+    public nonisolated let maxChunkBytes: Int
     /// 收到的记录原样记一行（演示时在模拟器里看用）。
     let log: URL?
+    /// 收下的文件：指纹 → 字节。
+    public private(set) var files: [String: Data] = [:]
+    /// 传到一半的：指纹 → 已经收下的字节。
+    public private(set) var partial: [String: Data] = [:]
+    /// 收到的每一块（指纹、offset、字节数），按顺序。
+    public private(set) var chunks: [(sha256: String, offset: Int, count: Int)] = []
+    /// 收下这一块、但回答丢了：第几次 `put`（从 1 数）。
+    var loseAnswerOfPut: Set<Int> = []
+    /// 下一个传完的文件算出的指纹对不上（几次）。
+    var corruptNext = 0
+    var puts = 0
+    var offlineAfterPuts: Int?
+    /// 下一批之前，Mac 那边的文件都没了（传完 7 天才送记录）。
+    var dropFilesBeforeNextBatch = false
+    /// 比这大的文件回 413。
+    var maxFileBytes = 268_435_456
     public private(set) var mode = Mode.accept
     /// 每条的各个版本，按收到的顺序。
     public private(set) var versions: [Key: [CollectRecord]] = [:]
@@ -31,13 +48,92 @@ public actor FakeMac: BatchUploader {
     /// 收下的每一条的原文，按收到的顺序。
     public private(set) var received: [Data] = []
 
-    public init(maxBatchBytes: Int = 1_000_000, log: URL? = nil) {
+    public init(maxBatchBytes: Int = 1_000_000, maxChunkBytes: Int = 524_288, log: URL? = nil) {
         self.maxBatchBytes = maxBatchBytes
+        self.maxChunkBytes = maxChunkBytes
         self.log = log
     }
 
     public func set(_ mode: Mode) {
         self.mode = mode
+    }
+
+    /// 测试用：第几次 `put` 收下了但回答丢了。
+    public func loseAnswer(ofPut n: Int) {
+        loseAnswerOfPut.insert(n)
+    }
+
+    /// 演示、测试用：再收 `n` 块以后就连不上了（传到一半断网）。
+    public func goOffline(afterPuts n: Int) {
+        offlineAfterPuts = puts + n
+    }
+
+    /// 测试用：接下来几个传完的文件，Mac 算出的指纹对不上。
+    public func corrupt(_ times: Int) {
+        corruptNext = times
+    }
+
+    /// 测试用：下一批之前，Mac 那边的文件都没了（比如传完 7 天才送记录）。
+    public func dropFilesBeforeNextBatch(_ on: Bool) {
+        dropFilesBeforeNextBatch = on
+    }
+
+    /// 测试用：比这大的文件回 413。
+    public func limitFiles(to bytes: Int) {
+        maxFileBytes = bytes
+    }
+
+    // MARK: - 文件（接口 3.7）
+
+    public func held(_ sha256: [String]) async throws -> BlobsHeld {
+        try reachable()
+        return BlobsHeld(held: sha256.filter { files[$0] != nil }, missing: sha256.filter { files[$0] == nil },
+                         partial: partial.filter { sha256.contains($0.key) && files[$0.key] == nil }.mapValues(\.count))
+    }
+
+    public func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut {
+        try reachable()
+        if let n = offlineAfterPuts, puts >= n {
+            mode = .unreachable
+            offlineAfterPuts = nil
+            throw SecretaryError.macUnreachable
+        }
+        puts += 1
+        if files[sha256] != nil {
+            partial[sha256] = nil
+            return .exists
+        }
+        guard chunk.size <= maxFileBytes, chunk.data.count <= maxChunkBytes else {
+            throw SecretaryError.api(status: 413, code: "too_large", detail: "文件超过 256 MiB，或一块超过 512 KiB", turn: nil)
+        }
+        let have = partial[sha256] ?? Data()
+        guard chunk.offset == have.count else { throw SecretaryError.offsetMismatch(received: have.count) }
+        chunks.append((sha256, chunk.offset, chunk.data.count))
+        let now = have + chunk.data
+        let result: BlobPut
+        if now.count < chunk.size {
+            partial[sha256] = now
+            result = .partial(received: now.count)
+        } else {
+            partial[sha256] = nil
+            let actual = corruptNext > 0 ? String(repeating: "0", count: 64) : VoiceStore.sha256(now)
+            corruptNext = max(corruptNext - 1, 0)
+            guard actual == sha256 else {
+                throw SecretaryError.api(status: 422, code: "hash_mismatch", detail: "指纹对不上", turn: nil)
+            }
+            files[sha256] = now
+            result = .stored
+        }
+        if loseAnswerOfPut.contains(puts) { throw SecretaryError.macUnreachable }
+        return result
+    }
+
+    private func reachable() throws {
+        switch mode {
+        case .unreachable: throw SecretaryError.macUnreachable
+        case .revoked: throw SecretaryError.rejected
+        default: break
+        }
     }
 
     public func upload(_ records: [Data]) async throws -> BatchReceipt {
@@ -50,9 +146,15 @@ public actor FakeMac: BatchUploader {
         }
         let bytes = records.reduce(records.count - 1) { $0 + $1.count }
         guard bytes <= maxBatchBytes else { throw SecretaryError.appBug(status: 413) }
+        let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
+        if dropFilesBeforeNextBatch {
+            files = [:]
+            dropFilesBeforeNextBatch = false
+        }
+        let missing = Set(decoded.flatMap { $0.blobs ?? [] }.map(\.sha256).filter { files[$0] == nil }).sorted()
+        guard missing.isEmpty else { throw SecretaryError.missingBlobs(missing) }
         var new = 0
-        for line in records {
-            let r = try JSONDecoder().decode(CollectRecord.self, from: line)
+        for r in decoded {
             let key = Key(source: r.source, kind: r.kind, extID: r.extID)
             if let last = versions[key]?.last, Self.content(last) == Self.content(r) { continue }
             versions[key, default: []].append(r)
