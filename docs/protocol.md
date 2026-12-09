@@ -43,10 +43,11 @@ POST /v1/pair
 
 ### 经加密层上传（秘书 App）
 
-秘书 App 在外面只够得到秘书入口（`/lh`），健康、位置、运动、日历走那一层的 `POST /v1/batches`（[秘书接口.md](秘书接口.md) 第 3.6 节），不走上面三步：
+秘书 App 在外面只够得到秘书入口（`/lh`），健康、位置、运动、日历、口述备忘走那一层（[秘书接口.md](秘书接口.md) 第 3.6、3.7 节），不走上面三步：
 
-- 一批是 `{"records":[…]}`，每条就是第 3 节的一行，每条带 `t_captured_ms`。没有批次头（书签留在手机上），不带文件。只收 `iphone:` 开头的来源。
-- 回 `200` `{"records","new","refused"}`：删掉这一批（`refused` 同上表）。回 `422` `bad_batch`：不要重试，挪进隔离区。外层 `401`：停止上传，提示重新配对。别的（外层错误、`500`、连不上、超时）：留在发件箱，下次再送。
+- 文件（录音）：`POST /v1/blobs/held` 问，`PUT /v1/blobs/sha256:<指纹>` 一块一块传（每块最多 512 KiB，断了从 Mac 收到的地方接着传），意思和上面第 1、2 步一样。
+- 记录：`POST /v1/batches`，一批是 `{"records":[…]}`，每条就是第 3 节的一行，每条带 `t_captured_ms`；带文件的在 `blobs` 里按指纹引用。没有批次头（书签留在手机上）。只收 `iphone:` 开头的来源。
+- 回 `200` `{"records","new","refused"}`：删掉这一批（`refused` 同上表）。回 `409` `missing_blobs`：先传 `missing` 里的文件，再原样重发。回 `422` `bad_batch`：不要重试，挪进隔离区。外层 `401`：停止上传，提示重新配对。别的（外层错误、`500`、连不上、超时）：留在发件箱，下次再送。
 - 第 3 条规矩改成：一批一个请求，在 App 醒着的时候发普通请求，不用系统的后台传输（加密层的请求要当场签名、当场解开回答）。第 1、2、4 条照旧。
 
 ## 3. 一批记录的格式
@@ -128,7 +129,7 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 | 通知 | `iphone:notifications` | `notification` | `app`、`title`、`body` | |
 | 新来的短信 | `iphone:messages` | `message` | `sender`、`text` | |
 | 分享进来的东西 | `iphone:share` | `share` | `title`、`url`、`text`、`app` | 分享的文件 |
-| 口述备忘 | `iphone:voice` | `voice.memo` | `transcript`（可以没有）、`duration_s` | 录音 |
+| 口述备忘 | `iphone:voice` | `voice.memo` | 见下 | 录音 |
 | 日历 | `iphone:calendar` | `calendar.event` | 见下 | |
 | 通讯录 | `iphone:contacts` | `contact` | `name`、`phones`、`emails`、`org` | |
 | 付款 | `iphone:wallet` | `transaction` | `merchant`、`value`（金额）、`currency`、`card` | |
@@ -142,6 +143,18 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 - 人（`organizer`、`attendees` 的每一项）：`name`、`url`（多半是 `mailto:`）、`status`、`role`、`type`、`me`（是不是机主）。
 - 每次全扫，只送新的和改了的；删掉的送一条 `gone`（`payload` 是空的）。没有改动就不送，`local-helper status` 过 24 小时把这个来源标成 stale，不要紧。
 - 进检索（关键词和按意思：标题、地点、备注，加组织者、参与人的名字）和事件表 `events`，一个日程一行，`type` 是 `calendar`，`extractor` 是 `events_calendar`，`data` 是 payload 原样，`identifiers` 是 `event_id`、`external_id` 和 `ext_id`；改了换掉，`gone` 清掉。锻炼、到访不进 `events`，在时间序列里。
+
+口述备忘（`iphone:voice`，`voice.memo`，秘书 App 里自己的录音页录的）：
+
+- `ext_id`：这条备忘在手机上的编号（小写 UUID）。`t_event_ms` 开始录的时刻，`t_event_end_ms` 停下的时刻，`tz_offset_min` 录的时候的时区。
+- `payload`：`duration_s`（录了多少秒，可以带小数）；`transcript`（手机上转出来的文字，可以没有）。
+- `blobs`：一项，`{"sha256":"<录音的指纹>","role":"original","mime":"audio/mp4","name":"<ext_id>.m4a"}`。录音是 m4a（AAC，单声道）。文件先传好再送记录：秘书 App 经入口分块传（[秘书接口.md](秘书接口.md) 第 3.7 节），别的采集端用上面第 2 节的 `PUT /v1/blobs/sha256:<指纹>`。
+- 手机上删掉的送一条 `gone`（同一个 `ext_id`，`payload` 是空的，不带 `blobs`）。
+- 有 `transcript` 的按它的字进检索（关键词和按意思）；没有的先不进检索，录音照存。Mac 上把录音转成文字以后再做。
+
+```json
+{"source":"iphone:voice","kind":"voice.memo","ext_id":"5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c","t_event_ms":1796810400000,"t_event_end_ms":1796810400600,"tz_offset_min":0,"t_captured_ms":1796810405000,"payload":{"duration_s":0.6},"blobs":[{"sha256":"968381111b74…","role":"original","mime":"audio/mp4","name":"5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c.m4a"}]}
+```
 
 ### Mac 屏幕（由 Mac 上的 Screenpipe 搬运器产生）
 

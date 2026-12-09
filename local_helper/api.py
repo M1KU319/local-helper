@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__, auth, gateway, ingest, query, video
-from .blobstore import BlobStore, blob_key, make_blobstore
+from .blobstore import BlobStore, HashMismatch, blob_key, keep, known, make_blobstore
 from .cloud import make_cloud
 from .config import Settings
 from .db import make_pool
@@ -187,12 +187,11 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     def _blob_known(sha: str) -> dict | None:
         with pool.connection() as conn:
-            return conn.execute("SELECT sha256, byte_size, mime FROM blobs WHERE sha256 = %s",
-                                (sha,)).fetchone()
+            return known(conn, sha)
 
-    def _register(sha: str, size: int, mime: str | None) -> None:
+    def _keep(sha: str, path: str, size: int, mime: str | None, actual: str) -> None:
         with pool.connection() as conn:
-            ingest.register_blob(conn, sha, size, mime)
+            keep(conn, store, sha, path, size, mime, actual)
 
     @app.put("/v1/blobs/sha256:{sha}")
     async def put_blob(sha: str, request: Request, _c: Caller = Depends(need("write"))):
@@ -213,17 +212,14 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                         raise HTTPException(413, "文件太大")
                     digest.update(chunk)
                     f.write(chunk)
-            if digest.hexdigest() != sha:
-                return JSONResponse(status_code=422, content={
-                    "error": "hash_mismatch", "expected": sha, "actual": digest.hexdigest()})
-            # 先让文件落到存储里，再登记；顺序反了会出现“有记录、没文件”
-            await run_in_threadpool(store.put_file, blob_key(sha), tmp)
+            await run_in_threadpool(_keep, sha, tmp, size, request.headers.get("content-type"), digest.hexdigest())
             tmp = ""
+        except HashMismatch as e:
+            return JSONResponse(status_code=422, content={"error": "hash_mismatch", "expected": e.expected,
+                                                          "actual": e.actual})
         finally:
             if tmp and os.path.exists(tmp):
                 os.unlink(tmp)
-        mime = request.headers.get("content-type")
-        await run_in_threadpool(_register, sha, size, mime)
         return JSONResponse(status_code=201, content={"status": "stored", "size": size})
 
     def _append(device_id: str, sha: str, raw: bytes) -> dict:

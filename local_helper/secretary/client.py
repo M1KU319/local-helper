@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from contextlib import contextmanager
@@ -180,8 +181,41 @@ class Client:
         return self.call("PATCH", f"/v1/reminders/{reminder_id}", patch)
 
     def upload(self, records: list[dict]) -> dict:
-        """手机采集的一批（第 3.6 节）：{"records": n, "new": m}；这批永远收不了抛 ApiError（422 bad_batch）。"""
+        """手机采集的一批（第 3.6 节）：{"records", "new", "refused"}；这批永远收不了抛 ApiError（422 bad_batch），
+        引用的文件没传全抛 ApiError（409 missing_blobs）。"""
         return self.call("POST", "/v1/batches", {"records": records})
+
+    # ───────────── 传文件（第 3.7 节）─────────────
+
+    def held(self, shas: list[str]) -> dict:
+        return self.call("POST", "/v1/blobs/held", {"sha256": shas})
+
+    def put_chunk(self, sha: str, offset: int, size: int, data: bytes, mime: str | None = None) -> dict:
+        body = {"offset": offset, "size": size, "data": wire.b64(data)}
+        if mime is not None:
+            body["mime"] = mime
+        return self.call("PUT", f"/v1/blobs/sha256:{sha}", body)
+
+    def put_file(self, data: bytes, mime: str | None = None, chunk: int = 512 * 1024) -> str:
+        """照 App 的做法传一个文件：先问 held（有了就不传；传到一半就从 partial 接着），再一块一块 PUT；
+        回 409 offset_mismatch 就从它说的 received 接着。返回指纹。"""
+        sha = hashlib.sha256(data).hexdigest()
+        h = self.held([sha])
+        if sha in h["held"]:
+            return sha
+        offset = h["partial"].get(sha, 0)
+        while offset < len(data):
+            try:
+                out = self.put_chunk(sha, offset, len(data), data[offset:offset + chunk], mime)
+            except ApiError as e:
+                if e.body["error"] != "offset_mismatch":
+                    raise
+                offset = e.body["received"]
+                continue
+            if out["status"] in ("stored", "exists"):
+                break
+            offset = out["received"]
+        return sha
 
     # ───────────── 通知扩展那一半（第 4.5 节）─────────────
 

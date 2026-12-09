@@ -1,6 +1,7 @@
 """文件存储。两种后端，接口相同：本地目录（fs）和兼容 S3 的对象存储（s3）。
 
 所有文件都按内容指纹（SHA-256）命名，所以同一个文件只存一份，重传不会重复。
+传上来的文件进文件库都走 known、keep（8090 的 PUT /v1/blobs/…，秘书入口的分块上传 secretary/uploads.py）。
 """
 
 from __future__ import annotations
@@ -16,6 +17,30 @@ from .config import Settings
 
 def blob_key(sha256: str) -> str:
     return f"blobs/{sha256[:2]}/{sha256[2:4]}/{sha256}"
+
+
+class HashMismatch(ValueError):
+    def __init__(self, expected: str, actual: str):
+        super().__init__(f"指纹对不上：说的是 {expected}，算出来是 {actual}")
+        self.expected, self.actual = expected, actual
+
+
+def known(conn, sha256: str) -> dict | None:
+    """文件库里已经有这个文件（登记过）：{sha256, byte_size, mime}；没有是 None。"""
+    return conn.execute("SELECT sha256, byte_size, mime FROM blobs WHERE sha256 = %s", (sha256,)).fetchone()
+
+
+def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str | None, actual: str) -> None:
+    """传完的一个文件进文件库。path 是 store.tmp_dir() 里的临时文件，actual 是收的时候算出的指纹。
+    指纹对不上：抛 HashMismatch（临时文件归调用方删）。先放进文件库再登记：顺序反了会出现“有记录、没文件”。
+    彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep），
+    一直没有批次用它的，一小时后扫掉（erase.sweep_stale）。"""
+    from .ingest import register_blob     # ingest 引着这个模块
+
+    if actual != sha256:
+        raise HashMismatch(sha256, actual)
+    store.put_file(blob_key(sha256), path)
+    register_blob(conn, sha256, size, mime)
 
 
 def batch_key(sha256: str, year: int, month: int, suffix: str) -> str:

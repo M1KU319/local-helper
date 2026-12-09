@@ -3,7 +3,7 @@
 只有 POST /lh 一个路由，只听 127.0.0.1:8091：iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。
 起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
 
-一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 10 个接口之一
+一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 12 个接口之一
 → 回答分块加密传回：第 0 块（状态行，流式接口连同 accepted）马上发，之后每 250 毫秒最多一块。
 第 9 步解密之前的错是外层错误（没加密）；之后的错放在加密回答里。
 
@@ -16,13 +16,15 @@
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
 上次没答完的轮次补写一版 failed（interrupted）。
-一直跑的后台循环（LISTEN、提醒、心跳、换钥匙）出错：记一行，整个进程退出，launchd 把它重新拉起来。
+手机传文件（第 3.7 节）：分块传、断了接着传，传到一半 7 天没下文的每小时清一次（uploads.py）。
+一直跑的后台循环（LISTEN、提醒、心跳、换钥匙、清传到一半的文件）出错：记一行，整个进程退出，launchd 把它重新拉起来。
 日志只记异常的类型和出在哪一行，不记内容（详细的错误在总账的留底里）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -57,7 +59,7 @@ from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..vision import BadAnswer, ModelUnavailable, make_vision
 from . import (CONVERSATION, GATEWAY, INBOX, INBOX_TITLE, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, followups,
-               heartbeat, ledger, when, wire)
+               heartbeat, ledger, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -88,6 +90,8 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("PUT", r"/v1/push-token", "push_token"),
     ("PATCH", r"/v1/reminders/([0-9A-Za-z_-]{1,64})", "reminder"),
     ("POST", r"/v1/batches", "batches"),
+    ("POST", r"/v1/blobs/held", "held"),
+    ("PUT", r"/v1/blobs/sha256:([0-9a-f]{64})", "blob"),
 )]
 _UNSET = object()
 
@@ -360,6 +364,7 @@ class Entrance:
         self.spawn(self.forever("提醒", self.reminders()))
         self.spawn(self.forever("换钥匙", self.rotate_daily()))
         self.spawn(self.forever("心跳", self.heartbeats()))
+        self.spawn(self.forever("清传到一半的文件", self.uploads_gc()))
         log.info("入口起来了：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
 
     async def shutdown(self) -> None:
@@ -883,6 +888,41 @@ class Entrance:
         self.catch_up()
         return ledger.reminder_obj(row)
 
+    # 手机传文件（第 3.7 节）
+
+    async def do_held(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        shas = body.get("sha256")
+        if set(body) != {"sha256"} or not (isinstance(shas, list) and len(shas) <= uploads.MAX_HELD and all(
+                isinstance(s, str) and re.fullmatch(r"[0-9a-f]{64}", s) for s in shas)):
+            raise Api(400, "bad_request", f'body 写成 {{"sha256":[指纹, …]}}，指纹是 64 位小写十六进制，最多 {uploads.MAX_HELD} 个')
+        await reply.answer(200, await asyncio.to_thread(self._held, caller.keyid, shas))
+
+    def _held(self, device_id: str, shas: list[str]) -> dict:
+        with self.pool.connection() as conn:
+            return uploads.held(conn, device_id, shas)
+
+    async def do_blob(self, caller: Caller, reply: Reply, body: dict, receive, sha: str) -> None:
+        offset, size, mime, data = body.get("offset"), body.get("size"), body.get("mime"), body.get("data")
+        if not (set(body) <= {"offset", "size", "mime", "data"} and _int(size, 1, 1 << 62) and _int(offset, 0, 1 << 62)
+                and isinstance(data, str) and (mime is None or (_str(mime) and 0 < len(mime) <= 200))):
+            raise Api(400, "bad_request", "offset、size 是整数，data 是 base64 的字符串，mime 不写或是字符串")
+        if size > uploads.MAX_FILE:
+            raise Api(413, "too_large", f"文件 {size} 字节，最多 {uploads.MAX_FILE} 字节")
+        if len(data) > (uploads.CHUNK + 2) // 3 * 4:
+            raise Api(413, "too_large", f"一块最多 {uploads.CHUNK} 字节")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:                           # binascii.Error 是它的子类；不是 ASCII 的字符串直接是 ValueError
+            raise Api(400, "bad_request", "data 不是标准的 base64（带补齐的 =，不换行）") from None
+        if not raw or offset + len(raw) > size:
+            raise Api(400, "bad_request", "data 是空的，或者 offset 加上这一块超过了 size")
+        try:
+            status, out = await asyncio.to_thread(uploads.chunk, self.pool, self.ctx.blobs, caller.keyid, sha, offset,
+                                                  size, mime, raw)
+        except uploads.Refused as e:
+            raise Api(e.status, e.error, e.detail, **e.extra) from None
+        await reply.answer(status, out)
+
     # 手机采集的一批（第 3.6 节）
 
     async def do_batches(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
@@ -892,8 +932,9 @@ class Entrance:
         await reply.answer(200, await asyncio.to_thread(self._batch, caller.keyid, records))
 
     def _batch(self, device_id: str, records: list) -> dict:
-        """查过每一条（只收 iphone: 开头的来源、不收本机专用的种类和文件），一条一行交给 ingest.append_batch，
+        """查过每一条（只收 iphone: 开头的来源、不收本机专用的种类），一条一行交给 ingest.append_batch，
         记在这台设备名下。不加批次头：没有书签，t_captured_ms 每条自己带；行号就是第几条。
+        引用的文件（blobs）要先传好（第 3.7 节）：没传全回 409 missing_blobs，这批什么都不收。
         这批永远收不了的回 422（App 把它挪进隔离区），别的错原样抛（App 留着重送）。"""
         lines = []
         for n, r in enumerate(records, 1):
@@ -904,8 +945,8 @@ class Entrance:
                 raise Api(422, "bad_batch", f"第 {n} 行：来源 {source!r} 不收，这里只收 iphone: 开头的")
             if not isinstance(kind, str) or ingest.local_only(source, kind) or kind.startswith("audit."):
                 raise Api(422, "bad_batch", f"第 {n} 行：种类 {kind!r} 只能由这台 Mac 自己写")
-            if r.get("blobs") or "local_helper_batch" in r:
-                raise Api(422, "bad_batch", f"第 {n} 行：这个接口不收文件（blobs），也不收批次头")
+            if "local_helper_batch" in r:
+                raise Api(422, "bad_batch", f"第 {n} 行：这个接口不收批次头")
             line = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
             if "\\u0000" in line:                    # PostgreSQL 的 jsonb 存不了它
                 raise Api(422, "bad_batch", f"第 {n} 行：字符串里有 \\u0000")
@@ -917,6 +958,9 @@ class Entrance:
                                           self.s.max_batch_bytes)
             except ingest.BatchError as e:
                 raise Api(422, "bad_batch", str(e)) from None
+            except ingest.MissingBlobs as e:
+                raise Api(409, "missing_blobs", f"引用的 {len(e.missing)} 个文件还没传全：传完再送这一批",
+                          missing=e.missing) from None
         log.info("收到一批采集：%d 条，新的 %d 条，拒收 %d 条", out["records"], out["new"], out["refused"])
         return {"records": out["records"], "new": out["new"], "refused": out["refused"]}
 
@@ -1117,6 +1161,12 @@ class Entrance:
                 log.warning("入口重启前没答完：%s 第 %d 轮，补写了 interrupted", conv, turn)
         if stuck:
             self.catch_up()
+
+    async def uploads_gc(self) -> None:
+        """启动时和之后每小时：清掉传到一半、7 天没有新的一块的文件（uploads.gc）。"""
+        while True:
+            await asyncio.to_thread(uploads.gc, self.pool, self.ctx.blobs)
+            await asyncio.sleep(3600)
 
     async def rotate_daily(self) -> None:
         while True:
