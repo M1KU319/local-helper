@@ -72,7 +72,7 @@ python -m pytest -q
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
-| `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历），先落进手机上的发件箱再传回 Mac |
+| `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历）和口述备忘（录音页），先落进手机上的发件箱再传回 Mac |
 | `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息；`collected` 看手机传来的记录收到了什么 |
 | `launchd/` | 接口、投影器、秘书入口、搬运器的 launchd 配置；`launchd/tunnel/` 是 Cloudflare 隧道的模板（还没装） |
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
@@ -97,7 +97,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了；iPhone 版带采集；还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了；iPhone 版带采集和录音；还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
