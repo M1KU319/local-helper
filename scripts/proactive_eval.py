@@ -99,6 +99,14 @@ REPEAT = [
     ("1号提醒我交房租", "2027-01-01 09:00", None),
     ("明天早上8点提醒我吃药", D + "10 08:00", None),
     ("这周五晚上提醒我买菜", D + "11 20:00", None),
+    # 一句里几个时刻：每个都要建（期望写成 [(第一次, 规则)…]），说不清几点的一个都不建
+    ("每天早晚8点提醒我量血压", [(D + "10 08:00", "每天 08:00"), (D + "09 20:00", "每天 20:00")], "几个时刻"),
+    ("每天早上7点和晚上10点提醒我吃药", [(D + "10 07:00", "每天 07:00"), (D + "09 22:00", "每天 22:00")], "几个时刻"),
+    ("每天上午9点、下午3点提醒我喝水", [(D + "10 09:00", "每天 09:00"), (D + "09 15:00", "每天 15:00")], "几个时刻"),
+    ("工作日早上8点半和下午6点提醒我打卡", [(D + "10 08:30", "工作日 08:30"), (D + "09 18:00", "工作日 18:00")], "几个时刻"),
+    ("明天早上8点和晚上8点都提醒我打电话", [(D + "10 08:00", None), (D + "10 20:00", None)], "几个时刻"),
+    ("一天三次提醒我吃药", [], "几个时刻"),
+    ("工作日早晚各提醒我一次打卡", [(D + "10 08:00", "工作日 08:00"), (D + "09 20:00", "工作日 20:00")], "几个时刻"),  # 早上、晚上没说几点：和一次性的一样取 8 点、20 点
 ]
 
 # （这个对话里前面说过的，刚说的，有没有该跟进的）
@@ -163,13 +171,13 @@ def ms(xs: list[float]) -> str:
     return f"中位 {statistics.median(xs) * 1000:.0f} 毫秒，最长 {xs[-1] * 1000:.0f} 毫秒（{len(xs)} 次）"
 
 
-def made(v: Vision, text: str, times: list) -> tuple[list[dict], str | None, str | None]:
-    """摘一次，第一件照入口的做法换算：（摘出的，第一次的时刻，规则的显示）。"""
+def made(v: Vision, text: str, times: list) -> tuple[list[dict], list[tuple[str, str | None]]]:
+    """摘一次，照入口的做法换算（asked.settle）：（摘出的，建出来的 [(第一次的时刻, 规则的显示)]，按时刻排）。"""
     ans, t = ask(v, asked.PROMPT.format(now=asked.day_time(NOW), pending="", text=text), 1024, asked.SCHEMA)
     times.append(t)
     items = asked.check(ans)
-    w = asked.judge(items[0], text, NOW)[0] if items else None
-    return items, w and f"{w.due:%Y-%m-%d %H:%M}", w.repeat["text"] if w and w.repeat else None
+    return items, sorted((f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"])
+                         for _, w in asked.settle(items, text, NOW)[0])
 
 
 def run_asked(v: Vision) -> None:
@@ -189,11 +197,12 @@ def run_asked(v: Vision) -> None:
             if want:
                 bad.append(f"漏判：{text}")
             continue
-        items, got, got_rule = made(v, text, ext_t)
-        if want and (got, got_rule) == (due, rule):
+        items, got = made(v, text, ext_t)
+        expect = [(due, rule)] if due else []
+        if want and got == expect:
             ok_time += 1
         elif want or got:
-            bad.append(f"{'误建' if not want else '不对'}：{text} → {items} → {got} {got_rule}（期望 {due} {rule}）")
+            bad.append(f"{'误建' if not want else '不对'}：{text} → {items} → {got}（期望 {expect}）")
     pos = sum(w for _, w, *_ in ASKED)
     print(f"明说的提醒：{len(ASKED)} 句，其中要提醒的 {pos} 句")
     print(f"  要不要摘（定查什么的 remind，或有“提醒我”这类字）：查全 {tp}/{pos}（只靠 remind {by_plan}/{pos}），"
@@ -207,23 +216,26 @@ def run_asked(v: Vision) -> None:
 def run_repeat(v: Vision) -> None:
     now = gateway._now(NOW)
     flagged, times, plan_t, bad = 0, [], [], []
-    right = {"repeat": 0, "unclear": 0, "once": 0}
+    right: dict[str, list[int]] = {}
     for text, due, rule in REPEAT:
+        if rule == "几个时刻":
+            group, expect = rule, sorted(due)
+        else:
+            group = "该重复的" if rule else "说不清的" if due is None else "一次性的"
+            expect = [(due, rule)] if due else []
         plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
         plan_t.append(t)
         flagged += gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))
-        items, got, got_rule = made(v, text, times)
-        group = "repeat" if rule else "unclear" if due is None else "once"
-        if (got, got_rule) == (due, rule):
-            right[group] += 1
+        items, got = made(v, text, times)
+        right.setdefault(group, [0, 0])[1] += 1
+        if got == expect:
+            right[group][0] += 1
         else:
-            bad.append(f"{text} → {items} → {got} {got_rule}（期望 {due} {rule}）")
-    n = {g: sum(1 for _, d, r in REPEAT if (g == "repeat") == bool(r) and (g != "repeat" and (d is None) == (g == "unclear")
-                                                                           or g == "repeat")) for g in right}
-    print(f"重复的提醒：{len(REPEAT)} 句（{n['repeat']} 句该建成重复的、{n['unclear']} 句说不清不该建、{n['once']} 句是一次性的）")
+            bad.append(f"{text} → {items} → {got}（期望 {expect}）")
+    print(f"重复的提醒：{len(REPEAT)} 句")
     print(f"  要不要摘：{flagged}/{len(REPEAT)}；定查什么用时 {ms(plan_t)}；摘提醒用时 {ms(times)}")
-    print(f"  建成重复的、规则和第一次都对 {right['repeat']}/{n['repeat']}；说不清的没建 {right['unclear']}/{n['unclear']}；"
-          f"一次性的没被建成重复、时刻对 {right['once']}/{n['once']}")
+    print("  建得全对（规则和第一次都对；说不清的一个不建；一次性的没被建成重复）：" +
+          "；".join(f"{g} {a}/{n}" for g, (a, n) in right.items()))
     for b in bad:
         print("   ", b)
 

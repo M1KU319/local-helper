@@ -832,24 +832,31 @@ class Entrance:
             change = {"status": body["status"]}
         elif set(body) == {"due_ms"} and _int(body["due_ms"], 0, 1 << 53):
             change = {"due_ms": body["due_ms"], "status": "active", "fired_ms": None}
+        elif body == {"skip": "next"}:
+            change = {"skip": "next"}
         else:
-            raise Api(400, "bad_request", '三选一：{"status":"done"}、{"status":"cancelled"}、{"due_ms":毫秒}')
+            raise Api(400, "bad_request",
+                      '四选一：{"status":"done"}、{"status":"cancelled"}、{"due_ms":毫秒}、{"skip":"next"}（重复的提醒跳过下一次）')
         await reply.answer(200, {"reminder": await asyncio.to_thread(self._patch, caller.keyid, rid, change)})
 
     def _patch(self, device_id: str, rid: str, change: dict) -> dict:
-        """改提醒。重复的提醒标完成只管这一次：已经到点、还没标完成的那次记下完成（done_ms）；没有这样的一次，
-        就是提前完成下一次：跳到再下一次。取消是整条取消。推迟和一次性的一样：这一次挪到那个时刻，之后照规则。"""
+        """改提醒。重复的提醒：标完成只标已经到点、还没标完成的那一次（记下 done_ms）；没有这样的一次就什么都不变，
+        原样回（连点两下、在消息和提醒页各点一次都不会跳过下一次）。跳过下一次要明说：{"skip":"next"}，
+        下一次算提前做了（done_ms），due_ms 跳到再下一次。取消是整条取消。推迟和一次性的一样：这一次挪到那个时刻，之后照规则。"""
         with self.reminder_lock, self.pool.connection() as conn:
             h = ledger.head(conn, REMINDER, rid)
             if h is None:
                 raise Api(404, "not_found", "没有这个提醒")
             p, now = h["payload"], ledger.now_ms()
-            if change == {"status": "done"} and p.get("repeat") and p["status"] == "active":
-                if p["fired_ms"] is not None and (p.get("done_ms") or 0) < p["fired_ms"]:
-                    change = {"done_ms": now}
-                else:
-                    nxt = when.next_time(p["repeat"], p["tz"], _at(p["due_ms"]))
-                    change = {"done_ms": now, **({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done"})}
+            if change == {"skip": "next"}:
+                if not (p.get("repeat") and p["status"] == "active"):
+                    raise Api(400, "bad_request", "只有还在提醒的重复提醒能跳过下一次")
+                nxt = when.next_time(p["repeat"], p["tz"], _at(p["due_ms"]))
+                change = {"done_ms": now, **({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done"})}
+            elif change == {"status": "done"} and p.get("repeat") and p["status"] == "active":
+                if p["fired_ms"] is None or (p.get("done_ms") or 0) >= p["fired_ms"]:
+                    return ledger.reminder_obj(h)                 # 没有到点了还没标的一次：什么都不变
+                change = {"done_ms": now}
             (seq,) = ledger.append(conn, self.ctx.blobs, device_id,
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
             row = ledger.by_seq(conn, seq)

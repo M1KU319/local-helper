@@ -145,6 +145,33 @@ def same(s: str) -> str:
     for k, v in {**SHORT, **REPEAT_SHORT}.items():
         s = s.replace(k, v)
     return s
+
+
+DATE_PREFIX = re.compile(r"(?:今天|明天|后天|大后天|下?周[一二三四五六日天]|星期[一二三四五六日天]|[0-9]+月[0-9]+[日号]|[0-9]+[日号])")
+CLOCK = re.compile(r"[0-9一二三四五六七八九十两]+点|[0-9]+:[0-9]{2}")
+
+
+def verbatim(said: str, text: str) -> bool:
+    """said 是不是 text 里的原话（按 same 比）。「明天早上8点和晚上8点」里摘出「明天晚上8点」也算：
+    开头的日子和后面的时刻各自是原话。"""
+    s, t = same(said), same(text)
+    if s in t:
+        return True
+    m = DATE_PREFIX.match(s)
+    return bool(m) and m.group(0) in t and s[m.end():] in t
+
+
+def split_times(said: str) -> list[str]:
+    """一句里的几个时刻拆开：「早晚8点」→ 早上8点、晚上8点；「早上7点和晚上10点」「上午9点、下午3点」→ 各一个，
+    开头说了哪天的，后面几个也带上（「明天早上8点和晚上8点」）。只有一个时刻的原样一个。"""
+    s = flat(said)
+    if m := re.fullmatch(r"(.*?)早晚各?(.*)", s):
+        return [f"{m[1]}早上{m[2]}", f"{m[1]}晚上{m[2]}"]
+    parts = [p for p in re.split(r"[和、跟及与,，]|还有", s) if p]
+    if len(parts) < 2 or not all(CLOCK.search(p) for p in parts):
+        return [said]
+    day = DATE_PREFIX.match(parts[0])
+    return [parts[0], *(p if DAY.search(p) or not day else day.group(0) + p for p in parts[1:])]
 WORKDAYS = re.compile("工作日|(?:周|星期|礼拜)一到(?:周|星期|礼拜)?五")
 WEEKDAY_RUN = re.compile(r"(?:周|星期|礼拜)([一二三四五六日天](?:[、，,和及与]?[一二三四五六日天])*)")
 DAYS = "一二三四五六日"

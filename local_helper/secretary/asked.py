@@ -9,6 +9,8 @@
     补了时间就接上（只看紧挨着的上一轮）。
   · 重复的（每天早上 8 点、每周一、每个月 1 号、工作日、每隔两天，可以带截止）：建一条带规则的提醒（repeat，见 when.repeating），
     每次到点照常发，推进到下一次；备注里写规则和下一次。说不清的重复（经常、时不时）、认不出的截止：没说清，不建。
+  · 一件事几个时刻（「每天早晚8点」「早上7点和晚上10点」）：每个时刻建一条（提醒列表里一眼看到几条都在）；有一个算不出
+    就这件事一条都不建，让云端问清楚，不会只留下一个（settle）。
 留底：要摘的那一轮写一条 audit.asked（ext_id 对话/轮次）；建的提醒 payload 里带原话、怎么换算的、模型、提示词版本。
 出错：备注写“没能检查”，在“秘书”对话里说一句（job_failed）；本地模型连不上的交给心跳的系统检查（连不上超过 30 分钟才说）。
 """
@@ -26,7 +28,7 @@ from ..gateway import error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_ASKED, REMINDER, ledger, when
 
-PROMPT_VERSION = "asked-2"
+PROMPT_VERSION = "asked-3"
 PROMPT = """你在帮一个人记下他要你到点提醒的事。现在是 {now}（他那边的时间）。
 {pending}他这条消息：
 <<<
@@ -42,6 +44,7 @@ PROMPT = """你在帮一个人记下他要你到点提醒的事。现在是 {now
 - repeat：他要每次都提醒的那几个字（「每天」「每周一」「每个月」「工作日」「每隔两天」「每隔3小时」「经常」）。只提醒一次的写 null：「下周一」「明天」「1号」是一次，不是重复。
 - until：重复到什么时候为止的那几个字（「这周」「月底」「12月20日」）。
 repeat 和 when 连起来要能读通，比如「每周一」+「上午9点」。
+一件事要在几个时刻提醒（「每天早晚8点」「早上7点和晚上10点」）：when 把这几个时刻照原话一起写（「早晚8点」「早上7点和晚上10点」），不要只写其中一个。
 只输出一个 JSON：{{"reminders": [{{"what": "吃药", "when": "早上8点", "repeat": "每天", "until": null}}]}}；没有就 {{"reminders": []}}。"""
 PENDING = """上一条消息里他要你提醒「{what}」，但没说清时间。这条消息里要是补了时间，也把它列出来：what 照写「{what}」，when 摘这条消息里的时间。
 """
@@ -68,19 +71,43 @@ def check(ans: dict) -> list[dict]:
             for x in items]
 
 
-def judge(it: dict, text: str, now: datetime) -> tuple[when.When | None, str | None]:
-    """摘出的一件 → （算好的时刻和规则，没说清的原因）。时间的几样都要是消息里的原话。"""
-    if any(when.same(it[k]) not in when.same(text) for k in ("when", "repeat", "until") if it[k]):
-        return None, "摘出的时间不是消息里的原话"
-    if it["repeat"]:
-        w = when.repeating(it["repeat"], it["when"], it["until"], now)
-    elif it["when"] is None:
-        return None, "没说时间"
-    else:
-        w = when.parse(it["when"], now)
-        if w.how.get("repeat"):                       # 模型把「每天早上8点」整个写进了 when
-            w = when.repeating(it["when"], None, it["until"], now)
-    return (w, None) if w.due else (None, w.how["why"])
+def judge(it: dict, text: str, now: datetime) -> tuple[list[when.When], str | None]:
+    """摘出的一件 → （算好的几个时刻和规则，没说清的原因）。时间的几样都要是消息里的原话。
+    when 里有几个时刻（「早晚8点」「早上7点和晚上10点」）就算出几个，一个算不出就都不算。"""
+    if any(not when.verbatim(it[k], text) for k in ("when", "repeat", "until") if it[k]):
+        return [], "摘出的时间不是消息里的原话"
+    if not it["repeat"] and it["when"] is None:
+        return [], "没说时间"
+    out = []
+    for at in when.split_times(it["when"]) if it["when"] else [None]:
+        if it["repeat"]:
+            w = when.repeating(it["repeat"], at, it["until"], now)
+        else:
+            w = when.parse(at, now)
+            if w.how.get("repeat"):                   # 模型把「每天早上8点」整个写进了 when
+                w = when.repeating(at, None, it["until"], now)
+        if w.due is None:
+            return [], w.how["why"]
+        out.append(w)
+    return out, None
+
+
+def settle(items: list[dict], text: str, now: datetime) -> tuple[list[tuple[dict, when.When]], list[dict]]:
+    """摘出的几件 → （要建的：[(那一件, 一个时刻)]，没说清的：[{那一件, why}]）。
+    同一件事（what 一样）在几件里、或一件里有几个时刻：都算得出才建，有一个算不出就这件事一个都不建，
+    免得只留下一个时刻（「每天早晚8点」只剩晚上那次）。"""
+    groups: dict[str, list[dict]] = {}
+    for it in items:
+        groups.setdefault(when.flat(it["what"]), []).append(it)
+    made, unclear = [], []
+    for group in groups.values():
+        judged = [(it, *judge(it, text, now)) for it in group]
+        bad = next(((it, why) for it, _, why in judged if why), None)
+        if bad:
+            unclear.append({**bad[0], "why": bad[1], "times": len(group)})
+        else:
+            made += [(it, w) for it, ws, _ in judged for w in ws]
+    return made, unclear
 
 
 class Screen:
@@ -134,15 +161,15 @@ class Screen:
             rec["found"] = check(ans)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             rec["error"], failed = error_text(e), e
-        for it in rec["found"] or []:
-            w, why = judge(it, self.text, now)
-            if w is None:
-                rec["unclear"].append({**it, "why": why})
-                self.lines.append(
-                    f"- 他要每次都提醒「{it['what']}」，但没说清（{why}），没建。请问他多久一次、几点"
-                    + ("、到什么时候为止" if it["until"] else "") + "。" if it["repeat"] else
-                    f"- 他要提醒「{it['what']}」，但没说清什么时候（{why}），没建。请问他具体哪天几点。")
-                continue
+        made, unclear = settle(rec["found"] or [], self.text, now)
+        for it in unclear:
+            why = it["why"]
+            rec["unclear"].append(it)
+            self.lines.append(
+                f"- 他要每次都提醒「{it['what']}」，但没说清（{why}），没建。请问他多久一次、几点"
+                + ("、到什么时候为止" if it["until"] else "") + "。" if it["repeat"] else
+                f"- 他要提醒「{it['what']}」，但没说清什么时候（{why}），没建。请问他具体哪天几点。")
+        for it, w in made:
             rid = str(uuid.uuid4())
             recs.append(ledger.record(REMINDER, rid, {
                 "reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": int(w.due.timestamp() * 1000),
