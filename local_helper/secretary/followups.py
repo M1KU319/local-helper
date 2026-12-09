@@ -160,21 +160,27 @@ def handle(app, rid: str, now: datetime) -> str:
         if p["status"] != "active" or p["fired_ms"] is not None or p["due_ms"] > now.timestamp() * 1000:
             return "skipped"
         conv, zone = p["conversation_id"], when.zone(p["tz"])
-        q = ledger.question(conn, conv, p["turn"])
+        if p.get("memo"):                             # 从口述备忘筛出来的：原话是备忘里说那件事的几段
+            from .memos import excerpt
+            origin, said = excerpt(conn, p["memo"])
+            said_at = f"{day_time(said.astimezone(zone))} 在口述备忘里"
+        else:
+            q = ledger.question(conn, conv, p["turn"])
+            origin, said_at = (q["payload"]["text"], f"{day_time(q['t_event'].astimezone(zone))} ") if q else (None, "")
+        # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了
         later = conn.execute(
             f"SELECT r.kind, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
             f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND r.t_event > %s AND {TRUSTED_SQL}"
-            " ORDER BY r.seq DESC LIMIT %s",
+            " AND coalesce(r.payload->>'reason', '') <> 'memo' ORDER BY r.seq DESC LIMIT %s",
             (SOURCE, [MESSAGE, PROACTIVE], conv, datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc), LATER)
         ).fetchall()
     lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"
              for r in reversed(later)]
-    said_at = f"{day_time(q['t_event'].astimezone(zone))} " if q else ""
     rec = {"reminder_id": rid, "conversation": conv, "later": len(lines), "decision": None, "message_id": None,
            "model": vision.model, "prompt": FOLLOWUP_VERSION, "usage": None, "took_ms": None, "error": None}
     try:
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": FOLLOWUP.format(
-            said_at=said_at, origin=q["payload"]["text"] if q else "（找不到原话）", due=day_time(_local(p["due_ms"], zone)),
+            said_at=said_at, origin=origin or "（找不到原话）", due=day_time(_local(p["due_ms"], zone)),
             what=p["text"], now=day_time(now.astimezone(zone)), later="\n".join(lines) or "（没有）")}], 1024,
             schema=FOLLOWUP_SCHEMA)
         app.model_ok()

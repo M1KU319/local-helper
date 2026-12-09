@@ -7,7 +7,7 @@
   · 后台活（VoiceWorker，常驻时单开一个线程，和看图描述、总结的线程互不等）：挑一条等着的（新录的先转），起子进程转写，
     转完写进这一行。一段长录音在转的时候，别的投影器、别的后台活照常走。
     写的时候确认这一行还在（投影器没删）、那条记录没删：转写的时候被删了的，结果不写，什么都不留。
-    写好一条，让全文、向量把它所在的 10 分钟重算一遍（projection_touches），文字另成一条进检索（kind 是 voice.transcript，
+    写好一条，让全文、向量、总结把它所在的 10 分钟重算一遍（projection_touches），文字另成一条进检索（kind 是 voice.transcript，
     seq 是那条备忘）。日志里不写转出的字。
 
 没转成（子进程报错）：记进这一行的 error 和 projection_errors，往下走；`local-helper retry voice_transcripts` 重转一遍。
@@ -34,7 +34,7 @@ log = logging.getLogger("local_helper.voice")
 
 MEMO = "voice.memo"
 TRANSCRIPT = "voice.transcript"       # 检索、向量里的种类
-INDEXERS = ("search", "vectors")      # 写好一条以后，要重算这 10 分钟的投影器
+INDEXERS = ("search", "vectors", "screen_summaries")   # 写好一条以后，要重算这 10 分钟的投影器（总结：summary.py）
 POLL = 30.0                           # 没活可干时，隔多久再看一次
 
 # 当前版本、没删的记录（彻底删除过的版本、来源声明删了的都不算）
@@ -74,9 +74,10 @@ def docs(cur: Cursor, source_id: str, start: datetime) -> list[tuple[dict, str, 
 
 def transcript(conn: Connection, seq: int) -> dict | None:
     """一条备忘（这一版）转出的文字，取记录时带上。没有这一行（不是带录音的当前版本、删了）：None。
-    transcribed_at 为空是还在等；error 有值是没转成。"""
-    return conn.execute("SELECT text, segments, error, model, audio_s, took_ms, transcribed_at FROM voice_transcripts"
-                        " WHERE record_seq = %s", (seq,)).fetchone()
+    transcribed_at 为空是还在等；error 有值是没转成。那条记录彻底删了、手机上删了（gone）：不带，不等投影器来清这一行。"""
+    return conn.execute("SELECT v.text, v.segments, v.error, v.model, v.audio_s, v.took_ms, v.transcribed_at"
+                        " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
+                        " WHERE v.record_seq = %s AND r.erased_by IS NULL AND NOT r.gone", (seq,)).fetchone()
 
 
 class VoiceTranscriptsProjector(Projector):

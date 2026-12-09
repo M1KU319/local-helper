@@ -1,9 +1,10 @@
 """在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“主动”这几步的提示词：话全是编的，不碰总账。
 
-  python scripts/proactive_eval.py            明说的提醒（定查什么的 remind + 摘提醒 + 换算时间）、推断的跟进，打出查全、查准、用时
+  python scripts/proactive_eval.py            明说的提醒（定查什么的 remind + 摘提醒 + 换算时间）、推断的跟进、口述备忘，打出查全、查准、用时
+  python scripts/proactive_eval.py --memos    只量口述备忘（memos.PROMPT 和找跟进，一段一段照入口的做法筛）
   python scripts/proactive_eval.py --plan-cost  另外量定查什么加了 remind 之后每次多花多少（和不带 remind 的旧提示词轮流跑）
 
-改了 gateway.PLAN、asked.PROMPT、followups.INFER 就跑一遍，把数字写进 docs/秘书后台.md。
+改了 gateway.PLAN、asked.PROMPT、followups.INFER、memos.PROMPT 就跑一遍，把数字写进 docs/秘书后台.md。
 """
 
 from __future__ import annotations
@@ -13,14 +14,14 @@ import os
 import statistics
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway  # noqa: E402
-from local_helper.secretary import asked, followups, when  # noqa: E402
+from local_helper.secretary import asked, followups, memos, when  # noqa: E402
 from local_helper.vision import Vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
@@ -154,6 +155,90 @@ CHECKS = [
     ("有没有要我回复的重要邮件", ["12 月 9 日 11 点，邮件：某网站的促销广告"], [], False),
     ("银行卡有没有异常扣款", ["12 月 9 日 13 点，短信：您尾号 1234 的卡消费 35 元（咖啡店）"], [], False),
 ]
+
+# 口述备忘（语音转出来的：口语、同音字、没说“提醒我”、一段里几件事）：
+# （一段一段的话，期望建的 [(时刻, 规则)]，该不该有跟进）。录的时刻是 NOW；第 i 段从 10i 秒起
+MEMOS = [
+    (["嗯那个明天下午三点要去看牙医", "别忘了带上次拍的片子"], [(D + "10 15:00", None)], False),
+    (["今天跟老王开了个会", "他说方案下周再说", "然后晚上八点要给我妈打个视频"], [(D + "09 20:00", None)], False),
+    (["下午先去趟快递站", "然后五点去接孩子", "晚上九点还有个线上会"],                    # 只说“下午”：照现有的做法取 15 点
+     [(D + "09 15:00", None), (D + "09 17:00", None), (D + "09 21:00", None)], False),
+    (["明天上午十点去银行半卡", "身份证记得带上"], [(D + "10 10:00", None)], False),                 # 办卡 → 半卡
+    (["后天下午两点和李总见面谈和同的事"], [(D + "11 14:00", None)], False),                          # 合同 → 和同
+    (["以后每天早上七点吃要", "然后每周一上午九点交周报"],
+     [(D + "10 07:00", "每天 07:00"), (D + "14 09:00", "每周一 09:00")], False),                     # 吃药 → 吃要
+    (["十分钟后提醒我关火"], [(D + "09 14:30", None)], False),
+    (["明天下午面试", "有点紧张不知道准备得怎么样"], [(D + "10 15:00", None)], True),
+    (["刚投了三份简历", "等通知吧"], [], True),
+    (["我借了小李五百块", "他说月底还"], [], True),
+    (["今天天气挺好的", "去公园走了一圈", "感觉心情不错"], [], False),
+    (["刚才那个会开得太长了", "以后要少开这种会"], [], False),
+    (["想起小时候在外婆家过年", "挺怀念的"], [], False),
+    (["上周三去看了牙", "医生说没什么问题"], [], False),
+    (["老婆说她明天晚上加班", "不回来吃饭"], [], False),
+]
+# 一段长的（像一个小时的会）：前后都是会上的闲话，中间两件事
+FILLER = ["我们先过一下这个季度的数字，整体还是比较稳的，客户那边反馈也还可以，主要问题还是在交付的节奏上",
+          "然后这个流程我觉得可以再简化一点，审批的环节太多了，大家都在等，效率上不去",
+          "对，市场那边的意见是先把老客户维护好，新客户的话明年再重点做"]
+LONG = ([FILLER[i % 3] for i in range(36)] + ["对了明天上午十点把会议纪要发给大家"] +
+        [FILLER[i % 3] for i in range(36)] + ["还有后天下午三点和供应商开电话会"] + [FILLER[i % 3] for i in range(36)])
+LONG_WANT = [(D + "10 10:00", None), (D + "11 15:00", None)]
+
+
+def screen_memo(v: Vision, said: list[str], times: list) -> tuple[list, list, int]:
+    """照入口的做法（memos._chunk）筛一段：（建出来的 [(时刻, 规则)]，找到的跟进，几块）。"""
+    segs = [{"start": 10.0 * i, "end": 10.0 * i + 8, "text": t} for i, t in enumerate(said)]
+    got, follow = [], []
+    parts = memos.chunks(segs)
+    for part in parts:
+        text = "\n".join(s["text"] for s in part)
+        at = NOW + timedelta(seconds=part[0]["start"])
+        ans, t = ask(v, memos.PROMPT.format(now=asked.day_time(at), text=text), 1024, asked.SCHEMA)
+        times.append(t)
+        items = asked.check(ans)
+        by: dict[float, list] = {}
+        for it in items:
+            by.setdefault(memos._said_at(part, it), []).append(it)
+        for said_s, group in by.items():
+            got += [(f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"])
+                    for _, w in asked.settle(group, text, NOW + timedelta(seconds=said_s))[0]]
+        ans, t = ask(v, followups.INFER.format(now=asked.day_time(at), history="", text=text,
+                                               active="\n".join(f"- {g[0]}" for g in got) or "（没有）",
+                                               buckets="、".join(when.BUCKETS)), 1024, followups.INFER_SCHEMA)
+        times.append(t)
+        follow += followups.check_found(ans)
+    return sorted(got), follow, len(parts)
+
+
+def run_memos(v: Vision) -> None:
+    tp = fp = fn = exact = 0
+    ftp = ffp = 0
+    times, bad = [], []
+    for said, want, follow_want in MEMOS:
+        got, follow, _ = screen_memo(v, said, times)
+        tp += len(set(got) & set(want))
+        fp += len(got) - len(set(got) & set(want))           # 同一个时刻建了两条也算多建
+        fn += len(set(want) - set(got))
+        exact += got == sorted(want)
+        ftp += bool(follow) and follow_want
+        ffp += bool(follow) and not follow_want and not want
+        if got != sorted(want):
+            bad.append(f"{'，'.join(said)} → {got}（期望 {sorted(want)}）")
+    pos = sum(len(w) for _, w, _ in MEMOS)
+    quiet = sum(1 for _, w, f in MEMOS if not w and not f)
+    print(f"口述备忘：{len(MEMOS)} 段（同音字 3 段、几件事的 2 段、什么都不该建的 {quiet} 段），该建的提醒 {pos} 条")
+    print(f"  提醒：建对 {tp}/{pos}，多建 {fp} 条，整段全对 {exact}/{len(MEMOS)}")
+    print(f"  跟进：该有的 {ftp}/{sum(f for *_, f in MEMOS)} 段找到了；什么都不该建的段里误建 {ffp}/{quiet} 段")
+    print(f"  每次调用 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+    t0 = time.monotonic()
+    long_t: list[float] = []
+    got, follow, n = screen_memo(v, LONG, long_t)
+    print(f"  长的一段（{sum(len(s) for s in LONG)} 字，{n} 块，{2 * n} 次调用）：建了 {got}（期望 {LONG_WANT}），"
+          f"跟进 {[f['what'] for f in follow]}；共 {time.monotonic() - t0:.1f} 秒")
+
 
 OLD_PLAN = gateway.PLAN.replace(
     "\n- remind：" + gateway.PLAN.split("\n- remind：", 1)[1].split("\n", 1)[0],
@@ -309,14 +394,19 @@ def plan_cost(v: Vision) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan-cost", action="store_true")
+    ap.add_argument("--memos", action="store_true")
     args = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
+    if args.memos:
+        run_memos(v)
+        return
     run_asked(v)
     run_repeat(v)
     run_inferred(v)
     run_due(v)
     run_checks(v)
+    run_memos(v)
     if args.plan_cost:
         plan_cost(v)
 

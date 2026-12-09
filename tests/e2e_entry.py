@@ -39,12 +39,18 @@
                                                     和口述备忘的条数。传到一半一天没下文的、传完一天没有记录引用的，
                                                     入口每小时清一次（起的时候也清）。
                                                     口述备忘用真的模型（data/models，docs/语音转文字.md）当场转成文字，
-                                                    转完再跑一遍检索；打出转了几条、没转成几条、每条的秒数、段数、字数、用时
+                                                    转完再跑一遍检索；打出转了几条、没转成几条、每条的秒数、段数、字数、用时。
+                                                    转好的备忘由联调入口照常筛（假本地模型：一句里有“明天下午三点”这类时间的
+                                                    就是一件，“面试”记一条跟进），在“秘书”对话里说一句记下了什么；
+                                                    打出筛过几条、建了几条提醒和跟进。手机取文字：POST /v1/memos（3.8）
 彻底删除（docs/删除.md；App 看同步后本机那一份没了、往已删的对话里发消息回 410 erased，见 docs/秘书接口.md 3.2、3.5）：
   python tests/e2e_entry.py erase                   列出联调库里的对话：编号、建的时间、几轮（不打标题）
   python tests/e2e_entry.py erase 对话编号          彻底删这个对话：走真的删除代码（和 local-helper erase conversation --id
                                                     … --execute 一样），只对联调库。打出删了几条。之后 App 同步会收到一条
                                                     type 是 erased 的条目；“秘书”对话的编号是 inbox
+  python tests/e2e_entry.py erase-memo 备忘编号     彻底删一条口述备忘（按它开始录的那一刻删一个 1 毫秒的窗，来源
+                                                    iphone:voice）：从它筛出来的提醒、跟进、“记下了什么”一起删；
+                                                    同步的 erased 里 memos 有它，POST /v1/memos 回 erased
 
   - beat 不看时段；跟进和清单的消息合起来每天最多 3 条（名额满了 beat 会打出来）；同一个问题的 job_failed 一天只报一次。
     要从头再来：Ctrl-C 后重新起（库和临时目录都重建）。
@@ -190,6 +196,17 @@ class Local(BaseHTTPRequestHandler):
             what = re.split(r"提醒我|叫我", text, maxsplit=1)[-1].strip(" ，。,.") or "到点了"
             ans = {"reminders": [{"what": what, "when": m and m.group(1), "repeat": r and r.group(1), "until": u and u.group(1)}]
                    if re.search(r"提醒|叫我", text) else []}
+        elif "你在帮一个人从他的口述备忘里记下要到点提醒他的事" in prompt:   # 筛口述备忘（secretary/memos.py）
+            text = prompt.split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            clock = r"(?:上午|下午|晚上|早上|中午)?\s*[0-9一二三四五六七八九十]+\s*点(?:半)?"
+            items = []
+            for part in re.split(r"[，。,.\n]", text):     # 一句一件：有“明天下午三点”这类时间的才算
+                r = re.search(r"(每天|每晚|每周[一二三四五六日天]+|每个月|工作日)", part)
+                m = re.search(rf"((?:今天|明天|后天|今晚|明早|下周.)?{clock}|[0-9]+\s*分钟后)", part)
+                if m:
+                    what = part.replace(m.group(1), "").replace(r.group(1) if r else "", "").strip(" 要去得记得") or "到点了"
+                    items.append({"what": what, "when": m.group(1), "repeat": r and r.group(1), "until": None})
+            ans = {"reminders": items}
         elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
             text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}] if "面试" in text else []}
@@ -378,8 +395,42 @@ def collected() -> None:
                  "SELECT ext_id, record_seq, round(audio_s::numeric, 1) AS audio_s, jsonb_array_length(segments) AS segments,"
                  " char_length(replace(text, E'\\n', '')) AS chars, took_ms, error IS NOT NULL AS failed"
                  " FROM voice_transcripts ORDER BY t_event")
+            show("口述备忘筛出来的（筛过几条；建的提醒、跟进；“记下了什么”几条）：",
+                 "SELECT (SELECT count(*) FROM memo_screens) AS screened,"
+                 " (SELECT count(*) FROM chat_reminders WHERE record_seq IN (SELECT seq FROM records WHERE payload ? 'memo')"
+                 "  AND origin = 'asked') AS reminders,"
+                 " (SELECT count(*) FROM chat_reminders WHERE record_seq IN (SELECT seq FROM records WHERE payload ? 'memo')"
+                 "  AND origin = 'inferred') AS followups,"
+                 " (SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND payload->>'reason' = 'memo'"
+                 "  AND erased_by IS NULL) AS messages")
     finally:
         pool.close()
+
+
+def erase_memo(ext_id: str) -> None:
+    """彻底删联调库里的一条口述备忘：真的删除代码，按它开始录的那一刻删一个 1 毫秒的时间窗（来源 iphone:voice）。
+    从它筛出来的提醒、跟进、“记下了什么”一起删；App 同步时收到 erased 里的 memos。"""
+    from datetime import timedelta
+
+    from local_helper import erase
+    from local_helper.blobstore import make_blobstore
+
+    s = Settings.from_env()
+    if s.dsn != DSN:
+        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
+    pool = make_pool(s.dsn, max_size=2)
+    try:
+        with pool.connection() as conn:
+            row = conn.execute("SELECT source_id, t_event FROM records WHERE kind = 'voice.memo' AND ext_id = %s"
+                               " AND erased_by IS NULL ORDER BY seq DESC LIMIT 1", (ext_id,)).fetchone()
+        if row is None:
+            sys.exit("没有这条备忘（或已经删过了）")
+        rep = erase.execute(pool, make_blobstore(s), erase.Scope(row["t_event"], row["t_event"] + timedelta(milliseconds=1),
+                                                                 source=row["source_id"]),
+                            by="联调（tests/e2e_entry.py erase-memo）", screenpipe=None, max_bytes=s.max_batch_bytes)
+    finally:
+        pool.close()
+    print(erase.text(rep))
 
 
 def erase_conversation(conv: str | None) -> None:
@@ -418,6 +469,8 @@ if __name__ == "__main__":
         print(pair_line())
     elif args == ["collected"]:
         collected()
+    elif args[:1] == ["erase-memo"] and len(args) == 2:
+        erase_memo(args[1])
     elif args[:1] == ["erase"] and len(args) <= 2:
         erase_conversation(args[1] if len(args) == 2 else None)
     elif args[:1] == ["due"] and len(args) <= 2:

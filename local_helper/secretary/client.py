@@ -185,6 +185,10 @@ class Client:
         引用的文件没传全抛 ApiError（409 missing_blobs）。"""
         return self.call("POST", "/v1/batches", {"records": records})
 
+    def memos(self, ext_ids: list[str]) -> list[dict]:
+        """自己传的口述备忘转出的文字（第 3.8 节）：每条 {ext_id, status, …}，顺序和 ext_ids 一样。"""
+        return self.call("POST", "/v1/memos", {"ext_ids": ext_ids})["memos"]
+
     # ───────────── 传文件（第 3.7 节）─────────────
 
     def held(self, shas: list[str]) -> dict:

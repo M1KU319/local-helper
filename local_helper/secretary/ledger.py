@@ -17,7 +17,7 @@ from .. import ingest
 from ..blobstore import BlobStore
 from ..ingest import ERASE
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import CONVERSATION, GATEWAY, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL
+from . import CONVERSATION, GATEWAY, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, VOICE_MEMO
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
@@ -95,7 +95,13 @@ def message_obj(r: dict) -> dict:
                 "turn": p["turn"], "reason": None, "reminder_id": None}
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "role": "assistant",
             "proactive": True, "text": p["text"], "created_ms": ms(r["t_event"]), "device_id": None, "turn": None,
-            "reason": p.get("reason"), "reminder_id": p.get("reminder_id")}
+            "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p)}
+
+
+def memo_obj(p: dict) -> dict | None:
+    """从口述备忘筛出来的（memos.py）：哪条备忘、开始录的时刻、在录音里第几秒说的（“记下了什么”那条消息没有 at_s）。"""
+    m = p.get("memo")
+    return m and {"ext_id": m["ext_id"], "t_ms": m["t_ms"], "at_s": m.get("at_s")}
 
 
 def answer_obj(r: dict) -> dict:
@@ -127,7 +133,8 @@ def reminder_obj(r: dict) -> dict:
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "text": p["text"], "due_ms": p["due_ms"],
             "tz": p["tz"], "status": p["status"], "created_ms": p["created_ms"], "fired_ms": p["fired_ms"],
             "origin": p["origin"], "turn": p["turn"],
-            "repeat": p.get("repeat"), "done_ms": p.get("done_ms")}    # 重复的提醒（2026-12-09 加；以前的记录没有这两项）
+            "repeat": p.get("repeat"), "done_ms": p.get("done_ms"),    # 重复的提醒（2026-12-09 加；以前的记录没有这两项）
+            "memo": memo_obj(p)}                                       # 从口述备忘筛出来的；别的是 null
 
 
 # ───────────── 同步（第 3.2 节）─────────────
@@ -145,8 +152,13 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
 def erased_items(conn: Connection, r: dict) -> list[dict]:
     """一条删除记录 → 一条 erased 同步条目（seq 是删除记录的）：它清空的 App 这层的东西，App 删掉本机那一份。
     秘书的记录只按身份删（整个对话，或 --turns 从某一轮起，erase.py），所有版本一起删、以后再送来也拒收，
-    所以列出来的就是没了。“秘书”对话只清空，它自己那条不删：conversations 里没有它。一条都不涉及 App 的删除：没有条目。"""
-    gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": []}
+    所以列出来的就是没了。“秘书”对话只清空，它自己那条不删：conversations 里没有它。
+    口述备忘（voice.memo）一个版本都不剩的列进 memos（手机删掉缓存的文字和那一行）。一条都不涉及 App 的删除：没有条目。"""
+    gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": [], "memos": []}
+    gone["memos"] = [x["ext_id"] for x in conn.execute(
+        "SELECT DISTINCT r.ext_id FROM records r WHERE r.erased_by = %s AND r.kind = %s AND NOT EXISTS (SELECT 1 FROM records n"
+        " WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL) ORDER BY 1",
+        (r["seq"], VOICE_MEMO))]
     for x in conn.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by = %s AND"
                           " ((source_id = %s AND kind = ANY(%s)) OR (source_id = %s AND kind = %s)) ORDER BY 1, 2, 3",
                           (r["seq"], SOURCE, list(SYNC_KINDS), GW_SOURCE, TURN)):

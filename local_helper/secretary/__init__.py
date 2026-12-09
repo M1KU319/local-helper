@@ -19,8 +19,9 @@ SOURCE = "secretary"                 # App 这层在总账里的来源
 CONVERSATION, MESSAGE, PROACTIVE, REMINDER, PUSH_SENT = (
     "chat.conversation", "chat.message", "chat.proactive", "chat.reminder", "push.sent")
 # 主动这部分的留底（模型做出、会让你看到东西的决定）：不进同步；字段名避开检索投影器收的那些（text、summary、title……）
-AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT = (
-    "audit.asked", "audit.inferred", "audit.followup", "audit.check", "audit.beat")
+AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT, AUDIT_MEMO = (
+    "audit.asked", "audit.inferred", "audit.followup", "audit.check", "audit.beat", "audit.memo")
+VOICE_MEMO = "voice.memo"            # 口述备忘（手机传来的）：转成文字以后筛提醒（memos.py）
 SERVER = "dev_secretary"             # 入口自己写的记录记在它名下（sql/009 建）
 GATEWAY = "dev_gateway"              # 秘书网关写 gateway.turn 用的设备（gateway.DEVICE，sql/008 建）
 INBOX = "00000000-0000-4000-8000-000000000000"   # 不属于哪个对话的主动消息发在这里，标题“秘书”

@@ -55,8 +55,9 @@ from .ingest import ERASE, LEDGER_LOCK, identity, sha256_hex
 from .projections import Ctx, Projector, load_state, save_state
 from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from .projections.screen import FRAME, MESSAGE, message_key
-from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_FOLLOWUP, AUDIT_INFERRED, CONVERSATION as CHAT_CONVERSATION, INBOX,
-                        MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE)
+from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_MEMO, CONVERSATION as CHAT_CONVERSATION,
+                        INBOX, MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO)
+from .projections.voice import TRANSCRIPT
 
 log = logging.getLogger("local_helper.erase")
 
@@ -196,6 +197,7 @@ class Plan:
     summaries: dict = field(default_factory=dict)
     turns: dict = field(default_factory=lambda: {"referencing": 0, "later": 0, "checks": 0})
     reindex: list[int] = field(default_factory=list)
+    transcripts: int = 0                                  # 口述备忘的文字（voice_transcripts 的行）
     links: dict = field(default_factory=dict)             # 屏幕上的对话：这次认出的解析（存进 erase_scopes）
     screenpipe: dict = field(default_factory=dict)
 
@@ -355,6 +357,19 @@ def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
                             " AND kind = ANY(%s) AND payload->>'reminder_id' = ANY(%s)",
                             (CHAT_SOURCE, [AUDIT_FOLLOWUP, PROACTIVE], reminders)))
     return ids | _pushes(cur, [i[2] for i in ids if i[1] in (PROACTIVE, TURN)])
+
+
+def _memo_derived(cur: Cursor, seqs: list[int]) -> set:
+    """从这几版口述备忘筛出来的（secretary/memos.py，payload 里 memo.seq 是那一版）：提醒、“记下了什么”那条主动消息、
+    筛的留底，这些提醒的跟进留底、到点发的消息，这些消息的推送记录。"""
+    ids = _ids(cur.execute(
+        "SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = ANY(%s)"
+        " AND payload->'memo'->>'seq' = ANY(%s)", (CHAT_SOURCE, [REMINDER, PROACTIVE, AUDIT_MEMO], [str(s) for s in seqs])))
+    reminders = [i[2] for i in ids if i[1] == REMINDER]
+    ids |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
+                            " AND kind = ANY(%s) AND payload->>'reminder_id' = ANY(%s)",
+                            (CHAT_SOURCE, [AUDIT_FOLLOWUP, PROACTIVE], reminders)))
+    return ids | _pushes(cur, [i[2] for i in ids if i[1] == PROACTIVE])
 
 
 def _check_ids(cur: Cursor, checks: list[str]) -> set:
@@ -522,6 +537,11 @@ def plan(conn: Connection, s: Scope, store: BlobStore | None = None) -> Plan:
             ids = set().union(*(_turns_from(cur, c, n) for c, n in first.items())) | _check_ids(cur, checks)
             p.identity = ids
             p.rows = sorted({r["seq"]: r for r in p.rows + _rows(cur, ids)}.values(), key=lambda r: r["seq"])
+    memos = [r["seq"] for r in p.rows if r["kind"] == VOICE_MEMO]
+    if memos:                    # 从删掉的备忘筛出来的东西一起删（按身份，所有版本）：不用 --turns
+        ids = _memo_derived(cur, memos)
+        p.identity = p.identity | ids
+        p.rows = sorted({r["seq"]: r for r in p.rows + _rows(cur, ids)}.values(), key=lambda r: r["seq"])
     return _finish_plan(cur, p, store=store)
 
 
@@ -604,6 +624,8 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | N
             " unnest(%s::text[], %s::timestamptz[]) f(src, t) WHERE f.src = s.source_id AND f.t >= s.t_start"
             " AND f.t < s.t_end) GROUP BY level", ([k[0] for k in p.frames], list(p.frames.values())))}
         p.reindex = _reindex(cur, p.rows, _ids(p.rows))
+        p.transcripts = cur.execute("SELECT count(*) AS n FROM voice_transcripts WHERE record_seq = ANY(%s)",
+                                    ([r["seq"] for r in p.rows],)).fetchone()["n"]
     return p
 
 
@@ -627,6 +649,7 @@ def report(p: Plan) -> dict:
         "summaries": p.summaries,
         "turns": {**p.turns, "erased": bool(p.scope.turns and (p.turns["referencing"] or p.turns["checks"]))},
         "reindex": p.reindex,
+        "transcripts": p.transcripts,
         "screenpipe": dict(p.screenpipe),
     }
 
@@ -757,6 +780,12 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
                     " ON CONFLICT DO NOTHING", [(*i, seq) for i in p.identity])
     # 出错记录里可能抄着被删的字（比如模型答坏了的原话）
     cur.execute("DELETE FROM projection_errors WHERE record_seq = ANY(%s)", (erased + p.segments,))
+    # 口述备忘的文字（转写表、检索、向量里的 voice.transcript）当场删，不等投影器：删除一返回，取记录、检索都不带。
+    # 筛过的记录（secretary/memos.py）一起删
+    cur.execute("DELETE FROM voice_transcripts WHERE record_seq = ANY(%s)", (erased,))
+    cur.execute("DELETE FROM search_docs WHERE kind = %s AND record_seq = ANY(%s)", (TRANSCRIPT, erased))
+    cur.execute("DELETE FROM chunks WHERE kind = %s AND record_seq = ANY(%s)", (TRANSCRIPT, erased))
+    cur.execute("DELETE FROM memo_screens WHERE record_seq = ANY(%s)", (erased,))
     s = p.scope
     if s.windowed and s.seq is None:
         cur.execute("INSERT INTO erase_scopes (erase_seq, runs, t_from, t_to, source, app, title, chat, links)"
@@ -1240,6 +1269,7 @@ def text(rep: dict) -> str:
         s = rep["summaries"]
         out.append(f"投影：{rep['segments']} 个屏幕片段重切，{rep['descriptions']} 条看图描述重写；"
                    f"受影响的总结：小时 {s.get('hour', 0)} 条、天 {s.get('day', 0)} 条（常驻的投影器重写，日记跟着改）")
+        out.append(f"口述备忘的文字：{rep['transcripts']} 条（删除时当场删掉）")
         t = rep["turns"]
         if "conversation" not in sc:
             out.append(f"引用过这段内容的问答：{t['referencing']} 轮，因此一并删的后面几轮 {t['later']} 轮；"

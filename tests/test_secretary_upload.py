@@ -32,8 +32,8 @@ def lh(env, tmp_path):
 
 def memo(ext_id: str, sha: str, t: int = T, **payload) -> dict:
     return {"source": "iphone:voice", "kind": "voice.memo", "ext_id": ext_id, "t_event_ms": t, "t_event_end_ms": t + 60_000,
-            "t_captured_ms": t + 61_000, "payload": {"duration_s": 60, **payload},
-            "blobs": [{"sha256": sha, "role": "original", "mime": "audio/mp4", "name": f"{ext_id}.m4a"}]}
+            "t_captured_ms": t + 61_000, "payload": {"duration_s": 60, "stop": "user", **payload},
+            "blobs": [{"sha256": sha, "role": "original", "mime": "audio/aac", "name": f"{ext_id}.aac"}]}
 
 
 def stored(env, sha: str) -> bool:
@@ -60,10 +60,10 @@ def test_the_vector(lh, env):
             assert got == step["response"], step["note"]
     f = VECTOR["file"]
     assert env.ctx.blobs.get_bytes(blob_key(f["sha256"])) == base64.b64decode(f["base64"])
-    assert env.scalar("SELECT mime FROM blobs WHERE sha256 = %s", f["sha256"]) == "audio/mp4"
+    assert env.scalar("SELECT mime FROM blobs WHERE sha256 = %s", f["sha256"]) == f["mime"] == "audio/aac"
     assert env.scalar("SELECT count(*) FROM uploads") == 0 and parts(env) == []
     rb = env.scalar("SELECT json_agg(rb) FROM record_blobs rb")
-    assert [(x["sha256"], x["role"], x["mime"]) for x in rb] == [(f["sha256"], "original", "audio/mp4")]
+    assert [(x["sha256"], x["role"], x["mime"]) for x in rb] == [(f["sha256"], "original", "audio/aac")]
 
 
 def test_a_big_file_in_chunks(lh, env):

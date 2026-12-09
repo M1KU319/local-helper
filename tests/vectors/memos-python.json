@@ -1,0 +1,186 @@
+{
+ "about": "一条口述备忘（docs/秘书接口.md 第 3.8 节、3.2 节）：手机传上来（3.6、3.7）、Mac 转成文字、秘书筛出一条提醒和一条跟进、在“秘书”对话里说一句记下了什么；手机取这条的文字；Mac 上彻底删除以后同步里的删除通知、再取文字。request 是加密层里面的信封，response 是状态行的 status 和第二行的对象。会变的换成了占位：seq、cursor、created_ms、transcribed_ms 写成 <字段名>，入口现生成的编号写成 <id-1>、<id-2>……（同一个编号同一个占位）。时间按伦敦（UTC+0）：备忘 2027-01-12 10:00 开始录。tests/test_secretary_memos.py 跑真的入口生成、逐字对。",
+ "memo": {
+  "source": "iphone:voice",
+  "kind": "voice.memo",
+  "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+  "t_event_ms": 1799748000000,
+  "t_event_end_ms": 1799748060000,
+  "tz_offset_min": 0,
+  "t_captured_ms": 1799748061000,
+  "payload": {
+   "duration_s": 60,
+   "stop": "user"
+  },
+  "blobs": [
+   {
+    "sha256": "<录音的指纹>",
+    "role": "original",
+    "mime": "audio/aac",
+    "name": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f.aac"
+   }
+  ]
+ },
+ "memos": [
+  {
+   "note": "取文字：自己传的这一条转好了；另一个编号 Mac 不认识（不是这台设备传的，或还没收到）",
+   "request": {
+    "method": "POST",
+    "path": "/v1/memos",
+    "body": {
+     "ext_ids": [
+      "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+      "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3a2b"
+     ]
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": {
+     "memos": [
+      {
+       "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+       "status": "done",
+       "text": "明天下午三点去看牙，带上次拍的片子\n下周一面试，有点紧张",
+       "segments": [
+        {
+         "end": 4.0,
+         "text": "明天下午三点去看牙，带上次拍的片子",
+         "start": 1.0
+        },
+        {
+         "end": 9.0,
+         "text": "下周一面试，有点紧张",
+         "start": 6.0
+        }
+       ],
+       "transcribed_ms": "<transcribed_ms>"
+      },
+      {
+       "ext_id": "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3a2b",
+       "status": "unknown"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "彻底删除以后：什么都不给",
+   "request": {
+    "method": "POST",
+    "path": "/v1/memos",
+    "body": {
+     "ext_ids": [
+      "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+      "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3a2b"
+     ]
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": {
+     "memos": [
+      {
+       "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+       "status": "erased"
+      },
+      {
+       "ext_id": "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3a2b",
+       "status": "unknown"
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "sync_items": [
+  {
+   "seq": "<seq>",
+   "type": "message",
+   "message": {
+    "id": "<id-1>",
+    "conversation_id": "00000000-0000-4000-8000-000000000000",
+    "seq": "<seq>",
+    "role": "assistant",
+    "proactive": true,
+    "text": "从你 1 月 12 日（星期二）10:00 录的口述备忘里记下了：\n- 1 月 13 日（星期三）15:00 提醒你：去看牙，带上次拍的片子。\n- 1 月 19 日（星期二）09:00 来问你：面试怎么样了",
+    "created_ms": "<created_ms>",
+    "device_id": null,
+    "turn": null,
+    "reason": "memo",
+    "reminder_id": null,
+    "memo": {
+     "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+     "t_ms": 1799748000000,
+     "at_s": null
+    }
+   }
+  },
+  {
+   "seq": "<seq>",
+   "type": "reminder",
+   "reminder": {
+    "id": "<id-2>",
+    "conversation_id": "00000000-0000-4000-8000-000000000000",
+    "text": "去看牙，带上次拍的片子",
+    "due_ms": 1799852400000,
+    "tz": "Europe/London",
+    "status": "active",
+    "created_ms": "<created_ms>",
+    "fired_ms": null,
+    "origin": "asked",
+    "turn": null,
+    "repeat": null,
+    "done_ms": null,
+    "memo": {
+     "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+     "t_ms": 1799748000000,
+     "at_s": 1.0
+    }
+   }
+  },
+  {
+   "seq": "<seq>",
+   "type": "reminder",
+   "reminder": {
+    "id": "<id-3>",
+    "conversation_id": "00000000-0000-4000-8000-000000000000",
+    "text": "面试怎么样了",
+    "due_ms": 1800349200000,
+    "tz": "Europe/London",
+    "status": "active",
+    "created_ms": "<created_ms>",
+    "fired_ms": null,
+    "origin": "inferred",
+    "turn": null,
+    "repeat": null,
+    "done_ms": null,
+    "memo": {
+     "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+     "t_ms": 1799748000000,
+     "at_s": 1.0
+    }
+   }
+  }
+ ],
+ "erased": [
+  {
+   "seq": "<seq>",
+   "type": "erased",
+   "erased": {
+    "conversations": [],
+    "messages": [
+     "<id-1>"
+    ],
+    "reminders": [
+     "<id-2>",
+     "<id-3>"
+    ],
+    "turns": [],
+    "memos": [
+     "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f"
+    ]
+   }
+  }
+ ]
+}

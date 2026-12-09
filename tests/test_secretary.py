@@ -40,16 +40,18 @@ VECTORS = Path(__file__).resolve().parent / "vectors"
 
 ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提醒的事", "你在帮一个人留意以后该回头跟进的事",
                                     "你当时记下，到", "替他定时留意一件事")
+MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
 
 
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind 照 self.remind）；挑资料改写 → 原样的问题，没有实体；
-    主动这部分的四种（摘提醒、找跟进、到点的跟进、看清单）回 self.answers 里的；prompts 记下每次的提示词。
+    主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘）回 self.answers 里的（是函数就拿提示词调它）；
+    prompts 记下每次的提示词。
     down：/proxy/status 和聊天都回 503（连不上）。"""
 
     def __init__(self):
         self.remind, self.down, self.prompts = False, False, []
-        self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []},
+        self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
@@ -69,6 +71,7 @@ class FakeLocal:
             ans = {"keywords": self.keywords, "from": None, "to": None, "remind": self.remind}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
+            ans = ans(text) if callable(ans) else ans
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                                          "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
 
