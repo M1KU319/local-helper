@@ -38,17 +38,38 @@ VECTORS = Path(__file__).resolve().parent / "vectors"
 
 # ───────────── 假服务 ─────────────
 
+ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提醒的事", "你在帮一个人留意以后该回头跟进的事",
+                                    "你当时记下，到", "替他定时留意一件事")
+
+
 class FakeLocal:
-    """本地模型：定查什么 → 什么都不查；挑资料改写 → 原样的问题，没有实体。"""
+    """本地模型：定查什么 → 什么都不查（remind 照 self.remind）；挑资料改写 → 原样的问题，没有实体；
+    主动这部分的四种（摘提醒、找跟进、到点的跟进、看清单）回 self.answers 里的；prompts 记下每次的提示词。
+    down：/proxy/status 和聊天都回 503（连不上）。"""
+
+    def __init__(self):
+        self.remind, self.down, self.prompts = False, False, []
+        self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []},
+                        FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
+                        CHECK: {"tell": False, "message": "", "alert": ""}}
+        self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            return httpx.Response(503, text="down")
+        if request.url.path == "/proxy/status":
+            return httpx.Response(200, json={"loaded": True})
         text = json.loads(request.content)["messages"][0]["content"][-1]["text"]
+        self.prompts.append(text)
         if "定下怎么查" in text:
-            ans = {"keywords": [], "from": None, "to": None}
+            ans = {"keywords": [], "from": None, "to": None, "remind": self.remind}
         else:
-            ans = {"materials": [], "question": "你好吗？", "entities": []}
+            ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                                          "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+
+    def asked(self, marker: str) -> list[str]:
+        return [t for t in self.prompts if marker in t]
 
 
 class FakeCloud:
@@ -57,9 +78,11 @@ class FakeCloud:
     def __init__(self):
         self.answers: list[list] = []
         self.calls = 0
+        self.bodies: list[dict] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls += 1
+        self.bodies.append(json.loads(request.content))
         pieces = self.answers.pop(0)
 
         def sse():
@@ -73,7 +96,7 @@ class FakeCloud:
 
 
 class FakeApns:
-    """APNs：记下每次请求；replies 里按顺序给（状态，reason），给完了回 200。"""
+    """APNs：记下每次请求；replies 里按顺序给（状态，reason；reason 是 bytes 时原样当回答正文），给完了回 200。"""
 
     def __init__(self, pub: ec.EllipticCurvePublicKey):
         self.pub, self.replies, self.got = pub, [], []
@@ -83,13 +106,20 @@ class FakeApns:
         self.got.append({"url": str(request.url), "headers": dict(request.headers), "body": request.content,
                          "jwt": claims, "kid": jwt.get_unverified_header(request.headers["authorization"][7:])["kid"]})
         status, reason = self.replies.pop(0) if self.replies else (200, None)
+        if isinstance(reason, bytes):
+            return httpx.Response(status, content=reason)
         return httpx.Response(status, json={"reason": reason} if reason else None)
 
 
 # ───────────── 入口 ─────────────
 
 class Lh:
-    def __init__(self, env, tmp_path: Path, *, clock=time.time, keys_dir: Path | None = None):
+    """入口。now：主动这部分的钟（测试里可以拨），默认真的现在；心跳不自己跑（测试调 beat()）；常驻任务都当在跑
+    （down 里的除外）；后台循环坏了不退出进程，只记下（died）。"""
+
+    def __init__(self, env, tmp_path: Path, *, clock=time.time, keys_dir: Path | None = None,
+                 local_url: str | None = None, cloud_url: str | None = None, **settings):
+        """local_url、cloud_url：本地模型、云端换成真的 HTTP 服务（测停止时断开连接）。"""
         self.env, self.tmp = env, tmp_path
         self.local, self.cloud = FakeLocal(), FakeCloud()
         p8 = ec.generate_private_key(ec.SECP256R1())                    # 假的 APNs 钥匙，测试里现生成
@@ -98,18 +128,23 @@ class Lh:
         self.settings = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"),
                                  diary_dir=str(tmp_path / "总结"), secretary_dir=str(keys_dir or tmp_path / "secretary"),
                                  apns_team_id=TEAM, apns_topic=TOPIC, apns_key_id_sandbox=KEY_ID,
-                                 apns_key_file_sandbox=str(tmp_path / "AuthKey_TEST.p8"))
+                                 apns_key_file_sandbox=str(tmp_path / "AuthKey_TEST.p8"),
+                                 checklist=str(tmp_path / "检查清单.md"), **settings)
         (tmp_path / "词典.md").write_text("# 词典\n\n## 人物\n\n- 张三\n")
         Path(self.settings.secretary_dir).mkdir(mode=0o700, exist_ok=True)   # 目录已有：不跑 tmutil（一次 11 秒，单测一项）
         self.ctx = Ctx(blobs=env.ctx.blobs, embedder=env.embedder,
-                       vision=Vision("http://192.168.1.169:8080/v1", VISION_MODEL,
-                                     transport=httpx.MockTransport(self.local.handle)))
+                       vision=Vision(local_url or "http://192.168.1.169:8080/v1", VISION_MODEL,
+                                     transport=None if local_url else httpx.MockTransport(self.local.handle)))
         self.app = Entrance(self.settings, ctx=self.ctx,
-                            cloud=Cloud(Settings().cloud_url, CLOUD_MODEL, CLOUD_KEY,
-                                        transport=httpx.MockTransport(self.cloud.handle)),
+                            cloud=Cloud(cloud_url or Settings().cloud_url, CLOUD_MODEL, CLOUD_KEY,
+                                        transport=None if cloud_url else httpx.MockTransport(self.cloud.handle)),
                             apns=Apns(TEAM, TOPIC, {"sandbox": (KEY_ID, str(tmp_path / "AuthKey_TEST.p8"))},
                                       transport=httpx.MockTransport(self.apns.handle)),
-                            clock=clock, wait_429=0.3, wait_5xx=0.3)
+                            clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
+                            beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1))
+        self.now: datetime | None = None
+        self.down: set[str] = set()
+        self.died: list[int] = []
         self.start()
 
     def start(self):
@@ -143,6 +178,13 @@ class Lh:
             c.pair(name)
             c.hello()
         return c
+
+    def beat(self, now: datetime | None = None):
+        """拨钟（带这台 Mac 的时区），心跳一次。"""
+        import asyncio
+        if now is not None:
+            self.now = now
+        asyncio.run_coroutine_threadsafe(self.app.heartbeat(), self.app.loop).result(30)
 
     def wait(self, cond, timeout: float = 10.0):
         deadline = time.monotonic() + timeout
@@ -430,7 +472,8 @@ def test_message_stream(lh):
     assert "".join(e["text"] for e in evs if e["type"] == "delta") == "你好，我很好。"
     # 总账：chat.conversation、chat.message（记在发的设备名下），gateway.turn（秘书网关写的）
     assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary'") == [
-        "chat.conversation", "chat.message"]
+        "chat.conversation", "chat.message", "audit.inferred"]          # 平常的问答：不摘提醒，答完找一次跟进（没找到）
+    assert lh.local.asked(ASKED) == [] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     assert lh.scalar("SELECT device_id FROM records WHERE kind = 'chat.message'") == c.device_id
     assert lh.scalar("SELECT json_agg(payload->>'status' ORDER BY seq) FROM records WHERE kind = 'gateway.turn'") == [
         "sent", "done"]
@@ -614,13 +657,11 @@ def test_sync(lh, env):
     assert [i["type"] for i in p1["items"]] == ["turn", "message"] and p1["more"] is False
     p0 = c.sync("0", limit=2)
     assert len(p0["items"]) == 2 and p0["more"] is True
-    # 8090 的 /v1/gateway/ask 问的（不是 App 的对话）不进来；采集端写进 secretary 来源的也不认
+    # 8090 的 /v1/gateway/ask 问的（不是 App 的对话）不进来
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, GATEWAY, [ledger.record(
             "gateway.turn", "c9/1", {"conversation": "c9", "turn": 1, "status": "done", "answer": "x"}, ledger.now_ms(),
             source="mac:gateway")], 1 << 20)
-    env.w.upload([{"source": "secretary", "kind": "chat.message", "ext_id": uid(), "t_event_ms": ledger.now_ms(),
-                   "payload": {"conversation_id": conv, "message_id": "x", "text": "冒充的", "turn": 9}}])
     assert c.sync(page["cursor"])["items"] == []
     # 游标比最新的还大
     with pytest.raises(ApiError) as e:
@@ -761,7 +802,7 @@ def test_push_payload_and_apns_answers(lh, env):
 
 
 def test_apns_jwt_is_reused_and_renewed(tmp_path):
-    """JWT 用之前看 iat：超过 50 分钟换新的；403 要求换时，离上次换不到 20 分钟就不换。"""
+    """JWT 用之前看 iat：超过 50 分钟换新的；Apple 回 403 要求换时，马上换一个新的。"""
     p8 = ec.generate_private_key(ec.SECP256R1())
     (tmp_path / "k.p8").write_bytes(p8.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     now = {"t": 1_800_000_000.0}
@@ -770,10 +811,9 @@ def test_apns_jwt_is_reused_and_renewed(tmp_path):
     assert jwt.decode(first, p8.public_key(), algorithms=["ES256"], options={"verify_iat": False}) == {
         "iss": TEAM, "iat": 1_800_000_000}
     now["t"] += 10 * 60
-    assert a.token("sandbox") == first and a.token("sandbox", renew=True) == first
-    now["t"] += 11 * 60
+    assert a.token("sandbox") == first
     second = a.token("sandbox", renew=True)
-    assert second != first
+    assert second != first and a.token("sandbox") == second
     now["t"] += 49 * 60
     assert a.token("sandbox") == second
     now["t"] += 2 * 60

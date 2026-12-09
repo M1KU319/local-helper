@@ -9,7 +9,9 @@
 - 钥匙、文件库、日记、词典都在 $TMPDIR/local-helper-e2e/，每次起时重建。词典是编的。
 - 向量模型用本机的 Ollama：只从 .env 里读 LOCAL_HELPER_EMBED_URL、LOCAL_HELPER_EMBED_MODEL 两行。
 - 配对文字里的 url 和 local 都是 http://127.0.0.1:8092/lh。
-- 假本地模型：定查什么 → 什么都不查；挑资料改写 → 问题原样、认出编的几个名字。
+- 假本地模型：定查什么 → 什么都不查，问题里有“提醒”“叫我”就判断为要提醒；挑资料改写 → 问题原样、认出编的几个名字；
+  摘提醒 → 用正则摘“提醒我”后面的事和“明天上午 9 点”“10 分钟后”这类时间；找跟进 → 话里有“面试”就记一条明天上午的；
+  到点的跟进 → 没办，问一句；看检查清单 → 不说。检查清单在临时目录里。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。
 """
@@ -73,6 +75,7 @@ def env() -> dict[str, str]:
         "LOCAL_HELPER_BLOB_DIR": str(TMP / "archive"),
         "LOCAL_HELPER_DIARY_DIR": str(TMP / "总结"),
         "LOCAL_HELPER_DICTIONARY": str(TMP / "词典.md"),
+        "LOCAL_HELPER_CHECKLIST": str(TMP / "检查清单.md"),
         "LOCAL_HELPER_SECRETARY_DIR": str(TMP / "secretary"),
         "LOCAL_HELPER_SECRETARY_URL": URL,
         "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{LOCAL}/v1",
@@ -130,10 +133,25 @@ class Local(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = body["messages"][0]["content"][-1]["text"]
-        question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-        if "定下怎么查" in prompt:
-            ans = {"keywords": [], "from": None, "to": None}
+        if "你在帮一个人记下他要你到点提醒的事" in prompt:          # 摘提醒（secretary/asked.py）
+            text = prompt.split("他这条消息：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            m = re.search(r"((?:今天|明天|后天|今晚|明早|下周.)?(?:上午|下午|晚上|早上|中午)?\s*[0-9一二三四五六七八九十]+\s*点(?:半)?"
+                          r"|[0-9]+\s*分钟后)", text)
+            what = re.split(r"提醒我|叫我", text, maxsplit=1)[-1].strip(" ，。,.") or "到点了"
+            ans = {"reminders": [{"what": what, "when": m and m.group(1), "repeat": None}]
+                   if re.search(r"提醒|叫我", text) else []}
+        elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
+            text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"followups": [{"what": "问他面试怎么样", "when": "明天上午"}] if "面试" in text else []}
+        elif "你当时记下，到" in prompt:                             # 到点的跟进
+            ans = {"done": False, "message": "上次你说的面试怎么样了？", "alert": "面试怎么样了"}
+        elif "替他定时留意一件事" in prompt:                         # 看检查清单（secretary/heartbeat.py）
+            ans = {"tell": False, "message": "", "alert": ""}
+        elif "定下怎么查" in prompt:
+            question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒|叫我", question))}
         else:
+            question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             materials = ["12 月 9 日 15 点，在邮件里，林晓雨问青石科技的预算表里的人力成本"] if "预算" in question else []
             text = question + "".join(materials)
             ans = {"materials": materials, "question": question,

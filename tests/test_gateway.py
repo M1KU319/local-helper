@@ -13,7 +13,7 @@ import pytest
 from conftest import VISION_MODEL, frame
 from fastapi.testclient import TestClient
 
-from local_helper import auth
+from local_helper import auth, ingest
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
@@ -60,7 +60,7 @@ class FakeLocal:
         assert body["response_format"] == {"type": "json_object"}
         text = body["messages"][0]["content"][-1]["text"]
         self.prompts.append(text)
-        ans = self.plan if "定下怎么查" in text else self.prepare
+        ans = {"remind": False, **self.plan} if "定下怎么查" in text else self.prepare
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                                          "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
 
@@ -198,8 +198,8 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "pseudonymize", "check", "write", "first_token",
-                                 "cloud", "total"}
+    assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "write",
+                                 "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
     assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
@@ -384,13 +384,19 @@ def test_missing_settings_and_permissions(env, tmp_path, monkeypatch):
 
 
 def test_history_only_from_the_gateway(env, tmp_path):
-    """有写权限的采集端也能往总账里写 mac:gateway 的记录：那些不当历史、不进代号对照表。"""
+    """采集端的写令牌写不进 mac:gateway（8090 拒收）；就算别的设备写进了总账，也不当历史、不进代号对照表。"""
     local, cloud = fakes(env, tmp_path)
-    env.w.upload([{"source": SOURCE, "kind": TURN, "ext_id": "c5/1", "t_event_ms": 1_765_000_000_000,
-                   "payload": {"conversation": "c5", "turn": 1, "status": "done", "question": "伪造的",
-                               "outgoing": {"messages": [{"role": "user", "content": "张三的手机 13800001111"}]},
-                               "answer_raw": "伪造的回答",
-                               "codes": [{"code": "<人物1>", "category": "人物", "value": "我们", "turn": 1}]}}])
+    line = {"source": SOURCE, "kind": TURN, "ext_id": "c5/1", "t_event_ms": 1_765_000_000_000,
+            "payload": {"conversation": "c5", "turn": 1, "status": "done", "question": "伪造的",
+                        "outgoing": {"messages": [{"role": "user", "content": "张三的手机 13800001111"}]},
+                        "answer_raw": "伪造的回答",
+                        "codes": [{"code": "<人物1>", "category": "人物", "value": "我们", "turn": 1}]}}
+    with pytest.raises(Exception, match="只能由这台 Mac 上的入口和秘书网关直接写"):
+        env.w.upload([line])
+    raw = (json.dumps(line, ensure_ascii=False) + "\n").encode()
+    collector = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    with env.pool.connection() as conn:
+        ingest.append_batch(conn, env.ctx.blobs, collector, ingest.sha256_hex(raw), raw, 1 << 20, local=True)
     env.project()
     assert env.scalar("SELECT count(*) FROM gateway_codes") == 0
     local.prepare = {"materials": [], "question": "我们在干什么？", "entities": []}

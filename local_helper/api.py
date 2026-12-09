@@ -1,11 +1,12 @@
 """HTTP 接口。
 
 写（采集端用，需要 write 权限）：
-  POST /v1/pair                     用配对码换令牌
+  POST /v1/pair                     用配对码换令牌（秘书 App 的码带 chat 权限，只能在 8091 的入口上用，这里拒收）
   POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
   POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
   PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）
-  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：成功但什么都不改）
+  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：成功但什么都不改）。来源 secretary、mac:gateway 和
+                                    chat.*、gateway.turn、push.sent 拒收：只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
   GET  /v1/search                   检索
@@ -19,7 +20,8 @@
 秘书网关（只在本机用，见 docs/秘书网关.md）：
   POST /v1/gateway/ask              问一句（需要 chat 权限：会把换了代号的问题和资料发给云端）：一行一个 JSON 事件，
                                     边生成边传回（gateway.py）；事件和 docs/秘书接口.md 第 3.3 节的 stage、delta、done、error
-                                    一样，只是没有入口加的 n。同一个对话一次只答一句，后来的排队
+                                    一样，只是没有入口加的 n。同一个对话一次只答一句，后来的排队。
+                                    App 的对话（8091 的入口管轮次）回 409
   GET  /v1/gateway/turns            留底（需要 read 权限）：每一轮发给云端的全文、代号对照、回答、用时
 
 启动（launchd/local-helper.api.plist）：uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 8090
@@ -144,6 +146,9 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     @app.post("/v1/pair")
     def pair(body: PairIn):
         with pool.connection() as conn:
+            if conn.execute("SELECT 1 FROM pair_codes WHERE code_sha256 = %s AND 'chat' = ANY(scopes)",
+                            (ingest.sha256_hex(body.code.strip().encode()),)).fetchone():
+                raise HTTPException(403, "这是秘书 App 的配对码，只能在 8091 的入口上用（local-helper secretary pair）")
             out = auth.redeem_pair_code(conn, body.code, body.name, body.platform)
         if not out:
             raise HTTPException(403, "配对码不对、已过期或已用过")
@@ -381,11 +386,14 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.post("/v1/gateway/ask")
     def gateway_ask(body: AskIn, c: Caller = Depends(need("chat"))):
+        conversation = body.conversation or gateway.new_conversation()
+        with pool.connection() as conn:
+            if conn.execute("SELECT 1 FROM chat_conversations WHERE conversation_id = %s", (conversation,)).fetchone():
+                raise HTTPException(409, "这是秘书 App 的对话，轮次由 8091 的入口定：在 App 里接着问")
         try:
             gw = gateway.Gateway(pool, ctx, app.state.cloud, settings, c.device_id)
         except gateway.NotConfigured as e:
             raise HTTPException(503, str(e)) from None
-        conversation = body.conversation or gateway.new_conversation()
         with locks_guard:
             lock = locks.setdefault(conversation, threading.Lock())
 

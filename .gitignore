@@ -16,5 +16,8 @@ docs/总结/
 # 秘书网关的词典：你的真名、号码，用户自己改
 docs/词典.md
 
+# 秘书的检查清单：用户用 Obsidian 改
+docs/检查清单.md
+
 # 子代理临时用的 git worktree
 .claude/worktrees/

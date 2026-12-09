@@ -3,8 +3,9 @@
   · 载荷：明文 JSON 补到正好 1024 字节，用 HPKE auth 模式加密给这台 iPhone 的推送公钥（wire.seal_push），
     Apple 只看到 1040 字节的密文和占位字“有新消息”。
   · APNs：每个环境（sandbox / production）一条 HTTP/2 连接一直复用；JWT 用 ES256 签（.p8 钥匙），
-    用之前看 iat：超过 50 分钟换新的，两次换之间至少 20 分钟。
+    用之前看 iat：超过 50 分钟换新的。Apple 回 403 ExpiredProviderToken / InvalidProviderToken：换一个新的再试一次。
   · 每发一次（包括重试）记一版 push.sent（ext_id 是 apns-id），发之前（包括重试）再查一次设备和令牌都没吊销。
+    标题和摘要记成 alert_title、alert_body：叫 title、body 会被检索投影器收进去，和主动消息重复。
   · Apple 回的错按第 4.4 节的表处理：令牌作废、换 JWT 重试一次、429 过 60 秒再试、5xx 过 15 分钟再试且间隔翻倍、
     过了 apns-expiration 不再试；其他（包括连不上）不重试，记下原因。
 只有入口发推送（local-helper secretary push-test 也是让入口发），JWT 的换新节奏只在一个进程里算。
@@ -49,7 +50,7 @@ class Apns:
     def token(self, env: str, *, renew: bool = False) -> str:
         now = self.clock()
         have = self._jwt.get(env)
-        if have and now - have[1] < 50 * 60 and not (renew and now - have[1] >= 20 * 60):
+        if have and now - have[1] < 50 * 60 and not renew:
             return have[0]
         kid, pem = self.keys[env]
         tok = jwt.encode({"iss": self.team_id, "iat": int(now)}, pem, algorithm="ES256", headers={"kid": kid})
@@ -66,7 +67,12 @@ class Apns:
             r = await self._http[env].post(f"/3/device/{device_token}", content=payload, headers=headers)
         except httpx.HTTPError as e:
             return None, f"{type(e).__name__}: {e}"[:500]
-        return r.status_code, (r.json().get("reason") if r.content else None)
+        if not r.content:
+            return r.status_code, None
+        try:
+            return r.status_code, r.json().get("reason")
+        except ValueError:                          # 回的不是 JSON（比如中间的代理回了网页）：原样记一段
+            return r.status_code, f"回答不是 JSON：{r.text[:200]}"
 
     async def close(self) -> None:
         for c in self._http.values():
@@ -85,9 +91,10 @@ def make_apns(s: Settings) -> Apns | None:
 
 class Pusher:
     def __init__(self, pool: ConnectionPool, blobs: BlobStore, keys: Keys, apns: Apns | None, max_bytes: int, *,
-                 wait_429: float = 60, wait_5xx: float = 900):
+                 wait_429: float = 60, wait_5xx: float = 900, on_error=None):
+        """on_error(异常)：一次推送任务出错（不是 Apple 拒了，是这里的代码出错）时调，入口拿它在“秘书”对话里说一句。"""
         self.pool, self.blobs, self.keys, self.apns, self.max_bytes = pool, blobs, keys, apns, max_bytes
-        self.wait_429, self.wait_5xx = wait_429, wait_5xx
+        self.wait_429, self.wait_5xx, self.on_error = wait_429, wait_5xx, on_error
         self.tasks: set[asyncio.Task] = set()
 
     def targets(self) -> list[dict]:
@@ -109,9 +116,14 @@ class Pusher:
             task = asyncio.get_running_loop().create_task(
                 self._deliver(t, type_, conversation_id, message_id, title, body))
             self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            task.add_done_callback(self._done)
             out.append(task)
         return out
+
+    def _done(self, task: asyncio.Task) -> None:
+        self.tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None and self.on_error:
+            self.on_error(task.exception())
 
     def _alive(self, t: dict) -> bool:
         with self.pool.connection() as conn:
@@ -121,8 +133,8 @@ class Pusher:
 
     def _record(self, apns_id: str, t: dict, k: int, message_id: str, title: str, body: str,
                 status: int | None, reason: str | None) -> None:
-        payload = {"device_id": t["device_id"], "env": t["env"], "k": k, "message_id": message_id, "title": title,
-                   "body": body, "status": status, "reason": reason}
+        payload = {"device_id": t["device_id"], "env": t["env"], "k": k, "message_id": message_id, "alert_title": title,
+                   "alert_body": body, "status": status, "reason": reason}
         with self.pool.connection() as conn:
             ledger.append(conn, self.blobs, SERVER, [ledger.record(PUSH_SENT, apns_id, payload, ledger.now_ms())],
                           self.max_bytes)

@@ -41,9 +41,7 @@ def record(kind: str, ext_id: str, payload: dict, t_ms: int, *, source: str = SO
 def append(conn: Connection, blobs: BlobStore, device_id: str, recs: list[dict], max_bytes: int) -> list[int]:
     """一批写进总账（一个事务），返回每条的记录编号。"""
     raw = b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in recs)
-    ingest.append_batch(conn, blobs, device_id, ingest.sha256_hex(raw), raw, max_bytes)
-    return [conn.execute("SELECT max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s",
-                         (r["source"], r["kind"], r["ext_id"])).fetchone()["seq"] for r in recs]
+    return ingest.append_batch(conn, blobs, device_id, ingest.sha256_hex(raw), raw, max_bytes, local=True)["seqs"]
 
 
 # ───────────── 读 ─────────────
@@ -125,7 +123,8 @@ def turn_obj(r: dict, question_message_id: str) -> dict:
 def reminder_obj(r: dict) -> dict:
     p = r["payload"]
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "text": p["text"], "due_ms": p["due_ms"],
-            "tz": p["tz"], "status": p["status"], "created_ms": p["created_ms"], "fired_ms": p["fired_ms"]}
+            "tz": p["tz"], "status": p["status"], "created_ms": p["created_ms"], "fired_ms": p["fired_ms"],
+            "origin": p["origin"], "turn": p["turn"]}
 
 
 # ───────────── 同步（第 3.2 节）─────────────

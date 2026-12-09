@@ -7,7 +7,7 @@
   local-helper replay 名字                  让某个投影器清空并从头重放
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
-  local-helper revoke 设备编号              作废一台设备的全部令牌
+  local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
   local-helper preview [-c 对话] 问题       只看不发：走到发出前最后一查，打出将要发给云端的全文；不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答

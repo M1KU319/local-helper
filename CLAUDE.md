@@ -46,6 +46,8 @@ python -m pytest -q
 
 测试走真实的 HTTP 接口和真实的数据库，会清空 `LOCAL_HELPER_TEST_DSN` 指向的库。
 
+测试只许动这个库。正式库和测试库在同一个 PostgreSQL 里：断连接、查 `pg_stat_activity` 这类操作要用 `current_database()` 限住（2026-12-09 有一项测试误断了正式库的连接，正式的投影器被重启了两次）。
+
 ## 目录
 
 | 位置 | 是什么 |
@@ -62,7 +64,8 @@ python -m pytest -q
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
-| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送、到点提醒；命令是 `local-helper secretary …` |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`、推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`）；命令是 `local-helper secretary …` |
+| `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
@@ -79,7 +82,8 @@ python -m pytest -q
 | `docs/词典.md` | 长期词典：哪些名字要换成代号。用户自己改，不进 git |
 | `docs/秘书App.md` | 秘书 App 的搭法：聊天界面、主动提醒、推送、手机连回家 |
 | `docs/秘书接口.md` | 秘书 App 和后台之间的协议：加密层、配对、接口清单、推送、Cloudflare 隧道 |
-| `docs/秘书后台.md` | 秘书后台怎么跑：入口、命令、配置、钥匙、接 Cloudflare 隧道的步骤 |
+| `docs/秘书后台.md` | 秘书后台怎么跑：入口、命令、配置、钥匙、主动提醒的做法、接 Cloudflare 隧道的步骤 |
+| `docs/检查清单.md` | 用户让秘书定时看的事，一行一条。用户自己改，不进 git |
 | `docs/总结/` | 每天一份日记：当天的总结和各小时的总结，由投影器生成，不进 git |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
 | `docs/local-embedding.md` | 接本地向量模型 |
@@ -89,7 +93,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台第一阶段（入口常驻在 8091；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了，还没装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒、推断跟进、心跳；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了，还没装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 

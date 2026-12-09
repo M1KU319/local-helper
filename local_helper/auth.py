@@ -64,6 +64,11 @@ def lookup_token(conn: Connection, token: str) -> dict | None:
 
 
 def revoke_device(conn: Connection, device_id: str) -> None:
+    """吊销一台设备，不管是采集端还是秘书 App（local-helper revoke 和 local-helper secretary revoke 走的都是这里）：
+    令牌作废；App 的推送令牌作废；通知正在跑的入口（local_helper_secretary 'revoke'），它马上断开这台设备开着的连接。"""
     with conn.transaction():
         conn.execute("UPDATE devices SET revoked_at = now() WHERE device_id = %s", (device_id,))
         conn.execute("UPDATE tokens SET revoked_at = now() WHERE device_id = %s", (device_id,))
+        conn.execute("UPDATE push_tokens SET invalid_at = now(), reason = 'revoked' WHERE device_id = %s"
+                     " AND invalid_at IS NULL", (device_id,))
+        conn.execute("NOTIFY local_helper_secretary, 'revoke'")

@@ -10,7 +10,7 @@
   · 慢的后台活（比如调看图模型）：投影器给一个 worker，常驻运行时单开一个线程跑，不挡别的投影器；
     它自己的状态存在 projections.state，重启后接着用。
 
-投影的对象永远是一条记录的“当前版本”（采集时间最新的那版）。
+投影的对象永远是一条记录的“当前版本”（采集时间最新的那版）；投影器可以只认某些版本（keep），不认的不算。
 """
 
 from __future__ import annotations
@@ -66,6 +66,10 @@ class Projector:
     def wants(self, rec: dict) -> bool:
         return True
 
+    def keep(self, cur: Cursor, rec: dict) -> bool:
+        """认不认这一版（比如只认某些设备写的）。不认的完全不理：不清表，挑当前版本时也不算它。"""
+        return True
+
     def reset(self, cur: Cursor, ctx: Ctx) -> None:
         for t in self.tables:
             cur.execute(f"TRUNCATE {t}")  # 表名来自代码里的常量
@@ -98,17 +102,17 @@ class Projector:
 
 
 def _apply(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
-    if not p.wants(rec):
+    if not p.wants(rec) or not p.keep(cur, rec):
         return
     if not multi:
         if not rec["gone"]:
             p.project(ctx, cur, rec)
         return
-    versions = cur.execute(
+    versions = [v for v in cur.execute(
         "SELECT * FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
         " ORDER BY t_captured DESC, seq DESC",
         (rec["source_id"], rec["kind"], rec["ext_id"]),
-    ).fetchall()
+    ).fetchall() if p.keep(cur, v)]
     head = versions[0]
     p.clear(cur, rec, [v["seq"] for v in versions])
     if not head["gone"]:

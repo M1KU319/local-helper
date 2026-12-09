@@ -1,6 +1,6 @@
 """入口自己的钥匙（docs/秘书接口.md 第 2.3、2.4 节）：网关钥匙（解请求）、推送发件钥匙（加密推送）。
 
-放在 data/secretary/（LOCAL_HELPER_SECRETARY_DIR），目录 700、每把一个 PEM 文件 600；第一次建目录时 tmutil addexclusion，
+放在 data/secretary/（LOCAL_HELPER_SECRETARY_DIR），目录 700、每把一个 PEM 文件 600；每次用到目录都查一下（tmutil isexcluded），
 不进 Time Machine。文件名带编号和生成时刻：ohttp-<key_id>-<YYYYMMDDTHHMMSSZ>.pem、push-<k>-<…>.pem。
 这个目录里别的文件（APNs 的 .p8）不管。
 
@@ -83,10 +83,12 @@ class Keys:
     # ───────────── 生成、换、删 ─────────────
 
     def _dir(self) -> None:
-        if not self.root.is_dir():
-            self.root.mkdir(parents=True, mode=0o700)
-            subprocess.run(["tmutil", "addexclusion", str(self.root)], check=True, capture_output=True)
+        """目录 700；不进 Time Machine：每次（入口启动、每天换钥匙时）都查一下，没排除就排除（目录可能是别人先建好的）。"""
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.chmod(self.root, 0o700)
+        out = subprocess.run(["tmutil", "isexcluded", str(self.root)], check=True, capture_output=True, text=True).stdout
+        if not out.startswith("[Excluded]"):
+            subprocess.run(["tmutil", "addexclusion", str(self.root)], check=True, capture_output=True)
 
     def _new(self, kind: str, key_id: int, now: datetime) -> None:
         sk = ec.generate_private_key(ec.SECP256R1())

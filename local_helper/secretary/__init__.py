@@ -7,6 +7,10 @@
   server.py   入口本身：POST /lh 一个路由，外层检查、9 个接口、流式回答、到点发提醒
   client.py   Python 写的参考客户端（测试用，也给写 App 的人当对照）
   cli.py      local-helper secretary …：配对、设备、吊销、换钥匙、测试推送、建提醒
+  when.py     时间的说法 → 具体时刻（JioNLP），推断的跟进的几档时间
+  asked.py    明说的提醒：一轮里筛、建、给云端的本机备注
+  followups.py  推断的跟进：一轮答完后找，到点先看办没办再发
+  heartbeat.py  心跳：每 30 分钟（允许的时段里）处理到点的跟进、检查系统、看检查清单；每天最多 3 条
 
 这里只放几个常量，别处（投影器 projections/chat.py）引用它不会带进别的模块。
 """
@@ -14,6 +18,8 @@
 SOURCE = "secretary"                 # App 这层在总账里的来源
 CONVERSATION, MESSAGE, PROACTIVE, REMINDER, PUSH_SENT = (
     "chat.conversation", "chat.message", "chat.proactive", "chat.reminder", "push.sent")
+# 主动这部分的留底（模型做出、会让你看到东西的决定）：不进同步；字段名避开检索投影器收的那些（text、summary、title……）
+AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK = "audit.asked", "audit.inferred", "audit.followup", "audit.check"
 SERVER = "dev_secretary"             # 入口自己写的记录记在它名下（sql/009 建）
 GATEWAY = "dev_gateway"              # 秘书网关写 gateway.turn 用的设备（gateway.DEVICE，sql/008 建）
 INBOX = "00000000-0000-4000-8000-000000000000"   # 不属于哪个对话的主动消息发在这里，标题“秘书”

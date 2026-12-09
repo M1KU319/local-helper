@@ -1,0 +1,628 @@
+"""秘书的“主动”（docs/秘书后台.md）：明说的提醒、推断的跟进、心跳（系统检查、检查清单、每天 3 条），
+停止马上生效，和入口复查后补的几处。真的 uvicorn + 真的数据库 + 参考客户端；本地模型、云端、APNs 是假服务。话全是编的。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shutil
+import subprocess
+import threading
+import time
+import unicodedata
+import uuid
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
+
+import psycopg
+import pytest
+from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, Lh, uid
+
+from local_helper import auth, ingest
+from local_helper.config import ROOT, Settings
+from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, ledger, when
+from local_helper.secretary.client import ApiError, follow
+from local_helper.secretary.heartbeat import TEMPLATE
+from local_helper.secretary.keys import Keys
+from local_helper.secretary.server import Entrance
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+@pytest.fixture()
+def lh(env, tmp_path):
+    h = Lh(env, tmp_path)
+    yield h
+    h.stop()
+
+
+def local(y, mo, d, h, mi=0) -> datetime:
+    """这台 Mac 的时区里的一个时刻。"""
+    return datetime(y, mo, d, h, mi).astimezone()
+
+
+def proactive(env, reason: str | None = None) -> list[dict]:
+    rows = env.scalar("SELECT coalesce(json_agg(payload ORDER BY seq), '[]') FROM records WHERE kind = 'chat.proactive'")
+    return [r for r in rows if reason is None or r["reason"] == reason]
+
+
+def reminders(env) -> list[dict]:
+    """每条提醒的当前版本。"""
+    return env.scalar("SELECT coalesce(json_agg(p ORDER BY p->>'created_ms'), '[]') FROM (SELECT DISTINCT ON (ext_id) payload p"
+                      " FROM records WHERE kind = 'chat.reminder' ORDER BY ext_id, t_captured DESC, seq DESC) x")
+
+
+def outgoing_user(lh) -> str:
+    """最近一次发给云端的那条用户消息（外发前做过 NFKC，比的时候把要找的也做一下：nk）。"""
+    return lh.cloud.bodies[-1]["messages"][-1]["content"]
+
+
+def nk(s: str) -> str:
+    return unicodedata.normalize("NFKC", s)
+
+
+# ───────────── 时间的说法（when.py）─────────────
+
+@pytest.mark.parametrize("said, now, want", [
+    ("明天上午 9 点", "2026-12-09 14:20", "2026-12-10 09:00"),
+    ("后天下午三点半", "2026-12-09 14:20", "2026-12-11 15:30"),
+    ("下周三", "2026-12-09 14:20", "2026-12-16 09:00"),          # 只说了哪天：上午 9 点
+    ("10 分钟后", "2026-12-09 14:20", "2026-12-09 14:30"),
+    ("今晚 8 点", "2026-12-09 14:20", "2026-12-09 20:00"),
+    ("今晚8点", "2026-12-09 14:20", "2026-12-09 20:00"),
+    ("12 月 25 日上午 10 点", "2026-12-09 14:20", "2026-12-25 10:00"),
+    ("8点", "2026-12-09 14:20", "2026-12-09 20:00"),              # 没说哪天、已经过了：挪到晚上
+    ("早上8点", "2026-12-09 14:20", "2026-12-10 08:00"),          # 说了早上：明天
+    ("3号", "2026-12-09 14:20", "2027-01-03 09:00"),              # 这个月的 3 号过了：下个月
+    ("明早", "2026-12-09 14:20", "2026-12-10 08:00"),
+    ("周五下午", "2026-12-09 14:20", "2026-12-11 15:00"),          # 时段：下午取 15 点
+    ("今天下午四点", "2026-12-09 22:10", None),                     # 说了今天又过了：没说清
+    ("下周", "2026-12-09 14:20", None),                            # 超过一天的一段：没说清
+    ("月底", "2026-12-09 14:20", None),                            # 认不出
+])
+@pytest.mark.parametrize("tz", ["Europe/London", "Asia/Shanghai", "America/New_York"])
+def test_time_phrases(said, now, want, tz):
+    z = ZoneInfo(tz)
+    w = when.parse(said, datetime.fromisoformat(now).replace(tzinfo=z))
+    if want is None:
+        assert w.due is None and w.how["why"]
+    else:
+        assert w.due == datetime.fromisoformat(want).replace(tzinfo=z) and w.how["parser"].startswith("jionlp")
+
+
+def test_time_period_and_buckets():
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    w = when.parse("每天早上8点", now)
+    assert w.due == datetime(2026, 12, 10, 8, 0, tzinfo=SHANGHAI) and w.how["repeat"] is True
+    assert when.bucket("今晚", now).due == datetime(2026, 12, 9, 20, 0, tzinfo=SHANGHAI)
+    assert when.bucket("一周后", now).due == datetime(2026, 12, 16, 9, 0, tzinfo=SHANGHAI)
+    late = datetime(2026, 12, 9, 19, 45, tzinfo=SHANGHAI)                   # 离 20 点不到 30 分钟：换成明天上午
+    assert when.bucket("今晚", late).due == datetime(2026, 12, 10, 9, 0, tzinfo=SHANGHAI)
+
+
+# ───────────── 明说的提醒 ─────────────
+
+def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.local.remind = True
+    lh.local.answers[ASKED] = {"reminders": [{"what": "给张三打电话", "when": "明天上午 9 点", "repeat": None}]}
+    lh.cloud.answers.append(["好的，明天上午 9 点提醒你。"])
+    conv = uid()
+    t0 = datetime.now(SHANGHAI)
+    st = follow(c.send(conv, uid(), "明天上午 9 点提醒我给张三打电话", tz="Asia/Shanghai"))
+    assert st["end"]["type"] == "done"
+    want = (t0 + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    rem = [i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"]
+    assert len(rem) == 1
+    r = rem[0]
+    assert (r["text"], r["due_ms"], r["tz"], r["origin"], r["turn"], r["status"], r["conversation_id"]) == (
+        "给张三打电话", int(want.timestamp() * 1000), "Asia/Shanghai", "asked", 1, "active", conv)
+    # 发给云端的那条用户消息后面有本机备注，也换了代号（词典里有张三）
+    sent = outgoing_user(lh)
+    assert "本机备注" in sent and nk(f"已建提醒：{want.month} 月 {want.day} 日") in sent and "09:00" in sent
+    assert "张三" not in sent and "<人物1>打电话" in sent
+    system = lh.cloud.bodies[-1]["messages"][0]["content"]
+    assert "只有备注里列出的提醒才真的建好了" in system
+    # 留底：提醒里有原话、怎么换算的、模型、提示词版本；摘的这一次有 audit.asked；它们都不进同步
+    p = reminders(env)[0]
+    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-1"
+    a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
+    assert a["made"][0]["what"] == "给张三打电话" and a["local_note"].startswith("- 已建提醒")
+    assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])
+    gw = env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")
+    assert gw["local_note"].startswith("- 已建提醒") and gw["plan"]["remind"] is True and gw["took_ms"]["note"] >= 0
+    # 建的时候不推送（到点才推）
+    time.sleep(0.3)
+    assert lh.apns.got == []
+    # 留底不进检索、向量、时间序列
+    env.project()
+    for table in ("search_docs", "chunks", "ts_points"):
+        assert env.scalar(f"SELECT count(*) FROM {table} WHERE kind LIKE 'audit.%%'" if table != "ts_points" else
+                          "SELECT count(*) FROM ts_points t JOIN records r ON r.seq = t.record_seq"
+                          " WHERE r.kind LIKE 'audit.%%'") == 0
+
+
+def test_unclear_time_waits_for_the_next_message(lh, env):
+    c = lh.client()
+    lh.local.remind = True
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": None, "repeat": None}]}
+    lh.cloud.answers += [["什么时候提醒你？"], ["好的。"], ["嗯。"]]
+    conv = uid()
+    follow(c.send(conv, uid(), "记得提醒我交报告"))
+    assert reminders(env) == []
+    assert nk("他要提醒「交报告」，但没说清什么时候（没说时间），没建。请问他具体哪天几点。") in outgoing_user(lh)
+    # 下一条补了时间：定查什么判断不是提醒也照样摘（上一轮有等着补时间的），接上
+    lh.local.remind = False
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天下午3点", "repeat": None}]}
+    follow(c.send(conv, uid(), "明天下午3点吧"))
+    assert "上一条消息里他要你提醒「交报告」" in lh.local.asked(ASKED)[-1]
+    (r,) = reminders(env)
+    assert r["text"] == "交报告" and r["turn"] == 2 and r["when"] == "明天下午3点"
+    assert "已建提醒" in outgoing_user(lh)
+    # 再下一条：没有等着补的了，平常的问答不摘
+    n = len(lh.local.asked(ASKED))
+    follow(c.send(conv, uid(), "谢谢"))
+    assert len(lh.local.asked(ASKED)) == n and "本机备注" not in outgoing_user(lh)
+
+
+def test_made_up_time_and_repeats(lh, env):
+    c = lh.client()
+    lh.local.remind = True
+    lh.local.answers[ASKED] = {"reminders": [
+        {"what": "吃药", "when": "早上8点", "repeat": "每天"},
+        {"what": "开会", "when": "2026-12-10 15:00", "repeat": None}]}       # 不是原话（模型自己算了日期）：不建
+    lh.cloud.answers.append(["好"])
+    follow(c.send(uid(), uid(), "每天早上8点提醒我吃药，还有明天下午三点提醒我开会"))
+    (r,) = reminders(env)
+    assert r["text"] == "吃药" and r["repeat"] == "每天"
+    note = outgoing_user(lh)
+    assert nk("重复提醒还不支持，只建了这一次") in note and "摘出的时间不是消息里的原话" in note
+
+
+def test_screening_failure_is_told_once_a_day(lh, env):
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.local.remind = True
+    lh.local.answers[ASKED] = {"oops": 1}
+    lh.cloud.answers += [["嗯"], ["嗯"]]
+    follow(c.send(uid(), uid(), "提醒我一下"))
+    assert nk("本机没能检查这句话里有没有要建的提醒") in outgoing_user(lh)
+    (m,) = proactive(env, "job_failed")
+    assert m["conversation_id"] == INBOX and m["problem"] == "job:asked" and "筛提醒" in m["text"]
+    push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])
+    assert push["title"] == "秘书" and push["body"] == "后台任务出错（筛提醒）"
+    # “秘书”对话由入口自己写的 chat.conversation 建出来
+    convs = [i["conversation"] for i in c.sync("0")["items"] if i["type"] == "conversation"]
+    assert {"id": INBOX, "title": "秘书"} in [{"id": x["id"], "title": x["title"]} for x in convs]
+    follow(c.send(uid(), uid(), "再提醒我一下"))
+    assert len(proactive(env, "job_failed")) == 1                  # 同一个问题一天只说一次
+    assert env.scalar("SELECT payload->>'error' FROM records WHERE kind = %s LIMIT 1", AUDIT_ASKED).startswith("BadAnswer")
+
+
+# ───────────── 推断的跟进 ─────────────
+
+def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int = 1) -> str:
+    """直接建一条推断的跟进。"""
+    rid = str(uuid.uuid4())
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
+            "reminder_id": rid, "conversation_id": conv or str(uuid.uuid4()), "text": what, "due_ms": int(due.timestamp() * 1000),
+            "tz": "Europe/London", "status": "active", "fired_ms": None, "turn": turn, "created_ms": ledger.now_ms() - 60_000,
+            "origin": "inferred", "when": "明天上午", "how": {}, "repeat": None, "model": "m", "prompt": "inferred-1"},
+            ledger.now_ms())], 1 << 20)
+    return rid
+
+
+def test_inferred_followup_is_silent_then_checked(lh, env):
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.local.answers[INFERRED] = {"followups": [{"what": "问他报告交了没有", "when": "明天上午"}]}
+    lh.cloud.answers.append(["加油。"])
+    conv = uid()
+    follow(c.send(conv, uid(), "下周三要交报告，还没开始写"))
+    r = lh.wait(lambda: [x for x in reminders(env) if x["origin"] == "inferred"])[0]
+    assert (r["text"], r["turn"], r["conversation_id"], r["status"]) == ("问他报告交了没有", 1, conv, "active")
+    assert "下周三要交报告" in lh.local.asked(INFERRED)[-1]
+    time.sleep(0.3)
+    assert lh.apns.got == [] and proactive(env) == []               # 建的时候不发消息、不推送
+    rem = [i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"][-1]
+    assert rem["origin"] == "inferred" and rem["turn"] == 1
+    # 用户在后来的消息里说已经交了：到点前心跳看一眼，悄悄标完成
+    lh.cloud.answers.append(["好的"])
+    follow(c.send(conv, uid(), "报告交了"))
+    due = datetime.fromtimestamp(r["due_ms"] / 1000).astimezone()
+    lh.local.answers[FOLLOWUP] = {"done": True, "message": "", "alert": ""}
+    lh.beat(due.replace(hour=10))
+    assert "报告交了" in lh.local.asked(FOLLOWUP)[-1] and "下周三要交报告" in lh.local.asked(FOLLOWUP)[-1]
+    assert [x["status"] for x in reminders(env) if x["origin"] == "inferred"] == ["done"]
+    assert proactive(env) == [] and lh.apns.got == []
+    assert env.scalar("SELECT payload->>'decision' FROM records WHERE kind = 'audit.followup'") == "done"
+    # 另一条没办：发一条（reason followup，带 reminder_id），推送用模型写的摘要
+    rid = inferred(env, "问他面试怎么样", due - timedelta(hours=1), conv)
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "昨天的面试怎么样？", "alert": "面试怎么样"}
+    lh.beat(due.replace(hour=10, minute=30))
+    (m,) = proactive(env, "followup")
+    assert (m["text"], m["reminder_id"], m["conversation_id"], m["summary"]) == ("昨天的面试怎么样？", rid, conv, "面试怎么样")
+    assert c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])["body"] == "面试怎么样"
+    assert [x["fired_ms"] for x in reminders(env) if x["reminder_id"] == rid][0]
+
+
+def test_daily_limit_window_and_the_next_day(lh, env):
+    lh.client()
+    day = datetime.now().astimezone() + timedelta(days=2)
+    morning = day.replace(hour=10, minute=0, second=0, microsecond=0)
+    rids = [inferred(env, f"跟进第 {i} 件事", morning - timedelta(hours=1, minutes=i)) for i in range(4)]
+    lh.beat(morning.replace(hour=22))                                # 时段之外：什么都不做
+    assert proactive(env) == [] and lh.local.asked(FOLLOWUP) == []
+    lh.beat(morning)
+    assert len(proactive(env, "followup")) == 3                      # 4 条到点只发 3 条
+    lh.beat(morning + timedelta(minutes=30))
+    assert len(proactive(env, "followup")) == 3
+    # 明说的提醒到点照发，不占名额
+    cli.remind(env.pool, lh.settings, "交房租", within="1s")
+    lh.wait(lambda: proactive(env, "reminder"))
+    lh.beat(morning + timedelta(days=1))                             # 第二天：剩下的那条发出去
+    assert [m["reminder_id"] for m in proactive(env, "followup")] == rids[::-1]   # 先到的先发；第 0 件最晚到
+
+
+# ───────────── 心跳：系统检查 ─────────────
+
+def test_health_problems_are_told_once_a_day(lh, env):
+    lh.client()
+    start = local(2027, 3, 1, 10)                                     # 入口起来时
+    lh.app.started = start
+    lh.down = {"local-helper.api"}
+    lh.beat(start)
+    assert proactive(env, "job_failed") == []                        # 拿不准的（常驻任务不在跑）要连着两次
+    lh.beat(start + timedelta(minutes=30))
+    (m,) = proactive(env, "job_failed")
+    assert m["problem"] == "service:local-helper.api" and "launchctl print" in m["text"]
+    lh.beat(start + timedelta(minutes=60))
+    assert len(proactive(env, "job_failed")) == 1                    # 同一个问题一天只说一次
+    lh.down = set()
+    # 本地模型连不上：入口起来后头 10 分钟不算，之后连不上 30 分钟才说
+    lh.local.down = True
+    lh.beat(start + timedelta(minutes=90))
+    lh.beat(start + timedelta(minutes=120))
+    assert [x["problem"] for x in proactive(env, "job_failed")] == ["service:local-helper.api", "model"]
+    lh.local.down = False
+    # 推送被 Apple 拒了：马上说
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("push.sent", uid(), {
+            "device_id": "dev_x", "env": "sandbox", "k": 1, "message_id": "m", "alert_title": "秘书", "alert_body": "x",
+            "status": 400, "reason": "BadDeviceToken"}, int((start + timedelta(minutes=140)).timestamp() * 1000))], 1 << 20)
+    lh.beat(start + timedelta(minutes=150))
+    assert proactive(env, "job_failed")[-1]["problem"] == "push" and "BadDeviceToken" in proactive(env)[-1]["text"]
+    # 第二天同一个问题再说一次
+    lh.down = {"local-helper.api"}
+    lh.beat(start + timedelta(days=1))
+    lh.beat(start + timedelta(days=1, minutes=30))
+    assert [x["problem"] for x in proactive(env, "job_failed")].count("service:local-helper.api") == 2
+
+
+def test_stuck_projector_is_told(lh, env):
+    lh.client()
+    t = local(2027, 3, 2, 11)
+    cli.remind(env.pool, lh.settings, "一个月后的事", within="30d")      # 总账里有一条记录
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projections (name, version, cursor_seq) VALUES ('fake', 1, 0)")
+    lh.beat(t)
+    assert proactive(env, "job_failed") == []
+    lh.beat(t + timedelta(minutes=30))                               # 位置两次心跳都没动，后面还有记录
+    assert [x["problem"] for x in proactive(env, "job_failed")] == ["projector:fake"]
+
+
+# ───────────── 心跳：检查清单 ─────────────
+
+def test_checklist(lh, env, tmp_path):
+    c = lh.client()
+    c.push_token("ab" * 32)
+    path = tmp_path / "检查清单.md"
+    t = local(2027, 3, 3, 9)
+    lh.beat(t)
+    assert path.read_text() == TEMPLATE and lh.local.asked(CHECK) == []   # 文件不在：建一个，例子是关着的
+    path.write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n"))
+    lh.local.prepare = {"materials": ["15 点驿站发了取件码 8-3-1022"], "question": "快递", "entities": []}
+    lh.local.answers[CHECK] = {"tell": True, "message": "快递到驿站了，取件码 8-3-1022。", "alert": "快递到了"}
+    lh.beat(t + timedelta(minutes=30))
+    (m,) = proactive(env, "heartbeat")
+    assert m["conversation_id"] == INBOX and m["text"] == "快递到驿站了，取件码 8-3-1022。" and m["check_id"]
+    assert c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])["body"] == "快递到了"
+    a = env.scalar("SELECT payload FROM records WHERE kind = 'audit.check'")
+    assert a["item"] == "快递到了没有" and a["tell"] is True and a["picked"] and a["took_ms"] >= 0 and a["error"] is None
+    assert "快递到了没有" in lh.local.asked("定下怎么查")[-1]              # 用网关本机的三步找资料
+    # 每小时一次：半小时后不看；一小时后看，判断时带着上次说过的
+    lh.beat(t + timedelta(minutes=60))
+    assert len(lh.local.asked(CHECK)) == 1
+    lh.local.answers[CHECK] = {"tell": False, "message": "", "alert": ""}
+    lh.beat(t + timedelta(minutes=90))
+    assert len(lh.local.asked(CHECK)) == 2 and "快递到驿站了，取件码 8-3-1022。" in lh.local.asked(CHECK)[-1]
+    assert len(proactive(env, "heartbeat")) == 1                     # 没有新的：不出声
+    # 写错了：报错（job_failed，一天一次），整份这次不看
+    path.write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n快递\n"))
+    lh.beat(t + timedelta(minutes=180))
+    lh.beat(t + timedelta(minutes=210))
+    (m,) = proactive(env, "job_failed")
+    assert m["problem"] == "checklist" and "认不出" in m["text"]
+    assert len(lh.local.asked(CHECK)) == 2
+
+
+# ───────────── 停止马上生效 ─────────────
+
+class Slow(BaseHTTPRequestHandler):
+    """很慢的本地模型和云端：收到请求后等很久才回。记下连接是不是被对面断开了。"""
+    cut: list[str] = []
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.connection.settimeout(20)
+        try:
+            got = self.connection.recv(1)                            # 对面断开时马上读到空
+            Slow.cut.append(self.path if got == b"" else "没断")
+        except OSError:
+            Slow.cut.append("超时")
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def test_stop_returns_at_once_and_cuts_the_request(env, tmp_path):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    lh = Lh(env, tmp_path, local_url=url + "/local/v1", cloud_url=url + "/cloud")
+    try:
+        c = lh.client()
+        Slow.cut = []
+        conv = uid()
+        stream = c.send(conv, uid(), "随便问一句")
+        assert next(stream)["type"] == "accepted"
+        time.sleep(0.3)                                              # 这时卡在本地模型“定查什么”上
+        t0 = time.monotonic()
+        out = c.cancel(conv, 1)
+        took = time.monotonic() - t0
+        assert took < 0.5 and out["turn"]["status"] == "failed" and out["turn"]["error_code"] == "cancelled"
+        assert out["turn"]["cloud_called"] is False
+        assert lh.wait(lambda: Slow.cut) == ["/local/v1/chat/completions"]   # 那次请求被断开了
+        assert follow(stream)["end"]["error"] == "cancelled"
+        print(f"停止用了 {took * 1000:.0f} 毫秒")
+    finally:
+        lh.stop()
+        srv.shutdown()
+
+
+def test_stop_while_waiting_for_the_cloud(env, tmp_path):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    lh = Lh(env, tmp_path, cloud_url=f"http://127.0.0.1:{srv.server_address[1]}/cloud")
+    try:
+        c = lh.client()
+        Slow.cut = []
+        conv = uid()
+        stream = c.send(conv, uid(), "随便问一句")
+        for ev in stream:
+            if ev["type"] == "stage" and ev["stage"] == "cloud":
+                break
+        time.sleep(0.3)                                              # 等云端的第一个字
+        t0 = time.monotonic()
+        out = c.cancel(conv, 1)
+        assert time.monotonic() - t0 < 0.5 and out["turn"]["cloud_called"] is True
+        assert lh.wait(lambda: Slow.cut) == ["/cloud/chat/completions"]
+        rec = c.turn(conv, 1)["record"]
+        assert (rec["status"], rec["error"], rec["error_code"]) == ("failed", "cancelled", "cancelled")
+    finally:
+        lh.stop()
+        srv.shutdown()
+
+
+# ───────────── 入口复查后补的 ─────────────
+
+def test_8090_refuses_app_records_codes_and_conversations(lh, env):
+    # 收件接口拒收只能由本机进程写的来源和种类
+    for src, kind in (("secretary", "chat.reminder"), ("mac:gateway", "gateway.turn"), ("iphone:x", "chat.message"),
+                      ("iphone:x", "push.sent")):
+        with pytest.raises(Exception) as e:
+            env.w.upload([{"source": src, "kind": kind, "ext_id": "x", "t_event_ms": ledger.now_ms(), "payload": {}}])
+        assert "只能由这台 Mac 上的入口和秘书网关直接写" in str(e.value)
+    # 秘书 App 的配对码在 8090 换不到令牌，码还能在 8091 用
+    inv = json.loads(lh.invite())
+    r = env.http.post("/v1/pair", json={"code": inv["code"], "name": "x"})
+    assert r.status_code == 403 and "8091" in r.json()["detail"]
+    from local_helper.secretary.client import Client
+    Client.from_invite(json.dumps(inv)).pair("我的")
+    # App 的对话在 8090 问：409（轮次由入口定）
+    c = lh.client()
+    conv = uid()
+    lh.cloud.answers.append(["嗯"])
+    follow(c.send(conv, uid(), "你好"))
+    with env.pool.connection() as conn, conn.transaction():
+        dev = auth.create_device(conn, "命令行", "server")
+        tok = auth.create_token(conn, dev, ["chat"])
+    r = env.http.post("/v1/gateway/ask", json={"text": "插一句", "conversation": conv},
+                      headers={"Authorization": f"Bearer {tok}"})
+    assert r.status_code == 409
+
+
+def test_untrusted_versions_are_ignored_by_the_chat_projector(lh, env):
+    """采集端写的版本（就算采集时间填到将来）不清表、不算当前版本。8090 已经拒收，这里在进程里直接写来模拟。"""
+    c = lh.client()
+    r = cli.remind(env.pool, lh.settings, "交房租", within="1h")
+    fake = {**r, "status": "cancelled"}
+    dev = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")          # 采集端
+    line = {"source": "secretary", "kind": REMINDER, "ext_id": r["reminder_id"], "t_event_ms": ledger.now_ms(),
+            "t_captured_ms": ledger.now_ms() + 86_400_000, "payload": fake}
+    raw = (json.dumps(line, ensure_ascii=False) + "\n").encode()
+    with env.pool.connection() as conn:
+        ingest.append_batch(conn, env.ctx.blobs, dev, ingest.sha256_hex(raw), raw, 1 << 20, local=True)
+    lh.app.catch_up()
+    assert env.scalar("SELECT status FROM chat_reminders WHERE reminder_id = %s", r["reminder_id"]) == "active"
+    # 入口再改一版（标完成）：当前版本只在可信的里面挑
+    c.reminder(r["reminder_id"], status="done")
+    assert env.scalar("SELECT status FROM chat_reminders WHERE reminder_id = %s", r["reminder_id"]) == "done"
+
+
+def test_append_returns_the_seq_of_its_own_write(env):
+    """同一条内容再写一次（ON CONFLICT 不插）：拿到的是那一条的编号，不是这条记录最新那一版的。"""
+    t = ledger.now_ms()
+    rec = ledger.record("chat.conversation", "c1", {"conversation_id": "c1", "title": "一"}, t)
+    with env.pool.connection() as conn:
+        (first,) = ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("chat.conversation", "c1",
+                                                                  {"conversation_id": "c1", "title": "二"}, t)], 1 << 20)
+        (again,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 5}], 1 << 20)
+    assert again == first
+
+
+def test_background_loops_exit_the_process(lh, env):
+    # 等通知的连接被数据库断开：进程退出（测试里 die 只记一下）
+    with psycopg.connect(env.pool.conninfo, autocommit=True) as conn:
+        pids = [r[0] for r in conn.execute(        # 只断测试库里的：别的库（正式的、联调的）的常驻任务也在 LISTEN
+            "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query LIKE 'LISTEN local_helper_%'")]
+        assert pids
+        for pid in pids:
+            conn.execute("SELECT pg_terminate_backend(%s)", (pid,))
+    lh.wait(lambda: lh.died)
+    # 一直跑的循环抛错：同样退出
+
+    async def broken():
+        raise RuntimeError("坏了")
+    n = len(lh.died)
+    asyncio.run_coroutine_threadsafe(lh.app.forever("测试", broken()), lh.app.loop).result(5)
+    assert len(lh.died) == n + 1
+
+
+def test_logs_carry_no_content(lh, caplog):
+    c = lh.client()
+    lh.local.prepare = {"materials": "不是列表：张三的秘密 13800001111"}
+    with caplog.at_level(logging.INFO):
+        st = follow(c.send(uid(), uid(), "张三的秘密是什么"))
+    assert st["end"]["error"] == "local_model"
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "秘书网关：对话" in text and "local_model" in text and "BadAnswer" in text
+    assert "秘密" not in text and "13800001111" not in text and "张三" not in text
+
+
+def test_events_end_even_when_after_is_past_the_end(lh):
+    c = lh.client()
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["慢", gate, "的回答"])
+    stream = c.send(conv, uid(), "说点什么")
+    for ev in stream:
+        if ev["type"] == "delta":
+            break
+    got = {}
+    t = threading.Thread(target=lambda: got.update(follow(c.events(conv, 1, after=500))))
+    t.start()                                                        # after 比结尾的 n 还大，这一轮还没结束
+    time.sleep(0.5)
+    gate.set()
+    t.join(10)
+    assert not t.is_alive() and got["end"]["type"] == "done"
+    assert follow(c.events(conv, 1, after=500))["end"]["type"] == "done"   # 已结束：也再给一次结尾
+
+
+def test_nul_characters_are_bad_requests(lh):
+    c = lh.client()
+    with pytest.raises(ApiError) as e:
+        list(c.send(uid(), uid(), "a\u0000b"))
+    assert (e.value.status, e.value.body["error"]) == (400, "bad_request")
+    with pytest.raises(ApiError) as e:
+        c.hello(app_version="1\u0000")
+    assert e.value.status == 400
+    from local_helper.secretary.client import Client
+    p = Client.from_invite(lh.invite())
+    with pytest.raises(ApiError) as e:
+        p.pair("my\u0000phone")
+    assert e.value.status == 400
+    with pytest.raises(ApiError) as e:
+        list(c.send(uid(), uid(), "x", tz="Mars/Base"))
+    assert e.value.status == 400
+
+
+def test_one_revoke_for_all_devices(lh, env):
+    """local-helper revoke 和 local-helper secretary revoke 是同一条路：令牌、推送令牌作废，正在跑的入口断开连接。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    result = {}
+
+    def poll():
+        from local_helper.secretary.client import OuterError
+        try:
+            c.sync(c.sync("0")["cursor"], wait=30)
+        except OuterError as e:
+            result["status"] = e.status
+    t = threading.Thread(target=poll)
+    t.start()
+    time.sleep(0.5)
+    with env.pool.connection() as conn:
+        auth.revoke_device(conn, c.device_id)
+    t.join(10)
+    assert result["status"] == 401
+    assert env.scalar("SELECT reason FROM push_tokens WHERE device_id = %s", c.device_id) == "revoked"
+
+
+def test_turns_are_capped(lh):
+    c = lh.client()
+    gate = threading.Event()
+    streams = []
+    for _ in range(4):
+        lh.cloud.answers.append(["慢", gate, "完"])
+        s = c.send(uid(), uid(), "慢慢说")
+        for ev in s:
+            if ev["type"] == "delta":
+                break
+        streams.append(s)
+    with pytest.raises(ApiError) as e:
+        list(c.send(uid(), uid(), "第五轮"))
+    assert (e.value.status, e.value.body["error"]) == (429, "busy")
+    gate.set()
+    for s in streams:
+        follow(s)
+
+
+def test_second_entrance_on_the_same_database_exits(lh, env, tmp_path):
+    other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary")))
+    with pytest.raises(RuntimeError, match="已经有一个入口"):
+        asyncio.run(other.startup())
+    other.lock.close()
+    assert env.scalar("SELECT count(*) FROM devices") >= 1           # 没动库：补写、换钥匙都在拿到锁之后
+
+
+def test_keys_dir_is_excluded_on_every_start():
+    root = ROOT / ".pytest_cache" / f"keys-{uid()}"               # 项目目录里：不在系统默认排除的路径下
+    root.mkdir(parents=True)
+    try:
+        assert subprocess.run(["tmutil", "isexcluded", str(root)], capture_output=True, text=True).stdout.startswith(
+            "[Included]")
+        Keys(root).rotate()
+        assert subprocess.run(["tmutil", "isexcluded", str(root)], capture_output=True, text=True).stdout.startswith(
+            "[Excluded]")
+    finally:
+        shutil.rmtree(root)
+
+
+def test_apns_non_json_answer_is_recorded(lh, env):
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.apns.replies = [(502, b"<html>bad gateway</html>")]
+    cli.remind(env.pool, lh.settings, "x", within="1s")
+    rows = lh.wait(lambda: env.scalar("SELECT json_agg(payload ORDER BY seq) FROM records WHERE kind = 'push.sent'"))
+    assert rows[0]["status"] == 502 and rows[0]["reason"].startswith("回答不是 JSON")
+    assert rows[0]["alert_title"] == "提醒" and rows[0]["alert_body"] == "x" and "title" not in rows[0]
+    env.project()                                                    # push.sent 不进检索
+    assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = 'push.sent'") == 0
+
+
+def test_hello_warms_the_embedder(lh, env):
+    c = lh.client()
+    n = env.embedder.texts_embedded
+    c.hello()
+    lh.wait(lambda: env.embedder.texts_embedded > n)
+
+
+def test_launchd_flags():
+    plist = (ROOT / "launchd" / "local-helper.secretary.plist").read_text()
+    assert "<string>--no-server-header</string>" in plist
+    assert "<string>--limit-concurrency</string>\n\t\t<string>32</string>" in plist

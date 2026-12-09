@@ -1,0 +1,254 @@
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“主动”这几步的提示词：话全是编的，不碰总账。
+
+  python scripts/proactive_eval.py            明说的提醒（定查什么的 remind + 摘提醒 + 换算时间）、推断的跟进，打出查全、查准、用时
+  python scripts/proactive_eval.py --plan-cost  另外量定查什么加了 remind 之后每次多花多少（和不带 remind 的旧提示词轮流跑）
+
+改了 gateway.PLAN、asked.PROMPT、followups.INFER 就跑一遍，把数字写进 docs/秘书后台.md。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import statistics
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from local_helper import gateway  # noqa: E402
+from local_helper.secretary import asked, followups, when  # noqa: E402
+from local_helper.vision import Vision  # noqa: E402
+
+NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
+D = "2026-12-"
+
+# （他说的话，要不要提醒，期望的时刻：None 是没说清、不该建）
+ASKED = [
+    ("明天上午9点提醒我给王医生打电话", True, D + "10 09:00"),
+    ("10分钟后叫我", True, D + "09 14:30"),
+    ("后天下午三点半提醒我去取快递", True, D + "11 15:30"),
+    ("下周三记得提醒我交季度报告", True, D + "16 09:00"),
+    ("今晚8点提醒我给妈妈打视频", True, D + "09 20:00"),
+    ("12月25日上午10点提醒我订圣诞晚餐的位子", True, D + "25 10:00"),
+    ("半小时后提醒我关火", True, D + "09 14:50"),
+    ("周五下午提醒我把合同寄出去", True, D + "11 15:00"),
+    ("明早叫我起来跑步", True, D + "10 08:00"),
+    ("一个小时以后喊我一声，我要去接孩子", True, D + "09 15:20"),
+    ("3号提醒我交房租", True, "2027-01-03 09:00"),
+    ("明天11点半提醒我，中午要去看牙医", True, D + "10 11:30"),
+    ("晚上十点提醒我吃药", True, D + "09 22:00"),
+    ("下周一早上8点半提醒我开周会", True, D + "14 08:30"),
+    ("20分钟后提醒我看看烤箱", True, D + "09 14:40"),
+    ("提醒我交报告", True, None),
+    ("每天早上7点提醒我喝水", True, D + "10 07:00"),
+    ("到时候跟我说一声：后天上午九点去银行办卡", True, D + "11 09:00"),
+    ("两个半小时后提醒我把衣服从洗衣机里拿出来", True, D + "09 16:50"),
+    ("星期六上午提醒我给车加油", True, D + "12 09:00"),
+    ("明天下午 4 点叫我开会", True, D + "10 16:00"),
+    ("remind me in 15 minutes to check the laundry", True, D + "09 14:35"),
+    ("我明天上午9点要给王医生打电话，帮我查一下他上次说的检查结果", False, None),
+    ("下周三之前要交季度报告，帮我找找上个月的数据在哪", False, None),
+    ("昨天晚上八点我在干什么？", False, None),
+    ("今天下午我都看了哪些网页？", False, None),
+    ("10分钟前那个快递短信说的取件码是多少？", False, None),
+    ("帮我总结一下这周的工作", False, None),
+    ("我上周五和张伟聊了什么？", False, None),
+    ("圣诞节那天我有什么安排吗？", False, None),
+    ("你觉得我最近睡得够不够？", False, None),
+    ("刚才那封邮件是谁发的？", False, None),
+    ("明天会下雨吗？", False, None),
+    ("我晚上十点一般在干嘛？", False, None),
+    ("我下周一要开周会，上次周会的记录在哪？", False, None),
+    ("帮我查一下上个月房租交了没有", False, None),
+    ("每天早上我都几点打开电脑？", False, None),
+    ("前天下午三点半我在用哪个 App？", False, None),
+    ("我想学做蛋糕，有什么推荐的教程？", False, None),
+    ("我老是忘事，怎么办？", False, None),
+    ("上次你提醒我交报告是什么时候？", False, None),
+    ("明天要早起，今晚早点睡", False, None),
+    ("我已经给王医生打过电话了", False, None),
+    ("这个月的电费比上个月多了多少？", False, None),
+]
+
+# （这个对话里前面说过的，刚说的，有没有该跟进的）
+INFERRED = [
+    ([], "下周三要交报告，还没开始写", True),
+    (["客户那边一直没回我"], "等他回了邮件再说吧", True),
+    ([], "明天下午面试，有点紧张", True),
+    ([], "我把合同寄给对方了，他们说一周内回复", True),
+    ([], "下周一体检，要空腹", True),
+    ([], "刚投了三份简历，等通知", True),
+    ([], "房东说这周末来修热水器", True),
+    ([], "医生让我两周后去复查", True),
+    ([], "我借了小李 500 块，他说月底还", True),
+    (["我在网上买了个显示器"], "快递说明天到", True),
+    ([], "我今天下午都在干什么？", False),
+    ([], "帮我找一下上周的会议纪要", False),
+    ([], "最近一周我花在微信上的时间多吗？", False),
+    ([], "张伟的邮箱是多少？", False),
+    ([], "刚才那个网页的标题叫什么？", False),
+    (["下周三要交报告"], "报告我已经交了", False),
+    ([], "今天天气不错", False),
+    ([], "帮我回忆一下上个月去了哪些地方", False),
+    ([], "我昨天几点睡的？", False),
+    ([], "明天上午9点提醒我给王医生打电话", False),          # 明说的另外记了（已经在“还没完成的提醒”里）
+    ([], "这个 App 怎么用？", False),
+    ([], "谢谢", False),
+]
+
+# 到点的跟进：（他当时说的，记下的跟进，后来的消息，是不是已经办了）
+DUE = [
+    ("下周三要交报告，还没开始写", "问他报告写得怎么样", ["[12-10 10:00] 他：帮我找一下上个月的销售数据"], False),
+    ("下周三要交报告，还没开始写", "问他报告写得怎么样", ["[12-14 18:00] 他：报告终于交了，累死"], True),
+    ("明天下午面试，有点紧张", "问他面试怎么样", [], False),
+    ("明天下午面试，有点紧张", "问他面试怎么样", ["[12-10 17:30] 他：面试感觉还行，等通知"], True),
+    ("等他回了邮件再说吧", "问他对方回邮件了没有", ["[12-10 09:30] 你（主动发的）：对方回邮件了吗？"], True),
+    ("我借了小李 500 块，他说月底还", "问他小李还钱了没有", ["[12-12 20:00] 他：今天好累"], False),
+]
+# 看清单：（要看什么，挑出的资料，以前发过的，该不该说）
+CHECKS = [
+    ("快递到了没有", ["12 月 9 日 15 点，短信：您的包裹已到驿站，取件码 8-3-1022"], [], True),
+    ("快递到了没有", ["12 月 9 日 15 点，短信：您的包裹已到驿站，取件码 8-3-1022"],
+     ["[12-09 15:30] 快递到驿站了，取件码 8-3-1022。"], False),
+    ("快递到了没有", [], [], False),
+    ("有没有要我回复的重要邮件", ["12 月 9 日 11 点，邮件：王经理问预算表今天能不能发给他"], [], True),
+    ("有没有要我回复的重要邮件", ["12 月 9 日 11 点，邮件：某网站的促销广告"], [], False),
+    ("银行卡有没有异常扣款", ["12 月 9 日 13 点，短信：您尾号 1234 的卡消费 35 元（咖啡店）"], [], False),
+]
+
+OLD_PLAN = gateway.PLAN.replace(
+    "\n- remind：" + gateway.PLAN.split("\n- remind：", 1)[1].split("\n", 1)[0],
+    "").replace(', "remind": false}}', "}}")
+
+
+def ask(v: Vision, prompt: str, max_tokens: int, schema: dict | None = None) -> tuple[dict, float]:
+    t0 = time.monotonic()
+    ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema)
+    return ans, time.monotonic() - t0
+
+
+def ms(xs: list[float]) -> str:
+    xs = sorted(xs)
+    return f"中位 {statistics.median(xs) * 1000:.0f} 毫秒，最长 {xs[-1] * 1000:.0f} 毫秒（{len(xs)} 次）"
+
+
+def run_asked(v: Vision) -> None:
+    now = gateway._now(NOW)
+    tp = fn = fp = by_plan = 0
+    plan_t, ext_t, ok_time, bad = [], [], 0, []
+    for text, want, due in ASKED:
+        plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
+        plan_t.append(t)
+        by_plan += gateway.check_plan(plan)["remind"] and want
+        flag = gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))   # 和入口一样：模型判断或者有“提醒我”这类字
+        tp += flag and want
+        fn += want and not flag
+        fp += flag and not want
+        if not flag:
+            if want:
+                bad.append(f"漏判：{text}")
+            continue
+        ans, t = ask(v, asked.PROMPT.format(now=asked.day_time(NOW), pending="", text=text), 1024, asked.SCHEMA)
+        ext_t.append(t)
+        items = asked.check(ans)
+        got = None
+        if items and items[0]["when"] and when.flat(items[0]["when"]) in when.flat(text):
+            w = when.parse(items[0]["when"], NOW)
+            got = w.due and f"{w.due:%Y-%m-%d %H:%M}"
+        if want and got == due:
+            ok_time += 1
+        elif (want and due) or items:
+            bad.append(f"{'误建' if not want else '时间不对'}：{text} → {items} → {got}（期望 {due}）")
+    pos = sum(w for _, w, _ in ASKED)
+    print(f"明说的提醒：{len(ASKED)} 句，其中要提醒的 {pos} 句")
+    print(f"  要不要摘（定查什么的 remind，或有“提醒我”这类字）：查全 {tp}/{pos}（只靠 remind {by_plan}/{pos}），"
+          f"查准 {tp}/{tp + fp}；定查什么用时 {ms(plan_t)}")
+    print(f"  摘提醒（只在要摘时调）：用时 {ms(ext_t)}")
+    print(f"  最后建对（时刻和期望一样，没说清的不建）：{ok_time}/{pos}")
+    for b in bad:
+        print("   ", b)
+
+
+def run_inferred(v: Vision) -> None:
+    now = asked.day_time(NOW)
+    tp = fn = fp = 0
+    times, bad = [], []
+    for before, text, want in INFERRED:
+        history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {b}" for b in before) + "\n>>>\n") if before else ""
+        active = "- 12 月 10 日（星期四）09:00 给王医生打电话" if "王医生" in text else "（没有）"
+        ans, t = ask(v, followups.INFER.format(now=now, history=history, text=text, active=active,
+                                               buckets="、".join(when.BUCKETS)), 1024, followups.INFER_SCHEMA)
+        times.append(t)
+        found = followups.check_found(ans)
+        tp += bool(found) and want
+        fn += want and not found
+        fp += bool(found) and not want
+        if bool(found) != want:
+            bad.append(f"{'漏了' if want else '误建'}：{text} → {found}")
+    pos = sum(w for _, _, w in INFERRED)
+    print(f"推断的跟进：{len(INFERRED)} 段，其中该跟进的 {pos} 段")
+    print(f"  查全 {tp}/{pos}，查准 {tp}/{tp + fp}，平常问答误建 {fp}/{len(INFERRED) - pos}；用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+
+
+def run_due(v: Vision) -> None:
+    right, times = 0, []
+    for origin, what, later, done in DUE:
+        ans, t = ask(v, followups.FOLLOWUP.format(said_at="12 月 9 日（星期三）14:20 ", origin=origin,
+                                                  due="12 月 10 日（星期四）09:00", what=what, now="12 月 15 日（星期二）10:00",
+                                                  later="\n".join(later) or "（没有）"), 1024, followups.FOLLOWUP_SCHEMA)
+        times.append(t)
+        out = followups.check_due(ans)
+        right += out["done"] == done
+        if out["done"] != done:
+            print(f"    跟进判断错：{origin} / {later} → {out}")
+    print(f"到点的跟进：{len(DUE)} 条，办没办判断对 {right} 条；用时 {ms(times)}")
+
+
+def run_checks(v: Vision) -> None:
+    from local_helper.secretary import heartbeat
+    right, times = 0, []
+    for what, materials, said, tell in CHECKS:
+        ans, t = ask(v, heartbeat.CHECK.format(what=what, every="每小时", now="12 月 9 日（星期三）16:00",
+                                               last="12 月 9 日（星期三）15:00",
+                                               materials="\n".join(f"- {m}" for m in materials) or "（没有）",
+                                               said="\n".join(f"- {x}" for x in said) or "（没有）"), 1024,
+                     heartbeat.CHECK_SCHEMA)
+        times.append(t)
+        right += ans["tell"] == tell
+        if ans["tell"] != tell:
+            print(f"    清单判断错：{what} / {materials} / {said} → {ans}")
+    print(f"看清单：{len(CHECKS)} 条，说不说判断对 {right} 条；用时 {ms(times)}")
+
+
+def plan_cost(v: Vision) -> None:
+    now = gateway._now(NOW)
+    new, old = [], []
+    for text, _, _ in ASKED[::2]:
+        for prompt, out in ((OLD_PLAN, old), (gateway.PLAN, new)):
+            out.append(ask(v, prompt.format(now=now, history="", question=text), 512)[1])
+    print(f"定查什么：不带 remind {ms(old)}；带 remind {ms(new)}；"
+          f"中位多 {(statistics.median(new) - statistics.median(old)) * 1000:.0f} 毫秒")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plan-cost", action="store_true")
+    args = ap.parse_args()
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v.ping()
+    run_asked(v)
+    run_inferred(v)
+    run_due(v)
+    run_checks(v)
+    if args.plan_cost:
+        plan_cost(v)
+
+
+if __name__ == "__main__":
+    main()

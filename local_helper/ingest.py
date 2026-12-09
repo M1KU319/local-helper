@@ -24,6 +24,10 @@ ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 GZIP_MAGIC = b"\x1f\x8b"
 
 LEDGER_LOCK = 727274          # 追加日志时拿的锁：保证 seq 的顺序就是提交的顺序
+# 只能由本机进程直接写（append_batch 带 local=True）的来源和种类：秘书 App 的入口（secretary/）、秘书网关（gateway.py）。
+# 8090 的收件接口拒收：拿采集端的写令牌写一版这些记录，就能删掉提醒、改掉轮次的状态（投影器按采集时间挑当前版本）。
+LOCAL_SOURCES = ("secretary", "mac:gateway")
+LOCAL_KINDS = ("gateway.turn", "push.sent")
 MAX_LINES = 200_000
 MAX_PAYLOAD_BYTES = 512 * 1024
 
@@ -174,11 +178,24 @@ def _normalize(obj: dict, header: dict) -> dict:
     }
 
 
+def local_only(source: str, kind: str) -> bool:
+    return source in LOCAL_SOURCES or kind in LOCAL_KINDS or kind.startswith("chat.")
+
+
 def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str,
-                 raw: bytes, max_bytes: int) -> dict:
-    """把一批记录追加进日志。同一批重发：什么都不改，照样回答成功。"""
+                 raw: bytes, max_bytes: int, *, local: bool = False) -> dict:
+    """把一批记录追加进日志。同一批重发：什么都不改，照样回答成功。
+    local：本机进程直接写的（入口、秘书网关）。不是的不许写 LOCAL_SOURCES、LOCAL_KINDS 和 chat.*；
+    是的回答里多一项 seqs：每条记录的编号（和这一版内容一样的已经在了：那一条的编号）。"""
     header, recs, suffix = parse_batch(raw, max_bytes)
+    if not local and (bad := next((r for r in recs if local_only(r["source"], r["kind"])), None)):
+        raise BatchError(f"来源 {bad['source']}、种类 {bad['kind']} 只能由这台 Mac 上的入口和秘书网关直接写")
     now = datetime.now(timezone.utc)
+
+    def seq_of(r: dict) -> int:
+        return cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
+                           " AND content_sha256 = %s", (r["source"], r["kind"], r["ext_id"], r["content_sha256"])
+                           ).fetchone()["seq"]
 
     with conn.transaction():
         cur = conn.cursor()
@@ -187,7 +204,8 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
         dup = cur.execute("SELECT new_records, record_count FROM batches WHERE batch_sha256 = %s",
                           (batch_sha,)).fetchone()
         if dup:
-            return {"status": "duplicate", "records": dup["record_count"], "new": 0}
+            out = {"status": "duplicate", "records": dup["record_count"], "new": 0}
+            return {**out, "seqs": [seq_of(r) for r in recs]} if local else out
 
         wanted = {b["sha256"] for r in recs for b in r["blobs"]}
         if wanted:
@@ -221,6 +239,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
 
         new_by_source: dict[str, int] = {}
         last_event: dict[str, datetime] = {}
+        seqs: list[int | None] = []
         if recs:
             cur.executemany(
                 "INSERT INTO records (source_id, kind, ext_id, content_sha256, t_event, t_event_end,"
@@ -235,6 +254,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
             blob_rows = []
             for r in recs:
                 row = cur.fetchone()
+                seqs.append(row["seq"] if row else None)
                 if row:
                     new_by_source[r["source"]] = new_by_source.get(r["source"], 0) + 1
                     for b in r["blobs"]:
@@ -261,7 +281,10 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
         total_new = sum(new_by_source.values())
         cur.execute("UPDATE batches SET new_records = %s WHERE batch_sha256 = %s", (total_new, batch_sha))
         cur.execute("NOTIFY local_helper_records")
-    return {"status": "stored", "records": len(recs), "new": total_new}
+        out = {"status": "stored", "records": len(recs), "new": total_new}
+        if local:
+            out["seqs"] = [s if s is not None else seq_of(r) for s, r in zip(seqs, recs)]
+    return out
 
 
 def register_blob(conn: Connection, sha256: str, size: int, mime: str | None) -> bool:

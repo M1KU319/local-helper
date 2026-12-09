@@ -19,7 +19,6 @@ import sys
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import segno
@@ -30,11 +29,7 @@ from ..config import Settings
 from ..db import make_pool
 from . import CONVERSATION, INBOX, INBOX_TITLE, LOCAL_URL, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
 from .keys import Keys
-
-
-def local_zone() -> str:
-    """这台 Mac 的时区名（/etc/localtime 指向的 zoneinfo 文件）。"""
-    return str(Path("/etc/localtime").resolve()).split("zoneinfo/", 1)[1]
+from .when import local_zone
 
 
 def pair(pool, s: Settings, out=sys.stdout) -> dict:
@@ -78,9 +73,6 @@ def revoke(pool, device_id: str) -> bool:
         if not conn.execute("SELECT 1 FROM devices WHERE device_id = %s AND sign_pub IS NOT NULL", (device_id,)).fetchone():
             return False
         auth.revoke_device(conn, device_id)
-        conn.execute("UPDATE push_tokens SET invalid_at = now(), reason = 'revoked' WHERE device_id = %s"
-                     " AND invalid_at IS NULL", (device_id,))
-        conn.execute("NOTIFY local_helper_secretary, 'revoke'")
     return True
 
 
@@ -145,7 +137,7 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
     conv, t = conversation or INBOX, ledger.now_ms()
     rid = str(uuid.uuid4())
     payload = {"reminder_id": rid, "conversation_id": conv, "text": text, "due_ms": int(due.timestamp() * 1000),
-               "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t}
+               "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked"}
     with pool.connection() as conn:
         recs = []
         if ledger.head(conn, CONVERSATION, conv) is None:

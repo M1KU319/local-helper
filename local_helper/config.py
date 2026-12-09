@@ -67,6 +67,10 @@ class Settings:
     apns_key_file_sandbox: str | None = None
     apns_key_id_production: str | None = None
     apns_key_file_production: str | None = None
+    # 秘书的“主动”（docs/秘书后台.md）：心跳只在这个时段里干活（这台 Mac 的时区，几点到几点，不含后一个钟点）；
+    # 检查清单（用户用 Obsidian 改，不进 git）
+    proactive_hours: str = "9-21"
+    checklist: str = str(ROOT / "docs" / "检查清单.md")
 
     max_batch_bytes: int = 64 * 1024 * 1024
     max_blob_bytes: int = 4 * 1024 * 1024 * 1024
@@ -112,6 +116,8 @@ class Settings:
             apns_key_file_sandbox=env("LOCAL_HELPER_APNS_KEY_FILE_SANDBOX") or None,
             apns_key_id_production=env("LOCAL_HELPER_APNS_KEY_ID_PRODUCTION") or None,
             apns_key_file_production=env("LOCAL_HELPER_APNS_KEY_FILE_PRODUCTION") or None,
+            proactive_hours=env("LOCAL_HELPER_PROACTIVE_HOURS") or d.proactive_hours,
+            checklist=env("LOCAL_HELPER_CHECKLIST", d.checklist),
             max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
             max_blob_bytes=int(env("LOCAL_HELPER_MAX_BLOB_BYTES", str(d.max_blob_bytes))),
         )
