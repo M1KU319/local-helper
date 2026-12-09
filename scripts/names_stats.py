@@ -3,7 +3,8 @@
   .venv/bin/python -m dotenv -f .env run -- .venv/bin/python scripts/names_stats.py
 
 读词典（.env 的 LOCAL_HELPER_DICTIONARY，默认 docs/词典.md）和库里检索的正文（屏幕片段 screen.segment、看图描述 screen.description），
-打出：词典里要认的名字有几个（按字数分）、扫了多少万字、多少处像名字的、每 1 万字几处（按名字的字数分）、用时。
+打出：词典里要认的名字有几个（按字数分；各节的真名、别名和「待确认」里的，「不换」里的不算）、扫了多少万字、
+多少处像名字的、每 1 万字几处（按名字的字数分）、用时。
 屏幕上的字里本来就写对的名字不算（和转写一样）。
 """
 

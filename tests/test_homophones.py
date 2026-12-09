@@ -53,9 +53,12 @@ def test_two_characters_across_words():
 
 
 def test_aliases_sections_and_overlaps():
-    """别名也认，带上那一行的真名；「不换」「待确认」、不全是汉字的不认；几处重叠的留长的；同一对只记一次。"""
-    n = names(["杭一舟", "老杭"], ["Kevin"], ["云栖Pro"], keep=["石子"], pending=["史洋"])
-    assert n.names == ["杭一舟", "老杭"]
+    """别名也认，带上那一行的真名；「待确认」里的也认（和秘书网关一样），也在「不换」里的不认；「不换」、不全是汉字的不认；
+    几处重叠的留长的；同一对只记一次。"""
+    n = names(["杭一舟", "老杭"], ["Kevin"], ["云栖Pro"], keep=["石子", "史洋"], pending=["史洋", "周芸", "CA938", "老杭"])
+    assert n.names == ["周芸", "杭一舟", "老杭"]
+    assert n.find("给周云打电话") == [{"heard": "周云", "name": "周芸", "start": 1, "end": 3}]
+    assert n.find("找老航")[0]["real"] == "杭一舟"                    # 各节里有的，压过「待确认」
     assert n.find("找老航") == [{"heard": "老航", "name": "老杭", "real": "杭一舟", "start": 1, "end": 3}]
     assert found(n, "时自 匙详 Kevin 云栖Pro") == []
     m = names(["一舟"], ["杭一舟"])
@@ -71,6 +74,8 @@ def test_fingerprint_follows_the_names():
     assert names(["杭一舟"], ["牧云霁"]).fingerprint != a.fingerprint
     assert names(["杭一舟"], ["Kevin"]).fingerprint == a.fingerprint       # 认不了的写法不算
     assert names(["杭一舟", "老杭"]).fingerprint != a.fingerprint
+    assert names(["杭一舟"], pending=["周芸"]).fingerprint != a.fingerprint                   # 「待确认」里加一条
+    assert names(["杭一舟"], pending=["周芸"], keep=["周芸"]).fingerprint == a.fingerprint     # 挪到「不换」：不认了
 
 
 def test_numbers_only_script(env, monkeypatch, capsys):

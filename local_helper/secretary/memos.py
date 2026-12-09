@@ -40,7 +40,7 @@ log = logging.getLogger("local_helper.secretary")
 
 CHUNK_CHARS = 1500           # 一块最多这么多字（约 4 分钟的话）
 EXCERPT_S = 120              # 到点的跟进给本地模型看的原话：从说那件事起这么多秒
-PROMPT_VERSION = "memo-4"
+PROMPT_VERSION = "memo-5"
 PROMPT = """你在帮一个人从他的口述备忘里记下要到点提醒他的事。他对着手机录了一段话，下面是语音转出来的文字：口语、零碎，\
 可能有同音字、错字，一段里可能说了好几件事。他说这段话的时候是 {now}（他那边的时间）。
 <<<
@@ -68,7 +68,7 @@ INFER_EXAMPLE = '{{"what": "报告交了没有", "when": "明天上午"}}'
 assert INFER.count(INFER_LINE) == 1 and INFER.count(INFER_EXAMPLE) == 1
 INFER_TEXT = "{text}\n>>>\n已经记着"
 assert INFER.count(INFER_TEXT) == 1
-MEMO_INFER_VERSION = f"{INFER_VERSION}+said+names2"
+MEMO_INFER_VERSION = f"{INFER_VERSION}+said+names3"
 MEMO_INFER = INFER.replace(INFER_LINE, INFER_LINE + "- said：他说这件事的那几个字，从文字里原样照抄，不改写、不纠正错字（「下周三要交报告」）。\n").replace(
     INFER_EXAMPLE, '{{"what": "报告交了没有", "when": "明天上午", "said": "下周三要交报告"}}').replace(
     INFER_TEXT, "{text}\n>>>\n{names}已经记着")
@@ -83,8 +83,10 @@ def hint(names: list[dict] | None, text: str, said: bool = False) -> str:
         return ""
     return ("文字里这几处的读音和他词典里记着的名字一样。机器转写常把人名、公司名的字写错，但读音一样的也常常就是普通的词：\n"
             + "".join(f"- 「{n['heard']}」→「{n['name']}」\n" for n in here)
-            + "逐个看上下文：原文那几个字在句子里本来就是通顺的普通说法（比如去邮局、在操场、开例会），就照原样，不要换；"
-              "原文在句子里读不通、指的是一个人或一家公司（比如帮谁订票、替谁值班、向谁借书），what 里才用箭头后面的写法。"
+            + "逐个看上下文：原文那几个字本身是一个通顺的普通词（地方、东西、事情，或者“邻居”“房东”这种泛称；"
+              "比如去邮局、在操场、开例会），就照原样，不要换；原文那几个字在句子里是一个人名或公司名"
+              "（比如帮谁订票、替谁值班、向谁借书里的「谁」），what 里就用箭头后面的写法，哪怕原文那几个字看着也像个正常的名字："
+              "转写只听得到读音，名字用的字是它猜的。"
             + ("said 还是照原文抄。" if said else "") + "\n")
 
 

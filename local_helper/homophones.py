@@ -2,7 +2,8 @@
 docs/语音转文字.md「词典里的名字」。
 
 规矩（2026-12-09 量过，见文档）：
-  · 只管词典（docs/词典.md，「不换」「待确认」两节除外）里 2–8 个汉字的写法，真名、别名都对。
+  · 只管词典（docs/词典.md）里 2–8 个汉字的写法：各节的真名、别名，和「待确认」里的（和秘书网关一样当名字；
+    也在「不换」里的不算）。「不换」里的不认。
   · 读音一样，不看声调；两个字的名字要声调一样（轻声算对得上）。名字的字取各种读音，原文的字按上下文的读音（pypinyin）。
   · 原文那几个字本身就是词典里的写法、碰到词典里某个写法出现的地方、本身是常用词（jionlp 自带的词频表 idf.txt）：不算。
   · 两个字的名字：原文那两个字，头一个字和它前面的字、或者末一个字和它后面的字能拼成常用词的，不算
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from pypinyin import Style, pinyin
 
-from .pseudonym import Dictionary
+from .pseudonym import Dictionary, key
 
 RULES = "same-sound-v2"    # 规矩改了就改这个：转写表里的名字跟着重算（voice.py）
 HAN = re.compile(r"[一-鿿]+")
@@ -52,7 +53,9 @@ class Names:
     """一本词典里要认的名字（真名、别名）。fingerprint：这些写法和规矩的指纹，变了就重算（voice.py）。"""
 
     def __init__(self, dictionary: Dictionary):
-        pairs = {v: values[0] for _, values in dictionary.entries for v in values
+        kept = {key(v) for v in dictionary.keep}
+        pairs = {v: real for v, real in [(v, v) for v in dictionary.pending if key(v) not in kept]       # 后面的盖前面的：
+                 + [(v, values[0]) for _, values in dictionary.entries for v in values]                     # 各节压过「待确认」
                  if 2 <= len(v) <= 8 and HAN.fullmatch(v)}
         self.fingerprint = hashlib.sha256(json.dumps([RULES, sorted(pairs.items())], ensure_ascii=False).encode()
                                           ).hexdigest()[:16]
