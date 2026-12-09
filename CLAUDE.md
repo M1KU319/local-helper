@@ -68,6 +68,7 @@ python -m pytest -q
 | `docs/秘书.md` | 怎么问秘书（Qwen Code + 只读工具），实测问答 |
 | `docs/秘书网关.md` | 秘书网关的做法：本机匿名化 → 云端大模型 → 本机换回 |
 | `docs/秘书App.md` | 秘书 App 的搭法：聊天界面、主动提醒、推送、手机连回家 |
+| `docs/秘书接口.md` | 秘书 App 和后台之间的协议：加密层、配对、接口清单、推送、Cloudflare 隧道 |
 | `docs/总结/` | 每天一份日记：当天的总结和各小时的总结，由投影器生成，不进 git |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
 | `docs/local-embedding.md` | 接本地向量模型 |
