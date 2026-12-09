@@ -100,6 +100,7 @@ python -m pytest -q
 - 接口用 8090 端口（8080 被别的项目占着）。秘书 App 的入口用 8091。
 - cloudflared 用 Homebrew 装了，没起、没建隧道。另一个项目有自己的 cloudflared 常驻任务（`bid.smarttally.relay.cloudflared`，用它自己目录里的程序），不要碰。
 - 项目放在“桌面”里。现有的常驻任务都用 Homebrew 的 Python 起，它已经有读写这里的权限；换一个新程序来读写这个目录，系统可能弹权限框。
+- iCloud 的“桌面与文稿”同步是关的，Time Machine 没配（2026-12-09 查过）。项目在桌面上：这两样只要打开一样，屏幕录像、钥匙、`.env` 就会跟着出本机；发现被打开了要马上告诉用户。
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
 - 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
