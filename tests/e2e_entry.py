@@ -33,11 +33,13 @@
      跳过下一次（App 上单独的按钮）：PATCH /v1/reminders/{id} 带 {"skip":"next"}；再点一次“完成”不会跳过（见 docs/秘书接口.md 3.4）。
 手机采集（docs/秘书接口.md 第 3.6 节，App 经加密层 POST /v1/batches 送来）：
   python tests/e2e_entry.py collected               联调库里收到了什么：按来源、种类数条数；再把时间序列、事件（邮件的、
-                                                    日历的）、检索这几个投影器跑到最新，打出各投影出多少。日历进事件，
-                                                    锻炼、到访不进；删掉的（gone）时间序列里的点清掉。
+                                                    日历的）、口述备忘的文字、检索这几个投影器跑到最新，打出各投影出多少。
+                                                    日历进事件，锻炼、到访不进；删掉的（gone）时间序列里的点清掉。
                                                     还打出收到的文件（个数、总字节数、传到一半的、传完还没有记录引用的）
                                                     和口述备忘的条数。传到一半一天没下文的、传完一天没有记录引用的，
-                                                    入口每小时清一次（起的时候也清）
+                                                    入口每小时清一次（起的时候也清）。
+                                                    口述备忘用真的模型（data/models，docs/语音转文字.md）当场转成文字，
+                                                    转完再跑一遍检索；打出转了几条、没转成几条、每条的秒数、段数、字数、用时
 彻底删除（docs/删除.md；App 看同步后本机那一份没了、往已删的对话里发消息回 410 erased，见 docs/秘书接口.md 3.2、3.5）：
   python tests/e2e_entry.py erase                   列出联调库里的对话：编号、建的时间、几轮（不打标题）
   python tests/e2e_entry.py erase 对话编号          彻底删这个对话：走真的删除代码（和 local-helper erase conversation --id
@@ -324,17 +326,24 @@ def check(arg: str) -> None:
 
 def collected() -> None:
     """联调库里手机送来的（来源 iphone:…）：每个来源、种类几条记录（几个编号、几个版本、几条删掉的）；
-    时间序列、事件、检索里各投影出多少。只跑这几个投影器（联调入口自己只跑 chat），不接向量模型、看图模型。
-    只打条数：App 装在真手机上时送来的是真的日历、健康数据。"""
+    时间序列、事件、口述备忘的文字、检索里各投影出多少。只跑这几个投影器（联调入口自己只跑 chat），不接向量模型、看图模型。
+    口述备忘：等着转的当场用真模型转完（一条一个子进程，和常驻的后台活一样），再跑一遍检索，让转出的文字进检索。
+    只打条数：App 装在真手机上时送来的是真的日历、健康数据、录音。"""
     from local_helper.blobstore import make_blobstore
     from local_helper.projections import Ctx, run_all
     from local_helper.projections.registry import REGISTRY
+    from local_helper.projections.voice import VoiceWorker
 
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
     try:
-        run_all(pool, Ctx(blobs=make_blobstore(s)),
-                [p for p in REGISTRY if p.name in ("timeseries", "events_jsonld", "events_calendar", "search")])
+        ctx = Ctx(blobs=make_blobstore(s), models=Path(s.models_dir))
+        names = ("timeseries", "events_jsonld", "events_calendar", "voice_transcripts", "search")
+        run_all(pool, ctx, [p for p in REGISTRY if p.name in names])
+        worker = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == "voice_transcripts"))
+        while worker.step() == 0:       # 0：转了一条，还可能有；没有要转的返回等多久
+            pass
+        run_all(pool, ctx, [p for p in REGISTRY if p.name == "search"])
         with pool.connection() as conn:
             def show(title: str, sql: str) -> None:
                 rows = conn.execute(sql).fetchall()
@@ -362,6 +371,13 @@ def collected() -> None:
             show("口述备忘（条数、带文字的、删掉的）：",
                  "SELECT count(DISTINCT ext_id) AS memos, count(DISTINCT ext_id) FILTER (WHERE payload ? 'transcript')"
                  " AS with_text, count(*) FILTER (WHERE gone) AS gone FROM records WHERE kind = 'voice.memo'")
+            show("Mac 上转的文字（几条、转完的、没转成的、还等着的）：",
+                 "SELECT count(*) AS memos, count(text) AS transcribed, count(error) AS failed,"
+                 " count(*) FILTER (WHERE transcribed_at IS NULL) AS waiting FROM voice_transcripts")
+            show("  每条（编号、记录、录音秒数、段数、字数（不算换行）、用时毫秒、没转成）：",
+                 "SELECT ext_id, record_seq, round(audio_s::numeric, 1) AS audio_s, jsonb_array_length(segments) AS segments,"
+                 " char_length(replace(text, E'\\n', '')) AS chars, took_ms, error IS NOT NULL AS failed"
+                 " FROM voice_transcripts ORDER BY t_event")
     finally:
         pool.close()
 
