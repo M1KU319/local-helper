@@ -39,7 +39,10 @@ struct MainView: View {
             }
             .badge(model.reminders(now: Clock.nowMs).due.count)
             Tab("设置", systemImage: "gearshape", value: Router.Tab.settings) {
-                NavigationStack { SettingsView() }
+                NavigationStack(path: $router.settingsPath) {
+                    SettingsView()
+                        .navigationDestination(for: Router.SettingsPage.self) { _ in CollectView() }
+                }
             }
         }
         .sheet(item: $router.detail) { TurnDetailView(key: $0) }

@@ -34,6 +34,8 @@ targets:
         product: SecretaryCore
       - package: SecretaryKit
         product: SecretaryUI
+      - package: SecretaryKit
+        product: SecretaryCollect
       - target: Secretary-NotificationService
     settings:
       base:
@@ -44,11 +46,18 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSCameraUsageDescription: 扫描 Mac 上显示的配对二维码。
-        # 真机：共享钥匙串组的名字、推送和钥匙串组的 entitlements（要 Team）。
-        # 模拟器：连本机 127.0.0.1 的网络安全设置，不带 entitlements。
+        # 采集（设置 → 采集）：系统权限框上的说明。
+        INFOPLIST_KEY_NSHealthShareUsageDescription: 读你的健康数据（步数、心率、睡眠、锻炼等），只送到你自己的 Mac 上记下来。
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 记下你去过的地方和走过的路，只送到你自己的 Mac 上。
+        INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: 锁屏和在后台时也记下你去过的地方和走过的路，只送到你自己的 Mac 上。选“始终”才记得全。
+        INFOPLIST_KEY_NSMotionUsageDescription: 记下你什么时候在走路、跑步、骑车、坐车，只送到你自己的 Mac 上。
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: 读你的日历（以前的和以后的日程），只送到你自己的 Mac 上，让秘书知道你的安排。
+        # 真机：共享钥匙串组的名字、后台模式；推送、钥匙串组、HealthKit 的 entitlements（要 Team）。
+        # 模拟器：连本机 127.0.0.1 的网络安全设置、后台模式；只带 HealthKit 的 entitlements（不要 Team）。
         "INFOPLIST_FILE[sdk=iphoneos*]": Config/iOS.plist
         "INFOPLIST_FILE[sdk=iphonesimulator*]": Config/iOS-Simulator.plist
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Config/iOS.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Config/iOS-Simulator.entitlements
     scheme: {}
   Secretary-NotificationService:
     type: app-extension

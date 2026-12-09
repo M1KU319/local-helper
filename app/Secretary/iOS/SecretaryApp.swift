@@ -1,24 +1,36 @@
 import SwiftUI
 import SecretaryCore
+import SecretaryCollect
 import SecretaryUI
 
 @main
 struct SecretaryApp: App {
     @UIApplicationDelegateAdaptor(PushDelegate.self) private var push
-    @State private var app = Launch.make()
+    @State private var app: Launched
     @Environment(\.scenePhase) private var phase
+
+    init() {
+        let app = Launch.make()
+        // 采集：后台任务要在启动完成前登记；系统在后台叫醒 App（定位、健康库变了、后台任务）时也走这里。
+        app.collect?.start()
+        _app = State(initialValue: app)
+    }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(app.model)
                 .environment(app.router)
+                .environment(app.collect)
                 .task {
                     push.model = app.model
                     await Launch.play(app)
                 }
-                // 在前台时一直同步（每次回到前台先 hello）；退到后台就停。
-                .onChange(of: phase, initial: true) { _, phase in app.model.setActive(phase == .active) }
+                // 在前台时一直同步（每次回到前台先 hello）；退到后台就停。回到前台时采集读一遍、送一遍。
+                .onChange(of: phase, initial: true) { _, phase in
+                    app.model.setActive(phase == .active)
+                    if phase == .active { Task { await app.collect?.run() } }
+                }
         }
     }
 }

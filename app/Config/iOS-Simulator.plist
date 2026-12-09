@@ -8,5 +8,17 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<!-- 采集：定位在后台也收；系统的后台任务（隔一阵读一遍、充电时把攒下的送完）。名字和代码里的一样。 -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>fetch</string>
+		<string>processing</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(LH_BUNDLE_ID).collect</string>
+		<string>$(LH_BUNDLE_ID).upload</string>
+	</array>
 </dict>
 </plist>

@@ -39,6 +39,13 @@ public struct Envelope: Sendable, Hashable {
         self.body = try Wire.json(body)
     }
 
+    /// `body` 已经是 JSON 原文（采集的记录在发件箱里就是 JSON，原样拼进来，不再解开重编）。
+    public init(method: String, path: String, json body: Data) {
+        self.method = method
+        self.path = path
+        self.body = body
+    }
+
     /// 补齐前的 JSON 原文。
     public var json: Data {
         var d = Data("{\"method\":".utf8)

@@ -38,3 +38,27 @@ public protocol SecretaryClient: Sendable {
     /// 在这台设备上忘掉配对：删掉本机的钥匙和配对信息（不发请求；吊销在 Mac 上做）。
     func forget() async throws
 }
+
+/// 把 iPhone 采到的一批记录送到 Mac（docs/protocol.md 第 3 节的记录，一条一个 JSON 对象）。
+/// 真的走加密层（`LiveSecretaryClient`，内层 `POST /v1/batches`），测试和演示用假的 Mac（SecretaryCollect 的 `FakeMac`）。
+public protocol BatchUploader: Sendable {
+    /// 一批最多多少字节：记录的 JSON 原文加起来，再加上一条一个的分隔符。
+    var maxBatchBytes: Int { get }
+
+    /// 送一批。Mac 收下了才返回（以前收过的也算收下）。
+    /// 这批 Mac 不收（格式不对）抛 `SecretaryError.api(status: 422, …)`；其余的错原样抛，发件箱留着这批下次再送。
+    func upload(_ records: [Data]) async throws -> BatchReceipt
+}
+
+/// Mac 收下一批的回执。
+public struct BatchReceipt: Codable, Sendable, Hashable {
+    /// 这批有几条。
+    public var records: Int
+    /// 其中几条是新的（同一条内容没变就不算）。
+    public var new: Int
+
+    public init(records: Int, new: Int) {
+        self.records = records
+        self.new = new
+    }
+}

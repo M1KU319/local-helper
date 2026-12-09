@@ -4,7 +4,7 @@ import SecretaryCore
 
 /// 真的客户端：每个请求装进 JSON 信封（1.5），加密成一块给 Mac 的网关公钥（1.3），用设备钥匙签名（1.2），
 /// `POST` 到入口；回答一块块解开（1.4），按行交出来。
-public actor LiveSecretaryClient: SecretaryClient {
+public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     /// 连哪个地址。
     public enum Endpoint: Sendable {
         /// 配对内容里的 `url`（经 Cloudflare）。
@@ -135,6 +135,22 @@ public actor LiveSecretaryClient: SecretaryClient {
         let _: JSONValue = try await call("PUT", "/v1/push-token", PushTokenBody(token: token, env: env))
     }
 
+    // MARK: - 采集
+
+    /// 入口的正文最多 1 MiB（1.1）：记录 1,000,000 字节，加上信封、补齐、外层的头，还在 1 MiB 以内。
+    public nonisolated var maxBatchBytes: Int { 1_000_000 }
+
+    /// `POST /v1/batches`，正文 `{"records": [记录, …]}`。后台还没做这个接口（会回 404，发件箱留着）。
+    public func upload(_ records: [Data]) async throws -> BatchReceipt {
+        var body = Data(#"{"records":["#.utf8)
+        for (i, r) in records.enumerated() {
+            if i > 0 { body.append(0x2C) }
+            body += r
+        }
+        body += Data("]}".utf8)
+        return try await call(prepare(Envelope(method: "POST", path: "/v1/batches", json: body)))
+    }
+
     // MARK: - 一个请求
 
     private func paired() throws -> Identity {
@@ -143,9 +159,13 @@ public actor LiveSecretaryClient: SecretaryClient {
     }
 
     private func prepare(_ method: String, _ path: String, _ body: some Encodable) throws -> Prepared {
+        try prepare(Envelope(method: method, path: path, body: body))
+    }
+
+    private func prepare(_ envelope: Envelope) throws -> Prepared {
         let identity = try paired()
         let c = identity.credentials
-        return try Self.prepare(Envelope(method: method, path: path, body: body), keyID: c.deviceID,
+        return try Self.prepare(envelope, keyID: c.deviceID,
                                 signing: identity.signingKey, gateway: try KeyConfig.parseList(c.ohttpKeys)[0],
                                 target: try address(endpoint == .local ? c.local : c.url), offsetMs: c.clockOffsetMs)
     }

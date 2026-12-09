@@ -24,6 +24,10 @@ final class MockGateway: @unchecked Sendable {
     private(set) var pushTokens: [String: [String: String]] = [:]
     private(set) var usedKeyIDs: [UInt8] = []
     private(set) var envelopes: [[String: Any]] = []
+    /// 收到的每批采集记录。
+    private(set) var batches: [[[String: Any]]] = []
+    /// 外层正文多少字节（最近一个）。
+    private(set) var lastBodySize = 0
     private(set) var headers: [[String: String]] = []
     private var seen: Set<Data> = []
 
@@ -97,6 +101,9 @@ final class MockGateway: @unchecked Sendable {
         let signature = Data(base64Encoded: String(sig.1))!
         // 5. 设备请求验签。
         if keyID != "pair", !verify(signature, base, devices[keyID]!) { return (401, [:], Data()) }
+        // 正文最多 1 MiB。
+        lastBodySize = body.count
+        guard body.count <= 1_048_576 else { return (413, [:], Data()) }
         // 6. 摘要。
         guard Data(SHA256.hash(data: body)).base64EncodedString() == String(digest.1) else { return (401, [:], Data()) }
         // 7. 长度、最后一块标记、钥匙编号和算法。
@@ -168,6 +175,14 @@ final class MockGateway: @unchecked Sendable {
                 return [["status": 409], ["error": "turn_running", "detail": "这个对话正在回答。", "turn": 2]]
             }
             return [["status": 200]] + Self.events
+        case ("POST", "/v1/batches"):
+            // 还没定的接口（采集）：照 ingest.py 的规矩，缺 source、kind、t_event_ms 的整批不收。
+            let records = body["records"] as! [[String: Any]]
+            guard records.allSatisfy({ $0["source"] is String && $0["kind"] is String && $0["t_event_ms"] is Int }) else {
+                return error(422, "bad_batch", "有一条缺 source、kind 或 t_event_ms。")
+            }
+            batches.append(records)
+            return [["status": 200], ["records": records.count, "new": records.count]]
         case ("PUT", "/v1/push-token"):
             pushTokens[keyID] = body as? [String: String]
             return [["status": 200], [String: Any]()]

@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SecretaryCore
 import SecretaryLive
+import SecretaryCollect
 
 /// 界面在哪一页。
 @MainActor
@@ -10,10 +11,14 @@ public final class Router {
     public enum Tab: Hashable { case chats, reminders, settings }
     /// Mac 版侧栏里的一项。
     public enum Item: Hashable { case reminders, conversation(String) }
+    /// iPhone：设置页里点进去的。
+    public enum SettingsPage: Hashable { case collect }
 
     public var tab: Tab = .chats
     /// iPhone：对话页的栈（对话编号）。
     public var path: [String] = []
+    /// iPhone：设置页的栈。
+    public var settingsPath: [SettingsPage] = []
     /// Mac：侧栏选中的。
     public var selection: Item?
     /// 正打开着的“发给云端的原文”。
@@ -56,6 +61,8 @@ public struct Launched {
     public let model: AppModel
     public let router: Router
     public let notifications: NotificationRouter
+    /// iPhone 上的采集（Mac 上没有）。App 的 `init` 里调 `start()`。
+    public let collect: CollectHub?
     let screen: String?
     let fake: FakeSecretaryClient?
 }
@@ -64,8 +71,11 @@ public struct Launched {
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox`：
-///   假后台，直接进某一页，先删掉演示的缓存（截图用）。
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|collect`：
+///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
+/// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
+///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
+///   `-LHCollectAsk health|location|motion|calendar`：启动后点一下这一类的“允许读取”（弹系统的权限框）。
 /// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
 /// - `-LHOffline YES`：假后台连不上。
 /// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
@@ -85,20 +95,25 @@ public enum Launch {
             let credentials = KeychainCredentialStore.forThisApp()
             let pairing = try! credentials.load()?.credentials.pairing
             let client = try! LiveSecretaryClient(store: credentials)
-            let model = try! AppModel(client: client, device: device, store: try! FileStore.standard(), pairing: pairing)
+            let store = try! FileStore.standard()
+            let model = try! AppModel(client: client, device: device, store: store, pairing: pairing)
             let notifications = NotificationRouter(router: router, model: model)
             notifications.install()
             #if os(macOS)
             model.onArrival = { message, title in
                 if model.notifications { SystemHooks.announce(message, conversationTitle: title) }
             }
+            let collect: CollectHub? = nil
+            #else
+            let collect: CollectHub? = try! CollectHub.real(root: store.directory, uploader: client)
             #endif
-            return Launched(model: model, router: router, notifications: notifications, screen: nil, fake: nil)
+            return Launched(model: model, router: router, notifications: notifications, collect: collect, screen: nil, fake: nil)
         }
 
         let store = try! FileStore(directory: URL.applicationSupportDirectory.appending(path: "Secretary-demo"))
         if screen != nil || defaults.bool(forKey: "LHFresh") {
             try! store.reset()
+            try! Collector.erase(root: store.directory)
         }
         let pairing = screen == "pairing" ? nil
             : Pairing(deviceID: device.platform == .ios ? "dev_3fa109bc77de0a1b" : "dev_5b2e8d14c9a07f36",
@@ -114,7 +129,15 @@ public enum Launch {
         let model = try! AppModel(client: fake, device: device, store: store, pairing: pairing)
         let notifications = NotificationRouter(router: router, model: model)
         notifications.install()
-        return Launched(model: model, router: router, notifications: notifications, screen: screen ?? "", fake: fake)
+        #if os(iOS)
+        let collect: CollectHub? = defaults.string(forKey: "LHCollect") == "real"
+            ? try! CollectHub.real(root: store.directory, uploader: FakeMac(log: store.directory.appending(path: "fake-mac.jsonl")))
+            : try! CollectHub.demo(root: store.directory)
+        #else
+        let collect: CollectHub? = nil
+        #endif
+        return Launched(model: model, router: router, notifications: notifications, collect: collect, screen: screen ?? "",
+                        fake: fake)
     }
 
     /// 启动后：按启动参数配对、提问，或者把界面摆到那一页。
@@ -155,6 +178,29 @@ public enum Launch {
             }
             return
         }
+        #if os(iOS)
+        if UserDefaults.standard.string(forKey: "LHCollect") == "real", let collect = app.collect {
+            router.tab = .settings
+            router.settingsPath = [.collect]
+            #if targetEnvironment(simulator)
+            if UserDefaults.standard.bool(forKey: "LHSeedCalendar"), let calendar = collect.collector.sources.calendar as? EventKitSource {
+                do {
+                    try calendar.seedForSimulator()
+                } catch {
+                    print("放不进编的日程：\(error.localizedDescription)")
+                }
+            }
+            #endif
+            if let ask = UserDefaults.standard.string(forKey: "LHCollectAsk").flatMap(CollectCategory.init(rawValue:)) {
+                do {
+                    try await collect.request(ask)
+                } catch {
+                    print("请求权限出错：\(SecretaryError.message(error))")
+                }
+            }
+            return
+        }
+        #endif
         switch app.screen {
         case "":
             // 演示同步：过 40 秒秘书主动发来一条。
@@ -183,6 +229,9 @@ public enum Launch {
             router.openReminders()
         case "settings":
             router.tab = .settings
+        case "collect":
+            router.tab = .settings
+            router.settingsPath = [.collect]
         default:
             break
         }

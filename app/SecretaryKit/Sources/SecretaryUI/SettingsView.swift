@@ -1,10 +1,14 @@
 import SwiftUI
 import SecretaryCore
 import SecretaryLive
+import SecretaryCollect
 
-/// 设置：连接状态、数据截至什么时候、通知、这台设备的配对。
+/// 设置：连接状态、数据截至什么时候、采集（iPhone）、通知、这台设备的配对。
 public struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(CollectHub.self) private var collect: CollectHub?
+    #endif
     @State private var confirmForget = false
     @State private var failure: String?
     #if os(macOS)
@@ -44,6 +48,21 @@ public struct SettingsView: View {
             } footer: {
                 Text("Mac 上最后一条记录的时间。离线时显示的是本机存的，截至上次同步。")
             }
+
+            #if os(iOS)
+            if let collect {
+                Section {
+                    NavigationLink(value: Router.SettingsPage.collect) {
+                        LabeledContent("采集") {
+                            Text(collect.status.pending == 0 ? "都送到 Mac 了" : "发件箱 \(collect.status.pending) 条")
+                        }
+                    }
+                } footer: {
+                    Text("健康、位置、运动、日历，只送到你自己的 Mac。")
+                }
+                .task { await collect.refresh() }
+            }
+            #endif
 
             Section {
                 Toggle("通知", isOn: Binding(get: { model.notifications }, set: { setNotifications($0) }))

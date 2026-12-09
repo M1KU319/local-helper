@@ -1,0 +1,139 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+import SecretaryCore
+import SecretaryCollect
+
+/// 设置 → 采集（只有 iPhone）：每类一行，权限、记了多少、发件箱还剩多少、上次送到 Mac 的时间。
+struct CollectView: View {
+    @Environment(CollectHub.self) private var hub
+    @State private var failure: String?
+    @State private var sending = false
+
+    var body: some View {
+        let status = hub.status
+        Form {
+            Section {
+                ForEach(CollectCategory.allCases) { c in
+                    CollectRow(category: c, status: status.categories[c]) { ask(c) }
+                }
+            } footer: {
+                Text("采到的数据只送到你自己的 Mac，路上加密，不经过云端模型，也不做任何统计。")
+            }
+
+            Section {
+                LabeledContent("发件箱", value: "\(status.pending) 条")
+                if status.trackPoints > 0 {
+                    LabeledContent("还没装成块的定位点", value: "\(status.trackPoints) 个")
+                }
+                LabeledContent("上次送到 Mac") { Text(Self.time(status.uploadedMs)) }
+                if status.quarantined > 0 {
+                    LabeledContent("隔离区（Mac 不收的）", value: "\(status.quarantined) 条")
+                }
+                if let error = status.uploadError {
+                    Text(error).font(.callout).foregroundStyle(.orange)
+                }
+                Button(sending ? "正在送…" : "现在送一次") {
+                    sending = true
+                    Task {
+                        await hub.run()
+                        sending = false
+                    }
+                }
+                .disabled(sending)
+            } header: {
+                Text("送到 Mac")
+            } footer: {
+                Text("Mac 收下以后才从手机上删。连不上时留在手机上，下次再送。")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("采集")
+        .task {
+            while !Task.isCancelled {
+                await hub.refresh()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .errorAlert($failure)
+    }
+
+    private func ask(_ category: CollectCategory) {
+        Task {
+            do {
+                try await hub.request(category)
+            } catch {
+                failure = SecretaryError.message(error)
+            }
+        }
+    }
+
+    static func time(_ ms: Int?) -> String {
+        ms.map { "\(Fmt.short($0))（\(Fmt.relative($0))）" } ?? "还没送过"
+    }
+}
+
+private struct CollectRow: View {
+    let category: CollectCategory
+    let status: CategoryStatus?
+    let ask: () -> Void
+
+    var body: some View {
+        let auth = status?.auth ?? .notAsked
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label(category.title, systemImage: icon)
+                Spacer()
+                Text(auth.text).foregroundStyle(color(auth))
+            }
+            Text("已记 \(status?.recorded ?? 0) 条 · 待送 \(status?.pending ?? 0) 条 · 上次送到 Mac：\(CollectView.time(status?.uploadedMs))")
+                .font(.caption).foregroundStyle(.secondary)
+            if let note = note(auth) {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = status?.error {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            }
+            switch auth {
+            case .notAsked:
+                Button("允许读取", action: ask).buttonStyle(.borderless)
+            case .denied, .whileUsing:
+                Button("去系统设置里改") {
+                    UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+                }
+                .buttonStyle(.borderless)
+            default:
+                EmptyView()
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var icon: String {
+        switch category {
+        case .health: "heart"
+        case .location: "location"
+        case .motion: "figure.walk"
+        case .calendar: "calendar"
+        }
+    }
+
+    private func color(_ auth: CollectAuth) -> Color {
+        switch auth {
+        case .allowed, .asked: .green
+        case .denied, .whileUsing: .orange
+        default: .secondary
+        }
+    }
+
+    private func note(_ auth: CollectAuth) -> String? {
+        switch (category, auth) {
+        case (.health, .asked): "iOS 不告诉 App 读权限给了哪些；没给的类型读出来是空的。"
+        case (.location, .whileUsing): "改成“始终”，锁屏和在后台时才记得到。"
+        case (.location, .allowed): "到访、显著变化、移动时的连续点；不动时系统自动暂停。"
+        case (.motion, .allowed): "系统只留最近 7 天：7 天没打开、也没被叫醒过，中间的就没了。"
+        default: nil
+        }
+    }
+}
+#endif

@@ -1,6 +1,15 @@
 {
-  "originHash" : "a4d732fd23298f73f76a532676ca17488b2e4e2be991326f043886216a264b96",
+  "originHash" : "69f7ac4287203f798cff3917b7918a629d0caf9bdd8843db615db970a58b7fbb",
   "pins" : [
+    {
+      "identity" : "healthkitreporter",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/kvs-coder/HealthKitReporter",
+      "state" : {
+        "revision" : "31894d057f491dae4ed0bbae60d0c3e173a373b3",
+        "version" : "4.1.1"
+      }
+    },
     {
       "identity" : "swift-asn1",
       "kind" : "remoteSourceControl",

@@ -115,6 +115,29 @@ struct ClientTests {
         }
     }
 
+    @Test func batchUpload() async throws {
+        let c = try await paired()
+        func record(_ id: Int, text: String = "编的") -> Data {
+            Data(#"{"ext_id":"\#(id)","kind":"note","payload":{"text":"\#(text)"},"source":"iphone:manual","t_captured_ms":2,"t_event_ms":1}"#.utf8)
+        }
+        #expect(try await c.upload([record(1), record(2)]) == BatchReceipt(records: 2, new: 2))
+        let envelope = gateway.with { $0.envelopes.last! }
+        #expect(envelope["method"] as? String == "POST" && envelope["path"] as? String == "/v1/batches")
+        #expect(gateway.with { $0.batches.last!.map { $0["ext_id"] as! String } } == ["1", "2"])
+
+        await #expect(throws: SecretaryError.api(status: 422, code: "bad_batch", detail: "有一条缺 source、kind 或 t_event_ms。", turn: nil)) {
+            try await c.upload([Data(#"{"kind":"note"}"#.utf8)])
+        }
+
+        // 最大的一批：记录加逗号正好 1,000,000 字节，外层还在 1 MiB 以内。
+        let base = record(0, text: "").count
+        var big = (0..<99).map { record(10 + $0, text: String(repeating: "x", count: 10_000 - base)) }
+        big.append(record(9, text: String(repeating: "x", count: 1_000_000 - 99 - big.reduce(0) { $0 + $1.count } - base)))
+        #expect(big.reduce(99) { $0 + $1.count } == c.maxBatchBytes)
+        #expect(try await c.upload(big).records == 100)
+        #expect(gateway.with { $0.lastBodySize } <= 1_048_576)
+    }
+
     @Test func helloSetsTheClockOffsetAndNewKeys() async throws {
         let c = try await paired()
         // Mac 的钟快了 45 秒：hello 记下时差。

@@ -1,6 +1,6 @@
 // swift-tools-version: 6.0
 // 秘书 App 的可测试部分：数据模型、客户端协议、假后台、本地缓存和同步（SecretaryCore），
-// 以及 iPhone 和 Mac 共用的界面（SecretaryUI）。App 工程只剩两个很薄的入口。
+// iPhone 上的采集（SecretaryCollect），以及 iPhone 和 Mac 共用的界面（SecretaryUI）。App 工程只剩很薄的入口。
 
 import PackageDescription
 
@@ -11,6 +11,7 @@ let package = Package(
     products: [
         .library(name: "SecretaryCore", targets: ["SecretaryCore"]),
         .library(name: "SecretaryLive", targets: ["SecretaryLive"]),
+        .library(name: "SecretaryCollect", targets: ["SecretaryCollect"]),
         .library(name: "SecretaryUI", targets: ["SecretaryUI"]),
         .executable(name: "secretary-cli", targets: ["secretary-cli"]),
         .executable(name: "lh-vectors", targets: ["lh-vectors"]),
@@ -20,6 +21,8 @@ let package = Package(
         .package(url: "https://github.com/gonzalezreal/textual", exact: "0.5.0"),
         // 分块 OHTTP 的加解密（只用 ObliviousX）。0.x，钉到小版本。
         .package(url: "https://github.com/apple/swift-nio-oblivious-http", .upToNextMinor(from: "0.9.2")),
+        // 读 HealthKit：全部类型的表、每种的单位、样本转成 Codable（只在 iPhone 上用）。
+        .package(url: "https://github.com/kvs-coder/HealthKitReporter", .upToNextMinor(from: "4.1.1")),
     ],
     targets: [
         .target(name: "SecretaryCore"),
@@ -31,11 +34,21 @@ let package = Package(
                 .product(name: "ObliviousX", package: "swift-nio-oblivious-http"),
             ]
         ),
+        // iPhone 上的采集：健康、位置、运动、日历 → 发件箱 → 经加密层送到 Mac。
+        // 读系统数据的几个适配器只在 iPhone 上编译；其余的逻辑在 Mac 上用假的数据源测。
+        .target(
+            name: "SecretaryCollect",
+            dependencies: [
+                "SecretaryCore",
+                .product(name: "HealthKitReporter", package: "HealthKitReporter", condition: .when(platforms: [.iOS])),
+            ]
+        ),
         .target(
             name: "SecretaryUI",
             dependencies: [
                 "SecretaryCore",
                 "SecretaryLive",
+                "SecretaryCollect",
                 .product(name: "Textual", package: "textual"),
             ]
         ),
@@ -46,5 +59,6 @@ let package = Package(
         .testTarget(name: "SecretaryCoreTests", dependencies: ["SecretaryCore"]),
         .testTarget(name: "SecretaryLiveTests", dependencies: ["SecretaryCore", "SecretaryLive"]),
         .testTarget(name: "SecretaryUITests", dependencies: ["SecretaryCore", "SecretaryUI"]),
+        .testTarget(name: "SecretaryCollectTests", dependencies: ["SecretaryCore", "SecretaryLive", "SecretaryCollect"]),
     ]
 )
