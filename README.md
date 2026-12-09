@@ -120,9 +120,9 @@ python -m pytest -q
 
 在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
 
-- 84 项测试全部通过（2026-12-09）。
+- 89 项测试全部通过（2026-12-09）。
 - 接口、投影器用 launchd 常驻。
-- 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把新帧和 Screenpipe 压好的 MP4 段搬进总账，屏幕上出现过的字能搜到，每一帧的图能从 MP4 里取回（`/v1/frames/{seq}/image`）。
+- 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把 Screenpipe 库里用户的数据搬进总账：帧、压好的 MP4 段、界面元素、界面事件、它从 Claude 窗口里解析出的对话消息。屏幕上出现过的字和对话消息能搜到，每一帧的图能从 MP4 里取回（`/v1/frames/{seq}/image`）。Screenpipe 那边只留 7 天，`python -m collectors.screenpipe check` 逐表对账。
 - 看图描述在真跑：每个屏幕片段一条，Windows 上的 Qwen 原版档看截图写；这台模型优先给 local-helper 用，有活就唤醒或切到原版，做完不卸载。上线时 41 段用了 5 分 13 秒（含唤醒 68 秒），见 [docs/screen-capture.md](docs/screen-capture.md)。
 - 每小时、每天的总结：代码和测试做完了（同一台模型、同一个后台线程，按本地时间切，`/v1/summaries`、检索、秘书工具、每天一个日记文件 `docs/总结/YYYY-MM-DD.md`）；正式库上还没跑。
 - 秘书在真跑：Qwen Code 通过 5 个只读工具（`local_helper/mcp_server.py`，登记在 `.mcp.json`）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。

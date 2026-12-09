@@ -1,39 +1,69 @@
-"""Screenpipe 搬运器：把 Screenpipe 记下的屏幕帧和它压好的 MP4 段原样搬进 local-helper。
+"""Screenpipe 搬运器：把 Screenpipe 库里用户的数据原样搬进 local-helper 的总账。Screenpipe 那边只留 7 天，总账一直留。
 
-  python -m collectors.screenpipe
+  python -m collectors.screenpipe          常驻：每 30 秒搬一轮
+  python -m collectors.screenpipe check    对账：逐表比较 Screenpipe 库里的行和总账里的记录，列出缺的
 
 环境变量：
   LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN   服务器地址和一个有 write 权限的令牌
   SCREENPIPE_TOKEN                       Screenpipe 本机接口的令牌（`screenpipe auth token` 打出来的）
   SCREENPIPE_URL                         Screenpipe 本机接口，默认 http://127.0.0.1:3030
+  LOCAL_HELPER_DSN                       只有对账用：直接读总账
 
-截图、比较、识别文字、把截图压成 MP4 全是 Screenpipe 做的。这里每 30 秒搬两样东西（格式见 docs/screen-capture.md）：
-  · 新帧 → screen.frame：时间（带这台 Mac 当时的时区）、App、窗口、网址、文字、截图的宽高。不带图。
-  · 压好的 MP4 段 → screen.video：MP4 文件，Screenpipe 给这一段的全部字段，段里每一帧是 MP4 的第几帧。
-“搬到哪一帧、哪一段了”的书签（Screenpipe 的帧编号和段编号）由服务器保管，和这批记录同时生效。
+截图、识别文字、读界面、解析对话、压 MP4 全是 Screenpipe 做的。这里只读它的库（/raw_sql，只发 SELECT），
+每张表各记各的进度（书签里的一项，由服务器保管，和那批记录同时生效）。格式见 docs/protocol.md、docs/screen-capture.md：
+  frames          → screen.frame：新帧马上搬（App、窗口、网址、字、截图宽高，不带图）；
+                    截下 70 分钟还没压进 MP4 的（锁屏、睡眠时 Screenpipe 不压），同一帧再发一版，带上 JPEG
+  video_chunks    → screen.video：写完的 MP4 段
+  elements 等     → screen.elements：每帧一条，界面元素存成文件库里的一个文件（zstd 压缩的 JSON），加上帧表里其余的列
+  ui_events       → screen.ui_event：点击、滚动、切 App、切窗口，一个事件一条
+  semantic_runs   → screen.semantic_run：Screenpipe 解析一次窗口（比如一个对话），列出解析出的条目
+  semantic_items  → screen.message、screen.conversation、screen.document……：解析出的每一条
+  display_layout  → screen.display_layout：显示器的排布
+界面元素、界面事件在帧之后才补写进 Screenpipe（元素另一个事务写，事件对上的帧后补），截下 2 分钟后再搬。
 """
 
 from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import logging
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from itertools import accumulate, takewhile
 
 import httpx
+import psycopg
+import zstandard
+from psycopg.rows import dict_row
 
 from local_helper import video
 from local_helper.client import Client, UploadError
+from local_helper.config import Settings
 
 log = logging.getLogger("collectors.screenpipe")
 SOURCE = "mac:screen"
 CHUNK = 20          # 一批最多几帧
 VIDEOS = 5          # 一批最多几个 MP4 段（一段最多 100 帧，约 5 MB）
+ROWS = 200          # 一批最多几行（界面事件、解析出的条目、解析）
+PAGE = 10_000       # Screenpipe 的 /raw_sql 一次最多给 10000 行
 POLL_SECONDS = 30
+SETTLE = timedelta(minutes=2)      # 界面元素、界面事件晚于帧写进 Screenpipe：截下这么久以后再搬
+JPEG_AFTER = timedelta(minutes=70)  # Screenpipe 没锁屏时 65 分钟内必压（10 分钟起压，零头最多等 1 小时，5 分钟查一次）
 SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}   # JPEG 里写着宽高的段
+CURSOR = ("frame_id", "video_chunk_id", "jpeg_frame_id", "elements_frame_id", "ui_event_id",
+          "semantic_run_id", "semantic_item_id", "display_layout_id")
+FRAME_COLUMNS = ("SELECT id, timestamp, app_name, window_name, browser_url, device_name, text_source,"
+                 " capture_trigger, snapshot_path, video_chunk_id FROM frames")
+RUN_COLUMNS = ("SELECT id, lower(hex(input_fingerprint)) AS input_fingerprint, parser_id, parser_version, schema_version,"
+               " app_platform, app_id, app_executable, app_version, lower(hex(input_content_hash)) AS input_content_hash,"
+               " status, item_count, text_bytes, parse_duration_us, created_at FROM semantic_runs")
+ITEM_COLUMNS = ("SELECT id, lower(hex(entity_fingerprint)) AS entity_fingerprint,"
+                " lower(hex(version_fingerprint)) AS version_fingerprint, kind, item_key, identity_quality, title, body,"
+                " actor, occurred_at, timestamp_precision, status, metadata_json, created_at FROM semantic_items")
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def jpeg_size(jpeg: bytes) -> tuple[int, int]:
@@ -56,38 +86,54 @@ def get(sp: httpx.Client, path: str) -> httpx.Response:
     return r
 
 
+def ms(ts: str) -> int:
+    return int(datetime.fromisoformat(ts).timestamp() * 1000)
+
+
 def t_ms(row: dict) -> int:
-    return int(datetime.fromisoformat(row["timestamp"]).timestamp() * 1000)
+    return ms(row["timestamp"])
 
 
 def frame_ext_id(row: dict) -> str:
-    """一帧的 ext_id：显示器-毫秒时间。screen.frame 和 screen.video 里的帧都用它对上。"""
+    """一帧的 ext_id：显示器-毫秒时间。screen.frame、screen.elements 和 screen.video 里的帧都用它对上。"""
     return f"{row['device_name']}-{t_ms(row)}"
 
 
+def tz_offset_min(ms_: int) -> int:
+    """那一刻这台 Mac 的时区比 UTC 早几分钟（每小时、每天的总结按它切本地的小时和天）。"""
+    return int(datetime.fromtimestamp(ms_ / 1000, timezone.utc).astimezone().utcoffset().total_seconds() // 60)
+
+
+def record(kind: str, ext_id: str, ts: str, payload: dict) -> dict:
+    return {"source": SOURCE, "kind": kind, "ext_id": ext_id, "t_event_ms": ms(ts), "tz_offset_min": tz_offset_min(ms(ts)),
+            "payload": payload}
+
+
+def ids(rows: list[dict], key: str = "id") -> str:
+    return ",".join(str(int(r[key])) for r in rows)
+
+
+def settled(rows: list[dict], age: timedelta) -> list[dict]:
+    """按编号排好的行里，开头那些已经过去 age 的。编号和时间偶尔不同序：碰到一行还太新就停，不跳过它。"""
+    cutoff = datetime.now(timezone.utc) - age
+    return list(takewhile(lambda r: datetime.fromisoformat(r["timestamp"]) <= cutoff, rows))
+
+
+# ───────────── 帧 ─────────────
+
 def new_frames(sp: httpx.Client, after: int) -> list[dict]:
     """编号大于 after 的帧，按编号从小到大，一次最多 CHUNK 帧。"""
-    return raw_sql(sp, "SELECT id, timestamp, app_name, window_name, browser_url, device_name, text_source,"
-                       " capture_trigger, snapshot_path, video_chunk_id"
-                       f" FROM frames WHERE id > {int(after)} ORDER BY id LIMIT {CHUNK}")
-
-
-def tz_offset_min(ms: int) -> int:
-    """那一刻这台 Mac 的时区比 UTC 早几分钟（每小时、每天的总结按它切本地的小时和天）。"""
-    return int(datetime.fromtimestamp(ms / 1000, timezone.utc).astimezone().utcoffset().total_seconds() // 60)
+    return raw_sql(sp, FRAME_COLUMNS + f" WHERE id > {int(after)} ORDER BY id LIMIT {CHUNK}")
 
 
 def frame_record(row: dict, text: str | None, size: tuple[int, int] | None) -> dict:
-    """Screenpipe 的一帧 → 一条 screen.frame 记录。不带图（图以后随 MP4 段进来）。"""
+    """Screenpipe 的一帧 → 一条 screen.frame 记录。不带图（图随 MP4 段进来）。"""
     width, height = size or (None, None)
-    return {
-        "source": SOURCE, "kind": "screen.frame", "ext_id": frame_ext_id(row), "t_event_ms": t_ms(row),
-        "tz_offset_min": tz_offset_min(t_ms(row)),
-        "payload": {"app": row["app_name"], "window": row["window_name"], "url": row["browser_url"],
-                    "text": text, "text_source": row["text_source"], "display": row["device_name"],
-                    "trigger": row["capture_trigger"], "screenpipe_frame_id": row["id"],
-                    "width": width, "height": height},
-    }
+    return record("screen.frame", frame_ext_id(row), row["timestamp"], {
+        "app": row["app_name"], "window": row["window_name"], "url": row["browser_url"],
+        "text": text, "text_source": row["text_source"], "display": row["device_name"],
+        "trigger": row["capture_trigger"], "screenpipe_frame_id": row["id"],
+        "width": width, "height": height})
 
 
 @functools.lru_cache(maxsize=4)
@@ -107,11 +153,31 @@ def image_size(sp: httpx.Client, row: dict) -> tuple[int, int] | None:
     return None
 
 
-def fetch(sp: httpx.Client, row: dict) -> dict:
-    """取这一帧的文字（Screenpipe 优先给从 App 读到的字，没有再给识别出的字）和截图的宽高。"""
-    text = get(sp, f"/frames/{row['id']}/context").json()["text"]
-    return frame_record(row, text, image_size(sp, row))
+def context_text(sp: httpx.Client, frame_id: int) -> str | None:
+    """这一帧的字：Screenpipe 优先给从 App 读到的字，没有再给识别出的字。"""
+    return get(sp, f"/frames/{frame_id}/context").json()["text"]
 
+
+def fetch(sp: httpx.Client, row: dict) -> dict:
+    return frame_record(row, context_text(sp, row["id"]), image_size(sp, row))
+
+
+def stale_jpegs(sp: httpx.Client, after: int) -> list[dict]:
+    """截下 JPEG_AFTER 以后还是 JPEG 的帧（Screenpipe 锁屏、睡眠时不压，压失败的也留着 JPEG，7 天后它自己删掉）。"""
+    return settled(raw_sql(sp, FRAME_COLUMNS + f" WHERE id > {int(after)} AND snapshot_path IS NOT NULL"
+                               f" ORDER BY id LIMIT {CHUNK}"), JPEG_AFTER)
+
+
+def jpeg_record(sp: httpx.Client, row: dict) -> tuple[dict, dict]:
+    """同一帧再发一版，带上 JPEG：payload 和第一版一样（字、宽高），多一个文件。读图时先用它。"""
+    jpeg = get(sp, f"/frames/{row['id']}").content
+    rec = frame_record(row, context_text(sp, row["id"]), jpeg_size(jpeg))
+    sha = hashlib.sha256(jpeg).hexdigest()
+    rec["blobs"] = [{"sha256": sha, "role": "original", "mime": "image/jpeg", "name": os.path.basename(row["snapshot_path"])}]
+    return rec, {sha: (jpeg, "image/jpeg")}
+
+
+# ───────────── MP4 段 ─────────────
 
 def finished_videos(sp: httpx.Client, after: int) -> list[tuple[dict, list[dict]]]:
     """编号大于 after、已经写完的 MP4 段，和段里的帧（按在 MP4 里的位置），最多 VIDEOS 段。
@@ -123,10 +189,9 @@ def finished_videos(sp: httpx.Client, after: int) -> list[tuple[dict, list[dict]
     chunks = raw_sql(sp, f"SELECT * FROM video_chunks WHERE id > {int(after)} ORDER BY id LIMIT 100")
     if not chunks:
         return []
-    ids = ",".join(str(c["id"]) for c in chunks)
     frames: dict[int, list[dict]] = {}
     for f in raw_sql(sp, "SELECT id, timestamp, device_name, video_chunk_id, offset_index FROM frames"
-                         f" WHERE video_chunk_id IN ({ids}) ORDER BY video_chunk_id, offset_index LIMIT 10000"):
+                         f" WHERE video_chunk_id IN ({ids(chunks)}) ORDER BY video_chunk_id, offset_index LIMIT {PAGE}"):
         frames.setdefault(f["video_chunk_id"], []).append(f)
     done = [(c, frames[c["id"]]) for c in chunks if c["id"] in frames][:VIDEOS]
     for c in chunks:
@@ -150,14 +215,173 @@ def video_record(chunk: dict, frames: list[dict], mp4: bytes) -> tuple[dict, dic
     return rec, {sha: (mp4, "video/mp4")}
 
 
+# ───────────── 界面元素（每帧一条） ─────────────
+
+def settled_frames(sp: httpx.Client, after: int) -> list[dict]:
+    return settled(raw_sql(sp, "SELECT id, timestamp, device_name, elements_ref_frame_id, semantic_run_id, focused,"
+                               f" document_path FROM frames WHERE id > {int(after)} ORDER BY id LIMIT {CHUNK}"), SETTLE)
+
+
+def elements_of(sp: httpx.Client, frame_id: int) -> list[dict]:
+    """一帧的全部界面元素（Screenpipe elements 表的行，原样），按编号。"""
+    rows: list[dict] = []
+    while True:
+        page = raw_sql(sp, f"SELECT * FROM elements WHERE frame_id = {int(frame_id)}"
+                           f" AND id > {rows[-1]['id'] if rows else 0} ORDER BY id LIMIT {PAGE}")
+        rows += page
+        if len(page) < PAGE:
+            return rows
+
+
+def elements_record(row: dict, elements: list[dict]) -> tuple[dict, dict]:
+    """一帧 → 一条 screen.elements：界面元素（zstd 压缩的 JSON 数组，一行一个元素）是它的文件，
+    payload 是帧表里 screen.frame 没带的列。Screenpipe 对界面没变的帧不另存元素，指向前面那一帧
+    （elements_ref_frame_id）：这种帧用的是那一帧的元素，文件一模一样，文件库只存一份。"""
+    owner = row["elements_ref_frame_id"] or row["id"]
+    rec = record("screen.elements", frame_ext_id(row), row["timestamp"], {
+        "screenpipe_frame_id": row["id"], "elements_frame_id": owner, "rows": len(elements),
+        "focused": row["focused"], "document_path": row["document_path"], "semantic_run_id": row["semantic_run_id"]})
+    if not elements:
+        return rec, {}
+    data = zstandard.ZstdCompressor(level=6).compress(
+        json.dumps(elements, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    sha = hashlib.sha256(data).hexdigest()
+    rec["blobs"] = [{"sha256": sha, "role": "original", "mime": "application/zstd", "name": f"elements-{owner}.json.zst"}]
+    return rec, {sha: (data, "application/zstd")}
+
+
+def build_elements(sp: httpx.Client, rows: list[dict]) -> tuple[list[dict], dict]:
+    recs, blobs = [], {}
+    for row in rows:
+        rec, b = elements_record(row, elements_of(sp, row["elements_ref_frame_id"] or row["id"]))
+        recs.append(rec)
+        blobs.update(b)
+    return recs, blobs
+
+
+# ───────────── 界面事件 ─────────────
+
+def settled_ui_events(sp: httpx.Client, after: int) -> list[dict]:
+    return settled(raw_sql(sp, "SELECT e.*, f.device_name AS frame_device_name, f.timestamp AS frame_timestamp"
+                               f" FROM ui_events e LEFT JOIN frames f ON f.id = e.frame_id WHERE e.id > {int(after)}"
+                               f" ORDER BY e.id LIMIT {ROWS}"), SETTLE)
+
+
+def ui_event_record(row: dict) -> dict:
+    """一个界面事件 → 一条 screen.ui_event。payload 是 ui_events 表的一行，原样；另加 frame_ext_id（对上的那一帧）。
+    ext_id 是“事件类型-微秒时间”。"""
+    row = dict(row)
+    device, frame_ts = row.pop("frame_device_name"), row.pop("frame_timestamp")
+    us = (datetime.fromisoformat(row["timestamp"]) - _EPOCH) // timedelta(microseconds=1)
+    return record("screen.ui_event", f"{row['event_type']}-{us}", row["timestamp"],
+                  {**row, "frame_ext_id": f"{device}-{ms(frame_ts)}" if frame_ts else None})
+
+
+def build_ui_events(sp: httpx.Client, rows: list[dict]) -> tuple[list[dict], dict]:
+    return [ui_event_record(r) for r in rows], {}
+
+
+# ───────────── 解析出的对话、文档（semantic） ─────────────
+
+def first_frames(sp: httpx.Client, run_ids: str) -> dict[int, dict]:
+    """每次解析最早对上的那一帧（Screenpipe 解析一帧时，在同一个事务里把那一帧指向这次解析）。"""
+    if not run_ids:
+        return {}
+    return {f["semantic_run_id"]: f for f in raw_sql(
+        sp, "SELECT id, timestamp, device_name, app_name, semantic_run_id FROM frames WHERE id IN"
+            f" (SELECT min(id) FROM frames WHERE semantic_run_id IN ({run_ids}) GROUP BY semantic_run_id) LIMIT {PAGE}")}
+
+
+def frame_link(f: dict | None) -> dict:
+    return {"screenpipe_frame_id": f and f["id"], "frame_ext_id": f and frame_ext_id(f), "app": f and f["app_name"]}
+
+
+def semantic_runs(sp: httpx.Client, after: int) -> list[dict]:
+    """编号大于 after 的解析，条目合计不超过 PAGE 条（一次查完它们的条目）。"""
+    runs = raw_sql(sp, RUN_COLUMNS + f" WHERE id > {int(after)} ORDER BY id LIMIT {ROWS}")
+    n = sum(1 for total in accumulate(r["item_count"] for r in runs) if total <= PAGE)
+    return runs[:max(n, 1)] if runs else []
+
+
+def build_runs(sp: httpx.Client, runs: list[dict]) -> tuple[list[dict], dict]:
+    """一次解析 → 一条 screen.semantic_run：semantic_runs 的一行（原样，二进制的列写成十六进制），
+    items 是它解析出的条目（semantic_run_items 的行，条目写成它的 version_fingerprint，对上条目记录的 ext_id），
+    加上最早对上的那一帧。"""
+    items: dict[int, list[dict]] = {}
+    for it in raw_sql(sp, "SELECT ri.run_id, ri.local_id, lower(hex(i.version_fingerprint)) AS item, i.kind,"
+                          " ri.parent_local_id, ri.sort_order, lower(hex(ri.source_node_ids)) AS source_node_ids"
+                          " FROM semantic_run_items ri JOIN semantic_items i ON i.id = ri.item_id"
+                          f" WHERE ri.run_id IN ({ids(runs)}) ORDER BY ri.run_id, ri.sort_order LIMIT {PAGE}"):
+        items.setdefault(it.pop("run_id"), []).append(it)
+    frames = first_frames(sp, ids(runs))
+    return [record("screen.semantic_run", r["input_fingerprint"], r["created_at"],
+                   {**r, "items": items.get(r["id"], []), **frame_link(frames.get(r["id"]))}) for r in runs], {}
+
+
+def semantic_items(sp: httpx.Client, after: int) -> list[dict]:
+    return raw_sql(sp, ITEM_COLUMNS + f" WHERE id > {int(after)} ORDER BY id LIMIT {ROWS}")
+
+
+def build_items(sp: httpx.Client, rows: list[dict]) -> tuple[list[dict], dict]:
+    """解析出的一条 → 一条 screen.<kind>（message、conversation、document……）。payload 是 semantic_items 的一行
+    （原样，metadata_json 解开成 metadata），加上：
+      · 它第一次出现的那次解析：run_id、local_id、parent_local_id、sort_order、app_id、parser_id、app_version，
+        上一级是对话时那个对话的标题 conversation；
+      · 那次解析最早对上的一帧：screenpipe_frame_id、frame_ext_id、app（帧上的 App 名）；
+      · Screenpipe 认定的说话人：actor_id、actor_name。
+    条目和解析是同一个事务写进 Screenpipe 的，所以搬的时候都在。"""
+    item_ids = ids(rows)
+    links = {r["item_id"]: r for r in raw_sql(
+        sp, "SELECT ri.item_id, ri.run_id, ri.local_id, ri.parent_local_id, ri.sort_order, r.app_id, r.parser_id,"
+            " r.app_version, (SELECT p.title FROM semantic_run_items pr JOIN semantic_items p ON p.id = pr.item_id"
+            "   WHERE pr.run_id = ri.run_id AND pr.local_id = ri.parent_local_id AND p.kind = 'conversation') AS conversation"
+            " FROM semantic_run_items ri JOIN semantic_runs r ON r.id = ri.run_id"
+            f" WHERE ri.item_id IN ({item_ids}) AND ri.run_id = (SELECT min(x.run_id) FROM semantic_run_items x"
+            f"   WHERE x.item_id = ri.item_id) LIMIT {PAGE}")}
+    actors = {r["item_id"]: r for r in raw_sql(
+        sp, "SELECT ia.item_id, a.id AS actor_id, a.name AS actor_name FROM semantic_item_actors ia"
+            f" JOIN semantic_actors a ON a.id = ia.actor_id WHERE ia.item_id IN ({item_ids}) LIMIT {PAGE}")}
+    frames = first_frames(sp, ",".join(sorted({str(r["run_id"]) for r in links.values()})))
+    recs = []
+    for row in rows:
+        row = dict(row)
+        metadata = json.loads(row.pop("metadata_json"))
+        link = {k: v for k, v in links[row["id"]].items() if k != "item_id"}
+        actor = actors.get(row["id"], {})
+        payload = {**row, "metadata": metadata, **link,
+                   "actor_id": actor.get("actor_id"), "actor_name": actor.get("actor_name"),
+                   **frame_link(frames.get(link["run_id"]))}
+        recs.append(record(f"screen.{row['kind']}", row["version_fingerprint"], row["created_at"], payload))
+    return recs, {}
+
+
+# ───────────── 显示器排布 ─────────────
+
+def display_layouts(sp: httpx.Client, after: int) -> list[dict]:
+    return raw_sql(sp, f"SELECT * FROM display_layout WHERE id > {int(after)} ORDER BY id LIMIT {ROWS}")
+
+
+def build_layouts(sp: httpx.Client, rows: list[dict]) -> tuple[list[dict], dict]:
+    return [record("screen.display_layout", str(t_ms(r)), r["timestamp"],
+                   {"id": r["id"], "timestamp": r["timestamp"], "reason": r["reason"],
+                    "layout": json.loads(r["layout_json"])}) for r in rows], {}
+
+
+# ───────────── 一轮 ─────────────
+
+def drain(sp: httpx.Client, client: Client, cursor: dict, key: str, rows_after, build, what: str) -> None:
+    """把一张表书签之后的行一批一批搬完，每批和书签一起上传。"""
+    while rows := rows_after(sp, cursor[key]):
+        recs, blobs = build(sp, rows)
+        cursor[key] = rows[-1]["id"]
+        client.upload(recs, blobs, cursors={SOURCE: dict(cursor)})
+        log.info("搬了 %d 条%s，到第 %d 行", len(recs), what, cursor[key])
+
+
 def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
-    """把书签之后的帧和写完的 MP4 段全部搬完，返回新书签 {"frame_id": …, "video_chunk_id": …}。"""
-    cursor = {"frame_id": cursor.get("frame_id", 0), "video_chunk_id": cursor.get("video_chunk_id", 0)}
-    while rows := new_frames(sp, cursor["frame_id"]):
-        recs = [fetch(sp, row) for row in rows]
-        cursor["frame_id"] = rows[-1]["id"]
-        client.upload(recs, cursors={SOURCE: dict(cursor)})
-        log.info("搬了 %d 帧，到第 %d 帧", len(rows), cursor["frame_id"])
+    """把每张表书签之后的行全部搬完，返回新书签（每张表搬到 Screenpipe 的第几行，见 CURSOR）。"""
+    cursor = {k: cursor.get(k, 0) for k in CURSOR}
+    drain(sp, client, cursor, "frame_id", new_frames, lambda sp, rows: ([fetch(sp, r) for r in rows], {}), "帧")
     while done := finished_videos(sp, cursor["video_chunk_id"]):
         recs, blobs = [], {}
         for chunk, frames in done:
@@ -168,6 +392,22 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
         client.upload(recs, blobs, cursors={SOURCE: dict(cursor)})
         log.info("搬了 %d 个 MP4 段（%d 帧），到第 %d 段", len(done), sum(len(f) for _c, f in done),
                  cursor["video_chunk_id"])
+
+    def jpegs(sp, rows):
+        recs, blobs = [], {}
+        for r in rows:
+            rec, b = jpeg_record(sp, r)
+            recs.append(rec)
+            blobs.update(b)
+        return recs, blobs
+
+    drain(sp, client, cursor, "elements_frame_id", settled_frames, build_elements, "帧的界面元素")
+    drain(sp, client, cursor, "ui_event_id", settled_ui_events, build_ui_events, "界面事件")
+    drain(sp, client, cursor, "semantic_run_id", semantic_runs, build_runs, "解析")
+    drain(sp, client, cursor, "semantic_item_id", semantic_items, build_items, "解析出的条目")
+    drain(sp, client, cursor, "display_layout_id", display_layouts, build_layouts, "显示器排布")
+    # 放在最后：JPEG 文件要是没了（Screenpipe 压的时候也会跳过这种帧），这里报错，别的表这一轮已经搬完
+    drain(sp, client, cursor, "jpeg_frame_id", stale_jpegs, jpegs, "没压进 MP4 的帧的 JPEG")
     return cursor
 
 
@@ -185,11 +425,175 @@ def run(sp: httpx.Client, client: Client) -> None:
         time.sleep(POLL_SECONDS)
 
 
+# ───────────── 对账 ─────────────
+
+# 搬的表（semantic_actors、semantic_actor_aliases、semantic_item_actors 并进条目的 actor_id、actor_name、actor）
+MOVED = ("frames", "video_chunks", "elements", "ui_events", "semantic_runs", "semantic_run_items", "semantic_items",
+         "semantic_item_actors", "semantic_actors", "semantic_actor_aliases", "display_layout")
+# 用户的数据，但这台 Mac 上不产生（不录音、没开管道、没用 Screenpipe 的界面）：有了行就报出来
+NOT_PRODUCED = ("audio_chunks", "audio_transcriptions", "audio_tags", "diarization_runs", "diarization_segments",
+                "speakers", "speaker_embeddings", "speaker_identity_evidence", "meetings", "meeting_transcript_segments",
+                "memories", "outputs", "pipe_executions", "activity_actions", "activity_evidence", "activity_intervals",
+                "activity_tasks", "tags", "vision_tags", "feedback", "starred_sessions")
+# Screenpipe 自己的表（另有名字以 _、sqlite_ 开头的和全文索引 *_fts*）：帧文字的存放位置（字从帧的接口和 elements 搬）、各种状态
+INTERNAL = ("frame_payloads", "payload_files", "storage_metadata", "upload_bindings", "output_search_index",
+            "pipe_scheduler_state", "pipe_event_runs", "activity_ledger_state")
+FTS = ("_fts", "_fts_config", "_fts_data", "_fts_docsize", "_fts_idx", "_fts_content")
+
+
+def all_rows(sp: httpx.Client, select: str, key: str = "id") -> list[dict]:
+    """select 写成 “SELECT … FROM 表 WHERE {after} [GROUP BY key]”：{after} 换成 “key > 上一页最后一个”，按 key 分页取完。"""
+    out: list[dict] = []
+    while True:
+        page = raw_sql(sp, select.format(after=f"{key} > {out[-1][key] if out else -1}") + f" ORDER BY {key} LIMIT {PAGE}")
+        out += page
+        if len(page) < PAGE:
+            return out
+
+
+def check(sp: httpx.Client, conn) -> list[dict]:
+    """逐表对账：Screenpipe 库里每张搬的表，到了该搬的时候的行，总账里有没有对应的记录（当前版本）。
+    返回每张表一项：screenpipe、ledger 是行数，missing 是缺的那些（Screenpipe 的编号，最多 20 个），missing_count 缺几个，
+    pending 是还没到时候的行数（搬运器 30 秒一轮，留 1 分钟；界面元素、界面事件另等 2 分钟）。conn：总账的数据库连接（行是字典）。"""
+    now = datetime.now(timezone.utc)
+    due = now - timedelta(minutes=1)
+
+    def ledger(*kinds: str) -> dict[str, dict]:
+        return {r["ext_id"]: r["payload"] for r in conn.execute(
+            "SELECT r.ext_id, r.payload FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s) AND NOT r.gone"
+            " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
+            "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))", (SOURCE, list(kinds)))}
+
+    def line(table, kind, rows, have, when, key="id", weight=lambda r: 1, note=""):
+        """rows：Screenpipe 的行；have：行 → 总账里对上了没有；when：行 → 什么时候该在总账里；weight：一行算几行。"""
+        ready = [r for r in rows if when(r) <= due]
+        missing = [r for r in ready if not have(r)]
+        n = sum(weight(r) for r in ready)
+        return {"table": table, "kind": kind, "screenpipe": n, "ledger": n - sum(weight(r) for r in missing),
+                "missing": [r[key] for r in missing[:20]], "missing_count": len(missing),
+                "pending": sum(weight(r) for r in rows) - n, "note": note}
+
+    def at(r):
+        return datetime.fromisoformat(r["timestamp"])
+
+    def settle(r):
+        return at(r) + SETTLE
+
+    def always(r):
+        return due
+
+    out = []
+    frames = all_rows(sp, "SELECT id, timestamp, device_name, elements_ref_frame_id FROM frames WHERE {after}")
+    by_id = {f["id"]: f for f in frames}
+    got = ledger("screen.frame")
+    out.append(line("frames", "screen.frame", frames, lambda r: frame_ext_id(r) in got, at))
+
+    counts = {r["frame_id"]: r["n"] for r in all_rows(
+        sp, "SELECT frame_id, count(*) AS n FROM elements WHERE {after} GROUP BY frame_id", key="frame_id")}
+    got = ledger("screen.elements")
+
+    def elements_ok(f):
+        p = got.get(frame_ext_id(f))
+        return p is not None and p["rows"] == counts.get(f["elements_ref_frame_id"] or f["id"], 0)
+
+    out.append(line("frames", "screen.elements", frames, elements_ok, settle, note="每帧一条，元素的行数也对上"))
+    out.append(line("elements", "screen.elements 的文件", [by_id[i] for i in counts], elements_ok, settle,
+                    weight=lambda f: counts[f["id"]], note="按帧对：那一帧的元素行数；缺的是帧的编号"))
+
+    chunks = all_rows(sp, "SELECT id, file_path, (SELECT count(*) FROM frames f WHERE f.video_chunk_id = c.id) AS n"
+                          " FROM video_chunks c WHERE c.{after}")
+    got = ledger("screen.video")
+    failed = [c["id"] for c in chunks if not c["n"]]
+    out.append(line("video_chunks", "screen.video", [c for c in chunks if c["n"]],
+                    lambda c: os.path.basename(c["file_path"]).removesuffix(".mp4") in got, always,
+                    note=f"没帧指向的段（压失败留下的，不搬）：{failed}" if failed else ""))
+
+    events = all_rows(sp, "SELECT id, timestamp, event_type FROM ui_events WHERE {after}")
+    got = ledger("screen.ui_event")
+    out.append(line("ui_events", "screen.ui_event", events,
+                    lambda r: f"{r['event_type']}-{(at(r) - _EPOCH) // timedelta(microseconds=1)}" in got, settle))
+
+    runs = {r["id"]: r for r in all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp"
+                                              " FROM semantic_runs WHERE {after}")}
+    got = ledger("screen.semantic_run")
+    out.append(line("semantic_runs", "screen.semantic_run", list(runs.values()), lambda r: r["fp"] in got, at))
+    per_run = [{**runs[r["run_id"]], "run_id": r["run_id"], "n": r["n"]} for r in all_rows(
+        sp, "SELECT run_id, count(*) AS n FROM semantic_run_items WHERE {after} GROUP BY run_id", key="run_id")]
+    out.append(line("semantic_run_items", "screen.semantic_run 的 items", per_run,
+                    lambda r: r["fp"] in got and len(got[r["fp"]]["items"]) == r["n"], at, key="run_id",
+                    weight=lambda r: r["n"], note="按解析对：那次解析的条目数；缺的是解析的编号"))
+
+    items = {i["id"]: i for i in all_rows(sp, "SELECT id, lower(hex(version_fingerprint)) AS v, kind,"
+                                               " created_at AS timestamp FROM semantic_items WHERE {after}")}
+    got = ledger(*{f"screen.{i['kind']}" for i in items.values()})
+    out.append(line("semantic_items", "screen.<kind>", list(items.values()), lambda r: r["v"] in got, at))
+    assigned = [{**items[r["item_id"]], **r} for r in all_rows(
+        sp, "SELECT item_id, actor_id FROM semantic_item_actors WHERE {after}", key="item_id") if r["item_id"] in items]
+    out.append(line("semantic_item_actors", "条目的 actor_id", assigned,
+                    lambda r: got.get(r["v"], {}).get("actor_id") == r["actor_id"], at, key="item_id"))
+    named = {(p.get("actor_id"), p.get("actor_name"), p.get("actor")) for p in got.values()}
+    actors = all_rows(sp, "SELECT id, name FROM semantic_actors WHERE {after}")
+    out.append(line("semantic_actors", "条目的 actor_name", actors,
+                    lambda a: any(x[:2] == (a["id"], a["name"]) for x in named), always))
+    aliases = all_rows(sp, "SELECT id, actor_id, observed_label FROM semantic_actor_aliases WHERE {after}")
+    out.append(line("semantic_actor_aliases", "条目的 actor（原样的叫法）", aliases,
+                    lambda a: any((x[0], x[2]) == (a["actor_id"], a["observed_label"]) for x in named), always))
+
+    layouts = all_rows(sp, "SELECT id, timestamp FROM display_layout WHERE {after}")
+    got = ledger("screen.display_layout")
+    out.append(line("display_layout", "screen.display_layout", layouts, lambda r: str(t_ms(r)) in got, at))
+
+    # 帧的图：截下 JPEG_AFTER 以后，每一帧都该取得到（自己带着图，或者在搬进来的 MP4 段里）；Screenpipe 扣下截图的帧没有图
+    no_image = conn.execute(
+        "SELECT r.ext_id FROM records r WHERE r.source_id = %s AND r.kind = 'screen.frame' AND r.t_event < %s"
+        " AND r.payload->>'width' IS NOT NULL AND NOT r.gone"
+        " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
+        "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
+        " AND NOT EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original')"
+        " AND NOT EXISTS (SELECT 1 FROM screen_frame_video v WHERE v.source_id = r.source_id AND v.frame_ext_id = r.ext_id)"
+        " ORDER BY r.t_event", (SOURCE, due - JPEG_AFTER)).fetchall()
+    out.append({"table": "（帧的图）", "kind": "screen.frame 的 JPEG 或 screen.video", "screenpipe": None, "ledger": None,
+                "missing": [r["ext_id"] for r in no_image[:20]], "missing_count": len(no_image), "pending": 0,
+                "note": f"截下 {JPEG_AFTER // timedelta(minutes=1)} 分钟以上、取不到图的帧（缺的是 ext_id）"})
+
+    # 其余的表：用户的数据不该有没搬的
+    for t in raw_sql(sp, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name LIMIT 1000"):
+        name = t["name"]
+        if name in MOVED or name in INTERNAL or name.startswith(("_", "sqlite_")) or name.endswith(FTS):
+            continue
+        n = raw_sql(sp, f'SELECT count(*) AS n FROM "{name}" LIMIT 1')[0]["n"]
+        if name not in NOT_PRODUCED:
+            out.append({"table": name, "kind": None, "screenpipe": n, "ledger": 0, "missing": [], "missing_count": 1,
+                        "pending": 0, "note": "新出现的表，还没定搬不搬"})
+        elif n:
+            out.append({"table": name, "kind": None, "screenpipe": n, "ledger": 0, "missing": [], "missing_count": n,
+                        "pending": 0, "note": "有了数据，还没搬"})
+    return out
+
+
+def print_check(items: list[dict]) -> int:
+    """打印对账结果；有缺的返回 1。"""
+    names = [f"{i['table']} → {i['kind']}" if i["kind"] else i["table"] for i in items]
+    width = max(map(len, names))
+    print(f"{'表 → 种类'.ljust(width)}  Screenpipe     总账    缺  还没到时候")
+    for name, i in zip(names, items):
+        n_sp, n_lg = ("" if i[k] is None else i[k] for k in ("screenpipe", "ledger"))
+        print(f"{name.ljust(width)}  {n_sp!s:>10} {n_lg!s:>8} {i['missing_count']:>5} {i['pending']:>10}  {i['note']}")
+        if i["missing"]:
+            print(f"{'':{width}}  缺：{i['missing']}{' …' if i['missing_count'] > len(i['missing']) else ''}")
+    bad = sum(i["missing_count"] for i in items)
+    print("都对上了" if not bad else f"缺 {bad} 项")
+    return 1 if bad else 0
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    sp = httpx.Client(base_url=os.environ.get("SCREENPIPE_URL", "http://127.0.0.1:3030"), timeout=60,
+    sp = httpx.Client(base_url=os.environ.get("SCREENPIPE_URL", "http://127.0.0.1:3030"), timeout=300,
                       headers={"Authorization": f"Bearer {os.environ['SCREENPIPE_TOKEN']}"})
+    if sys.argv[1:] == ["check"]:
+        with psycopg.connect(Settings.from_env().dsn, row_factory=dict_row) as conn:
+            return print_check(check(sp, conn))
     run(sp, Client(os.environ["LOCAL_HELPER_URL"], os.environ["LOCAL_HELPER_TOKEN"]))
     return 0
 

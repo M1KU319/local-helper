@@ -16,10 +16,12 @@ from datetime import datetime, timedelta, timezone
 
 from psycopg import Cursor
 
+from ..ingest import canonical, sha256_hex
 from . import Ctx, Projector
 
 FRAME = "screen.frame"
 SEGMENT = "screen.segment"
+MESSAGE = "screen.message"    # Screenpipe 从对话窗口解析出的一条消息（搬运器发的，见 docs/protocol.md）
 GAP = timedelta(seconds=60)
 BUCKET = timedelta(minutes=10)
 SEGMENTER = "v1"  # 切法改了就改这个：三个投影器的指纹都变，一起清空重放
@@ -54,6 +56,24 @@ class Segment:
         head = {"source_id": self.source_id, "kind": SEGMENT, "ext_id": self.ext_id,
                 "seq": self.frames[0], "t_event": self.t_start}
         return head, "", "\n".join(x for x in (self.app, self.window, self.url, self.text) if x)
+
+
+def indexed(rec: dict) -> bool:
+    """全文和向量收不收这条记录。屏幕帧按片段收，消息去重后收；屏幕来源的其余种类
+    （界面元素、界面事件、解析、对话标题、文档、MP4 段、显示器排布）只留在总账里。"""
+    return rec["kind"] in (FRAME, MESSAGE) or not rec["kind"].startswith("screen.")
+
+
+def message_doc(head: dict) -> tuple[dict, str, str] | None:
+    """一条消息给全文和向量用：（像一条记录的头，标题，正文）。标题是对话的标题，正文是“谁：说了什么”和 App。
+    ext_id 换成“App + 对话 + 谁 + 说了什么”的指纹：Screenpipe 每看一次对话窗口，看得见的消息各记一行，
+    同一句话在总账里有很多条；检索里只留第一次看到的那条（seq、t_event 都是它的）。没有正文的不收。"""
+    p = head["payload"]
+    if not p.get("body"):
+        return None
+    key = sha256_hex(canonical([p.get("app_id"), p.get("conversation"), p.get("actor"), p["body"]]))
+    said = f"{p['actor']}：{p['body']}" if p.get("actor") else p["body"]
+    return {**head, "ext_id": key}, p.get("conversation") or "", "\n".join(x for x in (said, p.get("app") and f"app: {p['app']}") if x)
 
 
 def segments(cur: Cursor, source_id: str, start: datetime) -> list[Segment]:

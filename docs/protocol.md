@@ -120,12 +120,22 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 
 ### Mac 屏幕（由 Mac 上的 Screenpipe 搬运器产生）
 
-| 数据 | source | kind | payload | 文件 |
-|---|---|---|---|---|
-| 一帧屏幕 | `mac:screen` | `screen.frame` | `app`、`window`、`url`、`text`、`text_source`、`display`、`trigger`、`screenpipe_frame_id`、`width`、`height` | 不带（图在 `screen.video` 里）。2026-12-08 22:23 以前的帧带一张 JPEG |
-| 一个 MP4 段 | `mac:screen` | `screen.video` | `video_chunk`（Screenpipe 给这一段的全部字段）、`frames`（每一帧的 `ext_id` 和它是 MP4 的第几帧 `offset_index`） | MP4（`video/mp4`） |
+Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind`，来源都是 `mac:screen`。payload 基本是 Screenpipe 那一行的原样（列名不改，二进制的列写成小写十六进制），另加几项对上别的记录用的字段。
 
-`ext_id`：一帧是“显示器-毫秒时间”，一段是 MP4 的文件名。`screen.frame` 按片段进检索；`screen.video` 不进检索。字段说明见 [screen-capture.md](screen-capture.md)。
+| 数据（Screenpipe 的表） | kind | ext_id | t_event | payload | 文件 |
+|---|---|---|---|---|---|
+| 一帧屏幕（`frames`） | `screen.frame` | 显示器-毫秒时间 | 截图时间 | `app`、`window`、`url`、`text`、`text_source`、`display`、`trigger`、`screenpipe_frame_id`、`width`、`height` | 平时不带（图在 `screen.video` 里）。截下 70 分钟还没压进 MP4 的，再发一版带 JPEG。2026-12-08 22:23 以前的帧带一张 JPEG |
+| 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id` 和它是 MP4 的第几帧 `offset_index`） | MP4（`video/mp4`） |
+| 一帧的界面元素和其余的列（`elements`，`frames` 里 `screen.frame` 没带的列） | `screen.elements` | 同一帧的 ext_id | 截图时间 | `screenpipe_frame_id`、`elements_frame_id`（元素是哪一帧的）、`rows`（几个元素）、`focused`、`document_path`、`semantic_run_id` | 这一帧的元素：`elements` 表的行原样排成 JSON 数组、zstd 压缩（`application/zstd`）。没有元素的帧不带 |
+| 一个界面事件（`ui_events`） | `screen.ui_event` | 事件类型-微秒时间，如 `click-1796763606000001` | 事件时间 | `ui_events` 的一行，另加 `frame_ext_id`（对上的那一帧） | |
+| 一次解析（`semantic_runs`、`semantic_run_items`） | `screen.semantic_run` | `input_fingerprint` | 解析时间 | 这一行，另加 `items`（解析出的条目，按顺序：`local_id`、`item`（条目的 ext_id）、`kind`、`parent_local_id`、`sort_order`、`source_node_ids`）、最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`） | |
+| 解析出的一条（`semantic_items`，说话人并进来：`semantic_item_actors`、`semantic_actors`、`semantic_actor_aliases`） | `screen.message`、`screen.conversation`、`screen.document`（Screenpipe 的 `kind` 前面加 `screen.`） | `version_fingerprint` | Screenpipe 第一次解析出它的时间（`created_at`） | 这一行（`metadata_json` 解开成 `metadata`），另加：第一次出现的那次解析（`run_id`、`local_id`、`parent_local_id`、`sort_order`、`app_id`、`parser_id`、`app_version`，上一级是对话时对话的标题 `conversation`）、那次解析最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`）、说话人（`actor` 是原样的叫法，`actor_id`、`actor_name` 是 Screenpipe 认定的人） | |
+| 显示器排布（`display_layout`） | `screen.display_layout` | 毫秒时间 | 那一刻 | `id`、`timestamp`、`reason`、`layout`（`layout_json` 解开） | |
+
+- `screen.frame` 按片段进检索；`screen.message` 进检索（关键词和按意思），同一个 App、同一个对话里同一个人说的同一段话只进一次，留第一次看到的那条：Screenpipe 每看一次对话窗口，看得见的消息各记一行。其余种类只留在总账里。
+- `screen.ui_event` 的 `element_value`：切 App、切窗口那一刻焦点输入框里的字（键盘、剪贴板不记，这一列照样有）。`text_content` 也照搬。
+- 消息没有说出来的时间（Screenpipe 的 `occurred_at` 是空的），`t_event` 是第一次在屏幕上看到它的时间。
+- 字段说明、每类多大见 [screen-capture.md](screen-capture.md)。
 
 ### 新增一种数据
 

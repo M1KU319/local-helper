@@ -93,7 +93,7 @@ def build(http: httpx.Client) -> MCPServer:
         q: Annotated[str, Field(description="要找的词或一句话，中英文都行")],
         start: Time = None,
         end: Time = None,
-        kind: Annotated[str | None, Field(description="只找这些种类，逗号分隔，如 screen.segment（屏幕）、email、note")] = None,
+        kind: Annotated[str | None, Field(description="只找这些种类，逗号分隔，如 screen.segment（屏幕）、screen.message（对话消息）、email、note")] = None,
         source: Annotated[str | None, Field(description="只找这个来源，如 mac:screen")] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 20,
     ) -> str:
@@ -102,6 +102,8 @@ def build(http: httpx.Client) -> MCPServer:
         屏幕上的字按片段找（kind 是 screen.segment，一段是同一个窗口里连续的几帧，最长 10 分钟）；
         模型看截图给每段写的描述另成一条（kind 是 screen.description）。两种都有：t_event 到 t_end 是这段的起止时间，
         app、window、url、这段里每一帧的 seq（frames），和这段的描述 description（what 一句话、details 细节、entities 专有名词）。
+        聊天类 App（现在是 Claude）窗口里的每条消息另成一条（kind 是 screen.message）：title 是对话的标题，
+        正文是“谁：说了什么”（[user] 是用户自己），t_event 是第一次在屏幕上看到它的时间；全文用 get_record 看。
         必须有关键词；只想知道某段时间在干什么，用 screen_timeline。"""
         return get("/v1/search", q=q, kind=kind, source=source, limit=limit, **{"from": start, "to": end})
 

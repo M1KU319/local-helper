@@ -112,7 +112,7 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 
 - 同一画面：1920×1080 是 286 KB，2560×1440 是 490 KB，大 1.7 倍。画面不动时 2560 的 JPEG 按 322 × 1.7 ≈ 550 KB 估。
 - `~/.screenpipe` 在 21:06 共 22 MB：数据库 10.6 MB（其中 WAL 2.9 MB）、还没压的 JPEG 10.3 MB（34 张）、MP4 1.1 MB（2 段）。
-  数据库每帧约 60–65 KB（不算 WAL），`media` 模式下一直留着。
+  数据库每帧约 60–65 KB（不算 WAL）。2026-12-09 起它也只留 7 天（`--retention-mode all`）。
 - 22:23 以前搬的帧，文件库里存的是每帧的 JPEG（上表的 JPEG 数）。
 
 按每天 10 小时，一年 ×365（2560×1440，最高画质，现在的设置；MP4 每帧按下一小节实测的约 60 KB）：
@@ -121,7 +121,8 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 |---|---|---|
 | 文件库（MP4 段，长期） | 1,180 帧 × 60 KB ≈ 71 MB/天，约 26 GB/年 | 5,200 帧 × 60 KB ≈ 0.31 GB/天，约 114 GB/年 |
 | Screenpipe 的图（JPEG 压完就删，MP4 留 7 天） | 约 0.5 GB 封顶 | 约 2.2 GB 封顶 |
-| Screenpipe 数据库（一直留） | 1,180 × 65 KB ≈ 77 MB/天，约 28 GB/年 | 5,200 × 65 KB ≈ 0.34 GB/天，约 120 GB/年 |
+| Screenpipe 数据库（留 7 天） | 77 MB/天 × 7 ≈ 0.54 GB 封顶 | 0.34 GB/天 × 7 ≈ 2.4 GB 封顶 |
+| 总账里帧以外的数据（界面元素、事件、消息等，见下面“其余数据”一小节） | 约 34 MB/天，约 12 GB/年（12-08 实测折算，没分开量） | 同左 |
 | 对照：文件库存每帧 JPEG（22:23 以前的做法） | 1,180 × 550 KB ≈ 0.65 GB/天，约 240 GB/年 | 5,200 × 498 KB ≈ 2.6 GB/天，约 0.95 TB/年 |
 
 - 21:09–21:17 的 64 帧里 1 帧被扣下截图只存字（设了不录的窗口后才有，见下面“隐私”）。
@@ -217,11 +218,63 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 | 21:10 Claude（82 帧） | 在 Claude 中创建每日新闻概要定时任务并手动触发首次运行 | 对 |
 | 22:30 Claude（MP4 取的图） | 在 Claude 中查看看图描述调研结果和截图改存 MP4 进度 | 对；细节「1920 宽每段约 2.7 秒」错，屏幕上是每张 2.7 秒 |
 
+### Screenpipe 库里的其余数据：清点和搬运（2026-12-09）
+
+**怎么读**：只能走 Screenpipe 的 `/raw_sql`（只发 SELECT）。它独占锁着库，别的进程只读打开也报 `database is locked`；
+帧的文字、界面元素、界面事件和解析出的条目的大列存在它自己的 Parquet 文件里（`storage/<编号>/payloads`），只有它的接口解得开。
+
+**清点**（12-09 01:17，12-08 20:26 起的全部）：
+
+| 表 | 行数 | 搬成 |
+|---|---|---|
+| `frames` | 952 | `screen.frame`（以前就搬）；没搬的列（`focused`、`document_path`、`semantic_run_id`）进 `screen.elements` |
+| `video_chunks` | 17 | `screen.video`（以前就搬） |
+| `elements` | 213,443 | `screen.elements`：每帧一条，元素存成一个文件 |
+| `ui_events` | 805 | `screen.ui_event`：点击、滚动、切 App、切窗口 |
+| `semantic_runs` / `semantic_run_items` | 650 / 2,200 | `screen.semantic_run`：一次解析一条，条目列在里面 |
+| `semantic_items` | 1,652（消息 1,549、文档 97、对话 6） | `screen.message`、`screen.document`、`screen.conversation` |
+| `semantic_item_actors` / `semantic_actors` / `semantic_actor_aliases` | 1,549 / 11 / 11 | 并进条目的 `actor_id`、`actor_name` |
+| `display_layout` | 3 | `screen.display_layout` |
+| 录音、会议、记忆、管道、活动、标签、星标等 21 张 | 0 | 不产生（不录音、没开管道、没用它的界面）；对账时有了行就报 |
+| `frame_payloads`、`payload_files`、`_bulk_*`、`_privacy_*`、迁移记录、全文索引（`*_fts*`）等 | — | Screenpipe 自己的账，不搬 |
+
+- `frames` 里的 `full_text`、`text_json`（识别出的字和位置）、`accessibility_tree_json`（界面树）在 Parquet 里，`/raw_sql` 不给；
+  它们拆成了 `elements` 的行（`ocr` 的块、`accessibility` 的节点），搬元素就搬全了。“混合”帧（`text_source: hybrid`，72 帧）
+  `screen.frame` 的字只有读出来的那部分，识别出的字在元素文件里。
+- `semantic_*` 是 Screenpipe 从窗口里解析出的结构：现在只解析 Claude 的对话窗口（消息、对话标题、输入框）和 Obsidian 当前的笔记。
+  消息没有时间（`occurred_at` 空），身份按“这次解析里的第几条”（`ephemeral`）：每看一次窗口，看得见的消息各记一行。1,549 行里不同的消息 391 条，平均每条记了 4 次。
+- 界面元素、界面事件在帧之后才写进 Screenpipe（元素另一个事务写，事件对上的帧后补），搬运器等截下 2 分钟再搬。
+  Screenpipe 对界面没变的帧不另存元素，指向前一帧（`elements_ref_frame_id`）：这种帧的元素文件和那一帧一模一样，文件库只存一份。
+
+**每类多少**（12-08 20:26–24:00，3.6 小时；按每天 10 小时 ×2.8，一年 ×365）：
+
+| 种类 | 3.6 小时 | 每天 | 一年 |
+|---|---|---|---|
+| `screen.elements` | 790 条（19.5 万个元素），文件 733 个共 7.3 MB（每帧约 10 KB；49 帧和前一帧共用） | 2,200 条，21 MB | 80 万条，7.6 GB |
+| `screen.ui_event` | 559 条，0.5 MB | 1,570 条，1.4 MB | 57 万条，0.5 GB |
+| `screen.semantic_run` | 597 条，0.73 MB | 1,670 条，2 MB | 61 万条，0.75 GB |
+| `screen.message` | 1,480 条，3.3 MB | 4,140 条，9.2 MB | 151 万条，3.4 GB |
+| `screen.document`、`screen.conversation`、`screen.display_layout` | 84 条，0.11 MB | 240 条，0.3 MB | 9 万条，0.1 GB |
+| 合计 | 12 MB | 34 MB | 12 GB |
+
+- 字节数是 payload 的 JSON 加文件。消息的量看用多少聊天类 App：这 3.6 小时大半在 Claude 里。
+- 对照：同一时段 `screen.frame` 790 条 7 MB，MP4 段 16 个 45 MB。
+
+**截图多久压进 MP4**（12-08 22:11 打开压缩以后的 392 帧，按 MP4 文件名里压的时刻算）：中位数 13.7 分钟，90% 在 51 分钟内，最长 64.5 分钟；
+超过 30 分钟的 85 帧（22%），超过 60 分钟的 8 帧（锁屏期间）。源码里的规矩：放满 10 分钟起压，不够 25 张的零头最多等 1 小时，5 分钟查一次；锁屏、睡眠时不压。
+所以搬运器给截下 70 分钟还是 JPEG 的帧补发 JPEG：没锁屏时一帧都不会走到这一步，锁屏、压失败时图不会丢。
+定成 30 分钟的话，22% 的帧要多存一张约 500 KB 的 JPEG（MP4 里每帧约 60 KB），存图的量变成约 2.8 倍。
+12-09 01:15 查：总账里截下 70 分钟以上、取不到图的帧 0 个（另有 35 帧是 Screenpipe 扣下了截图，本来就没有图）。
+
 ## 二、要做的东西
 
 ### 记录格式
 
-搬运器发两种记录。Screenpipe 的每一帧发成一条 `screen.frame`，不带图：
+Screenpipe 库里用户的数据全部搬进总账，种类和字段见 [protocol.md](protocol.md) 的“Mac 屏幕”一节：
+`screen.frame`、`screen.video`（下面细说），`screen.elements`、`screen.ui_event`、`screen.semantic_run`、`screen.message`、
+`screen.conversation`、`screen.document`、`screen.display_layout`（清点和每类多少见第一节“其余数据”一小节）。
+
+Screenpipe 的每一帧发成一条 `screen.frame`，不带图：
 
 ```json
 {
@@ -246,6 +299,7 @@ MP4 合计 1.12 MB（每帧 16 KB），小 19 倍。每 25 帧有一张完整的
 - `width`、`height`：截图的像素尺寸。截图还是 JPEG 时读 JPEG 文件头；搬的时候已经压进 MP4（搬运器停过 10 分钟以上）时读 MP4 的。
 - Screenpipe 扣下了截图的帧（见下面“隐私”）只记字：`width`、`height` 为 `null`，也不在任何 MP4 段里。
 - 2026-12-08 22:23 以前搬的帧自己带着图（`blobs` 里一张 JPEG；20:14–20:22 试跑的 94 帧是 WebP）。
+- 截下 70 分钟还没压进 MP4 的帧（锁屏、睡眠时 Screenpipe 不压，或者压失败），搬运器再发一版，payload 不变，`blobs` 里一张 JPEG。
 - Screenpipe 不记 bundle id，记录里就没有。
 - iPhone 上自己截的图还是用 `screenshot`（见 [protocol.md](protocol.md)），每张单独建索引；
   `screen.frame` 是自动连拍，按片段建索引。
@@ -285,19 +339,30 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - 什么时候截：切换 App、点击、打字停下、画面变了时截一张；画面不动时插电情况下每 30 秒补一张。
 - 文字：先从 App 里直接读（辅助功能接口），读不到再用识别（中文 + 英文）。
 - 记下 App、窗口标题、浏览器网址，截图先存成原尺寸 JPEG（2560×1440，质量 80），其余存 SQLite + Parquet。
-- JPEG 放满 10 分钟后压进 MP4 段（HEVC，最高画质），压完删 JPEG，做法和实测见第一节。MP4 只留 7 天，长期那一份在 local-helper 文件库。
+- JPEG 放满 10 分钟后压进 MP4 段（HEVC，最高画质），压完删 JPEG，做法和实测见第一节。
+- 只留 7 天（`--retention-days 7 --retention-mode all`，2026-12-09 起）：7 天以前的帧、界面元素、界面事件、MP4、JPEG 全删，解析出的条目跟着帧删，显示器排布留最新的一条。长期那一份在 local-helper 的总账和文件库。
 - 本机接口 `http://127.0.0.1:3030`，要令牌（`screenpipe auth token`）。
 
-**搬运器**（`collectors/screenpipe.py`）：每 30 秒问一次 Screenpipe（`/raw_sql`）：
+**搬运器**（`collectors/screenpipe.py`）：每 30 秒问一次 Screenpipe（`/raw_sql`，只发 SELECT），每张表各记各的进度：
 
 - 新帧（`frames` 表里编号更大的）：取文字（`/frames/{编号}/context`），截图还是 JPEG 时取来（`/frames/{编号}`）只读宽高，发 `screen.frame`。
 - 写完的 MP4 段（`video_chunks` 表里编号更大、有帧指向的）：取 MP4（`/frames/preview-media/{段编号}`）和段里每一帧是第几帧，发 `screen.video`。
   没帧指向、后面又有写完的段，是 Screenpipe 压失败留下的，跳过并在日志里记一句。
-- 书签（搬到第几帧、第几段）存在服务器上，和记录同时生效；Screenpipe 或服务器不在时等下一轮再搬。
+- 截下 70 分钟还是 JPEG 的帧：取 JPEG，同一帧再发一版 `screen.frame`。
+- 截下 2 分钟的帧：取它的界面元素（自己的，或者它指向的那一帧的），发 `screen.elements`。
+- 界面事件（截下 2 分钟后）、解析、解析出的条目、显示器排布：按编号一批一批发。
+- 书签（每张表搬到 Screenpipe 的第几行：`frame_id`、`video_chunk_id`、`jpeg_frame_id`、`elements_frame_id`、`ui_event_id`、
+  `semantic_run_id`、`semantic_item_id`、`display_layout_id`）存在服务器上，和记录同时生效；Screenpipe 或服务器不在时等下一轮再搬。
+  新加一项从 0 开始，第一次运行时把 Screenpipe 里还有的旧行全部补搬。只往后读，不碰 7 天以前的行。
+- 编号和时间偶尔不同序：等 2 分钟、70 分钟的那几张表，碰到一行还没到时候就停在它前面，不跳过。
 - 已经压进 MP4 的帧不向 Screenpipe 要图：它从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数。
 
+**对账**：`.venv/bin/python -m dotenv -f .env run -- .venv/bin/python -m collectors.screenpipe check`。逐表比较 Screenpipe 库里到了该搬的时候的行
+和总账里的记录（当前版本），列出缺的；界面元素按帧对行数，解析的条目按解析对条数；另查截下 70 分钟以上、取不到图的帧；
+其余的表有了数据、或者出现没归类的新表，也报出来。都对上打印“都对上了”，否则退出码 1。
+
 **读图**：`GET /v1/frames/{seq}/image`（读令牌）。帧自己带着图（22:23 以前的）就原样给；否则从它所在的 MP4 段里用 ffmpeg 取出那一帧，给 JPEG。
-刚截的帧还没压进 MP4（10 分钟到 1 小时）、或者截图被扣下了：404。`/v1/records/{seq}` 里屏幕帧另有 `video`：所在的段（`seq`、`ext_id`、MP4 的指纹）和第几帧。
+刚截的帧还没压进 MP4（10 分钟到 70 分钟）、或者截图被扣下了：404。`/v1/records/{seq}` 里屏幕帧另有 `video`：所在的段（`seq`、`ext_id`、MP4 的指纹）和第几帧。
 
 **隐私**：Screenpipe 自带下面这些开关（`screenpipe record --help`）。
 
@@ -311,7 +376,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 | `--disable-keyboard-capture`、`--disable-clipboard-capture` | 不存按键、打字、剪贴板事件 | 开（见下面第三条） |
 | `--pause-on-drm-content` | 看 Netflix 这类受保护的内容时暂停 | 关 |
 | `--schedule-rule` | 只在某些时段录 | 没设（全天录） |
-| `--retention-days`、`--retention-mode` | 过 N 天删 Screenpipe 自己的旧数据 | 7 天，`media`（只删图） |
+| `--retention-days`、`--retention-mode` | 过 N 天删 Screenpipe 自己的旧数据 | 7 天，`all`（全删；2026-12-08 起是 `media` 只删图，12-09 改） |
 | `screenpipe vault` | 把 Screenpipe 的数据加密锁起来 | 没开 |
 
 - 不录的 App 在前台时不截图；在后台时，它的窗口不进截图。截图那一刻画面正在变，Screenpipe 会扣下这张图只存字，
@@ -320,6 +385,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
   它开着时截的一张图里没有它的窗口。不录时它不写日志（只在调试级别写）。
 - 关了打字和剪贴板记录后，`ui_events` 里只有点击、滚动、切 App、切窗口（2026-12-08 22:20 查：186 条，没有按键、打字、剪贴板）。
   但切 App、切窗口时会记下当时焦点输入框里的内容（`element_value`）；输入框里已经打出来的字也在屏幕上，照样进帧的文字和 `elements`。
+  这一列原样搬进 `screen.ui_event`，不进检索（12-09 查：714 个事件里 40 个有 `element_value`，都是切 App、切窗口和少数点击）。
 
 暂停：停掉 `com.screenpipe.agent`（命令见 mac.md 第 7 步）。
 
@@ -442,7 +508,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 ### 5. 删除规则（服务器）
 
-- Screenpipe 那一份图（JPEG 压完就删，MP4 段）只留 7 天（`--retention-days 7 --retention-mode media`，已配）。它的数据库一直留着，量见第一节 Mac 实测。
+- Screenpipe 那边全部只留 7 天（`--retention-days 7 --retention-mode all`，2026-12-09 起）：帧、界面元素、界面事件、解析、图都删。删以前搬运器都已搬进总账（对账见第二节第 1 条）。
 - local-helper 这边可以设：某些 App 的截图过 N 天删掉图片只留文字；删掉某一段时间。
 - 总账只增不改，所以“删除”是追加一条删除记录，再删掉对应的图片文件；投影器看到后把相关的索引也删掉。
 
@@ -454,4 +520,5 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 4. 截图长期只存 Screenpipe 压好的 MP4 段，读图从 MP4 里取帧。**已完成（2026-12-08）**，实测见第一节最后一小节。
 5. 看图描述：每段一条，接 Windows 的 Qwen 原版档。**已完成（2026-12-08）**，实测见第一节最后一小节。
 6. 每小时、每天的总结。**代码和测试已完成（2026-12-09）**，见第二节第 4 条；正式库上还没跑（Windows 那台关机加装显卡）。
-7. 删除规则。
+7. Screenpipe 库里其余的数据（界面元素、界面事件、解析出的对话和文档、显示器排布）搬进总账，对账对平后 Screenpipe 全部只留 7 天。**已完成（2026-12-09）**，见第一节“其余数据”一小节。
+8. 删除规则。

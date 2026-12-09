@@ -3,6 +3,7 @@
 屏幕帧（screen.frame）不一帧一帧建，按片段建（kind 写 screen.segment，见 screen.py）；
 片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
 每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py），算在它起点所在的 10 分钟里。
+Screenpipe 解析出的消息（screen.message）同一句话只建一次（screen.message_doc）；屏幕来源的其余种类不建（screen.indexed）。
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ SCREEN_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY] 
 
 class SearchProjector(Projector):
     name = "search"
-    version = 3
+    version = 4
     tables = ("search_docs",)
 
     def __init__(self) -> None:
@@ -29,9 +30,15 @@ class SearchProjector(Projector):
     def fingerprint(self, ctx: Ctx) -> str:
         return f"screen={screen.SEGMENTER}"
 
+    def wants(self, rec: dict) -> bool:
+        return screen.indexed(rec)
+
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         if rec["kind"] == screen.FRAME:
             self._screen.add_versions(cur, seqs)
+            return
+        if rec["kind"] == screen.MESSAGE:
+            cur.execute("DELETE FROM search_docs WHERE kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
             return
         cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = %s AND ext_id = %s",
                     (rec["source_id"], rec["kind"], rec["ext_id"]))
@@ -39,6 +46,12 @@ class SearchProjector(Projector):
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         if head["kind"] == screen.FRAME:
             self._screen.add(head)
+            return
+        if head["kind"] == screen.MESSAGE:
+            doc = screen.message_doc(head)
+            if doc and not cur.execute("SELECT 1 FROM search_docs WHERE source_id = %s AND kind = %s AND ext_id = %s",
+                                       (head["source_id"], screen.MESSAGE, doc[0]["ext_id"])).fetchone():
+                self._insert(cur, *doc)
             return
         tv = text_of(head, ctx.get_blob)
         if tv:

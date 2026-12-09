@@ -10,6 +10,7 @@
 屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）；
 片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
 每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py）。
+Screenpipe 解析出的消息（screen.message）同一句话只算一次（screen.message_doc）；屏幕来源的其余种类不算（screen.indexed）。
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
 
 class VectorProjector(Projector):
     name = "vectors"
-    version = 3
+    version = 4
     tables = ("chunks",)
     batch_size = 100  # 调模型慢：一批少一点，模型中途断了，白算的也少
 
@@ -71,9 +72,16 @@ class VectorProjector(Projector):
         cur.execute(f"ALTER TABLE chunks ALTER COLUMN embedding TYPE vector({dim})")
         cur.execute("CREATE INDEX chunks_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)")
 
+    def wants(self, rec: dict) -> bool:
+        return screen.indexed(rec)
+
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         if rec["kind"] == screen.FRAME:
             self._screen.add_versions(cur, seqs)
+            return
+        if rec["kind"] == screen.MESSAGE:
+            self._pending = {k: v for k, v in self._pending.items() if v[0]["seq"] not in seqs}
+            cur.execute("DELETE FROM chunks WHERE kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
             return
         key = (rec["source_id"], rec["kind"], rec["ext_id"])
         self._pending.pop(key, None)
@@ -82,6 +90,13 @@ class VectorProjector(Projector):
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         if head["kind"] == screen.FRAME:
             self._screen.add(head)
+            return
+        if head["kind"] == screen.MESSAGE:
+            doc = screen.message_doc(head)
+            key = doc and (head["source_id"], screen.MESSAGE, doc[0]["ext_id"])
+            if doc and key not in self._pending and not cur.execute(
+                    "SELECT 1 FROM chunks WHERE source_id = %s AND kind = %s AND ext_id = %s LIMIT 1", key).fetchone():
+                self._add(ctx, *doc)
             return
         tv = text_of(head, ctx.get_blob)
         if tv:

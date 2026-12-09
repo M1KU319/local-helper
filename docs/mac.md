@@ -35,7 +35,7 @@ cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
-python -m pytest -q                 # 应该是 39 passed（测试要用 ffmpeg，第 7 步装）
+python -m pytest -q                 # 应该是 89 passed（测试要用 ffmpeg，第 7 步装）
 ```
 
 **4. 写设置文件**
@@ -103,7 +103,7 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 **7. 屏幕记录：Screenpipe**
 
 截图、去掉没变的、识别文字都交给 [Screenpipe](https://github.com/screenpipe/screenpipe)（命令行版）。
-local-helper 这边只有一个很薄的搬运器（`collectors/screenpipe.py`），把 Screenpipe 记下的每一帧搬进总账。
+local-helper 这边只有一个很薄的搬运器（`collectors/screenpipe.py`），把 Screenpipe 库里用户的数据（帧、MP4 段、界面元素、界面事件、解析出的对话和文档）搬进总账。Screenpipe 只留 7 天，总账一直留。
 
 - 版本：命令行版 0.4.58，来自官方仓库的发布页 `cli-latest`（`screenpipe-0.4.58-aarch64-apple-darwin.tar.gz`，
   SHA-256 和 GitHub 上标的一致，Developer ID 签名 `URFF7QHPUR`）。Homebrew 里的 screenpipe 是 0.2.13，已停用。
@@ -117,7 +117,7 @@ mkdir -p ~/.local/screenpipe && curl -L https://github.com/screenpipe/screenpipe
 # Screenpipe 在自己旁边找 ffmpeg；找不到会自己去网上下载，所以指向 Homebrew 的
 ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/homebrew/bin/ffprobe ~/.local/screenpipe/bin/ffprobe
 # 用它自带的命令装成 LaunchAgent（写 ~/Library/LaunchAgents/com.screenpipe.agent.plist 并启动）；改参数就再运行一次这条
-~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode media --ignored-windows Passwords:: --ignored-windows Keychain::"
+~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain::"
 ```
 
 | 参数 | 作用 |
@@ -125,7 +125,7 @@ ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/ho
 | `--disable-audio`、`--disable-telemetry` | 只录屏幕，不录音；不发统计 |
 | `--language chinese --language english` | 识别中文和英文 |
 | `--video-quality max` | 截图按屏幕原尺寸存（2560×1440），压 MP4 用最高画质（HEVC `-q:v 85`）。默认 `balanced` 会缩到宽 1920 |
-| `--retention-days 7 --retention-mode media` | Screenpipe 自己的图（MP4 段）只留 7 天（给搬运器补传的余量），过期删图；数据库里的字和时间线不删 |
+| `--retention-days 7 --retention-mode all` | Screenpipe 那边全部只留 7 天：帧、字、界面元素、界面事件、解析、图都删（7 天是给搬运器补传的余量）。取值有 `media`（只删图）、`lean`（再删界面元素、界面事件）、`all`。2026-12-09 对账对平后从 `media` 改成 `all` |
 | `--ignored-windows Passwords::`、`Keychain::` | 不录“密码”App 和“钥匙串访问”。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
 
 - JPEG 压进 MP4（snapshot compaction）开着：截图放满 10 分钟后压成 MP4 段，删掉 JPEG，搬运器把 MP4 段搬进文件库。
@@ -137,8 +137,10 @@ ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/ho
 - 设了不录的窗口后，截图那一刻画面正在变，Screenpipe 会扣下这张截图，只存字（日志里是 `window-filtered screenshot withheld`）。
   搬运器把这种帧照样搬进总账，只是没有图。
 - `/Applications` 里没有第三方密码管理器。装了 1Password、Bitwarden 等，就照样加一个 `--ignored-windows 名字::`。
-- 确认生效：日志里有 `Starting vision recording for monitor 3 (2560x1440)` 和 `local retention auto-enabled (7 days, mode=Media)`；
-  `curl -H "Authorization: Bearer $SCREENPIPE_TOKEN" http://127.0.0.1:3030/retention/status` 返回 `"enabled":true,"retention_days":7`。
+- 确认生效：日志里有 `Starting vision recording for monitor 3 (2560x1440)` 和 `local retention auto-enabled (7 days, mode=All)`；
+  `curl -H "Authorization: Bearer $SCREENPIPE_TOKEN" http://127.0.0.1:3030/retention/status` 返回 `"enabled":true,"retention_days":7,"mode":"all"`。
+  保留天数和方式不写进 `store.bin`：每次启动时按命令行参数设（启动 5 秒后它自己调 `/retention/configure`），改参数重装就生效。
+- 改保留方式之前先对账（`python -m collectors.screenpipe check`，见 [screen-capture.md](screen-capture.md) 第二节第 1 条），每张表都不缺再改。
 
 把 Screenpipe 本机接口的令牌和 local-helper 的写令牌加到 `.env` 末尾，再装第 6 步的搬运器：
 
@@ -164,7 +166,7 @@ SCREENPIPE_TOKEN=...
 |---|---|
 | `~/.screenpipe/data/data/<日期>/<毫秒>_m<显示器>.jpg` | 刚截的图（JPEG，2560×1440，质量 80），压进 MP4 后删 |
 | `~/.screenpipe/data/data/<日期>/compact_monitor_<显示器>_<毫秒>.mp4` | MP4 段（HEVC，一段 25–100 帧），7 天后删 |
-| `~/.screenpipe/storage/<编号>/index.sqlite` 和 `payloads/` | 数据库：每帧的时间、App、窗口、网址、文字、界面元素和位置（SQLite + Parquet），一直留着 |
+| `~/.screenpipe/storage/<编号>/index.sqlite` 和 `payloads/` | 数据库：每帧的时间、App、窗口、网址、文字、界面元素和位置、界面事件、解析出的对话（SQLite + Parquet），留 7 天。Screenpipe 运行时独占锁着它，别的程序只读也打不开，只能走它的 `/raw_sql` |
 | `~/.screenpipe/screenpipe.<日期>.0.log` | 日志 |
 
 系统权限（只能自己在“系统设置 → 隐私与安全性”里打开），都给 `/Users/li/.local/screenpipe/bin/screenpipe`：
@@ -196,7 +198,7 @@ local-helper embed-check            # 先读进 .env（第 5 步的两行）
 
 Mac 睡眠时，服务器也跟着停。
 
-- Screenpipe 的截图本来就存在本机（`~/.screenpipe`，留 7 天），搬运器醒来后从书签接着搬，不丢。
+- Screenpipe 的数据本来就存在本机（`~/.screenpipe`，留 7 天），搬运器醒来后从书签接着搬，不丢。
 - 以后的 iPhone App 按协议先把数据存在手机上，服务器回来后再补传。
 - 邮件采集器下次运行时，从上次停下的地方接着收。
 
