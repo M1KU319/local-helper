@@ -14,6 +14,7 @@
 ## 规则
 
 - 总账（`records`）只增不改。原始文件按 SHA-256 存进文件库，同一个文件只存一份。
+- 唯一的例外是用户本人下令彻底删除（`local-helper erase … --execute`，见 [docs/删除.md](docs/删除.md)）：被删的行留编号和时间，内容清空。Claude 这边（指挥和子代理）只跑预演，不加 `--execute`；真删只由用户自己下令。
 - 所有索引都由投影器从总账算出来，随时可以清空重算。改了投影逻辑就升投影器的版本号，会自动重放。
 - 每个读接口都返回 `freshness`：数据截至什么时候。
 - 宁可多记：原始数据全留；去重、描述、总结放在投影器里做。不要“以后再加”，要一开始就记全。
@@ -57,21 +58,22 @@ python -m pytest -q
 | `local_helper/projections/` | 投影器框架和各个投影器 |
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
-| `local_helper/video.py` | 从 MP4 段里取一帧（调 ffmpeg） |
+| `local_helper/video.py` | 从 MP4 段里取一帧、把几帧换成黑帧（调 ffmpeg） |
+| `local_helper/erase.py` | 删除：彻底删除（时间窗 × 条件，窗一直有效，晚到的也补删）和只删图的规则；命令是 `local-helper erase …`，不加 `--execute` 只预演 |
 | `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
 | `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 云端回答 → 换回） |
 | `local_helper/pseudonym.py` | 词典、代号对照、正则、发出前最后一查、边收边换回 |
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
-| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`、推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`）；命令是 `local-helper secretary …` |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）；命令是 `local-helper secretary …` |
 | `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
-| `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile` |
-| `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息 |
+| `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历），先落进手机上的发件箱再传回 Mac |
+| `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息；`collected` 看手机传来的记录收到了什么 |
 | `launchd/` | 接口、投影器、秘书入口、搬运器的 launchd 配置；`launchd/tunnel/` 是 Cloudflare 隧道的模板（还没装） |
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
 | `docs/待办.md` | 接下来做什么，哪些等用户定 |
@@ -84,6 +86,8 @@ python -m pytest -q
 | `docs/秘书接口.md` | 秘书 App 和后台之间的协议：加密层、配对、接口清单、推送、Cloudflare 隧道 |
 | `docs/秘书后台.md` | 秘书后台怎么跑：入口、命令、配置、钥匙、主动提醒的做法、接 Cloudflare 隧道的步骤 |
 | `docs/检查清单.md` | 用户让秘书定时看的事，一行一条。用户自己改，不进 git |
+| `docs/删除.md` | 删除怎么用、删完是什么样、哪些删不掉 |
+| `docs/删除规则.md` | 哪些 App 的截图过几天只删图、留文字。用户自己改，不进 git |
 | `docs/总结/` | 每天一份日记：当天的总结和各小时的总结，由投影器生成，不进 git |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
 | `docs/local-embedding.md` | 接本地向量模型 |
@@ -93,7 +97,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒、推断跟进、心跳；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了，还没装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的）、推断跟进、心跳；能收手机采集的记录；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了；iPhone 版带采集；还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
@@ -102,6 +106,7 @@ python -m pytest -q
 - Mac mini，M4，16 GB 内存，一块 2K（2560×1440）屏。
 - 服务端直接跑在这台 Mac 上：Homebrew 装的 PostgreSQL 18 + pgvector，开机登录时自动启动。
 - 接口用 8090 端口（8080 被别的项目占着）。秘书 App 的入口用 8091。
+- 常驻服务是从这个目录直接跑的。重启它们之前先看 `git status`：`local_helper/`、`collectors/` 下有没提交的改动就不重启，不然会把改到一半的代码装上去。建表脚本升了级：先停服务，再 `local-helper migrate`，再启动。
 - cloudflared 用 Homebrew 装了，没起、没建隧道。另一个项目有自己的 cloudflared 常驻任务（`bid.smarttally.relay.cloudflared`，用它自己目录里的程序），不要碰。
 - 项目放在“桌面”里。现有的常驻任务都用 Homebrew 的 Python 起，它已经有读写这里的权限；换一个新程序来读写这个目录，系统可能弹权限框。
 - iCloud 的“桌面与文稿”同步是关的，Time Machine 没配（2026-12-09 查过）。项目在桌面上：这两样只要打开一样，屏幕录像、钥匙、`.env` 就会跟着出本机；发现被打开了要马上告诉用户。
