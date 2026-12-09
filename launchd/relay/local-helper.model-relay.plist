@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 本机转发：127.0.0.1:18080 → Windows 那台的 8080（docs/模型接口.md）。
+     launchd 替它听端口；每来一个连接，起一个系统自带的 /usr/bin/nc 接过去，连接断了 nc 就退出。
+     nc 是系统程序，不归“本地网络”权限管；常驻的 Python 改连这里，就不会被系统断网。为什么、怎么切换见 docs/mac.md 最后一节。
+     没有占位，原样放进 ~/Library/LaunchAgents。还没装，不在 docs/mac.md 那条“装全部”的命令里。 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local-helper.model-relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/nc</string>
+		<string>192.168.1.169</string>
+		<string>8080</string>
+	</array>
+	<!-- Wait=false：launchd 替它 accept，把连上来的连接当作 nc 的标准输入输出 -->
+	<key>inetdCompatibility</key>
+	<dict>
+		<key>Wait</key>
+		<false/>
+	</dict>
+	<key>Sockets</key>
+	<dict>
+		<key>Listeners</key>
+		<dict>
+			<key>SockNodeName</key>
+			<string>127.0.0.1</string>
+			<key>SockServiceName</key>
+			<string>18080</string>
+			<key>SockFamily</key>
+			<string>IPv4</string>
+			<key>SockType</key>
+			<string>stream</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

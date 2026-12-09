@@ -215,13 +215,78 @@ Mac 睡眠时，服务器也跟着停。
 
 常驻任务（launchd 起的 Python）连局域网里的机器，要过系统的“本地网络”权限：系统设置 → 隐私与安全性 → 本地网络 → Python，要开着。
 
-权限开着也会断，和重启服务无关（2026-12-09 查系统日志，当天四次都对得上）：
+权限开着也会断，和重启服务无关（2026-12-09 查系统日志，当天四次都对得上，合计 171 分钟）：
 
-- 怎么断的：系统收到“有 App 安装或更新”的通知（编译秘书 App 也算）后，重新查一遍各个程序的身份；从这一刻起，内核把常驻 Python 发往 Windows 那台的连接丢掉，日志里是 `No route to host`。
-- 怎么好的：下一次网络变化，管这个权限的系统服务重启，就通了。网络多久变一次不定：12-09 四次分别断了 32、48、31、60 分钟，合计 171 分钟；网络一直不变就一直不通。
-- 每次丢连接时，系统给这个 Python 查出两个身份：签名里的 `Python-…` 和程序包的 `org.python.python`；允许的那一条记在后一个名下。推测是身份对不上造成的，没有证实。
-- 同一个 Python 从终端里起不受影响，所以用 `curl` 或终端里的脚本测得通，不代表常驻任务已经通了。看 `data/logs/projector.log`。
-- 后台的活会自己重试；断着的时候问秘书会报本地模型连不上。根治的办法在 [待办.md](待办.md)。
+- 怎么断的：管这个权限的系统服务 `nesessionmanager` 重算放行规则时卡住：日志里连着 `Will reinstall policies after 2000 milliseconds, retry 1` 到 `retry 5`，之后不再试。从这一刻起，内核把常驻 Python 发往 Windows 那台的连接丢掉（`tcp drop outgoing … reason: NECP`），程序里是 `No route to host`。12-09 它重算了 6 次，6 次都卡住。
+- 什么时候重算：系统收到“有 App 安装或更新”的通知（编译秘书 App 也算，编译完 1 秒内开始）；或者某些网络变化（06:57 那次没装 App，是配对设备用的隧道网卡 utun8 被拆掉）。
+- 怎么好的：`nesessionmanager` 闲下来会退出；下一次网络变化把它重新拉起来，这次不重算，就通了。网络不变就一直不通：四次分别断了 32、48、31、60 分钟，最后一次之前网络 6 小时没变过。断着时后台的活自己重试，问秘书会报本地模型连不上。
+- 只有常驻 Python 被丢。终端里起的程序不归这个权限管（苹果 TN3179）：同一时段终端里起的 Qwen Code 每隔几秒拉起一个 Python（Xcode 带的那个）连 Windows 那台，四段里分别通了 424、908、564、1,081 次，一次没丢。所以用 `curl` 或终端里的脚本测得通，不代表常驻任务通了。
+- Homebrew 的 Python 是临时签名：签名里的名字是 `Python-5555…`（拿程序的 UUID 拼的），程序包的名字是 `org.python.python`，允许的那一条记在后者名下；被丢时系统按进程查出前者、按 UUID 查出后者。苹果说临时签名的程序系统认不准（TN3179）。这可能是 Python 一直好不了的原因，没有证实。
+
+### 根治：常驻任务改连本机的转发（2026-12-09 备好，还没装）
+
+`launchd/relay/local-helper.model-relay.plist`：launchd 在 127.0.0.1:18080 听着，每来一个连接起一个系统自带的 `/usr/bin/nc`，接到 Windows 那台的 8080。`.env` 里的 `LOCAL_HELPER_VISION_URL` 改成 `http://127.0.0.1:18080/v1`，常驻任务自己不再碰局域网。
+
+- nc 是系统程序（签名里有 `Platform identifier`）。这个权限的默认规则只管非系统程序（规则名就叫 `PathRuleDefaultNonSystemIdentifier`），内核按“是不是系统程序”放行；别人报告过苹果自带的 `nc`、`curl` 从 LaunchAgent 连局域网正常，Homebrew 的不行。这台机器上卡住时 nc 通不通还没试过，切换的第 4 步验的就是这个。
+- 不用下载、不用管理员密码、不弹框。
+- 以后升级 Python、重建 `.venv`、编译秘书 App 都不影响。Windows 那台换了地址，改这个文件。
+- 本机任何程序都能经 18080 连到模型接口（这个接口本来就不要密钥，局域网里谁都能连）。nc 不读写文件。
+- 12-09 在本机用假接口试过（只连 127.0.0.1）：一个连接上连发 3 个请求只起一个 nc；流式回复逐条到；3 路同时流式各起一个 nc，互不等；8 MB 的请求体完整；客户端关掉连接 nc 就退出；对面不在时客户端直接报错。
+
+没选的办法：
+
+- 给常驻任务套一个自己签名的小 App（App 起 Python，权限记在 App 名下）：身份对上了，但还归这套放行规则管，卡住时会不会也断，查不到；每次重编还会触发一次重算。
+- 换 python.org 的 Python（`python-3.13.17-macos11.pkg`，71 MB，要管理员密码，重建 `.venv`）：同上，而且和 Homebrew 的 Python 程序包同名。
+- 在系统里放行这个地址（TN3179 的 `AllowedEthernetLocalNetworkAddresses`，要管理员密码、重启）：这个放行也由 `nesessionmanager` 装，卡住时还在不在，查不到。
+- 改 Homebrew 那个 Python 的签名：每次 `brew upgrade` 都被换回去。
+
+### 切换（人在电脑前做，在项目目录里）
+
+1. 装转发，试通。第三行连试 20 次，每次都应在 0.1 秒内（launchd 每个连接都马上起 nc）：
+
+   ```bash
+   cp launchd/relay/local-helper.model-relay.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local-helper.model-relay.plist
+   curl -s http://127.0.0.1:18080/proxy/status
+   for i in $(seq 20); do curl -s -o /dev/null -w '%{time_total}\n' http://127.0.0.1:18080/proxy/status; done
+   ```
+
+   系统会通知有新的后台项目（nc），正常。
+
+2. 造一次断：`(cd app && make mac)`。确认卡住了（有 `retry 1` 到 `retry 5`）：
+
+   ```bash
+   /usr/bin/log show --last 5m --style compact --predicate 'process == "nesessionmanager" AND eventMessage CONTAINS "Will reinstall policies"'
+   ```
+
+   几分钟内 `data/logs/projector.log` 里出现 `No route to host`。
+
+3. 只换投影器。另外两个连 Windows 那台的任务（接口、秘书入口）只在启动时读 `.env`，还直连着：
+
+   ```bash
+   sed -i '' 's#^LOCAL_HELPER_VISION_URL=http://192.168.1.169:8080#LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080#' .env
+   launchctl kickstart -k gui/$(id -u)/local-helper.projector
+   ```
+
+4. 看结果。断还没好，投影器通了就是转发起的作用：
+   - `data/logs/projector.log`：看图描述、总结又成功了。
+   - 内核的记录（“连”是连接，最后一列是错误号；“丢”是被丢）：`nc` 的都是 `连 … 0`；被丢的只有没换的任务；投影器的新进程号（`launchctl print gui/$(id -u)/local-helper.projector | grep pid`）不该出现，它只连本机。
+
+     ```bash
+     /usr/bin/log show --last 10m --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS ":8080] interface: en0"' | awk '/tcp (drop|connect) outgoing/ {k = ($0 ~ /drop/) ? "丢" : "连"; getline; p = match($0, /process: [^ ]+/) ? substr($0, RSTART + 9, RLENGTH - 9) : "?"; e = match($0, / error: [0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) : ""; print k, p, e}' | sort | uniq -c
+     ```
+
+5. 换剩下的：`for s in api secretary; do launchctl kickstart -k gui/$(id -u)/local-helper.$s; done`。它们马上就通，不用等网络变化。搬运器不连 Windows 那台，不用动。
+6. 收尾：`git mv launchd/relay/local-helper.model-relay.plist launchd/`（以后跟第 6 步那条命令一起装）；`.env.example`、[模型接口.md](模型接口.md) 里的地址改成 `http://127.0.0.1:18080/v1`；第 6 步的表里加一行。“本地网络”里的 Python 可以关掉：常驻任务不再直连局域网，终端里起的不归它管。
+
+退回：
+
+```bash
+sed -i '' 's#^LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080#LOCAL_HELPER_VISION_URL=http://192.168.1.169:8080#' .env
+for s in api projector secretary; do launchctl kickstart -k gui/$(id -u)/local-helper.$s; done
+launchctl bootout gui/$(id -u)/local-helper.model-relay; rm ~/Library/LaunchAgents/local-helper.model-relay.plist
+```
+
+第 2 步造出来的断，退回后要等下一次网络变化才好。
 
 看内核今天丢了几次连接：
 
