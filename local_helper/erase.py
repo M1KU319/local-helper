@@ -556,7 +556,7 @@ def _late(cur: Cursor, store: BlobStore, p: Plan) -> None:
             (SCREEN, VIDEO, s.since, s.end + MARGIN, s.t_from - MARGIN)).fetchall():
         b = cur.execute("SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'",
                         (h["seq"],)).fetchone()
-        unlisted = (set(range(video.count(store.get_bytes(blob_key(b["sha256"])))))
+        unlisted = (set(range(video.count(video.read(cur, store, b["sha256"]))))
                     - {f["offset_index"] for f in h["payload"]["frames"]})
         if not unlisted:
             continue
@@ -672,10 +672,25 @@ def _encode(store: BlobStore, src: str, black: set[int], made: list[str]) -> Enc
 
 
 def _later(cur: Cursor, keys: list[str], seq: int | None, after: int | None = None) -> None:
-    """提交以后删这些文件（after：等投影器 screen_video 跟过这一条）。"""
+    """提交以后删这些文件（after：等投影器 screen_video 跟过这一条）。
+    erase_files 的一行：frames 有值的是要放进文件库的新 MP4；frames 空的是要删的。还没放进去的新 MP4 又要删
+    （这一段又删了几帧，或者整段删了）：这一行改成要删，tmp、from_key 留着：删的时候连临时文件一起删；
+    删以前（投影器跟上以前）读图还认得出原文件（video.source），原文件也等它删了才删。"""
     cur.executemany("INSERT INTO erase_files (key, erase_seq, after_seq) VALUES (%s, %s, %s) ON CONFLICT (key)"
-                    " DO UPDATE SET erase_seq = EXCLUDED.erase_seq, after_seq = EXCLUDED.after_seq, tmp = NULL,"
-                    " from_key = NULL, black = NULL, frames = NULL, done_at = NULL", [(k, seq, after) for k in keys])
+                    " DO UPDATE SET erase_seq = EXCLUDED.erase_seq, after_seq = EXCLUDED.after_seq, frames = NULL,"
+                    " done_at = NULL", [(k, seq, after) for k in keys])
+
+
+def _source(cur: Cursor, store: BlobStore, sha: str) -> tuple[str, set[int]]:
+    """在收件的锁里：这一段当前版本的文件从哪儿编（video.source：新 MP4 还在 tmp/ 等着放进去时，是编它的原文件，
+    再加上新文件里换黑了的帧）。拿着那个文件在 erase_files 里那一行的锁到提交：后台活删它也要先拿这一行的锁，
+    删不到一半；等到锁时它已经删了（新的正好放了进去），再认一次。"""
+    for _ in range(2):
+        src, black = video.source(cur, store, sha)
+        cur.execute("SELECT 1 FROM erase_files WHERE key = %s FOR UPDATE", (src,))
+        if store.has(src):
+            return src, set(black)
+    raise FileNotFoundError(f"MP4 段的文件不在文件库里：{blob_key(sha)}")
 
 
 def _register(cur: Cursor, e: Encoded, mime: str | None) -> None:
@@ -711,9 +726,10 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     for v in p.videos:
         if v.whole:
             continue
-        if v.key not in encoded:
-            encoded[v.key] = _encode(store, blob_key(v.sha), v.black, made)
-        e = encoded[v.key]
+        src, extra = _source(cur, store, v.sha)
+        e = encoded.get(v.key)
+        if e is None or e.src != src or set(e.black) != v.black | extra:   # 拿锁以前编的对不上：在锁里重编
+            e = _encode(store, src, v.black | extra, made)
         _register(cur, e, v.mime)
         publish.append(e)
         lines.append(_version(v.head, v.frames, e.sha, v.mime, v.name, now))
@@ -774,7 +790,10 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
     made: list[str] = []
     try:
         # 重新编码慢（一段约 1 秒）：放在拿锁以前做；拿了锁再算一遍，对不上的那几段在锁里补做
-        encoded = {v.key: _encode(store, blob_key(v.sha), v.black, made) for v in p.videos if not v.whole}
+        todo = [v for v in p.videos if not v.whole]
+        with pool.connection() as conn:
+            srcs = [video.source(conn, store, v.sha) for v in todo]
+        encoded = {v.key: _encode(store, src, v.black | set(extra), made) for v, (src, extra) in zip(todo, srcs)}
         with pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
             t0 = time.monotonic()
@@ -908,68 +927,80 @@ class Unusable(Exception):
 
 def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = None) -> list[tuple[str, str]]:
     """删除提交以后要动的文件（erase_files 里还没做的；keys 给了只做这几个）。先放新的，再删旧的：
-      · tmp 有值的：新编出来的 MP4，从 tmp/ 放进文件库。放之前核对：字节的指纹就是记下的、帧数和原文件一样；
-        已经没有记录用它（这一段后来整段删了）就不放了，删掉临时文件。临时文件用不了：从原文件照样再编一份（_redo）。
+      · frames 有值的：新编出来的 MP4，从 tmp/ 放进文件库。放之前核对：字节的指纹就是记下的、帧数和原文件一样；
+        已经没有记录用它就不放了，删掉临时文件。临时文件用不了：从原文件照样再编一份（_redo）。
       · inbox/…：去掉删掉的记录的行重写（按行原样筛，不再校验别的）；
-      · blobs/…：删掉。又有记录正常引用的不删。换下来的旧 MP4 等投影器 screen_video 跟过 after_seq，
-        并且从它编的新 MP4 都确实放进了文件库：同一段里没删的帧，任何时候都有一个文件能读出来。
+      · blobs/…：删掉（tmp 有值的连临时文件一起删）。又有记录正常引用的不删。换下来的旧 MP4 等投影器 screen_video
+        跟过 after_seq，并且从它编的新 MP4 都确实放进了文件库、或者用不着了：同一段里没删的帧，任何时候都有一个文件能读出来
+        （新的放进去以前读原文件，video.source）。删之前拿着这一行的锁：删除在锁里从它编新文件时（_source）删不到一半。
+    conn 是调用方空着的连接：这里每一项各自提交（行锁、收件的锁做完一项就放）。
     文件已经不在的算做完。一项出错：记下来接着做别的，下次再试。返回出错的 [(key, 原因)]。"""
     if keys is not None and not keys:
         return []
     errors: list[tuple[str, str]] = []
+    conn.autocommit = True
+    try:
+        def todo(publish: bool) -> list[dict]:   # 要删的里面，用不着了的新 MP4（from_key 有值）先删：它们删了，原文件才能删
+            return conn.execute("SELECT * FROM erase_files WHERE done_at IS NULL AND frames IS " + ("NOT NULL" if publish else "NULL")
+                                + (" AND key = ANY(%s)" if keys is not None else "") + " ORDER BY from_key IS NULL, key",
+                                [keys] if keys is not None else []).fetchall()
 
-    def todo(publish: bool) -> list[dict]:
-        return conn.execute("SELECT * FROM erase_files WHERE done_at IS NULL AND tmp IS " + ("NOT NULL" if publish else "NULL")
-                            + (" AND key = ANY(%s)" if keys is not None else "") + " ORDER BY key",
-                            [keys] if keys is not None else []).fetchall()
+        def step(key: str, work: Callable[[], None]) -> None:
+            try:
+                work()
+            except Exception as e:  # noqa: BLE001 —— 一个文件坏了不挡别的：记下来，下次再试
+                log.warning("删除留下的文件 %s 没做成：%s: %s", key, type(e).__name__, e)
+                errors.append((key, f"{type(e).__name__}: {e}"[:500]))
 
-    def step(key: str, work: Callable[[], str | None]) -> None:
-        """做一项，做完（work 返回做完的 key；None 是这次还不能做）记 done_at。出错：记下来，下次再试。"""
-        try:
-            if (done := work()) is not None:
-                with conn.transaction():
-                    conn.execute("UPDATE erase_files SET done_at = now() WHERE key = %s", (done,))
-        except Exception as e:  # noqa: BLE001 —— 一个文件坏了不挡别的
-            log.warning("删除留下的文件 %s 没做成：%s: %s", key, type(e).__name__, e)
-            errors.append((key, f"{type(e).__name__}: {e}"[:500]))
+        def put(r: dict) -> None:
+            try:
+                _publish(conn, store, r)
+            except Unusable as e:
+                log.warning("新编出来的 MP4 %s 用不了（%s）：从原文件 %s 再编一份", r["key"], e, r["from_key"])
+                if (r := _redo(conn, store, r)) is None:
+                    return
+                _publish(conn, store, r)
+            _done(conn, r["key"])
 
-    def put(r: dict) -> str | None:
-        try:
-            _publish(conn, store, r)
-            return r["key"]
-        except Unusable as e:
-            log.warning("新编出来的 MP4 %s 用不了（%s）：从原文件 %s 再编一份", r["key"], e, r["from_key"])
-            if (again := _redo(conn, store, r)) is None:
-                return None
-            _publish(conn, store, again)
-            return again["key"]
+        for r in todo(True):
+            step(r["key"], lambda r=r: put(r))
+        at = conn.execute("SELECT cursor_seq FROM projections WHERE name = 'screen_video'").fetchone()
 
-    for r in todo(True):
-        step(r["key"], lambda r=r: put(r))
-    at = conn.execute("SELECT cursor_seq FROM projections WHERE name = 'screen_video'").fetchone()   # 重编会推后旧文件的 after_seq
+        def drop(r: dict) -> None:
+            key = r["key"]
+            if key.startswith("inbox/"):
+                if store.has(key):
+                    _strip(conn, store, key)
+                _done(conn, key)
+                return
+            if r["after_seq"] and (at is None or at["cursor_seq"] < r["after_seq"]):
+                return
+            with conn.transaction():
+                if not conn.execute("SELECT 1 FROM erase_files WHERE key = %s AND done_at IS NULL FOR UPDATE",
+                                    (key,)).fetchone():
+                    return
+                if conn.execute("SELECT 1 FROM erase_files WHERE from_key = %s AND done_at IS NULL", (key,)).fetchone():
+                    return                       # 从它编的新 MP4 还没放进文件库（或者还有人从它读）
+                if not conn.execute("SELECT 1 FROM blobs WHERE sha256 = %s", (key.rsplit("/", 1)[1],)).fetchone():
+                    store.delete(key)
+                if r["tmp"]:
+                    Path(r["tmp"]).unlink(missing_ok=True)
+                _done(conn, key)
 
-    def drop(r: dict) -> str | None:
-        key = r["key"]
-        if key.startswith("inbox/"):
-            if store.has(key):
-                _strip(conn, store, key)
-            return key
-        if r["after_seq"] and (at is None or at["cursor_seq"] < r["after_seq"]):
-            return None
-        if conn.execute("SELECT 1 FROM erase_files WHERE from_key = %s AND done_at IS NULL", (key,)).fetchone():
-            return None                      # 从它编的新 MP4 还没放进文件库
-        if not conn.execute("SELECT 1 FROM blobs WHERE sha256 = %s", (key.rsplit("/", 1)[1],)).fetchone():
-            store.delete(key)
-        return key
-
-    for r in todo(False):
-        step(r["key"], lambda r=r: drop(r))
-    if keys is None:
-        pending = {r["tmp"] for r in conn.execute("SELECT tmp FROM erase_files WHERE done_at IS NULL AND tmp IS NOT NULL")}
-        for f in Path(store.tmp_dir()).glob("erase-*"):
-            if str(f) not in pending and time.time() - f.stat().st_mtime > TMP_AGE.total_seconds():
-                f.unlink(missing_ok=True)
+        for r in todo(False):
+            step(r["key"], lambda r=r: drop(r))
+        if keys is None:
+            pending = {r["tmp"] for r in conn.execute("SELECT tmp FROM erase_files WHERE done_at IS NULL AND tmp IS NOT NULL")}
+            for f in Path(store.tmp_dir()).glob("erase-*"):
+                if str(f) not in pending and time.time() - f.stat().st_mtime > TMP_AGE.total_seconds():
+                    f.unlink(missing_ok=True)
+    finally:
+        conn.autocommit = False
     return errors
+
+
+def _done(conn: Connection, key: str) -> None:
+    conn.execute("UPDATE erase_files SET done_at = now() WHERE key = %s", (key,))
 
 
 def _publish(conn: Connection, store: BlobStore, r: dict) -> None:
@@ -994,7 +1025,8 @@ def _publish(conn: Connection, store: BlobStore, r: dict) -> None:
 def _redo(conn: Connection, store: BlobStore, r: dict) -> dict | None:
     """新编出来的 MP4 用不了：从原文件（from_key：等新的放进去才删，所以还在）把同样几帧换黑再编一份，
     这一段写一个新版本指向它（编码每次出来的字节都不一样，指纹对不上原来记的，只能写新版本）；用不了的那个从文件表去掉。
-    用它的已经不是这一段的当前版本了：不编。返回新的那一行（等着放进文件库），或 None。"""
+    用它的已经不是这一段的当前版本了：不编。用不了的那一行改成要删（_later 那样，tmp、from_key 留着）：
+    投影器跟过新版本以前，读图还从原文件读。返回新的那一行（等着放进文件库），或 None。"""
     sha = r["key"].rsplit("/", 1)[1]
     made: list[str] = []
     try:
@@ -1006,7 +1038,7 @@ def _redo(conn: Connection, store: BlobStore, r: dict) -> dict | None:
                 " WHERE b.sha256 = %s AND r.kind = %s AND r.erased_by IS NULL AND NOT EXISTS (SELECT 1 FROM records n"
                 " WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
                 " AND (n.t_captured, n.seq) > (r.t_captured, r.seq))", (sha, VIDEO)).fetchone()
-            cur.execute("UPDATE erase_files SET done_at = now() WHERE key = %s", (r["key"],))
+            seq = None
             if h is not None:
                 e = _encode(store, r["from_key"], set(r["black"]), made)
                 _register(cur, e, h["mime"])
@@ -1015,13 +1047,11 @@ def _redo(conn: Connection, store: BlobStore, r: dict) -> dict | None:
                     h, h["payload"]["frames"], e.sha, h["mime"], h["name"], _ms(datetime.now(timezone.utc)))], MAX_BYTES)
                 cur.execute("DELETE FROM record_blobs WHERE sha256 = %s", (sha,))
                 cur.execute("DELETE FROM blobs WHERE sha256 = %s", (sha,))
-                # 原文件（投影器读过它的）等投影器跟过这个新版本再删
-                cur.execute("UPDATE erase_files SET after_seq = %s WHERE key = %s AND after_seq IS NOT NULL", (seq, r["from_key"]))
+            cur.execute("UPDATE erase_files SET frames = NULL, after_seq = %s WHERE key = %s", (seq, r["key"]))
     except BaseException:
         for m in made:
             Path(m).unlink(missing_ok=True)
         raise
-    Path(r["tmp"]).unlink(missing_ok=True)
     return h and conn.execute("SELECT * FROM erase_files WHERE key = %s", (key,)).fetchone()
 
 
@@ -1107,6 +1137,7 @@ def load_rules(path: Path, create: bool = False) -> list[Rule]:
 class RulesJob:
     """后台活（常驻的投影器进程里单开一个线程，挂在投影器 erase_rules 上），每分钟一次：
     扫掉又传上来、一小时没人用的删掉的文件（sweep_stale），做完删除提交以后没做完的文件（finish_files），
+    删掉没提交的批次留下的封存文件（ingest.clean_pending），
     清掉用不着的对话标题；到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
     状态（projections.state）：ran_at 上次照规则跑的时间、next_at 下次、rules 几条、erase_seq 和 frames 删除记录的编号和
     删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件（下一分钟再试）。"""
@@ -1121,6 +1152,7 @@ class RulesJob:
         with self.pool.connection() as conn:
             sweep_stale(conn)
             errors = finish_files(conn, self.ctx.blobs)
+            ingest.clean_pending(conn, self.ctx.blobs)
             clear_titles(conn)
             state = load_state(conn, self.p.name)
         state["files_errors"] = [{"key": k, "error": e} for k, e in errors[:20]] or None

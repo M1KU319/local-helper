@@ -320,6 +320,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     def get_frame_image(seq: int, _c: Caller = Depends(need("read"))):
         with pool.connection() as conn:
             where = query.frame_image(conn, seq)
+            if where is not None and "video" in where:     # 删除刚编出来的新 MP4 还没放进文件库：读原文件（video.read）
+                mp4 = video.read(conn, store, where["video"]["sha256"])
         if where is None:
             raise HTTPException(404, "没有这一帧屏幕记录")
         if "erased" in where:
@@ -329,9 +331,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             return StreamingResponse(store.iter_bytes(blob_key(b["sha256"])), media_type=b["mime"],
                                      headers={"content-length": str(b["byte_size"])})
         if "video" in where:
-            v = where["video"]
-            return Response(video.frame_jpeg(store.get_bytes(blob_key(v["sha256"])), v["offset_index"]),
-                            media_type="image/jpeg")
+            return Response(video.frame_jpeg(mp4, where["video"]["offset_index"]), media_type="image/jpeg")
         raise HTTPException(404, "这一帧还没有图：Screenpipe 把截图放满 10 分钟才压进 MP4 段，搬运器随后上传；"
                                  "或者截图被 Screenpipe 扣下了（设了不录的窗口）")
 
@@ -340,6 +340,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         row = _blob_known(sha) if _SHA_RE.match(sha) else None
         if not row:
             raise HTTPException(404, "没有这个文件")
+        if not store.has(blob_key(sha)):           # 删除刚编出来的新 MP4：登记了，提交以后才放进文件库（erase.py）
+            raise HTTPException(404, "这个文件还没放进文件库（删除刚编出来的 MP4，一般一分钟以内放进去）")
         return StreamingResponse(store.iter_bytes(blob_key(sha)),
                                  media_type=row["mime"] or "application/octet-stream",
                                  headers={"content-length": str(row["byte_size"])})

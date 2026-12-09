@@ -7,6 +7,7 @@ import gzip
 import json
 import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -17,7 +18,7 @@ from conftest import ms, note
 from test_screen_descriptions import ORIG, Clock, FakeProxy, jpeg, run, shot, video, worker
 from test_screenpipe_collector import FakeScreenpipe, check, no_jpeg_copies, sync  # noqa: F401（fixture）
 
-from local_helper import erase, gateway, ingest
+from local_helper import erase, gateway, ingest, video as videos
 from local_helper.erase import NotConfigured, RulesJob, Scope
 from local_helper.projections import search
 from local_helper.projections.registry import REGISTRY
@@ -734,6 +735,10 @@ def test_files_after_commit_and_stale_uploads(env, monkeypatch):
     _, new = mp4_of(env, seg["ext_id"])
     assert [e["key"] for e in state()["files_errors"]] == [new] and "磁盘满了" in state()["files_errors"][0]["error"]
     assert env.ctx.blobs.has(old) and not env.ctx.blobs.has(new)
+    # 投影器已经指向新的、新的还没放进去：没删的帧从旧文件读；整个文件还拿不到（404，不是 500）
+    assert near(colors(image(env, kept).content)[0], LIME)
+    sha_new = new.rsplit("/", 1)[1]
+    assert env.http.get(f"/v1/blobs/sha256:{sha_new}", headers=env.r.headers).status_code == 404
     assert state()["next_at"] == "2026-12-10T12:00:00+00:00" and env.ctx.erase_rules.exists()   # 别的照做
     assert not env.ctx.blobs.has(f"blobs/{sha_el[:2]}/{sha_el[2:4]}/{sha_el}")
     monkeypatch.setattr(type(env.ctx.blobs), "put_file", put)
@@ -760,6 +765,7 @@ def test_files_after_commit_and_stale_uploads(env, monkeypatch):
     job.step()
     seq, new = mp4_of(env, seg["ext_id"])
     assert seq > broken_seq and new != broken and not state()["files_errors"]
+    assert near(colors(image(env, kept).content)[0], YELLOW)          # 投影器还指着坏的那个：从原文件读
     assert env.ctx.blobs.has(new) and not env.ctx.blobs.has(broken) and env.ctx.blobs.has(old)
     assert env.scalar("SELECT count(*) FROM blobs WHERE sha256 = %s", broken.rsplit("/", 1)[1]) == 0
     assert [near(c, w) for c, w in zip(colors(env.ctx.blobs.get_bytes(new)), (BLACK, YELLOW))] == [True, True]
@@ -833,9 +839,59 @@ def test_frames_missing_from_the_payload(env):
                                          .content)[0], GRAY)
 
 
-def test_nested_append_leaves_files_to_the_background(env):
+def test_erase_again_before_the_new_mp4_is_in(env, monkeypatch):
+    """新编的 MP4 还在 tmp/ 等着放进文件库时，又删到同一段：收件补删、再下一次删除都照常做，从原文件编，黑帧取并集。
+    这期间没删的帧一直从原文件读得出（读图接口、看图描述读的 video.read）。"""
+    f = {t: shot(env, f"2026-12-08T{t}", app, app, text) for t, app, text in (
+        ("13:00:00", "WeChat", "天王盖地虎"), ("13:02:00", "Finder", "下载 宝塔镇河妖"), ("13:10:00", "Claude", "苹果派"))}
+    late = shot(env, "2026-12-08T13:01:00", "WeChat", "小王", "宝塔镇河妖")                 # 这一帧的记录晚到
+    env.w.upload(list(f.values()))
+    seg = video(env, [("2026-12-08T13:00:00", "red"), ("2026-12-08T13:01:00", "blue"), ("2026-12-08T13:02:00", "yellow"),
+                      ("2026-12-08T13:10:00", "lime")])
+    env.w.upload([seg])
+    env.project()
+    kept = seqs_by_ext(env, "screen.frame")[f["13:10:00"]["ext_id"]]
+    _, old = mp4_of(env, seg["ext_id"])
+    monkeypatch.setattr(erase, "finish_files", lambda *a, **kw: [])      # 新的一直放不进去
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc("2026-12-08T13:00"), utc("2026-12-08T13:05"), app="WeChat"),
+                  by="测试", screenpipe=None)
+    env.project()
+    assert near(colors(image(env, kept).content)[0], LIME)
+
+    def pending() -> str:
+        _, key = mp4_of(env, seg["ext_id"])
+        assert not env.ctx.blobs.has(key)
+        with env.pool.connection() as conn:                               # 看图描述读的也是它
+            assert [near(c, w) for c, w in zip(colors(videos.read(conn, env.ctx.blobs, key.rsplit("/", 1)[1])),
+                                               (RED, BLUE, YELLOW, LIME))] == [True] * 4
+        return key
+
+    first = pending()
+    assert env.w.upload([late])["refused"] == 1                          # 收件补删碰到这一段：照收，不卡住
+    env.project()
+    second = pending()
+    assert second != first and near(colors(image(env, kept).content)[0], LIME)
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc("2026-12-08T13:00"), utc("2026-12-08T13:05"), app="Finder"),
+                  by="测试", screenpipe=None)
+    env.project()
+    third = pending()
+    assert near(colors(image(env, kept).content)[0], LIME)
+    monkeypatch.undo()
+    finish(env)
+    env.project()
+    finish(env)
+    _, key = mp4_of(env, seg["ext_id"])
+    assert key == third and env.ctx.blobs.has(key) and not any(env.ctx.blobs.has(k) for k in (old, first, second))
+    assert [near(c, w) for c, w in zip(colors(env.ctx.blobs.get_bytes(key)), (BLACK, BLACK, BLACK, LIME))] == [True] * 4
+    assert near(colors(image(env, kept).content)[0], LIME) and zero_lag(env)
+    assert env.scalar("SELECT count(*) FROM erase_files WHERE done_at IS NULL") == 0
+    assert not list(Path(env.ctx.blobs.tmp_dir()).glob("erase-*"))       # 用不着的临时文件跟着删了
+
+
+def test_nested_append_leaves_files_to_the_background(env, monkeypatch):
     """append_batch 包在调用方的事务里（入口、网关拿着收件的锁先查删没删再写）：提交以后的文件活不在里面做。
-    外层回滚：文件库里一个都不多不少；外层提交：留给后台活（finish_files）做。"""
+    外层回滚：文件库里一个都不多不少，封存的这一批的文件由后台活删掉；外层提交：留给后台活（finish_files）做。
+    自己开的事务封存以后、提交以前出错（像进程中途死了）：封存的文件也由后台活删掉。"""
     env.w.upload([shot(env, "2026-12-08T13:00:00", "WeChat", "小王", "天王盖地虎"),
                   shot(env, "2026-12-08T13:10:00", "Claude", "Claude", "苹果派")])
     env.project()
@@ -853,19 +909,46 @@ def test_nested_append_leaves_files_to_the_background(env):
         assert ingest.append_batch(conn, env.ctx.blobs, dev, ingest.sha256_hex(raw), raw, 1 << 26)["new"] == 1
         assert env.ctx.blobs.has(uploaded) and env.scalar(pending) == 0     # 外层还没提交：文件没动，别人看不到
 
+    mark = Path(env.ctx.blobs.tmp_dir()) / (ingest.PENDING + ingest.sha256_hex(raw))
+
+    def clean() -> int:
+        with env.pool.connection() as conn:
+            return ingest.clean_pending(conn, env.ctx.blobs)
+
     with env.pool.connection() as conn:
         with conn.transaction():
             append(conn)
             raise psycopg.Rollback()
     assert env.ctx.blobs.has(uploaded) and env.scalar(pending) == 0
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.video'") == 0
+    sealed = mark.read_text()                                                # 封存了，没提交
+    assert sealed.startswith("inbox/") and env.ctx.blobs.has(sealed)
+    assert clean() >= 1 and not env.ctx.blobs.has(sealed) and not mark.exists()
     with env.pool.connection() as conn, conn.transaction():
         append(conn)
     assert env.ctx.blobs.has(uploaded) and env.scalar(pending) == 2          # 新的要放进去、传上来的要删
+    assert clean() == 0 and not mark.exists() and env.ctx.blobs.has(sealed)  # 提交了：标记删掉，文件留着
     finish(env)
     _, key = mp4_of(env, seg["ext_id"])
     assert not env.ctx.blobs.has(uploaded) and env.ctx.blobs.has(key) and env.scalar(pending) == 0
     assert [near(c, w) for c, w in zip(colors(env.ctx.blobs.get_bytes(key)), (BLACK, LIME))] == [True, True]
+
+    # 自己开的事务：照常收的不留标记；封存以后、提交以前出错，封存的文件后台活删掉
+    env.w.upload([note("n1", "照常", "2026-12-08T15:00:00")])
+    assert not list(Path(env.ctx.blobs.tmp_dir()).glob(ingest.PENDING + "*")) or clean() == 0
+    seal = ingest._seal
+
+    def broken(*a):
+        seal(*a)
+        raise RuntimeError("进程死了")
+    monkeypatch.setattr(ingest, "_seal", broken)
+    with pytest.raises(Exception):
+        env.w.upload([note("n2", "没提交", "2026-12-08T15:01:00")])
+    monkeypatch.undo()
+    (left,) = Path(env.ctx.blobs.tmp_dir()).glob(ingest.PENDING + "*")
+    sealed = left.read_text()
+    assert env.ctx.blobs.has(sealed) and clean() == 1 and not env.ctx.blobs.has(sealed)
+    assert env.scalar("SELECT count(*) FROM batches WHERE object_key = %s", sealed) == 0
 
 
 RULE_FILE = """# 删除规则

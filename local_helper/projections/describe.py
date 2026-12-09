@@ -171,8 +171,8 @@ def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
     shown = choose(frames)
     for f in shown:
         sha, index = f.image
-        if sha not in files:
-            files[sha] = ctx.get_blob(sha)
+        if sha not in files:      # 删除刚编出来的新 MP4 还没放进文件库时读原文件（video.read）
+            files[sha] = video.read(conn, ctx.blobs, sha)
         jpeg = video.frame_jpeg(files[sha], index, WIDTH)
         content.append({"type": "text", "text": f"截图 {_local(f.t):%H:%M:%S}："})
         content.append({"type": "image_url",
