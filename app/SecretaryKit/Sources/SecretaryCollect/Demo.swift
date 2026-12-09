@@ -36,18 +36,24 @@ extension CollectHub {
         return hub
     }
 
-    /// 编的录音（文件里是随机的字节，不能放）：两条传到 Mac，一条 Mac 不收，一条大的传了两块就断网，一条待传。
+    /// 编的录音（文件里是随机的字节，不能放）：传到 Mac 的三条（一条被打断、下一条接着它录），一条 Mac 不收，
+    /// 一条大的传了两块就断网，一条上次没录完、找回来的待传。
     func demoMemos(_ mac: FakeMac, now: Int) async throws {
         let minute = 60_000
-        func add(_ size: Int, minutesAgo: Int, seconds: Double) async throws {
+        @discardableResult
+        func add(_ size: Int, minutesAgo: Int, seconds: Double, stop: VoiceMemo.Stop = .user,
+                 continues: String? = nil) async throws -> String {
             let id = UUID().uuidString.lowercased()
             let url = collector.voice.recordingURL(id)
             try Data((0..<size).map { _ in UInt8.random(in: 0...255) }).write(to: url)
             let start = now - minutesAgo * minute
-            try await collector.addVoiceMemo(id: id, file: url, startMs: start, endMs: start + Int(seconds * 1000), durationS: seconds)
+            try await collector.addVoiceMemo(id: id, file: url, startMs: start, endMs: start + Int(seconds * 1000), durationS: seconds,
+                                             stop: stop, continues: continues)
+            return id
         }
         try await add(41_000, minutesAgo: 26 * 60, seconds: 5.1)
-        try await add(230_000, minutesAgo: 5 * 60, seconds: 28.7)
+        let cut = try await add(230_000, minutesAgo: 5 * 60, seconds: 28.7, stop: .interrupted)
+        try await add(120_000, minutesAgo: 5 * 60 - 2, seconds: 15.0, continues: cut)
         await collector.upload()
         await mac.refuseChunks(true)
         try await add(9_000, minutesAgo: 90, seconds: 1.2)
@@ -55,7 +61,7 @@ extension CollectHub {
         await mac.refuseChunks(false)
         await mac.goOffline(afterPuts: 2)
         try await add(2_400_000, minutesAgo: 40, seconds: 300)
-        try await add(52_000, minutesAgo: 3, seconds: 6.4)
+        try await add(52_000, minutesAgo: 3, seconds: 6.4, stop: .recovered)
         await collector.upload()
         await refresh()
     }

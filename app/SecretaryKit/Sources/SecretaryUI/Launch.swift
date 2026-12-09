@@ -8,7 +8,9 @@ import SecretaryCollect
 @MainActor
 @Observable
 public final class Router {
-    public enum Tab: Hashable { case chats, reminders, voice, settings }
+    public enum Tab: String, Hashable { case chats, reminders, voice, settings }
+    /// 本机通知里写这个键（值是 `Tab` 的名字）：点开就跳到那一页（录音停了的通知跳到录音页）。
+    public nonisolated static let tabKey = "tab"
     /// Mac 版侧栏里的一项。
     public enum Item: Hashable { case reminders, conversation(String) }
     /// iPhone：设置页里点进去的。
@@ -51,8 +53,10 @@ public final class Router {
 
     /// 点开通知：本机有这个对话（而且有消息）就打开它；没有（比如 `push-test` 的测试推送，
     /// 后台不为它写消息，“秘书”对话可能还没建过）就打开对话列表，不停在空白的对话页上。
-    public func openFromNotification(_ conversationID: String?, cache: Cache) {
-        if let id = conversationID, cache.messages[id]?.isEmpty == false {
+    public func openFromNotification(_ conversationID: String?, tab page: String? = nil, cache: Cache) {
+        if let page = page.flatMap(Tab.init(rawValue:)) {
+            tab = page
+        } else if let id = conversationID, cache.messages[id]?.isEmpty == false {
             openConversation(id)
         } else {
             tab = .chats
@@ -80,7 +84,7 @@ public struct Launched {
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-list`：
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-interrupted|voice-list`：
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
@@ -156,7 +160,7 @@ public enum Launch {
         let collect: CollectHub? = defaults.string(forKey: "LHCollect") == "real"
             ? try! CollectHub.real(root: store.directory, uploader: FakeMac(log: store.directory.appending(path: "fake-mac.jsonl")))
             : try! CollectHub.demo(root: store.directory, memos: screen == "voice-list" || screen == "collect",
-                                   recordingFor: screen == "voice-recording" ? 83 : 0)
+                                   recordingFor: screen == "voice-recording" || screen == "voice-interrupted" ? 83 : 0)
         #else
         let collect: CollectHub? = nil
         #endif
@@ -303,6 +307,15 @@ public enum Launch {
             router.tab = .voice
             #if os(iOS)
             await app.collect?.recorder.start()
+            #endif
+        case "voice-interrupted":
+            // 录了一段被打断：前面那段存成一条，等着接着录。
+            router.tab = .voice
+            #if os(iOS)
+            if let collect = app.collect {
+                await collect.recorder.start()
+                (collect.recorder.engine as? FakeRecorderEngine)?.interrupt()
+            }
             #endif
         default:
             break

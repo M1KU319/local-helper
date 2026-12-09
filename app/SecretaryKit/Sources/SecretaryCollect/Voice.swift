@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import SecretaryCore
+import Synchronization
 
 /// 一条口述备忘（录音页录的）。录音文件先传到 Mac，再送一条 `voice.memo` 记录（docs/protocol.md 第 4 节）；
 /// Mac 收下记录才删手机上的文件，清单里留一行。
@@ -19,7 +20,7 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     public enum Stop: String, Codable, Sendable {
         /// 按了停止。
         case user
-        /// 被打断了（接了电话、Siri、闹钟），系统不让接着录。
+        /// 被打断了（接了电话、Siri、闹钟）：这一段到此为止。打断结束后自动接着录的是新的一条（带 `continues`）。
         case interrupted
         /// 录满 4 小时，自动停下保存。
         case limit
@@ -44,13 +45,15 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     public var stop: Stop
     /// 没传上去的原因（Mac 不收、最近一次的错）：录音页上显示。
     public var problem: String?
+    /// 被打断后自动接着录的：接的是哪一条（上一条的编号）。
+    public var continues: String?
     /// 引用它的记录送出去过（回答可能丢了，Mac 可能已经收下）：手机上删掉时要送一条 `gone`。
     public var attempted = false
     /// 指纹对不上，从头重传过一次。
     public var hashRetried = false
 
     public init(id: String, startMs: Int, endMs: Int, durationS: Double, tzOffsetMin: Int, sha256: String, size: Int,
-                stop: Stop = .user) {
+                stop: Stop = .user, continues: String? = nil) {
         self.id = id
         self.startMs = startMs
         self.endMs = endMs
@@ -59,6 +62,7 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
         self.sha256 = sha256
         self.size = size
         self.stop = stop
+        self.continues = continues
     }
 
     /// 录音是 ADTS 的 AAC（`.aac`）：一帧一帧自带帧头，录到一半被杀也读得出来（m4a 要停下时才写样本表，没收尾就整段读不了）。
@@ -66,9 +70,63 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     static let fileExtension = "aac"
 
     func record(capturedMs: Int) -> CollectRecord {
-        CollectRecord(.voice, kind: "voice.memo", extID: id, tEventMs: startMs, tEventEndMs: endMs, tzOffsetMin: tzOffsetMin,
-                      tCapturedMs: capturedMs, payload: ["duration_s": .number(durationS), "stop": .string(stop.rawValue)],
-                      blobs: [BlobRef(sha256: sha256, mime: Self.mime, name: "\(id).\(Self.fileExtension)")])
+        var payload: [String: JSONValue] = ["duration_s": .number(durationS), "stop": .string(stop.rawValue)]
+        if let continues { payload["continues"] = .string(continues) }
+        return CollectRecord(.voice, kind: "voice.memo", extID: id, tEventMs: startMs, tEventEndMs: endMs, tzOffsetMin: tzOffsetMin,
+                             tCapturedMs: capturedMs, payload: .object(payload),
+                             blobs: [BlobRef(sha256: sha256, mime: Self.mime, name: "\(id).\(Self.fileExtension)")])
+    }
+
+    /// 列表里这一行的状态。找回的、接着上一段录的，前面标出来。
+    public var statusText: String {
+        let state = switch state {
+        case .uploaded: "已传到 Mac"
+        case .quarantined: "没传上去：\(problem ?? "Mac 不收")"
+        case .pending where sentBytes > 0: "传了 \(Self.bytes(sentBytes)) / \(Self.bytes(size))"
+        case .pending: "待传 · \(Self.bytes(size))"
+        }
+        let marks = (stop == .recovered ? ["上次没录完，已找回"] : []) + (continues != nil ? ["接着上一段"] : [])
+        return (marks + [state]).joined(separator: " · ")
+    }
+
+    /// 删除确认框里的话：和删的时候实际做的一致（`Collector.deleteVoiceMemo`）。
+    public var deletingText: String {
+        switch state {
+        case .uploaded: "这里删的只是列表里这一行。Mac 上的录音还在，要彻底删在 Mac 上做。"
+        case .pending where attempted:
+            "删了就不再传。这段的记录可能已经到了 Mac：会告诉 Mac 手机上删了，要彻底删在 Mac 上做。Mac 上传到一半的文件一天后自己清掉。"
+        case .pending: "删了就不再传，手机上的也没了。Mac 上传到一半的文件一天后自己清掉。"
+        case .quarantined: "删了就不再传，手机上的也没了。"
+        }
+    }
+
+    /// “41 KB”“2.4 MB”。
+    public static func bytes(_ n: Int) -> String {
+        n < 1_000_000 ? "\(max(1, n / 1000)) KB" : String(format: "%.1f MB", Double(n) / 1_000_000)
+    }
+}
+
+/// 打开 App 时找回的结果：找回的编号、没找回的（文件名和原因）。
+public struct VoiceRecovery: Sendable, Hashable {
+    public var found: [String] = []
+    public var failed: [String] = []
+}
+
+/// 录音器正在写的录音（编号）。打开 App 时的找回跳过它们：不把正在录的文件当成上次留下的。
+/// 开始录一段之前登记，这一段存进清单（`addVoiceMemo`）时去掉。
+public final class VoiceWriting: Sendable {
+    private let ids = Mutex<Set<String>>([])
+
+    public func insert(_ id: String) {
+        ids.withLock { _ = $0.insert(id) }
+    }
+
+    public func remove(_ id: String) {
+        ids.withLock { _ = $0.remove(id) }
+    }
+
+    public func contains(_ id: String) -> Bool {
+        ids.withLock { $0.contains(id) }
     }
 }
 
@@ -76,6 +134,8 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
 /// 锁屏时也录得下、传得出），在 App 的数据目录里，不进 iCloud 备份。
 public struct VoiceStore: Sendable {
     public let directory: URL
+    /// 录音器正在写的。
+    public let writing = VoiceWriting()
     var listURL: URL { directory.appending(path: "memos.json") }
     /// 清单里最多留几条已经传到 Mac 的。
     static let keepUploaded = 50

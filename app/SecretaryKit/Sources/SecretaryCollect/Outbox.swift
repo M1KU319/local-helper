@@ -45,10 +45,11 @@ public struct Outbox: Sendable {
         var seq = try max(lastSeq(), (entries(in: directory) + entries(in: quarantineDirectory)).map(\.seq).max() ?? 0) + 1
         var chunk = Data(), n = 0
         func flush() throws {
+            // 先记下序号、再写条目：崩在两步之间只是跳过一个号，号不会重用。
+            try Data(String(seq).utf8).write(to: seqURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             let name = String(format: "%012d-%@-%d.jsonl", seq, category.rawValue, n)
             try chunk.write(to: directory.appending(path: name),
                             options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            try Data(String(seq).utf8).write(to: seqURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             seq += 1
             chunk = Data()
             n = 0

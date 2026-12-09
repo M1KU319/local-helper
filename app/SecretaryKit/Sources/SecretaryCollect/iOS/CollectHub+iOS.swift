@@ -12,7 +12,7 @@ extension CollectHub {
         let sources = Collector.Sources(health: health, location: CoreLocationSource(), motion: CoreMotionSource(),
                                         calendar: EventKitSource(), microphone: AudioMicrophone())
         let hub = CollectHub(collector: try Collector(root: root, sources: sources, uploader: uploader, chunkPause: chunkPause),
-                             recorder: VoiceRecorder(engine: AudioRecorderEngine()))
+                             recorder: VoiceRecorder(engine: AudioRecorderEngine()), player: VoicePlayer(engine: AudioPlayerEngine()))
         hub.onStart = { hub in
             hub.registerBackgroundTasks()
             hub.observeChanges(health)

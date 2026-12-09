@@ -147,7 +147,7 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 口述备忘（`iphone:voice`，`voice.memo`，秘书 App 里自己的录音页录的）：
 
 - `ext_id`：这条备忘在手机上的编号（小写 UUID）。`t_event_ms` 开始录的时刻，`t_event_end_ms` 停下的时刻，`tz_offset_min` 录的时候的时区。
-- `payload`：`duration_s`（录了多少秒，从文件里读，可以带小数）；`stop`（怎么停下的：`user` 按了停止、`interrupted` 被打断后系统没让接着录、`limit` 录满 4 小时、`failed` 录音器出错、`recovered` 没正常收尾，下次打开 App 时找回的）；`transcript`（手机上转出来的文字，可以没有）。
+- `payload`：`duration_s`（录了多少秒，从文件里读，可以带小数）；`stop`（怎么停下的：`user` 按了停止、`interrupted` 被打断（接了电话、Siri、闹钟，这一段到此为止）、`limit` 录满 4 小时、`failed` 录音器出错、`recovered` 没正常收尾，下次打开 App 时找回的）；`continues`（可以没有：被打断后系统让接着录，App 自动开的新一段带它，值是上一段的 `ext_id`；一次录音被打断几次就连成一串）；`transcript`（手机上转出来的文字，可以没有）。
 - `blobs`：一项，`{"sha256":"<录音的指纹>","role":"original","mime":"audio/aac","name":"<ext_id>.aac"}`。录音是 ADTS 的 AAC（`.aac`，单声道，44.1 kHz，64 kbps）：一帧一帧自带帧头，录到一半 App 被杀也读得出来（m4a 停下时才写样本表，没收尾就整段读不了）。文件先传好再送记录：秘书 App 经入口分块传（[秘书接口.md](秘书接口.md) 第 3.7 节），别的采集端用上面第 2 节的 `PUT /v1/blobs/sha256:<指纹>`。
 - 手机上删掉的送一条 `gone`（同一个 `ext_id`，`payload` 是空的，不带 `blobs`）。
 - 有 `transcript` 的按它的字进检索（关键词和按意思）。

@@ -44,6 +44,8 @@ public actor FakeMac: BatchUploader {
     var rejectKind: String?
     /// 传块回 400（格式不对）。
     var badChunks = false
+    /// 传块回 500（Mac 那边出错，下次再试）。
+    var brokenChunks = false
     public private(set) var mode = Mode.accept
     /// 每条的各个版本，按收到的顺序。
     public private(set) var versions: [Key: [CollectRecord]] = [:]
@@ -97,6 +99,11 @@ public actor FakeMac: BatchUploader {
         badChunks = on
     }
 
+    /// 测试用：传块回 500。
+    public func breakChunks(_ on: Bool) {
+        brokenChunks = on
+    }
+
     // MARK: - 文件（接口 3.7）
 
     public func held(_ sha256: [String]) async throws -> BlobsHeld {
@@ -118,6 +125,7 @@ public actor FakeMac: BatchUploader {
             return .exists
         }
         guard !badChunks else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
+        guard !brokenChunks else { throw SecretaryError.api(status: 500, code: "internal", detail: "编的：Mac 那边出错了", turn: nil) }
         guard chunk.size <= maxFileBytes, chunk.data.count <= maxChunkBytes else {
             throw SecretaryError.api(status: 413, code: "too_large", detail: "文件超过 256 MiB，或一块超过 512 KiB", turn: nil)
         }

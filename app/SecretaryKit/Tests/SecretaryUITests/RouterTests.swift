@@ -26,6 +26,13 @@ struct RouterTests {
         #expect(router.tab == .chats && router.path.isEmpty)
     }
 
+    /// 录音停了的本机通知带着页名：点开跳到录音页。
+    @Test func notificationNamingATabOpensThatTab() {
+        let router = Router()
+        router.openFromNotification(nil, tab: Router.Tab.voice.rawValue, cache: Cache())
+        #expect(router.tab == .voice && Router.tabKey == "tab")
+    }
+
     /// 一轮下面的提醒：第一行谁记的、什么时候，第二行事情本身；两种排法一样。
     @Test func reminderNoteHeaders() {
         let cal = Calendar.current

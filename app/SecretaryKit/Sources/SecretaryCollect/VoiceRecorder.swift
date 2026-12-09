@@ -3,14 +3,14 @@ import Foundation
 import Observation
 import SecretaryCore
 
-/// 录音器告诉录音页的事。
+/// 录音器告诉录音页的事（原样转告系统的通知，怎么办由 `VoiceRecorder` 定）。
 public enum RecorderEvent: Sendable, Hashable {
-    /// 被打断了（接了电话、Siri、闹钟）：暂停，等系统说可以接着来。
-    case paused
-    /// 打断结束，接着录进同一个文件。
-    case resumed
-    /// 停了，文件收好了尾。
-    case finished(VoiceMemo.Stop)
+    /// 被打断了（接了电话、Siri、闹钟）：系统已经把录音器停下了。一次打断里可能连来两次。
+    case interruptionBegan
+    /// 打断结束。`mayResume`：系统说可以接着来。
+    case interruptionEnded(mayResume: Bool)
+    /// 录音器自己停了（出错、磁盘满、媒体服务重启）。
+    case failed
 }
 
 /// 录音器：真的在 iPhone 上用 AVAudioRecorder（`AudioRecorderEngine`），演示和测试用 `FakeRecorderEngine`。
@@ -18,27 +18,32 @@ public enum RecorderEvent: Sendable, Hashable {
 public protocol RecorderEngine: AnyObject {
     /// 第一次录音时系统会问。返回给没给麦克风。
     func requestPermission() async -> Bool
-    /// 开始往 `url` 录。暂停、接着录、停下（录满 `limit` 秒、被打断后不能接着、出错、按了停止）都经 `onEvent` 说。
-    func start(url: URL, limit: TimeInterval, onEvent: @escaping @MainActor (RecorderEvent) -> Void) throws
-    /// 按了停止：收好尾，`onEvent(.finished(.user))`。
+    /// 开会话（还没开的话），往 `url` 录一段。之后系统的事经 `onEvent` 说。
+    func start(url: URL, onEvent: @escaping @MainActor (RecorderEvent) -> Void) throws
+    /// 停下这一段，把文件写完。会话不关（被打断时还要等“打断结束”）。没在录就什么都不做。
     func stop()
-    /// 已录的秒数。
+    /// 不录了：停下、关会话（别的 App 被打断的声音接着放）、不再说事。
+    func close()
+    /// 这一段已录的秒数。
     var currentTime: TimeInterval { get }
     /// 音量，0…1。
     var level: Double { get }
 }
 
-/// 录音页的状态：开始、暂停、停止、已录时长和音量。停下以后交给采集：存进清单、马上试着传一次。
+/// 录音页的状态：开始、停止、被打断、已录时长和音量。每一段停下就交给采集：存进清单、马上试着传。
+///
+/// 状态：
+/// - `idle`：没在录。
+/// - `starting`：按了开始，正在问麦克风、起录音器（连点两下只起一个）。
+/// - `recording`：在录一段。
+/// - `interrupted`：被打断了，前面的那一段已经停下存好；录音器关着，等系统说“打断结束”。
+///   系统说可以接着来：自动开新的一段（新的一条备忘，记录里带 `continues`：接的是哪一条）；
+///   不让接着来：回到 `idle`。这时按停止也回到 `idle`，不再接着录。
 @MainActor
 @Observable
 public final class VoiceRecorder {
     public enum Phase: Sendable, Hashable {
-        case idle
-        /// 按了开始，正在问麦克风、起录音器（连点两下只起一个）。
-        case starting
-        case recording
-        /// 被打断，等着接着录。
-        case paused
+        case idle, starting, recording, interrupted
     }
 
     /// 一段最长 4 小时，到了自动停下保存。
@@ -54,22 +59,29 @@ public final class VoiceRecorder {
     public private(set) var lastStop: VoiceMemo.Stop?
     public private(set) var failure: String?
 
+    /// 大按钮是“停”：在录，或者被打断了、等着接着录。
+    public var active: Bool { phase == .recording || phase == .interrupted }
+
     /// App 在前台：只有这时刷新时长和音量（后台录音时不白费电）。
     @ObservationIgnored public private(set) var foreground = true
-    /// App 不在前台时录音暂停或停了：发一条本机通知（iPhone 上接系统通知）。
+    /// App 不在前台时录音停了、又自动开始了：发一条本机通知（iPhone 上接系统通知）。
     @ObservationIgnored public var notify: (@MainActor (String) -> Void)?
     /// 剩余空间（字节）。
     @ObservationIgnored let freeSpace: @MainActor () -> Int64
+    /// 一段最长多少秒（测试里改短）。
+    @ObservationIgnored let segmentLimit: TimeInterval
 
-    @ObservationIgnored let engine: any RecorderEngine
+    @ObservationIgnored public let engine: any RecorderEngine
     @ObservationIgnored weak var hub: CollectHub?
     @ObservationIgnored private var id: String?
+    /// 这一次（按开始到按停止）录下的上一段：被打断后自动接着录的新一段，记录里带上它。
+    @ObservationIgnored private var previous: String?
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var limitTimer: Task<Void, Never>?
 
-    public var recording: Bool { phase == .recording || phase == .paused }
-
-    public init(engine: any RecorderEngine, freeSpace: (@MainActor () -> Int64)? = nil) {
+    public init(engine: any RecorderEngine, freeSpace: (@MainActor () -> Int64)? = nil, limit: TimeInterval = VoiceRecorder.limit) {
         self.engine = engine
+        segmentLimit = limit
         self.freeSpace = freeSpace ?? {
             let values = try? URL.applicationSupportDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             return values?.volumeAvailableCapacityForImportantUsage ?? 0
@@ -80,6 +92,8 @@ public final class VoiceRecorder {
         guard phase == .idle, let hub else { return }
         phase = .starting
         failure = nil
+        // 先停掉正在放的旧录音：不然它放完关会话，会把正在录的停掉。
+        hub.player.stop()
         guard freeSpace() >= Self.minimumFreeBytes else {
             phase = .idle
             failure = "手机剩余空间不到 200 MB，没开始录。先腾出点地方再录。"
@@ -90,26 +104,24 @@ public final class VoiceRecorder {
             failure = "没有麦克风的权限。到系统设置 → 隐私与安全性 → 麦克风 里打开“秘书”。"
             return
         }
-        let id = UUID().uuidString.lowercased()
-        do {
-            try engine.start(url: hub.collector.voice.recordingURL(id), limit: Self.limit) { [weak self] event in
-                self?.handle(event)
-            }
-        } catch {
-            phase = .idle
-            failure = "开始不了录音：\(error.localizedDescription)"
-            return
-        }
-        self.id = id
-        phase = .recording
-        startMs = Clock.nowMs
         lastStop = nil
-        tick()
+        previous = nil
+        if let error = begin(hub) {
+            phase = .idle
+            engine.close()
+            failure = "开始不了录音：\(error)"
+        }
     }
 
+    /// 按了停止：在录就收尾；被打断着就不再接着录。
     public func stop() {
-        guard recording else { return }
-        engine.stop()
+        switch phase {
+        case .recording: end(.user)
+        case .interrupted:
+            phase = .idle
+            engine.close()
+        case .idle, .starting: break
+        }
     }
 
     /// 录音页上说一句（比如找回上次的录音时出错）。
@@ -123,68 +135,123 @@ public final class VoiceRecorder {
         tick()
     }
 
-    /// 只在前台、录着的时候刷新时长和音量。
-    private func tick() {
-        ticker?.cancel()
-        ticker = nil
-        guard foreground, recording else { return }
-        ticker = Task { [weak self] in
-            while !Task.isCancelled, let self {
-                self.elapsed = self.engine.currentTime
-                self.level = self.phase == .recording ? self.engine.level : 0
-                try? await Task.sleep(for: .milliseconds(100))
+    func handle(_ event: RecorderEvent) {
+        switch event {
+        case .interruptionBegan:
+            // 一次打断里系统连发两次“开始”：只收一次尾、发一条通知。
+            guard phase == .recording else { return }
+            save(.interrupted)
+            phase = .interrupted
+        case .interruptionEnded(let mayResume):
+            guard phase == .interrupted, let hub else { return }
+            guard mayResume else {
+                phase = .idle
+                engine.close()
+                return
+            }
+            if let error = begin(hub) {
+                phase = .idle
+                engine.close()
+                failure = "打断结束了，但没能接着录：\(error)"
+                tell("打断结束了，但没能接着录：\(error)")
+            } else {
+                tell("打断结束，又开始录了（新的一段），麦克风开着。")
+            }
+        case .failed:
+            switch phase {
+            case .recording: end(.failed)
+            case .interrupted:
+                phase = .idle
+                engine.close()
+            case .idle, .starting: break
             }
         }
     }
 
-    func handle(_ event: RecorderEvent) {
-        switch event {
-        case .paused:
-            phase = .paused
-            tell("录音在第 \(minutes) 分钟被打断，暂停了；打断结束后接着录。")
-        case .resumed:
-            phase = .recording
-            tick()
-        case .finished(let stop):
-            finish(stop)
+    /// 开一段：先登记“在写”（打开 App 时的找回跳过它），再起录音器。返回出错的原因。
+    private func begin(_ hub: CollectHub) -> String? {
+        let id = UUID().uuidString.lowercased()
+        let voice = hub.collector.voice
+        voice.writing.insert(id)
+        do {
+            try engine.start(url: voice.recordingURL(id)) { [weak self] in self?.handle($0) }
+        } catch {
+            voice.writing.remove(id)
+            return error.localizedDescription
         }
+        self.id = id
+        phase = .recording
+        startMs = Clock.nowMs
+        elapsed = 0
+        tick()
+        limitTimer?.cancel()
+        limitTimer = Task { [weak self, segmentLimit] in
+            try? await Task.sleep(for: .seconds(segmentLimit))
+            if !Task.isCancelled { self?.end(.limit) }
+        }
+        return nil
     }
 
-    private var minutes: Int { Int(engine.currentTime / 60) }
-
-    private func tell(_ text: String) {
-        if !foreground { notify?(text) }
+    /// 这一次录音到此为止：收好这一段的尾、关会话。
+    private func end(_ stop: VoiceMemo.Stop) {
+        guard phase == .recording else { return }
+        save(stop)
+        phase = .idle
+        engine.close()
     }
 
-    /// 收尾：先同步向系统要后台时间（不然停下以后 App 可能马上被挂起），再存进清单、开始上传。
-    private func finish(_ stop: VoiceMemo.Stop) {
-        guard recording, let id, let startMs, let hub else { return }
+    /// 停下这一段、收尾：先同步向系统要后台时间（不然停下以后 App 可能马上被挂起），再存进清单、开始上传。
+    private func save(_ stop: VoiceMemo.Stop) {
+        guard let id, let startMs, let hub else { return }
         let release = hub.holdBackgroundTime()
+        engine.stop()
         ticker?.cancel()
         ticker = nil
-        if let why = Self.why(stop) { tell("录音停在第 \(minutes) 分钟：\(why)。已录的部分存下了。") }
-        phase = .idle
+        limitTimer?.cancel()
+        limitTimer = nil
         level = 0
+        let end = Clock.nowMs
+        // 第几分钟从 1 数起：录了 40 秒就是“第 1 分钟”。
+        if let why = Self.why(stop) { tell("录音停在第 \((end - startMs) / 60_000 + 1) 分钟：\(why)。已录的部分存下了。") }
         lastStop = stop == .user ? nil : stop
+        let continues = previous
+        previous = id
         self.id = nil
         self.startMs = nil
-        let end = Clock.nowMs
         Task {
             defer { release() }
             do {
                 try await hub.addRecording(id: id, file: hub.collector.voice.recordingURL(id), startMs: startMs, endMs: end,
-                                           durationS: nil, stop: stop)
+                                           durationS: nil, stop: stop, continues: continues)
             } catch {
                 failure = "保存不了这段录音：\(CollectError.message(error))"
             }
         }
     }
 
+    /// 只在前台、在录的时候刷新时长和音量。
+    private func tick() {
+        ticker?.cancel()
+        ticker = nil
+        guard foreground, phase == .recording else { return }
+        ticker = Task { [weak self] in
+            while !Task.isCancelled, let self {
+                self.elapsed = self.engine.currentTime
+                self.level = self.engine.level
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    private func tell(_ text: String) {
+        if !foreground { notify?(text) }
+    }
+
     /// 不是按停止停下的，说一句为什么。
     public static func why(_ stop: VoiceMemo.Stop) -> String? {
         switch stop {
         case .user: nil
-        case .interrupted: "被打断了，系统没让接着录"
+        case .interrupted: "被打断了"
         case .limit: "录满 4 小时，自动停了"
         case .failed: "录音器出错停了"
         case .recovered: "没正常收尾"
@@ -192,17 +259,20 @@ public final class VoiceRecorder {
     }
 }
 
-/// 假的录音器：演示、测试用（不碰麦克风）。从 `startAt` 秒开始计时，音量起伏；停下时写一段真的 ADTS 静音（时长对得上）。
-/// 测试可以 `interrupt()`、`resume()`、`fail()`。
+/// 假的录音器：演示、测试用（不碰麦克风）。第一段从 `startAt` 秒开始计时，音量起伏；停下时写一段真的 ADTS 静音（时长对得上）。
+/// 测试可以 `interrupt()`、`endInterruption(mayResume:)`、`fail()`。
 @MainActor
 public final class FakeRecorderEngine: RecorderEngine {
     let startAt: TimeInterval
     var began: Date?
-    var recorded: TimeInterval = 0
+    var base: TimeInterval = 0
     var url: URL?
     var onEvent: (@MainActor (RecorderEvent) -> Void)?
     public private(set) var starts = 0
+    public private(set) var closes = 0
     public var permission = true
+    /// 下一次 `start` 抛错（系统不让开始录）。
+    public var refuseNextStart = false
 
     public init(startAt: TimeInterval = 0) {
         self.startAt = startAt
@@ -210,46 +280,52 @@ public final class FakeRecorderEngine: RecorderEngine {
 
     public func requestPermission() async -> Bool { permission }
 
-    public func start(url: URL, limit: TimeInterval, onEvent: @escaping @MainActor (RecorderEvent) -> Void) throws {
+    public func start(url: URL, onEvent: @escaping @MainActor (RecorderEvent) -> Void) throws {
+        if refuseNextStart {
+            refuseNextStart = false
+            throw CocoaError(.fileWriteNoPermission)
+        }
         starts += 1
         self.url = url
         self.onEvent = onEvent
+        base = starts == 1 ? startAt : 0
         began = Date()
-        recorded = startAt
     }
 
     public func stop() {
-        finish(.user)
+        guard let url else { return }
+        let seconds = currentTime
+        began = nil
+        self.url = nil
+        try! Self.writeSilence(seconds: max(seconds, 0.1), to: url)
+    }
+
+    public func close() {
+        stop()
+        onEvent = nil
+        closes += 1
     }
 
     public func interrupt() {
-        recorded = currentTime
-        began = nil
-        onEvent?(.paused)
+        onEvent?(.interruptionBegan)
     }
 
-    public func resume() {
-        began = Date()
-        onEvent?(.resumed)
+    public func endInterruption(mayResume: Bool) {
+        onEvent?(.interruptionEnded(mayResume: mayResume))
     }
 
+    /// 录音器自己停了：文件写完，再说一声。
     public func fail() {
-        finish(.failed)
-    }
-
-    private func finish(_ stop: VoiceMemo.Stop) {
-        recorded = currentTime
-        began = nil
-        try! Self.writeSilence(seconds: max(recorded, 0.1), to: url!)
-        onEvent?(.finished(stop))
+        stop()
+        onEvent?(.failed)
     }
 
     public var currentTime: TimeInterval {
-        began.map { recorded + Date().timeIntervalSince($0) } ?? recorded
+        began.map { base + Date().timeIntervalSince($0) } ?? 0
     }
 
     public var level: Double {
-        0.45 + 0.35 * sin(currentTime * 5)
+        began == nil ? 0 : 0.45 + 0.35 * sin(currentTime * 5)
     }
 
     /// 一段 ADTS 的 AAC 静音（单声道 16 kHz，演示用小一点）。

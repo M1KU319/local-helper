@@ -14,16 +14,20 @@ import UIKit
 public final class CollectHub {
     public private(set) var status = CollectStatus.empty
     public let collector: Collector
-    /// 录音页的录音器（只有 iPhone 版用）。
+    /// 录音页的录音器、播放器（只有 iPhone 版用）。
     public let recorder: VoiceRecorder
+    public let player: VoicePlayer
     @ObservationIgnored private var listening: Task<Void, Never>?
     /// 启动时再做的事（iPhone 上：登记后台任务、盯健康库和日历的变化）。
     @ObservationIgnored var onStart: (CollectHub) -> Void = { _ in }
 
-    public init(collector: Collector, recorder: VoiceRecorder = VoiceRecorder(engine: FakeRecorderEngine())) {
+    public init(collector: Collector, recorder: VoiceRecorder = VoiceRecorder(engine: FakeRecorderEngine()),
+                player: VoicePlayer = VoicePlayer(engine: FakePlayerEngine())) {
         self.collector = collector
         self.recorder = recorder
+        self.player = player
         recorder.hub = self
+        player.recorder = recorder
     }
 
     /// App 启动时调（在 App 的 `init` 里：后台任务要在启动完成前登记）。先找回上次没收尾的录音。
@@ -32,7 +36,10 @@ public final class CollectHub {
         listen()
         Task {
             do {
-                try await collector.recoverVoice()
+                let recovered = try await collector.recoverVoice()
+                if !recovered.failed.isEmpty {
+                    recorder.report("有 \(recovered.failed.count) 段上次的录音没能找回：\(recovered.failed.joined(separator: "；"))")
+                }
             } catch {
                 recorder.report("找回上次的录音时出错：\(CollectError.message(error))")
             }
@@ -63,22 +70,33 @@ public final class CollectHub {
 
     /// 录完一条：写进清单和发件箱，马上试着传一次（在后台时向系统多要一点时间）。时长不给就从文件里读。
     public func addRecording(id: String, file: URL, startMs: Int, endMs: Int, durationS: Double?,
-                             stop: VoiceMemo.Stop) async throws {
-        try await collector.addVoiceMemo(id: id, file: file, startMs: startMs, endMs: endMs, durationS: durationS, stop: stop)
+                             stop: VoiceMemo.Stop, continues: String? = nil) async throws {
+        try await collector.addVoiceMemo(id: id, file: file, startMs: startMs, endMs: endMs, durationS: durationS, stop: stop,
+                                         continues: continues)
         await refresh()
         let collector = collector
         await withBackgroundTime { await collector.upload() }
         await refresh()
     }
 
-    /// 能放的录音文件：还没传走的才有；正在录音时不给（放会把录音的会话换掉，正在录的那段就坏了）。
+    /// 能放的录音文件：还没传走的才有；录音器不闲着时不给（放会把录音的会话换掉，正在录的那段就坏了）。
     public func playable(_ id: String) async -> URL? {
-        guard !recorder.recording else { return nil }
+        guard recorder.phase == .idle else { return nil }
         return await collector.voiceFile(id)
     }
 
-    /// 删一条还没传到 Mac 的录音：不再传。
+    /// 放一条还没传走的录音；再点一次停。
+    public func togglePlay(_ id: String) async throws {
+        if player.playing == id {
+            player.stop()
+        } else if let url = await playable(id) {
+            try player.play(id, url: url)
+        }
+    }
+
+    /// 删一条录音（`Collector.deleteVoiceMemo`）。正在放的就先停掉。
     public func deleteMemo(_ id: String) async throws {
+        if player.playing == id { player.stop() }
         try await collector.deleteVoiceMemo(id)
         await refresh()
     }
