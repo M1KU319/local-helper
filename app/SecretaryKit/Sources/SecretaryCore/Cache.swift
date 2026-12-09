@@ -144,15 +144,18 @@ public struct Cache: Codable, Sendable, Hashable {
         turns[key.id]
     }
 
-    /// 这一轮建的提醒（明说的、秘书记下的），按建的先后。
+    /// 这一轮建的提醒（明说的、秘书记下的），按建的先后；同时建的（一句话里几个时刻）按时间。
     public func reminders(of key: TurnKey) -> [Reminder] {
         reminders.values.filter { $0.conversationID == key.conversationID && $0.turn == key.turn }
-            .sorted { $0.createdMs < $1.createdMs }
+            .sorted { ($0.createdMs, $0.dueMs, $0.id) < ($1.createdMs, $1.dueMs, $1.id) }
     }
 
-    /// 还在等的提醒：到点的（`due_ms` ≤ now）和将来的，各按时间排。
+    /// 还在等的提醒：到点的和将来的，各按时间排。
+    /// 一次性的 `due_ms` ≤ now 算到点；重复的 `due_ms` 永远是下一次，最近这一次到了还没标完成才算到点（排在它到点的时刻）。
     public func activeReminders(now: Int) -> (due: [Reminder], upcoming: [Reminder]) {
-        let active = reminders.values.filter { $0.status == .active }.sorted { $0.dueMs < $1.dueMs }
-        return (active.filter { $0.dueMs <= now }, active.filter { $0.dueMs > now })
+        let active = reminders.values.filter { $0.status == .active }
+        func isDue(_ r: Reminder) -> Bool { r.isRepeating ? r.awaitingDone : r.dueMs <= now }
+        func at(_ r: Reminder) -> Int { r.awaitingDone ? r.firedMs! : r.dueMs }
+        return (active.filter(isDue).sorted { at($0) < at($1) }, active.filter { !isDue($0) }.sorted { $0.dueMs < $1.dueMs })
     }
 }

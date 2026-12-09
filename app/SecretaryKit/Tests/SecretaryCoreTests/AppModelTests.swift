@@ -58,14 +58,17 @@ struct AppModelTests {
         try await m.syncOnce(wait: 0)
         #expect(m.connection == .online)
         #expect(m.cache.cursor != "0" && m.cache.syncedMs != nil)
-        #expect(m.conversations.map(\.id) == [FakeDemo.trip, FakeDemo.inbox, FakeDemo.vaccine, FakeDemo.review])
+        // “每天的事”排在哪儿看现在几点（吃药的提醒每天 8 点来一条），不比它。
+        #expect(m.conversations.map(\.id).filter { $0 != FakeDemo.daily } == [FakeDemo.trip, FakeDemo.inbox, FakeDemo.vaccine, FakeDemo.review])
         #expect(m.cache.lastMessage(in: FakeDemo.inbox)?.reason == "job_failed")
         #expect(m.conversations.allSatisfy { m.cache.unread(in: $0.id) == 0 })
         #expect(m.cache.lastMessage(in: FakeDemo.trip)?.proactive == true)
         #expect(m.cache.turn(TurnKey(conversationID: FakeDemo.vaccine, turn: 1))?.status == .failed)
         let (due, upcoming) = m.reminders(now: Clock.nowMs)
-        #expect(due.map(\.id) == ["rem-train"] && due[0].firedMs != nil)
-        #expect(upcoming.map(\.id) == ["rem-call", "rem-pdf", "rem-vaccine"])
+        // 重复的：吃药的这次到了还没标（算到点）；背单词的昨晚标过了、量血压的还没到过点（算将来）。
+        #expect(Set(due.map(\.id)) == ["rem-train", "rem-pill"] && due.allSatisfy { $0.firedMs != nil })
+        #expect(upcoming.filter { !$0.isRepeating }.map(\.id) == ["rem-call", "rem-pdf", "rem-vaccine"])
+        #expect(Set(upcoming.filter(\.isRepeating).map(\.id)) == ["rem-words", "rem-bp-am", "rem-bp-pm"])
     }
 
     /// hello 通了就显示“已连上”，不等 50 秒的长轮询回来。
@@ -233,7 +236,7 @@ struct AppModelTests {
         let m = try AppModel(client: demoFake(), device: me, store: store, pairing: nil)
         try await m.syncOnce(wait: 0)
         #expect(m.cache.conversations["gone"] == nil)
-        #expect(m.conversations.count == 4)
+        #expect(m.conversations.count == 5)
     }
 
     @Test func offlineStillShowsWhatWasSynced() async throws {
@@ -242,7 +245,7 @@ struct AppModelTests {
         try await online.syncOnce(wait: 0)
 
         let offline = try AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: nil)
-        #expect(offline.conversations.count == 4)
+        #expect(offline.conversations.count == 5)
         #expect(offline.messages(in: FakeDemo.review).count == 4)
         await #expect(throws: SecretaryError.macUnreachable) { try await offline.syncOnce(wait: 0) }
     }
@@ -288,19 +291,29 @@ struct AppModelTests {
         let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
         let now = Clock.nowMs
-        let due = m.reminders(now: now).due[0]
+        let due = try #require(m.reminders(now: now).due.first { !$0.isRepeating })
         try await m.snooze(due, untilMs: now + 3 * 3_600_000)
-        #expect(m.reminders(now: now).due.isEmpty)
+        #expect(m.reminders(now: now).due.allSatisfy { $0.isRepeating })
         // 推迟后 fired_ms 清空，到新时间再发。
         #expect(m.reminders(now: now).upcoming.contains { $0.id == due.id && $0.dueMs == now + 3 * 3_600_000 && $0.firedMs == nil })
 
-        let first = m.reminders(now: now).upcoming[0]
+        let first = m.reminders(now: now).upcoming.filter { !$0.isRepeating }[0]
         try await m.complete(first)
         #expect(m.cache.reminders[first.id]?.status == .done)
-        let next = m.reminders(now: now).upcoming[0]
+        let next = m.reminders(now: now).upcoming.filter { !$0.isRepeating }[0]
         try await m.cancel(next)
         #expect(m.cache.reminders[next.id]?.status == .cancelled)
-        #expect(m.reminders(now: now).upcoming.count == 2)
+        #expect(m.reminders(now: now).upcoming.filter { !$0.isRepeating }.count == 2)
+
+        // 重复的：完成这一次（下一次照常）、跳过下一次、以后都不提醒。
+        let pill = try #require(m.reminders(now: now).due.first { $0.id == "rem-pill" })
+        try await m.complete(pill)
+        #expect(m.cache.reminders["rem-pill"]?.status == .active && m.cache.reminders["rem-pill"]?.awaitingDone == false)
+        #expect(!m.reminders(now: now).due.contains { $0.id == "rem-pill" })
+        try await m.skipNext(m.cache.reminders["rem-pill"]!)
+        #expect(m.cache.reminders["rem-pill"]?.dueMs == pill.dueMs + 86_400_000)
+        try await m.cancel(m.cache.reminders["rem-pill"]!)
+        #expect(m.cache.reminders["rem-pill"]?.status == .cancelled)
 
         // 同步回来的是同样的结果。
         try await m.syncOnce(wait: 0)
@@ -322,7 +335,7 @@ struct AppModelTests {
         #expect(m.isPaired && m.pairing?.local == "http://127.0.0.1:8091/lh")
         m.setActive(false)
         try await m.syncOnce(wait: 0)
-        #expect(m.conversations.count == 4)
+        #expect(m.conversations.count == 5)
 
         try await m.forgetPairing()
         #expect(!m.isPaired && m.conversations.isEmpty)

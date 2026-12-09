@@ -160,14 +160,26 @@ public actor FakeSecretaryClient: SecretaryClient {
         guard var r = world.reminders[id] else {
             throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这条提醒。", turn: nil)
         }
+        let now = Clock.nowMs
         switch patch {
+        case .done where r.isRepeating && r.status == .active:
+            // 重复的：只标已经到点、还没标的那一次；没有这样的一次就什么都不变。
+            guard r.awaitingDone else { return r }
+            r.doneMs = now
         case .done: r.status = .done
         case .cancelled: r.status = .cancelled
         case .due(let ms):
-            // 推迟：回到 active，到新时间再发。
+            // 推迟：回到 active，到新时间再发（重复的只挪下一次）。
             r.dueMs = ms
             r.status = .active
             r.firedMs = nil
+        case .skipNext:
+            guard r.isRepeating, r.status == .active, let period = world.periods[id] else {
+                throw SecretaryError.api(status: 400, code: "bad_request", detail: "只有还在提醒的重复提醒能跳过下一次", turn: nil)
+            }
+            r.doneMs = now
+            let next = r.dueMs + period
+            if let until = r.repeats?.untilMs, next > until { r.status = .done } else { r.dueMs = next }
         }
         world.put(r)
         return r

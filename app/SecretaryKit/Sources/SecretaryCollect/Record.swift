@@ -69,9 +69,9 @@ public struct CollectRecord: Codable, Sendable, Hashable {
     }
 }
 
-/// 这一刻本机时区和 UTC 差几分钟。
-func tzOffsetMin(atMs ms: Int) -> Int {
-    TimeZone.current.secondsFromGMT(for: Date(ms: ms)) / 60
+/// 这一刻这个时区和 UTC 差几分钟。
+func tzOffsetMin(atMs ms: Int, in tz: TimeZone) -> Int {
+    tz.secondsFromGMT(for: Date(ms: ms)) / 60
 }
 
 extension Date {

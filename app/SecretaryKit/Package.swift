@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "SecretaryUI", targets: ["SecretaryUI"]),
         .executable(name: "secretary-cli", targets: ["secretary-cli"]),
         .executable(name: "lh-vectors", targets: ["lh-vectors"]),
+        .executable(name: "collect-vectors", targets: ["collect-vectors"]),
     ],
     dependencies: [
         // Markdown 显示。swift-markdown-ui 的作者的新库；0.x，钉死版本。
@@ -56,6 +57,8 @@ let package = Package(
         .executableTarget(name: "secretary-cli", dependencies: ["SecretaryCore", "SecretaryLive"]),
         // 生成 tests/vectors/lh1-swift.json。
         .executableTarget(name: "lh-vectors", dependencies: ["SecretaryLive"]),
+        // 生成 tests/vectors/collect-swift.json（采集记录的样例）。
+        .executableTarget(name: "collect-vectors", dependencies: ["SecretaryCollect"]),
         .testTarget(name: "SecretaryCoreTests", dependencies: ["SecretaryCore"]),
         .testTarget(name: "SecretaryLiveTests", dependencies: ["SecretaryCore", "SecretaryLive"]),
         .testTarget(name: "SecretaryUITests", dependencies: ["SecretaryCore", "SecretaryUI"]),

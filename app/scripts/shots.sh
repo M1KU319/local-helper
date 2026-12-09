@@ -36,6 +36,8 @@ shoot 07-outgoing       outgoing      5
 shoot 08-reminders      reminders     4
 shoot 09-settings       settings      4
 shoot 10-collect        collect       6
+shoot 11-daily          daily         5
+shoot 12-daily-done     daily-done    6
 
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 xcrun simctl status_bar "$udid" clear

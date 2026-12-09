@@ -12,6 +12,7 @@ struct CollectView: View {
 
     var body: some View {
         let status = hub.status
+        ScrollViewReader { proxy in
         Form {
             Section {
                 ForEach(CollectCategory.allCases) { c in
@@ -41,6 +42,7 @@ struct CollectView: View {
                     }
                 }
                 .disabled(sending)
+                .id("send")
             } header: {
                 Text("送到 Mac")
             } footer: {
@@ -48,6 +50,8 @@ struct CollectView: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(ScrollForScreenshot(proxy: proxy, id: "send"))
+        }
         .navigationTitle("采集")
         .task {
             while !Task.isCancelled {

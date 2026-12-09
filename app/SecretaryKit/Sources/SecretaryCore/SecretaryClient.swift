@@ -50,6 +50,18 @@ public protocol BatchUploader: Sendable {
     func upload(_ records: [Data]) async throws -> BatchReceipt
 }
 
+/// `POST /v1/batches` 的正文：`{"records":[记录, …]}`。记录在发件箱里已经是 JSON，原样拼进来，不再解开重编。
+public enum BatchBody {
+    public static func json(_ records: [Data]) -> Data {
+        var body = Data(#"{"records":["#.utf8)
+        for (i, r) in records.enumerated() {
+            if i > 0 { body.append(0x2C) }
+            body += r
+        }
+        return body + Data("]}".utf8)
+    }
+}
+
 /// Mac 收下一批的回执。
 public struct BatchReceipt: Codable, Sendable, Hashable {
     /// 这批有几条。

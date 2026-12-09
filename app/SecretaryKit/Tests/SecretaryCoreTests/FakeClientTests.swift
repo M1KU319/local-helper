@@ -22,7 +22,7 @@ struct FakeClientTests {
         #expect(!page.more)
         #expect(page.cursor == String(page.items.last!.seq))
         let conversations = page.items.compactMap { if case .conversation(_, let c) = $0 { c } else { nil } }
-        #expect(Set(conversations.map(\.id)) == [FakeDemo.review, FakeDemo.trip, FakeDemo.vaccine, FakeDemo.inbox])
+        #expect(Set(conversations.map(\.id)) == [FakeDemo.review, FakeDemo.trip, FakeDemo.vaccine, FakeDemo.inbox, FakeDemo.daily])
         #expect(page.items.contains { if case .message(_, let m) = $0 { m.proactive } else { false } })
         #expect(page.freshness["secretary"]??.lastEvent != nil)
 

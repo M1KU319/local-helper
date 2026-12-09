@@ -71,12 +71,13 @@ public struct Launched {
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|collect`：
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect`：
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
 ///   `-LHCollectAsk health|location|motion|calendar`：启动后点一下这一类的“允许读取”（弹系统的权限框）。
 /// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
+/// - `-LHScrollBottom YES`：设置、采集、提醒这几页一打开就停在最底下（截图看最后一行有没有被标签栏挡住）。
 /// - `-LHOffline YES`：假后台连不上。
 /// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
 /// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。
@@ -215,6 +216,13 @@ public enum Launch {
             router.openConversation(FakeDemo.trip)
         case "inbox":
             router.openConversation(FakeDemo.inbox)
+        case "daily":
+            router.openConversation(FakeDemo.daily)
+        case "daily-done":
+            // 吃药的这一次标完成以后，卡片上写“这次已完成”和下一次。
+            await synced(model)
+            try? await model.complete(model.cache.reminders["rem-pill"]!)
+            router.openConversation(FakeDemo.daily)
         case "failed":
             router.openConversation(FakeDemo.vaccine)
         case "outgoing":

@@ -164,6 +164,21 @@ struct FakeScript: Sendable {
             "12-02 20:00 前后：确认邮件写着入住前一天 18:00 前可以免费取消",
         ])
 
+    static let pills = FakeScript(
+        question: "每天早上 8 点提醒我吃药",
+        answerRaw: "好，记下了：**每天 08:00** 提醒你吃药。哪天提前吃了，可以在提醒里跳过那一次。",
+        materials: [])
+
+    static let words = FakeScript(
+        question: "这周每天晚上 10 点提醒我背单词",
+        answerRaw: "好，这周每天 **22:00** 提醒你背单词，到周日为止。",
+        materials: [])
+
+    static let pressure = FakeScript(
+        question: "每天早晚 8 点提醒我量血压",
+        answerRaw: "好，建了两条：**每天 08:00** 和 **每天 20:00** 提醒你量血压。",
+        materials: [])
+
     static let proactiveTrip = "你说过出发前一天提醒你：明天 **8:35** 的高铁去杭州，7:40 要出门。充电器和工牌别忘了。"
     static let proactiveFollowup = "周明刚回了邮件：杭州那边下周一 **9:20** 在东站出口接你。要我加一条提醒吗？"
     static let jobFailed = "屏幕记录的投影器连着两次报错，最近一小时的屏幕片段没有描述。去看 `data/logs/projector.log`。"

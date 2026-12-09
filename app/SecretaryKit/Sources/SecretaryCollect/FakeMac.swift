@@ -28,6 +28,8 @@ public actor FakeMac: BatchUploader {
     public private(set) var versions: [Key: [CollectRecord]] = [:]
     /// 成功收下的批数、每批几条。
     public private(set) var batches: [Int] = []
+    /// 收下的每一条的原文，按收到的顺序。
+    public private(set) var received: [Data] = []
 
     public init(maxBatchBytes: Int = 1_000_000, log: URL? = nil) {
         self.maxBatchBytes = maxBatchBytes
@@ -57,6 +59,7 @@ public actor FakeMac: BatchUploader {
             new += 1
         }
         batches.append(records.count)
+        received += records
         if let log {
             if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
             let handle = try FileHandle(forWritingTo: log)

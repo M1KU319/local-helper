@@ -8,6 +8,8 @@ public enum FakeDemo {
     public static let trip = "8a2d4c6e-1f3b-4d5a-8e7c-9b0a1c2d3e4f"
     /// 团子的疫苗：本地模型没响应，这一轮失败。
     public static let vaccine = "2c4e6a8b-0d1f-4e3a-b5c7-d9e1f3a5b7c9"
+    /// 每天的事：三轮都建了重复的提醒（每天的、带截止的、一句话建了两条的）。
+    public static let daily = "5d7f9b1c-3e5a-4c7e-9f1b-3d5f7a9c1e3b"
     /// “秘书”对话：不属于哪个对话的主动消息（后台出了问题、看检查清单发现的事）发在这里。
     public static let inbox = "00000000-0000-4000-8000-000000000000"
 }
@@ -22,6 +24,8 @@ struct FakeWorld: Sendable {
     var turnSeq: [String: Int] = [:]
     var records: [String: TurnRecord] = [:]
     var reminders: [String: Reminder] = [:]
+    /// 重复的提醒隔多久一次（假后台不解析 `rule`，跳过下一次时用它）。
+    var periods: [String: Int] = [:]
     var devices: [String: DeviceInfo] = [:]
     var revoked: Set<String> = []
     var lastEventMs = 0
@@ -109,15 +113,68 @@ struct FakeWorld: Sendable {
         let turn = nextTurn(in: r.conversationID)
         let m = put(Message(id: r.messageID, conversationID: r.conversationID, seq: nil, role: .user, proactive: false,
                             text: r.text, createdMs: now, deviceID: deviceID, turn: turn))
-        // 明说的提醒：消息一到就建（回答还在生成）。假后台一律定在明天上午 9 点。
+        // 明说的提醒：消息一到就建（回答还在生成）。一次性的假后台一律定在明天上午 9 点；
+        // 话里有“每天”就建每天的，几点照话里的（“早晚”是两个时刻，各建一条），有“这周”就到周日为止。
         for word in ["提醒我", "叫我"] where r.text.contains(word) {
             let what = String(r.text.split(separator: word, maxSplits: 1).last ?? "").trimmingCharacters(in: .punctuationCharacters)
-            put(Reminder(id: UUID().uuidString.lowercased(), conversationID: r.conversationID, text: what,
-                         dueMs: Self.tomorrow(hour: 9, from: now), tz: TimeZone.current.identifier, status: .active,
-                         createdMs: now, origin: "asked", turn: turn))
+            guard r.text.contains("每天") else {
+                put(Reminder(id: UUID().uuidString.lowercased(), conversationID: r.conversationID, text: what,
+                             dueMs: Self.tomorrow(hour: 9, from: now), tz: TimeZone.current.identifier, status: .active,
+                             createdMs: now, origin: "asked", turn: turn))
+                break
+            }
+            var hour = r.text.firstMatch(of: /(\d+)\s*点/).map { Int($0.1)! } ?? 9
+            if r.text.contains("晚上"), hour < 12 { hour += 12 }
+            let until = r.text.contains("这周") ? Self.endOfWeek(from: now) : nil
+            for h in r.text.contains("早晚") ? [hour, hour + 12] : [hour] {
+                putDaily(Self.daily(what, hour: h, conversationID: r.conversationID, turn: turn, createdMs: now, untilMs: until))
+            }
             break
         }
         return (turn, m, created)
+    }
+
+    mutating func putDaily(_ r: Reminder) {
+        periods[r.id] = 24 * 3_600_000
+        put(r)
+    }
+
+    /// 每天 `hour` 点一次的提醒，`due_ms` 是 `createdMs` 之后的第一次。
+    static func daily(_ text: String, id: String = UUID().uuidString.lowercased(), hour: Int, conversationID: String, turn: Int?,
+                      createdMs: Int, untilMs: Int? = nil) -> Reminder {
+        let cal = Calendar.current
+        let created = Date(timeIntervalSince1970: Double(createdMs) / 1000)
+        var first = cal.date(bySettingHour: hour, minute: 0, second: 0, of: created)!
+        if first <= created { first = cal.date(byAdding: .day, value: 1, to: first)! }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd'T'HHmmss"
+        let until = untilMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        let rule = "DTSTART:\(f.string(from: first))\nRRULE:FREQ=DAILY" + (until.map { ";UNTIL=\(f.string(from: $0))" } ?? "")
+        let text_ = String(format: "每天 %02d:00", hour) + (until.map {
+            "，到 \(cal.component(.month, from: $0)) 月 \(cal.component(.day, from: $0)) 日为止"
+        } ?? "")
+        return Reminder(id: id, conversationID: conversationID, text: text, dueMs: Int(first.timeIntervalSince1970 * 1000),
+                        tz: TimeZone.current.identifier, status: .active, createdMs: createdMs, origin: "asked", turn: turn,
+                        repeats: Reminder.Repeat(text: text_, rule: rule, untilMs: untilMs))
+    }
+
+    /// 这周日 23:59。
+    static func endOfWeek(from ms: Int) -> Int {
+        let cal = Calendar(identifier: .iso8601)
+        let week = cal.dateInterval(of: .weekOfYear, for: Date(timeIntervalSince1970: Double(ms) / 1000))!
+        return Int(week.end.timeIntervalSince1970 * 1000) - 60_000
+    }
+
+    /// 重复的提醒到点：发一条“提醒：…”，提醒写一版（`fired_ms` 是这一次，`due_ms` 推到下一次）。
+    mutating func fire(_ id: String, atMs: Int) {
+        var r = reminders[id]!
+        put(Message(id: UUID().uuidString.lowercased(), conversationID: r.conversationID!, seq: nil, role: .assistant,
+                    proactive: true, text: "提醒：\(r.text)", createdMs: atMs, deviceID: nil, turn: nil,
+                    reason: "reminder", reminderID: id))
+        r.firedMs = atMs
+        r.dueMs = atMs + periods[id]!
+        put(r)
     }
 
     /// 推断的跟进：一轮答完后才建，不发消息；文字是事情本身。假后台：话里有“面试”就记一条明天上午 10 点回头问。
@@ -216,6 +273,30 @@ struct FakeWorld: Sendable {
         w.put(Reminder(id: "rem-vaccine", conversationID: c, text: "带团子去宠物医院打第二针疫苗",
                        dueMs: now + 3 * day + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour,
                        origin: "asked"))
+
+        // 对话 D：三轮都建了重复的提醒。吃药的今天早上到过点、还没标完成（昨天那次也来过）；
+        // 背单词的带截止，昨晚那次标完成了；量血压的是刚才一句话建了两条（同一轮），还没到过点。
+        let d = FakeDemo.daily
+        w.put(Conversation(id: d, title: "每天早上 8 点提醒我吃药", createdMs: now - 3 * day))
+        w.seedTurn(d, 1, at: now - 3 * day, device: phone, script: .pills)
+        w.putDaily(FakeWorld.daily("吃药", id: "rem-pill", hour: 8, conversationID: d, turn: 1, createdMs: now - 3 * day + 1_000))
+        w.seedTurn(d, 2, at: now - 2 * day, device: phone, script: .words)
+        w.putDaily(FakeWorld.daily("背单词", id: "rem-words", hour: 22, conversationID: d, turn: 2, createdMs: now - 2 * day + 1_000,
+                                   untilMs: FakeWorld.endOfWeek(from: now + day)))
+        let lastEight = w.reminders["rem-pill"]!.dueMs + ((now - w.reminders["rem-pill"]!.dueMs) / day) * day
+        w.fire("rem-pill", atMs: lastEight - day)
+        w.fire("rem-pill", atMs: lastEight)
+        if w.reminders["rem-words"]!.dueMs < now {
+            let lastTen = w.reminders["rem-words"]!.dueMs + ((now - w.reminders["rem-words"]!.dueMs) / day) * day
+            w.fire("rem-words", atMs: lastTen)
+            var words = w.reminders["rem-words"]!
+            words.doneMs = lastTen + 20 * min
+            w.put(words)
+        }
+        w.seedTurn(d, 3, at: now - 6 * min, device: phone, script: .pressure)
+        for (id, h) in [("rem-bp-am", 8), ("rem-bp-pm", 20)] {
+            w.putDaily(FakeWorld.daily("量血压", id: id, hour: h, conversationID: d, turn: 3, createdMs: now - 6 * min + 1_000))
+        }
 
         // “秘书”对话：后台有东西坏了。
         w.put(Conversation(id: FakeDemo.inbox, title: "秘书", createdMs: now - 5 * hour))

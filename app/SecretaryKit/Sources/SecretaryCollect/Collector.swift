@@ -37,6 +37,8 @@ public actor Collector {
     public nonisolated let sources: Sources
     let uploader: any BatchUploader
     let now: @Sendable () -> Int
+    /// 记录里 `tz_offset_min` 按哪个时区算（App 里是本机的；出样例时固定一个）。
+    let timeZone: TimeZone
     let stateURL, calendarURL, trackURL: URL
 
     var state: CollectState
@@ -51,7 +53,7 @@ public actor Collector {
 
     /// `root`：App 的数据目录（`FileStore.directory`）。
     public init(root: URL, sources: Sources, uploader: any BatchUploader,
-                now: @escaping @Sendable () -> Int = { Clock.nowMs }) throws {
+                now: @escaping @Sendable () -> Int = { Clock.nowMs }, timeZone: TimeZone = .current) throws {
         outbox = try Outbox(root: root)
         let dir = root.appending(path: "collect", directoryHint: .isDirectory)
         try Outbox.makeDirectory(dir)
@@ -61,6 +63,7 @@ public actor Collector {
         self.sources = sources
         self.uploader = uploader
         self.now = now
+        self.timeZone = timeZone
         state = try Self.load(CollectState.self, from: stateURL) ?? CollectState()
         seen = try Self.load([String: CalendarSeen].self, from: calendarURL) ?? [:]
         let points = try Self.journal(trackURL)
@@ -139,7 +142,7 @@ public actor Collector {
             .filter { $0.startMs > (after ?? .min) }
             .sorted { $0.startMs < $1.startMs }
         guard let last = activities.last else { return }
-        try add(activities.map { Mapping.motion($0, capturedMs: t) }, .motion)
+        try add(activities.map { Mapping.motion($0, capturedMs: t, tz: timeZone) }, .motion)
         state.motionLastStartMs = last.startMs
     }
 
@@ -180,7 +183,7 @@ public actor Collector {
                 }
                 return sealed
             case .visit(let visit):
-                try add([Mapping.visit(visit, capturedMs: now())], .location)
+                try add([Mapping.visit(visit, capturedMs: now(), tz: timeZone)], .location)
                 try save()
                 return true
             }
@@ -209,7 +212,7 @@ public actor Collector {
     func sealTrack() throws -> Bool {
         let points = try Self.journal(trackURL)
         guard let last = points.last else { return false }
-        try add([Mapping.track(points, capturedMs: now())], .location)
+        try add([Mapping.track(points, capturedMs: now(), tz: timeZone)], .location)
         state.lastPointMs = last.tMs
         try save()
         try FileManager.default.removeItem(at: trackURL)

@@ -105,6 +105,9 @@ struct ClientTests {
         #expect(try await c.update(reminder: "r1", .done).status == .done)
         let later = try await c.update(reminder: "r1", .due(500))
         #expect(later.dueMs == 500 && later.firedMs == nil)
+        let skipped = try await c.update(reminder: "r1", .skipNext)
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["skip": "next"])
+        #expect(skipped.repeats?.text == "每天 08:00" && skipped.doneMs != nil && skipped.dueMs == 86_400_100)
 
         try await c.registerPush(token: "abcd", env: "sandbox")
         let id = try #require(try store.load()).credentials.deviceID

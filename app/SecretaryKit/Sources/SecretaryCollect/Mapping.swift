@@ -91,8 +91,9 @@ enum Mapping {
             p["value"] = minutes
             p["unit"] = "min"
         case workout:
+            // HealthKit 的 duration 不算暂停的时间；没有就用起止时间。
             p["type"] = .string(snake(harmonized?["description"]?.string ?? "workout"))
-            p["value"] = minutes
+            p["value"] = s.fields["duration"]?.number.map { .number($0 / 60) } ?? minutes
             p["unit"] = "min"
         case route:
             guard case .object(var h) = harmonized, case .array(let routes)? = h.removeValue(forKey: "routes") else {
@@ -138,23 +139,23 @@ enum Mapping {
     // MARK: 位置
 
     /// 一段连续定位：`samples` 成块（docs/protocol.md 第 4 节），`ext_id` 是第一个点的时间。
-    static func track(_ points: [LocationPoint], capturedMs: Int) throws -> CollectRecord {
+    static func track(_ points: [LocationPoint], capturedMs: Int, tz: TimeZone) throws -> CollectRecord {
         let first = points[0].tMs, last = points[points.count - 1].tMs
         return CollectRecord(.location, kind: "location.track", extID: String(first), tEventMs: first,
-                             tEventEndMs: last == first ? nil : last, tzOffsetMin: tzOffsetMin(atMs: first),
+                             tEventEndMs: last == first ? nil : last, tzOffsetMin: tzOffsetMin(atMs: first, in: tz),
                              tCapturedMs: capturedMs, payload: ["samples": try JSONValue(encoding: points)])
     }
 
     /// 一次到访：`ext_id` 是到达时间。离开以后再送一版，带上离开时间。
     /// 系统不知道什么时候到的（App 开始记以前就在那儿了）：用离开时间，前面加 `d`。
-    static func visit(_ v: Visit, capturedMs: Int) -> CollectRecord {
+    static func visit(_ v: Visit, capturedMs: Int, tz: TimeZone) -> CollectRecord {
         var p: [String: JSONValue] = ["lat": .number(v.lat), "lon": .number(v.lon), "accuracy_m": .number(v.accuracyM)]
         if let a = v.arrivalMs { p["arrival_ms"] = .number(Double(a)) }
         if let d = v.departureMs { p["departure_ms"] = .number(Double(d)) }
         let start = v.arrivalMs ?? v.departureMs!
         return CollectRecord(.location, kind: "location.visit", extID: v.arrivalMs.map(String.init) ?? "d\(start)",
                              tEventMs: start, tEventEndMs: v.arrivalMs == nil ? nil : v.departureMs,
-                             tzOffsetMin: tzOffsetMin(atMs: start), tCapturedMs: capturedMs, payload: .object(p))
+                             tzOffsetMin: tzOffsetMin(atMs: start, in: tz), tCapturedMs: capturedMs, payload: .object(p))
     }
 
     // MARK: 运动
@@ -162,7 +163,7 @@ enum Mapping {
     static let confidence = ["low", "medium", "high"]
 
     /// `type` 取最具体的一个状态（车 > 骑车 > 跑 > 走 > 静止 > 不知道），`value` 是置信度；各个状态原样放。
-    static func motion(_ a: MotionActivity, capturedMs: Int) -> CollectRecord {
+    static func motion(_ a: MotionActivity, capturedMs: Int, tz: TimeZone) -> CollectRecord {
         let type = [("automotive", a.automotive), ("cycling", a.cycling), ("running", a.running), ("walking", a.walking),
                     ("stationary", a.stationary), ("unknown", a.unknown)].first { $0.1 }?.0 ?? "none"
         let payload: JSONValue = [
@@ -172,7 +173,7 @@ enum Mapping {
             "automotive": .bool(a.automotive), "cycling": .bool(a.cycling), "unknown": .bool(a.unknown),
         ]
         return CollectRecord(.motion, kind: "motion.activity", extID: String(a.startMs), tEventMs: a.startMs,
-                             tzOffsetMin: tzOffsetMin(atMs: a.startMs), tCapturedMs: capturedMs, payload: payload)
+                             tzOffsetMin: tzOffsetMin(atMs: a.startMs, in: tz), tCapturedMs: capturedMs, payload: payload)
     }
 
     // MARK: 日历

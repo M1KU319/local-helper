@@ -120,3 +120,18 @@ extension View {
         }
     }
 }
+
+/// 截图用（启动参数 `-LHScrollBottom YES`）：长页面打开一秒后把最后一行滚到最上面，
+/// 看页面最底下的字能不能完整露出来、会不会被标签栏挡住。放在 `ScrollViewReader` 里，`id` 是最后一行的。
+struct ScrollForScreenshot<ID: Hashable & Sendable>: ViewModifier {
+    let proxy: ScrollViewProxy
+    let id: ID
+
+    func body(content: Content) -> some View {
+        content.task(id: id) {
+            guard UserDefaults.standard.bool(forKey: "LHScrollBottom") else { return }
+            try? await Task.sleep(for: .seconds(1))
+            proxy.scrollTo(id, anchor: .top)
+        }
+    }
+}

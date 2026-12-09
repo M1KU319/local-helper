@@ -71,7 +71,7 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
                 do {
                     for try await update in CLLocationUpdate.liveUpdates() {
                         if let location = update.location {
-                            continuation.yield(.points([Self.point(location)]))
+                            continuation.yield(.points([LocationPoint(location)]))
                         }
                     }
                 } catch {
@@ -82,7 +82,7 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
     }
 
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        continuation.yield(.points(locations.map(Self.point)))
+        continuation.yield(.points(locations.map(LocationPoint.init)))
     }
 
     public func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
@@ -94,20 +94,6 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
 
     public func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
         print("定位出错：\(error.localizedDescription)")
-    }
-
-    /// 系统标成无效的值（精度是负数）不写。
-    static func point(_ l: CLLocation) -> LocationPoint {
-        LocationPoint(tMs: l.timestamp.ms, lat: l.coordinate.latitude, lon: l.coordinate.longitude,
-                      accuracyM: l.horizontalAccuracy,
-                      altitude: l.verticalAccuracy >= 0 ? l.altitude : nil,
-                      verticalAccuracyM: l.verticalAccuracy >= 0 ? l.verticalAccuracy : nil,
-                      speed: l.speedAccuracy >= 0 ? l.speed : nil,
-                      speedAccuracy: l.speedAccuracy >= 0 ? l.speedAccuracy : nil,
-                      course: l.courseAccuracy >= 0 ? l.course : nil,
-                      courseAccuracy: l.courseAccuracy >= 0 ? l.courseAccuracy : nil,
-                      floor: l.floor?.level,
-                      simulated: l.sourceInformation?.isSimulatedBySoftware == true ? true : nil)
     }
 }
 #endif

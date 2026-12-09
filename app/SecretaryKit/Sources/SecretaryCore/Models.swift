@@ -106,9 +106,64 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var origin: String?
     /// 哪一轮建的；命令行建的为 nil。
     public var turn: Int?
+    /// 重复的提醒怎么重复；一次性的为 nil。重复的 `due_ms` 永远是下一次。
+    public var repeats: Repeat?
+    /// 重复的提醒最近一次标完成（或跳过下一次）的时刻；一次性的一直是 nil（看 `status`）。
+    public var doneMs: Int?
+
+    /// 重复的规则（接口 3.1）。
+    public struct Repeat: Codable, Sendable, Hashable {
+        /// 入口写好的一句：“每天 08:00”“工作日 18:00，到 12 月 13 日为止”。原样显示，不解析 `rule`。
+        public var text: String
+        /// RFC 5545 的规则，入口用它算下一次；App 不用。
+        public var rule: String
+        /// 截止的时刻；没有截止为 nil。
+        public var untilMs: Int?
+
+        public init(text: String, rule: String, untilMs: Int? = nil) {
+            self.text = text
+            self.rule = rule
+            self.untilMs = untilMs
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case text, rule
+            case untilMs = "until_ms"
+        }
+    }
 
     /// 秘书自己记下的（不是你明说的）。
     public var isInferred: Bool { origin == "inferred" }
+
+    public var isRepeating: Bool { repeats != nil }
+
+    /// 重复的提醒：最近这一次到点了、还没标完成（`fired_ms` 不为空，`done_ms` 为空或早于它）。
+    public var awaitingDone: Bool {
+        guard repeats != nil, status == .active, let fired = firedMs else { return false }
+        return (doneMs ?? .min) < fired
+    }
+
+    /// 重复的提醒里，`firedAtMs` 那一次（一条“提醒到点了”的消息）现在怎么样。
+    public enum Occurrence: Sendable, Hashable {
+        /// 最近这一次，到了还没标完成。
+        case waiting
+        /// 最近这一次，标完成了（之后照常再来）。
+        case done
+        /// 以前的一次，后面又到过点。
+        case past
+        /// 规则用完了，不会再来。
+        case ended
+        /// 整条取消了，以后都不提醒。
+        case cancelled
+    }
+
+    /// 入口先记提醒发出的时刻（`fired_ms`），再写那条消息，所以最近这一次的消息不早于 `fired_ms`。
+    public func occurrence(firedAtMs ms: Int) -> Occurrence {
+        if status == .cancelled { return .cancelled }
+        guard let fired = firedMs, ms >= fired else { return status == .done ? .ended : .past }
+        if (doneMs ?? .min) >= fired { return .done }
+        return status == .done ? .ended : .waiting
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, text, tz, status, origin, turn
@@ -116,6 +171,8 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
         case dueMs = "due_ms"
         case createdMs = "created_ms"
         case firedMs = "fired_ms"
+        case repeats = "repeat"
+        case doneMs = "done_ms"
     }
 }
 
@@ -421,14 +478,16 @@ public struct SendRequest: Codable, Sendable, Hashable {
     }
 }
 
-/// `PATCH /v1/reminders/{id}` 的正文，三选一：标完成、推迟到某个时刻、取消。不能改文字。
+/// `PATCH /v1/reminders/{id}` 的正文，四选一：标完成、推迟到某个时刻、取消、跳过下一次。不能改文字。
+/// 重复的提醒：标完成只管已经到点的那一次；推迟只挪下一次；取消是整条以后都不提醒；跳过下一次只对重复的。
 public enum ReminderPatch: Encodable, Sendable, Hashable {
     case done
     case due(Int)
     case cancelled
+    case skipNext
 
     enum CodingKeys: String, CodingKey {
-        case status
+        case status, skip
         case dueMs = "due_ms"
     }
 
@@ -438,6 +497,7 @@ public enum ReminderPatch: Encodable, Sendable, Hashable {
         case .done: try c.encode(Reminder.Status.done, forKey: .status)
         case .due(let ms): try c.encode(ms, forKey: .dueMs)
         case .cancelled: try c.encode(Reminder.Status.cancelled, forKey: .status)
+        case .skipNext: try c.encode("next", forKey: .skip)
         }
     }
 }

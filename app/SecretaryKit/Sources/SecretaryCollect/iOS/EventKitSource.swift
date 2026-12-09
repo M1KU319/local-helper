@@ -4,6 +4,7 @@ import Foundation
 import SecretaryCore
 
 /// 日历：全部日历里的日程，重复的日程每次一条。EventKit 一次最多查 4 年，分段查。
+/// 一个日程先拆成 `EventFacts`，再按 `CalendarItem.init(_:)` 拼成记录（和 Mac 上的测试、样例同一段代码）。
 /// 生日日历不读：它是通讯录算出来的（通讯录以后单独采）。
 public final class EventKitSource: CalendarSource, @unchecked Sendable {
     let store = EKEventStore()
@@ -40,80 +41,34 @@ public final class EventKitSource: CalendarSource, @unchecked Sendable {
         return items.values.sorted { $0.startMs < $1.startMs }
     }
 
-    /// 不重复的日程用日程的编号；重复的再加上这一次原定的开始时间（改到别的时间也不变）。
     static func item(_ e: EKEvent) -> CalendarItem {
-        let recurring = e.hasRecurrenceRules || e.isDetached
-        let extID = recurring ? "\(e.calendarItemIdentifier)|\(e.occurrenceDate.ms)" : e.calendarItemIdentifier
-        var p: [String: JSONValue] = [
-            "title": .string(e.title ?? ""),
-            "place": .string(e.location ?? ""),
-            "note": .string(e.notes ?? ""),
-            "calendar": .string(e.calendar.title),
-            "calendar_id": .string(e.calendar.calendarIdentifier),
-            "account": .string(e.calendar.source.title),
-            "all_day": .bool(e.isAllDay),
-            "status": .string(name(e.status.rawValue, ["none", "confirmed", "tentative", "canceled"])),
-            "availability": .string(e.availability == .notSupported ? "not_supported"
-                                    : name(e.availability.rawValue, ["busy", "free", "tentative", "unavailable"])),
-            "event_id": .string(e.eventIdentifier ?? ""),
-            "occurrence_ms": .number(Double(e.occurrenceDate.ms)),
-            "detached": .bool(e.isDetached),
-        ]
-        if let id = e.calendarItemExternalIdentifier { p["external_id"] = .string(id) }
-        if let url = e.url { p["url"] = .string(url.absoluteString) }
-        if let tz = e.timeZone { p["time_zone"] = .string(tz.identifier) }
-        if let d = e.creationDate { p["created_ms"] = .number(Double(d.ms)) }
-        if let d = e.lastModifiedDate { p["modified_ms"] = .number(Double(d.ms)) }
-        if let o = e.organizer { p["organizer"] = person(o) }
-        if let a = e.attendees, !a.isEmpty { p["attendees"] = .array(a.map(person)) }
-        if let rules = e.recurrenceRules, !rules.isEmpty { p["recurrence"] = .array(rules.map(rule)) }
-        if let alarms = e.alarms, !alarms.isEmpty {
-            p["alarms"] = .array(alarms.map { a in
-                a.absoluteDate.map { ["at_ms": .number(Double($0.ms))] } ?? ["before_s": .number(-a.relativeOffset)]
-            })
-        }
-        if let geo = e.structuredLocation?.geoLocation {
-            p["place_lat"] = .number(geo.coordinate.latitude)
-            p["place_lon"] = .number(geo.coordinate.longitude)
-        }
-        let tz = e.timeZone.map { $0.secondsFromGMT(for: e.startDate) / 60 }
-        return CalendarItem(extID: extID, startMs: e.startDate.ms, endMs: e.endDate.ms, tzOffsetMin: tz, payload: .object(p))
+        CalendarItem(EventFacts(
+            itemID: e.calendarItemIdentifier, recurring: e.hasRecurrenceRules || e.isDetached, detached: e.isDetached,
+            occurrenceMs: e.occurrenceDate.ms, startMs: e.startDate.ms, endMs: e.endDate.ms,
+            title: e.title ?? "", place: e.location ?? "", note: e.notes ?? "",
+            calendar: e.calendar.title, calendarID: e.calendar.calendarIdentifier, account: e.calendar.source.title,
+            allDay: e.isAllDay, status: e.status.rawValue, availability: e.availability.rawValue,
+            eventID: e.eventIdentifier ?? "", externalID: e.calendarItemExternalIdentifier, url: e.url?.absoluteString,
+            timeZone: e.timeZone?.identifier, createdMs: e.creationDate?.ms, modifiedMs: e.lastModifiedDate?.ms,
+            organizer: e.organizer.map(person), attendees: (e.attendees ?? []).map(person),
+            rules: (e.recurrenceRules ?? []).map(rule),
+            alarms: (e.alarms ?? []).map { EventFacts.Alarm(atMs: $0.absoluteDate?.ms, beforeS: -$0.relativeOffset) },
+            placeLat: e.structuredLocation?.geoLocation?.coordinate.latitude,
+            placeLon: e.structuredLocation?.geoLocation?.coordinate.longitude))
     }
 
-    /// 系统的枚举值 → 名字；以后新加的值写数字。
-    static func name(_ raw: Int, _ names: [String]) -> String {
-        names.indices.contains(raw) ? names[raw] : String(raw)
+    static func person(_ p: EKParticipant) -> EventFacts.Person {
+        EventFacts.Person(name: p.name, url: p.url.absoluteString, status: p.participantStatus.rawValue,
+                          role: p.participantRole.rawValue, type: p.participantType.rawValue, isMe: p.isCurrentUser)
     }
 
-    static func person(_ p: EKParticipant) -> JSONValue {
-        [
-            "name": .string(p.name ?? ""),
-            "url": .string(p.url.absoluteString),
-            "status": .string(name(p.participantStatus.rawValue,
-                                    ["unknown", "pending", "accepted", "declined", "tentative", "delegated", "completed", "in_process"])),
-            "role": .string(name(p.participantRole.rawValue, ["unknown", "required", "optional", "chair", "non_participant"])),
-            "type": .string(name(p.participantType.rawValue, ["unknown", "person", "room", "resource", "group"])),
-            "me": .bool(p.isCurrentUser),
-        ]
-    }
-
-    static func rule(_ r: EKRecurrenceRule) -> JSONValue {
-        var o: [String: JSONValue] = [
-            "frequency": .string(name(r.frequency.rawValue, ["daily", "weekly", "monthly", "yearly"])),
-            "interval": .number(Double(r.interval)),
-            "first_weekday": .number(Double(r.firstDayOfTheWeek)),
-        ]
-        if let days = r.daysOfTheWeek {
-            o["weekdays"] = .array(days.map { ["weekday": .number(Double($0.dayOfTheWeek.rawValue)), "week": .number(Double($0.weekNumber))] })
-        }
-        for (key, list) in [("month_days", r.daysOfTheMonth), ("months", r.monthsOfTheYear), ("year_weeks", r.weeksOfTheYear),
-                            ("year_days", r.daysOfTheYear), ("positions", r.setPositions)] {
-            if let list { o[key] = .array(list.map { .number($0.doubleValue) }) }
-        }
-        if let end = r.recurrenceEnd {
-            if let d = end.endDate { o["until_ms"] = .number(Double(d.ms)) } else { o["count"] = .number(Double(end.occurrenceCount)) }
-        }
-        return .object(o)
+    static func rule(_ r: EKRecurrenceRule) -> EventFacts.Rule {
+        EventFacts.Rule(frequency: r.frequency.rawValue, interval: r.interval, firstWeekday: r.firstDayOfTheWeek,
+                        weekdays: r.daysOfTheWeek?.map { EventFacts.Weekday(weekday: $0.dayOfTheWeek.rawValue, week: $0.weekNumber) },
+                        monthDays: r.daysOfTheMonth?.map(\.intValue), months: r.monthsOfTheYear?.map(\.intValue),
+                        yearWeeks: r.weeksOfTheYear?.map(\.intValue), yearDays: r.daysOfTheYear?.map(\.intValue),
+                        positions: r.setPositions?.map(\.intValue), untilMs: r.recurrenceEnd?.endDate?.ms,
+                        count: r.recurrenceEnd.flatMap { $0.endDate == nil ? $0.occurrenceCount : nil })
     }
 
     #if targetEnvironment(simulator)

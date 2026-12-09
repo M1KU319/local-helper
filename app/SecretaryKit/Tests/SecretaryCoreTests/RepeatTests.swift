@@ -1,0 +1,96 @@
+import Foundation
+import Testing
+@testable import SecretaryCore
+
+/// 重复的提醒（接口 3.1、3.4）：编的数据。
+struct RepeatTests {
+    static let json = #"""
+        {"id":"r1","conversation_id":"c1","text":"吃药","due_ms":2000,"tz":"Europe/London","status":"active","created_ms":1,
+         "fired_ms":1000,"origin":"asked","turn":3,"repeat":{"text":"每天 08:00","rule":"DTSTART:20261209T080000\nRRULE:FREQ=DAILY","until_ms":null},
+         "done_ms":null}
+        """#
+
+    @Test func decodesRepeatAndDone() throws {
+        let r = try JSONDecoder().decode(Reminder.self, from: Data(Self.json.utf8))
+        #expect(r.repeats == Reminder.Repeat(text: "每天 08:00", rule: "DTSTART:20261209T080000\nRRULE:FREQ=DAILY"))
+        #expect(r.isRepeating && r.awaitingDone && r.doneMs == nil)
+        let once = try JSONDecoder().decode(Reminder.self, from: Data(#"{"id":"r2","conversation_id":null,"text":"t","due_ms":1,"tz":"Europe/London","status":"active","created_ms":0,"fired_ms":null,"repeat":null,"done_ms":null}"#.utf8))
+        #expect(!once.isRepeating && !once.awaitingDone)
+    }
+
+    @Test func skipNextIsItsOwnPatch() throws {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        #expect(String(decoding: try e.encode(ReminderPatch.skipNext), as: UTF8.self) == #"{"skip":"next"}"#)
+        #expect(String(decoding: try e.encode(ReminderPatch.done), as: UTF8.self) == #"{"status":"done"}"#)
+    }
+
+    /// 最近一次到了还没标：到点了；标过了（done_ms 不早于 fired_ms）：将来。下一次永远在 due_ms。
+    @Test func dueOrUpcoming() throws {
+        var r = try JSONDecoder().decode(Reminder.self, from: Data(Self.json.utf8))
+        var c = Cache()
+        c.apply(.reminder(seq: 1, r))
+        #expect(c.activeReminders(now: 1500).due.map(\.id) == ["r1"])
+        r.doneMs = 1200
+        c.apply(.reminder(seq: 2, r))
+        #expect(c.activeReminders(now: 1500).due.isEmpty && c.activeReminders(now: 1500).upcoming.map(\.id) == ["r1"])
+        // 一次性的照旧看 due_ms。
+        c.apply(.reminder(seq: 3, Reminder(id: "once", conversationID: nil, text: "t", dueMs: 1400, tz: "Europe/London",
+                                            status: .active, createdMs: 0)))
+        #expect(c.activeReminders(now: 1500).due.map(\.id) == ["once"])
+    }
+
+    /// 一条“提醒到点了”的消息是哪一次：最近这一次（不早于 fired_ms）还是以前的。
+    @Test func occurrenceOfAMessage() throws {
+        var r = try JSONDecoder().decode(Reminder.self, from: Data(Self.json.utf8))
+        #expect(r.occurrence(firedAtMs: 1000) == .waiting)
+        #expect(r.occurrence(firedAtMs: 1003) == .waiting)
+        #expect(r.occurrence(firedAtMs: 400) == .past)
+        r.doneMs = 1100
+        #expect(r.occurrence(firedAtMs: 1000) == .done)
+        r.status = .done
+        r.doneMs = nil
+        #expect(r.occurrence(firedAtMs: 1000) == .ended && r.occurrence(firedAtMs: 400) == .ended)
+        r.status = .cancelled
+        #expect(r.occurrence(firedAtMs: 1000) == .cancelled)
+    }
+
+    /// 假后台照接口 3.4：标完成只管到点的那一次（连点两下不跳过下一次）；跳过下一次推到再下一次；
+    /// 带截止的跳过最后一次就结束；一次性的不能跳过；取消是整条。
+    @Test func fakeBackendFollowsTheRules() async throws {
+        let device = DeviceInfo(name: "测试", platform: .ios, appVersion: "1", osVersion: "1")
+        let fake = FakeSecretaryClient.demo(device: device, deviceID: "dev_3fa109bc77de0a1b")
+        var pill = try #require(await fake.world.reminders["rem-pill"])
+        #expect(pill.awaitingDone)
+        let due = pill.dueMs
+        pill = try await fake.update(reminder: "rem-pill", .done)
+        #expect(!pill.awaitingDone && pill.status == .active && pill.dueMs == due && pill.doneMs != nil)
+        let again = try await fake.update(reminder: "rem-pill", .done)
+        #expect(again == pill)
+        let skipped = try await fake.update(reminder: "rem-pill", .skipNext)
+        #expect(skipped.dueMs == due + 86_400_000 && skipped.status == .active)
+
+        var words = try #require(await fake.world.reminders["rem-words"])
+        while words.status == .active { words = try await fake.update(reminder: "rem-words", .skipNext) }
+        #expect(words.status == .done && words.dueMs <= words.repeats!.untilMs!)
+
+        await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "只有还在提醒的重复提醒能跳过下一次", turn: nil)) {
+            try await fake.update(reminder: "rem-pdf", .skipNext)
+        }
+        #expect(try await fake.update(reminder: "rem-bp-am", .cancelled).status == .cancelled)
+    }
+
+    /// 一句话里说了两个时刻：两条，同一轮；说“这周”的带截止。
+    @Test func fakeBackendBuildsRepeatsFromWhatYouSay() async throws {
+        let device = DeviceInfo(name: "测试", platform: .ios, appVersion: "1", osVersion: "1")
+        let fake = FakeSecretaryClient.demo(device: device, deviceID: "dev_3fa109bc77de0a1b",
+                                            options: .init(pace: .zero, deltaPace: .zero))
+        for try await _ in fake.send(SendRequest(conversationID: "c-new", messageID: "m1", text: "每天早晚 8 点提醒我量血压")) {}
+        let made = await fake.world.reminders.values.filter { $0.conversationID == "c-new" }.sorted { $0.repeats!.text < $1.repeats!.text }
+        #expect(made.map { $0.repeats!.text } == ["每天 08:00", "每天 20:00"])
+        #expect(Set(made.map(\.turn)) == [1] && made.allSatisfy { $0.text == "量血压" && $0.repeats!.untilMs == nil })
+        for try await _ in fake.send(SendRequest(conversationID: "c-new", messageID: "m2", text: "这周每天晚上 10 点提醒我背单词")) {}
+        let words = try #require(await fake.world.reminders.values.first { $0.text == "背单词" && $0.conversationID == "c-new" })
+        #expect(words.repeats!.text.hasPrefix("每天 22:00，到 ") && words.repeats!.text.hasSuffix("日为止") && words.repeats!.untilMs != nil)
+    }
+}

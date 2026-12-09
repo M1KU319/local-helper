@@ -18,6 +18,7 @@ public struct SettingsView: View {
     public init() {}
 
     public var body: some View {
+        ScrollViewReader { proxy in
         Form {
             Section("连接") {
                 LabeledContent("状态") { ConnectionText() }
@@ -88,6 +89,7 @@ public struct SettingsView: View {
                     LabeledContent("配对时间", value: Fmt.short(p.pairedMs))
                 }
                 Button("重新配对", role: .destructive) { confirmForget = true }
+                    .id("forget")
             } header: {
                 Text("这台设备")
             } footer: {
@@ -95,6 +97,8 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(ScrollForScreenshot(proxy: proxy, id: "forget"))
+        }
         .navigationTitle("设置")
         .confirmationDialog("忘掉这次配对？", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("忘掉配对，重新配对", role: .destructive) { run { try await model.forgetPairing() } }

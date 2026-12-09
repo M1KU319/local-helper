@@ -38,9 +38,15 @@ struct ChatView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 12)
             }
+            // 打开时在最底下，排版长高时也贴着最底下（Markdown 排完版才知道高度）。
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            // 打开时、来了新的一条时都到最底下。只靠 defaultScrollAnchor 的话，App 刚启动就推进来的对话会停在顶上。
-            .onAppear { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+            // 点进一个已经在本机的对话时，推入的动画里还在按估的高度排版，上面两条会停在半路：动画完了再到最底下一次。
+            .task {
+                try? await Task.sleep(for: .milliseconds(450))
+                proxy.scrollTo(Self.bottom, anchor: .bottom)
+            }
+            // 来了新的一条（包括 App 刚启动、同步才把消息推进来的对话）就到最底下。
             .onChange(of: messages.count + (live == nil ? 0 : 1)) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
         }
         .safeAreaInset(edge: .bottom) {
@@ -200,7 +206,19 @@ struct ProactiveCard: View {
             MarkdownText(text: message.text)
             HStack {
                 if let id = message.reminderID, let reminder = model.cache.reminders[id] {
-                    if reminder.status == .active {
+                    if reminder.isRepeating {
+                        let occurrence = reminder.occurrence(firedAtMs: message.createdMs)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if occurrence == .waiting {
+                                Button("完成这一次") { complete(reminder) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                            Text(Self.repeatLine(reminder, occurrence))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if reminder.status == .active {
                         Button("标完成") { complete(reminder) }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -230,11 +248,23 @@ struct ProactiveCard: View {
             }
         }
     }
+
+    /// 重复提醒的这一次怎么样了，以及它还会不会再来：“这次已完成 · 每天 08:00，下一次：明天 08:00”。
+    static func repeatLine(_ r: Reminder, _ occurrence: Reminder.Occurrence, now: Date = .now) -> String {
+        let rule = r.repeats!.text, next = "下一次：\(Fmt.due(r.dueMs, now: now))"
+        return switch occurrence {
+        case .waiting: "\(rule)，\(next)"
+        case .done: "这次已完成 · \(rule)，\(next)"
+        case .past: "\(rule)，\(next)"
+        case .ended: "\(rule)，已经是最后一次"
+        case .cancelled: "已取消，以后都不提醒"
+        }
+    }
 }
 
-/// 一轮建的提醒，写在这一轮下面。云端的回答可能说得含糊，建没建以这里为准。
-/// 两种排法一样：第一行谁记的、什么时候（“已建提醒，明天 09:00 提醒你：”“秘书记下了，明天 09:00 来问你：”），
-/// 第二行是事情本身。秘书自己记下的可以就地取消。
+/// 一轮建的提醒，写在这一轮下面（一句话说了几个时刻的，几条都在）。云端的回答可能说得含糊，建没建以这里为准。
+/// 排法一样：第一行谁记的、什么时候（“已建提醒，明天 09:00 提醒你：”“秘书记下了，明天 09:00 来问你：”
+/// “已建重复提醒，每天 08:00：”），第二行是事情本身，重复的再写下一次。秘书自己记下的可以就地取消。
 struct TurnReminders: View {
     @Environment(AppModel.self) private var model
     let key: TurnKey
@@ -275,6 +305,9 @@ struct ReminderNote: View {
                     .font(.callout)
                     .foregroundStyle(reminder.status == .active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                     .strikethrough(reminder.status == .cancelled)
+                if reminder.isRepeating, reminder.status == .active {
+                    Text("下一次：\(Fmt.due(reminder.dueMs))").font(.caption)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if reminder.isInferred, reminder.status == .active {
@@ -289,14 +322,15 @@ struct ReminderNote: View {
         .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    /// 第一行：谁记的、什么时候。
+    /// 第一行：谁记的、什么时候。重复的写规则（“已建重复提醒，每天 08:00：”），下一次另起一行。
     var header: String {
-        let when = Fmt.due(reminder.dueMs)
         let status = switch reminder.status {
         case .active: ""
-        case .done: "（已完成）"
+        case .done: reminder.isRepeating ? "（已结束）" : "（已完成）"
         case .cancelled: "（已取消）"
         }
+        if let rule = reminder.repeats?.text { return "已建重复提醒，\(rule)：\(status)" }
+        let when = Fmt.due(reminder.dueMs)
         return reminder.isInferred ? "秘书记下了，\(when) 来问你：\(status)" : "已建提醒，\(when) 提醒你：\(status)"
     }
 }

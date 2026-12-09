@@ -37,4 +37,26 @@ struct RouterTests {
         r.status = .done
         #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建提醒，明天 09:00 提醒你：（已完成）")
     }
+
+    /// 重复的提醒：一轮下面写规则；提醒页写“这次到了”和下一次；“提醒到点了”的卡片写这一次怎么样、它还会再来。
+    @Test func repeatingReminderTexts() {
+        let cal = Calendar.current
+        let now = cal.date(bySettingHour: 12, minute: 0, second: 0, of: .now)!
+        func ms(_ d: Date) -> Int { Int(d.timeIntervalSince1970 * 1000) }
+        let eight = cal.date(bySettingHour: 8, minute: 0, second: 0, of: now)!
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: eight)!
+        var r = Reminder(id: "r", conversationID: "c", text: "吃药", dueMs: ms(tomorrow), tz: "Europe/London", status: .active,
+                         createdMs: 0, firedMs: ms(eight), origin: "asked", turn: 1,
+                         repeats: Reminder.Repeat(text: "每天 08:00", rule: "DTSTART:20261209T080000\nRRULE:FREQ=DAILY"))
+        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建重复提醒，每天 08:00：")
+        #expect(RepeatingRow.thisTime(r, now: now) == "今天 08:00 那次到了，还没标完成")
+        #expect(RepeatingRow.next(r, now: now) == "下一次：明天 08:00（20小时后）")
+        #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "每天 08:00，下一次：明天 08:00")
+        r.doneMs = ms(eight) + 600_000
+        #expect(RepeatingRow.thisTime(r, now: now) == nil)
+        #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "这次已完成 · 每天 08:00，下一次：明天 08:00")
+        r.status = .cancelled
+        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建重复提醒，每天 08:00：（已取消）")
+        #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "已取消，以后都不提醒")
+    }
 }

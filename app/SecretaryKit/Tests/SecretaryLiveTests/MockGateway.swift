@@ -191,6 +191,11 @@ final class MockGateway: @unchecked Sendable {
                                            "tz": "Europe/London", "status": "active", "created_ms": 1, "fired_ms": 50]
             if let status = body["status"] { reminder["status"] = status }
             if let due = body["due_ms"] { reminder["due_ms"] = due; reminder["fired_ms"] = NSNull() }
+            if body["skip"] as? String == "next" {
+                reminder["repeat"] = ["text": "每天 08:00", "rule": "DTSTART:20261209T080000\nRRULE:FREQ=DAILY", "until_ms": NSNull()]
+                reminder["due_ms"] = 86_400_100
+                reminder["done_ms"] = nowMs
+            }
             return [["status": 200], ["reminder": reminder]]
         case ("GET", _) where parts.count == 6 && parts[5] == "events":
             let after = body["after"] as? Int ?? -1

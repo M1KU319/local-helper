@@ -142,13 +142,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
 
     /// `POST /v1/batches`，正文 `{"records": [记录, …]}`。后台还没做这个接口（会回 404，发件箱留着）。
     public func upload(_ records: [Data]) async throws -> BatchReceipt {
-        var body = Data(#"{"records":["#.utf8)
-        for (i, r) in records.enumerated() {
-            if i > 0 { body.append(0x2C) }
-            body += r
-        }
-        body += Data("]}".utf8)
-        return try await call(prepare(Envelope(method: "POST", path: "/v1/batches", json: body)))
+        try await call(prepare(Envelope(method: "POST", path: "/v1/batches", json: BatchBody.json(records))))
     }
 
     // MARK: - 一个请求

@@ -7,7 +7,7 @@ SPM   := $(HOME)/Library/Developer/Xcode/DerivedData/local-helper-SecretaryKit
 SIM   ?= iPhone 18 Pro
 SHOTS ?= $(DD)/shots
 
-.PHONY: project test ios device mac cli vectors shots
+.PHONY: project test ios device mac cli vectors collect-vectors shots
 
 project:
 	xcodegen generate --spec project.yml
@@ -31,9 +31,12 @@ mac: project
 cli:
 	cd SecretaryKit && swift build --scratch-path $(SPM) --product secretary-cli
 
-# 生成 ../tests/vectors/lh1-swift.json（网关公钥读同目录的 lh1-python.json）
-vectors:
+# 生成 ../tests/vectors/lh1-swift.json（网关公钥读同目录的 lh1-python.json）和 collect-swift.json（采集记录的样例）
+vectors: collect-vectors
 	cd SecretaryKit && swift run --scratch-path $(SPM) lh-vectors $(abspath ../tests/vectors/lh1-swift.json)
+
+collect-vectors:
+	cd SecretaryKit && swift run --scratch-path $(SPM) collect-vectors $(abspath ../tests/vectors/collect-swift.json)
 
 # 不开“模拟器”窗口：simctl 启动、安装、按启动参数进每一页、截图。
 shots: ios

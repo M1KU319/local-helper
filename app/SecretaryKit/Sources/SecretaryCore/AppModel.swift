@@ -377,6 +377,11 @@ public final class AppModel {
         try await patch(reminder, .cancelled)
     }
 
+    /// 重复的提醒跳过下一次（这次提前做了）。
+    public func skipNext(_ reminder: Reminder) async throws {
+        try await patch(reminder, .skipNext)
+    }
+
     private func patch(_ reminder: Reminder, _ patch: ReminderPatch) async throws {
         let updated = try await client.update(reminder: reminder.id, patch)
         cache.reminders[updated.id] = updated

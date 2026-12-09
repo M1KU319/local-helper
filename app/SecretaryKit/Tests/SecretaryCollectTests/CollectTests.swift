@@ -335,3 +335,23 @@ struct MappingTests {
         #expect(p["t_ms"] == .number(Double(t0)) && p["lat"] == 37.33 && p["accuracy_m"] == 4 && p["speed_accuracy"] == 0.3)
     }
 }
+
+struct CollectVectorTests {
+    /// 仓库根的 `tests/vectors/collect-swift.json`。
+    static let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "tests/vectors/collect-swift.json")
+
+    /// 同样的代码每次生成的字节一样；和提交的那份一样（改了拼记录的代码要重新 make vectors）。
+    @Test func vectorsAreStableAndCommitted() async throws {
+        let a = try await CollectVectors.make(), b = try await CollectVectors.make()
+        #expect(a == b)
+        #expect(try Data(contentsOf: Self.file) == a)
+        let v = try JSONSerialization.jsonObject(with: a) as! [String: Any]
+        let lines = (v["cases"] as! [[String: String]]).map { $0["line"]! }
+        let kinds = Set(try lines.map { try JSONDecoder().decode(CollectRecord.self, from: Data($0.utf8)).kind })
+        #expect(kinds == ["health.sample", "health.sleep", "health.workout", "health.route", "location.track", "location.visit",
+                          "motion.activity", "calendar.event"])
+        #expect(v["upload_body"] as? String == String(decoding: BatchBody.json(lines.map { Data($0.utf8) }), as: UTF8.self))
+    }
+}
