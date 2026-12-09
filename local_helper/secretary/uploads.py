@@ -146,8 +146,10 @@ def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:
     """清两样，返回（传到一半的删了几个，传完没人用的删了几个）：
       · 传到一半的：KEEP 没有新的一块、文件库里已经有了（别的设备传完了）、设备吊销了；
       · 传完的（uploaded）：有记录引用了的不再管；KEEP 还没有记录引用、或者设备吊销了的，从文件库里删掉，连登记。
-    文件都在提交以前删。第二样拿着收件的锁做：收件查“文件在不在”、最后一块进文件库都和它排队。
-    两样分两个事务：chunk 先锁 uploads 的行、再拿收件的锁，第一样锁 uploads 的行时不能拿着收件的锁。"""
+    传到一半的文件在提交以前删。传完没人用的先去掉登记、提交，再删文件（和删除 erase.py 一样）：提交失败时文件还在，
+    不会“登记着、文件没了”（那样 held 说有，手机就不再传）。去登记、删文件都拿着收件的锁：收件查“文件在不在”、
+    最后一块进文件库都和它排队；删文件前再看一眼，同一个文件这期间又传完、又登记了的不删。
+    第一样和后两步分开事务：chunk 先锁 uploads 的行、再拿收件的锁，第一样锁 uploads 的行时不能拿着收件的锁。"""
     with pool.connection() as conn:
         with conn.transaction():
             parts = conn.execute(
@@ -163,8 +165,13 @@ def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:
                 "DELETE FROM uploaded u USING devices d WHERE d.device_id = u.device_id"
                 " AND (u.stored_at < now() - %s OR d.revoked_at IS NOT NULL) RETURNING u.sha256", (KEEP,))]
             conn.execute("DELETE FROM blobs WHERE sha256 = ANY(%s)", (unused,))
-            for sha in unused:
-                store.delete(blob_key(sha))
+        if unused:
+            with conn.transaction():
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+                back = {r["sha256"] for r in conn.execute("SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (unused,))}
+                for sha in unused:
+                    if sha not in back:
+                        store.delete(blob_key(sha))
     if parts or unused:
         log.info("分块上传：清掉 %d 个传到一半的、%d 个传完了一直没有记录引用的文件", len(parts), len(unused))
     return len(parts), len(unused)

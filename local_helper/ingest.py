@@ -284,7 +284,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
             refused = n - len(recs) + sum(1 for r in recs if (identity(r), r["t_event"]) in gone)
             # 原始字节最后封存：拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
             drop = (lambda r: identity(r) in banned or (identity(r), r["t_event"]) in gone) if refused else None
-            mark = _seal(blobs, batch_sha, _inbox_key(cur, batch_sha), strip_batch(raw, drop) if drop else raw)
+            mark = _seal(blobs, _inbox_key(cur, batch_sha), strip_batch(raw, drop) if drop else raw)
             out["refused"] = refused
             out["new"] -= sum(1 for q, r in zip(seqs, recs) if q is not None and (identity(r), r["t_event"]) in gone)
             if local:
@@ -297,42 +297,51 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
     if refused:
         log.warning("收件：这一批 %d 条里拒收、补删了 %d 条（本人删掉的，见 docs/删除.md）", n, refused)
     if not nested:
-        os.unlink(mark)          # 提交了
+        Path(mark).unlink(missing_ok=True)      # 提交了。后台活可能已经看到提交、先删了
         erase.finish_files(conn, blobs, files)
     return out
 
 
-PENDING = "batch-"       # 封存的批次“可能没提交”的标记：文件库 tmp/ 里的 batch-<批次的指纹>，内容是封存文件的 key
+# 封存的批次“可能没提交”的标记：文件库 tmp/ 里的 batch-<年>-<月>-<批次的指纹><后缀>，对应 inbox/<年>/<月>/<指纹><后缀>
+PENDING = "batch-"
+_MARK = re.compile(r"batch-(\d{4})-(\d{2})-([0-9a-f]{64})(\.jsonl|\.jsonl\.zst|\.jsonl\.gz)")
 
 
-def _seal(blobs: BlobStore, batch_sha: str, key: str, data: bytes) -> str:
+def _seal(blobs: BlobStore, key: str, data: bytes) -> str:
     """封存一批（inbox/…）。在事务里、提交以前写（文件先于记录，不会“有记录、没文件”）；事务可能没提交（包在调用方的事务里、
-    外层回滚了，或者进程中途死了），所以先在 tmp/ 里留一个标记，写明这个文件还没定。自己开的事务提交以后马上删标记；
-    别的留给后台活（clean_pending）。返回标记的路径。"""
-    mark = os.path.join(blobs.tmp_dir(), PENDING + batch_sha)
-    with open(mark, "w", encoding="utf-8") as f:
-        f.write(key)
-        f.flush()
+    外层回滚了，或者进程中途死了），所以先在 tmp/ 里留一个标记，写明这个文件还没定。标记的名字就是封存文件的 key 换个写法，
+    后台活从名字算回 key（不看内容）。自己开的事务提交以后马上删标记；别的留给后台活（clean_pending）。返回标记的路径。"""
+    _, year, month, name = key.split("/")
+    mark = os.path.join(blobs.tmp_dir(), f"{PENDING}{year}-{month}-{name}")
+    with open(mark, "w", encoding="utf-8") as f:     # 空文件，有它就行
         os.fsync(f.fileno())
     blobs.put_bytes(key, data)
     return mark
 
 
+def _mark_key(name: str) -> tuple[str, str] | None:
+    """标记的名字 →（批次的指纹，封存文件的 key）。名字不是标记该有的样子：None。"""
+    m = _MARK.fullmatch(name)
+    return m and (m[3], batch_key(m[3], int(m[1]), int(m[2]), m[4]))
+
+
 def clean_pending(conn: Connection, blobs: BlobStore) -> int:
     """后台活（erase.RulesJob，每分钟）：tmp/ 里封存批次的标记。拿着 LEDGER_LOCK 看：写标记的事务都拿着这把锁，
     拿到锁时它们都结束了。这一批在 batches 里（提交了）：删标记；不在（没提交）：封存的文件删掉，再删标记。
-    只看 tmp/ 里的标记，不扫 inbox/。返回删了几个没提交的封存文件。"""
+    只看 tmp/ 里的标记，不扫 inbox/。返回删了几个没提交的封存文件。
+    封存文件的 key 从标记的名字算（_mark_key），不看标记的内容；名字对不上（写坏了的、别的东西）只删标记，不删任何文件。"""
     marks = list(Path(blobs.tmp_dir()).glob(PENDING + "*"))
     if not marks:
         return 0
     n = 0
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        keys = {m: _mark_key(m.name) for m in marks}
         done = {r["batch_sha256"] for r in conn.execute("SELECT batch_sha256 FROM batches WHERE batch_sha256 = ANY(%s)",
-                                                        ([m.name[len(PENDING):] for m in marks],))}
-        for m in marks:
-            if m.name[len(PENDING):] not in done:
-                blobs.delete(m.read_text(encoding="utf-8"))
+                                                        ([k[0] for k in keys.values() if k],))}
+        for m, k in keys.items():
+            if k and k[0] not in done:
+                blobs.delete(k[1])
                 n += 1
             m.unlink(missing_ok=True)       # 自己开的事务提交以后已经删了的
     if n:
@@ -359,7 +368,7 @@ def append_records(conn: Connection, blobs: BlobStore, device_id: str, lines: li
     with conn.transaction():
         cur = conn.cursor()
         _, seqs = _append(cur, device_id, batch_sha, raw, header, recs, datetime.now(timezone.utc), suffix)
-        _seal(blobs, batch_sha, _inbox_key(cur, batch_sha), raw)      # 包在调用方的事务里：标记留给后台活
+        _seal(blobs, _inbox_key(cur, batch_sha), raw)      # 包在调用方的事务里：标记留给后台活
     return [s if s is not None else _seq_of(conn.cursor(), r) for s, r in zip(seqs, recs)]
 
 

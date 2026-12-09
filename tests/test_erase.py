@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -909,7 +910,8 @@ def test_nested_append_leaves_files_to_the_background(env, monkeypatch):
         assert ingest.append_batch(conn, env.ctx.blobs, dev, ingest.sha256_hex(raw), raw, 1 << 26)["new"] == 1
         assert env.ctx.blobs.has(uploaded) and env.scalar(pending) == 0     # 外层还没提交：文件没动，别人看不到
 
-    mark = Path(env.ctx.blobs.tmp_dir()) / (ingest.PENDING + ingest.sha256_hex(raw))
+    def marks(sha: str = "") -> list[Path]:
+        return list(Path(env.ctx.blobs.tmp_dir()).glob(f"{ingest.PENDING}*{sha}*"))
 
     def clean() -> int:
         with env.pool.connection() as conn:
@@ -921,7 +923,8 @@ def test_nested_append_leaves_files_to_the_background(env, monkeypatch):
             raise psycopg.Rollback()
     assert env.ctx.blobs.has(uploaded) and env.scalar(pending) == 0
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.video'") == 0
-    sealed = mark.read_text()                                                # 封存了，没提交
+    (mark,) = marks(ingest.sha256_hex(raw))                                  # 封存了，没提交
+    sealed = ingest._mark_key(mark.name)[1]
     assert sealed.startswith("inbox/") and env.ctx.blobs.has(sealed)
     assert clean() >= 1 and not env.ctx.blobs.has(sealed) and not mark.exists()
     with env.pool.connection() as conn, conn.transaction():
@@ -935,7 +938,8 @@ def test_nested_append_leaves_files_to_the_background(env, monkeypatch):
 
     # 自己开的事务：照常收的不留标记；封存以后、提交以前出错，封存的文件后台活删掉
     env.w.upload([note("n1", "照常", "2026-12-08T15:00:00")])
-    assert not list(Path(env.ctx.blobs.tmp_dir()).glob(ingest.PENDING + "*")) or clean() == 0
+    assert not marks() or clean() == 0
+    assert not marks()
     seal = ingest._seal
 
     def broken(*a):
@@ -945,10 +949,41 @@ def test_nested_append_leaves_files_to_the_background(env, monkeypatch):
     with pytest.raises(Exception):
         env.w.upload([note("n2", "没提交", "2026-12-08T15:01:00")])
     monkeypatch.undo()
-    (left,) = Path(env.ctx.blobs.tmp_dir()).glob(ingest.PENDING + "*")
-    sealed = left.read_text()
+    (left,) = marks()
+    sealed = ingest._mark_key(left.name)[1]
     assert env.ctx.blobs.has(sealed) and clean() == 1 and not env.ctx.blobs.has(sealed)
     assert env.scalar("SELECT count(*) FROM batches WHERE object_key = %s", sealed) == 0
+
+    # 提交以后删标记时，后台活已经先删了：这一批照常回成功，提交后的文件活照做
+    def early(*a):
+        mark = seal(*a)
+        os.unlink(mark)
+        return mark
+    monkeypatch.setattr(ingest, "_seal", early)
+    assert env.w.upload([note("n3", "标记先没了", "2026-12-08T15:02:00")])["new"] == 1
+    monkeypatch.undo()
+    assert env.scalar("SELECT count(*) FROM records WHERE ext_id = 'n3'") == 1
+
+
+def test_pending_marks_only_name_their_own_file(env):
+    """后台活删没提交的封存文件：key 只从标记的名字算，不看内容。空的标记、名字不对的、内容指着别的文件的，
+    都只删标记，文件库里别的文件一个不少。"""
+    env.w.upload([note("n1", "备忘 苹果派", "2026-12-08T13:00:00")])
+    env.w.put_blob(b"another file", "text/plain")
+    sealed = env.scalar("SELECT object_key FROM batches ORDER BY received_at DESC LIMIT 1")
+    tmp = Path(env.ctx.blobs.tmp_dir())
+    nobody = "f" * 64
+    made = {"batch-": "", "batch-" + nobody: sealed, "batch-2026-12-" + nobody: "",            # 写到一半、旧写法、少了后缀
+            f"batch-2026-12-{nobody}.jsonl": sealed,                                             # 内容指着别的批次
+            f"batch-2026-12-{nobody}.jsonl.bak": "", f"batch-2026-12-{nobody.upper()}.jsonl": "",
+            "batch-..-..-" + nobody + ".jsonl": ""}
+    for name, text in made.items():
+        (tmp / name).write_text(text)
+    before = [f for f in files(env) if not f[0].startswith(str(tmp))]
+    with env.pool.connection() as conn:
+        ingest.clean_pending(conn, env.ctx.blobs)
+    assert [f for f in files(env) if not f[0].startswith(str(tmp))] == before and env.ctx.blobs.has(sealed)
+    assert not list(tmp.glob("batch-*"))
 
 
 RULE_FILE = """# 删除规则

@@ -283,6 +283,29 @@ def test_unused_files_are_deleted_after_a_day(lh, env):
     assert c.upload([memo("M-3", s_lonely)])["new"] == 1
 
 
+def test_unused_file_stays_when_the_commit_fails(lh, env):
+    """传完没人用的：去掉登记的事务提交失败时，文件还在、登记也还在（held 照实说有），下次再清。先提交、后删文件。"""
+    import psycopg
+    c = lh.client()
+    sha = c.put_file(os.urandom(3000), "audio/mp4")
+    with env.pool.connection() as conn:
+        conn.execute("UPDATE uploaded SET stored_at = now() - interval '25 hours'")
+    with env.pool.connection() as conn:          # 提交的时候才报错（延到提交时检查的触发器），只在这个测试里
+        conn.execute("CREATE FUNCTION fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS"
+                     " $$ BEGIN RAISE EXCEPTION '提交失败'; END $$")
+        conn.execute("CREATE CONSTRAINT TRIGGER fail_at_commit AFTER DELETE ON blobs DEFERRABLE INITIALLY DEFERRED"
+                     " FOR EACH ROW EXECUTE FUNCTION fail_at_commit()")
+    try:
+        with pytest.raises(psycopg.errors.RaiseException):
+            uploads.gc(env.pool, env.ctx.blobs)
+        assert stored(env, sha) and env.scalar("SELECT count(*) FROM uploaded") == 1
+    finally:
+        with env.pool.connection() as conn:
+            conn.execute("DROP TRIGGER fail_at_commit ON blobs")
+            conn.execute("DROP FUNCTION fail_at_commit()")
+    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 1) and not stored(env, sha)
+
+
 def test_revoking_a_device_cleans_up_its_files(lh, env):
     """吊销设备：它传到一半的、传完还没有记录引用的马上删掉；它传完、有记录引用的和别的设备的不动。"""
     from local_helper.secretary import cli
