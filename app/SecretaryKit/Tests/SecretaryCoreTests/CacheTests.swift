@@ -83,6 +83,13 @@ struct CacheTests {
         #expect(c.conversations["c1"]?.title == "新标题")
     }
 
+    /// 后台跳过不给 App 的记录时，没有条目游标也往前走：照样存下来。
+    @Test func cursorMovesWithoutItems() {
+        var c = Cache()
+        #expect(c.apply(SyncPage(items: [], cursor: "37", more: true, freshness: [:])).isEmpty)
+        #expect(c.cursor == "37")
+    }
+
     @Test func conversationOrderAndReminders() {
         var c = Cache()
         c.apply(.conversation(seq: 1, Conversation(id: "old", title: "旧", createdMs: 1)))

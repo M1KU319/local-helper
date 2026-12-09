@@ -59,7 +59,7 @@ public actor LiveSecretaryClient: SecretaryClient {
                             signPub: signing.publicKey.x963Representation.base64EncodedString(),
                             pushPub: push?.publicKey.x963Representation.base64EncodedString(),
                             appVersion: device.appVersion, osVersion: device.osVersion)
-        let target = URL(string: endpoint == .local ? invite.local : invite.url)!
+        let target = try address(endpoint == .local ? invite.local : invite.url)
         let sent = Clock.nowMs
         let result: PairResult
         do {
@@ -147,7 +147,15 @@ public actor LiveSecretaryClient: SecretaryClient {
         let c = identity.credentials
         return try Self.prepare(Envelope(method: method, path: path, body: body), keyID: c.deviceID,
                                 signing: identity.signingKey, gateway: try KeyConfig.parseList(c.ohttpKeys)[0],
-                                target: URL(string: endpoint == .local ? c.local : c.url)!, offsetMs: c.clockOffsetMs)
+                                target: try address(endpoint == .local ? c.local : c.url), offsetMs: c.clockOffsetMs)
+    }
+
+    /// 配对内容里的地址。Mac 上还没接好 Cloudflare 隧道时 `url` 是空的：iPhone 连不了，说清楚。
+    private func address(_ string: String) throws -> URL {
+        guard !string.isEmpty, let url = URL(string: string) else {
+            throw SecretaryError.badInvite("Mac 还没有外部地址（Cloudflare 隧道没接好），iPhone 连不上。接好后在 Mac 上重新生成二维码再扫。")
+        }
+        return url
     }
 
     private func call<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable) async throws -> T {

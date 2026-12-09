@@ -12,7 +12,9 @@ let usage = """
       hello                               报版本、对时间、更新 Mac 的公钥
       sync [--after 游标] [--wait 秒] [--limit 条]
                                           取同步条目，一条一行；默认从 0 取全部
-      send [--conversation 编号] 文字…     发一条消息，边收边打出事件；不给编号就开新对话
+      send [--conversation 编号] [--message-id 编号] [--cut-after 事件数] 文字…
+                                          发一条消息，边收边打出事件；不给对话编号就开新对话；
+                                          同一个 --message-id 重发就是从头回放；--cut-after 收到这么多个事件就断开（测接着收）
       events 对话编号 轮次 [--after 事件号] 接着收这一轮
       cancel 对话编号 轮次                停止这一轮
       turn 对话编号 轮次                  这一轮的留底：发给云端的原文、代号对照
@@ -22,6 +24,7 @@ let usage = """
 
       --state   默认 ~/Library/Application Support/SecretaryCLI/state.json
       --remote  连配对内容里的 url（经 Cloudflare），默认连 local（127.0.0.1:8091）
+      --timing  每个事件前面写上从发出请求起过了多少毫秒（量首字时间和分块间隔）
     """
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -49,6 +52,8 @@ func fail(_ message: String) -> Never {
 let statePath = option("--state").map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
     ?? URL.applicationSupportDirectory.appending(path: "SecretaryCLI/state.json")
 let remote = flag("--remote")
+let timing = flag("--timing")
+let started = ContinuousClock.now
 guard let command = args.first else { fail(usage) }
 args.removeFirst()
 
@@ -58,7 +63,15 @@ let device = DeviceInfo(name: "命令行（\(Host.current().localizedName ?? "Ma
 let client = try LiveSecretaryClient(store: FileCredentialStore(url: statePath), endpoint: remote ? .remote : .local)
 
 func show(_ event: TurnEvent) {
-    let n = event.n.map { "\($0) " } ?? ""
+    var n = event.n.map { "\($0) " } ?? ""
+    if timing {
+        let ms = (ContinuousClock.now - started).components
+        n = "+\(ms.seconds * 1000 + ms.attoseconds / 1_000_000_000_000_000) 毫秒 " + n
+        if case .delta(let text) = event.kind {
+            print("[\(n)delta] \(text.debugDescription)")
+            return
+        }
+    }
     switch event.kind {
     case .accepted(let turn, let message, let conversation):
         print("[\(n)accepted] 第 \(turn) 轮，对话 \(message.conversationID)" + (conversation == nil ? "" : "（新建）"))
@@ -115,11 +128,19 @@ do {
         print("游标 \(cursor)")
     case "send":
         let conversation = option("--conversation") ?? UUID().uuidString.lowercased()
+        let messageID = option("--message-id") ?? UUID().uuidString.lowercased()
+        let cut = option("--cut-after").map { Int($0)! }
         let text = args.joined(separator: " ")
         guard !text.isEmpty else { fail(usage) }
-        for try await event in client.send(SendRequest(conversationID: conversation,
-                                                       messageID: UUID().uuidString.lowercased(), text: text)) {
+        print("对话 \(conversation)，消息 \(messageID)")
+        var seen = 0
+        for try await event in client.send(SendRequest(conversationID: conversation, messageID: messageID, text: text)) {
             show(event)
+            seen += 1
+            if seen == cut {
+                print("\n[断开] 收到 \(seen) 个事件后断开，最后一个事件号 \(event.n.map(String.init) ?? "—")")
+                break
+            }
         }
     case "events":
         let after = option("--after").map { Int($0)! }

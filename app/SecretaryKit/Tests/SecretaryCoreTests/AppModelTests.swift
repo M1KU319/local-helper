@@ -67,6 +67,17 @@ struct AppModelTests {
         #expect(upcoming.map(\.id) == ["rem-call", "rem-pdf", "rem-vaccine"])
     }
 
+    /// hello 通了就显示“已连上”，不等 50 秒的长轮询回来。
+    @Test func onlineWhileLongPolling() async throws {
+        let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: Pairing(deviceID: "dev_test0000000000",
+                                                                                        url: "u", local: "l", pairedMs: 1))
+        m.setActive(true)
+        await eventually { m.cache.syncedMs != nil }
+        try await Task.sleep(for: .milliseconds(300))   // 这时第二次同步正在等（最多 50 秒）
+        #expect(m.connection == .online)
+        m.setActive(false)
+    }
+
     @Test func sendStreamsAndLandsTheAnswer() async throws {
         let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)

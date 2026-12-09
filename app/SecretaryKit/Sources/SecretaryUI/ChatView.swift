@@ -13,7 +13,8 @@ struct ChatView: View {
         let messages = model.messages(in: conversationID)
         let live = model.live[conversationID]
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            // 不用 LazyVStack：Markdown 的高度要排完版才知道，懒加载时“一打开就在最底下”会停在半路。
+            VStack(alignment: .leading, spacing: 16) {
                 if messages.isEmpty, live == nil {
                     ContentUnavailableView("问秘书一件事", systemImage: "text.bubble",
                                            description: Text("先在本机查你的记录、把名字换成代号，再交给云端回答。"))

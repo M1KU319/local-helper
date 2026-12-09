@@ -180,6 +180,19 @@ struct ClientTests {
         await #expect(throws: SecretaryError.notPaired) { try await c.hello(mac) }
     }
 
+    /// Mac 还没接好隧道时，配对内容里的 url 是空的：iPhone（连 url）给一句清楚的话，不崩。
+    @Test func emptyRemoteAddress() async throws {
+        let remote = try LiveSecretaryClient(store: store, endpoint: .remote, session: MockURLProtocol.session,
+                                             newSigningKey: { .software(P256.Signing.PrivateKey()) })
+        var empty = try PairInvite(line: gateway.invite(), nowMs: Clock.nowMs)
+        empty.url = ""
+        await #expect(throws: SecretaryError.badInvite("Mac 还没有外部地址（Cloudflare 隧道没接好），iPhone 连不上。接好后在 Mac 上重新生成二维码再扫。")) {
+            try await remote.pair(empty, as: phone)
+        }
+        // 连本机的照样能配。
+        _ = try await client().pair(empty, as: mac)
+    }
+
     @Test func badInvites() async throws {
         let c = try client()
         let line = gateway.invite(ohttpKeys: Data([1, 2, 3]))

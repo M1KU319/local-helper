@@ -117,6 +117,8 @@ public final class AppModel {
                 connection = .connecting
                 let hello = try await client.hello(device)
                 guard hello.protocols.contains(1) else { throw SecretaryError.outdated }
+                // hello 通了就算连上：之后的长轮询一等就是 50 秒。
+                connection = .online
                 while !Task.isCancelled {
                     try await syncOnce(wait: syncWait)
                 }

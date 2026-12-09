@@ -56,8 +56,11 @@ public struct Launched {
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。
 /// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
 /// - `-LHOffline YES`：假后台连不上。
-/// - `-LHPairLine '<配对那一行>'`：真后台，还没配对就拿这一行配对。只用于测试（模拟器扫不了码）。
-/// - `-LHAsk '问题'`：真后台，同步完开一个新对话问这一句（测试用）。
+/// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
+/// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。
+/// - `-LHAsk '问题'`：同步完开一个新对话问这一句。
+/// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
+/// - `-LHTab reminders|settings`：切到提醒或设置。
 @MainActor
 public enum Launch {
     public static func make() -> Launched {
@@ -105,8 +108,12 @@ public enum Launch {
         let model = app.model, router = app.router
         guard let fake = app.fake else {
             await SystemHooks.refreshPushRegistration(model)
-            let defaults = UserDefaults.standard
-            if !model.isPaired, let line = defaults.string(forKey: "LHPairLine") {
+            // 这几个参数原样从命令行取（配对那一行是 JSON，不经 UserDefaults 解析）。
+            let args = ProcessInfo.processInfo.arguments
+            func arg(_ name: String) -> String? {
+                args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+            }
+            if !model.isPaired, let line = arg("-LHPairLine") {
                 do {
                     try await model.pair(line: line)
                 } catch {
@@ -114,10 +121,23 @@ public enum Launch {
                     return
                 }
             }
-            if let question = defaults.string(forKey: "LHAsk") {
-                await synced(model)
+            guard model.isPaired else { return }
+            await synced(model)
+            if let question = arg("-LHAsk") {
                 router.newConversation()
                 model.send(question, in: router.path[0])
+            }
+            if let id = arg("-LHOpen") {
+                router.openConversation(id)
+            }
+            if let key = arg("-LHShowTurn")?.split(separator: "/"), key.count == 2, let turn = Int(key[1]) {
+                router.openConversation(String(key[0]))
+                router.detail = TurnKey(conversationID: String(key[0]), turn: turn)
+            }
+            switch arg("-LHTab") {
+            case "reminders": router.openReminders()
+            case "settings": router.tab = .settings
+            default: break
             }
             return
         }
