@@ -519,6 +519,45 @@ def test_erase_takes_memo_summaries_out_at_once(env):
     assert where(env, "天王盖地虎") == []
 
 
+def test_after_an_erase_no_summary_from_old_segments(env):
+    """删一帧（它所在片段的第一帧没删）：删除一返回，这个片段、它的描述在检索里就搜不到了（投影器随后重建）。
+    总结当场删了、片段要等投影器重切：这期间后台活不拿旧片段重做那一小时（不问模型、不存、日记不写回去）；
+    投影器跟上以后，照剩下的资料重做那一小时、那一天。窗外那一小时不动。"""
+    env.w.upload([bj(env, "2026-12-08T14:30:00", "Claude", "Claude", "别的小时 苹果派"),               # 本地 22:30
+                  bj(env, "2026-12-08T15:10:00", "Notes", "暗号文档", "公开 讨论 西瓜"),              # 23:10，留着
+                  bj(env, "2026-12-08T15:10:30", "Notes", "暗号文档", "暗号 天王盖地虎")])            # 23:10:30，要删的
+    env.project()
+    clock = Clock("2026-12-09T16:05:00")
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    proxy.answers.update({"15:10:00": [{"what": "在 Notes 里对暗号天王盖地虎", "details": [], "entities": [],
+                                        "category": "沟通"},
+                                       {"what": "在 Notes 里讨论西瓜", "details": [], "entities": [], "category": "沟通"}],
+                          "2026-12-08 23:00–24:00": [{"summary": "对了暗号天王盖地虎。", "blocks": [], "entities": []},
+                                                     {"summary": "讨论了西瓜。", "blocks": [], "entities": []}]})
+    w = worker(env, proxy, clock)
+    run(env, w)
+    assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 22:00–23:00", "2026-12-08 23:00–24:00"]
+    kinds = {h["kind"] for h in env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"]}
+    assert {"screen.segment", "screen.description", HOUR} <= kinds
+    calls = len(proxy.calls)
+
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 8, 15, 10, 20, tzinfo=timezone.utc),
+                                                       datetime(2026, 12, 8, 15, 10, 40, tzinfo=timezone.utc), app="Notes"),
+                  by="测试", screenpipe=None, diary=env.ctx.diary)
+    assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []            # 片段、描述、总结都搜不到了
+    assert [x["label"] for x in summaries(env)] == ["2026-12-08 22:00–23:00"]
+    for _ in range(3):                                                  # 投影器还没跑，后台活先跑：不重做
+        w.step()
+    assert proxy.calls[calls:] == [] and [x["label"] for x in summaries(env)] == ["2026-12-08 22:00–23:00"]
+    assert where(env, "天王盖地虎") == []                              # 总结、检索、向量、日记里都没有
+
+    env.project()
+    run(env, w)
+    assert proxy.calls[calls:] == ["describe", "hour", "day"] and all("天王盖地虎" not in x for x in proxy.prompts[calls:])
+    assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 22:00–23:00", "2026-12-08 23:00–24:00"]
+    assert where(env, "天王盖地虎") == [] and env.r.get("/v1/search", q="西瓜", mode="keyword")["results"]
+
+
 def test_memo_lines_in_the_prompt():
     """备忘怎么写进提示词：几点开始录、录了多长；超过 MEMO_CHARS 字的给开头、结尾各一半。没有备忘的小时用原来的提示词。"""
     tz = timezone.utc

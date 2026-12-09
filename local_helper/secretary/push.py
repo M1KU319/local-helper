@@ -25,7 +25,8 @@ from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore
 from ..config import Settings
-from . import PUSH_SENT, SERVER, ledger, wire
+from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
+from . import PROACTIVE, PUSH_SENT, SERVER, SOURCE, ledger, wire
 from .keys import Keys
 
 HOSTS = {"sandbox": "https://api.sandbox.push.apple.com", "production": "https://api.push.apple.com"}
@@ -131,6 +132,13 @@ class Pusher:
                 "SELECT 1 FROM devices d JOIN push_tokens t ON t.device_id = d.device_id WHERE t.id = %s"
                 " AND t.invalid_at IS NULL AND d.revoked_at IS NULL", (t["token_id"],)).fetchone())
 
+    def _erased(self, message_id: str) -> bool:
+        """这条消息（主动消息，或一轮的回答「对话/轮」）进了拒收名单：彻底删了。"""
+        with self.pool.connection() as conn:
+            return bool(conn.execute(
+                "SELECT 1 FROM tombstones WHERE ext_id = %s AND ((source_id = %s AND kind = %s) OR (source_id = %s AND kind = %s))",
+                (message_id, SOURCE, PROACTIVE, GW_SOURCE, TURN)).fetchone())
+
     def _record(self, apns_id: str, t: dict, k: int, message_id: str, title: str, body: str,
                 status: int | None, reason: str | None) -> None:
         payload = {"device_id": t["device_id"], "env": t["env"], "k": k, "message_id": message_id, "alert_title": title,
@@ -160,6 +168,9 @@ class Pusher:
         while True:
             if not await asyncio.to_thread(self._alive, t):
                 log.info("推送 %s：设备或令牌已作废，不再发", apns_id)
+                return
+            if await asyncio.to_thread(self._erased, message_id):       # 重试的这一阵里，这条消息被彻底删了（erase.py）
+                log.info("推送 %s：这条消息已经彻底删了，不再发", apns_id)
                 return
             status, reason = await self.apns.post(env, t["token"], apns_id, expiration, payload, renew=renew)
             renew = False

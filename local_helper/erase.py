@@ -51,6 +51,7 @@ from psycopg_pool import ConnectionPool
 
 from . import ingest, video
 from .blobstore import BlobStore, blob_key
+from .config import ROOT
 from .ingest import ERASE, LEDGER_LOCK, identity, sha256_hex
 from .projections import Ctx, Projector, load_state, save_state
 from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN
@@ -59,6 +60,7 @@ from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_FOLLOWUP, AUDIT_INFERRED
                         INBOX, MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO)
 from .projections import summary
 from .projections.screen import BUCKET, bucket_of
+from .projections.search import BUCKET_DOCS
 
 log = logging.getLogger("local_helper.erase")
 
@@ -780,14 +782,21 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
                     " ON CONFLICT DO NOTHING", [(*i, seq) for i in p.identity])
     # 出错记录里可能抄着被删的字（比如模型答坏了的原话）
     cur.execute("DELETE FROM projection_errors WHERE record_seq = ANY(%s)", (erased + p.segments,))
-    # 当场删，不等投影器：删除一返回，取记录、检索、总结都不带。投影器之后照常按删完的总账重算。
+    # 当场删，不等投影器：删除一返回，取记录、检索、总结都不带。投影器之后照常按删完的总账重算、重建。
     #   · 口述备忘的文字（转写表）、筛过的记录（secretary/memos.py）；
-    #   · 检索、向量里被删记录的行（不管哪一种：备忘自己带来的文字、转写、屏幕片段……）；
+    #   · 检索、向量里被删记录自己的行（备忘自己带来的文字、转写、笔记、消息……）；被删的帧所在的 10 分钟里按 10 分钟算的
+    #     那几种（屏幕片段、看图描述、总结、转写：search.BUCKET_DOCS），和检索投影器 flush 删的一样；
     #   · 被删的帧、备忘所在的小时、天的总结（_drop_summaries），连同它们在检索、向量里的行；日记提交以后重写（diary/<天>）。
+    # 屏幕片段、看图描述这两张表（screen_segments、screen_descriptions）等投影器重切、后台活重写。
     cur.execute("DELETE FROM voice_transcripts WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM memo_screens WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM search_docs WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM chunks WHERE record_seq = ANY(%s)", (erased,))
+    spans = sorted({(r["source_id"], bucket_of(r["t_event"])) for r in p.rows if r["kind"] == FRAME})
+    for table in ("search_docs", "chunks"):
+        cur.execute(f"DELETE FROM {table} d USING unnest(%s::text[], %s::timestamptz[]) b(s, t) WHERE d.source_id = b.s"
+                    " AND d.kind = ANY(%s) AND d.t_event >= b.t AND d.t_event < b.t + %s",
+                    ([x[0] for x in spans], [x[1] for x in spans], BUCKET_DOCS, BUCKET))
     days = _drop_summaries(cur, p.rows)
     _later(cur, [f"{DIARY}{d}" for d in days], seq)
     s = p.scope
@@ -1349,4 +1358,4 @@ def cli(args, s, pool: ConnectionPool) -> str:
           if s.screenpipe_token else None)
     by = f"{'删除规则，' if args.what == 'rules' else ''}命令行（{getpass.getuser()}）"
     return text(execute(pool, make_blobstore(s), scope, by=by, screenpipe=sp, max_bytes=s.max_batch_bytes,
-                        diary=Path(s.diary_dir)))
+                        diary=ROOT / s.diary_dir))

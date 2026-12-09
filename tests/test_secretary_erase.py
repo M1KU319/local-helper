@@ -327,3 +327,22 @@ def test_turns_erased_while_the_followup_asks_the_model(lh, env):
     for kind in ("chat.proactive", "push.sent", "audit.followup"):
         assert env.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", kind) == 0, kind
     assert lh.died == []
+
+
+def test_push_retry_stops_once_the_message_is_erased(lh, env):
+    """推送失败、等着重试的这一阵里，这条消息被彻底删了：不再发（只发过删之前那一次）。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+
+    class EraseOnFirst(list):            # Apple 第一次回 503 的时候，“秘书”对话被清空了
+        def pop(self, i=-1):
+            if len(self) == 3:
+                erase_conversation(env, INBOX)
+            return super().pop(i)
+
+    lh.apns.replies = EraseOnFirst([(503, "ServiceUnavailable")] * 3)
+    cli.remind(env.pool, lh.settings, "交房租", within="1s")
+    lh.wait(lambda: lh.apns.got)
+    time.sleep(1.5)                      # 不停的话 0.3、0.6 秒后各重试一次
+    assert len(lh.apns.got) == 1 and len(lh.apns.replies) == 2
+    assert env.scalar("SELECT count(*) FROM tombstones WHERE kind = 'chat.proactive'") == 1

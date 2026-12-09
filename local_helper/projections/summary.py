@@ -16,7 +16,8 @@
   · 后台活（worker.py，和看图描述同一个线程）：描述做完，接着做到期的小时，再做到期的天。
 
 什么时候到期：
-  · 小时：这一小时过完了（再等 2 分钟，让最后几帧搬进来），里面每一段都描述过了（失败的也算）。
+  · 小时：这一小时过完了（再等 2 分钟，让最后几帧搬进来），里面每一段都描述过了（失败的也算），
+    片段里没有彻底删掉的帧（删除以后、投影器重切以前，stale）。
     口述备忘不等：转好了的算进去，晚转好的、重转的，资料变了，这一小时、这一天删掉重做。
   · 天：这一天过完了，这一天有记录的小时都总结过了（失败的也算）。
 
@@ -172,10 +173,12 @@ def _basis(text: str) -> str:
 
 # ───────────── 小时 ─────────────
 
-# 片段和它的描述；第一帧的 tz_offset_min 定这一段在本地是几点
+# 片段和它的描述；第一帧的 tz_offset_min 定这一段在本地是几点。
+# stale：片段里有彻底删掉的帧（erase.py 当场删了总结，片段要等投影器重切）：这一段的资料是旧的，不拿它写总结。不进提示词
+_STALE = "EXISTS (SELECT 1 FROM records x WHERE x.seq = ANY(s.frame_seqs) AND x.erased_by IS NOT NULL)"
 _SEGMENTS = (
     "SELECT s.source_id, s.ext_id, s.t_start, s.t_end, s.app, s.window_name, s.frame_seqs, r.tz_offset_min,"
-    " d.ext_id IS NOT NULL AS described, d.what, d.details"
+    f" d.ext_id IS NOT NULL AS described, d.what, d.details, {_STALE} AS stale"
     " FROM screen_segments s JOIN records r ON r.seq = s.frame_seqs[1]"
     " LEFT JOIN screen_descriptions d ON " + describe.MATCH)
 # 还没有小时总结的段
@@ -351,8 +354,8 @@ def due(conn: Connection, now: datetime) -> tuple[list[Hour], list[Day]]:
     for m in conn.execute(_MEMOS_UNCOVERED).fetchall():
         start, tz = hour_of(m["t_event"], m["tz_offset_min"])
         pending.setdefault(start, Hour(m["source_id"], start, tz, [])).memos.append(m)
-    hours = sorted((h for h in pending.values() if now >= h.t_end + SETTLE and all(s["described"] for s in h.segs)),
-                   key=lambda h: h.t_start)
+    hours = sorted((h for h in pending.values() if now >= h.t_end + SETTLE
+                    and all(s["described"] and not s["stale"] for s in h.segs)), key=lambda h: h.t_start)
     waiting = {h.day for h in pending.values()}
     days = []
     for day, rows in groupby(conn.execute(_UNSUMMED).fetchall(), key=lambda r: r["day"]):
@@ -435,8 +438,11 @@ _STORE = (f"INSERT INTO screen_summaries ({', '.join(_COLS)}) VALUES ({', '.join
 
 
 def store(conn: Connection, row: dict) -> bool:
-    """存一条总结（或失败的原因）。写的时候资料变了（晚到的帧、描述重写了）：不存，返回 False。"""
-    if current_basis(conn, row) != row["basis"]:
+    """存一条总结（或失败的原因）。写的时候资料变了（晚到的帧、描述重写了），或者这一时段有还没重切的片段（stale）：
+    不存，返回 False。"""
+    if current_basis(conn, row) != row["basis"] or conn.execute(
+            f"SELECT 1 FROM screen_segments s WHERE s.t_start >= %s AND s.t_start < %s AND {_STALE} LIMIT 1",
+            (row["t_start"], row["t_end"])).fetchone():
         return False
     conn.execute(_STORE, {**row, **{k: None if row[k] is None else Jsonb(row[k]) for k in _JSON}})
     return True
