@@ -1052,15 +1052,20 @@ class Entrance:
     # ───────────── 主动：说一句、出错、心跳 ─────────────
 
     def write(self, recs: list[dict], *, conv: str | None = None, message_id: str | None = None,
-              memo: dict | None = None) -> list[int]:
+              memo: dict | None = None, reminder_id: str | None = None) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         conv、message_id：这批属于这个对话（这一轮你发的那句）。它已经彻底删了（erase.py）：不写，抛 gateway.Erased。
         memo：这批是从这条口述备忘（这一版）筛出来的（memos.py）：这一版已经删了一样不写；写的同时记下筛过了（memo_screens）。
+        reminder_id：这批是因为这条提醒写的（到点发的消息、跟进的结论和留底）：这条提醒已经彻底删了（拒收名单里有它：
+        删了它所在的对话、它出自的备忘、或者 --turns 删了建它的那一轮）一样不写。“秘书”对话本身不会删，只能靠这个认。
         和写在同一个事务里、拿着收件的锁查：删除命令也拿这把锁，查完到写进去之间删不进来。"""
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
             if conv and self._gone(conn, conv, message_id):
                 raise gateway.Erased(conv)
+            if reminder_id and conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s",
+                                            (SOURCE, REMINDER, reminder_id)).fetchone():
+                raise gateway.Erased(reminder_id)
             if memo is not None:
                 if conn.execute("SELECT erased_by FROM records WHERE seq = %s", (memo["record_seq"],)).fetchone()["erased_by"]:
                     raise gateway.Erased(memo["ext_id"])
@@ -1112,7 +1117,8 @@ class Entrance:
             recs = [ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t)] if first else []
             self.write([*recs, ledger.record(PROACTIVE, mid, {
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
-                "reminder_id": reminder_id, **(extra or {})}, t), *also], conv=None if conv == INBOX else conv, memo=memo)
+                "reminder_id": reminder_id, **(extra or {})}, t), *also], conv=None if conv == INBOX else conv, memo=memo,
+                reminder_id=reminder_id)
         title = "提醒" if reason == "reminder" else "秘书"
         self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send("proactive", conv, mid, title, summary)))
         log.info("主动发了一条：%s %s", reason, mid)

@@ -187,19 +187,22 @@ def handle(app, rid: str, now: datetime) -> str:
         out = check_due(ans)
     except Exception as e:
         rec.update(error=error_text(e), took_ms=round((time.monotonic() - t0) * 1000))
-        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv)
+        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
+                  reminder_id=rid)
         raise
     t = int(now.timestamp() * 1000)
-    try:                                              # 它的对话在问模型的这一会儿被彻底删了：什么都不写（Entrance.write）
+    try:                  # 问模型的这一会儿它的对话或这条提醒被彻底删了（删了它出自的备忘、--turns）：什么都不写（Entrance.write）
         if out["done"]:
             rec["decision"] = "done"
-            app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t)], conv=conv)
+            app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t)], conv=conv,
+                      reminder_id=rid)
         else:
             rec["decision"] = "sent"
             rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"],
                                         reminder_id=rid, also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t)])
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv)
+        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
+                  reminder_id=rid)
     except Erased:
         return "skipped"
     return rec["decision"]

@@ -20,16 +20,17 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from ..gateway import error_text
-from ..vision import ModelUnavailable
+from ..vision import ModelUnavailable, schema
 from . import AUDIT_MEMO, INBOX, REMINDER, ledger, when
 from .asked import SCHEMA as ASKED_SCHEMA, check as check_asked, day_time, settle
-from .followups import INFER, INFER_SCHEMA, INFER_VERSION, active, check_found
+from .followups import INFER, INFER_VERSION, active, check_found
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -57,6 +58,24 @@ repeat 和 when 连起来要能读通，比如「每周一」+「上午9点」�
 只输出一个 JSON：{{"reminders": [{{"what": "去看牙", "when": "明天下午三点", "repeat": null, "until": null}}]}}；没有就 {{"reminders": []}}。"""
 
 
+# 找跟进：和对话里的同一个提示词，多要一样 said（说这件事的原话），好知道是录音里哪一段说的、时间从那一段算
+INFER_LINE = "- when：什么时候问，只能从这几个里挑一个：{buckets}。\n"
+INFER_EXAMPLE = '{{"what": "报告交了没有", "when": "明天上午"}}'
+assert INFER.count(INFER_LINE) == 1 and INFER.count(INFER_EXAMPLE) == 1
+MEMO_INFER_VERSION = f"{INFER_VERSION}+said"
+MEMO_INFER = INFER.replace(INFER_LINE, INFER_LINE + "- said：他说这件事的那几个字，从文字里原样照抄，不改写、不纠正错字（「下周三要交报告」）。\n").replace(
+    INFER_EXAMPLE, '{{"what": "报告交了没有", "when": "明天上午", "said": "下周三要交报告"}}')
+MEMO_INFER_SCHEMA = schema(followups={"type": "array", "items": schema(
+    what={"type": "string"}, when={"type": "string", "enum": list(when.BUCKETS)}, said={"type": "string"})})
+
+
+def check_inferred(ans: dict) -> list[dict]:
+    """找跟进的回答：照对话里的查（check_found），再带上 said（不是字符串的当没有）。"""
+    found = check_found(ans)
+    return [{**f, "said": x.get("said") if isinstance(x.get("said"), str) else None}
+            for f, x in zip(found, ans["followups"])]
+
+
 def zone_of(offset_min: int | None, t: datetime) -> str:
     """备忘只带时差（tz_offset_min）：和这台 Mac 的时区在那一刻的时差一样就用它，整点的用 Etc/GMT±N，别的用这台 Mac 的。"""
     local = when.local_zone()
@@ -81,13 +100,20 @@ def chunks(segments: list[dict]) -> list[list[dict]]:
     return out
 
 
+def segment(chunk: list[dict], said: str | None) -> dict | None:
+    """这几个字在哪一段里：整句在某一段里就是那一段；跨了几段（模型把相邻两段连着抄了）就看它最前面一截。"""
+    for piece in [said, *re.split(r"[\s，。,.!?！？；;、]+", said)] if said else []:
+        if len(piece) >= 2 and (seg := next((s for s in chunk if when.verbatim(piece, s["text"])), None)):
+            return seg
+    return None
+
+
 def _said_at(chunk: list[dict], it: dict) -> float:
-    """这件事在录音里第几秒说的：时间那几个字（没有就做什么）在哪一段里，就是那一段的起始秒数；找不到是这一块的开头。"""
-    for key in ("when", "repeat", "what"):
-        if it.get(key):
-            seg = next((s for s in chunk if when.verbatim(it[key], s["text"])), None)
-            if seg:
-                return seg["start"]
+    """这件事在录音里第几秒说的：原话（跟进的 said）、时间那几个字、做什么，按这个次序看在哪一段里，就是那一段的起始秒数；
+    都找不到是这一块的开头。"""
+    for key in ("said", "when", "repeat", "what"):
+        if seg := segment(chunk, it.get(key)):
+            return seg["start"]
     return chunk[0]["start"]
 
 
@@ -119,7 +145,8 @@ def screen(app, job: dict) -> dict:
     start = job["t_event"].astimezone(zone)
     parts = chunks(job["segments"])
     rec = {"memo": link(job), "chunks": len(parts), "found": [], "inferred": [], "made": [], "unclear": [],
-           "model": vision.model, "prompts": [PROMPT_VERSION, INFER_VERSION], "usage": [], "took_ms": None, "error": None}
+           "model": vision.model, "prompts": [PROMPT_VERSION, MEMO_INFER_VERSION], "usage": [], "took_ms": None,
+           "error": None}
     recs, lines, failed = [], [], None
     with app.pool.connection() as conn:
         have = [(r["text"], r["due_ms"]) for r in active(conn)]
@@ -173,19 +200,20 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have) ->
                       real_now, rec, recs, lines)
             have.append((it["what"], None))
     known = {when.flat(t) for t, _ in have}
-    ans, usage, _ = vision.ask([{"type": "text", "text": INFER.format(
+    ans, usage, _ = vision.ask([{"type": "text", "text": MEMO_INFER.format(
         now=day_time(at), history="", text=text,
         active="\n".join(f"- {day_time(datetime.fromtimestamp(d / 1000, zone)) + ' ' if d else ''}{t}" for t, d in have)
-        or "（没有）", buckets="、".join(when.BUCKETS))}], 1024, schema=INFER_SCHEMA)
+        or "（没有）", buckets="、".join(when.BUCKETS))}], 1024, schema=MEMO_INFER_SCHEMA)
     app.model_ok()
     rec["usage"].append(usage)
-    found = check_found(ans)
+    found = check_inferred(ans)
     rec["inferred"] += found
     for it in found:
         if when.flat(it["what"]) in known:
             continue
-        w = when.bucket(it["when"], at)
-        _reminder(app, job, it["what"], w.due, None, "inferred", it["when"], w.how, INFER_VERSION, part[0]["start"], tz,
+        said = _said_at(part, {"said": it["said"], "what": it["what"]})     # 说这件事的那一段：出处和时间都从它算
+        w = when.bucket(it["when"], start + timedelta(seconds=said))
+        _reminder(app, job, it["what"], w.due, None, "inferred", it["when"], w.how, MEMO_INFER_VERSION, said, tz,
                   real_now, rec, recs, lines)
         have.append((it["what"], None))
         known.add(when.flat(it["what"]))

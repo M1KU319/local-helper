@@ -216,7 +216,13 @@ def test_erase_a_time_range(env):
                for r in env.r.get("/v1/records", kind="screen.video")["records"]}
     outside = {s: env.r.get(f"/v1/records/{s}")["payload"] for s in
                [frames["f1"], frames["f2"], frames["f8"], seqs_by_ext(env, "note")["n2"]]}
-    done = erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls))
+    done = erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls), diary=env.ctx.diary)
+    # 投影器还没跑：检索、总结、日记里已经没有了；窗外那一小时的总结还在
+    for w in SECRET:
+        assert env.r.get("/v1/search", q=w, mode="keyword")["results"] == []
+    assert [s["label"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]] == ["2026-12-08 12:00–13:00"]
+    assert not has_secret(env.ctx.diary.joinpath("2026-12-08.md").read_text())
+    assert "## 12:00–13:00" in env.ctx.diary.joinpath("2026-12-08.md").read_text()
     assert calls == [("POST", "/data/delete-range", {"start": "2026-12-08T13:00:00+00:00",
                                                      "end": "2026-12-08T13:04:59.999000+00:00", "local_only": True})]
     assert done["records"] == rep["records"] and done["screenpipe"]["result"] == {"frames_deleted": 5, "video_files_deleted": 1}
@@ -639,8 +645,8 @@ def test_projector_stops_on_an_erase_it_cannot_clear(env, monkeypatch):
     monkeypatch.setattr(search.SearchProjector, "clear", broken)
     env.project()
     p = next(p for p in env.r.status()["projections"] if p["name"] == "search")
-    assert "清不掉删除记录" in p["last_error"] and p["lag"] == 1
-    assert len(env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"]) == 1   # 还没清掉：停在这里
+    assert "清不掉删除记录" in p["last_error"] and p["lag"] == 1                         # 停在这里
+    assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []     # 被删记录的行删除时当场删了
     monkeypatch.undo()
     env.project()
     assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == [] and zero_lag(env)

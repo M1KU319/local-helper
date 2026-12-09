@@ -40,7 +40,7 @@ import time
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -57,7 +57,8 @@ from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_MEMO, CONVERSATION as CHAT_CONVERSATION,
                         INBOX, MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO)
-from .projections.voice import TRANSCRIPT
+from .projections import summary
+from .projections.screen import BUCKET, bucket_of
 
 log = logging.getLogger("local_helper.erase")
 
@@ -381,9 +382,9 @@ def _check_ids(cur: Cursor, checks: list[str]) -> set:
     return ids | {(CHAT_SOURCE, PROACTIVE, m) for m in said} | _pushes(cur, said)
 
 
-def _references(cur: Cursor, seqs: set[int], frames: dict) -> tuple[list[tuple[str, int]], list[str]]:
+def _references(cur: Cursor, seqs: set[int], times: list[datetime]) -> tuple[list[tuple[str, int]], list[str]]:
     """引用过被删内容的：秘书网关的每一轮、看清单的每一次（当前版本的 found）。用到的记录被删了；用到的屏幕片段里有被删的帧；
-    用到的那一小时、那一天的总结里有被删的帧。返回（[(对话, 第几轮)], [看清单的 ext_id]）。"""
+    用到的那一小时、那一天的总结里有被删的帧或口述备忘（times：它们的 t_event）。返回（[(对话, 第几轮)], [看清单的 ext_id]）。"""
     rows = cur.execute(
         "SELECT r.source_id, r.kind, r.ext_id, r.payload->'found' AS found FROM records r WHERE r.erased_by IS NULL"
         " AND ((r.source_id = %s AND r.kind = %s) OR (r.source_id = %s AND r.kind = %s)) AND r.payload ? 'found'"
@@ -399,7 +400,7 @@ def _references(cur: Cursor, seqs: set[int], frames: dict) -> tuple[list[tuple[s
     ends = {(s["level"], s["t_start"]): s["t_end"] for s in cur.execute(
         "SELECT level, t_start, t_end FROM screen_summaries WHERE t_start = ANY(%s)",
         ([datetime.fromisoformat(e["t"]) for e in found if e["kind"] in SUMMARY_SPAN],))}
-    times = sorted(frames.values())
+    times = sorted(times)
 
     def hit(e: dict) -> bool:
         if e["seq"] in seqs:
@@ -524,7 +525,7 @@ def plan(conn: Connection, s: Scope, store: BlobStore | None = None) -> Plan:
         p.rows = _rows_where(cur, "JOIN unnest(%s::bigint[]) w(seq) ON r.seq = w.seq", [list(seqs)])
     p.frames = {(r["source_id"], r["ext_id"]): r["t_event"] for r in p.rows if r["kind"] == FRAME}
     if s.windowed and s.seq is None:
-        turns, checks = _references(cur, {r["seq"] for r in p.rows}, p.frames)
+        turns, checks = _references(cur, {r["seq"] for r in p.rows}, [r["t_event"] for r in _in_summaries(p.rows)])
         first = {}
         for c, n in turns:
             first[c] = min(n, first.get(c, n))
@@ -620,9 +621,8 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | N
         p.descriptions = cur.execute("SELECT count(*) AS n FROM screen_descriptions WHERE frame_seqs && %s::bigint[]",
                                      (frame_seqs,)).fetchone()["n"]
         p.summaries = {r["level"]: r["n"] for r in cur.execute(
-            "SELECT level, count(*) AS n FROM screen_summaries s WHERE EXISTS (SELECT 1 FROM"
-            " unnest(%s::text[], %s::timestamptz[]) f(src, t) WHERE f.src = s.source_id AND f.t >= s.t_start"
-            " AND f.t < s.t_end) GROUP BY level", ([k[0] for k in p.frames], list(p.frames.values())))}
+            f"SELECT level, count(*) AS n FROM screen_summaries s WHERE {_AT_BUCKETS} GROUP BY level",
+            (_buckets(_in_summaries(p.rows)), BUCKET))}
         p.reindex = _reindex(cur, p.rows, _ids(p.rows))
         p.transcripts = cur.execute("SELECT count(*) AS n FROM voice_transcripts WHERE record_seq = ANY(%s)",
                                     ([r["seq"] for r in p.rows],)).fetchone()["n"]
@@ -780,12 +780,16 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
                     " ON CONFLICT DO NOTHING", [(*i, seq) for i in p.identity])
     # 出错记录里可能抄着被删的字（比如模型答坏了的原话）
     cur.execute("DELETE FROM projection_errors WHERE record_seq = ANY(%s)", (erased + p.segments,))
-    # 口述备忘的文字（转写表、检索、向量里的 voice.transcript）当场删，不等投影器：删除一返回，取记录、检索都不带。
-    # 筛过的记录（secretary/memos.py）一起删
+    # 当场删，不等投影器：删除一返回，取记录、检索、总结都不带。投影器之后照常按删完的总账重算。
+    #   · 口述备忘的文字（转写表）、筛过的记录（secretary/memos.py）；
+    #   · 检索、向量里被删记录的行（不管哪一种：备忘自己带来的文字、转写、屏幕片段……）；
+    #   · 被删的帧、备忘所在的小时、天的总结（_drop_summaries），连同它们在检索、向量里的行；日记提交以后重写（diary/<天>）。
     cur.execute("DELETE FROM voice_transcripts WHERE record_seq = ANY(%s)", (erased,))
-    cur.execute("DELETE FROM search_docs WHERE kind = %s AND record_seq = ANY(%s)", (TRANSCRIPT, erased))
-    cur.execute("DELETE FROM chunks WHERE kind = %s AND record_seq = ANY(%s)", (TRANSCRIPT, erased))
     cur.execute("DELETE FROM memo_screens WHERE record_seq = ANY(%s)", (erased,))
+    cur.execute("DELETE FROM search_docs WHERE record_seq = ANY(%s)", (erased,))
+    cur.execute("DELETE FROM chunks WHERE record_seq = ANY(%s)", (erased,))
+    days = _drop_summaries(cur, p.rows)
+    _later(cur, [f"{DIARY}{d}" for d in days], seq)
     s = p.scope
     if s.windowed and s.seq is None:
         cur.execute("INSERT INTO erase_scopes (erase_seq, runs, t_from, t_to, source, app, title, chat, links)"
@@ -794,13 +798,43 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     elif s.windowed:
         cur.execute("UPDATE erase_scopes SET runs = array_append(runs, %s), links = %s WHERE erase_seq = %s",
                     (seq, Jsonb(p.links), s.seq))
-    keys = [blob_key(f) for f in files] + [b["object_key"] for b in p.batches] + new
+    keys = [blob_key(f) for f in files] + [b["object_key"] for b in p.batches] + new + [f"{DIARY}{d}" for d in days]
     return seq, keys, {e.path for e in publish}
 
 
+DIARY = "diary/"     # erase_files 里“提交以后重写这一天的日记文件”：diary/<YYYY-MM-DD>
+_AT_BUCKETS = "EXISTS (SELECT 1 FROM unnest(%s::timestamptz[]) b(t) WHERE s.t_start < b.t + %s AND s.t_end > b.t)"
+
+
+def _in_summaries(rows: list[dict]) -> list[dict]:
+    """被删的行里进总结的：屏幕帧、口述备忘。"""
+    return [r for r in rows if r["kind"] in (FRAME, VOICE_MEMO)]
+
+
+def _buckets(rows: list[dict]) -> list[datetime]:
+    """这些记录所在的 10 分钟（投影器 screen_summaries 按它找要重算的小时、天）。"""
+    return sorted({bucket_of(r["t_event"]) for r in rows})
+
+
+def _drop_summaries(cur: Cursor, rows: list[dict]) -> list:
+    """被删的帧、备忘所在的小时、天的总结删掉，连同它们在检索、向量里的行。删哪些和投影器 screen_summaries 一样：
+    碰到这些记录所在的 10 分钟的小时、天（它在资料变了时删、重做；这些记录删了，资料就变了）。
+    这一个事务里才收进来的（收件时补删的）从没进过总结，不算。返回日记要重写的那几天。"""
+    now = cur.execute("SELECT now() AS t").fetchone()["t"]
+    gone = cur.execute(f"DELETE FROM screen_summaries s WHERE {_AT_BUCKETS} RETURNING s.source_id, s.level, s.t_start, s.day",
+                       (_buckets([r for r in _in_summaries(rows) if r["t_received"] < now]), BUCKET)).fetchall()
+    ids = ([g["source_id"] for g in gone], [summary.HOUR if g["level"] == "hour" else summary.DAY for g in gone],
+           [summary.ext_id(g["t_start"]) for g in gone])
+    for table in ("search_docs", "chunks"):
+        cur.execute(f"DELETE FROM {table} d USING unnest(%s::text[], %s::text[], %s::text[]) g(s, k, x)"
+                    " WHERE d.source_id = g.s AND d.kind = g.k AND d.ext_id = g.x", ids)
+    return sorted({g["day"] for g in gone})
+
+
 def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screenpipe: httpx.Client | None,
-            max_bytes: int = MAX_BYTES) -> dict:
-    """真删。返回 report()，另加 seq（删除记录的编号；什么都没删是 None）。"""
+            max_bytes: int = MAX_BYTES, diary: Path | None = None) -> dict:
+    """真删。返回 report()，另加 seq（删除记录的编号；什么都没删是 None）。
+    diary：日记文件夹（Settings.diary_dir）：删掉了总结的那几天，提交以后马上重写日记；不给就留给常驻的投影器（一分钟内）。"""
     s.check()
     with pool.connection() as conn:
         p = plan(conn, s)
@@ -837,7 +871,7 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
         for m in made:
             Path(m).unlink(missing_ok=True)
     with pool.connection() as conn:
-        finish_files(conn, store, keys)
+        finish_files(conn, store, keys, diary)
     log.info("删除记录 %d：%d 条记录、%d 帧的图、%d 个文件；拿着收件的锁 %.1f 秒", seq, len(_ids(p.rows)), len(p.frames),
              len(p.files), held)
     return {**rep, "seq": seq, "locked_s": round(held, 2)}
@@ -954,11 +988,13 @@ class Unusable(Exception):
     """新编出来的 MP4 的临时文件用不了（不见了、空的、坏了）。"""
 
 
-def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = None) -> list[tuple[str, str]]:
+def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = None,
+                 diary: Path | None = None) -> list[tuple[str, str]]:
     """删除提交以后要动的文件（erase_files 里还没做的；keys 给了只做这几个）。先放新的，再删旧的：
       · frames 有值的：新编出来的 MP4，从 tmp/ 放进文件库。放之前核对：字节的指纹就是记下的、帧数和原文件一样；
         已经没有记录用它就不放了，删掉临时文件。临时文件用不了：从原文件照样再编一份（_redo）。
       · inbox/…：去掉删掉的记录的行重写（按行原样筛，不再校验别的）；
+      · diary/<天>：重写这一天的日记文件（summary.write_diary；diary 是日记文件夹，不给就等下一次给了的）；
       · blobs/…：删掉（tmp 有值的连临时文件一起删）。又有记录正常引用的不删。换下来的旧 MP4 等投影器 screen_video
         跟过 after_seq，并且从它编的新 MP4 都确实放进了文件库、或者用不着了：同一段里没删的帧，任何时候都有一个文件能读出来
         （新的放进去以前读原文件，video.source）。删之前拿着这一行的锁：删除在锁里从它编新文件时（_source）删不到一半。
@@ -1001,6 +1037,11 @@ def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = No
                 if store.has(key):
                     _strip(conn, store, key)
                 _done(conn, key)
+                return
+            if key.startswith(DIARY):
+                if diary is not None:
+                    summary.write_diary(conn, diary, date.fromisoformat(key.removeprefix(DIARY)))
+                    _done(conn, key)
                 return
             if r["after_seq"] and (at is None or at["cursor_seq"] < r["after_seq"]):
                 return
@@ -1180,7 +1221,7 @@ class RulesJob:
         now = self.clock()
         with self.pool.connection() as conn:
             sweep_stale(conn)
-            errors = finish_files(conn, self.ctx.blobs)
+            errors = finish_files(conn, self.ctx.blobs, diary=self.ctx.diary)
             ingest.clean_pending(conn, self.ctx.blobs)
             clear_titles(conn)
             state = load_state(conn, self.p.name)
@@ -1192,8 +1233,8 @@ class RulesJob:
         assert self.ctx.erase_rules is not None
         try:
             rules = load_rules(self.ctx.erase_rules, create=True)
-            rep = execute(self.pool, self.ctx.blobs, Scope(rules=rules, now=now), by=BY_RULES, screenpipe=None) \
-                if rules else None
+            rep = execute(self.pool, self.ctx.blobs, Scope(rules=rules, now=now), by=BY_RULES, screenpipe=None,
+                          diary=self.ctx.diary) if rules else None
             state.update(ran_at=now.isoformat(), next_at=(now + DAILY).isoformat(), rules=len(rules),
                          erase_seq=rep and rep["seq"], frames=rep and rep["frames"], rules_error=None)
         except Exception as e:  # noqa: BLE001 —— 规则写错、编码失败：记下来，一小时以后再试（不每分钟重做一遍）
@@ -1268,7 +1309,7 @@ def text(rep: dict) -> str:
     if rep["mode"] == "erase":
         s = rep["summaries"]
         out.append(f"投影：{rep['segments']} 个屏幕片段重切，{rep['descriptions']} 条看图描述重写；"
-                   f"受影响的总结：小时 {s.get('hour', 0)} 条、天 {s.get('day', 0)} 条（常驻的投影器重写，日记跟着改）")
+                   f"受影响的总结：小时 {s.get('hour', 0)} 条、天 {s.get('day', 0)} 条（删除时当场删掉，日记跟着改；后台按剩下的资料重写）")
         out.append(f"口述备忘的文字：{rep['transcripts']} 条（删除时当场删掉）")
         t = rep["turns"]
         if "conversation" not in sc:
@@ -1307,4 +1348,5 @@ def cli(args, s, pool: ConnectionPool) -> str:
     sp = (httpx.Client(base_url=s.screenpipe_url, timeout=600, headers={"Authorization": f"Bearer {s.screenpipe_token}"})
           if s.screenpipe_token else None)
     by = f"{'删除规则，' if args.what == 'rules' else ''}命令行（{getpass.getuser()}）"
-    return text(execute(pool, make_blobstore(s), scope, by=by, screenpipe=sp, max_bytes=s.max_batch_bytes))
+    return text(execute(pool, make_blobstore(s), scope, by=by, screenpipe=sp, max_bytes=s.max_batch_bytes,
+                        diary=Path(s.diary_dir)))

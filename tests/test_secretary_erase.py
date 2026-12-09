@@ -294,3 +294,36 @@ def test_quota_counts_erased_proactive_messages(lh, env):
     erase_conversation(env, INBOX)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL") == 0
     assert heartbeat.left(lh.app, now) == heartbeat.DAILY - 2          # 宁可少发：提醒那条也算进去了
+
+
+def test_turns_erased_while_the_followup_asks_the_model(lh, env):
+    """--turns 删掉了建跟进的那一轮（对话本身还在）：跟进到点、正在问本地模型时删的，答回来以后什么都不写。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    conv = uid()
+    lh.cloud.answers.append(["嗯"])
+    follow(c.send(conv, uid(), "第一句"))
+    env.w.upload([note("n1", "暗号甲乙丙", "2026-12-01T08:00:00")])
+    env.project()
+    lh.local.keywords = ["暗号甲乙丙"]
+    lh.local.answers[INFERRED] = {"followups": [{"what": "暗号对上了没有", "when": "明天上午"}]}
+    lh.cloud.answers.append(["嗯嗯"])
+    follow(c.send(conv, uid(), "暗号是什么，明天要去对一下"))
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM chat_reminders WHERE conversation_id = %s", conv) == 1)
+    lh.local.keywords, lh.local.answers[INFERRED] = [], {"followups": []}
+    due = env.scalar("SELECT due_ms FROM chat_reminders WHERE conversation_id = %s", conv)
+    gate = threading.Event()
+    lh.local.hold = (FOLLOWUP, gate)
+    beat = threading.Thread(target=lh.beat, args=(datetime.fromtimestamp(due / 1000).astimezone() + timedelta(hours=1),))
+    beat.start()
+    lh.wait(lambda: lh.local.asked(FOLLOWUP))
+    rep = erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime.fromisoformat("2026-12-01T07:59:00+00:00"),
+                                                             datetime.fromisoformat("2026-12-01T08:01:00+00:00"),
+                                                             source="iphone:notes", turns=True), by="测试", screenpipe=None)
+    assert rep["turns"]["erased"]
+    gate.set()
+    beat.join(30)
+    time.sleep(0.5)
+    for kind in ("chat.proactive", "push.sent", "audit.followup"):
+        assert env.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", kind) == 0, kind
+    assert lh.died == []

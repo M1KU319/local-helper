@@ -392,7 +392,7 @@ def test_memos_go_into_hours_and_days(env):
     # 彻底删除 01:20 那条：只有它的那一小时没了（日记里那一段跟着没了），那一天删掉重做；00:00 那一小时没有备忘，不动
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 8, 17, 20, tzinfo=timezone.utc),
                                                        datetime(2026, 12, 8, 17, 21, tzinfo=timezone.utc), source=VOICE),
-                  by="测试", screenpipe=None)
+                  by="测试", screenpipe=None, diary=env.ctx.diary)
     env.project()
     assert [s["label"] for s in summaries(env)] == ["2026-12-08", "2026-12-08 23:00–24:00", "2026-12-09 00:00–01:00"]
     assert diary(env)["2026-12-09.md"] == "# 2026-12-09\n\n## 00:00–01:00\n\n看了账单。\n\n- 00:05–00:06 看账单\n"
@@ -466,6 +466,57 @@ def test_a_memo_only_day_goes_away_with_its_memo(env):
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = ANY(%s)", [HOUR, DAY]) == 0
     run(env, w)
     assert proxy.calls[3:] == []
+
+
+def test_erase_takes_memo_summaries_out_at_once(env):
+    """删一条备忘：预演数得出它所在的小时、天的总结，认得出引用过那一小时总结的问答（--turns）；
+    投影器还没跑，删除一返回，那一小时、那一天的总结、它们在检索、向量里的行、日记里的字都没了；窗外那一小时不动。
+    之后后台照剩下的资料重做（那一小时还有屏幕记录：重做；那一天：重做）。"""
+    from test_erase import turn
+    asr = FakeAsr()
+    env.w.upload([bj(env, "2026-12-08T03:05:00", "Claude", "Claude", "改签航班 CA938"),               # 本地 11:05
+                  said(env, asr, "x", "2026-12-08T03:10:00", ["暗号是天王盖地虎"]),                      # 11:10，要删的
+                  said(env, asr, "y", "2026-12-08T06:10:00", ["下午三点去取快递"])])                      # 14:10，窗外
+    env.project()
+    transcribe_all(env, asr)
+    clock = Clock("2026-12-08T16:05:00")                                                          # 本地 12-09 00:05
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    proxy.answers.update({
+        "2026-12-08 11:00–12:00": [{"summary": "改签了 CA938。口述：暗号是天王盖地虎。", "entities": [], "blocks": []},
+                                   {"summary": "改签了 CA938。", "entities": [], "blocks": []}],
+        "2026-12-08 14:00–15:00": {"summary": "口述：下午三点去取快递。", "entities": [], "blocks": []},
+        "2026-12-08": [{"summary": "改签，对暗号天王盖地虎，取快递。", "done": [], "open": [], "timeline": []},
+                       {"summary": "改签，取快递。", "done": [], "open": [], "timeline": []}]})
+    w = worker(env, proxy, clock)
+    run(env, w)
+    assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 11:00–12:00", "2026-12-08 14:00–15:00"]
+    hours = {t: env.scalar("SELECT seq FROM screen_summaries WHERE level = 'hour' AND t_start = %s", t)
+             for t in (datetime(2026, 12, 8, 3, tzinfo=timezone.utc), datetime(2026, 12, 8, 6, tzinfo=timezone.utc))}
+    (eleven, s11), (fourteen, s14) = hours.items()
+    turn(env, "c", 1, [{"kind": HOUR, "seq": s11, "t": eleven.isoformat()}])          # 问答引用过 11:00 那一小时的总结
+    turn(env, "d", 1, [{"kind": HOUR, "seq": s14, "t": fourteen.isoformat()}])        # 14:00 那一小时：窗外
+    env.project()
+    scope = erase.Scope(datetime(2026, 12, 8, 3, 10, tzinfo=timezone.utc), datetime(2026, 12, 8, 3, 11, tzinfo=timezone.utc),
+                        source=VOICE, turns=True)
+    with env.pool.connection() as conn:
+        rep = erase.report(erase.plan(conn, scope))
+    assert rep["summaries"] == {"hour": 1, "day": 1} and rep["turns"]["referencing"] == 1
+
+    erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None, diary=env.ctx.diary)
+    assert [x["label"] for x in summaries(env)] == ["2026-12-08 14:00–15:00"]
+    assert where(env, "天王盖地虎") == [] and env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []
+    (text,) = diary(env).values()
+    assert "## 14:00–15:00" in text and "取快递" in text and "## 11:00–12:00" not in text and "改签" not in text
+    assert [h["kind"] for h in env.r.get("/v1/search", q="取快递", mode="keyword")["results"]].count(HOUR) == 1
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND erased_by IS NULL"
+                      " AND split_part(ext_id, '/', 1) = 'c'") == 0
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND erased_by IS NULL"
+                      " AND split_part(ext_id, '/', 1) = 'd'") == 1
+    env.project()
+    run(env, w)
+    assert proxy.calls[-2:] == ["hour", "day"] and "天王盖地虎" not in proxy.prompts[-2]
+    assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 11:00–12:00", "2026-12-08 14:00–15:00"]
+    assert where(env, "天王盖地虎") == []
 
 
 def test_memo_lines_in_the_prompt():

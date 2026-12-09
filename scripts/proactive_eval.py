@@ -203,17 +203,17 @@ def screen_memo(v: Vision, said: list[str], times: list) -> tuple[list, list, in
         for said_s, group in by.items():
             got += [(f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"])
                     for _, w in asked.settle(group, text, NOW + timedelta(seconds=said_s))[0]]
-        ans, t = ask(v, followups.INFER.format(now=asked.day_time(at), history="", text=text,
-                                               active="\n".join(f"- {g[0]}" for g in got) or "（没有）",
-                                               buckets="、".join(when.BUCKETS)), 1024, followups.INFER_SCHEMA)
+        ans, t = ask(v, memos.MEMO_INFER.format(now=asked.day_time(at), history="", text=text,
+                                                active="\n".join(f"- {g[0]}" for g in got) or "（没有）",
+                                                buckets="、".join(when.BUCKETS)), 1024, memos.MEMO_INFER_SCHEMA)
         times.append(t)
-        follow += followups.check_found(ans)
+        follow += [{**f, "found": memos.segment(part, f["said"]) is not None} for f in memos.check_inferred(ans)]
     return sorted(got), follow, len(parts)
 
 
 def run_memos(v: Vision) -> None:
     tp = fp = fn = exact = 0
-    ftp = ffp = 0
+    ftp = ffp = located = nfollow = 0
     times, bad = [], []
     for said, want, follow_want in MEMOS:
         got, follow, _ = screen_memo(v, said, times)
@@ -223,13 +223,16 @@ def run_memos(v: Vision) -> None:
         exact += got == sorted(want)
         ftp += bool(follow) and follow_want
         ffp += bool(follow) and not follow_want and not want
+        located += sum(f["found"] for f in follow)
+        nfollow += len(follow)
         if got != sorted(want):
             bad.append(f"{'，'.join(said)} → {got}（期望 {sorted(want)}）")
     pos = sum(len(w) for _, w, _ in MEMOS)
     quiet = sum(1 for _, w, f in MEMOS if not w and not f)
     print(f"口述备忘：{len(MEMOS)} 段（同音字 3 段、几件事的 2 段、什么都不该建的 {quiet} 段），该建的提醒 {pos} 条")
     print(f"  提醒：建对 {tp}/{pos}，多建 {fp} 条，整段全对 {exact}/{len(MEMOS)}")
-    print(f"  跟进：该有的 {ftp}/{sum(f for *_, f in MEMOS)} 段找到了；什么都不该建的段里误建 {ffp}/{quiet} 段")
+    print(f"  跟进：该有的 {ftp}/{sum(f for *_, f in MEMOS)} 段找到了；什么都不该建的段里误建 {ffp}/{quiet} 段；"
+          f"出处认得出（照抄的原话落在哪一段认得出）{located}/{nfollow} 条")
     print(f"  每次调用 {ms(times)}")
     for b in bad:
         print("   ", b)

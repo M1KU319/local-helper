@@ -272,6 +272,23 @@ def test_erase_removes_the_transcript_everywhere(env):
     assert progress(env)["progress"]["memos"] == 1 and progress(env)["errors"] == 0
 
 
+def test_erase_takes_the_phone_transcript_out_at_once(env):
+    """手机自己带来的字（payload.transcript，以 voice.memo 进了检索、向量）：删除一返回（投影器还没跑）就查不到；窗外的照旧。"""
+    inside = memo(env, "p-1", "2026-12-01T12:05:00", transcript="手机上转的：暗号是天王盖地虎")
+    outside = memo(env, "p-2", "2026-12-01T13:30:00", transcript="手机上转的：周末去爬山")
+    env.w.upload([inside, outside])
+    env.project()
+    assert hits(env, "天王盖地虎") == [("voice.memo", "p-1", seq_of(env, "p-1"))]
+    assert env.scalar("SELECT count(*) FROM chunks WHERE text LIKE %s", "%天王盖地虎%") >= 1
+
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(utc("2026-12-01T12:00:00"), utc("2026-12-01T13:00:00"),
+                                                       source=SOURCE), by="测试", screenpipe=None)
+    assert hits(env, "天王盖地虎") == [] and anywhere(env, SECRET) == {}
+    assert hits(env, "爬山") == [("voice.memo", "p-2", seq_of(env, "p-2"))]
+    env.project()
+    assert hits(env, "天王盖地虎") == [] and hits(env, "爬山") == [("voice.memo", "p-2", seq_of(env, "p-2"))]
+
+
 def test_erased_while_transcribing(env):
     """转到一半这条被删了：转出的字（或者没转成的原因）不写进去；投影器还没跟上、已经跟上，两种都试。"""
     asr = FakeAsr()

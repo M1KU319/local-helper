@@ -82,7 +82,7 @@ def test_a_memo_is_screened_once(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
     lh.local.answers[MEMO] = {"reminders": [{"what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "一周后"}]}
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "一周后", "said": "下周一面试"}]}
     t = datetime.now().astimezone() - timedelta(hours=1)
     ext, sha = upload(lh, c, ["今天开完会了", "明天下午三点去看牙", "下周一面试，有点紧张"], t)
     transcribe_all(lh)
@@ -92,12 +92,12 @@ def test_a_memo_is_screened_once(lh, env):
     said = t + timedelta(seconds=6)                     # 第 2 段从 6 秒起
     assert asked["due_ms"] == int(at(said, 1, 15).timestamp() * 1000) and asked["conversation_id"] == INBOX
     inferred = next(r for r in rs if r["origin"] == "inferred")
-    assert inferred["due_ms"] == int(when.bucket("一周后", t + timedelta(seconds=1)).due.timestamp() * 1000)
+    assert inferred["due_ms"] == int(when.bucket("一周后", t + timedelta(seconds=11)).due.timestamp() * 1000)
     # 同步：提醒带出处；一条 reason memo 的消息，在“秘书”对话里，说记下了什么，不带全文
     page = c.sync("0")
     objs = {i["reminder"]["origin"]: i["reminder"] for i in page["items"] if i["type"] == "reminder"}
     assert objs["asked"]["memo"] == {"ext_id": ext, "t_ms": int(t.timestamp() * 1000), "at_s": 6.0}
-    assert objs["inferred"]["memo"]["at_s"] == 1.0
+    assert objs["inferred"]["memo"]["at_s"] == 11.0                    # 第 3 段（说面试的那一段）从 11 秒起
     (msg,) = [i["message"] for i in page["items"] if i["type"] == "message"]
     assert (msg["reason"], msg["conversation_id"], msg["memo"]) == (
         "memo", INBOX, {"ext_id": ext, "t_ms": int(t.timestamp() * 1000), "at_s": None})
@@ -179,6 +179,11 @@ def test_said_at_moves_with_the_segment(lh):
     chunk = memos.chunks(segs)[0]
     assert memos._said_at(chunk, {"what": "交报告", "when": "明天上午九点", "repeat": None}) == 5400.0
     assert memos._said_at(chunk, {"what": "别的", "when": None, "repeat": None}) == 0.0
+    # 跟进的原话跨了两段（模型把相邻两段连着抄了）：看最前面那一截
+    two = memos.chunks([{"start": 1.0, "end": 3, "text": "开会"}, {"start": 6.0, "end": 8, "text": "刚投了三份简历"},
+                        {"start": 11.0, "end": 13, "text": "等通知吧"}])[0]
+    assert memos._said_at(two, {"said": "刚投了三份简历\n等通知吧", "what": "简历有回复了吗"}) == 6.0
+    assert memos._said_at(two, {"said": "刚投了三份简历，等通知吧", "what": "简历有回复了吗"}) == 6.0
     big = [{"start": float(i), "end": i + 1.0, "text": "字" * 700} for i in range(5)]
     assert [len(c) for c in memos.chunks(big)] == [2, 2, 1]
 
@@ -348,7 +353,7 @@ def test_memo_vector(lh, env):
     c = lh.client()
     lh.local.answers[MEMO] = {"reminders": [{"what": "去看牙，带上次拍的片子", "when": "明天下午三点", "repeat": None,
                                              "until": None}]}
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "一周后"}]}
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "一周后", "said": "下周一面试"}]}
     t = datetime(2027, 1, 12, 10, 0).astimezone()
     lh.now = t + timedelta(minutes=6)
     rec = record(memo_id, c.put_file(os.urandom(3000), "audio/aac"), t)
@@ -390,3 +395,50 @@ def test_memo_vector(lh, env):
     if os.environ.get("LH_WRITE_VECTORS") == "1":
         VECTOR.write_text(text)
     assert text == VECTOR.read_text()
+
+
+def test_erased_while_the_followup_asks_the_model(lh, env):
+    """从备忘推断的跟进到点，问本地模型的那几秒里备忘被彻底删了：答回来以后什么都不写（消息、推送、留底都没有）。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    t = datetime.now().astimezone() - timedelta(hours=1)
+    ext, _ = upload(lh, c, ["编的：天王盖地虎", "明天下午面试"], t)
+    transcribe_all(lh)
+    screened(lh, ext)
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent'"))
+    (r,) = reminders(lh)
+    gate = threading.Event()
+    lh.local.hold = (FOLLOWUP, gate)
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "面试怎么样了？你说过天王盖地虎", "alert": "面试怎么样了"}
+    beat = threading.Thread(target=lh.beat, args=(datetime.fromtimestamp(r["due_ms"] / 1000).astimezone()
+                                                  + timedelta(hours=1),))
+    beat.start()
+    lh.wait(lambda: lh.local.asked(FOLLOWUP))
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source=SOURCE),
+                  by="测试", screenpipe=None)
+    gate.set()
+    beat.join(30)
+    time.sleep(0.5)
+    for kind in ("chat.proactive", "push.sent", "audit.followup", "chat.reminder"):
+        assert lh.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", kind) == 0, kind
+    assert lh.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND payload::text LIKE '%%天王盖地虎%%'") == 0
+    assert lh.died == []
+
+
+def test_followup_is_dated_from_where_it_was_said(lh, env):
+    """跟进的出处和时间都从说那件事的那一段算（模型照抄的 said 在哪一段）：录到半夜以后说的“明天”是再后一天。
+    said 认不出（不是原话）就从这一块的开头算。"""
+    c = lh.client()
+    t = datetime(2026, 11, 1, 23, 59, 50).astimezone()
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "said": "明天面试"},
+                                                {"what": "报告交了没有", "when": "明天上午", "said": "编的，不是原话"}]}
+    ext, _ = upload(lh, c, ["今天就这样", "嗯", "过了十二点了", "明天面试，有点紧张"], t)    # 第 4 段从 16 秒起：已经是 11 月 2 日
+    transcribe_all(lh)
+    screened(lh, ext)
+    rs = {r["text"]: r for r in reminders(lh)}
+    said = t + timedelta(seconds=16)
+    assert rs["面试怎么样了"]["due_ms"] == int(at(said, 1, 9).timestamp() * 1000)          # 11 月 3 日 09:00
+    assert rs["报告交了没有"]["due_ms"] == int(at(t + timedelta(seconds=1), 1, 9).timestamp() * 1000)   # 11 月 2 日
+    page = {i["reminder"]["text"]: i["reminder"]["memo"]["at_s"] for i in c.sync("0")["items"] if i["type"] == "reminder"}
+    assert page == {"面试怎么样了": 16.0, "报告交了没有": 1.0}

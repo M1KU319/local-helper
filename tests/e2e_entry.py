@@ -209,7 +209,7 @@ class Local(BaseHTTPRequestHandler):
             ans = {"reminders": items}
         elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
             text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}] if "面试" in text else []}
+            ans = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "said": "面试"}] if "面试" in text else []}
         elif "你当时记下，到" in prompt:                             # 到点的跟进
             ans = {"done": False, "message": "上次你说的面试怎么样了？", "alert": "面试怎么样了"}
         elif "替他定时留意一件事" in prompt:                         # 看检查清单（secretary/heartbeat.py）
