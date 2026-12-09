@@ -1,19 +1,26 @@
 """每小时、每天的总结：接在看图描述后面，同一个后台活、同一台模型（测试里是假的代理，见 test_screen_descriptions.py）。
+口述备忘的文字用假的转写（test_voice.py 的 FakeAsr）。
 
-帧带着 tz_offset_min = 480（北京时间）：本地的 2026-12-09 从 2026-12-08T16:00Z 开始。
+帧和备忘带着 tz_offset_min = 480（北京时间）：本地的 2026-12-09 从 2026-12-08T16:00Z 开始。
 """
 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import anyio
 from fastapi.testclient import TestClient
 from mcp.client import Client
 from test_screen_descriptions import ORIG, SCREEN, Clock, FakeProxy, run, shot, video, worker
+from test_voice import SOURCE as VOICE
+from test_voice import FakeAsr, sha
+from test_voice import memo as voice_memo
+from test_voice import worker as voice_worker
 
+from local_helper import erase, transcribe
 from local_helper.mcp_server import build as build_mcp
-from local_helper.projections import request_replay
+from local_helper.projections import request_replay, summary
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.summary import DAY, HOUR
 
@@ -201,6 +208,12 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert len(summaries(env)) == 5
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
 
+    # 没有口述备忘的小时、天：指纹和加备忘以前的代码算的一样（这几个是用加备忘以前的代码跑这个测试量出来的），
+    # 提示词版本也没变：正式库里已有的总结不会因为加了备忘而重做
+    assert summary.PROMPT_VERSION == "aaf3c311"
+    assert env.scalar("SELECT array_agg(basis ORDER BY level, t_start) FROM screen_summaries") == [
+        "f8b6b36e9008416c", "1ae6197fb27f04ca", "e2ff7a565ea15090", "4ab051a393c720e0", "7c4e97a3ca7b4f14"]
+
 
 def test_bad_answer_is_asked_again_recorded_and_retried(env):
     env.w.upload([bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938")])
@@ -267,3 +280,209 @@ def test_nothing_runs_without_the_model(env):
     assert [p.name for p in REGISTRY if p.enabled(env.ctx) and p.worker(env.pool, env.ctx)] == ["voice_transcripts"]
     assert len(env.r.get("/v1/search", q="CA938", mode="keyword")["results"]) == 1
     assert env.r.get("/v1/summaries")["summaries"] == [] and diary(env) == {}
+
+
+# ───────────── 口述备忘进总结 ─────────────
+
+def said(env, asr: FakeAsr, ext_id: str, t: str, words, **kw) -> dict:
+    """一条北京时间的口述备忘，假的转写会说 words（一串话；或者一个异常：没转成）。"""
+    rec = voice_memo(env, ext_id, t, **kw)
+    rec["tz_offset_min"] = BEIJING
+    asr.said[sha(rec)] = words
+    return rec
+
+
+def transcribe_all(env, asr: FakeAsr) -> None:
+    d = voice_worker(env, asr)
+    while d.step() == 0:
+        env.project()
+    env.project()
+
+
+def gone(ext_id: str, t: str, captured: str) -> dict:
+    """手机上删了这条备忘。"""
+    return {"source": VOICE, "kind": "voice.memo", "ext_id": ext_id, "t_event_ms": ms(t), "t_captured_ms": ms(captured),
+            "gone": True, "payload": {}}
+
+
+def ms(t: str) -> int:
+    return int(datetime.fromisoformat(t).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def where(env, word: str) -> list[str]:
+    """这个词还在总结、检索、向量、日记文件的哪儿。"""
+    out = [f"{table}.{col}" for table, col in (
+        ("screen_summaries", "summary"), ("screen_summaries", "blocks::text"), ("screen_summaries", "entities::text"),
+        ("screen_summaries", "done::text"), ("screen_summaries", "open::text"), ("screen_summaries", "timeline::text"),
+        ("search_docs", "body"), ("chunks", "text")) if env.scalar(f"SELECT count(*) FROM {table} WHERE {col} LIKE %s",
+                                                                   f"%{word}%")]
+    return out + [name for name, text in diary(env).items() if word in text]
+
+
+def test_memos_go_into_hours_and_days(env):
+    """一小时里开始录的、转好了的备忘当另一种资料喂给模型；只有备忘的小时也总结，那一天照常；日记里看得出备忘。
+    手机上删了（gone）、彻底删除：那一小时、那一天删掉重做，字哪儿都不留；没有别的资料的小时就没了；没有备忘的小时不动。"""
+    asr = FakeAsr()
+    env.w.upload([
+        bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938"),                       # 本地 12-08 23:10
+        said(env, asr, "a", "2026-12-08T15:30:00", ["明天上午十点给王建国打电话", "周五交水电费 4800"]),  # 23:30
+        bj(env, "2026-12-08T16:05:00", "Mail", "收件箱", "账单"),                                   # 12-09 00:05
+        said(env, asr, "c", "2026-12-08T16:40:00", []),                                            # 00:40，没说话
+        said(env, asr, "b", "2026-12-08T17:20:00", ["暗号是天王盖地虎"]),                            # 01:20，屏幕没有记录
+    ])
+    env.project()
+    transcribe_all(env, asr)
+    clock = Clock("2026-12-09T16:05:00")                                                          # 本地 12-10 00:05
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    proxy.answers.update({   # 照资料答：资料里有备忘就带着备忘的话，删了以后重做时不带
+        "2026-12-08 23:00–24:00": [
+            {"summary": "改签了 CA938。口述：明天上午十点给王建国打电话。", "entities": ["王建国"],
+             "blocks": [{"start": "23:10", "end": "23:31", "title": "改签航班"}]},
+            {"summary": "改签了 CA938。", "blocks": [], "entities": []}],
+        "2026-12-08": [{"summary": "改签 CA938。", "done": [], "open": ["周五交水电费 4800"], "timeline": []},
+                       {"summary": "改签 CA938。", "done": [], "open": [], "timeline": []}],
+        "2026-12-09 00:00–01:00": {"summary": "看了账单。", "entities": [],
+                                   "blocks": [{"start": "00:05", "end": "00:06", "title": "看账单"}]},
+        "2026-12-09 01:00–02:00": {"summary": "口述：暗号是天王盖地虎。", "entities": [],
+                                   "blocks": [{"start": "01:20", "end": "01:21", "title": "口述：说暗号"}]},
+        "2026-12-09": [{"summary": "看了账单，口述了天王盖地虎。", "done": [], "open": [], "timeline": []},
+                       {"summary": "看了账单。", "done": [], "open": [], "timeline": []}],
+    })
+    w = worker(env, proxy, clock)
+    run(env, w)
+
+    # 两段描述；三个小时（屏幕加备忘、只有屏幕、只有备忘）；两天。没说话的那条不算资料，00:40 不另成一小时
+    assert proxy.calls == ["ping", "describe", "describe", "hour", "hour", "hour", "day", "day"]
+    hour_23, hour_00, hour_01, day_8, day_9 = proxy.prompts
+    assert hour_23.startswith("你在给一个人写每小时的小结。资料有两种：")
+    assert "<<<\n23:00–23:10｜（没有记录）\n23:10–23:10｜Claude｜Claude｜在 Claude 里看东西｜\n23:10–24:00｜（没有记录）\n>>>" \
+           in hour_23
+    assert "<<<\n23:30 开始录，录了 1 分：\n明天上午十点给王建国打电话\n周五交水电费 4800\n>>>" in hour_23
+    assert hour_00 == summary.HOUR_PROMPT.format(label="2026-12-09 00:00–01:00", lines=(
+        "00:00–00:05｜（没有记录）\n00:05–00:05｜Mail｜收件箱｜在 Mail 里看东西｜\n00:05–01:00｜（没有记录）"))
+    assert "<<<\n01:00–02:00｜（没有记录）\n>>>" in hour_01 and "<<<\n01:20 开始录，录了 1 分：\n暗号是天王盖地虎\n>>>" in hour_01
+    assert "小结：口述：暗号是天王盖地虎。" in day_9 and "各 App 的使用时间（从屏幕记录算的）：Mail 1 分钟" in day_9
+    got = summaries(env)
+    assert [(s["label"], s["source"]) for s in got] == [
+        ("2026-12-08", SCREEN), ("2026-12-08 23:00–24:00", SCREEN), ("2026-12-09", SCREEN),
+        ("2026-12-09 00:00–01:00", SCREEN), ("2026-12-09 01:00–02:00", VOICE)]
+    assert env.scalar("SELECT seq FROM screen_summaries WHERE source_id = %s", VOICE) == \
+        env.scalar("SELECT max(seq) FROM records WHERE ext_id = 'b'")
+    hit = next(h for h in env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] if h["kind"] == HOUR)
+    assert (hit["source"], hit["summary"]["label"]) == (VOICE, "2026-12-09 01:00–02:00")
+    # 日记：有备忘的小时最后一行列出备忘（几点开始、录了多长）；从备忘来的句子模型写成「口述：」开头
+    assert "## 23:00–24:00\n\n改签了 CA938。口述：明天上午十点给王建国打电话。\n\n- 23:10–23:31 改签航班\n\n" \
+           "**口述备忘**：23:30（1 分）\n" in diary(env)["2026-12-08.md"]
+    assert diary(env)["2026-12-09.md"] == (
+        "# 2026-12-09\n\n看了账单，口述了天王盖地虎。\n\n**各 App**：Mail 1 分钟\n\n## 00:00–01:00\n\n"
+        "看了账单。\n\n- 00:05–00:06 看账单\n\n## 01:00–02:00\n\n口述：暗号是天王盖地虎。\n\n- 01:20–01:21 口述：说暗号\n\n"
+        "**口述备忘**：01:20（1 分）\n")
+
+    # 手机上删了 23:30 那条：那一小时、那一天删掉（日记文件跟着没了），字哪儿都不留；重做时资料里没有它，用原来的提示词
+    env.w.upload([gone("a", "2026-12-08T15:30:00", "2026-12-08T18:00:00")])
+    env.project()
+    assert [s["label"] for s in summaries(env)] == ["2026-12-09", "2026-12-09 00:00–01:00", "2026-12-09 01:00–02:00"]
+    assert "2026-12-08.md" not in diary(env)
+    assert where(env, "王建国") == [] and where(env, "水电费") == []
+    run(env, w)
+    assert proxy.calls[8:] == ["hour", "day"] and "口述备忘" not in proxy.prompts[-2]
+    assert proxy.prompts[-2].startswith("你在给一个人的电脑使用记录写每小时的小结。")
+    assert "**口述备忘**" not in diary(env)["2026-12-08.md"] and where(env, "王建国") == []
+
+    # 彻底删除 01:20 那条：只有它的那一小时没了（日记里那一段跟着没了），那一天删掉重做；00:00 那一小时没有备忘，不动
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 8, 17, 20, tzinfo=timezone.utc),
+                                                       datetime(2026, 12, 8, 17, 21, tzinfo=timezone.utc), source=VOICE),
+                  by="测试", screenpipe=None)
+    env.project()
+    assert [s["label"] for s in summaries(env)] == ["2026-12-08", "2026-12-08 23:00–24:00", "2026-12-09 00:00–01:00"]
+    assert diary(env)["2026-12-09.md"] == "# 2026-12-09\n\n## 00:00–01:00\n\n看了账单。\n\n- 00:05–00:06 看账单\n"
+    assert where(env, "天王盖地虎") == []
+    run(env, w)
+    assert proxy.calls[10:] == ["day"] and "天王盖地虎" not in proxy.prompts[-1]
+    assert diary(env)["2026-12-09.md"].startswith("# 2026-12-09\n\n看了账单。\n") and where(env, "天王盖地虎") == []
+    assert all(p["lag"] == 0 for p in env.r.status()["projections"])
+
+
+def test_late_retried_and_new_version_transcripts_redo_the_hour(env):
+    """备忘转好得晚（这一小时已经总结过了）、没转成又重转成了、换了一版录音：那一小时、那一天删掉重做。
+    没转成（还没有字）不算资料变了，总结不动。"""
+    asr = FakeAsr()
+    first = said(env, asr, "m", "2026-12-08T15:30:00", transcribe.Failed("编的错"))
+    env.w.upload([bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938"), first])
+    env.project()
+    clock = Clock("2026-12-08T17:00:00")
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    w = worker(env, proxy, clock)
+    run(env, w)
+    assert proxy.calls == ["ping", "describe", "hour", "day"] and "口述备忘" not in proxy.prompts[0]
+
+    d = voice_worker(env, asr)
+    d.step()                                               # 没转成
+    env.project()
+    run(env, w)
+    assert proxy.calls[4:] == [] and len(summaries(env)) == 2
+
+    asr.said[sha(first)] = ["记得买牛奶"]
+    assert d.retry()["done"] == 1                          # local-helper retry voice_transcripts
+    env.project()
+    assert summaries(env) == []
+    run(env, w)
+    assert proxy.calls[4:] == ["hour", "day"] and "<<<\n23:30 开始录，录了 1 分：\n记得买牛奶\n>>>" in proxy.prompts[-2]
+
+    # 换了一版录音：旧的字马上不算（新的还没转），重做；新的转好了，再重做
+    env.w.upload([said(env, asr, "m", "2026-12-08T15:30:00", ["改成去银行办卡"], captured="2026-12-08T15:40:00")])
+    env.project()
+    assert summaries(env) == []
+    run(env, w)
+    assert proxy.calls[6:] == ["hour", "day"] and "口述备忘" not in proxy.prompts[-2]
+    transcribe_all(env, asr)
+    assert summaries(env) == []
+    run(env, w)
+    assert proxy.calls[8:] == ["hour", "day"] and "<<<\n23:30 开始录，录了 1 分：\n改成去银行办卡\n>>>" in proxy.prompts[-2]
+    assert all("买牛奶" not in p for p in proxy.prompts[-4:])
+
+
+def test_a_memo_only_day_goes_away_with_its_memo(env):
+    """一天只有一条备忘：这一小时、这一天照样总结；手机上删了它，两条总结、检索里的、日记文件都没了，不再重做。"""
+    asr = FakeAsr()
+    env.w.upload([said(env, asr, "x", "2026-12-08T03:10:00", ["下午三点去取快递"])])        # 本地 12-08 11:10
+    env.project()
+    transcribe_all(env, asr)
+    clock = Clock("2026-12-08T16:05:00")
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    proxy.answers["2026-12-08 11:00–12:00"] = {"summary": "口述：下午三点去取快递。", "entities": [],
+                                               "blocks": [{"start": "11:10", "end": "11:11", "title": "口述：取快递"}]}
+    w = worker(env, proxy, clock)
+    run(env, w)
+    assert proxy.calls == ["ping", "hour", "day"]
+    assert "各 App 的使用时间（从屏幕记录算的）：都不到 1 分钟" in proxy.prompts[1]
+    assert [(s["label"], s["source"]) for s in summaries(env)] == [("2026-12-08", VOICE), ("2026-12-08 11:00–12:00", VOICE)]
+    assert "## 11:00–12:00\n\n口述：下午三点去取快递。\n\n- 11:10–11:11 口述：取快递\n\n**口述备忘**：11:10（1 分）\n" \
+           in diary(env)["2026-12-08.md"]
+
+    env.w.upload([gone("x", "2026-12-08T03:10:00", "2026-12-08T17:00:00")])
+    env.project()
+    assert summaries(env) == [] and diary(env) == {} and where(env, "取快递") == []
+    assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = ANY(%s)", [HOUR, DAY]) == 0
+    run(env, w)
+    assert proxy.calls[3:] == []
+
+
+def test_memo_lines_in_the_prompt():
+    """备忘怎么写进提示词：几点开始录、录了多长；超过 MEMO_CHARS 字的给开头、结尾各一半。没有备忘的小时用原来的提示词。"""
+    tz = timezone.utc
+    start = datetime(2026, 12, 9, 10, tzinfo=tz)
+    seg = {"t_start": start.replace(minute=5), "t_end": start.replace(minute=9), "app": "Mail", "window_name": "收件箱",
+           "what": "看账单", "details": []}
+    long = "开头" + "中" * (summary.MEMO_CHARS + 500) + "结尾"
+    h = summary.Hour(SCREEN, start, tz, [seg], [
+        {"t_event": start.replace(minute=2), "audio_s": 40.4, "text": "短的"},
+        {"t_event": start.replace(minute=20), "audio_s": 3900, "text": long}])
+    p = h.prompt()
+    half = summary.MEMO_CHARS // 2
+    cut = f"{long[:half]}\n……（中间省略 {len(long) - 2 * half} 字）……\n{long[-half:]}"
+    assert f"<<<\n10:02 开始录，录了 40 秒：\n短的\n\n10:20 开始录，录了 1 小时 5 分：\n{cut}\n>>>" in p
+    assert [summary._length(s) for s in (0.4, 59.6, 60, 150, 3600, 3661)] == [
+        "0 秒", "1 分", "1 分", "2 分 30 秒", "1 小时", "1 小时 1 分"]
+    h.memos = []
+    assert h.prompt() == summary.HOUR_PROMPT.format(label="2026-12-09 10:00–11:00", lines=h.lines())
