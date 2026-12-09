@@ -63,10 +63,17 @@ LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
 
 然后 `local-helper embed-check` 试一下。装法、实测数字、换模型和 Ollama 停了会怎样，见 [docs/local-embedding.md](docs/local-embedding.md)。
 
-### 让手机连上
+### 秘书 App 的入口
 
-接口只监听本机的 8090 端口（`launchd/local-helper.api.plist` 里的 `--host 127.0.0.1`）。用 Tailscale 这类组网工具把手机和 Mac 连成私有网络后，
-把 `--host` 改成 Mac 的组网地址。不要把这个端口暴露到公网。
+秘书 App（iPhone、Mac）连的是另一个入口：只听 127.0.0.1:8091，只有 `POST /lh`；请求加密给这台 Mac 的公钥、带设备签名，回答分块加密传回。
+iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。协议见 [docs/秘书接口.md](docs/秘书接口.md)，怎么起、命令、配置、钥匙见 [docs/秘书后台.md](docs/秘书后台.md)。
+
+```bash
+local-helper secretary pair        # 终端里画配对二维码，下面打出给 Mac 版 App 粘贴的那一行
+local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
+```
+
+收件接口（8090）只监听本机，不进隧道，不要暴露到公网。
 
 ## 常用命令
 
@@ -84,6 +91,11 @@ LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
 | `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
 | `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
 | `local-helper dict-candidates` | 从屏幕描述里攒词典的候选：常见软件、网站、公司进 `docs/词典.md` 的「不换」，别的进「待确认」 |
+| `local-helper secretary pair` | 秘书 App 配对：二维码和给 Mac 版粘贴的一行（15 分钟、一次性） |
+| `local-helper secretary devices` / `revoke dev_…` | 秘书 App 的设备列表 / 吊销一台 |
+| `local-helper secretary reset-keys` | 入口的钥匙全换（所有设备重新配对） |
+| `local-helper secretary push-test` | 给所有 iPhone 发一条测试推送 |
+| `local-helper secretary remind --in 10m 文字` | 手工建一条提醒，到点入口发主动消息、推送 |
 | `python -m collectors.imap_mail dir 文件夹` | 导入一批 .eml 文件 |
 
 上传协议和各类数据的填法见 [docs/protocol.md](docs/protocol.md)。
@@ -121,13 +133,14 @@ python -m pytest -q
 
 在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
 
-- 89 项测试全部通过（2026-12-09）。
+- 234 项测试全部通过（2026-12-09）。
 - 接口、投影器用 launchd 常驻。
 - 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把 Screenpipe 库里用户的数据搬进总账：帧、压好的 MP4 段、界面元素、界面事件、它从 Claude 窗口里解析出的对话消息。屏幕上出现过的字和对话消息能搜到，每一帧的图能从 MP4 里取回（`/v1/frames/{seq}/image`）。Screenpipe 那边只留 7 天，`python -m collectors.screenpipe check` 逐表对账。
 - 看图描述在真跑：每个屏幕片段一条，Windows 上的 Qwen 原版档看截图写；这台模型优先给 local-helper 用，有活就唤醒或切到原版，做完不卸载。上线时 41 段用了 5 分 13 秒（含唤醒 68 秒），见 [docs/screen-capture.md](docs/screen-capture.md)。
 - 每小时、每天的总结：代码和测试做完了（同一台模型、同一个后台线程，按本地时间切，`/v1/summaries`、检索、秘书工具、每天一个日记文件 `docs/总结/YYYY-MM-DD.md`）；正式库上还没跑。
 - 秘书在真跑：Qwen Code 通过 5 个只读工具（`local_helper/mcp_server.py`，登记在 `qwen-mcp.json`，只给 Qwen Code，Claude Code 不带）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
 - 秘书网关：代码和测试做完了（本机查资料 → Qwen 挑资料、改写、列实体 → 换成代号、发出前最后一查 → 云端大模型回答 → 边收边换回真名，每一轮留底在总账；`POST /v1/gateway/ask`、`GET /v1/gateway/turns`、`local-helper ask`、`local-helper preview`）。2026-12-09 按复查补了规范化、折叠匹配、正则、密钥规则表（gitleaks）、网址、换回只在链接外；本机的 Qwen 已在真数据上跑到发出前一步；云端还没接（等 key），见 [docs/秘书网关.md](docs/秘书网关.md)。
+- 秘书 App 的入口：常驻在 127.0.0.1:8091（launchd `local-helper.secretary`）。加密层过了 RFC 9458 附录 A、分块 OHTTP 草案 08 附录 A 的例子和两份测试向量（Python 生成的、Swift 生成的）；参考客户端对着常驻的入口走过配对、hello、同步、发消息（没配云端 key，回 503）。推送只对着假的 APNs 走过（等 `.p8`），隧道还没接，见 [docs/秘书后台.md](docs/秘书后台.md)。
 - 向量模型：Ollama 0.40.21 + `qwen3-embedding:0.6b`（1024 维）。`embed-check` 小测验 4/4，每秒约 4,700 字，见 [docs/local-embedding.md](docs/local-embedding.md)。
 
 还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：

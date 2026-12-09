@@ -62,12 +62,13 @@ python -m pytest -q
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送、到点提醒；命令是 `local-helper secretary …` |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile` |
-| `launchd/` | 接口、投影器、搬运器的 launchd 配置 |
+| `launchd/` | 接口、投影器、秘书入口、搬运器的 launchd 配置；`launchd/tunnel/` 是 Cloudflare 隧道的模板（还没装） |
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
 | `docs/待办.md` | 接下来做什么，哪些等用户定 |
 | `docs/我的想法.md` | 用户记想法的地方，还没决定，不照着做 |
@@ -77,6 +78,7 @@ python -m pytest -q
 | `docs/词典.md` | 长期词典：哪些名字要换成代号。用户自己改，不进 git |
 | `docs/秘书App.md` | 秘书 App 的搭法：聊天界面、主动提醒、推送、手机连回家 |
 | `docs/秘书接口.md` | 秘书 App 和后台之间的协议：加密层、配对、接口清单、推送、Cloudflare 隧道 |
+| `docs/秘书后台.md` | 秘书后台怎么跑：入口、命令、配置、钥匙、接 Cloudflare 隧道的步骤 |
 | `docs/总结/` | 每天一份日记：当天的总结和各小时的总结，由投影器生成，不进 git |
 | `docs/protocol.md` | 上传协议，各类数据的填法 |
 | `docs/local-embedding.md` | 接本地向量模型 |
@@ -86,7 +88,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书 App 的界面（接的是假后台）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台第一阶段（入口常驻在 8091；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，还没装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
@@ -94,7 +96,8 @@ python -m pytest -q
 
 - Mac mini，M4，16 GB 内存，一块 2K（2560×1440）屏。
 - 服务端直接跑在这台 Mac 上：Homebrew 装的 PostgreSQL 18 + pgvector，开机登录时自动启动。
-- 接口用 8090 端口（8080 被别的项目占着）。
+- 接口用 8090 端口（8080 被别的项目占着）。秘书 App 的入口用 8091。
+- cloudflared 用 Homebrew 装了，没起、没建隧道。另一个项目有自己的 cloudflared 常驻任务（`bid.smarttally.relay.cloudflared`，用它自己目录里的程序），不要碰。
 - 项目放在“桌面”里。现有的常驻任务都用 Homebrew 的 Python 起，它已经有读写这里的权限；换一个新程序来读写这个目录，系统可能弹权限框。
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
 - 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。

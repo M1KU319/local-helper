@@ -1,0 +1,911 @@
+"""入口：秘书 App 连的就是它（协议 docs/秘书接口.md；怎么起、有哪些命令见 docs/秘书后台.md）。
+
+只有 POST /lh 一个路由，只听 127.0.0.1:8091：iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。
+起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
+
+一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 9 个接口之一
+→ 回答分块加密传回：第 0 块（状态行，流式接口连同 accepted）马上发，之后每 250 毫秒最多一块。
+第 9 步解密之前的错是外层错误（没加密）；之后的错放在加密回答里。
+
+一轮回答（POST /v1/messages）：入口定好轮次、写下你的消息，在后台线程里跑秘书网关（Gateway.ask），和连接无关。
+事件按 n 编号留在内存里，到这一轮结束后 10 分钟；断线后用 …/events 接着收。相邻的 delta 每 250 毫秒合成一个、只占一个 n。
+发起的那台设备在 done 之前断了，给 iPhone 推一条。
+吊销、换钥匙、测试推送经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
+到点的提醒：入口盯着 chat_reminders（投影器 chat），到点写一条主动消息、推送。
+启动时：没有钥匙就生成，每天查一次换钥匙；上次没答完的轮次补写一版 failed（interrupted）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import secrets
+import threading
+import time
+import uuid
+from collections import defaultdict
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+import psycopg
+from cryptography.exceptions import InvalidSignature
+from pyhpke import KEMKey
+
+from .. import __version__, gateway, query
+from ..blobstore import make_blobstore
+from ..cloud import make_cloud
+from ..config import Settings
+from ..db import make_pool
+from ..embedder import make_embedder
+from ..ingest import sha256_hex
+from ..projections import Ctx, run_all
+from ..projections.chat import ChatProjector
+from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
+from ..vision import make_vision
+from . import CONVERSATION, GATEWAY, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, INBOX, ledger, wire
+from .keys import Keys
+from .push import Pusher, make_apns
+
+log = logging.getLogger("local_helper.secretary")
+
+WINDOW = 60            # created 和入口的时间最多差几秒
+PACE = 0.25            # 每 250 毫秒最多写一块
+PING = 15.0            # 15 秒没有别的事件就发一个 ping
+KEEP = 600.0           # 一轮结束后事件在内存里留 10 分钟
+SEEN = 180             # 防重放表只留 180 秒
+WRONG_CODES = 5        # 配对码错几次就作废所有没用的码
+MAX_TEXT = 20_000
+END = ("done", "error")
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+PROBLEM = "https://iana.org/assignments/http-problem-types#"
+HEADERS = [(b"content-type", wire.RES_TYPE.encode()), (b"incremental", b"?1"),
+           (b"cache-control", b"no-store, no-transform")]
+ROUTES = [(m, re.compile(p), name) for m, p, name in (
+    ("POST", r"/v1/pair", "pair"),
+    ("POST", r"/v1/hello", "hello"),
+    ("GET", r"/v1/sync", "sync"),
+    ("POST", r"/v1/messages", "messages"),
+    ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/events", "events"),
+    ("POST", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/cancel", "cancel"),
+    ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})", "turn"),
+    ("PUT", r"/v1/push-token", "push_token"),
+    ("PATCH", r"/v1/reminders/([0-9A-Za-z_-]{1,64})", "reminder"),
+)]
+_UNSET = object()
+
+
+class Outer(Exception):
+    """外层错误（第 1.7 节）：没加密的状态码，可能是假的。problem：date 或 ohttp-key。"""
+
+    def __init__(self, status: int, why: str, problem: str | None = None):
+        super().__init__(why)
+        self.status, self.problem = status, problem
+
+
+class Api(Exception):
+    """里面的错误（第 3.5 节），放在加密回答里：状态行 + {"error", "detail", …}。"""
+
+    def __init__(self, status: int, error: str, detail: str, **extra):
+        super().__init__(detail)
+        self.status, self.body = status, {"error": error, "detail": detail, **extra}
+
+
+@dataclass
+class Caller:
+    keyid: str                  # 设备编号；配对请求是 pair
+    platform: str | None        # ios / macos；配对请求是 None
+    base: str                   # 签名底稿：配对请求在第 9 步用请求里的 sign_pub 验
+    sig: bytes
+
+
+class Listener:
+    """一条开着的连接（流式回答、接着收、长轮询）。有新东西、断了、吊销了都会叫醒它。"""
+
+    def __init__(self, device_id: str, poll: bool):
+        self.device_id, self.poll = device_id, poll
+        self.wake = asyncio.Event()
+        self.gone = self.revoked = False
+
+
+class Run:
+    """跑着的（或结束不到 10 分钟的）一轮。events 是封好的事件（带 n），pending 是还没到 250 毫秒、等着合并的。"""
+
+    def __init__(self, conversation: str, turn: int, device_id: str, message_id: str, text: str, accepted: dict):
+        self.conversation, self.turn, self.device_id, self.message_id, self.text = (
+            conversation, turn, device_id, message_id, text)
+        self.events: list[dict] = [{"n": 0, **accepted}]
+        self.pending: list[dict] = []
+        self.listeners: set[Listener] = set()
+        self.cancel = threading.Event()
+        self.end: dict | None = None
+        self.ended = asyncio.Event()
+        self.sealed_at = time.monotonic()
+        self.timer: asyncio.TimerHandle | None = None
+
+    @property
+    def closed(self) -> bool:
+        """结尾的 done 或 error 已经封好。"""
+        return self.events[-1]["type"] in END
+
+    def add(self, ev: dict) -> None:
+        self.pending.append(ev)
+        if self.timer is None:
+            self.timer = asyncio.get_running_loop().call_later(
+                max(0.0, self.sealed_at + PACE - time.monotonic()), self.seal)
+
+    def seal(self) -> None:
+        """攒下的事件按顺序编号；相邻的 delta 合成一个，只占一个 n。"""
+        self.timer = None
+        batch: list[dict] = []
+        for ev in self.pending:
+            if ev["type"] == "delta" and batch and batch[-1]["type"] == "delta":
+                batch[-1] = {**batch[-1], "text": batch[-1]["text"] + ev["text"]}
+            else:
+                batch.append(ev)
+        self.pending = []
+        for ev in batch:
+            self.events.append({"n": len(self.events), **ev})
+        self.sealed_at = time.monotonic()
+        for lis in self.listeners:
+            lis.wake.set()
+
+
+class Reply:
+    """加密的回答：nonce ‖ 块 …；每 250 毫秒最多写一次，一块明文最多 16384 字节，最后一块明文为空。"""
+
+    def __init__(self, send, hctx, enc: bytes):
+        self.send = send
+        self.sealer = wire.ResponseSealer(hctx, enc)
+        self.started = self.finished = False
+        self.last = 0.0
+        self.status: int | None = None
+
+    async def pace(self) -> None:
+        if self.started and (wait := self.last + PACE - time.monotonic()) > 0:
+            await asyncio.sleep(wait)
+
+    async def write(self, lines: list[bytes], *, final: bool = False) -> None:
+        await self.pace()
+        out = bytearray()
+        if not self.started:
+            await self.send({"type": "http.response.start", "status": 200, "headers": HEADERS})
+            out += self.sealer.nonce_bytes
+            self.started = True
+        data = b"".join(lines)
+        for i in range(0, len(data), wire.CHUNK_MAX):
+            out += self.sealer.chunk(data[i:i + wire.CHUNK_MAX])
+        if final:
+            out += self.sealer.final()
+            self.finished = True
+        self.last = time.monotonic()
+        await self.send({"type": "http.response.body", "body": bytes(out), "more_body": not final})
+
+    async def answer(self, status: int, obj: dict) -> None:
+        """普通接口：状态行 + 一个对象，一次写完。"""
+        self.status = status
+        await self.write([wire.line({"status": status}), wire.line(obj)], final=True)
+
+    async def cut(self) -> None:
+        """吊销：还没开始回答就回外层 401；已经在传就不发最后一块直接结束。"""
+        if not self.started:
+            self.status = 401
+            await plain(self.send, 401)
+        else:
+            await self.send({"type": "http.response.body", "body": b"", "more_body": False})
+        self.finished = True
+
+
+async def plain(send, status: int, problem: str | None = None) -> None:
+    """外层回答（没加密）。"""
+    body = wire.dumps({"type": PROBLEM + problem}) if problem else b""
+    headers = [(b"content-length", str(len(body)).encode())]
+    if problem:
+        headers.append((b"content-type", b"application/problem+json"))
+    if status == 413:
+        headers.append((b"connection", b"close"))
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
+
+
+async def read_body(receive) -> bytes | None:
+    """读正文；超过 1 MiB 返回 None（不再读，回 413 并断开连接）。"""
+    buf, more = bytearray(), True
+    while more:
+        msg = await receive()
+        if msg["type"] == "http.disconnect":
+            raise Outer(400, "正文没收完就断了")
+        buf += msg.get("body", b"")
+        more = msg.get("more_body", False)
+        if len(buf) > wire.MAX_BODY:
+            return None
+    return bytes(buf)
+
+
+def _int(v, lo: int, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _pub(v) -> bytes | None:
+    """base64 的 65 字节 P-256 公钥；不对返回 None。"""
+    if not isinstance(v, str):
+        return None
+    try:
+        raw = wire.unb64(v)
+        wire.p256_load_public(raw)
+    except ValueError:
+        return None
+    return raw
+
+
+def _envelope(plaintext: bytes) -> dict:
+    try:
+        env = json.loads(plaintext.decode("utf-8"))
+    except ValueError:
+        raise Api(400, "bad_request", "信封不是合法的 JSON") from None
+    if not (isinstance(env, dict) and isinstance(env.get("method"), str) and isinstance(env.get("path"), str)
+            and isinstance(env.get("body"), dict)):
+        raise Api(400, "bad_request", "信封要有 method、path（字符串）和 body（对象）")
+    return env
+
+
+class Entrance:
+    """ASGI 应用。ctx、cloud、apns 不给就照 .env 建（测试换成假的本地模型、云端、APNs）；clock 是入口的钟（秒）。"""
+
+    def __init__(self, settings: Settings, *, ctx: Ctx | None = None, cloud=_UNSET, apns=_UNSET, clock=time.time,
+                 wait_429: float = 60.0, wait_5xx: float = 900.0):
+        self.s, self.ctx, self.cloud, self.apns, self.clock = settings, ctx, cloud, apns, clock
+        self.waits = (wait_429, wait_5xx)
+        self.keys = Keys(settings.secretary_dir)
+        self.chat = ChatProjector()
+        self.runs: dict[tuple[str, int], Run] = {}         # 内存里的每一轮（到结束后 10 分钟）
+        self.running: dict[str, Run] = {}                  # 对话 → 正在跑的那一轮
+        self.locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.listeners: defaultdict[str, set[Listener]] = defaultdict(set)
+        self.reminder_lock, self.code_lock = threading.Lock(), threading.Lock()
+        self.wrong_codes = 0                                # 配对码错了几次（入口重启清零）
+        self.stopping = threading.Event()
+        self.tasks: set[asyncio.Task] = set()
+
+    # ───────────── ASGI ─────────────
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "lifespan":
+            while True:
+                msg = await receive()
+                if msg["type"] == "lifespan.startup":
+                    await self.startup()
+                    await send({"type": "lifespan.startup.complete"})
+                else:
+                    await self.shutdown()
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        elif scope["type"] == "http":
+            await self.http(scope, receive, send)
+
+    async def startup(self) -> None:
+        s = self.s
+        self.loop = asyncio.get_running_loop()
+        self.pool = make_pool(s.dsn)
+        if self.ctx is None:
+            self.ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s),
+                           diary=Path(s.diary_dir))
+        if self.cloud is _UNSET:
+            self.cloud = make_cloud(s)
+        if self.apns is _UNSET:
+            self.apns = make_apns(s)
+        if self.apns is None:
+            log.info("没配 APNs（.env 里的 LOCAL_HELPER_APNS_…）：不发推送")
+        self.pusher = Pusher(self.pool, self.ctx.blobs, self.keys, self.apns, s.max_batch_bytes,
+                             wait_429=self.waits[0], wait_5xx=self.waits[1])
+        await asyncio.to_thread(self.keys.rotate)
+        await asyncio.to_thread(self.recover)
+        self.listen_thread = threading.Thread(target=self.listen, name="secretary-listen", daemon=True)
+        self.listen_thread.start()
+        self.spawn(self.reminders())
+        self.spawn(self.rotate_daily())
+        log.info("入口起来了：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
+
+    async def shutdown(self) -> None:
+        for t in list(self.tasks):
+            t.cancel()
+        self.stopping.set()
+        await asyncio.to_thread(self.listen_thread.join)
+        if self.apns is not None:
+            await self.apns.close()
+        self.pool.close()
+
+    def spawn(self, coro) -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+    # ───────────── 外层（第 1.6 节第 1–9 步）─────────────
+
+    async def http(self, scope, receive, send) -> None:
+        t0 = time.monotonic()
+        try:
+            caller, plaintext, hctx, enc = await self.outer(scope, receive)
+        except Outer as e:
+            await plain(send, e.status, e.problem)
+            log.info("外层 %d：%s", e.status, e)
+            return
+        reply, what = Reply(send, hctx, enc), "（信封不对）"
+        try:
+            env = _envelope(plaintext)
+            what = f"{env['method']} {env['path']}"
+            await self.route(caller, env, reply, receive)
+        except Api as e:
+            await reply.answer(e.status, e.body)
+        except Exception:
+            log.exception("入口出错：%s %s", caller.keyid, what)
+            if reply.started:
+                await reply.cut()
+            else:
+                await reply.answer(500, {"error": "internal", "detail": "入口出错，原因在 data/logs/secretary.log"})
+        log.info("%s %s → %s，%d 毫秒", caller.keyid, what, reply.status, (time.monotonic() - t0) * 1000)
+
+    async def outer(self, scope, receive) -> tuple[Caller, bytes, object, bytes]:
+        """第 1–9 步。返回（调用方，解开的明文，HPKE 上下文，enc）；不过就抛 Outer。"""
+        if scope["method"] != "POST" or scope["path"] != "/lh":
+            raise Outer(404, f"{scope['method']} {scope['path']}")
+        hs: dict[bytes, list[bytes]] = {}
+        for k, v in scope["headers"]:
+            hs.setdefault(k, []).append(v)
+        if hs.get(b"content-type") != [wire.REQ_TYPE.encode()]:
+            raise Outer(415, "Content-Type 不对")
+        if b"content-length" in hs and int(hs[b"content-length"][0]) > wire.MAX_BODY:
+            raise Outer(413, "正文超过 1 MiB")
+        found = []
+        for name, rx in ((b"content-digest", wire.DIGEST_RE), (b"signature-input", wire.INPUT_RE),
+                         (b"signature", wire.SIG_RE)):
+            vs = hs.get(name, [])
+            m = rx.fullmatch(vs[0].decode("latin-1")) if len(vs) == 1 else None
+            if m is None:
+                raise Outer(401, f"{name.decode()} 缺了、重复或不合格式")
+            found.append(m)
+        digest, sig_input, signature = found
+        created, keyid = int(sig_input[1]), sig_input[2]
+        device = await asyncio.to_thread(self._known, keyid)                             # 3
+        if device is None:
+            raise Outer(401, "没有可用的配对码" if keyid == "pair" else f"不认识或已吊销：{keyid}")
+        if abs(created - self.clock()) > WINDOW:                                         # 4
+            raise Outer(400, f"时间差 {created - self.clock():.0f} 秒", "date")
+        base, sig = wire.signature_base(digest[0], sig_input[0]), wire.unb64(signature[1])
+        if keyid != "pair":                                                             # 5
+            try:
+                wire.verify(bytes(device["sign_pub"]), base, sig)
+            except InvalidSignature:
+                raise Outer(401, f"签名不对：{keyid}") from None
+        body = await read_body(receive)                                                 # 6
+        if body is None:
+            raise Outer(413, "正文超过 1 MiB")
+        if hashlib.sha256(body).digest() != wire.unb64(digest[1]):
+            raise Outer(401, "Content-Digest 对不上")
+        n = len(body) - wire.REQ_HEAD - 16                                              # 7
+        if n <= 0 or n % wire.REQ_BLOCK or body[72] != 0:
+            raise Outer(400, "正文的格式不对")
+        key_id, ids = wire.request_ids(body)
+        key = self.keys.gateway(key_id)
+        if ids != wire.LH1 or key is None:
+            raise Outer(400, f"钥匙 {key_id} 不在用，或算法不对", "ohttp-key")
+        if not await asyncio.to_thread(self._fresh, hashlib.sha256(body[7:72]).digest()):  # 8
+            raise Outer(401, f"重放：{keyid}")
+        try:                                                                            # 9
+            plaintext, hctx, enc = wire.open_request(body, KEMKey.from_pyca_cryptography_key(key.sk))
+        except (wire.Open, ValueError, IndexError):
+            raise Outer(400, "解不开") from None
+        return Caller(keyid, device.get("platform"), base, sig), plaintext, hctx, enc
+
+    def _known(self, keyid: str) -> dict | None:
+        with self.pool.connection() as conn:
+            if keyid == "pair":
+                ok = conn.execute("SELECT 1 FROM pair_codes WHERE used_at IS NULL AND expires_at > now()"
+                                  " AND 'chat' = ANY(scopes) LIMIT 1").fetchone()
+                return {} if ok else None
+            return conn.execute("SELECT platform, sign_pub FROM devices WHERE device_id = %s AND revoked_at IS NULL"
+                                " AND sign_pub IS NOT NULL", (keyid,)).fetchone()
+
+    def _fresh(self, enc_sha: bytes) -> bool:
+        """没见过就记下（INSERT … ON CONFLICT DO NOTHING，同时到的两份也只有一份插得进去）。"""
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("DELETE FROM seen_requests WHERE seen_at < now() - make_interval(secs => %s)", (SEEN,))
+            return conn.execute("INSERT INTO seen_requests (enc_sha256) VALUES (%s) ON CONFLICT DO NOTHING",
+                                (enc_sha,)).rowcount == 1
+
+    # ───────────── 里面（第 9、10 步和第 3 节）─────────────
+
+    async def route(self, caller: Caller, env: dict, reply: Reply, receive) -> None:
+        method, path, body = env["method"], env["path"], env["body"]
+        if (caller.keyid == "pair") != (path == "/v1/pair"):
+            raise Api(403, "forbidden", "配对请求只能调 /v1/pair；配好的设备不能再调 /v1/pair")
+        for m, rx, name in ROUTES:
+            if m == method and (match := rx.fullmatch(path)):
+                break
+        else:
+            raise Api(404, "not_found", f"没有这个接口：{method} {path}")
+        if caller.keyid != "pair":                                                      # 10
+            await asyncio.to_thread(self._seen, caller.keyid)
+        await getattr(self, f"do_{name}")(caller, reply, body, receive, *match.groups())
+
+    def _seen(self, device_id: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE devices SET last_seen_at = now() WHERE device_id = %s", (device_id,))
+
+    # 配对（第 2.2 节）
+
+    async def do_pair(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        code, name, platform = body.get("code"), body.get("name"), body.get("platform")
+        versions = (body.get("app_version"), body.get("os_version"))
+        if not (isinstance(code, str) and isinstance(name, str) and 0 < len(name) <= 200
+                and platform in ("ios", "macos") and all(isinstance(v, str) for v in versions)):
+            raise Api(400, "bad_request", "code、name、platform（ios / macos）、app_version、os_version 缺了或格式不对")
+        sign_pub, push_pub = _pub(body.get("sign_pub")), _pub(body.get("push_pub"))
+        if sign_pub is None or (push_pub is None if platform == "ios" else body.get("push_pub") is not None):
+            raise Api(400, "bad_request", "公钥格式不对：sign_pub、push_pub 是 base64 的 65 字节 P-256 公钥，Mac 版 push_pub 为 null")
+        out = await asyncio.to_thread(self._pair, caller, code, name, platform, sign_pub, push_pub, *versions)
+        await reply.answer(201, out)
+
+    def _pair(self, caller: Caller, code: str, name: str, platform: str, sign_pub: bytes, push_pub: bytes | None,
+              app_version: str, os_version: str) -> dict:
+        h = sha256_hex(code.strip().encode())
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                if conn.execute("SELECT 1 FROM pair_codes WHERE code_sha256 = %s AND used_at IS NULL AND expires_at > now()"
+                                " AND 'chat' = ANY(scopes) FOR UPDATE", (h,)).fetchone():
+                    try:
+                        wire.verify(sign_pub, caller.base, caller.sig)
+                    except InvalidSignature:
+                        raise Api(400, "bad_request", "外层签名和请求里的 sign_pub 对不上") from None
+                    device_id = "dev_" + secrets.token_hex(8)
+                    conn.execute("UPDATE pair_codes SET used_at = now() WHERE code_sha256 = %s", (h,))
+                    conn.execute("INSERT INTO devices (device_id, name, platform, sign_pub, push_pub, push_k, last_seen_at,"
+                                 " app_version, os_version) VALUES (%s, %s, %s, %s, %s, %s, now(), %s, %s)",
+                                 (device_id, name, platform, sign_pub, push_pub, self.keys.push[0].id,
+                                  app_version, os_version))
+                    log.info("配对了一台新设备：%s（%s）", device_id, platform)
+                    return {"device_id": device_id, "server_time_ms": ledger.now_ms(), "protocol": 1}
+            with self.code_lock:
+                self.wrong_codes += 1
+                burn = self.wrong_codes >= WRONG_CODES
+                if burn:
+                    self.wrong_codes = 0
+            if burn:
+                conn.execute("UPDATE pair_codes SET expires_at = now() WHERE used_at IS NULL AND expires_at > now()"
+                             " AND 'chat' = ANY(scopes)")
+                log.warning("配对码错了 %d 次：作废了所有没用的码", WRONG_CODES)
+        raise Api(403, "bad_code", "配对码不对、过期、用过或已作废：在 Mac 上重新运行 local-helper secretary pair")
+
+    # hello、推送令牌（第 3.4 节）
+
+    async def do_hello(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        app_version, os_version = body.get("app_version"), body.get("os_version")
+        if not (isinstance(app_version, str) and isinstance(os_version, str)):
+            raise Api(400, "bad_request", "app_version、os_version 要字符串")
+        k = self.keys.push[0].id
+
+        def save() -> None:
+            with self.pool.connection() as conn:
+                conn.execute("UPDATE devices SET app_version = %s, os_version = %s, push_k = %s WHERE device_id = %s",
+                             (app_version, os_version, k, caller.keyid))
+        await asyncio.to_thread(save)
+        await reply.answer(200, {"device_id": caller.keyid, "protocols": [1], "server_version": __version__,
+                                 "server_time_ms": ledger.now_ms(), "ohttp_keys": wire.b64(self.keys.ohttp_keys()),
+                                 "push_keys": self.keys.push_keys()})
+
+    async def do_push_token(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        token, env = body.get("token"), body.get("env")
+        if not (isinstance(token, str) and re.fullmatch(r"[0-9a-fA-F]{16,400}", token) and env in ("sandbox", "production")):
+            raise Api(400, "bad_request", "token 是十六进制，env 是 sandbox 或 production")
+        if caller.platform != "ios":
+            raise Api(403, "forbidden", "只有 iPhone 登记推送令牌")
+
+        def save() -> None:
+            with self.pool.connection() as conn, conn.transaction():
+                have = conn.execute("SELECT token, env FROM push_tokens WHERE device_id = %s AND invalid_at IS NULL"
+                                    " FOR UPDATE", (caller.keyid,)).fetchone()
+                if have and (have["token"], have["env"]) == (token.lower(), env):
+                    return
+                conn.execute("UPDATE push_tokens SET invalid_at = now(), reason = 'replaced' WHERE invalid_at IS NULL"
+                             " AND (device_id = %s OR (token = %s AND env = %s))", (caller.keyid, token.lower(), env))
+                conn.execute("INSERT INTO push_tokens (device_id, token, env) VALUES (%s, %s, %s)",
+                             (caller.keyid, token.lower(), env))
+        await asyncio.to_thread(save)
+        await reply.answer(200, {})
+
+    # 同步（第 3.2 节）
+
+    async def do_sync(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        after, limit, wait = body.get("after"), body.get("limit", 200), body.get("wait", 0)
+        if not (isinstance(after, str) and re.fullmatch(r"0|[1-9][0-9]{0,17}", after)
+                and _int(limit, 1, 1000) and _int(wait, 0, 50)):
+            raise Api(400, "bad_request", 'after 是上次回答的 cursor（十进制字符串，第一次写 "0"）；limit 1–1000；wait 0–50')
+        async with self.listening(caller.keyid, receive, poll=True) as lis:
+            deadline = time.monotonic() + wait
+            while True:
+                lis.wake.clear()
+                page = await asyncio.to_thread(self._sync, int(after), limit)
+                left = deadline - time.monotonic()
+                if page["items"] or left <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(lis.wake.wait(), left)
+                except TimeoutError:
+                    pass
+                if lis.gone:
+                    return
+                if lis.revoked:
+                    await reply.cut()
+                    return
+        await reply.answer(200, page)
+
+    def _sync(self, after: int, limit: int) -> dict:
+        with self.pool.connection() as conn:
+            if after > ledger.max_seq(conn):
+                raise Api(409, "cursor_reset", '游标比服务器最新的还大（库换过）：清掉本地缓存，从 "0" 重来')
+            return {**ledger.sync_page(conn, after, limit), "freshness": self._freshness(conn)}
+
+    @staticmethod
+    def _freshness(conn) -> dict:
+        return {src: v and {k: ledger.iso(t) for k, t in v.items()}
+                for src, v in query.freshness(conn, [SOURCE, GW_SOURCE]).items()}
+
+    # 发消息、接着收、停止、看一轮（第 3.3 节）
+
+    async def do_messages(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        conv, mid, text = body.get("conversation_id"), body.get("message_id"), body.get("text")
+        if not (isinstance(conv, str) and re.fullmatch(UUID, conv) and isinstance(mid, str) and re.fullmatch(UUID, mid)
+                and isinstance(text, str)):
+            raise Api(400, "bad_request", "conversation_id、message_id 是小写 UUID，text 是字符串")
+        if not text.strip():
+            raise Api(400, "bad_request", "消息是空的")
+        if len(text) > MAX_TEXT:
+            raise Api(413, "too_long", f"消息 {len(text)} 字，超过 {MAX_TEXT} 字")
+        async with self.locks[conv]:
+            old = await asyncio.to_thread(self._head, MESSAGE, mid)
+            if old:                                      # 同一个 message_id 重发：等于 events 带 after -1
+                p = old["payload"]
+                if (p["conversation_id"], p["text"]) != (conv, text):
+                    raise Api(409, "id_conflict", "这个 message_id 用过，内容不同")
+                key = (conv, p["turn"])
+            else:
+                if conv in self.running:
+                    raise Api(409, "turn_running", "这个对话正在回答", turn=self.running[conv].turn)
+                try:
+                    gw = gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, caller.keyid)
+                except gateway.NotConfigured as e:
+                    raise Api(503, "unavailable", str(e)) from None
+                run = await asyncio.to_thread(self._accept, caller.keyid, conv, mid, text)
+                self.runs[(conv, run.turn)] = self.running[conv] = run
+                threading.Thread(target=self.work, args=(run, gw), name=f"turn {conv}/{run.turn}", daemon=True).start()
+                key = (conv, run.turn)
+        await self.stream(caller, reply, key, -1, receive)
+
+    def _head(self, kind: str, ext_id: str) -> dict | None:
+        with self.pool.connection() as conn:
+            return ledger.head(conn, kind, ext_id)
+
+    def _accept(self, device_id: str, conv: str, mid: str, text: str) -> Run:
+        """定轮次，写下你的消息（新对话先写 chat.conversation），交给秘书网关之前。"""
+        self.catch_up()
+        t = ledger.now_ms()
+        with self.pool.connection() as conn:
+            new = not conn.execute("SELECT 1 FROM chat_conversations WHERE conversation_id = %s", (conv,)).fetchone()
+            last = conn.execute("SELECT coalesce(max(turn), 0) AS m FROM chat_turns WHERE conversation_id = %s",
+                                (conv,)).fetchone()["m"]
+            turn = max(last, gateway.next_turn(conn, conv) - 1) + 1
+            recs = [ledger.record(CONVERSATION, conv, {"conversation_id": conv, "title": text.strip()[:20]}, t)] if new else []
+            recs.append(ledger.record(MESSAGE, mid, {"conversation_id": conv, "message_id": mid, "text": text,
+                                                     "turn": turn}, t))
+            rows = [ledger.by_seq(conn, s) for s in ledger.append(conn, self.ctx.blobs, device_id, recs,
+                                                                   self.s.max_batch_bytes)]
+        self.catch_up()
+        accepted = {"type": "accepted", "turn": turn, "message": ledger.message_obj(rows[-1])}
+        if new:
+            accepted["conversation"] = ledger.conversation_obj(rows[0])
+        return Run(conv, turn, device_id, mid, text, accepted)
+
+    def work(self, run: Run, gw: gateway.Gateway) -> None:
+        """后台线程：跑秘书网关，事件交回事件循环。点了停止就关掉生成器（网关记一版 failed / cancelled）。"""
+        def post(ev: dict) -> None:
+            self.loop.call_soon_threadsafe(self.event, run, ev)
+        try:
+            steps = gw.ask(run.conversation, run.turn, run.text)
+            for ev in steps:
+                if ev["type"] == "done":
+                    post(self._done(run, ev))
+                    return
+                if run.cancel.is_set():
+                    steps.close()
+                    post({"type": "error", "error": "cancelled", "detail": "cancelled"})
+                    return
+                if ev["type"] == "stage":
+                    post({"type": "stage", "stage": ev["stage"], "t_ms": ev["t_ms"]})
+                elif ev["type"] == "delta":
+                    post({"type": "delta", "text": ev["text"]})
+        except Exception as e:  # noqa: BLE001 —— 网关已把这一轮记成 failed；这里只把原因交给 App
+            log.exception("秘书网关：对话 %s 第 %d 轮出错", run.conversation, run.turn)
+            post({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e)})
+
+    def _done(self, run: Run, ev: dict) -> dict:
+        with self.pool.connection() as conn:
+            row = ledger.by_seq(conn, ev["seq"])
+        return {"type": "done", "turn": ledger.turn_obj(row, run.message_id), "message": ledger.answer_obj(row),
+                "outgoing": ev["outgoing"], "took_ms": ev["took_ms"]}
+
+    def event(self, run: Run, ev: dict) -> None:
+        """事件循环里：收下网关的一个事件。结尾的事件：这一轮不算在跑了，10 分钟后从内存里删；发起的设备已断开就推送。"""
+        run.add(ev)
+        if ev["type"] not in END:
+            return
+        run.end = ev
+        run.ended.set()
+        if self.running.get(run.conversation) is run:
+            del self.running[run.conversation]
+        self.loop.call_later(KEEP, self.runs.pop, (run.conversation, run.turn), None)
+        if ev["type"] == "done" and not any(lis.device_id == run.device_id and not lis.gone for lis in run.listeners):
+            self.spawn(self.pusher.send("answer", run.conversation, ev["message"]["id"], "秘书", ev["message"]["text"]))
+
+    async def stream(self, caller: Caller, reply: Reply, key: tuple[str, int], after: int, receive) -> None:
+        """流式回答：先回放 after 之后的，这一轮还在跑就接着推新的。不在内存里了：只回 accepted 和结尾。"""
+        run = self.runs.get(key)
+        if run is None:
+            evs = await asyncio.to_thread(self._replay, *key)
+            reply.status = 200
+            await reply.write([wire.line({"status": 200}), *map(wire.line, evs)], final=True)
+            return
+        async with self.listening(caller.keyid, receive) as lis:
+            run.listeners.add(lis)
+            try:
+                sent, first = after, True
+                while not reply.finished:
+                    lis.wake.clear()
+                    new = [e for e in run.events if e["n"] > sent]
+                    if first:                                # 第 0 块：状态行和已有的事件，马上发
+                        if run.closed and (not new or new[-1] is not run.events[-1]):
+                            new.append(run.events[-1])       # 结尾的事件收过也再给一次：流总以 done 或 error 结束
+                        reply.status, first = 200, False
+                        await reply.write([wire.line({"status": 200}), *map(wire.line, new)],
+                                          final=bool(new) and new[-1]["type"] in END)
+                    elif lis.gone:
+                        return
+                    elif lis.revoked:
+                        await reply.cut()
+                        return
+                    elif new:
+                        await reply.pace()
+                        new = [e for e in run.events if e["n"] > sent]
+                        await reply.write([*map(wire.line, new)], final=new[-1]["type"] in END)
+                    elif time.monotonic() - reply.last >= PING:
+                        await reply.write([wire.line({"type": "ping"})])
+                    else:
+                        try:
+                            await asyncio.wait_for(lis.wake.wait(), PING - (time.monotonic() - reply.last))
+                        except TimeoutError:
+                            pass
+                        continue
+                    if new:
+                        sent = new[-1]["n"]
+            finally:
+                run.listeners.discard(lis)
+
+    def _replay(self, conv: str, turn: int) -> list[dict]:
+        """这一轮不在内存里了：从总账拼出 accepted（n=0）和结尾的 done 或 error（n=1）。"""
+        with self.pool.connection() as conn:
+            q, h = ledger.question(conn, conv, turn), ledger.turn_head(conn, conv, turn)
+        if q is None:
+            raise Api(404, "not_found", "没有这一轮")
+        if h is None or h["payload"]["status"] not in ("done", "failed"):
+            raise RuntimeError(f"{conv}/{turn} 没在跑，总账里也没有结果")
+        p = h["payload"]
+        out = [{"n": 0, "type": "accepted", "turn": turn, "message": ledger.message_obj(q)}]
+        if p["status"] == "done":
+            out.append({"n": 1, "type": "done", "turn": ledger.turn_obj(h, q["ext_id"]), "message": ledger.answer_obj(h),
+                        "outgoing": p["outgoing"], "took_ms": p["took_ms"]})
+        else:
+            code = p.get("error_code") or (p["error"] if p["error"] in ("cancelled", "interrupted") else "internal")
+            out.append({"n": 1, "type": "error", "error": code, "detail": p["error"]})
+        return out
+
+    async def do_events(self, caller: Caller, reply: Reply, body: dict, receive, conv: str, turn: str) -> None:
+        after = body.get("after", -1)
+        if not _int(after, -1, 1 << 31):
+            raise Api(400, "bad_request", "after 是整数（-1 是从头）")
+        await self.stream(caller, reply, (conv, int(turn)), after, receive)
+
+    async def do_cancel(self, caller: Caller, reply: Reply, body: dict, receive, conv: str, turn: str) -> None:
+        """任何一台配好的设备都能停任何一轮。等网关停下（下一个事件时）、记好 failed 再回。"""
+        run = self.runs.get((conv, int(turn)))
+        if run is not None and run.end is None:
+            run.cancel.set()
+            await run.ended.wait()
+        await reply.answer(200, {"turn": (await asyncio.to_thread(self._turn, conv, int(turn)))["turn"]})
+
+    async def do_turn(self, caller: Caller, reply: Reply, body: dict, receive, conv: str, turn: str) -> None:
+        await reply.answer(200, await asyncio.to_thread(self._turn, conv, int(turn)))
+
+    def _turn(self, conv: str, turn: int) -> dict:
+        with self.pool.connection() as conn:
+            q, h = ledger.question(conn, conv, turn), ledger.turn_head(conn, conv, turn)
+            if q is None:
+                raise Api(404, "not_found", "没有这一轮")
+            if h is None:
+                raise Api(404, "not_found", "这一轮还没写进留底（还在查资料、换代号）")
+            record = dict(h["payload"])
+            if not ledger.cloud_called(record):
+                record["outgoing"] = None
+            return {"turn": ledger.turn_obj(h, q["ext_id"]), "seq": h["seq"], "record": record,
+                    "freshness": self._freshness(conn)}
+
+    # 提醒（第 3.4 节）
+
+    async def do_reminder(self, caller: Caller, reply: Reply, body: dict, receive, rid: str) -> None:
+        if set(body) == {"status"} and body["status"] in ("done", "cancelled"):
+            change = {"status": body["status"]}
+        elif set(body) == {"due_ms"} and _int(body["due_ms"], 0, 1 << 53):
+            change = {"due_ms": body["due_ms"], "status": "active", "fired_ms": None}
+        else:
+            raise Api(400, "bad_request", '三选一：{"status":"done"}、{"status":"cancelled"}、{"due_ms":毫秒}')
+        await reply.answer(200, {"reminder": await asyncio.to_thread(self._patch, caller.keyid, rid, change)})
+
+    def _patch(self, device_id: str, rid: str, change: dict) -> dict:
+        with self.reminder_lock, self.pool.connection() as conn:
+            h = ledger.head(conn, REMINDER, rid)
+            if h is None:
+                raise Api(404, "not_found", "没有这个提醒")
+            (seq,) = ledger.append(conn, self.ctx.blobs, device_id,
+                                   [ledger.record(REMINDER, rid, {**h["payload"], **change}, ledger.now_ms())],
+                                   self.s.max_batch_bytes)
+            row = ledger.by_seq(conn, seq)
+        self.catch_up()
+        return ledger.reminder_obj(row)
+
+    async def reminders(self) -> None:
+        """到点的提醒：写一条主动消息，推送。下一个到点时、有新记录时（可能是新提醒）、最多 60 秒醒一次。"""
+        while True:
+            changed = self.changed_event()
+            fired, nxt = await asyncio.to_thread(self.fire_due)
+            for conv, mid, text in fired:
+                self.spawn(self.pusher.send("proactive", conv, mid, "提醒", text))
+            delay = 60.0 if nxt is None else min(60.0, max(0.0, (nxt - ledger.now_ms()) / 1000))
+            try:
+                await asyncio.wait_for(changed.wait(), delay)
+            except TimeoutError:
+                pass
+
+    def fire_due(self) -> tuple[list[tuple[str, str, str]], int | None]:
+        """返回（发出的：[(对话, 主动消息编号, 提醒的话)]，下一个到点的毫秒）。"""
+        self.catch_up()
+        with self.pool.connection() as conn:
+            due = [r["reminder_id"] for r in conn.execute(
+                "SELECT reminder_id FROM chat_reminders WHERE status = 'active' AND fired_ms IS NULL AND due_ms <= %s"
+                " ORDER BY due_ms", (ledger.now_ms(),))]
+        fired = []
+        for rid in due:
+            with self.reminder_lock, self.pool.connection() as conn:
+                p, now = ledger.head(conn, REMINDER, rid)["payload"], ledger.now_ms()
+                if p["status"] != "active" or p["fired_ms"] is not None or p["due_ms"] > now:
+                    continue
+                mid = str(uuid.uuid4())
+                ledger.append(conn, self.ctx.blobs, SERVER, [
+                    ledger.record(PROACTIVE, mid, {"conversation_id": p["conversation_id"], "message_id": mid,
+                                                   "text": f"提醒：{p['text']}", "summary": p["text"],
+                                                   "reason": "reminder", "reminder_id": rid}, now),
+                    ledger.record(REMINDER, rid, {**p, "fired_ms": now}, now)], self.s.max_batch_bytes)
+            log.info("提醒到点：%s", rid)
+            fired.append((p["conversation_id"], mid, p["text"]))
+        if fired:
+            self.catch_up()
+        with self.pool.connection() as conn:
+            nxt = conn.execute("SELECT min(due_ms) AS m FROM chat_reminders WHERE status = 'active'"
+                               " AND fired_ms IS NULL").fetchone()["m"]
+        return fired, nxt
+
+    # ───────────── 投影、启动、通知 ─────────────
+
+    def catch_up(self) -> None:
+        """投影器 chat 追到日志末尾（入口读那三张表之前、写完记录之后）。"""
+        run_all(self.pool, self.ctx, [self.chat])
+
+    def recover(self) -> None:
+        """上次没答完的轮次（有 chat.message，没有 done 或 failed 版）：补写一版 failed，error 写 interrupted。"""
+        self.catch_up()
+        with self.pool.connection() as conn:
+            stuck = conn.execute("SELECT conversation_id, turn, message_id FROM chat_turns"
+                                 " WHERE status IS NULL OR status = 'sent'").fetchall()
+            for t in stuck:
+                conv, turn = t["conversation_id"], t["turn"]
+                h = ledger.turn_head(conn, conv, turn)
+                if h:
+                    p, t_ms, called = dict(h["payload"]), ledger.ms(h["t_event"]), ledger.cloud_called(h["payload"])
+                else:
+                    q = ledger.head(conn, MESSAGE, t["message_id"])
+                    p = {"conversation": conv, "turn": turn, "question": q["payload"]["text"], "asked_by": q["device_id"],
+                         "codes": []}
+                    t_ms, called = ledger.ms(q["t_event"]), False
+                p.update(status="failed", error="interrupted", error_code="interrupted", cloud_called=called)
+                ledger.append(conn, self.ctx.blobs, GATEWAY,
+                              [ledger.record(TURN, f"{conv}/{turn}", p, t_ms, source=GW_SOURCE)], self.s.max_batch_bytes)
+                log.warning("入口重启前没答完：%s 第 %d 轮，补写了 interrupted", conv, turn)
+        if stuck:
+            self.catch_up()
+
+    async def rotate_daily(self) -> None:
+        while True:
+            await asyncio.sleep(86400)
+            await asyncio.to_thread(self.keys.rotate)
+
+    def listen(self) -> None:
+        """后台线程：等数据库的通知，交给事件循环。"""
+        with psycopg.connect(self.s.dsn, autocommit=True) as conn:
+            conn.execute("LISTEN local_helper_records")
+            conn.execute("LISTEN local_helper_secretary")
+            while not self.stopping.is_set():
+                for n in conn.notifies(timeout=1.0):
+                    self.loop.call_soon_threadsafe(self.notified, n.channel, n.payload)
+
+    def changed_event(self) -> asyncio.Event:
+        """下一次有新记录时会 set 的事件。"""
+        if not hasattr(self, "_changed"):
+            self._changed = asyncio.Event()
+        return self._changed
+
+    def notified(self, channel: str, payload: str) -> None:
+        if channel == "local_helper_records":
+            old, self._changed = self.changed_event(), asyncio.Event()
+            old.set()
+            for ls in self.listeners.values():
+                for lis in ls:
+                    if lis.poll:
+                        lis.wake.set()
+        elif payload == "revoke":
+            self.spawn(self.cut_revoked())
+        elif payload == "keys":
+            self.keys.load()
+            log.info("重新读了钥匙：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
+        elif payload.startswith("push-test:"):
+            self.spawn(self.pusher.send("proactive", INBOX, payload.removeprefix("push-test:"), "秘书",
+                                        "这是一条测试推送。"))
+
+    async def cut_revoked(self) -> None:
+        """吊销立刻生效：这台设备开着的连接（长轮询、流式回答、接着收）马上断。"""
+        open_ = [d for d, ls in self.listeners.items() if ls]
+
+        def revoked() -> list[str]:
+            with self.pool.connection() as conn:
+                return [r["device_id"] for r in conn.execute(
+                    "SELECT device_id FROM devices WHERE device_id = ANY(%s) AND revoked_at IS NOT NULL", (open_,))]
+        for d in await asyncio.to_thread(revoked):
+            for lis in self.listeners[d]:
+                lis.revoked = True
+                lis.wake.set()
+            log.info("吊销：断开了 %s 的 %d 条连接", d, len(self.listeners[d]))
+
+    @asynccontextmanager
+    async def listening(self, device_id: str, receive, *, poll: bool = False):
+        """登记一条开着的连接；另起一个任务等 App 断开。"""
+        lis = Listener(device_id, poll)
+        self.listeners[device_id].add(lis)
+
+        async def watch() -> None:
+            while (await receive())["type"] != "http.disconnect":
+                pass
+            lis.gone = True
+            lis.wake.set()
+        task = asyncio.get_running_loop().create_task(watch())
+        try:
+            yield lis
+        finally:
+            task.cancel()
+            self.listeners[device_id].discard(lis)
+
+
+def create_app() -> Entrance:
+    """uvicorn --factory 用：照 .env 起。"""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    return Entrance(Settings.from_env())

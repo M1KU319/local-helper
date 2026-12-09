@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from . import Projector
+from .chat import ChatProjector
 from .describe import ScreenDescriptionsProjector
 from .events import JsonLdEventsProjector
 from .gateway_codes import GatewayCodesProjector
@@ -27,5 +28,6 @@ REGISTRY: list[Projector] = [
     SearchProjector(),
     JsonLdEventsProjector(),
     GatewayCodesProjector(),
+    ChatProjector(),
     VectorProjector(),
 ]

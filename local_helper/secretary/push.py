@@ -1,0 +1,173 @@
+"""推送（docs/秘书接口.md 第 4 节）：入口直连 Apple 的推送服务（APNs），中间没有别人的中转。
+
+  · 载荷：明文 JSON 补到正好 1024 字节，用 HPKE auth 模式加密给这台 iPhone 的推送公钥（wire.seal_push），
+    Apple 只看到 1040 字节的密文和占位字“有新消息”。
+  · APNs：每个环境（sandbox / production）一条 HTTP/2 连接一直复用；JWT 用 ES256 签（.p8 钥匙），
+    用之前看 iat：超过 50 分钟换新的，两次换之间至少 20 分钟。
+  · 每发一次（包括重试）记一版 push.sent（ext_id 是 apns-id），发之前（包括重试）再查一次设备和令牌都没吊销。
+  · Apple 回的错按第 4.4 节的表处理：令牌作废、换 JWT 重试一次、429 过 60 秒再试、5xx 过 15 分钟再试且间隔翻倍、
+    过了 apns-expiration 不再试；其他（包括连不上）不重试，记下原因。
+只有入口发推送（local-helper secretary push-test 也是让入口发），JWT 的换新节奏只在一个进程里算。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+import jwt
+from psycopg_pool import ConnectionPool
+
+from ..blobstore import BlobStore
+from ..config import Settings
+from . import PUSH_SENT, SERVER, ledger, wire
+from .keys import Keys
+
+HOSTS = {"sandbox": "https://api.sandbox.push.apple.com", "production": "https://api.push.apple.com"}
+DEAD = {(400, "BadDeviceToken"), (400, "DeviceTokenNotForTopic"), (410, "Unregistered"), (410, "ExpiredToken")}
+RENEW = {(403, "ExpiredProviderToken"), (403, "InvalidProviderToken")}
+APNS_MAX = 4096
+log = logging.getLogger("local_helper.secretary")
+
+
+class Apns:
+    def __init__(self, team_id: str, topic: str, keys: dict[str, tuple[str, str]], *,
+                 hosts: dict[str, str] | None = None, transport: httpx.AsyncBaseTransport | None = None,
+                 clock=time.time):
+        """keys：环境 → （Key ID，.p8 文件）。"""
+        self.team_id, self.topic, self.clock = team_id, topic, clock
+        self.keys = {env: (kid, Path(path).read_text()) for env, (kid, path) in keys.items()}
+        hosts = hosts or HOSTS
+        self._http = {env: httpx.AsyncClient(base_url=hosts[env], http2=True, transport=transport,
+                                             timeout=httpx.Timeout(30.0, connect=10.0)) for env in self.keys}
+        self._jwt: dict[str, tuple[str, float]] = {}
+
+    def token(self, env: str, *, renew: bool = False) -> str:
+        now = self.clock()
+        have = self._jwt.get(env)
+        if have and now - have[1] < 50 * 60 and not (renew and now - have[1] >= 20 * 60):
+            return have[0]
+        kid, pem = self.keys[env]
+        tok = jwt.encode({"iss": self.team_id, "iat": int(now)}, pem, algorithm="ES256", headers={"kid": kid})
+        self._jwt[env] = (tok, now)
+        return tok
+
+    async def post(self, env: str, device_token: str, apns_id: str, expiration: int, payload: bytes, *,
+                   renew: bool = False) -> tuple[int | None, str | None]:
+        """（HTTP 状态，Apple 的 reason）。连不上：（None，错误原文）。"""
+        headers = {"authorization": f"bearer {self.token(env, renew=renew)}", "apns-push-type": "alert",
+                   "apns-topic": self.topic, "apns-priority": "10", "apns-expiration": str(expiration),
+                   "apns-id": apns_id}
+        try:
+            r = await self._http[env].post(f"/3/device/{device_token}", content=payload, headers=headers)
+        except httpx.HTTPError as e:
+            return None, f"{type(e).__name__}: {e}"[:500]
+        return r.status_code, (r.json().get("reason") if r.content else None)
+
+    async def close(self) -> None:
+        for c in self._http.values():
+            await c.aclose()
+
+
+def make_apns(s: Settings) -> Apns | None:
+    """没配 Team ID 或 bundle id：None，不发推送。每个环境配了 Key ID 和 .p8 才发。"""
+    keys = {env: (kid, path) for env, kid, path in (
+        ("sandbox", s.apns_key_id_sandbox, s.apns_key_file_sandbox),
+        ("production", s.apns_key_id_production, s.apns_key_file_production)) if kid and path}
+    if not (s.apns_team_id and s.apns_topic and keys):
+        return None
+    return Apns(s.apns_team_id, s.apns_topic, keys)
+
+
+class Pusher:
+    def __init__(self, pool: ConnectionPool, blobs: BlobStore, keys: Keys, apns: Apns | None, max_bytes: int, *,
+                 wait_429: float = 60, wait_5xx: float = 900):
+        self.pool, self.blobs, self.keys, self.apns, self.max_bytes = pool, blobs, keys, apns, max_bytes
+        self.wait_429, self.wait_5xx = wait_429, wait_5xx
+        self.tasks: set[asyncio.Task] = set()
+
+    def targets(self) -> list[dict]:
+        """登记了有效令牌、没吊销的 iPhone。"""
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT d.device_id, d.push_pub, d.push_k, t.id AS token_id, t.token, t.env FROM devices d"
+                " JOIN push_tokens t ON t.device_id = d.device_id AND t.invalid_at IS NULL"
+                " WHERE d.platform = 'ios' AND d.revoked_at IS NULL AND d.push_pub IS NOT NULL ORDER BY d.device_id"
+            ).fetchall()
+
+    async def send(self, type_: str, conversation_id: str, message_id: str, title: str, body: str) -> list[asyncio.Task]:
+        """推给所有 iPhone；每台一个后台任务（重试在任务里等）。返回这些任务（测试等它们）。"""
+        if self.apns is None:
+            log.info("没配 APNs，不发推送（%s %s）", type_, message_id)
+            return []
+        out = []
+        for t in await asyncio.to_thread(self.targets):
+            task = asyncio.get_running_loop().create_task(
+                self._deliver(t, type_, conversation_id, message_id, title, body))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            out.append(task)
+        return out
+
+    def _alive(self, t: dict) -> bool:
+        with self.pool.connection() as conn:
+            return bool(conn.execute(
+                "SELECT 1 FROM devices d JOIN push_tokens t ON t.device_id = d.device_id WHERE t.id = %s"
+                " AND t.invalid_at IS NULL AND d.revoked_at IS NULL", (t["token_id"],)).fetchone())
+
+    def _record(self, apns_id: str, t: dict, k: int, message_id: str, title: str, body: str,
+                status: int | None, reason: str | None) -> None:
+        payload = {"device_id": t["device_id"], "env": t["env"], "k": k, "message_id": message_id, "title": title,
+                   "body": body, "status": status, "reason": reason}
+        with self.pool.connection() as conn:
+            ledger.append(conn, self.blobs, SERVER, [ledger.record(PUSH_SENT, apns_id, payload, ledger.now_ms())],
+                          self.max_bytes)
+
+    def _kill(self, t: dict, reason: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE push_tokens SET invalid_at = now(), reason = %s WHERE id = %s AND invalid_at IS NULL",
+                         (reason, t["token_id"]))
+
+    async def _deliver(self, t: dict, type_: str, conversation_id: str, message_id: str, title: str, body: str) -> None:
+        env = t["env"]
+        if env not in self.apns.keys:
+            log.info("没配 %s 的 APNs 钥匙，不推给 %s", env, t["device_id"])
+            return
+        key = self.keys.push_key(t["push_k"])
+        plain = wire.push_plaintext(type_, conversation_id, message_id, title, body, ledger.now_ms())
+        enc, ct = wire.seal_push(bytes(t["push_pub"]), key.sk, plain)
+        payload = wire.apns_payload(key.id, enc, ct)
+        if len(payload) > APNS_MAX:
+            raise ValueError(f"推送载荷 {len(payload)} 字节，超过 Apple 的上限 {APNS_MAX}")
+        apns_id, expiration = str(uuid.uuid4()), int(time.time()) + 86400
+        renew, renewed, backoff = False, False, self.wait_5xx      # renew：这一次发之前换 JWT（403 之后重试的那一次）
+        while True:
+            if not await asyncio.to_thread(self._alive, t):
+                log.info("推送 %s：设备或令牌已作废，不再发", apns_id)
+                return
+            status, reason = await self.apns.post(env, t["token"], apns_id, expiration, payload, renew=renew)
+            renew = False
+            await asyncio.to_thread(self._record, apns_id, t, key.id, message_id, title, body, status, reason)
+            log.info("推送 %s → %s：%s %s", apns_id, t["device_id"], status, reason or "")
+            if status == 200:
+                return
+            if (status, reason) in DEAD:
+                await asyncio.to_thread(self._kill, t, reason)
+                return
+            if (status, reason) in RENEW and not renewed:
+                renew = renewed = True
+                continue
+            if status == 429:
+                wait = self.wait_429
+            elif status is not None and status >= 500:
+                wait, backoff = backoff, backoff * 2
+            else:
+                return
+            if time.time() + wait > expiration:
+                return
+            await asyncio.sleep(wait)
+

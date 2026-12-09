@@ -15,6 +15,11 @@ dependencies = [
   "pypinyin",            # 秘书网关发出前最后一查：人名的拼音
   "opencc",              # 秘书网关：繁体转简体再认名字
   "google-re2",          # 秘书网关：跑 gitleaks 的密钥规则表（RE2 写法）
+  "pyhpke==0.6.5",       # 秘书 App 的入口：HPKE（请求 base 模式 + export、推送 auth 模式）。没做过正式审计，钉死版本
+  "cryptography>=47",    # 入口：ECDSA 验签、HKDF、AES-GCM、钥匙文件
+  "httpx[http2]",        # 入口：直连 APNs 要 HTTP/2
+  "PyJWT>=2.8",          # 入口：APNs 的 ES256 令牌
+  "segno",               # 入口：终端里画配对二维码
 ]
 
 [project.optional-dependencies]
@@ -28,7 +33,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["local_helper", "local_helper.projections", "collectors"]
+packages = ["local_helper", "local_helper.projections", "local_helper.secretary", "collectors"]
 
 [tool.setuptools.package-data]
 local_helper = ["sql/*.sql", "rules/*"]

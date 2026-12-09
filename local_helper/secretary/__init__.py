@@ -1,0 +1,25 @@
+"""秘书后台的入口：秘书 App（iPhone、Mac）连的就是它。协议见 docs/秘书接口.md，怎么起、有哪些命令见 docs/秘书后台.md。
+
+  wire.py     字节格式：分块 OHTTP、设备签名、补长度、推送加密（入口、参考客户端、测试向量共用）
+  keys.py     入口自己的钥匙：data/secretary/ 下的网关钥匙、推送发件钥匙；生成、每天查一次换、删
+  ledger.py   App 这层在总账里的记录（chat.*、push.sent）：写、读、同步
+  push.py     推送：直连 APNs（HTTP/2、ES256 的 JWT）、加密的固定长度载荷、错误和重试
+  server.py   入口本身：POST /lh 一个路由，外层检查、9 个接口、流式回答、到点发提醒
+  client.py   Python 写的参考客户端（测试用，也给写 App 的人当对照）
+  cli.py      local-helper secretary …：配对、设备、吊销、换钥匙、测试推送、建提醒
+
+这里只放几个常量，别处（投影器 projections/chat.py）引用它不会带进别的模块。
+"""
+
+SOURCE = "secretary"                 # App 这层在总账里的来源
+CONVERSATION, MESSAGE, PROACTIVE, REMINDER, PUSH_SENT = (
+    "chat.conversation", "chat.message", "chat.proactive", "chat.reminder", "push.sent")
+SERVER = "dev_secretary"             # 入口自己写的记录记在它名下（sql/009 建）
+GATEWAY = "dev_gateway"              # 秘书网关写 gateway.turn 用的设备（gateway.DEVICE，sql/008 建）
+INBOX = "00000000-0000-4000-8000-000000000000"   # 不属于哪个对话的主动消息发在这里，标题“秘书”
+INBOX_TITLE = "秘书"
+LOCAL_URL = "http://127.0.0.1:8091/lh"           # Mac 版 App 连的地址（第 5 节）
+
+# 认哪些设备写的 App 记录：入口自己，和配对过的 App（吊销前写的照样算）。采集端的写令牌也能往总账里写这个来源，那些不认。
+TRUSTED_SQL = ("(r.device_id = 'dev_secretary' OR r.device_id IN"
+               " (SELECT device_id FROM devices WHERE sign_pub IS NOT NULL))")

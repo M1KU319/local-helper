@@ -4,7 +4,7 @@
 
 > 2026-12-08 在这台 Mac（M4，16 GB）上照着跑通了：
 > PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，39 项测试全部通过，建表、接口、投影器都真跑过。
-> 接口、投影器、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
+> 接口、投影器、秘书 App 的入口、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
 
 **1. 装 Python 和数据库**
 
@@ -70,7 +70,7 @@ local-helper status
 
 **6. 常驻运行（launchd）**
 
-接口、投影器、Screenpipe 搬运器做成三个 LaunchAgent：登录后自动启动，退出了自动重启，关掉终端也不停。
+接口、投影器、秘书 App 的入口、Screenpipe 搬运器做成四个 LaunchAgent：登录后自动启动，退出了自动重启，关掉终端也不停。
 配置的源文件在 `launchd/`，里面的 `@REPO@` 在装的时候换成项目目录。搬运器要先装好 Screenpipe（第 7 步）。
 
 装（在项目目录里运行）：
@@ -90,14 +90,16 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 | `local-helper.api` | 接口，127.0.0.1:8090 | `data/logs/api.log` |
 | `local-helper.projector` | `local-helper project --watch`（含看图描述的后台活） | `data/logs/projector.log` |
 | `local-helper.screenpipe` | 搬运器 `python -m collectors.screenpipe` | `data/logs/screenpipe.log` |
+| `local-helper.secretary` | 秘书 App 的入口，127.0.0.1:8091（见 [秘书后台.md](秘书后台.md)） | `data/logs/secretary.log` |
 
 - 看一个任务的状态：`launchctl print gui/$(id -u)/local-helper.api | grep -E 'state|pid|last exit'`
 - 停一个 / 再启动：`launchctl bootout gui/$(id -u)/local-helper.api`，`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local-helper.api.plist`
 - 改了代码后重启一个：`launchctl kickstart -k gui/$(id -u)/local-helper.api`
-- 三个任务都直接启动 Python，由 python-dotenv（随 `uvicorn[standard]` 装上）读 `.env`，不经过 shell：
+- 这几个任务都直接启动 Python，由 python-dotenv（随 `uvicorn[standard]` 装上）读 `.env`，不经过 shell：
   项目在“桌面”文件夹里，系统不让 launchd 启动的 `/bin/sh` 读桌面；Python 在这台 Mac 上已经有“桌面文件夹”权限。
 - 接口（读图）、投影器（看图描述取帧、缩图）和搬运器（读 MP4 的宽高）要调 Homebrew 的 ffmpeg / ffprobe：三个配置里都把 `PATH` 设成先找 `/opt/homebrew/bin`
   （launchd 默认只给 `/usr/bin:/bin:/usr/sbin:/sbin`）。改了 `.plist` 要先 `bootout` 再 `bootstrap` 才生效，`kickstart` 不重读配置。
+- Cloudflare 隧道（`launchd/tunnel/`）不在上面那条命令里：等隧道建好再装，见 [秘书后台.md](秘书后台.md)。
 - 装的时候系统会通知“python can run in the background”。这些任务在“系统设置 → 通用 → 登录项与扩展”里，关掉开关就不再启动。
 
 **7. 屏幕记录：Screenpipe**

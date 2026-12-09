@@ -1,0 +1,208 @@
+"""Python 写的参考客户端：照 docs/秘书接口.md 做 App 那一半。测试用它走真实的 HTTP；写 App 的人拿它当对照。
+
+  c = Client.from_invite(配对那一行, platform="ios")       # 生成签名钥匙（App 里在 Secure Enclave）和推送钥匙
+  c.pair("我的 iPhone")                                      # POST /v1/pair，keyid="pair"，算出时差
+  c.hello()                                                  # 对时间、换 Mac 的公钥
+  page = c.sync("0")                                         # 增量同步
+  for ev in c.send(对话, 消息编号, "你好"): …                 # 发消息，一行一个事件（中途 break 就是断线）
+  for ev in c.events(对话, 轮次, after=已收到的最大 n): …      # 断线后接着收
+  c.cancel(对话, 轮次)
+
+每个请求：信封 JSON 补到 1024 的整数倍 → 用 ohttp_keys 的第一把封成一块 → 签名 → POST；
+回答边收边解（wire.ResponseOpener），按 \\n 切行。外层不是 200 抛 OuterError；里面的状态不是 200/201 抛 ApiError。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from contextlib import contextmanager
+from typing import Iterator
+
+import httpx
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from . import wire
+
+
+class OuterError(Exception):
+    """外层错误（第 1.7 节）：没加密，可能是假的；只提示。problem 是 date / ohttp-key 或 None。"""
+
+    def __init__(self, status: int, body: bytes):
+        self.status = status
+        self.problem = json.loads(body)["type"].rsplit("#", 1)[1] if body else None
+        super().__init__(f"外层 {status} {self.problem or ''}")
+
+
+class ApiError(Exception):
+    """里面的错误（第 3.5 节）。"""
+
+    def __init__(self, status: int, body: dict):
+        self.status, self.body = status, body
+        super().__init__(f"{status} {body.get('error')}：{body.get('detail')}")
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class Answer:
+    """一条回答：边收边解，一行一个 JSON。没收到最后一块就断了：lines() 最后抛 wire.Incomplete。"""
+
+    def __init__(self, r: httpx.Response, opener: wire.ResponseOpener):
+        self.r, self.opener, self.chunks = r, opener, []
+
+    def lines(self) -> Iterator[dict]:
+        buf = b""
+        for data in self.r.iter_raw():
+            pt = self.opener.feed(data)
+            if pt:
+                self.chunks.append(pt)
+            buf += pt
+            while b"\n" in buf:
+                one, buf = buf.split(b"\n", 1)
+                yield json.loads(one)
+        buf += self.opener.close()
+        while b"\n" in buf:
+            one, buf = buf.split(b"\n", 1)
+            yield json.loads(one)
+        assert not buf.strip(), "回答最后一行没有 \\n"
+
+
+class Client:
+    def __init__(self, url: str, ohttp_keys: bytes, push_keys: list[dict], *, platform: str = "ios",
+                 http: httpx.Client | None = None):
+        wire.parse_ohttp_keys(ohttp_keys)                        # 格式不对就整张丢掉
+        self.url, self.ohttp_keys, self.push_keys, self.platform = url, ohttp_keys, push_keys, platform
+        self.http = http or httpx.Client(timeout=httpx.Timeout(80.0, connect=5.0))   # 长轮询 50 秒，超时设 75 秒以上
+        self.sign_key = ec.generate_private_key(ec.SECP256R1())
+        self.push_key = ec.generate_private_key(ec.SECP256R1()) if platform == "ios" else None
+        self.device_id: str | None = None
+        self.code: str | None = None
+        self.offset_ms = 0
+
+    @classmethod
+    def from_invite(cls, line: str, *, local: bool = True, **kw) -> "Client":
+        """读二维码（或 Mac 版粘贴）的那一行。local：连本机地址（Mac 版），否则连外部地址（iPhone）。"""
+        inv = json.loads(line)
+        if inv["lh_pair"] != 1:
+            raise ValueError("配对格式不是第 1 版")
+        if inv["exp_ms"] <= now_ms():
+            raise ValueError("配对码过期了")
+        c = cls(inv["local"] if local else inv["url"], wire.unb64(inv["ohttp_keys"]), inv["push_keys"], **kw)
+        c.code = inv["code"]
+        return c
+
+    # ───────────── 一个请求 ─────────────
+
+    def created(self) -> int:
+        return (now_ms() + self.offset_ms) // 1000
+
+    def seal(self, method: str, path: str, body: dict, *, keyid: str | None = None, created: int | None = None):
+        """（外层正文，头，HPKE 上下文，enc）。"""
+        cfg = wire.parse_ohttp_keys(self.ohttp_keys)[0]
+        raw, ctx, enc = wire.seal_request(cfg["pub"], cfg["key_id"],
+                                          [wire.pad_envelope({"method": method, "path": path, "body": body})])
+        headers = wire.signed_headers(raw, self.sign_key, keyid or self.device_id,
+                                      created if created is not None else self.created())
+        return raw, headers, ctx, enc
+
+    @contextmanager
+    def request(self, method: str, path: str, body: dict, **kw) -> Iterator[Answer]:
+        raw, headers, ctx, enc = self.seal(method, path, body, **kw)
+        with self.http.stream("POST", self.url, content=raw, headers=headers) as r:
+            if r.status_code != 200:
+                raise OuterError(r.status_code, r.read())
+            yield Answer(r, wire.ResponseOpener(ctx, enc))
+
+    def call(self, method: str, path: str, body: dict | None = None, **kw) -> dict:
+        """普通接口：状态行 + 一个对象。"""
+        with self.request(method, path, body or {}, **kw) as a:
+            lines = list(a.lines())
+        status, obj = lines[0]["status"], lines[1]
+        if status not in (200, 201):
+            raise ApiError(status, obj)
+        return obj
+
+    def stream(self, method: str, path: str, body: dict) -> Iterator[dict]:
+        """流式接口：一行一个事件，到 done 或 error 为止。中途不再迭代（关掉生成器）就是断线。"""
+        with self.request(method, path, body) as a:
+            it = a.lines()
+            status = next(it)["status"]
+            if status != 200:
+                raise ApiError(status, next(it))
+            yield from it
+
+    # ───────────── 接口（第 2.2、3 节）─────────────
+
+    def pair(self, name: str, *, app_version: str = "1.0 (1)", os_version: str = "iOS 27.1") -> dict:
+        sent = now_ms()
+        out = self.call("POST", "/v1/pair", {
+            "code": self.code, "name": name, "platform": self.platform,
+            "sign_pub": wire.b64(wire.p256_public(self.sign_key)),
+            "push_pub": wire.b64(wire.p256_public(self.push_key)) if self.push_key else None,
+            "app_version": app_version, "os_version": os_version}, keyid="pair")
+        self.device_id = out["device_id"]
+        self.offset_ms = out["server_time_ms"] - (sent + now_ms()) // 2
+        return out
+
+    def hello(self, *, app_version: str = "1.0 (1)", os_version: str = "iOS 27.1") -> dict:
+        sent = now_ms()
+        out = self.call("POST", "/v1/hello", {"app_version": app_version, "os_version": os_version})
+        self.offset_ms = out["server_time_ms"] - (sent + now_ms()) // 2
+        keys = wire.unb64(out["ohttp_keys"])
+        wire.parse_ohttp_keys(keys)
+        self.ohttp_keys, self.push_keys = keys, out["push_keys"]
+        return out
+
+    def sync(self, after: str = "0", *, limit: int = 200, wait: int = 0) -> dict:
+        return self.call("GET", "/v1/sync", {"after": after, "limit": limit, "wait": wait})
+
+    def send(self, conversation_id: str, message_id: str, text: str) -> Iterator[dict]:
+        return self.stream("POST", "/v1/messages",
+                           {"conversation_id": conversation_id, "message_id": message_id, "text": text})
+
+    def events(self, conversation_id: str, turn: int, after: int | None = None) -> Iterator[dict]:
+        return self.stream("GET", f"/v1/conversations/{conversation_id}/turns/{turn}/events",
+                           {} if after is None else {"after": after})
+
+    def cancel(self, conversation_id: str, turn: int) -> dict:
+        return self.call("POST", f"/v1/conversations/{conversation_id}/turns/{turn}/cancel")
+
+    def turn(self, conversation_id: str, turn: int) -> dict:
+        return self.call("GET", f"/v1/conversations/{conversation_id}/turns/{turn}")
+
+    def push_token(self, token: str, env: str = "sandbox") -> dict:
+        return self.call("PUT", "/v1/push-token", {"token": token, "env": env})
+
+    def reminder(self, reminder_id: str, **patch) -> dict:
+        return self.call("PATCH", f"/v1/reminders/{reminder_id}", patch)
+
+    # ───────────── 通知扩展那一半（第 4.5 节）─────────────
+
+    def open_push(self, apns_payload: bytes) -> dict:
+        lh = json.loads(apns_payload)["lh"]
+        mac = next(k for k in self.push_keys if k["k"] == lh["k"])
+        plain = wire.open_push(wire.p256_raw(self.push_key), wire.unb64(mac["pub"]), wire.unb64(lh["e"]),
+                               wire.unb64(lh["c"]))
+        assert len(plain) == wire.PUSH_BYTES
+        return json.loads(plain)
+
+
+def follow(events: Iterator[dict], seen: dict | None = None) -> dict:
+    """照 App 的做法收一轮：按 n 丢掉收到过的 delta，done 用 done.message.text 换掉拼出来的全文。
+    seen 是上次断线时的状态（接着收时传回来）：{"n": 最大的 n, "text": 拼到的, "end": 结尾的事件, "events": […]}。"""
+    st = seen if seen is not None else {"n": -1, "text": "", "end": None, "events": []}
+    for ev in events:
+        st["events"].append(ev)
+        if ev["type"] in ("done", "error"):
+            st["end"] = ev
+            if ev["type"] == "done":
+                st["text"] = ev["message"]["text"]
+            continue
+        if "n" not in ev or ev["n"] <= st["n"]:
+            continue
+        st["n"] = ev["n"]
+        if ev["type"] == "delta":
+            st["text"] += ev["text"]
+    return st

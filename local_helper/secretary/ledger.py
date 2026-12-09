@@ -1,0 +1,184 @@
+"""App 这层在总账里的记录（docs/秘书接口.md 第 7 节）：写进去、按编号读出来、拼成同步条目和接口里的对象（第 3.1 节）。
+
+写一律走 ingest.append_batch（拿着 LEDGER_LOCK，seq 的顺序就是提交的顺序，按 seq 同步不会漏）。
+同一个 ext_id 再写就是新版本；每一版的 t_event 取这次改动的时间。
+读一律直接读总账（不等投影器）：同步、按编号找消息、提醒、某一轮的当前版本。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime, timezone
+
+from psycopg import Connection
+
+from .. import ingest
+from ..blobstore import BlobStore
+from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
+from . import CONVERSATION, GATEWAY, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL
+
+SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
+SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def ms(t: datetime) -> int:
+    return int(t.timestamp() * 1000)
+
+
+# ───────────── 写 ─────────────
+
+def record(kind: str, ext_id: str, payload: dict, t_ms: int, *, source: str = SOURCE) -> dict:
+    tz = int(datetime.fromtimestamp(t_ms / 1000).astimezone().utcoffset().total_seconds() // 60)
+    return {"source": source, "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": now_ms(),
+            "tz_offset_min": tz, "payload": payload}
+
+
+def append(conn: Connection, blobs: BlobStore, device_id: str, recs: list[dict], max_bytes: int) -> list[int]:
+    """一批写进总账（一个事务），返回每条的记录编号。"""
+    raw = b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in recs)
+    ingest.append_batch(conn, blobs, device_id, ingest.sha256_hex(raw), raw, max_bytes)
+    return [conn.execute("SELECT max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s",
+                         (r["source"], r["kind"], r["ext_id"])).fetchone()["seq"] for r in recs]
+
+
+# ───────────── 读 ─────────────
+
+_COLS = "r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.t_captured, r.device_id, r.payload"
+_HEAD = " ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1"
+
+
+def head(conn: Connection, kind: str, ext_id: str) -> dict | None:
+    """App 记录的当前版本（只认入口和 App 写的）。"""
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
+                        f" AND {TRUSTED_SQL}" + _HEAD, (SOURCE, kind, ext_id)).fetchone()
+
+
+def turn_head(conn: Connection, conversation: str, turn: int) -> dict | None:
+    """这一轮在总账里的当前版本（只认秘书网关写的）。还没写（查资料、换代号时）是 None。"""
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
+                        " AND r.device_id = %s" + _HEAD,
+                        (GW_SOURCE, TURN, f"{conversation}/{turn}", GATEWAY)).fetchone()
+
+
+def question(conn: Connection, conversation: str, turn: int) -> dict | None:
+    """这一轮你发的那条消息。"""
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s"
+                        " AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int = %s"
+                        f" AND {TRUSTED_SQL}" + _HEAD, (SOURCE, MESSAGE, conversation, turn)).fetchone()
+
+
+def by_seq(conn: Connection, seq: int) -> dict:
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.seq = %s", (seq,)).fetchone()
+
+
+def max_seq(conn: Connection) -> int:
+    return conn.execute("SELECT coalesce(max(seq), 0) AS m FROM records").fetchone()["m"]
+
+
+# ───────────── 对象（第 3.1 节）─────────────
+
+def conversation_obj(r: dict) -> dict:
+    return {"id": r["ext_id"], "title": r["payload"]["title"], "created_ms": ms(r["t_event"])}
+
+
+def message_obj(r: dict) -> dict:
+    """chat.message（你发的）或 chat.proactive（秘书主动发的）。"""
+    p = r["payload"]
+    if r["kind"] == MESSAGE:
+        return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "role": "user",
+                "proactive": False, "text": p["text"], "created_ms": ms(r["t_event"]), "device_id": r["device_id"],
+                "turn": p["turn"], "reason": None, "reminder_id": None}
+    return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "role": "assistant",
+            "proactive": True, "text": p["text"], "created_ms": ms(r["t_event"]), "device_id": None, "turn": None,
+            "reason": p.get("reason"), "reminder_id": p.get("reminder_id")}
+
+
+def answer_obj(r: dict) -> dict:
+    """一轮答完（gateway.turn 的 done 版）时的回答消息，编号 <对话>/<轮次>。"""
+    p = r["payload"]
+    return {"id": r["ext_id"], "conversation_id": p["conversation"], "seq": r["seq"], "role": "assistant",
+            "proactive": False, "text": p["answer"], "created_ms": ms(r["t_captured"]), "device_id": None,
+            "turn": p["turn"], "reason": None, "reminder_id": None}
+
+
+def cloud_called(p: dict) -> bool:
+    """记录里还没有这个字段（网关改版之前写的）：按有没有外发全文来定，即有没有走到 sent。"""
+    return p["cloud_called"] if "cloud_called" in p else "outgoing" in p
+
+
+def turn_obj(r: dict, question_message_id: str) -> dict:
+    """gateway.turn 的一版 → 轮次摘要。"""
+    p = r["payload"]
+    ended = p["status"] in ("done", "failed")
+    return {"conversation_id": p["conversation"], "turn": p["turn"], "question_message_id": question_message_id,
+            "answer_message_id": r["ext_id"] if p["status"] == "done" else None, "status": p["status"],
+            "error": p.get("error"), "error_code": p.get("error_code"), "cloud_called": cloud_called(p),
+            "started_ms": ms(r["t_event"]), "ended_ms": ms(r["t_captured"]) if ended else None,
+            "model": (p.get("models") or {}).get("cloud")}
+
+
+def reminder_obj(r: dict) -> dict:
+    p = r["payload"]
+    return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "text": p["text"], "due_ms": p["due_ms"],
+            "tz": p["tz"], "status": p["status"], "created_ms": p["created_ms"], "fired_ms": p["fired_ms"]}
+
+
+# ───────────── 同步（第 3.2 节）─────────────
+
+_SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s, %s) AND ("
+         f" (r.source_id = %s AND r.kind = ANY(%s) AND {TRUSTED_SQL})"
+         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
+         "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s)))"
+         " ORDER BY r.seq LIMIT %s")
+
+
+def _items(r: dict, questions: dict) -> list[dict]:
+    seq, kind = r["seq"], r["kind"]
+    if kind == CONVERSATION:
+        return [{"seq": seq, "type": "conversation", "conversation": conversation_obj(r)}]
+    if kind in (MESSAGE, PROACTIVE):
+        return [{"seq": seq, "type": "message", "message": message_obj(r)}]
+    if kind == REMINDER:
+        return [{"seq": seq, "type": "reminder", "reminder": reminder_obj(r)}]
+    p = r["payload"]
+    if (p["conversation"], p["turn"]) not in questions:     # 不是 App 发的这一轮（比如对着 App 的对话跑了 local-helper ask）
+        return []
+    out = [{"seq": seq, "type": "turn", "turn": turn_obj(r, questions[(p["conversation"], p["turn"])])}]
+    if p["status"] == "done":
+        out.append({"seq": seq, "type": "message", "message": answer_obj(r)})
+    return out
+
+
+def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, int], str]:
+    """（对话，轮次）→ 你发的那条消息的编号。"""
+    rows = conn.execute(f"SELECT r.ext_id, r.payload FROM records r WHERE r.source_id = %s AND r.kind = %s"
+                        f" AND r.payload->>'conversation_id' = ANY(%s) AND {TRUSTED_SQL}",
+                        (SOURCE, MESSAGE, list(conversations))).fetchall()
+    return {(x["payload"]["conversation_id"], x["payload"]["turn"]): x["ext_id"] for x in rows}
+
+
+def sync_page(conn: Connection, after: int, limit: int) -> dict:
+    """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
+    rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, SOURCE, list(SYNC_KINDS), GW_SOURCE, TURN, GATEWAY,
+                                SOURCE, CONVERSATION, limit + 1)).fetchall()
+    questions = questions_for(conn, {r["payload"]["conversation"] for r in rows if r["kind"] == TURN})
+    items: list[dict] = []
+    size, cursor, used = 0, after, 0
+    for r in rows:
+        its = _items(r, questions)
+        n = sum(len(json.dumps(i, ensure_ascii=False).encode()) for i in its)
+        if items and (len(items) + len(its) > limit or size + n > SYNC_BYTES):
+            break
+        items += its
+        size, cursor, used = size + n, r["seq"], used + 1
+    # 跳过的记录（不是 App 发的那一轮）也推进游标；取满了 limit + 1 行就当还有
+    return {"items": items, "cursor": str(cursor), "more": used < len(rows) or len(rows) > limit}
+
+
+def iso(t: datetime | None) -> str | None:
+    return t.astimezone(timezone.utc).isoformat() if t else None
