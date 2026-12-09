@@ -290,6 +290,94 @@ struct VoiceRoundTwoTests {
     }
 }
 
+/// 第三轮复查：录音没送成以后先送别的类、传文件没成这一轮不再送录音、删除时先补 gone。
+struct VoiceRoundThreeTests {
+    let dir = TempDir()
+
+    func collector(_ mac: FakeMac, sources: Collector.Sources = .init(), pause: Duration? = nil) throws -> Collector {
+        try Collector(root: dir.url, sources: sources, uploader: mac, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!,
+                      chunkPause: pause)
+    }
+
+    func memo(_ c: Collector, _ id: String, seconds: Double = 1) async throws {
+        try adts(c.voice.recordingURL(id), seconds: seconds)
+        try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
+    }
+
+    func kinds(_ mac: FakeMac) async -> [String] {
+        await mac.received.map { try! JSONDecoder().decode(CollectRecord.self, from: $0).kind }
+    }
+
+    /// M2：录音这一条上一轮出错了：下一轮先送别的类。
+    @Test func afterAFailedVoiceOthersGoFirst() async throws {
+        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac, sources: .init(health: health))
+        try await memo(c, "v1")
+        await c.collect(.health)
+        await mac.breakChunks(true)
+        await c.upload()
+        #expect(await kinds(mac) == ["health.sample"])
+        await health.add([FakeHealth.quantity(hr, 61, unit: "count/min", atMs: t0 + 1)])
+        await c.collect(.health)
+        await mac.breakChunks(false)
+        await c.upload()
+        #expect(await kinds(mac) == ["health.sample", "health.sample", "voice.memo"])
+    }
+
+    /// M2：送的时候时间到了被取消，也算没送成：下一轮先送别的类。
+    @Test func afterACancelledVoiceOthersGoFirst() async throws {
+        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
+        let mac = FakeMac(maxChunkBytes: 40)    // 静音的文件很小：一块 40 字节，好分成几块
+        let c = try collector(mac, sources: .init(health: health), pause: .milliseconds(100))
+        try await memo(c, "v1", seconds: 2)
+        await c.collect(.health)
+        let round = Task { await c.upload() }
+        while await mac.puts < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        round.cancel()
+        await round.value
+        #expect(await kinds(mac).isEmpty)
+        await c.upload()
+        #expect(await kinds(mac) == ["health.sample", "voice.memo"])
+    }
+
+    /// M2：传文件那一步没成（这一条进了隔离区）：这一轮不再送录音，别的类照送；下一轮再送下一条录音。
+    @Test func aVoiceThatCouldNotSendItsFileStopsVoiceForThisRound() async throws {
+        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac, sources: .init(health: health))
+        try await memo(c, "big", seconds: 3)
+        try await memo(c, "small", seconds: 0.2)
+        let small = try #require(await c.status().memos.first { $0.id == "small" })
+        await mac.limitFiles(to: small.size)
+        await c.collect(.health)
+        await c.upload()
+        var memos = await c.status().memos
+        #expect(memos.first { $0.id == "big" }?.state == .quarantined && memos.first { $0.id == "small" }?.state == .pending)
+        #expect(await kinds(mac) == ["health.sample"])
+        await c.upload()
+        memos = await c.status().memos
+        #expect(memos.first { $0.id == "small" }?.state == .uploaded)
+    }
+
+    /// M4：删除时先补 gone 再写清单：写清单出错（像崩在两步之间），gone 已经在发件箱里，文件也删了。
+    @Test func deleteWritesGoneBeforeTheList() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        try await memo(c, "d1")
+        await mac.set(.unreachable)
+        await c.upload()                       // 送出去过（回答没回来）
+        let list = c.voice.directory.appending(path: "memos.json")
+        try FileManager.default.removeItem(at: list)
+        try FileManager.default.createDirectory(at: list.appending(path: "x"), withIntermediateDirectories: true)
+        await #expect(throws: (any Error).self) { try await c.deleteVoiceMemo("d1") }
+        let gone = try c.outbox.entries().flatMap { try c.outbox.records(in: $0) }
+            .map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
+        #expect(gone.map(\.extID) == ["d1"] && gone[0].gone == true)
+        #expect(!FileManager.default.fileExists(atPath: c.voice.fileURL("d1").path))
+    }
+}
+
 /// 录音页的录音器：用假的录音器、假的播放器测（不碰麦克风）。
 @MainActor
 struct VoiceRecorderTests {
@@ -297,9 +385,10 @@ struct VoiceRecorderTests {
     let player = FakePlayerEngine()
 
     func hub(_ engine: FakeRecorderEngine, free: Int64 = 1_000_000_000, limit: TimeInterval = VoiceRecorder.limit,
-             mac: FakeMac = FakeMac(maxChunkBytes: 100_000)) throws -> CollectHub {
+             resumeWindow: Duration = VoiceRecorder.resumeWindow, mac: FakeMac = FakeMac(maxChunkBytes: 100_000)) throws -> CollectHub {
         let c = try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
-        return CollectHub(collector: c, recorder: VoiceRecorder(engine: engine, freeSpace: { free }, limit: limit),
+        return CollectHub(collector: c, recorder: VoiceRecorder(engine: engine, freeSpace: { free }, limit: limit,
+                                                                resumeWindow: resumeWindow),
                           player: VoicePlayer(engine: player))
     }
 
@@ -479,6 +568,63 @@ struct VoiceRecorderTests {
         h.recorder.setForeground(true)
         try await Task.sleep(for: .milliseconds(250))
         #expect(h.recorder.elapsed > frozen)
+    }
+
+    /// M1：打断超过时限（真的是 5 分钟）才结束：不自动接着录，回到没在录，页面和通知都说一句。
+    @Test func noAutoResumeAfterALongInterruption() async throws {
+        let engine = FakeRecorderEngine()
+        let h = try hub(engine, resumeWindow: .milliseconds(100))
+        var told: [String] = []
+        h.recorder.notify = { told.append($0) }
+        await h.recorder.start()
+        h.recorder.setForeground(false)
+        engine.interrupt()
+        try await Task.sleep(for: .milliseconds(200))
+        engine.endInterruption(mayResume: true)
+        #expect(h.recorder.phase == .idle && engine.starts == 1 && engine.closes == 1)
+        #expect(h.recorder.failure == "打断超过 5 分钟，没有自动接着录。" && told.last == "打断超过 5 分钟，没有自动接着录。")
+        #expect(VoiceRecorder.resumeWindow == .seconds(300))
+    }
+
+    /// M3：刚点开始就被打断、一帧都没录上：不报错，不存；接着录的那一段不带 continues（前面没有存下的）。
+    @Test func anEmptySegmentIsDroppedQuietly() async throws {
+        let engine = FakeRecorderEngine()
+        let h = try hub(engine)
+        await h.recorder.start()
+        engine.writeNothing = true
+        engine.interrupt()
+        engine.endInterruption(mayResume: true)
+        h.recorder.stop()
+        let memos = try await waitForMemos(h)
+        try await Task.sleep(for: .milliseconds(100))
+        await h.refresh(auth: false)
+        #expect(h.status.memos.count == 1 && memos[0].continues == nil && h.recorder.failure == nil)
+    }
+
+    /// M3：中间那一段是空的：再下一段接的是再上一段。
+    @Test func anEmptySegmentIsSkippedInTheChain() async throws {
+        let engine = FakeRecorderEngine()
+        let h = try hub(engine)
+        await h.recorder.start()
+        engine.interrupt()
+        engine.endInterruption(mayResume: true)
+        engine.writeNothing = true
+        engine.interrupt()
+        engine.endInterruption(mayResume: true)
+        h.recorder.stop()
+        let memos = try await waitForMemos(h, 2)
+        try await Task.sleep(for: .milliseconds(100))
+        await h.refresh(auth: false)
+        #expect(h.status.memos.count == 2 && memos[1].continues == memos[0].id && h.recorder.failure == nil)
+    }
+
+    /// M5：放旧录音时被打断：播放停下，那一行回到“播放”（录音器闲着，会话也关了）。
+    @Test func playbackInterruptedGoesBackToPlay() async throws {
+        let h = try hub(FakeRecorderEngine())
+        try await oldMemo(h)
+        try await h.togglePlay("old")
+        player.interrupt()
+        #expect(h.player.playing == nil && player.playingURL == nil && player.releases == 1)
     }
 
     /// 没给麦克风：不录，说去哪里开。

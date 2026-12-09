@@ -116,11 +116,12 @@ public final class AudioRecorderEngine: NSObject, RecorderEngine, AVAudioRecorde
     }
 }
 
-/// 真的播放器：系统自带的 AVAudioPlayer。
+/// 真的播放器：系统自带的 AVAudioPlayer。放着的时候被打断（来电之类），系统把它停了：当作放完了，那一行回到“播放”。
 @MainActor
 public final class AudioPlayerEngine: NSObject, PlayerEngine, AVAudioPlayerDelegate {
     var player: AVAudioPlayer?
     var onFinish: (@MainActor () -> Void)?
+    var interruption: NSObjectProtocol?
 
     public override init() {}
 
@@ -132,12 +133,20 @@ public final class AudioPlayerEngine: NSObject, PlayerEngine, AVAudioPlayerDeleg
         player.play()
         self.player = player
         self.onFinish = onFinish
+        interruption = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
+                                                              queue: .main) { [weak self] note in
+            guard note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
+            else { return }
+            Task { @MainActor in self?.onFinish?() }
+        }
     }
 
     public func stop() {
         player?.stop()
         player = nil
         onFinish = nil
+        interruption.map(NotificationCenter.default.removeObserver)
+        interruption = nil
     }
 
     public func releaseSession() {

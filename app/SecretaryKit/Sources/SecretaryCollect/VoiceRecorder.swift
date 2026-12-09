@@ -37,8 +37,8 @@ public protocol RecorderEngine: AnyObject {
 /// - `starting`：按了开始，正在问麦克风、起录音器（连点两下只起一个）。
 /// - `recording`：在录一段。
 /// - `interrupted`：被打断了，前面的那一段已经停下存好；录音器关着，等系统说“打断结束”。
-///   系统说可以接着来：自动开新的一段（新的一条备忘，记录里带 `continues`：接的是哪一条）；
-///   不让接着来：回到 `idle`。这时按停止也回到 `idle`，不再接着录。
+///   系统说可以接着来、离打断开始不到 5 分钟：自动开新的一段（新的一条备忘，记录里带 `continues`：接的是哪一条）；
+///   超过 5 分钟、或者系统不让接着来：回到 `idle`。这时按停止也回到 `idle`，不再接着录。
 @MainActor
 @Observable
 public final class VoiceRecorder {
@@ -50,6 +50,8 @@ public final class VoiceRecorder {
     public static let limit: TimeInterval = 4 * 3600
     /// 剩余空间不到这么多不录（4 小时约 115 MB）。
     public static let minimumFreeBytes: Int64 = 200_000_000
+    /// 打断超过这么久，结束时不自动接着录（用户多半已经不想录了，麦克风不该自己开）。
+    public static let resumeWindow: Duration = .seconds(300)
 
     public private(set) var phase = Phase.idle
     public private(set) var startMs: Int?
@@ -70,6 +72,10 @@ public final class VoiceRecorder {
     @ObservationIgnored let freeSpace: @MainActor () -> Int64
     /// 一段最长多少秒（测试里改短）。
     @ObservationIgnored let segmentLimit: TimeInterval
+    /// 打断多久以内结束才自动接着录（测试里改短）。
+    @ObservationIgnored let resumeWindow: Duration
+    /// 这次打断从什么时候开始（连续时钟：App 被挂起、手机睡着时也走）。
+    @ObservationIgnored private var interruptedAt: ContinuousClock.Instant?
 
     @ObservationIgnored public let engine: any RecorderEngine
     @ObservationIgnored weak var hub: CollectHub?
@@ -79,9 +85,11 @@ public final class VoiceRecorder {
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var limitTimer: Task<Void, Never>?
 
-    public init(engine: any RecorderEngine, freeSpace: (@MainActor () -> Int64)? = nil, limit: TimeInterval = VoiceRecorder.limit) {
+    public init(engine: any RecorderEngine, freeSpace: (@MainActor () -> Int64)? = nil, limit: TimeInterval = VoiceRecorder.limit,
+                resumeWindow: Duration = VoiceRecorder.resumeWindow) {
         self.engine = engine
         segmentLimit = limit
+        self.resumeWindow = resumeWindow
         self.freeSpace = freeSpace ?? {
             let values = try? URL.applicationSupportDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             return values?.volumeAvailableCapacityForImportantUsage ?? 0
@@ -140,6 +148,7 @@ public final class VoiceRecorder {
         case .interruptionBegan:
             // 一次打断里系统连发两次“开始”：只收一次尾、发一条通知。
             guard phase == .recording else { return }
+            interruptedAt = .now
             save(.interrupted)
             phase = .interrupted
         case .interruptionEnded(let mayResume):
@@ -147,6 +156,13 @@ public final class VoiceRecorder {
             guard mayResume else {
                 phase = .idle
                 engine.close()
+                return
+            }
+            if let at = interruptedAt, ContinuousClock.now - at > resumeWindow {
+                phase = .idle
+                engine.close()
+                failure = "打断超过 5 分钟，没有自动接着录。"
+                tell("打断超过 5 分钟，没有自动接着录。")
                 return
             }
             if let error = begin(hub) {
@@ -211,18 +227,24 @@ public final class VoiceRecorder {
         limitTimer = nil
         level = 0
         let end = Clock.nowMs
+        let file = hub.collector.voice.recordingURL(id)
+        // 刚开始录就被打断，一帧都没写进去：这一段是空的。不报错（存的时候删掉）；下一段接的还是再上一段。
+        let empty = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int ?? 0) == 0
         // 第几分钟从 1 数起：录了 40 秒就是“第 1 分钟”。
-        if let why = Self.why(stop) { tell("录音停在第 \((end - startMs) / 60_000 + 1) 分钟：\(why)。已录的部分存下了。") }
+        if let why = Self.why(stop) {
+            tell("录音停在第 \((end - startMs) / 60_000 + 1) 分钟：\(why)。" + (empty ? "还没录上声音。" : "已录的部分存下了。"))
+        }
         lastStop = stop == .user ? nil : stop
         let continues = previous
-        previous = id
+        if !empty { previous = id }
         self.id = nil
         self.startMs = nil
         Task {
             defer { release() }
             do {
-                try await hub.addRecording(id: id, file: hub.collector.voice.recordingURL(id), startMs: startMs, endMs: end,
-                                           durationS: nil, stop: stop, continues: continues)
+                try await hub.addRecording(id: id, file: file, startMs: startMs, endMs: end, durationS: nil, stop: stop,
+                                           continues: continues)
+            } catch CollectError.emptyRecording {
             } catch {
                 failure = "保存不了这段录音：\(CollectError.message(error))"
             }
@@ -273,6 +295,8 @@ public final class FakeRecorderEngine: RecorderEngine {
     public var permission = true
     /// 下一次 `start` 抛错（系统不让开始录）。
     public var refuseNextStart = false
+    /// 这一段一帧都没写进去（刚开始就被打断）：停下时文件是空的。
+    public var writeNothing = false
 
     public init(startAt: TimeInterval = 0) {
         self.startAt = startAt
@@ -297,7 +321,12 @@ public final class FakeRecorderEngine: RecorderEngine {
         let seconds = currentTime
         began = nil
         self.url = nil
-        try! Self.writeSilence(seconds: max(seconds, 0.1), to: url)
+        if writeNothing {
+            writeNothing = false
+            FileManager.default.createFile(atPath: url.path, contents: Data())
+        } else {
+            try! Self.writeSilence(seconds: max(seconds, 0.1), to: url)
+        }
     }
 
     public func close() {

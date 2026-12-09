@@ -12,7 +12,7 @@ public protocol PlayerEngine: AnyObject {
     func releaseSession()
 }
 
-/// 放还没传走的录音。
+/// 放还没传走的录音。放完、或者放着被打断（来电之类），都回到没在放。
 ///
 /// 放和录共用一个音频会话：放完关会话，会把正在录的录音器一起停掉。所以：
 /// - 只在录音器闲着时能放；开始录之前先停掉正在放的（`VoiceRecorder.start`）。
@@ -48,7 +48,7 @@ public final class VoicePlayer {
     }
 }
 
-/// 假的播放器：演示、测试用（不出声）。`finish()` 当作放完了。
+/// 假的播放器：演示、测试用（不出声）。`finish()` 当作放完了；`interrupt()` 当作放着被打断（真的播放器也是按放完了说）。
 @MainActor
 public final class FakePlayerEngine: PlayerEngine {
     var onFinish: (@MainActor () -> Void)?
@@ -71,6 +71,10 @@ public final class FakePlayerEngine: PlayerEngine {
     }
 
     public func finish() {
+        onFinish?()
+    }
+
+    public func interrupt() {
         onFinish?()
     }
 }

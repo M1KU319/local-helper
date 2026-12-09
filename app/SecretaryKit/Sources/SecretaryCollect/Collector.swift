@@ -54,6 +54,8 @@ public actor Collector {
     var trackCount = 0
     var busy: Set<CollectCategory> = []
     var uploading = false
+    /// 录音那一条上一轮没送成（出错、传文件那一步没成、送的时候时间到了）：下一轮先送别的类。
+    var voiceStalled = false
     /// 口述备忘，按录的先后。
     var memos: [VoiceMemo]
     /// 联调时用：每传一块停一下（好在传到一半时杀掉 App）。
@@ -265,11 +267,12 @@ public actor Collector {
         defer { uploading = false }
         do {
             try sealTrack()
-            var voiceTurn = true, voiceError: (any Error)?
+            // 上一轮录音那一条没送成：这一轮先送别的类（后台被叫醒只有约 30 秒，别全花在它身上）。
+            var voiceTurn = !voiceStalled, voiceOff = false, voiceError: (any Error)?
             while true {
                 try Task.checkCancellation()
                 let all = try outbox.entries()
-                let voice = voiceError == nil ? all.filter { $0.category == .voice } : []
+                let voice = voiceOff ? [] : all.filter { $0.category == .voice }
                 let others = all.filter { $0.category != .voice }
                 guard !voice.isEmpty || !others.isEmpty else { break }
                 let isVoice = !voice.isEmpty && (voiceTurn || others.isEmpty)
@@ -284,9 +287,15 @@ public actor Collector {
                         bytes += e.bytes
                     }
                 }
+                // 录音这一条送成了才不算卡住；送的时候时间到了被取消，也算没送成。
+                if isVoice { voiceStalled = true }
                 do {
-                    try await send(batch)
+                    let sent = try await send(batch)
+                    if isVoice {
+                        if sent { voiceStalled = false } else { voiceOff = true }
+                    }
                 } catch let error where isVoice && !(error is CancellationError) {
+                    voiceOff = true
                     voiceError = error
                 }
                 try save()
@@ -302,8 +311,8 @@ public actor Collector {
         }
     }
 
-    /// 送一批：引用的文件先传好，再送记录。
-    private func send(_ batch: [Outbox.Entry]) async throws {
+    /// 送一批：引用的文件先传好，再送记录。返回 false：传文件那一步没成（录音删了、进了隔离区），这一批没送。
+    private func send(_ batch: [Outbox.Entry]) async throws -> Bool {
         let records = try batch.flatMap { try outbox.records(in: $0) }
         let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
         // 先记下“送出过”（写进清单）：传的时候在手机上删掉、或者送了回答丢了以后重开 App 再删，都会补一条 gone。
@@ -311,7 +320,7 @@ public actor Collector {
         try voice.save(memos)
         // 引用的文件（录音）先传好（接口 3.7）。文件进了隔离区、或者录音刚被删掉：这一批下一轮重新凑。
         let files = Set(decoded.flatMap { $0.blobs ?? [] }.map(\.sha256)).sorted()
-        if !files.isEmpty, try await !sendFiles(files) { return }
+        if !files.isEmpty, try await !sendFiles(files) { return false }
         do {
             _ = try await uploader.upload(records)
             try outbox.remove(batch)
@@ -329,9 +338,10 @@ public actor Collector {
                 state.uploadError = "Mac 不收 \(records.count) 条，放进了隔离区：\(detail)"
             }
         } catch SecretaryError.missingBlobs(let missing) {
-            // 文件 Mac 那边没了（传完 7 天才送记录，或者本人删过）：重传，再送这一批。
-            _ = try await sendFiles(missing)
+            // 文件 Mac 那边没了（传完 7 天才送记录，或者本人删过）：重传，下一圈再送这一批。
+            return try await sendFiles(missing)
         }
+        return true
     }
 
     // MARK: - 口述备忘
@@ -371,19 +381,21 @@ public actor Collector {
             try voice.save(memos)
             return
         }
+        // 顺序：删文件、删发件箱里的记录、补 gone、最后写清单。崩在中间的话：文件已经没了，打开 App 时的找回
+        // 不会把它收回来再传；gone 在清单之前写好，这一行还在列表里的话，再删一次就是，Mac 最后还是 gone。
+        if FileManager.default.fileExists(atPath: voice.fileURL(id).path) {
+            try FileManager.default.removeItem(at: voice.fileURL(id))
+        }
         for entry in try outbox.entries() + outbox.quarantined() where entry.category == .voice {
             let ids = try outbox.records(in: entry).map { try JSONDecoder().decode(CollectRecord.self, from: $0).extID }
             if ids == [id] { try FileManager.default.removeItem(at: entry.url) }
         }
-        if FileManager.default.fileExists(atPath: voice.fileURL(id).path) {
-            try FileManager.default.removeItem(at: voice.fileURL(id))
-        }
-        try voice.save(memos)
         if memo.attempted {
             let t = now()
             try add([CollectRecord(.voice, kind: "voice.memo", extID: id, tEventMs: memo.startMs, tCapturedMs: t, gone: true,
                                    payload: [:])], .voice)
         }
+        try voice.save(memos)
         try save()
     }
 
