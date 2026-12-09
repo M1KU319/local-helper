@@ -31,6 +31,10 @@
      也可以在 App 里说“每天早上 8 点提醒我吃药”“工作日 18 点提醒我打卡”“这周每天晚上 10 点提醒我背单词”；
      “每天早晚8点提醒我量血压”建两条（每天 08:00、每天 20:00）。
      跳过下一次（App 上单独的按钮）：PATCH /v1/reminders/{id} 带 {"skip":"next"}；再点一次“完成”不会跳过（见 docs/秘书接口.md 3.4）。
+手机采集（docs/秘书接口.md 第 3.6 节，App 经加密层 POST /v1/batches 送来）：
+  python tests/e2e_entry.py collected               联调库里收到了什么：按来源、种类数条数；再把时间序列、事件、检索这三个
+                                                    投影器跑到最新，打出各投影出多少
+
   - beat 不看时段；跟进和清单的消息合起来每天最多 3 条（名额满了 beat 会打出来）；同一个问题的 job_failed 一天只报一次。
     要从头再来：Ctrl-C 后重新起（库和临时目录都重建）。
   - 消息都从同步里出来（GET /v1/sync），iPhone 收推送要配 APNs（联调入口没配，不发推送）。
@@ -309,12 +313,45 @@ def check(arg: str) -> None:
     print(f"清单 {path}：\n" + path.read_text().split("## 清单\n", 1)[1].strip())
 
 
+def collected() -> None:
+    """联调库里手机送来的（来源 iphone:…）：每个来源、种类几条记录（几个编号、几个版本、几条删掉的）；
+    时间序列、事件、检索里各投影出多少。只跑这三个投影器（联调入口自己只跑 chat），不接向量模型、看图模型。"""
+    from local_helper.blobstore import make_blobstore
+    from local_helper.projections import Ctx, run_all
+    from local_helper.projections.registry import REGISTRY
+
+    s = Settings.from_env()
+    pool = make_pool(s.dsn, max_size=2)
+    try:
+        run_all(pool, Ctx(blobs=make_blobstore(s)), [p for p in REGISTRY if p.name in ("timeseries", "events_jsonld", "search")])
+        with pool.connection() as conn:
+            def show(title: str, sql: str) -> None:
+                rows = conn.execute(sql).fetchall()
+                print(title)
+                for r in rows:
+                    print("  " + "  ".join(str(v) for v in r.values()))
+                if not rows:
+                    print("  （没有）")
+            show("总账（来源、种类、编号数、版本数、删掉的）：",
+                 "SELECT source_id, kind, count(DISTINCT ext_id) AS ids, count(*) AS versions, count(*) FILTER (WHERE gone)"
+                 " AS gone FROM records WHERE source_id LIKE 'iphone:%' GROUP BY 1, 2 ORDER BY 1, 2")
+            show("时间序列（序列、点数）：", "SELECT series, count(*) FROM ts_points WHERE source_id LIKE 'iphone:%'"
+                 " GROUP BY 1 ORDER BY 1")
+            show("事件（种类、条数）：", "SELECT type, count(*) FROM events WHERE source_id LIKE 'iphone:%' GROUP BY 1 ORDER BY 1")
+            show("检索（种类、记录数）：", "SELECT kind, count(DISTINCT ext_id) FROM search_docs WHERE source_id LIKE 'iphone:%'"
+                 " GROUP BY 1 ORDER BY 1")
+    finally:
+        pool.close()
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if not args:
         serve()
     elif args == ["pair"]:
         print(pair_line())
+    elif args == ["collected"]:
+        collected()
     elif args[:1] == ["due"] and len(args) <= 2:
         due(args[1] if len(args) == 2 else None)
     elif args[:1] == ["check"] and len(args) == 2:

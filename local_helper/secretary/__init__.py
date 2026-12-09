@@ -4,7 +4,7 @@
   keys.py     入口自己的钥匙：data/secretary/ 下的网关钥匙、推送发件钥匙；生成、每天查一次换、删
   ledger.py   App 这层在总账里的记录（chat.*、push.sent）：写、读、同步
   push.py     推送：直连 APNs（HTTP/2、ES256 的 JWT）、加密的固定长度载荷、错误和重试
-  server.py   入口本身：POST /lh 一个路由，外层检查、9 个接口、流式回答、到点发提醒
+  server.py   入口本身：POST /lh 一个路由，外层检查、10 个接口（含手机采集的上传）、流式回答、到点发提醒
   client.py   Python 写的参考客户端（测试用，也给写 App 的人当对照）
   cli.py      local-helper secretary …：配对、设备、吊销、换钥匙、测试推送、建提醒
   when.py     时间的说法 → 具体时刻（JioNLP），推断的跟进的几档时间

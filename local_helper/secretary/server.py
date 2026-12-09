@@ -3,7 +3,7 @@
 只有 POST /lh 一个路由，只听 127.0.0.1:8091：iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。
 起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
 
-一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 9 个接口之一
+一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 10 个接口之一
 → 回答分块加密传回：第 0 块（状态行，流式接口连同 accepted）马上发，之后每 250 毫秒最多一块。
 第 9 步解密之前的错是外层错误（没加密）；之后的错放在加密回答里。
 
@@ -45,14 +45,13 @@ import psycopg
 from cryptography.exceptions import InvalidSignature
 from pyhpke import KEMKey
 
-from .. import __version__, gateway, query
+from .. import __version__, gateway, ingest, query
 from ..abort import Abort, Cancelled
 from ..blobstore import make_blobstore
 from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
 from ..embedder import make_embedder
-from ..ingest import sha256_hex
 from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
@@ -88,6 +87,7 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})", "turn"),
     ("PUT", r"/v1/push-token", "push_token"),
     ("PATCH", r"/v1/reminders/([0-9A-Za-z_-]{1,64})", "reminder"),
+    ("POST", r"/v1/batches", "batches"),
 )]
 _UNSET = object()
 
@@ -512,7 +512,7 @@ class Entrance:
 
     def _pair(self, caller: Caller, code: str, name: str, platform: str, sign_pub: bytes, push_pub: bytes | None,
               app_version: str, os_version: str) -> dict:
-        h = sha256_hex(code.strip().encode())
+        h = ingest.sha256_hex(code.strip().encode())
         with self.pool.connection() as conn:
             with conn.transaction():
                 if conn.execute("SELECT 1 FROM pair_codes WHERE code_sha256 = %s AND used_at IS NULL AND expires_at > now()"
@@ -862,6 +862,43 @@ class Entrance:
             row = ledger.by_seq(conn, seq)
         self.catch_up()
         return ledger.reminder_obj(row)
+
+    # 手机采集的一批（第 3.6 节）
+
+    async def do_batches(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        records = body.get("records")
+        if set(body) != {"records"} or not isinstance(records, list):
+            raise Api(422, "bad_batch", 'body 写成 {"records":[记录, …]}')
+        await reply.answer(200, await asyncio.to_thread(self._batch, caller.keyid, records))
+
+    def _batch(self, device_id: str, records: list) -> dict:
+        """查过每一条（只收 iphone: 开头的来源、不收本机专用的种类和文件），一条一行交给 ingest.append_batch，
+        记在这台设备名下。不加批次头：没有书签，t_captured_ms 每条自己带；行号就是第几条。
+        这批永远收不了的回 422（App 把它挪进隔离区），别的错原样抛（App 留着重送）。"""
+        lines = []
+        for n, r in enumerate(records, 1):
+            if not isinstance(r, dict):
+                raise Api(422, "bad_batch", f"第 {n} 行：不是一个对象")
+            source, kind = r.get("source"), r.get("kind")
+            if not (isinstance(source, str) and source.startswith("iphone:")):
+                raise Api(422, "bad_batch", f"第 {n} 行：来源 {source!r} 不收，这里只收 iphone: 开头的")
+            if not isinstance(kind, str) or ingest.local_only(source, kind) or kind.startswith("audit."):
+                raise Api(422, "bad_batch", f"第 {n} 行：种类 {kind!r} 只能由这台 Mac 自己写")
+            if r.get("blobs") or "local_helper_batch" in r:
+                raise Api(422, "bad_batch", f"第 {n} 行：这个接口不收文件（blobs），也不收批次头")
+            line = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
+            if "\\u0000" in line:                    # PostgreSQL 的 jsonb 存不了它
+                raise Api(422, "bad_batch", f"第 {n} 行：字符串里有 \\u0000")
+            lines.append(line.encode() + b"\n")
+        raw = b"".join(lines)
+        with self.pool.connection() as conn:
+            try:
+                out = ingest.append_batch(conn, self.ctx.blobs, device_id, ingest.sha256_hex(raw), raw,
+                                          self.s.max_batch_bytes)
+            except ingest.BatchError as e:
+                raise Api(422, "bad_batch", str(e)) from None
+        log.info("收到一批采集：%d 条，新的 %d 条", out["records"], out["new"])
+        return {"records": out["records"], "new": out["new"]}
 
     async def reminders(self) -> None:
         """到点的明说的提醒：写一条主动消息，推送。下一个到点时、有新记录时（可能是新提醒）、最多 60 秒醒一次。"""

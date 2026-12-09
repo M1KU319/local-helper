@@ -179,6 +179,10 @@ class Client:
     def reminder(self, reminder_id: str, **patch) -> dict:
         return self.call("PATCH", f"/v1/reminders/{reminder_id}", patch)
 
+    def upload(self, records: list[dict]) -> dict:
+        """手机采集的一批（第 3.6 节）：{"records": n, "new": m}；这批永远收不了抛 ApiError（422 bad_batch）。"""
+        return self.call("POST", "/v1/batches", {"records": records})
+
     # ───────────── 通知扩展那一半（第 4.5 节）─────────────
 
     def open_push(self, apns_payload: bytes) -> dict:
