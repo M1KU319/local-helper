@@ -1,4 +1,4 @@
-"""MP4 段：取一帧、读宽高、把几帧换成黑帧。直接调 ffmpeg / ffprobe（要在 PATH 里；launchd 的配置给了 /opt/homebrew/bin）。
+"""MP4 段：取一帧、读宽高、数帧、把几帧换成黑帧。直接调 ffmpeg / ffprobe（要在 PATH 里；launchd 的配置给了 /opt/homebrew/bin）。
 
 Screenpipe 压的 MP4 是分段 MP4（frag_keyframe+empty_moov），从管道读就行，不用落盘。
 第几帧按解码顺序数（select=eq(n,N)），不按时间戳算：和 Screenpipe 自己从压好的段里取帧的做法一样。
@@ -31,6 +31,13 @@ def frame_jpeg(data: bytes, index: int = 0, max_width: int | None = None) -> byt
     if not out:
         raise ValueError(f"MP4 里没有第 {index} 帧")
     return out
+
+
+def count(mp4: bytes) -> int:
+    """MP4 里能解出几帧（一帧一帧解，坏文件、空文件报错）。"""
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                          "stream=nb_read_frames", "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True).stdout
+    return int(out)
 
 
 def black_frames(mp4: bytes, indices: set[int]) -> bytes:

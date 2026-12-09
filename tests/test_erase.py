@@ -204,6 +204,7 @@ def test_erase_a_time_range(env):
     out = erase.cli(SimpleNamespace(what="range", t_from="2026-12-08T13:00:00+00:00", t_to="2026-12-08T13:05:00+00:00",
                                     source=None, app=None, turns=False, execute=False), env.http.app.state.settings, env.pool)
     assert out.startswith("预演") and "引用过这段内容的问答：1 轮" in out and "加 --turns 一并删掉" in out
+    assert "注意：没限来源，这个窗对所有来源一直有效" in out
     assert snapshot(env) == before
 
     # 真删：先删 Screenpipe 那边（连同本机文件），再删这边
@@ -640,6 +641,99 @@ def test_projector_stops_on_an_erase_it_cannot_clear(env, monkeypatch):
     monkeypatch.undo()
     env.project()
     assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == [] and zero_lag(env)
+
+
+def test_screen_conversation_unchanged_screen_and_reused_numbers(env, no_jpeg_copies):
+    """画面不动时 Screenpipe 不新建解析，后来的帧挂到原来那次解析上：几分钟以后的帧也删掉。
+    Screenpipe 的库重建以后解析编号从头数：一个月前编号一样、App 一样的别的对话不删。标题等解析、条目搬过窗尾才清。"""
+    old = ms("2026-11-08T10:00:00")
+    env.w.upload([      # 一个月前，另一个对话，Screenpipe 那时的解析编号也是 1
+        {"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{old}", "t_event_ms": old,
+         "payload": {"app": "Claude", "window": "Claude", "text": "旧话题 樱桃", "display": "monitor_3",
+                     "width": None, "height": None}},
+        {"source": "mac:screen", "kind": "screen.elements", "ext_id": f"monitor_3-{old}", "t_event_ms": old,
+         "payload": {"semantic_run_id": 1, "rows": 0}},
+        {"source": "mac:screen", "kind": "screen.semantic_run", "ext_id": "oldrun", "t_event_ms": old + 300,
+         "payload": {"id": 1, "app": "Claude", "items": [{"item": "oldconv", "kind": "conversation"},
+                                                        {"item": "oldmsg", "kind": "message"}]}},
+        {"source": "mac:screen", "kind": "screen.conversation", "ext_id": "oldconv", "t_event_ms": old + 300,
+         "payload": {"title": "旧话题", "app": "Claude", "run_id": 1}},
+        {"source": "mac:screen", "kind": "screen.message", "ext_id": "oldmsg", "t_event_ms": old + 300,
+         "payload": {"body": "樱桃", "actor": "我", "conversation": "旧话题", "app": "Claude", "app_id": "x", "run_id": 1}}])
+    sp = FakeScreenpipe()
+    for i, ts in ((1, "14:00:00"), (2, "14:01:30"), (3, "14:04:00"), (4, "14:09:00")):
+        sp.add(i, f"2026-12-08T{ts}+00:00", "Claude", "Claude", f"秘密计划 天王盖地虎 {i}", color=None, ref=1 if i > 1 else None)
+    sp.add_elements(1, [("accessibility", "AXStaticText", "天王盖地虎")])
+    run1 = sp.parse(1, "2026-12-08T14:00:00.300+00:00", "秘密计划", [("Claude", "宝塔镇河妖")])
+    assert run1 == 1
+    sp.db.execute("UPDATE frames SET semantic_run_id = 1 WHERE id IN (2, 3, 4)")    # 画面没变：挂到原来那次解析上
+    sync(sp.client(), env.w, {})
+    env.project()
+    assert live(env, "kind = 'screen.frame'") == 5
+    rep = erase.execute(env.pool, env.ctx.blobs, Scope(app="Claude", title="秘密计划"), by="测试", screenpipe=None)
+    assert rep["records"] == {"screen.conversation": 1, "screen.elements": 4, "screen.frame": 4, "screen.message": 1,
+                              "screen.semantic_run": 1}
+    env.project()
+    assert live(env, "kind = 'screen.frame'") == 1 and live(env, "ext_id IN ('oldrun', 'oldconv', 'oldmsg')") == 3
+    assert live(env, "kind = 'screen.elements' AND (payload->>'semantic_run_id')::int = 1") == 1
+    assert len(env.r.get("/v1/search", q="樱桃", mode="keyword")["results"]) == 2
+    for w in SECRET:
+        assert env.r.get("/v1/search", q=w, mode="keyword")["results"] == []
+
+    # 标题：只有更晚的帧到了不清（解析、条目可能还在后面）；更晚的解析或条目到了才清
+    later = int((datetime.now(timezone.utc) + timedelta(minutes=10)).timestamp() * 1000)
+    env.w.upload([{"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{later}", "t_event_ms": later,
+                   "payload": {"app": "Finder", "window": "下载", "text": "后来", "display": "monitor_3"}}])
+    with env.pool.connection() as conn:
+        assert erase.clear_titles(conn) == 0
+    env.w.upload([{"source": "mac:screen", "kind": "screen.message", "ext_id": "later", "t_event_ms": later,
+                   "payload": {"body": "后来的", "app": "Notes", "run_id": 9}}])
+    with env.pool.connection() as conn:
+        assert erase.clear_titles(conn) == 1
+    assert env.scalar("SELECT title FROM erase_scopes") is None
+
+
+def test_files_after_commit_and_stale_uploads(env, monkeypatch):
+    """新编的 MP4 放进文件库以前要核对：临时文件空了、坏了不放，记下错，别的接着做，后台活别的事照做。
+    删掉的文件又传上来：只扫这一批引用到的；别的批次不碰它，一小时以后没人用才扫掉。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "WeChat", "小王", "天王盖地虎"),
+                  shot(env, "2026-12-08T13:10:00", "Claude", "Claude", "苹果派")])
+    env.w.upload([video(env, [("2026-12-08T13:00:00", "red"), ("2026-12-08T13:10:00", "lime")])])
+    elements = zstandard.ZstdCompressor().compress("天王盖地虎 的界面".encode())
+    sha_el = env.w.put_blob(elements, "application/zstd")
+    env.w.upload([{"source": "mac:screen", "kind": "screen.elements", "ext_id": f"monitor_3-{ms('2026-12-08T13:00:00')}",
+                   "t_event_ms": ms("2026-12-08T13:00:00"), "payload": {"rows": 1},
+                   "blobs": [{"sha256": sha_el, "role": "original", "mime": "application/zstd"}]}])
+    env.project()
+    monkeypatch.setattr(erase, "finish_files", lambda *a, **kw: [])      # 提交以后没来得及做文件
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc("2026-12-08T13:00"), utc("2026-12-08T13:05"), app="WeChat"),
+                  by="测试", screenpipe=None)
+    monkeypatch.undo()
+    tmp = env.scalar("SELECT tmp FROM erase_files WHERE tmp IS NOT NULL")
+    key = env.scalar("SELECT key FROM erase_files WHERE tmp IS NOT NULL")
+    open(tmp, "wb").close()                                           # 断电以后临时文件成了空的
+    env.project()
+    env.ctx.erase_rules = env.ctx.diary.parent / "删除规则.md"
+    job = RulesJob(env.pool, env.ctx, next(p for p in REGISTRY if p.name == "erase_rules"), clock=Clock("2026-12-09T12:00:00"))
+    job.step()
+    state = next(x for x in env.r.status()["projections"] if x["name"] == "erase_rules")["state"]
+    assert [e["key"] for e in state["files_errors"]] == [key] and "指纹" in state["files_errors"][0]["error"]
+    assert not env.ctx.blobs.has(key)
+    assert state["next_at"] == "2026-12-10T12:00:00+00:00" and env.ctx.erase_rules.exists()   # 别的照做
+    assert env.scalar("SELECT count(*) FROM erase_files WHERE done_at IS NULL") == 1           # 只剩坏的那个
+    assert not env.ctx.blobs.has(f"blobs/{sha_el[:2]}/{sha_el[2:4]}/{sha_el}")
+
+    # 删掉的文件又传上来（批次还没到）：别的来源的批次不扫它
+    env.w.put_blob(elements, "application/zstd")
+    env.w.upload([note("n1", "别的笔记", "2026-12-08T15:00:00")])
+    assert env.ctx.blobs.has(f"blobs/{sha_el[:2]}/{sha_el[2:4]}/{sha_el}")
+    job.step()                                                         # 刚传上来：后台活也先不扫
+    assert env.ctx.blobs.has(f"blobs/{sha_el[:2]}/{sha_el[2:4]}/{sha_el}")
+    with env.pool.connection() as conn, conn.transaction():
+        conn.execute("UPDATE blobs SET created_at = now() - interval '2 hours' WHERE sha256 = %s", (sha_el,))
+    job.step()                                                         # 一小时没人用：扫掉
+    assert not env.ctx.blobs.has(f"blobs/{sha_el[:2]}/{sha_el[2:4]}/{sha_el}")
+    assert env.scalar("SELECT count(*) FROM blobs WHERE sha256 = %s", sha_el) == 0
 
 
 RULE_FILE = """# 删除规则

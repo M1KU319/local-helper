@@ -261,6 +261,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
                 out = {"status": "duplicate", "records": dup["record_count"], "new": 0, "refused": 0}
                 return {**out, "seqs": [s for s in (_seq_of(cur, r) for r in recs) if s]} if local else out
 
+            shas = sorted({b["sha256"] for r in recs for b in r["blobs"]})
             n, (recs, banned) = len(recs), _refuse(cur, recs)
             wanted = {b["sha256"] for r in recs for b in r["blobs"]}
             if wanted:
@@ -271,7 +272,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
             files = erase.black_incoming(cur, blobs, recs, made)
             out, seqs = _append(cur, device_id, batch_sha, raw, header, recs, now, suffix)
             gone, more = erase.rerun(conn, blobs, recs, max_bytes, made)
-            files += more + erase.sweep(cur, list(wanted))
+            files += more + erase.sweep(cur, shas)
             refused = n - len(recs) + sum(1 for r in recs if (identity(r), r["t_event"]) in gone)
             # 原始字节最后封存：拒收的、补删的行去掉。事务失败时最多多出一个没人引用的文件，里面没有删掉的记录
             drop = (lambda r: identity(r) in banned or (identity(r), r["t_event"]) in gone) if refused else None
