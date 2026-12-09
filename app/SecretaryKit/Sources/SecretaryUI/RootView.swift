@@ -1,0 +1,119 @@
+import SwiftUI
+import SecretaryCore
+
+/// 最外层：没配对就是配对页，配好了是主界面。iPhone 是三个标签，Mac 是侧栏加内容。
+public struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    public init() {}
+
+    public var body: some View {
+        Group {
+            if model.isPaired {
+                MainView()
+            } else {
+                PairingView()
+            }
+        }
+        .environment(\.locale, Fmt.locale)
+    }
+}
+
+#if os(iOS)
+struct MainView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        @Bindable var router = router
+        TabView(selection: $router.tab) {
+            Tab("对话", systemImage: "bubble.left.and.bubble.right", value: Router.Tab.chats) {
+                NavigationStack(path: $router.path) {
+                    ConversationListView()
+                        .navigationDestination(for: String.self) { ChatView(conversationID: $0) }
+                }
+            }
+            .badge(model.conversations.reduce(0) { $0 + model.cache.unread(in: $1.id) })
+            Tab("提醒", systemImage: "bell", value: Router.Tab.reminders) {
+                NavigationStack { RemindersView() }
+            }
+            .badge(model.reminders(now: Clock.nowMs).due.count)
+            Tab("设置", systemImage: "gearshape", value: Router.Tab.settings) {
+                NavigationStack { SettingsView() }
+            }
+        }
+        .sheet(item: $router.detail) { TurnDetailView(key: $0) }
+    }
+}
+#else
+struct MainView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        @Bindable var router = router
+        NavigationSplitView {
+            List(selection: $router.selection) {
+                Label("提醒", systemImage: "bell")
+                    .badge(model.reminders(now: Clock.nowMs).due.count)
+                    .tag(Router.Item.reminders)
+                Section("对话") {
+                    ForEach(model.conversations) { c in
+                        ConversationRow(conversation: c).tag(Router.Item.conversation(c.id))
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 240, ideal: 280)
+            .safeAreaInset(edge: .bottom) {
+                ConnectionText().font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            }
+            .toolbar {
+                Button { router.newConversation() } label: { Label("新对话", systemImage: "square.and.pencil") }
+                    .keyboardShortcut("n")
+            }
+        } detail: {
+            switch router.selection {
+            case .reminders?:
+                RemindersView()
+            case .conversation(let id)?:
+                ChatView(conversationID: id).id(id)
+            case nil:
+                ContentUnavailableView("选一个对话", systemImage: "bubble.left.and.bubble.right",
+                                       description: Text("或者点“新对话”问秘书。"))
+            }
+        }
+        .sheet(item: $router.detail) { TurnDetailView(key: $0).frame(minWidth: 620, minHeight: 560) }
+    }
+}
+#endif
+
+/// 连接状态，一行。
+struct ConnectionText: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let (icon, text, color): (String, String, Color) = switch model.connection {
+        case .idle: ("circle.dashed", "没在连", .secondary)
+        case .connecting: ("arrow.triangle.2.circlepath", "正在连家里的 Mac…", .secondary)
+        case .online: ("checkmark.circle.fill", "已连上家里的 Mac", .green)
+        case .offline(let why): ("wifi.exclamationmark", why, .orange)
+        }
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(text)
+        }
+        .foregroundStyle(color)
+    }
+}
+
+extension View {
+    /// 出错时弹一个框，说中文原因。
+    func errorAlert(_ message: Binding<String?>) -> some View {
+        alert("出错了", isPresented: Binding(get: { message.wrappedValue != nil },
+                                          set: { if !$0 { message.wrappedValue = nil } })) {
+            Button("好") {}
+        } message: {
+            Text(message.wrappedValue ?? "")
+        }
+    }
+}

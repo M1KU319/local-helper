@@ -1,0 +1,200 @@
+import Foundation
+
+/// 演示数据里三个对话的编号。
+public enum FakeDemo {
+    /// 周五的方案评审：两轮都答完，建了一条提醒。
+    public static let review = "6f1c2a9e-3b7d-4c5e-9a10-2d4e6f8a0b1c"
+    /// 杭州出差：一轮答完，后来秘书主动发来一条。
+    public static let trip = "8a2d4c6e-1f3b-4d5a-8e7c-9b0a1c2d3e4f"
+    /// 团子的疫苗：本地模型没响应，这一轮失败。
+    public static let vaccine = "2c4e6a8b-0d1f-4e3a-b5c7-d9e1f3a5b7c9"
+}
+
+/// 假后台的数据：一本只增的账（同步条目）和从它算出的当前状态。全部是编的。
+struct FakeWorld: Sendable {
+    var seq = 1000
+    var log: [SyncItem] = []
+    var conversations: [String: Conversation] = [:]
+    var messages: [String: Message] = [:]
+    var turns: [String: Turn] = [:]
+    var turnSeq: [String: Int] = [:]
+    var records: [String: TurnRecord] = [:]
+    var reminders: [String: Reminder] = [:]
+    var devices: [String: DeviceInfo] = [:]
+    var revoked: Set<String> = []
+    var lastEventMs = 0
+
+    mutating func next() -> Int {
+        seq += 1
+        return seq
+    }
+
+    mutating func put(_ c: Conversation) {
+        conversations[c.id] = c
+        log.append(.conversation(seq: next(), c))
+    }
+
+    @discardableResult
+    mutating func put(_ m: Message) -> Message {
+        var m = m
+        m.seq = next()
+        messages[m.id] = m
+        log.append(.message(seq: m.seq!, m))
+        lastEventMs = max(lastEventMs, m.createdMs)
+        return m
+    }
+
+    /// 写一版轮次（`sent` 或 `failed`）。
+    mutating func put(_ t: Turn, record: TurnRecord) {
+        let s = next()
+        turns[t.key.id] = t
+        turnSeq[t.key.id] = s
+        records[t.key.id] = record
+        log.append(.turn(seq: s, t))
+    }
+
+    /// 答完：同一个 `seq` 出两条，轮次和它的回答。
+    mutating func finish(_ t: Turn, answer: Message, record: TurnRecord) -> (Turn, Message) {
+        let s = next()
+        var a = answer
+        a.seq = s
+        turns[t.key.id] = t
+        turnSeq[t.key.id] = s
+        records[t.key.id] = record
+        messages[a.id] = a
+        log.append(.turn(seq: s, t))
+        log.append(.message(seq: s, a))
+        lastEventMs = max(lastEventMs, a.createdMs)
+        return (t, a)
+    }
+
+    mutating func put(_ r: Reminder) {
+        reminders[r.id] = r
+        log.append(.reminder(seq: next(), r))
+    }
+
+    func nextTurn(in conversationID: String) -> Int {
+        (messages.values.filter { $0.conversationID == conversationID }.compactMap(\.turn).max() ?? 0) + 1
+    }
+
+    func runningTurn(in conversationID: String) -> Int? {
+        guard let q = messages.values.filter({ $0.conversationID == conversationID && $0.role == .user && $0.turn != nil })
+            .max(by: { $0.seq! < $1.seq! }), let t = q.turn else { return nil }
+        switch turns[TurnKey(conversationID: conversationID, turn: t).id]?.status {
+        case nil, .sent?: return t
+        default: return nil
+        }
+    }
+
+    func freshness(now: Int) -> Freshness {
+        let iso = { (ms: Int) in Date(timeIntervalSince1970: Double(ms) / 1000).formatted(.iso8601) }
+        return [
+            "secretary": SourceFreshness(lastReceived: iso(now), lastEvent: iso(lastEventMs)),
+            "mac:gateway": SourceFreshness(lastReceived: iso(now), lastEvent: iso(lastEventMs)),
+        ]
+    }
+
+    // MARK: - 一轮问答（从提问到答完或失败）
+
+    /// 后台收下一条提问：记消息，定轮次。
+    mutating func accept(_ r: SendRequest, deviceID: String, now: Int) -> (turn: Int, message: Message, conversation: Conversation?) {
+        var created: Conversation?
+        if conversations[r.conversationID] == nil {
+            let c = Conversation(id: r.conversationID, title: r.text.scalarPrefix(20), createdMs: now)
+            put(c)
+            created = c
+        }
+        let turn = nextTurn(in: r.conversationID)
+        let m = put(Message(id: r.messageID, conversationID: r.conversationID, seq: nil, role: .user, proactive: false,
+                            text: r.text, createdMs: now, deviceID: deviceID, turn: turn))
+        return (turn, m, created)
+    }
+
+    mutating func markSent(_ key: TurnKey, question: Message, script: FakeScript) {
+        put(Turn(conversationID: key.conversationID, turn: key.turn, questionMessageID: question.id, answerMessageID: nil,
+                 status: .sent, error: nil, startedMs: question.createdMs, endedMs: nil, model: FakeScript.model),
+            record: script.record(status: "sent"))
+    }
+
+    mutating func answer(_ key: TurnKey, question: Message, script: FakeScript, now: Int) -> (Turn, Message) {
+        let answerID = key.id
+        let t = Turn(conversationID: key.conversationID, turn: key.turn, questionMessageID: question.id,
+                     answerMessageID: answerID, status: .done, error: nil, startedMs: question.createdMs,
+                     endedMs: now, model: FakeScript.model)
+        let a = Message(id: answerID, conversationID: key.conversationID, seq: nil, role: .assistant, proactive: false,
+                        text: script.answer, createdMs: now, deviceID: nil, turn: key.turn)
+        return finish(t, answer: a, record: script.record(status: "done"))
+    }
+
+    mutating func fail(_ key: TurnKey, question: Message, script: FakeScript, error: String, now: Int) -> Turn {
+        let t = Turn(conversationID: key.conversationID, turn: key.turn, questionMessageID: question.id,
+                     answerMessageID: nil, status: .failed, error: error, startedMs: question.createdMs,
+                     endedMs: now, model: FakeScript.model)
+        var record = script.record(status: "failed")
+        record.error = error
+        if turns[key.id] == nil {
+            // 换代号之前就失败了：没有发到云端。
+            record.outgoing = nil
+            record.codes = []
+        }
+        put(t, record: record)
+        return t
+    }
+
+    // MARK: - 演示数据
+
+    static let macID = "dev_7e91c04ab2d35f68"
+
+    /// 三个对话（一轮答完的、带主动消息的、失败的）和几条提醒。时间都相对 `now`。
+    static func demo(now: Int, me: (id: String, info: DeviceInfo)?) -> FakeWorld {
+        var w = FakeWorld()
+        w.devices[macID] = DeviceInfo(name: "书房的 Mac mini", platform: .macos, appVersion: "0.1 (1)", osVersion: "macOS 27.2")
+        if let me { w.devices[me.id] = me.info }
+        let phone = me?.id ?? macID
+        let min = 60_000, hour = 60 * min, day = 24 * hour
+
+        // 对话 A：两轮都答完，第二轮建了一条提醒。
+        let a = FakeDemo.review
+        w.put(Conversation(id: a, title: "周五和林晓雨的方案评审", createdMs: now - 2 * day))
+        w.seedTurn(a, 1, at: now - 2 * day, device: phone, script: .review1)
+        w.seedTurn(a, 2, at: now - 2 * day + 5 * min, device: phone, script: .review2)
+        w.put(Reminder(id: "rem-pdf", conversationID: a, text: "导出第二版方案的 PDF，发给林晓雨",
+                       dueMs: now + 26 * hour, tz: "Europe/London", status: .active, createdMs: now - 2 * day + 5 * min))
+
+        // 对话 B：一轮答完；后来一条提醒到点，秘书在这个对话里主动发来一条。
+        let b = FakeDemo.trip
+        w.put(Conversation(id: b, title: "下周去杭州出差", createdMs: now - day))
+        w.seedTurn(b, 1, at: now - day, device: phone, script: .trip)
+        var train = Reminder(id: "rem-train", conversationID: b, text: "明天 8:35 的高铁去杭州，7:40 出门",
+                             dueMs: now - 50 * min, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min)
+        w.put(train)
+        w.put(Reminder(id: "rem-call", conversationID: b, text: "给周明回电话，确认杭州那边的接站时间",
+                       dueMs: now + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min))
+        w.put(Reminder(id: "rem-budget", conversationID: b, text: "交季度预算表",
+                       dueMs: now - 3 * hour, tz: "Europe/London", status: .done, createdMs: now - day + 3 * min))
+
+        // 对话 C：本地模型没响应，这一轮失败。
+        let c = FakeDemo.vaccine
+        w.put(Conversation(id: c, title: "上次带团子打疫苗是哪天？", createdMs: now - 3 * hour))
+        let q = w.put(Message(id: "msg-vaccine", conversationID: c, seq: nil, role: .user, proactive: false,
+                              text: "上次带团子打疫苗是哪天？", createdMs: now - 3 * hour, deviceID: phone, turn: 1))
+        _ = w.fail(TurnKey(conversationID: c, turn: 1), question: q, script: .reply(to: q.text),
+                   error: "本地模型没有响应：连接超时（30 秒）", now: now - 3 * hour + 31_000)
+        w.put(Reminder(id: "rem-vaccine", conversationID: c, text: "带团子去宠物医院打第二针疫苗",
+                       dueMs: now + 3 * day + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour))
+
+        w.put(Message(id: "msg-proactive-trip", conversationID: b, seq: nil, role: .assistant, proactive: true,
+                      text: FakeScript.proactiveTrip, createdMs: now - 50 * min, deviceID: nil, turn: nil))
+        train.firedMs = now - 50 * min
+        w.put(train)
+        return w
+    }
+
+    private mutating func seedTurn(_ conversationID: String, _ turn: Int, at ms: Int, device: String, script: FakeScript) {
+        let q = put(Message(id: "msg-\(conversationID.prefix(4))-\(turn)", conversationID: conversationID, seq: nil,
+                            role: .user, proactive: false, text: script.question, createdMs: ms, deviceID: device, turn: turn))
+        let key = TurnKey(conversationID: conversationID, turn: turn)
+        markSent(key, question: q, script: script)
+        _ = answer(key, question: q, script: script, now: ms + 21_000)
+    }
+}

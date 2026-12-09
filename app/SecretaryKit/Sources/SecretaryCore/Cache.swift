@@ -1,0 +1,152 @@
+import Foundation
+
+/// 本机存的一份：从同步条目合并出来，打开就能看、离线能看。随时可以清空，从游标 0 重新同步。
+///
+/// 接口 3.1 里 App 本地算的四项（`updated_ms`、`last_message`、`unread`、`running_turn`）不存，从消息和轮次现算。
+/// 合并按接口 3.2：对话按 `id`、消息按 `id`、轮次按对话 + 轮次、提醒按 `id`，`seq` 大的整个覆盖小的。
+public struct Cache: Codable, Sendable, Hashable {
+    /// 同步游标。`"0"` 表示还没同步过。
+    public var cursor = "0"
+    public var conversations: [String: Conversation] = [:]
+    /// 对话编号 → 消息，按总账顺序；本机刚发、还没被收下的排在最后。
+    public var messages: [String: [Message]] = [:]
+    /// `TurnKey.id` → 轮次摘要。
+    public var turns: [String: Turn] = [:]
+    public var reminders: [String: Reminder] = [:]
+    /// 对话、轮次、提醒的当前版本来自哪个 `seq`（消息自己带着 `seq`）。键是 `conversation:…`、`turn:…`、`reminder:…`。
+    public var versions: [String: Int] = [:]
+    /// `TurnKey.id` → 这一轮的全部（看过一次就留下，离线也能看）。
+    public var details: [String: TurnDetail] = [:]
+    /// 消息编号 → 没发出去的原因。
+    public var unsent: [String: String] = [:]
+    /// 对话编号 → 本机读到哪个 `seq`。已读不在设备之间同步。
+    public var readUpTo: [String: Int] = [:]
+    public var freshness: Freshness = [:]
+    public var syncedMs: Int?
+
+    public init() {}
+
+    // MARK: - 合并
+
+    /// 合并一条消息：按编号，`seq` 大的覆盖小的；没有 `seq` 的（本机刚发的）总被有 `seq` 的覆盖。
+    /// 返回这条是不是第一次见。
+    @discardableResult
+    public mutating func merge(_ message: Message) -> Bool {
+        var list = messages[message.conversationID, default: []]
+        var isNew = true
+        if let i = list.firstIndex(where: { $0.id == message.id }) {
+            isNew = false
+            let old = list[i]
+            switch (old.seq, message.seq) {
+            case (.some, .none): return false
+            case let (.some(o), .some(n)) where n < o: return false
+            default: list.remove(at: i)
+            }
+        }
+        let at = list.firstIndex { Self.precedes(message, $0) } ?? list.endIndex
+        list.insert(message, at: at)
+        messages[message.conversationID] = list
+        if message.seq != nil { unsent[message.id] = nil }
+        return isNew
+    }
+
+    static func precedes(_ a: Message, _ b: Message) -> Bool {
+        (a.seq ?? .max, a.createdMs) < (b.seq ?? .max, b.createdMs)
+    }
+
+    /// 合并一条同步条目。返回第一次见的秘书消息（算未读、以后弹通知用）。
+    @discardableResult
+    public mutating func apply(_ item: SyncItem) -> Message? {
+        switch item {
+        case .conversation(let seq, let c):
+            if newer("conversation:\(c.id)", seq) { conversations[c.id] = c }
+        case .message(_, let m):
+            if merge(m), m.role == .assistant { return m }
+        case .turn(let seq, let t):
+            set(t, seq: seq)
+        case .reminder(let seq, let r):
+            if newer("reminder:\(r.id)", seq) { reminders[r.id] = r }
+        case .unknown:
+            break
+        }
+        return nil
+    }
+
+    /// 记一版轮次。`seq` 不知道时（流里出错，本机先记一版失败）传 nil：同步带来的任何一版都会覆盖它。
+    public mutating func set(_ turn: Turn, seq: Int?) {
+        let key = "turn:\(turn.key.id)"
+        if let seq {
+            guard newer(key, seq) else { return }
+        } else {
+            versions[key] = nil
+        }
+        turns[turn.key.id] = turn
+    }
+
+    /// `seq` 不比现有的小：记下，返回 true。
+    private mutating func newer(_ key: String, _ seq: Int) -> Bool {
+        guard seq >= versions[key, default: .min] else { return false }
+        versions[key] = seq
+        return true
+    }
+
+    /// 合并一页同步，挪游标。返回第一次见的秘书消息。
+    public mutating func apply(_ page: SyncPage) -> [Message] {
+        let fresh = page.items.compactMap { apply($0) }
+        cursor = page.cursor
+        freshness.merge(page.freshness) { _, new in new }
+        return fresh
+    }
+
+    // MARK: - 现算的
+
+    public func lastMessage(in conversationID: String) -> Message? {
+        messages[conversationID]?.last
+    }
+
+    /// `updated_ms`：最新一条消息的 `created_ms`；没有消息就是建对话的时间。
+    public func updatedMs(_ conversation: Conversation) -> Int {
+        lastMessage(in: conversation.id)?.createdMs ?? conversation.createdMs
+    }
+
+    /// `running_turn`：最后一条带轮次的提问，它那一轮还没有 `done` 或 `failed`。
+    public func runningTurn(in conversationID: String) -> Int? {
+        guard let turn = messages[conversationID]?.last(where: { $0.role == .user && $0.turn != nil })?.turn
+        else { return nil }
+        switch turns[TurnKey(conversationID: conversationID, turn: turn).id]?.status {
+        case nil, .sent?: return turn
+        case .done?, .failed?: return nil
+        }
+    }
+
+    /// `unread`：这台设备上次打开这个对话之后来的秘书消息条数。
+    public func unread(in conversationID: String) -> Int {
+        let mark = readUpTo[conversationID] ?? 0
+        return messages[conversationID]?.count(where: { $0.role == .assistant && ($0.seq ?? 0) > mark }) ?? 0
+    }
+
+    public mutating func markRead(_ conversationID: String) {
+        if let seq = messages[conversationID]?.compactMap(\.seq).max() {
+            readUpTo[conversationID] = seq
+        }
+    }
+
+    public mutating func markAllRead() {
+        for id in messages.keys { markRead(id) }
+    }
+
+    /// 对话列表：最近有动静的在上。
+    public var conversationList: [Conversation] {
+        conversations.values.sorted { updatedMs($0) > updatedMs($1) }
+    }
+
+    public func turn(_ key: TurnKey) -> Turn? {
+        turns[key.id]
+    }
+
+    /// 还在等的提醒：到点的（`due_ms` ≤ now）和将来的，各按时间排。
+    public func activeReminders(now: Int) -> (due: [Reminder], upcoming: [Reminder]) {
+        let active = reminders.values.filter { $0.status == .active }.sorted { $0.dueMs < $1.dueMs }
+        return (active.filter { $0.dueMs <= now }, active.filter { $0.dueMs > now })
+    }
+}

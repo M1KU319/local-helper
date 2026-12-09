@@ -1,0 +1,37 @@
+import Foundation
+
+/// App 和秘书后台之间的全部来往（docs/秘书接口.md 第 2、3 节）。界面和本地逻辑只依赖它。
+///
+/// 现在有一个实现：`FakeSecretaryClient`（按脚本吐事件）。真的实现以后接：
+/// 外层 `POST /lh`、OHTTP 分块加密、设备签名、钥匙串都藏在实现里面，这里看不到。
+public protocol SecretaryClient: Sendable {
+    /// `POST /v1/pair`。真实现在这里生成 Secure Enclave 钥匙，配好后把钥匙和 `device_id` 存进钥匙串。
+    func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing
+
+    /// `POST /v1/hello`：每次启动、回到前台先调。
+    func hello(_ device: DeviceInfo) async throws -> Hello
+
+    /// `GET /v1/sync`：唯一的同步入口。第一次 `after` 传 `"0"`，取全部。
+    /// `wait` 秒内没有新东西就空手回来。游标比后台最新的还大时抛 `409 cursor_reset`。
+    func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage
+
+    /// `POST /v1/messages`：发一条，流式拿回这一轮的事件。同一个 `messageID` 重发会从头回放。
+    func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error>
+
+    /// `GET /v1/conversations/{id}/turns/{turn}/events`：断线后接着收，按原来的 `n` 回放 `after` 之后的。
+    /// `after` 为 nil 即 -1（从头）。入口不再留这一轮的事件时，只回 `accepted` 和结尾的 `done` 或 `error`。
+    func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error>
+
+    /// `POST /v1/conversations/{id}/turns/{turn}/cancel`：停止。结果从流里的 `error`（`cancelled`）和同步来，
+    /// 回答里的 `turn` App 不用。
+    func cancel(in conversationID: String, turn: Int) async throws
+
+    /// `GET /v1/conversations/{id}/turns/{turn}`：发给云端的原文、代号对照、用时。
+    func detail(in conversationID: String, turn: Int) async throws -> TurnDetail
+
+    /// `PATCH /v1/reminders/{id}`：标完成、推迟、取消，三选一。
+    func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder
+
+    /// `PUT /v1/push-token`：每次拿到推送令牌都登记一次，新的替掉旧的。只有 iPhone 调。
+    func registerPush(token: String, env: String) async throws
+}

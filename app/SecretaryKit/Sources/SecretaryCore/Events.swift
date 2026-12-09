@@ -1,0 +1,126 @@
+import Foundation
+
+/// 回答前的三个阶段。
+public enum Stage: String, Codable, Sendable, Hashable, CaseIterable {
+    case search, pseudonymize, cloud
+
+    public var label: String {
+        switch self {
+        case .search: "查资料"
+        case .pseudonymize: "换代号"
+        case .cloud: "云端回答"
+        }
+    }
+}
+
+/// `POST /v1/messages` 和 `…/turns/{turn}/events` 流里的一行（接口第 3.3 节）。
+public struct TurnEvent: Decodable, Sendable, Hashable {
+    /// 这一轮里的事件号，从 0 起；`ping` 没有。
+    public var n: Int?
+    public var kind: Kind
+
+    public enum Kind: Sendable, Hashable {
+        /// 第一件事：后台收下了，定了轮次。`conversation` 只在新建对话时有。
+        case accepted(turn: Int, message: Message, conversation: Conversation?)
+        case stage(Stage, tMs: Int)
+        /// 回答的一段，已换回真名。
+        case delta(String)
+        /// 最后一件事。回答全文以这里的 `message` 为准。
+        case done(TurnDone)
+        /// 出错，之后流结束。
+        case error(code: String, detail: String)
+        case ping
+        /// 不认识的类型：跳过。
+        case unknown(String)
+
+        /// 这一轮到此结束（之后流也结束）。
+        public var ends: Bool {
+            switch self {
+            case .done, .error: true
+            default: false
+            }
+        }
+    }
+
+    public init(n: Int?, kind: Kind) {
+        self.n = n
+        self.kind = kind
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case n, type, turn, message, conversation, stage, text, error, detail, outgoing
+        case tMs = "t_ms"
+        case tookMs = "took_ms"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        n = try c.decodeIfPresent(Int.self, forKey: .n)
+        let type = try c.decode(String.self, forKey: .type)
+        switch type {
+        case "accepted":
+            kind = .accepted(turn: try c.decode(Int.self, forKey: .turn),
+                             message: try c.decode(Message.self, forKey: .message),
+                             conversation: try c.decodeIfPresent(Conversation.self, forKey: .conversation))
+        case "stage":
+            let raw = try c.decode(String.self, forKey: .stage)
+            if let stage = Stage(rawValue: raw) {
+                kind = .stage(stage, tMs: try c.decode(Int.self, forKey: .tMs))
+            } else {
+                kind = .unknown("stage:\(raw)")
+            }
+        case "delta":
+            kind = .delta(try c.decode(String.self, forKey: .text))
+        case "done":
+            kind = .done(TurnDone(turn: try c.decode(Turn.self, forKey: .turn),
+                                  message: try c.decode(Message.self, forKey: .message),
+                                  outgoing: try c.decode(Outgoing.self, forKey: .outgoing),
+                                  tookMs: try c.decode([String: Int].self, forKey: .tookMs)))
+        case "error":
+            kind = .error(code: try c.decode(String.self, forKey: .error),
+                          detail: try c.decode(String.self, forKey: .detail))
+        case "ping":
+            kind = .ping
+        default:
+            kind = .unknown(type)
+        }
+    }
+
+    /// 读 NDJSON 的一行。
+    public init(line: Data) throws {
+        self = try JSONDecoder().decode(TurnEvent.self, from: line)
+    }
+}
+
+public struct TurnDone: Sendable, Hashable {
+    public var turn: Turn
+    /// 完整的回答，换掉边收边拼的文字。
+    public var message: Message
+    /// 这一轮发给云端的原文，逐字。
+    public var outgoing: Outgoing
+    public var tookMs: [String: Int]
+}
+
+/// 流里 `error` 的代号（接口第 3.3 节）怎么说给人听。
+public enum TurnErrorText {
+    public static func label(_ code: String) -> String {
+        switch code {
+        case "local_model": "本地模型出错"
+        case "cloud": "云端出错"
+        case "cancelled": "已停止"
+        case "interrupted": "Mac 上的入口中途重启了"
+        case "internal": "Mac 上的入口出错"
+        default: code
+        }
+    }
+
+    /// 一轮失败时，`Turn.error` 的说法。
+    public static func turnError(_ error: String?) -> String {
+        switch error {
+        case "cancelled": "已停止"
+        case "interrupted": "Mac 上的入口中途重启了，这一轮没答完"
+        case let e?: e
+        case nil: "没有说原因"
+        }
+    }
+}

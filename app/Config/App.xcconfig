@@ -1,0 +1,4 @@
+// 秘书 App 的 bundle id，iPhone 版和 Mac 版共用，只在这里写一次。
+// 现在是占位的；你给了域名后改成域名倒过来写再加 .secretary（比如 org.example.secretary）。
+// 推送的 apns-topic 和共享钥匙串组的名字都跟着它。
+LH_BUNDLE_ID = org.example.localhelper.secretary

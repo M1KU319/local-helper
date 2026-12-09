@@ -1,0 +1,136 @@
+import SwiftUI
+import SecretaryCore
+
+/// 一轮的留底：发给云端的原文（逐字、纯文字，不当 Markdown 显示）、代号对照、最后一查拦下的。
+/// 这是核对隐私的地方。
+struct TurnDetailView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let key: TurnKey
+    @State private var detail: TurnDetail?
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let detail {
+                    content(detail)
+                } else if let failure {
+                    ContentUnavailableView("取不到这一轮", systemImage: "exclamationmark.icloud", description: Text(failure))
+                } else {
+                    ProgressView("正在从 Mac 上取…")
+                }
+            }
+            .navigationTitle("发给云端的原文")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+        .task {
+            do {
+                detail = try await model.detail(key)
+            } catch {
+                failure = SecretaryError.message(error)
+            }
+        }
+    }
+
+    private func content(_ d: TurnDetail) -> some View {
+        let r = d.record
+        return List {
+            Section {
+                LabeledContent("第几轮", value: "第 \(d.turn.turn) 轮")
+                LabeledContent("状态", value: status(d.turn))
+                if let m = r.outgoing?.model { LabeledContent("云端型号", value: m) }
+                if let total = r.tookMs?["total"] { LabeledContent("一共用时", value: Fmt.seconds(total)) }
+                if let tokens = tokens(r.usage) { LabeledContent("token", value: tokens) }
+            } footer: {
+                Text("下面是这一轮发给云端的全部内容，一字不差。名字、号码在发出前已换成代号；代号对照只在你的 Mac 和这台设备上。")
+            }
+
+            if let o = r.outgoing {
+                Section("发给云端的原文（\(o.messages.count) 条）") {
+                    ForEach(Array(o.messages.enumerated()), id: \.offset) { _, line in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(role(line.role)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(verbatim: line.content).font(.callout.monospaced()).textSelection(.enabled)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            } else {
+                Section {
+                    Text("这一轮没有发到云端：在换代号之前就停了。").foregroundStyle(.secondary)
+                }
+            }
+
+            if let codes = r.codes, !codes.isEmpty {
+                Section {
+                    ForEach(codes, id: \.code) { c in
+                        LabeledContent {
+                            Text(verbatim: "\(c.value)（\(c.category)）")
+                        } label: {
+                            Text(verbatim: c.code).monospaced()
+                        }
+                    }
+                } header: {
+                    Text("代号对照")
+                } footer: {
+                    Text("只在本机，不发出去。")
+                }
+            }
+
+            Section("发出前最后一查拦下的") {
+                if let caught = r.caught, !caught.isEmpty {
+                    ForEach(caught, id: \.self) { c in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: "“\(c.found)” → \(c.code)").monospaced()
+                            Text(verbatim: "是“\(c.value)”换了个写法").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    Text("没有").foregroundStyle(.secondary)
+                }
+            }
+
+            if let raw = r.answerRaw {
+                Section("云端的原始回答（带代号）") {
+                    Text(verbatim: raw).font(.callout.monospaced()).textSelection(.enabled)
+                }
+            }
+
+            if d.turn.status == .failed {
+                Section("没答出来") {
+                    Text(verbatim: TurnErrorText.turnError(d.turn.error))
+                }
+            }
+        }
+    }
+
+    private func status(_ t: Turn) -> String {
+        switch t.status {
+        case .sent: "正在问云端"
+        case .done: "答完了"
+        case .failed: t.error == "cancelled" ? "已停止" : "失败"
+        }
+    }
+
+    private func role(_ r: String) -> String {
+        switch r {
+        case "system": "系统提示"
+        case "user": "你（换过代号）"
+        case "assistant": "云端之前的回答"
+        default: r
+        }
+    }
+
+    private func tokens(_ usage: JSONValue?) -> String? {
+        guard case .object(let o)? = usage,
+              case .number(let input)? = o["prompt_tokens"], case .number(let output)? = o["completion_tokens"]
+        else { return nil }
+        return "发 \(Int(input))，收 \(Int(output))"
+    }
+}

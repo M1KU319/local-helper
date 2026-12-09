@@ -1,0 +1,64 @@
+# 秘书 App 的 Xcode 工程。生成：xcodegen generate（工程文件不进 git）。
+# 界面和逻辑都在 SecretaryKit 里；这里只有 iPhone 和 Mac 两个很薄的入口。
+name: Secretary
+options:
+  developmentLanguage: zh-Hans
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/App.xcconfig
+  Release: Config/App.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    # 签名的 Team 先不填；模拟器不需要签名，Mac 版用本地临时签名，不碰钥匙串。
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: 秘书
+packages:
+  SecretaryKit:
+    path: SecretaryKit
+targets:
+  Secretary-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Secretary/iOS
+    dependencies:
+      - package: SecretaryKit
+        product: SecretaryCore
+      - package: SecretaryKit
+        product: SecretaryUI
+    settings:
+      base:
+        PRODUCT_NAME: Secretary
+        PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID)
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSCameraUsageDescription: 扫描 Mac 上显示的配对二维码。
+    scheme: {}
+  Secretary-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Secretary/macOS
+    dependencies:
+      - package: SecretaryKit
+        product: SecretaryCore
+      - package: SecretaryKit
+        product: SecretaryUI
+    settings:
+      base:
+        PRODUCT_NAME: Secretary
+        PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID)
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_ENTITLEMENTS: Secretary/macOS/Secretary.entitlements
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+    scheme: {}

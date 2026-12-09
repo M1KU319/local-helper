@@ -1,0 +1,41 @@
+import SwiftUI
+import SecretaryCore
+import SecretaryUI
+
+@main
+struct SecretaryMacApp: App {
+    @State private var app: Launched
+
+    init() {
+        let app = Launch.make()
+        // Mac 版开着就一直同步，窗口关了也是（菜单栏常驻）。
+        app.model.setActive(true)
+        _app = State(initialValue: app)
+    }
+
+    var body: some Scene {
+        Window("秘书", id: "main") {
+            RootView()
+                .environment(app.model)
+                .environment(app.router)
+                .task { await Launch.play(app) }
+        }
+        .defaultSize(width: 980, height: 680)
+
+        Settings {
+            SettingsView()
+                .environment(app.model)
+                .environment(app.router)
+                .frame(width: 520, height: 600)
+        }
+
+        MenuBarExtra {
+            MenuBarView()
+                .environment(app.model)
+                .environment(app.router)
+        } label: {
+            Image(systemName: "bubble.left.and.text.bubble.right")
+        }
+        .menuBarExtraStyle(.window)
+    }
+}

@@ -1,0 +1,333 @@
+import Foundation
+
+/// 假后台：在内存里照接口第 3 节的规矩办事，按脚本吐事件。
+/// 一轮回答在后台自己跑，和连接无关：断了可以用 `events(after:)` 接着收，同步也照样带来结局。
+public actor FakeSecretaryClient: SecretaryClient {
+    public struct Options: Sendable {
+        /// 阶段之间隔多久。
+        public var pace: Duration
+        /// 回答的小段之间隔多久。
+        public var deltaPace: Duration
+        /// 一轮发到第几个事件（从 0 数）后停住不动，直到被停止。截图用。
+        public var holdAfter: Int?
+        /// 模拟连不上家里的 Mac：所有请求都失败。
+        public var offline: Bool
+
+        public init(pace: Duration = .milliseconds(900), deltaPace: Duration = .milliseconds(40),
+                    holdAfter: Int? = nil, offline: Bool = false) {
+            self.pace = pace
+            self.deltaPace = deltaPace
+            self.holdAfter = holdAfter
+            self.offline = offline
+        }
+
+        public static let instant = Options(pace: .zero, deltaPace: .zero)
+    }
+
+    /// 一轮在后台的样子：发过的事件，和正在听的连接。
+    final class Run {
+        let question: Message
+        let script: FakeScript
+        var events: [TurnEvent] = []
+        var finished = false
+        var cancelRequested = false
+        var listeners: [AsyncThrowingStream<TurnEvent, any Error>.Continuation] = []
+
+        init(question: Message, script: FakeScript) {
+            self.question = question
+            self.script = script
+        }
+    }
+
+    let options: Options
+    var offline: Bool
+    var world: FakeWorld
+    /// 这台设备在后台的编号；没配对时为 nil。
+    var current: String?
+    var runs: [String: Run] = [:]
+    var pushToken: String?
+
+    init(world: FakeWorld, current: String?, options: Options) {
+        self.world = world
+        self.current = current
+        self.options = options
+        offline = options.offline
+    }
+
+    /// 带演示数据的假后台。`deviceID` 给了就当已经配好对。
+    public static func demo(device: DeviceInfo, deviceID: String?, options: Options = Options()) -> FakeSecretaryClient {
+        FakeSecretaryClient(world: .demo(now: Clock.nowMs, me: deviceID.map { ($0, device) }),
+                            current: deviceID, options: options)
+    }
+
+    /// 演示用的配对内容（Mac 版粘贴这一行就能配上假后台）。
+    public static func sampleInvite(nowMs: Int) -> String {
+        """
+        {"lh_pair":1,"url":"https://s.example.org/lh","local":"http://127.0.0.1:8091/lh","code":"3fa1-09bc-77de",\
+        "ohttp_keys":"AEoBABAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAABAAI=",\
+        "push_keys":[{"k":1,"pub":"BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}],\
+        "exp_ms":\(nowMs + 15 * 60_000)}
+        """
+    }
+
+    /// 演示同步：等一会儿，秘书主动发来一条。
+    public func proactiveLater(after delay: Duration) async throws {
+        try await Task.sleep(for: delay)
+        postProactive(in: FakeDemo.trip, text: FakeScript.proactiveFollowup)
+    }
+
+    /// 秘书主动发一条：同步里一条 `proactive: true` 的消息。
+    @discardableResult
+    public func postProactive(in conversationID: String, text: String) -> Message {
+        world.put(Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
+                          role: .assistant, proactive: true, text: text, createdMs: Clock.nowMs,
+                          deviceID: nil, turn: nil))
+    }
+
+    // MARK: - 接口
+
+    public func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing {
+        try reachable()
+        guard invite.code.wholeMatch(of: /[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}/) != nil else {
+            throw SecretaryError.api(status: 403, code: "bad_code", detail: "配对码不对、过期、用过或作废。", turn: nil)
+        }
+        let id = "dev_" + (0..<8).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        world.devices[id] = device
+        current = id
+        return Pairing(deviceID: id, url: invite.url, local: invite.local, pairedMs: Clock.nowMs)
+    }
+
+    public func hello(_ device: DeviceInfo) async throws -> Hello {
+        let id = try authorized()
+        world.devices[id] = device
+        return Hello(deviceID: id, protocols: [1], serverVersion: "0.1.0（假后台）", serverTimeMs: Clock.nowMs)
+    }
+
+    public func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage {
+        try authorized()
+        guard let after = Int(cursor) else {
+            throw SecretaryError.api(status: 400, code: "bad_request", detail: "游标不对。", turn: nil)
+        }
+        guard after <= world.seq else {
+            throw SecretaryError.api(status: 409, code: "cursor_reset", detail: "游标比后台最新的还大。", turn: nil)
+        }
+        let deadline = ContinuousClock.now + .seconds(wait)
+        while world.seq <= after, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let newer = world.log.filter { $0.seq > after }
+        var page = Array(newer.prefix(limit))
+        // 同一个 seq 的几条不拆到两页。
+        if let last = page.last?.seq {
+            page += newer.dropFirst(page.count).prefix { $0.seq == last }
+        }
+        return SyncPage(items: page, cursor: String(page.last?.seq ?? after), more: newer.count > page.count,
+                        freshness: world.freshness(now: Clock.nowMs))
+    }
+
+    public nonisolated func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<TurnEvent, any Error>.makeStream()
+        Task { await self.accept(request, continuation) }
+        return stream
+    }
+
+    public nonisolated func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<TurnEvent, any Error>.makeStream()
+        Task { await self.attach(TurnKey(conversationID: conversationID, turn: turn), after: n, continuation) }
+        return stream
+    }
+
+    public func cancel(in conversationID: String, turn: Int) async throws {
+        try authorized()
+        guard let run = runs[TurnKey(conversationID: conversationID, turn: turn).id] else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一轮。", turn: nil)
+        }
+        run.cancelRequested = true
+    }
+
+    public func detail(in conversationID: String, turn: Int) async throws -> TurnDetail {
+        try authorized()
+        let key = TurnKey(conversationID: conversationID, turn: turn).id
+        guard let t = world.turns[key], let r = world.records[key], let s = world.turnSeq[key] else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "这一轮还没有记录。", turn: nil)
+        }
+        return TurnDetail(turn: t, seq: s, record: r)
+    }
+
+    public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
+        try authorized()
+        guard var r = world.reminders[id] else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这条提醒。", turn: nil)
+        }
+        switch patch {
+        case .done: r.status = .done
+        case .cancelled: r.status = .cancelled
+        case .due(let ms):
+            // 推迟：回到 active，到新时间再发。
+            r.dueMs = ms
+            r.status = .active
+            r.firedMs = nil
+        }
+        world.put(r)
+        return r
+    }
+
+    public func registerPush(token: String, env: String) async throws {
+        try authorized()
+        pushToken = token
+    }
+
+    // MARK: - 一轮在后台怎么跑
+
+    private func accept(_ request: SendRequest, _ continuation: AsyncThrowingStream<TurnEvent, any Error>.Continuation) {
+        do {
+            let device = try authorized()
+            if let seen = world.messages[request.messageID] {
+                // 同一个编号重发：内容相同就从头回放，不同就是冲突。
+                guard seen.text == request.text, seen.conversationID == request.conversationID, let turn = seen.turn else {
+                    throw SecretaryError.api(status: 409, code: "id_conflict", detail: "编号用过，内容不同。", turn: nil)
+                }
+                attach(TurnKey(conversationID: seen.conversationID, turn: turn), after: nil, continuation)
+                return
+            }
+            guard request.text.scalarCount > 0 else {
+                throw SecretaryError.api(status: 400, code: "bad_request", detail: "消息是空的。", turn: nil)
+            }
+            guard request.text.scalarCount <= 20_000 else {
+                throw SecretaryError.api(status: 413, code: "too_long", detail: "消息超过 20000 字。", turn: nil)
+            }
+            if let running = world.runningTurn(in: request.conversationID) {
+                throw SecretaryError.api(status: 409, code: "turn_running", detail: "这个对话正在回答。", turn: running)
+            }
+            let (turn, message, created) = world.accept(request, deviceID: device, now: Clock.nowMs)
+            let key = TurnKey(conversationID: request.conversationID, turn: turn)
+            let run = Run(question: message, script: .reply(to: request.text))
+            runs[key.id] = run
+            run.listeners.append(continuation)
+            emit(run, .accepted(turn: turn, message: message, conversation: created))
+            Task { await self.play(key) }
+        } catch {
+            continuation.finish(throwing: error)
+        }
+    }
+
+    private func attach(_ key: TurnKey, after n: Int?, _ continuation: AsyncThrowingStream<TurnEvent, any Error>.Continuation) {
+        do {
+            try authorized()
+        } catch {
+            continuation.finish(throwing: error)
+            return
+        }
+        guard let run = runs[key.id] else {
+            // 入口不再留这一轮的事件（演示数据里早就结束的）：只回 accepted 和结局。
+            if let t = world.turns[key.id], let r = world.records[key.id], let q = world.messages[t.questionMessageID] {
+                continuation.yield(TurnEvent(n: 0, kind: .accepted(turn: t.turn, message: q, conversation: nil)))
+                if t.status == .done, let a = t.answerMessageID.flatMap({ world.messages[$0] }), let o = r.outgoing {
+                    continuation.yield(TurnEvent(n: 1, kind: .done(TurnDone(turn: t, message: a, outgoing: o,
+                                                                            tookMs: r.tookMs ?? [:]))))
+                } else if t.status == .failed {
+                    let code = ["cancelled", "interrupted"].contains(t.error) ? t.error! : "internal"
+                    continuation.yield(TurnEvent(n: 1, kind: .error(code: code, detail: t.error ?? "")))
+                }
+            }
+            continuation.finish()
+            return
+        }
+        for event in run.events where (event.n ?? 0) > (n ?? -1) {
+            continuation.yield(event)
+        }
+        if run.finished {
+            continuation.finish()
+        } else {
+            run.listeners.append(continuation)
+        }
+    }
+
+    private func play(_ key: TurnKey) async {
+        guard let run = runs[key.id] else { return }
+        for step in run.script.steps {
+            if case .delta = step {
+                try? await Task.sleep(for: options.deltaPace)
+            } else {
+                try? await Task.sleep(for: options.pace)
+            }
+            if let hold = options.holdAfter {
+                while run.events.count > hold, !run.cancelRequested {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            if run.cancelRequested {
+                let t = world.fail(key, question: run.question, script: run.script, error: "cancelled", now: Clock.nowMs)
+                end(run, .error(code: "cancelled", detail: "你停止了这一轮。"), turn: t)
+                return
+            }
+            switch step {
+            case .stage(let stage):
+                if stage == .cloud {
+                    // 外发全文记进总账，这一轮有了 `sent` 版。
+                    world.markSent(key, question: run.question, script: run.script)
+                }
+                emit(run, .stage(stage, tMs: Clock.nowMs))
+            case .delta(let text):
+                emit(run, .delta(text))
+            case .done:
+                let (t, answer) = world.answer(key, question: run.question, script: run.script, now: Clock.nowMs)
+                end(run, .done(TurnDone(turn: t, message: answer, outgoing: run.script.outgoing,
+                                        tookMs: FakeScript.took)), turn: t)
+            case .fail(let code, let detail):
+                let t = world.fail(key, question: run.question, script: run.script, error: detail, now: Clock.nowMs)
+                end(run, .error(code: code, detail: detail), turn: t)
+            }
+        }
+    }
+
+    private func emit(_ run: Run, _ kind: TurnEvent.Kind) {
+        let event = TurnEvent(n: run.events.count, kind: kind)
+        run.events.append(event)
+        for listener in run.listeners {
+            listener.yield(event)
+        }
+    }
+
+    private func end(_ run: Run, _ kind: TurnEvent.Kind, turn: Turn) {
+        emit(run, kind)
+        run.finished = true
+        for listener in run.listeners {
+            listener.finish()
+        }
+        run.listeners = []
+    }
+
+    /// 测试用：所有正在听的连接都断掉（一轮照样在后台跑）。
+    func dropConnections() {
+        for run in runs.values {
+            for listener in run.listeners {
+                listener.finish(throwing: SecretaryError.incomplete)
+            }
+            run.listeners = []
+        }
+    }
+
+    /// 测试用：在 Mac 上吊销一台设备。
+    func revoke(_ deviceID: String) {
+        world.revoked.insert(deviceID)
+    }
+
+    /// 测试用：连不上 / 又连上了。
+    func setOffline(_ value: Bool) {
+        offline = value
+    }
+
+    private func reachable() throws {
+        if offline { throw SecretaryError.macUnreachable }
+    }
+
+    @discardableResult
+    private func authorized() throws -> String {
+        try reachable()
+        guard let id = current, world.devices[id] != nil, !world.revoked.contains(id) else {
+            throw SecretaryError.rejected
+        }
+        return id
+    }
+}

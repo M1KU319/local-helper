@@ -1,0 +1,374 @@
+import Foundation
+import Observation
+
+/// 正在收的一轮：边收边显示。收到 `done` 就整个换成那条完整的回答，这里删掉。
+public struct LiveTurn: Sendable, Hashable {
+    public var questionID: String
+    /// 后台收下（`accepted`）后才有。
+    public var turn: Int?
+    public var stage: Stage?
+    public var text = ""
+    /// 收到的最大事件号：断线后从这里接着收；号不比它大的 `delta` 是重复的，丢掉。
+    public var lastN: Int?
+    public var stopping = false
+    /// 流断了的说明。回答还在 Mac 上继续，再打开这个对话时接着收，同步也会补上。
+    public var detached: String?
+
+    public init(questionID: String, turn: Int? = nil) {
+        self.questionID = questionID
+        self.turn = turn
+    }
+}
+
+/// 界面的全部状态。界面只读它、调它；它只通过 `SecretaryClient` 和后台说话。
+@MainActor
+@Observable
+public final class AppModel {
+    public enum Connection: Hashable, Sendable {
+        case idle
+        case connecting
+        case online
+        case offline(String)
+    }
+
+    public let client: any SecretaryClient
+    public let device: DeviceInfo
+    @ObservationIgnored private let store: FileStore?
+
+    public private(set) var pairing: Pairing?
+    public private(set) var notifications: Bool
+    public private(set) var cache: Cache
+    /// 对话编号 → 正在收的一轮。
+    public private(set) var live: [String: LiveTurn] = [:]
+    public private(set) var connection: Connection = .idle
+    /// 正在看的对话：它的新消息直接算已读，它正在跑的轮次自动接着收。
+    public private(set) var openConversationID: String?
+
+    /// 长轮询等几秒（接口上限 50）。
+    @ObservationIgnored public var syncWait = 50
+    /// 同步出错后隔多久再连。
+    @ObservationIgnored public var retryAfter: Duration = .seconds(10)
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var followers: [UUID: Task<Void, Never>] = [:]
+
+    /// `store` 为 nil 时只在内存里（测试用）。
+    public init(client: any SecretaryClient, device: DeviceInfo, store: FileStore?) throws {
+        self.client = client
+        self.device = device
+        self.store = store
+        let state = try store?.loadDevice() ?? DeviceState()
+        pairing = state.pairing
+        notifications = state.notifications
+        cache = store?.loadCache() ?? Cache()
+    }
+
+    public var isPaired: Bool { pairing != nil }
+
+    // MARK: - 配对
+
+    /// 扫到或粘贴进来的那一行。
+    public func pair(line: String) async throws {
+        let invite = try PairInvite(line: line, nowMs: Clock.nowMs)
+        pairing = try await client.pair(invite, as: device)
+        cache = Cache()
+        saveDevice()
+        saveCache()
+        setActive(true)
+    }
+
+    /// 在这台设备上忘掉配对，回到配对页。吊销设备在 Mac 上做。
+    public func forgetPairing() {
+        setActive(false)
+        for task in followers.values { task.cancel() }
+        followers = [:]
+        live = [:]
+        pairing = nil
+        cache = Cache()
+        connection = .idle
+        saveDevice()
+        saveCache()
+    }
+
+    public func setNotifications(_ on: Bool) {
+        notifications = on
+        saveDevice()
+    }
+
+    // MARK: - 同步
+
+    /// 前台（iPhone）或一直（Mac）调 `true`：先 hello，再一直长轮询同步。退到后台调 `false`。
+    public func setActive(_ active: Bool) {
+        if active, isPaired, loop == nil {
+            loop = Task { await self.run() }
+        } else if !active {
+            loop?.cancel()
+            loop = nil
+        }
+    }
+
+    private func run() async {
+        while !Task.isCancelled {
+            do {
+                connection = .connecting
+                let hello = try await client.hello(device)
+                guard hello.protocols.contains(1) else { throw SecretaryError.outdated }
+                while !Task.isCancelled {
+                    try await syncOnce(wait: syncWait)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                connection = .offline(SecretaryError.message(error))
+                try? await Task.sleep(for: retryAfter)
+            }
+        }
+    }
+
+    /// 按游标一直取到最新。第一次（游标 0）取全部，取完全部算已读。
+    public func syncOnce(wait: Int) async throws {
+        let first = cache.cursor == "0"
+        var page: SyncPage
+        do {
+            page = try await client.sync(after: cache.cursor, limit: 500, wait: first ? 0 : wait)
+        } catch SecretaryError.api(_, "cursor_reset", _, _) {
+            // 后台的库换过：清掉本地，从 0 重来。
+            cache = Cache()
+            try await syncOnce(wait: 0)
+            return
+        }
+        absorb(page)
+        while page.more {
+            page = try await client.sync(after: cache.cursor, limit: 500, wait: 0)
+            absorb(page)
+        }
+        if first { cache.markAllRead() }
+        cache.syncedMs = Clock.nowMs
+        connection = .online
+        saveCache()
+        if let open = openConversationID { attachIfRunning(open) }
+    }
+
+    private func absorb(_ page: SyncPage) {
+        let fresh = cache.apply(page)
+        if let open = openConversationID, fresh.contains(where: { $0.conversationID == open }) {
+            cache.markRead(open)
+        }
+        // 同步先带来了这一轮的结局（比如流断了）：不用再边收边显示了。
+        for case .turn(_, let t) in page.items where t.status != .sent && live[t.conversationID]?.turn == t.turn {
+            live[t.conversationID] = nil
+        }
+    }
+
+    // MARK: - 对话
+
+    public var conversations: [Conversation] { cache.conversationList }
+
+    public func messages(in conversationID: String) -> [Message] {
+        cache.messages[conversationID] ?? []
+    }
+
+    public func title(of conversationID: String) -> String {
+        cache.conversations[conversationID]?.title ?? "新对话"
+    }
+
+    public func isRunning(_ conversationID: String) -> Bool {
+        live[conversationID] != nil || cache.runningTurn(in: conversationID) != nil
+    }
+
+    /// 打开一个对话：标已读；它有正在跑的轮次（比如另一台设备问的）就接着收。
+    public func open(_ conversationID: String) {
+        openConversationID = conversationID
+        cache.markRead(conversationID)
+        saveCache()
+        attachIfRunning(conversationID)
+    }
+
+    public func close(_ conversationID: String) {
+        if openConversationID == conversationID { openConversationID = nil }
+    }
+
+    /// 发一条。对话编号没见过就是新对话，后台收到第一条时建。
+    public func send(_ text: String, in conversationID: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, live[conversationID] == nil else { return }
+        let message = Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
+                              role: .user, proactive: false, text: text, createdMs: Clock.nowMs,
+                              deviceID: pairing?.deviceID, turn: nil)
+        if cache.conversations[conversationID] == nil {
+            cache.conversations[conversationID] = Conversation(id: conversationID, title: text.scalarPrefix(20),
+                                                               createdMs: message.createdMs)
+        }
+        cache.merge(message)
+        saveCache()
+        start(message)
+    }
+
+    /// 没发出去的那条用同一个编号再发：后台见过就不新建，从头回放。
+    public func resend(_ messageID: String, in conversationID: String) {
+        guard live[conversationID] == nil,
+              let message = cache.messages[conversationID]?.first(where: { $0.id == messageID }) else { return }
+        cache.unsent[messageID] = nil
+        start(message)
+    }
+
+    /// 停止正在跑的一轮。流里随后出 `error`（`cancelled`）。
+    public func stop(_ conversationID: String) async throws {
+        guard let turn = live[conversationID]?.turn else { return }
+        live[conversationID]?.stopping = true
+        do {
+            try await client.cancel(in: conversationID, turn: turn)
+        } catch {
+            live[conversationID]?.stopping = false
+            throw error
+        }
+    }
+
+    private func start(_ message: Message) {
+        live[message.conversationID] = LiveTurn(questionID: message.id)
+        let request = SendRequest(conversationID: message.conversationID, messageID: message.id, text: message.text)
+        follow(client.send(request), in: message.conversationID, question: message.id)
+    }
+
+    private func attachIfRunning(_ conversationID: String) {
+        guard live[conversationID]?.detached != nil || live[conversationID] == nil,
+              let turn = cache.runningTurn(in: conversationID),
+              let question = cache.messages[conversationID]?.last(where: { $0.role == .user && $0.turn == turn })
+        else { return }
+        var after: Int?
+        if var l = live[conversationID], l.turn == turn {
+            after = l.lastN
+            l.detached = nil
+            live[conversationID] = l
+        } else {
+            live[conversationID] = LiveTurn(questionID: question.id, turn: turn)
+        }
+        follow(client.events(in: conversationID, turn: turn, after: after), in: conversationID, question: question.id)
+    }
+
+    /// 收一条流，直到 `done` 或 `error`。每条流只动它自己那一轮（按提问的编号认）的显示。
+    private func follow(_ stream: AsyncThrowingStream<TurnEvent, any Error>, in conversationID: String, question: String) {
+        let token = UUID()
+        followers[token] = Task {
+            defer { followers[token] = nil }
+            do {
+                for try await event in stream {
+                    if handle(event, in: conversationID, question: question) { return }
+                }
+                throw SecretaryError.incomplete
+            } catch is CancellationError {
+            } catch {
+                lost(error, in: conversationID, question: question)
+            }
+        }
+    }
+
+    /// 处理一个事件。返回这一轮是不是结束了（`done` 或 `error`）。
+    private func handle(_ event: TurnEvent, in conversationID: String, question: String) -> Bool {
+        guard var l = live[conversationID], l.questionID == question else {
+            // 显示已经不归这条流了（同步先带来了结局）：只把结局并进缓存。
+            if case .done(let done) = event.kind {
+                cache.set(done.turn, seq: done.message.seq)
+                cache.merge(done.message)
+                saveCache()
+            }
+            return event.kind.ends
+        }
+        if let n = event.n {
+            // 重放（重发同一个编号、接着收）时，收到过的 `delta` 再来一遍：丢掉。
+            if case .delta = event.kind, let last = l.lastN, n <= last { return false }
+            l.lastN = max(n, l.lastN ?? n)
+        }
+        switch event.kind {
+        case .accepted(let turn, let message, let conversation):
+            if let conversation { cache.conversations[conversation.id] = conversation }
+            cache.merge(message)
+            l.turn = turn
+            live[conversationID] = l
+            saveCache()
+        case .stage(let stage, _):
+            l.stage = stage
+            live[conversationID] = l
+        case .delta(let text):
+            l.text += text
+            live[conversationID] = l
+        case .done(let done):
+            // 回答全文以 `done` 里的为准，拼出来的不要了。轮次和回答在总账里是同一个 `seq`。
+            cache.set(done.turn, seq: done.message.seq)
+            cache.merge(done.message)
+            live[conversationID] = nil
+            if openConversationID == conversationID { cache.markRead(conversationID) }
+            saveCache()
+        case .error(let code, let detail):
+            if let turn = l.turn {
+                // 先记一版失败；同步带来的那一版会覆盖它。
+                let started = cache.messages[conversationID]?.first { $0.id == question }?.createdMs ?? Clock.nowMs
+                cache.set(Turn(conversationID: conversationID, turn: turn, questionMessageID: question,
+                               answerMessageID: nil, status: .failed,
+                               error: ["cancelled", "interrupted"].contains(code) ? code : detail,
+                               startedMs: started, endedMs: Clock.nowMs, model: nil), seq: nil)
+            }
+            live[conversationID] = nil
+            saveCache()
+        case .ping, .unknown:
+            live[conversationID] = l
+        }
+        return event.kind.ends
+    }
+
+    private func lost(_ error: any Error, in conversationID: String, question: String) {
+        guard let l = live[conversationID], l.questionID == question else { return }
+        if l.turn == nil {
+            // 后台没收下：这条没发出去，可以原样重发。
+            cache.unsent[question] = SecretaryError.message(error)
+            live[conversationID] = nil
+            saveCache()
+        } else {
+            live[conversationID]?.detached = SecretaryError.message(error)
+        }
+    }
+
+    // MARK: - 每一轮的留底
+
+    /// 这一轮发给云端的原文、代号对照。看过的留在本机；还在跑的每次重新取。
+    public func detail(_ key: TurnKey) async throws -> TurnDetail {
+        if let d = cache.details[key.id], d.turn.status != .sent { return d }
+        let d = try await client.detail(in: key.conversationID, turn: key.turn)
+        cache.details[key.id] = d
+        saveCache()
+        return d
+    }
+
+    // MARK: - 提醒
+
+    public func reminders(now: Int) -> (due: [Reminder], upcoming: [Reminder]) {
+        cache.activeReminders(now: now)
+    }
+
+    public func complete(_ reminder: Reminder) async throws {
+        try await patch(reminder, .done)
+    }
+
+    public func snooze(_ reminder: Reminder, untilMs: Int) async throws {
+        try await patch(reminder, .due(untilMs))
+    }
+
+    public func cancel(_ reminder: Reminder) async throws {
+        try await patch(reminder, .cancelled)
+    }
+
+    private func patch(_ reminder: Reminder, _ patch: ReminderPatch) async throws {
+        let updated = try await client.update(reminder: reminder.id, patch)
+        cache.reminders[updated.id] = updated
+        saveCache()
+    }
+
+    // MARK: - 存盘
+
+    private func saveCache() {
+        try! store?.save(cache)
+    }
+
+    private func saveDevice() {
+        try! store?.save(DeviceState(pairing: pairing, notifications: notifications))
+    }
+}

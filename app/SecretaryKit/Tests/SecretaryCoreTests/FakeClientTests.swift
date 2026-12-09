@@ -1,0 +1,127 @@
+import Foundation
+import Testing
+@testable import SecretaryCore
+
+let me = DeviceInfo(name: "测试用 iPhone", platform: .ios, appVersion: "1.0 (1)", osVersion: "iOS 27.2")
+
+func demoFake(_ options: FakeSecretaryClient.Options = .instant, paired: Bool = true) -> FakeSecretaryClient {
+    .demo(device: me, deviceID: paired ? "dev_test0000000000" : nil, options: options)
+}
+
+func collect(_ stream: AsyncThrowingStream<TurnEvent, any Error>) async throws -> [TurnEvent] {
+    var out: [TurnEvent] = []
+    for try await e in stream { out.append(e) }
+    return out
+}
+
+/// 假后台自己守接口第 3 节的规矩（App 的测试都靠它）。
+struct FakeClientTests {
+    @Test func fullSyncFromZero() async throws {
+        let f = demoFake()
+        let page = try await f.sync(after: "0", limit: 1000, wait: 0)
+        #expect(!page.more)
+        #expect(page.cursor == String(page.items.last!.seq))
+        let conversations = page.items.compactMap { if case .conversation(_, let c) = $0 { c } else { nil } }
+        #expect(Set(conversations.map(\.id)) == [FakeDemo.review, FakeDemo.trip, FakeDemo.vaccine])
+        #expect(page.items.contains { if case .message(_, let m) = $0 { m.proactive } else { false } })
+        #expect(page.freshness["secretary"]??.lastEvent != nil)
+
+        let empty = try await f.sync(after: page.cursor, limit: 1000, wait: 0)
+        #expect(empty.items.isEmpty && empty.cursor == page.cursor)
+
+        await #expect(throws: SecretaryError.api(status: 409, code: "cursor_reset", detail: "游标比后台最新的还大。", turn: nil)) {
+            try await f.sync(after: "999999", limit: 10, wait: 0)
+        }
+    }
+
+    @Test func smallPagesKeepSameSeqTogether() async throws {
+        let f = demoFake()
+        var cursor = "0", all: [SyncItem] = [], more = true
+        while more {
+            let p = try await f.sync(after: cursor, limit: 1, wait: 0)
+            all += p.items
+            cursor = p.cursor
+            more = p.more
+        }
+        #expect(all == (try await f.sync(after: "0", limit: 1000, wait: 0)).items)
+    }
+
+    @Test func oneTurnAndReplay() async throws {
+        let f = demoFake()
+        let request = SendRequest(conversationID: "c-new", messageID: "m1", text: "林晓雨要的预算表我改到哪了？")
+        let events = try await collect(f.send(request))
+        #expect(events.map(\.n) == Array(0..<events.count).map { $0 })
+
+        guard case .accepted(1, let question, let created?) = events.first?.kind else { Issue.record("\(events)"); return }
+        #expect(question.id == "m1" && question.seq != nil && created.title == "林晓雨要的预算表我改到哪了？")
+        let stages = events.compactMap { if case .stage(let s, _) = $0.kind { s } else { nil } }
+        #expect(stages == [.search, .pseudonymize, .cloud])
+        let streamed = events.compactMap { if case .delta(let t) = $0.kind { t } else { nil } }.joined()
+        guard case .done(let done) = events.last?.kind else { Issue.record("\(events)"); return }
+        #expect(done.message.text == streamed)
+        #expect(done.message.id == "c-new/1" && done.turn.status == .done)
+
+        // 发给云端的只有代号，没有真名。
+        let outgoing = done.outgoing.messages.map(\.content).joined()
+        #expect(outgoing.contains("<人物1>") && !outgoing.contains("林晓雨"))
+
+        // 同一个编号重发：从头回放；内容不同：冲突。
+        #expect(try await collect(f.send(request)) == events)
+        await #expect(throws: SecretaryError.api(status: 409, code: "id_conflict", detail: "编号用过，内容不同。", turn: nil)) {
+            try await collect(f.send(SendRequest(conversationID: "c-new", messageID: "m1", text: "别的")))
+        }
+
+        // 同步里：提问、sent 版、done 版和回答（同一个 seq）。
+        let page = try await f.sync(after: "0", limit: 1000, wait: 0)
+        let mine = page.items.filter {
+            switch $0 {
+            case .message(_, let m): m.conversationID == "c-new"
+            case .turn(_, let t): t.conversationID == "c-new"
+            default: false
+            }
+        }
+        #expect(mine.count == 4)
+        #expect(mine[2].seq == mine[3].seq)
+    }
+
+    @Test func scriptedFailure() async throws {
+        let events = try await collect(demoFake().send(SendRequest(conversationID: "c", messageID: "m", text: "这次会失败吗")))
+        #expect(events.map(\.kind).dropFirst() == [.stage(.search, tMs: (events[1].kind.tMs)),
+                                                   .error(code: "local_model", detail: "本地模型没有响应：连接超时（30 秒）")])
+    }
+
+    @Test func cancelResumeAndRunningConflict() async throws {
+        let f = demoFake(.init(pace: .zero, deltaPace: .zero, holdAfter: 5))
+        var original = f.send(SendRequest(conversationID: "c", messageID: "m", text: "问一句")).makeAsyncIterator()
+        for n in 0...5 { #expect(try await original.next()?.n == n) }
+
+        await #expect(throws: SecretaryError.api(status: 409, code: "turn_running", detail: "这个对话正在回答。", turn: 1)) {
+            try await collect(f.send(SendRequest(conversationID: "c", messageID: "m2", text: "再问")))
+        }
+
+        // 另一条连接从第 3 个事件之后接着收。
+        let resumed = f.events(in: "c", turn: 1, after: 3)
+        try await f.cancel(in: "c", turn: 1)
+        let rest = try await collect(resumed)
+        #expect(rest.map(\.n) == [4, 5, 6])
+        #expect(rest.last?.kind == .error(code: "cancelled", detail: "你停止了这一轮。"))
+        #expect(try await original.next()?.kind == .error(code: "cancelled", detail: "你停止了这一轮。"))
+        #expect(try await original.next() == nil)
+
+        let detail = try await f.detail(in: "c", turn: 1)
+        #expect(detail.turn.status == .failed && detail.turn.error == "cancelled")
+    }
+
+    @Test func revokedDeviceIsRejected() async throws {
+        let f = demoFake()
+        await f.revoke("dev_test0000000000")
+        await #expect(throws: SecretaryError.rejected) { try await f.sync(after: "0", limit: 10, wait: 0) }
+    }
+}
+
+extension TurnEvent.Kind {
+    /// 测试用：阶段事件的时间。
+    var tMs: Int {
+        if case .stage(_, let t) = self { t } else { 0 }
+    }
+}

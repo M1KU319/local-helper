@@ -1,0 +1,9 @@
+# xcodegen 从 project.yml 生成的工程
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# 构建产物。Makefile 都放在 ~/Library/Developer/Xcode/DerivedData 下；直接跑 swift test 时会出现在这里
+.build/
+.swiftpm/
+DerivedData/

@@ -1,0 +1,107 @@
+import Foundation
+import Testing
+@testable import SecretaryCore
+
+/// 照 docs/秘书接口.md 第 3 节的样子解 JSON：真的后台回来的就是这些。
+struct DecodingTests {
+    let message = #"{"id":"m1","conversation_id":"c1","seq":1201,"role":"user","proactive":false,"text":"你好","created_ms":1796817600000,"device_id":"dev_3fa109bc77de0a1b","turn":3}"#
+    let turn = #"{"conversation_id":"c1","turn":3,"question_message_id":"m1","answer_message_id":"c1/3","status":"done","error":null,"started_ms":1,"ended_ms":2,"model":"gemini-4-carbon"}"#
+
+    func event(_ json: String) throws -> TurnEvent {
+        try TurnEvent(line: Data(json.utf8))
+    }
+
+    @Test func streamEvents() throws {
+        let accepted = try event(#"{"n":0,"type":"accepted","turn":3,"message":\#(message)}"#)
+        #expect(accepted.n == 0)
+        guard case .accepted(3, let m, nil) = accepted.kind else { Issue.record("\(accepted)"); return }
+        #expect(m.seq == 1201 && m.turn == 3 && m.conversationID == "c1" && m.deviceID == "dev_3fa109bc77de0a1b")
+
+        #expect(try event(#"{"n":1,"type":"stage","stage":"search","t_ms":5}"#).kind == .stage(.search, tMs: 5))
+        #expect(try event(#"{"n":2,"type":"stage","stage":"pseudonymize","t_ms":6}"#).kind == .stage(.pseudonymize, tMs: 6))
+        #expect(try event(#"{"n":4,"type":"delta","text":"你下周三的航班是"}"#).kind == .delta("你下周三的航班是"))
+        #expect(try event(#"{"type":"ping"}"#) == TurnEvent(n: nil, kind: .ping))
+        #expect(try event(#"{"n":7,"type":"error","error":"cancelled","detail":"你停止了这一轮"}"#).kind
+            == .error(code: "cancelled", detail: "你停止了这一轮"))
+
+        let done = try event(#"""
+            {"n":41,"type":"done","turn":\#(turn),"message":{"id":"c1/3","conversation_id":"c1","seq":1205,"role":"assistant","proactive":false,"text":"全文","created_ms":3,"device_id":"dev_secretary","turn":3},"outgoing":{"model":"gemini-4-carbon","messages":[{"role":"system","content":"…"},{"role":"user","content":"<人物1> 呢？"}]},"took_ms":{"first_token":5300,"total":22000}}
+            """#)
+        guard case .done(let d) = done.kind else { Issue.record("\(done)"); return }
+        #expect(d.turn.status == .done && d.turn.answerMessageID == "c1/3")
+        #expect(d.message.text == "全文" && d.message.seq == 1205)
+        #expect(d.outgoing.messages.last?.content == "<人物1> 呢？")
+        #expect(d.tookMs["first_token"] == 5300)
+    }
+
+    @Test func unknownEventsAreSkipped() throws {
+        #expect(try event(#"{"n":9,"type":"thinking","text":"…"}"#).kind == .unknown("thinking"))
+        #expect(try event(#"{"n":9,"type":"stage","stage":"rerank","t_ms":1}"#).kind == .unknown("stage:rerank"))
+    }
+
+    @Test func syncPage() throws {
+        let json = #"""
+            {"items":[
+              {"seq":1180,"type":"conversation","conversation":{"id":"c1","title":"周五","created_ms":1,"archived":false}},
+              {"seq":1201,"type":"message","message":\#(message)},
+              {"seq":1203,"type":"read","read":{"conversation_id":"c1","up_to_message_id":"m1"}},
+              {"seq":1205,"type":"turn","turn":\#(turn)},
+              {"seq":1206,"type":"reminder","reminder":{"id":"r1","conversation_id":"c1","text":"打电话","due_ms":9,"tz":"Europe/London","status":"active","created_ms":1,"fired_ms":8}}
+            ],"cursor":"1206","more":false,
+             "freshness":{"secretary":{"last_received":"2026-12-09T10:00:00Z","last_event":"2026-12-09T09:59:00Z"},"mac:gateway":null}}
+            """#
+        let page = try JSONDecoder().decode(SyncPage.self, from: Data(json.utf8))
+        #expect(page.items.map(\.seq) == [1180, 1201, 1203, 1205, 1206])
+        #expect(page.items[2] == .unknown(seq: 1203, type: "read"))
+        guard case .reminder(_, let r) = page.items[4] else { Issue.record("\(page.items[4])"); return }
+        #expect(r.status == .active && r.dueMs == 9 && r.tz == "Europe/London" && r.firedMs == 8)
+        #expect(page.cursor == "1206" && !page.more)
+        #expect(page.freshness["secretary"]??.lastEvent == "2026-12-09T09:59:00Z")
+        #expect(page.freshness.keys.contains("mac:gateway") && page.freshness["mac:gateway"]! == nil)
+    }
+
+    @Test func turnDetailKeepsRawFields() throws {
+        let json = #"""
+            {"turn":\#(turn),"seq":1205,"record":{"question":"问","answer":"答","answer_raw":"<人物1> 答",
+             "outgoing":{"model":"m","messages":[{"role":"user","content":"<人物1>"}]},
+             "codes":[{"code":"<人物1>","category":"人物","value":"林晓雨","turn":1}],
+             "caught":[{"value":"林晓雨","code":"<人物1>","found":"Lin Xiaoyu"}],
+             "took_ms":{"first_token":1,"total":2},
+             "usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":0}},
+             "plan":{"keywords":["预算"]},"error":null}}
+            """#
+        let d = try JSONDecoder().decode(TurnDetail.self, from: Data(json.utf8))
+        #expect(d.record.answerRaw == "<人物1> 答")
+        #expect(d.record.codes?.first?.value == "林晓雨")
+        #expect(d.record.caught?.first?.found == "Lin Xiaoyu")
+        #expect(d.record.tookMs == ["first_token": 1, "total": 2])
+        guard case .object(let usage)? = d.record.usage else { Issue.record("usage"); return }
+        #expect(usage["completion_tokens"] == .number(5))
+    }
+
+    @Test func requestBodies() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        func json(_ v: some Encodable) throws -> String { String(decoding: try encoder.encode(v), as: UTF8.self) }
+        #expect(try json(ReminderPatch.due(123)) == #"{"due_ms":123}"#)
+        #expect(try json(ReminderPatch.done) == #"{"status":"done"}"#)
+        #expect(try json(ReminderPatch.cancelled) == #"{"status":"cancelled"}"#)
+        #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t"))
+            == #"{"conversation_id":"c","message_id":"m","text":"t"}"#)
+    }
+
+    @Test func pairInvite() throws {
+        let now = 1_796_817_600_000
+        let line = FakeSecretaryClient.sampleInvite(nowMs: now)
+        let invite = try PairInvite(line: line, nowMs: now)
+        #expect(invite.lhPair == 1 && invite.code == "3fa1-09bc-77de" && invite.local == "http://127.0.0.1:8091/lh")
+        #expect(invite.pushKeys.first?.k == 1)
+
+        #expect(throws: SecretaryError.self) { try PairInvite(line: line, nowMs: now + 16 * 60_000) }
+        #expect(throws: SecretaryError.self) { try PairInvite(line: "3fa1-09bc-77de", nowMs: now) }
+        let v2 = line.replacingOccurrences(of: #""lh_pair":1"#, with: #""lh_pair":2"#)
+        #expect(throws: SecretaryError.badInvite("配对格式是第 2 版，这个 App 只认第 1 版，先更新 App。")) {
+            try PairInvite(line: v2, nowMs: now)
+        }
+    }
+}
