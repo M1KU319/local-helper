@@ -22,6 +22,7 @@ struct SecretaryApp: App {
                 .environment(app.model)
                 .environment(app.router)
                 .environment(app.collect)
+                .environment(\.collectFailure, app.collectFailure)
                 .task {
                     push.model = app.model
                     await Launch.play(app)
@@ -29,6 +30,8 @@ struct SecretaryApp: App {
                 // 在前台时一直同步（每次回到前台先 hello）；退到后台就停。回到前台时采集读一遍、送一遍。
                 .onChange(of: phase, initial: true) { _, phase in
                     app.model.setActive(phase == .active)
+                    // 录音页的时长和音量只在前台刷新（后台录音时不白费电）。
+                    app.collect?.recorder.setForeground(phase == .active)
                     if phase == .active { Task { await app.collect?.run() } }
                 }
         }

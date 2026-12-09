@@ -26,11 +26,18 @@ public final class CollectHub {
         recorder.hub = self
     }
 
-    /// App 启动时调（在 App 的 `init` 里：后台任务要在启动完成前登记）。
+    /// App 启动时调（在 App 的 `init` 里：后台任务要在启动完成前登记）。先找回上次没收尾的录音。
     public func start() {
         onStart(self)
         listen()
-        Task { await run() }
+        Task {
+            do {
+                try await collector.recoverVoice()
+            } catch {
+                recorder.report("找回上次的录音时出错：\(CollectError.message(error))")
+            }
+            await run()
+        }
     }
 
     /// 读一遍四类，再送一遍。位置有了权限就开始收（用户可能刚在系统设置里改过）。
@@ -47,20 +54,27 @@ public final class CollectHub {
         await refresh()
     }
 
-    public func refresh() async {
-        status = await collector.status()
+    /// `auth: false`：权限不再问一遍（录音页每秒刷新，不用每次问健康库）。
+    public func refresh(auth: Bool = true) async {
+        status = await collector.status(knownAuth: auth ? nil : status.categories.mapValues(\.auth))
     }
 
     // MARK: - 口述备忘
 
-    /// 录完一条：写进清单和发件箱，马上试着传一次（在后台时向系统多要一点时间）。
-    public func addRecording(id: String, file: URL, startMs: Int, endMs: Int, durationS: Double,
-                             stop: VoiceMemo.Stop?) async throws {
+    /// 录完一条：写进清单和发件箱，马上试着传一次（在后台时向系统多要一点时间）。时长不给就从文件里读。
+    public func addRecording(id: String, file: URL, startMs: Int, endMs: Int, durationS: Double?,
+                             stop: VoiceMemo.Stop) async throws {
         try await collector.addVoiceMemo(id: id, file: file, startMs: startMs, endMs: endMs, durationS: durationS, stop: stop)
         await refresh()
         let collector = collector
         await withBackgroundTime { await collector.upload() }
         await refresh()
+    }
+
+    /// 能放的录音文件：还没传走的才有；正在录音时不给（放会把录音的会话换掉，正在录的那段就坏了）。
+    public func playable(_ id: String) async -> URL? {
+        guard !recorder.recording else { return nil }
+        return await collector.voiceFile(id)
     }
 
     /// 删一条还没传到 Mac 的录音：不再传。
@@ -88,6 +102,18 @@ public final class CollectHub {
                 }
             }
         }
+    }
+
+    /// 马上（同步地）向系统要后台时间，做完调返回的那个。录音停下时用：不然停下以后 App 可能马上被挂起，
+    /// 来不及把这段存进清单。
+    public func holdBackgroundTime() -> @MainActor () -> Void {
+        #if os(iOS)
+        let time = BackgroundTime()
+        time.id = UIApplication.shared.beginBackgroundTask(withName: "voice") { time.end() }
+        return { time.end() }
+        #else
+        return {}
+        #endif
     }
 
     /// 在后台被叫醒时做完这件事（iPhone 上向系统多要一点时间，约 30 秒；到时没做完就停下，下次接着送）。

@@ -41,12 +41,14 @@ public struct Outbox: Sendable {
     /// 写进发件箱。超过一个文件的大小就分几个文件。返回写了几条。
     @discardableResult
     public func add(_ records: [CollectRecord], _ category: CollectCategory) throws -> Int {
-        var seq = try (entries(in: directory) + entries(in: quarantineDirectory)).map(\.seq).max().map { $0 + 1 } ?? 1
+        // 序号只往上走，删掉的号也不再用：正在送的那一批的文件名不会被新写的文件占掉（送完删它时删错）。
+        var seq = try max(lastSeq(), (entries(in: directory) + entries(in: quarantineDirectory)).map(\.seq).max() ?? 0) + 1
         var chunk = Data(), n = 0
         func flush() throws {
             let name = String(format: "%012d-%@-%d.jsonl", seq, category.rawValue, n)
             try chunk.write(to: directory.appending(path: name),
                             options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try Data(String(seq).utf8).write(to: seqURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             seq += 1
             chunk = Data()
             n = 0
@@ -59,6 +61,14 @@ public struct Outbox: Sendable {
         }
         if n > 0 { try flush() }
         return records.count
+    }
+
+    /// 用过的最大序号（`outbox/seq`）。
+    var seqURL: URL { directory.appending(path: "seq") }
+
+    func lastSeq() throws -> Int {
+        guard FileManager.default.fileExists(atPath: seqURL.path) else { return 0 }
+        return Int(String(decoding: try Data(contentsOf: seqURL), as: UTF8.self))!
     }
 
     /// 等着送的，按序号排。
@@ -88,9 +98,9 @@ public struct Outbox: Sendable {
         try Data(contentsOf: entry.url).split(separator: 0x0A).map { Data($0) }
     }
 
-    /// Mac 收下了：删掉。
+    /// Mac 收下了：删掉。已经不在的跳过（传的时候录音在手机上删了，它的记录先删掉了）。
     public func remove(_ entries: [Entry]) throws {
-        for e in entries { try FileManager.default.removeItem(at: e.url) }
+        for e in entries where FileManager.default.fileExists(atPath: e.url.path) { try FileManager.default.removeItem(at: e.url) }
     }
 
     /// Mac 拒收：挪到隔离区。

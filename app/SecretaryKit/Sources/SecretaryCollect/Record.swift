@@ -107,14 +107,17 @@ extension Date {
 public enum CollectError: Error, Sendable, Hashable {
     /// 手机锁着：健康数据要解锁后才读得到（iOS 的规矩）。书签不动，解锁后接着读。
     case locked
+    /// 录下来是 0 字节（录音器一开始就失败了）：不存、不传。
+    case emptyRecording
 
     public var message: String {
         switch self {
         case .locked: "手机锁着，健康数据要解锁后才读得到，解锁后接着读。"
+        case .emptyRecording: "这段录音是空的（0 字节），没有存。"
         }
     }
 
-    static func message(_ error: any Error) -> String {
+    public static func message(_ error: any Error) -> String {
         (error as? CollectError)?.message ?? SecretaryError.message(error)
     }
 }

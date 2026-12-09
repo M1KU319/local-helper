@@ -147,13 +147,14 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 口述备忘（`iphone:voice`，`voice.memo`，秘书 App 里自己的录音页录的）：
 
 - `ext_id`：这条备忘在手机上的编号（小写 UUID）。`t_event_ms` 开始录的时刻，`t_event_end_ms` 停下的时刻，`tz_offset_min` 录的时候的时区。
-- `payload`：`duration_s`（录了多少秒，可以带小数）；`transcript`（手机上转出来的文字，可以没有）。
-- `blobs`：一项，`{"sha256":"<录音的指纹>","role":"original","mime":"audio/mp4","name":"<ext_id>.m4a"}`。录音是 m4a（AAC，单声道）。文件先传好再送记录：秘书 App 经入口分块传（[秘书接口.md](秘书接口.md) 第 3.7 节），别的采集端用上面第 2 节的 `PUT /v1/blobs/sha256:<指纹>`。
+- `payload`：`duration_s`（录了多少秒，从文件里读，可以带小数）；`stop`（怎么停下的：`user` 按了停止、`interrupted` 被打断后系统没让接着录、`limit` 录满 4 小时、`failed` 录音器出错、`recovered` 没正常收尾，下次打开 App 时找回的）；`transcript`（手机上转出来的文字，可以没有）。
+- `blobs`：一项，`{"sha256":"<录音的指纹>","role":"original","mime":"audio/aac","name":"<ext_id>.aac"}`。录音是 ADTS 的 AAC（`.aac`，单声道，44.1 kHz，64 kbps）：一帧一帧自带帧头，录到一半 App 被杀也读得出来（m4a 停下时才写样本表，没收尾就整段读不了）。文件先传好再送记录：秘书 App 经入口分块传（[秘书接口.md](秘书接口.md) 第 3.7 节），别的采集端用上面第 2 节的 `PUT /v1/blobs/sha256:<指纹>`。
 - 手机上删掉的送一条 `gone`（同一个 `ext_id`，`payload` 是空的，不带 `blobs`）。
-- 有 `transcript` 的按它的字进检索（关键词和按意思）；没有的先不进检索，录音照存。Mac 上把录音转成文字以后再做。
+- 有 `transcript` 的按它的字进检索（关键词和按意思）。
+- 不管有没有 `transcript`，录音都在 Mac 上转成文字（[语音转文字.md](语音转文字.md)，投影器 `voice_transcripts`）：存在表 `voice_transcripts`（各段的起止秒数和字、全文），文字另成一条进检索和向量（`kind` 是 `voice.transcript`，`seq` 是这条备忘），`/v1/records/{seq}` 带 `transcript`。认录音按种类和 `role`（`original`），不看 `mime`、扩展名：ffmpeg 解得开就行（m4a、ADTS 的 `.aac`、CAF 里的 PCM 都测过）。
 
 ```json
-{"source":"iphone:voice","kind":"voice.memo","ext_id":"5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c","t_event_ms":1796810400000,"t_event_end_ms":1796810400600,"tz_offset_min":0,"t_captured_ms":1796810405000,"payload":{"duration_s":0.6},"blobs":[{"sha256":"968381111b74…","role":"original","mime":"audio/mp4","name":"5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c.m4a"}]}
+{"source":"iphone:voice","kind":"voice.memo","ext_id":"5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c","t_event_ms":1796810400000,"t_event_end_ms":1796810400600,"tz_offset_min":0,"t_captured_ms":1796810405000,"payload":{"duration_s":0.6,"stop":"user"},"blobs":[{"sha256":"968381111b74…","role":"original","mime":"audio/aac","name":"5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c.aac"}]}
 ```
 
 ### Mac 屏幕（由 Mac 上的 Screenpipe 搬运器产生）

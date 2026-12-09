@@ -7,6 +7,7 @@ import SecretaryCollect
 /// 设置 → 采集（只有 iPhone）：每类一行，权限、记了多少、发件箱还剩多少、上次送到 Mac 的时间。
 struct CollectView: View {
     @Environment(CollectHub.self) private var hub
+    @Environment(\.scenePhase) private var phase
     @State private var failure: String?
     @State private var sending = false
 
@@ -53,8 +54,9 @@ struct CollectView: View {
         .modifier(ScrollForScreenshot(proxy: proxy, id: "send"))
         }
         .navigationTitle("采集")
-        .task {
-            while !Task.isCancelled {
+        // 在前台时每 2 秒刷新一次；退到后台就停。
+        .task(id: phase) {
+            while phase == .active, !Task.isCancelled {
                 await hub.refresh()
                 try? await Task.sleep(for: .seconds(2))
             }

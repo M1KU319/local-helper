@@ -245,15 +245,19 @@ public actor Collector {
         return true
     }
 
+    /// 记下的点。最后一行是追加写的，写到一半被杀就不完整：跳过这一行（前面的行都是完整的）。
     static func journal(_ url: URL) throws -> [LocationPoint] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        return try Data(contentsOf: url).split(separator: 0x0A).map { try JSONDecoder().decode(LocationPoint.self, from: Data($0)) }
+        var lines = try Data(contentsOf: url).split(separator: 0x0A)
+        if let last = lines.last, (try? JSONDecoder().decode(LocationPoint.self, from: Data(last))) == nil { lines.removeLast() }
+        return try lines.map { try JSONDecoder().decode(LocationPoint.self, from: Data($0)) }
     }
 
     // MARK: - 送
 
     /// 把发件箱送到 Mac：按序号凑成一批（不超过 `maxBatchBytes`），一批一个请求，收下了才删。
-    /// Mac 拒收（422）的挪到隔离区；别的错（连不上、没配对、Mac 还没有这个接口）留着下次再送。
+    /// 录音的记录一条一批、排在别的类前面（录音先到；被拒时只隔离这一条）。
+    /// Mac 拒收（422 这类重试也没用的）的挪到隔离区；别的错（连不上、没配对、500）留着下次再送。
     public func upload() async {
         guard !uploading else { return }
         uploading = true
@@ -265,17 +269,22 @@ public actor Collector {
                 let all = try outbox.entries()
                 guard !all.isEmpty else { break }
                 var batch: [Outbox.Entry] = [], bytes = 0
-                for e in all {
-                    if !batch.isEmpty, bytes + e.bytes > uploader.maxBatchBytes { break }
-                    batch.append(e)
-                    bytes += e.bytes
+                if let voiceEntry = all.first(where: { $0.category == .voice }) {
+                    batch = [voiceEntry]
+                } else {
+                    for e in all {
+                        if !batch.isEmpty, bytes + e.bytes > uploader.maxBatchBytes { break }
+                        batch.append(e)
+                        bytes += e.bytes
+                    }
                 }
                 let records = try batch.flatMap { try outbox.records(in: $0) }
                 let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
-                // 引用的文件（录音）先传好（接口 3.7）。有一个文件放进了隔离区、或者录音刚被删掉：重新凑这一批。
+                // 先记下“送出过”：传的时候在手机上删掉，也会补一条 gone。
+                markAttempted(decoded)
+                // 引用的文件（录音）先传好（接口 3.7）。文件进了隔离区、或者录音刚被删掉：重新凑这一批。
                 let files = Set(decoded.flatMap { $0.blobs ?? [] }.map(\.sha256)).sorted()
                 if !files.isEmpty, try await !sendFiles(files) { continue }
-                markAttempted(decoded)
                 do {
                     _ = try await uploader.upload(records)
                     try outbox.remove(batch)
@@ -283,9 +292,15 @@ public actor Collector {
                     for c in Set(batch.map(\.category)) { state.uploadedMs[c.rawValue] = t }
                     state.uploadError = nil
                     try delivered(decoded, at: t)
-                } catch SecretaryError.api(status: 422, code: _, detail: let detail, turn: _) {
-                    try outbox.quarantine(batch)
-                    state.uploadError = "Mac 不收 \(records.count) 条，放进了隔离区：\(detail)"
+                } catch SecretaryError.api(status: let status, code: _, detail: let detail, turn: _)
+                            where [400, 413, 422].contains(status) {
+                    // 这一批 Mac 永远收不了。录音的那一批只有一条：只隔离这一条录音。
+                    if let memo = decoded.first(where: { $0.kind == "voice.memo" && $0.gone != true }) {
+                        try quarantine(memo.extID, detail)
+                    } else {
+                        try outbox.quarantine(batch)
+                        state.uploadError = "Mac 不收 \(records.count) 条，放进了隔离区：\(detail)"
+                    }
                 } catch SecretaryError.missingBlobs(let missing) {
                     // 文件 Mac 那边没了（传完 7 天才送记录，或者本人删过）：重传，再送这一批。
                     _ = try await sendFiles(missing)
@@ -302,14 +317,19 @@ public actor Collector {
     // MARK: - 口述备忘
 
     /// 录完一条：文件改名放进 `voice/`，边读边算指纹，写进清单和发件箱（引用这个文件的 `voice.memo`）。
+    /// `durationS` 不给就从文件里读。0 字节的不收（文件删掉，抛 `.emptyRecording`）。
     @discardableResult
-    public func addVoiceMemo(id: String, file: URL, startMs: Int, endMs: Int, durationS: Double,
-                             stop: VoiceMemo.Stop? = nil) throws -> VoiceMemo {
+    public func addVoiceMemo(id: String, file: URL, startMs: Int, endMs: Int, durationS: Double? = nil,
+                             stop: VoiceMemo.Stop = .user) throws -> VoiceMemo {
         let target = voice.fileURL(id)
         if file != target { try FileManager.default.moveItem(at: file, to: target) }
         try FileManager.default.setAttributes([.protectionKey: Outbox.protection], ofItemAtPath: target.path)
         let (sha, size) = try VoiceStore.fingerprint(target)
-        let memo = VoiceMemo(id: id, startMs: startMs, endMs: endMs, durationS: durationS,
+        guard size > 0 else {
+            try FileManager.default.removeItem(at: target)
+            throw CollectError.emptyRecording
+        }
+        let memo = VoiceMemo(id: id, startMs: startMs, endMs: endMs, durationS: durationS ?? VoiceStore.duration(target),
                              tzOffsetMin: tzOffsetMin(atMs: startMs, in: timeZone), sha256: sha, size: size, stop: stop)
         memos.append(memo)
         try voice.save(memos)
@@ -318,11 +338,16 @@ public actor Collector {
         return memo
     }
 
-    /// 删一条还没被 Mac 收下的：文件、清单里那一行、发件箱里的记录都删掉，不再传。
-    /// 记录送出去过（回答丢了，Mac 可能已经收下）：再送一条 `gone`。
+    /// 删一条。已经传到 Mac 的：只删清单里这一行（要彻底删在 Mac 上做）。
+    /// 还没被 Mac 收下的：文件、清单里那一行、发件箱和隔离区里的记录都删掉，不再传；
+    /// 记录送出去过（正在传、或者回答丢了，Mac 可能已经收下）：再送一条 `gone`。
     public func deleteVoiceMemo(_ id: String) throws {
-        guard let i = memos.firstIndex(where: { $0.id == id }), memos[i].state != .uploaded else { return }
+        guard let i = memos.firstIndex(where: { $0.id == id }) else { return }
         let memo = memos.remove(at: i)
+        guard memo.state != .uploaded else {
+            try voice.save(memos)
+            return
+        }
         for entry in try outbox.entries() + outbox.quarantined() where entry.category == .voice {
             let ids = try outbox.records(in: entry).map { try JSONDecoder().decode(CollectRecord.self, from: $0).extID }
             if ids == [id] { try FileManager.default.removeItem(at: entry.url) }
@@ -383,7 +408,8 @@ public actor Collector {
                 update(memo.sha256) { $0.hashRetried = true }
                 offset = 0
                 continue
-            } catch SecretaryError.api(status: 413, code: _, detail: let detail, turn: _) {
+            } catch SecretaryError.api(status: let status, code: _, detail: let detail, turn: _) where status == 400 || status == 413 {
+                // 太大、格式不对：重试也没用，只隔离这一条。
                 try quarantine(memo.id, detail)
                 return false
             }
@@ -394,7 +420,8 @@ public actor Collector {
             case .stored, .exists:
                 update(memo.sha256) { $0.sentBytes = $0.size }
                 try voice.save(memos)
-                return true
+                // 最后一块在路上时手机上删掉了：记录不送了（已经补了 gone）。
+                return memos.contains { $0.id == memo.id && $0.state == .pending }
             }
             try voice.save(memos)
             if let chunkPause { try await Task.sleep(for: chunkPause) }
@@ -407,16 +434,49 @@ public actor Collector {
         for i in memos.indices where memos[i].sha256 == sha { change(&memos[i]) }
     }
 
-    /// 录音和引用它的记录都挪进隔离区，等人看。
+    /// 录音和引用它的记录都挪进隔离区，等人看；发件箱接着送别的。列表里这一行写“没传上去”和原因。
     private func quarantine(_ id: String, _ why: String) throws {
         for entry in try outbox.entries() where entry.category == .voice {
             let ids = try outbox.records(in: entry).map { try JSONDecoder().decode(CollectRecord.self, from: $0).extID }
             if ids.contains(id) { try outbox.quarantine([entry]) }
         }
-        for i in memos.indices where memos[i].id == id { memos[i].state = .quarantined }
+        for i in memos.indices where memos[i].id == id {
+            memos[i].state = .quarantined
+            memos[i].problem = "Mac 不收：\(why)"
+        }
         try voice.save(memos)
         state.uploadError = "有一条录音 Mac 不收，放进了隔离区：\(why)"
         try save()
+    }
+
+    /// 打开 App 时找回上次没收尾的录音（App 被划掉、崩了、被系统杀掉，或者存进清单前就没了）：
+    /// `voice/` 里不在清单里的录音文件收进清单、照传，时长从文件里算，停下的原因记“找回的”；
+    /// 清单里待传、文件还在、但发件箱里没有它的记录的，补上记录。0 字节的文件删掉。返回找回几条。
+    @discardableResult
+    public func recoverVoice() throws -> Int {
+        var found = 0
+        for file in try voice.audioFiles() where file.unfinished || !memos.contains(where: { $0.id == file.id }) {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.url.path)
+            guard (attributes[.size] as! Int) > 0 else {
+                try FileManager.default.removeItem(at: file.url)
+                continue
+            }
+            let id = memos.contains { $0.id == file.id } ? UUID().uuidString.lowercased() : file.id
+            try addVoiceMemo(id: id, file: file.url, startMs: (attributes[.creationDate] as! Date).ms,
+                             endMs: (attributes[.modificationDate] as! Date).ms, stop: .recovered)
+            found += 1
+        }
+        var queued = Set<String>()
+        for entry in try outbox.entries() + outbox.quarantined() where entry.category == .voice {
+            for line in try outbox.records(in: entry) { queued.insert(try JSONDecoder().decode(CollectRecord.self, from: line).extID) }
+        }
+        for memo in memos where memo.state == .pending && !queued.contains(memo.id)
+            && FileManager.default.fileExists(atPath: voice.fileURL(memo.id).path) {
+            try add([memo.record(capturedMs: now())], .voice)
+            found += 1
+        }
+        try save()
+        return found
     }
 
     /// 记录要送出去了：之后在手机上删掉，要补一条 gone。
@@ -466,11 +526,13 @@ public actor Collector {
         }
     }
 
-    public func status() async -> CollectStatus {
+    /// `knownAuth`：权限不再问一遍，用这些（录音页每秒刷新一次，不用每次问健康库）。
+    public func status(knownAuth: [CollectCategory: CollectAuth]? = nil) async -> CollectStatus {
         let pending = (try? outbox.entries()) ?? []
         var categories: [CollectCategory: CategoryStatus] = [:]
         for c in CollectCategory.allCases {
-            categories[c] = CategoryStatus(auth: await authorization(c), recorded: state.recorded[c.rawValue] ?? 0,
+            let auth = if let known = knownAuth?[c] { known } else { await authorization(c) }
+            categories[c] = CategoryStatus(auth: auth, recorded: state.recorded[c.rawValue] ?? 0,
                                            pending: pending.filter { $0.category == c }.reduce(0) { $0 + $1.count },
                                            uploadedMs: state.uploadedMs[c.rawValue], error: state.errors[c.rawValue])
         }

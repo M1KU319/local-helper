@@ -8,6 +8,7 @@ public struct SettingsView: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
     @Environment(CollectHub.self) private var collect: CollectHub?
+    @Environment(\.collectFailure) private var collectFailure
     #endif
     @State private var confirmForget = false
     @State private var failure: String?
@@ -51,6 +52,11 @@ public struct SettingsView: View {
             }
 
             #if os(iOS)
+            if let collectFailure {
+                Section("采集") {
+                    Text(collectFailure).foregroundStyle(.orange)
+                }
+            }
             if let collect {
                 Section {
                     NavigationLink(value: Router.SettingsPage.collect) {

@@ -149,3 +149,8 @@ struct ScrollForScreenshot<ID: Hashable & Sendable>: ViewModifier {
         }
     }
 }
+
+public extension EnvironmentValues {
+    /// 采集打不开时的那句话（iPhone）。
+    @Entry var collectFailure: String? = nil
+}

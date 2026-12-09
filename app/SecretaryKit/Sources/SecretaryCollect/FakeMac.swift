@@ -40,6 +40,10 @@ public actor FakeMac: BatchUploader {
     var dropFilesBeforeNextBatch = false
     /// 比这大的文件回 413。
     var maxFileBytes = 268_435_456
+    /// 带这种记录的一批回 422。
+    var rejectKind: String?
+    /// 传块回 400（格式不对）。
+    var badChunks = false
     public private(set) var mode = Mode.accept
     /// 每条的各个版本，按收到的顺序。
     public private(set) var versions: [Key: [CollectRecord]] = [:]
@@ -83,6 +87,16 @@ public actor FakeMac: BatchUploader {
         maxFileBytes = bytes
     }
 
+    /// 测试用：带这种记录的一批回 422。
+    public func reject(kind: String?) {
+        rejectKind = kind
+    }
+
+    /// 测试用：传块回 400。
+    public func refuseChunks(_ on: Bool) {
+        badChunks = on
+    }
+
     // MARK: - 文件（接口 3.7）
 
     public func held(_ sha256: [String]) async throws -> BlobsHeld {
@@ -103,6 +117,7 @@ public actor FakeMac: BatchUploader {
             partial[sha256] = nil
             return .exists
         }
+        guard !badChunks else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
         guard chunk.size <= maxFileBytes, chunk.data.count <= maxChunkBytes else {
             throw SecretaryError.api(status: 413, code: "too_large", detail: "文件超过 256 MiB，或一块超过 512 KiB", turn: nil)
         }
@@ -147,6 +162,9 @@ public actor FakeMac: BatchUploader {
         let bytes = records.reduce(records.count - 1) { $0 + $1.count }
         guard bytes <= maxBatchBytes else { throw SecretaryError.appBug(status: 413) }
         let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
+        if let rejectKind, decoded.contains(where: { $0.kind == rejectKind }) {
+            throw SecretaryError.api(status: 422, code: "bad_batch", detail: "第 1 行：编的格式不对", turn: nil)
+        }
         if dropFilesBeforeNextBatch {
             files = [:]
             dropFilesBeforeNextBatch = false

@@ -36,7 +36,7 @@ extension CollectHub {
         return hub
     }
 
-    /// 编的录音（文件里是随机的字节，不能放）：两条传到 Mac，一条大的传了两块就断网，一条待传。
+    /// 编的录音（文件里是随机的字节，不能放）：两条传到 Mac，一条 Mac 不收，一条大的传了两块就断网，一条待传。
     func demoMemos(_ mac: FakeMac, now: Int) async throws {
         let minute = 60_000
         func add(_ size: Int, minutesAgo: Int, seconds: Double) async throws {
@@ -49,6 +49,10 @@ extension CollectHub {
         try await add(41_000, minutesAgo: 26 * 60, seconds: 5.1)
         try await add(230_000, minutesAgo: 5 * 60, seconds: 28.7)
         await collector.upload()
+        await mac.refuseChunks(true)
+        try await add(9_000, minutesAgo: 90, seconds: 1.2)
+        await collector.upload()
+        await mac.refuseChunks(false)
         await mac.goOffline(afterPuts: 2)
         try await add(2_400_000, minutesAgo: 40, seconds: 300)
         try await add(52_000, minutesAgo: 3, seconds: 6.4)

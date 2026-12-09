@@ -13,6 +13,8 @@ public actor FakeHealth: HealthSource {
     /// 下一次读时手机锁着。
     var locked = false
     public private(set) var reads = 0
+    /// 问了几次权限（录音页刷新时不该问）。
+    public private(set) var authCalls = 0
 
     public init(types: [String], auth: CollectAuth = .asked, samples: [HealthSample] = []) {
         self.types = types
@@ -31,7 +33,10 @@ public actor FakeHealth: HealthSource {
         log[type, default: []].append(.delete(uuid))
     }
 
-    public func authorization() -> CollectAuth { auth }
+    public func authorization() -> CollectAuth {
+        authCalls += 1
+        return auth
+    }
 
     public func requestAuthorization() {
         if auth == .notAsked { auth = .asked }

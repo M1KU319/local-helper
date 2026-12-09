@@ -36,8 +36,8 @@ struct VoiceTests {
         #expect(await mac.chunks.map(\.offset) == [0, 1000, 2000])
         #expect(await mac.files[m.sha256]?.count == 2500)
         let r = try #require(await mac.current[key(.voice, "voice.memo", "a1")])
-        #expect(r.blobs == [BlobRef(sha256: m.sha256, mime: "audio/mp4", name: "a1.m4a")])
-        #expect(r.payload["duration_s"] == 4 && r.tEventEndMs == t0 + 4000 && r.tzOffsetMin == 0)
+        #expect(r.blobs == [BlobRef(sha256: m.sha256, mime: "audio/aac", name: "a1.aac")])
+        #expect(r.payload == ["duration_s": 4, "stop": "user"] && r.tEventEndMs == t0 + 4000 && r.tzOffsetMin == 0)
         let after = try #require(await memo(c, "a1"))
         #expect(after.state == .uploaded && after.sentBytes == 2500)
         #expect(!FileManager.default.fileExists(atPath: c.voice.fileURL("a1").path))
@@ -171,10 +171,26 @@ struct UploadVectorTests {
         var issues: [String] = []
 
         /// 例子里 App 平常不走的几步跳过：重启后再问一次、传完再问一次、传过的再 PUT。
+        /// 例子（后台的文件）是按 m4a 写的；App 的录音改成了 ADTS（`audio/aac`、`.aac`），记录里多了 `payload.stop`：
+        /// 这几处换成 App 的再比，别的一个字节不差。
         init(vector: Data) throws {
-            let v = try JSONSerialization.jsonObject(with: vector) as! [String: Any]
+            let text = String(decoding: vector, as: UTF8.self)
+                .replacingOccurrences(of: "audio/mp4", with: "audio/aac").replacingOccurrences(of: ".m4a\"", with: ".aac\"")
+            let v = try JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any]
             steps = (v["steps"] as! [[String: Any]]).filter { step in
                 !["（或者", "再问：", "已经有了的文件"].contains { (step["note"] as! String).hasPrefix($0) }
+            }.map { step in
+                var step = step, request = step["request"] as! [String: Any], body = request["body"] as! [String: Any]
+                guard var records = body["records"] as? [[String: Any]] else { return step }
+                for i in records.indices {
+                    var payload = records[i]["payload"] as! [String: Any]
+                    payload["stop"] = "user"
+                    records[i]["payload"] = payload
+                }
+                body["records"] = records
+                request["body"] = body
+                step["request"] = request
+                return step
             }
             maxChunkBytes = v["chunk"] as! Int
         }

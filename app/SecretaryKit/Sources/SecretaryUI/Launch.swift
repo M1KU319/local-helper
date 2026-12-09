@@ -70,6 +70,8 @@ public struct Launched {
     public let notifications: NotificationRouter
     /// iPhone 上的采集（Mac 上没有）。App 的 `init` 里调 `start()`。
     public let collect: CollectHub?
+    /// 采集打不开（读本机的数据文件出错）：设置和录音页上说一句，App 照常能聊天。
+    public var collectFailure: String?
     let screen: String?
     let fake: FakeSecretaryClient?
 }
@@ -93,7 +95,7 @@ public struct Launched {
 /// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
 /// - `-LHTab reminders|settings|collect|voice`：切到提醒、设置、设置里的“采集”，或录音页。
-/// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 m4a 当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
+/// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 `.aac`（ADTS）当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
 ///   `-LHVoiceDelete newest`：删掉最新一条还没传的录音。
 @MainActor
 public enum Launch {
@@ -116,11 +118,19 @@ public enum Launch {
                 if model.notifications { SystemHooks.announce(message, conversationTitle: title) }
             }
             let collect: CollectHub? = nil
+            let collectFailure: String? = nil
             #else
             let pause = defaults.object(forKey: "LHUploadPause").map { _ in Duration.milliseconds(Int(defaults.double(forKey: "LHUploadPause") * 1000)) }
-            let collect: CollectHub? = try! CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
+            var collect: CollectHub?, collectFailure: String?
+            do {
+                collect = try CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
+                collect?.recorder.notify = { VoiceText.notify($0) }
+            } catch {
+                collectFailure = "采集打不开：\(CollectError.message(error))"
+            }
             #endif
-            return Launched(model: model, router: router, notifications: notifications, collect: collect, screen: nil, fake: nil)
+            return Launched(model: model, router: router, notifications: notifications, collect: collect,
+                            collectFailure: collectFailure, screen: nil, fake: nil)
         }
 
         let store = try! FileStore(directory: URL.applicationSupportDirectory.appending(path: "Secretary-demo"))
@@ -150,8 +160,8 @@ public enum Launch {
         #else
         let collect: CollectHub? = nil
         #endif
-        return Launched(model: model, router: router, notifications: notifications, collect: collect, screen: screen ?? "",
-                        fake: fake)
+        return Launched(model: model, router: router, notifications: notifications, collect: collect, collectFailure: nil,
+                        screen: screen ?? "", fake: fake)
     }
 
     /// 启动后：按启动参数配对、提问，或者把界面摆到那一页。
@@ -202,7 +212,7 @@ public enum Launch {
                 router.openConversation(id)
             }
             #if os(iOS)
-            // 模拟器里不录真的声音：把现成的 m4a 当成刚录完的（-LHVoiceFile 文件，可以给几次）。
+            // 模拟器里不录真的声音：把现成的 `.aac`（ADTS）当成刚录完的（-LHVoiceFile 文件，可以给几次）。
             if let collect = app.collect {
                 // -LHVoiceDelete newest：删掉最新一条还没传到 Mac 的录音（不点屏幕上的确认框）。
                 if arg("-LHVoiceDelete") == "newest" {
