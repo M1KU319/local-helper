@@ -93,7 +93,7 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 | `local-helper.secretary` | 秘书 App 的入口，127.0.0.1:8091（见 [秘书后台.md](秘书后台.md)） | `data/logs/secretary.log` |
 
 - 看一个任务的状态：`launchctl print gui/$(id -u)/local-helper.api | grep -E 'state|pid|last exit'`
-- 停一个 / 再启动：`launchctl bootout gui/$(id -u)/local-helper.api`，`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local-helper.api.plist`
+- 停一个 / 再启动：`launchctl bootout gui/$(id -u)/local-helper.api`，`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local-helper.api.plist`。停完要等它注销了再启动（`launchctl print gui/$(id -u)/local-helper.api` 报找不到），起早了报 `Bootstrap failed: 5`。
 - 改了代码后重启一个：`launchctl kickstart -k gui/$(id -u)/local-helper.api`
 - 这几个任务都直接启动 Python，由 python-dotenv（随 `uvicorn[standard]` 装上）读 `.env`，不经过 shell：
   项目在“桌面”文件夹里，系统不让 launchd 启动的 `/bin/sh` 读桌面；Python 在这台 Mac 上已经有“桌面文件夹”权限。
@@ -215,6 +215,16 @@ Mac 睡眠时，服务器也跟着停。
 
 常驻任务（launchd 起的 Python）连局域网里的机器，要过系统的“本地网络”权限：系统设置 → 隐私与安全性 → 本地网络 → Python，要开着。
 
-- 权限开着也有一段空窗：重启 projector 或 api 之后大约 10 分钟内连不上，日志里是 `No route to host`；之后自己恢复，后台的活会自己重试。2026-12-09 实测：00:54:06 重启，01:04:10 恢复。12-08 23:30 第一次弹框那回也是约 10 分钟。
+权限开着也会断，和重启服务无关（2026-12-09 查系统日志，当天四次都对得上）：
+
+- 怎么断的：系统收到“有 App 安装或更新”的通知（编译秘书 App 也算）后，重新查一遍各个程序的身份；从这一刻起，内核把常驻 Python 发往 Windows 那台的连接丢掉，日志里是 `No route to host`。
+- 怎么好的：下一次网络变化，管这个权限的系统服务重启，就通了。网络多久变一次不定：12-09 四次分别断了 32、48、31、60 分钟，合计 171 分钟；网络一直不变就一直不通。
+- 每次丢连接时，系统给这个 Python 查出两个身份：签名里的 `Python-…` 和程序包的 `org.python.python`；允许的那一条记在后一个名下。推测是身份对不上造成的，没有证实。
 - 同一个 Python 从终端里起不受影响，所以用 `curl` 或终端里的脚本测得通，不代表常驻任务已经通了。看 `data/logs/projector.log`。
-- 超过 15 分钟还不通，才去看那个开关。
+- 后台的活会自己重试；断着的时候问秘书会报本地模型连不上。根治的办法在 [待办.md](待办.md)。
+
+看内核今天丢了几次连接：
+
+```bash
+/usr/bin/log show --last 2h --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "tcp drop outgoing"' | grep -c ':8080'
+```

@@ -121,4 +121,4 @@ python -m pytest -q
 - 语音转文字的模型（Qwen3-ASR-0.6B int8 + Silero VAD，共 972 MB）在 `data/models/`，不进 git；sherpa-onnx 2.0.3 装在 `.venv` 里。装法和四个文件的摘要见 [docs/语音转文字.md](docs/语音转文字.md)。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
 - 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。
-- 常驻任务连 Windows 那台要过系统的“本地网络”权限（系统设置 → 隐私与安全性 → 本地网络 → Python，已允许）。重启 projector 或 api 后大约 10 分钟内连不上，日志里报 `No route to host`，之后自己恢复，不用处理（12-09 实测正好 10 分钟）。从终端里起的 Python 不受影响。
+- 常驻任务连 Windows 那台要过系统的“本地网络”权限（系统设置 → 隐私与安全性 → 本地网络 → Python，已允许）。这个权限开着也会断，和重启无关（12-09 查系统日志）：系统里有 App 安装、更新的通知之后（编译秘书 App 也算），常驻的 Python 发往 Windows 那台的连接被内核丢掉，日志里报 `No route to host`，到下一次网络变化才恢复；12-09 四次共 171 分钟。后台的活会自己重试，不用处理；经过和根治的办法见 [docs/mac.md](docs/mac.md) 和待办。从终端里起的 Python 不受影响。只换代码不升建表时，用 `launchctl kickstart -k` 重启；用 `bootout` 停的，等它注销了再 `bootstrap`。
