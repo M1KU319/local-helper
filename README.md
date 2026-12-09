@@ -144,12 +144,12 @@ python -m pytest -q
 - 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把 Screenpipe 库里用户的数据搬进总账：帧、压好的 MP4 段、界面元素、界面事件、它从 Claude 窗口里解析出的对话消息。屏幕上出现过的字和对话消息能搜到，每一帧的图能从 MP4 里取回（`/v1/frames/{seq}/image`）。Screenpipe 那边只留 7 天，`python -m collectors.screenpipe check` 逐表对账。
 - 看图描述在真跑：每个屏幕片段一条，Windows 上的 Qwen 原版档看截图写；这台模型优先给 local-helper 用，有活就唤醒或切到原版，做完不卸载。上线时 41 段用了 5 分 13 秒（含唤醒 68 秒），见 [docs/screen-capture.md](docs/screen-capture.md)。
 - 每小时、每天的总结在真跑（2026-12-09 起）：同一台模型、同一个后台线程，按本地时间切，`/v1/summaries`、检索、秘书工具、每天一个日记文件 `docs/总结/YYYY-MM-DD.md`。
-  口述备忘转出的文字也进总结（代码和测试做完了，跟着语音转文字一起上线）：只有备忘的小时也总结，从备忘来的句子用「口述：」开头，日记里列出几点录了多长。
+  口述备忘转出的文字也进总结：只有备忘的小时也总结，从备忘来的句子用「口述：」开头，日记里列出几点录了多长。
   改了总结的提示词就跑 `scripts/summary_eval.py`（真 Qwen 原版档，例子是编的：屏幕加备忘、只有备忘、没有备忘），见 [docs/screen-capture.md](docs/screen-capture.md)。
 - 秘书在真跑：Qwen Code 通过 5 个只读工具（`local_helper/mcp_server.py`，登记在 `qwen-mcp.json`，只给 Qwen Code，Claude Code 不带）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
 - 秘书网关：代码和测试做完了（本机查资料 → Qwen 挑资料、改写、列实体 → 换成代号、发出前最后一查 → 云端大模型回答 → 边收边换回真名，每一轮留底在总账；`POST /v1/gateway/ask`、`GET /v1/gateway/turns`、`local-helper ask`、`local-helper preview`）。2026-12-09 按复查补了规范化、折叠匹配、正则、密钥规则表（gitleaks）、网址、换回只在链接外；本机的 Qwen 已在真数据上跑到发出前一步；云端还没接（等 key），见 [docs/秘书网关.md](docs/秘书网关.md)。
 - 秘书 App 的入口：常驻在 127.0.0.1:8091（launchd `local-helper.secretary`）。加密层过了 RFC 9458 附录 A、分块 OHTTP 草案 08 附录 A 的例子和两份测试向量（Python 生成的、Swift 生成的）；参考客户端对着常驻的入口走过配对、hello、同步、发消息（没配云端 key，回 503）。推送只对着假的 APNs 走过（等 `.p8`），隧道还没接，见 [docs/秘书后台.md](docs/秘书后台.md)。
-- 语音转文字：代码和测试做完了，模型装好了（sherpa-onnx 2.0.3 + Qwen3-ASR-0.6B int8 + Silero VAD，全在这台 Mac 上跑）。编的音频一分钟约 6 秒转完、内存峰值 2–3 GB、中文字错率 1.1%；正式库上还没跑（等建表 017、重启投影器），见 [docs/语音转文字.md](docs/语音转文字.md)。
+- 语音转文字：2026-12-09 装到正式环境，模型装好了（sherpa-onnx 2.0.3 + Qwen3-ASR-0.6B int8 + Silero VAD，全在这台 Mac 上跑）。编的音频一分钟约 6 秒转完、内存峰值 2–3 GB、中文字错率 1.1%；正式库上还没跑（等建表 017、重启投影器），见 [docs/语音转文字.md](docs/语音转文字.md)。
 - 向量模型：Ollama 0.40.21 + `qwen3-embedding:0.6b`（1024 维）。`embed-check` 小测验 4/4，每秒约 4,700 字，见 [docs/local-embedding.md](docs/local-embedding.md)。
 
 还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：
