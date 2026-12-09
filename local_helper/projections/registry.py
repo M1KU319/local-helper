@@ -12,7 +12,7 @@ from ..erase import EraseRulesProjector
 from . import Projector
 from .chat import ChatProjector
 from .describe import ScreenDescriptionsProjector
-from .events import JsonLdEventsProjector
+from .events import CalendarEventsProjector, JsonLdEventsProjector
 from .gateway_codes import GatewayCodesProjector
 from .screen import ScreenSegmentsProjector
 from .screen_video import ScreenVideoProjector
@@ -29,6 +29,7 @@ REGISTRY: list[Projector] = [
     ScreenSummariesProjector(),
     SearchProjector(),
     JsonLdEventsProjector(),
+    CalendarEventsProjector(),
     GatewayCodesProjector(),
     ChatProjector(),
     VectorProjector(),

@@ -24,7 +24,7 @@ import time
 import uuid
 from datetime import datetime
 
-from ..gateway import error_text
+from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_ASKED, REMINDER, ledger, when
 
@@ -111,9 +111,11 @@ def settle(items: list[dict], text: str, now: datetime) -> tuple[list[tuple[dict
 
 
 class Screen:
-    def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int):
-        """app：入口（server.Entrance）。t_ms、tz：消息到达的时刻和时区，时间按它们算。"""
+    def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None):
+        """app：入口（server.Entrance）。t_ms、tz：消息到达的时刻和时区，时间按它们算。message_id：你发的那句
+        （这个对话或这一句被彻底删了就不写，见 Entrance.write）。"""
         self.app, self.conv, self.turn, self.text, self.tz, self.t_ms = app, conversation, turn, text, tz, t_ms
+        self.message_id = message_id
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         with app.pool.connection() as conn:
@@ -142,6 +144,8 @@ class Screen:
     def run(self) -> None:
         try:
             self._run()
+        except Erased:                               # 对话（或这一句）刚好被彻底删了：什么都不写
+            self.lines = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
             self.lines = [NOT_CHECKED]
             self.app.job_error("asked", "筛提醒", e)
@@ -185,6 +189,7 @@ class Screen:
             self.lines = [NOT_CHECKED]
         rec["local_note"] = "\n".join(self.lines) or None
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-        app.write([*recs, ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", rec, ledger.now_ms())])
+        app.write([*recs, ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", rec, ledger.now_ms())],
+                  conv=self.conv, message_id=self.message_id)
         if failed is not None:
             raise failed

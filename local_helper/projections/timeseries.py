@@ -6,6 +6,7 @@
   3. {"value": 62, "type": "heart_rate"}          单个数值 → 序列名 = series 或 kind.type 或 kind
   4. {"lat": 31.2, "lon": 121.5}                  坐标点 → 序列名 = series 或 kind
 "key" 是维度（比如 App 标识）；其余简单字段进 attrs。
+来源那边删掉了（gone，比如手机上删掉的健康样本、锻炼路线的一段）：这条记录以前的点清掉。
 """
 
 from __future__ import annotations
@@ -65,15 +66,16 @@ def points_of(rec: dict) -> Iterator[tuple]:
 
 class TimeseriesProjector(Projector):
     name = "timeseries"
-    version = 1
+    version = 2              # 2：gone 的记录清掉以前的点
     tables = ("ts_points",)
 
     def __init__(self) -> None:
         self._rows: list[tuple] = []
 
     def wants(self, rec: dict) -> bool:
+        """gone 的那一版没有数值也要：框架按它清掉这条记录以前的点（不投它）。"""
         p = rec["payload"] or {}
-        return any(k in p for k in _TRIGGERS)
+        return rec["gone"] or any(k in p for k in _TRIGGERS)
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         self.flush(cur)

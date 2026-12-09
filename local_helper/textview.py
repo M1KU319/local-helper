@@ -127,6 +127,11 @@ def text_of(rec: dict, get_blob: Callable[[str], bytes]) -> tuple[str, str] | No
     for k in ("app", "sender", "from", "to", "merchant", "place"):
         if isinstance(payload.get(k), str) and payload[k]:
             parts.append(f"{k}: {payload[k]}")
+    if rec["kind"] == "calendar.event":           # 手机日历：参与人、组织者的名字在嵌套的对象里
+        for label, people in (("组织者", [payload.get("organizer")]), ("参与人", payload.get("attendees") or [])):
+            names = [x["name"] for x in people if isinstance(x, dict) and isinstance(x.get("name"), str) and x["name"]]
+            if names:
+                parts.append(f"{label}：{'、'.join(dict.fromkeys(names))}")
     if not title and not parts:
         return None
     return title, "\n".join(parts)[:MAX_BODY_CHARS]

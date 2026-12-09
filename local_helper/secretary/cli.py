@@ -105,7 +105,7 @@ def push_test(pool, s: Settings, *, wait: float = 20.0, out=sys.stdout) -> int:
     shown, ok, deadline = 0, set(), time.monotonic() + wait
     while time.monotonic() < deadline and ok != set(targets):
         with pool.connection() as conn:
-            rows = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s"
+            rows = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
                                 " AND payload->>'message_id' = %s ORDER BY seq", (SOURCE, PUSH_SENT, mid)).fetchall()
         for r in rows[shown:]:
             p = r["payload"]
@@ -163,7 +163,8 @@ def beat(pool, *, wait: float = 300.0, out=sys.stdout) -> int:
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         with pool.connection() as conn:
-            r = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s",
+            r = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
+                             " AND erased_by IS NULL",
                              (SOURCE, AUDIT_BEAT, bid)).fetchone()
         if r:
             print(beat_text(r["payload"]), file=out)

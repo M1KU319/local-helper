@@ -41,6 +41,14 @@ POST /v1/pair
 3. **用系统的后台传输（background URLSession）发，一批一个请求。**
 4. **发件箱文件的保护级别设成“开机后解锁过一次即可读”**，否则锁屏时被系统唤醒读不出文件。
 
+### 经加密层上传（秘书 App）
+
+秘书 App 在外面只够得到秘书入口（`/lh`），健康、位置、运动、日历走那一层的 `POST /v1/batches`（[秘书接口.md](秘书接口.md) 第 3.6 节），不走上面三步：
+
+- 一批是 `{"records":[…]}`，每条就是第 3 节的一行，每条带 `t_captured_ms`。没有批次头（书签留在手机上），不带文件。只收 `iphone:` 开头的来源。
+- 回 `200` `{"records","new","refused"}`：删掉这一批（`refused` 同上表）。回 `422` `bad_batch`：不要重试，挪进隔离区。外层 `401`：停止上传，提示重新配对。别的（外层错误、`500`、连不上、超时）：留在发件箱，下次再送。
+- 第 3 条规矩改成：一批一个请求，在 App 醒着的时候发普通请求，不用系统的后台传输（加密层的请求要当场签名、当场解开回答）。第 1、2、4 条照旧。
+
 ## 3. 一批记录的格式
 
 每行一个 JSON 对象。第一行是批次头，其余每行一条记录。
@@ -59,7 +67,7 @@ POST /v1/pair
 | `t_event_end_ms` | 否 | 结束时间（一段睡眠、一次到访） |
 | `tz_offset_min` | 否 | 当地时区与 UTC 相差的分钟数（北京是 480） |
 | `t_captured_ms` | 否 | App 读到它的时间。不填用批次头的 `created_ms` |
-| `gone` | 否 | 来源那边删除了这条时填 `true`。服务器只是记一笔，不会真的删（本人要真删用 `local-helper erase`，见 [删除.md](删除.md)） |
+| `gone` | 否 | 来源那边删除了这条时填 `true`，`payload` 可以只剩认它要的几项。总账里只是追加一版，不会真的删（本人要真删用 `local-helper erase`，见 [删除.md](删除.md)）；时间序列、事件、检索里这条以前的东西清掉 |
 | `payload` | 否 | 来源给的字段，原样放。上限 512 KB，更大的东西作为文件上传 |
 | `blobs` | 否 | 引用的文件：`[{"sha256": "…", "role": "original", "mime": "image/png", "name": "IMG_1.png"}]` |
 
@@ -95,14 +103,18 @@ MP4 段（`screen.video`）里有删掉的帧：收，那几帧换成黑帧，`f
 
 | 数据 | source | kind | ext_id | payload |
 |---|---|---|---|---|
-| 健康采样 | `iphone:health` | `health.sample` | HealthKit 的 UUID | `type`、`value`、`unit`、`device` |
-| 睡眠、锻炼 | `iphone:health` | `health.sleep`、`health.workout` | UUID | `type`、`value`（分钟或千卡）；起止时间用 `t_event_ms` 和 `t_event_end_ms` |
-| 连续定位 | `iphone:location` | `location.track` | 块的起始时间 | `samples`，每个点带 `lat`、`lon`、`accuracy_m`、`speed`、`altitude` |
-| 到访地点 | `iphone:location` | `location.visit` | 到达时间 | `lat`、`lon`、`accuracy_m`；离开时间用 `t_event_end_ms` |
+| 健康采样 | `iphone:health` | `health.sample` | HealthKit 的 UUID | `type`、`value`、`unit`、`identifier`（HealthKit 的类型名），HealthKitReporter 给的其余字段原样（`harmonized`、`device`……） |
+| 睡眠 | `iphone:health` | `health.sleep` | UUID | `type` 是阶段（`in_bed`、`asleep`、`awake`、`asleep_core`、`asleep_deep`、`asleep_rem`），`value` 分钟，`unit` 是 `min`；起止时间用 `t_event_ms` 和 `t_event_end_ms` |
+| 锻炼 | `iphone:health` | `health.workout` | UUID | `type` 是运动种类（`walking`……），`value` 分钟（不算暂停），`unit` 是 `min`；起止同上 |
+| 锻炼路线 | `iphone:health` | `health.route` | `<路线的 UUID>\|<这一段第一个点的毫秒>` | `type` 是 `workout_route`，`route` 是路线的 UUID，`samples` 最多 600 个点（字段同连续定位）。一条路线拆成几段，每段一条记录 |
+| 连续定位 | `iphone:location` | `location.track` | 块里第一个点的毫秒 | `samples`，每个点带 `t_ms`、`lat`、`lon`、`accuracy_m`、`altitude`、`vertical_accuracy_m`、`speed`、`course`，有的话还有 `speed_accuracy`、`course_accuracy`、`floor`、`simulated`（系统说这个点是模拟的） |
+| 到访地点 | `iphone:location` | `location.visit` | 到达的毫秒；不知道什么时候到的写 `d<离开的毫秒>` | `lat`、`lon`、`accuracy_m`、`arrival_ms`、`departure_ms`；离开时间也写在 `t_event_end_ms`。离开以后再送一版 |
 | 屏幕使用（每小时每个 App） | `iphone:usage` | `usage.app` | `小时\|App 标识` | `key` = App 标识，`metrics` = `seconds`、`pickups`、`notifications` |
 | 网站使用 | `iphone:usage` | `usage.web` | `小时\|域名` | `key` = 域名，`metrics` = `seconds` |
 | App 打开、关闭 | `iphone:usage` | `usage.event` | 不填 | `key` = App 名，`type` = `open` 或 `close`，`value` = 1 |
-| 运动状态 | `iphone:motion` | `motion.activity` | 开始时间 | `type` = `walking` 等，`value` = 置信度 |
+| 运动状态 | `iphone:motion` | `motion.activity` | 开始的毫秒 | `type` 是最具体的一个状态（`automotive` > `cycling` > `running` > `walking` > `stationary` > `unknown`），`value` 是置信度（0–2），`confidence`（`low` / `medium` / `high`），六个状态各一个 `true` / `false` |
+
+手机上删掉的：健康样本送一条 `gone`（同一个 UUID，`payload` 只有 `type`、`identifier`；HealthKit 不说它原来是什么时候的，`t_event_ms` 写发现删除的时间）；锻炼路线按每一段自己的 `ext_id` 各送一条 `gone`。时间序列里这条（这一段）的点清掉。
 
 ### 文字 → 全文检索和向量存储
 
@@ -117,11 +129,19 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 | 新来的短信 | `iphone:messages` | `message` | `sender`、`text` | |
 | 分享进来的东西 | `iphone:share` | `share` | `title`、`url`、`text`、`app` | 分享的文件 |
 | 口述备忘 | `iphone:voice` | `voice.memo` | `transcript`（可以没有）、`duration_s` | 录音 |
-| 日历 | `iphone:calendar` | `calendar.event` | `title`、`place`、`note`、`calendar` | |
+| 日历 | `iphone:calendar` | `calendar.event` | 见下 | |
 | 通讯录 | `iphone:contacts` | `contact` | `name`、`phones`、`emails`、`org` | |
 | 付款 | `iphone:wallet` | `transaction` | `merchant`、`value`（金额）、`currency`、`card` | |
 | 手动记一笔 | `iphone:manual` | `note` | `text` | |
 | 邮件 | `mail:<地址>` | `email` | 由服务器上的采集器产生 | 整封邮件的原始字节 |
+
+日历（`iphone:calendar`，`calendar.event`）：
+
+- `ext_id`：不重复的日程是日程的编号；重复的日程每次一条，`<日程的编号>|<这一次原定开始的毫秒>`（改到别的时间也不变）。起止用 `t_event_ms`、`t_event_end_ms`；`tz_offset_min` 按日程自己的时区，全天的、不带时区的不填。
+- `payload`：`title`、`place`、`note`、`calendar`、`calendar_id`、`account`、`all_day`、`status`（`none` / `confirmed` / `tentative` / `canceled`）、`availability`、`event_id`、`occurrence_ms`、`detached`（从重复的日程里单独改过的那一次）；有的话还有 `external_id`、`url`、`time_zone`、`created_ms`、`modified_ms`、`organizer`、`attendees`、`recurrence`、`alarms`、`place_lat`、`place_lon`。
+- 人（`organizer`、`attendees` 的每一项）：`name`、`url`（多半是 `mailto:`）、`status`、`role`、`type`、`me`（是不是机主）。
+- 每次全扫，只送新的和改了的；删掉的送一条 `gone`（`payload` 是空的）。没有改动就不送，`local-helper status` 过 24 小时把这个来源标成 stale，不要紧。
+- 进检索（关键词和按意思：标题、地点、备注，加组织者、参与人的名字）和事件表 `events`，一个日程一行，`type` 是 `calendar`，`extractor` 是 `events_calendar`，`data` 是 payload 原样，`identifiers` 是 `event_id`、`external_id` 和 `ext_id`；改了换掉，`gone` 清掉。锻炼、到访不进 `events`，在时间序列里。
 
 ### Mac 屏幕（由 Mac 上的 Screenpipe 搬运器产生）
 

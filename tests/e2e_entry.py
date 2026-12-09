@@ -32,8 +32,14 @@
      “每天早晚8点提醒我量血压”建两条（每天 08:00、每天 20:00）。
      跳过下一次（App 上单独的按钮）：PATCH /v1/reminders/{id} 带 {"skip":"next"}；再点一次“完成”不会跳过（见 docs/秘书接口.md 3.4）。
 手机采集（docs/秘书接口.md 第 3.6 节，App 经加密层 POST /v1/batches 送来）：
-  python tests/e2e_entry.py collected               联调库里收到了什么：按来源、种类数条数；再把时间序列、事件、检索这三个
-                                                    投影器跑到最新，打出各投影出多少
+  python tests/e2e_entry.py collected               联调库里收到了什么：按来源、种类数条数；再把时间序列、事件（邮件的、
+                                                    日历的）、检索这几个投影器跑到最新，打出各投影出多少。日历进事件，
+                                                    锻炼、到访不进；删掉的（gone）时间序列里的点清掉
+彻底删除（docs/删除.md；App 看同步后本机那一份没了、往已删的对话里发消息回 410 erased，见 docs/秘书接口.md 3.2、3.5）：
+  python tests/e2e_entry.py erase                   列出联调库里的对话：编号、建的时间、几轮（不打标题）
+  python tests/e2e_entry.py erase 对话编号          彻底删这个对话：走真的删除代码（和 local-helper erase conversation --id
+                                                    … --execute 一样），只对联调库。打出删了几条。之后 App 同步会收到一条
+                                                    type 是 erased 的条目；“秘书”对话的编号是 inbox
 
   - beat 不看时段；跟进和清单的消息合起来每天最多 3 条（名额满了 beat 会打出来）；同一个问题的 job_failed 一天只报一次。
     要从头再来：Ctrl-C 后重新起（库和临时目录都重建）。
@@ -315,7 +321,8 @@ def check(arg: str) -> None:
 
 def collected() -> None:
     """联调库里手机送来的（来源 iphone:…）：每个来源、种类几条记录（几个编号、几个版本、几条删掉的）；
-    时间序列、事件、检索里各投影出多少。只跑这三个投影器（联调入口自己只跑 chat），不接向量模型、看图模型。"""
+    时间序列、事件、检索里各投影出多少。只跑这几个投影器（联调入口自己只跑 chat），不接向量模型、看图模型。
+    只打条数：App 装在真手机上时送来的是真的日历、健康数据。"""
     from local_helper.blobstore import make_blobstore
     from local_helper.projections import Ctx, run_all
     from local_helper.projections.registry import REGISTRY
@@ -323,7 +330,8 @@ def collected() -> None:
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
     try:
-        run_all(pool, Ctx(blobs=make_blobstore(s)), [p for p in REGISTRY if p.name in ("timeseries", "events_jsonld", "search")])
+        run_all(pool, Ctx(blobs=make_blobstore(s)),
+                [p for p in REGISTRY if p.name in ("timeseries", "events_jsonld", "events_calendar", "search")])
         with pool.connection() as conn:
             def show(title: str, sql: str) -> None:
                 rows = conn.execute(sql).fetchall()
@@ -337,11 +345,40 @@ def collected() -> None:
                  " AS gone FROM records WHERE source_id LIKE 'iphone:%' GROUP BY 1, 2 ORDER BY 1, 2")
             show("时间序列（序列、点数）：", "SELECT series, count(*) FROM ts_points WHERE source_id LIKE 'iphone:%'"
                  " GROUP BY 1 ORDER BY 1")
-            show("事件（种类、条数）：", "SELECT type, count(*) FROM events WHERE source_id LIKE 'iphone:%' GROUP BY 1 ORDER BY 1")
+            show("事件（种类、条数、有参与人的）：", "SELECT type, count(*), count(*) FILTER (WHERE data ? 'attendees')"
+                 " FROM events WHERE source_id LIKE 'iphone:%' GROUP BY 1 ORDER BY 1")
             show("检索（种类、记录数）：", "SELECT kind, count(DISTINCT ext_id) FROM search_docs WHERE source_id LIKE 'iphone:%'"
                  " GROUP BY 1 ORDER BY 1")
     finally:
         pool.close()
+
+
+def erase_conversation(conv: str | None) -> None:
+    """彻底删联调库里的一个秘书对话：真的删除代码（erase.execute），库是联调库（DSN 写死在这个文件里）。
+    不给编号：列出对话（不打标题：App 在真手机上联调时，对话是人打的字）。"""
+    from local_helper import erase
+    from local_helper.blobstore import make_blobstore
+
+    s = Settings.from_env()
+    if s.dsn != DSN:
+        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
+    pool = make_pool(s.dsn, max_size=2)
+    try:
+        if conv is None:
+            with pool.connection() as conn:
+                rows = conn.execute("SELECT c.conversation_id, c.created_at, count(t.turn) AS turns FROM chat_conversations c"
+                                    " LEFT JOIN chat_turns t USING (conversation_id) GROUP BY 1, 2 ORDER BY 2").fetchall()
+            for r in rows:
+                print(f"{r['conversation_id']}  {r['created_at'].astimezone():%m-%d %H:%M:%S}  {r['turns']} 轮")
+            print("（没有对话）" if not rows else "彻底删一个：python tests/e2e_entry.py erase 对话编号")
+            return
+        rep = erase.execute(pool, make_blobstore(s), erase.Scope(conversation=conv), by="联调（tests/e2e_entry.py erase）",
+                            screenpipe=None, max_bytes=s.max_batch_bytes)
+    finally:
+        pool.close()
+    print(erase.text(rep))
+    if rep["seq"] is None:
+        print("没有这个对话（或已经删过了）")
 
 
 if __name__ == "__main__":
@@ -352,6 +389,8 @@ if __name__ == "__main__":
         print(pair_line())
     elif args == ["collected"]:
         collected()
+    elif args[:1] == ["erase"] and len(args) <= 2:
+        erase_conversation(args[1] if len(args) == 2 else None)
     elif args[:1] == ["due"] and len(args) <= 2:
         due(args[1] if len(args) == 2 else None)
     elif args[:1] == ["check"] and len(args) == 2:

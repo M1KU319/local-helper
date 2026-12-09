@@ -31,7 +31,10 @@ class ChatProjector(Projector):
             "SELECT 1 FROM devices WHERE device_id = %s AND sign_pub IS NOT NULL", (rec["device_id"],)).fetchone())
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
+        """按完整的身份清：删除记录（ledger.erase）清空的每条记录都会走到这里，不看 wants，别的来源的同名种类不能误清。"""
         kind, ext_id = rec["kind"], rec["ext_id"]
+        if rec["source_id"] != (GW_SOURCE if kind == TURN else SOURCE):
+            return
         if kind == CONVERSATION:
             cur.execute("DELETE FROM chat_conversations WHERE conversation_id = %s", (ext_id,))
         elif kind == MESSAGE:

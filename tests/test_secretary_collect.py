@@ -55,25 +55,63 @@ def batch() -> list[dict]:
 def test_upload_a_batch(lh, env):
     c = lh.client()
     got = c.upload(batch())
-    assert got == {"records": 8, "new": 8}
+    assert got == {"records": 8, "new": 8, "refused": 0}
     rows = env.scalar("SELECT json_agg(json_build_object('s', source_id, 'k', kind, 'd', device_id) ORDER BY seq)"
                       " FROM records WHERE source_id LIKE 'iphone:%%'")
     assert len(rows) == 8 and {r["d"] for r in rows} == {c.device_id}           # 记在这台 App 设备名下
     assert env.scalar("SELECT count(*) FROM sources WHERE source_id LIKE 'iphone:%%'") == 4
     # 重送同一批：一条也不新；拆开、换顺序再送：按 (source, kind, ext_id) 和内容认，也不新
-    assert c.upload(batch()) == {"records": 8, "new": 0}
-    assert c.upload(batch()[::-1][:3]) == {"records": 3, "new": 0}
-    # 删掉了（gone）、改了：追加一版
-    assert c.upload([rec("iphone:health", "health.sample", "H-1", {"type": "heart_rate", "identifier": "x"},
-                         gone=True)]) == {"records": 1, "new": 1}
-    # 进了时间序列、检索（现有的投影器，不改它们）
+    assert c.upload(batch()) == {"records": 8, "new": 0, "refused": 0}
+    assert c.upload(batch()[::-1][:3]) == {"records": 3, "new": 0, "refused": 0}
+    # 进了时间序列、检索、事件
     env.project()
     series = {r["series"] for r in env.scalar("SELECT json_agg(DISTINCT jsonb_build_object('series', series))"
                                               " FROM ts_points WHERE source_id LIKE 'iphone:%%'")}
-    assert {"health.sleep.asleep_core", "health.workout.walking", "health.route", "location.track", "location.visit",
-            "motion.activity.walking"} <= series
+    assert {"health.sample.heart_rate", "health.sleep.asleep_core", "health.workout.walking", "health.route",
+            "location.track", "location.visit", "motion.activity.walking"} <= series
     assert env.scalar("SELECT count(*) FROM ts_points WHERE series = 'location.track'") == 10
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = 'calendar.event'") >= 1
+    # 删掉了（gone）：追加一版，时间序列里它以前的点清掉。锻炼路线按每一段自己的编号送
+    gone = [rec("iphone:health", "health.sample", "H-1", {"type": "heart_rate", "identifier": "x"}, gone=True),
+            rec("iphone:health", "health.route", f"H-3|{T}", {"type": "workout_route", "route": "H-3"}, gone=True)]
+    assert c.upload(gone) == {"records": 2, "new": 2, "refused": 0}
+    env.project()
+    assert env.scalar("SELECT count(*) FROM ts_points WHERE series IN ('health.sample.heart_rate', 'health.route')") == 0
+    assert env.scalar("SELECT count(*) FROM ts_points WHERE series = 'location.track'") == 10      # 别的不动
+
+
+def test_calendar_goes_into_events_and_search(lh, env):
+    """日历：一个日程一行进 events（type calendar），参与人、组织者的名字搜得到；改了换掉，删了（gone）清掉。
+    锻炼、到访不进 events。"""
+    c = lh.client()
+    ev = rec("iphone:calendar", "calendar.event", "E-1|0",
+             {"title": "牙医复查", "place": "大英博物馆门口", "note": "带上预约单", "calendar": "个人", "all_day": False,
+              "event_id": "E-1", "external_id": "X-1", "status": "confirmed",
+              "organizer": {"name": "李护士", "url": "mailto:nurse@example.com", "me": False},
+              "attendees": [{"name": "王医生", "status": "accepted", "me": False}, {"name": "", "me": True}],
+              "alarms": [{"before_s": -900}]},
+             t_event_end_ms=T + 3_600_000)
+    assert c.upload(batch()[:7] + [ev]) == {"records": 8, "new": 8, "refused": 0}
+    env.project()
+    (row,) = env.scalar("SELECT json_agg(x) FROM (SELECT type, title, identifiers, data, extract(epoch FROM t_start) * 1000"
+                        " AS s, extract(epoch FROM t_end) * 1000 AS e, extractor FROM events) x")
+    assert (row["type"], row["title"], row["s"], row["e"], row["extractor"]) == (
+        "calendar", "牙医复查", T, T + 3_600_000, "events_calendar")
+    assert row["identifiers"] == ["E-1", "X-1", "E-1|0"]
+    assert row["data"]["place"] == "大英博物馆门口" and row["data"]["attendees"][0]["name"] == "王医生"
+    for who in ("王医生", "李护士"):                                  # 参与人、组织者
+        hits = env.r.get("/v1/search", q=who, mode="keyword")["results"]
+        assert [h["kind"] for h in hits] == ["calendar.event"]
+    # 改了：换掉；删了：清掉
+    moved = {**ev, "t_event_ms": T + 86_400_000, "t_event_end_ms": T + 90_000_000, "t_captured_ms": T + 120_000}
+    c.upload([moved])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM events") == 1
+    assert env.scalar("SELECT extract(epoch FROM t_start) * 1000 FROM events") == T + 86_400_000
+    c.upload([{**ev, "payload": {"event_id": "E-1"}, "gone": True, "t_captured_ms": T + 180_000}])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM events") == 0
+    assert env.r.get("/v1/search", q="王医生", mode="keyword")["results"] == []
 
 
 @pytest.mark.parametrize("bad, why", [
@@ -104,13 +142,13 @@ def test_body_shape_and_size(lh, env):
         with pytest.raises(ApiError) as e:
             c.call("POST", "/v1/batches", body)
         assert (e.value.status, e.value.body["error"]) == (422, "bad_batch")
-    assert c.upload([]) == {"records": 0, "new": 0}
+    assert c.upload([]) == {"records": 0, "new": 0, "refused": 0}
     # App 一批最多 1,000,000 字节的记录：加上信封、补齐和外层的头还在 1 MiB 以内，收
     note = "字" * 165_000                                           # 一个汉字 3 字节：一条约 495 KB
     big = [rec("iphone:calendar", "calendar.event", f"B-{i}", {"title": "长", "note": note}) for i in range(2)]
     size = sum(len(json.dumps(r, ensure_ascii=False, separators=(",", ":")).encode()) for r in big)
     assert 980_000 < size <= 1_000_000
-    assert c.upload(big) == {"records": 2, "new": 2}
+    assert c.upload(big) == {"records": 2, "new": 2, "refused": 0}
     # 超过外层的 1 MiB：外层 413（没加密，入口读不完正文），App 不该发这么大的
     with pytest.raises(OuterError) as e:
         c.upload(big + [rec("iphone:calendar", "calendar.event", "B-3", {"note": "字" * 30_000})])
@@ -124,8 +162,8 @@ def test_what_the_app_really_sends(lh, env):
     body = json.loads(v["upload_body"])
     c = lh.client()
     n = len(body["records"])
-    assert c.call("POST", "/v1/batches", body) == {"records": n, "new": n}
-    assert c.call("POST", "/v1/batches", body) == {"records": n, "new": 0}
+    assert c.call("POST", "/v1/batches", body) == {"records": n, "new": n, "refused": 0}
+    assert c.call("POST", "/v1/batches", body) == {"records": n, "new": 0, "refused": 0}
     env.project()
     kinds = {r["k"] for r in env.scalar("SELECT json_agg(DISTINCT jsonb_build_object('k', kind)) FROM search_docs"
                                         " WHERE source_id LIKE 'iphone:%%'")}

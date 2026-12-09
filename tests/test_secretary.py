@@ -53,6 +53,8 @@ class FakeLocal:
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
+        self.keywords: list[str] = []       # “定下怎么查”时给的关键词
+        self.hold: tuple[str, object] | None = None   # （提示词里的一句，threading.Event）：问到它时先等这个 Event
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -61,8 +63,10 @@ class FakeLocal:
             return httpx.Response(200, json={"loaded": True})
         text = json.loads(request.content)["messages"][0]["content"][-1]["text"]
         self.prompts.append(text)
+        if self.hold and self.hold[0] in text:
+            self.hold[1].wait(5)
         if "定下怎么查" in text:
-            ans = {"keywords": [], "from": None, "to": None, "remind": self.remind}
+            ans = {"keywords": self.keywords, "from": None, "to": None, "remind": self.remind}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],

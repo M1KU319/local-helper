@@ -110,6 +110,10 @@ class Refused(BadAnswer):
     """本地模型给的东西不能发：照抄原文、外发太长。算本地模型的错（local_model）。"""
 
 
+class Erased(Exception):
+    """这一轮所在的对话（或这一轮本身）回答到一半被彻底删了（erase.py，docs/删除.md）：停下，什么都不再写。"""
+
+
 def new_conversation() -> str:
     return secrets.token_hex(6)
 
@@ -123,6 +127,8 @@ def error_code(e: BaseException) -> str:
     """哪一头的错，和 docs/秘书接口.md 第 3.3 节的代号一样。"""
     if isinstance(e, Cancelled):
         return "cancelled"
+    if isinstance(e, Erased):
+        return "erased"
     if isinstance(e, (ModelUnavailable, BadAnswer)):
         return "local_model"
     return "cloud" if isinstance(e, CloudError) else "internal"
@@ -373,15 +379,22 @@ class Gateway:
         self.device_id = device_id
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def _write(self, ext_id: str, t_event: datetime, payload: dict) -> int:
-        """写进总账（和采集端上传走同一个入口，记在网关自己的设备名下）。同一轮再写一次是这条记录的新版本。返回记录编号。"""
+    def _write(self, ext_id: str, t_event: datetime, payload: dict, gone: Callable | None = None) -> int | None:
+        """写进总账（和采集端上传走同一个入口，记在网关自己的设备名下）。同一轮再写一次是这条记录的新版本。返回记录编号。
+        这一轮已经彻底删了（erase.py）：不写，返回 None。gone(conn)：调用方另外认的“删了”（入口：这个对话、这一轮你发的那句
+        被删了）；和写在同一个事务里、拿着收件的锁查，删除命令也拿这把锁，查完到写进去之间删不进来。
+        拒收（tombstones：这一轮的身份被删过）也算删了。"""
         line = {"source": SOURCE, "kind": TURN, "ext_id": ext_id, "t_event_ms": int(t_event.timestamp() * 1000),
                 "t_captured_ms": int(time.time() * 1000),
                 "tz_offset_min": int(t_event.astimezone().utcoffset().total_seconds() // 60), "payload": payload}
         raw = (json.dumps(line, ensure_ascii=False) + "\n").encode()
-        with self.pool.connection() as conn:
-            return ingest.append_batch(conn, self.ctx.blobs, DEVICE, ingest.sha256_hex(raw), raw, self.max_batch_bytes,
-                                       local=True)["seqs"][0]
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            if gone and gone(conn):
+                return None
+            seqs = ingest.append_batch(conn, self.ctx.blobs, DEVICE, ingest.sha256_hex(raw), raw, self.max_batch_bytes,
+                                       local=True)["seqs"]
+        return seqs[0] if seqs else None
 
     def look(self, question: str, t_event: datetime, rec: dict, clock: _Clock | None = None, *,
              done: list[dict] | None = None, abort: Abort | None = None,
@@ -477,8 +490,9 @@ class Gateway:
                 return stop.value[1]
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
-            on_plan: Callable[[dict], None] | None = None, note: Callable[[], str | None] | None = None
-            ) -> Iterator[dict]:
+            on_plan: Callable[[dict], None] | None = None, note: Callable[[], str | None] | None = None,
+            gone: Callable | None = None) -> Iterator[dict]:
+        """gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。"""
         t_event, clock = self.clock(), _Clock()
         ext_id = f"{conversation}/{turn}"
         rec: dict = {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None,
@@ -491,7 +505,8 @@ class Gateway:
             book, messages = yield from self._prepare(conversation, turn, question, rec, clock, t_event,
                                                       abort, on_plan, note)
             rec.update(status="sent", cloud_called=True)              # 写下这一版之后紧接着就发
-            self._write(ext_id, t_event, rec)
+            if self._write(ext_id, t_event, rec, gone) is None:
+                raise Erased(ext_id)
             clock.mark("write")
             _check(abort)
 
@@ -515,15 +530,20 @@ class Gateway:
             rec["usage"]["cloud"] = usage or None
             rec.update(status="done", answer_raw="".join(raw), answer="".join(answer), unknown_codes=back.unknown,
                        codes_in_links=back.in_links)
-            seq = self._write(ext_id, t_event, rec)
+            seq = self._write(ext_id, t_event, rec, gone)
+            if seq is None:
+                raise Erased(ext_id)
         except (GeneratorExit, Exception) as e:   # GeneratorExit：调用方不要了（8090 那边连接断了）
             clock.total()
+            if isinstance(e, Erased):                # 删了：什么都不再写
+                raise
             stopped = isinstance(e, (GeneratorExit, Cancelled)) or bool(abort and abort.fired)   # 断开连接引起的错也算停止
             rec.update(status="failed", error="cancelled" if stopped else error_text(e),
                        error_code="cancelled" if stopped else error_code(e), cloud_called=state["called"])
             if raw:                                  # 云端已经答了一半：答到哪儿也留着
                 rec.update(answer_raw="".join(raw), answer="".join(answer))
-            self._write(ext_id, t_event, rec)
+            if self._write(ext_id, t_event, rec, gone) is None and not isinstance(e, GeneratorExit):
+                raise Erased(ext_id) from e
             if stopped and not isinstance(e, (GeneratorExit, Cancelled)):
                 raise Cancelled("cancelled") from e
             raise

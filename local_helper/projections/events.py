@@ -6,6 +6,8 @@
 
 以后的提取器（kitinerary、模型）各写各的投影器，往同一张 events 表里写，
 用 extractor 一栏区分。
+
+第二种：手机日历（CalendarEventsProjector）。秘书 App 采的 calendar.event 一个日程一行，type 是 calendar。
 """
 
 from __future__ import annotations
@@ -132,3 +134,32 @@ class JsonLdEventsProjector(Projector):
                  ev["identifiers"], Jsonb(ev["data"]), head["source_id"], head["kind"],
                  head["ext_id"], head["seq"], self.name, self.version),
             )
+
+
+class CalendarEventsProjector(Projector):
+    """手机日历（来源 iphone:…，种类 calendar.event，秘书 App 采的，docs/protocol.md 第 4 节）→ events：一个日程一行。
+    type 是 calendar；起止是记录的 t_event、t_event_end；标题是 title；identifiers 是日历自己的编号（event_id、external_id）
+    和记录的 ext_id；data 是 App 送来的 payload 原样（地点、备注、参与人、组织者、全天、状态、重复规则、提醒……）。
+    改了的换掉，删掉的（gone）清掉。锻炼、到访不进 events（它们在时间序列里）。"""
+    name = "events_calendar"
+    version = 1
+
+    def wants(self, rec: dict) -> bool:
+        return rec["kind"] == "calendar.event" and rec["source_id"].startswith("iphone:")
+
+    def reset(self, cur: Cursor, ctx: Ctx) -> None:
+        cur.execute("DELETE FROM events WHERE extractor = %s", (self.name,))
+
+    def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
+        cur.execute("DELETE FROM events WHERE extractor = %s AND source_id = %s AND kind = %s AND ext_id = %s",
+                    (self.name, rec["source_id"], rec["kind"], rec["ext_id"]))
+
+    def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
+        p = head["payload"]
+        ids = [str(x) for x in (p.get("event_id"), p.get("external_id"), head["ext_id"]) if x]
+        cur.execute(
+            "INSERT INTO events (type, t_start, t_end, title, identifiers, data, source_id, kind, ext_id, record_seq,"
+            " extractor, extractor_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            ("calendar", head["t_event"], head["t_event_end"], p.get("title") or None, list(dict.fromkeys(ids)),
+             Jsonb(p), head["source_id"], head["kind"], head["ext_id"], head["seq"],
+             self.name, self.version))

@@ -105,7 +105,7 @@ def left(app, now: datetime) -> int:
     """今天（本地日）还能发几条跟进和清单的消息。"""
     with app.pool.connection() as conn:
         used = conn.execute(
-            "SELECT count(*) AS n FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+            "SELECT count(*) AS n FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->>'reason' IN ('followup', 'heartbeat') AND t_event >= %s AND t_event < %s",
             (SOURCE, PROACTIVE, SERVER, day_start(now), day_start(now) + timedelta(days=1))).fetchone()["n"]
     return max(0, DAILY - used)
@@ -140,7 +140,7 @@ def load_checklist(path: Path) -> list[Item]:
 
 def last_checked(conn, item: Item) -> datetime | None:
     return conn.execute("SELECT max(t_event) AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-                        " AND payload->>'item_id' = %s AND payload->>'error' IS NULL",
+                        " AND erased_by IS NULL AND payload->>'item_id' = %s AND payload->>'error' IS NULL",
                         (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()["t"]
 
 
@@ -159,7 +159,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         with app.pool.connection() as conn:
             said = conn.execute(
                 "SELECT t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-                " AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
+                " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
             ).fetchall()
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": CHECK.format(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(since.astimezone()),
@@ -252,7 +252,7 @@ class Health:
                                                 "看 errors，日志在 projector.log。")
             for r in conn.execute(
                     "SELECT DISTINCT ON (ext_id) payload FROM records WHERE source_id = %s AND kind = %s AND t_event >= %s"
-                    " ORDER BY ext_id, seq DESC", (SOURCE, PUSH_SENT, since)):
+                    " AND erased_by IS NULL ORDER BY ext_id, seq DESC", (SOURCE, PUSH_SENT, since)):   # 删掉的版本内容是空的
                 p, st = r["payload"], r["payload"]["status"]
                 if st is None or (400 <= st < 500 and st != 429):
                     why = f"Apple 回 {st} {p['reason'] or ''}".strip() if st else "连不上 Apple 的推送服务"

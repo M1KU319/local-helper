@@ -15,10 +15,12 @@ from psycopg import Connection
 
 from .. import ingest
 from ..blobstore import BlobStore
+from ..ingest import ERASE
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from . import CONVERSATION, GATEWAY, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
+ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
 SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
 
 
@@ -130,16 +132,42 @@ def reminder_obj(r: dict) -> dict:
 
 # ───────────── 同步（第 3.2 节）─────────────
 
-# 彻底删掉的（erase.py）不给：内容已经清空。App 那边已经同步过去的不会跟着消失
-_SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s, %s) AND r.erased_by IS NULL AND ("
+# 彻底删掉的（erase.py）不给：内容已经清空。删除记录（ledger.erase）在它自己的位置上给一条 erased（第 3.2 节），
+# App 照着把本机那一份删掉
+_SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s, %s, %s) AND r.erased_by IS NULL AND ("
          f" (r.source_id = %s AND r.kind = ANY(%s) AND {TRUSTED_SQL})"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
-         "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s)))"
+         "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s AND c.erased_by IS NULL))"
+         " OR (r.source_id = %s AND r.kind = %s))"
          " ORDER BY r.seq LIMIT %s")
 
 
-def _items(r: dict, questions: dict) -> list[dict]:
+def erased_items(conn: Connection, r: dict) -> list[dict]:
+    """一条删除记录 → 一条 erased 同步条目（seq 是删除记录的）：它清空的 App 这层的东西，App 删掉本机那一份。
+    秘书的记录只按身份删（整个对话，或 --turns 从某一轮起，erase.py），所有版本一起删、以后再送来也拒收，
+    所以列出来的就是没了。一条都不涉及 App 的删除：没有条目。"""
+    gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": []}
+    for x in conn.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by = %s AND"
+                          " ((source_id = %s AND kind = ANY(%s)) OR (source_id = %s AND kind = %s)) ORDER BY 1, 2, 3",
+                          (r["seq"], SOURCE, list(SYNC_KINDS), GW_SOURCE, TURN)):
+        kind, ext_id = x["kind"], x["ext_id"]
+        if kind == CONVERSATION:
+            gone["conversations"].append(ext_id)
+        elif kind == REMINDER:
+            gone["reminders"].append(ext_id)
+        elif kind == TURN:
+            conv, turn = ext_id.rsplit("/", 1)
+            gone["turns"].append({"conversation_id": conv, "turn": int(turn)})
+            gone["messages"].append(ext_id)                  # 这一轮的回答（编号是「对话/轮次」）
+        else:
+            gone["messages"].append(ext_id)
+    return [{"seq": r["seq"], "type": "erased", "erased": gone}] if any(gone.values()) else []
+
+
+def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
     seq, kind = r["seq"], r["kind"]
+    if kind == ERASE:
+        return erased_items(conn, r)
     if kind == CONVERSATION:
         return [{"seq": seq, "type": "conversation", "conversation": conversation_obj(r)}]
     if kind in (MESSAGE, PROACTIVE):
@@ -158,20 +186,20 @@ def _items(r: dict, questions: dict) -> list[dict]:
 def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, int], str]:
     """（对话，轮次）→ 你发的那条消息的编号。"""
     rows = conn.execute(f"SELECT r.ext_id, r.payload FROM records r WHERE r.source_id = %s AND r.kind = %s"
-                        f" AND r.payload->>'conversation_id' = ANY(%s) AND {TRUSTED_SQL}",
+                        f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = ANY(%s) AND {TRUSTED_SQL}",
                         (SOURCE, MESSAGE, list(conversations))).fetchall()
     return {(x["payload"]["conversation_id"], x["payload"]["turn"]): x["ext_id"] for x in rows}
 
 
 def sync_page(conn: Connection, after: int, limit: int) -> dict:
     """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
-    rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, SOURCE, list(SYNC_KINDS), GW_SOURCE, TURN, GATEWAY,
-                                SOURCE, CONVERSATION, limit + 1)).fetchall()
+    rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), GW_SOURCE, TURN, GATEWAY,
+                                SOURCE, CONVERSATION, ERASE_SOURCE, ERASE, limit + 1)).fetchall()
     questions = questions_for(conn, {r["payload"]["conversation"] for r in rows if r["kind"] == TURN})
     items: list[dict] = []
     size, cursor, used = 0, after, 0
     for r in rows:
-        its = _items(r, questions)
+        its = _items(conn, r, questions)
         n = sum(len(json.dumps(i, ensure_ascii=False).encode()) for i in its)
         if items and (len(items) + len(its) > limit or size + n > SYNC_BYTES):
             break

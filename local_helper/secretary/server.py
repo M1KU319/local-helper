@@ -662,7 +662,10 @@ class Entrance:
         """定轮次，写下你的消息（新对话先写 chat.conversation），交给秘书网关之前。tz：消息的时区（App 带的，没带是这台 Mac 的）。"""
         self.catch_up()
         t = ledger.now_ms()
-        with self.pool.connection() as conn:
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))     # 查“删了没有”到写进去之间删不进来
+            if self._gone(conn, conv, mid):            # 对话删了；或者只删了后面几轮，又用被删的那句的编号重发
+                raise Api(410, "erased", "这个对话（或这一句）已经彻底删了（local-helper erase）：在 App 里删掉本机那一份")
             new = not conn.execute("SELECT 1 FROM chat_conversations WHERE conversation_id = %s", (conv,)).fetchone()
             last = conn.execute("SELECT coalesce(max(turn), 0) AS m FROM chat_turns WHERE conversation_id = %s",
                                 (conv,)).fetchone()["m"]
@@ -670,12 +673,12 @@ class Entrance:
             recs = [ledger.record(CONVERSATION, conv, {"conversation_id": conv, "title": text.strip()[:20]}, t)] if new else []
             recs.append(ledger.record(MESSAGE, mid, {"conversation_id": conv, "message_id": mid, "text": text,
                                                      "turn": turn, "tz": tz}, t))
-            rows = [ledger.by_seq(conn, s) for s in ledger.append(conn, self.ctx.blobs, device_id, recs,
-                                                                   self.s.max_batch_bytes)]
+            rows = {r["kind"]: r for r in (ledger.by_seq(conn, s) for s in ledger.append(
+                conn, self.ctx.blobs, device_id, recs, self.s.max_batch_bytes))}
         self.catch_up()
-        accepted = {"type": "accepted", "turn": turn, "message": ledger.message_obj(rows[-1])}
+        accepted = {"type": "accepted", "turn": turn, "message": ledger.message_obj(rows[MESSAGE])}
         if new:
-            accepted["conversation"] = ledger.conversation_obj(rows[0])
+            accepted["conversation"] = ledger.conversation_obj(rows[CONVERSATION])
         return Run(conv, turn, device_id, mid, text, accepted, tz, t)
 
     def work(self, run: Run, gw: gateway.Gateway) -> None:
@@ -684,9 +687,9 @@ class Entrance:
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
         try:
-            screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms)
+            screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=screen.planned,
-                             note=screen.note):
+                             note=screen.note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
                 if ev["type"] == "done":
                     post(self._done(run, ev))
                 elif ev["type"] == "stage":
@@ -695,6 +698,10 @@ class Entrance:
                     post({"type": "delta", "text": ev["text"]})
         except Cancelled:
             post({"type": "error", "error": "cancelled", "detail": "cancelled"})
+            return
+        except gateway.Erased:                   # 回答到一半，这个对话（或这一句）被彻底删了：停下，什么都没再写
+            log.info("对话 %s 第 %d 轮：回答到一半被彻底删了，停下", run.conversation, run.turn)
+            post({"type": "error", "error": "erased", "detail": "这个对话已经彻底删了"})
             return
         except Exception as e:  # noqa: BLE001 —— 网关已把这一轮记成 failed；这里只把原因交给 App
             log.error("秘书网关：对话 %s 第 %d 轮出错：%s，%s", run.conversation, run.turn, gateway.error_code(e), where(e))
@@ -705,7 +712,9 @@ class Entrance:
         self.model_ok()
         if self.ctx.vision is not None:
             try:
-                followups.infer(self, run.conversation, run.turn, run.text, run.tz, run.t_ms)
+                followups.infer(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
+            except gateway.Erased:
+                log.info("对话 %s 第 %d 轮：找跟进时对话被彻底删了，不记", run.conversation, run.turn)
             except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
                 self.job_error("inferred", "找以后该跟进的事", e)
 
@@ -716,7 +725,8 @@ class Entrance:
                 "outgoing": ev["outgoing"], "took_ms": ev["took_ms"]}
 
     def event(self, run: Run, ev: dict) -> None:
-        """事件循环里：收下网关的一个事件。结尾的事件：这一轮不算在跑了，10 分钟后从内存里删；发起的设备已断开就推送。"""
+        """事件循环里：收下网关的一个事件。结尾的事件：这一轮不算在跑了，10 分钟后从内存里删（erased：马上删）；
+        发起的设备已断开就推送。"""
         run.add(ev)
         if ev["type"] not in END:
             return
@@ -724,7 +734,10 @@ class Entrance:
         run.ended.set()
         if self.running.get(run.conversation) is run:
             del self.running[run.conversation]
-        self.loop.call_later(KEEP, self.runs.pop, (run.conversation, run.turn), None)
+        if ev.get("error") == "erased":            # 彻底删了：内存里的事件马上扔掉（里面有回答的原文）
+            self.runs.pop((run.conversation, run.turn), None)
+        else:
+            self.loop.call_later(KEEP, self.runs.pop, (run.conversation, run.turn), None)
         if ev["type"] == "done" and not any(lis.device_id == run.device_id and not lis.gone for lis in run.listeners):
             self.spawn(self.pusher.send("answer", run.conversation, ev["message"]["id"], "秘书", ev["message"]["text"]))
 
@@ -799,10 +812,12 @@ class Entrance:
         after = body.get("after", -1)
         if not _int(after, -1, 1 << 31):
             raise Api(400, "bad_request", "after 是整数（-1 是从头）")
+        await asyncio.to_thread(self._check, conv, int(turn))
         await self.stream(caller, reply, (conv, int(turn)), after, receive)
 
     async def do_cancel(self, caller: Caller, reply: Reply, body: dict, receive, conv: str, turn: str) -> None:
         """任何一台配好的设备都能停任何一轮。断开这一轮正在等的请求，等网关记好 failed（毫秒级）再回。"""
+        await asyncio.to_thread(self._check, conv, int(turn))
         run = self.runs.get((conv, int(turn)))
         if run is not None and run.end is None:
             run.abort.fire()
@@ -810,6 +825,7 @@ class Entrance:
         await reply.answer(200, {"turn": (await asyncio.to_thread(self._turn, conv, int(turn)))["turn"]})
 
     async def do_turn(self, caller: Caller, reply: Reply, body: dict, receive, conv: str, turn: str) -> None:
+        await asyncio.to_thread(self._check, conv, int(turn))
         await reply.answer(200, await asyncio.to_thread(self._turn, conv, int(turn)))
 
     def _turn(self, conv: str, turn: int) -> dict:
@@ -843,7 +859,11 @@ class Entrance:
         """改提醒。重复的提醒：标完成只标已经到点、还没标完成的那一次（记下 done_ms）；没有这样的一次就什么都不变，
         原样回（连点两下、在消息和提醒页各点一次都不会跳过下一次）。跳过下一次要明说：{"skip":"next"}，
         下一次算提前做了（done_ms），due_ms 跳到再下一次。取消是整条取消。推迟和一次性的一样：这一次挪到那个时刻，之后照规则。"""
-        with self.reminder_lock, self.pool.connection() as conn:
+        with self.reminder_lock, self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))     # 查“删了没有”到写进去之间删不进来
+            if conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s",
+                            (SOURCE, REMINDER, rid)).fetchone():
+                raise Api(410, "erased", "这个提醒已经彻底删了（local-helper erase）")
             h = ledger.head(conn, REMINDER, rid)
             if h is None:
                 raise Api(404, "not_found", "没有这个提醒")
@@ -897,8 +917,8 @@ class Entrance:
                                           self.s.max_batch_bytes)
             except ingest.BatchError as e:
                 raise Api(422, "bad_batch", str(e)) from None
-        log.info("收到一批采集：%d 条，新的 %d 条", out["records"], out["new"])
-        return {"records": out["records"], "new": out["new"]}
+        log.info("收到一批采集：%d 条，新的 %d 条，拒收 %d 条", out["records"], out["new"], out["refused"])
+        return {"records": out["records"], "new": out["new"], "refused": out["refused"]}
 
     async def reminders(self) -> None:
         """到点的明说的提醒：写一条主动消息，推送。下一个到点时、有新记录时（可能是新提醒）、最多 60 秒醒一次。"""
@@ -923,15 +943,21 @@ class Entrance:
         for rid in due:
             with self.reminder_lock:
                 with self.pool.connection() as conn:
-                    p, now = ledger.head(conn, REMINDER, rid)["payload"], ledger.now_ms()
+                    h, now = ledger.head(conn, REMINDER, rid), ledger.now_ms()
+                if h is None:                            # 刚好被彻底删了
+                    continue
+                p = h["payload"]
                 if p["status"] != "active" or p["due_ms"] > now or (p["fired_ms"] or 0) >= p["due_ms"]:
                     continue
                 new = {**p, "fired_ms": now}
                 if p.get("repeat"):
                     nxt = when.next_time(p["repeat"], p["tz"], _at(now))
                     new.update({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done", "done_by": "repeat_end"})
-                self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}", p["text"], reminder_id=rid,
-                         also=[ledger.record(REMINDER, rid, new, now)])
+                try:
+                    self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}", p["text"], reminder_id=rid,
+                             also=[ledger.record(REMINDER, rid, new, now)])
+                except gateway.Erased:                   # 它的对话刚好被彻底删了
+                    continue
             log.info("提醒到点：%s", rid)
         with self.pool.connection() as conn:
             return conn.execute("SELECT min(due_ms) AS m FROM chat_reminders WHERE origin = 'asked' AND status = 'active'"
@@ -939,12 +965,46 @@ class Entrance:
 
     # ───────────── 主动：说一句、出错、心跳 ─────────────
 
-    def write(self, recs: list[dict]) -> list[int]:
-        """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。"""
-        with self.pool.connection() as conn:
+    def write(self, recs: list[dict], *, conv: str | None = None, message_id: str | None = None) -> list[int]:
+        """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
+        conv、message_id：这批属于这个对话（这一轮你发的那句）。它已经彻底删了（erase.py）：不写，抛 gateway.Erased。
+        和写在同一个事务里、拿着收件的锁查：删除命令也拿这把锁，查完到写进去之间删不进来。"""
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            if conv and self._gone(conn, conv, message_id):
+                raise gateway.Erased(conv)
             seqs = ledger.append(conn, self.ctx.blobs, SERVER, recs, self.s.max_batch_bytes)
         self.catch_up()
         return seqs
+
+    @staticmethod
+    def _gone(conn, conv: str, message_id: str | None = None, turn: int | None = None) -> bool:
+        """这个对话、你发的这一句、这一轮，有一样已经彻底删了：按身份删的记进 tombstones（erase.py），以后再送来也拒收。"""
+        return bool(conn.execute(
+            "SELECT 1 FROM tombstones WHERE (source_id = %s AND ((kind = %s AND ext_id = %s) OR (kind = %s AND ext_id = %s)))"
+            " OR (source_id = %s AND kind = %s AND ext_id = %s) LIMIT 1",
+            (SOURCE, CONVERSATION, conv, MESSAGE, message_id or "", GW_SOURCE, TURN,
+             f"{conv}/{turn}" if turn else "")).fetchone())
+
+    def _check(self, conv: str, turn: int | None = None) -> None:
+        with self.pool.connection() as conn:
+            if self._gone(conn, conv, turn=turn):
+                raise Api(410, "erased", "这个对话（或这一轮）已经彻底删了（local-helper erase）")
+
+    async def drop_erased(self) -> None:
+        """有新记录（可能是删除记录）：内存里的轮次（在跑的、结束不到 10 分钟的）所在的对话或这一轮已经彻底删了的，
+        在跑的马上停下（网关不再写，流里出 erased），结束了的事件扔掉（里面有回答的原文）。"""
+        runs = list(self.runs.items())
+
+        def gone() -> set:
+            with self.pool.connection() as conn:
+                return {k for k, r in runs if self._gone(conn, r.conversation, r.message_id, r.turn)}
+        for key in await asyncio.to_thread(gone):
+            run = self.runs.get(key)
+            if run is not None and run.end is None:
+                run.abort.fire()
+            elif run is not None:
+                del self.runs[key]
 
     def say(self, conv: str, reason: str, text: str, summary: str, *, reminder_id: str | None = None,
             extra: dict | None = None, also: list[dict] = ()) -> str:
@@ -952,12 +1012,12 @@ class Entrance:
         also 里的记录（比如提醒的新版本）同一批写；然后推送（summary 是推送里的摘要）。返回消息编号。"""
         mid, t = str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
-            with self.pool.connection() as conn:
-                first = conv == INBOX and ledger.head(conn, CONVERSATION, INBOX) is None
+            with self.pool.connection() as conn:     # “秘书”对话被彻底删过：它的 chat.conversation 写不回去了，消息照发
+                first = conv == INBOX and ledger.head(conn, CONVERSATION, INBOX) is None and not self._gone(conn, INBOX)
             recs = [ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t)] if first else []
             self.write([*recs, ledger.record(PROACTIVE, mid, {
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
-                "reminder_id": reminder_id, **(extra or {})}, t), *also])
+                "reminder_id": reminder_id, **(extra or {})}, t), *also], conv=None if conv == INBOX else conv)
         title = "提醒" if reason == "reminder" else "秘书"
         self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send("proactive", conv, mid, title, summary)))
         log.info("主动发了一条：%s %s", reason, mid)
@@ -969,7 +1029,8 @@ class Entrance:
         with self.fail_lock:
             with self.pool.connection() as conn:
                 if conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-                                " AND payload->>'reason' = 'job_failed' AND payload->>'problem' = %s AND t_event >= %s"
+                                " AND erased_by IS NULL AND payload->>'reason' = 'job_failed' AND payload->>'problem' = %s"
+                                " AND t_event >= %s"
                                 " LIMIT 1", (SOURCE, PROACTIVE, SERVER, key, heartbeat.day_start(now))).fetchone():
                     return False
             self.say(INBOX, "job_failed", text, re.split(r"[，。]", text, maxsplit=1)[0][:60], extra={"problem": key})
@@ -1085,6 +1146,8 @@ class Entrance:
         if channel == "local_helper_records":
             old, self._changed = self.changed_event(), asyncio.Event()
             old.set()
+            if self.runs:
+                self.spawn(self.drop_erased())
             for ls in self.listeners.values():
                 for lis in ls:
                     if lis.poll:

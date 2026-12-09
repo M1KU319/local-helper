@@ -21,7 +21,7 @@ SCREEN_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY] 
 
 class SearchProjector(Projector):
     name = "search"
-    version = 4
+    version = 5              # 5：手机日历的参与人、组织者的名字也收（textview）
     tables = ("search_docs",)
 
     def __init__(self) -> None:

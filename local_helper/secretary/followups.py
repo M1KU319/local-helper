@@ -17,7 +17,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from ..gateway import error_text
+from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, ledger, when
 from .asked import day_time
@@ -96,8 +96,9 @@ def active(conn) -> list[dict]:
                         (ACTIVE,)).fetchall()
 
 
-def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int) -> None:
-    """一轮答完后（入口那一轮的后台线程里）：找以后该跟进的事，建成 inferred 的提醒。不发消息、不推送。"""
+def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
+    """一轮答完后（入口那一轮的后台线程里）：找以后该跟进的事，建成 inferred 的提醒。不发消息、不推送。
+    这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased。"""
     vision, t0, zone = app.ctx.vision, time.monotonic(), when.zone(tz)
     now = _local(t_ms, zone)
     rec = {"conversation": conversation, "turn": turn, "found": None, "made": [], "model": vision.model,
@@ -105,7 +106,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int) -> N
     recs, failed = [], None
     with app.pool.connection() as conn:
         before = conn.execute(
-            f"SELECT r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = %s"
+            f"SELECT r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
             f" AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int < %s AND {TRUSTED_SQL}"
             " ORDER BY (r.payload->>'turn')::int DESC LIMIT %s", (SOURCE, MESSAGE, conversation, turn, HISTORY)).fetchall()
         have = active(conn)
@@ -133,7 +134,8 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int) -> N
             "model": vision.model, "prompt": INFER_VERSION}, ledger.now_ms()))
         rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat()})
     rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-    app.write([*recs, ledger.record(AUDIT_INFERRED, f"{conversation}/{turn}", rec, ledger.now_ms())])
+    app.write([*recs, ledger.record(AUDIT_INFERRED, f"{conversation}/{turn}", rec, ledger.now_ms())],
+              conv=conversation, message_id=message_id)
     if failed is not None:
         raise failed
 
@@ -148,17 +150,20 @@ def due(app, now: datetime) -> list[str]:
 
 
 def handle(app, rid: str, now: datetime) -> str:
-    """处理一条到点的跟进：已经办了就悄悄标完成，否则发一条。返回 done / sent / skipped（期间被改了）。"""
+    """处理一条到点的跟进：已经办了就悄悄标完成，否则发一条。返回 done / sent / skipped（期间被改了、被彻底删了）。"""
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
-        p = ledger.head(conn, REMINDER, rid)["payload"]
+        h = ledger.head(conn, REMINDER, rid)
+        if h is None:                                 # 刚好被彻底删了（erase.py）
+            return "skipped"
+        p = h["payload"]
         if p["status"] != "active" or p["fired_ms"] is not None or p["due_ms"] > now.timestamp() * 1000:
             return "skipped"
         conv, zone = p["conversation_id"], when.zone(p["tz"])
         q = ledger.question(conn, conv, p["turn"])
         later = conn.execute(
             f"SELECT r.kind, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
-            f" AND r.payload->>'conversation_id' = %s AND r.t_event > %s AND {TRUSTED_SQL}"
+            f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND r.t_event > %s AND {TRUSTED_SQL}"
             " ORDER BY r.seq DESC LIMIT %s",
             (SOURCE, [MESSAGE, PROACTIVE], conv, datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc), LATER)
         ).fetchall()
@@ -176,16 +181,19 @@ def handle(app, rid: str, now: datetime) -> str:
         out = check_due(ans)
     except Exception as e:
         rec.update(error=error_text(e), took_ms=round((time.monotonic() - t0) * 1000))
-        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())])
+        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv)
         raise
     t = int(now.timestamp() * 1000)
-    if out["done"]:
-        rec["decision"] = "done"
-        app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t)])
-    else:
-        rec["decision"] = "sent"
-        rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], reminder_id=rid,
-                                    also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t)])
-    rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-    app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())])
+    try:                                              # 它的对话在问模型的这一会儿被彻底删了：什么都不写（Entrance.write）
+        if out["done"]:
+            rec["decision"] = "done"
+            app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t)], conv=conv)
+        else:
+            rec["decision"] = "sent"
+            rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"],
+                                        reminder_id=rid, also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t)])
+        rec["took_ms"] = round((time.monotonic() - t0) * 1000)
+        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv)
+    except Erased:
+        return "skipped"
     return rec["decision"]
