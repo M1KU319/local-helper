@@ -1,0 +1,195 @@
+"""口述备忘的文字：每条带录音的 voice.memo 在这台 Mac 上转一次（transcribe.py：Qwen3-ASR + Silero VAD），docs/语音转文字.md。
+
+两部分，照看图描述（describe.py、worker.py）的做法：
+  · 投影器（跟着总账走，很快）：按记录的种类认（voice.memo，不看来源）。当前版本带录音的，在 voice_transcripts 里建一行等着转；
+    换了版本、手机上删了（gone）、彻底删除（erase.py）：以前的行删掉，再按现在的当前版本建。换模型、改切段的做法，
+    指纹就变，清空重转。
+  · 后台活（VoiceWorker，常驻时单开一个线程，和看图描述、总结的线程互不等）：挑一条等着的（新录的先转），起子进程转写，
+    转完写进这一行。一段长录音在转的时候，别的投影器、别的后台活照常走。
+    写的时候确认这一行还在（投影器没删）、那条记录没删：转写的时候被删了的，结果不写，什么都不留。
+    写好一条，让全文、向量把它所在的 10 分钟重算一遍（projection_touches），文字另成一条进检索（kind 是 voice.transcript，
+    seq 是那条备忘）。日志里不写转出的字。
+
+没转成（子进程报错）：记进这一行的 error 和 projection_errors，往下走；`local-helper retry voice_transcripts` 重转一遍。
+模型没装：后台活直接报错（state.error），这条照样等着，装好以后接着转。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from psycopg import Connection, Cursor
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from .. import transcribe
+from ..blobstore import blob_key
+from . import Ctx, Projector, load_state, save_state, screen, touch
+
+log = logging.getLogger("local_helper.voice")
+
+MEMO = "voice.memo"
+TRANSCRIPT = "voice.transcript"       # 检索、向量里的种类
+INDEXERS = ("search", "vectors")      # 写好一条以后，要重算这 10 分钟的投影器
+POLL = 30.0                           # 没活可干时，隔多久再看一次
+
+# 当前版本、没删的记录（彻底删除过的版本、来源声明删了的都不算）
+_CURRENT = ("r.erased_by IS NULL AND NOT r.gone AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id"
+            " AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
+_JOB = ("SELECT v.record_seq, v.source_id, v.ext_id, v.t_event, v.audio_sha256, r.payload->>'duration_s' AS duration_s"
+        " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq")
+_WAITING = _JOB + " WHERE v.transcribed_at IS NULL AND r.erased_by IS NULL ORDER BY v.t_event DESC, v.record_seq DESC"
+
+_STORE = (
+    "UPDATE voice_transcripts v SET segments = %(segments)s, text = %(text)s, error = %(error)s, model = %(model)s,"
+    " audio_s = %(audio_s)s, took_ms = %(took_ms)s, transcribed_at = now()"
+    " WHERE v.record_seq = %(record_seq)s AND v.audio_sha256 = %(audio_sha256)s"
+    # 转的时候这条被删了（erase.py）：不写。投影器跟上以后这一行也删掉
+    " AND EXISTS (SELECT 1 FROM records r WHERE r.seq = v.record_seq AND r.erased_by IS NULL AND NOT r.gone)")
+
+# 没转成的：projection_errors 里这个投影器的一行，那一行还在、还是没转成、记录没删
+_FAILED = _JOB + (" JOIN projection_errors e ON e.record_seq = v.record_seq AND e.name = %s"
+                  " WHERE v.error IS NOT NULL AND r.erased_by IS NULL ORDER BY v.t_event DESC, v.record_seq DESC")
+_STALE = ("DELETE FROM projection_errors e WHERE e.name = %s AND NOT EXISTS (SELECT 1 FROM voice_transcripts v"
+          " WHERE v.record_seq = e.record_seq AND v.error IS NOT NULL)")
+
+
+def audio(head: dict) -> str | None:
+    """这一版带的录音（role 是 original 的文件）的指纹。"""
+    return next((b["sha256"] for b in head.get("blobs", []) if b["role"] == "original"), None)
+
+
+def docs(cur: Cursor, source_id: str, start: datetime) -> list[tuple[dict, str, str]]:
+    """这个来源从 start 起 10 分钟里开始录的、转好了的备忘（当前版本、没删的），给全文和向量用：（像一条记录的头，标题，正文）。"""
+    return [({"source_id": source_id, "kind": TRANSCRIPT, "ext_id": r["ext_id"], "seq": r["record_seq"],
+              "t_event": r["t_event"]}, "", r["text"]) for r in cur.execute(
+        "SELECT v.record_seq, v.ext_id, v.t_event, v.text FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
+        f" WHERE v.source_id = %s AND v.t_event >= %s AND v.t_event < %s AND v.text <> '' AND {_CURRENT}"
+        " ORDER BY v.t_event, v.record_seq", (source_id, start, start + screen.BUCKET))]
+
+
+def transcript(conn: Connection, seq: int) -> dict | None:
+    """一条备忘（这一版）转出的文字，取记录时带上。没有这一行（不是带录音的当前版本、删了）：None。
+    transcribed_at 为空是还在等；error 有值是没转成。"""
+    return conn.execute("SELECT text, segments, error, model, audio_s, took_ms, transcribed_at FROM voice_transcripts"
+                        " WHERE record_seq = %s", (seq,)).fetchone()
+
+
+class VoiceTranscriptsProjector(Projector):
+    name = "voice_transcripts"
+    version = 1
+    tables = ("voice_transcripts",)
+
+    def fingerprint(self, ctx: Ctx) -> str:
+        return transcribe.VERSION
+
+    def wants(self, rec: dict) -> bool:
+        return rec["kind"] == MEMO
+
+    def reset(self, cur: Cursor, ctx: Ctx) -> None:
+        cur.execute("TRUNCATE voice_transcripts")
+        cur.execute("DELETE FROM search_docs WHERE kind = %s", (TRANSCRIPT,))
+        cur.execute("DELETE FROM chunks WHERE kind = %s", (TRANSCRIPT,))
+
+    def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
+        cur.execute("DELETE FROM voice_transcripts WHERE record_seq = ANY(%s)", (seqs,))
+
+    def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
+        sha = audio(head)
+        if sha:
+            cur.execute("INSERT INTO voice_transcripts (record_seq, source_id, ext_id, t_event, audio_sha256)"
+                        " VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                        (head["seq"], head["source_id"], head["ext_id"], head["t_event"], sha))
+
+    def worker(self, pool: ConnectionPool, ctx: Ctx) -> Callable[[], float]:
+        return VoiceWorker(pool, ctx, self).step
+
+    def progress(self, conn: Connection) -> dict:
+        return conn.execute(
+            "SELECT count(*) AS memos, count(v.text) AS transcribed, count(v.error) AS failed,"
+            " count(*) FILTER (WHERE v.transcribed_at IS NULL) AS waiting,"
+            " round(coalesce(sum((r.payload->>'duration_s')::numeric) FILTER (WHERE v.transcribed_at IS NULL), 0) / 60,"
+            " 1)::float8 AS waiting_minutes FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq").fetchone()
+
+
+class VoiceWorker:
+    """后台活。run：转一个文件（默认起子进程，transcribe.run），测试换成假的。
+    状态（存在 projections.state，/v1/status 里能看到）：note 现在在干什么，note_at 什么时候写的。"""
+
+    def __init__(self, pool: ConnectionPool, ctx: Ctx, projector: Projector,
+                 run: Callable[[Path], dict] | None = None):
+        from .registry import REGISTRY
+
+        self.pool, self.ctx, self.p = pool, ctx, projector
+        self.run = run or (lambda path: transcribe.run(ctx.models, path))
+        enabled = {p.name for p in REGISTRY if p.enabled(ctx)}
+        self.after = [n for n in INDEXERS if n in enabled]
+        self.note: str | None = None
+
+    def _note(self, note: str) -> None:
+        if note != self.note:
+            self.note = note
+            with self.pool.connection() as conn:
+                save_state(conn, self.p, {**load_state(conn, self.p.name), "note": note,
+                                          "note_at": datetime.now().astimezone().isoformat()})
+
+    def step(self) -> float:
+        with self.pool.connection() as conn:
+            job = conn.execute(_WAITING + " LIMIT 1").fetchone()
+        if job is None:
+            self._note("没有要转的")
+            return POLL
+        self._note(f"转写 {job['ext_id']}（{job['t_event'].astimezone():%Y-%m-%d %H:%M} 录的，{job['duration_s']} 秒）")
+        self._transcribe(job)
+        return 0
+
+    def _transcribe(self, job: dict) -> bool:
+        """转一条，存下来（没转成也存，带着原因）。返回转成了没有。模型没装：直接报错，什么都不存。"""
+        row = {"record_seq": job["record_seq"], "audio_sha256": job["audio_sha256"], "model": transcribe.VERSION,
+               "segments": None, "text": None, "error": None, "audio_s": None}
+        t0 = time.monotonic()
+        try:
+            out = self.run(self.ctx.blobs.root / blob_key(job["audio_sha256"]))
+        except transcribe.Failed as e:   # 原因在 voice_transcripts.error 里；日志里只写是哪一条
+            log.warning("转写 %s 失败", job["ext_id"])
+            row["error"] = str(e)[:2000]
+        else:
+            row.update(segments=Jsonb(out["segments"]), text=out["text"], audio_s=out["audio_s"])
+        row["took_ms"] = round((time.monotonic() - t0) * 1000)
+        if not self._store(job, row):
+            log.info("转写 %s 时这条换了版本或删了：不存", job["ext_id"])
+            return False
+        if row["error"] is None:
+            log.info("转写 %s：%.0f 秒的录音，%d 段，%.1f 秒", job["ext_id"], out["audio_s"], len(out["segments"]),
+                     row["took_ms"] / 1000)
+        return row["error"] is None
+
+    def _store(self, job: dict, row: dict) -> bool:
+        """一个事务里写进那一行（这一行还在、记录没删才写），记下或清掉出错，让全文、向量重算这 10 分钟。返回写了没有。"""
+        with self.pool.connection() as conn, conn.transaction():
+            if conn.execute(_STORE, row).rowcount == 0:
+                return False
+            if row["error"]:
+                conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
+                             " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()",
+                             (self.p.name, job["record_seq"], row["error"]))
+            else:
+                conn.execute("DELETE FROM projection_errors WHERE name = %s AND record_seq = %s",
+                             (self.p.name, job["record_seq"]))
+            touch(conn, self.after, job["source_id"], screen.bucket_of(job["t_event"]))
+            conn.execute("NOTIFY local_helper_records")
+        return True
+
+    def retry(self) -> dict:
+        """local-helper retry voice_transcripts：没转成的重转一遍。projection_errors 里别的行（那一行已经删了、转成了）删掉。
+        返回 {重转几条 retried、转成几条 done、还是不行几条 failed、删掉几行过时的错 stale}。"""
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                stale = conn.execute(_STALE, (self.p.name,)).rowcount
+            jobs = conn.execute(_FAILED, (self.p.name,)).fetchall()
+        done = sum(self._transcribe(j) for j in jobs)
+        return {"retried": len(jobs), "done": done, "failed": len(jobs) - done, "stale": stale}

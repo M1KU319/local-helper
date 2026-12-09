@@ -3,6 +3,8 @@
 屏幕帧（screen.frame）不一帧一帧建，按片段建（kind 写 screen.segment，见 screen.py）；
 片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
 每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py），算在它起点所在的 10 分钟里。
+口述备忘（voice.memo）转出的文字另成一条（kind 写 voice.transcript，见 voice.py），算在开始录的那 10 分钟里：
+备忘本身来了、换了版本、被删，或者新转好一条，就把那 10 分钟重算。
 Screenpipe 解析出的消息（screen.message）同一句话只建一次（screen.message_doc）；屏幕来源的其余种类不建（screen.indexed）。
 """
 
@@ -14,9 +16,9 @@ from psycopg import Cursor
 
 from .. import cjk
 from ..textview import text_of
-from . import Ctx, Projector, describe, screen, summary
+from . import Ctx, Projector, describe, screen, summary, voice
 
-SCREEN_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY]   # 按 10 分钟重算的几种
+BUCKET_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY, voice.TRANSCRIPT]   # 按 10 分钟重算的几种
 
 
 class SearchProjector(Projector):
@@ -25,7 +27,7 @@ class SearchProjector(Projector):
     tables = ("search_docs",)
 
     def __init__(self) -> None:
-        self._screen = screen.Touched()
+        self._buckets = screen.Touched()     # 要重算的 10 分钟：屏幕帧、口述备忘碰到的，新写好描述、总结、文字的
 
     def fingerprint(self, ctx: Ctx) -> str:
         return f"screen={screen.SEGMENTER}"
@@ -35,18 +37,22 @@ class SearchProjector(Projector):
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         if rec["kind"] == screen.FRAME:
-            self._screen.add_versions(cur, seqs)
+            self._buckets.add_versions(cur, seqs)
             return
         if rec["kind"] == screen.MESSAGE:
             cur.execute("DELETE FROM search_docs WHERE kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
             return
+        if rec["kind"] == voice.MEMO:     # 转出的文字那一条在 flush 里跟着重算
+            self._buckets.add_versions(cur, seqs)
         cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = %s AND ext_id = %s",
                     (rec["source_id"], rec["kind"], rec["ext_id"]))
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         if head["kind"] == screen.FRAME:
-            self._screen.add(head)
+            self._buckets.add(head)
             return
+        if head["kind"] == voice.MEMO:
+            self._buckets.add(head)
         if head["kind"] == screen.MESSAGE:
             doc = screen.message_doc(head)
             if doc and not cur.execute("SELECT 1 FROM search_docs WHERE source_id = %s AND kind = %s AND ext_id = %s",
@@ -58,20 +64,20 @@ class SearchProjector(Projector):
             self._insert(cur, head, *tv)
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
-        for source_id, start in self._screen.take():
+        for source_id, start in self._buckets.take():
             cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s"
-                        " AND t_event < %s", (source_id, SCREEN_DOCS, start, start + screen.BUCKET))
+                        " AND t_event < %s", (source_id, BUCKET_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
             for s in segs:
                 self._insert(cur, *s.doc())
-            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start):
+            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start):
                 self._insert(cur, *d)
 
     def discard(self) -> None:
-        self._screen.clear()
+        self._buckets.clear()
 
     def touch(self, source_id: str, bucket: datetime) -> None:
-        self._screen.add_bucket(source_id, bucket)
+        self._buckets.add_bucket(source_id, bucket)
 
     def _insert(self, cur: Cursor, head: dict, title: str, body: str) -> None:
         full = f"{title}\n{body}" if title else body

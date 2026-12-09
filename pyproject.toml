@@ -21,6 +21,7 @@ dependencies = [
   "PyJWT>=2.8",          # 入口：APNs 的 ES256 令牌
   "segno",               # 入口：终端里画配对二维码
   "jionlp==1.5.33",      # 入口：中文的时间说法 → 时刻（明天上午 9 点、下周三、10 分钟后）；带 numpy、jiojio
+  "sherpa-onnx==2.0.3",  # 语音转文字（transcribe.py）：它钉着 sherpa-onnx-core==2.0.3；模型另装，见 docs/语音转文字.md
 ]
 
 [project.optional-dependencies]

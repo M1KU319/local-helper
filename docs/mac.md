@@ -196,6 +196,10 @@ local-helper embed-check            # 先读进 .env（第 5 步的两行）
 - 日志 `/opt/homebrew/var/log/ollama.log`，模型文件在 `~/.ollama/models`。
 - 实测（2026-12-08）：小测验 4/4，每秒约 4,700 字；模型加载后约 0.9 GB，空闲 5 分钟卸载。详见 [local-embedding.md](local-embedding.md)。
 
+**9. 语音转文字**
+
+口述备忘的录音在这台 Mac 上转成文字（sherpa-onnx + Qwen3-ASR-0.6B + Silero VAD，模型放 `data/models`）。装法、实测数字见 [语音转文字.md](语音转文字.md)。
+
 ## Mac 睡着了会怎样
 
 Mac 睡眠时，服务器也跟着停。

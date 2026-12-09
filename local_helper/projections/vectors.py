@@ -12,6 +12,7 @@
 屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）；
 片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
 每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py）。
+口述备忘（voice.memo）转出的文字另成一条（kind 写 voice.transcript，见 voice.py），和全文一样按开始录的那 10 分钟重算。
 Screenpipe 解析出的消息（screen.message）同一句话只算一次（screen.message_doc）；屏幕来源的其余种类不算（screen.indexed）。
 """
 
@@ -24,8 +25,8 @@ from psycopg import Cursor
 from ..embedder import EmbedderError, vector_literal
 from ..ingest import sha256_hex
 from ..textview import text_of
-from . import Ctx, Projector, RetryLater, describe, screen, summary
-from .search import SCREEN_DOCS
+from . import Ctx, Projector, RetryLater, describe, screen, summary, voice
+from .search import BUCKET_DOCS
 
 MAX_CHUNKS_PER_RECORD = 200
 CHUNKER = "v2"  # 切段的写法改了就改这个，让指纹变化、自动重建
@@ -52,7 +53,7 @@ class VectorProjector(Projector):
 
     def __init__(self) -> None:
         self._pending: dict[tuple, tuple[dict, list[str]]] = {}
-        self._screen = screen.Touched()
+        self._buckets = screen.Touched()     # 要重算的 10 分钟（同 search.py）
         self._purge = False                  # 这一批里有删除记录：flush 最后清掉没人用的缓存
 
     def enabled(self, ctx: Ctx) -> bool:
@@ -80,12 +81,14 @@ class VectorProjector(Projector):
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         if rec["kind"] == screen.FRAME:
-            self._screen.add_versions(cur, seqs)
+            self._buckets.add_versions(cur, seqs)
             return
         if rec["kind"] == screen.MESSAGE:
             self._pending = {k: v for k, v in self._pending.items() if v[0]["seq"] not in seqs}
             cur.execute("DELETE FROM chunks WHERE kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
             return
+        if rec["kind"] == voice.MEMO:     # 转出的文字那一条在 flush 里跟着重算
+            self._buckets.add_versions(cur, seqs)
         key = (rec["source_id"], rec["kind"], rec["ext_id"])
         self._pending.pop(key, None)
         cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = %s AND ext_id = %s", key)
@@ -95,8 +98,10 @@ class VectorProjector(Projector):
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         if head["kind"] == screen.FRAME:
-            self._screen.add(head)
+            self._buckets.add(head)
             return
+        if head["kind"] == voice.MEMO:
+            self._buckets.add(head)
         if head["kind"] == screen.MESSAGE:
             doc = screen.message_doc(head)
             key = doc and (head["source_id"], screen.MESSAGE, doc[0]["ext_id"])
@@ -117,13 +122,13 @@ class VectorProjector(Projector):
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         assert ctx is not None
-        for source_id, start in self._screen.take():
+        for source_id, start in self._buckets.take():
             cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s AND t_event < %s",
-                        (source_id, SCREEN_DOCS, start, start + screen.BUCKET))
+                        (source_id, BUCKET_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
             for s in segs:
                 self._add(ctx, *s.doc())
-            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start):
+            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start):
                 self._add(ctx, *d)
         self._embed(cur, ctx)
         if self._purge:
@@ -170,8 +175,8 @@ class VectorProjector(Projector):
 
     def discard(self) -> None:
         self._pending = {}
-        self._screen.clear()
+        self._buckets.clear()
         self._purge = False
 
     def touch(self, source_id: str, bucket: datetime) -> None:
-        self._screen.add_bucket(source_id, bucket)
+        self._buckets.add_bucket(source_id, bucket)

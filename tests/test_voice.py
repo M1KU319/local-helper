@@ -1,0 +1,351 @@
+"""口述备忘的文字（projections/voice.py、transcribe.py，docs/语音转文字.md）：每条带录音的 voice.memo 在 Mac 上转一次，
+文字进检索和向量，取记录时带上；没转成的记下、能重转；彻底删除以后哪儿都不留。
+
+绝大部分用假的转写（FakeAsr：按录音的指纹给编好的字，不读模型）；test_real_model 用真模型转 tests/voice-memo.m4a
+（say 合成的一句编的话，5.9 秒）和从它转出的 ADTS、CAF 两种格式。走真实的接口、数据库，不联网。"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from conftest import ms
+
+from local_helper import erase, transcribe
+from local_helper.blobstore import blob_key
+from local_helper.config import Settings
+from local_helper.projections.registry import REGISTRY
+from local_helper.projections.voice import POLL, TRANSCRIPT, VoiceWorker
+
+SOURCE = "iphone:voice"
+SECRET = ("天王盖地虎", "宝塔镇河妖")      # 要删的话：删完以后哪儿都不该有
+M4A = Path(__file__).parent / "voice-memo.m4a"
+
+
+def utc(t: str) -> datetime:
+    return datetime.fromisoformat(t).replace(tzinfo=timezone.utc)
+
+
+def memo(env, ext_id: str, t: str, data: bytes | None = None, mime: str = "audio/mp4", captured: str | None = None,
+         **payload) -> dict:
+    """一条口述备忘，录音先传上去。data 不给：随便几个字节（假的转写不读它）。"""
+    sha = env.w.put_blob(data or os.urandom(2000), mime)
+    return {"source": SOURCE, "kind": "voice.memo", "ext_id": ext_id, "t_event_ms": ms(t), "t_event_end_ms": ms(t) + 60_000,
+            "t_captured_ms": ms(captured or t) + 61_000, "payload": {"duration_s": 60, **payload},
+            "blobs": [{"sha256": sha, "role": "original", "mime": mime, "name": f"{ext_id}.m4a"}]}
+
+
+def sha(rec: dict) -> str:
+    return rec["blobs"][0]["sha256"]
+
+
+class FakeAsr:
+    """假的转写：said[录音的指纹] 是一串话（一句一段）或者一个异常。during：转到一半做的事（比如这时有人删了它）。"""
+
+    def __init__(self):
+        self.said: dict[str, object] = {}
+        self.calls: list[str] = []
+        self.during = None
+
+    def __call__(self, path: Path) -> dict:
+        assert path.is_file()                  # 从文件库里读录音
+        self.calls.append(path.name)
+        if self.during:
+            self.during()
+        said = self.said[path.name]
+        if isinstance(said, Exception):
+            raise said
+        segs = [{"start": 1.0 + 5 * i, "end": 4.0 + 5 * i, "text": t} for i, t in enumerate(said)]
+        return {"segments": segs, "text": "\n".join(said), "audio_s": 60.0, "load_s": 1.0}
+
+
+def projector():
+    return next(p for p in REGISTRY if p.name == "voice_transcripts")
+
+
+def worker(env, asr) -> VoiceWorker:
+    return VoiceWorker(env.pool, env.ctx, projector(), run=asr)
+
+
+def progress(env) -> dict:
+    return next(p for p in env.r.status()["projections"] if p["name"] == "voice_transcripts")
+
+
+def seq_of(env, ext_id: str) -> int:
+    return env.scalar("SELECT max(seq) FROM records WHERE kind = 'voice.memo' AND ext_id = %s", ext_id)
+
+
+def hits(env, q: str, **kw) -> list[tuple[str, str, int]]:
+    return [(h["kind"], h["ext_id"], h["seq"]) for h in env.r.get("/v1/search", q=q, mode="keyword", **kw)["results"]]
+
+
+def anywhere(env, words) -> dict[str, int]:
+    """这些字还在哪些表里。"""
+    out = {}
+    for table, col in (("search_docs", "body"), ("chunks", "text"), ("voice_transcripts", "text"),
+                       ("voice_transcripts", "segments::text"), ("voice_transcripts", "error"),
+                       ("projection_errors", "error"), ("records", "payload::text")):
+        n = env.scalar(f"SELECT count(*) FROM {table} WHERE " + " OR ".join(f"{col} LIKE %s" for _ in words),
+                       *[f"%{w}%" for w in words])
+        if n:
+            out[f"{table}.{col}"] = n
+    return out
+
+
+def test_memo_is_transcribed_and_searchable(env):
+    rec = memo(env, "m-1", "2026-12-01T08:03:00")
+    asr = FakeAsr()
+    asr.said[sha(rec)] = ["明天上午十点给王建国打电话", "周五记得交水电费，rent 一共 4800"]
+    env.w.upload([rec])
+    env.project()
+    seq = seq_of(env, "m-1")
+
+    # 还没转：建了一行等着，检索里没有；取记录时 transcript 是等着的样子
+    assert progress(env)["progress"] == {"memos": 1, "transcribed": 0, "failed": 0, "waiting": 1, "waiting_minutes": 1.0}
+    assert hits(env, "水电费") == []
+    t = env.r.get(f"/v1/records/{seq}")["transcript"]
+    assert (t["transcribed_at"], t["text"], t["error"]) == (None, None, None)
+
+    d = worker(env, asr)
+    assert d.step() == 0
+    env.project()
+    assert asr.calls == [sha(rec)]
+
+    # 文字进检索（关键词）和向量，seq 是那条备忘；取记录时带上全文和每段的起止
+    assert hits(env, "水电费") == [(TRANSCRIPT, "m-1", seq)]
+    assert hits(env, "王建国 打电话") == [(TRANSCRIPT, "m-1", seq)]
+    assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s AND record_seq = %s AND text LIKE %s",
+                      TRANSCRIPT, seq, "%水电费%") == 1
+    t = env.r.get(f"/v1/records/{seq}")["transcript"]
+    assert t["text"] == "明天上午十点给王建国打电话\n周五记得交水电费，rent 一共 4800"
+    assert t["segments"] == [{"start": 1.0, "end": 4.0, "text": "明天上午十点给王建国打电话"},
+                             {"start": 6.0, "end": 9.0, "text": "周五记得交水电费，rent 一共 4800"}]
+    assert (t["model"], t["audio_s"], t["error"]) == (transcribe.VERSION, 60.0, None)
+    assert t["transcribed_at"] is not None and t["took_ms"] >= 0
+    assert progress(env)["progress"] == {"memos": 1, "transcribed": 1, "failed": 0, "waiting": 0, "waiting_minutes": 0.0}
+
+    # 按种类筛：只找备忘的文字，“截至某时”给的是手机录音这个来源
+    found = env.r.get("/v1/search", q="水电费", kind=TRANSCRIPT, mode="keyword")
+    assert len(found["results"]) == 1 and list(found["freshness"]) == [SOURCE]
+
+    # 没活了：不再转
+    assert d.step() == POLL and asr.calls == [sha(rec)]
+    assert progress(env)["state"]["note"] == "没有要转的"
+
+
+def test_phone_transcript_new_version_and_gone(env):
+    """手机上转出的字照旧进检索；同一条换了录音（新版本）就重转，旧的字不留；手机上删了（gone）就什么都不留。"""
+    asr = FakeAsr()
+    v1 = memo(env, "m-2", "2026-12-01T09:00:00", transcript="手机上转的：买牛奶")
+    asr.said[sha(v1)] = ["第一版说的是买牛奶和面包"]
+    env.w.upload([v1])
+    env.project()
+    worker(env, asr).step()
+    env.project()
+    seq1 = seq_of(env, "m-2")
+    assert sorted(hits(env, "牛奶")) == [("voice.memo", "m-2", seq1), (TRANSCRIPT, "m-2", seq1)]
+
+    v2 = memo(env, "m-2", "2026-12-01T09:00:00", captured="2026-12-01T09:05:00")
+    asr.said[sha(v2)] = ["第二版说的是去银行办卡"]
+    env.w.upload([v2])
+    env.project()
+    seq2 = seq_of(env, "m-2")
+    assert seq2 != seq1
+    assert hits(env, "牛奶") == [] and hits(env, "面包") == []
+    assert env.scalar("SELECT count(*) FROM voice_transcripts") == 1
+    assert env.r.get(f"/v1/records/{seq1}")["transcript"] is None
+    worker(env, asr).step()
+    env.project()
+    assert hits(env, "银行") == [(TRANSCRIPT, "m-2", seq2)]
+
+    env.w.upload([{"source": SOURCE, "kind": "voice.memo", "ext_id": "m-2", "t_event_ms": ms("2026-12-01T09:00:00"),
+                   "t_captured_ms": ms("2026-12-01T09:10:00"), "gone": True, "payload": {}}])
+    env.project()
+    assert hits(env, "银行") == [] and env.scalar("SELECT count(*) FROM voice_transcripts") == 0
+    assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", TRANSCRIPT) == 0
+    assert worker(env, asr).step() == POLL
+
+
+def test_failure_retry_and_missing_model(env, tmp_path):
+    asr = FakeAsr()
+    rec = memo(env, "m-3", "2026-12-01T10:00:00")
+    asr.said[sha(rec)] = transcribe.Failed("转写的子进程退出码 1：编的错")
+    env.w.upload([rec])
+    env.project()
+    d = worker(env, asr)
+    assert d.step() == 0
+    env.project()
+    seq = seq_of(env, "m-3")
+    t = env.r.get(f"/v1/records/{seq}")["transcript"]
+    assert t["text"] is None and t["segments"] is None and "编的错" in t["error"] and t["transcribed_at"] is not None
+    p = progress(env)
+    assert p["errors"] == 1 and p["progress"]["failed"] == 1 and p["progress"]["waiting"] == 0
+    assert d.step() == POLL and len(asr.calls) == 1          # 没转成的不再自己重转
+
+    # local-helper retry voice_transcripts：重转；projection_errors 里对不上的行（那一行没了）删掉
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES ('voice_transcripts', 999999, 'x')")
+    asr.said[sha(rec)] = ["这次转成了：下午三点开会"]
+    assert d.retry() == {"retried": 1, "done": 1, "failed": 0, "stale": 1}
+    env.project()
+    assert hits(env, "开会") == [(TRANSCRIPT, "m-3", seq)]
+    assert progress(env)["errors"] == 0 and env.r.get(f"/v1/records/{seq}")["transcript"]["error"] is None
+    assert d.retry() == {"retried": 0, "done": 0, "failed": 0, "stale": 0}
+
+    # 模型没装：后台活直接报错，那条照样等着，不记成没转成
+    env.w.upload([memo(env, "m-4", "2026-12-01T10:30:00")])
+    env.project()
+    real = VoiceWorker(env.pool, replace(env.ctx, models=tmp_path), projector())
+    with pytest.raises(FileNotFoundError, match="语音转文字的模型没装"):
+        real.step()
+    t = env.r.get(f"/v1/records/{seq_of(env, 'm-4')}")["transcript"]
+    assert (t["transcribed_at"], t["error"]) == (None, None) and progress(env)["progress"]["waiting"] == 1
+
+
+def test_real_model(env, tmp_path):
+    """真模型转一句编的话：m4a，和手机以后可能换成的 ADTS（.aac）、CAF 里的 PCM。不按 mime 认，交给 ffmpeg 解。
+    文件库里不多出任何文件（子进程不落临时文件）。"""
+    m4a = M4A.read_bytes()
+    adts = subprocess.run(["ffmpeg", "-v", "error", "-i", str(M4A), "-c:a", "copy", "-f", "adts", "pipe:1"],
+                          capture_output=True, check=True).stdout
+    caf = tmp_path / "memo.caf"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(M4A), "-c:a", "pcm_s16le", "-f", "caf", str(caf)], check=True)
+    recs = [memo(env, "r-m4a", "2026-12-01T11:00:00", m4a), memo(env, "r-aac", "2026-12-01T11:01:00", adts, "audio/aac"),
+            memo(env, "r-caf", "2026-12-01T11:02:00", caf.read_bytes(), "audio/x-caf")]
+    env.w.upload(recs)
+    env.project()
+    before = sorted(p for p in env.ctx.blobs.root.rglob("*") if p.is_file())
+    d = VoiceWorker(env.pool, replace(env.ctx, models=Path(Settings().models_dir)), projector())
+    assert [d.step() for _ in range(4)] == [0, 0, 0, POLL]
+    env.project()
+    assert sorted(p for p in env.ctx.blobs.root.rglob("*") if p.is_file()) == before
+    for r in recs:
+        t = env.r.get(f"/v1/records/{seq_of(env, r['ext_id'])}")["transcript"]
+        assert t["error"] is None and "王建国" in t["text"] and "电话" in t["text"], r["ext_id"]
+        assert 5.5 < t["audio_s"] < 6.5 and len(t["segments"]) == 1
+        assert 0.2 < t["segments"][0]["start"] < 1.0 and t["segments"][0]["end"] <= t["audio_s"]
+    assert len(hits(env, "王建国")) == 3
+
+
+def test_erase_removes_the_transcript_everywhere(env):
+    """彻底删除一段时间里的备忘：转写表那一行、检索和向量里的字、录音文件、出错记录都不留；窗外的照旧。"""
+    asr = FakeAsr()
+    inside = memo(env, "e-1", "2026-12-01T12:05:00")
+    failed = memo(env, "e-2", "2026-12-01T12:20:00")
+    outside = memo(env, "e-3", "2026-12-01T13:30:00")
+    asr.said[sha(inside)] = ["暗号是天王盖地虎", "回答宝塔镇河妖"]
+    asr.said[sha(failed)] = transcribe.Failed("编的错，里面抄着天王盖地虎")
+    asr.said[sha(outside)] = ["窗外的备忘：周末去爬山"]
+    env.w.upload([inside, failed, outside])
+    env.project()
+    d = worker(env, asr)
+    while d.step() == 0:
+        env.project()
+    env.project()
+    assert hits(env, "天王盖地虎") and anywhere(env, SECRET)
+
+    done = erase.execute(env.pool, env.ctx.blobs, erase.Scope(utc("2026-12-01T12:00:00"), utc("2026-12-01T13:00:00"),
+                                                               source=SOURCE), by="测试", screenpipe=None)
+    assert done["records"] == {"voice.memo": 2}
+    env.project()
+    with env.pool.connection() as conn:
+        erase.finish_files(conn, env.ctx.blobs)
+
+    assert anywhere(env, SECRET) == {}
+    assert hits(env, "天王盖地虎") == [] and hits(env, "宝塔镇河妖") == []
+    assert env.scalar("SELECT array_agg(ext_id) FROM voice_transcripts") == ["e-3"]
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0
+    assert env.scalar("SELECT count(*) FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c"
+                      " WHERE c.text_sha256 = e.text_sha256)") == 0
+    for r in (inside, failed):
+        assert not env.ctx.blobs.has(blob_key(sha(r)))
+        got = env.r.get(f"/v1/records/{seq_of(env, r['ext_id'])}")
+        assert (got["payload"], got["blobs"], got["transcript"]) == ({}, [], None)
+    assert env.ctx.blobs.has(blob_key(sha(outside)))
+    assert hits(env, "爬山") == [(TRANSCRIPT, "e-3", seq_of(env, "e-3"))]
+    assert d.step() == POLL and len(asr.calls) == 3
+    assert progress(env)["progress"]["memos"] == 1 and progress(env)["errors"] == 0
+
+
+def test_erased_while_transcribing(env):
+    """转到一半这条被删了：转出的字（或者没转成的原因）不写进去；投影器还没跟上、已经跟上，两种都试。"""
+    asr = FakeAsr()
+    recs = {name: memo(env, name, t) for name, t in
+            (("w-1", "2026-12-01T14:01:00"), ("w-2", "2026-12-01T14:21:00"), ("w-3", "2026-12-01T14:41:00"))}
+    for r in recs.values():
+        asr.said[sha(r)] = ["转出来的是天王盖地虎"]
+    asr.said[sha(recs["w-3"])] = transcribe.Failed("没转成，原因里抄着宝塔镇河妖")
+    env.w.upload(list(recs.values()))
+    env.project()
+    d = worker(env, asr)
+
+    def erase_it(name: str, catch_up: bool):
+        def during():
+            t = datetime.fromtimestamp(recs[name]["t_event_ms"] / 1000, timezone.utc)
+            erase.execute(env.pool, env.ctx.blobs, erase.Scope(t, t + timedelta(minutes=1), source=SOURCE),
+                          by="测试", screenpipe=None)
+            if catch_up:
+                env.project()
+        return during
+
+    # 新录的先转：w-3（转失败）、w-2、w-1
+    asr.during = erase_it("w-3", False)
+    assert d.step() == 0
+    asr.during = erase_it("w-2", True)
+    assert d.step() == 0
+    asr.during = erase_it("w-1", False)
+    assert d.step() == 0
+    assert asr.calls == [sha(recs["w-3"]), sha(recs["w-2"]), sha(recs["w-1"])]
+    # 投影器还没跟上的那几条：行还在，但什么都没写进去
+    assert env.scalar("SELECT count(*) FROM voice_transcripts WHERE transcribed_at IS NOT NULL") == 0
+    assert d.step() == POLL            # 删了的不再挑出来
+    env.project()
+    assert env.scalar("SELECT count(*) FROM voice_transcripts") == 0
+    assert anywhere(env, SECRET) == {} and env.scalar("SELECT count(*) FROM projection_errors") == 0
+    assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = %s", TRANSCRIPT) == 0
+    assert len(asr.calls) == 3
+
+
+def test_late_memo_in_an_erased_window(env):
+    """落在已经删过的时间窗里、后来才送到的备忘：收件时就补删，不会有东西要转，录音扫掉。"""
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(utc("2026-12-01T15:00:00"), utc("2026-12-01T16:00:00"),
+                                                       source=SOURCE), by="测试", screenpipe=None)
+    asr = FakeAsr()
+    late = memo(env, "l-1", "2026-12-01T15:30:00")
+    assert env.w.upload([late])["refused"] == 1
+    env.project()
+    assert env.scalar("SELECT count(*) FROM voice_transcripts") == 0
+    assert worker(env, asr).step() == POLL and asr.calls == []
+    assert not env.ctx.blobs.has(blob_key(sha(late)))
+    assert progress(env)["progress"]["memos"] == 0
+
+
+def test_a_long_recording_does_not_hold_up_descriptions(env):
+    """后台活各开一个线程：一段录音转着的时候，看图描述照常做完。"""
+    from test_screen_descriptions import ORIG, Clock, FakeProxy, run, shot
+    from test_screen_descriptions import worker as describe_worker
+
+    env.w.upload([shot(env, "2026-12-01T08:00:00", "Notes", "笔记", "编的字", "red")])
+    rec = memo(env, "b-1", "2026-12-01T08:00:00")
+    env.w.upload([rec])
+    env.project()
+    asr, started, release = FakeAsr(), threading.Event(), threading.Event()
+    asr.said[sha(rec)] = ["一段很长的录音"]
+    asr.during = lambda: (started.set(), release.wait(30))
+    assert projector().worker(env.pool, env.ctx) is not None
+    t = threading.Thread(target=worker(env, asr).step)
+    t.start()
+    assert started.wait(10)
+    clock = Clock("2026-12-01T09:00:00")
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    run(env, describe_worker(env, proxy, clock))
+    assert "describe" in proxy.calls and t.is_alive()
+    release.set()
+    t.join(10)
+    env.project()
+    assert hits(env, "很长的录音") == [(TRANSCRIPT, "b-1", seq_of(env, "b-1"))]

@@ -41,6 +41,9 @@ class Settings:
     vision_model: str = ""
     vision_key: str | None = None
 
+    # 语音转文字（docs/语音转文字.md）：Qwen3-ASR 的模型目录和 silero_vad.onnx 放在这里（默认在项目目录里，不看当前目录）
+    models_dir: str = str(ROOT / "data" / "models")
+
     # 云端大模型（秘书网关用，见 docs/秘书网关.md）：OpenAI 格式的聊天接口，换一家只改这三项。
     # 默认 Gemini（型号 2026-12-09 在 Google 官方型号页核对：最强的是 gemini-4-carbon）。没配 key 时问秘书直接报错。
     cloud_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -108,6 +111,7 @@ class Settings:
             vision_url=env("LOCAL_HELPER_VISION_URL") or None,
             vision_model=env("LOCAL_HELPER_VISION_MODEL") or d.vision_model,
             vision_key=env("LOCAL_HELPER_VISION_KEY") or None,
+            models_dir=env("LOCAL_HELPER_MODELS_DIR", d.models_dir),
             cloud_url=env("LOCAL_HELPER_CLOUD_URL") or d.cloud_url,
             cloud_model=env("LOCAL_HELPER_CLOUD_MODEL") or d.cloud_model,
             cloud_key=env("LOCAL_HELPER_CLOUD_KEY") or None,

@@ -13,6 +13,7 @@ from .embedder import Embedder, EmbedderError, vector_literal
 from .projections.describe import DESCRIPTION
 from .projections.screen import BUCKET, FRAME, SEGMENT
 from .projections.summary import DAY, HOUR, label
+from .projections.voice import MEMO, TRANSCRIPT, transcript
 
 RRF_K = 60
 SEGMENT_KINDS = (SEGMENT, DESCRIPTION)     # 检索结果里带片段的起止、App、帧、描述
@@ -86,6 +87,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     （拿去 /v1/records/{seq} 取那一帧，/v1/frames/{seq}/image 取它的图）和这段的描述 description（还没写是 null）。
     每小时、每天的总结各成一条（kind = screen.hour、screen.day）：t_event 到 t_end 是那一小时、那一天，
     另给 summary（和 /v1/summaries 的一项一样）。
+    口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -221,7 +223,8 @@ def freshness(conn: Connection, sources: list[str]) -> dict:
 def freshness_for(conn: Connection, *, found=(), source: str | None = None, kinds=None) -> dict:
     """每个读接口都附带的“截至某时”。
 
-    按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源（片段 screen.segment、描述 screen.description 算 screen.frame）。
+    按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源（片段 screen.segment、描述 screen.description 算 screen.frame，
+    备忘的文字 voice.transcript 算 voice.memo）。
     都没筛选，或者按种类一个来源也对不上：给全部来源。
     结果里出现过的来源总在里面。这样“没找到”也带着“截至某时”。
     """
@@ -231,7 +234,7 @@ def freshness_for(conn: Connection, *, found=(), source: str | None = None, kind
         wanted = {r["source_id"] for r in conn.execute(
             "SELECT s.source_id FROM sources s WHERE EXISTS ("
             " SELECT 1 FROM records r WHERE r.source_id = s.source_id AND r.kind = ANY(%s))",
-            ([FRAME if k in SCREEN_KINDS else k for k in kinds],))}
+            ([FRAME if k in SCREEN_KINDS else MEMO if k == TRANSCRIPT else k for k in kinds],))}
     else:
         wanted = set()
     wanted |= set(found)
@@ -338,6 +341,8 @@ def get_record(conn: Connection, seq: int) -> dict | None:
     rec["is_current"] = next((v["seq"] for v in rec["versions"] if v["erased_by"] is None), None) == seq
     if rec["kind"] == FRAME:
         rec["video"] = frame_video(conn, rec["source"], rec["ext_id"])
+    if rec["kind"] == MEMO:     # Mac 上转出的文字（voice.py）：还没转、不是带录音的当前版本、删了是 None
+        rec["transcript"] = transcript(conn, seq)
     rec["freshness"] = freshness(conn, [rec["source"]])
     return rec
 

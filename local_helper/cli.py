@@ -5,7 +5,8 @@
   local-helper token --name 名字 --scopes read   直接发一个令牌（给服务器上的采集器、秘书用）
   local-helper project [--watch]            运行投影器（--watch 常驻；看图描述这类后台活只在常驻时跑）
   local-helper replay 名字                  让某个投影器清空并从头重放
-  local-helper retry 名字                   看图描述、总结里没做成的重做一遍（screen_descriptions | screen_summaries）
+  local-helper retry 名字                   看图描述、总结、口述备忘的文字里没做成的重做一遍
+                                            （screen_descriptions | screen_summaries | voice_transcripts）
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
@@ -35,6 +36,7 @@ from .db import make_pool, migrate
 from .embedder import make_embedder
 from .projections import Ctx, request_replay, run_all, watch
 from .projections.registry import REGISTRY
+from .projections.voice import VoiceWorker
 from .projections.worker import Worker
 from .pseudonym import Dictionary, write_candidates
 from .vision import make_vision
@@ -101,8 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--watch", action="store_true")
     p = sub.add_parser("replay")
     p.add_argument("name", choices=[x.name for x in REGISTRY])
-    p = sub.add_parser("retry", help="看图描述、总结里没做成的重做一遍（要调模型）")
-    p.add_argument("name", choices=["screen_descriptions", "screen_summaries"])
+    p = sub.add_parser("retry", help="看图描述、总结、口述备忘的文字里没做成的重做一遍（要调模型）")
+    p.add_argument("name", choices=["screen_descriptions", "screen_summaries", "voice_transcripts"])
     sub.add_parser("status")
     p = sub.add_parser("embed-check")
     p.add_argument("--samples", type=int, default=64, help="测速度用多少段文字")
@@ -174,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
         elif args.cmd == "project":
             ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
-                      erase_rules=Path(s.erase_rules))
+                      erase_rules=Path(s.erase_rules), models=Path(s.models_dir))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -184,8 +186,12 @@ def main(argv: list[str] | None = None) -> int:
                 request_replay(conn, args.name)
             print(f"{args.name} 将在投影器下次运行时清空并从头重放")
         elif args.cmd == "retry":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
-            out = Worker(pool, ctx, next(p for p in REGISTRY if p.name == "screen_descriptions")).retry(args.name)
+            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
+                      models=Path(s.models_dir))
+            if args.name == "voice_transcripts":
+                out = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == args.name)).retry()
+            else:
+                out = Worker(pool, ctx, next(p for p in REGISTRY if p.name == "screen_descriptions")).retry(args.name)
             print(f"{args.name}：重做 {out['retried']} 条，做成 {out['done']} 条，还是不行 {out['failed']} 条"
                   + (f"；过时的错删掉 {out['stale']} 行" if "stale" in out else ""))
         elif args.cmd == "status":

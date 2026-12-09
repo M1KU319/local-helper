@@ -263,6 +263,7 @@ def test_nothing_runs_without_the_model(env):
     for name in ("screen_descriptions", "screen_summaries"):
         assert (status[name]["enabled"], status[name]["cursor_seq"], status[name]["progress"]) == (False, 0, None)
     assert all(p["lag"] == 0 and p["last_error"] is None for p in status.values() if p["enabled"])
-    assert [p.name for p in REGISTRY if p.enabled(env.ctx) and p.worker(env.pool, env.ctx)] == []   # 常驻时不起后台活
+    # 常驻时不起看图的后台活（口述备忘转文字的那个不用这台模型，照常起）
+    assert [p.name for p in REGISTRY if p.enabled(env.ctx) and p.worker(env.pool, env.ctx)] == ["voice_transcripts"]
     assert len(env.r.get("/v1/search", q="CA938", mode="keyword")["results"]) == 1
     assert env.r.get("/v1/summaries")["summaries"] == [] and diary(env) == {}

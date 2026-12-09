@@ -19,7 +19,7 @@ Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺
 | 对象存储 | 邮件原文、照片、截图（Mac 屏幕存 MP4 段）、录音；每批上传的原始字节 | 本地目录，或任何兼容 S3 的服务（两种后端可切换） |
 | 日志（账本） | 每条记录的每个版本，带三个时间、来源、设备、内容指纹 | PostgreSQL |
 | 时间序列 | 心率、步数、定位点、每小时每个 App 的使用时长 | PostgreSQL + TimescaleDB（按周分块，30 天后压缩） |
-| 全文检索 | 所有带文字的记录，屏幕片段的看图描述，每小时、每天的总结 | PostgreSQL 的 GIN 索引，词由程序切好 |
+| 全文检索 | 所有带文字的记录，屏幕片段的看图描述，每小时、每天的总结，口述备忘转出的文字 | PostgreSQL 的 GIN 索引，词由程序切好 |
 | 向量 | 文字切成小段后的向量 | PostgreSQL + pgvector（HNSW 索引）；向量由这台 Mac 上的 Ollama（`qwen3-embedding:0.6b`）算 |
 | 事件 | 字段固定的结构化记录 | PostgreSQL |
 
@@ -86,6 +86,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 | `local-helper project --watch` | 常驻运行投影器 |
 | `local-helper replay 名字` | 让某个投影器清空并从头重放 |
 | `local-helper retry screen_descriptions` / `screen_summaries` | 看图描述 / 每小时、每天的总结里没做成的重做一遍（调模型，每条最多问 3 次）：做成的删掉那行错，那一小时、那一天的总结和检索跟着重算；没成的留着 |
+| `local-helper retry voice_transcripts` | 口述备忘里没转成文字的重转一遍（在这台 Mac 上跑，见 [docs/语音转文字.md](docs/语音转文字.md)） |
 | `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
 | `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
 | `local-helper revoke 设备编号` | 作废一台设备的全部令牌 |
@@ -138,7 +139,7 @@ python -m pytest -q
 
 在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
 
-- 397 项测试全部通过（2026-12-09）。
+- 405 项测试全部通过（2026-12-09）。
 - 接口、投影器用 launchd 常驻。
 - 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把 Screenpipe 库里用户的数据搬进总账：帧、压好的 MP4 段、界面元素、界面事件、它从 Claude 窗口里解析出的对话消息。屏幕上出现过的字和对话消息能搜到，每一帧的图能从 MP4 里取回（`/v1/frames/{seq}/image`）。Screenpipe 那边只留 7 天，`python -m collectors.screenpipe check` 逐表对账。
 - 看图描述在真跑：每个屏幕片段一条，Windows 上的 Qwen 原版档看截图写；这台模型优先给 local-helper 用，有活就唤醒或切到原版，做完不卸载。上线时 41 段用了 5 分 13 秒（含唤醒 68 秒），见 [docs/screen-capture.md](docs/screen-capture.md)。
@@ -146,6 +147,7 @@ python -m pytest -q
 - 秘书在真跑：Qwen Code 通过 5 个只读工具（`local_helper/mcp_server.py`，登记在 `qwen-mcp.json`，只给 Qwen Code，Claude Code 不带）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
 - 秘书网关：代码和测试做完了（本机查资料 → Qwen 挑资料、改写、列实体 → 换成代号、发出前最后一查 → 云端大模型回答 → 边收边换回真名，每一轮留底在总账；`POST /v1/gateway/ask`、`GET /v1/gateway/turns`、`local-helper ask`、`local-helper preview`）。2026-12-09 按复查补了规范化、折叠匹配、正则、密钥规则表（gitleaks）、网址、换回只在链接外；本机的 Qwen 已在真数据上跑到发出前一步；云端还没接（等 key），见 [docs/秘书网关.md](docs/秘书网关.md)。
 - 秘书 App 的入口：常驻在 127.0.0.1:8091（launchd `local-helper.secretary`）。加密层过了 RFC 9458 附录 A、分块 OHTTP 草案 08 附录 A 的例子和两份测试向量（Python 生成的、Swift 生成的）；参考客户端对着常驻的入口走过配对、hello、同步、发消息（没配云端 key，回 503）。推送只对着假的 APNs 走过（等 `.p8`），隧道还没接，见 [docs/秘书后台.md](docs/秘书后台.md)。
+- 语音转文字：代码和测试做完了，模型装好了（sherpa-onnx 2.0.3 + Qwen3-ASR-0.6B int8 + Silero VAD，全在这台 Mac 上跑）。编的音频一分钟约 6 秒转完、内存峰值 2–3 GB、中文字错率 1.1%；正式库上还没跑（等建表 017、重启投影器），见 [docs/语音转文字.md](docs/语音转文字.md)。
 - 向量模型：Ollama 0.40.21 + `qwen3-embedding:0.6b`（1024 维）。`embed-check` 小测验 4/4，每秒约 4,700 字，见 [docs/local-embedding.md](docs/local-embedding.md)。
 
 还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：
