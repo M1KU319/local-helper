@@ -519,13 +519,15 @@ def test_erase_takes_memo_summaries_out_at_once(env):
     assert where(env, "天王盖地虎") == []
 
 
-def test_after_an_erase_no_summary_from_old_segments(env):
-    """删一帧（它所在片段的第一帧没删）：删除一返回，这个片段、它的描述在检索里就搜不到了（投影器随后重建）。
-    总结当场删了、片段要等投影器重切：这期间后台活不拿旧片段重做那一小时（不问模型、不存、日记不写回去）；
-    投影器跟上以后，照剩下的资料重做那一小时、那一天。窗外那一小时不动。"""
+def test_after_an_erase_segments_are_recut_at_once(env):
+    """删一帧（它所在片段的第一帧没删）：删除一返回、投影器不跑，片段表就已经重切好（只剩留下的帧），对不上的描述删了；
+    片段接口、时间线、检索、网关查资料都拿不到被删帧的字。后台活照重切好的片段重新描述、重做那一小时和那一天，
+    没变的片段不再描述；投影器跟上以后结果一样，不再多问模型。窗外那一小时不动。"""
+    from local_helper import gateway
     env.w.upload([bj(env, "2026-12-08T14:30:00", "Claude", "Claude", "别的小时 苹果派"),               # 本地 22:30
                   bj(env, "2026-12-08T15:10:00", "Notes", "暗号文档", "公开 讨论 西瓜"),              # 23:10，留着
-                  bj(env, "2026-12-08T15:10:30", "Notes", "暗号文档", "暗号 天王盖地虎")])            # 23:10:30，要删的
+                  bj(env, "2026-12-08T15:10:30", "Notes", "暗号文档", "暗号 天王盖地虎"),             # 23:10:30，要删的
+                  bj(env, "2026-12-08T15:12:00", "Finder", "下载", "下载 苹果")])                     # 23:12，同一个 10 分钟、没变
     env.project()
     clock = Clock("2026-12-09T16:05:00")
     proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
@@ -540,21 +542,29 @@ def test_after_an_erase_no_summary_from_old_segments(env):
     kinds = {h["kind"] for h in env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"]}
     assert {"screen.segment", "screen.description", HOUR} <= kinds
     calls = len(proxy.calls)
+    window = {"from": "2026-12-08T15:00:00+00:00", "to": "2026-12-08T15:20:00+00:00"}
+    plan = {"keywords": ["天王盖地虎", "西瓜"], "from": datetime(2026, 12, 8, 15, tzinfo=timezone.utc),
+            "to": datetime(2026, 12, 8, 15, 20, tzinfo=timezone.utc)}
 
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 8, 15, 10, 20, tzinfo=timezone.utc),
                                                        datetime(2026, 12, 8, 15, 10, 40, tzinfo=timezone.utc), app="Notes"),
                   by="测试", screenpipe=None, diary=env.ctx.diary)
-    assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []            # 片段、描述、总结都搜不到了
-    assert [x["label"] for x in summaries(env)] == ["2026-12-08 22:00–23:00"]
-    for _ in range(3):                                                  # 投影器还没跑，后台活先跑：不重做
-        w.step()
-    assert proxy.calls[calls:] == [] and [x["label"] for x in summaries(env)] == ["2026-12-08 22:00–23:00"]
-    assert where(env, "天王盖地虎") == []                              # 总结、检索、向量、日记里都没有
+    segs = env.r.get("/v1/segments", order="asc", **window)["segments"]          # 片段接口（时间线用的也是它）
+    assert [(x["app"], len(x["frames"])) for x in segs] == [("Notes", 1), ("Finder", 1)]
+    assert "天王盖地虎" not in json.dumps(segs, ensure_ascii=False) and segs[1]["description"]
+    assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []
+    with env.pool.connection() as conn:
+        materials, found, _, _ = gateway.gather(conn, env.embedder, "暗号是什么", plan)
+    assert "天王盖地虎" not in materials and "Notes｜暗号文档" in materials                # 留下的那一帧的片段照给
+    assert where(env, "天王盖地虎") == [] and env.scalar(
+        "SELECT count(*) FROM screen_descriptions WHERE what LIKE %s", "%天王盖地虎%") == 0
 
-    env.project()
-    run(env, w)
+    run(env, w)                                                  # 后台活照重切好的片段做：只描述变了的那一段
     assert proxy.calls[calls:] == ["describe", "hour", "day"] and all("天王盖地虎" not in x for x in proxy.prompts[calls:])
     assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 22:00–23:00", "2026-12-08 23:00–24:00"]
+    env.project()
+    run(env, w)
+    assert proxy.calls[calls:] == ["describe", "hour", "day"]           # 投影器重切出来一样：不再多问
     assert where(env, "天王盖地虎") == [] and env.r.get("/v1/search", q="西瓜", mode="keyword")["results"]
 
 

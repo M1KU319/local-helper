@@ -59,7 +59,9 @@ from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_MEMO, CONVERSATION as CHAT_CONVERSATION,
                         INBOX, MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO)
 from .projections import summary
-from .projections.screen import BUCKET, bucket_of
+from .projections.screen import BUCKET, GAP, bucket_of
+from .projections.describe import ScreenDescriptionsProjector
+from .projections.screen import ScreenSegmentsProjector
 from .projections.search import BUCKET_DOCS
 
 log = logging.getLogger("local_helper.erase")
@@ -384,9 +386,9 @@ def _check_ids(cur: Cursor, checks: list[str]) -> set:
     return ids | {(CHAT_SOURCE, PROACTIVE, m) for m in said} | _pushes(cur, said)
 
 
-def _references(cur: Cursor, seqs: set[int], times: list[datetime]) -> tuple[list[tuple[str, int]], list[str]]:
-    """引用过被删内容的：秘书网关的每一轮、看清单的每一次（当前版本的 found）。用到的记录被删了；用到的屏幕片段里有被删的帧；
-    用到的那一小时、那一天的总结里有被删的帧或口述备忘（times：它们的 t_event）。返回（[(对话, 第几轮)], [看清单的 ext_id]）。"""
+def _references(cur: Cursor, erased: list[dict]) -> tuple[list[tuple[str, int]], list[str]]:
+    """引用过被删内容的（erased：被删的行，带 seq、source_id、kind、t_event）：秘书网关的每一轮、看清单的每一次
+    （当前版本的 found；判据见 _hit）。返回（[(对话, 第几轮)], [看清单的 ext_id]）。"""
     rows = cur.execute(
         "SELECT r.source_id, r.kind, r.ext_id, r.payload->'found' AS found FROM records r WHERE r.erased_by IS NULL"
         " AND ((r.source_id = %s AND r.kind = %s) OR (r.source_id = %s AND r.kind = %s)) AND r.payload ? 'found'"
@@ -394,31 +396,73 @@ def _references(cur: Cursor, seqs: set[int], times: list[datetime]) -> tuple[lis
         " WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
         " AND (n.t_captured, n.seq) > (r.t_captured, r.seq))", (GW_SOURCE, TURN, CHAT_SOURCE, AUDIT_CHECK)).fetchall()
     found = [e for r in rows for e in r["found"]]
-    if not found or not seqs:
+    if not found or not erased:
         return [], []
-    segs = {s["frame_seqs"][0]: set(s["frame_seqs"]) for s in cur.execute(
-        "SELECT frame_seqs FROM screen_segments WHERE frame_seqs[1] = ANY(%s)",
+    hit = _hit(cur, found, erased)
+    hits = [r for r in rows if any(hit(e) for e in r["found"])]
+    return ([(r["ext_id"].rsplit("/", 1)[0], int(r["ext_id"].rsplit("/", 1)[1])) for r in hits if r["kind"] == TURN],
+            [r["ext_id"] for r in hits if r["kind"] == AUDIT_CHECK])
+
+
+def _hit(cur: Connection | Cursor, found: list[dict], erased: list[dict]) -> Callable[[dict], bool]:
+    """引用判据（删除时找引用过的问答 _references、写问答和看清单之前查 touches_erased，共用这一份）：
+    found 里的一项（{kind, seq, t}）用到了被删的内容——
+      · 用到的记录被删了；
+      · 用到的屏幕片段、看图描述（片段表里第一帧是它的那一段）里有被删的帧，或者被删的帧（同一个来源）落在这一段的起止、
+        再往后一个 GAP 以内：投影器已经把这一段重切过（去掉了被删的帧）也认得出；
+      · 用到的那一小时、那一天的总结里有被删的帧或口述备忘。"""
+    seqs = {r["seq"] for r in erased}
+    times = sorted(r["t_event"] for r in erased if r["kind"] in (FRAME, VOICE_MEMO))
+    frames: dict[str, list[datetime]] = {}
+    for r in sorted(erased, key=lambda r: r["t_event"]):
+        if r["kind"] == FRAME:
+            frames.setdefault(r["source_id"], []).append(r["t_event"])
+    segs = {s["frame_seqs"][0]: s for s in cur.execute(
+        "SELECT source_id, frame_seqs, t_start, t_end FROM screen_segments WHERE frame_seqs[1] = ANY(%s)",
         ([e["seq"] for e in found if e["kind"] in SEGMENT_KINDS and e["seq"]],))}
     ends = {(s["level"], s["t_start"]): s["t_end"] for s in cur.execute(
         "SELECT level, t_start, t_end FROM screen_summaries WHERE t_start = ANY(%s)",
         ([datetime.fromisoformat(e["t"]) for e in found if e["kind"] in SUMMARY_SPAN],))}
-    times = sorted(times)
+
+    def within(ts: list[datetime], t0: datetime, t1: datetime) -> bool:      # [t0, t1) 里有一个
+        i = bisect_left(ts, t0)
+        return i < len(ts) and ts[i] < t1
 
     def hit(e: dict) -> bool:
         if e["seq"] in seqs:
             return True
         if e["kind"] in SEGMENT_KINDS:
-            return bool(segs.get(e["seq"], set()) & seqs)
+            s = segs.get(e["seq"])
+            return s is not None and (bool(set(s["frame_seqs"]) & seqs)
+                                      or within(frames.get(s["source_id"], []), s["t_start"], s["t_end"] + GAP))
         if e["kind"] in SUMMARY_SPAN:
             level, span = SUMMARY_SPAN[e["kind"]]
             start = datetime.fromisoformat(e["t"])
-            i = bisect_left(times, start)
-            return i < len(times) and times[i] < ends.get((level, start), start + span)
+            return within(times, start, ends.get((level, start), start + span))
         return False
 
-    hits = [r for r in rows if any(hit(e) for e in r["found"])]
-    return ([(r["ext_id"].rsplit("/", 1)[0], int(r["ext_id"].rsplit("/", 1)[1])) for r in hits if r["kind"] == TURN],
-            [r["ext_id"] for r in hits if r["kind"] == AUDIT_CHECK])
+    return hit
+
+
+def ledger_top(conn: Connection | Cursor) -> int:
+    """总账现在最大的编号。问答、看清单开始查资料以前记下它：之后的删除记录编号都比它大（写总账都拿收件的锁）。"""
+    return conn.execute("SELECT coalesce(max(seq), 0) AS n FROM records").fetchone()["n"]
+
+
+def touches_erased(conn: Connection | Cursor, found: list[dict] | None, since: int) -> bool:
+    """写一轮问答、一次看清单的留底（或它要发的消息）之前，调用方拿着收件的锁查：它用到的资料（found）有没有被 since 以后
+    带 --turns 的删除删掉（判据 _hit，和删除时找引用过的问答一样）。删除那一刻这一轮还没写进总账，删除命令找不到它，
+    只能写的时候自己认。不带 --turns 的删除不算（不加不动：正在跑的照写）。"""
+    if not found:
+        return False
+    erased = conn.execute(
+        "SELECT r.seq, r.source_id, r.kind, r.t_event FROM records e JOIN records r ON r.erased_by = e.seq"
+        " WHERE e.source_id = %s AND e.kind = %s AND e.seq > %s AND (e.payload->'scope'->>'turns')::boolean",
+        (SOURCE, ERASE, since)).fetchall()
+    if not erased:
+        return False
+    hit = _hit(conn, found, erased)
+    return any(hit(e) for e in found)
 
 
 def _rows(cur: Cursor, ids: set) -> list[dict]:
@@ -527,7 +571,7 @@ def plan(conn: Connection, s: Scope, store: BlobStore | None = None) -> Plan:
         p.rows = _rows_where(cur, "JOIN unnest(%s::bigint[]) w(seq) ON r.seq = w.seq", [list(seqs)])
     p.frames = {(r["source_id"], r["ext_id"]): r["t_event"] for r in p.rows if r["kind"] == FRAME}
     if s.windowed and s.seq is None:
-        turns, checks = _references(cur, {r["seq"] for r in p.rows}, [r["t_event"] for r in _in_summaries(p.rows)])
+        turns, checks = _references(cur, p.rows)
         first = {}
         for c, n in turns:
             first[c] = min(n, first.get(c, n))
@@ -786,8 +830,10 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     #   · 口述备忘的文字（转写表）、筛过的记录（secretary/memos.py）；
     #   · 检索、向量里被删记录自己的行（备忘自己带来的文字、转写、笔记、消息……）；被删的帧所在的 10 分钟里按 10 分钟算的
     #     那几种（屏幕片段、看图描述、总结、转写：search.BUCKET_DOCS），和检索投影器 flush 删的一样；
-    #   · 被删的帧、备忘所在的小时、天的总结（_drop_summaries），连同它们在检索、向量里的行；日记提交以后重写（diary/<天>）。
-    # 屏幕片段、看图描述这两张表（screen_segments、screen_descriptions）等投影器重切、后台活重写。
+    #   · 被删的帧、备忘所在的小时、天的总结（_drop_summaries），连同它们在检索、向量里的行；日记提交以后重写（diary/<天>）；
+    #   · 屏幕片段、看图描述两张表（screen_segments、screen_descriptions）：被删的帧所在的 10 分钟当场重切，
+    #     对不上新片段的描述删掉——就是这两个投影器自己的 clear、flush，之后它们再做一遍结果一样；
+    #     没变的片段、它的描述不动，变了的片段由后台活照留下的帧重新描述。
     cur.execute("DELETE FROM voice_transcripts WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM memo_screens WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM search_docs WHERE record_seq = ANY(%s)", (erased,))
@@ -799,6 +845,11 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
                     ([x[0] for x in spans], [x[1] for x in spans], BUCKET_DOCS, BUCKET))
     days = _drop_summaries(cur, p.rows)
     _later(cur, [f"{DIARY}{d}" for d in days], seq)
+    shots = [r["seq"] for r in p.rows if r["kind"] == FRAME]
+    if shots:
+        for proj in (ScreenSegmentsProjector(), ScreenDescriptionsProjector()):
+            proj.clear(cur, {}, shots)
+            proj.flush(cur)
     s = p.scope
     if s.windowed and s.seq is None:
         cur.execute("INSERT INTO erase_scopes (erase_seq, runs, t_from, t_to, source, app, title, chat, links)"

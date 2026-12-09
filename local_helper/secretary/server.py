@@ -47,7 +47,7 @@ import psycopg
 from cryptography.exceptions import InvalidSignature
 from pyhpke import KEMKey
 
-from .. import __version__, gateway, ingest, query
+from .. import __version__, erase, gateway, ingest, query
 from ..abort import Abort, Cancelled
 from ..blobstore import make_blobstore
 from ..cloud import make_cloud
@@ -707,9 +707,9 @@ class Entrance:
         except Cancelled:
             post({"type": "error", "error": "cancelled", "detail": "cancelled"})
             return
-        except gateway.Erased:                   # 回答到一半，这个对话（或这一句）被彻底删了：停下，什么都没再写
+        except gateway.Erased:   # 回答到一半，这个对话（或这一句、这一轮用到的资料，--turns）被彻底删了：停下，什么都没再写
             log.info("对话 %s 第 %d 轮：回答到一半被彻底删了，停下", run.conversation, run.turn)
-            post({"type": "error", "error": "erased", "detail": "这个对话已经彻底删了"})
+            post({"type": "error", "error": "erased", "detail": "这个对话（或这一轮用到的资料）已经彻底删了"})
             return
         except Exception as e:  # noqa: BLE001 —— 网关已把这一轮记成 failed；这里只把原因交给 App
             log.error("秘书网关：对话 %s 第 %d 轮出错：%s，%s", run.conversation, run.turn, gateway.error_code(e), where(e))
@@ -1052,12 +1052,15 @@ class Entrance:
     # ───────────── 主动：说一句、出错、心跳 ─────────────
 
     def write(self, recs: list[dict], *, conv: str | None = None, message_id: str | None = None,
-              memo: dict | None = None, reminder_id: str | None = None) -> list[int]:
+              memo: dict | None = None, reminder_id: str | None = None,
+              found: tuple[list[dict] | None, int] | None = None) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         conv、message_id：这批属于这个对话（这一轮你发的那句）。它已经彻底删了（erase.py）：不写，抛 gateway.Erased。
         memo：这批是从这条口述备忘（这一版）筛出来的（memos.py）：这一版已经删了一样不写；写的同时记下筛过了（memo_screens）。
         reminder_id：这批是因为这条提醒写的（到点发的消息、跟进的结论和留底）：这条提醒已经彻底删了（拒收名单里有它：
         删了它所在的对话、它出自的备忘、或者 --turns 删了建它的那一轮）一样不写。“秘书”对话本身不会删，只能靠这个认。
+        found：（这批用到的资料，开始查资料时总账的最大编号）：看清单用的（heartbeat.check）；资料被这以后带 --turns 的删除
+        删了（erase.touches_erased）一样不写。
         和写在同一个事务里、拿着收件的锁查：删除命令也拿这把锁，查完到写进去之间删不进来。"""
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
@@ -1066,6 +1069,8 @@ class Entrance:
             if reminder_id and conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s",
                                             (SOURCE, REMINDER, reminder_id)).fetchone():
                 raise gateway.Erased(reminder_id)
+            if found is not None and erase.touches_erased(conn, *found):
+                raise gateway.Erased("用到的资料")
             if memo is not None:
                 if conn.execute("SELECT erased_by FROM records WHERE seq = %s", (memo["record_seq"],)).fetchone()["erased_by"]:
                     raise gateway.Erased(memo["ext_id"])
@@ -1107,10 +1112,12 @@ class Entrance:
                 del self.runs[key]
 
     def say(self, conv: str, reason: str, text: str, summary: str, *, reminder_id: str | None = None,
-            extra: dict | None = None, also: list[dict] = (), memo: dict | None = None) -> str:
+            extra: dict | None = None, also: list[dict] = (), memo: dict | None = None,
+            found: tuple[list[dict] | None, int] | None = None, message_id: str | None = None) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
-        also 里的记录（比如提醒的新版本）同一批写；然后推送（summary 是推送里的摘要）。返回消息编号。memo 见 write。"""
-        mid, t = str(uuid.uuid4()), int(self.now().timestamp() * 1000)
+        also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里的摘要）。
+        返回消息编号（message_id：调用方事先定好的，also 里要引用它时给）。memo、found 见 write。"""
+        mid, t = message_id or str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
             with self.pool.connection() as conn:     # “秘书”对话被彻底删过也还在：删除只清空内容，不删它这一条
                 first = conv == INBOX and ledger.head(conn, CONVERSATION, INBOX) is None
@@ -1118,7 +1125,7 @@ class Entrance:
             self.write([*recs, ledger.record(PROACTIVE, mid, {
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
                 "reminder_id": reminder_id, **(extra or {})}, t), *also], conv=None if conv == INBOX else conv, memo=memo,
-                reminder_id=reminder_id)
+                reminder_id=reminder_id, found=found)
         title = "提醒" if reason == "reminder" else "秘书"
         self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send("proactive", conv, mid, title, summary)))
         log.info("主动发了一条：%s %s", reason, mid)

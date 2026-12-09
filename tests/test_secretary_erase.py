@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from conftest import note
@@ -346,3 +347,199 @@ def test_push_retry_stops_once_the_message_is_erased(lh, env):
     time.sleep(1.5)                      # 不停的话 0.3、0.6 秒后各重试一次
     assert len(lh.apns.got) == 1 and len(lh.apns.replies) == 2
     assert env.scalar("SELECT count(*) FROM tombstones WHERE kind = 'chat.proactive'") == 1
+
+
+# ───────────── 正在跑的问答、看清单，用到的资料被 --turns 删了 ─────────────
+
+PREPARE_ASKED = "你在帮一个人把问题交给云端的大模型回答"      # 网关第 3 步（挑资料）：这时已经查完资料（found）
+UTC = timezone.utc
+
+
+def at(t: str) -> datetime:
+    return datetime.fromisoformat(t).replace(tzinfo=UTC)
+
+
+def screen(env, t: str, text: str) -> int:
+    """一帧屏幕记录（Claude 的窗口），投影器跑完。返回它的编号。"""
+    from test_screen_descriptions import shot
+    rec = shot(env, t, "Claude", "Claude", text)
+    env.w.upload([rec])
+    env.project()
+    return env.scalar("SELECT max(seq) FROM records WHERE kind = 'screen.frame' AND ext_id = %s", rec["ext_id"])
+
+
+def ask_while_erasing(lh, env, scope: erase.Scope) -> tuple[str, dict]:
+    """问一句；网关查完资料、在等本地模型挑资料时删（scope）。返回（对话编号，follow 的结果）。"""
+    c = lh.client()
+    conv, gate = uid(), threading.Event()
+    lh.local.hold = (PREPARE_ASKED, gate)
+    lh.cloud.answers.append(["照着资料答：", "天王盖地虎"])
+    stream = c.send(conv, uid(), "暗号是什么")
+    assert next(stream)["type"] == "accepted"
+    lh.wait(lambda: lh.local.asked(PREPARE_ASKED))
+    erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
+    gate.set()
+    got = follow(stream)
+    lh.local.hold = None
+    env.project()
+    return conv, got
+
+
+def nothing_of(env, conv: str) -> None:
+    """这一轮一版都没写；检索、代号对照表里没有被删的字。"""
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND split_part(ext_id, '/', 1) = %s",
+                      conv) == 0
+    assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []
+    assert env.scalar("SELECT count(*) FROM gateway_codes") == 0
+
+
+def test_turn_in_flight_uses_a_frame_erased_with_turns(lh, env):
+    """问答在等本地模型时，带 --turns 删掉它查到的一帧：这一轮不写（发出前那一版也不写，云端没被叫），流里出 erased。"""
+    screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
+    lh.local.keywords = ["天王盖地虎"]
+    conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
+                                                       app="Claude", turns=True))
+    assert (got["end"]["type"], got["end"]["error"]) == ("error", "erased") and lh.cloud.calls == 0
+    nothing_of(env, conv)
+
+
+def test_turn_in_flight_uses_a_memo_erased_with_turns(lh, env):
+    """同上，查到的是一条口述备忘（手机带来的文字）。"""
+    from test_voice import memo
+    env.w.upload([memo(env, "m-1", "2026-12-08T13:00:00", transcript="暗号是天王盖地虎")])
+    env.project()
+    lh.local.keywords = ["天王盖地虎"]
+    conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
+                                                       source="iphone:voice", turns=True))
+    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
+    nothing_of(env, conv)
+
+
+def test_turn_in_flight_uses_an_hour_summary_whose_frame_is_erased(lh, env):
+    """只查到一条小时总结（它的编号是那一小时没删的第一帧），删的是那一小时里的另一帧：照样认出来，不写。"""
+    from local_helper.projections import summary, touch
+    first = screen(env, "2026-12-08T13:00:00", "公开 苹果派")
+    screen(env, "2026-12-08T13:20:00", "暗号 天王盖地虎")
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO screen_summaries (source_id, level, t_start, t_end, day, tz_offset_min, seq, basis, summary,"
+                     " blocks, entities, model, prompt, took_ms) VALUES ('mac:screen', 'hour', %s, %s, '2026-12-08', 0, %s,"
+                     " 'x', '下午开了西瓜大会，对了暗号天王盖地虎。', '[]', '{}', 'm', 'p', 0)",
+                     (at("2026-12-08T13:00:00"), at("2026-12-08T14:00:00"), first))
+        touch(conn, ["search"], "mac:screen", at("2026-12-08T13:00:00"))
+    env.project()
+    lh.local.keywords = ["西瓜大会"]
+    assert [h["kind"] for h in env.r.get("/v1/search", q="西瓜大会", mode="keyword")["results"]] == [summary.HOUR]
+    conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T13:19:00"), at("2026-12-08T13:21:00"),
+                                                       app="Claude", turns=True))
+    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
+    nothing_of(env, conv)
+
+
+def test_turn_in_flight_without_turns_is_written(lh, env):
+    """不带 --turns 的删除：正在跑的照写（不加不动）。"""
+    screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
+    lh.local.keywords = ["天王盖地虎"]
+    conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
+                                                       app="Claude"))
+    assert got["end"]["type"] == "done" and lh.cloud.calls == 1
+    assert env.scalar("SELECT payload->>'status' FROM records WHERE kind = 'gateway.turn' AND ext_id = %s"
+                      " ORDER BY seq DESC LIMIT 1", f"{conv}/1") == "done"
+
+
+def test_turn_sent_then_erased_while_the_cloud_answers(lh, env):
+    """发出前那一版写下以后、云端在答的时候带 --turns 删：发出去的收不回；本机这边，那一版被删除命令照常找到、删掉，
+    答完那一版不写。"""
+    screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
+    lh.local.keywords = ["天王盖地虎"]
+    c = lh.client()
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["前半句", gate, "后半句"])
+    stream = c.send(conv, uid(), "暗号是什么")
+    for ev in stream:
+        if ev["type"] == "delta":
+            break
+    rep = erase.execute(env.pool, env.ctx.blobs, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
+                                                             app="Claude", turns=True), by="测试", screenpipe=None)
+    assert rep["turns"]["referencing"] == 1 and lh.cloud.calls == 1
+    gate.set()
+    assert follow(stream)["end"]["error"] == "erased"
+    time.sleep(0.5)
+    env.project()
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND ext_id = %s", f"{conv}/1") == 1
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND ext_id = %s AND erased_by IS NULL",
+                      f"{conv}/1") == 0
+    assert env.scalar("SELECT count(*) FROM gateway_codes") == 0
+    assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []
+
+
+def test_check_in_flight_uses_content_erased_with_turns(lh, env, tmp_path):
+    """心跳看清单在等本地模型判断时，带 --turns 删掉它查到的一帧：这一次作废，不发消息、不推送、不留底。"""
+    from test_secretary import CHECK
+    from local_helper.secretary.heartbeat import TEMPLATE
+    c = lh.client()
+    c.push_token("ab" * 32)
+    screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
+    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：暗号变了没有\n"))
+    lh.local.keywords = ["天王盖地虎"]
+    lh.local.answers[CHECK] = {"tell": True, "message": "暗号还是天王盖地虎。", "alert": "暗号"}
+    gate = threading.Event()
+    lh.local.hold = (CHECK, gate)
+
+    def eraser():
+        lh.wait(lambda: lh.local.asked(CHECK))
+        erase.execute(env.pool, env.ctx.blobs, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
+                                                           app="Claude", turns=True), by="测试", screenpipe=None)
+        gate.set()
+    t = threading.Thread(target=eraser)
+    t.start()
+    lh.beat(datetime.now().astimezone().replace(hour=12))
+    t.join(10)
+    assert lh.local.asked(CHECK)
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive'") == 0
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.check'") == 0
+    time.sleep(0.3)
+    assert lh.apns.got == [] and lh.died == []
+
+
+def test_turn_right_after_an_erase_reads_no_erased_frame(lh, env):
+    """删一帧（它片段的第一帧没删）以后、投影器还没跟上就开始的一轮问答（给了时间段：查资料时读片段表、描述表）：
+    留底里没有被删帧的字。片段表当场就重切好了。"""
+    from test_screen_descriptions import shot
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "公开 西瓜"),
+                  shot(env, "2026-12-08T13:00:30", "Claude", "Claude", "暗号 天王盖地虎")])
+    env.project()
+    with env.pool.connection() as conn:          # 这一段已经描述过（描述里有被删那一帧的字）
+        conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, app, window_name,"
+                     " what, details, entities, model, prompt, image_width, image_seqs, took_ms)"
+                     " SELECT source_id, ext_id, frame_seqs, t_start, t_end, app, window_name, '在 Claude 里对暗号天王盖地虎',"
+                     " '{}', '{}', 'm', 'p', 640, frame_seqs, 0 FROM screen_segments")
+    before = env.r.get("/v1/segments", order="asc")["segments"]
+    assert len(before) == 1 and "天王盖地虎" in before[0]["description"]["what"]
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(at("2026-12-08T13:00:20"), at("2026-12-08T13:00:40"), app="Claude"),
+                  by="测试", screenpipe=None)
+    lh.local.span = ("2026-12-08T12:50:00+00:00", "2026-12-08T13:10:00+00:00")
+    lh.cloud.answers.append(["嗯"])
+    conv = uid()
+    assert follow(lh.client().send(conv, uid(), "那时候屏幕上有什么"))["end"]["type"] == "done"
+    turn = env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND ext_id = %s ORDER BY seq DESC LIMIT 1",
+                      f"{conv}/1")
+    assert "屏幕｜Claude｜Claude" in turn["local_materials"] and "天王盖地虎" not in json.dumps(turn, ensure_ascii=False)
+    (seg,) = env.r.get("/v1/segments", order="asc")["segments"]
+    assert len(seg["frames"]) == 1 and seg["description"] is None          # 当场重切；对不上的描述删了
+    assert all("天王盖地虎" not in p for p in lh.local.prompts)
+
+
+def test_check_message_and_its_record_are_one_write(lh, env, tmp_path):
+    """看清单要说的：消息和留底同一批写（要么都有，要么都没有），推送在写成之后才发。"""
+    from test_secretary import CHECK
+    from local_helper.secretary.heartbeat import TEMPLATE
+    c = lh.client()
+    c.push_token("ab" * 32)
+    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n"))
+    lh.local.answers[CHECK] = {"tell": True, "message": "快递到驿站了。", "alert": "快递到了"}
+    lh.beat(datetime.now().astimezone().replace(hour=12))
+    msg = env.scalar("SELECT row_to_json(r) FROM records r WHERE kind = 'chat.proactive'")
+    audit = env.scalar("SELECT row_to_json(r) FROM records r WHERE kind = 'audit.check'")
+    assert msg["batch_sha256"] == audit["batch_sha256"] and audit["payload"]["message_id"] == msg["ext_id"]
+    assert audit["payload"]["tell"] is True and audit["payload"]["took_ms"] >= 0
+    lh.wait(lambda: lh.apns.got)

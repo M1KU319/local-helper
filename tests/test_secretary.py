@@ -56,6 +56,7 @@ class FakeLocal:
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
         self.keywords: list[str] = []       # “定下怎么查”时给的关键词
+        self.span: tuple[str | None, str | None] = (None, None)   # “定下怎么查”时给的时间段（ISO 写法）
         self.hold: tuple[str, object] | None = None   # （提示词里的一句，threading.Event）：问到它时先等这个 Event
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -68,7 +69,7 @@ class FakeLocal:
         if self.hold and self.hold[0] in text:
             self.hold[1].wait(5)
         if "定下怎么查" in text:
-            ans = {"keywords": self.keywords, "from": None, "to": None, "remind": self.remind}
+            ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans

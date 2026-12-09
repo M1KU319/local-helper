@@ -21,11 +21,13 @@ import logging
 import re
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from ..gateway import Gateway, error_text
+from .. import erase
+from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, followups, ledger, when
 from .asked import day_time
@@ -146,8 +148,12 @@ def last_checked(conn, item: Item) -> datetime | None:
 
 
 def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
-    """看一条：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check。"""
+    """看一条：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
+    写成了才推送。用到的资料在这期间被带 --turns 的删除删了（写的时候拿着收件的锁查，erase.touches_erased）：
+    这一次作废，消息、留底、推送都没有，返回 False。"""
     vision, t0 = app.ctx.vision, time.monotonic()
+    with app.pool.connection() as conn:
+        top = erase.ledger_top(conn)
     since = last or now - item.every
     rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": since.isoformat(), "plan": None,
            "found": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
@@ -173,15 +179,28 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
             raise BadAnswer(f"看清单的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
         rec["tell"] = tell
         if tell:
-            rec["message_id"] = app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(),
-                                        extra={"check_id": item.id})
+            rec["message_id"] = str(uuid.uuid4())
+            app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), extra={"check_id": item.id},
+                    also=[_audit(item, now, rec, t0)], found=(rec["found"], top), message_id=rec["message_id"])
+        else:
+            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top))
+    except Erased:
+        log.info("看清单「%s」：用到的资料刚被彻底删了，这一次作废", item.id)
+        return False
     except Exception as e:
-        rec["error"] = error_text(e)
+        rec.update(error=error_text(e), message_id=None)           # 出错时消息没写成（消息和留底同一批写）
+        try:
+            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top))
+        except Erased:                               # 留底作废；出的错照样报
+            log.info("看清单「%s」：用到的资料刚被彻底删了，这一次的留底不写", item.id)
         raise
-    finally:
-        rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-        app.write([ledger.record(AUDIT_CHECK, f"{item.id}/{ledger.now_ms()}", rec, int(now.timestamp() * 1000))])
     return bool(rec["tell"])
+
+
+def _audit(item: Item, now: datetime, rec: dict, t0: float) -> dict:
+    """这一次看清单的留底（audit.check）。"""
+    rec["took_ms"] = round((time.monotonic() - t0) * 1000)
+    return ledger.record(AUDIT_CHECK, f"{item.id}/{ledger.now_ms()}", rec, int(now.timestamp() * 1000))
 
 
 def checklist(app, now: datetime, out: dict) -> None:

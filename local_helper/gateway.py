@@ -36,7 +36,7 @@ from typing import Callable, Generator, Iterator
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
-from . import ingest, query
+from . import erase, ingest, query
 from .abort import Abort, Cancelled
 from .cloud import Cloud, CloudError
 from .config import Settings
@@ -398,11 +398,13 @@ class Gateway:
         self.device_id = device_id
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def _write(self, ext_id: str, t_event: datetime, payload: dict, gone: Callable | None = None) -> int | None:
+    def _write(self, ext_id: str, t_event: datetime, payload: dict, gone: Callable | None = None,
+               since: int | None = None) -> int | None:
         """写进总账（和采集端上传走同一个入口，记在网关自己的设备名下）。同一轮再写一次是这条记录的新版本。返回记录编号。
         这一轮已经彻底删了（erase.py）：不写，返回 None。gone(conn)：调用方另外认的“删了”（入口：这个对话、这一轮你发的那句
         被删了）；和写在同一个事务里、拿着收件的锁查，删除命令也拿这把锁，查完到写进去之间删不进来。
-        拒收（tombstones：这一轮的身份被删过）也算删了。"""
+        拒收（tombstones：这一轮的身份被删过）也算删了。since：这一轮开始时总账的最大编号；这一轮用到的资料（found）
+        被这以后带 --turns 的删除删了（erase.touches_erased），也算删了：删除那一刻这一轮还没写进总账，删除命令找不到它。"""
         line = {"source": SOURCE, "kind": TURN, "ext_id": ext_id, "t_event_ms": int(t_event.timestamp() * 1000),
                 "t_captured_ms": int(time.time() * 1000),
                 "tz_offset_min": int(t_event.astimezone().utcoffset().total_seconds() // 60), "payload": payload}
@@ -410,6 +412,8 @@ class Gateway:
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
             if gone and gone(conn):
+                return None
+            if since is not None and erase.touches_erased(conn, payload.get("found"), since):
                 return None
             seqs = ingest.append_batch(conn, self.ctx.blobs, DEVICE, ingest.sha256_hex(raw), raw, self.max_batch_bytes,
                                        local=True)["seqs"]
@@ -514,6 +518,8 @@ class Gateway:
             gone: Callable | None = None) -> Iterator[dict]:
         """gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。"""
         t_event, clock = self.clock(), _Clock()
+        with self.pool.connection() as conn:
+            since = erase.ledger_top(conn)           # 这以后带 --turns 删掉了这一轮要用的资料：不写（_write）
         ext_id = f"{conversation}/{turn}"
         rec: dict = {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None,
                      "question": question, "asked_by": self.device_id, "cloud_called": False, "codes": [],
@@ -525,7 +531,7 @@ class Gateway:
             book, messages = yield from self._prepare(conversation, turn, question, rec, clock, t_event,
                                                       abort, on_plan, note)
             rec.update(status="sent", cloud_called=True)              # 写下这一版之后紧接着就发
-            if self._write(ext_id, t_event, rec, gone) is None:
+            if self._write(ext_id, t_event, rec, gone, since) is None:
                 raise Erased(ext_id)
             clock.mark("write")
             _check(abort)
@@ -550,7 +556,7 @@ class Gateway:
             rec["usage"]["cloud"] = usage or None
             rec.update(status="done", answer_raw="".join(raw), answer="".join(answer), unknown_codes=back.unknown,
                        codes_in_links=back.in_links)
-            seq = self._write(ext_id, t_event, rec, gone)
+            seq = self._write(ext_id, t_event, rec, gone, since)
             if seq is None:
                 raise Erased(ext_id)
         except (GeneratorExit, Exception) as e:   # GeneratorExit：调用方不要了（8090 那边连接断了）
@@ -562,7 +568,7 @@ class Gateway:
                        error_code="cancelled" if stopped else error_code(e), cloud_called=state["called"])
             if raw:                                  # 云端已经答了一半：答到哪儿也留着
                 rec.update(answer_raw="".join(raw), answer="".join(answer))
-            if self._write(ext_id, t_event, rec, gone) is None and not isinstance(e, GeneratorExit):
+            if self._write(ext_id, t_event, rec, gone, since) is None and not isinstance(e, GeneratorExit):
                 raise Erased(ext_id) from e
             if stopped and not isinstance(e, (GeneratorExit, Cancelled)):
                 raise Cancelled("cancelled") from e
