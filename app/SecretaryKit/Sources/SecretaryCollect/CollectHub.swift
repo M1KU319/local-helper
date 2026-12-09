@@ -13,6 +13,8 @@ import UIKit
 @Observable
 public final class CollectHub {
     public private(set) var status = CollectStatus.empty
+    /// 录音页最近一次取文字出的错（连不上之类）；取成了清掉。
+    public private(set) var textError: String?
     public let collector: Collector
     /// 录音页的录音器、播放器（只有 iPhone 版用）。
     public let recorder: VoiceRecorder
@@ -77,6 +79,27 @@ public final class CollectHub {
         let collector = collector
         await withBackgroundTime { await collector.upload() }
         await refresh()
+    }
+
+    /// 录音页取转出的文字（接口 3.8）：`opening` 页刚打开；不然是页开着时每 15 秒一次。
+    public func fetchTexts(opening: Bool) async {
+        do {
+            try await collector.fetchTexts(opening: opening)
+            textError = nil
+        } catch {
+            textError = SecretaryError.message(error)
+        }
+        await refresh(auth: false)
+    }
+
+    /// 在 Mac 上彻底删了这些备忘（同步里的删除通知）：录音页那一行和缓存的文字删掉。
+    public func eraseMemos(_ ids: [String]) async {
+        do {
+            try await collector.eraseMemos(ids)
+        } catch {
+            recorder.report("在 Mac 上删掉的录音，手机上没删干净：\(CollectError.message(error))")
+        }
+        await refresh(auth: false)
     }
 
     /// 能放的录音文件：还没传走的才有；录音器不闲着时不给（放会把录音的会话换掉，正在录的那段就坏了）。

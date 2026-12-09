@@ -198,6 +198,44 @@ public actor FakeMac: BatchUploader {
         return BatchReceipt(records: records.count, new: new)
     }
 
+    // MARK: - 口述备忘的文字（接口 3.8）
+
+    /// 转好的、没转成的（编的）：备忘编号 → 回答。
+    var texts: [String: MemoText] = [:]
+    /// 在 Mac 上彻底删了的备忘。
+    var erasedMemos: Set<String> = []
+    /// 每次 `POST /v1/memos` 问了哪些编号。
+    public private(set) var memoAsks: [[String]] = []
+
+    /// 测试、演示用：这条备忘转好了。
+    public func transcribe(_ extID: String, segments: [MemoText.Segment], atMs: Int = 1_799_748_300_000) {
+        texts[extID] = MemoText(extID: extID, status: .done, text: segments.map(\.text).joined(separator: "\n"), segments: segments,
+                                transcribedMs: atMs)
+    }
+
+    /// 测试用：这条没转成。
+    public func failTranscript(_ extID: String) {
+        texts[extID] = MemoText(extID: extID, status: .failed)
+    }
+
+    /// 测试用：这条备忘在 Mac 上彻底删了。
+    public func eraseMemo(_ extID: String) {
+        erasedMemos.insert(extID)
+    }
+
+    public func memos(_ extIDs: [String]) async throws -> [MemoText] {
+        try reachable()
+        memoAsks.append(extIDs)
+        return extIDs.map { id in
+            if erasedMemos.contains(id) { return MemoText(extID: id, status: .erased) }
+            guard let r = current[Key(source: "iphone:voice", kind: "voice.memo", extID: id)] else {
+                return MemoText(extID: id, status: .unknown)
+            }
+            if r.gone == true { return MemoText(extID: id, status: .gone) }
+            return texts[id] ?? MemoText(extID: id, status: .waiting)
+        }
+    }
+
     /// 现在的版本：每条最后收到的那版。
     public var current: [Key: CollectRecord] {
         versions.compactMapValues(\.last)

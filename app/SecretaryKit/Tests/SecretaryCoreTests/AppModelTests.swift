@@ -67,7 +67,7 @@ struct AppModelTests {
         let (due, upcoming) = m.reminders(now: Clock.nowMs)
         // 重复的：吃药的这次到了还没标（算到点）；背单词的昨晚标过了、量血压的还没到过点（算将来）。
         #expect(Set(due.map(\.id)) == ["rem-train", "rem-pill"] && due.allSatisfy { $0.firedMs != nil })
-        #expect(upcoming.filter { !$0.isRepeating }.map(\.id) == ["rem-call", "rem-pdf", "rem-vaccine"])
+        #expect(upcoming.filter { !$0.isRepeating }.map(\.id) == ["rem-call", "rem-memo", "rem-pdf", "rem-vaccine"])
         #expect(Set(upcoming.filter(\.isRepeating).map(\.id)) == ["rem-words", "rem-bp-am", "rem-bp-pm"])
     }
 
@@ -303,7 +303,7 @@ struct AppModelTests {
         let next = m.reminders(now: now).upcoming.filter { !$0.isRepeating }[0]
         try await m.cancel(next)
         #expect(m.cache.reminders[next.id]?.status == .cancelled)
-        #expect(m.reminders(now: now).upcoming.filter { !$0.isRepeating }.count == 2)
+        #expect(m.reminders(now: now).upcoming.filter { !$0.isRepeating }.count == 3)
 
         // 重复的：完成这一次（下一次照常）、跳过下一次、以后都不提醒。
         let pill = try #require(m.reminders(now: now).due.first { $0.id == "rem-pill" })

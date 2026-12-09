@@ -204,6 +204,11 @@ struct ProactiveCard: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(kind.color)
             MarkdownText(text: message.text)
+            if let memo = message.memo {
+                Text("\(Image(systemName: "waveform")) \(memo.label())")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 if let id = message.reminderID, let reminder = model.cache.reminders[id] {
                     if reminder.isRepeating {

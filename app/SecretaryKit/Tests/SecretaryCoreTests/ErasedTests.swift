@@ -8,7 +8,7 @@ struct ErasedTests {
     @Test func decodesAndErases() throws {
         let json = #"""
             {"seq":1300,"type":"erased","erased":{"conversations":["c1"],"messages":["m9","c2/2"],"reminders":["r1"],
-             "turns":[{"conversation_id":"c2","turn":2}]}}
+             "turns":[{"conversation_id":"c2","turn":2}],"memos":[]}}
             """#
         let item = try JSONDecoder().decode(SyncItem.self, from: Data(json.utf8))
         guard case .erased(1300, let e) = item else { Issue.record("\(item)"); return }

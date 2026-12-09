@@ -21,6 +21,8 @@ public final class Router {
     public var path: [String] = []
     /// iPhone：设置页的栈。
     public var settingsPath: [SettingsPage] = []
+    /// iPhone：录音页里点开的那一条（备忘编号）。
+    public var voicePath: [String] = []
     /// Mac：侧栏选中的。
     public var selection: Item?
     /// 正打开着的“发给云端的原文”。
@@ -84,7 +86,7 @@ public struct Launched {
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-interrupted|voice-list`：
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-interrupted|voice-list|voice-memo`：
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
@@ -100,7 +102,7 @@ public struct Launched {
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
 /// - `-LHTab reminders|settings|collect|voice`：切到提醒、设置、设置里的“采集”，或录音页。
 /// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 `.aac`（ADTS）当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
-///   `-LHVoiceDelete newest`：删掉最新一条还没传的录音。
+///   `-LHVoiceDelete newest`：删掉最新一条还没传的录音；`-LHMemo newest`：取一次转出的文字，点开最新的一条。
 @MainActor
 public enum Launch {
     public static func make() -> Launched {
@@ -129,6 +131,7 @@ public enum Launch {
             do {
                 collect = try CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
                 collect?.recorder.notify = { VoiceText.notify($0) }
+                model.onErasedMemos = { [weak collect] ids in await collect?.eraseMemos(ids) }
             } catch {
                 collectFailure = "采集打不开：\(CollectError.message(error))"
             }
@@ -159,7 +162,7 @@ public enum Launch {
         #if os(iOS)
         let collect: CollectHub? = defaults.string(forKey: "LHCollect") == "real"
             ? try! CollectHub.real(root: store.directory, uploader: FakeMac(log: store.directory.appending(path: "fake-mac.jsonl")))
-            : try! CollectHub.demo(root: store.directory, memos: screen == "voice-list" || screen == "collect",
+            : try! CollectHub.demo(root: store.directory, memos: screen == "voice-list" || screen == "voice-memo" || screen == "collect",
                                    recordingFor: screen == "voice-recording" || screen == "voice-interrupted" ? 83 : 0)
         #else
         let collect: CollectHub? = nil
@@ -238,6 +241,14 @@ public enum Launch {
                         print("放不进录音：\(error.localizedDescription)")
                     }
                 }
+                // -LHMemo newest：取一次文字，点开最新的一条备忘（截图看全文用）。
+                if arg("-LHMemo") == "newest" {
+                    await collect.fetchTexts(opening: true)
+                    if let memo = collect.status.memos.first {
+                        router.tab = .voice
+                        router.voicePath = [memo.id]
+                    }
+                }
             }
             #endif
             if let key = arg("-LHShowTurn")?.split(separator: "/"), key.count == 2, let turn = Int(key[1]) {
@@ -303,6 +314,18 @@ public enum Launch {
             router.settingsPath = [.collect]
         case "voice", "voice-list":
             router.tab = .voice
+        case "voice-memo":
+            // 点开一条转好了的备忘：全文按段列出。
+            router.tab = .voice
+            #if os(iOS)
+            if let collect = app.collect {
+                while !collect.status.memos.contains(where: { $0.text?.status == .done }) {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    await collect.refresh(auth: false)
+                }
+                router.voicePath = [collect.status.memos.first { $0.text?.status == .done }!.id]
+            }
+            #endif
         case "voice-recording":
             router.tab = .voice
             #if os(iOS)

@@ -152,6 +152,11 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call("POST", "/v1/blobs/held", HeldBody(sha256: sha256))
     }
 
+    public func memos(_ extIDs: [String]) async throws -> [MemoText] {
+        let r: MemosAnswer = try await call("POST", "/v1/memos", MemosBody(extIDs: extIDs))
+        return r.memos
+    }
+
     public func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut {
         let r: PutResult = try await call("PUT", "/v1/blobs/sha256:\(sha256)", chunk)
         switch r.status {
@@ -407,6 +412,18 @@ struct ErrorLine: Decodable {
 
 struct HeldBody: Encodable, Sendable {
     var sha256: [String]
+}
+
+struct MemosBody: Codable, Sendable {
+    var extIDs: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case extIDs = "ext_ids"
+    }
+}
+
+struct MemosAnswer: Codable, Sendable {
+    var memos: [MemoText]
 }
 
 struct PutResult: Decodable {

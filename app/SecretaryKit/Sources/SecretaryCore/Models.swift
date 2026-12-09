@@ -34,9 +34,11 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var reason: String?
     /// 提醒到点发的那条，连着这个提醒。
     public var reminderID: String?
+    /// 从口述备忘来的（`reason: "memo"`，秘书记下了什么）：哪条备忘、什么时候录的。别的为 nil。
+    public var memo: MemoOrigin?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, role, proactive, text, turn, reason
+        case id, seq, role, proactive, text, turn, reason, memo
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
         case deviceID = "device_id"
@@ -115,6 +117,8 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var repeats: Repeat?
     /// 重复的提醒最近一次标完成（或跳过下一次）的时刻；一次性的一直是 nil（看 `status`）。
     public var doneMs: Int?
+    /// 从口述备忘筛出来的：哪条备忘、什么时候录的、第几秒说的。别的为 nil。
+    public var memo: MemoOrigin?
 
     /// 重复的规则（接口 3.1）。
     public struct Repeat: Codable, Sendable, Hashable {
@@ -171,7 +175,7 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, text, tz, status, origin, turn
+        case id, text, tz, status, origin, turn, memo
         case conversationID = "conversation_id"
         case dueMs = "due_ms"
         case createdMs = "created_ms"
@@ -471,12 +475,43 @@ public struct Erased: Codable, Sendable, Hashable {
     public var messages: [String]
     public var reminders: [String]
     public var turns: [TurnKey]
+    /// 口述备忘的编号：录音页里那一行和缓存的文字删掉（iPhone，`AppModel.onErasedMemos`）。
+    public var memos: [String]
 
-    public init(conversations: [String] = [], messages: [String] = [], reminders: [String] = [], turns: [TurnKey] = []) {
+    public init(conversations: [String] = [], messages: [String] = [], reminders: [String] = [], turns: [TurnKey] = [],
+                memos: [String] = []) {
         self.conversations = conversations
         self.messages = messages
         self.reminders = reminders
         self.turns = turns
+        self.memos = memos
+    }
+}
+
+/// 从口述备忘来的提醒、消息的出处（接口 3.1）：哪条备忘、开始录的时刻、这件事在录音里第几秒说的。
+public struct MemoOrigin: Codable, Sendable, Hashable {
+    public var extID: String
+    public var tMs: Int
+    public var atS: Double?
+
+    public init(extID: String, tMs: Int, atS: Double? = nil) {
+        self.extID = extID
+        self.tMs = tMs
+        self.atS = atS
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case extID = "ext_id"
+        case tMs = "t_ms"
+        case atS = "at_s"
+    }
+
+    /// “来自 14:20 的口述备忘”；不是今天录的带日期：“来自 12 月 9 日 14:20 的口述备忘”。
+    public func label(now: Date = .now, calendar: Calendar = .current) -> String {
+        let at = Date(timeIntervalSince1970: Double(tMs) / 1000)
+        let c = calendar.dateComponents([.month, .day, .hour, .minute], from: at)
+        let time = String(format: "%02d:%02d", c.hour!, c.minute!)
+        return calendar.isDate(at, inSameDayAs: now) ? "来自 \(time) 的口述备忘" : "来自 \(c.month!) 月 \(c.day!) 日 \(time) 的口述备忘"
     }
 }
 

@@ -37,12 +37,17 @@ struct VoiceView: View {
                 if let error = hub.status.uploadError, memos.contains(where: { $0.state == .pending }) {
                     Text("还没传上去：\(error)").font(.caption).foregroundStyle(.orange)
                 }
+                if let error = hub.textError {
+                    Text("取不到转出的文字：\(error)").font(.caption).foregroundStyle(.orange)
+                }
                 ForEach(memos) { memo in
-                    MemoRow(memo: memo, playing: hub.player.playing == memo.id, canPlay: recorder.phase == .idle,
-                            play: { play(memo, hub) }, delete: { deleting = memo })
-                        .swipeActions {
-                            Button("删除") { deleting = memo }.tint(.red)
-                        }
+                    NavigationLink(value: memo.id) {
+                        MemoRow(memo: memo, playing: hub.player.playing == memo.id, canPlay: recorder.phase == .idle,
+                                play: { play(memo, hub) }, delete: { deleting = memo })
+                    }
+                    .swipeActions {
+                        Button("删除") { deleting = memo }.tint(.red)
+                    }
                 }
             } header: {
                 Text("录音")
@@ -51,6 +56,7 @@ struct VoiceView: View {
             }
         }
         .navigationTitle("录音")
+        .navigationDestination(for: String.self) { MemoDetailView(id: $0) }
         .confirmationDialog("删掉这段录音？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { memo in
             Button(memo.state == .uploaded ? "只删这一行" : "删掉，不再传", role: .destructive) { delete(memo, hub) }
@@ -59,9 +65,17 @@ struct VoiceView: View {
             Text(memo.deletingText)
         }
         // 在前台时每秒刷新一次（“传了多少”跟着走）；不问权限；退到后台就停。
+        // 转出的文字（接口 3.8）：页打开时问一次，页开着时每 15 秒问还在等的。
         .task(id: phase) {
+            guard phase == .active else { return }
+            await hub.fetchTexts(opening: true)
+            var asked = ContinuousClock.now
             while phase == .active, !Task.isCancelled {
                 await hub.refresh(auth: false)
+                if ContinuousClock.now - asked >= .seconds(15) {
+                    await hub.fetchTexts(opening: false)
+                    asked = .now
+                }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -175,6 +189,12 @@ private struct MemoRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(Fmt.short(memo.startMs)) · \(VoiceText.clock(memo.durationS))")
                 Text(memo.statusText).font(.caption).foregroundStyle(VoiceText.color(memo))
+                if let preview = memo.textPreview {
+                    Text(preview)
+                        .font(.callout)
+                        .lineLimit(3)
+                        .foregroundStyle(memo.text?.status == .done ? .primary : .secondary)
+                }
             }
             Spacer()
             if memo.state != .uploaded {
@@ -184,6 +204,41 @@ private struct MemoRow: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("删除")
             }
+        }
+    }
+}
+
+/// 点开一条：录的时间、时长、状态，转出的全文按段列出，每段带从开始录算起的时间。
+private struct MemoDetailView: View {
+    @Environment(CollectHub.self) private var hub
+    let id: String
+
+    var body: some View {
+        if let memo = hub.status.memos.first(where: { $0.id == id }) {
+            List {
+                Section {
+                    LabeledContent("录的时间", value: Fmt.short(memo.startMs))
+                    LabeledContent("时长", value: VoiceText.clock(memo.durationS))
+                    Text(memo.statusText).font(.caption).foregroundStyle(VoiceText.color(memo))
+                }
+                Section("文字") {
+                    if memo.text?.status == .done, let segments = memo.text?.segments, !segments.isEmpty {
+                        ForEach(segments.indices, id: \.self) { i in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(VoiceText.clock(segments[i].start))–\(VoiceText.clock(segments[i].end))")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Text(segments[i].text).textSelection(.enabled)
+                            }
+                        }
+                    } else {
+                        Text(memo.textPreview ?? "还没有文字：传到 Mac 以后在 Mac 上转").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("口述备忘")
+        } else {
+            ContentUnavailableView("这条录音没了", systemImage: "waveform.slash")
         }
     }
 }

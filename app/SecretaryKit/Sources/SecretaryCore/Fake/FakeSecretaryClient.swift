@@ -344,6 +344,11 @@ public actor FakeSecretaryClient: SecretaryClient {
         }
     }
 
+    /// 测试用：在 Mac 上彻底删一条口述备忘（删除通知里的 `memos`）。
+    public func erase(memo id: String) {
+        world.erase(memo: id)
+    }
+
     /// 测试、演示用：在 Mac 上彻底删一个对话（`local-helper erase conversation --id`）。正在回答的那一轮停下。
     public func erase(conversation id: String) {
         world.erase(conversation: id)

@@ -96,6 +96,11 @@ struct ReminderRow: View {
                         .font(.caption2)
                         .foregroundStyle(.indigo)
                 }
+                if let memo = reminder.memo {
+                    Text("\(Image(systemName: "waveform")) \(memo.label(now: now))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Text("\(Fmt.due(reminder.dueMs, now: now)) · \(Fmt.relative(reminder.dueMs, now: now))"
                      + (reminder.firedMs == nil ? "" : " · 已提醒过"))
                     .font(.caption)

@@ -47,6 +47,8 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     public var problem: String?
     /// 被打断后自动接着录的：接的是哪一条（上一条的编号）。
     public var continues: String?
+    /// Mac 上转出的文字：最后一次问 `POST /v1/memos` 的回答（接口 3.8），和清单存在一起。还没问过为 nil。
+    public var text: MemoText?
     /// 引用它的记录送出去过（回答可能丢了，Mac 可能已经收下）：手机上删掉时要送一条 `gone`。
     public var attempted = false
     /// 指纹对不上，从头重传过一次。
@@ -87,6 +89,16 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
         }
         let marks = (stop == .recovered ? ["上次没录完，已找回"] : []) + (continues != nil ? ["接着上一段"] : [])
         return (marks + [state]).joined(separator: " · ")
+    }
+
+    /// 列表里文字那一行：转好了是文字（列表里显示两三行），等着、没转成说一句；别的（没问过、手机上删了、不认识）不显示。
+    public var textPreview: String? {
+        switch text?.status {
+        case .waiting: "等着转成文字"
+        case .done: text?.text?.isEmpty == false ? text!.text! : "录音里没听到说话"
+        case .failed: "没转成文字"
+        case .gone, .erased, .unknown, nil: nil
+        }
     }
 
     /// 删除确认框里的话：和删的时候实际做的一致（`Collector.deleteVoiceMemo`）。

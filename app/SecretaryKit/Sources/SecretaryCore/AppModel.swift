@@ -56,6 +56,8 @@ public final class AppModel {
 
     /// 新来的秘书消息（不在正看着的对话里）：Mac 版用它弹本机通知。参数是消息和对话标题。
     @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
+    /// 删除通知里的口述备忘（iPhone：录音页那一行和缓存的文字删掉）。做完才往下走，游标在这之后才存。
+    @ObservationIgnored public var onErasedMemos: (@MainActor ([String]) async -> Void)?
     /// 长轮询等几秒（接口上限 50）。
     @ObservationIgnored public var syncWait = 50
     /// 同步出错后隔多久再连。
@@ -154,15 +156,24 @@ public final class AppModel {
             return
         }
         absorb(page)
+        await eraseMemos(page)
         while page.more {
             page = try await client.sync(after: cache.cursor, limit: 500, wait: 0)
             absorb(page)
+            await eraseMemos(page)
         }
         if first { cache.markAllRead() }
         cache.syncedMs = Clock.nowMs
         connection = .online
         saveCache()
         if let open = openConversationID { attachIfRunning(open) }
+    }
+
+    /// 删除通知里的口述备忘交给录音页那一层（`onErasedMemos`），等它删完。
+    private func eraseMemos(_ page: SyncPage) async {
+        var ids: [String] = []
+        for case .erased(_, let e) in page.items { ids += e.memos }
+        if !ids.isEmpty { await onErasedMemos?(ids) }
     }
 
     private func absorb(_ page: SyncPage) {

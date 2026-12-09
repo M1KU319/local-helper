@@ -51,10 +51,18 @@ extension CollectHub {
                                              stop: stop, continues: continues)
             return id
         }
-        try await add(41_000, minutesAgo: 26 * 60, seconds: 5.1)
+        let first = try await add(41_000, minutesAgo: 26 * 60, seconds: 5.1)
         let cut = try await add(230_000, minutesAgo: 5 * 60, seconds: 28.7, stop: .interrupted)
-        try await add(120_000, minutesAgo: 5 * 60 - 2, seconds: 15.0, continues: cut)
+        let next = try await add(120_000, minutesAgo: 5 * 60 - 2, seconds: 15.0, continues: cut)
         await collector.upload()
+        // 编的文字：两条转好了，一条还在等。
+        await mac.transcribe(first, segments: [MemoText.Segment(start: 0.4, end: 4.6, text: "明天上午十点给物业打电话，问一下停车位的事。")])
+        await mac.transcribe(cut, segments: [
+            MemoText.Segment(start: 0.8, end: 9.5, text: "周五之前要交季度报告，数据先找周明要一下。"),
+            MemoText.Segment(start: 11.0, end: 27.9, text: "还要订两张去杭州的高铁票，出发前记得带上充电器和雨伞。"),
+        ])
+        _ = next
+        try await collector.fetchTexts(opening: true)
         await mac.refuseChunks(true)
         try await add(9_000, minutesAgo: 90, seconds: 1.2)
         await collector.upload()
@@ -63,6 +71,6 @@ extension CollectHub {
         try await add(2_400_000, minutesAgo: 40, seconds: 300)
         try await add(52_000, minutesAgo: 3, seconds: 6.4, stop: .recovered)
         await collector.upload()
-        await refresh()
+        await fetchTexts(opening: true)
     }
 }

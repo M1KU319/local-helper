@@ -171,28 +171,17 @@ struct UploadVectorTests {
         var issues: [String] = []
 
         /// 例子里 App 平常不走的几步跳过：重启后再问一次、传完再问一次、传过的再 PUT。
-        /// 例子（后台的文件）是按 m4a 写的；App 的录音改成了 ADTS（`audio/aac`、`.aac`），记录里多了 `payload.stop`：
-        /// 这几处换成 App 的再比，别的一个字节不差。
         init(vector: Data) throws {
-            let text = String(decoding: vector, as: UTF8.self)
-                .replacingOccurrences(of: "audio/mp4", with: "audio/aac").replacingOccurrences(of: ".m4a\"", with: ".aac\"")
-            let v = try JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any]
+            let v = try JSONSerialization.jsonObject(with: vector) as! [String: Any]
             steps = (v["steps"] as! [[String: Any]]).filter { step in
                 !["（或者", "再问：", "已经有了的文件"].contains { (step["note"] as! String).hasPrefix($0) }
-            }.map { step in
-                var step = step, request = step["request"] as! [String: Any], body = request["body"] as! [String: Any]
-                guard var records = body["records"] as? [[String: Any]] else { return step }
-                for i in records.indices {
-                    var payload = records[i]["payload"] as! [String: Any]
-                    payload["stop"] = "user"
-                    records[i]["payload"] = payload
-                }
-                body["records"] = records
-                request["body"] = body
-                step["request"] = request
-                return step
             }
             maxChunkBytes = v["chunk"] as! Int
+        }
+
+        func memos(_ extIDs: [String]) async throws -> [MemoText] {
+            issues.append("例子里没有取文字这一步：\(extIDs)")
+            return []
         }
 
         func next(_ method: String, _ path: String, _ body: Any) throws -> [String: Any]? {

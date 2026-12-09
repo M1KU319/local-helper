@@ -50,7 +50,7 @@ struct MainView: View {
             }
             .badge(model.reminders(now: Clock.nowMs).due.count)
             Tab("录音", systemImage: "mic", value: Router.Tab.voice) {
-                NavigationStack { VoiceView() }
+                NavigationStack(path: $router.voicePath) { VoiceView() }
             }
             Tab("设置", systemImage: "gearshape", value: Router.Tab.settings) {
                 NavigationStack(path: $router.settingsPath) {

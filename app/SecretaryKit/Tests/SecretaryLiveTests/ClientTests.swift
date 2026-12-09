@@ -145,6 +145,35 @@ struct ClientTests {
         #expect(gateway.with { $0.lastBodySize } <= 1_048_576)
     }
 
+    /// 照 tests/vectors/memos-python.json 取文字（接口 3.8）：信封里的 method、path、正文和例子一字不差；回答解出来的每一项都对。
+    /// 例子里会变的值写成了占位（`<transcribed_ms>`），换成一个编的数再解。
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "memos-python.json").path)))
+    func memosVector() async throws {
+        let c = try await paired()
+        let text = try String(contentsOf: vectorsDirectory.appending(path: "memos-python.json"), encoding: .utf8)
+            .replacingOccurrences(of: "\"<transcribed_ms>\"", with: "1799748065000")
+        let v = try JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any]
+        var answers: [[MemoText]] = []
+        for step in v["memos"] as! [[String: Any]] {
+            let request = step["request"] as! [String: Any], body = request["body"] as! [String: Any]
+            let answer = (step["response"] as! [String: Any])["body"] as! [String: Any]
+            gateway.with { $0.memosAnswer = answer }
+            let got = try await c.memos(body["ext_ids"] as! [String])
+            let sent = gateway.with { $0.envelopes.last! }
+            #expect(sent["method"] as? String == request["method"] as? String && sent["path"] as? String == request["path"] as? String)
+            #expect((sent["body"] as! NSDictionary).isEqual(to: body), "\(step["note"]!)")
+            let back = try JSONSerialization.jsonObject(with: JSONEncoder().encode(["memos": got])) as! NSDictionary
+            #expect(back.isEqual(to: answer), "\(step["note"]!)：\(back)")
+            answers.append(got)
+        }
+        let memo = "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f"
+        #expect(answers[0][0] == MemoText(extID: memo, status: .done, text: "明天下午三点去看牙，带上次拍的片子\n下周一面试，有点紧张",
+                                          segments: [.init(start: 1, end: 4, text: "明天下午三点去看牙，带上次拍的片子"),
+                                                     .init(start: 6, end: 9, text: "下周一面试，有点紧张")],
+                                          transcribedMs: 1_799_748_065_000))
+        #expect(answers.map { $0.map(\.status) } == [[.done, .unknown], [.erased, .unknown]])
+    }
+
     /// 照 tests/vectors/upload-python.json 一步一步发：信封里的 method、path、正文和例子里的一样，回答解出来也一样。
     @Test(.enabled(if: FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "upload-python.json").path)))
     func uploadVector() async throws {

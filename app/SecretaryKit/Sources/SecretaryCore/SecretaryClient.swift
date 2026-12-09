@@ -59,6 +59,61 @@ public protocol BatchUploader: Sendable {
     /// `PUT /v1/blobs/sha256:<指纹>`：传一块。不是接着的抛 `.offsetMismatch`；指纹对不上抛 `api(422, "hash_mismatch")`；
     /// 太大抛 `api(413, "too_large")`。
     func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut
+
+    /// `POST /v1/memos`（接口 3.8）：自己传的口述备忘转出的文字。1–100 个编号，回答的顺序和问的一样。
+    func memos(_ extIDs: [String]) async throws -> [MemoText]
+}
+
+/// 一条口述备忘在 Mac 上转出的文字（`POST /v1/memos` 回答里的一项）。
+public struct MemoText: Codable, Sendable, Hashable {
+    public enum Status: String, Codable, Sendable {
+        /// 等着转（Mac 收下了还没转完）。
+        case waiting
+        /// 转好了：带 `text`、`segments`、`transcribedMs`。
+        case done
+        /// 没转成。
+        case failed
+        /// 手机上删了（送过 gone）。
+        case gone
+        /// 在 Mac 上彻底删了：手机上也删。
+        case erased
+        /// Mac 不认识（还没收到，或者不是这台设备传的）。
+        case unknown
+    }
+
+    /// 一段：从开始录算起的秒数和这一段的字。
+    public struct Segment: Codable, Sendable, Hashable {
+        public var start: Double
+        public var end: Double
+        public var text: String
+
+        public init(start: Double, end: Double, text: String) {
+            self.start = start
+            self.end = end
+            self.text = text
+        }
+    }
+
+    public var extID: String
+    public var status: Status
+    /// 全文，一段一行；录音里没人说话是 ""。
+    public var text: String?
+    public var segments: [Segment]?
+    public var transcribedMs: Int?
+
+    public init(extID: String, status: Status, text: String? = nil, segments: [Segment]? = nil, transcribedMs: Int? = nil) {
+        self.extID = extID
+        self.status = status
+        self.text = text
+        self.segments = segments
+        self.transcribedMs = transcribedMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case status, text, segments
+        case extID = "ext_id"
+        case transcribedMs = "transcribed_ms"
+    }
 }
 
 /// `held` 的回答。

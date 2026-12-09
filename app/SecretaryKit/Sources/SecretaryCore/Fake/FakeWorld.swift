@@ -82,6 +82,11 @@ struct FakeWorld: Sendable {
         log.append(.reminder(seq: next(), r))
     }
 
+    /// 在 Mac 上彻底删一条口述备忘：同步里出一条删除通知，`memos` 里是它。
+    mutating func erase(memo id: String) {
+        log.append(.erased(seq: next(), Erased(memos: [id])))
+    }
+
     /// 在 Mac 上彻底删一个对话：它的消息、轮次、提醒都没了，同步里出一条删除通知。
     mutating func erase(conversation id: String) {
         let messageIDs = messages.values.filter { $0.conversationID == id }.map(\.id).sorted()
@@ -321,6 +326,18 @@ struct FakeWorld: Sendable {
 
         // “秘书”对话：后台有东西坏了。
         w.put(Conversation(id: FakeDemo.inbox, title: "秘书", createdMs: now - 5 * hour))
+        // “秘书”对话：从一条口述备忘里记下了一条提醒（编的）。
+        let memo = MemoOrigin(extID: "5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c", tMs: now - 4 * hour)
+        var noted = Message(id: "msg-memo", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
+                            text: "从你今天录的口述备忘里记下了：\n- 明天 15:00 提醒你：给物业回电话，问停车位的事。",
+                            createdMs: now - 3 * hour, deviceID: nil, turn: nil, reason: "memo")
+        noted.memo = memo
+        w.put(noted)
+        var fromMemo = Reminder(id: "rem-memo", conversationID: FakeDemo.inbox, text: "给物业回电话，问停车位的事",
+                                dueMs: now + 20 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour,
+                                origin: "asked")
+        fromMemo.memo = MemoOrigin(extID: memo.extID, tMs: memo.tMs, atS: 3.5)
+        w.put(fromMemo)
         w.put(Message(id: "msg-job-failed", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
                       text: FakeScript.jobFailed, createdMs: now - 2 * hour, deviceID: nil, turn: nil, reason: "job_failed"))
 

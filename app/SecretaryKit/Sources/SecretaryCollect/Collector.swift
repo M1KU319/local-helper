@@ -399,6 +399,39 @@ public actor Collector {
         try save()
     }
 
+    // MARK: - 口述备忘的文字（接口 3.8）
+
+    /// 录音页取文字。只问已经传到 Mac 的：`opening`（页刚打开）问还没问过的、还在等的、Mac 不认识的；
+    /// 不然（页开着，每 15 秒）问还在等的和还没问过的（页开着时刚传上去的）。回答存进清单；`erased` 的这一行连文字删掉。
+    public func fetchTexts(opening: Bool) async throws {
+        let wanted: Set<MemoText.Status?> = opening ? [nil, .waiting, .unknown] : [nil, .waiting]
+        let ask = memos.filter { $0.state == .uploaded && wanted.contains($0.text?.status) }.map(\.id)
+        for start in stride(from: 0, to: ask.count, by: 100) {
+            let answers = try await uploader.memos(Array(ask[start..<min(start + 100, ask.count)]))
+            for a in answers where a.status != .erased {
+                for i in memos.indices where memos[i].id == a.extID { memos[i].text = a }
+            }
+            try voice.save(memos)
+            try eraseMemos(answers.filter { $0.status == .erased }.map(\.extID))
+        }
+    }
+
+    /// 在 Mac 上彻底删了这些备忘（同步里删除通知的 `memos`、`POST /v1/memos` 回 `erased`）：录音页那一行连缓存的文字删掉；
+    /// 还在手机上的录音文件、发件箱里的记录也删。不补 gone：Mac 上已经删了。
+    public func eraseMemos(_ ids: [String]) throws {
+        let erased = Set(ids)
+        guard memos.contains(where: { erased.contains($0.id) }) else { return }
+        for id in erased where FileManager.default.fileExists(atPath: voice.fileURL(id).path) {
+            try FileManager.default.removeItem(at: voice.fileURL(id))
+        }
+        for entry in try outbox.entries() + outbox.quarantined() where entry.category == .voice {
+            let ids = try outbox.records(in: entry).map { try JSONDecoder().decode(CollectRecord.self, from: $0).extID }
+            if ids.allSatisfy(erased.contains) { try FileManager.default.removeItem(at: entry.url) }
+        }
+        memos.removeAll { erased.contains($0.id) }
+        try voice.save(memos)
+    }
+
     /// 还没被 Mac 收下的录音文件（可以放）。
     public func voiceFile(_ id: String) -> URL? {
         guard let memo = memos.first(where: { $0.id == id }), memo.state != .uploaded else { return nil }

@@ -31,6 +31,8 @@ final class MockGateway: @unchecked Sendable {
     private var partial: [String: Data] = [:]
     /// 下一个请求照常处理，但回答丢了（外层 502）。
     var dropNextAnswer = false
+    /// `POST /v1/memos` 回什么（照例子写好的回答）。
+    var memosAnswer: [String: Any] = ["memos": []]
     /// 外层正文多少字节（最近一个）。
     private(set) var lastBodySize = 0
     private(set) var headers: [[String: String]] = []
@@ -200,6 +202,8 @@ final class MockGateway: @unchecked Sendable {
             }
             batches.append(records)
             return [["status": 200], ["records": records.count, "new": records.count, "refused": 0]]
+        case ("POST", "/v1/memos"):
+            return [["status": 200], memosAnswer]
         case ("POST", "/v1/blobs/held"):
             let shas = body["sha256"] as! [String]
             return [["status": 200], ["held": shas.filter { files[$0] != nil }, "missing": shas.filter { files[$0] == nil },
