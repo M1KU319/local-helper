@@ -401,11 +401,11 @@ public actor Collector {
 
     // MARK: - 口述备忘的文字（接口 3.8）
 
-    /// 录音页取文字。只问已经传到 Mac 的：`opening`（页刚打开）问还没问过的、还在等的、Mac 不认识的；
-    /// 不然（页开着，每 15 秒）问还在等的和还没问过的（页开着时刚传上去的）。回答存进清单；`erased` 的这一行连文字删掉。
+    /// 录音页取文字。只问已经传到 Mac 的：`opening`（页刚打开）全都问一次（最多 50 行，一个请求）：Mac 换模型重转以后
+    /// 文字会更新，Mac 上彻底删了、这台手机没收到删除通知的也能删掉。不然（页开着，每 15 秒）问还在等的和还没问过的
+    /// （页开着时刚传上去的）。回答存进清单；`erased` 的这一行连文字删掉。
     public func fetchTexts(opening: Bool) async throws {
-        let wanted: Set<MemoText.Status?> = opening ? [nil, .waiting, .unknown] : [nil, .waiting]
-        let ask = memos.filter { $0.state == .uploaded && wanted.contains($0.text?.status) }.map(\.id)
+        let ask = memos.filter { $0.state == .uploaded && (opening || [nil, .waiting].contains($0.text?.status)) }.map(\.id)
         for start in stride(from: 0, to: ask.count, by: 100) {
             let answers = try await uploader.memos(Array(ask[start..<min(start + 100, ask.count)]))
             for a in answers where a.status != .erased {

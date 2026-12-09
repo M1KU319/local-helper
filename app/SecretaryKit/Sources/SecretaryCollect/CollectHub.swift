@@ -15,6 +15,17 @@ public final class CollectHub {
     public private(set) var status = CollectStatus.empty
     /// 录音页最近一次取文字出的错（连不上之类）；取成了清掉。
     public private(set) var textError: String?
+
+    /// 录音页上说的一句：还有没传上去的、取不到文字，并成一行，说一个原因（两样都有时说传的那个）。
+    public var voiceProblem: String? {
+        let upload = status.memos.contains { $0.state == .pending } ? status.uploadError : nil
+        switch (upload, textError) {
+        case let (upload?, _?): return "还没传上去，也取不到转出的文字：\(upload)"
+        case let (upload?, nil): return "还没传上去：\(upload)"
+        case let (nil, text?): return "取不到转出的文字：\(text)"
+        case (nil, nil): return nil
+        }
+    }
     public let collector: Collector
     /// 录音页的录音器、播放器（只有 iPhone 版用）。
     public let recorder: VoiceRecorder

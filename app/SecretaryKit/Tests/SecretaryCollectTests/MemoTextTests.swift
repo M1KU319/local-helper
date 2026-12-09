@@ -20,7 +20,7 @@ struct MemoTextTests {
         await c.status().memos.first { $0.id == id }
     }
 
-    /// 页打开：问已经传到 Mac 的里面没问过的、还在等的；页开着：只问还在等的和没问过的；转好的不再问。还没传上去的不问。
+    /// 页打开：已经传到 Mac 的全都问；页开着：只问还在等的和没问过的，转好的、没转成的不再问。还没传上去的不问。
     @Test func whoIsAskedWhen() async throws {
         let mac = FakeMac(maxChunkBytes: 100_000)
         let c = try collector(mac)
@@ -43,6 +43,47 @@ struct MemoTextTests {
         #expect(await row(c, "b")?.textPreview == "没转成文字")
         try await c.fetchTexts(opening: false)
         #expect(await mac.memoAsks.count == 3)
+        try await c.fetchTexts(opening: true)
+        #expect(await mac.memoAsks.last == ["a", "b"])
+    }
+
+    /// 页打开时转好的也再问：Mac 换模型重转后文字更新；Mac 上彻底删了（这台没收到删除通知）的删掉。
+    @Test func openingRefreshesDoneTextsAndDropsErased() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        try await memo(c, "r")
+        try await memo(c, "x")
+        await c.upload()
+        await mac.transcribe("r", segments: [.init(start: 0, end: 2, text: "编的旧文字")])
+        await mac.transcribe("x", segments: [.init(start: 0, end: 2, text: "编的另一句")])
+        try await c.fetchTexts(opening: true)
+        await mac.transcribe("r", segments: [.init(start: 0, end: 2, text: "编的新文字")])
+        await mac.eraseMemo("x")
+        try await c.fetchTexts(opening: false)
+        #expect(await row(c, "r")?.textPreview == "编的旧文字")
+        try await c.fetchTexts(opening: true)
+        let r = await row(c, "r"), x = await row(c, "x")
+        #expect(r?.textPreview == "编的新文字" && x == nil)
+    }
+
+    /// 离线时“还没传上去”和“取不到文字”并成一行，说一个原因。
+    @Test @MainActor func oneLineForBothProblems() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        try await memo(c, "up")
+        await c.upload()
+        let hub = CollectHub(collector: c)
+        await mac.set(.unreachable)
+        try await memo(c, "wait")
+        await hub.upload()
+        #expect(hub.voiceProblem == "还没传上去：\(SecretaryError.message(SecretaryError.macUnreachable))")
+        await hub.fetchTexts(opening: true)
+        #expect(hub.voiceProblem == "还没传上去，也取不到转出的文字：\(SecretaryError.message(SecretaryError.macUnreachable))")
+        await mac.set(.accept)
+        await hub.upload()
+        #expect(hub.voiceProblem == "取不到转出的文字：\(SecretaryError.message(SecretaryError.macUnreachable))")
+        await hub.fetchTexts(opening: true)
+        #expect(hub.voiceProblem == nil)
     }
 
     /// Mac 不认识的：页打开时再问，页开着时不问。

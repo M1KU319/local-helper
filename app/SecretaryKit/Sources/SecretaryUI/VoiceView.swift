@@ -34,11 +34,8 @@ struct VoiceView: View {
                 if memos.isEmpty {
                     Text("还没有录音").foregroundStyle(.secondary)
                 }
-                if let error = hub.status.uploadError, memos.contains(where: { $0.state == .pending }) {
-                    Text("还没传上去：\(error)").font(.caption).foregroundStyle(.orange)
-                }
-                if let error = hub.textError {
-                    Text("取不到转出的文字：\(error)").font(.caption).foregroundStyle(.orange)
+                if let problem = hub.voiceProblem {
+                    Text(problem).font(.caption).foregroundStyle(.orange)
                 }
                 ForEach(memos) { memo in
                     NavigationLink(value: memo.id) {
