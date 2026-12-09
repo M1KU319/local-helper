@@ -320,6 +320,20 @@ struct AppModelTests {
         #expect(m.cache.reminders[first.id]?.status == .done && m.cache.reminders[next.id]?.status == .cancelled)
     }
 
+    /// 没配对时拿到的推送令牌（没配对也能录音，第一次点开始录时就问了通知）：先留着，配对以后马上送到 Mac。
+    @Test func pushTokenBeforePairingIsSentAfterPairing() async throws {
+        let fake = demoFake(paired: false)
+        let m = try AppModel(client: fake, device: me, store: try tempStore(), pairing: nil)
+        try await m.registerPush(token: Data([0xab, 0xcd]), env: "sandbox")
+        #expect(await fake.pushToken == nil && m.unsentPush?.token == "abcd")
+        try await m.pair(line: FakeSecretaryClient.sampleInvite(nowMs: Clock.nowMs))
+        #expect(await fake.pushToken == "abcd" && m.unsentPush == nil)
+        m.setActive(false)
+        // 配好对以后再来的令牌直接送。
+        try await m.registerPush(token: Data([0x01, 0x02]), env: "sandbox")
+        #expect(await fake.pushToken == "0102")
+    }
+
     @Test func pairing() async throws {
         let store = try tempStore()
         let m = try AppModel(client: demoFake(paired: false), device: me, store: store, pairing: nil)

@@ -131,6 +131,7 @@ public enum Launch {
             do {
                 collect = try CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
                 collect?.recorder.notify = { VoiceText.notify($0) }
+                collect?.recorder.askNotifications = { await SystemHooks.askNotificationsOnce(model) }
                 model.onErasedMemos = { [weak collect] ids in await collect?.eraseMemos(ids) }
             } catch {
                 collectFailure = "采集打不开：\(CollectError.message(error))"

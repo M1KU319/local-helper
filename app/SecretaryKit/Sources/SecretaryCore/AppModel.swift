@@ -56,6 +56,8 @@ public final class AppModel {
 
     /// 新来的秘书消息（不在正看着的对话里）：Mac 版用它弹本机通知。参数是消息和对话标题。
     @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
+    /// 没配对时拿到的推送令牌（十六进制、环境）：配对以后马上送（`pair(line:)`）。
+    @ObservationIgnored private(set) var unsentPush: (token: String, env: String)?
     /// 删除通知里的口述备忘（iPhone：录音页那一行和缓存的文字删掉）。做完才往下走，游标在这之后才存。
     @ObservationIgnored public var onErasedMemos: (@MainActor ([String]) async -> Void)?
     /// 长轮询等几秒（接口上限 50）。
@@ -86,6 +88,15 @@ public final class AppModel {
         cache = Cache()
         saveCache()
         setActive(true)
+        // 没配对时拿到的推送令牌，现在送。送不成和平时一样只记一句：每次启动都会再登记一次。
+        if let push = unsentPush {
+            unsentPush = nil
+            do {
+                try await client.registerPush(token: push.token, env: push.env)
+            } catch {
+                print("推送令牌登记失败：\(SecretaryError.message(error))")
+            }
+        }
     }
 
     /// 在这台设备上忘掉配对（删掉本机的钥匙），回到配对页。吊销设备在 Mac 上做。
@@ -102,8 +113,14 @@ public final class AppModel {
     }
 
     /// iPhone 拿到推送令牌（每次都登记，令牌会变）。`env`：Debug 编译是 `sandbox`，否则 `production`。
+    /// 还没配对（没配对也能录音，第一次点开始录时就问了通知）：先留着，配对以后送。
     public func registerPush(token: Data, env: String) async throws {
-        try await client.registerPush(token: token.map { String(format: "%02x", $0) }.joined(), env: env)
+        let hex = token.map { String(format: "%02x", $0) }.joined()
+        guard isPaired else {
+            unsentPush = (hex, env)
+            return
+        }
+        try await client.registerPush(token: hex, env: env)
     }
 
     public func setNotifications(_ on: Bool) {

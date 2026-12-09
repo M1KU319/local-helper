@@ -68,6 +68,9 @@ public final class VoiceRecorder {
     @ObservationIgnored public private(set) var foreground = true
     /// App 不在前台时录音停了、又自动开始了：发一条本机通知（iPhone 上接系统通知）。
     @ObservationIgnored public var notify: (@MainActor (String) -> Void)?
+    /// 按开始、有了麦克风以后、开始录之前：问一次通知的权限（iPhone 上只在还没问过时弹框；没配对时也要，
+    /// 录音停了的通知靠它）。自动接着录的新一段不问。
+    @ObservationIgnored public var askNotifications: (@MainActor () async -> Void)?
     /// 剩余空间（字节）。
     @ObservationIgnored let freeSpace: @MainActor () -> Int64
     /// 一段最长多少秒（测试里改短）。
@@ -112,6 +115,7 @@ public final class VoiceRecorder {
             failure = "没有麦克风的权限。到系统设置 → 隐私与安全性 → 麦克风 里打开“秘书”。"
             return
         }
+        await askNotifications?()
         lastStop = nil
         previous = nil
         if let error = begin(hub) {

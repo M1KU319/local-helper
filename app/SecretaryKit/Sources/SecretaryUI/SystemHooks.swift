@@ -20,6 +20,16 @@ public enum SystemHooks {
         #endif
     }
 
+    /// 还没问过才问（第一次点开始录的时候，配没配对都一样）；问过的（允许了、拒绝了）不再弹框。
+    public static func askNotificationsOnce(_ model: AppModel) async {
+        guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .notDetermined else { return }
+        do {
+            try await enableNotifications(model)
+        } catch {
+            print("问不了通知的权限：\(error.localizedDescription)")
+        }
+    }
+
     public static func disableNotifications(_ model: AppModel) {
         model.setNotifications(false)
         #if os(iOS)

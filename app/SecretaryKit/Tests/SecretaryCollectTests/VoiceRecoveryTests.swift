@@ -627,6 +627,31 @@ struct VoiceRecorderTests {
         #expect(h.player.playing == nil && player.playingURL == nil && player.releases == 1)
     }
 
+    /// 通知的权限：按开始、有了麦克风以后、开始录之前问（真的钩子只在还没问过时弹框）；空间不够、没麦克风、
+    /// 被打断后自动接着录的新一段，都不问。
+    @Test func notificationsAreAskedWhenRecordingStarts() async throws {
+        let engine = FakeRecorderEngine()
+        let h = try hub(engine)
+        var asked: [Int] = []
+        h.recorder.askNotifications = { asked.append(engine.starts) }
+        await h.recorder.start()
+        #expect(asked == [0] && engine.starts == 1)
+        engine.interrupt()
+        engine.endInterruption(mayResume: true)
+        #expect(engine.starts == 2 && asked == [0])
+        h.recorder.stop()
+
+        let low = FakeRecorderEngine()
+        let h2 = try hub(low, free: 1)
+        h2.recorder.askNotifications = { asked.append(-1) }
+        await h2.recorder.start()
+        low.permission = false
+        let h3 = try hub(low)
+        h3.recorder.askNotifications = { asked.append(-2) }
+        await h3.recorder.start()
+        #expect(asked == [0] && low.starts == 0)
+    }
+
     /// 没给麦克风：不录，说去哪里开。
     @Test func noPermission() async throws {
         let engine = FakeRecorderEngine()
