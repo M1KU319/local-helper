@@ -32,11 +32,14 @@ class Settings:
     chunk_chars: int = 800                   # 每段多少个字
     chunk_overlap: int = 100                 # 相邻两段重叠多少个字
 
-    # 看图模型：给屏幕片段写描述。OpenAI 格式的聊天接口（/v1），前面是 Windows 上管加载、换档、卸载的代理
-    # （/proxy/status 等，在地址去掉 /v1 的根上）。没配时不写描述。见 docs/模型接口.md。
+    # 看图模型：给屏幕片段写描述，写每小时、每天的总结。OpenAI 格式的聊天接口（/v1），前面是 Windows 上管加载、换档、卸载的代理
+    # （/proxy/status 等，在地址去掉 /v1 的根上）。没配时描述和总结整个不启动、不连网，别的投影器照常。见 docs/模型接口.md。
     vision_url: str | None = None
     vision_model: str = ""
     vision_key: str | None = None
+
+    # 每天的总结写成文件放在这个文件夹（用户用 Obsidian 读 docs/），每天一个 YYYY-MM-DD.md
+    diary_dir: str = "./docs/总结"
 
     # 一个来源超过多少小时没有新数据，就在 /v1/status 里标成 stale
     stale_hours: int = 24
@@ -79,6 +82,7 @@ class Settings:
             vision_url=env("LOCAL_HELPER_VISION_URL") or None,
             vision_model=env("LOCAL_HELPER_VISION_MODEL") or d.vision_model,
             vision_key=env("LOCAL_HELPER_VISION_KEY") or None,
+            diary_dir=env("LOCAL_HELPER_DIARY_DIR", d.diary_dir),
             stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
             max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
             max_blob_bytes=int(env("LOCAL_HELPER_MAX_BLOB_BYTES", str(d.max_blob_bytes))),

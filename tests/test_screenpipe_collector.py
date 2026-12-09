@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import subprocess
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -160,6 +161,9 @@ def test_frames_become_searchable_records(env):
                               "screenpipe_frame_id": 1, "width": 64, "height": 48}
     assert rec["blobs"] == [] and rec["video"] is None
     assert env.scalar("SELECT count(*) FROM blobs") == 0
+    # 带着这台 Mac 当时的时区（每小时、每天的总结按它切本地的小时和天）
+    here = datetime.fromtimestamp(1796761630.469, timezone.utc).astimezone().utcoffset()
+    assert rec["tz_offset_min"] == here // timedelta(minutes=1)
 
     # Screenpipe 扣下了截图的帧：只记字
     out = env.r.get("/v1/search", q="没有截图的帧", kind="screen.segment", mode="keyword")

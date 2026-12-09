@@ -16,6 +16,7 @@ import argparse
 import json
 import logging
 import sys
+from pathlib import Path
 
 from . import auth, embedcheck, query
 from .blobstore import make_blobstore
@@ -77,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                 token = auth.create_token(conn, device_id, args.scopes.split(","))
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
         elif args.cmd == "project":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s))
+            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -87,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
                 request_replay(conn, args.name)
             print(f"{args.name} 将在投影器下次运行时清空并从头重放")
         elif args.cmd == "status":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s))
+            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
             with pool.connection() as conn:
                 out = query.status(conn, s.stale_hours, REGISTRY, ctx)
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))

@@ -12,9 +12,12 @@ from . import cjk
 from .embedder import Embedder, EmbedderError, vector_literal
 from .projections.describe import DESCRIPTION
 from .projections.screen import BUCKET, FRAME, SEGMENT
+from .projections.summary import DAY, HOUR, label
 
 RRF_K = 60
-SCREEN_KINDS = (SEGMENT, DESCRIPTION)
+SEGMENT_KINDS = (SEGMENT, DESCRIPTION)     # 检索结果里带片段的起止、App、帧、描述
+SUMMARY_KINDS = (HOUR, DAY)                # 检索结果里带那一小时、那一天的总结
+SCREEN_KINDS = SEGMENT_KINDS + SUMMARY_KINDS   # 都算屏幕帧（screen.frame）这个来源的
 
 # 片段的看图描述（写好了、和片段的帧对得上的），没有是 NULL
 _DESCRIPTION_JSON = (
@@ -81,6 +84,8 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
     t_event 是开始时间，另给 t_end、app、window、url、这段里每一帧的编号 frames
     （拿去 /v1/records/{seq} 取那一帧，/v1/frames/{seq}/image 取它的图）和这段的描述 description（还没写是 null）。
+    每小时、每天的总结各成一条（kind = screen.hour、screen.day）：t_event 到 t_end 是那一小时、那一天，
+    另给 summary（和 /v1/summaries 的一项一样）。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -133,7 +138,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
     for h in results:
         h["score"] = round(h["score"], 6)
-    segs = [h for h in results if h["kind"] in SCREEN_KINDS]
+    segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(
             "SELECT s.source_id, s.ext_id, s.t_end, s.app, s.window_name AS window, s.url, s.frame_seqs AS frames,"
@@ -142,6 +147,17 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             ([h["source"] for h in segs], [h["ext_id"] for h in segs]))}
         for h in segs:
             h.update(info.get((h["source"], h["ext_id"]), {}))   # 片段表正在重算这 10 分钟时，这一条先不带
+    sums = [h for h in results if h["kind"] in SUMMARY_KINDS]
+    if sums:
+        info = {(r["source"], r["level"], r["t_start"]): r for r in conn.execute(
+            _SUMMARIES + " WHERE (source_id, level, t_start) IN"
+            " (SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[]))",
+            ([h["source"] for h in sums], ["hour" if h["kind"] == HOUR else "day" for h in sums],
+             [h["ext_id"] for h in sums]))}
+        for h in sums:
+            r = info.get((h["source"], "hour" if h["kind"] == HOUR else "day", h["t_event"]))
+            if r:   # 正好在重写这一条时，先不带
+                h.update(t_end=r["t_end"], summary=_summary(r))
     return {
         "query": q,
         "expanded_terms": terms,
@@ -264,6 +280,44 @@ def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limi
         "SELECT s.source_id AS source, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window_name AS window, s.url,"
         f" s.frame_seqs AS frames, {_DESCRIPTION_JSON} AS description FROM screen_segments s{_DESCRIPTION_JOIN}"
         " WHERE TRUE" + sql + f" ORDER BY s.t_start {order}, s.ext_id {order} LIMIT %s", [*args, limit]).fetchall()
+
+
+_SUMMARIES = (
+    "SELECT source_id AS source, level, day, t_start, t_end, tz_offset_min, summary, blocks, entities, done, open,"
+    " timeline, apps, error, model, prompt FROM screen_summaries")
+
+
+def _summary(r: dict) -> dict:
+    """表里一行总结 → 接口里的一项。blocks、timeline 里的时间是本地的 HH:MM。"""
+    out = {"source": r["source"], "level": r["level"], "label": label(r), "day": r["day"],
+           "t_start": r["t_start"], "t_end": r["t_end"], "tz_offset_min": r["tz_offset_min"], "summary": r["summary"]}
+    if r["level"] == "hour":
+        out.update(blocks=r["blocks"], entities=r["entities"])
+    else:
+        out.update(done=r["done"], open=r["open"], timeline=r["timeline"], apps=r["apps"])
+    return {**out, "error": r["error"], "model": r["model"], "prompt": r["prompt"]}
+
+
+def list_summaries(conn: Connection, *, level: str | None = None, source=None, t_from=None, t_to=None,
+                   limit: int = 100, newest_first: bool = True) -> list[dict]:
+    """每小时、每天的总结：和 [t_from, t_to) 有重叠的。"""
+    sql, args = "", []
+    if level:
+        sql += " AND level = %s"
+        args.append(level)
+    if source:
+        sql += " AND source_id = %s"
+        args.append(source)
+    if t_from:
+        sql += " AND t_end > %s"
+        args.append(t_from)
+    if t_to:
+        sql += " AND t_start < %s"
+        args.append(t_to)
+    order = "DESC" if newest_first else "ASC"
+    return [_summary(r) for r in conn.execute(
+        _SUMMARIES + " WHERE TRUE" + sql + f" ORDER BY t_start {order}, level = 'hour' {order} LIMIT %s",
+        [*args, limit]).fetchall()]
 
 
 def get_record(conn: Connection, seq: int) -> dict | None:

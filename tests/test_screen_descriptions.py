@@ -1,6 +1,6 @@
-"""看图描述：每个屏幕片段一条描述，后台调 Windows 上的 Qwen 原版档，不跟用户抢模型。
+"""看图描述：每个屏幕片段一条描述，后台调 Windows 上的 Qwen 原版档；有活就用模型。
 
-模型那头是一个按代理（strata-lazy-proxy）应答的假服务：/proxy/status、wake、unload、switch 和 OpenAI 格式的聊天，
+模型那头是一个按代理（strata-lazy-proxy）应答的假服务：/proxy/status、wake 和 OpenAI 格式的聊天，
 时间用测试自己的钟。local-helper 这头走真实接口和数据库，截图用 ffmpeg 现做。
 """
 
@@ -19,8 +19,9 @@ from fastapi.testclient import TestClient
 from mcp.client import Client
 
 from local_helper.mcp_server import build as build_mcp
-from local_helper.projections.describe import DESCRIPTION, Describer, doc_text
+from local_helper.projections.describe import DESCRIPTION, doc_text
 from local_helper.projections.registry import REGISTRY
+from local_helper.projections.worker import Worker
 from local_helper.vision import Vision
 
 SCREEN = "mac:screen"
@@ -87,18 +88,19 @@ class Clock:
 
 
 class FakeProxy:
-    """照 Windows 上的代理应答。calls 记下除了 /proxy/status 以外的每个调用。
-    别的路径（/metrics、/slots 会把空闲计时清零）一调就让测试失败。"""
+    """照 Windows 上的代理应答。calls 记下除了 /proxy/status 以外的每个调用，聊天按内容记成 describe、hour、day。
+    卸载、换默认档和别的路径（/metrics、/slots 会把空闲计时清零）一调就让测试失败。"""
 
     def __init__(self, clock: Clock, loaded: str | None = None, active: str = ABL):
         self.clock, self.loaded, self.active = clock, loaded, active
         self.switching_to, self.in_flight = None, 0
         self.last_use = clock() - timedelta(hours=2)   # 最后一次有请求的时间，空闲秒数从这里算
         self.calls: list[str] = []
-        self.requests: list[dict] = []
-        self.answers: dict[str, object] = {}           # 片段开始的时刻 → 回答（dict，或一个 httpx.Response）
+        self.statuses = 0                              # 看了几次 /proxy/status
+        self.requests: list[dict] = []                 # 看图描述的请求
+        self.prompts: list[str] = []                   # 总结的提示词
+        self.answers: dict[str, object] = {}           # 片段开始的时刻、小时或天的名字 → 回答（dict，或 httpx.Response）
         self.after_chat = None                         # 回答完马上做的事（比如别人这时换了档）
-        self.on_status: list = []                      # 第几次看状态时做什么：[(还差几次, 做的事)]
 
     def status(self) -> dict:
         idle = (self.clock() - self.last_use).total_seconds()
@@ -112,32 +114,33 @@ class FakeProxy:
     def handle(self, request: httpx.Request) -> httpx.Response:
         path, tier = request.url.path, request.url.params.get("tier")
         if path == "/proxy/status":
-            for hook in self.on_status:
-                hook[0] -= 1
-                if hook[0] == 0:
-                    hook[1](self)
+            self.statuses += 1
             return httpx.Response(200, json=self.status())
         if path == "/proxy/wake":
             self.calls.append(f"wake {tier}")
             self.loaded = self.active = tier
             self.last_use = self.clock()
-        elif path == "/proxy/unload":
-            self.calls.append("unload")
-            self.loaded = None
-        elif path == "/proxy/switch":
-            self.calls.append(f"switch {tier}")
-            assert not self.loaded, "加载着模型时 switch 会重新加载"
-            self.active = tier
         elif path == "/v1/chat/completions":
             body = json.loads(request.content)
-            assert self.loaded == ORIG and body["model"] == MODELS[ORIG] and self.in_flight == 0
-            self.calls.append("chat")
-            self.requests.append(body)
+            assert self.loaded == ORIG and body["model"] == MODELS[ORIG]
             self.last_use = self.clock()
             text = body["messages"][0]["content"][-1]["text"]
-            start, app = re.search(r"时间：\S+ (\S+)–", text).group(1), re.search(r"App：(.*)", text).group(1)
-            ans = self.answers.get(start, {"what": f"在 {app} 里看东西", "details": [], "entities": [app],
-                                           "category": "工作"})
+            if m := re.search(r"这一小时：(.+)", text):
+                kind, key = "hour", m.group(1)
+                ans = self.answers.get(key, {"summary": f"{key} 做了事", "blocks": [], "entities": []})
+            elif m := re.search(r"这一天：(.+)", text):
+                kind, key = "day", m.group(1)
+                ans = self.answers.get(key, {"summary": f"{key} 做了事", "done": [], "open": [], "timeline": []})
+            else:
+                kind = "describe"
+                start, app = re.search(r"时间：\S+ (\S+)–", text).group(1), re.search(r"App：(.*)", text).group(1)
+                ans = self.answers.get(start, {"what": f"在 {app} 里看东西", "details": [], "entities": [app],
+                                               "category": "工作"})
+            self.calls.append(kind)
+            if kind == "describe":
+                self.requests.append(body)
+            else:
+                self.prompts.append(text)
             if self.after_chat:
                 self.after_chat(self)
             if isinstance(ans, httpx.Response):
@@ -151,13 +154,13 @@ class FakeProxy:
         return httpx.Response(200, json={"ok": True})
 
 
-def describer(env, proxy: FakeProxy, clock: Clock) -> Describer:
+def worker(env, proxy: FakeProxy, clock: Clock) -> Worker:
     env.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(proxy.handle))
     p = next(p for p in REGISTRY if p.name == "screen_descriptions")
-    return Describer(env.pool, env.ctx, p, ["search", "vectors"], clock=clock)
+    return Worker(env.pool, env.ctx, p, clock=clock)
 
 
-def run(env, d: Describer) -> None:
+def run(env, d: Worker) -> None:
     """一直调 step()，直到它说要等；每步之后跑一轮投影器（常驻时它们是两个线程）。"""
     for _ in range(30):
         wait = d.step()
@@ -205,18 +208,17 @@ def test_each_segment_gets_a_description(env):
         shot(env, "2026-12-08T13:04:30", "Claude", "Claude", "侧边栏\n等图的第二帧"),
     ])
     clock = Clock("2026-12-08T13:30:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)          # 别人加载着原版，10 分钟前用过
-    proxy.last_use = clock() - timedelta(minutes=10)
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)          # 已经加载着原版
     proxy.answers["13:00:00"] = {"what": "在 Claude 里问航班改签，得知行程变更到 12 月 26 日",
                                "details": ["CA938 改到 12 月 26 日", "改签费 200 元"], "entities": ["CA938", "Claude"],
                                "category": "沟通"}
-    d = describer(env, proxy, clock)
+    d = worker(env, proxy, clock)
     env.project()
     assert proxy.calls == []                                     # 投影器本身不调模型
     run(env, d)
 
-    # 已加载原版、没人在用：直接做，不唤醒、不换档、不等整点；等图的那段不做
-    assert proxy.calls == ["chat"] * 4
+    # 已加载原版：直接做，不唤醒、不等整点；等图的那段不做。描述做完接着总结过完的 12 点那一小时
+    assert proxy.calls == ["describe"] * 4 + ["hour"]
     first, a, b, c = proxy.requests
     assert a["temperature"] == 0.2 and a["response_format"] == {"type": "json_object"}
     assert a["chat_template_kwargs"] == {"enable_thinking": False} and a["model"] == VISION_MODEL
@@ -271,7 +273,7 @@ def test_each_segment_gets_a_description(env):
 
     p = progress(env)
     assert p["progress"] == {"segments": 5, "described": 4, "failed": 0, "waiting_images": 1, "waiting_model": 0}
-    assert p["lag"] == 0 and p["state"]["note"].endswith("卸载（别人最后一次用它之后 1 小时）")
+    assert p["lag"] == 0 and p["state"]["note"] == "没有要做的"
 
     # MP4 到了：那一段就能描述，图从 MP4 里取
     env.w.upload([video(env, [("2026-12-08T13:04:00", "cyan"), ("2026-12-08T13:04:30", "gray")])])
@@ -289,7 +291,7 @@ def test_each_segment_gets_a_description(env):
     assert env.r.get("/v1/search", q="行程变更", mode="keyword")["results"] == []
     assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", DESCRIPTION) == 4
     run(env, d)
-    assert proxy.calls.count("chat") == 6 and "晚到的一帧" in prompt(proxy.requests[-1])
+    assert proxy.calls.count("describe") == 6 and "晚到的一帧" in prompt(proxy.requests[-1])
     assert len(env.r.get("/v1/search", q="行程变更", mode="keyword")["results"]) == 1
 
     # 回答不能用（代理说结构化输出失败）：记下来，跳过这一段，不反复重试
@@ -298,7 +300,7 @@ def test_each_segment_gets_a_description(env):
     env.project()
     run(env, d)
     run(env, d)
-    assert proxy.calls.count("chat") == 7
+    assert proxy.calls.count("describe") == 7
     p = progress(env)
     assert p["progress"]["failed"] == 1 and p["errors"] == 1 and segment_descriptions(env)["13:10:00"] is None
     assert "structured_output_failed" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Mail'")
@@ -309,7 +311,7 @@ def test_each_segment_gets_a_description(env):
     env.w.upload([bad, shot(env, "2026-12-08T13:13:00", "Notes", "笔记", "买牛奶", "white")])
     env.project()
     run(env, d)
-    assert proxy.calls.count("chat") == 8 and segment_descriptions(env)["13:13:00"]["what"] == "在 Notes 里看东西"
+    assert proxy.calls.count("describe") == 8 and segment_descriptions(env)["13:13:00"]["what"] == "在 Notes 里看东西"
     assert progress(env)["errors"] == 2
     assert "CalledProcessError" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Preview'")
 
@@ -323,123 +325,73 @@ def test_each_segment_gets_a_description(env):
         assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = %s", DESCRIPTION) == 0
         assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", DESCRIPTION) == 0
         run(env, d)
-        assert proxy.calls.count("chat") == 8 + 7          # 8 段，坏图那段不发请求
+        assert proxy.calls.count("describe") == 8 + 7          # 8 段，坏图那段不发请求
         assert env.scalar("SELECT count(DISTINCT prompt) FROM screen_descriptions") == 1
     finally:
         describe_module.PROMPT_VERSION = old
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
 
 
-def test_does_not_fight_the_user_for_the_model(env):
+def test_model_is_used_whenever_there_is_work(env):
     clock = Clock("2026-12-08T13:40:00")
     proxy = FakeProxy(clock)                     # 休眠，默认档是去对齐版
-    d = describer(env, proxy, clock)
+    w = worker(env, proxy, clock)
 
     def add(*frames):
         env.w.upload([shot(env, t, app, app, f"{app} {t}", "red") for t, app in frames])
         env.project()
 
-    # 2. 休眠：这个小时里的段不唤醒；整点过后唤醒原版，全部做完，卸载，默认档改回去
-    add(("2026-12-08T13:05:00", "Claude"), ("2026-12-08T13:06:00", "Google Chrome"))
-    run(env, d)
-    assert proxy.calls == [] and "等下一个整点" in progress(env)["state"]["note"]
-    clock.set("2026-12-08T14:00:05")
-    run(env, d)
-    assert proxy.calls == [f"wake {ORIG}", "chat", "chat", "unload", f"switch {ABL}"]
-    assert (proxy.loaded, proxy.active) == (None, ABL)
+    # 没活：不去问模型
+    run(env, w)
+    assert proxy.calls == [] and proxy.statuses == 0 and progress(env)["state"]["note"] == "没有要做的"
 
-    #    每小时最多唤醒一次
-    add(("2026-12-08T13:30:00", "Finder"))
-    clock.set("2026-12-08T14:30:00")
-    run(env, d)
-    assert len(proxy.calls) == 5 and "15:00 以后再唤醒" in progress(env)["state"]["note"]
-    clock.set("2026-12-08T15:00:06")
-    run(env, d)
-    assert proxy.calls[5:] == [f"wake {ORIG}", "chat", "unload", f"switch {ABL}"]
+    # 1. 休眠：一有能描述的段就唤醒原版，不等整点；做完不卸载，默认档就留在原版
+    add(("2026-12-08T13:30:00", "Claude"), ("2026-12-08T13:31:00", "Google Chrome"))
+    run(env, w)
+    assert proxy.calls == [f"wake {ORIG}", "describe", "describe"]
+    assert (proxy.loaded, proxy.active) == (ORIG, ORIG)
 
-    # 4. 加载着去对齐版：不动它；它空闲 1 小时自己卸载后，再按第 2 条
-    proxy.calls.clear()
-    add(("2026-12-08T15:10:00", "Obsidian"))
-    proxy.loaded, proxy.last_use = ABL, datetime(2026, 12, 8, 15, 50, tzinfo=timezone.utc)
-    clock.set("2026-12-08T16:00:00")
-    run(env, d)
-    assert proxy.calls == [] and progress(env)["state"]["note"] == f"等模型：加载着 {ABL}"
+    # 2. 代理自己卸载了，又有段能描述：马上再唤醒，不限每小时一次
     proxy.loaded = None
-    clock.set("2026-12-08T16:50:00")
-    run(env, d)
-    assert proxy.calls == [f"wake {ORIG}", "chat", "unload", f"switch {ABL}"]
+    add(("2026-12-08T13:35:00", "Finder"))
+    clock.set("2026-12-08T13:45:00")
+    run(env, w)
+    assert proxy.calls[3:] == [f"wake {ORIG}", "describe"]
 
-    # 3. 别人加载着原版（比如 ./ask）：有请求在跑就等；空了直接做，不等整点
-    # 5. 每个请求前再看一次：这时有了请求，马上停
-    # 6. 我们用过以后，在“别人最后一次用它之后 1 小时”卸载，默认档不动
-    proxy.calls.clear()
-    add(("2026-12-08T17:00:00", "Mail"))
-    proxy.loaded = proxy.active = ORIG
+    # 3. 加载着去对齐版（用户在用）：直接切到原版
+    proxy.loaded = proxy.active = ABL
+    add(("2026-12-08T13:40:00", "Obsidian"))
+    clock.set("2026-12-08T13:50:00")
+    run(env, w)
+    assert proxy.calls[5:] == [f"wake {ORIG}", "describe"] and proxy.active == ORIG
+
+    # 4. 别人有请求在跑：照发（只有一个槽，请求自己排队）
     proxy.in_flight = 1
-    clock.set("2026-12-08T17:30:00")
-    run(env, d)
-    assert proxy.calls == [] and progress(env)["state"]["note"] == "等模型：1 个请求在跑"
+    add(("2026-12-08T13:45:00", "Mail"))
+    clock.set("2026-12-08T13:55:00")
+    run(env, w)
+    assert proxy.calls[7:] == ["describe"]
+    proxy.in_flight = 0
 
-    def ended(at: str):
-        clock.set(at)
-        proxy.in_flight, proxy.last_use = 0, clock()
-
-    ended("2026-12-08T17:30:05")
-    proxy.on_status = [[2, lambda p: setattr(p, "in_flight", 1)]]    # 第 2 次看状态（发请求前那次）时又来了一个请求
-    run(env, d)
-    assert proxy.calls == []
-    ended("2026-12-08T17:30:10")
-    run(env, d)
-    assert proxy.calls == ["chat"]
-    clock.set("2026-12-08T18:30:09")
-    run(env, d)
-    assert proxy.calls == ["chat"]                                     # 别人最后一次用它在 17:30:10，本来 18:30:10 才卸载
-    clock.set("2026-12-08T18:30:10")
-    run(env, d)
-    assert proxy.calls == ["chat", "unload"] and proxy.active == ORIG
-
-    # 5. 做到一半被别人切走：马上停，不卸载、不改默认档；它自己卸载后，下一次照常
-    proxy.calls.clear()
-    proxy.active = ABL
-    add(("2026-12-08T18:40:00", "Claude"), ("2026-12-08T18:41:00", "Finder"))
-    clock.set("2026-12-08T19:00:10")
+    # 5. 正在换档：等它换完再看；做到一半被别人切走：下一轮切回原版接着做
+    proxy.switching_to = ABL
+    add(("2026-12-08T13:50:00", "Claude"), ("2026-12-08T13:51:00", "Finder"))
+    clock.set("2026-12-08T14:00:00")
+    run(env, w)
+    assert proxy.calls[8:] == [] and progress(env)["state"]["note"] == f"等模型：正在换到 {ABL}"
+    proxy.switching_to = None
 
     def user_switches(p):
         p.loaded = p.active = ABL
         p.after_chat = None
     proxy.after_chat = user_switches
-    run(env, d)
-    assert proxy.calls == [f"wake {ORIG}", "chat"] and progress(env)["progress"]["waiting_model"] == 1
-    proxy.loaded = None
-    clock.set("2026-12-08T20:30:00")
-    run(env, d)
-    assert proxy.calls[2:] == [f"wake {ORIG}", "chat", "unload", f"switch {ABL}"]
+    run(env, w)
+    assert proxy.calls[8:] == ["describe", f"wake {ORIG}", "describe"]
 
-    # 6. 我们唤醒的，中途有别人用了：当成别人的，在别人最后一次用它之后 1 小时卸载，再把默认档改回去
-    proxy.calls.clear()
-    add(("2026-12-08T20:40:00", "Claude"), ("2026-12-08T20:41:00", "Finder"))
-    clock.set("2026-12-08T21:30:10")
-    d.step()
-    d.step()
-    assert proxy.calls == [f"wake {ORIG}", "chat"]
-    proxy.last_use = datetime(2026, 12, 8, 21, 30, 15, tzinfo=timezone.utc)
-    clock.set("2026-12-08T21:30:20")
-    run(env, d)
-    assert proxy.calls == [f"wake {ORIG}", "chat", "chat"]
-    clock.set("2026-12-08T22:30:14")
-    run(env, d)
-    assert len(proxy.calls) == 3
-    clock.set("2026-12-08T22:30:15")
-    run(env, d)
-    assert proxy.calls[3:] == ["unload", f"switch {ABL}"]
-
-    # 重启：状态存在库里，新进程接着做完、卸载、改回默认档
-    proxy.calls.clear()
-    add(("2026-12-08T22:35:00", "Claude"))
-    clock.set("2026-12-08T23:00:20")
-    d.step()
-    assert proxy.calls == [f"wake {ORIG}"]
-    run(env, describer(env, proxy, clock))
-    assert proxy.calls == [f"wake {ORIG}", "chat", "unload", f"switch {ABL}"]
-    assert progress(env)["progress"] == {"segments": 10, "described": 10, "failed": 0, "waiting_images": 0,
+    # 6. 小时过完：描述都做完了，接着总结这一小时；还是不卸载
+    clock.set("2026-12-08T14:02:01")
+    run(env, w)
+    assert proxy.calls[11:] == ["hour"] and proxy.loaded == ORIG
+    assert progress(env)["progress"] == {"segments": 7, "described": 7, "failed": 0, "waiting_images": 0,
                                          "waiting_model": 0}
+    assert progress(env)["state"]["note"] == "没有要做的"

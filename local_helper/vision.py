@@ -1,9 +1,10 @@
-"""看图模型：局域网 Windows 上的 Qwen（OpenAI 格式，能看图），前面有个代理管加载、换档、卸载。
+"""本地模型：局域网 Windows 上的 Qwen（OpenAI 格式，能看图），前面有个代理管加载、换档、卸载。
 
-接口见 docs/模型接口.md。这里只包一层 HTTP；什么时候能调由 projections/describe.py 定。
+接口见 docs/模型接口.md。这里只包一层 HTTP；什么时候调由 projections/worker.py 定。
   · status()：GET /proxy/status。不加载模型，也不把空闲计时清零（/metrics、/slots 会清零，不调）。
-  · wake(tier)、unload()、switch(tier)：POST /proxy/…
-  · describe(content)：POST /v1/chat/completions，关思考、temperature 0.2、只出一个 JSON。
+  · wake(tier)：POST /proxy/wake?tier=…，加载这一档；加载着别的档时换过去。
+  · ask(content)：POST /v1/chat/completions，关思考、temperature 0.2、只出一个 JSON 对象。
+  · describe(content)：ask，再查看图描述要的字段。
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ class ModelUnavailable(Exception):
 
 
 class BadAnswer(Exception):
-    """这一段的回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：记下来，跳过这一段。"""
+    """这一次的回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：记下来，跳过。"""
 
 
 class Vision:
@@ -39,18 +40,13 @@ class Vision:
         try:
             return self._http.post(url, timeout=httpx.Timeout(timeout, connect=5.0), **kw)
         except httpx.HTTPError as e:
-            raise ModelUnavailable(f"连不上看图模型 {self.root}：{type(e).__name__} {e}") from e
-
-    def _proxy(self, path: str, timeout: float, **params) -> None:
-        r = self._post(f"{self.root}/proxy/{path}", timeout, params=params)
-        if r.status_code != 200:
-            raise ModelUnavailable(f"代理 /proxy/{path} 返回 {r.status_code}：{r.text[:300]}")
+            raise ModelUnavailable(f"连不上模型 {self.root}：{type(e).__name__} {e}") from e
 
     def status(self) -> dict:
         try:
             r = self._http.get(f"{self.root}/proxy/status")
         except httpx.HTTPError as e:
-            raise ModelUnavailable(f"连不上看图模型 {self.root}：{type(e).__name__} {e}") from e
+            raise ModelUnavailable(f"连不上模型 {self.root}：{type(e).__name__} {e}") from e
         if r.status_code != 200:
             raise ModelUnavailable(f"代理 /proxy/status 返回 {r.status_code}：{r.text[:300]}")
         return r.json()
@@ -63,20 +59,15 @@ class Vision:
         raise ValueError(f"代理里没有 {self.model} 这一档：{[t['model_id'] for t in status['available_tiers']]}")
 
     def wake(self, tier: str) -> None:
-        """加载这一档并设成默认档，加载完才返回（冷启动约 65 秒）。"""
-        self._proxy("wake", 300, tier=tier)
+        """加载这一档（加载着别的档时换过去），加载完才返回（约 65–70 秒）。"""
+        r = self._post(f"{self.root}/proxy/wake", 300, params={"tier": tier})
+        if r.status_code != 200:
+            raise ModelUnavailable(f"代理 /proxy/wake 返回 {r.status_code}：{r.text[:300]}")
 
-    def unload(self) -> None:
-        self._proxy("unload", 120)
-
-    def switch(self, tier: str) -> None:
-        """休眠时只改默认档。"""
-        self._proxy("switch", 300, tier=tier)
-
-    def describe(self, content: list[dict]) -> tuple[dict, dict | None, float]:
-        """返回（{what, details, entities, category}，模型报的 token 数，用了几秒）。"""
+    def ask(self, content: list[dict], max_tokens: int = 1024) -> tuple[dict, dict | None, float]:
+        """返回（回答的 JSON 对象，模型报的 token 数，用了几秒）。"""
         body = {"model": self.model, "messages": [{"role": "user", "content": content}],
-                "temperature": 0.2, "max_tokens": 1024, "response_format": {"type": "json_object"},
+                "temperature": 0.2, "max_tokens": max_tokens, "response_format": {"type": "json_object"},
                 "chat_template_kwargs": {"enable_thinking": False}}
         t0 = time.monotonic()
         r = self._post(f"{self.url}/chat/completions", 300, json=body)
@@ -84,19 +75,26 @@ class Vision:
         if r.status_code == 502 and "structured_output_failed" in r.text:
             raise BadAnswer(f"代理说结构化输出失败：{r.text[:500]}")
         if r.status_code != 200:
-            raise ModelUnavailable(f"看图模型返回 {r.status_code}：{r.text[:300]}")
+            raise ModelUnavailable(f"模型返回 {r.status_code}：{r.text[:300]}")
         data = r.json()
         text = data["choices"][0]["message"]["content"]
         try:
             ans = json.loads(text)
         except ValueError as e:
             raise BadAnswer(f"回答不是 JSON：{text[:500]}") from e
-        if not (isinstance(ans, dict) and isinstance(ans.get("what"), str) and isinstance(ans.get("details"), list)
+        if not isinstance(ans, dict):
+            raise BadAnswer(f"回答不是 JSON 对象：{text[:500]}")
+        return ans, data.get("usage"), took
+
+    def describe(self, content: list[dict]) -> tuple[dict, dict | None, float]:
+        """返回（{what, details, entities, category}，模型报的 token 数，用了几秒）。"""
+        ans, usage, took = self.ask(content)
+        if not (isinstance(ans.get("what"), str) and isinstance(ans.get("details"), list)
                 and isinstance(ans.get("entities"), list) and isinstance(ans.get("category"), str)):
-            raise BadAnswer(f"回答缺字段：{text[:500]}")
+            raise BadAnswer(f"回答缺字段：{json.dumps(ans, ensure_ascii=False)[:500]}")
         out = {"what": ans["what"], "details": [str(x) for x in ans["details"]],
                "entities": [str(x) for x in ans["entities"]], "category": ans["category"]}
-        return out, data.get("usage"), took
+        return out, usage, took
 
 
 def make_vision(s: Settings) -> Vision | None:

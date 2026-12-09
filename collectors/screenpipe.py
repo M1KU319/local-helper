@@ -8,7 +8,7 @@
   SCREENPIPE_URL                         Screenpipe 本机接口，默认 http://127.0.0.1:3030
 
 截图、比较、识别文字、把截图压成 MP4 全是 Screenpipe 做的。这里每 30 秒搬两样东西（格式见 docs/screen-capture.md）：
-  · 新帧 → screen.frame：时间、App、窗口、网址、文字、截图的宽高。不带图。
+  · 新帧 → screen.frame：时间（带这台 Mac 当时的时区）、App、窗口、网址、文字、截图的宽高。不带图。
   · 压好的 MP4 段 → screen.video：MP4 文件，Screenpipe 给这一段的全部字段，段里每一帧是 MP4 的第几帧。
 “搬到哪一帧、哪一段了”的书签（Screenpipe 的帧编号和段编号）由服务器保管，和这批记录同时生效。
 """
@@ -21,7 +21,7 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 
@@ -72,11 +72,17 @@ def new_frames(sp: httpx.Client, after: int) -> list[dict]:
                        f" FROM frames WHERE id > {int(after)} ORDER BY id LIMIT {CHUNK}")
 
 
+def tz_offset_min(ms: int) -> int:
+    """那一刻这台 Mac 的时区比 UTC 早几分钟（每小时、每天的总结按它切本地的小时和天）。"""
+    return int(datetime.fromtimestamp(ms / 1000, timezone.utc).astimezone().utcoffset().total_seconds() // 60)
+
+
 def frame_record(row: dict, text: str | None, size: tuple[int, int] | None) -> dict:
     """Screenpipe 的一帧 → 一条 screen.frame 记录。不带图（图以后随 MP4 段进来）。"""
     width, height = size or (None, None)
     return {
         "source": SOURCE, "kind": "screen.frame", "ext_id": frame_ext_id(row), "t_event_ms": t_ms(row),
+        "tz_offset_min": tz_offset_min(t_ms(row)),
         "payload": {"app": row["app_name"], "window": row["window_name"], "url": row["browser_url"],
                     "text": text, "text_source": row["text_source"], "display": row["device_name"],
                     "trigger": row["capture_trigger"], "screenpipe_frame_id": row["id"],

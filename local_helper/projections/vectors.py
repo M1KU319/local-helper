@@ -8,7 +8,8 @@
 算过的向量按“文字指纹 + 向量空间”缓存在 embed_cache：重放、换回用过的模型时不用重算。
 一批记录的所有小段攒在一起送给模型，本地显卡一次多算一些更快。
 屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）；
-片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）。
+片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
+每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py）。
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ from psycopg import Cursor
 from ..embedder import EmbedderError, vector_literal
 from ..ingest import sha256_hex
 from ..textview import text_of
-from . import Ctx, Projector, RetryLater, describe, screen
+from . import Ctx, Projector, RetryLater, describe, screen, summary
+from .search import SCREEN_DOCS
 
 MAX_CHUNKS_PER_RECORD = 200
 CHUNKER = "v2"  # 切段的写法改了就改这个，让指纹变化、自动重建
@@ -96,11 +98,11 @@ class VectorProjector(Projector):
         assert ctx is not None
         for source_id, start in self._screen.take():
             cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s AND t_event < %s",
-                        (source_id, [screen.SEGMENT, describe.DESCRIPTION], start, start + screen.BUCKET))
+                        (source_id, SCREEN_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
             for s in segs:
                 self._add(ctx, *s.doc())
-            for d in describe.docs(cur, segs):
+            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start):
                 self._add(ctx, *d)
         if not self._pending:
             return

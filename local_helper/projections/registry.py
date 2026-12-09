@@ -1,7 +1,8 @@
 """登记所有投影器。新增一种存储：写一个 Projector 子类，加进这个列表。
 
 每一轮按这个顺序跑：片段表排在全文前面，检索结果里片段的起止时间和帧编号从片段表读；
-看图描述排在全文、向量前面，过期的描述先删掉，全文、向量就不会再收它。
+看图描述、总结排在全文、向量前面，过期的描述、总结先删掉，全文、向量就不会再收它；
+总结排在描述后面，它的资料里有描述。
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from .events import JsonLdEventsProjector
 from .screen import ScreenSegmentsProjector
 from .screen_video import ScreenVideoProjector
 from .search import SearchProjector
+from .summary import ScreenSummariesProjector
 from .timeseries import TimeseriesProjector
 from .vectors import VectorProjector
 
@@ -20,6 +22,7 @@ REGISTRY: list[Projector] = [
     ScreenSegmentsProjector(),
     ScreenVideoProjector(),
     ScreenDescriptionsProjector(),
+    ScreenSummariesProjector(),
     SearchProjector(),
     JsonLdEventsProjector(),
     VectorProjector(),

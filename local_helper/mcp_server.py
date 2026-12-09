@@ -1,9 +1,11 @@
 """给秘书的只读工具：一个 stdio 的 MCP 服务。
 
 每个工具调一个本机读接口（见 api.py），把接口返回的 JSON 原样交给模型。
-screen_timeline 例外：它读 /v1/segments（屏幕片段），每段只留时间、App、窗口、网址、帧数、帧编号和看图描述
-（一句话 what、几条细节 details），帧编号写成 250-270 这样的区间。
-结果最多 2.4 万字，多了只给前面的段并说明从哪儿接着查：Qwen Code 把超过 2.8 万字符的工具结果砍到 2 千字符。
+两个例外，都把结果压小：
+  · screen_timeline 读 /v1/segments（屏幕片段），每段只留时间、App、窗口、网址、帧数、帧编号和看图描述
+    （一句话 what、几条细节 details），帧编号写成 250-270 这样的区间。
+  · screen_summaries 读 /v1/summaries（每小时、每天的总结），时间块写成“20:14–20:30 标题”一行一个。
+结果最多 2.4 万字，多了只给前面的并说明从哪儿接着查：Qwen Code 把超过 2.8 万字符的工具结果砍到 2 千字符。
 
 登记在项目根目录的 .mcp.json（Claude Code 和 Qwen Code 都读它），在项目根目录启动：
 
@@ -28,6 +30,7 @@ from pydantic import Field
 
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 SEGMENTS = 200         # screen_timeline 一次向接口要多少段
+SUMMARIES = 200        # screen_summaries 一次向接口要多少条
 LIMIT = 24_000         # screen_timeline 的结果最多多少字（Qwen Code 把超过 2.8 万字符的工具结果砍到 2 千字符）
 
 INSTRUCTIONS = """local-helper 是用户自己的数据记录：Mac 屏幕（来源 mac:screen，每一帧记着 App、窗口、网址、屏幕上的字），
@@ -47,6 +50,25 @@ def spans(seqs: list[int]) -> str:
             out.append(str(first) if first == prev else f"{first}-{prev}")
             first = cur
     return ",".join(out)
+
+
+def _fit(items: list[dict], out: dict, key: str, start: str, most: int) -> str:
+    """把 items 的前 most 条放进 out[key]，放到 LIMIT 字为止；没放完的，在 more 里说从哪儿接着查（x[start]）。"""
+    out[key] = []
+    size = len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) + 200   # 200：留给 more
+    for x in items[:most]:
+        size += len(json.dumps(x, ensure_ascii=False, separators=(",", ":"))) + 1
+        if size > LIMIT:
+            break
+        out[key].append(x)
+    if len(out[key]) < len(items):
+        n = len(out[key])
+        out["more"] = f"只给了前 {n} 条；后面的用 start={items[n][start]} 接着查"
+    return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+
+
+def _blocks(blocks: list[dict] | None) -> list[str] | None:
+    return None if blocks is None else [f"{b['start']}–{b['end']} {b['title']}" for b in blocks]
 
 
 def build(http: httpx.Client) -> MCPServer:
@@ -105,17 +127,33 @@ def build(http: httpx.Client) -> MCPServer:
                  "frames": len(s["frames"]), "seqs": spans(s["frames"]),
                  "what": s["description"] and s["description"]["what"],
                  "details": s["description"] and s["description"]["details"]} for s in data["segments"]]
-        out: dict = {"segments": [], "freshness": data["freshness"]}
-        size = len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) + 200   # 200：留给 more
-        for s in segs[:SEGMENTS]:
-            size += len(json.dumps(s, ensure_ascii=False, separators=(",", ":"))) + 1
-            if size > LIMIT:
-                break
-            out["segments"].append(s)
-        if len(out["segments"]) < len(segs):
-            n = len(out["segments"])
-            out["more"] = f"只给了前 {n} 段；后面的用 start={segs[n]['start']} 接着查"
-        return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+        return _fit(segs, {"freshness": data["freshness"]}, "segments", "start", SEGMENTS)
+
+    @server.tool(annotations=READ_ONLY, structured_output=False)
+    def screen_summaries(
+        start: Annotated[str, Field(description=TIME)],
+        end: Time = None,
+        level: Annotated[str | None, Field(description="hour（每小时）或 day（每天）；不填两种都给")] = None,
+    ) -> str:
+        """每小时、每天的总结：用户问“我今天、昨天、某个下午都干了什么、做成了什么”时先用这个，再用 screen_timeline 看细节。
+        给和 start 到 end 有重叠的总结，按时间先后。每条有 level（hour / day）、time（用户本地时间，如 2026-12-08 20:00–21:00）、
+        start、end（UTC）和 summary（几句话）。
+        小时另有 blocks（这一小时分成的几块，“20:14–20:30 标题”）和 entities（专有名词）；
+        天另有 done（有结果的事）、open（没做完的事）、timeline（一天分成的几大块）、apps（各 App 用了几分钟）。
+        blocks、timeline 里的时间是用户的本地时间。小时过完、里面各段都描述完才写（通常晚 10 分钟到 2 小时），天过完才写一天的。"""
+        data = json.loads(get("/v1/summaries", order="asc", limit=SUMMARIES + 1, level=level,
+                              **{"from": start, "to": end}))
+        items = []
+        for s in data["summaries"]:
+            x = {"level": s["level"], "time": s["label"], "start": s["t_start"], "end": s["t_end"],
+                 "summary": s["summary"]}
+            if s["level"] == "hour":
+                x.update(blocks=_blocks(s["blocks"]), entities=s["entities"])
+            else:
+                x.update(done=s["done"], open=s["open"], timeline=_blocks(s["timeline"]),
+                         apps="、".join(f"{a['app']} {round(a['minutes'])} 分钟" for a in s["apps"] if a["minutes"] >= 1))
+            items.append(x)
+        return _fit(items, {"freshness": data["freshness"]}, "summaries", "start", SUMMARIES)
 
     return server
 

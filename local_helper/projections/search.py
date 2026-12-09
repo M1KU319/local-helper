@@ -1,7 +1,8 @@
 """全文检索投影器：把有文字的记录切词后写进 search_docs。
 
 屏幕帧（screen.frame）不一帧一帧建，按片段建（kind 写 screen.segment，见 screen.py）；
-片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）。
+片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
+每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py），算在它起点所在的 10 分钟里。
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ from psycopg import Cursor
 
 from .. import cjk
 from ..textview import text_of
-from . import Ctx, Projector, describe, screen
+from . import Ctx, Projector, describe, screen, summary
+
+SCREEN_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY]   # 按 10 分钟重算的几种
 
 
 class SearchProjector(Projector):
@@ -44,12 +47,11 @@ class SearchProjector(Projector):
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         for source_id, start in self._screen.take():
             cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s"
-                        " AND t_event < %s", (source_id, [screen.SEGMENT, describe.DESCRIPTION], start,
-                                              start + screen.BUCKET))
+                        " AND t_event < %s", (source_id, SCREEN_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
             for s in segs:
                 self._insert(cur, *s.doc())
-            for d in describe.docs(cur, segs):
+            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start):
                 self._insert(cur, *d)
 
     def discard(self) -> None:

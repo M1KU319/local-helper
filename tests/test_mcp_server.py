@@ -46,7 +46,7 @@ def test_secretary_tools_return_what_the_api_returns(env, monkeypatch):
         ("screen_timeline", {"start": "2026-12-08T19:00:00Z", "end": "2026-12-08T21:00:00Z"}),
         ("get_record", {"seq": 99999}),
     ])
-    assert {t.name for t in tools} == {"status", "search", "get_record", "screen_timeline"}
+    assert {t.name for t in tools} == {"status", "search", "get_record", "screen_timeline", "screen_summaries"}
     assert all(t.annotations.read_only_hint for t in tools)
     assert not any(r.is_error for r in (status, search, record, timeline))
 

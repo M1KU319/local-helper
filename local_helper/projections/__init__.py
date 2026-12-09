@@ -5,8 +5,8 @@
   · 版本号变了、指纹变了（比如换了向量模型），或执行 `local-helper replay 名字`：清空自己的存储，从日志开头重放。
   · 新增一种存储：写一个新的投影器并登记进 REGISTRY，它会自动从头补齐。
   · 外部服务暂时用不了（比如向量模型的机器关了）：位置不动，原因记在 projections.last_error，稍后重试。
-  · 总账以外的输入变了（比如新写好一条看图描述）：往 projection_touches 里写“某个投影器重算某个 10 分钟”，
-    那个投影器下一轮和新记录一起处理。
+  · 总账以外的输入变了（比如新写好一条看图描述、一条总结）：往 projection_touches 里写“某个投影器重算某个 10 分钟”
+    （touch），那个投影器下一轮和新记录一起处理。
   · 慢的后台活（比如调看图模型）：投影器给一个 worker，常驻运行时单开一个线程跑，不挡别的投影器；
     它自己的状态存在 projections.state，重启后接着用。
 
@@ -20,6 +20,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Callable, Iterable
 
 import psycopg
@@ -43,6 +44,7 @@ class Ctx:
     blobs: BlobStore
     embedder: Embedder | None = None
     vision: Vision | None = None
+    diary: Path | None = None       # 每天的总结写成文件放在这里（docs/总结），见 projections/summary.py
 
     def get_blob(self, sha256: str) -> bytes:
         return self.blobs.get_bytes(blob_key(sha256))
@@ -274,6 +276,13 @@ def run_all(pool: ConnectionPool, ctx: Ctx, projectors: Iterable[Projector] | No
                         f"，{wait:.0f} 秒后再试" if wait else "", error)
         done[p.name] = total
     return done
+
+
+def touch(cur: Connection | Cursor, names: Iterable[str], source_id: str, bucket: datetime) -> None:
+    """让这些投影器下一轮把这个来源从 bucket 起的 10 分钟重算一遍。"""
+    for name in names:
+        cur.execute("INSERT INTO projection_touches (name, source_id, bucket) VALUES (%s, %s, %s)"
+                    " ON CONFLICT DO NOTHING", (name, source_id, bucket))
 
 
 def request_replay(conn: Connection, name: str) -> None:
