@@ -55,10 +55,11 @@ python -m pytest -q
 |---|---|
 | `local_helper/api.py` | 收件和查询接口 |
 | `local_helper/ingest.py` | 收件：校验、写总账、登记文件 |
-| `local_helper/projections/` | 投影器框架和各个投影器 |
+| `local_helper/projections/` | 投影器框架和各个投影器（口述备忘的文字在 `voice.py`，总结在 `summary.py`） |
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
 | `local_helper/video.py` | 从 MP4 段里取一帧、把几帧换成黑帧（调 ffmpeg） |
+| `local_helper/transcribe.py` | 语音转文字：ffmpeg 解码、Silero VAD 切段、Qwen3-ASR 转（sherpa-onnx，在本机跑）；投影器 `voice_transcripts` 在子进程里调它 |
 | `local_helper/erase.py` | 删除：彻底删除（时间窗 × 条件，窗一直有效，晚到的也补删）和只删图的规则；命令是 `local-helper erase …`，不加 `--execute` 只预演 |
 | `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
 | `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 云端回答 → 换回） |
@@ -66,8 +67,10 @@ python -m pytest -q
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
-| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`、从口述备忘的文字里筛提醒 `memos.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
 | `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
+| `scripts/asr_eval.py` | 用编的音频量语音转文字的速度、内存、错率；换模型、改切段的参数就跑一遍 |
+| `scripts/summary_eval.py` | 在真 Qwen 上量总结的提示词（例子是编的）；改了总结的提示词就跑一遍 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
@@ -86,6 +89,7 @@ python -m pytest -q
 | `docs/秘书接口.md` | 秘书 App 和后台之间的协议：加密层、配对、接口清单、推送、Cloudflare 隧道 |
 | `docs/秘书后台.md` | 秘书后台怎么跑：入口、命令、配置、钥匙、主动提醒的做法、接 Cloudflare 隧道的步骤 |
 | `docs/检查清单.md` | 用户让秘书定时看的事，一行一条。用户自己改，不进 git |
+| `docs/语音转文字.md` | 口述备忘怎么在本机转成文字：做法、实测数字、装法、删除 |
 | `docs/删除.md` | 删除怎么用、删完是什么样、哪些删不掉 |
 | `docs/删除规则.md` | 哪些 App 的截图过几天只删图、留文字。用户自己改，不进 git |
 | `docs/总结/` | 每天一份日记：当天的总结和各小时的总结，由投影器生成，不进 git |
@@ -112,6 +116,7 @@ python -m pytest -q
 - iCloud 的“桌面与文稿”同步是关的，Time Machine 没配（2026-12-09 查过）。项目在桌面上：这两样只要打开一样，屏幕录像、钥匙、`.env` 就会跟着出本机；发现被打开了要马上告诉用户。
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
 - 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。
+- 语音转文字的模型（Qwen3-ASR-0.6B int8 + Silero VAD，共 972 MB）在 `data/models/`，不进 git；sherpa-onnx 2.0.3 装在 `.venv` 里。装法和四个文件的摘要见 [docs/语音转文字.md](docs/语音转文字.md)。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
 - 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。
 - 常驻任务连 Windows 那台要过系统的“本地网络”权限（系统设置 → 隐私与安全性 → 本地网络 → Python，已允许）。重启 projector 或 api 后大约 10 分钟内连不上，日志里报 `No route to host`，之后自己恢复，不用处理（12-09 实测正好 10 分钟）。从终端里起的 Python 不受影响。
