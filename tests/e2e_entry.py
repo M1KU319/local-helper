@@ -39,7 +39,7 @@
                                                     和口述备忘的条数。传到一半一天没下文的、传完一天没有记录引用的，
                                                     入口每小时清一次（起的时候也清）。
                                                     口述备忘用真的模型（data/models，docs/语音转文字.md）当场转成文字，
-                                                    转完再跑一遍检索；打出转了几条、没转成几条、每条的秒数、段数、字数、用时。
+                                                    转完再跑一遍检索、向量（本机 Ollama）；打出转了几条、没转成几条、每条的秒数、段数、字数、用时。
                                                     转好的备忘由联调入口照常筛（假本地模型：一句里有“明天下午三点”这类时间的
                                                     就是一件，“面试”记一条跟进），在“秘书”对话里说一句记下了什么；
                                                     打出筛过几条、建了几条提醒和跟进。手机取文字：POST /v1/memos（3.8）
@@ -343,10 +343,12 @@ def check(arg: str) -> None:
 
 def collected() -> None:
     """联调库里手机送来的（来源 iphone:…）：每个来源、种类几条记录（几个编号、几个版本、几条删掉的）；
-    时间序列、事件、口述备忘的文字、检索里各投影出多少。只跑这几个投影器（联调入口自己只跑 chat），不接向量模型、看图模型。
-    口述备忘：等着转的当场用真模型转完（一条一个子进程，和常驻的后台活一样），再跑一遍检索，让转出的文字进检索。
+    时间序列、事件、口述备忘的文字、检索、向量里各投影出多少。只跑这几个投影器（联调入口自己只跑 chat）；
+    向量用本机的 Ollama（.env 里的两行），不接看图模型。
+    口述备忘：等着转的当场用真模型转完（一条一个子进程，和常驻的后台活一样），再跑一遍检索、向量，让转出的文字进去。
     只打条数：App 装在真手机上时送来的是真的日历、健康数据、录音。"""
     from local_helper.blobstore import make_blobstore
+    from local_helper.embedder import make_embedder
     from local_helper.projections import Ctx, run_all
     from local_helper.projections.registry import REGISTRY
     from local_helper.projections.voice import VoiceWorker
@@ -354,13 +356,13 @@ def collected() -> None:
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
     try:
-        ctx = Ctx(blobs=make_blobstore(s), models=Path(s.models_dir))
-        names = ("timeseries", "events_jsonld", "events_calendar", "voice_transcripts", "search")
+        ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), models=Path(s.models_dir))
+        names = ("timeseries", "events_jsonld", "events_calendar", "voice_transcripts", "search", "vectors")
         run_all(pool, ctx, [p for p in REGISTRY if p.name in names])
         worker = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == "voice_transcripts"))
         while worker.step() == 0:       # 0：转了一条，还可能有；没有要转的返回等多久
             pass
-        run_all(pool, ctx, [p for p in REGISTRY if p.name == "search"])
+        run_all(pool, ctx, [p for p in REGISTRY if p.name in ("search", "vectors")])
         with pool.connection() as conn:
             def show(title: str, sql: str) -> None:
                 rows = conn.execute(sql).fetchall()
@@ -377,6 +379,8 @@ def collected() -> None:
             show("事件（种类、条数、有参与人的）：", "SELECT type, count(*) AS n, count(*) FILTER (WHERE data ? 'attendees')"
                  " AS with_attendees FROM events WHERE source_id LIKE 'iphone:%' GROUP BY 1 ORDER BY 1")
             show("检索（种类、记录数）：", "SELECT kind, count(DISTINCT ext_id) FROM search_docs WHERE source_id LIKE 'iphone:%'"
+                 " GROUP BY 1 ORDER BY 1")
+            show("向量（种类、记录数、块数）：", "SELECT kind, count(DISTINCT ext_id), count(*) FROM chunks WHERE source_id LIKE 'iphone:%'"
                  " GROUP BY 1 ORDER BY 1")
             show("文件（记录引用的：个数、总字节数；传到一半的：个数、已收字节数；传完还没有记录引用的：个数）：",
                  "SELECT (SELECT count(DISTINCT b.sha256) FROM blobs b JOIN record_blobs rb ON rb.sha256 = b.sha256"
