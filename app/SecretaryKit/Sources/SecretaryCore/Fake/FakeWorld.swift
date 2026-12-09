@@ -120,10 +120,10 @@ struct FakeWorld: Sendable {
         return (turn, m, created)
     }
 
-    /// 推断的跟进：一轮答完后才建，不发消息。假后台：话里有“面试”就记一条明天上午 10 点回头问。
+    /// 推断的跟进：一轮答完后才建，不发消息；文字是事情本身。假后台：话里有“面试”就记一条明天上午 10 点回头问。
     mutating func inferFollowups(_ key: TurnKey, question: Message, now: Int) {
         guard question.text.contains("面试") else { return }
-        put(Reminder(id: UUID().uuidString.lowercased(), conversationID: key.conversationID, text: "问你面试怎么样",
+        put(Reminder(id: UUID().uuidString.lowercased(), conversationID: key.conversationID, text: "面试怎么样了",
                      dueMs: Self.tomorrow(hour: 10, from: now), tz: TimeZone.current.identifier, status: .active,
                      createdMs: now, origin: "inferred", turn: key.turn))
     }
@@ -199,7 +199,7 @@ struct FakeWorld: Sendable {
                              dueMs: now - 50 * min, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min,
                              origin: "asked", turn: 1)
         w.put(train)
-        w.put(Reminder(id: "rem-call", conversationID: b, text: "问你周明有没有回接站的时间",
+        w.put(Reminder(id: "rem-call", conversationID: b, text: "周明回没回接站的时间",
                        dueMs: now + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min,
                        origin: "inferred", turn: 1))
         w.put(Reminder(id: "rem-budget", conversationID: b, text: "交季度预算表",

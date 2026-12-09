@@ -8,35 +8,41 @@ struct ChatView: View {
     let conversationID: String
     @State private var draft = ""
     @State private var failure: String?
+    private static let bottom = "bottom"
 
     var body: some View {
         let messages = model.messages(in: conversationID)
         let live = model.live[conversationID]
-        ScrollView {
-            // 不用 LazyVStack：Markdown 的高度要排完版才知道，懒加载时“一打开就在最底下”会停在半路。
-            VStack(alignment: .leading, spacing: 16) {
-                if messages.isEmpty, live == nil {
-                    ContentUnavailableView("问秘书一件事", systemImage: "text.bubble",
-                                           description: Text("先在本机查你的记录、把名字换成代号，再交给云端回答。"))
-                        .padding(.top, 60)
-                }
-                ForEach(messages) { m in
-                    row(m)
-                    // 这一轮建的提醒，放在这一轮下面（回答还没来时放在问题下面）。
-                    if let turn = m.turn, !m.proactive,
-                       m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
-                        TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
+        ScrollViewReader { proxy in
+            ScrollView {
+                // 不用 LazyVStack：Markdown 的高度要排完版才知道，懒加载时“一打开就在最底下”会停在半路。
+                VStack(alignment: .leading, spacing: 16) {
+                    if messages.isEmpty, live == nil {
+                        ContentUnavailableView("问秘书一件事", systemImage: "text.bubble",
+                                               description: Text("先在本机查你的记录、把名字换成代号，再交给云端回答。"))
+                            .padding(.top, 60)
                     }
+                    ForEach(messages) { m in
+                        row(m)
+                        // 这一轮建的提醒，放在这一轮下面（回答还没来时放在问题下面）。
+                        if let turn = m.turn, !m.proactive,
+                           m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
+                            TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
+                        }
+                    }
+                    if let live {
+                        LiveTurnView(live: live)
+                    }
+                    Color.clear.frame(height: 1).id(Self.bottom)
                 }
-                if let live {
-                    LiveTurnView(live: live)
-                }
+                .padding(.horizontal)
+                .padding(.vertical, 12)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 12)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            // 打开时、来了新的一条时都到最底下。只靠 defaultScrollAnchor 的话，App 刚启动就推进来的对话会停在顶上。
+            .onAppear { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+            .onChange(of: messages.count + (live == nil ? 0 : 1)) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
         }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .safeAreaInset(edge: .bottom) {
             Composer(draft: $draft, running: model.isRunning(conversationID),
                      canStop: live?.turn != nil && live?.stopping == false,
@@ -227,7 +233,8 @@ struct ProactiveCard: View {
 }
 
 /// 一轮建的提醒，写在这一轮下面。云端的回答可能说得含糊，建没建以这里为准。
-/// 你明说的：“已建提醒：时间 内容”。秘书自己记下的：“秘书记下了：内容，时间再问你”，可以就地取消。
+/// 两种排法一样：第一行谁记的、什么时候（“已建提醒，明天 09:00 提醒你：”“秘书记下了，明天 09:00 来问你：”），
+/// 第二行是事情本身。秘书自己记下的可以就地取消。
 struct TurnReminders: View {
     @Environment(AppModel.self) private var model
     let key: TurnKey
@@ -262,9 +269,14 @@ struct ReminderNote: View {
         let color: Color = reminder.isInferred ? .indigo : .accentColor
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: reminder.isInferred ? "sparkles" : "bell.fill")
-            Text(line)
-                .strikethrough(reminder.status == .cancelled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(header).font(.footnote.weight(.semibold))
+                Text(reminder.text)
+                    .font(.callout)
+                    .foregroundStyle(reminder.status == .active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                    .strikethrough(reminder.status == .cancelled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if reminder.isInferred, reminder.status == .active {
                 Button("取消") { cancel(reminder) }
                     .buttonStyle(.bordered)
@@ -277,15 +289,15 @@ struct ReminderNote: View {
         .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    var line: String {
+    /// 第一行：谁记的、什么时候。
+    var header: String {
         let when = Fmt.due(reminder.dueMs)
         let status = switch reminder.status {
         case .active: ""
         case .done: "（已完成）"
         case .cancelled: "（已取消）"
         }
-        return reminder.isInferred ? "秘书记下了：\(reminder.text)，\(when)再问你\(status)"
-            : "已建提醒：\(when) \(reminder.text)\(status)"
+        return reminder.isInferred ? "秘书记下了，\(when) 来问你：\(status)" : "已建提醒，\(when) 提醒你：\(status)"
     }
 }
 

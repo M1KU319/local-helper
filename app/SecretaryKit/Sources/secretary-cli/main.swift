@@ -134,7 +134,8 @@ do {
         guard !text.isEmpty else { fail(usage) }
         print("对话 \(conversation)，消息 \(messageID)")
         var seen = 0
-        for try await event in client.send(SendRequest(conversationID: conversation, messageID: messageID, text: text)) {
+        for try await event in client.send(SendRequest(conversationID: conversation, messageID: messageID, text: text,
+                                                       tz: TimeZone.current.identifier)) {
             show(event)
             seen += 1
             if seen == cut {

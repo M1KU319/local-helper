@@ -25,4 +25,16 @@ struct RouterTests {
         router.openFromNotification(nil, cache: Cache())
         #expect(router.tab == .chats && router.path.isEmpty)
     }
+
+    /// 一轮下面的提醒：第一行谁记的、什么时候，第二行事情本身；两种排法一样。
+    @Test func reminderNoteHeaders() {
+        let cal = Calendar.current
+        let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: .now)!)!
+        var r = Reminder(id: "r", conversationID: "c", text: "面试怎么样了", dueMs: Int(nine.timeIntervalSince1970 * 1000),
+                         tz: "Europe/London", status: .active, createdMs: 0, origin: "inferred", turn: 2)
+        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "秘书记下了，明天 09:00 来问你：")
+        r.origin = "asked"
+        r.status = .done
+        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建提醒，明天 09:00 提醒你：（已完成）")
+    }
 }
