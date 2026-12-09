@@ -59,9 +59,11 @@ python -m pytest -q
 | `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
 | `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 云端回答 → 换回） |
 | `local_helper/pseudonym.py` | 词典、代号对照、正则、发出前最后一查、边收边换回 |
+| `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
+| `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
-| `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `.mcp.json`，Qwen Code 和 Claude Code 都读它 |
+| `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile` |
@@ -84,7 +86,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，还没实跑）；秘书 App 的界面（接的是假后台）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书 App 的界面（接的是假后台）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 

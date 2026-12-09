@@ -68,8 +68,8 @@ Qwen3-Embedding 要求查询前面加一句英文任务说明。程序看到模�
 | 能用 OpenAI 的 `/v1/embeddings` 格式访问 | Ollama、LM Studio、vLLM、llama.cpp、TEI 都支持 |
 
 同一系列更大的：`qwen3-embedding:4b`（2560 维）、`qwen3-embedding:8b`（4096 维），都要设 `LOCAL_HELPER_EMBED_DIM=1024`。
-也可以接 OpenAI：不设 `LOCAL_HELPER_EMBED_URL`，只设 `OPENAI_API_KEY`，模型 `text-embedding-3-small`（1536 维）。
-服务需要密钥时，填 `LOCAL_HELPER_EMBED_KEY`。`OPENAI_API_KEY` 只会发给 OpenAI，不会发给你设的其他地址。
+不接云端：送去算向量的是原文。没设 `LOCAL_HELPER_EMBED_URL` 时接口、投影器直接报错（2026-12-09 去掉了退到 OpenAI 的那条路）。
+服务需要密钥时，填 `LOCAL_HELPER_EMBED_KEY`。
 
 ## 换模型会发生什么
 
@@ -104,4 +104,3 @@ Qwen3-Embedding 要求查询前面加一句英文任务说明。程序看到模�
 | `LOCAL_HELPER_EMBED_TIMEOUT` | 120 | 一次请求最多等几秒 |
 | `LOCAL_HELPER_CHUNK_CHARS` | 800 | 每段几个字。模型一次读不了这么多时调小 |
 | `LOCAL_HELPER_CHUNK_OVERLAP` | 100 | 相邻两段重叠几个字，免得一句话被切断后两边都找不到 |
-| `OPENAI_API_KEY` | | 没设 `LOCAL_HELPER_EMBED_URL` 时，用它接 OpenAI |

@@ -9,8 +9,10 @@
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper revoke 设备编号              作废一台设备的全部令牌
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
+  local-helper preview [-c 对话] 问题       只看不发：走到发出前最后一查，打出将要发给云端的全文；不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
-  local-helper dict-candidates [--min 2]    从屏幕描述里攒词典的候选，写进 docs/词典.md 的「待确认」
+  local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
+  local-helper dict-candidates [--min 2]    从屏幕描述里攒词典的候选：常见软件、网站、公司进「不换」，别的进「待确认」
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from .db import make_pool, migrate
 from .embedder import make_embedder
 from .projections import Ctx, request_replay, run_all, watch
 from .projections.registry import REGISTRY
-from .pseudonym import Dictionary, write_pending
+from .pseudonym import Dictionary, write_candidates
 from .vision import make_vision
 
 STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端回答"}
@@ -39,7 +41,7 @@ STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端�
 
 def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool = False,
         out=sys.stdout, err=sys.stderr) -> int:
-    """问秘书一句：阶段打到 stderr，回答边收边打到 stdout。http：base_url 指向接口、带着只读令牌。"""
+    """问秘书一句：阶段打到 stderr，回答边收边打到 stdout。http：base_url 指向接口、带着 chat 令牌。"""
     body = {"text": text, **({"conversation": conversation} if conversation else {})}
     with http.stream("POST", "/v1/gateway/ask", json=body) as r:
         if r.status_code != 200:
@@ -71,12 +73,17 @@ def _brief(t: dict) -> dict:
     sent = t.get("outgoing", {}).get("messages", [{}])[-1].get("content")
     return {k: v for k, v in {
         "t_event": t["t_event"], "seq": t["seq"], "conversation": t["conversation"], "turn": t["turn"],
-        "status": t["status"], "error": t["error"], "question": t["question"], "sent": sent,
+        "status": t["status"], "error": t["error"], "error_code": t.get("error_code"), "cloud_called": t.get("cloud_called"),
+        "question": t["question"], "sent": sent,
         "removed": t.get("removed"), "caught": t.get("caught"), "answer": t.get("answer"),
         "unknown_codes": t.get("unknown_codes"), "took_ms": t["took_ms"], "models": t["models"]}.items() if v is not None}
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["secretary"]:                 # 自己的一套子命令和帮助：local-helper secretary -h
+        from .secretary import cli as secretary_cli
+        return secretary_cli.main(argv[1:])
     ap = argparse.ArgumentParser(prog="local-helper", description="个人数据记录系统")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate")
@@ -100,10 +107,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("text", nargs="+")
     p.add_argument("-c", "--conversation", help="接着这个对话问；不给就开一个新对话")
     p.add_argument("--outgoing", action="store_true", help="最后把这一轮发给云端的全文也打出来")
+    p = sub.add_parser("preview")
+    p.add_argument("text", nargs="+")
+    p.add_argument("-c", "--conversation", help="接着这个对话问时会发什么；不给就当新对话")
     p = sub.add_parser("turns")
     p.add_argument("-c", "--conversation")
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--full", action="store_true", help="每一轮的全部字段（含外发全文、代号对照、给本地模型的资料）")
+    sub.add_parser("secretary", help="秘书 App 的入口：local-helper secretary -h")
     p = sub.add_parser("dict-candidates")
     p.add_argument("--min", type=int, default=2, help="至少出现几次")
     args = ap.parse_args(argv)
@@ -119,15 +130,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "ask":
         http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0),
-                            headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_READ_TOKEN']}"})
+                            headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_CHAT_TOKEN']}"})
         return ask(http, " ".join(args.text), args.conversation, args.outgoing)
 
     if args.cmd == "embed-check":
-        emb = make_embedder(s)
-        if emb is None:
-            print("还没配向量模型：设 LOCAL_HELPER_EMBED_URL（本地模型）或 OPENAI_API_KEY，见 docs/local-embedding.md")
-            return 1
-        return embedcheck.run(emb, samples=args.samples, total_chars=embedcheck.text_in_store(s.dsn))
+        return embedcheck.run(make_embedder(s), samples=args.samples, total_chars=embedcheck.text_in_store(s.dsn))
 
     pool = make_pool(s.dsn, max_size=4)
     try:
@@ -163,12 +170,18 @@ def main(argv: list[str] | None = None) -> int:
             with pool.connection() as conn:
                 out = gateway.list_turns(conn, conversation=args.conversation, limit=args.limit)
             print(json.dumps(out if args.full else [_brief(t) for t in out], ensure_ascii=False, indent=2, default=str))
+        elif args.cmd == "preview":
+            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            gw = gateway.Gateway(pool, ctx, None, s, "preview", preview=True)
+            for m in gw.preview(args.conversation, " ".join(args.text)):
+                print(f"──── {m['role']} ────\n{m['content']}\n")
         elif args.cmd == "dict-candidates":
             path = Path(s.dictionary)
             with pool.connection() as conn:
-                items = gateway.candidates(conn, Dictionary.load(path), args.min)
-            write_pending(path, items)
-            print(f"写进 {path} 的「待确认」：{len(items)} 条（至少出现 {args.min} 次，词典里已有的不算）")
+                pending, keep = gateway.candidates(conn, Dictionary.load(path) if path.exists() else Dictionary(), args.min)
+            write_candidates(path, pending, keep)
+            print(f"写进 {path}：「待确认」{len(pending)} 条，「不换」新添 {len(keep)} 条"
+                  f"（至少出现 {args.min} 次，词典里已有的不算）")
     finally:
         pool.close()
     return 0

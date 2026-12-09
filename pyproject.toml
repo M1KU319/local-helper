@@ -13,6 +13,8 @@ dependencies = [
   "mcp>=2.3",
   "python-dotenv[cli]",
   "pypinyin",            # 秘书网关发出前最后一查：人名的拼音
+  "opencc",              # 秘书网关：繁体转简体再认名字
+  "google-re2",          # 秘书网关：跑 gitleaks 的密钥规则表（RE2 写法）
 ]
 
 [project.optional-dependencies]
@@ -29,7 +31,7 @@ build-backend = "setuptools.build_meta"
 packages = ["local_helper", "local_helper.projections", "collectors"]
 
 [tool.setuptools.package-data]
-local_helper = ["sql/*.sql"]
+local_helper = ["sql/*.sql", "rules/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

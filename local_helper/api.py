@@ -16,12 +16,13 @@
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
-秘书网关（需要 read 权限，只在本机用，见 docs/秘书网关.md）：
-  POST /v1/gateway/ask              问一句：一行一个 JSON 事件，边生成边传回（gateway.py）；
-                                    事件和 docs/秘书接口.md 第 3.3 节的 stage、delta、done、error 一样，只是没有入口加的 n
-  GET  /v1/gateway/turns            留底：每一轮发给云端的全文、代号对照、回答、用时
+秘书网关（只在本机用，见 docs/秘书网关.md）：
+  POST /v1/gateway/ask              问一句（需要 chat 权限：会把换了代号的问题和资料发给云端）：一行一个 JSON 事件，
+                                    边生成边传回（gateway.py）；事件和 docs/秘书接口.md 第 3.3 节的 stage、delta、done、error
+                                    一样，只是没有入口加的 n。同一个对话一次只答一句，后来的排队
+  GET  /v1/gateway/turns            留底（需要 read 权限）：每一轮发给云端的全文、代号对照、回答、用时
 
-启动：uvicorn --factory local_helper.api:create_app --host 0.0.0.0 --port 8080
+启动（launchd/local-helper.api.plist）：uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 8090
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -374,24 +376,30 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     # ───────────── 秘书网关 ─────────────
 
+    locks: dict[str, threading.Lock] = {}       # 每个对话一把锁：同一个对话一次只答一句，轮次和代号不会撞
+    locks_guard = threading.Lock()
+
     @app.post("/v1/gateway/ask")
-    def gateway_ask(body: AskIn, c: Caller = Depends(need("read"))):
+    def gateway_ask(body: AskIn, c: Caller = Depends(need("chat"))):
         try:
             gw = gateway.Gateway(pool, ctx, app.state.cloud, settings, c.device_id)
         except gateway.NotConfigured as e:
             raise HTTPException(503, str(e)) from None
         conversation = body.conversation or gateway.new_conversation()
-        with pool.connection() as conn:
-            turn = gateway.next_turn(conn, conversation)
+        with locks_guard:
+            lock = locks.setdefault(conversation, threading.Lock())
 
         def lines():
-            try:
-                for ev in gw.ask(conversation, turn, body.text):
-                    yield json.dumps(ev, ensure_ascii=False) + "\n"
-            except Exception as e:  # noqa: BLE001 —— 已经开始传了，状态码改不了：最后一行说出了什么错（这一轮已记进总账）
-                log.exception("秘书网关：对话 %s 第 %d 轮出错", conversation, turn)
-                yield json.dumps({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e),
-                                  "conversation": conversation, "turn": turn}, ensure_ascii=False) + "\n"
+            with lock:
+                with pool.connection() as conn:
+                    turn = gateway.next_turn(conn, conversation)
+                try:
+                    for ev in gw.ask(conversation, turn, body.text):
+                        yield json.dumps(ev, ensure_ascii=False) + "\n"
+                except Exception as e:  # noqa: BLE001 —— 已经开始传了，状态码改不了：最后一行说出了什么错（这一轮已记进总账）
+                    log.exception("秘书网关：对话 %s 第 %d 轮出错", conversation, turn)
+                    yield json.dumps({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e),
+                                      "conversation": conversation, "turn": turn}, ensure_ascii=False) + "\n"
 
         return StreamingResponse(lines(), media_type="application/x-ndjson")
 

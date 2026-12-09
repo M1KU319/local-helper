@@ -24,9 +24,11 @@ class Cloud:
         self._http = httpx.Client(headers={"Authorization": f"Bearer {key}"}, transport=transport,
                                   timeout=httpx.Timeout(120.0, connect=10.0))
 
-    def stream(self, messages: list[dict], usage: dict) -> Iterator[str]:
-        """一块一块吐出回答的文字；云端报的 token 数写进 usage。"""
+    def stream(self, messages: list[dict], usage: dict, state: dict) -> Iterator[str]:
+        """一块一块吐出回答的文字；云端报的 token 数写进 usage。
+        state["called"]：请求发没发出去。开始发就是 True；连不上（连接没建起来）改回 False。"""
         body = {"model": self.model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
+        state["called"] = True
         try:
             with self._http.stream("POST", f"{self.url}/chat/completions", json=body) as r:
                 if r.status_code != 200:
@@ -45,6 +47,7 @@ class Cloud:
                         if text := (c.get("delta") or {}).get("content"):
                             yield text
         except httpx.HTTPError as e:
+            state["called"] = not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
             raise CloudError(f"连不上云端 {self.url}：{type(e).__name__} {e}") from e
 
 

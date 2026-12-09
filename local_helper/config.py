@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent      # 项目目录
 
 
 @dataclass(frozen=True)
@@ -19,8 +22,8 @@ class Settings:
     s3_secret_key: str | None = None
     s3_region: str = "us-east-1"
 
-    # 向量模型：任何兼容 OpenAI /v1/embeddings 的服务都行（OpenAI、Ollama、vLLM、LM Studio、llama.cpp……）。
-    # 没配时向量投影器停在原地，以后配上会从日志开头补齐。说明见 docs/local-embedding.md。
+    # 向量模型：本机的 OpenAI 格式 /v1/embeddings 服务（Ollama、vLLM、LM Studio、llama.cpp……），只认 LOCAL_HELPER_EMBED_URL。
+    # 没配就直接报错（不会退到 OpenAI：要算向量的文字是原文）。说明见 docs/local-embedding.md。
     embed_url: str | None = None
     embed_key: str | None = None             # 本地服务一般不用
     embed_model: str = "text-embedding-3-small"
@@ -44,14 +47,26 @@ class Settings:
     cloud_model: str = "gemini-4-carbon"
     cloud_key: str | None = None
 
-    # 秘书网关的词典（换代号时先用它），用户用 Obsidian 改；不进 git
-    dictionary: str = "./docs/词典.md"
+    # 秘书网关的词典（换代号时先用它），用户用 Obsidian 改；不进 git。默认在项目目录里，不看当前目录
+    dictionary: str = str(ROOT / "docs" / "词典.md")
 
     # 每天的总结写成文件放在这个文件夹（用户用 Obsidian 读 docs/），每天一个 YYYY-MM-DD.md
     diary_dir: str = "./docs/总结"
 
     # 一个来源超过多少小时没有新数据，就在 /v1/status 里标成 stale
     stale_hours: int = 24
+
+    # 秘书 App 的入口（docs/秘书后台.md）：入口自己的钥匙放在这个目录（默认在项目目录里，不看当前目录）；
+    # 外部地址（Cloudflare 子域名上的 …/lh）写进配对二维码
+    secretary_dir: str = str(ROOT / "data" / "secretary")
+    secretary_url: str | None = None
+    # 推送（docs/秘书接口.md 第 4.4 节）：Team ID、iOS App 的 bundle id，每个环境的 Key ID 和 .p8 文件。没配就不发推送
+    apns_team_id: str | None = None
+    apns_topic: str | None = None
+    apns_key_id_sandbox: str | None = None
+    apns_key_file_sandbox: str | None = None
+    apns_key_id_production: str | None = None
+    apns_key_file_production: str | None = None
 
     max_batch_bytes: int = 64 * 1024 * 1024
     max_blob_bytes: int = 4 * 1024 * 1024 * 1024
@@ -60,14 +75,6 @@ class Settings:
     def from_env(cls) -> "Settings":
         env = os.environ.get
         d = cls()
-
-        # 优先用 LOCAL_HELPER_EMBED_URL（本地模型）。只配了 OPENAI_API_KEY 时接 OpenAI。
-        # OpenAI 的密钥只发给 OpenAI 的地址，不会发给本地模型的地址。
-        url = env("LOCAL_HELPER_EMBED_URL") or None
-        key = env("LOCAL_HELPER_EMBED_KEY") or None
-        if url is None and env("OPENAI_API_KEY"):
-            url = env("OPENAI_BASE_URL") or "https://api.openai.com/v1"
-            key = key or env("OPENAI_API_KEY")
 
         return cls(
             dsn=env("LOCAL_HELPER_DSN", d.dsn),
@@ -78,8 +85,8 @@ class Settings:
             s3_access_key=env("LOCAL_HELPER_S3_ACCESS_KEY"),
             s3_secret_key=env("LOCAL_HELPER_S3_SECRET_KEY"),
             s3_region=env("LOCAL_HELPER_S3_REGION", d.s3_region),
-            embed_url=url,
-            embed_key=key,
+            embed_url=env("LOCAL_HELPER_EMBED_URL") or None,
+            embed_key=env("LOCAL_HELPER_EMBED_KEY") or None,
             embed_model=env("LOCAL_HELPER_EMBED_MODEL") or d.embed_model,
             embed_dim=int(env("LOCAL_HELPER_EMBED_DIM")) if env("LOCAL_HELPER_EMBED_DIM") else None,
             embed_query_prefix=_unescape(env("LOCAL_HELPER_EMBED_QUERY_PREFIX")),
@@ -97,6 +104,14 @@ class Settings:
             dictionary=env("LOCAL_HELPER_DICTIONARY", d.dictionary),
             diary_dir=env("LOCAL_HELPER_DIARY_DIR", d.diary_dir),
             stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
+            secretary_dir=env("LOCAL_HELPER_SECRETARY_DIR", d.secretary_dir),
+            secretary_url=env("LOCAL_HELPER_SECRETARY_URL") or None,
+            apns_team_id=env("LOCAL_HELPER_APNS_TEAM_ID") or None,
+            apns_topic=env("LOCAL_HELPER_APNS_TOPIC") or None,
+            apns_key_id_sandbox=env("LOCAL_HELPER_APNS_KEY_ID_SANDBOX") or None,
+            apns_key_file_sandbox=env("LOCAL_HELPER_APNS_KEY_FILE_SANDBOX") or None,
+            apns_key_id_production=env("LOCAL_HELPER_APNS_KEY_ID_PRODUCTION") or None,
+            apns_key_file_production=env("LOCAL_HELPER_APNS_KEY_FILE_PRODUCTION") or None,
             max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
             max_blob_bytes=int(env("LOCAL_HELPER_MAX_BLOB_BYTES", str(d.max_blob_bytes))),
         )

@@ -51,12 +51,13 @@ EMBED_ENV = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "LOCAL_HELPER_EMBED_URL", "LOC
 def test_settings_pick_the_vector_service(monkeypatch):
     for k in EMBED_ENV:
         monkeypatch.delenv(k, raising=False)
-    assert make_embedder(Settings.from_env()) is None          # 什么都没配：不算向量
-
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")             # 只配了 OpenAI 的密钥：接 OpenAI
+    with pytest.raises(ValueError, match="LOCAL_HELPER_EMBED_URL"):   # 什么都没配：直接报错
+        make_embedder(Settings.from_env())
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")             # 只配了 OpenAI 的密钥：也不接 OpenAI（要算的是原文）
     s = Settings.from_env()
-    assert (s.embed_url, s.embed_key, s.embed_model) == ("https://api.openai.com/v1", "sk-test",
-                                                         "text-embedding-3-small")
+    assert (s.embed_url, s.embed_key) == (None, None)
+    with pytest.raises(ValueError, match="LOCAL_HELPER_EMBED_URL"):
+        make_embedder(s)
 
     monkeypatch.setenv("LOCAL_HELPER_EMBED_URL", "http://127.0.0.1:11434/v1")   # 配了本地模型
     monkeypatch.setenv("LOCAL_HELPER_EMBED_MODEL", "qwen3-embedding:8b")
@@ -324,7 +325,7 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
         c.execute("INSERT INTO schema_migrations (version) VALUES (1)")
         c.execute("INSERT INTO embed_cache (text_sha256, model, embedding) VALUES (%s, %s, %s::vector)",
                   (sha256_hex(text.encode()), "text-embedding-3-small", vector_literal(fake_vector(text, 1536))))
-    assert migrate(DSN) == [2, 3, 4, 5, 6, 7]
+    assert migrate(DSN) == [int(f.name[:3]) for f in sorted(SQL_DIR.glob("[0-9][0-9][0-9]_*.sql"))][1:]
 
     openai_like = FakeEmbedder("text-embedding-3-small")
     app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive")), embedder=openai_like)

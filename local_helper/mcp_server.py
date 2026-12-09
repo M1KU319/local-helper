@@ -7,7 +7,7 @@
   · screen_summaries 读 /v1/summaries（每小时、每天的总结），时间块写成“20:14–20:30 标题”一行一个。
 结果最多 2.4 万字，多了只给前面的并说明从哪儿接着查：Qwen Code 把超过 2.8 万字符的工具结果砍到 2 千字符。
 
-登记在项目根目录的 .mcp.json（Claude Code 和 Qwen Code 都读它），在项目根目录启动：
+登记在项目根目录的 qwen-mcp.json（只给本机的 Qwen Code；不叫 .mcp.json，Claude Code 就不会自动带上），在项目根目录启动：
 
   .venv/bin/python -m dotenv -f .env run -- .venv/bin/python -m local_helper.mcp_server
 

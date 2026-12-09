@@ -1,7 +1,8 @@
 """代号对照表：从总账里秘书网关的每一轮（gateway.turn，见 gateway.py）算出来，随时可以清空重算。
 
 每一轮的记录里带着到这一轮为止的全部代号（codes，每个记着第几轮起用的）；这里每个代号一行，记在起用它的那一轮名下。
-发出前最后一查拿全部对话的真值再对一遍：别的对话里认出过的名字，这次本地模型漏了也拦得住。
+只收网关自己的设备（dev_gateway，见 sql/008）写的：有写权限的采集端也能写 mac:gateway 的记录，那些不算。
+发出前最后一查拿全部对话的真值再对一遍（只拿人物、公司、机构、地址和各类号码）：别的对话里认出过的，这次本地模型漏了也拦得住。
 """
 
 from __future__ import annotations
@@ -10,16 +11,16 @@ from psycopg import Cursor
 
 from . import Ctx, Projector
 
-SOURCE, TURN = "mac:gateway", "gateway.turn"
+SOURCE, TURN, DEVICE = "mac:gateway", "gateway.turn", "dev_gateway"
 
 
 class GatewayCodesProjector(Projector):
     name = "gateway_codes"
-    version = 1
+    version = 2
     tables = ("gateway_codes",)
 
     def wants(self, rec: dict) -> bool:
-        return rec["kind"] == TURN
+        return rec["kind"] == TURN and rec["device_id"] == DEVICE
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         cur.execute("DELETE FROM gateway_codes WHERE source_id = %s AND ext_id = %s", (rec["source_id"], rec["ext_id"]))

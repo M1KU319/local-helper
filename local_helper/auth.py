@@ -9,7 +9,7 @@ from psycopg import Connection
 
 from .ingest import sha256_hex
 
-VALID_SCOPES = {"write", "read", "admin"}
+VALID_SCOPES = {"write", "read", "chat", "admin"}   # chat：问秘书（会把换了代号的问题和资料发给云端）
 
 
 def _check_scopes(scopes: list[str]) -> list[str]:

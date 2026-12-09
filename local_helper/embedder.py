@@ -250,9 +250,10 @@ def vector_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{v:.7g}" for v in vec) + "]"
 
 
-def make_embedder(s: Settings) -> Embedder | None:
+def make_embedder(s: Settings) -> Embedder:
+    """没配 LOCAL_HELPER_EMBED_URL 就报错：要算向量的是原文，不退到任何云端服务。"""
     if not s.embed_url:
-        return None
+        raise ValueError("没配向量模型：在 .env 里设 LOCAL_HELPER_EMBED_URL（本机的 Ollama，见 docs/local-embedding.md）")
     return OpenAICompatEmbedder(
         s.embed_url, s.embed_model, api_key=s.embed_key, batch=s.embed_batch, timeout=s.embed_timeout,
         dim=s.embed_dim, query_prefix=s.embed_query_prefix, doc_prefix=s.embed_doc_prefix,
