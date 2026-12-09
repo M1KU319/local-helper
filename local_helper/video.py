@@ -34,9 +34,10 @@ def frame_jpeg(data: bytes, index: int = 0, max_width: int | None = None) -> byt
 
 
 def count(mp4: bytes) -> int:
-    """MP4 里能解出几帧（一帧一帧解，坏文件、空文件报错）。"""
-    out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-                          "stream=nb_read_frames", "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True).stdout
+    """MP4 里有几帧：数视频的包（一帧一个包），不解码。2560×1440、100 帧一段约 0.02 秒（一帧一帧解要约 0.9 秒）。
+    空文件、不是 MP4 报错。"""
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
+                          "stream=nb_read_packets", "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True).stdout
     return int(out)
 
 

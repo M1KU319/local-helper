@@ -195,20 +195,43 @@ def test_erased_later_turns_only(lh, env):
     assert st["end"]["type"] == "done" and st["events"][0]["turn"] == 3
 
 
-def test_inbox_erased_messages_still_arrive(lh, env):
-    """“秘书”对话被彻底删了：它的 chat.conversation 写不回去（拒收），之后的主动消息照样发在这个固定编号下。"""
+def test_inbox_is_emptied_not_removed(lh, env):
+    """“秘书”对话只清空：删掉到下令那一刻为止的主动消息、提醒、推送记录，对话本身那条留着、不进拒收名单。
+    同步里的删除通知只列消息和提醒（conversations 是空的）；之后主动消息照常发进来，往里发消息照常收，App 不用补对话。
+    往里问过的话（轮次）删了以后，原样重发那一句回 410。"""
     c = lh.client()
+    c.push_token("ab" * 32)
     cli.remind(env.pool, lh.settings, "交房租", within="1s")
-    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive'"))
-    cursor = c.sync("0")["cursor"]
-    erase_conversation(env, INBOX)
-    lh.app.failed("test", "测试的问题出了一次。")
-    items = c.sync(cursor)["items"]
-    assert items[0]["type"] == "erased" and items[0]["erased"]["conversations"] == [INBOX]
-    assert [i["message"]["text"] for i in items if i["type"] == "message"] == ["测试的问题出了一次。"]
-    assert not [i for i in items if i["type"] == "conversation"]
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent'"))
+    page = c.sync("0")
+    assert [i["conversation"]["id"] for i in page["items"] if i["type"] == "conversation"] == [INBOX]
+    rep = erase_conversation(env, INBOX)
+    assert rep["records"] == {"chat.proactive": 1, "chat.reminder": 1, "push.sent": 1}
+    (item,) = c.sync(page["cursor"])["items"]
+    assert item["type"] == "erased"
+    gone = item["erased"]
+    assert gone["conversations"] == [] and gone["turns"] == []
+    assert len(gone["messages"]) == 1 and len(gone["reminders"]) == 1
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND kind = 'chat.conversation'"
-                      " AND ext_id = %s", INBOX) == 0
+                      " AND ext_id = %s", INBOX) == 1
+    assert env.scalar("SELECT count(*) FROM tombstones WHERE kind = 'chat.conversation'") == 0
+    assert left(env, INBOX) == 1                                         # 只剩对话本身
+    # 之后：主动消息照常进来，往里发消息照常收；同步里没有补出来的对话
+    lh.app.failed("test", "测试的问题出了一次。")
+    lh.cloud.answers.append(["在"])
+    mid = uid()
+    assert follow(c.send(INBOX, mid, "你好"))["end"]["type"] == "done"
+    after = c.sync(str(item["seq"]))["items"]
+    assert not [i for i in after if i["type"] in ("conversation", "erased")]
+    assert {i["message"]["text"] for i in after if i["type"] == "message"} >= {"测试的问题出了一次。", "你好"}
+    # 再清空一次：这回有往里问过的一轮；被删的那一句原样重发回 410，新的一句照常
+    erase_conversation(env, INBOX)
+    with pytest.raises(ApiError) as e:
+        list(c.send(INBOX, mid, "你好"))
+    assert (e.value.status, e.value.body["error"]) == (410, "erased")
+    lh.cloud.answers.append(["还在"])
+    assert follow(c.send(INBOX, uid(), "还在吗"))["end"]["type"] == "done"
+    assert left(env, INBOX) > 1
 
 
 def test_upload_answer_has_refused(lh, env):

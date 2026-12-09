@@ -145,7 +145,7 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
 def erased_items(conn: Connection, r: dict) -> list[dict]:
     """一条删除记录 → 一条 erased 同步条目（seq 是删除记录的）：它清空的 App 这层的东西，App 删掉本机那一份。
     秘书的记录只按身份删（整个对话，或 --turns 从某一轮起，erase.py），所有版本一起删、以后再送来也拒收，
-    所以列出来的就是没了。一条都不涉及 App 的删除：没有条目。"""
+    所以列出来的就是没了。“秘书”对话只清空，它自己那条不删：conversations 里没有它。一条都不涉及 App 的删除：没有条目。"""
     gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": []}
     for x in conn.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by = %s AND"
                           " ((source_id = %s AND kind = ANY(%s)) OR (source_id = %s AND kind = %s)) ORDER BY 1, 2, 3",

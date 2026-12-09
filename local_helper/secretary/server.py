@@ -1012,8 +1012,8 @@ class Entrance:
         also 里的记录（比如提醒的新版本）同一批写；然后推送（summary 是推送里的摘要）。返回消息编号。"""
         mid, t = str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
-            with self.pool.connection() as conn:     # “秘书”对话被彻底删过：它的 chat.conversation 写不回去了，消息照发
-                first = conv == INBOX and ledger.head(conn, CONVERSATION, INBOX) is None and not self._gone(conn, INBOX)
+            with self.pool.connection() as conn:     # “秘书”对话被彻底删过也还在：删除只清空内容，不删它这一条
+                first = conv == INBOX and ledger.head(conn, CONVERSATION, INBOX) is None
             recs = [ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t)] if first else []
             self.write([*recs, ledger.record(PROACTIVE, mid, {
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,

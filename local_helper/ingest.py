@@ -20,7 +20,7 @@ import os
 from typing import Any, Callable
 
 import zstandard
-from psycopg import Connection, Cursor
+from psycopg import Connection, Cursor, pq
 from psycopg.types.json import Jsonb
 
 from .blobstore import BlobStore, batch_key
@@ -242,9 +242,15 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
 
     本人删掉的（erase.py，docs/删除.md）：按身份删的（秘书的对话、问答，tombstones）拒收；落在某次删除的时间窗里、
     又符合那次的条件的，收下以后在同一个事务里对那个窗再跑一遍同一个删除计划（erase.rerun）。两样都数进回答的 refused，
-    封存的批次里也不留它们的行。MP4 段里有删掉的帧：那几帧换成黑帧再收（erase.black_incoming）。"""
+    封存的批次里也不留它们的行。MP4 段里有删掉的帧：那几帧换成黑帧再收（erase.black_incoming）。
+
+    这些带出来的文件活（新编的 MP4 放进文件库、扫掉的文件删掉，erase_files）要在提交以后做（erase.finish_files）。
+    conn 已经在调用方的事务里（入口、网关为了拿着收件的锁先查对话删没删再写）：这里的事务只是一个保存点，
+    还没提交，文件活不在这里做，留给常驻的投影器的后台活（一分钟内，erase.RulesJob）；外层回滚了，erase_files 跟着回滚，
+    编了一半的临时文件过 TMP_AGE 清掉。自己开的事务：提交以后马上做。"""
     from . import erase
 
+    nested = conn.info.transaction_status != pq.TransactionStatus.IDLE
     header, recs, suffix = parse_batch(raw, max_bytes)
     if not local and (bad := next((r for r in recs if local_only(r["source"], r["kind"])), None)):
         raise BatchError(f"来源 {bad['source']}、种类 {bad['kind']} 只能由这台 Mac 上的入口和秘书网关直接写")
@@ -288,7 +294,8 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
         raise
     if refused:
         log.warning("收件：这一批 %d 条里拒收、补删了 %d 条（本人删掉的，见 docs/删除.md）", n, refused)
-    erase.finish_files(conn, blobs, files)
+    if not nested:
+        erase.finish_files(conn, blobs, files)
     return out
 
 
