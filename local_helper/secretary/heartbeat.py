@@ -159,6 +159,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": since.isoformat(), "plan": None,
            "found": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
+    read: list[tuple[str, str]] = []   # 读给模型的“以前说过的”：其中一条这期间被删了也作废（读之前出的错：没有）
     try:
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
         look = {"usage": rec["usage"]}
@@ -169,6 +170,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
                 "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                 " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
             ).fetchall()
+        read = [(PROACTIVE, r["ext_id"]) for r in said]
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": CHECK.format(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(since.astimezone()),
             materials="\n".join(f"- {m}" for m in prep["materials"]) or "（没有）",
@@ -179,7 +181,6 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         if not (isinstance(tell, bool) and isinstance(msg, str) and isinstance(alert, str) and (not tell or msg.strip())):
             raise BadAnswer(f"看清单的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
         rec["tell"] = tell
-        read = [(PROACTIVE, r["ext_id"]) for r in said]      # 读给模型的“以前说过的”：其中一条这期间被删了也作废
         if tell:
             rec["message_id"] = str(uuid.uuid4())
             app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), extra={"check_id": item.id},
@@ -192,8 +193,8 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     except Exception as e:
         rec.update(error=error_text(e), message_id=None)           # 出错时消息没写成（消息和留底同一批写）
         try:
-            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top))
-        except Erased:                               # 留底作废；出的错照样报
+            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top), read=read)
+        except Erased:                               # 留底作废（出错原因里可能抄着读过的话）；出的错照样报
             log.info("看清单「%s」：用到的资料刚被彻底删了，这一次的留底不写", item.id)
         raise
     return bool(rec["tell"])

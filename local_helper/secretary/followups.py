@@ -188,8 +188,11 @@ def handle(app, rid: str, now: datetime) -> str:
         out = check_due(ans)
     except Exception as e:
         rec.update(error=error_text(e), took_ms=round((time.monotonic() - t0) * 1000))
-        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
-                  reminder_id=rid)
+        try:             # 出错原因里可能抄着模型复述的读过的话：读过的那几条这期间被删了，留底不写；出的错照样报
+            app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
+                      reminder_id=rid, read=read)
+        except Erased:
+            pass
         raise
     t = int(now.timestamp() * 1000)
     try:                  # 问模型的这一会儿它的对话或这条提醒被彻底删了（删了它出自的备忘、--turns），或者读给模型的

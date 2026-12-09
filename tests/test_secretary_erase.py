@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from conftest import note
+from conftest import ms, note
 from test_secretary import ASKED, FOLLOWUP, INFERRED, Lh, uid
 
 from local_helper import erase
@@ -559,9 +559,8 @@ def test_turn_in_flight_uses_a_segment_whose_later_frame_is_erased(lh, env):
     nothing_of(env, conv)
 
 
-def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
-    """到点的跟进在问本地模型时（给它看了“后来又说了什么”），带 --turns 删掉了后来那一轮：跟进这一次什么都不写，提醒照旧等着。"""
-    from local_helper.secretary import followups
+def followup_with_a_later_turn(lh, env) -> tuple[str, str]:
+    """一个对话：第 1 轮建了一条推断的跟进；第 2 轮你说了一句（“暗号甲乙丙”，那一轮查到了一条笔记）。返回（对话，提醒编号）。"""
     c = lh.client()
     conv = uid()
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
@@ -576,18 +575,31 @@ def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
     follow(c.send(conv, uid(), "面试官说暗号甲乙丙"))
     lh.local.keywords = []
     lh.app.catch_up()
-    rid = env.scalar("SELECT reminder_id FROM chat_reminders WHERE conversation_id = %s", conv)
-    gate = threading.Event()
-    lh.local.hold = (FOLLOWUP, gate)
-    lh.local.answers[FOLLOWUP] = {"done": False, "message": "面试官说的暗号甲乙丙记住了吗？", "alert": "面试"}
+    return conv, env.scalar("SELECT reminder_id FROM chat_reminders WHERE conversation_id = %s", conv)
+
+
+def erase_while_asked(lh, env, marker: str, source: str = "iphone:notes") -> threading.Thread:
+    """本地模型下一次问到 marker 那一步时，带 --turns 删掉 source 在 2026-12-01 08:00 的那条（引用它的问答、看清单从那一次起
+    都删），再让模型答。"""
+    gate, asked = threading.Event(), len(lh.local.asked(marker))
+    lh.local.hold = (marker, gate)
 
     def eraser():
-        lh.wait(lambda: lh.local.asked(FOLLOWUP))
+        lh.wait(lambda: len(lh.local.asked(marker)) > asked)
         erase.execute(env.pool, env.ctx.blobs, erase.Scope(at("2026-12-01T07:59:00"), at("2026-12-01T08:01:00"),
-                                                           source="iphone:notes", turns=True), by="测试", screenpipe=None)
+                                                           source=source, turns=True), by="测试", screenpipe=None)
         gate.set()
     t = threading.Thread(target=eraser)
     t.start()
+    return t
+
+
+def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
+    """到点的跟进在问本地模型时（给它看了“后来又说了什么”），带 --turns 删掉了后来那一轮：跟进这一次什么都不写，提醒照旧等着。"""
+    from local_helper.secretary import followups
+    conv, rid = followup_with_a_later_turn(lh, env)
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "面试官说的暗号甲乙丙记住了吗？", "alert": "面试"}
+    t = erase_while_asked(lh, env, FOLLOWUP)
     assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3)) == "skipped"
     t.join(10)
     assert "暗号甲乙丙" in lh.local.asked(FOLLOWUP)[-1]
@@ -596,3 +608,49 @@ def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
     head = env.scalar("SELECT payload FROM records WHERE kind = 'chat.reminder' AND ext_id = %s AND erased_by IS NULL"
                       " ORDER BY seq DESC LIMIT 1", rid)
     assert head["status"] == "active" and head["fired_ms"] is None
+
+
+def test_followup_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env):
+    """跟进的回答不合格，里面复述了读过的一句；那一句在问模型的时候被 --turns 删了：出错的留底不写，出的错照样报。"""
+    from local_helper.secretary import followups
+    from local_helper.vision import BadAnswer
+    conv, rid = followup_with_a_later_turn(lh, env)
+    lh.local.answers[FOLLOWUP] = {"done": "不知道", "message": "他说面试官说暗号甲乙丙"}
+    t = erase_while_asked(lh, env, FOLLOWUP)
+    with pytest.raises(BadAnswer, match="暗号甲乙丙"):
+        followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3))
+    t.join(10)
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.followup'") == 0
+    assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND payload::text LIKE %s", "%暗号甲乙丙%") == 0
+
+
+def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tmp_path):
+    """看清单的回答不合格，里面复述了“以前说过的”一句；那一句（和引出它的上一次看清单）在问模型的时候被 --turns 删了：
+    出错的留底不写，出的错照样报（在“秘书”对话里说一句看清单出错了）。上一次看清单用的是一条不进检索的记录（心率），
+    这一次查资料查不到它：拦住它的只有“读过的消息”这一查。"""
+    from test_secretary import CHECK
+    from local_helper.secretary import AUDIT_CHECK, PROACTIVE, ledger
+    from local_helper.secretary.heartbeat import TEMPLATE, load_checklist
+    env.w.upload([{"source": "iphone:health", "kind": "health.sample", "ext_id": "h1", "t_event_ms": ms("2026-12-01T08:00:00"),
+                   "payload": {"type": "heart_rate", "value": 62}}])
+    sample = env.scalar("SELECT seq FROM records WHERE ext_id = 'h1'")
+    path = tmp_path / "检查清单.md"
+    path.write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：心率怎么样\n"))
+    (item,) = load_checklist(path)
+    t0 = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+    t0_ms, mid = int(t0.timestamp() * 1000), uid()
+    lh.app.write([ledger.record(PROACTIVE, mid, {"conversation_id": INBOX, "message_id": mid, "text": "心率 62，暗号甲乙丙。",
+                                                 "summary": "心率", "reason": "heartbeat", "reminder_id": None,
+                                                 "check_id": item.id}, t0_ms),
+                  ledger.record(AUDIT_CHECK, f"{item.id}/{t0_ms}", {
+                      "item_id": item.id, "tell": True, "message_id": mid, "error": None,
+                      "found": [{"kind": "health.sample", "seq": sample, "t": "2026-12-01T08:00:00+00:00"}]}, t0_ms)])
+    lh.local.answers[CHECK] = {"tell": "也许", "message": "上次说过心率 62，暗号甲乙丙"}
+    t = erase_while_asked(lh, env, CHECK, source="iphone:health")
+    lh.beat(t0 + timedelta(hours=1))
+    t.join(10)
+    assert "心率 62，暗号甲乙丙。" in lh.local.asked(CHECK)[-1]                  # 读给模型的“以前说过的”
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.check' AND erased_by IS NULL") == 0
+    assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND payload::text LIKE %s", "%暗号甲乙丙%") == 0
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL"
+                      " AND payload->>'problem' = 'job:check'") == 1
