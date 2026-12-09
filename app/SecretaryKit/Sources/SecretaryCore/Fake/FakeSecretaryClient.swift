@@ -73,15 +73,16 @@ public actor FakeSecretaryClient: SecretaryClient {
     /// 演示同步：等一会儿，秘书主动发来一条。
     public func proactiveLater(after delay: Duration) async throws {
         try await Task.sleep(for: delay)
-        postProactive(in: FakeDemo.trip, text: FakeScript.proactiveFollowup)
+        postProactive(in: FakeDemo.trip, text: FakeScript.proactiveFollowup, reason: "followup", reminderID: "rem-call")
     }
 
     /// 秘书主动发一条：同步里一条 `proactive: true` 的消息。
     @discardableResult
-    public func postProactive(in conversationID: String, text: String) -> Message {
+    public func postProactive(in conversationID: String, text: String, reason: String = "heartbeat",
+                              reminderID: String? = nil) -> Message {
         world.put(Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
                           role: .assistant, proactive: true, text: text, createdMs: Clock.nowMs,
-                          deviceID: nil, turn: nil, reason: "followup"))
+                          deviceID: nil, turn: nil, reason: reason, reminderID: reminderID))
     }
 
     // MARK: - 接口
@@ -278,6 +279,7 @@ public actor FakeSecretaryClient: SecretaryClient {
                 let (t, answer) = world.answer(key, question: run.question, script: run.script, now: Clock.nowMs)
                 end(run, .done(TurnDone(turn: t, message: answer, outgoing: run.script.outgoing,
                                         tookMs: FakeScript.took)), turn: t)
+                world.inferFollowups(key, question: run.question, now: Clock.nowMs)
             case .fail(let code, let detail):
                 let t = world.fail(key, question: run.question, script: run.script, code: code, error: detail,
                                    now: Clock.nowMs)

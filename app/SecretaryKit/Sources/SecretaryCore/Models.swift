@@ -29,7 +29,8 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     /// 你的消息是发它的那台设备；秘书的消息为 nil。
     public var deviceID: String?
     public var turn: Int?
-    /// 主动消息为什么发：`reminder` / `followup` / `heartbeat` / `job_failed`；不是主动消息为 nil。
+    /// 主动消息为什么发：`reminder`（提醒到点）、`followup`（秘书记下的事到点，回头问一句）、
+    /// `heartbeat`（看检查清单发现了事）、`job_failed`（后台有东西坏了）；不是主动消息为 nil。
     public var reason: String?
     /// 提醒到点发的那条，连着这个提醒。
     public var reminderID: String?
@@ -101,9 +102,16 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var createdMs: Int
     /// 到点发出提醒的时刻；没发过为 nil。推迟后清空。
     public var firedMs: Int?
+    /// `asked`：你明说的；`inferred`：秘书自己从话里记下、到时候回头问你的。旧数据没有。
+    public var origin: String?
+    /// 哪一轮建的；命令行建的为 nil。
+    public var turn: Int?
+
+    /// 秘书自己记下的（不是你明说的）。
+    public var isInferred: Bool { origin == "inferred" }
 
     enum CodingKeys: String, CodingKey {
-        case id, text, tz, status
+        case id, text, tz, status, origin, turn
         case conversationID = "conversation_id"
         case dueMs = "due_ms"
         case createdMs = "created_ms"
@@ -366,15 +374,18 @@ public struct SendRequest: Codable, Sendable, Hashable {
     public var conversationID: String
     public var messageID: String
     public var text: String
+    /// 这台设备现在的时区（IANA 名字）：后台靠它换算“明天 9 点”这类说法。
+    public var tz: String?
 
-    public init(conversationID: String, messageID: String, text: String) {
+    public init(conversationID: String, messageID: String, text: String, tz: String? = nil) {
         self.conversationID = conversationID
         self.messageID = messageID
         self.text = text
+        self.tz = tz
     }
 
     enum CodingKeys: String, CodingKey {
-        case text
+        case text, tz
         case conversationID = "conversation_id"
         case messageID = "message_id"
     }

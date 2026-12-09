@@ -12,7 +12,7 @@ enum Fmt {
     static func short(_ ms: Int, now: Date = .now) -> String {
         let d = date(ms)
         let cal = Calendar.current
-        let time = d.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute().locale(locale))
+        let time = d.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale))
         if cal.isDate(d, inSameDayAs: now) { return time }
         if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return "昨天 \(time)" }
         if cal.isDate(d, equalTo: now, toGranularity: .year) {
@@ -25,7 +25,7 @@ enum Fmt {
     static func due(_ ms: Int, now: Date = .now) -> String {
         let d = date(ms)
         let cal = Calendar.current
-        let time = d.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute().locale(locale))
+        let time = d.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale))
         for (offset, word) in [(0, "今天"), (1, "明天"), (-1, "昨天")] {
             if let day = cal.date(byAdding: .day, value: offset, to: now), cal.isDate(d, inSameDayAs: day) {
                 return "\(word) \(time)"
@@ -48,7 +48,7 @@ enum Fmt {
         let plain = Date.ISO8601FormatStyle()
         let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
         guard let d = (try? plain.parse(s)) ?? (try? fractional.parse(s)) else { return s }
-        return d.formatted(.dateTime.month().day().hour(.twoDigits(amPM: .omitted)).minute().locale(locale))
+        return d.formatted(.dateTime.month().day().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale))
     }
 
     /// 毫秒写成“22.7 秒”。

@@ -8,6 +8,8 @@ public enum FakeDemo {
     public static let trip = "8a2d4c6e-1f3b-4d5a-8e7c-9b0a1c2d3e4f"
     /// 团子的疫苗：本地模型没响应，这一轮失败。
     public static let vaccine = "2c4e6a8b-0d1f-4e3a-b5c7-d9e1f3a5b7c9"
+    /// “秘书”对话：不属于哪个对话的主动消息（后台出了问题、看检查清单发现的事）发在这里。
+    public static let inbox = "00000000-0000-4000-8000-000000000000"
 }
 
 /// 假后台的数据：一本只增的账（同步条目）和从它算出的当前状态。全部是编的。
@@ -107,7 +109,29 @@ struct FakeWorld: Sendable {
         let turn = nextTurn(in: r.conversationID)
         let m = put(Message(id: r.messageID, conversationID: r.conversationID, seq: nil, role: .user, proactive: false,
                             text: r.text, createdMs: now, deviceID: deviceID, turn: turn))
+        // 明说的提醒：消息一到就建（回答还在生成）。假后台一律定在明天上午 9 点。
+        for word in ["提醒我", "叫我"] where r.text.contains(word) {
+            let what = String(r.text.split(separator: word, maxSplits: 1).last ?? "").trimmingCharacters(in: .punctuationCharacters)
+            put(Reminder(id: UUID().uuidString.lowercased(), conversationID: r.conversationID, text: what,
+                         dueMs: Self.tomorrow(hour: 9, from: now), tz: TimeZone.current.identifier, status: .active,
+                         createdMs: now, origin: "asked", turn: turn))
+            break
+        }
         return (turn, m, created)
+    }
+
+    /// 推断的跟进：一轮答完后才建，不发消息。假后台：话里有“面试”就记一条明天上午 10 点回头问。
+    mutating func inferFollowups(_ key: TurnKey, question: Message, now: Int) {
+        guard question.text.contains("面试") else { return }
+        put(Reminder(id: UUID().uuidString.lowercased(), conversationID: key.conversationID, text: "问你面试怎么样",
+                     dueMs: Self.tomorrow(hour: 10, from: now), tz: TimeZone.current.identifier, status: .active,
+                     createdMs: now, origin: "inferred", turn: key.turn))
+    }
+
+    static func tomorrow(hour: Int, from ms: Int) -> Int {
+        let cal = Calendar.current
+        let day = cal.date(byAdding: .day, value: 1, to: Date(timeIntervalSince1970: Double(ms) / 1000))!
+        return Int(cal.date(bySettingHour: hour, minute: 0, second: 0, of: day)!.timeIntervalSince1970 * 1000)
     }
 
     mutating func markSent(_ key: TurnKey, question: Message, script: FakeScript) {
@@ -164,19 +188,23 @@ struct FakeWorld: Sendable {
         w.seedTurn(a, 1, at: now - 2 * day, device: phone, script: .review1)
         w.seedTurn(a, 2, at: now - 2 * day + 5 * min, device: phone, script: .review2)
         w.put(Reminder(id: "rem-pdf", conversationID: a, text: "导出第二版方案的 PDF，发给林晓雨",
-                       dueMs: now + 26 * hour, tz: "Europe/London", status: .active, createdMs: now - 2 * day + 5 * min))
+                       dueMs: now + 26 * hour, tz: "Europe/London", status: .active, createdMs: now - 2 * day + 5 * min,
+                       origin: "asked", turn: 2))
 
         // 对话 B：一轮答完；后来一条提醒到点，秘书在这个对话里主动发来一条。
         let b = FakeDemo.trip
         w.put(Conversation(id: b, title: "下周去杭州出差", createdMs: now - day))
         w.seedTurn(b, 1, at: now - day, device: phone, script: .trip)
         var train = Reminder(id: "rem-train", conversationID: b, text: "明天 8:35 的高铁去杭州，7:40 出门",
-                             dueMs: now - 50 * min, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min)
+                             dueMs: now - 50 * min, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min,
+                             origin: "asked", turn: 1)
         w.put(train)
-        w.put(Reminder(id: "rem-call", conversationID: b, text: "给周明回电话，确认杭州那边的接站时间",
-                       dueMs: now + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min))
+        w.put(Reminder(id: "rem-call", conversationID: b, text: "问你周明有没有回接站的时间",
+                       dueMs: now + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min,
+                       origin: "inferred", turn: 1))
         w.put(Reminder(id: "rem-budget", conversationID: b, text: "交季度预算表",
-                       dueMs: now - 3 * hour, tz: "Europe/London", status: .done, createdMs: now - day + 3 * min))
+                       dueMs: now - 3 * hour, tz: "Europe/London", status: .done, createdMs: now - day + 3 * min,
+                       origin: "asked"))
 
         // 对话 C：本地模型没响应，这一轮失败。
         let c = FakeDemo.vaccine
@@ -186,7 +214,13 @@ struct FakeWorld: Sendable {
         _ = w.fail(TurnKey(conversationID: c, turn: 1), question: q, script: .reply(to: q.text), code: "local_model",
                    error: "本地模型没有响应：连接超时（30 秒）", now: now - 3 * hour + 31_000)
         w.put(Reminder(id: "rem-vaccine", conversationID: c, text: "带团子去宠物医院打第二针疫苗",
-                       dueMs: now + 3 * day + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour))
+                       dueMs: now + 3 * day + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour,
+                       origin: "asked"))
+
+        // “秘书”对话：后台有东西坏了。
+        w.put(Conversation(id: FakeDemo.inbox, title: "秘书", createdMs: now - 5 * hour))
+        w.put(Message(id: "msg-job-failed", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
+                      text: FakeScript.jobFailed, createdMs: now - 2 * hour, deviceID: nil, turn: nil, reason: "job_failed"))
 
         w.put(Message(id: "msg-proactive-trip", conversationID: b, seq: nil, role: .assistant, proactive: true,
                       text: FakeScript.proactiveTrip, createdMs: now - 50 * min, deviceID: nil, turn: nil,

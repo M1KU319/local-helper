@@ -66,6 +66,11 @@ struct ReminderRow: View {
             .accessibilityLabel("标完成")
             VStack(alignment: .leading, spacing: 3) {
                 Text(reminder.text)
+                if reminder.isInferred {
+                    Text("\(Image(systemName: "sparkles")) 秘书记下的，到时候回头问你")
+                        .font(.caption2)
+                        .foregroundStyle(.indigo)
+                }
                 Text("\(Fmt.due(reminder.dueMs, now: now)) · \(Fmt.relative(reminder.dueMs, now: now))"
                      + (reminder.firedMs == nil ? "" : " · 已提醒过"))
                     .font(.caption)

@@ -45,6 +45,6 @@ let package = Package(
         .executableTarget(name: "lh-vectors", dependencies: ["SecretaryLive"]),
         .testTarget(name: "SecretaryCoreTests", dependencies: ["SecretaryCore"]),
         .testTarget(name: "SecretaryLiveTests", dependencies: ["SecretaryCore", "SecretaryLive"]),
-        .testTarget(name: "SecretaryUITests", dependencies: ["SecretaryUI"]),
+        .testTarget(name: "SecretaryUITests", dependencies: ["SecretaryCore", "SecretaryUI"]),
     ]
 )

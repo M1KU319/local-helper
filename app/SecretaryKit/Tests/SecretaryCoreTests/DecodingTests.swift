@@ -55,6 +55,8 @@ struct DecodingTests {
         #expect(page.items[2] == .unknown(seq: 1203, type: "read"))
         guard case .reminder(_, let r) = page.items[4] else { Issue.record("\(page.items[4])"); return }
         #expect(r.status == .active && r.dueMs == 9 && r.tz == "Europe/London" && r.firedMs == 8)
+        // 旧数据没有 origin、turn：都是 nil，不算秘书记下的。
+        #expect(r.origin == nil && r.turn == nil && !r.isInferred)
         #expect(page.cursor == "1206" && !page.more)
         #expect(page.freshness["secretary"]??.lastEvent == "2026-12-09T09:59:00Z")
         #expect(page.freshness.keys.contains("mac:gateway") && page.freshness["mac:gateway"]! == nil)
@@ -79,15 +81,32 @@ struct DecodingTests {
         #expect(usage["completion_tokens"] == .number(5))
     }
 
+    @Test func newReminderAndMessageFields() throws {
+        let r = try JSONDecoder().decode(Reminder.self, from: Data(#"""
+            {"id":"r","conversation_id":"c","text":"问他面试怎么样","due_ms":5,"tz":"Europe/London","status":"active",
+             "created_ms":1,"fired_ms":null,"origin":"inferred","turn":3}
+            """#.utf8))
+        #expect(r.isInferred && r.turn == 3)
+        let m = try JSONDecoder().decode(Message.self, from: Data(#"""
+            {"id":"m","conversation_id":"c","seq":7,"role":"assistant","proactive":true,"text":"面试怎么样？","created_ms":1,
+             "device_id":null,"turn":null,"reason":"followup","reminder_id":"r"}
+            """#.utf8))
+        #expect(m.reason == "followup" && m.reminderID == "r")
+        #expect(SecretaryError.api(status: 429, code: "busy", detail: "已经有 4 轮在跑", turn: nil).message
+            == "同时在跑的回答太多，等一轮结束再发。")
+    }
+
     @Test func requestBodies() throws {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         func json(_ v: some Encodable) throws -> String { String(decoding: try encoder.encode(v), as: UTF8.self) }
         #expect(try json(ReminderPatch.due(123)) == #"{"due_ms":123}"#)
         #expect(try json(ReminderPatch.done) == #"{"status":"done"}"#)
         #expect(try json(ReminderPatch.cancelled) == #"{"status":"cancelled"}"#)
         #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t"))
             == #"{"conversation_id":"c","message_id":"m","text":"t"}"#)
+        #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t", tz: "Europe/London"))
+            == #"{"conversation_id":"c","message_id":"m","text":"t","tz":"Europe/London"}"#)
     }
 
     @Test func pairInvite() throws {

@@ -58,7 +58,8 @@ struct AppModelTests {
         try await m.syncOnce(wait: 0)
         #expect(m.connection == .online)
         #expect(m.cache.cursor != "0" && m.cache.syncedMs != nil)
-        #expect(m.conversations.map(\.id) == [FakeDemo.trip, FakeDemo.vaccine, FakeDemo.review])
+        #expect(m.conversations.map(\.id) == [FakeDemo.trip, FakeDemo.inbox, FakeDemo.vaccine, FakeDemo.review])
+        #expect(m.cache.lastMessage(in: FakeDemo.inbox)?.reason == "job_failed")
         #expect(m.conversations.allSatisfy { m.cache.unread(in: $0.id) == 0 })
         #expect(m.cache.lastMessage(in: FakeDemo.trip)?.proactive == true)
         #expect(m.cache.turn(TurnKey(conversationID: FakeDemo.vaccine, turn: 1))?.status == .failed)
@@ -232,7 +233,7 @@ struct AppModelTests {
         let m = try AppModel(client: demoFake(), device: me, store: store, pairing: nil)
         try await m.syncOnce(wait: 0)
         #expect(m.cache.conversations["gone"] == nil)
-        #expect(m.conversations.count == 3)
+        #expect(m.conversations.count == 4)
     }
 
     @Test func offlineStillShowsWhatWasSynced() async throws {
@@ -241,7 +242,7 @@ struct AppModelTests {
         try await online.syncOnce(wait: 0)
 
         let offline = try AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: nil)
-        #expect(offline.conversations.count == 3)
+        #expect(offline.conversations.count == 4)
         #expect(offline.messages(in: FakeDemo.review).count == 4)
         await #expect(throws: SecretaryError.macUnreachable) { try await offline.syncOnce(wait: 0) }
     }
@@ -260,6 +261,27 @@ struct AppModelTests {
         await eventually { m.live["c"] == nil }
         #expect(m.cache.unsent[id] == nil)
         #expect(m.messages(in: "c").map(\.id) == [id, "c/1"])
+    }
+
+    /// 明说的提醒在回答出来之前就到；秘书自己记下的在答完以后到。都挂在建它的那一轮上。
+    @Test func remindersOfATurn() async throws {
+        let f = demoFake()
+        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        m.send("明天上午 9 点提醒我给周明回电话", in: "c")
+        await eventually { m.live["c"] == nil }
+        try await m.syncOnce(wait: 0)
+        let asked = m.cache.reminders(of: TurnKey(conversationID: "c", turn: 1))
+        #expect(asked.map(\.text) == ["给周明回电话"] && asked[0].origin == "asked" && !asked[0].isInferred)
+
+        m.send("明天下午面试，有点紧张", in: "c")
+        await eventually { m.live["c"] == nil }
+        try await m.syncOnce(wait: 0)
+        let inferred = m.cache.reminders(of: TurnKey(conversationID: "c", turn: 2))
+        #expect(inferred.count == 1 && inferred[0].isInferred)
+        // 就地取消。
+        try await m.cancel(inferred[0])
+        #expect(m.cache.reminders(of: TurnKey(conversationID: "c", turn: 2))[0].status == .cancelled)
+        #expect(m.cache.reminders(of: TurnKey(conversationID: "c", turn: 1)).count == 1)
     }
 
     @Test func reminderActions() async throws {
@@ -300,7 +322,7 @@ struct AppModelTests {
         #expect(m.isPaired && m.pairing?.local == "http://127.0.0.1:8091/lh")
         m.setActive(false)
         try await m.syncOnce(wait: 0)
-        #expect(m.conversations.count == 3)
+        #expect(m.conversations.count == 4)
 
         try await m.forgetPairing()
         #expect(!m.isPaired && m.conversations.isEmpty)

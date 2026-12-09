@@ -80,7 +80,9 @@ struct ClientTests {
             try await c.sync(after: "9", limit: 200, wait: 0)
         }
 
-        let events = try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好")))
+        let events = try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好",
+                                                          tz: "Europe/London")))
+        #expect((gateway.with { $0.envelopes.last! }["body"] as? [String: Any])?["tz"] as? String == "Europe/London")
         #expect(events.compactMap(\.n) == Array(0...6))
         #expect(events.contains(TurnEvent(n: nil, kind: .ping)))
         guard case .done(let done) = events.last?.kind else { Issue.record("\(events)"); return }

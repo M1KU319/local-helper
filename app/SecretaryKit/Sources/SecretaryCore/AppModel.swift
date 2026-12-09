@@ -235,7 +235,8 @@ public final class AppModel {
 
     private func start(_ message: Message) {
         live[message.conversationID] = LiveTurn(questionID: message.id)
-        let request = SendRequest(conversationID: message.conversationID, messageID: message.id, text: message.text)
+        let request = SendRequest(conversationID: message.conversationID, messageID: message.id, text: message.text,
+                                  tz: TimeZone.current.identifier)
         follow(client.send(request), in: message.conversationID, question: message.id)
     }
 

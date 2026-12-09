@@ -34,6 +34,7 @@ public enum SecretaryError: Error, Sendable, Hashable {
 
     public var message: String {
         switch self {
+        case .api(_, "busy", _, _): "同时在跑的回答太多，等一轮结束再发。"
         case .api(_, _, let detail, _): detail
         case .notPaired: "还没和 Mac 配对。"
         case .noPairCode: "Mac 上没有可用的配对码（过期或用过了）。在 Mac 上重新运行 local-helper secretary pair。"

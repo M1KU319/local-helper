@@ -76,7 +76,9 @@ struct ConversationRow: View {
 
     private func preview(_ m: Message) -> Text {
         let plain = Self.plain(m.text)
-        if m.proactive { return Text("\(Image(systemName: "bell.fill")) \(plain)") }
+        if m.proactive {
+            return Text("\(Image(systemName: m.reason == "job_failed" ? "exclamationmark.triangle.fill" : "bell.fill")) \(plain)")
+        }
         if model.cache.unsent[m.id] != nil { return Text("没发出去：\(plain)") }
         if m.role == .user { return Text("你：\(plain)") }
         return Text(plain)

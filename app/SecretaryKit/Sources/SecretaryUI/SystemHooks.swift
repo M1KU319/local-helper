@@ -67,12 +67,14 @@ public enum SystemHooks {
     #endif
 }
 
-/// 点开通知就跳到那个对话；App 在前台时也显示横幅。
+/// 点开通知就跳到那个对话（本机还没有就打开对话列表）；App 在前台时也显示横幅。
 public final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, Sendable {
     private let router: Router
+    private let model: AppModel
 
-    public init(router: Router) {
+    public init(router: Router, model: AppModel) {
         self.router = router
+        self.model = model
         super.init()
     }
 
@@ -83,8 +85,8 @@ public final class NotificationRouter: NSObject, UNUserNotificationCenterDelegat
     }
 
     public func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let id = response.notification.request.content.userInfo["conversation_id"] as? String else { return }
-        await MainActor.run { router.openConversation(id) }
+        let id = response.notification.request.content.userInfo["conversation_id"] as? String
+        await MainActor.run { router.openFromNotification(id, cache: model.cache) }
     }
 
     public func userNotificationCenter(_ center: UNUserNotificationCenter,

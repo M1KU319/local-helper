@@ -20,7 +20,14 @@ struct ChatView: View {
                                            description: Text("先在本机查你的记录、把名字换成代号，再交给云端回答。"))
                         .padding(.top, 60)
                 }
-                ForEach(messages) { row($0) }
+                ForEach(messages) { m in
+                    row(m)
+                    // 这一轮建的提醒，放在这一轮下面（回答还没来时放在问题下面）。
+                    if let turn = m.turn, !m.proactive,
+                       m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
+                        TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
+                    }
+                }
                 if let live {
                     LiveTurnView(live: live)
                 }
@@ -161,17 +168,29 @@ struct AnswerCard: View {
     }
 }
 
-/// 秘书主动发来的：橙色的边，标着“秘书主动发来”。提醒到点发的那条连着提醒，可以直接标完成。
+/// 秘书主动发来的：带颜色的边，标着为什么发。提醒到点、跟进到点的那条连着提醒，可以直接标完成；
+/// 后台出了问题的是红色的。
 struct ProactiveCard: View {
     @Environment(AppModel.self) private var model
     let message: Message
     @State private var failure: String?
 
+    var kind: (title: String, icon: String, color: Color) {
+        switch message.reason {
+        case "reminder": ("提醒到点了", "bell.badge.fill", .orange)
+        case "followup": ("秘书来问一句", "sparkles", .indigo)
+        case "heartbeat": ("秘书看了一下你的清单", "checklist", .teal)
+        case "job_failed": ("后台出了问题", "exclamationmark.triangle.fill", .red)
+        default: ("秘书主动发来", "bell.badge.fill", .orange)
+        }
+    }
+
     var body: some View {
+        let kind = kind
         VStack(alignment: .leading, spacing: 8) {
-            Label(message.reason == "reminder" ? "提醒到点了" : "秘书主动发来", systemImage: "bell.badge.fill")
+            Label(kind.title, systemImage: kind.icon)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(kind.color)
             MarkdownText(text: message.text)
             HStack {
                 if let id = message.reminderID, let reminder = model.cache.reminders[id] {
@@ -192,8 +211,8 @@ struct ProactiveCard: View {
         .errorAlert($failure)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.orange.opacity(0.45)))
+        .background(kind.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(kind.color.opacity(0.45)))
     }
 
     private func complete(_ reminder: Reminder) {
@@ -204,6 +223,69 @@ struct ProactiveCard: View {
                 failure = SecretaryError.message(error)
             }
         }
+    }
+}
+
+/// 一轮建的提醒，写在这一轮下面。云端的回答可能说得含糊，建没建以这里为准。
+/// 你明说的：“已建提醒：时间 内容”。秘书自己记下的：“秘书记下了：内容，时间再问你”，可以就地取消。
+struct TurnReminders: View {
+    @Environment(AppModel.self) private var model
+    let key: TurnKey
+    @State private var failure: String?
+
+    var body: some View {
+        let reminders = model.cache.reminders(of: key)
+        if !reminders.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(reminders) { ReminderNote(reminder: $0, cancel: cancel) }
+            }
+            .errorAlert($failure)
+        }
+    }
+
+    private func cancel(_ reminder: Reminder) {
+        Task {
+            do {
+                try await model.cancel(reminder)
+            } catch {
+                failure = SecretaryError.message(error)
+            }
+        }
+    }
+}
+
+struct ReminderNote: View {
+    let reminder: Reminder
+    let cancel: (Reminder) -> Void
+
+    var body: some View {
+        let color: Color = reminder.isInferred ? .indigo : .accentColor
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: reminder.isInferred ? "sparkles" : "bell.fill")
+            Text(line)
+                .strikethrough(reminder.status == .cancelled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if reminder.isInferred, reminder.status == .active {
+                Button("取消") { cancel(reminder) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(reminder.status == .active ? AnyShapeStyle(color) : AnyShapeStyle(.secondary))
+        .padding(10)
+        .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    var line: String {
+        let when = Fmt.due(reminder.dueMs)
+        let status = switch reminder.status {
+        case .active: ""
+        case .done: "（已完成）"
+        case .cancelled: "（已取消）"
+        }
+        return reminder.isInferred ? "秘书记下了：\(reminder.text)，\(when)再问你\(status)"
+            : "已建提醒：\(when) \(reminder.text)\(status)"
     }
 }
 

@@ -36,6 +36,18 @@ public final class Router {
         tab = .reminders
         selection = .reminders
     }
+
+    /// 点开通知：本机有这个对话（而且有消息）就打开它；没有（比如 `push-test` 的测试推送，
+    /// 后台不为它写消息，“秘书”对话可能还没建过）就打开对话列表，不停在空白的对话页上。
+    public func openFromNotification(_ conversationID: String?, cache: Cache) {
+        if let id = conversationID, cache.messages[id]?.isEmpty == false {
+            openConversation(id)
+        } else {
+            tab = .chats
+            path = []
+            selection = nil
+        }
+    }
 }
 
 /// App 启动时装好的一套。
@@ -52,7 +64,7 @@ public struct Launched {
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings`：
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox`：
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。
 /// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
 /// - `-LHOffline YES`：假后台连不上。
@@ -68,14 +80,14 @@ public enum Launch {
         let screen = defaults.string(forKey: "LHScreen")
         let device = DeviceInfo.thisDevice
         let router = Router()
-        let notifications = NotificationRouter(router: router)
-        notifications.install()
 
         guard screen != nil || defaults.bool(forKey: "LHDemo") else {
             let credentials = KeychainCredentialStore.forThisApp()
             let pairing = try! credentials.load()?.credentials.pairing
             let client = try! LiveSecretaryClient(store: credentials)
             let model = try! AppModel(client: client, device: device, store: try! FileStore.standard(), pairing: pairing)
+            let notifications = NotificationRouter(router: router, model: model)
+            notifications.install()
             #if os(macOS)
             model.onArrival = { message, title in
                 if model.notifications { SystemHooks.announce(message, conversationTitle: title) }
@@ -100,6 +112,8 @@ public enum Launch {
         }
         let fake = FakeSecretaryClient.demo(device: device, deviceID: pairing?.deviceID, options: options)
         let model = try! AppModel(client: fake, device: device, store: store, pairing: pairing)
+        let notifications = NotificationRouter(router: router, model: model)
+        notifications.install()
         return Launched(model: model, router: router, notifications: notifications, screen: screen ?? "", fake: fake)
     }
 
@@ -147,6 +161,14 @@ public enum Launch {
             try? await fake.proactiveLater(after: .seconds(40))
         case "chat":
             router.openConversation(FakeDemo.trip)
+        case "followup":
+            // 秘书记下的事到点了，回头问一句（演示时马上发）。
+            await synced(model)
+            await fake.postProactive(in: FakeDemo.trip, text: "上次说周明会回接站的时间，他回了吗？要不要我替你记一条？",
+                                     reason: "followup", reminderID: "rem-call")
+            router.openConversation(FakeDemo.trip)
+        case "inbox":
+            router.openConversation(FakeDemo.inbox)
         case "failed":
             router.openConversation(FakeDemo.vaccine)
         case "outgoing":

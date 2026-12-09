@@ -28,6 +28,15 @@ struct MarkdownTests {
         #expect(out.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
     }
 
+    /// 分钟补零：09:00，不是 09:0。
+    @Test func minutesHaveTwoDigits() {
+        let cal = Calendar.current
+        let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: .now)!)!
+        #expect(Fmt.due(Int(nine.timeIntervalSince1970 * 1000)) == "明天 09:00")
+        let today = cal.date(bySettingHour: 7, minute: 5, second: 0, of: .now)!
+        #expect(Fmt.short(Int(today.timeIntervalSince1970 * 1000), now: today) == "07:05")
+    }
+
     @Test func listPreviewIsPlainText() {
         #expect(ConversationRow.plain("**周五 10:00** 开始\n![图](https://x.example/a.png)") == "周五 10:00 开始 图")
     }

@@ -144,6 +144,12 @@ public struct Cache: Codable, Sendable, Hashable {
         turns[key.id]
     }
 
+    /// 这一轮建的提醒（明说的、秘书记下的），按建的先后。
+    public func reminders(of key: TurnKey) -> [Reminder] {
+        reminders.values.filter { $0.conversationID == key.conversationID && $0.turn == key.turn }
+            .sorted { $0.createdMs < $1.createdMs }
+    }
+
     /// 还在等的提醒：到点的（`due_ms` ≤ now）和将来的，各按时间排。
     public func activeReminders(now: Int) -> (due: [Reminder], upcoming: [Reminder]) {
         let active = reminders.values.filter { $0.status == .active }.sorted { $0.dueMs < $1.dueMs }
