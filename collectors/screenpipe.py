@@ -462,7 +462,7 @@ def check(sp: httpx.Client, conn) -> list[dict]:
         return {r["ext_id"]: r["payload"] for r in conn.execute(
             "SELECT r.ext_id, r.payload FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s) AND NOT r.gone"
             " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
-            "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))", (SOURCE, list(kinds)))}
+            "   AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))", (SOURCE, list(kinds)))}
 
     def line(table, kind, rows, have, when, key="id", weight=lambda r: 1, note=""):
         """rows：Screenpipe 的行；have：行 → 总账里对上了没有；when：行 → 什么时候该在总账里；weight：一行算几行。"""
@@ -483,10 +483,10 @@ def check(sp: httpx.Client, conn) -> list[dict]:
         return due
 
     erased = {(r["kind"], r["ext_id"]) for r in conn.execute(
-        "SELECT kind, ext_id FROM tombstones WHERE source_id = %s", (SOURCE,))}
+        "SELECT DISTINCT kind, ext_id FROM records WHERE source_id = %s AND erased_by IS NOT NULL", (SOURCE,))}
 
     def kept(rows, kind, ext):
-        """本人在 local-helper 里彻底删掉的（tombstones，local-helper erase）不算缺：Screenpipe 那边最多还留 7 天。"""
+        """本人在 local-helper 里删掉的（local-helper erase）不算缺：Screenpipe 那边最多还留 7 天。"""
         return [r for r in rows if (kind if isinstance(kind, str) else kind(r), ext(r)) not in erased]
 
     out = []
@@ -576,7 +576,7 @@ def check(sp: httpx.Client, conn) -> list[dict]:
         "SELECT r.ext_id FROM records r WHERE r.source_id = %s AND r.kind = 'screen.frame' AND r.t_event < %s"
         " AND r.payload->>'width' IS NOT NULL AND NOT r.gone AND r.image_erased_by IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
-        "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
+        "   AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
         " AND NOT EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original')"
         " AND NOT EXISTS (SELECT 1 FROM screen_frame_video v WHERE v.source_id = r.source_id AND v.frame_ext_id = r.ext_id)"
         " ORDER BY r.t_event", (SOURCE, due - JPEG_AFTER)).fetchall()

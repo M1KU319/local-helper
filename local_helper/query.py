@@ -256,7 +256,7 @@ def list_records(conn: Connection, *, kinds=None, source=None, t_from=None, t_to
         " r.tz_offset_min, r.t_captured, r.t_received, r.payload"
         " FROM records r WHERE NOT r.gone" + f_sql +
         " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
-        "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
+        "   AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
         f" ORDER BY r.t_event {order}, r.seq {order} LIMIT %s",
         [*f_args, limit],
     ).fetchall()
@@ -331,10 +331,11 @@ def get_record(conn: Connection, seq: int) -> dict | None:
         "SELECT rb.sha256, rb.role, rb.name, COALESCE(rb.mime, b.mime) AS mime, b.byte_size"
         " FROM record_blobs rb JOIN blobs b USING (sha256) WHERE rb.record_seq = %s", (seq,)).fetchall()
     rec["versions"] = conn.execute(
-        "SELECT seq, t_captured, t_received, gone, content_sha256 FROM records"
+        "SELECT seq, t_captured, t_received, gone, content_sha256, erased_by FROM records"
         " WHERE source_id = %s AND kind = %s AND ext_id = %s ORDER BY t_captured DESC, seq DESC",
         (rec["source"], rec["kind"], rec["ext_id"])).fetchall()
-    rec["is_current"] = rec["versions"][0]["seq"] == seq
+    # 当前版本：没删的（erase.py）版本里采集时间最新的那版
+    rec["is_current"] = next((v["seq"] for v in rec["versions"] if v["erased_by"] is None), None) == seq
     if rec["kind"] == FRAME:
         rec["video"] = frame_video(conn, rec["source"], rec["ext_id"])
     rec["freshness"] = freshness(conn, [rec["source"]])

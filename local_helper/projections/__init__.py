@@ -9,7 +9,8 @@
     （touch），那个投影器下一轮和新记录一起处理。
   · 慢的后台活（比如调看图模型）：投影器给一个 worker，常驻运行时单开一个线程跑，不挡别的投影器；
     它自己的状态存在 projections.state，重启后接着用。
-  · 删除记录（ledger.erase，erase.py）：它清空的每条记录，各投影器把以前投影出来的东西清掉（_forget）。
+  · 删除记录（ledger.erase，erase.py）：它清空的每条记录，各投影器把以前投影出来的东西清掉、按现在的当前版本重投（_forget）；
+    清不掉就停在这条上报错（last_error），不跳过。删掉的版本不算当前版本。
 
 投影的对象永远是一条记录的“当前版本”（采集时间最新的那版）；投影器可以只认某些版本（keep），不认的不算。
 """
@@ -103,6 +104,9 @@ class Projector:
         """/v1/status 里另外显示的进度（有后台活的投影器用）。"""
         return None
 
+    def erased(self) -> None:
+        """这一批里有删除记录，清过以后调一次（向量投影器借它把没人用的向量缓存清掉）。"""
+
 
 def _apply(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
     if not p.wants(rec) or not p.keep(cur, rec):
@@ -111,14 +115,19 @@ def _apply(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
         if not rec["gone"]:
             p.project(ctx, cur, rec)
         return
+    _refresh(ctx, cur, p, rec)
+
+
+def _refresh(ctx: Ctx, cur: Cursor, p: Projector, rec: dict) -> None:
+    """这条记录（所有版本）以前投影出来的清掉，再投它现在的当前版本：没删的（erase.py）版本里采集时间最新的那版。"""
     versions = [v for v in cur.execute(
         "SELECT * FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
         " ORDER BY t_captured DESC, seq DESC",
         (rec["source_id"], rec["kind"], rec["ext_id"]),
     ).fetchall() if p.keep(cur, v)]
-    head = versions[0]
-    p.clear(cur, rec, [v["seq"] for v in versions])
-    if not head["gone"]:
+    head = next((v for v in versions if v["erased_by"] is None), None)
+    p.clear(cur, head or rec, [v["seq"] for v in versions])
+    if head and not head["gone"] and p.wants(head):
         head["blobs"] = cur.execute(
             "SELECT sha256, role, name, mime FROM record_blobs WHERE record_seq = %s", (head["seq"],)
         ).fetchall()
@@ -126,17 +135,16 @@ def _apply(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
 
 
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
-    """一条删除记录：它清空的每条记录（每个都是所有版本一起清空、标成 gone 的，不会再投），把以前投影出来的东西清掉。
-    不看 wants：内容清空了，按内容判断要不要的投影器（时间序列）认不出来了；clear 只删自己投影出来的，碰不到别的。
+    """一条删除记录：它清空的每条记录，以前投影出来的（所有版本）清掉，再按现在的当前版本重投（窗外没删的版本还在的话）。
+    不看 wants：内容清空了，按内容判断要不要的投影器（时间序列）认不出来了；clear 按完整的身份删自己投影出来的。
     reindex：同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的）。"""
-    versions: dict[tuple, list[dict]] = {}
-    for r in cur.execute("SELECT * FROM records WHERE erased_by = %s ORDER BY seq", (erase["seq"],)).fetchall():
-        versions.setdefault((r["source_id"], r["kind"], r["ext_id"]), []).append(r)
-    for vs in versions.values():
-        p.clear(cur, vs[-1], [v["seq"] for v in vs])
+    for r in cur.execute("SELECT DISTINCT ON (source_id, kind, ext_id) * FROM records WHERE erased_by = %s"
+                         " ORDER BY source_id, kind, ext_id, seq", (erase["seq"],)).fetchall():
+        _refresh(ctx, cur, p, r)
     for seq in erase["payload"].get("reindex", []):
         rec = cur.execute("SELECT * FROM records WHERE seq = %s", (seq,)).fetchone()
         _apply(ctx, cur, p, rec, True)
+    p.erased()
 
 
 def _handle(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
@@ -239,6 +247,8 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                     raise
                 except Exception as e:  # noqa: BLE001
                     p.discard()
+                    if r["kind"] == ERASE:     # 删掉的内容不能留在投影里：停在这条删除记录上，直到清掉
+                        raise RetryLater(f"清不掉删除记录 {r['seq']}：{type(e).__name__}: {e}") from e
                     log.exception("投影器 %s 处理记录 %s 失败", p.name, r["seq"])
                     cur.execute(
                         "INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"

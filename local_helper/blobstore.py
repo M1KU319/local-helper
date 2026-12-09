@@ -91,8 +91,9 @@ class FSBlobStore:
 
     def delete(self, key: str) -> None:
         path = self._path(key)
-        path.unlink(missing_ok=True)
-        self._sync_dir(path.parent)
+        if path.exists():
+            path.unlink()
+            self._sync_dir(path.parent)
 
     def get_bytes(self, key: str) -> bytes:
         return self._path(key).read_bytes()

@@ -6,8 +6,8 @@
 换了模型、维度、文档前缀或切段长度，这个投影器的指纹就变了：它会清空 chunks，
 把向量列改成新的维度，重建索引，再从头补齐。
 算过的向量按“文字指纹 + 向量空间”缓存在 embed_cache：重放、换回用过的模型时不用重算。
-一段字从 chunks 里删掉、哪儿都不再用它时（记录换了版本、被删了），它在缓存里的向量（各个向量空间的）也删掉：
-向量也带着字的意思，彻底删除（erase.py）以后不能留。
+每次删除（erase.py 的删除记录）以后，缓存里没有任何片段在用的向量（各个向量空间的）全部删掉：向量也带着字的意思，
+删掉的字不能留在缓存里；以前重切留下的旧片段的向量也就一起清了。
 一批记录的所有小段攒在一起送给模型，本地显卡一次多算一些更快。
 屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）；
 片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
@@ -53,7 +53,7 @@ class VectorProjector(Projector):
     def __init__(self) -> None:
         self._pending: dict[tuple, tuple[dict, list[str]]] = {}
         self._screen = screen.Touched()
-        self._dropped: set[str] = set()     # 这一批从 chunks 里删掉的文字指纹：flush 最后看还有没有人用
+        self._purge = False                  # 这一批里有删除记录：flush 最后清掉没人用的缓存
 
     def enabled(self, ctx: Ctx) -> bool:
         return ctx.embedder is not None
@@ -84,15 +84,14 @@ class VectorProjector(Projector):
             return
         if rec["kind"] == screen.MESSAGE:
             self._pending = {k: v for k, v in self._pending.items() if v[0]["seq"] not in seqs}
-            self._delete(cur, "kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
+            cur.execute("DELETE FROM chunks WHERE kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
             return
         key = (rec["source_id"], rec["kind"], rec["ext_id"])
         self._pending.pop(key, None)
-        self._delete(cur, "source_id = %s AND kind = %s AND ext_id = %s", key)
+        cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = %s AND ext_id = %s", key)
 
-    def _delete(self, cur: Cursor, where: str, args) -> None:
-        self._dropped.update(r["text_sha256"] for r in cur.execute(
-            f"DELETE FROM chunks WHERE {where} RETURNING text_sha256", args).fetchall())
+    def erased(self) -> None:
+        self._purge = True
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         if head["kind"] == screen.FRAME:
@@ -119,19 +118,17 @@ class VectorProjector(Projector):
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         assert ctx is not None
         for source_id, start in self._screen.take():
-            self._delete(cur, "source_id = %s AND kind = ANY(%s) AND t_event >= %s AND t_event < %s",
-                         (source_id, SCREEN_DOCS, start, start + screen.BUCKET))
+            cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s AND t_event < %s",
+                        (source_id, SCREEN_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
             for s in segs:
                 self._add(ctx, *s.doc())
             for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start):
                 self._add(ctx, *d)
         self._embed(cur, ctx)
-        if self._dropped:
-            cur.execute("DELETE FROM embed_cache e WHERE e.text_sha256 = ANY(%s)"
-                        " AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_sha256 = e.text_sha256)",
-                        (list(self._dropped),))
-            self._dropped = set()
+        if self._purge:
+            cur.execute("DELETE FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_sha256 = e.text_sha256)")
+            self._purge = False
 
     def _embed(self, cur: Cursor, ctx: Ctx) -> None:
         if not self._pending:
@@ -174,7 +171,7 @@ class VectorProjector(Projector):
     def discard(self) -> None:
         self._pending = {}
         self._screen.clear()
-        self._dropped = set()
+        self._purge = False
 
     def touch(self, source_id: str, bucket: datetime) -> None:
         self._screen.add_bucket(source_id, bucket)

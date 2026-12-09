@@ -87,7 +87,7 @@ def segments(cur: Cursor, source_id: str, start: datetime) -> list[Segment]:
         "SELECT r.seq, r.ext_id, r.t_event, r.payload FROM records r"
         " WHERE r.kind = %s AND r.source_id = %s AND r.t_event >= %s AND r.t_event < %s AND NOT r.gone"
         " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
-        "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
+        "   AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
         " ORDER BY r.t_event, r.seq", (FRAME, source_id, start, start + BUCKET)).fetchall()
     out: list[Segment] = []
     last: dict[str | None, Segment] = {}   # 每块屏正在接的那一段

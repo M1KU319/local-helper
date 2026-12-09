@@ -71,7 +71,7 @@ def test_same_batch_twice_changes_nothing(env):
     jsonl = ("\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n").encode()
 
     first = env.w.put_batch(jsonl)
-    assert first == {"status": "stored", "records": 2, "new": 2}
+    assert first == {"status": "stored", "records": 2, "new": 2, "refused": 0}
     assert env.w.put_batch(jsonl)["status"] == "duplicate"
     assert env.scalar("SELECT count(*) FROM records") == 2
 

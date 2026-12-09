@@ -23,7 +23,8 @@ class GatewayCodesProjector(Projector):
         return rec["kind"] == TURN and rec["device_id"] == DEVICE
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
-        cur.execute("DELETE FROM gateway_codes WHERE source_id = %s AND ext_id = %s", (rec["source_id"], rec["ext_id"]))
+        if rec["kind"] == TURN:     # 删除时各投影器都会被叫来清（projections._forget）：只清自己的种类
+            cur.execute("DELETE FROM gateway_codes WHERE source_id = %s AND ext_id = %s", (rec["source_id"], rec["ext_id"]))
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         p = head["payload"]

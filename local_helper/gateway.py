@@ -149,7 +149,7 @@ def _turns_sql(own: bool) -> str:
     return ("SELECT r.seq, r.t_event, r.device_id, r.payload FROM records r WHERE r.source_id = %s AND r.kind = %s"
             " AND r.erased_by IS NULL" + (" AND r.device_id = %s" if own else "") +
             " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
-            "   AND n.ext_id = r.ext_id" + dev + " AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
+            "   AND n.ext_id = r.ext_id" + dev + " AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
 
 
 def turns(conn: Connection, conversation: str) -> list[dict]:

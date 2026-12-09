@@ -202,7 +202,7 @@ _APPS = (
     "  lead(r.t_event) OVER (PARTITION BY r.payload->>'display' ORDER BY r.t_event, r.seq) AS next"
     " FROM records r WHERE r.kind = %s AND r.source_id = %s AND r.t_event >= %s AND r.t_event < %s AND NOT r.gone"
     " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
-    "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))) f"
+    "   AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))) f"
     " GROUP BY app ORDER BY minutes DESC, app")
 _HOURS_OF = ("SELECT * FROM screen_summaries WHERE source_id = %s AND level = 'hour' AND day = %s"
              " ORDER BY t_start")

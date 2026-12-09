@@ -24,6 +24,8 @@ class ScreenVideoProjector(Projector):
         return rec["kind"] == VIDEO
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
+        if rec["kind"] != VIDEO:    # 删除时各投影器都会被叫来清（projections._forget）：只清自己的种类
+            return
         cur.execute("DELETE FROM screen_frame_video WHERE source_id = %s AND video_ext_id = %s",
                     (rec["source_id"], rec["ext_id"]))
 

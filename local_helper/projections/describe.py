@@ -134,7 +134,7 @@ _BEFORE = (
     " WHERE r.kind = %s AND r.source_id = %s AND r.t_event >= %s AND r.t_event < %s AND NOT r.gone"
     " AND r.payload->>'app' IS NOT DISTINCT FROM %s AND r.payload->>'window' IS NOT DISTINCT FROM %s"
     " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
-    "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
+    "   AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
 
 
 def _lines(text: str | None) -> list[str]:
