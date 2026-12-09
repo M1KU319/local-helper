@@ -7,7 +7,8 @@
   push-test                         让入口给所有 iPhone 发一条测试推送，打出 Apple 的回答
   remind (--at 时刻 | --in 10m) [--tz 时区] [-c 对话] 文字
                                     建一条提醒：到点入口在那个对话里发一条主动消息、推送（不给 -c 就发在“秘书”对话）
-吊销、换钥匙、测试推送经数据库通知（local_helper_secretary）交给正在跑的入口。
+  beat [--wait 秒]                  让入口马上跑一次心跳（不看时段，每天 3 条的名额照算），打出这一次的结果
+吊销、换钥匙、测试推送、心跳经数据库通知（local_helper_secretary）交给正在跑的入口。
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from .. import auth
 from ..blobstore import make_blobstore
 from ..config import Settings
 from ..db import make_pool
-from . import CONVERSATION, INBOX, INBOX_TITLE, LOCAL_URL, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
+from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, LOCAL_URL, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
 from .keys import Keys
 from .when import local_zone
 
@@ -149,6 +150,45 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
     return payload
 
 
+def beat(pool, *, wait: float = 300.0, out=sys.stdout) -> int:
+    """让正在跑的入口马上跑一次心跳（JWT、到 Apple 的连接、系统检查的记性都在入口里），等它写下这一次的 audit.beat，打出来。"""
+    bid = f"command-{uuid.uuid4()}"
+    with pool.connection() as conn:
+        conn.execute("SELECT pg_notify('local_helper_secretary', %s)", (f"beat:{bid}",))
+    print("让入口跑一次心跳（不看时段，名额照算）……", file=out, flush=True)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        with pool.connection() as conn:
+            r = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s",
+                             (SOURCE, AUDIT_BEAT, bid)).fetchone()
+        if r:
+            print(beat_text(r["payload"]), file=out)
+            return 0
+        time.sleep(0.5)
+    print(f"{wait:.0f} 秒内没有结果：入口在跑吗？（launchctl list | grep local-helper.secretary）", file=out)
+    return 1
+
+
+def beat_text(b: dict) -> str:
+    f, h, c = b["followups"], b["health"], b["checklist"]
+    held = f["due"] - f["sent"] - f["done"] - f["skipped"] - f["errors"]
+    lines = [f"心跳跑完了，用了 {b['took_ms'] / 1000:.1f} 秒。",
+             f"到点的跟进：{f['due']} 条；发了 {f['sent']} 条，悄悄完成 {f['done']} 条"
+             + (f"，名额不够留到明天 {held} 条" if held else "") + (f"，出错 {f['errors']} 条" if f["errors"] else "") + "。"]
+    if not (h["told"] or h["known_today"] or h["watching"]):
+        lines.append("系统检查：没发现问题。")
+    for x in h["told"]:
+        lines.append(f"系统检查，这次说了：{x['text']}")
+    for x in h["known_today"]:
+        lines.append(f"系统检查，今天已经说过（不再说）：{x['text']}")
+    if h["watching"]:
+        lines.append(f"系统检查，看到了、连着 25 分钟都在才说：{'、'.join(h['watching'])}")
+    lines.append(f"检查清单：写错了，这次没看：{c['error']}" if c["error"] else
+                 f"检查清单：共 {c['items']} 条，这次到了该看的 {c['checked']} 条，说了 {c['told']} 条。")
+    lines.append(f"今天还能说 {b['left']} 条（跟进和清单合起来每天 3 条；明说的提醒、出问题的消息不算）。")
+    return "\n".join(lines)
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="local-helper secretary", description="秘书 App 的入口")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -165,6 +205,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--tz", help="时区，默认这台 Mac 的")
     p.add_argument("-c", "--conversation", help="发在哪个对话；不给就发在“秘书”对话")
     p.add_argument("text", nargs="+")
+    p = sub.add_parser("beat", help="让入口马上跑一次心跳，打出结果")
+    p.add_argument("--wait", type=float, default=300.0, help="最多等几秒，默认 300")
     args = ap.parse_args(argv)
 
     s = Settings.from_env()
@@ -185,6 +227,8 @@ def main(argv: list[str]) -> int:
                   "（local-helper secretary pair）")
         elif args.cmd == "push-test":
             return push_test(pool, s)
+        elif args.cmd == "beat":
+            return beat(pool, wait=args.wait)
         elif args.cmd == "remind":
             r = remind(pool, s, " ".join(args.text), at=args.at, within=args.within, tz=args.tz,
                        conversation=args.conversation)

@@ -3,15 +3,35 @@
   python tests/e2e_entry.py                         起：清空并重建库 local_helper_e2e，起假本地模型（8095）、假云端（8094）、
                                                     入口（8092），打出一行配对文字；Ctrl-C 停
   python tests/e2e_entry.py pair                    再要一行配对文字（配对码 15 分钟、一次性）
-  python tests/e2e_entry.py remind --in 1m 文字 [-c 对话]
   python tests/e2e_entry.py devices | revoke dev_…  其余照 local-helper secretary …，都指向联调库
+
+让四种主动消息一分钟之内出来（另开一个终端；入口一直开着）：
+  1. 提醒到点（reason reminder）：
+       python tests/e2e_entry.py remind --in 10s 交房租              10 秒后发在“秘书”对话；-c 对话编号 就发在那个对话
+     或者在 App 里说“10 分钟后提醒我……”，再用 due 提醒编号 把它改成马上到点。
+  2. 跟进到点（reason followup）：在 App 里说一句带“面试”的话（如“明天下午面试，有点紧张”），秘书记下一条跟进
+     （提醒列表里 origin 是 inferred，文字“面试怎么样了”），然后：
+       python tests/e2e_entry.py due                    把最新一条秘书记下的跟进改成马上到点，打出它的编号
+                                                        （due 提醒编号：改指定的那条，明说的提醒也行）
+       python tests/e2e_entry.py beat                   让入口马上跑一次心跳：跟进到点了，发一条消息
+  3. 看清单发现了事（reason heartbeat）：
+       python tests/e2e_entry.py check 每小时：快递到了没有    往联调用的检查清单里加一条（带“快递”的，假模型说“快递到了”）
+       python tests/e2e_entry.py beat
+  4. 后台出问题（reason job_failed）：
+       python tests/e2e_entry.py check --bad            往清单里加一行认不出的
+       python tests/e2e_entry.py beat                   清单写错了：在“秘书”对话里报一条 job_failed
+       python tests/e2e_entry.py check --reset          清单改回只有说明的样子
+  - beat 不看时段；跟进和清单的消息合起来每天最多 3 条（名额满了 beat 会打出来）；同一个问题的 job_failed 一天只报一次。
+    要从头再来：Ctrl-C 后重新起（库和临时目录都重建）。
+  - 消息都从同步里出来（GET /v1/sync），iPhone 收推送要配 APNs（联调入口没配，不发推送）。
 
 - 钥匙、文件库、日记、词典都在 $TMPDIR/local-helper-e2e/，每次起时重建。词典是编的。
 - 向量模型用本机的 Ollama：只从 .env 里读 LOCAL_HELPER_EMBED_URL、LOCAL_HELPER_EMBED_MODEL 两行。
 - 配对文字里的 url 和 local 都是 http://127.0.0.1:8092/lh。
 - 假本地模型：定查什么 → 什么都不查，问题里有“提醒”“叫我”就判断为要提醒；挑资料改写 → 问题原样、认出编的几个名字；
   摘提醒 → 用正则摘“提醒我”后面的事和“明天上午 9 点”“10 分钟后”这类时间；找跟进 → 话里有“面试”就记一条明天上午的；
-  到点的跟进 → 没办，问一句；看检查清单 → 不说。检查清单在临时目录里。
+  到点的跟进 → 没办，问一句；看检查清单 → 条目里有“快递”、以前没说过就说“快递到驿站了”，别的不说。
+  检查清单在临时目录里（check 改它）。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。
 """
@@ -142,11 +162,15 @@ class Local(BaseHTTPRequestHandler):
                    if re.search(r"提醒|叫我", text) else []}
         elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
             text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"followups": [{"what": "问他面试怎么样", "when": "明天上午"}] if "面试" in text else []}
+            ans = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}] if "面试" in text else []}
         elif "你当时记下，到" in prompt:                             # 到点的跟进
             ans = {"done": False, "message": "上次你说的面试怎么样了？", "alert": "面试怎么样了"}
         elif "替他定时留意一件事" in prompt:                         # 看检查清单（secretary/heartbeat.py）
-            ans = {"tell": False, "message": "", "alert": ""}
+            item = prompt.split("「", 1)[1].split("」", 1)[0]
+            said = prompt.split("这件事以前发给他的消息", 1)[1]
+            tell = "快递" in item and "快递到驿站了" not in said
+            ans = {"tell": tell, "message": "快递到驿站了，取件码 8-3-1022。" if tell else "",
+                   "alert": "快递到了" if tell else ""}
         elif "定下怎么查" in prompt:
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒|叫我", question))}
@@ -232,11 +256,53 @@ def serve() -> None:
     server.run()
 
 
+def due(rid: str | None) -> None:
+    """一条还没发、还没完成的提醒改成马上到点（照入口改提醒的做法写一个新版本）。不给编号：最新一条秘书记下的跟进。"""
+    from local_helper.blobstore import make_blobstore
+    from local_helper.secretary import REMINDER, SERVER, ledger
+
+    s = Settings.from_env()
+    pool = make_pool(s.dsn, max_size=1)
+    try:
+        with pool.connection() as conn:
+            row = conn.execute("SELECT reminder_id FROM chat_reminders WHERE status = 'active' AND fired_ms IS NULL"
+                               " AND (reminder_id = %s OR (%s::text IS NULL AND origin = 'inferred'))"
+                               " ORDER BY record_seq DESC LIMIT 1", (rid, rid)).fetchone()
+            if row is None:
+                print("没有这样的提醒（还没发、还没完成的）：先在 App 里说一句带“面试”的话，秘书会记下一条跟进")
+                sys.exit(1)
+            p, t = ledger.head(conn, REMINDER, row["reminder_id"])["payload"], ledger.now_ms()
+            ledger.append(conn, make_blobstore(s), SERVER, [ledger.record(REMINDER, p["reminder_id"], {**p, "due_ms": t}, t)],
+                          s.max_batch_bytes)
+    finally:
+        pool.close()
+    print(f"提醒 {p['reminder_id']}（{p['origin']}）「{p['text']}」改成马上到点。"
+          + ("跟进要等心跳：python tests/e2e_entry.py beat" if p["origin"] == "inferred" else "明说的提醒入口马上就发"))
+
+
+def check(arg: str) -> None:
+    """改联调用的检查清单：加一条、加一行认不出的（--bad）、改回只有说明（--reset）。"""
+    from local_helper.secretary.heartbeat import TEMPLATE
+
+    path = TMP / "检查清单.md"
+    if arg == "--reset" or not path.exists():
+        path.write_text(TEMPLATE)
+    if arg == "--bad":
+        path.write_text(path.read_text() + "这一行认不出\n")
+    elif arg != "--reset":
+        path.write_text(path.read_text() + f"- {arg}\n")
+    print(f"清单 {path}：\n" + path.read_text().split("## 清单\n", 1)[1].strip())
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if not args:
         serve()
     elif args == ["pair"]:
         print(pair_line())
+    elif args[:1] == ["due"] and len(args) <= 2:
+        due(args[1] if len(args) == 2 else None)
+    elif args[:1] == ["check"] and len(args) == 2:
+        check(args[1])
     else:
         sys.exit(cli.main(args))

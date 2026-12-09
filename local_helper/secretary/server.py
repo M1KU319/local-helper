@@ -11,7 +11,7 @@
 事件按 n 编号留在内存里，到这一轮结束后 10 分钟；断线后用 …/events 接着收。相邻的 delta 每 250 毫秒合成一个、只占一个 n。
 发起的那台设备在 done 之前断了，给 iPhone 推一条。
 点停止（cancel）：马上断开这一轮正在等的本地模型、云端请求（abort.py），网关记好 failed / cancelled 就回。
-吊销、换钥匙、测试推送经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
+吊销、换钥匙、测试推送、马上跑一次心跳经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
 到点的提醒：入口盯着 chat_reminders（投影器 chat），明说的（origin asked）到点写一条主动消息、推送。
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
@@ -308,7 +308,7 @@ class Entrance:
         self.wrong_codes = 0                                # 配对码错了几次（入口重启清零）
         self.stopping = threading.Event()
         self.tasks: set[asyncio.Task] = set()
-        self.say_lock, self.fail_lock = threading.Lock(), threading.Lock()
+        self.say_lock, self.fail_lock, self.beat_lock = threading.Lock(), threading.Lock(), threading.Lock()
         self.health = heartbeat.Health()
         self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起连不上、为什么
         self.warming = False                                  # 向量模型正在热身
@@ -901,16 +901,17 @@ class Entrance:
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 
-    def failed(self, key: str, text: str) -> None:
-        """出了问题：在“秘书”对话里说一句（job_failed，不占名额）。同一个问题（key）一个本地日只说一次。"""
+    def failed(self, key: str, text: str) -> bool:
+        """出了问题：在“秘书”对话里说一句（job_failed，不占名额）。同一个问题（key）一个本地日只说一次。返回这次说没说。"""
         now = self.now()
         with self.fail_lock:
             with self.pool.connection() as conn:
                 if conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                                 " AND payload->>'reason' = 'job_failed' AND payload->>'problem' = %s AND t_event >= %s"
                                 " LIMIT 1", (SOURCE, PROACTIVE, SERVER, key, heartbeat.day_start(now))).fetchone():
-                    return
+                    return False
             self.say(INBOX, "job_failed", text, re.split(r"[：。]", text, maxsplit=1)[0][:60], extra={"problem": key})
+            return True
 
     def job_error(self, name: str, label: str, e: BaseException) -> None:
         """后台活出错。本地模型连不上的不马上说（常驻任务重启后头 10 分钟本来就连不上），交给心跳：连不上超过 30 分钟才说。"""
@@ -935,9 +936,13 @@ class Entrance:
             await asyncio.sleep(self.beat - time.time() % self.beat)
             await self.heartbeat()
 
-    async def heartbeat(self) -> None:
-        """心跳一次（测试直接调）。"""
-        await asyncio.to_thread(heartbeat.beat, self, self.now())
+    async def heartbeat(self, beat_id: str | None = None) -> None:
+        """心跳一次（测试直接调）。beat_id：local-helper secretary beat 叫的（不看时段，结果的 audit.beat 用这个编号）。
+        同一时间只跑一次心跳。"""
+        def run() -> None:
+            with self.beat_lock:
+                heartbeat.beat(self, self.now(), force=beat_id is not None, beat_id=beat_id)
+        await asyncio.to_thread(run)
 
     async def warm(self) -> None:
         """让向量模型算一个很短的字符串：Ollama 闲 5 分钟就把它卸掉，重新加载要 5 秒。出错只记一行（系统检查会看向量投影器）。"""
@@ -1026,6 +1031,9 @@ class Entrance:
         elif payload == "keys":
             self.keys.load()
             log.info("重新读了钥匙：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
+        elif payload.startswith("beat:"):
+            log.info("命令行让跑一次心跳")
+            self.spawn(self.heartbeat(payload.removeprefix("beat:")))
         elif payload.startswith("push-test:"):
             self.spawn(self.pusher.send("proactive", INBOX, payload.removeprefix("push-test:"), "秘书",
                                         "这是一条测试推送。"))

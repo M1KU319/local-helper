@@ -71,7 +71,7 @@ python -m pytest -q
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile` |
-| `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账 |
+| `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息 |
 | `launchd/` | 接口、投影器、秘书入口、搬运器的 launchd 配置；`launchd/tunnel/` 是 Cloudflare 隧道的模板（还没装） |
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
 | `docs/待办.md` | 接下来做什么，哪些等用户定 |

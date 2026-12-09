@@ -4,11 +4,12 @@
   b. 检查系统是不是好的（health）：投影器报错或卡住、常驻任务没在跑、本地模型连不上超过 30 分钟、推送被 Apple 拒了。
      有问题就在“秘书”对话里发一条 job_failed，写清什么坏了、去哪看；同一个问题一天只说一次。分清“坏了”和“本来就没有
      数据”：不看来源有多久没新数据（电脑没人用、屏幕关着时本来就没有）；拿不准的信号（投影器报错、后台活报错、常驻任务
-     不在跑）连着两次心跳都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
+     不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
      → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份这次不看，发一条 job_failed。
 跟进和清单的消息合起来，每个本地日最多 3 条；超出的留在那里，到下一个允许的时段（第二天）再处理。
+local-helper secretary beat 让正在跑的入口马上跑一次（不看时段，名额照算）；每次心跳的结果写一条 audit.beat。
 明说的提醒到点就发（server.fire_due），不占名额、不受时段限制；job_failed 也不占名额。
 """
 
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from ..gateway import Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, followups, ledger, when
+from . import AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, followups, ledger, when
 from .asked import day_time
 
 log = logging.getLogger("local_helper.secretary")
@@ -36,6 +37,7 @@ DAILY = 3              # 跟进和清单的消息，每个本地日最多几条
 SERVICES = ("local-helper.api", "local-helper.projector", "local-helper.screenpipe", "com.screenpipe.agent")
 MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
+PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器报错、常驻任务不在跑……）连着这么久都在才说；投影器卡住也按它算
 SAID = 5               # 判断清单的一条时，带上它以前发过的几条消息
 
 CHECK_VERSION = "check-1"
@@ -181,8 +183,10 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     return bool(rec["tell"])
 
 
-def checklist(app, now: datetime) -> None:
+def checklist(app, now: datetime, out: dict) -> None:
+    """看到了该看的条目；out 里记：清单有几条（items）、看了几条（checked）、说了几条（told）。"""
     items = load_checklist(Path(app.s.checklist))
+    out["items"] = len(items)
     for item in items:
         if left(app, now) <= 0:
             return
@@ -190,8 +194,9 @@ def checklist(app, now: datetime) -> None:
             last = last_checked(conn, item)
         if last is not None and now - last < item.every - timedelta(seconds=BEAT / 2):
             continue
+        out["checked"] += 1
         try:
-            check(app, item, now, last)
+            out["told"] += check(app, item, now, last)
         except ModelUnavailable as e:
             app.model_failed(e)
             return                                   # 连不上：这次的都不看了，留到下次
@@ -208,15 +213,16 @@ def launchd_running(label: str) -> bool:
 
 
 class Health:
-    """系统检查的记性（在入口的内存里）：上一次心跳看到的拿不准的问题、各投影器的位置、看到哪儿了。"""
+    """系统检查的记性（在入口的内存里）：拿不准的问题第一次看到的时刻、各投影器停在哪儿和从什么时候起、上次看到哪儿。
+    拿不准的问题连着 25 分钟以上都在才说（定时的心跳就是连着两次；中间手工跑的心跳不会让它提前说）。"""
 
     def __init__(self) -> None:
-        self.soft: set[str] = set()
-        self.cursors: dict[str, int] = {}
+        self.first: dict[str, datetime] = {}
+        self.cursors: dict[str, tuple[int, datetime]] = {}
         self.since: datetime | None = None
 
-    def run(self, app, now: datetime) -> list[tuple[str, str]]:
-        """返回这次要说的问题：[(编号, 一句话)]。"""
+    def run(self, app, now: datetime) -> tuple[list[tuple[str, str]], list[str]]:
+        """返回（这次要说的问题 [(编号, 一句话)]，看到了、还要再看看的问题的编号）。"""
         hard: dict[str, str] = {}
         soft: dict[str, str] = {}
         since = self.since or now - timedelta(days=1)
@@ -224,19 +230,21 @@ class Health:
         with app.pool.connection() as conn:
             head = conn.execute("SELECT coalesce(max(seq), 0) AS m FROM records").fetchone()["m"]
             for r in conn.execute("SELECT name, cursor_seq, last_error, state FROM projections ORDER BY name"):
-                name, st = r["name"], r["state"] or {}
+                name, st, cur = r["name"], r["state"] or {}, r["cursor_seq"]
+                if cur != self.cursors.get(name, (None,))[0]:
+                    self.cursors[name] = (cur, now)
                 if r["last_error"]:
                     soft[f"projector:{name}"] = (f"投影器 {name} 停着：{r['last_error'][:200]}。"
                                                  "看 data/logs/projector.log 和 local-helper status。")
-                elif r["cursor_seq"] < head and self.cursors.get(name) == r["cursor_seq"]:
-                    hard[f"projector:{name}"] = (f"投影器 {name} 卡住了：位置停在 {r['cursor_seq']}，后面还有记录没处理，"
-                                                 "上次心跳到现在没动。看 data/logs/projector.log。")
+                elif cur < head and now - self.cursors[name][1] >= PERSIST:
+                    hard[f"projector:{name}"] = (f"投影器 {name} 卡住了：位置停在 {cur}，后面还有记录没处理，"
+                                                 f"{int((now - self.cursors[name][1]).total_seconds() // 60)} 分钟没动。"
+                                                 "看 data/logs/projector.log。")
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
                 if st.get("error") and not st["error"].startswith("ModelUnavailable") and err_at \
                         and now - err_at < timedelta(minutes=15):
                     soft[f"worker:{name}"] = (f"投影器 {name} 的后台活出错：{st['error'][:200]}。"
                                               "看 data/logs/projector.log。")
-                self.cursors[name] = r["cursor_seq"]
             for r in conn.execute(
                     "SELECT name, count(*) AS n FROM projection_errors WHERE at >= %s AND name <> 'screen_descriptions'"
                     " GROUP BY name", (since,)):
@@ -265,43 +273,55 @@ class Health:
             if now - start >= MODEL_DOWN:
                 hard["model"] = (f"本地模型连不上已经 {int((now - down_since).total_seconds() // 60)} 分钟"
                                  f"（{why[:120]}）。看 Windows 那台开着没有，见 docs/模型接口.md。")
-        out = list(hard.items()) + [(k, v) for k, v in soft.items() if k in self.soft]
-        self.soft, self.since = set(soft), now
-        return out
+        self.first = {k: self.first.get(k, now) for k in soft}
+        self.since = now
+        ripe = [(k, v) for k, v in soft.items() if now - self.first[k] >= PERSIST]
+        return list(hard.items()) + ripe, [k for k in soft if now - self.first[k] < PERSIST]
 
 
 # ───────────── 一次心跳 ─────────────
 
-def beat(app, now: datetime) -> None:
-    """心跳一次（在后台线程里）。时段外什么都不做。三件事各自出错：告诉用户（job_failed），接着做下一件；
-    出错时连告诉用户都做不到（比如数据库断了）就往上抛，心跳循环带着整个入口退出，launchd 重新拉起来。"""
-    if not in_window(app.s, now):
-        return
-    t0, out = time.monotonic(), {"sent": 0, "problems": 0}
+def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None) -> dict | None:
+    """心跳一次（在后台线程里）。时段外什么都不做；force（local-helper secretary beat）不看时段，名额照算。
+    三件事各自出错：告诉用户（job_failed），接着做下一件；出错时连告诉用户都做不到（比如数据库断了）就往上抛，
+    心跳循环带着整个入口退出，launchd 重新拉起来。做完写一条 audit.beat（这一次的结果），返回它。"""
+    if not force and not in_window(app.s, now):
+        return None
+    t0 = time.monotonic()
+    out = {"trigger": "command" if force else "timer", "at": now.isoformat(),
+           "followups": {"due": 0, "sent": 0, "done": 0, "skipped": 0, "errors": 0},
+           "health": {"told": [], "known_today": [], "watching": []},
+           "checklist": {"items": 0, "checked": 0, "told": 0, "error": None}, "left": None, "took_ms": None}
 
     def followup() -> None:
+        f = out["followups"]
         for rid in followups.due(app, now):
+            f["due"] += 1
             if left(app, now) <= 0:
-                return
+                continue                             # 名额用完：留到下一个允许的时段
             try:
-                out["sent"] += followups.handle(app, rid, now) == "sent"
+                f[followups.handle(app, rid, now)] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
+                f["errors"] += 1
                 return                               # 连不上：这次的都不处理了，留到下次
             except Exception as e:  # noqa: BLE001 —— 这一条出错告诉用户，别的接着处理
+                f["errors"] += 1
                 app.job_error("followup", "处理到点的跟进", e)
 
     def health() -> None:
-        problems = app.health.run(app, now)
-        out["problems"] = len(problems)
+        problems, watching = app.health.run(app, now)
+        h = out["health"]
+        h["watching"] = watching
         for key, text in problems:
-            app.failed(key, text)
+            (h["told"] if app.failed(key, text) else h["known_today"]).append({"problem": key, "text": text})
 
     def check_list() -> None:
         try:
-            checklist(app, now)
+            checklist(app, now, out["checklist"])
         except ChecklistError as e:
             log.warning("检查清单写错了，这次没看")
+            out["checklist"]["error"] = str(e)
             app.failed("checklist", f"检查清单写错了，这次没看：{e}。改 {app.s.checklist}。")
 
     for name, label, part, needs_model in (("followup", "处理到点的跟进", followup, True),
@@ -313,5 +333,11 @@ def beat(app, now: datetime) -> None:
             part()
         except Exception as e:  # noqa: BLE001 —— 告诉用户，接着做下一件
             app.job_error(name, label, e)
-    log.info("心跳：发了 %d 条跟进，系统问题 %d 个，今天还能说 %d 条，用了 %.1f 秒", out["sent"], out["problems"],
-             left(app, now), time.monotonic() - t0)
+    out.update(left=left(app, now), took_ms=round((time.monotonic() - t0) * 1000))
+    app.write([ledger.record(AUDIT_BEAT, beat_id or f"timer-{ledger.now_ms()}", out, int(now.timestamp() * 1000))])
+    f = out["followups"]
+    log.info("心跳（%s）：跟进到点 %d 条、发了 %d 条、悄悄完成 %d 条；系统问题新说了 %d 个；清单看了 %d 条、说了 %d 条；"
+             "今天还能说 %d 条；用了 %.1f 秒", "手工" if force else "定时", f["due"], f["sent"], f["done"],
+             len(out["health"]["told"]), out["checklist"]["checked"], out["checklist"]["told"], out["left"],
+             time.monotonic() - t0)
+    return out

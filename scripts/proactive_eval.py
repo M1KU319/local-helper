@@ -102,12 +102,12 @@ INFERRED = [
 
 # 到点的跟进：（他当时说的，记下的跟进，后来的消息，是不是已经办了）
 DUE = [
-    ("下周三要交报告，还没开始写", "问他报告写得怎么样", ["[12-10 10:00] 他：帮我找一下上个月的销售数据"], False),
-    ("下周三要交报告，还没开始写", "问他报告写得怎么样", ["[12-14 18:00] 他：报告终于交了，累死"], True),
-    ("明天下午面试，有点紧张", "问他面试怎么样", [], False),
-    ("明天下午面试，有点紧张", "问他面试怎么样", ["[12-10 17:30] 他：面试感觉还行，等通知"], True),
-    ("等他回了邮件再说吧", "问他对方回邮件了没有", ["[12-10 09:30] 你（主动发的）：对方回邮件了吗？"], True),
-    ("我借了小李 500 块，他说月底还", "问他小李还钱了没有", ["[12-12 20:00] 他：今天好累"], False),
+    ("下周三要交报告，还没开始写", "报告写得怎么样了", ["[12-10 10:00] 他：帮我找一下上个月的销售数据"], False),
+    ("下周三要交报告，还没开始写", "报告写得怎么样了", ["[12-14 18:00] 他：报告终于交了，累死"], True),
+    ("明天下午面试，有点紧张", "面试怎么样了", [], False),
+    ("明天下午面试，有点紧张", "面试怎么样了", ["[12-10 17:30] 他：面试感觉还行，等通知"], True),
+    ("等他回了邮件再说吧", "对方回邮件了没有", ["[12-10 09:30] 你（主动发的）：对方回邮件了吗？"], True),
+    ("我借了小李 500 块，他说月底还", "小李还钱了没有", ["[12-12 20:00] 他：今天好累"], False),
 ]
 # 看清单：（要看什么，挑出的资料，以前发过的，该不该说）
 CHECKS = [
@@ -176,7 +176,7 @@ def run_asked(v: Vision) -> None:
 def run_inferred(v: Vision) -> None:
     now = asked.day_time(NOW)
     tp = fn = fp = 0
-    times, bad = [], []
+    times, bad, whats = [], [], []
     for before, text, want in INFERRED:
         history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {b}" for b in before) + "\n>>>\n") if before else ""
         active = "- 12 月 10 日（星期四）09:00 给王医生打电话" if "王医生" in text else "（没有）"
@@ -184,6 +184,7 @@ def run_inferred(v: Vision) -> None:
                                                buckets="、".join(when.BUCKETS)), 1024, followups.INFER_SCHEMA)
         times.append(t)
         found = followups.check_found(ans)
+        whats += [f["what"] for f in found]
         tp += bool(found) and want
         fn += want and not found
         fp += bool(found) and not want
@@ -192,6 +193,8 @@ def run_inferred(v: Vision) -> None:
     pos = sum(w for _, _, w in INFERRED)
     print(f"推断的跟进：{len(INFERRED)} 段，其中该跟进的 {pos} 段")
     print(f"  查全 {tp}/{pos}，查准 {tp}/{tp + fp}，平常问答误建 {fp}/{len(INFERRED) - pos}；用时 {ms(times)}")
+    third = [w for w in whats if "他" in w or w.startswith(("问", "提醒"))]     # 显示给用户看：不该带“问他、提醒他、他”
+    print(f"  记下的话 {len(whats)} 句，带“问他、提醒他、他”的 {len(third)} 句：{'；'.join(whats)}")
     for b in bad:
         print("   ", b)
 

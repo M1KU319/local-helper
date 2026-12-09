@@ -219,12 +219,12 @@ def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int =
 def test_inferred_followup_is_silent_then_checked(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
-    lh.local.answers[INFERRED] = {"followups": [{"what": "问他报告交了没有", "when": "明天上午"}]}
+    lh.local.answers[INFERRED] = {"followups": [{"what": "报告交了没有", "when": "明天上午"}]}
     lh.cloud.answers.append(["加油。"])
     conv = uid()
     follow(c.send(conv, uid(), "下周三要交报告，还没开始写"))
     r = lh.wait(lambda: [x for x in reminders(env) if x["origin"] == "inferred"])[0]
-    assert (r["text"], r["turn"], r["conversation_id"], r["status"]) == ("问他报告交了没有", 1, conv, "active")
+    assert (r["text"], r["turn"], r["conversation_id"], r["status"]) == ("报告交了没有", 1, conv, "active")
     assert "下周三要交报告" in lh.local.asked(INFERRED)[-1]
     time.sleep(0.3)
     assert lh.apns.got == [] and proactive(env) == []               # 建的时候不发消息、不推送
@@ -241,7 +241,7 @@ def test_inferred_followup_is_silent_then_checked(lh, env):
     assert proactive(env) == [] and lh.apns.got == []
     assert env.scalar("SELECT payload->>'decision' FROM records WHERE kind = 'audit.followup'") == "done"
     # 另一条没办：发一条（reason followup，带 reminder_id），推送用模型写的摘要
-    rid = inferred(env, "问他面试怎么样", due - timedelta(hours=1), conv)
+    rid = inferred(env, "面试怎么样了", due - timedelta(hours=1), conv)
     lh.local.answers[FOLLOWUP] = {"done": False, "message": "昨天的面试怎么样？", "alert": "面试怎么样"}
     lh.beat(due.replace(hour=10, minute=30))
     (m,) = proactive(env, "followup")
@@ -276,7 +276,9 @@ def test_health_problems_are_told_once_a_day(lh, env):
     lh.app.started = start
     lh.down = {"local-helper.api"}
     lh.beat(start)
-    assert proactive(env, "job_failed") == []                        # 拿不准的（常驻任务不在跑）要连着两次
+    assert proactive(env, "job_failed") == []                        # 拿不准的（常驻任务不在跑）要连着 25 分钟以上
+    lh.beat(start + timedelta(minutes=5))                            # 中间手工跑一次也不提前说
+    assert proactive(env, "job_failed") == []
     lh.beat(start + timedelta(minutes=30))
     (m,) = proactive(env, "job_failed")
     assert m["problem"] == "service:local-helper.api" and "launchctl print" in m["text"]
@@ -310,9 +312,44 @@ def test_stuck_projector_is_told(lh, env):
     with env.pool.connection() as conn:
         conn.execute("INSERT INTO projections (name, version, cursor_seq) VALUES ('fake', 1, 0)")
     lh.beat(t)
-    assert proactive(env, "job_failed") == []
-    lh.beat(t + timedelta(minutes=30))                               # 位置两次心跳都没动，后面还有记录
+    lh.beat(t + timedelta(minutes=5))
+    assert proactive(env, "job_failed") == []                        # 5 分钟没动不算卡住
+    lh.beat(t + timedelta(minutes=30))                               # 后面还有记录，位置 30 分钟没动
     assert [x["problem"] for x in proactive(env, "job_failed")] == ["projector:fake"]
+    beats = env.scalar("SELECT json_agg(payload ORDER BY seq) FROM records WHERE kind = 'audit.beat'")
+    assert [b["trigger"] for b in beats] == ["timer"] * 3 and beats[-1]["health"]["told"][0]["problem"] == "projector:fake"
+
+
+def test_beat_command(lh, env, tmp_path):
+    """local-helper secretary beat：让入口马上跑一次（时段外也跑，名额照算），打出这一次的结果。"""
+    import io
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.now = local(2027, 3, 4, 23)                                    # 时段外
+    lh.app.started = lh.now - timedelta(hours=1)
+    inferred(env, "面试怎么样了", lh.now - timedelta(minutes=5))
+    inferred(env, "报告交了没有", lh.now - timedelta(minutes=6))
+    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n"))
+    lh.local.answers[CHECK] = {"tell": True, "message": "快递到驿站了。", "alert": "快递到了"}
+    lh.down = {"local-helper.api"}
+    out = io.StringIO()
+    assert cli.beat(env.pool, wait=30, out=out) == 0
+    text = out.getvalue()
+    assert "到点的跟进：2 条；发了 2 条，悄悄完成 0 条。" in text
+    assert "系统检查，看到了、连着 25 分钟都在才说：service:local-helper.api" in text
+    assert "检查清单：共 1 条，这次到了该看的 1 条，说了 1 条。" in text and "今天还能说 0 条" in text
+    assert len(proactive(env, "followup")) == 2 and len(proactive(env, "heartbeat")) == 1
+    b = env.scalar("SELECT payload FROM records WHERE kind = 'audit.beat'")
+    assert b["trigger"] == "command" and b["left"] == 0
+    # 名额用完：再到点的留到明天，清单不看了
+    inferred(env, "小李还钱了没有", lh.now - timedelta(minutes=1))
+    out = io.StringIO()
+    cli.beat(env.pool, wait=30, out=out)
+    assert "到点的跟进：1 条；发了 0 条，悄悄完成 0 条，名额不够留到明天 1 条。" in out.getvalue()
+    # 入口没在跑：等不到结果
+    lh.stop()
+    out = io.StringIO()
+    assert cli.beat(env.pool, wait=1, out=out) == 1 and "入口在跑吗" in out.getvalue()
 
 
 # ───────────── 心跳：检查清单 ─────────────
