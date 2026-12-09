@@ -4,12 +4,25 @@ import Foundation
 public enum SecretaryError: Error, Sendable, Hashable {
     /// 里面的接口回的错（第 3.5 节）：HTTP 状态 + 代号 + 中文说明。`turn_running` 带轮次。
     case api(status: Int, code: String, detail: String, turn: Int?)
-    /// 外层 `400 #ohttp-key`：Mac 的旧钥匙作废了。外层错误可能是假的，只提示，不删钥匙。
+    /// 还没配对，或者本机的配对信息没了。
+    case notPaired
+    /// 配对请求被外层 401 拒了：Mac 上没有可用的配对码（过期、用过）。
+    case noPairCode
+    // 外层错误（1.7）谁都能伪造：只提示，不删钥匙、不重新配对、不自动重发。
+    /// 外层 `400 #date`：这台设备的时间和 Mac 差太多。
+    case clockSkew
+    /// 外层 `400 #ohttp-key`：Mac 的这把钥匙已删。
     case needsRepair
-    /// 外层 `401`：设备不认、已吊销、签名不对。同上，只提示。
+    /// 外层 `400`，没有正文：格式不对或解不开。
+    case undecryptable
+    /// 外层 `401`：设备不认、已吊销、签名不对、重放。
     case rejected
-    /// 外层 `502/503/504/52x/530`：Cloudflare 连不上家里的 Mac。
+    /// 外层 `404`、`413`、`415`：App 的 bug。
+    case appBug(status: Int)
+    /// 外层 `502/503/504/52x/530` 和其他：Cloudflare 连不上家里的 Mac（或者拦了）。
     case macUnreachable
+    /// 回答里有一块解不开：整条作废。
+    case badResponse
     /// 手机自己没网。
     case offline
     /// 回答流没收到最后一块就断了。
@@ -22,9 +35,15 @@ public enum SecretaryError: Error, Sendable, Hashable {
     public var message: String {
         switch self {
         case .api(_, _, let detail, _): detail
+        case .notPaired: "还没和 Mac 配对。"
+        case .noPairCode: "Mac 上没有可用的配对码（过期或用过了）。在 Mac 上重新运行 local-helper secretary pair。"
+        case .clockSkew: "这台设备的时间不对，请在系统设置里打开“自动设置”。"
         case .needsRepair: "Mac 换了钥匙，需要重新配对。"
+        case .undecryptable: "Mac 解不开这个请求。"
         case .rejected: "被 Mac 拒了，这台设备可能已被吊销。"
+        case .appBug(let status): "App 出错了（外层 \(status)）。"
         case .macUnreachable: "连不上家里的 Mac，稍后再试。"
+        case .badResponse: "Mac 的回答解不开，这条作废了。"
         case .offline: "没有网络。"
         case .incomplete: "连接断了，回答还在 Mac 上继续，之后会同步过来。"
         case .badInvite(let why): why

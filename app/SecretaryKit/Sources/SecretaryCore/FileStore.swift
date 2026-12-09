@@ -1,9 +1,7 @@
 import Foundation
 
-/// 本机的两个文件：`cache.json`（对话缓存）和 `device.json`（配对、通知开关）。
-/// 目录标成不进 iCloud 备份（接口第 8 节）。
-///
-/// 真实现接上后，配对信息和钥匙改放钥匙串，`device.json` 只剩通知开关。
+/// 本机的两个文件：`cache.json`（对话缓存）和 `device.json`（这台设备的开关）。
+/// 目录标成不进 iCloud 备份（接口第 8 节）。配对信息和钥匙不在这里，在客户端自己的存处（钥匙串）。
 public struct FileStore: Sendable {
     public let directory: URL
 
@@ -51,13 +49,12 @@ public struct FileStore: Sendable {
     }
 }
 
-/// 这台设备自己的状态。
+/// 这台设备自己的开关。
 public struct DeviceState: Codable, Sendable, Hashable {
-    public var pairing: Pairing?
-    public var notifications = true
+    /// 通知：打开时才申请权限、登记推送令牌（iPhone）或弹本机通知（Mac）。
+    public var notifications = false
 
-    public init(pairing: Pairing? = nil, notifications: Bool = true) {
-        self.pairing = pairing
+    public init(notifications: Bool = false) {
         self.notifications = notifications
     }
 }

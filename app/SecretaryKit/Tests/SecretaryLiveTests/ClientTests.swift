@@ -1,0 +1,205 @@
+import CryptoKit
+import Foundation
+import Testing
+import SecretaryCore
+@testable import SecretaryLive
+
+let mac = DeviceInfo(name: "测试 Mac", platform: .macos, appVersion: "1.0 (1)", osVersion: "macOS 27.2")
+let phone = DeviceInfo(name: "测试 iPhone", platform: .ios, appVersion: "1.0 (1)", osVersion: "iOS 27.2")
+
+func collect(_ stream: AsyncThrowingStream<TurnEvent, any Error>) async throws -> [TurnEvent] {
+    var out: [TurnEvent] = []
+    for try await e in stream { out.append(e) }
+    return out
+}
+
+/// 对着假入口（同一套加密，库的服务端那一半）把每个接口走一遍。
+struct ClientTests {
+    let gateway = MockGateway()
+    let store = MemoryCredentialStore()
+
+    func client() throws -> LiveSecretaryClient {
+        // 测试里不碰 Secure Enclave。
+        try LiveSecretaryClient(store: store, endpoint: .local, session: MockURLProtocol.session,
+                                newSigningKey: { .software(P256.Signing.PrivateKey()) })
+    }
+
+    func paired(_ device: DeviceInfo = mac) async throws -> LiveSecretaryClient {
+        let c = try client()
+        _ = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: device)
+        return c
+    }
+
+    @Test func pairStoresEverything() async throws {
+        let c = try client()
+        await #expect(throws: SecretaryError.notPaired) { try await c.sync(after: "0", limit: 10, wait: 0) }
+        let pairing = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: phone)
+        #expect(pairing.deviceID.wholeMatch(of: /dev_[0-9a-f]{16}/) != nil)
+        let identity = try #require(try store.load())
+        #expect(identity.credentials.deviceID == pairing.deviceID)
+        #expect(identity.credentials.ohttpKeys == gateway.keyConfigs)
+        #expect(identity.credentials.pushKeys.first?.k == 1)
+        #expect(abs(identity.credentials.clockOffsetMs) < 1000)
+        // iPhone 带推送公钥，后台记下的签名公钥就是本机这把。
+        let pushPub = gateway.with { $0.pushPubs[pairing.deviceID] }
+        #expect(pushPub == identity.pushKey?.publicKey.x963Representation.base64EncodedString())
+        #expect(gateway.with { $0.devices[pairing.deviceID]?.x963Representation } == identity.signingKey.publicKey.x963Representation)
+        // 外层头照文档写。
+        let h = gateway.with { $0.headers[0] }
+        #expect(h["user-agent"] == "lh" && h["accept-language"] == "en" && h["accept-encoding"] == "identity")
+        #expect(h["signature-input"]!.contains(#"keyid="pair""#))
+        // 配对码只能用一次：Mac 上没有可用的码了，外层 401（1.6 第 3 步）。
+        await #expect(throws: SecretaryError.noPairCode) {
+            _ = try await client().pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: mac)
+        }
+        // 还有别的码时，码不对是里面的 403 bad_code。
+        gateway.with { $0.codes = ["aaaa-bbbb-cccc"] }
+        await #expect(throws: SecretaryError.api(status: 403, code: "bad_code", detail: "配对码不对、过期、用过或作废。", turn: nil)) {
+            _ = try await client().pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: mac)
+        }
+    }
+
+    @Test func macPairsWithoutPushKey() async throws {
+        let c = try await paired(mac)
+        let id = try #require(try store.load()).credentials.deviceID
+        #expect(gateway.with { $0.pushPubs[id] } == .some(nil))
+        #expect(try store.load()?.pushKey == nil)
+        _ = c
+    }
+
+    @Test func everyEndpoint() async throws {
+        let c = try await paired()
+
+        let hello = try await c.hello(mac)
+        #expect(hello.protocols == [1] && hello.serverVersion == "mock")
+
+        let page = try await c.sync(after: "0", limit: 200, wait: 0)
+        #expect(page.cursor == "2" && page.items.map(\.seq) == [1, 2] && !page.more)
+        #expect(page.freshness["mac:gateway"]! == nil)
+        await #expect(throws: SecretaryError.api(status: 409, code: "cursor_reset", detail: "游标比服务器最新的还大。", turn: nil)) {
+            try await c.sync(after: "9", limit: 200, wait: 0)
+        }
+
+        let events = try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好")))
+        #expect(events.compactMap(\.n) == Array(0...6))
+        #expect(events.contains(TurnEvent(n: nil, kind: .ping)))
+        guard case .done(let done) = events.last?.kind else { Issue.record("\(events)"); return }
+        #expect(done.message.text == "你好，世界。" && done.outgoing.messages[0].content == "<人物1> 你好")
+
+        let rest = try await collect(c.events(in: "c1", turn: 1, after: 4))
+        #expect(rest.compactMap(\.n) == [5, 6])
+        let envelope = gateway.with { $0.envelopes.last! }
+        #expect(envelope["path"] as? String == "/v1/conversations/c1/turns/1/events")
+        #expect((envelope["body"] as? [String: Any])?["after"] as? Int == 4)
+
+        await #expect(throws: SecretaryError.api(status: 409, code: "turn_running", detail: "这个对话正在回答。", turn: 2)) {
+            try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q2", text: "busy")))
+        }
+
+        try await c.cancel(in: "c1", turn: 1)
+        let detail = try await c.detail(in: "c1", turn: 1)
+        #expect(detail.record.outgoing == nil && detail.record.cloudCalled == false && detail.record.errorCode == "local_model")
+
+        #expect(try await c.update(reminder: "r1", .done).status == .done)
+        let later = try await c.update(reminder: "r1", .due(500))
+        #expect(later.dueMs == 500 && later.firedMs == nil)
+
+        try await c.registerPush(token: "abcd", env: "sandbox")
+        let id = try #require(try store.load()).credentials.deviceID
+        #expect(gateway.with { $0.pushTokens[id] } == ["token": "abcd", "env": "sandbox"])
+
+        await #expect(throws: SecretaryError.api(status: 404, code: "not_found", detail: "没有这个接口。", turn: nil)) {
+            try await c.update(reminder: "a/b", .done)
+        }
+    }
+
+    @Test func helloSetsTheClockOffsetAndNewKeys() async throws {
+        let c = try await paired()
+        // Mac 的钟快了 45 秒：hello 记下时差。
+        gateway.with { $0.clockSkewMs = 45_000 }
+        _ = try await c.hello(mac)
+        let offset = try #require(try store.load()).credentials.clockOffsetMs
+        #expect(abs(offset - 45_000) < 2_000)
+        // 再快到 90 秒：不带时差就超过 60 秒，带着就只差 45 秒。
+        gateway.with { $0.clockSkewMs = 90_000 }
+        _ = try await c.sync(after: "0", limit: 10, wait: 0)
+
+        // Mac 换了钥匙：hello 拿到新的列表，之后用新的第一把。
+        gateway.rotate()
+        _ = try await c.hello(mac)
+        #expect(try store.load()?.credentials.ohttpKeys == gateway.keyConfigs)
+        _ = try await c.sync(after: "0", limit: 10, wait: 0)
+        #expect(gateway.with { $0.usedKeyIDs.suffix(2) } == [1, 2])
+    }
+
+    @Test func outerErrors() async throws {
+        let c = try await paired()
+        let cases: [(Int, Data?, SecretaryError)] = [
+            (401, nil, .rejected),
+            (400, Data(#"{"type":"https://iana.org/assignments/http-problem-types#date"}"#.utf8), .clockSkew),
+            (400, Data(#"{"type":"https://iana.org/assignments/http-problem-types#ohttp-key"}"#.utf8), .needsRepair),
+            (400, nil, .undecryptable),
+            (415, nil, .appBug(status: 415)),
+            (503, nil, .macUnreachable),
+            (530, nil, .macUnreachable),
+            (403, Data("<html>".utf8), .macUnreachable),
+        ]
+        for (status, body, expected) in cases {
+            gateway.with { $0.forcedOuter = (status, body) }
+            await #expect(throws: expected) { try await c.sync(after: "0", limit: 10, wait: 0) }
+        }
+        // 外层错误不删钥匙。
+        #expect(try store.load() != nil)
+    }
+
+    @Test func clockTooFarOffIsReported() async throws {
+        let c = try await paired()
+        gateway.with { $0.clockSkewMs = 120_000 }
+        await #expect(throws: SecretaryError.clockSkew) { try await c.sync(after: "0", limit: 10, wait: 0) }
+    }
+
+    @Test func tamperedOrCutResponses() async throws {
+        let c = try await paired()
+        gateway.with { $0.tamper = .swapChunks }
+        await #expect(throws: SecretaryError.badResponse) {
+            try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好")))
+        }
+        gateway.with { $0.tamper = .dropFinal }
+        var seen: [TurnEvent] = []
+        await #expect(throws: SecretaryError.incomplete) {
+            for try await e in c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好")) { seen.append(e) }
+        }
+        // 已收到的照样交出来。
+        #expect(seen.last.map { if case .done = $0.kind { true } else { false } } == true)
+    }
+
+    @Test func forgetDeletesTheKeys() async throws {
+        let c = try await paired()
+        try await c.forget()
+        #expect(try store.load() == nil)
+        await #expect(throws: SecretaryError.notPaired) { try await c.hello(mac) }
+    }
+
+    @Test func badInvites() async throws {
+        let c = try client()
+        let line = gateway.invite(ohttpKeys: Data([1, 2, 3]))
+        await #expect(throws: SecretaryError.badInvite("配对内容里 Mac 的钥匙格式不对。")) {
+            try await c.pair(PairInvite(line: line, nowMs: Clock.nowMs), as: mac)
+        }
+    }
+
+    /// App 的界面状态接上真的客户端：配对、同步、问一句、答案落进缓存。
+    @Test @MainActor func appModelOnTheLiveClient() async throws {
+        let model = try AppModel(client: client(), device: mac, store: nil, pairing: nil)
+        try await model.pair(line: gateway.invite())
+        model.setActive(false)
+        #expect(model.isPaired)
+        try await model.syncOnce(wait: 0)
+        #expect(model.conversations.map(\.id) == ["c1"])
+        model.send("你好", in: "c1")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.live["c1"] != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.messages(in: "c1").last(where: { $0.role == .assistant })?.text == "你好，世界。")
+        #expect(model.cache.turn(TurnKey(conversationID: "c1", turn: 1))?.status == .done)
+    }
+}

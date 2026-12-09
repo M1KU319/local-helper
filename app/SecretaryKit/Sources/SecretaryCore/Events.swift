@@ -114,13 +114,15 @@ public enum TurnErrorText {
         }
     }
 
-    /// 一轮失败时，`Turn.error` 的说法。
-    public static func turnError(_ error: String?) -> String {
-        switch error {
-        case "cancelled": "已停止"
-        case "interrupted": "Mac 上的入口中途重启了，这一轮没答完"
-        case let e?: e
-        case nil: "没有说原因"
+    /// 一轮失败时怎么说：哪一头出的错（`error_code`）加上总账里那句（`error`）。
+    public static func turnError(_ turn: Turn) -> String {
+        switch (turn.errorCode, turn.error) {
+        case (_, "cancelled"?), ("cancelled"?, _): "已停止"
+        case (_, "interrupted"?), ("interrupted"?, _): "Mac 上的入口中途重启了，这一轮没答完"
+        case let (code?, error?): "\(label(code))：\(error)"
+        case let (nil, error?): error
+        case let (code?, nil): label(code)
+        case (nil, nil): "没有说原因"
         }
     }
 }

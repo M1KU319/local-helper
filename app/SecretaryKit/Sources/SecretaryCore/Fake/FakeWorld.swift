@@ -112,28 +112,33 @@ struct FakeWorld: Sendable {
 
     mutating func markSent(_ key: TurnKey, question: Message, script: FakeScript) {
         put(Turn(conversationID: key.conversationID, turn: key.turn, questionMessageID: question.id, answerMessageID: nil,
-                 status: .sent, error: nil, startedMs: question.createdMs, endedMs: nil, model: FakeScript.model),
+                 status: .sent, error: nil, cloudCalled: true, startedMs: question.createdMs, endedMs: nil,
+                 model: FakeScript.model),
             record: script.record(status: "sent"))
     }
 
     mutating func answer(_ key: TurnKey, question: Message, script: FakeScript, now: Int) -> (Turn, Message) {
         let answerID = key.id
         let t = Turn(conversationID: key.conversationID, turn: key.turn, questionMessageID: question.id,
-                     answerMessageID: answerID, status: .done, error: nil, startedMs: question.createdMs,
-                     endedMs: now, model: FakeScript.model)
+                     answerMessageID: answerID, status: .done, error: nil, cloudCalled: true,
+                     startedMs: question.createdMs, endedMs: now, model: FakeScript.model)
         let a = Message(id: answerID, conversationID: key.conversationID, seq: nil, role: .assistant, proactive: false,
                         text: script.answer, createdMs: now, deviceID: nil, turn: key.turn)
         return finish(t, answer: a, record: script.record(status: "done"))
     }
 
-    mutating func fail(_ key: TurnKey, question: Message, script: FakeScript, error: String, now: Int) -> Turn {
+    /// 失败：`code` 是哪一头（`local_model` / `cloud` / `internal` / `cancelled`），`error` 是那句原文。
+    mutating func fail(_ key: TurnKey, question: Message, script: FakeScript, code: String, error: String, now: Int) -> Turn {
+        // 还没有 sent 版：换代号之前就停了，没有发到云端。
+        let cloudCalled = turns[key.id] != nil
         let t = Turn(conversationID: key.conversationID, turn: key.turn, questionMessageID: question.id,
-                     answerMessageID: nil, status: .failed, error: error, startedMs: question.createdMs,
-                     endedMs: now, model: FakeScript.model)
+                     answerMessageID: nil, status: .failed, error: error, errorCode: code, cloudCalled: cloudCalled,
+                     startedMs: question.createdMs, endedMs: now, model: FakeScript.model)
         var record = script.record(status: "failed")
         record.error = error
-        if turns[key.id] == nil {
-            // 换代号之前就失败了：没有发到云端。
+        record.errorCode = code
+        record.cloudCalled = cloudCalled
+        if !cloudCalled {
             record.outgoing = nil
             record.codes = []
         }
@@ -178,13 +183,14 @@ struct FakeWorld: Sendable {
         w.put(Conversation(id: c, title: "上次带团子打疫苗是哪天？", createdMs: now - 3 * hour))
         let q = w.put(Message(id: "msg-vaccine", conversationID: c, seq: nil, role: .user, proactive: false,
                               text: "上次带团子打疫苗是哪天？", createdMs: now - 3 * hour, deviceID: phone, turn: 1))
-        _ = w.fail(TurnKey(conversationID: c, turn: 1), question: q, script: .reply(to: q.text),
+        _ = w.fail(TurnKey(conversationID: c, turn: 1), question: q, script: .reply(to: q.text), code: "local_model",
                    error: "本地模型没有响应：连接超时（30 秒）", now: now - 3 * hour + 31_000)
         w.put(Reminder(id: "rem-vaccine", conversationID: c, text: "带团子去宠物医院打第二针疫苗",
                        dueMs: now + 3 * day + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour))
 
         w.put(Message(id: "msg-proactive-trip", conversationID: b, seq: nil, role: .assistant, proactive: true,
-                      text: FakeScript.proactiveTrip, createdMs: now - 50 * min, deviceID: nil, turn: nil))
+                      text: FakeScript.proactiveTrip, createdMs: now - 50 * min, deviceID: nil, turn: nil,
+                      reason: "reminder", reminderID: train.id))
         train.firedMs = now - 50 * min
         w.put(train)
         return w

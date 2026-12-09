@@ -1,0 +1,364 @@
+import CryptoKit
+import Foundation
+import SecretaryCore
+
+/// 真的客户端：每个请求装进 JSON 信封（1.5），加密成一块给 Mac 的网关公钥（1.3），用设备钥匙签名（1.2），
+/// `POST` 到入口；回答一块块解开（1.4），按行交出来。
+public actor LiveSecretaryClient: SecretaryClient {
+    /// 连哪个地址。
+    public enum Endpoint: Sendable {
+        /// 配对内容里的 `url`（经 Cloudflare）。
+        case remote
+        /// 配对内容里的 `local`（`http://127.0.0.1:8091/lh`）。
+        case local
+
+        /// iPhone 真机连外面的地址；Mac、命令行、模拟器（就在这台 Mac 上）连本机。
+        public static var thisDevice: Endpoint {
+            #if os(macOS) || targetEnvironment(simulator)
+            .local
+            #else
+            .remote
+            #endif
+        }
+    }
+
+    let store: any CredentialStore
+    let endpoint: Endpoint
+    let session: URLSession
+    let newSigningKey: @Sendable () throws -> SigningKey
+    private var identity: Identity?
+
+    /// `newSigningKey`：配对时怎么生成签名钥匙。默认真机和 Mac 用 Secure Enclave、模拟器用软件钥匙；测试传软件钥匙。
+    public init(store: any CredentialStore, endpoint: Endpoint = .thisDevice, session: URLSession = LiveSecretaryClient.session(),
+                newSigningKey: @escaping @Sendable () throws -> SigningKey = SigningKey.generate) throws {
+        self.store = store
+        self.endpoint = endpoint
+        self.session = session
+        self.newSigningKey = newSigningKey
+        identity = try store.load()
+    }
+
+    /// 不存缓存、不存 cookie；两次收到数据之间最多等 90 秒（长轮询 50 秒、流里每 15 秒一个 ping）。
+    public static func session(configuration: URLSessionConfiguration = .ephemeral) -> URLSession {
+        configuration.timeoutIntervalForRequest = 90
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        return URLSession(configuration: configuration)
+    }
+
+    // MARK: - 配对、hello
+
+    public func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing {
+        guard let keys = Data(base64Encoded: invite.ohttpKeys), let configs = try? KeyConfig.parseList(keys) else {
+            throw SecretaryError.badInvite("配对内容里 Mac 的钥匙格式不对。")
+        }
+        let signing = try newSigningKey()
+        let push: P256.KeyAgreement.PrivateKey? = device.platform == .ios ? P256.KeyAgreement.PrivateKey() : nil
+        let body = PairBody(code: invite.code, name: device.name, platform: device.platform.rawValue,
+                            signPub: signing.publicKey.x963Representation.base64EncodedString(),
+                            pushPub: push?.publicKey.x963Representation.base64EncodedString(),
+                            appVersion: device.appVersion, osVersion: device.osVersion)
+        let target = URL(string: endpoint == .local ? invite.local : invite.url)!
+        let sent = Clock.nowMs
+        let result: PairResult
+        do {
+            result = try await call(Self.prepare(Envelope(method: "POST", path: "/v1/pair", body: body), keyID: "pair",
+                                                 signing: signing, gateway: configs[0], target: target, offsetMs: 0))
+        } catch SecretaryError.rejected {
+            // 配对请求的外层 401：没有可用的配对码（1.6 第 3 步）。
+            throw SecretaryError.noPairCode
+        }
+        let credentials = Credentials(deviceID: result.deviceID, url: invite.url, local: invite.local, ohttpKeys: keys,
+                                      pushKeys: invite.pushKeys,
+                                      clockOffsetMs: Self.offset(server: result.serverTimeMs, sent: sent, received: Clock.nowMs),
+                                      pairedMs: Clock.nowMs)
+        let identity = Identity(credentials: credentials, signingKey: signing, pushKey: push)
+        try store.save(identity)
+        self.identity = identity
+        return credentials.pairing
+    }
+
+    public func hello(_ device: DeviceInfo) async throws -> Hello {
+        var identity = try paired()
+        let sent = Clock.nowMs
+        let hello: Hello = try await call("POST", "/v1/hello",
+                                          HelloBody(appVersion: device.appVersion, osVersion: device.osVersion))
+        identity.credentials.clockOffsetMs = Self.offset(server: hello.serverTimeMs, sent: sent, received: Clock.nowMs)
+        // 回答是用现有钥匙的会话加密的，可信：钥匙和存的不同就整张换掉；格式不对就不换。
+        if let keys = hello.ohttpKeys.flatMap({ Data(base64Encoded: $0) }), keys != identity.credentials.ohttpKeys,
+           (try? KeyConfig.parseList(keys)) != nil {
+            identity.credentials.ohttpKeys = keys
+        }
+        if let push = hello.pushKeys, !push.isEmpty,
+           push.allSatisfy({ Data(base64Encoded: $0.pub).flatMap { try? P256.KeyAgreement.PublicKey(x963Representation: $0) } != nil }) {
+            identity.credentials.pushKeys = push
+        }
+        try store.save(identity)
+        self.identity = identity
+        return hello
+    }
+
+    public func forget() async throws {
+        try store.delete()
+        identity = nil
+    }
+
+    // MARK: - 接口
+
+    public func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage {
+        try await call("GET", "/v1/sync", SyncBody(after: cursor, limit: limit, wait: wait))
+    }
+
+    public nonisolated func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> {
+        stream("POST", "/v1/messages", request)
+    }
+
+    public nonisolated func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> {
+        stream("GET", "/v1/conversations/\(conversationID)/turns/\(turn)/events", EventsBody(after: n ?? -1))
+    }
+
+    public func cancel(in conversationID: String, turn: Int) async throws {
+        let _: JSONValue = try await call("POST", "/v1/conversations/\(conversationID)/turns/\(turn)/cancel", Empty())
+    }
+
+    public func detail(in conversationID: String, turn: Int) async throws -> TurnDetail {
+        try await call("GET", "/v1/conversations/\(conversationID)/turns/\(turn)", Empty())
+    }
+
+    public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
+        let result: ReminderResult = try await call("PATCH", "/v1/reminders/\(id)", patch)
+        return result.reminder
+    }
+
+    public func registerPush(token: String, env: String) async throws {
+        let _: JSONValue = try await call("PUT", "/v1/push-token", PushTokenBody(token: token, env: env))
+    }
+
+    // MARK: - 一个请求
+
+    private func paired() throws -> Identity {
+        guard let identity else { throw SecretaryError.notPaired }
+        return identity
+    }
+
+    private func prepare(_ method: String, _ path: String, _ body: some Encodable) throws -> Prepared {
+        let identity = try paired()
+        let c = identity.credentials
+        return try Self.prepare(Envelope(method: method, path: path, body: body), keyID: c.deviceID,
+                                signing: identity.signingKey, gateway: try KeyConfig.parseList(c.ohttpKeys)[0],
+                                target: URL(string: endpoint == .local ? c.local : c.url)!, offsetMs: c.clockOffsetMs)
+    }
+
+    private func call<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable) async throws -> T {
+        try await call(prepare(method, path, body))
+    }
+
+    private nonisolated func stream(_ method: String, _ path: String, _ body: some Encodable & Sendable) -> AsyncThrowingStream<TurnEvent, any Error> {
+        AsyncThrowingStream<TurnEvent, any Error> { continuation in
+            let task = Task {
+                do {
+                    let prepared = try await self.prepare(method, path, body)
+                    for try await line in Self.lines(prepared, session: self.session) {
+                        continuation.yield(try JSONDecoder().decode(TurnEvent.self, from: line))
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// 发出去之前的一切：信封补齐、加密、签名。
+    struct Prepared: Sendable {
+        var request: URLRequest
+        var sealed: SealedRequest
+        var headers: SignedHeaders
+        var envelope: Envelope
+    }
+
+    static func prepare(_ envelope: Envelope, keyID: String, signing: SigningKey, gateway: KeyConfig, target: URL,
+                        offsetMs: Int) throws -> Prepared {
+        let sealed = try SealedRequest.seal(envelope.plaintext, to: gateway)
+        let created = Int((Double(Clock.nowMs + offsetMs) / 1000).rounded(.down))
+        let headers = try SignedHeaders.make(body: sealed.body, keyID: keyID, created: created, key: signing)
+        var request = URLRequest(url: target)
+        request.httpMethod = "POST"
+        request.httpBody = sealed.body
+        // 显式写这几个头，盖掉 URLSession 自动加的（App 名、系统版本、系统语言）。
+        for (name, value) in [("Content-Type", Wire.requestContentType), ("User-Agent", "lh"), ("Accept", "*/*"),
+                              ("Accept-Language", "en"), ("Accept-Encoding", "identity"),
+                              ("Content-Digest", headers.contentDigest), ("Signature-Input", headers.signatureInput),
+                              ("Signature", headers.signature)] {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return Prepared(request: request, sealed: sealed, headers: headers, envelope: envelope)
+    }
+
+    /// 普通接口：状态行之后的那一行是回答对象。
+    private func call<T: Decodable>(_ prepared: Prepared) async throws -> T {
+        var value: T?
+        for try await line in Self.lines(prepared, session: session) where value == nil {
+            value = try JSONDecoder().decode(T.self, from: line)
+        }
+        guard let value else { throw SecretaryError.incomplete }
+        return value
+    }
+
+    /// 发出请求，把回答一块块解开，按 `\n` 切成行。第一行是状态：200/201 就交出后面的行；
+    /// 不是就把下一行的错误对象（3.5）抛出去。
+    static func lines(_ prepared: Prepared, session: URLSession) -> AsyncThrowingStream<Data, any Error> {
+        AsyncThrowingStream<Data, any Error> { continuation in
+            let task = Task {
+                do {
+                    let (bytes, response) = try await session.bytes(for: prepared.request)
+                    try await checkOuter(response as! HTTPURLResponse, bytes: bytes)
+                    var reader = ResponseReader(bytes.makeAsyncIterator())
+                    var opener = ResponseOpener(sender: prepared.sealed.sender, nonce: try await reader.nonce())
+                    var splitter = LineSplitter()
+                    var status: Int?
+                    var finished = false
+                    while let (ciphertext, final) = try await reader.nextChunk() {
+                        for line in splitter.feed(try opener.open(ciphertext, final: final)) {
+                            guard let s = status else {
+                                status = try JSONDecoder().decode(StatusLine.self, from: line).status
+                                continue
+                            }
+                            guard s == 200 || s == 201 else {
+                                let e = try JSONDecoder().decode(ErrorLine.self, from: line)
+                                throw SecretaryError.api(status: s, code: e.error, detail: e.detail, turn: e.turn)
+                            }
+                            continuation.yield(line)
+                        }
+                        finished = final
+                    }
+                    guard finished else { throw SecretaryError.incomplete }
+                    continuation.finish()
+                } catch let error as URLError {
+                    continuation.finish(throwing: mapped(error))
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// 连不上的说法：手机没网，还是连不上家里的 Mac。
+    static func mapped(_ error: URLError) -> any Error {
+        switch error.code {
+        case .notConnectedToInternet: SecretaryError.offline
+        case .cancelled: CancellationError()
+        default: SecretaryError.macUnreachable
+        }
+    }
+
+    /// 外层状态（1.7）。外层错误谁都能伪造：只报出来，不删钥匙、不重新配对、不重发。
+    static func checkOuter(_ response: HTTPURLResponse, bytes: URLSession.AsyncBytes) async throws {
+        switch response.statusCode {
+        case 200:
+            return
+        case 400:
+            var body = Data()
+            for try await b in bytes where body.count < 4096 { body.append(b) }
+            let type = (try? JSONDecoder().decode(Problem.self, from: body))?.type ?? ""
+            if type.hasSuffix("#date") { throw SecretaryError.clockSkew }
+            if type.hasSuffix("#ohttp-key") { throw SecretaryError.needsRepair }
+            throw SecretaryError.undecryptable
+        case 401:
+            throw SecretaryError.rejected
+        case 404, 413, 415:
+            throw SecretaryError.appBug(status: response.statusCode)
+        default:
+            throw SecretaryError.macUnreachable
+        }
+    }
+
+    /// 时差 = Mac 的时间 − 发出和收到的中点。
+    static func offset(server: Int, sent: Int, received: Int) -> Int {
+        server - (sent + received) / 2
+    }
+}
+
+// MARK: - 请求和回答里的小对象
+
+struct Empty: Codable, Sendable {}
+
+struct PairBody: Encodable, Sendable {
+    var code, name, platform, signPub: String
+    var pushPub: String?
+    var appVersion, osVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case code, name, platform
+        case signPub = "sign_pub"
+        case pushPub = "push_pub"
+        case appVersion = "app_version"
+        case osVersion = "os_version"
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(code, forKey: .code)
+        try c.encode(name, forKey: .name)
+        try c.encode(platform, forKey: .platform)
+        try c.encode(signPub, forKey: .signPub)
+        try c.encode(pushPub, forKey: .pushPub)   // Mac 版写 null
+        try c.encode(appVersion, forKey: .appVersion)
+        try c.encode(osVersion, forKey: .osVersion)
+    }
+}
+
+struct PairResult: Decodable {
+    var deviceID: String
+    var serverTimeMs: Int
+    var `protocol`: Int
+
+    enum CodingKeys: String, CodingKey {
+        case `protocol`
+        case deviceID = "device_id"
+        case serverTimeMs = "server_time_ms"
+    }
+}
+
+struct HelloBody: Encodable, Sendable {
+    var appVersion, osVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case appVersion = "app_version"
+        case osVersion = "os_version"
+    }
+}
+
+struct SyncBody: Encodable, Sendable {
+    var after: String
+    var limit, wait: Int
+}
+
+struct EventsBody: Encodable, Sendable {
+    var after: Int
+}
+
+struct PushTokenBody: Encodable, Sendable {
+    var token, env: String
+}
+
+struct ReminderResult: Decodable {
+    var reminder: Reminder
+}
+
+struct StatusLine: Decodable {
+    var status: Int
+}
+
+struct ErrorLine: Decodable {
+    var error: String
+    var detail: String
+    var turn: Int?
+}
+
+struct Problem: Decodable {
+    var type: String
+}

@@ -81,7 +81,7 @@ public actor FakeSecretaryClient: SecretaryClient {
     public func postProactive(in conversationID: String, text: String) -> Message {
         world.put(Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
                           role: .assistant, proactive: true, text: text, createdMs: Clock.nowMs,
-                          deviceID: nil, turn: nil))
+                          deviceID: nil, turn: nil, reason: "followup"))
     }
 
     // MARK: - 接口
@@ -177,6 +177,10 @@ public actor FakeSecretaryClient: SecretaryClient {
         pushToken = token
     }
 
+    public func forget() async throws {
+        current = nil
+    }
+
     // MARK: - 一轮在后台怎么跑
 
     private func accept(_ request: SendRequest, _ continuation: AsyncThrowingStream<TurnEvent, any Error>.Continuation) {
@@ -226,8 +230,7 @@ public actor FakeSecretaryClient: SecretaryClient {
                     continuation.yield(TurnEvent(n: 1, kind: .done(TurnDone(turn: t, message: a, outgoing: o,
                                                                             tookMs: r.tookMs ?? [:]))))
                 } else if t.status == .failed {
-                    let code = ["cancelled", "interrupted"].contains(t.error) ? t.error! : "internal"
-                    continuation.yield(TurnEvent(n: 1, kind: .error(code: code, detail: t.error ?? "")))
+                    continuation.yield(TurnEvent(n: 1, kind: .error(code: t.errorCode ?? "internal", detail: t.error ?? "")))
                 }
             }
             continuation.finish()
@@ -257,7 +260,8 @@ public actor FakeSecretaryClient: SecretaryClient {
                 }
             }
             if run.cancelRequested {
-                let t = world.fail(key, question: run.question, script: run.script, error: "cancelled", now: Clock.nowMs)
+                let t = world.fail(key, question: run.question, script: run.script, code: "cancelled", error: "cancelled",
+                                   now: Clock.nowMs)
                 end(run, .error(code: "cancelled", detail: "你停止了这一轮。"), turn: t)
                 return
             }
@@ -275,7 +279,8 @@ public actor FakeSecretaryClient: SecretaryClient {
                 end(run, .done(TurnDone(turn: t, message: answer, outgoing: run.script.outgoing,
                                         tookMs: FakeScript.took)), turn: t)
             case .fail(let code, let detail):
-                let t = world.fail(key, question: run.question, script: run.script, error: detail, now: Clock.nowMs)
+                let t = world.fail(key, question: run.question, script: run.script, code: code, error: detail,
+                                   now: Clock.nowMs)
                 end(run, .error(code: code, detail: detail), turn: t)
             }
         }

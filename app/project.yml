@@ -1,5 +1,5 @@
 # 秘书 App 的 Xcode 工程。生成：xcodegen generate（工程文件不进 git）。
-# 界面和逻辑都在 SecretaryKit 里；这里只有 iPhone 和 Mac 两个很薄的入口。
+# 界面和逻辑都在 SecretaryKit 里；这里只有 iPhone、通知扩展、Mac 三个很薄的入口。
 name: Secretary
 options:
   developmentLanguage: zh-Hans
@@ -34,6 +34,7 @@ targets:
         product: SecretaryCore
       - package: SecretaryKit
         product: SecretaryUI
+      - target: Secretary-NotificationService
     settings:
       base:
         PRODUCT_NAME: Secretary
@@ -43,7 +44,29 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSCameraUsageDescription: 扫描 Mac 上显示的配对二维码。
+        # 真机：共享钥匙串组的名字、推送和钥匙串组的 entitlements（要 Team）。
+        # 模拟器：连本机 127.0.0.1 的网络安全设置，不带 entitlements。
+        "INFOPLIST_FILE[sdk=iphoneos*]": Config/iOS.plist
+        "INFOPLIST_FILE[sdk=iphonesimulator*]": Config/iOS-Simulator.plist
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Config/iOS.entitlements
     scheme: {}
+  Secretary-NotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Secretary/NotificationService
+    dependencies:
+      - package: SecretaryKit
+        product: SecretaryLive
+    settings:
+      base:
+        PRODUCT_NAME: SecretaryNotificationService
+        PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID).notifications
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_FILE: Config/NotificationService.plist
+        INFOPLIST_KEY_CFBundleDisplayName: 秘书通知
+        SKIP_INSTALL: YES
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Config/NotificationService.entitlements
   Secretary-macOS:
     type: application
     platform: macOS
@@ -59,6 +82,7 @@ targets:
         PRODUCT_NAME: Secretary
         PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID)
         CODE_SIGN_IDENTITY: "-"
-        CODE_SIGN_ENTITLEMENTS: Secretary/macOS/Secretary.entitlements
+        CODE_SIGN_ENTITLEMENTS: Config/macOS.entitlements
+        INFOPLIST_FILE: Config/macOS.plist
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
     scheme: {}

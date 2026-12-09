@@ -1,0 +1,162 @@
+import Foundation
+import SecretaryCore
+import SecretaryLive
+
+// 命令行里的秘书客户端：和 App 用同一套 LiveSecretaryClient（加密、签名、钥匙）。
+// 签名钥匙在这台 Mac 的 Secure Enclave 里；配对信息存在一个 600 权限的文件里（命令行没有钥匙串的权限）。
+
+let usage = """
+    用法：secretary-cli [--state 文件] [--remote] 命令 …
+
+      pair '<配对那一行>'                 配对（local-helper secretary pair 打出来的那一行 JSON）
+      hello                               报版本、对时间、更新 Mac 的公钥
+      sync [--after 游标] [--wait 秒] [--limit 条]
+                                          取同步条目，一条一行；默认从 0 取全部
+      send [--conversation 编号] 文字…     发一条消息，边收边打出事件；不给编号就开新对话
+      events 对话编号 轮次 [--after 事件号] 接着收这一轮
+      cancel 对话编号 轮次                停止这一轮
+      turn 对话编号 轮次                  这一轮的留底：发给云端的原文、代号对照
+      reminder 提醒编号 done|cancel|due 毫秒
+                                          标完成、取消、推迟到某个时刻
+      forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
+
+      --state   默认 ~/Library/Application Support/SecretaryCLI/state.json
+      --remote  连配对内容里的 url（经 Cloudflare），默认连 local（127.0.0.1:8091）
+    """
+
+var args = Array(CommandLine.arguments.dropFirst())
+
+@MainActor
+func option(_ name: String) -> String? {
+    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+    let value = args[i + 1]
+    args.removeSubrange(i...(i + 1))
+    return value
+}
+
+@MainActor
+func flag(_ name: String) -> Bool {
+    guard let i = args.firstIndex(of: name) else { return false }
+    args.remove(at: i)
+    return true
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(1)
+}
+
+let statePath = option("--state").map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+    ?? URL.applicationSupportDirectory.appending(path: "SecretaryCLI/state.json")
+let remote = flag("--remote")
+guard let command = args.first else { fail(usage) }
+args.removeFirst()
+
+let v = ProcessInfo.processInfo.operatingSystemVersion
+let device = DeviceInfo(name: "命令行（\(Host.current().localizedName ?? "Mac")）", platform: .macos,
+                        appVersion: "cli 0.1", osVersion: "macOS \(v.majorVersion).\(v.minorVersion)")
+let client = try LiveSecretaryClient(store: FileCredentialStore(url: statePath), endpoint: remote ? .remote : .local)
+
+func show(_ event: TurnEvent) {
+    let n = event.n.map { "\($0) " } ?? ""
+    switch event.kind {
+    case .accepted(let turn, let message, let conversation):
+        print("[\(n)accepted] 第 \(turn) 轮，对话 \(message.conversationID)" + (conversation == nil ? "" : "（新建）"))
+    case .stage(let stage, _):
+        print("[\(n)stage] \(stage.label)…")
+    case .delta(let text):
+        print(text, terminator: "")
+        fflush(stdout)
+    case .done(let done):
+        print("\n[\(n)done] 第 \(done.turn.turn) 轮，用时 \(done.tookMs["total"].map { "\($0) 毫秒" } ?? "—")，型号 \(done.outgoing.model)")
+        print("--- 全文（以 done 为准）---\n\(done.message.text)")
+    case .error(let code, let detail):
+        print("\n[\(n)error] \(TurnErrorText.label(code))（\(code)）：\(detail)")
+    case .ping:
+        break
+    case .unknown(let type):
+        print("[\(n)\(type)] 不认识，跳过")
+    }
+}
+
+func item(_ item: SyncItem) -> String {
+    switch item {
+    case .conversation(let s, let c): "\(s) conversation \(c.id) 「\(c.title)」"
+    case .message(let s, let m):
+        "\(s) message \(m.id) \(m.role.rawValue)\(m.proactive ? "（主动，\(m.reason ?? "")）" : "")"
+            + (m.turn.map { " 第\($0)轮" } ?? "") + "：\(m.text.prefix(60))"
+    case .turn(let s, let t):
+        "\(s) turn \(t.conversationID)/\(t.turn) \(t.status.rawValue)" + (t.errorCode.map { " \($0)：\(t.error ?? "")" } ?? "")
+    case .reminder(let s, let r): "\(s) reminder \(r.id) \(r.status.rawValue) 到点 \(r.dueMs)：\(r.text)"
+    case .unknown(let s, let type): "\(s) \(type)（不认识，跳过）"
+    }
+}
+
+do {
+    switch command {
+    case "pair":
+        guard let line = args.first else { fail(usage) }
+        let pairing = try await client.pair(PairInvite(line: line, nowMs: Clock.nowMs), as: device)
+        print("配好了：\(pairing.deviceID)，连 \(remote ? pairing.url : pairing.local)，存在 \(statePath.path)")
+    case "hello":
+        let hello = try await client.hello(device)
+        print("设备 \(hello.deviceID)，协议 \(hello.protocols)，后台 \(hello.serverVersion)，Mac 时间 \(hello.serverTimeMs)")
+    case "sync":
+        var cursor = option("--after") ?? "0"
+        let wait = Int(option("--wait") ?? "0")!
+        let limit = Int(option("--limit") ?? "200")!
+        var more = true
+        while more {
+            let page = try await client.sync(after: cursor, limit: limit, wait: wait)
+            page.items.forEach { print(item($0)) }
+            cursor = page.cursor
+            more = page.more
+        }
+        print("游标 \(cursor)")
+    case "send":
+        let conversation = option("--conversation") ?? UUID().uuidString.lowercased()
+        let text = args.joined(separator: " ")
+        guard !text.isEmpty else { fail(usage) }
+        for try await event in client.send(SendRequest(conversationID: conversation,
+                                                       messageID: UUID().uuidString.lowercased(), text: text)) {
+            show(event)
+        }
+    case "events":
+        let after = option("--after").map { Int($0)! }
+        guard args.count == 2, let turn = Int(args[1]) else { fail(usage) }
+        for try await event in client.events(in: args[0], turn: turn, after: after) {
+            show(event)
+        }
+    case "cancel":
+        guard args.count == 2, let turn = Int(args[1]) else { fail(usage) }
+        try await client.cancel(in: args[0], turn: turn)
+        print("停了")
+    case "turn":
+        guard args.count == 2, let turn = Int(args[1]) else { fail(usage) }
+        let d = try await client.detail(in: args[0], turn: turn)
+        print("第 \(d.turn.turn) 轮，\(d.turn.status.rawValue)，发到云端：\(d.record.cloudCalled.map { $0 ? "是" : "否" } ?? "—")")
+        if let o = d.record.outgoing {
+            for line in o.messages { print("--- \(line.role) ---\n\(line.content)") }
+        } else {
+            print("没有发到云端")
+        }
+        for c in d.record.codes ?? [] { print("\(c.code) = \(c.value)（\(c.category)）") }
+    case "reminder":
+        guard args.count >= 2 else { fail(usage) }
+        let patch: ReminderPatch = switch args[1] {
+        case "done": .done
+        case "cancel": .cancelled
+        case "due": .due(Int(args[2])!)
+        default: fail(usage)
+        }
+        let r = try await client.update(reminder: args[0], patch)
+        print("\(r.id) \(r.status.rawValue) 到点 \(r.dueMs)：\(r.text)")
+    case "forget":
+        try await client.forget()
+        print("删掉了 \(statePath.path)")
+    default:
+        fail(usage)
+    }
+} catch {
+    fail(SecretaryError.message(error))
+}

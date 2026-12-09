@@ -80,6 +80,7 @@ struct PairingView: View {
         Task {
             do {
                 try await model.pair(line: text)
+                try await SystemHooks.afterPairing(model)
             } catch {
                 failure = SecretaryError.message(error)
             }

@@ -29,12 +29,17 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     /// 你的消息是发它的那台设备；秘书的消息为 nil。
     public var deviceID: String?
     public var turn: Int?
+    /// 主动消息为什么发：`reminder` / `followup` / `heartbeat` / `job_failed`；不是主动消息为 nil。
+    public var reason: String?
+    /// 提醒到点发的那条，连着这个提醒。
+    public var reminderID: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, role, proactive, text, turn
+        case id, seq, role, proactive, text, turn, reason
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
         case deviceID = "device_id"
+        case reminderID = "reminder_id"
     }
 }
 
@@ -49,6 +54,10 @@ public struct Turn: Codable, Sendable, Hashable {
     public var status: Status
     /// 失败的原因：秘书网关记进总账的那句；停止是 `cancelled`，入口重启是 `interrupted`。
     public var error: String?
+    /// 失败时哪一头出的错：`local_model` / `cloud` / `internal` / `cancelled` / `interrupted`。
+    public var errorCode: String?
+    /// 这一轮有没有发到云端。
+    public var cloudCalled: Bool?
     public var startedMs: Int
     public var endedMs: Int?
     public var model: String?
@@ -60,6 +69,8 @@ public struct Turn: Codable, Sendable, Hashable {
         case conversationID = "conversation_id"
         case questionMessageID = "question_message_id"
         case answerMessageID = "answer_message_id"
+        case errorCode = "error_code"
+        case cloudCalled = "cloud_called"
         case startedMs = "started_ms"
         case endedMs = "ended_ms"
     }
@@ -159,11 +170,16 @@ public struct TurnRecord: Codable, Sendable, Hashable {
     public var tookMs: [String: Int]?
     public var usage: JSONValue?
     public var error: String?
+    public var errorCode: String?
+    /// 没发到云端的轮次为 false，这时 `outgoing` 是 nil。
+    public var cloudCalled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case status, question, answer, outgoing, codes, caught, usage, error
         case answerRaw = "answer_raw"
         case tookMs = "took_ms"
+        case errorCode = "error_code"
+        case cloudCalled = "cloud_called"
     }
 }
 
@@ -218,7 +234,7 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
     }
 }
 
-/// 配对好以后本机记下的。钥匙不在这里：真实现放钥匙串和 Secure Enclave。
+/// 配对好以后界面要知道的。钥匙和其余的在客户端自己存（钥匙串、Secure Enclave）。
 public struct Pairing: Codable, Sendable, Hashable {
     public var deviceID: String
     /// 从外面连的地址（iPhone 用）。
@@ -235,13 +251,19 @@ public struct Pairing: Codable, Sendable, Hashable {
     }
 }
 
+/// Mac 的一把推送发件公钥：编号 `k`，`pub` 是 P-256 未压缩点（65 字节）的 base64。
+public struct PushKey: Codable, Sendable, Hashable {
+    public var k: Int
+    public var pub: String
+
+    public init(k: Int, pub: String) {
+        self.k = k
+        self.pub = pub
+    }
+}
+
 /// 二维码里那一行 JSON（接口第 2.1 节）。
 public struct PairInvite: Codable, Sendable, Hashable {
-    public struct PushKey: Codable, Sendable, Hashable {
-        public var k: Int
-        public var pub: String
-    }
-
     public var lhPair: Int
     public var url: String
     public var local: String
@@ -282,12 +304,17 @@ public struct Hello: Codable, Sendable, Hashable {
     public var protocols: [Int]
     public var serverVersion: String
     public var serverTimeMs: Int
+    /// Mac 现在在用的网关公钥（`application/ohttp-keys` 的 base64）和推送发件公钥。和存的不同就换。
+    public var ohttpKeys: String?
+    public var pushKeys: [PushKey]?
 
     enum CodingKeys: String, CodingKey {
         case protocols
         case deviceID = "device_id"
         case serverVersion = "server_version"
         case serverTimeMs = "server_time_ms"
+        case ohttpKeys = "ohttp_keys"
+        case pushKeys = "push_keys"
     }
 }
 
@@ -339,6 +366,12 @@ public struct SendRequest: Codable, Sendable, Hashable {
     public var conversationID: String
     public var messageID: String
     public var text: String
+
+    public init(conversationID: String, messageID: String, text: String) {
+        self.conversationID = conversationID
+        self.messageID = messageID
+        self.text = text
+    }
 
     enum CodingKeys: String, CodingKey {
         case text

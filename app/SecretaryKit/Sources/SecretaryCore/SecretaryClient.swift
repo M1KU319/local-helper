@@ -2,8 +2,8 @@ import Foundation
 
 /// App 和秘书后台之间的全部来往（docs/秘书接口.md 第 2、3 节）。界面和本地逻辑只依赖它。
 ///
-/// 现在有一个实现：`FakeSecretaryClient`（按脚本吐事件）。真的实现以后接：
-/// 外层 `POST /lh`、OHTTP 分块加密、设备签名、钥匙串都藏在实现里面，这里看不到。
+/// 两个实现：`LiveSecretaryClient`（SecretaryLive：外层 `POST /lh`、分块 OHTTP、设备签名、钥匙串都在它里面）
+/// 和 `FakeSecretaryClient`（按脚本吐事件，测试和演示用）。
 public protocol SecretaryClient: Sendable {
     /// `POST /v1/pair`。真实现在这里生成 Secure Enclave 钥匙，配好后把钥匙和 `device_id` 存进钥匙串。
     func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing
@@ -34,4 +34,7 @@ public protocol SecretaryClient: Sendable {
 
     /// `PUT /v1/push-token`：每次拿到推送令牌都登记一次，新的替掉旧的。只有 iPhone 调。
     func registerPush(token: String, env: String) async throws
+
+    /// 在这台设备上忘掉配对：删掉本机的钥匙和配对信息（不发请求；吊销在 Mac 上做）。
+    func forget() async throws
 }

@@ -122,7 +122,7 @@ struct FailureRow: View {
             Image(systemName: stopped ? "stop.circle" : "exclamationmark.triangle.fill")
             VStack(alignment: .leading, spacing: 2) {
                 Text(stopped ? "已停止" : "没答出来").fontWeight(.semibold)
-                if !stopped { Text(TurnErrorText.turnError(turn.error)) }
+                if !stopped { Text(TurnErrorText.turnError(turn)) }
             }
             Spacer()
             Button("看这一轮", action: showDetail)
@@ -160,22 +160,49 @@ struct AnswerCard: View {
     }
 }
 
-/// 秘书主动发来的：橙色的边，标着“秘书主动发来”。
+/// 秘书主动发来的：橙色的边，标着“秘书主动发来”。提醒到点发的那条连着提醒，可以直接标完成。
 struct ProactiveCard: View {
+    @Environment(AppModel.self) private var model
     let message: Message
+    @State private var failure: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("秘书主动发来", systemImage: "bell.badge.fill")
+            Label(message.reason == "reminder" ? "提醒到点了" : "秘书主动发来", systemImage: "bell.badge.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.orange)
             MarkdownText(text: message.text)
-            Text(Fmt.short(message.createdMs)).font(.caption2).foregroundStyle(.tertiary)
+            HStack {
+                if let id = message.reminderID, let reminder = model.cache.reminders[id] {
+                    if reminder.status == .active {
+                        Button("标完成") { complete(reminder) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else {
+                        Label(reminder.status == .done ? "已完成" : "已取消", systemImage: "checkmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Text(Fmt.short(message.createdMs)).font(.caption2).foregroundStyle(.tertiary)
+            }
         }
+        .errorAlert($failure)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.orange.opacity(0.45)))
+    }
+
+    private func complete(_ reminder: Reminder) {
+        Task {
+            do {
+                try await model.complete(reminder)
+            } catch {
+                failure = SecretaryError.message(error)
+            }
+        }
     }
 }
 

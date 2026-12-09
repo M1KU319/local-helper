@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SecretaryCore
+import SecretaryLive
 
 /// 界面在哪一页。
 @MainActor
@@ -42,34 +43,51 @@ public final class Router {
 public struct Launched {
     public let model: AppModel
     public let router: Router
+    public let notifications: NotificationRouter
     let screen: String?
-    let fake: FakeSecretaryClient
+    let fake: FakeSecretaryClient?
 }
 
-/// 第一阶段只有假后台（`FakeSecretaryClient`），带演示数据，第一次打开就当已配好对。
+/// 默认连真的后台（`LiveSecretaryClient`，配对信息和钥匙在钥匙串里）。
 ///
-/// 启动参数（截图、演示用）：
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings`：直接进某一页；
-///   给了它就先删掉本机缓存，从头开始。
-/// - `-LHFresh YES`：删掉本机缓存，从头开始。
-/// - `-LHOffline YES`：假后台连不上（看离线时的样子）。
+/// 启动参数：
+/// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings`：
+///   假后台，直接进某一页，先删掉演示的缓存（截图用）。
+/// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
+/// - `-LHOffline YES`：假后台连不上。
+/// - `-LHPairLine '<配对那一行>'`：真后台，还没配对就拿这一行配对。只用于测试（模拟器扫不了码）。
+/// - `-LHAsk '问题'`：真后台，同步完开一个新对话问这一句（测试用）。
 @MainActor
 public enum Launch {
     public static func make() -> Launched {
         let defaults = UserDefaults.standard
         let screen = defaults.string(forKey: "LHScreen")
         let device = DeviceInfo.thisDevice
-        let store = try! FileStore.standard()
+        let router = Router()
+        let notifications = NotificationRouter(router: router)
+        notifications.install()
+
+        guard screen != nil || defaults.bool(forKey: "LHDemo") else {
+            let credentials = KeychainCredentialStore.forThisApp()
+            let pairing = try! credentials.load()?.credentials.pairing
+            let client = try! LiveSecretaryClient(store: credentials)
+            let model = try! AppModel(client: client, device: device, store: try! FileStore.standard(), pairing: pairing)
+            #if os(macOS)
+            model.onArrival = { message, title in
+                if model.notifications { SystemHooks.announce(message, conversationTitle: title) }
+            }
+            #endif
+            return Launched(model: model, router: router, notifications: notifications, screen: nil, fake: nil)
+        }
+
+        let store = try! FileStore(directory: URL.applicationSupportDirectory.appending(path: "Secretary-demo"))
         if screen != nil || defaults.bool(forKey: "LHFresh") {
             try! store.reset()
         }
-        var state = try! store.loadDevice()
-        if state.pairing == nil, screen != "pairing" {
-            state.pairing = Pairing(deviceID: device.platform == .ios ? "dev_3fa109bc77de0a1b" : "dev_5b2e8d14c9a07f36",
-                                    url: "https://s.example.org/lh", local: "http://127.0.0.1:8091/lh",
-                                    pairedMs: Clock.nowMs)
-            try! store.save(state)
-        }
+        let pairing = screen == "pairing" ? nil
+            : Pairing(deviceID: device.platform == .ios ? "dev_3fa109bc77de0a1b" : "dev_5b2e8d14c9a07f36",
+                      url: "https://s.example.org/lh", local: "http://127.0.0.1:8091/lh", pairedMs: Clock.nowMs)
         var options = FakeSecretaryClient.Options()
         options.offline = defaults.bool(forKey: "LHOffline")
         switch screen {
@@ -77,19 +95,36 @@ public enum Launch {
         case "streaming": options.holdAfter = 30   // 停在回答到一半
         default: break
         }
-        let fake = FakeSecretaryClient.demo(device: device, deviceID: state.pairing?.deviceID, options: options)
-        let model = try! AppModel(client: fake, device: device, store: store)
-        return Launched(model: model, router: Router(), screen: screen, fake: fake)
+        let fake = FakeSecretaryClient.demo(device: device, deviceID: pairing?.deviceID, options: options)
+        let model = try! AppModel(client: fake, device: device, store: store, pairing: pairing)
+        return Launched(model: model, router: router, notifications: notifications, screen: screen ?? "", fake: fake)
     }
 
-    /// 按启动参数把界面摆到那一页。没给参数时：过 40 秒秘书主动发来一条（演示同步）。
+    /// 启动后：按启动参数配对、提问，或者把界面摆到那一页。
     public static func play(_ app: Launched) async {
         let model = app.model, router = app.router
-        guard let screen = app.screen else {
-            try? await app.fake.proactiveLater(after: .seconds(40))
+        guard let fake = app.fake else {
+            await SystemHooks.refreshPushRegistration(model)
+            let defaults = UserDefaults.standard
+            if !model.isPaired, let line = defaults.string(forKey: "LHPairLine") {
+                do {
+                    try await model.pair(line: line)
+                } catch {
+                    print("配对失败：\(SecretaryError.message(error))")
+                    return
+                }
+            }
+            if let question = defaults.string(forKey: "LHAsk") {
+                await synced(model)
+                router.newConversation()
+                model.send(question, in: router.path[0])
+            }
             return
         }
-        switch screen {
+        switch app.screen {
+        case "":
+            // 演示同步：过 40 秒秘书主动发来一条。
+            try? await fake.proactiveLater(after: .seconds(40))
         case "chat":
             router.openConversation(FakeDemo.trip)
         case "failed":
@@ -112,7 +147,7 @@ public enum Launch {
     }
 
     private static func synced(_ model: AppModel) async {
-        while model.cache.cursor == "0" {
+        while model.cache.syncedMs == nil {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }

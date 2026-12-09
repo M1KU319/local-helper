@@ -117,7 +117,8 @@ struct CacheTests {
         try store.save(c)
         #expect(store.loadCache() == c)
 
-        let state = DeviceState(pairing: Pairing(deviceID: "dev_1", url: "u", local: "l", pairedMs: 1), notifications: false)
+        #expect(try store.loadDevice().notifications == false)
+        let state = DeviceState(notifications: true)
         try store.save(state)
         #expect(try store.loadDevice() == state)
 

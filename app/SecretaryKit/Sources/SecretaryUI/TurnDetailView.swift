@@ -51,7 +51,7 @@ struct TurnDetailView: View {
                 Text("下面是这一轮发给云端的全部内容，一字不差。名字、号码在发出前已换成代号；代号对照只在你的 Mac 和这台设备上。")
             }
 
-            if let o = r.outgoing {
+            if let o = r.outgoing, r.cloudCalled != false {
                 Section("发给云端的原文（\(o.messages.count) 条）") {
                     ForEach(Array(o.messages.enumerated()), id: \.offset) { _, line in
                         VStack(alignment: .leading, spacing: 6) {
@@ -63,7 +63,7 @@ struct TurnDetailView: View {
                 }
             } else {
                 Section {
-                    Text("这一轮没有发到云端：在换代号之前就停了。").foregroundStyle(.secondary)
+                    Text("这一轮没有发到云端。").foregroundStyle(.secondary)
                 }
             }
 
@@ -104,7 +104,7 @@ struct TurnDetailView: View {
 
             if d.turn.status == .failed {
                 Section("没答出来") {
-                    Text(verbatim: TurnErrorText.turnError(d.turn.error))
+                    Text(verbatim: TurnErrorText.turnError(d.turn))
                 }
             }
         }

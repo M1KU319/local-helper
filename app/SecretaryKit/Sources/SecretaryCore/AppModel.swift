@@ -44,6 +44,8 @@ public final class AppModel {
     /// 正在看的对话：它的新消息直接算已读，它正在跑的轮次自动接着收。
     public private(set) var openConversationID: String?
 
+    /// 新来的秘书消息（不在正看着的对话里）：Mac 版用它弹本机通知。参数是消息和对话标题。
+    @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
     /// 长轮询等几秒（接口上限 50）。
     @ObservationIgnored public var syncWait = 50
     /// 同步出错后隔多久再连。
@@ -51,14 +53,13 @@ public final class AppModel {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var followers: [UUID: Task<Void, Never>] = [:]
 
-    /// `store` 为 nil 时只在内存里（测试用）。
-    public init(client: any SecretaryClient, device: DeviceInfo, store: FileStore?) throws {
+    /// `pairing` 是客户端存着的配对（没配对为 nil）。`store` 为 nil 时只在内存里（测试用）。
+    public init(client: any SecretaryClient, device: DeviceInfo, store: FileStore?, pairing: Pairing?) throws {
         self.client = client
         self.device = device
         self.store = store
-        let state = try store?.loadDevice() ?? DeviceState()
-        pairing = state.pairing
-        notifications = state.notifications
+        self.pairing = pairing
+        notifications = try store?.loadDevice().notifications ?? false
         cache = store?.loadCache() ?? Cache()
     }
 
@@ -71,22 +72,26 @@ public final class AppModel {
         let invite = try PairInvite(line: line, nowMs: Clock.nowMs)
         pairing = try await client.pair(invite, as: device)
         cache = Cache()
-        saveDevice()
         saveCache()
         setActive(true)
     }
 
-    /// 在这台设备上忘掉配对，回到配对页。吊销设备在 Mac 上做。
-    public func forgetPairing() {
+    /// 在这台设备上忘掉配对（删掉本机的钥匙），回到配对页。吊销设备在 Mac 上做。
+    public func forgetPairing() async throws {
         setActive(false)
         for task in followers.values { task.cancel() }
         followers = [:]
         live = [:]
+        try await client.forget()
         pairing = nil
         cache = Cache()
         connection = .idle
-        saveDevice()
         saveCache()
+    }
+
+    /// iPhone 拿到推送令牌（每次都登记，令牌会变）。`env`：Debug 编译是 `sandbox`，否则 `production`。
+    public func registerPush(token: Data, env: String) async throws {
+        try await client.registerPush(token: token.map { String(format: "%02x", $0) }.joined(), env: env)
     }
 
     public func setNotifications(_ on: Bool) {
@@ -152,6 +157,9 @@ public final class AppModel {
         let fresh = cache.apply(page)
         if let open = openConversationID, fresh.contains(where: { $0.conversationID == open }) {
             cache.markRead(open)
+        }
+        for message in fresh where message.conversationID != openConversationID {
+            announce(message)
         }
         // 同步先带来了这一轮的结局（比如流断了）：不用再边收边显示了。
         for case .turn(_, let t) in page.items where t.status != .sent && live[t.conversationID]?.turn == t.turn {
@@ -293,10 +301,15 @@ public final class AppModel {
             live[conversationID] = l
         case .done(let done):
             // 回答全文以 `done` 里的为准，拼出来的不要了。轮次和回答在总账里是同一个 `seq`。
+            let isNew = cache.messages[conversationID]?.contains { $0.id == done.message.id } != true
             cache.set(done.turn, seq: done.message.seq)
             cache.merge(done.message)
             live[conversationID] = nil
-            if openConversationID == conversationID { cache.markRead(conversationID) }
+            if openConversationID == conversationID {
+                cache.markRead(conversationID)
+            } else if isNew {
+                announce(done.message)
+            }
             saveCache()
         case .error(let code, let detail):
             if let turn = l.turn {
@@ -305,6 +318,7 @@ public final class AppModel {
                 cache.set(Turn(conversationID: conversationID, turn: turn, questionMessageID: question,
                                answerMessageID: nil, status: .failed,
                                error: ["cancelled", "interrupted"].contains(code) ? code : detail,
+                               errorCode: code, cloudCalled: nil,
                                startedMs: started, endedMs: Clock.nowMs, model: nil), seq: nil)
             }
             live[conversationID] = nil
@@ -325,6 +339,10 @@ public final class AppModel {
         } else {
             live[conversationID]?.detached = SecretaryError.message(error)
         }
+    }
+
+    private func announce(_ message: Message) {
+        onArrival?(message, title(of: message.conversationID))
     }
 
     // MARK: - 每一轮的留底
@@ -369,6 +387,6 @@ public final class AppModel {
     }
 
     private func saveDevice() {
-        try! store?.save(DeviceState(pairing: pairing, notifications: notifications))
+        try! store?.save(DeviceState(notifications: notifications))
     }
 }

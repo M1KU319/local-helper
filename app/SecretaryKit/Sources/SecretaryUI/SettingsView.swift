@@ -1,10 +1,15 @@
 import SwiftUI
 import SecretaryCore
+import SecretaryLive
 
 /// 设置：连接状态、数据截至什么时候、通知、这台设备的配对。
 public struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmForget = false
+    @State private var failure: String?
+    #if os(macOS)
+    @State private var launchAtLogin = SystemHooks.LoginItem.isOn
+    #endif
 
     public init() {}
 
@@ -41,12 +46,15 @@ public struct SettingsView: View {
             }
 
             Section {
-                Toggle("通知", isOn: Binding(get: { model.notifications }, set: { model.setNotifications($0) }))
+                Toggle("通知", isOn: Binding(get: { model.notifications }, set: { setNotifications($0) }))
+                #if os(macOS)
+                Toggle("登录时打开", isOn: Binding(get: { launchAtLogin }, set: { setLaunchAtLogin($0) }))
+                #endif
             } footer: {
                 #if os(iOS)
                 Text("秘书主动发消息、回答好了时推送。推送内容在 Mac 上加密，只有一两句摘要。")
                 #else
-                Text("秘书主动发消息、回答好了时，在这台 Mac 上弹通知。")
+                Text("秘书主动发消息、回答好了时，在这台 Mac 上弹通知。登录时打开，提醒才不会漏。")
                 #endif
             }
 
@@ -55,7 +63,8 @@ public struct SettingsView: View {
                 if let p = model.pairing {
                     LabeledContent("设备编号") { Text(verbatim: p.deviceID).monospaced().textSelection(.enabled) }
                     LabeledContent("连的地址") {
-                        Text(verbatim: model.device.platform == .ios ? p.url : p.local).monospaced().textSelection(.enabled)
+                        Text(verbatim: LiveSecretaryClient.Endpoint.thisDevice == .local ? p.local : p.url)
+                            .monospaced().textSelection(.enabled)
                     }
                     LabeledContent("配对时间", value: Fmt.short(p.pairedMs))
                 }
@@ -69,9 +78,39 @@ public struct SettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("设置")
         .confirmationDialog("忘掉这次配对？", isPresented: $confirmForget, titleVisibility: .visible) {
-            Button("忘掉配对，重新扫码", role: .destructive) { model.forgetPairing() }
+            Button("忘掉配对，重新配对", role: .destructive) { run { try await model.forgetPairing() } }
         } message: {
-            Text("本机存的对话会删掉，配好以后从 Mac 重新同步。Mac 上的对话不受影响。")
+            Text("本机的钥匙和存的对话会删掉，配好以后从 Mac 重新同步。Mac 上的对话不受影响。")
+        }
+        .errorAlert($failure)
+    }
+
+    private func setNotifications(_ on: Bool) {
+        if on {
+            run { try await SystemHooks.enableNotifications(model) }
+        } else {
+            SystemHooks.disableNotifications(model)
+        }
+    }
+
+    #if os(macOS)
+    private func setLaunchAtLogin(_ on: Bool) {
+        do {
+            try SystemHooks.LoginItem.set(on)
+        } catch {
+            failure = SecretaryError.message(error)
+        }
+        launchAtLogin = SystemHooks.LoginItem.isOn
+    }
+    #endif
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await action()
+            } catch {
+                failure = SecretaryError.message(error)
+            }
         }
     }
 

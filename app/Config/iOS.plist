@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 真机：推送私钥和 push_keys 放这个共享钥匙串组，通知扩展要读。前缀要签名的 Team 才有。 -->
+	<key>LHSharedKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(LH_BUNDLE_ID).shared</string>
+</dict>
+</plist>
