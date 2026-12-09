@@ -88,7 +88,8 @@ class Clock:
 
 
 class FakeProxy:
-    """照 Windows 上的代理应答。calls 记下除了 /proxy/status 以外的每个调用，聊天按内容记成 describe、hour、day。
+    """照 Windows 上的代理应答。calls 记下除了 /proxy/status 以外的每个调用，聊天按内容记成 describe、hour、day，
+    保持加载的极小请求记成 ping。
     卸载、换默认档和别的路径（/metrics、/slots 会把空闲计时清零）一调就让测试失败。"""
 
     def __init__(self, clock: Clock, loaded: str | None = None, active: str = ABL):
@@ -119,6 +120,13 @@ class FakeProxy:
         if path == "/proxy/wake":
             self.calls.append(f"wake {tier}")
             self.loaded = self.active = tier
+            self.last_use = self.clock()
+        elif path == "/v1/chat/completions" and json.loads(request.content).get("max_tokens") == 1:
+            # 保持加载的极小请求：休眠或加载着别的档时，代理先把请求里的那一档加载上
+            body = json.loads(request.content)
+            assert body["model"] == MODELS[ORIG] and body["chat_template_kwargs"] == {"enable_thinking": False}
+            self.calls.append("ping")
+            self.loaded = self.active = ORIG
             self.last_use = self.clock()
         elif path == "/v1/chat/completions":
             body = json.loads(request.content)
@@ -217,8 +225,8 @@ def test_each_segment_gets_a_description(env):
     assert proxy.calls == []                                     # 投影器本身不调模型
     run(env, d)
 
-    # 已加载原版：直接做，不唤醒、不等整点；等图的那段不做。描述做完接着总结过完的 12 点那一小时
-    assert proxy.calls == ["describe"] * 4 + ["hour"]
+    # 先发一个保持加载的极小请求。已加载原版：直接做，不唤醒、不等整点；等图的那段不做。描述做完接着总结过完的 12 点那一小时
+    assert proxy.calls == ["ping"] + ["describe"] * 4 + ["hour"]
     first, a, b, c = proxy.requests
     assert a["temperature"] == 0.2 and a["response_format"] == {"type": "json_object"}
     assert a["chat_template_kwargs"] == {"enable_thinking": False} and a["model"] == VISION_MODEL
@@ -341,14 +349,18 @@ def test_model_is_used_whenever_there_is_work(env):
         env.w.upload([shot(env, t, app, app, f"{app} {t}", "red") for t, app in frames])
         env.project()
 
-    # 没活：不去问模型
+    # 没活：只发一个保持加载的极小请求（休眠时代理因此把原版加载上），不看状态
     run(env, w)
-    assert proxy.calls == [] and proxy.statuses == 0 and progress(env)["state"]["note"] == "没有要做的"
+    assert proxy.calls == ["ping"] and proxy.statuses == 0 and progress(env)["state"]["note"] == "没有要做的"
+    assert (proxy.loaded, proxy.active) == (ORIG, ORIG)
+    run(env, w)
+    assert proxy.calls == ["ping"]                     # 50 分钟内不再发
+    proxy.loaded, proxy.active = None, ABL             # 下面从休眠开始
 
     # 1. 休眠：一有能描述的段就唤醒原版，不等整点；做完不卸载，默认档就留在原版
     add(("2026-12-08T13:30:00", "Claude"), ("2026-12-08T13:31:00", "Google Chrome"))
     run(env, w)
-    assert proxy.calls == [f"wake {ORIG}", "describe", "describe"]
+    assert proxy.calls[1:] == [f"wake {ORIG}", "describe", "describe"]
     assert (proxy.loaded, proxy.active) == (ORIG, ORIG)
 
     # 2. 代理自己卸载了，又有段能描述：马上再唤醒，不限每小时一次
@@ -356,21 +368,21 @@ def test_model_is_used_whenever_there_is_work(env):
     add(("2026-12-08T13:35:00", "Finder"))
     clock.set("2026-12-08T13:45:00")
     run(env, w)
-    assert proxy.calls[3:] == [f"wake {ORIG}", "describe"]
+    assert proxy.calls[4:] == [f"wake {ORIG}", "describe"]
 
     # 3. 加载着去对齐版（用户在用）：直接切到原版
     proxy.loaded = proxy.active = ABL
     add(("2026-12-08T13:40:00", "Obsidian"))
     clock.set("2026-12-08T13:50:00")
     run(env, w)
-    assert proxy.calls[5:] == [f"wake {ORIG}", "describe"] and proxy.active == ORIG
+    assert proxy.calls[6:] == [f"wake {ORIG}", "describe"] and proxy.active == ORIG
 
     # 4. 别人有请求在跑：照发（只有一个槽，请求自己排队）
     proxy.in_flight = 1
     add(("2026-12-08T13:45:00", "Mail"))
     clock.set("2026-12-08T13:55:00")
     run(env, w)
-    assert proxy.calls[7:] == ["describe"]
+    assert proxy.calls[8:] == ["describe"]
     proxy.in_flight = 0
 
     # 5. 正在换档：等它换完再看；做到一半被别人切走：下一轮切回原版接着做
@@ -378,7 +390,7 @@ def test_model_is_used_whenever_there_is_work(env):
     add(("2026-12-08T13:50:00", "Claude"), ("2026-12-08T13:51:00", "Finder"))
     clock.set("2026-12-08T14:00:00")
     run(env, w)
-    assert proxy.calls[8:] == [] and progress(env)["state"]["note"] == f"等模型：正在换到 {ABL}"
+    assert proxy.calls[9:] == [] and progress(env)["state"]["note"] == f"等模型：正在换到 {ABL}"
     proxy.switching_to = None
 
     def user_switches(p):
@@ -386,12 +398,18 @@ def test_model_is_used_whenever_there_is_work(env):
         p.after_chat = None
     proxy.after_chat = user_switches
     run(env, w)
-    assert proxy.calls[8:] == ["describe", f"wake {ORIG}", "describe"]
+    assert proxy.calls[9:] == ["describe", f"wake {ORIG}", "describe"]
 
     # 6. 小时过完：描述都做完了，接着总结这一小时；还是不卸载
     clock.set("2026-12-08T14:02:01")
     run(env, w)
-    assert proxy.calls[11:] == ["hour"] and proxy.loaded == ORIG
+    assert proxy.calls[12:] == ["hour"] and proxy.loaded == ORIG
     assert progress(env)["progress"] == {"segments": 7, "described": 7, "failed": 0, "waiting_images": 0,
                                          "waiting_model": 0}
     assert progress(env)["state"]["note"] == "没有要做的"
+
+    # 7. 离第一次保持加载满 50 分钟（13:40 → 14:30）：再发一个，代理自己卸载了也就又加载上
+    proxy.loaded = None
+    clock.set("2026-12-08T14:30:00")
+    run(env, w)
+    assert proxy.calls[13:] == ["ping"] and proxy.loaded == ORIG

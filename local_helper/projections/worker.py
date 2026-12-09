@@ -1,7 +1,10 @@
-"""后台活：用 Windows 上的 Qwen 原版档写看图描述、每小时总结、每天总结。
+"""后台活：用 Windows 上的 Qwen 原版档写看图描述、每小时总结、每天总结，并让它一直加载着。
 常驻时单开一个线程（projections.watch），不挡别的投影器；挂在投影器 screen_descriptions 上。
+只在配了 LOCAL_HELPER_VISION_URL 时才有这个线程。
 
-每次 step() 最多做一件事（唤醒模型，或者发一个请求），返回过几秒再来：
+每次 step() 最多做一件事（保持加载、唤醒模型，或者发一个请求），返回过几秒再来：
+  0. 保持加载：一开始和以后每隔 50 分钟发一个极小的请求（vision.ping）。代理空闲 60 分钟就卸载模型，
+     秘书网关要它随时能答（冷启动 65 秒）。
   1. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）。
      没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
   2. 模型（这台模型优先给 local-helper 用，用户 2026-12-08 定的）：
@@ -17,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from psycopg.types.json import Jsonb
@@ -29,6 +32,7 @@ from . import Ctx, Projector, describe, load_state, save_state, screen, summary,
 log = logging.getLogger("local_helper.worker")
 
 POLL = 30.0   # 没活可干时，隔多久再看一次
+KEEP_ALIVE = timedelta(minutes=50)   # 隔多久发一个保持加载的极小请求（代理空闲 60 分钟卸载）
 
 
 def _local(t: datetime) -> datetime:
@@ -49,6 +53,7 @@ class Worker:
         self.after_describe = [n for n in describe.INDEXERS if n in enabled]
         self.after_summary = [n for n in summary.INDEXERS if n in enabled]
         self.note: str | None = None
+        self.pinged: datetime | None = None   # 上一次发保持加载的请求
 
     def _note(self, note: str) -> None:
         if note != self.note:
@@ -59,6 +64,13 @@ class Worker:
 
     def step(self) -> float:
         now = self.clock()
+        if self.pinged is None or now - self.pinged >= KEEP_ALIVE:
+            self._note("保持加载：发一个极小的请求")
+            t0 = time.monotonic()
+            self.vision.ping()
+            log.info("保持加载：极小的请求用了 %.1f 秒", time.monotonic() - t0)
+            self.pinged = now
+            return 0
         with self.pool.connection() as conn:
             segs = describe.todo(conn, now)
             hours, days = ([], []) if segs else summary.due(conn, now)

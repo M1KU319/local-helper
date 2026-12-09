@@ -54,7 +54,8 @@ def env(tmp_path):
         c.execute("CREATE SCHEMA public")
     migrate(DSN)
     embedder = FakeEmbedder()
-    settings = Settings(dsn=DSN, blob_backend="fs", blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"))
+    settings = Settings(dsn=DSN, blob_backend="fs", blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"),
+                        dictionary=str(tmp_path / "词典.md"))
     app = create_app(settings, embedder=embedder)
     # 看图描述、总结的投影器开着；模型只在后台活里调（test_screen_descriptions.py 换成假的模型服务），投影器本身不调
     app.state.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(no_model_calls))

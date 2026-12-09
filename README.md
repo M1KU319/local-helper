@@ -80,6 +80,9 @@ LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
 | `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
 | `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
 | `local-helper revoke 设备编号` | 作废一台设备的全部令牌 |
+| `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来，见 [docs/秘书网关.md](docs/秘书网关.md) |
+| `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
+| `local-helper dict-candidates` | 从屏幕描述里攒词典的候选，写进 `docs/词典.md` 的「待确认」 |
 | `python -m collectors.imap_mail dir 文件夹` | 导入一批 .eml 文件 |
 
 上传协议和各类数据的填法见 [docs/protocol.md](docs/protocol.md)。
@@ -117,12 +120,13 @@ python -m pytest -q
 
 在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
 
-- 42 项测试全部通过。
+- 84 项测试全部通过（2026-12-09）。
 - 接口、投影器用 launchd 常驻。
 - 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把新帧和 Screenpipe 压好的 MP4 段搬进总账，屏幕上出现过的字能搜到，每一帧的图能从 MP4 里取回（`/v1/frames/{seq}/image`）。
 - 看图描述在真跑：每个屏幕片段一条，Windows 上的 Qwen 原版档看截图写；这台模型优先给 local-helper 用，有活就唤醒或切到原版，做完不卸载。上线时 41 段用了 5 分 13 秒（含唤醒 68 秒），见 [docs/screen-capture.md](docs/screen-capture.md)。
 - 每小时、每天的总结：代码和测试做完了（同一台模型、同一个后台线程，按本地时间切，`/v1/summaries`、检索、秘书工具、每天一个日记文件 `docs/总结/YYYY-MM-DD.md`）；正式库上还没跑。
 - 秘书在真跑：Qwen Code 通过 5 个只读工具（`local_helper/mcp_server.py`，登记在 `.mcp.json`）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
+- 秘书网关：代码和测试做完了（本机查资料 → Qwen 挑资料、改写、列实体 → 换成代号、发出前最后一查 → 云端大模型回答 → 边收边换回真名，每一轮留底在总账；`POST /v1/gateway/ask`、`GET /v1/gateway/turns`、`local-helper ask`）。测试里本地模型和云端都是假的；还没实跑：等 Qwen 开机和云端的 key，见 [docs/秘书网关.md](docs/秘书网关.md)。
 - 向量模型：Ollama 0.40.21 + `qwen3-embedding:0.6b`（1024 维）。`embed-check` 小测验 4/4，每秒约 4,700 字，见 [docs/local-embedding.md](docs/local-embedding.md)。
 
 还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：

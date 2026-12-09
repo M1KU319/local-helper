@@ -12,6 +12,7 @@ dependencies = [
   "zstandard",
   "mcp>=2.3",
   "python-dotenv[cli]",
+  "pypinyin",            # 秘书网关发出前最后一查：人名的拼音
 ]
 
 [project.optional-dependencies]

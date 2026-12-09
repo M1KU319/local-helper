@@ -38,6 +38,15 @@ class Settings:
     vision_model: str = ""
     vision_key: str | None = None
 
+    # 云端大模型（秘书网关用，见 docs/秘书网关.md）：OpenAI 格式的聊天接口，换一家只改这三项。
+    # 默认 Gemini（型号 2026-12-09 在 Google 官方型号页核对：最强的是 gemini-4-carbon）。没配 key 时问秘书直接报错。
+    cloud_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    cloud_model: str = "gemini-4-carbon"
+    cloud_key: str | None = None
+
+    # 秘书网关的词典（换代号时先用它），用户用 Obsidian 改；不进 git
+    dictionary: str = "./docs/词典.md"
+
     # 每天的总结写成文件放在这个文件夹（用户用 Obsidian 读 docs/），每天一个 YYYY-MM-DD.md
     diary_dir: str = "./docs/总结"
 
@@ -82,6 +91,10 @@ class Settings:
             vision_url=env("LOCAL_HELPER_VISION_URL") or None,
             vision_model=env("LOCAL_HELPER_VISION_MODEL") or d.vision_model,
             vision_key=env("LOCAL_HELPER_VISION_KEY") or None,
+            cloud_url=env("LOCAL_HELPER_CLOUD_URL") or d.cloud_url,
+            cloud_model=env("LOCAL_HELPER_CLOUD_MODEL") or d.cloud_model,
+            cloud_key=env("LOCAL_HELPER_CLOUD_KEY") or None,
+            dictionary=env("LOCAL_HELPER_DICTIONARY", d.dictionary),
             diary_dir=env("LOCAL_HELPER_DIARY_DIR", d.diary_dir),
             stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
             max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),

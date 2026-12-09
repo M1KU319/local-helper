@@ -10,6 +10,7 @@ from __future__ import annotations
 from . import Projector
 from .describe import ScreenDescriptionsProjector
 from .events import JsonLdEventsProjector
+from .gateway_codes import GatewayCodesProjector
 from .screen import ScreenSegmentsProjector
 from .screen_video import ScreenVideoProjector
 from .search import SearchProjector
@@ -25,5 +26,6 @@ REGISTRY: list[Projector] = [
     ScreenSummariesProjector(),
     SearchProjector(),
     JsonLdEventsProjector(),
+    GatewayCodesProjector(),
     VectorProjector(),
 ]

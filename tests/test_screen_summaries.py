@@ -85,9 +85,9 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     w = worker(env, proxy, clock)
     run(env, w)
 
-    # 同一次唤醒：先描述能描述的段，再总结过完的两个小时，再总结过完的一天（本地 12-08）；不卸载
-    # 01:00 这一小时没过完、里面的段也还在等图：不做。12-09 没过完：不做
-    assert proxy.calls == [f"wake {ORIG}"] + ["describe"] * 4 + ["hour", "hour", "day"]
+    # 先发保持加载的极小请求（代理因此把原版加载上，不用再唤醒）；再描述能描述的段，再总结过完的两个小时，
+    # 再总结过完的一天（本地 12-08）；不卸载。01:00 这一小时没过完、里面的段也还在等图：不做。12-09 没过完：不做
+    assert proxy.calls == ["ping"] + ["describe"] * 4 + ["hour", "hour", "day"]
     hour_23, hour_00, day_8 = proxy.prompts
     assert "这一小时：2026-12-08 23:00–24:00\n" in hour_23
     # 每段一行；没有记录满 5 分钟的空档照实写，不让模型编
@@ -145,19 +145,19 @@ def test_hours_and_days_are_summarized_in_local_time(env):
         "timeline": ["23:10–23:20 改签航班"], "apps": "Claude 2 分钟、Google Chrome 1 分钟"}
     assert tool["summaries"][1]["blocks"] == ["23:10–23:20 改签航班"] and set(tool["freshness"]) == {SCREEN}
 
-    # 01:00 这一小时过完了，可里面的段还没描述（等图）：不做
+    # 01:00 这一小时过完了，可里面的段还没描述（等图）：不做（过了 50 分钟，只再发一个保持加载的请求）
     clock.set("2026-12-08T18:30:00")
     run(env, w)
-    assert len(proxy.calls) == 8 and progress(env)["progress"]["due_hours"] == 0
+    assert proxy.calls[8:] == ["ping"] and progress(env)["progress"]["due_hours"] == 0
 
     # 图到了：描述它，接着总结这一小时；12-09 还没过完
     env.w.upload([video(env, [("2026-12-08T17:05:00", "cyan")])])
     env.project()
     run(env, w)
-    assert proxy.calls[8:] == ["describe", "hour"]
+    assert proxy.calls[9:] == ["describe", "hour"]
     clock.set("2026-12-09T16:02:01")                         # 本地 12-10 00:02
     run(env, w)
-    assert proxy.calls[10:] == ["day"]
+    assert proxy.calls[11:] == ["ping", "day"]
     first = {k: v for k, v in diary(env).items()}
     rows = env.scalar("SELECT json_agg(json_build_array(level, t_start, summary, blocks, done, open, timeline, apps)"
                       " ORDER BY level, t_start) FROM screen_summaries")
@@ -173,7 +173,7 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert env.scalar("SELECT count(*) FROM chunks WHERE kind = ANY(%s)", [HOUR, DAY]) == 0
     prompts = list(proxy.prompts)
     run(env, w)
-    assert proxy.calls[11:] == ["hour", "hour", "hour", "day", "day"]
+    assert proxy.calls[13:] == ["hour", "hour", "hour", "day", "day"]
     assert proxy.prompts[5:] == prompts[:2] + [prompts[3], prompts[2], prompts[4]]   # 喂的资料一字不差
     assert diary(env) == first
     assert env.scalar("SELECT json_agg(json_build_array(level, t_start, summary, blocks, done, open, timeline, apps)"
@@ -188,7 +188,7 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = %s AND t_event = %s", HOUR,
                       "2026-12-08T16:00:00Z") == 0
     run(env, w)
-    assert proxy.calls[16:] == ["describe", "hour", "day"]
+    assert proxy.calls[18:] == ["describe", "hour", "day"]
     assert "00:10–00:10｜Mail｜收件箱｜在 Mail 里看东西｜" in proxy.prompts[-2]
     assert diary(env)["2026-12-08.md"] == DIARY_8 and len(summaries(env)) == 5
     assert "**各 App**：Mail 2 分钟、Finder 1 分钟、Notes 1 分钟\n" in diary(env)["2026-12-09.md"]
@@ -212,7 +212,7 @@ def test_bad_answer_is_recorded_and_skipped(env):
     run(env, w)
     run(env, w)
     # 小时的回答不能用：记下来，不重试；这一天照样总结（资料里写这一小时没写成）
-    assert proxy.calls == ["describe", "hour", "day"]
+    assert proxy.calls == ["ping", "describe", "hour", "day"]
     assert "23:00–24:00\n（这一小时的小结没写成）" in proxy.prompts[-1]
     hour = summaries(env, level="hour")[0]
     assert hour["summary"] is None and "时间块不对" in hour["error"]

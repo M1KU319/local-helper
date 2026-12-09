@@ -16,6 +16,10 @@
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
+秘书网关（需要 read 权限，只在本机用，见 docs/秘书网关.md）：
+  POST /v1/gateway/ask              问一句：一行一个 JSON 事件，边生成边传回（gateway.py）；
+                                    事件和 docs/秘书接口.md 第 3.3 节的 stage、delta、done、error 一样，只是没有入口加的 n
+  GET  /v1/gateway/turns            留底：每一轮发给云端的全文、代号对照、回答、用时
 
 启动：uvicorn --factory local_helper.api:create_app --host 0.0.0.0 --port 8080
 """
@@ -23,6 +27,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import os
 import re
 import tempfile
@@ -36,8 +42,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, auth, ingest, query, video
+from . import __version__, auth, gateway, ingest, query, video
 from .blobstore import BlobStore, blob_key, make_blobstore
+from .cloud import make_cloud
 from .config import Settings
 from .db import make_pool
 from .embedder import Embedder, make_embedder
@@ -49,6 +56,7 @@ from .vision import make_vision
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _UNSET = object()
+log = logging.getLogger("local_helper.api")
 
 
 @dataclass
@@ -76,6 +84,11 @@ class HeldIn(BaseModel):
     sha256: list[str]
 
 
+class AskIn(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+    conversation: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")   # 不给：开一个新对话
+
+
 def _csv(v: str | None) -> list[str] | None:
     return [x for x in v.split(",") if x] if v else None
 
@@ -95,6 +108,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     app = FastAPI(title="local-helper", version=__version__, lifespan=lifespan)
     app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
+    app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
 
     def need(scope: str):
         def dep(request: Request) -> Caller:
@@ -357,5 +371,40 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             evs = query.list_events(conn, type_=type, identifier=id, t_from=f, t_to=t, limit=limit)
             return {"events": evs,
                     "freshness": query.freshness_for(conn, found={e["source"] for e in evs})}
+
+    # ───────────── 秘书网关 ─────────────
+
+    @app.post("/v1/gateway/ask")
+    def gateway_ask(body: AskIn, c: Caller = Depends(need("read"))):
+        try:
+            gw = gateway.Gateway(pool, ctx, app.state.cloud, settings, c.device_id)
+        except gateway.NotConfigured as e:
+            raise HTTPException(503, str(e)) from None
+        conversation = body.conversation or gateway.new_conversation()
+        with pool.connection() as conn:
+            turn = gateway.next_turn(conn, conversation)
+
+        def lines():
+            try:
+                for ev in gw.ask(conversation, turn, body.text):
+                    yield json.dumps(ev, ensure_ascii=False) + "\n"
+            except Exception as e:  # noqa: BLE001 —— 已经开始传了，状态码改不了：最后一行说出了什么错（这一轮已记进总账）
+                log.exception("秘书网关：对话 %s 第 %d 轮出错", conversation, turn)
+                yield json.dumps({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e),
+                                  "conversation": conversation, "turn": turn}, ensure_ascii=False) + "\n"
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+    @app.get("/v1/gateway/turns")
+    def gateway_turns(conversation: str | None = None,
+                      t_from: str | None = Query(None, alias="from"),
+                      t_to: str | None = Query(None, alias="to"),
+                      limit: int = Query(20, ge=1, le=500), order: str = "desc",
+                      _c: Caller = Depends(need("read"))):
+        f, t = times(t_from, t_to)
+        with pool.connection() as conn:
+            return {"turns": gateway.list_turns(conn, conversation=conversation, t_from=f, t_to=t, limit=limit,
+                                                newest_first=order != "asc"),
+                    "freshness": query.freshness(conn, [gateway.SOURCE])}
 
     return app

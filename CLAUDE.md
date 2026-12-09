@@ -56,6 +56,9 @@ python -m pytest -q
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
 | `local_helper/video.py` | 从 MP4 段里取一帧（调 ffmpeg） |
 | `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
+| `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 云端回答 → 换回） |
+| `local_helper/pseudonym.py` | 词典、代号对照、正则、发出前最后一查、边收边换回 |
+| `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `.mcp.json`，Qwen Code 和 Claude Code 都读它 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
@@ -67,6 +70,7 @@ python -m pytest -q
 | `docs/模型接口.md` | Windows 上本地模型的地址和用法 |
 | `docs/秘书.md` | 怎么问秘书（Qwen Code + 只读工具），实测问答 |
 | `docs/秘书网关.md` | 秘书网关的做法：本机匿名化 → 云端大模型 → 本机换回 |
+| `docs/词典.md` | 长期词典：哪些名字要换成代号。用户自己改，不进 git |
 | `docs/秘书App.md` | 秘书 App 的搭法：聊天界面、主动提醒、推送、手机连回家 |
 | `docs/秘书接口.md` | 秘书 App 和后台之间的协议：加密层、配对、接口清单、推送、Cloudflare 隧道 |
 | `docs/总结/` | 每天一份日记：当天的总结和各小时的总结，由投影器生成，不进 git |
@@ -78,7 +82,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述）；秘书（Qwen Code + 只读工具）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，还没实跑）。接口、投影器、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台在关机加装显卡，对 Qwen 的调用全停着（`.env` 里 `LOCAL_HELPER_VISION_URL` 那行注释掉了）。**用户说好了才能打开**；打开后描述会按新提示词重做，总结才第一次在正式库上跑。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 

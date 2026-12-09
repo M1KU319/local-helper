@@ -4,6 +4,7 @@
   · status()：GET /proxy/status。不加载模型，也不把空闲计时清零（/metrics、/slots 会清零，不调）。
   · wake(tier)：POST /proxy/wake?tier=…，加载这一档；加载着别的档时换过去。
   · ask(content)：POST /v1/chat/completions，关思考、temperature 0.2、只出一个 JSON 对象。
+  · ping()：极小的聊天请求（1 个 token），让代理别因为空闲把模型卸载；模型休眠时它会先加载。
   · describe(content)：ask，再查看图描述要的字段。
 """
 
@@ -63,6 +64,14 @@ class Vision:
         r = self._post(f"{self.root}/proxy/wake", 300, params={"tier": tier})
         if r.status_code != 200:
             raise ModelUnavailable(f"代理 /proxy/wake 返回 {r.status_code}：{r.text[:300]}")
+
+    def ping(self) -> None:
+        """极小的请求：代理一小时没请求就卸载模型，隔一阵发一个让它一直加载着（秘书网关要它随时能答）。"""
+        body = {"model": self.model, "messages": [{"role": "user", "content": "1"}], "max_tokens": 1,
+                "chat_template_kwargs": {"enable_thinking": False}}
+        r = self._post(f"{self.url}/chat/completions", 300, json=body)
+        if r.status_code != 200:
+            raise ModelUnavailable(f"保持加载的请求返回 {r.status_code}：{r.text[:300]}")
 
     def ask(self, content: list[dict], max_tokens: int = 1024) -> tuple[dict, dict | None, float]:
         """返回（回答的 JSON 对象，模型报的 token 数，用了几秒）。"""
