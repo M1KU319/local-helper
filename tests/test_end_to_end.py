@@ -372,7 +372,7 @@ def test_status_shows_freshness_and_lag(env):
     assert src["stale"] is False and st["stale_sources"] == []
     assert {p["name"]: p["lag"] for p in st["projections"]} == {
         "timeseries": 1, "screen_segments": 1, "screen_video": 1, "screen_descriptions": 1, "screen_summaries": 1,
-        "search": 1, "events_jsonld": 1, "gateway_codes": 1, "chat": 1, "vectors": 1}
+        "search": 1, "events_jsonld": 1, "gateway_codes": 1, "chat": 1, "vectors": 1, "erase_rules": 1}
 
     env.project()
     assert all(p["lag"] == 0 and p["errors"] == 0 for p in env.r.status()["projections"])

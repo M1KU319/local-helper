@@ -3,8 +3,8 @@
 写（采集端用，需要 write 权限）：
   POST /v1/pair                     用配对码换令牌（秘书 App 的码带 chat 权限，只能在 8091 的入口上用，这里拒收）
   POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
-  POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
-  PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）
+  POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了（本人删掉的也说有）
+  PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收；本人删掉的不存）
   PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：成功但什么都不改）。来源 secretary、mac:gateway 和
                                     chat.*、gateway.turn、push.sent 拒收：只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
@@ -179,16 +179,22 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.post("/v1/blobs/held")
     def held(body: HeldIn, _c: Caller = Depends(need("write"))):
+        """删掉的文件（erased_blobs）也说有：采集端就不再传；引用它的记录收件时拒收（ingest._refuse）。"""
         wanted = [s for s in body.sha256 if _SHA_RE.match(s)]
         with pool.connection() as conn:
             have = {r["sha256"] for r in conn.execute(
-                "SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (wanted,))}
+                "SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)"
+                " UNION SELECT sha256 FROM erased_blobs WHERE sha256 = ANY(%s)", (wanted, wanted))}
         return {"held": sorted(have), "missing": sorted(set(body.sha256) - have)}
 
     def _blob_known(sha: str) -> dict | None:
         with pool.connection() as conn:
             return conn.execute("SELECT sha256, byte_size, mime FROM blobs WHERE sha256 = %s",
                                 (sha,)).fetchone()
+
+    def _blob_erased(sha: str) -> bool:
+        with pool.connection() as conn:
+            return bool(conn.execute("SELECT 1 FROM erased_blobs WHERE sha256 = %s", (sha,)).fetchone())
 
     def _register(sha: str, size: int, mime: str | None) -> None:
         with pool.connection() as conn:
@@ -202,6 +208,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             async for _ in request.stream():
                 pass
             return {"status": "exists"}
+        if await run_in_threadpool(_blob_erased, sha):     # 本人删掉的文件：不存
+            async for _ in request.stream():
+                pass
+            return {"status": "erased"}
 
         digest, size = hashlib.sha256(), 0
         fd, tmp = tempfile.mkstemp(dir=store.tmp_dir())
@@ -326,6 +336,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             where = query.frame_image(conn, seq)
         if where is None:
             raise HTTPException(404, "没有这一帧屏幕记录")
+        if "erased" in where:
+            raise HTTPException(404, f"这一帧的图已经删了（删除记录 {where['erased']}，见 docs/删除.md）")
         if "blob" in where:
             b = where["blob"]
             return StreamingResponse(store.iter_bytes(blob_key(b["sha256"])), media_type=b["mime"],

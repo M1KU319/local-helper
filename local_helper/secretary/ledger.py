@@ -47,7 +47,7 @@ def append(conn: Connection, blobs: BlobStore, device_id: str, recs: list[dict],
 # ───────────── 读 ─────────────
 
 _COLS = "r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.t_captured, r.device_id, r.payload"
-_HEAD = " ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1"
+_HEAD = " AND r.erased_by IS NULL ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1"   # 彻底删掉的（erase.py）当没有
 
 
 def head(conn: Connection, kind: str, ext_id: str) -> dict | None:
@@ -129,7 +129,8 @@ def reminder_obj(r: dict) -> dict:
 
 # ───────────── 同步（第 3.2 节）─────────────
 
-_SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s, %s) AND ("
+# 彻底删掉的（erase.py）不给：内容已经清空。App 那边已经同步过去的不会跟着消失
+_SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s, %s) AND r.erased_by IS NULL AND ("
          f" (r.source_id = %s AND r.kind = ANY(%s) AND {TRUSTED_SQL})"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
          "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s)))"

@@ -323,7 +323,7 @@ def list_summaries(conn: Connection, *, level: str | None = None, source=None, t
 def get_record(conn: Connection, seq: int) -> dict | None:
     rec = conn.execute(
         "SELECT seq, source_id AS source, kind, ext_id, content_sha256, t_event, t_event_end,"
-        " tz_offset_min, t_captured, t_received, device_id, batch_sha256, gone, payload"
+        " tz_offset_min, t_captured, t_received, device_id, batch_sha256, gone, erased_by, image_erased_by, payload"
         " FROM records WHERE seq = %s", (seq,)).fetchone()
     if not rec:
         return None
@@ -351,10 +351,13 @@ def frame_video(conn: Connection, source: str, ext_id: str) -> dict | None:
 def frame_image(conn: Connection, seq: int) -> dict | None:
     """一帧的图从哪儿取。不是屏幕帧：None。
     {"blob": {sha256, mime, byte_size}}：老帧，记录自己带着图（JPEG，最早的试跑是 WebP）；
-    {"video": {...}}：在 MP4 段里；{}：还没有图。"""
-    rec = conn.execute("SELECT source_id, kind, ext_id FROM records WHERE seq = %s", (seq,)).fetchone()
+    {"video": {...}}：在 MP4 段里；{"erased": 删除记录的编号}：这一帧或它的图删了（erase.py）；{}：还没有图。"""
+    rec = conn.execute("SELECT source_id, kind, ext_id, erased_by, image_erased_by FROM records WHERE seq = %s",
+                       (seq,)).fetchone()
     if not rec or rec["kind"] != FRAME:
         return None
+    if rec["erased_by"] or rec["image_erased_by"]:
+        return {"erased": rec["erased_by"] or rec["image_erased_by"]}
     blob = conn.execute("SELECT rb.sha256, b.mime, b.byte_size FROM record_blobs rb JOIN blobs b USING (sha256)"
                         " WHERE rb.record_seq = %s AND rb.role = 'original'", (seq,)).fetchone()
     if blob:

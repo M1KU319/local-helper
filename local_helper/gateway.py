@@ -147,7 +147,7 @@ def _turns_sql(own: bool) -> str:
     """每一轮的当前版本。own：只看网关自己写的（别的设备写的同一轮不算新版本）。"""
     dev = " AND n.device_id = r.device_id" if own else ""
     return ("SELECT r.seq, r.t_event, r.device_id, r.payload FROM records r WHERE r.source_id = %s AND r.kind = %s"
-            + (" AND r.device_id = %s" if own else "") +
+            " AND r.erased_by IS NULL" + (" AND r.device_id = %s" if own else "") +
             " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
             "   AND n.ext_id = r.ext_id" + dev + " AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
 
@@ -160,8 +160,11 @@ def turns(conn: Connection, conversation: str) -> list[dict]:
 
 
 def next_turn(conn: Connection, conversation: str) -> int:
-    """本机接口、命令行自己问时用：这个对话的下一轮。"""
-    return max((p["turn"] for p in turns(conn, conversation)), default=0) + 1
+    """这个对话的下一轮（本机接口、命令行自己问时用；App 的入口也拿它对一下），只数网关自己写的。
+    彻底删掉的轮次也算：它们的 ext_id（对话/轮）在拒收名单里，编号不能再用。"""
+    return conn.execute("SELECT coalesce(max(split_part(ext_id, '/', 2)::int), 0) + 1 AS n FROM records"
+                        " WHERE source_id = %s AND kind = %s AND device_id = %s AND split_part(ext_id, '/', 1) = %s",
+                        (SOURCE, TURN, DEVICE, conversation)).fetchone()["n"]
 
 
 def list_turns(conn: Connection, *, conversation: str | None = None, t_from=None, t_to=None, limit: int = 20,

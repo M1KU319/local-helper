@@ -71,9 +71,14 @@ def message_doc(head: dict) -> tuple[dict, str, str] | None:
     p = head["payload"]
     if not p.get("body"):
         return None
-    key = sha256_hex(canonical([p.get("app_id"), p.get("conversation"), p.get("actor"), p["body"]]))
     said = f"{p['actor']}：{p['body']}" if p.get("actor") else p["body"]
-    return {**head, "ext_id": key}, p.get("conversation") or "", "\n".join(x for x in (said, p.get("app") and f"app: {p['app']}") if x)
+    return ({**head, "ext_id": message_key(p)}, p.get("conversation") or "",
+            "\n".join(x for x in (said, p.get("app") and f"app: {p['app']}") if x))
+
+
+def message_key(p: dict) -> str:
+    """一条消息在检索里的身份：App + 对话 + 谁 + 说了什么。"""
+    return sha256_hex(canonical([p.get("app_id"), p.get("conversation"), p.get("actor"), p["body"]]))
 
 
 def segments(cur: Cursor, source_id: str, start: datetime) -> list[Segment]:

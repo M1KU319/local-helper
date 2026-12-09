@@ -113,14 +113,14 @@ class Worker:
         row["image_seqs"] = job.image_seqs
         try:
             ans, usage, took = self.vision.describe(job.content)
-        except BadAnswer as e:
-            log.warning("描述 %s 失败：%s", seg["ext_id"], e)
+        except BadAnswer as e:     # 日志里不写模型答的字（彻底删除管不到日志）：原因在 screen_descriptions.error 里
+            log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = str(e)[:2000]
         else:
             row.update(ans, usage=Jsonb(usage), took_ms=round(took * 1000))
-            log.info("描述 %s %s–%s %s（%d 帧，%d 张图，%d 字）：%.1f 秒：%s", seg["ext_id"],
+            log.info("描述 %s %s–%s %s（%d 帧，%d 张图，%d 字）：%.1f 秒", seg["ext_id"],
                      f"{_local(seg['t_start']):%H:%M:%S}", f"{_local(seg['t_end']):%H:%M:%S}", seg["app"],
-                     len(seg["frame_seqs"]), len(job.image_seqs), job.text_chars, took, ans["what"])
+                     len(seg["frame_seqs"]), len(job.image_seqs), job.text_chars, took)
         self._store_description(seg, row)
 
     def _store_description(self, seg: dict, row: dict) -> None:
@@ -147,11 +147,10 @@ class Worker:
             ans, usage, took = self.vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS)
             row.update(summary.check(period.level, ans), usage=usage, took_ms=round(took * 1000))
         except BadAnswer as e:
-            log.warning("总结 %s 失败：%s", period.label, e)
+            log.warning("总结 %s 失败：%s", period.label, type(e).__name__)
             row["error"] = str(e)[:2000]
         else:
-            log.info("总结 %s（提示 %s token）：%.1f 秒：%s", period.label, (usage or {}).get("prompt_tokens"), took,
-                     row["summary"])
+            log.info("总结 %s（提示 %s token）：%.1f 秒", period.label, (usage or {}).get("prompt_tokens"), took)
         with self.pool.connection() as conn:
             with conn.transaction():
                 if not summary.store(conn, row):

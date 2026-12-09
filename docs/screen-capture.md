@@ -327,6 +327,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - `ext_id`：MP4 的文件名（去掉 `.mp4`），Screenpipe 用“显示器 + 压的时刻”起名。起止时间是段里第一帧和最后一帧的时间。
 - `video_chunk`：Screenpipe `video_chunks` 表里这一段的全部字段，原样。
 - `frames`：段里每一帧：`ext_id`（对上 `screen.frame`）、Screenpipe 的帧编号和时间、`offset_index`（在 MP4 里按解码顺序是第几帧，从 0 数）。
+  某一帧带 `"erased": true`：这一帧在 MP4 里换成了黑帧（删除，见 [删除.md](删除.md)），MP4 是重新编码过的。
 - 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。
 - 改版时把 Screenpipe 里已有的 6 段都搬了，其中的帧文件库里 JPEG 和 MP4 各有一份。
 
@@ -359,10 +360,10 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 **对账**：`.venv/bin/python -m dotenv -f .env run -- .venv/bin/python -m collectors.screenpipe check`。逐表比较 Screenpipe 库里到了该搬的时候的行
 和总账里的记录（当前版本），列出缺的；界面元素按帧对行数，解析的条目按解析对条数；另查截下 70 分钟以上、取不到图的帧；
-其余的表有了数据、或者出现没归类的新表，也报出来。都对上打印“都对上了”，否则退出码 1。
+其余的表有了数据、或者出现没归类的新表，也报出来。本人在 local-helper 里彻底删掉的（`local-helper erase`）不算缺。都对上打印“都对上了”，否则退出码 1。
 
 **读图**：`GET /v1/frames/{seq}/image`（读令牌）。帧自己带着图（22:23 以前的）就原样给；否则从它所在的 MP4 段里用 ffmpeg 取出那一帧，给 JPEG。
-刚截的帧还没压进 MP4（10 分钟到 70 分钟）、或者截图被扣下了：404。`/v1/records/{seq}` 里屏幕帧另有 `video`：所在的段（`seq`、`ext_id`、MP4 的指纹）和第几帧。
+刚截的帧还没压进 MP4（10 分钟到 70 分钟）、截图被扣下了、图删了（[删除.md](删除.md)）：404。`/v1/records/{seq}` 里屏幕帧另有 `video`：所在的段（`seq`、`ext_id`、MP4 的指纹）和第几帧。
 
 **隐私**：Screenpipe 自带下面这些开关（`screenpipe record --help`）。
 
@@ -506,11 +507,17 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 **看进度**：`/v1/status` 里 `screen_summaries` 一项：`progress`（小时数、天数、失败、到期的小时、到期的天）。
 
-### 5. 删除规则（服务器）
+### 5. 删除（服务器）
+
+代码在 `local_helper/erase.py`，表 `sql/011_erase.sql`，用法和删不掉的地方见 [删除.md](删除.md)。
 
 - Screenpipe 那边全部只留 7 天（`--retention-days 7 --retention-mode all`，2026-12-09 起）：帧、界面元素、界面事件、解析、图都删。删以前搬运器都已搬进总账（对账见第二节第 1 条）。
-- local-helper 这边可以设：某些 App 的截图过 N 天删掉图片只留文字；删掉某一段时间。
-- 总账只增不改，所以“删除”是追加一条删除记录，再删掉对应的图片文件；投影器看到后把相关的索引也删掉。
+- **彻底删除**（`local-helper erase range | conversation`，默认只预演，加 `--execute` 才删）：一段时间（可再限定来源、App）、屏幕上的一个对话、秘书的一个对话。
+  被删的记录所有版本的行留着、内容清空（`erased_by`）；它们的文件从文件库删掉；帧在 MP4 段里换成黑帧（整段重新编码，帧数、时间不变，
+  段的新版本指向新文件）；封存的批次里去掉它们的行；记进 `tombstones` 和 `erased_blobs`，再送来拒收；总账里追加一条删除记录（`ledger.erase`），
+  投影器看到它就清掉、重算全文、向量、片段、描述、总结、日记。按时间段删时 Screenpipe 那边同一段也删（`/data/delete-range`）。
+- **只删图**（`docs/删除规则.md`，常驻的投影器每天一次）：某个 App 的截图过 N 天，MP4 里换成黑帧、帧自带的图删掉，字和描述、总结留着（`image_erased_by`）。默认没有规则。
+- 收件时 MP4 段里有彻底删掉的帧（删的时候 Screenpipe 还没压进 MP4）：那几帧换成黑帧再收。
 
 ## 三、做的顺序
 
@@ -521,4 +528,4 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 5. 看图描述：每段一条，接 Windows 的 Qwen 原版档。**已完成（2026-12-08）**，实测见第一节最后一小节。
 6. 每小时、每天的总结。**代码和测试已完成（2026-12-09）**，见第二节第 4 条；正式库上还没跑（Windows 那台关机加装显卡）。
 7. Screenpipe 库里其余的数据（界面元素、界面事件、解析出的对话和文档、显示器排布）搬进总账，对账对平后 Screenpipe 全部只留 7 天。**已完成（2026-12-09）**，见第一节“其余数据”一小节。
-8. 删除规则。
+8. 删除：彻底删除一段时间、一个 App、一个对话（先预演）；只删图的规则每天跑一次。**代码和测试已完成（2026-12-09）**，见第二节第 5 条和 [删除.md](删除.md)；正式库还没 migrate。

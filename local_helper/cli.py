@@ -13,6 +13,7 @@
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
   local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
   local-helper dict-candidates [--min 2]    从屏幕描述里攒词典的候选：常见软件、网站、公司进「不换」，别的进「待确认」
+  local-helper erase …                      彻底删除一段时间、一个 App、一个对话；只删图的规则（docs/删除.md）。默认只预演
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from pathlib import Path
 
 import httpx
 
-from . import auth, embedcheck, gateway, query
+from . import auth, embedcheck, erase, gateway, query
 from .blobstore import make_blobstore
 from .config import Settings
 from .db import make_pool, migrate
@@ -117,7 +118,27 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("secretary", help="秘书 App 的入口：local-helper secretary -h")
     p = sub.add_parser("dict-candidates")
     p.add_argument("--min", type=int, default=2, help="至少出现几次")
+    p = sub.add_parser("erase", help="彻底删除、只删图（docs/删除.md）；不加 --execute 只预演")
+    es = p.add_subparsers(dest="what", required=True)
+    q = es.add_parser("range", help="删一段时间（可以再限定来源、App）")
+    q.add_argument("--from", dest="t_from", required=True, help="开始（含），如 2026-12-08T14:00；不写时区按本地时间")
+    q.add_argument("--to", dest="t_to", required=True, help="结束（不含）")
+    q.add_argument("--source", help="只删这个来源的，如 mac:screen")
+    q.add_argument("--app", help="只删这个 App 的屏幕记录（帧、界面元素、界面事件、解析出的消息）")
+    q = es.add_parser("conversation", help="删一个对话：屏幕上的（--app 和 --title），或秘书的（--id）")
+    q.add_argument("--app")
+    q.add_argument("--title", help="对话的标题（聊天窗口的标题）")
+    q.add_argument("--id", help="秘书的对话编号")
+    q.add_argument("--from", dest="t_from")
+    q.add_argument("--to", dest="t_to")
+    es.add_parser("rules", help="只删图的规则（docs/删除规则.md）现在就跑一遍")
+    for name, q in es.choices.items():
+        q.add_argument("--execute", action="store_true", help="真删（不加只预演，什么都不改）")
+        if name != "rules":
+            q.add_argument("--turns", action="store_true", help="引用过被删内容的秘书问答也一并删")
     args = ap.parse_args(argv)
+    if args.cmd == "erase" and args.what == "conversation" and not (args.id or (args.app and args.title)):
+        ap.error("erase conversation：要么给 --id（秘书的对话），要么给 --app 和 --title（屏幕上的对话）")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # 不然每次调用向量模型都记一行
@@ -148,7 +169,8 @@ def main(argv: list[str] | None = None) -> int:
                 token = auth.create_token(conn, device_id, args.scopes.split(","))
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
         elif args.cmd == "project":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
+                      erase_rules=Path(s.erase_rules))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -182,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
             write_candidates(path, pending, keep)
             print(f"写进 {path}：「待确认」{len(pending)} 条，「不换」新添 {len(keep)} 条"
                   f"（至少出现 {args.min} 次，词典里已有的不算）")
+        elif args.cmd == "erase":
+            print(erase.cli(args, s, pool))
     finally:
         pool.close()
     return 0

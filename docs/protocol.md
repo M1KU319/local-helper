@@ -59,7 +59,7 @@ POST /v1/pair
 | `t_event_end_ms` | 否 | 结束时间（一段睡眠、一次到访） |
 | `tz_offset_min` | 否 | 当地时区与 UTC 相差的分钟数（北京是 480） |
 | `t_captured_ms` | 否 | App 读到它的时间。不填用批次头的 `created_ms` |
-| `gone` | 否 | 来源那边删除了这条时填 `true`。服务器只是记一笔，不会真的删 |
+| `gone` | 否 | 来源那边删除了这条时填 `true`。服务器只是记一笔，不会真的删（本人要真删用 `local-helper erase`，见 [删除.md](删除.md)） |
 | `payload` | 否 | 来源给的字段，原样放。上限 512 KB，更大的东西作为文件上传 |
 | `blobs` | 否 | 引用的文件：`[{"sha256": "…", "role": "original", "mime": "image/png", "name": "IMG_1.png"}]` |
 
@@ -68,6 +68,10 @@ App 重装后调用 `POST /v1/exchange {"sources": ["iphone:health"]}` 取回书
 
 同一个 `(source, kind, ext_id)` 再次上传：内容没变，什么都不发生；内容变了，追加一个新版本，
 旧版本留着，采集时间最新的那版算当前版本。
+
+本人彻底删掉的（`local-helper erase`，见 [删除.md](删除.md)）再上传：这条记录不收，引用了删掉的文件的记录也不收，
+回答照样成功（`new` 里不算它们），封存的批次里不留它们的行；`/v1/blobs/held` 对删掉的文件说有，`PUT` 它回 `{"status": "erased"}`、不存。
+MP4 段（`screen.video`）里有彻底删掉的帧：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`。
 
 ## 4. 各类数据怎么填
 
@@ -150,9 +154,9 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。它会原�
 | `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
 | `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
-| `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧） |
+| `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
 | `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧 |
-| `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4 时 404 |
+| `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4、图删了时 404 |
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总 |

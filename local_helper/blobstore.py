@@ -29,6 +29,8 @@ class BlobStore(Protocol):
     def get_bytes(self, key: str) -> bytes: ...
     def iter_bytes(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]: ...
     def tmp_dir(self) -> str: ...
+    def replace_bytes(self, key: str, data: bytes) -> None: ...   # 只给彻底删除用：改写封存的批次
+    def delete(self, key: str) -> None: ...                       # 只给彻底删除用；已经没了不报错（中途断了重做）
 
 
 class FSBlobStore:
@@ -48,16 +50,20 @@ class FSBlobStore:
     def has(self, key: str) -> bool:
         return self._path(key).is_file()
 
-    def _publish(self, tmp_path: str, key: str) -> None:
+    def _publish(self, tmp_path: str, key: str, replace: bool = False) -> None:
         dest = self._path(key)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
+        if dest.exists() and not replace:
             os.unlink(tmp_path)
             return
         with open(tmp_path, "rb") as f:
             os.fsync(f.fileno())
         os.replace(tmp_path, dest)
-        dir_fd = os.open(dest.parent, os.O_RDONLY)
+        self._sync_dir(dest.parent)
+
+    @staticmethod
+    def _sync_dir(path: Path) -> None:
+        dir_fd = os.open(path, os.O_RDONLY)
         try:
             os.fsync(dir_fd)
         finally:
@@ -71,13 +77,22 @@ class FSBlobStore:
             path = tmp
         self._publish(path, key)
 
-    def put_bytes(self, key: str, data: bytes) -> None:
+    def put_bytes(self, key: str, data: bytes, replace: bool = False) -> None:
         fd, tmp = tempfile.mkstemp(dir=self.tmp_dir())
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        self._publish(tmp, key)
+        self._publish(tmp, key, replace)
+
+    def replace_bytes(self, key: str, data: bytes) -> None:
+        """整个换掉（先写临时文件再改名，不会留下半个文件）。"""
+        self.put_bytes(key, data, replace=True)
+
+    def delete(self, key: str) -> None:
+        path = self._path(key)
+        path.unlink(missing_ok=True)
+        self._sync_dir(path.parent)
 
     def get_bytes(self, key: str) -> bytes:
         return self._path(key).read_bytes()
@@ -137,6 +152,12 @@ class S3BlobStore:
     def put_bytes(self, key: str, data: bytes) -> None:
         if not self.has(key):
             self.client.put_object(Bucket=self.bucket, Key=key, Body=data)
+
+    def replace_bytes(self, key: str, data: bytes) -> None:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data)
+
+    def delete(self, key: str) -> None:
+        self.client.delete_object(Bucket=self.bucket, Key=key)
 
     def get_bytes(self, key: str) -> bytes:
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()

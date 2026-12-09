@@ -38,10 +38,10 @@ class ChatProjector(Projector):
             cur.execute("DELETE FROM chat_turns WHERE message_id = %s", (ext_id,))
         elif kind == REMINDER:
             cur.execute("DELETE FROM chat_reminders WHERE reminder_id = %s", (ext_id,))
-        else:
-            p = rec["payload"]
+        elif kind == TURN:     # ext_id 是「对话/轮」（彻底删除时内容已经清空，只剩它）
+            conversation, turn = ext_id.rsplit("/", 1)
             cur.execute("UPDATE chat_turns SET status = NULL WHERE conversation_id = %s AND turn = %s",
-                        (p["conversation"], p["turn"]))
+                        (conversation, int(turn)))
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         kind, p = head["kind"], head["payload"]

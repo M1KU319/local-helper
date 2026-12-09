@@ -482,11 +482,19 @@ def check(sp: httpx.Client, conn) -> list[dict]:
     def always(r):
         return due
 
+    erased = {(r["kind"], r["ext_id"]) for r in conn.execute(
+        "SELECT kind, ext_id FROM tombstones WHERE source_id = %s", (SOURCE,))}
+
+    def kept(rows, kind, ext):
+        """本人在 local-helper 里彻底删掉的（tombstones，local-helper erase）不算缺：Screenpipe 那边最多还留 7 天。"""
+        return [r for r in rows if (kind if isinstance(kind, str) else kind(r), ext(r)) not in erased]
+
     out = []
     frames = all_rows(sp, "SELECT id, timestamp, device_name, elements_ref_frame_id FROM frames WHERE {after}")
     by_id = {f["id"]: f for f in frames}
     got = ledger("screen.frame")
-    out.append(line("frames", "screen.frame", frames, lambda r: frame_ext_id(r) in got, at))
+    out.append(line("frames", "screen.frame", kept(frames, "screen.frame", frame_ext_id),
+                    lambda r: frame_ext_id(r) in got, at))
 
     counts = {r["frame_id"]: r["n"] for r in all_rows(
         sp, "SELECT frame_id, count(*) AS n FROM elements WHERE {after} GROUP BY frame_id", key="frame_id")}
@@ -496,57 +504,77 @@ def check(sp: httpx.Client, conn) -> list[dict]:
         p = got.get(frame_ext_id(f))
         return p is not None and p["rows"] == counts.get(f["elements_ref_frame_id"] or f["id"], 0)
 
-    out.append(line("frames", "screen.elements", frames, elements_ok, settle, note="每帧一条，元素的行数也对上"))
-    out.append(line("elements", "screen.elements 的文件", [by_id[i] for i in counts], elements_ok, settle,
-                    weight=lambda f: counts[f["id"]], note="按帧对：那一帧的元素行数；缺的是帧的编号"))
+    out.append(line("frames", "screen.elements", kept(frames, "screen.elements", frame_ext_id), elements_ok, settle,
+                    note="每帧一条，元素的行数也对上"))
+    out.append(line("elements", "screen.elements 的文件", kept([by_id[i] for i in counts], "screen.elements", frame_ext_id),
+                    elements_ok, settle, weight=lambda f: counts[f["id"]], note="按帧对：那一帧的元素行数；缺的是帧的编号"))
 
     chunks = all_rows(sp, "SELECT id, file_path, (SELECT count(*) FROM frames f WHERE f.video_chunk_id = c.id) AS n"
                           " FROM video_chunks c WHERE c.{after}")
     got = ledger("screen.video")
     failed = [c["id"] for c in chunks if not c["n"]]
-    out.append(line("video_chunks", "screen.video", [c for c in chunks if c["n"]],
-                    lambda c: os.path.basename(c["file_path"]).removesuffix(".mp4") in got, always,
+    def chunk_id(c):
+        return os.path.basename(c["file_path"]).removesuffix(".mp4")
+
+    out.append(line("video_chunks", "screen.video", kept([c for c in chunks if c["n"]], "screen.video", chunk_id),
+                    lambda c: chunk_id(c) in got, always,
                     note=f"没帧指向的段（压失败留下的，不搬）：{failed}" if failed else ""))
+
+    def event_id(r):
+        return f"{r['event_type']}-{(at(r) - _EPOCH) // timedelta(microseconds=1)}"
 
     events = all_rows(sp, "SELECT id, timestamp, event_type FROM ui_events WHERE {after}")
     got = ledger("screen.ui_event")
-    out.append(line("ui_events", "screen.ui_event", events,
-                    lambda r: f"{r['event_type']}-{(at(r) - _EPOCH) // timedelta(microseconds=1)}" in got, settle))
+    out.append(line("ui_events", "screen.ui_event", kept(events, "screen.ui_event", event_id),
+                    lambda r: event_id(r) in got, settle))
 
     runs = {r["id"]: r for r in all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp"
                                               " FROM semantic_runs WHERE {after}")}
     got = ledger("screen.semantic_run")
-    out.append(line("semantic_runs", "screen.semantic_run", list(runs.values()), lambda r: r["fp"] in got, at))
+    out.append(line("semantic_runs", "screen.semantic_run", kept(list(runs.values()), "screen.semantic_run",
+                                                                   lambda r: r["fp"]), lambda r: r["fp"] in got, at))
     per_run = [{**runs[r["run_id"]], "run_id": r["run_id"], "n": r["n"]} for r in all_rows(
         sp, "SELECT run_id, count(*) AS n FROM semantic_run_items WHERE {after} GROUP BY run_id", key="run_id")]
-    out.append(line("semantic_run_items", "screen.semantic_run 的 items", per_run,
+    out.append(line("semantic_run_items", "screen.semantic_run 的 items", kept(per_run, "screen.semantic_run",
+                                                                               lambda r: r["fp"]),
                     lambda r: r["fp"] in got and len(got[r["fp"]]["items"]) == r["n"], at, key="run_id",
                     weight=lambda r: r["n"], note="按解析对：那次解析的条目数；缺的是解析的编号"))
 
     items = {i["id"]: i for i in all_rows(sp, "SELECT id, lower(hex(version_fingerprint)) AS v, kind,"
                                                " created_at AS timestamp FROM semantic_items WHERE {after}")}
     got = ledger(*{f"screen.{i['kind']}" for i in items.values()})
-    out.append(line("semantic_items", "screen.<kind>", list(items.values()), lambda r: r["v"] in got, at))
-    assigned = [{**items[r["item_id"]], **r} for r in all_rows(
+
+    def item_kind(i):
+        return f"screen.{i['kind']}"
+
+    out.append(line("semantic_items", "screen.<kind>", kept(list(items.values()), item_kind, lambda r: r["v"]),
+                    lambda r: r["v"] in got, at))
+    every = [{**items[r["item_id"]], **r} for r in all_rows(
         sp, "SELECT item_id, actor_id FROM semantic_item_actors WHERE {after}", key="item_id") if r["item_id"] in items]
+    assigned = kept(every, item_kind, lambda r: r["v"])
     out.append(line("semantic_item_actors", "条目的 actor_id", assigned,
                     lambda r: got.get(r["v"], {}).get("actor_id") == r["actor_id"], at, key="item_id"))
     named = {(p.get("actor_id"), p.get("actor_name"), p.get("actor")) for p in got.values()}
-    actors = all_rows(sp, "SELECT id, name FROM semantic_actors WHERE {after}")
+    # 说的话全被彻底删掉了的人不算缺
+    gone = {r["actor_id"] for r in every} - {r["actor_id"] for r in assigned}
+    actors = [a for a in all_rows(sp, "SELECT id, name FROM semantic_actors WHERE {after}") if a["id"] not in gone]
     out.append(line("semantic_actors", "条目的 actor_name", actors,
                     lambda a: any(x[:2] == (a["id"], a["name"]) for x in named), always))
-    aliases = all_rows(sp, "SELECT id, actor_id, observed_label FROM semantic_actor_aliases WHERE {after}")
+    aliases = [a for a in all_rows(sp, "SELECT id, actor_id, observed_label FROM semantic_actor_aliases WHERE {after}")
+               if a["actor_id"] not in gone]
     out.append(line("semantic_actor_aliases", "条目的 actor（原样的叫法）", aliases,
                     lambda a: any((x[0], x[2]) == (a["actor_id"], a["observed_label"]) for x in named), always))
 
     layouts = all_rows(sp, "SELECT id, timestamp FROM display_layout WHERE {after}")
     got = ledger("screen.display_layout")
-    out.append(line("display_layout", "screen.display_layout", layouts, lambda r: str(t_ms(r)) in got, at))
+    out.append(line("display_layout", "screen.display_layout",
+                    kept(layouts, "screen.display_layout", lambda r: str(t_ms(r))), lambda r: str(t_ms(r)) in got, at))
 
-    # 帧的图：截下 JPEG_AFTER 以后，每一帧都该取得到（自己带着图，或者在搬进来的 MP4 段里）；Screenpipe 扣下截图的帧没有图
+    # 帧的图：截下 JPEG_AFTER 以后，每一帧都该取得到（自己带着图，或者在搬进来的 MP4 段里）；Screenpipe 扣下截图的帧、
+    # 图删了的帧（local-helper erase）没有图
     no_image = conn.execute(
         "SELECT r.ext_id FROM records r WHERE r.source_id = %s AND r.kind = 'screen.frame' AND r.t_event < %s"
-        " AND r.payload->>'width' IS NOT NULL AND NOT r.gone"
+        " AND r.payload->>'width' IS NOT NULL AND NOT r.gone AND r.image_erased_by IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
         "   AND n.ext_id = r.ext_id AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
         " AND NOT EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original')"

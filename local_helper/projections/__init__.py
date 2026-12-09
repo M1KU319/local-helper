@@ -9,6 +9,7 @@
     （touch），那个投影器下一轮和新记录一起处理。
   · 慢的后台活（比如调看图模型）：投影器给一个 worker，常驻运行时单开一个线程跑，不挡别的投影器；
     它自己的状态存在 projections.state，重启后接着用。
+  · 删除记录（ledger.erase，erase.py）：它清空的每条记录，各投影器把以前投影出来的东西清掉（_forget）。
 
 投影的对象永远是一条记录的“当前版本”（采集时间最新的那版）；投影器可以只认某些版本（keep），不认的不算。
 """
@@ -30,6 +31,7 @@ from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore, blob_key
 from ..embedder import Embedder
+from ..ingest import ERASE
 from ..vision import Vision
 
 log = logging.getLogger("local_helper.projections")
@@ -45,6 +47,7 @@ class Ctx:
     embedder: Embedder | None = None
     vision: Vision | None = None
     diary: Path | None = None       # 每天的总结写成文件放在这里（docs/总结），见 projections/summary.py
+    erase_rules: Path | None = None  # 只删图的规则（docs/删除规则.md），后台每天照着做一次，见 erase.py
 
     def get_blob(self, sha256: str) -> bytes:
         return self.blobs.get_bytes(blob_key(sha256))
@@ -122,6 +125,27 @@ def _apply(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
         p.project(ctx, cur, head)
 
 
+def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
+    """一条删除记录：它清空的每条记录（每个都是所有版本一起清空、标成 gone 的，不会再投），把以前投影出来的东西清掉。
+    不看 wants：内容清空了，按内容判断要不要的投影器（时间序列）认不出来了；clear 只删自己投影出来的，碰不到别的。
+    reindex：同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的）。"""
+    versions: dict[tuple, list[dict]] = {}
+    for r in cur.execute("SELECT * FROM records WHERE erased_by = %s ORDER BY seq", (erase["seq"],)).fetchall():
+        versions.setdefault((r["source_id"], r["kind"], r["ext_id"]), []).append(r)
+    for vs in versions.values():
+        p.clear(cur, vs[-1], [v["seq"] for v in vs])
+    for seq in erase["payload"].get("reindex", []):
+        rec = cur.execute("SELECT * FROM records WHERE seq = %s", (seq,)).fetchone()
+        _apply(ctx, cur, p, rec, True)
+
+
+def _handle(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
+    if rec["kind"] == ERASE:
+        _forget(ctx, cur, p, rec)
+    else:
+        _apply(ctx, cur, p, rec, multi)
+
+
 def _reset_if_changed(conn: Connection, ctx: Ctx, p: Projector, fp: str) -> None:
     """版本号或指纹变了就清空。单独一个事务、马上提交：
     改表结构要锁表，不能和后面的慢活（比如调用向量模型）拖在同一个事务里。"""
@@ -191,7 +215,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                 for t in touches:
                     p.touch(t["source_id"], t["bucket"])
                 for r in recs:
-                    _apply(ctx, cur, p, r, r["seq"] in multi)
+                    _handle(ctx, cur, p, r, r["seq"] in multi)
                 p.flush(cur, ctx)
         except RetryLater:
             p.discard()
@@ -208,7 +232,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
             for r in recs:
                 try:
                     with conn.transaction():
-                        _apply(ctx, cur, p, r, r["seq"] in multi)
+                        _handle(ctx, cur, p, r, r["seq"] in multi)
                         p.flush(cur, ctx)
                 except RetryLater:
                     p.discard()

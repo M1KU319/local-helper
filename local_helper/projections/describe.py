@@ -9,7 +9,8 @@
 
 一段能描述 = 已经结束 + 要用的图都拿得到：
   · 结束：同一块屏上后面已经有别的段，或者最后一帧已过去 2 分钟（片段隔 60 秒断开，搬运器 30 秒一搬）。
-  · 图：每一帧要么有图（自带的 JPEG / WebP，或已压进 MP4 段），要么是 Screenpipe 扣下截图的帧（宽高为空，永远没有图）。
+  · 图：每一帧要么有图（自带的 JPEG / WebP，或已压进 MP4 段），要么永远没有图：Screenpipe 扣下截图的帧（宽高为空）、
+    图删了的帧（erase.py，image_erased_by）。
     新帧截下后 10–60 分钟才压进 MP4，锁屏时不压。
 
 每段喂给模型：
@@ -79,13 +80,13 @@ def _local(t: datetime) -> datetime:
 MATCH = "d.source_id = s.source_id AND d.ext_id = s.ext_id AND d.frame_seqs = s.frame_seqs"
 
 # 还没描述过的段（描述过但失败的也算描述过），带两样判断能不能描述的东西：
-# followed：同一块屏上后面已经有别的段；no_image：还在等图的帧数（扣下截图的帧不算）
+# followed：同一块屏上后面已经有别的段；no_image：还在等图的帧数（扣下截图的、图删了的帧不算）
 _UNDESCRIBED = (
     "SELECT s.source_id, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window_name, s.url, s.frame_seqs,"
     " EXISTS (SELECT 1 FROM screen_segments n WHERE n.source_id = s.source_id"
     "   AND n.display IS NOT DISTINCT FROM s.display AND n.t_start > s.t_end) AS followed,"
     " (SELECT count(*) FROM unnest(s.frame_seqs) f(seq) JOIN records r ON r.seq = f.seq"
-    "   WHERE r.payload->>'width' IS NOT NULL"
+    "   WHERE r.payload->>'width' IS NOT NULL AND r.image_erased_by IS NULL"
     "   AND NOT EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original')"
     "   AND NOT EXISTS (SELECT 1 FROM screen_frame_video v WHERE v.source_id = r.source_id"
     "     AND v.frame_ext_id = r.ext_id)) AS no_image"

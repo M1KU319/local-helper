@@ -72,6 +72,12 @@ class Settings:
     proactive_hours: str = "9-21"
     checklist: str = str(ROOT / "docs" / "检查清单.md")
 
+    # 删除（docs/删除.md）：只删图的规则（用户用 Obsidian 改，不进 git）；按时间段彻底删除时一起删 Screenpipe 那边的，
+    # 调它的本机接口（和搬运器用同一个令牌）
+    erase_rules: str = str(ROOT / "docs" / "删除规则.md")
+    screenpipe_url: str = "http://127.0.0.1:3030"
+    screenpipe_token: str | None = None
+
     max_batch_bytes: int = 64 * 1024 * 1024
     max_blob_bytes: int = 4 * 1024 * 1024 * 1024
 
@@ -118,6 +124,9 @@ class Settings:
             apns_key_file_production=env("LOCAL_HELPER_APNS_KEY_FILE_PRODUCTION") or None,
             proactive_hours=env("LOCAL_HELPER_PROACTIVE_HOURS") or d.proactive_hours,
             checklist=env("LOCAL_HELPER_CHECKLIST", d.checklist),
+            erase_rules=env("LOCAL_HELPER_ERASE_RULES", d.erase_rules),
+            screenpipe_url=env("SCREENPIPE_URL") or d.screenpipe_url,
+            screenpipe_token=env("SCREENPIPE_TOKEN") or None,
             max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),
             max_blob_bytes=int(env("LOCAL_HELPER_MAX_BLOB_BYTES", str(d.max_blob_bytes))),
         )
