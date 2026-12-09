@@ -202,11 +202,99 @@ def test_half_uploaded_files_are_cleaned_up(lh, env):
     data = os.urandom(3000)
     sha = hashlib.sha256(data).hexdigest()
     c.put_chunk(sha, 0, 3000, data[:1000])
-    assert uploads.gc(env.pool, env.ctx.blobs) == 0
+    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 0)
     with env.pool.connection() as conn:
-        conn.execute("UPDATE uploads SET updated_at = now() - interval '8 days'")
-    assert uploads.gc(env.pool, env.ctx.blobs) == 1
+        conn.execute("UPDATE uploads SET updated_at = now() - interval '25 hours'")
+    assert uploads.gc(env.pool, env.ctx.blobs) == (1, 0)
     assert parts(env) == [] and c.held([sha])["partial"] == {}
     with pytest.raises(ApiError) as e:               # 接着传接不上了：从头来
         c.put_chunk(sha, 1000, 3000, data[1000:2000])
     assert e.value.body["received"] == 0
+
+
+def test_part_file_lost_or_short(lh, env):
+    """临时文件没了、或者比记下的短：收到多少退回到它的实际长度，held 和 409 都照它说，接着传能传完。"""
+    c = lh.client()
+    data = os.urandom(3000)
+    sha = hashlib.sha256(data).hexdigest()
+    c.put_chunk(sha, 0, 3000, data[:2000], "audio/mp4")
+    (part,) = Path(env.ctx.blobs.tmp_dir()).glob("upload-*")
+    with open(part, "r+b") as f:
+        f.truncate(1500)
+    assert c.held([sha])["partial"] == {sha: 1500}
+    part.unlink()
+    with pytest.raises(ApiError) as e:
+        c.put_chunk(sha, 1500, 3000, data[1500:], "audio/mp4")
+    assert (e.value.status, e.value.body["error"], e.value.body["received"]) == (409, "offset_mismatch", 0)
+    assert c.held([sha])["partial"] == {}
+    assert c.put_file(data, "audio/mp4") == sha and env.ctx.blobs.get_bytes(blob_key(sha)) == data
+
+
+def test_registering_failed_after_the_file_moved(lh, env, monkeypatch):
+    """最后一块：文件已经放进文件库，登记那一步失败（500）。记录退回、临时文件已经移走：
+    下一块回 409、从 0 接着，重传完照常登记。"""
+    import local_helper.ingest as ingest
+    real, calls = ingest.register_blob, []
+
+    def broken(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("编的：数据库那一下断了")
+        return real(*a, **kw)
+    monkeypatch.setattr(ingest, "register_blob", broken)
+    c = lh.client()
+    data = os.urandom(3000)
+    sha = hashlib.sha256(data).hexdigest()
+    c.put_chunk(sha, 0, 3000, data[:2000], "audio/mp4")
+    with pytest.raises(ApiError) as e:
+        c.put_chunk(sha, 2000, 3000, data[2000:], "audio/mp4")
+    assert e.value.status == 500
+    assert env.ctx.blobs.has(blob_key(sha)) and not env.scalar("SELECT count(*) FROM blobs WHERE sha256 = %s", sha)
+    assert env.scalar("SELECT received FROM uploads WHERE sha256 = %s", sha) == 2000 and parts(env) == []
+    assert c.held([sha]) == {"held": [], "missing": [sha], "partial": {}}
+    assert c.put_file(data, "audio/mp4") == sha
+    assert stored(env, sha) and env.ctx.blobs.get_bytes(blob_key(sha)) == data
+    assert c.upload([memo("M-1", sha)])["new"] == 1
+
+
+def test_unused_files_are_deleted_after_a_day(lh, env):
+    """经入口传完、一天还没有记录引用的：从文件库里删掉，连登记。有记录引用的、8090 传的、别的记录在用的：不动。"""
+    c = lh.client()
+    lonely, used, shared = os.urandom(3000), os.urandom(3000), os.urandom(3000)
+    s_lonely, s_used, s_shared = (c.put_file(x, "audio/mp4") for x in (lonely, used, shared))
+    assert c.upload([memo("M-1", s_used)])["new"] == 1
+    assert env.scalar("SELECT count(*) FROM uploaded") == 2            # 引用到了的那个不再管
+    other = os.urandom(3000)
+    s_other = env.w.put_blob(other, "audio/mp4")                         # 8090 传的，也没有记录
+    env.w.upload([{**memo("M-2", s_shared), "source": "iphone:notes", "kind": "note", "payload": {"text": "编的"}}])
+    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 0)                # 还不到一天
+    with env.pool.connection() as conn:
+        conn.execute("UPDATE uploaded SET stored_at = now() - interval '25 hours'")
+    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 1)
+    assert not env.ctx.blobs.has(blob_key(s_lonely))
+    assert not env.scalar("SELECT count(*) FROM blobs WHERE sha256 = %s", s_lonely)
+    assert all(stored(env, s) for s in (s_used, s_shared, s_other))
+    assert env.scalar("SELECT count(*) FROM uploaded") == 0
+    # 记录后来才到：409，传一遍再送
+    with pytest.raises(ApiError) as e:
+        c.upload([memo("M-3", s_lonely)])
+    assert (e.value.status, e.value.body["missing"]) == (409, [s_lonely])
+    c.put_file(lonely, "audio/mp4")
+    assert c.upload([memo("M-3", s_lonely)])["new"] == 1
+
+
+def test_revoking_a_device_cleans_up_its_files(lh, env):
+    """吊销设备：它传到一半的、传完还没有记录引用的马上删掉；它传完、有记录引用的和别的设备的不动。"""
+    from local_helper.secretary import cli
+    phone, mac = lh.client(), lh.client("macos", "Mac mini")
+    half, lonely, used, macs = (os.urandom(3000) for _ in range(4))
+    s_half = hashlib.sha256(half).hexdigest()
+    phone.put_chunk(s_half, 0, 3000, half[:1000])
+    s_lonely, s_used = phone.put_file(lonely), phone.put_file(used)
+    phone.upload([memo("M-1", s_used)])
+    s_mac = mac.put_file(macs)
+    assert cli.revoke(env.pool, phone.device_id)
+    lh.wait(lambda: not env.ctx.blobs.has(blob_key(s_lonely)))
+    assert parts(env) == [] and env.scalar("SELECT count(*) FROM uploads") == 0
+    assert stored(env, s_used) and stored(env, s_mac)
+    assert env.scalar("SELECT device_id FROM uploaded") == mac.device_id

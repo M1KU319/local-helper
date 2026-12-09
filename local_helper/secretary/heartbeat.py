@@ -102,11 +102,12 @@ def day_start(now: datetime) -> datetime:
 
 
 def left(app, now: datetime) -> int:
-    """今天（本地日）还能发几条跟进和清单的消息。"""
+    """今天（本地日）还能发几条跟进和清单的消息。按今天发出过的算，彻底删掉的也算（erase.py）：
+    删掉的行只剩种类和时间，看不出是哪一种主动消息，一律算进名额（宁可少发）。"""
     with app.pool.connection() as conn:
         used = conn.execute(
-            "SELECT count(*) AS n FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
-            " AND payload->>'reason' IN ('followup', 'heartbeat') AND t_event >= %s AND t_event < %s",
+            "SELECT count(*) AS n FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+            " AND (erased_by IS NOT NULL OR payload->>'reason' IN ('followup', 'heartbeat')) AND t_event >= %s AND t_event < %s",
             (SOURCE, PROACTIVE, SERVER, day_start(now), day_start(now) + timedelta(days=1))).fetchone()["n"]
     return max(0, DAILY - used)
 

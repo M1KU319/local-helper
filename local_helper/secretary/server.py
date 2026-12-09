@@ -16,7 +16,7 @@
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
 上次没答完的轮次补写一版 failed（interrupted）。
-手机传文件（第 3.7 节）：分块传、断了接着传，传到一半 7 天没下文的每小时清一次（uploads.py）。
+手机传文件（第 3.7 节）：分块传、断了接着传；传到一半一天没下文的、传完一天没有记录引用的，每小时清一次，吊销设备时马上清（uploads.py）。
 一直跑的后台循环（LISTEN、提醒、心跳、换钥匙、清传到一半的文件）出错：记一行，整个进程退出，launchd 把它重新拉起来。
 日志只记异常的类型和出在哪一行，不记内容（详细的错误在总账的留底里）。
 """
@@ -899,7 +899,7 @@ class Entrance:
 
     def _held(self, device_id: str, shas: list[str]) -> dict:
         with self.pool.connection() as conn:
-            return uploads.held(conn, device_id, shas)
+            return uploads.held(conn, self.ctx.blobs, device_id, shas)
 
     async def do_blob(self, caller: Caller, reply: Reply, body: dict, receive, sha: str) -> None:
         offset, size, mime, data = body.get("offset"), body.get("size"), body.get("mime"), body.get("data")
@@ -961,6 +961,7 @@ class Entrance:
             except ingest.MissingBlobs as e:
                 raise Api(409, "missing_blobs", f"引用的 {len(e.missing)} 个文件还没传全：传完再送这一批",
                           missing=e.missing) from None
+            uploads.referenced(conn, sorted({b["sha256"] for r in records for b in r.get("blobs") or []}))
         log.info("收到一批采集：%d 条，新的 %d 条，拒收 %d 条", out["records"], out["new"], out["refused"])
         return {"records": out["records"], "new": out["new"], "refused": out["refused"]}
 
@@ -1163,7 +1164,7 @@ class Entrance:
             self.catch_up()
 
     async def uploads_gc(self) -> None:
-        """启动时和之后每小时：清掉传到一半、7 天没有新的一块的文件（uploads.gc）。"""
+        """启动时和之后每小时：清掉传到一半一天没有新的一块的、传完一天还没有记录引用的文件（uploads.gc）。"""
         while True:
             await asyncio.to_thread(uploads.gc, self.pool, self.ctx.blobs)
             await asyncio.sleep(3600)
@@ -1215,7 +1216,8 @@ class Entrance:
                                         "这是一条测试推送。"))
 
     async def cut_revoked(self) -> None:
-        """吊销立刻生效：这台设备开着的连接（长轮询、流式回答、接着收）马上断。"""
+        """吊销立刻生效：这台设备开着的连接（长轮询、流式回答、接着收）马上断；它传到一半的、传完还没有记录引用的文件删掉。"""
+        self.spawn(asyncio.to_thread(uploads.gc, self.pool, self.ctx.blobs))
         open_ = [d for d, ls in self.listeners.items() if ls]
 
         def revoked() -> list[str]:

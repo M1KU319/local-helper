@@ -35,7 +35,9 @@
   python tests/e2e_entry.py collected               联调库里收到了什么：按来源、种类数条数；再把时间序列、事件（邮件的、
                                                     日历的）、检索这几个投影器跑到最新，打出各投影出多少。日历进事件，
                                                     锻炼、到访不进；删掉的（gone）时间序列里的点清掉。
-                                                    还打出收到的文件（个数、总字节数、传到一半的）和口述备忘的条数
+                                                    还打出收到的文件（个数、总字节数、传到一半的、传完还没有记录引用的）
+                                                    和口述备忘的条数。传到一半一天没下文的、传完一天没有记录引用的，
+                                                    入口每小时清一次（起的时候也清）
 彻底删除（docs/删除.md；App 看同步后本机那一份没了、往已删的对话里发消息回 410 erased，见 docs/秘书接口.md 3.2、3.5）：
   python tests/e2e_entry.py erase                   列出联调库里的对话：编号、建的时间、几轮（不打标题）
   python tests/e2e_entry.py erase 对话编号          彻底删这个对话：走真的删除代码（和 local-helper erase conversation --id
@@ -350,12 +352,13 @@ def collected() -> None:
                  " AS with_attendees FROM events WHERE source_id LIKE 'iphone:%' GROUP BY 1 ORDER BY 1")
             show("检索（种类、记录数）：", "SELECT kind, count(DISTINCT ext_id) FROM search_docs WHERE source_id LIKE 'iphone:%'"
                  " GROUP BY 1 ORDER BY 1")
-            show("文件（记录引用的：个数、总字节数；传到一半的：个数、已收字节数）：",
+            show("文件（记录引用的：个数、总字节数；传到一半的：个数、已收字节数；传完还没有记录引用的：个数）：",
                  "SELECT (SELECT count(DISTINCT b.sha256) FROM blobs b JOIN record_blobs rb ON rb.sha256 = b.sha256"
                  "  JOIN records r ON r.seq = rb.record_seq WHERE r.source_id LIKE 'iphone:%') AS files,"
                  " (SELECT coalesce(sum(byte_size), 0) FROM blobs b WHERE b.sha256 IN (SELECT rb.sha256 FROM record_blobs rb"
                  "  JOIN records r ON r.seq = rb.record_seq WHERE r.source_id LIKE 'iphone:%')) AS bytes,"
-                 " (SELECT count(*) FROM uploads) AS partial, (SELECT coalesce(sum(received), 0) FROM uploads) AS received")
+                 " (SELECT count(*) FROM uploads) AS partial, (SELECT coalesce(sum(received), 0) FROM uploads) AS received,"
+                 " (SELECT count(*) FROM uploaded) AS unreferenced")
             show("口述备忘（条数、带文字的、删掉的）：",
                  "SELECT count(DISTINCT ext_id) AS memos, count(DISTINCT ext_id) FILTER (WHERE payload ? 'transcript')"
                  " AS with_text, count(*) FILTER (WHERE gone) AS gone FROM records WHERE kind = 'voice.memo'")

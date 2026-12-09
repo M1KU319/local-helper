@@ -282,3 +282,15 @@ def test_heartbeat_after_an_erased_conversation(lh, env):
                       " AND payload->>'reason' = 'job_failed'") == 0
     beat = env.scalar("SELECT payload FROM records WHERE kind = 'audit.beat' ORDER BY seq DESC LIMIT 1")
     assert beat["health"]["told"] == []
+
+
+def test_quota_counts_erased_proactive_messages(lh, env):
+    """清空“秘书”对话以后，当天的名额照发出过的算：删掉的主动消息看不出是哪一种，也算进去。"""
+    from local_helper.secretary import heartbeat
+    lh.app.say(INBOX, "followup", "编的：面试怎么样了？", "面试怎么样了？")
+    lh.app.say(INBOX, "reminder", "提醒：编的：交房租", "交房租")
+    now = datetime.now().astimezone()
+    assert heartbeat.left(lh.app, now) == heartbeat.DAILY - 1
+    erase_conversation(env, INBOX)
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL") == 0
+    assert heartbeat.left(lh.app, now) == heartbeat.DAILY - 2          # 宁可少发：提醒那条也算进去了
