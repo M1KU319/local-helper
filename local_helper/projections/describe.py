@@ -18,6 +18,9 @@
   · 起止时间、帧数、App、窗口、网址。
   · 字：只给同一窗口（App + 窗口标题）前 60 分钟内没出现过的行。
   · 关思考，temperature 0.2，只出一个 JSON：what、details、entities、category。
+
+回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：当场再问，一共最多 3 次；还不行，这段记一条错
+（error 列和 projection_errors），往下走。`local-helper retry screen_descriptions` 把记下错的重做一遍（to_retry）。
 """
 
 from __future__ import annotations
@@ -101,6 +104,25 @@ def _ready(row: dict, now: datetime) -> bool:
 def todo(conn: Connection, now: datetime) -> list[dict]:
     """现在就能描述的段，按时间。"""
     return [r for r in conn.execute(_UNDESCRIBED).fetchall() if _ready(r, now)]
+
+
+# 没做成的段：projection_errors 里一段的错记在它的第一帧上（worker.py 存描述时）
+_FAILED = (
+    "SELECT s.source_id, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window_name, s.url, s.frame_seqs"
+    " FROM projection_errors e JOIN screen_segments s ON s.frame_seqs[1] = e.record_seq"
+    f" JOIN screen_descriptions d ON {MATCH} AND d.error IS NOT NULL WHERE e.name = %s ORDER BY s.t_start, s.ext_id")
+_STALE = (
+    "DELETE FROM projection_errors e WHERE e.name = %s AND NOT EXISTS (SELECT 1 FROM screen_segments s"
+    f" JOIN screen_descriptions d ON {MATCH} AND d.error IS NOT NULL WHERE s.frame_seqs[1] = e.record_seq)")
+
+
+def to_retry(conn: Connection, name: str) -> tuple[list[dict], int]:
+    """local-helper retry 要重做的段：projection_errors 里这个投影器的一行，那一段还是那几帧、描述还是没做成的。
+    别的行（那一段变了：晚到的帧、删除，没做成的那条描述已经删掉）：删掉。那一段归后台活重新描述，再没做成会再记。
+    返回（要重做的段，删掉几行）。"""
+    with conn.transaction():
+        stale = conn.execute(_STALE, (name,)).rowcount
+    return conn.execute(_FAILED, (name,)).fetchall(), stale
 
 
 # ───────────── 喂给模型的东西 ─────────────

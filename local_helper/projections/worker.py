@@ -13,6 +13,8 @@
      · 正在换档：等下一轮再看。
      · 加载着原版：直接发请求，别人有请求在跑也照发（只有一个槽，请求自己排队）。请求里始终写明原版。
   3. 做完不卸载，代理空闲 1 小时自己卸载。做到一半被别人切走：下一轮再切回原版接着做。
+  回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：当场再问，一共最多问 3 次；3 次都不行才记下错、往下走。
+  记下错的，`local-helper retry 名字` 重做一遍（retry）。
   出错（连不上、代理报错）照框架的做法：记进 state.error，隔 5 秒、10 秒……最多 5 分钟再试。
 """
 
@@ -21,7 +23,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Callable
+from typing import Callable, TypeVar
 
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -33,10 +35,24 @@ log = logging.getLogger("local_helper.worker")
 
 POLL = 30.0   # 没活可干时，隔多久再看一次
 KEEP_ALIVE = timedelta(minutes=50)   # 隔多久发一个保持加载的极小请求（代理空闲 60 分钟卸载）
+TRIES = 3     # 回答不能用时，一共最多问几次
+
+T = TypeVar("T")
 
 
 def _local(t: datetime) -> datetime:
     return t.astimezone()
+
+
+def _tries(call: Callable[[], T], what: str) -> T:
+    """调一次模型（call）。回答不能用（BadAnswer）就当场再问，一共最多 TRIES 次，第 TRIES 次的 BadAnswer 照样抛出。
+    连不上模型（ModelUnavailable）不在这里再问。日志里不写模型答的字。"""
+    for i in range(1, TRIES):
+        try:
+            return call()
+        except BadAnswer as e:
+            log.warning("%s：第 %d 次的回答不能用（%s），再问", what, i, type(e).__name__)
+    return call()
 
 
 class Worker:
@@ -51,7 +67,9 @@ class Worker:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         enabled = {p.name for p in REGISTRY if p.enabled(ctx)}
         self.after_describe = [n for n in describe.INDEXERS if n in enabled]
-        self.after_summary = [n for n in summary.INDEXERS if n in enabled]
+        # 写好一条总结：检索、向量收进去；投影器 screen_summaries 也看一遍那 10 分钟
+        # （重做成一个没写成的小时，那一天已经有的总结资料就变了，要删掉重做）
+        self.after_summary = [n for n in (*summary.INDEXERS, summary.ScreenSummariesProjector.name) if n in enabled]
         self.note: str | None = None
         self.pinged: datetime | None = None   # 上一次发保持加载的请求
 
@@ -91,14 +109,18 @@ class Worker:
             log.info("唤醒用了 %.1f 秒", time.monotonic() - t0)
             return 0
         if segs:
+            self._note(f"描述 {_local(segs[0]['t_start']):%H:%M:%S} {segs[0]['app']}")
             self._describe(segs[0])
         else:
-            self._summarize((hours or days)[0])
+            period = (hours or days)[0]
+            self._note(f"总结 {period.label}")
+            self._summarize(period)
         return 0
 
     # ───────────── 描述一段 ─────────────
 
-    def _describe(self, seg: dict) -> None:
+    def _describe(self, seg: dict) -> bool:
+        """描述一段，存下来（没做成也存，带着原因）。返回做成了没有。"""
         row = {**seg, "model": self.vision.model, "prompt": describe.PROMPT_VERSION, "width": describe.WIDTH,
                "image_seqs": [], "what": None, "details": None, "entities": None, "category": None, "error": None,
                "usage": None, "took_ms": 0}
@@ -108,11 +130,10 @@ class Worker:
         except Exception as e:  # noqa: BLE001 —— 这一段取不出图之类：记下来跳过，和投影器对一条记录出错的做法一样
             log.exception("描述 %s 时准备材料出错", seg["ext_id"])
             self._store_description(seg, {**row, "error": f"{type(e).__name__}: {e}"[:2000]})
-            return
-        self._note(f"描述 {_local(seg['t_start']):%H:%M:%S} {seg['app']}")
+            return False
         row["image_seqs"] = job.image_seqs
         try:
-            ans, usage, took = self.vision.describe(job.content)
+            ans, usage, took = _tries(lambda: self.vision.describe(job.content), f"描述 {seg['ext_id']}")
         except BadAnswer as e:     # 日志里不写模型答的字（彻底删除管不到日志）：原因在 screen_descriptions.error 里
             log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = str(e)[:2000]
@@ -121,12 +142,13 @@ class Worker:
             log.info("描述 %s %s–%s %s（%d 帧，%d 张图，%d 字）：%.1f 秒", seg["ext_id"],
                      f"{_local(seg['t_start']):%H:%M:%S}", f"{_local(seg['t_end']):%H:%M:%S}", seg["app"],
                      len(seg["frame_seqs"]), len(job.image_seqs), job.text_chars, took)
-        self._store_description(seg, row)
+        return self._store_description(seg, row) and row["error"] is None
 
-    def _store_description(self, seg: dict, row: dict) -> None:
+    def _store_description(self, seg: dict, row: dict) -> bool:
+        """存下来，返回存了没有（这段在描述的时候变了：不存）。"""
         with self.pool.connection() as conn, conn.transaction():
             if not describe.store(conn, row):
-                return
+                return False
             if row["error"]:
                 conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
                              " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()",
@@ -136,26 +158,66 @@ class Worker:
                              (self.p.name, seg["frame_seqs"][0]))
             touch(conn, self.after_describe, seg["source_id"], screen.bucket_of(seg["t_start"]))
             conn.execute("NOTIFY local_helper_records")
+        return True
 
     # ───────────── 总结一小时、一天 ─────────────
 
-    def _summarize(self, period: summary.Hour | summary.Day) -> None:
+    def _summarize(self, period: summary.Hour | summary.Day) -> bool:
+        """总结一小时或一天，存下来（没做成也存，带着原因），日记跟着重写。返回做成了没有。"""
         with self.pool.connection() as conn:
             prompt, row = summary.request(conn, period, self.vision.model)
-        self._note(f"总结 {period.label}")
-        try:
+
+        def once() -> tuple[dict, dict | None, float]:
             ans, usage, took = self.vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS)
-            row.update(summary.check(period.level, ans), usage=usage, took_ms=round(took * 1000))
+            return summary.check(period.level, ans), usage, took
+
+        try:
+            ans, usage, took = _tries(once, f"总结 {period.label}")
         except BadAnswer as e:
             log.warning("总结 %s 失败：%s", period.label, type(e).__name__)
             row["error"] = str(e)[:2000]
         else:
+            row.update(ans, usage=usage, took_ms=round(took * 1000))
             log.info("总结 %s（提示 %s token）：%.1f 秒", period.label, (usage or {}).get("prompt_tokens"), took)
         with self.pool.connection() as conn:
             with conn.transaction():
                 if not summary.store(conn, row):
                     log.info("总结 %s 时资料变了，不存，下一轮重做", period.label)
-                    return
+                    return False
                 touch(conn, self.after_summary, row["source_id"], screen.bucket_of(row["t_start"]))
                 conn.execute("NOTIFY local_helper_records")
             summary.write_diary(conn, self.ctx.diary, row["day"])
+        return row["error"] is None
+
+    # ───────────── 重做记下错的（local-helper retry） ─────────────
+
+    def retry(self, name: str) -> dict:
+        """把没做成的重做一遍，每条照样最多问 3 次。返回 {重做几条、做成几条、还是不行几条}，看图描述另有删掉几行过时的错。
+          · screen_descriptions：projection_errors 里它的每一行（见 describe.to_retry）。做成了删掉这行错，没成留着。
+          · screen_summaries：表里没写成的总结（error 列），先小时、后天。
+        做成以后的事和平时一样：检索、向量把那 10 分钟重算；一段的描述做成了，投影器 screen_summaries 发现那一小时、
+        那一天的资料变了，删掉这两条总结，后台活重做（一小时的总结重做成了，那一天的也一样）。"""
+        out: dict = {"retried": 0, "done": 0}
+        if name == self.p.name:
+            with self.pool.connection() as conn:
+                segs, out["stale"] = describe.to_retry(conn, name)
+            if segs:
+                self._wake()
+            out["retried"] = len(segs)
+            out["done"] = sum(self._describe(s) for s in segs)
+        else:
+            for level in ("hour", "day"):    # 天的资料里有小时的总结：小时重做完再取要重做的天
+                with self.pool.connection() as conn:
+                    periods = summary.to_retry(conn, level)
+                if periods and not out["retried"]:
+                    self._wake()
+                out["retried"] += len(periods)
+                out["done"] += sum(self._summarize(period) for period in periods)
+        return {**out, "failed": out["retried"] - out["done"]}
+
+    def _wake(self) -> None:
+        """休眠、加载着别的档：唤醒原版，加载完才返回。"""
+        st = self.vision.status()
+        orig = self.vision.tier(st)
+        if not (st["loaded"] and st["loaded_tier"] == orig):
+            self.vision.wake(orig)

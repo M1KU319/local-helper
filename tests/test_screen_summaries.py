@@ -202,7 +202,7 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
 
 
-def test_bad_answer_is_recorded_and_skipped(env):
+def test_bad_answer_is_asked_again_recorded_and_retried(env):
     env.w.upload([bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938")])
     env.project()
     clock = Clock("2026-12-08T17:00:00")
@@ -211,13 +211,47 @@ def test_bad_answer_is_recorded_and_skipped(env):
     w = worker(env, proxy, clock)
     run(env, w)
     run(env, w)
-    # 小时的回答不能用：记下来，不重试；这一天照样总结（资料里写这一小时没写成）
-    assert proxy.calls == ["ping", "describe", "hour", "day"]
+    # 小时的回答不能用：当场再问，一共 3 次；还不行就记下来，往下走；这一天照样总结（资料里写这一小时没写成）
+    assert proxy.calls == ["ping", "describe", "hour", "hour", "hour", "day"]
     assert "23:00–24:00\n（这一小时的小结没写成）" in proxy.prompts[-1]
     hour = summaries(env, level="hour")[0]
     assert hour["summary"] is None and "时间块不对" in hour["error"]
     assert progress(env)["progress"]["failed"] == 1
     assert "## 23:00–24:00\n\n（这一小时的小结没写成）\n" in diary(env)["2026-12-08.md"]
+
+    # local-helper retry screen_summaries：重做没写成的小时（模型睡着了就先唤醒原版）
+    proxy.answers["2026-12-08 23:00–24:00"] = HOUR_23
+    proxy.loaded = None
+    assert w.retry("screen_summaries") == {"retried": 1, "done": 1, "failed": 0}
+    assert proxy.calls[6:] == [f"wake {ORIG}", "hour"]
+    assert summaries(env, level="hour")[0]["summary"] == HOUR_23["summary"] and progress(env)["progress"]["failed"] == 0
+    assert [h["kind"] for h in env.r.get("/v1/search", q="酒店", mode="keyword")["results"]] == []   # 投影器还没跑
+    # 投影器：检索收进这一小时；这一天的资料变了，删掉那条天的总结；后台活重做这一天，资料里有了这一小时的小结
+    env.project()
+    assert [h["kind"] for h in env.r.get("/v1/search", q="酒店", mode="keyword")["results"]] == [HOUR]
+    assert [s["level"] for s in summaries(env)] == ["hour"]
+    run(env, w)
+    assert proxy.calls[8:] == ["day"] and "小结：改签了 CA938，又订了酒店。" in proxy.prompts[-1]
+    assert "改签了 CA938，又订了酒店。" in diary(env)["2026-12-08.md"]
+
+    # 天没写成也一样：晚到一帧，这一小时、这一天重做，天的回答 3 次都不能用，记下来；retry 重做成（模型加载着：不再唤醒）
+    proxy.answers["2026-12-08"] = [{"summary": "缺了几项"}] * 3 + [DAY_8]
+    env.w.upload([bj(env, "2026-12-08T15:15:00", "Notes", "笔记", "酒店地址")])
+    env.project()
+    assert summaries(env) == []
+    run(env, w)
+    assert proxy.calls[9:] == ["describe", "hour", "day", "day", "day"]
+    assert "缺了几项" in summaries(env, level="day")[0]["error"]
+    assert w.retry("screen_summaries") == {"retried": 1, "done": 1, "failed": 0}
+    assert proxy.calls[14:] == ["day"] and summaries(env, level="day")[0]["summary"] == DAY_8["summary"]
+    assert diary(env)["2026-12-08.md"].startswith("# 2026-12-08\n\n改签了 CA938，订了酒店。\n")
+    env.project()
+    assert len(summaries(env)) == 2 and progress(env)["progress"]["failed"] == 0
+    # 没有要重做的：不碰模型
+    proxy.loaded = None
+    statuses = proxy.statuses
+    assert w.retry("screen_summaries") == {"retried": 0, "done": 0, "failed": 0}
+    assert proxy.calls[15:] == [] and proxy.statuses == statuses
 
 
 def test_nothing_runs_without_the_model(env):

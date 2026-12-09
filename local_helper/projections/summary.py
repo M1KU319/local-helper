@@ -6,7 +6,7 @@
 小时和天按用户的本地时间切：帧记录里的 tz_offset_min；没带的（2026-12-08 的屏幕帧）按这台 Mac 当时的时区。
 
 两部分（和看图描述一样）：
-  · 投影器 screen_summaries（快）：一帧新来、换了版本或被删，或者一段的描述写好了（projection_touches），
+  · 投影器 screen_summaries（快）：一帧新来、换了版本或被删，或者一段的描述、一条总结写好了（projection_touches），
     把这个 10 分钟所在的小时、天喂给模型的资料重算一遍；和写总结时的不一样（basis 变了）就删掉这条，
     日记文件跟着重写。换模型、总结或描述的提示词，指纹就变，清空重算。
   · 后台活（worker.py，和看图描述同一个线程）：描述做完，接着做到期的小时，再做到期的天。
@@ -17,6 +17,9 @@
 
 写好一条：全文、向量把它收进去（kind 是 screen.hour、screen.day），
 日记文件（docs/总结/YYYY-MM-DD.md，见 write_diary）重写一遍。
+
+回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：当场再问，一共最多 3 次；还不行，这一条记下 error，往下走。
+`local-helper retry screen_summaries` 把没写成的重做一遍（to_retry）：一小时重做成了，那一天的资料变了，投影器删掉它、后台活重做。
 """
 
 from __future__ import annotations
@@ -276,6 +279,17 @@ def due(conn: Connection, now: datetime) -> tuple[list[Hour], list[Day]]:
         if (source_id, day) not in waiting and now >= d.t_end + SETTLE:
             days.append(d)
     return hours, days
+
+
+_FAILED = "SELECT * FROM screen_summaries WHERE level = %s AND error IS NOT NULL ORDER BY t_start, source_id"
+
+
+def to_retry(conn: Connection, level: str) -> list[Hour | Day]:
+    """local-helper retry 要重做的：没写成的小时或天（error 列），按现在的资料。"""
+    rows = conn.execute(_FAILED, (level,)).fetchall()
+    if level == "hour":
+        return [_hour(conn, r) for r in rows]
+    return [Day(r["source_id"], r["day"], conn.execute(_HOURS_OF, (r["source_id"], r["day"])).fetchall()) for r in rows]
 
 
 # ───────────── 喂给模型、查回答、存 ─────────────

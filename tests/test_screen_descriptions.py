@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 import anyio
 import httpx
+import pytest
 from conftest import VISION_MODEL, frame, ms
 from fastapi.testclient import TestClient
 from mcp.client import Client
@@ -22,7 +23,7 @@ from local_helper.mcp_server import build as build_mcp
 from local_helper.projections.describe import DESCRIPTION, doc_text
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.worker import Worker
-from local_helper.vision import Vision
+from local_helper.vision import ModelUnavailable, Vision
 
 SCREEN = "mac:screen"
 ORIG, ABL = "ud-iq3_xxs", "ud-iq3_xxs-abliterated"
@@ -100,7 +101,8 @@ class FakeProxy:
         self.statuses = 0                              # 看了几次 /proxy/status
         self.requests: list[dict] = []                 # 看图描述的请求
         self.prompts: list[str] = []                   # 总结的提示词
-        self.answers: dict[str, object] = {}           # 片段开始的时刻、小时或天的名字 → 回答（dict，或 httpx.Response）
+        # 片段开始的时刻、小时或天的名字 → 回答（dict，或 httpx.Response）；给一串（list）就按次序一次用一个
+        self.answers: dict[str, object] = {}
         self.after_chat = None                         # 回答完马上做的事（比如别人这时换了档）
 
     def status(self) -> dict:
@@ -151,6 +153,8 @@ class FakeProxy:
                 self.prompts.append(text)
             if self.after_chat:
                 self.after_chat(self)
+            if isinstance(ans, list):
+                ans = ans.pop(0)
             if isinstance(ans, httpx.Response):
                 return ans
             return httpx.Response(200, json={
@@ -302,13 +306,13 @@ def test_each_segment_gets_a_description(env):
     assert proxy.calls.count("describe") == 6 and "晚到的一帧" in prompt(proxy.requests[-1])
     assert len(env.r.get("/v1/search", q="行程变更", mode="keyword")["results"]) == 1
 
-    # 回答不能用（代理说结构化输出失败）：记下来，跳过这一段，不反复重试
+    # 回答不能用（代理说结构化输出失败）：当场再问，一共 3 次；还不行就记下来，跳过这一段，后台活不再重试
     proxy.answers["13:10:00"] = httpx.Response(502, json={"error": "structured_output_failed"})
     env.w.upload([shot(env, "2026-12-08T13:10:00", "Mail", "收件箱", "账单", "white")])
     env.project()
     run(env, d)
     run(env, d)
-    assert proxy.calls.count("describe") == 7
+    assert proxy.calls.count("describe") == 6 + 3
     p = progress(env)
     assert p["progress"]["failed"] == 1 and p["errors"] == 1 and segment_descriptions(env)["13:10:00"] is None
     assert "structured_output_failed" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Mail'")
@@ -319,7 +323,7 @@ def test_each_segment_gets_a_description(env):
     env.w.upload([bad, shot(env, "2026-12-08T13:13:00", "Notes", "笔记", "买牛奶", "white")])
     env.project()
     run(env, d)
-    assert proxy.calls.count("describe") == 8 and segment_descriptions(env)["13:13:00"]["what"] == "在 Notes 里看东西"
+    assert proxy.calls.count("describe") == 10 and segment_descriptions(env)["13:13:00"]["what"] == "在 Notes 里看东西"
     assert progress(env)["errors"] == 2
     assert "CalledProcessError" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Preview'")
 
@@ -333,10 +337,80 @@ def test_each_segment_gets_a_description(env):
         assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = %s", DESCRIPTION) == 0
         assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", DESCRIPTION) == 0
         run(env, d)
-        assert proxy.calls.count("describe") == 8 + 7          # 8 段，坏图那段不发请求
+        assert proxy.calls.count("describe") == 10 + 9         # 8 段：坏图那段不发请求，Mail 那段问 3 次
         assert env.scalar("SELECT count(DISTINCT prompt) FROM screen_descriptions") == 1
     finally:
         describe_module.PROMPT_VERSION = old
+    assert all(p["lag"] == 0 for p in env.r.status()["projections"])
+
+
+def test_bad_answers_are_asked_again_and_can_be_retried(env):
+    """回答不能用：当场再问，一共 3 次；还不行记下错。连不上模型不再问（照框架的做法过一会儿再试）。
+    local-helper retry screen_descriptions 重做记下错的：做成的进检索、向量，那一小时、那一天的总结跟着重做。"""
+    def at(t: str, app: str, text: str, color: str) -> dict:
+        rec = shot(env, t, app, app, text, color)
+        rec["tz_offset_min"] = 0
+        return rec
+
+    env.w.upload([at("2026-12-08T23:10:00", "Claude", "改签航班 CA938", "red"),
+                  at("2026-12-08T23:20:00", "Mail", "账单 300 元", "blue"),
+                  at("2026-12-08T23:30:00", "Notes", "买牛奶", "lime"),
+                  at("2026-12-08T23:40:00", "Finder", "照片.jpg", "white")])
+    env.project()
+    clock = Clock("2026-12-09T00:05:00")
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    bad = httpx.Response(502, json={"error": "structured_output_failed"})
+    mail = {"what": "在 Mail 里看账单", "details": ["账单 300 元"], "entities": ["Mail"], "category": "其他"}
+    proxy.answers.update({
+        "23:10:00": [{"what": "缺了几项"}, bad, {"what": "在 Claude 里改签航班", "details": [], "entities": ["CA938"],
+                                                "category": "沟通"}],
+        "23:20:00": bad,
+        "23:30:00": [httpx.Response(503, text="loading"), {"what": "在 Notes 里记买牛奶", "details": [],
+                                                            "entities": [], "category": "其他"}],
+        "23:40:00": bad,
+    })
+    w = worker(env, proxy, clock)
+
+    # 23:10 缺字段、结构化输出失败，第 3 次答对了；23:20 三次都不行，记下错；23:30 连不上（503），不再问，这一步出错
+    with pytest.raises(ModelUnavailable):
+        run(env, w)
+    assert proxy.calls == ["ping"] + ["describe"] * (3 + 3 + 1)
+    run(env, w)
+    assert proxy.calls[8:] == ["describe"] + ["describe"] * 3 + ["hour", "day"]
+    desc = segment_descriptions(env)
+    assert desc["23:10:00"]["what"] == "在 Claude 里改签航班" and desc["23:30:00"]["what"] == "在 Notes 里记买牛奶"
+    assert desc["23:20:00"] is None and desc["23:40:00"] is None
+    p = progress(env)
+    assert (p["progress"]["failed"], p["errors"]) == (2, 2)
+    assert "23:20–23:20｜Mail｜Mail｜（没有描述）｜\n" in proxy.prompts[0]
+
+    # 一行过时的错：失败的那条描述已经不在了（比如那一段后来变了、重新描述成了）
+    first = env.r.get("/v1/segments", order="asc")["segments"][0]["frames"][0]
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES ('screen_descriptions', %s, %s)",
+                     (first, "BadAnswer: 编的"))
+
+    # local-helper retry screen_descriptions：模型睡着了就先唤醒原版；23:20 做成，23:40 还是 3 次都不行；过时的那行删掉
+    proxy.answers["23:20:00"] = mail
+    proxy.loaded = None
+    assert w.retry("screen_descriptions") == {"retried": 2, "done": 1, "failed": 1, "stale": 1}
+    assert proxy.calls[14:] == [f"wake {ORIG}"] + ["describe"] * 4
+    assert segment_descriptions(env)["23:20:00"] == mail and segment_descriptions(env)["23:40:00"] is None
+    p = progress(env)
+    assert (p["progress"]["failed"], p["errors"], p["state"]["note"]) == (1, 1, "没有要做的")   # 后台活的状态不动
+    assert "structured_output_failed" in env.scalar("SELECT error FROM projection_errors")
+
+    # 投影器：检索、向量收进这条描述；那一小时、那一天的资料变了，两条总结删掉，后台活重做
+    env.project()
+    hits = env.r.get("/v1/search", q="看账单", kind=DESCRIPTION, mode="keyword")["results"]
+    assert [(h["t_event"][11:19], h["description"]) for h in hits] == [("23:20:00", mail)]
+    assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", DESCRIPTION) == 3
+    assert env.r.get("/v1/summaries")["summaries"] == []
+    run(env, w)
+    assert proxy.calls[19:] == ["hour", "day"]
+    assert "23:20–23:20｜Mail｜Mail｜在 Mail 里看账单｜账单 300 元\n" in proxy.prompts[-2]
+    assert "23:40–23:40｜Finder｜Finder｜（没有描述）｜\n" in proxy.prompts[-2]
+    assert [s["level"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]] == ["day", "hour"]
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
 
 
