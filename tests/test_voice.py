@@ -64,6 +64,11 @@ class FakeAsr:
         return {"segments": segs, "text": "\n".join(said), "audio_s": 60.0, "load_s": 1.0}
 
 
+def write_dict(env, *rows: list[str]) -> None:
+    """改词典（编的）：一行一个人，[真名, 别名…]。"""
+    env.ctx.dictionary.write_text("# 词典\n\n## 人物\n\n" + "".join(f"- {' | '.join(r)}\n" for r in rows))
+
+
 def projector():
     return next(p for p in REGISTRY if p.name == "voice_transcripts")
 
@@ -87,8 +92,8 @@ def hits(env, q: str, **kw) -> list[tuple[str, str, int]]:
 def anywhere(env, words) -> dict[str, int]:
     """这些字还在哪些表里。"""
     out = {}
-    for table, col in (("search_docs", "body"), ("chunks", "text"), ("voice_transcripts", "text"),
-                       ("voice_transcripts", "segments::text"), ("voice_transcripts", "error"),
+    for table, col in (("search_docs", "body"), ("search_docs", "title"), ("chunks", "text"), ("voice_transcripts", "text"),
+                       ("voice_transcripts", "segments::text"), ("voice_transcripts", "names::text"), ("voice_transcripts", "error"),
                        ("projection_errors", "error"), ("records", "payload::text")):
         n = env.scalar(f"SELECT count(*) FROM {table} WHERE " + " OR ".join(f"{col} LIKE %s" for _ in words),
                        *[f"%{w}%" for w in words])
@@ -234,6 +239,7 @@ def test_real_model(env, tmp_path):
 
 def test_erase_removes_the_transcript_everywhere(env):
     """彻底删除一段时间里的备忘：转写表那一行、检索和向量里的字、录音文件、出错记录都不留；窗外的照旧。"""
+    write_dict(env, ["天望盖"])                 # 「天王盖」听着像它：名字也记在转写表、检索的标题里，删了以后也不能留
     asr = FakeAsr()
     inside = memo(env, "e-1", "2026-12-01T12:05:00")
     failed = memo(env, "e-2", "2026-12-01T12:20:00")
@@ -248,6 +254,10 @@ def test_erase_removes_the_transcript_everywhere(env):
         env.project()
     env.project()
     assert hits(env, "天王盖地虎") and anywhere(env, SECRET)
+    assert anywhere(env, ["天王盖", "天望盖"]) == {"search_docs.body": 1, "search_docs.title": 1, "chunks.text": 1,
+                                                 "voice_transcripts.text": 1,
+                                                 "voice_transcripts.segments::text": 1, "voice_transcripts.names::text": 1,
+                                                 "voice_transcripts.error": 1, "projection_errors.error": 1}
 
     done = erase.execute(env.pool, env.ctx.blobs, erase.Scope(utc("2026-12-01T12:00:00"), utc("2026-12-01T13:00:00"),
                                                                source=SOURCE), by="测试", screenpipe=None)
@@ -256,8 +266,8 @@ def test_erase_removes_the_transcript_everywhere(env):
     with env.pool.connection() as conn:
         erase.finish_files(conn, env.ctx.blobs)
 
-    assert anywhere(env, SECRET) == {}
-    assert hits(env, "天王盖地虎") == [] and hits(env, "宝塔镇河妖") == []
+    assert anywhere(env, SECRET) == {} and anywhere(env, ["天王盖", "天望盖"]) == {}
+    assert hits(env, "天王盖地虎") == [] and hits(env, "宝塔镇河妖") == [] and hits(env, "天望盖") == []
     assert env.scalar("SELECT array_agg(ext_id) FROM voice_transcripts") == ["e-3"]
     assert env.scalar("SELECT count(*) FROM projection_errors") == 0
     assert env.scalar("SELECT count(*) FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c"
@@ -366,3 +376,78 @@ def test_a_long_recording_does_not_hold_up_descriptions(env):
     t.join(10)
     env.project()
     assert hits(env, "很长的录音") == [(TRANSCRIPT, "b-1", seq_of(env, "b-1"))]
+
+
+def test_names_heard_in_memos(env):
+    """听着像词典里名字的地方（homophones.py）：和文字一起算，记在转写表里，原文不改；按词典的写法也搜得到（全文的标题），
+    取记录时 transcript 带 names；向量不收。词典改了：只重算名字（不重转），检索跟着变；名字没变的不动。"""
+    write_dict(env, ["杭一舟", "老杭"])
+    asr = FakeAsr()
+    rec = memo(env, "n-1", "2026-12-01T09:03:00")
+    asr.said[sha(rec)] = ["明天上午十点给杭一周打电话", "杭一周说慕云记也来", "老航那边周五再说"]
+    env.w.upload([rec])
+    env.project()
+    d = worker(env, asr)
+    assert d.step() == 0
+    env.project()
+    seq = seq_of(env, "n-1")
+    t = env.r.get(f"/v1/records/{seq}")["transcript"]
+    assert t["names"] == [{"heard": "杭一周", "name": "杭一舟"}, {"heard": "老航", "name": "老杭", "real": "杭一舟"}]
+    assert t["text"] == "明天上午十点给杭一周打电话\n杭一周说慕云记也来\n老航那边周五再说"
+    for q in ("杭一舟", "老杭", "杭一周"):
+        assert hits(env, q) == [(TRANSCRIPT, "n-1", seq)], q
+    assert env.scalar("SELECT title FROM search_docs WHERE kind = %s", TRANSCRIPT) == "杭一舟、老杭"
+    assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", TRANSCRIPT) == 1
+    assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s AND text LIKE %s", TRANSCRIPT, "%杭一舟%") == 0
+    assert d.step() == POLL
+
+    # 词典改了：加一个名字、去掉一个别名。只重算名字，不重转；检索跟着变
+    embedded = env.embedder.texts_embedded
+    write_dict(env, ["杭一舟"], ["牧云霁"])
+    assert d.step() == 0
+    env.project()
+    assert asr.calls == [sha(rec)] and env.embedder.texts_embedded == embedded
+    assert env.r.get(f"/v1/records/{seq}")["transcript"]["names"] == [
+        {"heard": "杭一周", "name": "杭一舟"}, {"heard": "慕云记", "name": "牧云霁"}]
+    assert hits(env, "牧云霁") == [(TRANSCRIPT, "n-1", seq)] and hits(env, "老杭") == []
+    assert d.step() == POLL
+
+    # 名字没变（加了一个这条备忘里没有的名字）：指纹换了，名字照旧，不让检索重算
+    write_dict(env, ["杭一舟"], ["牧云霁"], ["祁梦瑶"])
+    assert d.step() == 0
+    assert env.scalar("SELECT count(*) FROM projection_touches") == 0
+    assert d.step() == POLL
+
+
+def test_broken_or_missing_dictionary_does_not_stop_transcribing(env):
+    """词典有认不出的行、文件不在：照常转，只是不带名字（names、names_dict 留空）；local-helper status 里看得到原因
+    （第几行）。改好以后补上名字，原因清掉。"""
+    asr = FakeAsr()
+    recs = [memo(env, "b-2", "2026-12-01T10:00:00"), memo(env, "b-3", "2026-12-01T10:30:00")]
+    asr.said[sha(recs[0])] = ["明天给杭一周打电话"]
+    asr.said[sha(recs[1])] = ["后天找杭一周拿钥匙"]
+    env.w.upload(recs)
+    env.project()
+    d = worker(env, asr)
+    env.ctx.dictionary.write_text("# 词典\n\n## 人物\n\n杭一舟\n")
+    assert d.step() == 0
+    assert "第 5 行" in progress(env)["state"]["dictionary_error"]
+    env.ctx.dictionary.unlink()
+    assert d.step() == 0
+    assert progress(env)["state"]["dictionary_error"].startswith("FileNotFoundError")
+    assert d.step() == POLL and len(asr.calls) == 2
+    env.project()
+    for ext in ("b-2", "b-3"):
+        t = env.r.get(f"/v1/records/{seq_of(env, ext)}")["transcript"]
+        assert t["text"] and t["names"] is None
+    assert env.scalar("SELECT count(*) FROM voice_transcripts WHERE names_dict IS NULL") == 2
+    assert hits(env, "杭一周") and hits(env, "杭一舟") == []
+
+    write_dict(env, ["杭一舟"])
+    assert d.step() == 0                     # 补上名字
+    env.project()
+    assert d.step() == POLL and len(asr.calls) == 2
+    assert progress(env)["state"]["dictionary_error"] is None
+    for ext in ("b-2", "b-3"):
+        assert env.r.get(f"/v1/records/{seq_of(env, ext)}")["transcript"]["names"] == [{"heard": "杭一周", "name": "杭一舟"}]
+    assert len(hits(env, "杭一舟")) == 2

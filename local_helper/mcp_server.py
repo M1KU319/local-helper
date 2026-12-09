@@ -105,6 +105,7 @@ def build(http: httpx.Client) -> MCPServer:
         聊天类 App（现在是 Claude）窗口里的每条消息另成一条（kind 是 screen.message）：title 是对话的标题，
         正文是“谁：说了什么”（[user] 是用户自己），t_event 是第一次在屏幕上看到它的时间；全文用 get_record 看。
         用户在手机上录的口述备忘，Mac 上转出的文字另成一条（kind 是 voice.transcript）：seq 是那条备忘，t_event 是开始录的时刻；
+        title 是文字里读音和用户词典里的名字一样的那几个名字（词典的写法；转写常把人名写成同音字），没有就空；
         全文和每段的起止秒数用 get_record 看。
         必须有关键词；只想知道某段时间在干什么，用 screen_timeline。"""
         return get("/v1/search", q=q, kind=kind, source=source, limit=limit, **{"from": start, "to": end})
@@ -115,7 +116,8 @@ def build(http: httpx.Client) -> MCPServer:
         附带的文件（邮件原文；早期的屏幕帧带着截图）的指纹、这条记录的各个版本。
         屏幕帧的截图：早期的帧在 blobs 里；之后的帧在 video 里（所在 MP4 段的 seq 和第几帧），刚截的帧还没压进 MP4 时 video 为空。
         口述备忘（voice.memo）带 transcript：Mac 上转出的全文 text（一段一行）和 segments（每段的 start、end 秒，从开始录算起，
-        和 text）；transcribed_at 为空是还没转完，error 有值是没转成；transcript 为空是这一版没有录音或者删了。"""
+        和 text）；names：文字里读音和用户词典里的名字一样的地方 [{heard 原文的写法, name 词典的写法}]，原文没改，
+        是不是指那个人要看上下文；transcribed_at 为空是还没转完，error 有值是没转成；transcript 为空是这一版没有录音或者删了。"""
         return get(f"/v1/records/{seq}")
 
     @server.tool(annotations=READ_ONLY, structured_output=False)

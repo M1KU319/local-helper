@@ -50,6 +50,7 @@ class Ctx:
     diary: Path | None = None       # 每天的总结写成文件放在这里（docs/总结），见 projections/summary.py
     erase_rules: Path | None = None  # 只删图的规则（docs/删除规则.md），后台每天照着做一次，见 erase.py
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
+    dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
 
     def get_blob(self, sha256: str) -> bytes:
         return self.blobs.get_bytes(blob_key(sha256))

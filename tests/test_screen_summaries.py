@@ -566,8 +566,8 @@ def test_memo_lines_in_the_prompt():
            "what": "看账单", "details": []}
     long = "开头" + "中" * (summary.MEMO_CHARS + 500) + "结尾"
     h = summary.Hour(SCREEN, start, tz, [seg], [
-        {"t_event": start.replace(minute=2), "audio_s": 40.4, "text": "短的"},
-        {"t_event": start.replace(minute=20), "audio_s": 3900, "text": long}])
+        {"t_event": start.replace(minute=2), "audio_s": 40.4, "text": "短的", "names": []},
+        {"t_event": start.replace(minute=20), "audio_s": 3900, "text": long, "names": None}])
     p = h.prompt()
     half = summary.MEMO_CHARS // 2
     cut = f"{long[:half]}\n……（中间省略 {len(long) - 2 * half} 字）……\n{long[-half:]}"
@@ -576,3 +576,37 @@ def test_memo_lines_in_the_prompt():
         "0 秒", "1 分", "1 分", "2 分 30 秒", "1 小时", "1 小时 1 分"]
     h.memos = []
     assert h.prompt() == summary.HOUR_PROMPT.format(label="2026-12-09 10:00–11:00", lines=h.lines())
+
+
+def test_names_in_memo_hours(env):
+    """备忘里听着像词典里名字的地方：那一条最后一行列出来。词典改了、这条的名字变了：那一小时、那一天删掉重做；
+    名字没变的不动。没有备忘的小时提示词照旧。"""
+    env.ctx.dictionary.write_text("# 词典\n\n## 人物\n\n- 杭一舟\n")
+    asr = FakeAsr()
+    env.w.upload([bj(env, "2026-12-08T14:10:00", "Mail", "收件箱", "账单"),                      # 本地 22:10，没有备忘
+                  bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938"),
+                  said(env, asr, "a", "2026-12-08T15:30:00", ["明天给杭一周打电话"])])
+    env.project()
+    transcribe_all(env, asr)
+    clock = Clock("2026-12-08T17:00:00")
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    w = worker(env, proxy, clock)
+    run(env, w)
+    assert proxy.calls == ["ping", "describe", "describe", "hour", "hour", "day"]
+    plain, named = proxy.prompts[0], proxy.prompts[1]
+    assert "读音和词典里的名字一样" not in plain and plain.startswith("你在给一个人的电脑使用记录写每小时的小结")
+    assert "23:30 开始录，录了 1 分：\n明天给杭一周打电话\n（读音和词典里的名字一样：「杭一周」→「杭一舟」）\n>>>" in named
+
+    d = voice_worker(env, asr)
+    env.ctx.dictionary.write_text("# 词典\n\n## 人物\n\n- 杭一舟\n- 牧云霁\n")    # 这条的名字没变：不重做
+    d.step()
+    env.project()
+    run(env, w)
+    assert len(proxy.calls) == 6 and len(summaries(env)) == 3
+    env.ctx.dictionary.write_text("# 词典\n\n## 人物\n\n- 牧云霁\n")                # 名字变了：那一小时、那一天重做
+    d.step()
+    env.project()
+    assert [s["label"] for s in summaries(env)] == ["2026-12-08 22:00–23:00"]
+    run(env, w)
+    assert proxy.calls[6:] == ["hour", "day"] and "读音和词典里的名字一样" not in proxy.prompts[-2]
+    assert "<<<\n23:30 开始录，录了 1 分：\n明天给杭一周打电话\n>>>" in proxy.prompts[-2]

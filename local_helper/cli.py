@@ -176,7 +176,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
         elif args.cmd == "project":
             ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
-                      erase_rules=Path(s.erase_rules), models=Path(s.models_dir))
+                      erase_rules=Path(s.erase_rules), models=Path(s.models_dir),
+                      dictionary=Path(s.dictionary))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -187,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.name} 将在投影器下次运行时清空并从头重放")
         elif args.cmd == "retry":
             ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
-                      models=Path(s.models_dir))
+                      models=Path(s.models_dir), dictionary=Path(s.dictionary))
             if args.name == "voice_transcripts":
                 out = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == args.name)).retry()
             else:

@@ -4,7 +4,8 @@
 片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
 每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py），算在它起点所在的 10 分钟里。
 口述备忘（voice.memo）转出的文字另成一条（kind 写 voice.transcript，见 voice.py），算在开始录的那 10 分钟里：
-备忘本身来了、换了版本、被删，或者新转好一条，就把那 10 分钟重算。
+备忘本身来了、换了版本、被删，或者新转好一条、词典改了名字跟着变了，就把那 10 分钟重算。
+标题是文字里听着像词典里名字的那几个名字（词典的写法，homophones.py）：按词典的写法搜也搜得到。向量不收标题。
 Screenpipe 解析出的消息（screen.message）同一句话只建一次（screen.message_doc）；屏幕来源的其余种类不建（screen.indexed）。
 """
 
@@ -70,7 +71,7 @@ class SearchProjector(Projector):
             segs = screen.segments(cur, source_id, start)
             for s in segs:
                 self._insert(cur, *s.doc())
-            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start):
+            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start, True):
                 self._insert(cur, *d)
 
     def discard(self) -> None:

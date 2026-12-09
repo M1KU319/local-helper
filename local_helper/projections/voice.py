@@ -12,6 +12,12 @@
 
 没转成（子进程报错）：记进这一行的 error 和 projection_errors，往下走；`local-helper retry voice_transcripts` 重转一遍。
 模型没装：后台活直接报错（state.error），这条照样等着，装好以后接着转。
+
+词典里的名字（homophones.py）：转完时和文字一起算出“听着像词典里名字的地方”（names），记下词典的指纹（names_dict）。
+后台活每一步先读词典：词典改了，指纹对不上的行只重算名字（不重转、不重筛），名字变了就让全文、总结把那 10 分钟重算
+（检索里那条的标题是这些名字；那一小时总结的资料里有它们）。
+词典没有、有认不出的行：照常转（入口照常筛），只是不带名字（names、names_dict 留空）；读不了的原因写进
+state.dictionary_error（local-helper status 里看得到，带第几行）。改好以后，空着的行和别的行一样由重算补上名字。
 """
 
 from __future__ import annotations
@@ -26,7 +32,8 @@ from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .. import transcribe
+from .. import homophones, transcribe
+from ..pseudonym import DictionaryError
 from ..blobstore import blob_key
 from . import Ctx, Projector, load_state, save_state, screen, touch
 
@@ -36,6 +43,8 @@ MEMO = "voice.memo"
 TRANSCRIPT = "voice.transcript"       # 检索、向量里的种类
 INDEXERS = ("search", "vectors", "screen_summaries")   # 写好一条以后，要重算这 10 分钟的投影器（总结：summary.py）
 POLL = 30.0                           # 没活可干时，隔多久再看一次
+RENAME = 100                          # 词典改了以后，一步最多重算几条的名字
+RENAMED = ("search", "screen_summaries")   # 一条的名字变了：重算这 10 分钟的投影器（检索的标题、那一小时总结的资料）
 
 # 当前版本、没删的记录（彻底删除过的版本、来源声明删了的都不算）
 _CURRENT = ("r.erased_by IS NULL AND NOT r.gone AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id"
@@ -46,7 +55,7 @@ _WAITING = _JOB + " WHERE v.transcribed_at IS NULL AND r.erased_by IS NULL ORDER
 
 _STORE = (
     "UPDATE voice_transcripts v SET segments = %(segments)s, text = %(text)s, error = %(error)s, model = %(model)s,"
-    " audio_s = %(audio_s)s, took_ms = %(took_ms)s, transcribed_at = now()"
+    " audio_s = %(audio_s)s, took_ms = %(took_ms)s, names = %(names)s, names_dict = %(names_dict)s, transcribed_at = now()"
     " WHERE v.record_seq = %(record_seq)s AND v.audio_sha256 = %(audio_sha256)s"
     # 转的时候这条被删了（erase.py）：不写。投影器跟上以后这一行也删掉
     " AND EXISTS (SELECT 1 FROM records r WHERE r.seq = v.record_seq AND r.erased_by IS NULL AND NOT r.gone)")
@@ -63,19 +72,23 @@ def audio(head: dict) -> str | None:
     return next((b["sha256"] for b in head.get("blobs", []) if b["role"] == "original"), None)
 
 
-def docs(cur: Cursor, source_id: str, start: datetime) -> list[tuple[dict, str, str]]:
-    """这个来源从 start 起 10 分钟里开始录的、转好了的备忘（当前版本、没删的），给全文和向量用：（像一条记录的头，标题，正文）。"""
+def docs(cur: Cursor, source_id: str, start: datetime, names: bool = False) -> list[tuple[dict, str, str]]:
+    """这个来源从 start 起 10 分钟里开始录的、转好了的备忘（当前版本、没删的），给全文和向量用：（像一条记录的头，标题，正文）。
+    names：标题写听着像的那几个名字（词典里的写法，别名连着真名），按词典的写法也搜得到（全文用；向量不用）。"""
     return [({"source_id": source_id, "kind": TRANSCRIPT, "ext_id": r["ext_id"], "seq": r["record_seq"],
-              "t_event": r["t_event"]}, "", r["text"]) for r in cur.execute(
-        "SELECT v.record_seq, v.ext_id, v.t_event, v.text FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
+              "t_event": r["t_event"]},
+             "、".join(dict.fromkeys(x for p in r["names"] or [] for x in (p["name"], p.get("real")) if x)) if names else "",
+             r["text"]) for r in cur.execute(
+        "SELECT v.record_seq, v.ext_id, v.t_event, v.text, v.names FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
         f" WHERE v.source_id = %s AND v.t_event >= %s AND v.t_event < %s AND v.text <> '' AND {_CURRENT}"
         " ORDER BY v.t_event, v.record_seq", (source_id, start, start + screen.BUCKET))]
 
 
 def transcript(conn: Connection, seq: int) -> dict | None:
     """一条备忘（这一版）转出的文字，取记录时带上。没有这一行（不是带录音的当前版本、删了）：None。
-    transcribed_at 为空是还在等；error 有值是没转成。那条记录彻底删了、手机上删了（gone）：不带，不等投影器来清这一行。"""
-    return conn.execute("SELECT v.text, v.segments, v.error, v.model, v.audio_s, v.took_ms, v.transcribed_at"
+    transcribed_at 为空是还在等；error 有值是没转成。那条记录彻底删了、手机上删了（gone）：不带，不等投影器来清这一行。
+    names：听着像词典里名字的地方 [{heard, name, real（name 是别名时）}]，原文不改。"""
+    return conn.execute("SELECT v.text, v.segments, v.names, v.error, v.model, v.audio_s, v.took_ms, v.transcribed_at"
                         " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
                         " WHERE v.record_seq = %s AND r.erased_by IS NULL AND NOT r.gone", (seq,)).fetchone()
 
@@ -130,6 +143,7 @@ class VoiceWorker:
         enabled = {p.name for p in REGISTRY if p.enabled(ctx)}
         self.after = [n for n in INDEXERS if n in enabled]
         self.note: str | None = None
+        self.dictionary_error: str | None | bool = False     # False：还没写过 state
 
     def _note(self, note: str) -> None:
         if note != self.note:
@@ -138,20 +152,59 @@ class VoiceWorker:
                 save_state(conn, self.p, {**load_state(conn, self.p.name), "note": note,
                                           "note_at": datetime.now().astimezone().isoformat()})
 
+    def _names(self) -> homophones.Names | None:
+        """读词典。读不了（没有这个文件、有认不出的行）：None，照常转、不带名字；原因写进 state.dictionary_error，
+        日志里一行（原因里只有文件和第几行，没有词典的内容）。读得了：state.dictionary_error 清掉。"""
+        try:
+            names, error = homophones.load(self.ctx.dictionary), None
+        except (OSError, DictionaryError) as e:
+            names, error = None, f"{type(e).__name__}: {e}"
+        if error != self.dictionary_error:
+            self.dictionary_error = error
+            with self.pool.connection() as conn:
+                save_state(conn, self.p, {**load_state(conn, self.p.name), "dictionary_error": error})
+            if error:
+                log.warning("词典读不了，转写照常、不带名字：%s", error)
+        return names
+
     def step(self) -> float:
+        names = self._names()
+        if names and self._rename(names):
+            return 0
         with self.pool.connection() as conn:
             job = conn.execute(_WAITING + " LIMIT 1").fetchone()
         if job is None:
             self._note("没有要转的")
             return POLL
         self._note(f"转写 {job['ext_id']}（{job['t_event'].astimezone():%Y-%m-%d %H:%M} 录的，{job['duration_s']} 秒）")
-        self._transcribe(job)
+        self._transcribe(job, names)
         return 0
 
-    def _transcribe(self, job: dict) -> bool:
-        """转一条，存下来（没转成也存，带着原因）。返回转成了没有。模型没装：直接报错，什么都不存。"""
+    def _rename(self, names: homophones.Names) -> int:
+        """词典改了：名字是按别的词典算的那些行，只重算名字（每步最多 RENAME 条）。名字变了，全文、总结重算那 10 分钟
+        （总结的资料变了就删掉重写，日记跟着改；向量不收名字，不动）。
+        这一行这时被删了、重转了（文字变了）：不写。返回看了几条。"""
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT record_seq, source_id, t_event, text, names FROM voice_transcripts"
+                                " WHERE text IS NOT NULL AND names_dict IS DISTINCT FROM %s LIMIT %s",
+                                (names.fingerprint, RENAME)).fetchall()
+        if rows:
+            self._note(f"词典改了：重算 {len(rows)} 条备忘里的名字")
+        for r in rows:
+            new = names.pairs(r["text"])
+            with self.pool.connection() as conn, conn.transaction():
+                if conn.execute("UPDATE voice_transcripts SET names = %s, names_dict = %s WHERE record_seq = %s"
+                                " AND text = %s", (Jsonb(new), names.fingerprint, r["record_seq"], r["text"])).rowcount \
+                        and new != r["names"]:
+                    touch(conn, [n for n in RENAMED if n in self.after], r["source_id"], screen.bucket_of(r["t_event"]))
+                    conn.execute("NOTIFY local_helper_records")
+        return len(rows)
+
+    def _transcribe(self, job: dict, names: homophones.Names | None) -> bool:
+        """转一条，存下来（没转成也存，带着原因），转成了连同听着像词典里名字的地方（词典读不了：不带，留给 _rename 补）。
+        返回转成了没有。模型没装：直接报错，什么都不存。"""
         row = {"record_seq": job["record_seq"], "audio_sha256": job["audio_sha256"], "model": transcribe.VERSION,
-               "segments": None, "text": None, "error": None, "audio_s": None}
+               "segments": None, "text": None, "error": None, "audio_s": None, "names": None, "names_dict": None}
         t0 = time.monotonic()
         try:
             out = self.run(self.ctx.blobs.root / blob_key(job["audio_sha256"]))
@@ -160,6 +213,8 @@ class VoiceWorker:
             row["error"] = str(e)[:2000]
         else:
             row.update(segments=Jsonb(out["segments"]), text=out["text"], audio_s=out["audio_s"])
+            if names:
+                row.update(names=Jsonb(names.pairs(out["text"])), names_dict=names.fingerprint)
         row["took_ms"] = round((time.monotonic() - t0) * 1000)
         if not self._store(job, row):
             log.info("转写 %s 时这条换了版本或删了：不存", job["ext_id"])
@@ -188,9 +243,10 @@ class VoiceWorker:
     def retry(self) -> dict:
         """local-helper retry voice_transcripts：没转成的重转一遍。projection_errors 里别的行（那一行已经删了、转成了）删掉。
         返回 {重转几条 retried、转成几条 done、还是不行几条 failed、删掉几行过时的错 stale}。"""
+        names = self._names()
         with self.pool.connection() as conn:
             with conn.transaction():
                 stale = conn.execute(_STALE, (self.p.name,)).rowcount
             jobs = conn.execute(_FAILED, (self.p.name,)).fetchall()
-        done = sum(self._transcribe(j) for j in jobs)
+        done = sum(self._transcribe(j, names) for j in jobs)
         return {"retried": len(jobs), "done": done, "failed": len(jobs) - done, "stale": stale}

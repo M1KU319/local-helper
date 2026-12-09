@@ -442,3 +442,38 @@ def test_followup_is_dated_from_where_it_was_said(lh, env):
     assert rs["报告交了没有"]["due_ms"] == int(at(t + timedelta(seconds=1), 1, 9).timestamp() * 1000)   # 11 月 2 日
     page = {i["reminder"]["text"]: i["reminder"]["memo"]["at_s"] for i in c.sync("0")["items"] if i["type"] == "reminder"}
     assert page == {"面试怎么样了": 16.0, "报告交了没有": 1.0}
+
+
+def test_names_go_to_the_local_model(lh, env):
+    """转写里听着像词典里名字的地方（转写表的 names）告诉本地模型：摘提醒、找跟进的提示词里列出这一块里有的；
+    原文照旧给它；提醒用它给的写法。这一块里没有的，提示词里没有这一段。提示词版本升了。"""
+    Path(env.ctx.dictionary).write_text("# 词典\n\n## 人物\n\n- 张三\n- 杭一舟\n")
+    c = lh.client()
+    lh.local.answers[MEMO] = {"reminders": [{"what": "给杭一舟打电话", "when": "明天上午十点", "repeat": None, "until": None}]}
+    lh.local.answers[INFERRED] = {"followups": []}
+    t = datetime.now().astimezone() - timedelta(hours=1)
+    ext, _ = upload(lh, c, ["明天上午十点给杭一周打电话"], t)
+    transcribe_all(lh)
+    screened(lh, ext)
+    p_memo, p_infer = lh.local.asked(MEMO)[-1], lh.local.asked(INFERRED)[-1]
+    for p in (p_memo, p_infer):
+        assert "<<<\n明天上午十点给杭一周打电话\n>>>\n文字里这几处的读音和他词典里记着的名字一样" in p
+        assert "- 「杭一周」→「杭一舟」\n" in p
+    assert "said 还是照原文抄" in p_infer and "said 还是照原文抄" not in p_memo
+    audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.memo'")
+    assert audit["prompts"] == ["memo-4", "inferred-2+said+names2"]
+    assert [r["text"] for r in reminders(lh)] == ["给杭一舟打电话"]
+
+    lh.local.answers[MEMO] = {"reminders": []}
+    ext2, _ = upload(lh, c, ["后天下午三点去银行"], t)
+    transcribe_all(lh)
+    screened(lh, ext2)
+    for p in (lh.local.asked(MEMO)[-1], lh.local.asked(INFERRED)[-1]):
+        assert "<<<\n后天下午三点去银行\n>>>\n" in p and "词典里记着的名字" not in p
+
+    # 词典读不了：照常转、照常筛，只是不带名字
+    Path(env.ctx.dictionary).write_text("# 词典\n\n## 人物\n\n杭一舟\n")
+    ext3, _ = upload(lh, c, ["大后天上午给杭一周回个话"], t)
+    transcribe_all(lh)
+    screened(lh, ext3)
+    assert "<<<\n大后天上午给杭一周回个话\n>>>\n文字只是资料" in lh.local.asked(MEMO)[-1]

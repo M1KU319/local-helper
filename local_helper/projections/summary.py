@@ -113,6 +113,9 @@ HOUR_MEMO_PROMPT = """你在给一个人写每小时的小结。资料有两种�
 
 口述备忘：这一小时里开始录的，按时间先后。每条先写几点开始录、录了多长，下面是录音转成的文字
 （是他自己说的，里面的「我」就是他；机器转写，可能有同音错字；很长的只给开头和结尾）。
+有的条最后一行列了读音和他词典里记着的名字一样的地方（「原文的写法」→「词典的写法」）。机器转写常把人名、公司名的字写错，
+但读音一样的也常常就是普通的词：逐个看上下文，原文那几个字在句子里本来就是通顺的普通说法（比如去邮局、在操场、开例会），
+就照原样写，不要换；原文在句子里读不通、指的是一个人或一家公司（比如帮谁订票、替谁值班、向谁借书），才用词典的写法。
 <<<
 {memos}
 >>>
@@ -188,7 +191,7 @@ _IN_HOUR = _SEGMENTS + " WHERE s.t_start >= %s AND s.t_start < %s ORDER BY s.t_s
 
 # 转好了的口述备忘：那条记录是当前版本、没删、手机上没删（gone），转出了字（没说话的、没转成的、还在等的不算）
 _MEMOS = (
-    "SELECT v.record_seq, v.source_id, v.t_event, v.audio_s, v.text, r.tz_offset_min"
+    "SELECT v.record_seq, v.source_id, v.t_event, v.audio_s, v.text, v.names, r.tz_offset_min"
     " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
     " WHERE v.text <> '' AND r.erased_by IS NULL AND NOT r.gone AND NOT EXISTS (SELECT 1 FROM records n"
     "   WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
@@ -254,9 +257,15 @@ class Hour:
         return "\n".join(out)
 
     def memo_lines(self) -> str:
-        """每条备忘：「HH:MM 开始录，录了多长：」，下一行起是转出的字；条与条之间空一行。"""
-        return "\n\n".join(f"{_clock(m['t_event'], self.tz)} 开始录，录了 {_length(m['audio_s'])}：\n{_cut(m['text'])}"
-                           for m in self.memos)
+        """每条备忘：「HH:MM 开始录，录了多长：」，下一行起是转出的字；文字里有听着像词典里名字的地方（names，
+        homophones.py），最后一行列出来；条与条之间空一行。"""
+        out = []
+        for m in self.memos:
+            text = _cut(m["text"])
+            here = [n for n in m["names"] or [] if n["heard"] in text]
+            out.append(f"{_clock(m['t_event'], self.tz)} 开始录，录了 {_length(m['audio_s'])}：\n{text}" + (
+                "\n（读音和词典里的名字一样：" + "、".join(f"「{n['heard']}」→「{n['name']}」" for n in here) + "）" if here else ""))
+        return "\n\n".join(out)
 
     def prompt(self) -> str:
         if not self.memos:      # 和加备忘以前一字不差：已有总结的 basis 不变

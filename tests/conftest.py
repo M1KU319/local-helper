@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from pathlib import Path
 
 import httpx
 import psycopg
@@ -54,11 +55,13 @@ def env(tmp_path):
         c.execute("CREATE SCHEMA public")
     migrate(DSN)
     embedder = FakeEmbedder()
+    (tmp_path / "词典.md").write_text("# 词典\n")       # 空词典；要名字的测试自己重写这个文件
     settings = Settings(dsn=DSN, blob_backend="fs", blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"),
                         dictionary=str(tmp_path / "词典.md"), erase_rules=str(tmp_path / "删除规则.md"))
     app = create_app(settings, embedder=embedder)
     # 看图描述、总结的投影器开着；模型只在后台活里调（test_screen_descriptions.py 换成假的模型服务），投影器本身不调
     app.state.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(no_model_calls))
+    app.state.ctx.dictionary = Path(settings.dictionary)   # 转写的后台活认备忘里的名字用（homophones.py）
     with TestClient(app) as http:
         pool = app.state.pool
         with pool.connection() as conn, conn.transaction():

@@ -356,7 +356,8 @@ def collected() -> None:
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
     try:
-        ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), models=Path(s.models_dir))
+        ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), models=Path(s.models_dir),
+                  dictionary=Path(s.dictionary))
         names = ("timeseries", "events_jsonld", "events_calendar", "voice_transcripts", "search", "vectors")
         run_all(pool, ctx, [p for p in REGISTRY if p.name in names])
         worker = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == "voice_transcripts"))

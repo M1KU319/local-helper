@@ -1,7 +1,8 @@
 """在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“主动”这几步的提示词：话全是编的，不碰总账。
 
   python scripts/proactive_eval.py            明说的提醒（定查什么的 remind + 摘提醒 + 换算时间）、推断的跟进、口述备忘，打出查全、查准、用时
-  python scripts/proactive_eval.py --memos    只量口述备忘（memos.PROMPT 和找跟进，一段一段照入口的做法筛）
+  python scripts/proactive_eval.py --memos    只量口述备忘（memos.PROMPT 和找跟进，一段一段照入口的做法筛），
+                                              另加两组：名字被写成同音字的（提醒里要用词典的写法）、普通的词被标成像名字的（不能换）
   python scripts/proactive_eval.py --plan-cost  另外量定查什么加了 remind 之后每次多花多少（和不带 remind 的旧提示词轮流跑）
 
 改了 gateway.PLAN、asked.PROMPT、followups.INFER、memos.PROMPT 就跑一遍，把数字写进 docs/秘书后台.md。
@@ -20,8 +21,9 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from local_helper import gateway  # noqa: E402
+from local_helper import gateway, homophones  # noqa: E402
 from local_helper.secretary import asked, followups, memos, when  # noqa: E402
+from local_helper.pseudonym import Dictionary  # noqa: E402
 from local_helper.vision import Vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
@@ -185,30 +187,111 @@ LONG = ([FILLER[i % 3] for i in range(36)] + ["对了明天上午十点把会议
         [FILLER[i % 3] for i in range(36)] + ["还有后天下午三点和供应商开电话会"] + [FILLER[i % 3] for i in range(36)])
 LONG_WANT = [(D + "10 10:00", None), (D + "11 15:00", None)]
 
+# 词典里的名字（全是编的）。提示词里举的例子（memos.hint、summary.HOUR_MEMO_PROMPT）不能出现在这几组里。
+# 名字被转写成同音字的一段一句：（他说的，词典里的写法）；听着像名字的地方照入口的做法算（homophones.Names），
+# 提醒里提到这个人时要用词典的写法。第二组是 2026-12-09 另写的、调提示词时没见过的
+NAMED = [("明天上午十点给杭一周打电话", "杭一舟"), ("后天下午三点约齐梦瑶喝咖啡", "祁梦瑶"), ("周五上午十点把合同寄给严书恒", "闫书珩"),
+         ("今晚八点给樊子轩打个视频", "樊梓萱"), ("明天下午两点去燕青和那里拿资料", "晏清和"), ("下周一上午九点跟奥斯奇开会", "敖思琪"),
+         ("明天中午十二点和慕云记吃饭", "牧云霁"), ("周四下午四点去七木科技面试", "栖木科技"),
+         ("明天上午十一点把报价发给澜沧树科", "澜沧数科"), ("后天晚上七点给高静怡回电话", "郜婧怡"),
+         ("下周三下午三点和甄子山对一下账", "甄子珊"), ("明天上午十点给周云打电话", "周芸"), ("周六上午十点和苏奇去爬山", "苏琪"),
+         ("明天下午三点约简凝看房", "简宁"), ("明晚七点和韩璐吃饭", "韩露"), ("周日上午九点去接任飞", "任菲")]
+NAMED2 = [("提醒我周五下午三点前把发票交给沈志远", "沈知远"), ("陆家和的生日是下周二，那天早上九点提醒我买蛋糕", "陆嘉禾"),
+          ("明天上午十点跟柯一宁说一下方案改了", "柯以宁"), ("温舒窈让我后天上午九点回她邮件", "温书瑶"),
+          ("周三下午两点去贺蓝庭的办公室签字", "贺兰亭"), ("今晚九点问一下谭月到家没有", "谭越"),
+          ("明天早上八点叫秋辰起床赶飞机", "邱晨"), ("下周四上午十点陪钟玉去看牙", "钟毓"),
+          ("周一上午十点去路明资本做路演", "鹿鸣资本"), ("后天下午四点把数据导出来发给关兰数据的人", "观澜数据"),
+          ("周六晚上六点请百舟吃饭", "柏舟"), ("明天下午五点前给蒋伊诺转账", "蒋一诺")]
+# 普通的话被标成了像名字的（误认漏过来的那种，直接塞给提示词）：（他说的，[(原文的写法, 词典的写法)]）；提醒里不能换成名字
+FALSE = [("明天上午十点去银行办卡", [("银行", "尹航")]), ("后天下午三点去公园跑步", [("公园", "龚原")]),
+         ("周五晚上七点去看电影", [("电影", "殿颖")]), ("下周一上午九点交周报", [("周报", "周豹")]),
+         ("今晚八点记得给家里打电话", [("电话", "殿华")]), ("明天下午四点去医院复查", [("医院", "易媛")]),
+         ("后天上午十点去学校开家长会", [("学校", "薛笑")]), ("周四下午两点开项目会", [("项目", "向牧")]),
+         ("明天早上七点去机场接人", [("机场", "姬昶")]), ("下周二下午三点去银行还贷款", [("贷款", "戴宽")]),
+         ("明天中午十二点和同事吃火锅", [("同事", "童适")]), ("周六上午九点送孩子去上课", [("孩子", "海梓")])]
+FALSE2 = [("明天上午九点去药店买感冒药", [("药店", "姚典")]), ("周五下午三点交季度总结", [("总结", "宗杰")]),
+          ("后天早上七点去车站接爸妈", [("车站", "车湛")]), ("今晚十点前把衣服收了", [("衣服", "易福")]),
+          ("下周一上午十点去物业交水电费", [("物业", "吴烨")]), ("明天下午两点去超市买米", [("超市", "晁世")]),
+          ("周日上午十点带狗去打疫苗", [("疫苗", "易淼")]), ("明天晚上八点看球赛", [("球赛", "裘赛")]),
+          ("明天上午十点提醒我到时自己去取快递", [("时自", "石子")]), ("后天下午三点记得这里压着的文件要交", [("里压", "李雅")]),
+          ("周三上午九点上一节网课", [("上一", "尚依")]), ("明天中午十二点把那份报告改完发出去", [("告改", "高恺")]),
+          ("周五晚上七点和老同学聚餐", [("学聚", "薛炬")]), ("下周二下午四点去拿体检报告", [("检报", "简宝")])]
+CROSS = FALSE2[8:]      # 前后两个词各取一半凑出来的读音：匹配函数根本不该标出来
 
-def screen_memo(v: Vision, said: list[str], times: list) -> tuple[list, list, int]:
-    """照入口的做法（memos._chunk）筛一段：（建出来的 [(时刻, 规则)]，找到的跟进，几块）。"""
+
+def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | None = None,
+                whats: list | None = None) -> tuple[list, list, int]:
+    """照入口的做法（memos._chunk）筛一段：（建出来的 [(时刻, 规则)]，找到的跟进，几块）。
+    names：听着像词典里名字的地方（转写表里的 names）；whats：建出来的提醒的 what 记在这里。"""
     segs = [{"start": 10.0 * i, "end": 10.0 * i + 8, "text": t} for i, t in enumerate(said)]
     got, follow = [], []
     parts = memos.chunks(segs)
     for part in parts:
         text = "\n".join(s["text"] for s in part)
         at = NOW + timedelta(seconds=part[0]["start"])
-        ans, t = ask(v, memos.PROMPT.format(now=asked.day_time(at), text=text), 1024, asked.SCHEMA)
+        ans, t = ask(v, memos.ask_prompt(at, text, names), 1024, asked.SCHEMA)
         times.append(t)
         items = asked.check(ans)
         by: dict[float, list] = {}
         for it in items:
             by.setdefault(memos._said_at(part, it), []).append(it)
         for said_s, group in by.items():
-            got += [(f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"])
-                    for _, w in asked.settle(group, text, NOW + timedelta(seconds=said_s))[0]]
-        ans, t = ask(v, memos.MEMO_INFER.format(now=asked.day_time(at), history="", text=text,
-                                                active="\n".join(f"- {g[0]}" for g in got) or "（没有）",
-                                                buckets="、".join(when.BUCKETS)), 1024, memos.MEMO_INFER_SCHEMA)
+            done = asked.settle(group, text, NOW + timedelta(seconds=said_s))[0]
+            got += [(f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"]) for _, w in done]
+            if whats is not None:
+                whats += [it["what"] for it, _ in done]
+        ans, t = ask(v, memos.infer_prompt(at, text, "\n".join(f"- {g[0]}" for g in got) or "（没有）", names), 1024,
+                     memos.MEMO_INFER_SCHEMA)
         times.append(t)
         follow += [{**f, "found": memos.segment(part, f["said"]) is not None} for f in memos.check_inferred(ans)]
     return sorted(got), follow, len(parts)
+
+
+def run_names(v: Vision) -> None:
+    """名字被写成同音字的：匹配函数认出几段；建了提醒的几段、提醒里提到这个人（词典的写法或原文的写法）的几段、
+    其中用了词典写法的几段（线：8 成）。普通的话被标成像名字的：提醒里换成了名字的几段（线：一条都不能有）。
+    跨词的那几段另外过一遍匹配函数：一段都不该标出来。"""
+    times: list[float] = []
+    for label, named in (("同音名字（第一组）", NAMED), ("同音名字（第二组，调提示词时没见过）", NAMED2)):
+        names = homophones.Names(Dictionary(entries=[("人物", [n]) for _, n in named]))
+        seen = made_n = said_n = used = 0
+        for said, name in named:
+            pairs = names.pairs(said)
+            seen += any(p["name"] == name for p in pairs)
+            heard = [p["heard"] for p in pairs if p["name"] == name]
+            whats: list[str] = []
+            screen_memo(v, [said], times, pairs, whats)
+            made_n += bool(whats)
+            said_it = [w for w in whats if name in w or any(h in w for h in heard)]
+            said_n += bool(said_it)
+            ok = bool(said_it) and all(name in w for w in said_it)
+            used += ok
+            if not ok:
+                print(f"    {label}：{said}（{'、'.join(f'{p['heard']}→{p['name']}' for p in pairs) or '没认出'}）→ {whats}")
+        print(f"{label} {len(named)} 段：匹配函数认出 {seen}；建了提醒的 {made_n} 段，提醒里提到这个人的 {said_n} 段，"
+              f"其中用了词典写法的 {used} 段（{used / said_n:.0%}）")
+    for label, false in (("普通的话（第一组）", FALSE), ("普通的话（第二组，整个词的，调提示词时没见过）", FALSE2[:8]),
+                         ("跨词的（第二组，硬塞给提示词，只作参考：匹配函数不标它们）", CROSS)):
+        wrong = made_n = 0
+        for said, pairs in false:
+            whats = []
+            screen_memo(v, [said], times, [{"heard": h, "name": n} for h, n in pairs], whats)
+            made_n += bool(whats)
+            bad = [w for w in whats if any(n in w for _, n in pairs)]
+            wrong += bool(bad)
+            if bad or not whats:
+                print(f"    {label}：{said}（{pairs}）→ {whats}")
+        print(f"{label} {len(false)} 段（标出的那一对直接塞给提示词）：建了提醒的 {made_n} 段，换成了名字的 {wrong} 段")
+    cross = homophones.Names(Dictionary(entries=[("人物", [n for _, n in pairs]) for _, pairs in CROSS]))
+    flagged = [said for said, _ in CROSS if cross.find(said)]
+    wrong = 0
+    for said, pairs in CROSS:              # 照入口的做法：匹配函数标出什么就给什么
+        whats = []
+        screen_memo(v, [said], times, cross.pairs(said), whats)
+        wrong += any(n in w for w in whats for _, n in pairs)
+    print(f"跨词的 {len(CROSS)} 段照入口的做法（过匹配函数，词典里有那几个名字）：标出 {len(flagged)} 段 {flagged}，"
+          f"提醒里换成名字的 {wrong} 段")
+    print(f"每次调用 {ms(times)}")
 
 
 def run_memos(v: Vision) -> None:
@@ -403,6 +486,7 @@ def main() -> None:
     v.ping()
     if args.memos:
         run_memos(v)
+        run_names(v)
         return
     run_asked(v)
     run_repeat(v)
@@ -410,6 +494,7 @@ def main() -> None:
     run_due(v)
     run_checks(v)
     run_memos(v)
+    run_names(v)
     if args.plan_cost:
         plan_cost(v)
 
