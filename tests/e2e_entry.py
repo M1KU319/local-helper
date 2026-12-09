@@ -21,6 +21,14 @@
        python tests/e2e_entry.py check --bad            往清单里加一行认不出的
        python tests/e2e_entry.py beat                   清单写错了：在“秘书”对话里报一条 job_failed
        python tests/e2e_entry.py check --reset          清单改回只有说明的样子
+  5. 重复的提醒：
+       python tests/e2e_entry.py remind --in 20s --repeat 30s 喝水
+                                                        20 秒后第一次，之后每 30 秒一次（--repeat 还能写 daily、weekdays、
+                                                        weekly、monthly、10m、2h、2d、1w；--until 2026-12-20T23:59 到时停）
+     App 里看：提醒列表只有一行，repeat.text 是“每 30 秒”，due_ms 是下一次；每次到点来一条 reason reminder 的消息。
+       secretary-cli reminder 提醒编号 done             标完成：只管已经到点的这一次，下一次照常来
+       secretary-cli reminder 提醒编号 cancel           取消：整条取消，以后都不再来
+     也可以在 App 里说“每天早上 8 点提醒我吃药”“工作日 18 点提醒我打卡”“这周每天晚上 10 点提醒我背单词”。
   - beat 不看时段；跟进和清单的消息合起来每天最多 3 条（名额满了 beat 会打出来）；同一个问题的 job_failed 一天只报一次。
     要从头再来：Ctrl-C 后重新起（库和临时目录都重建）。
   - 消息都从同步里出来（GET /v1/sync），iPhone 收推送要配 APNs（联调入口没配，不发推送）。
@@ -29,7 +37,8 @@
 - 向量模型用本机的 Ollama：只从 .env 里读 LOCAL_HELPER_EMBED_URL、LOCAL_HELPER_EMBED_MODEL 两行。
 - 配对文字里的 url 和 local 都是 http://127.0.0.1:8092/lh。
 - 假本地模型：定查什么 → 什么都不查，问题里有“提醒”“叫我”就判断为要提醒；挑资料改写 → 问题原样、认出编的几个名字；
-  摘提醒 → 用正则摘“提醒我”后面的事和“明天上午 9 点”“10 分钟后”这类时间；找跟进 → 话里有“面试”就记一条明天上午的；
+  摘提醒 → 用正则摘“提醒我”后面的事、“明天上午 9 点”“10 分钟后”这类时间、“每天”“每周一”“工作日”这类重复和“这周”“月底”
+  这类截止；找跟进 → 话里有“面试”就记一条明天上午的；
   到点的跟进 → 没办，问一句；看检查清单 → 条目里有“快递”、以前没说过就说“快递到驿站了”，别的不说。
   检查清单在临时目录里（check 改它）。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
@@ -155,10 +164,13 @@ class Local(BaseHTTPRequestHandler):
         prompt = body["messages"][0]["content"][-1]["text"]
         if "你在帮一个人记下他要你到点提醒的事" in prompt:          # 摘提醒（secretary/asked.py）
             text = prompt.split("他这条消息：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            r = re.search(r"(每天|每晚|每周[一二三四五六日天]+|每个月|每月|工作日|经常|时不时"
+                          r"|每(?:隔)?[0-9一二两三四五六七八九十]+(?:个)?(?:天|小时|分钟))", text)
             m = re.search(r"((?:今天|明天|后天|今晚|明早|下周.)?(?:上午|下午|晚上|早上|中午)?\s*[0-9一二三四五六七八九十]+\s*点(?:半)?"
-                          r"|[0-9]+\s*分钟后)", text)
+                          r"|[0-9]+\s*分钟后|[0-9]+号)", text[r.end():] if r else text)
+            u = re.search(r"(这周|本周|月底|[0-9]+月[0-9]+日)(?:为止|之前)?", text) if r else None
             what = re.split(r"提醒我|叫我", text, maxsplit=1)[-1].strip(" ，。,.") or "到点了"
-            ans = {"reminders": [{"what": what, "when": m and m.group(1), "repeat": None}]
+            ans = {"reminders": [{"what": what, "when": m and m.group(1), "repeat": r and r.group(1), "until": u and u.group(1)}]
                    if re.search(r"提醒|叫我", text) else []}
         elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
             text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]

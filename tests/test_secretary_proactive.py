@@ -128,7 +128,7 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     assert "只有备注里列出的提醒才真的建好了" in system
     # 留底：提醒里有原话、怎么换算的、模型、提示词版本；摘的这一次有 audit.asked；它们都不进同步
     p = reminders(env)[0]
-    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-1"
+    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-2"
     a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
     assert a["made"][0]["what"] == "给张三打电话" and a["local_note"].startswith("- 已建提醒")
     assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])
@@ -172,14 +172,28 @@ def test_made_up_time_and_repeats(lh, env):
     c = lh.client()
     lh.local.remind = True
     lh.local.answers[ASKED] = {"reminders": [
-        {"what": "吃药", "when": "早上8点", "repeat": "每天"},
-        {"what": "开会", "when": "2026-12-10 15:00", "repeat": None}]}       # 不是原话（模型自己算了日期）：不建
+        {"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None},
+        {"what": "背单词", "when": "晚上10点", "repeat": "每天", "until": "这周"},
+        {"what": "喝水", "when": None, "repeat": "经常", "until": None},              # 说不清多久一次：不建
+        {"what": "开会", "when": "2026-12-10 15:00", "repeat": None, "until": None}]}  # 不是原话（模型自己算了日期）：不建
     lh.cloud.answers.append(["好"])
-    follow(c.send(uid(), uid(), "每天早上8点提醒我吃药，还有明天下午三点提醒我开会"))
-    (r,) = reminders(env)
-    assert r["text"] == "吃药" and r["repeat"] == "每天"
+    t0 = datetime.now().astimezone()
+    follow(c.send(uid(), uid(), "每天早上8点提醒我吃药，这周每天晚上10点提醒我背单词，经常提醒我喝水，还有明天下午三点提醒我开会"))
+    made = {r["text"]: r for r in reminders(env)}
+    assert set(made) == {"吃药", "背单词"}
+    pill = made["吃药"]
+    want = t0.replace(hour=8, minute=0, second=0, microsecond=0)
+    want += timedelta(days=1) if want <= t0 else timedelta(0)
+    assert pill["repeat"]["text"] == "每天 08:00" and pill["repeat"]["until_ms"] is None and pill["due_ms"] == ledger.ms(want)
+    assert pill["repeat"]["rule"].endswith("RRULE:FREQ=DAILY")
+    assert made["背单词"]["repeat"]["text"].startswith("每天 22:00，到 ") and made["背单词"]["repeat"]["until_ms"]
     note = outgoing_user(lh)
-    assert nk("重复提醒还不支持，只建了这一次") in note and "摘出的时间不是消息里的原话" in note
+    assert nk(f"已建重复提醒：每天 08:00，吃药。下一次：{want.month} 月 {want.day} 日") in note
+    assert nk("他要每次都提醒「喝水」，但没说清（没认出多久重复一次），没建。请问他多久一次、几点。") in note
+    assert "摘出的时间不是消息里的原话" in note
+    # 同步里：一条提醒，带显示用的一句和下一次
+    rem = {i["reminder"]["text"]: i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"}
+    assert rem["吃药"]["repeat"]["text"] == "每天 08:00" and rem["吃药"]["due_ms"] == ledger.ms(want)
 
 
 def test_screening_failure_is_told_once_a_day(lh, env):
@@ -193,7 +207,8 @@ def test_screening_failure_is_told_once_a_day(lh, env):
     (m,) = proactive(env, "job_failed")
     assert m["conversation_id"] == INBOX and m["problem"] == "job:asked" and "筛提醒" in m["text"]
     push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])
-    assert push["title"] == "秘书" and push["body"] == "后台任务出错（筛提醒）"
+    assert push["title"] == "秘书" and push["body"] == "筛提醒出错了：本地模型的回答格式不对"
+    assert m["text"] == "筛提醒出错了：本地模型的回答格式不对，这一次没做成。详细的在 secretary.log 和总账的留底里。"
     # “秘书”对话由入口自己写的 chat.conversation 建出来
     convs = [i["conversation"] for i in c.sync("0")["items"] if i["type"] == "conversation"]
     assert {"id": INBOX, "title": "秘书"} in [{"id": x["id"], "title": x["title"]} for x in convs]
@@ -383,7 +398,10 @@ def test_checklist(lh, env, tmp_path):
     lh.beat(t + timedelta(minutes=180))
     lh.beat(t + timedelta(minutes=210))
     (m,) = proactive(env, "job_failed")
-    assert m["problem"] == "checklist" and "认不出" in m["text"]
+    n = path.read_text().splitlines().index("快递") + 1
+    assert m["problem"] == "checklist" and m["text"] == (
+        f"检查清单第 {n} 行「快递」看不懂，要写成「- 每 2 小时：要看什么」，这次整份没看。改好 检查清单.md 里这一行就行。")
+    assert m["summary"] == f"检查清单第 {n} 行「快递」看不懂" and "/" not in m["text"]
     assert len(lh.local.asked(CHECK)) == 2
 
 
@@ -663,3 +681,156 @@ def test_launchd_flags():
     plist = (ROOT / "launchd" / "local-helper.secretary.plist").read_text()
     assert "<string>--no-server-header</string>" in plist
     assert "<string>--limit-concurrency</string>\n\t\t<string>32</string>" in plist
+
+
+# ───────────── 重复的提醒 ─────────────
+
+@pytest.mark.parametrize("rep, at, until, want_text, want_first", [
+    ("每天", "早上8点", None, "每天 08:00", "2026-12-10 08:00"),
+    ("每周一", "上午9点", None, "每周一 09:00", "2026-12-14 09:00"),
+    ("每个月", "1号", None, "每月 1 日 09:00", "2027-01-01 09:00"),
+    ("工作日", "18点", None, "工作日 18:00", "2026-12-09 18:00"),
+    ("工作日每天", "18点", None, "工作日 18:00", "2026-12-09 18:00"),
+    ("每隔两天", "晚上9点", None, "每 2 天 21:00", "2026-12-09 21:00"),
+    ("每晚", "10点", None, "每天 22:00", "2026-12-09 22:00"),
+    ("每周一三五", "早上7点", None, "每周一、三、五 07:00", "2026-12-11 07:00"),
+    ("每个周末", "上午10点", None, "周末 10:00", "2026-12-12 10:00"),
+    ("每年", "12月25日", None, "每年 12 月 25 日 09:00", "2026-12-25 09:00"),
+    ("每隔3小时", None, None, "每 3 小时", "2026-12-09 17:20"),
+    ("每天", "晚上10点", "这周", "每天 22:00，到 12 月 13 日为止", "2026-12-09 22:00"),
+    ("每天", "早上7点", "月底", "每天 07:00，到 12 月 31 日为止", "2026-12-10 07:00"),
+    ("经常", None, None, None, None),                     # 说不清多久一次
+    ("时不时", None, None, None, None),
+    ("每天", None, None, None, None),                     # 没说几点
+    ("每天", "早上8点", "下辈子", None, None),             # 认不出截止
+    ("每天", "早上8点", "上周", None, None),               # 截止已经过了
+])
+def test_repeat_rules(rep, at, until, want_text, want_first):
+    z = ZoneInfo("Asia/Shanghai")
+    w = when.repeating(rep, at, until, datetime(2026, 12, 9, 14, 20, tzinfo=z))
+    if want_text is None:
+        assert w.due is None and w.repeat is None and w.how["why"]
+    else:
+        assert w.repeat["text"] == want_text and w.due == datetime.fromisoformat(want_first).replace(tzinfo=z)
+        assert w.due == when.next_time(w.repeat, "Asia/Shanghai", datetime(2026, 12, 9, 14, 20, tzinfo=z))
+
+
+def test_repeat_keeps_local_time_across_daylight_saving():
+    london = ZoneInfo("Europe/London")
+    w = when.repeating("每天", "早上8点", None, datetime(2027, 3, 26, 9, 0, tzinfo=london))   # 3 月 28 日凌晨换夏令时
+    times = [w.due]
+    for _ in range(3):
+        times.append(when.next_time(w.repeat, "Europe/London", times[-1]))
+    assert [f"{t.astimezone(london):%m-%d %H:%M}" for t in times] == ["03-27 08:00", "03-28 08:00", "03-29 08:00", "03-30 08:00"]
+    assert [t.utcoffset().total_seconds() / 3600 for t in times] == [0, 1, 1, 1]      # 当地 8 点，UTC 从 8 点变 7 点
+
+
+def test_cli_repeat_specs():
+    z = ZoneInfo("Europe/London")
+    first = datetime(2026, 12, 9, 8, 0, tzinfo=z)
+    assert when.cli_repeat("daily", first, None)["text"] == "每天 08:00"
+    assert when.cli_repeat("weekdays", first, None)["text"] == "工作日 08:00"
+    assert when.cli_repeat("weekly", first, None)["text"] == "每周三 08:00"
+    assert when.cli_repeat("monthly", first, None)["text"] == "每月 9 日 08:00"
+    r = when.cli_repeat("30s", first, datetime(2026, 12, 9, 8, 2, tzinfo=z))
+    assert r["text"] == "每 30 秒，到 12 月 9 日 08:02为止" and r["until_ms"] == ledger.ms(datetime(2026, 12, 9, 8, 2, tzinfo=z))
+    assert when.next_time(r, "Europe/London", first) == first + timedelta(seconds=30)
+    with pytest.raises(ValueError):
+        when.cli_repeat("sometimes", first, None)
+
+
+def fired(env) -> list[dict]:
+    return proactive(env, "reminder")
+
+
+def test_repeating_reminder_fires_again_done_and_cancel(lh, env):
+    c = lh.client()
+    c.push_token("ab" * 32)
+    r = cli.remind(env.pool, lh.settings, "喝水", within="1s", repeat="2s")
+    assert r["repeat"]["text"] == "每 2 秒"
+    lh.wait(lambda: len(fired(env)) >= 1)
+    cur = reminders(env)[0]
+    assert cur["status"] == "active" and cur["fired_ms"] and cur["due_ms"] > cur["fired_ms"]   # 发完推进到下一次
+    lh.wait(lambda: len(fired(env)) >= 2)                                                     # 第二次照常来
+    assert all(m["reminder_id"] == r["reminder_id"] and m["text"] == "提醒：喝水" for m in fired(env))
+    assert len(lh.wait(lambda: lh.apns.got if len(lh.apns.got) >= 2 else None)) >= 2          # 每次都推
+    # 同步里它只是一条提醒（同一个编号的新版本），带显示用的一句和下一次
+    items = [i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"]
+    assert {x["id"] for x in items} == {r["reminder_id"]} and items[-1]["repeat"]["text"] == "每 2 秒"
+    # 标完成：只管已经到点的这一次（记下 done_ms），下一次照常来
+    out = c.reminder(r["reminder_id"], status="done")["reminder"]
+    assert out["status"] == "active" and out["done_ms"] >= out["fired_ms"] and out["repeat"]
+    n = len(fired(env))
+    lh.wait(lambda: len(fired(env)) > n)
+    # 取消：整条取消，以后不再来
+    assert c.reminder(r["reminder_id"], status="cancelled")["reminder"]["status"] == "cancelled"
+    n = len(fired(env))
+    time.sleep(4.5)
+    assert len(fired(env)) == n
+
+
+def test_done_before_it_fires_skips_that_time(lh, env):
+    c = lh.client()
+    r = cli.remind(env.pool, lh.settings, "吃药", within="1h", repeat="daily")
+    out = c.reminder(r["reminder_id"], status="done")["reminder"]          # 还没到点就标完成：这一次提前完成，跳到明天
+    assert out["status"] == "active" and out["due_ms"] == r["due_ms"] + 86_400_000 and out["done_ms"]
+
+
+def test_missed_times_fire_once(lh, env):
+    lh.client()
+    z = ZoneInfo(when.local_zone())
+    first = (datetime.now(z) - timedelta(days=3)).replace(microsecond=0)
+    rid = str(uuid.uuid4())
+    with env.pool.connection() as conn:                      # 入口停了三天：每天的提醒错过了三次
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
+            "reminder_id": rid, "conversation_id": INBOX, "text": "吃药", "due_ms": ledger.ms(first), "tz": when.local_zone(),
+            "status": "active", "fired_ms": None, "turn": None, "created_ms": ledger.ms(first), "origin": "asked",
+            "repeat": when.cli_repeat("daily", first, None)}, ledger.ms(first))], 1 << 20)
+    lh.app.notified("local_helper_records", "")
+    lh.wait(lambda: fired(env))
+    time.sleep(1)
+    assert len(fired(env)) == 1                                # 只补最近的一次
+    cur = reminders(env)[0]
+    assert cur["due_ms"] > ledger.now_ms() and cur["due_ms"] - ledger.now_ms() <= 86_400_000
+
+
+def test_repeat_ends_at_until(lh, env):
+    lh.client()
+    until = (datetime.now() + timedelta(seconds=2.5)).replace(microsecond=0).isoformat()
+    r = cli.remind(env.pool, lh.settings, "看炉子", within="1s", repeat="1s", until=until)
+    lh.wait(lambda: reminders(env)[0]["status"] == "done", timeout=15)
+    cur = reminders(env)[0]
+    assert cur["done_by"] == "repeat_end" and 1 <= len(fired(env)) <= 3
+    n = len(fired(env))
+    time.sleep(2)
+    assert len(fired(env)) == n and r["repeat"]["until_ms"]
+
+
+def test_time_libraries_stay_offline():
+    """JioNLP、dateutil：导入和算时间都不联网（把套接字堵死了照样能用）。"""
+    code = ("import socket\n"
+            "def no(*a, **k): raise RuntimeError('联网了')\n"
+            "socket.socket.connect = socket.socket.connect_ex = no\n"
+            "socket.create_connection = socket.getaddrinfo = no\n"
+            "from datetime import datetime\n"
+            "from zoneinfo import ZoneInfo\n"
+            "from local_helper.secretary import when\n"
+            "now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo('Europe/London'))\n"
+            "assert when.parse('明天上午9点', now).due\n"
+            "w = when.repeating('每周一三五', '早上7点', '月底', now)\n"
+            "assert w.due and when.next_time(w.repeat, 'Europe/London', w.due)\n"
+            "print('ok')\n")
+    out = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), "-c", code], capture_output=True, text=True, cwd=ROOT)
+    assert out.stdout.strip() == "ok", out.stderr
+
+
+def test_judge_takes_shorthand_as_verbatim():
+    """模型把「每晚」写成「晚上10点」+「每晚」、或把整句写进 when：都按原话算。"""
+    from local_helper.secretary import asked
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
+    w, why = asked.judge({"what": "关灯", "when": "晚上10点", "repeat": "每晚", "until": None}, "每晚10点提醒我关灯", now)
+    assert why is None and w.repeat["text"] == "每天 22:00"
+    w, why = asked.judge({"what": "吃药", "when": "每天早上8点", "repeat": None, "until": None}, "每天早上8点提醒我吃药", now)
+    assert why is None and w.repeat["text"] == "每天 08:00"
+    w, why = asked.judge({"what": "交周报", "when": "下周一上午9点", "repeat": None, "until": None}, "下周一上午9点提醒我交周报", now)
+    assert why is None and w.repeat is None

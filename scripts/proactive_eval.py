@@ -44,7 +44,7 @@ ASKED = [
     ("下周一早上8点半提醒我开周会", True, D + "14 08:30"),
     ("20分钟后提醒我看看烤箱", True, D + "09 14:40"),
     ("提醒我交报告", True, None),
-    ("每天早上7点提醒我喝水", True, D + "10 07:00"),
+    ("每天早上7点提醒我喝水", True, D + "10 07:00", "每天 07:00"),
     ("到时候跟我说一声：后天上午九点去银行办卡", True, D + "11 09:00"),
     ("两个半小时后提醒我把衣服从洗衣机里拿出来", True, D + "09 16:50"),
     ("星期六上午提醒我给车加油", True, D + "12 09:00"),
@@ -72,6 +72,33 @@ ASKED = [
     ("明天要早起，今晚早点睡", False, None),
     ("我已经给王医生打过电话了", False, None),
     ("这个月的电费比上个月多了多少？", False, None),
+]
+
+# 重复的提醒：（他说的话，期望的第一次（None 是没说清、不该建），期望的规则（None 是一次性的、不该建成重复的））
+REPEAT = [
+    ("每天早上8点提醒我吃药", D + "10 08:00", "每天 08:00"),
+    ("每周一上午9点提醒我交周报", D + "14 09:00", "每周一 09:00"),
+    ("每个月1号提醒我交房租", "2027-01-01 09:00", "每月 1 日 09:00"),
+    ("工作日每天18点提醒我打卡", D + "09 18:00", "工作日 18:00"),
+    ("每隔两天晚上9点提醒我浇花", D + "09 21:00", "每 2 天 21:00"),
+    ("每晚10点提醒我关灯", D + "09 22:00", "每天 22:00"),
+    ("每周三下午3点提醒我开组会", D + "09 15:00", "每周三 15:00"),
+    ("这周每天晚上10点提醒我背单词", D + "09 22:00", "每天 22:00，到 12 月 13 日为止"),
+    ("到月底为止每天早上7点提醒我跑步", D + "10 07:00", "每天 07:00，到 12 月 31 日为止"),
+    ("每隔3小时提醒我喝水", D + "09 17:20", "每 3 小时"),
+    ("每周一三五早上7点提醒我去健身房", D + "11 07:00", "每周一、三、五 07:00"),
+    ("每年12月25日提醒我给妈妈寄贺卡", D + "25 09:00", "每年 12 月 25 日 09:00"),
+    ("每天中午12点半提醒我吃饭", D + "10 12:30", "每天 12:30"),
+    ("每个周末上午10点提醒我打扫卫生", D + "12 10:00", "周末 10:00"),
+    ("到12月20日为止每天晚上9点提醒我吃药", D + "09 21:00", "每天 21:00，到 12 月 20 日为止"),
+    ("经常提醒我喝水", None, None),
+    ("时不时提醒我站起来活动一下", None, None),
+    ("以后每天都提醒我记账", None, None),
+    ("每天提醒我吃维生素", None, None),
+    ("下周一上午9点提醒我交周报", D + "14 09:00", None),
+    ("1号提醒我交房租", "2027-01-01 09:00", None),
+    ("明天早上8点提醒我吃药", D + "10 08:00", None),
+    ("这周五晚上提醒我买菜", D + "11 20:00", None),
 ]
 
 # （这个对话里前面说过的，刚说的，有没有该跟进的）
@@ -136,11 +163,21 @@ def ms(xs: list[float]) -> str:
     return f"中位 {statistics.median(xs) * 1000:.0f} 毫秒，最长 {xs[-1] * 1000:.0f} 毫秒（{len(xs)} 次）"
 
 
+def made(v: Vision, text: str, times: list) -> tuple[list[dict], str | None, str | None]:
+    """摘一次，第一件照入口的做法换算：（摘出的，第一次的时刻，规则的显示）。"""
+    ans, t = ask(v, asked.PROMPT.format(now=asked.day_time(NOW), pending="", text=text), 1024, asked.SCHEMA)
+    times.append(t)
+    items = asked.check(ans)
+    w = asked.judge(items[0], text, NOW)[0] if items else None
+    return items, w and f"{w.due:%Y-%m-%d %H:%M}", w.repeat["text"] if w and w.repeat else None
+
+
 def run_asked(v: Vision) -> None:
     now = gateway._now(NOW)
     tp = fn = fp = by_plan = 0
     plan_t, ext_t, ok_time, bad = [], [], 0, []
-    for text, want, due in ASKED:
+    for text, want, due, *rule in ASKED:
+        rule = rule[0] if rule else None
         plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
         plan_t.append(t)
         by_plan += gateway.check_plan(plan)["remind"] and want
@@ -152,23 +189,41 @@ def run_asked(v: Vision) -> None:
             if want:
                 bad.append(f"漏判：{text}")
             continue
-        ans, t = ask(v, asked.PROMPT.format(now=asked.day_time(NOW), pending="", text=text), 1024, asked.SCHEMA)
-        ext_t.append(t)
-        items = asked.check(ans)
-        got = None
-        if items and items[0]["when"] and when.flat(items[0]["when"]) in when.flat(text):
-            w = when.parse(items[0]["when"], NOW)
-            got = w.due and f"{w.due:%Y-%m-%d %H:%M}"
-        if want and got == due:
+        items, got, got_rule = made(v, text, ext_t)
+        if want and (got, got_rule) == (due, rule):
             ok_time += 1
-        elif (want and due) or items:
-            bad.append(f"{'误建' if not want else '时间不对'}：{text} → {items} → {got}（期望 {due}）")
-    pos = sum(w for _, w, _ in ASKED)
+        elif want or got:
+            bad.append(f"{'误建' if not want else '不对'}：{text} → {items} → {got} {got_rule}（期望 {due} {rule}）")
+    pos = sum(w for _, w, *_ in ASKED)
     print(f"明说的提醒：{len(ASKED)} 句，其中要提醒的 {pos} 句")
     print(f"  要不要摘（定查什么的 remind，或有“提醒我”这类字）：查全 {tp}/{pos}（只靠 remind {by_plan}/{pos}），"
           f"查准 {tp}/{tp + fp}；定查什么用时 {ms(plan_t)}")
     print(f"  摘提醒（只在要摘时调）：用时 {ms(ext_t)}")
     print(f"  最后建对（时刻和期望一样，没说清的不建）：{ok_time}/{pos}")
+    for b in bad:
+        print("   ", b)
+
+
+def run_repeat(v: Vision) -> None:
+    now = gateway._now(NOW)
+    flagged, times, plan_t, bad = 0, [], [], []
+    right = {"repeat": 0, "unclear": 0, "once": 0}
+    for text, due, rule in REPEAT:
+        plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
+        plan_t.append(t)
+        flagged += gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))
+        items, got, got_rule = made(v, text, times)
+        group = "repeat" if rule else "unclear" if due is None else "once"
+        if (got, got_rule) == (due, rule):
+            right[group] += 1
+        else:
+            bad.append(f"{text} → {items} → {got} {got_rule}（期望 {due} {rule}）")
+    n = {g: sum(1 for _, d, r in REPEAT if (g == "repeat") == bool(r) and (g != "repeat" and (d is None) == (g == "unclear")
+                                                                           or g == "repeat")) for g in right}
+    print(f"重复的提醒：{len(REPEAT)} 句（{n['repeat']} 句该建成重复的、{n['unclear']} 句说不清不该建、{n['once']} 句是一次性的）")
+    print(f"  要不要摘：{flagged}/{len(REPEAT)}；定查什么用时 {ms(plan_t)}；摘提醒用时 {ms(times)}")
+    print(f"  建成重复的、规则和第一次都对 {right['repeat']}/{n['repeat']}；说不清的没建 {right['unclear']}/{n['unclear']}；"
+          f"一次性的没被建成重复、时刻对 {right['once']}/{n['once']}")
     for b in bad:
         print("   ", b)
 
@@ -232,7 +287,7 @@ def run_checks(v: Vision) -> None:
 def plan_cost(v: Vision) -> None:
     now = gateway._now(NOW)
     new, old = [], []
-    for text, _, _ in ASKED[::2]:
+    for text, *_ in ASKED[::2]:
         for prompt, out in ((OLD_PLAN, old), (gateway.PLAN, new)):
             out.append(ask(v, prompt.format(now=now, history="", question=text), 512)[1])
     print(f"定查什么：不带 remind {ms(old)}；带 remind {ms(new)}；"
@@ -246,6 +301,7 @@ def main() -> None:
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
     run_asked(v)
+    run_repeat(v)
     run_inferred(v)
     run_due(v)
     run_checks(v)

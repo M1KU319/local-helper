@@ -128,10 +128,10 @@ def load_checklist(path: Path) -> list[Item]:
             continue
         m = _ITEM.fullmatch(s)
         if not m:
-            raise ChecklistError(f"第 {n} 行认不出（要写成「- 每 2 小时：要看什么」）：{s[:40]}")
+            raise ChecklistError(f"第 {n} 行「{s[:20]}」看不懂，要写成「- 每 2 小时：要看什么」")
         every = _UNIT[m[2]] * int(m[1] or 1)
         if every < timedelta(minutes=30):
-            raise ChecklistError(f"第 {n} 行：最短每 30 分钟看一次（心跳 30 分钟一次）")
+            raise ChecklistError(f"第 {n} 行「{s[:20]}」太勤了，最短每 30 分钟看一次")
         what = m[3].strip()
         items.append(Item(hashlib.sha256(when.flat(what).encode()).hexdigest()[:16], what, every,
                           f"每 {m[1]} {m[2]}" if m[1] else f"每{m[2]}"))
@@ -234,33 +234,34 @@ class Health:
                 if cur != self.cursors.get(name, (None,))[0]:
                     self.cursors[name] = (cur, now)
                 if r["last_error"]:
-                    soft[f"projector:{name}"] = (f"投影器 {name} 停着：{r['last_error'][:200]}。"
-                                                 "看 data/logs/projector.log 和 local-helper status。")
+                    soft[f"projector:{name}"] = (f"投影器 {name} 停下来了，没在处理新记录。原因用 local-helper status 看"
+                                                 "（last_error），日志在 projector.log。")
                 elif cur < head and now - self.cursors[name][1] >= PERSIST:
-                    hard[f"projector:{name}"] = (f"投影器 {name} 卡住了：位置停在 {cur}，后面还有记录没处理，"
-                                                 f"{int((now - self.cursors[name][1]).total_seconds() // 60)} 分钟没动。"
-                                                 "看 data/logs/projector.log。")
+                    hard[f"projector:{name}"] = (f"投影器 {name} 卡住了，"
+                                                 f"{int((now - self.cursors[name][1]).total_seconds() // 60)} 分钟没往前走，"
+                                                 "后面还有记录没处理。日志在 projector.log。")
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
                 if st.get("error") and not st["error"].startswith("ModelUnavailable") and err_at \
                         and now - err_at < timedelta(minutes=15):
-                    soft[f"worker:{name}"] = (f"投影器 {name} 的后台活出错：{st['error'][:200]}。"
-                                              "看 data/logs/projector.log。")
+                    soft[f"worker:{name}"] = (f"投影器 {name} 的后台活一直出错，看图描述、总结跟着停了。原因用 "
+                                              "local-helper status 看，日志在 projector.log。")
             for r in conn.execute(
                     "SELECT name, count(*) AS n FROM projection_errors WHERE at >= %s AND name <> 'screen_descriptions'"
                     " GROUP BY name", (since,)):
-                hard[f"records:{r['name']}"] = (f"投影器 {r['name']} 有 {r['n']} 条记录处理出错。"
-                                                "看 data/logs/projector.log，local-helper status 里有 errors。")
+                hard[f"records:{r['name']}"] = (f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
+                                                "看 errors，日志在 projector.log。")
             for r in conn.execute(
                     "SELECT DISTINCT ON (ext_id) payload FROM records WHERE source_id = %s AND kind = %s AND t_event >= %s"
                     " ORDER BY ext_id, seq DESC", (SOURCE, PUSH_SENT, since)):
                 p, st = r["payload"], r["payload"]["status"]
                 if st is None or (400 <= st < 500 and st != 429):
-                    hard["push"] = (f"推送没发出去：Apple 回 {st} {p['reason'] or ''}（设备 {p['device_id']}）。"
-                                    "看 data/logs/secretary.log 和 local-helper secretary devices。")
+                    why = f"Apple 回 {st} {p['reason'] or ''}".strip() if st else "连不上 Apple 的推送服务"
+                    hard["push"] = (f"有一条推送没发到手机（{why}，设备 {p['device_id']}）。用 local-helper secretary "
+                                    "devices 看看这台设备，日志在 secretary.log。")
         for label in SERVICES:
             if not app.launchd(label):
-                soft[f"service:{label}"] = (f"常驻任务 {label} 没在跑。看 launchctl print gui/$(id -u)/{label}"
-                                            " 和 data/logs/ 下它的日志。")
+                soft[f"service:{label}"] = (f"常驻任务 {label} 没在跑。用 launchctl print gui/$(id -u)/{label} "
+                                            "看它的状态，日志在 data/logs/ 下。")
         if app.ctx.vision is not None:
             try:
                 app.ctx.vision.status()
@@ -271,8 +272,8 @@ class Health:
             down_since, why = app.model_down
             start = max(down_since, app.started + MODEL_GRACE)
             if now - start >= MODEL_DOWN:
-                hard["model"] = (f"本地模型连不上已经 {int((now - down_since).total_seconds() // 60)} 分钟"
-                                 f"（{why[:120]}）。看 Windows 那台开着没有，见 docs/模型接口.md。")
+                hard["model"] = (f"Windows 那台的本地模型连不上已经 {int((now - down_since).total_seconds() // 60)} 分钟了，"
+                                 "筛提醒、跟进、检查清单都停着。看看那台电脑开着没有（地址见 docs/模型接口.md）。")
         self.first = {k: self.first.get(k, now) for k in soft}
         self.since = now
         ripe = [(k, v) for k, v in soft.items() if now - self.first[k] >= PERSIST]
@@ -322,7 +323,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         except ChecklistError as e:
             log.warning("检查清单写错了，这次没看")
             out["checklist"]["error"] = str(e)
-            app.failed("checklist", f"检查清单写错了，这次没看：{e}。改 {app.s.checklist}。")
+            app.failed("checklist", f"检查清单{e}，这次整份没看。改好 {Path(app.s.checklist).name} 里这一行就行。")
 
     for name, label, part, needs_model in (("followup", "处理到点的跟进", followup, True),
                                            ("health", "检查系统", health, False),

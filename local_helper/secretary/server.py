@@ -37,7 +37,7 @@ import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -56,7 +56,7 @@ from ..ingest import sha256_hex
 from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from ..vision import ModelUnavailable, make_vision
+from ..vision import BadAnswer, ModelUnavailable, make_vision
 from . import (CONVERSATION, GATEWAY, INBOX, INBOX_TITLE, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, followups,
                heartbeat, ledger, when, wire)
 from .keys import Keys
@@ -254,6 +254,10 @@ def where(e: BaseException) -> str:
     """日志里写的出错：只有类型和最后几层的文件、行号，不带异常的内容（里面可能有模型原文、真名）。"""
     frames = traceback.extract_tb(e.__traceback__)[-3:]
     return f"{type(e).__name__}（{' ← '.join(f'{Path(f.filename).name}:{f.lineno}' for f in reversed(frames))}）"
+
+
+def _at(ms: int) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc)
 
 
 def _exit() -> None:
@@ -833,13 +837,21 @@ class Entrance:
         await reply.answer(200, {"reminder": await asyncio.to_thread(self._patch, caller.keyid, rid, change)})
 
     def _patch(self, device_id: str, rid: str, change: dict) -> dict:
+        """改提醒。重复的提醒标完成只管这一次：已经到点、还没标完成的那次记下完成（done_ms）；没有这样的一次，
+        就是提前完成下一次：跳到再下一次。取消是整条取消。推迟和一次性的一样：这一次挪到那个时刻，之后照规则。"""
         with self.reminder_lock, self.pool.connection() as conn:
             h = ledger.head(conn, REMINDER, rid)
             if h is None:
                 raise Api(404, "not_found", "没有这个提醒")
+            p, now = h["payload"], ledger.now_ms()
+            if change == {"status": "done"} and p.get("repeat") and p["status"] == "active":
+                if p["fired_ms"] is not None and (p.get("done_ms") or 0) < p["fired_ms"]:
+                    change = {"done_ms": now}
+                else:
+                    nxt = when.next_time(p["repeat"], p["tz"], _at(p["due_ms"]))
+                    change = {"done_ms": now, **({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done"})}
             (seq,) = ledger.append(conn, self.ctx.blobs, device_id,
-                                   [ledger.record(REMINDER, rid, {**h["payload"], **change}, ledger.now_ms())],
-                                   self.s.max_batch_bytes)
+                                   [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
             row = ledger.by_seq(conn, seq)
         self.catch_up()
         return ledger.reminder_obj(row)
@@ -856,24 +868,30 @@ class Entrance:
                 pass
 
     def fire_due(self) -> int | None:
-        """明说的提醒（origin asked，包括命令行建的）到点就发，不占名额、不受时段限制。推断的跟进归心跳。返回下一个到点的毫秒。"""
+        """明说的提醒（origin asked，包括命令行建的）到点就发，不占名额、不受时段限制。推断的跟进归心跳。返回下一个到点的毫秒。
+        到点 = 时刻到了、这个时刻还没发过（fired_ms 为空或早于 due_ms）。重复的发完推进到现在之后的下一次（停过一阵、
+        错过了几次也只发这一次）；规则用完了（过了截止）就标完成。"""
         self.catch_up()
         with self.pool.connection() as conn:
             due = [r["reminder_id"] for r in conn.execute(
-                "SELECT reminder_id FROM chat_reminders WHERE origin = 'asked' AND status = 'active' AND fired_ms IS NULL"
-                " AND due_ms <= %s ORDER BY due_ms", (ledger.now_ms(),))]
+                "SELECT reminder_id FROM chat_reminders WHERE origin = 'asked' AND status = 'active' AND due_ms <= %s"
+                " AND (fired_ms IS NULL OR fired_ms < due_ms) ORDER BY due_ms", (ledger.now_ms(),))]
         for rid in due:
             with self.reminder_lock:
                 with self.pool.connection() as conn:
                     p, now = ledger.head(conn, REMINDER, rid)["payload"], ledger.now_ms()
-                if p["status"] != "active" or p["fired_ms"] is not None or p["due_ms"] > now:
+                if p["status"] != "active" or p["due_ms"] > now or (p["fired_ms"] or 0) >= p["due_ms"]:
                     continue
+                new = {**p, "fired_ms": now}
+                if p.get("repeat"):
+                    nxt = when.next_time(p["repeat"], p["tz"], _at(now))
+                    new.update({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done", "done_by": "repeat_end"})
                 self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}", p["text"], reminder_id=rid,
-                         also=[ledger.record(REMINDER, rid, {**p, "fired_ms": now}, now)])
+                         also=[ledger.record(REMINDER, rid, new, now)])
             log.info("提醒到点：%s", rid)
         with self.pool.connection() as conn:
             return conn.execute("SELECT min(due_ms) AS m FROM chat_reminders WHERE origin = 'asked' AND status = 'active'"
-                                " AND fired_ms IS NULL").fetchone()["m"]
+                                " AND (fired_ms IS NULL OR fired_ms < due_ms)").fetchone()["m"]
 
     # ───────────── 主动：说一句、出错、心跳 ─────────────
 
@@ -910,7 +928,7 @@ class Entrance:
                                 " AND payload->>'reason' = 'job_failed' AND payload->>'problem' = %s AND t_event >= %s"
                                 " LIMIT 1", (SOURCE, PROACTIVE, SERVER, key, heartbeat.day_start(now))).fetchone():
                     return False
-            self.say(INBOX, "job_failed", text, re.split(r"[：。]", text, maxsplit=1)[0][:60], extra={"problem": key})
+            self.say(INBOX, "job_failed", text, re.split(r"[，。]", text, maxsplit=1)[0][:60], extra={"problem": key})
             return True
 
     def job_error(self, name: str, label: str, e: BaseException) -> None:
@@ -920,8 +938,9 @@ class Entrance:
             self.model_failed(e)
             return
         log.error("%s 出错：%s", label, where(e))
-        self.failed(f"job:{name}", f"后台任务出错（{label}）：{gateway.error_text(e)[:300]}。日志在 data/logs/secretary.log，"
-                                   "详细的在总账的留底里。")
+        gist = ("本地模型的回答格式不对" if isinstance(e, BadAnswer) else "数据库出错" if isinstance(e, psycopg.Error)
+                else f"程序出错（{type(e).__name__}）")
+        self.failed(f"job:{name}", f"{label}出错了：{gist}，这一次没做成。详细的在 secretary.log 和总账的留底里。")
 
     def model_ok(self) -> None:
         self.model_down = None

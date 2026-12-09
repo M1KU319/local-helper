@@ -124,7 +124,8 @@ def reminder_obj(r: dict) -> dict:
     p = r["payload"]
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "text": p["text"], "due_ms": p["due_ms"],
             "tz": p["tz"], "status": p["status"], "created_ms": p["created_ms"], "fired_ms": p["fired_ms"],
-            "origin": p["origin"], "turn": p["turn"]}
+            "origin": p["origin"], "turn": p["turn"],
+            "repeat": p.get("repeat"), "done_ms": p.get("done_ms")}    # 重复的提醒（2026-12-09 加；以前的记录没有这两项）
 
 
 # ───────────── 同步（第 3.2 节）─────────────

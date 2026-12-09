@@ -5,8 +5,9 @@
   revoke dev_…                      吊销：之后的请求被拒、开着的连接马上断、推送令牌作废
   reset-keys                        怀疑私钥泄露：删掉入口的全部钥匙、生成新的，所有设备要重新配对
   push-test                         让入口给所有 iPhone 发一条测试推送，打出 Apple 的回答
-  remind (--at 时刻 | --in 10m) [--tz 时区] [-c 对话] 文字
-                                    建一条提醒：到点入口在那个对话里发一条主动消息、推送（不给 -c 就发在“秘书”对话）
+  remind (--at 时刻 | --in 10m) [--repeat 规则 [--until 时刻]] [--tz 时区] [-c 对话] 文字
+                                    建一条提醒：到点入口在那个对话里发一条主动消息、推送（不给 -c 就发在“秘书”对话）。
+                                    --repeat：daily、weekdays、weekly、monthly，或 30s、10m、2h、2d、1w（每隔多久），从第一次起
   beat [--wait 秒]                  让入口马上跑一次心跳（不看时段，每天 3 条的名额照算），打出这一次的结果
 吊销、换钥匙、测试推送、心跳经数据库通知（local_helper_secretary）交给正在跑的入口。
 """
@@ -19,7 +20,7 @@ import re
 import sys
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import segno
@@ -30,7 +31,7 @@ from ..config import Settings
 from ..db import make_pool
 from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, LOCAL_URL, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
 from .keys import Keys
-from .when import local_zone
+from .when import cli_repeat, local_zone
 
 
 def pair(pool, s: Settings, out=sys.stdout) -> dict:
@@ -130,15 +131,18 @@ def parse_in(text: str) -> timedelta:
 
 
 def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str | None = None, tz: str | None = None,
-           conversation: str | None = None) -> dict:
-    """建一条提醒（记在入口 dev_secretary 名下）。at 是 tz 这个时区的本地时刻（2026-12-10T09:00）。"""
+           conversation: str | None = None, repeat: str | None = None, until: str | None = None) -> dict:
+    """建一条提醒（记在入口 dev_secretary 名下）。at、until 是 tz 这个时区的本地时刻（2026-12-10T09:00）。
+    repeat：重复的规则（when.cli_repeat），第一次就是 at 或 within。"""
     tz = tz or local_zone()
-    due = (datetime.now(timezone.utc) + parse_in(within) if within
-           else datetime.fromisoformat(at).replace(tzinfo=ZoneInfo(tz)))
+    z = ZoneInfo(tz)
+    due = (datetime.now(z) + parse_in(within) if within else datetime.fromisoformat(at).replace(tzinfo=z)).replace(
+        microsecond=0)
     conv, t = conversation or INBOX, ledger.now_ms()
     rid = str(uuid.uuid4())
     payload = {"reminder_id": rid, "conversation_id": conv, "text": text, "due_ms": int(due.timestamp() * 1000),
-               "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked"}
+               "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked",
+               "repeat": repeat and cli_repeat(repeat, due, until and datetime.fromisoformat(until).replace(tzinfo=z))}
     with pool.connection() as conn:
         recs = []
         if ledger.head(conn, CONVERSATION, conv) is None:
@@ -183,7 +187,7 @@ def beat_text(b: dict) -> str:
         lines.append(f"系统检查，今天已经说过（不再说）：{x['text']}")
     if h["watching"]:
         lines.append(f"系统检查，看到了、连着 25 分钟都在才说：{'、'.join(h['watching'])}")
-    lines.append(f"检查清单：写错了，这次没看：{c['error']}" if c["error"] else
+    lines.append(f"检查清单：{c['error']}，这次整份没看。" if c["error"] else
                  f"检查清单：共 {c['items']} 条，这次到了该看的 {c['checked']} 条，说了 {c['told']} 条。")
     lines.append(f"今天还能说 {b['left']} 条（跟进和清单合起来每天 3 条；明说的提醒、出问题的消息不算）。")
     return "\n".join(lines)
@@ -202,6 +206,8 @@ def main(argv: list[str]) -> int:
     when = p.add_mutually_exclusive_group(required=True)
     when.add_argument("--at", help="本地时刻，如 2026-12-10T09:00")
     when.add_argument("--in", dest="within", help="过多久：90s、10m、2h、1d")
+    p.add_argument("--repeat", help="重复：daily、weekdays、weekly、monthly，或 30s、10m、2h、2d、1w")
+    p.add_argument("--until", help="重复到这个本地时刻为止，如 2026-12-20T23:59")
     p.add_argument("--tz", help="时区，默认这台 Mac 的")
     p.add_argument("-c", "--conversation", help="发在哪个对话；不给就发在“秘书”对话")
     p.add_argument("text", nargs="+")
@@ -231,9 +237,10 @@ def main(argv: list[str]) -> int:
             return beat(pool, wait=args.wait)
         elif args.cmd == "remind":
             r = remind(pool, s, " ".join(args.text), at=args.at, within=args.within, tz=args.tz,
-                       conversation=args.conversation)
+                       conversation=args.conversation, repeat=args.repeat, until=args.until)
             due = datetime.fromtimestamp(r["due_ms"] / 1000, ZoneInfo(r["tz"]))
-            print(f"建好了提醒 {r['reminder_id']}：{due:%Y-%m-%d %H:%M:%S}（{r['tz']}）{r['text']}")
+            print(f"建好了提醒 {r['reminder_id']}：{due:%Y-%m-%d %H:%M:%S}（{r['tz']}）{r['text']}"
+                  + (f"；重复：{r['repeat']['text']}" if r["repeat"] else ""))
     finally:
         pool.close()
     return 0

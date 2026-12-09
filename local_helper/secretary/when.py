@@ -10,12 +10,19 @@
   · 算出来已经过了：没说哪天、12 点以前、没说早上上午的钟点挪到晚上（14 点说「8点」是 20 点）；说了今天（今晚）的：没说清；
     别的按 JioNLP 偏向未来的解析再算一次（「3号」到下个月，「星期三」到下周）；还是过了：没说清。
 按消息到达的时刻、在消息的时区里算。
+
+重复的提醒（repeating）：重复的说法（「每天」「每周一」「每个月」「工作日」「每隔两天」）和时刻连起来交给 JioNLP，它给周期
+（每 1 天、每 7 天、每 1 个月、每 3 小时……）和一个样板时刻；这里换成一条 RFC 5545 的规则，下一次用 dateutil 的 rrule 算，
+不自己写日历。规则用当地的钟（不带时区）：夏令时前后「每天 8 点」还是当地 8 点。JioNLP 认不全的补三样：工作日（周一到周五）、
+周末（周六周日）、一句里好几个星期几（「每周一三五」）。截止（「这周」「月底」「12月20日」）取那一段的最后一刻。
+没说几点的（「每天提醒我」）、认不出重复的（「经常」「时不时」）、认不出截止的：没说清。
 """
 
 from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -23,8 +30,20 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from dateutil.rrule import DAILY, HOURLY, MINUTELY, MONTHLY, SECONDLY, WEEKLY, YEARLY, rrule, rrulestr
+
 with contextlib.redirect_stdout(io.StringIO()):     # 它导入时往标准输出打一行公众号广告，不让它进日志
     import jionlp
+
+
+class _QuietJioNLP(logging.Filter):
+    """JioNLP 认不出重复的说法时往根日志里写整段 traceback，里面有原话：不让它进日志。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/jionlp/" not in record.pathname
+
+
+logging.getLogger().addFilter(_QuietJioNLP())
 
 PARSER = f"jionlp {jionlp.__version__}"
 SHORT = {"今晚": "今天晚上", "明晚": "明天晚上", "今早": "今天早上", "明早": "明天早上"}
@@ -48,8 +67,9 @@ def flat(s: str) -> str:
 
 @dataclass
 class When:
-    due: datetime | None                     # 带时区；None：没说清
+    due: datetime | None                     # 带时区；None：没说清。重复的：第一次
     how: dict = field(default_factory=dict)  # 怎么算的：交给 JioNLP 的写法、它的结果、用了哪条规则；没说清时 why
+    repeat: dict | None = None               # 重复的：{"text": 显示用的一句, "rule": RRULE, "until_ms": 截止或 null}
 
 
 def _point(res: dict, base: datetime) -> tuple[datetime | None, str]:
@@ -64,7 +84,7 @@ def _point(res: dict, base: datetime) -> tuple[datetime | None, str]:
             return None, "重复的说法里没有时刻"
         t = t["point"]["time"]
     start, end = t
-    if start in ("inf", "-inf"):
+    if start in (None, "inf", "-inf"):
         return None, "没有开始的时刻"
     s = datetime.fromisoformat(start)
     e = None if end == "inf" else datetime.fromisoformat(end)
@@ -111,6 +131,143 @@ def parse(said: str, now: datetime) -> When:
     if res and res["type"] == "time_period":
         how["repeat"] = True
     return When(due.replace(tzinfo=now.tzinfo), how)
+
+
+# ───────────── 重复的提醒 ─────────────
+
+REPEAT_SHORT = {"每晚": "每天晚上", "每早": "每天早上", "天天": "每天", "每日": "每天", "每个月": "每月", "每个星期": "每周",
+                "每星期": "每周", "每礼拜": "每周", "每个周": "每周", "每个工作日": "工作日", "每个周末": "周末"}
+
+
+def same(s: str) -> str:
+    """比是不是原话时用：flat，再把一样意思的简写写全（「每晚」「今晚」……），模型写成全称也算原话。"""
+    s = flat(s)
+    for k, v in {**SHORT, **REPEAT_SHORT}.items():
+        s = s.replace(k, v)
+    return s
+WORKDAYS = re.compile("工作日|(?:周|星期|礼拜)一到(?:周|星期|礼拜)?五")
+WEEKDAY_RUN = re.compile(r"(?:周|星期|礼拜)([一二三四五六日天](?:[、，,和及与]?[一二三四五六日天])*)")
+DAYS = "一二三四五六日"
+FREQ = {"second": SECONDLY, "minute": MINUTELY, "hour": HOURLY, "day": DAILY, "month": MONTHLY, "year": YEARLY}
+
+
+def _until(said: str, base: datetime) -> datetime | None:
+    """截止的说法 → 那一段的最后一刻（不带时区）。认不出 None。"""
+    text = re.sub(r"^(?:到|直到)|(?:为止|之前|以前|前)$", "", flat(said))
+    if text.endswith("月底") and not text.startswith(("本", "这", "下", "上")) and len(text) == 2:
+        text = "本月底"
+    try:
+        res = jionlp.parse_time(text, time_base=base)
+    except ValueError:
+        return None
+    if res["type"] == "time_delta":
+        return _point(res, base)[0]
+    if res["type"] not in ("time_point", "time_span") or res["time"][1] in (None, "inf"):
+        return None
+    return datetime.fromisoformat(res["time"][1])
+
+
+def describe(r: rrule, workdays: bool, weekend: bool, until: datetime | None) -> str:
+    """显示用的一句：每天 08:00、每周一、三、五 07:00、工作日 18:00、每月 1 日 09:00、每 3 小时……，到 12 月 13 日为止。"""
+    start, n, hm = r._dtstart, r._interval, f"{r._dtstart:%H:%M}"
+    days = "、".join(DAYS[d] for d in sorted(r._byweekday or [start.weekday()]))
+    text = {
+        DAILY: "工作日 " + hm if workdays else ("每天 " if n == 1 else f"每 {n} 天 ") + hm,
+        WEEKLY: "周末 " + hm if weekend else (f"每周{days} " if n == 1 else f"每 {n} 周的周{days} ") + hm,
+        MONTHLY: ("每月" if n == 1 else f"每 {n} 个月的") + f" {start.day} 日 {hm}",
+        YEARLY: f"每年 {start.month} 月 {start.day} 日 {hm}",
+        HOURLY: "每小时" if n == 1 else f"每 {n} 小时",
+        MINUTELY: f"每 {n} 分钟",
+        SECONDLY: f"每 {n} 秒",
+    }[r._freq]
+    if until is not None:
+        text += f"，到 {until.month} 月 {until.day} 日" + ("" if f"{until:%H:%M}" == "23:59" else f" {until:%H:%M}") + "为止"
+    return text
+
+
+def repeat_obj(r: rrule, tz, text: str) -> dict:
+    """存进提醒的 repeat：显示用的一句、规则（DTSTART 和 RRULE 两行，当地的钟）、截止（毫秒，没有 null）。"""
+    until = r._until and int(r._until.replace(tzinfo=tz).timestamp() * 1000)
+    return {"text": text, "rule": str(r), "until_ms": until}
+
+
+def repeating(repeat_said: str, when_said: str | None, until_said: str | None, now: datetime) -> When:
+    """重复的提醒：重复的说法、时刻、截止（都是原话）→ 第一次的时刻和规则。now 带消息的时区。"""
+    base = now.replace(tzinfo=None, microsecond=0)
+    rep, at = flat(repeat_said), flat(when_said or "")
+    for k, v in REPEAT_SHORT.items():
+        rep, at = rep.replace(k, v), at.replace(k, v)
+    k = next((k for k in range(min(len(rep), len(at)), 0, -1) if rep.endswith(at[:k])), 0)
+    text = rep if at in rep else at if rep in at else rep + at[k:]      # 「每天晚上」+「晚上10点」：叠着的只留一份
+    workdays, weekend = bool(WORKDAYS.search(text)), "周末" in text
+    days = sorted({DAYS.index(c if c != "天" else "日") for run in WEEKDAY_RUN.findall(text) for c in run if c in DAYS + "天"})
+    query = WORKDAYS.sub("", text)
+    if workdays:
+        query = "每天" + query.removeprefix("每天")
+    how: dict = {"said": [repeat_said, when_said, until_said], "parsed_as": query, "parser": PARSER}
+
+    def unclear(why: str) -> When:
+        return When(None, {**how, "why": why})
+    try:
+        res = jionlp.parse_time(query, time_base=base)
+    except ValueError:
+        return unclear("没认出多久重复一次")
+    how["result"] = {"type": res["type"], "time": res["time"]}
+    if res["type"] != "time_period" or len(res["time"]["delta"]) != 1:
+        return unclear("没认出多久重复一次")
+    (unit, n), point = next(iter(res["time"]["delta"].items())), res["time"]["point"]
+    if unit not in FREQ or n != int(n) or n < 1:
+        return unclear("没认出多久重复一次")
+    freq, n = FREQ[unit], int(n)
+    if freq == DAILY and n % 7 == 0 and (days or weekend):
+        freq, n = WEEKLY, n // 7
+    if point is None:
+        if freq not in (SECONDLY, MINUTELY, HOURLY):
+            return unclear("没说几点")
+        start, rule = base, "按小时、分钟重复：从现在起算"
+    else:
+        start, rule = _point({"type": "time_point", "time": point["time"]}, base)
+        if start is None:
+            return unclear("没说清从哪天、几点")
+    byweekday = (0, 1, 2, 3, 4) if workdays else (5, 6) if weekend else tuple(days) if len(days) > 1 else None
+    if byweekday:                                    # 哪几天由规则定：从今天这个钟点起（JioNLP 的样板日子可能在第一天之后）
+        start = base.replace(hour=start.hour, minute=start.minute, second=start.second)
+    if workdays:
+        freq, n = DAILY, 1
+    until = None
+    if until_said:
+        until = _until(until_said, base)
+        if until is None:
+            return unclear("没认出到什么时候为止")
+    r = rrule(freq, interval=n, dtstart=start, until=until, byweekday=byweekday)
+    first = r.after(base)
+    if first is None:
+        return unclear("截止的时候已经过了")
+    how["rule"] = rule
+    text = describe(r, workdays, weekend, until)
+    return When(first.replace(tzinfo=now.tzinfo), how, repeat_obj(r, now.tzinfo, text))
+
+
+def next_time(repeat: dict, tz: str, after: datetime) -> datetime | None:
+    """重复的提醒在 after（带时区）之后的下一次；规则用完了（过了截止）None。"""
+    z = zone(tz)
+    n = rrulestr(repeat["rule"]).after(after.astimezone(z).replace(tzinfo=None))
+    return n and n.replace(tzinfo=z)
+
+
+def cli_repeat(spec: str, first: datetime, until: datetime | None) -> dict:
+    """命令行 --repeat：daily、weekdays、weekly、monthly，或「数字 + s/m/h/d/w」（每隔多久）。从 first（带时区）那一次起。"""
+    m = re.fullmatch(r"([0-9]+)([smhdw])", spec)
+    start, u = first.replace(tzinfo=None, microsecond=0), until and until.astimezone(first.tzinfo).replace(tzinfo=None)
+    if m:
+        freq = {"s": SECONDLY, "m": MINUTELY, "h": HOURLY, "d": DAILY, "w": WEEKLY}[m[2]]
+        r = rrule(freq, interval=int(m[1]), dtstart=start, until=u)
+    elif spec in ("daily", "weekdays", "weekly", "monthly"):
+        r = rrule({"daily": DAILY, "weekdays": DAILY, "weekly": WEEKLY, "monthly": MONTHLY}[spec], dtstart=start, until=u,
+                  byweekday=(0, 1, 2, 3, 4) if spec == "weekdays" else None)
+    else:
+        raise ValueError("--repeat 写成 daily、weekdays、weekly、monthly，或 30s、10m、2h、2d、1w")
+    return repeat_obj(r, first.tzinfo, describe(r, spec == "weekdays", False, u))
 
 
 def bucket(name: str, now: datetime) -> When:
