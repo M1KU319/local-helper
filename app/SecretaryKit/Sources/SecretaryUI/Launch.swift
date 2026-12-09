@@ -171,6 +171,45 @@ public enum Launch {
                         screen: screen ?? "", fake: fake)
     }
 
+    #if os(iOS)
+    /// 录音页的启动参数（联调、截图用；配没配对都管用）。模拟器里不录真的声音：`-LHVoiceFile 文件` 把现成的 `.aac`（ADTS）
+    /// 当成刚录完的（可以给几次）；`-LHVoiceDelete newest`；`-LHMemo newest`。
+    private static func voiceArgs(_ collect: CollectHub, _ router: Router) async {
+        let args = ProcessInfo.processInfo.arguments
+        func arg(_ name: String) -> String? {
+            args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        }
+        // -LHVoiceDelete newest：删掉最新一条还没传到 Mac 的录音（不点屏幕上的确认框）。
+        if arg("-LHVoiceDelete") == "newest" {
+            await collect.refresh()
+            if let memo = collect.status.memos.first(where: { $0.state == .pending }) {
+                router.tab = .voice
+                do {
+                    try await collect.deleteMemo(memo.id)
+                } catch {
+                    print("删不了录音：\(SecretaryError.message(error))")
+                }
+            }
+        }
+        for (i, a) in args.enumerated() where a == "-LHVoiceFile" && i + 1 < args.count {
+            router.tab = .voice
+            do {
+                try await collect.importRecording(URL(filePath: args[i + 1]))
+            } catch {
+                print("放不进录音：\(error.localizedDescription)")
+            }
+        }
+        // -LHMemo newest：取一次文字，点开最新的一条备忘（截图看全文用）。
+        if arg("-LHMemo") == "newest" {
+            await collect.fetchTexts(opening: true)
+            if let memo = collect.status.memos.first {
+                router.tab = .voice
+                router.voicePath = [memo.id]
+            }
+        }
+    }
+    #endif
+
     /// 启动后：按启动参数配对、提问，或者把界面摆到那一页。
     public static func play(_ app: Launched) async {
         let model = app.model, router = app.router
@@ -189,6 +228,18 @@ public enum Launch {
                     return
                 }
             }
+            #if os(iOS)
+            // 没配对：录音页照样能用（录好的留在手机上，配对以后才传）；对话、提醒两页是配对页。
+            if !model.isPaired {
+                if let collect = app.collect { await voiceArgs(collect, router) }
+                switch arg("-LHTab") {
+                case "voice": router.tab = .voice
+                case "settings": router.tab = .settings
+                default: break
+                }
+                return
+            }
+            #endif
             guard model.isPaired else { return }
             await synced(model)
             #if os(iOS)
@@ -219,37 +270,7 @@ public enum Launch {
                 router.openConversation(id)
             }
             #if os(iOS)
-            // 模拟器里不录真的声音：把现成的 `.aac`（ADTS）当成刚录完的（-LHVoiceFile 文件，可以给几次）。
-            if let collect = app.collect {
-                // -LHVoiceDelete newest：删掉最新一条还没传到 Mac 的录音（不点屏幕上的确认框）。
-                if arg("-LHVoiceDelete") == "newest" {
-                    await collect.refresh()
-                    if let memo = collect.status.memos.first(where: { $0.state == .pending }) {
-                        router.tab = .voice
-                        do {
-                            try await collect.deleteMemo(memo.id)
-                        } catch {
-                            print("删不了录音：\(SecretaryError.message(error))")
-                        }
-                    }
-                }
-                for (i, a) in args.enumerated() where a == "-LHVoiceFile" && i + 1 < args.count {
-                    router.tab = .voice
-                    do {
-                        try await collect.importRecording(URL(filePath: args[i + 1]))
-                    } catch {
-                        print("放不进录音：\(error.localizedDescription)")
-                    }
-                }
-                // -LHMemo newest：取一次文字，点开最新的一条备忘（截图看全文用）。
-                if arg("-LHMemo") == "newest" {
-                    await collect.fetchTexts(opening: true)
-                    if let memo = collect.status.memos.first {
-                        router.tab = .voice
-                        router.voicePath = [memo.id]
-                    }
-                }
-            }
+            if let collect = app.collect { await voiceArgs(collect, router) }
             #endif
             if let key = arg("-LHShowTurn")?.split(separator: "/"), key.count == 2, let turn = Int(key[1]) {
                 router.openConversation(String(key[0]))

@@ -42,6 +42,9 @@ public protocol SecretaryClient: Sendable {
 /// 把 iPhone 采到的一批记录送到 Mac（docs/protocol.md 第 3 节的记录，一条一个 JSON 对象）。
 /// 真的走加密层（`LiveSecretaryClient`，内层 `POST /v1/batches`），测试和演示用假的 Mac（SecretaryCollect 的 `FakeMac`）。
 public protocol BatchUploader: Sendable {
+    /// 和 Mac 配好对了没有。没配对时不送：录好的留在手机上的发件箱里，配对以后照常送。
+    var paired: Bool { get async }
+
     /// 一批最多多少字节：记录的 JSON 原文加起来，再加上一条一个的分隔符。
     var maxBatchBytes: Int { get }
 

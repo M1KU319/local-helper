@@ -179,6 +179,8 @@ struct UploadVectorTests {
             maxChunkBytes = v["chunk"] as! Int
         }
 
+        var paired: Bool { true }
+
         func memos(_ extIDs: [String]) async throws -> [MemoText] {
             issues.append("例子里没有取文字这一步：\(extIDs)")
             return []

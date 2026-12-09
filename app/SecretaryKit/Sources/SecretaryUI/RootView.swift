@@ -1,7 +1,11 @@
 import SwiftUI
 import SecretaryCore
+#if os(iOS)
+import SecretaryCollect
+#endif
 
-/// 最外层：没配对就是配对页，配好了是主界面。iPhone 是三个标签，Mac 是侧栏加内容。
+/// 最外层。iPhone 一直是标签页：没配对时“对话”“提醒”两页是配对页，“录音”“设置”照常（录好的留在手机上，配对以后才传）。
+/// Mac 没配对就是配对页，配好了是侧栏加内容。
 public struct RootView: View {
     @Environment(AppModel.self) private var model
 
@@ -11,11 +15,15 @@ public struct RootView: View {
 
     public var body: some View {
         Group {
+            #if os(iOS)
+            MainView()
+            #else
             if model.isPaired {
                 MainView()
             } else {
                 PairingView()
             }
+            #endif
         }
         .environment(\.locale, Fmt.locale)
         // 在 Mac 上彻底删了：正开着那个对话就退回列表，说一句（不是普通的出错，不用重试）。
@@ -34,19 +42,28 @@ public struct RootView: View {
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(CollectHub.self) private var collect: CollectHub?
 
     var body: some View {
         @Bindable var router = router
         TabView(selection: $router.tab) {
             Tab("对话", systemImage: "bubble.left.and.bubble.right", value: Router.Tab.chats) {
-                NavigationStack(path: $router.path) {
-                    ConversationListView()
-                        .navigationDestination(for: String.self) { ChatView(conversationID: $0) }
+                if model.isPaired {
+                    NavigationStack(path: $router.path) {
+                        ConversationListView()
+                            .navigationDestination(for: String.self) { ChatView(conversationID: $0) }
+                    }
+                } else {
+                    PairingView()
                 }
             }
             .badge(model.conversations.reduce(0) { $0 + model.cache.unread(in: $1.id) })
             Tab("提醒", systemImage: "bell", value: Router.Tab.reminders) {
-                NavigationStack { RemindersView() }
+                if model.isPaired {
+                    NavigationStack { RemindersView() }
+                } else {
+                    PairingView()
+                }
             }
             .badge(model.reminders(now: Clock.nowMs).due.count)
             Tab("录音", systemImage: "mic", value: Router.Tab.voice) {
@@ -60,6 +77,10 @@ struct MainView: View {
             }
         }
         .sheet(item: $router.detail) { TurnDetailView(key: $0) }
+        // 刚配好对：没配对时录的，马上送上去（走发件箱原来的路）。
+        .onChange(of: model.isPaired) { _, paired in
+            if paired, let collect { Task { await collect.upload() } }
+        }
     }
 }
 #else

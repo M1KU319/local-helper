@@ -263,6 +263,8 @@ public actor Collector {
     /// Mac 拒收（422 这类重试也没用的）的挪到隔离区；别的错（连不上、没配对、500）留着下次再送。
     public func upload() async {
         guard !uploading else { return }
+        // 没配对：不送，也不算“送出去过”（之后在手机上删掉的不补 gone，Mac 那边什么都没有）。配对以后照常送。
+        guard await uploader.paired else { return }
         uploading = true
         defer { uploading = false }
         do {
@@ -405,6 +407,7 @@ public actor Collector {
     /// 文字会更新，Mac 上彻底删了、这台手机没收到删除通知的也能删掉。不然（页开着，每 15 秒）问还在等的和还没问过的
     /// （页开着时刚传上去的）。回答存进清单；`erased` 的这一行连文字删掉。
     public func fetchTexts(opening: Bool) async throws {
+        guard await uploader.paired else { return }
         let ask = memos.filter { $0.state == .uploaded && (opening || [nil, .waiting].contains($0.text?.status)) }.map(\.id)
         for start in stride(from: 0, to: ask.count, by: 100) {
             let answers = try await uploader.memos(Array(ask[start..<min(start + 100, ask.count)]))
@@ -620,7 +623,7 @@ public actor Collector {
         }
         return CollectStatus(categories: categories, trackPoints: trackCount,
                              quarantined: ((try? outbox.quarantined()) ?? []).reduce(0) { $0 + $1.count },
-                             uploadError: state.uploadError, memos: memos.reversed())
+                             uploadError: state.uploadError, memos: memos.reversed(), paired: await uploader.paired)
     }
 
     // MARK: - 存
@@ -680,6 +683,8 @@ public struct CollectStatus: Sendable, Hashable {
     public var uploadError: String?
     /// 口述备忘，新的在前。
     public var memos: [VoiceMemo] = []
+    /// 和 Mac 配好对了没有：没配对时录好的留在手机上，配对以后才传。
+    public var paired = true
 
     public static let empty = CollectStatus(categories: [:], trackPoints: 0, quarantined: 0, uploadError: nil, memos: [])
 

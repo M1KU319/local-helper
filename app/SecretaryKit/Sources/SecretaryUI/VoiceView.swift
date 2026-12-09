@@ -39,7 +39,8 @@ struct VoiceView: View {
                 }
                 ForEach(memos) { memo in
                     NavigationLink(value: memo.id) {
-                        MemoRow(memo: memo, playing: hub.player.playing == memo.id, canPlay: recorder.phase == .idle,
+                        MemoRow(memo: memo, paired: hub.status.paired, playing: hub.player.playing == memo.id,
+                                canPlay: recorder.phase == .idle,
                                 play: { play(memo, hub) }, delete: { deleting = memo })
                     }
                     .swipeActions {
@@ -165,6 +166,7 @@ private struct LevelMeter: View {
 
 private struct MemoRow: View {
     let memo: VoiceMemo
+    let paired: Bool
     let playing: Bool
     /// 录音器闲着才能放（放会把录音的会话换掉）。
     let canPlay: Bool
@@ -185,7 +187,7 @@ private struct MemoRow: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(Fmt.short(memo.startMs)) · \(VoiceText.clock(memo.durationS))")
-                Text(memo.statusText).font(.caption).foregroundStyle(VoiceText.color(memo))
+                Text(memo.statusText(paired: paired)).font(.caption).foregroundStyle(VoiceText.color(memo))
                 if let preview = memo.textPreview {
                     Text(preview)
                         .font(.callout)
@@ -216,7 +218,7 @@ private struct MemoDetailView: View {
                 Section {
                     LabeledContent("录的时间", value: Fmt.short(memo.startMs))
                     LabeledContent("时长", value: VoiceText.clock(memo.durationS))
-                    Text(memo.statusText).font(.caption).foregroundStyle(VoiceText.color(memo))
+                    Text(memo.statusText(paired: hub.status.paired)).font(.caption).foregroundStyle(VoiceText.color(memo))
                 }
                 Section("文字") {
                     if memo.text?.status == .done, let segments = memo.text?.segments, !segments.isEmpty {

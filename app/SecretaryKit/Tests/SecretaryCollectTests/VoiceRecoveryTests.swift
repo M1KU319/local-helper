@@ -281,11 +281,11 @@ struct VoiceRoundTwoTests {
     /// 列表里那一行：找回的、接着上一段录的标出来。
     @Test func rowsSayRecoveredAndContinued() {
         var m = VoiceMemo(id: "a", startMs: t0, endMs: t0, durationS: 1, tzOffsetMin: 0, sha256: "", size: 52_000, stop: .recovered)
-        #expect(m.statusText == "上次没录完，已找回 · 待传 · 52 KB")
+        #expect(m.statusText() == "上次没录完，已找回 · 待传 · 52 KB")
         m.stop = .user
         m.continues = "z"
         m.state = .uploaded
-        #expect(m.statusText == "接着上一段 · 已传到 Mac")
+        #expect(m.statusText() == "接着上一段 · 已传到 Mac")
         #expect(m.deletingText.hasPrefix("这里删的只是列表里这一行"))
     }
 }

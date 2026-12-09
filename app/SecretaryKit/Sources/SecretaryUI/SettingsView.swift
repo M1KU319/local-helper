@@ -94,8 +94,10 @@ public struct SettingsView: View {
                     }
                     LabeledContent("配对时间", value: Fmt.short(p.pairedMs))
                 }
-                Button("重新配对", role: .destructive) { confirmForget = true }
-                    .id("forget")
+                if model.isPaired {
+                    Button("重新配对", role: .destructive) { confirmForget = true }
+                        .id("forget")
+                }
             } header: {
                 Text("这台设备")
             } footer: {

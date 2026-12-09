@@ -17,7 +17,9 @@ public final class CollectHub {
     public private(set) var textError: String?
 
     /// 录音页上说的一句：还有没传上去的、取不到文字，并成一行，说一个原因（两样都有时说传的那个）。
+    /// 没配对时不说（每一行写着“配对以后才传”）。
     public var voiceProblem: String? {
+        guard status.paired else { return nil }
         let upload = status.memos.contains { $0.state == .pending } ? status.uploadError : nil
         switch (upload, textError) {
         case let (upload?, _?): return "还没传上去，也取不到转出的文字：\(upload)"

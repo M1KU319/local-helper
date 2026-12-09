@@ -79,11 +79,12 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
                              blobs: [BlobRef(sha256: sha256, mime: Self.mime, name: "\(id).\(Self.fileExtension)")])
     }
 
-    /// 列表里这一行的状态。找回的、接着上一段录的，前面标出来。
-    public var statusText: String {
+    /// 列表里这一行的状态。找回的、接着上一段录的，前面标出来。还没配对（`paired` 为 false）的待传写“配对以后才传”。
+    public func statusText(paired: Bool = true) -> String {
         let state = switch state {
         case .uploaded: "已传到 Mac"
         case .quarantined: "没传上去：\(problem ?? "Mac 不收")"
+        case .pending where !paired: "配对以后才传 · \(Self.bytes(size))"
         case .pending where sentBytes > 0: "传了 \(Self.bytes(sentBytes)) / \(Self.bytes(size))"
         case .pending: "待传 · \(Self.bytes(size))"
         }

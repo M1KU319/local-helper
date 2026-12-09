@@ -32,9 +32,11 @@ struct ClientTests {
 
     @Test func pairStoresEverything() async throws {
         let c = try client()
+        #expect(await c.paired == false)   // 发件箱靠它决定送不送
         await #expect(throws: SecretaryError.notPaired) { try await c.sync(after: "0", limit: 10, wait: 0) }
         let pairing = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: phone)
         #expect(pairing.deviceID.wholeMatch(of: /dev_[0-9a-f]{16}/) != nil)
+        #expect(await c.paired)
         let identity = try #require(try store.load())
         #expect(identity.credentials.deviceID == pairing.deviceID)
         #expect(identity.credentials.ohttpKeys == gateway.keyConfigs)

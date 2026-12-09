@@ -80,7 +80,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     }
 
     public func hello(_ device: DeviceInfo) async throws -> Hello {
-        var identity = try paired()
+        var identity = try pairedIdentity()
         let sent = Clock.nowMs
         let hello: Hello = try await call("POST", "/v1/hello",
                                           HelloBody(appVersion: device.appVersion, osVersion: device.osVersion))
@@ -152,6 +152,8 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call("POST", "/v1/blobs/held", HeldBody(sha256: sha256))
     }
 
+    public var paired: Bool { identity != nil }
+
     public func memos(_ extIDs: [String]) async throws -> [MemoText] {
         let r: MemosAnswer = try await call("POST", "/v1/memos", MemosBody(extIDs: extIDs))
         return r.memos
@@ -168,7 +170,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
 
     // MARK: - 一个请求
 
-    private func paired() throws -> Identity {
+    private func pairedIdentity() throws -> Identity {
         guard let identity else { throw SecretaryError.notPaired }
         return identity
     }
@@ -178,7 +180,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     }
 
     private func prepare(_ envelope: Envelope) throws -> Prepared {
-        let identity = try paired()
+        let identity = try pairedIdentity()
         let c = identity.credentials
         return try Self.prepare(envelope, keyID: c.deviceID,
                                 signing: identity.signingKey, gateway: try KeyConfig.parseList(c.ohttpKeys)[0],

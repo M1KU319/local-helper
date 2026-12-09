@@ -46,6 +46,8 @@ public actor FakeMac: BatchUploader {
     var badChunks = false
     /// 传块回 500（Mac 那边出错，下次再试）。
     var brokenChunks = false
+    /// 和这台“手机”配好对了没有。
+    public private(set) var paired = true
     public private(set) var mode = Mode.accept
     /// 每条的各个版本，按收到的顺序。
     public private(set) var versions: [Key: [CollectRecord]] = [:]
@@ -97,6 +99,11 @@ public actor FakeMac: BatchUploader {
     /// 测试用：传块回 400。
     public func refuseChunks(_ on: Bool) {
         badChunks = on
+    }
+
+    /// 测试用：没配对 / 配好对了。
+    public func setPaired(_ on: Bool) {
+        paired = on
     }
 
     /// 测试用：传块回 500。
