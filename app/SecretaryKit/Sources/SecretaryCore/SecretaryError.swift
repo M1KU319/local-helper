@@ -31,6 +31,8 @@ public enum SecretaryError: Error, Sendable, Hashable {
     case badInvite(String)
     /// 后台不说第 1 版协议。
     case outdated
+    /// 在 Mac 上彻底删了（410 erased）：本机那一份也删了。`what`：这个对话、这一轮、这条提醒。
+    case erased(String)
 
     public var message: String {
         switch self {
@@ -49,6 +51,7 @@ public enum SecretaryError: Error, Sendable, Hashable {
         case .incomplete: "连接断了，回答还在 Mac 上继续，之后会同步过来。"
         case .badInvite(let why): why
         case .outdated: "Mac 上的后台和这个 App 版本对不上，先更新。"
+        case .erased(let what): "\(what)已经在 Mac 上彻底删了，这台设备上的也删了。"
         }
     }
 

@@ -171,6 +171,9 @@ final class MockGateway: @unchecked Sendable {
                                                                   "last_event": "2026-12-09T09:59:00Z"],
                                                     "mac:gateway": NSNull()]]]
         case ("POST", "/v1/messages"):
+            if body["conversation_id"] as? String == "erased" {
+                return error(410, "erased", "这个对话已经彻底删了。")
+            }
             if body["text"] as? String == "busy" {
                 return [["status": 409], ["error": "turn_running", "detail": "这个对话正在回答。", "turn": 2]]
             }
@@ -182,7 +185,7 @@ final class MockGateway: @unchecked Sendable {
                 return error(422, "bad_batch", "有一条缺 source、kind 或 t_event_ms。")
             }
             batches.append(records)
-            return [["status": 200], ["records": records.count, "new": records.count]]
+            return [["status": 200], ["records": records.count, "new": records.count, "refused": 0]]
         case ("PUT", "/v1/push-token"):
             pushTokens[keyID] = body as? [String: String]
             return [["status": 200], [String: Any]()]

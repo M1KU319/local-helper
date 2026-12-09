@@ -292,6 +292,35 @@ struct CollectTests {
     }
 }
 
+struct RouteDeletionTests {
+    let dir = TempDir()
+
+    /// 一条路线分了三段送；在手机上删了它，三段各送一条 gone（编号和送过的一样），Mac 上三段都标成删了。
+    @Test func deletingARouteGoesOutForEverySegment() async throws {
+        let locations: [JSONValue] = (0..<1300).map {
+            ["timestamp": .number(Double(t0) / 1000 + Double($0)), "latitude": 51.5073, "longitude": -0.1657,
+             "horizontalAccuracy": 4, "verticalAccuracy": 3, "altitude": 28, "speed": 2.9, "course": 42]
+        }
+        let route = HealthSample(uuid: "r", type: Mapping.route, startMs: t0, endMs: t0 + 1_299_000, fields: [
+            "uuid": "r", "harmonized": ["count": 1, "routes": [["locations": .array(locations), "done": true]]],
+        ])
+        let health = FakeHealth(types: [Mapping.route], samples: [route])
+        let mac = FakeMac()
+        let c = try Collector(root: dir.url, sources: .init(health: health), uploader: mac, now: { t0 + 2_000_000 })
+        await c.collect(.health)
+        await c.upload()
+        let parts = ["r|\(t0)", "r|\(t0 + 600_000)", "r|\(t0 + 1_200_000)"]
+        #expect(await mac.current.keys.map(\.extID).sorted() == parts)
+
+        await health.delete("r", type: Mapping.route)
+        await c.collect(.health)
+        await c.upload()
+        let current = await mac.current
+        #expect(current.count == 3 && current.values.allSatisfy { $0.gone == true && $0.kind == "health.route" })
+        #expect(current.values.allSatisfy { $0.payload["route"] == "r" })
+    }
+}
+
 struct MappingTests {
     @Test func healthTypeNames() {
         #expect(Mapping.name("HKQuantityTypeIdentifierHeartRate") == "heart_rate")

@@ -60,15 +60,24 @@ enum Mapping {
     /// 睡眠阶段（`HKCategoryValueSleepAnalysis` 的值）。
     static let sleepStages = ["in_bed", "asleep", "awake", "asleep_core", "asleep_deep", "asleep_rem"]
 
-    static func records(_ page: HealthPage, type: String, capturedMs: Int) -> [CollectRecord] {
+    /// `routeParts`：每条锻炼路线送过的几段（路线的 uuid → 各段的 `ext_id`）。删掉一条路线时每段各送一条 `gone`。
+    static func records(_ page: HealthPage, type: String, capturedMs: Int, routeParts: [String: [String]]) -> [CollectRecord] {
         var out: [CollectRecord] = []
         for s in page.samples {
             out += records(s, capturedMs: capturedMs)
         }
         for uuid in page.deleted {
             // HealthKit 不说删掉的样本原来是什么时候的：时间写发现删除的时间。
-            out.append(CollectRecord(.health, kind: healthKind(type), extID: uuid, tEventMs: capturedMs, tCapturedMs: capturedMs,
-                                     gone: true, payload: ["type": .string(name(type)), "identifier": .string(type)]))
+            var payload: [String: JSONValue] = ["type": .string(name(type)), "identifier": .string(type)]
+            var ids = [uuid]
+            if type == route {
+                payload["route"] = .string(uuid)
+                ids = routeParts[uuid] ?? []
+            }
+            for id in ids {
+                out.append(CollectRecord(.health, kind: healthKind(type), extID: id, tEventMs: capturedMs, tCapturedMs: capturedMs,
+                                         gone: true, payload: .object(payload)))
+            }
         }
         return out
     }

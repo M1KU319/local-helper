@@ -98,6 +98,10 @@ struct ClientTests {
             try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q2", text: "busy")))
         }
 
+        await #expect(throws: SecretaryError.api(status: 410, code: "erased", detail: "这个对话已经彻底删了。", turn: nil)) {
+            try await collect(c.send(SendRequest(conversationID: "erased", messageID: "q3", text: "还在吗")))
+        }
+
         try await c.cancel(in: "c1", turn: 1)
         let detail = try await c.detail(in: "c1", turn: 1)
         #expect(detail.record.outgoing == nil && detail.record.cloudCalled == false && detail.record.errorCode == "local_model")

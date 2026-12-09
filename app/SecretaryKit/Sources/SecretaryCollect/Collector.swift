@@ -118,7 +118,16 @@ public actor Collector {
                 while !done {
                     try Task.checkCancellation()
                     let page = try await health.read(type, after: state.healthAnchors[type], limit: Self.healthPage)
-                    try add(Mapping.records(page, type: type, capturedMs: now()), .health)
+                    let records = Mapping.records(page, type: type, capturedMs: now(), routeParts: state.routeParts)
+                    try add(records, .health)
+                    for r in records where r.kind == "health.route" {
+                        let uuid = r.payload["route"]!.string!
+                        if r.gone == true {
+                            state.routeParts[uuid] = nil
+                        } else if state.routeParts[uuid]?.contains(r.extID) != true {
+                            state.routeParts[uuid, default: []].append(r.extID)
+                        }
+                    }
                     state.healthAnchors[type] = page.anchor
                     try save()
                     done = page.done
@@ -326,6 +335,8 @@ public actor Collector {
 struct CollectState: Codable {
     /// 健康：每种类型的书签（HealthKit 的 anchor）。
     var healthAnchors: [String: Data] = [:]
+    /// 锻炼路线送过的几段：路线的 uuid → 各段的 `ext_id`（删路线时每段送一条 gone）。
+    var routeParts: [String: [String]] = [:]
     /// 运动：读到的最后一段的开始时间。
     var motionLastStartMs: Int?
     /// 位置：装进发件箱的最后一个点的时间。

@@ -20,6 +20,14 @@ public struct LiveTurn: Sendable, Hashable {
     }
 }
 
+/// 刚发现在 Mac 上彻底删了的（同步里的删除通知，或发消息、看一轮、改提醒时回 410 erased）。
+/// 界面说一句；`conversationID` 不为空时，正开着这个对话就退回列表。
+public struct Erasure: Sendable, Hashable, Identifiable {
+    public let id = UUID()
+    public var conversationID: String?
+    public var text: String
+}
+
 /// 界面的全部状态。界面只读它、调它；它只通过 `SecretaryClient` 和后台说话。
 @MainActor
 @Observable
@@ -43,6 +51,8 @@ public final class AppModel {
     public private(set) var connection: Connection = .idle
     /// 正在看的对话：它的新消息直接算已读，它正在跑的轮次自动接着收。
     public private(set) var openConversationID: String?
+    /// 刚发现删了的：界面说一句（看完调 `dismissErasure`）。
+    public private(set) var erasure: Erasure?
 
     /// 新来的秘书消息（不在正看着的对话里）：Mac 版用它弹本机通知。参数是消息和对话标题。
     @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
@@ -156,6 +166,16 @@ public final class AppModel {
     }
 
     private func absorb(_ page: SyncPage) {
+        // 删除通知：正在收的那几轮停下；正开着的对话没了就说一句（界面退回列表）。
+        for case .erased(_, let e) in page.items {
+            for key in e.turns where live[key.conversationID]?.turn == key.turn { live[key.conversationID] = nil }
+            for id in e.conversations {
+                live[id] = nil
+                if id == openConversationID {
+                    erasure = Erasure(conversationID: id, text: SecretaryError.erased("这个对话").message)
+                }
+            }
+        }
         let fresh = cache.apply(page)
         if let open = openConversationID, fresh.contains(where: { $0.conversationID == open }) {
             cache.markRead(open)
@@ -223,10 +243,12 @@ public final class AppModel {
 
     /// 停止正在跑的一轮。流里随后出 `error`（`cancelled`）。
     public func stop(_ conversationID: String) async throws {
-        guard let turn = live[conversationID]?.turn else { return }
+        guard let l = live[conversationID], let turn = l.turn else { return }
         live[conversationID]?.stopping = true
         do {
             try await client.cancel(in: conversationID, turn: turn)
+        } catch SecretaryError.api(410, "erased", _, _) {
+            eraseTurn(TurnKey(conversationID: conversationID, turn: turn), question: l.questionID)
         } catch {
             live[conversationID]?.stopping = false
             throw error
@@ -314,6 +336,13 @@ public final class AppModel {
                 announce(done.message)
             }
             saveCache()
+        case .error("erased", _):
+            // 回答到一半，这一轮（或整个对话）在 Mac 上彻底删了：什么都不再记。
+            if let turn = l.turn {
+                eraseTurn(TurnKey(conversationID: conversationID, turn: turn), question: question)
+            } else {
+                live[conversationID] = nil
+            }
         case .error(let code, let detail):
             if let turn = l.turn {
                 // 先记一版失败；同步带来的那一版会覆盖它。
@@ -334,6 +363,15 @@ public final class AppModel {
 
     private func lost(_ error: any Error, in conversationID: String, question: String) {
         guard let l = live[conversationID], l.questionID == question else { return }
+        if case SecretaryError.api(410, "erased", _, _) = error {
+            // 发消息：这个对话删了。接着收一轮：这一轮（或整个对话）删了，删除通知随后会到。
+            if let turn = l.turn {
+                eraseTurn(TurnKey(conversationID: conversationID, turn: turn), question: question)
+            } else {
+                eraseConversation(conversationID)
+            }
+            return
+        }
         if l.turn == nil {
             // 后台没收下：这条没发出去，可以原样重发。
             cache.unsent[question] = SecretaryError.message(error)
@@ -348,15 +386,43 @@ public final class AppModel {
         onArrival?(message, title(of: message.conversationID))
     }
 
+    // MARK: - 彻底删了（410 erased、流里的 erased）
+
+    private func eraseConversation(_ id: String) {
+        live[id] = nil
+        cache.eraseConversation(id)
+        saveCache()
+        erasure = Erasure(conversationID: id, text: SecretaryError.erased("这个对话").message)
+    }
+
+    /// 一轮删了：它的提问、回答、摘要、留底都删掉。对话还在（整个对话删了的话，删除通知随后会到）。
+    private func eraseTurn(_ key: TurnKey, question: String?) {
+        if live[key.conversationID]?.turn == key.turn { live[key.conversationID] = nil }
+        let ids = [question, key.id, cache.turns[key.id]?.questionMessageID].compactMap { $0 }
+        cache.erase(Erased(messages: ids, turns: [key]))
+        saveCache()
+        erasure = Erasure(conversationID: nil, text: SecretaryError.erased("这一轮").message)
+    }
+
+    public func dismissErasure() {
+        erasure = nil
+    }
+
     // MARK: - 每一轮的留底
 
     /// 这一轮发给云端的原文、代号对照。看过的留在本机；还在跑的每次重新取。
     public func detail(_ key: TurnKey) async throws -> TurnDetail {
         if let d = cache.details[key.id], d.turn.status != .sent { return d }
-        let d = try await client.detail(in: key.conversationID, turn: key.turn)
-        cache.details[key.id] = d
-        saveCache()
-        return d
+        do {
+            let d = try await client.detail(in: key.conversationID, turn: key.turn)
+            cache.details[key.id] = d
+            saveCache()
+            return d
+        } catch SecretaryError.api(410, "erased", _, _) {
+            cache.erase(Erased(messages: [key.id, cache.turns[key.id]?.questionMessageID].compactMap { $0 }, turns: [key]))
+            saveCache()
+            throw SecretaryError.erased("这一轮")
+        }
     }
 
     // MARK: - 提醒
@@ -383,9 +449,15 @@ public final class AppModel {
     }
 
     private func patch(_ reminder: Reminder, _ patch: ReminderPatch) async throws {
-        let updated = try await client.update(reminder: reminder.id, patch)
-        cache.reminders[updated.id] = updated
-        saveCache()
+        do {
+            let updated = try await client.update(reminder: reminder.id, patch)
+            cache.reminders[updated.id] = updated
+            saveCache()
+        } catch SecretaryError.api(410, "erased", _, _) {
+            cache.eraseReminder(reminder.id)
+            saveCache()
+            throw SecretaryError.erased("这条提醒")
+        }
     }
 
     // MARK: - 存盘

@@ -31,6 +31,8 @@ public actor FakeSecretaryClient: SecretaryClient {
         var events: [TurnEvent] = []
         var finished = false
         var cancelRequested = false
+        /// 回答到一半，这个对话在 Mac 上被彻底删了。
+        var erased = false
         var listeners: [AsyncThrowingStream<TurnEvent, any Error>.Continuation] = []
 
         init(question: Message, script: FakeScript) {
@@ -140,6 +142,7 @@ public actor FakeSecretaryClient: SecretaryClient {
 
     public func cancel(in conversationID: String, turn: Int) async throws {
         try authorized()
+        try notErased(conversationID)
         guard let run = runs[TurnKey(conversationID: conversationID, turn: turn).id] else {
             throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一轮。", turn: nil)
         }
@@ -148,6 +151,7 @@ public actor FakeSecretaryClient: SecretaryClient {
 
     public func detail(in conversationID: String, turn: Int) async throws -> TurnDetail {
         try authorized()
+        try notErased(conversationID)
         let key = TurnKey(conversationID: conversationID, turn: turn).id
         guard let t = world.turns[key], let r = world.records[key], let s = world.turnSeq[key] else {
             throw SecretaryError.api(status: 404, code: "not_found", detail: "这一轮还没有记录。", turn: nil)
@@ -157,6 +161,9 @@ public actor FakeSecretaryClient: SecretaryClient {
 
     public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
         try authorized()
+        if world.erasedReminders.contains(id) {
+            throw SecretaryError.api(status: 410, code: "erased", detail: "这条提醒已经彻底删了。", turn: nil)
+        }
         guard var r = world.reminders[id] else {
             throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这条提醒。", turn: nil)
         }
@@ -199,6 +206,7 @@ public actor FakeSecretaryClient: SecretaryClient {
     private func accept(_ request: SendRequest, _ continuation: AsyncThrowingStream<TurnEvent, any Error>.Continuation) {
         do {
             let device = try authorized()
+            try notErased(request.conversationID)
             if let seen = world.messages[request.messageID] {
                 // 同一个编号重发：内容相同就从头回放，不同就是冲突。
                 guard seen.text == request.text, seen.conversationID == request.conversationID, let turn = seen.turn else {
@@ -231,6 +239,7 @@ public actor FakeSecretaryClient: SecretaryClient {
     private func attach(_ key: TurnKey, after n: Int?, _ continuation: AsyncThrowingStream<TurnEvent, any Error>.Continuation) {
         do {
             try authorized()
+            try notErased(key.conversationID)
         } catch {
             continuation.finish(throwing: error)
             return
@@ -271,6 +280,14 @@ public actor FakeSecretaryClient: SecretaryClient {
                 while run.events.count > hold, !run.cancelRequested {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
+            }
+            if run.erased {
+                // 这一轮什么都不再记，也没有 failed 版。
+                emit(run, .error(code: "erased", detail: "这个对话已经彻底删了。"))
+                run.finished = true
+                for listener in run.listeners { listener.finish() }
+                run.listeners = []
+                return
             }
             if run.cancelRequested {
                 let t = world.fail(key, question: run.question, script: run.script, code: "cancelled", error: "cancelled",
@@ -324,6 +341,18 @@ public actor FakeSecretaryClient: SecretaryClient {
                 listener.finish(throwing: SecretaryError.incomplete)
             }
             run.listeners = []
+        }
+    }
+
+    /// 测试、演示用：在 Mac 上彻底删一个对话（`local-helper erase conversation --id`）。正在回答的那一轮停下。
+    public func erase(conversation id: String) {
+        world.erase(conversation: id)
+        for (key, run) in runs where key.hasPrefix("\(id)/") { run.erased = true }
+    }
+
+    private func notErased(_ conversationID: String) throws {
+        if world.erasedConversations.contains(conversationID) {
+            throw SecretaryError.api(status: 410, code: "erased", detail: "这个对话已经彻底删了。", turn: nil)
         }
     }
 

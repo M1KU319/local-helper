@@ -59,4 +59,15 @@ struct RouterTests {
         #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建重复提醒，每天 08:00：（已取消）")
         #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "已取消，以后都不提醒")
     }
+
+    /// 对话在 Mac 上彻底删了：正开着就退回列表，“发给云端的原文”也关掉；开着别的对话不动。
+    @Test func closesAnErasedConversation() {
+        let router = Router()
+        router.openConversation("gone")
+        router.detail = TurnKey(conversationID: "gone", turn: 1)
+        router.closeErased("other")
+        #expect(router.path == ["gone"] && router.detail != nil)
+        router.closeErased("gone")
+        #expect(router.path.isEmpty && router.selection == nil && router.detail == nil)
+    }
 }

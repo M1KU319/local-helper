@@ -34,9 +34,10 @@ enum Fmt {
         return d.formatted(.dateTime.month().day().weekday(.abbreviated).locale(locale)) + " " + time
     }
 
-    /// “30 分钟前”“2 天后”；一分钟以内说“刚才”。
+    /// “30 分钟前”“2 天后”；一分钟以内：过去的说“刚才”，将来的说“马上”。
     static func relative(_ ms: Int, now: Date = .now) -> String {
-        if abs(date(ms).timeIntervalSince(now)) < 60 { return "刚才" }
+        let d = date(ms).timeIntervalSince(now)
+        if abs(d) < 60 { return d > 0 ? "马上" : "刚才" }
         let f = RelativeDateTimeFormatter()
         f.locale = locale
         f.unitsStyle = .full

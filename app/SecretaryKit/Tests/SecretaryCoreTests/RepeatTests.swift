@@ -93,4 +93,19 @@ struct RepeatTests {
         let words = try #require(await fake.world.reminders.values.first { $0.text == "背单词" && $0.conversationID == "c-new" })
         #expect(words.repeats!.text.hasPrefix("每天 22:00，到 ") && words.repeats!.text.hasSuffix("日为止") && words.repeats!.untilMs != nil)
     }
+
+    /// 一句话里建的几条重复提醒，按一天里的钟点排：08:00 在 20:00 前面（虽然今晚 20:00 比明早 08:00 先到）。
+    @Test func sameTurnRepeatsInClockOrder() {
+        var c = Cache()
+        let cal = Calendar.current
+        let now = Date()
+        let tonight = cal.date(bySettingHour: 20, minute: 0, second: 0, of: now)!
+        let morning = cal.date(byAdding: .day, value: 1, to: cal.date(bySettingHour: 8, minute: 0, second: 0, of: now)!)!
+        for (id, d, text) in [("pm", tonight, "每天 20:00"), ("am", morning, "每天 08:00")] {
+            c.apply(.reminder(seq: 1, Reminder(id: id, conversationID: "c", text: "量血压", dueMs: Int(d.timeIntervalSince1970 * 1000),
+                                                tz: TimeZone.current.identifier, status: .active, createdMs: 5, origin: "asked",
+                                                turn: 3, repeats: Reminder.Repeat(text: text, rule: ""))))
+        }
+        #expect(c.reminders(of: TurnKey(conversationID: "c", turn: 3)).map(\.id) == ["am", "pm"])
+    }
 }

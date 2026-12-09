@@ -68,9 +68,12 @@ public struct BatchReceipt: Codable, Sendable, Hashable {
     public var records: Int
     /// 其中几条是新的（同一条内容没变就不算）。
     public var new: Int
+    /// 几条被拒收或收下后马上删掉（落在本人在 Mac 上删过的时间窗里）。也算送到了，不用管。
+    public var refused: Int
 
-    public init(records: Int, new: Int) {
+    public init(records: Int, new: Int, refused: Int = 0) {
         self.records = records
         self.new = new
+        self.refused = refused
     }
 }

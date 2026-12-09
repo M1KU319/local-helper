@@ -66,10 +66,51 @@ public struct Cache: Codable, Sendable, Hashable {
             set(t, seq: seq)
         case .reminder(let seq, let r):
             if newer("reminder:\(r.id)", seq) { reminders[r.id] = r }
+        case .erased(_, let e):
+            erase(e)
         case .unknown:
             break
         }
         return nil
+    }
+
+    // MARK: - 彻底删除（接口 3.2 的删除通知、410 erased）
+
+    /// 删掉这些编号的对话、消息、提醒、轮次。本机没有的跳过。之后同步里不会再出现它们。
+    public mutating func erase(_ e: Erased) {
+        for id in e.conversations { eraseConversation(id) }
+        for id in e.messages {
+            for (conversation, list) in messages where list.contains(where: { $0.id == id }) {
+                messages[conversation] = list.filter { $0.id != id }
+            }
+            unsent[id] = nil
+        }
+        for id in e.reminders { eraseReminder(id) }
+        for key in e.turns { eraseTurn(key) }
+    }
+
+    /// 一个对话连带它的消息、轮次、提醒、看过的“发给云端的原文”。
+    public mutating func eraseConversation(_ id: String) {
+        conversations[id] = nil
+        versions["conversation:\(id)"] = nil
+        for m in messages[id] ?? [] { unsent[m.id] = nil }
+        messages[id] = nil
+        readUpTo[id] = nil
+        for t in turns.values where t.conversationID == id { eraseTurn(t.key) }
+        for r in reminders.values where r.conversationID == id { eraseReminder(r.id) }
+        for key in details.keys where key.hasPrefix("\(id)/") { details[key] = nil }
+    }
+
+    /// 一轮：摘要和看过的原文（这一轮的提问、回答作为消息另外删）。
+    public mutating func eraseTurn(_ key: TurnKey) {
+        turns[key.id] = nil
+        details[key.id] = nil
+        versions["turn:\(key.id)"] = nil
+    }
+
+    public mutating func eraseReminder(_ id: String) {
+        reminders[id] = nil
+        versions["reminder:\(id)"] = nil
     }
 
     /// 记一版轮次。`seq` 不知道时（流里出错，本机先记一版失败）传 nil：同步带来的任何一版都会覆盖它。
@@ -144,10 +185,18 @@ public struct Cache: Codable, Sendable, Hashable {
         turns[key.id]
     }
 
-    /// 这一轮建的提醒（明说的、秘书记下的），按建的先后；同时建的（一句话里几个时刻）按时间。
+    /// 这一轮建的提醒（明说的、秘书记下的），按时间先后：一次性的按到点的时刻；重复的（一句话里说了几个时刻，
+    /// 比如早晚 8 点）按一天里的钟点，08:00 在 20:00 前面（`due_ms` 是下一次，今晚 20:00 会早于明早 08:00）。
     public func reminders(of key: TurnKey) -> [Reminder] {
-        reminders.values.filter { $0.conversationID == key.conversationID && $0.turn == key.turn }
-            .sorted { ($0.createdMs, $0.dueMs, $0.id) < ($1.createdMs, $1.dueMs, $1.id) }
+        func order(_ r: Reminder) -> (Int, Int, String) {
+            guard r.isRepeating else { return (1, r.dueMs, r.id) }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone(identifier: r.tz)!
+            let c = cal.dateComponents([.hour, .minute, .second], from: Date(timeIntervalSince1970: Double(r.dueMs) / 1000))
+            return (0, c.hour! * 3600 + c.minute! * 60 + c.second!, r.id)
+        }
+        return reminders.values.filter { $0.conversationID == key.conversationID && $0.turn == key.turn }
+            .sorted { order($0) < order($1) }
     }
 
     /// 还在等的提醒：到点的和将来的，各按时间排。

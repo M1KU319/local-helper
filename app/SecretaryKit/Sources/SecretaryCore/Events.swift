@@ -110,6 +110,7 @@ public enum TurnErrorText {
         case "cancelled": "已停止"
         case "interrupted": "Mac 上的入口中途重启了"
         case "internal": "Mac 上的入口出错"
+        case "erased": "已在 Mac 上彻底删了"
         default: code
         }
     }

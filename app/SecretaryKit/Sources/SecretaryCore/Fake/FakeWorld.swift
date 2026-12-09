@@ -28,6 +28,9 @@ struct FakeWorld: Sendable {
     var periods: [String: Int] = [:]
     var devices: [String: DeviceInfo] = [:]
     var revoked: Set<String> = []
+    /// 彻底删掉了的对话、提醒：再碰回 410 erased。
+    var erasedConversations: Set<String> = []
+    var erasedReminders: Set<String> = []
     var lastEventMs = 0
 
     mutating func next() -> Int {
@@ -77,6 +80,24 @@ struct FakeWorld: Sendable {
     mutating func put(_ r: Reminder) {
         reminders[r.id] = r
         log.append(.reminder(seq: next(), r))
+    }
+
+    /// 在 Mac 上彻底删一个对话：它的消息、轮次、提醒都没了，同步里出一条删除通知。
+    mutating func erase(conversation id: String) {
+        let messageIDs = messages.values.filter { $0.conversationID == id }.map(\.id).sorted()
+        let turnKeys = turns.values.filter { $0.conversationID == id }.map(\.key).sorted { $0.turn < $1.turn }
+        let reminderIDs = reminders.values.filter { $0.conversationID == id }.map(\.id).sorted()
+        conversations[id] = nil
+        for m in messageIDs { messages[m] = nil }
+        for k in turnKeys {
+            turns[k.id] = nil
+            records[k.id] = nil
+            turnSeq[k.id] = nil
+        }
+        for r in reminderIDs { reminders[r] = nil }
+        erasedConversations.insert(id)
+        erasedReminders.formUnion(reminderIDs)
+        log.append(.erased(seq: next(), Erased(conversations: [id], messages: messageIDs, reminders: reminderIDs, turns: turnKeys)))
     }
 
     func nextTurn(in conversationID: String) -> Int {

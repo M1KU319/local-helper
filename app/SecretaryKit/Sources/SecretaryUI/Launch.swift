@@ -37,6 +37,13 @@ public final class Router {
         openConversation(UUID().uuidString.lowercased())
     }
 
+    /// 这个对话在 Mac 上彻底删了：正开着就退回列表，“发给云端的原文”也关掉。
+    public func closeErased(_ conversationID: String) {
+        if path.contains(conversationID) { path = [] }
+        if selection == .conversation(conversationID) { selection = nil }
+        if detail?.conversationID == conversationID { detail = nil }
+    }
+
     public func openReminders() {
         tab = .reminders
         selection = .reminders
@@ -81,9 +88,11 @@ public struct Launched {
 /// - `-LHOffline YES`：假后台连不上。
 /// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
 /// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。
-/// - `-LHAsk '问题'`：同步完开一个新对话问这一句。
+/// - `-LHAsk '问题'`：同步完开一个新对话问这一句；带 `-LHAskIn 对话编号` 就问在那个对话里。
+/// - `-LHReminder '文字:done|skip|cancel'`：同步完对这条提醒点“完成这一次 / 跳过下一次 / 以后都不提醒”。
+/// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
-/// - `-LHTab reminders|settings`：切到提醒或设置。
+/// - `-LHTab reminders|settings|collect`：切到提醒、设置，或设置里的“采集”。
 @MainActor
 public enum Launch {
     public static func make() -> Launched {
@@ -161,8 +170,28 @@ public enum Launch {
             }
             guard model.isPaired else { return }
             await synced(model)
+            #if os(iOS)
+            if let collect = app.collect { await prepareCollect(collect) }
+            #endif
+            // 提醒的动作：“文字:done|skip|cancel”，对还在提醒的、文字一样的那条（重复提醒的按钮在截图时不点）。
+            if let spec = arg("-LHReminder")?.split(separator: ":"), spec.count == 2,
+               let r = model.cache.reminders.values.first(where: { $0.text == spec[0] && $0.status == .active }) {
+                do {
+                    switch spec[1] {
+                    case "done": try await model.complete(r)
+                    case "skip": try await model.skipNext(r)
+                    default: try await model.cancel(r)
+                    }
+                } catch {
+                    print("改提醒出错：\(SecretaryError.message(error))")
+                }
+            }
             if let question = arg("-LHAsk") {
-                router.newConversation()
+                if let id = arg("-LHAskIn") {
+                    router.openConversation(id)
+                } else {
+                    router.newConversation()
+                }
                 model.send(question, in: router.path[0])
             }
             if let id = arg("-LHOpen") {
@@ -175,6 +204,9 @@ public enum Launch {
             switch arg("-LHTab") {
             case "reminders": router.openReminders()
             case "settings": router.tab = .settings
+            case "collect":
+                router.tab = .settings
+                router.settingsPath = [.collect]
             default: break
             }
             return
@@ -183,22 +215,7 @@ public enum Launch {
         if UserDefaults.standard.string(forKey: "LHCollect") == "real", let collect = app.collect {
             router.tab = .settings
             router.settingsPath = [.collect]
-            #if targetEnvironment(simulator)
-            if UserDefaults.standard.bool(forKey: "LHSeedCalendar"), let calendar = collect.collector.sources.calendar as? EventKitSource {
-                do {
-                    try calendar.seedForSimulator()
-                } catch {
-                    print("放不进编的日程：\(error.localizedDescription)")
-                }
-            }
-            #endif
-            if let ask = UserDefaults.standard.string(forKey: "LHCollectAsk").flatMap(CollectCategory.init(rawValue:)) {
-                do {
-                    try await collect.request(ask)
-                } catch {
-                    print("请求权限出错：\(SecretaryError.message(error))")
-                }
-            }
+            await prepareCollect(collect)
             return
         }
         #endif
@@ -244,6 +261,28 @@ public enum Launch {
             break
         }
     }
+
+    #if os(iOS)
+    /// 模拟器里验证采集：`-LHSeedCalendar YES` 先放三个编的日程；`-LHCollectAsk 类` 点一下这一类的“允许读取”。
+    private static func prepareCollect(_ collect: CollectHub) async {
+        #if targetEnvironment(simulator)
+        if UserDefaults.standard.bool(forKey: "LHSeedCalendar"), let calendar = collect.collector.sources.calendar as? EventKitSource {
+            do {
+                try calendar.seedForSimulator()
+            } catch {
+                print("放不进编的日程：\(error.localizedDescription)")
+            }
+        }
+        #endif
+        if let ask = UserDefaults.standard.string(forKey: "LHCollectAsk").flatMap(CollectCategory.init(rawValue:)) {
+            do {
+                try await collect.request(ask)
+            } catch {
+                print("请求权限出错：\(SecretaryError.message(error))")
+            }
+        }
+    }
+    #endif
 
     private static func synced(_ model: AppModel) async {
         while model.cache.syncedMs == nil {

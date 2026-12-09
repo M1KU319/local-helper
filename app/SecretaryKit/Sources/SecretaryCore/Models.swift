@@ -87,6 +87,11 @@ public struct TurnKey: Codable, Sendable, Hashable, Identifiable {
         self.conversationID = conversationID
         self.turn = turn
     }
+
+    enum CodingKeys: String, CodingKey {
+        case turn
+        case conversationID = "conversation_id"
+    }
 }
 
 public struct Reminder: Codable, Sendable, Hashable, Identifiable {
@@ -429,16 +434,19 @@ public enum SyncItem: Decodable, Sendable, Hashable {
     case message(seq: Int, Message)
     case turn(seq: Int, Turn)
     case reminder(seq: Int, Reminder)
+    /// 在 Mac 上彻底删掉了（接口 3.2 的删除通知）。
+    case erased(seq: Int, Erased)
     /// 不认识的类型：跳过。
     case unknown(seq: Int, type: String)
 
     public var seq: Int {
         switch self {
-        case .conversation(let s, _), .message(let s, _), .turn(let s, _), .reminder(let s, _), .unknown(let s, _): s
+        case .conversation(let s, _), .message(let s, _), .turn(let s, _), .reminder(let s, _), .erased(let s, _),
+             .unknown(let s, _): s
         }
     }
 
-    enum CodingKeys: String, CodingKey { case seq, type, conversation, message, turn, reminder }
+    enum CodingKeys: String, CodingKey { case seq, type, conversation, message, turn, reminder, erased }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -449,8 +457,26 @@ public enum SyncItem: Decodable, Sendable, Hashable {
         case "message": self = .message(seq: seq, try c.decode(Message.self, forKey: .message))
         case "turn": self = .turn(seq: seq, try c.decode(Turn.self, forKey: .turn))
         case "reminder": self = .reminder(seq: seq, try c.decode(Reminder.self, forKey: .reminder))
+        case "erased": self = .erased(seq: seq, try c.decode(Erased.self, forKey: .erased))
         default: self = .unknown(seq: seq, type: type)
         }
+    }
+}
+
+/// 彻底删掉了的编号（同步里的 `erased` 条目）。四个数组都在，可以是空的；本机没有的编号跳过。
+/// 只删后面几轮时 `conversations` 是空的：对话还在。
+public struct Erased: Codable, Sendable, Hashable {
+    public var conversations: [String]
+    /// 消息编号：你发的、主动消息、回答（`<conversation_id>/<轮次>`）。
+    public var messages: [String]
+    public var reminders: [String]
+    public var turns: [TurnKey]
+
+    public init(conversations: [String] = [], messages: [String] = [], reminders: [String] = [], turns: [TurnKey] = []) {
+        self.conversations = conversations
+        self.messages = messages
+        self.reminders = reminders
+        self.turns = turns
     }
 }
 

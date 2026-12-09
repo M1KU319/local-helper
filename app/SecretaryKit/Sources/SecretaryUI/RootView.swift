@@ -7,6 +7,8 @@ public struct RootView: View {
 
     public init() {}
 
+    @Environment(Router.self) private var router
+
     public var body: some View {
         Group {
             if model.isPaired {
@@ -16,6 +18,15 @@ public struct RootView: View {
             }
         }
         .environment(\.locale, Fmt.locale)
+        // 在 Mac 上彻底删了：正开着那个对话就退回列表，说一句（不是普通的出错，不用重试）。
+        .onChange(of: model.erasure) { _, erasure in
+            if let id = erasure?.conversationID { router.closeErased(id) }
+        }
+        .alert("已经删了", isPresented: Binding(get: { model.erasure != nil }, set: { if !$0 { model.dismissErasure() } })) {
+            Button("好") {}
+        } message: {
+            Text(model.erasure?.text ?? "")
+        }
     }
 }
 

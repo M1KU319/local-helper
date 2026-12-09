@@ -34,6 +34,9 @@ public enum CollectVectors {
                               uploader: mac, now: { capturedMs }, timeZone: tz)
 
         await c.collect(.health)
+        // 锻炼路线后来在手机上删了：每一段各送一条 gone。
+        await health.delete(uuid(5), type: Mapping.route)
+        await c.collect(.health)
         // 大英博物馆：到了，后来离开了（同一个 ext_id 的两版）。
         let museum = (lat: 51.51939, lon: -0.12697)
         _ = await c.record(.visit(Visit(arrivalMs: 1_784_016_000_000, departureMs: nil, lat: museum.lat, lon: museum.lon, accuracyM: 35)))
@@ -85,7 +88,9 @@ public enum CollectVectors {
 
     static func name(_ r: CollectRecord) -> String {
         let type = r.payload["type"]?.string.map { " \($0)" } ?? ""
-        if r.gone == true { return "\(r.kind)\(type)：来源那边删了（gone）" }
+        if r.gone == true {
+            return "\(r.kind)\(type)：来源那边删了（gone）" + (r.kind == "health.route" ? "，路线的每一段各一条" : "")
+        }
         switch r.kind {
         case "health.sample": return "\(r.kind)\(type)：" + (r.payload["unit"] == nil ? "类别型" : "数量型")
         case "location.visit": return "\(r.kind)：" + (r.tEventEndMs == nil ? "到了" : "离开了（同一个 ext_id 的第二版）")

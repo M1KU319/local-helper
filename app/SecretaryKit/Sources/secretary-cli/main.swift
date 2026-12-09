@@ -100,7 +100,10 @@ func item(_ item: SyncItem) -> String {
             + (m.turn.map { " 第\($0)轮" } ?? "") + "：\(m.text.prefix(60))"
     case .turn(let s, let t):
         "\(s) turn \(t.conversationID)/\(t.turn) \(t.status.rawValue)" + (t.errorCode.map { " \($0)：\(t.error ?? "")" } ?? "")
-    case .reminder(let s, let r): "\(s) reminder \(r.id) \(r.status.rawValue) 到点 \(r.dueMs)：\(r.text)"
+    case .reminder(let s, let r):
+        "\(s) reminder \(r.id) \(r.status.rawValue) 到点 \(r.dueMs)" + (r.repeats.map { "（\($0.text)）" } ?? "") + "：\(r.text)"
+    case .erased(let s, let e):
+        "\(s) erased 对话 \(e.conversations) 消息 \(e.messages.count) 条 提醒 \(e.reminders) 轮次 \(e.turns.map(\.id))"
     case .unknown(let s, let type): "\(s) \(type)（不认识，跳过）"
     }
 }
