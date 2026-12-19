@@ -528,10 +528,11 @@ struct FakeWorld: Sendable {
         w.put(weekly)
         w.decide(for: weekly, why: "你没让我提醒，是我自己要跟进的。起因：你 \(hm(memo.tMs)) 录的口述备忘",
                  time: "你没说什么时候问，我挑了“后天上午”，定在 10:00", timeBasis: .own)
-        w.corrected(weekly, reason: "工作上的事我自己会跟", now: now - 170 * min)
+        w.corrected(weekly, reason: "工作上的事我自己记着", now: now - 170 * min)
         w.put(Learn(id: "learn-demo", line: "工作上的事不用跟进", messageID: "msg-learn", createdMs: now - 150 * min))
         w.put(Message(id: "msg-learn", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
-                      text: "以后都这样吗：工作上的事不用跟进", createdMs: now - 150 * min, deviceID: nil, turn: nil,
+                      text: "你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。以后都这样吗：工作上的事不用跟进",
+                      createdMs: now - 150 * min, deviceID: nil, turn: nil,
                       reason: "learn", learnID: "learn-demo"))
         // 看检查清单：今天看了 5 次快递，没什么要说（按天合成的一条）。
         w.decide(Decision(id: "", seq: 0, createdMs: now - 30 * min, point: "quiet",

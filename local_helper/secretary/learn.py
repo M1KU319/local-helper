@@ -5,7 +5,10 @@
     你说了原因；或者 30 天里同一种决定、同一种改法，这已经是第二次。
   · 本地模型从那条决定、你的改法、原因、上一次同样的改动里归纳一条习惯；归纳不出（只是这一次的特殊情况）就不问。
     你以前答过“不是”的、已经记着的，一样的不再问（给它看，程序再按字比一遍）。
-  · 在“秘书”对话里发“以后都这样吗：〈习惯〉”（reason learn），App 给三个按钮：是 / 不是 / 改一下再记。
+  · 在“秘书”对话里发“〈因为哪次改动〉以后都这样吗：〈习惯〉”（reason learn），App 给三个按钮：是 / 不是 / 改一下再记。
+    前面一两句说你做了什么、对的是哪一条：说了原因的照原话引（“你取消了“周报写完了没有”的跟进，说“……”。”）；
+    第二次的说是第二次（“这是你 30 天里第二次改我定的提醒时间，这次把“交水费”从 09:00 改到 10:00。”）。
+    这条消息、问的那次（chat.learn，里面也存着这一句）跟着它引的那条更正删（erase.py）。
     和跟进、清单的消息一样守时段和每天的条数（heartbeat.left）。
   · 答（answer，PATCH /v1/learn/{id}）：是 → 记一条习惯（origin learned，指到这次问和那条更正）进「我的习惯.md」，
     写一条决定记录（remember）；改一下再记 → 照你改的字记；不是 → 记下你不要，同样的以后不再问。
@@ -50,6 +53,12 @@ PROMPT = """你在帮一个人的私人秘书学他的习惯。秘书之前替�
 PREVIOUS = "他上一次在同一种事上也改过：\n<<<\n秘书定的：{chose}\n他的改动：{change}\n他说的原因：{reason}\n>>>\n"
 DECLINED = "他说过这些不是他的习惯，别再写一样的：\n<<<\n{lines}\n>>>\n"
 SCHEMA = schema(habit={"type": ["string", "null"]})
+# 30 天里第二次：同一种决定、同一种改法叫什么（point, action）
+AGAIN_KIND = {("followup", corrections.CANCEL): "取消我自己记下的跟进",
+              ("heard", corrections.CANCEL): "取消我从口述备忘里听出来的提醒",
+              ("remind", corrections.CANCEL): "取消我建的提醒", ("time", corrections.RETIME): "改我定的提醒时间",
+              ("remember", corrections.UNDO): "撤销我记下的事", ("remember", corrections.EDIT): "在文件里改我记下的事",
+              ("remember", corrections.REMOVE): "在文件里删我记下的事"}
 ANSWERS = ("yes", "no", "edit")
 STATUS = {"yes": "yes", "no": "no", "edit": "edited"}
 
@@ -79,6 +88,26 @@ def _decision(conn, did: str | None) -> dict | None:
     r = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NULL"
                      " ORDER BY seq DESC LIMIT 1", (SOURCE, DECISION, did)).fetchone()
     return r and r["payload"]
+
+
+def did(c: dict) -> str:
+    """你做了什么、对的是哪一条：取消了“周报写完了没有”的跟进；把“交水费”从 09:00 改到 10:00（同一天只写钟点）。"""
+    a, line = c["action"], c["target"]["line"]
+    if a == corrections.CANCEL:
+        return f"取消了“{line}”的跟进" if c["point"] == "followup" else f"取消了提醒“{line}”"
+    if a == corrections.RETIME:
+        (bd, bt), (ad, at) = (x.split("）") for x in (c["before"], c["after"]))
+        return f"把“{line}”从 {bt} 改到 {at}" if bd == ad else f"把“{line}”从 {c['before']} 改到 {c['after']}"
+    return {corrections.UNDO: f"撤销了记下的“{c['before']}”",
+            corrections.EDIT: f"在文件里把“{c['before']}”改成“{c['after']}”",
+            corrections.REMOVE: f"在文件里删掉了记下的“{c['before']}”"}[a]
+
+
+def because(c: dict, trigger: str) -> str:
+    """“以后都这样吗”前面那一两句：因为哪次改动问的。说了原因的照原话引；没说的说是第二次。"""
+    if trigger == "reason":
+        return f"你{did(c)}，说“{c['reason']}”。"
+    return f"这是你 30 天里第二次{AGAIN_KIND[(c['point'], c['action'])]}，这次{did(c)}。"
 
 
 def prompt(d: dict, c: dict, prev: tuple[dict, dict] | None, declined: list[str]) -> str:
@@ -143,7 +172,7 @@ def _one(app, vision, r: dict, now: datetime) -> int:
             rec["learn_id"], out = lid, 1
             learn = ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": INBOX, "line": rec["drafted"], "correction_id": cid,
-                "decision_id": c["decision_id"],
+                "decision_id": c["decision_id"], "because": because(c, rec["trigger"]),
                 "point": c["point"], "action": c["action"], "status": "pending", "message_id": None, "habit_id": None,
                 "answered": None, "created_ms": t, "model": vision.model, "prompt": PROMPT_VERSION}, t)
             rec["took_ms"] = round((time.monotonic() - t0) * 1000)
@@ -163,9 +192,9 @@ def send(app, now: datetime, room) -> int:
         if room() <= 0:
             break
         p, mid = r["payload"], str(uuid.uuid4())
-        text = f"以后都这样吗：{p['line']}"
+        ask = f"以后都这样吗：{p['line']}"
         try:
-            app.say(INBOX, "learn", text, text[:60], message_id=mid, extra={"learn_id": r["ext_id"]},
+            app.say(INBOX, "learn", p["because"] + ask, ask[:60], message_id=mid, extra={"learn_id": r["ext_id"]},
                     also=[ledger.record(LEARN, r["ext_id"], {**p, "status": "asked", "message_id": mid}, ledger.now_ms())])
         except Erased:
             continue

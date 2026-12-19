@@ -20,7 +20,7 @@ struct LearnTests {
         guard case .learn(51, let learn) = l else { Issue.record("\(l)"); return }
         #expect(learn.status == .asked && learn.answerText == nil && learn.messageID == "p1")
         let m = try JSONDecoder().decode(Message.self, from: Data(#"""
-            {"id":"p1","conversation_id":"inbox","seq":51,"role":"assistant","proactive":true,"text":"以后都这样吗：…",
+            {"id":"p1","conversation_id":"inbox","seq":51,"role":"assistant","proactive":true,"text":"你取消了“…”的跟进，说“…”。以后都这样吗：…",
              "created_ms":8,"device_id":null,"turn":null,"reason":"learn","reminder_id":null,"memo":null,"learn_id":"l1"}
             """#.utf8))
         let e = try JSONDecoder().decode(MemoryEntry.self, from: Data(#"""
@@ -107,7 +107,8 @@ struct LearnTests {
         try await m.syncOnce(wait: 0)
         let message = try #require(m.messages(in: FakeDemo.inbox).first { $0.reason == "learn" })
         let learn = try #require(m.cache.learn(of: message))
-        #expect(learn.status == .asked && message.text == "以后都这样吗：\(learn.line)")
+        #expect(learn.status == .asked && message.text.hasSuffix("。以后都这样吗：\(learn.line)"))
+        #expect(message.text.hasPrefix("你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。"))
         try await m.answer(learn, .edit("没说几点的提醒都定在上午 10 点半"))
         let answered = try #require(m.cache.learns[learn.id])
         #expect(answered.status == .edited && answered.answerText == "记下了（你的习惯）：没说几点的提醒都定在上午 10 点半")

@@ -265,7 +265,8 @@ def test_learn_asks_after_a_reason_or_the_second_time(lh, env):
     assert "秘书定的：我自己要跟进的：周报写完了吗" in p or "周报写完了吗" in p
     assert "他说的原因：工作上的事不用跟进" in p and "他上一次" not in p and "他说过这些不是他的习惯" not in p
     (m,) = proactive(env, "learn")
-    assert m["text"] == "以后都这样吗：工作上的事不用跟进" and m["conversation_id"] == INBOX
+    assert m["text"] == "你取消了“周报写完了吗”的跟进，说“工作上的事不用跟进”。以后都这样吗：工作上的事不用跟进"
+    assert m["conversation_id"] == INBOX
     (ln,) = learns(env)
     assert (ln["status"], ln["message_id"], ln["point"], ln["action"]) == ("asked", m["message_id"], "followup", "cancel")
     sync = c.sync("0")["items"]
@@ -298,6 +299,8 @@ def test_learn_asks_after_a_reason_or_the_second_time(lh, env):
     assert "他上一次在同一种事上也改过" in p and "他说的原因：（没说）" in p and "秘书当时的理由：你说“后天”，没说几点" in p
     second = [x for x in learns(env) if x["line"] == "没说几点的提醒都定在上午 10 点"][0]
     assert (second["status"], second["point"], second["action"]) == ("asked", "time", "retime")
+    assert proactive(env, "learn")[-1]["text"] == ("这是你 30 天里第二次改我定的提醒时间，这次把“交水费”从 09:00 改到 10:00。"
+                                                   "以后都这样吗：没说几点的提醒都定在上午 10 点")
     # “不是”：记下；同样的不再问（给模型看，程序再比一遍）
     assert c.learn(second["learn_id"], answer="no")["status"] == "no"
     r3 = remind(lh, c, conv, "大后天提醒我交电费", "交电费", "大后天")
@@ -548,7 +551,12 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     lh.local.answers[LEARN] = {"habit": "面试的事不用跟进"}
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(days=1))
     (ln,) = learns(env)
+    (asked,) = proactive(env, "learn")
+    assert asked["text"].startswith("你取消了“面试怎么样了”的跟进，说“面试的事我自己有数”。以后都这样吗：")
     c.learn(ln["learn_id"], answer="yes")
+    env.project()
+    quoted = "SELECT count(*) FROM {} WHERE {} LIKE '%%我自己有数%%'"
+    assert env.scalar(quoted.format("search_docs", "body")) > 0
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv)))
@@ -558,6 +566,9 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None,
                   memory_files=lh.app.memory_files())
     assert corrs(env) == [] and learns(env) == []
+    # 引的原话（消息、问的那次、更正、那一轮）都清掉了：总账里、全文检索里都没有
+    assert env.scalar(quoted.format("records", "erased_by IS NULL AND payload::text")) == 0
+    assert env.scalar(quoted.format("search_docs", "body")) == 0
     assert lh.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL"
                      " AND payload->>'reason' = 'learn'") == 0
     assert heads(env)["h1"]["status"] == "active"
