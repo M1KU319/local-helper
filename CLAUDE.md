@@ -68,7 +68,7 @@ python -m pytest -q
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
-| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`、从口述备忘的文字里筛提醒 `memos.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
 | `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/asr_eval.py` | 用编的音频量语音转文字的速度、内存、错率；换模型、改切段的参数就跑一遍 |
 | `scripts/summary_eval.py` | 在真 Qwen 上量总结的提示词（例子是编的）；改了总结的提示词就跑一遍 |
@@ -78,7 +78,7 @@ python -m pytest -q
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历）和口述备忘（录音页），先落进手机上的发件箱再传回 Mac |
-| `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息；`collected` 看手机传来的记录收到了什么 |
+| `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息；`collected` 看手机传来的记录收到了什么；`decisions` 把每种替你定的事各做一条 |
 | `launchd/` | 接口、投影器、秘书入口、搬运器的 launchd 配置；`launchd/tunnel/` 是 Cloudflare 隧道的模板（还没装）；`launchd/relay/` 是连本地模型的本机转发（还没装，等用户定） |
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
 | `docs/待办.md` | 接下来做什么，哪些等用户定 |
@@ -103,7 +103,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、口述备忘的文字、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了；iPhone 版带采集和录音；还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）；口述备忘（Mac 这一头 2026-12-09 装上：本机转成文字，进检索和日记，秘书从里面筛提醒和跟进，文字送回手机，彻底删除时跟着删；名字写成同音字的按读音对回词典里的汉字名字；正式库里还没有录音，等 App 装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了；iPhone 版带采集和录音；还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）；替你定的事（2026-12-19 装上第 1 步：秘书每替你定一处写一条决定记录、带依据，App 里每条提醒和主动消息下有“为什么”，每轮回答有“答的过程”，另有一页“它替你定的”；“关于我”“我的习惯”两份记忆和从你的改动里学还在做）；口述备忘（Mac 这一头 2026-12-09 装上：本机转成文字，进检索和日记，秘书从里面筛提醒和跟进，文字送回手机，彻底删除时跟着删；名字写成同音字的按读音对回词典里的汉字名字；正式库里还没有录音，等 App 装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
@@ -121,4 +121,4 @@ python -m pytest -q
 - 语音转文字的模型（Qwen3-ASR-0.6B int8 + Silero VAD，共 972 MB）在 `data/models/`，不进 git；sherpa-onnx 2.0.3 装在 `.venv` 里。装法和四个文件的摘要见 [docs/语音转文字.md](docs/语音转文字.md)。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
 - 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。
-- 常驻任务连 Windows 那台要过系统的“本地网络”权限（系统设置 → 隐私与安全性 → 本地网络 → Python，已允许）。这个权限开着也会断，和重启无关（12-09 查系统日志）：管这个权限的系统服务重算放行规则时会卡住（装 App、编译秘书 App 的 `make mac` / `make ios`、某些网络变化都会触发重算），从那一刻起常驻的 Python 发往 Windows 那台的连接被内核丢掉，日志里报 `No route to host`，到下一次网络变化才恢复；12-09 四次共 171 分钟。后台的活会自己重试，不用处理。根治的办法（本机转发，`launchd/relay/`）备好了、没装，等用户定；经过和切换步骤见 [docs/mac.md](docs/mac.md)。从终端里起的 Python 不受影响。只换代码不升建表时，用 `launchctl kickstart -k` 重启；用 `bootout` 停的，等它注销了再 `bootstrap`。
+- 常驻任务连 Windows 那台要过系统的“本地网络”权限（系统设置 → 隐私与安全性 → 本地网络 → Python，已允许）。这个权限开着也会断，和重启无关（12-09 查系统日志）：管这个权限的系统服务重算放行规则时会卡住（装 App、编译秘书 App 的 `make mac` / `make ios`、某些网络变化都会触发重算；12-19 跑 `make test` 的那段时间里也出现了一次），从那一刻起常驻的 Python 发往 Windows 那台的连接被内核丢掉，日志里报 `No route to host`，到下一次网络变化才恢复；12-09 四次共 171 分钟。后台的活会自己重试，不用处理。根治的办法（本机转发，`launchd/relay/`）备好了、没装，等用户定；经过和切换步骤见 [docs/mac.md](docs/mac.md)。从终端里起的 Python 不受影响。只换代码不升建表时，用 `launchctl kickstart -k` 重启；用 `bootout` 停的，等它注销了再 `bootstrap`。
