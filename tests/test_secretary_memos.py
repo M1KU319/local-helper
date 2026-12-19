@@ -105,7 +105,7 @@ def test_a_memo_is_screened_once(lh, env):
     assert lh.scalar("SELECT count(*) FROM records WHERE kind = 'chat.message'") == 0      # 不当成你的消息存
     assert lh.cloud.calls == 0                                                            # 不发云端
     lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent'"))
-    assert heartbeat.left(lh.app, datetime.now().astimezone()) == heartbeat.DAILY        # 不占名额
+    assert heartbeat.left(lh.app, datetime.now().astimezone(), heartbeat.DAILY) == heartbeat.DAILY        # 不占名额
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.memo'")
     assert audit["memo"]["ext_id"] == ext and audit["chunks"] == 1 and len(audit["made"]) == 2
     # 转写表清空重转：不再筛
@@ -202,7 +202,7 @@ def test_followup_from_a_memo_looks_at_the_memo(lh, env):
     assert "在口述备忘里" in prompt and "明天下午面试，有点紧张" in prompt and "从你" not in prompt
     msgs = memo_messages(lh)
     assert [m["reason"] for m in msgs] == ["memo", "followup"]
-    assert heartbeat.left(lh.app, lh.now) == heartbeat.DAILY - 1          # 跟进照常占名额
+    assert heartbeat.left(lh.app, lh.now, heartbeat.DAILY) == heartbeat.DAILY - 1          # 跟进照常占名额
 
 
 def test_transcripts_for_the_phone(lh, env):

@@ -5,6 +5,7 @@
   · 先规范化：NFKC、去掉空白（「明天上午 9 点」带空格它会认成整个上午）；「今晚、明晚、今早、明早」写全（它把「今晚」当成一整天）。
   · 整天（00:00–23:59）：那天上午 9 点。
   · 早上、上午、中午、下午、晚上这类时段：8 点、9 点、12 点、15 点、20 点。
+  · 有管着这几样的习惯（rules.py：没说几点的、只说了上午 / 下午 / 晚上的）：照习惯的钟点，how 里记下 habit。
   · 别的取开始的时刻（「10分钟后」「下午三点半」）；只说了一段时长（「10分钟」）：从现在起算。
   · 超过一天的一段（下周、下个月）：没说清。
   · 算出来已经过了：没说哪天、12 点以前、没说早上上午的钟点挪到晚上（14 点说「8点」是 20 点）；说了今天（今晚）的：没说清；
@@ -48,6 +49,7 @@ logging.getLogger().addFilter(_QuietJioNLP())
 PARSER = f"jionlp {jionlp.__version__}"
 SHORT = {"今晚": "今天晚上", "明晚": "明天晚上", "今早": "今天早上", "明早": "明天早上"}
 PARTS = {(6, 9): 8, (7, 11): 9, (12, 13): 12, (13, 17): 15, (18, 23): 20}   # 时段（JioNLP 给的起止钟点）→ 取几点
+PART_RULE = {(7, 11): "morning", (13, 17): "afternoon", (18, 23): "evening"}   # 习惯管得到的时段（rules.py）
 MORNING = re.compile("早上|上午|凌晨|早晨|清晨|早")
 DAY = re.compile("今天|明天|后天|昨天|号|日|周|星期|礼拜|月|年|节|旦")
 
@@ -77,48 +79,62 @@ class When:
     repeat: dict | None = None               # 重复的：{"text": 显示用的一句, "rule": RRULE, "until_ms": 截止或 null}
 
 
-def _point(res: dict, base: datetime) -> tuple[datetime | None, str]:
-    """JioNLP 的一个结果 → 一个时刻（不带时区，和 base 同一个钟）和用的规则。"""
+def _point(res: dict, base: datetime, clocks: dict | None = None) -> tuple[datetime | None, str, dict | None]:
+    """JioNLP 的一个结果 → 一个时刻（不带时区，和 base 同一个钟）、用的规则、照的习惯（rules.clocks；没照是 None）。"""
     kind, t = res["type"], res["time"]
     if kind == "time_delta":
         if set(t) - {"week", "day", "hour", "minute", "second"}:
-            return None, "说的是一段时长，不是时刻"
-        return base + timedelta(**{f"{k}s": v for k, v in t.items()}), "一段时长：从现在起算"
+            return None, "说的是一段时长，不是时刻", None
+        return base + timedelta(**{f"{k}s": v for k, v in t.items()}), "一段时长：从现在起算", None
     if kind == "time_period":
         if not t.get("point"):
-            return None, "重复的说法里没有时刻"
+            return None, "重复的说法里没有时刻", None
         t = t["point"]["time"]
     start, end = t
     if start in (None, "inf", "-inf"):
-        return None, "没有开始的时刻"
+        return None, "没有开始的时刻", None
     s = datetime.fromisoformat(start)
     e = None if end == "inf" else datetime.fromisoformat(end)
     if e is not None and e - s > timedelta(days=1):
-        return None, "说的是超过一天的一段时间"
+        return None, "说的是超过一天的一段时间", None
+    rule = None
     if s.time() == datetime.min.time() and (e is None or (e.date() == s.date() and e.hour == 23 and e.minute == 59)):
-        return s.replace(hour=9), "只说了哪天：取上午 9 点"
-    if e is not None and (s.hour, e.hour) in PARTS and e - s >= timedelta(hours=1, minutes=50):
-        return s.replace(hour=PARTS[(s.hour, e.hour)], minute=0, second=0), "只说了时段：取这个时段的常用钟点"
-    return s, "取开始的时刻"
+        rule = "time"
+        if rule not in (clocks or {}):
+            return s.replace(hour=9), "只说了哪天：取上午 9 点", None
+    elif e is not None and (s.hour, e.hour) in PARTS and e - s >= timedelta(hours=1, minutes=50):
+        rule = PART_RULE.get((s.hour, e.hour))
+        if rule not in (clocks or {}):
+            return s.replace(hour=PARTS[(s.hour, e.hour)], minute=0, second=0), "只说了时段：取这个时段的常用钟点", None
+    if rule is None:
+        return s, "取开始的时刻", None
+    h, m, habit = clocks[rule]
+    what = "只说了哪天" if rule == "time" else "只说了时段"
+    return s.replace(hour=h, minute=m, second=0), f"{what}：按你的习惯取 {h:02d}:{m:02d}", habit
 
 
-def parse(said: str, now: datetime) -> When:
-    """said：说时间的原话；now：消息到达的时刻（带消息的时区）。"""
+def _habit(how: dict, habit: dict | None) -> None:
+    if habit is not None:
+        how["habit"] = {"id": habit["id"], "line": habit["line"]}
+
+
+def parse(said: str, now: datetime, clocks: dict | None = None) -> When:
+    """said：说时间的原话；now：消息到达的时刻（带消息的时区）。clocks：管着默认钟点的习惯（rules.clocks）。"""
     text = flat(said)
     for k, v in SHORT.items():
         text = text.replace(k, v)
     base = now.replace(tzinfo=None, microsecond=0)
     how: dict = {"said": said, "parsed_as": text, "parser": PARSER}
 
-    def run(future: bool) -> tuple[datetime | None, str, dict | None]:
+    def run(future: bool) -> tuple[datetime | None, str, dict | None, dict | None]:
         try:
             res = jionlp.parse_time(text, time_base=base, ret_future=future)
         except ValueError as e:              # JioNLP 认不出就抛 ValueError
-            return None, f"认不出：{e}"[:200], None
-        due, rule = _point(res, base)
-        return due, rule, {"type": res["type"], "time": res["time"]}
+            return None, f"认不出：{e}"[:200], None, None
+        due, rule, habit = _point(res, base, clocks)
+        return due, rule, {"type": res["type"], "time": res["time"]}, habit
 
-    due, rule, res = run(False)
+    due, rule, res, habit = run(False)
     how.update(result=res, rule=rule)
     if due is not None and due <= base:
         if not DAY.search(text) and due.hour < 12 and not MORNING.search(text) and due + timedelta(hours=12) > base:
@@ -126,7 +142,7 @@ def parse(said: str, now: datetime) -> When:
         elif "今天" in text:                  # 说了今天（今晚）又已经过了：不往后挪（JioNLP 偏向未来时会挪到明天）
             due, how["why"] = None, "说的时刻已经过了"
         else:
-            due, rule, res = run(True)
+            due, rule, res, habit = run(True)
             how.update(result_future=res, rule=f"{how['rule']}；已经过了，按偏向未来再算：{rule}")
             if due is not None and due <= base:
                 due, how["why"] = None, "说的时刻已经过了"
@@ -135,6 +151,7 @@ def parse(said: str, now: datetime) -> When:
         return When(None, how)
     if res and res["type"] == "time_period":
         how["repeat"] = True
+    _habit(how, habit)
     return When(due.replace(tzinfo=now.tzinfo), how)
 
 
@@ -223,8 +240,9 @@ def repeat_obj(r: rrule, tz, text: str) -> dict:
     return {"text": text, "rule": str(r), "until_ms": until}
 
 
-def repeating(repeat_said: str, when_said: str | None, until_said: str | None, now: datetime) -> When:
-    """重复的提醒：重复的说法、时刻、截止（都是原话）→ 第一次的时刻和规则。now 带消息的时区。"""
+def repeating(repeat_said: str, when_said: str | None, until_said: str | None, now: datetime,
+              clocks: dict | None = None) -> When:
+    """重复的提醒：重复的说法、时刻、截止（都是原话）→ 第一次的时刻和规则。now 带消息的时区。clocks 见 parse。"""
     base = now.replace(tzinfo=None, microsecond=0)
     rep, at = flat(repeat_said), flat(when_said or "")
     for k, v in REPEAT_SHORT.items():
@@ -253,12 +271,13 @@ def repeating(repeat_said: str, when_said: str | None, until_said: str | None, n
     freq, n = FREQ[unit], int(n)
     if freq == DAILY and n % 7 == 0 and (days or weekend):
         freq, n = WEEKLY, n // 7
+    habit = None
     if point is None:
         if freq not in (SECONDLY, MINUTELY, HOURLY):
             return unclear("没说几点")
         start, rule = base, "按小时、分钟重复：从现在起算"
     else:
-        start, rule = _point({"type": "time_point", "time": point["time"]}, base)
+        start, rule, habit = _point({"type": "time_point", "time": point["time"]}, base, clocks)
         if start is None:
             return unclear("没说清从哪天、几点")
     byweekday = (0, 1, 2, 3, 4) if workdays else (5, 6) if weekend else tuple(days) if len(days) > 1 else None
@@ -276,6 +295,7 @@ def repeating(repeat_said: str, when_said: str | None, until_said: str | None, n
     if first is None:
         return unclear("截止的时候已经过了")
     how["rule"] = rule
+    _habit(how, habit)
     text = describe(r, workdays, weekend, until)
     return When(first.replace(tzinfo=now.tzinfo), how, repeat_obj(r, now.tzinfo, text))
 

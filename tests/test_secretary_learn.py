@@ -1,0 +1,585 @@
+"""秘书怎么学（secretary/corrections.py、correct.py、learn.py、rules.py，docs/秘书后台.md「它怎么学」）：你改了它定的
+记下来、在对话里说的改动、问“以后都这样吗”、习惯管程序的默认值、每周的数、取消了的跟进不再建、又说一遍记一版、
+8090 用记忆以前读回。真的 uvicorn + 真的数据库 + 参考客户端；本地模型、云端是假服务。话、名字全是编的。"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from test_gateway import ask as gw_ask, chat, fakes
+from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, Lh, uid
+from test_secretary_memory import explain, fact, found, habit, heads, say
+from test_secretary_proactive import inferred, proactive
+
+from local_helper import erase
+from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, ledger,
+                                    memory, memos, remember, rules, when)
+from local_helper.secretary.client import ApiError, follow
+
+
+@pytest.fixture()
+def lh(env, tmp_path):
+    h = Lh(env, tmp_path)
+    yield h
+    h.stop()
+
+
+def local(y, mo, d, h, mi=0) -> datetime:
+    return datetime(y, mo, d, h, mi).astimezone()
+
+
+def corrs(env) -> list[dict]:
+    """更正记录的当前版本（没删的），按建的先后。"""
+    return env.scalar("SELECT coalesce(json_agg(p ORDER BY p->>'created_ms'), '[]') FROM (SELECT DISTINCT ON (ext_id) payload p"
+                      " FROM records WHERE kind = 'chat.correction' AND erased_by IS NULL"
+                      " ORDER BY ext_id, t_captured DESC, seq DESC) x")
+
+
+def learns(env) -> list[dict]:
+    return env.scalar("SELECT coalesce(json_agg(p ORDER BY p->>'created_ms'), '[]') FROM (SELECT DISTINCT ON (ext_id) payload p"
+                      " FROM records WHERE kind = 'chat.learn' AND erased_by IS NULL"
+                      " ORDER BY ext_id, t_captured DESC, seq DESC) x")
+
+
+def cloud_user(lh) -> str:
+    """最近一次发给云端的全文（规范化过，找的时候用 found）。"""
+    return json.dumps(lh.cloud.bodies[-1], ensure_ascii=False)
+
+
+def head(env, rid: str) -> dict:
+    with env.pool.connection() as conn:
+        return ledger.head(conn, REMINDER, rid)["payload"]
+
+
+def remind(lh, c, conv: str, text: str, what: str, when_said: str | None) -> str:
+    """说一句要提醒的话（模型摘出 what、when_said），返回建的提醒编号。"""
+    lh.local.remind = True
+    lh.local.answers[ASKED] = {"reminders": [{"what": what, "when": when_said, "repeat": None, "until": None}]}
+    lh.cloud.answers.append(["好的。"])
+    follow(c.send(conv, uid(), text))
+    lh.local.remind, lh.local.answers[ASKED] = False, {"reminders": []}
+    return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s ORDER BY record_seq DESC LIMIT 1", what)
+
+
+def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: bool = True) -> dict:
+    """说一句（定查什么判断在改：plan；认改动的回答：changes），答完。返回 follow 的结果。"""
+    lh.local.correct = plan
+    if changes is not None:
+        lh.local.answers[CORRECT] = {"changes": changes}
+    lh.cloud.answers.append(["好的。"])
+    got = follow(c.send(conv, uid(), text))
+    lh.local.correct, lh.local.answers[CORRECT] = False, {"changes": []}
+    assert got["end"]["type"] == "done", got["end"]
+    return got
+
+
+def fill_rules(by_line: dict[str, dict]):
+    """填 values：都说没有要换的；习惯照 by_line 给 rule（没列的是 none）。"""
+    def f(prompt: str) -> dict:
+        body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        out = []
+        for x in body.splitlines():
+            i, line = x.split("：", 1)
+            out.append({"id": i, "values": [], "rule": by_line.get(line, rules.NONE)})
+        return {"lines": out}
+    return f
+
+
+def asked_record(env, what: str, due: datetime, fired: datetime | None = None, repeat: dict | None = None) -> str:
+    """直接建一条明说的提醒（没有决定记录：命令行建的那种）。"""
+    rid = str(uuid.uuid4())
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
+            "reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": ledger.ms(due), "tz": "Europe/London",
+            "status": "active", "fired_ms": fired and ledger.ms(fired), "turn": None, "created_ms": ledger.now_ms() - 60_000,
+            "origin": "asked", "when": None, "how": {}, "repeat": repeat}, ledger.now_ms())], 1 << 20)
+    return rid
+
+
+# ───────────── A：你改了它定的 ─────────────
+
+def test_app_changes_become_corrections_on_the_decision(lh, env):
+    """App 里：到点以前改时间（挂在时间那条决定上，时间是我定的才算数）、取消（挂在为什么有这条上；你明说的不算它错，
+    带原因）、撤销“记下了”（算数）；到点以后的推后、标完成、跳过下一次不算。“它替你定的”那一页决定下面写着你改了什么。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "明天提醒我交房租", "交房租", "明天")
+    due = head(env, rid)["due_ms"]
+    c.reminder(rid, due_ms=due + 3_600_000)
+    (k,) = corrs(env)
+    assert (k["action"], k["point"], k["basis"], k["counts"], k["where"]["by"], k["reminder_id"]) == (
+        "retime", "time", "self", True, "app", rid)
+    assert k["restore"]["due_ms"] == due and k["applied"]["due_ms"] == due + 3_600_000 and k["conversation_id"] == conv
+    c.call("PATCH", f"/v1/reminders/{rid}", {"status": "cancelled", "reason": "已经交了"})
+    k2 = corrs(env)[1]
+    assert (k2["action"], k2["point"], k2["basis"], k2["counts"], k2["reason"]) == ("cancel", "remind", "said", False, "已经交了")
+    ds = {d["point"]: d for d in c.decisions(reminder_id=rid)["decisions"]}
+    assert [x["line"] for x in ds["remind"]["corrections"]] == ["你改了：取消了这条提醒（原因：已经交了），在 App 里"]
+    assert ds["time"]["corrections"][0]["line"].startswith("你改了：时间从 ") and ds["time"]["corrections"][0]["counts"]
+    # 跟进：我自己要跟进的，取消算数
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.cloud.answers.append(["加油。"])
+    follow(c.send(conv, uid(), "明天面试"))
+    fid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
+    c.reminder(fid, status="cancelled")
+    k3 = corrs(env)[2]
+    assert (k3["action"], k3["point"], k3["basis"], k3["counts"], k3["reason"]) == ("cancel", "followup", "self", True, None)
+    # 不算的：到点以后推后、标完成、重复的跳过下一次、到点后推后这一次
+    now = datetime.now().astimezone()
+    late = asked_record(env, "喝水", now - timedelta(minutes=5), fired=now - timedelta(minutes=5))
+    c.reminder(late, due_ms=ledger.ms(now + timedelta(minutes=10)))
+    c.reminder(late, status="done")
+    every = asked_record(env, "吃药", now + timedelta(hours=2), repeat=when.cli_repeat("daily", now + timedelta(hours=2), None))
+    c.reminder(every, skip="next")
+    fired = asked_record(env, "伸懒腰", now + timedelta(days=1), fired=now - timedelta(minutes=1),
+                         repeat=when.cli_repeat("daily", now - timedelta(minutes=1), None))
+    c.reminder(fired, due_ms=ledger.ms(now + timedelta(minutes=10)))
+    assert len(corrs(env)) == 3
+    with pytest.raises(ApiError) as e:
+        c.call("PATCH", f"/v1/reminders/{rid}", {"status": "done", "reason": "x"})
+    assert e.value.status == 400
+
+
+def test_memory_undo_and_file_edits_become_corrections(lh, env):
+    """撤销“记下了”、在文件里改、删它记下的（你说的）：各一条更正，算数，挂在记下它的那条决定上；
+    你亲手写的那几行改了不算。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "记住我妈叫王芳，我对花生过敏，以后邮件都用英文回",
+                  [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), fact("对花生过敏", "健康"), habit("邮件都用英文回")])
+    c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
+    (k,) = corrs(env)
+    assert (k["action"], k["point"], k["counts"], k["memory_id"], k["before"], k["where"]["by"]) == (
+        "undo", "remember", True, "f2", "对花生过敏", "app")
+    hfile, afile = Path(lh.settings.habits), Path(lh.settings.about_me)
+    hfile.write_text(hfile.read_text().replace("邮件都用英文回 ^h1", "工作邮件用英文回 ^h1") + "- 回答简短一点\n")
+    lh.app.sync_memory()
+    afile.write_text(afile.read_text().replace("- 妈妈叫王芳 ^f1\n", ""))
+    lh.app.sync_memory()
+    hfile.write_text(hfile.read_text().replace("回答简短一点 ^h2", "回答都简短一点 ^h2"))   # 你亲手写的：不算
+    lh.app.sync_memory()
+    ks = corrs(env)
+    assert [(x["action"], x["memory_id"], x["where"]["by"], x["counts"]) for x in ks[1:]] == [
+        ("edit", "h1", "file", True), ("remove", "f1", "file", True)]
+    assert (ks[1]["before"], ks[1]["after"]) == ("邮件都用英文回", "工作邮件用英文回")
+    ds = {d["memory_id"]: d for d in c.decisions(conversation_id=conv)["decisions"] if d["point"] == "remember"}
+    assert ds["h1"]["corrections"][0]["line"] == "你改了：在文件里把「邮件都用英文回」改成「工作邮件用英文回」"
+    assert ds["f1"]["corrections"][0]["line"] == "你改了：在文件里删掉了这一行"
+    assert ds["f2"]["corrections"][0]["line"] == "你改了：撤销了这一条，在 App 里"
+
+
+def test_chat_cancel_retime_undo_and_the_undo_button(lh, env):
+    """对话里“那个提醒不用了”：给模型看这个对话里还在的提醒（r1…），取消对的那一条，那一轮下面“改了”，云端从备注里知道；
+    “撤销”改回原来的。模型报一个没给它看过的编号：什么都不改。没说清是哪一条：不改，请云端问他。改时间照 when.py。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "明天提醒我交房租", "交房租", "明天")
+    due = head(env, rid)["due_ms"]
+    got = talk(lh, c, conv, "那个提醒不用了，我已经交了", [{"target": "r1", "action": "cancel", "when": None, "reason": "我已经交了"}])
+    p = lh.local.asked(CORRECT)[-1]
+    assert "r1：提醒「交房租」（" in p and "你明说要提醒的" in p and "他这次说的：\n<<<\n那个提醒不用了，我已经交了\n>>>" in p
+    assert head(env, rid)["status"] == "cancelled"
+    (k,) = corrs(env)
+    assert (k["action"], k["point"], k["counts"], k["reason"], k["where"]["turn"]) == ("cancel", "remind", False, "我已经交了", 2)
+    items = [i["correction"] for i in c.sync("0")["items"] if i["type"] == "correction"]
+    assert [(i["line"], i["status"], i["turn"]) for i in items][-1][1:] == ("done", 2)
+    assert items[-1]["line"].startswith("取消了提醒「交房租」（")
+    assert found(cloud_user(lh), "改了：取消了提醒「交房租」")
+    assert explain(c, conv, 2)["改"][1].startswith("改了：取消了提醒「交房租」")
+    assert found(cloud_user(lh), "备注里写着“改了”的才是真的改了")
+    # 撤销：改回去
+    back = c.correction(k["correction_id"], status="undone")
+    assert back["status"] == "undone" and head(env, rid)["status"] == "active" and head(env, rid)["due_ms"] == due
+    assert c.correction(k["correction_id"], status="undone")["status"] == "undone"          # 再点一次：原样
+    # 模型报了没给它看过的编号：不动
+    talk(lh, c, conv, "那个不用了", [{"target": "r9", "action": "cancel", "when": None, "reason": None}])
+    assert head(env, rid)["status"] == "active" and len(corrs(env)) == 1
+    # 记下的事不能 cancel、提醒不能 undo：不动
+    talk(lh, c, conv, "撤销吧", [{"target": "r1", "action": "undo", "when": None, "reason": None}])
+    assert head(env, rid)["status"] == "active" and len(corrs(env)) == 1
+    # 没说清是哪一条：不动，请云端问
+    talk(lh, c, conv, "那个不用了", [{"target": None, "action": "cancel", "when": None, "reason": None}])
+    assert head(env, rid)["status"] == "active" and found(cloud_user(lh), "没说清是哪一条，没动。请问他是哪一条")
+    # 改到下午三点：没说哪天的照那条提醒原来那天
+    talk(lh, c, conv, "改成下午三点", [{"target": "r1", "action": "retime", "when": "下午三点", "reason": None}])
+    new = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone()
+    old = datetime.fromtimestamp(due / 1000).astimezone()
+    assert (new.date(), new.hour, new.minute) == (old.date(), 15, 0)
+    k2 = corrs(env)[-1]
+    assert (k2["action"], k2["point"], k2["basis"], k2["counts"]) == ("retime", "time", "self", True)
+    # 摘出的时间不是他的原话：不动
+    talk(lh, c, conv, "改一下时间", [{"target": "r1", "action": "retime", "when": "下午四点", "reason": None}])
+    assert len(corrs(env)) == 2 and found(cloud_user(lh), "没说清改到什么时候（摘出的时间不是他的原话），没动")
+    # 改完以后又在 App 里改过：撤销回 409
+    c.reminder(rid, due_ms=head(env, rid)["due_ms"] + 60_000)
+    with pytest.raises(ApiError) as e:
+        c.correction(k2["correction_id"], status="undone")
+    assert e.value.status == 409
+
+
+def test_chat_undo_of_a_recorded_entry(lh, env):
+    """“不是这个意思”：撤销在这个对话里记下的那条（它换掉过的回来），“撤销”再让它回来。不在这里记下的不给模型看。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
+    say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
+    say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])            # 别的对话
+    talk(lh, c, conv, "不是这个意思，我只是出差", [{"target": "f2", "action": "undo", "when": None, "reason": "只是出差"}])
+    p = lh.local.asked(CORRECT)[-1]
+    assert "f2：记下的关于你：住在曼城" in p and "f3" not in p
+    h = heads(env)
+    assert (h["f1"]["status"], h["f2"]["status"]) == ("active", "removed")
+    (k,) = corrs(env)
+    assert (k["action"], k["counts"], k["reason"], k["restore"]) == ("undo", True, "只是出差", {"reactivated": ["f1"]})
+    assert found(cloud_user(lh), "改了：撤销了记下的「住在", r"<地点\d+>」") and "曼城" not in cloud_user(lh)
+    c.correction(k["correction_id"], status="undone")
+    h = heads(env)
+    assert (h["f1"]["status"], h["f2"]["status"]) == ("replaced", "active")
+    assert "- 住在曼城 ^f2" in Path(lh.settings.about_me).read_text()
+
+
+# ───────────── B：问“以后都这样吗” ─────────────
+
+def test_learn_asks_after_a_reason_or_the_second_time(lh, env):
+    """说了原因的改动：心跳时问；没说原因的：第一次不问，30 天里第二次同样的改动才问。“是”：记成习惯（学来的）、写进文件、
+    写一条决定；“不是”：记下，同样的不再问。问的消息守每天的条数。"""
+    c = lh.client()
+    now = datetime.now().astimezone()
+    day = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    conv = uid()
+
+    def followup_cancelled(what: str, reason: str | None) -> None:
+        lh.local.answers[INFERRED] = {"followups": [{"what": what, "when": "明天上午"}]}
+        lh.cloud.answers.append(["好。"])
+        follow(c.send(conv, uid(), f"说起{what}"))
+        rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", what))
+        lh.local.answers[INFERRED] = {"followups": []}
+        c.call("PATCH", f"/v1/reminders/{rid}", {"status": "cancelled", **({"reason": reason} if reason else {})})
+
+    followup_cancelled("周报写完了吗", "工作上的事不用跟进")
+    lh.local.answers[LEARN] = {"habit": "工作上的事不用跟进"}
+    lh.beat(day)
+    p = lh.local.asked(LEARN)[-1]
+    assert "秘书定的：我自己要跟进的：周报写完了吗" in p or "周报写完了吗" in p
+    assert "他说的原因：工作上的事不用跟进" in p and "他上一次" not in p and "他说过这些不是他的习惯" not in p
+    (m,) = proactive(env, "learn")
+    assert m["text"] == "以后都这样吗：工作上的事不用跟进" and m["conversation_id"] == INBOX
+    (ln,) = learns(env)
+    assert (ln["status"], ln["message_id"], ln["point"], ln["action"]) == ("asked", m["message_id"], "followup", "cancel")
+    sync = c.sync("0")["items"]
+    assert [i["learn"]["status"] for i in sync if i["type"] == "learn"] == ["asked"]
+    assert [i["message"]["learn_id"] for i in sync if i["type"] == "message" and i["message"].get("learn_id")] == [ln["learn_id"]]
+    got = c.learn(ln["learn_id"], answer="yes")
+    assert (got["status"], got["habit_id"]) == ("yes", "h1")
+    e = heads(env)["h1"]
+    assert (e["line"], e["origin"]["by"], e["origin"]["learn_id"], e["origin"]["correction_id"]) == (
+        "工作上的事不用跟进", "learned", ln["learn_id"], ln["correction_id"])
+    assert "- 工作上的事不用跟进 ^h1" in Path(lh.settings.habits).read_text()
+    (d,) = [d for d in c.decisions(conversation_id=INBOX)["decisions"] if d["point"] == "remember"]
+    assert (d["basis"], d["memory_id"], d["message_id"]) == ("said", "h1", m["message_id"])
+    assert c.learn(ln["learn_id"], answer="yes")["status"] == "yes"                         # 再答一样的：原样
+    with pytest.raises(ApiError) as err:
+        c.learn(ln["learn_id"], answer="no")
+    assert err.value.status == 409
+    # 没说原因：第一次不问；30 天里第二次同样的改动（时间那条、改时间）问
+    lh.local.answers[LEARN] = {"habit": "没说几点的提醒都定在上午 10 点"}
+    r1 = remind(lh, c, conv, "明天提醒我交房租", "交房租", "明天")
+    c.reminder(r1, due_ms=head(env, r1)["due_ms"] + 3_600_000)
+    lh.beat(day + timedelta(minutes=30))
+    assert len(lh.local.asked(LEARN)) == 1
+    skipped = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.learn' ORDER BY seq DESC LIMIT 1")
+    assert skipped["skipped"] == "第一次，没说原因"
+    r2 = remind(lh, c, conv, "后天提醒我交水费", "交水费", "后天")
+    c.reminder(r2, due_ms=head(env, r2)["due_ms"] + 3_600_000)
+    lh.beat(day + timedelta(minutes=60))
+    p = lh.local.asked(LEARN)[-1]
+    assert "他上一次在同一种事上也改过" in p and "他说的原因：（没说）" in p and "秘书当时的理由：你说“后天”，没说几点" in p
+    second = [x for x in learns(env) if x["line"] == "没说几点的提醒都定在上午 10 点"][0]
+    assert (second["status"], second["point"], second["action"]) == ("asked", "time", "retime")
+    # “不是”：记下；同样的不再问（给模型看，程序再比一遍）
+    assert c.learn(second["learn_id"], answer="no")["status"] == "no"
+    r3 = remind(lh, c, conv, "大后天提醒我交电费", "交电费", "大后天")
+    c.reminder(r3, due_ms=head(env, r3)["due_ms"] + 3_600_000)
+    lh.beat(day + timedelta(minutes=90))
+    p = lh.local.asked(LEARN)[-1]
+    assert "他说过这些不是他的习惯，别再写一样的：\n<<<\n- 没说几点的提醒都定在上午 10 点\n>>>" in p
+    assert len(proactive(env, "learn")) == 2 and len(learns(env)) == 2
+    last = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.learn' ORDER BY seq DESC LIMIT 1")
+    assert last["skipped"] == "一样的问过了或者已经记着"
+    # 归纳不出：不问
+    lh.local.answers[LEARN] = {"habit": None}
+    followup_cancelled("搬家搬完了吗", "那天我不在家")
+    lh.beat(day + timedelta(minutes=120))
+    assert len(proactive(env, "learn")) == 2
+    # 改一下再记
+    lh.local.answers[LEARN] = {"habit": "家里的事不用跟进"}
+    followup_cancelled("水管修好了吗", "家里的事我自己记得")
+    lh.beat(day + timedelta(minutes=150))
+    third = [x for x in learns(env) if x["line"] == "家里的事不用跟进"][0]
+    got = c.learn(third["learn_id"], answer="edit", line="家里修东西的事不用跟进")
+    assert (got["status"], got["line"]) == ("edited", "家里修东西的事不用跟进")
+    assert "- 家里修东西的事不用跟进 ^h2" in Path(lh.settings.habits).read_text()
+    with pytest.raises(ApiError) as err:
+        c.call("PATCH", f"/v1/learn/{third['learn_id']}", {"answer": "edit"})
+    assert err.value.status == 400
+
+
+def test_learn_respects_the_daily_count(lh, env):
+    """问的消息和跟进、清单的消息合起来每天最多 3 条：满了留到第二天。"""
+    c = lh.client()
+    day = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    for i in range(3):
+        inferred(env, f"第 {i} 件事", day - timedelta(minutes=10 + i))
+    rid = remind(lh, c, uid(), "明天提醒我交房租", "交房租", "明天")
+    c.reminder(rid, due_ms=head(env, rid)["due_ms"] + 3_600_000)      # 时间是我定的、算数，但没说原因
+    c.reminder(rid, due_ms=head(env, rid)["due_ms"] + 3_600_000)      # 第二次
+    lh.local.answers[LEARN] = {"habit": "没说几点的提醒都定在上午 11 点"}
+    lh.beat(day)
+    assert len(proactive(env, "followup")) == 3 and proactive(env, "learn") == []
+    assert [x["status"] for x in learns(env)] == ["pending"]
+    lh.beat(day + timedelta(days=1))
+    assert [x["status"] for x in learns(env)] == ["asked"]
+
+
+# ───────────── C：习惯管程序的默认值 ─────────────
+
+def test_habits_govern_the_default_clock(lh, env):
+    """“没说几点的提醒定在 8 点”的习惯（亲手写的，填值时认出 rule）：没说几点的提醒定在 8:00，时间那条决定的依据是 habit、
+    指到它；习惯删了：回到 9:00，依据 self。说出来的习惯“记下了”那一行写它管到了什么；两条定同一样，新的换掉旧的。"""
+    c = lh.client()
+    hfile = Path(lh.settings.habits)
+    hfile.write_text("- 没说几点的提醒都定在早上 8 点\n")
+    lh.local.answers[FILL] = fill_rules({"没说几点的提醒都定在早上 8 点": {"kind": "time", "at": "08:00", "start": None,
+                                                                    "end": None, "n": None}})
+    conv = uid()
+    rid = remind(lh, c, conv, "明天提醒我交房租", "交房租", "明天")
+    assert heads(env)["h1"]["rule"] == {"kind": "time", "at": "08:00"}
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone().strftime("%H:%M") == "08:00"
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert t["basis"] == "habit" and {"kind": "chat.habit", "id": "h1"} in [{k: r[k] for k in ("kind", "id")} for r in t["refs"]]
+    assert "按你的习惯「没说几点的提醒都定在早上 8 点」定了 08:00" in t["why"]
+    assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == ["以后没说几点的提醒定在 8:00"]
+    hfile.write_text("")
+    rid2 = remind(lh, c, conv, "后天提醒我交水费", "交水费", "后天")
+    assert datetime.fromtimestamp(head(env, rid2)["due_ms"] / 1000).astimezone().strftime("%H:%M") == "09:00"
+    (t2,) = [d for d in c.decisions(reminder_id=rid2)["decisions"] if d["point"] == "time"]
+    assert (t2["basis"], t2["why"]) == ("self", "你说“后天”，没说几点，我定了上午 9:00")
+    # 说出来的：“记下了”写管到了什么；再说一条定同一样的，旧的被换掉
+    seven = {"kind": "time", "at": "07:00", "start": None, "end": None, "n": None}
+    say(lh, c, "以后没说几点的提醒都定在 7 点", [{**habit("没说几点的提醒都定在 7 点"), "rule": seven}], conv)
+    assert found(cloud_user(lh), "记下了（你的习惯）：没说几点的提醒都定在 7 点（以后没说几点的提醒定在 7:00）")
+    six = {**seven, "at": "06:30"}
+    say(lh, c, "算了，没说几点的定在六点半", [{**habit("没说几点的提醒定在六点半"), "rule": six}], conv)
+    h = heads(env)
+    assert (h["h2"]["status"], h["h2"]["replaced_by"], h["h3"]["status"]) == ("replaced", "h3", "active")
+    rid3 = remind(lh, c, conv, "大后天提醒我交电费", "交电费", "大后天")
+    assert datetime.fromtimestamp(head(env, rid3)["due_ms"] / 1000).astimezone().strftime("%H:%M") == "06:30"
+
+
+def test_habits_govern_the_window_and_the_daily_count(lh, env):
+    """主动消息的时段、每天几条：有习惯照习惯（压住的决定依据 habit、指到它），没有照默认（依据 self）。"""
+    c = lh.client()
+    hfile = Path(lh.settings.habits)
+    hours = {"kind": "hours", "at": None, "start": 8, "end": 22, "n": None}
+    once = {"kind": "daily", "at": None, "start": None, "end": None, "n": 1}
+    lh.local.answers[FILL] = fill_rules({"只在 8 到 22 点找我": hours, "每天最多找我一次": once})
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "那件事怎么样了？", "alert": "那件事"}
+    day = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=2)
+    inferred(env, "面试怎么样了", day.replace(hour=21, minute=10))
+    lh.beat(day.replace(hour=21, minute=30))                 # 默认 9–21 点：不干活
+    assert proactive(env, "followup") == []
+    hfile.write_text("- 只在 8 到 22 点找我\n")
+    lh.beat(day.replace(hour=21, minute=30))
+    assert len(proactive(env, "followup")) == 1
+    beat = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.beat' ORDER BY seq DESC LIMIT 1")
+    assert beat["limits"] == {"hours": [8, 22], "hours_habit": "h1", "daily": 3, "daily_habit": None}
+    # 22:10 到点：等到第二天 8:00 才说，压住的那条依据是习惯
+    late = inferred(env, "体检怎么样了", day.replace(hour=22, minute=10))
+    lh.beat((day + timedelta(days=1)).replace(hour=8))
+    (w,) = [d for d in env.scalar("SELECT json_agg(payload) FROM records WHERE kind = 'chat.decision'")
+            if d["point"] == "held" and d["reminder_id"] == late]
+    assert (w["basis"], w["detail"]["hours"]) == ("habit", [8, 22])
+    assert w["why"].endswith("22:10 就该说，按你的习惯「只在 8 到 22 点找我」")
+    # 每天一条：第二条压住，依据是习惯；习惯删了：回到 3 条、依据 self
+    hfile.write_text(hfile.read_text() + "- 每天最多找我一次\n")
+    d3 = day + timedelta(days=3)
+    a, b = inferred(env, "第一件", d3.replace(hour=9)), inferred(env, "第二件", d3.replace(hour=9, minute=5))
+    lh.beat(d3.replace(hour=10))
+    sent = {m["reminder_id"] for m in proactive(env, "followup")}
+    assert a in sent and b not in sent
+    (q,) = [d for d in env.scalar("SELECT json_agg(payload) FROM records WHERE kind = 'chat.decision'")
+            if d["point"] == "held" and d["reminder_id"] == b]
+    assert q["basis"] == "habit" and q["why"].endswith("今天已经说满 1 条，按你的习惯「每天最多找我一次」")
+    hfile.write_text("")
+    lh.beat(d3.replace(hour=10, minute=30))
+    assert b in {m["reminder_id"] for m in proactive(env, "followup")}
+
+
+# ───────────── D：每周的数 ─────────────
+
+def test_weekly_number(lh, env):
+    """星期一：上周它自己定了几处（分开数）、你改了几处，发在“秘书”对话里；只发一次；都是 0 不发。
+    “它替你定的”那一页最上面是这一周到现在的两个数。"""
+    c = lh.client()
+    today = datetime.now().astimezone()
+    monday = decisions.week_start(today) + timedelta(days=14, hours=9)     # 下下周一：上周是下周，和这一周的数分开
+    last = monday - timedelta(days=7)
+    t = ledger.ms(last + timedelta(days=1, hours=3))
+    recs = [decisions.record(p, "x", basis, "y", by="code", conversation_id=INBOX, t_ms=t) for p, basis in (
+        ("heard", "self"), ("heard", "self"), ("followup", "self"), ("time", "self"), ("held", "self"), ("closed", "found"),
+        ("told", "found"), ("remind", "said"), ("time", "said"), ("time", "habit"))]
+    recs.append(decisions.record("time", "x", "self", "y", by="code", conversation_id=INBOX,
+                                 t_ms=ledger.ms(last - timedelta(days=1))))   # 上上周：不算
+    recs.append(ledger.record(CORRECTION, "k1", {"correction_id": "k1", "decision_id": None, "counts": True, "status": "done",
+                                                 "created_ms": t, "action": "cancel", "point": None, "reason": None}, t))
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, recs, 1 << 20)
+    lh.beat(monday)
+    (m,) = proactive(env, "weekly")
+    assert m["text"] == (f"上周（{last.month} 月 {last.day} 日–{(last + timedelta(days=6)).month} 月 "
+                         f"{(last + timedelta(days=6)).day} 日）我自己定了 7 处（听出来的提醒 2、跟进 1、自己定的时间 1、"
+                         "压住没说 1、悄悄标完成 1、看清单后告诉你的 1），你改了 1 处。每一处在“它替你定的”里能看到。")
+    lh.beat(monday + timedelta(minutes=30))
+    assert len(proactive(env, "weekly")) == 1
+    lh.beat(monday + timedelta(days=7))                       # 这一周什么都没定：不发，只留底
+    assert len(proactive(env, "weekly")) == 1
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.weekly'") == 2
+    # 这一周的两个数
+    rid = remind(lh, c, uid(), "明天提醒我交房租", "交房租", "明天")
+    c.reminder(rid, status="cancelled")
+    wk = c.decisions()["week"]
+    assert wk["mine"]["time"] == 1 and wk["mine_total"] == 1 and wk["corrected"] == 0
+    assert wk["from_ms"] == ledger.ms(decisions.week_start(datetime.now().astimezone()))
+
+
+# ───────────── E：取消了的跟进不再建 ─────────────
+
+def test_cancelled_followup_is_not_made_again(lh, env):
+    """找跟进时给模型看你最近取消了的（标“他取消了”）；它又找出同样的：程序不建。没有取消过的：提示词和以前一字不差。"""
+    c = lh.client()
+    conv = uid()
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.cloud.answers.append(["加油。"])
+    follow(c.send(conv, uid(), "明天面试"))
+    rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
+    first = lh.local.asked(INFERRED)[-1]
+    assert "他取消了" not in first and first == followups.INFER.format(
+        now=first.split("现在是 ", 1)[1].split("（他那边的时间）", 1)[0], history="", text="明天面试", active="（没有）",
+        buckets="、".join(when.BUCKETS))
+    c.reminder(rid, status="cancelled")
+    lh.cloud.answers.append(["好。"])
+    follow(c.send(conv, uid(), "后天还有一轮面试"))
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") == 2)
+    p = lh.local.asked(INFERRED)[-1]
+    assert "他取消了的跟进（他不要）：\n<<<\n- 面试怎么样了\n>>>" in p and "他取消了的，同样的事也不要再列" in p
+    assert lh.scalar("SELECT count(*) FROM chat_reminders WHERE origin = 'inferred'") == 1
+    rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1")
+    assert rec["prompt"] == "inferred-2+cancelled1"
+
+
+def test_without_habit_rules_or_cancellations_prompts_are_unchanged():
+    """没有习惯、没有取消过的：找跟进、口述备忘找跟进用原来的提示词；没说几点照旧 9 点；填关于你的值用原来的。"""
+    assert followups.pick_infer([], [], *"abcd") == "a" and followups.pick_infer([{}], [], *"abcd") == "b"
+    assert followups.pick_infer([], ["x"], *"abcd") == "c" and followups.pick_infer([{}], ["x"], *"abcd") == "d"
+    now = datetime(2026, 12, 9, 14, 20).astimezone()
+    assert memos.infer_prompt(now, "明天面试", "（没有）", None) == memos.MEMO_INFER.format(
+        now=when.day_time(now), history="", text="明天面试", active="（没有）", buckets="、".join(when.BUCKETS), names="")
+    for plain, carried in ((followups.INFER, followups.INFER_C), (memos.MEMO_INFER, memos.MEMO_INFER_C)):
+        assert carried.replace("他取消了的跟进（他不要）：\n<<<\n{cancelled}\n>>>\n", "").replace(
+            "；他取消了的，同样的事也不要再列。", "。") == plain
+    w = when.parse("明天", now)
+    assert w.due.hour == 9 and "habit" not in w.how and w.how["rule"] == "只说了哪天：取上午 9 点"
+    assert followups.version("inferred-2", []) == "inferred-2"
+
+
+# ───────────── 又说一遍、8090 读回、删除 ─────────────
+
+def test_repeat_adds_a_version_and_erasing_either_conversation_keeps_the_other(lh, env):
+    """在 A 说了、又在 B 说了一遍：加一版，来源是 B 那句。删 A：还剩 B 的；删 B：回到 A 的。"""
+    c = lh.client()
+    a, _ = say(lh, c, "我妈叫王芳", [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物"))])
+    b, _ = say(lh, c, "我妈叫王芳，记一下", [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物"))])
+    x, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
+    y, _ = say(lh, c, "我花生过敏", [fact("对花生过敏", "健康", same="f2")])
+    assert heads(env)["f1"]["origin"]["conversation_id"] == b
+    for scope in (erase.Scope(conversation=a), erase.Scope(conversation=y)):
+        erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None, memory_files=lh.app.memory_files())
+    h = heads(env)
+    assert (h["f1"]["status"], h["f1"]["origin"]["conversation_id"]) == ("active", b)
+    assert (h["f2"]["status"], h["f2"]["origin"]["conversation_id"]) == ("active", x)
+    about = Path(lh.settings.about_me).read_text()
+    assert "- 妈妈叫王芳 ^f1" in about and "- 对花生过敏 ^f2" in about
+
+
+def test_8090_reads_the_files_back_before_using_memory(lh, env, tmp_path):
+    """8090 的问答（/v1/gateway/ask）和两个读接口：用记忆以前读回两个文件（同一个函数、同一把锁）。"""
+    Path(lh.settings.habits).write_text("- 回答都简短一点\n")
+    habits = env.r.get("/v1/memory/habits")["habits"]
+    assert [(h["id"], h["line"], h["origin"], h["values_filled"]) for h in habits] == [("h1", "回答都简短一点", "你亲手写的", False)]
+    Path(lh.settings.about_me).write_text("- 住在曼城\n")
+    assert [f["line"] for f in env.r.get("/v1/memory/facts")["facts"]] == ["住在曼城"]
+    Path(lh.settings.about_me).write_text("- 住在曼城 ^f1\n- 对花生过敏\n")
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": [], "question": "你好", "entities": []}
+    cloud.answers.append(["好的。"])
+    evs = gw_ask(env, chat(env), "你好")
+    assert evs[-1]["type"] == "done"
+    f2 = env.scalar("SELECT seq FROM records WHERE kind = 'chat.fact' AND ext_id = 'f2'")
+    turn = env.scalar("SELECT min(seq) FROM records WHERE kind = 'gateway.turn'")
+    assert f2 and f2 < turn                                   # 读回在这一轮开始以前
+
+
+def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh, env):
+    """删对话：在那里改的、挂在那里决定上的更正一起删，问“以后都这样吗”的那次和消息也删（学来的习惯留着）；同步里列出来。
+    删一条记住的事：预演说它是在哪个对话哪一轮说的、那句话不跟着删、要一起删用哪个命令。"""
+    c = lh.client()
+    conv = uid()
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.cloud.answers.append(["加油。"])
+    follow(c.send(conv, uid(), "明天面试"))
+    fid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
+    lh.local.answers[INFERRED] = {"followups": []}
+    talk(lh, c, conv, "这个别跟进了，面试的事我自己有数",
+         [{"target": "r1", "action": "cancel", "when": None, "reason": "面试的事我自己有数"}])
+    (k,) = corrs(env)
+    assert (k["point"], k["counts"]) == ("followup", True)
+    lh.local.answers[LEARN] = {"habit": "面试的事不用跟进"}
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(days=1))
+    (ln,) = learns(env)
+    c.learn(ln["learn_id"], answer="yes")
+    cursor = c.sync("0")["cursor"]
+    with env.pool.connection() as conn:
+        rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv)))
+    assert rep["records"]["chat.correction"] == 1 and rep["records"]["chat.learn"] == 1 and rep["records"]["audit.learn"] == 1
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None,
+                  memory_files=lh.app.memory_files())
+    assert corrs(env) == [] and learns(env) == []
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL"
+                     " AND payload->>'reason' = 'learn'") == 0
+    assert heads(env)["h1"]["status"] == "active"
+    (gone,) = [i["erased"] for i in c.sync(cursor)["items"] if i["type"] == "erased"]
+    assert gone["corrections"] == [k["correction_id"]] and gone["learns"] == [ln["learn_id"]]
+    assert ln["message_id"] in gone["messages"]
+    # 删一条记住的事：说清那句话在哪
+    conv2, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
+    with env.pool.connection() as conn:
+        rep = erase.report(erase.plan(conn, erase.Scope(memory="f1")))
+    assert rep["said"] == [{"conversation_id": conv2, "turn": 1}]
+    assert (f"你说它的那句话还留在对话 {conv2} 第 1 轮里（不跟着删）；要连那句话一起删：local-helper erase conversation "
+            f"--id {conv2}（整个对话）") in erase.text(rep)
+
+
+def test_correct_prompt_and_checks():
+    """认改动的提示词：只给他自己说的话和编号；回答不合格式抛 BadAnswer。"""
+    now = datetime(2026, 12, 9, 14, 20).astimezone()
+    p = correct.prompt(now, "那个不用了", {"r1": {"show": "提醒「交房租」"}})
+    assert "r1：提醒「交房租」" in p and "{" not in p.split("只输出一个 JSON：", 1)[0].replace("{\"changes\": []}", "")
+    assert correct.check({"changes": [{"target": None, "action": "cancel", "when": None, "reason": " "}]}) == [
+        {"target": None, "action": "cancel", "when": None, "reason": None}]
+    with pytest.raises(Exception):
+        correct.check({"changes": [{"target": "r1", "action": "delete"}]})
+    assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
+    assert remember.PROMPT_VERSION == "remember-2" and "提前一天" not in remember.PROMPT
+    assert memory.FILL_HABITS != memory.FILL and DECISION

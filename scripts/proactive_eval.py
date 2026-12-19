@@ -334,11 +334,11 @@ def run_memos(v: Vision) -> None:
           f"跟进 {[f['what'] for f in follow]}；共 {time.monotonic() - t0:.1f} 秒")
 
 
-OLD_PLAN = gateway.PLAN.replace(
-    "\n- remind：" + gateway.PLAN.split("\n- remind：", 1)[1].split("\n", 1)[0], "").replace(
-    "\n- remember：" + gateway.PLAN.split("\n- remember：", 1)[1].split("\n", 1)[0], "").replace(
-    ', "remind": false, "remember": false}}', "}}")
-assert OLD_PLAN.count("remind") == 0 and OLD_PLAN.count("remember") == 0
+OLD_PLAN = gateway.PLAN
+for _k in ("remind", "remember", "correct"):
+    OLD_PLAN = OLD_PLAN.replace(f"\n- {_k}：" + OLD_PLAN.split(f"\n- {_k}：", 1)[1].split("\n", 1)[0], "")
+OLD_PLAN = OLD_PLAN.replace(', "remind": false, "remember": false, "correct": false}}', "}}")
+assert all(OLD_PLAN.count(k) == 0 for k in ("remind", "remember", "correct"))
 
 
 def ask(v: Vision, prompt: str, max_tokens: int, schema: dict | None = None) -> tuple[dict, float]:

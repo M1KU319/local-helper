@@ -1,0 +1,87 @@
+"""程序认得的习惯（docs/秘书后台.md「它怎么学」）：程序自己定的默认值只有这几样，你的习惯能管到它们。
+
+  time       没说几点的提醒定在几点（默认 9:00）
+  morning    只说了上午的提醒定在几点（默认 9:00）
+  afternoon  只说了下午的（默认 15:00）
+  evening    只说了晚上的（默认 20:00）
+  hours      主动消息只在几点到几点说（默认 9–21 点，.env 的 LOCAL_HELPER_PROACTIVE_HOURS）
+  daily      每天最多主动说几条（默认 3 条）
+
+一条习惯记下时（你说的、亲手写的、学来的都一样），本地模型填 values 的那一步顺带看它是不是在定其中一样（remember.py、
+memory.fill）：是，就把值结构化地记在这条习惯上（rule）。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
+指到那一条；没有才用默认，依据照旧是 self。两条习惯定同一样：新的换掉旧的（memory.py）。认不成这几样的照旧只进提示词。
+"""
+
+from __future__ import annotations
+
+import re
+
+from ..vision import schema
+
+KINDS = ("time", "morning", "afternoon", "evening", "hours", "daily")
+CLOCKS = ("time", "morning", "afternoon", "evening")
+RANGE = {"time": (0, 23), "morning": (5, 11), "afternoon": (12, 17), "evening": (17, 23)}   # 几点算得上这一种
+WHAT = {"time": "没说几点的提醒", "morning": "只说了上午的提醒", "afternoon": "只说了下午的提醒", "evening": "只说了晚上的提醒"}
+# 给模型的写法：kind 是 none 就不是这几样（不用 anyOf：本地模型的结构化输出认得简单的）
+SCHEMA = schema(kind={"type": "string", "enum": ["none", *KINDS]}, at={"type": ["string", "null"]},
+                start={"type": ["integer", "null"]}, end={"type": ["integer", "null"]}, n={"type": ["integer", "null"]})
+ASK = ("- rule：这条做法是不是在定下面其中一样，是就写出来，不是就写 {\"kind\": \"none\"}，别的项写 null："
+       "time（没说几点的提醒定在几点，at 写 \"08:00\"）、morning / afternoon / evening（只说了上午 / 下午 / 晚上的提醒定在几点，"
+       "at 写 \"10:00\"）、hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22）、"
+       "daily（每天最多主动给他发几条，n 写条数）。\n")
+NONE = {"kind": "none", "at": None, "start": None, "end": None, "n": None}
+_HM = re.compile(r"([0-9]{1,2}):([0-9]{2})")
+
+
+def check(raw) -> dict | None:
+    """模型给的 rule → 程序用的；不是这几样、值不合理（上午定在 15 点、时段倒过来）：None（这条习惯只进提示词）。"""
+    if not isinstance(raw, dict) or raw.get("kind") not in KINDS:
+        return None
+    kind = raw["kind"]
+    if kind in CLOCKS:
+        m = _HM.fullmatch(str(raw.get("at") or "").strip())
+        lo, hi = RANGE[kind]
+        if not m or not lo <= int(m[1]) <= hi or int(m[2]) > 59:
+            return None
+        return {"kind": kind, "at": f"{int(m[1]):02d}:{m[2]}"}
+    if kind == "hours":
+        a, b = raw.get("start"), raw.get("end")
+        return {"kind": kind, "start": a, "end": b} if isinstance(a, int) and isinstance(b, int) and 0 <= a < b <= 24 else None
+    n = raw.get("n")
+    return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 20 else None
+
+
+def describe(rule: dict) -> str:
+    """“记下了”那一行写它管到了什么：以后没说几点的提醒定在 8:00。"""
+    kind = rule["kind"]
+    if kind in CLOCKS:
+        return f"以后{WHAT[kind]}定在 {int(rule['at'][:2])}:{rule['at'][3:]}"
+    if kind == "hours":
+        return f"以后只在 {rule['start']}–{rule['end']} 点主动找你"
+    return f"以后每天最多主动找你 {rule['n']} 次"
+
+
+def of(habits: list[dict]) -> dict[str, dict]:
+    """在用的习惯里管着这几样的：种类 → 那一条（同一种有两条时取后记的那条；记的时候已经让新的换掉旧的）。"""
+    out: dict[str, dict] = {}
+    for e in sorted(habits, key=lambda e: (e["changed_ms"], e["id"])):
+        if e.get("rule"):
+            out[e["rule"]["kind"]] = e
+    return out
+
+
+def clocks(habits: list[dict]) -> dict[str, tuple[int, int, dict]]:
+    """when.parse 用的：种类 → （几点，几分，那条习惯）。"""
+    return {k: (int(e["rule"]["at"][:2]), int(e["rule"]["at"][3:]), e) for k, e in of(habits).items() if k in CLOCKS}
+
+
+def window(habits: list[dict], default: tuple[int, int]) -> tuple[tuple[int, int], dict | None]:
+    """主动消息的时段：（几点到几点，管着它的习惯；默认的是 None）。"""
+    e = of(habits).get("hours")
+    return ((e["rule"]["start"], e["rule"]["end"]), e) if e else (default, None)
+
+
+def daily(habits: list[dict], default: int) -> tuple[int, dict | None]:
+    """每天最多主动说几条：（条数，管着它的习惯；默认的是 None）。"""
+    e = of(habits).get("daily")
+    return (e["rule"]["n"], e) if e else (default, None)

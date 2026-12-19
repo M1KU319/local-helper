@@ -1,7 +1,8 @@
 import SwiftUI
 import SecretaryCore
 
-/// 它替你定的：秘书替你定的事，新的在前（接口 3.9）。可以只看它自己定的（从你的资料里找到的、我自己定的）。
+/// 它替你定的：秘书替你定的事，新的在前（接口 3.9）。最上面是这一周到现在它自己定了几处、你改了几处。
+/// 可以只看它自己定的（从你的资料里找到的、我自己定的）。你改过的，下面写着你改了什么。
 /// 点一条去它的提醒或对话。每次打开现取，不存本机；往下再取一页。
 struct DecisionsView: View {
     @Environment(AppModel.self) private var model
@@ -10,10 +11,18 @@ struct DecisionsView: View {
     @State private var rows: [Decision] = []
     @State private var more = false
     @State private var loaded = false
+    @State private var week: WeekCount?
     @State private var failure: String?
 
     var body: some View {
         List {
+            if let week {
+                Section {
+                    WeekHeader(week: week)
+                } header: {
+                    Text("这一周")
+                }
+            }
             Section {
                 Toggle("只看它自己定的", isOn: $mine)
             } footer: {
@@ -45,6 +54,7 @@ struct DecisionsView: View {
             let page = try await model.decisions(DecisionQuery(limit: 50, before: before, mine: mine ? true : nil))
             rows = (before == nil ? [] : rows) + page.decisions
             more = page.more
+            week = page.week
             loaded = true
         } catch {
             failure = SecretaryError.message(error)
@@ -72,6 +82,11 @@ struct DecisionRow: View {
                 Text("\(Image(systemName: "waveform")) \(memo.label())")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+            ForEach(decision.corrections) { k in
+                Text("\(Image(systemName: "pencil.line")) \(k.line)")
+                    .font(.caption)
+                    .foregroundStyle(k.status == "done" ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
             }
         }
         .padding(.vertical, 2)

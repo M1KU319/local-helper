@@ -90,21 +90,28 @@ struct DecodingTests {
               {"id":"quiet/c0ffee/2026-12-19","seq":31,"created_ms":9,"point":"quiet","chose":"12 月 19 日看了「快递」3 次，没什么要说",
                "basis":"found","why":"每次都从你的资料里查了（一共用到 4 条），没有你还不知道的新情况","by":"model","model":"qwen",
                "prompt":"check-1","conversation_id":"00000000-0000-4000-8000-000000000000","turn":null,"reminder_id":null,
-               "message_id":null,"memo":null,"check_id":"c0ffee","refs":[],"detail":{"day":"2026-12-19","looks":3},"count":3},
+               "message_id":null,"memo":null,"check_id":"c0ffee","refs":[],"detail":{"day":"2026-12-19","looks":3},"count":3,
+               "corrections":[]},
               {"id":"d2","seq":20,"created_ms":5,"point":"time","chose":"定成 12 月 23 日（星期三）15:00","basis":"said",
                "why":"你说“下周三下午”","by":"code","model":null,"prompt":null,"conversation_id":"c","turn":2,"reminder_id":"r",
                "message_id":null,"memo":{"ext_id":"m","t_ms":1,"at_s":3.5},"check_id":null,"refs":[{"kind":"voice.memo","id":"m"}],
-               "detail":{"due":"2026-12-23T15:00:00+00:00"},"count":1},
+               "detail":{"due":"2026-12-23T15:00:00+00:00"},"count":1,"corrections":[]},
               {"id":"d1","seq":19,"created_ms":4,"point":"followup","chose":"记下了，到时候回头问你：面试怎么样了","basis":"self",
                "why":"你没让我提醒，是我自己要跟进的。起因：你 14:20 说的那句话","by":"model","model":"qwen","prompt":"inferred-2",
                "conversation_id":"c","turn":1,"reminder_id":"r2","message_id":null,"memo":null,"check_id":null,"refs":[],
-               "detail":{},"count":1}],
-             "more":true,"freshness":{"secretary":{"last_event":"2026-12-19T10:00:00Z"}}}
+               "detail":{},"count":1,"corrections":[{"id":"k1","action":"cancel","line":"你改了：取消了这条提醒（原因：已经问过了），在 App 里",
+               "reason":"已经问过了","where":"app","counts":true,"status":"done","created_ms":6}]}],
+             "more":true,"week":{"from_ms":1,"mine":{"heard":0,"followup":1,"time":0,"held":0,"closed":0,"told":0},
+             "mine_total":1,"corrected":1},"freshness":{"secretary":{"last_event":"2026-12-19T10:00:00Z"}}}
             """#.utf8))
         #expect(page.more && page.decisions.map(\.basis) == [.found, .said, .own])
         #expect(page.decisions.map(\.isMine) == [true, false, true])
         #expect(page.decisions[0].count == 3 && page.decisions[0].checkID == "c0ffee" && page.decisions[0].turn == nil)
         #expect(page.decisions[1].memo == MemoOrigin(extID: "m", tMs: 1, atS: 3.5) && page.decisions[1].reminderID == "r")
+        #expect(page.decisions[2].corrections.map(\.line) == ["你改了：取消了这条提醒（原因：已经问过了），在 App 里"])
+        #expect(page.decisions[2].corrections[0].counts && page.decisions[2].corrections[0].where == "app")
+        #expect(page.week == WeekCount(fromMs: 1, mine: ["heard": 0, "followup": 1, "time": 0, "held": 0, "closed": 0, "told": 0],
+                                       mineTotal: 1, corrected: 1))
         #expect(Decision.Basis.allCases.map(\.label) == ["你说的", "“关于我”里记着的", "按你的习惯", "从你的资料里找到的", "我自己定的"])
         #expect(Decision.Basis(rawValue: "self") == .own && Decision.Basis(rawValue: "about_me") == .aboutMe)
         // 正文：只带给了的筛法。
@@ -135,7 +142,7 @@ struct DecodingTests {
         func json(_ v: some Encodable) throws -> String { String(decoding: try encoder.encode(v), as: UTF8.self) }
         #expect(try json(ReminderPatch.due(123)) == #"{"due_ms":123}"#)
         #expect(try json(ReminderPatch.done) == #"{"status":"done"}"#)
-        #expect(try json(ReminderPatch.cancelled) == #"{"status":"cancelled"}"#)
+        #expect(try json(ReminderPatch.cancelled(reason: nil)) == #"{"status":"cancelled"}"#)
         #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t"))
             == #"{"conversation_id":"c","message_id":"m","text":"t"}"#)
         #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t", tz: "Europe/London"))

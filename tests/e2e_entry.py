@@ -74,7 +74,13 @@
   检查清单在临时目录里（check 改它）。
   记住的事（docs/秘书后台.md「它记住什么」）：话里有“记住”“我妈叫”“过敏”“以后都”就摘：「我妈叫某某」「我对某某过敏」
   记成关于你，「以后……」记成习惯；那一轮下面出“记下了”，同步里有 type 是 memory 的条目，PATCH /v1/memory/编号 撤销。
-  关于我.md、我的习惯.md 在临时目录里，改了下一轮读回；亲手写的行，假模型说没有要换代号的值。
+  关于我.md、我的习惯.md 在临时目录里，改了下一轮读回；亲手写的行，假模型说没有要换代号的值；
+  「没说几点的提醒都定在（早上/上午）N 点」认成管着默认钟点的习惯。
+  学你改的（docs/秘书后台.md「它怎么学」）：同一个对话里「明天提醒我交房租」→「交房租那个不用了，因为已经交了」取消（那一轮
+  下面出“改了”，同步里有 type 是 correction 的条目，secretary-cli unfix 编号 改回去）；「后天提醒我交水费」→
+  「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“以后都这样吗：
+  没说几点的提醒都定在早上 10 点”→ secretary-cli learn 编号 yes|no|edit 一句 → 之后「明天提醒我…」定在 10:00（按你的习惯）。
+  「不是这个意思」撤销这个对话里最新记下的一条。只说哪天（「明天」「后天」）的入口补 9 点。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。
 """
@@ -189,7 +195,8 @@ def pair_line() -> str:
 # ───────────── 假的本地模型（8095）─────────────
 
 def remember(text: str) -> list[dict]:
-    """假的本地模型摘要记住的事：「我妈叫某某」「我爸叫某某」「我对某某过敏」是关于你的事，「以后……」是习惯。"""
+    """假的本地模型摘要记住的事：「我妈叫某某」「我爸叫某某」「我对某某过敏」是关于你的事，「以后……」是习惯；
+    「以后没说几点的提醒都定在 N 点」管着没说几点的提醒（rule time）。"""
     out = []
     for m in re.finditer(r"我(妈|爸)叫([\u4e00-\u9fff]{2,3})", text):
         out.append({"type": "fact", "line": f"{'妈妈' if m.group(1) == '妈' else '爸爸'}叫{m.group(2)}", "section": "家人和朋友",
@@ -198,9 +205,32 @@ def remember(text: str) -> list[dict]:
         out.append({"type": "fact", "line": f"对{m.group(1)}过敏", "section": "健康", "values": [], "same": None,
                     "replaces": None})
     for m in re.finditer(r"以后([^，。,.\n]+)", text):
+        at = re.search(r"没说几点.*?([0-9]{1,2}) ?点", m.group(1))
         out.append({"type": "habit", "line": m.group(1).strip(), "section": None, "values": [], "same": None,
-                    "replaces": None})
+                    "replaces": None, "rule": {"kind": "time", "at": f"{int(at.group(1)):02d}:00", "start": None,
+                                               "end": None, "n": None} if at else {"kind": "none"}})
     return out
+
+
+def fill_rule(line: str) -> dict:
+    """假的本地模型认习惯管着什么：「没说几点的提醒都定在（早上/上午）N 点」→ time；别的不管。"""
+    m = re.search(r"没说几点的提醒都定在(?:早上|上午)?\s*([0-9]{1,2})\s*点", line)
+    return {"kind": "time" if m else "none", "at": m and f"{int(m.group(1)):02d}:00", "start": None, "end": None, "n": None}
+
+
+def corrections(text: str, targets: list[str]) -> list[dict]:
+    """假的本地模型认改动：「不用了」「取消」→ 取消最新的那条提醒；「改成/改到 X」→ 改时间；「不是这个意思」→ 撤销最新记下的。
+    「因为……」是原因。"""
+    reason = (m.group(1) if (m := re.search(r"因为([^，。,.\n]+)", text)) else None)
+    reminders = [t for t in targets if t.startswith("r")]
+    memory = [t for t in targets if not t.startswith("r")]
+    if re.search(r"不用了|取消|别跟进", text) and reminders:
+        return [{"target": reminders[0], "action": "cancel", "when": None, "reason": reason}]
+    if (m := re.search(r"(?:改成|改到)([^，。,.\n]+)", text)) and reminders:
+        return [{"target": reminders[0], "action": "retime", "when": m.group(1).strip(), "reason": reason}]
+    if re.search(r"不是这个意思|别记", text) and memory:
+        return [{"target": memory[-1], "action": "undo", "when": None, "reason": reason}]
+    return []
 
 
 class Local(BaseHTTPRequestHandler):
@@ -219,7 +249,7 @@ class Local(BaseHTTPRequestHandler):
                           r"|每(?:隔)?[0-9一二两三四五六七八九十]+(?:个)?(?:天|小时|分钟))", text)
             clock = r"(?:早晚各?|上午|下午|晚上|早上|中午)?\s*[0-9一二三四五六七八九十]+\s*点(?:半)?"
             m = re.search(rf"((?:今天|明天|后天|今晚|明早|下周.)?{clock}(?:\s*[和、]\s*{clock})*"
-                          r"|[0-9]+\s*分钟后|[0-9]+号)", text[r.end():] if r else text)
+                          r"|[0-9]+\s*分钟后|[0-9]+号|今天|明天|后天)", text[r.end():] if r else text)   # 只说了哪天：入口取 9 点
             u = re.search(r"(这周|本周|月底|[0-9]+月[0-9]+日)(?:为止|之前)?", text) if r else None
             what = re.split(r"提醒我|叫我", text, maxsplit=1)[-1].strip(" ，。,.") or "到点了"
             ans = {"reminders": [{"what": what, "when": m and m.group(1), "repeat": r and r.group(1), "until": u and u.group(1)}]
@@ -249,13 +279,22 @@ class Local(BaseHTTPRequestHandler):
                    "alert": "快递到了" if tell else ""}
         elif "你在帮一个人记住他亲口告诉你的" in prompt:              # 摘要记住的事（secretary/remember.py）
             ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
-        elif "亲手写进自己的" in prompt:                              # 填 values（memory.py）：都说没有要换的
+        elif "你在帮一个人改你之前替他定的" in prompt:                # 认改动（secretary/correct.py）
+            text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            listed = prompt.split("这个对话里还能改的（编号：是什么）：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
+        elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 归纳习惯（secretary/learn.py）：时间改到几点就归纳成那个钟点
+            m = re.search(r"他的改动：时间从 .+ 改到 .*?([0-9]{1,2}):00", prompt)
+            ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}
+        elif "亲手写进自己的" in prompt:                              # 填 values（memory.py）：都说没有要换的；习惯认 rule
             body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"lines": [{"id": x.split("：", 1)[0], "values": []} for x in body.splitlines()]}
+            ans = {"lines": [{"id": x.split("：", 1)[0], "values": []} | ({"rule": fill_rule(x)} if "- rule：" in prompt else {})
+                             for x in body.splitlines()]}
         elif "定下怎么查" in prompt:
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒|叫我", question)),
-                   "remember": bool(re.search(r"记住|我妈叫|我爸叫|过敏|以后都|以后提醒", question))}
+            ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒我|叫我", question)),
+                   "remember": bool(re.search(r"记住|我妈叫|我爸叫|过敏|以后都|以后没说几点", question)),
+                   "correct": bool(re.search(r"不用了|取消|改成|改到|不是这个意思|别跟进", question))}
         else:
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             materials = ["12 月 9 日 15 点，在邮件里，林晓雨问青石科技的预算表里的人力成本"] if "预算" in question else []

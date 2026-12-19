@@ -42,6 +42,7 @@ ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提�
                                     "你当时记下，到", "替他定时留意一件事")
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
+CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 
 
 def fill_none(prompt: str) -> dict:
@@ -51,16 +52,17 @@ def fill_none(prompt: str) -> dict:
 
 
 class FakeLocal:
-    """本地模型：定查什么 → 什么都不查（remind、remember 照 self.remind、self.remember）；挑资料改写 → 原样的问题，
-    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values）回 self.answers
+    """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
+    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
+    归纳习惯）回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
     down：/proxy/status 和聊天都回 503（连不上）。"""
 
     def __init__(self):
-        self.remind, self.remember, self.down, self.prompts = False, False, False, []
+        self.remind, self.remember, self.correct, self.down, self.prompts = False, False, False, False, []
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none,
+                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
@@ -79,7 +81,7 @@ class FakeLocal:
             self.hold[1].wait(5)
         if "定下怎么查" in text:
             ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
-                   "remember": self.remember}
+                   "remember": self.remember, "correct": self.correct}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans

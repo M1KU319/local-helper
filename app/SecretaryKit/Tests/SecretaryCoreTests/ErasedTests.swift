@@ -8,11 +8,12 @@ struct ErasedTests {
     @Test func decodesAndErases() throws {
         let json = #"""
             {"seq":1300,"type":"erased","erased":{"conversations":["c1"],"messages":["m9","c2/2"],"reminders":["r1"],
-             "turns":[{"conversation_id":"c2","turn":2}],"memos":[],"memory":["f3"]}}
+             "turns":[{"conversation_id":"c2","turn":2}],"memos":[],"memory":["f3"],"corrections":["k1"],"learns":["l1"]}}
             """#
         let item = try JSONDecoder().decode(SyncItem.self, from: Data(json.utf8))
         guard case .erased(1300, let e) = item else { Issue.record("\(item)"); return }
         #expect(e.conversations == ["c1"] && e.turns == [TurnKey(conversationID: "c2", turn: 2)])
+        #expect(e.corrections == ["k1"] && e.learns == ["l1"])
 
         var c = Cache()
         func msg(_ id: String, _ conv: String, turn: Int?, role: Message.Role = .user, seq: Int) -> Message {
@@ -27,8 +28,12 @@ struct ErasedTests {
         c.apply(.message(seq: 6, msg("c2/2", "c2", turn: 2, role: .assistant, seq: 6)))
         c.apply(.reminder(seq: 7, Reminder(id: "r1", conversationID: "c1", text: "t", dueMs: 1, tz: "Europe/London",
                                             status: .active, createdMs: 0)))
+        c.apply(.correction(seq: 8, Correction(id: "k1", action: "cancel", line: "取消了提醒「t」", conversationID: "c9", turn: 1,
+                                               createdMs: 8)))
+        c.apply(.learn(seq: 9, Learn(id: "l1", line: "邮件都用英文回", messageID: "m7", createdMs: 9)))
         c.details["c1/1"] = nil
         c.apply(item)
+        #expect(c.corrections.isEmpty && c.learns.isEmpty)
         #expect(c.conversations.keys.sorted() == ["c2"] && c.messages["c1"] == nil)
         #expect(c.messages["c2"]?.map(\.id) == ["m8"] && c.reminders.isEmpty)
         // 本机没有的编号跳过；再来一次也没事。

@@ -190,7 +190,11 @@ def beat_text(b: dict) -> str:
         lines.append(f"系统检查，看到了、连着 25 分钟都在才说：{'、'.join(h['watching'])}")
     lines.append(f"检查清单：{c['error']}，这次整份没看。" if c["error"] else
                  f"检查清单：共 {c['items']} 条，这次到了该看的 {c['checked']} 条，说了 {c['told']} 条。")
-    lines.append(f"今天还能说 {b['left']} 条（跟进和清单合起来每天 3 条；明说的提醒、出问题的消息不算）。")
+    lr, lim = b["learn"], b["limits"]
+    lines.append(f"学你改过的：这次起草了 {lr['asked']} 条“以后都这样吗”，发出 {lr['sent']} 条"
+                 + ("；发了上周的数" if lr["weekly"] else "") + "。")
+    lines.append(f"今天还能说 {b['left']} 条（跟进、清单、“以后都这样吗”合起来每天 {lim['daily']} 条"
+                 + ("，按你的习惯" if lim["daily_habit"] else "") + "；明说的提醒、出问题的消息、每周的数不算）。")
     return "\n".join(lines)
 
 

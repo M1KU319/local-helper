@@ -32,11 +32,17 @@ public protocol SecretaryClient: Sendable {
     /// `GET /v1/decisions`（接口 3.9）：秘书替你定的事，新的在前。
     func decisions(_ query: DecisionQuery) async throws -> DecisionPage
 
-    /// `PATCH /v1/reminders/{id}`：标完成、推迟、取消，三选一。
+    /// `PATCH /v1/reminders/{id}`：标完成、推迟、取消（可以带原因）、跳过下一次，四选一。
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder
 
     /// `PATCH /v1/memory/{id}`（接口 3.10）：撤销秘书记下的一件事（标成不用了，不是彻底删除）。
     func undo(memory id: String) async throws -> MemoryEntry
+
+    /// `PATCH /v1/corrections/{id}`（接口 3.11）：撤销在对话里让它改的，改回原来的。改完以后又被改过的抛 `409 changed`。
+    func undo(correction id: String) async throws -> Correction
+
+    /// `PATCH /v1/learn/{id}`（接口 3.12）：答“以后都这样吗”。答过、答法不一样的抛 `409 answered`。
+    func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn
 
     /// `PUT /v1/push-token`：每次拿到推送令牌都登记一次，新的替掉旧的。只有 iPhone 调。
     func registerPush(token: String, env: String) async throws

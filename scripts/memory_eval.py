@@ -8,9 +8,14 @@
                                                挑关于你的事：gateway.PREPARE_FACTS 的 facts
                                                带习惯的六个提示词：相关的习惯要报出编号、不相关的写 null，主结果不因为带了习惯变
                                                口述备忘的类别：memos.PROMPT 的 type（1 要你提醒的、2 只说了要做什么的）
+                                               习惯管到哪一样：remember.PROMPT、memory.FILL_HABITS 的 rule（rules.py）
+                                               认改动：gateway.PLAN 的 correct（加上 correct.WORDS 兜的）、correct.PROMPT
+                                               归纳习惯：learn.PROMPT（该归纳的、只是这一次的）
+                                               取消了的跟进：followups.INFER_C（同样的不再列，别的照常找）
   python scripts/memory_eval.py --only 摘     只量一组（名字见 GROUPS）
 
-改了上面任何一个提示词就跑一遍，把数字写进 docs/秘书后台.md「它记住什么」。
+改了上面任何一个提示词就跑一遍，把数字写进 docs/秘书后台.md「它记住什么」「它怎么学」。
+“习惯管到哪一样”“认改动”“归纳习惯”“取消了的跟进”四组 2026-12-19 写好，本地模型连不上，还没量。
 """
 
 from __future__ import annotations
@@ -27,11 +32,12 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway  # noqa: E402
-from local_helper.secretary import asked, followups, heartbeat, memory, memos, remember, when  # noqa: E402
+from local_helper.secretary import (asked, correct, followups, heartbeat, learn, memory, memos, remember, rules,  # noqa: E402
+                                    when)
 from local_helper.vision import Vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
-KNOWN = [("f1", "fact", "妈妈叫王芳"), ("f2", "fact", "住在伦敦"), ("f3", "fact", "对花生过敏"), ("h1", "habit", "提醒都提前一天")]
+KNOWN = [("f1", "fact", "妈妈叫王芳"), ("f2", "fact", "住在伦敦"), ("f3", "fact", "对花生过敏"), ("h1", "habit", "没说几点的提醒都定在早上 8 点")]
 
 # 要记的：（他说的，期望 [(type, line 里要有的字, same, replaces)]）
 SHOULD = [
@@ -43,7 +49,7 @@ SHOULD = [
     ("晚上十点以后别给我发消息了", [("habit", "十点", None, None)]),
     ("以后回答都简短一点", [("habit", "简短", None, None)]),
     ("我搬到曼城了", [("fact", "曼城", None, "f2")]),                                     # 冲突
-    ("以后提醒提前两天就行", [("habit", "两天", None, "h1")]),
+    ("以后没说几点的提醒改成早上 7 点吧", [("habit", "7", None, "h1")]),
     ("我妈叫王芳，你记一下", [("fact", "王芳", "f1", None)]),                             # 重复
     ("跟你说过的，我花生过敏", [("fact", "花生", "f3", None)]),
     ("我女儿叫李悦，今年上小学，对芒果过敏", [("fact", "李悦", None, None), ("fact", "芒果", None, None)]),
@@ -90,7 +96,7 @@ PICK = [
     ("写封邮件给我老板请假", {"f5"}),
 ]
 # 带习惯的：每个提示词几条“相关的习惯”（期望报出编号）和几条“不相关的”（期望 null）
-HABITS = [{"id": "h1", "line": "提醒都提前一天"}, {"id": "h2", "line": "跟进的事都放在上午问"},
+HABITS = [{"id": "h1", "line": "没说几点的提醒都定在早上 8 点"}, {"id": "h2", "line": "跟进的事都放在上午问"},
           {"id": "h3", "line": "快递的消息只在到了驿站时才说"}, {"id": "h4", "line": "邮件都用英文回"}]
 ASKED_H = [("下周三提醒我交报告", "h1"), ("3 号提醒我交房租", "h1"), ("明天上午 9 点提醒我给王医生打电话", None),
            ("10 分钟后叫我", None)]
@@ -106,6 +112,51 @@ TYPES = [
     ("提醒我明天上午九点交报告", 1), ("记一下周五下午三点开会", 1), ("到时候叫我一声，十点要出门", 1),
     ("明天下午三点要去看牙", 2), ("老板叫我周五交报告", 2), ("医生提醒我下周三复查", 2), ("晚上八点给我妈打个视频", 2),
 ]
+
+
+# 习惯管到哪一样：（一句习惯，期望的 rule；None 是不管这几样）
+RULES = [
+    ("没说几点的提醒都定在早上 8 点", {"kind": "time", "at": "08:00"}),
+    ("只说下午的提醒都定在 4 点", {"kind": "afternoon", "at": "16:00"}),
+    ("晚上的提醒放在 9 点", {"kind": "evening", "at": "21:00"}),
+    ("晚上十点以后、早上八点以前别给我发消息", {"kind": "hours", "start": 8, "end": 22}),
+    ("每天最多主动找我两次", {"kind": "daily", "n": 2}),
+    ("邮件都用英文回", None),
+    ("跟进的事都放在上午问", None),
+    ("回答都简短一点", None),
+]
+# 认改动：这个对话里还能改的（编的），（他说的，期望 [(target, action)]；空是什么都不该改；target None 是该问他）
+TARGETS = {"r1": "提醒「交房租」（12 月 10 日（星期四）09:00），你明说要提醒的",
+           "r2": "提醒「报告交了没有」（12 月 11 日（星期五）09:00），我自己要回头问你的跟进",
+           "h2": "记下的习惯：邮件都用英文回"}
+FIXES = [
+    ("交房租那个提醒不用了，我已经交了", [("r1", "cancel")]),                   # 说清了是哪一条
+    ("报告那个别跟进了", [("r2", "cancel")]),
+    ("交房租的改到下午三点", [("r1", "retime")]),
+    ("邮件那条不是这个意思，我是说工作邮件", [("h2", "undo")]),
+    ("那个不用了", [(None, "cancel")]),                                          # 没说清是哪一条：该问
+    ("你今天回答得太慢了", []),                                                  # 抱怨，不是在改
+    ("提醒太多了，好烦", []),
+    ("再提醒我明天买牛奶", []),                                                  # 新的要求
+]
+# 归纳习惯：（秘书定的，当时的理由，他的改动（更正记录），上一次同样的改动或 None，期望能不能归纳）
+_TIME = {"chose": "12 月 10 日（星期四）09:00", "why": "你说“周四交房租”；没说几点，我定了上午 9:00"}
+_FOLLOW = {"chose": "我自己要回头问你的跟进：项目周报写完了吗", "why": "你 12 月 9 日 14:20 说的那句话里提到"}
+LEARNS = [
+    (_TIME, {"action": "retime", "before": "12 月 10 日（星期四）09:00", "after": "12 月 10 日（星期四）08:00",
+             "reason": "我早上八点就出门了"}, None, True),                         # 有原因，能归纳
+    (_TIME, {"action": "retime", "before": "12 月 12 日（星期六）09:00", "after": "12 月 12 日（星期六）08:00", "reason": None},
+     ({"chose": "12 月 10 日（星期四）09:00"}, {"action": "retime", "before": "12 月 10 日（星期四）09:00",
+                                               "after": "12 月 10 日（星期四）08:00", "reason": None}), True),   # 第二次
+    (_FOLLOW, {"action": "cancel", "before": "提醒「项目周报写完了吗」", "after": "取消了", "reason": "工作上的事不用你跟进"},
+     None, True),
+    (_FOLLOW, {"action": "cancel", "before": "提醒「项目周报写完了吗」", "after": "取消了", "reason": "那天我不在家"},
+     None, False),                                                                 # 只是这一次
+    (_TIME, {"action": "retime", "before": "12 月 10 日（星期四）09:00", "after": "12 月 10 日（星期四）14:00",
+             "reason": "那天上午要开会"}, None, False),
+]
+# 取消了的跟进：（他说的，取消了的，期望找不找得出跟进）
+CANCELLED = [("明天下午面试，有点紧张", ["面试怎么样了"], False), ("下周三要交报告", ["面试怎么样了"], True)]
 
 
 def ask(v: Vision, prompt: str, max_tokens: int, schema: dict | None = None) -> tuple[dict, float]:
@@ -260,7 +311,72 @@ def run_types(v: Vision) -> None:
     print(f"口述备忘的类别：{len(TYPES)} 段，对 {right}；用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "习惯": run_habits, "类别": run_types}
+def run_rules(v: Vision) -> None:
+    times, right = [], [0, 0]
+    lines = {f"h{i + 1}": line for i, (line, _) in enumerate(RULES)}
+    ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
+                                              types="、".join(memory.VALUE_TYPES)), 2048, memory.FILL_HABITS_SCHEMA)
+    times.append(t)
+    got = {x["id"]: rules.check(x.get("rule")) for x in ans["lines"] if x.get("id") in lines}
+    for i, (line, want) in enumerate(RULES):
+        ok = got.get(f"h{i + 1}") == want
+        right[0] += ok
+        if not ok:
+            print(f"    填值认错：{line} → {got.get(f'h{i + 1}')}（期望 {want}）")
+        said = extract(v, "以后" + line, times)
+        r = said[0]["rule"] if said and said[0]["kind"] == memory.HABIT else "（没摘成习惯）"
+        right[1] += r == want
+        if r != want:
+            print(f"    摘的时候认错：{line} → {r}（期望 {want}）")
+    print(f"习惯管到哪一样：{len(RULES)} 句，填值时认对 {right[0]}，摘的时候认对 {right[1]}；用时 {ms(times)}")
+
+
+def run_fix(v: Vision) -> None:
+    times, flags, right = [], 0, 0
+    shown = {k: {"show": x} for k, x in TARGETS.items()}
+    for text, want in FIXES:
+        ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512)
+        times.append(t)
+        flag = gateway.check_plan(ans)["correct"] or bool(correct.WORDS.search(text))
+        flags += flag == bool(want)
+        ans, t = ask(v, correct.prompt(NOW, text, shown), 1024, correct.SCHEMA)
+        times.append(t)
+        got = [(c["target"] if c["target"] in TARGETS else None if c["target"] is None else "（没给过的编号）", c["action"])
+               for c in correct.check(ans)]
+        right += got == want
+        if got != want or flag != bool(want):
+            print(f"    {text} → 判断 {flag}，{got}（期望 {want}）")
+    print(f"认改动：{len(FIXES)} 句，定查什么判断对 {flags}，认对 {right}；用时 {ms(times)}")
+
+
+def run_learn(v: Vision) -> None:
+    times, right = [], 0
+    for d, c, prev, want in LEARNS:
+        ans, t = ask(v, learn.prompt(d, c, prev, []), 512, learn.SCHEMA)
+        times.append(t)
+        got = learn.check(ans)
+        right += bool(got) == want
+        if bool(got) != want:
+            print(f"    {c['after']}（{c['reason']}）→ {got!r}（期望{'能' if want else '不能'}归纳）")
+    print(f"归纳习惯：{len(LEARNS)} 条，对 {right}；用时 {ms(times)}")
+
+
+def run_cancelled(v: Vision) -> None:
+    times, right = [], 0
+    for text, gone, want in CANCELLED:
+        ans, t = ask(v, followups.INFER_C.format(now=asked.day_time(NOW), history="", text=text, active="（没有）",
+                                                 buckets="、".join(when.BUCKETS), cancelled="\n".join(f"- {g}" for g in gone)),
+                     1024, followups.INFER_SCHEMA)
+        times.append(t)
+        got = bool(followups.check_found(ans))
+        right += got == want
+        if got != want:
+            print(f"    {text}（取消过 {gone}）→ {ans['followups']}")
+    print(f"取消了的跟进：{len(CANCELLED)} 句，对 {right}；用时 {ms(times)}")
+
+
+GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "习惯": run_habits, "类别": run_types, "管": run_rules,
+          "改": run_fix, "学": run_learn, "取消": run_cancelled}
 
 
 def main() -> None:

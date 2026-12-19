@@ -1,24 +1,26 @@
 """秘书记住的事（docs/秘书后台.md「它记住什么」）：关于你（chat.fact，事实）和你的习惯（chat.habit，你要它照着办的做法）。
 
 存：每一条是总账里的一个编号（f12、h3），每改一次写一版（只增不改），记在入口 dev_secretary 名下。一版里有：
-  line      给人看的一句（「妈妈叫王芳」「提醒都提前一天」）
+  line      给人看的一句（「妈妈叫王芳」「邮件都用英文回」）
   section   关于你分在哪一节（SECTIONS，或你在文件里自己加的标题）；习惯没有固定的节
   values    这一句里要换代号的值 [{value, type}]：人名、地名、机构、证件号、电话、卡号、住址、日期。发云端之前按它们换代号
             （gateway.py 把它们交给 Pseudonymizer：换的时候先认它们，发出前最后一查也认）。None：还没填（你亲手写、亲手改的，
             等本地模型填），没填的这一条不进任何发给云端的东西
-  origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号）、edited（你在文件里亲手改的）、
-            written（你在文件里亲手写的）、learned（学来的，还没有）
-  said_in   这一条第一次是在哪一轮说的（App 在那一轮下面显示“记下了”）；亲手写的没有
+  rule      习惯管到程序定的哪一样（rules.py：没说几点的提醒定在几点、主动消息的时段、每天几条）；不是这几样的、关于你的是 None
+  origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你在
+            文件里亲手改的）、written（你在文件里亲手写的）、learned（你答了“以后都这样吗”，learn.py，带那次的编号）
+  said_in   这一条是在哪一轮说的（App 在那一轮下面显示“记下了”；又说了一遍是最新那一轮）；亲手写的、学来的没有
   status    active（在用）、replaced（被 replaced_by 那一条换掉了）、removed（不用了：removed_by 是 undo（你在 App 里撤销）
             或 file（你在文件里删了这一行））
   cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、undo（App 里撤销，
-            带设备）、fill（本地模型填了 values）
+            带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
 Obsidian 的块编号（^f12）。读回（sync）：按编号对，改了字的写一版 edited，少了的标成 removed（file），没编号的新行建一条
-written；然后重写文件（给新行加上编号）。你写的字一个都不丢：认不出的写法也当成一条。什么时候读回：每一轮用记忆以前、
-每次心跳、每次写文件以前。读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改。
+written；然后重写文件（给新行加上编号）。你写的字一个都不丢：认不出的写法也当成一条。改、删的是它记下的（你说的、学来的）：
+另写一条更正记录（corrections.py）。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件以前；8090 的问答
+（/v1/gateway/ask）和两个读接口用以前也读回（不填 values）。读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改。
 
 用：gateway.py 每一轮挑相关的几条关于你（本地模型挑资料时一起挑）和全部习惯，换代号以后发云端；本地筛提醒、找跟进、
 到点的跟进、看清单、筛口述备忘的提示词带上全部习惯（没有习惯时提示词和以前一字不差），模型说照着哪条办的（habit），
@@ -43,7 +45,7 @@ from ..blobstore import BlobStore
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import normalize
 from ..vision import BadAnswer, schema
-from . import FACT, HABIT, SERVER, SOURCE, ledger
+from . import FACT, HABIT, SERVER, SOURCE, corrections, ledger, rules
 
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
 KINDS = (FACT, HABIT)
@@ -152,16 +154,25 @@ def locked(pool: ConnectionPool) -> Iterator[Connection]:
 
 
 def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | None, origin: dict,
-        said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None) -> dict:
+        said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None,
+        rule: dict | None = None) -> dict:
     return ledger.record(kind, mid, {
-        "memory_id": mid, "line": line, "section": section, "values": vals, "origin": origin, "said_in": said_in,
-        "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
+        "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "origin": origin,
+        "said_in": said_in, "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
         "model": model, "prompt": prompt}, t)
 
 
 def version(e: dict, changes: dict, cause: dict, t: int) -> dict:
     p = {k: v for k, v in e.items() if k not in ("id", "kind", "seq", "changed_ms")}
     return ledger.record(e["kind"], e["id"], {**p, **changes, "cause": cause}, t)
+
+
+def replacing(entries: list[dict], mid: str, rule: dict | None, cause: dict, t: int) -> list[dict]:
+    """新记的这条习惯（mid）管着 rule 那一样：别的在用的、管着同一样的习惯标成被它换掉（两条定同一样，新的换掉旧的）。"""
+    if not rule:
+        return []
+    return [version(e, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t) for e in entries
+            if e["id"] != mid and e["kind"] == HABIT and e["status"] == "active" and (e.get("rule") or {}).get("kind") == rule["kind"]]
 
 
 class Ids:
@@ -232,14 +243,16 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[
     以前不在用的（被换掉、撤销过）也写一版；在用、文件里没有的：removed（file）；没编号、编号没见过、同一个编号第二次出现
     的行：新建一条 written。编号见过、却没有一版还在的（彻底删了）：这一行不要。"""
     have = {e["id"]: e for e in heads(conn, (kind,))}
-    seen, used, recs, fresh = ever(conn, kind), set(), [], []
+    seen, used, recs, fresh, file = ever(conn, kind), set(), [], [], {"by": "file"}
     for section, body, mid in parse(text):
         e = have.get(mid) if mid and mid not in used else None
         if e is not None:
             used.add(mid)
             changes: dict = {}
             if body != e["line"]:
-                changes.update(line=body, values=None, origin={"by": "edited"})
+                changes.update(line=body, values=None, rule=None, origin={"by": "edited"})
+                if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, body, file, t)):
+                    recs.append(c)
             if section != e["section"]:
                 changes["section"] = section
             if e["status"] != "active":
@@ -250,8 +263,11 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[
             continue
         else:
             fresh.append((section, body))
-    recs += [version(e, {"status": "removed", "removed_by": "file"}, {"by": "file"}, t)
-             for e in have.values() if e["status"] == "active" and e["id"] not in used]
+    for e in have.values():
+        if e["status"] == "active" and e["id"] not in used:
+            recs.append(version(e, {"status": "removed", "removed_by": "file"}, file, t))
+            if c := corrections.of_memory(conn, e, corrections.REMOVE, "在文件里删掉了", file, t):
+                recs.append(c)
     recs += [new(kind, ids(kind), body, section, None, {"by": "written"}, None, {"by": "file"}, t)
              for section, body in fresh]
     return recs
@@ -311,6 +327,15 @@ FILL = """下面几句是一个人亲手写进自己的「{title}」文件里的
 每一条都要列出来。只输出一个 JSON：{{"lines": [{{"id": "f12", "values": [{{"value": "王芳", "type": "人物"}}]}}]}}"""
 VALUE_SCHEMA = {"type": "array", "items": schema(value={"type": "string"}, type={"type": "string", "enum": list(VALUE_TYPES)})}
 FILL_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": "string"}, values=VALUE_SCHEMA)})
+# 习惯：顺带认它是不是在定程序的那几样（rules.py）
+FILL_HABITS_VERSION = "fill-habits-1"
+FILL_HABITS = FILL.replace("每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n",
+                           "每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n" + rules.ASK.replace("{", "{{").replace("}", "}}")
+                           ).replace('"id": "f12"', '"id": "h3"').replace('[{{"value": "王芳", "type": "人物"}}]}}]}}',
+                                     '[], "rule": {{"kind": "time", "at": "08:00", "start": null, "end": null, "n": null}}}}]}}')
+assert FILL_HABITS.count("rule") >= 2 and FILL_HABITS != FILL
+FILL_HABITS_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": "string"}, values=VALUE_SCHEMA,
+                                                                    rule=rules.SCHEMA)})
 
 
 def check_values(raw, line: str) -> list[dict] | None:
@@ -329,8 +354,8 @@ def check_values(raw, line: str) -> list[dict] | None:
 
 
 def fill(files: Files, conn: Connection, vision) -> int:
-    """在用、values 还没填的条目：每一种问本地模型一次，填上的写一版（cause fill）。返回填了几条。连不上就抛出去
-    （没填的照旧不进发云端的东西，下次读回再填）。"""
+    """在用、values 还没填的条目：每一种问本地模型一次，填上的写一版（cause fill）。习惯顺带认 rule（rules.py），
+    认出来的换掉管着同一样的旧习惯。返回填了几条。连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。"""
     with conn.transaction():
         todo = [e for e in active(conn) if e["values"] is None]
     done = 0
@@ -338,13 +363,16 @@ def fill(files: Files, conn: Connection, vision) -> int:
         mine = {e["id"]: e for e in todo if e["kind"] == kind}
         if not mine:
             continue
-        ans, _, _ = vision.ask([{"type": "text", "text": FILL.format(
+        template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
+                                   else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
+        ans, _, _ = vision.ask([{"type": "text", "text": template.format(
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
-            types="、".join(VALUE_TYPES))}], 2048, schema=FILL_SCHEMA)
+            types="、".join(VALUE_TYPES))}], 2048, schema=sch)
         got = ans.get("lines")
         if not isinstance(got, list):
             raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
         t, recs = ledger.now_ms(), []
+        cause = {"by": "fill", "model": vision.model, "prompt": version_}
         with conn.transaction():
             for x in got:
                 e = mine.pop(x.get("id"), None) if isinstance(x, dict) else None
@@ -353,9 +381,11 @@ def fill(files: Files, conn: Connection, vision) -> int:
                 now = head(conn, kind, e["id"])          # 问模型这一会儿没变过才填（拿着锁，只有删除会动它）
                 vals = check_values(x.get("values"), e["line"])
                 if now and now["seq"] == e["seq"] and vals is not None:
-                    recs.append(version(e, {"values": vals}, {"by": "fill", "model": vision.model, "prompt": FILL_VERSION}, t))
+                    rule = rules.check(x.get("rule")) if kind == HABIT else None
+                    recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
+                    recs += replacing(active(conn, (HABIT,)), e["id"], rule, cause, t)
             append(files, conn, recs)
-        done += len(recs)
+        done += sum(1 for r in recs if r["payload"]["cause"] is cause)
     return done
 
 
@@ -369,9 +399,12 @@ class Gone(Exception):
     """彻底删了：按编号删的（拒收名单里有它），或跟着对话、那几轮删的（行留着编号）。"""
 
 
-def undo(files: Files, mid: str, device_id: str) -> dict:
+def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
+         check=None) -> tuple[dict, dict | None]:
     """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（这一句等于没说过）。已经不在用的原样返回。
-    返回这一条的当前版本。"""
+    cause：App 里点的 {by: undo, device_id}，对话里说的 {by: said, 对话、轮次、那句话}；where：更正记录里写在哪改的。
+    check(conn)：写以前（拿着收件的锁）再认一遍，它自己抛错（对话里说的：那个对话这时被删了，抛 gateway.Erased）。
+    返回（这一条的当前版本，写的更正记录；它不是你说的、学来的，或者已经不在用：None）。"""
     kind = kind_of(mid)
     with locked(files.pool) as conn:
         pull(files, conn)
@@ -382,15 +415,20 @@ def undo(files: Files, mid: str, device_id: str) -> dict:
                     raise Gone(mid)
                 raise NotFound(mid)
             if e["status"] != "active":
-                return e
-            t, cause = ledger.now_ms(), {"by": "undo", "device_id": device_id}
+                return e, None
+            t = ledger.now_ms()
+            back = [o for o in heads(conn, (kind,)) if o["status"] == "replaced" and o["replaced_by"] == mid]
             recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t)]
-            recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t)
-                     for o in heads(conn, (kind,)) if o["status"] == "replaced" and o["replaced_by"] == mid]
-            append(files, conn, recs)
+            recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t) for o in back]
+            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in back]},
+                                      reason)
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+            if check is not None:
+                check(conn)
+            append(files, conn, recs + ([c] if c else []))
             e = head(conn, kind, mid)
         push(files, conn)
-    return e
+    return e, c and c["payload"]
 
 
 # ───────────── 给 App、给本机的工具 ─────────────
@@ -398,6 +436,7 @@ def undo(files: Files, mid: str, device_id: str) -> dict:
 def local_obj(e: dict) -> dict:
     """本机的只读工具（mcp_server.py）看到的一条：真名，不换代号。"""
     return {"id": e["id"], "line": e["line"], **({"section": e["section"]} if e["kind"] == FACT else {}),
+            **({"rule": e.get("rule") and rules.describe(e["rule"])} if e["kind"] == HABIT else {}),
             "origin": ORIGINS[e["origin"]["by"]], "values_filled": e["values"] is not None,
             "created_ms": e["created_ms"], "changed_ms": e["changed_ms"]}
 

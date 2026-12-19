@@ -21,8 +21,10 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
   closed    跟进到点，看了后来的消息认为已经办了：悄悄标成完成
   told      看检查清单的一条：有新情况，告诉了你
   quiet     看检查清单的一条：没什么要说。不写记录（每次心跳都有，成倍地多）：读的时候从 audit.check 里按天、按项数出来
-  remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）
+  remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
 谁定的（by）：code（程序），model（本地模型，带提示词版本）。
+程序定的默认值（没说几点定在几点、主动消息的时段、每天几条）有你的习惯管着时照习惯（rules.py），依据是 habit。
+你改了它定的东西：更正记录（corrections.py）挂在决定上，listing() 给每条决定带上（corrections），另给这一周的两个数（week）。
 决定记录跟着它属于的东西删（erase.py）：整个对话（conversation_id）、从某一轮起（turn）、口述备忘（memo.seq）、提醒（reminder_id）、
 看清单的那一次（message_id）、彻底删掉的一条记忆（memory_id）。
 
@@ -38,7 +40,7 @@ from datetime import datetime, timedelta
 from psycopg import Connection
 
 from . import AUDIT_CHECK, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
-    VOICE_MEMO, ledger, when
+    VOICE_MEMO, corrections, ledger, when
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, SELF = "said", "about_me", "habit", "found", "self"
@@ -56,14 +58,15 @@ KINDS = {"screen.segment": "屏幕片段", "screen.description": "屏幕片段",
          "location.visit": "到访的地方", "screen.message": "屏幕上的消息", MESSAGE: "你在秘书里说的话",
          PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯"}
 # 时间是程序补的（when.py 用的规则里有这几句）→ 补了什么
-DEFAULTED = (("只说了哪天", "没说几点，我定了上午 9:00"),
-             ("只说了时段", "没说几点，我按这个时段常用的钟点定了 {hm}"),
+DEFAULTED = (("只说了哪天：取上午 9 点", "没说几点，我定了上午 9:00"),
+             ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
              ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
              ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
 BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话里有“提醒我”这类字",
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
                     "words": "话里有“记住”“以后都”这类字"}
+BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字"}
 
 
 def _local(ms: int, zone) -> datetime:
@@ -166,6 +169,11 @@ def _time(p: dict, cause: dict) -> dict:
         said, until, chose = how.get("said") or p["when"], None, f"定成 {day_time(due)}"
     quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "")
     filled = [text.format(hm=f"{due:%H:%M}") for key, text in DEFAULTED if key in rule]
+    habit = how.get("habit")                     # 没说几点的钟点照的是你的习惯（rules.py）
+    if habit:
+        followed = f"没说几点，按你的习惯「{habit['line']}」定了 {due:%H:%M}"
+        return record(TIME, chose, SELF if filled else HABIT, "，".join([quoted, "；".join([followed, *filled])]), by=CODE,
+                      model=how.get("parser"), refs=[cause, {"kind": HABIT_KIND, "id": habit["id"]}], detail=detail, **_on(p))
     return record(TIME, chose, SELF if filled else SAID, "，".join([quoted, "；".join(filled)]) if filled else quoted,
                   by=CODE, model=how.get("parser"), refs=[cause], detail=detail, **_on(p))
 
@@ -223,17 +231,21 @@ def late(p: dict, first_due: datetime, now: datetime) -> dict:
                   detail={"due_ms": ledger.ms(first_due)}, **_on(p))
 
 
-def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None) -> dict:
-    """跟进到点了没马上说。kind：window（不在允许的时段里，limit 是 (几点, 几点)）、quota（今天说满了，limit 是每天几条）。"""
+def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None, habit: dict | None = None) -> dict:
+    """跟进到点了没马上说。kind：window（不在允许的时段里，limit 是 (几点, 几点)）、quota（今天说满了，limit 是每天几条）。
+    habit：这个时段、条数是你的习惯定的（rules.py）；None 是默认的规矩。"""
     due = _local(p["due_ms"], now.tzinfo)
     at = f"{due:%H:%M}" if due.date() == now.date() else f"{due.month} 月 {due.day} 日 {due:%H:%M}"
+    rule = f"你的习惯「{habit['line']}」" if habit else None
     if kind == "window":
-        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按“只在 {limit[0]}–{limit[1]} 点说”的默认规矩"
+        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {limit[0]}–{limit[1]} 点说”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "hours": list(limit)}
     else:
-        chose, why = "留到下一个允许的时段再说", f"这条 {at} 就该说，今天已经说满 {limit} 条，按“每天最多说 {limit} 条”的默认规矩"
+        chose = "留到下一个允许的时段再说"
+        why = f"这条 {at} 就该说，今天已经说满 {limit} 条，按" + (rule or f"“每天最多说 {limit} 条”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "daily": limit}
-    return record(HELD, chose, SELF, why, by=CODE, message_id=message_id, t_ms=ledger.ms(now), detail=detail, **_on(p))
+    return record(HELD, chose, HABIT if habit else SELF, why, by=CODE, message_id=message_id, t_ms=ledger.ms(now),
+                  detail=detail, refs=[{"kind": HABIT_KIND, "id": habit["id"]}] if habit else [], **_on(p))
 
 
 def closed(p: dict, read: list[tuple[str, str]], model: str, prompt: str, t_ms: int) -> dict:
@@ -268,7 +280,8 @@ def decision_obj(r: dict) -> dict:
             "chose": p["chose"], "basis": p["basis"], "why": p["why"], "by": p["by"], "model": p["model"],
             "prompt": p["prompt"], "conversation_id": p["conversation_id"], "turn": p["turn"],
             "reminder_id": p["reminder_id"], "message_id": p["message_id"], "memo": ledger.memo_obj(p),
-            "check_id": p["check_id"], "memory_id": p.get("memory_id"), "refs": p["refs"], "detail": p["detail"], "count": 1}
+            "check_id": p["check_id"], "memory_id": p.get("memory_id"), "refs": p["refs"], "detail": p["detail"], "count": 1,
+            "corrections": []}
 
 
 def _quiet_obj(r: dict) -> dict:
@@ -279,7 +292,7 @@ def _quiet_obj(r: dict) -> dict:
             "why": f"每次都从你的资料里查了（一共用到 {r['used']} 条），没有你还不知道的新情况", "by": MODEL,
             "model": r["model"], "prompt": r["prompt"], "conversation_id": INBOX, "turn": None, "reminder_id": None,
             "message_id": None, "memo": None, "check_id": r["item_id"], "memory_id": None, "refs": [],
-            "detail": {"day": day.isoformat(), "looks": n}, "count": n}
+            "detail": {"day": day.isoformat(), "looks": n}, "count": n, "corrections": []}
 
 
 def listing(conn: Connection, *, limit: int = 50, before: int | None = None, mine: bool = False,
@@ -313,6 +326,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         f" AND r.device_id = %s AND r.erased_by IS NULL{sql} ORDER BY r.seq DESC LIMIT %s",
         [SOURCE, DECISION, SERVER, *args, limit + 1]).fetchall()
     out = [decision_obj(r) for r in rows]
+    corrections.attach(conn, out)
     if not (reminder_id or message_id or conversation_id):
         out += [_quiet_obj(r) for r in conn.execute(
             "SELECT * FROM (SELECT payload->>'item_id' AS item_id, (t_event AT TIME ZONE %s)::date AS day, max(seq) AS seq,"
@@ -326,7 +340,33 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
             " WHERE q.seq < %s ORDER BY q.seq DESC LIMIT %s",
             (when.local_zone(), SOURCE, AUDIT_CHECK, SERVER, before or (1 << 62), limit + 1))]
         out.sort(key=lambda d: d["seq"], reverse=True)
-    return {"decisions": out[:limit], "more": len(out) > limit}
+    now = datetime.now(when.zone(when.local_zone()))
+    start = week_start(now)
+    return {"decisions": out[:limit], "more": len(out) > limit,
+            "week": {"from_ms": ledger.ms(start), **week(conn, start, now + timedelta(seconds=1))}}
+
+
+# ───────────── 每周的数（learn.weekly、listing 的 week）─────────────
+
+# 它自己定的、分开数的几种（只数写了记录的；“没什么要说”是读的时候合成的，不算）
+COUNTED = (HEARD, FOLLOWUP, TIME, HELD, CLOSED, TOLD)
+COUNTED_LABEL = {HEARD: "听出来的提醒", FOLLOWUP: "跟进", TIME: "自己定的时间", HELD: "压住没说", CLOSED: "悄悄标完成",
+                 TOLD: "看清单后告诉你的"}
+
+
+def week_start(now: datetime) -> datetime:
+    """这一周的星期一 0 点（now 的时区）。"""
+    return (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def week(conn: Connection, start: datetime, end: datetime) -> dict:
+    """这段时间里它自己定了几处（依据 found、self，分开数），你改了几处（算数的更正，没撤销的）。"""
+    mine = {r["point"]: r["n"] for r in conn.execute(
+        "SELECT payload->>'point' AS point, count(*) AS n FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+        " AND erased_by IS NULL AND payload->>'basis' = ANY(%s) AND payload->>'point' = ANY(%s) AND t_event >= %s"
+        " AND t_event < %s GROUP BY 1", (SOURCE, DECISION, SERVER, list(MINE), list(COUNTED), start, end))}
+    mine = {k: mine.get(k, 0) for k in COUNTED}
+    return {"mine": mine, "mine_total": sum(mine.values()), "corrected": len(corrections.counted(conn, start, end))}
 
 
 # ───────────── 一轮回答的过程（GET /v1/conversations/{id}/turns/{turn} 的 explain）─────────────
@@ -345,8 +385,8 @@ def _due(iso: str) -> str:
 
 
 def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | None = None,
-            entries: dict[str, dict] | None = None) -> list[dict]:
-    """gateway.turn 的当前版本（和这一轮筛提醒、找跟进、记住的事的留底；entries：记忆的当前版本，编号 → 一条）
+            entries: dict[str, dict] | None = None, fixed: dict | None = None) -> list[dict]:
+    """gateway.turn 的当前版本（和这一轮筛提醒、找跟进、记住的事、认你改了什么的留底；entries：记忆的当前版本，编号 → 一条）
     → 给人看的几节：[{"title", "lines"}]。走到哪一步就写到哪一步（没走到的那一节没有）。不写密钥本身，只写种类和处数。"""
     out = []
     plan = r.get("plan")
@@ -403,7 +443,20 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
         out.append({"title": "提醒", "lines": lines})
     if check is not None or "memory" in r:
         out.append({"title": "记住", "lines": _kept(r, kept, entries or {})})
+    if fixed is not None:
+        out.append({"title": "改", "lines": _fixed(fixed)})
     return out
+
+
+def _fixed(f: dict) -> list[str]:
+    lines = [f"看了你是不是在改我之前定的：{BECAUSE_CORRECT[f['because']]}"]
+    if f["error"]:
+        return lines + ["没能检查（出错了），什么都没改"]
+    if not f["targets"]:
+        return lines + ["这个对话里没有还能改的提醒、记下的事，什么都没改"]
+    lines += [f"改了：{m['line']}" for m in f["made"]]
+    lines += [f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
+    return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]
 
 
 def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:

@@ -1,5 +1,5 @@
 """心跳（docs/秘书后台.md「主动」）：入口里一个定时器，每 30 分钟（整点、半点）一次，只在允许的时段里干活
-（默认 9–21 点，这台 Mac 的时区，.env 的 LOCAL_HELPER_PROACTIVE_HOURS）。每次做三件事：
+（默认 9–21 点，这台 Mac 的时区，.env 的 LOCAL_HELPER_PROACTIVE_HOURS；你有管这个的习惯就照习惯，rules.py）。每次做这几件事：
   a. 到点的推断跟进（followups.handle）。
   b. 检查系统是不是好的（health）：投影器报错或卡住、常驻任务没在跑、本地模型连不上超过 30 分钟、推送被 Apple 拒了。
      有问题就在“秘书”对话里发一条 job_failed，写清什么坏了、去哪看；同一个问题一天只说一次。分清“坏了”和“本来就没有
@@ -8,7 +8,9 @@
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
      → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份这次不看，发一条 job_failed。
-跟进和清单的消息合起来，每个本地日最多 3 条；超出的留在那里，到下一个允许的时段（第二天）再处理。
+  d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；星期一说上周的数。
+跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
+到下一个允许的时段（第二天）再处理。每周的数不占条数。
 决定记录（decisions.py）：清单的一条说了，和消息一起写一条（told，用到的资料）；没什么要说的不写（每次心跳都有），
 App 读的时候从 audit.check 按天、按项数出来。跟进压住没说的见 followups.py。
 local-helper secretary beat 让正在跑的入口马上跑一次（不看时段，名额照算）；每次心跳的结果写一条 audit.beat。
@@ -31,13 +33,14 @@ from pathlib import Path
 from .. import erase
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, ledger, memory, when
+from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
+               memory, rules, when)
 from .when import day_time
 
 log = logging.getLogger("local_helper.secretary")
 
 BEAT = 1800.0          # 每 30 分钟一次
-DAILY = 3              # 跟进和清单的消息，每个本地日最多几条
+DAILY = 3              # 跟进、清单、“以后都这样吗”的消息，每个本地日最多几条（默认；习惯能改，rules.py）
 SERVICES = ("local-helper.api", "local-helper.projector", "local-helper.screenpipe", "com.screenpipe.agent")
 MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
@@ -102,24 +105,38 @@ def hours(s) -> tuple[int, int]:
     return a, b
 
 
-def in_window(s, now: datetime) -> bool:
-    a, b = hours(s)
-    return a <= now.hour < b
+@dataclass
+class Limits:
+    """这一次心跳的时段和条数：（几点到几点，管着它的习惯），（每天几条，管着它的习惯）；没有习惯管着是默认的，习惯是 None。"""
+    window: tuple[int, int]
+    window_habit: dict | None
+    daily: int
+    daily_habit: dict | None
+
+
+def limits(app) -> Limits:
+    with app.pool.connection() as conn:
+        hs = memory.habits(conn)
+    return Limits(*rules.window(hs, hours(app.s)), *rules.daily(hs, DAILY))
+
+
+def in_window(window: tuple[int, int], now: datetime) -> bool:
+    return window[0] <= now.hour < window[1]
 
 
 def day_start(now: datetime) -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def left(app, now: datetime) -> int:
-    """今天（本地日）还能发几条跟进和清单的消息。按今天发出过的算，彻底删掉的也算（erase.py）：
-    删掉的行只剩种类和时间，看不出是哪一种主动消息，一律算进名额（宁可少发）。"""
+def left(app, now: datetime, daily: int) -> int:
+    """今天（本地日）还能发几条跟进、清单、“以后都这样吗”的消息（daily：每天几条）。按今天发出过的算，彻底删掉的也算
+    （erase.py）：删掉的行只剩种类和时间，看不出是哪一种主动消息，一律算进名额（宁可少发）。"""
     with app.pool.connection() as conn:
         used = conn.execute(
             "SELECT count(*) AS n FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-            " AND (erased_by IS NOT NULL OR payload->>'reason' IN ('followup', 'heartbeat')) AND t_event >= %s AND t_event < %s",
-            (SOURCE, PROACTIVE, SERVER, day_start(now), day_start(now) + timedelta(days=1))).fetchone()["n"]
-    return max(0, DAILY - used)
+            " AND (erased_by IS NOT NULL OR payload->>'reason' IN ('followup', 'heartbeat', 'learn')) AND t_event >= %s"
+            " AND t_event < %s", (SOURCE, PROACTIVE, SERVER, day_start(now), day_start(now) + timedelta(days=1))).fetchone()["n"]
+    return max(0, daily - used)
 
 
 # ───────────── 检查清单 ─────────────
@@ -220,12 +237,12 @@ def _audit(item: Item, now: datetime, rec: dict, t0: float) -> dict:
     return ledger.record(AUDIT_CHECK, f"{item.id}/{ledger.now_ms()}", rec, int(now.timestamp() * 1000))
 
 
-def checklist(app, now: datetime, out: dict) -> None:
+def checklist(app, now: datetime, out: dict, daily: int) -> None:
     """看到了该看的条目；out 里记：清单有几条（items）、看了几条（checked）、说了几条（told）。"""
     items = load_checklist(Path(app.s.checklist))
     out["items"] = len(items)
     for item in items:
-        if left(app, now) <= 0:
+        if left(app, now, daily) <= 0:
             return
         with app.pool.connection() as conn:
             last = last_checked(conn, item)
@@ -325,23 +342,27 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     心跳循环带着整个入口退出，launchd 重新拉起来。做完写一条 audit.beat（这一次的结果），返回它。
     时段外也读回记忆的两个文件（memory.sync）：你夜里改的，下一轮就用上。"""
     app.sync_memory()
-    if not force and not in_window(app.s, now):
+    lim = limits(app)
+    if not force and not in_window(lim.window, now):
         return None
     t0 = time.monotonic()
     out = {"trigger": "command" if force else "timer", "at": now.isoformat(),
+           "limits": {"hours": list(lim.window), "hours_habit": lim.window_habit and lim.window_habit["id"],
+                      "daily": lim.daily, "daily_habit": lim.daily_habit and lim.daily_habit["id"]},
            "followups": {"due": 0, "sent": 0, "done": 0, "skipped": 0, "errors": 0},
            "health": {"told": [], "known_today": [], "watching": []},
-           "checklist": {"items": 0, "checked": 0, "told": 0, "error": None}, "left": None, "took_ms": None}
+           "checklist": {"items": 0, "checked": 0, "told": 0, "error": None},
+           "learn": {"asked": 0, "sent": 0, "weekly": False}, "left": None, "took_ms": None}
 
     def followup() -> None:
         f = out["followups"]
         for rid in followups.due(app, now):
             f["due"] += 1
-            if left(app, now) <= 0:
-                followups.hold(app, rid, now, DAILY)  # 名额用完：留到下一个允许的时段（第一次压住时写一条决定记录）
+            if left(app, now, lim.daily) <= 0:     # 名额用完：留到下一个允许的时段（第一次压住时写一条决定记录）
+                followups.hold(app, rid, now, lim.daily, habit=lim.daily_habit)
                 continue
             try:
-                f[followups.handle(app, rid, now, window=hours(app.s))] += 1
+                f[followups.handle(app, rid, now, window=lim.window, window_habit=lim.window_habit)] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
                 f["errors"] += 1
@@ -359,22 +380,30 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
 
     def check_list() -> None:
         try:
-            checklist(app, now, out["checklist"])
+            checklist(app, now, out["checklist"], lim.daily)
         except ChecklistError as e:
             log.warning("检查清单写错了，这次没看")
             out["checklist"]["error"] = str(e)
             app.failed("checklist", f"检查清单{e}，这次整份没看。改好 {Path(app.s.checklist).name} 里这一行就行。")
 
+    def learning() -> None:
+        lr = out["learn"]
+        lr["weekly"] = learn.weekly(app, now)
+        if app.ctx.vision is not None:
+            lr["asked"] = learn.consider(app, now)
+        lr["sent"] = learn.send(app, now, lambda: left(app, now, lim.daily))
+
     for name, label, part, needs_model in (("followup", "处理到点的跟进", followup, True),
                                            ("health", "检查系统", health, False),
-                                           ("checklist", "看检查清单", check_list, True)):
+                                           ("checklist", "看检查清单", check_list, True),
+                                           ("learn", "学你改过的", learning, False)):
         if needs_model and app.ctx.vision is None:
             continue
         try:
             part()
         except Exception as e:  # noqa: BLE001 —— 告诉用户，接着做下一件
             app.job_error(name, label, e)
-    out.update(left=left(app, now), took_ms=round((time.monotonic() - t0) * 1000))
+    out.update(left=left(app, now, lim.daily), took_ms=round((time.monotonic() - t0) * 1000))
     app.write([ledger.record(AUDIT_BEAT, beat_id or f"timer-{ledger.now_ms()}", out, int(now.timestamp() * 1000))])
     f = out["followups"]
     log.info("心跳（%s）：跟进到点 %d 条、发了 %d 条、悄悄完成 %d 条；系统问题新说了 %d 个；清单看了 %d 条、说了 %d 条；"

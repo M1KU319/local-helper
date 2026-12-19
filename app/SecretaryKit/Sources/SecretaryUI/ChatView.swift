@@ -24,11 +24,12 @@ struct ChatView: View {
                     }
                     ForEach(messages) { m in
                         row(m)
-                        // 这一轮建的提醒、记下的事，放在这一轮下面（回答还没来时放在问题下面）。
+                        // 这一轮建的提醒、记下的事、改的，放在这一轮下面（回答还没来时放在问题下面）。
                         if let turn = m.turn, !m.proactive,
                            m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
                             TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
                             TurnMemory(key: TurnKey(conversationID: conversationID, turn: turn))
+                            TurnCorrections(key: TurnKey(conversationID: conversationID, turn: turn))
                         }
                     }
                     if let live {
@@ -182,7 +183,7 @@ struct AnswerCard: View {
 }
 
 /// 秘书主动发来的：带颜色的边，标着为什么发。提醒到点、跟进到点的那条连着提醒，可以直接标完成；
-/// 后台出了问题的是红色的。
+/// “以后都这样吗”下面是三个答法；后台出了问题的是红色的。
 struct ProactiveCard: View {
     @Environment(AppModel.self) private var model
     let message: Message
@@ -194,6 +195,8 @@ struct ProactiveCard: View {
         case "reminder": ("提醒到点了", "bell.badge.fill", .orange)
         case "followup": ("秘书来问一句", "sparkles", .indigo)
         case "heartbeat": ("秘书看了一下你的清单", "checklist", .teal)
+        case "learn": ("秘书想记下你的习惯", "lightbulb", .green)
+        case "weekly": ("上周我替你定的", "chart.bar", .indigo)
         case "job_failed": ("后台出了问题", "exclamationmark.triangle.fill", .red)
         default: ("秘书主动发来", "bell.badge.fill", .orange)
         }
@@ -210,6 +213,9 @@ struct ProactiveCard: View {
                 Text("\(Image(systemName: "waveform")) \(memo.label())")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+            if let learn = model.cache.learn(of: message) {
+                LearnAnswerView(learn: learn)
             }
             if let id = message.reminderID, model.cache.reminders[id]?.isHeard == true {
                 Text("\(Image(systemName: "ear")) 我听出来的：你没说“提醒我”")
@@ -241,7 +247,7 @@ struct ProactiveCard: View {
                     }
                 }
                 Spacer()
-                if message.reason != "job_failed" {
+                if !["job_failed", "learn", "weekly"].contains(message.reason) {
                     WhyButton { why = DecisionQuery(messageID: message.id) }
                 }
                 Text(Fmt.short(message.createdMs)).font(.caption2).foregroundStyle(.tertiary)
@@ -280,30 +286,32 @@ struct ProactiveCard: View {
 
 /// 一轮建的提醒，写在这一轮下面（一句话说了几个时刻的，几条都在）。云端的回答可能说得含糊，建没建以这里为准。
 /// 排法一样：第一行谁记的、什么时候（“已建提醒，明天 09:00 提醒你：”“秘书记下了，明天 09:00 来问你：”
-/// “已建重复提醒，每天 08:00：”），第二行是事情本身，重复的再写下一次。秘书自己记下的可以就地取消。
+/// “已建重复提醒，每天 08:00：”），第二行是事情本身，重复的再写下一次。秘书自己记下的可以就地取消（先问一句，可以写原因）。
 struct TurnReminders: View {
     @Environment(AppModel.self) private var model
     let key: TurnKey
     @State private var failure: String?
     @State private var why: DecisionQuery?
+    @State private var cancelling: Reminder?
 
     var body: some View {
         let reminders = model.cache.reminders(of: key)
         if !reminders.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(reminders) {
-                    ReminderNote(reminder: $0, cancel: cancel, why: { why = DecisionQuery(reminderID: $0.id) })
+                    ReminderNote(reminder: $0, cancel: { cancelling = $0 }, why: { why = DecisionQuery(reminderID: $0.id) })
                 }
             }
             .sheet(item: $why) { WhySheet(query: $0) }
+            .cancelReason($cancelling, cancel: cancel)
             .errorAlert($failure)
         }
     }
 
-    private func cancel(_ reminder: Reminder) {
+    private func cancel(_ reminder: Reminder, _ reason: String) {
         Task {
             do {
-                try await model.cancel(reminder)
+                try await model.cancel(reminder, reason: reason)
             } catch {
                 failure = SecretaryError.message(error)
             }

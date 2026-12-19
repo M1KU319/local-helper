@@ -15,6 +15,10 @@
   decisions.py  替你定的事：每定一处写一条决定记录（chat.decision）；一轮回答的过程写成给人看的几行
   memory.py   记住的事：关于你（chat.fact）、你的习惯（chat.habit）；两个文件的读回和重写、撤销、提示词里的习惯
   remember.py 一轮里从你说的话里记：定查什么判断要记，另摘一次，写成记忆和决定记录，给云端的本机备注
+  rules.py    程序认得的习惯：没说几点的提醒定在几点、主动消息的时段、每天几条
+  corrections.py  你改了它定的东西：更正记录（chat.correction），挂到那条决定上；“改了”的撤销
+  correct.py  一轮里认你是不是在改它定的（“刚才那个提醒不用了”）：定查什么判断，另问一次，照着改
+  learn.py    改过以后问一句“以后都这样吗”；每周一的那个数
 
 这里只放几个常量，别处（投影器 projections/chat.py）引用它不会带进别的模块。
 """
@@ -26,9 +30,12 @@ CONVERSATION, MESSAGE, PROACTIVE, REMINDER, PUSH_SENT = (
 DECISION = "chat.decision"
 # 记住的事（memory.py）：同步给 App（只同步在对话里说过的那些）；字段名避开检索收的那些（text、summary、name……）
 FACT, HABIT = "chat.fact", "chat.habit"
+# 你改了它定的东西（corrections.py）、问你“以后都这样吗”（learn.py）：在对话里改的、问你的同步给 App；字段名同上避开
+CORRECTION, LEARN = "chat.correction", "chat.learn"
 # 主动这部分的留底（模型做出、会让你看到东西的决定）：不进同步；字段名避开检索投影器收的那些（text、summary、title……）
 AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT, AUDIT_MEMO, AUDIT_REMEMBER = (
     "audit.asked", "audit.inferred", "audit.followup", "audit.check", "audit.beat", "audit.memo", "audit.remember")
+AUDIT_CORRECT, AUDIT_LEARN, AUDIT_WEEKLY = "audit.correct", "audit.learn", "audit.weekly"
 VOICE_MEMO = "voice.memo"            # 口述备忘（手机传来的）：转成文字以后筛提醒（memos.py）
 SERVER = "dev_secretary"             # 入口自己写的记录记在它名下（sql/009 建）
 GATEWAY = "dev_gateway"              # 秘书网关写 gateway.turn 用的设备（gateway.DEVICE，sql/008 建）

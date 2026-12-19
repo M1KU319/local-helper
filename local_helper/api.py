@@ -17,11 +17,12 @@
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
-  GET  /v1/memory/facts  /v1/memory/habits   秘书记住的事：关于你（可以带 q 只要含这些词的）、你的习惯；在用的，真名
+  GET  /v1/memory/facts  /v1/memory/habits   秘书记住的事：关于你（可以带 q 只要含这些词的）、你的习惯；在用的，真名；
+                                    读以前先读回两个文件（memory.sync，不填 values）
 秘书网关（只在本机用，见 docs/秘书网关.md）：
   POST /v1/gateway/ask              问一句（需要 chat 权限：会把换了代号的问题和资料发给云端）：一行一个 JSON 事件，
                                     边生成边传回（gateway.py）；事件和 docs/秘书接口.md 第 3.3 节的 stage、delta、done、error
-                                    一样，只是没有入口加的 n。同一个对话一次只答一句，后来的排队。
+                                    一样，只是没有入口加的 n。同一个对话一次只答一句，后来的排队。用记忆以前先读回两个文件。
                                     App 的对话（8091 的入口管轮次）回 409
   GET  /v1/gateway/turns            留底（需要 read 权限）：每一轮发给云端的全文、代号对照、回答、用时
 
@@ -401,6 +402,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
         def lines():
             with lock:
+                read_back()
                 with pool.connection() as conn:
                     turn = gateway.next_turn(conn, conversation)
                 try:
@@ -413,14 +415,20 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
         return StreamingResponse(lines(), media_type="application/x-ndjson")
 
+    def read_back() -> None:
+        """用记忆以前读回两个文件（和入口同一个函数、同一把锁，memory.sync）：你刚在 Obsidian 里改的马上用上。只读回，不填 values。"""
+        memory.sync(memory.Files(pool, ctx.blobs, settings.max_batch_bytes, Path(settings.about_me), Path(settings.habits)))
+
     @app.get("/v1/memory/facts")
     def get_facts(q: str | None = None, _c: Caller = Depends(need("read"))):
+        read_back()
         with pool.connection() as conn:
             return {"facts": [memory.local_obj(e) for e in memory.find_facts(conn, q)],
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/memory/habits")
     def get_habits(_c: Caller = Depends(need("read"))):
+        read_back()
         with pool.connection() as conn:
             return {"habits": [memory.local_obj(e) for e in memory.habits(conn)],
                     "freshness": query.freshness(conn, [SECRETARY])}

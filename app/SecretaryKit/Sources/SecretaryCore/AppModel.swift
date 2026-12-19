@@ -474,8 +474,10 @@ public final class AppModel {
         try await patch(reminder, .due(untilMs))
     }
 
-    public func cancel(_ reminder: Reminder) async throws {
-        try await patch(reminder, .cancelled)
+    /// 取消；原因可以不写（写了，Mac 上记在“你改了”里，秘书靠它学）。
+    public func cancel(_ reminder: Reminder, reason: String? = nil) async throws {
+        let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await patch(reminder, .cancelled(reason: reason?.isEmpty == false ? reason : nil))
     }
 
     /// 重复的提醒跳过下一次（这次提前做了）。
@@ -493,6 +495,32 @@ public final class AppModel {
             cache.eraseMemory(entry.id)
             saveCache()
             throw SecretaryError.erased("这一条")
+        }
+    }
+
+    /// 撤销在对话里让它改的（“改了：…”旁边的按钮）：改回原来的。改回来的提醒、记下的事从同步来。
+    public func undo(_ correction: Correction) async throws {
+        do {
+            let updated = try await client.undo(correction: correction.id)
+            cache.corrections[updated.id] = updated
+            saveCache()
+        } catch SecretaryError.api(410, "erased", _, _) {
+            cache.eraseCorrection(correction.id)
+            saveCache()
+            throw SecretaryError.erased("这一处改动")
+        }
+    }
+
+    /// 答“以后都这样吗”。记下的习惯只在 Mac 的“我的习惯”文件里（不在哪个对话里说过，不进同步）。
+    public func answer(_ learn: Learn, _ answer: LearnAnswer) async throws {
+        do {
+            let updated = try await client.answer(learn: learn.id, answer)
+            cache.learns[updated.id] = updated
+            saveCache()
+        } catch SecretaryError.api(410, "erased", _, _) {
+            cache.eraseLearn(learn.id)
+            saveCache()
+            throw SecretaryError.erased("这一次问")
         }
     }
 

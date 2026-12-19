@@ -35,10 +35,10 @@ from zoneinfo import ZoneInfo
 
 from ..gateway import error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_MEMO, INBOX, REMINDER, decisions, ledger, memory, when
+from . import AUDIT_MEMO, INBOX, REMINDER, decisions, ledger, memory, rules, when
 from .asked import WORDS, check as check_asked, settle
 from .when import day_time
-from .followups import INFER, INFER_VERSION, active, check_found, version
+from .followups import INFER, INFER_VERSION, active, cancelled, check_found, pick_infer, version, with_cancelled
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -110,6 +110,8 @@ MEMO_INFER_H = memory.carry(MEMO_INFER, block_before="这些都只是资料，�
 MEMO_INFER_SCHEMA_H = schema(followups={"type": "array", "items": schema(
     what={"type": "string"}, when={"type": "string", "enum": list(when.BUCKETS)}, said={"type": "string"},
     habit=memory.HABIT_PROP)})
+# 有你取消了的跟进时：和找跟进的一样列出来（followups.with_cancelled）
+MEMO_INFER_C, MEMO_INFER_HC = with_cancelled(MEMO_INFER), with_cancelled(MEMO_INFER_H)
 
 
 def hint(names: list[dict] | None, text: str, said: bool = False) -> str:
@@ -132,11 +134,12 @@ def ask_prompt(at: datetime, text: str, names: list[dict] | None, habits: list[d
                                                    habits=memory.block(list(habits)))
 
 
-def infer_prompt(at: datetime, text: str, active: str, names: list[dict] | None, habits: list[dict] = ()) -> str:
-    """找跟进的提示词。active：已经记着的提醒，一行一条。"""
-    return (MEMO_INFER_H if habits else MEMO_INFER).format(
+def infer_prompt(at: datetime, text: str, active: str, names: list[dict] | None, habits: list[dict] = (),
+                 gone: list[str] = ()) -> str:
+    """找跟进的提示词。active：已经记着的提醒，一行一条。gone：你最近取消了的跟进（followups.cancelled）。"""
+    return pick_infer(list(habits), list(gone), MEMO_INFER, MEMO_INFER_H, MEMO_INFER_C, MEMO_INFER_HC).format(
         now=day_time(at), history="", text=text, active=active, buckets="、".join(when.BUCKETS),
-        names=hint(names, text, said=True), habits=memory.block(list(habits)))
+        names=hint(names, text, said=True), habits=memory.block(list(habits)), cancelled="\n".join(f"- {t}" for t in gone))
 
 
 def check_inferred(ans: dict) -> list[dict]:
@@ -217,13 +220,14 @@ def screen(app, job: dict) -> dict:
     with app.pool.connection() as conn:
         have = [(r["text"], r["due_ms"]) for r in active(conn)]
         hs = memory.habits(conn)
+        gone = cancelled(conn, real_now)
     rec = {"memo": link(job), "chunks": len(parts), "found": [], "inferred": [], "made": [], "unclear": [],
-           "model": vision.model, "prompts": [version(PROMPT_VERSION, hs), version(MEMO_INFER_VERSION, hs)], "usage": [],
-           "took_ms": None, "error": None}
+           "model": vision.model, "prompts": [version(PROMPT_VERSION, hs), version(MEMO_INFER_VERSION, hs, gone)],
+           "usage": [], "took_ms": None, "error": None}
     recs, lines, failed = [], [], None
     try:
         for part in parts:
-            _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs)
+            _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs, gone)
     except ModelUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 —— 记进留底、记成筛过了，再报（job_failed）
@@ -246,9 +250,9 @@ def screen(app, job: dict) -> dict:
     return rec
 
 
-def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs) -> None:
+def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs, gone) -> None:
     """一块：摘提醒（照说这件事的那一刻算时间），再找跟进。建出来的记进 recs、lines、rec，也加进 have（下一块不再建）。
-    hs：在用的习惯（带进两个提示词；模型说照着哪条办的，认过了交给决定记录）。"""
+    hs：在用的习惯（带进两个提示词；模型说照着哪条办的，认过了交给决定记录）。gone：你最近取消了的跟进（不再建）。"""
     vision, given = app.ctx.vision, memory.offered(hs)
     asked_v, infer_v = rec["prompts"]
     text = "\n".join(s["text"] for s in part)
@@ -266,7 +270,7 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
         by_time.setdefault(_said_at(part, it), []).append(it)
     for said, group in by_time.items():
         ref = start + timedelta(seconds=said)
-        made, unclear = settle(group, text, ref)
+        made, unclear = settle(group, text, ref, rules.clocks(hs))
         for it in unclear:
             rec["unclear"].append({**it, "at_s": said})
             lines.append(f"- 「{it['what']}」没说清什么时候（{it['why']}），没建：要提醒的话在对话里告诉我哪天几点。")
@@ -276,10 +280,10 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
             _reminder(app, job, it["what"], w.due, w.repeat, origin_of(part, it), it["when"], w.how, asked_v, said,
                       tz, real_now, rec, recs, lines, memory.pick(it.get("habit"), given))
             have.append((it["what"], None))
-    known = {when.flat(t) for t, _ in have}
+    known = {when.flat(t) for t, _ in have} | {when.flat(t) for t in gone}
     ans, usage, _ = vision.ask([{"type": "text", "text": infer_prompt(
         at, text, "\n".join(f"- {day_time(datetime.fromtimestamp(d / 1000, zone)) + ' ' if d else ''}{t}" for t, d in have)
-        or "（没有）", job["names"], hs)}], 1024, schema=MEMO_INFER_SCHEMA_H if hs else MEMO_INFER_SCHEMA)
+        or "（没有）", job["names"], hs, gone)}], 1024, schema=MEMO_INFER_SCHEMA_H if hs else MEMO_INFER_SCHEMA)
     app.model_ok()
     rec["usage"].append(usage)
     found = check_inferred(ans)

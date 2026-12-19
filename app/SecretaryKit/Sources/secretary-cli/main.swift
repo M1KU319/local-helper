@@ -20,9 +20,11 @@ let usage = """
       turn 对话编号 轮次                  这一轮的留底：答的过程、发给云端的原文、代号对照
       decisions [--mine] [--reminder 编号 | --message 编号 | --conversation 编号 [--turn 轮次]] [--before seq] [--limit 条]
                                           秘书替你定的事，新的在前，一条一行
-      reminder 提醒编号 done|cancel|due 毫秒
-                                          标完成、取消、推迟到某个时刻
+      reminder 提醒编号 done|cancel [原因…]|due 毫秒
+                                          标完成、取消（可以带原因）、推迟到某个时刻
       undo 编号                           撤销秘书记下的一件事（f12、h3；不是彻底删除）
+      unfix 编号                          撤销在对话里让它改的（改回原来的）
+      learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
 
       --state   默认 ~/Library/Application Support/SecretaryCLI/state.json
@@ -107,9 +109,16 @@ func item(_ item: SyncItem) -> String {
         "\(s) reminder \(r.id) \(r.status.rawValue) 到点 \(r.dueMs)" + (r.repeats.map { "（\($0.text)）" } ?? "") + "：\(r.text)"
     case .memory(let s, let e):
         "\(s) memory \(e.id) \(e.status.rawValue)" + (e.turn.map { " 第\($0)轮" } ?? "") + "（\(e.label)）：\(e.line)"
+            + (e.rule.map { "（\($0)）" } ?? "")
+    case .correction(let s, let k):
+        "\(s) correction \(k.id) \(k.status.rawValue) \(k.conversationID)/\(k.turn)：\(k.line)"
+            + (k.reason.map { "（原因：\($0)）" } ?? "")
+    case .learn(let s, let l):
+        "\(s) learn \(l.id) \(l.status.rawValue) 消息 \(l.messageID ?? "—")：\(l.line)" + (l.habitID.map { " → \($0)" } ?? "")
     case .erased(let s, let e):
         "\(s) erased 对话 \(e.conversations) 消息 \(e.messages.count) 条 提醒 \(e.reminders) 轮次 \(e.turns.map(\.id))"
-            + (e.memory.isEmpty ? "" : " 记下的事 \(e.memory)")
+            + (e.memory.isEmpty ? "" : " 记下的事 \(e.memory)") + (e.corrections.isEmpty ? "" : " 改动 \(e.corrections)")
+            + (e.learns.isEmpty ? "" : " 问过的 \(e.learns)")
     case .unknown(let s, let type): "\(s) \(type)（不认识，跳过）"
     }
 }
@@ -179,15 +188,17 @@ do {
                                   messageID: option("--message"), conversationID: option("--conversation"),
                                   turn: option("--turn").map { Int($0)! })
         let page = try await client.decisions(query)
+        print("这一周：它自己定了 \(page.week.mineTotal) 处，你改了 \(page.week.corrected) 处")
         for d in page.decisions {
             print("\(d.seq) \(d.point) [\(d.basis.label)\(d.count > 1 ? " ×\(d.count)" : "")] \(d.chose) —— \(d.why)")
+            for k in d.corrections { print("    \(k.line)") }
         }
         if page.more { print("（还有更早的：--before \(page.decisions.last!.seq)）") }
     case "reminder":
         guard args.count >= 2 else { fail(usage) }
         let patch: ReminderPatch = switch args[1] {
         case "done": .done
-        case "cancel": .cancelled
+        case "cancel": .cancelled(reason: args.count > 2 ? args[2...].joined(separator: " ") : nil)
         case "due": .due(Int(args[2])!)
         default: fail(usage)
         }
@@ -197,6 +208,20 @@ do {
         guard args.count == 1 else { fail(usage) }
         let e = try await client.undo(memory: args[0])
         print("\(e.id) \(e.status.rawValue)（\(e.label)）：\(e.line)")
+    case "unfix":
+        guard args.count == 1 else { fail(usage) }
+        let k = try await client.undo(correction: args[0])
+        print("\(k.id) \(k.status.rawValue)：\(k.line)")
+    case "learn":
+        guard args.count >= 2 else { fail(usage) }
+        let answer: LearnAnswer = switch args[1] {
+        case "yes": .yes
+        case "no": .no
+        case "edit" where args.count > 2: .edit(args[2...].joined(separator: " "))
+        default: fail(usage)
+        }
+        let l = try await client.answer(learn: args[0], answer)
+        print("\(l.id) \(l.status.rawValue)：\(l.line)" + (l.habitID.map { " → \($0)" } ?? ""))
     case "forget":
         try await client.forget()
         print("删掉了 \(statePath.path)")

@@ -27,7 +27,7 @@ from datetime import datetime
 
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, REMINDER, decisions, ledger, memory, when
+from . import AUDIT_ASKED, REMINDER, decisions, ledger, memory, rules, when
 from .when import day_time
 
 PROMPT_VERSION = "asked-3"
@@ -75,9 +75,10 @@ def check(ans: dict) -> list[dict]:
             for x in items]
 
 
-def judge(it: dict, text: str, now: datetime) -> tuple[list[when.When], str | None]:
+def judge(it: dict, text: str, now: datetime, clocks: dict | None = None) -> tuple[list[when.When], str | None]:
     """摘出的一件 → （算好的几个时刻和规则，没说清的原因）。时间的几样都要是消息里的原话。
-    when 里有几个时刻（「早晚8点」「早上7点和晚上10点」）就算出几个，一个算不出就都不算。"""
+    when 里有几个时刻（「早晚8点」「早上7点和晚上10点」）就算出几个，一个算不出就都不算。
+    clocks：管着默认钟点的习惯（rules.clocks：没说几点的、只说了上午下午晚上的定在几点）。"""
     if any(not when.verbatim(it[k], text) for k in ("when", "repeat", "until") if it[k]):
         return [], "摘出的时间不是消息里的原话"
     if not it["repeat"] and it["when"] is None:
@@ -85,18 +86,19 @@ def judge(it: dict, text: str, now: datetime) -> tuple[list[when.When], str | No
     out = []
     for at in when.split_times(it["when"]) if it["when"] else [None]:
         if it["repeat"]:
-            w = when.repeating(it["repeat"], at, it["until"], now)
+            w = when.repeating(it["repeat"], at, it["until"], now, clocks)
         else:
-            w = when.parse(at, now)
+            w = when.parse(at, now, clocks)
             if w.how.get("repeat"):                   # 模型把「每天早上8点」整个写进了 when
-                w = when.repeating(at, None, it["until"], now)
+                w = when.repeating(at, None, it["until"], now, clocks)
         if w.due is None:
             return [], w.how["why"]
         out.append(w)
     return out, None
 
 
-def settle(items: list[dict], text: str, now: datetime) -> tuple[list[tuple[dict, when.When]], list[dict]]:
+def settle(items: list[dict], text: str, now: datetime,
+           clocks: dict | None = None) -> tuple[list[tuple[dict, when.When]], list[dict]]:
     """摘出的几件 → （要建的：[(那一件, 一个时刻)]，没说清的：[{那一件, why}]）。
     同一件事（what 一样）在几件里、或一件里有几个时刻：都算得出才建，有一个算不出就这件事一个都不建，
     免得只留下一个时刻（「每天早晚8点」只剩晚上那次）。"""
@@ -105,7 +107,7 @@ def settle(items: list[dict], text: str, now: datetime) -> tuple[list[tuple[dict
         groups.setdefault(when.flat(it["what"]), []).append(it)
     made, unclear = [], []
     for group in groups.values():
-        judged = [(it, *judge(it, text, now)) for it in group]
+        judged = [(it, *judge(it, text, now, clocks)) for it in group]
         bad = next(((it, why) for it, _, why in judged if why), None)
         if bad:
             unclear.append({**bad[0], "why": bad[1], "times": len(group)})
@@ -180,7 +182,7 @@ class Screen:
                 rec["found"] = [{**it, "habit": x.get("habit")} for it, x in zip(rec["found"], ans["reminders"])]
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             rec["error"], failed = error_text(e), e
-        made, unclear = settle(rec["found"] or [], self.text, now)
+        made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs))
         for it in unclear:
             why = it["why"]
             rec["unclear"].append(it)

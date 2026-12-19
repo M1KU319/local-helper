@@ -128,7 +128,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记住了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
-    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-1")
+    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-2")
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]
@@ -147,8 +147,9 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert e.value.status == 404
 
 
-def test_conflict_replaces_and_repeat_adds_nothing(lh, env):
-    """冲突的（住在伦敦 → 搬到曼城）：旧的标成被换掉（留着），建新的；意思一样的：不新建，备注说以前就记着。
+def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
+    """冲突的（住在伦敦 → 搬到曼城）：旧的标成被换掉（留着），建新的；意思一样的：不新建，加一版（来源换成这一句），
+    备注说以前就记着。
     撤销新的那条：旧的回到在用。"""
     c = lh.client()
     about = Path(lh.settings.about_me)
@@ -161,10 +162,11 @@ def test_conflict_replaces_and_repeat_adds_nothing(lh, env):
     assert found(json.dumps(lh.cloud.bodies[-1], ensure_ascii=False), "换掉了以前记的「住在", r"(伦敦|<地点\d+>)")
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=2)["decisions"] if d["point"] == "remember"]
     assert d["chose"] == "记住了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
-    # 一样的话再说两遍（原话一样；换了说法、模型说是同一条）：都不新建
+    # 一样的话再说两遍（原话一样；换了说法、模型说是同一条）：都不新建，各加一版，来源是最新那句
     say(lh, c, "我住在曼城", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
     say(lh, c, "我现在是曼城人", [fact("现居曼城", "住处和联系方式", ("曼城", "地点"), same="f2")], conv)
-    assert set(heads(env)) == {"f1", "f2"} and versions(env, "f2") == 1
+    assert set(heads(env)) == {"f1", "f2"} and versions(env, "f2") == 3
+    assert (heads(env)["f2"]["origin"]["turn"], heads(env)["f2"]["said_in"]["turn"]) == (4, 4)
     assert explain(c, conv, 4)["记住"][1] == "以前就记着：关于你：住在曼城"
     assert found(json.dumps(lh.cloud.bodies[-1], ensure_ascii=False), "这件事以前就记着（关于你）")
     # 撤销曼城：伦敦回来
@@ -303,11 +305,11 @@ def test_without_habits_the_local_prompts_are_unchanged(lh, env):
     lh.wait(lambda: lh.local.asked(INFERRED))
     for p in lh.local.asked(ASKED) + lh.local.asked(INFERRED):
         assert "习惯" not in p and "habit" not in p
-    Path(lh.settings.habits).write_text("- 提醒都提前一天\n")
+    Path(lh.settings.habits).write_text("- 邮件都用英文回\n")
     ask(lh, c, "后天上午 9 点提醒我交报告")
     lh.wait(lambda: len(lh.local.asked(INFERRED)) == 2)
     for p in (lh.local.asked(ASKED)[-1], lh.local.asked(INFERRED)[-1]):
-        assert "他定下的习惯（他要你以后都照着办的做法；编号：一句）：\n<<<\nh1：提醒都提前一天\n>>>\n" in p
+        assert "他定下的习惯（他要你以后都照着办的做法；编号：一句）：\n<<<\nh1：邮件都用英文回\n>>>\n" in p
         assert memory.HABIT_ITEM in p
 
 
@@ -350,7 +352,7 @@ def test_erasing_a_conversation_takes_only_what_came_from_there(lh, env):
     a, _ = say(lh, c, "我妈叫王芳", [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物"))])
     b, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
     about.write_text(about.read_text().replace("- 妈妈叫王芳 ^f1", "- 妈妈叫王芳，住在曼城 ^f1"))
-    say(lh, c, "以后提醒都提前一天", [habit("提醒都提前一天")], a)
+    say(lh, c, "以后邮件都用英文回", [habit("邮件都用英文回")], a)
     assert heads(env)["f1"]["origin"]["by"] == "edited"
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
@@ -413,15 +415,15 @@ def test_erase_one_entry_by_id(lh, env):
 def test_memory_tools(lh, env):
     """about_me（可以带词）、my_habits：本机用，真名；只给在用的。"""
     c = lh.client()
-    say(lh, c, "记住：我妈叫王芳，我对花生过敏，以后提醒都提前一天",
-        [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), fact("对花生过敏", "健康"), habit("提醒都提前一天")])
+    say(lh, c, "记住：我妈叫王芳，我对花生过敏，以后邮件都用英文回",
+        [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), fact("对花生过敏", "健康"), habit("邮件都用英文回")])
     c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
     _, (facts, some, habits) = call_tools(env, [("about_me", {}), ("about_me", {"q": "王芳 猫"}), ("my_habits", {})])
     facts, some, habits = (json.loads(r.content[0].text) for r in (facts, some, habits))
     assert [(f["id"], f["line"], f["section"], f["origin"], f["values_filled"]) for f in facts["facts"]] == [
         ("f1", "妈妈叫王芳", "家人和朋友", "你说的", True)]
     assert [f["id"] for f in some["facts"]] == ["f1"] and facts["freshness"]
-    assert [(h["id"], h["line"], h["origin"]) for h in habits["habits"]] == [("h1", "提醒都提前一天", "你说的")]
+    assert [(h["id"], h["line"], h["origin"]) for h in habits["habits"]] == [("h1", "邮件都用英文回", "你说的")]
     assert "section" not in habits["habits"][0]
 
 

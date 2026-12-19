@@ -237,6 +237,7 @@ final class MockGateway: @unchecked Sendable {
             var reminder: [String: Any] = ["id": parts[2], "conversation_id": "c1", "text": "打电话", "due_ms": 100,
                                            "tz": "Europe/London", "status": "active", "created_ms": 1, "fired_ms": 50]
             if let status = body["status"] { reminder["status"] = status }
+            if let reason = body["reason"] as? String { reminder["text"] = "打电话（\(reason)）" }
             if let due = body["due_ms"] { reminder["due_ms"] = due; reminder["fired_ms"] = NSNull() }
             if body["skip"] as? String == "next" {
                 reminder["repeat"] = ["text": "每天 08:00", "rule": "DTSTART:20261209T080000\nRRULE:FREQ=DAILY", "until_ms": NSNull()]
@@ -250,6 +251,16 @@ final class MockGateway: @unchecked Sendable {
                                                  "status": body["status"] ?? "active", "replaced_by": NSNull(),
                                                  "removed_by": "undo", "origin": "said", "conversation_id": "c1", "turn": 1,
                                                  "created_ms": 1, "changed_ms": nowMs]]]
+        case ("PATCH", _) where parts.count == 3 && parts[1] == "corrections":
+            guard parts[2] != "k409" else { return [["status": 409], ["error": "changed", "detail": "改完以后这一条又被改过了，没有撤销"]] }
+            return [["status": 200], ["correction": ["id": parts[2], "action": "cancel", "line": "取消了提醒「打电话」（明天 09:00）",
+                                                     "status": body["status"] ?? "done", "reason": NSNull(),
+                                                     "conversation_id": "c1", "turn": 2, "created_ms": 1, "changed_ms": nowMs]]]
+        case ("PATCH", _) where parts.count == 3 && parts[1] == "learn":
+            let edited = body["answer"] as? String == "edit"
+            return [["status": 200], ["learn": ["id": parts[2], "line": edited ? body["line"]! : "邮件都用英文回",
+                                                "status": edited ? "edited" : body["answer"]!, "habit_id": "h4",
+                                                "message_id": "p1", "created_ms": 1, "changed_ms": nowMs]]]
         case ("GET", _) where parts.count == 6 && parts[5] == "events":
             let after = body["after"] as? Int ?? -1
             return [["status": 200]] + Self.events.filter { ($0["n"] as? Int).map { $0 > after } ?? false }
@@ -267,7 +278,9 @@ final class MockGateway: @unchecked Sendable {
                 "basis": "said", "why": "你说“下周三下午”", "by": "code", "model": NSNull(), "prompt": NSNull(),
                 "conversation_id": "c1", "turn": 1, "reminder_id": body["reminder_id"] ?? NSNull(), "message_id": NSNull(),
                 "memo": NSNull(), "check_id": NSNull(), "refs": [[String: Any]](), "detail": [String: Any](), "count": 1,
-            ]], "more": false, "freshness": [String: Any]()]]
+                "corrections": [[String: Any]](),
+            ]], "more": false, "week": ["from_ms": 1, "mine": [String: Any](), "mine_total": 0, "corrected": 0],
+                "freshness": [String: Any]()]]
         default:
             return error(404, "not_found", "没有这个接口。")
         }

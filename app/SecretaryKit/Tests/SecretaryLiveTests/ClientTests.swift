@@ -115,6 +115,11 @@ struct ClientTests {
         #expect(decisions.decisions.map(\.reminderID) == ["r1"] && decisions.decisions[0].basis == .said && !decisions.more)
 
         #expect(try await c.update(reminder: "r1", .done).status == .done)
+        let cancelled = try await c.update(reminder: "r1", .cancelled(reason: "已经打过了"))
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "cancelled", "reason": "已经打过了"])
+        #expect(cancelled.status == .cancelled && cancelled.text == "打电话（已经打过了）")
+        _ = try await c.update(reminder: "r1", .cancelled(reason: nil))
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "cancelled"])
         let later = try await c.update(reminder: "r1", .due(500))
         #expect(later.dueMs == 500 && later.firedMs == nil)
         let skipped = try await c.update(reminder: "r1", .skipNext)
@@ -128,6 +133,21 @@ struct ClientTests {
         await #expect(throws: SecretaryError.api(status: 404, code: "not_found", detail: "没有这一条", turn: nil)) {
             try await c.undo(memory: "f404")
         }
+
+        let unfixed = try await c.undo(correction: "k1")
+        #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/corrections/k1")
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "undone"])
+        #expect(unfixed.status == .undone && unfixed.turn == 2 && unfixed.line == "取消了提醒「打电话」（明天 09:00）")
+        await #expect(throws: SecretaryError.api(status: 409, code: "changed", detail: "改完以后这一条又被改过了，没有撤销", turn: nil)) {
+            try await c.undo(correction: "k409")
+        }
+        let yes = try await c.answer(learn: "l1", .yes)
+        #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/learn/l1")
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["answer": "yes"])
+        #expect(yes.status == .yes && yes.habitID == "h4" && yes.answerText == "记下了（你的习惯）：邮件都用英文回")
+        let edited = try await c.answer(learn: "l1", .edit("工作邮件都用英文回"))
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["answer": "edit", "line": "工作邮件都用英文回"])
+        #expect(edited.status == .edited && edited.line == "工作邮件都用英文回")
 
         try await c.registerPush(token: "abcd", env: "sandbox")
         let id = try #require(try store.load()).credentials.deviceID

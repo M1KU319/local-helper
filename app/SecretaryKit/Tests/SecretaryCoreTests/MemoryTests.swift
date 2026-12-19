@@ -24,7 +24,7 @@ struct MemoryTests {
         #expect(c.memory["f12"]?.status == .active)
         c.apply(.memory(seq: 41, removed))
         #expect(c.memory["f12"]?.statusText == "已撤销")
-        let habit = MemoryEntry(id: "h3", kind: .habit, line: "提醒都提前一天", conversationID: "c1", turn: 2, createdMs: 6)
+        let habit = MemoryEntry(id: "h3", kind: .habit, line: "邮件都用英文回", conversationID: "c1", turn: 2, createdMs: 6)
         c.apply(.memory(seq: 42, habit))
         #expect(c.memory(of: TurnKey(conversationID: "c1", turn: 2)).map(\.id) == ["f12", "h3"])
         #expect(c.memory(of: TurnKey(conversationID: "c1", turn: 1)).isEmpty)
@@ -41,7 +41,7 @@ struct MemoryTests {
             {"id":"d1","seq":9,"created_ms":1,"point":"remember","chose":"记住了（关于你）：妈妈叫王芳","basis":"said",
              "why":"你 14:20 说的那句话里告诉我的","by":"model","model":null,"prompt":"remember-1","conversation_id":"c1",
              "turn":2,"reminder_id":null,"message_id":null,"memo":null,"check_id":null,"memory_id":"f12","refs":[],
-             "detail":{},"count":1}
+             "detail":{},"count":1,"corrections":[]}
             """#.utf8))
         #expect(d.memoryID == "f12" && d.basis == .said)
     }
@@ -58,7 +58,7 @@ struct MemoryTests {
         let (m, fake) = try model()
         try await m.syncOnce(wait: 0)
         let demo = m.cache.memory(of: TurnKey(conversationID: FakeDemo.trip, turn: 1))
-        #expect(demo.map(\.line) == ["出门的提醒都提前 50 分钟"] && demo[0].kind == .habit)
+        #expect(demo.map(\.line) == ["邮件都用英文回"] && demo[0].kind == .habit)
 
         m.send("记住，我妈叫王芳", in: "c-mom")
         await eventually { m.live["c-mom"] == nil }

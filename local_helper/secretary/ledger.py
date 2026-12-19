@@ -17,10 +17,13 @@ from .. import ingest
 from ..blobstore import BlobStore
 from ..ingest import ERASE
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import CONVERSATION, FACT, GATEWAY, HABIT, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, VOICE_MEMO
+from . import (CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL,
+               VOICE_MEMO)
+from .rules import describe
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
+# 更正记录（corrections.py）只同步在对话里改的（App 在那一轮下面显示“改了”）；问“以后都这样吗”（learn.py）都同步
 ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
 SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
 
@@ -96,7 +99,8 @@ def message_obj(r: dict) -> dict:
                 "turn": p["turn"], "reason": None, "reminder_id": None}
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "role": "assistant",
             "proactive": True, "text": p["text"], "created_ms": ms(r["t_event"]), "device_id": None, "turn": None,
-            "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p)}
+            "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p),
+            "learn_id": p.get("learn_id")}
 
 
 def memo_obj(p: dict) -> dict | None:
@@ -150,7 +154,20 @@ def memory_obj(e: dict) -> dict:
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "status": e["status"],
             "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"]}
+            "changed_ms": e["changed_ms"], "rule": e.get("rule") and describe(e["rule"])}
+
+
+def correction_obj(r: dict) -> dict:
+    """App 看到的一处在对话里的改动（同步里的 correction 条目、PATCH /v1/corrections/{id} 的回答，接口 3.11）。"""
+    from .corrections import obj
+    return obj(r)
+
+
+def learn_obj(r: dict) -> dict:
+    """App 看到的一次“以后都这样吗”（同步里的 learn 条目、PATCH /v1/learn/{id} 的回答，接口 3.12）。"""
+    p = r["payload"]
+    return {"id": r["ext_id"], "line": p["line"], "status": p["status"], "habit_id": p["habit_id"],
+            "message_id": p["message_id"], "created_ms": p["created_ms"], "changed_ms": ms(r["t_event"])}
 
 
 # ───────────── 同步（第 3.2 节）─────────────
@@ -160,6 +177,8 @@ def memory_obj(e: dict) -> dict:
 _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s, %s, %s) AND r.erased_by IS NULL AND ("
          f" (r.source_id = %s AND r.kind = ANY(%s) AND {TRUSTED_SQL})"
          " OR (r.source_id = %s AND r.kind = ANY(%s) AND r.device_id = %s AND r.payload->>'said_in' IS NOT NULL)"
+         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->'where'->>'by' = 'chat')"
+         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'status' <> 'pending')"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
          "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s AND c.erased_by IS NULL))"
          " OR (r.source_id = %s AND r.kind = %s))"
@@ -174,7 +193,12 @@ def erased_items(conn: Connection, r: dict) -> list[dict]:
     记住的事按版本删（删对话时只删从那里来的版本，你亲手改的留着）：一版不剩的列进 memory；还剩的、说它的那一轮也还在的
     另给一条 memory 条目（现在的样子，可能回到了以前的版本；那一轮删了的 App 跟着对话、轮次一起删掉）。
     一条都不涉及 App 的删除：没有条目。"""
-    gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": [], "memos": [], "memory": []}
+    gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": [], "memos": [], "memory": [],
+                             "corrections": [], "learns": []}
+    for key, kind in (("corrections", CORRECTION), ("learns", LEARN)):       # 更正、问“以后都这样吗”：只按身份删
+        gone[key] = [x["ext_id"] for x in conn.execute(
+            "SELECT DISTINCT ext_id FROM records WHERE erased_by = %s AND source_id = %s AND kind = %s ORDER BY 1",
+            (r["seq"], SOURCE, kind))]
     gone["memos"] = [x["ext_id"] for x in conn.execute(
         "SELECT DISTINCT r.ext_id FROM records r WHERE r.erased_by = %s AND r.kind = %s AND NOT EXISTS (SELECT 1 FROM records n"
         " WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL) ORDER BY 1",
@@ -218,6 +242,10 @@ def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
         return [{"seq": seq, "type": "reminder", "reminder": reminder_obj(r)}]
     if kind in MEMORY_KINDS:
         return [{"seq": seq, "type": "memory", "memory": memory_obj(memory_entry(r))}]
+    if kind == CORRECTION:
+        return [{"seq": seq, "type": "correction", "correction": correction_obj(r)}]
+    if kind == LEARN:
+        return [{"seq": seq, "type": "learn", "learn": learn_obj(r)}]
     p = r["payload"]
     if (p["conversation"], p["turn"]) not in questions:     # 不是 App 发的这一轮（比如对着 App 的对话跑了 local-helper ask）
         return []
@@ -238,8 +266,8 @@ def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, 
 def sync_page(conn: Connection, after: int, limit: int) -> dict:
     """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
     rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), SOURCE,
-                                list(MEMORY_KINDS), SERVER, GW_SOURCE, TURN, GATEWAY, SOURCE, CONVERSATION, ERASE_SOURCE,
-                                ERASE, limit + 1)).fetchall()
+                                list(MEMORY_KINDS), SERVER, SOURCE, CORRECTION, SERVER, SOURCE, LEARN, SERVER, GW_SOURCE,
+                                TURN, GATEWAY, SOURCE, CONVERSATION, ERASE_SOURCE, ERASE, limit + 1)).fetchall()
     questions = questions_for(conn, {r["payload"]["conversation"] for r in rows if r["kind"] == TURN})
     items: list[dict] = []
     size, cursor, used = 0, after, 0

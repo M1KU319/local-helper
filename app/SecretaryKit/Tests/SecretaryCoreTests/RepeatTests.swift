@@ -77,7 +77,7 @@ struct RepeatTests {
         await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "只有还在提醒的重复提醒能跳过下一次", turn: nil)) {
             try await fake.update(reminder: "rem-pdf", .skipNext)
         }
-        #expect(try await fake.update(reminder: "rem-bp-am", .cancelled).status == .cancelled)
+        #expect(try await fake.update(reminder: "rem-bp-am", .cancelled(reason: nil)).status == .cancelled)
     }
 
     /// 一句话里说了两个时刻：两条，同一轮；说“这周”的带截止。

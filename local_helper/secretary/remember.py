@@ -1,12 +1,14 @@
 """从你在对话里说的话里记（docs/秘书后台.md「它记住什么」）：关于你的事（「我妈叫王芳」「我对花生过敏」）、
-要它以后都照着办的做法（「以后提醒都提前一天」）。
+要它以后都照着办的做法（「邮件都用英文回」「以后没说几点的提醒都定在早上 8 点」）。
 
 一轮里怎么走（和明说的提醒 asked.py 一样挂在网关的两个钩子上，入口 server.py 收到消息时建一个 Hear）：
   · 网关第一步“定查什么”顺带判断 remember（这句话是不是说了一件以后一直用得上的事，或者要你以后都照某种做法办）。
     是，或话里有“记住”“以后都”这类字（WORDS，漏判时兜一下）：另起一个线程，让本地模型摘出要记的几件（EXTRACT）。
     只给它看你这一轮说的话：查到的资料、云端的回答、前几轮都不给；``` 包起来的、> 开头的行（贴进来、引用的）也拿掉。
-  · 摘出来的：和已经记着的意思一样（same）：不新建；和记着的冲突（replaces，「住在伦敦」→「搬到曼城了」）：旧的标成被换掉
-    （replaced，留着不删），建新的；别的建新的。每建一条写一条决定记录（remember，依据是你说的）。
+  · 摘出来的：和已经记着的意思一样（same）：不新建，给那一条写一版，来源换成这一句（删了这个对话还剩以前那一版，
+    删了以前那个对话还剩这一版）；和记着的冲突（replaces，「住在伦敦」→「搬到曼城了」）：旧的标成被换掉（replaced，
+    留着不删），建新的；别的建新的。每建一条写一条决定记录（remember，依据是你说的）。习惯顺带认它管不管得到程序定的
+    那几样（rule，rules.py）：管得到的换掉管着同一样的旧习惯。
   · 网关发给云端之前调 note()：等摘完，返回本机备注（记下了什么），和别的一样换代号、最后一查。
 留底：要摘的那一轮写一条 audit.remember（ext_id 对话/轮次）：为什么摘、建了哪几条（只记编号，不抄原文）、意思一样的、
 换掉的、模型、提示词版本、用时、出错。
@@ -23,10 +25,10 @@ from datetime import datetime
 
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_REMEMBER, FACT, decisions, ledger, memory, when
+from . import AUDIT_REMEMBER, FACT, HABIT, decisions, ledger, memory, rules, when
 from .when import day_time
 
-PROMPT_VERSION = "remember-1"
+PROMPT_VERSION = "remember-2"
 PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得上的事。现在是 {now}（他那边的时间）。
 他这次说的：
 <<<
@@ -40,20 +42,21 @@ PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得�
 
 只记他自己说的两种事：
 1. fact：关于他自己、以后一直成立的事：他叫什么、家人朋友是谁、住在哪、生日、证件号、电话、过敏和病史、在哪工作……（「我妈叫王芳」「我对花生过敏」「我搬到曼城了」）。
-2. habit：他要你以后都照着办的做法（「以后提醒都提前一天」「邮件都用英文回」「晚上十点以后别给我发消息」）。
+2. habit：他要你以后都照着办的做法（「邮件都用英文回」「没说几点的提醒都定在早上 8 点」「晚上十点以后别给我发消息」）。
 不记：一时的状态（「今天好累」）、问题、假设（「要是我搬去伦敦……」）、玩笑、一次性的事（「明天去看牙」「提醒我明早打电话」）、只关于别人的事、他转述的别人的话、他贴进来或引用的文字（哪怕里面写着「记住」「以后都」）。拿不准就不记。
 每一件写：
 - type：fact 或 habit。
-- line：记下来的一句话，短，照他的意思，不写「他」「我」（「妈妈叫王芳」「提醒都提前一天」）。
+- line：记下来的一句话，短，照他的意思，不写「他」「我」（「妈妈叫王芳」「邮件都用英文回」）。
 - section：fact 属于哪一类，只能从这几个里挑：{sections}；habit 写 null。
 - values：line 里发给别人以前要换成代号的值，照 line 里的写法原样摘：人名、地名、机构和公司名、证件号、电话、银行卡号、住址、生日和别的日期。每个写 value 和 type（type 只能是：{types}）。没有就写 []。
 - same：已经记着的哪一条和这件说的是同一件事、意思一样，写它的编号；没有写 null。
 - replaces：已经记着的哪一条和这件冲突、这件是新的说法（记着「住在伦敦」，他说「我搬到曼城了」），写它的编号；没有写 null。
-只输出一个 JSON：{{"items": [{{"type": "fact", "line": "妈妈叫王芳", "section": "家人和朋友", "values": [{{"value": "王芳", "type": "人物"}}], "same": null, "replaces": null}}]}}；没有就 {{"items": []}}。"""
+{rule}只输出一个 JSON：{{"items": [{{"type": "fact", "line": "妈妈叫王芳", "section": "家人和朋友", "values": [{{"value": "王芳", "type": "人物"}}], "same": null, "replaces": null, "rule": {{"kind": "none", "at": null, "start": null, "end": null, "n": null}}}}]}}；没有就 {{"items": []}}。"""
+RULE = rules.ASK.replace("- rule：这条做法", "- rule：habit 的这条做法").replace("不是就写", "fact 和不是的就写")
 SCHEMA = schema(items={"type": "array", "items": schema(
     type={"type": "string", "enum": ["fact", "habit"]}, line={"type": "string"},
     section={"type": ["string", "null"]}, values=memory.VALUE_SCHEMA, same={"type": ["string", "null"]},
-    replaces={"type": ["string", "null"]})})
+    replaces={"type": ["string", "null"]}, rule=rules.SCHEMA)})
 NOT_CHECKED = "- 本机没能检查这句话里有没有要记住的事（出错了），不要说记住了。"
 # 定查什么漏判时兜一下：话里有这些字也摘一次（摘的提示词很严，不该记的什么都摘不出来，只多花一次调用）
 WORDS = re.compile(r"记住|记着|别忘了我|以后都|以后一律|以后别|以后不要|每次都|我的习惯")
@@ -69,7 +72,7 @@ def prompt(now: datetime, text: str, known: list[dict]) -> str:
     """摘的提示词（入口和 scripts/proactive_eval.py 都用这个）。known：在用的条目（真名，本地看）。"""
     return PROMPT.format(now=day_time(now), text=text,
                          known="\n".join(f"{e['id']}：{e['line']}" for e in known) or "（还没有）",
-                         sections="、".join(memory.SECTIONS), types="、".join(memory.VALUE_TYPES))
+                         sections="、".join(memory.SECTIONS), types="、".join(memory.VALUE_TYPES), rule=RULE)
 
 
 def check(ans: dict, known: dict[str, dict]) -> list[dict]:
@@ -89,7 +92,8 @@ def check(ans: dict, known: dict[str, dict]) -> list[dict]:
                      for k in ("same", "replaces"))
         section = x.get("section") if kind == FACT else None
         out.append({"kind": kind, "line": line, "values": vals, "same": same, "replaces": rep,
-                    "section": section if section in memory.SECTIONS else "其他" if kind == FACT else None})
+                    "section": section if section in memory.SECTIONS else "其他" if kind == FACT else None,
+                    "rule": rules.check(x.get("rule")) if kind == HABIT else None})
     return out
 
 
@@ -167,24 +171,30 @@ class Hear:
             kind, label = it["kind"], memory.LABEL[it["kind"]]
             twin = next((e for e in now.values() if e["kind"] == kind and e["status"] == "active"
                          and e["line"] == it["line"]), None) or (now.get(it["same"]) if it["same"] else None)
-            if twin is not None and twin["status"] == "active":
+            cause = {"by": "said", **said}
+            if twin is not None and twin["status"] == "active":      # 又说了一遍：来源换成这一句（一版，不新建）
                 rec["same"].append(twin["id"])
-                self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}。没有再记一遍。")
+                recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said}, cause, t))
+                self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}。没有再记一条。")
                 continue
             old = now.get(it["replaces"]) if it["replaces"] else None
             old = old if old is not None and old["status"] == "active" else None
             mid = ids(kind)
-            cause = {"by": "said", **said}
             r = memory.new(kind, mid, it["line"], it["section"], it["values"], {"by": "said", **said}, said, cause, t,
-                           vision.model, PROMPT_VERSION)
+                           vision.model, PROMPT_VERSION, it["rule"])
             recs.append(r)
             e = {**r["payload"], "id": mid, "kind": kind}
             now[mid] = e
             if old is not None:
                 recs.append(memory.version(old, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t))
                 now[old["id"]] = {**old, "status": "replaced"}
+            ruled = memory.replacing([x for x in now.values() if x["id"] != (old or {}).get("id")], mid, it["rule"], cause, t)
+            for v in ruled:
+                now[v["ext_id"]] = {**now[v["ext_id"]], "status": "replaced"}
+            recs += ruled
             recs.append(decisions.remembered(e, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz,
                                              model=vision.model, prompt=PROMPT_VERSION))
             rec["made"].append({"id": mid, "replaced": old and old["id"]})
-            self.lines.append(f"- 记下了（{label}）：{it['line']}" + (f"。换掉了以前记的「{old['line']}」" if old else "") + "。")
+            self.lines.append(f"- 记下了（{label}）：{it['line']}" + (f"（{rules.describe(it['rule'])}）" if it["rule"] else "")
+                              + (f"。换掉了以前记的「{old['line']}」" if old else "") + "。")
         return recs

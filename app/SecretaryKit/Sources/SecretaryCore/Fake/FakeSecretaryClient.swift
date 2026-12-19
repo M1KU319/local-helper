@@ -182,6 +182,52 @@ public actor FakeSecretaryClient: SecretaryClient {
         return e
     }
 
+    public func undo(correction id: String) async throws -> Correction {
+        try authorized()
+        guard var k = world.corrections[id] else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一处改动", turn: nil)
+        }
+        guard k.status == .done else { return k }
+        if let rid = world.correctedReminders[id], var r = world.reminders[rid] {      // 假后台只改回取消的提醒
+            r.status = .active
+            world.put(r)
+        }
+        k.status = .undone
+        k.changedMs = Clock.nowMs
+        world.put(k)
+        return k
+    }
+
+    public func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn {
+        try authorized()
+        guard var l = world.learns[id] else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一次问", turn: nil)
+        }
+        let status: Learn.Status, line: String
+        switch answer {
+        case .yes: (status, line) = (.yes, l.line)
+        case .no: (status, line) = (.no, l.line)
+        case .edit(let text): (status, line) = (.edited, text)
+        }
+        if l.status != .asked {
+            guard l.status == status, l.line == line else {
+                throw SecretaryError.api(status: 409, code: "answered", detail: "这一次已经答过了，答的不一样", turn: nil)
+            }
+            return l
+        }
+        let now = Clock.nowMs
+        if status != .no {
+            let id = "h" + String((world.memory.keys.filter { $0.hasPrefix("h") }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
+            // 学来的习惯不在哪个对话里说过：不进同步（真后台也一样），只在 Mac 的“我的习惯”文件里。
+            world.memory[id] = MemoryEntry(id: id, kind: .habit, line: line, origin: "learned", conversationID: nil, turn: nil,
+                                           createdMs: now)
+            l.habitID = id
+        }
+        (l.status, l.line, l.changedMs) = (status, line, now)
+        world.put(l)
+        return l
+    }
+
     public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
         try authorized()
         if world.erasedReminders.contains(id) {
@@ -197,7 +243,9 @@ public actor FakeSecretaryClient: SecretaryClient {
             guard r.awaitingDone else { return r }
             r.doneMs = now
         case .done: r.status = .done
-        case .cancelled: r.status = .cancelled
+        case .cancelled(let reason):
+            if r.status == .active { world.corrected(r, reason: reason, now: now) }
+            r.status = .cancelled
         case .due(let ms):
             // 推迟：回到 active，到新时间再发（重复的只挪下一次）。
             r.dueMs = ms
@@ -365,6 +413,19 @@ public actor FakeSecretaryClient: SecretaryClient {
             }
             run.listeners = []
         }
+    }
+
+    /// 测试、演示用：在对话的第 `turn` 轮里让它取消了一条提醒（真后台是 correct.py 从你说的话里认出来的）。
+    @discardableResult
+    public func cancelInChat(reminder id: String, turn: Int, reason: String? = nil) -> Correction {
+        var r = world.reminders[id]!
+        let k = Correction(id: "k\(world.corrections.count + 1)", action: "cancel", line: "取消了提醒「\(r.text)」", reason: reason,
+                           conversationID: r.conversationID!, turn: turn, createdMs: Clock.nowMs)
+        r.status = .cancelled
+        world.put(r)
+        world.correctedReminders[k.id] = id
+        world.put(k)
+        return k
     }
 
     /// 测试用：在 Mac 上彻底删一条口述备忘（删除通知里的 `memos`）。

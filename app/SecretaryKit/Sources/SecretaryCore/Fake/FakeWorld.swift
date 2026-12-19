@@ -38,6 +38,11 @@ struct FakeWorld: Sendable {
     /// 替你定的事（接口 3.9）：不进同步，自己编号。
     var decisions: [Decision] = []
     var decisionSeq = 5000
+    /// 在对话里的改动（接口 3.11）、“以后都这样吗”（接口 3.12）。
+    var corrections: [String: Correction] = [:]
+    /// 改动 → 它取消的提醒（撤销时改回来）。
+    var correctedReminders: [String: String] = [:]
+    var learns: [String: Learn] = [:]
 
     mutating func next() -> Int {
         seq += 1
@@ -91,6 +96,26 @@ struct FakeWorld: Sendable {
     mutating func put(_ e: MemoryEntry) {
         memory[e.id] = e
         log.append(.memory(seq: next(), e))
+    }
+
+    mutating func put(_ k: Correction) {
+        corrections[k.id] = k
+        log.append(.correction(seq: next(), k))
+    }
+
+    mutating func put(_ l: Learn) {
+        learns[l.id] = l
+        log.append(.learn(seq: next(), l))
+    }
+
+    /// 在 App 里取消了一条：挂在“为什么有这条”那条决定下面（它自己记下的跟进算你纠正了它，你明说的不算）。
+    mutating func corrected(_ r: Reminder, reason: String?, now: Int) {
+        guard let i = decisions.firstIndex(where: { $0.reminderID == r.id && ["remind", "heard", "followup"].contains($0.point) })
+        else { return }
+        let line = "你改了：取消了这条提醒" + (reason.map { "（原因：\($0)）" } ?? "") + "，在 App 里"
+        decisions[i].corrections.append(DecisionCorrection(id: "k\(decisions[i].corrections.count + 1)-\(r.id)", action: "cancel",
+                                                           line: line, reason: reason, where: "app",
+                                                           counts: decisions[i].isMine, createdMs: now))
     }
 
     /// 记下一件事和它的决定记录（假后台：话里有“以后”记成习惯，“我妈叫”“记住”记成关于你）。
@@ -159,7 +184,19 @@ struct FakeWorld: Sendable {
         if let before = q.before { out = out.filter { $0.seq < before } }
         out.sort { $0.seq > $1.seq }
         let limit = q.limit ?? 50
-        return DecisionPage(decisions: Array(out.prefix(limit)), more: out.count > limit)
+        return DecisionPage(decisions: Array(out.prefix(limit)), more: out.count > limit, week: week())
+    }
+
+    /// 这一周到现在：它自己定了几处（六种，和入口一样）、你改了几处（算数、没撤销的）。
+    func week(now: Date = .now) -> WeekCount {
+        var cal = Calendar(identifier: .iso8601)
+        cal.timeZone = .current
+        let from = Int(cal.dateInterval(of: .weekOfYear, for: now)!.start.timeIntervalSince1970 * 1000)
+        let counted = ["heard", "followup", "time", "held", "closed", "told"]
+        let mine = decisions.filter { $0.isMine && counted.contains($0.point) && $0.createdMs >= from }
+        let corrected = decisions.flatMap(\.corrections).filter { $0.counts && $0.status == "done" && $0.createdMs >= from }
+        return WeekCount(fromMs: from, mine: Dictionary(grouping: mine, by: \.point).mapValues(\.count), mineTotal: mine.count,
+                         corrected: corrected.count)
     }
 
     /// 在 Mac 上彻底删一条口述备忘：同步里出一条删除通知，`memos` 里是它。
@@ -174,6 +211,10 @@ struct FakeWorld: Sendable {
         let turnKeys = turns.values.filter { $0.conversationID == id }.map(\.key).sorted { $0.turn < $1.turn }
         let reminderIDs = reminders.values.filter { $0.conversationID == id }.map(\.id).sorted()
         let memoryIDs = memory.values.filter { $0.conversationID == id }.map(\.id).sorted()
+        let correctionIDs = corrections.values.filter { $0.conversationID == id }.map(\.id).sorted()
+        let learnIDs = learns.values.filter { l in messageIDs.contains { $0 == l.messageID } }.map(\.id).sorted()
+        for k in correctionIDs { corrections[k] = nil }
+        for l in learnIDs { learns[l] = nil }
         conversations[id] = nil
         for e in memoryIDs { memory[e] = nil }
         erasedMemory.formUnion(memoryIDs)
@@ -188,7 +229,7 @@ struct FakeWorld: Sendable {
         erasedConversations.insert(id)
         erasedReminders.formUnion(reminderIDs)
         log.append(.erased(seq: next(), Erased(conversations: [id], messages: messageIDs, reminders: reminderIDs, turns: turnKeys,
-                                               memory: memoryIDs)))
+                                               memory: memoryIDs, corrections: correctionIDs, learns: learnIDs)))
     }
 
     func nextTurn(in conversationID: String) -> Int {
@@ -395,7 +436,7 @@ struct FakeWorld: Sendable {
         w.put(call)
         w.decide(for: call, why: "你没让我提醒，是我自己要跟进的。起因：你 \(hm(now - day)) 说的那句话",
                  time: "你没说什么时候问，我挑了“明天上午”", timeBasis: .own)
-        w.remember("以后出门的提醒都提前 50 分钟", conversationID: b, turn: 1, now: now - day + 1_000)
+        w.remember("以后邮件都用英文回", conversationID: b, turn: 1, now: now - day + 1_000)
         w.put(Reminder(id: "rem-budget", conversationID: b, text: "交季度预算表",
                        dueMs: now - 3 * hour, tz: "Europe/London", status: .done, createdMs: now - day + 3 * min,
                        origin: "asked"))
@@ -443,6 +484,11 @@ struct FakeWorld: Sendable {
 
         // “秘书”对话：后台有东西坏了。
         w.put(Conversation(id: FakeDemo.inbox, title: "秘书", createdMs: now - 5 * hour))
+        // “秘书”对话：你两次把没说几点的提醒改到 10 点，它问以后是不是都这样（编的）。
+        w.put(Learn(id: "learn-demo", line: "没说几点的提醒都定在上午 10 点", messageID: "msg-learn", createdMs: now - 4 * hour))
+        w.put(Message(id: "msg-learn", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
+                      text: "以后都这样吗：没说几点的提醒都定在上午 10 点", createdMs: now - 4 * hour, deviceID: nil, turn: nil,
+                      reason: "learn", learnID: "learn-demo"))
         // “秘书”对话：从一条口述备忘里记下了一条提醒（编的）。
         let memo = MemoOrigin(extID: "5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c", tMs: now - 4 * hour)
         var noted = Message(id: "msg-memo", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,

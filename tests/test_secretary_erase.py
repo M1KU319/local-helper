@@ -291,10 +291,10 @@ def test_quota_counts_erased_proactive_messages(lh, env):
     lh.app.say(INBOX, "followup", "编的：面试怎么样了？", "面试怎么样了？")
     lh.app.say(INBOX, "reminder", "提醒：编的：交房租", "交房租")
     now = datetime.now().astimezone()
-    assert heartbeat.left(lh.app, now) == heartbeat.DAILY - 1
+    assert heartbeat.left(lh.app, now, heartbeat.DAILY) == heartbeat.DAILY - 1
     erase_conversation(env, INBOX)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL") == 0
-    assert heartbeat.left(lh.app, now) == heartbeat.DAILY - 2          # 宁可少发：提醒那条也算进去了
+    assert heartbeat.left(lh.app, now, heartbeat.DAILY) == heartbeat.DAILY - 2          # 宁可少发：提醒那条也算进去了
 
 
 def test_turns_erased_while_the_followup_asks_the_model(lh, env):

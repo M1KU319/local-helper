@@ -140,6 +140,16 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         return result.memory
     }
 
+    public func undo(correction id: String) async throws -> Correction {
+        let result: CorrectionResult = try await call("PATCH", "/v1/corrections/\(id)", CorrectionUndo())
+        return result.correction
+    }
+
+    public func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn {
+        let result: LearnResult = try await call("PATCH", "/v1/learn/\(id)", answer)
+        return result.learn
+    }
+
     public func registerPush(token: String, env: String) async throws {
         let _: JSONValue = try await call("PUT", "/v1/push-token", PushTokenBody(token: token, env: env))
     }
@@ -413,6 +423,18 @@ struct MemoryUndo: Encodable, Sendable {
 
 struct MemoryResult: Decodable {
     var memory: MemoryEntry
+}
+
+struct CorrectionUndo: Encodable, Sendable {
+    var status = "undone"
+}
+
+struct CorrectionResult: Decodable {
+    var correction: Correction
+}
+
+struct LearnResult: Decodable {
+    var learn: Learn
 }
 
 struct StatusLine: Decodable {

@@ -189,6 +189,14 @@ class Client:
         """自己传的口述备忘转出的文字（第 3.8 节）：每条 {ext_id, status, …}，顺序和 ext_ids 一样。"""
         return self.call("POST", "/v1/memos", {"ext_ids": ext_ids})["memos"]
 
+    def correction(self, correction_id: str, **patch) -> dict:
+        """撤销在对话里的一处改动（第 3.11 节）：status="undone"。"""
+        return self.call("PATCH", f"/v1/corrections/{correction_id}", patch)["correction"]
+
+    def learn(self, learn_id: str, **body) -> dict:
+        """答“以后都这样吗”（第 3.12 节）：answer="yes" / "no"，或 answer="edit", line="改过的一句"。"""
+        return self.call("PATCH", f"/v1/learn/{learn_id}", body)["learn"]
+
     def decisions(self, **query) -> dict:
         """替你定的事（第 3.9 节）：limit、before、mine，筛法最多一种（reminder_id、message_id、conversation_id + turn）。"""
         return self.call("GET", "/v1/decisions", query)

@@ -3,11 +3,11 @@ import SecretaryCore
 
 /// 提醒：到点了的、将来的。列表从同步来。
 /// 一次性的可以标完成、推迟、取消。重复的占一行，写规则和下一次：这次到了还没标的可以“完成这一次”，
-/// 另有“跳过下一次”和“以后都不提醒”（先问一句）。
+/// 另有“跳过下一次”和“以后都不提醒”。取消都先问一句，可以写原因。
 struct RemindersView: View {
     @Environment(AppModel.self) private var model
     @State private var failure: String?
-    @State private var stopping: Reminder?
+    @State private var cancelling: Reminder?
     /// 正打开着的“为什么”。
     @State private var why: DecisionQuery?
 
@@ -34,12 +34,8 @@ struct RemindersView: View {
             }
         }
         .navigationTitle("提醒")
-        .confirmationDialog(stopping.map { "以后都不提醒“\($0.text)”？" } ?? "", isPresented: Binding(
-            get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible, presenting: stopping) { r in
-            Button("以后都不提醒", role: .destructive) { act(.cancel, r) }
-            Button("先不取消", role: .cancel) {}
-        } message: { r in
-            Text("这是重复的提醒（\(r.repeats?.text ?? "")），取消后以后都不再来。只想跳过一次，用“跳过下一次”。")
+        .cancelReason($cancelling) { r, reason in
+            run { try await model.cancel(r, reason: reason) }
         }
         .sheet(item: $why) { WhySheet(query: $0) }
         .errorAlert($failure)
@@ -49,21 +45,25 @@ struct RemindersView: View {
     private func row(_ r: Reminder, isDue: Bool, now: Date) -> some View {
         let why = { (r: Reminder) in self.why = DecisionQuery(reminderID: r.id) }
         if r.isRepeating {
-            RepeatingRow(reminder: r, now: now, act: act, stop: { stopping = $0 }, why: why)
+            RepeatingRow(reminder: r, now: now, act: act, stop: { cancelling = $0 }, why: why)
         } else {
             ReminderRow(reminder: r, isDue: isDue, now: now, act: act, why: why)
         }
     }
 
     private func act(_ action: ReminderRow.Action, _ reminder: Reminder) {
+        switch action {
+        case .complete: run { try await model.complete(reminder) }
+        case .snooze(let until): run { try await model.snooze(reminder, untilMs: until) }
+        case .cancel: cancelling = reminder
+        case .skipNext: run { try await model.skipNext(reminder) }
+        }
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
         Task {
             do {
-                switch action {
-                case .complete: try await model.complete(reminder)
-                case .snooze(let until): try await model.snooze(reminder, untilMs: until)
-                case .cancel: try await model.cancel(reminder)
-                case .skipNext: try await model.skipNext(reminder)
-                }
+                try await work()
             } catch {
                 failure = SecretaryError.message(error)
             }

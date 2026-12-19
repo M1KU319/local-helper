@@ -36,6 +36,8 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var reminderID: String?
     /// 从口述备忘来的（`reason: "memo"`，秘书记下了什么）：哪条备忘、什么时候录的。别的为 nil。
     public var memo: MemoOrigin?
+    /// “以后都这样吗”（`reason: "learn"`，接口 3.12）：问的是哪一次。别的为 nil。
+    public var learnID: String?
 
     enum CodingKeys: String, CodingKey {
         case id, seq, role, proactive, text, turn, reason, memo
@@ -43,6 +45,7 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
         case createdMs = "created_ms"
         case deviceID = "device_id"
         case reminderID = "reminder_id"
+        case learnID = "learn_id"
     }
 }
 
@@ -282,6 +285,8 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public var memoryID: String?
     /// “看了、没什么要说”按天合成的一条：那天看了几次。别的是 1。
     public var count: Int
+    /// 你改了它（接口 3.9）：先改的在前。
+    public var corrections: [DecisionCorrection]
 
     /// 它自己定的：从你的资料里找到的、我自己定的。
     public var isMine: Bool { basis == .found || basis == .own }
@@ -289,7 +294,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public init(id: String, seq: Int, createdMs: Int, point: String, chose: String, why: String, basis: Basis,
                 by: String = "code", model: String? = nil, prompt: String? = nil, conversationID: String? = nil,
                 turn: Int? = nil, reminderID: String? = nil, messageID: String? = nil, memo: MemoOrigin? = nil,
-                checkID: String? = nil, memoryID: String? = nil, count: Int = 1) {
+                checkID: String? = nil, memoryID: String? = nil, count: Int = 1, corrections: [DecisionCorrection] = []) {
         self.id = id
         self.seq = seq
         self.createdMs = createdMs
@@ -308,10 +313,11 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
         self.checkID = checkID
         self.memoryID = memoryID
         self.count = count
+        self.corrections = corrections
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, point, chose, why, basis, by, model, prompt, turn, memo, count
+        case id, seq, point, chose, why, basis, by, model, prompt, turn, memo, count, corrections
         case createdMs = "created_ms"
         case conversationID = "conversation_id"
         case reminderID = "reminder_id"
@@ -321,15 +327,72 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// 决定下面挂的一处“你改了”（接口 3.9）：`line` 是入口写好的一句（“你改了：取消了这条提醒（原因：…），在 App 里”）。
+public struct DecisionCorrection: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    /// `cancel`、`retime`、`undo`、`edit`、`remove`。
+    public var action: String
+    public var line: String
+    public var reason: String?
+    /// 在哪儿改的：`app`、`chat`、`file`。
+    public var `where`: String
+    /// 算不算“你纠正了它”：改的是它自己定的，或者撤销、改写它记下的。
+    public var counts: Bool
+    /// `done`；后来又撤销了是 `undone`。
+    public var status: String
+    public var createdMs: Int
+
+    public init(id: String, action: String, line: String, reason: String? = nil, where: String, counts: Bool,
+                status: String = "done", createdMs: Int) {
+        self.id = id
+        self.action = action
+        self.line = line
+        self.reason = reason
+        self.where = `where`
+        self.counts = counts
+        self.status = status
+        self.createdMs = createdMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, action, line, reason, `where`, counts, status
+        case createdMs = "created_ms"
+    }
+}
+
+/// 这一周到现在（星期一 0 点起）：它自己定了几处、你改了几处（`GET /v1/decisions` 的 `week`）。
+public struct WeekCount: Codable, Sendable, Hashable {
+    public var fromMs: Int
+    /// 分开数：`heard`、`followup`、`time`、`held`、`closed`、`told`。
+    public var mine: [String: Int]
+    public var mineTotal: Int
+    public var corrected: Int
+
+    public init(fromMs: Int, mine: [String: Int] = [:], mineTotal: Int, corrected: Int) {
+        self.fromMs = fromMs
+        self.mine = mine
+        self.mineTotal = mineTotal
+        self.corrected = corrected
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mine, corrected
+        case fromMs = "from_ms"
+        case mineTotal = "mine_total"
+    }
+}
+
 /// `GET /v1/decisions` 的回答。
 public struct DecisionPage: Codable, Sendable, Hashable {
     public var decisions: [Decision]
     public var more: Bool
+    public var week: WeekCount
     public var freshness: Freshness
 
-    public init(decisions: [Decision], more: Bool, freshness: Freshness = [:]) {
+    public init(decisions: [Decision], more: Bool, week: WeekCount, freshness: Freshness = [:]) {
         self.decisions = decisions
         self.more = more
+        self.week = week
         self.freshness = freshness
     }
 }
@@ -589,6 +652,10 @@ public enum SyncItem: Decodable, Sendable, Hashable {
     case reminder(seq: Int, Reminder)
     /// 秘书在对话里记下的一件事（接口 3.10）。
     case memory(seq: Int, MemoryEntry)
+    /// 你在对话里让它改了之前定的（接口 3.11）。
+    case correction(seq: Int, Correction)
+    /// 一次“以后都这样吗”（接口 3.12）。
+    case learn(seq: Int, Learn)
     /// 在 Mac 上彻底删掉了（接口 3.2 的删除通知）。
     case erased(seq: Int, Erased)
     /// 不认识的类型：跳过。
@@ -597,11 +664,13 @@ public enum SyncItem: Decodable, Sendable, Hashable {
     public var seq: Int {
         switch self {
         case .conversation(let s, _), .message(let s, _), .turn(let s, _), .reminder(let s, _), .memory(let s, _),
-             .erased(let s, _), .unknown(let s, _): s
+             .correction(let s, _), .learn(let s, _), .erased(let s, _), .unknown(let s, _): s
         }
     }
 
-    enum CodingKeys: String, CodingKey { case seq, type, conversation, message, turn, reminder, memory, erased }
+    enum CodingKeys: String, CodingKey {
+        case seq, type, conversation, message, turn, reminder, memory, correction, learn, erased
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -613,13 +682,15 @@ public enum SyncItem: Decodable, Sendable, Hashable {
         case "turn": self = .turn(seq: seq, try c.decode(Turn.self, forKey: .turn))
         case "reminder": self = .reminder(seq: seq, try c.decode(Reminder.self, forKey: .reminder))
         case "memory": self = .memory(seq: seq, try c.decode(MemoryEntry.self, forKey: .memory))
+        case "correction": self = .correction(seq: seq, try c.decode(Correction.self, forKey: .correction))
+        case "learn": self = .learn(seq: seq, try c.decode(Learn.self, forKey: .learn))
         case "erased": self = .erased(seq: seq, try c.decode(Erased.self, forKey: .erased))
         default: self = .unknown(seq: seq, type: type)
         }
     }
 }
 
-/// 彻底删掉了的编号（同步里的 `erased` 条目）。六个数组都在，可以是空的；本机没有的编号跳过。
+/// 彻底删掉了的编号（同步里的 `erased` 条目）。八个数组都在，可以是空的；本机没有的编号跳过。
 /// 只删后面几轮时 `conversations` 是空的：对话还在。
 public struct Erased: Codable, Sendable, Hashable {
     public var conversations: [String]
@@ -631,15 +702,133 @@ public struct Erased: Codable, Sendable, Hashable {
     public var memos: [String]
     /// 记下的事的编号（接口 3.10）：一版都不剩了。
     public var memory: [String]
+    /// 在对话里的改动（接口 3.11）。
+    public var corrections: [String]
+    /// “以后都这样吗”（接口 3.12）。
+    public var learns: [String]
 
     public init(conversations: [String] = [], messages: [String] = [], reminders: [String] = [], turns: [TurnKey] = [],
-                memos: [String] = [], memory: [String] = []) {
+                memos: [String] = [], memory: [String] = [], corrections: [String] = [], learns: [String] = []) {
         self.conversations = conversations
         self.messages = messages
         self.reminders = reminders
         self.turns = turns
         self.memos = memos
         self.memory = memory
+        self.corrections = corrections
+        self.learns = learns
+    }
+}
+
+/// 你在对话里让秘书改了它之前定的（同步里的 `correction` 条目，接口 3.11）：取消了一条提醒、改了时间、撤销了记下的一条。
+/// App 在那一轮下面显示“改了：…”和“撤销”（改回原来的）。
+public struct Correction: Codable, Sendable, Hashable, Identifiable {
+    public enum Status: String, Codable, Sendable {
+        case done
+        /// 又撤销了：改回了原来的。
+        case undone
+    }
+
+    public var id: String
+    /// `cancel`、`retime`、`undo`。
+    public var action: String
+    /// “取消了提醒「交房租」（明天 09:00）”“提醒「交房租」改到 12 月 21 日（星期一）10:00”“撤销了记下的「住在曼城」”。
+    public var line: String
+    public var status: Status
+    public var reason: String?
+    public var conversationID: String
+    public var turn: Int
+    public var createdMs: Int
+    public var changedMs: Int
+
+    public init(id: String, action: String, line: String, status: Status = .done, reason: String? = nil,
+                conversationID: String, turn: Int, createdMs: Int, changedMs: Int? = nil) {
+        self.id = id
+        self.action = action
+        self.line = line
+        self.status = status
+        self.reason = reason
+        self.conversationID = conversationID
+        self.turn = turn
+        self.createdMs = createdMs
+        self.changedMs = changedMs ?? createdMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, action, line, status, reason, turn
+        case conversationID = "conversation_id"
+        case createdMs = "created_ms"
+        case changedMs = "changed_ms"
+    }
+}
+
+/// 秘书问的一次“以后都这样吗：…”（同步里的 `learn` 条目，接口 3.12），连着“秘书”对话里那条消息（`messageID`）。
+/// 三个答法：是、不是、改一下再记。
+public struct Learn: Codable, Sendable, Hashable, Identifiable {
+    public enum Status: String, Codable, Sendable {
+        /// 问了，还没答。
+        case asked
+        case yes
+        case no
+        /// 改了一下再记的（`line` 是改过的）。
+        case edited
+    }
+
+    public var id: String
+    public var line: String
+    public var status: Status
+    /// 答“是”“改一下再记”以后记下的那条习惯。
+    public var habitID: String?
+    public var messageID: String?
+    public var createdMs: Int
+    public var changedMs: Int
+
+    public init(id: String, line: String, status: Status = .asked, habitID: String? = nil, messageID: String?,
+                createdMs: Int, changedMs: Int? = nil) {
+        self.id = id
+        self.line = line
+        self.status = status
+        self.habitID = habitID
+        self.messageID = messageID
+        self.createdMs = createdMs
+        self.changedMs = changedMs ?? createdMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, line, status
+        case habitID = "habit_id"
+        case messageID = "message_id"
+        case createdMs = "created_ms"
+        case changedMs = "changed_ms"
+    }
+
+    /// 答过以后那一句：“记下了：…”“好，不记”。
+    public var answerText: String? {
+        switch status {
+        case .asked: nil
+        case .yes, .edited: "记下了（你的习惯）：\(line)"
+        case .no: "好，不记"
+        }
+    }
+}
+
+/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。
+public enum LearnAnswer: Encodable, Sendable, Hashable {
+    case yes
+    case no
+    case edit(String)
+
+    enum CodingKeys: String, CodingKey { case answer, line }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .yes: try c.encode("yes", forKey: .answer)
+        case .no: try c.encode("no", forKey: .answer)
+        case .edit(let line):
+            try c.encode("edit", forKey: .answer)
+            try c.encode(line, forKey: .line)
+        }
     }
 }
 
@@ -666,16 +855,18 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public var status: Status
     public var replacedBy: String?
     public var removedBy: String?
-    /// 这一句现在是谁写的：`said`（你说的）、`edited`（你在 Mac 的文件里亲手改过）、`written`、`learned`。
+    /// 这一句现在是谁写的：`said`（你说的）、`edited`（你在 Mac 的文件里亲手改过）、`written`、`learned`（你答了“以后都这样”）。
     public var origin: String
     public var conversationID: String?
     public var turn: Int?
     public var createdMs: Int
     public var changedMs: Int
+    /// 习惯管着程序的哪个默认值：“以后没说几点的提醒定在 8:00”；不管的是 nil。
+    public var rule: String?
 
     public init(id: String, kind: Kind, line: String, status: Status = .active, replacedBy: String? = nil,
                 removedBy: String? = nil, origin: String = "said", conversationID: String?, turn: Int?, createdMs: Int,
-                changedMs: Int? = nil) {
+                changedMs: Int? = nil, rule: String? = nil) {
         self.id = id
         self.kind = kind
         self.line = line
@@ -687,10 +878,11 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
         self.turn = turn
         self.createdMs = createdMs
         self.changedMs = changedMs ?? createdMs
+        self.rule = rule
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, line, status, origin, turn
+        case id, kind, line, status, origin, turn, rule
         case replacedBy = "replaced_by"
         case removedBy = "removed_by"
         case conversationID = "conversation_id"
@@ -762,16 +954,17 @@ public struct SendRequest: Codable, Sendable, Hashable {
     }
 }
 
-/// `PATCH /v1/reminders/{id}` 的正文，四选一：标完成、推迟到某个时刻、取消、跳过下一次。不能改文字。
+/// `PATCH /v1/reminders/{id}` 的正文，四选一：标完成、推迟到某个时刻、取消（可以带原因）、跳过下一次。不能改文字。
 /// 重复的提醒：标完成只管已经到点的那一次；推迟只挪下一次；取消是整条以后都不提醒；跳过下一次只对重复的。
 public enum ReminderPatch: Encodable, Sendable, Hashable {
     case done
     case due(Int)
-    case cancelled
+    /// 原因：一行，最多 200 字；没写是 nil。
+    case cancelled(reason: String?)
     case skipNext
 
     enum CodingKeys: String, CodingKey {
-        case status, skip
+        case status, skip, reason
         case dueMs = "due_ms"
     }
 
@@ -780,7 +973,9 @@ public enum ReminderPatch: Encodable, Sendable, Hashable {
         switch self {
         case .done: try c.encode(Reminder.Status.done, forKey: .status)
         case .due(let ms): try c.encode(ms, forKey: .dueMs)
-        case .cancelled: try c.encode(Reminder.Status.cancelled, forKey: .status)
+        case .cancelled(let reason):
+            try c.encode(Reminder.Status.cancelled, forKey: .status)
+            try c.encodeIfPresent(reason, forKey: .reason)
         case .skipNext: try c.encode("next", forKey: .skip)
         }
     }

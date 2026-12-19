@@ -33,6 +33,8 @@ final class StubClient: SecretaryClient {
     func decisions(_ query: DecisionQuery) async throws -> DecisionPage { fatalError() }
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder { fatalError() }
     func undo(memory id: String) async throws -> MemoryEntry { fatalError() }
+    func undo(correction id: String) async throws -> Correction { fatalError() }
+    func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { fatalError() }
     func registerPush(token: String, env: String) async throws { fatalError() }
     func forget() async throws { fatalError() }
 

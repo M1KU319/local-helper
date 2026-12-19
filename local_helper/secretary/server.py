@@ -3,7 +3,7 @@
 只有 POST /lh 一个路由，只听 127.0.0.1:8091：iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。
 起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
 
-一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 12 个接口之一
+一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 17 个接口之一
 → 回答分块加密传回：第 0 块（状态行，流式接口连同 accepted）马上发，之后每 250 毫秒最多一块。
 第 9 步解密之前的错是外层错误（没加密）；之后的错放在加密回答里。
 
@@ -58,9 +58,9 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..vision import BadAnswer, ModelUnavailable, make_vision
-from . import (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE, MESSAGE, PROACTIVE,
-               REMINDER, SERVER, SOURCE, asked, decisions, followups, heartbeat, ledger, memory, memos, remember, uploads,
-               when, wire)
+from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE,
+               MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, correct, corrections, decisions, followups, heartbeat, learn,
+               ledger, memory, memos, remember, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -96,7 +96,10 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("POST", r"/v1/memos", "memos"),
     ("GET", r"/v1/decisions", "decisions"),
     ("PATCH", r"/v1/memory/([fh][0-9]{1,9})", "memory"),
+    ("PATCH", rf"/v1/corrections/({UUID})", "correction"),
+    ("PATCH", rf"/v1/learn/({UUID})", "learn"),
 )]
+MAX_REASON = 200
 _UNSET = object()
 
 
@@ -694,21 +697,23 @@ class Entrance:
 
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
-        先读回记忆的两个文件（memory.sync）；同时筛明说的提醒（asked.Screen）、摘要记住的事（remember.Hear），都挂在网关的
-        两个钩子上；答完（done）再找推断的跟进（followups.infer）。"""
+        先读回记忆的两个文件（memory.sync）；同时筛明说的提醒（asked.Screen）、摘要记住的事（remember.Hear）、认你改了什么
+        （correct.Fix），都挂在网关的两个钩子上；答完（done）再找推断的跟进（followups.infer）。"""
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
         def on_plan(plan: dict) -> dict:
+            fix.planned(plan)
             hear.planned(plan)
             return screen.planned(plan)
 
         def note() -> str | None:
-            return "\n".join(x for x in (screen.note(), hear.note()) if x) or None
+            return "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
         self.sync_memory()
         try:
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
+            fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
                 if ev["type"] == "done":
@@ -859,10 +864,12 @@ class Entrance:
             record = dict(h["payload"])
             if not ledger.cloud_called(record):
                 record["outgoing"] = None
-            a, i, k = (ledger.head(conn, x, f"{conv}/{turn}") for x in (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER))
+            a, i, k, c = (ledger.head(conn, x, f"{conv}/{turn}")
+                          for x in (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT))
             entries = {e["id"]: e for e in memory.heads(conn)}
             return {"turn": ledger.turn_obj(h, q["ext_id"]), "seq": h["seq"], "record": record,
-                    "explain": decisions.explain(record, a and a["payload"], i and i["payload"], k and k["payload"], entries),
+                    "explain": decisions.explain(record, a and a["payload"], i and i["payload"], k and k["payload"], entries,
+                                                 c and c["payload"]),
                     "freshness": self._freshness(conn)}
 
     # 替你定的事（第 3.9 节）
@@ -893,7 +900,9 @@ class Entrance:
 
     def _undo(self, device_id: str, mid: str) -> dict:
         try:
-            return memory.entry_obj(memory.undo(self.memory_files(), mid, device_id))
+            e, _ = memory.undo(self.memory_files(), mid, {"by": "undo", "device_id": device_id},
+                               {"by": "app", "device_id": device_id})
+            return memory.entry_obj(e)
         except memory.Gone:
             raise Api(410, "erased", "这一条已经彻底删了（local-helper erase memory）") from None
         except memory.NotFound:
@@ -912,21 +921,27 @@ class Entrance:
     # 提醒（第 3.4 节）
 
     async def do_reminder(self, caller: Caller, reply: Reply, body: dict, receive, rid: str) -> None:
+        reason = body.get("reason")
         if set(body) == {"status"} and body["status"] in ("done", "cancelled"):
             change = {"status": body["status"]}
+        elif set(body) == {"status", "reason"} and body["status"] == "cancelled" and _str(reason) \
+                and 0 < len(reason.strip()) <= MAX_REASON:
+            change, reason = {"status": "cancelled"}, reason.strip()
         elif set(body) == {"due_ms"} and _int(body["due_ms"], 0, 1 << 53):
             change = {"due_ms": body["due_ms"], "status": "active", "fired_ms": None}
         elif body == {"skip": "next"}:
             change = {"skip": "next"}
         else:
             raise Api(400, "bad_request",
-                      '四选一：{"status":"done"}、{"status":"cancelled"}、{"due_ms":毫秒}、{"skip":"next"}（重复的提醒跳过下一次）')
-        await reply.answer(200, {"reminder": await asyncio.to_thread(self._patch, caller.keyid, rid, change)})
+                      '四选一：{"status":"done"}、{"status":"cancelled"}（可以带 "reason"：取消的原因）、{"due_ms":毫秒}、'
+                      '{"skip":"next"}（重复的提醒跳过下一次）')
+        await reply.answer(200, {"reminder": await asyncio.to_thread(self._patch, caller.keyid, rid, change, reason)})
 
-    def _patch(self, device_id: str, rid: str, change: dict) -> dict:
+    def _patch(self, device_id: str, rid: str, change: dict, reason: str | None = None) -> dict:
         """改提醒。重复的提醒：标完成只标已经到点、还没标完成的那一次（记下 done_ms）；没有这样的一次就什么都不变，
         原样回（连点两下、在消息和提醒页各点一次都不会跳过下一次）。跳过下一次要明说：{"skip":"next"}，
-        下一次算提前做了（done_ms），due_ms 跳到再下一次。取消是整条取消。推迟和一次性的一样：这一次挪到那个时刻，之后照规则。"""
+        下一次算提前做了（done_ms），due_ms 跳到再下一次。取消是整条取消。推迟和一次性的一样：这一次挪到那个时刻，之后照规则。
+        取消、到点以前改时间：同一个事务里另写一条更正记录（记在入口名下，corrections.py；reason 是取消时写的原因）。"""
         with self.reminder_lock, self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))     # 查“删了没有”到写进去之间删不进来
             if conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s",
@@ -936,6 +951,7 @@ class Entrance:
             if h is None:
                 raise Api(404, "not_found", "没有这个提醒")
             p, now = h["payload"], ledger.now_ms()
+            c = corrections.of_reminder(conn, p, change, {"by": "app", "device_id": device_id}, reason, now)
             if change == {"skip": "next"}:
                 if not (p.get("repeat") and p["status"] == "active"):
                     raise Api(400, "bad_request", "只有还在提醒的重复提醒能跳过下一次")
@@ -947,9 +963,47 @@ class Entrance:
                 change = {"done_ms": now}
             (seq,) = ledger.append(conn, self.ctx.blobs, device_id,
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
+            if c:                                    # 更正记录记在入口名下（和别的它写的记录一样）
+                ledger.append(conn, self.ctx.blobs, SERVER, [c], self.s.max_batch_bytes)
             row = ledger.by_seq(conn, seq)
         self.catch_up()
         return ledger.reminder_obj(row)
+
+    # 撤销“改了”（第 3.11 节）、答“以后都这样吗”（第 3.12 节）
+
+    async def do_correction(self, caller: Caller, reply: Reply, body: dict, receive, cid: str) -> None:
+        if body != {"status": "undone"}:
+            raise Api(400, "bad_request", '只能是 {"status":"undone"}（撤销这一处改动，改回原来的）')
+        await reply.answer(200, {"correction": await asyncio.to_thread(self._unfix, caller.keyid, cid)})
+
+    def _unfix(self, device_id: str, cid: str) -> dict:
+        try:
+            return correct.undo(self, cid, device_id)
+        except memory.Gone:
+            raise Api(410, "erased", "这一处改动（或它改的那条）已经彻底删了（local-helper erase）") from None
+        except memory.NotFound:
+            raise Api(404, "not_found", "没有这一处改动") from None
+        except correct.Changed:
+            raise Api(409, "changed", "改完以后这一条又被改过了，没有撤销") from None
+
+    async def do_learn(self, caller: Caller, reply: Reply, body: dict, receive, lid: str) -> None:
+        how, line = body.get("answer"), body.get("line")
+        if not (how in ("yes", "no") and set(body) == {"answer"}
+                or how == "edit" and set(body) == {"answer", "line"} and _str(line) and 0 < len(line.strip()) <= learn.MAX_LINE
+                and "\n" not in line):
+            raise Api(400, "bad_request", f'三选一：{{"answer":"yes"}}、{{"answer":"no"}}、{{"answer":"edit","line":"改过的一句"}}'
+                      f'（一行，最多 {learn.MAX_LINE} 字）')
+        await reply.answer(200, {"learn": await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())})
+
+    def _learn(self, device_id: str, lid: str, how: str, line: str | None) -> dict:
+        try:
+            return learn.answer(self, lid, how, line, device_id)
+        except memory.Gone:
+            raise Api(410, "erased", "这一次问已经彻底删了（local-helper erase）") from None
+        except memory.NotFound:
+            raise Api(404, "not_found", "没有这一次问") from None
+        except learn.Answered:
+            raise Api(409, "answered", "这一次已经答过了，答的不一样") from None
 
     # 手机传文件（第 3.7 节）
 

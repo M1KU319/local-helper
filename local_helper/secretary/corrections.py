@@ -1,0 +1,166 @@
+"""你改了它定的东西（docs/秘书后台.md「它怎么学」）：每改一处写一条更正记录（chat.correction，记在入口名下），挂到那条决定上。
+
+算你改了它定的东西的，只有这几样：
+  App 里对提醒：取消；到点以前改时间（到点以后的推后、标完成、跳过下一次是正常用，不算）
+  App 里撤销“记下了”
+  在两个文件里改、删它记下的条目（来源是你说的、学来的那些；你亲手写的、改过的是你自己的字，不算）
+  在对话里说的（correct.py）：“刚才那个提醒不用了”“这个别跟进”“改成下午三点”“不是这个意思”
+一条更正记录里有：你做了什么（action）、原来是什么（before）、改成什么（after）、原因（reason，你说了才有）、在哪改的
+（where：app / 对话的哪一轮 / file）、挂的决定（decision_id，没有决定的提醒是 null）、算不算“它错了”（counts）。
+counts：只有改的是它自己定的（决定的依据是 found、self），或者撤销、改写了它记下的条目，才算；你取消自己明说的提醒也记，但不算。
+在对话里改的能撤销（“改了”旁边那个按钮，correct.undo）：照 restore 改回去，这条记一版 status undone，不再算数。
+跟着它挂的决定、改的那条提醒（那条记忆）删（erase.py）；在对话里说的，也跟着说它的那一轮删。
+字段名避开检索收的那些（text、summary、name……）。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from psycopg import Connection
+
+from . import CORRECTION, DECISION, REMINDER, SERVER, SOURCE, ledger, when
+from .when import day_time
+
+CANCEL, RETIME, UNDO, EDIT, REMOVE = "cancel", "retime", "undo", "edit", "remove"
+# 各种改法挂在哪种决定上（decisions.py 的 point）
+POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), UNDO: ("remember",), EDIT: ("remember",),
+          REMOVE: ("remember",)}
+MINE = ("found", "self")
+WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里"}
+
+
+def decision_of(conn: Connection, *, points: tuple[str, ...], reminder_id: str | None = None,
+                memory_id: str | None = None) -> dict | None:
+    """挂到哪条决定：这条提醒（这条记忆）最近的、这几种的那条。"""
+    key, val = ("reminder_id", reminder_id) if reminder_id else ("memory_id", memory_id)
+    return conn.execute(
+        "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+        f" AND payload->>'{key}' = %s AND payload->>'point' = ANY(%s) ORDER BY seq DESC LIMIT 1",
+        (SOURCE, DECISION, SERVER, val, list(points))).fetchone()
+
+
+def record(d: dict | None, action: str, target: dict, before: str, after: str, where: dict, reason: str | None,
+           restore: dict, applied: dict, t: int, counts: bool, on: dict) -> dict:
+    """一条更正记录（ledger.record，和改动同一批写）。target：{kind, id}；applied：这次改成的几项（撤销时先认它们还在）；
+    restore：撤销时改回去的几项。on：指到哪个对话、哪一轮、哪条提醒（备忘）、哪条记忆——有挂的决定就照决定的抄，
+    删除（erase.py）按这几项删决定的时候一起删到它。"""
+    cid, p = str(uuid.uuid4()), (d or {}).get("payload") or {}
+    link = {k: p.get(k) for k in ("conversation_id", "turn", "memo")} if d else on
+    return ledger.record(CORRECTION, cid, {
+        "correction_id": cid, "decision_id": d and d["ext_id"], "point": p.get("point"), "basis": p.get("basis"),
+        "counts": counts, "action": action, "target": target, "before": before, "after": after, "reason": reason,
+        "where": where, "applied": applied, "restore": restore, "status": "done", "undone": None, "created_ms": t,
+        "conversation_id": link.get("conversation_id"), "turn": link.get("turn"), "memo": link.get("memo"),
+        "reminder_id": target["id"] if target["kind"] == REMINDER else None,
+        "memory_id": None if target["kind"] == REMINDER else target["id"]}, t)
+
+
+def reminder_line(p: dict) -> str:
+    return f"提醒「{p['text']}」（{day_time(datetime.fromtimestamp(p['due_ms'] / 1000, when.zone(p['tz'])))}）"
+
+
+def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: str | None, now: int) -> dict | None:
+    """改一条提醒（p：改以前的版本）。取消、到点以前改时间：一条更正记录；别的（推后、标完成、跳过）：None。
+    在对话里说的改时间到点以后也写（“改了”要能撤销），只是不算数。"""
+    if p["status"] != "active":
+        return None
+    keys = ("status", "due_ms", "fired_ms", "done_ms")
+    restore = {k: p.get(k) for k in keys}
+    if change.get("status") == "cancelled":
+        action, after, early = CANCEL, "取消了", True
+    elif "due_ms" in change and change["due_ms"] != p["due_ms"]:
+        early = (p["due_ms"] > now and (p["fired_ms"] or 0) < p["due_ms"]          # 重复的提醒到点以后推后这一次：不算
+                 and not (p.get("repeat") and p["fired_ms"] and change["due_ms"] < p["due_ms"]))
+        if not early and where["by"] != "chat":
+            return None
+        z = when.zone(p["tz"])
+        action, after = RETIME, day_time(datetime.fromtimestamp(change["due_ms"] / 1000, z))
+    else:
+        return None
+    d = decision_of(conn, points=POINTS[action], reminder_id=p["reminder_id"])
+    before = reminder_line(p) if action == CANCEL else day_time(datetime.fromtimestamp(p["due_ms"] / 1000, when.zone(p["tz"])))
+    counts = bool(d) and d["payload"]["basis"] in MINE and early
+    return record(d, action, {"kind": REMINDER, "id": p["reminder_id"], "line": p["text"]}, before, after, where, reason,
+                  restore, {k: {**p, **change}.get(k) for k in keys}, now, counts,
+                  {"conversation_id": p["conversation_id"], "turn": p.get("turn"), "memo": p.get("memo")})
+
+
+def of_memory(conn: Connection, e: dict, action: str, after: str, where: dict, t: int, restore: dict | None = None,
+              reason: str | None = None) -> dict | None:
+    """撤销、改写、删一条它记下的（e：改以前的那一版，来源是你说的、学来的）；你亲手写的、改过的：None。"""
+    if e["origin"]["by"] not in ("said", "learned"):
+        return None
+    d, said = decision_of(conn, points=POINTS[action], memory_id=e["id"]), e["said_in"] or {}
+    return record(d, action, {"kind": e["kind"], "id": e["id"], "line": e["line"]}, e["line"], after, where, reason,
+                  restore or {}, {"status": "removed"} if action == UNDO else {}, t, True,
+                  {"conversation_id": said.get("conversation_id"), "turn": said.get("turn")})
+
+
+# ───────────── 读 ─────────────
+
+def heads(conn: Connection, where: str = "", args: tuple = ()) -> list[dict]:
+    """更正记录的当前版本（撤销过的是 undone 那一版）。"""
+    return conn.execute(
+        "SELECT DISTINCT ON (r.ext_id) r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE r.source_id = %s"
+        f" AND r.kind = %s AND r.device_id = %s AND r.erased_by IS NULL{where}"
+        " ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC", (SOURCE, CORRECTION, SERVER, *args)).fetchall()
+
+
+def head(conn: Connection, cid: str) -> dict | None:
+    rows = heads(conn, " AND r.ext_id = %s", (cid,))
+    return rows[0] if rows else None
+
+
+def what(p: dict) -> str:
+    """改了什么，一句（不带原因、在哪改的）。"""
+    return {CANCEL: "取消了这条提醒", RETIME: f"时间从 {p['before']} 改到 {p['after']}", UNDO: "撤销了这一条",
+            EDIT: f"在文件里把「{p['before']}」改成「{p['after']}」", REMOVE: "在文件里删掉了这一行"}[p["action"]]
+
+
+def phrase(p: dict) -> str:
+    """“它替你定的”那一页，决定下面那一句：你改了：取消了这条提醒（原因：那天不在家），在 App 里。"""
+    a = p["action"]
+    out = "你改了：" + what(p) + (f"（原因：{p['reason']}）" if p["reason"] else "")
+    if a not in (EDIT, REMOVE):
+        out += "，" + WHERE[p["where"]["by"]]
+    return out + ("（后来又撤销了）" if p["status"] == "undone" else "")
+
+
+def said(p: dict) -> str:
+    """对话里那一轮下面“改了：……”那一句。"""
+    t = p["target"]
+    return {CANCEL: f"取消了{p['before']}", RETIME: f"提醒「{t['line']}」改到 {p['after']}",
+            UNDO: f"撤销了记下的「{p['before']}」"}[p["action"]]
+
+
+def obj(r: dict) -> dict:
+    """App 看到的一条（同步里的 correction 条目、PATCH /v1/corrections/{id} 的回答，接口 3.11）：只有在对话里改的。"""
+    p, w = r["payload"], r["payload"]["where"]
+    return {"id": r["ext_id"], "action": p["action"], "line": said(p), "status": p["status"], "reason": p["reason"],
+            "conversation_id": w["conversation_id"], "turn": w["turn"], "created_ms": p["created_ms"],
+            "changed_ms": ledger.ms(r["t_event"])}
+
+
+def brief(r: dict) -> dict:
+    """决定记录下面带的一条（GET /v1/decisions）。"""
+    p = r["payload"]
+    return {"id": r["ext_id"], "action": p["action"], "line": phrase(p), "reason": p["reason"], "where": p["where"]["by"],
+            "counts": p["counts"], "status": p["status"], "created_ms": p["created_ms"]}
+
+
+def attach(conn: Connection, decisions: list[dict]) -> None:
+    """给每条决定（decision_obj）带上挂在它上面的更正（新的在后）。"""
+    ids = [d["id"] for d in decisions]
+    by: dict[str, list] = {}
+    for r in sorted(heads(conn, " AND r.payload->>'decision_id' = ANY(%s)", (ids,)), key=lambda r: r["payload"]["created_ms"]):
+        by.setdefault(r["payload"]["decision_id"], []).append(brief(r))
+    for d in decisions:
+        d["corrections"] = by.get(d["id"], [])
+
+
+def counted(conn: Connection, start: datetime, end: datetime) -> list[dict]:
+    """这段时间里算数的更正（没撤销的）。"""
+    return [r for r in heads(conn, " AND (r.payload->>'counts')::boolean") if r["payload"]["status"] == "done"
+            and ledger.ms(start) <= r["payload"]["created_ms"] < ledger.ms(end)]
