@@ -17,6 +17,7 @@
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
+  GET  /v1/memory/facts  /v1/memory/habits   秘书记住的事：关于你（可以带 q 只要含这些词的）、你的习惯；在用的，真名
 秘书网关（只在本机用，见 docs/秘书网关.md）：
   POST /v1/gateway/ask              问一句（需要 chat 权限：会把换了代号的问题和资料发给云端）：一行一个 JSON 事件，
                                     边生成边传回（gateway.py）；事件和 docs/秘书接口.md 第 3.3 节的 stage、delta、done、error
@@ -56,6 +57,7 @@ from .projections import Ctx
 from .projections.registry import REGISTRY
 from .projections.screen import SEGMENT
 from .projections.summary import HOUR
+from .secretary import SOURCE as SECRETARY, memory
 from .vision import make_vision
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -410,6 +412,18 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                                       "conversation": conversation, "turn": turn}, ensure_ascii=False) + "\n"
 
         return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+    @app.get("/v1/memory/facts")
+    def get_facts(q: str | None = None, _c: Caller = Depends(need("read"))):
+        with pool.connection() as conn:
+            return {"facts": [memory.local_obj(e) for e in memory.find_facts(conn, q)],
+                    "freshness": query.freshness(conn, [SECRETARY])}
+
+    @app.get("/v1/memory/habits")
+    def get_habits(_c: Caller = Depends(need("read"))):
+        with pool.connection() as conn:
+            return {"habits": [memory.local_obj(e) for e in memory.habits(conn)],
+                    "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/gateway/turns")
     def gateway_turns(conversation: str | None = None,

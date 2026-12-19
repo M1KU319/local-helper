@@ -166,6 +166,22 @@ public actor FakeSecretaryClient: SecretaryClient {
         return world.decisions(query)
     }
 
+    public func undo(memory id: String) async throws -> MemoryEntry {
+        try authorized()
+        if world.erasedMemory.contains(id) {
+            throw SecretaryError.api(status: 410, code: "erased", detail: "这一条已经彻底删了。", turn: nil)
+        }
+        guard var e = world.memory[id] else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一条", turn: nil)
+        }
+        guard e.status == .active else { return e }
+        e.status = .removed
+        e.removedBy = "undo"
+        e.changedMs = Clock.nowMs
+        world.put(e)
+        return e
+    }
+
     public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
         try authorized()
         if world.erasedReminders.contains(id) {

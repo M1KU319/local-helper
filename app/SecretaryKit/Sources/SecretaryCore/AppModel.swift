@@ -483,6 +483,19 @@ public final class AppModel {
         try await patch(reminder, .skipNext)
     }
 
+    /// 撤销秘书记下的一件事（“记下了”旁边的按钮）：Mac 上标成不用了，文件里那一行没了；不是彻底删除。
+    public func undo(_ entry: MemoryEntry) async throws {
+        do {
+            let updated = try await client.undo(memory: entry.id)
+            cache.memory[updated.id] = updated
+            saveCache()
+        } catch SecretaryError.api(410, "erased", _, _) {
+            cache.eraseMemory(entry.id)
+            saveCache()
+            throw SecretaryError.erased("这一条")
+        }
+    }
+
     private func patch(_ reminder: Reminder, _ patch: ReminderPatch) async throws {
         do {
             let updated = try await client.update(reminder: reminder.id, patch)

@@ -58,8 +58,9 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..vision import BadAnswer, ModelUnavailable, make_vision
-from . import (AUDIT_ASKED, AUDIT_INFERRED, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE, MESSAGE, PROACTIVE, REMINDER, SERVER,
-               SOURCE, asked, decisions, followups, heartbeat, ledger, memos, uploads, when, wire)
+from . import (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE, MESSAGE, PROACTIVE,
+               REMINDER, SERVER, SOURCE, asked, decisions, followups, heartbeat, ledger, memory, memos, remember, uploads,
+               when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -94,6 +95,7 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("PUT", r"/v1/blobs/sha256:([0-9a-f]{64})", "blob"),
     ("POST", r"/v1/memos", "memos"),
     ("GET", r"/v1/decisions", "decisions"),
+    ("PATCH", r"/v1/memory/([fh][0-9]{1,9})", "memory"),
 )]
 _UNSET = object()
 
@@ -692,13 +694,23 @@ class Entrance:
 
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
-        同时筛明说的提醒（asked.Screen，挂在网关的两个钩子上）；答完（done）再找推断的跟进（followups.infer）。"""
+        先读回记忆的两个文件（memory.sync）；同时筛明说的提醒（asked.Screen）、摘要记住的事（remember.Hear），都挂在网关的
+        两个钩子上；答完（done）再找推断的跟进（followups.infer）。"""
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
+
+        def on_plan(plan: dict) -> dict:
+            hear.planned(plan)
+            return screen.planned(plan)
+
+        def note() -> str | None:
+            return "\n".join(x for x in (screen.note(), hear.note()) if x) or None
+        self.sync_memory()
         try:
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
-            for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=screen.planned,
-                             note=screen.note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
+            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
+            for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=on_plan,
+                             note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
                 if ev["type"] == "done":
                     post(self._done(run, ev))
                 elif ev["type"] == "stage":
@@ -847,9 +859,10 @@ class Entrance:
             record = dict(h["payload"])
             if not ledger.cloud_called(record):
                 record["outgoing"] = None
-            a, i = ledger.head(conn, AUDIT_ASKED, f"{conv}/{turn}"), ledger.head(conn, AUDIT_INFERRED, f"{conv}/{turn}")
+            a, i, k = (ledger.head(conn, x, f"{conv}/{turn}") for x in (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER))
+            entries = {e["id"]: e for e in memory.heads(conn)}
             return {"turn": ledger.turn_obj(h, q["ext_id"]), "seq": h["seq"], "record": record,
-                    "explain": decisions.explain(record, a and a["payload"], i and i["payload"]),
+                    "explain": decisions.explain(record, a and a["payload"], i and i["payload"], k and k["payload"], entries),
                     "freshness": self._freshness(conn)}
 
     # 替你定的事（第 3.9 节）
@@ -870,6 +883,31 @@ class Entrance:
         with self.pool.connection() as conn:
             return {**decisions.listing(conn, limit=limit, before=before, mine=mine, turn=turn, **by),
                     "freshness": self._freshness(conn)}
+
+    # 记住的事（第 3.10 节）：撤销
+
+    async def do_memory(self, caller: Caller, reply: Reply, body: dict, receive, mid: str) -> None:
+        if body != {"status": "removed"}:
+            raise Api(400, "bad_request", '只能是 {"status":"removed"}（撤销：标成不用了，不是彻底删除）')
+        await reply.answer(200, {"memory": await asyncio.to_thread(self._undo, caller.keyid, mid)})
+
+    def _undo(self, device_id: str, mid: str) -> dict:
+        try:
+            return memory.entry_obj(memory.undo(self.memory_files(), mid, device_id))
+        except memory.Gone:
+            raise Api(410, "erased", "这一条已经彻底删了（local-helper erase memory）") from None
+        except memory.NotFound:
+            raise Api(404, "not_found", "没有这一条") from None
+
+    def memory_files(self) -> memory.Files:
+        return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits))
+
+    def sync_memory(self) -> None:
+        """读回记忆的两个文件、填 values、重写（memory.sync）。出错告诉用户（job_failed），不挡着别的活。"""
+        try:
+            memory.sync(self.memory_files(), self.ctx.vision)
+        except Exception as e:  # noqa: BLE001 —— 读回出错：告诉用户（连不上本地模型的交给心跳），别的照常
+            self.job_error("memory", "读回记忆的两个文件", e)
 
     # 提醒（第 3.4 节）
 

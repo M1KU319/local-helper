@@ -31,6 +31,9 @@ struct FakeWorld: Sendable {
     /// 彻底删掉了的对话、提醒：再碰回 410 erased。
     var erasedConversations: Set<String> = []
     var erasedReminders: Set<String> = []
+    /// 记下的事（接口 3.10）。
+    var memory: [String: MemoryEntry] = [:]
+    var erasedMemory: Set<String> = []
     var lastEventMs = 0
     /// 替你定的事（接口 3.9）：不进同步，自己编号。
     var decisions: [Decision] = []
@@ -83,6 +86,32 @@ struct FakeWorld: Sendable {
     mutating func put(_ r: Reminder) {
         reminders[r.id] = r
         log.append(.reminder(seq: next(), r))
+    }
+
+    mutating func put(_ e: MemoryEntry) {
+        memory[e.id] = e
+        log.append(.memory(seq: next(), e))
+    }
+
+    /// 记下一件事和它的决定记录（假后台：话里有“以后”记成习惯，“我妈叫”“记住”记成关于你）。
+    mutating func remember(_ text: String, conversationID: String, turn: Int, now: Int) {
+        let line: String, kind: MemoryEntry.Kind
+        if let m = text.firstMatch(of: /以后([^，。,.]+)/) {
+            (line, kind) = (String(m.1), .habit)
+        } else if let m = text.firstMatch(of: /我妈叫([^，。,.]+)/) {
+            (line, kind) = ("妈妈叫\(m.1)", .fact)
+        } else if let m = text.firstMatch(of: /记住[，,：:\s]*([^。]+)/) {
+            (line, kind) = (String(m.1).trimmingCharacters(in: .punctuationCharacters), .fact)
+        } else {
+            return
+        }
+        let prefix = kind == .fact ? "f" : "h"
+        let id = prefix + String((memory.keys.filter { $0.hasPrefix(prefix) }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
+        let e = MemoryEntry(id: id, kind: kind, line: line, conversationID: conversationID, turn: turn, createdMs: now)
+        put(e)
+        decide(Decision(id: "", seq: 0, createdMs: now, point: "remember", chose: "记住了（\(e.label)）：\(line)",
+                        why: "你 \(Self.hm(now)) 说的那句话里告诉我的", basis: .said, by: "model",
+                        conversationID: conversationID, turn: turn, memoryID: id))
     }
 
     /// 记一条决定。`seq`、`id` 在这里编。
@@ -144,7 +173,10 @@ struct FakeWorld: Sendable {
         let messageIDs = messages.values.filter { $0.conversationID == id }.map(\.id).sorted()
         let turnKeys = turns.values.filter { $0.conversationID == id }.map(\.key).sorted { $0.turn < $1.turn }
         let reminderIDs = reminders.values.filter { $0.conversationID == id }.map(\.id).sorted()
+        let memoryIDs = memory.values.filter { $0.conversationID == id }.map(\.id).sorted()
         conversations[id] = nil
+        for e in memoryIDs { memory[e] = nil }
+        erasedMemory.formUnion(memoryIDs)
         for m in messageIDs { messages[m] = nil }
         for k in turnKeys {
             turns[k.id] = nil
@@ -155,7 +187,8 @@ struct FakeWorld: Sendable {
         decisions.removeAll { $0.conversationID == id }
         erasedConversations.insert(id)
         erasedReminders.formUnion(reminderIDs)
-        log.append(.erased(seq: next(), Erased(conversations: [id], messages: messageIDs, reminders: reminderIDs, turns: turnKeys)))
+        log.append(.erased(seq: next(), Erased(conversations: [id], messages: messageIDs, reminders: reminderIDs, turns: turnKeys,
+                                               memory: memoryIDs)))
     }
 
     func nextTurn(in conversationID: String) -> Int {
@@ -192,6 +225,7 @@ struct FakeWorld: Sendable {
         let turn = nextTurn(in: r.conversationID)
         let m = put(Message(id: r.messageID, conversationID: r.conversationID, seq: nil, role: .user, proactive: false,
                             text: r.text, createdMs: now, deviceID: deviceID, turn: turn))
+        remember(r.text, conversationID: r.conversationID, turn: turn, now: now)
         // 明说的提醒：消息一到就建（回答还在生成）。一次性的假后台一律定在明天上午 9 点；
         // 话里有“每天”就建每天的，几点照话里的（“早晚”是两个时刻，各建一条），有“这周”就到周日为止。
         for word in ["提醒我", "叫我"] where r.text.contains(word) {
@@ -361,6 +395,7 @@ struct FakeWorld: Sendable {
         w.put(call)
         w.decide(for: call, why: "你没让我提醒，是我自己要跟进的。起因：你 \(hm(now - day)) 说的那句话",
                  time: "你没说什么时候问，我挑了“明天上午”", timeBasis: .own)
+        w.remember("以后出门的提醒都提前 50 分钟", conversationID: b, turn: 1, now: now - day + 1_000)
         w.put(Reminder(id: "rem-budget", conversationID: b, text: "交季度预算表",
                        dueMs: now - 3 * hour, tz: "Europe/London", status: .done, createdMs: now - day + 3 * min,
                        origin: "asked"))

@@ -17,9 +17,10 @@ from .. import ingest
 from ..blobstore import BlobStore
 from ..ingest import ERASE
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import CONVERSATION, GATEWAY, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, VOICE_MEMO
+from . import CONVERSATION, FACT, GATEWAY, HABIT, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, VOICE_MEMO
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
+MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
 ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
 SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
 
@@ -138,12 +139,27 @@ def reminder_obj(r: dict) -> dict:
             "when": p.get("when"), "how": p.get("how")}                # 说时间的原话、怎么换算的；命令行建的没有
 
 
+def memory_entry(r: dict) -> dict:
+    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）。"""
+    return {**r["payload"], "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+
+
+def memory_obj(e: dict) -> dict:
+    """App 看到的一条记住的事（同步、PATCH /v1/memory/{id} 的回答，第 3.10 节）。"""
+    said = e["said_in"] or {}
+    return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "status": e["status"],
+            "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
+            "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
+            "changed_ms": e["changed_ms"]}
+
+
 # ───────────── 同步（第 3.2 节）─────────────
 
 # 彻底删掉的（erase.py）不给：内容已经清空。删除记录（ledger.erase）在它自己的位置上给一条 erased（第 3.2 节），
 # App 照着把本机那一份删掉
 _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s, %s, %s) AND r.erased_by IS NULL AND ("
          f" (r.source_id = %s AND r.kind = ANY(%s) AND {TRUSTED_SQL})"
+         " OR (r.source_id = %s AND r.kind = ANY(%s) AND r.device_id = %s AND r.payload->>'said_in' IS NOT NULL)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
          "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s AND c.erased_by IS NULL))"
          " OR (r.source_id = %s AND r.kind = %s))"
@@ -154,8 +170,11 @@ def erased_items(conn: Connection, r: dict) -> list[dict]:
     """一条删除记录 → 一条 erased 同步条目（seq 是删除记录的）：它清空的 App 这层的东西，App 删掉本机那一份。
     秘书的记录只按身份删（整个对话，或 --turns 从某一轮起，erase.py），所有版本一起删、以后再送来也拒收，
     所以列出来的就是没了。“秘书”对话只清空，它自己那条不删：conversations 里没有它。
-    口述备忘（voice.memo）一个版本都不剩的列进 memos（手机删掉缓存的文字和那一行）。一条都不涉及 App 的删除：没有条目。"""
-    gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": [], "memos": []}
+    口述备忘（voice.memo）一个版本都不剩的列进 memos（手机删掉缓存的文字和那一行）。
+    记住的事按版本删（删对话时只删从那里来的版本，你亲手改的留着）：一版不剩的列进 memory；还剩的、说它的那一轮也还在的
+    另给一条 memory 条目（现在的样子，可能回到了以前的版本；那一轮删了的 App 跟着对话、轮次一起删掉）。
+    一条都不涉及 App 的删除：没有条目。"""
+    gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": [], "memos": [], "memory": []}
     gone["memos"] = [x["ext_id"] for x in conn.execute(
         "SELECT DISTINCT r.ext_id FROM records r WHERE r.erased_by = %s AND r.kind = %s AND NOT EXISTS (SELECT 1 FROM records n"
         " WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL) ORDER BY 1",
@@ -174,7 +193,17 @@ def erased_items(conn: Connection, r: dict) -> list[dict]:
             gone["messages"].append(ext_id)                  # 这一轮的回答（编号是「对话/轮次」）
         else:
             gone["messages"].append(ext_id)
-    return [{"seq": r["seq"], "type": "erased", "erased": gone}] if any(gone.values()) else []
+    kept, dropped = [], set(gone["conversations"]) | {(t["conversation_id"], t["turn"]) for t in gone["turns"]}
+    for x in conn.execute("SELECT DISTINCT kind, ext_id FROM records WHERE erased_by = %s AND source_id = %s AND kind = ANY(%s)"
+                          " ORDER BY 1, 2", (r["seq"], SOURCE, list(MEMORY_KINDS))):
+        h = conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
+                         " AND r.device_id = %s" + _HEAD, (SOURCE, x["kind"], x["ext_id"], SERVER)).fetchone()
+        said = h and h["payload"]["said_in"]
+        if h is None:
+            gone["memory"].append(x["ext_id"])
+        elif said and not dropped & {said["conversation_id"], (said["conversation_id"], said["turn"])}:
+            kept.append({"seq": r["seq"], "type": "memory", "memory": memory_obj(memory_entry(h))})   # 那一轮还在：显示新样子
+    return ([{"seq": r["seq"], "type": "erased", "erased": gone}] if any(gone.values()) else []) + kept
 
 
 def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
@@ -187,6 +216,8 @@ def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
         return [{"seq": seq, "type": "message", "message": message_obj(r)}]
     if kind == REMINDER:
         return [{"seq": seq, "type": "reminder", "reminder": reminder_obj(r)}]
+    if kind in MEMORY_KINDS:
+        return [{"seq": seq, "type": "memory", "memory": memory_obj(memory_entry(r))}]
     p = r["payload"]
     if (p["conversation"], p["turn"]) not in questions:     # 不是 App 发的这一轮（比如对着 App 的对话跑了 local-helper ask）
         return []
@@ -206,8 +237,9 @@ def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, 
 
 def sync_page(conn: Connection, after: int, limit: int) -> dict:
     """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
-    rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), GW_SOURCE, TURN, GATEWAY,
-                                SOURCE, CONVERSATION, ERASE_SOURCE, ERASE, limit + 1)).fetchall()
+    rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), SOURCE,
+                                list(MEMORY_KINDS), SERVER, GW_SOURCE, TURN, GATEWAY, SOURCE, CONVERSATION, ERASE_SOURCE,
+                                ERASE, limit + 1)).fetchall()
     questions = questions_for(conn, {r["payload"]["conversation"] for r in rows if r["kind"] == TURN})
     items: list[dict] = []
     size, cursor, used = 0, after, 0

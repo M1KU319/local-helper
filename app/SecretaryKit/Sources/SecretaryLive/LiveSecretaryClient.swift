@@ -135,6 +135,11 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         return result.reminder
     }
 
+    public func undo(memory id: String) async throws -> MemoryEntry {
+        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryUndo())
+        return result.memory
+    }
+
     public func registerPush(token: String, env: String) async throws {
         let _: JSONValue = try await call("PUT", "/v1/push-token", PushTokenBody(token: token, env: env))
     }
@@ -400,6 +405,14 @@ struct PushTokenBody: Encodable, Sendable {
 
 struct ReminderResult: Decodable {
     var reminder: Reminder
+}
+
+struct MemoryUndo: Encodable, Sendable {
+    var status = "removed"
+}
+
+struct MemoryResult: Decodable {
+    var memory: MemoryEntry
 }
 
 struct StatusLine: Decodable {

@@ -22,6 +22,7 @@ let usage = """
                                           秘书替你定的事，新的在前，一条一行
       reminder 提醒编号 done|cancel|due 毫秒
                                           标完成、取消、推迟到某个时刻
+      undo 编号                           撤销秘书记下的一件事（f12、h3；不是彻底删除）
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
 
       --state   默认 ~/Library/Application Support/SecretaryCLI/state.json
@@ -104,8 +105,11 @@ func item(_ item: SyncItem) -> String {
         "\(s) turn \(t.conversationID)/\(t.turn) \(t.status.rawValue)" + (t.errorCode.map { " \($0)：\(t.error ?? "")" } ?? "")
     case .reminder(let s, let r):
         "\(s) reminder \(r.id) \(r.status.rawValue) 到点 \(r.dueMs)" + (r.repeats.map { "（\($0.text)）" } ?? "") + "：\(r.text)"
+    case .memory(let s, let e):
+        "\(s) memory \(e.id) \(e.status.rawValue)" + (e.turn.map { " 第\($0)轮" } ?? "") + "（\(e.label)）：\(e.line)"
     case .erased(let s, let e):
         "\(s) erased 对话 \(e.conversations) 消息 \(e.messages.count) 条 提醒 \(e.reminders) 轮次 \(e.turns.map(\.id))"
+            + (e.memory.isEmpty ? "" : " 记下的事 \(e.memory)")
     case .unknown(let s, let type): "\(s) \(type)（不认识，跳过）"
     }
 }
@@ -189,6 +193,10 @@ do {
         }
         let r = try await client.update(reminder: args[0], patch)
         print("\(r.id) \(r.status.rawValue) 到点 \(r.dueMs)：\(r.text)")
+    case "undo":
+        guard args.count == 1 else { fail(usage) }
+        let e = try await client.undo(memory: args[0])
+        print("\(e.id) \(e.status.rawValue)（\(e.label)）：\(e.line)")
     case "forget":
         try await client.forget()
         print("删掉了 \(statePath.path)")

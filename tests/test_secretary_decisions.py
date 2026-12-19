@@ -87,7 +87,9 @@ def test_asked_reminder_decisions_and_the_turn_explained(lh, env):
     detail = c.turn(conv, 1)
     assert detail["record"]["remind_check"] == {"ran": True, "because": "plan"}
     explain = {s["title"]: s["lines"] for s in detail["explain"]}
-    assert list(explain) == ["查资料", "整理", "换代号", "提醒"]
+    assert list(explain) == ["查资料", "整理", "换代号", "提醒", "记住"]
+    assert explain["记住"] == ["没有当成要记住的事：本地模型判断你这句话里没有以后一直用得上的事，话里也没有“记住”“以后都”这类字",
+                             "发给云端的：关于你 0 条（只挑和这句话有关的）、你的习惯 0 条"]
     assert explain["查资料"][:3] == ["没定关键词，只按意思搜了你这句话", "没限定时间", "什么都没找到"]
     assert explain["提醒"][0] == "看了有没有要建的提醒：本地模型判断你要我到点提醒你"
     assert f"建了提醒：{day_time(call['due_ms'])}，给张三打电话" in explain["提醒"]
@@ -232,9 +234,9 @@ def test_memo_asked_and_heard_are_told_apart(lh, env):
 
     def answer(prompt: str) -> dict:
         if "交报告" in prompt:
-            return {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None},
-                                  {"what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
-        return {"reminders": [{"what": "交水电费", "when": "明天上午十点", "repeat": None, "until": None}]}
+            return {"reminders": [{"type": 1, "what": "交报告", "when": "明天上午九点", "repeat": None, "until": None},
+                                  {"type": 2, "what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
+        return {"reminders": [{"type": 2, "what": "交水电费", "when": "明天上午十点", "repeat": None, "until": None}]}
     lh.local.answers[MEMO] = answer
     t = datetime.now().astimezone() - timedelta(hours=1)
     ext, _ = upload_memo(lh, c, ["提醒我明天上午九点交报告", "明天下午三点去看牙"], t)
@@ -246,7 +248,7 @@ def test_memo_asked_and_heard_are_told_apart(lh, env):
     ds = by_point(rows(env))
     (r,), (h,) = ds["remind"], ds["heard"]
     assert (r["basis"], r["refs"], r["memo"]["at_s"]) == ("said", [{"kind": "voice.memo", "id": ext, "seq": seq, "at_s": 1.0}], 1.0)
-    assert (h["basis"], h["refs"][0]["at_s"], h["prompt"]) == ("self", 6.0, "memo-5")
+    assert (h["basis"], h["refs"][0]["at_s"], h["prompt"]) == ("self", 6.0, "memo-6")
     assert h["why"].startswith("你没说“提醒我”，是我从你 ") and h["why"].endswith("录的口述备忘里听出来的：你说了这个时候要做这件事")
     assert {d["basis"] for d in ds["time"]} == {"said"}
     (msg,) = proactive(env, "memo")
@@ -265,12 +267,15 @@ def test_memo_asked_and_heard_are_told_apart(lh, env):
 
 
 def test_memo_origin_is_decided_by_code():
-    """明说的还是听出来的，程序看说这件事的那一段里有没有“提醒我”“记一下”这类字；找不到那一段算听出来的。"""
+    """明说的还是听出来的：模型标成第 1 种（他要你提醒的），并且说这件事的那一段里有“提醒我”“记一下”这类字，两样都要；
+    只有字（「医生提醒我下周复查」是别人的安排）、只有模型说是第 1 种、找不到那一段，都算听出来的。"""
     chunk = memos.chunks([{"start": 1.0, "end": 3, "text": "记一下，周五上午交房租"},
-                          {"start": 6.0, "end": 8, "text": "周六下午去爬山"}])[0]
-    assert memos.origin_of(chunk, {"what": "交房租", "when": "周五上午", "repeat": None}) == "asked"
-    assert memos.origin_of(chunk, {"what": "去爬山", "when": "周六下午", "repeat": None}) == "heard"
-    assert memos.origin_of(chunk, {"what": "别的", "when": None, "repeat": None}) == "heard"
+                          {"start": 6.0, "end": 8, "text": "周六下午去爬山"},
+                          {"start": 9.0, "end": 11, "text": "医生提醒我下周三上午复查"}])[0]
+    assert memos.origin_of(chunk, {"type": 1, "what": "交房租", "when": "周五上午", "repeat": None}) == "asked"
+    assert memos.origin_of(chunk, {"type": 1, "what": "去爬山", "when": "周六下午", "repeat": None}) == "heard"
+    assert memos.origin_of(chunk, {"type": 2, "what": "复查", "when": "下周三上午", "repeat": None}) == "heard"
+    assert memos.origin_of(chunk, {"type": 1, "what": "别的", "when": None, "repeat": None}) == "heard"
 
 
 # ───────────── 删除 ─────────────
@@ -305,7 +310,7 @@ def test_decisions_go_with_the_conversation_turns_memo_and_check(lh, env, tmp_pa
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None)
     assert rows(env, conversation_id=conv) == [] and c.decisions(conversation_id=conv)["decisions"] == []
     # 一条备忘
-    lh.local.answers[MEMO] = {"reminders": [{"what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
     t = datetime.now().astimezone() - timedelta(hours=1)
     ext, _ = upload_memo(lh, c, ["明天下午三点去看牙"], t)
     transcribe_all(lh)

@@ -557,10 +557,13 @@ class Pseudonymizer:
     entities：本地模型列的（类别，原文）；seen：查到的屏幕描述、总结里认出的专有名词（只在最后一查里用）。
     heard：口述备忘里听着像词典里名字的写法（原文的写法，词典的写法）（homophones.py）：换成词典里那个名字的代号，
     对照表里只记词典的写法；词典的写法现在已经不在词典里（或挪到了「不换」）的不换。
+    memory：秘书记住的事里要换代号的值（类别，原文）（secretary/memory.py）：换的时候最先认（在认日期、号码、地址那些
+    写法之前，生日这类日期也换），最后一查也认；词典里有的照词典的类别和写法。
     removed：删掉的密钥（类型、几个字，不留原文）；caught：最后一查拦下的（真值、换成的代号、原文里的写法）。"""
 
     def __init__(self, book: Codebook, dictionary: Dictionary, turn: int, entities: Iterable[tuple[str, str]] = (),
-                 seen: Iterable[str] = (), heard: Iterable[tuple[str, str]] = ()):
+                 seen: Iterable[str] = (), heard: Iterable[tuple[str, str]] = (),
+                 memory: Iterable[tuple[str, str]] = ()):
         self.book, self.dictionary, self.turn = book, dictionary, turn
         self.removed: list[dict] = []
         self.caught: list[dict] = []
@@ -569,8 +572,12 @@ class Pseudonymizer:
         self._kept = {key(v) for v in self._keep_words}
         self._dict = {key(v): (cat, values[0], tuple(values)) for cat, values in dictionary.entries for v in values}
         rows = {**{key(v): (OTHER, v, (v,)) for v in dictionary.pending if key(v) not in self._kept}, **self._dict}
-        # 先到先得：词典 > 备忘里的同音写法 > 这个对话已有的代号 > 本地模型列的实体 > 词典「待确认」；「不换」压过后面四种
+        # 先到先得：词典 > 记住的事 > 备忘里的同音写法 > 这个对话已有的代号 > 本地模型列的实体 > 词典「待确认」；
+        # 「不换」压过后面五种
         targets = [(cat, values[0], tuple(values), v, True) for cat, values in dictionary.entries for v in values]
+        mem = [(*d, v, d[0] in PERSONS) for cat, v in memory if key(v) not in self._kept
+               for d in [self._dict.get(key(v), (cat, v, (v,)))]]
+        targets += mem
         targets += [(*rows[key(name)], h, True) for h, name in heard if key(name) in rows]
         targets += [(c["category"], c["value"], (c["value"],), c["value"], c["category"] in PERSONS)
                     for c in book.codes if c["category"] not in STRUCTURAL]
@@ -580,6 +587,7 @@ class Pseudonymizer:
                          or key(t[3]) not in self._kept]
         self._seen = [(OTHER, v, (v,), v, False) for v in seen if key(v) not in PUBLIC_KEYS and key(v) not in self._kept]
         self._apply_forms = self._forms(self._targets, phonetic=False)
+        self._memory_forms = self._forms(mem, phonetic=False)
         self._keep_forms = self._forms([(KEEP, v, (v,), v, False) for v in self._keep_words], phonetic=False)
 
     @staticmethod
@@ -778,6 +786,10 @@ class Pseudonymizer:
         for a, b, form in _hits(text, self._apply_forms):
             yield a, b, self._target(form.cat, form.name, form.also)
 
+    def _memory(self, text: str) -> Iterator[tuple[int, int, str]]:
+        for a, b, form in _hits(text, self._memory_forms):
+            yield a, b, self._target(form.cat, form.name, form.also)
+
     def apply(self, text: str) -> str:
         """换成代号。"""
         text = normalize(text)
@@ -789,7 +801,7 @@ class Pseudonymizer:
         for kind, rx in _SECRETS[2:]:
             ps = _sub(ps, self._secrets(rx, kind))
         for find in (self._scheme_urls, self._regex(_EMAIL, "邮箱"), self._emails_at, self._bare_urls, self._keep,
-                     self._home, self._volumes, self._random,
+                     self._memory, self._home, self._volumes, self._random,
                      self._regex(_ID, "证件"), self._regex(_PASSPORT, "证件"), self._regex(_NI, "证件"),
                      self._regex(_IBAN, "银行账户", iban_ok), self._regex(_SORT_CODE, "银行账户", group="v"),
                      self._regex(_CARD, "银行卡", luhn_ok), self._code_tokens, self._keep_numbers,

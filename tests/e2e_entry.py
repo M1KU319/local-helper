@@ -72,6 +72,9 @@
   “工作日”这类重复和“这周”“月底”这类截止；找跟进 → 话里有“面试”就记一条明天上午的；
   到点的跟进 → 没办，问一句；看检查清单 → 条目里有“快递”、以前没说过就说“快递到驿站了”，别的不说。
   检查清单在临时目录里（check 改它）。
+  记住的事（docs/秘书后台.md「它记住什么」）：话里有“记住”“我妈叫”“过敏”“以后都”就摘：「我妈叫某某」「我对某某过敏」
+  记成关于你，「以后……」记成习惯；那一轮下面出“记下了”，同步里有 type 是 memory 的条目，PATCH /v1/memory/编号 撤销。
+  关于我.md、我的习惯.md 在临时目录里，改了下一轮读回；亲手写的行，假模型说没有要换代号的值。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。
 """
@@ -136,6 +139,8 @@ def env() -> dict[str, str]:
         "LOCAL_HELPER_DIARY_DIR": str(TMP / "总结"),
         "LOCAL_HELPER_DICTIONARY": str(TMP / "词典.md"),
         "LOCAL_HELPER_CHECKLIST": str(TMP / "检查清单.md"),
+        "LOCAL_HELPER_ABOUT_ME": str(TMP / "关于我.md"),
+        "LOCAL_HELPER_HABITS": str(TMP / "我的习惯.md"),
         "LOCAL_HELPER_SECRETARY_DIR": str(TMP / "secretary"),
         "LOCAL_HELPER_SECRETARY_URL": URL,
         "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{LOCAL}/v1",
@@ -183,6 +188,21 @@ def pair_line() -> str:
 
 # ───────────── 假的本地模型（8095）─────────────
 
+def remember(text: str) -> list[dict]:
+    """假的本地模型摘要记住的事：「我妈叫某某」「我爸叫某某」「我对某某过敏」是关于你的事，「以后……」是习惯。"""
+    out = []
+    for m in re.finditer(r"我(妈|爸)叫([\u4e00-\u9fff]{2,3})", text):
+        out.append({"type": "fact", "line": f"{'妈妈' if m.group(1) == '妈' else '爸爸'}叫{m.group(2)}", "section": "家人和朋友",
+                    "values": [{"value": m.group(2), "type": "人物"}], "same": None, "replaces": None})
+    for m in re.finditer(r"我对([\u4e00-\u9fff]{1,6})过敏", text):
+        out.append({"type": "fact", "line": f"对{m.group(1)}过敏", "section": "健康", "values": [], "same": None,
+                    "replaces": None})
+    for m in re.finditer(r"以后([^，。,.\n]+)", text):
+        out.append({"type": "habit", "line": m.group(1).strip(), "section": None, "values": [], "same": None,
+                    "replaces": None})
+    return out
+
+
 class Local(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/proxy/status":
@@ -213,7 +233,8 @@ class Local(BaseHTTPRequestHandler):
                 m = re.search(rf"((?:今天|明天|后天|今晚|明早|下周.)?{clock}|[0-9]+\s*分钟后)", part)
                 if m:
                     what = part.replace(m.group(1), "").replace(r.group(1) if r else "", "").strip(" 要去得记得") or "到点了"
-                    items.append({"what": what, "when": m.group(1), "repeat": r and r.group(1), "until": None})
+                    items.append({"type": 1 if "提醒" in part else 2, "what": what, "when": m.group(1),
+                                  "repeat": r and r.group(1), "until": None})
             ans = {"reminders": items}
         elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
             text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
@@ -226,15 +247,24 @@ class Local(BaseHTTPRequestHandler):
             tell = "快递" in item and "快递到驿站了" not in said
             ans = {"tell": tell, "message": "快递到驿站了，取件码 8-3-1022。" if tell else "",
                    "alert": "快递到了" if tell else ""}
+        elif "你在帮一个人记住他亲口告诉你的" in prompt:              # 摘要记住的事（secretary/remember.py）
+            ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
+        elif "亲手写进自己的" in prompt:                              # 填 values（memory.py）：都说没有要换的
+            body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"lines": [{"id": x.split("：", 1)[0], "values": []} for x in body.splitlines()]}
         elif "定下怎么查" in prompt:
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒|叫我", question))}
+            ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒|叫我", question)),
+                   "remember": bool(re.search(r"记住|我妈叫|我爸叫|过敏|以后都|以后提醒", question))}
         else:
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             materials = ["12 月 9 日 15 点，在邮件里，林晓雨问青石科技的预算表里的人力成本"] if "预算" in question else []
             text = question + "".join(materials)
             ans = {"materials": materials, "question": question,
                    "entities": [{"text": n, "type": t} for n, t in NAMES if n in text]}
+            if "他让你记着的关于他的事" in prompt:                       # 记着的关于他的事：全挑上
+                facts = prompt.split("他让你记着的关于他的事（编号：一句）：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+                ans["facts"] = [x.split("：", 1)[0] for x in facts.splitlines()]
         self.reply({"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                     "usage": {"prompt_tokens": len(prompt), "completion_tokens": 40}})
 
@@ -518,6 +548,7 @@ def erase_conversation(conv: str | None) -> None:
     不给编号：列出对话（不打标题：App 在真手机上联调时，对话是人打的字）。"""
     from local_helper import erase
     from local_helper.blobstore import make_blobstore
+    from local_helper.secretary import memory
 
     s = Settings.from_env()
     if s.dsn != DSN:
@@ -532,8 +563,10 @@ def erase_conversation(conv: str | None) -> None:
                 print(f"{r['conversation_id']}  {r['created_at'].astimezone():%m-%d %H:%M:%S}  {r['turns']} 轮")
             print("（没有对话）" if not rows else "彻底删一个：python tests/e2e_entry.py erase 对话编号")
             return
-        rep = erase.execute(pool, make_blobstore(s), erase.Scope(conversation=conv), by="联调（tests/e2e_entry.py erase）",
-                            screenpipe=None, max_bytes=s.max_batch_bytes)
+        store = make_blobstore(s)
+        rep = erase.execute(pool, store, erase.Scope(conversation=conv), by="联调（tests/e2e_entry.py erase）",
+                            screenpipe=None, max_bytes=s.max_batch_bytes,
+                            memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits)))
     finally:
         pool.close()
     print(erase.text(rep))

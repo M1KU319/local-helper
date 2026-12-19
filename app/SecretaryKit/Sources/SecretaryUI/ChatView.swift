@@ -24,10 +24,11 @@ struct ChatView: View {
                     }
                     ForEach(messages) { m in
                         row(m)
-                        // 这一轮建的提醒，放在这一轮下面（回答还没来时放在问题下面）。
+                        // 这一轮建的提醒、记下的事，放在这一轮下面（回答还没来时放在问题下面）。
                         if let turn = m.turn, !m.proactive,
                            m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
                             TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
+                            TurnMemory(key: TurnKey(conversationID: conversationID, turn: turn))
                         }
                     }
                     if let live {
@@ -357,6 +358,63 @@ struct ReminderNote: View {
         if let rule = reminder.repeats?.text { return "已建重复提醒，\(rule)：\(status)" }
         let when = Fmt.due(reminder.dueMs)
         return reminder.isInferred ? "秘书记下了，\(when) 来问你：\(status)" : "已建提醒，\(when) 提醒你：\(status)"
+    }
+}
+
+/// 这一轮秘书记下的事（接口 3.10）：“记下了（关于你）：妈妈叫王芳”和“撤销”；不在用的写已撤销、已换掉、已从文件里删掉。
+struct TurnMemory: View {
+    @Environment(AppModel.self) private var model
+    let key: TurnKey
+    @State private var failure: String?
+
+    var body: some View {
+        let entries = model.cache.memory(of: key)
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(entries) { MemoryNote(entry: $0, undo: undo) }
+            }
+            .errorAlert($failure)
+        }
+    }
+
+    private func undo(_ entry: MemoryEntry) {
+        Task {
+            do {
+                try await model.undo(entry)
+            } catch {
+                failure = SecretaryError.message(error)
+            }
+        }
+    }
+}
+
+struct MemoryNote: View {
+    let entry: MemoryEntry
+    let undo: (MemoryEntry) -> Void
+
+    var body: some View {
+        let active = entry.status == .active
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: entry.kind == .fact ? "person.text.rectangle" : "checklist")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("记下了（\(entry.label)）：" + (entry.statusText.map { "（\($0)）" } ?? ""))
+                    .font(.footnote.weight(.semibold))
+                Text(entry.line)
+                    .font(.callout)
+                    .foregroundStyle(active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                    .strikethrough(!active)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if active {
+                Button("撤销") { undo(entry) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(active ? AnyShapeStyle(Color.teal) : AnyShapeStyle(.secondary))
+        .padding(10)
+        .background(Color.teal.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

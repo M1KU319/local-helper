@@ -3,7 +3,7 @@ import Foundation
 /// 本机存的一份：从同步条目合并出来，打开就能看、离线能看。随时可以清空，从游标 0 重新同步。
 ///
 /// 接口 3.1 里 App 本地算的四项（`updated_ms`、`last_message`、`unread`、`running_turn`）不存，从消息和轮次现算。
-/// 合并按接口 3.2：对话按 `id`、消息按 `id`、轮次按对话 + 轮次、提醒按 `id`，`seq` 大的整个覆盖小的。
+/// 合并按接口 3.2：对话按 `id`、消息按 `id`、轮次按对话 + 轮次、提醒按 `id`、记下的事按 `id`，`seq` 大的整个覆盖小的。
 public struct Cache: Codable, Sendable, Hashable {
     /// 同步游标。`"0"` 表示还没同步过。
     public var cursor = "0"
@@ -13,7 +13,10 @@ public struct Cache: Codable, Sendable, Hashable {
     /// `TurnKey.id` → 轮次摘要。
     public var turns: [String: Turn] = [:]
     public var reminders: [String: Reminder] = [:]
-    /// 对话、轮次、提醒的当前版本来自哪个 `seq`（消息自己带着 `seq`）。键是 `conversation:…`、`turn:…`、`reminder:…`。
+    /// 秘书在对话里记下的事（接口 3.10）。
+    public var memory: [String: MemoryEntry] = [:]
+    /// 对话、轮次、提醒、记下的事的当前版本来自哪个 `seq`（消息自己带着 `seq`）。
+    /// 键是 `conversation:…`、`turn:…`、`reminder:…`、`memory:…`。
     public var versions: [String: Int] = [:]
     /// `TurnKey.id` → 这一轮的全部（看过一次就留下，离线也能看）。
     public var details: [String: TurnDetail] = [:]
@@ -66,6 +69,8 @@ public struct Cache: Codable, Sendable, Hashable {
             set(t, seq: seq)
         case .reminder(let seq, let r):
             if newer("reminder:\(r.id)", seq) { reminders[r.id] = r }
+        case .memory(let seq, let e):
+            if newer("memory:\(e.id)", seq) { memory[e.id] = e }
         case .erased(_, let e):
             erase(e)
         case .unknown:
@@ -76,7 +81,7 @@ public struct Cache: Codable, Sendable, Hashable {
 
     // MARK: - 彻底删除（接口 3.2 的删除通知、410 erased）
 
-    /// 删掉这些编号的对话、消息、提醒、轮次。本机没有的跳过。之后同步里不会再出现它们。
+    /// 删掉这些编号的对话、消息、提醒、轮次、记下的事。本机没有的跳过。之后同步里不会再出现它们。
     public mutating func erase(_ e: Erased) {
         for id in e.conversations { eraseConversation(id) }
         for id in e.messages {
@@ -87,9 +92,10 @@ public struct Cache: Codable, Sendable, Hashable {
         }
         for id in e.reminders { eraseReminder(id) }
         for key in e.turns { eraseTurn(key) }
+        for id in e.memory { eraseMemory(id) }
     }
 
-    /// 一个对话连带它的消息、轮次、提醒、看过的“发给云端的原文”。
+    /// 一个对话连带它的消息、轮次、提醒、记下的事、看过的“发给云端的原文”。
     public mutating func eraseConversation(_ id: String) {
         conversations[id] = nil
         versions["conversation:\(id)"] = nil
@@ -98,14 +104,21 @@ public struct Cache: Codable, Sendable, Hashable {
         readUpTo[id] = nil
         for t in turns.values where t.conversationID == id { eraseTurn(t.key) }
         for r in reminders.values where r.conversationID == id { eraseReminder(r.id) }
+        for e in memory.values where e.conversationID == id { eraseMemory(e.id) }
         for key in details.keys where key.hasPrefix("\(id)/") { details[key] = nil }
     }
 
-    /// 一轮：摘要和看过的原文（这一轮的提问、回答作为消息另外删）。
+    /// 一轮：摘要、看过的原文、在这一轮记下的事（这一轮的提问、回答作为消息另外删）。
     public mutating func eraseTurn(_ key: TurnKey) {
         turns[key.id] = nil
         details[key.id] = nil
         versions["turn:\(key.id)"] = nil
+        for e in memory.values where e.conversationID == key.conversationID && e.turn == key.turn { eraseMemory(e.id) }
+    }
+
+    public mutating func eraseMemory(_ id: String) {
+        memory[id] = nil
+        versions["memory:\(id)"] = nil
     }
 
     public mutating func eraseReminder(_ id: String) {
@@ -197,6 +210,12 @@ public struct Cache: Codable, Sendable, Hashable {
         }
         return reminders.values.filter { $0.conversationID == key.conversationID && $0.turn == key.turn }
             .sorted { order($0) < order($1) }
+    }
+
+    /// 这一轮记下的事，按记下的先后。
+    public func memory(of key: TurnKey) -> [MemoryEntry] {
+        memory.values.filter { $0.conversationID == key.conversationID && $0.turn == key.turn }
+            .sorted { ($0.createdMs, $0.id) < ($1.createdMs, $1.id) }
     }
 
     /// 还在等的提醒：到点的和将来的，各按时间排。

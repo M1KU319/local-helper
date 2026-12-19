@@ -81,7 +81,7 @@ def test_a_memo_is_screened_once(lh, env):
     全文不进对话、不发云端。转写表清空重转、换了版本录音没变：不再筛；录音换了：再筛。"""
     c = lh.client()
     c.push_token("ab" * 32)
-    lh.local.answers[MEMO] = {"reminders": [{"what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "一周后", "said": "下周一面试"}]}
     t = datetime.now().astimezone() - timedelta(hours=1)
     ext, sha = upload(lh, c, ["今天开完会了", "明天下午三点去看牙", "下周一面试，有点紧张"], t)
@@ -125,7 +125,7 @@ def test_a_memo_is_screened_once(lh, env):
     assert len(lh.local.asked(MEMO)) == calls
     new = c.put_file(os.urandom(3000), "audio/aac")
     lh.asr.said[new] = ["后天上午十点交报告"]
-    lh.local.answers[MEMO] = {"reminders": [{"what": "交报告", "when": "后天上午十点", "repeat": None, "until": None}]}
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "交报告", "when": "后天上午十点", "repeat": None, "until": None}]}
     lh.local.answers[INFERRED] = {"followups": []}
     c.upload([{**record(ext, new, t), "t_captured_ms": int(time.time() * 1000) + 1}])
     env.project()
@@ -153,8 +153,8 @@ def test_long_memo_late_and_overdue(lh, env):
 
     def answer(prompt: str) -> dict:
         if "明天上午九点交报告" in prompt:
-            return {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None},
-                                  {"what": "吃药", "when": "早上八点", "repeat": "每天", "until": None}]}
+            return {"reminders": [{"type": 2, "what": "交报告", "when": "明天上午九点", "repeat": None, "until": None},
+                                  {"type": 2, "what": "吃药", "when": "早上八点", "repeat": "每天", "until": None}]}
         return {"reminders": []}
     lh.local.answers[MEMO] = answer
     ext, _ = upload(lh, c, said, t)
@@ -240,7 +240,7 @@ def test_transcripts_for_the_phone(lh, env):
 
 def screen_one(lh, c, t=None, **kw) -> tuple[str, int]:
     """一条备忘：明天下午三点去看牙（建一条提醒）、面试（建一条跟进），筛完、跟进到点发过一条。返回（编号，那一版的 seq）。"""
-    lh.local.answers[MEMO] = {"reminders": [{"what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
     t = t or datetime.now().astimezone() - timedelta(hours=1)
     ext, _ = upload(lh, c, ["编的：天王盖地虎", "明天下午三点去看牙", "明天下午面试"], t, **kw)
@@ -304,7 +304,7 @@ def test_erased_while_screening(lh, env):
     c = lh.client()
     gate = threading.Event()
     lh.local.hold = (MEMO, gate)
-    lh.local.answers[MEMO] = {"reminders": [{"what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "去看牙", "when": "明天下午三点", "repeat": None, "until": None}]}
     t = datetime.now().astimezone() - timedelta(hours=1)
     ext, _ = upload(lh, c, ["明天下午三点去看牙"], t)
     transcribe_all(lh)
@@ -351,7 +351,7 @@ def test_memo_vector(lh, env):
     跑真的入口，把会变的换成占位以后和文件逐字对；LH_WRITE_VECTORS=1 时重写文件。"""
     memo_id, stranger = KEEP_IDS[:2]
     c = lh.client()
-    lh.local.answers[MEMO] = {"reminders": [{"what": "去看牙，带上次拍的片子", "when": "明天下午三点", "repeat": None,
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "去看牙，带上次拍的片子", "when": "明天下午三点", "repeat": None,
                                              "until": None}]}
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "一周后", "said": "下周一面试"}]}
     t = datetime(2027, 1, 12, 10, 0).astimezone()
@@ -449,7 +449,7 @@ def test_names_go_to_the_local_model(lh, env):
     原文照旧给它；提醒用它给的写法。这一块里没有的，提示词里没有这一段。提示词版本升了。"""
     Path(env.ctx.dictionary).write_text("# 词典\n\n## 人物\n\n- 张三\n- 杭一舟\n")
     c = lh.client()
-    lh.local.answers[MEMO] = {"reminders": [{"what": "给杭一舟打电话", "when": "明天上午十点", "repeat": None, "until": None}]}
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "给杭一舟打电话", "when": "明天上午十点", "repeat": None, "until": None}]}
     lh.local.answers[INFERRED] = {"followups": []}
     t = datetime.now().astimezone() - timedelta(hours=1)
     ext, _ = upload(lh, c, ["明天上午十点给杭一周打电话"], t)
@@ -461,7 +461,7 @@ def test_names_go_to_the_local_model(lh, env):
         assert "- 「杭一周」→「杭一舟」\n" in p
     assert "said 还是照原文抄" in p_infer and "said 还是照原文抄" not in p_memo
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.memo'")
-    assert audit["prompts"] == ["memo-5", "inferred-2+said+names3"]
+    assert audit["prompts"] == ["memo-6", "inferred-2+said+names3"]
     assert [r["text"] for r in reminders(lh)] == ["给杭一舟打电话"]
 
     lh.local.answers[MEMO] = {"reminders": []}

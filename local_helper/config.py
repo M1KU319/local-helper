@@ -74,6 +74,9 @@ class Settings:
     # 检查清单（用户用 Obsidian 改，不进 git）
     proactive_hours: str = "9-21"
     checklist: str = str(ROOT / "docs" / "检查清单.md")
+    # 秘书记住的事（secretary/memory.py）：关于你、你的习惯两个文件，用户用 Obsidian 改，不进 git
+    about_me: str = str(ROOT / "docs" / "关于我.md")
+    habits: str = str(ROOT / "docs" / "我的习惯.md")
 
     # 删除（docs/删除.md）：只删图的规则（用户用 Obsidian 改，不进 git）；按时间段彻底删除时一起删 Screenpipe 那边的，
     # 调它的本机接口（和搬运器用同一个令牌）
@@ -128,6 +131,8 @@ class Settings:
             apns_key_file_production=env("LOCAL_HELPER_APNS_KEY_FILE_PRODUCTION") or None,
             proactive_hours=env("LOCAL_HELPER_PROACTIVE_HOURS") or d.proactive_hours,
             checklist=env("LOCAL_HELPER_CHECKLIST", d.checklist),
+            about_me=env("LOCAL_HELPER_ABOUT_ME", d.about_me),
+            habits=env("LOCAL_HELPER_HABITS", d.habits),
             erase_rules=env("LOCAL_HELPER_ERASE_RULES", d.erase_rules),
             screenpipe_url=env("SCREENPIPE_URL") or d.screenpipe_url,
             screenpipe_token=env("SCREENPIPE_TOKEN") or None,

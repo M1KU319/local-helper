@@ -35,6 +35,9 @@ public protocol SecretaryClient: Sendable {
     /// `PATCH /v1/reminders/{id}`：标完成、推迟、取消，三选一。
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder
 
+    /// `PATCH /v1/memory/{id}`（接口 3.10）：撤销秘书记下的一件事（标成不用了，不是彻底删除）。
+    func undo(memory id: String) async throws -> MemoryEntry
+
     /// `PUT /v1/push-token`：每次拿到推送令牌都登记一次，新的替掉旧的。只有 iPhone 调。
     func registerPush(token: String, env: String) async throws
 

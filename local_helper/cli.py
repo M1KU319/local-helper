@@ -15,7 +15,7 @@
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
   local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
   local-helper dict-candidates [--min 2]    从屏幕描述里攒词典的候选：常见软件、网站、公司进「不换」，别的进「待确认」
-  local-helper erase …                      彻底删除一段时间、一个 App、一个对话；只删图的规则（docs/删除.md）。默认只预演
+  local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条；只删图的规则（docs/删除.md）。默认只预演
 """
 
 from __future__ import annotations
@@ -138,9 +138,11 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--from", dest="t_from")
     q.add_argument("--to", dest="t_to")
     es.add_parser("rules", help="只删图的规则（docs/删除规则.md）现在就跑一遍")
+    q = es.add_parser("memory", help="彻底删秘书记住的一条（关于我.md、我的习惯.md 行尾的编号，如 f12）")
+    q.add_argument("id", help="编号，如 f12、h3")
     for name, q in es.choices.items():
         q.add_argument("--execute", action="store_true", help="真删（不加只预演，什么都不改）")
-        if name != "rules":
+        if name not in ("rules", "memory"):
             q.add_argument("--turns", action="store_true", help="引用过被删内容的秘书问答也一并删")
     args = ap.parse_args(argv)
     if args.cmd == "erase" and args.what == "conversation" and not (args.id or (args.app and args.title)):

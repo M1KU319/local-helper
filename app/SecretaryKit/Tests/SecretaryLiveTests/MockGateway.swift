@@ -244,6 +244,12 @@ final class MockGateway: @unchecked Sendable {
                 reminder["done_ms"] = nowMs
             }
             return [["status": 200], ["reminder": reminder]]
+        case ("PATCH", _) where parts.count == 3 && parts[1] == "memory":
+            guard parts[2] != "f404" else { return [["status": 404], ["error": "not_found", "detail": "没有这一条"]] }
+            return [["status": 200], ["memory": ["id": parts[2], "kind": "fact", "line": "妈妈叫王芳",
+                                                 "status": body["status"] ?? "active", "replaced_by": NSNull(),
+                                                 "removed_by": "undo", "origin": "said", "conversation_id": "c1", "turn": 1,
+                                                 "created_ms": 1, "changed_ms": nowMs]]]
         case ("GET", _) where parts.count == 6 && parts[5] == "events":
             let after = body["after"] as? Int ?? -1
             return [["status": 200]] + Self.events.filter { ($0["n"] as? Int).map { $0 > after } ?? false }

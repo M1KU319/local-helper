@@ -9,7 +9,9 @@
                                                 另加两组（名字的提示 memos.hint）：名字被写成同音字的（提醒里要用词典的写法）、
                                                 普通的词被标成像名字的（不能换）
   python scripts/proactive_eval.py --memos    只量口述备忘那几组
-  python scripts/proactive_eval.py --plan-cost  另外量定查什么加了 remind 之后每次多花多少（和不带 remind 的旧提示词轮流跑）
+  python scripts/proactive_eval.py --plan-cost  另外量定查什么加了 remind、remember 之后每次多花多少（和不带的旧提示词轮流跑）
+
+记住的事（remember、关于我、习惯）那几个提示词在 scripts/memory_eval.py。
 
 改了上面任何一个提示词就跑一遍，把数字写进 docs/秘书后台.md。
 """
@@ -235,9 +237,9 @@ def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | Non
     for part in parts:
         text = "\n".join(s["text"] for s in part)
         at = NOW + timedelta(seconds=part[0]["start"])
-        ans, t = ask(v, memos.ask_prompt(at, text, names), 1024, asked.SCHEMA)
+        ans, t = ask(v, memos.ask_prompt(at, text, names), 1024, memos.SCHEMA)
         times.append(t)
-        items = asked.check(ans)
+        items = memos.check(ans)
         by: dict[float, list] = {}
         for it in items:
             by.setdefault(memos._said_at(part, it), []).append(it)
@@ -333,8 +335,10 @@ def run_memos(v: Vision) -> None:
 
 
 OLD_PLAN = gateway.PLAN.replace(
-    "\n- remind：" + gateway.PLAN.split("\n- remind：", 1)[1].split("\n", 1)[0],
-    "").replace(', "remind": false}}', "}}")
+    "\n- remind：" + gateway.PLAN.split("\n- remind：", 1)[1].split("\n", 1)[0], "").replace(
+    "\n- remember：" + gateway.PLAN.split("\n- remember：", 1)[1].split("\n", 1)[0], "").replace(
+    ', "remind": false, "remember": false}}', "}}")
+assert OLD_PLAN.count("remind") == 0 and OLD_PLAN.count("remember") == 0
 
 
 def ask(v: Vision, prompt: str, max_tokens: int, schema: dict | None = None) -> tuple[dict, float]:
@@ -479,7 +483,7 @@ def plan_cost(v: Vision) -> None:
     for text, *_ in ASKED[::2]:
         for prompt, out in ((OLD_PLAN, old), (gateway.PLAN, new)):
             out.append(ask(v, prompt.format(now=now, history="", question=text), 512)[1])
-    print(f"定查什么：不带 remind {ms(old)}；带 remind {ms(new)}；"
+    print(f"定查什么：不带 remind、remember {ms(old)}；带上 {ms(new)}；"
           f"中位多 {(statistics.median(new) - statistics.median(old)) * 1000:.0f} 毫秒")
 
 

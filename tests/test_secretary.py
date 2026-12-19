@@ -41,17 +41,26 @@ VECTORS = Path(__file__).resolve().parent / "vectors"
 ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提醒的事", "你在帮一个人留意以后该回头跟进的事",
                                     "你当时记下，到", "替他定时留意一件事")
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
+REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
+
+
+def fill_none(prompt: str) -> dict:
+    """填 values：每一条都说没有要换的（编号从提示词里“编号：一句”那几行取）。"""
+    body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+    return {"lines": [{"id": x.split("：", 1)[0], "values": []} for x in body.splitlines()]}
 
 
 class FakeLocal:
-    """本地模型：定查什么 → 什么都不查（remind 照 self.remind）；挑资料改写 → 原样的问题，没有实体；
-    主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘）回 self.answers 里的（是函数就拿提示词调它）；
+    """本地模型：定查什么 → 什么都不查（remind、remember 照 self.remind、self.remember）；挑资料改写 → 原样的问题，
+    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values）回 self.answers
+    里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
     down：/proxy/status 和聊天都回 503（连不上）。"""
 
     def __init__(self):
-        self.remind, self.down, self.prompts = False, False, []
+        self.remind, self.remember, self.down, self.prompts = False, False, False, []
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
+                        REMEMBER: {"items": []}, FILL: fill_none,
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
@@ -69,10 +78,13 @@ class FakeLocal:
         if self.hold and self.hold[0] in text:
             self.hold[1].wait(5)
         if "定下怎么查" in text:
-            ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind}
+            ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
+                   "remember": self.remember}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans
+            if ans is self.prepare and "他让你记着的关于他的事" in text:     # 给了记着的事：一条都不挑
+                ans = {"facts": [], **ans}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                                          "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
 
@@ -137,7 +149,8 @@ class Lh:
                                  diary_dir=str(tmp_path / "总结"), secretary_dir=str(keys_dir or tmp_path / "secretary"),
                                  apns_team_id=TEAM, apns_topic=TOPIC, apns_key_id_sandbox=KEY_ID,
                                  apns_key_file_sandbox=str(tmp_path / "AuthKey_TEST.p8"),
-                                 checklist=str(tmp_path / "检查清单.md"), **settings)
+                                 checklist=str(tmp_path / "检查清单.md"), about_me=str(tmp_path / "关于我.md"),
+                                 habits=str(tmp_path / "我的习惯.md"), **settings)
         (tmp_path / "词典.md").write_text("# 词典\n\n## 人物\n\n- 张三\n")
         Path(self.settings.secretary_dir).mkdir(mode=0o700, exist_ok=True)   # 目录已有：不跑 tmutil（一次 11 秒，单测一项）
         self.ctx = Ctx(blobs=env.ctx.blobs, embedder=env.embedder,
@@ -353,7 +366,8 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
     keys = Keys(keys_dir)
     assert keys.ohttp_keys().hex() == gateway["key_config"]
     clock = {"t": 0.0}
-    app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir)), clock=lambda: clock["t"])
+    app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"),
+                            habits=str(keys_dir / "我的习惯.md")), clock=lambda: clock["t"])
     app.pool = env.pool
     for req in requests:
         headers = req["headers"]

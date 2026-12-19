@@ -62,7 +62,7 @@ class FakeLocal:
         assert body["response_format"] == {"type": "json_object"}
         text = body["messages"][0]["content"][-1]["text"]
         self.prompts.append(text)
-        ans = ({"remind": False, **self.plan} if "定下怎么查" in text
+        ans = ({"remind": False, "remember": False, **self.plan} if "定下怎么查" in text
                else self.prepare(text) if callable(self.prepare) else self.prepare)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                                          "usage": {"prompt_tokens": 100, "completion_tokens": 20}})

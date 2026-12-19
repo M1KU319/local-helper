@@ -121,6 +121,14 @@ struct ClientTests {
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["skip": "next"])
         #expect(skipped.repeats?.text == "每天 08:00" && skipped.doneMs != nil && skipped.dueMs == 86_400_100)
 
+        let undone = try await c.undo(memory: "f1")
+        #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/memory/f1")
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "removed"])
+        #expect(undone.status == .removed && undone.removedBy == "undo" && undone.turn == 1 && undone.kind == .fact)
+        await #expect(throws: SecretaryError.api(status: 404, code: "not_found", detail: "没有这一条", turn: nil)) {
+            try await c.undo(memory: "f404")
+        }
+
         try await c.registerPush(token: "abcd", env: "sandbox")
         let id = try #require(try store.load()).credentials.deviceID
         #expect(gateway.with { $0.pushTokens[id] } == ["token": "abcd", "env": "sandbox"])

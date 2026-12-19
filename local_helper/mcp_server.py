@@ -5,6 +5,7 @@
   · screen_timeline 读 /v1/segments（屏幕片段），每段只留时间、App、窗口、网址、帧数、帧编号和看图描述
     （一句话 what、几条细节 details），帧编号写成 250-270 这样的区间。
   · screen_summaries 读 /v1/summaries（每小时、每天的总结），时间块写成“20:14–20:30 标题”一行一个。
+about_me、my_habits 读秘书记住的事（/v1/memory/facts、/v1/memory/habits）：本机用，真名，不换代号。
 结果最多 2.4 万字，多了只给前面的并说明从哪儿接着查：Qwen Code 把超过 2.8 万字符的工具结果砍到 2 千字符。
 
 登记在项目根目录的 qwen-mcp.json（只给本机的 Qwen Code；不叫 .mcp.json，Claude Code 就不会自动带上），在项目根目录启动：
@@ -162,6 +163,19 @@ def build(http: httpx.Client) -> MCPServer:
                          apps="、".join(f"{a['app']} {round(a['minutes'])} 分钟" for a in s["apps"] if a["minutes"] >= 1))
             items.append(x)
         return _fit(items, {"freshness": data["freshness"]}, "summaries", "start", SUMMARIES)
+
+    @server.tool(annotations=READ_ONLY, structured_output=False)
+    def about_me(q: Annotated[str | None, Field(description="只要含这些词的（空格分开，有一个就算）；不填给全部")] = None) -> str:
+        """秘书记住的关于用户自己的事（docs/关于我.md 里在用的那些）：家人朋友叫什么、住在哪、生日、证件号、过敏……
+        每条有 id（文件里行尾的编号）、line（一句）、section（分在哪一节）、origin（你说的 / 你亲手改的 / 你亲手写的）、
+        values_filled（要换代号的值填好了没有）。用户问自己的情况、要填表、要用到家人的名字时先查这个。"""
+        return get("/v1/memory/facts", q=q)
+
+    @server.tool(annotations=READ_ONLY, structured_output=False)
+    def my_habits() -> str:
+        """用户要秘书照着办的习惯（docs/我的习惯.md 里在用的那些，全部）：比如提醒都提前一天、邮件用英文回。
+        每条有 id、line、origin、values_filled。替用户办事、写东西之前看一眼，照着办。"""
+        return get("/v1/memory/habits")
 
     return server
 

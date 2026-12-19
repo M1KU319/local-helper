@@ -262,7 +262,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var seq: Int
     public var createdMs: Int
-    /// 哪一处：`remind`、`heard`、`followup`、`time`、`unclear`、`late`、`held`、`closed`、`told`、`quiet`。
+    /// 哪一处：`remember`、`remind`、`heard`、`followup`、`time`、`unclear`、`late`、`held`、`closed`、`told`、`quiet`。
     public var point: String
     public var chose: String
     public var why: String
@@ -278,6 +278,8 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public var memo: MemoOrigin?
     /// 看清单的哪一项。
     public var checkID: String?
+    /// 记下的那一条（`point: "remember"`，接口 3.10）。
+    public var memoryID: String?
     /// “看了、没什么要说”按天合成的一条：那天看了几次。别的是 1。
     public var count: Int
 
@@ -287,7 +289,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public init(id: String, seq: Int, createdMs: Int, point: String, chose: String, why: String, basis: Basis,
                 by: String = "code", model: String? = nil, prompt: String? = nil, conversationID: String? = nil,
                 turn: Int? = nil, reminderID: String? = nil, messageID: String? = nil, memo: MemoOrigin? = nil,
-                checkID: String? = nil, count: Int = 1) {
+                checkID: String? = nil, memoryID: String? = nil, count: Int = 1) {
         self.id = id
         self.seq = seq
         self.createdMs = createdMs
@@ -304,6 +306,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
         self.messageID = messageID
         self.memo = memo
         self.checkID = checkID
+        self.memoryID = memoryID
         self.count = count
     }
 
@@ -314,6 +317,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
         case reminderID = "reminder_id"
         case messageID = "message_id"
         case checkID = "check_id"
+        case memoryID = "memory_id"
     }
 }
 
@@ -583,6 +587,8 @@ public enum SyncItem: Decodable, Sendable, Hashable {
     case message(seq: Int, Message)
     case turn(seq: Int, Turn)
     case reminder(seq: Int, Reminder)
+    /// 秘书在对话里记下的一件事（接口 3.10）。
+    case memory(seq: Int, MemoryEntry)
     /// 在 Mac 上彻底删掉了（接口 3.2 的删除通知）。
     case erased(seq: Int, Erased)
     /// 不认识的类型：跳过。
@@ -590,12 +596,12 @@ public enum SyncItem: Decodable, Sendable, Hashable {
 
     public var seq: Int {
         switch self {
-        case .conversation(let s, _), .message(let s, _), .turn(let s, _), .reminder(let s, _), .erased(let s, _),
-             .unknown(let s, _): s
+        case .conversation(let s, _), .message(let s, _), .turn(let s, _), .reminder(let s, _), .memory(let s, _),
+             .erased(let s, _), .unknown(let s, _): s
         }
     }
 
-    enum CodingKeys: String, CodingKey { case seq, type, conversation, message, turn, reminder, erased }
+    enum CodingKeys: String, CodingKey { case seq, type, conversation, message, turn, reminder, memory, erased }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -606,13 +612,14 @@ public enum SyncItem: Decodable, Sendable, Hashable {
         case "message": self = .message(seq: seq, try c.decode(Message.self, forKey: .message))
         case "turn": self = .turn(seq: seq, try c.decode(Turn.self, forKey: .turn))
         case "reminder": self = .reminder(seq: seq, try c.decode(Reminder.self, forKey: .reminder))
+        case "memory": self = .memory(seq: seq, try c.decode(MemoryEntry.self, forKey: .memory))
         case "erased": self = .erased(seq: seq, try c.decode(Erased.self, forKey: .erased))
         default: self = .unknown(seq: seq, type: type)
         }
     }
 }
 
-/// 彻底删掉了的编号（同步里的 `erased` 条目）。四个数组都在，可以是空的；本机没有的编号跳过。
+/// 彻底删掉了的编号（同步里的 `erased` 条目）。六个数组都在，可以是空的；本机没有的编号跳过。
 /// 只删后面几轮时 `conversations` 是空的：对话还在。
 public struct Erased: Codable, Sendable, Hashable {
     public var conversations: [String]
@@ -622,14 +629,85 @@ public struct Erased: Codable, Sendable, Hashable {
     public var turns: [TurnKey]
     /// 口述备忘的编号：录音页里那一行和缓存的文字删掉（iPhone，`AppModel.onErasedMemos`）。
     public var memos: [String]
+    /// 记下的事的编号（接口 3.10）：一版都不剩了。
+    public var memory: [String]
 
     public init(conversations: [String] = [], messages: [String] = [], reminders: [String] = [], turns: [TurnKey] = [],
-                memos: [String] = []) {
+                memos: [String] = [], memory: [String] = []) {
         self.conversations = conversations
         self.messages = messages
         self.reminders = reminders
         self.turns = turns
         self.memos = memos
+        self.memory = memory
+    }
+}
+
+/// 秘书从你在对话里说的话里记下的一件事（同步里的 `memory` 条目，接口 3.10）：关于你的事（`f12`）或你的习惯（`h3`）。
+/// App 在说它的那一轮下面显示“记下了：…”和“撤销”。
+public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case fact
+        case habit
+    }
+
+    public enum Status: String, Codable, Sendable {
+        /// 在用。
+        case active
+        /// 被 `replacedBy` 那一条换掉了。
+        case replaced
+        /// 不用了：`removedBy` 是 `undo`（App 里撤销的）或 `file`（在 Mac 的文件里删了这一行）。
+        case removed
+    }
+
+    public var id: String
+    public var kind: Kind
+    public var line: String
+    public var status: Status
+    public var replacedBy: String?
+    public var removedBy: String?
+    /// 这一句现在是谁写的：`said`（你说的）、`edited`（你在 Mac 的文件里亲手改过）、`written`、`learned`。
+    public var origin: String
+    public var conversationID: String?
+    public var turn: Int?
+    public var createdMs: Int
+    public var changedMs: Int
+
+    public init(id: String, kind: Kind, line: String, status: Status = .active, replacedBy: String? = nil,
+                removedBy: String? = nil, origin: String = "said", conversationID: String?, turn: Int?, createdMs: Int,
+                changedMs: Int? = nil) {
+        self.id = id
+        self.kind = kind
+        self.line = line
+        self.status = status
+        self.replacedBy = replacedBy
+        self.removedBy = removedBy
+        self.origin = origin
+        self.conversationID = conversationID
+        self.turn = turn
+        self.createdMs = createdMs
+        self.changedMs = changedMs ?? createdMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, line, status, origin, turn
+        case replacedBy = "replaced_by"
+        case removedBy = "removed_by"
+        case conversationID = "conversation_id"
+        case createdMs = "created_ms"
+        case changedMs = "changed_ms"
+    }
+
+    /// “关于你”“你的习惯”。
+    public var label: String { kind == .fact ? "关于你" : "你的习惯" }
+
+    /// 不在用时的说明：“已撤销”“已换掉”“已从文件里删掉”；在用的是 nil。
+    public var statusText: String? {
+        switch status {
+        case .active: nil
+        case .replaced: "已换掉"
+        case .removed: removedBy == "file" ? "已从文件里删掉" : "已撤销"
+        }
     }
 }
 
