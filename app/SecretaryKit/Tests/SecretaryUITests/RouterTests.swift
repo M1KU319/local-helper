@@ -39,10 +39,10 @@ struct RouterTests {
         let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: .now)!)!
         var r = Reminder(id: "r", conversationID: "c", text: "面试怎么样了", dueMs: Int(nine.timeIntervalSince1970 * 1000),
                          tz: "Europe/London", status: .active, createdMs: 0, origin: "inferred", turn: 2)
-        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "秘书记下了，明天 09:00 来问你：")
+        #expect(ReminderNote(reminder: r, cancel: { _ in }, why: { _ in }).header == "秘书记下了，明天 09:00 来问你：")
         r.origin = "asked"
         r.status = .done
-        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建提醒，明天 09:00 提醒你：（已完成）")
+        #expect(ReminderNote(reminder: r, cancel: { _ in }, why: { _ in }).header == "已建提醒，明天 09:00 提醒你：（已完成）")
     }
 
     /// 重复的提醒：一轮下面写规则；提醒页写“这次到了”和下一次；“提醒到点了”的卡片写这一次怎么样、它还会再来。
@@ -55,7 +55,7 @@ struct RouterTests {
         var r = Reminder(id: "r", conversationID: "c", text: "吃药", dueMs: ms(tomorrow), tz: "Europe/London", status: .active,
                          createdMs: 0, firedMs: ms(eight), origin: "asked", turn: 1,
                          repeats: Reminder.Repeat(text: "每天 08:00", rule: "DTSTART:20261209T080000\nRRULE:FREQ=DAILY"))
-        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建重复提醒，每天 08:00：")
+        #expect(ReminderNote(reminder: r, cancel: { _ in }, why: { _ in }).header == "已建重复提醒，每天 08:00：")
         #expect(RepeatingRow.thisTime(r, now: now) == "今天 08:00 那次到了，还没标完成")
         #expect(RepeatingRow.next(r, now: now) == "下一次：明天 08:00（20小时后）")
         #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "每天 08:00，下一次：明天 08:00")
@@ -63,8 +63,41 @@ struct RouterTests {
         #expect(RepeatingRow.thisTime(r, now: now) == nil)
         #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "这次已完成 · 每天 08:00，下一次：明天 08:00")
         r.status = .cancelled
-        #expect(ReminderNote(reminder: r, cancel: { _ in }).header == "已建重复提醒，每天 08:00：（已取消）")
+        #expect(ReminderNote(reminder: r, cancel: { _ in }, why: { _ in }).header == "已建重复提醒，每天 08:00：（已取消）")
         #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "已取消，以后都不提醒")
+    }
+
+    /// “它替你定的”里点一条：提醒还在就去提醒页；提醒已经办完、或者是跟进问的、看清单说的，去它所在的对话。
+    @Test func openADecision() {
+        var cache = Cache()
+        let r = Reminder(id: "r", conversationID: "c", text: "交报告", dueMs: 10, tz: "UTC", status: .active, createdMs: 0,
+                         origin: "asked", turn: 1)
+        cache.reminders["r"] = r
+        let router = Router()
+        router.open(Decision(id: "d", seq: 1, createdMs: 0, point: "time", chose: "", why: "", basis: .said,
+                             conversationID: "c", turn: 1, reminderID: "r"), cache: cache)
+        #expect(router.tab == .reminders && router.selection == .reminders)
+        router.open(Decision(id: "d", seq: 2, createdMs: 0, point: "held", chose: "", why: "", basis: .own,
+                             conversationID: "c", turn: 1, reminderID: "r"), cache: cache)
+        #expect(router.tab == .chats && router.path == ["c"])
+        cache.reminders["r"]!.status = .done
+        router.openDecisions()
+        #expect(router.tab == .decisions && router.selection == .decisions)
+        router.open(Decision(id: "d", seq: 3, createdMs: 0, point: "followup", chose: "", why: "", basis: .own,
+                             conversationID: "c", turn: 1, reminderID: "r"), cache: cache)
+        #expect(router.selection == .conversation("c"))
+    }
+
+    /// 提醒下面那句原话：你说的写“你说”，秘书自己记下的跟进写“我挑的”；命令行建的没有。
+    @Test func originLines() {
+        var r = Reminder(id: "r", conversationID: "c", text: "去看牙", dueMs: 10, tz: "UTC", status: .active, createdMs: 0,
+                         origin: "heard", turn: nil)
+        #expect(OriginLines.said(r) == nil)
+        r.when = "明天下午三点"
+        #expect(OriginLines.said(r) == "你说“明天下午三点”" && r.isHeard && !r.isInferred)
+        r.origin = "inferred"
+        r.when = "明天上午"
+        #expect(OriginLines.said(r) == "我挑的“明天上午”")
     }
 
     /// 对话在 Mac 上彻底删了：正开着就退回列表，“发给云端的原文”也关掉；开着别的对话不动。

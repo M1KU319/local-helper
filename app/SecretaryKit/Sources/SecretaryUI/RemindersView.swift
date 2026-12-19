@@ -8,6 +8,8 @@ struct RemindersView: View {
     @Environment(AppModel.self) private var model
     @State private var failure: String?
     @State private var stopping: Reminder?
+    /// 正打开着的“为什么”。
+    @State private var why: DecisionQuery?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -39,15 +41,17 @@ struct RemindersView: View {
         } message: { r in
             Text("这是重复的提醒（\(r.repeats?.text ?? "")），取消后以后都不再来。只想跳过一次，用“跳过下一次”。")
         }
+        .sheet(item: $why) { WhySheet(query: $0) }
         .errorAlert($failure)
     }
 
     @ViewBuilder
     private func row(_ r: Reminder, isDue: Bool, now: Date) -> some View {
+        let why = { (r: Reminder) in self.why = DecisionQuery(reminderID: r.id) }
         if r.isRepeating {
-            RepeatingRow(reminder: r, now: now, act: act, stop: { stopping = $0 })
+            RepeatingRow(reminder: r, now: now, act: act, stop: { stopping = $0 }, why: why)
         } else {
-            ReminderRow(reminder: r, isDue: isDue, now: now, act: act)
+            ReminderRow(reminder: r, isDue: isDue, now: now, act: act, why: why)
         }
     }
 
@@ -80,6 +84,8 @@ struct ReminderRow: View {
     let isDue: Bool
     let now: Date
     let act: (Action, Reminder) -> Void
+    /// 点了“为什么”。
+    let why: (Reminder) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -96,15 +102,12 @@ struct ReminderRow: View {
                         .font(.caption2)
                         .foregroundStyle(.indigo)
                 }
-                if let memo = reminder.memo {
-                    Text("\(Image(systemName: "waveform")) \(memo.label(now: now))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                OriginLines(reminder: reminder, now: now)
                 Text("\(Fmt.due(reminder.dueMs, now: now)) · \(Fmt.relative(reminder.dueMs, now: now))"
                      + (reminder.firedMs == nil ? "" : " · 已提醒过"))
                     .font(.caption)
                     .foregroundStyle(isDue ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                WhyButton { why(reminder) }
             }
             Spacer()
             Menu {
@@ -143,6 +146,35 @@ struct ReminderRow: View {
     private func ms(_ d: Date) -> Int { Int(d.timeIntervalSince1970 * 1000) }
 }
 
+/// 提醒从哪来：口述备忘里听出来的标一句；说时间的原话（“你说‘下周三下午’”，跟进的是“我挑的‘明天上午’”）；
+/// 出自哪条口述备忘。怎么换算成这个时间的，点“为什么”看。
+struct OriginLines: View {
+    let reminder: Reminder
+    let now: Date
+
+    var body: some View {
+        if reminder.isHeard {
+            Text("\(Image(systemName: "ear")) 我听出来的：你没说“提醒我”")
+                .font(.caption2)
+                .foregroundStyle(.indigo)
+        }
+        if let line = Self.said(reminder) {
+            Text(line).font(.caption2).foregroundStyle(.secondary)
+        }
+        if let memo = reminder.memo {
+            Text("\(Image(systemName: "waveform")) \(memo.label(now: now))")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// “你说‘下周三下午’”；秘书自己记下的跟进是“我挑的‘明天上午’”。命令行建的没有原话。
+    static func said(_ r: Reminder) -> String? {
+        guard let when = r.when else { return nil }
+        return r.isInferred ? "我挑的“\(when)”" : "你说“\(when)”"
+    }
+}
+
 /// 重复的提醒：一行，写规则（入口写好的那句）和下一次。按钮上分清“只管这一次”和“以后都不提醒”。
 struct RepeatingRow: View {
     let reminder: Reminder
@@ -150,6 +182,8 @@ struct RepeatingRow: View {
     let act: (ReminderRow.Action, Reminder) -> Void
     /// 点了“以后都不提醒”：先问一句。
     let stop: (Reminder) -> Void
+    /// 点了“为什么”。
+    let why: (Reminder) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -160,6 +194,7 @@ struct RepeatingRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(reminder.text)
                 Text(reminder.repeats!.text).font(.caption).foregroundStyle(.secondary)
+                OriginLines(reminder: reminder, now: now)
                 if let line = Self.thisTime(reminder, now: now) {
                     Text(line).font(.caption).foregroundStyle(.red)
                 }
@@ -177,6 +212,7 @@ struct RepeatingRow: View {
                         .buttonStyle(.bordered)
                     Button("以后都不提醒", role: .destructive) { stop(reminder) }
                         .buttonStyle(.bordered)
+                    WhyButton { why(reminder) }
                 }
                 .controlSize(.small)
                 .fixedSize()

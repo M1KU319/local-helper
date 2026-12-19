@@ -30,6 +30,7 @@ final class StubClient: SecretaryClient {
     func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
     func cancel(in conversationID: String, turn: Int) async throws { fatalError() }
     func detail(in conversationID: String, turn: Int) async throws -> TurnDetail { fatalError() }
+    func decisions(_ query: DecisionQuery) async throws -> DecisionPage { fatalError() }
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder { fatalError() }
     func registerPush(token: String, env: String) async throws { fatalError() }
     func forget() async throws { fatalError() }

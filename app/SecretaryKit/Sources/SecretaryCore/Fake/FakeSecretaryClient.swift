@@ -156,7 +156,14 @@ public actor FakeSecretaryClient: SecretaryClient {
         guard let t = world.turns[key], let r = world.records[key], let s = world.turnSeq[key] else {
             throw SecretaryError.api(status: 404, code: "not_found", detail: "这一轮还没有记录。", turn: nil)
         }
-        return TurnDetail(turn: t, seq: s, record: r)
+        return TurnDetail(turn: t, seq: s, record: r, explain: FakeScript.explain(r, reminders: world.reminders.values.filter {
+            $0.conversationID == conversationID && $0.turn == turn
+        }))
+    }
+
+    public func decisions(_ query: DecisionQuery) async throws -> DecisionPage {
+        try authorized()
+        return world.decisions(query)
     }
 
     public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {

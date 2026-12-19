@@ -107,6 +107,12 @@ struct ClientTests {
         try await c.cancel(in: "c1", turn: 1)
         let detail = try await c.detail(in: "c1", turn: 1)
         #expect(detail.record.outgoing == nil && detail.record.cloudCalled == false && detail.record.errorCode == "local_model")
+        #expect(detail.explain == [ExplainSection(title: "查资料", lines: ["还没查完"])])
+
+        let decisions = try await c.decisions(DecisionQuery(reminderID: "r1"))
+        #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/decisions")
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["reminder_id": "r1"])
+        #expect(decisions.decisions.map(\.reminderID) == ["r1"] && decisions.decisions[0].basis == .said && !decisions.more)
 
         #expect(try await c.update(reminder: "r1", .done).status == .done)
         let later = try await c.update(reminder: "r1", .due(500))

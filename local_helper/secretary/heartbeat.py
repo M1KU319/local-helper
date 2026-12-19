@@ -9,6 +9,8 @@
      → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份这次不看，发一条 job_failed。
 跟进和清单的消息合起来，每个本地日最多 3 条；超出的留在那里，到下一个允许的时段（第二天）再处理。
+决定记录（decisions.py）：清单的一条说了，和消息一起写一条（told，用到的资料）；没什么要说的不写（每次心跳都有），
+App 读的时候从 audit.check 按天、按项数出来。跟进压住没说的见 followups.py。
 local-helper secretary beat 让正在跑的入口马上跑一次（不看时段，名额照算）；每次心跳的结果写一条 audit.beat。
 明说的提醒到点就发（server.fire_due），不占名额、不受时段限制；job_failed 也不占名额。
 """
@@ -29,8 +31,8 @@ from pathlib import Path
 from .. import erase
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, followups, ledger, when
-from .asked import day_time
+from . import AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, ledger, when
+from .when import day_time
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -183,8 +185,11 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         rec["tell"] = tell
         if tell:
             rec["message_id"] = str(uuid.uuid4())
+            audit = _audit(item, now, rec, t0)
             app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), extra={"check_id": item.id},
-                    also=[_audit(item, now, rec, t0)], found=(rec["found"], top), message_id=rec["message_id"], read=read)
+                    also=[audit, decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"],
+                                                vision.model, CHECK_VERSION, audit["t_event_ms"])],
+                    found=(rec["found"], top), message_id=rec["message_id"], read=read)
         else:
             app.write([_audit(item, now, rec, t0)], found=(rec["found"], top), read=read)
     except Erased:
@@ -322,9 +327,10 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         for rid in followups.due(app, now):
             f["due"] += 1
             if left(app, now) <= 0:
-                continue                             # 名额用完：留到下一个允许的时段
+                followups.hold(app, rid, now, DAILY)  # 名额用完：留到下一个允许的时段（第一次压住时写一条决定记录）
+                continue
             try:
-                f[followups.handle(app, rid, now)] += 1
+                f[followups.handle(app, rid, now, window=hours(app.s))] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
                 f["errors"] += 1

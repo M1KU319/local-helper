@@ -32,6 +32,9 @@ struct FakeWorld: Sendable {
     var erasedConversations: Set<String> = []
     var erasedReminders: Set<String> = []
     var lastEventMs = 0
+    /// 替你定的事（接口 3.9）：不进同步，自己编号。
+    var decisions: [Decision] = []
+    var decisionSeq = 5000
 
     mutating func next() -> Int {
         seq += 1
@@ -82,8 +85,57 @@ struct FakeWorld: Sendable {
         log.append(.reminder(seq: next(), r))
     }
 
+    /// 记一条决定。`seq`、`id` 在这里编。
+    mutating func decide(_ d: Decision) {
+        var d = d
+        decisionSeq += 1
+        d.seq = decisionSeq
+        d.id = "dec-\(decisionSeq)"
+        decisions.append(d)
+    }
+
+    /// 新建的一条提醒的两条决定：为什么有这条、时间怎么定的（假后台的说法是编好的）。
+    mutating func decide(for r: Reminder, why: String, time: String, timeBasis: Decision.Basis, by: String = "model") {
+        let point = r.isInferred ? "followup" : r.isHeard ? "heard" : "remind"
+        let chose = r.isInferred ? "记下了，到时候回头问你：\(r.text)" : "建了提醒：\(r.text)"
+        decide(Decision(id: "", seq: 0, createdMs: r.createdMs, point: point, chose: chose, why: why,
+                        basis: r.isHeard || r.isInferred ? .own : .said, by: by, conversationID: r.conversationID,
+                        turn: r.turn, reminderID: r.id, memo: r.memo))
+        decide(Decision(id: "", seq: 0, createdMs: r.createdMs, point: "time", chose: "定成 \(Self.dayTime(r.dueMs))",
+                        why: time, basis: timeBasis, by: r.isInferred ? "model" : "code", conversationID: r.conversationID,
+                        turn: r.turn, reminderID: r.id, memo: r.memo))
+    }
+
+    /// “12 月 10 日（星期四）09:00”，和入口写的一样。
+    static func dayTime(_ ms: Int) -> String {
+        let cal = Calendar.current
+        let c = cal.dateComponents([.month, .day, .weekday, .hour, .minute], from: Date(timeIntervalSince1970: Double(ms) / 1000))
+        let week = ["日", "一", "二", "三", "四", "五", "六"][c.weekday! - 1]
+        return String(format: "%d 月 %d 日（星期%@）%02d:%02d", c.month!, c.day!, week, c.hour!, c.minute!)
+    }
+
+    /// 接口 3.9 的筛法：最多一种；没有筛法时就是最近的。新的在前。
+    func decisions(_ q: DecisionQuery) -> DecisionPage {
+        var out = decisions.filter { d in
+            if let id = q.reminderID { return d.reminderID == id }
+            if let id = q.messageID {
+                let m = messages[id]
+                return d.messageID == id || (m?.reminderID != nil && d.reminderID == m?.reminderID)
+                    || (m?.memo != nil && d.memo?.extID == m?.memo?.extID)
+            }
+            if let c = q.conversationID { return d.conversationID == c && (q.turn == nil || d.turn == q.turn) }
+            return true
+        }
+        if q.mine == true { out = out.filter(\.isMine) }
+        if let before = q.before { out = out.filter { $0.seq < before } }
+        out.sort { $0.seq > $1.seq }
+        let limit = q.limit ?? 50
+        return DecisionPage(decisions: Array(out.prefix(limit)), more: out.count > limit)
+    }
+
     /// 在 Mac 上彻底删一条口述备忘：同步里出一条删除通知，`memos` 里是它。
     mutating func erase(memo id: String) {
+        decisions.removeAll { $0.memo?.extID == id }
         log.append(.erased(seq: next(), Erased(memos: [id])))
     }
 
@@ -100,6 +152,7 @@ struct FakeWorld: Sendable {
             turnSeq[k.id] = nil
         }
         for r in reminderIDs { reminders[r] = nil }
+        decisions.removeAll { $0.conversationID == id }
         erasedConversations.insert(id)
         erasedReminders.formUnion(reminderIDs)
         log.append(.erased(seq: next(), Erased(conversations: [id], messages: messageIDs, reminders: reminderIDs, turns: turnKeys)))
@@ -144,9 +197,13 @@ struct FakeWorld: Sendable {
         for word in ["提醒我", "叫我"] where r.text.contains(word) {
             let what = String(r.text.split(separator: word, maxSplits: 1).last ?? "").trimmingCharacters(in: .punctuationCharacters)
             guard r.text.contains("每天") else {
-                put(Reminder(id: UUID().uuidString.lowercased(), conversationID: r.conversationID, text: what,
-                             dueMs: Self.tomorrow(hour: 9, from: now), tz: TimeZone.current.identifier, status: .active,
-                             createdMs: now, origin: "asked", turn: turn))
+                var reminder = Reminder(id: UUID().uuidString.lowercased(), conversationID: r.conversationID, text: what,
+                                        dueMs: Self.tomorrow(hour: 9, from: now), tz: TimeZone.current.identifier,
+                                        status: .active, createdMs: now, origin: "asked", turn: turn)
+                reminder.when = "明天"
+                put(reminder)
+                decide(for: reminder, why: "你 \(Self.hm(now)) 说的那句话里要我提醒你",
+                       time: "你说“明天”，没说几点，我定了上午 9:00", timeBasis: .own)
                 break
             }
             var hour = r.text.firstMatch(of: /(\d+)\s*点/).map { Int($0.1)! } ?? 9
@@ -206,9 +263,19 @@ struct FakeWorld: Sendable {
     /// 推断的跟进：一轮答完后才建，不发消息；文字是事情本身。假后台：话里有“面试”就记一条明天上午 10 点回头问。
     mutating func inferFollowups(_ key: TurnKey, question: Message, now: Int) {
         guard question.text.contains("面试") else { return }
-        put(Reminder(id: UUID().uuidString.lowercased(), conversationID: key.conversationID, text: "面试怎么样了",
-                     dueMs: Self.tomorrow(hour: 10, from: now), tz: TimeZone.current.identifier, status: .active,
-                     createdMs: now, origin: "inferred", turn: key.turn))
+        var r = Reminder(id: UUID().uuidString.lowercased(), conversationID: key.conversationID, text: "面试怎么样了",
+                         dueMs: Self.tomorrow(hour: 10, from: now), tz: TimeZone.current.identifier, status: .active,
+                         createdMs: now, origin: "inferred", turn: key.turn)
+        r.when = "明天上午"
+        put(r)
+        decide(for: r, why: "你没让我提醒，是我自己要跟进的。起因：你 \(Self.hm(question.createdMs)) 说的那句话",
+               time: "你没说什么时候问，我挑了“明天上午”", timeBasis: .own)
+    }
+
+    /// “14:20”。
+    static func hm(_ ms: Int) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: Double(ms) / 1000))
+        return String(format: "%02d:%02d", c.hour!, c.minute!)
     }
 
     static func tomorrow(hour: Int, from ms: Int) -> Int {
@@ -270,9 +337,12 @@ struct FakeWorld: Sendable {
         w.put(Conversation(id: a, title: "周五和林晓雨的方案评审", createdMs: now - 2 * day))
         w.seedTurn(a, 1, at: now - 2 * day, device: phone, script: .review1)
         w.seedTurn(a, 2, at: now - 2 * day + 5 * min, device: phone, script: .review2)
-        w.put(Reminder(id: "rem-pdf", conversationID: a, text: "导出第二版方案的 PDF，发给林晓雨",
-                       dueMs: now + 26 * hour, tz: "Europe/London", status: .active, createdMs: now - 2 * day + 5 * min,
-                       origin: "asked", turn: 2))
+        var pdf = Reminder(id: "rem-pdf", conversationID: a, text: "导出第二版方案的 PDF，发给林晓雨",
+                           dueMs: now + 26 * hour, tz: "Europe/London", status: .active, createdMs: now - 2 * day + 5 * min,
+                           origin: "asked", turn: 2)
+        pdf.when = "明天这个时候"
+        w.put(pdf)
+        w.decide(for: pdf, why: "你 \(hm(pdf.createdMs)) 说的那句话里要我提醒你", time: "你说“明天这个时候”", timeBasis: .said)
 
         // 对话 B：一轮答完；后来一条提醒到点，秘书在这个对话里主动发来一条。
         let b = FakeDemo.trip
@@ -281,10 +351,16 @@ struct FakeWorld: Sendable {
         var train = Reminder(id: "rem-train", conversationID: b, text: "明天 8:35 的高铁去杭州，7:40 出门",
                              dueMs: now - 50 * min, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min,
                              origin: "asked", turn: 1)
+        train.when = "明天 7:40"
         w.put(train)
-        w.put(Reminder(id: "rem-call", conversationID: b, text: "周明回没回接站的时间",
-                       dueMs: now + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min,
-                       origin: "inferred", turn: 1))
+        w.decide(for: train, why: "你 \(hm(train.createdMs)) 说的那句话里要我提醒你", time: "你说“明天 7:40”", timeBasis: .said)
+        var call = Reminder(id: "rem-call", conversationID: b, text: "周明回没回接站的时间",
+                            dueMs: now + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - day + 2 * min,
+                            origin: "inferred", turn: 1)
+        call.when = "明天上午"
+        w.put(call)
+        w.decide(for: call, why: "你没让我提醒，是我自己要跟进的。起因：你 \(hm(now - day)) 说的那句话",
+                 time: "你没说什么时候问，我挑了“明天上午”", timeBasis: .own)
         w.put(Reminder(id: "rem-budget", conversationID: b, text: "交季度预算表",
                        dueMs: now - 3 * hour, tz: "Europe/London", status: .done, createdMs: now - day + 3 * min,
                        origin: "asked"))
@@ -296,9 +372,13 @@ struct FakeWorld: Sendable {
                               text: "上次带团子打疫苗是哪天？", createdMs: now - 3 * hour, deviceID: phone, turn: 1))
         _ = w.fail(TurnKey(conversationID: c, turn: 1), question: q, script: .reply(to: q.text), code: "local_model",
                    error: "本地模型没有响应：连接超时（30 秒）", now: now - 3 * hour + 31_000)
-        w.put(Reminder(id: "rem-vaccine", conversationID: c, text: "带团子去宠物医院打第二针疫苗",
-                       dueMs: now + 3 * day + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour,
-                       origin: "asked"))
+        var vaccine = Reminder(id: "rem-vaccine", conversationID: c, text: "带团子去宠物医院打第二针疫苗",
+                               dueMs: now + 3 * day + 2 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour,
+                               origin: "asked")
+        vaccine.when = "下周二"
+        w.put(vaccine)
+        w.decide(for: vaccine, why: "你 \(hm(vaccine.createdMs)) 说的那句话里要我提醒你",
+                 time: "你说“下周二”，没说几点，我定了上午 9:00", timeBasis: .own)
 
         // 对话 D：三轮都建了重复的提醒。吃药的今天早上到过点、还没标完成（昨天那次也来过）；
         // 背单词的带截止，昨晚那次标完成了；量血压的是刚才一句话建了两条（同一轮），还没到过点。
@@ -306,6 +386,8 @@ struct FakeWorld: Sendable {
         w.put(Conversation(id: d, title: "每天早上 8 点提醒我吃药", createdMs: now - 3 * day))
         w.seedTurn(d, 1, at: now - 3 * day, device: phone, script: .pills)
         w.putDaily(FakeWorld.daily("吃药", id: "rem-pill", hour: 8, conversationID: d, turn: 1, createdMs: now - 3 * day + 1_000))
+        w.decide(for: w.reminders["rem-pill"]!, why: "你 \(hm(now - 3 * day)) 说的那句话里要我提醒你",
+                 time: "你说“每天早上 8 点”", timeBasis: .said)
         w.seedTurn(d, 2, at: now - 2 * day, device: phone, script: .words)
         w.putDaily(FakeWorld.daily("背单词", id: "rem-words", hour: 22, conversationID: d, turn: 2, createdMs: now - 2 * day + 1_000,
                                    untilMs: FakeWorld.endOfWeek(from: now + day)))
@@ -329,21 +411,33 @@ struct FakeWorld: Sendable {
         // “秘书”对话：从一条口述备忘里记下了一条提醒（编的）。
         let memo = MemoOrigin(extID: "5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c", tMs: now - 4 * hour)
         var noted = Message(id: "msg-memo", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
-                            text: "从你今天录的口述备忘里记下了：\n- 明天 15:00 提醒你：给物业回电话，问停车位的事。",
+                            text: "从你今天录的口述备忘里记下了：\n- 明天 15:00 提醒你：给物业回电话，问停车位的事（你没说“提醒我”，我听出来的）。",
                             createdMs: now - 3 * hour, deviceID: nil, turn: nil, reason: "memo")
         noted.memo = memo
         w.put(noted)
         var fromMemo = Reminder(id: "rem-memo", conversationID: FakeDemo.inbox, text: "给物业回电话，问停车位的事",
                                 dueMs: now + 20 * hour, tz: "Europe/London", status: .active, createdMs: now - 3 * hour,
-                                origin: "asked")
+                                origin: "heard")
         fromMemo.memo = MemoOrigin(extID: memo.extID, tMs: memo.tMs, atS: 3.5)
+        fromMemo.when = "明天下午三点"
         w.put(fromMemo)
+        w.decide(for: fromMemo, why: "你没说“提醒我”，是我从你 \(hm(memo.tMs)) 录的口述备忘里听出来的：你说了这个时候要做这件事",
+                 time: "你说“明天下午三点”", timeBasis: .said)
+        // 看检查清单：今天看了 5 次快递，没什么要说（按天合成的一条）。
+        w.decide(Decision(id: "", seq: 0, createdMs: now - 30 * min, point: "quiet",
+                          chose: "今天看了「有没有新的快递取件码」5 次，没什么要说",
+                          why: "每次都从你的资料里查了（一共用到 7 条），没有你还不知道的新情况", basis: .found, by: "model",
+                          conversationID: FakeDemo.inbox, checkID: "c0ffee", count: 5))
         w.put(Message(id: "msg-job-failed", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
                       text: FakeScript.jobFailed, createdMs: now - 2 * hour, deviceID: nil, turn: nil, reason: "job_failed"))
 
         w.put(Message(id: "msg-proactive-trip", conversationID: b, seq: nil, role: .assistant, proactive: true,
                       text: FakeScript.proactiveTrip, createdMs: now - 50 * min, deviceID: nil, turn: nil,
                       reason: "reminder", reminderID: train.id))
+        // 跟进到点时不在 9–21 点：等到时段开始才说（演示里跟着 rem-call 的那条“秘书来问一句”）。
+        w.decide(Decision(id: "", seq: 0, createdMs: now - 40 * min, point: "held", chose: "等到了 09:00 才说",
+                          why: "这条 22:10 就该说，按“只在 9–21 点说”的默认规矩", basis: .own, conversationID: b, turn: 1,
+                          reminderID: "rem-call"))
         train.firedMs = now - 50 * min
         w.put(train)
         return w

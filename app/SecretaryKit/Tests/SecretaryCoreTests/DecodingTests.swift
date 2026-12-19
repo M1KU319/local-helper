@@ -70,15 +70,48 @@ struct DecodingTests {
              "caught":[{"value":"林晓雨","code":"<人物1>","found":"Lin Xiaoyu"}],
              "took_ms":{"first_token":1,"total":2},
              "usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":0}},
-             "plan":{"keywords":["预算"]},"error":null}}
+             "plan":{"keywords":["预算"]},"error":null},
+             "explain":[{"title":"查资料","lines":["搜的词：预算","找到 3 条，都用上了"]}]}
             """#
         let d = try JSONDecoder().decode(TurnDetail.self, from: Data(json.utf8))
+        #expect(d.explain == [ExplainSection(title: "查资料", lines: ["搜的词：预算", "找到 3 条，都用上了"])])
         #expect(d.record.answerRaw == "<人物1> 答")
         #expect(d.record.codes?.first?.value == "林晓雨")
         #expect(d.record.caught?.first?.found == "Lin Xiaoyu")
         #expect(d.record.tookMs == ["first_token": 1, "total": 2])
         guard case .object(let usage)? = d.record.usage else { Issue.record("usage"); return }
         #expect(usage["completion_tokens"] == .number(5))
+    }
+
+    /// 接口 3.9：替你定的事。依据五种，`self` 在 Swift 里叫 `own`；“看了、没什么要说”是按天合成的一条，带次数。
+    @Test func decisionPage() throws {
+        let page = try JSONDecoder().decode(DecisionPage.self, from: Data(#"""
+            {"decisions":[
+              {"id":"quiet/c0ffee/2026-12-19","seq":31,"created_ms":9,"point":"quiet","chose":"12 月 19 日看了「快递」3 次，没什么要说",
+               "basis":"found","why":"每次都从你的资料里查了（一共用到 4 条），没有你还不知道的新情况","by":"model","model":"qwen",
+               "prompt":"check-1","conversation_id":"00000000-0000-4000-8000-000000000000","turn":null,"reminder_id":null,
+               "message_id":null,"memo":null,"check_id":"c0ffee","refs":[],"detail":{"day":"2026-12-19","looks":3},"count":3},
+              {"id":"d2","seq":20,"created_ms":5,"point":"time","chose":"定成 12 月 23 日（星期三）15:00","basis":"said",
+               "why":"你说“下周三下午”","by":"code","model":null,"prompt":null,"conversation_id":"c","turn":2,"reminder_id":"r",
+               "message_id":null,"memo":{"ext_id":"m","t_ms":1,"at_s":3.5},"check_id":null,"refs":[{"kind":"voice.memo","id":"m"}],
+               "detail":{"due":"2026-12-23T15:00:00+00:00"},"count":1},
+              {"id":"d1","seq":19,"created_ms":4,"point":"followup","chose":"记下了，到时候回头问你：面试怎么样了","basis":"self",
+               "why":"你没让我提醒，是我自己要跟进的。起因：你 14:20 说的那句话","by":"model","model":"qwen","prompt":"inferred-2",
+               "conversation_id":"c","turn":1,"reminder_id":"r2","message_id":null,"memo":null,"check_id":null,"refs":[],
+               "detail":{},"count":1}],
+             "more":true,"freshness":{"secretary":{"last_event":"2026-12-19T10:00:00Z"}}}
+            """#.utf8))
+        #expect(page.more && page.decisions.map(\.basis) == [.found, .said, .own])
+        #expect(page.decisions.map(\.isMine) == [true, false, true])
+        #expect(page.decisions[0].count == 3 && page.decisions[0].checkID == "c0ffee" && page.decisions[0].turn == nil)
+        #expect(page.decisions[1].memo == MemoOrigin(extID: "m", tMs: 1, atS: 3.5) && page.decisions[1].reminderID == "r")
+        #expect(Decision.Basis.allCases.map(\.label) == ["你说的", "“关于我”里记着的", "按你的习惯", "从你的资料里找到的", "我自己定的"])
+        #expect(Decision.Basis(rawValue: "self") == .own && Decision.Basis(rawValue: "about_me") == .aboutMe)
+        // 正文：只带给了的筛法。
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let body = String(decoding: try encoder.encode(DecisionQuery(limit: 20, mine: true, reminderID: "r")), as: UTF8.self)
+        #expect(body == #"{"limit":20,"mine":true,"reminder_id":"r"}"#)
     }
 
     @Test func newReminderAndMessageFields() throws {

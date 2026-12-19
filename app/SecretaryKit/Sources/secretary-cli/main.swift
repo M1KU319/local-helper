@@ -17,7 +17,9 @@ let usage = """
                                           同一个 --message-id 重发就是从头回放；--cut-after 收到这么多个事件就断开（测接着收）
       events 对话编号 轮次 [--after 事件号] 接着收这一轮
       cancel 对话编号 轮次                停止这一轮
-      turn 对话编号 轮次                  这一轮的留底：发给云端的原文、代号对照
+      turn 对话编号 轮次                  这一轮的留底：答的过程、发给云端的原文、代号对照
+      decisions [--mine] [--reminder 编号 | --message 编号 | --conversation 编号 [--turn 轮次]] [--before seq] [--limit 条]
+                                          秘书替你定的事，新的在前，一条一行
       reminder 提醒编号 done|cancel|due 毫秒
                                           标完成、取消、推迟到某个时刻
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
@@ -160,12 +162,23 @@ do {
         guard args.count == 2, let turn = Int(args[1]) else { fail(usage) }
         let d = try await client.detail(in: args[0], turn: turn)
         print("第 \(d.turn.turn) 轮，\(d.turn.status.rawValue)，发到云端：\(d.record.cloudCalled.map { $0 ? "是" : "否" } ?? "—")")
+        for s in d.explain { print("【\(s.title)】\n" + s.lines.joined(separator: "\n")) }
         if let o = d.record.outgoing {
             for line in o.messages { print("--- \(line.role) ---\n\(line.content)") }
         } else {
             print("没有发到云端")
         }
         for c in d.record.codes ?? [] { print("\(c.code) = \(c.value)（\(c.category)）") }
+    case "decisions":
+        let query = DecisionQuery(limit: option("--limit").map { Int($0)! }, before: option("--before").map { Int($0)! },
+                                  mine: flag("--mine") ? true : nil, reminderID: option("--reminder"),
+                                  messageID: option("--message"), conversationID: option("--conversation"),
+                                  turn: option("--turn").map { Int($0)! })
+        let page = try await client.decisions(query)
+        for d in page.decisions {
+            print("\(d.seq) \(d.point) [\(d.basis.label)\(d.count > 1 ? " ×\(d.count)" : "")] \(d.chose) —— \(d.why)")
+        }
+        if page.more { print("（还有更早的：--before \(page.decisions.last!.seq)）") }
     case "reminder":
         guard args.count >= 2 else { fail(usage) }
         let patch: ReminderPatch = switch args[1] {

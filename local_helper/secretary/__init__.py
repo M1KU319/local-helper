@@ -11,6 +11,8 @@
   asked.py    明说的提醒：一轮里筛、建、给云端的本机备注
   followups.py  推断的跟进：一轮答完后找，到点先看办没办再发
   heartbeat.py  心跳：每 30 分钟（允许的时段里）处理到点的跟进、检查系统、看检查清单；每天最多 3 条
+  memos.py    口述备忘转成文字以后筛提醒和跟进
+  decisions.py  替你定的事：每定一处写一条决定记录（chat.decision）；一轮回答的过程写成给人看的几行
 
 这里只放几个常量，别处（投影器 projections/chat.py）引用它不会带进别的模块。
 """
@@ -18,6 +20,8 @@
 SOURCE = "secretary"                 # App 这层在总账里的来源
 CONVERSATION, MESSAGE, PROACTIVE, REMINDER, PUSH_SENT = (
     "chat.conversation", "chat.message", "chat.proactive", "chat.reminder", "push.sent")
+# 替你定的事（decisions.py）：App 用 GET /v1/decisions 取，不进同步；字段名避开检索、时间序列收的那些（text、summary、value……）
+DECISION = "chat.decision"
 # 主动这部分的留底（模型做出、会让你看到东西的决定）：不进同步；字段名避开检索投影器收的那些（text、summary、title……）
 AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT, AUDIT_MEMO = (
     "audit.asked", "audit.inferred", "audit.followup", "audit.check", "audit.beat", "audit.memo")
@@ -28,6 +32,8 @@ INBOX = "00000000-0000-4000-8000-000000000000"   # 不属于哪个对话的主�
 INBOX_TITLE = "秘书"
 LOCAL_URL = "http://127.0.0.1:8091/lh"           # Mac 版 App 连的地址（第 5 节）
 
-# 认哪些设备写的 App 记录：入口自己，和配对过的 App（吊销前写的照样算）。采集端的写令牌也能往总账里写这个来源，那些不认。
+# 认哪些设备写的 App 记录：入口自己，和配对过的 App（吊销前写的照样算）。这个来源只有本机进程写得进去
+# （8090 的收件接口和手机的上传都不收，ingest.LOCAL_SOURCES）：入口自己写的记在 dev_secretary 名下，替 App 写的
+# （你发的消息、改的提醒）记在那台设备名下。读的时候再按设备认一遍。
 TRUSTED_SQL = ("(r.device_id = 'dev_secretary' OR r.device_id IN"
                " (SELECT device_id FROM devices WHERE sign_pub IS NOT NULL))")

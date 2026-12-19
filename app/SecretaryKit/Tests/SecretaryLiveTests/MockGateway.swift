@@ -253,7 +253,15 @@ final class MockGateway: @unchecked Sendable {
             return [["status": 200], ["turn": Self.turn(status: "failed"), "seq": 7,
                                       "record": ["question": "问", "outgoing": NSNull(), "cloud_called": false,
                                                  "error": "本地模型没有响应", "error_code": "local_model"],
+                                      "explain": [["title": "查资料", "lines": ["还没查完"]]],
                                       "freshness": [String: Any]()]]
+        case ("GET", "/v1/decisions"):
+            return [["status": 200], ["decisions": [[
+                "id": "d1", "seq": 9, "created_ms": 1, "point": "time", "chose": "定成 12 月 23 日（星期三）15:00",
+                "basis": "said", "why": "你说“下周三下午”", "by": "code", "model": NSNull(), "prompt": NSNull(),
+                "conversation_id": "c1", "turn": 1, "reminder_id": body["reminder_id"] ?? NSNull(), "message_id": NSNull(),
+                "memo": NSNull(), "check_id": NSNull(), "refs": [[String: Any]](), "detail": [String: Any](), "count": 1,
+            ]], "more": false, "freshness": [String: Any]()]]
         default:
             return error(404, "not_found", "没有这个接口。")
         }

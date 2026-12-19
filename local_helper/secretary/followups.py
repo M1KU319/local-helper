@@ -8,6 +8,8 @@
     （你说的、秘书主动发的）。已经办了、已经说过了：悄悄标完成；否则它写一条消息发出来（chat.proactive，reason followup，
     带 reminder_id）和一句推送用的摘要，提醒记下 fired_ms。
 留底：每轮找一次写一条 audit.inferred；每处理一条写一条 audit.followup（看了什么、结论、用时、出错）。
+决定记录（decisions.py）：记下一条写两条（为什么有这条：我自己要跟进的、起因；时间：模型挑的档）；悄悄标完成写一条
+（看了哪几条消息）；到点了没马上说写一条（不在允许的时段里：发的时候和消息一起写；今天说满了：第一次压住时写）。
 """
 
 from __future__ import annotations
@@ -19,8 +21,8 @@ from datetime import datetime, timezone
 
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, ledger, when
-from .asked import day_time
+from . import AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, decisions, ledger, when
+from .when import day_time
 
 HISTORY = 5          # 给它看这个对话里你前面说过的几句
 ACTIVE = 30          # 最多列多少条还没完成的提醒
@@ -126,12 +128,12 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         if when.flat(it["what"]) in known:
             continue
         w = when.bucket(it["when"], now)
-        rid = str(uuid.uuid4())
-        recs.append(ledger.record(REMINDER, rid, {
-            "reminder_id": rid, "conversation_id": conversation, "text": it["what"],
-            "due_ms": int(w.due.timestamp() * 1000), "tz": tz, "status": "active", "fired_ms": None, "turn": turn,
-            "created_ms": ledger.now_ms(), "origin": "inferred", "when": it["when"], "how": w.how, "repeat": None,
-            "model": vision.model, "prompt": INFER_VERSION}, ledger.now_ms()))
+        rid, t = str(uuid.uuid4()), ledger.now_ms()
+        p = {"reminder_id": rid, "conversation_id": conversation, "text": it["what"],
+             "due_ms": int(w.due.timestamp() * 1000), "tz": tz, "status": "active", "fired_ms": None, "turn": turn,
+             "created_ms": t, "origin": "inferred", "when": it["when"], "how": w.how, "repeat": None,
+             "model": vision.model, "prompt": INFER_VERSION}
+        recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, message_id=message_id, said_ms=t_ms)]
         rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat()})
     rec["took_ms"] = round((time.monotonic() - t0) * 1000)
     app.write([*recs, ledger.record(AUDIT_INFERRED, f"{conversation}/{turn}", rec, ledger.now_ms())],
@@ -149,8 +151,22 @@ def due(app, now: datetime) -> list[str]:
             " AND due_ms <= %s ORDER BY due_ms", (int(now.timestamp() * 1000),))]
 
 
-def handle(app, rid: str, now: datetime) -> str:
-    """处理一条到点的跟进：已经办了就悄悄标完成，否则发一条。返回 done / sent / skipped（期间被改了、被彻底删了）。"""
+def hold(app, rid: str, now: datetime, daily: int) -> None:
+    """到点的跟进今天说满了（心跳不处理它）：写一条决定记录（held），一条跟进只写一次。"""
+    with app.pool.connection() as conn:
+        h = ledger.head(conn, REMINDER, rid)
+        if h is None or decisions.has_held(conn, rid):
+            return
+    p = h["payload"]
+    try:
+        app.write([decisions.held(p, "quota", now, daily)], conv=p["conversation_id"], reminder_id=rid)
+    except Erased:
+        pass
+
+
+def handle(app, rid: str, now: datetime, *, window: tuple[int, int]) -> str:
+    """处理一条到点的跟进：已经办了就悄悄标完成，否则发一条。返回 done / sent / skipped（期间被改了、被彻底删了）。
+    window：允许说的时段（几点到几点）。到点以后第一次心跳不在这个时段里、这时在：消息是等到时段开始才发的，另写一条决定记录。"""
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
         h = ledger.head(conn, REMINDER, rid)
@@ -198,13 +214,18 @@ def handle(app, rid: str, now: datetime) -> str:
     try:                  # 问模型的这一会儿它的对话或这条提醒被彻底删了（删了它出自的备忘、--turns），或者读给模型的
         if out["done"]:   # 后来那几条被 --turns 删了：什么都不写（Entrance.write）
             rec["decision"] = "done"
-            app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t)], conv=conv,
-                      reminder_id=rid, read=read)
+            app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t),
+                       decisions.closed(p, read, vision.model, FOLLOWUP_VERSION, t)], conv=conv, reminder_id=rid, read=read)
         else:
             rec["decision"] = "sent"
+            mid = str(uuid.uuid4())
+            slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
+            waited = not window[0] <= slot.hour < window[1] and window[0] <= now.hour < window[1]
             rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"],
-                                        reminder_id=rid, also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t)],
-                                        read=read)
+                                        reminder_id=rid, message_id=mid, read=read,
+                                        also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t),
+                                              *([decisions.held(p, "window", now, window, message_id=mid)] if waited
+                                                else [])])
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)
         app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
                   reminder_id=rid, read=read)

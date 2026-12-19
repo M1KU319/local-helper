@@ -112,6 +112,43 @@ struct FakeClientTests {
         #expect(detail.turn.status == .failed && detail.turn.error == "cancelled")
     }
 
+    /// 接口 3.9：替你定的事。按提醒、按主动消息、按对话这一轮筛；只看它自己定的；新的在前，翻页；跟着对话、备忘删。
+    @Test func decisions() async throws {
+        let f = demoFake()
+        let pdf = try await f.decisions(DecisionQuery(reminderID: "rem-pdf")).decisions
+        #expect(pdf.map(\.point) == ["time", "remind"] && pdf.map(\.basis) == [.said, .said])
+        #expect(pdf[0].why == "你说“明天这个时候”" && pdf[0].chose.hasPrefix("定成 "))
+        let heard = try await f.decisions(DecisionQuery(messageID: "msg-memo")).decisions
+        #expect(heard.map(\.point) == ["time", "heard"] && heard[1].basis == .own && heard[1].memo?.atS == 3.5)
+        let call = try await f.decisions(DecisionQuery(reminderID: "rem-call")).decisions
+        #expect(call.map(\.point) == ["held", "time", "followup"] && call.allSatisfy(\.isMine))
+
+        let all = try await f.decisions(DecisionQuery())
+        #expect(all.decisions.map(\.seq) == all.decisions.map(\.seq).sorted(by: >) && !all.more)
+        let mine = try await f.decisions(DecisionQuery(mine: true)).decisions
+        #expect(!mine.isEmpty && mine.allSatisfy(\.isMine) && mine.count < all.decisions.count)
+        #expect(mine.contains { $0.point == "quiet" && $0.count == 5 })
+        let first = try await f.decisions(DecisionQuery(limit: 3))
+        let next = try await f.decisions(DecisionQuery(limit: 3, before: first.decisions.last!.seq))
+        #expect(first.more && first.decisions.count == 3 && next.decisions.first!.seq < first.decisions.last!.seq)
+
+        // 问一句建了提醒：两条决定挂在这一轮上；答的过程里写着建了什么。
+        await f.erase(conversation: FakeDemo.trip)
+        #expect(try await f.decisions(DecisionQuery(reminderID: "rem-call")).decisions.isEmpty)
+        await f.erase(memo: "5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c")
+        #expect(try await f.decisions(DecisionQuery(reminderID: "rem-memo")).decisions.isEmpty)
+    }
+
+    @Test func turnDecisionsAndExplain() async throws {
+        let f = demoFake()
+        _ = try await collect(f.send(SendRequest(conversationID: "c", messageID: "m1", text: "明天提醒我给周明回电话")))
+        let ds = try await f.decisions(DecisionQuery(conversationID: "c", turn: 1)).decisions
+        #expect(ds.map(\.point) == ["time", "remind"] && ds[0].basis == .own && ds[0].why == "你说“明天”，没说几点，我定了上午 9:00")
+        let detail = try await f.detail(in: "c", turn: 1)
+        #expect(detail.explain.map(\.title) == ["查资料", "整理", "换代号", "提醒"])
+        #expect(detail.explain[3].lines.contains { $0.hasPrefix("建了提醒：") })
+    }
+
     @Test func revokedDeviceIsRejected() async throws {
         let f = demoFake()
         await f.revoke("dev_test0000000000")

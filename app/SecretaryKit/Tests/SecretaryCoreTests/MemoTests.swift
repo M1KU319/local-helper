@@ -31,14 +31,17 @@ struct MemoTests {
     @Test(.enabled(if: FileManager.default.fileExists(atPath: vector.path)))
     func syncItemsCarryTheMemo() throws {
         let items = try items("sync_items")
-        guard case .message(_, let m) = items[0], case .reminder(_, let asked) = items[1], case .reminder(_, let inferred) = items[2]
+        guard case .message(_, let m) = items[0], case .reminder(_, let heard) = items[1], case .reminder(_, let inferred) = items[2]
         else { Issue.record("\(items)"); return }
         #expect(m.reason == "memo" && m.proactive && m.reminderID == nil && m.memo == MemoOrigin(extID: memo, tMs: 1_799_748_000_000))
-        #expect(asked.memo == MemoOrigin(extID: memo, tMs: 1_799_748_000_000, atS: 1) && asked.turn == nil && asked.origin == "asked")
-        #expect(inferred.memo?.extID == memo && inferred.isInferred)
+        // 备忘里没说“提醒我”：听出来的。说时间的原话和入口的换算一起到。
+        #expect(heard.memo == MemoOrigin(extID: memo, tMs: 1_799_748_000_000, atS: 1) && heard.turn == nil && heard.isHeard)
+        guard case .object(let how)? = heard.how else { Issue.record("how"); return }
+        #expect(heard.when == "明天下午三点" && how["rule"] == .string("取开始的时刻"))
+        #expect(inferred.memo?.extID == memo && inferred.isInferred && inferred.when == "一周后")
         let sameDay = Date(timeIntervalSince1970: 1_799_748_000 + 3600), later = Date(timeIntervalSince1970: 1_799_748_000 + 86_400 * 2)
-        #expect(asked.memo!.label(now: sameDay, calendar: utc) == "来自 10:00 的口述备忘")
-        #expect(asked.memo!.label(now: later, calendar: utc) == "来自 1 月 12 日 10:00 的口述备忘")
+        #expect(heard.memo!.label(now: sameDay, calendar: utc) == "来自 10:00 的口述备忘")
+        #expect(heard.memo!.label(now: later, calendar: utc) == "来自 1 月 12 日 10:00 的口述备忘")
     }
 
     /// 删除通知：五个数组，`memos` 里是这条备忘；从它来的消息和提醒在本机删掉。

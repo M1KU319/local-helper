@@ -57,7 +57,8 @@ from .projections import Ctx, Projector, load_state, save_state
 from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_MEMO, CONVERSATION as CHAT_CONVERSATION,
-                        INBOX, MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO)
+                        DECISION, INBOX, MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE,
+                        VOICE_MEMO)
 from .projections import summary
 from .projections.screen import BUCKET, bucket_of
 from .projections.describe import ScreenDescriptionsProjector
@@ -314,7 +315,7 @@ def _chat(cur: Cursor, s: Scope, sel: Callable[[str, list], set[int]]) -> tuple[
 
 
 def _secretary_conversation(cur: Cursor, conversation: str) -> set:
-    """秘书的一个对话：App 这层的记录（对话、你发的消息、主动消息、提醒）、秘书网关的每一轮、筛提醒和跟进的留底，
+    """秘书的一个对话：App 这层的记录（对话、你发的消息、主动消息、提醒、替你定的事）、秘书网关的每一轮、筛提醒和跟进的留底，
     这些消息的推送记录，和发出这里主动消息的看清单留底。
     “秘书”这个固定的对话（INBOX）只清空、不会没有：它自己那条 chat.conversation 不删、不进拒收名单，
     删的是到下令那一刻为止的内容；之后主动消息照常发进来，你也照常能往里发。"""
@@ -345,8 +346,8 @@ _TURN_NO = "CASE WHEN split_part(r.ext_id, '/', 2) ~ '^[0-9]+$' THEN split_part(
 
 
 def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
-    """这个对话从第 first 轮起的每一轮：秘书网关的那一轮、你发的那句、那一轮建的提醒和它们的跟进、主动消息、留底、推送。
-    第 1 轮也在内：整个对话（标题就是第一句话）。"""
+    """这个对话从第 first 轮起的每一轮：秘书网关的那一轮、你发的那句、那一轮建的提醒和它们的跟进、主动消息、留底、推送，
+    这几轮和这些提醒的决定记录。第 1 轮也在内：整个对话（标题就是第一句话）。"""
     if first <= 1:
         return _secretary_conversation(cur, conversation)
     ids = _ids(cur.execute(
@@ -355,35 +356,38 @@ def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
         " OR (r.source_id = %s AND r.kind = ANY(%s) AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int >= %s)"
         " OR (r.source_id = %s AND r.kind = ANY(%s) AND split_part(r.ext_id, '/', 1) = %s"
         f"     AND {_TURN_NO} >= %s))",
-        (GW_SOURCE, TURN, conversation, first, CHAT_SOURCE, [CHAT_MESSAGE, REMINDER], conversation, first,
+        (GW_SOURCE, TURN, conversation, first, CHAT_SOURCE, [CHAT_MESSAGE, REMINDER, DECISION], conversation, first,
          CHAT_SOURCE, [AUDIT_ASKED, AUDIT_INFERRED], conversation, first)))
     reminders = [i[2] for i in ids if i[1] == REMINDER]
     ids |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = ANY(%s) AND payload->>'reminder_id' = ANY(%s)",
-                            (CHAT_SOURCE, [AUDIT_FOLLOWUP, PROACTIVE], reminders)))
+                            (CHAT_SOURCE, [AUDIT_FOLLOWUP, PROACTIVE, DECISION], reminders)))
     return ids | _pushes(cur, [i[2] for i in ids if i[1] in (PROACTIVE, TURN)])
 
 
 def _memo_derived(cur: Cursor, seqs: list[int]) -> set:
     """从这几版口述备忘筛出来的（secretary/memos.py，payload 里 memo.seq 是那一版）：提醒、“记下了什么”那条主动消息、
-    筛的留底，这些提醒的跟进留底、到点发的消息，这些消息的推送记录。"""
+    筛的留底、决定记录，这些提醒的跟进留底、到点发的消息、决定记录，这些消息的推送记录。"""
     ids = _ids(cur.execute(
         "SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = ANY(%s)"
-        " AND payload->'memo'->>'seq' = ANY(%s)", (CHAT_SOURCE, [REMINDER, PROACTIVE, AUDIT_MEMO], [str(s) for s in seqs])))
+        " AND payload->'memo'->>'seq' = ANY(%s)",
+        (CHAT_SOURCE, [REMINDER, PROACTIVE, AUDIT_MEMO, DECISION], [str(s) for s in seqs])))
     reminders = [i[2] for i in ids if i[1] == REMINDER]
     ids |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = ANY(%s) AND payload->>'reminder_id' = ANY(%s)",
-                            (CHAT_SOURCE, [AUDIT_FOLLOWUP, PROACTIVE], reminders)))
+                            (CHAT_SOURCE, [AUDIT_FOLLOWUP, PROACTIVE, DECISION], reminders)))
     return ids | _pushes(cur, [i[2] for i in ids if i[1] == PROACTIVE])
 
 
 def _check_ids(cur: Cursor, checks: list[str]) -> set:
-    """看清单的这几次：留底、它发出的主动消息、推送记录。"""
+    """看清单的这几次：留底、它发出的主动消息和那条决定记录、推送记录。"""
     ids = {(CHAT_SOURCE, AUDIT_CHECK, c) for c in checks}
     said = [r["m"] for r in cur.execute("SELECT DISTINCT payload->>'message_id' AS m FROM records WHERE source_id = %s"
                                         " AND kind = %s AND ext_id = ANY(%s) AND payload->>'message_id' IS NOT NULL",
                                         (CHAT_SOURCE, AUDIT_CHECK, checks))]
-    return ids | {(CHAT_SOURCE, PROACTIVE, m) for m in said} | _pushes(cur, said)
+    told = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
+                            " AND kind = %s AND payload->>'message_id' = ANY(%s)", (CHAT_SOURCE, DECISION, said)))
+    return ids | told | {(CHAT_SOURCE, PROACTIVE, m) for m in said} | _pushes(cur, said)
 
 
 def _references(cur: Cursor, erased: list[dict]) -> tuple[list[tuple[str, int]], list[str]]:

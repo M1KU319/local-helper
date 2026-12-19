@@ -453,6 +453,13 @@ public final class AppModel {
         }
     }
 
+    // MARK: - 替你定的事
+
+    /// 秘书替你定的事（接口 3.9）：每次现取，不存本机。
+    public func decisions(_ query: DecisionQuery) async throws -> DecisionPage {
+        try await client.decisions(query)
+    }
+
     // MARK: - 提醒
 
     public func reminders(now: Int) -> (due: [Reminder], upcoming: [Reminder]) {

@@ -88,15 +88,15 @@ def test_a_memo_is_screened_once(lh, env):
     transcribe_all(lh)
     screened(lh, ext)
     rs = reminders(lh)
-    asked = next(r for r in rs if r["origin"] == "asked")
+    heard = next(r for r in rs if r["origin"] == "heard")  # 没说“提醒我”：是听出来的
     said = t + timedelta(seconds=6)                     # 第 2 段从 6 秒起
-    assert asked["due_ms"] == int(at(said, 1, 15).timestamp() * 1000) and asked["conversation_id"] == INBOX
+    assert heard["due_ms"] == int(at(said, 1, 15).timestamp() * 1000) and heard["conversation_id"] == INBOX
     inferred = next(r for r in rs if r["origin"] == "inferred")
     assert inferred["due_ms"] == int(when.bucket("一周后", t + timedelta(seconds=11)).due.timestamp() * 1000)
     # 同步：提醒带出处；一条 reason memo 的消息，在“秘书”对话里，说记下了什么，不带全文
     page = c.sync("0")
     objs = {i["reminder"]["origin"]: i["reminder"] for i in page["items"] if i["type"] == "reminder"}
-    assert objs["asked"]["memo"] == {"ext_id": ext, "t_ms": int(t.timestamp() * 1000), "at_s": 6.0}
+    assert objs["heard"]["memo"] == {"ext_id": ext, "t_ms": int(t.timestamp() * 1000), "at_s": 6.0}
     assert objs["inferred"]["memo"]["at_s"] == 11.0                    # 第 3 段（说面试的那一段）从 11 秒起
     (msg,) = [i["message"] for i in page["items"] if i["type"] == "message"]
     assert (msg["reason"], msg["conversation_id"], msg["memo"]) == (

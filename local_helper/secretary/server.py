@@ -12,7 +12,7 @@
 发起的那台设备在 done 之前断了，给 iPhone 推一条。
 点停止（cancel）：马上断开这一轮正在等的本地模型、云端请求（abort.py），网关记好 failed / cancelled 就回。
 吊销、换钥匙、测试推送、马上跑一次心跳经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
-到点的提醒：入口盯着 chat_reminders（投影器 chat），明说的（origin asked）到点写一条主动消息、推送。
+到点的提醒：入口盯着 chat_reminders（投影器 chat），明说的（origin asked）、听出来的（heard）到点写一条主动消息、推送。
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
 上次没答完的轮次补写一版 failed（interrupted）。
@@ -58,8 +58,8 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..vision import BadAnswer, ModelUnavailable, make_vision
-from . import (CONVERSATION, GATEWAY, INBOX, INBOX_TITLE, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, followups,
-               heartbeat, ledger, memos, uploads, when, wire)
+from . import (AUDIT_ASKED, AUDIT_INFERRED, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE, MESSAGE, PROACTIVE, REMINDER, SERVER,
+               SOURCE, asked, decisions, followups, heartbeat, ledger, memos, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -93,6 +93,7 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("POST", r"/v1/blobs/held", "held"),
     ("PUT", r"/v1/blobs/sha256:([0-9a-f]{64})", "blob"),
     ("POST", r"/v1/memos", "memos"),
+    ("GET", r"/v1/decisions", "decisions"),
 )]
 _UNSET = object()
 
@@ -846,7 +847,28 @@ class Entrance:
             record = dict(h["payload"])
             if not ledger.cloud_called(record):
                 record["outgoing"] = None
+            a, i = ledger.head(conn, AUDIT_ASKED, f"{conv}/{turn}"), ledger.head(conn, AUDIT_INFERRED, f"{conv}/{turn}")
             return {"turn": ledger.turn_obj(h, q["ext_id"]), "seq": h["seq"], "record": record,
+                    "explain": decisions.explain(record, a and a["payload"], i and i["payload"]),
+                    "freshness": self._freshness(conn)}
+
+    # 替你定的事（第 3.9 节）
+
+    async def do_decisions(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        limit, before, mine = body.get("limit", 50), body.get("before"), body.get("mine", False)
+        by = {k: body[k] for k in ("reminder_id", "message_id", "conversation_id") if k in body}
+        turn = body.get("turn")
+        if not (set(body) <= {"limit", "before", "mine", "reminder_id", "message_id", "conversation_id", "turn"}
+                and _int(limit, 1, decisions.MAX) and (before is None or _int(before, 1, 1 << 62))
+                and isinstance(mine, bool) and len(by) <= 1 and all(_str(v) and 0 < len(v) <= 64 for v in by.values())
+                and (turn is None or ("conversation_id" in by and _int(turn, 1, 999_999_999)))):
+            raise Api(400, "bad_request", f"limit 1–{decisions.MAX}；before 是上一页最后一条的 seq；mine 是 true/false；"
+                      "筛法最多一种：reminder_id、message_id、conversation_id（可以带 turn）")
+        await reply.answer(200, await asyncio.to_thread(self._decisions, limit, before, mine, by, turn))
+
+    def _decisions(self, limit: int, before: int | None, mine: bool, by: dict, turn: int | None) -> dict:
+        with self.pool.connection() as conn:
+            return {**decisions.listing(conn, limit=limit, before=before, mine=mine, turn=turn, **by),
                     "freshness": self._freshness(conn)}
 
     # 提醒（第 3.4 节）
@@ -1018,13 +1040,15 @@ class Entrance:
                 pass
 
     def fire_due(self) -> int | None:
-        """明说的提醒（origin asked，包括命令行建的）到点就发，不占名额、不受时段限制。推断的跟进归心跳。返回下一个到点的毫秒。
+        """明说的提醒（origin asked，包括命令行建的）和口述备忘里听出来的（heard）到点就发，不占名额、不受时段限制。
+        推断的跟进归心跳。返回下一个到点的毫秒。
         到点 = 时刻到了、这个时刻还没发过（fired_ms 为空或早于 due_ms）。重复的发完推进到现在之后的下一次（停过一阵、
         错过了几次也只发这一次）；规则用完了（过了截止）就标完成。"""
         self.catch_up()
         with self.pool.connection() as conn:
             due = [r["reminder_id"] for r in conn.execute(
-                "SELECT reminder_id FROM chat_reminders WHERE origin = 'asked' AND status = 'active' AND due_ms <= %s"
+                "SELECT reminder_id FROM chat_reminders WHERE origin IN ('asked', 'heard') AND status = 'active'"
+                " AND due_ms <= %s"
                 " AND (fired_ms IS NULL OR fired_ms < due_ms) ORDER BY due_ms", (ledger.now_ms(),))]
         for rid in due:
             with self.reminder_lock:
@@ -1046,7 +1070,8 @@ class Entrance:
                     continue
             log.info("提醒到点：%s", rid)
         with self.pool.connection() as conn:
-            return conn.execute("SELECT min(due_ms) AS m FROM chat_reminders WHERE origin = 'asked' AND status = 'active'"
+            return conn.execute("SELECT min(due_ms) AS m FROM chat_reminders WHERE origin IN ('asked', 'heard')"
+                                " AND status = 'active'"
                                 " AND (fired_ms IS NULL OR fired_ms < due_ms)").fetchone()["m"]
 
     # ───────────── 主动：说一句、出错、心跳 ─────────────

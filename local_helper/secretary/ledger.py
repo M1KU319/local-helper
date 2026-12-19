@@ -134,7 +134,8 @@ def reminder_obj(r: dict) -> dict:
             "tz": p["tz"], "status": p["status"], "created_ms": p["created_ms"], "fired_ms": p["fired_ms"],
             "origin": p["origin"], "turn": p["turn"],
             "repeat": p.get("repeat"), "done_ms": p.get("done_ms"),    # 重复的提醒（2026-12-09 加；以前的记录没有这两项）
-            "memo": memo_obj(p)}                                       # 从口述备忘筛出来的；别的是 null
+            "memo": memo_obj(p),                                       # 从口述备忘筛出来的；别的是 null
+            "when": p.get("when"), "how": p.get("how")}                # 说时间的原话、怎么换算的；命令行建的没有
 
 
 # ───────────── 同步（第 3.2 节）─────────────

@@ -186,6 +186,7 @@ struct ProactiveCard: View {
     @Environment(AppModel.self) private var model
     let message: Message
     @State private var failure: String?
+    @State private var why: DecisionQuery?
 
     var kind: (title: String, icon: String, color: Color) {
         switch message.reason {
@@ -208,6 +209,11 @@ struct ProactiveCard: View {
                 Text("\(Image(systemName: "waveform")) \(memo.label())")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+            if let id = message.reminderID, model.cache.reminders[id]?.isHeard == true {
+                Text("\(Image(systemName: "ear")) 我听出来的：你没说“提醒我”")
+                    .font(.caption2)
+                    .foregroundStyle(.indigo)
             }
             HStack {
                 if let id = message.reminderID, let reminder = model.cache.reminders[id] {
@@ -234,9 +240,13 @@ struct ProactiveCard: View {
                     }
                 }
                 Spacer()
+                if message.reason != "job_failed" {
+                    WhyButton { why = DecisionQuery(messageID: message.id) }
+                }
                 Text(Fmt.short(message.createdMs)).font(.caption2).foregroundStyle(.tertiary)
             }
         }
+        .sheet(item: $why) { WhySheet(query: $0) }
         .errorAlert($failure)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,13 +284,17 @@ struct TurnReminders: View {
     @Environment(AppModel.self) private var model
     let key: TurnKey
     @State private var failure: String?
+    @State private var why: DecisionQuery?
 
     var body: some View {
         let reminders = model.cache.reminders(of: key)
         if !reminders.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(reminders) { ReminderNote(reminder: $0, cancel: cancel) }
+                ForEach(reminders) {
+                    ReminderNote(reminder: $0, cancel: cancel, why: { why = DecisionQuery(reminderID: $0.id) })
+                }
             }
+            .sheet(item: $why) { WhySheet(query: $0) }
             .errorAlert($failure)
         }
     }
@@ -299,6 +313,8 @@ struct TurnReminders: View {
 struct ReminderNote: View {
     let reminder: Reminder
     let cancel: (Reminder) -> Void
+    /// 点了“为什么”（为什么有这条、时间怎么定的；跟进悄悄标完成的，为什么觉得已经办了）。
+    let why: (Reminder) -> Void
 
     var body: some View {
         let color: Color = reminder.isInferred ? .indigo : .accentColor
@@ -313,6 +329,10 @@ struct ReminderNote: View {
                 if reminder.isRepeating, reminder.status == .active {
                     Text("下一次：\(Fmt.due(reminder.dueMs))").font(.caption)
                 }
+                if let line = OriginLines.said(reminder) {
+                    Text(line).font(.caption2)
+                }
+                WhyButton { why(reminder) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if reminder.isInferred, reminder.status == .active {

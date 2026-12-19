@@ -12,6 +12,7 @@
   · 一件事几个时刻（「每天早晚8点」「早上7点和晚上10点」）：每个时刻建一条（提醒列表里一眼看到几条都在）；有一个算不出
     就这件事一条都不建，让云端问清楚，不会只留下一个（settle）。
 留底：要摘的那一轮写一条 audit.asked（ext_id 对话/轮次）；建的提醒 payload 里带原话、怎么换算的、模型、提示词版本。
+每建一条写两条决定记录（decisions.py：为什么有这条、时间怎么定的），没说清没建的写一条（unclear）。
 出错：备注写“没能检查”，在“秘书”对话里说一句（job_failed）；本地模型连不上的交给心跳的系统检查（连不上超过 30 分钟才说）。
 """
 
@@ -26,7 +27,8 @@ from datetime import datetime
 
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, REMINDER, ledger, when
+from . import AUDIT_ASKED, REMINDER, decisions, ledger, when
+from .when import day_time
 
 PROMPT_VERSION = "asked-3"
 PROMPT = """你在帮一个人记下他要你到点提醒的事。现在是 {now}（他那边的时间）。
@@ -54,11 +56,6 @@ SCHEMA = schema(reminders={"type": "array", "items": schema(
     until={"type": ["string", "null"]})})
 # 定查什么漏判时兜一下：话里有这些字也摘一次（摘的提示词很严，不是提醒的什么都摘不出来，只多花一次调用）
 WORDS = re.compile(r"提醒我|叫我|喊我|叫醒我|通知我|跟我说一声|告诉我一声|别让我忘|remind me", re.I)
-
-
-def day_time(t: datetime) -> str:
-    """12 月 10 日（星期四）09:00"""
-    return f"{t.month} 月 {t.day} 日（星期{'一二三四五六日'[t.weekday()]}）{t:%H:%M}"
 
 
 def check(ans: dict) -> list[dict]:
@@ -118,16 +115,20 @@ class Screen:
         self.message_id = message_id
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
+        self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
         with app.pool.connection() as conn:
             prev = ledger.head(conn, AUDIT_ASKED, f"{conversation}/{turn - 1}") if turn > 1 else None
         self.pending = prev["payload"]["pending_out"] if prev else []
         if self.pending:
-            self.start()
+            self.start("pending")
 
-    def planned(self, plan: dict) -> None:
-        """网关的钩子：定查什么判断为要提醒，或话里有“提醒我”这类字。"""
-        if plan["remind"] or WORDS.search(self.text):
-            self.start()
+    def planned(self, plan: dict) -> dict:
+        """网关的钩子：定查什么判断为要提醒，或话里有“提醒我”这类字。返回筛没筛、为什么（记进这一轮的 remind_check）。"""
+        if plan["remind"]:
+            self.start("plan")
+        elif WORDS.search(self.text):
+            self.start("words")
+        return {"ran": self.because is not None, "because": self.because}
 
     def note(self) -> str | None:
         """网关的钩子：发给云端之前等摘完，返回本机备注。"""
@@ -136,8 +137,9 @@ class Screen:
         self.thread.join()
         return "\n".join(self.lines) or None
 
-    def start(self) -> None:
+    def start(self, because: str) -> None:
         if self.thread is None:
+            self.because = because
             self.thread = threading.Thread(target=self.run, name=f"asked {self.conv}/{self.turn}", daemon=True)
             self.thread.start()
 
@@ -169,17 +171,21 @@ class Screen:
         for it in unclear:
             why = it["why"]
             rec["unclear"].append(it)
+            recs.append(decisions.unclear(it, conversation_id=self.conv, tz=self.tz, model=vision.model,
+                                          prompt=PROMPT_VERSION, turn=self.turn, message_id=self.message_id,
+                                          said_ms=self.t_ms))
             self.lines.append(
                 f"- 他要每次都提醒「{it['what']}」，但没说清（{why}），没建。请问他多久一次、几点"
                 + ("、到什么时候为止" if it["until"] else "") + "。" if it["repeat"] else
                 f"- 他要提醒「{it['what']}」，但没说清什么时候（{why}），没建。请问他具体哪天几点。")
         for it, w in made:
-            rid = str(uuid.uuid4())
-            recs.append(ledger.record(REMINDER, rid, {
-                "reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": int(w.due.timestamp() * 1000),
-                "tz": self.tz, "status": "active", "fired_ms": None, "turn": self.turn, "created_ms": ledger.now_ms(),
-                "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
-                "prompt": PROMPT_VERSION}, ledger.now_ms()))
+            rid, t = str(uuid.uuid4()), ledger.now_ms()
+            p = {"reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": int(w.due.timestamp() * 1000),
+                 "tz": self.tz, "status": "active", "fired_ms": None, "turn": self.turn, "created_ms": t,
+                 "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
+                 "prompt": PROMPT_VERSION}
+            recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, message_id=self.message_id,
+                                                                                 said_ms=self.t_ms)]
             rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat(),
                                 "repeat": w.repeat and w.repeat["text"]})
             self.lines.append(f"- 已建重复提醒：{w.repeat['text']}，{it['what']}。下一次：{day_time(w.due)}。" if w.repeat

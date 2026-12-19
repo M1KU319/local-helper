@@ -4,7 +4,7 @@ import SecretaryCore
 import SecretaryCollect
 #endif
 
-/// 最外层。iPhone 一直是标签页：没配对时“对话”“提醒”两页是配对页，“录音”“设置”照常（录好的留在手机上，配对以后才传）。
+/// 最外层。iPhone 一直是标签页：没配对时“对话”“提醒”“替你定的”三页是配对页，“录音”“设置”照常（录好的留在手机上，配对以后才传）。
 /// Mac 没配对就是配对页，配好了是侧栏加内容。
 public struct RootView: View {
     @Environment(AppModel.self) private var model
@@ -66,6 +66,13 @@ struct MainView: View {
                 }
             }
             .badge(model.reminders(now: Clock.nowMs).due.count)
+            Tab("替你定的", systemImage: "list.bullet.clipboard", value: Router.Tab.decisions) {
+                if model.isPaired {
+                    NavigationStack { DecisionsView() }
+                } else {
+                    PairingView()
+                }
+            }
             Tab("录音", systemImage: "mic", value: Router.Tab.voice) {
                 NavigationStack(path: $router.voicePath) { VoiceView() }
             }
@@ -95,6 +102,8 @@ struct MainView: View {
                 Label("提醒", systemImage: "bell")
                     .badge(model.reminders(now: Clock.nowMs).due.count)
                     .tag(Router.Item.reminders)
+                Label("它替你定的", systemImage: "list.bullet.clipboard")
+                    .tag(Router.Item.decisions)
                 Section("对话") {
                     ForEach(model.conversations) { c in
                         ConversationRow(conversation: c).tag(Router.Item.conversation(c.id))
@@ -113,6 +122,8 @@ struct MainView: View {
             switch router.selection {
             case .reminders?:
                 RemindersView()
+            case .decisions?:
+                DecisionsView()
             case .conversation(let id)?:
                 ChatView(conversationID: id).id(id)
             case nil:

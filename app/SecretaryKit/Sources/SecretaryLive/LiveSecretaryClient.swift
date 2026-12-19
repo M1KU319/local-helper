@@ -126,6 +126,10 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call("GET", "/v1/conversations/\(conversationID)/turns/\(turn)", Empty())
     }
 
+    public func decisions(_ query: DecisionQuery) async throws -> DecisionPage {
+        try await call("GET", "/v1/decisions", query)
+    }
+
     public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
         let result: ReminderResult = try await call("PATCH", "/v1/reminders/\(id)", patch)
         return result.reminder

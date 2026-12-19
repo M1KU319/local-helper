@@ -189,6 +189,10 @@ class Client:
         """自己传的口述备忘转出的文字（第 3.8 节）：每条 {ext_id, status, …}，顺序和 ext_ids 一样。"""
         return self.call("POST", "/v1/memos", {"ext_ids": ext_ids})["memos"]
 
+    def decisions(self, **query) -> dict:
+        """替你定的事（第 3.9 节）：limit、before、mine，筛法最多一种（reminder_id、message_id、conversation_id + turn）。"""
+        return self.call("GET", "/v1/decisions", query)
+
     # ───────────── 传文件（第 3.7 节）─────────────
 
     def held(self, shas: list[str]) -> dict:

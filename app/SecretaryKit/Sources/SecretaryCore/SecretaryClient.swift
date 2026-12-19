@@ -29,6 +29,9 @@ public protocol SecretaryClient: Sendable {
     /// `GET /v1/conversations/{id}/turns/{turn}`：发给云端的原文、代号对照、用时。
     func detail(in conversationID: String, turn: Int) async throws -> TurnDetail
 
+    /// `GET /v1/decisions`（接口 3.9）：秘书替你定的事，新的在前。
+    func decisions(_ query: DecisionQuery) async throws -> DecisionPage
+
     /// `PATCH /v1/reminders/{id}`：标完成、推迟、取消，三选一。
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder
 

@@ -109,7 +109,8 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var createdMs: Int
     /// 到点发出提醒的时刻；没发过为 nil。推迟后清空。
     public var firedMs: Int?
-    /// `asked`：你明说的；`inferred`：秘书自己从话里记下、到时候回头问你的。旧数据没有。
+    /// `asked`：你明说的；`heard`：口述备忘里你没说“提醒我”、秘书听出来的；`inferred`：秘书自己从话里记下、
+    /// 到时候回头问你的。旧数据没有。
     public var origin: String?
     /// 哪一轮建的；命令行建的为 nil。
     public var turn: Int?
@@ -119,6 +120,10 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var doneMs: Int?
     /// 从口述备忘筛出来的：哪条备忘、什么时候录的、第几秒说的。别的为 nil。
     public var memo: MemoOrigin?
+    /// 说时间的原话（“下周三下午”）；推断的跟进是挑的那一档（“明天上午”）。命令行建的为 nil。
+    public var when: String? = nil
+    /// 入口怎么换算的（`rule` 是一句中文），原样留着；“为什么”里用的是决定记录（接口 3.9）。
+    public var how: JSONValue? = nil
 
     /// 重复的规则（接口 3.1）。
     public struct Repeat: Codable, Sendable, Hashable {
@@ -143,6 +148,9 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
 
     /// 秘书自己记下的（不是你明说的）。
     public var isInferred: Bool { origin == "inferred" }
+
+    /// 口述备忘里你没说“提醒我”，秘书听出来的。
+    public var isHeard: Bool { origin == "heard" }
 
     public var isRepeating: Bool { repeats != nil }
 
@@ -175,7 +183,7 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, text, tz, status, origin, turn, memo
+        case id, text, tz, status, origin, turn, memo, when, how
         case conversationID = "conversation_id"
         case dueMs = "due_ms"
         case createdMs = "created_ms"
@@ -215,6 +223,143 @@ public struct TurnDetail: Codable, Sendable, Hashable {
     public var turn: Turn
     public var seq: Int
     public var record: TurnRecord
+    /// 答的过程，入口写好的几节（查资料、整理、换代号、提醒），原样显示。
+    public var explain: [ExplainSection]
+}
+
+/// 答的过程里的一节：标题和几行中文。
+public struct ExplainSection: Codable, Sendable, Hashable {
+    public var title: String
+    public var lines: [String]
+
+    public init(title: String, lines: [String]) {
+        self.title = title
+        self.lines = lines
+    }
+}
+
+/// 秘书替你定的一处（接口 3.9 `GET /v1/decisions` 里的一项）。“定成了什么”和“依据”都是入口写好的中文，原样显示。
+public struct Decision: Codable, Sendable, Hashable, Identifiable {
+    /// 依据：你说的、“关于我”里记着的、按你的习惯、从你的资料里找到的、我自己定的。
+    public enum Basis: String, Codable, Sendable, CaseIterable {
+        case said
+        case aboutMe = "about_me"
+        case habit
+        case found
+        case own = "self"
+
+        public var label: String {
+            switch self {
+            case .said: "你说的"
+            case .aboutMe: "“关于我”里记着的"
+            case .habit: "按你的习惯"
+            case .found: "从你的资料里找到的"
+            case .own: "我自己定的"
+            }
+        }
+    }
+
+    public var id: String
+    public var seq: Int
+    public var createdMs: Int
+    /// 哪一处：`remind`、`heard`、`followup`、`time`、`unclear`、`late`、`held`、`closed`、`told`、`quiet`。
+    public var point: String
+    public var chose: String
+    public var why: String
+    public var basis: Basis
+    /// `code`（程序）或 `model`（本地模型）。
+    public var by: String
+    public var model: String?
+    public var prompt: String?
+    public var conversationID: String?
+    public var turn: Int?
+    public var reminderID: String?
+    public var messageID: String?
+    public var memo: MemoOrigin?
+    /// 看清单的哪一项。
+    public var checkID: String?
+    /// “看了、没什么要说”按天合成的一条：那天看了几次。别的是 1。
+    public var count: Int
+
+    /// 它自己定的：从你的资料里找到的、我自己定的。
+    public var isMine: Bool { basis == .found || basis == .own }
+
+    public init(id: String, seq: Int, createdMs: Int, point: String, chose: String, why: String, basis: Basis,
+                by: String = "code", model: String? = nil, prompt: String? = nil, conversationID: String? = nil,
+                turn: Int? = nil, reminderID: String? = nil, messageID: String? = nil, memo: MemoOrigin? = nil,
+                checkID: String? = nil, count: Int = 1) {
+        self.id = id
+        self.seq = seq
+        self.createdMs = createdMs
+        self.point = point
+        self.chose = chose
+        self.why = why
+        self.basis = basis
+        self.by = by
+        self.model = model
+        self.prompt = prompt
+        self.conversationID = conversationID
+        self.turn = turn
+        self.reminderID = reminderID
+        self.messageID = messageID
+        self.memo = memo
+        self.checkID = checkID
+        self.count = count
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, seq, point, chose, why, basis, by, model, prompt, turn, memo, count
+        case createdMs = "created_ms"
+        case conversationID = "conversation_id"
+        case reminderID = "reminder_id"
+        case messageID = "message_id"
+        case checkID = "check_id"
+    }
+}
+
+/// `GET /v1/decisions` 的回答。
+public struct DecisionPage: Codable, Sendable, Hashable {
+    public var decisions: [Decision]
+    public var more: Bool
+    public var freshness: Freshness
+
+    public init(decisions: [Decision], more: Bool, freshness: Freshness = [:]) {
+        self.decisions = decisions
+        self.more = more
+        self.freshness = freshness
+    }
+}
+
+/// `GET /v1/decisions` 的正文：筛法最多一种（这条提醒的、这条主动消息的、这个对话这一轮的），或者都不给（最近的）。
+public struct DecisionQuery: Codable, Sendable, Hashable, Identifiable {
+    public var id: Self { self }
+    public var limit: Int?
+    /// 上一页最后一条的 `seq`。
+    public var before: Int?
+    /// 只要它自己定的。
+    public var mine: Bool?
+    public var reminderID: String?
+    public var messageID: String?
+    public var conversationID: String?
+    public var turn: Int?
+
+    public init(limit: Int? = nil, before: Int? = nil, mine: Bool? = nil, reminderID: String? = nil,
+                messageID: String? = nil, conversationID: String? = nil, turn: Int? = nil) {
+        self.limit = limit
+        self.before = before
+        self.mine = mine
+        self.reminderID = reminderID
+        self.messageID = messageID
+        self.conversationID = conversationID
+        self.turn = turn
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case limit, before, mine, turn
+        case reminderID = "reminder_id"
+        case messageID = "message_id"
+        case conversationID = "conversation_id"
+    }
 }
 
 /// 总账里这一轮当前版本的 payload（字段以 local_helper/gateway.py 为准），只取 App 用到的。

@@ -8,11 +8,11 @@ import SecretaryCollect
 @MainActor
 @Observable
 public final class Router {
-    public enum Tab: String, Hashable { case chats, reminders, voice, settings }
+    public enum Tab: String, Hashable { case chats, reminders, decisions, voice, settings }
     /// 本机通知里写这个键（值是 `Tab` 的名字）：点开就跳到那一页（录音停了的通知跳到录音页）。
     public nonisolated static let tabKey = "tab"
     /// Mac 版侧栏里的一项。
-    public enum Item: Hashable { case reminders, conversation(String) }
+    public enum Item: Hashable { case reminders, decisions, conversation(String) }
     /// iPhone：设置页里点进去的。
     public enum SettingsPage: Hashable { case collect }
 
@@ -53,6 +53,23 @@ public final class Router {
         selection = .reminders
     }
 
+    public func openDecisions() {
+        tab = .decisions
+        selection = .decisions
+    }
+
+    /// 点“它替你定的”里的一条：说的是一条还在的提醒，去提醒页；不然去它所在的对话（一轮建的、跟进问的、看清单说的）。
+    public func open(_ d: Decision, cache: Cache) {
+        if let id = d.reminderID, ["remind", "heard", "followup", "time", "late"].contains(d.point),
+           cache.reminders[id]?.status == .active {
+            openReminders()
+        } else if let c = d.conversationID {
+            openConversation(c)
+        } else {
+            openReminders()
+        }
+    }
+
     /// 点开通知：本机有这个对话（而且有消息）就打开它；没有（比如 `push-test` 的测试推送，
     /// 后台不为它写消息，“秘书”对话可能还没建过）就打开对话列表，不停在空白的对话页上。
     public func openFromNotification(_ conversationID: String?, tab page: String? = nil, cache: Cache) {
@@ -86,7 +103,7 @@ public struct Launched {
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
-/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-interrupted|voice-list|voice-memo`：
+/// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|decisions|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-interrupted|voice-list|voice-memo`：
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
@@ -100,7 +117,7 @@ public struct Launched {
 /// - `-LHReminder '文字:done|skip|cancel'`：同步完对这条提醒点“完成这一次 / 跳过下一次 / 以后都不提醒”。
 /// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
-/// - `-LHTab reminders|settings|collect|voice`：切到提醒、设置、设置里的“采集”，或录音页。
+/// - `-LHTab reminders|decisions|settings|collect|voice`：切到提醒、“它替你定的”、设置、设置里的“采集”，或录音页。
 /// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 `.aac`（ADTS）当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
 ///   `-LHVoiceDelete newest`：删掉最新一条还没传的录音；`-LHMemo newest`：取一次转出的文字，点开最新的一条。
 @MainActor
@@ -279,6 +296,7 @@ public enum Launch {
             }
             switch arg("-LHTab") {
             case "reminders": router.openReminders()
+            case "decisions": router.openDecisions()
             case "settings": router.tab = .settings
             case "collect":
                 router.tab = .settings
@@ -329,6 +347,8 @@ public enum Launch {
             model.send("林晓雨那边要的预算表，我改到哪了？", in: FakeDemo.review)
         case "reminders":
             router.openReminders()
+        case "decisions":
+            router.openDecisions()
         case "settings":
             router.tab = .settings
         case "collect":

@@ -61,6 +61,30 @@ struct FakeScript: Sendable {
                           error: nil)
     }
 
+    /// 答的过程（接口 3.3 一轮的 `explain`）：照入口的写法，从这一轮的留底和它建的提醒编出来。
+    static func explain(_ r: TurnRecord, reminders: [Reminder]) -> [ExplainSection] {
+        let picked = (r.outgoing?.messages.last?.content ?? "").split(separator: "\n").filter { $0.hasPrefix("- ") }
+            .map { "· " + $0.dropFirst(2) }
+        let codes = r.codes ?? [], caught = r.caught ?? []
+        let made = reminders.sorted { $0.createdMs < $1.createdMs }.map { m in
+            m.isInferred ? "另外记下了跟进：\(FakeWorld.dayTime(m.dueMs)) 来问你“\(m.text)”（你没让我提醒，是我自己要跟进的）"
+                : "建了提醒：\(FakeWorld.dayTime(m.dueMs))，\(m.text)"
+        }
+        let asked = reminders.contains { !$0.isInferred }
+        return [
+            ExplainSection(title: "查资料", lines: ["没定关键词，只按意思搜了你这句话", "没限定时间",
+                                                  picked.isEmpty ? "什么都没找到" : "找到 \(picked.count) 条，都用上了"]),
+            ExplainSection(title: "整理", lines: ["问题改写成：\(r.question ?? "")",
+                                                picked.isEmpty ? "一条资料也没留：查到的都用不上" : "留下 \(picked.count) 条资料，用本地模型自己的话压缩过："]
+                           + picked),
+            ExplainSection(title: "换代号", lines: [
+                "这一轮新换了 \(codes.filter { $0.turn == 1 }.count) 个代号，连同前几轮一共 \(codes.count) 个", "没有要删的密钥",
+                caught.isEmpty ? "发出前最后一查没拦下什么" : "发出前最后一查又拦下 \(caught.count) 处，换成了代号"]),
+            ExplainSection(title: "提醒", lines: (asked ? ["看了有没有要建的提醒：本地模型判断你要我到点提醒你"]
+                                                  : ["没有当成提醒：本地模型判断你这句话不是要我到点提醒你，话里也没有“提醒我”这类字"]) + made),
+        ]
+    }
+
     /// 回答切成小段，像云端那样一段段来。
     static func chunks(_ text: String) -> [String] {
         var out: [String] = []

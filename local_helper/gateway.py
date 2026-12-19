@@ -4,7 +4,8 @@
 Gateway.ask(对话编号, 第几轮, 这句话)：对话编号和轮次都由调用方给（App 的入口收到消息时定，见 docs/秘书接口.md 第 3.3 节；
 本机的 /v1/gateway/ask 和 local-helper ask 用 next_turn() 数）。入口另给三样（docs/秘书后台.md「主动」）：
   abort       点停止时马上断开正在等的本地模型、云端请求（abort.py），这一轮记 failed / cancelled
-  on_plan     定查什么的回答（带 remind：他是不是要你到点提醒）交给它：入口据此决定要不要另外摘提醒
+  on_plan     定查什么的回答（带 remind：他是不是要你到点提醒）交给它：入口据此决定要不要另外摘提醒；
+              它返回的（筛没筛、为什么）记进这一轮的 remind_check
   note        发给云端之前调它，拿到“本机备注”（这一轮本机建了哪些提醒），接在这一轮的用户消息后面，和别的一样换代号、最后一查
 一步步吐出事件：
   {"type": "stage", "stage": "search" | "pseudonymize" | "cloud", "t_ms"}   进到哪个阶段：查资料 / 换代号 / 云端回答
@@ -249,9 +250,10 @@ def heard(conn: Connection, seqs: list[int], spans: list[tuple[datetime, datetim
 
 
 def gather(conn: Connection, embedder: Embedder | None, question: str,
-           plan: dict) -> tuple[str, list[dict], list[str], list[tuple[str, str]]]:
+           plan: dict) -> tuple[str, list[dict], int, list[str], list[tuple[str, str]]]:
     """在本机查资料：每个关键词搜一次，整句按意思搜一次；给了时间段，再加这段时间的总结和屏幕片段。
-    返回（给本地模型的资料，一条一行带编号；用到了哪些记录：[{kind, seq, t}]；这些记录的描述、总结里认出的专有名词；
+    返回（给本地模型的资料，一条一行带编号；用到了哪些记录：[{kind, seq, t}]；一共找到几条（超过字数上限的没用上）；
+    这些记录的描述、总结里认出的专有名词；
     这些资料涉及的口述备忘里听着像词典里名字的写法：备忘的文字、用到备忘的小时和天的总结，见 heard）。"""
     f, t = plan["from"], plan["to"]
     items: dict[tuple, tuple[datetime, str, dict, list[str], tuple | None]] = {}
@@ -299,7 +301,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str,
             memos.append(ref["seq"])
         if span:
             spans.append(span)
-    return "\n".join(lines) or "（没有查到）", used, list(seen.values()), heard(conn, memos, spans)
+    return "\n".join(lines) or "（没有查到）", used, len(items), list(seen.values()), heard(conn, memos, spans)
 
 
 # ───────────── 本地模型的两次回答 ─────────────
@@ -424,7 +426,7 @@ class Gateway:
 
     def look(self, question: str, t_event: datetime, rec: dict, clock: _Clock | None = None, *,
              done: list[dict] | None = None, abort: Abort | None = None,
-             on_plan: Callable[[dict], None] | None = None) -> dict:
+             on_plan: Callable[[dict], dict] | None = None) -> dict:
         """本机的三步，结果一路记进 rec（rec 要带 usage）：定查什么 → 在本机查 → 挑出并压缩资料、改写提问、列出实体。
         返回第三步的回答，另带 heard：查到的资料涉及的口述备忘里听着像词典里名字的写法（见 heard()；不记进 rec）。
         done：这个对话前几轮（给本地模型看他前面问过的）。入口的心跳看检查清单时也用它。"""
@@ -438,11 +440,12 @@ class Gateway:
                        "to": plan["to"] and plan["to"].isoformat()}
         clock.mark("plan")
         if on_plan:
-            on_plan(plan)
+            rec["remind_check"] = on_plan(plan)     # 另外筛没筛提醒、为什么（asked.Screen.planned）
         _check(abort)
         # 3. 在本机查
         with self.pool.connection() as conn:
-            rec["local_materials"], rec["found"], rec["seen"], names = gather(conn, self.ctx.embedder, question, plan)
+            rec["local_materials"], rec["found"], rec["found_total"], rec["seen"], names = gather(
+                conn, self.ctx.embedder, question, plan)
         clock.mark("search")
         _check(abort)
         # 4. 挑出并压缩资料、改写提问、列出实体（屏幕上认出的专有名词列给它判断）
@@ -459,7 +462,7 @@ class Gateway:
         return {**prep, "heard": names}
 
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime,
-                 abort: Abort | None = None, on_plan: Callable[[dict], None] | None = None,
+                 abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
                  note: Callable[[], str | None] | None = None) -> Generator[dict, None, tuple[Codebook, list[dict]]]:
         """查资料、本地模型、换代号、最后一查，一路把结果记进 rec；吐出阶段事件，最后返回（代号对照，外发的消息）。"""
         # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：
@@ -517,7 +520,7 @@ class Gateway:
                 return stop.value[1]
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
-            on_plan: Callable[[dict], None] | None = None, note: Callable[[], str | None] | None = None,
+            on_plan: Callable[[dict], dict] | None = None, note: Callable[[], str | None] | None = None,
             gone: Callable | None = None) -> Iterator[dict]:
         """gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。"""
         t_event, clock = self.clock(), _Clock()

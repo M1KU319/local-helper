@@ -1,8 +1,8 @@
 import SwiftUI
 import SecretaryCore
 
-/// 一轮的留底：发给云端的原文（逐字、纯文字，不当 Markdown 显示）、代号对照、最后一查拦下的。
-/// 这是核对隐私的地方。
+/// 一轮的留底：答的过程（查了什么、用了哪些、换了几个代号、为什么当成或不当成提醒），发给云端的原文
+/// （逐字、纯文字，不当 Markdown 显示）、代号对照、最后一查拦下的。这是核对隐私的地方。
 struct TurnDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -48,7 +48,15 @@ struct TurnDetailView: View {
                 if let total = r.tookMs?["total"] { LabeledContent("一共用时", value: Fmt.seconds(total)) }
                 if let tokens = tokens(r.usage) { LabeledContent("token", value: tokens) }
             } footer: {
-                Text("下面是这一轮发给云端的全部内容，一字不差。名字、号码在发出前已换成代号；代号对照只在你的 Mac 和这台设备上。")
+                Text("下面先是答的过程，再是这一轮发给云端的全部内容，一字不差。名字、号码在发出前已换成代号；代号对照只在你的 Mac 和这台设备上。")
+            }
+
+            ForEach(d.explain, id: \.title) { s in
+                Section("答的过程 · \(s.title)") {
+                    ForEach(Array(s.lines.enumerated()), id: \.offset) { _, line in
+                        Text(verbatim: line).font(.callout)
+                    }
+                }
             }
 
             if let o = r.outgoing, r.cloudCalled != false {

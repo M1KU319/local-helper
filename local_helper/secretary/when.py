@@ -55,6 +55,11 @@ DAY = re.compile("今天|明天|后天|昨天|号|日|周|星期|礼拜|月|年|
 BUCKETS = {"今晚": (0, 20), "明天上午": (1, 9), "明天晚上": (1, 20), "后天上午": (2, 9), "三天后": (3, 9), "一周后": (7, 9)}
 
 
+def day_time(t: datetime) -> str:
+    """12 月 10 日（星期四）09:00"""
+    return f"{t.month} 月 {t.day} 日（星期{'一二三四五六日'[t.weekday()]}）{t:%H:%M}"
+
+
 def local_zone() -> str:
     """这台 Mac 的时区名（/etc/localtime 指向的 zoneinfo 文件）。"""
     return str(Path("/etc/localtime").resolve()).split("zoneinfo/", 1)[1]

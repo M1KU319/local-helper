@@ -1,11 +1,17 @@
 """在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“主动”这几步的提示词：话全是编的，不碰总账。
 
-  python scripts/proactive_eval.py            明说的提醒（定查什么的 remind + 摘提醒 + 换算时间）、推断的跟进、口述备忘，打出查全、查准、用时
-  python scripts/proactive_eval.py --memos    只量口述备忘（memos.PROMPT 和找跟进，一段一段照入口的做法筛），
-                                              另加两组：名字被写成同音字的（提醒里要用词典的写法）、普通的词被标成像名字的（不能换）
+  python scripts/proactive_eval.py            全部量一遍，打出查全、查准、用时：
+                                                明说的提醒：gateway.PLAN 的 remind + asked.PROMPT 摘提醒 + 换算时间（一次性的、重复的）
+                                                推断的跟进：followups.INFER
+                                                到点的跟进：followups.FOLLOWUP（办了没有、该怎么问）
+                                                看检查清单：heartbeat.CHECK
+                                                口述备忘：memos.PROMPT 摘提醒、memos.MEMO_INFER 找跟进，一段一段照入口的做法筛；
+                                                另加两组（名字的提示 memos.hint）：名字被写成同音字的（提醒里要用词典的写法）、
+                                                普通的词被标成像名字的（不能换）
+  python scripts/proactive_eval.py --memos    只量口述备忘那几组
   python scripts/proactive_eval.py --plan-cost  另外量定查什么加了 remind 之后每次多花多少（和不带 remind 的旧提示词轮流跑）
 
-改了 gateway.PLAN、asked.PROMPT、followups.INFER、memos.PROMPT 就跑一遍，把数字写进 docs/秘书后台.md。
+改了上面任何一个提示词就跑一遍，把数字写进 docs/秘书后台.md。
 """
 
 from __future__ import annotations

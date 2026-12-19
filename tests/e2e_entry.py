@@ -31,6 +31,13 @@
      也可以在 App 里说“每天早上 8 点提醒我吃药”“工作日 18 点提醒我打卡”“这周每天晚上 10 点提醒我背单词”；
      “每天早晚8点提醒我量血压”建两条（每天 08:00、每天 20:00）。
      跳过下一次（App 上单独的按钮）：PATCH /v1/reminders/{id} 带 {"skip":"next"}；再点一次“完成”不会跳过（见 docs/秘书接口.md 3.4）。
+替你定的事（docs/秘书后台.md「它会替你定哪些事」，App 的“它替你定的”页、提醒和主动消息下的“为什么”）：
+  python tests/e2e_entry.py decisions               在“秘书”对话里写几条编的提醒和它们的决定记录，每种一条以上：明说的
+                                                    （时间照说的、没说几点补 9:00）、口述备忘里听出来的、秘书自己记下的跟进、
+                                                    没说清时间先问、备忘里的时刻已过、压住没说（时段、名额）、悄悄标完成。
+                                                    口述备忘是编的（没有录音，erase-memo 删不到）。名额压住的那条已经到点，
+                                                    下一次 beat 会发出来，消息下的“为什么”里看得到压住的那条
+  看清单的两种走真的心跳：check 每小时：快递到了没有 → beat（说了，“告诉了你”）→ 再 beat（没什么要说，列表里按天合成一条）
 手机采集（docs/秘书接口.md 第 3.6 节，App 经加密层 POST /v1/batches 送来）：
   python tests/e2e_entry.py collected               联调库里收到了什么：按来源、种类数条数；再把时间序列、事件（邮件的、
                                                     日历的）、口述备忘的文字、检索这几个投影器跑到最新，打出各投影出多少。
@@ -41,8 +48,9 @@
                                                     口述备忘用真的模型（data/models，docs/语音转文字.md）当场转成文字，
                                                     转完再跑一遍检索、向量（本机 Ollama）；打出转了几条、没转成几条、每条的秒数、段数、字数、用时。
                                                     转好的备忘由联调入口照常筛（假本地模型：一句里有“明天下午三点”这类时间的
-                                                    就是一件，“面试”记一条跟进），在“秘书”对话里说一句记下了什么；
-                                                    打出筛过几条、建了几条提醒和跟进。手机取文字：POST /v1/memos（3.8）
+                                                    就是一件，那段话里没有“提醒我”就是听出来的；“面试”记一条跟进），在“秘书”
+                                                    对话里说一句记下了什么；打出筛过几条、建了几条提醒（明说的、听出来的）和跟进。
+                                                    手机取文字：POST /v1/memos（3.8）
 彻底删除（docs/删除.md；App 看同步后本机那一份没了、往已删的对话里发消息回 410 erased，见 docs/秘书接口.md 3.2、3.5）：
   python tests/e2e_entry.py erase                   列出联调库里的对话：编号、建的时间、几轮（不打标题）
   python tests/e2e_entry.py erase 对话编号          彻底删这个对话：走真的删除代码（和 local-helper erase conversation --id
@@ -400,16 +408,83 @@ def collected() -> None:
                  "SELECT ext_id, record_seq, round(audio_s::numeric, 1) AS audio_s, jsonb_array_length(segments) AS segments,"
                  " char_length(replace(text, E'\\n', '')) AS chars, took_ms, error IS NOT NULL AS failed"
                  " FROM voice_transcripts ORDER BY t_event")
-            show("口述备忘筛出来的（筛过几条；建的提醒、跟进；“记下了什么”几条）：",
+            show("口述备忘筛出来的（筛过几条；建的提醒：明说的、听出来的；跟进；“记下了什么”几条）：",
                  "SELECT (SELECT count(*) FROM memo_screens) AS screened,"
                  " (SELECT count(*) FROM chat_reminders WHERE record_seq IN (SELECT seq FROM records WHERE payload ? 'memo')"
                  "  AND origin = 'asked') AS reminders,"
+                 " (SELECT count(*) FROM chat_reminders WHERE record_seq IN (SELECT seq FROM records WHERE payload ? 'memo')"
+                 "  AND origin = 'heard') AS heard,"
                  " (SELECT count(*) FROM chat_reminders WHERE record_seq IN (SELECT seq FROM records WHERE payload ? 'memo')"
                  "  AND origin = 'inferred') AS followups,"
                  " (SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND payload->>'reason' = 'memo'"
                  "  AND erased_by IS NULL) AS messages")
     finally:
         pool.close()
+
+
+def decisions_demo() -> None:
+    """每种替你定的事至少写一条：编的提醒（在“秘书”对话里）和决定记录，用入口自己的写法（decisions.py），记在入口名下。
+    看清单的两种（告诉了你、没什么要说）走真的心跳。"""
+    import uuid
+    from datetime import datetime, timedelta
+
+    from local_helper.blobstore import make_blobstore
+    from local_helper.secretary import INBOX, REMINDER, SERVER, decisions, ledger, when
+    from local_helper.secretary.asked import PROMPT_VERSION
+    from local_helper.secretary.followups import FOLLOWUP_VERSION, INFER_VERSION
+    from local_helper.secretary.memos import PROMPT_VERSION as MEMO_VERSION
+
+    s = Settings.from_env()
+    if s.dsn != DSN:
+        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
+    tz = when.local_zone()
+    t = ledger.now_ms()
+    now = datetime.fromtimestamp(t / 1000, when.zone(tz))
+    said_ms = t - 60_000                                        # “你那句话”：一分钟前（编的，没有这条消息）
+    memo = {"ext_id": str(uuid.uuid4()), "t_ms": t - 2 * 3_600_000, "at_s": 3.5, "seq": 0}   # 编的口述备忘
+    recs: list[dict] = []
+
+    def reminder(text: str, said: str, origin: str, w: when.When | None = None, **over) -> dict:
+        w = w or (when.bucket(said, now) if origin == "inferred" else when.parse(said, now))
+        rid = str(uuid.uuid4())
+        prompt = INFER_VERSION if origin == "inferred" else MEMO_VERSION if over.get("memo") else PROMPT_VERSION
+        p = {"reminder_id": rid, "conversation_id": INBOX, "text": text, "due_ms": int(w.due.timestamp() * 1000), "tz": tz,
+             "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said,
+             "how": w.how, "repeat": w.repeat, "model": "fake-local", "prompt": prompt, **over}
+        recs.append(ledger.record(REMINDER, rid, p, t))
+        return p
+
+    def made(p: dict) -> None:
+        recs.extend(decisions.of_reminder(p, said_ms=None if p.get("memo") else said_ms))
+
+    made(reminder("交房租", "下周三下午三点", "asked"))                       # 明说的，时间照说的
+    made(reminder("给周明回电话", "明天", "asked"))                           # 没说几点：补上午 9:00
+    made(reminder("去看牙，带上次拍的片子", "后天下午三点", "heard", memo=memo))  # 备忘里没说“提醒我”
+    made(reminder("面试怎么样了", "明天上午", "inferred"))                    # 秘书自己记下的跟进
+    recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”"}, conversation_id=INBOX, tz=tz,
+                                  model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
+    first = now - timedelta(hours=1)                                       # 备忘里说的时刻转完文字时已经过了
+    p = reminder("给物业打电话", "一小时前", "asked", when.When(first, {"said": "一小时前", "rule": "取开始的时刻"}),
+                 memo=memo, fired_ms=t)
+    recs += [*decisions.of_reminder(p), decisions.late(p, first, now)]
+    at9 = now.replace(hour=9, minute=0, second=0, microsecond=0)          # 22:10 到点，等到 9:00 才说
+    at9 -= timedelta(days=1) if at9 > now else timedelta()
+    p = reminder("报告交了没有", "今晚", "inferred", when.When(at9 - timedelta(hours=10, minutes=50), {"said": "今晚"}),
+                 status="done", fired_ms=ledger.ms(at9))
+    recs += [decisions.held(p, "window", at9, (9, 21))]
+    p = reminder("水电费交了没有", "今天上午", "inferred", when.When(now - timedelta(minutes=30), {"said": "今天上午"}))
+    recs += [decisions.held(p, "quota", now, 3)]                           # 今天说满了；下一次 beat 发出来
+    p = reminder("体检报告拿了没有", "明天上午", "inferred", status="done")
+    recs += [decisions.closed(p, [], "fake-local", FOLLOWUP_VERSION, t)]   # 后来认为办了：悄悄标完成
+    pool = make_pool(s.dsn, max_size=1)
+    try:
+        with pool.connection() as conn:
+            ledger.append(conn, make_blobstore(s), SERVER, recs, s.max_batch_bytes)
+    finally:
+        pool.close()
+    points = [r["payload"]["point"] for r in recs if r["kind"] == decisions.DECISION]
+    print(f"写了 {len(recs) - len(points)} 条提醒、{len(points)} 条决定：" + "、".join(sorted(set(points), key=points.index)))
+    print("看清单的两种：python tests/e2e_entry.py check 每小时：快递到了没有，再 beat 两次")
 
 
 def erase_memo(ext_id: str) -> None:
@@ -474,6 +549,8 @@ if __name__ == "__main__":
         print(pair_line())
     elif args == ["collected"]:
         collected()
+    elif args == ["decisions"]:
+        decisions_demo()
     elif args[:1] == ["erase-memo"] and len(args) == 2:
         erase_memo(args[1])
     elif args[:1] == ["erase"] and len(args) <= 2:
