@@ -40,7 +40,7 @@ struct TurnDetailView: View {
 
     private func content(_ d: TurnDetail) -> some View {
         let r = d.record
-        return List {
+        return ScrollViewReader { proxy in List {
             Section {
                 LabeledContent("第几轮", value: "第 \(d.turn.turn) 轮")
                 LabeledContent("状态", value: status(d.turn))
@@ -53,8 +53,8 @@ struct TurnDetailView: View {
 
             ForEach(d.explain, id: \.title) { s in
                 Section("答的过程 · \(s.title)") {
-                    ForEach(Array(s.lines.enumerated()), id: \.offset) { _, line in
-                        Text(verbatim: line).font(.callout)
+                    ForEach(Array(s.lines.enumerated()), id: \.offset) { i, line in
+                        Text(verbatim: line).font(.callout).id("\(s.title)-\(i)")
                     }
                 }
             }
@@ -115,6 +115,9 @@ struct TurnDetailView: View {
                     Text(verbatim: TurnErrorText.turnError(d.turn))
                 }
             }
+        }
+        // 截图用：停在答的过程的最后三段。
+        .modifier(ScrollForScreenshot(proxy: proxy, id: "\(d.explain.suffix(3).first?.title ?? "")-0"))
         }
     }
 

@@ -553,6 +553,8 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv)))
     assert rep["records"]["chat.correction"] == 1 and rep["records"]["chat.learn"] == 1 and rep["records"]["audit.learn"] == 1
+    assert rep["learned"] == ["h1"]
+    assert "从这段对话里的改动学来的习惯 1 条（h1），不跟着删；要删：local-helper erase memory 编号" in erase.text(rep)
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None,
                   memory_files=lh.app.memory_files())
     assert corrs(env) == [] and learns(env) == []
@@ -566,9 +568,12 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     conv2, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, erase.Scope(memory="f1")))
-    assert rep["said"] == [{"conversation_id": conv2, "turn": 1}]
+    assert rep["said"] == [{"conversation_id": conv2, "turn": 1}] and "learned" not in rep
     assert (f"你说它的那句话还留在对话 {conv2} 第 1 轮里（不跟着删）；要连那句话一起删：local-helper erase conversation "
             f"--id {conv2}（整个对话）") in erase.text(rep)
+    with env.pool.connection() as conn:
+        rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv2)))
+    assert rep["learned"] == [] and "学来的习惯" not in erase.text(rep)
 
 
 def test_correct_prompt_and_checks():

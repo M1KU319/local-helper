@@ -27,6 +27,12 @@ public final class Router {
     public var selection: Item?
     /// 正打开着的“发给云端的原文”。
     public var detail: TurnKey?
+    /// 正打开着的“为什么”（截图用的启动参数直接打开它；平常由各页自己的按钮打开）。
+    public var why: DecisionQuery?
+    /// 截图用：提醒页一打开就问“取消这条提醒？”（提醒编号）。
+    public var cancelling: String?
+    /// 截图用：“它替你定的”一打开就只看它自己定的。
+    public var decisionsMine = false
 
     public init() {}
 
@@ -105,11 +111,15 @@ public struct Launched {
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
 /// - `-LHScreen pairing|conversations|chat|stage|streaming|failed|outgoing|reminders|decisions|settings|followup|inbox|daily|daily-done|collect|voice|voice-recording|voice-interrupted|voice-list|voice-memo`：
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
+///   秘书替你定的、记下的、改的、学的（截图用）：`explain`（出差那个对话第 3 轮的“答的过程”：记下了、改了）、
+///   `why-asked`、`why-heard`、`why-followup`（提醒页上打开一条明说的、听出来的、跟进的“为什么”）、`decisions-mine`
+///   （只看它自己定的）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
 ///   `-LHCollectAsk health|location|motion|calendar`：启动后点一下这一类的“允许读取”（弹系统的权限框）。
 /// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
-/// - `-LHScrollBottom YES`：设置、采集、提醒这几页一打开就停在最底下（截图看最后一行有没有被标签栏挡住）。
+/// - `-LHScrollBottom YES`：设置、采集、提醒这几页一打开就停在最底下（截图看最后一行有没有被标签栏挡住）；
+///   “它替你定的”停在“只看它自己定的”那一行，一轮的留底停在答的过程的最后三段。
 /// - `-LHOffline YES`：假后台连不上。
 /// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
 /// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。
@@ -341,6 +351,26 @@ public enum Launch {
             router.openConversation(FakeDemo.review)
             await synced(model)
             router.detail = TurnKey(conversationID: FakeDemo.review, turn: 1)
+        case "explain":
+            router.openConversation(FakeDemo.trip)
+            await synced(model)
+            router.detail = TurnKey(conversationID: FakeDemo.trip, turn: 3)
+        case "why-asked", "why-heard", "why-followup":
+            let id = ["why-asked": "rem-vaccine", "why-heard": "rem-memo", "why-followup": "rem-call"][app.screen!]!
+            router.openReminders()
+            await synced(model)
+            router.why = DecisionQuery(reminderID: id)
+        case "cancel-reason":
+            router.openReminders()
+            await synced(model)
+            router.cancelling = "rem-call"
+        case "decisions-mine":
+            router.decisionsMine = true
+            router.openDecisions()
+        case "inbox-answered":
+            await synced(model)
+            try? await model.answer(model.cache.learns["learn-demo"]!, .yes)
+            router.openConversation(FakeDemo.inbox)
         case "stage", "streaming":
             router.openConversation(FakeDemo.review)
             await synced(model)

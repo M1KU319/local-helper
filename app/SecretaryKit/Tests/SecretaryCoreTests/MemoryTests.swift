@@ -38,8 +38,8 @@ struct MemoryTests {
         #expect(c.memory.isEmpty)
 
         let d = try JSONDecoder().decode(Decision.self, from: Data(#"""
-            {"id":"d1","seq":9,"created_ms":1,"point":"remember","chose":"记住了（关于你）：妈妈叫王芳","basis":"said",
-             "why":"你 14:20 说的那句话里告诉我的","by":"model","model":null,"prompt":"remember-1","conversation_id":"c1",
+            {"id":"d1","seq":9,"created_ms":1,"point":"remember","chose":"记下了（关于你）：妈妈叫王芳","basis":"said",
+             "why":"你 14:20 说的那句话里告诉我的","by":"model","model":null,"prompt":"remember-2","conversation_id":"c1",
              "turn":2,"reminder_id":null,"message_id":null,"memo":null,"check_id":null,"memory_id":"f12","refs":[],
              "detail":{},"count":1,"corrections":[]}
             """#.utf8))
@@ -57,8 +57,10 @@ struct MemoryTests {
     @Test func rememberUndoAndErase() async throws {
         let (m, fake) = try model()
         try await m.syncOnce(wait: 0)
-        let demo = m.cache.memory(of: TurnKey(conversationID: FakeDemo.trip, turn: 1))
-        #expect(demo.map(\.line) == ["邮件都用英文回"] && demo[0].kind == .habit)
+        let demo = m.cache.memory(of: TurnKey(conversationID: FakeDemo.trip, turn: 3))
+        #expect(demo.map(\.line) == ["工作邮件都用英文回"] && demo[0].kind == .habit)
+        #expect(m.cache.memory(of: TurnKey(conversationID: FakeDemo.trip, turn: 2)).map(\.statusText) == ["已撤销"])
+        #expect(m.cache.corrections(of: TurnKey(conversationID: FakeDemo.trip, turn: 3)).map(\.line) == ["撤销了记下的「邮件都用英文回」"])
 
         m.send("记住，我妈叫王芳", in: "c-mom")
         await eventually { m.live["c-mom"] == nil }

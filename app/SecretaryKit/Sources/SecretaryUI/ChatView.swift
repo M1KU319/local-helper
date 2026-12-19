@@ -28,8 +28,8 @@ struct ChatView: View {
                         if let turn = m.turn, !m.proactive,
                            m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
                             TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
-                            TurnMemory(key: TurnKey(conversationID: conversationID, turn: turn))
                             TurnCorrections(key: TurnKey(conversationID: conversationID, turn: turn))
+                            TurnMemory(key: TurnKey(conversationID: conversationID, turn: turn))
                         }
                     }
                     if let live {

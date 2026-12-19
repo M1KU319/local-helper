@@ -18,9 +18,9 @@ xcrun simctl install "$udid" "$app"
 xcrun simctl launch "$udid" "$bundle" -LHScreen conversations >/dev/null
 sleep 8
 
-shoot() {  # 文件名 页面 等几秒
+shoot() {  # 文件名 页面 等几秒 [更多启动参数…]
     xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
-    xcrun simctl launch "$udid" "$bundle" -LHScreen "$2" >/dev/null
+    xcrun simctl launch "$udid" "$bundle" -LHScreen "$2" "${@:4}" >/dev/null
     sleep "$3"
     xcrun simctl io "$udid" screenshot "$out/$1.png" >/dev/null 2>&1
     echo "$out/$1.png"
@@ -38,6 +38,16 @@ shoot 09-settings       settings      4
 shoot 10-collect        collect       6
 shoot 11-daily          daily         5
 shoot 12-daily-done     daily-done    6
+shoot 13-chat-corrected chat          5 -LHScrollBottom YES
+shoot 14-explain        explain       7 -LHScrollBottom YES
+shoot 15-why-asked      why-asked     5
+shoot 16-why-heard      why-heard     5
+shoot 17-why-followup   why-followup  5
+shoot 18-decisions      decisions     5
+shoot 19-decisions-mine decisions-mine 5 -LHScrollBottom YES
+shoot 20-learn          inbox         5 -LHScrollBottom YES
+shoot 21-learn-answered inbox-answered 7 -LHScrollBottom YES
+shoot 22-cancel-reason  cancel-reason 6
 
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 xcrun simctl status_bar "$udid" clear

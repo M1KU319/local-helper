@@ -84,6 +84,7 @@ struct MainView: View {
             }
         }
         .sheet(item: $router.detail) { TurnDetailView(key: $0) }
+        .sheet(item: $router.why) { WhySheet(query: $0) }
         // 刚配好对：没配对时录的，马上送上去（走发件箱原来的路）。
         .onChange(of: model.isPaired) { _, paired in
             if paired, let collect { Task { await collect.upload() } }
@@ -132,6 +133,7 @@ struct MainView: View {
             }
         }
         .sheet(item: $router.detail) { TurnDetailView(key: $0).frame(minWidth: 620, minHeight: 560) }
+        .sheet(item: $router.why) { WhySheet(query: $0) }
     }
 }
 #endif

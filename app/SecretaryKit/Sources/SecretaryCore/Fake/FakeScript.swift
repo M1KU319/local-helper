@@ -62,7 +62,8 @@ struct FakeScript: Sendable {
     }
 
     /// 答的过程（接口 3.3 一轮的 `explain`）：照入口的写法，从这一轮的留底和它建的提醒编出来。
-    static func explain(_ r: TurnRecord, reminders: [Reminder]) -> [ExplainSection] {
+    static func explain(_ r: TurnRecord, reminders: [Reminder], memory: [MemoryEntry] = [],
+                        corrections: [Correction] = []) -> [ExplainSection] {
         let picked = (r.outgoing?.messages.last?.content ?? "").split(separator: "\n").filter { $0.hasPrefix("- ") }
             .map { "· " + $0.dropFirst(2) }
         let codes = r.codes ?? [], caught = r.caught ?? []
@@ -82,7 +83,12 @@ struct FakeScript: Sendable {
                 caught.isEmpty ? "发出前最后一查没拦下什么" : "发出前最后一查又拦下 \(caught.count) 处，换成了代号"]),
             ExplainSection(title: "提醒", lines: (asked ? ["看了有没有要建的提醒：本地模型判断你要我到点提醒你"]
                                                   : ["没有当成提醒：本地模型判断你这句话不是要我到点提醒你，话里也没有“提醒我”这类字"]) + made),
-        ]
+        ] + (memory.isEmpty ? [] : [ExplainSection(title: "记住", lines: [
+            "看了有没有要记住的事：本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
+        ] + memory.map { "记下了（\($0.label)）：\($0.line)" })])
+          + (corrections.isEmpty ? [] : [ExplainSection(title: "改", lines: [
+            "看了你是不是在改我之前定的：本地模型判断你在改我之前替你定的、建的、记下的东西",
+        ] + corrections.map { "改了：\($0.line)" })])
     }
 
     /// 回答切成小段，像云端那样一段段来。
@@ -187,6 +193,16 @@ struct FakeScript: Sendable {
             "12-02 20:00 前后：订房网站的确认页，<地点1>，下周一入住、周三退房，两晚",
             "12-02 20:00 前后：确认邮件写着入住前一天 18:00 前可以免费取消",
         ])
+
+    static let emailHabit = FakeScript(
+        question: "记住，以后邮件都用英文回，杭州那边的客户看不懂中文。",
+        answerRaw: "好，记下了：以后邮件都用英文回。",
+        materials: [])
+
+    static let emailFix = FakeScript(
+        question: "不是这个意思，只有工作邮件用英文回。",
+        answerRaw: "改好了：撤销了“邮件都用英文回”，记下了“工作邮件都用英文回”。",
+        materials: [])
 
     static let pills = FakeScript(
         question: "每天早上 8 点提醒我吃药",

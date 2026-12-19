@@ -6,6 +6,7 @@ import SecretaryCore
 /// 另有“跳过下一次”和“以后都不提醒”。取消都先问一句，可以写原因。
 struct RemindersView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
     @State private var failure: String?
     @State private var cancelling: Reminder?
     /// 正打开着的“为什么”。
@@ -36,6 +37,11 @@ struct RemindersView: View {
         .navigationTitle("提醒")
         .cancelReason($cancelling) { r, reason in
             run { try await model.cancel(r, reason: reason) }
+        }
+        .task(id: router.cancelling) {
+            guard let id = router.cancelling else { return }
+            router.cancelling = nil
+            cancelling = model.cache.reminders[id]
         }
         .sheet(item: $why) { WhySheet(query: $0) }
         .errorAlert($failure)

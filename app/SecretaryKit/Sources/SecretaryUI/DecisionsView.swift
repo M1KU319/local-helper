@@ -15,7 +15,7 @@ struct DecisionsView: View {
     @State private var failure: String?
 
     var body: some View {
-        List {
+        ScrollViewReader { proxy in List {
             if let week {
                 Section {
                     WeekHeader(week: week)
@@ -24,7 +24,7 @@ struct DecisionsView: View {
                 }
             }
             Section {
-                Toggle("只看它自己定的", isOn: $mine)
+                Toggle("只看它自己定的", isOn: $mine).id("mine")
             } footer: {
                 Text("它自己定的：从你的资料里找到的、我自己定的。你说的、“关于我”里记着的、按你习惯的不算。")
             }
@@ -43,7 +43,16 @@ struct DecisionsView: View {
                 }
             }
         }
+        // 截图用：开关停在最上面，下面多露几条。
+        .modifier(ScrollForScreenshot(proxy: proxy, id: "mine"))
+        }
         .navigationTitle("它替你定的")
+        .onAppear {
+            if router.decisionsMine {
+                router.decisionsMine = false
+                mine = true
+            }
+        }
         .task(id: mine) { await load(before: nil) }
         .refreshable { await load(before: nil) }
         .errorAlert($failure)

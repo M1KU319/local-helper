@@ -120,12 +120,12 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
         "id": "f1", "kind": "fact", "line": "妈妈叫王芳", "status": "active", "origin": "said", "conversation_id": conv,
         "turn": 1}
     ex = explain(c, conv, 1)["记住"]
-    assert ex[:2] == ["看了有没有要记住的事：" + decisions.BECAUSE_REMEMBER["plan"], "记下了关于你：妈妈叫王芳"]
+    assert ex[:2] == ["看了有没有要记住的事：" + decisions.BECAUSE_REMEMBER["plan"], "记下了（关于你）：妈妈叫王芳"]
     assert ex[-1] == "发给云端的：关于你 0 条（只挑和这句话有关的）、你的习惯 0 条"
     body = json.dumps(lh.cloud.bodies[-1], ensure_ascii=False)
     assert "王芳" not in body and found(body, "记下了（关于你）：妈妈叫", r"<人物\d+>")
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=1)["decisions"] if d["point"] == "remember"]
-    assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记住了（关于你）：妈妈叫王芳")
+    assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
     assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-2")
@@ -158,16 +158,16 @@ def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
     h = heads(env)
     assert (h["f1"]["status"], h["f1"]["replaced_by"], h["f2"]["status"]) == ("replaced", "f2", "active")
     assert "住在伦敦" not in about.read_text() and "- 住在曼城 ^f2" in about.read_text()
-    assert explain(c, conv, 2)["记住"][1] == "记下了关于你：住在曼城（换掉了 f1）"
+    assert explain(c, conv, 2)["记住"][1] == "记下了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
     assert found(json.dumps(lh.cloud.bodies[-1], ensure_ascii=False), "换掉了以前记的「住在", r"(伦敦|<地点\d+>)")
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=2)["decisions"] if d["point"] == "remember"]
-    assert d["chose"] == "记住了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
+    assert d["chose"] == "记下了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
     # 一样的话再说两遍（原话一样；换了说法、模型说是同一条）：都不新建，各加一版，来源是最新那句
     say(lh, c, "我住在曼城", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
     say(lh, c, "我现在是曼城人", [fact("现居曼城", "住处和联系方式", ("曼城", "地点"), same="f2")], conv)
     assert set(heads(env)) == {"f1", "f2"} and versions(env, "f2") == 3
     assert (heads(env)["f2"]["origin"]["turn"], heads(env)["f2"]["said_in"]["turn"]) == (4, 4)
-    assert explain(c, conv, 4)["记住"][1] == "以前就记着：关于你：住在曼城"
+    assert explain(c, conv, 4)["记住"][1] == "以前就记着（关于你）：住在曼城"
     assert found(json.dumps(lh.cloud.bodies[-1], ensure_ascii=False), "这件事以前就记着（关于你）")
     # 撤销曼城：伦敦回来
     c.call("PATCH", "/v1/memory/f2", {"status": "removed"})

@@ -212,6 +212,7 @@ class Plan:
     transcripts: int = 0                                  # 口述备忘的文字（voice_transcripts 的行）
     memory: dict = field(default_factory=lambda: {"gone": [], "kept": []})   # 记住的事：一版不剩的、还剩你亲手改的版本的
     said: list = field(default_factory=list)              # 删一条记住的事：它是在哪个对话哪一轮说的（那句话不跟着删）
+    learned: list = field(default_factory=list)           # 删对话：从这里的改动学来的习惯的编号（不跟着删）
     links: dict = field(default_factory=dict)             # 屏幕上的对话：这次认出的解析（存进 erase_scopes）
     screenpipe: dict = field(default_factory=dict)
 
@@ -653,7 +654,16 @@ def plan(conn: Connection, s: Scope, store: BlobStore | None = None) -> Plan:
     if more := _followers(cur, p.identity) - p.identity:
         p.identity = p.identity | more
         p.rows = _merge(p.rows, _rows(cur, more))
+    if s.conversation is not None:
+        p.learned = _learned(cur, [i[2] for i in p.identity if i[0] == CHAT_SOURCE and i[1] == CORRECTION])
     return _finish_plan(cur, p, store=store)
+
+
+def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
+    """从这些改动学来的习惯（你答“以后都这样吗”记下的）：不跟着删，预演里列出编号。"""
+    return sorted({r["ext_id"] for r in cur.execute(
+        "SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s"
+        " AND payload->'origin'->>'correction_id' = ANY(%s)", (CHAT_SOURCE, HABIT, fixes))}, key=lambda m: int(m[1:]))
 
 
 def _images(cur: Cursor, p: Plan) -> Plan:
@@ -767,6 +777,7 @@ def report(p: Plan) -> dict:
         "transcripts": p.transcripts,
         "memory": {k: len(v) for k, v in p.memory.items()},
         **({"said": p.said} if p.scope.memory is not None else {}),
+        **({"learned": p.learned} if p.scope.conversation is not None else {}),
         "screenpipe": dict(p.screenpipe),
     }
 
@@ -1454,6 +1465,9 @@ def text(rep: dict) -> str:
         if "source" not in sc and "app" not in sc and not sc.get("chat"):
             out.append("注意：没限来源，这个窗对所有来源一直有效：以后手机补传的这段时间里的健康、位置、日历记录，收到时也会被删。"
                        "只想删屏幕记录就加 --source mac:screen")
+    if rep.get("learned"):
+        out.append(f"从这段对话里的改动学来的习惯 {len(rep['learned'])} 条（{'、'.join(rep['learned'])}），不跟着删；"
+                   "要删：local-helper erase memory 编号")
     recs = rep["records"]
     out.append(f"总账：清空 {sum(recs.values())} 条记录（{rep['rows']} 行），内容 {_mb(rep['ledger_bytes'])}"
                + ("：" + "、".join(f"{k} {n}" for k, n in recs.items()) if recs else ""))

@@ -202,7 +202,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
                                {"by": "learned", "learn_id": lid, "device_id": device_id}, t)
                 done.update(habit_id=hid, line=text)
                 recs += [h, decisions.record(
-                    decisions.REMEMBER, f"记住了（习惯）：{text}", decisions.SAID,
+                    decisions.REMEMBER, f"记下了（你的习惯）：{text}", decisions.SAID,
                     "我问你“以后都这样吗”，你答了" + ("“是”" if how == "yes" else "，还改了一下字"),
                     by=decisions.CODE, conversation_id=INBOX, message_id=p["message_id"], memory_id=hid,
                     refs=[{"kind": LEARN, "id": lid}, {"kind": HABIT, "id": hid}], t_ms=t)]

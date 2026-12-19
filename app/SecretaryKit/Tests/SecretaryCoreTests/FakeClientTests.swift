@@ -118,10 +118,12 @@ struct FakeClientTests {
         let pdf = try await f.decisions(DecisionQuery(reminderID: "rem-pdf")).decisions
         #expect(pdf.map(\.point) == ["time", "remind"] && pdf.map(\.basis) == [.said, .said])
         #expect(pdf[0].why == "你说“明天这个时候”" && pdf[0].chose.hasPrefix("定成 "))
-        let heard = try await f.decisions(DecisionQuery(messageID: "msg-memo")).decisions
+        let fromMemo = try await f.decisions(DecisionQuery(messageID: "msg-memo")).decisions
+        #expect(Set(fromMemo.compactMap(\.reminderID)) == ["rem-memo", "rem-weekly"])
+        let heard = fromMemo.filter { $0.reminderID == "rem-memo" }
         #expect(heard.map(\.point) == ["time", "heard"] && heard[1].basis == .own && heard[1].memo?.atS == 3.5)
         let call = try await f.decisions(DecisionQuery(reminderID: "rem-call")).decisions
-        #expect(call.map(\.point) == ["held", "time", "followup"] && call.allSatisfy(\.isMine))
+        #expect(call.map(\.point) == ["time", "followup"] && call.allSatisfy(\.isMine))
 
         let all = try await f.decisions(DecisionQuery())
         #expect(all.decisions.map(\.seq) == all.decisions.map(\.seq).sorted(by: >) && !all.more)

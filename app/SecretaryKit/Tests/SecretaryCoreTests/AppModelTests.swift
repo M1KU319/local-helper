@@ -71,7 +71,8 @@ struct AppModelTests {
         let (due, upcoming) = m.reminders(now: Clock.nowMs)
         // 重复的：吃药的这次到了还没标（算到点）；背单词的昨晚标过了、量血压的还没到过点（算将来）。
         #expect(Set(due.map(\.id)) == ["rem-train", "rem-pill"] && due.allSatisfy { $0.firedMs != nil })
-        #expect(upcoming.filter { !$0.isRepeating }.map(\.id) == ["rem-call", "rem-memo", "rem-pdf", "rem-vaccine"])
+        let once = upcoming.filter { !$0.isRepeating }
+        #expect(Set(once.map(\.id)) == ["rem-call", "rem-memo", "rem-pdf", "rem-vaccine"] && once.map(\.dueMs) == once.map(\.dueMs).sorted())
         #expect(Set(upcoming.filter(\.isRepeating).map(\.id)) == ["rem-words", "rem-bp-am", "rem-bp-pm"])
     }
 
