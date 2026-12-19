@@ -19,7 +19,7 @@
 - 每个读接口都返回 `freshness`：数据截至什么时候。
 - 宁可多记：原始数据全留；去重、描述、总结放在投影器里做。不要“以后再加”，要一开始就记全。
 - 快速迭代：过期的文件、过期的说法马上删掉或改掉，文件夹里只留有用的东西。不留旧版、备份、中间文档。
-- 原始数据不出本机，开发时也一样：Claude 这边（指挥和子代理）不把真实的屏幕内容、消息、日记、词典读进上下文；在真实数据上只跑脚本、只看统计数字，例子用编的；内容对不对由用户自己看。读个人数据的工具（MCP）只给本地的 Qwen Code 用。
+- 原始数据不出本机，开发时也一样：Claude 这边（指挥和子代理）不把真实的屏幕内容、消息、日记、词典、秘书记住的事（`docs/关于我.md`、`docs/我的习惯.md`）读进上下文；在真实数据上只跑脚本、只看统计数字，例子用编的；内容对不对由用户自己看。读个人数据的工具（MCP）只给本地的 Qwen Code 用。
 
 ## 怎么干活
 
@@ -61,20 +61,21 @@ python -m pytest -q
 | `local_helper/video.py` | 从 MP4 段里取一帧、把几帧换成黑帧（调 ffmpeg） |
 | `local_helper/transcribe.py` | 语音转文字：ffmpeg 解码、Silero VAD 切段、Qwen3-ASR 转（sherpa-onnx，在本机跑）；投影器 `voice_transcripts` 在子进程里调它 |
 | `local_helper/homophones.py` | 口述备忘里听着像词典里名字的地方：按读音对词典（原文不改），存在转写表上；检索、筛提醒、日记都读它 |
-| `local_helper/erase.py` | 删除：彻底删除（时间窗 × 条件，窗一直有效，晚到的也补删）和只删图的规则；命令是 `local-helper erase …`，不加 `--execute` 只预演 |
+| `local_helper/erase.py` | 删除：彻底删除（时间窗 × 条件，窗一直有效，晚到的也补删）和只删图的规则；命令是 `local-helper erase …`（`erase memory 编号` 彻底删一条记住的事），不加 `--execute` 只预演 |
 | `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
 | `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 云端回答 → 换回） |
 | `local_helper/pseudonym.py` | 词典、代号对照、正则、发出前最后一查、边收边换回 |
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
-| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`、心跳 `heartbeat.py`、时间换算 `when.py`、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；记住的事（`memory.py`：关于你 `chat.fact`、你的习惯 `chat.habit`，写成 `docs/关于我.md`、`docs/我的习惯.md`，读回你的改动；`remember.py`：从你在对话里说的话里记）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
 | `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/asr_eval.py` | 用编的音频量语音转文字的速度、内存、错率；换模型、改切段的参数就跑一遍 |
 | `scripts/summary_eval.py` | 在真 Qwen 上量总结的提示词（例子是编的）；改了总结的提示词就跑一遍 |
 | `scripts/names_stats.py` | 在真数据上量按读音对名字的误认：读词典和屏幕文字，只打数字 |
+| `scripts/memory_eval.py` | 在真 Qwen 上量记忆那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
-| `local_helper/mcp_server.py` | 给秘书的只读工具（MCP）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
+| `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历）和口述备忘（录音页），先落进手机上的发件箱再传回 Mac |
@@ -91,6 +92,8 @@ python -m pytest -q
 | `docs/秘书接口.md` | 秘书 App 和后台之间的协议：加密层、配对、接口清单、推送、Cloudflare 隧道 |
 | `docs/秘书后台.md` | 秘书后台怎么跑：入口、命令、配置、钥匙、主动提醒的做法、接 Cloudflare 隧道的步骤 |
 | `docs/检查清单.md` | 用户让秘书定时看的事，一行一条。用户自己改，不进 git |
+| `docs/关于我.md` | 秘书记住的关于用户的事实，一行一条。秘书照总账写，用户用 Obsidian 改，改动读回总账，不进 git |
+| `docs/我的习惯.md` | 用户要秘书照着办的做法，一行一条。同上，不进 git |
 | `docs/语音转文字.md` | 口述备忘怎么在本机转成文字：做法、实测数字、装法、删除 |
 | `docs/删除.md` | 删除怎么用、删完是什么样、哪些删不掉 |
 | `docs/删除规则.md` | 哪些 App 的截图过几天只删图、留文字。用户自己改，不进 git |
@@ -103,7 +106,7 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、口述备忘的文字、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了；iPhone 版带采集和录音；还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）；替你定的事（2026-12-19 装上第 1 步：秘书每替你定一处写一条决定记录、带依据，App 里每条提醒和主动消息下有“为什么”，每轮回答有“答的过程”，另有一页“它替你定的”；“关于我”“我的习惯”两份记忆和从你的改动里学还在做）；口述备忘（Mac 这一头 2026-12-09 装上：本机转成文字，进检索和日记，秘书从里面筛提醒和跟进，文字送回手机，彻底删除时跟着删；名字写成同音字的按读音对回词典里的汉字名字；正式库里还没有录音，等 App 装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，按复查修过一遍漏洞，还没接云端）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、推送钥匙、云端）；秘书 App（界面和连真后台的代码做完，对着本机的入口走通了；iPhone 版带采集和录音；还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）；替你定的事（2026-12-19 装上第 1 步：秘书每替你定一处写一条决定记录、带依据，App 里每条提醒和主动消息下有“为什么”，每轮回答有“答的过程”，另有一页“它替你定的”）；记住的事（2026-12-19 装上第 2 步：从你在对话里说的话里记下关于你的事实和你的习惯，写成 `docs/关于我.md`、`docs/我的习惯.md` 给你改、改动读回总账，发云端前换代号；新提示词还没在真模型上量过；从你的改动里学还在做）；口述备忘（Mac 这一头 2026-12-09 装上：本机转成文字，进检索和日记，秘书从里面筛提醒和跟进，文字送回手机，彻底删除时跟着删；名字写成同音字的按读音对回词典里的汉字名字；正式库里还没有录音，等 App 装到真机）。接口、投影器、秘书入口、搬运器、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
