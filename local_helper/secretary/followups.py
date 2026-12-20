@@ -33,7 +33,7 @@ CANCELLED = 20       # 最多列多少条你取消了的跟进
 CANCELLED_DAYS = 30  # 多少天里取消的
 LATER = 20           # 到点时最多看后来的多少条消息
 
-INFER_VERSION = "inferred-2"
+INFER_VERSION = "inferred-4"
 INFER = """你在帮一个人留意以后该回头跟进的事。现在是 {now}（他那边的时间）。
 {history}他刚说的：
 <<<
@@ -49,7 +49,7 @@ INFER = """你在帮一个人留意以后该回头跟进的事。现在是 {now}
 要严：平常的提问、让你查东西、闲聊、已经办完的事、没有具体后续的话，都不算；拿不准就不算。已经记着的提醒管着的事不要再列。
 每一件写：
 - what：这件事本身，一句短话，写成他自己一看就懂的样子：「面试怎么样了」「报告交了没有」「小李还钱了没有」。会原样显示在他的提醒列表里（“秘书记下了，明天 09:00 来问你：面试怎么样了”），所以不要写「问他」「提醒他」「他」。
-- when：什么时候问，只能从这几个里挑一个：{buckets}。
+- when：什么时候问，只能原样写这几个里的一个：{buckets}。他说的时长不在里面的，挑最接近的（「等十来天」写「两周后」，「等五六周」写「一个月后」）。
 只输出一个 JSON：{{"followups": [{{"what": "报告交了没有", "when": "明天上午"}}]}}；没有就 {{"followups": []}}。"""
 
 FOLLOWUP_VERSION = "followup-3"
@@ -146,13 +146,18 @@ def cancelled(conn, now: datetime) -> list[str]:
         " ORDER BY r.t_event DESC LIMIT %s", (SOURCE, REMINDER, since, CANCELLED))]
 
 
-def check_found(ans: dict) -> list[dict]:
+def check_found(ans: dict, keep: tuple[str, ...] = ()) -> tuple[list[dict], list[dict]]:
+    """找跟进的回答 → （要建的，when 不在那几档里的：what、when 原样，这一条不建）。代理不按 schema 的 enum 约束
+    （2026-12-20 试过五种写法，见 docs/模型接口.md），模型会写档外的（「说要等四周」写成「四周后」）：只丢这一条，别的照建。
+    别的格式错误整条作废（BadAnswer）。keep：每条另外原样带上的几样（habit、said）。"""
     items = ans.get("followups")
     if not (isinstance(items, list) and all(
-            isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip() and x.get("when") in when.BUCKETS
+            isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip() and isinstance(x.get("when"), str)
             for x in items)):
         raise BadAnswer(f"找跟进的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    return [{"what": x["what"].strip(), "when": x["when"]} for x in items]
+    return ([{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}}
+             for x in items if x["when"] in when.BUCKETS],
+            [{"what": x["what"], "when": x["when"]} for x in items if x["when"] not in when.BUCKETS])
 
 
 def check_due(ans: dict) -> dict:
@@ -177,8 +182,8 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased。"""
     vision, t0, zone = app.ctx.vision, time.monotonic(), when.zone(tz)
     now = _local(t_ms, zone)
-    rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [], "model": vision.model,
-           "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
+    rec = {"conversation": conversation, "turn": turn, "found": None, "rejected": [], "same": None, "made": [],
+           "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
     recs, failed, keep = [], None, []
     with app.pool.connection() as conn:
         before = conn.execute(
@@ -199,9 +204,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             buckets="、".join(when.BUCKETS), habits=memory.block(hs))}],
             1024, schema=INFER_SCHEMA_H if hs else INFER_SCHEMA)
         app.model_ok()
-        rec["found"] = check_found(ans)
-        if hs:
-            rec["found"] = [{**it, "habit": x.get("habit")} for it, x in zip(rec["found"], ans["followups"])]
+        rec["found"], rec["rejected"] = check_found(ans, ("habit",) if hs else ())
         keep, rec["same"] = drop_cancelled(vision, rec["found"], gone)
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
         rec["error"], failed, keep = error_text(e), e, []

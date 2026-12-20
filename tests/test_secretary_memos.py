@@ -444,6 +444,28 @@ def test_followup_is_dated_from_where_it_was_said(lh, env):
     assert page == {"面试怎么样了": 16.0, "报告交了没有": 1.0}
 
 
+def test_followup_outside_the_buckets_drops_only_itself(lh, env):
+    """找跟进的 when 写了档外的（「四周后」：代理不按 enum 约束）：只丢这一条，记进留底的 rejected；同一段里明说的提醒、
+    别的跟进照建。两周后、一个月后是档。"""
+    c = lh.client()
+    t = datetime.now().astimezone() - timedelta(minutes=5)
+    lh.local.answers[MEMO] = {"reminders": [{"type": 1, "what": "交水电费", "when": "明天上午十点", "repeat": None,
+                                             "until": None}]}
+    lh.local.answers[INFERRED] = {"followups": [
+        {"what": "护照续签好了没有", "when": "四周后", "said": "护照寄去续签了"},
+        {"what": "复查去了没有", "when": "两周后", "said": "医生让我两周后去复查"},
+        {"what": "年终奖发了没有", "when": "一个月后", "said": "年终奖下个月发"}]}
+    ext, _ = upload(lh, c, ["记一下明天上午十点交水电费", "护照寄去续签了", "医生让我两周后去复查", "年终奖下个月发"], t)
+    transcribe_all(lh)
+    screened(lh, ext)
+    rs = {r["text"]: r for r in reminders(lh)}
+    assert set(rs) == {"交水电费", "复查去了没有", "年终奖发了没有"}
+    assert rs["复查去了没有"]["due_ms"] == int(at(t + timedelta(seconds=21), 14, 9).timestamp() * 1000)
+    assert rs["年终奖发了没有"]["due_ms"] == int(at(t + timedelta(seconds=31), 30, 9).timestamp() * 1000)
+    audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.memo'")
+    assert audit["rejected"] == [{"what": "护照续签好了没有", "when": "四周后"}] and audit["error"] is None
+
+
 def test_names_go_to_the_local_model(lh, env):
     """转写里听着像词典里名字的地方（转写表的 names）告诉本地模型：摘提醒、找跟进的提示词里列出这一块里有的；
     原文照旧给它；提醒用它给的写法。这一块里没有的，提示词里没有这一段。提示词版本升了。"""
@@ -461,7 +483,7 @@ def test_names_go_to_the_local_model(lh, env):
         assert "- 「杭一周」→「杭一舟」\n" in p
     assert "said 还是照原文抄" in p_infer and "said 还是照原文抄" not in p_memo
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.memo'")
-    assert audit["prompts"] == [memos.PROMPT_VERSION, "inferred-2+said+names3"]
+    assert audit["prompts"] == [memos.PROMPT_VERSION, "inferred-4+said+names3"]
     assert [r["text"] for r in reminders(lh)] == ["给杭一舟打电话"]
 
     lh.local.answers[MEMO] = {"reminders": []}

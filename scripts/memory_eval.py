@@ -349,6 +349,9 @@ def habit_case(v: Vision, name: str, prompt_with: str, prompt_without: str, sche
     times.append(t)
     plain, t = ask(v, prompt_without, 1024, schema_without)
     times.append(t)
+    if "followups" in ans:
+        for k, a in (("带习惯", ans), ("不带", plain)):
+            print(f"    档：{name}（{k}） → {[(x.get('what'), x.get('when')) for x in a.get('followups') or []]}")
     got = ans.get("habit") if "habit" in ans else [x.get("habit") for x in next(iter(ans.values()))]
     got = got if isinstance(got, (str, type(None))) else (next((g for g in got if g), None))
     same = main(ans) == main(plain)
@@ -444,11 +447,12 @@ def run_follow(v: Vision) -> None:
 
 
 def run_types(v: Vision) -> None:
-    times, right = [], {"asked": [0, 0], "heard": [0, 0]}
+    times, right, marked = [], {"asked": [0, 0], "heard": [0, 0]}, []
     for text, want in TYPES:
         ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA)
         times.append(t)
         items = memos.check(ans)
+        marked += [f"{text} → {x['what']}（{x['when']}）" for x in items if x.get("deadline")]
         chunk = [{"start": 0.0, "end": 8.0, "text": text}]
         got = [memos.origin_of(chunk, x) for x in items]
         right[want][1] += 1
@@ -457,6 +461,7 @@ def run_types(v: Vision) -> None:
             print(f"    分错：{text} → 模型标 {[x['type'] for x in items]}，算成 {got}（期望 {want}）")
     print(f"口述备忘的类别（{memos.PROMPT_VERSION}）：{len(TYPES)} 段，asked 对 {right['asked'][0]}/{right['asked'][1]}，"
           f"heard 对 {right['heard'][0]}/{right['heard'][1]}；用时 {ms(times)}")
+    print(f"  标了 deadline: true 的（都不该有）：{len(marked)} 条" + "".join(f"\n    {m}" for m in marked))
 
 
 def run_rules(v: Vision) -> None:
@@ -560,8 +565,9 @@ def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list
         sch = followups.INFER_SCHEMA_H if hs else followups.INFER_SCHEMA
     ans, t = ask(v, prompt, 1024, sch)
     times.append(t)
+    print(f"    档：{where}｜{text.replace(chr(10), ' / ')[:60]} → {[(x.get('what'), x.get('when')) for x in ans.get('followups') or []]}")
     try:
-        return followups.check_found(ans)
+        return followups.check_found(ans)[0]
     except BadAnswer as e:
         print(f"    回答不合格式：{e}")
         return []

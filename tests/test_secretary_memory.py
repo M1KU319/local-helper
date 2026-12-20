@@ -335,7 +335,7 @@ def test_habit_basis_only_for_a_real_active_habit(lh, env):
         {k: r[k] for k in ("kind", "id")} for r in a["refs"]]
     assert ds[("time", a["reminder_id"])]["basis"] == "habit" and ds[("time", b["reminder_id"])]["basis"] == "self"
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred'")
-    assert rec["prompt"] == "inferred-2+habits2"
+    assert rec["prompt"] == "inferred-4+habits2"
     # 不用了的习惯：模型还说照它办的，也不算
     habits.write_text(habits.read_text().replace("- 面试之后都要问我感觉怎么样 ^h1\n", "") + "- 跟进都在上午\n")
     lh.local.answers[INFERRED] = {"followups": [{"what": "二面怎么样了", "when": "明天上午", "habit": "h1"}]}

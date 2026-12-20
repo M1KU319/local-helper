@@ -58,9 +58,9 @@ KINDS = {"screen.segment": "屏幕片段", "screen.description": "屏幕片段",
          "location.visit": "到访的地方", "screen.message": "屏幕上的消息", MESSAGE: "你在秘书里说的话",
          PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯"}
 # 时间是程序补的（when.py 用的规则里有这几句）→ 补了什么
-DEFAULTED = (("说的是截止时间：提前 1 小时", "你说的是截止时间，我定在提前 1 小时"),
+DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小时"),
              ("定在现在和截止的正中间", "离截止已经很近，我定在现在和截止的正中间"),
-             ("说的是截止的那天：定在前一天", "你说的是截止的那天，我定在前一天"),
+             ("说的是截止的那天：定在前一天", "我定在前一天"),
              ("只说了哪天：取上午 9 点", "没说几点，我定了上午 9:00"),
              ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
              ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
@@ -171,15 +171,22 @@ def _time(p: dict, cause: dict) -> dict:
     else:
         said, until, chose = how.get("said") or p["when"], None, f"定成 {day_time(due)}"
     quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "")
+    if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
+        c = datetime.fromisoformat(cut)
+        quoted += "，截止是 " + (day_time(c) if "T" in cut else f"{c.month} 月 {c.day} 日（星期{'一二三四五六日'[c.weekday()]}）")
+        quoted += "（只说了时段，取开始的时刻）" if "截止只说了时段" in rule else ""
+    if every := how.get("deadline_every"):           # 重复的截止：每次的截止（when.repeating）
+        quoted += f"，截止是{every}" + ("（只说了时段，取开始的时刻）" if "截止只说了时段" in rule else "")
     filled = [text.format(hm=f"{due:%H:%M}") for key, text in DEFAULTED if key in rule]
+    own = bool(filled) or "截止只说了时段" in rule
     habit, lead = how.get("habit"), how.get("lead_habit")   # 钟点、截止提前多久照的是你的习惯（rules.py）
     if habit or lead:
-        followed = ([f"说的是截止，按你的习惯「{lead['line']}」{rule.split('按你的习惯', 1)[1].split('；', 1)[0]}"] if lead else []) + (
+        followed = ([f"按你的习惯「{lead['line']}」{rule.split('按你的习惯', 1)[1].split('；', 1)[0]}"] if lead else []) + (
             [f"没说几点，按你的习惯「{habit['line']}」定了 {due:%H:%M}"] if habit else [])
-        return record(TIME, chose, SELF if filled else HABIT, "，".join([quoted, "；".join([*followed, *filled])]), by=CODE,
+        return record(TIME, chose, SELF if own else HABIT, "，".join([quoted, "；".join([*followed, *filled])]), by=CODE,
                       model=how.get("parser"), refs=[cause, *({"kind": HABIT_KIND, "id": h["id"]} for h in (lead, habit) if h)],
                       detail=detail, **_on(p))
-    return record(TIME, chose, SELF if filled else SAID, "，".join([quoted, "；".join(filled)]) if filled else quoted,
+    return record(TIME, chose, SELF if own else SAID, "，".join([quoted, "；".join(filled)]) if filled else quoted,
                   by=CODE, model=how.get("parser"), refs=[cause], detail=detail, **_on(p))
 
 

@@ -55,10 +55,12 @@ def head(env, rid: str) -> dict:
         return ledger.head(conn, REMINDER, rid)["payload"]
 
 
-def remind(lh, c, conv: str, text: str, what: str, when_said: str | None) -> str:
-    """说一句要提醒的话（模型摘出 what、when_said），返回建的提醒编号。"""
+def remind(lh, c, conv: str, text: str, what: str, when_said: str | None, deadline: bool = False,
+           repeat: str | None = None) -> str:
+    """说一句要提醒的话（模型摘出 what、when_said、repeat，deadline：模型说是不是截止），返回建的提醒编号。"""
     lh.local.remind = True
-    lh.local.answers[ASKED] = {"reminders": [{"what": what, "when": when_said, "repeat": None, "until": None}]}
+    lh.local.answers[ASKED] = {"reminders": [{"what": what, "when": when_said, "deadline": deadline, "repeat": repeat,
+                                              "until": None}]}
     lh.cloud.answers.append(["好的。"])
     follow(c.send(conv, uid(), text))
     lh.local.remind, lh.local.answers[ASKED] = False, {"reminders": []}
@@ -382,15 +384,33 @@ def test_habits_govern_the_default_clock(lh, env):
 
 
 def test_deadline_reminders_and_the_lead_habit(lh, env):
-    """说的是截止（明天下午五点前）：提前 1 小时，时间那条决定依据 self、写明是截止；有“截止的事提前两小时”的习惯（填值时认出
-    rule lead）：提前 2 小时，依据 habit、指到它。"""
+    """说的是截止（明天下午五点前）：提前 1 小时，时间那条决定依据 self、写出截止读成了几点；有“截止的事提前两小时”的习惯（填值时认出
+    rule lead）：提前 2 小时，依据 habit、指到它。没有「前」字、模型说是截止的（最晚明天下午五点）一样；只说哪天的写到日子，
+    只说时段的写明取了开始的时刻。"""
     c = lh.client()
     conv = uid()
+    tomorrow = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=17, minute=0, second=0, microsecond=0)
+    cut = when.day_time(tomorrow)
     rid = remind(lh, c, conv, "明天下午五点前把发票交了", "交发票", "明天下午五点前")
     due = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone()
     assert (due.date() - datetime.now().astimezone().date()).days == 1 and due.strftime("%H:%M") == "16:00"
     (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
-    assert (t["basis"], t["why"]) == ("self", "你说“明天下午五点前”，你说的是截止时间，我定在提前 1 小时")
+    assert (t["basis"], t["why"]) == ("self", f"你说“明天下午五点前”，截止是 {cut}，我定在提前 1 小时")
+    rid = remind(lh, c, conv, "最晚明天下午五点把合同寄出去，提醒我", "寄合同", "明天下午五点", deadline=True)
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone() == tomorrow - timedelta(hours=1)
+    assert head(env, rid)["how"]["deadline_by"] == "model"
+    rid = remind(lh, c, conv, "后天之前把房租交了，提醒我", "交房租", "后天之前")
+    day = tomorrow + timedelta(days=1)
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert t["why"] == (f"你说“后天之前”，截止是 {day.month} 月 {day.day} 日（星期{'一二三四五六日'[day.weekday()]}），"
+                        "我定在前一天；没说几点，我定了上午 9:00")
+    rid = remind(lh, c, conv, "明天晚上前把衣服收了，提醒我", "收衣服", "明天晚上前")
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert t["basis"] == "self" and t["why"] == (f"你说“明天晚上前”，截止是 {when.day_time(tomorrow.replace(hour=18))}"
+                                                 "（只说了时段，取开始的时刻），我定在提前 1 小时")
+    rid = remind(lh, c, conv, "每周五下午三点前交周报，提醒我", "交周报", "下午三点前", repeat="每周五")
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert t["chose"].startswith("定成每周五 14:00，下一次") and t["why"] == "你说“每周五下午三点前”，截止是每周五 15:00，我定在提前 1 小时"
     Path(lh.settings.habits).write_text("- 截止的事提前两小时提醒我\n")
     lh.local.answers[FILL] = fill_rules({"截止的事提前两小时提醒我": {"kind": "lead", "at": None, "start": None, "end": None,
                                                                  "n": 2}})
@@ -400,7 +420,7 @@ def test_deadline_reminders_and_the_lead_habit(lh, env):
     assert due.strftime("%H:%M") == "15:00"
     (t,) = [d for d in c.decisions(reminder_id=rid2)["decisions"] if d["point"] == "time"]
     assert t["basis"] == "habit" and {"kind": "chat.habit", "id": "h1"} in [{k: r[k] for k in ("kind", "id")} for r in t["refs"]]
-    assert "说的是截止，按你的习惯「截止的事提前两小时提醒我」提前 2 小时" in t["why"]
+    assert t["why"] == f"你说“明天下午五点前”，截止是 {cut}，按你的习惯「截止的事提前两小时提醒我」提前 2 小时"
     assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == ["以后有截止的事提前 2 小时提醒你"]
 
 
@@ -512,7 +532,7 @@ def test_cancelled_followup_is_not_made_again(lh, env):
     assert "<<<\n- 面试怎么样了\n>>>" in s and "n1：面试结果出来了吗\nn2：体检报告拿到没有" in s
     assert [r["text"] for r in reminders(env) if r["origin"] == "inferred" and r["status"] == "active"] == ["体检报告拿到没有"]
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1")
-    assert rec["prompt"] == "inferred-2+same1" and rec["same"]["dropped"] == ["面试结果出来了吗"]
+    assert rec["prompt"] == "inferred-4+same1" and rec["same"]["dropped"] == ["面试结果出来了吗"]
     assert [f["what"] for f in rec["found"]] == ["面试结果出来了吗", "体检报告拿到没有"]
     # 一字不差的：程序不建（模型说不是同一件事也一样）
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
