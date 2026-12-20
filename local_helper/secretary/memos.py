@@ -46,7 +46,7 @@ CHUNK_CHARS = 1500           # 一块最多这么多字（约 4 分钟的话）
 # 说这件事的那一段里有这些字：是你明说要我提醒的（origin asked）；没有：是我听出来的（origin heard）
 ASKED_WORDS = re.compile(WORDS.pattern + r"|帮我记|替我记|给我记|记一下|提醒一下", re.I)
 EXCERPT_S = 120              # 到点的跟进给本地模型看的原话：从说那件事起这么多秒
-PROMPT_VERSION = "memo-10"
+PROMPT_VERSION = "memo-11"            # memo-11：输出前加了引原话用「」（话里带引号时回答常不成 JSON）
 PROMPT = """你在帮一个人从他的口述备忘里记下要到点提醒他的事。他对着手机录了一段话，下面是语音转出来的文字：口语、零碎，\
 可能有同音字、错字，一段里可能说了好几件事。他说这段话的时候是 {now}（他那边的时间）。
 <<<
@@ -67,7 +67,7 @@ PROMPT = """你在帮一个人从他的口述备忘里记下要到点提醒他�
 - repeat：每次都要做的那几个字（「每天」「每周一」「每个月」「工作日」）。只做一次的写 null。
 - until：重复到什么时候为止的那几个字（「这周」「月底」）。
 repeat 和 when 连起来要能读通，比如「每周一」+「上午9点」。
-只输出一个 JSON：{{"reminders": [{{"type": 2, "what": "去看牙", "when": "明天下午三点", "deadline": false, "repeat": null, "until": null}}]}}；没有就 {{"reminders": []}}。"""
+只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"reminders": [{{"type": 2, "what": "去看牙", "when": "明天下午三点", "deadline": false, "repeat": null, "until": null}}]}}；没有就 {{"reminders": []}}。"""
 
 
 SCHEMA = schema(reminders={"type": "array", "items": schema(
@@ -129,7 +129,7 @@ def hint(names: list[dict] | None, text: str, said: bool = False) -> str:
 
 
 def ask_prompt(at: datetime, text: str, names: list[dict] | None, habits: list[dict] = ()) -> str:
-    """摘提醒的提示词（入口和 scripts/proactive_eval.py 都用这个）。habits：在用的习惯（memory.habits）。"""
+    """摘提醒的提示词（入口和 scripts/proactive_eval.py 都用这个）。habits：给模型看的习惯（memory.for_model 挑过的）。"""
     return (PROMPT_H if habits else PROMPT).format(now=day_time(at), text=text, names=hint(names, text),
                                                    habits=memory.block(list(habits)))
 
@@ -220,7 +220,8 @@ def screen(app, job: dict) -> dict:
         hs = memory.habits(conn)
         gone = cancelled(conn, real_now)
     rec = {"memo": link(job), "chunks": len(parts), "found": [], "inferred": [], "rejected": [], "made": [], "unclear": [],
-           "model": vision.model, "prompts": [version(PROMPT_VERSION, hs), version(MEMO_INFER_VERSION, hs, gone)],
+           "model": vision.model, "prompts": [version(PROMPT_VERSION, memory.for_model(hs)),
+                                              version(MEMO_INFER_VERSION, memory.for_model(hs), gone)],
            "usage": [], "took_ms": None, "error": None}
     recs, lines, failed = [], [], None
     try:
@@ -250,17 +251,19 @@ def screen(app, job: dict) -> dict:
 
 def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs, gone) -> None:
     """一块：摘提醒（照说这件事的那一刻算时间），再找跟进。建出来的记进 recs、lines、rec，也加进 have（下一块不再建）。
-    hs：在用的习惯（带进两个提示词；模型说照着哪条办的，认过了交给决定记录）。gone：你最近取消了的跟进（不再建）。"""
-    vision, given = app.ctx.vision, memory.offered(hs)
+    hs：在用的习惯：程序照办的几样（rule）照它定时间；别的带进两个提示词（memory.for_model），模型说照着哪条办的，认过了
+    交给决定记录。gone：你最近取消了的跟进（不再建）。"""
+    mh = memory.for_model(hs)
+    vision, given = app.ctx.vision, memory.offered(mh)
     asked_v, infer_v = rec["prompts"]
     text = "\n".join(s["text"] for s in part)
     at = start + timedelta(seconds=part[0]["start"])
-    ans, usage, _ = vision.ask([{"type": "text", "text": ask_prompt(at, text, job["names"], hs)}], 1024,
-                               schema=SCHEMA_H if hs else SCHEMA)
+    ans, usage, _ = vision.ask([{"type": "text", "text": ask_prompt(at, text, job["names"], mh)}], 1024,
+                               schema=SCHEMA_H if mh else SCHEMA)
     app.model_ok()
     rec["usage"].append(usage)
     items = check(ans)
-    if hs:
+    if mh:
         items = [{**it, "habit": x.get("habit")} for it, x in zip(items, ans["reminders"])]
     rec["found"] += items
     by_time: dict[float, list[dict]] = {}
@@ -281,10 +284,10 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
     known = {when.flat(t) for t, _ in have} | {when.flat(t) for t in gone}
     ans, usage, _ = vision.ask([{"type": "text", "text": infer_prompt(
         at, text, "\n".join(f"- {day_time(datetime.fromtimestamp(d / 1000, zone)) + ' ' if d else ''}{t}" for t, d in have)
-        or "（没有）", job["names"], hs)}], 1024, schema=MEMO_INFER_SCHEMA_H if hs else MEMO_INFER_SCHEMA)
+        or "（没有）", job["names"], mh)}], 1024, schema=MEMO_INFER_SCHEMA_H if mh else MEMO_INFER_SCHEMA)
     app.model_ok()
     rec["usage"].append(usage)
-    found, rejected = check_inferred(ans, ("habit",) if hs else ())
+    found, rejected = check_inferred(ans, ("habit",) if mh else ())
     rec["inferred"] += found
     rec["rejected"] += rejected
     found, same = drop_cancelled(vision, found, gone)

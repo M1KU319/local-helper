@@ -275,7 +275,7 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     assert "只有备注里列出的提醒才真的建好了" in system
     # 留底：提醒里有原话、怎么换算的、模型、提示词版本；摘的这一次有 audit.asked；它们都不进同步
     p = reminders(env)[0]
-    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-5"
+    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-6"
     a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
     assert a["made"][0]["what"] == "给张三打电话" and a["local_note"].startswith("- 已建提醒")
     assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])

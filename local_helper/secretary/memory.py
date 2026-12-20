@@ -132,7 +132,7 @@ def values(entries: list[dict]) -> list[tuple[str, str]]:
 
 
 def habits(conn: Connection) -> list[dict]:
-    """本地的提示词带的习惯：在用的都带（本地模型看真名，没填 values 的也带）。"""
+    """在用的习惯（本地模型看真名，没填 values 的也带）。进本地模型提示词的是 for_model 挑过的。"""
     return active(conn, (HABIT,))
 
 
@@ -455,6 +455,13 @@ HABIT_ITEM = "- habit：这一件是照上面哪条习惯办的，写它的编�
 # habits2：看清单时模型两次把「回答都简短一点」报成说不说的依据（2026-12-20 真模型上），说清只算管了判断的
 HABIT_ANSWER = "habit：你这个判断是照上面哪条习惯定的，写它的编号；没照哪条、习惯只管了你怎么说（称呼、长短、用什么话）写 null。\n"
 HABIT_PROP = {"type": ["string", "null"]}
+
+
+def for_model(entries: list[dict]) -> list[dict]:
+    """进本地模型提示词的习惯：程序认出了 rule、自己照办的（rules.py）不放——程序照办时自己写依据，再给模型看只会带偏它
+    （2026-12-20 带着「跟进的事都放在晚上问」，口述备忘里不该建的段多建了跟进，不相干的事也报照它办的）。
+    一条都不剩：当没有习惯，用不带习惯的提示词。发给云端的那一段不变，所有习惯都带。"""
+    return [e for e in entries if not e.get("rule")]
 
 
 def block(entries: list[dict]) -> str:

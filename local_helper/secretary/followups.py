@@ -193,18 +193,19 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         have = active(conn)
         hs = memory.habits(conn)
         gone = cancelled(conn, now)
-    given = memory.offered(hs)
-    rec["prompt"] = version(INFER_VERSION, hs, gone)
+    mh = memory.for_model(hs)
+    given = memory.offered(mh)
+    rec["prompt"] = version(INFER_VERSION, mh, gone)
     history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {r['t']}" for r in reversed(before)) + "\n>>>\n"
                if before else "")
     try:
-        ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (INFER_H if hs else INFER).format(
+        ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (INFER_H if mh else INFER).format(
             now=day_time(now), history=history, text=text,
             active="\n".join(f"- {day_time(_local(r['due_ms'], zone))} {r['text']}" for r in have) or "（没有）",
-            buckets="、".join(when.BUCKETS), habits=memory.block(hs))}],
-            1024, schema=INFER_SCHEMA_H if hs else INFER_SCHEMA)
+            buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
+            1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA)
         app.model_ok()
-        rec["found"], rec["rejected"] = check_found(ans, ("habit",) if hs else ())
+        rec["found"], rec["rejected"] = check_found(ans, ("habit",) if mh else ())
         keep, rec["same"] = drop_cancelled(vision, rec["found"], gone)
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
         rec["error"], failed, keep = error_text(e), e, []
@@ -270,7 +271,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         else:
             q = ledger.question(conn, conv, p["turn"])
             origin, said_at = (q["payload"]["text"], f"{day_time(q['t_event'].astimezone(zone))} ") if q else (None, "")
-        hs = memory.habits(conn)
+        hs = memory.for_model(memory.habits(conn))          # 只给模型看的那几条（程序照办的不给）
         # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了
         later = conn.execute(
             f"SELECT r.kind, r.ext_id, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"

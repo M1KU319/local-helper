@@ -368,3 +368,10 @@ def test_copy_detection():
     src = "[1] 12-08 13:00 屏幕｜微信｜张三：" + "这是一段很长的聊天记录，里面说了很多事情，" * 20
     assert copied(["12 月 8 日 13 点，张三在微信里说了合同的事。"], src) < 30
     assert copied(["这是一段很长的聊天记录，里面说了很多事情，" * 8], src) >= COPY_CHARS
+    # 改写的问题：他原话里有的不算，只数他原话里没有的那部分
+    pasted, extra = "这是一段很长的聊天记录，里面说了很多事情，" * 8, "另一段只在屏幕上出现过的话，" * 10
+    src2 = src + extra
+    assert copied([f"「{pasted}」是什么意思？"], src2, pasted + "\n是什么意思？") == 0
+    assert copied([f"「{pasted}」是什么意思？{extra}"], src2, pasted) == len(extra)
+    assert copied([f"{pasted[:60]}{extra}"], src2, pasted[:60]) == len(extra)
+    assert copied([f"「{pasted}」是什么意思？"], src2, "群里说了什么？") >= COPY_CHARS

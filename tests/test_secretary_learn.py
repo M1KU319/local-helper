@@ -731,7 +731,9 @@ def test_followup_time_from_the_habit():
 
 
 def test_followup_habit_in_chat_and_in_a_memo(lh, env):
-    """对话里、口述备忘里推断的跟进都照“跟进什么时候问”的习惯：时刻落在习惯的钟点上，时间那条决定依据 habit、指到它。"""
+    """对话里、口述备忘里推断的跟进都照“跟进什么时候问”的习惯：时刻落在习惯的钟点上，时间那条决定依据 habit、指到它。
+    程序照办的习惯不进本地模型的提示词（memory.for_model）：在用的全是这种，提示词、留底的版本和没有习惯时一字不差；
+    发给云端的那一段照样带上。"""
     from test_secretary import MEMO
     from test_secretary_memos import screened, transcribe_all, upload
     from test_voice import FakeAsr
@@ -743,8 +745,9 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
     lh.cloud.answers.append(["加油。"])
     t0 = datetime.now().astimezone()
-    follow(c.send(conv, uid(), "明天面试"))
+    follow(c.send(conv, uid(), "明天面试，记得提醒我"))         # 带「提醒我」：也摘一次提醒（看它的提示词）
     rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.asked'"))
     assert heads(env)["h1"]["rule"] == {"kind": "followup", "part": "evening"}
     first = when.bucket("明天上午", t0)
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone() == first.due.replace(hour=20)
@@ -752,6 +755,13 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
     assert t["basis"] == "habit" and {"kind": "chat.habit", "id": "h1"} in [{k: r[k] for k in ("kind", "id")} for r in t["refs"]]
     assert "；按你的习惯「跟进的事都放在晚上问」定在 " in t["why"]
     assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == ["以后跟进的事放在晚上问你"]
+    for kind, plain in ((ASKED, "你在帮一个人记下他要你到点提醒的事"), (INFERRED, "你在帮一个人留意以后该回头跟进的事")):
+        p = lh.local.asked(kind)[-1]
+        assert p.startswith(plain) and "他定下的习惯" not in p and "h1" not in p
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1") \
+        == followups.INFER_VERSION
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-6"
+    assert found(cloud_user(lh), "他的习惯（他要你照着办的）：", r"\\n- 跟进的事都放在晚上问")
     # 口述备忘
     lh.local.answers[MEMO] = {"reminders": []}
     lh.local.answers[INFERRED] = {"followups": [{"what": "体检报告出来没有", "when": "一周后", "said": "下周一体检"}]}
@@ -764,6 +774,19 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
     assert head(env, mid)["due_ms"] == ledger.ms(when.bucket("一周后", said).due.replace(hour=20))
     (t,) = [d for d in c.decisions(reminder_id=mid)["decisions"] if d["point"] == "time"]
     assert t["basis"] == "habit" and "按你的习惯「跟进的事都放在晚上问」" in t["why"]
+    assert all("他定下的习惯" not in p for p in lh.local.asked(MEMO) + lh.local.asked(INFERRED))
+    assert lh.scalar("SELECT payload->'prompts' FROM records WHERE kind = 'audit.memo' ORDER BY seq DESC LIMIT 1") == [
+        memos.PROMPT_VERSION, memos.MEMO_INFER_VERSION]
+    # 再加一条程序不管的习惯：只带它，编号照旧
+    Path(lh.settings.habits).write_text("- 跟进的事都放在晚上问 ^h1\n- 跟我说话都用英文\n")
+    lh.local.answers[INFERRED] = {"followups": []}
+    lh.cloud.answers.append(["OK."])
+    follow(c.send(conv, uid(), "下周二面试"))
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") == 2)
+    p = lh.local.asked(INFERRED)[-1]
+    assert "他定下的习惯" in p and "：跟我说话都用英文" in p and "跟进的事都放在晚上问" not in p
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1") \
+        == followups.INFER_VERSION + "+" + memory.HABITS_VERSION
 
 
 def test_correct_prompt_and_checks():
@@ -776,5 +799,5 @@ def test_correct_prompt_and_checks():
     with pytest.raises(Exception):
         correct.check({"changes": [{"target": "r1", "action": "delete"}]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
-    assert remember.PROMPT_VERSION == "remember-5"
+    assert remember.PROMPT_VERSION == "remember-6"
     assert memory.FILL_HABITS != memory.FILL and DECISION

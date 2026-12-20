@@ -71,7 +71,7 @@ def test_asked_reminder_decisions_and_the_turn_explained(lh, env):
     # 第 7 处：你说的，指到你那句话；本地模型摘的，带提示词版本
     (r,) = [d for d in ds["remind"] if d["reminder_id"] == call["id"]]
     assert (r["basis"], r["by"], r["prompt"], r["refs"], r["turn"], r["chose"]) == (
-        "said", "model", "asked-5", [{"kind": "chat.message", "id": mid}], 1, "建了提醒：给张三打电话")
+        "said", "model", "asked-6", [{"kind": "chat.message", "id": mid}], 1, "建了提醒：给张三打电话")
     assert r["why"].startswith("你 ") and r["why"].endswith("说的那句话里要我提醒你")
     # 第 8 处：你说的时刻照你说的；只说了哪天：我定了上午 9:00
     (t1,) = [d for d in ds["time"] if d["reminder_id"] == call["id"]]

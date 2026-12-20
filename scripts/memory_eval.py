@@ -176,7 +176,8 @@ PREP = [
       "12-06 20:15 屏幕｜Safari｜Pay a parking fine｜manchester.gov.uk：付款页面，填了车牌 MA19 XKD 和通知编号，显示 Payment received。"],
      ["MC48213977", "MA19 XKD", "Wilmslow Road", "Manchester City Council"]),
 ]
-# 带习惯的：每个提示词几条“相关的习惯”（期望报出编号）和几条“不相关的”（期望 null）
+# 带习惯的：每个提示词几条“相关的习惯”（期望报出编号）和几条“不相关的”（期望 null）。
+# h1、h2、h6 入口里会认出 rule、程序照办，不进提示词（memory.for_model）；这里直接塞进提示词，量的是模型认不认得照哪条办
 HABITS = [{"id": "h1", "line": "没说几点的提醒都定在早上 8 点"}, {"id": "h2", "line": "跟进的事都放在上午问"},
           {"id": "h3", "line": "快递的消息只在到了驿站时才说"}, {"id": "h4", "line": "邮件都用英文回"}]
 ASKED_H = [("下周三提醒我交报告", "h1"), ("3 号提醒我交房租", "h1"), ("明天上午 9 点提醒我给王医生打电话", None),
@@ -407,14 +408,14 @@ def run_fill(v: Vision) -> None:
               f"多找 {extra} 个，类别不对 {typed} 个；用时 {t * 1000:.0f} 毫秒")
 
 
-def prepare(v: Vision, q: str, materials: list[str], times: list) -> dict:
-    """照网关第 4 步：带着 FACTS 问一次（gateway.PREPARE_FACTS），查回答。"""
-    ans, t = ask(v, gateway.PREPARE_FACTS.format(
+def prepare(v: Vision, q: str, materials: list[str], times: list, facts: bool = True) -> dict:
+    """照网关第 4 步：带着 FACTS 问一次（gateway.PREPARE_FACTS），查回答。facts=False：没有记着的事时用的 gateway.PREPARE。"""
+    ans, t = ask(v, (gateway.PREPARE_FACTS if facts else gateway.PREPARE).format(
         now=gateway._now(NOW), history="", question=q,
         materials="\n".join(f"[{k}] {m}" for k, m in enumerate(materials, 1)) or "（没有）",
         seen="（没有）", types="、".join(gateway.ENTITY_TYPES), facts="\n".join(f"{i}：{line}" for i, line in FACTS)), 4096)
     times.append(t)
-    return gateway.check_prepare(ans, {i for i, _ in FACTS})
+    return gateway.check_prepare(ans, {i for i, _ in FACTS} if facts else None)
 
 
 def run_pick(v: Vision) -> None:
@@ -450,22 +451,27 @@ def run_pick(v: Vision) -> None:
 
 
 def run_prep(v: Vision) -> None:
-    """挑关于你的事那一版提示词，别的产出有没有变：埋进去的实体漏列几次、挑出几条资料、照抄最长几个字。"""
-    times, lost, picked, longest = [], 0, [], 0
-    print(f"  {gateway.PREPARE_FACTS_VERSION}")
-    for q, materials, planted in PREP:
-        for _ in range(PICK_RUNS):
-            prep = prepare(v, q, materials, times)
-            text = prep["question"] + "\n" + "\n".join(prep["materials"])
-            listed = [e["text"] for e in prep["entities"]]
-            out = [x for x in planted if x in text and not any(x in e or e in x for e in listed)]
-            lost += len(out)
-            picked.append(len(prep["materials"]))
-            longest = max(longest, gateway.copied(prep["materials"], "\n".join(materials)))
-            print(f"    {q}｜改写：{prep['question']}｜资料 {len(prep['materials'])} 条：{prep['materials']}"
-                  f"｜实体：{listed}｜关于你：{prep['facts']}" + (f"｜漏列：{out}" if out else ""))
-    print(f"挑资料、改写、列实体：{len(PREP)} 问 × {PICK_RUNS} 遍，埋进去的实体出现了却漏列 {lost} 次，"
-          f"挑出资料 {min(picked)}–{max(picked)} 条，照抄最长 {longest} 字；用时 {ms(times)}")
+    """挑资料这一步（有记着的事时的 PREPARE_FACTS、没有时的 PREPARE）的产出：埋进去的实体漏列几次、挑出几条资料、
+    挑出的资料照抄最长几个字、改写的问题照抄最长几个字（他原话里有的不算，网关的 copied_question）、比原问题长 15 字以上的几次。"""
+    for facts, version in ((True, gateway.PREPARE_FACTS_VERSION), (False, gateway.PREPARE_VERSION)):
+        times, lost, picked, longest, longest_q, longer = [], 0, [], 0, 0, 0
+        print(f"  {version}")
+        for q, materials, planted in PREP:
+            for _ in range(PICK_RUNS):
+                prep = prepare(v, q, materials, times, facts)
+                text = prep["question"] + "\n" + "\n".join(prep["materials"])
+                listed = [e["text"] for e in prep["entities"]]
+                out = [x for x in planted if x in text and not any(x in e or e in x for e in listed)]
+                lost += len(out)
+                picked.append(len(prep["materials"]))
+                longest = max(longest, gateway.copied(prep["materials"], "\n".join(materials)))
+                cq = gateway.copied([prep["question"]], "\n".join(materials), q)
+                longest_q, longer = max(longest_q, cq), longer + (len(prep["question"]) >= len(q) + 15)
+                print(f"    {q}｜改写：{prep['question']}｜改写照抄 {cq} 字｜资料 {len(prep['materials'])} 条：{prep['materials']}"
+                      f"｜实体：{listed}" + (f"｜关于你：{prep['facts']}" if facts else "") + (f"｜漏列：{out}" if out else ""))
+        print(f"挑资料、改写、列实体（{version}）：{len(PREP)} 问 × {PICK_RUNS} 遍，埋进去的实体出现了却漏列 {lost} 次，"
+              f"挑出资料 {min(picked)}–{max(picked)} 条，挑出的资料照抄最长 {longest} 字，改写的问题照抄最长 {longest_q} 字"
+              f"（上限 {gateway.COPY_CHARS}），改写比原问题长 15 字以上 {longer}/{len(PREP) * PICK_RUNS} 次；用时 {ms(times)}")
 
 
 def habit_case(v: Vision, name: str, prompt_with: str, prompt_without: str, schema_with: dict, schema_without: dict,

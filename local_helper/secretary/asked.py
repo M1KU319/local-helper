@@ -32,7 +32,7 @@ from ..vision import BadAnswer, schema
 from . import AUDIT_ASKED, REMINDER, decisions, ledger, memory, rules, when
 from .when import day_time
 
-PROMPT_VERSION = "asked-5"
+PROMPT_VERSION = "asked-6"            # asked-6：输出前加了引原话用「」（话里带引号时回答常不成 JSON）
 PROMPT = """你在帮一个人记下他要你到点提醒的事。现在是 {now}（他那边的时间）。
 {pending}他这条消息：
 <<<
@@ -50,7 +50,7 @@ PROMPT = """你在帮一个人记下他要你到点提醒的事。现在是 {now
 - until：重复到什么时候为止的那几个字（「这周」「月底」「12月20日」）。
 repeat 和 when 连起来要能读通，比如「每周一」+「上午9点」。
 一件事要在几个时刻提醒（「每天早晚8点」「早上7点和晚上10点」）：when 把这几个时刻照原话一起写（「早晚8点」「早上7点和晚上10点」），不要只写其中一个。
-只输出一个 JSON：{{"reminders": [{{"what": "吃药", "when": "早上8点", "deadline": false, "repeat": "每天", "until": null}}]}}；没有就 {{"reminders": []}}。"""
+只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"reminders": [{{"what": "吃药", "when": "早上8点", "deadline": false, "repeat": "每天", "until": null}}]}}；没有就 {{"reminders": []}}。"""
 PENDING = """上一条消息里他要你提醒「{what}」，但没说清时间。这条消息里要是补了时间，也把它列出来：what 照写「{what}」，when 摘这条消息里的时间。
 """
 NOT_CHECKED = "- 本机没能检查这句话里有没有要建的提醒（出错了），不要说会提醒他。"
@@ -174,19 +174,20 @@ class Screen:
         now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
         with app.pool.connection() as conn:
             hs = memory.habits(conn)
-        given, version = memory.offered(hs), f"{PROMPT_VERSION}+{memory.HABITS_VERSION}" if hs else PROMPT_VERSION
+        mh = memory.for_model(hs)
+        given, version = memory.offered(mh), f"{PROMPT_VERSION}+{memory.HABITS_VERSION}" if mh else PROMPT_VERSION
         rec = {"conversation": self.conv, "turn": self.turn, "pending_in": self.pending, "found": None, "made": [],
                "unclear": [], "pending_out": [], "local_note": None, "model": vision.model, "prompt": version,
                "usage": None, "took_ms": None, "error": None}
         recs, failed = [], None
         try:
             pending = "".join(PENDING.format(what=p["what"]) for p in self.pending)
-            ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (PROMPT_H if hs else PROMPT).format(
-                now=day_time(now), pending=pending, text=self.text, habits=memory.block(hs))}], 1024,
-                schema=SCHEMA_H if hs else SCHEMA)
+            ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (PROMPT_H if mh else PROMPT).format(
+                now=day_time(now), pending=pending, text=self.text, habits=memory.block(mh))}], 1024,
+                schema=SCHEMA_H if mh else SCHEMA)
             app.model_ok()
             rec["found"] = check(ans)
-            if hs:
+            if mh:
                 rec["found"] = [{**it, "habit": x.get("habit")} for it, x in zip(rec["found"], ans["reminders"])]
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             rec["error"], failed = error_text(e), e

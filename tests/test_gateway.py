@@ -18,7 +18,7 @@ from local_helper import auth, erase, ingest
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
-from local_helper.gateway import CLOUD_HISTORY, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, candidates
+from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, candidates
 from local_helper.projections import request_replay
 from local_helper.pseudonym import SECRET, Dictionary, key
 from local_helper.vision import Vision
@@ -198,7 +198,7 @@ def test_ask_end_to_end(env, tmp_path):
         "<人物2>": "王五", "<人物3>": "赵六"}
     assert t["removed"] == [{"type": "sk- 开头的 key", "chars": 33}]
     assert t["plan"]["keywords"] == ["张三"] and t["plan"]["from"] and t["found"][0]["kind"] == "screen.segment"
-    assert "13812345678" in t["local_materials"] and t["copied"] < 60
+    assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
     assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "write",
@@ -339,6 +339,33 @@ def test_copying_and_oversize_are_refused(env, tmp_path):
     assert events[-1]["error"] == "local_model" and "超过上限" in events[-1]["detail"]
     assert cloud.bodies == []
     assert [v["cloud_called"] for v in versions(env, "c2/1") + versions(env, "c2/2")] == [False, False]
+    # 改写的问题照抄了原文：一样拦
+    local.prepare = {"materials": ["12 月 8 日 13 点，群里聊了些私事。"], "question": f"群里说的「{long_text}」是什么意思？",
+                     "entities": []}
+    events = ask(env, headers, "群里说了什么？", "c2")
+    assert events[-1]["error"] == "local_model" and events[-1]["detail"].startswith("Refused: 改写的问题照抄了原文")
+    assert cloud.bodies == [] and versions(env, "c2/3")[-1]["copied_question"] >= COPY_CHARS
+
+
+def test_his_own_pasted_text_is_not_copying(env, tmp_path):
+    """他自己把一段话贴进问题里问，这段话本机也录到过：改写的问题里照着留下不算照抄，照样发；
+    改写时多带进去的原文（他原话里没有的）照数。"""
+    pasted, extra = "这是聊天记录，有私事和细节，" * 2, "另一段话只在屏幕上出现，" * 11     # 查到的一条只给 180 字
+    env.w.upload([frame("2026-12-08T13:00:00", "微信", "群聊", pasted + extra)])
+    env.project()
+    local, cloud = fakes(env, tmp_path)
+    headers = chat(env)
+    local.plan = {"keywords": [], "from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}
+    local.prepare = {"materials": ["12 月 8 日 13 点，在微信群里看到这段话。"], "question": f"「{pasted}」这段话是什么意思？",
+                     "entities": []}
+    cloud.answers.append(["没什么特别的意思。"])
+    events = ask(env, headers, f"{pasted}\n这段话是什么意思？", "own")
+    assert events[-1]["type"] == "done" and len(cloud.bodies) == 1
+    assert versions(env, "own/1")[-1]["copied_question"] == 0
+    local.prepare = {**local.prepare, "question": f"「{pasted}」这段话是什么意思？{extra}"}
+    events = ask(env, headers, f"{pasted}\n这段话是什么意思？", "own")
+    assert events[-1]["detail"].startswith("Refused: 改写的问题照抄了原文") and len(cloud.bodies) == 1
+    assert versions(env, "own/2")[-1]["copied_question"] == len(extra)
 
 
 def test_cloud_history_keeps_the_last_turns(env, tmp_path):

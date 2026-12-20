@@ -46,7 +46,7 @@ D = "2026-12-"
 OTHER_HABITS = [{"id": "h1", "line": "邮件都用英文回"}, {"id": "h2", "line": "回答都简短一点"},
                 {"id": "h3", "line": "称呼我老李就行"}]
 OTHER_GONE = ["车险续了没有", "论文投出去了没有"]
-HAB: list[dict] = []
+HAB: list[dict] = []             # 进提示词的习惯（照入口：memory.for_model 挑过的）
 GONE: list[str] = []
 CITED: list[str] = []           # 带不相干的习惯时，模型报了照哪条办的（该一条都没有）
 # --followup-habit：跟进什么时候问的习惯（rules.followup 认的样子）；建出的跟进各数一下
@@ -789,8 +789,8 @@ def main() -> None:
                   f"该标完成的没标 {sum(d for *_, d in wrong)}/{pos}")
         return
     if args.followup_habit:
-        for e in FOLLOW_HABITS:
-            HAB[:], FOLLOW[:] = [e], [rules.followup([e])]
+        for e in FOLLOW_HABITS:                      # 程序照办的习惯不进提示词（memory.for_model）：HAB 是空的，提示词不带习惯
+            HAB[:], FOLLOW[:] = memory.for_model([e]), [rules.followup([e])]
             print(f"带“跟进什么时候问”的习惯：「{e['line']}」→ {FOLLOW[0][0]:02d}:{FOLLOW[0][1]:02d}")
             run_inferred(v)
             run_memos(v)
