@@ -5,17 +5,19 @@
 
 Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类字符），再按这个顺序换，换过的地方不再动：
   1. 密钥、密码、令牌：删掉，写成 [已删除的密钥]，不进对照表。gitleaks 的规则表 + 这里补的写法（中文、JSON、口令、Basic……）。
-  2. 词典「不换」里的词：原样留着，后面的都不动它。
+  2. 词典「不换」里的词：原样留着，后面的都不动它；它是一个更长的名字、门牌的一部分时照换（_keep）。
   3. 网址（带不带协议都认）：userinfo 删掉；主机是常见公共站点的留主机、路径换成代号，别的整个网址换成代号。
-  4. 邮箱（含 at/dot 写法）；路径里的用户名；很长的高熵串（删掉）；证件；银行账户；银行卡和尾号；日期、金额、版本号（原样留着）；
+  4. 本地模型列的整段地址、地点、号码（还有词典、这个对话的对照表里的这几类），规则会把它切开的，先整段换成一个代号（_listed）。
+  5. 邮箱（含 at/dot 写法）；路径里的用户名；很长的高熵串（删掉）；证件；银行账户；银行卡和尾号；日期、金额、版本号（原样留着）；
      电话；IP；QQ、微信号、@用户名、用户@主机；设备名；车牌；邮编；门牌地址；城市以下的区县、乡镇、村，和跟着的路名。
-  5. 名字：词典、口述备忘里听着像词典里名字的写法（heard，和词典里那个名字同一个代号）、这个对话已有的代号、
+  6. 名字：词典、口述备忘里听着像词典里名字的写法（heard，和词典里那个名字同一个代号）、这个对话已有的代号、
      本地模型列的实体、词典「待确认」。在折叠过的写法上找（见 fold），不跨过标点去配（见 _joined）；抢同一个地方时
      词典的先，其次长的先；长的把词典的整个包在里面的，长的先（见 _hits）。「三年级 2 班」整个换。
-  6. 兜底：7 位以上的数字串 → <号码N>；数字很多的字母数字混合编号 → <编号N>。
+  7. 兜底：7 位以上的数字串 → <号码N>；数字很多的字母数字混合编号 → <编号N>。
   最后，紧挨着地址、地点代号的门牌零头（Flat 2、no. 212）并进地址代号；紧挨着班级代号的年级和「班」（Year 3 <Willow 班>）并进那个代号。
 Pseudonymizer.final_check()：发出前最后一查。再加上拼音、屏幕描述和总结里认出的专有名词、别的对话的对照表。查到就换，记进 caught。
-Pseudonymizer.scan()：发出前再看一遍，本地模型列的还剩的名字、号码换成代号（简称用全称的代号），记进 scanned。
+Pseudonymizer.scan()：发出前再看一遍，本地模型列的还剩的名字、号码换成代号（简称用全称的代号；列的整段地址、号码里夹着代号的，
+连代号换成一个新的），记进 scanned。
 Restorer：边收边换回，见它的说明。
 
 正则不用 \\b、\\w：名字和号码常夹在中文里（「昨天张三说」「电话13812345678吧」），\\b、\\w 在这里认不出边界。字符类只用 ASCII。
@@ -23,6 +25,7 @@ Restorer：边收边换回，见它的说明。
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
@@ -41,6 +44,8 @@ ME = "你"
 PENDING = "待确认"
 KEEP = "不换"
 ENTITY_TYPES = ("人物", "公司", "机构", "项目", "地点", "地址", "账号", "车牌", "设备", "证件", "号码", "单号")  # 本地模型列实体用的类别
+NUMBERS = ("车牌", "证件", "号码", "单号")                  # 其中号码一类的：没有数字的不换、不当名字记进词典
+WHOLE = ("地址", "地点", *NUMBERS)      # 本地模型列了就整段换、规则不许切开的几类（Pseudonymizer._listed）
 OTHER = "其他"            # 本地模型给的类别不在上面、词典「待确认」、屏幕上认出的专有名词：记成这一类
 STRUCTURAL = ("网址", "IP")   # 只由正则按位置认：真值不拿去别处匹配
 GLOBAL = ("人物", "公司", "机构", "地址", "电话", "邮箱", "证件", "银行卡", "银行账户", "号码", "编号", "单号", "车牌",
@@ -108,8 +113,9 @@ TEMPLATE = """# 词典
 
 秘书网关把要发给云端的文字换成代号时，先按这里换。一行一个人或一样东西：`- 真名 | 别名 | 别名`，同一行的换成同一个代号。
 节名就是代号的类别，用中文（人物、公司、机构、地点、地址、电话、邮箱、账号、设备……）；「你」这一节写你自己的名字、昵称、用户名，都换成「你」。
-「不换」里的词永远不换。「待确认」里的词出现了就换（记成「其他」）；要归类就把那一行剪到对应的节下，不要就删掉，常见的就挪到「不换」。
-行尾的（N 次）是出现次数，不用删。「张总」「老张」「Z. San」这类叫法不会自动认：要换就加在那一行的别名里。存盘就生效。
+「不换」里的词永远不换。「待确认」里的词出现了就换（记成「其他」）。
+名字由秘书自己判断、自己往这里记，拿不准的记在「待确认」，用到的时候在对话里问你一句；你写的、改过的、挪过的行它不动，删掉的不再加。
+行尾的（N 次）是它记的那个名字见过几次，不用删。「张总」「老张」「Z. San」这类叫法不会自动认：要换就加在那一行的别名里。存盘就生效。
 
 ## 你
 
@@ -122,8 +128,17 @@ TEMPLATE = """# 词典
 ## 不换
 """
 
-_COUNT = re.compile(r"\s*[（(][0-9]+ ?次[)）]\s*$")      # 候选行尾的（N 次）
+_COUNT = re.compile(r"\s*[（(][0-9]+ ?次[)）]\s*$")      # 程序写进「待确认」的名字后面的（N 次）
 _ITEM = re.compile(r"^(?:[-*+]|[0-9]+[.)])[ \t]+(?P<v>.+)$")
+
+
+def _values(row: str) -> list[str]:
+    """一行的真名和别名（去掉（N 次））。"""
+    return [x for x in (_COUNT.sub("", v).strip() for v in re.split(r"[|｜]", row)) if x]
+
+
+def _counted(row: str) -> bool:
+    return any(_COUNT.search(v) for v in re.split(r"[|｜]", row))
 
 
 class DictionaryError(ValueError):
@@ -133,10 +148,12 @@ class DictionaryError(ValueError):
 @dataclass
 class Dictionary:
     """docs/词典.md：用户自己改的长期词典。
-    entries：[(节名, [真名, 别名…])]，「不换」「待确认」两节除外；keep：「不换」里的词；pending：「待确认」里的词。"""
+    entries：[(节名, [真名, 别名…])]，「不换」「待确认」两节除外；keep：「不换」里的词；pending：「待确认」里的词；
+    counted：「待确认」里程序写的那几行（行尾有（N 次））的词。"""
     entries: list[tuple[str, list[str]]] = field(default_factory=list)
     keep: list[str] = field(default_factory=list)
     pending: list[str] = field(default_factory=list)
+    counted: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path) -> "Dictionary":
@@ -159,13 +176,14 @@ class Dictionary:
                 continue
             if not m or re.match(r"\[[ xX]\]", m["v"]):
                 raise DictionaryError(f"{path} 第 {n} 行认不出：节里每行写 `- 名字 | 别名`")
-            values = [x for x in (_COUNT.sub("", v).strip() for v in re.split(r"[|｜]", m["v"])) if x]
+            values = _values(m["v"])
             if not values:
                 raise DictionaryError(f"{path} 第 {n} 行是空的")
             if section == KEEP:
                 d.keep += values
             elif section == PENDING:
                 d.pending += values
+                d.counted += values if _counted(m["v"]) else []
             else:
                 d.entries.append((section, values))
         return d
@@ -179,25 +197,36 @@ def _section(lines: list[str], name: str) -> tuple[int, int] | None:
     return start, end
 
 
-def write_candidates(path: Path, pending: list[tuple[str, int]], keep: list[str]) -> None:
-    """「待确认」整节重写成 pending（写法，出现次数）；「不换」保留原有的，再添上 keep 里新的。别的节原样不动。
-    没有这个文件就照模板新建。"""
-    lines = (path.read_text(encoding="utf-8") if path.exists() else TEMPLATE).rstrip("\n").split("\n")
-    span = _section(lines, KEEP)
-    if span is None:
-        lines += ["", f"## {KEEP}"]
-        span = (len(lines) - 1, len(lines))
-    have = {key(m["v"]) for x in lines[span[0] + 1:span[1]] if (m := _ITEM.match(x.strip()))}
-    new = [f"- {v}" for v in keep if key(v) not in have]
-    body = [x for x in lines[span[0]:span[1]] if x.strip()]
-    lines[span[0]:span[1]] = [body[0], "", *body[1:], *new] + ([""] if span[1] < len(lines) else [])
-    block = [f"## {PENDING}", "", *[f"- {v}（{n} 次）" for v, n in pending]]
-    span = _section(lines, PENDING)
-    if span is None:
-        lines += ["", *block]
-    else:
-        lines[span[0]:span[1]] = block + ([""] if span[1] < len(lines) else [])
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+def place(path: Path, name: str, section: str | None, *, movable: tuple[str, ...] = (PENDING,), count: int | None = None) -> bool:
+    """程序往词典里记一个名字，放进 section 这一节（没有就在最后新建；None：只拿掉）。它已经在 movable 的节里：整行连别名挪过去；
+    在别的节里：那是用户写的、挪过的，不动，返回 False。写法里的「|」换成「/」。count：行尾写（N 次）。"""
+    lines = path.read_text(encoding="utf-8").rstrip("\n").split("\n")
+    rows, at = [], None                              # 有这个名字的行：（第几行，哪一节，真名和别名）
+    for i, line in enumerate(lines):
+        if line.strip().startswith("## "):
+            at = line.strip()[3:].strip()
+        elif at and (m := _ITEM.match(line.strip())) and key(name) in map(key, _values(m["v"])):
+            rows.append((i, at, _values(m["v"])))
+    if any(sec == section for _, sec, _ in rows):
+        return True
+    if any(sec not in movable for _, sec, _ in rows):
+        return False
+    if section is None and not rows:
+        return True
+    values = [v for _, _, vs in rows for v in vs] or [re.sub(r"[|｜]", "/", name)]
+    for i, _, _ in reversed(rows):
+        del lines[i]
+    if section is not None:
+        row = "- " + " | ".join(values) + (f"（{count} 次）" if count is not None else "")
+        if (span := _section(lines, section)) is None:
+            lines += ["", f"## {section}", "", row]
+        else:
+            end = next(i for i in range(span[1], span[0], -1) if lines[i - 1].strip())     # 这一节最后一行有字的后面
+            lines[end:end] = ["", row] if end == span[0] + 1 else [row]
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return True
 
 
 # ───────────── 代号对照 ─────────────
@@ -422,6 +451,10 @@ _ORG_TAILS = (("律师事务所", "律所"), ("股份有限公司", ""), ("有�
               (" Ltd", ""), (" LLC", ""), (" Inc", ""), (" PLC", ""), (" GmbH", ""))
 _ZH_DIGITS = str.maketrans("零〇一二三四五六七八九", "00123456789")
 _NOT_LISTED = re.compile(r"[¥￥$£€]?[0-9][0-9,]*\.[0-9]{1,2}|" + _KEEP_NUM.pattern)   # 金额、日期：再看一遍列了也不换
+_HOLD = ("主目录", "卷名", "高熵串", "留着的数（日期、金额、版本号）")     # 这几样规则不是换成代号：列的整段碰到它们照规则的来
+_LABEL = (r"(?i:(?:(?:[一-鿿]|sort code|account|a/c|national insurance|driving|number|no\.?|nhs|ni|utr|pcn|brp|iban|vat|id|ref(?:erence)?\.?"
+          r"|order|booking|invoice|ticket|tracking|container|passport|licen[cs]e|policy|member(?:ship)?|student|customer|card|tel\.?|phone"
+          r"|mobile)[ :#]*){1,12})")      # 列的号码前面带着的说明（「尾号 0128」「NI 号 …」）：不算号码的一部分
 _FAMILY = {"人物": "人物", "公司": "机构", "机构": "机构", "项目": "项目", "地点": "地点", "地址": "地点"}   # 再看一遍列的简称认同一类
 _CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
                          r"(?![A-Za-z0-9_-])")
@@ -670,6 +703,12 @@ def _org_short(v: str) -> list[str]:
     return out
 
 
+def _unlabeled(cat: str, v: str) -> str:
+    """列的号码去掉前面的说明：「尾号 0128」→「0128」。地址不动。"""
+    v = normalize(v).strip()
+    return re.sub(rf"^{_LABEL}(?=\+?[0-9])", "", v) if cat in NUMBERS else v
+
+
 def _number_like(v: str) -> bool:
     return bool(re.fullmatch(r"[0-9+()\s.\-/]+", v)) and len(_digits(v)) >= 6
 
@@ -727,12 +766,20 @@ class Pseudonymizer:
         self._seen = [(OTHER, v, (v,), v, False) for v in seen if not self._public(v)]
         self._apply_forms = self._forms(self._targets, phonetic=False)
         self._memory_forms = self._forms(mem, phonetic=False)
+        whole = [(cat, name, also, v) if key(v) in named else (cat, (u := _unlabeled(cat, v)), (u,), u)
+                 for cat, name, also, v, _ in self._targets if cat in WHOLE]
+        self._whole_forms = self._forms([(*t, False) for t in whole if not self._not_number(t[0], t[3])], phonetic=False)
         self._keep_forms = self._forms([(KEEP, v, (v,), v, False) for v in self._keep_words], phonetic=False)
 
     def _public(self, v: str, category: str = "") -> bool:
         """人人都知道的名字、城市，或者「不换」里的（词典里写了的除外）。"""
         k = key(v)
         return k not in self._named and (k in self._kept or public(v, category))
+
+    @staticmethod
+    def _not_number(cat: str, v: str) -> bool:
+        """列成号码却没有数字的（「学号」「NHS号」是名称），金额、日期：不换。"""
+        return bool(_NOT_LISTED.fullmatch(normalize(v).strip())) or (cat in NUMBERS and not re.search(r"[0-9]", v))
 
     def _forms(self, targets, phonetic: bool) -> list[_Form]:
         out: dict[str, _Form] = {}
@@ -799,9 +846,56 @@ class Pseudonymizer:
                 yield self._drop(f"gitleaks:{rule.id}", a, b)
         return find
 
-    def _keep(self, text: str) -> Iterator[tuple[int, int, str]]:
-        for a, b, _ in _hits(text, self._keep_forms):
-            yield a, b, text[a:b]
+    def _keep(self, text: str, forms: list[_Form] | None = None) -> Iterator[tuple[int, int, str]]:
+        """「不换」里的词原样留着。它是一个更长的名字（forms，默认 apply 用的那些）、门牌、区县的一部分时不留：
+        「不换」有「阳光」，「阳光诊所」「阳光路 8 号」照换。"""
+        hits = [(a, b) for a, b, _ in _hits(text, self._keep_forms)]
+        if not hits:
+            return
+        book, self.book = self.book, Codebook()      # 这里只看位置，不在这个对话的对照表里编号
+        longer = [(a, b) for find in (self._addresses, self._districts, self._regex(_ADDR_EN, "地址")) for a, b, _ in find(text)]
+        self.book = book
+        longer += [(a, b) for a, b, _ in _hits(text, self._apply_forms if forms is None else forms)]
+        for a, b in hits:
+            if not any(x <= a and b <= y and (x, y) != (a, b) for x, y in longer):
+                yield a, b, text[a:b]
+
+    def _ruled(self, text: str) -> list[tuple[int, int, str]]:
+        """光用规则（_shapes）的话这段文字会动哪几处：（开始，结束，哪一样规则）。只看位置，不编号、不记删了什么。"""
+        book, removed, self.book, self.removed = self.book, self.removed, Codebook(), []
+        left, out = [(0, len(text))], []
+        for name, find in self._shapes():
+            rest = []
+            for a, b in left:
+                at = a
+                for x, y, _ in find(text[a:b]):
+                    out.append((a + x, a + y, name))
+                    rest.append((at, a + x))
+                    at = a + y
+                rest.append((at, b))
+            left = [p for p in rest if p[0] < p[1]]
+        self.book, self.removed = book, removed
+        return out
+
+    def _listed(self, text: str) -> Iterator[tuple[int, int, str]]:
+        """列的整段地址、地点、号码（_whole_forms）：规则会把它切开、只换掉其中一截的，整段换成一个代号；和规则认的一段搭着边的
+        并成一段。规则自己能整个换掉的留给规则（类别更准，列的也可能只是半截），规则碰不到的留给「名字」那一步；
+        在一段日期、金额里面的，碰着要删的高熵串的，是一个更长的人名、公司名的一部分的（「Didsbury」对「Kwik Fit Didsbury」），不动。"""
+        hits = _hits(text, self._whole_forms)
+        if not hits:
+            return
+        ruled, last = self._ruled(text), 0
+        names = [(x, y) for x, y, _ in _hits(text, [f for f in self._apply_forms if f.cat not in WHOLE])]
+        for a, b, form in hits:
+            if any(x <= a and b <= y and (x, y) != (a, b) for x, y in names):
+                continue
+            over = [(x, y, name) for x, y, name in ruled if x < b and a < y]
+            cut = [(x, y) for x, y, name in over if name not in _HOLD]
+            if not cut or any(x <= a and b <= y or name == "高熵串" for x, y, name in over):
+                continue
+            start, end = max(last, min(a, *(x for x, _ in cut))), max(b, *(y for _, y in cut))
+            yield start, end, self._code(form.cat, form.name if (start, end) == (a, b) else text[start:end])
+            last = end
 
     def _url(self, text: str, m: re.Match, scheme: str) -> tuple[int, int, str]:
         rest = (m["rest"] or "").rstrip(".,;:!?)]}'\"")
@@ -1003,7 +1097,12 @@ class Pseudonymizer:
                 *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
                 *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]],
                 ("网址", self._scheme_urls), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
-                ("不带协议的网址", self._bare_urls), ("不换", self._keep), ("记住的事", self._memory), ("主目录", self._home),
+                ("不带协议的网址", self._bare_urls), ("不换", self._keep), ("列的整段", self._listed), *self._shapes(),
+                ("名字", self._names), ("班级", self._regex(_CLASS, "机构")), ("中文数字", self._zh_numbers), ("长数字", self._numbers)]
+
+    def _shapes(self) -> list[tuple[str, Finder]]:
+        """名字以前的那些规则：记住的事，和按写法认的号码、设备、地址。"""
+        return [("记住的事", self._memory), ("主目录", self._home),
                 ("卷名", self._volumes), ("高熵串", self._random), ("身份证", self._regex(_ID, "证件")),
                 ("护照", self._regex(_PASSPORT, "证件")), ("NI 号", self._regex(_NI, "证件")),
                 ("IBAN", self._regex(_IBAN, "银行账户", iban_ok)), ("sort code", self._regex(_SORT_CODE, "银行账户", group="v")),
@@ -1016,8 +1115,7 @@ class Pseudonymizer:
                 ("用户@主机", self._user_at_host), ("设备名", self._regex(_DEVICE, "设备")), ("某某的设备", self._devices_zh),
                 ("车牌", self._regex(_PLATE, "车牌")), ("英国邮编", self._regex(_POSTCODE, "邮编")),
                 ("中国邮编", self._regex(_POSTCODE_CN, "邮编", group="v")),
-                ("中文门牌", self._addresses), ("区县", self._districts), ("英文门牌", self._regex(_ADDR_EN, "地址")),
-                ("名字", self._names), ("班级", self._regex(_CLASS, "机构")), ("中文数字", self._zh_numbers), ("长数字", self._numbers)]
+                ("中文门牌", self._addresses), ("区县", self._districts), ("英文门牌", self._regex(_ADDR_EN, "地址"))]
 
     def apply(self, text: str) -> str:
         """换成代号。"""
@@ -1038,7 +1136,7 @@ class Pseudonymizer:
                    *self._seen,
                    *[(cat, v, (v,), v, cat in PERSONS) for cat, v in others if cat in GLOBAL and not self._public(v)]]
         forms = self._forms(targets, phonetic=True)
-        ps = _sub(self._protected(text), self._keep)
+        ps = _sub(self._protected(text), lambda t: self._keep(t, forms))
 
         def find(piece):
             for a, b, form in _hits(piece, forms):
@@ -1054,11 +1152,13 @@ class Pseudonymizer:
         列的是已有实体的简称或一部分（「青石」对「青石科技」，同一类）：用那个实体的代号。人人都知道的、「不换」里的不换。"""
         known = [(cat, name, also, v) for cat, name, also, v, _ in self._targets] + \
                 [(c["category"], c["value"], (c["value"],), c["value"]) for c in self.book.codes if c["category"] not in STRUCTURAL]
+        items = [(cat, normalize(v).strip()) for cat, v in items]
+        ps = _sub([(normalize(text), False)], lambda t: self._around_codes(t, [x for x in items if x[0] in WHOLE]))
+        ps = [q for t, done in ps for q in ([(t, True)] if done else self._protected(t))]
         forms: list[_Form] = []
         for cat, v in items:
-            if len(key(v)) < 2 or self._public(v, cat) or _NOT_LISTED.fullmatch(v.strip()) or \
-                    (cat in ("车牌", "证件", "号码", "单号") and not re.search(r"[0-9]", v)):
-                continue                       # 号码类却没有数字的（「学号」「NHS号」是名称）、金额：不换
+            if len(key(v)) < 2 or CODE_RE.search(v) or self._public(v, cat) or self._not_number(cat, v):
+                continue
             k = key(v)
             same = [t for t in known if _FAMILY.get(cat) and _FAMILY.get(t[0]) == _FAMILY[cat] and k in key(t[3])]
             if same:
@@ -1072,7 +1172,38 @@ class Pseudonymizer:
                 new = self._target(form.cat, form.name, form.also)
                 self.scanned.append({"value": form.name, "code": new, "found": piece[a:b]})
                 yield a, b, new
-        return _join(self._grades(_sub(self._protected(normalize(text)), find)))
+        ps = _sub(ps, find)
+        return _join(self._grades(ps))
+
+    def _around_codes(self, text: str, items: list[tuple[str, str]]) -> Iterator[tuple[int, int, str]]:
+        """再看一遍列的整段地址、号码里夹着换好的代号的（「Unit 5, <地址1>」）：露着的是门牌、号码的一截，连代号换成一个新代号。
+        露着的只是城市、说明（「杭州市<地址1>」「尾号 <尾号1>」）的不动。"""
+        found = []
+        for cat, v in items:
+            bits = [x.strip() for x in CODE_RE.sub("\0", v).split("\0") if key(x)]
+            if not CODE_RE.search(v) or all(public(x) or cat in NUMBERS and re.fullmatch(_LABEL, x) for x in bits):
+                continue
+            at = text.find(v)
+            while at >= 0:
+                found.append((at, at + len(v), cat, v))
+                at = text.find(v, at + len(v))
+        last = 0
+        for a, b, cat, v in sorted(found, key=lambda f: (f[0], -f[1])):
+            if a < last:
+                continue
+            value = CODE_RE.sub(lambda m: self.book.value(canonical(m)) or m.group(), v)
+            new = self._code(cat, value)
+            self.scanned.append({"value": value, "code": new, "found": v})
+            yield a, b, new
+            last = b
+
+
+def plain_name(v: str) -> bool:
+    """值得记进词典的名字：至少两个字、有字母或汉字；号码、网址、门牌、日期、金额这些正则自己认得出来的不算，人人都知道的不算，
+    夹着代号的、写进词典会让它读不了的写法（换行、行首的方括号）不算。"""
+    flat = normalize(v)
+    return (len(key(v)) >= 2 and bool(re.search(r"[^\W\d_]", flat)) and not re.search(r"[\n\r]|^\s*\[", v) and not public(v)
+            and not CODE_RE.search(v) and not _NOT_LISTED.fullmatch(flat.strip()) and Pseudonymizer(Codebook(), Dictionary(), 0).apply(flat) == flat)
 
 
 # ───────────── 换回 ─────────────

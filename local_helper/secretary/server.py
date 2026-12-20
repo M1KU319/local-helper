@@ -60,7 +60,7 @@ from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..vision import BadAnswer, ModelUnavailable, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE,
                MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, correct, corrections, decisions, followups, heartbeat, learn,
-               ledger, memory, memos, remember, uploads, when, wire)
+               ledger, memory, memos, names, remember, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -698,7 +698,7 @@ class Entrance:
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
         先读回记忆的两个文件（memory.sync）；同时筛明说的提醒（asked.Screen）、摘要记住的事（remember.Hear）、认你改了什么
-        （correct.Fix），都挂在网关的两个钩子上；答完（done）再找推断的跟进（followups.infer）。"""
+        （correct.Fix），都挂在网关的两个钩子上；答完（done）再问一个拿不准的名字（names.ask）、找推断的跟进（followups.infer）。"""
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
@@ -736,13 +736,16 @@ class Entrance:
             post({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e)})
             return
         self.model_ok()
-        if self.ctx.vision is not None:
+        for name, label, part in (
+                ("names", "问一个名字是不是隐私", lambda: names.ask(self, run.conversation, run.turn)),
+                ("inferred", "找以后该跟进的事", lambda: followups.infer(
+                    self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id))):
             try:
-                followups.infer(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
+                part()
             except gateway.Erased:
-                log.info("对话 %s 第 %d 轮：找跟进时对话被彻底删了，不记", run.conversation, run.turn)
+                log.info("对话 %s 第 %d 轮：%s时对话被彻底删了，不记", run.conversation, run.turn, label)
             except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
-                self.job_error("inferred", "找以后该跟进的事", e)
+                self.job_error(name, label, e)
 
     def _done(self, run: Run, ev: dict) -> dict:
         with self.pool.connection() as conn:
@@ -996,8 +999,11 @@ class Entrance:
         await reply.answer(200, {"learn": await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())})
 
     def _learn(self, device_id: str, lid: str, how: str, line: str | None) -> dict:
+        """答一次“以后都这样吗”（learn.py），或者答一个名字是不是隐私（names.py）：问的都是 chat.learn。"""
+        with self.pool.connection() as conn:
+            about = names if names.questions(conn, lid) else learn
         try:
-            return learn.answer(self, lid, how, line, device_id)
+            return about.answer(self, lid, how, line, device_id)
         except memory.Gone:
             raise Api(410, "erased", "这一次问已经彻底删了（local-helper erase）") from None
         except memory.NotFound:
@@ -1236,9 +1242,9 @@ class Entrance:
     def say(self, conv: str, reason: str, text: str, summary: str, *, reminder_id: str | None = None,
             extra: dict | None = None, also: list[dict] = (), memo: dict | None = None,
             found: tuple[list[dict] | None, int] | None = None, message_id: str | None = None,
-            read: list[tuple[str, str]] = ()) -> str:
+            read: list[tuple[str, str]] = (), push: bool = True) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
-        also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里的摘要）。
+        also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里的摘要；push=False 不推）。
         返回消息编号（message_id：调用方事先定好的，also 里要引用它时给）。memo、found、read 见 write。"""
         mid, t = message_id or str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
@@ -1250,7 +1256,8 @@ class Entrance:
                 "reminder_id": reminder_id, **(extra or {})}, t), *also], conv=None if conv == INBOX else conv, memo=memo,
                 reminder_id=reminder_id, found=found, read=read)
         title = "提醒" if reason == "reminder" else "秘书"
-        self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send("proactive", conv, mid, title, summary)))
+        if push:
+            self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send("proactive", conv, mid, title, summary)))
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 

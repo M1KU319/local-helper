@@ -21,12 +21,14 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
   closed    跟进到点，看了后来的消息认为已经办了：悄悄标成完成
   told      看检查清单的一条：有新情况，告诉了你
   quiet     看检查清单的一条：没什么要说。不写记录（每次心跳都有，成倍地多）：读的时候从 audit.check 里按天、按项数出来
+  name      一个名字是不是你的隐私（names.py）：当成隐私、谁都知道、拿不准先当隐私；你答了问的那一句，再写一条。心跳里判断的不属于
+            哪个对话（conversation_id 是 null）；不数进每周的数
   remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
 谁定的（by）：code（程序），model（本地模型，带提示词版本）。
 程序定的默认值（没说几点定在几点、主动消息的时段、每天几条）有你的习惯管着时照习惯（rules.py），依据是 habit。
 你改了它定的东西：更正记录（corrections.py）挂在决定上，listing() 给每条决定带上（corrections），另给这一周的两个数（week）。
 决定记录跟着它属于的东西删（erase.py）：整个对话（conversation_id）、从某一轮起（turn）、口述备忘（memo.seq）、提醒（reminder_id）、
-看清单的那一次（message_id）、彻底删掉的一条记忆（memory_id）。
+看清单的那一次（message_id）、彻底删掉的一条记忆（memory_id）；判断名字的，跟着判断时看过的原文（detail.found）。
 
 另外两样给 App 读：listing()（GET /v1/decisions）、explain()（一轮回答的过程，GET 一轮时带上）。
 """
@@ -46,8 +48,8 @@ from .when import day_time
 SAID, ABOUT_ME, HABIT, FOUND, SELF = "said", "about_me", "habit", "found", "self"
 BASES = (SAID, ABOUT_ME, HABIT, FOUND, SELF)
 MINE = (FOUND, SELF)                       # “它自己定的”
-REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER = (
-    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember")
+REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER, NAME = (
+    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name")
 CODE, MODEL = "code", "model"
 MAX = 200                                  # 一页最多几条
 
@@ -100,7 +102,7 @@ def materials(found: list[dict] | None) -> str:
 
 # ───────────── 写 ─────────────
 
-def record(point: str, chose: str, basis: str, why: str, *, by: str, conversation_id: str, t_ms: int | None = None,
+def record(point: str, chose: str, basis: str, why: str, *, by: str, conversation_id: str | None, t_ms: int | None = None,
            turn: int | None = None, reminder_id: str | None = None, message_id: str | None = None,
            memo: dict | None = None, check_id: str | None = None, refs: list[dict] = (), detail: dict | None = None,
            model: str | None = None, prompt: str | None = None, memory_id: str | None = None) -> dict:
@@ -320,7 +322,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
             reminder_id: str | None = None, message_id: str | None = None, conversation_id: str | None = None,
             turn: int | None = None) -> dict:
     """最近的决定，新的在上（按 seq）。筛法最多一种：这条提醒的；这条主动消息的（它自己的，它连着的提醒的，
-    它出自的口述备忘的）；这个对话（这一轮）的。mine：只要它自己定的（found、self）。
+    它出自的口述备忘的，它问的那个名字是怎么判断的）；这个对话（这一轮）的。mine：只要它自己定的（found、self）。
     不筛的时候另加看清单“没什么要说”的，按天、按项合成一条（seq 是那一天那一项最后一次的）。"""
     sql, args = "", []
     if reminder_id:
@@ -329,8 +331,8 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         m = ledger.head(conn, PROACTIVE, message_id)
         p = m["payload"] if m else {}
         sql = (" AND (r.payload->>'message_id' = %s OR r.payload->>'reminder_id' = %s"
-               " OR r.payload->'memo'->>'seq' = %s)")
-        args = [message_id, p.get("reminder_id") or "", str((p.get("memo") or {}).get("seq", ""))]
+               " OR r.payload->'memo'->>'seq' = %s OR r.ext_id = %s)")
+        args = [message_id, p.get("reminder_id") or "", str((p.get("memo") or {}).get("seq", "")), p.get("decision_id") or ""]
     elif conversation_id:
         sql, args = " AND r.payload->>'conversation_id' = %s", [conversation_id]
         if turn is not None:

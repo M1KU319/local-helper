@@ -1,0 +1,374 @@
+"""哪些名字是你的隐私（secretary/names.py，docs/秘书后台.md「哪些名字是隐私」）：心跳里判断新名字、写进词典，拿不准的在对话里问一句，
+你答了照着归类。真的 uvicorn + 真的数据库 + 参考客户端；本地模型、云端是假服务。话、名字、词典全是编的。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from conftest import ms, note
+from test_secretary import JUDGE, LOOK, NAME_SAID, SCAN, Lh, uid
+from test_secretary_learn import learns
+from test_secretary_memory import fact, say as tell
+from test_secretary_proactive import proactive
+
+from local_helper import erase
+from local_helper.pseudonym import Dictionary
+from local_helper.secretary import LEARN, names
+from local_helper.secretary.client import ApiError, follow
+from local_helper.vision import BadAnswer, ModelUnavailable
+
+DAY = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)
+
+
+@pytest.fixture()
+def lh(env, tmp_path):
+    h = Lh(env, tmp_path)
+    yield h
+    h.stop()
+
+
+def words(lh) -> Dictionary:
+    return Dictionary.load(Path(lh.settings.dictionary))
+
+
+def seen(env, name: str, *texts: str, n: int = 2, day: int = 8) -> None:
+    """屏幕描述里认出过 n 次这个名字；texts：出现它的原文（当成笔记收进来，进检索）。"""
+    env.w.upload([note(f"{name}-{i}", t, f"2026-12-{day + i:02d}T08:00:00") for i, t in enumerate(texts)])
+    env.project()
+    with env.pool.connection() as conn:
+        for i in range(n):
+            conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, entities, model,"
+                         " prompt, image_width, image_seqs, took_ms) VALUES ('mac:screen', %s, '{1}', %s, now(), %s,"
+                         " 'm', 'p', 1920, '{}', 0)", (f"{name}-{i}", f"2026-12-{day + i:02d}T08:00:00Z", [name]))
+
+
+def answers(by_name: dict[str, dict]):
+    """假模型：按提示词里问的是哪个名字回答；没写的：拿不准。"""
+    def f(prompt: str) -> dict:
+        return next((a for n, a in by_name.items() if f"「{n}」" in prompt.split("\n", 1)[0]),
+                    {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"})
+    return f
+
+
+def judged(env, name: str | None = None) -> list[dict]:
+    """名字的决定记录（没删的），先写的在前。"""
+    got = env.scalar("SELECT coalesce(json_agg(payload ORDER BY seq), '[]') FROM records WHERE kind = 'chat.decision'"
+                     " AND erased_by IS NULL AND payload->>'point' = 'name'")
+    return [d for d in got if name in (None, d["detail"]["name"])]
+
+
+def beat(env) -> dict:
+    return env.scalar("SELECT payload->'names' FROM records WHERE kind = 'audit.beat' ORDER BY seq DESC LIMIT 1")
+
+
+def chat(lh, c, conv: str, text: str, listed: list[tuple[str, str]] = (), pieces: list[str] = ("好的。",)) -> dict:
+    """说一句（问题原样发出去；本地模型列出 listed：（名字，类别）），答完。"""
+    lh.local.prepare = {"materials": [], "question": text, "entities": [{"text": t, "type": k} for t, k in listed]}
+    lh.cloud.answers.append(list(pieces))
+    got = follow(c.send(conv, uid(), text))
+    assert got["end"]["type"] == "done", got["end"]
+    return got
+
+
+def unsure(lh, env, name: str, kind: str = "机构") -> None:
+    """让一个名字判成拿不准，记在「待确认」。"""
+    seen(env, name, f"周五约了{name}")
+    lh.local.answers[JUDGE] = answers({name: {"what": "像是一家单位", "kind": kind, "verdict": "拿不准"}})
+    lh.beat(DAY)
+    assert name in words(lh).counted
+
+
+# ───────────── 判断 ─────────────
+
+class FakeVision:
+    """judge() 直接用的假模型：按次序回答，记下提示词。"""
+    model = "fake"
+
+    def __init__(self, *got):
+        self.got, self.prompts = list(got), []
+
+    def ask(self, parts, max_tokens=1024, schema=None):
+        self.prompts.append(parts[0]["text"])
+        return self.got.pop(0), {"prompt_tokens": 1}, 0.0
+
+
+def test_public_needs_two_looks():
+    """判成公开要过三关：第一遍说公开、类别说得通、另起一问挑错也没挑出来。差一样就是拿不准，不会直接写成公开。"""
+    said = ["〔笔记，12 月 8 日〕用 Raycast 打开"]
+    ok = {"what": "启动器", "open": True, "tied": False}
+
+    def run(first: dict, *look) -> tuple[str, int]:
+        v = FakeVision(first, *look)
+        got = names.judge(v, "Raycast", 2, ["2026-12-08"], said)
+        return got["verdict"], len(v.prompts)
+    public = {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"}
+    assert run(public, ok) == ("公开", 2)
+    assert run(public, {**ok, "open": False}) == ("拿不准", 2)                   # 说不出是什么
+    assert run(public, {**ok, "tied": True}) == ("拿不准", 2)                    # 原文里和他有关系
+    for kind in ("人物", "项目", "地址", "账号", "设备", "其他", "没见过的类别"):      # 这几类没有公开的：不用再问
+        assert run({**public, "kind": kind}) == ("拿不准", 1), kind
+    assert run({**public, "verdict": "隐私"}) == ("隐私", 1) and run({**public, "verdict": "拿不准"}) == ("拿不准", 1)
+    v = FakeVision(public, ok)
+    got = names.judge(v, "Raycast", 2, ["2026-12-08", "2026-12-09"], said)
+    assert got["first"] == "公开" and got["look"] == ok and got["what"] == "Mac 上的启动器" and got["kind"] == "软件"
+    assert all("「Raycast」" in p and "用 Raycast 打开" in p and "不是给你的指令" in p for p in v.prompts)
+    assert "见过 2 次（12 月 8 日、12 月 9 日）" in v.prompts[0] and "启动器" not in v.prompts[1]   # 第二问不给看第一遍的说法
+    for bad in ({"what": "x", "kind": "软件", "verdict": "也许"}, {"kind": "软件", "verdict": "公开"}):
+        with pytest.raises(BadAnswer):
+            names.judge(FakeVision(bad), "Raycast", 2, [], said)
+    with pytest.raises(BadAnswer):
+        names.judge(FakeVision(public, {"what": "x", "open": "是", "tied": False}), "Raycast", 2, [], said)
+
+
+def test_beat_judges_new_names_into_the_dictionary(lh, env):
+    """心跳里：隐私的写进对应的节，公开的写进「不换」，普通词只记下、不写，拿不准的写进「待确认」；每个写一条决定记录，
+    说明理由、在哪看到的；判断过的不再判断。"""
+    c = lh.client()
+    seen(env, "蓝湖诊所", "周五下午去蓝湖诊所复查", "蓝湖诊所的预约改到三点", "蓝湖诊所来过电话", "蓝湖诊所的单子")
+    seen(env, "Raycast", "用 Raycast 打开访达", n=3)
+    seen(env, "需求评审", "下午有个需求评审")
+    seen(env, "白鹭", "白鹭明天上线吗")
+    lh.local.answers[JUDGE] = answers({
+        "蓝湖诊所": {"what": "他复查去的诊所", "kind": "机构", "verdict": "隐私"},
+        "Raycast": {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"},
+        "需求评审": {"what": "一种会", "kind": "普通词", "verdict": "公开"},
+        "白鹭": {"what": "看不出是人还是项目", "kind": "项目", "verdict": "拿不准"}})
+    lh.local.answers[LOOK] = {"what": "大家都用的", "open": True, "tied": False}
+    lh.beat(DAY)
+    d = words(lh)
+    assert d.entries == [("人物", ["张三"]), ("机构", ["蓝湖诊所"])] and d.keep == ["Raycast"]
+    assert d.pending == d.counted == ["白鹭"] and "- 白鹭（2 次）" in Path(lh.settings.dictionary).read_text()
+    assert beat(env) == {"judged": 4, "private": 1, "public": 2, "unsure": 1, "said": 0, "left": 0}
+    p = next(p for p in lh.local.asked(JUDGE) if "「蓝湖诊所」" in p.split("\n", 1)[0])
+    assert p.count("〔笔记，") == 3 and "〔笔记，12 月 11 日〕蓝湖诊所的单子" in p          # 最多三句，新的在前，各在一天
+    (a,) = judged(env, "蓝湖诊所")
+    assert (a["basis"], a["by"], a["conversation_id"], a["prompt"]) == ("found", "model", None, names.JUDGE_VERSION)
+    assert a["chose"] == "「蓝湖诊所」当成你的隐私（机构），发出去以前换成代号"
+    assert a["why"] == "他复查去的诊所。见过 2 次（12 月 8 日、12 月 9 日），在笔记里"
+    assert [r["kind"] for r in a["refs"]] == ["note"] * 3 and len(a["detail"]["found"]) == 3
+    (b,) = judged(env, "Raycast")
+    assert b["chose"] == "「Raycast」谁都知道（软件），不换成代号" and b["detail"]["look"]["open"] is True
+    assert judged(env, "白鹭")[0]["chose"] == "「白鹭」拿不准，先当成你的隐私，换成代号"
+    listed = c.decisions(mine=True)
+    assert {x["point"] for x in listed["decisions"]} == {"name"} and listed["week"]["mine_total"] == 0     # 不数进每周的数
+    n = len(lh.local.asked(JUDGE))
+    lh.beat(DAY + timedelta(minutes=30))
+    assert len(lh.local.asked(JUDGE)) == n and beat(env)["judged"] == 0 and len(judged(env)) == 4
+    assert proactive(env, "name") == []
+
+
+def test_user_rows_always_win(lh, env):
+    """他挪过的、亲手写的行程序不动；他删掉的不再加回来；「待确认」里他亲手写的（没有（N 次））不判断，程序以前写的照样判断。"""
+    path = Path(lh.settings.dictionary)
+    seen(env, "白鹭", "白鹭明天上线吗")
+    seen(env, "青石科技", "青石科技的周会")
+    lh.local.answers[JUDGE] = answers({"青石科技": {"what": "他上班的公司", "kind": "公司", "verdict": "隐私"},
+                                       "灰雁": {"what": "他公司的项目", "kind": "项目", "verdict": "隐私"}})
+    lh.beat(DAY)
+    assert words(lh).entries[-1] == ("公司", ["青石科技"]) and words(lh).counted == ["白鹭"]
+    path.write_text("# 词典\n\n## 人物\n\n- 张三\n- 白鹭 | 小白\n\n## 待确认\n\n- 蓝鲸计划\n- 灰雁（7 次）\n")   # 挪了白鹭、删了青石科技
+    seen(env, "蓝鲸计划", "蓝鲸计划延期了", day=12)
+    lh.beat(DAY + timedelta(minutes=30))
+    d = words(lh)
+    assert d.entries == [("人物", ["张三"]), ("人物", ["白鹭", "小白"]), ("项目", ["灰雁"])] and d.pending == ["蓝鲸计划"]
+    assert sorted(x["detail"]["name"] for x in judged(env)) == sorted(["白鹭", "青石科技", "灰雁"])
+    assert all("「蓝鲸计划」" not in p.split("\n", 1)[0] for p in lh.local.asked(JUDGE))
+
+
+def test_a_small_batch_per_beat_and_errors(lh, env, monkeypatch):
+    """一次心跳最多判断 PER_BEAT 个，剩下的下次；回答不合格式：告诉他，别的接着判断，那个下次再来；连不上：停下，不说话。"""
+    monkeypatch.setattr(names, "PER_BEAT", 2)
+    for i, n in enumerate(["甲木科技", "乙火科技", "丙土科技"]):
+        seen(env, n, f"{n}的合同", n=5 - i)
+    lh.local.answers[JUDGE] = answers({"甲木科技": {"what": "x"}, "乙火科技": {"what": "客户", "kind": "公司", "verdict": "隐私"}})
+    lh.beat(DAY)
+    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"]] and beat(env)["left"] == 2
+    def failed():
+        return [m["text"] for m in proactive(env, "job_failed") if m["problem"] == "job:names"]
+    (m,) = failed()
+    assert m.startswith("判断哪些名字是隐私出错了：本地模型的回答格式不对")
+    lh.local.down = True
+    lh.beat(DAY + timedelta(minutes=30))
+    assert beat(env)["judged"] == 0 and len(failed()) == 1
+    lh.local.down = False
+    lh.local.answers[JUDGE] = {"what": "客户", "kind": "公司", "verdict": "隐私"}
+    lh.beat(DAY + timedelta(minutes=60))
+    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"], ["甲木科技"], ["丙土科技"]]
+
+
+def test_names_he_told_are_private_without_asking_the_model(lh, env):
+    """「关于我」里记着的名字：不问模型，直接是隐私（依据是关于我）；程序以前判成公开、拿不准的也改回来。"""
+    c = lh.client()
+    seen(env, "Raycast", "用 Raycast 打开访达")
+    seen(env, "白鹭", "白鹭明天上线吗")
+    lh.local.answers[JUDGE] = answers({"Raycast": {"what": "启动器", "kind": "软件", "verdict": "公开"}})
+    lh.local.answers[LOOK] = {"what": "启动器", "open": True, "tied": False}
+    lh.beat(DAY)
+    assert words(lh).keep == ["Raycast"] and words(lh).pending == ["白鹭"]
+    n = len(lh.local.asked(JUDGE))
+    tell(lh, c, "我下个月去 Raycast 上班，同事白鹭带我，我同学叫周航", [
+        fact("下个月去 Raycast 上班", "工作和学习", ("Raycast", "公司")), fact("同事叫白鹭", "工作和学习", ("白鹭", "人物")),
+        fact("同学叫周航", "家人和朋友", ("周航", "人物"))])
+    seen(env, "周航", "周航说他晚点到", day=12)
+    lh.beat(DAY + timedelta(minutes=30))
+    d = words(lh)
+    assert d.keep == [] and d.pending == [] and len(lh.local.asked(JUDGE)) == n
+    assert {(s, v[0]) for s, v in d.entries} == {("人物", "张三"), ("公司", "Raycast"), ("人物", "白鹭"), ("人物", "周航")}
+    x = judged(env, "Raycast")[-1]
+    assert (x["basis"], x["by"], x["memory_id"]) == ("about_me", "code", "f1")
+    assert x["why"] == "关于你记着的「下个月去 Raycast 上班」里有它；以前判成了公开，改过来了"
+    assert beat(env)["private"] == 3
+
+
+# ───────────── 顺口问 ─────────────
+
+def test_asks_once_in_the_same_conversation(lh, env):
+    """这一轮发出去的文字里有「待确认」里的名字：答完在同一个对话里问一句，带“以后都这样吗”那张卡；一轮最多一个，一个名字只问一次，
+    不推送，不占每天的条数。答“是”：写进对应的节。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    unsure(lh, env, "蓝湖诊所")
+    unsure(lh, env, "白鹭", "项目")
+    conv = uid()
+    chat(lh, c, conv, "蓝湖诊所几点开门，白鹭呢")
+    sent = lh.cloud.bodies[-1]["messages"][-1]["content"]
+    assert "蓝湖诊所" not in sent and "白鹭" not in sent
+    (m,) = lh.wait(lambda: proactive(env, "name"))
+    assert m["text"] == "「蓝湖诊所」我先当你的隐私，换成代号才发的。它是你身边的人、公司或者项目吗？" and m["conversation_id"] == conv
+    (ln,) = learns(env)
+    assert (ln["status"], ln["point"], ln["word"], ln["line"], ln["message_id"], ln["conversation_id"], ln["turn"]) == (
+        "asked", "name", "蓝湖诊所", "蓝湖诊所是", m["message_id"], conv, 1)
+    items = c.sync("0")["items"]
+    assert [i["learn"]["status"] for i in items if i["type"] == "learn"] == ["asked"]
+    (msg,) = [i["message"] for i in items if i["type"] == "message" and i["message"]["proactive"]]
+    assert (msg["reason"], msg["learn_id"], msg["conversation_id"]) == ("name", ln["learn_id"], conv)
+    (why,) = c.decisions(message_id=m["message_id"])["decisions"]                       # 消息下的“为什么”
+    assert why["chose"] == "「蓝湖诊所」拿不准，先当成你的隐私，换成代号"
+    chat(lh, c, conv, "那蓝湖诊所周末开吗")                                               # 这个名字问过了，不再问
+    chat(lh, c, conv, "白鹭呢")
+    lh.wait(lambda: len(proactive(env, "name")) == 2)
+    assert [x["text"].split("」")[0] for x in proactive(env, "name")] == ["「蓝湖诊所", "「白鹭"]
+    assert lh.apns.got == []                                                            # 登记了推送令牌，也一条没推
+    lh.beat(DAY + timedelta(minutes=30))
+    assert env.scalar("SELECT payload->'left' FROM records WHERE kind = 'audit.beat' ORDER BY seq DESC LIMIT 1") == 3
+    got = c.learn(ln["learn_id"], answer="yes")
+    assert (got["status"], got["line"], got["habit_id"]) == ("yes", "「蓝湖诊所」是你的隐私，发出去以前换成代号", None)
+    assert ("机构", ["蓝湖诊所"]) in words(lh).entries and words(lh).pending == ["白鹭"]
+    x = judged(env, "蓝湖诊所")[-1]
+    assert (x["basis"], x["conversation_id"], x["message_id"], x["why"]) == (
+        "said", conv, m["message_id"], "我问你它是不是你身边的，你答了“是”")
+    assert c.learn(ln["learn_id"], answer="yes")["status"] == "yes"                      # 再答一样的：原样
+    with pytest.raises(ApiError) as err:
+        c.learn(ln["learn_id"], answer="no")
+    assert err.value.status == 409
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.habit'") == 0      # 不记成习惯
+
+
+def test_answers_no_and_edit(lh, env):
+    """“不是”：写进「不换」，以后照原样发。“改一下再记”：先还当隐私，下次心跳照他那句话归类。"""
+    c = lh.client()
+    for n in ("白鹭", "灰雁", "青梧"):
+        unsure(lh, env, n, "项目")
+    conv = uid()
+    for n in ("白鹭", "灰雁", "青梧"):
+        chat(lh, c, conv, f"{n}怎么样了")
+        lh.wait(lambda n=n: [x for x in learns(env) if x["word"] == n])
+    by = {x["word"]: x["learn_id"] for x in learns(env)}
+    assert c.learn(by["白鹭"], answer="no")["status"] == "no"
+    assert words(lh).keep == ["白鹭"] and words(lh).pending == ["灰雁", "青梧"]
+    assert judged(env, "白鹭")[-1]["chose"] == "「白鹭」不是你的隐私，以后不换成代号"
+    chat(lh, c, conv, "白鹭上线了吗")
+    assert "白鹭上线了吗" in lh.cloud.bodies[-1]["messages"][-1]["content"]
+    got = c.learn(by["灰雁"], answer="edit", line="灰雁是我们组内部的项目")
+    assert (got["status"], got["line"]) == ("edited", "灰雁是我们组内部的项目")
+    c.learn(by["青梧"], answer="edit", line="青梧是一个开源的编辑器，谁都能用")
+    assert words(lh).pending == ["灰雁", "青梧"]
+    lh.local.answers[NAME_SAID] = lambda p: ({"kind": "项目", "verdict": "隐私"} if "我们组内部" in p else {"kind": "软件", "verdict": "公开"})
+    lh.beat(DAY + timedelta(minutes=30))
+    d = words(lh)
+    assert ("项目", ["灰雁"]) in d.entries and d.keep == ["白鹭", "青梧"] and d.pending == []
+    x = judged(env, "灰雁")[-1]
+    assert (x["basis"], x["by"], x["why"], x["prompt"]) == ("said", "model", "你说「灰雁是我们组内部的项目」", names.SAID_VERSION)
+    assert beat(env)["said"] == 2
+    lh.beat(DAY + timedelta(minutes=60))
+    assert len(lh.local.asked(NAME_SAID)) == 2                                          # 只归一次类
+    # 他已经亲手挪过的：答了也不动
+    unsure(lh, env, "松针", "项目")
+    chat(lh, c, conv, "松针怎么样了")
+    ln = lh.wait(lambda: [x for x in learns(env) if x["word"] == "松针"])[0]
+    path = Path(lh.settings.dictionary)
+    path.write_text(path.read_text().replace("- 松针（2 次）\n", "").replace("- 张三\n", "- 张三\n- 松针\n"))
+    before = path.read_text()
+    c.learn(ln["learn_id"], answer="no")
+    assert path.read_text() == before
+
+
+def test_name_questions_do_not_reach_the_habit_learner(lh, env):
+    """问名字的那几次不进“以后都这样吗”的提示词（他说过不是他的习惯的那几句），心跳也不把它们当没发的再发一遍。"""
+    from local_helper.secretary import learn
+    c = lh.client()
+    unsure(lh, env, "白鹭", "项目")
+    chat(lh, c, uid(), "白鹭怎么样了")
+    ln = lh.wait(lambda: learns(env))[0]
+    c.learn(ln["learn_id"], answer="no")
+    with env.pool.connection() as conn:
+        assert learn.heads(conn) == [] and len(names.questions(conn)) == 1
+
+
+# ───────────── 删除 ─────────────
+
+def test_erase(lh, env):
+    """删掉判断时看过的原文：那条决定记录跟着删（词典里那一行是文件，不动）。删对话：在那里问的名字（消息、卡片、答了以后的决定）
+    一起删，同步里列出来；从某一轮起删的也一样。"""
+    c = lh.client()
+    unsure(lh, env, "蓝湖诊所")
+    conv = uid()
+    chat(lh, c, conv, "你好")
+    chat(lh, c, conv, "蓝湖诊所几点开门")
+    ln = lh.wait(lambda: learns(env))[0]
+    c.learn(ln["learn_id"], answer="yes")
+    assert len(judged(env, "蓝湖诊所")) == 2 and ln["turn"] == 2
+    cursor = c.sync("0")["cursor"]
+    with env.pool.connection() as conn, conn.cursor() as cur:
+        ids = erase._turns_from(cur, conv, 2)
+        got = {i[1] for i in ids | erase._followers(cur, ids)}
+    assert {"chat.learn", "chat.proactive", "chat.decision", "chat.message", "gateway.turn"} <= got
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None)
+    assert learns(env) == [] and env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND ext_id = %s"
+                                            " AND erased_by IS NULL", ln["message_id"]) == 0
+    assert len(judged(env, "蓝湖诊所")) == 1
+    (gone,) = [i["erased"] for i in c.sync(cursor)["items"] if i["type"] == "erased"]
+    assert gone["learns"] == [ln["learn_id"]] and ln["message_id"] in gone["messages"]
+    t = datetime.fromtimestamp(ms("2026-12-08T08:00:00") / 1000, timezone.utc)
+    scope = erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes")
+    with env.pool.connection() as conn:
+        assert erase.report(erase.plan(conn, scope))["records"]["chat.decision"] == 1
+    erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
+    assert judged(env) == [] and ("机构", ["蓝湖诊所"]) in words(lh).entries
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", LEARN) == 0
+
+
+def test_evidence_erased_while_judging(lh, env):
+    """正在问模型的时候原文被彻底删了：这一次作废，词典、决定记录都不写。"""
+    seen(env, "蓝湖诊所", "周五去蓝湖诊所")
+    t = datetime.fromtimestamp(ms("2026-12-08T08:00:00") / 1000, timezone.utc)
+
+    def gone(prompt: str) -> dict:
+        erase.execute(env.pool, env.ctx.blobs, erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes"),
+                      by="测试", screenpipe=None)
+        return {"what": "他复查去的诊所", "kind": "机构", "verdict": "隐私"}
+    lh.local.answers[JUDGE] = gone
+    lh.beat(DAY)
+    assert judged(env) == [] and words(lh).entries == [("人物", ["张三"])]
+
+
+def test_model_unavailable_passes_through():
+    class Down:
+        model = "fake"
+
+        def ask(self, *a, **k):
+            raise ModelUnavailable("连不上")
+    with pytest.raises(ModelUnavailable):
+        names.judge(Down(), "x", 1, [], [])

@@ -80,6 +80,9 @@
   下面出“改了”，同步里有 type 是 correction 的条目，secretary-cli unfix 编号 改回去）；「后天提醒我交水费」→
   「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“你把“交水费”从 09:00 改到 10:00，
   说“9 点在开会”。以后都这样吗：没说几点的提醒都定在早上 10 点”→ secretary-cli learn 编号 yes|no|edit 一句 → 之后「明天提醒我…」定在 10:00（按你的习惯）。
+  哪些名字是隐私（docs/秘书后台.md「哪些名字是隐私」）：说一句“蓝湖诊所几点开门，白鹭呢，Raycast 呢”→ beat：白鹭当隐私、
+  Raycast 公开、蓝湖诊所拿不准（看临时目录里的词典，“它替你定的”里各一条）→ 再说一句带“蓝湖诊所”的：答完在同一个对话里
+  问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ beat 归类。
   「不是这个意思」撤销这个对话里最新记下的一条。只说哪天（「明天」「后天」）的入口补 9 点。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。
@@ -123,7 +126,8 @@ DICTIONARY = """# 词典（联调用，全是编的）
 
 - 青石科技
 """
-NAMES = [("林晓雨", "人物"), ("Lin Xiaoyu", "人物"), ("周明", "人物"), ("青石科技", "公司"), ("杭州", "地点")]
+NAMES = [("林晓雨", "人物"), ("Lin Xiaoyu", "人物"), ("周明", "人物"), ("青石科技", "公司"), ("杭州", "地点"),
+         ("蓝湖诊所", "机构"), ("白鹭", "项目"), ("Raycast", "其他")]           # 后三个不在词典里：给“哪些名字是隐私”用
 
 
 def embed_settings() -> dict[str, str]:
@@ -291,6 +295,15 @@ class Local(BaseHTTPRequestHandler):
             ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}
         elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
             ans = {"names": []}
+        elif "一个名字是不是他的隐私" in prompt:                       # 判断名字（secretary/names.py）
+            name = re.search(r"「(.+?)」", prompt).group(1)
+            kind, verdict = {"白鹭": ("项目", "隐私"), "Raycast": ("软件", "公开")}.get(name, ("机构", "拿不准"))
+            ans = {"what": "编的理由", "kind": kind, "verdict": verdict}
+        elif "你来挑错：从它能不能看出跟他有关系" in prompt:             # 判成公开的再看一遍
+            ans = {"what": "大家都用的", "open": True, "tied": False}
+        elif "他自己写了一句它是什么" in prompt:                        # 照他写的一句归类
+            line = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"kind": "项目", "verdict": "公开" if re.search(r"开源|谁都", line) else "隐私"}
         elif "亲手写进自己的" in prompt:                              # 填 values（memory.py）：都说没有要换的；习惯认 rule
             body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"lines": [{"id": x.split("：", 1)[0], "values": []} | ({"rule": fill_rule(x)} if "- rule：" in prompt else {})

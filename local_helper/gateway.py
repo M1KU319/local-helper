@@ -35,6 +35,7 @@ import json
 import re
 import secrets
 import time
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Generator, Iterator
@@ -52,8 +53,8 @@ from .projections.describe import DESCRIPTION
 from .projections.gateway_codes import DEVICE, SOURCE, TURN
 from .projections.screen import SEGMENT
 from .projections.voice import MEMO, TRANSCRIPT
-from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NOT_CITIES, OTHER, PUBLIC_KEYS, Codebook, Dictionary, Pseudonymizer, Restorer,
-                        codes_in, key, normalize)
+from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, WHOLE, Codebook, Dictionary, Pseudonymizer, Restorer, codes_in,
+                        key, normalize, plain_name)
 from .secretary import memory
 from .vision import BadAnswer, ModelUnavailable
 
@@ -255,19 +256,35 @@ def known_codes(conn: Connection) -> list[tuple[str, str]]:
         "SELECT DISTINCT category, value FROM gateway_codes WHERE category = ANY(%s)", (list(GLOBAL),))]
 
 
-def candidates(conn: Connection, dictionary: Dictionary, least: int) -> tuple[list[tuple[str, int]], list[str]]:
-    """词典的候选：屏幕片段描述里的 entities，按出现次数，至少 least 次；词典里已有的（「待确认」除外）不要。不调模型。
-    返回（进「待确认」的（写法，次数），进「不换」的写法：命中内置的常见软件、网站、公司名单的）。城市两边都不进：
-    本来就不换，和城市同名的人进了「不换」就再也换不掉。"""
-    known = {key(v) for _, values in dictionary.entries for v in values} | {key(v) for v in dictionary.keep}
-    counts: dict[str, dict[str, int]] = {}
-    for r in conn.execute("SELECT e, count(*) AS n FROM screen_descriptions, unnest(entities) e GROUP BY e"):
-        v = r["e"].replace("|", "/").strip()
-        if v and key(v) and key(v) not in known:
-            counts.setdefault(key(v), {})[v] = r["n"]
-    items = [(min(spell, key=lambda v: (-spell[v], v)), sum(spell.values())) for spell in counts.values()]   # 写法取最常见的
-    items = sorted((x for x in items if x[1] >= least), key=lambda x: (-x[1], x[0]))
-    return [x for x in items if key(x[0]) not in PUBLIC_KEYS], [v for v, _ in items if key(v) in NOT_CITIES]
+def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict]:
+    """等着判断是不是隐私的名字（secretary/names.py）：[{name, count, days}]，见得多的在前。不调模型。
+    从三处来：屏幕片段描述里的 entities，见过 2 次以上的（只见过一次的多是看错的字）；每一轮问答里本地模型列的（挑资料时、发出前
+    再看一遍时），1 次就算；词典「待确认」里程序以前写的（（N 次））。词典里已经有的、他亲手写进「待确认」的、人人都知道的、
+    号码一类的（plain_name）不要。count：在几段屏幕描述、几轮问答里见过；days：哪几天（zone 的日期）。"""
+    counted = {key(v): v for v in dictionary.counted}
+    known = {key(v) for v in [*(x for _, vs in dictionary.entries for x in vs), *dictionary.keep, *dictionary.pending]} - set(counted)
+    spell: dict[str, Counter] = defaultdict(Counter)
+    days: dict[str, set[str]] = defaultdict(set)
+    listed: set[str] = set(counted)
+
+    def saw(v: str, day, n: int) -> None:
+        v = re.sub(r"[|｜]", "/", v).strip()
+        spell[key(v)][v] += n
+        days[key(v)].add(day.isoformat())
+
+    for r in conn.execute("SELECT e, (t_start AT TIME ZONE %s)::date AS day, count(*) AS n FROM screen_descriptions,"
+                          " unnest(entities) e GROUP BY 1, 2", (zone,)):
+        saw(r["e"], r["day"], r["n"])
+    for r in conn.execute("SELECT DISTINCT ON (r.ext_id) (r.t_event AT TIME ZONE %s)::date AS day, r.payload->'entities' AS e,"
+                          " r.payload->'scan'->'listed' AS s FROM records r WHERE r.source_id = %s AND r.kind = %s"
+                          " AND r.device_id = %s AND r.erased_by IS NULL ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC",
+                          (zone, SOURCE, TURN, DEVICE)):
+        for v in {key(x["text"]): x["text"] for x in [*(r["e"] or []), *(r["s"] or [])] if x["type"] not in NUMBERS}.values():
+            saw(v, r["day"], 1)
+            listed.add(key(v))
+    items = [{"name": counted.get(k) or min(c, key=lambda v: (-c[v], v)), "count": c.total(), "days": sorted(days[k])}   # 写法取最常见的
+             for k in spell.keys() | counted.keys() for c in [spell[k]] if k not in known and (k in listed or c.total() >= 2)]
+    return sorted((x for x in items if plain_name(x["name"])), key=lambda x: (-x["count"], x["name"]))
 
 
 # ───────────── 查资料 ─────────────
@@ -392,14 +409,21 @@ def check_prepare(ans: dict, facts: set[str] | None = None) -> dict:
 
 
 def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
-    """再看一遍的回答 {names: [{text, type}]}：列的得真在这段文字里（代号里的字不算）。返回（在的，不在的）。"""
+    """再看一遍的回答 {names: [{text, type}]}：列的得真在这段文字里（代号里的字不算；地址、地点、号码里可以夹着代号，光是代号的不算）。
+    返回（在的，不在的）。"""
     n = ans.get("names")
     if not (isinstance(n, list) and all(isinstance(x, dict) and isinstance(x.get("text"), str) and isinstance(x.get("type"), str)
                                         for x in n)):
         raise BadAnswer(f"再看一遍的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
     bare = key(CODE_RE.sub("\0", text))
     items = [{"text": x["text"].strip(), "type": x["type"].strip()} for x in n if key(x["text"])]
-    keep = [x for x in items if key(x["text"]) in bare]
+    flat = normalize(text)
+
+    def there(x: dict) -> bool:
+        if not CODE_RE.search(x["text"]):
+            return key(x["text"]) in bare
+        return x["type"] in WHOLE and bool(key(CODE_RE.sub("", x["text"]))) and normalize(x["text"]) in flat
+    keep = [x for x in items if there(x)]
     return keep, [x for x in items if x not in keep]
 
 

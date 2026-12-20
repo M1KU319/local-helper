@@ -358,7 +358,8 @@ _TURN_NO = "CASE WHEN split_part(r.ext_id, '/', 2) ~ '^[0-9]+$' THEN split_part(
 
 def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
     """这个对话从第 first 轮起的每一轮：秘书网关的那一轮、你发的那句、那一轮建的提醒和它们的跟进、主动消息、留底、推送，
-    这几轮和这些提醒的决定记录、更正记录（在这几轮里说的改动也算）。第 1 轮也在内：整个对话（标题就是第一句话）。"""
+    这几轮和这些提醒的决定记录、更正记录（在这几轮里说的改动也算）、问过的名字（secretary/names.py，问的那条消息见
+    _followers）。第 1 轮也在内：整个对话（标题就是第一句话）。"""
     if first <= 1:
         return _secretary_conversation(cur, conversation)
     ids = _ids(cur.execute(
@@ -369,7 +370,7 @@ def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
         "     AND (r.payload->'where'->>'turn')::int >= %s)"
         " OR (r.source_id = %s AND r.kind = ANY(%s) AND split_part(r.ext_id, '/', 1) = %s"
         f"     AND {_TURN_NO} >= %s))",
-        (GW_SOURCE, TURN, conversation, first, CHAT_SOURCE, [CHAT_MESSAGE, REMINDER, DECISION, CORRECTION], conversation,
+        (GW_SOURCE, TURN, conversation, first, CHAT_SOURCE, [CHAT_MESSAGE, REMINDER, DECISION, CORRECTION, LEARN], conversation,
          first, CHAT_SOURCE, CORRECTION, conversation, first,
          CHAT_SOURCE, [AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT], conversation, first)))
     reminders = [i[2] for i in ids if i[1] == REMINDER]
@@ -420,15 +421,20 @@ def _memo_derived(cur: Cursor, seqs: list[int]) -> set:
 
 def _followers(cur: Cursor, ids: set) -> set:
     """跟着删的（按身份）：挂在要删的决定上的更正记录；要删的更正记录、记忆引出的“以后都这样吗”（chat.learn、看它的
-    留底 audit.learn、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。"""
+    留底 audit.learn、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
+    问一个名字是不是隐私的（names.py，也是 chat.learn）：自己要删的、判断它的那条决定要删的，连同问的消息、你答了以后写的决定。"""
     picked = lambda kind: [i[2] for i in ids if i[0] == CHAT_SOURCE and i[1] == kind]   # noqa: E731
     out = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                            " AND kind = %s AND payload->>'decision_id' = ANY(%s)", (CHAT_SOURCE, CORRECTION, picked(DECISION))))
     fixes = picked(CORRECTION) + [i[2] for i in out]
     learns = cur.execute("SELECT DISTINCT ext_id, payload->>'message_id' AS m FROM records WHERE erased_by IS NULL"
-                         " AND source_id = %s AND kind = %s AND (payload->>'correction_id' = ANY(%s) OR payload->>'habit_id' = ANY(%s))",
-                         (CHAT_SOURCE, LEARN, fixes, picked(FACT) + picked(HABIT))).fetchall()
+                         " AND source_id = %s AND kind = %s AND (payload->>'correction_id' = ANY(%s) OR payload->>'habit_id' = ANY(%s)"
+                         " OR ext_id = ANY(%s) OR payload->>'decision_id' = ANY(%s))",
+                         (CHAT_SOURCE, LEARN, fixes, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
     said = [r["m"] for r in learns if r["m"]]
+    out |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
+                            " AND kind = %s AND payload->'detail'->>'learn_id' = ANY(%s)",
+                            (CHAT_SOURCE, DECISION, [r["ext_id"] for r in learns])))
     return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"
                                    " AND source_id = %s AND kind = %s AND ext_id = ANY(%s)", (CHAT_SOURCE, AUDIT_LEARN, fixes)))
             | {(CHAT_SOURCE, LEARN, r["ext_id"]) for r in learns} | {(CHAT_SOURCE, PROACTIVE, m) for m in said}
@@ -466,17 +472,31 @@ def _references(cur: Cursor, erased: list[dict]) -> tuple[list[tuple[str, int]],
     found = [e for r in rows for e in r["found"]]
     if not found or not erased:
         return [], []
-    starts = {r["first"] for r in cur.execute(           # 片段还没重切：片段表里含被删帧的那几段
-        "SELECT frame_seqs[1] AS first FROM screen_segments WHERE frame_seqs && %s::bigint[]",
-        ([r["seq"] for r in erased if r["kind"] == FRAME],))}
-    hit = _hit(cur, found, erased, starts)
+    hit = _hit(cur, found, erased, _starts(cur, erased))
     hits = [r for r in rows if any(hit(e) for e in r["found"])]
     return ([(r["ext_id"].rsplit("/", 1)[0], int(r["ext_id"].rsplit("/", 1)[1])) for r in hits if r["kind"] == TURN],
             [r["ext_id"] for r in hits if r["kind"] == AUDIT_CHECK])
 
 
+def _names_from(cur: Cursor, erased: list[dict]) -> set:
+    """判断一个名字是不是隐私时看过被删内容的决定记录（secretary/names.py，detail.found；判据见 _hit）：里面有照原文写的理由。"""
+    rows = cur.execute("SELECT ext_id, payload->'detail'->'found' AS found FROM records WHERE erased_by IS NULL AND source_id = %s"
+                       " AND kind = %s AND payload->>'point' = 'name' AND jsonb_array_length(payload->'detail'->'found') > 0",
+                       (CHAT_SOURCE, DECISION)).fetchall()
+    if not rows or not erased:
+        return set()
+    hit = _hit(cur, [e for r in rows for e in r["found"]], erased, _starts(cur, erased))
+    return {(CHAT_SOURCE, DECISION, r["ext_id"]) for r in rows if any(hit(e) for e in r["found"])}
+
+
+def _starts(cur: Cursor, erased: list[dict]) -> set[int]:
+    """含被删帧的那几个片段的第一帧（片段表还没重切）。"""
+    return {r["first"] for r in cur.execute("SELECT frame_seqs[1] AS first FROM screen_segments WHERE frame_seqs && %s::bigint[]",
+                                            ([r["seq"] for r in erased if r["kind"] == FRAME],))}
+
+
 def _hit(cur: Connection | Cursor, found: list[dict], erased: list[dict], starts: set[int]) -> Callable[[dict], bool]:
-    """引用判据（删除时找引用过的问答 _references、写问答和看清单之前查 touches_erased，共用这一份）：
+    """引用判据（删除时找引用过的问答 _references、判断过的名字 _names_from、写问答和看清单之前查 touches_erased，共用这一份）：
     found 里的一项（{kind, seq, t}）用到了被删的内容——
       · 用到的记录被删了；
       · 用到的屏幕片段、看图描述是含被删帧的那几段之一（starts：这几段的第一帧，按删除时重切以前的片段表）；
@@ -507,14 +527,15 @@ def ledger_top(conn: Connection | Cursor) -> int:
     return conn.execute("SELECT coalesce(max(seq), 0) AS n FROM records").fetchone()["n"]
 
 
-def touches_erased(conn: Connection | Cursor, found: list[dict] | None, since: int) -> bool:
+def touches_erased(conn: Connection | Cursor, found: list[dict] | None, since: int, *, always: bool = False) -> bool:
     """写一轮问答、一次看清单的留底（或它要发的消息）之前，调用方拿着收件的锁查：它用到的资料（found）有没有被 since 以后
     带 --turns 的删除删掉（判据 _hit，和删除时找引用过的问答一样）。删除那一刻这一轮还没写进总账，删除命令找不到它，
-    只能写的时候自己认。不带 --turns 的删除不算（不加不动：正在跑的照写）。"""
+    只能写的时候自己认。不带 --turns 的删除不算（不加不动：正在跑的照写）；always：
+    不管带不带都算（判断名字的决定记录，删原文时总是跟着删）。"""
     if not found:
         return False
     erases = conn.execute("SELECT seq, payload->'segment_starts' AS starts FROM records WHERE source_id = %s AND kind = %s"
-                          " AND seq > %s AND (payload->'scope'->>'turns')::boolean", (SOURCE, ERASE, since)).fetchall()
+                          " AND seq > %s AND (%s OR (payload->'scope'->>'turns')::boolean)", (SOURCE, ERASE, since, always)).fetchall()
     if not erases:
         return False
     erased = conn.execute("SELECT seq, source_id, kind, t_event FROM records WHERE erased_by = ANY(%s)",
@@ -651,6 +672,9 @@ def plan(conn: Connection, s: Scope, store: BlobStore | None = None) -> Plan:
         ids = _memo_derived(cur, memos)
         p.identity = p.identity | ids
         p.rows = sorted({r["seq"]: r for r in p.rows + _rows(cur, ids)}.values(), key=lambda r: r["seq"])
+    if s.seq is None and (names := _names_from(cur, p.rows) - p.identity):    # 看着这些原文判断过的名字：不用 --turns
+        p.identity = p.identity | names
+        p.rows = _merge(p.rows, _rows(cur, names))
     if more := _followers(cur, p.identity) - p.identity:
         p.identity = p.identity | more
         p.rows = _merge(p.rows, _rows(cur, more))

@@ -94,7 +94,6 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 | `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
 | `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
 | `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
-| `local-helper dict-candidates` | 从屏幕描述里攒词典的候选：常见软件、网站、公司进 `docs/词典.md` 的「不换」，别的进「待确认」 |
 | `local-helper secretary pair` | 秘书 App 配对：二维码和给 Mac 版粘贴的一行（15 分钟、一次性） |
 | `local-helper secretary devices` / `revoke dev_…` | 秘书 App 的设备列表 / 吊销一台 |
 | `local-helper secretary reset-keys` | 入口的钥匙全换（所有设备重新配对） |

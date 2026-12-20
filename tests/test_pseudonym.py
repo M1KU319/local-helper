@@ -7,8 +7,8 @@ import re
 import pytest
 
 from local_helper.gateway import COPY_CHARS, copied
-from local_helper.pseudonym import (CODE_RE, SECRET, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer, codes_in, fold,
-                                    is_random, key, normalize, pinyin_forms, write_candidates)
+from local_helper.pseudonym import (CODE_RE, KEEP, PENDING, SECRET, TEMPLATE, Codebook, Dictionary, DictionaryError, Pseudonymizer,
+                                    Restorer, codes_in, fold, is_random, key, normalize, pinyin_forms, place, plain_name)
 
 D = Dictionary([("你", ["李明", "limingzhou"]), ("人物", ["张三", "小张"]), ("公司", ["盈科资本"]),
                 ("家人", ["李小红"]), ("人物", ["欧阳娜娜"]), ("人物", ["张乐"]), ("电话", ["07700 900123"])],
@@ -606,24 +606,119 @@ def test_restore_only_codes_that_were_sent():
 # ───────────── 词典 ─────────────
 
 def test_dictionary_file(tmp_path):
+    """程序往词典里记名字（place）：别的节里有的一律不动（用户写的、挪过的），「待确认」里的整行连别名挪走。"""
     path = tmp_path / "词典.md"
-    write_candidates(path, [("张三", 12), ("Acme", 3)], ["GitHub"])           # 没有文件：照模板新建
+    path.write_text(TEMPLATE)
+    assert place(path, "张三", "人物") and place(path, "Acme", PENDING, count=3) and place(path, "Raycast", KEEP)
+    assert place(path, "蓝湖|诊所", "机构")                      # 写法里的「|」换成「/」；没有这一节就在最后新建
     text = path.read_text()
-    assert text.startswith("# 词典\n") and "## 不换\n\n- GitHub\n" in text
-    assert text.endswith("## 待确认\n\n- 张三（12 次）\n- Acme（3 次）\n")
+    assert "## 人物\n\n- 张三\n\n## 公司\n" in text and "## 不换\n\n- Raycast\n" in text
+    assert text.endswith("## 待确认\n\n- Acme（3 次）\n\n## 机构\n\n- 蓝湖/诊所\n")
     d = Dictionary.load(path)
-    assert (d.entries, d.keep, d.pending) == ([], ["GitHub"], ["张三", "Acme"])
-    # 用户把张三那一行剪到「人物」下，加上别名；又自己加了一节，用了 * 和编号列表
-    text = text.replace("- 张三（12 次）\n", "").replace("## 人物\n", "## 人物\n\n* 张三（12 次） | 小张 ｜ Zhang San\n")
-    path.write_text(text + "\n## 家人\n\n1. 李四\n")
+    assert (d.entries, d.keep, d.pending, d.counted) == (
+        [("人物", ["张三"]), ("机构", ["蓝湖/诊所"])], ["Raycast"], ["Acme"], ["Acme"])
+    # 用户把张三挪到自己加的一节、加上别名（用了 * 和编号列表）；在「待确认」里亲手加了一行、给 Acme 加了别名
+    path.write_text(text.replace("- 张三\n\n", "").replace("- Acme（3 次）\n", "- Acme（3 次） | Acme 公司\n* 蓝鲸计划\n")
+                    + "\n## 家人\n\n1. 张三（12 次） | 小张 ｜ Zhang San\n")
     d = Dictionary.load(path)
-    assert d.entries == [("人物", ["张三", "小张", "Zhang San"]), ("家人", ["李四"])] and d.pending == ["Acme"]
-    # 再攒一次：「待确认」整节重写，「不换」只添新的，别的节原样不动
-    write_candidates(path, [("Acme", 5)], ["Slack"])
+    assert d.entries[-1] == ("家人", ["张三", "小张", "Zhang San"])
+    assert d.pending == ["Acme", "Acme 公司", "蓝鲸计划"] and d.counted == ["Acme", "Acme 公司"]      # 亲手加的没有（N 次）
+    before = path.read_text()
+    assert not place(path, "zhang san", KEEP) and not place(path, "Raycast", "公司") and path.read_text() == before
+    assert place(path, "ACME", PENDING, count=9) and path.read_text() == before       # 已经在那一节：不动
+    assert place(path, "Acme", "公司") and place(path, "Raycast", "公司", movable=(KEEP,))
     again = path.read_text()
-    assert "* 张三（12 次） | 小张 ｜ Zhang San\n" in again and "## 家人\n\n1. 李四\n" in again
-    assert "## 不换\n\n- GitHub\n- Slack\n" in again and "## 待确认\n\n- Acme（5 次）\n" in again
-    assert Dictionary.load(path).keep == ["GitHub", "Slack"]
+    assert "## 公司\n\n- Acme | Acme 公司\n- Raycast\n" in again and "## 待确认\n\n* 蓝鲸计划\n" in again
+    assert place(path, "蓝鲸计划", None) and Dictionary.load(path).pending == []      # None：只拿掉
+    assert Dictionary.load(path).keep == []
+
+
+def test_plain_name():
+    """词典候选里什么算名字：号码、网址、地址、日期、金额这些正则认得出来的不算，人人都知道的不算。"""
+    for v in ("青石科技", "Raycast", "张薇薇", "local-helper", "zhou_hang88", "蓝湖诊所"):
+        assert plain_name(v), v
+    for v in ("13812345678", "2026-12-08", "¥35.00", "三年级 2 班", "某某的iPhone", "a@b.example", "192.168.1.1", "张", "90%",
+              "GitHub", "曼彻斯特", "浙江省杭州市", "[x] 买菜", "两行\n的字", "Mrs <人物1>"):
+        assert not plain_name(v), v
+
+
+@pytest.mark.parametrize("text, entity, out", [
+    ("寄到 Unit 5, Westinghouse Road, M17 1PG，别寄错", ("地址", "Unit 5, Westinghouse Road, M17 1PG"), "寄到 <地址1>,别寄错"),
+    ("送到 Oakfield House, 12 Birch Lane, Sale M33 4QT", ("地址", "Oakfield House, 12 Birch Lane, Sale M33 4QT"), "送到 <地址1>"),
+    ("在滨江区江南大道1288号B座7层", ("地点", "滨江区江南大道 1288 号 B 座 7 层"), "在<地点1>"),       # 列的和原文差几个空格
+    ("在文三路90号东部软件园科技大厦A座", ("地址", "文三路90号东部软件园科技大厦A座"), "在<地址1>"),
+    ("会员号 88-0161 445 2093-7", ("号码", "88-0161 445 2093-7"), "会员号 <号码1>"),
+    ("保单 PL 13757681234 Z", ("单号", "PL 13757681234 Z"), "保单 <单号1>"),
+    ("案件号 2026/0417/M20 2RN", ("单号", "2026/0417/M20 2RN"), "案件号 <单号1>"),
+    ("IBAN GB82 WEST 1234 5698 7654 32 00", ("号码", "GB82 WEST 1234 5698 7654 32 00"), "IBAN <号码1>"),
+    # 只和规则认的搭着边：并成一段，两头都不露
+    ("在滨江区江南大道1288号B座7层", ("地址", "江南大道1288号B座7层"), "在<地址1>"),
+    # 规则自己能整个换掉的：照规则的类别，前后不变
+    ("手机 13757681234，卡 6222 0212 3456 7890 128", ("号码", "13757681234"), "手机 <电话1>,卡 <银行卡1>"),
+    ("文三路88号3单元502室，文三路口", ("地点", "文三路"), "<地址1>,<地点1>口"),                        # 列的是半截：整段归规则
+    ("尾号 0128、sort code 04-00-75", ("号码", "sort code 04-00-75"), "尾号 <尾号1>、sort code <银行账户1>"),   # 前面的字是说明，留着
+    ("尾号 0128 那张", ("号码", "尾号 0128"), "尾号 <尾号1> 那张"),
+    # 人名、公司、项目、设备名的先后不动
+    ("给 小满的iPad 充电", ("设备", "满的iPad"), "给 <设备1> 充电"),
+])
+def test_listed_addresses_and_numbers_go_first_as_a_whole(text, entity, out):
+    """本地模型整段列出来的地址、地点、号码：规则会把它切开的，先整段换成一个代号，不留半截在外面；换得回原文。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [entity])
+    got = p.apply(text)
+    assert got == out and p.final_check(got) == out and p.caught == []
+    assert CODE_RE.sub(lambda m: p.book.value(m.group()), got).replace(" ", "") == normalize(text).replace(" ", "")
+
+
+def test_secrets_still_go_before_listed_numbers():
+    """密钥、密码最先删：模型把它列成号码（地址里带着密码）也不编代号。"""
+    key_ = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [("号码", key_), ("号码", "Zx9Kq2Lm7Pw4Rt8Vb3Nc6Yh1Jd5Gf0Sa"),
+                                                    ("地址", "https://li:Pa55word@files.example.cn/a")])
+    out = p.apply(f"key {key_} 和 Zx9Kq2Lm7Pw4Rt8Vb3Nc6Yh1Jd5Gf0Sa，https://li:Pa55word@files.example.cn/a")
+    assert out.startswith(f"key {SECRET} 和 {SECRET},<网址1>") and "Pa55word" not in str(p.book.codes)
+    # 在一段日期、金额里面的不动
+    assert Pseudonymizer(Codebook(), Dictionary(), 1, [("号码", "1200")]).apply("付了 ¥1200.50，桌号 1200") == "付了 ¥1200.50,桌号 <号码1>"
+    # 「不换」「你」和词典里的照旧：地址写在词典「你」那一节的照样编号
+    d = Dictionary([("你", ["江南大道1288号B座7层"])], keep=["滨江大厦B座"])
+    p = Pseudonymizer(Codebook(), d, 1, [("地址", "江南大道1288号B座7层"), ("地点", "滨江大厦B座")])
+    assert p.apply("在江南大道1288号B座7层，不在滨江大厦B座") == "在<地址1>,不在滨江大厦B座"
+
+
+@pytest.mark.parametrize("text, item, out", [
+    ("寄到 Oakfield House, 12 Birch Lane 就行", ("地址", "Oakfield House, <地址1>"), "寄到 <地址2> 就行"),   # 夹着代号：整段换成一个
+    ("在文三路90号东部软件园A座", ("地址", "<地址1>东部软件园A座"), "在<地址2>"),
+    ("保单 PL 13757681234 Z", ("单号", "PL <电话1> Z"), "保单 <单号1>"),
+    ("在杭州市文三路90号", ("地址", "杭州市<地址1>"), "在杭州市<地址1>"),                                  # 露着的只是城市：不动
+    ("尾号 0128 的卡", ("号码", "尾号 <尾号1>"), "尾号 <尾号1> 的卡"),                                    # 露着的只是说明：不动
+    ("保单 PL 13757681234 Z", ("号码", "<电话1>"), "保单 PL <电话1> Z"),
+    ("NI 号 JT 48 21 93 C 要带上", ("证件", "NI 号 <证件1>"), "NI 号 <证件1> 要带上"),
+    ("柜号 MSKU 7738291", ("单号", "MSKU <号码1>"), "柜号 <单号1>"),
+    ("周五找 Mrs Grace", ("人物", "Mrs Grace"), "周五找 <人物1>"),
+])
+def test_second_look_replaces_whole_addresses_with_codes_inside(text, item, out):
+    """再看一遍列的地址、地点、号码：里面夹着已经换好的代号的，连代号整段换成一个新代号，换得回原文。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    got = p.scan(p.final_check(p.apply(text)), [item])
+    assert got == out and len(p.scanned) == (0 if out == p.apply(text) else 1)
+    assert CODE_RE.sub(lambda m: p.book.value(m.group()), got) == normalize(text)
+
+
+def test_listed_place_inside_a_longer_name_goes_with_the_name():
+    """列的地点是一个更长的公司名的一部分：照旧长的先（整个公司名换掉，不只换掉里面的地名）。"""
+    items = [("地点", "Burton Road"), ("公司", "Burton Road Dental 12 号楼店")]
+    assert Pseudonymizer(Codebook(), Dictionary(), 1, items).apply("约了 Burton Road Dental 12 号楼店") == "约了 <公司1>"
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.scan("Kwik Fit Didsbury 的发票", [("地点", "Didsbury"), ("公司", "Kwik Fit Didsbury")]) == "<公司1> 的发票"
+
+
+def test_kept_word_inside_a_private_name():
+    """「不换」里的词是一个更长的名字、门牌、区县的一部分：长的照换，不许只露半截（程序会自己往「不换」里写，第 17 轮）。"""
+    d = Dictionary([("机构", ["阳光诊所"])], keep=["阳光", "西湖", "Victoria"], pending=["阳光计划"])
+    p = Pseudonymizer(Codebook(), d, 1, [("人物", "阳光宇")], seen=["Victoria 读书会"])
+    out = p.apply("周五去阳光诊所，阳光宇也去，阳光很好；西湖区文三路 90 号，西湖边，阳光计划，Victoria 读书会，Victoria 站")
+    assert out == ("周五去<机构1>,<人物1>也去,阳光很好;<地址1>,西湖边,<其他1>,Victoria 读书会,Victoria 站")
+    assert p.final_check(out).endswith("<其他1>,<其他2>,Victoria 站")
+    assert [c["code"] for c in p.book.codes] == ["<地址1>", "<机构1>", "<人物1>", "<其他1>", "<其他2>"]   # 没有多编的号
 
 
 @pytest.mark.parametrize("text, line", [

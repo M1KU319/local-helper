@@ -19,6 +19,7 @@
   corrections.py  你改了它定的东西：更正记录（chat.correction），挂到那条决定上；“改了”的撤销
   correct.py  一轮里认你是不是在改它定的（“刚才那个提醒不用了”）：定查什么判断，另问一次，照着改
   learn.py    改过以后问一句“以后都这样吗”；每周一的那个数
+  names.py    哪些名字是你的隐私：心跳里判断、记进词典，拿不准的在对话里问一句
 
 这里只放几个常量，别处（投影器 projections/chat.py）引用它不会带进别的模块。
 """
@@ -30,7 +31,7 @@ CONVERSATION, MESSAGE, PROACTIVE, REMINDER, PUSH_SENT = (
 DECISION = "chat.decision"
 # 记住的事（memory.py）：同步给 App（只同步在对话里说过的那些）；字段名避开检索收的那些（text、summary、name……）
 FACT, HABIT = "chat.fact", "chat.habit"
-# 你改了它定的东西（corrections.py）、问你“以后都这样吗”（learn.py）：在对话里改的、问你的同步给 App；字段名同上避开
+# 你改了它定的东西（corrections.py）、问你“以后都这样吗”（learn.py；point 是 name 的是问一个名字是不是隐私，names.py）：在对话里改的、问你的同步给 App；字段名同上避开
 CORRECTION, LEARN = "chat.correction", "chat.learn"
 # 主动这部分的留底（模型做出、会让你看到东西的决定）：不进同步；字段名避开检索投影器收的那些（text、summary、title……）
 AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT, AUDIT_MEMO, AUDIT_REMEMBER = (

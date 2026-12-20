@@ -18,7 +18,7 @@ from local_helper import auth, erase, gateway, ingest
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
-from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, candidates
+from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, candidates, check_scan
 from local_helper.projections import request_replay
 from local_helper.pseudonym import SECRET, Dictionary, key
 from local_helper.vision import Vision
@@ -626,17 +626,49 @@ def test_heard_names_in_an_hour_summary(env, tmp_path):
     assert [c["value"] for c in t["codes"]] == ["杭一舟"]
 
 
-def test_candidates_come_from_description_entities(env):
-    for i, ents in enumerate([["张三", "Claude", "CA938"], ["张三", "claude"], ["张三", "李四"], ["CA938"], ["GitHub"],
-                              ["github", "朝阳"], ["朝阳"]]):
+def test_second_look_keeps_addresses_with_codes_inside():
+    """再看一遍列的地址、地点、号码里夹着代号的留下（整段换，pseudonym.scan）；光是代号的、别的类别夹着代号的、不在文字里的丢掉。"""
+    text = "寄到 Oakfield House, <地址1>，找 Mrs <人物1>，单号 <单号1>"
+    names = [("地址", "Oakfield House, <地址1>"), ("单号", "<单号1>"), ("人物", "Mrs <人物1>"), ("地址", "Flat 9, <地址1>"), ("人物", "Mrs")]
+    keep, drop = check_scan({"names": [{"text": t, "type": k} for k, t in names]}, text)
+    assert [x["text"] for x in keep] == ["Oakfield House, <地址1>", "Mrs"] and len(drop) == 3
+
+
+def test_candidates_come_from_descriptions_and_turns(env, tmp_path):
+    """等着判断的名字：屏幕描述里认出过 2 次以上的、问答里本地模型列过的（挑资料时、再看一遍时，1 次就算）、「待确认」里程序
+    写的；号码、人人都知道的、词典里有的、他亲手写进「待确认」的不要。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["和周航在蓝湖诊所见面，电话 13812345678"], "question": "几点见周航？",
+                     "entities": [{"text": "周航", "type": "人物"}, {"text": "13812345678", "type": "电话"},
+                                  {"text": "朝阳", "type": "人物"}, {"text": "学号 3301", "type": "证件"}]}
+    local.scan = {"names": [{"text": "蓝湖诊所", "type": "机构"}]}
+    cloud.answers += [["好"], ["好"]]
+    headers = chat(env)
+    conv = ask(env, headers, "几点见周航？")[-1]["conversation"]
+    local.scan = {"names": []}
+    ask(env, headers, "几点见周航？", conv)
+    for i, (day, ents) in enumerate([(8, ["张三", "Claude", "青石科技"]), (9, ["张三", "claude"]), (9, ["张三", "李四"]),
+                                     (9, ["青石科技", "2026-12-09"]), (9, ["GitHub", "2026-12-09"]), (10, ["朝阳", "白鹭"]),
+                                     (10, ["朝阳"]), (10, ["周航"])]):
         with env.pool.connection() as conn:
             conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, entities, model,"
-                         " prompt, image_width, image_seqs, took_ms) VALUES ('mac:screen', %s, '{1}', now(), now(), %s,"
-                         " 'm', 'p', 1920, '{}', 0)", (f"s{i}", ents))
+                         " prompt, image_width, image_seqs, took_ms) VALUES ('mac:screen', %s, '{1}', %s, now(), %s,"
+                         " 'm', 'p', 1920, '{}', 0)", (f"s{i}", f"2026-12-{day:02d}T12:00:00Z", ents))
+    d = Dictionary([("人物", ["李四"])], keep=["白鹭"], pending=["王五", "蓝鲸计划"], counted=["王五"])
     with env.pool.connection() as conn:
-        pending, keep = candidates(conn, Dictionary([("人物", ["李四"])], keep=["Claude"]), 2)
-    assert pending == [("张三", 3), ("CA938", 2)]          # 大小写不同算一个；词典里有的、不到 2 次的不要
-    assert keep == ["GitHub"]                             # 常见软件、网站：进「不换」；城市不进：也可能是人名
+        got = candidates(conn, d, "Europe/London")
+    today = t_today()
+    assert got == [{"name": "周航", "count": 3, "days": sorted({"2026-12-10", today})},
+                   {"name": "张三", "count": 3, "days": ["2026-12-08", "2026-12-09"]},
+                   {"name": "青石科技", "count": 2, "days": ["2026-12-08", "2026-12-09"]},
+                   {"name": "蓝湖诊所", "count": 1, "days": [today]},
+                   {"name": "王五", "count": 0, "days": []}]
+
+
+def t_today() -> str:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Europe/London")).date().isoformat()
 
 
 def test_turn_in_flight_whose_earlier_turn_is_erased_with_turns(env, tmp_path):

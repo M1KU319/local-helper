@@ -77,10 +77,11 @@ def check(ans: dict) -> str | None:
 
 
 def heads(conn, where: str = "", args: tuple = ()) -> list[dict]:
+    """每一次“以后都这样吗”的当前版本（问名字是不是隐私的也是 chat.learn，归 names.py，不在这里）。"""
     return conn.execute(
         "SELECT DISTINCT ON (r.ext_id) r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE r.source_id = %s"
-        f" AND r.kind = %s AND r.device_id = %s AND r.erased_by IS NULL{where}"
-        " ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC", (SOURCE, LEARN, SERVER, *args)).fetchall()
+        f" AND r.kind = %s AND r.device_id = %s AND r.erased_by IS NULL AND r.payload->>'point' IS DISTINCT FROM %s{where}"
+        " ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC", (SOURCE, LEARN, SERVER, decisions.NAME, *args)).fetchall()
 
 
 def _decision(conn, did: str | None) -> dict | None:

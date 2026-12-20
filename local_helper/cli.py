@@ -14,7 +14,6 @@
   local-helper preview [-c 对话] 问题       只看不发：走到发出前最后一查，打出将要发给云端的全文；不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
   local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
-  local-helper dict-candidates [--min 2]    从屏幕描述里攒词典的候选：常见软件、网站、公司进「不换」，别的进「待确认」
   local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条；只删图的规则（docs/删除.md）。默认只预演
 """
 
@@ -38,7 +37,6 @@ from .projections import Ctx, request_replay, run_all, watch
 from .projections.registry import REGISTRY
 from .projections.voice import VoiceWorker
 from .projections.worker import Worker
-from .pseudonym import Dictionary, write_candidates
 from .vision import make_vision
 
 STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端回答"}
@@ -122,8 +120,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--full", action="store_true", help="每一轮的全部字段（含外发全文、代号对照、给本地模型的资料）")
     sub.add_parser("secretary", help="秘书 App 的入口：local-helper secretary -h")
-    p = sub.add_parser("dict-candidates")
-    p.add_argument("--min", type=int, default=2, help="至少出现几次")
     p = sub.add_parser("erase", help="彻底删除、只删图（docs/删除.md）；不加 --execute 只预演")
     es = p.add_subparsers(dest="what", required=True)
     q = es.add_parser("range", help="删一段时间（可以再限定来源、App）")
@@ -215,13 +211,6 @@ def main(argv: list[str] | None = None) -> int:
             gw = gateway.Gateway(pool, ctx, None, s, "preview", preview=True)
             for m in gw.preview(args.conversation, " ".join(args.text)):
                 print(f"──── {m['role']} ────\n{m['content']}\n")
-        elif args.cmd == "dict-candidates":
-            path = Path(s.dictionary)
-            with pool.connection() as conn:
-                pending, keep = gateway.candidates(conn, Dictionary.load(path) if path.exists() else Dictionary(), args.min)
-            write_candidates(path, pending, keep)
-            print(f"写进 {path}：「待确认」{len(pending)} 条，「不换」新添 {len(keep)} 条"
-                  f"（至少出现 {args.min} 次，词典里已有的不算）")
         elif args.cmd == "erase":
             print(erase.cli(args, s, pool))
     finally:
