@@ -74,6 +74,7 @@ python -m pytest -q
 | `scripts/summary_eval.py` | 在真 Qwen 上量总结的提示词（例子是编的）；改了总结的提示词就跑一遍 |
 | `scripts/names_stats.py` | 在真数据上量按读音对名字的误认：读词典和屏幕文字，只打数字 |
 | `scripts/memory_eval.py` | 在真 Qwen 上量记忆、改动、学习那几步的提示词（话是编的）；改了提示词就跑一遍 |
+| `scripts/quote_eval.py` | 在真 Qwen 上查各个提示词遇到带引号、反斜杠、花括号、贴进来的代码时回答成不成 JSON（话是编的）；改了提示词就跑一遍 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
@@ -123,5 +124,5 @@ python -m pytest -q
 - 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。
 - 语音转文字的模型（Qwen3-ASR-0.6B int8 + Silero VAD，共 972 MB）在 `data/models/`，不进 git；sherpa-onnx 2.0.3 装在 `.venv` 里。装法和四个文件的摘要见 [docs/语音转文字.md](docs/语音转文字.md)。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
-- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。代理不按请求里的 JSON Schema 约束输出（2026-12-20 试了五种写法，见 docs/模型接口.md）：模型的回答都要程序自己查。
+- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。代理不按请求里的 JSON Schema 约束输出（2026-12-20 试了五种写法，见 docs/模型接口.md）：模型的回答都要程序自己查。模型对提示词的措辞很敏感（加一句话就可能翻转边界例子）：改提示词必须升版本号、重跑那几组评测。
 - 常驻任务连 Windows 那台走本机转发（2026-12-20 装上）：`.env` 里的地址是 `http://127.0.0.1:18080/v1`，launchd 在这个口听着，每个连接起一个系统自带的 `nc` 接到 Windows 那台的 8080（任务名 `local-helper.model-relay`）。原因：常驻的 Python 直连局域网要过系统的“本地网络”权限，这个权限开着也会断（装 App、编译秘书 App、某些网络变化会让系统重算放行规则并卡住，到下一次网络变化才恢复；12-09 四次共 171 分钟，12-19 一次 10 小时 40 分钟），系统程序 nc 不归它管。经过和退回的办法见 [docs/mac.md](docs/mac.md)。从终端里起的程序两个地址都连得上。只换代码不升建表时，用 `launchctl kickstart -k` 重启；用 `bootout` 停的，等它注销了再 `bootstrap`。
