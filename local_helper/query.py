@@ -67,7 +67,19 @@ def load_synonyms(conn: Connection) -> dict[str, list[str]]:
     return out
 
 
+# 可以切开的地方：标点、换行、空格。两边都是英文、数字的空格（「Burton Road」「7911 223344」）次一等，附近没有别的才切
+_BREAK = re.compile(r"[\n，。、；：！？…｜|（）「」『』“”《》【】!?()\[\]{}<>\"]|[,;.:](?![A-Za-z0-9\\/])|(?<![A-Za-z0-9.,])\s|\s(?![A-Za-z0-9+])")
+_SPACE = re.compile(r"\s")
+
+
+def _edge(body: str, at: int, step: int) -> int:
+    """从 at 往外（往左 step 是 -1，往右是 1）延到最近的能切开的地方，最多 20 字；没有就还切在 at。切断的名字、号码换代号时认不出来。"""
+    near = range(at, at + 21 * step, step)
+    return next((i for rx in (_BREAK, _SPACE) for i in near if not 0 < i < len(body) or rx.match(body, i - 1) or rx.match(body, i)), at)
+
+
 def _snippet(body: str, terms: list[str], width: int = 90) -> str:
+    """body 里第一个关键词前后的一段，大约 width * 2 个字。"""
     low = cjk.normalize(body)
     hit = -1
     for t in terms:
@@ -75,8 +87,9 @@ def _snippet(body: str, terms: list[str], width: int = 90) -> str:
         if i >= 0 and (hit < 0 or i < hit):
             hit = i
     start = max(0, (hit if hit >= 0 else 0) - width // 2)
-    s = " ".join(body[start : start + width * 2].split())
-    return ("…" if start > 0 else "") + s + ("…" if start + width * 2 < len(body) else "")
+    start, end = _edge(body, start, -1), _edge(body, start + width * 2, 1)
+    s = " ".join(body[start:end].split())
+    return ("…" if start > 0 else "") + s + ("…" if end < len(body) else "")
 
 
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,

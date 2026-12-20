@@ -899,11 +899,11 @@ ERRANDS = [
       ("Contacts", "Emergency contact", "First name", "[[P44|Wei]]", "guess", "没说填谁，按家人填的[[P11|张薇]]", False),
       ("Contacts", "Emergency contact", "Surname", "[[P44|Zhang]]", "guess", "没说填谁，按家人填的[[P11|张薇]]", False)]),
 ]
-ERRAND_QUESTIONS = {       # 说的是格子的名字：检索给一篇只截关键词前后约 180 字，说「签证」只截到开头
+ERRAND_QUESTIONS = {
     "e01": ["帮我妈填的那张表，「姓（拼音）」和「名（拼音）」各填的什么？", "「同行人 1」那一栏填的是谁？"],
     "e02": ["表上 Date of birth 和 National Insurance number 填的什么？", "Emergency contact 的 First name 和 Surname 怎么填的？"],
-    "e03": ["我妈那张表上「护照号码」「出生日期」「家庭住址」填的是什么？"],
-    "e04": ["表上 Previous landlord 填的谁，Property address 填的哪？"],
+    "e03": ["我妈那张表上「护照号码」「出生日期」「家庭住址」填的是什么？", "上次那张签证表都填了什么？"],
+    "e04": ["表上 Previous landlord 填的谁，Property address 填的哪？", "租房核查那张表都填了什么？"],
 }
 
 

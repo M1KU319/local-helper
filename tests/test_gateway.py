@@ -10,7 +10,7 @@ import time
 
 import httpx
 import pytest
-from conftest import VISION_MODEL, frame, note
+from conftest import VISION_MODEL, frame, ms, note
 from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
@@ -288,6 +288,24 @@ def test_screen_entities_are_listed_and_checked(env, tmp_path):
     assert cloud.bodies[0]["messages"][-1]["content"].endswith("- 12 月 8 日 13 点在 Figma 里和 <其他1> 讨论首页。")
     assert events[-1]["answer"] == "在 Kestrel 那里。"
     assert events[-1]["caught"] == [{"value": "Kestrel", "code": "<其他1>", "found": "Kestrel"}]
+
+
+def test_errands_as_material_come_whole(env):
+    """办过的事当资料：最相关的 3 件给整篇，再往后的给关键词前后一段。"""
+    def errand(n: int, times: int) -> list[dict]:
+        eid, t = f"2026-12-0{n}-100000", ms(f"2026-12-0{n}T10:00:00")
+        step = {"do": "fill", "state": "done", "url": "https://visa.example.com", "site": "visa.example.com", "title": "申请", "page": "申请人", "group": "基本信息",
+                "why": None, "new_site": None, "basis": "said", "source": "他说的", "cites": [{"t_ms": t, "pasted": False, "line": "照这个填"}], "exact": True}
+        return [{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": "填签证表。" * times, "typed": ""}},
+                *({"source": "mac:errand", "kind": "errand.step", "ext_id": f"{eid}/t{k}", "t_event_ms": t + k,
+                   "payload": {"errand": eid, **step, "on": f"第 {k} 格", "cell": f"c{k}", "value": f"值{n}-{k}"}} for k in range(1, 21))]
+    env.w.upload([r for n, times in ((1, 4), (2, 1), (3, 6), (4, 5)) for r in errand(n, times)])
+    env.project()
+    plan = {"keywords": ["签证表"], "from": None, "to": None}
+    with env.pool.connection() as conn:
+        lines = gateway.gather(conn, None, "签证表都填了什么", plan)[0].split("\n")
+    assert [f"值{n}-20" in line for n, line in enumerate(lines, 1)] == [True, False, True, True]
+    assert all("errand.doc｜办事 visa.example.com 申请：" in x for x in lines) and lines[1].endswith("…") and len(lines[1]) < 300 < 900 < len(lines[0])
 
 
 def test_scan_before_sending(env, tmp_path):

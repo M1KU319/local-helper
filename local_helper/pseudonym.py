@@ -781,6 +781,7 @@ class _Form:
     short: bool = False       # 很短的号码：看前后的字，真当号码用的那几处才算（_numbered）
     first: bool = False       # 词典里写的：和别的名字抢同一个地方时先给它
     part: bool = False        # 认得的人的名（明远、mingyuan、sarah）：是不是他、占到哪里看前后的字（_own_word、_whole_en）
+    family: frozenset[str] = frozenset()      # part 的：认得的人的英文、拼音的姓
     gaps: dict[int, set[str]] = field(default_factory=dict)    # 这个写法自己带的分隔符：第几个字前面，哪几个
 
 
@@ -859,7 +860,7 @@ def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
                 while b < len(text) and (_ascii_alnum(text[b]) or text[b] == "_"):
                     b += 1
             if form.part and _ascii_alnum(form.s[0]):
-                a, b = _whole_en(text, a, b)
+                a, b = _whole_en(text, a, b, form.family)
             found.append((a, b, form))
     for i, (a, b, form) in enumerate(found):
         if not form.first:
@@ -918,7 +919,7 @@ def _untitled(v: str) -> str | None:
 # ── 认得的人只写了一部分：只写名、姓加称呼（_parts、_calls）──
 
 _ROLE_ZH = "|".join(sorted({t for t in (*TITLES, *KIN) if len(t) > 1 and not t.isascii()}
-                           | set("主任 教授 校长 院长 处长 科长 局长 部长 博士 大夫 队长 店长 馆长 秘书 顾问 大哥 大姐 大叔 大妈 大爷 伯伯 伯父 伯母".split()),
+                           | set("主任 教授 校长 院长 处长 科长 局长 部长 博士 大夫 队长 店长 馆长 班长 组长 董事长 总经理 总监 主管 老板 老板娘 工程师 警官 法官 秘书 顾问 嫂子 大嫂 大伯 大哥 大姐 大叔 大妈 大爷 伯伯 伯父 伯母".split()),
                            key=len, reverse=True))
 _SUFFIX_ZH = "总工哥姐叔姨伯嫂董导"           # 一个字的称呼：「张总」「桂芳姐」
 _ORDINARY = {w.lower() for w in ORDINARY_NAMES}
@@ -932,8 +933,10 @@ but for to from with not no yes hi hello hey dear re fwd as by of so any all one
 monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december
 online offline away busy edit profile settings reply forward send sent call message messages chat today yesterday tomorrow now new view open share
 joined left added changed updated shared liked commented invited accepted declined pm gmt bst mr mrs ms miss dr prof""".split())
-_NEXT_WORD = re.compile(r"[ ](?P<w>[A-Z][a-z'’-]+|[A-Z]{2,})(?![A-Za-z0-9@])")
+_NEXT_WORD = re.compile(r"[ ](?:[A-HJ-Z]\.?[ ])?(?P<w>[A-Z][a-z'’-]+|[A-Z]{2,})(?![A-Za-z0-9@])")
 _WORD_BEFORE = re.compile(r"(?<![A-Za-z])(?P<w>[A-Z][a-z]+|[A-Z]{2,})[ ]$")
+_FAMILY_BEFORE = re.compile(r"(?<![A-Za-z'’-])(?P<w>[A-Za-z][A-Za-z'’-]+)(?:,[ ]?|[ /])$")
+_INITIAL = re.compile(r"[ ][A-HJ-Z](?![A-Za-z'’])\.?")
 
 
 def _surname_len(v: str) -> int:
@@ -996,19 +999,25 @@ def _surname_before(text: str, a: int) -> int:
     return a - len(last) if last in _COMPOUND or (last in _SURNAMES and last != "祝") else a
 
 
-def _whole_en(text: str, a: int, b: int) -> tuple[int, int]:
-    """英文、拼音的名连着别的姓：是同名的另一个人（「Sarah Jones」「Li Mingyuan」），连姓一起。"""
+def _whole_en(text: str, a: int, b: int, family: frozenset[str]) -> tuple[int, int]:
+    """英文、拼音的名连着姓：连姓一起（「Sarah Jones」「Li Mingyuan」是同名的另一个人）。姓在前的（「Thornton, Emma J.」）只认 family 里的姓。"""
     for _ in range(2):
         if (m := _NEXT_WORD.match(text, b)) and m["w"].lower() not in _NOT_SURNAMES:
             b = m.end()
     if (m := _WORD_BEFORE.search(text, max(0, a - 20), a)) and m["w"].lower() in _pinyin_surnames() and _pinyin(key(text[a:b])):
         a = m.start()
+    elif (m := _FAMILY_BEFORE.search(text, max(0, a - 24), a)) and (w := m["w"].lower().replace("’", "'")) in family and (m["w"][0].isupper() or w not in _ORDINARY):
+        a = m.start()
+        if m := _INITIAL.match(text, b):
+            b = m.end()
     return a, b
 
 
 _HELLO = r"(?:(?<![A-Za-z])(?i:dear|hi|hello|hey|good[ ](?:morning|afternoon|evening)|attn:?)|亲爱的|尊敬的|[你您]好|嗨|哈喽|谢谢|感谢|@)[ ]?"
-_THANKS = r"(?<![A-Za-z])(?i:hi|hello|hey|morning|afternoon|evening|thanks|thank[ ]you|cheers|sorry|congratulations|welcome(?:[ ]back)?|bye)[ ,]+"
-_SIGN = (r"(?:(?:(?i:regards|wishes|best|sincerely|faithfully|truly|thanks|thank[ ]you|cheers|love|yours)|祝好|此致|敬礼|谢谢|敬上)[ ]*[,.!]*[ ]*\n\s*"
+_THANKS = r"(?<![A-Za-z])(?i:hi|hello|hey|morning|afternoon|evening|thanks|thank[ ]you|cheers|sorry|congratulations|welcome(?:[ ]back)?|bye|love(?=,))[ ,]+"
+_KISS = r"(?:[xX]{1,6}|xoxo)"                                                   # 英国人落款爱加的「Grace x」
+_SIGN = (r"(?:(?:(?i:regards|wishes|best|sincerely|faithfully|truly|(?:thanks|thank[ ]you)(?:[ ](?:so[ ]much|very[ ]much|again|a[ ]lot))?|cheers|love|yours"
+         r"|take[ ]care|(?:speak|talk|see[ ]you)[ ]soon|(?:see|miss|love)[ ]you)|祝好|此致|敬礼|谢谢|敬上|[爱想]你的?)[ ]*[,.!]*[ ]*\n\s*"
          r"|(?:^|\n)[ ]*[-—–]{1,2}[ ]*)")
 _TO_YOU = r"(?=[ ]?(?:[你您请]|[,:!][ ]?(?:[你您请]|麻烦|(?i:you|your|can|could|please|would|are|do|did|have)(?![a-z]))))"
 _TITLE = r"(?<![A-Za-z])(?i:" + _TITLE_EN + r")\.?[ ]"
@@ -1023,17 +1032,25 @@ def _calls(given: Iterable[str], surnames: Iterable[str]) -> list[re.Pattern]:
     zh, zh_sur = [w for w in given if _han(w[0]) and len(w) > 1], [w for w in surnames if _han(w[0])]
     en, en_sur = [w for w in (*given, *surnames) if not _han(w[0])], [w for w in surnames if not _han(w[0])]
     short = [w for w in (*given, *surnames) if _han(w[0]) and len(w) == 1]
-    v = f"(?P<v>(?i:{_any(en)})(?![A-Za-z])|{_any(zh)}(?=[你您]|[^一-鿿]|$))"
+    name = rf"(?:(?i:{_any(en)})(?![A-Za-z])|{_any(zh)}(?=[你您]|[^一-鿿]|$))"
+    v, plain = f"(?P<v>{name})", _any(w for w in en if w in _ORDINARY)
     return [re.compile(p) for p in (
         rf"{_HELLO}(?:{_TITLE})?{v}",
-        rf"{_THANKS}(?:{_TITLE})?{v}(?=[ ]*(?:[,.!?:;]|\n|$|-[ ]))",
-        rf"{_SIGN}{v}(?=[ ]*(?:\n|$))",
+        rf"{_THANKS}(?:{_TITLE})?{v}(?=[ ]*(?:[,.!?:;]|\n|$|-[ ]|{_KISS}(?![A-Za-z])))",
+        rf"{_SIGN}{v}(?=[ ]*(?:{_KISS}|[A-Z]\.?|[^\w\s]{{1,5}})?[ ]*(?:\n|$))",
+        rf"(?:^|\n|[,.!?:][ ])[ ]*{v}(?=[ ]+{_KISS}[ ]*(?:\n|$))",
+        rf"(?<![A-Za-z])(?P<v>(?i:{plain}))(?=[ ][A-HJ-Z]\.?[ ](?i:{_any(en_sur)})(?![A-Za-z]))",
+        rf"(?<![A-Za-z]){v}(?=[ ](?:&|and)[ ](?:$|{name}))",                    # 「Will & Sarah」，另一个可能已经换成代号了
+        rf"(?:^|(?<![A-Za-z]){name})[ ](?:&|and)[ ]{v}",
+        rf"(?<![A-Za-z])(?:(?i:{_any(en_sur)})(?:,[ ]?|/)|{_any(w.upper() for w in en_sur)}[ ])(?P<v>(?i:{plain}))(?![A-Za-z]|[ ](?:you|we|he|she|they|it|there|this|that|the|be)(?![a-z]))",
+        rf"(?<![A-Za-z])(?P<v>(?i:{_any(en_sur)})(?:,?[ ][A-Z]\.|,[ ][A-HJ-Z](?![A-Za-z'’])))",
         rf"(?:^|(?<=\n))[ ]*{v}{_TO_YOU}",
         rf"{_TITLE}(?:[A-Z]\.?[ ])?(?P<v>(?i:{_any(en_sur)}))(?![A-Za-z])",
         rf"(?<![A-Za-z])(?P<v>[A-Z]\.[ ]?(?i:{_any(en_sur)})|[B-HJ-Z][ ](?i:{_any(w for w in en_sur if w not in _ORDINARY)}))(?![A-Za-z])",
         rf"(?<![A-Za-z])(?P<v>(?i:{_any(w for w in given if not _han(w[0]) and w not in _ORDINARY)}))(?=['’]s(?![A-Za-z]))",
         rf"(?P<v>{_any(zh)})(?=[哥姐叔姨伯嫂]|{_ROLE_ZH})",
-        rf"(?P<v>[小老阿]{_any(short)}|{_any(zh_sur)}(?:[{_SUFFIX_ZH}]|{_ROLE_ZH}))")]
+        rf"(?P<v>{_any(zh_sur)}(?:{_ROLE_ZH}))",                              # 长的称呼先：「黄叔叔」不是「黄叔」
+        rf"(?P<v>[小老阿]{_any(short)}|{_any(zh_sur)}[{_SUFFIX_ZH}])")]
 
 
 @dataclass(frozen=True)
@@ -1041,22 +1058,27 @@ class _Known:
     """认得的人（词典「你」「人物」、记住的、代号表里的、本地模型列的）。"""
     forms: list[_Form]                              # 各种写法，连同他们的名
     given: dict[str, dict[str, _Form]]              # {名: {真名: 哪个人}}
+    family: dict[str, set[str]]                     # {真名: 姓的写法}
+    every: frozenset[str]                           # 所有人的姓
     calls: list[re.Pattern]                         # _calls
 
 
 # ── 标签说了是人名、生日的（Pseudonymizer._labelled）──
 
-_WHOSE = (r"(?:emergency contact|next of kin|card ?holder|account holder|policy ?holder|passenger|patient|applicant|recipient|guardian|beneficiary|parent"
-          r"|mother|father|spouse|partner|husband|wife|child|tenant|landlord|customer|guest|student|pupil|driver|contact|sender|your|his|her)(?:['’]s)?")
+# 表单上的身份，中英文两张单子对着列
+_WHO_EN = (r"emergency contact|next of kin|card ?holder|account holder|policy ?holder|passenger|patient|(?:co-|joint )?applicant|recipient|guardian|beneficiary"
+            r"|guarantor|referee|witness|sponsor|interpreter|translator|solicitor|lawyer|director|trustee|executor|signatory|representative|claimant|candidate"
+            r"|employee|supervisor|line manager|tenant|landlord|landlady|lodger|occupant|occupier|attendee|travell?er|visitor|driver|carer"
+            r"|mother|father|parent|spouse|partner|husband|wife|son|daughter|child|brother|sister")
+_WHO_ZH = (r"(?:紧急联系|联系|收件|收货|寄件|发件|申请|投保|被?保险|受益|监护|持卡|开户|乘机|乘车|入住|同行|预订|预约|承租|负责|经办|签收|就诊|担保|推荐|介绍|代理"
+                  r"|见?证|赞助|资助|翻译|签字|委托|法定代表|法)人|乘客|旅客|租客|患者|病人|户主|车主|房东|员工|母亲|父亲|家长|配偶|丈夫|妻子|儿子|女儿")
+_WHOSE = r"(?:" + _WHO_EN + r"|customer|guest|student|pupil|contact|sender|your|his|her)(?:['’]s)?(?:[ ]?[0-9]{1,2})?"
 _PART_LABEL = (r"(?<![A-Za-z])(?i:(?:" + _WHOSE + r"[ _])?(?:first|last|given|family|middle|maiden|previous|former)[ _]?names?(?:\(s\))?|surnames?|forenames?)(?![A-Za-z])"
                r"|姓氏|(?<![一-鿿])[姓名]|(?<=的)姓|姓(?=先?填|写)")
 _NAME_LABEL = (r"(?<![A-Za-z])(?i:(?:" + _WHOSE + r"[ _]){0,2}(?:full|preferred|legal|real|chinese|english)[ _]name|" + _WHOSE + r"[ _](?:full[ _])?name)(?![A-Za-z])"
                r"|(?P<whose>[一-鿿]{0,8}?)(?:姓名|名字|全名|曾用名|中文名|英文名|户名)")
-_ROLE_LABEL = (r"(?<![A-Za-z])(?i:(?<![A-Za-z][ _-])name|emergency contact|next of kin|card ?holder|account holder|passenger|patient|applicant|recipient|guardian"
-               r"|beneficiary|contact person|signed by)(?![A-Za-z])"
-               r"|(?:紧急联系|联系|收件|收货|寄件|发件|申请|投保|被?保险|受益|监护|持卡|开户|乘机|乘车|入住|同行|预订|预约|承租|负责|经办|签收|就诊|担保|推荐|代理|法定代表|法)人"
-               r"|乘客|旅客|租客|患者|病人|户主|车主|母亲|父亲|配偶")
-_LABEL_END = r"(?:拼音|汉字|[及和、/](?:联系)?电话)?(?:[ ](?i:of)[ ][A-Za-z' ]{3,30}?)?(?:[ ]?\([^()\n]{0,40}\))?"
+_ROLE_LABEL = (r"(?<![A-Za-z])(?i:(?<![A-Za-z][ _-])name|contact person|(?:signed|witnessed) by|" + _WHO_EN + r")(?![A-Za-z])|" + _WHO_ZH)
+_LABEL_END = r"(?:[ ]?[0-9]{1,2}(?![0-9]))?(?:拼音|汉字|[及和、/](?:联系)?电话)?(?:[ ](?i:of)[ ][A-Za-z' ]{3,30}?)?(?:[ ]?\([^()\n]{0,40}\))?"
 _NAME_LABELS = rf"(?:(?P<part>{_PART_LABEL})|(?P<full>{_NAME_LABEL})|(?P<role>{_ROLE_LABEL})){_LABEL_END}"
 _WORD_EN = r"(?:[A-Za-z]\.|[A-Za-z][A-Za-z'’-]*)"
 _FILLED = r"(?:先?填(?:的是|[的了写成过为])?|写(?:的是|成了|[的了成为])?|[是为叫])"         # 「姓填的是 ZHANG」「紧急联系人是陈桂芳」：本地模型挑资料时改写的
@@ -1080,7 +1102,7 @@ details information info personal your my the a an and or of as shown on in is a
 file next back previous continue submit save cancel close search help edit change update add remove delete yes none null n/a unknown other same above below
 see show hide more less menu home account password username login log sign register confirm verify terms privacy policy cookie accept reject room table order
 booking reference ref payment card amount total price quantity notes note comments message subject from cc bcc sent received today view print download share
-copy page section step part question answer rights missing
+copy page section step part question answer rights missing signature signed type version tbc tba tbd pending
 a-z string str text varchar char int true false undefined""".split())
 _BIRTH = re.compile(r"生日|出生(?:日期|年月日?|时间|日)|(?:出生|生)于|(?<![A-Za-z])(?i:d\.?o\.?b\.?|date[ _]of[ _]birth|birth[ _]?da(?:te|y)|born(?:[ ]on)?)(?![A-Za-z])")
 _DATE_EN = r"(?:[0-9]{1,2}(?:st|nd|rd|th)?[ ](?:of[ ])?" + _MONTH_EN + "|" + _MONTH_EN + r"[ ][0-9]{1,2}(?:st|nd|rd|th)?)"
@@ -1231,17 +1253,18 @@ class Pseudonymizer:
         return list(out.values())
 
     def _people(self, targets) -> _Known:
-        forms, given, surnames, free = self._forms(targets), {}, set(), {}
+        forms, given, surnames, free = self._forms(targets), {}, {}, {}
         whole = {f.s: f for f in forms}
         for cat, _, _, v, _ in targets:
             if (cat == ME or cat in PERSONS) and (f := whole.get(key(v))):      # 同一个人的拼音写法（ZHANG MINGYUAN）算词典里那个
                 family, names = _parts(v)
-                surnames.update(family)
+                surnames.setdefault(f.name, set()).update(family)
                 for w in names:
                     given.setdefault(w, {})[f.name] = f
                     if key(w) not in whole and not _ordinary(w, family):
                         free[w] = _Form(key(w), "", w, (), part=True)
-        return _Known([*forms, *free.values()], given, _calls(given, surnames))
+        every = frozenset().union(*surnames.values())
+        return _Known([*forms, *(replace(f, family=every) for f in free.values())], given, surnames, every, _calls(given, every))
 
     def _protected(self, text: str) -> list[Piece]:
         """这本对照表里有的代号、已经删掉的密钥：不再动。别的长得像代号的照常查。"""
@@ -1581,9 +1604,16 @@ class Pseudonymizer:
     def _found(self, form: _Form, v: str, known: _Known) -> str:
         if not form.part:
             return self._target(form.cat, form.name, form.also)
-        if key(v) != form.s:                         # 同名的另一个人（Sarah Jones）、用户名（mingyuan88）
-            return self.book.code("人物", v, self.turn)
-        return self._part(form.name, v, known)
+        return self._part(form.name, v, known) if key(v) == form.s else self._whole(v, known)
+
+    def _whole(self, v: str, known: _Known) -> str:
+        """英文的名连着姓（_whole_en）、嵌在用户名里的（mingyuan88）：名和姓都对得上认得的一个人（「Thornton, Emma J.」），用他的代号；
+        不然是另一个人（「Sarah Jones」）。"""
+        words = [w.lower().replace("’", "'") for w in re.findall(r"[A-Za-z][A-Za-z'’-]+", v)]
+        pairs = ((words[0], words[-1]), (words[1], words[0])) if len(words) > 1 else ()
+        who = {f.name: f for g, s in pairs for f in known.given.get(g, {}).values() if s in known.family[f.name]}
+        f = next(iter(who.values())) if len(who) == 1 else None
+        return self._target(f.cat, f.name, f.also) if f else self.book.code("人物", v, self.turn)
 
     def _part(self, w: str, v: str, known: _Known) -> str:
         """认得的人只写了一部分。只写名、对得上的只有一个人：他的代号。只写姓（「张总」「陈阿姨」「Mr Zhang」）、几个人同名：不知道是谁，
@@ -1599,9 +1629,9 @@ class Pseudonymizer:
                 (a, b), v = m.span("v"), m["v"]
                 if not _own_word(text, a, b) if _han(v[0]) else v.lower() in _ORDINARY and not v[0].isupper():
                     continue
-                x, y = (a, b) if _han(v[0]) else _whole_en(text, a, b)
+                x, y = (a, b) if _han(v[0]) else _whole_en(text, a, b, known.every)
                 if not any(x < q and p < y for p, q, _ in out):
-                    out.append((x, y, self._part(v.lower().replace("’", "'"), v, known) if (x, y) == (a, b) else self.book.code("人物", text[x:y], self.turn)))
+                    out.append((x, y, self._part(v.lower().replace("’", "'"), v, known) if (x, y) == (a, b) else self._whole(text[x:y], known)))
         yield from sorted(out)
 
     def _labelled(self, text: str) -> Iterator[tuple[int, int, str]]:
@@ -1659,7 +1689,7 @@ class Pseudonymizer:
         words = re.split(r"(?<=[ /])", v)
         n = next((i for i, w in enumerate(words) if w.strip(" /,").lower() in _FORM_WORDS and w.strip(" /,") not in ("A", "I")), len(words))
         v = "".join(words[:n]).rstrip(" /,")
-        one = (m["role"] or "").lower() == "name" and not re.search(r"[ ,/]", v)        # 「Name: Untitled」
+        one = m["role"] and (m["line"] or m["role"].lower() == "name") and not re.search(r"[ ,/]", v)        # 「Name: Untitled」「Passenger\nSeat\nMeal」
         return v if len(v) > 1 and not one and (sure or all(w[0].isupper() for w in words[:n])) else ""
 
     def _memory(self, text: str) -> Iterator[tuple[int, int, str]]:

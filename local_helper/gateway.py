@@ -48,7 +48,7 @@ from .abort import Abort, Cancelled
 from .cloud import Cloud, CloudError
 from .config import Settings
 from .embedder import Embedder
-from .projections import Ctx
+from .projections import Ctx, errand
 from .projections.describe import DESCRIPTION
 from .projections.gateway_codes import DEVICE, SOURCE, TURN
 from .projections.screen import SEGMENT
@@ -59,6 +59,7 @@ from .secretary import memory
 from .vision import BadAnswer, ModelUnavailable
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
+ERRANDS = 3             # 办过的事，和问题最相关的几件给整篇（每一格填了什么），再往后的给片段
 HISTORY = 6             # 给本地模型看这个对话最近几轮的问题
 CLOUD_HISTORY = 4       # 发给云端的历史最多几轮
 OUTGOING_CHARS = 30_000  # 发给云端的全文最多多少字，多了这一轮报错、不发
@@ -325,7 +326,7 @@ def heard(conn: Connection, seqs: list[int], spans: list[tuple[datetime, datetim
 
 def gather(conn: Connection, embedder: Embedder | None, question: str,
            plan: dict) -> tuple[str, list[dict], int, list[str], list[tuple[str, str]]]:
-    """在本机查资料：每个关键词搜一次，整句按意思搜一次；给了时间段，再加这段时间的总结和屏幕片段。
+    """在本机查资料：每个关键词搜一次，整句按意思搜一次；给了时间段，再加这段时间的总结和屏幕片段。办过的事最相关的 ERRANDS 件给整篇。
     返回（给本地模型的资料，一条一行带编号；用到了哪些记录：[{kind, seq, t}]；一共找到几条（超过字数上限的没用上）；
     这些记录的描述、总结里认出的专有名词；
     这些资料涉及的口述备忘里听着像词典里名字的写法：备忘的文字、用到备忘的小时和天的总结，见 heard）。"""
@@ -339,6 +340,11 @@ def gather(conn: Connection, embedder: Embedder | None, question: str,
     hits = [h for q in plan["keywords"]
             for h in query.search(conn, embedder, q, t_from=f, t_to=t, limit=10)["results"]]
     hits += query.search(conn, embedder, question, t_from=f, t_to=t, limit=10, mode="vector")["results"]
+    near = Counter()
+    for h in hits:
+        if h["kind"] == errand.DOC:
+            near[h["ext_id"]] += h["score"]
+    whole = {h["ext_id"]: f"{title}：{' '.join(body.split())}" for h, title, body in errand.docs(conn, [i for i, _ in near.most_common(ERRANDS)])}
     for h in sorted(hits, key=lambda h: h["kind"] != SEGMENT):     # 同一段：带屏幕上的字的那条先进
         if h["kind"] in (SEGMENT, DESCRIPTION):
             add((h["source"], SEGMENT, h["ext_id"]), h["t_event"],
@@ -350,7 +356,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str,
                 s.get("entities"), (s["t_start"], s["t_end"]))
         else:
             add((h["source"], h["kind"], h["ext_id"]), h["t_event"],
-                f"{_hm(h['t_event'])} {h['kind']}｜{h.get('title') or ''}：{h['snippet']}", h["kind"], h["seq"], None)
+                f"{_hm(h['t_event'])} {h['kind']}｜{whole.get(h['ext_id']) or (h.get('title') or '') + '：' + h['snippet']}", h["kind"], h["seq"], None)
     if f or t:
         for s in query.list_summaries(conn, t_from=f, t_to=t, limit=50, newest_first=False):
             if s["summary"]:

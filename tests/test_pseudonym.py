@@ -1085,6 +1085,19 @@ KNOWN = Dictionary([("你", ["江知夏", "Jiang Zhixia"]), *(("人物", [x]) fo
     ("李桂芳是另一个人", "<人物1>是另一个人"),
     ("Sarah Jones is someone else", "<人物1> is someone else"),
     ("mingzhou88 和 guifang_c", "mingzhou88 和 <人物1>"),
+    ("Whitfield, Sarah", "<人物1>"),
+    ("WHITFIELD Sarah J.", "<人物1>"),
+    ("whitfield/sarah", "<人物1>"),
+    ("Turner, Will (Finance)", "<人物1> (Finance)"),
+    ("Sarah J. Whitfield", "<人物1>"),
+    ("Whitfield, S.", "<姓名1>"),
+    ("黄叔叔说周六来", "<姓名1>说周六来"),
+    ("黄叔，钥匙在门口", "<姓名1>,钥匙在门口"),
+    ("刘总监批了", "<姓名1>批了"),
+    ("Love,\nWill x", "Love,\n<人物1> x"),
+    ("Speak soon\nWill 😊", "Speak soon\n<人物1> 😊"),
+    ("See you Sunday! Love, Will xx", "See you Sunday! Love, <人物1> xx"),
+    ("Will & Sarah", "<人物2> & <人物1>"),
 ])
 def test_known_people_by_part_of_their_name(text, out):
     p = Pseudonymizer(Codebook(), KNOWN, 1)
@@ -1101,6 +1114,11 @@ def test_known_people_by_part_of_their_name(text, out):
     "老师傅带徒弟",
     "陈列室今天关门",
     "江阿姆斯特丹",
+    "The turner, will he come?",
+    "love, will and mercy",
+    "I love May x",
+    "黄叶和叔叔",
+    "Best will win",
 ])
 def test_ordinary_words_like_known_names_are_left_alone(text):
     p = Pseudonymizer(Codebook(), KNOWN, 1)
@@ -1121,6 +1139,14 @@ def test_ordinary_words_like_known_names_are_left_alone(text):
     ("紧急联系人：周清和（同事）", "紧急联系人:<人物1>(同事)"),
     ("紧急联系人填的是周清和，姓（拼音）填了 ZHOU", "紧急联系人填的是<人物1>,姓(拼音)填了 <姓名1>"),
     ("Emergency contact: Gwen Pritchard", "Emergency contact: <人物1>"),
+    ("Guarantor name: Piotr Nowak", "Guarantor name: <人物1>"),
+    ("Referee 2: Dagmar Holt", "Referee 2: <人物1>"),
+    ("「About you / Witness」填「Ivan Petrov」", "「About you / Witness」填「<人物1>」"),
+    ("Employee\nLeila Haddad\nStart date", "Employee\n<人物1>\nStart date"),
+    ("介绍人：周清和", "介绍人:<人物1>"),
+    ("Passenger\nSeat\nMeal", "Passenger\nSeat\nMeal"),
+    ("Sponsor: TBC", "Sponsor: TBC"),
+    ("房东：已同意", "房东:已同意"),
     ("Company name: Northgate Tools", "Company name: Northgate Tools"),
     ("姓名是必填项，名字写错了可以改", "姓名是必填项,名字写错了可以改"),
     ("First name 填错了", "First name 填错了"),

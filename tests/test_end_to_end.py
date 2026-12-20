@@ -8,7 +8,7 @@ import json
 import pytest
 from conftest import email_record, make_eml, ms, note
 
-from local_helper import auth, cjk
+from local_helper import auth, cjk, query
 from local_helper.blobstore import S3BlobStore, blob_key
 from local_helper.client import UploadError
 from local_helper.projections import request_replay, run_all
@@ -243,6 +243,17 @@ def test_phrase_search_requires_adjacency(env):
     hits = env.r.get("/v1/search", q="订单CA1234", expand="false", mode="keyword")["results"]
     assert [h["ext_id"] for h in hits] == ["a"]
     assert {h["ext_id"] for h in env.r.get("/v1/search", q="订单 CA1234", expand="false", mode="keyword")["results"]} == {"a", "b"}
+
+
+@pytest.mark.parametrize("body, out", [
+    ("甲" * 60 + "。JIANG YUAN 的快递" + "乙" * 33 + "关键词" + "丙" * 100, "…JIANG YUAN 的快递" + "乙" * 33 + "关键词" + "丙" * 100),            # 左边切在 JIANG 里
+    ("关键词" + "丙" * 160 + "，73 Crossfield Lane，收", "关键词" + "丙" * 160 + "，73 Crossfield Lane…"),
+    ("关键词" + "丙" * 160 + "，电话 +44 7911 223344 转", "关键词" + "丙" * 160 + "，电话 +44 7911 223344…"),             # 不切在号码中间的空格上
+    ("关键词 " + "word " * 60, "关键词 " + "word " * 35 + "word…"),                                                 # 附近只有单词之间的空格
+    ("关键词" + "丙" * 300, "关键词" + "丙" * 177 + "…"),                                                           # 20 字里没有能切的：照旧
+])
+def test_snippet_does_not_cut_a_name_or_a_number(body, out):
+    assert query._snippet(body, ["关键词"]) == out
 
 
 # ───────────── 事件 ─────────────
