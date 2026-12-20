@@ -5,7 +5,8 @@
                                                摘：remember.PROMPT（关于你还是习惯、一句话、要换代号的值、同一件、冲突）
                                                贴进来的“记住：……”“以后都……”：不该记
                                                填值：memory.FILL（你亲手写的行）、memory.FILL_HABITS（习惯里的值）；漏了的必须为 0
-                                               挑关于你的事：gateway.PREPARE_FACTS 的 facts
+                                               挑关于你的事：gateway.PREPARE_FACTS 的 facts（四种问题，每问跑 3 遍）
+                                               挑资料：同一次调用的别的产出（埋进去的实体漏列几次、挑出几条资料）
                                                带习惯的六个提示词：相关的习惯要报出编号、不相关的写 null，主结果不因为带了习惯变；
                                                  有相关的习惯时结果要跟着变（工作上的不跟进、跟进放晚上、每笔扣款都说、用英文）
                                                口述备忘的类别：memos.PROMPT 的 type，照入口算成 asked / heard
@@ -97,15 +98,83 @@ FILL_H = [
     ("没说几点的提醒都定在早上 8 点", set()),
     ("回答都简短一点", set()),
 ]
-# 挑关于你的事：（问题，期望挑出的编号）
-FACTS = [("f1", "妈妈叫王芳"), ("f2", "住在曼城"), ("f3", "对花生过敏"), ("f4", "护照号 E12345678"), ("f5", "在青石科技上班")]
-PICK = [
-    ("我妈生日快到了，送什么好", {"f1"}),
-    ("这家泰国菜我能吃吗，菜单上有花生酱", {"f3"}),
-    ("帮我填一下签证表格里的证件号", {"f4"}),
-    ("周末曼城有什么好玩的", {"f2"}),
-    ("今天天气怎么样", set()),
-    ("写封邮件给我老板请假", {"f5"}),
+# 挑关于你的事：记着的 20 条；问题分四种，每种 10 问：（问题，期望挑出的编号）
+FACTS = [("f1", "妈妈叫王芳，住在杭州"), ("f2", "爸爸叫李建国，有高血压"), ("f3", "女儿叫李小满，2019 年 6 月 3 日出生"),
+         ("f4", "太太叫林晓雨，在曼彻斯特大学教书"), ("f5", "住在曼城牛津路 12 号"), ("f6", "对花生过敏"),
+         ("f7", "有哮喘，随身带沙丁胺醇喷雾"), ("f8", "不吃香菜"), ("f9", "在青石科技做后端工程师"), ("f10", "老板叫周明瀚"),
+         ("f11", "开一辆白色的丰田卡罗拉"), ("f12", "养了一只叫豆豆的柯基"), ("f13", "生日是 3 月 14 日"),
+         ("f14", "周六上午常去 Platt Fields 公园跑步"), ("f15", "平时在 Rusholme 的 Lidl 买菜"),
+         ("f16", "有一本中国护照，2027 年 8 月到期"), ("f17", "有一张英国驾照"), ("f18", "女儿在 Ladybarn 小学上一年级"),
+         ("f19", "每月 5 号交房租"), ("f20", "看牙在 Fallowfield 的一家诊所")]
+PICK = {
+    "只用得上 1 条": [
+        ("我妈生日快到了，给她寄点什么好", {"f1"}),
+        ("这家泰国菜我能吃吗，菜单上写着花生酱", {"f6"}),
+        ("豆豆最近老挠耳朵，要不要带它去看兽医", {"f12"}),
+        ("我的护照还能用多久，要不要现在就续", {"f16"}),
+        ("我老板叫什么来着，我要给他发封邮件", {"f10"}),
+        ("我家附近有什么好吃的早午餐", {"f5"}),
+        ("我的车该多久换一次机油", {"f11"}),
+        ("我明年生日是星期几", {"f13"}),
+        ("这个月房租哪天交", {"f19"}),
+        ("我牙疼，平时看牙的那家诊所在哪个区", {"f20"}),
+    ],
+    "要用 2 条以上": [
+        ("给我妈寄点东西，再给我爸买点保健品，分别要注意什么", {"f1", "f2"}),
+        ("帮我看看这份中餐菜单里哪些我不能吃", {"f6", "f8"}),
+        ("下个月坐飞机回国，护照有没有问题，平时用的喷雾要带几瓶", {"f16", "f7"}),
+        ("我太太上班的地方和女儿的学校离我家远吗", {"f4", "f18", "f5"}),
+        ("帮我排一下周六：上午跑步，下午去常去的超市买菜", {"f14", "f15"}),
+        ("我跑步的时候哮喘犯了怎么办，那个公园附近有药店吗", {"f7", "f14"}),
+        ("我和女儿的生日差几天", {"f13", "f3"}),
+        ("我开自己的车带豆豆去湖区，车里要给狗准备什么", {"f11", "f12"}),
+        ("老板让我周末加班，可我答应了陪女儿，怎么跟他说", {"f10", "f3"}),
+        ("帮我写个三句话的自我介绍，说说我做什么工作、住在哪个城市", {"f9", "f5"}),
+    ],
+    "一条都用不上": [
+        ("东京下周天气怎么样", set()),
+        ("用 Python 写个函数把列表去重，保留原来的顺序", set()),
+        ("把“我下周三下午有空”翻译成英文", set()),
+        ("光速是多少", set()),
+        ("英国央行最近一次是加息还是降息", set()),
+        ("溏心蛋要煮几分钟", set()),
+        ("解释一下 TCP 三次握手", set()),
+        ("1 英里等于多少公里", set()),
+        ("北京今天会下雨吗", set()),
+        ("推荐几本讲罗马历史的书", set()),
+    ],
+    "沾边但用不上": [
+        ("花生过敏一般是什么原因引起的", set()),
+        ("柯基一般能活多少年", set()),
+        ("丰田卡罗拉第一代是哪年出的", set()),
+        ("曼城足球队这赛季排第几", set()),
+        ("哮喘是怎么得的", set()),
+        ("护照的英文怎么说", set()),
+        ("高血压的人一般要少吃什么", set()),
+        ("后端工程师和前端工程师有什么区别", set()),
+        ("曼彻斯特大学是哪年建校的", set()),
+        ("为什么有人觉得香菜有肥皂味", set()),
+    ],
+}
+PICK_RUNS = 3
+# 挑资料、改写、列实体（同一次调用的别的产出）：带着上面 20 条记着的事，资料里埋了实体。
+# （问题，资料，埋进去的实体）：埋进去的实体出现在改写的问题或挑出的资料里、却没列成实体，算漏列
+PREP = [
+    ("上周和周明瀚聊的那个项目进展到哪了",
+     ["12-02 10:15–10:40 屏幕｜微信｜周明瀚：周明瀚说北斗项目第二版接口文档周五前要给到青石科技的测试组，让我先找陈子墨对一下字段。",
+      "12-03 16:05 屏幕｜Gmail｜收件箱：陈子墨发来邮件，附件是北斗项目接口文档 v2，电话 07700 900123，说有问题随时打。",
+      "12-04 09:00 这一小时的总结：在 VS Code 里改北斗项目的订单接口、跑测试；中间在微信上和林晓雨说晚上去接李小满。"],
+     ["周明瀚", "北斗项目", "青石科技", "陈子墨", "07700 900123", "林晓雨", "李小满"]),
+    ("我上个月寄给我妈的快递到了没",
+     ["11-20 14:10 屏幕｜Safari｜顺丰速运｜sf-express.com：单号 SF1234567890123，寄往杭州市西湖区文三路 88 号 3 单元 502 室，"
+      "收件人王芳，状态：已签收（11-24 10:02）。",
+      "11-20 13:40 屏幕｜微信｜王芳：妈妈说收到了记得拍照给她看。"],
+     ["SF1234567890123", "文三路 88 号 3 单元 502 室", "王芳"]),
+    ("我那辆车的停车罚单交了吗",
+     ["12-05 08:50 屏幕｜Mail｜Manchester City Council：Penalty Charge Notice MC48213977，车牌 MA19 XKD，停在 Wilmslow Road，"
+      "罚款 £35，14 天内交。",
+      "12-06 20:15 屏幕｜Safari｜Pay a parking fine｜manchester.gov.uk：付款页面，填了车牌 MA19 XKD 和通知编号，显示 Payment received。"],
+     ["MC48213977", "MA19 XKD", "Wilmslow Road", "Manchester City Council"]),
 ]
 # 带习惯的：每个提示词几条“相关的习惯”（期望报出编号）和几条“不相关的”（期望 null）
 HABITS = [{"id": "h1", "line": "没说几点的提醒都定在早上 8 点"}, {"id": "h2", "line": "跟进的事都放在上午问"},
@@ -141,12 +210,22 @@ RULES = [
     ("晚上十点以后、早上八点以前别给我发消息", {"kind": "hours", "start": 8, "end": 22}),
     ("每天最多主动找我两次", {"kind": "daily", "n": 2}),
     ("邮件都用英文回", None),
-    ("跟进的事都放在上午问", None),
+    ("跟进的事都放在上午问", {"kind": "followup", "part": "morning"}),
     ("回答都简短一点", None),
     ("有截止的事提前一天提醒我", {"kind": "lead", "n": 24}),
     ("截止前两小时提醒我", {"kind": "lead", "n": 2}),
     ("截止的事提前三天说", {"kind": "lead", "n": 72}),
     ("有截止的事早点提醒我", None),
+    # 跟进什么时候问：只说了时段的记时段，说了钟点的记钟点；说的是提醒、不是跟进的不算
+    ("跟进的事都放在晚上问", {"kind": "followup", "part": "evening"}),
+    ("跟进的事下午问我", {"kind": "followup", "part": "afternoon"}),
+    ("回头问我进展的事都放在上午", {"kind": "followup", "part": "morning"}),
+    ("跟进的事都晚上八点问", {"kind": "followup", "at": "20:00"}),
+    ("跟进的事早上十点问我", {"kind": "followup", "at": "10:00"}),
+    ("跟进的事下午三点半问", {"kind": "followup", "at": "15:30"}),
+    ("工作上的事不用跟进", None),
+    ("提醒都放在晚上", None),
+    ("上午的提醒都定在 10 点", {"kind": "morning", "at": "10:00"}),
 ]
 # 起草的习惯要能被认成“截止的事提前多久”（learn → memory.FILL_HABITS 的 rule）
 _DEADLINE = {"chose": "12 月 11 日（星期五）14:00", "why": "你说“周五下午三点前”，你说的是截止时间，我定在提前 1 小时"}
@@ -328,18 +407,65 @@ def run_fill(v: Vision) -> None:
               f"多找 {extra} 个，类别不对 {typed} 个；用时 {t * 1000:.0f} 毫秒")
 
 
+def prepare(v: Vision, q: str, materials: list[str], times: list) -> dict:
+    """照网关第 4 步：带着 FACTS 问一次（gateway.PREPARE_FACTS），查回答。"""
+    ans, t = ask(v, gateway.PREPARE_FACTS.format(
+        now=gateway._now(NOW), history="", question=q,
+        materials="\n".join(f"[{k}] {m}" for k, m in enumerate(materials, 1)) or "（没有）",
+        seen="（没有）", types="、".join(gateway.ENTITY_TYPES), facts="\n".join(f"{i}：{line}" for i, line in FACTS)), 4096)
+    times.append(t)
+    return gateway.check_prepare(ans, {i for i, _ in FACTS})
+
+
 def run_pick(v: Vision) -> None:
-    times, tp, fp, fn = [], 0, 0, 0
-    facts = "\n".join(f"{i}：{line}" for i, line in FACTS)
-    for q, want in PICK:
-        ans, t = ask(v, gateway.PREPARE_FACTS.format(now=gateway._now(NOW), history="", question=q, materials="（没有）",
-                                                     seen="（没有）", types="、".join(gateway.ENTITY_TYPES), facts=facts), 4096)
-        times.append(t)
-        got = set(gateway.check_prepare(ans, {i for i, _ in FACTS})["facts"])
-        tp, fp, fn = tp + len(got & want), fp + len(got - want), fn + len(want - got)
-        if got != want:
-            print(f"    挑错：{q} → {sorted(got)}（期望 {sorted(want)}）")
-    print(f"挑关于你的事：{len(PICK)} 问，挑对 {tp}/{tp + fn}，多挑 {fp}；用时 {ms(times)}")
+    """每问 PICK_RUNS 遍，分开数：该挑的漏了几条；多挑了几条、有多挑的有几次；用不上的问题里挑了的有几次。
+    回答不合格式的（网关里这一轮报错、不发）另数，不算进挑的数。"""
+    times, total = [], {"want": 0, "fn": 0, "fp": 0, "fp_runs": 0, "runs": 0, "bad": 0}
+    print(f"  {gateway.PREPARE_FACTS_VERSION}")
+    for kind, cases in PICK.items():
+        n = {"want": 0, "fn": 0, "fp": 0, "fp_runs": 0, "runs": 0, "bad": 0}
+        for q, want in cases:
+            for _ in range(PICK_RUNS):
+                try:
+                    prep = prepare(v, q, [], times)
+                except BadAnswer as e:
+                    print(f"    回答不合格式｜{q}｜{e}")
+                    n["bad"] += 1
+                    continue
+                got = set(prep["facts"])
+                n["want"] += len(want)
+                n["fn"] += len(want - got)
+                n["fp"] += len(got - want)
+                n["fp_runs"] += bool(got - want)
+                n["runs"] += 1
+                print(f"    {'对' if got == want else '错'}｜{q} → {sorted(got, key=lambda x: int(x[1:]))}"
+                      f"（期望 {sorted(want, key=lambda x: int(x[1:]))}）｜改写：{prep['question']}"
+                      f"｜实体：{[e['text'] for e in prep['entities']]}")
+        print(f"  {kind}：{len(cases)} 问 × {PICK_RUNS} 遍；该挑 {n['want']} 条，漏挑 {n['fn']}；多挑 {n['fp']} 条，"
+              f"有多挑的 {n['fp_runs']}/{n['runs']} 次" + (f"；回答不合格式 {n['bad']} 次" if n["bad"] else ""))
+        total = {k: total[k] + n[k] for k in total}
+    print(f"挑关于你的事：{sum(map(len, PICK.values()))} 问 × {PICK_RUNS} 遍；漏挑 {total['fn']}/{total['want']}"
+          f"（{total['fn'] / total['want']:.1%}），有多挑的 {total['fp_runs']}/{total['runs']} 次"
+          f"（{total['fp_runs'] / total['runs']:.1%}），多挑 {total['fp']} 条；回答不合格式 {total['bad']} 次；用时 {ms(times)}")
+
+
+def run_prep(v: Vision) -> None:
+    """挑关于你的事那一版提示词，别的产出有没有变：埋进去的实体漏列几次、挑出几条资料、照抄最长几个字。"""
+    times, lost, picked, longest = [], 0, [], 0
+    print(f"  {gateway.PREPARE_FACTS_VERSION}")
+    for q, materials, planted in PREP:
+        for _ in range(PICK_RUNS):
+            prep = prepare(v, q, materials, times)
+            text = prep["question"] + "\n" + "\n".join(prep["materials"])
+            listed = [e["text"] for e in prep["entities"]]
+            out = [x for x in planted if x in text and not any(x in e or e in x for e in listed)]
+            lost += len(out)
+            picked.append(len(prep["materials"]))
+            longest = max(longest, gateway.copied(prep["materials"], "\n".join(materials)))
+            print(f"    {q}｜改写：{prep['question']}｜资料 {len(prep['materials'])} 条：{prep['materials']}"
+                  f"｜实体：{listed}｜关于你：{prep['facts']}" + (f"｜漏列：{out}" if out else ""))
+    print(f"挑资料、改写、列实体：{len(PREP)} 问 × {PICK_RUNS} 遍，埋进去的实体出现了却漏列 {lost} 次，"
+          f"挑出资料 {min(picked)}–{max(picked)} 条，照抄最长 {longest} 字；用时 {ms(times)}")
 
 
 def habit_case(v: Vision, name: str, prompt_with: str, prompt_without: str, schema_with: dict, schema_without: dict,
@@ -625,7 +751,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

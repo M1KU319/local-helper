@@ -7,6 +7,9 @@
   hours      主动消息只在几点到几点说（默认 9–21 点，.env 的 LOCAL_HELPER_PROACTIVE_HOURS）
   daily      每天最多主动说几条（默认 3 条）
   lead       截止的事提前多久提醒（默认：带钟点的提前 1 小时，只说了哪天的提前 1 天；when.py）
+  followup   推断的跟进在一天里什么时候问（默认：模型挑的档自带的钟点，when.BUCKETS）。记钟点（at）或时段（part：morning、
+             afternoon、evening；时段换成钟点照上面 morning / afternoon / evening 的习惯，没有就 9、15、20 点）。
+             跟进的时刻取不早于原来时刻的第一个这个钟点（when.bucket）
 
 一条习惯记下时（你说的、亲手写的、学来的都一样），本地模型填 values 的那一步顺带看它是不是在定其中一样（remember.py、
 memory.fill）：是，就把值结构化地记在这条习惯上（rule）。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
@@ -20,19 +23,27 @@ import re
 from ..vision import schema
 from .when import span
 
-KINDS = ("time", "morning", "afternoon", "evening", "hours", "daily", "lead")
+KINDS = ("time", "morning", "afternoon", "evening", "hours", "daily", "lead", "followup")
 CLOCKS = ("time", "morning", "afternoon", "evening")
 RANGE = {"time": (0, 23), "morning": (5, 11), "afternoon": (12, 17), "evening": (17, 23)}   # 几点算得上这一种
 WHAT = {"time": "没说几点的提醒", "morning": "只说了上午的提醒", "afternoon": "只说了下午的提醒", "evening": "只说了晚上的提醒"}
+PART = {"上午": "morning", "下午": "afternoon", "晚上": "evening"}                     # 跟进的时段：模型的写法 → 程序的
+PART_NAME = {v: k for k, v in PART.items()}
+PART_WORDS = {"morning": re.compile("上午|早上|早晨|清晨"), "afternoon": re.compile("下午|午后"),
+              "evening": re.compile("晚上|傍晚|夜里|晚间")}                          # 这句话里要说到这个时段
+PART_HOURS = {"morning": 9, "afternoon": 15, "evening": 20}                          # 时段没有习惯管着时定在几点
 # 给模型的写法：kind 是 none 就不是这几样（不用 anyOf：本地模型的结构化输出认得简单的）
 SCHEMA = schema(kind={"type": "string", "enum": ["none", *KINDS]}, at={"type": ["string", "null"]},
-                start={"type": ["integer", "null"]}, end={"type": ["integer", "null"]}, n={"type": ["integer", "null"]})
+                part={"type": ["string", "null"]}, start={"type": ["integer", "null"]}, end={"type": ["integer", "null"]},
+                n={"type": ["integer", "null"]})
 ASK = ("- rule：这条做法是不是在定下面其中一样，是就写出来，不是就写 {\"kind\": \"none\"}，别的项写 null："
        "time（没说几点的提醒定在几点）、morning / afternoon / evening（只说了上午 / 下午 / 晚上的提醒定在几点），这四样 at 写他说的钟点"
-       "（「早上 8 点」写 \"08:00\"），他没说具体几点（「放在上午」「晚上再问」）就不是这四样；"
+       "（「早上 8 点」写 \"08:00\"），他没说具体几点就不是这四样；"
+       "followup（你自己要回头问他的跟进——不是他让你提醒的——放在一天里什么时候问：说了钟点的 at 写钟点；"
+       "只说了上午 / 下午 / 晚上的 at 写 null，part 写 \"上午\"、\"下午\" 或 \"晚上\"）、"
        "hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22）、daily（每天最多主动给他发几条，n 写条数）、"
        "lead（有截止的事提前多久提醒，n 写换成小时的数：「提前一天」写 24，「提前两小时」写 2）。\n")
-NONE = {"kind": "none", "at": None, "start": None, "end": None, "n": None}
+NONE = {"kind": "none", "at": None, "part": None, "start": None, "end": None, "n": None}
 _HM = re.compile(r"([0-9]{1,2}):([0-9]{2})")
 _NUM = re.compile(r"[0-9]{1,2}|[零一二两三四五六七八九十]+")
 _CN = "零一二三四五六七八九"
@@ -70,6 +81,14 @@ def check(raw, line: str) -> dict | None:
     if not isinstance(raw, dict) or raw.get("kind") not in KINDS:
         return None
     kind, said = raw["kind"], said_hours(line)
+    if kind == "followup":     # 说了钟点的记钟点（这句话里说了时段的，钟点要在这个时段里）；只说了时段的记时段（也要是说到的）
+        m = _HM.fullmatch(str(raw.get("at") or "").strip())
+        parts = [k for k, w in PART_WORDS.items() if w.search(line)]
+        if m and int(m[2]) <= 59 and int(m[1]) in said and all(RANGE[k][0] <= int(m[1]) <= RANGE[k][1]
+                                                                 for k in ("time", *parts)):
+            return {"kind": kind, "at": f"{int(m[1]):02d}:{m[2]}"}
+        part = PART.get(raw.get("part"))
+        return {"kind": kind, "part": part} if part in parts else None
     if kind in CLOCKS:
         m = _HM.fullmatch(str(raw.get("at") or "").strip())
         lo, hi = RANGE[kind]
@@ -95,6 +114,9 @@ def describe(rule: dict) -> str:
         return f"以后只在 {rule['start']}–{rule['end']} 点主动找你"
     if kind == "lead":
         return f"以后有截止的事提前 {span(rule['n'])}提醒你"
+    if kind == "followup":
+        return (f"以后跟进的事定在 {int(rule['at'][:2])}:{rule['at'][3:]} 问你" if rule.get("at")
+                else f"以后跟进的事放在{PART_NAME[rule['part']]}问你")
     return f"以后每天最多主动找你 {rule['n']} 次"
 
 
@@ -112,6 +134,21 @@ def clocks(habits: list[dict]) -> dict[str, tuple[int, int, dict]]:
     got = of(habits)
     return {**{k: (int(e["rule"]["at"][:2]), int(e["rule"]["at"][3:]), e) for k, e in got.items() if k in CLOCKS},
             **({"lead": (got["lead"]["rule"]["n"], 0, got["lead"])} if "lead" in got else {})}
+
+
+def followup(habits: list[dict]) -> tuple[int, int, dict, dict | None] | None:
+    """推断的跟进在一天里什么时候问：（几点，几分，那条习惯，时段的钟点照的习惯）；没有这条习惯是 None。
+    只说了时段的：照“只说了上午 / 下午 / 晚上的提醒定在几点”的习惯，没有就 9、15、20 点（PART_HOURS）。"""
+    got = of(habits)
+    e = got.get("followup")
+    if e is None:
+        return None
+    r = e["rule"]
+    if r.get("at"):
+        return int(r["at"][:2]), int(r["at"][3:]), e, None
+    if p := got.get(r["part"]):
+        return int(p["rule"]["at"][:2]), int(p["rule"]["at"][3:]), e, p
+    return PART_HOURS[r["part"]], 0, e, None
 
 
 def window(habits: list[dict], default: tuple[int, int]) -> tuple[tuple[int, int], dict | None]:

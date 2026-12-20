@@ -35,7 +35,8 @@
 
 模型摘时间时丢了前面紧挨着的日子（「明天早上8点和晚上8点都提醒我」摘成「早上8点和晚上8点」）：一次性的提醒、摘出的时间里没有日子、
 原话里它前面紧挨着一个日子（DATE_PREFIX：今天、明天、后天、大后天、周几、星期几、几月几号、几号），就把这个日子接回去再算
-（asked.judge，how 里记下 date_from_text）。隔着别的字、标点的不接；这几个字在原话里不止一处的不接。
+（asked.judge，how 里记下 date_from_text）。中间只隔着一个时段词（早上、上午、中午、下午、晚上、凌晨、傍晚）的，日子连这个词
+一起接回去（「明晚8点」摘成「8点」：接成「明天晚上8点」）。隔着别的字、标点的不接；这几个字在原话里不止一处的不接。
 
 重复的提醒（repeating）：重复的说法（「每天」「每周一」「每个月」「工作日」「每隔两天」）和时刻连起来交给 JioNLP，它给周期
 （每 1 天、每 7 天、每 1 个月、每 3 小时……）和一个样板时刻；这里换成一条 RFC 5545 的规则，下一次用 dateutil 的 rrule 算，
@@ -292,6 +293,7 @@ def same(s: str) -> str:
 
 DATE_PREFIX = re.compile(r"(?:今天|明天|后天|大后天|下?周[一二三四五六日天]|星期[一二三四五六日天]|[0-9]+月[0-9]+[日号]|[0-9]+[日号])")
 CLOCK = re.compile(r"[0-9一二三四五六七八九十两]+点|[0-9]+:[0-9]{2}")
+PERIOD = re.compile("早上|上午|中午|下午|晚上|凌晨|傍晚")     # 日子和摘出的时间中间只隔着它，也接回去
 
 
 def verbatim(said: str, text: str) -> bool:
@@ -305,13 +307,14 @@ def verbatim(said: str, text: str) -> bool:
 
 
 def date_before(said: str, text: str) -> str | None:
-    """摘出的时间里没有日子、原话里它前面紧挨着一个日子：返回那个日子（模型摘的时候丢了），不然 None。
+    """摘出的时间里没有日子、原话里它前面紧挨着一个日子：返回那个日子（模型摘的时候丢了），不然 None。日子和它中间只隔着
+    一个时段词（PERIOD）的，连这个词一起返回（「明晚8点」摘成「8点」：返回「明天晚上」）。
     重复的说法（带「每」）不接；这几个字在原话里不止一处的不接（不知道是哪一处）。"""
     s, t = same(said), same(text)
     if DAY.search(s) or "每" in s or t.count(s) != 1:
         return None
-    m = re.search(f"({DATE_PREFIX.pattern}){re.escape(s)}", t)
-    return m and m[1]
+    m = re.search(f"({DATE_PREFIX.pattern})({PERIOD.pattern})?{re.escape(s)}", t)
+    return m and m[1] + (m[2] or "")
 
 
 def split_times(said: str) -> list[str]:
@@ -493,14 +496,26 @@ def cli_repeat(spec: str, first: datetime, until: datetime | None) -> dict:
     return repeat_obj(r, first.tzinfo, describe(r, spec == "weekdays", False, u))
 
 
-def bucket(name: str, now: datetime) -> When:
-    """推断的跟进：模型挑的档 → 时刻（在 now 的时区里）。离现在不到 30 分钟（比如 20 点以后说「今晚」）就换成明天上午。"""
+def bucket(name: str, now: datetime, ask: tuple[int, int, dict, dict | None] | None = None) -> When:
+    """推断的跟进：模型挑的档 → 时刻（在 now 的时区里）。离现在不到 30 分钟（比如 20 点以后说「今晚」）就换成明天上午。
+    ask：管着跟进在一天里什么时候问的习惯（rules.followup：几点，几分，那条习惯，时段的钟点照的习惯）。有就取不早于上面
+    那个时刻的第一个这个钟点：不往前挪（挑「明天晚上」是因为事情在明天下午，习惯是上午问：后天上午，不是明天上午）。"""
     days, hour = BUCKETS[name]
     due = (now + timedelta(days=days)).replace(hour=hour, minute=0, second=0, microsecond=0)
     rule = f"{name}：{days} 天后 {hour} 点"
     if due <= now + timedelta(minutes=30):
         due, rule = bucket("明天上午", now).due, f"{rule}；离现在不到 30 分钟，换成明天上午"
-    return When(due, {"said": name, "rule": rule})
+    how = {"said": name, "rule": rule}
+    if ask:
+        h, m, habit, part = ask
+        at = due.replace(hour=h, minute=m)
+        if at < due:
+            at += timedelta(days=1)
+        how.update(rule=f"{rule}；按你的习惯取不早于它的第一个 {h:02d}:{m:02d}", bucket_due=due.isoformat(),
+                   followup_habit={"id": habit["id"], "line": habit["line"]},
+                   **({"part_habit": {"id": part["id"], "line": part["line"]}} if part else {}))
+        due = at
+    return When(due, how)
 
 
 def zone(name: str) -> ZoneInfo:

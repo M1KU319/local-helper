@@ -115,9 +115,9 @@ def record(point: str, chose: str, basis: str, why: str, *, by: str, conversatio
 def follow(d: dict, e: dict | None) -> dict:
     """模型说这一处是照着哪条习惯（关于你的哪件事）定的，程序认过它确实在用（e，memory.pick）：依据改成 habit / about_me，
     指到那一条。原来是“你说的”不改（你明说的更直接），只多指一下。e 是 None：原样。"""
-    if e is None:
-        return d
     p = d["payload"]
+    if e is None or any(r.get("id") == e["id"] for r in p["refs"]):      # 已经指着它（照它定的跟进时间）
+        return d
     what = f"你的习惯「{e['line']}」" if e["kind"] == HABIT_KIND else f"关于你记着的「{e['line']}」"
     p["refs"] = [*p["refs"], {"kind": e["kind"], "id": e["id"]}]
     if p["basis"] in MINE:
@@ -164,6 +164,13 @@ def _time(p: dict, cause: dict) -> dict:
     detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": rule}
     if p["origin"] == "inferred":
         why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "换成明天上午" in rule else "")
+        if fh := how.get("followup_habit"):          # 跟进在一天里什么时候问照你的习惯（rules.followup、when.bucket）
+            part = how.get("part_habit")
+            why += (f"（{day_time(datetime.fromisoformat(how['bucket_due']).astimezone(zone))}）；按你的习惯「{fh['line']}」"
+                    f"定在 {day_time(due)}" + (f"（这个时段按你的习惯「{part['line']}」是 {due:%H:%M}）" if part else ""))
+            return record(TIME, f"定在 {day_time(due)}", HABIT, why, by=MODEL, model=p["model"], prompt=p["prompt"],
+                          refs=[cause, *({"kind": HABIT_KIND, "id": h["id"]} for h in (fh, part) if h)], detail=detail,
+                          **_on(p))
         return record(TIME, f"定在 {day_time(due)}", SELF, why, by=MODEL, model=p["model"], prompt=p["prompt"],
                       refs=[cause], detail=detail, **_on(p))
     if p["repeat"]:

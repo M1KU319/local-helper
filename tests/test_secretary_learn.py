@@ -673,6 +673,97 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check({**lead, "n": 2}, "截止前两小时提醒我") == {"kind": "lead", "n": 2}
     assert rules.check({**lead, "n": 48}, "截止前两小时提醒我") is None
     assert rules.check({**lead, "n": 24}, "截止的事早点提醒") is None
+    # 跟进什么时候问：说了钟点的记钟点（要是说到的、在说到的时段里）；只说了时段的记时段（时段也要是说到的）
+    fu = {"kind": "followup", "at": None, "part": None, "start": None, "end": None, "n": None}
+    assert rules.check({**fu, "part": "晚上"}, "跟进的事都放在晚上问") == {"kind": "followup", "part": "evening"}
+    assert rules.check({**fu, "part": "上午"}, "跟进的事上午问我") == {"kind": "followup", "part": "morning"}
+    assert rules.check({**fu, "part": "上午"}, "跟进的事都放在晚上问") is None
+    assert rules.check({**fu, "at": "20:00", "part": "晚上"}, "跟进的事都放在晚上问") == {"kind": "followup", "part": "evening"}
+    assert rules.check({**fu, "at": "20:00"}, "跟进的事都晚上八点问") == {"kind": "followup", "at": "20:00"}
+    assert rules.check({**fu, "at": "08:00"}, "跟进的事都晚上八点问") is None
+    assert rules.check({**fu, "at": "15:30", "part": "下午"}, "跟进的事下午三点半问") == {"kind": "followup", "at": "15:30"}
+    assert rules.check(fu, "跟进的事别太频繁") is None
+    assert rules.describe({"kind": "followup", "part": "evening"}) == "以后跟进的事放在晚上问你"
+    assert rules.describe({"kind": "followup", "at": "20:00"}) == "以后跟进的事定在 20:00 问你"
+
+
+def test_followup_time_from_the_habit():
+    """跟进什么时候问（rules.followup、when.bucket）：先照模型挑的档算，再取不早于它的第一个习惯钟点；时段照“只说了上午 /
+    下午 / 晚上的提醒定在几点”的习惯，没有就 9、15、20 点。没有这条习惯：和原来一样。"""
+    zone = when.zone("Europe/London")
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=zone)
+    def h(i, rule, ms=1):
+        return {"id": i, "kind": "chat.habit", "line": f"习惯{i}", "changed_ms": ms, "rule": rule}
+    morning, evening = h("h1", {"kind": "followup", "part": "morning"}), h("h1", {"kind": "followup", "part": "evening"})
+    assert rules.followup([]) is None and rules.followup([h("h2", {"kind": "time", "at": "08:00"})]) is None
+    assert rules.followup([morning])[:2] == (9, 0) and rules.followup([evening])[:2] == (20, 0)
+    late = h("h2", {"kind": "evening", "at": "21:30"})
+    assert rules.followup([evening, late])[:2] == (21, 30) and rules.followup([evening, late])[3]["id"] == "h2"
+    assert rules.followup([h("h1", {"kind": "followup", "at": "10:15"})])[:2] == (10, 15)
+    def due(name, *hs):
+        return f"{when.bucket(name, now, rules.followup(list(hs))).due:%m-%d %H:%M}"
+    assert due("明天晚上", morning) == "12-11 09:00"          # 不往前挪：明天晚上之后的第一个上午 9 点
+    assert due("明天上午", morning) == "12-10 09:00"          # 已经在钟点上：不动
+    assert due("今晚", morning) == "12-10 09:00"
+    assert due("明天上午", evening) == "12-10 20:00" and due("一周后", evening) == "12-16 20:00"
+    assert due("明天上午", evening, late) == "12-10 21:30"
+    w = when.bucket("明天晚上", now, rules.followup([morning]))
+    assert w.how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点；按你的习惯取不早于它的第一个 09:00",
+                     "bucket_due": "2026-12-10T20:00:00+00:00", "followup_habit": {"id": "h1", "line": "习惯h1"}}
+    assert when.bucket("明天晚上", now, None).how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点"}
+    p = {"reminder_id": "r1", "conversation_id": "c1", "turn": 1, "text": "面试怎么样了", "due_ms": ledger.ms(w.due),
+         "tz": "Europe/London", "origin": "inferred", "when": "明天晚上", "how": w.how, "repeat": None, "model": "m",
+         "prompt": "inferred-4", "created_ms": ledger.ms(now)}
+    _, t = decisions.of_reminder(p, message_id="m1", said_ms=ledger.ms(now), habit=morning)
+    t = t["payload"]
+    assert (t["chose"], t["basis"]) == ("定在 12 月 11 日（星期五）09:00", "habit")
+    assert t["why"] == "你没说什么时候问，我挑了“明天晚上”（12 月 10 日（星期四）20:00）；按你的习惯「习惯h1」定在 12 月 11 日（星期五）09:00"
+    assert [r["id"] for r in t["refs"]][1:] == ["h1"]                    # 模型也说照它办的：不再指一遍
+    w2 = when.bucket("明天上午", now, rules.followup([evening, late]))
+    _, t2 = decisions.of_reminder({**p, "due_ms": ledger.ms(w2.due), "when": "明天上午", "how": w2.how},
+                                  message_id="m1", said_ms=ledger.ms(now))
+    assert t2["payload"]["why"].endswith("按你的习惯「习惯h1」定在 12 月 10 日（星期四）21:30（这个时段按你的习惯「习惯h2」是 21:30）")
+    assert [r["id"] for r in t2["payload"]["refs"]][1:] == ["h1", "h2"]
+    w3 = when.bucket("明天上午", now)
+    _, t3 = decisions.of_reminder({**p, "due_ms": ledger.ms(w3.due), "when": "明天上午", "how": w3.how},
+                                  message_id="m1", said_ms=ledger.ms(now))
+    assert (t3["payload"]["basis"], t3["payload"]["why"]) == ("self", "你没说什么时候问，我挑了“明天上午”")
+
+
+def test_followup_habit_in_chat_and_in_a_memo(lh, env):
+    """对话里、口述备忘里推断的跟进都照“跟进什么时候问”的习惯：时刻落在习惯的钟点上，时间那条决定依据 habit、指到它。"""
+    from test_secretary import MEMO
+    from test_secretary_memos import screened, transcribe_all, upload
+    from test_voice import FakeAsr
+    lh.asr = FakeAsr()
+    c = lh.client()
+    Path(lh.settings.habits).write_text("- 跟进的事都放在晚上问\n")
+    lh.local.answers[FILL] = fill_rules({"跟进的事都放在晚上问": {**rules.NONE, "kind": "followup", "part": "晚上"}})
+    conv = uid()
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.cloud.answers.append(["加油。"])
+    t0 = datetime.now().astimezone()
+    follow(c.send(conv, uid(), "明天面试"))
+    rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
+    assert heads(env)["h1"]["rule"] == {"kind": "followup", "part": "evening"}
+    first = when.bucket("明天上午", t0)
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone() == first.due.replace(hour=20)
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert t["basis"] == "habit" and {"kind": "chat.habit", "id": "h1"} in [{k: r[k] for k in ("kind", "id")} for r in t["refs"]]
+    assert "；按你的习惯「跟进的事都放在晚上问」定在 " in t["why"]
+    assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == ["以后跟进的事放在晚上问你"]
+    # 口述备忘
+    lh.local.answers[MEMO] = {"reminders": []}
+    lh.local.answers[INFERRED] = {"followups": [{"what": "体检报告出来没有", "when": "一周后", "said": "下周一体检"}]}
+    t = datetime.now().astimezone() - timedelta(hours=1)
+    ext, _ = upload(lh, c, ["今天开完会了", "下周一体检，要空腹"], t)
+    transcribe_all(lh)
+    screened(lh, ext)
+    mid = lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred' AND text = '体检报告出来没有'")
+    said = t + timedelta(seconds=6)
+    assert head(env, mid)["due_ms"] == ledger.ms(when.bucket("一周后", said).due.replace(hour=20))
+    (t,) = [d for d in c.decisions(reminder_id=mid)["decisions"] if d["point"] == "time"]
+    assert t["basis"] == "habit" and "按你的习惯「跟进的事都放在晚上问」" in t["why"]
 
 
 def test_correct_prompt_and_checks():
@@ -685,5 +776,5 @@ def test_correct_prompt_and_checks():
     with pytest.raises(Exception):
         correct.check({"changes": [{"target": "r1", "action": "delete"}]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
-    assert remember.PROMPT_VERSION == "remember-4"
+    assert remember.PROMPT_VERSION == "remember-5"
     assert memory.FILL_HABITS != memory.FILL and DECISION

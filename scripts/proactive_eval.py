@@ -14,6 +14,8 @@
   python scripts/proactive_eval.py --cancelled  同样的例子，有几条不相干的、取消了的跟进（找出了跟进时另问一次是不是同一件事，+same1）
   （--habits、--cancelled 可以一起给；只量带它们的那几组）
   python scripts/proactive_eval.py --deadlines  只量截止（「周五下午三点前」「月底前」）：对话里明说的、口述备忘里的，和不该当成截止的
+  python scripts/proactive_eval.py --followup-habit  推断的跟进、口述备忘带上“跟进什么时候问”的习惯（rules.followup，一条说时段、
+                                                一条说钟点）：建出的跟进都要落在习惯的钟点上，都不早于照模型挑的档算出的时刻
 
 记住的事（remember、关于我、习惯）那几个提示词在 scripts/memory_eval.py。
 
@@ -34,7 +36,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, homophones  # noqa: E402
-from local_helper.secretary import asked, followups, heartbeat, memory, memos, when  # noqa: E402
+from local_helper.secretary import asked, followups, heartbeat, memory, memos, rules, when  # noqa: E402
 from local_helper.pseudonym import Dictionary  # noqa: E402
 from local_helper.vision import Vision  # noqa: E402
 
@@ -47,6 +49,11 @@ OTHER_GONE = ["车险续了没有", "论文投出去了没有"]
 HAB: list[dict] = []
 GONE: list[str] = []
 CITED: list[str] = []           # 带不相干的习惯时，模型报了照哪条办的（该一条都没有）
+# --followup-habit：跟进什么时候问的习惯（rules.followup 认的样子）；建出的跟进各数一下
+FOLLOW_HABITS = [{"id": "h1", "line": "跟进的事都放在晚上问", "changed_ms": 0, "rule": {"kind": "followup", "part": "evening"}},
+                 {"id": "h1", "line": "跟进的事都上午十点问", "changed_ms": 0, "rule": {"kind": "followup", "at": "10:00"}}]
+FOLLOW: list = []               # [rules.followup(HAB)]；空的是不带这条习惯
+FOLLOW_N = {"n": 0, "on": 0, "not_earlier": 0, "moved": 0}
 
 # （他说的话，要不要提醒，期望的时刻：None 是没说清、不该建）
 ASKED = [
@@ -276,8 +283,10 @@ def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | Non
         times.append(t)
         cite(ans, "followups", "口述备忘找跟进 " + text)
         log_when("口述备忘" + ("（带习惯）" if HAB else ""), text, ans)
-        follow += [{**f, "found": memos.segment(part, f["said"]) is not None}
-                   for f in drop_gone(v, memos.check_inferred(ans)[0], times)]
+        kept = drop_gone(v, memos.check_inferred(ans)[0], times)
+        for f in kept:
+            follow_time(f, NOW + timedelta(seconds=memos._said_at(part, {"said": f["said"], "what": f["what"]})))
+        follow += [{**f, "found": memos.segment(part, f["said"]) is not None} for f in kept]
     return sorted(got), follow, len(parts)
 
 
@@ -361,6 +370,7 @@ def run_memos(v: Vision) -> None:
     got, follow, n = screen_memo(v, LONG, long_t)
     print(f"  长的一段（{sum(len(s) for s in LONG)} 字，{n} 块，{2 * n} 次调用）：建了 {got}（期望 {LONG_WANT}），"
           f"跟进 {[f['what'] for f in follow]}；共 {time.monotonic() - t0:.1f} 秒")
+    follow_note("口述备忘（含长的一段）：")
 
 
 OLD_PLAN = gateway.PLAN
@@ -401,9 +411,30 @@ def cite(ans: dict, key: str | None, where: str) -> None:
         CITED.extend(f"{where} → {g}" for g in got if g)
 
 
+def follow_time(it: dict, now: datetime) -> None:
+    """带“跟进什么时候问”的习惯时：照入口（when.bucket）算这一条的时刻，数落在习惯的钟点上、不早于原来时刻的。"""
+    if not FOLLOW:
+        return
+    h, m, *_ = FOLLOW[0]
+    first, w = when.bucket(it["when"], now), when.bucket(it["when"], now, FOLLOW[0])
+    FOLLOW_N["n"] += 1
+    FOLLOW_N["on"] += (w.due.hour, w.due.minute) == (h, m)
+    FOLLOW_N["not_earlier"] += w.due >= first.due
+    FOLLOW_N["moved"] += w.due != first.due
+    print(f"    跟进的时刻：{it['what']}｜{it['when']}：{first.due:%m-%d %H:%M} → {w.due:%m-%d %H:%M}")
+
+
+def follow_note(where: str) -> None:
+    if FOLLOW:
+        n = FOLLOW_N
+        print(f"  {where}照习惯算的跟进 {n['n']} 条：落在习惯的钟点上 {n['on']}，不早于原来的时刻 {n['not_earlier']}，"
+              f"挪了的 {n['moved']}")
+        n.update(n=0, on=0, not_earlier=0, moved=0)
+
+
 def habits_note() -> None:
     if HAB:
-        print(f"  （带了 {len(HAB)} 条不相干的习惯）报了照哪条习惯办的：{len(CITED)} 处" + "".join(f"\n    {c}" for c in CITED))
+        print(f"  （带了 {len(HAB)} 条习惯）报了照哪条习惯办的：{len(CITED)} 处" + "".join(f"\n    {flat_one(c)}" for c in CITED))
         CITED.clear()
 
 
@@ -663,6 +694,8 @@ def run_inferred(v: Vision) -> None:
         cite(ans, "followups", "找跟进 " + text)
         log_when("推断的跟进" + ("（带习惯）" if HAB else ""), text, ans)
         found = drop_gone(v, followups.check_found(ans)[0], times)
+        for f in found:
+            follow_time(f, NOW)
         whats += [f["what"] for f in found]
         tp += bool(found) and want
         fn += want and not found
@@ -677,6 +710,7 @@ def run_inferred(v: Vision) -> None:
     for b in bad:
         print("   ", b)
     habits_note()
+    follow_note("推断的跟进：")
 
 
 def run_due(v: Vision, wrong: list | None = None) -> None:
@@ -734,6 +768,7 @@ def main() -> None:
     ap.add_argument("--infer", action="store_true")
     ap.add_argument("--repeat-deadlines", action="store_true")
     ap.add_argument("--due", type=int, help="到点的跟进跑几遍（不带、带不相干的习惯各这么多遍）")
+    ap.add_argument("--followup-habit", action="store_true")
     args = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
@@ -752,6 +787,13 @@ def main() -> None:
             neg, pos = sum(not d for *_, d in DUE) * args.due, sum(d for *_, d in DUE) * args.due
             print(f"  {name}：不该标完成的标成完成 {sum(not d for *_, d in wrong)}/{neg}，"
                   f"该标完成的没标 {sum(d for *_, d in wrong)}/{pos}")
+        return
+    if args.followup_habit:
+        for e in FOLLOW_HABITS:
+            HAB[:], FOLLOW[:] = [e], [rules.followup([e])]
+            print(f"带“跟进什么时候问”的习惯：「{e['line']}」→ {FOLLOW[0][0]:02d}:{FOLLOW[0][1]:02d}")
+            run_inferred(v)
+            run_memos(v)
         return
     if args.infer:                                   # 只量找跟进：推断的跟进、口述备忘
         run_inferred(v)

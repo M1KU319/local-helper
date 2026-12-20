@@ -328,11 +328,11 @@ FILL = """下面几句是一个人亲手写进自己的「{title}」文件里的
 VALUE_SCHEMA = {"type": "array", "items": schema(value={"type": "string"}, type={"type": "string", "enum": list(VALUE_TYPES)})}
 FILL_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": "string"}, values=VALUE_SCHEMA)})
 # 习惯：顺带认它是不是在定程序的那几样（rules.py）
-FILL_HABITS_VERSION = "fill-habits-3"
+FILL_HABITS_VERSION = "fill-habits-4"
 FILL_HABITS = FILL.replace("每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n",
                            "每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n" + rules.ASK.replace("{", "{{").replace("}", "}}")
                            ).replace('"id": "f12"', '"id": "h3"').replace('[{{"value": "王芳", "type": "人物"}}]}}]}}',
-                                     '[], "rule": {{"kind": "time", "at": "08:00", "start": null, "end": null, "n": null}}}}]}}')
+                                     '[], "rule": {{"kind": "time", "at": "08:00", "part": null, "start": null, "end": null, "n": null}}}}]}}')
 assert FILL_HABITS.count("rule") >= 2 and FILL_HABITS != FILL
 FILL_HABITS_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": "string"}, values=VALUE_SCHEMA,
                                                                     rule=rules.SCHEMA)})

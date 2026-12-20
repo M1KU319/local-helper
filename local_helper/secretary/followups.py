@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, decisions, ledger, memory,
-               when)
+               rules, when)
 from .when import day_time
 
 HISTORY = 5          # 给它看这个对话里你前面说过的几句
@@ -212,7 +212,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     for it in keep:
         if when.flat(it["what"]) in known:
             continue
-        w = when.bucket(it["when"], now)
+        w = when.bucket(it["when"], now, rules.followup(hs))
         rid, t = str(uuid.uuid4()), ledger.now_ms()
         p = {"reminder_id": rid, "conversation_id": conversation, "text": it["what"],
              "due_ms": int(w.due.timestamp() * 1000), "tz": tz, "status": "active", "fired_ms": None, "turn": turn,

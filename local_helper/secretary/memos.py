@@ -294,7 +294,7 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
         if when.flat(it["what"]) in known:
             continue
         said = _said_at(part, {"said": it["said"], "what": it["what"]})     # 说这件事的那一段：出处和时间都从它算
-        w = when.bucket(it["when"], start + timedelta(seconds=said))
+        w = when.bucket(it["when"], start + timedelta(seconds=said), rules.followup(hs))
         _reminder(app, job, it["what"], w.due, None, "inferred", it["when"], w.how, infer_v, said, tz,
                   real_now, rec, recs, lines, memory.pick(it.get("habit"), given))
         have.append((it["what"], None))
