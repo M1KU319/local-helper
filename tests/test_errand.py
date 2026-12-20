@@ -515,7 +515,7 @@ def gate(tmp_path: Path, monkeypatch):
             f.unlink()
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
         (tmp_path / "sent.json").unlink(missing_ok=True)
-        (tmp_path / "facts.json").write_text(json.dumps({k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()}))
+        gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         base = Run.item("e1", "button", "")
         (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": "", "items": {"e1": base | item}, "seen": {}, "filled": []}))
         gate.before({"tool_name": f"mcp__errand__{tool}", "tool_input": args, "tool_use_id": "t", "prompt_id": "s#0", "session_id": "s"})
@@ -572,6 +572,25 @@ def test_half_a_number_is_listed_as_derived(run: Run) -> None:
 def test_facts_must_be_looked_up_first(tmp_path: Path) -> None:
     say, reason = Run(tmp_path).put("e1", T, "姓").pre("fill", {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"})
     assert say == "deny" and "先查" in reason
+
+
+def test_two_lookups_finish_at_once(tmp_path: Path) -> None:
+    """Qwen Code 让两个只读工具一起跑，两个钩子同时收尾：两边查到的都算数。"""
+    for n in range(5):
+        (tmp_path / str(n)).mkdir()
+        run = Run(tmp_path / str(n)).put("e1", T, "姓（拼音）").put("e2", T, "手机号码")
+        both = [(subprocess.Popen([sys.executable, "gate.py"], cwd=ERRAND, env=run.env, text=True, stdin=subprocess.PIPE), tool, key, facts)
+                for tool, key, facts in (("about_me", "facts", ABOUT), ("my_habits", "habits", HABITS))]
+        time.sleep(0.5)                                              # 两个都起好了、等着读，再一起给
+        for p, tool, key, facts in both:
+            got = json.dumps({key: [{"id": i, "line": line, "created_ms": DAY, "changed_ms": DAY} for i, line in facts.items()]})
+            p.stdin.write(json.dumps({"hook_event_name": "PostToolUse", "session_id": "s", "prompt_id": "s########0", "tool_name": f"mcp__local-helper__{tool}",
+                                      "tool_input": {}, "tool_use_id": tool, "tool_response": {"llmContent": [{"text": got}]}}))
+        for p, *_ in both:
+            p.stdin.close()
+        assert [p.wait() for p, *_ in both] == [0, 0]
+        assert run.pre("fill", {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"}) == ("allow", "")
+        assert run.pre("fill", {"ref": "e2", "value": "+8613800138000", "basis": "about_me", "source": "f7、h1"}) == ("allow", "")
 
 
 def test_only_his_own_words_count(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@
   UserPromptSubmit  他亲手打的那句记进 said.jsonl，并记总账。只认两种：submitted_prompt（在对话里打的；贴进来的一大段在里面只剩一个占位，
                     换回全文，见 pasted），和 ./do 后面跟的那句（do 写在 opening.txt 里）。翻历史调出来再发的没有出处，不记，当没说过
   PreToolUse        放行、拦下，或停下来问他。先记总账，记进去了才放行；每次都写一行 gate.jsonl，工具（browser.mjs）动手以前查它，没有就不做
-  PostToolUse       （没做成是 PostToolUseFailure）同一条记录再记一版：做成了没有、那一格里现在是什么；查到的“关于我”“我的习惯”存进 facts.json
+  PostToolUse       （没做成是 PostToolUseFailure）同一条记录再记一版：做成了没有、那一格里现在是什么；查到的“关于我”“我的习惯”记进 facts.jsonl
   Stop、SessionEnd  这一轮记下了什么，告诉他；结束时把没点头的、办完记总账，都记进去了就把这次的文件夹删掉
 
 总账（docs/protocol.md「办事」）：来源 mac:errand，一件事的编号是这次文件夹的名字。走收件接口，用搬运器的那个令牌。
@@ -144,7 +144,7 @@ def numbers(line: str) -> list[tuple[str, str]]:
 
 def his() -> set[tuple[str, str]]:
     """他的长号码：“关于我”里的，和这次对话里他刚说的。"""
-    return {x for line in [f["line"] for f in load("facts.json").values()] + [r["text"] for r in rows("said.jsonl")] for x in numbers(line)}
+    return {x for line in [f["line"] for f in looked_up().values()] + [r["text"] for r in rows("said.jsonl")] for x in numbers(line)}
 
 
 def forms(s: str) -> tuple[str, str]:
@@ -194,6 +194,11 @@ def add(name: str, row: dict) -> None:
 
 def load(name: str) -> dict:
     return json.loads((RUN / name).read_text()) if (RUN / name).exists() else {}
+
+
+def looked_up() -> dict:
+    """查到的“关于我”“我的习惯”，编号 → 那一条。两个工具会一起跑、一起收尾，所以各添各的一行，不读出来改了再写。"""
+    return {i: f for r in rows("facts.jsonl") for i, f in r.items()}
 
 
 def named_hosts() -> set[str]:
@@ -259,7 +264,7 @@ def basis(a: dict, page_text: str, yes_no: bool) -> tuple[list[dict], bool]:
     if kind == GUESS:
         return [], True
     if kind in (ABOUT, HABIT):
-        facts, ids = load("facts.json"), re.findall(r"\b[fh]\d+\b", source)
+        facts, ids = looked_up(), re.findall(r"\b[fh]\d+\b", source)
         if not facts:
             raise Stop("先查 about_me、my_habits，再填。")
         if not ids or any(i not in facts for i in ids):
@@ -304,7 +309,7 @@ def fill(a: dict, st: dict) -> dict:
     if bank_card(value) and not re.search(f"{KIND['证件号']}|{KIND['电话']}", f"{label} {i['group']}", re.I):      # 身份证号十个里有一个碰巧也过得了卡号的校验
         raise Stop("银行卡号不归你填。告诉用户自己在浏览器里填。")
     date = DATE_FIELD.search(f"{label} {i['group']}") and not re.sub(r"[\W_T至到]", "", CLOCK.sub("", DATE.sub("", digits(value))))
-    facts, whole = load("facts.json"), True
+    facts, whole = looked_up(), True
     lines = [facts[x]["line"] for x in re.findall(r"\b[fh]\d+\b", a["source"]) if x in facts] if a["basis"] in (ABOUT, HABIT) else [a["source"]] if a["basis"] != GUESS else []
     if not date and not any(inside(value, LONG.sub("", digits(x))) for x in lines):      # 日期格里填日期、值有自己的依据：碰巧和身份证号里的一截一样，不算
         asks = lambda kind: kind != "银行卡" and bool(re.search(KIND[kind], label, re.I) or (re.search(KIND["号码"], label, re.I) and re.search(KIND[kind], i["group"], re.I)))
@@ -456,8 +461,7 @@ def after(d: dict) -> None:
     add("after.jsonl", {"id": d["tool_use_id"]})
     if name in FREE[1:]:
         got = json.loads("".join(p["text"] for p in d["tool_response"]["llmContent"]))
-        facts = load("facts.json") | {e["id"]: {k: e[k] for k in ("line", "created_ms", "changed_ms")} for e in got.get("facts", got.get("habits"))}
-        (RUN / "facts.json").write_text(json.dumps(facts, ensure_ascii=False))
+        add("facts.jsonl", {e["id"]: {k: e[k] for k in ("line", "created_ms", "changed_ms")} for e in got.get("facts", got.get("habits"))})
         return
     g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"]), None)
     if not g or name in FREE:
