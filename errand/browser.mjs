@@ -206,8 +206,8 @@ tool('look', '再看一遍现在的页面：上面的字、每个能动的东西
 tool('fill', '填一格：打字、在下拉框里选、选中一个单选、勾上或去掉一个勾、在弹出的列表或日历里挑一项。每一格都要说清依据。', {
   ref: ref.describe('要填的那一格；单选、弹出的列表里是要选的那一项'),
   value: z.string().min(1).describe('填进去的字。下拉、单选、列表写那一项的字；勾选写「勾上」或「不勾」'),
-  basis: z.enum(['said', 'about_me', 'habit', 'page', 'guess']).describe('这个值是从哪来的：said 用户在对话里说的；about_me “关于我”里的一条；habit “我的习惯”里的一条；page 这个网页上写的；guess 没有依据，是你猜的、推的、翻译的、随便选的'),
-  source: z.string().min(1).describe('依据：said 抄用户说的那几个字；about_me、habit 写那一条的编号（如 f3、h1，几条用逗号隔开）；page 抄网页上的那句话；guess 写你为什么这么猜'),
+  basis: z.enum(['said', 'about_me', 'habit', 'page', 'guess']).describe('这个值是从哪来的：said 用户在对话里说的；about_me “关于我”里的一条；habit “我的习惯”里的一条；page 这个网页上写的；guess 原样找不到：是你推的、翻译的，或者没有依据随便选的'),
+  source: z.string().min(1).describe('依据：said 抄用户说的那几个字；about_me、habit 写那一条的编号（如 f3、h1，几条用逗号隔开）；page 抄网页上的那句话；guess 推的、翻译的写从哪一条（编号，或者用「」引用户的原话）、怎么推的，没有依据的写为什么这么选'),
 }, fill);
 tool('click', '点一下按钮、链接、下拉框。改不回的（提交、发送、删除、同意条款）程序会先停下来问用户。返回点完以后的页面。', { ref }, click);
 

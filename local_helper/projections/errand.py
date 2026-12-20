@@ -36,17 +36,20 @@ def did(p: dict) -> str:
 
 
 def basis(p: dict) -> str:
-    """这一格的值取自哪里。"""
+    """这一格的值取自哪里，推的写上怎么推的。"""
     if p["basis"] == "guess":
         return f"没找到依据，我猜的：{p['source']}"
-    c = p["cites"]
-    if p["basis"] == "said":
-        out = f"你 {datetime.fromtimestamp(c[0]['t_ms'] / 1000).astimezone():%H:%M} {'贴进来的' if c[0]['pasted'] else '说的'}「{c[0]['line']}」"
-    elif p["basis"] == "page":
-        out = f"网页上写的「{c[0]['line']}」"
-    else:
-        out = "、".join(("“关于我”里的 " if x["id"].startswith("f") else "你的习惯 ") + f"{x['id']}「{x['line']}」" for x in c)
-    return out if p["exact"] else out + "；那里没有一模一样的字，是推出来的"
+    out = "、".join(cited(c) for c in p["cites"])
+    return out if p["exact"] else out + (f"；推出来的：{p['how']}" if p.get("how") else "；那里没有一模一样的字，是推出来的")
+
+
+def cited(c: dict) -> str:
+    """关卡找到的一处原文。"""
+    if "id" in c:
+        return ("“关于我”里的 " if c["id"].startswith("f") else "你的习惯 ") + f"{c['id']}「{c['line']}」"
+    if "t_ms" in c:
+        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000).astimezone():%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」"
+    return f"网页上写的「{c['line']}」"
 
 
 def answered(p: dict) -> str:

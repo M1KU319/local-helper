@@ -24,7 +24,7 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
   quiet     看检查清单的一条：没什么要说。不写记录（每次心跳都有，成倍地多）：读的时候从 audit.check 里按天、按项数出来
   name      一个名字是不是你的隐私（names.py）：当成隐私、谁都知道、拿不准先当隐私；你答了问的那一句，再写一条。心跳里判断的不属于
             哪个对话（conversation_id 是 null）；不数进每周的数
-  fill      办事（./do）时填了网页上的一格：填了什么、依据；没依据的是猜的（self）。停下来问过你、你点了头的，依据是你说的
+  fill      办事（./do）时填了网页上的一格：填了什么、依据；从依据推出来的写怎么推的（detail.exact 是 false）；没依据的是猜的（self）。停下来问过你、你点了头的，依据是你说的
   ask       办事时停下来问你：打开没点过名的网站、按改不回的按钮；连同当时给你看的清单（detail.asked）和你的回答
   remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
 谁定的（by）：code（程序），model（本地模型，带提示词版本）。
@@ -387,8 +387,8 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
 
 def _errand_obj(e: dict, seq: int, t: datetime) -> dict:
     """“它替你定的”里办的一件事那一行。"""
-    a = e["about"]
-    parts = [f"填了 {a['filled']} 处", f"猜了 {a['guessed']} 处", *([f"你改了 {a['corrected']} 处"] if a["corrected"] else []), f"问过你 {a['asked']} 次",
+    a, derived = e["about"], sum(not d["detail"]["exact"] for d in e["cells"])
+    parts = [f"填了 {a['filled']} 处", f"猜了 {a['guessed']} 处", *([f"推了 {derived} 处"] if derived else []), *([f"你改了 {a['corrected']} 处"] if a["corrected"] else []), f"问过你 {a['asked']} 次",
              "按了" + "".join(f"「{x}」" for x in a["pressed"]) if a["pressed"] else "没提交" if a["over"] else "还没提交"]
     return _row_obj(f"errand/{a['id']}", seq, t, ERRAND, f"{a['site']}：" + "，".join(parts), SELF if a["guessed"] else SAID,
                     f"你说的：{a['said'][:80]}" if a["said"] else "", errand=a, errand_id=a["id"])

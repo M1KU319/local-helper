@@ -183,7 +183,8 @@ struct FakeWorld: Sendable {
             rows = decisions.filter { $0.errandID == nil && $0.point != "name" }
             for (id, e) in errands {
                 let last = decisions.last { $0.errandID == id }!
-                let parts = ["填了 \(e.filled) 处", "猜了 \(e.guessed) 处", "你改了 \(e.corrected) 处", "问过你 \(e.asked) 次"] + e.pressed.map { "按了「\($0)」" }
+                let derived = decisions.filter { $0.errandID == id && $0.point == "fill" && $0.detail.exact == false }.count
+                let parts = ["填了 \(e.filled) 处", "猜了 \(e.guessed) 处", "推了 \(derived) 处", "你改了 \(e.corrected) 处", "问过你 \(e.asked) 次"] + e.pressed.map { "按了「\($0)」" }
                 rows.append(Decision(id: "errand/\(id)", seq: last.seq, createdMs: last.createdMs, point: "errand",
                                      chose: "\(e.site)：" + parts.joined(separator: "，"), why: "你说的：\(e.said ?? "")",
                                      basis: e.guessed > 0 ? .own : .said, by: "model", errandID: id, errand: e))
@@ -584,7 +585,7 @@ struct FakeWorld: Sendable {
         return w
     }
 
-    /// 办的一件事（./do）：填签证表，有猜的、有推的、有问过的，中途他改了一格、说了一句关于自己的事。
+    /// 办的一件事（./do）：填签证表，有猜的、有推的、有问过的，中途他改了一格、说了一句关于自己的事。只有他知道的它不猜。
     private mutating func seedErrand(_ t: Int) {
         let id = FakeDemo.errand, site = "visa.example.com", hm = Self.hm(t)
         let said = "帮我填 https://visa.example.com/apply 这张签证表，2027-03-01 出发，和我妈一起去"
@@ -593,37 +594,39 @@ struct FakeWorld: Sendable {
             Decision(id: "", seq: 0, createdMs: t + n * 20_000, point: "fill", chose: chose, why: why, basis: basis, by: "model", errandID: id,
                      detail: .init(asked: asked, exact: exact), corrections: corrections)
         }
-        let fix = "职业写错了，我是会计。我妈叫陈桂芳，紧急联系人填她"
+        let fix = "城市改成北京。我妈叫陈桂芳，紧急联系人填她"
         decide(fill(1, "「姓」填「ZHANG」", "“关于我”里的 f1「护照上的名字：ZHANG MINGYUAN」", .aboutMe))
-        decide(fill(2, "「出生日期」填「1991-07-23」", "“关于我”里的 f2「生日 1991 年 7 月 23 日」", .aboutMe))
+        decide(fill(2, "「出生日期」填「1991-07-23」", "“关于我”里的 f2「生日 1991 年 7 月 23 日，男」", .aboutMe))
         decide(fill(3, "「行程 / 入境日期」填「2027-03-01」", "你 \(hm) 说的「2027-03-01 出发」", .said))
         decide(fill(4, "「行程 / 停留天数」填「30」", "网页上写的「本次最多停留 30 天」", .page))
-        decide(fill(5, "「行程 / 住处」填「酒店」", "没找到依据，我猜的：没说住哪，游客多半住酒店", .own))
-        decide(fill(6, "「有没有犯罪记录」填「没有」", "没找到依据，我猜的：没提过，一般是没有", .own))
-        decide(fill(7, "「同行家人」填「是」", "你 \(hm) 说的「和我妈一起去」；那里没有一模一样的字，是推出来的", .said, exact: false))
+        decide(fill(5, "「行程 / 领取方式」填「自取」", "没找到依据，我猜的：没说，到时候能改", .own))
+        decide(fill(6, "「从哪听说的」填「网站」", "没找到依据，我猜的：没说，最常见的", .own))
+        decide(fill(7, "「称谓」填「Mr」", "“关于我”里的 f2「生日 1991 年 7 月 23 日，男」；推出来的：f2 写着男，英文称谓是 Mr", .aboutMe, exact: false))
         decide(fill(8, "勾上「我声明以上内容属实」", "没找到依据，我猜的：必填；停下来问过你，你点了头", .said,
                     asked: "要在 visa.example.com 上勾上「我声明以上内容属实」。同意的事要你点头。"))
-        func list(_ guessed: Int, _ job: String, _ given: Int, _ more: String) -> String { """
+        func list(_ guessed: Int, _ city: String, _ given: Int, _ more: String) -> String { """
         要往 visa.example.com 提交：按「提交申请」，按了可能改不回。
-        我猜的 \(guessed) 处：\(job)
-          · 〔行程〕住处：酒店（没说住哪，游客多半住酒店）
-          · 〔声明〕有没有犯罪记录：没有（没提过，一般是没有）
+        我猜的 \(guessed) 处：\(city)
+          · 〔行程〕领取方式：自取（没说，到时候能改）
+          · 〔声明〕从哪听说的：网站（没说，最常见的）
+        推的，依据在、怎么推的你看一眼 1 处：
+          · 〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男」，2026-12-12 记的）
         照网页上写的填的 1 处：
           · 〔行程〕停留天数：30（网页上写的「本次最多停留 30 天」）
         按你说的、记着的填的 \(given) 处：\(more)
           · 〔基本信息〕姓：ZHANG（f1「护照上的名字：ZHANG MINGYUAN」，2026-12-12 记的）
-          · 〔基本信息〕出生日期：1991-07-23（f2「生日 1991 年 7 月 23 日」，2026-12-12 记的）
+          · 〔基本信息〕出生日期：1991-07-23（f2「生日 1991 年 7 月 23 日，男」，2026-12-12 记的）
           · 〔行程〕入境日期：2027-03-01（你 \(hm) 说的「2027-03-01 出发」）
         """ }
-        let guess = list(3, "\n  · 〔基本信息〕职业：学生（没写，按年纪猜的）", 3, "")
-        let fixed = list(2, "", 5, "\n  · 〔基本信息〕职业：会计（你 \(Self.hm(t + 200_000)) 说的「我是会计」）\n  · 〔基本信息〕紧急联系人：陈桂芳（你 \(Self.hm(t + 200_000)) 说的「我妈叫陈桂芳」）")
+        let guess = list(3, "\n  · 〔行程〕递签城市：上海（没说，挑了一个）", 3, "")
+        let fixed = list(2, "", 5, "\n  · 〔行程〕递签城市：北京（你 \(Self.hm(t + 200_000)) 说的「城市改成北京」）\n  · 〔基本信息〕紧急联系人：陈桂芳（你 \(Self.hm(t + 200_000)) 说的「我妈叫陈桂芳」）")
         func ask(_ n: Int, _ answer: String, _ list: String) -> Decision {
             Decision(id: "", seq: 0, createdMs: t + n * 20_000, point: "ask", chose: "按「提交申请」：停下来问你，\(answer)",
                      why: "要往 visa.example.com 提交：按「提交申请」，按了可能改不回。", basis: .said, errandID: id, detail: .init(asked: list))
         }
         decide(ask(9, "你没点头，说「\(fix)」", guess))
-        decide(fill(10, "「职业」填「会计」", "你 \(Self.hm(t + 200_000)) 说的「我是会计」", .said, corrections: [
-            DecisionCorrection(id: "k-errand", action: "refill", line: "你改了：从「学生」改成「会计」，办事的时候说的「我是会计」",
+        decide(fill(10, "「行程 / 递签城市」填「北京」", "你 \(Self.hm(t + 200_000)) 说的「城市改成北京」", .said, corrections: [
+            DecisionCorrection(id: "k-errand", action: "refill", line: "你改了：从「上海」改成「北京」，办事的时候说的「城市改成北京」",
                                where: "errand", counts: true, createdMs: t + 200_000)]))
         decide(fill(11, "「紧急联系人」填「陈桂芳」", "你 \(Self.hm(t + 200_000)) 说的「我妈叫陈桂芳」", .said))
         decide(ask(12, "你点了头", fixed))

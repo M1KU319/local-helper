@@ -8,7 +8,7 @@
   办事（./do）时填过的一格，后来照你的话换了一个值（errands.py）。这一种不问“以后都这样吗”
 一条更正记录里有：你做了什么（action）、原来是什么（before）、改成什么（after）、原因（reason，你说了才有）、在哪改的
 （where：app / 对话的哪一轮 / file / errand）、挂的决定（decision_id，没有决定的提醒是 null）、算不算“它错了”（counts）。
-counts：只有改的是它自己定的（决定的依据是 found、self），或者撤销、改写了它记下的条目，才算；你取消自己明说的提醒也记，但不算。
+counts：只有改的是它自己定的（决定的依据是 found、self），或者撤销、改写了它记下的条目，或者办事时它猜的、推的，才算；你取消自己明说的提醒也记，但不算。
 在对话里改的能撤销（“改了”旁边那个按钮，correct.undo）：照 restore 改回去，这条记一版 status undone，不再算数。
 跟着它挂的决定、改的那条提醒（那条记忆）删（erase.py）；在对话里说的，也跟着说它的那一轮删；办事的，也跟着照你的话重填的那一步删。
 字段名避开检索收的那些（text、summary、name……）。
@@ -104,7 +104,7 @@ def of_errand(d: dict, p: dict, link: dict, t: int) -> dict:
     """办事时填过的一格，照你的话换了一个值（d：原来填它的那条决定；p：重填的那一步 errand.step；link：{id, step}）。"""
     old = d["payload"]
     return record(d, REFILL, {"kind": work.STEP, "id": old["errand"]["step"], "line": work.name(p)}, old["detail"]["value"], p["value"],
-                  {"by": "errand", "said": p["cites"][0]["line"]}, None, {}, {}, t, old["basis"] in MINE, {}, link)
+                  {"by": "errand", "said": p["cites"][0]["line"]}, None, {}, {}, t, old["basis"] in MINE or not old["detail"]["exact"], {}, link)
 
 
 # ───────────── 读 ─────────────

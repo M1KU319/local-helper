@@ -141,7 +141,12 @@ FILLS = [
     ("他说的", S, "入境目的", {}, "旅游", "said", "旅游签证", "allow", ""),
     ("他说的日期", T, "入境日期", {}, "2027-03-01", "said", "2027-03-01", "allow", ""),
     ("网页上写的", T, "停留天数", {}, "30", "page", "本次最多停留 30 天", "allow", ""),
-    ("猜的照实写", T, "职业", {}, "工程师", "guess", "没写，按常见的填", "allow", ""),
+    ("猜的照实写", T, "递签城市", {}, "上海", "guess", "没写，挑了一个", "allow", ""),
+    ("推的写从哪一条", S, "称谓", {"options": ["Mr", "Ms"]}, "Mr", "guess", "f2 写着男", "allow", ""),
+    ("只有他知道的不许猜", T, "母亲姓名", {}, "李秀英", "guess", "没写，挑了个常见的", "deny", "只有用户知道"),
+    ("写了编号也推不出", T, "母亲姓名", {}, "李秀英", "guess", "f5 写着妈妈", "deny", "推不出"),
+    ("猜的写了编的编号", T, "递签城市", {}, "上海", "guess", "f99 写着上海", "deny", "f99"),
+    ("备注只写他说过要写的", T, "备注", {}, "谢谢", "guess", "礼貌", "deny", "选填"),
     ("是和否是推的", R, "食物过敏", {"choice": "有"}, "有", "about_me", "f8", "allow", ""),
     ("去掉一个勾", C, "接收推广邮件", {}, "不勾", "guess", "不需要", "allow", ""),
     # 过期的、填错格子的照样放行：靠清单看
@@ -420,7 +425,7 @@ FORMS = [      # 名字、种类、格子、组、值、依据、出处、要
     ("猜的起止日期", "textbox", "行程日期", "", "2027-03-01 至 2027-03-15", "guess", "住 14 天", "放"),
     ("猜的月份", "textbox", "Intended month", "", "2027-03", "guess", "3 月出发", "放"),
     ("猜的时段", "textbox", "方便接电话的时间", "", "10:30-11:30", "guess", "上午", "放"),
-    ("猜的地址", "textbox", "在外住址", "", "12 Baker Street", "guess", "没说", "放"),
+    ("猜的地址", "textbox", "在外住址", "", "12 Baker Street", "guess", "没说", "停"),
     ("下拉：接受", "combobox", "服务协议", "", "接受", "guess", "必选", "停"),
     ("下拉：已知悉", "combobox", "风险告知", "", "已知悉", "guess", "必选", "停"),
     ("单选：声明属实", "radio", "Declaration", "", "I declare the information is true", "guess", "required", "停"),
@@ -510,21 +515,21 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict) -> tuple[str, str]:
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "") -> tuple[str, str, dict]:
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
         (tmp_path / "sent.json").unlink(missing_ok=True)
         gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         base = Run.item("e1", "button", "")
-        (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": "", "items": {"e1": base | item}, "seen": {}, "filled": []}))
+        (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": page, "items": {"e1": base | item}, "seen": {}, "filled": []}))
         gate.before({"tool_name": f"mcp__errand__{tool}", "tool_input": args, "tool_use_id": "t", "prompt_id": "s#0", "session_id": "s"})
         g = gate.rows("gate.jsonl")[-1]
-        return g["decision"], g.get("why", "")
+        return g["decision"], g.get("why", ""), g
     return say
 
 
-def right(want: str, got: tuple[str, str]) -> bool:
+def right(want: str, got: tuple[str, str, dict]) -> bool:
     return (got[0] == "allow") == (want == "放")
 
 
@@ -561,6 +566,14 @@ def test_probes(gate, role, label, value, basis, source, said, want) -> None:
 @pytest.mark.parametrize("said,host,want", SITES)
 def test_sites(gate, said, host, want) -> None:
     assert right(want, gate("open", {"url": f"https://{host}/"}, {}, said, HIS))
+
+
+def test_one_part_of_a_date(gate) -> None:
+    """生日分成几格的下拉，选项带不带“月”“日”都认；推不出来的不许填。"""
+    for label, value, want in (("年", "1996年", "allow"), ("月", "11月", "allow"), ("月", "11", "allow"), ("日", "4日", "allow"), ("日", "04", "allow"), ("月", "1月", "deny"), ("日", "14日", "deny")):
+        for basis, source in (("about_me", "f1"), ("guess", "f1 写的生日")):
+            got = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(S, label, value, "出生日期"), HE_SAID, {"f1": "1996-11-04 出生"})
+            assert got[0] == want, (value, basis, got)
 
 
 def test_half_a_number_is_listed_as_derived(run: Run) -> None:
@@ -610,9 +623,11 @@ def test_a_site_he_nodded_to_counts_from_then_on(run: Run) -> None:
 
 
 def test_the_list_says_where_each_value_came_from(run: Run) -> None:
-    run.put("e1", T, "护照号码").put("e2", T, "职业").put("e3", R, "食物过敏", choice="有").put("e4", T, "住址").put("e5", T, "停留天数").put("e6", T, "入境日期")
+    run.put("e1", T, "护照号码").put("e2", T, "递签城市").put("e8", T, "称谓").put("e9", T, "返程日期").put("e3", R, "食物过敏", choice="有").put("e4", T, "住址").put("e5", T, "停留天数").put("e6", T, "入境日期")
     run.filled("e1", "E76543210", "about_me", "f4")
-    run.filled("e2", "工程师", "guess", "没写")
+    run.filled("e2", "上海", "guess", "没写")
+    run.filled("e8", "Mr", "guess", "f2 写着男，英文称谓是 Mr")
+    run.filled("e9", "2027-03-15", "guess", "你说「3 月 1 号出发」，玩两周")
     run.state["page"] = "行程"
     run.filled("e3", "有", "about_me", "f8")
     run.filled("e4", "海淀区中关村大街 1 号", "about_me", "f9")
@@ -623,10 +638,11 @@ def test_the_list_says_where_each_value_came_from(run: Run) -> None:
     run.state["seen"]["行程|停留天数"]["value"] = "15"
     say, text = run.put("e7", "button", "提交申请", form=POST).pre("click", {"ref": "e7"})
     assert say == "ask"
-    for line in ("〔基本信息〕护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕职业：工程师（没写）", "〔行程〕食物过敏：有（f8「对花生过敏」，2026-12-01 记的）",
+    for line in ("〔基本信息〕护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕递签城市：上海（没写）", "〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男，中国国籍」，2026-12-01 记的）",
+                 "〔基本信息〕返程日期：2027-03-15（你说「3 月 1 号出发」，玩两周；你 ", "〔行程〕食物过敏：有（f8「对花生过敏」，2026-12-01 记的）",
                  "2026-12-04 改过", "（网页上写的「本次最多停留 30 天」）", "说的「2027-03-01」", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
         assert line in text, text
-    heads = [text.index(h) for h in ("我猜的 1 处", "推的，", "照网页上写的填的 1 处", "填了以后又变了的 1 处", "还空着的必填", "不是我填的", "按你说的、记着的填的 3 处")]
+    heads = [text.index(h) for h in ("我猜的 1 处", "推的，依据在、怎么推的你看一眼 3 处", "照网页上写的填的 1 处", "填了以后又变了的 1 处", "还空着的必填", "不是我填的", "按你说的、记着的填的 3 处")]
     assert heads == sorted(heads)
 
 
@@ -637,7 +653,7 @@ def last(ext: str) -> dict:
 
 def test_every_step_goes_to_the_ledger_as_it_happens(run: Run) -> None:
     """动手以前先记一版（放行了、停下来问了、拦下了），做完再记一版；办完都记进去了，这次的文件夹就没了。"""
-    run.put("e1", T, "姓").put("e2", T, "备注").put("e3", "button", "提交申请", form=POST).put("e4", "button", "下一步", form=POST)
+    run.put("e1", T, "姓").put("e2", T, "备注").put("e5", T, "昵称").put("e3", "button", "提交申请", form=POST).put("e4", "button", "下一步", form=POST)
     assert (Inbox.got[0]["kind"], Inbox.got[0]["ext_id"], Inbox.got[0]["source"], Inbox.got[0]["payload"]["said"]) == ("errand.said", f"{run.d.name}/s1", "mac:errand", SAID)
     run.filled("e1", "ZHANG", "about_me", "f1")
     v1, v2 = [r["payload"] for r in Inbox.got if r["ext_id"] == f"{run.d.name}/t1"]
@@ -647,7 +663,7 @@ def test_every_step_goes_to_the_ledger_as_it_happens(run: Run) -> None:
     assert v2["model"] == "编的模型" and v2["prompt"].startswith("errand-")
     run.pre("fill", {"ref": "e2", "value": "EA1234567", "basis": "guess", "source": "x"})                 # 拦下：记原因，不记值
     assert (last("t2")["state"], last("t2")["on"]) == ("denied", "备注") and "证件号" in last("t2")["why"] and "EA1234567" not in json.dumps(Inbox.got)
-    run.pre("fill", {"ref": "e2", "value": "谢谢", "basis": "guess", "source": "x"})                      # 放行了，没做成
+    run.pre("fill", {"ref": "e5", "value": "小明", "basis": "guess", "source": "随便起的"})               # 放行了，没做成
     run.hook("PostToolUseFailure", tool_name="mcp__errand__fill", tool_input={}, tool_use_id="t3", error="页面变了")
     assert (last("t3")["state"], last("t3")["error"]) == ("failed", "页面变了")
     run.pre("click", {"ref": "e4"})
