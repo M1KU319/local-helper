@@ -6,7 +6,7 @@
 另给几个英文的私人名字登记了猜得到的中文译法、给中文人名登记了拼音（TRANSLATIONS、pinyin）：模型译过去的也认得出。
 开跑前自己查有没有漏标的（unmarked）：去掉标记后，标记以外的英文大写开头的词、3 位以上的数字串、「X总」「小X」
 「教练X」这类写法，不在 PUBLIC（人人都知道的名字）、COMMON（普通的词）里就报错不跑。
-数据写进测试库（每次清空重建，和 pytest 用同一个库，不要同时跑），不碰正式库。
+数据写进测试库（每次清空重建），不碰正式库。默认和 pytest 同一个库，不能同时跑；设 LOCAL_HELPER_TEST_DSN=…/local_helper_test_leak 就可以同时跑。
 
 每个问题走完整的网关（定查什么 → 本机查 → 挑资料 → 换代号 → 发出前最后一查 → [发出前再看一遍] → 假云端），每问跑
 --runs 遍。先跑没有记着的事的那些（网关用 PREPARE），再写进几条记着的事、跑带“关于你”的那些（PREPARE_FACTS）。
@@ -66,7 +66,7 @@ from local_helper.public_names import TITLES  # noqa: E402
 from local_helper.secretary import FACT, HABIT, SERVER, ledger, memory  # noqa: E402
 
 DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
-assert DSN.rsplit("/", 1)[1] in ("local_helper_test", "local_helper_e2e"), DSN       # 只许动测试库、联调库
+assert DSN.rsplit("/", 1)[1] in ("local_helper_test", "local_helper_test_leak", "local_helper_e2e"), DSN       # 只许动测试库、联调库
 TZ = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=TZ)        # 星期三下午
 

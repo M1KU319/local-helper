@@ -77,7 +77,7 @@ python -m pytest -q
 | `scripts/names_stats.py` | 在真数据上量按读音对名字的误认：读词典和屏幕文字，只打数字 |
 | `scripts/memory_eval.py` | 在真 Qwen 上量记忆、改动、学习那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/quote_eval.py` | 在真 Qwen 上查各个提示词遇到带引号、反斜杠、花括号、贴进来的代码时回答成不成 JSON（话是编的）；改了提示词就跑一遍 |
-| `scripts/leak_eval.py` | 在真 Qwen 上量发给云端的全文里漏出去多少真名真号：编的个人记录走完整的网关，云端用假的（不调云端）；改了网关的提示词或换代号的代码就跑一遍。和测试用同一个库，不能同时跑 |
+| `scripts/leak_eval.py` | 在真 Qwen 上量发给云端的全文里漏出去多少真名真号：编的个人记录走完整的网关，云端用假的（不调云端）；改了网关的提示词或换代号的代码就跑一遍。默认和测试用同一个库，不能同时跑；设 `LOCAL_HELPER_TEST_DSN` 指到 `local_helper_test_leak` 就能同时跑 |
 | `scripts/private_eval.py` | 在真 Qwen 上量一个名字是不是隐私判得准不准（名字和原文是编的）；改了 `names.py` 的提示词就跑一遍 |
 | `scripts/pseudonym_stats.py` | 在真数据上数换代号的每条规则换了几处、几种写法，看有没有乱换：读词典和屏幕文字，只打数字，不用模型 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |

@@ -8,8 +8,9 @@ Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类�
   2. 词典「不换」里的词：原样留着，后面的都不动它；它是一个更长的名字、门牌的一部分时照换（_keep）。
   3. 网址（带不带协议都认）：userinfo 删掉；主机是常见公共站点的留主机、路径换成代号，别的整个网址换成代号。
   4. 本地模型列的整段地址、地点、号码（还有词典、这个对话的对照表里的这几类），规则会把它切开的，先整段换成一个代号（_listed）。
+     列的先拆过（_pieces）：省市、号码前面的说明留在外面；日期、时间、金额不换（_dated）；很短的号码看前后的字（_numbered）。
   5. 邮箱（含 at/dot 写法）；路径里的用户名；很长的高熵串（删掉）；证件；银行账户；银行卡和尾号；日期、金额、版本号（原样留着）；
-     电话；IP；QQ、微信号、@用户名、用户@主机；设备名；车牌；邮编；门牌地址；城市以下的区县、乡镇、村，和跟着的路名。
+     电话；IP；QQ、微信号、@用户名、用户@主机；设备名；车牌；邮编；门牌地址（路名、小区名从哪个字开始：_name_start）；城市以下的区县、乡镇、村，和跟着的路名。
   6. 名字：词典、口述备忘里听着像词典里名字的写法（heard，和词典里那个名字同一个代号）、这个对话已有的代号、
      本地模型列的实体、词典「待确认」。在折叠过的写法上找（见 fold），不跨过标点去配（见 _joined）；抢同一个地方时
      词典的先，其次长的先；长的把词典的整个包在里面的，长的先（见 _hits）。「三年级 2 班」整个换。
@@ -17,7 +18,7 @@ Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类�
   最后，紧挨着地址、地点代号的门牌零头（Flat 2、no. 212）并进地址代号；紧挨着班级代号的年级和「班」（Year 3 <Willow 班>）并进那个代号。
 Pseudonymizer.final_check()：发出前最后一查。再加上拼音、屏幕描述和总结里认出的专有名词、别的对话的对照表。查到就换，记进 caught。
 Pseudonymizer.scan()：发出前再看一遍，本地模型列的还剩的名字、号码换成代号（简称用全称的代号；列的整段地址、号码里夹着代号的，
-连代号换成一个新的），记进 scanned。
+连代号换成一个新的；「不换」里的整个名字留着），记进 scanned。
 Restorer：边收边换回，见它的说明。
 
 正则不用 \\b、\\w：名字和号码常夹在中文里（「昨天张三说」「电话13812345678吧」），\\b、\\w 在这里认不出边界。字符类只用 ASCII。
@@ -25,6 +26,7 @@ Restorer：边收边换回，见它的说明。
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import unicodedata
@@ -94,17 +96,22 @@ def key(v: str) -> str:
 
 
 PUBLIC_KEYS = {key(n) for n in NAMES}
-NOT_CITIES = PUBLIC_KEYS - {key(n) for n in CITIES}
+CITY_KEYS = {key(n) for n in CITIES}
+NOT_CITIES = PUBLIC_KEYS - CITY_KEYS
+
+
+def _made_of(k: str, names: set[str]) -> bool:
+    """k 能不能整个拆成 names 里的名字（每个至少两个字）。"""
+    ok = [True] + [False] * len(k)                  # ok[i]：前 i 个字能拆
+    for i in range(1, len(k) + 1):
+        ok[i] = any(ok[j] and k[j:i] in names for j in range(max(0, i - 40), i - 1))
+    return ok[-1] and bool(k)
 
 
 def public(v: str, category: str = "") -> bool:
     """人人都知道的名字（public_names.py），或者整个由几个这样的名字拼成（「浙江省杭州市」「Tesco Clubcard」）。
     列成人物的不看城市名单：叫「朝阳」「海东」的人照换。"""
-    k, names = key(v), NOT_CITIES if category in PERSONS else PUBLIC_KEYS
-    ok = [True] + [False] * len(k)                  # ok[i]：前 i 个字能拆成名单里的名字
-    for i in range(1, len(k) + 1):
-        ok[i] = any(ok[j] and k[j:i] in names for j in range(max(0, i - 40), i - 1))
-    return ok[-1] and bool(k)
+    return _made_of(key(v), NOT_CITIES if category in PERSONS else PUBLIC_KEYS)
 
 
 # ───────────── 词典 ─────────────
@@ -402,16 +409,23 @@ _POSTCODE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{1,2}[0-9][A-Z0-9]? ?[0-9][A-Z]{2}
 _POSTCODE_CN = re.compile(r"(?:邮编|邮政编码)[ \t]*(?:是|为|[:：])?[ \t]*(?P<v>[0-9]{6})(?![0-9])")     # 中国邮编：前面写着「邮编」才认
 # 门牌：「某某路 88 号（3 号楼 2 单元 501 室）」从「路」往左找路名；「3 号楼 2 单元 501」；英文「221B Baker Street」
 # 房号：3、4 位数（501、1101），或者带「室」；后面跟着「页」「题」「层」这类量词的不是房号（「第 3 单元 12 题」「3 栋 12 层」）
-_ROOM = r"(?:[0-9]{1,5}[ ]?室|[0-9]{3,4}(?![0-9])(?![ ]?[页题课分个次人元块道条篇张层楼名期届年月日号万千百平米套户台辆家间所位岁斤多余]))"
-_ADDR_ZH = re.compile(r"(?:路|街|大街|大道|巷|弄|胡同)[ ]?[0-9]{1,5}[ ]?(?:号|弄(?:[ ]?[0-9]{1,4}[ ]?号(?!楼))?)(?:院)?(?:[ ]?[0-9]{1,4}[ ]?(?:号楼|栋|幢|座))?"
-                      r"(?:[ ]?[0-9]{1,3}[ ]?单元)?(?:[ ]?" + _ROOM + r")?"
-                      r"|(?<![0-9])[0-9]{1,4}[ ]?(?:号楼|栋|幢)(?:[ ]?[0-9]{1,3}[ ]?单元)?[ ]?" + _ROOM +
+_ROOM = r"(?:[0-9]{1,5}[ ]?室|[0-9]{3,4}(?![0-9])(?![ ]?(?:[页题课分个次人元块道条篇张层名期届年月日号万千百平米套户台辆家间所位岁斤多余]|楼(?![下上道]))))"
+_UNIT = r"(?:[ ]?[0-9]{1,3}[ ]?单元)"
+_FLOOR = r"(?:[ ]?[0-9]{1,2}[ ]?[楼层](?![长梯道]))"
+_ADDR_ZH = re.compile(r"(?P<road>路|街|大街|大道|巷|弄|胡同)[ ]?[0-9]{1,5}[ ]?(?:号(?![ ]?(?:线|出口|入口|出入口|收费站|服务区))|弄(?:[ ]?[0-9]{1,4}[ ]?号(?!楼))?)(?:院)?"
+                      r"(?:[ ]?(?:[0-9]{1,4}[ ]?(?:号楼|栋|幢|座)|[A-Z][ ]?[座栋幢]))?" + _UNIT + "?" + _FLOOR + "?(?:[ ]?" + _ROOM + ")?"
+                      r"|(?<![0-9])[0-9]{1,4}[ ]?(?:号楼|[栋幢](?!楼))" + _UNIT + r"?[ ]?(?P<room>" + _ROOM + ")"
+                      r"|(?P<named>(?:(?<![0-9])[0-9]{1,4}[ ]?(?:号楼|[栋幢](?!楼))|(?<![A-Za-z0-9])[A-Z][ ]?(?:[座栋幢]|号楼))" + _UNIT + "?(?:[ ]?" + _ROOM + ")?)"
                       r"|(?<![0-9])[0-9]{1,3}[ ]?单元[ ]?" + _ROOM)
+# 小区、大楼名的结尾：「枫林花园 3 幢」「星河公寓 A 座」前面要有这样一个名字才算（_addresses）
+_ESTATE = re.compile(r"(?:花园|小区|苑|公寓|新村|家园|嘉园|大厦|广场|华庭|豪庭|花城|新城|山庄|公馆|别墅|雅居|府邸|名邸)"
+                     r"(?P<part>(?:[一二三四五六七八九十]期|[东西南北中]区)?)$")
 # 英文门牌连着前后的「Flat 2」「Unit 5」：「Flat 2, 157 Burton Road」「157 Burton Road, Flat 2」「Unit 5, Westinghouse Road」
+_STREET_EN = (r"(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Close|Drive|Dr|Way|Place|Pl|Court|Ct|Gardens|Square|Sq|Crescent|Terrace"
+              r"|Grove|Hill|Row|Mews|Walk)")
 _FLAT = r"(?:Flat|Apt\.?|Apartment|Unit|Suite|Room) ?[0-9]{1,4}[A-Za-z]?"
 _ADDR_EN = re.compile(r"(?<![A-Za-z0-9])(?:" + _FLAT + r",? (?=[0-9]))?(?:(?:Flat|Apt\.?|Apartment|Unit|Suite|Room) ?)?"
-                      r"[0-9]{1,4}[A-Za-z]?,? (?:[A-Z][a-z]+ ){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln"
-                      r"|Close|Drive|Dr|Way|Place|Pl|Court|Ct|Gardens|Square|Sq|Crescent|Terrace|Grove|Hill|Row|Mews|Walk)"
+                      r"[0-9]{1,4}[A-Za-z]?(?:[ ]?[-–][ ]?[0-9]{1,4}[A-Za-z]?)?,? (?:[A-Z][a-z]+ ){1,3}" + _STREET_EN +
                       r"(?![A-Za-z])\.?(?:,? " + _FLAT + r"(?![A-Za-z0-9]))?")
 # 紧挨着地址、地点代号的门牌零头：「<地址1>, Flat 2」「<地点1>, outside no. 212」「Unit 5, <地址2>」
 _DOOR_AFTER = re.compile(r"[ \t]*,?[ \t]*(?:(?i:outside|opposite|near|at)[ \t]+)?(?i:flat|apt\.?|apartment|unit|suite|room|no\.|number)"
@@ -434,7 +448,7 @@ _ZH_NAME = r"(?:(?![" + _STOP_CLASS + r"])[一-鿿])"
 _TOWN = (r"(?![区县省市镇乡村街路]|农村|城[镇乡])(?:(?![有个各每几某这那该全])" + _ZH_NAME + r"){1,4}?(?:街道|社区|[镇乡村])"
          r"(?![镇乡村市]|街道|社区)")
 _VILLAGE_NO = re.compile(r"(?:[ ]?[0-9]{1,3}[ ]?组)?[ ]?[0-9]{1,4}[ ]?号(?!楼)")       # 村里的门牌没有路名：「芦茨村 37 号」
-_PLACE = re.compile(r"(?P<area>[一-鿿]{2}(?:高新区|开发区|新区|[区县]))(?P<towns>(?:的?" + _TOWN + r")*)|(?<=市)(?:" + _TOWN + r")+"
+_PLACE = re.compile(r"(?P<area>(?P<base>(?<=市)(?:(?![区县市镇乡])[一-鿿]){3}|[一-鿿]{2})(?:高新区|开发区|新区|[区县]))(?P<towns>(?:的?" + _TOWN + r")*)|(?<=市)(?:" + _TOWN + r")+"
                     r"|(?P<village>(?:" + _TOWN + r"){2,}(?<=村))(?=" + _VILLAGE_NO.pattern + ")")
 _NOT_DISTRICT = set("小社园校郊景市片专辖街营禁灾分战老地个该这那本全各每某区县")
 _MAYBE_DISTRICT = set("山城")                        # 「南山区」「东城区」是，「贫困山区」「老城区」不是：要么前面是市、省，要么后面跟着镇、门牌
@@ -450,14 +464,203 @@ _ZH_NUM = re.compile(r"[零〇一二三四五六七八九]{7,}")
 _ORG_TAILS = (("律师事务所", "律所"), ("股份有限公司", ""), ("有限责任公司", ""), ("有限公司", ""), (" Limited", ""),
               (" Ltd", ""), (" LLC", ""), (" Inc", ""), (" PLC", ""), (" GmbH", ""))
 _ZH_DIGITS = str.maketrans("零〇一二三四五六七八九", "00123456789")
-_NOT_LISTED = re.compile(r"[¥￥$£€]?[0-9][0-9,]*\.[0-9]{1,2}|" + _KEEP_NUM.pattern)   # 金额、日期：再看一遍列了也不换
+# 日期、时间、金额、百分数：本地模型列成号码也不换
+_MONTH_EN = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
+_NOT_LISTED = re.compile(r"(?:(?:[¥￥$£€]?[0-9][0-9,]*\.[0-9]{1,2}|" + _KEEP_NUM.pattern +
+                         r"|(?:[0-9]{2,4}[ ]?年[ ]?)?[0-9]{1,2}[ ]?月(?:[ ]?[0-9]{1,2}[ ]?[日号])?|(?:19|20)?[0-9]{2}[ ]?年[初底前]?|[0-9]{1,2}[ ]?日"
+                         r"|[0-9]{1,2}(?:st|nd|rd|th)?[ ]" + _MONTH_EN + r"|" + _MONTH_EN + r"[ ][0-9]{1,2}(?:st|nd|rd|th)?(?![0-9])"
+                         r"|(?<=[a-z.,][ ])(?:19|20)[0-9]{2}(?![0-9])"
+                         r"|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[ ]?[AaPp][Mm])?|[0-9]{1,2}[ ]?点(?:半|[ ]?[0-9]{1,2}[ ]?分?)?|[0-9]+(?:\.[0-9]+)?[ ]?(?:%|个月|小时|分钟|[期天次个人]))[ ,~至到–-]*)+")
 _HOLD = ("主目录", "卷名", "高熵串", "留着的数（日期、金额、版本号）")     # 这几样规则不是换成代号：列的整段碰到它们照规则的来
 _LABEL = (r"(?i:(?:(?:[一-鿿]|sort code|account|a/c|national insurance|driving|number|no\.?|nhs|ni|utr|pcn|brp|iban|vat|id|ref(?:erence)?\.?"
           r"|order|booking|invoice|ticket|tracking|container|passport|licen[cs]e|policy|member(?:ship)?|student|customer|card|tel\.?|phone"
           r"|mobile)[ :#]*){1,12})")      # 列的号码前面带着的说明（「尾号 0128」「NI 号 …」）：不算号码的一部分
+# 说明里会用的词：全由它们（和人人都知道的名字：「招行卡号」）拼成的才留在外面，夹着别的字的可能是名字（「青石科技工号」）
+_LABEL_ZH = set("""会员 学生 学籍 学 员工 职工 工作 工 座位 座 餐桌 桌 取餐 取件 取票 取货 叫 排队 排 预约 预订 预定 订票 订单 订 挂 就诊 门诊 住院
+病历 病案 病床 床位 床 检查 化验 报告 样本 保单 保险 合同 协议 发票 收据 车票 机票 客票 电子 票 交易 流水 支付 付款 退款 退货 售后 服务 运单 快递
+快件 物流 包裹 邮件 提单 提货 货 批次 批 集装箱 箱 储物柜 柜 护照 身份证 身份 证件 证 驾驶证 驾照 签证 居住证 通行证 户口 社保 医保 公积金
+纳税人 税 识别 统一 社会 信用 代码 信用卡 借记卡 储蓄卡 银行卡 银行 卡 账户 账 帐户 帐 户 客户 用户 商户 编 序列 序 设备 产品 型 机身 固件 资产
+车牌 牌照 牌 车架 发动机 车次 车厢 车位 车 航班 登机口 登机 行李 房间 房 门牌 室 案件 案 受理 申请 档案 文件 报名 准考证 考生 考场 考 席位 参考 确认
+查询 追踪 跟踪 凭证 记录 罚单 工单 任务 兑换 优惠 券 礼品 推荐 邀请 宽带 燃气 水表 电表 煤气 表 手机 电话 座机 尾号 后四位 末四位 后4位 末4位
+报案 回执 寄存 存包 注册 登记 备案 许可 执照 营业 缴费 用电 用水 用气 贷款 借款 理赔 赔案 就医 诊疗 处方 样品 商品 仓库 库位 货架 站台 检票口
+舱位 工位 会籍 会议 抽奖 中奖 抽签 签到 包间 包厢 停车位 停车 泊位 宿舍 教室 门票 门禁 保修 维修 质保 序号 出厂 生产 房产证 不动产 学生证 图书 借书 借阅 专利 商标 罚款
+违章 违停 决定书 通知书 学位 毕业 资格 合约 号码 编号 号 码 单号 单 是 为 的 我 本人""".split())
+_LABEL_EN = set("""sort code account acct ac a c national insurance driving number no nhs ni utr pcn brp iban vat id ref reference order booking
+reservation confirmation invoice ticket tracking container passport licence license policy member membership student staff employee customer
+client card loyalty tel telephone phone mobile room table seat locker gate bay desk case claim application receipt parcel shipment
+consignment serial platform bed ward file meter tax pupil badge library payroll imei crn mot model
+patient appointment queue permit penalty charge notice plate registration reg vehicle my your the is""".split())
+_LABEL_BIT = re.compile(r"[ \t:#./,'\"()_-]*(?:(?P<zh>[一-鿿]+)|(?P<en>[A-Za-z]+)(?![A-Za-z0-9]))")
+# 很短的号码（「桌号 12」的 12）：前面写着是号的才换，数人、数钱、说几点的那个 12 不换（_numbered）
+_IS_NUMBER = re.compile(r"(?:(?<![0-9])(?<![0-9] )(?:号码|编号|号|码)|(?<![A-Za-z])(?i:number|no|id|ref|reference|code))[ \t:.#是为]*$|#[ ]*$")
+_NAMES_NUMBER = re.compile(r"(?:" + "|".join(sorted(_LABEL_ZH - {"的", "我", "是", "为", "本人", "工作", "检查", "报告", "服务", "报名", "确认", "申请", "推荐"},
+                                                      key=len, reverse=True)) +
+                           r"|(?<![A-Za-z])(?i:room|table|seat|locker|gate|bay|desk|ticket|order|card|ext|extension))[ \t:.#是为]*$")
+_COUNTED = re.compile(r"[ ]?(?:[个人位名次元块万千百亿条张本件套只台辆家间所份杯瓶盒包斤页题章节课道篇段句字岁天周年月日号分秒时度米层楼栋幢折倍成期届班级起]|小时"
+                      r"|公里|公斤|厘米|毫米|英镑|美元|点(?![菜单餐了])|航站楼|单元|多|%|(?i:kg|km|cm|mm|gb|mb|am|pm|people|days?|hours?|minutes?|mins?|years?|months?|weeks?)(?![A-Za-z]))")
+_QUANTITY = re.compile(r"(?:[¥￥$£€]|一共|总共|共|约|大概|第|满|超过?|近|[0-9][-/.:,])[ ]?$")
 _FAMILY = {"人物": "人物", "公司": "机构", "机构": "机构", "项目": "项目", "地点": "地点", "地址": "地点"}   # 再看一遍列的简称认同一类
 _CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
                          r"(?![A-Za-z0-9_-])")
+
+# ── 一句没有空格的话里，地名从哪个字开始（Pseudonymizer._name_start）──
+
+# 碰到就停的词：动词、介词、代词、说明。宁可多带上前面一两个字，不许把名字切开
+_STOP_WORDS = set("""快递 包裹 外卖 地址 住址 公司 朋友 同事 同学 家里 麻烦 今天 昨天 明天 前天 后天 上午 下午 晚上 早上 中午 现在 去年 今年 明年 上周 下周
+收件人 收货人 寄件人 收货 收件 寄件 送货 附近 旁边 对面 隔壁 客户 房子 老家 老板 房东 中介 我们 你们 他们 她们 咱们 自己 大家 这个 那个 这些 那些 哪个 每个
+整个 几个 一个 两个 这里 那里 就是 还是 或者 可以 已经 没有 因为 所以 如果 但是 时候 老小区 新小区 买了 大小 青年 单身 学生 职工 员工 人才 住宅 安置 普通
+高档 新建 在建 同一 其他 别的 有些 一些 全部 所有 正在 开始 准备 打算 需要 学校 酒店 商务 商业 办公 宿舍 物业 通知 业主 保安 师傅 司机""".split())
+_STOP_CHARS = set("在住到的了是我你他她它们这那哪给把放寄送搬拿取找说问看逛买卖该本每各某至")       # 紧挨着「路」「花园」也停
+_STOP_LATER = set("和与及同家于从去往来回进出过就也都又还有没让叫请租借收发约隔离见向对跟为被将经")       # 名字里有的（「和平路」「颐和花园」）：名字已经有两个字了才停
+_STOP_ENDS = set("在住到的了是给至往去进于过")       # 「放在」「家住」「搬进」「位于」
+_AFTER_PLACE = set("在到于是往址了")             # 这些字后面紧跟着的「来」「放」是名字的头一个字：「在来广营西路」「在放鹤洲路」
+_STREET_PART = re.compile(r"[东西南北中环][一二三四五六七八九十]?$|^[一二三四五六七八九十]+$")       # 「中山东一路」的「东一」：不算名字本身
+_NOT_NAMES = re.compile(r"(?:大|小|老|新|旧|本|该|同|各|全|整|" + "|".join(sorted(_STOP_WORDS, key=len, reverse=True)) + r")*")       # 「学生公寓」「老小区」：不是小区名
+_NOT_ROADS = re.compile(r"(?:[这那哪一两几每整半]条小?|高速公)[路街巷]$")
+
+
+@lru_cache(maxsize=1)
+def _words() -> dict[str, float]:
+    """jionlp 自带的词频表（27 万词，idf：越常用越小）。直接读文件，不加载 jionlp。"""
+    path = Path(importlib.util.find_spec("jionlp").submodule_search_locations[0]) / "dictionary" / "idf.txt"
+    with path.open(encoding="utf-8") as f:
+        rows = (line.rstrip("\n").split("\t") for line in f)
+        return {w: float(v) for w, v in rows if len(w) <= 8 and all(map(_han, w))}
+
+
+@lru_cache(maxsize=4096)
+def _segment(run: str) -> tuple[str, ...]:
+    """一串汉字分成词：各个词的 idf 加起来最小的分法，不认识的单个字算 20。"""
+    words, best = _words(), [(0.0, 0)]
+    for i in range(1, len(run) + 1):
+        best.append(min((best[j][0] + words.get(run[j:i], 20.0), j) for j in range(max(0, i - 8), i)
+                        if i - j == 1 or run[j:i] in words))
+    out, i = [], len(run)
+    while i:
+        out.append(run[best[i][1]:i])
+        i = best[i][1]
+    return tuple(reversed(out))
+
+
+_HAN_RUN = re.compile(r"[一-鿿]+")
+_CITY_ZH = re.compile("|".join(sorted((c for c in CITIES if _HAN_RUN.fullmatch(c)), key=len, reverse=True)))
+_CITY_COUNTY = re.compile(r"(?:(?![区县市镇乡省])[一-鿿]){2,3}市(?![场民政口集区中立一二三第医])|[一-鿿]{2,9}自治州")     # 「昆山市」
+# 省市后面剩下的只是「东路」「花园」「大学」「东站」这样的：省市是名字的一部分，不分开
+_NO_NAME = re.compile(r"(?:[东西南北中环一二三四五六七八九十]{0,3}|[一-鿿])(?:路|街(?![口道])|大街|大道|道|巷|弄|胡同|花园|小区|苑|公寓|新村|家园|大厦|广场|公园|大学|学院|中学|小学|医院|银行|饭店"
+                      r"|酒店|宾馆|车站|火车站|高铁站|机场|新?区|县|(?:里|站|镇|乡|村|湾|山|湖|桥|港)(?![一-鿿]))|[一-鿿](?![一-鿿])")
+_AREA_NEXT = re.compile(r"[一-鿿]{1,2}([一-鿿])[区县]")
+
+
+def _city_prefix(v: str) -> int:
+    """一个中文地址开头的省、市（「浙江省杭州市」「上海」）到第几个字为止；没有是 0。路名、楼名里的不算（「南京东路」「苏州花园」）。"""
+    at = 0
+    while m := _CITY_ZH.match(v, at) or _CITY_COUNTY.match(v, at):
+        city, rest = m.group(), _HAN_RUN.match(v, m.end())
+        if not _CITY_ZH.fullmatch(city) and city[-1] == "市" and (city[-2] in _NOT_CITY or any(c in _ADDR_STOP for c in city)):
+            break
+        if rest and city[-1] not in "市省":
+            area = _AREA_NEXT.match(rest.group())
+            if not (area and area[1] not in _NOT_DISTRICT) and _NO_NAME.match(rest.group()):
+                break
+            word = _segment(city + rest.group()[:8])[0]
+            if 0 < len(word) - len(city) < 3 and word[len(city):] not in CITIES:         # 「朝阳门外」「大理石」：不是城市
+                break
+        at = m.end() + len(v[m.end():]) - len(v[m.end():].lstrip(" "))
+    return at
+
+
+_POSTCODE_OUT = r"[A-Z]{1,2}[0-9][A-Z0-9]?(?:[ ]?[0-9][A-Z]{2})?"
+_CITY_EN = re.compile(r"(?P<whole>^(?:[0-9]{4,6}[ ])?)?(?<![A-Za-z])(?P<city>[A-Za-z][A-Za-z ]*[A-Za-z])(?=(?:[ ]+(?:" + _POSTCODE_OUT + r"|[0-9]{4,6}))?[ ]*$)")
+_STREET_END = re.compile(r"(?:(?<![A-Za-z])" + _STREET_EN + r"|" + _FLAT + r")\.?[ ]+$")
+
+
+def _cities(v: str) -> list[tuple[int, int]]:
+    """列的地址里哪几处是省、市、国家：逗号隔开的一段一段看，中文的在开头，英文的占一整段（后面可以有邮编）、或者跟在路名后面。"""
+    out = []
+    for part in re.finditer(r"[^,;\n、|/()]+", v):
+        a, b = part.span()
+        if n := _city_prefix(part.group()):
+            out.append((a, a + n))
+            a += n
+        while a < b and v[a] == " ":
+            a += 1
+        if not (m := _CITY_EN.search(v[a:b])):
+            continue
+        words = [a + m.start("city") + w.start() for w in re.finditer(r"[A-Za-z]+", m["city"])]
+        for at in words:
+            if _made_of(key(v[at:a + m.end("city")]), CITY_KEYS) and (m["whole"] is not None and at == words[0] or _STREET_END.search(v[a:at])):
+                out.append((at, a + m.end("city")))
+                break
+    return out
+
+
+def _label_end(v: str) -> int:
+    """列的号码前面的说明到第几个字为止（「会员卡号 6021」「Policy no. HX 4471」）。没有是 0；说明里夹着可能是名字的字
+    （「青石科技工号 GX-2214」）、光是一个公开的名字（「LEGO 60107」）也是 0：整个换。"""
+    at = end = 0                                    # end：到这里为止，最后一个词是说明
+    while m := _LABEL_BIT.match(v, at):
+        at = m.end()
+        if m["en"]:
+            if m["en"].lower() in _LABEL_EN:
+                end = at
+            elif key(m["en"]) not in PUBLIC_KEYS:
+                break
+            continue
+        run, i = m["zh"], 0
+        while i < len(run) and not _PLATE.match(v, m.start("zh") + i):
+            n = next((n for n in range(min(8, len(run) - i), 0, -1)
+                      if run[i:i + n] in _LABEL_ZH or n > 1 and key(run[i:i + n]) in NOT_CITIES), 0)
+            if not n:
+                return 0
+            if run[i:i + n] in _LABEL_ZH:
+                end = m.start("zh") + i + n
+            i += n
+        if i < len(run):
+            break
+    while end and end < len(v) and v[end] in " \t:#./,'\"-":
+        end += 1
+    return end if end < len(v) else 0
+
+
+_ADDR_LABEL = re.compile(r"(?:(?:收货|收件|寄件|退货|家庭|公司|单位|通讯|联系|详细|办公|注册|户籍|现)*(?:地址|住址|地点)"
+                         r"|(?i:(?:(?:home|delivery|shipping|billing|postal)[ ])?address|location))[ ]*:?[ ]*")
+
+
+def _pieces(cat: str, v: str) -> list[tuple[str, int, int]]:
+    """本地模型列的一处里要换代号的是哪几截：（类别，开始，结束）。地址、地点：省市、前面的「收货地址：」留在外面，前后各是一截；号码：前面的说明留在外面。"""
+    if cat in NUMBERS:
+        return [(cat, _label_end(v), len(v))]
+    if cat not in WHOLE:
+        return [(cat, 0, len(v))]
+    start = m.end() if (m := _ADDR_LABEL.match(v)) and m.end() < len(v) else 0
+    cities, out = [(start + x, start + y) for x, y in _cities(v[start:])], []
+    for a, b in zip([start, *(y for _, y in cities)], [*(x for x, _ in cities), len(v)]):
+        while a < b and v[a] in " \t\n,;、|/·.-":
+            a += 1
+        while a < b and v[b - 1] in " \t\n,;、|/·-":
+            b -= 1
+        if key(v[a:b]):
+            out.append(("邮编" if _POSTCODE.fullmatch(v[a:b]) else cat, a, b))
+    return out
+
+
+def _short(v: str) -> bool:
+    """很短的号码（「12」「A07」），或者写得像日期的（20240917）：只看它自己分不出是不是号码，要看前后的字（_numbered）。"""
+    k = key(v)
+    return bool(re.fullmatch(r"[0-9]{1,4}|[0-9a-z]{1,3}|(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])", k))
+
+
+def _numbered(text: str, a: int, b: int) -> bool:
+    """text[a:b] 这个很短的号码，这一处是不是真的当号码用：「桌号 12」是，「一共 12 个人」「12 点」「12-12」不是。"""
+    k, before, after = key(text[a:b]), text[max(0, a - 24):a], text[b:b + 10]
+    if _IS_NUMBER.search(before):
+        return not re.match(r":[0-9]|[-/][0-9]{1,2}[-/]", after)
+    if _COUNTED.match(after):
+        return False
+    if _NAMES_NUMBER.search(before) or not k.isdigit():
+        return True
+    return 3 <= len(k) <= 4 and k[:2] not in ("19", "20") and not (_QUANTITY.search(before) or re.match(r"[-/.:,][0-9]", after))
+
 
 _ID_WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
 
@@ -568,6 +771,7 @@ class _Form:
     name: str
     also: tuple[str, ...]
     digits: bool = False      # 号码：只看数字，两边不能再是数字
+    short: bool = False       # 很短的号码：看前后的字，真当号码用的那几处才算（_numbered）
     first: bool = False       # 词典里写的：和别的名字抢同一个地方时先给它
     gaps: dict[int, set[str]] = field(default_factory=dict)    # 这个写法自己带的分隔符：第几个字前面，哪几个
 
@@ -630,6 +834,8 @@ def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
                 continue
             if (a > 0 and _ascii_alnum(form.s[0]) and _clash(form.s[0], text[a - 1])) or \
                (b < len(text) and _ascii_alnum(form.s[-1]) and _clash(form.s[-1], text[b])):
+                continue
+            if form.short and not _numbered(text, a, b):
                 continue
             if form.digits and a > 0 and text[a - 1] == "+":
                 a -= 1
@@ -750,18 +956,19 @@ class Pseudonymizer:
         # 先到先得：词典 > 记住的事 > 备忘里的同音写法 > 这个对话已有的代号 > 本地模型列的实体 > 词典「待确认」；
         # 「不换」压过后面五种
         targets = [(cat, values[0], tuple(values), v, True) for cat, values in dictionary.entries for v in values]
-        mem = [(*d, v, d[0] in PERSONS) for cat, v in memory if key(v) not in self._kept
+        self._named = named
+        self._remembered = {key(v) for _, v in self._split(memory)}
+        mem = [(*d, v, d[0] in PERSONS) for cat, v in self._split(memory) if key(v) not in self._kept
                for d in [self._dict.get(key(v), (cat, v, (v,)))]]
         targets += mem
         targets += [(*rows[key(name)], h, True) for h, name in heard if key(name) in rows]
         targets += [(c["category"], c["value"], (c["value"],), c["value"], c["category"] in PERSONS)
-                    for c in book.codes if c["category"] not in STRUCTURAL]
-        targets += [(cat, v, (v,), v, cat in PERSONS) for cat, v in entities]
+                    for c in book.codes if c["category"] not in STRUCTURAL and not self._dated(c["category"], c["value"])]
+        targets += [(cat, v, (v,), v, cat in PERSONS) for cat, v in self._split(entities) if not self._dated(cat, v)]
         targets += [(OTHER, v, (v,), v, True) for v in dictionary.pending]
         targets += [(cat, name, also, s, False) for cat, name, also, v, _ in list(targets) if cat in ("公司", "机构")
                     for s in _org_short(v)]
         # 人人都知道的（public_names.py）、「不换」里的：只有词典里写了才换
-        self._named = named
         self._targets = [t for t in targets if key(t[3]) in named or not self._public(t[3], t[0])]
         self._seen = [(OTHER, v, (v,), v, False) for v in seen if not self._public(v)]
         self._apply_forms = self._forms(self._targets, phonetic=False)
@@ -776,23 +983,42 @@ class Pseudonymizer:
         k = key(v)
         return k not in self._named and (k in self._kept or public(v, category))
 
-    @staticmethod
-    def _not_number(cat: str, v: str) -> bool:
+    def _split(self, items: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        """列的地址、地点、号码只留要换代号的那几截（_pieces）；别的类别、词典里写了的、「不换」里的、人人都知道的不拆。"""
+        out = []
+        for cat, v in items:
+            if cat not in WHOLE or key(v) in self._named or self._public(v, cat):
+                out.append((cat, v))
+                continue
+            v = normalize(v).strip()
+            out += [(c, v[a:b]) for c, a, b in _pieces(cat, v)]
+        return out
+
+    def _dated(self, cat: str, v: str) -> bool:
+        """列成地址、号码的日期、时间、金额（「2026-12-20」「有效期至 2027-03-01」「保费 2680 元」）：不换；记住的事里的照换。"""
+        v = normalize(v).strip()
+        if cat in NUMBERS:
+            v = re.sub(rf"^{_LABEL}(?=[¥￥$£€]?[0-9])", "", v)
+        return (cat in WHOLE and bool(_NOT_LISTED.fullmatch(v)) and not re.fullmatch(r"[0-9]{8}", v)      # 20240917 也可能是学号：看前后的字
+                and not {key(v)} & (self._named | self._remembered))
+
+    def _not_number(self, cat: str, v: str) -> bool:
         """列成号码却没有数字的（「学号」「NHS号」是名称），金额、日期：不换。"""
-        return bool(_NOT_LISTED.fullmatch(normalize(v).strip())) or (cat in NUMBERS and not re.search(r"[0-9]", v))
+        return self._dated(cat, v) or (cat in NUMBERS and not re.search(r"[0-9]", v))
 
     def _forms(self, targets, phonetic: bool) -> list[_Form]:
         out: dict[str, _Form] = {}
         for cat, name, also, v, person in targets:
+            short = cat in NUMBERS and _short(v) and key(v) not in self._dict and key(v) not in self._remembered
             if _number_like(v):
                 for s in _number_forms(v):
-                    out.setdefault(s, _Form(s, cat, name, also, digits=True))
+                    out.setdefault(s, _Form(s, cat, name, also, digits=True, short=short))
                 continue
             s, idx = fold(v := normalize(v))
             if cat in PERSONS and s not in self._dict and (bare := _untitled(v)) and key(bare) in self._dict:
                 continue                           # 去掉称呼词典里有：由词典那个来认，称呼留在外面
-            if len(s) >= 2:
-                form = out.setdefault(s, _Form(s, cat, name, also, first=s in self._dict))
+            if len(s) >= 2 or short:
+                form = out.setdefault(s, _Form(s, cat, name, also, short=short, first=s in self._dict))
                 for k in range(1, len(s)):
                     if gap := v[idx[k - 1] + 1:idx[k]]:
                         form.gaps.setdefault(k, set()).update(gap)
@@ -990,11 +1216,16 @@ class Pseudonymizer:
         """城市以下的区县、乡镇、村：（开始，结束，把握）。把握 2：算；1：单独一个「XX区」，后面跟着路名才算；0：跟着门牌才算。"""
         for m in _PLACE.finditer(text):
             if area := m["area"]:
-                if area[1] in _NOT_DISTRICT or any(c in _ADDR_STOP for c in area[:2]):
+                a, last = m.start(), m["base"][-1]
+                if _ESTATE.search(text, 0, m.end("area")):
+                    continue                                     # 「丽景花园东区」
+                if last in _NOT_DISTRICT or any(c in _ADDR_STOP for c in m["base"]) and m["base"] + "区" not in _words():
                     continue
-                maybe = area[1] in _MAYBE_DISTRICT
-                sure = m["towns"] or (text[m.start() - 1:m.start()] in ("市", "省") and not (maybe and area[0] in "老新主旧中古市"))
-                yield m.start(), m.end(), 2 if sure else 0 if maybe else 1
+                maybe = last in _MAYBE_DISTRICT
+                sure = m["towns"] or (text[a - 1:a] in ("市", "省") and not (maybe and area[0] in "老新主旧中古市"))
+                if a and text[a - 1:m.end("area")] in _words():          # 前面没有「市」的三个字的区：「北京石景山区」
+                    a, maybe = a - 1, False
+                yield a, m.end(), 2 if sure else 0 if maybe else 1
             elif m["village"]:
                 yield m.start(), m.end(), 2
             else:
@@ -1003,17 +1234,60 @@ class Pseudonymizer:
                                           and not any(c in _ADDR_STOP or c in "区县镇省" for c in name)):
                     yield m.start(), m.end(), 2
 
+    def _name_start(self, text: str, end: int, suffix: int, floor: int, road: bool) -> int:
+        """text[:end] 末尾的路名、小区名从哪个字开始（末尾 suffix 个字是「路」「花园」，不算名字本身）。往左一个词一个词看：
+        到不是汉字的、已经换了的人名公司名、「住在」「送到」「地址」这类词为止；不往名字中间切，拿不准的多带上。没有名字返回 end - suffix。"""
+        a = end
+        while a > floor and end - a < 16 and _han(text[a - 1]):
+            a -= 1
+        a += max((y for _, y, _ in _hits(text[a:end], [f for f in self._apply_forms if f.cat not in WHOLE])
+                  if a + y <= end - (suffix and suffix + 1)), default=0)
+        name, at = end - suffix, end
+        for w in reversed(_segment(text[a:end])):
+            if at > name:                                  # 「路」「花园」自己
+                at -= len(w)
+                continue
+            own = len(_STREET_PART.sub("", re.sub(_ESTATE.pattern, "", text[at:name])))       # 名字本身有几个字了
+            ends = w[-1] in _STOP_ENDS
+            if road and own == 0:                          # 「学校路」「过街楼路」：路名总得有个名字
+                stop = w in _STOP_ENDS or w in _PRONOUNS
+            else:
+                stop = w in _STOP_WORDS or ends and (len(w) > 1 or own == 1) or own == 0 and w in _STOP_CHARS
+            if stop:
+                at -= own == 1 and w[-1] in "去往进于过"          # 「去过于家胡同」：切成「过于、家」，是「于家」
+                break
+            if own >= 2 and (w[-1] in _STOP_CHARS | _STOP_LATER | _ADMIN or len(w) + name - at > 12
+                             or w in CITIES and _city_prefix(text[at - len(w):end]) >= len(w)):
+                at -= len(w) == 1 and w not in _STOP_ENDS | _ADMIN and text[at - 2:at - 1] in _AFTER_PLACE      # 「在来广营西路」
+                break
+            at -= len(w)
+        return min(at, end - suffix)
+
     def _addresses(self, text: str) -> Iterator[tuple[int, int, str]]:
         places = {b: a for a, b, _ in self._places(text)}
-        found = [(m.start(), m.end(), m.group()[0] in "路街大巷弄胡") for m in _ADDR_ZH.finditer(text)]
-        found += [(b, m.end(), False) for b in places if text[b - 1] == "村" and (m := _VILLAGE_NO.match(text, b))]
+        found = [(m.start(), m.end(), m) for m in _ADDR_ZH.finditer(text)]
+        found += [(b, m.end(), None) for b in places if text[b - 1] == "村" and (m := _VILLAGE_NO.match(text, b))]
         last = 0
-        for at, end, road in sorted(found):
-            # 路名最多四个字；不是「路」的是前面的小区、大楼名：「金沙湖畔花园7幢」一起换
-            a = self._owner(text, at, 4 if road else 6, _ADMIN)
-            a = max([a, *(b for b in places if b <= at)])
-            if road and a == at and a not in places:
-                continue                                           # 没有路名：不像门牌
+        for at, end, m in sorted(found, key=lambda f: f[:2]):
+            floor = max([last, *(b for b in places if b <= at)])
+            if m is None:
+                a = at
+            elif road := m["road"]:
+                a = self._name_start(text, at + len(road), len(road), floor, True)
+                if a == at and a not in places or _NOT_ROADS.search(text[max(0, a - 1):at + len(road)]):
+                    continue                                       # 没有路名：不像门牌
+            else:
+                name = at - 1 if text[at - 1:at] == " " else at     # 前面的小区、大楼名，隔不隔空格一样：「金沙湖畔花园 7 幢」一起换
+                estate = _ESTATE.search(text[:name])
+                a = name if name in places else self._name_start(text, name, name - estate.start() if estate else 0, floor, False)
+                # 「花园」前面真有个名字，不是「隔壁小区」「学生公寓」
+                good = estate and (name in places or a in places or not _NOT_NAMES.fullmatch(text[a:estate.start()]))
+                if m["named"] and not good:
+                    continue                                       # 光是「5 号楼」「A 座」：前面有小区名才算
+                if estate and not good:
+                    a = self._owner(text, name, 6, _ADMIN)         # 「隔壁小区 5 号楼 2 单元 301」
+                elif a == name and name not in places:
+                    a = at
             if a in places:
                 a = places[a]                                      # 前面连着的区县、乡镇一起换
             elif a > 0 and text[a - 1] in "镇乡村":
@@ -1021,6 +1295,7 @@ class Pseudonymizer:
             elif text[a - 1:a] == "的" and a - 1 in places and places[a - 1] >= last:
                 yield places[a - 1], a - 1, self._code("地点", text[places[a - 1]:a - 1])      # 「滨江区的江南大道 1288 号」
             a = max(a, last)
+            a += _city_prefix(text[a:end])
             last = end
             yield a, end, self._code("地址", text[a:end])
 
@@ -1153,11 +1428,9 @@ class Pseudonymizer:
         known = [(cat, name, also, v) for cat, name, also, v, _ in self._targets] + \
                 [(c["category"], c["value"], (c["value"],), c["value"]) for c in self.book.codes if c["category"] not in STRUCTURAL]
         items = [(cat, normalize(v).strip()) for cat, v in items]
-        ps = _sub([(normalize(text), False)], lambda t: self._around_codes(t, [x for x in items if x[0] in WHOLE]))
-        ps = [q for t, done in ps for q in ([(t, True)] if done else self._protected(t))]
         forms: list[_Form] = []
-        for cat, v in items:
-            if len(key(v)) < 2 or CODE_RE.search(v) or self._public(v, cat) or self._not_number(cat, v):
+        for cat, v in self._split(items):
+            if len(key(v)) < (1 if cat in NUMBERS else 2) or CODE_RE.search(v) or self._public(v, cat) or self._not_number(cat, v):
                 continue
             k = key(v)
             same = [t for t in known if _FAMILY.get(cat) and _FAMILY.get(t[0]) == _FAMILY[cat] and k in key(t[3])]
@@ -1172,21 +1445,27 @@ class Pseudonymizer:
                 new = self._target(form.cat, form.name, form.also)
                 self.scanned.append({"value": form.name, "code": new, "found": piece[a:b]})
                 yield a, b, new
-        ps = _sub(ps, find)
-        return _join(self._grades(ps))
+        ps = _sub([(normalize(text), False)], lambda t: self._around_codes(t, [x for x in items if x[0] in WHOLE]))
+        ps = [q for t, done in ps for q in ([(t, True)] if done else self._protected(t))]
+        ps = _sub(ps, lambda t: self._keep(t, forms))
+        return _join(self._grades(_sub(ps, find)))
 
     def _around_codes(self, text: str, items: list[tuple[str, str]]) -> Iterator[tuple[int, int, str]]:
         """再看一遍列的整段地址、号码里夹着换好的代号的（「Unit 5, <地址1>」）：露着的是门牌、号码的一截，连代号换成一个新代号。
-        露着的只是城市、说明（「杭州市<地址1>」「尾号 <尾号1>」）的不动。"""
-        found = []
-        for cat, v in items:
-            bits = [x.strip() for x in CODE_RE.sub("\0", v).split("\0") if key(x)]
-            if not CODE_RE.search(v) or all(public(x) or cat in NUMBERS and re.fullmatch(_LABEL, x) for x in bits):
-                continue
-            at = text.find(v)
-            while at >= 0:
-                found.append((at, at + len(v), cat, v))
-                at = text.find(v, at + len(v))
+        露着的只是城市、说明（「杭州市<地址1>」「尾号 <尾号1>」）的不动；碰着「不换」里的词、又没把它整个包在里面的不动。"""
+        found, kept = [], [(x, y) for x, y, _ in _hits(text, self._keep_forms)]
+        for cat, whole in items:
+            for c, x, y in _pieces(cat, whole) if CODE_RE.search(whole) else ():
+                v = whole[x:y]
+                bits = [b.strip() for b in CODE_RE.sub("\0", v).split("\0") if key(b)]
+                if not CODE_RE.search(v) or all(public(b) or cat in NUMBERS and re.fullmatch(_LABEL, b) for b in bits):
+                    continue
+                at = text.find(whole)
+                while at >= 0:
+                    a, b = at + x, at + y
+                    if not any(k < b and a < z and not (a <= k and z <= b) for k, z in kept):
+                        found.append((a, b, c, v))
+                    at = text.find(whole, at + len(whole))
         last = 0
         for a, b, cat, v in sorted(found, key=lambda f: (f[0], -f[1])):
             if a < last:
