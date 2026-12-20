@@ -1,7 +1,7 @@
 # Cloudflare 隧道的本地配置（docs/秘书接口.md 第 6.1 节）。模板：换掉三个占位后放到 ~/.cloudflared/local-helper.yml。
 #   @TUNNEL_ID@  cloudflared tunnel create local-helper 打出来的隧道 UUID
 #   @HOME@       家目录
-#   @HOSTNAME@   子域名，比如 s.<你的域名>
+#   @HOSTNAME@   子域名：lh.smarttally.bid
 # 只放一个路径：入口（127.0.0.1:8091）只有 POST /lh；别的一律 404。8090 的接口不进隧道。
 tunnel: @TUNNEL_ID@
 credentials-file: @HOME@/.cloudflared/@TUNNEL_ID@.json

@@ -10,6 +10,8 @@
 - 接口是一个 App，iPhone 和 Mac 都做。
 - 跟用户对话的是云端的大模型（例如 Gemini）。发出去之前，本地模型先把用户的信息匿名化；回答回来后在本机换回真名。原始数据不出本机。
 - 秘书要主动：用户对它说的话，它在后台筛出要办的、要提醒的，自己去办，到点提醒。
+- 帮用户办事（填签证表这类）的会话是本机的 Qwen Code（2026-12-20 定），命令 `./do 要办的事`（在做）：它替用户选的每一处当场记、带依据，没依据的先问；用户亲口说的事实和做法要记下。遇到难题，换代号后问 Antigravity 的 Gemini 4 Neon（`agy -p … --model gemini-4-neon-xhigh`，还没接）。
+- 不指望用户去维护文件（2026-12-20 定）：哪些是隐私由程序自己判断，拿不准的先当隐私，做事时顺口问一句、记下来。词典、清单这些文件是给他看的，想改能改，不是要他填的。
 
 ## 规则
 
@@ -118,12 +120,13 @@ python -m pytest -q
 - 服务端直接跑在这台 Mac 上：Homebrew 装的 PostgreSQL 18 + pgvector，开机登录时自动启动。
 - 接口用 8090 端口（8080 被别的项目占着）。秘书 App 的入口用 8091。
 - 常驻服务是从这个目录直接跑的。重启它们之前先看 `git status`：`local_helper/`、`collectors/` 下有没提交的改动就不重启，不然会把改到一半的代码装上去。建表脚本升了级：先停服务，再 `local-helper migrate`，再启动。
-- cloudflared 用 Homebrew 装了，没起、没建隧道。另一个项目有自己的 cloudflared 常驻任务（`bid.smarttally.relay.cloudflared`，用它自己目录里的程序），不要碰。
+- cloudflared 用 Homebrew 装了，没起、没建隧道。子域名定为 `lh.smarttally.bid`，和用户的 smarttally 共用一个域名：只加这一条记录，它的 DNS 记录、隧道和全域名的设置（例如 Bot Fight Mode）都不动。App 的 bundle id 是 `bid.smarttally.secretary`（`app/Config/App.xcconfig`）。另一个项目有自己的 cloudflared 常驻任务（`bid.smarttally.relay.cloudflared`，用它自己目录里的程序），不要碰。
 - 项目放在“桌面”里。现有的常驻任务都用 Homebrew 的 Python 起，它已经有读写这里的权限；换一个新程序来读写这个目录，系统可能弹权限框。
 - iCloud 的“桌面与文稿”同步是关的，Time Machine 没配（2026-12-09 查过）。项目在桌面上：这两样只要打开一样，屏幕录像、钥匙、`.env` 就会跟着出本机；发现被打开了要马上告诉用户。
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。
 - 向量模型：Ollama + `qwen3-embedding:0.6b`（1024 维），`brew services` 常驻，只听 127.0.0.1:11434。
 - 语音转文字的模型（Qwen3-ASR-0.6B int8 + Silero VAD，共 972 MB）在 `data/models/`，不进 git；sherpa-onnx 2.0.3 装在 `.venv` 里。装法和四个文件的摘要见 [docs/语音转文字.md](docs/语音转文字.md)。
+- Antigravity 桌面版装着，命令行 `agy` 还没装。条款（第 6 节，2026-12-20 查）允许无界面运行、被别的程序当工具调；不许把登录凭证拿到别的软件里用，不许当别的程序的后端，所以秘书 App 的回答不走它。它没有关掉全部工具的开关，默认能读本机文件，只能在系统沙箱里起。用户在设置里关掉 Enable Telemetry 以前，不拿它问用户的事。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
 - 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。代理不按请求里的 JSON Schema 约束输出（2026-12-20 试了五种写法，见 docs/模型接口.md）：模型的回答都要程序自己查。模型对提示词的措辞很敏感（加一句话就可能翻转边界例子）：改提示词必须升版本号、重跑那几组评测。
 - 常驻任务连 Windows 那台走本机转发（2026-12-20 装上）：`.env` 里的地址是 `http://127.0.0.1:18080/v1`，launchd 在这个口听着，每个连接起一个系统自带的 `nc` 接到 Windows 那台的 8080（任务名 `local-helper.model-relay`）。原因：常驻的 Python 直连局域网要过系统的“本地网络”权限，这个权限开着也会断（装 App、编译秘书 App、某些网络变化会让系统重算放行规则并卡住，到下一次网络变化才恢复；12-09 四次共 171 分钟，12-19 一次 10 小时 40 分钟），系统程序 nc 不归它管。经过和退回的办法见 [docs/mac.md](docs/mac.md)。从终端里起的程序两个地址都连得上。只换代码不升建表时，用 `launchctl kickstart -k` 重启；用 `bootout` 停的，等它注销了再 `bootstrap`。
