@@ -4,7 +4,7 @@
 
 > 2026-12-08 在这台 Mac（M4，16 GB）上照着跑通了：
 > PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，39 项测试全部通过，建表、接口、投影器都真跑过。
-> 接口、投影器、秘书 App 的入口、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
+> 接口、投影器、秘书 App 的入口、连本地模型的转发、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
 
 **1. 装 Python 和数据库**
 
@@ -70,7 +70,7 @@ local-helper status
 
 **6. 常驻运行（launchd）**
 
-接口、投影器、秘书 App 的入口、Screenpipe 搬运器做成四个 LaunchAgent：登录后自动启动，退出了自动重启，关掉终端也不停。
+接口、投影器、秘书 App 的入口、Screenpipe 搬运器做成四个 LaunchAgent：登录后自动启动，退出了自动重启，关掉终端也不停。第五个是连本地模型的转发，有连接时才起。
 配置的源文件在 `launchd/`，里面的 `@REPO@` 在装的时候换成项目目录。搬运器要先装好 Screenpipe（第 7 步）。
 
 装（在项目目录里运行）：
@@ -91,6 +91,7 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 | `local-helper.projector` | `local-helper project --watch`（含看图描述的后台活） | `data/logs/projector.log` |
 | `local-helper.screenpipe` | 搬运器 `python -m collectors.screenpipe` | `data/logs/screenpipe.log` |
 | `local-helper.secretary` | 秘书 App 的入口，127.0.0.1:8091（见 [秘书后台.md](秘书后台.md)） | `data/logs/secretary.log` |
+| `local-helper.model-relay` | 转发：127.0.0.1:18080 → Windows 那台的 8080，每个连接起一个系统的 `nc`（见“常驻任务怎么连 Windows 那台”） | 没有 |
 
 - 看一个任务的状态：`launchctl print gui/$(id -u)/local-helper.api | grep -E 'state|pid|last exit'`
 - 停一个 / 再启动：`launchctl bootout gui/$(id -u)/local-helper.api`，`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local-helper.api.plist`。停完要等它注销了再启动（`launchctl print gui/$(id -u)/local-helper.api` 报找不到），起早了报 `Bootstrap failed: 5`。
@@ -100,7 +101,7 @@ for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgen
 - 接口（读图）、投影器（看图描述取帧、缩图）和搬运器（读 MP4 的宽高）要调 Homebrew 的 ffmpeg / ffprobe：三个配置里都把 `PATH` 设成先找 `/opt/homebrew/bin`
   （launchd 默认只给 `/usr/bin:/bin:/usr/sbin:/sbin`）。改了 `.plist` 要先 `bootout` 再 `bootstrap` 才生效，`kickstart` 不重读配置。
 - Cloudflare 隧道（`launchd/tunnel/`）不在上面那条命令里：等隧道建好再装，见 [秘书后台.md](秘书后台.md)。
-- 装的时候系统会通知“python can run in the background”。这些任务在“系统设置 → 通用 → 登录项与扩展”里，关掉开关就不再启动。
+- 装的时候系统会通知“python can run in the background”（转发是 nc）。这些任务在“系统设置 → 通用 → 登录项与扩展”里，关掉开关就不再启动。
 
 **7. 屏幕记录：Screenpipe**
 
@@ -211,27 +212,31 @@ Mac 睡眠时，服务器也跟着停。
 以后想换到一台一直开着的机器（迷你主机、NAS）：把数据库导出（`pg_dump`），
 连同 `data` 文件夹一起拷过去。代码一行不用改。
 
-## 常驻任务连不上 Windows 那台时
+## 常驻任务怎么连 Windows 那台
 
-常驻任务（launchd 起的 Python）连局域网里的机器，要过系统的“本地网络”权限：系统设置 → 隐私与安全性 → 本地网络 → Python，要开着。
+常驻任务（launchd 起的 Python）不直接连局域网，连本机的转发：`.env` 里 `LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080/v1`。
 
-权限开着也会断，和重启服务无关（2026-12-09 查系统日志，当天四次都对得上，合计 171 分钟）：
+转发是 `local-helper.model-relay`（`launchd/local-helper.model-relay.plist`，2026-12-20 装上，和第 6 步的任务一起装）：launchd 在 127.0.0.1:18080 听着，每来一个连接起一个系统自带的 `/usr/bin/nc`，接到 Windows 那台的 8080。
+
+- 本机任何程序都能经 18080 连到模型接口（这个接口本来就不要密钥，局域网里谁都能连）。nc 不读写文件。
+- 升级 Python、重建 `.venv`、编译秘书 App 都不影响它。Windows 那台换了地址：改这个文件，`bootout` 再 `bootstrap`。
+- Windows 那台不在时，程序里还是报“连不上模型”，后台的活照旧等着重试。
+- 12-09 在本机用假接口试过（只连 127.0.0.1）：一个连接上连发 3 个请求只起一个 nc；流式回复逐条到；3 路同时流式各起一个 nc，互不等；8 MB 的请求体完整；客户端关掉连接 nc 就退出；对面不在时客户端直接报错。
+
+### 为什么不直连
+
+直连要过系统的“本地网络”权限（系统设置 → 隐私与安全性 → 本地网络 → Python）。权限开着也会断，和重启服务无关（2026-12-09 查系统日志，当天四次都对得上，合计 171 分钟；12-19 18:51 又断，到 12-20 05:31 装转发时还没好，10 小时 40 分钟）：
 
 - 怎么断的：管这个权限的系统服务 `nesessionmanager` 重算放行规则时卡住：日志里连着 `Will reinstall policies after 2000 milliseconds, retry 1` 到 `retry 5`，之后不再试。从这一刻起，内核把常驻 Python 发往 Windows 那台的连接丢掉（`tcp drop outgoing … reason: NECP`），程序里是 `No route to host`。12-09 它重算了 6 次，6 次都卡住。
 - 什么时候重算：系统收到“有 App 安装或更新”的通知（编译秘书 App 也算，编译完 1 秒内开始）；或者某些网络变化（06:57 那次没装 App，是配对设备用的隧道网卡 utun8 被拆掉）。
 - 怎么好的：`nesessionmanager` 闲下来会退出；下一次网络变化把它重新拉起来，这次不重算，就通了。网络不变就一直不通：四次分别断了 32、48、31、60 分钟，最后一次之前网络 6 小时没变过。断着时后台的活自己重试，问秘书会报本地模型连不上。
-- 只有常驻 Python 被丢。终端里起的程序不归这个权限管（苹果 TN3179）：同一时段终端里起的 Qwen Code 每隔几秒拉起一个 Python（Xcode 带的那个）连 Windows 那台，四段里分别通了 424、908、564、1,081 次，一次没丢。所以用 `curl` 或终端里的脚本测得通，不代表常驻任务通了。
+- 只有常驻 Python 被丢。终端里起的程序不归这个权限管（苹果 TN3179）：同一时段终端里起的 Qwen Code 每隔几秒拉起一个 Python（Xcode 带的那个）连 Windows 那台，四段里分别通了 424、908、564、1,081 次，一次没丢。所以用 `curl` 或终端里的脚本测得通，不代表常驻任务直连得通。
 - Homebrew 的 Python 是临时签名：签名里的名字是 `Python-5555…`（拿程序的 UUID 拼的），程序包的名字是 `org.python.python`，允许的那一条记在后者名下；被丢时系统按进程查出前者、按 UUID 查出后者。苹果说临时签名的程序系统认不准（TN3179）。这可能是 Python 一直好不了的原因，没有证实。
+- nc 是系统程序（签名里有 `Platform identifier`）。这个权限的默认规则只管非系统程序（规则名就叫 `PathRuleDefaultNonSystemIdentifier`），内核按“是不是系统程序”放行。
 
-### 根治：常驻任务改连本机的转发（2026-12-09 备好，还没装）
+转发是在卡住的状态下装的，当场验证（2026-12-20）：装之前 6 分钟里，投影器的连接被丢 2 次，终端里起的 242 次全通。05:31 投影器改连转发，之后 4 分钟里 nc 连了 227 次、全通，没有一次被丢；投影器的进程不再出现在发往局域网的记录里；描述了 30 个片段，没有报错。
 
-`launchd/relay/local-helper.model-relay.plist`：launchd 在 127.0.0.1:18080 听着，每来一个连接起一个系统自带的 `/usr/bin/nc`，接到 Windows 那台的 8080。`.env` 里的 `LOCAL_HELPER_VISION_URL` 改成 `http://127.0.0.1:18080/v1`，常驻任务自己不再碰局域网。
-
-- nc 是系统程序（签名里有 `Platform identifier`）。这个权限的默认规则只管非系统程序（规则名就叫 `PathRuleDefaultNonSystemIdentifier`），内核按“是不是系统程序”放行；别人报告过苹果自带的 `nc`、`curl` 从 LaunchAgent 连局域网正常，Homebrew 的不行。这台机器上卡住时 nc 通不通还没试过，切换的第 4 步验的就是这个。
-- 不用下载、不用管理员密码、不弹框。
-- 以后升级 Python、重建 `.venv`、编译秘书 App 都不影响。Windows 那台换了地址，改这个文件。
-- 本机任何程序都能经 18080 连到模型接口（这个接口本来就不要密钥，局域网里谁都能连）。nc 不读写文件。
-- 12-09 在本机用假接口试过（只连 127.0.0.1）：一个连接上连发 3 个请求只起一个 nc；流式回复逐条到；3 路同时流式各起一个 nc，互不等；8 MB 的请求体完整；客户端关掉连接 nc 就退出；对面不在时客户端直接报错。
+“本地网络”里的 Python 可以关掉：常驻任务不再直连局域网，终端里起的不归它管。
 
 没选的办法：
 
@@ -240,45 +245,7 @@ Mac 睡眠时，服务器也跟着停。
 - 在系统里放行这个地址（TN3179 的 `AllowedEthernetLocalNetworkAddresses`，要管理员密码、重启）：这个放行也由 `nesessionmanager` 装，卡住时还在不在，查不到。
 - 改 Homebrew 那个 Python 的签名：每次 `brew upgrade` 都被换回去。
 
-### 切换（人在电脑前做，在项目目录里）
-
-1. 装转发，试通。第三行连试 20 次，每次都应在 0.1 秒内（launchd 每个连接都马上起 nc）：
-
-   ```bash
-   cp launchd/relay/local-helper.model-relay.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local-helper.model-relay.plist
-   curl -s http://127.0.0.1:18080/proxy/status
-   for i in $(seq 20); do curl -s -o /dev/null -w '%{time_total}\n' http://127.0.0.1:18080/proxy/status; done
-   ```
-
-   系统会通知有新的后台项目（nc），正常。
-
-2. 造一次断：`(cd app && make mac)`。确认卡住了（有 `retry 1` 到 `retry 5`）：
-
-   ```bash
-   /usr/bin/log show --last 5m --style compact --predicate 'process == "nesessionmanager" AND eventMessage CONTAINS "Will reinstall policies"'
-   ```
-
-   几分钟内 `data/logs/projector.log` 里出现 `No route to host`。
-
-3. 只换投影器。另外两个连 Windows 那台的任务（接口、秘书入口）只在启动时读 `.env`，还直连着：
-
-   ```bash
-   sed -i '' 's#^LOCAL_HELPER_VISION_URL=http://192.168.1.169:8080#LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080#' .env
-   launchctl kickstart -k gui/$(id -u)/local-helper.projector
-   ```
-
-4. 看结果。断还没好，投影器通了就是转发起的作用：
-   - `data/logs/projector.log`：看图描述、总结又成功了。
-   - 内核的记录（“连”是连接，最后一列是错误号；“丢”是被丢）：`nc` 的都是 `连 … 0`；被丢的只有没换的任务；投影器的新进程号（`launchctl print gui/$(id -u)/local-helper.projector | grep pid`）不该出现，它只连本机。
-
-     ```bash
-     /usr/bin/log show --last 10m --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS ":8080] interface: en0"' | awk '/tcp (drop|connect) outgoing/ {k = ($0 ~ /drop/) ? "丢" : "连"; getline; p = match($0, /process: [^ ]+/) ? substr($0, RSTART + 9, RLENGTH - 9) : "?"; e = match($0, / error: [0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) : ""; print k, p, e}' | sort | uniq -c
-     ```
-
-5. 换剩下的：`for s in api secretary; do launchctl kickstart -k gui/$(id -u)/local-helper.$s; done`。它们马上就通，不用等网络变化。搬运器不连 Windows 那台，不用动。
-6. 收尾：`git mv launchd/relay/local-helper.model-relay.plist launchd/`（以后跟第 6 步那条命令一起装）；`.env.example`、[模型接口.md](模型接口.md) 里的地址改成 `http://127.0.0.1:18080/v1`；第 6 步的表里加一行。“本地网络”里的 Python 可以关掉：常驻任务不再直连局域网，终端里起的不归它管。
-
-退回：
+### 退回直连
 
 ```bash
 sed -i '' 's#^LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080#LOCAL_HELPER_VISION_URL=http://192.168.1.169:8080#' .env
@@ -286,9 +253,15 @@ for s in api projector secretary; do launchctl kickstart -k gui/$(id -u)/local-h
 launchctl bootout gui/$(id -u)/local-helper.model-relay; rm ~/Library/LaunchAgents/local-helper.model-relay.plist
 ```
 
-第 2 步造出来的断，退回后要等下一次网络变化才好。
+### 看内核放行还是丢了
 
-看内核今天丢了几次连接：
+发往模型接口的连接，按程序数（“连”后面是错误号，0 是通；“丢”是被丢）：
+
+```bash
+/usr/bin/log show --last 10m --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS ":8080] interface: en0"' | awk '/tcp (drop|connect) outgoing/ {k = ($0 ~ /drop/) ? "丢" : "连"; getline; p = match($0, /process: [^ ]+/) ? substr($0, RSTART + 9, RLENGTH - 9) : "?"; e = match($0, / error: [0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) : ""; print k, p, e}' | sort | uniq -c
+```
+
+今天丢了几次：
 
 ```bash
 /usr/bin/log show --last 2h --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "tcp drop outgoing"' | grep -c ':8080'
