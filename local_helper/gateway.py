@@ -63,6 +63,7 @@ OUTGOING_CHARS = 30_000  # 发给云端的全文最多多少字，多了这一�
 COPY_CHARS = 120        # 挑出的资料、改写的问题和查到的原文连续这么多字相同：算照抄，这一轮报错、不发（真数据上正常压缩时最长 61 字）
 SEEN = 300              # 屏幕上认出的专有名词最多列给本地模型几个
 
+PLAN_VERSION = "plan-1"
 PLAN = """你在帮一个人查他自己的个人记录，用来回答他的问题。记录里有：电脑屏幕上出现过的字、每段屏幕的描述（在哪个 App、做什么）、每小时和每天的总结；以后还有邮件、笔记。
 现在是 {now}（本地时间）。
 {history}他这次的问题：
@@ -82,7 +83,11 @@ PLAN = """你在帮一个人查他自己的个人记录，用来回答他的问�
 
 # prepare-2：他的话里带引号、贴了代码时回答常不成 JSON（照抄了英文双引号和 ```，scripts/quote_eval.py 8 句 × 3 遍坏 13 次），
 # 末尾加了一句（docs/模型接口.md「话里带引号」）
-PREPARE_VERSION = "prepare-2"
+# prepare-3：改写的问题常把挑出的资料（单号、经过、连答案）再写一遍（memory_eval.py 挑资料 9 问 × 3 遍：5/27，带关于你的
+# 8/27），资料发了两遍；写明问题里只写问题本身
+# prepare-4：列实体时漏了小名（「我家朵朵」）、英文写的仓库名（口述备忘里的「lighthouse API」），这两样写进实体的种类里
+# （scripts/leak_eval.py，docs/秘书网关.md「漏了多少」）
+PREPARE_VERSION = "prepare-4"
 PREPARE = """你在帮一个人把问题交给云端的大模型回答。云端不该知道他是谁，所以先在本机挑好、改写好要发的东西；之后本机还会把人名、公司名、号码换成代号。
 现在是 {now}（本地时间）。
 {history}他这次的问题：
@@ -101,8 +106,8 @@ PREPARE = """你在帮一个人把问题交给云端的大模型回答。云端�
 
 做三件事：
 1. materials：从资料里挑出回答这个问题用得上的，用你自己的话压缩成几条，每条一两句，不要整段照抄原文：时间写到小时（如「12 月 8 日 21 点」），写清在哪个 App、做了什么、看到了什么。用不上的不要；没有用得上的就空。
-2. question：把问题改写成发给云端的样子。意思不变；去掉回答用不上的身份细节；时间写到小时，地点只写到城市。人名、公司名照原样写。
-3. entities：列出 question 和 materials 里出现的所有实体，照原文的写法，同一个实体的不同写法各列一条：人（含昵称、微信名、英文名、拼音）、公司、机构和学校、私有项目名、地点（城市和更细的地方）、住址、账号和用户名、车牌、设备名、证件号、各种号码、订单号和快递单号。上面「已经认出的专有名词」逐个判断：私人的（人、公司、私有项目、地点、账号……）也列进来，人人都知道的软件、网站、公司（如 GitHub、Python、微信）不列。type 只能是：{types}。
+2. question：把他这次的问题改写成发给云端的样子，只写问题本身。意思不变；去掉回答用不上的身份细节；时间写到小时，地点只写到城市。人名、公司名照原样写。资料里查到的东西（时间、号码、单号、经过、结果）只放进 materials，不要写进 question：云端会同时看到 materials。
+3. entities：列出 question 和 materials 里出现的所有实体，照原文的写法，同一个实体的不同写法各列一条：人（含昵称、小名、微信名、英文名、拼音）、公司、机构和学校、私有项目名（含英文写的项目名、代码仓库名）、地点（城市和更细的地方）、住址、账号和用户名、车牌、设备名、证件号、各种号码、订单号和快递单号。上面「已经认出的专有名词」逐个判断：私人的（人、公司、私有项目、地点、账号……）也列进来，人人都知道的软件、网站、公司（如 GitHub、Python、微信）不列。type 只能是：{types}。
 只输出一个 JSON，中文；字符串里引用原话用「」，不要用英文双引号，不要照抄 ``` 和换行：
 {{"materials": ["一两句"], "question": "改写后的问题", "entities": [{{"text": "原文里的写法", "type": "人物"}}]}}"""
 
@@ -120,7 +125,7 @@ PREPARE_FACTS = (PREPARE
                  .replace('"type": "人物"}}]}}', '"type": "人物"}}], "facts": ["f1"]}}'))
 assert PREPARE_FACTS.count("{facts}") == 1 and "做四件事" in PREPARE_FACTS and "4. facts" in PREPARE_FACTS and '"facts": ["f1"]' in PREPARE_FACTS
 assert "不要照抄 ``` 和换行" in PREPARE_FACTS
-PREPARE_FACTS_VERSION = "prepare-2+facts3"
+PREPARE_FACTS_VERSION = "prepare-4+facts3"
 
 SYSTEM = """你是一个人的私人秘书，回答他的问题。下面的问题和资料里，他的个人信息在他自己的电脑上换成了代号：
 <人物1>、<公司2>、<地点3>、<电话1> 这样，同一个代号始终指同一个人或同一样东西；资料里的「你」就是他本人。网址只留了常见网站的域名，路径换成了代号；密钥写成了 [已删除的密钥]。
@@ -476,6 +481,7 @@ class Gateway:
         done：这个对话前几轮（给本地模型看他前面问过的）。入口的心跳看检查清单时也用它。"""
         clock = clock or _Clock()
         now, history = _now(t_event), _history(done or [])
+        rec["prompts"] = {"plan": PLAN_VERSION, "prepare": PREPARE_FACTS_VERSION if facts else PREPARE_VERSION}
         # 2. 定查什么（顺带判断他是不是要你到点提醒：remind）
         ans, rec["usage"]["plan"], _ = self.vision.ask(
             [{"type": "text", "text": PLAN.format(now=now, history=history, question=question)}], 512, abort)

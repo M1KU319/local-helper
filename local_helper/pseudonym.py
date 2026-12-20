@@ -362,8 +362,15 @@ _ADDR_EN = re.compile(r"(?<![A-Za-z0-9])[0-9]{1,4}[A-Za-z]?,? (?:[A-Z][a-z]+ ){1
                       r"(?![A-Za-z])\.?")
 _ADDR_STOP = set("在住到于去从是的和与及家我你他她们了")
 _ADMIN = set("区县市镇乡省")
+# 区、县连着后面的路名、小区名（「西湖区文三路」「钱塘区金沙湖畔花园」），或者前面是「市」「省」（「杭州市西湖区」）：
+# 城市以下的地方，没有门牌也换。「小区」「社区」「园区」这类不是地名的不算。只认两个字的区县名
+_DISTRICT = re.compile(r"[一-鿿]{2}[区县](?:[一-鿿]{0,6}?(?:路|街|大道|巷|弄|胡同|花园|小区|苑|公寓|新村|家园|大厦|广场))?")
+_NOT_DISTRICT = set("小社园校郊景城市山片专辖街营禁灾分战老")
 _NUM = re.compile(r"(?<![0-9A-Za-z_])(?<![A-Za-z0-9]-)\(?[0-9](?:[ .\-/()]{0,2}[0-9])+\)?(?![0-9A-Za-z_])(?!-[A-Za-z0-9])")
 _ZH_NUM = re.compile(r"[零〇一二三四五六七八九]{7,}")
+# 公司、机构的简称：去掉这些尾巴（「合一律师事务所」也写成「合一律所」，「青石科技有限公司」也写成「青石科技」）
+_ORG_TAILS = (("律师事务所", "律所"), ("股份有限公司", ""), ("有限责任公司", ""), ("有限公司", ""), (" Limited", ""),
+              (" Ltd", ""), (" LLC", ""), (" Inc", ""), (" PLC", ""), (" GmbH", ""))
 _ZH_DIGITS = str.maketrans("零〇一二三四五六七八九", "00123456789")
 _CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
                          r"(?![A-Za-z0-9_-])")
@@ -536,6 +543,15 @@ def pinyin_forms(name: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _org_short(v: str) -> list[str]:
+    """公司、机构名的简称（去掉「有限公司」「Ltd」这类尾巴，「律师事务所」写成「律所」）；剩下不到两个字、是常见公司名的不要。"""
+    out = []
+    for tail, short in _ORG_TAILS:
+        if v.endswith(tail) and len(key(s := v[:-len(tail)].rstrip(" ,.") + short)) >= 2 and key(s) not in PUBLIC_KEYS:
+            out.append(s)
+    return out
+
+
 def _number_like(v: str) -> bool:
     return bool(re.fullmatch(r"[0-9+()\s.\-/]+", v)) and len(_digits(v)) >= 6
 
@@ -583,6 +599,8 @@ class Pseudonymizer:
                     for c in book.codes if c["category"] not in STRUCTURAL]
         targets += [(cat, v, (v,), v, cat in PERSONS) for cat, v in entities]
         targets += [(OTHER, v, (v,), v, True) for v in dictionary.pending]
+        targets += [(cat, name, also, s, False) for cat, name, also, v, _ in list(targets) if cat in ("公司", "机构")
+                    for s in _org_short(v)]
         self._targets = [t for t in targets if t[3] in {v for _, vs in dictionary.entries for v in vs}
                          or key(t[3]) not in self._kept]
         self._seen = [(OTHER, v, (v,), v, False) for v in seen if key(v) not in PUBLIC_KEYS and key(v) not in self._kept]
@@ -751,11 +769,22 @@ class Pseudonymizer:
                 a = self._owner(text, a, 4, _ADMIN)
                 if a == m.start():
                     continue                                       # 没有路名：不像门牌
-                if a > 0 and text[a - 1] in _ADMIN and (b := self._owner(text, a - 1, 3, _ADMIN)) < a - 1:
-                    a = b                                          # 前面是「朝阳区」这样的：一起换
+            else:
+                a = self._owner(text, a, 6, _ADMIN)                # 前面的小区、大楼名：「金沙湖畔花园7幢」一起换
+            if a > 0 and text[a - 1] in _ADMIN and (b := self._owner(text, a - 1, 3, _ADMIN)) < a - 1:
+                a = b                                              # 前面是「朝阳区」这样的：一起换
             a = max(a, last)
             last = m.end()
             yield a, m.end(), self._code("地址", text[a:m.end()])
+
+    def _districts(self, text: str) -> Iterator[tuple[int, int, str]]:
+        for m in _DISTRICT.finditer(text):
+            s = m.group()
+            if s[1] in _NOT_DISTRICT or any(c in _ADDR_STOP for c in s):
+                continue
+            if len(s) == 3 and (m.start() == 0 or text[m.start() - 1] not in "市省"):
+                continue                                           # 单独一个「XX区」：前面是「市」「省」才算
+            yield m.start(), m.end(), self._code("地点", s)
 
     def _keep_numbers(self, text: str) -> Iterator[tuple[int, int, str]]:
         for m in _KEEP_NUM.finditer(text):
@@ -809,7 +838,7 @@ class Pseudonymizer:
                      self._regex(_PHONE_UK, "电话", _uk_ok), self._regex(_PHONE_US, "电话"), self._regex(_IP, "IP"),
                      self._regex(_QQ, "账号", group="v"), self._wechat, self._handles, self._user_at_host,
                      self._regex(_DEVICE, "设备"), self._devices_zh, self._regex(_PLATE, "车牌"),
-                     self._regex(_POSTCODE, "邮编"), self._addresses, self._regex(_ADDR_EN, "地址"),
+                     self._regex(_POSTCODE, "邮编"), self._addresses, self._districts, self._regex(_ADDR_EN, "地址"),
                      self._names, self._zh_numbers, self._numbers):
             ps = _sub(ps, find)
         return _join(ps)

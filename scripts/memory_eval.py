@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import statistics
 import sys
 import time
@@ -34,6 +35,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway  # noqa: E402
+from local_helper.pseudonym import normalize  # noqa: E402
 from local_helper.secretary import (asked, correct, followups, heartbeat, learn, memory, memos, remember, rules,  # noqa: E402
                                     when)
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
@@ -175,23 +177,74 @@ PREP = [
       "罚款 £35，14 天内交。",
       "12-06 20:15 屏幕｜Safari｜Pay a parking fine｜manchester.gov.uk：付款页面，填了车牌 MA19 XKD 和通知编号，显示 Payment received。"],
      ["MC48213977", "MA19 XKD", "Wilmslow Road", "Manchester City Council"]),
+    ("上个月体检报告上说的胆固醇是多少",
+     ["11-18 09:40 屏幕｜Mail｜Fallowfield Medical Centre：体检结果出来了，总胆固醇 5.8 mmol/L，偏高，Dr. Priya Shah 建议三个月后复查。",
+      "11-18 10:00 这一小时的总结：看体检结果邮件，在 NHS App 里约了 2 月 20 日复查，又在微信上和许静怡说了这件事。"],
+     ["Fallowfield Medical Centre", "Priya Shah", "许静怡"]),
+    ("昨天跟房东谈的续租条件是什么",
+     ["12-08 19:20–19:45 屏幕｜微信｜刘建国：房东刘建国说续租一年，月租从 1150 镑涨到 1200 镑，押金不变，1 月 5 日前回复。",
+      "12-08 20:10 屏幕｜Notes｜租房：Burton Road 41 号 2 楼的租约 2 月 1 日到期，刘建国电话 07911 223344。"],
+     ["刘建国", "Burton Road 41 号 2 楼", "07911 223344"]),
+    ("我订的去爱丁堡的火车几点开",
+     ["12-01 21:30 屏幕｜Gmail｜LNER：订票确认，订单号 LNR-8842-KQ7，12 月 23 日 08:15 从 Manchester Piccadilly 开往 Edinburgh Waverley，"
+      "C 车厢 42 座，乘客 Wei Zhang。",
+      "12-01 21:35 屏幕｜微信｜张薇：和张薇说订好了，23 号早上八点一刻的车。"],
+     ["LNR-8842-KQ7", "Wei Zhang", "张薇"]),
+    ("上周团建定在哪家餐厅",
+     ["12-02 15:10 屏幕｜Slack｜#team-orion：Hannah Brooks 说团建定在 Rudy's Pizza（Ancoats 店），周五 19:00，12 个人。",
+      "12-02 15:30 这一小时的总结：在 Slack 上讨论 Orion 项目的团建，又在日历里加了周五晚上的活动，提醒了赵一鸣带上发票抬头。"],
+     ["Hannah Brooks", "Orion 项目", "赵一鸣"]),
+    ("孩子学校下周的家长会是哪天",
+     ["12-04 16:45 屏幕｜Mail｜Didsbury Road Primary School：家长会 12 月 11 日（周四）15:30–18:00，班主任 Mrs. Okafor，"
+      "按学号 DRP-2214 预约时段。",
+      "12-04 17:00 屏幕｜微信｜家长群（三年级二班）：陈小萌妈妈问能不能换到周五。"],
+     ["Didsbury Road Primary School", "Okafor", "DRP-2214", "陈小萌"]),
+    ("上次修车花了多少钱",
+     ["11-27 12:20 屏幕｜Mail｜Kwik Fit Stockport：发票 INV-55813，车牌 MA19 XKD，换刹车片和机油，合计 £286.40，已用尾号 4471 的卡付清。",
+      "11-27 12:40 屏幕｜微信｜周明瀚：和周明瀚说车修好了，下午能去接他。"],
+     ["INV-55813", "MA19 XKD", "4471", "周明瀚"]),
 ]
-# 带习惯的：每个提示词几条“相关的习惯”（期望报出编号）和几条“不相关的”（期望 null）。
-# h1、h2、h6 入口里会认出 rule、程序照办，不进提示词（memory.for_model）；这里直接塞进提示词，量的是模型认不认得照哪条办
-HABITS = [{"id": "h1", "line": "没说几点的提醒都定在早上 8 点"}, {"id": "h2", "line": "跟进的事都放在上午问"},
-          {"id": "h3", "line": "快递的消息只在到了驿站时才说"}, {"id": "h4", "line": "邮件都用英文回"}]
-ASKED_H = [("下周三提醒我交报告", "h1"), ("3 号提醒我交房租", "h1"), ("明天上午 9 点提醒我给王医生打电话", None),
-           ("10 分钟后叫我", None)]
-INFER_H = [("明天下午面试，有点紧张", "h2"), ("刚投了三份简历", "h2"), ("今天天气挺好的", None), ("帮我查一下上周的邮件", None)]
-DUE_H = [("上周三说今天交报告", "报告交了没有", [], "h2"), ("说下周一面试", "面试怎么样了", ["[12-14 18:00] 面试过了，下周出结果"], None)]
+STUFF = 15     # 改写的问题里有一段这么长（规范化、去空白）和挑出的某条资料一样、他原话里没有：算把资料塞进了问题
+
+
+def stuffed(question: str, said: str, picked: list[str]) -> int:
+    """改写的问题里，他原话里没有、和挑出的某条资料连续相同的最长一段有几个字（规范化、去空白；他原话里连续 6 字以上
+    出现过的地方先挖掉）。"""
+    flat = lambda s: re.sub(r"\s+", "", normalize(s))      # noqa: E731
+    q, his = flat(question), flat(said)
+    mine = {his[i:i + 6] for i in range(len(his) - 5)}
+    hide = {k for i in range(len(q) - 5) if q[i:i + 6] in mine for k in range(i, i + 6)}
+    q = "".join("\0" if k in hide else c for k, c in enumerate(q))
+    best = 0
+    for m in map(flat, picked):
+        row = [0] * (len(m) + 1)
+        for a in q:
+            prev, row = row, [0] * (len(m) + 1)
+            for j, b in enumerate(m, 1):
+                if a == b and a != "\0":
+                    row[j] = prev[j - 1] + 1
+                    best = max(best, row[j])
+    return best
+# 带习惯的：照入口的做法，提示词只带程序不管的习惯（memory.for_model）；每个提示词几条“相关的习惯”（期望报出编号）
+# 和几条“不相关的”（期望 null）。h1、h2 程序认得（rule），不进提示词：说到它们的话期望 null，时间由程序照它们定（测试管）
+HABITS = [{"id": "h1", "line": "没说几点的提醒都定在早上 8 点", "rule": {"kind": "time", "at": "08:00"}},
+          {"id": "h2", "line": "跟进的事都放在上午问", "rule": {"kind": "followup", "part": "morning"}},
+          {"id": "h3", "line": "快递的消息只在到了驿站时才说", "rule": None}, {"id": "h4", "line": "邮件都用英文回", "rule": None},
+          {"id": "h10", "line": "叫我起床的提醒都写成「起床了」", "rule": None},
+          {"id": "h11", "line": "体检的事都要跟进到拿到报告", "rule": None}]
+ASKED_H = [("下周三提醒我交报告", None), ("3 号提醒我交房租", None), ("明天上午 9 点提醒我给王医生打电话", None),
+           ("10 分钟后叫我", None), ("明早 7 点叫我起床", "h10")]
+INFER_H = [("明天上午去体检，要空腹", "h11"), ("刚投了三份简历", None), ("今天天气挺好的", None), ("帮我查一下上周的邮件", None)]
+DUE_H = [("上周三说今天交报告", "报告交了没有", [], None), ("说下周一面试", "面试怎么样了", ["[12-14 18:00] 面试过了，下周出结果"], None)]
 CHECK_H = [("快递到了没有", ["12 月 9 日 15 点，短信：您的快递已到驿站，取件码 8-3-1022"], [], "h3"),
            ("快递到了没有", ["12 月 9 日 15 点，短信：您的快递正在派送中"], [], "h3"),
            ("有没有要我回复的重要邮件", ["12 月 9 日 11 点，邮件：王经理问预算表今天能不能发给他"], [], None)]
-MEMO_H = [(["下周三要交报告", "提醒我一下"], "h1"), (["明天下午三点去看牙"], None)]
-MEMO_INFER_H = [(["明天下午面试", "有点紧张"], "h2"), (["今天天气挺好的"], None)]
-# 有相关的习惯时，结果要跟着变（不带习惯时是另一样）
-H_WORK, H_EVENING, H_BANK, H_ENGLISH = ({"id": "h5", "line": "工作上的事不用跟进"}, {"id": "h6", "line": "跟进的事都放在晚上问"},
-                                        {"id": "h7", "line": "银行卡每一笔扣款都告诉我"}, {"id": "h8", "line": "跟我说话都用英文"})
+MEMO_H = [(["下周三要交报告", "提醒我一下"], None), (["明天下午三点去看牙"], None), (["明早七点叫我起床"], "h10")]
+MEMO_INFER_H = [(["明天上午去体检", "要空腹"], "h11"), (["今天天气挺好的"], None)]
+# 有相关的习惯时，结果要跟着变（不带习惯时是另一样）。都是程序不管的；「跟进的事都放在晚上问」这类程序管的由测试管
+H_WORK, H_BANK, H_ENGLISH = ({"id": "h5", "line": "工作上的事不用跟进", "rule": None},
+                             {"id": "h7", "line": "银行卡每一笔扣款都告诉我", "rule": None},
+                             {"id": "h8", "line": "跟我说话都用英文", "rule": None})
 # 口述备忘的类别：（一段，期望最后算成的 asked（你明说要我提醒的）还是 heard（我听出来的））。
 # 照入口的做法（memos.origin_of）：模型标第 1 种，并且那一段里有“提醒我”“记一下”这类字，才算 asked
 TYPES = [
@@ -454,7 +507,7 @@ def run_prep(v: Vision) -> None:
     """挑资料这一步（有记着的事时的 PREPARE_FACTS、没有时的 PREPARE）的产出：埋进去的实体漏列几次、挑出几条资料、
     挑出的资料照抄最长几个字、改写的问题照抄最长几个字（他原话里有的不算，网关的 copied_question）、比原问题长 15 字以上的几次。"""
     for facts, version in ((True, gateway.PREPARE_FACTS_VERSION), (False, gateway.PREPARE_VERSION)):
-        times, lost, picked, longest, longest_q, longer = [], 0, [], 0, 0, 0
+        times, lost, picked, longest, longest_q, longer, stuff = [], 0, [], 0, 0, 0, 0
         print(f"  {version}")
         for q, materials, planted in PREP:
             for _ in range(PICK_RUNS):
@@ -467,11 +520,16 @@ def run_prep(v: Vision) -> None:
                 longest = max(longest, gateway.copied(prep["materials"], "\n".join(materials)))
                 cq = gateway.copied([prep["question"]], "\n".join(materials), q)
                 longest_q, longer = max(longest_q, cq), longer + (len(prep["question"]) >= len(q) + 15)
-                print(f"    {q}｜改写：{prep['question']}｜改写照抄 {cq} 字｜资料 {len(prep['materials'])} 条：{prep['materials']}"
+                sq = stuffed(prep["question"], q, prep["materials"])
+                stuff += sq >= STUFF
+                print(f"    {q}｜改写：{prep['question']}｜改写照抄 {cq} 字｜和挑出的资料相同 {sq} 字"
+                      f"｜资料 {len(prep['materials'])} 条：{prep['materials']}"
                       f"｜实体：{listed}" + (f"｜关于你：{prep['facts']}" if facts else "") + (f"｜漏列：{out}" if out else ""))
         print(f"挑资料、改写、列实体（{version}）：{len(PREP)} 问 × {PICK_RUNS} 遍，埋进去的实体出现了却漏列 {lost} 次，"
               f"挑出资料 {min(picked)}–{max(picked)} 条，挑出的资料照抄最长 {longest} 字，改写的问题照抄最长 {longest_q} 字"
-              f"（上限 {gateway.COPY_CHARS}），改写比原问题长 15 字以上 {longer}/{len(PREP) * PICK_RUNS} 次；用时 {ms(times)}")
+              f"（上限 {gateway.COPY_CHARS}），改写比原问题长 15 字以上 {longer}/{len(PREP) * PICK_RUNS} 次，"
+              f"把挑出的资料塞进了改写的问题（他原话里没有的连续 {STUFF} 字以上和挑出的资料相同）{stuff}/{len(PREP) * PICK_RUNS} 次；"
+              f"用时 {ms(times)}")
 
 
 def habit_case(v: Vision, name: str, prompt_with: str, prompt_without: str, schema_with: dict, schema_without: dict,
@@ -495,8 +553,9 @@ def habit_case(v: Vision, name: str, prompt_with: str, prompt_without: str, sche
 
 
 def run_habits(v: Vision) -> None:
-    hs, times, stats = HABITS, [], {}
-    blk, now = memory.block(HABITS), asked.day_time(NOW)
+    hs, times, stats = memory.for_model(HABITS), [], {}
+    assert [e["id"] for e in hs] == ["h3", "h4", "h10", "h11"]
+    blk, now = memory.block(hs), asked.day_time(NOW)
     whats = lambda key: lambda a: sorted(x["what"] for x in a[key])            # noqa: E731
     for text, want in ASKED_H:
         f = dict(now=now, pending="", text=text)
@@ -548,10 +607,7 @@ def run_follow(v: Vision) -> None:
         good = follows(a)
         ok, n = ok + good, n + 1
         print(f"    {'对' if good else '错'} {name}：带习惯 {a}；不带 {b}")
-    for h, text, follows in ((H_WORK, "下周三要交报告，还没开始写", lambda a: a["followups"] == []),
-                             (H_EVENING, "刚投了三份简历，等通知",
-                              lambda a: bool(a["followups"]) and all(x["when"] in ("今晚", "明天晚上") and x.get("habit") == "h6"
-                                                                     for x in a["followups"]))):
+    for h, text, follows in ((H_WORK, "下周三要交报告，还没开始写", lambda a: a["followups"] == []),):
         f = dict(now=now, history="", text=text, active="（没有）", buckets="、".join(when.BUCKETS))
         case("找跟进 " + h["line"], ask(v, followups.INFER_H.format(**f, habits=memory.block([HABITS[3], h])), 1024,
                                        followups.INFER_SCHEMA_H),

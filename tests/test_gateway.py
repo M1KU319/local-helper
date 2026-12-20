@@ -14,7 +14,7 @@ from conftest import VISION_MODEL, frame, note
 from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
-from local_helper import auth, erase, ingest
+from local_helper import auth, erase, gateway, ingest
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
@@ -204,6 +204,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "write",
                                  "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
+    assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_VERSION}   # 没有记着的事
     assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
                           "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
