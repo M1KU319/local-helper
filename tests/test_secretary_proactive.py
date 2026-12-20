@@ -234,7 +234,9 @@ def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int =
 def test_inferred_followup_is_silent_then_checked(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
-    lh.local.answers[INFERRED] = {"followups": [{"what": "报告交了没有", "when": "明天上午"}]}
+    # 到点不落在星期一（星期一的心跳会顺带发上周的数）
+    bucket = "后天上午" if (datetime.now().astimezone() + timedelta(days=1)).weekday() == 0 else "明天上午"
+    lh.local.answers[INFERRED] = {"followups": [{"what": "报告交了没有", "when": bucket}]}
     lh.cloud.answers.append(["加油。"])
     conv = uid()
     follow(c.send(conv, uid(), "下周三要交报告，还没开始写"))

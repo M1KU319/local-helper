@@ -26,27 +26,47 @@ WHAT = {"time": "没说几点的提醒", "morning": "只说了上午的提醒", 
 SCHEMA = schema(kind={"type": "string", "enum": ["none", *KINDS]}, at={"type": ["string", "null"]},
                 start={"type": ["integer", "null"]}, end={"type": ["integer", "null"]}, n={"type": ["integer", "null"]})
 ASK = ("- rule：这条做法是不是在定下面其中一样，是就写出来，不是就写 {\"kind\": \"none\"}，别的项写 null："
-       "time（没说几点的提醒定在几点，at 写 \"08:00\"）、morning / afternoon / evening（只说了上午 / 下午 / 晚上的提醒定在几点，"
-       "at 写 \"10:00\"）、hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22）、"
-       "daily（每天最多主动给他发几条，n 写条数）。\n")
+       "time（没说几点的提醒定在几点）、morning / afternoon / evening（只说了上午 / 下午 / 晚上的提醒定在几点），这四样 at 写他说的钟点"
+       "（「早上 8 点」写 \"08:00\"），他没说具体几点（「放在上午」「晚上再问」）就不是这四样；"
+       "hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22）、daily（每天最多主动给他发几条，n 写条数）。\n")
 NONE = {"kind": "none", "at": None, "start": None, "end": None, "n": None}
 _HM = re.compile(r"([0-9]{1,2}):([0-9]{2})")
+_NUM = re.compile(r"[0-9]{1,2}|[零一二两三四五六七八九十]+")
+_CN = "零一二三四五六七八九"
 
 
-def check(raw) -> dict | None:
-    """模型给的 rule → 程序用的；不是这几样、值不合理（上午定在 15 点、时段倒过来）：None（这条习惯只进提示词）。"""
+def _number(s: str) -> int:
+    if s.isdigit():
+        return int(s)
+    s = s.replace("两", "二")
+    if "十" not in s:
+        return _CN.index(s[-1])
+    a, _, b = s.partition("十")
+    return (_CN.index(a[-1]) if a else 1) * 10 + (_CN.index(b[0]) if b and b[0] in _CN else 0)
+
+
+def said_hours(line: str) -> set[int]:
+    """这句话里说到的钟点（「早上 8 点」「晚上十点」「8 到 22 点」）：每个数算上午、下午两种。"""
+    return {h for m in _NUM.finditer(line) for h in (_number(m[0]), _number(m[0]) + 12)}
+
+
+def check(raw, line: str) -> dict | None:
+    """模型给的 rule → 程序用的；不是这几样、值不合理（上午定在 15 点、时段倒过来）：None（这条习惯只进提示词）。
+    钟点还要是这条习惯里说到的：2026-12-20 真模型上把提示词例子里的钟点照抄过来（「跟进的事都放在上午问」认成上午 10:00；
+    改了提示词以后「只说下午的提醒都定在 4 点」又认成没说几点的定在 8:00），提示词挡不住，程序对一遍。"""
     if not isinstance(raw, dict) or raw.get("kind") not in KINDS:
         return None
-    kind = raw["kind"]
+    kind, said = raw["kind"], said_hours(line)
     if kind in CLOCKS:
         m = _HM.fullmatch(str(raw.get("at") or "").strip())
         lo, hi = RANGE[kind]
-        if not m or not lo <= int(m[1]) <= hi or int(m[2]) > 59:
+        if not m or not lo <= int(m[1]) <= hi or int(m[2]) > 59 or int(m[1]) not in said:
             return None
         return {"kind": kind, "at": f"{int(m[1]):02d}:{m[2]}"}
     if kind == "hours":
         a, b = raw.get("start"), raw.get("end")
-        return {"kind": kind, "start": a, "end": b} if isinstance(a, int) and isinstance(b, int) and 0 <= a < b <= 24 else None
+        return {"kind": kind, "start": a, "end": b} if (isinstance(a, int) and isinstance(b, int) and 0 <= a < b <= 24
+                                                        and a in said and b in said) else None
     n = raw.get("n")
     return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 20 else None
 

@@ -128,7 +128,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
-    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-2")
+    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-3")
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]
@@ -174,6 +174,10 @@ def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
     h = heads(env)
     assert (h["f1"]["status"], h["f1"]["replaced_by"], h["f2"]["status"]) == ("active", None, "removed")
     assert "- 住在伦敦 ^f1" in about.read_text() and "住在曼城" not in about.read_text()
+    # 模型把 same 和 replaces 都写成同一条（真模型上见过）：当成换掉，新说法不丢
+    say(lh, c, "我搬到利兹了", [fact("住在利兹", "住处和联系方式", ("利兹", "地点"), same="f1", replaces="f1")], conv)
+    h = heads(env)
+    assert (h["f1"]["status"], h["f1"]["replaced_by"], h["f3"]["line"]) == ("replaced", "f3", "住在利兹")
 
 
 # ───────────── 两个文件 ─────────────
@@ -331,7 +335,7 @@ def test_habit_basis_only_for_a_real_active_habit(lh, env):
         {k: r[k] for k in ("kind", "id")} for r in a["refs"]]
     assert ds[("time", a["reminder_id"])]["basis"] == "habit" and ds[("time", b["reminder_id"])]["basis"] == "self"
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred'")
-    assert rec["prompt"] == "inferred-2+habits1"
+    assert rec["prompt"] == "inferred-2+habits2"
     # 不用了的习惯：模型还说照它办的，也不算
     habits.write_text(habits.read_text().replace("- 面试之后都要问我感觉怎么样 ^h1\n", "") + "- 跟进都在上午\n")
     lh.local.answers[INFERRED] = {"followups": [{"what": "二面怎么样了", "when": "明天上午", "habit": "h1"}]}

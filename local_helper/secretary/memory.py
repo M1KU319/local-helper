@@ -328,7 +328,7 @@ FILL = """下面几句是一个人亲手写进自己的「{title}」文件里的
 VALUE_SCHEMA = {"type": "array", "items": schema(value={"type": "string"}, type={"type": "string", "enum": list(VALUE_TYPES)})}
 FILL_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": "string"}, values=VALUE_SCHEMA)})
 # 习惯：顺带认它是不是在定程序的那几样（rules.py）
-FILL_HABITS_VERSION = "fill-habits-1"
+FILL_HABITS_VERSION = "fill-habits-2"
 FILL_HABITS = FILL.replace("每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n",
                            "每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n" + rules.ASK.replace("{", "{{").replace("}", "}}")
                            ).replace('"id": "f12"', '"id": "h3"').replace('[{{"value": "王芳", "type": "人物"}}]}}]}}',
@@ -381,7 +381,7 @@ def fill(files: Files, conn: Connection, vision) -> int:
                 now = head(conn, kind, e["id"])          # 问模型这一会儿没变过才填（拿着锁，只有删除会动它）
                 vals = check_values(x.get("values"), e["line"])
                 if now and now["seq"] == e["seq"] and vals is not None:
-                    rule = rules.check(x.get("rule")) if kind == HABIT else None
+                    rule = rules.check(x.get("rule"), e["line"]) if kind == HABIT else None
                     recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
                     recs += replacing(active(conn, (HABIT,)), e["id"], rule, cause, t)
             append(files, conn, recs)
@@ -449,10 +449,11 @@ def find_facts(conn: Connection, q: str | None) -> list[dict]:
 
 # ───────────── 提示词里的习惯 ─────────────
 
-HABITS_VERSION = "habits1"
+HABITS_VERSION = "habits2"
 HABITS = "他定下的习惯（他要你以后都照着办的做法；编号：一句）：\n<<<\n{lines}\n>>>\n"
 HABIT_ITEM = "- habit：这一件是照上面哪条习惯办的，写它的编号；没照哪条写 null。\n"
-HABIT_ANSWER = "habit：你这个判断是照上面哪条习惯定的，写它的编号；没照哪条写 null。\n"
+# habits2：看清单时模型两次把「回答都简短一点」报成说不说的依据（2026-12-20 真模型上），说清只算管了判断的
+HABIT_ANSWER = "habit：你这个判断是照上面哪条习惯定的，写它的编号；没照哪条、习惯只管了你怎么说（称呼、长短、用什么话）写 null。\n"
 HABIT_PROP = {"type": ["string", "null"]}
 
 

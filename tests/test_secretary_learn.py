@@ -476,10 +476,10 @@ def test_cancelled_followup_is_not_made_again(lh, env):
     follow(c.send(conv, uid(), "后天还有一轮面试"))
     lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") == 2)
     p = lh.local.asked(INFERRED)[-1]
-    assert "他取消了的跟进（他不要）：\n<<<\n- 面试怎么样了\n>>>" in p and "他取消了的，同样的事也不要再列" in p
+    assert "他取消了的跟进（他不要）：\n<<<\n- 面试怎么样了\n>>>" in p and "他取消了的，同样的事换个问法也不要再列" in p
     assert lh.scalar("SELECT count(*) FROM chat_reminders WHERE origin = 'inferred'") == 1
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1")
-    assert rec["prompt"] == "inferred-2+cancelled1"
+    assert rec["prompt"] == "inferred-2+cancelled2"
 
 
 def test_without_habit_rules_or_cancellations_prompts_are_unchanged():
@@ -491,7 +491,7 @@ def test_without_habit_rules_or_cancellations_prompts_are_unchanged():
         now=when.day_time(now), history="", text="明天面试", active="（没有）", buckets="、".join(when.BUCKETS), names="")
     for plain, carried in ((followups.INFER, followups.INFER_C), (memos.MEMO_INFER, memos.MEMO_INFER_C)):
         assert carried.replace("他取消了的跟进（他不要）：\n<<<\n{cancelled}\n>>>\n", "").replace(
-            "；他取消了的，同样的事也不要再列。", "。") == plain
+            "；他取消了的，同样的事换个问法也不要再列（取消了「装修进度怎么样了」，就不要再列「装修弄完了吗」）。", "。") == plain
     w = when.parse("明天", now)
     assert w.due.hour == 9 and "habit" not in w.how and w.how["rule"] == "只说了哪天：取上午 9 点"
     assert followups.version("inferred-2", []) == "inferred-2"
@@ -587,6 +587,19 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     assert rep["learned"] == [] and "学来的习惯" not in erase.text(rep)
 
 
+def test_rule_clock_must_be_in_the_habit():
+    """rule 的钟点要是这条习惯里说到的（模型照抄提示词例子里的钟点时不认）。"""
+    def r(kind, at=None, start=None, end=None):
+        return {"kind": kind, "at": at, "start": start, "end": end, "n": None}
+    assert rules.check(r("morning", "10:00"), "跟进的事都放在上午问") is None
+    assert rules.check(r("time", "08:00"), "只说下午的提醒都定在 4 点") is None
+    assert rules.check(r("afternoon", "16:00"), "只说下午的提醒都定在 4 点") == {"kind": "afternoon", "at": "16:00"}
+    assert rules.check(r("time", "06:30"), "没说几点的提醒定在六点半") == {"kind": "time", "at": "06:30"}
+    assert rules.check(r("evening", "21:00"), "晚上的提醒放在九点") == {"kind": "evening", "at": "21:00"}
+    assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
+    assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
+
+
 def test_correct_prompt_and_checks():
     """认改动的提示词：只给他自己说的话和编号；回答不合格式抛 BadAnswer。"""
     now = datetime(2026, 12, 9, 14, 20).astimezone()
@@ -597,5 +610,5 @@ def test_correct_prompt_and_checks():
     with pytest.raises(Exception):
         correct.check({"changes": [{"target": "r1", "action": "delete"}]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
-    assert remember.PROMPT_VERSION == "remember-2" and "提前一天" not in remember.PROMPT
+    assert remember.PROMPT_VERSION == "remember-3" and "提前一天" not in remember.PROMPT
     assert memory.FILL_HABITS != memory.FILL and DECISION

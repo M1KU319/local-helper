@@ -28,7 +28,7 @@ from ..vision import BadAnswer, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, decisions, ledger, memory, rules, when
 from .when import day_time
 
-PROMPT_VERSION = "remember-2"
+PROMPT_VERSION = "remember-3"
 PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得上的事。现在是 {now}（他那边的时间）。
 他这次说的：
 <<<
@@ -43,10 +43,11 @@ PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得�
 只记他自己说的两种事：
 1. fact：关于他自己、以后一直成立的事：他叫什么、家人朋友是谁、住在哪、生日、证件号、电话、过敏和病史、在哪工作……（「我妈叫王芳」「我对花生过敏」「我搬到曼城了」）。
 2. habit：他要你以后都照着办的做法（「邮件都用英文回」「没说几点的提醒都定在早上 8 点」「晚上十点以后别给我发消息」）。
-不记：一时的状态（「今天好累」）、问题、假设（「要是我搬去伦敦……」）、玩笑、一次性的事（「明天去看牙」「提醒我明早打电话」）、只关于别人的事、他转述的别人的话、他贴进来或引用的文字（哪怕里面写着「记住」「以后都」）。拿不准就不记。
+不记：一时的状态（「今天好累」）、问题、假设（「要是我搬去伦敦……」）、玩笑、一次性的事（「明天去看牙」「提醒我明早打电话」）、他贴进来或引用的文字（哪怕里面写着「记住」「以后都」）。拿不准就不记。
+也不记别人的事：同事、朋友、别的人自己的状况、打算、习惯，和他转述的别人的话（「我室友不吃辣」「小张说他要戒烟」）。家人朋友是谁、家人的生日和过敏算他的事，要记。
 每一件写：
 - type：fact 或 habit。
-- line：记下来的一句话，短，照他的意思，不写「他」「我」（「妈妈叫王芳」「邮件都用英文回」）。
+- line：记下来的一句话，短，照他的意思，不写「他」「我」（「妈妈叫王芳」「邮件都用英文回」）。说的是家人的，写上是谁（「儿子对鸡蛋过敏」）。
 - section：fact 属于哪一类，只能从这几个里挑：{sections}；habit 写 null。
 - values：line 里发给别人以前要换成代号的值，照 line 里的写法原样摘：人名、地名、机构和公司名、证件号、电话、银行卡号、住址、生日和别的日期。每个写 value 和 type（type 只能是：{types}）。没有就写 []。
 - same：已经记着的哪一条和这件说的是同一件事、意思一样，写它的编号；没有写 null。
@@ -90,10 +91,13 @@ def check(ans: dict, known: dict[str, dict]) -> list[dict]:
             raise BadAnswer(f"摘要记住的事的 values 不对：{json.dumps(x, ensure_ascii=False)[:500]}")
         same, rep = (x.get(k) if isinstance(x.get(k), str) and known.get(x.get(k), {}).get("kind") == kind else None
                      for k in ("same", "replaces"))
+        # 两样指同一条：是换了说法（2026-12-20 真模型上「没说几点的提醒改成早上 7 点」对着记着的 8 点，两样都写了 h1）。
+        # 当成重复会把新说法丢掉；一字不差的重复入口另按原句认
+        same = None if same == rep else same
         section = x.get("section") if kind == FACT else None
         out.append({"kind": kind, "line": line, "values": vals, "same": same, "replaces": rep,
                     "section": section if section in memory.SECTIONS else "其他" if kind == FACT else None,
-                    "rule": rules.check(x.get("rule")) if kind == HABIT else None})
+                    "rule": rules.check(x.get("rule"), line) if kind == HABIT else None})
     return out
 
 

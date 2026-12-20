@@ -248,7 +248,7 @@ def test_memo_asked_and_heard_are_told_apart(lh, env):
     ds = by_point(rows(env))
     (r,), (h,) = ds["remind"], ds["heard"]
     assert (r["basis"], r["refs"], r["memo"]["at_s"]) == ("said", [{"kind": "voice.memo", "id": ext, "seq": seq, "at_s": 1.0}], 1.0)
-    assert (h["basis"], h["refs"][0]["at_s"], h["prompt"]) == ("self", 6.0, "memo-6")
+    assert (h["basis"], h["refs"][0]["at_s"], h["prompt"]) == ("self", 6.0, memos.PROMPT_VERSION)
     assert h["why"].startswith("你没说“提醒我”，是我从你 ") and h["why"].endswith("录的口述备忘里听出来的：你说了这个时候要做这件事")
     assert {d["basis"] for d in ds["time"]} == {"said"}
     (msg,) = proactive(env, "memo")
