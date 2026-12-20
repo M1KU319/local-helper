@@ -6,6 +6,7 @@
   evening    只说了晚上的（默认 20:00）
   hours      主动消息只在几点到几点说（默认 9–21 点，.env 的 LOCAL_HELPER_PROACTIVE_HOURS）
   daily      每天最多主动说几条（默认 3 条）
+  lead       截止的事提前多久提醒（默认：带钟点的提前 1 小时，只说了哪天的提前 1 天；when.py）
 
 一条习惯记下时（你说的、亲手写的、学来的都一样），本地模型填 values 的那一步顺带看它是不是在定其中一样（remember.py、
 memory.fill）：是，就把值结构化地记在这条习惯上（rule）。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
@@ -17,8 +18,9 @@ from __future__ import annotations
 import re
 
 from ..vision import schema
+from .when import span
 
-KINDS = ("time", "morning", "afternoon", "evening", "hours", "daily")
+KINDS = ("time", "morning", "afternoon", "evening", "hours", "daily", "lead")
 CLOCKS = ("time", "morning", "afternoon", "evening")
 RANGE = {"time": (0, 23), "morning": (5, 11), "afternoon": (12, 17), "evening": (17, 23)}   # 几点算得上这一种
 WHAT = {"time": "没说几点的提醒", "morning": "只说了上午的提醒", "afternoon": "只说了下午的提醒", "evening": "只说了晚上的提醒"}
@@ -28,7 +30,8 @@ SCHEMA = schema(kind={"type": "string", "enum": ["none", *KINDS]}, at={"type": [
 ASK = ("- rule：这条做法是不是在定下面其中一样，是就写出来，不是就写 {\"kind\": \"none\"}，别的项写 null："
        "time（没说几点的提醒定在几点）、morning / afternoon / evening（只说了上午 / 下午 / 晚上的提醒定在几点），这四样 at 写他说的钟点"
        "（「早上 8 点」写 \"08:00\"），他没说具体几点（「放在上午」「晚上再问」）就不是这四样；"
-       "hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22）、daily（每天最多主动给他发几条，n 写条数）。\n")
+       "hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22）、daily（每天最多主动给他发几条，n 写条数）、"
+       "lead（有截止的事提前多久提醒，n 写换成小时的数：「提前一天」写 24，「提前两小时」写 2）。\n")
 NONE = {"kind": "none", "at": None, "start": None, "end": None, "n": None}
 _HM = re.compile(r"([0-9]{1,2}):([0-9]{2})")
 _NUM = re.compile(r"[0-9]{1,2}|[零一二两三四五六七八九十]+")
@@ -45,9 +48,19 @@ def _number(s: str) -> int:
     return (_CN.index(a[-1]) if a else 1) * 10 + (_CN.index(b[0]) if b and b[0] in _CN else 0)
 
 
+def said_numbers(line: str) -> set[int]:
+    return {_number(m[0]) for m in _NUM.finditer(line)}
+
+
 def said_hours(line: str) -> set[int]:
     """这句话里说到的钟点（「早上 8 点」「晚上十点」「8 到 22 点」）：每个数算上午、下午两种。"""
-    return {h for m in _NUM.finditer(line) for h in (_number(m[0]), _number(m[0]) + 12)}
+    return {h for n in said_numbers(line) for h in (n, n + 12)}
+
+
+def said_leads(line: str) -> set[int]:
+    """这句话里说到的提前多久，换成小时：数 × 这句话里出现的单位（小时 1、天 24、周 168）。"""
+    units = [u for w, u in (("小时|钟头|个钟", 1), ("天|日", 24), ("周|星期|礼拜", 168)) if re.search(w, line)]
+    return {n * u for n in said_numbers(line) for u in units}
 
 
 def check(raw, line: str) -> dict | None:
@@ -68,6 +81,8 @@ def check(raw, line: str) -> dict | None:
         return {"kind": kind, "start": a, "end": b} if (isinstance(a, int) and isinstance(b, int) and 0 <= a < b <= 24
                                                         and a in said and b in said) else None
     n = raw.get("n")
+    if kind == "lead":                               # 提前多久也要是这句话里说到的（同上）
+        return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 24 * 31 and n in said_leads(line) else None
     return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 20 else None
 
 
@@ -78,6 +93,8 @@ def describe(rule: dict) -> str:
         return f"以后{WHAT[kind]}定在 {int(rule['at'][:2])}:{rule['at'][3:]}"
     if kind == "hours":
         return f"以后只在 {rule['start']}–{rule['end']} 点主动找你"
+    if kind == "lead":
+        return f"以后有截止的事提前 {span(rule['n'])}提醒你"
     return f"以后每天最多主动找你 {rule['n']} 次"
 
 
@@ -91,8 +108,10 @@ def of(habits: list[dict]) -> dict[str, dict]:
 
 
 def clocks(habits: list[dict]) -> dict[str, tuple[int, int, dict]]:
-    """when.parse 用的：种类 → （几点，几分，那条习惯）。"""
-    return {k: (int(e["rule"]["at"][:2]), int(e["rule"]["at"][3:]), e) for k, e in of(habits).items() if k in CLOCKS}
+    """when.parse 用的：种类 → （几点，几分，那条习惯）；lead 是（提前几小时，0，那条习惯）。"""
+    got = of(habits)
+    return {**{k: (int(e["rule"]["at"][:2]), int(e["rule"]["at"][3:]), e) for k, e in got.items() if k in CLOCKS},
+            **({"lead": (got["lead"]["rule"]["n"], 0, got["lead"])} if "lead" in got else {})}
 
 
 def window(habits: list[dict], default: tuple[int, int]) -> tuple[tuple[int, int], dict | None]:

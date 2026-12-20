@@ -28,7 +28,7 @@ from ..vision import BadAnswer, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, decisions, ledger, memory, rules, when
 from .when import day_time
 
-PROMPT_VERSION = "remember-3"
+PROMPT_VERSION = "remember-4"
 PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得上的事。现在是 {now}（他那边的时间）。
 他这次说的：
 <<<

@@ -43,9 +43,19 @@ class Env:
         return run_all(self.pool, self.ctx)
 
     def scalar(self, sql: str, *args):
+        """第一行的第一列；没有行：None（wait(lambda: scalar(...)) 等后台线程写出那一行时，写出来以前就是没有行）。"""
         with self.pool.connection() as conn:
             row = conn.execute(sql, args).fetchone()
-            return next(iter(row.values()))
+            return row and next(iter(row.values()))
+
+
+@pytest.fixture(autouse=True)
+def no_weekly(request, monkeypatch):
+    """每周的数只在星期一的心跳里发：别的测试拨的钟（或今天）落在星期一时，会多出一条主动消息、一次推送、一条留底。
+    只有标了 weekly 的测试照常发，别的都不发，今天星期几都一样。"""
+    if "weekly" not in request.keywords:
+        from local_helper.secretary import learn
+        monkeypatch.setattr(learn, "weekly", lambda app, now: False)
 
 
 @pytest.fixture()

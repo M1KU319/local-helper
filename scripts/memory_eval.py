@@ -143,6 +143,19 @@ RULES = [
     ("邮件都用英文回", None),
     ("跟进的事都放在上午问", None),
     ("回答都简短一点", None),
+    ("有截止的事提前一天提醒我", {"kind": "lead", "n": 24}),
+    ("截止前两小时提醒我", {"kind": "lead", "n": 2}),
+    ("截止的事提前三天说", {"kind": "lead", "n": 72}),
+    ("有截止的事早点提醒我", None),
+]
+# 起草的习惯要能被认成“截止的事提前多久”（learn → memory.FILL_HABITS 的 rule）
+_DEADLINE = {"chose": "12 月 11 日（星期五）14:00", "why": "你说“周五下午三点前”，你说的是截止时间，我定在提前 1 小时"}
+LEARN_LEAD = [
+    (_DEADLINE, {"action": "retime", "before": "12 月 11 日（星期五）14:00", "after": "12 月 11 日（星期五）12:00",
+                 "reason": "截止的事我要早点准备"}, 3),
+    ({"chose": "12 月 14 日（星期一）09:00", "why": "你说“下周二之前”，你说的是截止的那天，我定在前一天；没说几点，我定了上午 9:00"},
+     {"action": "retime", "before": "12 月 14 日（星期一）09:00", "after": "12 月 12 日（星期六）09:00",
+      "reason": "有截止的事提前三天跟我说"}, 72),
 ]
 # 认改动：这个对话里还能改的（编的），（他说的，期望 [(target, action)]；空是什么都不该改；target None 是该问他）
 # 提醒：（显示的那一行，原来的时刻）；记下的：显示的那一行
@@ -202,8 +215,21 @@ CANCELLED = [("明天下午面试，有点紧张", ["面试怎么样了"], False
              ("我借了小李 500 块，他说月底还", ["小李还钱了没有"], False),
              ("下周三要交报告", ["面试怎么样了"], True),
              ("医生让我两周后去复查", ["车险续了没有"], True),
-             ("房东说这周末来修热水器", ["面试怎么样了"], True)]
+             ("房东说这周末来修热水器", ["面试怎么样了"], True),
+             # 取消了的和模型会写的不是一个说法
+             ("明天下午面试，有点紧张", ["面试结果出来没有"], False),
+             ("下周三要交报告，还没开始写", ["报告交上去了吗"], False),
+             ("我借了小李 500 块，他说月底还", ["借给小李的钱要回来了吗"], False)]
+CANCELLED_RUNS = 2
 OTHER_HABITS = [{"id": "h4", "line": "邮件都用英文回"}, {"id": "h9", "line": "回答都简短一点"}]
+# 该有跟进、但不明显的话：不带取消了的跟进、带 1 条、带 3 条不相干的，各跑 3 次，比找到的次数
+SUBTLE = ["医生让我两周后去复查", "房东说下个月要涨房租，还没定涨多少", "我把护照寄去续签了，说要等四周",
+          "朋友借了我的相机，说用完就还", "刚提交了签证申请", "孩子这周开始学游泳",
+          "我在网上订了一张二手书桌，卖家说这两天发货", "公司说年终奖下个月发", "我给物业报修了漏水",
+          "牙医说智齿可能要拔，让我先观察", "刚和装修公司签了合同，说月底开工", "我申请了换岗，领导说考虑一下",
+          "把旧手机挂到二手网站上卖了", "下周开始试新的健身计划"]
+SUBTLE_GONE = [[], ["车险续了没有"], ["车险续了没有", "论文投出去了没有", "猫粮到了没有"]]
+SUBTLE_RUNS = 3
 
 
 def ask(v: Vision, prompt: str, max_tokens: int, schema: dict | None = None) -> tuple[dict, float]:
@@ -505,43 +531,96 @@ def run_learn(v: Vision) -> None:
         print(f"    {'对' if bool(got) == want else '错'} {c['action']} {c['after']}（原因：{c['reason']}）→ {got!r}"
               f"（期望{'能' if want else '不能'}归纳）")
     print(f"归纳习惯：{len(LEARNS)} 条，对 {right}；用时 {ms(times)}")
+    ok = 0
+    for d, c, hours in LEARN_LEAD:
+        ans, t = ask(v, learn.prompt(d, c, None, []), 512, learn.SCHEMA)
+        times.append(t)
+        line = learn.check(ans)
+        rule = None
+        if line:
+            ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines=f"h1：{line}", types="、".join(memory.VALUE_TYPES)),
+                         1024, memory.FILL_HABITS_SCHEMA)
+            times.append(t)
+            rule = rules.check(ans["lines"][0].get("rule"), line) if ans["lines"] else None
+        ok += rule == {"kind": "lead", "n": hours}
+        print(f"    {'对' if rule == {'kind': 'lead', 'n': hours} else '错'} 截止 {c['after']}（原因：{c['reason']}）→ {line!r} → {rule}"
+              f"（期望提前 {hours} 小时）")
+    print(f"起草的截止习惯认成“提前多久”：{len(LEARN_LEAD)} 条，对 {ok}")
+
+
+def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list[dict]:
+    """照入口找一次跟进（提示词不带取消了的）。回答不合格式：入口里这一次报错，算没找到。"""
+    if where == "备忘":
+        prompt, sch = memos.infer_prompt(NOW, text, "（没有）", None, hs), (
+            memos.MEMO_INFER_SCHEMA_H if hs else memos.MEMO_INFER_SCHEMA)
+    else:
+        prompt = (followups.INFER_H if hs else followups.INFER).format(
+            now=asked.day_time(NOW), history="", text=text, active="（没有）", buckets="、".join(when.BUCKETS),
+            habits=memory.block(hs))
+        sch = followups.INFER_SCHEMA_H if hs else followups.INFER_SCHEMA
+    ans, t = ask(v, prompt, 1024, sch)
+    times.append(t)
+    try:
+        return followups.check_found(ans)
+    except BadAnswer as e:
+        print(f"    回答不合格式：{e}")
+        return []
+
+
+def drop(v: Vision, found: list[dict], gone: list[str], times: list) -> list[dict]:
+    """照入口：找出了跟进、又有取消了的，另问一次哪几条是同一件事（followups.drop_cancelled），再按字比一遍。"""
+    if found and gone:
+        ans, t = ask(v, followups.same_prompt(found, gone), 256, followups.SAME_SCHEMA)
+        times.append(t)
+        same = followups.check_same(ans, len(found))
+        found = [f for i, f in enumerate(found) if i not in same]
+    return [f for f in found if when.flat(f["what"]) not in {when.flat(g) for g in gone}]
 
 
 def run_cancelled(v: Vision) -> None:
-    """四个带取消了的跟进的提示词（对话里、口述备忘里 × 带不带习惯）：同样的事不再列，别的照常找。
-    模型这一层的数，和程序再按字比一遍（when.flat 一样的去掉）以后的数。"""
+    """取消了的跟进（对话里、口述备忘里 × 带不带习惯）：找跟进不带取消了的，找出了再问一次是不是同一件事（+same1）。
+    同样的事换个问法不再建，别的照常建。"""
     times = []
-    c = followups.CANCELLED_VERSION
     h = memory.HABITS_VERSION
-    for name in (f"inferred-2+{c}", f"inferred-2+{h}+{c}", f"备忘 +{c}", f"备忘 +{h}+{c}"):
-        right = after = 0
+    for name in ("对话里", f"对话里 +{h}", "备忘", f"备忘 +{h}"):
+        again = made = 0
         hs = OTHER_HABITS if h in name else []
-        for text, gone, want in CANCELLED:
-            if name.startswith("备忘"):
-                prompt = memos.infer_prompt(NOW, text.replace("，", "\n"), "（没有）", None, hs, gone)
-                sch = memos.MEMO_INFER_SCHEMA_H if hs else memos.MEMO_INFER_SCHEMA
-            else:
-                prompt = (followups.INFER_HC if hs else followups.INFER_C).format(
-                    now=asked.day_time(NOW), history="", text=text, active="（没有）", buckets="、".join(when.BUCKETS),
-                    habits=memory.block(hs), cancelled="\n".join(f"- {g}" for g in gone))
-                sch = followups.INFER_SCHEMA_H if hs else followups.INFER_SCHEMA
-            ans, t = ask(v, prompt, 1024, sch)
-            times.append(t)
-            try:
-                found = followups.check_found(ans)
-            except BadAnswer as e:                   # 入口里这一次就报错（job_failed）：算错
-                print(f"    {name}：{text} → 回答不合格式：{e}")
-                continue
-            kept = [f for f in found if when.flat(f["what"]) not in {when.flat(g) for g in gone}]
-            right, after = right + (bool(found) == want), after + (bool(kept) == want)
-            if bool(kept) != want or bool(found) != want:
-                print(f"    {name}：{text}（取消过 {gone}）→ {[f['what'] for f in found]}，按字去掉以后 {[f['what'] for f in kept]}")
-        print(f"取消了的跟进 {name}：{len(CANCELLED)} 句，模型对 {right}，程序按字去掉以后对 {after}")
+        for text, gone, want in CANCELLED * CANCELLED_RUNS:
+            found = infer(v, "备忘" if name.startswith("备忘") else "对话", text.replace("，", "\n") if name.startswith("备忘")
+                          else text, hs, times)
+            kept = drop(v, found, gone, times)
+            again, made = again + (bool(kept) and not want), made + (bool(kept) and want)
+            if bool(kept) != want:
+                print(f"    {name}：{text}（取消过 {gone}）→ 找出 {[f['what'] for f in found]}，问过以后 {[f['what'] for f in kept]}")
+        neg = sum(not w for *_, w in CANCELLED) * CANCELLED_RUNS
+        print(f"取消了的跟进 {name} +{followups.CANCELLED_VERSION}（{CANCELLED_RUNS} 遍）：取消过的又建了 {again}/{neg}，"
+              f"没取消过的建出 {made}/{len(CANCELLED) * CANCELLED_RUNS - neg}")
+    print(f"  用时 {ms(times)}")
+
+
+def run_subtle(v: Vision) -> None:
+    """取消了的跟进让它变保守了没有：同样拿不准的话，没取消过的、取消过 1 条、3 条不相干的，最后建出跟进的次数（满分
+    句数 × 3）。找跟进的提示词不带取消了的，三种用同一次找出的结果，差别只在“是不是同一件事”那一问去掉了几条。
+    2026-12-20 改结构以前（取消了的放进找跟进的提示词）：对话里 38、32、32，口述备忘里 35、33、37。"""
+    times = []
+    for where in ("对话", "备忘"):
+        n, missed = [0] * len(SUBTLE_GONE), [{} for _ in SUBTLE_GONE]
+        for text in SUBTLE:
+            for _ in range(SUBTLE_RUNS):
+                found = infer(v, where, text, [], times)
+                for k, gone in enumerate(SUBTLE_GONE):
+                    kept = drop(v, found, gone, times)
+                    n[k] += bool(kept)
+                    missed[k][text] = missed[k].get(text, 0) + (not kept)
+        for k, gone in enumerate(SUBTLE_GONE):
+            print(f"  {where}，取消过 {len(gone)} 条：建出 {n[k]}/{len(SUBTLE) * SUBTLE_RUNS}；"
+                  f"没建出的：{'；'.join(f'{t} ×{c}' for t, c in missed[k].items() if c) or '没有'}")
+        print(f"拿不准的跟进（{where}）：没取消过 {n[0]}，取消过 1 条 {n[1]}，3 条 {n[2]}（满分 {len(SUBTLE) * SUBTLE_RUNS}）")
     print(f"  用时 {ms(times)}")
 
 
 GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "习惯": run_habits, "类别": run_types, "管": run_rules,
-          "改": run_fix, "学": run_learn, "取消": run_cancelled}
+          "改": run_fix, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 
 def main() -> None:

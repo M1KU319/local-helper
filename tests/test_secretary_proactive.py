@@ -81,6 +81,19 @@ def nk(s: str) -> str:
     ("今天下午四点", "2026-12-09 22:10", None),                     # 说了今天又过了：没说清
     ("下周", "2026-12-09 14:20", None),                            # 超过一天的一段：没说清
     ("月底", "2026-12-09 14:20", None),                            # 认不出
+    # 截止：带钟点的提前 1 小时，不到 2 小时的取正中间；只说了哪天的定在前一天上午 9 点
+    ("周五下午三点前", "2026-12-09 14:20", "2026-12-11 14:00"),
+    ("今晚十点前", "2026-12-09 14:20", "2026-12-09 21:00"),
+    ("今天下午四点前", "2026-12-09 14:20", "2026-12-09 15:10"),
+    ("8 点以前", "2026-12-09 14:20", "2026-12-09 19:00"),
+    ("周五前", "2026-12-09 14:20", "2026-12-10 09:00"),
+    ("月底前", "2026-12-09 14:20", "2026-12-30 09:00"),
+    ("下周三之前", "2026-12-09 14:20", "2026-12-15 09:00"),
+    ("12 月 20 日以前", "2026-12-09 14:20", "2026-12-19 09:00"),
+    ("明天之前", "2026-12-09 14:20", None),                        # 前一天是今天，9 点已经过了
+    ("今晚十点前", "2026-12-09 23:10", None),                      # 截止已经过了
+    ("三天前", "2026-12-09 14:20", None),                          # 不是截止：过去
+    ("开会前", "2026-12-09 14:20", None),                          # 不是截止：相对一件事
 ])
 @pytest.mark.parametrize("tz", ["Europe/London", "Asia/Shanghai", "America/New_York"])
 def test_time_phrases(said, now, want, tz):
@@ -90,6 +103,25 @@ def test_time_phrases(said, now, want, tz):
         assert w.due is None and w.how["why"]
     else:
         assert w.due == datetime.fromisoformat(want).replace(tzinfo=z) and w.how["parser"].startswith("jionlp")
+
+
+def test_deadline_rules_and_the_lead_habit():
+    """截止的 how.rule 写清怎么定的；有 lead 习惯（截止的事提前多久）照它：带钟点的减它（减完过了取正中间），
+    只说了哪天的提前的天数向上取整、至少 1 天，钟点照 time 习惯。"""
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    lead = {"id": "h7", "line": "截止的事提前两小时提醒我"}
+    assert when.parse("周五下午三点前", now).how["rule"] == "说的是截止时间：提前 1 小时"
+    assert when.parse("周五前", now).how["rule"] == "说的是截止的那天：定在前一天；只说了哪天：取上午 9 点"
+    w = when.parse("周五下午三点前", now, {"lead": (2, 0, lead)})
+    assert w.due == datetime(2026, 12, 11, 13, 0, tzinfo=SHANGHAI) and w.how["lead_habit"]["id"] == "h7"
+    w = when.parse("今天下午四点前", now, {"lead": (2, 0, lead)})
+    assert w.due == datetime(2026, 12, 9, 15, 10, tzinfo=SHANGHAI) and "lead_habit" not in w.how
+    days = {"id": "h8", "line": "截止的事提前两天提醒"}
+    eight = {"id": "h1", "line": "没说几点的提醒都定在早上 8 点"}
+    w = when.parse("下周三之前", now, {"lead": (48, 0, days), "time": (8, 0, eight)})
+    assert w.due == datetime(2026, 12, 14, 8, 0, tzinfo=SHANGHAI) and (w.how["lead_habit"]["id"], w.how["habit"]["id"]) == (
+        "h8", "h1")
+    assert when.parse("下周三之前", now, {"lead": (3, 0, lead)}).due == datetime(2026, 12, 15, 9, 0, tzinfo=SHANGHAI)
 
 
 def test_time_period_and_buckets():
@@ -234,9 +266,7 @@ def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int =
 def test_inferred_followup_is_silent_then_checked(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
-    # 到点不落在星期一（星期一的心跳会顺带发上周的数）
-    bucket = "后天上午" if (datetime.now().astimezone() + timedelta(days=1)).weekday() == 0 else "明天上午"
-    lh.local.answers[INFERRED] = {"followups": [{"what": "报告交了没有", "when": bucket}]}
+    lh.local.answers[INFERRED] = {"followups": [{"what": "报告交了没有", "when": "明天上午"}]}
     lh.cloud.answers.append(["加油。"])
     conv = uid()
     follow(c.send(conv, uid(), "下周三要交报告，还没开始写"))

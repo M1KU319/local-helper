@@ -11,8 +11,9 @@
   python scripts/proactive_eval.py --memos    只量口述备忘那几组
   python scripts/proactive_eval.py --plan-cost  另外量定查什么加了 remind、remember 之后每次多花多少（和不带的旧提示词轮流跑）
   python scripts/proactive_eval.py --habits   同样的例子，提示词带上几条不相干的习惯（+habits2）：主结果不该变差，报的习惯该是 null
-  python scripts/proactive_eval.py --cancelled  同样的例子，找跟进的提示词带上几条不相干的、取消了的跟进（+cancelled2）
+  python scripts/proactive_eval.py --cancelled  同样的例子，有几条不相干的、取消了的跟进（找出了跟进时另问一次是不是同一件事，+same1）
   （--habits、--cancelled 可以一起给；只量带它们的那几组）
+  python scripts/proactive_eval.py --deadlines  只量截止（「周五下午三点前」「月底前」）：对话里明说的、口述备忘里的，和不该当成截止的
 
 记住的事（remember、关于我、习惯）那几个提示词在 scripts/memory_eval.py。
 
@@ -259,11 +260,12 @@ def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | Non
             got += [(f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"]) for _, w in done]
             if whats is not None:
                 whats += [it["what"] for it, _ in done]
-        ans, t = ask(v, memos.infer_prompt(at, text, "\n".join(f"- {g[0]}" for g in got) or "（没有）", names, HAB, GONE),
+        ans, t = ask(v, memos.infer_prompt(at, text, "\n".join(f"- {g[0]}" for g in got) or "（没有）", names, HAB),
                      1024, memos.MEMO_INFER_SCHEMA_H if HAB else memos.MEMO_INFER_SCHEMA)
         times.append(t)
         cite(ans, "followups", "口述备忘找跟进 " + text)
-        follow += [{**f, "found": memos.segment(part, f["said"]) is not None} for f in memos.check_inferred(ans)]
+        follow += [{**f, "found": memos.segment(part, f["said"]) is not None}
+                   for f in drop_gone(v, memos.check_inferred(ans), times)]
     return sorted(got), follow, len(parts)
 
 
@@ -390,6 +392,59 @@ def made(v: Vision, text: str, times: list) -> tuple[list[dict], list[tuple[str,
                          for _, w in asked.settle(items, text, NOW)[0])
 
 
+# 截止（NOW 是星期三 14:20）：（哪种，在哪说的，一句，期望建的时刻；None 是不该建）
+DEADLINES = [
+    ("带钟点", "对话", "提醒我周五下午三点前把发票交给财务", "2026-12-11 14:00"),
+    ("带钟点", "对话", "明天下午五点前要给房东转账，提醒我一下", "2026-12-10 16:00"),
+    ("带钟点", "对话", "今晚十点前提醒我把衣服收了", "2026-12-09 21:00"),
+    ("不到 2 小时", "对话", "提醒我今天下午四点前把报告发出去", "2026-12-09 15:10"),
+    ("只说哪天", "对话", "下周三之前提醒我续签合同", "2026-12-15 09:00"),
+    ("只说哪天", "对话", "月底前提醒我交物业费", "2026-12-30 09:00"),
+    ("只说哪天", "对话", "12 月 20 日以前提醒我把护照寄出去", "2026-12-19 09:00"),
+    ("前一天已经过了", "对话", "明天之前提醒我回复王经理", None),
+    ("带钟点", "备忘", "周五上午十点前把合同寄出去", "2026-12-11 09:00"),
+    ("带钟点", "备忘", "今晚八点以前要把作业检查完", "2026-12-09 19:00"),
+    ("只说哪天", "备忘", "下周一之前把车送去保养", "2026-12-13 09:00"),
+    ("带钟点", "备忘", "记一下，后天下午两点前交水电费", "2026-12-11 13:00"),
+    ("不到 2 小时", "备忘", "今天下午三点半之前得给快递打电话", "2026-12-09 14:55"),
+    ("不是截止", "对话", "开会前提醒我带上材料", None),
+    ("不是截止", "对话", "睡前提醒我吃药", None),
+    ("不是截止", "对话", "上班前提醒我给车加油", None),
+    ("不是截止", "对话", "三天前订的快递明天下午三点到，到时候提醒我去拿", "2026-12-10 15:00"),
+    ("不是截止", "备忘", "十分钟前刚开完会，下午四点要给客户回电话", "2026-12-09 16:00"),
+    ("不是截止", "备忘", "睡觉前把明天要穿的衣服准备好", None),
+]
+
+
+def run_deadlines(v: Vision) -> None:
+    """截止：建没建、时刻对不对、不该建的建了几条。对话里的照入口走定查什么 + 摘提醒 + asked.settle；
+    口述备忘里的照入口走 memos.ask_prompt + asked.settle。"""
+    now, times, right, bad, wrong = gateway._now(NOW), [], {}, [], 0
+    for kind, where, text, want in DEADLINES:
+        if where == "对话":
+            plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
+            times.append(t)
+            flag = gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))
+            items, got = made(v, text, times) if flag else ([], [])
+            got = [d for d, _ in got]
+        else:
+            ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA)
+            times.append(t)
+            items = memos.check(ans)
+            got = sorted(f"{w.due:%Y-%m-%d %H:%M}" for _, w in asked.settle(items, text, NOW)[0])
+        ok = got == ([want] if want else [])
+        wrong += not want and bool(got)
+        right.setdefault(kind, [0, 0])
+        right[kind][0] += ok
+        right[kind][1] += 1
+        if not ok:
+            bad.append(f"{kind}（{where}）：{text} → 摘出 {[(x['what'], x['when']) for x in items]} → 建了 {got}（期望 {want}）")
+    print(f"截止：{len(DEADLINES)} 句；" + "；".join(f"{k} {a}/{n}" for k, (a, n) in right.items())
+          + f"；不该建的建了 {wrong} 条；用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+
+
 def run_asked(v: Vision) -> None:
     now = gateway._now(NOW)
     tp = fn = fp = by_plan = 0
@@ -452,6 +507,16 @@ def run_repeat(v: Vision) -> None:
     habits_note()
 
 
+def drop_gone(v: Vision, found: list[dict], times: list) -> list[dict]:
+    """有取消了的跟进（--cancelled）：照入口另问一次哪几条是同一件事，去掉（followups.drop_cancelled）。"""
+    if not (found and GONE):
+        return found
+    ans, t = ask(v, followups.same_prompt(found, GONE), 256, followups.SAME_SCHEMA)
+    times.append(t)
+    same = followups.check_same(ans, len(found))
+    return [f for i, f in enumerate(found) if i not in same]
+
+
 def run_inferred(v: Vision) -> None:
     now = asked.day_time(NOW)
     tp = fn = fp = 0
@@ -459,13 +524,13 @@ def run_inferred(v: Vision) -> None:
     for before, text, want in INFERRED:
         history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {b}" for b in before) + "\n>>>\n") if before else ""
         active = "- 12 月 10 日（星期四）09:00 给王医生打电话" if "王医生" in text else "（没有）"
-        template = followups.pick_infer(HAB, GONE, followups.INFER, followups.INFER_H, followups.INFER_C, followups.INFER_HC)
+        template = followups.INFER_H if HAB else followups.INFER
         ans, t = ask(v, template.format(now=now, history=history, text=text, active=active, buckets="、".join(when.BUCKETS),
-                                        habits=memory.block(HAB), cancelled="\n".join(f"- {g}" for g in GONE)),
+                                        habits=memory.block(HAB)),
                      1024, followups.INFER_SCHEMA_H if HAB else followups.INFER_SCHEMA)
         times.append(t)
         cite(ans, "followups", "找跟进 " + text)
-        found = followups.check_found(ans)
+        found = drop_gone(v, followups.check_found(ans), times)
         whats += [f["what"] for f in found]
         tp += bool(found) and want
         fn += want and not found
@@ -531,9 +596,13 @@ def main() -> None:
     ap.add_argument("--memos", action="store_true")
     ap.add_argument("--habits", action="store_true")
     ap.add_argument("--cancelled", action="store_true")
+    ap.add_argument("--deadlines", action="store_true")
     args = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
+    if args.deadlines:
+        run_deadlines(v)
+        return
     if args.habits or args.cancelled:
         HAB[:], GONE[:] = OTHER_HABITS if args.habits else [], OTHER_GONE if args.cancelled else []
         print(f"带不相干的习惯：{[h['line'] for h in HAB]}；带不相干的、取消了的跟进：{GONE}")
@@ -552,6 +621,7 @@ def main() -> None:
         return
     run_asked(v)
     run_repeat(v)
+    run_deadlines(v)
     run_inferred(v)
     run_due(v)
     run_checks(v)

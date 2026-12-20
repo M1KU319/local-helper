@@ -128,7 +128,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
-    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-3")
+    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-4")
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]

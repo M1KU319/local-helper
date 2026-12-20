@@ -43,6 +43,7 @@ ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提�
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
+SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 
 
 def fill_none(prompt: str) -> dict:
@@ -63,6 +64,7 @@ class FakeLocal:
         self.remind, self.remember, self.correct, self.down, self.prompts = False, False, False, False, []
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
+                        SAME: {"same": []},
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}

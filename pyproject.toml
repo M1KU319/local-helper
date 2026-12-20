@@ -42,3 +42,4 @@ local_helper = ["sql/*.sql", "rules/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["weekly: 测每周的数（心跳照常发每周的数）"]

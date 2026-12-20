@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 from test_gateway import ask as gw_ask, chat, fakes
-from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, Lh, uid
+from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, SAME, Lh, uid
 from test_secretary_memory import explain, fact, found, habit, heads, say
-from test_secretary_proactive import inferred, proactive
+from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
 from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, ledger,
@@ -381,6 +381,29 @@ def test_habits_govern_the_default_clock(lh, env):
     assert datetime.fromtimestamp(head(env, rid3)["due_ms"] / 1000).astimezone().strftime("%H:%M") == "06:30"
 
 
+def test_deadline_reminders_and_the_lead_habit(lh, env):
+    """说的是截止（明天下午五点前）：提前 1 小时，时间那条决定依据 self、写明是截止；有“截止的事提前两小时”的习惯（填值时认出
+    rule lead）：提前 2 小时，依据 habit、指到它。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "明天下午五点前把发票交了", "交发票", "明天下午五点前")
+    due = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone()
+    assert (due.date() - datetime.now().astimezone().date()).days == 1 and due.strftime("%H:%M") == "16:00"
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert (t["basis"], t["why"]) == ("self", "你说“明天下午五点前”，你说的是截止时间，我定在提前 1 小时")
+    Path(lh.settings.habits).write_text("- 截止的事提前两小时提醒我\n")
+    lh.local.answers[FILL] = fill_rules({"截止的事提前两小时提醒我": {"kind": "lead", "at": None, "start": None, "end": None,
+                                                                 "n": 2}})
+    rid2 = remind(lh, c, conv, "明天下午五点前给王医生回电话", "给王医生回电话", "明天下午五点前")
+    assert heads(env)["h1"]["rule"] == {"kind": "lead", "n": 2}
+    due = datetime.fromtimestamp(head(env, rid2)["due_ms"] / 1000).astimezone()
+    assert due.strftime("%H:%M") == "15:00"
+    (t,) = [d for d in c.decisions(reminder_id=rid2)["decisions"] if d["point"] == "time"]
+    assert t["basis"] == "habit" and {"kind": "chat.habit", "id": "h1"} in [{k: r[k] for k in ("kind", "id")} for r in t["refs"]]
+    assert "说的是截止，按你的习惯「截止的事提前两小时提醒我」提前 2 小时" in t["why"]
+    assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == ["以后有截止的事提前 2 小时提醒你"]
+
+
 def test_habits_govern_the_window_and_the_daily_count(lh, env):
     """主动消息的时段、每天几条：有习惯照习惯（压住的决定依据 habit、指到它），没有照默认（依据 self）。"""
     c = lh.client()
@@ -422,6 +445,7 @@ def test_habits_govern_the_window_and_the_daily_count(lh, env):
 
 # ───────────── D：每周的数 ─────────────
 
+@pytest.mark.weekly
 def test_weekly_number(lh, env):
     """星期一：上周它自己定了几处（分开数）、你改了几处，发在“秘书”对话里；只发一次；都是 0 不发。
     “它替你定的”那一页最上面是这一周到现在的两个数。"""
@@ -460,7 +484,8 @@ def test_weekly_number(lh, env):
 # ───────────── E：取消了的跟进不再建 ─────────────
 
 def test_cancelled_followup_is_not_made_again(lh, env):
-    """找跟进时给模型看你最近取消了的（标“他取消了”）；它又找出同样的：程序不建。没有取消过的：提示词和以前一字不差。"""
+    """找跟进的提示词不带取消了的（有没有取消过都一字不差）；找出了跟进、又有取消了的：另问一次哪几条是同一件事，是的不建，
+    不是的照建；一字不差的程序直接不建。"""
     c = lh.client()
     conv = uid()
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
@@ -471,27 +496,42 @@ def test_cancelled_followup_is_not_made_again(lh, env):
     assert "他取消了" not in first and first == followups.INFER.format(
         now=first.split("现在是 ", 1)[1].split("（他那边的时间）", 1)[0], history="", text="明天面试", active="（没有）",
         buckets="、".join(when.BUCKETS))
+    assert lh.local.asked(SAME) == []                          # 还没有取消过的：不问
     c.reminder(rid, status="cancelled")
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试结果出来了吗", "when": "后天上午"},
+                                                {"what": "体检报告拿到没有", "when": "三天后"}]}
+    lh.local.answers[SAME] = {"same": ["n1"]}
     lh.cloud.answers.append(["好。"])
-    follow(c.send(conv, uid(), "后天还有一轮面试"))
+    follow(c.send(conv, uid(), "后天还有一轮面试，下午去体检"))
     lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") == 2)
     p = lh.local.asked(INFERRED)[-1]
-    assert "他取消了的跟进（他不要）：\n<<<\n- 面试怎么样了\n>>>" in p and "他取消了的，同样的事换个问法也不要再列" in p
-    assert lh.scalar("SELECT count(*) FROM chat_reminders WHERE origin = 'inferred'") == 1
+    assert p == followups.INFER.format(                       # 有取消过的，找跟进的提示词也一字不差
+        now=p.split("现在是 ", 1)[1].split("（他那边的时间）", 1)[0], history="这个对话里他前面说过的：\n<<<\n- 明天面试\n>>>\n",
+        text="后天还有一轮面试，下午去体检", active="（没有）", buckets="、".join(when.BUCKETS))
+    s = lh.local.asked(SAME)[-1]
+    assert "<<<\n- 面试怎么样了\n>>>" in s and "n1：面试结果出来了吗\nn2：体检报告拿到没有" in s
+    assert [r["text"] for r in reminders(env) if r["origin"] == "inferred" and r["status"] == "active"] == ["体检报告拿到没有"]
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1")
-    assert rec["prompt"] == "inferred-2+cancelled2"
+    assert rec["prompt"] == "inferred-2+same1" and rec["same"]["dropped"] == ["面试结果出来了吗"]
+    assert [f["what"] for f in rec["found"]] == ["面试结果出来了吗", "体检报告拿到没有"]
+    # 一字不差的：程序不建（模型说不是同一件事也一样）
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.local.answers[SAME] = {"same": []}
+    lh.cloud.answers.append(["好。"])
+    follow(c.send(conv, uid(), "下周还有一轮面试"))
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") == 3)
+    assert lh.scalar("SELECT count(*) FROM chat_reminders WHERE origin = 'inferred' AND status = 'active'") == 1
 
 
 def test_without_habit_rules_or_cancellations_prompts_are_unchanged():
     """没有习惯、没有取消过的：找跟进、口述备忘找跟进用原来的提示词；没说几点照旧 9 点；填关于你的值用原来的。"""
-    assert followups.pick_infer([], [], *"abcd") == "a" and followups.pick_infer([{}], [], *"abcd") == "b"
-    assert followups.pick_infer([], ["x"], *"abcd") == "c" and followups.pick_infer([{}], ["x"], *"abcd") == "d"
     now = datetime(2026, 12, 9, 14, 20).astimezone()
     assert memos.infer_prompt(now, "明天面试", "（没有）", None) == memos.MEMO_INFER.format(
         now=when.day_time(now), history="", text="明天面试", active="（没有）", buckets="、".join(when.BUCKETS), names="")
-    for plain, carried in ((followups.INFER, followups.INFER_C), (memos.MEMO_INFER, memos.MEMO_INFER_C)):
-        assert carried.replace("他取消了的跟进（他不要）：\n<<<\n{cancelled}\n>>>\n", "").replace(
-            "；他取消了的，同样的事换个问法也不要再列（取消了「装修进度怎么样了」，就不要再列「装修弄完了吗」）。", "。") == plain
+    assert "取消" not in followups.INFER + followups.INFER_H + memos.MEMO_INFER + memos.MEMO_INFER_H
+    assert followups.check_same({"same": ["n2"]}, 2) == {1}
+    with pytest.raises(Exception):
+        followups.check_same({"same": ["n3"]}, 2)
     w = when.parse("明天", now)
     assert w.due.hour == 9 and "habit" not in w.how and w.how["rule"] == "只说了哪天：取上午 9 点"
     assert followups.version("inferred-2", []) == "inferred-2"
@@ -598,6 +638,11 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check(r("evening", "21:00"), "晚上的提醒放在九点") == {"kind": "evening", "at": "21:00"}
     assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
     assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
+    lead = {"kind": "lead", "at": None, "start": None, "end": None}
+    assert rules.check({**lead, "n": 24}, "有截止的事提前一天提醒我") == {"kind": "lead", "n": 24}
+    assert rules.check({**lead, "n": 2}, "截止前两小时提醒我") == {"kind": "lead", "n": 2}
+    assert rules.check({**lead, "n": 48}, "截止前两小时提醒我") is None
+    assert rules.check({**lead, "n": 24}, "截止的事早点提醒") is None
 
 
 def test_correct_prompt_and_checks():
@@ -610,5 +655,5 @@ def test_correct_prompt_and_checks():
     with pytest.raises(Exception):
         correct.check({"changes": [{"target": "r1", "action": "delete"}]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
-    assert remember.PROMPT_VERSION == "remember-3" and "提前一天" not in remember.PROMPT
+    assert remember.PROMPT_VERSION == "remember-4"
     assert memory.FILL_HABITS != memory.FILL and DECISION

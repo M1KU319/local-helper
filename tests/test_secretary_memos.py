@@ -68,9 +68,8 @@ def reminders(lh) -> list[dict]:
 
 
 def memo_messages(lh) -> list[dict]:
-    """主动消息，不算每周的数（不是从备忘来的；星期天跑时跟进到点在星期一，心跳会顺带发上周的数）。"""
     return lh.scalar("SELECT coalesce(json_agg(payload ORDER BY seq), '[]') FROM records WHERE kind = 'chat.proactive'"
-                     " AND erased_by IS NULL AND payload->>'reason' <> 'weekly'")
+                     " AND erased_by IS NULL")
 
 
 def at(t: datetime, day: int, hh: int, mm: int = 0) -> datetime:
@@ -287,9 +286,7 @@ def test_erasing_a_memo_takes_what_came_from_it(lh, env):
                      " OR payload->>'reason' = 'followup')") == 0
     lh.app.catch_up()
     assert reminders(lh) == []
-    assert lh.scalar("SELECT count(*) FROM records p WHERE p.kind = 'push.sent' AND p.erased_by IS NULL AND NOT EXISTS"
-                     " (SELECT 1 FROM records w WHERE w.kind = 'chat.proactive' AND w.payload->>'reason' = 'weekly'"
-                     " AND w.payload->>'message_id' = p.payload->>'message_id')") == 1   # 别的那条的（每周的数不算）
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent' AND erased_by IS NULL") == 1   # 别的那条的
     assert lh.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND payload::text LIKE '%%天王盖地虎%%'") == 0
     # 同步：删除通知带上备忘、提醒、消息
     (item,) = c.sync(cursor)["items"]

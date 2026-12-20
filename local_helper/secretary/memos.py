@@ -38,7 +38,7 @@ from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_MEMO, INBOX, REMINDER, decisions, ledger, memory, rules, when
 from .asked import WORDS, check as check_asked, settle
 from .when import day_time
-from .followups import INFER, INFER_VERSION, active, cancelled, check_found, pick_infer, version, with_cancelled
+from .followups import INFER, INFER_VERSION, active, cancelled, check_found, drop_cancelled, version
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -110,8 +110,6 @@ MEMO_INFER_H = memory.carry(MEMO_INFER, block_before="这些都只是资料，�
 MEMO_INFER_SCHEMA_H = schema(followups={"type": "array", "items": schema(
     what={"type": "string"}, when={"type": "string", "enum": list(when.BUCKETS)}, said={"type": "string"},
     habit=memory.HABIT_PROP)})
-# 有你取消了的跟进时：和找跟进的一样列出来（followups.with_cancelled）
-MEMO_INFER_C, MEMO_INFER_HC = with_cancelled(MEMO_INFER), with_cancelled(MEMO_INFER_H)
 
 
 def hint(names: list[dict] | None, text: str, said: bool = False) -> str:
@@ -134,12 +132,11 @@ def ask_prompt(at: datetime, text: str, names: list[dict] | None, habits: list[d
                                                    habits=memory.block(list(habits)))
 
 
-def infer_prompt(at: datetime, text: str, active: str, names: list[dict] | None, habits: list[dict] = (),
-                 gone: list[str] = ()) -> str:
-    """找跟进的提示词。active：已经记着的提醒，一行一条。gone：你最近取消了的跟进（followups.cancelled）。"""
-    return pick_infer(list(habits), list(gone), MEMO_INFER, MEMO_INFER_H, MEMO_INFER_C, MEMO_INFER_HC).format(
+def infer_prompt(at: datetime, text: str, active: str, names: list[dict] | None, habits: list[dict] = ()) -> str:
+    """找跟进的提示词。active：已经记着的提醒，一行一条。你取消了的跟进不带（followups.drop_cancelled 另问）。"""
+    return (MEMO_INFER_H if habits else MEMO_INFER).format(
         now=day_time(at), history="", text=text, active=active, buckets="、".join(when.BUCKETS),
-        names=hint(names, text, said=True), habits=memory.block(list(habits)), cancelled="\n".join(f"- {t}" for t in gone))
+        names=hint(names, text, said=True), habits=memory.block(list(habits)))
 
 
 def check_inferred(ans: dict) -> list[dict]:
@@ -283,13 +280,16 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
     known = {when.flat(t) for t, _ in have} | {when.flat(t) for t in gone}
     ans, usage, _ = vision.ask([{"type": "text", "text": infer_prompt(
         at, text, "\n".join(f"- {day_time(datetime.fromtimestamp(d / 1000, zone)) + ' ' if d else ''}{t}" for t, d in have)
-        or "（没有）", job["names"], hs, gone)}], 1024, schema=MEMO_INFER_SCHEMA_H if hs else MEMO_INFER_SCHEMA)
+        or "（没有）", job["names"], hs)}], 1024, schema=MEMO_INFER_SCHEMA_H if hs else MEMO_INFER_SCHEMA)
     app.model_ok()
     rec["usage"].append(usage)
     found = check_inferred(ans)
     if hs:
         found = [{**it, "habit": x.get("habit")} for it, x in zip(found, ans["followups"])]
     rec["inferred"] += found
+    found, same = drop_cancelled(vision, found, gone)
+    if same:
+        rec.setdefault("same", []).append(same)
     for it in found:
         if when.flat(it["what"]) in known:
             continue

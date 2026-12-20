@@ -269,6 +269,9 @@ class Local(BaseHTTPRequestHandler):
         elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
             text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "said": "面试"}] if "面试" in text else []}
+        elif "你在帮一个人看新找出的跟进是不是他取消过的事" in prompt:   # 新找出的跟进是不是取消过的（secretary/followups.py）
+            gone, found = (x.split("\n>>>", 1)[0].splitlines() for x in prompt.split("<<<\n")[1:3])
+            ans = {"same": [f.split("：", 1)[0] for f in found if f"- {f.split('：', 1)[1]}" in gone]}
         elif "你当时记下，到" in prompt:                             # 到点的跟进
             ans = {"done": False, "message": "上次你说的面试怎么样了？", "alert": "面试怎么样了"}
         elif "替他定时留意一件事" in prompt:                         # 看检查清单（secretary/heartbeat.py）

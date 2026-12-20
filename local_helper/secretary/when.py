@@ -52,6 +52,8 @@ PARTS = {(6, 9): 8, (7, 11): 9, (12, 13): 12, (13, 17): 15, (18, 23): 20}   # �
 PART_RULE = {(7, 11): "morning", (13, 17): "afternoon", (18, 23): "evening"}   # 习惯管得到的时段（rules.py）
 MORNING = re.compile("早上|上午|凌晨|早晨|清晨|早")
 DAY = re.compile("今天|明天|后天|昨天|号|日|周|星期|礼拜|月|年|节|旦")
+DEADLINE = re.compile(r"(.+?)(?:之前|以前|前)")                     # 截止：「周五下午三点前」「下周三之前」
+MONTH_END = re.compile(r"(?<![0-9本这下上个])月[底末]")                # 只说「月底」：JioNLP 要「这个月底」
 
 # 推断的跟进：模型只能从这几档里挑，具体时刻由这里算（几天后，几点）
 BUCKETS = {"今晚": (0, 20), "明天上午": (1, 9), "明天晚上": (1, 20), "后天上午": (2, 9), "三天后": (3, 9), "一周后": (7, 9)}
@@ -118,11 +120,66 @@ def _habit(how: dict, habit: dict | None) -> None:
         how["habit"] = {"id": habit["id"], "line": habit["line"]}
 
 
+def _deadline(text: str, said: str, now: datetime, clocks: dict | None) -> When | None:
+    """截止（「周五下午三点前」「周五前」「月底前」）→ 提醒的时刻。「……前」前面那截认不成一个时刻或一天的（「三天前」
+    是一段时长，「开会前」「睡前」认不出）不算截止：返回 None，照普通的说法算。
+      · 带钟点：提前 1 小时；离截止不到 2 小时，定在现在和截止的正中间。有 lead 习惯（rules.py）：截止减它，减完已经过了用正中间。
+      · 只说了哪天（月底取那一段的最后一天）：当成说的是前一天、没说几点（照“只说了哪天”的规矩）；有 lead 习惯：提前的天数
+        向上取整、至少 1 天。前一天已经过了（今天或更早、那个钟点也过了）：没说清，和“只说了今天、已经过了”一样。"""
+    core = MONTH_END.sub("这个月底", DEADLINE.fullmatch(text)[1])
+    d = parse(core, now)
+    res, rule = d.how.get("result"), d.how.get("rule", "")
+    base = now.replace(tzinfo=None, microsecond=0)
+    month_end = "底" in core and res and res["type"] in ("time_point", "time_span") and res["time"][1] not in (None, "inf")
+    if not (rule.startswith("取开始的时刻") or rule.startswith("只说了哪天") or month_end):
+        return None
+    how: dict = {"said": said, "parsed_as": text, "parser": PARSER, "deadline_of": core, "result": res}
+    lead = (clocks or {}).get("lead")
+    if rule.startswith("取开始的时刻"):
+        if d.due is None:
+            return When(None, {**how, "rule": "截止的时刻已经过了", "why": "截止的时刻已经过了"})
+        end = d.due.replace(tzinfo=None)
+        how["deadline"] = end.isoformat()
+        mid = base + (end - base) / 2
+        if lead and end - timedelta(hours=lead[0]) > base:
+            due, how["rule"] = end - timedelta(hours=lead[0]), f"说的是截止时间：按你的习惯提前 {span(lead[0])}"
+            how["lead_habit"] = {"id": lead[2]["id"], "line": lead[2]["line"]}
+        elif not lead and end - base >= timedelta(hours=2):
+            due, how["rule"] = end - timedelta(hours=1), "说的是截止时间：提前 1 小时"
+        else:
+            gone = f"按你的习惯提前 {span(lead[0])}已经过了" if lead else "离截止不到 2 小时"
+            due, how["rule"] = mid.replace(microsecond=0), f"说的是截止时间：{gone}，定在现在和截止的正中间"
+        return When(due.replace(tzinfo=now.tzinfo), how)
+    day = datetime.fromisoformat(res["time"][1] if month_end else res["time"][0]).date()
+    if day < base.date() and d.due is not None:
+        day = d.due.date()                            # 星期三说「周一前」：下周一（偏向未来再算的那次）
+    how["deadline"] = day.isoformat()
+    days = max(1, -(-lead[0] // 24)) if lead else 1
+    h, m, habit = (clocks or {}).get("time") or (9, 0, None)
+    due = datetime.combine(day - timedelta(days=days), datetime.min.time()).replace(hour=h, minute=m)
+    first = f"说的是截止的那天：按你的习惯提前 {days} 天" if lead else "说的是截止的那天：定在前一天"
+    how["rule"] = first + ("；只说了哪天：取上午 9 点" if habit is None else f"；只说了哪天：按你的习惯取 {h:02d}:{m:02d}")
+    if lead:
+        how["lead_habit"] = {"id": lead[2]["id"], "line": lead[2]["line"]}
+    if due <= base:
+        return When(None, {**how, "why": "截止的前一天已经过了"})
+    _habit(how, habit)
+    return When(due.replace(tzinfo=now.tzinfo), how)
+
+
+def span(hours: int) -> str:
+    """24 → 1 天，2 → 2 小时。"""
+    return f"{hours // 24} 天" if hours % 24 == 0 else f"{hours} 小时"
+
+
 def parse(said: str, now: datetime, clocks: dict | None = None) -> When:
-    """said：说时间的原话；now：消息到达的时刻（带消息的时区）。clocks：管着默认钟点的习惯（rules.clocks）。"""
+    """said：说时间的原话；now：消息到达的时刻（带消息的时区）。clocks：管着默认钟点的习惯（rules.clocks；
+    lead 是截止的事提前几小时）。说的是截止（「……前」「……之前」「……以前」）：见 _deadline。"""
     text = flat(said)
     for k, v in SHORT.items():
         text = text.replace(k, v)
+    if DEADLINE.fullmatch(text) and (w := _deadline(text, said, now, clocks)) is not None:
+        return w
     base = now.replace(tzinfo=None, microsecond=0)
     how: dict = {"said": said, "parsed_as": text, "parser": PARSER}
 
