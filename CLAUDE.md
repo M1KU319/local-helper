@@ -82,6 +82,7 @@ python -m pytest -q
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
+| `do`、`errand/` | 让它去办一件事：`./do 要办的事`，在本机的 Qwen Code 里办，开着用户自己的 Chrome。`browser.mjs` 只有打开、看、填、点四个动作；`gate.py` 是关卡（每一格对依据，改不回的、认不出的停下来问），`words.py` 认按钮上的字；`try/` 是本机假表单和在真 Chrome 上试它的脚本。这一次的临时文件在 `data/errand/`。还没接总账，还没在真 Chrome、真模型上试过 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历）和口述备忘（录音页），先落进手机上的发件箱再传回 Mac |
 | `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息；`collected` 看手机传来的记录收到了什么；`decisions` 把每种替你定的事各做一条；记忆、改动、学习的走法见文件开头 |

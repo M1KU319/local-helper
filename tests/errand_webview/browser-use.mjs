@@ -1,0 +1,33 @@
+// 顶替 @qwen-code/browser-use：同样的几个方法，后面是一个不露面的 WKWebView（webview.swift），不碰 Chrome。
+// 快照和找东西用的是 Playwright 自己送进网页的那段脚本（从装好的 playwright-core 里取出来），和真的一样；点和打字是网页里模拟的，不是真鼠标。
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const HERE = fileURLToPath(new URL('.', import.meta.url)), core = fs.readFileSync(HERE + 'coreBundle.js', 'utf8');
+const from = core.indexOf("source4 = '") + 'source4 = '.length, SOURCE = (0, eval)(core.slice(from, core.indexOf("';\n", from) + 1));
+const READY = `if (!window.__pw) { window.__pw = (() => { const module = {}; ${SOURCE}
+  return new (module.exports.InjectedScript())(globalThis, { isUnderTest: false, sdkLanguage: 'javascript', frameSeq: 0, testIdAttributeName: 'data-testid', stableRafCount: 1, browserName: 'webkit', shouldPrependErrorPrefix: false, isUtilityWorld: false, customEngines: [] }); })();
+  window.alert = (m) => { window.__box = { type: 'alert', message: m }; }; }`;
+let view, n = 0; const waiting = new Map(), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+function send(o) {
+  view ??= (() => { const p = spawn(HERE + 'webview', { stdio: ['pipe', 'pipe', 'ignore'] });
+    readline.createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l), [ok, no] = waiting.get(m.id); waiting.delete(m.id); m.error ? no(new Error(m.error)) : ok(m.value); }); return p; })();
+  return new Promise((ok, no) => { waiting.set(++n, [ok, no]); view.stdin.write(JSON.stringify({ id: n, ...o }) + '\n'); });
+}
+const js = async (code) => { if (!(await send({ js: 'return !!window.__pw' }))) await send({ js: READY }); return JSON.parse(await send({ js: `return JSON.stringify((await (async () => { ${code} })()) ?? null)` })); };
+const locator = (sel) => {
+  const on = (code) => js(`const el = __pw.querySelector(__pw.parseSelector(${JSON.stringify(sel)}), document, true); ${code}`), J = JSON.stringify;
+  return { count: () => js(`return __pw.querySelectorAll(__pw.parseSelector(${J(sel)}), document).length`), evaluate: (fn, arg) => on(`return (${fn})(el, ${J(arg ?? null)})`),
+    click: () => on("el.removeAttribute('target'); el.click()"), check: () => on('el.checked || el.click()'), setChecked: (v) => on(`el.checked === ${v} || el.click()`),
+    selectOption: ({ label }) => on(`const r = __pw.selectOptions(el, [{ label: ${J(label)} }]); if (typeof r === 'string') throw new Error(r)`),
+    fill: (v) => on(`if (__pw.fill(el, ${J(v)}) === 'needsinput') { el.value = ${J(v)}; el.dispatchEvent(new Event('input', { bubbles: true })); }`) };
+};
+const tab = { id: 't1', goto: (url) => send({ load: url }), url: () => js('return location.href'), title: () => js('return document.title'),
+  getJsDialog: async () => (await js('return window.__box')) ?? undefined,
+  playwright: { locator, domSnapshot: () => js("return __pw.ariaSnapshotWithRefs(document.body, { mode: 'ai' }).text"), evaluate: (fn, arg) => js(`return (${fn})(${JSON.stringify(arg ?? null)})`),
+    waitForTimeout: (ms) => sleep(Math.min(ms, 300)), waitForLoadState: async () => { while ((await send({ js: 'return document.readyState' })) === 'loading') await sleep(20); } } };
+const browser = { tabs: { new: async () => tab, list: async () => [{ id: 't1' }], get: async () => tab, finalize: async () => {} } };
+export const setupBrowserRuntime = async () => ({ browsers: { get: async () => browser } });
+export const closeBrowserRuntime = async () => { view?.kill(); };

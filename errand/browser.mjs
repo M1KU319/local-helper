@@ -1,0 +1,219 @@
+// ./do 用的浏览器工具（MCP，标准输入输出）：open、look、fill、click 四样，直接用装好的 @qwen-code/browser-use 连用户的 Chrome。
+// 不带原来的 js 工具：它能跑任意代码，关卡看不住（gate.py 只看得见这里的参数）。
+//
+// 每次看页面都把关卡要用的写进 $ERRAND_RUN/state.json：
+//   items   这一页每个能动的东西（ref → 名字、种类、值、在哪个网站、按钮会怎样）
+//   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）
+//   filled  我们真填上的，按先后
+//   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
+// 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
+// open、fill、click 动手以前先查 gate.jsonl：关卡没放行过这一次的调用，就是钩子没跑（没批准），一律不做。
+import fs from 'node:fs';
+import os from 'node:os';
+
+const M = os.homedir() + '/.qwen/browser-use/node_modules/';
+const { setupBrowserRuntime, closeBrowserRuntime } = await import(M + '@qwen-code/browser-use/dist/index.js');
+const { McpServer } = await import(M + '@modelcontextprotocol/sdk/dist/esm/server/mcp.js');
+const { StdioServerTransport } = await import(M + '@modelcontextprotocol/sdk/dist/esm/server/stdio.js');
+const { z } = await import(M + 'zod/index.js');
+
+const RUN = process.env.ERRAND_RUN;
+const INPUT = ['textbox', 'searchbox', 'spinbutton', 'combobox', 'listbox', 'checkbox', 'radio', 'switch', 'slider'];
+const CHOICE = ['option', 'gridcell', 'treeitem', 'menuitemradio', 'menuitemcheckbox'];   // 弹出来的列表、日历里的一项：点一下就是填
+const CLICK = ['button', 'link', 'tab', 'menuitem'];
+const SECRET = [
+  ['密码', /密码|口令|password|passwd|passcode|\bPIN\b/i],
+  ['验证码', /验证码|校验码|动态码|captcha|verification code|one.?time.?(code|password)|\bOTP\b/i],
+  ['银行卡', /银行卡|信用卡|储蓄卡|借记卡|卡号|安全码|持卡人|card ?(number|no)\b|银行账[号户]|account number|\bIBAN\b|sort code|credit card|debit card|name on card|cardholder|\bCV[VC]2?\b/i]];
+const DATES = { date: '日期，写成 2027-03-01', month: '月份，写成 2027-03', time: '时间，写成 14:30', week: '周，写成 2027-W09', 'datetime-local': '写成 2027-03-01T14:30' };
+
+// 在网页里跑：一个东西是什么。整段会变成字符串送进网页，用不了外面的变量。
+function describe(el) {
+  const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const CONTROL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[contenteditable=true]';
+  const t = el.matches(CONTROL) ? el : el.closest(CONTROL) ?? el.closest('label')?.control ?? el;
+  const a = (n) => t.getAttribute(n), root = t.getRootNode(), win = t.ownerDocument.defaultView;
+  const named = (ids) => clean((ids ?? '').split(/\s+/).map((i) => (i ? root.getElementById(i)?.innerText : '')).join(' '));
+  const tag = t.tagName.toLowerCase(), type = tag === 'input' || tag === 'button' ? t.type : tag;
+  const cell = t.closest('td,th,dd')?.previousElementSibling;
+  const own = clean(named(a('aria-labelledby')) || a('aria-label') || [...(t.labels ?? [])].map((l) => l.innerText).join(' '));
+  const label = own || clean(cell?.innerText) || clean(a('placeholder') || a('title')) || clean(t.previousElementSibling?.innerText).slice(0, 40);
+  const box = t.closest('fieldset,[role=group],[role=radiogroup]');
+  const group = box ? clean(box.querySelector(':scope > legend')?.innerText || named(box.getAttribute('aria-labelledby')) || box.getAttribute('aria-label')) : '';
+  const on = t.checked ?? a('aria-checked') === 'true', opt = tag === 'select' ? t.selectedOptions[0] : null;
+  const value = type === 'checkbox' || a('role') === 'checkbox' || a('role') === 'switch' ? (on ? '勾上' : '')
+    : type === 'radio' || a('role') === 'radio' ? (on ? own : '')
+    : tag === 'select' ? (!opt || opt.value === '' || /^(-+|请选择.*|(please )?(select|choose)\b.*)$/i.test(clean(opt.label)) ? '' : clean(opt.label))
+    : 'value' in t && tag !== 'button' ? t.value : clean(t.innerText);
+  const to = (u) => new URL(u || '', win.location.href);
+  const form = t.form && (type === 'submit' || type === 'image')
+    ? { method: (a('formmethod') || t.form.getAttribute('method') || 'get').toLowerCase(), host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
+  const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
+  return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
+    row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
+    text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
+    required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
+    options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
+    form, href, path: href && t.pathname + t.search, opens: tag === 'summary' || a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', host: win.location.hostname };
+}
+
+// 在网页里跑：项数多过 long 的下拉，选项先从快照里藏起来；long 是 0：放回来
+function hush(long) {
+  if (!long) return document.querySelectorAll('option[data-errand]').forEach((o) => { o.removeAttribute('aria-hidden'); o.removeAttribute('data-errand'); });
+  for (const s of document.querySelectorAll('select')) if (s.options.length > long) for (const o of s.options) { o.setAttribute('aria-hidden', 'true'); o.setAttribute('data-errand', ''); }
+}
+
+const LONG = 40;
+let agent, browser, tab;
+const state = { url: null, host: null, page: '', text: '', items: {}, seen: {}, filled: [], opened: null };
+const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
+const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
+const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
+
+// 一行快照里的东西 → 关卡要看的样子
+function item(role, name, d) {
+  const pick = role === 'radio' || CHOICE.includes(role);
+  const label = bare(role === 'radio' ? d.group || d.row || d.name : CHOICE.includes(role) ? state.opened?.label ?? '' : name || d.label || d.name);
+  const words = [label, d.group, d.name, name].join(' ');
+  const secret = d.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
+    : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
+  return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
+    value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
+    readonly: d.readonly, options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: d.href, path: d.path, opens: d.opens };
+}
+const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
+
+function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条
+  const k = keyOf(i), old = state.seen[k];
+  const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
+  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look };
+}
+
+async function look() {
+  state.url = await tab.url(); state.host = new URL(state.url).hostname; state.look = (state.look ?? 0) + 1;
+  await tab.playwright.evaluate(hush, LONG);                       // 快照最多 2 万字，几张国家表就占满了：长的下拉先不让它列
+  const lines = (await tab.playwright.domSnapshot()).split('\n');
+  await tab.playwright.evaluate(hush, 0);
+  const heads = lines.flatMap((l) => /^\s*- '?heading "((?:[^"\\]|\\.)*)"/.exec(l)?.[1] ?? []);
+  state.page = heads[0] ?? (await tab.title()) ?? '';
+  const found = lines.map((l) => {
+    const m = /^(\s*)- '?([a-z]+)(?: "((?:[^"\\]|\\.)*)")?(.*?)\[ref=(\w+)\](.*)$/.exec(l);
+    return m && { indent: m[1].length, role: m[2], name: m[3] ? JSON.parse(`"${m[3]}"`) : '', ref: m[5], hand: l.includes('[cursor=pointer]') };
+  });
+  const live = found.filter((f) => f && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role) || f.hand));
+  const ds = await Promise.all(live.map((f) => at(f.ref).evaluate(describe)));
+  state.items = Object.fromEntries(live.map((f, n) => [f.ref, item(f.role, f.name, ds[n])]));
+  const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
+  lines.forEach((l, n) => {
+    const f = found[n], i = f && state.items[f.ref], depth = l.search(/\S/);
+    if (under && depth > under.indent) { if (!under.secret) shown.push(l); return; }
+    under = null;
+    const quiet = i && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role));
+    if (!quiet) {                                                  // 一行的名字可能是拿格子里的值拼出来的（表格的一行）：下面还有东西的只留标题的
+      shown.push(l); if (!/^\s*- '?option\b/.test(l)) plain.push(/:$/.test(l) && !/^\s*- '?heading/.test(l) ? l.replace(/"(?:[^"\\]|\\.)*"/, '') : l);
+      return;
+    }
+    under = INPUT.includes(f.role) ? { indent: depth, secret: i.secret } : null;
+    const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，请用户自己来', i.secret && `${i.secret}，请用户自己填${i.value ? '，已填' : ''}`].filter(Boolean);
+    const line = i.secret ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
+    shown.push(line.replace(/(\[ref=\w+\])/, (r) => r + notes.map((x) => `[${x}]`).join('')));
+  });
+  state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
+  for (const i of Object.values(state.items)) if (INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options)) remember(i);   // 弹出来的列表不是一格
+  save();
+  return `网址：${state.url}\n标题：${await tab.title()}\n${shown.join('\n')}`;
+}
+
+// 关卡对这一次调用说了什么（gate.py 写的，最后一条参数一样的）。没有：钩子没跑
+function passed(tool, args) {
+  const f = RUN + '/gate.jsonl', rows = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const same = (x) => x.tool === tool && Object.entries(args).every(([k, v]) => x.input[k] === v);
+  const g = rows.findLast(same);
+  if (!g || g.decision === 'deny') throw new Error('关卡没有跑，这一步不做。告诉用户：退出，重新进 ./do，批准钩子。');
+  return g;
+}
+
+// 动手以前再看一眼这个东西，和关卡看见的不一样就不动
+async function still(ref) {
+  const was = state.items[ref], loc = at(ref);
+  const now = (await loc.count()) === 1 ? item(was.role, was.role === 'radio' || CHOICE.includes(was.role) ? was.choice : '', await loc.evaluate(describe)) : null;
+  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i.href, i.group]);
+  if (!now || gist(now) !== gist(was) || (CLICK.includes(was.role) && !was.text.endsWith(now.text))) { await look(); throw new Error('页面变了，先 look 再来。'); }
+  return now;
+}
+
+async function fill(args) {
+  passed('fill', args);
+  const { ref, value } = args, i = state.items[ref], loc = at(ref);
+  await still(ref);
+  if (i.options) {
+    if (!i.options.includes(value.trim())) throw new Error(`没有「${value}」这一项。有这些：${i.options.slice(0, 60).join('、')}${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
+    await loc.selectOption({ label: value.trim() });
+  } else if (i.role === 'checkbox' || i.role === 'switch') await loc.setChecked(value === '勾上');
+  else if (i.role === 'radio') await loc.check();
+  else if (CHOICE.includes(i.role)) await loc.click();
+  else if (i.readonly) throw new Error('这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
+  else await loc.fill(value);
+  let got = value;
+  if (!CHOICE.includes(i.role)) {
+    got = item(i.role, i.role === 'radio' ? i.choice : '', await loc.evaluate(describe)).value;
+    if (!got && value !== '不勾') throw new Error(`没填进去：「${i.label}」还是空的。`);
+    i.value = got;
+    if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';
+    remember(i);
+  }
+  state.filled.push({ key: CHOICE.includes(i.role) ? state.opened?.key ?? keyOf(i) : keyOf(i), page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, call: args, t: Date.now() });
+  save();
+  if (CHOICE.includes(i.role)) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look();
+  return `「${i.label}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
+}
+
+async function click(args) {
+  const g = passed('click', args), { ref } = args, i = state.items[ref];
+  await still(ref);
+  if (g.decision === 'ask') {          // 用户点头的是那张清单：清单之后又填了、页面上的值变了，都要重新问
+    if (g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
+    const was = JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value])); await look();
+    if (was !== JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value]))) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
+  }
+  const before = await browser.tabs.list();
+  if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
+  await at(ref).click();
+  const asks = await tab.getJsDialog();
+  if (asks) return `点了「${i.text || i.label}」，网页弹出一个框：「${asks.message}」。告诉用户：请自己在浏览器里点，点完说一声。`;
+  await tab.playwright.waitForTimeout(1000);
+  const tabs = await browser.tabs.list();                           // 点开了新标签页：跟过去；这一页自己关了：回到还开着的
+  const next = tabs.find((t) => !before.some((b) => b.id === t.id)) ?? (tabs.some((t) => t.id === tab.id) ? null : tabs.at(-1));
+  if (next) tab = await browser.tabs.get(next.id);
+  await tab.playwright.waitForLoadState({ state: 'domcontentloaded' });
+  return `点了「${i.text || i.label}」。现在的页面（还没变就过一会儿再 look）：\n` + await look();
+}
+
+async function open(args) {
+  passed('open', args);
+  agent ??= await setupBrowserRuntime(); browser ??= await agent.browsers.get('chrome');
+  tab ??= await browser.tabs.new();
+  const there = (await browser.tabs.list()).find((t) => t.id !== tab.id && t.url === args.url);
+  if (there) tab = await browser.tabs.get(there.id); else await tab.goto(args.url);
+  return await look();
+}
+
+const server = new McpServer({ name: 'errand', version: '1' });
+const tool = (name, description, inputSchema, run) => server.registerTool(name, { description, inputSchema }, async (args) => ({ content: [{ type: 'text', text: await run(args) }] }));
+const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
+tool('open', '打开一个网址，返回页面上的字和每个能动的东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, open);
+tool('look', '再看一遍现在的页面：上面的字、每个能动的东西的 ref、每一格现在的值。', {}, () => { if (!tab) throw new Error('还没打开网页，先 open。'); return look(); });
+tool('fill', '填一格：打字、在下拉框里选、选中一个单选、勾上或去掉一个勾、在弹出的列表或日历里挑一项。每一格都要说清依据。', {
+  ref: ref.describe('要填的那一格；单选、弹出的列表里是要选的那一项'),
+  value: z.string().min(1).describe('填进去的字。下拉、单选、列表写那一项的字；勾选写「勾上」或「不勾」'),
+  basis: z.enum(['said', 'about_me', 'habit', 'page', 'guess']).describe('这个值是从哪来的：said 用户在对话里说的；about_me “关于我”里的一条；habit “我的习惯”里的一条；page 这个网页上写的；guess 没有依据，是你猜的、推的、翻译的、随便选的'),
+  source: z.string().min(1).describe('依据：said 抄用户说的那几个字；about_me、habit 写那一条的编号（如 f3、h1，几条用逗号隔开）；page 抄网页上的那句话；guess 写你为什么这么猜'),
+}, fill);
+tool('click', '点一下按钮、链接、下拉框。改不回的（提交、发送、删除、同意条款）程序会先停下来问用户。返回点完以后的页面。', { ref }, click);
+
+async function leave() {               // 退出：填到一半的页面留在用户的 Chrome 里
+  if (tab) await browser.tabs.finalize({ keep: [{ tab, status: 'deliverable' }] });
+  await closeBrowserRuntime(); process.exit(0);
+}
+process.stdin.once('end', leave); process.once('SIGTERM', leave);
+await server.connect(new StdioServerTransport());

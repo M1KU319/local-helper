@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "errand": {
+      "command": "/Users/li/.local/node/bin/node",
+      "args": ["browser.mjs"]
+    },
+    "local-helper": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "dotenv", "-f", ".env", "run", "--", ".venv/bin/python", "-m", "local_helper.mcp_server"],
+      "cwd": "..",
+      "includeTools": ["about_me", "my_habits"]
+    }
+  }
+}
