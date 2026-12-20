@@ -28,3 +28,6 @@ docs/删除规则.md
 
 # 子代理临时用的 git worktree
 .claude/worktrees/
+
+# macOS 自己放的
+.DS_Store
