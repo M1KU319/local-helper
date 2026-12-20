@@ -10,6 +10,7 @@
   · 重复的（每天早上 8 点、每周一、每个月 1 号、工作日、每隔两天，可以带截止）：建一条带规则的提醒（repeat，见 when.repeating），
     每次到点照常发，推进到下一次；备注里写规则和下一次。说不清的重复（经常、时不时）、认不出的截止：没说清，不建。
   · 每件多摘一样 deadline：他说的时间是不是截止（「最晚周五下午三点」「周五截止」）。截止怎么换算见 when.py 开头。
+  · 一次性的、摘出的时间里没有日子、原话里它前面紧挨着一个日子：接回去再算（when.date_before）。
   · 一件事几个时刻（「每天早晚8点」「早上7点和晚上10点」）：每个时刻建一条（提醒列表里一眼看到几条都在）；有一个算不出
     就这件事一条都不建，让云端问清楚，不会只留下一个（settle）。
 留底：要摘的那一轮写一条 audit.asked（ext_id 对话/轮次）；建的提醒 payload 里带原话、怎么换算的、模型、提示词版本。
@@ -86,8 +87,10 @@ def judge(it: dict, text: str, now: datetime, clocks: dict | None = None) -> tup
         return [], "摘出的时间不是消息里的原话"
     if not it["repeat"] and it["when"] is None:
         return [], "没说时间"
-    out = []
-    for at in when.split_times(it["when"]) if it["when"] else [None]:
+    out, said = [], it["when"]
+    if said and not it["repeat"] and (day := when.date_before(said, text)):
+        said = day + when.flat(said)                  # 模型丢了前面紧挨着的日子（「明天」早上8点和晚上8点）：接回去
+    for at in when.split_times(said) if said else [None]:
         if it["repeat"]:
             w = when.repeating(it["repeat"], at, it["until"], now, clocks, it["deadline"])
         else:
@@ -96,6 +99,8 @@ def judge(it: dict, text: str, now: datetime, clocks: dict | None = None) -> tup
                 w = when.repeating(at, None, it["until"], now, clocks, it["deadline"])
         if w.due is None:
             return [], w.how["why"]
+        if said != it["when"]:
+            w.how["date_from_text"] = day
         out.append(w)
     return out, None
 

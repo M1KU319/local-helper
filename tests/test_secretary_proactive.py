@@ -146,6 +146,86 @@ def test_deadline_said_by_the_model():
     assert when.parse("每天早上8点", now, None, True).how["repeat"] is True                         # 重复的照旧交给 repeating
 
 
+@pytest.mark.parametrize("said, by_model, want, cut", [
+    # 一段时长（模型说是截止）：不到 48 小时照带钟点的，48 小时以上照只说了哪天的
+    ("三天之内", True, "12-11 09:00", "2026-12-12"),
+    ("一周内", True, "12-15 09:00", "2026-12-16"),
+    ("两周以内", True, "12-22 09:00", "2026-12-23"),
+    ("48小时内", True, "12-10 09:00", "2026-12-11"),
+    ("47小时内", True, "12-11 12:20", "2026-12-11T13:20:00"),
+    ("两小时内", True, "12-09 15:20", "2026-12-09T16:20:00"),
+    ("一个月内", True, "01-08 09:00", "2027-01-09"),
+    # 一段日子：以「前」结尾的取第一天，模型说是截止的取最后一天；「周末」是星期六、日
+    ("下周前", False, "12-13 09:00", "2026-12-14"),
+    ("下个月之前", False, "12-31 09:00", "2027-01-01"),
+    ("周末前", False, "12-11 09:00", "2026-12-12"),
+    ("这周之内", True, "12-12 09:00", "2026-12-13"),
+    ("本周截止", True, "12-12 09:00", "2026-12-13"),
+    ("最晚这周", True, "12-12 09:00", "2026-12-13"),
+    ("这个月内", True, "12-30 09:00", "2026-12-31"),
+    ("今年之内", True, "12-30 09:00", "2026-12-31"),
+    ("这周前", False, None, "2026-12-07"),                          # 这一段的第一天已经过了
+    ("月底前", False, "12-30 09:00", "2026-12-31"),                 # 照旧：最后一天
+    ("三天前", True, None, None),                                   # 以「前」结尾的时长：过去
+])
+def test_deadline_spans_and_durations(said, by_model, want, cut):
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    w = when.parse(said, now, None, by_model)
+    assert (w.due and w.due.strftime("%m-%d %H:%M"), w.how.get("deadline")) == (want, cut)
+
+
+def test_deadline_span_rules():
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    assert when.parse("这周之内", now, None, True).how["rule"].startswith("截止是一段日子：取最后一天；说的是截止的那天：定在前一天")
+    assert when.parse("下周前", now).how["rule"].startswith("截止是一段日子：取第一天；")
+    assert when.parse("三天之内", now, None, True).how["rule"].startswith("截止是一段时长：从现在算到那天；")
+    w = when.parse("一周内", now, {"lead": (48, 0, {"id": "h8", "line": "截止的事提前两天提醒"})}, True)
+    assert w.due == datetime(2026, 12, 14, 9, 0, tzinfo=SHANGHAI) and w.how["lead_habit"]["id"] == "h8"
+    assert when.parse("这周之内", now).due is None                      # 模型没说是截止：一段日子照旧没说清
+
+
+@pytest.mark.parametrize("text, said, want", [
+    # 紧挨着一个日子：接回去
+    ("明天早上8点和晚上8点都提醒我打电话", "早上8点和晚上8点", ["2026-12-10 08:00", "2026-12-10 20:00"]),
+    ("明天晚上8点提醒我打电话", "晚上8点", ["2026-12-10 20:00"]),
+    ("后天下午三点提醒我开会", "下午三点", ["2026-12-11 15:00"]),
+    ("大后天上午十点提醒我去银行", "上午十点", ["2026-12-12 10:00"]),
+    ("周五下午三点提醒我交周报", "下午三点", ["2026-12-11 15:00"]),
+    ("下周三上午9点提醒我体检", "上午9点", ["2026-12-16 09:00"]),
+    ("星期六早上7点叫我起床", "早上7点", ["2026-12-12 07:00"]),
+    ("12月20日下午两点提醒我取快递", "下午两点", ["2026-12-20 14:00"]),
+    ("15号上午10点提醒我交房租", "上午10点", ["2026-12-15 10:00"]),
+    ("今天晚上九点提醒我关窗", "晚上九点", ["2026-12-09 21:00"]),
+    ("明天下午三点前提醒我把发票交了", "下午三点前", ["2026-12-10 14:00"]),
+    # 不该接
+    ("明晚8点提醒我给妈妈打电话", "8点", ["2026-12-09 20:00"]),          # 「明晚」：日子和钟点中间隔着「晚上」，不接
+    ("明天，晚上8点提醒我打电话", "晚上8点", ["2026-12-09 20:00"]),        # 隔着标点
+    ("明天还有晚上8点的会，提醒我", "晚上8点", ["2026-12-09 20:00"]),      # 隔着别的字
+    ("周五的事先不说，晚上8点提醒我打电话", "晚上8点", ["2026-12-09 20:00"]),
+    ("明天晚上8点提醒我打电话", "明天晚上8点", ["2026-12-10 20:00"]),      # when 里本来就有日子
+    ("今天晚上8点开会，明天晚上8点提醒我打电话", "晚上8点", ["2026-12-09 20:00"]),   # 原话里不止一处
+    ("下午三点提醒我开会", "下午三点", ["2026-12-09 15:00"]),               # 前面没有日子
+])
+def test_date_dropped_by_the_model_is_put_back(text, said, want):
+    """一次性的提醒，模型摘时间时丢了前面紧挨着的日子：接回去，how 里记下接了什么；隔着字、标点、不止一处、本来有日子的不接。"""
+    from local_helper.secretary import asked
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False}, text, now)
+    assert why is None and [f"{w.due:%Y-%m-%d %H:%M}" for w in ws] == want
+    put = when.date_before(said, text)
+    assert [w.how.get("date_from_text") for w in ws] == [put] * len(ws)
+
+
+def test_repeating_reminders_get_no_date_put_back():
+    """重复的不接：「明天开始每天早上8点」摘成 repeat「每天」、when「早上8点」，还是每天 08:00。"""
+    from local_helper.secretary import asked
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False},
+                            "明天早上8点起每天提醒我吃药", now)
+    assert why is None and w.repeat["text"] == "每天 08:00" and "date_from_text" not in w.how
+    assert when.date_before("早上8点", "明天早上8点起每天提醒我吃药") == "明天"           # 一次性的才会接
+
+
 def test_time_period_and_buckets():
     now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
     w = when.parse("每天早上8点", now)
@@ -794,7 +874,10 @@ def test_repeat_rules(rep, at, until, want_text, want_first):
     ("每周三、周五", "下午四点前", False, "每周三、五 15:00", "2026-12-09 15:00"),
     ("每天", "晚上十点", True, "每天 21:00", "2026-12-09 21:00"),                 # 模型说是截止、没有「前」字
     ("每天", "晚上前", False, "每天 17:00", "2026-12-09 17:00"),                   # 只说了时段：取开始（18 点）
-    ("每天", "凌晨零点半前", False, None, None),                                   # 提前以后到了前一天：没说清
+    ("每天", "凌晨零点半前", False, "每天 23:30", "2026-12-09 23:30"),             # 提前以后到了前一天：连日子一起挪
+    ("每周一", "凌晨零点半前", False, "每周日 23:30", "2026-12-13 23:30"),
+    ("每个工作日", "凌晨一点前", False, "工作日 00:00", "2026-12-10 00:00"),                # 提前 1 小时还在当天
+    ("每个工作日", "凌晨零点半前", False, "每周一、二、三、四、日 23:30", "2026-12-09 23:30"),   # 挪过以后不再是工作日
     ("每月", "5号前", False, "每月 4 日 09:00", "2027-01-04 09:00"),               # 只说了哪天：每次提前 1 天、上午 9 点
     ("每月", "1号前", False, "每月最后一天 09:00", "2026-12-31 09:00"),
     ("每周五", "周五前", False, "每周四 09:00", "2026-12-10 09:00"),
@@ -804,16 +887,13 @@ def test_repeat_rules(rep, at, until, want_text, want_first):
     ("每天", "早上8点", False, "每天 08:00", "2026-12-10 08:00"),                  # 不是截止：照旧
 ])
 def test_repeating_deadlines(rep, at, deadline, want_text, want_first):
-    """重复的截止：带钟点的每次提前 1 小时（到了前一天的不建），只说了哪天的每次提前 1 天（每月 1 号前是每月最后一天，
-    几个星期几的各往前挪）；显示的一句和下一次跟着对。"""
+    """重复的截止：带钟点的每次提前 1 小时（到了前一天的连日子一起挪），只说了哪天的每次提前 1 天（每月 1 号前是每月最后一天，
+    几个星期几的各往前挪，工作日挪过以后写成每周的那几天）；显示的一句和下一次跟着对。"""
     z = ZoneInfo("Asia/Shanghai")
     now = datetime(2026, 12, 9, 14, 20, tzinfo=z)
     w = when.repeating(rep, at, None, now, None, deadline)
-    if want_text is None:
-        assert w.due is None and w.how["why"] == "每次的截止提前 1 小时以后到了前一天"
-    else:
-        assert (w.repeat["text"], w.due) == (want_text, datetime.fromisoformat(want_first).replace(tzinfo=z))
-        assert w.due == when.next_time(w.repeat, "Asia/Shanghai", now)
+    assert (w.repeat["text"], w.due) == (want_text, datetime.fromisoformat(want_first).replace(tzinfo=z))
+    assert w.due == when.next_time(w.repeat, "Asia/Shanghai", now)
     if want_text == "每月最后一天 09:00":
         nxt = when.next_time(w.repeat, "Asia/Shanghai", w.due)
         assert nxt == datetime(2027, 1, 31, 9, 0, tzinfo=z) and when.next_time(w.repeat, "Asia/Shanghai", nxt).day == 28
@@ -828,7 +908,14 @@ def test_repeating_deadlines_with_the_lead_habit_and_the_rule():
     w = when.repeating("每周五", "下午三点前", None, now, {"lead": (2, 0, two)})
     assert w.repeat["text"] == "每周五 13:00" and w.how["lead_habit"]["id"] == "h7"
     assert w.how["rule"].startswith("说的是截止时间：按你的习惯提前 2 小时；")
-    assert when.repeating("每周五", "上午十点前", None, now, {"lead": (24, 0, two)}).how["why"] == "每次的截止提前 1 天以后到了前一天"
+    day = {"id": "h8", "line": "截止的事提前一天提醒我"}
+    w = when.repeating("每周五", "下午三点前", None, now, {"lead": (24, 0, day)})              # 提前一天：连星期几一起挪
+    assert (w.repeat["text"], w.due) == ("每周四 15:00", datetime(2026, 12, 10, 15, 0, tzinfo=z))
+    assert w.how["deadline_every"] == "每周五 15:00" and w.how["lead_habit"]["id"] == "h8"
+    w = when.repeating("每月", "1号上午10点前", None, now, {"lead": (24, 0, day)})
+    assert (w.repeat["text"], w.due) == ("每月最后一天 10:00", datetime(2026, 12, 31, 10, 0, tzinfo=z))
+    assert when.next_time(w.repeat, "Asia/Shanghai", w.due) == datetime(2027, 1, 31, 10, 0, tzinfo=z)
+    assert when.repeating("每个周末", "上午十点前", None, now, {"lead": (24, 0, day)}).repeat["text"] == "每周五、六 10:00"
     w = when.repeating("每月", "5号前", None, now, {"lead": (36, 0, two)})
     assert w.repeat["text"] == "每月 3 日 09:00" and w.how["rule"].startswith("说的是截止的那天：按你的习惯提前 2 天；")
     assert when.repeating("每月", "5号前", None, now).how["rule"] == "说的是截止的那天：定在前一天；只说了哪天：取上午 9 点"

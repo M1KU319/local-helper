@@ -65,6 +65,8 @@ DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小�
              ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
              ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
              ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
+CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), ("截止是一段日子：取第一天", "（说的是一段日子，取第一天）"),
+       ("截止是一段日子：取最后一天", "（说的是一段日子，取最后一天）"), ("截止是一段时长", "（从现在算）"))   # 截止怎么读出来的
 BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话里有“提醒我”这类字",
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
@@ -171,14 +173,14 @@ def _time(p: dict, cause: dict) -> dict:
     else:
         said, until, chose = how.get("said") or p["when"], None, f"定成 {day_time(due)}"
     quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "")
+    note = "".join(text for key, text in CUT if key in rule)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
         c = datetime.fromisoformat(cut)
-        quoted += "，截止是 " + (day_time(c) if "T" in cut else f"{c.month} 月 {c.day} 日（星期{'一二三四五六日'[c.weekday()]}）")
-        quoted += "（只说了时段，取开始的时刻）" if "截止只说了时段" in rule else ""
+        quoted += "，截止是 " + (day_time(c) if "T" in cut else f"{c.month} 月 {c.day} 日（星期{'一二三四五六日'[c.weekday()]}）") + note
     if every := how.get("deadline_every"):           # 重复的截止：每次的截止（when.repeating）
-        quoted += f"，截止是{every}" + ("（只说了时段，取开始的时刻）" if "截止只说了时段" in rule else "")
+        quoted += f"，截止是{every}" + note
     filled = [text.format(hm=f"{due:%H:%M}") for key, text in DEFAULTED if key in rule]
-    own = bool(filled) or "截止只说了时段" in rule
+    own = bool(filled or note)
     habit, lead = how.get("habit"), how.get("lead_habit")   # 钟点、截止提前多久照的是你的习惯（rules.py）
     if habit or lead:
         followed = ([f"按你的习惯「{lead['line']}」{rule.split('按你的习惯', 1)[1].split('；', 1)[0]}"] if lead else []) + (

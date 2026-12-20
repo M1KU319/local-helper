@@ -408,6 +408,16 @@ def test_deadline_reminders_and_the_lead_habit(lh, env):
     (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
     assert t["basis"] == "self" and t["why"] == (f"你说“明天晚上前”，截止是 {when.day_time(tomorrow.replace(hour=18))}"
                                                  "（只说了时段，取开始的时刻），我定在提前 1 小时")
+    rid = remind(lh, c, conv, "下周之内把发票寄出去，提醒我", "寄发票", "下周之内", deadline=True)
+    sunday = (datetime.now().astimezone() + timedelta(days=13 - datetime.now().astimezone().weekday())).date()
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert t["basis"] == "self" and t["why"] == (f"你说“下周之内”，截止是 {sunday.month} 月 {sunday.day} 日（星期日）"
+                                                 "（说的是一段日子，取最后一天），我定在前一天；没说几点，我定了上午 9:00")
+    rid = remind(lh, c, conv, "三天之内把合同签了，提醒我", "签合同", "三天之内", deadline=True)
+    end = (datetime.now().astimezone() + timedelta(days=3)).date()
+    (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    assert t["why"] == (f"你说“三天之内”，截止是 {end.month} 月 {end.day} 日（星期{'一二三四五六日'[end.weekday()]}）"
+                        "（从现在算），我定在前一天；没说几点，我定了上午 9:00")
     rid = remind(lh, c, conv, "每周五下午三点前交周报，提醒我", "交周报", "下午三点前", repeat="每周五")
     (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
     assert t["chose"].startswith("定成每周五 14:00，下一次") and t["why"] == "你说“每周五下午三点前”，截止是每周五 15:00，我定在提前 1 小时"
@@ -471,7 +481,7 @@ def test_weekly_number(lh, env):
     “它替你定的”那一页最上面是这一周到现在的两个数。"""
     c = lh.client()
     today = datetime.now().astimezone()
-    monday = decisions.week_start(today) + timedelta(days=14, hours=9)     # 下下周一：上周是下周，和这一周的数分开
+    monday = decisions.week_start(today) + timedelta(days=21, hours=9)     # 三周后的星期一：上周、上上周都在这一周以后，和这一周的数分开
     last = monday - timedelta(days=7)
     t = ledger.ms(last + timedelta(days=1, hours=3))
     recs = [decisions.record(p, "x", basis, "y", by="code", conversation_id=INBOX, t_ms=t) for p, basis in (
