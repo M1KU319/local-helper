@@ -7,6 +7,7 @@ for a; do case $a in -*) echo "./do 只收要办的事，不收参数：$a" >&2;
 cd "$(dirname "$0")/errand" || exit
 umask 077
 export ERRAND_RUN="$PWD/../data/errand/$(date +%Y-%m-%d-%H%M%S)" QWEN_CODE_LEGACY_MCP_BLOCKING=1 ERRAND_MODEL=qwen4-35b-a3b-ud-iq3_xxs
+export QWEN_RUNTIME_DIR="$ERRAND_RUN/qwen"      # Qwen Code 自己另存的（按 ↑ 翻历史用的、贴进来的图）也落在这一次的文件夹里，跟着一起删
 for d in ../data/errand/*/; do      # 以前办事留下的：没送进总账的再送，没正常退出的（一天没动过）收尾；都进了总账就删掉
   [ -d "$d" ] || continue
   if [ -f "$d/over.json" ] || [ -z "$(find "$d" -mmin -1440 | head -1)" ]; then ERRAND_RUN=${d%/} ../.venv/bin/python gate.py over; fi
