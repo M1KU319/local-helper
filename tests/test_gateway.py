@@ -140,7 +140,7 @@ def test_ask_end_to_end(env, tmp_path):
                       "李明的手机是 +44 7700 900123，文件在 /Users/li/Desktop；key 是 sk-abcdefghijklmnopqrstuvwxyz0123。",
                       "Zhang San、王五和赵六也在群里，见 https://github.com/limingzhou/secret-repo?tab=readme 。"],
         "question": "张三约我明天几点在哪开会？",
-        # 故意漏报：「张三」靠词典换；拼音「Zhang San」词典里没写，要靠最后一查拦下
+        # 故意漏报：「张三」和拼音「Zhang San」都靠词典换
         "entities": [{"text": "王五", "type": "人物"}, {"text": "赵六", "type": "人物"},
                      {"text": "盈科资本", "type": "公司"}, {"text": "知更鸟", "type": "应用"}, {"text": "微信", "type": "应用"}]}
     pieces = ["<人", "物1>约你明天 10 点在<公司 1", ">开会，号码是<电话1>。", "<人物2>也去，人物3 不去。", "<人物9>不认识。",
@@ -180,7 +180,7 @@ def test_ask_end_to_end(env, tmp_path):
                  "abcdefghijklmnopqrstuvwxyz0123"]:
         assert key(real) not in sent, real
     assert done["outgoing"] == {"model": CLOUD_MODEL, "messages": body["messages"]}
-    assert done["caught"] == [{"value": "张三", "code": "<人物1>", "found": "Zhang San"}]
+    assert done["caught"] == []
     assert done["unknown_codes"] == ["<人物9>"]
 
     # 留底：总账里同一条记录两个版本（发之前、回答完），记在网关自己的设备名下

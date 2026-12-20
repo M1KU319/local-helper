@@ -6,6 +6,7 @@ CITIES：地级以上的城市、省、常见的外国城市和国家（中文�
   也在 NAMES 里。例外：本地模型列成人物的照换（叫「朝阳」「海东」的人），只在那个对话里换，不记进词典。
 TITLES：连着名字说的称呼：列的名字带着它、去掉以后词典里有的，称呼留在外面（pseudonym.py）；露在外面不算漏（scripts/leak_eval.py）。
   名单是定死的（2026-12-20）。
+ORDINARY_NAMES：本身是平常词的英文名、拼音名（may、will、grace……）：只在称呼、落款、标签后面才算是人（pseudonym.py 的 _ordinary）。
 KIN：称呼、身份（妈妈、房东、班主任、Dr……）：不是名字，本地模型常列成实体；也在 NAMES 里。
 PUBLIC_HOSTS：网址的主机在这里（精确相同，或者去掉 www. 后相同）的，留主机、换路径；不在的整个网址换成代号。
 PUBLIC_DOMAINS：这些域名的任何子域名都算公共的。能让用户自己起子域名的平台（github.io、slack.com 的工作区、
@@ -62,6 +63,13 @@ Starling、Premier Inn、Travelodge、Expensify、Manchester City Council、Manc
 """.split("\n") for n in line.split("、") if n]
 
 TITLES = """Mr Mrs Ms Miss Dr Prof 先生 女士 小姐 老师 教练 医生 师傅 同学 妈妈 爸爸 奶奶 爷爷 阿姨 叔叔""".split()
+
+ORDINARY_NAMES = """may will grace mark rose hope faith joy dawn summer autumn april june august art bill frank chase grant guy hunter miles page major rich
+skip star sky stone king queen prince young long cook van trip don pat drew lane forest river temple paris china honey cherry candy sunny ginger amber ruby
+jade pearl olive violet lily daisy iris ivy holly heather hazel crystal angel destiny charity harmony melody mercy patience trinity jack gene norm max sandy
+sage sterling noble christian duke earl dean cliff lance dale glen reed robin wade ward pierce penny rocky misty mason porter cooper carter baker taylor
+wanting siting dating timing naming dining lining mining mending tuning canning banning tanning pining tiling fanning gaming taxing linen linger woman women
+human panda shine mango bingo he she you me man men song sun pan pen pin""".split()
 
 KIN = """妈妈 爸爸 我妈 我爸 老妈 老爸 妈 爸 父亲 母亲 老婆 老公 妻子 丈夫 太太 先生 儿子 女儿 孩子 哥哥 姐姐 弟弟 妹妹 爷爷 奶奶
 外公 外婆 姥姥 姥爷 岳父 岳母 公公 婆婆 叔叔 阿姨 舅舅 舅妈 姑姑 姑父 表妹 表弟 表哥 表姐 堂妹 堂弟 家人 家长 邻居 朋友 同事 同学

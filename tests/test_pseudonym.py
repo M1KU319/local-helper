@@ -117,6 +117,8 @@ def test_normalize_and_fold():
     ("用Mingzhou's MacBook Pro和mac-mini.local、DESKTOP-AB12CDE", "用<设备1>和<设备2>、<设备3>"),
     ("主机 Zhangsis-MacBook-Pro", "主机 <设备1>"),
     ("张四的iPhone", "<设备1>"),
+    # 生日
+    ("生日1990年3月5日，3月5日见", "生日<日期1>,3月5日见"),
     # 密钥、密码、令牌：删掉
     ("key是sk-abcdefghijklmnopqrstuvwxyz123456吧", f"key是{SECRET}吧"),
     ("令牌lh_abcdefghijklmnopqrstuvwxyz0123456789ABC", f"令牌{SECRET}"),
@@ -148,7 +150,6 @@ def test_each_kind_is_replaced(text, out):
 
 @pytest.mark.parametrize("text", [
     "日期2026-12-08 2026-12-09、08 1234、13:45:00、2020-2026、05/03/1990",   # 日期、时间
-    "生日1990年3月5日",                                                     # 生日这类日期不处理
     "¥1,234,567.89、共 12345678 元、1,234,567",                             # 金额
     "版本 1.2.3.4、v2.10.3",                                               # 版本号
     "github.com/ 和 https://github.com/",
@@ -1056,6 +1057,91 @@ Cambridge English test
 @pytest.mark.parametrize("text", ORDINARY)
 def test_ordinary_sentences_are_left_alone(text):
     assert code(text) == normalize(text)
+
+
+# 认得的人只写了一部分（第 19 轮）：只写名、对得上的只有一个人的用他的代号；只写姓、几个人同名的另给一个，换回原来的写法
+KNOWN = Dictionary([("你", ["江知夏", "Jiang Zhixia"]), *(("人物", [x]) for x in ("陈桂芳", "Sarah Whitfield", "刘建国", "Will Turner", "黄磊", "周子涵", "吴子涵"))])
+
+
+@pytest.mark.parametrize("text, out", [
+    ("Hi Zhixia, your order is ready", "Hi 你, your order is ready"),
+    ("Dear Mr Jiang", "Dear Mr <姓名1>"),
+    ("Zhixia's parcel was left next door", "你's parcel was left next door"),
+    ("知夏，你的快递到了", "你,你的快递到了"),
+    ("桂芳说周五来", "<人物1>说周五来"),
+    ("桂芳姐，汤好了", "<人物1>姐,汤好了"),
+    ("陈阿姨来过", "<姓名1>来过"),
+    ("小黄和老刘都到了", "<姓名1>和<姓名2>都到了"),
+    ("刘总下午到", "<姓名1>下午到"),
+    ("Dr Whitfield will see you now", "Dr <姓名1> will see you now"),
+    ("S. Whitfield signed it", "<姓名1> signed it"),
+    ("Sarah said yes", "<人物1> said yes"),
+    ("thanks, Will", "thanks, <人物1>"),
+    ("Kind regards,\nWill", "Kind regards,\n<人物1>"),
+    ("Hi Lei", "Hi <人物1>"),
+    ("建国，你到了吗", "<人物1>,你到了吗"),
+    ("祝好\n建国", "祝好\n<人物1>"),
+    ("和子涵约好了", "和<姓名1>约好了"),
+    ("李桂芳是另一个人", "<人物1>是另一个人"),
+    ("Sarah Jones is someone else", "<人物1> is someone else"),
+    ("mingzhou88 和 guifang_c", "mingzhou88 和 <人物1>"),
+])
+def test_known_people_by_part_of_their_name(text, out):
+    p = Pseudonymizer(Codebook(), KNOWN, 1)
+    assert p.apply(text) == out and p.final_check(out) == out and p.caught == []
+
+
+@pytest.mark.parametrize("text", [
+    "建国七十周年的展览",
+    "I will call you in May",
+    "小黄鱼降价了",
+    "桂花和芳香剂",
+    "这张总图要改",
+    "lei 是货币单位",
+    "老师傅带徒弟",
+    "陈列室今天关门",
+    "江阿姆斯特丹",
+])
+def test_ordinary_words_like_known_names_are_left_alone(text):
+    p = Pseudonymizer(Codebook(), KNOWN, 1)
+    assert p.final_check(p.apply(text)) == normalize(text)
+
+
+# 标签说了是人名、生日的：不认得的也换；标签后面又是标签的、别的日期不换
+@pytest.mark.parametrize("text, out", [
+    ("「基本信息 / 姓（拼音）」填「ZHOU」（你说的「姓周」）", "「基本信息 / 姓(拼音)」填「<姓名1>」(你说的「姓周」)"),
+    ("「基本信息 / 名（拼音）」填「QINGHE」，「性别」填「女」", "「基本信息 / 名(拼音)」填「<姓名1>」,「性别」填「女」"),
+    ("「Emergency contact / Surname」填「Pritchard」；先填过「Prichard」", "「Emergency contact / Surname」填「<姓名1>」;先填过「<姓名2>」"),
+    ("First name: Gwen  Last name: Pritchard", "First name: <姓名1>  Last name: <姓名2>"),
+    ("Surname\nPritchard\nGiven names\nGwen Elin", "Surname\n<姓名1>\nGiven names\n<姓名2>"),
+    ("First name\nLast name\nDate of birth", "First name\nLast name\nDate of birth"),
+    ("姓名：周清和", "姓名:<人物1>"),
+    ("姓名\n周清和\n性别\n女", "姓名\n<人物1>\n性别\n女"),
+    ("母亲姓名：周清和，职业：教师", "母亲姓名:<人物1>,职业:教师"),
+    ("紧急联系人：周清和（同事）", "紧急联系人:<人物1>(同事)"),
+    ("紧急联系人填的是周清和，姓（拼音）填了 ZHOU", "紧急联系人填的是<人物1>,姓(拼音)填了 <姓名1>"),
+    ("Emergency contact: Gwen Pritchard", "Emergency contact: <人物1>"),
+    ("Company name: Northgate Tools", "Company name: Northgate Tools"),
+    ("姓名是必填项，名字写错了可以改", "姓名是必填项,名字写错了可以改"),
+    ("First name 填错了", "First name 填错了"),
+    ("「出生日期」填「1971-11-30」", "「出生日期」填「<日期1>」"),
+    ("Date of birth: 30/11/1971, issued 30/11/2021", "Date of birth: <日期1>, issued 30/11/2021"),
+    ("DOB\n30 Nov 1971", "DOB\n<日期1>"),
+    ("生日：11 月 30 日，11 月 30 日要开会", "生日:<生日1>,11 月 30 日要开会"),
+    ("生日是周六，出生日期是必填项", "生日是周六,出生日期是必填项"),
+    ("1971年11月30日出生", "<日期1>出生"),
+])
+def test_labelled_names_and_birthdays(text, out):
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.apply(text) == out and p.final_check(out) == out
+    assert CODE_RE.sub(lambda m: p.book.value(m.group()), out) == normalize(text)
+
+
+def test_a_labelled_full_name_is_found_elsewhere_too():
+    """标签认出的整名，别处再出现也换（最后一查）；拆开的姓、名只在标签后面换。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    got = p.final_check(p.apply("Full name 填「Gwen Pritchard」，Surname 填「MAY」，后来 Gwen Pritchard 说 MAY 有空"))
+    assert got == "Full name 填「<人物1>」,Surname 填「<姓名1>」,后来 <人物1> 说 MAY 有空"
 
 
 def test_short_numbers_across_turns():

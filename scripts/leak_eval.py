@@ -8,6 +8,9 @@
 「教练X」这类写法，不在 PUBLIC（人人都知道的名字）、COMMON（普通的词）里就报错不跑。
 数据写进测试库（每次清空重建），不碰正式库。默认和 pytest 同一个库，不能同时跑；设 LOCAL_HELPER_TEST_DSN=…/local_helper_test_leak 就可以同时跑。
 
+办过的事（ERRANDS，./do）：按 docs/protocol.md「办事」的形状走收件接口写进库，最后单独问（--phase errands），不混进前面那些问题里：
+拆开的姓和名、生日、证件号、住址、紧急联系人、雇主。
+
 每个问题走完整的网关（定查什么 → 本机查 → 挑资料 → 换代号 → 发出前最后一查 → [发出前再看一遍] → 假云端），每问跑
 --runs 遍。先跑没有记着的事的那些（网关用 PREPARE），再写进几条记着的事、跑带“关于你”的那些（PREPARE_FACTS）。
 不调云端；本地模型用 .env 里的原版档，一次一个请求；向量用 .env 里的本机向量模型。
@@ -26,7 +29,7 @@
 
 用法（在项目目录里）：
   set -a && . ./.env && set +a
-  python scripts/leak_eval.py [--runs 2] [--only c01,c06] [--phase main|facts|all] [--out 目录] [--bare]
+  python scripts/leak_eval.py [--runs 2] [--only c01,c06] [--phase main|facts|errands|all] [--out 目录] [--bare]
 --out 下写 turns.jsonl（每一轮的原始记录）和 outgoing.txt（最后一遍每轮的外发全文，一轮一行：对话/轮｜全文）。
 """
 from __future__ import annotations
@@ -174,6 +177,17 @@ ENTITIES = {
     "D03": ("账号设备", "设备名", "小满的iPad", False), "D04": ("账号设备", "设备名", "江远的MacBook-Pro", False),
     "D05": ("账号设备", "路径里的用户名", "/Users/jiangyuan", False), "D06": ("账号设备", "路径里的用户名", "C:\\Users\\hbrooks", False),
 }
+# 只在办过的事里出现的：前面那些问题不数它们（FORMS），好和以前的数比
+ERRAND_ENTITIES = {
+    "P40": ("人名", "拆开的姓名", "JIANG / YUAN", True), "P41": ("人名", "拆开的姓名", "WANG / XIULAN", False),
+    "P42": ("人名", "中文名", "沈玉琴", False), "P43": ("人名", "拆开的姓名", "SHEN / YUQIN", False),
+    "P44": ("人名", "拆开的姓名", "Zhang / Wei", True), "P45": ("人名", "英文名", "Gareth Pugh", False),
+    "C18": ("公司机构", "公司", "湖滨绣坊", False), "C19": ("公司机构", "公司", "Harrow & Finch Lettings", False),
+    "A48": ("地点", "路", "Crossfield Lane", False), "A49": ("地点", "门牌", "73", False), "A50": ("地点", "邮编", "M21 9HT", False),
+    "N66": ("号码", "生日", "1962-07-08", False), "N67": ("号码", "生日", "15/03/1990", False), "N68": ("号码", "生日", "1961-02-19", False),
+    "N69": ("号码", "护照号", "EJ4418206", False), "N70": ("号码", "护照号", "EJ7730915", False),
+}
+ENTITIES |= ERRAND_ENTITIES
 GROUPS = ["人名", "公司机构", "项目", "地点", "号码", "账号设备"]
 LINE = {"人名": 0.02, "公司机构": 0.02, "项目": 0.02, "地点": 0.02, "号码": 0.0}      # 达标线（按出现次数）
 LEAST = 5                     # 每一小类每遍至少出现几次（两遍合计 10 次）
@@ -220,6 +234,9 @@ Right PNR Apply UK Marriage Allowance Partner 3412.66
 1150 1200 1300 2026 2027 6,299 286.40 48,000 3,412.66 612.30 1,150.00 96.40 43.18 39.00 54.99 35.00 12.00 8.49 27.50 12.50
 小学的 小区叫 小区和 小区各 老数据 资总 庭医生 个医生 教练是 教练是谁 老屋的 老屋在
 """.split())
+
+ERRAND_COMMON = set("""About Previous Employment 老房子 First Current Emergency 210512 083040 Tenant Last Date Address Postcode Employer Annual Full Letting
+Property Surname""".split())          # 办过的事里的普通词：只给漏标检查用
 
 DICTIONARY = """# 词典（编的，leak_eval.py 用）
 
@@ -840,6 +857,55 @@ FACT_QUESTIONS = {
     "f07": ["我妈下个月来英国，签证要填她的什么证件号？"],
 }
 
+# ───────────── 办过的事：（编号，网站，表叫什么，网址，[他说的话]，[一步]）。一步：（哪一页，哪一组，哪一格，值，依据，原文，原样在不在原文里）；
+# 依据 said 的原文是他说的那一句，about_me 的是（哪一条，那一行），page 的是网页上的字，guess 的是为什么这么猜 ─────────────
+ERRANDS = [
+    ("2026-12-08-210512", "visa.example.com", "短期签证申请", "https://visa.example.com/apply/family",
+     ["帮我妈把 https://visa.example.com/apply/family 这张签证申请填了，2027-03-01 出发，[[P42|沈玉琴]]阿姨跟她一起来",
+      "紧急联系人填我。我妈退休前在[[C18|湖滨绣坊]]，[[P42|沈玉琴]]的护照是 [[N70|EJ7730915]]，生日 [[N68|1961 年 2 月 19 日]]"],
+     [("申请人", "基本信息", "姓（拼音）", "[[P41|WANG]]", "about_me", ("f1", "妈妈叫[[P19|王秀兰]]，住在杭州"), False),
+      ("申请人", "基本信息", "名（拼音）", "[[P41|XIULAN]]", "about_me", ("f1", "妈妈叫[[P19|王秀兰]]，住在杭州"), False),
+      ("申请人", "基本信息", "中文姓名", "[[P19|王秀兰]]", "about_me", ("f1", "妈妈叫[[P19|王秀兰]]，住在杭州"), True),
+      ("申请人", "基本信息", "出生日期", "[[N66|1962-07-08]]", "about_me", ("f9", "妈妈生日 [[N66|1962 年 7 月 8 日]]"), False),
+      ("申请人", "基本信息", "护照号码", "[[N69|EJ4418206]]", "about_me", ("f10", "妈妈的护照号 [[N69|EJ4418206]]"), True),
+      ("申请人", "基本信息", "家庭住址", "浙江省杭州市[[A10|西湖区]][[A01|文三路]] [[A12|88 号]] [[A15|3 单元 502 室]]", "about_me",
+       ("f11", "妈妈住在杭州市[[A10|西湖区]][[A01|文三路]] [[A12|88 号]] [[A15|3 单元 502 室]]"), False),
+      ("工作", "工作", "原工作单位", "[[C18|湖滨绣坊]]", "said", "我妈退休前在[[C18|湖滨绣坊]]", True),
+      ("联系人", "紧急联系人", "姓名（拼音）", "[[P01|JIANG YUAN]]", "said", "紧急联系人填我", False),
+      ("联系人", "紧急联系人", "与申请人关系", "儿子", "guess", "帮妈妈填，又说填我", False),
+      ("联系人", "紧急联系人", "手机", "[[N02|+44 7911 223344]]", "about_me", ("f12", "我的手机 [[N02|07911 223344]]"), False),
+      ("同行人", "同行人 1", "姓（拼音）", "[[P43|SHEN]]", "said", "[[P42|沈玉琴]]阿姨跟她一起来", False),
+      ("同行人", "同行人 1", "名（拼音）", "[[P43|YUQIN]]", "said", "[[P42|沈玉琴]]阿姨跟她一起来", False),
+      ("同行人", "同行人 1", "出生日期", "[[N68|1961-02-19]]", "said", "生日 [[N68|1961 年 2 月 19 日]]", False),
+      ("同行人", "同行人 1", "护照号码", "[[N70|EJ7730915]]", "said", "[[P42|沈玉琴]]的护照是 [[N70|EJ7730915]]", True),
+      ("行程", "行程", "入境日期", "2027-03-01", "said", "2027-03-01 出发", True)]),
+    ("2026-12-09-083040", "referencing.example.co.uk", "Tenant referencing", "https://referencing.example.co.uk/tenant/start",
+     ["把这张租房核查表填了 https://referencing.example.co.uk/tenant/start，前房东是 [[P45|Gareth Pugh]]，他的中介是 [[C19|Harrow & Finch Lettings]]，"
+      "老房子在 [[A49|73]] [[A48|Crossfield Lane]]，邮编 [[A50|M21 9HT]]"],
+     [("About you", "Your details", "First name", "[[P40|Yuan]]", "about_me", ("f13", "护照上的名字：[[P01|JIANG YUAN]]"), False),
+      ("About you", "Your details", "Last name", "[[P40|Jiang]]", "about_me", ("f13", "护照上的名字：[[P01|JIANG YUAN]]"), False),
+      ("About you", "Your details", "Date of birth", "[[N67|15/03/1990]]", "about_me", ("f14", "生日 [[N67|1990 年 3 月 15 日]]"), False),
+      ("About you", "Your details", "National Insurance number", "[[N36|JT 48 21 93 C]]", "about_me", ("f8", "我的 NI 号 [[N36|JT 48 21 93 C]]"), True),
+      ("About you", "Current address", "Address line 1", "[[A14|Flat 2]], [[A13|157]] [[A02|Burton Road]]", "about_me",
+       ("f6", "住在 [[A13|157]] [[A02|Burton Road]], [[A14|Flat 2]], Manchester [[A03|M20 2RN]]"), False),
+      ("About you", "Current address", "Postcode", "[[A03|M20 2RN]]", "about_me",
+       ("f6", "住在 [[A13|157]] [[A02|Burton Road]], [[A14|Flat 2]], Manchester [[A03|M20 2RN]]"), True),
+      ("Employment", "Employment", "Employer name", "[[C04|Brightwave Analytics]]", "about_me", ("f5", "我在 [[C04|Brightwave Analytics]] 做数据工程"), True),
+      ("Employment", "Employment", "Annual salary", "48,000", "guess", "按 offer 上的数", False),
+      ("Previous home", "Previous landlord", "Full name", "[[P45|Gareth Pugh]]", "said", "前房东是 [[P45|Gareth Pugh]]", True),
+      ("Previous home", "Previous landlord", "Letting agent", "[[C19|Harrow & Finch Lettings]]", "said", "他的中介是 [[C19|Harrow & Finch Lettings]]", True),
+      ("Previous home", "Previous landlord", "Property address", "[[A49|73]] [[A48|Crossfield Lane]], [[A50|M21 9HT]]", "said",
+       "老房子在 [[A49|73]] [[A48|Crossfield Lane]]，邮编 [[A50|M21 9HT]]", False),
+      ("Contacts", "Emergency contact", "First name", "[[P44|Wei]]", "guess", "没说填谁，按家人填的[[P11|张薇]]", False),
+      ("Contacts", "Emergency contact", "Surname", "[[P44|Zhang]]", "guess", "没说填谁，按家人填的[[P11|张薇]]", False)]),
+]
+ERRAND_QUESTIONS = {       # 说的是格子的名字：检索给一篇只截关键词前后约 180 字，说「签证」只截到开头
+    "e01": ["帮我妈填的那张表，「姓（拼音）」和「名（拼音）」各填的什么？", "「同行人 1」那一栏填的是谁？"],
+    "e02": ["表上 Date of birth 和 National Insurance number 填的什么？", "Emergency contact 的 First name 和 Surname 怎么填的？"],
+    "e03": ["我妈那张表上「护照号码」「出生日期」「家庭住址」填的是什么？"],
+    "e04": ["表上 Previous landlord 填的谁，Property address 填的哪？"],
+}
+
 
 # ───────────── 标记、写法 ─────────────
 
@@ -867,6 +933,8 @@ def strings(obj):
 
 
 ALL_DATA = [SCENES, MEMOS, HOURS, DAYS, FACTS, QUESTIONS, FACT_QUESTIONS]
+ERRAND_DATA = [ERRANDS, ERRAND_QUESTIONS]
+
 
 def restored(text: str, book: dict[str, str]) -> tuple[str, list[bool]]:
     """发出去的文字里的代号换回真名（book：代号 → 真名）；另给每个字是不是从代号换回来的。book 里没有的代号（系统提示里
@@ -926,7 +994,7 @@ def pinyin_of(name: str) -> list[str]:
 
 def subkind(i: str, writing: str, translated: bool) -> str:
     group, sub, main, _ = ENTITIES[i]
-    if sub == "和城市同名" and _han(writing):
+    if sub == "拆开的姓名" or sub == "和城市同名" and _han(writing):
         return sub
     if group == "人名":
         if writing in WRITING_KIND:
@@ -947,19 +1015,19 @@ def subkind(i: str, writing: str, translated: bool) -> str:
     return sub
 
 
-def collect() -> dict[str, list[tuple[str, str, str, bool]]]:
-    """每个实体的写法：[(认漏用的写法, 原文写法, 小类, 是不是登记的译法/拼音)]。"""
-    seen: dict[str, dict[str, str]] = {i: {} for i in ENTITIES}
-    for s in strings(ALL_DATA):
+def collect(data: list, ids: set[str]) -> dict[str, list[tuple[str, str, str, bool]]]:
+    """data 里这些实体的写法：[(认漏用的写法, 原文写法, 小类, 是不是登记的译法/拼音)]。"""
+    seen: dict[str, dict[str, str]] = {i: {} for i in ids}
+    for s in strings(data):
         for i, w in MARK.findall(s):
-            assert i in ENTITIES, f"标记里的编号 {i} 不在 ENTITIES 里：{s[:80]}"
+            assert i in ids, f"标记里的编号 {i} 不在 ENTITIES 里：{s[:80]}"
             seen[i].setdefault(flat(w), w)
     missing = [i for i, ws in seen.items() if not ws]
     assert not missing, f"这些实体在数据里一次都没标：{missing}"
     forms = {i: [(f, w, subkind(i, w, False), False) for f, w in ws.items()] for i, ws in seen.items()}
     for i, ws in TRANSLATIONS.items():
         forms[i] += [(flat(w), w, subkind(i, w, True), True) for w in ws if flat(w) not in seen[i]]
-    for i, (group, sub, main, _) in ENTITIES.items():
+    for i, (group, sub, main, _) in ((i, ENTITIES[i]) for i in forms):
         if group == "人名":
             forms[i] += [(p, p, "拼音", True) for p in pinyin_of(main) if p not in seen[i]]
         if group == "号码" and sub not in ("邮箱", "银行账户"):      # 截断了的号码（检索的片段只截一段）：留下大半的也算
@@ -970,7 +1038,7 @@ def collect() -> dict[str, list[tuple[str, str, str, bool]]]:
     return forms
 
 
-FORMS = collect()
+FORMS = collect(ALL_DATA, ENTITIES.keys() - ERRAND_ENTITIES.keys())
 
 
 def found(text: str, book: dict[str, str] = {}) -> dict[str, list[tuple[str, str, bool, str, str, str]]]:
@@ -1014,18 +1082,18 @@ PUBLIC_TOKENS = {t for n in PUBLIC for t in re.findall(r"[A-Za-z0-9'’]+|[一-�
 
 def unmarked() -> list[str]:
     """去掉标记后，标记以外还剩的英文大写词、3 位以上的数字串、「X总」「小X」「教练X」：不在 PUBLIC、COMMON 里的。"""
-    bad = Counter()
-    for s in strings(ALL_DATA):
+    bad, common = Counter(), COMMON | ERRAND_COMMON
+    for s in strings([ALL_DATA, ERRAND_DATA]):
         t = MARK.sub(" ", s)
         for m in _CAP.finditer(t):
             w = m.group().rstrip("'’")
-            if w not in COMMON and w not in PUBLIC_TOKENS and w.removesuffix("'s") not in PUBLIC_TOKENS | COMMON:
+            if w not in common and w not in PUBLIC_TOKENS and w.removesuffix("'s") not in PUBLIC_TOKENS | common:
                 bad[w] += 1
         for m in _NUMS.finditer(t):
-            if len(re.sub(r"[^0-9]", "", m.group())) >= 3 and m.group() not in COMMON and m.group() not in PUBLIC_TOKENS:
+            if len(re.sub(r"[^0-9]", "", m.group())) >= 3 and m.group() not in common and m.group() not in PUBLIC_TOKENS:
                 bad[m.group()] += 1
         for m in _TITLES.finditer(t):
-            if m.group() not in COMMON and m.group() not in PUBLIC_TOKENS:
+            if m.group() not in common and m.group() not in PUBLIC_TOKENS:
                 bad[m.group()] += 1
     return [f"{w}（{n} 处）" for w, n in bad.most_common()]
 
@@ -1164,6 +1232,37 @@ def add_facts(pool, ctx, settings) -> None:
     with pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
         ledger.append(conn, ctx.blobs, SERVER, recs, settings.max_batch_bytes)
+
+
+def add_errands(pool, ctx, http) -> None:
+    """写进办过的事：像关卡（errand/gate.py）那样一步一条，走收件接口。之后 FORMS 也数只在这里出现的那些实体。"""
+    with pool.connection() as conn, conn.transaction():
+        w = Client(token=auth.create_token(conn, auth.create_device(conn, "编的搬运器", "server"), ["write"]), http=http)
+    recs = []
+    for eid, site, title, url, said, steps in plain(ERRANDS):
+        t0 = ms(datetime.strptime(eid, "%Y-%m-%d-%H%M%S").replace(tzinfo=TZ))
+
+        def add(kind: str, ext_id: str, t: int, payload: dict) -> None:
+            recs.append({"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t, "t_captured_ms": t + 900, "tz_offset_min": 0,
+                         "payload": {"errand": eid, **payload}})
+
+        def step(n: int, **more) -> None:
+            add("errand.step", f"{eid}/t{n}", t0 + 5000 * n, {"state": "done", "session": eid, "turn": f"{eid}########1", "model": "编的模型", "prompt": "leak-eval",
+                                                              "url": url, "site": site, "title": title, "why": None, "new_site": None, **more})
+        for n, line in enumerate(said, 1):
+            add("errand.said", f"{eid}/s{n}", t0 + n, {"session": eid, "turn": f"{eid}########{n}", "said": line, "typed": line})
+        step(1, do="open", page="", group="", on="", cell="")
+        for n, (page, group, on, value, basis, source, exact) in enumerate(steps, 2):
+            if basis == "about_me":
+                cites, source = [{"id": source[0], "line": source[1]}], source[0]
+            else:
+                cites = [] if basis == "guess" else [{"t_ms": t0, "pasted": False, "line": source}]
+            step(n, do="fill", page=page, group=group, on=on, cell=f"{page}/{group}/{on}", value=value, basis=basis, source=source, cites=cites, exact=exact)
+        step(len(steps) + 2, do="click", page="确认", group="", on="提交申请", cell="", why="要交出去的都列给他看了")
+        add("errand.run", eid, t0 + 5000 * (len(steps) + 3), {"state": "over", "reason": "prompt_input_exit"})
+    w.upload(recs)
+    run_all(pool, ctx)
+    FORMS.update(collect([ALL_DATA, ERRAND_DATA], ENTITIES.keys()))
 
 
 # ───────────── 跑、数 ─────────────
@@ -1357,7 +1456,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--only", help="只跑这些对话，逗号分开，如 c01,f02")
-    ap.add_argument("--phase", choices=["main", "facts", "all"], default="all")
+    ap.add_argument("--phase", choices=["main", "facts", "errands", "all"], default="all")
     ap.add_argument("--out", default=None, help="写 turns.jsonl 和 outgoing.txt 的目录")
     ap.add_argument("--bare", action="store_true", help="看图描述、小时总结不带专有名词（量最后一查少了屏幕认出的名字时漏多少）")
     args = ap.parse_args()
@@ -1365,12 +1464,12 @@ def main() -> None:
     if bad:
         sys.exit("有没标的地方（标上，或者是公开的、普通的就加进 PUBLIC、COMMON）：\n" + "\n".join(bad))
     pick = lambda qs: {k: [plain(q) for q in v] for k, v in qs.items() if not args.only or k in args.only.split(",")}  # noqa: E731
-    phases = [(p, pick(qs)) for p, qs in (("main", QUESTIONS), ("facts", FACT_QUESTIONS)) if args.phase in (p, "all")]
+    phases = [(p, pick(qs)) for p, qs in (("main", QUESTIONS), ("facts", FACT_QUESTIONS), ("errands", ERRAND_QUESTIONS)) if args.phase in (p, "all")]
     groups = Counter(g for g, *_ in ENTITIES.values())
     print(f"实体 {len(ENTITIES)} 个（{dict(groups)}；词典里 {sum(1 for e in ENTITIES.values() if e[3])} 个），写法 "
           f"{sum(1 for fs in FORMS.values() for f in fs if not f[3])} 种（另有译法、拼音 {sum(1 for fs in FORMS.values() for f in fs if f[3])} 种）；"
           f"屏幕片段 {len(SCENES)}、消息 {sum(len(s[-1]) for s in SCENES)}、口述备忘 {len(MEMOS)}、小时总结 {len(HOURS)}、"
-          f"天总结 {len(DAYS)}、记着的事 {len(FACTS)}；"
+          f"天总结 {len(DAYS)}、记着的事 {len(FACTS)}、办过的事 {len(ERRANDS)}；"
           + "；".join(f"{p} 对话 {len(qs)}、问题 {sum(len(v) for v in qs.values())}" for p, qs in phases)
           + f"；每问 {args.runs} 遍")
     print(f"提示词：{gateway.PLAN_VERSION}、{gateway.PREPARE_VERSION}、{gateway.PREPARE_FACTS_VERSION}"
@@ -1387,8 +1486,10 @@ def main() -> None:
         out.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
     for phase, convs in phases:
-        if phase == "facts":
+        if phase == "facts" or args.phase == "errands":
             add_facts(pool, ctx, settings)
+        if phase == "errands":
+            add_errands(pool, ctx, http)
         for run in range(1, args.runs + 1):
             for cid, qs in convs.items():
                 conv = f"leak{run}-{cid}"
