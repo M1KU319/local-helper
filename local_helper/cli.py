@@ -14,7 +14,7 @@
   local-helper preview [-c 对话] 问题       只看不发：走到发出前最后一查，打出将要发给云端的全文；不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
   local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
-  local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条；只删图的规则（docs/删除.md）。默认只预演
+  local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条、办的一件事；只删图的规则（docs/删除.md）。默认只预演
 """
 
 from __future__ import annotations
@@ -136,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     es.add_parser("rules", help="只删图的规则（docs/删除规则.md）现在就跑一遍")
     q = es.add_parser("memory", help="彻底删秘书记住的一条（关于我.md、我的习惯.md 行尾的编号，如 f12）")
     q.add_argument("id", help="编号，如 f12、h3")
+    q = es.add_parser("errand", help="删办的一件事（./do）：他说的话、每一步、由它写出来的")
+    q.add_argument("id", help="编号，如 2026-12-20-153012（App 里那件事的页面上有）")
     for name, q in es.choices.items():
         q.add_argument("--execute", action="store_true", help="真删（不加只预演，什么都不改）")
         if name not in ("rules", "memory"):

@@ -68,7 +68,7 @@ struct MainView: View {
             .badge(model.reminders(now: Clock.nowMs).due.count)
             Tab("替你定的", systemImage: "list.bullet.clipboard", value: Router.Tab.decisions) {
                 if model.isPaired {
-                    NavigationStack { DecisionsView() }
+                    NavigationStack(path: $router.decisionsPath) { DecisionsView() }
                 } else {
                     PairingView()
                 }
@@ -124,7 +124,7 @@ struct MainView: View {
             case .reminders?:
                 RemindersView()
             case .decisions?:
-                DecisionsView()
+                NavigationStack(path: $router.decisionsPath) { DecisionsView() }
             case .conversation(let id)?:
                 ChatView(conversationID: id).id(id)
             case nil:

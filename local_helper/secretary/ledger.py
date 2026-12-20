@@ -166,7 +166,7 @@ def correction_obj(r: dict) -> dict:
 def learn_obj(r: dict) -> dict:
     """App 看到的一次“以后都这样吗”（同步里的 learn 条目、PATCH /v1/learn/{id} 的回答，接口 3.12）。"""
     p = r["payload"]
-    return {"id": r["ext_id"], "line": p["line"], "status": p["status"], "habit_id": p["habit_id"],
+    return {"id": r["ext_id"], "about": "name" if p.get("point") == "name" else "habit", "line": p["line"], "status": p["status"], "habit_id": p["habit_id"],
             "message_id": p["message_id"], "created_ms": p["created_ms"], "changed_ms": ms(r["t_event"])}
 
 

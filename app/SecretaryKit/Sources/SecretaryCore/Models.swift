@@ -243,12 +243,13 @@ public struct ExplainSection: Codable, Sendable, Hashable {
 
 /// 秘书替你定的一处（接口 3.9 `GET /v1/decisions` 里的一项）。“定成了什么”和“依据”都是入口写好的中文，原样显示。
 public struct Decision: Codable, Sendable, Hashable, Identifiable {
-    /// 依据：你说的、“关于我”里记着的、按你的习惯、从你的资料里找到的、我自己定的。
+    /// 依据：你说的、“关于我”里记着的、按你的习惯、从你的资料里找到的、网页上写的（办事时）、我自己定的。
     public enum Basis: String, Codable, Sendable, CaseIterable {
         case said
         case aboutMe = "about_me"
         case habit
         case found
+        case page
         case own = "self"
 
         public var label: String {
@@ -257,6 +258,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
             case .aboutMe: "“关于我”里记着的"
             case .habit: "按你的习惯"
             case .found: "从你的资料里找到的"
+            case .page: "网页上写的"
             case .own: "我自己定的"
             }
         }
@@ -265,7 +267,8 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var seq: Int
     public var createdMs: Int
-    /// 哪一处：`remember`、`remind`、`heard`、`followup`、`time`、`unclear`、`late`、`held`、`closed`、`told`、`quiet`。
+    /// 哪一处：`remember`、`remind`、`heard`、`followup`、`time`、`unclear`、`late`、`held`、`closed`、`told`、`quiet`、
+    /// `name`、`fill`、`ask`。合成的两种行：`errand`（办的一件事，`errand` 有值）、`names`（判断过的名字，一共一行）。
     public var point: String
     public var chose: String
     public var why: String
@@ -283,7 +286,11 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public var checkID: String?
     /// 记下的那一条（`point: "remember"`，接口 3.10）。
     public var memoryID: String?
-    /// “看了、没什么要说”按天合成的一条：那天看了几次。别的是 1。
+    /// 办哪件事时定的。
+    public var errandID: String?
+    public var errand: Errand?
+    public var detail: Detail
+    /// “看了、没什么要说”按天合成的一条：那天看了几次；`names` 是几个名字。别的是 1。
     public var count: Int
     /// 你改了它（接口 3.9）：先改的在前。
     public var corrections: [DecisionCorrection]
@@ -294,7 +301,8 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public init(id: String, seq: Int, createdMs: Int, point: String, chose: String, why: String, basis: Basis,
                 by: String = "code", model: String? = nil, prompt: String? = nil, conversationID: String? = nil,
                 turn: Int? = nil, reminderID: String? = nil, messageID: String? = nil, memo: MemoOrigin? = nil,
-                checkID: String? = nil, memoryID: String? = nil, count: Int = 1, corrections: [DecisionCorrection] = []) {
+                checkID: String? = nil, memoryID: String? = nil, errandID: String? = nil, errand: Errand? = nil,
+                detail: Detail = Detail(), count: Int = 1, corrections: [DecisionCorrection] = []) {
         self.id = id
         self.seq = seq
         self.createdMs = createdMs
@@ -312,12 +320,29 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
         self.memo = memo
         self.checkID = checkID
         self.memoryID = memoryID
+        self.errandID = errandID
+        self.errand = errand
+        self.detail = detail
         self.count = count
         self.corrections = corrections
     }
 
+    /// `detail` 里 App 用到的两样（办事时才有）。
+    public struct Detail: Codable, Sendable, Hashable {
+        /// 停下来问你时给你看的那张清单。
+        public var asked: String?
+        /// 填的值原样在依据里；`false` 是推出来的。
+        public var exact: Bool?
+
+        public init(asked: String? = nil, exact: Bool? = nil) {
+            self.asked = asked
+            self.exact = exact
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, seq, point, chose, why, basis, by, model, prompt, turn, memo, count, corrections
+        case id, seq, point, chose, why, basis, by, model, prompt, turn, memo, count, corrections, errand, detail
+        case errandID = "errand_id"
         case createdMs = "created_ms"
         case conversationID = "conversation_id"
         case reminderID = "reminder_id"
@@ -327,14 +352,44 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// 办的一件事（`./do`，接口 3.9）：哪个网站、填了几处、猜了几处、你改过几处、停下来问过几次、按了哪些改不回的、办完没有。
+public struct Errand: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var site: String
+    /// 网页的标题。
+    public var title: String?
+    public var filled: Int
+    public var guessed: Int
+    public var corrected: Int
+    public var asked: Int
+    public var pressed: [String]
+    public var over: Bool
+    /// 你说的第一句。
+    public var said: String?
+
+    public init(id: String, site: String, title: String? = nil, filled: Int, guessed: Int, corrected: Int = 0, asked: Int,
+                pressed: [String] = [], over: Bool = true, said: String? = nil) {
+        self.id = id
+        self.site = site
+        self.title = title
+        self.filled = filled
+        self.guessed = guessed
+        self.corrected = corrected
+        self.asked = asked
+        self.pressed = pressed
+        self.over = over
+        self.said = said
+    }
+}
+
 /// 决定下面挂的一处“你改了”（接口 3.9）：`line` 是入口写好的一句（“你改了：取消了这条提醒（原因：…），在 App 里”）。
 public struct DecisionCorrection: Codable, Sendable, Hashable, Identifiable {
     public var id: String
-    /// `cancel`、`retime`、`undo`、`edit`、`remove`。
+    /// `cancel`、`retime`、`undo`、`edit`、`remove`、`refill`（办事时填过的一格换了）。
     public var action: String
     public var line: String
     public var reason: String?
-    /// 在哪儿改的：`app`、`chat`、`file`。
+    /// 在哪儿改的：`app`、`chat`、`file`、`errand`（办事的时候说的）。
     public var `where`: String
     /// 算不算“你纠正了它”：改的是它自己定的，或者撤销、改写它记下的。
     public var counts: Bool
@@ -363,7 +418,7 @@ public struct DecisionCorrection: Codable, Sendable, Hashable, Identifiable {
 /// 这一周到现在（星期一 0 点起）：它自己定了几处、你改了几处（`GET /v1/decisions` 的 `week`）。
 public struct WeekCount: Codable, Sendable, Hashable {
     public var fromMs: Int
-    /// 分开数：`heard`、`followup`、`time`、`held`、`closed`、`told`。
+    /// 分开数：`heard`、`followup`、`time`、`held`、`closed`、`told`、`fill`。
     public var mine: [String: Int]
     public var mineTotal: Int
     public var corrected: Int
@@ -387,17 +442,21 @@ public struct DecisionPage: Codable, Sendable, Hashable {
     public var decisions: [Decision]
     public var more: Bool
     public var week: WeekCount
+    /// 筛一件办的事时：那件事。
+    public var errand: Errand?
     public var freshness: Freshness
 
-    public init(decisions: [Decision], more: Bool, week: WeekCount, freshness: Freshness = [:]) {
+    public init(decisions: [Decision], more: Bool, week: WeekCount, errand: Errand? = nil, freshness: Freshness = [:]) {
         self.decisions = decisions
         self.more = more
         self.week = week
+        self.errand = errand
         self.freshness = freshness
     }
 }
 
-/// `GET /v1/decisions` 的正文：筛法最多一种（这条提醒的、这条主动消息的、这个对话这一轮的），或者都不给（最近的）。
+/// `GET /v1/decisions` 的正文：筛法最多一种（这条提醒的、这条主动消息的、这个对话这一轮的、
+/// 办的这件事的、`point` 是 `name` 的每个名字），或者都不给（最近的）。
 public struct DecisionQuery: Codable, Sendable, Hashable, Identifiable {
     public var id: Self { self }
     public var limit: Int?
@@ -409,9 +468,14 @@ public struct DecisionQuery: Codable, Sendable, Hashable, Identifiable {
     public var messageID: String?
     public var conversationID: String?
     public var turn: Int?
+    public var errandID: String?
+    public var point: String?
 
     public init(limit: Int? = nil, before: Int? = nil, mine: Bool? = nil, reminderID: String? = nil,
-                messageID: String? = nil, conversationID: String? = nil, turn: Int? = nil) {
+                messageID: String? = nil, conversationID: String? = nil, turn: Int? = nil, errandID: String? = nil,
+                point: String? = nil) {
+        self.errandID = errandID
+        self.point = point
         self.limit = limit
         self.before = before
         self.mine = mine
@@ -422,7 +486,8 @@ public struct DecisionQuery: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case limit, before, mine, turn
+        case limit, before, mine, turn, point
+        case errandID = "errand_id"
         case reminderID = "reminder_id"
         case messageID = "message_id"
         case conversationID = "conversation_id"
@@ -774,7 +839,16 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case edited
     }
 
+    /// 问的是什么。
+    public enum About: String, Codable, Sendable {
+        /// 以后都这样吗：记成一条习惯。
+        case habit
+        /// 一个名字是不是你的隐私：是、不是都记下。
+        case name
+    }
+
     public var id: String
+    public var about: About
     public var line: String
     public var status: Status
     /// 答“是”“改一下再记”以后记下的那条习惯。
@@ -783,9 +857,10 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
     public var createdMs: Int
     public var changedMs: Int
 
-    public init(id: String, line: String, status: Status = .asked, habitID: String? = nil, messageID: String?,
+    public init(id: String, about: About = .habit, line: String, status: Status = .asked, habitID: String? = nil, messageID: String?,
                 createdMs: Int, changedMs: Int? = nil) {
         self.id = id
+        self.about = about
         self.line = line
         self.status = status
         self.habitID = habitID
@@ -795,17 +870,18 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, line, status
+        case id, about, line, status
         case habitID = "habit_id"
         case messageID = "message_id"
         case createdMs = "created_ms"
         case changedMs = "changed_ms"
     }
 
-    /// 答过以后那一句：“记下了：…”“好，不记”。
+    /// 答过以后那一句：“记下了（你的习惯）：…”“好，不记”；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”。
     public var answerText: String? {
         switch status {
         case .asked: nil
+        case _ where about == .name: "记下了：\(line)"
         case .yes, .edited: "记下了（你的习惯）：\(line)"
         case .no: "好，不记"
         }

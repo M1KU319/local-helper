@@ -6,12 +6,13 @@ for a; do case $a in -*) echo "./do 只收要办的事，不收参数：$a" >&2;
 [ -t 0 ] && [ -t 1 ] || { echo "./do 要在终端里用：提交以前要停下来问你。" >&2; exit 2; }
 cd "$(dirname "$0")/errand" || exit
 umask 077
-export ERRAND_RUN="$PWD/../data/errand/$(date +%Y-%m-%d-%H%M%S)" QWEN_CODE_LEGACY_MCP_BLOCKING=1
-mkdir -p "$ERRAND_RUN"
-find ../data/errand -mindepth 1 -maxdepth 1 -type d | while read -r d; do      # 以前办事留下的，一天没动过的删掉（里面有填过的值）
-  [ -n "$(find "$d" -mmin -1440 | head -1)" ] || rm -r "$d"
+export ERRAND_RUN="$PWD/../data/errand/$(date +%Y-%m-%d-%H%M%S)" QWEN_CODE_LEGACY_MCP_BLOCKING=1 ERRAND_MODEL=qwen4-35b-a3b-ud-iq3_xxs
+for d in ../data/errand/*/; do      # 以前办事留下的：没送进总账的再送，没正常退出的（一天没动过）收尾；都进了总账就删掉
+  [ -d "$d" ] || continue
+  if [ -f "$d/over.json" ] || [ -z "$(find "$d" -mmin -1440 | head -1)" ]; then ERRAND_RUN=${d%/} ../.venv/bin/python gate.py over; fi
 done
+mkdir -p "$ERRAND_RUN"
 printf %s "$*" > "$ERRAND_RUN/opening.txt"      # 命令后面那句也是你亲口说的；0.30.6 的钩子不给它标 submitted_prompt，关卡照这个认
-exec qwen --mcp-config mcp.json --allowed-mcp-server-names errand,local-helper --approval-mode default -m qwen4-35b-a3b-ud-iq3_xxs \
+exec qwen --mcp-config mcp.json --allowed-mcp-server-names errand,local-helper --approval-mode default -m "$ERRAND_MODEL" \
   --system-prompt "$(cat prompt.md)
 今天是 $(date +%Y-%m-%d)。" ${1:+-i "$*"}

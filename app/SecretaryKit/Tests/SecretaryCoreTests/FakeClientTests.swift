@@ -130,6 +130,15 @@ struct FakeClientTests {
         let mine = try await f.decisions(DecisionQuery(mine: true)).decisions
         #expect(!mine.isEmpty && mine.allSatisfy(\.isMine) && mine.count < all.decisions.count)
         #expect(mine.contains { $0.point == "quiet" && $0.count == 5 })
+
+        // 办的事一件一行、名字一共一行；点进去每一格，猜的在最前；每个名字一条。
+        let errand = try #require(all.decisions.filter { $0.point == "errand" }.first)
+        #expect(all.decisions.filter { $0.errandID != nil }.count == 1 && all.decisions.filter { ["names", "name"].contains($0.point) }.map(\.count) == [5])
+        let its = try await f.decisions(DecisionQuery(errandID: errand.errandID))
+        #expect(its.errand == errand.errand && its.decisions.filter { $0.point == "fill" }.count == errand.errand?.filled)
+        #expect(its.decisions.prefix(2).allSatisfy { $0.basis == .own } && its.decisions.dropFirst(2).allSatisfy { $0.basis != .own })
+        #expect(try await f.decisions(DecisionQuery(point: "name")).decisions.count == 5)
+        #expect(all.week.mine["fill"] == 2)
         let first = try await f.decisions(DecisionQuery(limit: 3))
         let next = try await f.decisions(DecisionQuery(limit: 3, before: first.decisions.last!.seq))
         #expect(first.more && first.decisions.count == 3 && next.decisions.first!.seq < first.decisions.last!.seq)

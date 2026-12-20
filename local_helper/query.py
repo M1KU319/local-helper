@@ -10,6 +10,7 @@ from psycopg import Connection
 
 from . import cjk
 from .embedder import Embedder, EmbedderError, vector_literal
+from .projections import errand
 from .projections.describe import DESCRIPTION
 from .projections.screen import BUCKET, FRAME, SEGMENT
 from .projections.summary import DAY, HOUR, label
@@ -224,7 +225,7 @@ def freshness_for(conn: Connection, *, found=(), source: str | None = None, kind
     """每个读接口都附带的“截至某时”。
 
     按来源筛选：给那个来源。按种类筛选：给记录过这些种类的来源（片段 screen.segment、描述 screen.description 算 screen.frame，
-    备忘的文字 voice.transcript 算 voice.memo）。
+    备忘的文字 voice.transcript 算 voice.memo，办的一件事 errand.doc 算 errand.said）。
     都没筛选，或者按种类一个来源也对不上：给全部来源。
     结果里出现过的来源总在里面。这样“没找到”也带着“截至某时”。
     """
@@ -234,7 +235,7 @@ def freshness_for(conn: Connection, *, found=(), source: str | None = None, kind
         wanted = {r["source_id"] for r in conn.execute(
             "SELECT s.source_id FROM sources s WHERE EXISTS ("
             " SELECT 1 FROM records r WHERE r.source_id = s.source_id AND r.kind = ANY(%s))",
-            ([FRAME if k in SCREEN_KINDS else MEMO if k == TRANSCRIPT else k for k in kinds],))}
+            ([FRAME if k in SCREEN_KINDS else MEMO if k == TRANSCRIPT else errand.SAID if k == errand.DOC else k for k in kinds],))}
     else:
         wanted = set()
     wanted |= set(found)
@@ -343,6 +344,8 @@ def get_record(conn: Connection, seq: int) -> dict | None:
         rec["video"] = frame_video(conn, rec["source"], rec["ext_id"])
     if rec["kind"] == MEMO:     # Mac 上转出的文字（voice.py）：还没转、不是带录音的当前版本、删了是 None
         rec["transcript"] = transcript(conn, seq)
+    if rec["source"] == errand.SOURCE:      # 办的这件事整篇（errand.py）：每一格填了什么、依据；全删了是 None
+        rec["errand"] = next(({"id": h["ext_id"], "title": title, "text": body} for h, title, body in errand.docs(conn, [errand.id_of(rec["ext_id"])])), None)
     rec["freshness"] = freshness(conn, [rec["source"]])
     return rec
 

@@ -207,6 +207,8 @@ public actor FakeSecretaryClient: SecretaryClient {
         }
         let status: Learn.Status, line: String
         switch answer {
+        case .yes where l.about == .name: (status, line) = (.yes, "「\(l.line.dropLast())」是你的隐私，发出去以前换成代号")
+        case .no where l.about == .name: (status, line) = (.no, "「\(l.line.dropLast())」不是你的隐私，以后不换成代号")
         case .yes: (status, line) = (.yes, l.line)
         case .no: (status, line) = (.no, l.line)
         case .edit(let text): (status, line) = (.edited, text)
@@ -218,7 +220,7 @@ public actor FakeSecretaryClient: SecretaryClient {
             return l
         }
         let now = Clock.nowMs
-        if status != .no {
+        if status != .no, l.about == .habit {
             let id = "h" + String((world.memory.keys.filter { $0.hasPrefix("h") }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
             // 学来的习惯不在哪个对话里说过：不进同步（真后台也一样），只在 Mac 的“我的习惯”文件里。
             world.memory[id] = MemoryEntry(id: id, kind: .habit, line: line, origin: "learned", conversationID: nil, turn: nil,

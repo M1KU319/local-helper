@@ -258,7 +258,7 @@ final class MockGateway: @unchecked Sendable {
                                                      "conversation_id": "c1", "turn": 2, "created_ms": 1, "changed_ms": nowMs]]]
         case ("PATCH", _) where parts.count == 3 && parts[1] == "learn":
             let edited = body["answer"] as? String == "edit"
-            return [["status": 200], ["learn": ["id": parts[2], "line": edited ? body["line"]! : "邮件都用英文回",
+            return [["status": 200], ["learn": ["id": parts[2], "about": "habit", "line": edited ? body["line"]! : "邮件都用英文回",
                                                 "status": edited ? "edited" : body["answer"]!, "habit_id": "h4",
                                                 "message_id": "p1", "created_ms": 1, "changed_ms": nowMs]]]
         case ("GET", _) where parts.count == 6 && parts[5] == "events":
@@ -277,7 +277,7 @@ final class MockGateway: @unchecked Sendable {
                 "id": "d1", "seq": 9, "created_ms": 1, "point": "time", "chose": "定成 12 月 23 日（星期三）15:00",
                 "basis": "said", "why": "你说“下周三下午”", "by": "code", "model": NSNull(), "prompt": NSNull(),
                 "conversation_id": "c1", "turn": 1, "reminder_id": body["reminder_id"] ?? NSNull(), "message_id": NSNull(),
-                "memo": NSNull(), "check_id": NSNull(), "refs": [[String: Any]](), "detail": [String: Any](), "count": 1,
+                "errand_id": NSNull(), "errand": NSNull(), "memo": NSNull(), "check_id": NSNull(), "refs": [[String: Any]](), "detail": [String: Any](), "count": 1,
                 "corrections": [[String: Any]](),
             ]], "more": false, "week": ["from_ms": 1, "mine": [String: Any](), "mine_total": 0, "corrected": 0],
                 "freshness": [String: Any]()]]

@@ -94,7 +94,7 @@ def build(http: httpx.Client) -> MCPServer:
         q: Annotated[str, Field(description="要找的词或一句话，中英文都行")],
         start: Time = None,
         end: Time = None,
-        kind: Annotated[str | None, Field(description="只找这些种类，逗号分隔，如 screen.segment（屏幕）、screen.message（对话消息）、voice.transcript（口述备忘的文字）、email、note")] = None,
+        kind: Annotated[str | None, Field(description="只找这些种类，逗号分隔，如 screen.segment（屏幕）、screen.message（对话消息）、voice.transcript（口述备忘的文字）、errand.doc（替用户在网上办过的事）、email、note")] = None,
         source: Annotated[str | None, Field(description="只找这个来源，如 mac:screen")] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 20,
     ) -> str:
@@ -108,6 +108,8 @@ def build(http: httpx.Client) -> MCPServer:
         用户在手机上录的口述备忘，Mac 上转出的文字另成一条（kind 是 voice.transcript）：seq 是那条备忘，t_event 是开始录的时刻；
         title 是文字里读音和用户词典里的名字一样的那几个名字（词典的写法；转写常把人名写成同音字），没有就空；
         全文和每段的起止秒数用 get_record 看。
+        替用户在网上办过的事（填表这类）一件一篇（kind 是 errand.doc）：title 是哪个网站、哪张表；正文是每一格填了什么、依据是什么，
+        和停下来问过用户什么；整篇用 get_record 看。问“上次那张表里某一格填的什么”就找它。
         必须有关键词；只想知道某段时间在干什么，用 screen_timeline。"""
         return get("/v1/search", q=q, kind=kind, source=source, limit=limit, **{"from": start, "to": end})
 
@@ -118,7 +120,8 @@ def build(http: httpx.Client) -> MCPServer:
         屏幕帧的截图：早期的帧在 blobs 里；之后的帧在 video 里（所在 MP4 段的 seq 和第几帧），刚截的帧还没压进 MP4 时 video 为空。
         口述备忘（voice.memo）带 transcript：Mac 上转出的全文 text（一段一行）和 segments（每段的 start、end 秒，从开始录算起，
         和 text）；names：文字里读音和用户词典里的名字一样的地方 [{heard 原文的写法, name 词典的写法}]，原文没改，
-        是不是指那个人要看上下文；transcribed_at 为空是还没转完，error 有值是没转成；transcript 为空是这一版没有录音或者删了。"""
+        是不是指那个人要看上下文；transcribed_at 为空是还没转完，error 有值是没转成；transcript 为空是这一版没有录音或者删了。
+        替用户办过的事（来源 mac:errand）带 errand：那一件的标题和整篇。"""
         return get(f"/v1/records/{seq}")
 
     @server.tool(annotations=READ_ONLY, structured_output=False)

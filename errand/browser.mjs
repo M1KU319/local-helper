@@ -65,7 +65,7 @@ function hush(long) {
 
 const LONG = 40;
 let agent, browser, tab;
-const state = { url: null, host: null, page: '', text: '', items: {}, seen: {}, filled: [], opened: null };
+const state = { url: null, host: null, title: '', page: '', text: '', items: {}, seen: {}, filled: [], opened: null };
 const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
 const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
@@ -95,7 +95,7 @@ async function look() {
   const lines = (await tab.playwright.domSnapshot()).split('\n');
   await tab.playwright.evaluate(hush, 0);
   const heads = lines.flatMap((l) => /^\s*- '?heading "((?:[^"\\]|\\.)*)"/.exec(l)?.[1] ?? []);
-  state.page = heads[0] ?? (await tab.title()) ?? '';
+  state.title = (await tab.title()) ?? ''; state.page = heads[0] ?? state.title;
   const found = lines.map((l) => {
     const m = /^(\s*)- '?([a-z]+)(?: "((?:[^"\\]|\\.)*)")?(.*?)\[ref=(\w+)\](.*)$/.exec(l);
     return m && { indent: m[1].length, role: m[2], name: m[3] ? JSON.parse(`"${m[3]}"`) : '', ref: m[5], hand: l.includes('[cursor=pointer]') };
@@ -121,7 +121,7 @@ async function look() {
   state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
   for (const i of Object.values(state.items)) if (INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options)) remember(i);   // 弹出来的列表不是一格
   save();
-  return `网址：${state.url}\n标题：${await tab.title()}\n${shown.join('\n')}`;
+  return `网址：${state.url}\n标题：${state.title}\n${shown.join('\n')}`;
 }
 
 // 关卡对这一次调用说了什么（gate.py 写的，最后一条参数一样的）。没有：钩子没跑

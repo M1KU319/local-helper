@@ -57,9 +57,10 @@ from ..embedder import make_embedder
 from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
+from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..vision import BadAnswer, ModelUnavailable, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE,
-               MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, correct, corrections, decisions, followups, heartbeat, learn,
+               MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, correct, corrections, decisions, errands, followups, heartbeat, learn,
                ledger, memory, memos, names, remember, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
@@ -374,6 +375,7 @@ class Entrance:
         self.spawn(self.forever("清传到一半的文件", self.uploads_gc()))
         if self.ctx.vision is not None:
             self.spawn(self.forever("筛口述备忘", self.memos()))
+            self.spawn(self.forever("读办的事", self.errands()))
         log.info("入口起来了：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
 
     async def shutdown(self) -> None:
@@ -627,9 +629,9 @@ class Entrance:
             return {**ledger.sync_page(conn, after, limit), "freshness": self._freshness(conn)}
 
     @staticmethod
-    def _freshness(conn) -> dict:
+    def _freshness(conn, *more: str) -> dict:
         return {src: v and {k: ledger.iso(t) for k, t in v.items()}
-                for src, v in query.freshness(conn, [SOURCE, GW_SOURCE]).items()}
+                for src, v in query.freshness(conn, [SOURCE, GW_SOURCE, *more]).items()}
 
     # 发消息、接着收、停止、看一轮（第 3.3 节）
 
@@ -879,20 +881,21 @@ class Entrance:
 
     async def do_decisions(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         limit, before, mine = body.get("limit", 50), body.get("before"), body.get("mine", False)
-        by = {k: body[k] for k in ("reminder_id", "message_id", "conversation_id") if k in body}
+        by = {k: body[k] for k in ("reminder_id", "message_id", "conversation_id", "errand_id", "point") if k in body}
         turn = body.get("turn")
-        if not (set(body) <= {"limit", "before", "mine", "reminder_id", "message_id", "conversation_id", "turn"}
+        if not (set(body) <= {"limit", "before", "mine", "turn", *by}
                 and _int(limit, 1, decisions.MAX) and (before is None or _int(before, 1, 1 << 62))
                 and isinstance(mine, bool) and len(by) <= 1 and all(_str(v) and 0 < len(v) <= 64 for v in by.values())
+                and by.get("point", decisions.NAME) == decisions.NAME
                 and (turn is None or ("conversation_id" in by and _int(turn, 1, 999_999_999)))):
             raise Api(400, "bad_request", f"limit 1–{decisions.MAX}；before 是上一页最后一条的 seq；mine 是 true/false；"
-                      "筛法最多一种：reminder_id、message_id、conversation_id（可以带 turn）")
+                      "筛法最多一种：reminder_id、message_id、conversation_id（可以带 turn）、errand_id、point（只有 name）")
         await reply.answer(200, await asyncio.to_thread(self._decisions, limit, before, mine, by, turn))
 
     def _decisions(self, limit: int, before: int | None, mine: bool, by: dict, turn: int | None) -> dict:
         with self.pool.connection() as conn:
             return {**decisions.listing(conn, limit=limit, before=before, mine=mine, turn=turn, **by),
-                    "freshness": self._freshness(conn)}
+                    "freshness": self._freshness(conn, ERRAND_SOURCE)}
 
     # 记住的事（第 3.10 节）：撤销
 
@@ -1126,6 +1129,30 @@ class Entrance:
                 self.job_error("memo", "筛口述备忘", e)
                 return
 
+    async def errands(self) -> None:
+        """办的事（./do）进了总账的，一条一条读（errands.py）。有新记录就醒；最多 60 秒看一次。"""
+        while True:
+            changed = self.changed_event()
+            await asyncio.to_thread(self.read_errands)
+            try:
+                await asyncio.wait_for(changed.wait(), 60.0)
+            except TimeoutError:
+                pass
+
+    def read_errands(self) -> None:
+        """读到没有等着的为止。出错和筛备忘的一样（screen_memos）。"""
+        while (r := errands.next_waiting(self)) is not None:
+            try:
+                errands.handle(self, r)
+            except ModelUnavailable as e:
+                self.model_failed(e)
+                return
+            except gateway.Erased:
+                log.info("办事的记录 %s 读的时候被彻底删了：什么都没写", r["ext_id"])
+            except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
+                self.job_error("errand", "读办的事", e)
+                return
+
     async def reminders(self) -> None:
         """到点的明说的提醒：写一条主动消息，推送。下一个到点时、有新记录时（可能是新提醒）、最多 60 秒醒一次。"""
         while True:
@@ -1175,11 +1202,12 @@ class Entrance:
     # ───────────── 主动：说一句、出错、心跳 ─────────────
 
     def write(self, recs: list[dict], *, conv: str | None = None, message_id: str | None = None,
-              memo: dict | None = None, reminder_id: str | None = None,
+              memo: dict | None = None, errand: int | None = None, reminder_id: str | None = None,
               found: tuple[list[dict] | None, int] | None = None, read: list[tuple[str, str]] = ()) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         conv、message_id：这批属于这个对话（这一轮你发的那句）。它已经彻底删了（erase.py）：不写，抛 gateway.Erased。
         memo：这批是从这条口述备忘（这一版）筛出来的（memos.py）：这一版已经删了一样不写；写的同时记下筛过了（memo_screens）。
+        errand：这批是从办事的这一条记录（它的 seq）写出来的（errands.py）：同上，处理过了记在 errand_seen。
         reminder_id：这批是因为这条提醒写的（到点发的消息、跟进的结论和留底）：这条提醒已经彻底删了（拒收名单里有它：
         删了它所在的对话、它出自的备忘、或者 --turns 删了建它的那一轮）一样不写。“秘书”对话本身不会删，只能靠这个认。
         found：（这批用到的资料，开始查资料时总账的最大编号）：看清单用的（heartbeat.check）；资料被这以后带 --turns 的删除
@@ -1206,6 +1234,8 @@ class Entrance:
                                     " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
                                     (memo["record_seq"], memo["source_id"], memo["ext_id"], memo["audio_sha256"])).rowcount:
                     return []                        # 这一版已经筛过了（不会有两个人同时筛，这里只是不写第二遍）
+            if errand is not None:
+                errands.claim(conn, errand)
             seqs = ledger.append(conn, self.ctx.blobs, SERVER, recs, self.s.max_batch_bytes)
         self.catch_up()
         return seqs

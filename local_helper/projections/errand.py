@@ -1,0 +1,98 @@
+"""办事（./do，errand/gate.py 记的，docs/protocol.md「办事」）：一件事在检索里是一篇。
+
+标题是哪个网站、那张表叫什么；正文是他说的话、每一格填了什么和依据（填过几次的写最后一次，带上以前填的）、停下来问他的和他的回答。
+种类写 errand.doc，ext_id 是这件事的编号，seq 是它最后一条记录（get_record 按它取回整篇）。全文、向量两个投影器碰到它的
+任何一条记录就把这一篇重做一遍。
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from psycopg import Connection, Cursor
+
+SOURCE, SAID, STEP, RUN, DOC = "mac:errand", "errand.said", "errand.step", "errand.run", "errand.doc"
+PASTE = re.compile(r"\[Pasted Content \d+ chars\](?: #\d+)?")      # 他贴进来的一大段，在 typed 里只剩这个占位
+
+
+def id_of(ext_id: str) -> str:
+    """一条记录属于哪件事。"""
+    return ext_id.split("/", 1)[0]
+
+
+def name(p: dict) -> str:
+    """一格的名字：「行程 / 职业」。"""
+    return f"{p['group']} / {p['on']}" if p.get("group") else p["on"] or "（没写字的按钮）"
+
+
+def did(p: dict) -> str:
+    """打开、填、点的这一下，一句。"""
+    if p["do"] == "open":
+        return f"打开 {p['url']}"
+    if p["do"] == "click":
+        return f"按「{p['on']}」" if p["on"] else "按那个没写字的按钮"
+    return {"勾上": f"勾上「{name(p)}」", "不勾": f"不勾「{name(p)}」"}.get(p["value"], f"「{name(p)}」填「{p['value']}」")
+
+
+def basis(p: dict) -> str:
+    """这一格的值取自哪里。"""
+    if p["basis"] == "guess":
+        return f"没找到依据，我猜的：{p['source']}"
+    c = p["cites"]
+    if p["basis"] == "said":
+        out = f"你 {datetime.fromtimestamp(c[0]['t_ms'] / 1000).astimezone():%H:%M} {'贴进来的' if c[0]['pasted'] else '说的'}「{c[0]['line']}」"
+    elif p["basis"] == "page":
+        out = f"网页上写的「{c[0]['line']}」"
+    else:
+        out = "、".join(("“关于我”里的 " if x["id"].startswith("f") else "你的习惯 ") + f"{x['id']}「{x['line']}」" for x in c)
+    return out if p["exact"] else out + "；那里没有一模一样的字，是推出来的"
+
+
+def answered(p: dict) -> str:
+    """停下来问他的，他怎么答的。"""
+    if p["state"] == "refused":
+        return "你没点头" + (f"，说「{p['answer']}」" if p.get("answer") else "")
+    return "你点了头" + (f"，没做成：{p['error']}" if p["state"] == "failed" else "")
+
+
+def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]]:
+    """这几件事各写成一篇：（像一条记录的头，标题，正文）。记录全删了的没有。"""
+    by: dict[str, list[dict]] = {}
+    for r in cur.execute(
+            "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s"
+            " AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY kind, ext_id, t_captured DESC, seq DESC) r"
+            " ORDER BY t_event, seq", (SOURCE, sorted(ids))):
+        by.setdefault(id_of(r["ext_id"]), []).append(r)
+    return [({"source_id": SOURCE, "kind": DOC, "ext_id": i, "seq": max(r["seq"] for r in rs), "t_event": rs[0]["t_event"]}, *_write(rs))
+            for i, rs in sorted(by.items())]
+
+
+def _write(rs: list[dict]) -> tuple[str, str]:
+    steps = [r["payload"] for r in rs if r["kind"] == STEP]
+    uniq = lambda key: "、".join(dict.fromkeys(p[key] for p in steps if p.get(key) and p["state"] == "done"))      # noqa: E731
+    cells: dict[str, list[dict]] = {}
+    for p in steps:
+        if p["do"] == "fill" and p["state"] == "done":
+            cells.setdefault(p["cell"], []).append(p)
+    filled = [did(c[-1]) + f"（{basis(c[-1])}" + "".join(f"；先填过「{p['value']}」" for p in c[:-1] if p["value"] != c[-1]["value"]) + "）" for c in cells.values()]
+    asked = [f"{did(p)}：{answered(p)}" for p in steps if p["why"] and p["state"] in ("done", "refused", "failed")]
+    out = [(head, lines) for head, lines in (("你说的：", [r["payload"]["said"] for r in rs if r["kind"] == SAID]), ("填的：", filled), ("停下来问过你的：", asked)) if lines]
+    return " ".join(x for x in ("办事", uniq("site"), uniq("title")) if x), "\n".join("\n".join([head, *lines]) for head, lines in out)
+
+
+class Touched:
+    """这一批里碰到了哪几件事。"""
+
+    def __init__(self) -> None:
+        self.ids: set[str] = set()
+
+    def add(self, rec: dict) -> bool:
+        """是办事的记录就记下，回 True。"""
+        if rec["source_id"] == SOURCE:
+            self.ids.add(id_of(rec["ext_id"]))
+        return rec["source_id"] == SOURCE
+
+    def take(self) -> list[str]:
+        out, self.ids = sorted(self.ids), set()
+        return out

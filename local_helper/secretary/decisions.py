@@ -4,11 +4,12 @@
 和它定出来的东西（提醒、消息、提醒的新版本）同一批写。总账里已经有的不再抄一遍：决定记录指过去（refs、reminder_id、
 message_id），只多一句给人看的“定成了什么”（chose）和“依据”（why）。
 
-依据只有五种（basis），由程序按代码走的路径定，不让模型自己报；一处只标一种，取最弱的一环：
+依据只有六种（basis），由程序按代码走的路径定，不让模型自己报；一处只标一种，取最弱的一环：
   said      你说的：指到你那句话（chat.message）或那条口述备忘（voice.memo，带第几秒）
   about_me  “关于我”里记着的（memory.py；模型说照着哪条定的，程序认过它在用）
   habit     按你的习惯（memory.py；同上，见 follow）
   found     从你的资料里找到的：指到用的资料
+  page      网页上写的（只有办事时有）
   self      我自己定的：模型的判断、程序的默认值；能指到起因的也指过去
 定的是哪一处（point），固定这几种：
   remind    建了一条提醒：你明说了要我提醒（聊天里的、口述备忘里说了“提醒我”的）
@@ -23,12 +24,15 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
   quiet     看检查清单的一条：没什么要说。不写记录（每次心跳都有，成倍地多）：读的时候从 audit.check 里按天、按项数出来
   name      一个名字是不是你的隐私（names.py）：当成隐私、谁都知道、拿不准先当隐私；你答了问的那一句，再写一条。心跳里判断的不属于
             哪个对话（conversation_id 是 null）；不数进每周的数
+  fill      办事（./do）时填了网页上的一格：填了什么、依据；没依据的是猜的（self）。停下来问过你、你点了头的，依据是你说的
+  ask       办事时停下来问你：打开没点过名的网站、按改不回的按钮；连同当时给你看的清单（detail.asked）和你的回答
   remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
 谁定的（by）：code（程序），model（本地模型，带提示词版本）。
 程序定的默认值（没说几点定在几点、主动消息的时段、每天几条）有你的习惯管着时照习惯（rules.py），依据是 habit。
 你改了它定的东西：更正记录（corrections.py）挂在决定上，listing() 给每条决定带上（corrections），另给这一周的两个数（week）。
 决定记录跟着它属于的东西删（erase.py）：整个对话（conversation_id）、从某一轮起（turn）、口述备忘（memo.seq）、提醒（reminder_id）、
-看清单的那一次（message_id）、彻底删掉的一条记忆（memory_id）；判断名字的，跟着判断时看过的原文（detail.found）。
+看清单的那一次（message_id）、彻底删掉的一条记忆（memory_id）；判断名字的，跟着判断时看过的原文（detail.found）；办事的，跟着
+办事的那条记录（errand.step）。
 
 另外两样给 App 读：listing()（GET /v1/decisions）、explain()（一轮回答的过程，GET 一轮时带上）。
 """
@@ -41,15 +45,18 @@ from datetime import datetime, timedelta
 
 from psycopg import Connection
 
+from ..projections import errand as work
 from . import AUDIT_CHECK, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
     VOICE_MEMO, corrections, ledger, when
 from .when import day_time
 
-SAID, ABOUT_ME, HABIT, FOUND, SELF = "said", "about_me", "habit", "found", "self"
-BASES = (SAID, ABOUT_ME, HABIT, FOUND, SELF)
+SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
+BASES = (SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF)
 MINE = (FOUND, SELF)                       # “它自己定的”
-REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER, NAME = (
-    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name")
+REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER, NAME, FILL, ASK = (
+    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name", "fill", "ask")
+ERRAND, NAMES = "errand", "names"         # 读的时候合成的两种行：办的一件事、判断过的名字
+VERDICTS = PRIVATE, PUBLIC, UNSURE = "隐私", "公开", "拿不准"       # 一个名字判成什么（names.py）
 CODE, MODEL = "code", "model"
 MAX = 200                                  # 一页最多几条
 
@@ -105,12 +112,12 @@ def materials(found: list[dict] | None) -> str:
 def record(point: str, chose: str, basis: str, why: str, *, by: str, conversation_id: str | None, t_ms: int | None = None,
            turn: int | None = None, reminder_id: str | None = None, message_id: str | None = None,
            memo: dict | None = None, check_id: str | None = None, refs: list[dict] = (), detail: dict | None = None,
-           model: str | None = None, prompt: str | None = None, memory_id: str | None = None) -> dict:
-    """一条决定记录（ledger.record，调用方和它定出来的东西同一批写）。"""
+           model: str | None = None, prompt: str | None = None, memory_id: str | None = None, errand: dict | None = None) -> dict:
+    """一条决定记录（ledger.record，调用方和它定出来的东西同一批写）。errand：办哪件事时定的（{id, step}：编号、那条记录的 ext_id）。"""
     did, t = str(uuid.uuid4()), t_ms or ledger.now_ms()
     return ledger.record(DECISION, did, {
         "decision_id": did, "point": point, "conversation_id": conversation_id, "turn": turn, "reminder_id": reminder_id,
-        "message_id": message_id, "memo": memo, "check_id": check_id, "memory_id": memory_id, "chose": chose,
+        "message_id": message_id, "memo": memo, "check_id": check_id, "memory_id": memory_id, "errand": errand, "chose": chose,
         "detail": detail or {}, "basis": basis, "refs": list(refs), "why": why, "by": by, "model": model, "prompt": prompt}, t)
 
 
@@ -133,11 +140,12 @@ def follow(d: dict, e: dict | None) -> dict:
 def remembered(e: dict, replaced: dict | None, *, message_id: str | None, said_ms: int, tz: str, model: str,
                prompt: str) -> dict:
     """记住了一条（e：新建的那一版的 payload，带 kind、id）：依据是你说的，指到你那句话和这一条。"""
-    said = e["said_in"]
+    said = e["origin"]
     chose = f"记下了（{label(e['kind'])}）：{e['line']}" + (f"，换掉了以前记的「{replaced['line']}」" if replaced else "")
-    return record(REMEMBER, chose, SAID, f"你 {_at(said_ms, when.zone(tz), e['created_ms'])} 说的那句话里告诉我的",
-                  by=MODEL, conversation_id=said["conversation_id"], turn=said["turn"], memory_id=e["id"],
-                  refs=[{"kind": MESSAGE, "id": message_id}, {"kind": e["kind"], "id": e["id"]}],
+    return record(REMEMBER, chose, SAID, f"你 {_at(said_ms, when.zone(tz), e['created_ms'])} {'办事的时候' if said.get('errand') else ''}说的那句话里告诉我的",
+                  by=MODEL, conversation_id=said["conversation_id"], turn=said["turn"], memory_id=e["id"], errand=said.get("errand"),
+                  refs=[{"kind": work.SAID, "id": said["errand"]["step"]} if said.get("errand") else {"kind": MESSAGE, "id": message_id},
+                        {"kind": e["kind"], "id": e["id"]}],
                   detail={"replaced": replaced and replaced["id"]}, model=model, prompt=prompt, t_ms=e["created_ms"])
 
 
@@ -288,6 +296,26 @@ def told(item_id: str, item: str, found: list[dict] | None, audit_id: str, messa
                   refs=[{"kind": AUDIT_CHECK, "id": audit_id}])
 
 
+def filled(p: dict, link: dict, seq: int, t_ms: int) -> dict:
+    """办事时填了一格（errand.step 做成的那一版）。停下来问过他、他点了头的，是他定的。"""
+    base = {"guess": SELF, "said": SAID, "about_me": ABOUT_ME, "habit": HABIT, "page": PAGE}[p["basis"]]
+    agreed = bool(p["why"])
+    ids = [c["id"] for c in p["cites"] if "id" in c]
+    return record(FILL, work.did(p), SAID if agreed and base == SELF else base,
+                  work.basis(p) + ("；停下来问过你，你点了头" if agreed else ""), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
+                  refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}, *({"kind": FACT_KIND if i.startswith("f") else HABIT_KIND, "id": i} for i in ids)],
+                  detail={k: p[k] for k in ("site", "title", "url", "page", "group", "on", "cell", "value", "source", "exact")}
+                  | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
+
+
+def stopped(p: dict, link: dict, seq: int, t_ms: int) -> dict:
+    """办事时停下来问他的：他点了头做成的（填格子的算填，见 filled）、没点头的、点了头没做成的。"""
+    return record(ASK, f"{work.did(p)}：停下来问你，{work.answered(p)}", SAID, p["why"].split("\n", 1)[0], by=CODE, conversation_id=None,
+                  errand=link, t_ms=t_ms, refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}],
+                  detail={"do": p["do"], "on": p["on"], "site": p["site"], "title": p.get("title"), "url": p["url"], "new_site": p["new_site"],
+                          "asked": p["why"], "agreed": p["state"] != "refused", "done": p["state"] == "done", "answer": p.get("answer")})
+
+
 def has_held(conn: Connection, reminder_id: str) -> bool:
     return bool(conn.execute(
         "SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
@@ -303,8 +331,16 @@ def decision_obj(r: dict) -> dict:
             "chose": p["chose"], "basis": p["basis"], "why": p["why"], "by": p["by"], "model": p["model"],
             "prompt": p["prompt"], "conversation_id": p["conversation_id"], "turn": p["turn"],
             "reminder_id": p["reminder_id"], "message_id": p["message_id"], "memo": ledger.memo_obj(p),
-            "check_id": p["check_id"], "memory_id": p.get("memory_id"), "refs": p["refs"], "detail": p["detail"], "count": 1,
-            "corrections": []}
+            "check_id": p["check_id"], "memory_id": p.get("memory_id"), "errand_id": (p.get("errand") or {}).get("id"),
+            "refs": p["refs"], "detail": p["detail"], "count": 1, "corrections": [], "errand": None}
+
+
+def _row_obj(id: str, seq: int, t: datetime, point: str, chose: str, basis: str, why: str, **more) -> dict:
+    """读的时候合成的一行（办的一件事、名字）：和一条决定一样的样子。"""
+    return {"id": id, "seq": seq, "created_ms": ledger.ms(t), "point": point, "chose": chose, "basis": basis, "why": why, "by": MODEL,
+            "model": None, "prompt": None, "conversation_id": None, "turn": None, "reminder_id": None, "message_id": None, "memo": None,
+            "check_id": None, "memory_id": None, "errand_id": None, "refs": [], "detail": {}, "count": 1, "corrections": [], "errand": None,
+            **more}
 
 
 def _quiet_obj(r: dict) -> dict:
@@ -314,17 +350,85 @@ def _quiet_obj(r: dict) -> dict:
             "point": QUIET, "chose": f"{day.month} 月 {day.day} 日看了「{r['item']}」{looks}，没什么要说", "basis": FOUND,
             "why": f"每次都从你的资料里查了（一共用到 {r['used']} 条），没有你还不知道的新情况", "by": MODEL,
             "model": r["model"], "prompt": r["prompt"], "conversation_id": INBOX, "turn": None, "reminder_id": None,
-            "message_id": None, "memo": None, "check_id": r["item_id"], "memory_id": None, "refs": [],
-            "detail": {"day": day.isoformat(), "looks": n}, "count": n, "corrections": []}
+            "message_id": None, "memo": None, "check_id": r["item_id"], "memory_id": None, "errand_id": None, "refs": [],
+            "detail": {"day": day.isoformat(), "looks": n}, "count": n, "corrections": [], "errand": None}
+
+
+_WRITTEN = "r.source_id = 'secretary' AND r.kind = 'chat.decision' AND r.device_id = 'dev_secretary' AND r.erased_by IS NULL"
+
+
+def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
+    """这几件事（编号 → 一件）：哪个网站、填了几处、猜了几处、你改过几处、停下来问过几次、按了哪些改不回的、办完没有；cells、asks、others 是它的各条决定，
+    cells 里一格只有现在的那一条，填过几次的，前几次的更正都挂到它下面。"""
+    rows = [decision_obj(r) for r in conn.execute(
+        f"SELECT r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE {_WRITTEN} AND r.payload->'errand'->>'id' = ANY(%s)"
+        " ORDER BY r.seq", (ids,))]
+    corrections.attach(conn, rows)
+    run = {r["ext_id"]: r["payload"] for r in conn.execute(
+        "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND erased_by IS NULL",
+        (work.SOURCE, [work.SAID, work.RUN], [*ids, *(f"{i}/s1" for i in ids)]))}
+    out = {}
+    for i in ids:
+        mine, cells = [d for d in rows if d["errand_id"] == i], {}
+        for d in (d for d in mine if d["point"] == FILL):
+            before = cells.pop(d["detail"]["cell"], None)
+            cells[d["detail"]["cell"]] = {**d, "corrections": (before["corrections"] if before else []) + d["corrections"]}
+        asks, done = [d for d in mine if d["point"] == ASK], [d for d in mine if d["point"] in (FILL, ASK)]
+        about = {
+            "id": i, "site": "、".join(dict.fromkeys(d["detail"]["site"] for d in done if d["detail"]["site"])),
+            "title": next((d["detail"]["title"] for d in reversed(done) if d["detail"]["title"]), None),
+            "filled": len(cells), "guessed": sum(d["basis"] == SELF for d in cells.values()), "corrected": sum(len(d["corrections"]) for d in cells.values()),
+            "asked": len(asks) + sum(1 for d in mine if d["point"] == FILL and d["detail"]["asked"]),
+            "pressed": [d["detail"]["on"] for d in asks if d["detail"]["do"] == "click" and d["detail"]["done"] and not d["detail"]["new_site"]],
+            "over": i in run, "said": run[f"{i}/s1"]["said"] if f"{i}/s1" in run else None}
+        out[i] = {"about": about, "cells": list(cells.values()), "asks": asks, "others": [d for d in mine if d["point"] not in (FILL, ASK)]}
+    return out
+
+
+def _errand_obj(e: dict, seq: int, t: datetime) -> dict:
+    """“它替你定的”里办的一件事那一行。"""
+    a = e["about"]
+    parts = [f"填了 {a['filled']} 处", f"猜了 {a['guessed']} 处", *([f"你改了 {a['corrected']} 处"] if a["corrected"] else []), f"问过你 {a['asked']} 次",
+             "按了" + "".join(f"「{x}」" for x in a["pressed"]) if a["pressed"] else "没提交" if a["over"] else "还没提交"]
+    return _row_obj(f"errand/{a['id']}", seq, t, ERRAND, f"{a['site']}：" + "，".join(parts), SELF if a["guessed"] else SAID,
+                    f"你说的：{a['said'][:80]}" if a["said"] else "", errand=a, errand_id=a["id"])
+
+
+def of_errand(conn: Connection, id: str) -> dict:
+    """一件事的每一处（App 点进去看的）：每一格现在填的，猜的在最前，然后是推的、别的；再是停下来问过的、记下的。"""
+    e = _errands(conn, [id])[id]
+    cells = sorted(e["cells"], key=lambda d: (d["basis"] != SELF, d["detail"]["exact"], d["seq"]))
+    rows = [*cells, *e["asks"], *e["others"]]
+    return {"decisions": rows, "more": False, "errand": e["about"] if rows else None}
+
+
+# 一个名字现在判成什么：它最后那一条
+_NAMES = ("(SELECT DISTINCT ON (r.payload->'detail'->>'name') r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE"
+          f" {_WRITTEN} AND r.payload->>'point' = 'name' ORDER BY r.payload->'detail'->>'name', r.seq DESC) r")
+
+
+def _names_row(conn: Connection, before: int, mine: list[str]) -> list[dict]:
+    """名字那一行：判断过几个、各判成什么。"""
+    rows = conn.execute(f"SELECT r.payload->'detail'->>'verdict' AS verdict, count(*) AS n, max(r.seq) AS seq, max(r.t_event) AS t FROM {_NAMES}"
+                        " WHERE r.payload->>'basis' = ANY(%s) GROUP BY 1", (mine,)).fetchall()
+    if not rows or (seq := max(r["seq"] for r in rows)) >= before:
+        return []
+    by, n = {r["verdict"]: r["n"] for r in rows}, sum(r["n"] for r in rows)
+    return [_row_obj("names", seq, max(r["t"] for r in rows), NAMES, f"名字（{n} 个）", SELF,
+                     "哪些是你的隐私：" + "、".join(f"{v} {by[v]} 个" for v in VERDICTS if v in by), count=n)]
 
 
 def listing(conn: Connection, *, limit: int = 50, before: int | None = None, mine: bool = False,
             reminder_id: str | None = None, message_id: str | None = None, conversation_id: str | None = None,
-            turn: int | None = None) -> dict:
+            turn: int | None = None, errand_id: str | None = None, point: str | None = None) -> dict:
     """最近的决定，新的在上（按 seq）。筛法最多一种：这条提醒的；这条主动消息的（它自己的，它连着的提醒的，
-    它出自的口述备忘的，它问的那个名字是怎么判断的）；这个对话（这一轮）的。mine：只要它自己定的（found、self）。
-    不筛的时候另加看清单“没什么要说”的，按天、按项合成一条（seq 是那一天那一项最后一次的）。"""
-    sql, args = "", []
+    它出自的口述备忘的，它问的那个名字是怎么判断的）；这个对话（这一轮）的；办的这件事的（of_errand，一次全给）；
+    point 是 name：每个名字现在判成什么。mine：只要它自己定的（found、self）。
+    不筛的时候几样合成一行，seq 是那一组最后一条的：看清单“没什么要说”的按天、按项一条；办的事一件一条（照 mine 筛时，
+    有过猜的才有）；名字一共一条。"""
+    if errand_id:
+        return {**of_errand(conn, errand_id), "week": _this_week(conn)}
+    table, sql, args = "records r", "", []
     if reminder_id:
         sql, args = " AND r.payload->>'reminder_id' = %s", [reminder_id]
     elif message_id:
@@ -338,6 +442,10 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         if turn is not None:
             sql += " AND (r.payload->>'turn')::int = %s"
             args.append(turn)
+    elif point == NAME:
+        table = _NAMES
+    else:
+        sql, args = " AND r.payload->>'point' <> %s AND r.payload->'errand'->>'id' IS NULL", [NAME]
     if mine:
         sql += " AND r.payload->>'basis' = ANY(%s)"
         args.append(list(MINE))
@@ -345,12 +453,19 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         sql += " AND r.seq < %s"
         args.append(before)
     rows = conn.execute(
-        "SELECT r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE r.source_id = %s AND r.kind = %s"
-        f" AND r.device_id = %s AND r.erased_by IS NULL{sql} ORDER BY r.seq DESC LIMIT %s",
-        [SOURCE, DECISION, SERVER, *args, limit + 1]).fetchall()
+        f"SELECT r.seq, r.ext_id, r.t_event, r.payload FROM {table} WHERE {'true' if point else _WRITTEN}{sql}"
+        " ORDER BY r.seq DESC LIMIT %s", [*args, limit + 1]).fetchall()
     out = [decision_obj(r) for r in rows]
     corrections.attach(conn, out)
-    if not (reminder_id or message_id or conversation_id):
+    if not (reminder_id or message_id or conversation_id or point):
+        top = before or (1 << 62)
+        groups = conn.execute(
+            f"SELECT r.payload->'errand'->>'id' AS id, max(r.seq) AS seq, max(r.t_event) AS t FROM records r WHERE {_WRITTEN}"
+            " AND r.payload->'errand'->>'id' IS NOT NULL GROUP BY 1 HAVING max(r.seq) < %s AND bool_or(r.payload->>'basis' = ANY(%s))"
+            " ORDER BY 2 DESC LIMIT %s", (top, list(MINE if mine else BASES), limit + 1)).fetchall()
+        done = _errands(conn, [g["id"] for g in groups])
+        out += [_errand_obj(done[g["id"]], g["seq"], g["t"]) for g in groups]
+        out += _names_row(conn, top, list(MINE if mine else BASES))
         out += [_quiet_obj(r) for r in conn.execute(
             "SELECT * FROM (SELECT payload->>'item_id' AS item_id, (t_event AT TIME ZONE %s)::date AS day, max(seq) AS seq,"
             " max(t_event) AS t, count(*) AS n, (array_agg(payload->>'item' ORDER BY seq DESC))[1] AS item,"
@@ -361,25 +476,28 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
             " FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->>'error' IS NULL AND payload->>'tell' = 'false' GROUP BY 1, 2) q"
             " WHERE q.seq < %s ORDER BY q.seq DESC LIMIT %s",
-            (when.local_zone(), SOURCE, AUDIT_CHECK, SERVER, before or (1 << 62), limit + 1))]
+            (when.local_zone(), SOURCE, AUDIT_CHECK, SERVER, top, limit + 1))]
         out.sort(key=lambda d: d["seq"], reverse=True)
-    now = datetime.now(when.zone(when.local_zone()))
-    start = week_start(now)
-    return {"decisions": out[:limit], "more": len(out) > limit,
-            "week": {"from_ms": ledger.ms(start), **week(conn, start, now + timedelta(seconds=1))}}
+    return {"decisions": out[:limit], "more": len(out) > limit, "week": _this_week(conn), "errand": None}
 
 
 # ───────────── 每周的数（learn.weekly、listing 的 week）─────────────
 
 # 它自己定的、分开数的几种（只数写了记录的；“没什么要说”是读的时候合成的，不算）
-COUNTED = (HEARD, FOLLOWUP, TIME, HELD, CLOSED, TOLD)
+COUNTED = (HEARD, FOLLOWUP, TIME, HELD, CLOSED, TOLD, FILL)
 COUNTED_LABEL = {HEARD: "听出来的提醒", FOLLOWUP: "跟进", TIME: "自己定的时间", HELD: "压住没说", CLOSED: "悄悄标完成",
-                 TOLD: "看清单后告诉你的"}
+                 TOLD: "看清单后告诉你的", FILL: "办事时猜的"}
 
 
 def week_start(now: datetime) -> datetime:
     """这一周的星期一 0 点（now 的时区）。"""
     return (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _this_week(conn: Connection) -> dict:
+    now = datetime.now(when.zone(when.local_zone()))
+    start = week_start(now)
+    return {"from_ms": ledger.ms(start), **week(conn, start, now + timedelta(seconds=1))}
 
 
 def week(conn: Connection, start: datetime, end: datetime) -> dict:

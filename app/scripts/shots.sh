@@ -48,6 +48,10 @@ shoot 19-decisions-mine decisions-mine 5 -LHScrollBottom YES
 shoot 20-learn          inbox         5 -LHScrollBottom YES
 shoot 21-learn-answered inbox-answered 7 -LHScrollBottom YES
 shoot 22-cancel-reason  cancel-reason 6
+shoot 23-errand         errand        5
+shoot 24-errand-asked   errand        6 -LHScrollBottom YES
+shoot 25-names          names         5
+shoot 26-name-answered  inbox-name    6 -LHScrollBottom YES
 
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 xcrun simctl status_bar "$udid" clear

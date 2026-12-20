@@ -83,7 +83,28 @@ struct DecodingTests {
         #expect(usage["completion_tokens"] == .number(5))
     }
 
-    /// 接口 3.9：替你定的事。依据五种，`self` 在 Swift 里叫 `own`；“看了、没什么要说”是按天合成的一条，带次数。
+    /// 接口 3.9：办的一件事合成一行，`errand` 里是数；点进去每一格带当时的清单、是不是原样在依据里。
+    @Test func errandPage() throws {
+        let row = #"{"id":"2026-12-20-153012","site":"visa.example.com","title":"签证申请","filled":7,"guessed":1,"corrected":1,"asked":3,"pressed":["提交申请"],"over":true,"said":"帮我填这张表"}"#
+        let page = try JSONDecoder().decode(DecisionPage.self, from: Data(#"""
+            {"decisions":[
+              {"id":"d9","seq":40,"created_ms":9,"point":"fill","chose":"「职业」填「会计」","basis":"page","why":"网页上写的「职业：会计」",
+               "by":"model","model":"qwen","prompt":"errand-1","conversation_id":null,"turn":null,"reminder_id":null,"message_id":null,
+               "memo":null,"check_id":null,"memory_id":null,"errand_id":"2026-12-20-153012","errand":null,"refs":[],
+               "detail":{"site":"visa.example.com","title":null,"url":"https://visa.example.com/","page":"a","group":"","on":"职业","cell":"c",
+               "value":"会计","source":null,"exact":false,"asked":"要填「职业」","agreed":true},"count":1,"corrections":[]},
+              {"id":"errand/2026-12-20-153012","seq":39,"created_ms":8,"point":"errand","chose":"visa.example.com：填了 7 处","basis":"self","why":"",
+               "by":"model","model":null,"prompt":null,"conversation_id":null,"turn":null,"reminder_id":null,"message_id":null,
+               "memo":null,"check_id":null,"memory_id":null,"errand_id":"2026-12-20-153012","errand":\#(row),"refs":[],
+               "detail":{},"count":1,"corrections":[]}],
+             "more":false,"errand":\#(row),"week":{"from_ms":1,"mine":{"fill":1},"mine_total":1,"corrected":1},"freshness":{}}
+            """#.utf8))
+        #expect(page.decisions[0].basis == .page && page.decisions[0].detail == .init(asked: "要填「职业」", exact: false))
+        #expect(page.decisions[0].errand == nil && page.decisions[0].errandID == "2026-12-20-153012")
+        #expect(page.errand == page.decisions[1].errand && page.errand?.filled == 7 && page.errand?.pressed == ["提交申请"])
+    }
+
+    /// 接口 3.9：替你定的事。依据六种，`self` 在 Swift 里叫 `own`；“看了、没什么要说”是按天合成的一条，带次数。
     @Test func decisionPage() throws {
         let page = try JSONDecoder().decode(DecisionPage.self, from: Data(#"""
             {"decisions":[
@@ -112,7 +133,7 @@ struct DecodingTests {
         #expect(page.decisions[2].corrections[0].counts && page.decisions[2].corrections[0].where == "app")
         #expect(page.week == WeekCount(fromMs: 1, mine: ["heard": 0, "followup": 1, "time": 0, "held": 0, "closed": 0, "told": 0],
                                        mineTotal: 1, corrected: 1))
-        #expect(Decision.Basis.allCases.map(\.label) == ["你说的", "“关于我”里记着的", "按你的习惯", "从你的资料里找到的", "我自己定的"])
+        #expect(Decision.Basis.allCases.map(\.label) == ["你说的", "“关于我”里记着的", "按你的习惯", "从你的资料里找到的", "网页上写的", "我自己定的"])
         #expect(Decision.Basis(rawValue: "self") == .own && Decision.Basis(rawValue: "about_me") == .aboutMe)
         // 正文：只带给了的筛法。
         let encoder = JSONEncoder()

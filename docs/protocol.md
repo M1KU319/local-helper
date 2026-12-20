@@ -177,6 +177,26 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 - 消息没有说出来的时间（Screenpipe 的 `occurred_at` 是空的），`t_event` 是第一次在屏幕上看到它的时间。
 - 字段说明、每类多大见 [screen-capture.md](screen-capture.md)。
 
+### 办事（由 `./do` 的关卡 `errand/gate.py` 产生）
+
+来源 `mac:errand`。一件事的编号是开始的时刻（`2026-12-20-153012`），`ext_id` 都以它开头。走 `PUT /v1/batches/…`，用搬运器的令牌。先记，记进去了才做；`t_event_ms` 是那一步开始的时刻，`t_captured_ms` 是写这一版的时刻。
+
+| kind | `ext_id` | 什么时候写 | `payload` |
+|---|---|---|---|
+| `errand.said` | `<编号>/s<第几句>` | 他说了一句 | `session`、`turn`、`said`（全文，贴进来的也在内）、`typed`（他自己敲的，贴进来的一大段是一个占位） |
+| `errand.step` | `<编号>/<这次调用的编号>` | 打开、填一格、点一下，走一步写一版 | 见下 |
+| `errand.run` | `<编号>` | 办完 | `state`（`over`）、`reason`（怎么结束的） |
+
+`errand.step` 的 `payload`：
+
+- `do`：`open`、`fill`、`click`。`state`：`doing`（放行了）、`asking`（停下来问了）→ `done`、`refused`（他没点头，`answer` 是他接着说的那句）、`failed`（`error`）；`denied` 是关卡拦下的，不带填的值。
+- 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`cell`（同一格的记号，填过几次都一样）。
+- 填的：`value`、`basis`（`said`、`about_me`、`habit`、`page`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文）、`exact`（值原样在原文里，还是推出来的）。
+- 问的：`why`（当时给他看的清单；没停下来问是 `null`）、`new_site`（要去他没点过名的哪个网站）。
+- `errand`、`session`、`turn`、`model`、`prompt`（提示词的版本）。
+
+这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`）。决定、更正由秘书入口从这里读出来写。
+
 ### 新增一种数据
 
 App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `secretary`、`mac:gateway` 和种类 `chat.*`（对话、消息、提醒、替你定的事 `chat.decision`）、`gateway.turn`、`push.sent` 只有本机的秘书入口和秘书网关能写，从这里传回 `422`。它会原样进日志；

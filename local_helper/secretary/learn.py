@@ -120,12 +120,13 @@ def prompt(d: dict, c: dict, prev: tuple[dict, dict] | None, declined: list[str]
 
 
 def consider(app, now: datetime) -> int:
-    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。"""
+    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。办事时改的只记，不问。"""
     vision, made = app.ctx.vision, 0
     with app.pool.connection() as conn:
         seen = {r["ext_id"] for r in conn.execute(
             "SELECT DISTINCT ext_id FROM records WHERE source_id = %s AND kind = %s", (SOURCE, AUDIT_LEARN))}
-        todo = sorted((r for r in corrections.heads(conn, " AND (r.payload->>'counts')::boolean")
+        todo = sorted((r for r in corrections.heads(conn, " AND (r.payload->>'counts')::boolean AND r.payload->>'action' <> %s",
+                                                                (corrections.REFILL,))
                        if r["payload"]["status"] == "done" and r["ext_id"] not in seen),
                       key=lambda r: r["payload"]["created_ms"])
     for r in todo:

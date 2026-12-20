@@ -3,7 +3,8 @@ import SecretaryCore
 
 /// 它替你定的：秘书替你定的事，新的在前（接口 3.9）。最上面是这一周到现在它自己定了几处、你改了几处。
 /// 可以只看它自己定的（从你的资料里找到的、我自己定的）。你改过的，下面写着你改了什么。
-/// 点一条去它的提醒或对话。每次打开现取，不存本机；往下再取一页。
+/// 办的事一件一行、判断过的名字一共一行，点进去看每一处（ErrandView、NamesView）；别的点一条去它的提醒或对话。
+/// 每次打开现取，不存本机；往下再取一页。
 struct DecisionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -26,17 +27,24 @@ struct DecisionsView: View {
             Section {
                 Toggle("只看它自己定的", isOn: $mine).id("mine")
             } footer: {
-                Text("它自己定的：从你的资料里找到的、我自己定的。你说的、“关于我”里记着的、按你习惯的不算。")
+                Text("它自己定的：从你的资料里找到的、我自己定的。你说的、“关于我”里记着的、按你习惯的、网页上写的不算。")
             }
             Section {
                 if loaded, rows.isEmpty {
                     Text("没有").foregroundStyle(.secondary)
                 }
                 ForEach(rows) { d in
-                    Button { router.open(d, cache: model.cache) } label: {
-                        DecisionRow(decision: d).contentShape(Rectangle())
+                    switch d.point {
+                    case "errand":
+                        NavigationLink(value: Router.DecisionsPage.errand(d.errandID!)) { GroupRow(decision: d) }
+                    case "names":
+                        NavigationLink(value: Router.DecisionsPage.names(mine: mine)) { GroupRow(decision: d) }
+                    default:
+                        Button { router.open(d, cache: model.cache) } label: {
+                            DecisionRow(decision: d).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 if more {
                     Button("再往前看") { Task { await load(before: rows.last?.seq) } }
@@ -47,6 +55,12 @@ struct DecisionsView: View {
         .modifier(ScrollForScreenshot(proxy: proxy, id: "mine"))
         }
         .navigationTitle("它替你定的")
+        .navigationDestination(for: Router.DecisionsPage.self) {
+            switch $0 {
+            case .errand(let id): ErrandView(id: id)
+            case .names(let mine): NamesView(mine: mine)
+            }
+        }
         .onAppear {
             if router.decisionsMine {
                 router.decisionsMine = false
@@ -65,6 +79,140 @@ struct DecisionsView: View {
             more = page.more
             week = page.week
             loaded = true
+        } catch {
+            failure = SecretaryError.message(error)
+        }
+    }
+}
+
+/// 合成的一行：办的一件事（哪个网站、填了几处、猜了几处……）、判断过的名字。
+struct GroupRow: View {
+    let decision: Decision
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("\(Image(systemName: decision.errand == nil ? "person.text.rectangle" : "cursorarrow.click.2")) \(decision.errand == nil ? "名字是不是你的隐私" : "替你办的事")")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Spacer()
+                Text(Fmt.short(decision.createdMs)).font(.caption2).foregroundStyle(.tertiary)
+            }
+            if let title = decision.errand?.title { Text(title).fontWeight(.medium) }
+            Text(decision.chose)
+            Text(decision.why).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// 办的一件事：每一格现在填的是什么、依据是什么，猜的在最前；再是停下来问过你的（当时的清单、你怎么答的）、从你的话里记下的。
+struct ErrandView: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+    @State private var page: DecisionPage?
+    @State private var failure: String?
+    /// 清单展开着的几处（截图用的 `-LHScrollBottom YES`：都展开）。
+    @State private var open: Set<String> = []
+
+    var body: some View {
+        ScrollViewReader { proxy in List {
+            if let page {
+                if let e = page.errand {
+                    Section {
+                        if let said = e.said { LabeledContent("你说的") { Text(said) } }
+                        LabeledContent("网站", value: e.site)
+                        if let title = e.title { LabeledContent("网页", value: title) }
+                        LabeledContent("按了的", value: e.pressed.isEmpty ? (e.over ? "没提交" : "还没提交") : e.pressed.joined(separator: "、"))
+                        LabeledContent("编号") { Text(e.id).textSelection(.enabled).monospacedDigit() }
+                    } footer: {
+                        Text("要彻底删掉这件事，在 Mac 上用命令 local-helper erase errand 加这个编号。")
+                    }
+                    ForEach(Self.groups(page.decisions), id: \.title) { g in
+                        Section("\(g.title)（\(g.rows.count) 处）") {
+                            ForEach(g.rows) { d in
+                                DecisionRow(decision: d)
+                                if let asked = d.detail.asked {
+                                    DisclosureGroup("停下来问你时给你看的", isExpanded: Binding(
+                                        get: { open.contains(d.id) }, set: { if $0 { open.insert(d.id) } else { open.remove(d.id) } })) {
+                                        Text(asked).font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                        }
+                        .id(g.title)
+                    }
+                } else {
+                    Text("没有这件事，可能已经在 Mac 上删了。").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: page?.decisions.count) {
+            guard let page, UserDefaults.standard.bool(forKey: "LHScrollBottom") else { return }
+            open = Set(page.decisions.map(\.id))
+        }
+        .modifier(ScrollForScreenshot(proxy: proxy, id: "停下来问过你的"))
+        }
+        .navigationTitle("替你办的事")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task { await load() }
+        .refreshable { await load() }
+        .errorAlert($failure)
+    }
+
+    /// 入口给的先后不变，按是哪一种分开：猜的、推的、有依据的、停下来问过的、记下的。
+    static func groups(_ rows: [Decision]) -> [(title: String, rows: [Decision])] {
+        let kind = { (d: Decision) in
+            switch d.point {
+            case "fill": d.basis == .own ? "猜的" : d.detail.exact == false ? "推出来的" : "有依据的"
+            case "ask": "停下来问过你的"
+            default: "记下的"
+            }
+        }
+        return ["猜的", "推出来的", "有依据的", "停下来问过你的", "记下的"].map { t in (t, rows.filter { kind($0) == t }) }.filter { !$0.rows.isEmpty }
+    }
+
+    private func load() async {
+        do {
+            page = try await model.decisions(DecisionQuery(errandID: id))
+        } catch {
+            failure = SecretaryError.message(error)
+        }
+    }
+}
+
+/// 判断过的名字：每个现在判成什么（隐私、公开、拿不准）、为什么，新判断的在前。
+struct NamesView: View {
+    @Environment(AppModel.self) private var model
+    let mine: Bool
+    @State private var rows: [Decision] = []
+    @State private var more = false
+    @State private var failure: String?
+
+    var body: some View {
+        List {
+            ForEach(rows) { DecisionRow(decision: $0) }
+            if more {
+                Button("再往前看") { Task { await load(before: rows.last?.seq) } }
+            }
+        }
+        .navigationTitle("名字")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task { await load(before: nil) }
+        .refreshable { await load(before: nil) }
+        .errorAlert($failure)
+    }
+
+    private func load(before: Int?) async {
+        do {
+            let page = try await model.decisions(DecisionQuery(limit: 50, before: before, mine: mine ? true : nil, point: "name"))
+            rows = (before == nil ? [] : rows) + page.decisions
+            more = page.more
         } catch {
             failure = SecretaryError.message(error)
         }
@@ -102,7 +250,7 @@ struct DecisionRow: View {
     }
 }
 
-/// 依据的标签：你说的 / “关于我”里记着的 / 按你的习惯 / 从你的资料里找到的 / 我自己定的。
+/// 依据的标签：你说的 / “关于我”里记着的 / 按你的习惯 / 从你的资料里找到的 / 网页上写的 / 我自己定的。
 struct BasisBadge: View {
     let basis: Decision.Basis
 
@@ -121,6 +269,7 @@ struct BasisBadge: View {
         case .aboutMe: .teal
         case .habit: .green
         case .found: .orange
+        case .page: .brown
         case .own: .indigo
         }
     }

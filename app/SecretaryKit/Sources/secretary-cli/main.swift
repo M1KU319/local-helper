@@ -18,7 +18,7 @@ let usage = """
       events 对话编号 轮次 [--after 事件号] 接着收这一轮
       cancel 对话编号 轮次                停止这一轮
       turn 对话编号 轮次                  这一轮的留底：答的过程、发给云端的原文、代号对照
-      decisions [--mine] [--reminder 编号 | --message 编号 | --conversation 编号 [--turn 轮次]] [--before seq] [--limit 条]
+      decisions [--mine] [--reminder 编号 | --message 编号 | --conversation 编号 [--turn 轮次] | --errand 编号 | --point name] [--before seq] [--limit 条]
                                           秘书替你定的事，新的在前，一条一行
       reminder 提醒编号 done|cancel [原因…]|due 毫秒
                                           标完成、取消（可以带原因）、推迟到某个时刻
@@ -186,7 +186,7 @@ do {
         let query = DecisionQuery(limit: option("--limit").map { Int($0)! }, before: option("--before").map { Int($0)! },
                                   mine: flag("--mine") ? true : nil, reminderID: option("--reminder"),
                                   messageID: option("--message"), conversationID: option("--conversation"),
-                                  turn: option("--turn").map { Int($0)! })
+                                  turn: option("--turn").map { Int($0)! }, errandID: option("--errand"), point: option("--point"))
         let page = try await client.decisions(query)
         print("这一周：它自己定了 \(page.week.mineTotal) 处，你改了 \(page.week.corrected) 处")
         for d in page.decisions {

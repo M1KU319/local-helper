@@ -40,7 +40,7 @@ log = logging.getLogger("local_helper.secretary")
 
 PER_BEAT = 20                      # 一次心跳最多判断几个
 SENTENCES = 3                      # 给模型看几句原文
-PRIVATE, PUBLIC, UNSURE = "隐私", "公开", "拿不准"
+PRIVATE, PUBLIC, UNSURE = decisions.VERDICTS
 WORD = "普通词"
 # 类别 → 判成隐私时写进词典的哪一节
 SECTION = {"人物": "人物", "公司": "公司", "机构": "机构", "项目": "项目", "地点": "地点", "地址": "地址", "账号": "账号", "设备": "设备",

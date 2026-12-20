@@ -251,7 +251,7 @@ struct AppModelTests {
 
         let offline = try AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: nil)
         #expect(offline.conversations.count == 5)
-        #expect(offline.messages(in: FakeDemo.review).count == 4)
+        #expect(offline.messages(in: FakeDemo.review).count == 5)
         await #expect(throws: SecretaryError.macUnreachable) { try await offline.syncOnce(wait: 0) }
     }
 

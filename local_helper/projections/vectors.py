@@ -14,6 +14,7 @@
 每小时、每天的总结各成一条（kind 写 screen.hour、screen.day，见 summary.py）。
 口述备忘（voice.memo）转出的文字另成一条（kind 写 voice.transcript，见 voice.py），和全文一样按开始录的那 10 分钟重算。
 Screenpipe 解析出的消息（screen.message）同一句话只算一次（screen.message_doc）；屏幕来源的其余种类不算（screen.indexed）。
+办事（./do）的记录一件事一篇（kind 写 errand.doc，见 errand.py）。
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from psycopg import Cursor
 from ..embedder import EmbedderError, vector_literal
 from ..ingest import sha256_hex
 from ..textview import text_of
-from . import Ctx, Projector, RetryLater, describe, screen, summary, voice
+from . import Ctx, Projector, RetryLater, describe, errand, screen, summary, voice
 from .search import BUCKET_DOCS
 
 MAX_CHUNKS_PER_RECORD = 200
@@ -47,13 +48,14 @@ def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
 
 class VectorProjector(Projector):
     name = "vectors"
-    version = 5              # 5：手机日历的参与人、组织者的名字也收（textview）
+    version = 6              # 6：办的事一件一篇（errand.py）
     tables = ("chunks",)
     batch_size = 100  # 调模型慢：一批少一点，模型中途断了，白算的也少
 
     def __init__(self) -> None:
         self._pending: dict[tuple, tuple[dict, list[str]]] = {}
         self._buckets = screen.Touched()     # 要重算的 10 分钟（同 search.py）
+        self._errands = errand.Touched()     # 要重做的那几件事（同上）
         self._purge = False                  # 这一批里有删除记录：flush 最后清掉没人用的缓存
 
     def enabled(self, ctx: Ctx) -> bool:
@@ -80,6 +82,8 @@ class VectorProjector(Projector):
         return screen.indexed(rec)
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
+        if self._errands.add(rec):
+            return
         if rec["kind"] == screen.FRAME:
             self._buckets.add_versions(cur, seqs)
             return
@@ -97,6 +101,8 @@ class VectorProjector(Projector):
         self._purge = True
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
+        if self._errands.add(head):
+            return
         if head["kind"] == screen.FRAME:
             self._buckets.add(head)
             return
@@ -129,6 +135,10 @@ class VectorProjector(Projector):
             for s in segs:
                 self._add(ctx, *s.doc())
             for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start):
+                self._add(ctx, *d)
+        if ids := self._errands.take():
+            cur.execute("DELETE FROM chunks WHERE kind = %s AND ext_id = ANY(%s)", (errand.DOC, ids))
+            for d in errand.docs(cur, ids):
                 self._add(ctx, *d)
         self._embed(cur, ctx)
         if self._purge:
@@ -176,6 +186,7 @@ class VectorProjector(Projector):
     def discard(self) -> None:
         self._pending = {}
         self._buckets.clear()
+        self._errands.take()
         self._purge = False
 
     def touch(self, source_id: str, bucket: datetime) -> None:

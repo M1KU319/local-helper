@@ -1,10 +1,17 @@
 """./do 的关卡：Qwen Code 的钩子，每件事发生时跑一次（从标准输入收一个 JSON）。设置在 .qwen/settings.json。
 
-  UserPromptSubmit  他亲手打的那句记进 said.jsonl，并记总账。只认两种：submitted_prompt（在对话里打的；贴进来的一大段只剩一个占位），
-                    和 ./do 后面跟的那句（do 写在 opening.txt 里）。翻历史调出来再发的没有出处，不记，当没说过
-  PreToolUse        放行、拦下，或停下来问他。每次都写一行 gate.jsonl；工具（browser.mjs）动手以前查它，没有就不做
-  PostToolUse       （没做成是 PostToolUseFailure）真做成了的才记总账：填了哪一格、点了什么；查到的“关于我”“我的习惯”存进 facts.json
-  Stop、SessionEnd  这一轮记下了什么，告诉他；结束时把没点头的、办的这件事记总账
+  UserPromptSubmit  他亲手打的那句记进 said.jsonl，并记总账。只认两种：submitted_prompt（在对话里打的；贴进来的一大段在里面只剩一个占位，
+                    换回全文，见 pasted），和 ./do 后面跟的那句（do 写在 opening.txt 里）。翻历史调出来再发的没有出处，不记，当没说过
+  PreToolUse        放行、拦下，或停下来问他。先记总账，记进去了才放行；每次都写一行 gate.jsonl，工具（browser.mjs）动手以前查它，没有就不做
+  PostToolUse       （没做成是 PostToolUseFailure）同一条记录再记一版：做成了没有、那一格里现在是什么；查到的“关于我”“我的习惯”存进 facts.json
+  Stop、SessionEnd  这一轮记下了什么，告诉他；结束时把没点头的、办完记总账，都记进去了就把这次的文件夹删掉
+
+总账（docs/protocol.md「办事」）：来源 mac:errand，一件事的编号是这次文件夹的名字。走收件接口，用搬运器的那个令牌。
+  errand.said       他说的一句（编号/s几）
+  errand.step       打开、填一格、点一下，各一条（编号/这次调用的编号），一步一步写新的一版：doing 放行了、asking 停下来问了 →
+                    done 做成了、refused 他没点头、failed 没做成；denied 是关卡拦下的（不带值）
+  errand.run        办完（编号）
+送不进去的先留在 ledger.jsonl，下一步以前补送；还送不进去，那一步就不做。没正常退出的，下次 ./do 起来时收尾（over）。
 
 程序把的关：
   · 只有六个工具能用，别的一律拦。
@@ -21,14 +28,16 @@
 程序看不出来的靠清单，每一处都写着取自哪一条、什么时候记的：猜得合不合理；用了过期的那一条；值对但填错了格子；
 把号码编成 base64、拆到好几格、用英文单词拼出来这类更绕的；words.py 里没列进来的动作链接（同一个网站的链接默认放行）。
 
-这次对话的东西放在 $ERRAND_RUN（do 建的）。
+这次对话的东西放在 $ERRAND_RUN（do 建的 data/errand/<日期-时刻>/）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import unicodedata
@@ -36,6 +45,10 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import httpx
+from dotenv import dotenv_values
+
+from local_helper.client import Client, UploadError
 from words import acts, undoable
 
 RUN = Path(os.environ["ERRAND_RUN"])
@@ -57,7 +70,10 @@ DATE = re.compile(rf"(?<!\d)(?:(?:19|20)\d{{2}}[-/.]{MONTH}(?:[-/.]{DAY})?|{DAY}
 CLOCK = re.compile(r"(?<!\d)[0-2]?\d:[0-5]\d(:[0-5]\d)?(?!\d)")
 DATE_FIELD = re.compile(r"日期|日子|出生|生日|时间|有效期|到期|\bdate\b|birth|expiry|expires|\btime\b", re.I)
 LONG = re.compile(r"[A-Za-z]{0,3}\d(?:[ .-]?\d){6,}[Xx]?")             # 证件号、电话、卡号这类长号码：七位以上（邮编六位，不算）
+PASTE = re.compile(r"\[Pasted Content \d+ chars\](?: #\d+)?")      # 贴进来的一大段折成的占位
 RUN5 = re.compile(r"\d(?:[\W_]{0,2}\d){4,}")                         # 五位以上的号码，中间隔着标点空格也算
+PHONE = re.compile(r"(?<!\d)(?:\+|00)?\(?\d(?:[ .()-]{0,2}\d){6,14}(?!\d)")
+CC = re.compile(r"1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|\d{3}")      # 国家码（ITU E.164）：一位、两位的就这些，别的都是三位
 KIND = {"银行卡": r"银行卡|信用卡|储蓄卡|借记卡|卡号|银行账[号户]|\bcard\b|\biban\b|sort code|account number", "邮箱": r"邮箱|邮件|e-?mail", "证件号": r"护照|证件|身份证|通行证|居留|驾照|驾驶证|社保|税号|passport|document (no|number)|identity|\bID\b|licen[cs]e",
         "电话": r"电话|手机|座机|联系方式|微信|\bqq\b|wechat|whatsapp|telegram|phone|mobile|\btel\b|contact number", "号码": r"号|码|\bno\b|number|\bID\b|\bref(erence)?\b|\bcode\b"}
 MONTHS = {m: n for n, ms in enumerate(("jan january", "feb february", "mar march", "apr april", "may", "jun june", "jul july", "aug august",
@@ -80,16 +96,31 @@ def nums(s: str) -> list[int]:
     return [int(n) for n in re.findall(r"\d+", s)]
 
 
+def phone(s: str) -> list[tuple[str, str]]:
+    """一个电话读成（国家码，后面那段）：+44 7700 900123、0044…、+44 (0)7700 900123 是 (44, 7700900123)，07700900123 是（没写, 7700900123）。
+    没写 + 又长过 11 位的（8613800138000）两种读法都算。"""
+    d = re.sub(r"\D", "", s)
+    abroad, d = "+" in s or d.startswith("00"), d.removeprefix("00")
+    cc = CC.match(d)
+    return ([] if abroad else [("", d.removeprefix("0"))]) + ([(cc[0], d[cc.end():].removeprefix("0"))] if cc and (abroad or len(d) > 11) else [])
+
+
+def same_phone(a: str, b: str) -> bool:
+    """是不是同一个号：一边带国家码、一边是开头带 0 的（或什么都不带的），后面那段一样就是；两边都写了国家码的要一样。"""
+    a, b = digits(a).strip(), digits(b).strip()
+    return bool(PHONE.fullmatch(a) and PHONE.fullmatch(b)) and any(m == n and (c == k or not c or not k) for c, m in phone(a) for k, n in phone(b))
+
+
 def inside(value: str, line: str) -> bool:
     """值在这一句里有没有：去掉标点空格后是其中一截；四位以内的数、英文月份要是句子里整个的一个数；日期比年月日三个数；
-    电话带国家码的，比后面那段。"""
+    电话带国家码和开头带 0 的，是同一个号。"""
     v, n = flat(value), [int(x) for x in YMD.fullmatch(value.strip()).groups()] if YMD.fullmatch(value.strip()) else nums(value)
     if len(n) == 1 and n[0] < 10_000 and (v.isdigit() or v in MONTHS):
         return n[0] in nums(line)
     d = nums(line)
     if len(n) == 3 and any(sorted(d[i:i + 3]) == sorted(n) for i in range(len(d))):
         return True
-    return v in flat(line) or (v.startswith("86") and len(v) == 13 and v[2:] in flat(line))
+    return v in flat(line) or any(same_phone(value, p) for p in PHONE.findall(digits(line)))
 
 
 def numbers(line: str) -> list[tuple[str, str]]:
@@ -107,7 +138,7 @@ def numbers(line: str) -> list[tuple[str, str]]:
             near = [(x.end(), k) for k, p in list(KIND.items())[:-1] for x in re.finditer(p, where, re.I)]
             if near or re.search(KIND["号码"], where, re.I):
                 break
-        out.append((max(near)[1] if near else "号码", flat(m[0])))
+        out.append((max(near)[1] if near else "号码", "+" * before.rstrip(" (").endswith("+") + flat(m[0])))
     return out
 
 
@@ -138,7 +169,7 @@ def strays(value: str, asks) -> tuple[str | None, bool]:
                 break
             if not ok:
                 return kind, whole
-            whole = whole and (form == 1 or run == n)
+            whole = whole and (form == 1 or run == forms(n)[0] or same_phone(value, n))
             rest = rest.replace(run, "|")
     return None, whole
 
@@ -166,8 +197,8 @@ def load(name: str) -> dict:
 
 
 def named_hosts() -> set[str]:
-    """他点过名的网站：话里写了网址的，和停下来问时他点过头的。"""
-    said = unicodedata.normalize("NFKC", "\n".join(r["text"] for r in rows("said.jsonl")))
+    """他点过名的网站：话里写了网址的（贴进来的一大段里的不算），和停下来问时他点过头的。"""
+    said = unicodedata.normalize("NFKC", "\n".join(r["typed"] for r in rows("said.jsonl")))
     host, rest = r"((?:[a-z0-9-]+\.)+[a-z]{2,}|localhost|127\.0\.0\.1)(?::\d+)?", r"(?:[/?#][!-~]*)?"      # 网址后面带的一串里再有别的网站，不算他点的名
     found = re.findall(rf"https?://(?:[!-.0->A-\[\]-~]*@)?{host}{rest}|(?<![@a-z0-9_.-]){host}{rest}(?![a-z0-9_.-]*@)", said, re.I)
     return {(a or b).lower() for a, b in found} | {r["host"] for r in rows("hosts.jsonl")}
@@ -179,10 +210,40 @@ def known(host: str) -> bool:
 
 # ───────────── 总账 ─────────────
 
-def ledger(entry: dict) -> None:
-    """接头：一条记录进总账。现在先写进这次对话的文件夹；接上以后写 chat.decision 这些（local_helper/secretary/）。
-    他说的原话（what=said）接上以后由常驻的秘书后台调 remember，记下了什么写回 noted.txt，状态行和这一轮末尾照它显示。"""
-    add("ledger.jsonl", {"t_ms": int(time.time() * 1000), **entry})
+class Unsent(Exception):
+    """记不进总账。"""
+
+
+def now() -> int:
+    return int(time.time() * 1000)
+
+
+def ledger(kind: str, ext_id: str, t_ms: int, payload: dict) -> None:
+    """一条记录，先写进这次的文件夹。同一个 ext_id 再写一次是它的新一版。"""
+    add("ledger.jsonl", {"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": now(),
+                         "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": {"errand": RUN.name, **payload}})
+
+
+def post() -> None:
+    """还没送的按先后送进总账。"""
+    recs, n = rows("ledger.jsonl"), load("sent.json").get("n", 0)
+    if not recs[n:]:
+        return
+    env = {**dotenv_values(Path(__file__).resolve().parent.parent / ".env"), **os.environ}
+    try:
+        Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10)).upload(recs[n:])
+    except httpx.TransportError as e:
+        raise Unsent(f"{env['LOCAL_HELPER_URL']} 连不上：{type(e).__name__}") from e
+    except UploadError as e:
+        raise Unsent(str(e)) from e
+    (RUN / "sent.json").write_text(json.dumps({"n": len(recs)}))
+
+
+def step(g: dict, state: str, **more) -> None:
+    """打开、填、点的一次（g：gate.jsonl 的一行）走到哪一步。"""
+    ledger("errand.step", f"{RUN.name}/{g['id']}", g["t_ms"], {
+        "session": g["session"], "turn": g["turn"], "do": g["tool"], "state": state, **g["at"], "on": g.get("name"), "why": g.get("why"), "new_site": g.get("host"), "model": g["model"], "prompt": g["prompt"],
+        **({k: g["input"][k] for k in ("value", "basis", "source") if k in g["input"]} | {k: g[k] for k in ("cites", "exact") if k in g} if state != "denied" else {}), **more})
 
 
 # ───────────── 填一格 ─────────────
@@ -211,7 +272,7 @@ def basis(a: dict, page_text: str, yes_no: bool) -> tuple[list[dict], bool]:
         hit = [r for r in rows("said.jsonl") if len(flat(source)) > 1 and flat(source) in flat(r["text"])]
         if not hit:
             raise Stop(f"用户没说过「{source}」。{retry}")
-        cites, what = [{"line": source, "t_ms": hit[-1]["t_ms"], "turn": hit[-1]["turn"]}], f"用户说的「{source}」"
+        cites, what = [{"line": source, "t_ms": hit[-1]["t_ms"], "turn": hit[-1]["turn"], "pasted": flat(source) not in flat(hit[-1]["typed"])}], f"用户说的「{source}」"
     else:
         if len(flat(source)) < 2 or flat(source) not in flat(page_text):
             raise Stop(f"网页上没有「{source}」这句话（选项、按钮、已经填着的不算）。{retry}")
@@ -303,7 +364,8 @@ def where(f: dict) -> str:
     if f["basis"] == PAGE:
         return f"网页上写的「{f['cites'][0]['line']}」"
     if f["basis"] == SAID:
-        return f"你 {datetime.fromtimestamp(f['cites'][0]['t_ms'] / 1000).astimezone():%H:%M} 说的「{f['cites'][0]['line']}」"
+        c = f["cites"][0]
+        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000).astimezone():%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」"
     return "、".join(f"{c['id']}「{c['line']}」，{day(c['created_ms'])} 记的" + (f"，{day(c['changed_ms'])} 改过" if day(c["changed_ms"]) != day(c["created_ms"]) else "")
                     for c in f["cites"])
 
@@ -348,6 +410,10 @@ def listing(first: str, st: dict) -> str:
 def before(d: dict) -> None:
     name, a = d["tool_name"], d["tool_input"]
     short, st = name.removeprefix("mcp__errand__"), load("state.json")
+    item = st.get("items", {}).get(a.get("ref"), {})
+    row = {"t_ms": now(), "id": d["tool_use_id"], "session": d["session_id"], "turn": turn(d), "tool": short, "input": a,
+           "model": os.environ["ERRAND_MODEL"], "prompt": "errand-" + hashlib.sha256(Path(__file__).with_name("prompt.md").read_bytes()).hexdigest()[:8],
+           "at": {"url": a["url"], "site": urlsplit(a["url"]).hostname} if short == "open" else {k: st.get(k) for k in ("url", "title", "page")} | {"site": item.get("host"), "group": item.get("group")}}
     try:
         if name in FREE:
             g = {"decision": "allow"}
@@ -364,13 +430,21 @@ def before(d: dict) -> None:
             g = click(a, st)
         else:
             raise Stop("这里只能用 open、look、fill、click、about_me、my_habits。")
-        if g["decision"] == "ask" and any((x["tool"], asked(x)["on"]) == (short, asked({"tool": short, "input": a, **g})["on"]) for x in waiting()):
+        if g["decision"] == "ask" and any(same_thing(x) == same_thing({**row, **g}) for x in waiting()):
             raise Stop("这一件刚才问过用户，他没点头。不要再做，停下来问他想怎么改，等他说话。")
     except Stop as e:
-        g = {"decision": "deny", "why": str(e)}
-    add("gate.jsonl", {"t_ms": int(time.time() * 1000), "id": d["tool_use_id"], "turn": turn(d), "tool": short, "input": a, **g})
-    if g["decision"] != "allow":
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": g["decision"], "permissionDecisionReason": g["why"]}}, ensure_ascii=False))
+        g = {"decision": "deny", "why": str(e), "name": item.get("label") or item.get("text")}
+    row |= g
+    if name not in FREE:
+        step(row, {"allow": "doing", "ask": "asking", "deny": "denied"}[g["decision"]])
+        try:
+            post()
+        except Unsent as e:                                    # 记不下来的事不做；这两版都留在文件夹里，下一步以前再送
+            row |= {"decision": "deny", "why": f"总账记不进去，这一步不做（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。"}
+            step(row, "denied")
+    add("gate.jsonl", row)
+    if row["decision"] != "allow":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": row["decision"], "permissionDecisionReason": row["why"]}}, ensure_ascii=False))
 
 
 def turn(d: dict) -> int | None:
@@ -390,18 +464,22 @@ def after(d: dict) -> None:
         return
     if g.get("host"):
         add("hosts.jsonl", {"host": g["host"]})
-    st, session = load("state.json"), {"session": d["session_id"], "turn": g["turn"]}
-    if g["tool"] == "fill":
-        f = next(x for x in reversed(done(st)) if call(x["call"]) == call(a))
-        ledger({"what": "decision", "point": "fill", **session, "url": f["url"], "page": f["page"], "group": f["group"], "field": f["label"], "value": f["value"],
-                "basis": f["basis"], "exact": f["exact"], "source": f["source"], "cites": f["cites"], "asked": g["decision"] == "ask"})
-    elif g["tool"] == "open" or g["decision"] == "ask":
-        ledger({**asked(g), **session, "url": st["url"], "agreed": True})
+    f = next(x for x in reversed(done(load("state.json"))) if call(x["call"]) == call(a)) if g["tool"] == "fill" else None
+    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}))
+    sent()
 
 
-def asked(g: dict) -> dict:
-    """打开一个网站、按一个改不回的按钮：对着什么，问他时给他看的原文（没问的是 None）。"""
-    return {"what": "decision", "point": {"open": "open", "click": "submit", "fill": "fill"}[g["tool"]], "on": g["input"].get("url") or g["name"], "value": g["input"].get("value"), "asked": g.get("why")}
+def sent() -> None:
+    """做完了的：送不进去就先留着，下一步以前再送（那时还不行就拦下）。"""
+    try:
+        post()
+    except Unsent:
+        pass
+
+
+def same_thing(g: dict) -> tuple:
+    """问的是不是同一件：打开同一个网址、填同一格同一个值、按同一个按钮。"""
+    return g["tool"], g["input"].get("url") or g["name"], g["input"].get("value")
 
 
 def waiting() -> list[dict]:
@@ -410,11 +488,27 @@ def waiting() -> list[dict]:
     return [g for g in rows("gate.jsonl") if g["decision"] == "ask" and g["id"] not in did]
 
 
-def refused(d: dict) -> None:
-    """他说下一句、或者结束时，还没做的就是他没点头的：记总账，这一件从此可以再问。"""
+def refused(answer: str | None = None) -> None:
+    """他说下一句（answer）、或者结束时，还没做的就是他没点头的：记总账，这一件从此可以再问。"""
     for g in waiting():
         add("after.jsonl", {"id": g["id"]})
-        ledger({**asked(g), "session": d["session_id"], "turn": g["turn"], "agreed": False})
+        step(g, "refused", answer=answer)
+
+
+def pasted(typed: str, prompt: str) -> str:
+    """他发的整段话：贴进来的一大段，submitted_prompt 里只是一个占位「[Pasted Content 1301 chars]」，全文在 prompt 里，用标记包着、反斜杠写成两个。"""
+    blocks = [b.replace("\\\\", "\\") for b in re.findall(r"<clipboard-paste>\n(.*?)\n</clipboard-paste>", prompt, re.S)]
+    return PASTE.sub(lambda m: blocks.pop(0) if blocks else m[0], typed)
+
+
+def over(reason: str | None) -> None:
+    """这件事办完了：都进了总账就删掉这次的文件夹，没进去的留着，下次 ./do 起来时再来一遍。"""
+    if rows("ledger.jsonl") and not (RUN / "over.json").exists():
+        refused()
+        ledger("errand.run", RUN.name, now(), {"state": "over", "reason": reason})
+        (RUN / "over.json").write_text("{}")
+    post()
+    shutil.rmtree(RUN)
 
 
 def noted(since: str) -> list[str]:
@@ -428,26 +522,41 @@ def main() -> None:
     d = json.load(sys.stdin)
     match d["hook_event_name"]:
         case "UserPromptSubmit":
-            refused(d)
-            text = d.get("submitted_prompt") or (d["prompt"] if turn(d) == 0 and d["prompt"].strip() == (RUN / "opening.txt").read_text().strip() else None)
+            typed = d.get("submitted_prompt") or (d["prompt"] if turn(d) == 0 and d["prompt"].strip() == (RUN / "opening.txt").read_text().strip() else None)
+            text = typed and pasted(typed, d["prompt"])
+            refused(text)
             if text:
-                add("said.jsonl", {"t_ms": int(time.time() * 1000), "turn": turn(d), "text": text})
-                ledger({"what": "said", "session": d["session_id"], "turn": turn(d), "text": text})
+                t, n = now(), len(rows("said.jsonl")) + 1
+                add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed})
+                ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed})
+            try:
+                post()
+            except Unsent as e:
+                print(json.dumps({"decision": "block", "reason": f"总账记不进去（{e}）。记不下来的事不做：先把它弄好，再说一遍。"}, ensure_ascii=False))
         case "PreToolUse":
             before(d)
         case "PostToolUse":
             after(d)
-        case "PostToolUseFailure":                             # 放行了、没做成：什么都没发生，不记总账；也不算他没点头
+        case "PostToolUseFailure":                             # 放行了、没做成；不算他没点头
             add("after.jsonl", {"id": d["tool_use_id"], "failed": d["error"]})
+            if g := next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None):
+                step(g, "failed", error=d["error"])
+                sent()
         case "Stop":
             if new := noted("told.json"):
                 print(json.dumps({"systemMessage": f"这一轮记下了 {len(new)} 条：" + "；".join(new)}, ensure_ascii=False))
-        case "SessionEnd":
-            refused(d)
-            st = load("state.json")
-            ledger({"what": "errand", "session": d["session_id"], "asked": [r["text"] for r in rows("said.jsonl")][:1], "filled": len(done(st)) if st else 0,
-                    "url": st.get("url"), "reason": d.get("reason")})
+        case "SessionEnd" if d.get("reason") != "clear":       # /clear 只清对话，事还在办
+            try:
+                over(d.get("reason"))
+            except Unsent:
+                pass
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["over"]:                               # do 起来时收尾：上次没正常退出的、没送进总账的
+        try:
+            over("没正常退出")
+        except Unsent as e:
+            sys.exit(f"上次办的事（{RUN.name}）还没记进总账：{e}")
+    else:
+        main()

@@ -62,6 +62,8 @@ class Settings:
     # 秘书 App 的入口（docs/秘书后台.md）：入口自己的钥匙放在这个目录（默认在项目目录里，不看当前目录）；
     # 外部地址（Cloudflare 子域名上的 …/lh）写进配对二维码
     secretary_dir: str = str(ROOT / "data" / "secretary")
+    # 办事（./do）正在办的放在哪：一件一个文件夹，办完都进了总账就没了。秘书后台往里写 noted.txt（记下了什么）
+    errand_dir: str = str(ROOT / "data" / "errand")
     secretary_url: str | None = None
     # 推送（docs/秘书接口.md 第 4.4 节）：Team ID、iOS App 的 bundle id，每个环境的 Key ID 和 .p8 文件。没配就不发推送
     apns_team_id: str | None = None
@@ -122,6 +124,7 @@ class Settings:
             diary_dir=env("LOCAL_HELPER_DIARY_DIR", d.diary_dir),
             stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
             secretary_dir=env("LOCAL_HELPER_SECRETARY_DIR", d.secretary_dir),
+            errand_dir=env("LOCAL_HELPER_ERRAND_DIR", d.errand_dir),
             secretary_url=env("LOCAL_HELPER_SECRETARY_URL") or None,
             apns_team_id=env("LOCAL_HELPER_APNS_TEAM_ID") or None,
             apns_topic=env("LOCAL_HELPER_APNS_TOPIC") or None,

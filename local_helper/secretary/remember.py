@@ -24,7 +24,7 @@ import time
 from datetime import datetime
 
 from ..gateway import Erased, error_text
-from ..vision import BadAnswer, schema
+from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, decisions, ledger, memory, rules, when
 from .when import day_time
 
@@ -108,7 +108,8 @@ class Hear:
         self.message_id = message_id
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
-        self.because: str | None = None              # 为什么摘：plan、words
+        self.because: str | None = None              # 为什么摘：plan、words、errand（办事时说的，每一句都摘）
+        self.made: list[dict] = []                   # 新记下的几条
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断要记，或话里有“记住”这类字，就另起一个线程摘。"""
@@ -134,9 +135,25 @@ class Hear:
             self.lines = [NOT_CHECKED]
             self.app.job_error("remember", "记住你说的事", e)
 
+    later = False                                    # 本地模型连不上：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
+
+    @property
+    def audit(self) -> str:
+        """留底的编号。"""
+        return f"{self.conv}/{self.turn}"
+
+    def said(self) -> dict:
+        """在哪说的：记忆的 origin、cause、said_in 里那几项。"""
+        return {"conversation_id": self.conv, "turn": self.turn, "message_id": self.message_id}
+
+    def claim(self, conn) -> None:
+        """写以前（拿着收件的锁）：说它的那一句已经彻底删了就不写。"""
+        if self.app._gone(conn, self.conv, self.message_id):
+            raise Erased(self.conv)
+
     def _run(self) -> None:
         app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
-        files = app.memory_files()
+        files, said = app.memory_files(), self.said()
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "made": [],
                "same": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None}
         with app.pool.connection() as conn:
@@ -151,16 +168,16 @@ class Hear:
             items = check(ans, by_id)
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
+            if self.later and isinstance(e, ModelUnavailable):
+                raise
             rec["error"], failed = error_text(e), e
-        said = {"conversation_id": self.conv, "turn": self.turn, "message_id": self.message_id}
         with memory.locked(files.pool) as conn:
             memory.pull(files, conn)
             with conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (memory.LEDGER_LOCK,))
-                if app._gone(conn, self.conv, self.message_id):
-                    raise Erased(self.conv)
+                self.claim(conn)
                 recs = self._records(conn, items, said, rec)
-                memory.append(files, conn, [*recs, ledger.record(AUDIT_REMEMBER, f"{self.conv}/{self.turn}", {
+                memory.append(files, conn, [*recs, ledger.record(AUDIT_REMEMBER, self.audit, {
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])
             memory.push(files, conn)
         if failed is not None:
@@ -170,6 +187,7 @@ class Hear:
     def _records(self, conn, items: list[dict], said: dict, rec: dict) -> list[dict]:
         """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。"""
         vision, recs, ids, t = self.app.ctx.vision, [], memory.Ids(conn), ledger.now_ms()
+        said_in = None if said.get("errand") else said         # 说它的那一轮；办事时说的不在哪一轮里
         now = {e["id"]: e for e in memory.heads(conn)}
         for it in items:
             kind, label = it["kind"], memory.LABEL[it["kind"]]
@@ -178,16 +196,17 @@ class Hear:
             cause = {"by": "said", **said}
             if twin is not None and twin["status"] == "active":      # 又说了一遍：来源换成这一句（一版，不新建）
                 rec["same"].append(twin["id"])
-                recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said}, cause, t))
+                recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said_in}, cause, t))
                 self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}。没有再记一条。")
                 continue
             old = now.get(it["replaces"]) if it["replaces"] else None
             old = old if old is not None and old["status"] == "active" else None
             mid = ids(kind)
-            r = memory.new(kind, mid, it["line"], it["section"], it["values"], {"by": "said", **said}, said, cause, t,
+            r = memory.new(kind, mid, it["line"], it["section"], it["values"], {"by": "said", **said}, said_in, cause, t,
                            vision.model, PROMPT_VERSION, it["rule"])
             recs.append(r)
             e = {**r["payload"], "id": mid, "kind": kind}
+            self.made.append(e)
             now[mid] = e
             if old is not None:
                 recs.append(memory.version(old, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t))

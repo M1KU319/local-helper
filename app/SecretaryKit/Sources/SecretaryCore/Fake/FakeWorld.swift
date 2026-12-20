@@ -12,6 +12,8 @@ public enum FakeDemo {
     public static let daily = "5d7f9b1c-3e5a-4c7e-9f1b-3d5f7a9c1e3b"
     /// “秘书”对话：不属于哪个对话的主动消息（后台出了问题、看检查清单发现的事）发在这里。
     public static let inbox = "00000000-0000-4000-8000-000000000000"
+    /// 办的一件事：填签证表。
+    public static let errand = "2026-12-20-153012"
 }
 
 /// 假后台的数据：一本只增的账（同步条目）和从它算出的当前状态。全部是编的。
@@ -37,6 +39,7 @@ struct FakeWorld: Sendable {
     var lastEventMs = 0
     /// 替你定的事（接口 3.9）：不进同步，自己编号。
     var decisions: [Decision] = []
+    var errands: [String: Errand] = [:]
     var decisionSeq = 5000
     /// 在对话里的改动（接口 3.11）、“以后都这样吗”（接口 3.12）。
     var corrections: [String: Correction] = [:]
@@ -168,9 +171,31 @@ struct FakeWorld: Sendable {
         return String(format: "%d 月 %d 日（星期%@）%02d:%02d", c.month!, c.day!, week, c.hour!, c.minute!)
     }
 
-    /// 接口 3.9 的筛法：最多一种；没有筛法时就是最近的。新的在前。
+    /// 接口 3.9 的筛法：最多一种；没有筛法时就是最近的，办的事一件合成一行、名字一共一行。新的在前。
     func decisions(_ q: DecisionQuery) -> DecisionPage {
-        var out = decisions.filter { d in
+        if let id = q.errandID {
+            let its = decisions.filter { $0.errandID == id }
+            let rank = { (d: Decision) in d.point == "fill" ? (d.isMine ? 0 : d.detail.exact == false ? 1 : 2) : d.point == "ask" ? 3 : 4 }
+            return DecisionPage(decisions: its.sorted { (rank($0), $0.seq) < (rank($1), $1.seq) }, more: false, week: week(), errand: errands[id])
+        }
+        var rows = decisions
+        if q.point == nil, q.reminderID == nil, q.messageID == nil, q.conversationID == nil {
+            rows = decisions.filter { $0.errandID == nil && $0.point != "name" }
+            for (id, e) in errands {
+                let last = decisions.last { $0.errandID == id }!
+                let parts = ["填了 \(e.filled) 处", "猜了 \(e.guessed) 处", "你改了 \(e.corrected) 处", "问过你 \(e.asked) 次"] + e.pressed.map { "按了「\($0)」" }
+                rows.append(Decision(id: "errand/\(id)", seq: last.seq, createdMs: last.createdMs, point: "errand",
+                                     chose: "\(e.site)：" + parts.joined(separator: "，"), why: "你说的：\(e.said ?? "")",
+                                     basis: e.guessed > 0 ? .own : .said, by: "model", errandID: id, errand: e))
+            }
+            let names = decisions.filter { $0.point == "name" && (q.mine != true || $0.isMine) }
+            if let last = names.last {
+                rows.append(Decision(id: "names", seq: last.seq, createdMs: last.createdMs, point: "names", chose: "名字（\(names.count) 个）",
+                                     why: "哪些是你的隐私：隐私 2 个、公开 2 个、拿不准 1 个", basis: .own, by: "model", count: names.count))
+            }
+        }
+        var out = rows.filter { d in
+            if let p = q.point { return d.point == p }
             if let id = q.reminderID { return d.reminderID == id }
             if let id = q.messageID {
                 let m = messages[id]
@@ -187,12 +212,12 @@ struct FakeWorld: Sendable {
         return DecisionPage(decisions: Array(out.prefix(limit)), more: out.count > limit, week: week())
     }
 
-    /// 这一周到现在：它自己定了几处（六种，和入口一样）、你改了几处（算数、没撤销的）。
+    /// 这一周到现在：它自己定了几处（七种，和入口一样）、你改了几处（算数、没撤销的）。
     func week(now: Date = .now) -> WeekCount {
         var cal = Calendar(identifier: .iso8601)
         cal.timeZone = .current
         let from = Int(cal.dateInterval(of: .weekOfYear, for: now)!.start.timeIntervalSince1970 * 1000)
-        let counted = ["heard", "followup", "time", "held", "closed", "told"]
+        let counted = ["heard", "followup", "time", "held", "closed", "told", "fill"]
         let mine = decisions.filter { $0.isMine && counted.contains($0.point) && $0.createdMs >= from }
         let corrected = decisions.flatMap(\.corrections).filter { $0.counts && $0.status == "done" && $0.createdMs >= from }
         return WeekCount(fromMs: from, mine: Dictionary(grouping: mine, by: \.point).mapValues(\.count), mineTotal: mine.count,
@@ -551,10 +576,77 @@ struct FakeWorld: Sendable {
                           conversationID: FakeDemo.inbox, checkID: "c0ffee"))
         train.firedMs = now - 50 * min
         w.put(train)
+        w.seedErrand(now - 12 * min)
+        w.seedNames(now - 20 * min, learnAt: now - 4 * hour)
         // 决定的先后照时间排（入口的 seq 跟着时间走）。
         w.decisions.sort { ($0.createdMs, $0.seq) < ($1.createdMs, $1.seq) }
         for i in w.decisions.indices { w.decisions[i].seq = i + 1 }
         return w
+    }
+
+    /// 办的一件事（./do）：填签证表，有猜的、有推的、有问过的，中途他改了一格、说了一句关于自己的事。
+    private mutating func seedErrand(_ t: Int) {
+        let id = FakeDemo.errand, site = "visa.example.com", hm = Self.hm(t)
+        let said = "帮我填 https://visa.example.com/apply 这张签证表，2027-03-01 出发，和我妈一起去"
+        func fill(_ n: Int, _ chose: String, _ why: String, _ basis: Decision.Basis, exact: Bool = true, asked: String? = nil,
+                  corrections: [DecisionCorrection] = []) -> Decision {
+            Decision(id: "", seq: 0, createdMs: t + n * 20_000, point: "fill", chose: chose, why: why, basis: basis, by: "model", errandID: id,
+                     detail: .init(asked: asked, exact: exact), corrections: corrections)
+        }
+        let fix = "职业写错了，我是会计。我妈叫陈桂芳，紧急联系人填她"
+        decide(fill(1, "「姓」填「ZHANG」", "“关于我”里的 f1「护照上的名字：ZHANG MINGYUAN」", .aboutMe))
+        decide(fill(2, "「出生日期」填「1991-07-23」", "“关于我”里的 f2「生日 1991 年 7 月 23 日」", .aboutMe))
+        decide(fill(3, "「行程 / 入境日期」填「2027-03-01」", "你 \(hm) 说的「2027-03-01 出发」", .said))
+        decide(fill(4, "「行程 / 停留天数」填「30」", "网页上写的「本次最多停留 30 天」", .page))
+        decide(fill(5, "「行程 / 住处」填「酒店」", "没找到依据，我猜的：没说住哪，游客多半住酒店", .own))
+        decide(fill(6, "「有没有犯罪记录」填「没有」", "没找到依据，我猜的：没提过，一般是没有", .own))
+        decide(fill(7, "「同行家人」填「是」", "你 \(hm) 说的「和我妈一起去」；那里没有一模一样的字，是推出来的", .said, exact: false))
+        decide(fill(8, "勾上「我声明以上内容属实」", "没找到依据，我猜的：必填；停下来问过你，你点了头", .said,
+                    asked: "要在 visa.example.com 上勾上「我声明以上内容属实」。同意的事要你点头。"))
+        func list(_ guessed: Int, _ job: String, _ given: Int, _ more: String) -> String { """
+        要往 visa.example.com 提交：按「提交申请」，按了可能改不回。
+        我猜的 \(guessed) 处：\(job)
+          · 〔行程〕住处：酒店（没说住哪，游客多半住酒店）
+          · 〔声明〕有没有犯罪记录：没有（没提过，一般是没有）
+        照网页上写的填的 1 处：
+          · 〔行程〕停留天数：30（网页上写的「本次最多停留 30 天」）
+        按你说的、记着的填的 \(given) 处：\(more)
+          · 〔基本信息〕姓：ZHANG（f1「护照上的名字：ZHANG MINGYUAN」，2026-12-12 记的）
+          · 〔基本信息〕出生日期：1991-07-23（f2「生日 1991 年 7 月 23 日」，2026-12-12 记的）
+          · 〔行程〕入境日期：2027-03-01（你 \(hm) 说的「2027-03-01 出发」）
+        """ }
+        let guess = list(3, "\n  · 〔基本信息〕职业：学生（没写，按年纪猜的）", 3, "")
+        let fixed = list(2, "", 5, "\n  · 〔基本信息〕职业：会计（你 \(Self.hm(t + 200_000)) 说的「我是会计」）\n  · 〔基本信息〕紧急联系人：陈桂芳（你 \(Self.hm(t + 200_000)) 说的「我妈叫陈桂芳」）")
+        func ask(_ n: Int, _ answer: String, _ list: String) -> Decision {
+            Decision(id: "", seq: 0, createdMs: t + n * 20_000, point: "ask", chose: "按「提交申请」：停下来问你，\(answer)",
+                     why: "要往 visa.example.com 提交：按「提交申请」，按了可能改不回。", basis: .said, errandID: id, detail: .init(asked: list))
+        }
+        decide(ask(9, "你没点头，说「\(fix)」", guess))
+        decide(fill(10, "「职业」填「会计」", "你 \(Self.hm(t + 200_000)) 说的「我是会计」", .said, corrections: [
+            DecisionCorrection(id: "k-errand", action: "refill", line: "你改了：从「学生」改成「会计」，办事的时候说的「我是会计」",
+                               where: "errand", counts: true, createdMs: t + 200_000)]))
+        decide(fill(11, "「紧急联系人」填「陈桂芳」", "你 \(Self.hm(t + 200_000)) 说的「我妈叫陈桂芳」", .said))
+        decide(ask(12, "你点了头", fixed))
+        decide(Decision(id: "", seq: 0, createdMs: t + 250_000, point: "remember", chose: "记下了（关于你）：妈妈叫陈桂芳",
+                        why: "你 \(Self.hm(t + 200_000)) 办事的时候说的那句话里告诉我的", basis: .said, by: "model", errandID: id))
+        errands[id] = Errand(id: id, site: site, title: "签证申请", filled: 10, guessed: 2, corrected: 1, asked: 3, pressed: ["提交申请"], said: said)
+    }
+
+    /// 判断过的几个名字，和顺口问的一句。
+    private mutating func seedNames(_ t: Int, learnAt: Int) {
+        for (n, (chose, why, basis)) in [
+            ("「蓝湖诊所」当成你的隐私（机构），发出去以前换成代号", "他复查去的诊所。见过 6 次（12 月 8 日到 12 月 19 日），在屏幕片段里", Decision.Basis.found),
+            ("「Raycast」谁都知道（软件），不换成代号", "大家都用的启动器。见过 41 次（12 月 8 日到 12 月 19 日），在屏幕片段里", .found),
+            ("「林晓雨」当成你的隐私（人物），发出去以前换成代号", "和他一起做预算的同事。见过 17 次（12 月 9 日到 12 月 18 日），在屏幕片段里", .found),
+            ("「周会」是平常说的词，不用换成代号", "每周开一次的会。见过 12 次（12 月 8 日到 12 月 18 日），在屏幕片段里", .found),
+            ("「白鹭」拿不准，先当成你的隐私，换成代号", "原文里看不出是人还是项目。见过 4 次（12 月 11 日、12 月 15 日），在屏幕片段里", .found),
+        ].enumerated() {
+            decide(Decision(id: "", seq: 0, createdMs: t + n * 1000, point: "name", chose: chose, why: why, basis: basis, by: "model"))
+        }
+        put(Learn(id: "learn-name", about: .name, line: "白鹭是", messageID: "msg-name", createdMs: learnAt))
+        put(Message(id: "msg-name", conversationID: FakeDemo.review, seq: nil, role: .assistant, proactive: true,
+                    text: "「白鹭」我先当你的隐私，换成代号才发的。它是你身边的人、公司或者项目吗？", createdMs: learnAt, deviceID: nil, turn: nil,
+                    reason: "name", learnID: "learn-name"))
     }
 
     private mutating func seedTurn(_ conversationID: String, _ turn: Int, at ms: Int, device: String, script: FakeScript) {

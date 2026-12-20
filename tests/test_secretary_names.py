@@ -152,7 +152,7 @@ def test_beat_judges_new_names_into_the_dictionary(lh, env):
     assert b["chose"] == "「Raycast」谁都知道（软件），不换成代号" and b["detail"]["look"]["open"] is True
     assert judged(env, "白鹭")[0]["chose"] == "「白鹭」拿不准，先当成你的隐私，换成代号"
     listed = c.decisions(mine=True)
-    assert {x["point"] for x in listed["decisions"]} == {"name"} and listed["week"]["mine_total"] == 0     # 不数进每周的数
+    assert [x["point"] for x in listed["decisions"]] == ["names"] and {x["point"] for x in c.decisions(point="name")["decisions"]} == {"name"} and listed["week"]["mine_total"] == 0     # 不数进每周的数
     n = len(lh.local.asked(JUDGE))
     lh.beat(DAY + timedelta(minutes=30))
     assert len(lh.local.asked(JUDGE)) == n and beat(env)["judged"] == 0 and len(judged(env)) == 4

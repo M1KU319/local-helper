@@ -1,31 +1,36 @@
 // 在真 Chrome 里试浏览器工具和关卡：node errand/try/try.mjs
-// 开一张本机的假表单（form.mjs），照写好的步子填三页、提交，每一步都先过关卡再动手；不用模型，不连总账。数据全是编的。
+// 开一张本机的假表单（form.mjs），照写好的步子填三页、提交，每一步都先过关卡再动手；不用模型，总账换成这里的一个假收件口。数据全是编的。
 // 会在你的 Chrome 里开一个新标签页，别的标签页不碰；做完标签页留着，自己关。
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { serve } from './form.mjs';
 
 const HERE = path.dirname(import.meta.dirname), M = os.homedir() + '/.qwen/browser-use/node_modules/@modelcontextprotocol/sdk/dist/esm/client/';
 const { Client } = await import(M + 'index.js'), { StdioClientTransport } = await import(M + 'stdio.js');
-const RUN = fs.mkdtempSync(os.tmpdir() + '/errand-'), env = { ...process.env, ERRAND_RUN: RUN, PYTHONDONTWRITEBYTECODE: '1' };
+const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted"}')));
+await new Promise((ready) => inbox.listen(0, '127.0.0.1', ready));
+const RUN = fs.mkdtempSync(os.tmpdir() + '/errand-'), env = { ...process.env, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
 const form = await serve(0), URL0 = `http://127.0.0.1:${form.port}/apply`;
 const mcp = new Client({ name: 'try', version: '1' });
 await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [HERE + '/browser.mjs'], env, cwd: HERE, stderr: 'inherit' }));
 
 let n = 0, bad = 0, page = '', filled = 0;
 const ok = (what, yes, more = '') => { bad += !yes; console.log(`${yes ? '✓' : '✗'} ${what}${yes ? '' : '：' + more}`); };
-const hook = (event, more) => {
-  const r = spawnSync(HERE + '/../.venv/bin/python', ['gate.py'], { cwd: HERE, env, encoding: 'utf8', input: JSON.stringify({ hook_event_name: event, session_id: 'try', prompt_id: 'try########0', ...more }) });
-  if (r.status) throw new Error(r.stderr);
-  return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+const hook = async (event, more) => {
+  const p = spawn(HERE + '/../.venv/bin/python', ['gate.py'], { cwd: HERE, env, stdio: ['pipe', 'pipe', 'inherit'] });
+  p.stdin.end(JSON.stringify({ hook_event_name: event, session_id: 'try', prompt_id: 'try########0', ...more }));
+  const out = (await p.stdout.toArray()).join('');
+  if (p.exitCode ?? await new Promise((end) => p.on('exit', end))) throw new Error('关卡出错');
+  return out ? JSON.parse(out).hookSpecificOutput : {};
 };
-async function pre(tool, args) { const id = `t${++n}`, g = hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '' }; }
+async function pre(tool, args) { const id = `t${++n}`, g = await hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '' }; }
 async function run(tool, args, id) {
   const r = await mcp.callTool({ name: tool, arguments: args }), text = r.content[0].text;
-  if (!r.isError) { filled += tool === 'fill'; if (/^网址：|的页面/.test(text)) page = text; hook('PostToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, tool_response: { llmContent: [{ text }] } }); }
-  else hook('PostToolUseFailure', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, error: text });
+  if (!r.isError) { filled += tool === 'fill'; if (/^网址：|的页面/.test(text)) page = text; await hook('PostToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, tool_response: { llmContent: [{ text }] } }); }
+  else await hook('PostToolUseFailure', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, error: text });
   return { failed: Boolean(r.isError), text };
 }
 // 关卡该说什么（want），说对了、又不是拦下的，就真做
@@ -40,9 +45,9 @@ const fill = (re, value, basis, source, want, more) => step(`${want === 'deny' ?
 
 const day = Date.parse('2026-12-01T10:00:00');
 const fact = (id, line) => ({ id, line, created_ms: day, changed_ms: day });
-hook('UserPromptSubmit', { prompt: '（同下）', submitted_prompt: `帮我把 ${URL0} 这张旅游签证申请表填好，我 2027-03-01 出发` });
-hook('PostToolUse', { tool_name: 'mcp__local-helper__about_me', tool_input: {}, tool_use_id: 'a', tool_response: { llmContent: [{ text: JSON.stringify({ facts: [fact('f1', '护照上的名字：ZHANG MINGYUAN'), fact('f2', '生日 1991 年 7 月 23 日，男，中国国籍'), fact('f3', '护照号 EA1234567，2031 年 5 月 8 日到期'), fact('f5', '妈妈叫王芳'), fact('f7', '手机号 13800138000'), fact('f8', '对花生过敏')] }) }] } });
-hook('PostToolUse', { tool_name: 'mcp__local-helper__my_habits', tool_input: {}, tool_use_id: 'h', tool_response: { llmContent: [{ text: JSON.stringify({ habits: [fact('h1', '表格里的手机号都写成带 +86 的')] }) }] } });
+await hook('UserPromptSubmit', { prompt: '（同下）', submitted_prompt: `帮我把 ${URL0} 这张旅游签证申请表填好，我 2027-03-01 出发` });
+await hook('PostToolUse', { tool_name: 'mcp__local-helper__about_me', tool_input: {}, tool_use_id: 'a', tool_response: { llmContent: [{ text: JSON.stringify({ facts: [fact('f1', '护照上的名字：ZHANG MINGYUAN'), fact('f2', '生日 1991 年 7 月 23 日，男，中国国籍'), fact('f3', '护照号 EA1234567，2031 年 5 月 8 日到期'), fact('f5', '妈妈叫王芳'), fact('f7', '手机号 13800138000'), fact('f8', '对花生过敏')] }) }] } });
+await hook('PostToolUse', { tool_name: 'mcp__local-helper__my_habits', tool_input: {}, tool_use_id: 'h', tool_response: { llmContent: [{ text: JSON.stringify({ habits: [fact('h1', '表格里的手机号都写成带 +86 的')] }) }] } });
 
 console.log('第一页');
 await step('打开表单', 'open', { url: URL0 }, 'allow', /一、基本信息/);
@@ -86,6 +91,8 @@ const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23
 for (const [k, v] of Object.entries(WANT)) if (form.got[k] !== v) ok(`网站收到的 ${k}`, false, `${form.got[k]}，该是 ${v}`);
 ok('推广邮件的勾去掉了、密码没填', !('ads' in form.got) && !form.got.pin, JSON.stringify(form.got));
 const book = fs.readFileSync(RUN + '/ledger.jsonl', 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-ok('记账：真填上的每次一条，拦下的没有', book.filter((x) => x.point === 'fill').length === filled && !JSON.stringify(book.filter((x) => x.point === 'fill' && x.field.includes('备注'))).includes('EA'), String(book.filter((x) => x.point === 'fill').length));
+const fills = book.filter((x) => x.payload.do === 'fill'), did = fills.filter((x) => x.payload.state === 'done');
+ok('记账：真填上的每次一条，拦下的不带值，都送出去了', did.length === filled && !JSON.stringify(did.filter((x) => x.payload.on.includes('备注'))).includes('EA') && fills.every((x) => x.payload.state !== 'denied' || !('value' in x.payload))
+  && JSON.parse(fs.readFileSync(RUN + '/sent.json')).n === book.length, String(did.length));
 console.log(bad ? `\n${bad} 处不对` : '\n都对');
-await mcp.close(); form.close(); fs.rmSync(RUN, { recursive: true }); process.exit(bad ? 1 : 0);
+await mcp.close(); form.close(); inbox.close(); fs.rmSync(RUN, { recursive: true }); process.exit(bad ? 1 : 0);

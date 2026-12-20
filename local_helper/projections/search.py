@@ -7,6 +7,7 @@
 备忘本身来了、换了版本、被删，或者新转好一条、词典改了名字跟着变了，就把那 10 分钟重算。
 标题是文字里听着像词典里名字的那几个名字（词典的写法，homophones.py）：按词典的写法搜也搜得到。向量不收标题。
 Screenpipe 解析出的消息（screen.message）同一句话只建一次（screen.message_doc）；屏幕来源的其余种类不建（screen.indexed）。
+办事（./do）的记录不一条一条建，一件事一篇（kind 写 errand.doc，见 errand.py）。
 """
 
 from __future__ import annotations
@@ -17,18 +18,19 @@ from psycopg import Cursor
 
 from .. import cjk
 from ..textview import text_of
-from . import Ctx, Projector, describe, screen, summary, voice
+from . import Ctx, Projector, describe, errand, screen, summary, voice
 
 BUCKET_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY, voice.TRANSCRIPT]   # 按 10 分钟重算的几种
 
 
 class SearchProjector(Projector):
     name = "search"
-    version = 5              # 5：手机日历的参与人、组织者的名字也收（textview）
+    version = 6              # 6：办的事一件一篇（errand.py）
     tables = ("search_docs",)
 
     def __init__(self) -> None:
         self._buckets = screen.Touched()     # 要重算的 10 分钟：屏幕帧、口述备忘碰到的，新写好描述、总结、文字的
+        self._errands = errand.Touched()     # 要重做的那几件事
 
     def fingerprint(self, ctx: Ctx) -> str:
         return f"screen={screen.SEGMENTER}"
@@ -37,6 +39,8 @@ class SearchProjector(Projector):
         return screen.indexed(rec)
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
+        if self._errands.add(rec):
+            return
         if rec["kind"] == screen.FRAME:
             self._buckets.add_versions(cur, seqs)
             return
@@ -49,6 +53,8 @@ class SearchProjector(Projector):
                     (rec["source_id"], rec["kind"], rec["ext_id"]))
 
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
+        if self._errands.add(head):
+            return
         if head["kind"] == screen.FRAME:
             self._buckets.add(head)
             return
@@ -73,9 +79,14 @@ class SearchProjector(Projector):
                 self._insert(cur, *s.doc())
             for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start, True):
                 self._insert(cur, *d)
+        if ids := self._errands.take():
+            cur.execute("DELETE FROM search_docs WHERE kind = %s AND ext_id = ANY(%s)", (errand.DOC, ids))
+            for d in errand.docs(cur, ids):
+                self._insert(cur, *d)
 
     def discard(self) -> None:
         self._buckets.clear()
+        self._errands.take()
 
     def touch(self, source_id: str, bucket: datetime) -> None:
         self._buckets.add_bucket(source_id, bucket)

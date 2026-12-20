@@ -14,7 +14,7 @@ struct LearnTests {
         guard case .correction(50, let correction) = k else { Issue.record("\(k)"); return }
         #expect(correction.action == "retime" && correction.reason == "9 点在开会" && correction.turn == 3)
         let l = try JSONDecoder().decode(SyncItem.self, from: Data(#"""
-            {"seq":51,"type":"learn","learn":{"id":"l1","line":"没说几点的提醒都定在上午 10 点","status":"asked","habit_id":null,
+            {"seq":51,"type":"learn","learn":{"id":"l1","about":"habit","line":"没说几点的提醒都定在上午 10 点","status":"asked","habit_id":null,
              "message_id":"p1","created_ms":8,"changed_ms":8}}
             """#.utf8))
         guard case .learn(51, let learn) = l else { Issue.record("\(l)"); return }
@@ -118,5 +118,16 @@ struct LearnTests {
         await #expect(throws: SecretaryError.api(status: 409, code: "answered", detail: "这一次已经答过了，答的不一样", turn: nil)) {
             try await m.answer(answered, .no)
         }
+    }
+
+    /// 问一个名字是不是隐私的也用这一套：答过写“记下了：…”，不说是习惯，也不记成习惯。
+    @Test func answerAName() async throws {
+        let (m, _) = try model()
+        try await m.syncOnce(wait: 0)
+        let learn = try #require(m.cache.learns["learn-name"])
+        #expect(learn.about == .name && learn.answerText == nil)
+        try await m.answer(learn, .no)
+        let no = try #require(m.cache.learns[learn.id])
+        #expect(no.answerText == "记下了：「白鹭」不是你的隐私，以后不换成代号" && no.habitID == nil)
     }
 }

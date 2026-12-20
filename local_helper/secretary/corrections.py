@@ -5,11 +5,12 @@
   App 里撤销“记下了”
   在两个文件里改、删它记下的条目（来源是你说的、学来的那些；你亲手写的、改过的是你自己的字，不算）
   在对话里说的（correct.py）：“刚才那个提醒不用了”“这个别跟进”“改成下午三点”“不是这个意思”
+  办事（./do）时填过的一格，后来照你的话换了一个值（errands.py）。这一种不问“以后都这样吗”
 一条更正记录里有：你做了什么（action）、原来是什么（before）、改成什么（after）、原因（reason，你说了才有）、在哪改的
-（where：app / 对话的哪一轮 / file）、挂的决定（decision_id，没有决定的提醒是 null）、算不算“它错了”（counts）。
+（where：app / 对话的哪一轮 / file / errand）、挂的决定（decision_id，没有决定的提醒是 null）、算不算“它错了”（counts）。
 counts：只有改的是它自己定的（决定的依据是 found、self），或者撤销、改写了它记下的条目，才算；你取消自己明说的提醒也记，但不算。
 在对话里改的能撤销（“改了”旁边那个按钮，correct.undo）：照 restore 改回去，这条记一版 status undone，不再算数。
-跟着它挂的决定、改的那条提醒（那条记忆）删（erase.py）；在对话里说的，也跟着说它的那一轮删。
+跟着它挂的决定、改的那条提醒（那条记忆）删（erase.py）；在对话里说的，也跟着说它的那一轮删；办事的，也跟着照你的话重填的那一步删。
 字段名避开检索收的那些（text、summary、name……）。
 """
 
@@ -20,15 +21,16 @@ from datetime import datetime
 
 from psycopg import Connection
 
+from ..projections import errand as work
 from . import CORRECTION, DECISION, REMINDER, SERVER, SOURCE, ledger, when
 from .when import day_time
 
-CANCEL, RETIME, UNDO, EDIT, REMOVE = "cancel", "retime", "undo", "edit", "remove"
+CANCEL, RETIME, UNDO, EDIT, REMOVE, REFILL = "cancel", "retime", "undo", "edit", "remove", "refill"
 # 各种改法挂在哪种决定上（decisions.py 的 point）
 POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), UNDO: ("remember",), EDIT: ("remember",),
           REMOVE: ("remember",)}
 MINE = ("found", "self")
-WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里"}
+WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里", "errand": "办事的时候说的"}
 
 
 def decision_of(conn: Connection, *, points: tuple[str, ...], reminder_id: str | None = None,
@@ -42,10 +44,10 @@ def decision_of(conn: Connection, *, points: tuple[str, ...], reminder_id: str |
 
 
 def record(d: dict | None, action: str, target: dict, before: str, after: str, where: dict, reason: str | None,
-           restore: dict, applied: dict, t: int, counts: bool, on: dict) -> dict:
+           restore: dict, applied: dict, t: int, counts: bool, on: dict, errand: dict | None = None) -> dict:
     """一条更正记录（ledger.record，和改动同一批写）。target：{kind, id}；applied：这次改成的几项（撤销时先认它们还在）；
     restore：撤销时改回去的几项。on：指到哪个对话、哪一轮、哪条提醒（备忘）、哪条记忆——有挂的决定就照决定的抄，
-    删除（erase.py）按这几项删决定的时候一起删到它。"""
+    删除（erase.py）按这几项删决定的时候一起删到它。errand：办哪件事、哪一步照你的话重填的。"""
     cid, p = str(uuid.uuid4()), (d or {}).get("payload") or {}
     link = {k: p.get(k) for k in ("conversation_id", "turn", "memo")} if d else on
     return ledger.record(CORRECTION, cid, {
@@ -53,8 +55,8 @@ def record(d: dict | None, action: str, target: dict, before: str, after: str, w
         "counts": counts, "action": action, "target": target, "before": before, "after": after, "reason": reason,
         "where": where, "applied": applied, "restore": restore, "status": "done", "undone": None, "created_ms": t,
         "conversation_id": link.get("conversation_id"), "turn": link.get("turn"), "memo": link.get("memo"),
-        "reminder_id": target["id"] if target["kind"] == REMINDER else None,
-        "memory_id": None if target["kind"] == REMINDER else target["id"]}, t)
+        "reminder_id": target["id"] if target["kind"] == REMINDER else None, "errand": errand,
+        "memory_id": None if target["kind"] in (REMINDER, work.STEP) else target["id"]}, t)
 
 
 def reminder_line(p: dict) -> str:
@@ -98,6 +100,13 @@ def of_memory(conn: Connection, e: dict, action: str, after: str, where: dict, t
                   {"conversation_id": said.get("conversation_id"), "turn": said.get("turn")})
 
 
+def of_errand(d: dict, p: dict, link: dict, t: int) -> dict:
+    """办事时填过的一格，照你的话换了一个值（d：原来填它的那条决定；p：重填的那一步 errand.step；link：{id, step}）。"""
+    old = d["payload"]
+    return record(d, REFILL, {"kind": work.STEP, "id": old["errand"]["step"], "line": work.name(p)}, old["detail"]["value"], p["value"],
+                  {"by": "errand", "said": p["cites"][0]["line"]}, None, {}, {}, t, old["basis"] in MINE, {}, link)
+
+
 # ───────────── 读 ─────────────
 
 def heads(conn: Connection, where: str = "", args: tuple = ()) -> list[dict]:
@@ -116,7 +125,7 @@ def head(conn: Connection, cid: str) -> dict | None:
 def what(p: dict) -> str:
     """改了什么，一句（不带原因、在哪改的）。"""
     return {CANCEL: "取消了这条提醒", RETIME: f"时间从 {p['before']} 改到 {p['after']}", UNDO: "撤销了这一条",
-            EDIT: f"在文件里把「{p['before']}」改成「{p['after']}」", REMOVE: "在文件里删掉了这一行"}[p["action"]]
+            EDIT: f"在文件里把「{p['before']}」改成「{p['after']}」", REMOVE: "在文件里删掉了这一行", REFILL: f"从「{p['before']}」改成「{p['after']}」"}[p["action"]]
 
 
 def phrase(p: dict) -> str:
@@ -124,7 +133,7 @@ def phrase(p: dict) -> str:
     a = p["action"]
     out = "你改了：" + what(p) + (f"（原因：{p['reason']}）" if p["reason"] else "")
     if a not in (EDIT, REMOVE):
-        out += "，" + WHERE[p["where"]["by"]]
+        out += "，" + WHERE[p["where"]["by"]] + (f"「{p['where']['said']}」" if a == REFILL else "")
     return out + ("（后来又撤销了）" if p["status"] == "undone" else "")
 
 

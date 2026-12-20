@@ -21,6 +21,9 @@ public final class Router {
     public var path: [String] = []
     /// iPhone：设置页的栈。
     public var settingsPath: [SettingsPage] = []
+    /// “它替你定的”点进去的：办的一件事、名字。
+    public enum DecisionsPage: Hashable { case errand(String), names(mine: Bool) }
+    public var decisionsPath: [DecisionsPage] = []
     /// iPhone：录音页里点开的那一条（备忘编号）。
     public var voicePath: [String] = []
     /// Mac：侧栏选中的。
@@ -113,13 +116,13 @@ public struct Launched {
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 ///   秘书替你定的、记下的、改的、学的（截图用）：`explain`（出差那个对话第 3 轮的“答的过程”：记下了、改了）、
 ///   `why-asked`、`why-heard`、`why-followup`（提醒页上打开一条明说的、听出来的、跟进的“为什么”）、`decisions-mine`
-///   （只看它自己定的）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）。
+///   （只看它自己定的）、`errand`、`names`（点进办的一件事、判断过的名字）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
 ///   `-LHCollectAsk health|location|motion|calendar`：启动后点一下这一类的“允许读取”（弹系统的权限框）。
 /// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
 /// - `-LHScrollBottom YES`：设置、采集、提醒这几页一打开就停在最底下（截图看最后一行有没有被标签栏挡住）；
-///   “它替你定的”停在“只看它自己定的”那一行，一轮的留底停在答的过程的最后三段。
+///   “它替你定的”停在“只看它自己定的”那一行，办的一件事停在“停下来问过你的”、清单展开，一轮的留底停在答的过程的最后三段。
 /// - `-LHOffline YES`：假后台连不上。
 /// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
 /// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。
@@ -128,6 +131,7 @@ public struct Launched {
 /// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
 /// - `-LHTab reminders|decisions|settings|collect|voice`：切到提醒、“它替你定的”、设置、设置里的“采集”，或录音页。
+/// - `-LHErrand 编号`：打开“它替你定的”里办的这一件事。
 /// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 `.aac`（ADTS）当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
 ///   `-LHVoiceDelete newest`：删掉最新一条还没传的录音；`-LHMemo newest`：取一次转出的文字，点开最新的一条。
 @MainActor
@@ -304,6 +308,10 @@ public enum Launch {
                 router.openConversation(String(key[0]))
                 router.detail = TurnKey(conversationID: String(key[0]), turn: turn)
             }
+            if let id = arg("-LHErrand") {
+                router.openDecisions()
+                router.decisionsPath = [.errand(id)]
+            }
             switch arg("-LHTab") {
             case "reminders": router.openReminders()
             case "decisions": router.openDecisions()
@@ -367,6 +375,16 @@ public enum Launch {
         case "decisions-mine":
             router.decisionsMine = true
             router.openDecisions()
+        case "errand":
+            router.openDecisions()
+            router.decisionsPath = [.errand(FakeDemo.errand)]
+        case "names":
+            router.openDecisions()
+            router.decisionsPath = [.names(mine: false)]
+        case "inbox-name":
+            await synced(model)
+            try? await model.answer(model.cache.learns["learn-name"]!, .no)
+            router.openConversation(FakeDemo.review)
         case "inbox-answered":
             await synced(model)
             try? await model.answer(model.cache.learns["learn-demo"]!, .yes)
