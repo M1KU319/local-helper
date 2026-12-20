@@ -439,6 +439,9 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
                       ("删了 " + "、".join(f"{t} {n} 处" for t, n in removed.items()) + "（发出去的是“[已删除的密钥]”）")
                       if removed else "没有要删的密钥",
                       f"发出前最后一查又拦下 {caught} 处，换成了代号" if caught else "发出前最后一查没拦下什么"]
+            if "scan" in r:
+                n = len(r["scan"]["replaced"])
+                lines.append(f"发出前本地模型再看了一遍，又换了 {n} 处" if n else "发出前本地模型再看了一遍，没找到还剩的名字、号码")
         if (r.get("error") or "").startswith("Refused: "):
             lines.append("没发出去：" + r["error"].removeprefix("Refused: "))
         out.append({"title": "换代号", "lines": lines})

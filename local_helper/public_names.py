@@ -1,6 +1,12 @@
-"""人人都知道的软件、网站、公司（秘书网关用，见 docs/秘书网关.md）。
+"""人人都知道的软件、网站、公司、机构，和城市（秘书网关用，见 docs/秘书网关.md）。
 
-NAMES：攒词典候选时，命中的直接进「不换」；屏幕描述、总结里认出的专有名词命中的，最后一查不拿来拦。
+NAMES：不换成代号的名字：本地模型列的实体、发出前再看一遍列的、对照表里已有的、屏幕描述和总结里认出的专有名词，
+  命中的都不换（词典里写了的照换）；攒词典候选时，命中的直接进「不换」。
+CITIES：地级以上的城市、省、常见的外国城市和国家（中文、英文；中国的另加「市」「省」的写法）。城市不换（城市以下的照换），
+  也在 NAMES 里。例外：本地模型列成人物的照换（叫「朝阳」「海东」的人）；攒词典候选时不进「不换」。
+TITLES：连着名字说的称呼：列的名字带着它、去掉以后词典里有的，称呼留在外面（pseudonym.py）；露在外面不算漏（scripts/leak_eval.py）。
+  名单是定死的（2026-12-20）。
+KIN：称呼、身份（妈妈、房东、班主任、Dr……）：不是名字，本地模型常列成实体；也在 NAMES 里。
 PUBLIC_HOSTS：网址的主机在这里（精确相同，或者去掉 www. 后相同）的，留主机、换路径；不在的整个网址换成代号。
 PUBLIC_DOMAINS：这些域名的任何子域名都算公共的。能让用户自己起子域名的平台（github.io、slack.com 的工作区、
   飞书、Notion 站点、SharePoint……）不放这里：子域名往往就是人名、公司名。
@@ -17,6 +23,7 @@ NAMES = [n for line in """
 12306、中国国航、Air China、东方航空、南方航空、国家电网、新华社、人民日报、央视、CCTV、通义千问、Qwen、文心一言、DeepSeek、Kimi、豆包
 Apple、苹果、iPhone、iPad、Mac、MacBook、MacBook Pro、MacBook Air、Mac mini、iMac、Apple Watch、AirPods、macOS、iOS、iPadOS
 Safari、Finder、Xcode、Keynote、iCloud、iMessage、FaceTime、App Store、Apple Music、Apple TV、Siri、Spotlight、访达、备忘录、系统设置
+Mail、Notes、Preview、Contacts、Calendar、Reminders、Photos、预览、邮件、日历、提醒事项、照片
 Google、谷歌、Gmail、Google Docs、Google Drive、Google Maps、Google Calendar、Google Meet、Chrome、Google Chrome、Android、YouTube
 Gemini、Google Gemini、Google AI Studio、AI Studio、Vertex AI、Firebase、Colab、Google Cloud、DeepMind
 Microsoft、微软、Windows、Microsoft Office、Microsoft Word、Excel、PowerPoint、Outlook、Microsoft Teams、OneDrive、OneNote
@@ -42,7 +49,67 @@ Revolut、Monzo、IBM、Oracle、SAP、Salesforce、Shopify、eBay、Alibaba Clo
 BBC、CNN、Reuters、路透社、Bloomberg、彭博社、The Guardian、New York Times、纽约时报、Financial Times、The Economist
 Wall Street Journal、华尔街日报
 Screenpipe、Qwen Code、Open WebUI、Tailscale、ngrok、cloudflared、OpenCC、pypinyin、Presidio、gitleaks、pgvector、FFmpeg
+AirDrop、Microsoft Remote Desktop、Remote Desktop、YouTube Kids、Minecraft、LEGO、乐高、Kindle Paperwhite、Clubcard、Nectar
+NHS、HMRC、HM Revenue & Customs、DVLA、Home Office、GOV.UK、Royal Mail、Evri、DPD、DHL、UPS、FedEx、Parcelforce
+Tesco、Sainsbury's、Asda、Morrisons、Waitrose、Aldi、Lidl、Co-op、Marks & Spencer、M&S、Boots、Argos、John Lewis、Currys
+IKEA、Primark、Ocado、Deliveroo、Uber Eats、Just Eat、LNER、Avanti West Coast、Northern、TransPennine Express、National Rail
+Trainline、TfL、Kwik Fit、Halfords、Admiral、Aviva、Direct Line、Barclays、HSBC、Lloyds、NatWest、Santander、Nationwide
+Starling、Premier Inn、Travelodge、Expensify、Manchester City Council、Manchester Piccadilly、Edinburgh Waverley
+招行、工行、建行、农行、中行、交行
+中国邮政、EMS、京东物流、圆通速递、中通快递、申通、韵达快递、极兔、德邦、铁路12306、中国东方航空、东航、国航、南航、一网通
+屏幕使用时间、通讯录、Amazon.co.uk、LEGO City、Crayola、Rudy's Pizza、TDS、Tenancy Deposit Scheme、荣泰、杭州东站、杭州东
+上海虹桥站、上海虹桥、北京南站、上海站、杭州站
 """.split("\n") for n in line.split("、") if n]
+
+TITLES = """Mr Mrs Ms Miss Dr Prof 先生 女士 小姐 老师 教练 医生 师傅 同学 妈妈 爸爸 奶奶 爷爷 阿姨 叔叔""".split()
+
+KIN = """妈妈 爸爸 我妈 我爸 老妈 老爸 妈 爸 父亲 母亲 老婆 老公 妻子 丈夫 太太 先生 儿子 女儿 孩子 哥哥 姐姐 弟弟 妹妹 爷爷 奶奶
+外公 外婆 姥姥 姥爷 岳父 岳母 公公 婆婆 叔叔 阿姨 舅舅 舅妈 姑姑 姑父 表妹 表弟 表哥 表姐 堂妹 堂弟 家人 家长 邻居 朋友 同事 同学
+老板 领导 经理 房东 中介 班主任 老师 医生 牙医 护士 律师 会计 财务 司机 快递员 客服 先生 女士 小姐 mum mom dad
+Dr Mr Mrs Ms Miss Prof Sir""".split()
+NAMES += KIN
+
+_CN_CITIES = """
+北京 上海 天津 重庆 香港 澳门 台北 高雄 台中 台南 新竹
+石家庄 唐山 秦皇岛 邯郸 邢台 保定 张家口 承德 沧州 廊坊 衡水 太原 大同 阳泉 长治 晋城 朔州 晋中 运城 忻州 临汾 吕梁
+呼和浩特 包头 乌海 赤峰 通辽 鄂尔多斯 呼伦贝尔 巴彦淖尔 乌兰察布 沈阳 大连 鞍山 抚顺 本溪 丹东 锦州 营口 阜新 辽阳 盘锦 铁岭
+朝阳 葫芦岛 长春 吉林 四平 辽源 通化 白山 松原 白城 哈尔滨 齐齐哈尔 鸡西 鹤岗 双鸭山 大庆 伊春 佳木斯 七台河 牡丹江 黑河 绥化
+南京 无锡 徐州 常州 苏州 南通 连云港 淮安 盐城 扬州 镇江 泰州 宿迁 杭州 宁波 温州 嘉兴 湖州 绍兴 金华 衢州 舟山 台州 丽水
+合肥 芜湖 蚌埠 淮南 马鞍山 淮北 铜陵 安庆 黄山 滁州 阜阳 宿州 六安 亳州 池州 宣城 福州 厦门 莆田 三明 泉州 漳州 南平 龙岩 宁德
+南昌 景德镇 萍乡 九江 新余 鹰潭 赣州 吉安 宜春 抚州 上饶 济南 青岛 淄博 枣庄 东营 烟台 潍坊 济宁 泰安 威海 日照 临沂 德州 聊城
+滨州 菏泽 郑州 开封 洛阳 平顶山 安阳 鹤壁 新乡 焦作 濮阳 许昌 漯河 三门峡 南阳 商丘 信阳 周口 驻马店 武汉 黄石 十堰 宜昌 襄阳
+鄂州 荆门 孝感 荆州 黄冈 咸宁 随州 长沙 株洲 湘潭 衡阳 邵阳 岳阳 常德 张家界 益阳 郴州 永州 怀化 娄底 广州 韶关 深圳 珠海 汕头
+佛山 江门 湛江 茂名 肇庆 惠州 梅州 汕尾 河源 阳江 清远 东莞 中山 潮州 揭阳 云浮 南宁 柳州 桂林 梧州 北海 防城港 钦州 贵港 玉林
+百色 贺州 河池 来宾 崇左 海口 三亚 三沙 儋州 成都 自贡 攀枝花 泸州 德阳 绵阳 广元 遂宁 内江 乐山 南充 眉山 宜宾 广安 达州 雅安
+巴中 资阳 贵阳 六盘水 遵义 安顺 毕节 铜仁 昆明 曲靖 玉溪 保山 昭通 丽江 普洱 临沧 拉萨 日喀则 昌都 林芝 山南 那曲 西安 铜川
+宝鸡 咸阳 渭南 延安 汉中 榆林 安康 商洛 兰州 嘉峪关 金昌 白银 天水 武威 张掖 平凉 酒泉 庆阳 定西 陇南 西宁 海东 银川 石嘴山
+吴忠 固原 中卫 乌鲁木齐 克拉玛依 吐鲁番 哈密 大理 西双版纳 延边 喀什 伊犁 阿克苏 恩施 湘西
+""".split()
+_CN_PROVINCES = """
+河北 山西 辽宁 吉林 黑龙江 江苏 浙江 安徽 福建 江西 山东 河南 湖北 湖南 广东 海南 四川 贵州 云南 陕西 甘肃 青海 台湾
+""".split()
+_CN_REGIONS = "内蒙古 广西 西藏 宁夏 新疆 内蒙古自治区 广西壮族自治区 西藏自治区 宁夏回族自治区 新疆维吾尔自治区".split()
+_WORLD = [n for line in """
+伦敦、London、曼彻斯特、曼城、Manchester、伯明翰、Birmingham、利物浦、Liverpool、利兹、Leeds、谢菲尔德、Sheffield、布里斯托、Bristol
+纽卡斯尔、Newcastle、诺丁汉、Nottingham、莱斯特、Leicester、格拉斯哥、Glasgow、爱丁堡、Edinburgh、卡迪夫、Cardiff、贝尔法斯特、Belfast
+牛津、Oxford、剑桥、Cambridge、约克、York、巴斯、Bath、布莱顿、Brighton、南安普顿、Southampton、费利克斯托、Felixstowe、考文垂、Coventry、阿伯丁、Aberdeen
+巴黎、Paris、柏林、Berlin、慕尼黑、Munich、法兰克福、Frankfurt、汉堡、Hamburg、罗马、Rome、米兰、Milan、威尼斯、Venice、佛罗伦萨、Florence
+马德里、Madrid、巴塞罗那、Barcelona、里斯本、Lisbon、阿姆斯特丹、Amsterdam、布鲁塞尔、Brussels、维也纳、Vienna、苏黎世、Zurich
+日内瓦、Geneva、布拉格、Prague、布达佩斯、Budapest、华沙、Warsaw、斯德哥尔摩、Stockholm、哥本哈根、Copenhagen、奥斯陆、Oslo
+赫尔辛基、Helsinki、都柏林、Dublin、雅典、Athens、伊斯坦布尔、Istanbul、莫斯科、Moscow、纽约、New York、洛杉矶、Los Angeles
+旧金山、San Francisco、西雅图、Seattle、波士顿、Boston、芝加哥、Chicago、华盛顿、Washington、拉斯维加斯、Las Vegas、迈阿密、Miami
+休斯顿、Houston、多伦多、Toronto、温哥华、Vancouver、蒙特利尔、Montreal、墨西哥城、Mexico City、圣保罗、São Paulo
+东京、Tokyo、大阪、Osaka、京都、Kyoto、首尔、Seoul、釜山、Busan、新加坡、Singapore、曼谷、Bangkok、吉隆坡、Kuala Lumpur
+河内、Hanoi、胡志明市、Ho Chi Minh City、马尼拉、Manila、雅加达、Jakarta、迪拜、Dubai、阿布扎比、Abu Dhabi、多哈、Doha
+新德里、New Delhi、德里、Delhi、孟买、Mumbai、班加罗尔、Bangalore、悉尼、Sydney、墨尔本、Melbourne、布里斯班、Brisbane
+珀斯、Perth、奥克兰、Auckland、惠灵顿、Wellington、Taipei、Hong Kong、Macau、Beijing、Shanghai、Shenzhen、Guangzhou、Hangzhou
+中国、China、英国、UK、United Kingdom、Britain、England、英格兰、Scotland、苏格兰、Wales、威尔士、Northern Ireland、北爱尔兰
+美国、USA、US、United States、America、日本、Japan、韩国、Korea、法国、France、德国、Germany、意大利、Italy、西班牙、Spain
+加拿大、Canada、澳大利亚、澳洲、Australia、新西兰、New Zealand、爱尔兰、Ireland、荷兰、Netherlands、瑞士、Switzerland、泰国、Thailand
+越南、Vietnam、印度、India、俄罗斯、Russia、欧洲、Europe、亚洲、Asia
+""".split("\n") for n in line.split("、") if n]
+CITIES = [*_CN_CITIES, *(c + "市" for c in _CN_CITIES), *_CN_PROVINCES, *(p + "省" for p in _CN_PROVINCES), *_CN_REGIONS, *_WORLD]
+NAMES += CITIES
 
 PUBLIC_DOMAINS = """
 google.com googleapis.com gstatic.com googleusercontent.com youtube.com youtu.be ytimg.com gmail.com google.co.uk

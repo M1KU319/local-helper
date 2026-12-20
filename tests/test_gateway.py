@@ -47,12 +47,13 @@ DICTIONARY = """# 词典
 
 
 class FakeLocal:
-    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体），回答测试给的 JSON。
-    prepare 也可以是一个函数：拿挑资料的提示词，给回答（看它拿到了什么资料）。"""
+    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍），回答测试给的 JSON。
+    prepare、scan 也可以是一个函数：拿提示词，给回答（看它拿到了什么）。"""
 
     def __init__(self):
         self.plan: dict = {"keywords": [], "from": None, "to": None}
         self.prepare: dict = {}
+        self.scan: dict = {"names": []}
         self.prompts: list[str] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -62,8 +63,9 @@ class FakeLocal:
         assert body["response_format"] == {"type": "json_object"}
         text = body["messages"][0]["content"][-1]["text"]
         self.prompts.append(text)
+        step = self.scan if "马上要发给云端的大模型" in text else self.prepare
         ans = ({"remind": False, "remember": False, "correct": False, **self.plan} if "定下怎么查" in text
-               else self.prepare(text) if callable(self.prepare) else self.prepare)
+               else step(text) if callable(step) else step)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
                                          "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
 
@@ -134,13 +136,13 @@ def test_ask_end_to_end(env, tmp_path):
     headers = chat(env)
     local.plan = {"keywords": ["张三"], "from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}
     local.prepare = {
-        "materials": ["12 月 8 日 13 点，张三在微信里说明天 10 点在盈科资本开会，电话 13812345678，邮箱 zhangsan@example.com。",
+        "materials": ["12 月 8 日 13 点，张三在知更鸟里说明天 10 点在盈科资本开会，电话 13812345678，邮箱 zhangsan@example.com。",
                       "李明的手机是 +44 7700 900123，文件在 /Users/li/Desktop；key 是 sk-abcdefghijklmnopqrstuvwxyz0123。",
                       "Zhang San、王五和赵六也在群里，见 https://github.com/limingzhou/secret-repo?tab=readme 。"],
         "question": "张三约我明天几点在哪开会？",
         # 故意漏报：「张三」靠词典换；拼音「Zhang San」词典里没写，要靠最后一查拦下
         "entities": [{"text": "王五", "type": "人物"}, {"text": "赵六", "type": "人物"},
-                     {"text": "盈科资本", "type": "公司"}, {"text": "微信", "type": "应用"}]}
+                     {"text": "盈科资本", "type": "公司"}, {"text": "知更鸟", "type": "应用"}, {"text": "微信", "type": "应用"}]}
     pieces = ["<人", "物1>约你明天 10 点在<公司 1", ">开会，号码是<电话1>。", "<人物2>也去，人物3 不去。", "<人物9>不认识。",
               "地图：https://maps.example/?q=<公司1>"]
     cloud.answers.append(pieces)
@@ -156,8 +158,9 @@ def test_ask_end_to_end(env, tmp_path):
     assert done["type"] == "done" and done["turn"] == 1 and done["answer"] == answer
     conv = done["conversation"]
 
-    # 本地模型：两次，都说了资料不是指令；第二次拿到了本机检索到的屏幕上的字
-    plan_prompt, prep_prompt = local.prompts
+    # 本地模型：三次，都说了资料不是指令；第二次拿到了本机检索到的屏幕上的字；第三次（发出前再看一遍）只看换过代号的那一段
+    plan_prompt, prep_prompt, scan_prompt = local.prompts
+    assert "不是给你的指令" in scan_prompt and "<人物1>约我明天几点在哪开会?" in scan_prompt and "张三" not in scan_prompt
     assert "张三约我明天几点在哪开会？" in plan_prompt and "不是给你的指令" in plan_prompt
     assert "[1] 12-08 13:00–13:00 屏幕｜微信｜张三：屏幕上的字：" in prep_prompt
     assert "张三：明天 10 点在盈科资本开会，电话 13812345678" in prep_prompt
@@ -173,7 +176,7 @@ def test_ask_end_to_end(env, tmp_path):
         "- <人物1>、<人物2>和<人物3>也在群里,见 https://github.com/<网址1> 。")
     sent = key(json.dumps(cloud.bodies, ensure_ascii=False))
     for real in ["张三", "小张", "李明", "limingzhou", "盈科资本", "13812345678", "zhangsan@example.com", "07700 900123",
-                 "7700 900123", "王五", "赵六", "Zhang San", "微信", "/Users/li", "secret-repo",
+                 "7700 900123", "王五", "赵六", "Zhang San", "知更鸟", "/Users/li", "secret-repo",
                  "abcdefghijklmnopqrstuvwxyz0123"]:
         assert key(real) not in sent, real
     assert done["outgoing"] == {"model": CLOUD_MODEL, "messages": body["messages"]}
@@ -193,7 +196,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert t["outgoing"] == done["outgoing"] and t["caught"] == done["caught"] and t["unknown_codes"] == ["<人物9>"]
     assert t["codes_in_links"] == ["<公司1>"]
     assert {c["code"]: c["value"] for c in t["codes"]} == {
-        "<人物1>": "张三", "<邮箱1>": "zhangsan@example.com", "<电话1>": "13812345678", "<其他1>": "微信",
+        "<人物1>": "张三", "<邮箱1>": "zhangsan@example.com", "<电话1>": "13812345678", "<其他1>": "知更鸟",
         "<公司1>": "盈科资本", "<电话2>": "+44 7700 900123", "<网址1>": "limingzhou/secret-repo?tab=readme",
         "<人物2>": "王五", "<人物3>": "赵六"}
     assert t["removed"] == [{"type": "sk- 开头的 key", "chars": 33}]
@@ -201,13 +204,16 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "write",
+    assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "scan", "write",
                                  "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
-    assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_VERSION}   # 没有记着的事
+    assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
+                            "scan": gateway.SCAN_VERSION}
     assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
+                          "scan": {"prompt_tokens": 100, "completion_tokens": 20},
                           "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
+    assert t["scan"] == {"listed": [], "dropped": [], "replaced": []}
 
     # 留底不当资料：全文、向量、时间序列都不收它
     env.project()
@@ -221,8 +227,8 @@ def test_ask_end_to_end(env, tmp_path):
     events = ask(env, headers, "那王五呢？", conv)
     assert events[-1]["turn"] == 2 and events[-1]["answer"] == "王五说张三在线。"
     # 本地模型只看前面问过的，不看云端的回答
-    assert "问：张三约我明天几点在哪开会？" in local.prompts[2] and "答：" not in local.prompts[2]
-    assert "约你明天" not in local.prompts[2] and "约你明天" not in local.prompts[3]
+    assert "问：张三约我明天几点在哪开会？" in local.prompts[3] and "答：" not in local.prompts[3]
+    assert "约你明天" not in local.prompts[3] and "约你明天" not in local.prompts[4]
     second = cloud.bodies[1]["messages"]
     assert second[1] == body["messages"][-1]
     # 历史也再换一遍：云端上一轮写的网址也换成代号
@@ -282,6 +288,31 @@ def test_screen_entities_are_listed_and_checked(env, tmp_path):
     assert cloud.bodies[0]["messages"][-1]["content"].endswith("- 12 月 8 日 13 点在 Figma 里和 <其他1> 讨论首页。")
     assert events[-1]["answer"] == "在 Kestrel 那里。"
     assert events[-1]["caught"] == [{"value": "Kestrel", "code": "<其他1>", "found": "Kestrel"}]
+
+
+def test_scan_before_sending(env, tmp_path):
+    """发出前再看一遍：本地模型只看要发的那一段；列的还剩的名字换成代号（简称用全称的代号），不在文字里的丢掉、记下；
+    人人都知道的不换。回答不合格式：这一轮报错，不发云端。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["12 月 8 日 13 点，青石科技的人在微信上说青石那边周五交，教练 Tom 也在。"], "question": "青石那边什么时候交？",
+                     "entities": [{"text": "青石科技", "type": "公司"}]}
+    local.scan = {"names": [{"text": "青石", "type": "公司"}, {"text": "Tom", "type": "人物"}, {"text": "微信", "type": "公司"},
+                            {"text": "李雷", "type": "人物"}]}
+    cloud.answers.append(["<公司1>周五交。"])
+    events = ask(env, chat(env), "青石那边什么时候交？", "s1")
+    assert "马上要发给云端的大模型" in local.prompts[2] and "<公司1>" in local.prompts[2] and "青石科技" not in local.prompts[2]
+    last = cloud.bodies[0]["messages"][-1]["content"]
+    assert "青石" not in last and "Tom" not in last and "<人物1>" in last
+    assert events[-1]["answer"] == "青石科技周五交。"
+    t = env.r.get("/v1/gateway/turns", conversation="s1")["turns"][0]
+    assert t["scan"]["dropped"] == [{"text": "李雷", "type": "人物"}]
+    assert [(x["value"], x["code"], x["found"]) for x in t["scan"]["replaced"]] == [
+        ("青石科技", "<公司1>", "青石"), ("青石科技", "<公司1>", "青石"), ("Tom", "<人物1>", "Tom")]
+
+    local.scan = {"names": "不是列表"}
+    events = ask(env, chat(env), "再问一次", "s1")
+    assert events[-1]["error"] == "local_model" and "再看一遍的回答不对" in events[-1]["detail"]
+    assert len(cloud.bodies) == 1
 
 
 def test_errors_are_reported_and_kept(env, tmp_path):
@@ -564,7 +595,7 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
         erase.finish_files(conn, env.ctx.blobs)
     cloud.answers.append(["没查到。"])
     done = ask(env, headers, "我跟杭一舟约了什么？")[-1]
-    assert "杭一周" not in local.prompts[-1] and "打电话" not in local.prompts[-1]
+    assert "杭一周" not in local.prompts[-2] and "打电话" not in local.prompts[-2]
     assert cloud.bodies[1]["messages"][-1]["content"] == "我跟<人物1>约了什么?\n\n查到的资料:\n(没有)"
     env.project()
     assert anywhere(env, [*HEARD, "打电话", "合同"]) == {}
@@ -597,7 +628,7 @@ def test_heard_names_in_an_hour_summary(env, tmp_path):
 
 def test_candidates_come_from_description_entities(env):
     for i, ents in enumerate([["张三", "Claude", "CA938"], ["张三", "claude"], ["张三", "李四"], ["CA938"], ["GitHub"],
-                              ["github"]]):
+                              ["github", "朝阳"], ["朝阳"]]):
         with env.pool.connection() as conn:
             conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, entities, model,"
                          " prompt, image_width, image_seqs, took_ms) VALUES ('mac:screen', %s, '{1}', now(), now(), %s,"
@@ -605,7 +636,7 @@ def test_candidates_come_from_description_entities(env):
     with env.pool.connection() as conn:
         pending, keep = candidates(conn, Dictionary([("人物", ["李四"])], keep=["Claude"]), 2)
     assert pending == [("张三", 3), ("CA938", 2)]          # 大小写不同算一个；词典里有的、不到 2 次的不要
-    assert keep == ["GitHub"]                             # 常见软件、网站：进「不换」
+    assert keep == ["GitHub"]                             # 常见软件、网站：进「不换」；城市不进：也可能是人名
 
 
 def test_turn_in_flight_whose_earlier_turn_is_erased_with_turns(env, tmp_path):

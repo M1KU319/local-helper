@@ -289,6 +289,8 @@ class Local(BaseHTTPRequestHandler):
         elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 归纳习惯（secretary/learn.py）：时间改到几点就归纳成那个钟点
             m = re.search(r"他的改动：时间从 .+ 改到 .*?([0-9]{1,2}):00", prompt)
             ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}
+        elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
+            ans = {"names": []}
         elif "亲手写进自己的" in prompt:                              # 填 values（memory.py）：都说没有要换的；习惯认 rule
             body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"lines": [{"id": x.split("：", 1)[0], "values": []} | ({"rule": fill_rule(x)} if "- rule：" in prompt else {})

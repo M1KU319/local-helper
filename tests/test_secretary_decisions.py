@@ -122,6 +122,8 @@ def test_explain_materials_codes_secrets_and_refusal():
            "codes": [{"code": "<人物1>", "turn": 1}, {"code": "<公司1>", "turn": 2}],
            "removed": [{"type": "github-pat", "chars": 40}, {"type": "github-pat", "chars": 40}],
            "caught": [{"value": "编的名字", "code": "<人物2>", "found": "编的名字"}],
+           "scan": {"listed": [{"text": "编的简称", "type": "公司"}], "dropped": [],
+                    "replaced": [{"value": "编的公司", "code": "<公司1>", "found": "编的简称"}]},
            "error": "Refused: 外发全文 31000 字，超过上限 30000", "remind_check": {"ran": False, "because": None}}
     out = {s["title"]: s["lines"] for s in decisions.explain(rec, None, None)}
     hm = [f"{datetime.fromisoformat(f['t']).astimezone():%m-%d %H:%M}" for f in rec["found"]]
@@ -132,8 +134,8 @@ def test_explain_materials_codes_secrets_and_refusal():
                          "· 12 月 8 日在邮件里说到预算表 v3"]
     assert out["换代号"] == ["这一轮新换了 1 个代号，连同前几轮一共 2 个",
                           "删了 github-pat 2 处（发出去的是“[已删除的密钥]”）", "发出前最后一查又拦下 1 处，换成了代号",
-                          "没发出去：外发全文 31000 字，超过上限 30000"]
-    assert "编的名字" not in str(out)
+                          "发出前本地模型再看了一遍，又换了 1 处", "没发出去：外发全文 31000 字，超过上限 30000"]
+    assert "编的名字" not in str(out) and "编的简称" not in str(out)
 
 
 # ───────────── 推断的跟进（第 9、10、11 处） ─────────────

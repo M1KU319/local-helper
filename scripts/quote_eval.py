@@ -184,6 +184,13 @@ def _prepare(q, facts=False):
     return (gateway.PREPARE_FACTS if facts else gateway.PREPARE).format(**kw), 4096, None, check
 
 
+def _scan(q):
+    """发出前再看一遍：要发的那一段是换过代号的问题加一条资料。"""
+    text = f"{q}\n\n查到的资料:\n- 12 月 8 日 13 点,<人物1>在<账号1>里说「下周上线」,文件在 ~\\Documents\\报告.docx。"
+    return gateway.SCAN.format(text=text, types="、".join(gateway.ENTITY_TYPES)), 1024, None, \
+        lambda a: gateway.check_scan(a, text)[0]
+
+
 def _check_list(ans):
     tell, msg, alert = ans.get("tell"), ans.get("message"), ans.get("alert")      # 照 heartbeat.check
     if not (isinstance(tell, bool) and isinstance(msg, str) and isinstance(alert, str) and (not tell or msg.strip())):
@@ -207,6 +214,7 @@ CASES = {
     "定查什么": (QUESTIONS, _plan),
     "挑资料": (QUESTIONS, _prepare),
     "挑资料带关于你": (QUESTIONS, lambda q: _prepare(q, True)),
+    "再看一遍": (QUESTIONS, _scan),
     "摘提醒": (ASKED, lambda t: (asked.PROMPT.format(now=DAY, pending="", text=t), 1024, asked.SCHEMA, asked.check)),
     "口述备忘摘提醒": (MEMOS, lambda t: (memos.ask_prompt(NOW, t, None), 1024, memos.SCHEMA, memos.check)),
     "找跟进": (INFERS, lambda t: (followups.INFER.format(now=DAY, history="", text=t, active="（没有）",
@@ -233,6 +241,7 @@ CASES = {
 
 
 VERSIONS = {"定查什么": "plan", "挑资料": gateway.PREPARE_VERSION, "挑资料带关于你": gateway.PREPARE_FACTS_VERSION,
+            "再看一遍": gateway.SCAN_VERSION,
             "摘提醒": asked.PROMPT_VERSION, "口述备忘摘提醒": memos.PROMPT_VERSION, "找跟进": followups.INFER_VERSION,
             "口述备忘找跟进": memos.MEMO_INFER_VERSION, "到点的跟进": followups.FOLLOWUP_VERSION, "看清单": heartbeat.CHECK_VERSION,
             "摘要记的事": remember.PROMPT_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,

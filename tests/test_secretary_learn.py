@@ -226,20 +226,20 @@ def test_chat_undo_of_a_recorded_entry(lh, env):
     """“不是这个意思”：撤销在这个对话里记下的那条（它换掉过的回来），“撤销”再让它回来。不在这里记下的不给模型看。"""
     c = lh.client()
     conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
-    say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
+    say(lh, c, "我搬到迪兹伯里了", [fact("住在迪兹伯里", "住处和联系方式", ("迪兹伯里", "地点"), replaces="f1")], conv)
     say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])            # 别的对话
     talk(lh, c, conv, "不是这个意思，我只是出差", [{"target": "f2", "action": "undo", "when": None, "reason": "只是出差"}])
     p = lh.local.asked(CORRECT)[-1]
-    assert "f2：记下的关于你：住在曼城" in p and "f3" not in p
+    assert "f2：记下的关于你：住在迪兹伯里" in p and "f3" not in p
     h = heads(env)
     assert (h["f1"]["status"], h["f2"]["status"]) == ("active", "removed")
     (k,) = corrs(env)
     assert (k["action"], k["counts"], k["reason"], k["restore"]) == ("undo", True, "只是出差", {"reactivated": ["f1"]})
-    assert found(cloud_user(lh), "改了：撤销了记下的「住在", r"<地点\d+>」") and "曼城" not in cloud_user(lh)
+    assert found(cloud_user(lh), "改了：撤销了记下的「住在", r"<地点\d+>」") and "迪兹伯里" not in cloud_user(lh)
     c.correction(k["correction_id"], status="undone")
     h = heads(env)
     assert (h["f1"]["status"], h["f2"]["status"]) == ("replaced", "active")
-    assert "- 住在曼城 ^f2" in Path(lh.settings.about_me).read_text()
+    assert "- 住在迪兹伯里 ^f2" in Path(lh.settings.about_me).read_text()
 
 
 # ───────────── B：问“以后都这样吗” ─────────────

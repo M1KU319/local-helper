@@ -65,10 +65,10 @@ python -m pytest -q
 | `local_helper/homophones.py` | 口述备忘里听着像词典里名字的地方：按读音对词典（原文不改），存在转写表上；检索、筛提醒、日记都读它 |
 | `local_helper/erase.py` | 删除：彻底删除（时间窗 × 条件，窗一直有效，晚到的也补删）和只删图的规则；命令是 `local-helper erase …`（`erase memory 编号` 彻底删一条记住的事），不加 `--execute` 只预演 |
 | `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
-| `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 云端回答 → 换回） |
+| `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 发出前让本地模型再看一遍 → 云端回答 → 换回） |
 | `local_helper/pseudonym.py` | 词典、代号对照、正则、发出前最后一查、边收边换回 |
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法 |
-| `local_helper/public_names.py` | 人人都知道的软件、网站、公司名单（不换成代号）和公共站点名单 |
+| `local_helper/public_names.py` | 人人都知道的软件、网站、公司、城市名单和称呼（不换成代号），公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
 | `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`（你取消过的不再建：找出来以后另问一次是不是同一件事）、心跳 `heartbeat.py`、时间换算 `when.py`（含截止：带“前”字或模型说是截止，默认提前 1 小时；重复的截止）、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；记住的事（`memory.py`：关于你 `chat.fact`、你的习惯 `chat.habit`，写成 `docs/关于我.md`、`docs/我的习惯.md`，读回你的改动；`remember.py`：从你在对话里说的话里记）；学你改的（`corrections.py` 更正记录、`correct.py` 认你在对话里改它定的、`learn.py` 问“以后都这样吗”和每周的数、`rules.py` 程序认得的几样规矩）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
 | `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
@@ -78,6 +78,7 @@ python -m pytest -q
 | `scripts/memory_eval.py` | 在真 Qwen 上量记忆、改动、学习那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/quote_eval.py` | 在真 Qwen 上查各个提示词遇到带引号、反斜杠、花括号、贴进来的代码时回答成不成 JSON（话是编的）；改了提示词就跑一遍 |
 | `scripts/leak_eval.py` | 在真 Qwen 上量发给云端的全文里漏出去多少真名真号：编的个人记录走完整的网关，云端用假的（不调云端）；改了网关的提示词或换代号的代码就跑一遍。和测试用同一个库，不能同时跑 |
+| `scripts/pseudonym_stats.py` | 在真数据上数换代号的每条规则换了几处、几种写法，看有没有乱换：读词典和屏幕文字，只打数字，不用模型 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |

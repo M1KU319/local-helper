@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from local_helper.gateway import COPY_CHARS, copied
-from local_helper.pseudonym import (SECRET, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer, codes_in, fold,
+from local_helper.pseudonym import (CODE_RE, SECRET, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer, codes_in, fold,
                                     is_random, key, normalize, pinyin_forms, write_candidates)
 
 D = Dictionary([("你", ["李明", "limingzhou"]), ("人物", ["张三", "小张"]), ("公司", ["盈科资本"]),
@@ -45,6 +47,9 @@ def test_normalize_and_fold():
     ("号码8613900001111", "号码<电话1>"),
     ("号码0086 139 0000 1111", "号码<电话1>"),
     ("号码(+86) 139 0000 1111", "号码<电话1>"),
+    ("电话07911 223344（+44 7911 223344）", "电话<电话1>(<电话1>)"),                 # 括号留着
+    ("号码（77 1234 5678）", "号码(<号码1>)"),
+    ("电话（(+44) 7911 223344）、（0571）87654321", "电话(<电话1>)、<电话2>"),
     ("座机021 12345678", "座机<电话1>"),
     ("座机(021)12345678转801", "座机<电话1>"),
     ("电话+44 (0)20 7946 0018", "电话<电话1>"),
@@ -159,6 +164,274 @@ def test_lookalikes_are_left_alone(text):
     assert code(text) == normalize(text)
 
 
+# 带「区」「县」「单元」「栋」「幢」的普通句子：不是地址，不换
+NOT_ADDRESSES = """评论区弄了个投票
+该地区道路结冰，注意安全
+第 3 单元 12 题不会做
+游戏专区大街小巷都是人
+2 栋楼之间有个花园
+这个县城很小
+单元测试跑过了 12 个
+时区改成伦敦时间
+一幢房子卖了 300 万
+第 12 单元 302 页
+学区房涨价了
+在评论区留言 520 条
+市区堵车堵了 40 分钟
+郊区空气好
+景区门票 120 元
+社区医院打疫苗
+小区门口开了家面包店
+校区搬到新地方了
+园区里有食堂
+山区信号不好
+灾区捐款 500 元
+禁区内不许停车
+老城区的房子要拆
+C 盘分区 512 GB
+这片区域都停电了
+东南亚地区的销量涨了 15%
+全区停水 6 小时
+全市各区县都开了会
+单元格里填了 3 个数
+每个单元 45 分钟
+这栋楼 28 层
+3 栋楼都盖好了
+第 2 幢的电梯坏了
+买了 3 栋 120 平的房子
+第 4 单元 100 分
+第 5 单元 200 个单词
+第 2 单元 150 道题
+第 1 单元 320 页到 340 页
+3 单元 20 课时
+县里开了个会
+选区里投票的人很多
+自贸区的政策变了
+经济开发区招商会
+无人区里没有信号
+缓冲区溢出了
+工作区里有 3 个窗口
+舒适区待久了
+免税区买了香水
+服务区休息 20 分钟
+停车区在 B2 层
+吸烟区在门外
+等候区坐满了人
+东部战区发布消息
+他在县医院上班
+县长来视察
+这个单元的作业 30 道
+8 号楼 1200 户
+10 栋 1000 万
+这个小区有 12 栋 2000 多户
+3 号楼 15 层
+在杭州市区吃饭
+去上海市郊区玩
+北京市城区限行
+广州市辖区内
+深圳市各区都下雨
+苏州市全区停电
+武汉市主城区
+重庆市新区
+南京市该区出了新规""".splitlines()
+
+
+NOT_ADDRESSES += """全县各乡镇都通知了
+城市农村差距
+超市门口街道在修
+贫困县农村学生免学费
+杭州市各街道都贴了通知
+上海市区街道很干净
+深圳市城镇居民医保
+他是县里乡镇的干部
+小区街道都扫过了
+菜市场旁边村子里""".splitlines()
+
+
+@pytest.mark.parametrize("text", NOT_ADDRESSES)
+def test_not_addresses(text):
+    assert code(text) == normalize(text)
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    ("妈妈住杭州市滨江区的江南大道 1288 号", (), "妈妈住杭州市<地点1>的<地址1>"),          # 「的」后面不连
+    ("寄往杭州滨江区江南大道 1288 号", (), "寄往杭州<地址1>"),                          # 区县名两个字，不吃城市的字
+    ("上海浦东新区张江路 88 号 3 单元 502 室", (), "上海<地址1>"),
+    ("Location: Wilmslow Road, outside no. 212", (("地点", "Wilmslow Road"),), "Location: <地址1>"),   # 门牌零头并进去
+    ("Flat 2, 157 Burton Road", (), "<地址1>"),
+    ("157 Burton Road, Flat 2, Manchester", (), "<地址1>, Manchester"),
+    ("Visa 尾号 0128，Card ending in 4417，后四位是 6633", (), "Visa 尾号 <尾号1>,Card ending in <尾号2>,后四位是 <尾号3>"),
+    # 镇、乡、街道、村连着区县一起换；城市不换
+    ("寄到杭州市余杭区瓶窑镇凤都路88号", (), "寄到杭州市<地址1>"),
+    ("桐庐县横村镇文三路88号", (), "<地址1>"),
+    ("退货寄义乌市佛堂镇双林路 46 号", (), "退货寄义乌市<地址1>"),
+    ("上海市嘉定区江桥镇华江路 1566 弄 36 号，收件人", (), "上海市<地址1>,收件人"),
+    ("在宁波市鄞州区东钱湖镇，中午到", (), "在宁波市<地点1>,中午到"),
+    ("想去昆山市周庄镇住两天", (), "想去昆山市<地点1>住两天"),
+    ("去安吉县山川乡看瀑布", (), "去<地点1>看瀑布"),
+    ("户籍在杭州市拱墅区米市巷街道", (), "户籍在杭州市<地点1>"),
+    ("老屋在桐庐县富春江镇芦茨村 37 号", (), "老屋在<地址1>"),
+    ("北京市海淀区中关村大街 27 号", (), "北京市<地址1>"),
+    ("深圳市南山区粤海街道科苑南路 3099 号", (), "深圳市<地址1>"),
+    ("青岛市市南区香港中路 10 号", (), "青岛市<地址1>"),
+    ("寄到富春江镇芦茨村 37 号", (), "寄到<地址1>"),
+    ("成都市武侯区桂溪街道天府大道 1700 号", (), "成都市<地址1>"),
+    # 「的」后面的路名另换；「的道路」「的商业街」不是路名
+    ("杭州市滨江区的江南大道堵车", (), "杭州市<地点1>的<地点2>堵车"),
+    ("杭州市滨江区的主要道路堵车", (), "杭州市<地点1>的主要道路堵车"),
+    # 日期不算尾号
+    ("for the year ending 2024-03-31", (), "for the year ending 2024-03-31"),
+    ("year ending 2024", (), "year ending 2024"),
+    ("card ending 2024, due 2024-03-31", (), "card ending <尾号1>, due 2024-03-31"),
+    ("收货邮编 310012，订单 2026，邮编又写了一遍 310012", (), "收货邮编 <邮编1>,订单 2026,邮编又写了一遍 <邮编1>"),   # 中国邮编：写着「邮编」才认
+])
+def test_addresses_and_tails(text, entities, out):
+    assert code(text, entities) == out
+
+
+# 名字配的时候不跨过标点去配；空格只认认字认出来的（「张 薇」），不认两个名字中间的
+@pytest.mark.parametrize("text, entities, out", [
+    ("看到张薇（薇薇）的NI号", (("人物", "薇薇"), ("人物", "张薇")), "看到<人物1>(<人物2>)的NI号"),
+    ("李雷、雷军都来了", (("人物", "雷雷"),), "李雷、雷军都来了"),
+    ("陈静 静安寺见", (("地点", "静静"),), "陈静 静安寺见"),
+    ("李雷，雷军也来", (("人物", "雷雷"),), "李雷,雷军也来"),
+    ("李雷 军训去了", (("人物", "雷军"),), "李雷 军训去了"),
+    ("找张薇\n薇薇说", (("人物", "薇薇"),), "找张薇\n<人物1>说"),
+    ("合一（杭州）律所的人", (("机构", "合一（杭州）律所"),), "<机构1>的人"),                # 列的写法里本来就有括号
+    # 原来认得的还认得
+    ("看到张 薇的NI号，张 薇", (("人物", "张薇"),), "看到<人物1>的NI号,<人物1>"),
+    ("WeiZhang、Wei  Zhang、wei_zhang、WEI/ZHANG、Wei-Zhang", (("人物", "Wei Zhang"),), "、".join(["<人物1>"] * 5)),
+    ("单号 77 1234 5678、77-1234-5678、7712345678", (("单号", "7712345678"),), "单号 <单号1>、<单号1>、<单号1>"),
+    ("订票号 LNR 8842 KQ7、LNR8842KQ7", (("单号", "LNR-8842-KQ7"),), "订票号 <单号1>、<单号1>"),
+    ("青石 科技的文 档，做白 鹭计划", (("公司", "青石科技"), ("项目", "白鹭计划")), "<公司1>的文 档,做<项目1>"),
+])
+def test_names_do_not_match_across_punctuation(text, entities, out):
+    assert code(text, entities) == out
+
+
+def test_two_names_want_the_same_place():
+    """同一个地方两个名字都想要：词典的先，其次长的先。"""
+    assert code("李雷军来了", (("人物", "李雷"),), Dictionary([("人物", ["雷军"])])) == "李<人物1>来了"
+    assert code("李雷军来了", (("人物", "雷军"), ("人物", "李雷军"))) == "<人物1>来了"
+
+
+@pytest.mark.parametrize("text, entities, entries, out", [
+    ("张薇薇明天来，薇薇说的", [("人物", "张薇薇")], [("人物", ["薇薇"])], "<人物1>明天来,<人物2>说的"),
+    ("张三丰来了，张三没来", [("人物", "张三丰")], [("人物", ["张三"])], "<人物1>来了,<人物2>没来"),
+    ("寄到滨江大厦东楼", [("地点", "滨江大厦东楼")], [("地点", ["滨江大厦"])], "寄到<地点1>"),
+    ("Lily Chen 周六来", [("人物", "Lily Chen")], [("人物", ["Lily"])], "<人物1> 周六来"),
+    ("工资单 Brightwave Analytics Ltd", [("机构", "Brightwave Analytics Ltd")], [("公司", ["Brightwave Analytics"])], "工资单 <机构1>"),
+    # 不是同一类的、只是交叉的：还是词典的先
+    ("薇薇花店开门了", [("公司", "薇薇花店")], [("人物", ["薇薇"])], "<人物1>花店开门了"),
+    ("李雷军来了", [("人物", "李雷")], [("人物", ["雷军"])], "李<人物1>来了"),
+    ("老江远来了", [("人物", "老江远")], [("你", ["江远"])], "老你来了"),
+    # 里面有词典里两个人的：各换各的
+    ("张薇李雷来了", [("人物", "张薇李雷")], [("人物", ["张薇"]), ("人物", ["李雷"])], "<人物1><人物2>来了"),
+])
+def test_longer_name_around_a_dictionary_name(text, entities, entries, out):
+    """长的把词典的整个包在里面、又是同一类的：整个换掉，用它自己的代号，换回是原来的写法。"""
+    p = Pseudonymizer(Codebook(), Dictionary(entries), 1, entities)
+    got = p.final_check(p.apply(text))
+    assert got == out
+    if "你" not in got:
+        assert CODE_RE.sub(lambda m: p.book.value(m.group()), got) == normalize(text)
+
+
+TITLED = Dictionary([("人物", ["Grace Okafor", "Okafor"]), ("人物", ["李雷"]), ("家人", ["王秀兰"]), ("人物", ["Tom"])])
+
+
+@pytest.mark.parametrize("listed, text, out", [
+    ("Mrs Grace Okafor", "班主任 Mrs Grace Okafor", "班主任 Mrs <人物1>"),
+    ("Mrs. Grace Okafor", "班主任 Mrs. Grace Okafor", "班主任 Mrs. <人物1>"),
+    ("李雷老师", "问李雷老师", "问<人物1>老师"),
+    ("妈妈王秀兰", "寄给妈妈王秀兰", "寄给妈妈<家人1>"),
+    ("教练Tom", "教练Tom 请假", "教练<人物1> 请假"),
+    # 去掉称呼只剩一个姓的、词典里没有的：整个换
+    ("王老师", "问王老师", "问<人物1>"),
+    ("欧阳老师", "问欧阳老师", "问<人物1>"),
+    ("Mrs Okafor", "班主任 Mrs Okafor", "班主任 <人物1>"),
+    ("Dr Amelia Hart", "看 Dr Amelia Hart", "看 <人物1>"),
+])
+def test_titles_stay_outside_a_dictionary_name(listed, text, out):
+    """列的名字带着称呼，去掉以后词典里有：用词典那个的代号，称呼留在外面。"""
+    assert code(text, [("人物", listed)], TITLED) == out
+
+
+def test_titles_in_the_last_look():
+    """再看一遍列的、别的对话的对照表里的也一样。"""
+    p = Pseudonymizer(Codebook(), TITLED, 1)
+    assert p.scan("问<人物9>和王老师", [("人物", "王老师")]) == "问<人物9>和<人物1>"
+    assert code("班主任 Mrs Grace Okafor", (), TITLED, others=[("人物", "Mrs Grace Okafor")]) == "班主任 Mrs <人物1>"
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    ("班主任在 Year 3 Willow 班，周四开会", [("机构", "Willow 班")], "班主任在 <机构1>,周四开会"),
+    ("在Year 3 Willow班开会", [("机构", "Year 3 Willow")], "在<机构1>开会"),
+    ("三年级 Willow 班家长群", [("机构", "Willow")], "<机构1>家长群"),
+    ("在 Year 3 Willow 班,学号", [("地点", "Year 3 Willow")], "在 <机构1>,学号"),            # 模型把班级列成过地点
+    ("三年级 2 班的家长会", [], "<机构1>的家长会"),
+    ("三年级2班的家长会", [("机构", "2班")], "<机构1>的家长会"),
+    ("三年级（2）班、初二3班", [], "<机构1>、<机构2>"),
+    ("Year 3, Class 2B 的家长会", [], "<机构1> 的家长会"),
+    # 「班主任」「班级」的「班」不并；人的代号不并
+    ("Year 3 Willow班主任是谁", [("机构", "Year 3 Willow")], "<机构1>班主任是谁"),
+    ("三年级 江小满来了", [("人物", "江小满")], "三年级 <人物1>来了"),
+    ("女儿上三年级，Year 3", [], "女儿上三年级,Year 3"),
+])
+def test_grade_goes_into_the_class_code(text, entities, out):
+    """年级和「班」并进班级的代号：整个是一个代号，换回是原来的写法。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, entities)
+    got = p.final_check(p.apply(text))
+    assert re.sub(r"机构[0-9]+", "机构", got) == re.sub(r"机构[0-9]+", "机构", out)
+    assert CODE_RE.sub(lambda m: p.book.value(m.group()), got) == normalize(text)
+
+
+def test_grade_goes_into_the_code_in_the_last_look():
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    got = p.scan("班主任 Mrs X,Year 3 Willow 班。", [("机构", "Willow 班")])
+    assert CODE_RE.sub("#", got) == "班主任 Mrs X,#。"
+
+
+def test_people_named_like_cities():
+    """和城市同名的人照换（城市名单不放过类型是人物的）；城市、软件列成别的或列成人物的照旧不换。"""
+    assert code("朝阳说下周来", (("人物", "朝阳"),)) == "<人物1>说下周来"
+    assert code("朝阳说下周来", (("地点", "朝阳"),)) == "朝阳说下周来"
+    assert code("朝阳今天下雨", (), others=[("人物", "朝阳")]) == "朝阳今天下雨"              # 只在列了他的那个对话里换
+    book = Codebook([{"code": "<人物1>", "category": "人物", "value": "朝阳", "turn": 1}])
+    assert Pseudonymizer(book, Dictionary(), 2).apply("朝阳哪天来") == "<人物1>哪天来"
+    assert code("在微信上说", (("人物", "微信"),)) == "在微信上说"
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.scan("朝阳说下周回杭州", [("人物", "朝阳"), ("地点", "杭州")]) == "<人物1>说下周回杭州"
+
+
+def test_public_names_are_left_alone():
+    """人人都知道的名字、城市：本地模型列了、对照表里有、别的对话里有都不换；词典里写了的照换。"""
+    assert code("在微信上问杭州的天气", entities=[("公司", "微信"), ("地点", "杭州")]) == "在微信上问杭州的天气"
+    assert code("在微信上问", entities=(), others=[("公司", "微信")]) == "在微信上问"
+    book = Codebook([{"code": "<公司1>", "category": "公司", "value": "微信", "turn": 1}])
+    p = Pseudonymizer(book, Dictionary(), 2)
+    assert p.final_check(p.apply("在微信上问")) == "在微信上问"
+    assert code("在微信上问", entities=(), dictionary=Dictionary([("公司", ["微信"])])) == "在<公司1>上问"
+    # 几个公开的名字拼成的也不换；拼进了私人的照换
+    assert code("寄到浙江省杭州市，Tesco Clubcard 积分", entities=[("地点", "浙江省杭州市"), ("公司", "Tesco Clubcard")]) == \
+        "寄到浙江省杭州市,Tesco Clubcard 积分"
+    assert code("在 Kwik Fit Didsbury 修车", entities=[("公司", "Kwik Fit Didsbury")]) == "在 <公司1> 修车"
+
+
+def test_scan_reuses_codes_for_short_forms():
+    """再看一遍列的：是已有实体的简称就用那个代号；人人都知道的不换；新的编新代号。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [("公司", "青石科技")])
+    text = p.final_check(p.apply("青石科技的人说青石那边周五交，Tom 也去，用微信说"))
+    out = p.scan(text, [("公司", "青石"), ("人物", "Tom"), ("公司", "微信")])
+    assert out == "<公司1>的人说<公司1>那边周五交,<人物1> 也去,用微信说"
+    assert [(x["value"], x["code"]) for x in p.scanned] == [("青石科技", "<公司1>"), ("Tom", "<人物1>")]
+    # 号码类却没有数字的（是名称）、金额：不换
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    out = p.scan("学号和 NHS 号多少？罚了 £35 和 612.30，学号 FPS-2214", [("号码", "学号"), ("证件", "NHS 号"), ("号码", "£35"),
+                                                                       ("号码", "612.30"), ("号码", "FPS-2214")])
+    assert out == "学号和 NHS 号多少?罚了 £35 和 612.30,学号 <号码1>"
+
+
 def test_long_numbers_and_ids_fall_back():
     """兜底：7 位以上的数字、数字多的混合编号都换掉；日期、金额、版本号不换。"""
     assert code("订单 1765238400000，第 2 页") == "订单 <号码1>,第 2 页"
@@ -262,7 +535,7 @@ def test_pinyin_forms():
 
 
 def test_case_folding_does_not_crash():
-    assert code("我在 istanbul", entities=[("地点", "İstanbul")]) == "我在 <地点1>"
+    assert code("我在 inciköy", entities=[("地点", "İnciköy")]) == "我在 <地点1>"
 
 
 def test_codes_stay_the_same_within_a_conversation():
@@ -271,8 +544,8 @@ def test_codes_stay_the_same_within_a_conversation():
     assert p.apply("王五和张三在ACME") == "<人物1>和<人物2>在<公司1>"
     assert p.apply("张三又找王五") == "<人物2>又找<人物1>"
     # 下一轮从上一轮的对照表接着用：这次本地模型没列的也照样换
-    p2 = Pseudonymizer(Codebook(book.codes), Dictionary(), 2, [("人物", "赵六"), ("地点", "伦敦")])
-    assert p2.apply("张三、赵六在伦敦") == "<人物2>、<人物3>在<地点1>"
+    p2 = Pseudonymizer(Codebook(book.codes), Dictionary(), 2, [("人物", "赵六"), ("地点", "文三路")])
+    assert p2.apply("张三、赵六在文三路") == "<人物2>、<人物3>在<地点1>"
     # 编号接着最大的往下编（对照表有空号时不会撞）
     gap = Codebook([{"code": "<人物1>", "category": "人物", "value": "甲", "turn": 1},
                     {"code": "<人物3>", "category": "人物", "value": "丙", "turn": 1}])
