@@ -158,7 +158,7 @@ type 只能是：{types}。
 只输出一个 JSON；字符串里引用原话用「」，不要用英文双引号：
 {{"names": [{{"text": "原文里的写法", "type": "人物"}}]}}"""
 
-# 只在本机答（sensitive.py：要发的全文里有他本人的私事，他定了不发、或者还没定）：本地模型看真名、原始的资料答
+# 只在本机答（sensitive.py：这一轮新加的那条里有他本人的私事，他定了不发、或者还没定）：本地模型看真名、原始的资料答
 LOCAL_VERSION = "local-1"
 LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在他自己的电脑上答，用下面从他的个人记录里查到的资料，不发到别处。现在是 {now}（本地时间）。
 {history}他这次的问题：
@@ -702,7 +702,7 @@ class Gateway:
                                                                    "messages": messages})
         clock.mark("scan")
         _check(abort)
-        # 8. 认他本人的私事（sensitive.py）：本地模型看要发的全文，再照他定的规矩定这一轮发不发
+        # 8. 认他本人的私事（sensitive.py）：本地模型看这一轮新加的那条，再照他定的规矩定这一轮发不发
         items, rec["usage"]["sensitive"] = sensitive.classify(self.vision, messages, abort)
         with self.pool.connection() as conn:
             got = rules.cloud_rules(memory.habits(conn))
@@ -750,7 +750,7 @@ class Gateway:
             on_plan: Callable[[dict], dict] | None = None, note: Callable[[], str | None] | None = None,
             gone: Callable | None = None) -> Iterator[dict]:
         """gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
-        要发的全文里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
+        这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再照原样发（resend）。"""
         t_event, clock = self.clock(), _Clock()
         with self.pool.connection() as conn:

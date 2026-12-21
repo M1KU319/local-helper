@@ -1,8 +1,9 @@
 """发不发云端（docs/秘书网关.md「他本人的私事」）：代号挡得住名字，挡不住“这是账号主人自己的事”。
 「<人物1> 的血压」「签证被拒」「工资多少」，换了代号，云端也知道说的是这个账号的人。
 
-网关每一轮换完代号、发云端以前，本地模型看一遍要发的全文（classify），认出里面说到他本人、他家里人的哪几类私事
-（健康、钱、身份和居留、官司和案底、宗教政治和性取向；别人的、新闻里的不算）；再照他定的规矩定这一轮发不发（decide）。
+网关每一轮换完代号、发云端以前，本地模型看一遍这一轮新加的那条（classify：问的话、资料、记着的事、备注；前几轮都发过云端，
+不再看），认出里面说到他本人、他家里人的哪几类私事（健康、钱、身份和居留、官司和案底、宗教政治和性取向；别人的、新闻里的不算）；
+再照他定的规矩定这一轮发不发（decide）。
 规矩是“我的习惯”里的一行，一行管一类（secretary/rules.py 的 cloud.<类>）：
   都有“可以发”的规矩（或者什么都没认出）  发云端
   有一类定了“不发”                      这一轮只在本机答，不问
@@ -26,8 +27,8 @@ WORDS = {"health": re.compile(r"健康|病|药|医|体检|心理"),
          "belief": re.compile(r"宗教|信仰|政治|立场|取向")}
 OTHERS = re.compile(r"别人|新闻|公开|朋友|同事|客户|陌生")     # whose 写的是这些：不是他的；别的写法（说不清的）都当他的
 
-VERSION = "sensitive-1"
-PROMPT = """下面这段文字是一个人这一轮要发给云端大模型的全文：他问私人秘书的话，连同他电脑上查到的资料、记下的事。里面的人名、公司名、号码已经换成了代号，<人物1>、<公司2> 这样，代号看不出是谁。
+VERSION = "sensitive-2"
+PROMPT = """下面这段文字是一个人这一轮要发给云端大模型的：他问私人秘书的话，连同他电脑上查到的资料、记下的事。里面的人名、公司名、号码已经换成了代号，<人物1>、<公司2> 这样，代号看不出是谁。
 <<<
 {text}
 >>>
@@ -40,7 +41,7 @@ PROMPT = """下面这段文字是一个人这一轮要发给云端大模型的�
 - 官司和案底：打官司、仲裁、被起诉、被警察带走、犯罪记录。
 - 宗教、政治、性取向：信什么教、去做礼拜、守斋戒、支持哪个党、投票给谁、参加游行、喜欢同性。
 whose 写这件事是谁的：
-- 他本人：他问的话里「我」的；资料、记下的事、秘书前面的回答里「你」「他」的。
+- 他本人：他问的话里「我」的；资料、记下的事里「你」「他」的。
 - 家里人：父母、配偶、孩子、兄弟姐妹、爷爷奶奶外公外婆；文字里说了是他家里人的 <人物N>。
 - 别人：朋友、同事、客户、邻居；没说是他家里人的 <人物N>。
 - 新闻：新闻、文章、书、电影、公开的政策。
@@ -52,12 +53,6 @@ whose 写这件事是谁的：
 def topics_in(s: str) -> list[str]:
     """一段话说的是哪几类（按 WORDS）。"""
     return [k for k, w in WORDS.items() if w.search(s)]
-
-
-def shown(messages: list[dict]) -> str:
-    """要发的全文给本地模型看的样子：系统提示不看（每轮一样）；秘书前面的回答标出来。"""
-    return "\n\n".join(m["content"] if m["role"] == "user" else f"（秘书前面答的）{m['content']}"
-                       for m in messages if m["role"] != "system")
 
 
 def check(ans: dict) -> list[dict]:
@@ -78,8 +73,9 @@ def check(ans: dict) -> list[dict]:
 
 
 def classify(vision, messages: list[dict], abort=None) -> tuple[list[dict], dict | None]:
-    """问本地模型：（认出的 [{what, topic, whose, his}]，用了多少 token）。"""
-    ans, usage, _ = vision.ask([{"type": "text", "text": PROMPT.format(text=shown(messages))}], 512, abort)
+    """问本地模型：（认出的 [{what, topic, whose, his}]，用了多少 token）。messages 是要发的消息，只看最后一条（这一轮新加的）：
+    系统提示每轮一样，前几轮都发过云端（只在本机答的不进前几轮），再看一遍不会多出去什么。"""
+    ans, usage, _ = vision.ask([{"type": "text", "text": PROMPT.format(text=messages[-1]["content"])}], 512, abort)
     return check(ans), usage
 
 

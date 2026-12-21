@@ -217,10 +217,10 @@ def test_ask_end_to_end(env, tmp_path):
     assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
                                  "write", "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
-    # 认私事：本地模型看的是要发的全文（换过代号，不带系统提示）；什么都没认出，照常发
+    # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
-    assert t["sensitive"] == {"prompt": "sensitive-1", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
+    assert t["sensitive"] == {"prompt": "sensitive-2", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION}
@@ -580,7 +580,7 @@ def health(whose: str = "他本人", topic: str = "健康") -> dict:
 
 
 def test_his_health_is_answered_here_until_he_says(env, tmp_path):
-    """要发的全文里有他本人的健康：没有规矩时不发云端，本地模型照真名、原始的资料答；要发的留在 held，下一轮的历史里没有它。"""
+    """这一轮的问题和资料里有他本人的健康：没有规矩时不发云端，本地模型照真名、原始的资料答；要发的留在 held，下一轮的历史里没有它。"""
     env.w.upload([frame("2026-12-08T13:00:00", "微信", "张三", "张三：降压药在盈科资本楼下的药店买")])
     env.project()
     local, cloud = fakes(env, tmp_path)
@@ -662,6 +662,14 @@ def test_resend_sends_what_was_held(env, tmp_path):
     assert cloud.bodies[-1]["messages"] == held["messages"] and last["outgoing"] == held and "held" not in last
     assert (last["answer"], last["local_answer"], last["resent"]["by"]) == ("张三说在药店买。", "本机答的", "test")
     assert gw.resend(conv, 1, {"by": "test"}) == seq and len(cloud.bodies) == 2
+    # 下一轮：发过的那一轮进发云端的历史；认私事只看这一轮新加的那条，前一轮的降压药不再认、不再问
+    local.sensitive = lambda text: health() if "降压药" in text else {"items": []}
+    local.prepare = {"materials": [], "question": "那家药店几点关门？", "entities": []}
+    cloud.answers.append(["九点。"])
+    done = ask(env, chat(env), "那家药店几点关门？", conv)[-1]
+    assert done["answered_by"] == "cloud" and done["sensitive"]["found"] == []
+    assert "降压药" in json.dumps(cloud.bodies[-1]["messages"][1], ensure_ascii=False)
+    assert "那家药店几点关门" in local.others[-1] and "降压药" not in local.others[-1]
 
 
 # ───────────── 口述备忘里听着像词典里名字的写法（homophones.py） ─────────────

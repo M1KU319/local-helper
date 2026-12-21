@@ -59,7 +59,8 @@ def habits(lh) -> str:
 
 def test_answered_here_first_then_once(lh, env):
     """没定规矩：这一轮只在本机答，云端没碰；答完来一张卡片（不推送），“为什么”和“答的过程”里写着认出了什么。
-    点“这次发”：照原样发给云端重答，这一轮的回答换成云端的，不记规矩；下一次同一类还问。"""
+    点“这次发”：照原样发给云端重答，这一轮的回答换成云端的，不记规矩。后面几轮只看这一轮的问题和资料：没说到的不问，
+    又说到同一类还问。"""
     c = lh.client()
     c.push_token("ab" * 32)
     conv = uid()
@@ -82,7 +83,7 @@ def test_answered_here_first_then_once(lh, env):
     assert (why["chose"], why["basis"]) == ("这一轮只在本机答，先问你〈健康〉发不发", "self")
     assert why["why"] == "认出这一轮要发的有你的〈健康〉（降压药）；你还没定〈健康〉发不发给云端：拿不准的先不发"
     explain = {s["title"]: s["lines"] for s in c.turn(conv, 1)["explain"]}
-    assert explain["发不发云端"] == ["要发的全文里认出了你的〈健康〉（降压药）", "你还没定〈健康〉发不发给云端：这一轮先只在本机答，答完问你"]
+    assert explain["发不发云端"] == ["这一轮的问题和资料里认出了你的〈健康〉（降压药）", "你还没定〈健康〉发不发给云端：这一轮先只在本机答，答完问你"]
     with pytest.raises(ApiError) as err:
         c.learn(ln["learn_id"], answer="yes")
     assert err.value.status == 400
@@ -104,7 +105,9 @@ def test_answered_here_first_then_once(lh, env):
         c.learn(ln["learn_id"], answer="never")
     assert err.value.status == 409
     assert lh.cloud.calls == 1
-    chat(lh, c, conv, "降压药饭前吃还是饭后吃")                                         # 没记规矩：还问
+    chat(lh, c, conv, "那家药店几点关门", cloud=["九点。"])                              # 发过的那一轮进了前几轮：只看这一轮的，不问
+    assert head(env, conv, 2)["sensitive"]["found"] == [] and "降压药" in str(lh.cloud.bodies[-1]["messages"][1])
+    chat(lh, c, conv, "降压药饭前吃还是饭后吃")                                         # 这一轮又说到了，没记规矩：还问
     lh.wait(lambda: len(proactive(env, "cloud")) == 2)
 
 
@@ -137,17 +140,15 @@ def test_always_and_never_become_rules(lh, env):
     assert d3["why"] == "认出这一轮要发的有你的〈身份和居留〉（签证）；按你的习惯「身份和居留的事可以发给云端（换代号）」"
     assert (d4["chose"], d4["basis"], d4["turn"]) == ("只在本机答，没发给云端", "habit", 4)
     explain = {s["title"]: s["lines"] for s in c.turn(conv, 4)["explain"]}
-    assert explain["发不发云端"] == [                                                      # 要发的全文带着前几轮：签证也在里面
-        "要发的全文里认出了你的〈钱〉（工资）〈身份和居留〉（签证）", "钱：按你的习惯「钱的事不发给云端，只在本机答」不发",
-        "身份和居留：按你的习惯「身份和居留的事可以发给云端（换代号）」发", "只在本机答，没发给云端"]
+    assert explain["发不发云端"] == [                                                      # 只看这一轮的：前几轮的签证不算
+        "这一轮的问题和资料里认出了你的〈钱〉（工资）", "钱：按你的习惯「钱的事不发给云端，只在本机答」不发", "只在本机答，没发给云端"]
     assert "钱的事" not in lh.local.asked(LOCAL_ANSWER)[-1]                              # 规矩不进本机回答的提示词
     sent = str(lh.cloud.bodies[-1])
     assert "身份和居留的事" not in sent                                                    # 也不发给云端
     Path(lh.settings.habits).write_text(habits(lh).replace("钱的事不发给云端，只在本机答", "钱的事可以发给云端（换代号）"))
     chat(lh, c, conv, "我的工资够不够付房租", cloud=["够。"])
     d5 = lh.wait(lambda: decided(env)[-1]["turn"] == 5 and decided(env)[-1])
-    assert (d5["chose"], d5["why"]) == ("发给云端（名字换成代号）", "认出这一轮要发的有你的〈钱〉（工资）〈身份和居留〉（签证）；"
-                                        "按你的习惯「钱的事可以发给云端（换代号）」；按你的习惯「身份和居留的事可以发给云端（换代号）」")
+    assert (d5["chose"], d5["why"]) == ("发给云端（名字换成代号）", "认出这一轮要发的有你的〈钱〉（工资）；按你的习惯「钱的事可以发给云端（换代号）」")
     assert "工资条上的税对吗" not in str(lh.cloud.bodies[-1])                               # 只在本机答的那一轮不在发出去的前几轮里
 
 

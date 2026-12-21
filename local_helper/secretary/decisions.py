@@ -27,7 +27,7 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
   fill      办事（./do）时填了网页上的一格：填了什么、依据；从依据推出来的写怎么推的（detail.exact 是 false）；没依据的是猜的（self）。停下来问过你、你点了头的，依据是你说的
   ask       办事时停下来问你：打开没点过名的网站、按改不回的按钮；连同当时给你看的清单（detail.asked）和你的回答
   remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
-  cloud     这一轮发不发给云端（../sensitive.py、consent.py）：要发的全文里认出了你本人、家里人的哪几类私事，照哪条规矩办的
+  cloud     这一轮发不发给云端（../sensitive.py、consent.py）：这一轮的问题和资料里认出了你本人、家里人的哪几类私事，照哪条规矩办的
             （没认出的不写）；你点了卡片上的“这次发”“这类以后都发”，再写一条：这一轮发给云端重答
 谁定的（by）：code（程序），model（本地模型，带提示词版本）。
 程序定的默认值（没说几点定在几点、主动消息的时段、每天几条）有你的习惯管着时照习惯（rules.py），依据是 habit。
@@ -641,8 +641,8 @@ def _sent(r: dict) -> list[str]:
     """发不发云端（sensitive.py）：认出了什么、照哪条规矩、怎么办的；先在本机答、后来发了的也写上。"""
     s = r["sensitive"]
     if not s["found"]:
-        return ["要发的全文里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事"]
-    lines = [f"要发的全文里认出了你的{sensitive.seen(s, r.get('codes') or [])}"]
+        return ["这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事"]
+    lines = [f"这一轮的问题和资料里认出了你的{sensitive.seen(s, r.get('codes') or [])}"]
     lines += [f"{sensitive.TOPICS[k]}：按你的习惯「{x['line']}」{'发' if x['send'] else '不发'}" for k, x in s["rules"].items()]
     if s["action"] == "cloud":
         lines.append("发给了云端（名字换成代号）")

@@ -503,7 +503,33 @@ _LEGAL_AFTER = re.compile(r"(?:,?[ ](?:GmbH(?:[ ]&[ ]Co\.?[ ]KG)?|&[ ]Co\.?[ ]KG
                           r"|N\.V\.?|NV|Ltd\.?|Limited|LLC|L\.L\.C\.|LLP|PLC|plc|Inc\.?|Corp\.?|Corporation|Co\.,?[ ]Ltd\.?|Pty\.?(?:[ ]Ltd\.?)?|K\.K\.?|Oy|AB|A/S|ApS"
                           r"|Sp\.[ ]z[ ]o\.o\.|e\.V\.)(?![A-Za-z])"
                           r"|[ ]?[（(][一-鿿]{2,6}[)）][ ]?(?:股份)?有限(?:责任)?公司|(?:股份)?有限(?:责任)?公司)")
-_STOP_CLASS = "在住到于去从是的和与及家我你他她们了"
+# 英文的单位名被代号切开（列的只是「Rivoli」「Shicheng」，文里是「Hotel Rivoli Vienna」「Shicheng Lanting Hotel」）：代号落在一串
+# 首字母大写的词中间、这串词里有表示单位的词，整串并成一个代号（Pseudonymizer._units）
+_UNIT_EN = {w.lower() for w in """Hotel Hotels Inn Hostel Lodge Motel Resort Guesthouse Restaurant Café Cafe Bistro Brasserie Bar Pub Kitchen Bakery
+Takeaway Clinic Hospital Surgery Practice Pharmacy Dental Dentist Dentists Medical School Academy College University Nursery Kindergarten Preschool
+Institute Centre Center Studio Studios Gym Salon Spa Club Ltd Limited LLP PLC Inc LLC Group Holdings Partners Associates Solicitors Agency
+Lettings Estates""".split()}
+_UNIT_CATS = ("公司", "机构", "地点", OTHER)
+_CAP_WORD = r"(?P<w>[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]*)"
+_CAP_BEFORE = re.compile(r"(?<![A-Za-zÀ-ÖØ-öø-ÿ0-9'’&.-])" + _CAP_WORD + r"[ ]$")
+_CAP_AFTER = re.compile(r"[ ]" + _CAP_WORD + r"(?![A-Za-zÀ-ÖØ-öø-ÿ0-9'’&-])")
+_LOWER_NEXT = re.compile(r"[ ](?P<w>[a-z][a-z'’-]*)(?![A-Za-z])")
+_SENTENCE_START = re.compile(r"(?:^|[\n.!?。！？:：])[ \t]*$")
+# 中文的单位名后面跟着部门、小组、产品的叫法（「<青藤>后端组」「<青藤>云」「<青藤>研发部」）：并进代号（Pseudonymizer._tails）
+_DEPT = set("部门 中心 团队 小组 事业部 事业群 研究院 研究所 实验室 工作室 事务所 分公司 子公司 总部 办事处 分部 分行 支行 分店 门店 "
+            "旗舰店 集团 控股 科技 传媒 教育 咨询 物流 实业 置业 有限公司 股份有限公司 有限责任公司 "
+            "客服 官网 云 网盘 商城 平台 系统 钱包 地图 音乐 视频 浏览器 输入法 邮箱 小程序 公众号".split())
+_DEPT_CHARS = "部组处科"
+_DEPT_ENDS = _DEPT | set(_DEPT_CHARS)
+# 部门的叫法前面能有的修饰词（「<青藤>研发中心」「<青藤>技术支持团队」「<青藤>华东分公司」），另加城市；别的（「<青藤>加入团队」「<青藤>昨天系统」）不并
+_DEPT_FIELDS = set("研发 技术 产品 市场 营销 销售 运营 财务 人事 人力 行政 法务 设计 数据 客服 售后 后端 前端 测试 算法 安全 采购 质量 品牌 公关 "
+                   "战略 投资 风控 合规 审计 培训 工程 生产 物流 商务 渠道 国际 海外 华东 华南 华北 华中 西南 西北 东北 用户 研究 信息 网络 "
+                   "移动 支付 广告 内容 创新 业务 开发 交付 实施 服务 体检 医疗 护理".split())
+_NOT_MODIFIERS = set("最近 刚刚 刚才 马上 一直 也是 都是 可能 应该 一起 全体 每天 每周 今晚 明早 不是 只是 真是 还有 总是".split())
+# 地名后面的县、区、乡、镇、村（「<临桂>县」「<Shicheng> County」）：并进代号
+_ADMIN_ZH = set("县 区 乡 镇 村 自治县 新区 开发区 高新区 街道 社区".split())         # 市不算：「<义乌>市」是城市
+_ADMIN_EN = re.compile(r"[ ](?:County|District|Township|Village)(?![A-Za-z])")
+_STOP_CLASS ="在住到于去从是的和与及家我你他她们了"
 _ADDR_STOP = set(_STOP_CLASS)
 _ADMIN = set("区县市镇乡省")
 # 城市以下的区、县和它下面的镇、乡、街道、村（「余杭区瓶窑镇」「桐庐县富春江镇芦茨村」），市后面直接跟着的镇（「昆山市周庄镇」）：
@@ -618,6 +644,69 @@ def _parse(run: str) -> tuple[float, tuple[str, ...]]:
 
 def _segment(run: str) -> tuple[str, ...]:
     return _parse(run)[1]
+
+
+def _dept(text: str) -> int:
+    """text 开头（紧挨着公司、机构的代号）是部门、小组、产品的叫法（_DEPT）：几个字；不是：0。按分词看，最多看三个词：
+    叫法自己成一段（「客服中心」可以连着几个），或者是一段的尾、前面是一个词（「研发部」「测试组」「心内科」「体检中心」「眼科」）；单个字的
+    「部组处科」前面要有修饰的词（「后端」「组」分开的、「后端」「组组长」）。别的修饰的词只能是城市和部门常用的字眼
+    （_DEPT_FIELDS，「杭州分公司」「研发中心」「技术支持团队」）：「挂号心内科」「最近部门调整」「加入团队」不并。词典里没有的叫法（「小程序」）照字头认。「科学家」「部署」「组织」这样一个词的一部分不算。"""
+    m = _HAN_RUN.match(text)
+    if not m:
+        return 0
+    run, words = m.group()[:12], _words()
+    if e := next((e for e in sorted(_DEPT - words.keys(), key=len, reverse=True) if run.startswith(e)), None):
+        return len(e)
+    at = best = 0
+    mods: list[str] = []                 # 还没接上叫法的修饰词
+    for w in _segment(run)[:3]:
+        if w in _DEPT or len(w) == 2 and w[1] == "科" or any(w.endswith(e) and len(w) - len(e) >= 2 and w[:-len(e)] in words for e in _DEPT_ENDS):
+            if any(key(x) not in CITY_KEYS and not any(x.startswith(f) or x.endswith(f) for f in _DEPT_FIELDS) for x in mods):
+                break
+            best, mods = at + len(w), []
+        elif w in _DEPT_CHARS or mods and w[0] in _DEPT_CHARS and w[1:] in words:
+            if not mods:
+                break
+            if len(w) > 1:
+                return at + 1
+            best, mods = at + 1, []
+        elif len(w) < 2 or w not in words or w in _STOP_WORDS or w in _NOT_MODIFIERS:
+            break
+        else:
+            mods.append(w)
+        at += len(w)
+    return best
+
+
+def _admin(text: str) -> int:
+    """text 开头（紧挨着地名的代号）是县、区、乡、镇、村这些（_ADMIN_ZH）：几个字；不是：0。只看第一个词：自己成一段，
+    或者是这一段的头、剩下的是一个常用的词（「县政府」）；「县城」「区别」「镇上」「村民」这样一个词的一部分不算，「村委会」
+    （剩下的「委会」不是常用的词）也不拆。"""
+    m = _HAN_RUN.match(text)
+    if not m:
+        return 0
+    w = _segment(m.group()[:12])[0]
+    if w in _ADMIN_ZH:
+        return len(w)
+    return next((len(e) for e in _ADMIN_ZH if w.startswith(e) and len(w) - len(e) >= 2 and _words().get(w[len(e):], 99) < 9.5), 0)
+
+
+_COMMON_IDF = 8.5             # 词频表里比这常用的词（idf 更小：「和平」6.7、「新华」7.4）是普通的词，不当地名的简称
+
+
+def _place_short(v: str) -> list[str]:
+    """列的地名去掉县、乡、镇、村（「临桂县」→「临桂」、「龙潭乡」→「龙潭」）；剩下不到两个字的、是常用词（「和平乡」的「和平」）、
+    公开的名字（「新华镇」的「新华」）不要。"""
+    m = re.fullmatch(r"(?P<x>[一-鿿]{2,4})[县乡镇村]", normalize(v).strip())
+    return [m["x"]] if m and _words().get(m["x"], 99) >= _COMMON_IDF and not public(m["x"]) and not common(m["x"]) else []
+
+
+def _place_pinyin(v: str) -> list[str]:
+    """汉字地名的拼音（「石城县」→ shicheng，「临桂」→ lingui）：县、区、市、乡、镇、村不算；2–4 个字，不是公开的名字。"""
+    m = re.fullmatch(r"(?P<x>[一-鿿]{2,4}?)[县区市乡镇村]?", key(v))
+    if not m or public(m["x"]):
+        return []
+    return [s for s in dict.fromkeys("".join(c) for c in islice(product(*map(_syllables, m["x"])), 16)) if len(s) >= 4]
 
 
 _HAN_RUN = re.compile(r"[一-鿿]+")
@@ -862,6 +951,7 @@ class _Form:
     part: bool = False        # 认得的人的名（明远、mingyuan、sarah）：是不是他、占到哪里看前后的字（_own_word、_whole_en）
     family: frozenset[str] = frozenset()      # part 的：认得的人的英文、拼音的姓
     cased: bool = False       # 一个英文词的公司、机构、地方名（Willow）：小写的英文句子里的小写写法不算（_in_prose）
+    word: bool = False        # 地名去掉县乡镇村的简称（临桂）：在它那串汉字里自己成一段才算（_own_word；「龙潭虎穴」里的不算）
     gaps: dict[int, set[str]] = field(default_factory=dict)    # 这个写法自己带的分隔符：第几个字前面，哪几个
 
 
@@ -987,6 +1077,8 @@ def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
             if form.short and not _numbered(text, a, b):
                 continue
             if form.cased and text[a].islower() and _in_prose(text, a, b):
+                continue
+            if form.word and not _own_word(text, a, b):
                 continue
             if form.part and _han(form.s[0]):
                 if b - a != len(form.s) or _AN_ORG.match(text, b) or not _own_word(text, a, b, 8):
@@ -1264,6 +1356,14 @@ see show hide more less menu home account password username login log sign regis
 booking reference ref payment card amount total price quantity notes note comments message subject from cc bcc sent received today view print download share
 copy page section step part question answer rights missing signature signed type version tbc tba tbd pending
 a-z string str text varchar char int true false undefined""".split())
+_PLAIN_EN = (_NOT_SURNAMES | _FORM_WORDS) - _UNIT_EN         # 英文的单位名到这些词为止（Pseudonymizer._units）
+
+
+def _branded(words: list[str]) -> bool:
+    """几个词里有人人都知道的牌子（「Premier Inn」）：城市不算，光是一个表示单位的词不算。"""
+    return any(key(" ".join(words[a:b])) in NOT_CITIES and not (b - a == 1 and words[a].lower() in _UNIT_EN)
+               for a in range(len(words)) for b in range(a + 1, len(words) + 1))
+
 _BIRTH = re.compile(r"生日|出生(?:日期|年月日?|时间|日)|(?:出生|生)于|(?<![A-Za-z])(?i:d\.?o\.?b\.?|date[ _]of[ _]birth|birth[ _]?da(?:te|y)|born(?:[ ]on)?)(?![A-Za-z])")
 _DATE_EN = r"(?:[0-9]{1,2}(?:st|nd|rd|th)?[ ](?:of[ ])?" + _MONTH_EN + "|" + _MONTH_EN + r"[ ][0-9]{1,2}(?:st|nd|rd|th)?)"
 _FULL_DATE = (r"(?:(?:(?:19|20)[0-9]{2}[ ]?[-/.年]|[0-9]{2}[ ]?年)[ ]?[0-9]{1,2}[ ]?[-/.月][ ]?[0-9]{1,2}(?:[ ]?[日号])?|(?:19|20)[0-9]{6}"
@@ -1361,9 +1461,9 @@ def _project_core(v: str) -> list[str]:
 
 
 def _aliases(cat: str, v: str) -> list[str]:
-    """同一个机构、班、群、项目的别的写法：简称、中英文的叫法、去掉尾巴的班名群名、项目名去掉「Project」。"""
+    """同一个机构、班、群、项目、地方的别的写法：简称、中英文的叫法、去掉尾巴的班名群名、项目名去掉「Project」、地名去掉县乡镇村。"""
     return [*(_org_short(v) + _org_variants(v) if cat in ("公司", "机构") else ()), *(_class_short(v) if cat in _CLASS_CATS else ()),
-            *(_project_core(v) if cat == "项目" else ())]
+            *(_project_core(v) if cat == "项目" else ()), *(_place_short(v) if cat in ("地点", "地址") else ())]
 
 
 def _unlabeled(cat: str, v: str) -> str:
@@ -1489,12 +1589,16 @@ class Pseudonymizer:
             if len(s) >= 2 or short:
                 cased = (cat in ("公司", "机构", "地点") and bool(re.fullmatch(r"[A-Z][a-z]+", v)) and s not in self._dict
                          and s not in self._remembered)
-                form = out.setdefault(s, _Form(s, cat, name, also, short=short, first=s in self._dict, cased=cased))
+                word = cat in ("地点", "地址") and s not in self._dict and v in _place_short(name)
+                form = out.setdefault(s, _Form(s, cat, name, also, short=short, first=s in self._dict, cased=cased, word=word))
                 for k in range(1, len(s)):
                     if gap := v[idx[k - 1] + 1:idx[k]]:
                         form.gaps.setdefault(k, set()).update(gap)
             if person or cat == ME:
                 for p in pinyin_forms(v):
+                    out.setdefault(p, _Form(p, cat, name, also))
+            elif cat in ("地点", "地址"):                 # 汉字的地名，文里写成拼音（「Shicheng Lanting Hotel」）
+                for p in _place_pinyin(v):
                     out.setdefault(p, _Form(p, cat, name, also))
         return list(out.values())
 
@@ -1863,6 +1967,79 @@ class Pseudonymizer:
         ps = self._absorb(ps, _CLASS_CATS, "机构", _GRADE_BEFORE, _CLASS_AFTER, both=PERSONS)
         return self._absorb(ps, ("公司", "机构", OTHER), "公司", re.compile("(?!)"), _LEGAL_AFTER)
 
+    def _units(self, ps: list[Piece]) -> list[Piece]:
+        """英文的单位名被代号切开（列的只是「Rivoli」「Shicheng」，文里是「Hotel Rivoli Vienna」「Shicheng Lanting Hotel」）：公司、机构、
+        地点、其他的代号两边紧挨着的首字母大写的词（每边最多三个，中间只隔一个空格），连同代号的真值里，有表示单位的词（_UNIT_EN）：
+        整串换成一个代号。不算：句首的词、平常的词（Meet、Monday、The；表示单位的词除外，后面那一边表单上的词紧跟着表示单位的词的也算：
+        「<Brindle> Street Café」）、另一个代号；后面跟着小写的词时，
+        末尾那几个不表示单位的词说的是那个词（「<公司1> London office」）；一边是人人都知道的牌子，那一边不并（「<地点1> Premier Inn」）。"""
+        out = list(ps)
+        for i, (t, done) in enumerate(out):
+            c = self.book.get(t) if done else None
+            if not c or c["category"] not in _UNIT_CATS:
+                continue
+            left = out[i - 1][0] if i > 0 and not out[i - 1][1] else ""
+            right = out[i + 1][0] if i + 1 < len(out) and not out[i + 1][1] else ""
+            lw, start = [], len(left)
+            while len(lw) < 3 and (m := _CAP_BEFORE.search(left, 0, start)):
+                if m["w"].lower() not in _UNIT_EN and (m["w"].lower() in _PLAIN_EN or _SENTENCE_START.search(left, 0, m.start())):
+                    break
+                lw.insert(0, m["w"])
+                start = m.start()
+            rw, ends = [], [0]
+            while len(rw) < 3 and (m := _CAP_AFTER.match(right, ends[-1])):
+                w = m["w"].lower()
+                if w in _PLAIN_EN and w not in _UNIT_EN:      # 表单上的词（Street、Booking）：紧跟着表示单位的词才算（「Street Café」）
+                    if w in _NOT_SURNAMES or len(rw) == 2 or not ((n := _CAP_AFTER.match(right, m.end())) and n["w"].lower() in _UNIT_EN):
+                        break
+                    rw.append(m["w"])
+                    ends.append(m.end())
+                    m = n
+                rw.append(m["w"])
+                ends.append(m.end())
+            if rw and (n := _LOWER_NEXT.match(right, ends[-1])) and n["w"] not in _NOT_SURNAMES:
+                while rw and rw[-1].lower() not in _UNIT_EN:
+                    rw.pop()
+                    ends.pop()
+            if _branded(lw):
+                lw, start = [], len(left)
+            if _branded(rw):
+                rw, ends = [], [0]
+            value = left[start:] + c["value"] + right[:ends[-1]]
+            if not (lw or rw) or not any(w.lower() in _UNIT_EN for w in [*lw, *c["value"].split(), *rw]) or key(value) in PUBLIC_KEYS:
+                continue
+            if lw:
+                out[i - 1] = (left[:start], False)
+            if rw:
+                out[i + 1] = (right[ends[-1]:], False)
+            out[i] = (self._code(c["category"] if c["category"] in ("公司", "机构") else "机构", value), True)
+        return [p for p in out if p[0]]
+
+    def _tails(self, ps: list[Piece]) -> list[Piece]:
+        """代号后面紧挨着的叫法并进去：公司、机构的部门、小组、产品（「<青藤>后端组」「<青藤>云」「<青藤>研发部」），地名的县、区、乡、
+        镇、村和 County、District 这些（「<临桂>县」「<Shicheng> County」）。中文的按分词看（_dept、_admin）：「<青藤>的」「<青藤>部署了」
+        「<青藤>组织的活动」「<临桂>县城」不并。"""
+        out = list(ps)
+        for i, (t, done) in enumerate(out):
+            c = self.book.get(t) if done else None
+            if not c or i + 1 >= len(out) or out[i + 1][1]:
+                continue
+            after, n, cat = out[i + 1][0], 0, ""
+            if c["category"] in ("公司", "机构", OTHER) and (n := _dept(after)):
+                cat = "公司" if c["category"] == OTHER else c["category"]
+            elif (c["category"] in ("地点", OTHER) and not re.search(r"[县区市乡镇村道]$", c["value"])        # 「<大坪村>村委会」不再并
+                  and (n := _admin(after) or ((m := _ADMIN_EN.match(after)) and m.end()))):
+                cat = "地点"
+            if n:
+                out[i] = (self._code(cat, c["value"] + after[:n]), True)
+                out[i + 1] = (after[n:], False)
+        return [p for p in out if p[0]]
+
+    def _glue(self, ps: list[Piece]) -> list[Piece]:
+        """代号旁边的零头并进代号：号码的另一半（_number_bits）、英文单位名的其余几个词（_units）、部门产品和县区乡镇村（_tails）、
+        年级和班、公司的法律后缀（_grades）。"""
+        return self._grades(self._tails(self._units(self._number_bits(ps))))
+
     def _districts(self, text: str) -> Iterator[tuple[int, int, str]]:
         for a, b, sure in self._places(text):
             of = None
@@ -2028,7 +2205,7 @@ class Pseudonymizer:
         ps = self._protected(text)
         for _, find in self.rules(text):
             ps = _sub(ps, find)
-        return _join(self._grades(self._number_bits(self._doors(ps))))
+        return _join(self._glue(self._doors(ps)))
 
     def final_check(self, text: str, others: Iterable[tuple[str, str]] = ()) -> str:
         """发出前最后一查：词典、这个对话的对照表、这一轮本地模型列的实体、词典「待确认」、屏幕上认出的专有名词、
@@ -2053,7 +2230,7 @@ class Pseudonymizer:
             for a, b, new in self._called(piece, known):
                 self.caught.append({"value": piece[a:b], "code": new, "found": piece[a:b]})
                 yield a, b, new
-        return _join(self._grades(self._number_bits(self._longer(_sub(_sub(ps, find), called), forms))))
+        return _join(self._glue(self._longer(_sub(_sub(ps, find), called), forms)))
 
     def scan(self, text: str, items: Iterable[tuple[str, str]]) -> str:
         """发出前再看一遍（gateway.py 第 7 步：本地模型只看要发的这一段，列出还剩的名字、号码）：列的换成代号，记进 scanned。
@@ -2081,7 +2258,7 @@ class Pseudonymizer:
         ps = _sub([(normalize(text), False)], lambda t: self._around_codes(t, [x for x in items if x[0] in WHOLE]))
         ps = [q for t, done in ps for q in ([(t, True)] if done else self._protected(t))]
         ps = _sub(ps, lambda t: self._keep(t, forms))
-        return _join(self._grades(self._number_bits(self._longer(_sub(ps, find), forms))))
+        return _join(self._glue(self._longer(_sub(ps, find), forms)))
 
     def _around_codes(self, text: str, items: list[tuple[str, str]]) -> Iterator[tuple[int, int, str]]:
         """再看一遍列的整段地址、号码里夹着换好的代号的（「Unit 5, <地址1>」）：露着的是门牌、号码的一截，连代号换成一个新代号。

@@ -387,6 +387,106 @@ def test_field_names_are_not_names():
         == "订单接口加了 delivery_window、gift_note 两个字段"
 
 
+RIVOLI = [("公司", "Rivoli")]
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    # 列的只是单位名的一截：代号落在一串首字母大写的词中间、这串词里有表示单位的词，整串一个代号
+    ("住在Hotel Rivoli Vienna两晚", RIVOLI, "住在<公司2>两晚"),
+    ("住在Hotel Rivoli Vienna两晚", [("公司", "Hotel Rivoli")], "住在<公司2>两晚"),
+    ("Booked Hotel Rivoli Vienna for two nights.", RIVOLI, "Booked <公司2> for two nights."),
+    ("Thanks. Rivoli Hotel confirmed", RIVOLI, "Thanks. <公司2> confirmed"),
+    ("订了 Shicheng Lanting Hotel", [("地点", "Shicheng")], "订了 <机构1>"),
+    ("订了 Shicheng Lanting Hotel", [("地点", "石城县")], "订了 <机构1>"),             # 汉字的地名，文里是拼音
+    ("Appointment at Northgate Dental Practice on Friday", [("机构", "Northgate")], "Appointment at <机构2> on Friday"),
+    ("孩子在 Willowbrook Primary School 上学", [("机构", "Willowbrook")], "孩子在 <机构2> 上学"),
+    ("Rivoli Group Ltd sent the invoice", RIVOLI, "<公司2> sent the invoice"),
+    # 不并：没有表示单位的词、句首的词、平常的词、另一个名字、隔着标点的、牌子
+    ("Meet Rivoli Monday at 3", RIVOLI, "Meet <公司1> Monday at 3"),
+    ("Rivoli London office is closed", RIVOLI, "<公司1> London office is closed"),
+    ("Sarah Rivoli Hotel", [("人物", "Sarah"), ("公司", "Rivoli")], "<人物1> <公司2>"),
+    ("Yesterday Rivoli Hotel called", RIVOLI, "Yesterday <公司2> called"),
+    ("Rivoli, Hotel Vienna", RIVOLI, "<公司1>, Hotel Vienna"),
+    ("Didsbury Premier Inn booking", [("地点", "Didsbury")], "<地点1> Premier Inn booking"),
+    ("The Rivoli Hotel Booking Confirmation", RIVOLI, "The <公司2> Booking Confirmation"),
+    ("I told Rivoli about the hotel", RIVOLI, "I told <公司1> about the hotel"),
+])
+def test_unit_names_are_not_cut_by_codes(text, entities, out):
+    assert code(text, entities) == out
+
+
+QT = [("公司", "青藤")]
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    # 单位名后面的部门、小组、产品：并进代号
+    ("在青藤后端组，青藤云，青藤研发部", QT, "在<公司2>,<公司3>,<公司4>"),
+    ("青藤人力资源部发了通知", QT, "<公司2>发了通知"),
+    ("青藤客服中心打来电话", QT, "<公司2>打来电话"),
+    ("青藤集团的年会", QT, "<公司2>的年会"),
+    ("青藤科技有限公司", QT, "<公司2>"),
+    ("青藤后端组组长", QT, "<公司2>组长"),
+    ("仁和心内科的号", [("机构", "仁和")], "<机构2>的号"),
+    ("青藤杭州研发中心在哪", QT, "<公司2>在哪"),                       # 城市、部门常用的字眼可以修饰
+    ("青藤技术支持团队回邮件了", QT, "<公司2>回邮件了"),
+    ("仁和体检中心的报告", [("机构", "仁和")], "<机构2>的报告"),
+    # 不并：的、和、动词、一个词的一部分、不是部门的
+    ("青藤的研发部", QT, "<公司1>的研发部"),
+    ("青藤部署了新版本", QT, "<公司1>部署了新版本"),
+    ("青藤组织的活动", QT, "<公司1>组织的活动"),
+    ("青藤和蓝湖都在招人", QT, "<公司1>和蓝湖都在招人"),
+    ("青藤最近部门调整", QT, "<公司1>最近部门调整"),
+    ("青藤重组了", QT, "<公司1>重组了"),
+    ("青藤会议室", QT, "<公司1>会议室"),
+    ("在仁和挂号心内科", [("机构", "仁和")], "在<机构1>挂号心内科"),        # 「挂号」是动词
+    ("青藤加入团队的第一天", QT, "<公司1>加入团队的第一天"),
+    ("青藤上周团队聚餐", QT, "<公司1>上周团队聚餐"),
+    ("青藤昨天系统升级", QT, "<公司1>昨天系统升级"),
+    ("青藤高科技公司", QT, "<公司1>高科技公司"),
+])
+def test_departments_and_products_go_with_the_company(text, entities, out):
+    assert code(text, entities) == out
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    # 地名后面的县、区、乡、镇、村：并进代号
+    ("老家在临桂县", [("地点", "临桂")], "老家在<地点2>"),
+    ("龙潭乡的老房子", [("地点", "龙潭")], "<地点2>的老房子"),
+    ("大坪村村委会", [("地点", "大坪")], "<地点2>村委会"),
+    ("大坪村委会盖章", [("地点", "大坪")], "<地点1>村委会盖章"),           # 「村委会」不拆成「村」「委会」
+    ("沙溪镇政府", [("地点", "沙溪")], "<地点2>政府"),
+    ("临桂区人民医院", [("地点", "临桂")], "<地点2>人民医院"),
+    ("在 Shicheng County 出生", [("地点", "Shicheng")], "在 <地点2> 出生"),
+    # 不并：一个词的头一个字
+    ("临桂县城里", [("地点", "临桂")], "<地点1>县城里"),
+    ("临桂区别很大", [("地点", "临桂")], "<地点1>区别很大"),
+    ("大坪村民", [("地点", "大坪")], "<地点1>村民"),
+    ("沙溪镇上的集市", [("地点", "沙溪")], "<地点1>镇上的集市"),
+    ("临桂市场", [("地点", "临桂")], "<地点1>市场"),
+    # 列的地名带着县、乡、镇、村，文里只写了前面的名字：同一个代号
+    ("过年回临桂", [("地点", "临桂县")], "过年回<地点1>"),
+    ("龙潭的老房子，龙潭乡", [("地点", "龙潭乡")], "<地点1>的老房子,<地点1>"),
+    ("我从大坪来", [("地点", "大坪村")], "我从<地点1>来"),
+    ("周庄的米糕", [("地点", "周庄镇")], "<地点1>的米糕"),
+    ("石城的脐橙", [("地点", "石城县")], "<地点1>的脐橙"),
+    # 不换：剩下的是常用词、公开的名字，或者是一个更长的词的一部分
+    ("世界和平", [("地点", "和平乡")], "世界和平"),
+    ("新华书店", [("地点", "新华镇")], "新华书店"),
+    ("龙潭虎穴", [("地点", "龙潭乡")], "龙潭虎穴"),
+    ("东山再起", [("地点", "东山村")], "东山再起"),
+    ("胜利在望", [("地点", "胜利村")], "胜利在望"),
+    ("长安街", [("地点", "长安镇")], "长安街"),
+])
+def test_county_town_and_village(text, entities, out):
+    assert code(text, entities) == out
+
+
+def test_cut_names_in_the_last_look():
+    """再看一遍列的也一样：单位名不切开，地名去掉县乡镇村的同一个代号。"""
+    p = Pseudonymizer(Codebook(), Dictionary([]), 1)
+    assert p.scan("住在Hotel Rivoli Vienna，回临桂", [("公司", "Rivoli"), ("地点", "临桂县")]) == "住在<公司2>,回<地点1>"
+
+
 def test_titles_in_the_last_look():
     """再看一遍列的、别的对话的对照表里的也一样。"""
     p = Pseudonymizer(Codebook(), TITLED, 1)

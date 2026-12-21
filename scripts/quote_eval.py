@@ -192,10 +192,10 @@ def _scan(q):
 
 
 def _sensitive(q):
-    """认私事：要发的全文是换过代号的问题加两条资料，一条是他自己的私事（体检），一条带引号、路径。"""
-    text = sensitive.shown([{"role": "user", "content": gateway.user_message(q, [
+    """认私事：这一轮新加的那条是换过代号的问题加两条资料，一条是他自己的私事（体检），一条带引号、路径。"""
+    text = gateway.user_message(q, [
         "12 月 8 日 13 点,<人物1>在<账号1>里说「下周上线」,文件在 ~\\Documents\\报告.docx。",
-        "12 月 5 日,<机构1>的短信:你的体检报告出来了,“血脂偏高”,请周五来复查。"])}])
+        "12 月 5 日,<机构1>的短信:你的体检报告出来了,“血脂偏高”,请周五来复查。"])
     return sensitive.PROMPT.format(text=text), 512, None, sensitive.check
 
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// 回答前的三个阶段。
 public enum Stage: String, Codable, Sendable, Hashable, CaseIterable {
-    /// local：要发的全文里有你本人的私事、你还没定发不发（或定了不发），这一轮只在 Mac 上答，不发云端。
+    /// local：这一轮的问题和资料里有你本人的私事、你还没定发不发（或定了不发），这一轮只在 Mac 上答，不发云端。
     case search, pseudonymize, cloud, local
 
     public var label: String {

@@ -88,7 +88,7 @@ def test_asked_reminder_decisions_and_the_turn_explained(lh, env):
     assert detail["record"]["remind_check"] == {"ran": True, "because": "plan"}
     explain = {s["title"]: s["lines"] for s in detail["explain"]}
     assert list(explain) == ["查资料", "整理", "换代号", "提醒", "记住", "发不发云端"]
-    assert explain["发不发云端"] == ["要发的全文里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事"]
+    assert explain["发不发云端"] == ["这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事"]
     assert explain["记住"] == ["没有当成要记住的事：本地模型判断你这句话里没有以后一直用得上的事，话里也没有“记住”“以后都”这类字",
                              "发给云端的：关于你 0 条（只挑和这句话有关的）、你的习惯 0 条"]
     assert explain["查资料"][:3] == ["没定关键词，只按意思搜了你这句话", "没限定时间", "什么都没找到"]
