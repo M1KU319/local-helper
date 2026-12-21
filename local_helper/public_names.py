@@ -65,6 +65,14 @@ Piccadilly、Waverley、Euston、Paddington、St Pancras、King's Cross
 中国邮政、EMS、京东物流、圆通速递、中通快递、申通、韵达快递、极兔、德邦、铁路12306、中国东方航空、东航、国航、南航、一网通
 屏幕使用时间、通讯录、Amazon.co.uk、LEGO City、Crayola、Rudy's Pizza、TDS、Tenancy Deposit Scheme、荣泰、杭州东站、杭州东
 上海虹桥站、上海虹桥、北京南站、上海站、杭州站
+希尔顿、万豪、洲际、喜来登、香格里拉、凯悦、假日酒店、如家、汉庭、全季、亚朵、锦江之星、维也纳酒店、7天酒店、Hilton、Marriott、Hyatt、Sheraton
+InterContinental、Holiday Inn、Holiday Inn Express、Radisson、Novotel、Ibis、Best Western、Hampton by Hilton、DoubleTree
+星巴克、Starbucks、瑞幸、肯德基、KFC、麦当劳、McDonald's、海底捞、必胜客、屈臣氏、Watsons、盒马、沃尔玛、家乐福、Costco、同仁堂
+Costa、Costa Coffee、Pret、Pret A Manger、Nando's、Greggs、Caffè Nero、Pizza Express、Domino's、Specsavers、Superdrug、Holland & Barrett
+Rotary Club、Lions Club、Beats、高德
+丰田、本田、日产、宝马、奔驰、奥迪、福特、雪佛兰、凯迪拉克、别克、劳斯莱斯、宾利、保时捷、法拉利、兰博基尼、起亚、沃尔沃、路虎、捷豹、马自达
+斯巴鲁、雷克萨斯、吉利、奇瑞、Toyota、Honda、Nissan、BMW、Mercedes-Benz、Audi、Ford、Volkswagen、Cadillac、Rolls-Royce、Porsche、Ferrari
+Volvo、Land Rover、Jaguar、Mazda、Kia、Hyundai
 """.split("\n") for n in line.split("、") if n]
 
 TITLES = """Mr Mrs Ms Miss Dr Prof 先生 女士 小姐 老师 教练 医生 师傅 同学 妈妈 爸爸 奶奶 爷爷 阿姨 叔叔""".split()
@@ -122,7 +130,7 @@ _WORLD = [n for line in """
 马德里、Madrid、巴塞罗那、Barcelona、里斯本、Lisbon、阿姆斯特丹、Amsterdam、布鲁塞尔、Brussels、维也纳、Vienna、苏黎世、Zurich
 日内瓦、Geneva、布拉格、Prague、布达佩斯、Budapest、华沙、Warsaw、斯德哥尔摩、Stockholm、哥本哈根、Copenhagen、奥斯陆、Oslo
 赫尔辛基、Helsinki、都柏林、Dublin、雅典、Athens、伊斯坦布尔、Istanbul、莫斯科、Moscow、纽约、New York、洛杉矶、Los Angeles
-旧金山、San Francisco、西雅图、Seattle、波士顿、Boston、芝加哥、Chicago、华盛顿、Washington、拉斯维加斯、Las Vegas、迈阿密、Miami
+旧金山、三藩市、San Francisco、西雅图、Seattle、波士顿、Boston、芝加哥、Chicago、华盛顿、Washington、拉斯维加斯、Las Vegas、迈阿密、Miami
 休斯顿、Houston、多伦多、Toronto、温哥华、Vancouver、蒙特利尔、Montreal、墨西哥城、Mexico City、圣保罗、São Paulo
 东京、Tokyo、大阪、Osaka、京都、Kyoto、首尔、Seoul、釜山、Busan、新加坡、Singapore、曼谷、Bangkok、吉隆坡、Kuala Lumpur
 河内、Hanoi、胡志明市、Ho Chi Minh City、马尼拉、Manila、雅加达、Jakarta、迪拜、Dubai、阿布扎比、Abu Dhabi、多哈、Doha

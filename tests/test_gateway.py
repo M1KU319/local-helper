@@ -339,9 +339,10 @@ def test_scan_before_sending(env, tmp_path):
     assert "青石" not in last and "Tom" not in last and "<人物1>" in last
     assert events[-1]["answer"] == "青石科技周五交。"
     t = env.r.get("/v1/gateway/turns", conversation="s1")["turns"][0]
-    assert t["scan"]["dropped"] == [{"text": "李雷", "type": "人物"}]
-    assert [(x["value"], x["code"], x["found"]) for x in t["scan"]["replaced"]] == [
-        ("青石科技", "<公司1>", "青石"), ("青石科技", "<公司1>", "青石"), ("Tom", "<人物1>", "Tom")]
+    # 「青石」是列的「青石科技」去掉尾巴剩下的，换代号时已经换成 <公司1>，再看一遍时文字里没有了
+    assert t["scan"]["dropped"] == [{"text": "青石", "type": "公司"}, {"text": "李雷", "type": "人物"}]
+    assert [(x["value"], x["code"], x["found"]) for x in t["scan"]["replaced"]] == [("Tom", "<人物1>", "Tom")]
+    assert t["guessed"] == []
 
     local.scan = {"names": "不是列表"}
     events = ask(env, chat(env), "再问一次", "s1")
@@ -778,10 +779,10 @@ def test_second_look_keeps_addresses_with_codes_inside():
 
 
 def test_candidates_come_from_descriptions_and_turns(env, tmp_path):
-    """等着判断的名字：屏幕描述里认出过 2 次以上的、问答里本地模型列过的（挑资料时、再看一遍时，1 次就算）、「待确认」里程序
-    写的；号码、人人都知道的、词典里有的、他亲手写进「待确认」的不要。"""
+    """等着判断的名字：屏幕描述里认出过 2 次以上的、问答里本地模型列过的（挑资料时、再看一遍时，1 次就算）、换代号时程序自己认出来的
+    单位名（1 次就算）、「待确认」里程序写的；号码、人人都知道的、词典里有的、他亲手写进「待确认」的不要。"""
     local, cloud = fakes(env, tmp_path)
-    local.prepare = {"materials": ["和周航在蓝湖诊所见面，电话 13812345678"], "question": "几点见周航？",
+    local.prepare = {"materials": ["和周航在蓝湖诊所见面，电话 13812345678，孩子在启岚小学"], "question": "几点见周航？",
                      "entities": [{"text": "周航", "type": "人物"}, {"text": "13812345678", "type": "电话"},
                                   {"text": "朝阳", "type": "人物"}, {"text": "学号 3301", "type": "证件"}]}
     local.scan = {"names": [{"text": "蓝湖诊所", "type": "机构"}]}
@@ -804,6 +805,7 @@ def test_candidates_come_from_descriptions_and_turns(env, tmp_path):
     assert got == [{"name": "周航", "count": 3, "days": sorted({"2026-12-10", today})},
                    {"name": "张三", "count": 3, "days": ["2026-12-08", "2026-12-09"]},
                    {"name": "青石科技", "count": 2, "days": ["2026-12-08", "2026-12-09"]},
+                   {"name": "启岚小学", "count": 1, "days": [today]},           # 没有模型列，程序认的单位名
                    {"name": "蓝湖诊所", "count": 1, "days": [today]},
                    {"name": "王五", "count": 0, "days": []}]
 

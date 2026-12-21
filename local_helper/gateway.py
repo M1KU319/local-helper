@@ -285,8 +285,8 @@ def known_codes(conn: Connection) -> list[tuple[str, str]]:
 def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict]:
     """等着判断是不是隐私的名字（secretary/names.py）：[{name, count, days}]，见得多的在前。不调模型。
     从三处来：屏幕片段描述里的 entities，见过 2 次以上的（只见过一次的多是看错的字）；每一轮问答里本地模型列的（挑资料时、发出前
-    再看一遍时），1 次就算；词典「待确认」里程序以前写的（（N 次））。词典里已经有的、他亲手写进「待确认」的、人人都知道的、
-    号码一类的（plain_name）不要。count：在几段屏幕描述、几轮问答里见过；days：哪几天（zone 的日期）。"""
+    再看一遍时）和换代号时程序自己认出来的单位名（guessed），1 次就算；词典「待确认」里程序以前写的（（N 次））。
+    词典里已经有的、他亲手写进「待确认」的、人人都知道的、号码一类的（plain_name）不要。count：在几段屏幕描述、几轮问答里见过；days：哪几天（zone 的日期）。"""
     counted = {key(v): v for v in dictionary.counted}
     known = {key(v) for v in [*(x for _, vs in dictionary.entries for x in vs), *dictionary.keep, *dictionary.pending]} - set(counted)
     spell: dict[str, Counter] = defaultdict(Counter)
@@ -302,10 +302,10 @@ def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict
                           " unnest(entities) e GROUP BY 1, 2", (zone,)):
         saw(r["e"], r["day"], r["n"])
     for r in conn.execute("SELECT DISTINCT ON (r.ext_id) (r.t_event AT TIME ZONE %s)::date AS day, r.payload->'entities' AS e,"
-                          " r.payload->'scan'->'listed' AS s FROM records r WHERE r.source_id = %s AND r.kind = %s"
+                          " r.payload->'scan'->'listed' AS s, r.payload->'guessed' AS g FROM records r WHERE r.source_id = %s AND r.kind = %s"
                           " AND r.device_id = %s AND r.erased_by IS NULL ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC",
                           (zone, SOURCE, TURN, DEVICE)):
-        for v in {key(x["text"]): x["text"] for x in [*(r["e"] or []), *(r["s"] or [])] if x["type"] not in NUMBERS}.values():
+        for v in {key(x["text"]): x["text"] for x in [*(r["e"] or []), *(r["s"] or []), *(r["g"] or [])] if x["type"] not in NUMBERS}.values():
             saw(v, r["day"], 1)
             listed.add(key(v))
     items = [{"name": counted.get(k) or min(c, key=lambda v: (-c[v], v)), "count": c.total(), "days": sorted(days[k])}   # 写法取最常见的
@@ -698,6 +698,7 @@ class Gateway:
         messages[-1] = {**messages[-1], "content": p.scan(last, [(x["type"] if x["type"] in ENTITY_TYPES else OTHER, x["text"])
                                                                  for x in listed])}
         rec["scan"] = {"listed": listed, "dropped": dropped, "replaced": p.scanned}
+        rec["guessed"] = [{"type": cat, "text": v} for cat, v in p.guessed]
         rec.update(removed=p.removed, caught=p.caught, outgoing={"model": self.cloud.model if self.cloud else None,
                                                                    "messages": messages})
         clock.mark("scan")

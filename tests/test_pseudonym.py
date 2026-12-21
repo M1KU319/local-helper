@@ -392,23 +392,23 @@ RIVOLI = [("公司", "Rivoli")]
 
 @pytest.mark.parametrize("text, entities, out", [
     # 列的只是单位名的一截：代号落在一串首字母大写的词中间、这串词里有表示单位的词，整串一个代号
-    ("住在Hotel Rivoli Vienna两晚", RIVOLI, "住在<公司2>两晚"),
-    ("住在Hotel Rivoli Vienna两晚", [("公司", "Hotel Rivoli")], "住在<公司2>两晚"),
-    ("Booked Hotel Rivoli Vienna for two nights.", RIVOLI, "Booked <公司2> for two nights."),
-    ("Thanks. Rivoli Hotel confirmed", RIVOLI, "Thanks. <公司2> confirmed"),
+    ("住在Hotel Rivoli Vienna两晚", RIVOLI, "住在<公司1>两晚"),
+    ("住在Hotel Rivoli Vienna两晚", [("公司", "Hotel Rivoli")], "住在<公司1>两晚"),
+    ("Booked Hotel Rivoli Vienna for two nights.", RIVOLI, "Booked <公司1> for two nights."),
+    ("Thanks. Rivoli Hotel confirmed", RIVOLI, "Thanks. <公司1> confirmed"),
     ("订了 Shicheng Lanting Hotel", [("地点", "Shicheng")], "订了 <机构1>"),
     ("订了 Shicheng Lanting Hotel", [("地点", "石城县")], "订了 <机构1>"),             # 汉字的地名，文里是拼音
-    ("Appointment at Northgate Dental Practice on Friday", [("机构", "Northgate")], "Appointment at <机构2> on Friday"),
-    ("孩子在 Willowbrook Primary School 上学", [("机构", "Willowbrook")], "孩子在 <机构2> 上学"),
-    ("Rivoli Group Ltd sent the invoice", RIVOLI, "<公司2> sent the invoice"),
+    ("Appointment at Northgate Dental Practice on Friday", [("机构", "Northgate")], "Appointment at <机构1> on Friday"),
+    ("孩子在 Willowbrook Primary School 上学", [("机构", "Willowbrook")], "孩子在 <机构1> 上学"),
+    ("Rivoli Group Ltd sent the invoice", RIVOLI, "<公司1> sent the invoice"),
     # 不并：没有表示单位的词、句首的词、平常的词、另一个名字、隔着标点的、牌子
     ("Meet Rivoli Monday at 3", RIVOLI, "Meet <公司1> Monday at 3"),
     ("Rivoli London office is closed", RIVOLI, "<公司1> London office is closed"),
     ("Sarah Rivoli Hotel", [("人物", "Sarah"), ("公司", "Rivoli")], "<人物1> <公司2>"),
-    ("Yesterday Rivoli Hotel called", RIVOLI, "Yesterday <公司2> called"),
+    ("Yesterday Rivoli Hotel called", RIVOLI, "Yesterday <公司1> called"),
     ("Rivoli, Hotel Vienna", RIVOLI, "<公司1>, Hotel Vienna"),
     ("Didsbury Premier Inn booking", [("地点", "Didsbury")], "<地点1> Premier Inn booking"),
-    ("The Rivoli Hotel Booking Confirmation", RIVOLI, "The <公司2> Booking Confirmation"),
+    ("The Rivoli Hotel Booking Confirmation", RIVOLI, "The <公司1> Booking Confirmation"),
     ("I told Rivoli about the hotel", RIVOLI, "I told <公司1> about the hotel"),
 ])
 def test_unit_names_are_not_cut_by_codes(text, entities, out):
@@ -423,8 +423,8 @@ QT = [("公司", "青藤")]
     ("在青藤后端组，青藤云，青藤研发部", QT, "在<公司2>,<公司3>,<公司4>"),
     ("青藤人力资源部发了通知", QT, "<公司2>发了通知"),
     ("青藤客服中心打来电话", QT, "<公司2>打来电话"),
-    ("青藤集团的年会", QT, "<公司2>的年会"),
-    ("青藤科技有限公司", QT, "<公司2>"),
+    ("青藤集团的年会", QT, "<公司1>的年会"),
+    ("青藤科技有限公司", QT, "<公司1>"),
     ("青藤后端组组长", QT, "<公司2>组长"),
     ("仁和心内科的号", [("机构", "仁和")], "<机构2>的号"),
     ("青藤杭州研发中心在哪", QT, "<公司2>在哪"),                       # 城市、部门常用的字眼可以修饰
@@ -446,6 +446,164 @@ QT = [("公司", "青藤")]
 ])
 def test_departments_and_products_go_with_the_company(text, entities, out):
     assert code(text, entities) == out
+
+
+# 程序自己认的单位名：本地模型什么也没列，看尾巴认（名字都是编的）
+@pytest.mark.parametrize("text, out", [
+    ("我在杭州启岚网络科技有限公司上班", "我在<公司1>上班"),
+    ("孩子在明德实验小学上学", "孩子在<机构1>上学"),
+    ("下午去仁和口腔医院复查", "下午去<机构1>复查"),
+    ("帮我约安和诊所周五的号", "帮我约<机构1>周五的号"),
+    ("周末去兰亭餐厅吃饭", "周末去<公司1>吃饭"),
+    ("把通知转到金桥花园业主群", "把通知转到<机构1>"),
+    ("墨川文化传媒有限公司发来了合同", "<公司1>发来了合同"),
+    ("女儿考上了成都树人外国语学校", "女儿考上了<机构1>"),
+    ("联系青藤科技的人", "联系<公司1>的人"),
+    ("在新蕾幼儿园门口等", "在<机构1>门口等"),
+    ("妈妈在博爱医院住院", "妈妈在<机构1>住院"),
+    ("订了鹤汀民宿两晚", "订了<公司1>两晚"),
+    # 不换：泛称、常用词起的名字、公开的名字、城市加种类
+    ("附近的医院几点关门", "附近的医院几点关门"),
+    ("我想找一家公司实习", "我想找一家公司实习"),
+    ("那所小学离家远吗", "那所小学离家远吗"),
+    ("阳光幼儿园下周放假", "阳光幼儿园下周放假"),
+    ("北京大学的录取线是多少", "北京大学的录取线是多少"),
+    ("杭州第一人民医院怎么挂号", "杭州第一人民医院怎么挂号"),
+    ("北京师范大学的毕业生", "北京师范大学的毕业生"),
+    ("浙江大学附属第一医院", "浙江大学附属第一医院"),
+    ("订个快捷酒店就行", "订个快捷酒店就行"),
+    ("五星级酒店太贵了", "五星级酒店太贵了"),
+    ("区块链科技发展很快", "区块链科技发展很快"),
+    ("电影院和健身房", "电影院和健身房"),
+    ("他是大学生", "他是大学生"),
+    ("上海科技馆周一闭馆", "上海科技馆周一闭馆"),
+    ("字节跳动科技有限公司", "字节跳动科技有限公司"),
+    ("住希尔顿酒店", "住希尔顿酒店"),
+    ("女儿想考医学院", "女儿想考医学院"),
+])
+def test_chinese_unit_names_found_by_rules(text, out):
+    assert code(text, ()) == out
+
+
+@pytest.mark.parametrize("text, out", [
+    ("My daughter goes to Fernhill Primary School.", "My daughter goes to <机构1>."),
+    ("Booked two nights at Marigold Hotel", "Booked two nights at <公司1>"),
+    ("Green Lane Surgery called", "<机构1> called"),
+    ("Booked Hotel Rivoli Vienna", "Booked <公司1>"),
+    ("Open day at University of Northbridge", "Open day at <机构1>"),
+    ("Invoice from Kestrel Group Ltd attached", "Invoice from <公司1> attached"),
+    ("Little Acorns Nursery sent a letter", "<机构1> sent a letter"),
+    ("Parents evening at St Aidan's Primary School", "Parents evening at <机构1>"),
+    ("Meet Kestrel Group today", "Meet <公司1> today"),
+    ("Donation receipt from Fieldfare Trust", "Donation receipt from <机构1>"),
+    ("Sam has a session at Kingfisher Swim Club", "Sam has a session at <机构1>"),
+    ("Letter from Ferris & Doyle Solicitors", "Letter from <公司1>"),
+    ("孩子在 Fernhill小学 上学", "孩子在 <机构1> 上学"),
+    ("Call Whitcombe诊所 to rebook", "Call <机构1> to rebook"),
+    # 不换：泛称、只有一个常用词的名字、公开的、标题里的通用说法
+    ("the school is closed tomorrow", "the school is closed tomorrow"),
+    ("there is a clinic near the station", "there is a clinic near the station"),
+    ("Booked a room at Premier Inn", "Booked a room at Premier Inn"),
+    ("NHS appointment letter", "NHS appointment letter"),
+    ("Royal Hotel", "Royal Hotel"),
+    ("Cheap Hotel Deals in Manchester", "Cheap Hotel Deals in Manchester"),
+    ("Hotel Booking Confirmation", "Hotel Booking Confirmation"),
+    ("Didsbury Premier Inn booking", "Didsbury Premier Inn booking"),
+    ("University of Edinburgh", "University of Edinburgh"),
+    ("Hilton Hotel", "Hilton Hotel"),
+    ("Sixth Form College application", "Sixth Form College application"),
+    ("Leisure Centre swim", "Leisure Centre swim"),
+    ("Rotary Club meeting", "Rotary Club meeting"),
+    ("Book Club meets on Thursday", "Book Club meets on Thursday"),
+    ("Rivoli, Hotel Vienna", "Rivoli, Hotel Vienna"),
+])
+def test_english_unit_names_found_by_rules(text, out):
+    assert code(text, ()) == out
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    # 列了英文全称：去掉尾巴剩下的名字单写也换（不是英文常用词、不是公开的名字）
+    ("Fernhill is lovely", [("机构", "Fernhill Primary School")], "<机构1> is lovely"),
+    ("孩子在 Fernhill 上学", [("机构", "Fernhill Primary School")], "孩子在 <机构1> 上学"),
+    ("Dinner at Marigold on Saturday", [("公司", "Marigold Hotel")], "Dinner at <公司1> on Saturday"),
+    ("Rivoli confirmed", [("公司", "Hotel Rivoli")], "<公司1> confirmed"),
+    ("Northbridge open day", [("机构", "University of Northbridge")], "<机构1> open day"),
+    ("Kestrel sent the invoice", [("公司", "Kestrel Group Ltd")], "<公司1> sent the invoice"),
+    ("Whitcombe rang", [("机构", "Whitcombe Medical Centre")], "<机构1> rang"),
+    ("See you at Larkfield", [("机构", "Larkfield Academy")], "See you at <机构1>"),
+    ("Thistle is closed on Mondays", [("公司", "Thistle Bakery")], "<公司1> is closed on Mondays"),
+    ("Kingfisher newsletter came today", [("机构", "Kingfisher Swim Club")], "<机构1> newsletter came today"),
+    # 不换：小写夹在英文句子里的、常用词、公开的名字
+    ("a marigold in the garden", [("公司", "Marigold Hotel")], "a marigold in the garden"),
+    ("Met Sam at Park for coffee", [("公司", "Park Hotel")], "Met Sam at Park for coffee"),
+    ("Royal Mail delivery", [("机构", "Royal Primary School")], "Royal Mail delivery"),
+    ("the green lane is muddy", [("机构", "Green Lane Surgery")], "the green lane is muddy"),
+    ("Booked Premier Inn", [("公司", "Premier Inn Didsbury")], "Booked Premier Inn"),
+    ("Edinburgh is cold", [("机构", "University of Edinburgh")], "Edinburgh is cold"),
+    ("the willow tree", [("机构", "Willowbrook Primary School")], "the willow tree"),
+    ("kestrel spotted in the field", [("公司", "Kestrel Group Ltd")], "kestrel spotted in the field"),
+    ("a thistle in the field", [("公司", "Thistle Bakery")], "a thistle in the field"),
+    ("Grand opening", [("公司", "Grand Hotel")], "Grand opening"),
+])
+def test_bare_english_unit_names(text, entities, out):
+    assert code(text, entities) == out
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    # 列了中文全称：去掉尾巴、种类、城市剩下的名字也换
+    ("明德那边放假了", [("机构", "明德实验小学")], "<机构1>那边放假了"),
+    ("老婆在启岚实习", [("公司", "杭州启岚科技有限公司")], "老婆在<公司1>实习"),
+    ("下午去仁和复查", [("机构", "仁和口腔医院")], "下午去<机构1>复查"),
+    ("翠湖的发票还没到", [("公司", "苏州翠湖公司")], "<公司1>的发票还没到"),
+    ("老街坊几点关门", [("公司", "成都老街坊餐厅")], "<公司1>几点关门"),
+    ("青藤的人来了", [("公司", "青藤集团")], "<公司1>的人来了"),
+    ("墨川发来了合同", [("公司", "墨川文化传媒有限公司")], "<公司1>发来了合同"),
+    ("树人下周放假", [("机构", "成都树人外国语学校")], "<机构1>下周放假"),
+    ("济世堂的号挂上了", [("机构", "济世堂中医门诊部")], "<机构1>的号挂上了"),
+    ("鹤汀订好了", [("公司", "鹤汀民宿")], "<公司1>订好了"),
+    # 不换：剩下的是常用词、城市、泛称
+    ("阳光很好", [("机构", "阳光幼儿园")], "阳光很好"),
+    ("杭州下雨了", [("机构", "杭州第一人民医院")], "杭州下雨了"),
+    ("未来几天", [("机构", "未来小学")], "未来几天"),
+    ("希望能去", [("公司", "希望科技有限公司")], "希望能去"),
+    ("实验做完了", [("机构", "实验小学")], "实验做完了"),
+    ("人民的名义", [("机构", "人民医院")], "人民的名义"),
+    ("东方明珠", [("机构", "东方医院")], "东方明珠"),
+    ("北京天气", [("机构", "北京大学")], "北京天气"),
+    ("春天来了", [("机构", "春天小学")], "春天来了"),
+    ("快乐的一天", [("公司", "快乐科技有限公司")], "快乐的一天"),
+])
+def test_bare_chinese_unit_names(text, entities, out):
+    assert code(text, entities) == out
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    # 名校、名院不在公开名单里：跟他、家里人有关的再有名也先换（第 21 轮定的），列了的照换
+    ("女儿在复旦大学读研", [("机构", "复旦大学")], "女儿在<机构1>读研"),
+    ("我妈在北京协和医院住院", [("机构", "北京协和医院")], "我妈在<机构1>住院"),
+    ("儿子拿到了 Imperial College London 的 offer", [("机构", "Imperial College London")], "儿子拿到了 <机构1> 的 offer"),
+    ("复旦那边说下周开学", [("机构", "复旦大学")], "<机构1>那边说下周开学"),
+    # 不列：照程序认单位名的规矩，名字里有不常用的一段就换；城市、省加种类的，名字是常用词的不换
+    ("女儿在复旦大学读研", (), "女儿在<机构1>读研"),
+    ("我妈在北京协和医院住院", (), "我妈在<机构1>住院"),
+    ("他考上了清华大学", (), "他考上了<机构1>"),
+    ("Stanford University", (), "<机构1>"),
+    ("北京大学的录取线", (), "北京大学的录取线"),
+    ("中山大学附属医院", (), "中山大学附属医院"),
+    ("University of Oxford", (), "University of Oxford"),
+    ("儿子拿到了 Imperial College London 的 offer", (), "儿子拿到了 Imperial College London 的 offer"),
+])
+def test_famous_schools_and_hospitals(text, entities, out):
+    assert code(text, entities) == out
+
+
+def test_guessed_unit_names_are_recorded():
+    """程序认的单位名记进 guessed（以后交给判断名字），列了的、词典里有的不记；plain_name 照样当名字。"""
+    p = Pseudonymizer(Codebook(), Dictionary([("公司", ["墨川传媒"])]), 1, [("机构", "仁和口腔医院")])
+    out = p.final_check(p.apply("孩子在明德小学，下午去仁和口腔医院，墨川传媒的人和 Kestrel Group Ltd 也来；明德那边放假"))
+    assert out == "孩子在<机构1>,下午去<机构2>,<公司2>的人和 <公司1> 也来;<机构1>那边放假"
+    assert p.guessed == [("机构", "明德小学"), ("公司", "Kestrel Group Ltd")]
+    assert plain_name("明德小学") and plain_name("Kestrel Group Ltd")
 
 
 @pytest.mark.parametrize("text, entities, out", [
@@ -752,7 +910,7 @@ def test_scan_reuses_codes_for_short_forms():
     text = p.final_check(p.apply("青石科技的人说青石那边周五交，Tom 也去，用微信说"))
     out = p.scan(text, [("公司", "青石"), ("人物", "Tom"), ("公司", "微信")])
     assert out == "<公司1>的人说<公司1>那边周五交,<人物1> 也去,用微信说"
-    assert [(x["value"], x["code"]) for x in p.scanned] == [("青石科技", "<公司1>"), ("Tom", "<人物1>")]
+    assert [(x["value"], x["code"]) for x in p.scanned] == [("Tom", "<人物1>")]           # 「青石」换代号时已经认了（_org_bare）
     # 号码类却没有数字的（是名称）、金额：不换
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     out = p.scan("学号和 NHS 号多少？罚了 £35 和 612.30，学号 FPS-2214", [("号码", "学号"), ("证件", "NHS 号"), ("号码", "£35"),
@@ -808,7 +966,7 @@ def test_final_check_uses_every_source():
     # 本地模型列了，但这一轮只以别的写法出现
     assert code("Wang Wu 下午打过电话", entities=[("人物", "王五")]) == "<人物1> 下午打过电话"
     assert code("趙六", entities=[("人物", "赵六")]) == "<人物1>"
-    assert code("ＡＣＭＥ公司", entities=[("公司", "Acme")]) == "<公司1>公司"
+    assert code("ＡＣＭＥ公司", entities=[("公司", "Acme")]) == "<公司1>"                 # 「ACME公司」整个是程序认的单位名
     assert code("住在建国路 88 号 3 单元", entities=[("地址", "建国路88号")]) == "住在<地址1>"
     # Qwen 列的公司、机构全称：简称也换成同一个代号
     assert code("约合一律所的龚律师，合一律师事务所在三楼", entities=[("机构", "合一律师事务所")]) == \
