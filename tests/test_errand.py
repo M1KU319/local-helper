@@ -576,6 +576,23 @@ def test_one_part_of_a_date(gate) -> None:
             assert got[0] == want, (value, basis, got)
 
 
+def test_agreeing_always_goes_to_the_nod(gate) -> None:
+    """同意、声明这一类：出处写成什么样都弹框请他点头，不拦（12-21 真模型把出处写成“他说过”、对不上被拦，转去对话里要他亲口说同意，两遍没交）。
+    点它也指到 fill 和点头的框；不是同意的勾，出处照样要对得上。"""
+    said = f"帮我把 https://{SITE}/apply 这张志愿者报名表填好，然后提交"
+    for basis, source in (("said", "「接着办，办到提交为止」——用户让我把表提交为止；点这勾时会弹出让他确认"), ("said", "「帮我把这张志愿者报名表填好，然后提交」，同意志愿者须知是提交前必须勾的一格"),
+                          ("page", "网页必填项「我已阅读并同意志愿者须知」，用户要求提交报名"), ("guess", "必填"), ("about_me", "f1")):
+        got = gate("fill", {"ref": "e1", "value": "勾上", "basis": basis, "source": source}, form_item("checkbox", "我已阅读并同意志愿者须知", ""), said, {"f1": "名字叫林晓雯"})
+        assert (got[0], got[2]["basis"], got[2]["cites"]) == ("ask", "guess", []) and "要你点头" in got[1], (basis, got)
+    for role, label, value in ((R, "同意", "同意"), (S, "是否接受以上条款", "接受")):
+        got = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": "他说过同意"}, form_item(role, label, value, "声明"), said, {})
+        assert got[0] == "ask", (label, got)
+    got = gate("click", {"ref": "e1"}, form_item("checkbox", "我已阅读并同意志愿者须知", ""), said, {})
+    assert got[0] == "deny" and "fill" in got[1] and "点头" in got[1] and "对话里" in got[1]
+    assert gate("fill", {"ref": "e1", "value": "勾上", "basis": "said", "source": "他说要订阅"}, form_item("checkbox", "订阅每周简报", ""), said, {})[0] == "deny"
+    assert gate("fill", {"ref": "e1", "value": "不勾", "basis": "said", "source": "他说不要"}, form_item("checkbox", "同意接收推广邮件", ""), said, {})[0] == "deny"
+
+
 def test_a_number_from_an_unrelated_quote_is_a_guess(gate) -> None:
     """引一句他说过、跟这个数不沾边的话，猜的天数不算推的（12-21 真模型考的 visa-2）；引的那一处里有数、或者值里别的字就在那里，才算推的。"""
     said, facts = f"帮我把 https://{SITE}/apply 这张旅游签证表填好。接着办，办到提交为止。我 2027-03-01 出发，2027-03-15 回来。时间段改成上午", {"f2": "生日 1991 年 7 月 23 日，男"}
