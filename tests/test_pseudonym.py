@@ -526,6 +526,97 @@ def test_public_names_are_left_alone():
     assert code("在 Kwik Fit Didsbury 修车", entities=[("公司", "Kwik Fit Didsbury")]) == "在 <公司1> 修车"
 
 
+
+@pytest.mark.parametrize("text, entities", [
+    ("用招行卡付了，招商银行储蓄卡也行", [("公司", "招行卡"), ("公司", "招商银行储蓄卡")]),
+    ("在英国签证网站交了表，又上顺丰官网和淘宝订单详情页看了", [("机构", "英国签证网站"), ("公司", "顺丰官网"), ("公司", "淘宝订单详情页")]),
+    ("给妈妈买了荣泰按摩椅 A60，用了 £12.50 代金券", [("公司", "荣泰按摩椅"), ("号码", "荣泰按摩椅 A60"), ("号码", "£12.50 代金券")]),
+    ("住 Premier Inn Edinburgh City Centre，从 Waverley 走过去", [("地点", "Premier Inn Edinburgh City Centre"), ("地点", "Waverley")]),
+    ("买了 LEGO City Fire Station，在 Piccadilly 取", [("单号", "LEGO City Fire Station"), ("地点", "Piccadilly")]),
+    ("妈妈在心内科复查，女儿的少儿游泳课改到周六", [("机构", "心内科"), ("项目", "少儿游泳课")]),
+    ("在 visas-immigration.service.gov.uk 填 Standard Visitor visa", [("机构", "visas-immigration.service.gov.uk"), ("项目", "Standard Visitor visa")]),
+    ("Admiral car insurance renewal 到了，team 说 budget-2027.xlsx 改好了", [("公司", "Admiral car insurance renewal"), ("机构", "team"), ("项目", "budget-2027.xlsx")]),
+    ("1 月 20 日曼彻斯特飞上海，MAN→PVG", [("地点", "曼彻斯特飞上海"), ("人物", "曼彻斯特"), ("地点", "MAN→PVG")]),
+    ("在你的MacBook-Pro上打开 Your Orders", [("设备", "你的MacBook-Pro"), ("账号", "Your Orders")]),
+    ("奥数班周六上课，三年级重点班周日", [("机构", "奥数班"), ("机构", "三年级重点班")]),
+    ("英国政府网站上能查", [("机构", "英国政府网站")]),
+])
+def test_common_things_are_not_names(text, entities):
+    """公开的名字加普通的词、只有普通的词、公开的地方和商品、公开网站：本地模型列了、再看一遍列了、别的对话里有，都不换。"""
+    assert code(text, entities) == normalize(text) and "<" not in code(text, (), others=entities)
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.scan(normalize(text), entities) == normalize(text)
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    ("用招行卡 6214 8312 0045 6633 付的", [("银行卡", "招行卡 6214 8312 0045 6633")], "用# 付的"),
+    ("在湖滨绣坊官网下的单", [("公司", "湖滨绣坊官网")], "在#下的单"),
+    ("王老师钢琴课改到周三，Lily钢琴课不变", [("项目", "王老师钢琴课"), ("项目", "Lily钢琴课")], "#改到周三,#不变"),
+    ("妈妈在协和心内科复查", [("机构", "协和心内科")], "妈妈在#复查"),
+    ("寄到杭州阳光花园", [("地点", "杭州阳光花园")], "寄到杭州#"),
+    ("在 Riverside Dental 洗牙", [("机构", "Riverside Dental")], "在 # 洗牙"),
+    ("在李明的MacBook-Pro上", [("设备", "李明的MacBook-Pro")], "在#上"),
+])
+def test_private_names_with_common_words_are_still_coded(text, entities, out):
+    assert CODE_RE.sub("#", code(text, entities)) == out
+
+
+def test_shared_volume_and_kind_of_class():
+    """共享盘「/Volumes/team」、「重点班」「补习班」这种班不换；有名字的盘、班照换。"""
+    assert code("共享盘 /Volumes/team/larch/weekly.md", ()) == "共享盘 /Volumes/team/larch/weekly.md"
+    assert code("移动硬盘 /Volumes/Lily Backup/x", ()) == "移动硬盘 /Volumes/<路径1> Backup/x"
+    assert code("三年级重点班的名单，四年级补习班也要", ()) == "三年级重点班的名单,四年级补习班也要"
+    assert code("三年级向日葵班的名单", ()) == "<机构1>的名单"
+
+
+def test_one_word_name_only_when_capitalised():
+    """一个英文词的班、公司、地方名（Willow）：小写的英文句子里的「willow tree」不换；夹在中文里的、句首后面只跟一个英文词的照换。"""
+    assert code("A willow tree near Willow class", (("机构", "Willow"),)) == "A willow tree near <机构1> class"
+    assert CODE_RE.sub("#", code("在 willow 班的群里说", (("机构", "Willow"),))) == "在 #的群里说"
+    assert code("willow tree in the garden", (("机构", "Willow"),)) == "willow tree in the garden"     # 句首、后面两个小写的词
+    assert code("lantern team 说周五交", (("公司", "Lantern"),)) == "<公司1> team 说周五交"
+    assert code("the willow tree in Year 3 Willow class", (("机构", "Year 3 Willow"),)) == "the willow tree in <机构1> class"
+
+
+_DASHES = ["-", "‐", "‑", "‒", "–", "—", "−"]
+
+
+@pytest.mark.parametrize("text", [f"KF{l}{d}{r}0183 是他的工号" for d in _DASHES for l, r in (("", ""), (" ", " "), (" ", ""), ("", " "))]
+                         + ["KF 0183 是他的工号", "工号 KF – 0183", "工号 KF—0183,部门 IT", "员工卡:工号 KF -0183,部门 IT"])
+@pytest.mark.parametrize("entity", [("号码", "KF"), ("号码", "0183"), ("编号", "KF"), ("编号", "0183"), ("证件", "KF")])
+def test_id_with_a_dash_or_space_is_one_code(text, entity):
+    """工号这种字母和数字中间夹着横线（各种横线，两边可以有空格）、空格的：只列了一截也整个换，字母、数字都不露。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [entity])
+    got = p.final_check(p.apply(text))
+    assert "KF" not in got and "0183" not in got and len(CODE_RE.findall(got)) == 1
+    assert CODE_RE.sub(lambda m: p.book.value(m.group()), got) == normalize(text)
+
+
+def test_labels_before_a_number_stay_outside():
+    """号码前面的说明、公开的名字（NHS、ID、UK）不并进号码的代号；列成号码的说明（「UTR」）不换。"""
+    assert code("NHS 48577734 是他的", (("号码", "48577734"),)) == "NHS <号码1> 是他的"
+    assert code("ID 0183 是他的", (("号码", "0183"),)) == "ID <号码1> 是他的"
+    assert code("UTR 号是 1234567890", (("号码", "UTR"),)) == "UTR 号是 <号码1>"
+
+
+@pytest.mark.parametrize("text, entity, out", [
+    ("周末去喜洲古镇，再去大理", ("地点", "Xizhou Town"), "周末去<地点1>,再去大理"),
+    ("周末去喜洲吃粑粑", ("地点", "Xizhou Town"), "周末去<地点1>吃粑粑"),
+    ("先到沙溪", ("地点", "Shaxi"), "先到<地点1>"),
+    ("这个周末喜欢去哪", ("地点", "Xizhou Town"), "这个周末喜欢去哪"),
+])
+def test_pinyin_place_found_in_hanzi(text, entity, out):
+    """列的是拼音写的地名，文里写的是汉字：按读音认出来，用同一个代号。"""
+    assert code(text, (entity,)) == out
+
+
+def test_project_written_short():
+    """项目名的缩写、连着横线的写法（列的是 Project Larch）：整个换。"""
+    entities = (("项目", "Project Larch"),)
+    assert code("在 proj-larch 仓库里改，larch-api 也要", entities) == "在 <项目1> 仓库里改,<项目1> 也要"
+    assert code("灰雁的周报", (("项目", "灰雁项目"),)) == "<项目1>的周报"
+
+
 def test_scan_reuses_codes_for_short_forms():
     """再看一遍列的：是已有实体的简称就用那个代号；人人都知道的不换；新的编新代号。"""
     p = Pseudonymizer(Codebook(), Dictionary(), 1, [("公司", "青石科技")])
@@ -800,7 +891,7 @@ def test_secrets_still_go_before_listed_numbers():
     ("尾号 0128 的卡", ("号码", "尾号 <尾号1>"), "尾号 <尾号1> 的卡"),                                    # 露着的只是说明：不动
     ("保单 PL 13757681234 Z", ("号码", "<电话1>"), "保单 PL <电话1> Z"),
     ("NI 号 JT 48 21 93 C 要带上", ("证件", "NI 号 <证件1>"), "NI 号 <证件1> 要带上"),
-    ("柜号 MSKU 7738291", ("单号", "MSKU <号码1>"), "柜号 <单号1>"),
+    ("柜号 MSKU 7738291", ("单号", "MSKU <号码1>"), "柜号 <号码2>"),        # 换代号时已经并成一个（_number_bits）
     ("周五找 Mrs Grace", ("人物", "Mrs Grace"), "周五找 <人物1>"),
 ])
 def test_second_look_replaces_whole_addresses_with_codes_inside(text, item, out):

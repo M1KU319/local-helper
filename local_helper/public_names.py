@@ -8,6 +8,9 @@ TITLES：连着名字说的称呼：列的名字带着它、去掉以后词典�
   名单是定死的（2026-12-20）。
 ORDINARY_NAMES：本身是平常词的英文名、拼音名（may、will、grace……）：只在称呼、落款、标签后面才算是人（pseudonym.py 的 _ordinary）。
 KIN：称呼、身份（妈妈、房东、班主任、Dr……）：不是名字，本地模型常列成实体；也在 NAMES 里。
+COMMON_WORDS：卡、网页、订单、商品、服务这些东西的叫法。公开的名字后面跟着它们（「招行卡」「英国签证网站」「荣泰按摩椅」
+  「Premier Inn Edinburgh City Centre」），或者整个只由它们拼成（「Standard Visitor visa」「Your Orders」），不是名字，不换
+  （pseudonym.py 的 common）。不放地方、单位的叫法（花园、学校、医院、Road、School）：拼上公开的名字，可能就是他住的、上的那一个。
 PUBLIC_HOSTS：网址的主机在这里（精确相同，或者去掉 www. 后相同）的，留主机、换路径；不在的整个网址换成代号。
 PUBLIC_DOMAINS：这些域名的任何子域名都算公共的。能让用户自己起子域名的平台（github.io、slack.com 的工作区、
   飞书、Notion 站点、SharePoint……）不放这里：子域名往往就是人名、公司名。
@@ -56,6 +59,7 @@ Tesco、Sainsbury's、Asda、Morrisons、Waitrose、Aldi、Lidl、Co-op、Marks 
 IKEA、Primark、Ocado、Deliveroo、Uber Eats、Just Eat、LNER、Avanti West Coast、Northern、TransPennine Express、National Rail
 Trainline、TfL、Kwik Fit、Halfords、Admiral、Aviva、Direct Line、Barclays、HSBC、Lloyds、NatWest、Santander、Nationwide
 Starling、Premier Inn、Travelodge、Expensify、Manchester City Council、Manchester Piccadilly、Edinburgh Waverley
+Piccadilly、Waverley、Euston、Paddington、St Pancras、King's Cross
 招行、工行、建行、农行、中行、交行
 中国邮政、EMS、京东物流、圆通速递、中通快递、申通、韵达快递、极兔、德邦、铁路12306、中国东方航空、东航、国航、南航、一网通
 屏幕使用时间、通讯录、Amazon.co.uk、LEGO City、Crayola、Rudy's Pizza、TDS、Tenancy Deposit Scheme、荣泰、杭州东站、杭州东
@@ -76,6 +80,18 @@ KIN = """妈妈 爸爸 我妈 我爸 老妈 老爸 妈 爸 父亲 母亲 老婆 
 老板 领导 经理 房东 中介 班主任 老师 医生 牙医 护士 律师 会计 财务 司机 快递员 客服 先生 女士 小姐 mum mom dad
 Dr Mr Mrs Ms Miss Prof Sir""".split()
 NAMES += KIN
+
+COMMON_WORDS = """
+卡 储蓄卡 信用卡 借记卡 银行卡 会员卡 积分卡 礼品卡 购物卡 公交卡 交通卡 官网 网站 网页 主页 首页 页面 页 详情页 详情 订单 账单 发票
+客服 热线 小程序 公众号 商城 旗舰店 官方 政府 代金券 优惠券 券 红包 积分 会员 签证 国际件 国际 件 快件 快递 运单 包裹 机票 车票 门票 外卖
+按摩椅 手机 电脑 笔记本 耳机 平板 电视 冰箱 空调 洗衣机 扫地机 吸尘器 相机 手表 音箱 路由器 打印机 显示器 键盘 鼠标 充电器 积木 玩具 套装 消防站
+游泳 钢琴 舞蹈 美术 绘画 书法 编程 围棋 篮球 足球 网球 羽毛球 跆拳道 英语 数学 奥数 少儿 成人 儿童 体验 试听 网课 补习
+飞 到 至 经 你的 我的 他的 她的 自己的
+card cards account website site web page app home homepage order orders your my voucher vouchers coupon gift renewal insurance car motor
+policy quote visa visitor standard application online city centre center station fire airport terminal express extra superstore metro
+central international store shop customer service services support team shared share public data backup budget report invoice receipt
+statement delivery parcel tracking booking checkout basket offer to via
+""".split()
 
 _CN_CITIES = """
 北京 上海 天津 重庆 香港 澳门 台北 高雄 台中 台南 新竹
@@ -115,6 +131,7 @@ _WORLD = [n for line in """
 美国、USA、US、United States、America、日本、Japan、韩国、Korea、法国、France、德国、Germany、意大利、Italy、西班牙、Spain
 加拿大、Canada、澳大利亚、澳洲、Australia、新西兰、New Zealand、爱尔兰、Ireland、荷兰、Netherlands、瑞士、Switzerland、泰国、Thailand
 越南、Vietnam、印度、India、俄罗斯、Russia、欧洲、Europe、亚洲、Asia
+MAN、LHR、LGW、STN、LTN、EDI、GLA、BHX、LPL、BRS、NCL、PVG、SHA、PEK、PKX、SZX、HGH、CTU、HKG
 """.split("\n") for n in line.split("、") if n]
 CITIES = [*_CN_CITIES, *(c + "市" for c in _CN_CITIES), *_CN_PROVINCES, *(p + "省" for p in _CN_PROVINCES), *_CN_REGIONS, *_WORLD]
 NAMES += CITIES

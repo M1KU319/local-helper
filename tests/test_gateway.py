@@ -305,7 +305,7 @@ def test_errands_as_material_come_whole(env):
     with env.pool.connection() as conn:
         lines = gateway.gather(conn, None, "签证表都填了什么", plan)[0].split("\n")
     assert [f"值{n}-20" in line for n, line in enumerate(lines, 1)] == [True, False, True, True]
-    assert all("errand.doc｜办事 visa.example.com 申请：" in x for x in lines) and lines[1].endswith("…") and len(lines[1]) < 300 < 900 < len(lines[0])
+    assert all("办过的事｜办事 visa.example.com 申请：" in x and "errand.doc" not in x for x in lines) and lines[1].endswith("…") and len(lines[1]) < 300 < 850 < len(lines[0])
 
 
 def test_scan_before_sending(env, tmp_path):

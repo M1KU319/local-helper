@@ -355,8 +355,9 @@ def gather(conn: Connection, embedder: Embedder | None, question: str,
             add((h["source"], h["kind"], h["ext_id"]), h["t_event"], _summary_line(s), h["kind"], h["seq"],
                 s.get("entities"), (s["t_start"], s["t_end"]))
         else:
+            label = "办过的事" if h["kind"] == errand.DOC else h["kind"]      # 「errand.doc」本地模型会当成一个文件名抄进资料
             add((h["source"], h["kind"], h["ext_id"]), h["t_event"],
-                f"{_hm(h['t_event'])} {h['kind']}｜{whole.get(h['ext_id']) or (h.get('title') or '') + '：' + h['snippet']}", h["kind"], h["seq"], None)
+                f"{_hm(h['t_event'])} {label}｜{whole.get(h['ext_id']) or (h.get('title') or '') + '：' + h['snippet']}", h["kind"], h["seq"], None)
     if f or t:
         for s in query.list_summaries(conn, t_from=f, t_to=t, limit=50, newest_first=False):
             if s["summary"]:
