@@ -518,7 +518,8 @@ def act(g: dict) -> str:
 
 def steps() -> tuple[list[dict], dict[str, dict]]:
     """每一步（编号、做了什么、做成没有、做完以后的网页是哪一页），和存下来的每一页（o 几 → 那一页）。
-    做成了：存下了网页；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是网页一直没加载完（LATE）。"""
+    做成了：存下了网页；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是网页一直没加载完（LATE）。
+    risky：关卡停下来问过、按钮上的字认得出是改不回的动作（撤回、取消、付款……；只是认不出的、打印不算）。"""
     pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
     gates = {g["id"]: g for g in rows("gate.jsonl")}
     out = []
@@ -527,7 +528,8 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         state = ("done" if obs in pages else "failed" if after.get(i, {}).get("failed") else "refused" if after.get(i, {}).get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" else None, "asked": g["decision"] == "ask",
-                    "site": g.get("host"), "note": after.get(i, {}).get("failed")})
+                    "site": g.get("host"), "note": after.get(i, {}).get("failed"),
+                    "risky": g["tool"] == "click" and g["decision"] == "ask" and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))})
     return out, pages
 
 
@@ -566,7 +568,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     if last.get("key") == key and not (ask and last["again"]):
         return last["v"]
     st = load("state.json")
-    shown = check.review(pages, st.get("seen", {}))
+    shown = check.review(pages, st.get("seen", {}), st.get("filled", []))
     reqs = check.requirements(needs or {"submit": None, "needs": []}, bool(st.get("seen")), bool(shown))
     got = check.program(reqs, ss, pages, st.get("seen", {}), shown)
     theirs, judge = [r for r in reqs if r["by"] == "model"], None
@@ -585,8 +587,10 @@ def judged(d: dict | None, ask: bool) -> dict | None:
             why.append(f"本机模型连不上：{str(e)[:300]}")
         if judge.get("failed") and judge["errors"]:
             why.append(f"本机模型判了 {judge['tries']} 次，回答都不能用（最后一次：{'；'.join(judge['errors'][-1])[:300]}）")
-    if unsure := [s for s in ss if s["do"] != "look" and s["state"] == "unknown" and not any(p["n"] > s["n"] for p in pages.values())]:      # 后面又存下了网页的：看得到后来怎样了
+    if unsure := [s for s in ss if s["do"] != "look" and s["state"] == "unknown" and not any(p["n"] > s["n"] for p in pages.values())      # 后面又存下了网页的：看得到后来怎样了
+                  and not (got["at"] and s["n"] > got["at"])]:                                                                         # 交上以后的几步 check.program 看过了
         why.append(f"有 {len(unsure)} 步做没做成不知道：" + "、".join(f"第 {s['n']} 步{s['what']}" for s in unsure))
+    why += got["risky"]
     v = check.conclude(reqs, why)
     nodded = {call(g["input"]) for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] == "ask"}          # 同意、声明：他点了头的不算猜的
     guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and call(f["call"]) not in nodded] if st.get("filled") else []

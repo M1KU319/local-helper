@@ -230,7 +230,7 @@ def test_review_page_must_match_what_was_filled(run: Run) -> None:
     form(run)
     reviewed(run, "核对\n姓：ZHANG\n出发日期：2027-03-10\n\"递表城市\"\n\"上海\"")
     first = run.hook("Stop")["systemMessage"].splitlines()[0]
-    assert first.startswith("没办完。差：核对页上的和填的一样（核对页上「出发日期」是「2027-03-10」，填的是「2027-03-01」）；交上去（还没按交表的按钮）")
+    assert first.startswith("没办完。差：核对页上的和填的一样（o5 上「出发日期」是「2027-03-10」，填的是「2027-03-01」）；交上去（还没按交表的按钮）")
 
 
 def test_review_page_that_matches_is_evidence(run: Run) -> None:
@@ -299,9 +299,8 @@ def test_a_step_that_never_came_back_means_you_look(run: Run) -> None:
     Model.answer = answers(GOOD)
     opened(run)
     form(run)
-    submit(run)
-    run.pre("open", {"url": f"https://{SITE}/status"})                                             # 放行了，工具没回话
-    assert run.hook("Stop")["systemMessage"].splitlines()[0] == f"要你看：有 1 步做没做成不知道：第 6 步打开 https://{SITE}/status"
+    run.pre("open", {"url": f"https://{SITE}/help"})                                               # 放行了，工具没回话
+    assert f"另外：有 1 步做没做成不知道：第 5 步打开 https://{SITE}/help" in run.hook("Stop")["systemMessage"].splitlines()
 
 
 def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
@@ -366,3 +365,160 @@ def test_the_judge_sees_the_latest_pages_first(check, monkeypatch) -> None:
     assert lines.splitlines() == ["1. 第1下 → o1", "2. 第2下 → o2", "3. 第3下 → o3", "4. 按「提交」（停下来问用户，他没点头，没做）"]
     assert whole.startswith("（更早的几页太长，没列出来）\n\no3（第 3 步做完以后）") and "o2（" not in whole and "o1（" not in whole
     assert json.dumps(whole, ensure_ascii=False).count("页") == 2
+
+
+# ───────────── 核对页：选的格、名字说法不同 ─────────────
+
+def cells(*xs: tuple) -> dict:
+    """走过的格（browser.mjs 的 seen）：(标签, 值, 种类, 组名)。"""
+    return {f"基本信息|{g}|{label}": {"page": "基本信息", "group": g, "label": label, "role": role, "value": v, "required": False, "secret": None}
+            for label, v, role, g in ((*x, *(T, "")[len(x) - 2:]) for x in xs)}
+
+
+R, C, S = "radio", "checkbox", "combobox"
+WRONG = [
+    # 选的格写回来不一样
+    ("单选", [("时间段", "上午", R)], "时间段：下午", "o2 上「时间段」是「下午」，填的是「上午」"),
+    ("下拉", [("证件类型", "护照", S)], "证件类型：港澳通行证", "o2 上「证件类型」是「港澳通行证」，填的是「护照」"),
+    ("勾上了，页上写否", [("短信提醒", "勾上", C)], "短信提醒：否", "o2 上「短信提醒」是「否」，填的是「勾上」"),
+    ("没勾，页上写是", [("接收推广邮件", "", C)], "接收推广邮件\n是", "o2 上「接收推广邮件」是「是」，填的是「没勾」"),
+    ("一组勾选", [("徒步", "勾上", C, "兴趣"), ("骑行", "", C, "兴趣")], "兴趣：骑行", "o2 上「兴趣」是「骑行」，填的是「徒步」"),
+    ("几个日期里挑一个", [("日期", "2月6日（周六）", R)], "日期：2027-02-07", "o2 上「日期」是「2027-02-07」，填的是「2月6日（周六）」"),
+    ("英文的下拉", [("Visa type", "Visitor", S)], "Visa type: Student", "o2 上「Visa type」是「Student」，填的是「Visitor」"),
+    # 名字说法不同
+    ("参加日期对日期", [("日期", "2027-02-06")], "参加日期：2027-02-07", "o2 上「参加日期」是「2027-02-07」，填的「日期」是「2027-02-06」"),
+    ("活动时间段对时间段", [("时间段", "上午", R)], "活动时间段\n下午", "o2 上「活动时间段」是「下午」，填的「时间段」是「上午」"),
+    ("英文多几个词", [("Date", "2027-02-06")], "Date of visit: 7 February 2027", "o2 上「Date of visit」是「7 February 2027」，填的「Date」是「2027-02-06」"),
+    ("括号里的说明", [("城市（选填）", "杭州")], "城市：苏州", "o2 上「城市」是「苏州」，填的「城市（选填）」是「杭州」"),
+    ("页上的短", [("联系电话", "13800138000")], "电话：13900139000", "o2 上「电话」是「13900139000」，填的「联系电话」是「13800138000」"),
+    ("组名加标签", [("姓名", "李四", T, "紧急联系人")], "紧急联系人姓名：王五", "o2 上「紧急联系人姓名」是「王五」，填的「姓名」是「李四」"),
+    ("两格同名，细的那一行不一样", [("姓名", "张三"), ("姓名", "李四", T, "紧急联系人")], "姓名：张三\n紧急联系人姓名：王五", "o2 上「紧急联系人姓名」是「王五」，填的「姓名」是「李四」"),
+]
+
+
+@pytest.mark.parametrize(("have", "words", "want"), [c[1:] for c in WRONG], ids=[c[0] for c in WRONG])
+def test_review_page_differs(run: Run, have: list, words: str, want: str) -> None:
+    Model.answer = answers(GOOD)
+    opened(run)
+    run.state["seen"] |= cells(*have)
+    reviewed(run, "请核对\n" + words)
+    r = got("errand.verdict")[-1]["payload"]["requirements"] if run.hook("Stop") else None
+    assert (r[1]["text"], r[1]["status"], r[1]["reason"], r[1]["evidence"]) == ("核对页上的和填的一样", "unmet", want, [{"step": 2, "obs": "o2"}])
+
+
+RIGHT = [
+    ("日期写法不同", [("日期", "2027-02-06")], "参加日期：6 Feb 2027", 1),
+    ("没写年的日期", [("日期", "2月6日（周六）", R)], "参加日期\n2027-02-06", 1),
+    ("日月年", [("Date", "Feb 6, 2027")], "Date of visit: 06/02/2027", 1),
+    ("勾上写是、没勾写否", [("短信提醒", "勾上", C), ("接收推广邮件", "", C)], "短信提醒：是\n接收推广邮件：否", 2),
+    ("一组勾选写对了", [("徒步", "勾上", C, "兴趣"), ("骑行", "勾上", C, "兴趣"), ("露营", "", C, "兴趣")], "兴趣：徒步、骑行", 1),
+    ("下拉写全称", [("递表城市", "上海", S)], "递表城市：上海签证中心", 1),
+    ("钱带逗号", [("预算", "1200")], "预算：1,200 元", 1),
+    ("勾选写的不是是或否：不比", [("短信提醒", "勾上", C), ("日期", "2027-02-06")], "短信提醒：每周一次\n日期：2027-02-06", 1),
+    ("surname 不是 name", [("Surname", "ZHANG"), ("Date", "2027-02-06")], "Name: LI SI\nDate: 2027-02-06", 1),
+    ("别的格一字不差认走了的不算", [("日期", "2027-02-06"), ("出生日期", "1990-01-01")], "出生日期：1990-01-01", 1),
+    ("两格同名，页上只写了一格", [("姓名", "张三"), ("姓名", "李四", T, "紧急联系人")], "姓名：张三", 1),
+    ("两格同名，页上两格都写了", [("姓名", "张三"), ("姓名", "李四", T, "紧急联系人")], "申请人\n姓名：张三\n紧急联系人\n姓名：李四", 2),
+]
+
+
+@pytest.mark.parametrize(("have", "words", "n"), [c[1:] for c in RIGHT], ids=[c[0] for c in RIGHT])
+def test_review_page_agrees(run: Run, have: list, words: str, n: int) -> None:
+    Model.answer = answers(GOOD)
+    opened(run)
+    run.state["seen"] |= cells(*have)
+    reviewed(run, "请核对\n" + words)
+    run.hook("Stop")
+    r = got("errand.verdict")[-1]["payload"]["requirements"][1]
+    assert (r["text"], r["status"], r["reason"]) == ("核对页上的和填的一样", "satisfied", f"o2 上写出来的 {n} 格和填的一样")
+
+
+def test_a_pick_from_a_list_is_compared_too(tmp_path: Path) -> None:
+    """在没有框的列表里挑了一项（browser.mjs 只记进 filled，不进 seen）：名字是列表的组名。"""
+    run = Run(tmp_path, SAID + "，日期选 2月6日（周六）").facts()
+    Model.answer = answers(GOOD)
+    opened(run)
+    run.put("e4", "option", "", group="日期", choice="2月6日（周六）")
+    run.filled("e4", "2月6日（周六）", "said", "2月6日（周六）")
+    del run.state["seen"]["基本信息|"]
+    reviewed(run, "请核对\n参加日期\n2027-02-07")
+    assert run.hook("Stop")["systemMessage"].startswith("没办完。差：核对页上的和填的一样（o3 上「参加日期」是「2027-02-07」，填的「日期」是「2月6日（周六）」）")
+
+
+# ───────────── 交上以后又按了什么 ─────────────
+
+def pressed(run: Run, text: str, reply: str, more: str = "", *, form: dict | None = None) -> str:
+    """交上以后又按了一下：reply 是 框（网页弹了框）、慢（15 秒没加载完）、页（换了一页，页上的字是 more）。返回关卡的决定。"""
+    ref = f"e{40 + run.n}"
+    run.put(ref, "button", text, form=form)
+    said = run.pre("click", {"ref": ref})[0]
+    run.post("mcp__errand__click", {"ref": ref}, f"t{run.n}", {
+        "框": f"点了「{text}」，网页弹出一个框：「{more}」。告诉用户：请自己在浏览器里点，点完说一声。",
+        "慢": f"点了「{text}」，过了 15 秒网页还没加载完，不知道点上没有。过一会儿用 look 看现在的页面，不要直接再点一次。",
+        "页": f"点了「{text}」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "申请", more, f"https://{SITE}/after")}[reply])
+    return said
+
+
+HARMLESS = [
+    ("打印回执", "框", "确定打印回执吗？", "ask", "网页弹了一个框（「确定打印回执吗？」）"),
+    ("下载回执", "慢", "", "ask", "网页一直没回话"),
+    ("Print receipt", "框", "Print this page?", "ask", "网页弹了一个框（「Print this page?」）"),
+    ("返回首页", "慢", "", "allow", "网页一直没回话"),
+    ("查看申请进度", "框", "请先登录", "allow", "网页弹了一个框（「请先登录」）"),
+]
+
+
+@pytest.mark.parametrize(("text", "reply", "more", "decision", "how"), HARMLESS, ids=[c[0] for c in HARMLESS])
+def test_a_harmless_click_after_submitting_does_not_undo_it(run: Run, text: str, reply: str, more: str, decision: str, how: str) -> None:
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    submit(run)
+    assert pressed(run, text, reply, more) == decision
+    say = run.hook("Stop")["systemMessage"]
+    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and f"交完以后第 6 步按「{text}」，{how}，你看一眼" in say.splitlines()
+    v = got("errand.verdict")[-1]["payload"]
+    assert [r["reason"] for r in v["requirements"][1:3]] == ["第 5 步按「提交申请」，你点了头", "o5 上有确认的字，申请号 VN20270301A"] and v["why"] == []
+
+
+def test_a_harmless_page_after_submitting(run: Run) -> None:
+    """交上以后点了要你点头的「打印回执」，换到一页没有确认字的：交上了还是交上了，没什么要你看的。"""
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    submit(run)
+    assert pressed(run, "打印回执", "页", "打印预览\n共 1 页") == "ask"
+    run.pre("open", {"url": f"https://{SITE}/status"})                                             # 放行了，工具没回话
+    say = run.hook("Stop")["systemMessage"]
+    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.splitlines()[-1] == f"交完以后第 7 步打开 https://{SITE}/status，做没做成不知道，你看一眼"
+
+
+RISKY = [
+    ("撤回申请", "框", "确定撤回吗？", None, "，网页弹了一个框（「确定撤回吗？」）"),
+    ("取消预约", "慢", "", None, "，网页一直没回话"),
+    ("删除申请", "框", "删除后不能恢复", None, "，网页弹了一个框（「删除后不能恢复」）"),
+    ("再次提交", "慢", "", POST, "，网页一直没回话"),
+    ("Withdraw application", "框", "Are you sure?", None, "，网页弹了一个框（「Are you sure?」）"),
+    ("取消申请", "页", "申请已取消", None, ""),
+]
+
+
+@pytest.mark.parametrize(("text", "reply", "more", "form_", "how"), RISKY, ids=[c[0] for c in RISKY])
+def test_an_irreversible_click_after_submitting_means_you_look(run: Run, text: str, reply: str, more: str, form_: dict | None, how: str) -> None:
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    submit(run)
+    assert pressed(run, text, reply, more, form=form_) == "ask"
+    say = run.hook("Stop")["systemMessage"]
+    assert say.splitlines()[0] == f"要你看：交完以后第 6 步按「{text}」，按了改不回{how}，你看一眼还算不算交上了"
+    v = got("errand.verdict")[-1]["payload"]
+    assert v["verdict"] == "要你看" and [r["status"] for r in v["requirements"]] == ["satisfied"] * 6
+
+
+def test_dates_and_names(check) -> None:
+    assert check.same("2027-02-06", "6 Feb 2027") and check.same("2027年2月6日", "February 6th, 2027") and check.same("2月6日（周六）", "2027-02-06")
+    assert check.same("06/02/2027", "2027-02-06") and check.same("02/06/2027", "2027-02-06") and check.same("1200", "1,200 元")
+    assert not check.same("2027-02-06", "2027-02-07") and not check.same("2027-02-06", "6 Feb 2028") and not check.same("2月6日", "2027-03-06")
+    assert [check.alike(a, b) for a, b in [("日期", "日期 *"), ("参加日期", "日期"), ("时间段", "活动时间段"), ("Date of visit", "date"), ("城市（选填）", "城市"),
+                                             ("Surname", "Name"), ("姓", "姓名"), ("出生日期", "出发日期")]] == [2, 1, 1, 1, 1, 0, 0, 0]

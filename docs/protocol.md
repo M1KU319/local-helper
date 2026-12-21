@@ -202,9 +202,9 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 `errand.verdict` 的 `payload`（`errand/check.py`，照英伟达 NOCA 的做法）：
 
-- `verdict`：`办完了`、`没办完`、`要你看`。`missing`：没办完时是差的那几条，要你看时是看不出的那几条。`why`：要求以外让人拿不准的（本机模型连不上、判了 3 次回答都不能用、有一步做没做成不知道、要求没拆成）。
+- `verdict`：`办完了`、`没办完`、`要你看`。`missing`：没办完时是差的那几条，要你看时是看不出的那几条。`why`：要求以外让人拿不准的（本机模型连不上、判了 3 次回答都不能用、有一步做没做成不知道、交上以后又按了改不回的、要求没拆成）。
 - `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`evidence`（`[{step, obs}]`：哪一步做的，哪一页看得到）。
-- `told`：给他看的那段话，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
+- `told`：给他看的那段话，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后第 6 步按「打印回执」，网页弹了一个框（「…」），你看一眼」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
 - `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：3 次都不能用）；没叫是 `null`。`session`、`turn`：哪一轮末尾判的，结束时补的是 `null`。
 
 这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页不进这一篇）。决定、更正由秘书入口从这里读出来写。
