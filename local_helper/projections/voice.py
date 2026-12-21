@@ -41,7 +41,7 @@ log = logging.getLogger("local_helper.voice")
 
 MEMO = "voice.memo"
 TRANSCRIPT = "voice.transcript"       # 检索、向量里的种类
-INDEXERS = ("search", "vectors", "screen_summaries")   # 写好一条以后，要重算这 10 分钟的投影器（总结：summary.py）
+INDEXERS = ("search", "vectors", "screen_summaries", "name_scan")   # 写好一条以后，要重算这 10 分钟的投影器（总结：summary.py；扫名字：name_scan.py）
 POLL = 30.0                           # 没活可干时，隔多久再看一次
 RENAME = 100                          # 词典改了以后，一步最多重算几条的名字
 RENAMED = ("search", "screen_summaries")   # 一条的名字变了：重算这 10 分钟的投影器（检索的标题、那一小时总结的资料）

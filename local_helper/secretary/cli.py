@@ -193,10 +193,6 @@ def beat_text(b: dict) -> str:
     lr, lim = b["learn"], b["limits"]
     lines.append(f"学你改过的：这次起草了 {lr['asked']} 条“以后都这样吗”，发出 {lr['sent']} 条"
                  + ("；发了上周的数" if lr["weekly"] else "") + "。")
-    n = b["names"]
-    lines.append(f"判断新名字：{n['judged']} 个（隐私 {n['private']}、公开 {n['public']}、拿不准 {n['unsure']}）"
-                 + (f"，照你写的那句话归类 {n['said']} 个" if n["said"] else "") + (f"，还有 {n['left']} 个留到下次" if n["left"] else "")
-                 + "。")
     lines.append(f"今天还能说 {b['left']} 条（跟进、清单、“以后都这样吗”合起来每天 {lim['daily']} 条"
                  + ("，按你的习惯" if lim["daily_habit"] else "") + "；明说的提醒、出问题的消息、每周的数、问一个名字是不是隐私的不算）。")
     return "\n".join(lines)

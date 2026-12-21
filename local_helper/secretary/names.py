@@ -1,8 +1,10 @@
 """哪些名字是你的隐私（docs/秘书后台.md「哪些名字是隐私」）：秘书自己判断，记进 docs/词典.md，拿不准的在对话里顺口问一句。
 
-判断（consider，心跳里做，一次最多 PER_BEAT 个，一个名字单独问一次模型，不和别的名字放在一起）：
-  · 候选是 gateway.candidates：屏幕描述里认出过两次以上的、问答里本地模型列过的。认出过一次就记住，以后到处都换，
-    不靠模型每次都认出来。判断过的（有决定记录的）不再判断：你删掉的、挪过的，程序不会再写回去。
+判断（入口里一个循环一直调 step：本地模型空着就判，一次一个请求，一个名字单独问一次模型，不和别的名字放在一起）：
+  · 模型空着：/proxy/status 说加载着原版、没在换档、没有请求在跑（in_flight）。别人的请求（问答、看图描述）先跑；判一个名字
+    以前都再看一眼。一次最多 PER_PASS 个，判完重新取候选（新扫出来的、你刚改的词典跟着用上）；没有要判的，过 IDLE 秒再看。
+  · 候选是 gateway.candidates：屏幕描述里认出过两次以上的，后台扫过的每条记录里列出的（projections/name_scan.py）、问答里本地模型列过的。
+    认出过一次就记住，以后到处都换，不靠模型每次都认出来。判断过的（有决定记录的）不再判断：你删掉的、挪过的，程序不会再写回去。
   · 给本地模型看这个名字、见过几次、哪几天、最多三句原文（evidence），回答隐私 / 公开 / 拿不准，带类别和一句理由。
   · 判成公开会漏出去，判成隐私只是多问一句，所以公开要过三关（judge）：第一遍说公开；类别是公开的东西才有的那几类；
     再另问一次（LOOK，不给看第一遍的说法），说它本来就知道这是什么、原文里和你没关系。差一关就是拿不准。
@@ -12,7 +14,7 @@
   别的节里已经有的是你写的、挪过的，不动。每判一个写一条决定记录（point name），detail 里有看过哪几条原文。
 顺口问（ask，一轮答完后）：这一轮发出去的文字里有「待确认」的名字（程序判成拿不准的），在同一个对话里问一句，一轮最多一个，
   一个名字只问一次；不推送，不占每天的条数。问的这次是一条 chat.learn（point name），App 用“以后都这样吗”那张卡：
-  是 → 写进隐私的那一节；不是 → 写进「不换」；改一下再记 → 下次心跳让本地模型照你那句话归类（SAID），没归类以前还当隐私。
+  是 → 写进隐私的那一节；不是 → 写进「不换」；改一下再记 → 判断的循环下一次先让本地模型照你那句话归类（SAID），没归类以前还当隐私。
 总账和词典在同一个事务里写（_write）：词典写不成，决定记录也不写。日志里不写名字。
 """
 
@@ -38,7 +40,9 @@ from .learn import STATUS, Answered
 
 log = logging.getLogger("local_helper.secretary")
 
-PER_BEAT = 20                      # 一次心跳最多判断几个
+PER_PASS = 20                      # 一次最多判断几个，判完重新取候选
+IDLE = 60.0                        # 没有要判断的、模型没加载原版：过几秒再看
+BUSY = 5.0                         # 模型正忙（别人的请求在跑、在换档）：过几秒再看
 SENTENCES = 3                      # 给模型看几句原文
 PRIVATE, PUBLIC, UNSURE = decisions.VERDICTS
 WORD = "普通词"
@@ -47,7 +51,7 @@ SECTION = {"人物": "人物", "公司": "公司", "机构": "机构", "项目":
            "名人": "人物", "品牌": "公司", "软件": "项目", "作品": OTHER, WORD: OTHER, OTHER: OTHER}
 PUBLIC_KINDS = ("软件", "品牌", "名人", "作品", "机构", "公司", "地点", WORD)     # 别的类别没有公开的：说了公开也算拿不准
 REMEMBERED = ("人物", "地点", "地址", "机构", "公司")       # 记忆的 values 里，哪几类是名字
-_FILE = threading.RLock()          # 心跳和你答的那一下都会改词典：一个一个来
+_FILE = threading.RLock()          # 判断的循环和你答的那一下都会改词典：一个一个来
 
 _RULE = """按个人信息的定义判断：单独看，或者和别的信息合起来，能认出他或者他身边的人，就是隐私。
 - 隐私：他认识的人；他或家里人现在或以前上的学校、大学，看病的诊所、医院，上班的公司、单位，找的律所，常去的小店；他的客户、房东；没公开的项目、代码仓库、群；他和家里人住的、老家所在的县、区、镇、村、街道、小区；账号、设备的名字。学校、医院、公司、县再有名，原文里说他或家里人在那里上学、看病、上班、住，或者老家在那里，也是隐私。名字看着普通（「阳光」「小满」），原文里指的是他身边的某个人、某家店、某个项目，也是隐私。
@@ -247,11 +251,37 @@ def _settle(app, q: dict, verdict: str, kind: str, why: str, *, by: str, also: l
         section=SECTION[kind] if verdict == PRIVATE else KEEP, also=also)
 
 
-# ───────────── 心跳里做 ─────────────
+# ───────────── 一直判 ─────────────
 
-def consider(app, out: dict) -> None:
-    """判断一批新名字（先归类你改过一句的，再看记着的事里有的，剩下的问模型）。out 里记：判断了几个（judged）、各判成什么、
-    照你的话归类了几个（said）、还剩几个没判断（left）。"""
+def idle(vision) -> bool | None:
+    """本地模型空着没有：加载着原版、没在换档、没有请求在跑。没加载原版（休眠、别的档）是 None：不叫醒它，等看图描述的后台活去叫。"""
+    st = vision.status()
+    if not (st.get("loaded") and st.get("loaded_tier") == vision.tier(st)):
+        return None
+    return not (st.get("switching_to") or st.get("in_flight"))
+
+
+def step(app) -> tuple[dict, float]:
+    """判断的循环（server.judging）调一次：模型空着就判一批（consider）。返回（判了什么，过几秒再来）。"""
+    out = {"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "busy": False}
+    try:
+        free = idle(app.ctx.vision)
+    except ModelUnavailable as e:
+        app.model_failed(e)
+        return out, IDLE
+    if not free:
+        out["busy"] = free is False
+        return out, BUSY if free is False else IDLE
+    consider(app, out, lambda: idle(app.ctx.vision))
+    if out["judged"] or out["said"]:
+        log.info("判断名字：判了 %d 个（隐私 %d、公开 %d、拿不准 %d），照你的话归类 %d 个，还剩 %d 个", out["judged"], out["private"],
+                 out["public"], out["unsure"], out["said"], out["left"])
+    return out, BUSY if out["busy"] else 0.0 if out["left"] and out["judged"] else IDLE
+
+
+def consider(app, out: dict, free=lambda: True) -> None:
+    """判断一批新名字（先归类你改过一句的，再看记着的事里有的，剩下的问模型，最多 PER_PASS 个）。out 里记：判断了几个（judged）、
+    各判成什么、照你的话归类了几个（said）、还剩几个没判断（left）、是不是因为模型忙停下的（busy）。free()：问模型以前看一眼它空着没有。"""
     path, vision = Path(app.s.dictionary), app.ctx.vision
     if not path.exists():
         path.write_text(TEMPLATE, encoding="utf-8")
@@ -285,8 +315,11 @@ def consider(app, out: dict) -> None:
         out["judged"] += 1
         out["left"] -= 1
     edited = [q["payload"] for q in asked if q["payload"]["status"] == STATUS["edit"] and q["ext_id"] not in settled]
-    for part, x in [*((said, q) for q in edited), *((new, c) for c in todo[:PER_BEAT])]:
+    for part, x in [*((said, q) for q in edited), *((new, c) for c in todo[:PER_PASS])]:
         try:
+            if not free():
+                out["busy"] = True
+                return                               # 别人要用模型：剩下的等它空下来
             part(x)
         except ModelUnavailable as e:
             app.model_failed(e)
@@ -326,7 +359,7 @@ def ask(app, conversation: str, turn: int) -> str | None:
 
 
 def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
-    """你答了：是 → 隐私；不是 → 不换；改一下再记 → 记下这句话，下次心跳归类。答过一样的原样返回；答法不一样：Answered。"""
+    """你答了：是 → 隐私；不是 → 不换；改一下再记 → 记下这句话，判断的循环下一次归类。答过一样的原样返回；答法不一样：Answered。"""
     with _FILE:
         t = ledger.now_ms()
         with app.pool.connection() as conn:

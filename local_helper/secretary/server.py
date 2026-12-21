@@ -13,7 +13,8 @@
 点停止（cancel）：马上断开这一轮正在等的本地模型、云端请求（abort.py），网关记好 failed / cancelled 就回。
 吊销、换钥匙、测试推送、马上跑一次心跳经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
 到点的提醒：入口盯着 chat_reminders（投影器 chat），明说的（origin asked）、听出来的（heard）到点写一条主动消息、推送。
-主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）。
+主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）；
+判断哪些名字是隐私另有一个循环，本地模型空着就判（names.step）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
 上次没答完的轮次补写一版 failed（interrupted）。
 手机传文件（第 3.7 节）：分块传、断了接着传；传到一半一天没下文的、传完一天没有记录引用的，每小时清一次，吊销设备时马上清（uploads.py）。
@@ -305,14 +306,15 @@ def _envelope(plaintext: bytes) -> dict:
 class Entrance:
     """ASGI 应用。ctx、cloud、apns 不给就照 .env 建（测试换成假的本地模型、云端、APNs）；clock 是入口的钟（秒）。
     测试另换的：now（主动这部分的钟：时段、名额、跟进到点，带这台 Mac 的时区）、beat（心跳间隔，秒）、
-    launchd（常驻任务在不在跑）、die（后台循环坏了时怎么退出）。"""
+    launchd（常驻任务在不在跑）、die（后台循环坏了时怎么退出）、judging（判断名字的循环跑不跑：测试关掉，自己调 names.step）。"""
 
     def __init__(self, settings: Settings, *, ctx: Ctx | None = None, cloud=_UNSET, apns=_UNSET, clock=time.time,
                  wait_429: float = 60.0, wait_5xx: float = 900.0,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone(), beat: float = heartbeat.BEAT,
-                 launchd: Callable[[str], bool] = heartbeat.launchd_running, die: Callable[[], None] = _exit):
+                 launchd: Callable[[str], bool] = heartbeat.launchd_running, die: Callable[[], None] = _exit,
+                 judging: bool = True):
         self.s, self.ctx, self.cloud, self.apns, self.clock = settings, ctx, cloud, apns, clock
-        self.now, self.beat, self.launchd, self.die = now, beat, launchd, die
+        self.now, self.beat, self.launchd, self.die, self.judging_on = now, beat, launchd, die, judging
         self.waits = (wait_429, wait_5xx)
         self.keys = Keys(settings.secretary_dir)
         self.chat = ChatProjector()
@@ -376,6 +378,8 @@ class Entrance:
         if self.ctx.vision is not None:
             self.spawn(self.forever("筛口述备忘", self.memos()))
             self.spawn(self.forever("读办的事", self.errands()))
+            if self.judging_on:
+                self.spawn(self.forever("判断名字", self.judging()))
         log.info("入口起来了：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
 
     async def shutdown(self) -> None:
@@ -1164,6 +1168,12 @@ class Entrance:
             except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
                 self.job_error("errand", "读办的事", e)
                 return
+
+    async def judging(self) -> None:
+        """判断哪些名字是隐私（names.py）：本地模型空着就一批一批判；模型忙着、没有要判的，过一会儿再看。"""
+        while True:
+            _, wait = await asyncio.to_thread(names.step, self)
+            await asyncio.sleep(wait)
 
     async def reminders(self) -> None:
         """到点的明说的提醒：写一条主动消息，推送。下一个到点时、有新记录时（可能是新提醒）、最多 60 秒醒一次。"""

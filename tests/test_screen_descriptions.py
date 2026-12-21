@@ -90,7 +90,7 @@ class Clock:
 
 class FakeProxy:
     """照 Windows 上的代理应答。calls 记下除了 /proxy/status 以外的每个调用，聊天按内容记成 describe、hour、day，
-    保持加载的极小请求记成 ping。
+    保持加载的极小请求记成 ping；扫名字的另记在 scans。
     卸载、换默认档和别的路径（/metrics、/slots 会把空闲计时清零）一调就让测试失败。"""
 
     def __init__(self, clock: Clock, loaded: str | None = None, active: str = ABL):
@@ -104,6 +104,8 @@ class FakeProxy:
         # 片段开始的时刻、小时或天的名字 → 回答（dict，或 httpx.Response）；给一串（list）就按次序一次用一个
         self.answers: dict[str, object] = {}
         self.after_chat = None                         # 回答完马上做的事（比如别人这时换了档）
+        self.scans: list[str] = []                     # 扫名字（name_scan.py）的提示词：不记进 calls
+        self.names: list[object] = []                  # 扫名字的回答，一次用一个；没有了回 {"names": []}
 
     def status(self) -> dict:
         idle = (self.clock() - self.last_use).total_seconds()
@@ -135,6 +137,13 @@ class FakeProxy:
             assert self.loaded == ORIG and body["model"] == MODELS[ORIG]
             self.last_use = self.clock()
             text = body["messages"][0]["content"][-1]["text"]
+            if "马上要发给云端的大模型" in text:
+                self.scans.append(text)
+                ans = self.names.pop(0) if self.names else {"names": []}
+                ans = ans(text) if callable(ans) else ans
+                return ans if isinstance(ans, httpx.Response) else httpx.Response(200, json={
+                    "model": VISION_MODEL, "choices": [{"message": {"role": "assistant", "content": json.dumps(ans, ensure_ascii=False)}}],
+                    "usage": {"prompt_tokens": 800, "completion_tokens": 20}})
             if m := re.search(r"这一小时：(.+)", text):
                 kind, key = "hour", m.group(1)
                 ans = self.answers.get(key, {"summary": f"{key} 做了事", "blocks": [], "entities": []})

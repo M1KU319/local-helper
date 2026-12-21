@@ -1014,10 +1014,10 @@ def test_heard_spellings_from_memos():
 
 
 def test_pinyin_forms():
-    assert pinyin_forms("张三") == ["zhangsan", "sanzhang"]
+    assert pinyin_forms("张三") == ("zhangsan", "sanzhang")
     assert "nanaouyang" in pinyin_forms("欧阳娜娜") and "yuezhang" in pinyin_forms("张乐")
     assert "lvbu" in pinyin_forms("吕布") and "lubu" in pinyin_forms("吕布")
-    assert pinyin_forms("Acme") == [] and pinyin_forms("张") == []
+    assert pinyin_forms("Acme") == () and pinyin_forms("张") == ()
 
 
 def test_case_folding_does_not_crash():
@@ -1738,3 +1738,154 @@ def test_copy_detection():
     assert copied([f"「{pasted}」是什么意思？{extra}"], src2, pasted) == len(extra)
     assert copied([f"{pasted[:60]}{extra}"], src2, pasted[:60]) == len(extra)
     assert copied([f"「{pasted}」是什么意思？"], src2, "群里说了什么？") >= COPY_CHARS
+
+
+# ───────────── 词典里有的名字换了写法（第 26 轮）：不漏，也不换一截露一截 ─────────────
+
+HALF = Dictionary([
+    ("你", ["张明远"]),
+    ("人物", ["林晓棠", "糖糖"]), ("人物", ["Priya Nair"]), ("人物", ["欧阳娜娜"]), ("人物", ["Tom Whitcombe"]), ("人物", ["沈一帆"]),
+    ("人物", ["Wojtek Nowak"]), ("人物", ["Marta Kowalczyk"]),
+    ("公司", ["青梧科技有限公司"]), ("公司", ["Fernhill Capital LLP"]), ("机构", ["宁湖小学"]), ("机构", ["Hazelbrook Surgery"]),
+    ("公司", ["明德装饰"]), ("机构", ["Ashgrove Running Club"]), ("公司", ["Brightwave"]), ("机构", ["蓝湖诊所"]),
+    ("地点", ["青山湖街道"]), ("地点", ["Albion Street"]), ("地点", ["Roundhay Park"]), ("地点", ["晨曦花园"]), ("地点", ["Larkfield"]),
+    ("地点", ["枫林湾"]),
+    ("项目", ["灰雁项目"]), ("项目", ["Project Kestrel"]), ("项目", ["白鹭计划"]), ("项目", ["Bluefin"]), ("项目", ["星图"]),
+])
+
+
+def half(text: str, dictionary: Dictionary = HALF) -> str:
+    p = Pseudonymizer(Codebook(), dictionary, 1)
+    return p.final_check(p.apply(text))
+
+
+def exposed(out: str, part: str) -> bool:
+    """代号以外还露着 part（大小写、繁简、全角半角、标点都不算；空白和代号隔开的每一段里找）。"""
+    return any(key(part) in key(x) for x in re.split(r"\s+", CODE_RE.sub(" ", out)))
+
+
+HALF_CODED = {
+    "简称和全称": [
+        ("青梧科技的offer到了", "青梧"), ("青梧那边周五回复", "青梧"), ("青梧科技（杭州）有限公司发来合同", "青梧"),
+        ("Fernhill Capital sent the term sheet", "Fernhill Capital"), ("Fernhill wants a call", "Fernhill"),
+        ("Fernhill Capital Partners LLP", "Fernhill Capital Partners"), ("灰雁的PRD", "灰雁"), ("灰雁计划延期", "灰雁"),
+        ("白鹭项目上线", "白鹭"), ("meet at Roundhay on Sunday", "Roundhay"), ("Ashgrove RC 的群", "Ashgrove"), ("Ashgrove 跑团", "Ashgrove"),
+        ("晓棠说她晚点到", "晓棠"), ("Nair 回邮件了", "Nair"), ("Whitcombe 一家", "Whitcombe"), ("宁湖的家长会", "宁湖"),
+        ("Brightwave Technologies 面试", "Brightwave Technologies"), ("明德的报价", "明德"), ("晨曦小区门口", "晨曦"), ("Kestrel project review", "Kestrel"),
+    ],
+    "带不带尾巴": [
+        ("宁湖小学校门口", "宁湖"), ("明德装饰工程有限公司", "明德装饰工程"), ("Hazelbrook Medical Centre", "Hazelbrook Medical"),
+        ("Larkfield Primary School", "Larkfield Primary"), ("Larkfield Road", "Larkfield"), ("蓝湖口腔诊所", "蓝湖口腔"), ("蓝湖牙科", "蓝湖"),
+        ("青山湖街道社区卫生服务中心", "青山湖"), ("枫林湾二期", "枫林湾"), ("Brightwave Group", "Brightwave Group"), ("灰雁项目组", "灰雁"),
+        ("星图计划", "星图"), ("Albion Road", "Albion"), ("Ashgrove Runners", "Ashgrove"),
+    ],
+    "空格和换行": [
+        ("林 晓棠", "林晓棠"), ("林\n晓棠来了", "林晓棠"), ("青梧 科技", "青梧"), ("Fernhill\nCapital", "Fernhill Capital"), ("Priya\nNair", "Priya Nair"),
+        ("宁 湖小学", "宁湖"), ("灰 雁 项 目", "灰雁"), ("Albion\nStreet", "Albion"), ("沈 一 帆", "沈一帆"), ("欧阳 娜娜", "欧阳娜娜"),
+        ("Tom\nWhitcombe", "Whitcombe"), ("Ashgrove\nRunning Club", "Ashgrove"),
+    ],
+    "全角半角": [
+        ("Ｆｅｒｎｈｉｌｌ　Ｃａｐｉｔａｌ", "Fernhill Capital"), ("ＫＥＳＴＲＥＬ", "Kestrel"), ("Ｐｒｉｙａ　Ｎａｉｒ", "Priya Nair"),
+        ("ＢＲＩＧＨＴＷＡＶＥ", "Brightwave"), ("Ｈａｚｅｌｂｒｏｏｋ", "Hazelbrook"), ("Ａｌｂｉｏｎ　Ｓｔｒｅｅｔ", "Albion"),
+        ("Ｌａｒｋｆｉｅｌｄ", "Larkfield"), ("Ｂｌｕｅｆｉｎ", "Bluefin"), ("Ｗｏｊｔｅｋ", "Wojtek"), ("青梧科技（杭州）", "青梧"),
+    ],
+    "繁简": [
+        ("林曉棠", "晓棠"), ("寧湖小學", "宁湖"), ("白鷺計劃", "白鹭"), ("明德裝飾", "明德"), ("藍湖診所", "蓝湖"), ("晨曦花園", "晨曦"),
+        ("楓林灣", "枫林湾"), ("歐陽娜娜", "娜娜"), ("灰雁項目", "灰雁"), ("星圖", "星图"),
+    ],
+    "拼音和英文名": [
+        ("Lin Xiaotang", "Xiaotang"), ("Xiaotang Lin", "Xiaotang"), ("Shen Yifan", "Yifan"), ("Ouyang Nana", "Ouyang"),
+        ("MINGYUAN ZHANG", "Mingyuan"), ("Ninghu Primary School", "Ninghu"), ("Qingwu Technology", "Qingwu"), ("Qingwu Keji", "Qingwu"),
+        ("Qingshanhu Jiedao", "Qingshanhu"), ("Huiyan project", "Huiyan"), ("Bailu plan", "Bailu"), ("Chenxi Garden", "Chenxi"),
+        ("Lanhu Clinic", "Lanhu"), ("Mingde Decoration", "Mingde"),
+    ],
+    "前后连着别的名字": [
+        ("林晓棠沈一帆", "晓棠"), ("青梧科技宁湖小学", "宁湖"), ("Priya NairTom Whitcombe", "Nair"), ("Priya NairTom Whitcombe", "Whitcombe"),
+        ("张明远林晓棠", "晓棠"), ("Fernhill CapitalBrightwave", "Brightwave"), ("灰雁项目白鹭计划", "白鹭"), ("Albion StreetLarkfield", "Larkfield"),
+        ("Albion StreetLarkfield", "Albion"), ("@Priya Nair@Wojtek Nowak", "Nowak"), ("Marta KowalczykWojtek", "Kowalczyk"),
+        ("Marta KowalczykWojtek", "Wojtek"),
+    ],
+    "所有格": [
+        ("Fernhill's offer", "Fernhill"), ("Priya's laptop", "Priya"), ("Kestrel's roadmap", "Kestrel"), ("Tom Whitcombe's car", "Whitcombe"),
+        ("Albion Street's bakery", "Albion"), ("Priya Nair’s email", "Nair"), ("Brightwave's CEO", "Brightwave"), ("Nair's reply", "Nair"),
+        ("Whitcombe's dog", "Whitcombe"), ("Roundhay Park's cafe", "Roundhay"), ("Ashgrove's coach", "Ashgrove"),
+    ],
+    "复数": [
+        ("the Whitcombes are coming", "Whitcombe"), ("the Nairs invited us", "Nair"), ("two Fernhill funds", "Fernhill"),
+        ("all the Kestrels sprints", "Kestrel"), ("Brightwaves new office", "Brightwave"), ("the Nowaks next door", "Nowak"),
+        ("the Kowalczyks", "Kowalczyk"), ("Bluefins milestones", "Bluefin"), ("both Hazelbrooks", "Hazelbrook"), ("the Larkfields", "Larkfield"),
+    ],
+    "中间夹着标点": [
+        ("林·晓棠", "晓棠"), ("林-晓棠", "晓棠"), ("Fernhill-Capital", "Capital"), ("Priya-Nair", "Nair"), ("P. Nair", "Nair"),
+        ("Nair, Priya", "Priya"), ("青梧·科技", "青梧"), ("宁湖-小学", "宁湖"), ("Hazel-brook", "Hazel-brook"), ("Blue-fin", "Blue-fin"),
+        ("灰雁/项目", "灰雁"), ("Project-Kestrel", "Kestrel"), ("“林晓棠”", "晓棠"), ("《白鹭计划》", "白鹭"),
+    ],
+}
+
+HALF_KEPT = {
+    "简称和全称": ["科技有限公司的人都来了", "Capital One 的信用卡", "capital city of France", "Project manager 的会", "High Street 的超市",
+              "Hyde Park 散步", "小学同学聚会", "这个项目要延期", "周会的计划", "跑团周日集合", "Running Club 的规定", "Street Fighter"],
+    "带不带尾巴": ["青湖小学的家长会", "华德装饰的报价", "Hazel Grove 的房子", "Larkhill Road", "红湖诊所", "Brightside Group", "灰鹤项目",
+              "白鹤计划", "晨光花园", "枫叶湾小区"],
+    "空格和换行": ["树林\n晓得了", "青\n梧桐", "Fern hills walk", "宁\n波", "灰\n色", "Round\nhay bales", "Hazel\nnuts", "一 帆 风 顺",
+              "明 天 装 饰", "a bright wave of heat"],
+    "全角半角": ["ＳＴＲＥＥＴ", "ＰＡＲＫ", "ＣＡＰＩＴＡＬ", "ＢＲＩＧＨＴ", "ＢＬＵＥ", "ＬＡＲＫ", "ＨＡＺＥＬ", "ＮＡＩＲＯＢＩ", "ＲＯＵＮＤ", "ＴＯＭＯＲＲＯＷ"],
+    "繁简": ["曉得了", "寧波", "白鷺洲", "藍色的湖", "花園裡", "楓葉", "一帆風順", "項目經理", "湖濱", "明天裝飾"],
+    "拼音和英文名": ["Lin Yutang", "Linxi", "Xiaotong", "Yifang", "Nanaimo", "Ming dynasty", "Ninghai", "Qingdao", "Huiyang", "Bailey",
+                "Chenxing", "Lanzhou"],
+    "前后连着别的名字": ["林晓得了", "沈一", "Tomorrow", "Nairobi", "Bluefinch", "Fernhillside", "Kestrelwood", "Albionic", "Larkfielder",
+                  "Brightwaver"],
+    "所有格": ["Street's end", "Park's opening hours", "Capital's dome", "Brighton's pier", "Blue's Clues", "Lark's song", "Hazel's story",
+            "Round's end", "Project's scope", "Nairobi's traffic"],
+    "复数": ["the Toms of the world", "two parks", "streets of London", "capitals of Europe", "larks singing", "hazelnuts", "nairas", "the Smiths",
+           "kestrels hovering over the field", "bluefins"],
+    "中间夹着标点": ["林·肯", "Fern-Gully", "P. Smith", "青·梧桐", "Hazel-nut", "Blue-ray", "Round-up", "灰/色", "宁-波", "Lark-spur"],
+}
+
+
+@pytest.mark.parametrize("text, part", [x for v in HALF_CODED.values() for x in v],
+                         ids=[f"{k}-{i}" for k, v in HALF_CODED.items() for i in range(len(v))])
+def test_dictionary_names_written_another_way(text, part):
+    """简称全称、带不带尾巴、空格换行、全角半角、繁简、拼音英文名、连着别的名字（英文按大小写分开）、所有格、复数（s 留在外面）、夹着标点：
+    名字整个换掉，不露一截。"""
+    out = half(text)
+    assert not exposed(out, part), out
+
+
+@pytest.mark.parametrize("text", [x for v in HALF_KEPT.values() for x in v],
+                         ids=[f"{k}-{i}" for k, v in HALF_KEPT.items() for i in range(len(v))])
+def test_dictionary_names_do_not_reach_other_words(text):
+    """长得像、连着、包着词典里的名字的别的词：词典里有这些名字和没有时换得一样（「Fern hills」是两个常用词，「白鷺洲」的「白鹭」不自己成词）。"""
+    assert half(text) == half(text, Dictionary())
+
+
+def test_dictionary_name_variants_keep_their_code():
+    """换了写法的还是同一个代号；单写的姓不知道是谁，另给一个代号；复数的 s、行业留在一个代号里或外面都不露名字。"""
+    p = Pseudonymizer(Codebook(), HALF, 1)
+    out = p.final_check(p.apply("Fernhill Capital LLP 和 Fernhill-Capital、Fernhill's，Nair 和 Priya Nair，the Whitcombes"))
+    assert out == "<公司1> 和 <公司1>、<公司1>'s,<姓名1> 和 <人物1>,the <姓名2>s"
+    assert half("Ashgrove RC 周日 Roundhay 见") == "<机构2> 周日 <地点1> 见"          # 「RC」并进了跑团的代号（_units）
+
+
+def test_words_of_a_public_brand_are_not_aliases():
+    """列的名字里有人人都知道的牌子（「Kwik Fit Didsbury」）：牌子里的词不单独换（「Kwik Fit」照原样）。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [("公司", "Kwik Fit Didsbury")])
+    assert p.final_check(p.apply("Kwik Fit 的发票")) == "Kwik Fit 的发票"
+
+
+@pytest.mark.parametrize("text", ["依据：关于我的 f10，周明瀚说的", "（来自“关于我”里的 f3）", "按你的习惯 h2 定的", "f12、h3"])
+def test_evidence_ids_are_not_names(text):
+    """依据的编号（记住的事的编号：关于你 f1、你的习惯 h1）：本地模型列成账号、名字也不换，不当名字判断。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [("账号", "关于我的 f10"), ("账号", "f3"), ("账号", "你的习惯 h2"), ("号码", "f12")])
+    out = p.final_check(p.apply(text))
+    assert re.findall(r"[fh][0-9]+", out) == re.findall(r"[fh][0-9]+", text) and "账号" not in out
+    assert p.scan(out, [("账号", "关于我的 f10"), ("号码", "h3")]) == out
+    assert not plain_name("关于我的 f10") and not plain_name("h2")
+
+
+def test_a_given_name_beats_a_short_name_of_something_else():
+    """认得的人的名和别的单位推出来的简称一样（「何思远」和「思远文化」的「思远」）：当他的名认，连着别的姓的是另一个人，整个换。"""
+    d = Dictionary([("你", ["何思远"]), ("公司", ["思远文化"])])
+    assert half("王思远是另一个人", d) == "<人物1>是另一个人"
+    assert half("思远：我到了", d) == "你:我到了"
+    assert half("思远文化的合同", d) == "<公司1>的合同"

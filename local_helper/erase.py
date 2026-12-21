@@ -64,7 +64,7 @@ from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_LEARN, AUDIT_MEMO,
                         AUDIT_REMEMBER, CONVERSATION as CHAT_CONVERSATION, CORRECTION, DECISION, FACT, HABIT, INBOX, LEARN,
                         MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO, memory)
-from .projections import summary
+from .projections import name_scan, summary
 from .projections.screen import BUCKET, bucket_of
 from .projections.describe import ScreenDescriptionsProjector
 from .projections.screen import ScreenSegmentsProjector
@@ -219,6 +219,7 @@ class Plan:
     turns: dict = field(default_factory=lambda: {"referencing": 0, "later": 0, "checks": 0})
     reindex: list[int] = field(default_factory=list)
     transcripts: int = 0                                  # 口述备忘的文字（voice_transcripts 的行）
+    names: int = 0                                        # 扫名字的字（name_texts 的行，projections/name_scan.py）
     memory: dict = field(default_factory=lambda: {"gone": [], "kept": []})   # 记住的事：一版不剩的、还剩你亲手改的版本的
     said: list = field(default_factory=list)              # 删一条记住的事：它是在哪个对话哪一轮（办哪件事时）说的（那句话不跟着删）
     errands: list = field(default_factory=list)           # 办的事：删了哪几件（整件）
@@ -802,6 +803,8 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | N
         p.reindex = _reindex(cur, p.rows, _ids(p.rows))
         p.transcripts = cur.execute("SELECT count(*) AS n FROM voice_transcripts WHERE record_seq = ANY(%s)",
                                     ([r["seq"] for r in p.rows],)).fetchone()["n"]
+        p.names = cur.execute("SELECT count(*) AS n FROM name_texts WHERE seqs && %s::bigint[]",
+                              ([r["seq"] for r in p.rows],)).fetchone()["n"]
         erased = {r["seq"] for r in p.rows}
         for kind, mid in sorted({(r["kind"], r["ext_id"]) for r in p.rows if r["kind"] in (FACT, HABIT)}):
             live = [r["seq"] for r in cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
@@ -831,6 +834,7 @@ def report(p: Plan) -> dict:
         "turns": {**p.turns, "erased": bool(p.scope.turns and (p.turns["referencing"] or p.turns["checks"]))},
         "reindex": p.reindex,
         "transcripts": p.transcripts,
+        "names": p.names,
         "memory": {k: len(v) for k, v in p.memory.items()},
         "errands": len(p.errands),
         **({"said": p.said} if p.scope.memory is not None else {}),
@@ -969,6 +973,7 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     cur.execute("DELETE FROM projection_errors WHERE record_seq = ANY(%s)", (erased + p.segments,))
     # 当场删，不等投影器：删除一返回，取记录、检索、总结都不带。投影器之后照常按删完的总账重算、重建。
     #   · 口述备忘的文字（转写表）、筛过的记录（secretary/memos.py）；办的事处理过的记录（secretary/errands.py）；
+    #   · 扫名字的字（name_scan.forget）：被删记录的那一行，别的记录里都没有的行和列出的名字；
     #   · 检索、向量里被删记录自己的行（备忘自己带来的文字、转写、笔记、消息……）；被删的帧所在的 10 分钟里按 10 分钟算的
     #     那几种（屏幕片段、看图描述、总结、转写：search.BUCKET_DOCS），和检索投影器 flush 删的一样；
     #   · 被删的帧、备忘所在的小时、天的总结（_drop_summaries），连同它们在检索、向量里的行；日记提交以后重写（diary/<天>）；
@@ -976,6 +981,7 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     #     对不上新片段的描述删掉——就是这两个投影器自己的 clear、flush，之后它们再做一遍结果一样；
     #     没变的片段、它的描述不动，变了的片段由后台活照留下的帧重新描述。
     cur.execute("DELETE FROM voice_transcripts WHERE record_seq = ANY(%s)", (erased,))
+    name_scan.forget(cur, erased)
     cur.execute("DELETE FROM memo_screens WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM errand_seen WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM search_docs WHERE record_seq = ANY(%s)", (erased,))
@@ -1541,6 +1547,7 @@ def text(rep: dict) -> str:
         out.append(f"投影：{rep['segments']} 个屏幕片段重切，{rep['descriptions']} 条看图描述重写；"
                    f"受影响的总结：小时 {s.get('hour', 0)} 条、天 {s.get('day', 0)} 条（删除时当场删掉，日记跟着改；后台按剩下的资料重写）")
         out.append(f"口述备忘的文字：{rep['transcripts']} 条（删除时当场删掉）")
+        out.append(f"扫名字的字：{rep['names']} 条（删除时当场删掉，别的记录里没有的行连同列出的名字一起删）")
         if rep["errands"] and "errand" not in sc:
             out.append(f"办的事：碰到 {rep['errands']} 件，整件一起删（清单、依据里互相抄着填的值和你说的话）")
         m = rep["memory"]

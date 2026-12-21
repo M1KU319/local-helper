@@ -57,7 +57,7 @@ python -m pytest -q
 |---|---|
 | `local_helper/api.py` | 收件和查询接口 |
 | `local_helper/ingest.py` | 收件：校验、写总账、登记文件 |
-| `local_helper/projections/` | 投影器框架和各个投影器（口述备忘的文字在 `voice.py`，总结在 `summary.py`） |
+| `local_helper/projections/` | 投影器框架和各个投影器（口述备忘的文字在 `voice.py`，总结在 `summary.py`，后台扫名字在 `name_scan.py`） |
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
 | `local_helper/video.py` | 从 MP4 段里取一帧、把几帧换成黑帧（调 ffmpeg） |
@@ -71,7 +71,7 @@ python -m pytest -q
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法；`rules/english.txt` 是认单位名用的英文常用词表（`scripts/english_words.py` 从本机向量模型的分词表生成） |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司、城市名单和称呼（不换成代号），公共站点名单 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
-| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`（你取消过的不再建：找出来以后另问一次是不是同一件事）、心跳 `heartbeat.py`、时间换算 `when.py`（含截止：带“前”字或模型说是截止，默认提前 1 小时；重复的截止）、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；记住的事（`memory.py`：关于你 `chat.fact`、你的习惯 `chat.habit`，写成 `docs/关于我.md`、`docs/我的习惯.md`，读回你的改动；`remember.py`：从你在对话里说的话里记）；学你改的（`corrections.py` 更正记录、`correct.py` 认你在对话里改它定的、`learn.py` 问“以后都这样吗”和每周的数、`rules.py` 程序认得的几样规矩）；判断一个名字是不是你的隐私、记进词典、拿不准的在对话里问一句（`names.py`）；私事发不发云端问你一句、记成规矩、点了“这次发”就让云端重答（`consent.py`）；读办的事进了总账的记录（`errands.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`（你取消过的不再建：找出来以后另问一次是不是同一件事）、心跳 `heartbeat.py`、时间换算 `when.py`（含截止：带“前”字或模型说是截止，默认提前 1 小时；重复的截止）、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；记住的事（`memory.py`：关于你 `chat.fact`、你的习惯 `chat.habit`，写成 `docs/关于我.md`、`docs/我的习惯.md`，读回你的改动；`remember.py`：从你在对话里说的话里记）；学你改的（`corrections.py` 更正记录、`correct.py` 认你在对话里改它定的、`learn.py` 问“以后都这样吗”和每周的数、`rules.py` 程序认得的几样规矩）；判断一个名字是不是你的隐私（模型空着就判）、记进词典、拿不准的在对话里问一句（`names.py`）；私事发不发云端问你一句、记成规矩、点了“这次发”就让云端重答（`consent.py`）；读办的事进了总账的记录（`errands.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
 | `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/asr_eval.py` | 用编的音频量语音转文字的速度、内存、错率；换模型、改切段的参数就跑一遍 |
 | `scripts/summary_eval.py` | 在真 Qwen 上量总结的提示词（例子是编的）；改了总结的提示词就跑一遍 |
@@ -82,6 +82,8 @@ python -m pytest -q
 | `scripts/private_eval.py` | 在真 Qwen 上量一个名字是不是隐私判得准不准（名字和原文是编的）；改了 `names.py` 的提示词就跑一遍 |
 | `scripts/sensitive_eval.py` | 在真 Qwen 上量认私事的提示词（68 题，话是编的、换过代号）；改了 `sensitive.py` 的提示词就跑一遍 |
 | `scripts/org_eval.py` | 编的单位名语料，量只用规则时认单位名准不准（不用模型）；改了认单位名的代码就跑一遍 |
+| `scripts/name_scan_eval.py` | 在真 Qwen 上量后台扫名字：一次给多少字、列得全不全（记录是编的）；改了扫名字的做法就跑一遍 |
+| `scripts/name_scan_stats.py` | 在真数据上数后台扫名字要扫多少：只读，只打数字 |
 | `scripts/pseudonym_stats.py` | 在真数据上数换代号的每条规则换了几处、几种写法，看有没有乱换：读词典和屏幕文字，只打数字，不用模型 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |

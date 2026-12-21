@@ -256,7 +256,8 @@ def test_erase_a_time_range(env):
     assert [h["seq"] for h in env.r.get("/v1/search", q="见面", mode="keyword")["results"]] == [seqs_by_ext(env, "screen.message")["m2"]]
     assert len(env.r.get("/v1/search", q="苹果派", mode="keyword")["results"]) == 4
     for table, col in (("search_docs", "body"), ("chunks", "text"), ("screen_segments", "text"),
-                       ("screen_descriptions", "what"), ("screen_summaries", "summary"), ("projection_errors", "error")):
+                       ("screen_descriptions", "what"), ("screen_summaries", "summary"), ("projection_errors", "error"),
+                       ("name_lines", "line")):
         assert env.scalar(f"SELECT count(*) FROM {table} WHERE {col} LIKE %s OR {col} LIKE %s",
                           *[f"%{w}%" for w in SECRET]) == 0, table
     assert env.scalar("SELECT count(*) FROM embed_cache WHERE text_sha256 = ANY(%s)", secret_chunks) == 0

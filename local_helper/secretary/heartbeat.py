@@ -9,7 +9,7 @@
      → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份这次不看，发一条 job_failed。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；星期一说上周的数。
-  e. 判断新见到的名字是不是你的隐私，记进词典（names.py）：一次一小批，不说话（拿不准的等你问到它时在对话里问）。
+判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
 到下一个允许的时段（第二天）再处理。每周的数不占条数。
 决定记录（decisions.py）：清单的一条说了，和消息一起写一条（told，用到的资料）；没什么要说的不写（每次心跳都有），
@@ -35,7 +35,7 @@ from .. import erase
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
-               memory, names, rules, when)
+               memory, rules, when)
 from .when import day_time
 
 log = logging.getLogger("local_helper.secretary")
@@ -356,8 +356,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
            "followups": {"due": 0, "sent": 0, "done": 0, "skipped": 0, "errors": 0},
            "health": {"told": [], "known_today": [], "watching": []},
            "checklist": {"items": 0, "checked": 0, "told": 0, "error": None},
-           "learn": {"asked": 0, "sent": 0, "weekly": False},
-           "names": {"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0}, "left": None, "took_ms": None}
+           "learn": {"asked": 0, "sent": 0, "weekly": False}, "left": None, "took_ms": None}
 
     def followup() -> None:
         f = out["followups"]
@@ -401,8 +400,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     for name, label, part, needs_model in (("followup", "处理到点的跟进", followup, True),
                                            ("health", "检查系统", health, False),
                                            ("checklist", "看检查清单", check_list, True),
-                                           ("learn", "学你改过的", learning, False),
-                                           ("names", "判断哪些名字是隐私", lambda: names.consider(app, out["names"]), True)):
+                                           ("learn", "学你改过的", learning, False)):
         if needs_model and app.ctx.vision is None:
             continue
         try:
@@ -413,8 +411,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     app.write([ledger.record(AUDIT_BEAT, beat_id or f"timer-{ledger.now_ms()}", out, int(now.timestamp() * 1000))])
     f = out["followups"]
     log.info("心跳（%s）：跟进到点 %d 条、发了 %d 条、悄悄完成 %d 条；系统问题新说了 %d 个；清单看了 %d 条、说了 %d 条；"
-             "判断了 %d 个名字；今天还能说 %d 条；用了 %.1f 秒", "手工" if force else "定时", f["due"], f["sent"], f["done"],
-             len(out["health"]["told"]), out["checklist"]["checked"], out["checklist"]["told"], out["names"]["judged"],
-             out["left"],
+             "今天还能说 %d 条；用了 %.1f 秒", "手工" if force else "定时", f["due"], f["sent"], f["done"],
+             len(out["health"]["told"]), out["checklist"]["checked"], out["checklist"]["told"], out["left"],
              time.monotonic() - t0)
     return out

@@ -5,13 +5,14 @@
 每次 step() 最多做一件事（保持加载、唤醒模型，或者发一个请求），返回过几秒再来：
   0. 保持加载：一开始和以后每隔 50 分钟发一个极小的请求（vision.ping）。代理空闲 60 分钟就卸载模型，
      秘书网关要它随时能答（冷启动 65 秒）。
-  1. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）。
-     没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
+  1. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）；再没有，扫名字
+     （name_scan.todo，一次一段）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
   2. 模型（这台模型优先给 local-helper 用，用户 2026-12-08 定的）：
      · 只看 /proxy/status（/metrics、/slots 会把空闲计时清零，模型就永远不卸载了，不调）。
      · 休眠，或加载着别的档：唤醒原版（/proxy/wake?tier=原版，加载着别的档时换过去）。
      · 正在换档：等下一轮再看。
      · 加载着原版：直接发请求，别人有请求在跑也照发（只有一个槽，请求自己排队）。请求里始终写明原版。
+       扫名字例外：/proxy/status 说有请求在跑（in_flight）就不发，5 秒后再看，不挤掉问答和判断名字。
   3. 做完不卸载，代理空闲 1 小时自己卸载。做到一半被别人切走：下一轮再切回原版接着做。
   回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：当场再问，一共最多问 3 次；3 次都不行才记下错、往下走。
   记下错的，`local-helper retry 名字` 重做一遍（retry）。
@@ -29,11 +30,12 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from ..vision import BadAnswer
-from . import Ctx, Projector, describe, load_state, save_state, screen, summary, touch
+from . import Ctx, Projector, describe, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
 
 POLL = 30.0   # 没活可干时，隔多久再看一次
+BUSY = 5.0    # 只剩扫名字、模型正忙着：隔多久再看
 KEEP_ALIVE = timedelta(minutes=50)   # 隔多久发一个保持加载的极小请求（代理空闲 60 分钟卸载）
 TRIES = 3     # 回答不能用时，一共最多问几次
 
@@ -70,6 +72,7 @@ class Worker:
         # 写好一条总结：检索、向量收进去；投影器 screen_summaries 也看一遍那 10 分钟
         # （重做成一个没写成的小时，那一天已经有的总结资料就变了，要删掉重做）
         self.after_summary = [n for n in (*summary.INDEXERS, summary.ScreenSummariesProjector.name) if n in enabled]
+        self.scan = name_scan.NameScanProjector.name in enabled
         self.note: str | None = None
         self.pinged: datetime | None = None   # 上一次发保持加载的请求
 
@@ -92,7 +95,8 @@ class Worker:
         with self.pool.connection() as conn:
             segs = describe.todo(conn, now)
             hours, days = ([], []) if segs else summary.due(conn, now)
-        if not (segs or hours or days):
+            lines = name_scan.todo(conn) if self.scan and not (segs or hours or days) else []
+        if not (segs or hours or days or lines):
             self._note("没有要做的")
             return POLL
         st = self.vision.status()
@@ -103,7 +107,8 @@ class Worker:
         if not (st["loaded"] and st["loaded_tier"] == orig):
             was = st["loaded_tier"] or "休眠"
             self._note(f"唤醒 {orig}（原来：{was}）")
-            log.info("要做 %d 段描述、%d 个小时、%d 天：唤醒 %s（原来：%s）", len(segs), len(hours), len(days), orig, was)
+            log.info("要做 %d 段描述、%d 个小时、%d 天、扫 %d 行名字：唤醒 %s（原来：%s）", len(segs), len(hours), len(days),
+                     len(lines), orig, was)
             t0 = time.monotonic()
             self.vision.wake(orig)
             log.info("唤醒用了 %.1f 秒", time.monotonic() - t0)
@@ -111,10 +116,16 @@ class Worker:
         if segs:
             self._note(f"描述 {_local(segs[0]['t_start']):%H:%M:%S} {segs[0]['app']}")
             self._describe(segs[0])
-        else:
+        elif hours or days:
             period = (hours or days)[0]
             self._note(f"总结 {period.label}")
             self._summarize(period)
+        elif st.get("in_flight"):           # 扫名字只在模型空着时做：别人的请求（问答、判断名字）先跑
+            self._note("扫名字：等模型空下来")
+            return BUSY
+        else:
+            self._note(f"扫名字：{len(lines)} 行")
+            self._scan(lines)
         return 0
 
     # ───────────── 描述一段 ─────────────
@@ -188,6 +199,26 @@ class Worker:
                 conn.execute("NOTIFY local_helper_records")
             summary.write_diary(conn, self.ctx.diary, row["day"])
         return row["error"] is None
+
+    # ───────────── 扫一段字里的名字 ─────────────
+
+    def _scan(self, lines: list[dict]) -> None:
+        """一次请求：这几行里的名字（name_scan.py），记下来；回答 3 次都不能用，记下原因。日志里不写字和名字。"""
+        def once() -> tuple[list[list[dict]], dict | None, float]:
+            ans, usage, took = self.vision.ask([{"type": "text", "text": name_scan.prompt(lines)}], name_scan.MAX_TOKENS)
+            return name_scan.found(lines, ans), usage, took
+
+        try:
+            names, usage, took = _tries(once, f"扫名字 {len(lines)} 行")
+        except BadAnswer as e:
+            log.warning("扫名字 %d 行失败：%s", len(lines), type(e).__name__)
+            with self.pool.connection() as conn:
+                name_scan.store(conn, lines, None, self.vision.model, str(e)[:2000])
+            return
+        with self.pool.connection() as conn:
+            name_scan.store(conn, lines, names, self.vision.model)
+        log.info("扫名字 %d 行（%d 字，提示 %s token）：%.1f 秒", len(lines), sum(len(x["line"]) for x in lines),
+                 (usage or {}).get("prompt_tokens"), took)
 
     # ───────────── 重做记下错的（local-helper retry） ─────────────
 

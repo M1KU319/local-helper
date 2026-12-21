@@ -61,10 +61,11 @@ class FakeLocal:
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
-    down：/proxy/status 和聊天都回 503（连不上）。"""
+    down：/proxy/status 和聊天都回 503（连不上）；in_flight：/proxy/status 说别人有几个请求在跑。"""
 
     def __init__(self):
         self.remind, self.remember, self.correct, self.down, self.prompts = False, False, False, False, []
+        self.in_flight = 0                  # /proxy/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
@@ -81,7 +82,8 @@ class FakeLocal:
         if self.down:
             return httpx.Response(503, text="down")
         if request.url.path == "/proxy/status":
-            return httpx.Response(200, json={"loaded": True})
+            return httpx.Response(200, json={"loaded": True, "loaded_tier": "ud-iq3_xxs", "switching_to": None, "in_flight": self.in_flight,
+                                             "available_tiers": [{"tier": "ud-iq3_xxs", "model_id": VISION_MODEL}]})
         text = json.loads(request.content)["messages"][0]["content"][-1]["text"]
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:
@@ -143,7 +145,7 @@ class FakeApns:
 # ───────────── 入口 ─────────────
 
 class Lh:
-    """入口。now：主动这部分的钟（测试里可以拨），默认真的现在；心跳不自己跑（测试调 beat()）；常驻任务都当在跑
+    """入口。now：主动这部分的钟（测试里可以拨），默认真的现在；心跳、判断名字不自己跑（测试调 beat()、judge()）；常驻任务都当在跑
     （down 里的除外）；后台循环坏了不退出进程，只记下（died）。"""
 
     def __init__(self, env, tmp_path: Path, *, clock=time.time, keys_dir: Path | None = None,
@@ -171,7 +173,7 @@ class Lh:
                             apns=Apns(TEAM, TOPIC, {"sandbox": (KEY_ID, str(tmp_path / "AuthKey_TEST.p8"))},
                                       transport=httpx.MockTransport(self.apns.handle)),
                             clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
-                            beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1))
+                            beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
         self.now: datetime | None = None
         self.down: set[str] = set()
         self.died: list[int] = []
@@ -215,6 +217,11 @@ class Lh:
         if now is not None:
             self.now = now
         asyncio.run_coroutine_threadsafe(self.app.heartbeat(), self.app.loop).result(30)
+
+    def judge(self) -> dict:
+        """判断名字的循环跑一次（names.step），返回判了什么。"""
+        from local_helper.secretary import names
+        return names.step(self.app)[0]
 
     def wait(self, cond, timeout: float = 10.0):
         deadline = time.monotonic() + timeout

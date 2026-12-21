@@ -1,4 +1,4 @@
-"""哪些名字是你的隐私（secretary/names.py，docs/秘书后台.md「哪些名字是隐私」）：心跳里判断新名字、写进词典，拿不准的在对话里问一句，
+"""哪些名字是你的隐私（secretary/names.py，docs/秘书后台.md「哪些名字是隐私」）：模型空着就判断新名字、写进词典，拿不准的在对话里问一句，
 你答了照着归类。真的 uvicorn + 真的数据库 + 参考客户端；本地模型、云端是假服务。话、名字、词典全是编的。"""
 
 from __future__ import annotations
@@ -59,10 +59,6 @@ def judged(env, name: str | None = None) -> list[dict]:
     return [d for d in got if name in (None, d["detail"]["name"])]
 
 
-def beat(env) -> dict:
-    return env.scalar("SELECT payload->'names' FROM records WHERE kind = 'audit.beat' ORDER BY seq DESC LIMIT 1")
-
-
 def chat(lh, c, conv: str, text: str, listed: list[tuple[str, str]] = (), pieces: list[str] = ("好的。",)) -> dict:
     """说一句（问题原样发出去；本地模型列出 listed：（名字，类别）），答完。"""
     lh.local.prepare = {"materials": [], "question": text, "entities": [{"text": t, "type": k} for t, k in listed]}
@@ -76,7 +72,7 @@ def unsure(lh, env, name: str, kind: str = "机构") -> None:
     """让一个名字判成拿不准，记在「待确认」。"""
     seen(env, name, f"周五约了{name}")
     lh.local.answers[JUDGE] = answers({name: {"what": "像是一家单位", "kind": kind, "verdict": "拿不准"}})
-    lh.beat(DAY)
+    lh.judge()
     assert name in words(lh).counted
 
 
@@ -122,8 +118,8 @@ def test_public_needs_two_looks():
         names.judge(FakeVision(public, {"what": "x", "open": "是", "tied": False}), "Raycast", 2, [], said)
 
 
-def test_beat_judges_new_names_into_the_dictionary(lh, env):
-    """心跳里：隐私的写进对应的节，公开的写进「不换」，普通词只记下、不写，拿不准的写进「待确认」；每个写一条决定记录，
+def test_judges_new_names_into_the_dictionary(lh, env):
+    """隐私的写进对应的节，公开的写进「不换」，普通词只记下、不写，拿不准的写进「待确认」；每个写一条决定记录，
     说明理由、在哪看到的；判断过的不再判断。"""
     c = lh.client()
     seen(env, "蓝湖诊所", "周五下午去蓝湖诊所复查", "蓝湖诊所的预约改到三点", "蓝湖诊所来过电话", "蓝湖诊所的单子")
@@ -136,11 +132,10 @@ def test_beat_judges_new_names_into_the_dictionary(lh, env):
         "需求评审": {"what": "一种会", "kind": "普通词", "verdict": "公开"},
         "白鹭": {"what": "看不出是人还是项目", "kind": "项目", "verdict": "拿不准"}})
     lh.local.answers[LOOK] = {"what": "大家都用的", "open": True, "tied": False}
-    lh.beat(DAY)
+    assert lh.judge() == {"judged": 4, "private": 1, "public": 2, "unsure": 1, "said": 0, "left": 0, "busy": False}
     d = words(lh)
     assert d.entries == [("人物", ["张三"]), ("机构", ["蓝湖诊所"])] and d.keep == ["Raycast"]
     assert d.pending == d.counted == ["白鹭"] and "- 白鹭（2 次）" in Path(lh.settings.dictionary).read_text()
-    assert beat(env) == {"judged": 4, "private": 1, "public": 2, "unsure": 1, "said": 0, "left": 0}
     p = next(p for p in lh.local.asked(JUDGE) if "「蓝湖诊所」" in p.split("\n", 1)[0])
     assert p.count("〔笔记，") == 3 and "〔笔记，12 月 11 日〕蓝湖诊所的单子" in p          # 最多三句，新的在前，各在一天
     (a,) = judged(env, "蓝湖诊所")
@@ -154,8 +149,7 @@ def test_beat_judges_new_names_into_the_dictionary(lh, env):
     listed = c.decisions(mine=True)
     assert [x["point"] for x in listed["decisions"]] == ["names"] and {x["point"] for x in c.decisions(point="name")["decisions"]} == {"name"} and listed["week"]["mine_total"] == 0     # 不数进每周的数
     n = len(lh.local.asked(JUDGE))
-    lh.beat(DAY + timedelta(minutes=30))
-    assert len(lh.local.asked(JUDGE)) == n and beat(env)["judged"] == 0 and len(judged(env)) == 4
+    assert lh.judge()["judged"] == 0 and len(lh.local.asked(JUDGE)) == n and len(judged(env)) == 4
     assert proactive(env, "name") == []
 
 
@@ -166,36 +160,41 @@ def test_user_rows_always_win(lh, env):
     seen(env, "青石科技", "青石科技的周会")
     lh.local.answers[JUDGE] = answers({"青石科技": {"what": "他上班的公司", "kind": "公司", "verdict": "隐私"},
                                        "灰雁": {"what": "他公司的项目", "kind": "项目", "verdict": "隐私"}})
-    lh.beat(DAY)
+    lh.judge()
     assert words(lh).entries[-1] == ("公司", ["青石科技"]) and words(lh).counted == ["白鹭"]
     path.write_text("# 词典\n\n## 人物\n\n- 张三\n- 白鹭 | 小白\n\n## 待确认\n\n- 蓝鲸计划\n- 灰雁（7 次）\n")   # 挪了白鹭、删了青石科技
     seen(env, "蓝鲸计划", "蓝鲸计划延期了", day=12)
-    lh.beat(DAY + timedelta(minutes=30))
+    lh.judge()
     d = words(lh)
     assert d.entries == [("人物", ["张三"]), ("人物", ["白鹭", "小白"]), ("项目", ["灰雁"])] and d.pending == ["蓝鲸计划"]
     assert sorted(x["detail"]["name"] for x in judged(env)) == sorted(["白鹭", "青石科技", "灰雁"])
     assert all("「蓝鲸计划」" not in p.split("\n", 1)[0] for p in lh.local.asked(JUDGE))
 
 
-def test_a_small_batch_per_beat_and_errors(lh, env, monkeypatch):
-    """一次心跳最多判断 PER_BEAT 个，剩下的下次；回答不合格式：告诉他，别的接着判断，那个下次再来；连不上：停下，不说话。"""
-    monkeypatch.setattr(names, "PER_BEAT", 2)
+def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monkeypatch):
+    """模型空着才判（别人的请求在跑：一个也不问，等它空下来）；一次最多 PER_PASS 个，剩下的接着判；回答不合格式：告诉他，别的接着判断，
+    那个下次再来；连不上：停下，不说话。"""
+    monkeypatch.setattr(names, "PER_PASS", 2)
     for i, n in enumerate(["甲木科技", "乙火科技", "丙土科技"]):
         seen(env, n, f"{n}的合同", n=5 - i)
     lh.local.answers[JUDGE] = answers({"甲木科技": {"what": "x"}, "乙火科技": {"what": "客户", "kind": "公司", "verdict": "隐私"}})
-    lh.beat(DAY)
-    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"]] and beat(env)["left"] == 2
+    lh.local.in_flight = 1
+    assert names.step(lh.app) == ({"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "busy": True}, names.BUSY)
+    assert lh.local.asked(JUDGE) == []
+    lh.local.in_flight = 0
+    out, wait = names.step(lh.app)
+    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"]] and (out["judged"], out["left"], wait) == (1, 2, 0)
     def failed():
         return [m["text"] for m in proactive(env, "job_failed") if m["problem"] == "job:names"]
     (m,) = failed()
     assert m.startswith("判断哪些名字是隐私出错了：本地模型的回答格式不对")
     lh.local.down = True
-    lh.beat(DAY + timedelta(minutes=30))
-    assert beat(env)["judged"] == 0 and len(failed()) == 1
+    assert lh.judge()["judged"] == 0 and len(failed()) == 1
     lh.local.down = False
     lh.local.answers[JUDGE] = {"what": "客户", "kind": "公司", "verdict": "隐私"}
-    lh.beat(DAY + timedelta(minutes=60))
+    out, wait = names.step(lh.app)
     assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"], ["甲木科技"], ["丙土科技"]]
+    assert (out["left"], wait) == (0, names.IDLE)
 
 
 def test_names_he_told_are_private_without_asking_the_model(lh, env):
@@ -205,21 +204,21 @@ def test_names_he_told_are_private_without_asking_the_model(lh, env):
     seen(env, "白鹭", "白鹭明天上线吗")
     lh.local.answers[JUDGE] = answers({"Raycast": {"what": "启动器", "kind": "软件", "verdict": "公开"}})
     lh.local.answers[LOOK] = {"what": "启动器", "open": True, "tied": False}
-    lh.beat(DAY)
+    lh.judge()
     assert words(lh).keep == ["Raycast"] and words(lh).pending == ["白鹭"]
     n = len(lh.local.asked(JUDGE))
     tell(lh, c, "我下个月去 Raycast 上班，同事白鹭带我，我同学叫周航", [
         fact("下个月去 Raycast 上班", "工作和学习", ("Raycast", "公司")), fact("同事叫白鹭", "工作和学习", ("白鹭", "人物")),
         fact("同学叫周航", "家人和朋友", ("周航", "人物"))])
     seen(env, "周航", "周航说他晚点到", day=12)
-    lh.beat(DAY + timedelta(minutes=30))
+    out = lh.judge()
     d = words(lh)
     assert d.keep == [] and d.pending == [] and len(lh.local.asked(JUDGE)) == n
     assert {(s, v[0]) for s, v in d.entries} == {("人物", "张三"), ("公司", "Raycast"), ("人物", "白鹭"), ("人物", "周航")}
     x = judged(env, "Raycast")[-1]
     assert (x["basis"], x["by"], x["memory_id"]) == ("about_me", "code", "f1")
     assert x["why"] == "关于你记着的「下个月去 Raycast 上班」里有它；以前判成了公开，改过来了"
-    assert beat(env)["private"] == 3
+    assert out["private"] == 3
 
 
 # ───────────── 顺口问 ─────────────
@@ -267,7 +266,7 @@ def test_asks_once_in_the_same_conversation(lh, env):
 
 
 def test_answers_no_and_edit(lh, env):
-    """“不是”：写进「不换」，以后照原样发。“改一下再记”：先还当隐私，下次心跳照他那句话归类。"""
+    """“不是”：写进「不换」，以后照原样发。“改一下再记”：先还当隐私，判断的循环下一次照他那句话归类。"""
     c = lh.client()
     for n in ("白鹭", "灰雁", "青梧"):
         unsure(lh, env, n, "项目")
@@ -286,13 +285,13 @@ def test_answers_no_and_edit(lh, env):
     c.learn(by["青梧"], answer="edit", line="青梧是一个开源的编辑器，谁都能用")
     assert words(lh).pending == ["灰雁", "青梧"]
     lh.local.answers[NAME_SAID] = lambda p: ({"kind": "项目", "verdict": "隐私"} if "我们组内部" in p else {"kind": "软件", "verdict": "公开"})
-    lh.beat(DAY + timedelta(minutes=30))
+    out = lh.judge()
     d = words(lh)
     assert ("项目", ["灰雁"]) in d.entries and d.keep == ["白鹭", "青梧"] and d.pending == []
     x = judged(env, "灰雁")[-1]
     assert (x["basis"], x["by"], x["why"], x["prompt"]) == ("said", "model", "你说「灰雁是我们组内部的项目」", names.SAID_VERSION)
-    assert beat(env)["said"] == 2
-    lh.beat(DAY + timedelta(minutes=60))
+    assert out["said"] == 2
+    lh.judge()
     assert len(lh.local.asked(NAME_SAID)) == 2                                          # 只归一次类
     # 他已经亲手挪过的：答了也不动
     unsure(lh, env, "松针", "项目")
@@ -360,7 +359,7 @@ def test_evidence_erased_while_judging(lh, env):
                       by="测试", screenpipe=None)
         return {"what": "他复查去的诊所", "kind": "机构", "verdict": "隐私"}
     lh.local.answers[JUDGE] = gone
-    lh.beat(DAY)
+    lh.judge()
     assert judged(env) == [] and words(lh).entries == [("人物", ["张三"])]
 
 

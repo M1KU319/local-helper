@@ -284,9 +284,10 @@ def known_codes(conn: Connection) -> list[tuple[str, str]]:
 
 def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict]:
     """等着判断是不是隐私的名字（secretary/names.py）：[{name, count, days}]，见得多的在前。不调模型。
-    从三处来：屏幕片段描述里的 entities，见过 2 次以上的（只见过一次的多是看错的字）；每一轮问答里本地模型列的（挑资料时、发出前
-    再看一遍时）和换代号时程序自己认出来的单位名（guessed），1 次就算；词典「待确认」里程序以前写的（（N 次））。
-    词典里已经有的、他亲手写进「待确认」的、人人都知道的、号码一类的（plain_name）不要。count：在几段屏幕描述、几轮问答里见过；days：哪几天（zone 的日期）。"""
+    从四处来：屏幕片段描述里的 entities，见过 2 次以上的（只见过一次的多是看错的字）；后台扫过的每条记录里列出的名字（projections/name_scan.py）、
+    每一轮问答里本地模型列的（挑资料时、发出前再看一遍时）和换代号时程序自己认出来的单位名（guessed），1 次就算；词典「待确认」里程序以前写的（（N 次））。
+    词典里已经有的、他亲手写进「待确认」的、人人都知道的、号码一类的（plain_name）不要。count：在几段屏幕描述、几条记录、几轮问答里见过；
+    days：哪几天（zone 的日期）。"""
     counted = {key(v): v for v in dictionary.counted}
     known = {key(v) for v in [*(x for _, vs in dictionary.entries for x in vs), *dictionary.keep, *dictionary.pending]} - set(counted)
     spell: dict[str, Counter] = defaultdict(Counter)
@@ -301,6 +302,11 @@ def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict
     for r in conn.execute("SELECT e, (t_start AT TIME ZONE %s)::date AS day, count(*) AS n FROM screen_descriptions,"
                           " unnest(entities) e GROUP BY 1, 2", (zone,)):
         saw(r["e"], r["day"], r["n"])
+    for r in conn.execute("SELECT x->>'text' AS v, (t.t_event AT TIME ZONE %s)::date AS day, count(DISTINCT t.id) AS n"
+                          " FROM name_lines l CROSS JOIN jsonb_array_elements(l.names) x JOIN name_texts t ON t.lines @> ARRAY[l.hash]"
+                          " WHERE jsonb_array_length(l.names) > 0 AND NOT x->>'type' = ANY(%s) GROUP BY 1, 2", (zone, list(NUMBERS))):
+        saw(r["v"], r["day"], r["n"])
+        listed.add(key(re.sub(r"[|｜]", "/", r["v"]).strip()))
     for r in conn.execute("SELECT DISTINCT ON (r.ext_id) (r.t_event AT TIME ZONE %s)::date AS day, r.payload->'entities' AS e,"
                           " r.payload->'scan'->'listed' AS s, r.payload->'guessed' AS g FROM records r WHERE r.source_id = %s AND r.kind = %s"
                           " AND r.device_id = %s AND r.erased_by IS NULL ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC",

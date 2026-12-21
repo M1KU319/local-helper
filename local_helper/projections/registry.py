@@ -4,6 +4,7 @@
 看图描述、总结排在全文、向量前面，过期的描述、总结先删掉，全文、向量就不会再收它；
 总结排在描述后面，它的资料里有描述。
 口述备忘的文字（voice_transcripts）也排在全文、向量前面：删掉的备忘，它那一行先删。
+扫名字（name_scan）排在口述备忘的文字后面：转写好一条、它那一行先删再写。
 erase_rules 不投影任何东西，只带一个后台活：每天照删除规则只删图（erase.py）。
 """
 
@@ -15,6 +16,7 @@ from .chat import ChatProjector
 from .describe import ScreenDescriptionsProjector
 from .events import CalendarEventsProjector, JsonLdEventsProjector
 from .gateway_codes import GatewayCodesProjector
+from .name_scan import NameScanProjector
 from .screen import ScreenSegmentsProjector
 from .screen_video import ScreenVideoProjector
 from .search import SearchProjector
@@ -31,6 +33,7 @@ REGISTRY: list[Projector] = [
     ScreenSummariesProjector(),
     VoiceTranscriptsProjector(),
     SearchProjector(),
+    NameScanProjector(),
     JsonLdEventsProjector(),
     CalendarEventsProjector(),
     GatewayCodesProjector(),

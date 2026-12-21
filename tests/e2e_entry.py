@@ -80,9 +80,9 @@
   下面出“改了”，同步里有 type 是 correction 的条目，secretary-cli unfix 编号 改回去）；「后天提醒我交水费」→
   「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“你把“交水费”从 09:00 改到 10:00，
   说“9 点在开会”。以后都这样吗：没说几点的提醒都定在早上 10 点”→ secretary-cli learn 编号 yes|no|edit 一句 → 之后「明天提醒我…」定在 10:00（按你的习惯）。
-  哪些名字是隐私（docs/秘书后台.md「哪些名字是隐私」）：说一句“蓝湖诊所几点开门，白鹭呢，Raycast 呢”→ beat：白鹭当隐私、
+  哪些名字是隐私（docs/秘书后台.md「哪些名字是隐私」）：说一句“蓝湖诊所几点开门，白鹭呢，Raycast 呢”→ 一分钟内（入口模型空着就判）：白鹭当隐私、
   Raycast 公开、蓝湖诊所拿不准（看临时目录里的词典，“它替你定的”里各一条）→ 再说一句带“蓝湖诊所”的：答完在同一个对话里
-  问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ beat 归类。
+  问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ 一分钟内归类。
   「不是这个意思」撤销这个对话里最新记下的一条。只说哪天（「明天」「后天」）的入口补 9 点。
   他本人的私事发不发云端（docs/秘书后台.md「他本人的私事」）：问一句带“血压”“降压药”“体检”的（认成你的健康），带“工资”“存款”的
   （钱），带“签证”的（身份和居留），如“我的降压药该什么时候吃”→ 这一轮不发云端，假模型在本机答一句；答完在同一个对话里来一张
@@ -244,7 +244,8 @@ def corrections(text: str, targets: list[str]) -> list[dict]:
 class Local(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/proxy/status":
-            self.reply({"loaded": True, "available_tiers": [{"tier": "original", "model_id": "fake-local"}]})
+            self.reply({"loaded": True, "loaded_tier": "original", "switching_to": None, "in_flight": 0,
+                        "available_tiers": [{"tier": "original", "model_id": "fake-local"}]})
         else:
             self.send_error(404)
 
