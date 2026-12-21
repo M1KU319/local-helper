@@ -62,7 +62,7 @@ struct FakeClientTests {
         #expect(done.message.id == "c-new/1" && done.turn.status == .done)
 
         // 发给云端的只有代号，没有真名。
-        let outgoing = done.outgoing.messages.map(\.content).joined()
+        let outgoing = try #require(done.outgoing).messages.map(\.content).joined()
         #expect(outgoing.contains("<人物1>") && !outgoing.contains("林晓雨"))
 
         // 同一个编号重发：从头回放；内容不同：冲突。

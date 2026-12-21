@@ -1059,6 +1059,22 @@ def _untitled(v: str) -> str | None:
     return None
 
 
+# 名字后面连着的家里人、身份的称呼（「子轩爸爸」「小萌外婆」「Tom的舅舅」）
+_KIN_AFTER = re.compile(r"(?P<v>.+?)的?[ ]?(?:" + "|".join(sorted(
+    {t for t in (*TITLES, *KIN) if len(t) > 1 and not t.isascii()} - {"我妈", "我爸", "老妈", "老爸"}, key=len, reverse=True)) + ")")
+
+
+def _named_by(v: str) -> str | None:
+    """列的人连着称呼：名字那一截（_untitled，再认名字后面的家里人、身份）；去掉只剩一个姓的（「Mr Y Jiang」也是）、
+    没有称呼的：None。"""
+    if bare := _untitled(v):
+        return None if re.fullmatch(r"(?:[A-Z]\.?[ ])+[^ ]+", bare) else bare
+    if m := _KIN_AFTER.fullmatch(v):
+        rest = m["v"].strip()
+        return None if len(key(rest)) < 2 or rest in _COMPOUND else rest
+    return None
+
+
 # ── 认得的人只写了一部分：只写名、姓加称呼（_parts、_calls）──
 
 _ROLE_ZH = "|".join(sorted({t for t in (*TITLES, *KIN) if len(t) > 1 and not t.isascii()}
@@ -1405,7 +1421,7 @@ class Pseudonymizer:
         targets += [(*rows[key(name)], h, True) for h, name in heard if key(name) in rows]
         targets += [(c["category"], c["value"], (c["value"],), c["value"], c["category"] in PERSONS)
                     for c in book.codes if c["category"] not in STRUCTURAL and not self._dated(c["category"], c["value"])]
-        targets += [(cat, v, (v,), v, cat in PERSONS) for cat, v in self._split(entities) if not self._not_number(cat, v)]
+        targets += [(cat, v, (v,), v, cat in PERSONS) for cat, v in self._bare(self._split(entities)) if not self._not_number(cat, v)]
         targets += [(OTHER, v, (v,), v, True) for v in dictionary.pending]
         targets += [(cat, name, also, s, False) for cat, name, also, v, _ in list(targets) if not self._public(v, cat)
                     for s in _aliases(cat, v)]                     # 公开的、不是名字的（「三年级重点班」）没有别的写法要换
@@ -1434,6 +1450,15 @@ class Pseudonymizer:
                 continue
             v = normalize(v).strip()
             out += [(c, v[a:b]) for c, a, b in _pieces(cat, v)]
+        return out
+
+    def _bare(self, items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """列的人名连着称呼（「子轩爸爸」「Lily妈妈」）：换名字那一截，称呼留在外面（「<人物3>爸爸」），别处只写名字的
+        （「子轩去！」）用同一个代号。名字那一截是人人都知道的词（「房东阿姨」的「房东」）：照原样整个换。"""
+        out = []
+        for cat, v in items:
+            bare = _named_by(normalize(v).strip()) if cat in PERSONS else None
+            out.append((cat, bare if bare and not self._public(bare, cat) else v))
         return out
 
     def _dated(self, cat: str, v: str) -> bool:
@@ -2037,7 +2062,7 @@ class Pseudonymizer:
                 [(c["category"], c["value"], (c["value"],), c["value"]) for c in self.book.codes if c["category"] not in STRUCTURAL]
         items = [(cat, normalize(v).strip()) for cat, v in items]
         forms: list[_Form] = []
-        for cat, v in self._split(items):
+        for cat, v in self._bare(self._split(items)):
             if len(key(v)) < (1 if cat in NUMBERS else 2) or CODE_RE.search(v) or self._public(v, cat) or self._not_number(cat, v):
                 continue
             k = key(v)

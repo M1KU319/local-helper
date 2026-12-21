@@ -123,14 +123,15 @@ def cloud_called(p: dict) -> bool:
 
 
 def turn_obj(r: dict, question_message_id: str) -> dict:
-    """gateway.turn 的一版 → 轮次摘要。"""
+    """gateway.turn 的一版 → 轮次摘要。answered_by：cloud / local（只在本机答的，model 是本地模型；以前的记录没有，是 null）。"""
     p = r["payload"]
     ended = p["status"] in ("done", "failed")
     return {"conversation_id": p["conversation"], "turn": p["turn"], "question_message_id": question_message_id,
             "answer_message_id": r["ext_id"] if p["status"] == "done" else None, "status": p["status"],
             "error": p.get("error"), "error_code": p.get("error_code"), "cloud_called": cloud_called(p),
             "started_ms": ms(r["t_event"]), "ended_ms": ms(r["t_captured"]) if ended else None,
-            "model": (p.get("models") or {}).get("cloud")}
+            "model": (p.get("models") or {}).get("local" if p.get("answered_by") == "local" else "cloud"),
+            "answered_by": p.get("answered_by")}
 
 
 def reminder_obj(r: dict) -> dict:
@@ -164,9 +165,11 @@ def correction_obj(r: dict) -> dict:
 
 
 def learn_obj(r: dict) -> dict:
-    """App 看到的一次“以后都这样吗”（同步里的 learn 条目、PATCH /v1/learn/{id} 的回答，接口 3.12）。"""
+    """App 看到的一次“以后都这样吗”（同步里的 learn 条目、PATCH /v1/learn/{id} 的回答，接口 3.12）。about：habit（以后都这样吗）、
+    name（一个名字是不是隐私）、cloud（发不发云端，status 是 asked、once、always、never）。"""
     p = r["payload"]
-    return {"id": r["ext_id"], "about": "name" if p.get("point") == "name" else "habit", "line": p["line"], "status": p["status"], "habit_id": p["habit_id"],
+    return {"id": r["ext_id"], "about": {"name": "name", "cloud": "cloud"}.get(p.get("point"), "habit"), "line": p["line"],
+            "status": p["status"], "habit_id": p["habit_id"],
             "message_id": p["message_id"], "created_ms": p["created_ms"], "changed_ms": ms(r["t_event"])}
 
 

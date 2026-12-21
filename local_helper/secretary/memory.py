@@ -121,9 +121,11 @@ def _num(mid: str) -> int:
 
 
 def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
-    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。"""
+    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。发不发云端的规矩（rules.cloud_rules）不发：
+    程序自己照办，云端用不上。"""
     ready = [e for e in active(conn) if e["values"] is not None]
-    return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT]
+    return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT
+                                                     and not (e.get("rule") or {}).get("kind", "").startswith(rules.CLOUD)]
 
 
 def values(entries: list[dict]) -> list[tuple[str, str]]:
@@ -239,7 +241,8 @@ def render(kind: str, entries: list[dict]) -> str:
 
 
 def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[dict]:
-    """读回一个文件（调用方在事务里）：返回要写的版本。按编号对上的：字改了写一版 edited（values 清空，等填），节变了、
+    """读回一个文件（调用方在事务里）：返回要写的版本。按编号对上的：字改了写一版 edited（values 清空，等填；发不发云端的规矩
+    照字当场认出来，rules.parse_cloud，不等模型：下一轮就照改后的办），节变了、
     以前不在用的（被换掉、撤销过）也写一版；在用、文件里没有的：removed（file）；没编号、编号没见过、同一个编号第二次出现
     的行：新建一条 written。编号见过、却没有一版还在的（彻底删了）：这一行不要。"""
     have = {e["id"]: e for e in heads(conn, (kind,))}
@@ -250,7 +253,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[
             used.add(mid)
             changes: dict = {}
             if body != e["line"]:
-                changes.update(line=body, values=None, rule=None, origin={"by": "edited"})
+                changes.update(line=body, values=None, rule=rules.parse_cloud(body) if kind == HABIT else None, origin={"by": "edited"})
                 if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, body, file, t)):
                     recs.append(c)
             if section != e["section"]:
@@ -268,8 +271,8 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[
             recs.append(version(e, {"status": "removed", "removed_by": "file"}, file, t))
             if c := corrections.of_memory(conn, e, corrections.REMOVE, "在文件里删掉了", file, t):
                 recs.append(c)
-    recs += [new(kind, ids(kind), body, section, None, {"by": "written"}, None, {"by": "file"}, t)
-             for section, body in fresh]
+    recs += [new(kind, ids(kind), body, section, None, {"by": "written"}, None, {"by": "file"}, t,
+                 rule=rules.parse_cloud(body) if kind == HABIT else None) for section, body in fresh]
     return recs
 
 
@@ -460,7 +463,7 @@ HABIT_PROP = {"type": ["string", "null"]}
 def for_model(entries: list[dict]) -> list[dict]:
     """进本地模型提示词的习惯：程序认出了 rule、自己照办的（rules.py）不放——程序照办时自己写依据，再给模型看只会带偏它
     （2026-12-20 带着「跟进的事都放在晚上问」，口述备忘里不该建的段多建了跟进，不相干的事也报照它办的）。
-    一条都不剩：当没有习惯，用不带习惯的提示词。发给云端的那一段不变，所有习惯都带。"""
+    一条都不剩：当没有习惯，用不带习惯的提示词。发给云端的那一段带上别的习惯，发不发云端的规矩不带（for_turn）。"""
     return [e for e in entries if not e.get("rule")]
 
 

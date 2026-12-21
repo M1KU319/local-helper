@@ -66,7 +66,10 @@ public struct Turn: Codable, Sendable, Hashable {
     public var cloudCalled: Bool?
     public var startedMs: Int
     public var endedMs: Int?
+    /// 答的那个模型：云端的，只在本机答的是本地模型。
     public var model: String?
+    /// 谁答的：`cloud` / `local`（有你本人的私事、还没定发不发，只在 Mac 上答的）。以前的轮次没有。
+    public var answeredBy: String?
 
     public var key: TurnKey { TurnKey(conversationID: conversationID, turn: turn) }
 
@@ -79,6 +82,7 @@ public struct Turn: Codable, Sendable, Hashable {
         case cloudCalled = "cloud_called"
         case startedMs = "started_ms"
         case endedMs = "ended_ms"
+        case answeredBy = "answered_by"
     }
 }
 
@@ -524,6 +528,10 @@ public struct TurnRecord: Codable, Sendable, Hashable {
     public var errorCode: String?
     /// 没发到云端的轮次为 false，这时 `outgoing` 是 nil。
     public var cloudCalled: Bool?
+    /// 谁答的：`cloud` / `local`。
+    public var answeredBy: String?
+    /// 先只在本机答、后来你点了发的：本机那一版回答。
+    public var localAnswer: String?
 
     enum CodingKeys: String, CodingKey {
         case status, question, answer, outgoing, codes, caught, usage, error
@@ -531,6 +539,8 @@ public struct TurnRecord: Codable, Sendable, Hashable {
         case tookMs = "took_ms"
         case errorCode = "error_code"
         case cloudCalled = "cloud_called"
+        case answeredBy = "answered_by"
+        case localAnswer = "local_answer"
     }
 }
 
@@ -837,6 +847,8 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case no
         /// 改了一下再记的（`line` 是改过的）。
         case edited
+        /// 问发不发云端的三个答法：这次发、这类以后都发、这类不发。
+        case once, always, never
     }
 
     /// 问的是什么。
@@ -845,6 +857,8 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case habit
         /// 一个名字是不是你的隐私：是、不是都记下。
         case name
+        /// 这一轮有你本人的私事（健康、钱……），发不发给云端：`line` 是问的几类（「健康、钱」）。
+        case cloud
     }
 
     public var id: String
@@ -877,22 +891,25 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case changedMs = "changed_ms"
     }
 
-    /// 答过以后那一句：“记下了（你的习惯）：…”“好，不记”；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”。
+    /// 答过以后那一句：“记下了（你的习惯）：…”“好，不记”；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
+    /// 问发不发云端的：“这次发了，云端重答”，或记下的习惯。
     public var answerText: String? {
         switch status {
         case .asked: nil
         case _ where about == .name: "记下了：\(line)"
-        case .yes, .edited: "记下了（你的习惯）：\(line)"
+        case .yes, .edited, .always, .never: "记下了（你的习惯）：\(line)"
         case .no: "好，不记"
+        case .once: "这次发了：云端重答，回答换成云端的"
         }
     }
 }
 
-/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。
+/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。问发不发云端的：once、always、never。
 public enum LearnAnswer: Encodable, Sendable, Hashable {
     case yes
     case no
     case edit(String)
+    case once, always, never
 
     enum CodingKeys: String, CodingKey { case answer, line }
 
@@ -904,6 +921,9 @@ public enum LearnAnswer: Encodable, Sendable, Hashable {
         case .edit(let line):
             try c.encode("edit", forKey: .answer)
             try c.encode(line, forKey: .line)
+        case .once: try c.encode("once", forKey: .answer)
+        case .always: try c.encode("always", forKey: .answer)
+        case .never: try c.encode("never", forKey: .answer)
         }
     }
 }

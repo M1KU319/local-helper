@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
 from local_helper import auth, erase, gateway, ingest
+from local_helper.secretary import HABIT, SERVER, ledger, memory, rules
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
@@ -47,14 +48,17 @@ DICTIONARY = """# 词典
 
 
 class FakeLocal:
-    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍），回答测试给的 JSON。
-    prepare、scan 也可以是一个函数：拿提示词，给回答（看它拿到了什么）。"""
+    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍 / 认私事 / 只在本机答），回答测试给的 JSON。
+    prepare、scan、sensitive 也可以是一个函数：拿提示词，给回答（看它拿到了什么）。认私事、本机答的提示词另记（不占 prompts 的位置）。"""
 
     def __init__(self):
         self.plan: dict = {"keywords": [], "from": None, "to": None}
         self.prepare: dict = {}
         self.scan: dict = {"names": []}
+        self.sensitive: dict = {"items": []}
+        self.local: dict = {"answer": "本机答的"}
         self.prompts: list[str] = []
+        self.others: list[str] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/chat/completions"
@@ -62,6 +66,12 @@ class FakeLocal:
         assert body["model"] == VISION_MODEL and body["chat_template_kwargs"] == {"enable_thinking": False}
         assert body["response_format"] == {"type": "json_object"}
         text = body["messages"][0]["content"][-1]["text"]
+        if "几类私事" in text or "这一轮只在他自己的电脑上答" in text:
+            self.others.append(text)
+            step = self.sensitive if "几类私事" in text else self.local
+            ans = step(text) if callable(step) else step
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
+                                             "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
         self.prompts.append(text)
         step = self.scan if "马上要发给云端的大模型" in text else self.prepare
         ans = ({"remind": False, "remember": False, "correct": False, **self.plan} if "定下怎么查" in text
@@ -204,14 +214,20 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "scan", "write",
-                                 "first_token", "cloud", "total"}
+    assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
+                                 "write", "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
+    # 认私事：本地模型看的是要发的全文（换过代号，不带系统提示）；什么都没认出，照常发
+    (seen,) = local.others
+    assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
+    assert t["sensitive"] == {"prompt": "sensitive-1", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
+    assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION}
     assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
                           "scan": {"prompt_tokens": 100, "completion_tokens": 20},
+                          "sensitive": {"prompt_tokens": 100, "completion_tokens": 20},
                           "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
     assert t["scan"] == {"listed": [], "dropped": [], "replaced": []}
 
@@ -539,12 +555,113 @@ def test_preview_sends_nothing(env, tmp_path):
     local, cloud = fakes(env, tmp_path)
     local.prepare = {"materials": ["张三说 13812345678。"], "question": "张三说了什么？", "entities": []}
     gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True)
-    messages = gw.preview(None, "张三说了什么？")
+    messages, sens = gw.preview(None, "张三说了什么？")
     assert [m["role"] for m in messages] == ["system", "user"]
     assert messages[-1]["content"] == "<人物1>说了什么?\n\n查到的资料:\n- <人物1>说 <电话1>。"
+    assert sens["action"] == "cloud" and gateway.sensitive_line(sens) == "没认出他本人的私事；这一轮：发给云端"
     assert cloud.bodies == [] and env.scalar("SELECT count(*) FROM records WHERE kind = %s", TURN) == 0
     with pytest.raises(Exception, match="LOCAL_HELPER_CLOUD_KEY"):
         Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x")
+
+
+# ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────
+
+def habit(env, mid: str, line: str) -> None:
+    """记一条习惯（values 填好了；rule 照这一行认，和 memory.fill 一样）。"""
+    rec = memory.new(HABIT, mid, line, None, [], {"by": "written"}, None, {"by": "file"}, ms("2026-12-01T09:00:00"),
+                     rule=rules.check(None, line))
+    with env.pool.connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+        ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
+
+
+def health(whose: str = "他本人", topic: str = "健康") -> dict:
+    return {"items": [{"what": "他的降压药", "topic": topic, "whose": whose}]}
+
+
+def test_his_health_is_answered_here_until_he_says(env, tmp_path):
+    """要发的全文里有他本人的健康：没有规矩时不发云端，本地模型照真名、原始的资料答；要发的留在 held，下一轮的历史里没有它。"""
+    env.w.upload([frame("2026-12-08T13:00:00", "微信", "张三", "张三：降压药在盈科资本楼下的药店买")])
+    env.project()
+    local, cloud = fakes(env, tmp_path)
+    headers = chat(env)
+    local.prepare = {"materials": ["张三说降压药在盈科资本楼下的药店买。"], "question": "我的降压药在哪买的？", "entities": []}
+    local.sensitive, local.local = health(), {"answer": "张三说在盈科资本楼下的药店买的。"}
+    events = ask(env, headers, "我的降压药在哪买的？")
+    assert [e["stage"] for e in events if e["type"] == "stage"] == ["search", "pseudonymize", "local"]
+    done = events[-1]
+    assert deltas(events) == ["张三说在盈科资本楼下的药店买的。"] and done["answer"] == "张三说在盈科资本楼下的药店买的。"
+    assert done["answered_by"] == "local" and done["outgoing"] is None and cloud.bodies == []
+    assert done["sensitive"]["found"] == ["health"] and done["sensitive"]["action"] == "local" and done["sensitive"]["ask"] == ["health"]
+    # 本机答的提示词：他的原话、查到的原文（真名），没有代号
+    seen, prompt = local.others
+    assert "几类私事" in seen and "<人物1>" in seen and "张三" not in seen
+    assert "这一轮只在他自己的电脑上答" in prompt and "我的降压药在哪买的？" in prompt and "张三：降压药在盈科资本楼下的药店买" in prompt
+    assert "<人物" not in prompt and "你自己建不了提醒" in prompt and "不许说“我会提醒你”" in prompt
+    (v,) = versions(env, f"{done['conversation']}/1")
+    assert (v["status"], v["cloud_called"], v["answered_by"], v["answer"]) == ("done", False, "local", done["answer"])
+    assert "outgoing" not in v and "<人物1>说降压药在<公司1>楼下的药店买" in v["held"]["messages"][-1]["content"]
+    assert "张三" not in json.dumps(v["held"], ensure_ascii=False) and v["prompts"]["local"] == gateway.LOCAL_VERSION
+    assert v["sensitive"]["items"] == [{"what": "他的降压药", "topic": "health", "whose": "他本人", "his": True}]
+    # 下一轮没有私事：发云端，历史里没有本机答的那一轮
+    local.sensitive = {"items": []}
+    local.prepare = {"materials": [], "question": "那家店几点关门？", "entities": []}
+    cloud.answers.append(["九点。"])
+    events = ask(env, headers, "那家店几点关门？", done["conversation"])
+    assert events[-1]["answered_by"] == "cloud" and [m["role"] for m in cloud.bodies[0]["messages"]] == ["system", "user"]
+
+
+@pytest.mark.parametrize("lines, said, action, ask_", [
+    (["健康的事可以发给云端（换代号）"], [health()], "cloud", []),
+    (["健康的事不发给云端，只在本机答"], [health()], "local", []),
+    (["健康的事可以发给云端（换代号）"], [health(), health(topic="钱")], "local", ["money"]),
+    (["健康的事不发给云端，只在本机答"], [health(), health(topic="钱")], "local", []),     # 有一类不发：不问别的
+    ([], [health("别人"), health("新闻")], "cloud", []),                                    # 别人的、新闻里的不算
+    ([], [health("说不清")], "local", ["health"]),                                          # 说不清是谁的：当他的
+    (["健康的事可以发给云端（换代号）", "健康的事别发云端"], [health()], "local", []),          # 后记的那条算
+])
+def test_his_rules_decide(env, tmp_path, lines, said, action, ask_):
+    local, cloud = fakes(env, tmp_path)
+    for i, line in enumerate(lines, 1):
+        habit(env, f"h{i}", line)
+    local.prepare = {"materials": [], "question": "我的血压药够吃吗？", "entities": []}
+    local.sensitive = {"items": [x for d in said for x in d["items"]]}
+    cloud.answers.append(["够。"])
+    done = ask(env, chat(env), "我的血压药够吃吗？")[-1]
+    sens = done["sensitive"]
+    assert (sens["action"], sens["ask"], done["answered_by"]) == (action, ask_, action)
+    if lines and "health" in sens["found"]:
+        assert sens["rules"]["health"]["habit_id"] == f"h{len(lines)}" and sens["rules"]["health"]["line"] == lines[-1]
+    if action == "cloud":                         # 发不发云端的规矩不发给云端
+        assert "云端" not in cloud.bodies[0]["messages"][-1]["content"]
+
+
+def test_resend_sends_what_was_held(env, tmp_path):
+    """先只在本机答的一轮，他点了“发”：照原样发给云端重答，写发之前、答完两版（都是 done），本机的回答留着；再发一次什么都不做。
+    云端出错：写一版和原来一样的，带上出错的原因。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["张三说降压药在药店买。"], "question": "我的降压药在哪买的？", "entities": []}
+    local.sensitive = health()
+    done = ask(env, chat(env), "我的降压药在哪买的？")[-1]
+    conv = done["conversation"]
+    held = versions(env, f"{conv}/1")[0]["held"]
+    gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "dev_x")
+    cloud.answers.append(httpx.Response(500, text="boom"))
+    with pytest.raises(Exception):
+        gw.resend(conv, 1, {"by": "test"})
+    failed = versions(env, f"{conv}/1")[-1]                  # 请求到了云端：记 cloud_called 和 outgoing，回答还是本机的
+    assert failed["answer"] == "本机答的" and failed["resent"]["error_code"] == "cloud"
+    assert failed["cloud_called"] and failed["outgoing"] == held and "held" not in failed
+    cloud.answers.append(["<人物1>说在药店买。"])
+    seq = gw.resend(conv, 1, {"by": "test"})
+    vs = versions(env, f"{conv}/1")
+    assert [(v["status"], v["cloud_called"], v.get("answered_by")) for v in vs] == [
+        ("done", False, "local"), ("done", True, "local"), ("done", True, "local"), ("done", True, "local"),
+        ("done", True, "cloud")]
+    last = vs[-1]
+    assert cloud.bodies[-1]["messages"] == held["messages"] and last["outgoing"] == held and "held" not in last
+    assert (last["answer"], last["local_answer"], last["resent"]["by"]) == ("张三说在药店买。", "本机答的", "test")
+    assert gw.resend(conv, 1, {"by": "test"}) == seq and len(cloud.bodies) == 2
 
 
 # ───────────── 口述备忘里听着像词典里名字的写法（homophones.py） ─────────────
@@ -598,11 +715,11 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
 
     # local-helper preview：将要发出去的一样
     gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True)
-    assert gw.preview(None, "我跟杭一舟约了什么？")[-1]["content"] == sent
+    assert gw.preview(None, "我跟杭一舟约了什么？")[0][-1]["content"] == sent
     # 备忘没有 names：和以前一样，本地模型列的同音写法是别的代号
     with env.pool.connection() as conn:
         conn.execute("UPDATE voice_transcripts SET names = NULL")
-    assert gw.preview(None, "我跟杭一舟约了什么？")[-1]["content"] == (
+    assert gw.preview(None, "我跟杭一舟约了什么？")[0][-1]["content"] == (
         "我跟<人物1>约了什么?\n\n查到的资料:\n- 12 月 1 日 9 点口述:明天上午十点给<人物2>打电话,<人物3>说周五把合同带来。")
 
     # 彻底删掉这条备忘（连同引用过它的问答）；再问同样的问题

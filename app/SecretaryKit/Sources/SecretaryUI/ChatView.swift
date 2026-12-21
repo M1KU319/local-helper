@@ -73,8 +73,9 @@ struct ChatView: View {
         case .assistant where m.proactive:
             ProactiveCard(message: m)
         case .assistant:
-            AnswerCard(message: m) {
-                if let turn = m.turn { router.detail = TurnKey(conversationID: conversationID, turn: turn) }
+            let key = m.turn.map { TurnKey(conversationID: conversationID, turn: $0) }
+            AnswerCard(message: m, local: key.flatMap { model.cache.turn($0) }?.answeredBy == "local") {
+                if let key { router.detail = key }
             }
         }
     }
@@ -158,9 +159,10 @@ struct FailureRow: View {
     }
 }
 
-/// 秘书的回答：Markdown，下面是“发给云端的原文”的入口。
+/// 秘书的回答：Markdown，下面是“发给云端的原文”的入口；只在 Mac 上答的写“没发给云端”。
 struct AnswerCard: View {
     let message: Message
+    var local = false
     let showDetail: () -> Void
 
     var body: some View {
@@ -168,7 +170,11 @@ struct AnswerCard: View {
             MarkdownText(text: message.text)
             HStack {
                 Button(action: showDetail) {
-                    Label("发给云端的原文", systemImage: "doc.text.magnifyingglass")
+                    if local {
+                        Label("只在 Mac 上答的，没发给云端", systemImage: "lock.shield")
+                    } else {
+                        Label("发给云端的原文", systemImage: "doc.text.magnifyingglass")
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -196,6 +202,7 @@ struct ProactiveCard: View {
         case "followup": ("秘书来问一句", "sparkles", .indigo)
         case "heartbeat": ("秘书看了一下你的清单", "checklist", .teal)
         case "learn": ("秘书想记下你的习惯", "lightbulb", .green)
+        case "cloud": ("发不发给云端，问你一句", "lock.shield", .blue)
         case "weekly": ("上周我替你定的", "chart.bar", .indigo)
         case "job_failed": ("后台出了问题", "exclamationmark.triangle.fill", .red)
         default: ("秘书主动发来", "bell.badge.fill", .orange)
@@ -449,16 +456,16 @@ struct LiveTurnView: View {
     }
 }
 
-/// 查资料 → 换代号 → 云端回答：做完的打勾，正在做的转圈。
+/// 查资料 → 换代号 → 云端回答（或只在本机答）：做完的打勾，正在做的转圈。
 struct StageSteps: View {
     let stage: Stage?
 
     var body: some View {
         if let stage {
             HStack(spacing: 6) {
-                ForEach(Stage.allCases, id: \.self) { s in
+                ForEach(stage.steps, id: \.self) { s in
                     step(s, current: stage)
-                    if s != Stage.allCases.last {
+                    if s != stage.steps.last {
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                     }
                 }
@@ -476,7 +483,7 @@ struct StageSteps: View {
 
     @ViewBuilder
     private func step(_ s: Stage, current: Stage) -> some View {
-        let order = Stage.allCases
+        let order = current.steps
         let i = order.firstIndex(of: s)!, now = order.firstIndex(of: current)!
         HStack(spacing: 4) {
             if i < now {

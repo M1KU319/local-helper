@@ -10,6 +10,8 @@
   followup   推断的跟进在一天里什么时候问（默认：模型挑的档自带的钟点，when.BUCKETS）。记钟点（at）或时段（part：morning、
              afternoon、evening；时段换成钟点照上面 morning / afternoon / evening 的习惯，没有就 9、15、20 点）。
              跟进的时刻取不早于原来时刻的第一个这个钟点（when.bucket）
+  cloud.<类>  他本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事发不发给云端（../sensitive.py；
+             默认：这一轮先在本机答，再问他，secretary/consent.py）。程序照这一行的字认（parse_cloud），不问模型
 
 一条习惯记下时（你说的、亲手写的、学来的都一样），本地模型填 values 的那一步顺带看它是不是在定其中一样（remember.py、
 memory.fill）：是，就把值结构化地记在这条习惯上（rule）。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import re
 
+from .. import sensitive
 from ..vision import schema
 from .when import span
 
@@ -77,7 +80,10 @@ def said_leads(line: str) -> set[int]:
 def check(raw, line: str) -> dict | None:
     """模型给的 rule → 程序用的；不是这几样、值不合理（上午定在 15 点、时段倒过来）：None（这条习惯只进提示词）。
     钟点还要是这条习惯里说到的：2026-12-20 真模型上把提示词例子里的钟点照抄过来（「跟进的事都放在上午问」认成上午 10:00；
-    改了提示词以后「只说下午的提醒都定在 4 点」又认成没说几点的定在 8:00），提示词挡不住，程序对一遍。"""
+    改了提示词以后「只说下午的提醒都定在 4 点」又认成没说几点的定在 8:00），提示词挡不住，程序对一遍。
+    发不发云端的规矩不看模型，照这一行的字认（parse_cloud）。"""
+    if (c := parse_cloud(line)) is not None:
+        return c
     if not isinstance(raw, dict) or raw.get("kind") not in KINDS:
         return None
     kind, said = raw["kind"], said_hours(line)
@@ -105,9 +111,39 @@ def check(raw, line: str) -> dict | None:
     return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 20 else None
 
 
+# 发不发云端（sensitive.py）：一行管一类，程序照字认，不问模型（上面给模型的 rule 没有这一种，提示词不用改）：
+#   「健康的事可以发给云端（换代号）」→ {"kind": "cloud.health", "send": true}
+#   「健康的事不发给云端，只在本机答」→ {"kind": "cloud.health", "send": false}
+# 要说到云端、只说到一类、说了发还是不发；一行说了两类的、看不出发不发的（「问云端前先问我」）不是规矩，下次照样问。
+CLOUD = "cloud."
+_CLOUD = re.compile(r"云端|云上")
+_NO = re.compile(r"不发|别发|不要发|不能发|不许发|不给|别给|不交给|只在本机|只用本机")
+_YES = re.compile(r"可以|都发|能发|照发|发给|发到|交给")
+
+
+def parse_cloud(line: str) -> dict | None:
+    keys = sensitive.topics_in(line) if _CLOUD.search(line) else []
+    if len(keys) != 1 or not (_NO.search(line) or _YES.search(line)):
+        return None
+    return {"kind": CLOUD + keys[0], "send": not _NO.search(line)}
+
+
+def cloud_line(topic: str, send: bool) -> str:
+    """问过他以后记进“我的习惯”的那一行（parse_cloud 认得回来）。"""
+    return f"{sensitive.TOPICS[topic]}的事可以发给云端（换代号）" if send else f"{sensitive.TOPICS[topic]}的事不发给云端，只在本机答"
+
+
+def cloud_rules(habits: list[dict]) -> dict[str, dict]:
+    """发不发云端的规矩：类 → 管着它的那条习惯。"""
+    return {k.removeprefix(CLOUD): e for k, e in of(habits).items() if k.startswith(CLOUD)}
+
+
 def describe(rule: dict) -> str:
     """“记下了”那一行写它管到了什么：以后没说几点的提醒定在 8:00。"""
     kind = rule["kind"]
+    if kind.startswith(CLOUD):
+        what = sensitive.TOPICS[kind.removeprefix(CLOUD)]
+        return f"以后{what}的事发给云端（名字换成代号）" if rule["send"] else f"以后{what}的事不发给云端，只在本机答"
     if kind in CLOCKS:
         return f"以后{WHAT[kind]}定在 {int(rule['at'][:2])}:{rule['at'][3:]}"
     if kind == "hours":

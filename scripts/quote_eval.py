@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from local_helper import gateway  # noqa: E402
+from local_helper import gateway, sensitive  # noqa: E402
 from local_helper.secretary import asked, correct, followups, heartbeat, learn, memory, memos, remember, when  # noqa: E402
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
@@ -191,6 +191,20 @@ def _scan(q):
         lambda a: gateway.check_scan(a, text)[0]
 
 
+def _sensitive(q):
+    """认私事：要发的全文是换过代号的问题加两条资料，一条是他自己的私事（体检），一条带引号、路径。"""
+    text = sensitive.shown([{"role": "user", "content": gateway.user_message(q, [
+        "12 月 8 日 13 点,<人物1>在<账号1>里说「下周上线」,文件在 ~\\Documents\\报告.docx。",
+        "12 月 5 日,<机构1>的短信:你的体检报告出来了,“血脂偏高”,请周五来复查。"])}])
+    return sensitive.PROMPT.format(text=text), 512, None, sensitive.check
+
+
+def _local(q):
+    """只在本机答：他的原话、原始的资料（真名）、关于他的事。"""
+    return gateway.local_prompt(gateway._now(NOW), "", q, MATERIALS, [x for _, x in FACTS], ["回答都用中文"], None), 2048, None, \
+        gateway.check_local
+
+
 def _check_list(ans):
     tell, msg, alert = ans.get("tell"), ans.get("message"), ans.get("alert")      # 照 heartbeat.check
     if not (isinstance(tell, bool) and isinstance(msg, str) and isinstance(alert, str) and (not tell or msg.strip())):
@@ -215,6 +229,8 @@ CASES = {
     "挑资料": (QUESTIONS, _prepare),
     "挑资料带关于你": (QUESTIONS, lambda q: _prepare(q, True)),
     "再看一遍": (QUESTIONS, _scan),
+    "认私事": (QUESTIONS, _sensitive),
+    "本机回答": (QUESTIONS, _local),
     "摘提醒": (ASKED, lambda t: (asked.PROMPT.format(now=DAY, pending="", text=t), 1024, asked.SCHEMA, asked.check)),
     "口述备忘摘提醒": (MEMOS, lambda t: (memos.ask_prompt(NOW, t, None), 1024, memos.SCHEMA, memos.check)),
     "找跟进": (INFERS, lambda t: (followups.INFER.format(now=DAY, history="", text=t, active="（没有）",
@@ -241,7 +257,7 @@ CASES = {
 
 
 VERSIONS = {"定查什么": "plan", "挑资料": gateway.PREPARE_VERSION, "挑资料带关于你": gateway.PREPARE_FACTS_VERSION,
-            "再看一遍": gateway.SCAN_VERSION,
+            "再看一遍": gateway.SCAN_VERSION, "认私事": sensitive.VERSION, "本机回答": gateway.LOCAL_VERSION,
             "摘提醒": asked.PROMPT_VERSION, "口述备忘摘提醒": memos.PROMPT_VERSION, "找跟进": followups.INFER_VERSION,
             "口述备忘找跟进": memos.MEMO_INFER_VERSION, "到点的跟进": followups.FOLLOWUP_VERSION, "看清单": heartbeat.CHECK_VERSION,
             "摘要记的事": remember.PROMPT_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,

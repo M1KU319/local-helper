@@ -88,7 +88,7 @@ struct ClientTests {
         #expect(events.compactMap(\.n) == Array(0...6))
         #expect(events.contains(TurnEvent(n: nil, kind: .ping)))
         guard case .done(let done) = events.last?.kind else { Issue.record("\(events)"); return }
-        #expect(done.message.text == "你好，世界。" && done.outgoing.messages[0].content == "<人物1> 你好")
+        #expect(done.message.text == "你好，世界。" && done.outgoing?.messages[0].content == "<人物1> 你好")
 
         let rest = try await collect(c.events(in: "c1", turn: 1, after: 4))
         #expect(rest.compactMap(\.n) == [5, 6])

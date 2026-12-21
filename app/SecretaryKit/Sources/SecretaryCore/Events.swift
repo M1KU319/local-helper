@@ -2,15 +2,20 @@ import Foundation
 
 /// 回答前的三个阶段。
 public enum Stage: String, Codable, Sendable, Hashable, CaseIterable {
-    case search, pseudonymize, cloud
+    /// local：要发的全文里有你本人的私事、你还没定发不发（或定了不发），这一轮只在 Mac 上答，不发云端。
+    case search, pseudonymize, cloud, local
 
     public var label: String {
         switch self {
         case .search: "查资料"
         case .pseudonymize: "换代号"
         case .cloud: "云端回答"
+        case .local: "只在本机答"
         }
     }
+
+    /// 走到这一步时的几步：最后一步是云端回答或只在本机答。
+    public var steps: [Stage] { [.search, .pseudonymize, self == .local ? .local : .cloud] }
 }
 
 /// `POST /v1/messages` 和 `…/turns/{turn}/events` 流里的一行（接口第 3.3 节）。
@@ -74,7 +79,7 @@ public struct TurnEvent: Decodable, Sendable, Hashable {
         case "done":
             kind = .done(TurnDone(turn: try c.decode(Turn.self, forKey: .turn),
                                   message: try c.decode(Message.self, forKey: .message),
-                                  outgoing: try c.decode(Outgoing.self, forKey: .outgoing),
+                                  outgoing: try c.decodeIfPresent(Outgoing.self, forKey: .outgoing),
                                   tookMs: try c.decode([String: Int].self, forKey: .tookMs)))
         case "error":
             kind = .error(code: try c.decode(String.self, forKey: .error),
@@ -96,8 +101,8 @@ public struct TurnDone: Sendable, Hashable {
     public var turn: Turn
     /// 完整的回答，换掉边收边拼的文字。
     public var message: Message
-    /// 这一轮发给云端的原文，逐字。
-    public var outgoing: Outgoing
+    /// 这一轮发给云端的原文，逐字。只在本机答的轮次是 nil。
+    public var outgoing: Outgoing?
     public var tookMs: [String: Int]
 }
 

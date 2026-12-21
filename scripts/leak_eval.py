@@ -1268,7 +1268,7 @@ def add_errands(pool, ctx, http) -> None:
 # ───────────── 跑、数 ─────────────
 
 def one_turn(gw, pool, cloud: FakeCloud, conv: str, turn: int, question: str) -> dict:
-    """走完一轮：返回这一轮的留底（最后一版），外加 exception（报错的类别）和 sent（发出去的全文）。"""
+    """走完一轮：返回这一轮的留底（最后一版），外加 exception（报错的类别）和 sent（发出去的全文；只在本机答的是留着没发的那份）。"""
     err = None
     sent_before = len(cloud.sent)
     try:
@@ -1280,7 +1280,8 @@ def one_turn(gw, pool, cloud: FakeCloud, conv: str, turn: int, question: str) ->
         rec = conn.execute("SELECT payload FROM records WHERE kind = 'gateway.turn' AND ext_id = %s ORDER BY seq DESC LIMIT 1",
                            (f"{conv}/{turn}",)).fetchone()["payload"]
     rec["exception"] = err
-    rec["sent"] = cloud.sent[-1] if len(cloud.sent) > sent_before else None
+    # 有他本人的私事、只在本机答的轮（sensitive.py）：本来要发的全文在 held，他点了“发”就照原样发出去，一样数
+    rec["sent"] = cloud.sent[-1] if len(cloud.sent) > sent_before else (rec.get("held") or {}).get("messages")
     return rec
 
 

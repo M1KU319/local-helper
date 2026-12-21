@@ -84,6 +84,10 @@
   Raycast 公开、蓝湖诊所拿不准（看临时目录里的词典，“它替你定的”里各一条）→ 再说一句带“蓝湖诊所”的：答完在同一个对话里
   问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ beat 归类。
   「不是这个意思」撤销这个对话里最新记下的一条。只说哪天（「明天」「后天」）的入口补 9 点。
+  他本人的私事发不发云端（docs/秘书后台.md「他本人的私事」）：问一句带“血压”“降压药”“体检”的（认成你的健康），带“工资”“存款”的
+  （钱），带“签证”的（身份和居留），如“我的降压药该什么时候吃”→ 这一轮不发云端，假模型在本机答一句；答完在同一个对话里来一张
+  卡片（reason cloud）：这次发 / 这类以后都发 / 这类不发。点了发的，假云端重答，那一轮的回答换成云端的；以后都发、不发的
+  记进临时目录里的我的习惯.md，下一次照它办、不再问。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。
 """
@@ -295,6 +299,13 @@ class Local(BaseHTTPRequestHandler):
             ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}
         elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
             ans = {"names": []}
+        elif "几类私事" in prompt:                                    # 认他本人的私事（sensitive.py）
+            text = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"items": [{"what": m[0], "topic": topic, "whose": "他本人"} for words, topic in (
+                (r"血压|降压药|体检", "健康"), (r"工资|存款", "钱"), (r"签证", "身份和居留")) if (m := re.search(words, text))]}
+        elif "这一轮只在他自己的电脑上答" in prompt:                    # 只在本机答（gateway.py）
+            question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"answer": f"（这一轮只在这台电脑上答）你电脑上没查到「{question}」的记录。要更详细的回答，可以让我发给云端。"}
         elif "一个名字是不是他的隐私" in prompt:                       # 判断名字（secretary/names.py）
             name = re.search(r"「(.+?)」", prompt).group(1)
             kind, verdict = {"白鹭": ("项目", "隐私"), "Raycast": ("软件", "公开")}.get(name, ("机构", "拿不准"))

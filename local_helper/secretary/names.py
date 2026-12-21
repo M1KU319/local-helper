@@ -303,6 +303,8 @@ def ask(app, conversation: str, turn: int) -> str | None:
     """这一轮答完了：发出去的这一段里换过代号的名字，有拿不准、没问过的，问见得最多的那一个。返回问的编号。"""
     with app.pool.connection() as conn:
         p = ledger.turn_head(conn, conversation, turn)["payload"]
+        if not p.get("outgoing"):                   # 只在本机答的（consent.py）：什么都没发出去
+            return None
         value = {c["code"]: c["value"] for c in p["codes"]}
         sent = {key(value[c]) for c in codes_in([p["outgoing"]["messages"][-1]["content"]]) if c in value}
         sent &= set(map(key, Dictionary.load(Path(app.s.dictionary)).counted))

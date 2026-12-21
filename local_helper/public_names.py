@@ -9,7 +9,8 @@ TITLES：连着名字说的称呼：列的名字带着它、去掉以后词典�
 ORDINARY_NAMES：本身是平常词的英文名、拼音名（may、will、grace……）：只在称呼、落款、标签后面才算是人（pseudonym.py 的 _ordinary）。
 KIN：称呼、身份（妈妈、房东、班主任、Dr……）：不是名字，本地模型常列成实体；也在 NAMES 里。
 COMMON_WORDS：卡、网页、订单、商品、服务这些东西的叫法。公开的名字后面跟着它们（「招行卡」「英国签证网站」「荣泰按摩椅」
-  「Premier Inn Edinburgh City Centre」），或者整个只由它们拼成（「Standard Visitor visa」「Your Orders」），不是名字，不换
+  「Premier Inn Edinburgh City Centre」），或者整个只由它们拼成（「Standard Visitor visa」「Your Orders」、代码里的字段名
+  「delivery_window」），不是名字，不换
   （pseudonym.py 的 common）。不放地方、单位的叫法（花园、学校、医院、Road、School）：拼上公开的名字，可能就是他住的、上的那一个。
 PUBLIC_HOSTS：网址的主机在这里（精确相同，或者去掉 www. 后相同）的，留主机、换路径；不在的整个网址换成代号。
 PUBLIC_DOMAINS：这些域名的任何子域名都算公共的。能让用户自己起子域名的平台（github.io、slack.com 的工作区、
@@ -90,7 +91,7 @@ COMMON_WORDS = """
 card cards account website site web page app home homepage order orders your my voucher vouchers coupon gift renewal insurance car motor
 policy quote visa visitor standard application online city centre center station fire airport terminal express extra superstore metro
 central international store shop customer service services support team shared share public data backup budget report invoice receipt
-statement delivery parcel tracking booking checkout basket offer to via
+statement delivery parcel tracking booking checkout basket offer to via window note
 """.split()
 
 _CN_CITIES = """

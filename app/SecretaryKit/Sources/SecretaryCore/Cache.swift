@@ -158,6 +158,8 @@ public struct Cache: Codable, Sendable, Hashable {
         let key = "turn:\(turn.key.id)"
         if let seq {
             guard newer(key, seq) else { return }
+            // 这一轮有了新的一版（先只在本机答、后来发了云端的）：看过的留底作废，下次重新取
+            if let d = details[turn.key.id], d.seq < seq { details[turn.key.id] = nil }
         } else {
             versions[key] = nil
         }

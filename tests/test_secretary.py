@@ -45,6 +45,7 @@ REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进�
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
+SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
 JUDGE, LOOK, NAME_SAID = "一个名字是不是他的隐私", "你来挑错：从它能不能看出跟他有关系", "他自己写了一句它是什么"
 
 
@@ -57,7 +58,7 @@ def fill_none(prompt: str) -> dict:
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
     没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
-    归纳习惯、判断名字）回 self.answers
+    归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
     down：/proxy/status 和聊天都回 503（连不上）。"""
@@ -66,7 +67,7 @@ class FakeLocal:
         self.remind, self.remember, self.correct, self.down, self.prompts = False, False, False, False, []
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []},
+                        SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": False, "tied": True}, NAME_SAID: {"kind": "其他", "verdict": "隐私"},
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},

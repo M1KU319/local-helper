@@ -30,8 +30,34 @@ struct DecodingTests {
         guard case .done(let d) = done.kind else { Issue.record("\(done)"); return }
         #expect(d.turn.status == .done && d.turn.answerMessageID == "c1/3")
         #expect(d.message.text == "全文" && d.message.seq == 1205)
-        #expect(d.outgoing.messages.last?.content == "<人物1> 呢？")
+        #expect(d.outgoing?.messages.last?.content == "<人物1> 呢？")
         #expect(d.tookMs["first_token"] == 5300)
+
+        // 只在本机答的一轮：阶段 local，done 里 outgoing 是 null，轮次写着谁答的
+        #expect(try event(#"{"n":3,"type":"stage","stage":"local","t_ms":7}"#).kind == .stage(.local, tMs: 7))
+        #expect(Stage.local.steps == [.search, .pseudonymize, .local] && Stage.cloud.steps == [.search, .pseudonymize, .cloud])
+        let local = try event(#"""
+            {"n":5,"type":"done","turn":{"conversation_id":"c1","turn":4,"question_message_id":"m4","answer_message_id":"c1/4","status":"done","error":null,"error_code":null,"cloud_called":false,"started_ms":1,"ended_ms":2,"model":"qwen","answered_by":"local"},"message":{"id":"c1/4","conversation_id":"c1","seq":1300,"role":"assistant","proactive":false,"text":"本机答的","created_ms":3,"device_id":null,"turn":4},"outgoing":null,"took_ms":{"total":900}}
+            """#)
+        guard case .done(let l) = local.kind else { Issue.record("\(local)"); return }
+        #expect(l.outgoing == nil && l.turn.answeredBy == "local" && l.turn.cloudCalled == false)
+    }
+
+    /// 问发不发云端：about 是 cloud，三个答法编成 once、always、never；答过的写什么。
+    @Test func cloudQuestion() throws {
+        let learn = try JSONDecoder().decode(Learn.self, from: Data(#"""
+            {"id":"l1","about":"cloud","line":"健康","status":"asked","habit_id":null,"message_id":"m1","created_ms":1,"changed_ms":1}
+            """#.utf8))
+        #expect(learn.about == .cloud && learn.answerText == nil)
+        for (a, raw) in [(LearnAnswer.once, "once"), (.always, "always"), (.never, "never")] {
+            #expect(String(decoding: try JSONEncoder().encode(a), as: UTF8.self) == #"{"answer":"\#(raw)"}"#)
+        }
+        var once = learn
+        once.status = .once
+        #expect(once.answerText == "这次发了：云端重答，回答换成云端的")
+        var never = learn
+        (never.status, never.line) = (.never, "健康的事不发给云端，只在本机答")
+        #expect(never.answerText == "记下了（你的习惯）：健康的事不发给云端，只在本机答")
     }
 
     @Test func unknownEventsAreSkipped() throws {

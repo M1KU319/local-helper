@@ -351,11 +351,40 @@ TITLED = Dictionary([("人物", ["Grace Okafor", "Okafor"]), ("人物", ["李雷
     ("王老师", "问王老师", "问<人物1>"),
     ("欧阳老师", "问欧阳老师", "问<人物1>"),
     ("Mrs Okafor", "班主任 Mrs Okafor", "班主任 <人物1>"),
-    ("Dr Amelia Hart", "看 Dr Amelia Hart", "看 <人物1>"),
+    # 词典里没有、去掉称呼还是一个名字的：换名字，称呼留在外面
+    ("Dr Amelia Hart", "看 Dr Amelia Hart", "看 Dr <人物1>"),
 ])
 def test_titles_stay_outside_a_dictionary_name(listed, text, out):
     """列的名字带着称呼，去掉以后词典里有：用词典那个的代号，称呼留在外面。"""
     assert code(text, [("人物", listed)], TITLED) == out
+
+
+@pytest.mark.parametrize("listed, text, out", [
+    # 2026-12-21 量漏录到：列了「子轩爸爸」，别处只写「子轩」，「子轩」露了
+    ([("人物", "子轩爸爸")], "子轩爸爸回复「子轩去！」并留了电话", "<人物1>爸爸回复「<人物1>去!」并留了电话"),
+    ([("人物", "Lily妈妈"), ("人物", "Lily")], "Lily妈妈说周六办 Lily 的生日会", "<人物1>妈妈说周六办 <人物1> 的生日会"),
+    ([("人物", "小萌外婆"), ("人物", "Tom的舅舅")], "小萌外婆和Tom的舅舅都来，小萌和Tom也来",
+     "<人物1>外婆和<人物2>的舅舅都来,<人物1>和<人物2>也来"),
+    # 去掉称呼只剩一个姓的、剩下的是平常的称呼：照原样
+    ([("人物", "王老师")], "王老师说王老师", "<人物1>说<人物1>"),
+    ([("人物", "张阿姨")], "张阿姨来了", "<人物1>来了"),
+])
+def test_kin_stays_outside_a_listed_name(listed, text, out):
+    """列的名字连着家里人、身份的称呼：换名字，称呼留在外面，只写名字的那处同一个代号。"""
+    assert code(text, listed) == out
+
+
+def test_kin_in_the_last_look():
+    """再看一遍列的也一样：和只写名字的那处同一个代号。"""
+    p = Pseudonymizer(Codebook(), Dictionary([]), 1)
+    assert p.scan("子轩爸爸回复「子轩去！」", [("人物", "子轩爸爸")]) == "<人物1>爸爸回复「<人物1>去!」"
+    assert [c["value"] for c in p.book.codes] == ["子轩"]
+
+
+def test_field_names_are_not_names():
+    """代码里的字段名（平常的英文词拼成的）不换。"""
+    assert code("订单接口加了 delivery_window、gift_note 两个字段", [("项目", "delivery_window"), ("项目", "gift_note")]) \
+        == "订单接口加了 delivery_window、gift_note 两个字段"
 
 
 def test_titles_in_the_last_look():

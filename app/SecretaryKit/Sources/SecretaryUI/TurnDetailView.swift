@@ -21,7 +21,7 @@ struct TurnDetailView: View {
                     ProgressView("正在从 Mac 上取…")
                 }
             }
-            .navigationTitle("发给云端的原文")
+            .navigationTitle(detail?.record.answeredBy == "local" ? "这一轮的留底" : "发给云端的原文")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -44,7 +44,8 @@ struct TurnDetailView: View {
             Section {
                 LabeledContent("第几轮", value: "第 \(d.turn.turn) 轮")
                 LabeledContent("状态", value: status(d.turn))
-                if let m = r.outgoing?.model { LabeledContent("云端型号", value: m) }
+                if r.answeredBy == "local" { LabeledContent("谁答的", value: "只在 Mac 上答（没发给云端）") }
+                if let m = r.outgoing?.model, r.cloudCalled != false { LabeledContent("云端型号", value: m) }
                 if let total = r.tookMs?["total"] { LabeledContent("一共用时", value: Fmt.seconds(total)) }
                 if let tokens = tokens(r.usage) { LabeledContent("token", value: tokens) }
             } footer: {

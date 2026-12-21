@@ -60,7 +60,8 @@ struct CorrectionNote: View {
     }
 }
 
-/// “以后都这样吗”下面的三个答法：是、不是、改一下再记（改一行再记）。答过的写答了什么。
+/// “以后都这样吗”下面的三个答法：是、不是、改一下再记（改一行再记）。问发不发云端的：这次发、这类以后都发、这类不发。
+/// 答过的写答了什么。
 struct LearnAnswerView: View {
     @Environment(AppModel.self) private var model
     let learn: Learn
@@ -71,9 +72,15 @@ struct LearnAnswerView: View {
     var body: some View {
         Group {
             if let text = learn.answerText {
-                Label(text, systemImage: learn.status == .no ? "xmark.circle" : "checkmark.circle")
+                Label(text, systemImage: [.no, .never].contains(learn.status) ? "xmark.circle" : "checkmark.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if learn.about == .cloud {
+                ViewThatFits(in: .horizontal) {
+                    HStack { cloudButtons }
+                    VStack(alignment: .leading, spacing: 6) { cloudButtons }
+                }
+                .controlSize(.small)
             } else if editing {
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("以后都这样：…", text: $line)
@@ -101,6 +108,12 @@ struct LearnAnswerView: View {
             }
         }
         .errorAlert($failure)
+    }
+
+    @ViewBuilder private var cloudButtons: some View {
+        Button("这次发") { send(.once) }.buttonStyle(.borderedProminent)
+        Button("这类以后都发") { send(.always) }.buttonStyle(.bordered)
+        Button("这类不发") { send(.never) }.buttonStyle(.bordered)
     }
 
     private func send(_ answer: LearnAnswer) {

@@ -24,7 +24,7 @@ let usage = """
                                           标完成、取消（可以带原因）、推迟到某个时刻
       undo 编号                           撤销秘书记下的一件事（f12、h3；不是彻底删除）
       unfix 编号                          撤销在对话里让它改的（改回原来的）
-      learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”
+      learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”；问发不发云端的答 once|always|never
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
 
       --state   默认 ~/Library/Application Support/SecretaryCLI/state.json
@@ -86,7 +86,7 @@ func show(_ event: TurnEvent) {
         print(text, terminator: "")
         fflush(stdout)
     case .done(let done):
-        print("\n[\(n)done] 第 \(done.turn.turn) 轮，用时 \(done.tookMs["total"].map { "\($0) 毫秒" } ?? "—")，型号 \(done.outgoing.model)")
+        print("\n[\(n)done] 第 \(done.turn.turn) 轮，用时 \(done.tookMs["total"].map { "\($0) 毫秒" } ?? "—")，型号 \(done.outgoing?.model ?? done.turn.model ?? "—")")
         print("--- 全文（以 done 为准）---\n\(done.message.text)")
     case .error(let code, let detail):
         print("\n[\(n)error] \(TurnErrorText.label(code))（\(code)）：\(detail)")
@@ -218,6 +218,9 @@ do {
         case "yes": .yes
         case "no": .no
         case "edit" where args.count > 2: .edit(args[2...].joined(separator: " "))
+        case "once": .once
+        case "always": .always
+        case "never": .never
         default: fail(usage)
         }
         let l = try await client.answer(learn: args[0], answer)

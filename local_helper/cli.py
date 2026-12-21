@@ -11,7 +11,8 @@
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
-  local-helper preview [-c 对话] 问题       只看不发：走到发出前最后一查，打出将要发给云端的全文；不发、不留底
+  local-helper preview [-c 对话] 问题       只看不发：走到发出前，打出将要发给云端的全文、认出的他本人的私事和这一轮发不发；
+                                          不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
   local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
   local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条、办的一件事；只删图的规则（docs/删除.md）。默认只预演
@@ -39,7 +40,7 @@ from .projections.voice import VoiceWorker
 from .projections.worker import Worker
 from .vision import make_vision
 
-STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端回答"}
+STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端回答", "local": "只在本机答"}
 
 
 def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool = False,
@@ -66,6 +67,8 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
                     print(json.dumps(ev["outgoing"], ensure_ascii=False, indent=2), file=err)
                 if ev["caught"]:
                     print(f"（最后一查拦下 {len(ev['caught'])} 处）", file=err)
+                if ev["answered_by"] == "local":
+                    print(f"（{gateway.sensitive_line(ev['sensitive'])}）", file=err)
                 print(f"（对话 {ev['conversation']} 第 {ev['turn']} 轮；接着问：local-helper ask -c {ev['conversation']} …）",
                       file=err)
     return 0
@@ -211,8 +214,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "preview":
             ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
             gw = gateway.Gateway(pool, ctx, None, s, "preview", preview=True)
-            for m in gw.preview(args.conversation, " ".join(args.text)):
+            messages, sens = gw.preview(args.conversation, " ".join(args.text))
+            for m in messages:
                 print(f"──── {m['role']} ────\n{m['content']}\n")
+            print(gateway.sensitive_line(sens))
         elif args.cmd == "erase":
             print(erase.cli(args, s, pool))
     finally:

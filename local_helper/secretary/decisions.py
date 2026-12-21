@@ -27,6 +27,8 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
   fill      办事（./do）时填了网页上的一格：填了什么、依据；从依据推出来的写怎么推的（detail.exact 是 false）；没依据的是猜的（self）。停下来问过你、你点了头的，依据是你说的
   ask       办事时停下来问你：打开没点过名的网站、按改不回的按钮；连同当时给你看的清单（detail.asked）和你的回答
   remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
+  cloud     这一轮发不发给云端（../sensitive.py、consent.py）：要发的全文里认出了你本人、家里人的哪几类私事，照哪条规矩办的
+            （没认出的不写）；你点了卡片上的“这次发”“这类以后都发”，再写一条：这一轮发给云端重答
 谁定的（by）：code（程序），model（本地模型，带提示词版本）。
 程序定的默认值（没说几点定在几点、主动消息的时段、每天几条）有你的习惯管着时照习惯（rules.py），依据是 habit。
 你改了它定的东西：更正记录（corrections.py）挂在决定上，listing() 给每条决定带上（corrections），另给这一周的两个数（week）。
@@ -45,6 +47,7 @@ from datetime import datetime, timedelta
 
 from psycopg import Connection
 
+from .. import sensitive
 from ..projections import errand as work
 from . import AUDIT_CHECK, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
     VOICE_MEMO, corrections, ledger, when
@@ -53,8 +56,10 @@ from .when import day_time
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
 BASES = (SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF)
 MINE = (FOUND, SELF)                       # “它自己定的”
-REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER, NAME, FILL, ASK = (
-    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name", "fill", "ask")
+REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER, NAME, FILL, ASK, CLOUD = (
+    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name", "fill", "ask",
+    "cloud")
+CLOUD_ANSWERS = {"once": "这次发", "always": "这类以后都发", "never": "这类不发"}    # 问发不发云端的卡片上的三样（consent.py）
 ERRAND, NAMES = "errand", "names"         # 读的时候合成的两种行：办的一件事、判断过的名字
 VERDICTS = PRIVATE, PUBLIC, UNSURE = "隐私", "公开", "拿不准"       # 一个名字判成什么（names.py）
 CODE, MODEL = "code", "model"
@@ -587,6 +592,8 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
         out.append({"title": "提醒", "lines": lines})
     if check is not None or "memory" in r:
         out.append({"title": "记住", "lines": _kept(r, kept, entries or {})})
+    if "sensitive" in r:
+        out.append({"title": "发不发云端", "lines": _sent(r)})
     if fixed is not None:
         out.append({"title": "改", "lines": _fixed(fixed)})
     return out
@@ -625,7 +632,29 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
         used = r["memory"]
-        lines.append(f"发给云端的：关于你 {len(used['facts'])} 条（只挑和这句话有关的）、你的习惯 {len(used['habits'])} 条")
+        lines.append(f"{'留着没发的' if r.get('answered_by') == 'local' else '发给云端的'}：关于你 {len(used['facts'])} 条"
+                     f"（只挑和这句话有关的）、你的习惯 {len(used['habits'])} 条")
+    return lines
+
+
+def _sent(r: dict) -> list[str]:
+    """发不发云端（sensitive.py）：认出了什么、照哪条规矩、怎么办的；先在本机答、后来发了的也写上。"""
+    s = r["sensitive"]
+    if not s["found"]:
+        return ["要发的全文里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事"]
+    lines = [f"要发的全文里认出了你的{sensitive.seen(s, r.get('codes') or [])}"]
+    lines += [f"{sensitive.TOPICS[k]}：按你的习惯「{x['line']}」{'发' if x['send'] else '不发'}" for k, x in s["rules"].items()]
+    if s["action"] == "cloud":
+        lines.append("发给了云端（名字换成代号）")
+    elif s["ask"]:
+        lines.append(f"你还没定{sensitive.names(s['ask'])}发不发给云端：这一轮先只在本机答，答完问你")
+    else:
+        lines.append("只在本机答，没发给云端")
+    sent = r.get("resent")
+    if sent:
+        lines.append(f"你点了“{CLOUD_ANSWERS[sent['by']]}”：" + (f"发给云端时出错了（{sent['error']}），回答还是本机的" if sent.get("error")
+                                                         else "发给云端重答了，现在的回答是云端的" if r.get("answered_by") == "cloud"
+                                                         else "正在发给云端重答"))
     return lines
 
 

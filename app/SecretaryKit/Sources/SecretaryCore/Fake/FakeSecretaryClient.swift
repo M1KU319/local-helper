@@ -212,6 +212,9 @@ public actor FakeSecretaryClient: SecretaryClient {
         case .yes: (status, line) = (.yes, l.line)
         case .no: (status, line) = (.no, l.line)
         case .edit(let text): (status, line) = (.edited, text)
+        case .once: (status, line) = (.once, l.line)
+        case .always: (status, line) = (.always, l.line)
+        case .never: (status, line) = (.never, l.line)
         }
         if l.status != .asked {
             guard l.status == status, l.line == line else {

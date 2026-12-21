@@ -60,8 +60,8 @@ from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..vision import BadAnswer, ModelUnavailable, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE,
-               MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, correct, corrections, decisions, errands, followups, heartbeat, learn,
-               ledger, memory, memos, names, remember, uploads, when, wire)
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, consent, correct, corrections, decisions, errands, followups, heartbeat,
+               learn, ledger, memory, memos, names, remember, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -700,7 +700,8 @@ class Entrance:
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
         先读回记忆的两个文件（memory.sync）；同时筛明说的提醒（asked.Screen）、摘要记住的事（remember.Hear）、认你改了什么
-        （correct.Fix），都挂在网关的两个钩子上；答完（done）再问一个拿不准的名字（names.ask）、找推断的跟进（followups.infer）。"""
+        （correct.Fix），都挂在网关的两个钩子上；答完（done）再认没认出他本人的私事、要不要问他发不发云端（consent.after）、
+        问一个拿不准的名字（names.ask）、找推断的跟进（followups.infer）。"""
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
@@ -739,6 +740,7 @@ class Entrance:
             return
         self.model_ok()
         for name, label, part in (
+                ("cloud", "问你发不发云端", lambda: consent.after(self, run.conversation, run.turn)),
                 ("names", "问一个名字是不是隐私", lambda: names.ask(self, run.conversation, run.turn)),
                 ("inferred", "找以后该跟进的事", lambda: followups.infer(
                     self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id))):
@@ -833,7 +835,7 @@ class Entrance:
         out = [{"n": 0, "type": "accepted", "turn": turn, "message": ledger.message_obj(q)}]
         if p["status"] == "done":
             out.append({"n": 1, "type": "done", "turn": ledger.turn_obj(h, q["ext_id"]), "message": ledger.answer_obj(h),
-                        "outgoing": p["outgoing"], "took_ms": p["took_ms"]})
+                        "outgoing": p.get("outgoing"), "took_ms": p["took_ms"]})
         else:
             code = p.get("error_code") or (p["error"] if p["error"] in ("cancelled", "interrupted") else "internal")
             out.append({"n": 1, "type": "error", "error": code, "detail": p["error"]})
@@ -994,18 +996,28 @@ class Entrance:
 
     async def do_learn(self, caller: Caller, reply: Reply, body: dict, receive, lid: str) -> None:
         how, line = body.get("answer"), body.get("line")
-        if not (how in ("yes", "no") and set(body) == {"answer"}
+        if not (how in ("yes", "no", *consent.ANSWERS) and set(body) == {"answer"}
                 or how == "edit" and set(body) == {"answer", "line"} and _str(line) and 0 < len(line.strip()) <= learn.MAX_LINE
                 and "\n" not in line):
             raise Api(400, "bad_request", f'三选一：{{"answer":"yes"}}、{{"answer":"no"}}、{{"answer":"edit","line":"改过的一句"}}'
-                      f'（一行，最多 {learn.MAX_LINE} 字）')
+                      f'（一行，最多 {learn.MAX_LINE} 字）；问发不发云端的：once、always、never')
         await reply.answer(200, {"learn": await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())})
 
     def _learn(self, device_id: str, lid: str, how: str, line: str | None) -> dict:
-        """答一次“以后都这样吗”（learn.py），或者答一个名字是不是隐私（names.py）：问的都是 chat.learn。"""
+        """答一次“以后都这样吗”（learn.py）、一个名字是不是隐私（names.py）、发不发云端（consent.py）：问的都是 chat.learn。"""
         with self.pool.connection() as conn:
-            about = names if names.questions(conn, lid) else learn
+            about = (consent if consent.questions(conn, lid) else names if names.questions(conn, lid)
+                     else learn if learn.heads(conn, " AND r.ext_id = %s", (lid,)) else None)
+            if about is None and conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s LIMIT 1",
+                                              (SOURCE, LEARN, lid)).fetchone():
+                raise Api(410, "erased", "这一次问已经彻底删了（local-helper erase）")
+        if about is None:
+            raise Api(404, "not_found", "没有这一次问")
+        if (about is consent) != (how in consent.ANSWERS):
+            raise Api(400, "bad_request", "问发不发云端的答 once、always、never；别的问答 yes、no、edit")
         try:
+            if about is consent:
+                return consent.answer(self, lid, how, device_id)
             return about.answer(self, lid, how, line, device_id)
         except memory.Gone:
             raise Api(410, "erased", "这一次问已经彻底删了（local-helper erase）") from None
@@ -1303,6 +1315,19 @@ class Entrance:
                     return False
             self.say(INBOX, "job_failed", text, re.split(r"[，。]", text, maxsplit=1)[0][:60], extra={"problem": key})
             return True
+
+    def resend(self, conv: str, turn: int, why: dict) -> None:
+        """先只在本机答的一轮，他点了发（consent.answer）：后台线程里发给云端重答（gateway.resend）。出错告诉他。"""
+        def run() -> None:
+            try:
+                gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, SERVER).resend(
+                    conv, turn, why, gone=lambda conn: self._gone(conn, conv))
+            except gateway.Erased:
+                log.info("对话 %s 第 %d 轮：发给云端重答时被彻底删了，停下", conv, turn)
+            except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户（这一轮的回答还是本机的，留底里有出错的原因）
+                self.job_error("resend", "发给云端重答", e)
+            self.catch_up()
+        threading.Thread(target=run, name=f"resend {conv}/{turn}", daemon=True).start()
 
     def job_error(self, name: str, label: str, e: BaseException) -> None:
         """后台活出错。本地模型连不上的不马上说（常驻任务重启后头 10 分钟本来就连不上），交给心跳：连不上超过 30 分钟才说。"""
