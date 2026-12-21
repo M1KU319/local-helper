@@ -18,6 +18,7 @@
   · 网址、填的格子、点了要去的地方，都得在他点名的网站上；别的网站停下来问，他点头了这一次对话里就算点过名。
   · 每一格要有依据，程序照着原文查：他说的要在他的原话里；关于我、我的习惯要是真有的编号，值在那一条里；网页上的要在页面的字里。
     原样找不到的写 guess，程序再分两种：source 里有真编号、或者引了他的原话，是推的，记下从哪一条、怎么推的；都没有才是猜的。
+    值里有数、引的那几处里却没有数（引一句不沾边的「接着办」），也是猜的。
     勾选、是和否没法照字面查：依据在就放行，也算推的。
   · 真有答案、只有他知道的不许猜：问人名、生日、住址的格子（cells.py），和五位以上的号码（日期除外）。推的也要站得住：人名要是那一处的字
     或者它的拼音，生日要原样在里面，住址里的数要都在里面。职业、收入这类靠提示词。
@@ -286,6 +287,8 @@ def basis(a: dict, page_text: str, yes_no: bool) -> tuple[str, list[dict], bool]
     if kind == GUESS:
         quotes = [told(q) for q in [*[source] * (len(flat(source)) > 3), *re.findall(r"[「『“\"‘]([^「」『』“”\"‘’]+)[」』”\"’]", source)]]      # 整句就是他的话、没加引号的也算
         cites = [q for q in quotes if q] + numbered(source)
+        if not any(inside(value, c["line"]) for c in cites) and not counted(value, cites):
+            cites = []                                                       # 引的话跟这个数不沾边：还是猜的
         kind = GUESS if not cites else SAID if "t_ms" in cites[0] else ABOUT if cites[0]["id"][0] == "f" else HABIT
         return kind, cites, not cites or any(inside(value, c["line"]) for c in cites)
     if kind in (ABOUT, HABIT):
@@ -308,6 +311,16 @@ def basis(a: dict, page_text: str, yes_no: bool) -> tuple[str, list[dict], bool]
     if yes_no:
         return kind, cites, False
     raise Stop(f"「{value}」不在{what}里。换成对的那一处；{retry}")
+
+
+def counted(value: str, cites: list[dict]) -> bool:
+    """推出来的值里有数，得从数推：引的那几处里要有数，或者值里数以外的字就在那里（上午 9:00–12:00 ←「改成上午」）。
+    引一句不沾边的话（「接着办」）就把猜的天数说成推的，这里认回猜的。"""
+    v = digits(value)
+    if not nums(v):
+        return True
+    rest = flat(re.sub(r"\d+", "", v))
+    return any(nums(digits(c["line"])) or re.search("[两半十百千万]", c["line"]) or rest and rest in flat(c["line"]) for c in cites)
 
 
 def follows(ask: str, value: str, cites: list[dict]) -> bool:

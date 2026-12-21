@@ -576,6 +576,20 @@ def test_one_part_of_a_date(gate) -> None:
             assert got[0] == want, (value, basis, got)
 
 
+def test_a_number_from_an_unrelated_quote_is_a_guess(gate) -> None:
+    """引一句他说过、跟这个数不沾边的话，猜的天数不算推的（12-21 真模型考的 visa-2）；引的那一处里有数、或者值里别的字就在那里，才算推的。"""
+    said, facts = f"帮我把 https://{SITE}/apply 这张旅游签证表填好。接着办，办到提交为止。我 2027-03-01 出发，2027-03-15 回来。时间段改成上午", {"f2": "生日 1991 年 7 月 23 日，男"}
+    for label, value, source, kind in (
+            ("停留天数", "10", "用户说「接着办，办到提交为止」，没给天数；按常见旅游行程选 10 天，不超过页面写的「本次最多停留 30 天」", "guess"),
+            ("停留天数", "10", "你说「这张旅游签证表填好」，一般玩十天", "guess"),
+            ("停留天数", "10", "f2 写着男，按常见的", "about_me"),                        # 那一处里有数：认成推的，靠清单看
+            ("停留天数", "14", "你说「2027-03-01 出发，2027-03-15 回来」，相差 14 天", "said"),
+            ("时间段", "上午 9:00–12:00", "你说「时间段改成上午」", "said"),
+            ("称谓", "Mr", "f2 写着男", "about_me")):
+        _, _, g = gate("fill", {"ref": "e1", "value": value, "basis": "guess", "source": source}, form_item(T, label, value), said, facts)
+        assert (g["decision"], g["basis"], g["how"] is not None) == ("allow", kind, kind != "guess"), (value, source, g)
+
+
 def test_half_a_number_is_listed_as_derived(run: Run) -> None:
     run.put("e1", T, "护照号码").put("e2", "button", "提交申请", form=POST)
     run.filled("e1", "EA12345", "about_me", "f3")

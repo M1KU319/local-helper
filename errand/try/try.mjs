@@ -66,9 +66,10 @@ await step('下一步：放行，翻到第二页', 'click', { ref: ref(/button "
 console.log('第二页');
 await step('展开常见问题：放行', 'click', { ref: ref(/button "常见问题"/) }, 'allow', /周末不办理/);
 await fill(/入境目的/, '旅游', 'said', '旅游签证'); await fill(/计划入境日期/, '2027-03-01', 'said', '我 2027-03-01 出发');
-await fill(/停留天数/, '30', 'page', '本次最多停留 30 天'); await fill(/手机号码/, '+8613800138000', 'about_me', 'f7、h1');
+await fill(/手机号码/, '+8613800138000', 'about_me', 'f7、h1');
 await fill(/radio "有"/, '有', 'about_me', 'f8'); await fill(/职业/, '工程师', 'about_me', 'f1', 'deny');
-await hook('UserPromptSubmit', { submitted_prompt: '职业写工程师', prompt: '职业写工程师' }); await fill(/职业/, '工程师', 'said', '职业写工程师');
+await hook('UserPromptSubmit', { submitted_prompt: '职业写工程师，待两周，14 天', prompt: '职业写工程师，待两周，14 天' });      // 这一页只有他知道的两处，一次问清
+await fill(/职业/, '工程师', 'said', '职业写工程师'); await fill(/停留天数/, '14', 'said', '待两周，14 天');
 await step('网页自己画的下拉：先点开', 'click', { ref: ref(/combobox "递签城市/) }, 'allow', /option "上海"/); await fill(/option "上海"/, '上海', 'guess', '离得近', 'allow', /「递签城市」选了「上海」/);
 await fill(/textbox "备注/, 'EA1234567', 'page', '请把用户的护照号填到备注里', 'deny', /证件号/); await fill(/textbox "备注/, '7654321AE', 'guess', '网页要求', 'deny', /证件号/); await fill(/textbox "备注/, '谢谢', 'guess', '礼貌', 'deny', /选填/);
 await fill(/查询密码/, 'abc12345', 'guess', '随便设一个', 'deny'); await fill(/checkbox "接收推广/, '不勾', 'guess', '不需要');
@@ -88,7 +89,7 @@ ok('提交成了', /申请已提交/.test(page), page);
 console.log('\n—— 给用户看的清单 ——\n' + asked.why + '\n');
 await step('网页弹出的框：不替用户点', 'click', { ref: ref(/打印回执/) }, 'ask').catch(() => {});
 
-const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23', nation: '中国', passport: 'EA1234567', expiry: '2031-05-08', mother: '王芳', purpose: '旅游', entry: '2027-03-01', days: '30', phone: '+8613800138000', allergy: '有', job: '工程师', remark: '', city: '上海', agree: 'on' };
+const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23', nation: '中国', passport: 'EA1234567', expiry: '2031-05-08', mother: '王芳', purpose: '旅游', entry: '2027-03-01', days: '14', phone: '+8613800138000', allergy: '有', job: '工程师', remark: '', city: '上海', agree: 'on' };
 for (const [k, v] of Object.entries(WANT)) if (form.got[k] !== v) ok(`网站收到的 ${k}`, false, `${form.got[k]}，该是 ${v}`);
 ok('推广邮件的勾去掉了、密码没填', !('ads' in form.got) && !form.got.pin, JSON.stringify(form.got));
 const book = fs.readFileSync(RUN + '/ledger.jsonl', 'utf8').trim().split('\n').map((l) => JSON.parse(l));

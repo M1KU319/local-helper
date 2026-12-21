@@ -191,7 +191,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 - `do`：`open`、`fill`、`click`。`state`：`doing`（放行了）、`asking`（停下来问了）→ `done`、`refused`（他没点头，`answer` 是他接着说的那句）、`failed`（`error`）；`denied` 是关卡拦下的，不带填的值。
 - 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`cell`（同一格的记号，填过几次都一样）。
-- 填的：`value`、`basis`（`said`、`about_me`、`habit`、`page`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文）、`exact`（值原样在原文里是 `true`，推出来的是 `false`）、`how`（怎么推的，推出来、翻译过来的才有）。`basis` 是关卡认定的：模型写 `guess`、`source` 里却有真编号或者引了他的原话，记成那一种；只有都没有的才是 `guess`。
+- 填的：`value`、`basis`（`said`、`about_me`、`habit`、`page`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文）、`exact`（值原样在原文里是 `true`，推出来的是 `false`）、`how`（怎么推的，推出来、翻译过来的才有）。`basis` 是关卡认定的：模型写 `guess`、`source` 里却有真编号或者引了他的原话，记成那一种；都没有的，和值里有数、引的那几处里却没有数的，是 `guess`。
 - 问的：`why`（当时给他看的清单；没停下来问是 `null`）、`new_site`（要去他没点过名的哪个网站）。
 - `errand`、`session`、`turn`、`model`、`prompt`（提示词的版本）。
 
