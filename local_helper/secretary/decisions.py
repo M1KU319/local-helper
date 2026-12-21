@@ -363,15 +363,16 @@ _WRITTEN = "r.source_id = 'secretary' AND r.kind = 'chat.decision' AND r.device_
 
 
 def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
-    """这几件事（编号 → 一件）：哪个网站、填了几处、猜了几处、你改过几处、停下来问过几次、按了哪些改不回的、办完没有；cells、asks、others 是它的各条决定，
+    """这几件事（编号 → 一件）：哪个网站、填了几处、猜了几处、你改过几处、停下来问过几次、按了哪些改不回的、结束没有、办完了没有
+    （verdict：最后一次判的结论和逐条的判定，没判过是 None）；cells、asks、others 是它的各条决定，
     cells 里一格只有现在的那一条，填过几次的，前几次的更正都挂到它下面。"""
     rows = [decision_obj(r) for r in conn.execute(
         f"SELECT r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE {_WRITTEN} AND r.payload->'errand'->>'id' = ANY(%s)"
         " ORDER BY r.seq", (ids,))]
     corrections.attach(conn, rows)
     run = {r["ext_id"]: r["payload"] for r in conn.execute(
-        "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND erased_by IS NULL",
-        (work.SOURCE, [work.SAID, work.RUN], [*ids, *(f"{i}/s1" for i in ids)]))}
+        "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY seq",
+        (work.SOURCE, [work.SAID, work.RUN, work.VERDICT], [*ids, *(f"{i}/s1" for i in ids), *(f"{i}/verdict" for i in ids)]))}      # 结论有好几版：最后一版
     out = {}
     for i in ids:
         mine, cells = [d for d in rows if d["errand_id"] == i], {}
@@ -385,18 +386,20 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
             "filled": len(cells), "guessed": sum(d["basis"] == SELF for d in cells.values()), "corrected": sum(len(d["corrections"]) for d in cells.values()),
             "asked": len(asks) + sum(1 for d in mine if d["point"] == FILL and d["detail"]["asked"]),
             "pressed": [d["detail"]["on"] for d in asks if d["detail"]["do"] == "click" and d["detail"]["done"] and not d["detail"]["new_site"]],
-            "over": i in run, "said": run[f"{i}/s1"]["said"] if f"{i}/s1" in run else None}
+            "over": i in run, "said": run[f"{i}/s1"]["said"] if f"{i}/s1" in run else None,
+            "verdict": work.verdict(run[f"{i}/verdict"]) if f"{i}/verdict" in run else None}
         out[i] = {"about": about, "cells": list(cells.values()), "asks": asks, "others": [d for d in mine if d["point"] not in (FILL, ASK)]}
     return out
 
 
 def _errand_obj(e: dict, seq: int, t: datetime) -> dict:
     """“它替你定的”里办的一件事那一行。"""
-    a, derived = e["about"], sum(not d["detail"]["exact"] for d in e["cells"])
-    parts = [f"填了 {a['filled']} 处", f"猜了 {a['guessed']} 处", *([f"推了 {derived} 处"] if derived else []), *([f"你改了 {a['corrected']} 处"] if a["corrected"] else []), f"问过你 {a['asked']} 次",
+    a, derived, v = e["about"], sum(not d["detail"]["exact"] for d in e["cells"]), e["about"]["verdict"]
+    parts = [*([v["verdict"] + (f"（差 {len(v['missing'])} 条）" if v["verdict"] == "没办完" else "")] if v else []),
+             f"填了 {a['filled']} 处", f"猜了 {a['guessed']} 处", *([f"推了 {derived} 处"] if derived else []), *([f"你改了 {a['corrected']} 处"] if a["corrected"] else []), f"问过你 {a['asked']} 次",
              "按了" + "".join(f"「{x}」" for x in a["pressed"]) if a["pressed"] else "没提交" if a["over"] else "还没提交"]
-    return _row_obj(f"errand/{a['id']}", seq, t, ERRAND, f"{a['site']}：" + "，".join(parts), SELF if a["guessed"] else SAID,
-                    f"你说的：{a['said'][:80]}" if a["said"] else "", errand=a, errand_id=a["id"])
+    why = [work.gist(v)] * bool(v and v["verdict"] != "办完了") + [f"你说的：{a['said'][:80]}"] * bool(a["said"])
+    return _row_obj(f"errand/{a['id']}", seq, t, ERRAND, f"{a['site']}：" + "，".join(parts), SELF if a["guessed"] else SAID, "\n".join(why), errand=a, errand_id=a["id"])
 
 
 def of_errand(conn: Connection, id: str) -> dict:

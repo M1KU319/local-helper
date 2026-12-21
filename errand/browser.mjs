@@ -64,6 +64,7 @@ function hush(long) {
 }
 
 const LONG = 40;
+const LOAD = 15000, LATE = Symbol('late');                          // 点一下最多等网页多久；gate.py 认「过了 N 秒网页还没加载完」这句
 let agent, browser, tab;
 const state = { url: null, host: null, title: '', page: '', text: '', items: {}, seen: {}, filled: [], opened: null };
 const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
@@ -176,17 +177,24 @@ async function click(args) {
     const was = JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value])); await look();
     if (was !== JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value]))) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   }
-  const before = await browser.tabs.list();
+  const before = await browser.tabs.list(), name = i.text || i.label;
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
-  await at(ref).click();
-  const asks = await tab.getJsDialog();
-  if (asks) return `点了「${i.text || i.label}」，网页弹出一个框：「${asks.message}」。告诉用户：请自己在浏览器里点，点完说一声。`;
-  await tab.playwright.waitForTimeout(1000);
-  const tabs = await browser.tabs.list();                           // 点开了新标签页：跟过去；这一页自己关了：回到还开着的
-  const next = tabs.find((t) => !before.some((b) => b.id === t.id)) ?? (tabs.some((t) => t.id === tab.id) ? null : tabs.at(-1));
-  if (next) tab = await browser.tabs.get(next.id);
-  await tab.playwright.waitForLoadState({ state: 'domcontentloaded' });
-  return `点了「${i.text || i.label}」。现在的页面（还没变就过一会儿再 look）：\n` + await look();
+  const went = (async () => {                                       // 点下去、等网页加载完；一共最多 LOAD 毫秒，到了就如实说，不等了
+    await at(ref).click();
+    const asks = await tab.getJsDialog();
+    if (asks) return asks;
+    await tab.playwright.waitForTimeout(1000);
+    const tabs = await browser.tabs.list();                         // 点开了新标签页：跟过去；这一页自己关了：回到还开着的
+    const next = tabs.find((t) => !before.some((b) => b.id === t.id)) ?? (tabs.some((t) => t.id === tab.id) ? null : tabs.at(-1));
+    if (next) tab = await browser.tabs.get(next.id);
+    await tab.playwright.waitForLoadState({ state: 'domcontentloaded' });
+    return null;
+  })();
+  went.catch(() => {});                                             // 到点以后不再等它：它后来才出的错没人要，别让进程因此退出
+  const asks = await Promise.race([went, new Promise((ok) => setTimeout(() => ok(LATE), LOAD))]);
+  if (asks === LATE) return `点了「${name}」，过了 ${LOAD / 1000} 秒网页还没加载完，不知道点上没有。过一会儿用 look 看现在的页面，不要直接再点一次。`;
+  if (asks) return `点了「${name}」，网页弹出一个框：「${asks.message}」。告诉用户：请自己在浏览器里点，点完说一声。`;
+  return `点了「${name}」。现在的页面（还没变就过一会儿再 look）：\n` + await look();
 }
 
 async function open(args) {

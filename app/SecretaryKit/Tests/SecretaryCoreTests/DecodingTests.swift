@@ -111,7 +111,8 @@ struct DecodingTests {
 
     /// 接口 3.9：办的一件事合成一行，`errand` 里是数；点进去每一格带当时的清单、是不是原样在依据里。
     @Test func errandPage() throws {
-        let row = #"{"id":"2026-12-20-153012","site":"visa.example.com","title":"签证申请","filled":7,"guessed":1,"corrected":1,"asked":3,"pressed":["提交申请"],"over":true,"said":"帮我填这张表"}"#
+        let row = #"{"id":"2026-12-20-153012","site":"visa.example.com","title":"签证申请","filled":7,"guessed":1,"corrected":1,"asked":3,"pressed":["提交申请"],"over":true,"said":"帮我填这张表","#
+            + #""verdict":{"verdict":"没办完","missing":["交上去"],"why":[],"requirements":[{"id":"r2","text":"交上去","status":"unmet","reason":"还没按交表的按钮"}]}}"#
         let page = try JSONDecoder().decode(DecisionPage.self, from: Data(#"""
             {"decisions":[
               {"id":"d9","seq":40,"created_ms":9,"point":"fill","chose":"「职业」填「会计」","basis":"page","why":"网页上写的「职业：会计」",
@@ -128,6 +129,9 @@ struct DecodingTests {
         #expect(page.decisions[0].basis == .page && page.decisions[0].detail == .init(asked: "要填「职业」", exact: false))
         #expect(page.decisions[0].errand == nil && page.decisions[0].errandID == "2026-12-20-153012")
         #expect(page.errand == page.decisions[1].errand && page.errand?.filled == 7 && page.errand?.pressed == ["提交申请"])
+        #expect(page.errand?.verdict == .init(verdict: "没办完", missing: ["交上去"], requirements: [.init(id: "r2", text: "交上去", status: "unmet", reason: "还没按交表的按钮")]))
+        let old = try JSONDecoder().decode(Errand.self, from: Data(#"{"id":"e","site":"s","title":null,"filled":0,"guessed":0,"corrected":0,"asked":0,"pressed":[],"over":false,"said":null}"#.utf8))
+        #expect(old.verdict == nil)                                                    // 还没判过
     }
 
     /// 接口 3.9：替你定的事。依据六种，`self` 在 Swift 里叫 `own`；“看了、没什么要说”是按天合成的一条，带次数。

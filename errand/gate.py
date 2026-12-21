@@ -4,12 +4,16 @@
                     换回全文，见 pasted），和 ./do 后面跟的那句（do 写在 opening.txt 里）。翻历史调出来再发的没有出处，不记，当没说过
   PreToolUse        放行、拦下，或停下来问他。先记总账，记进去了才放行；每次都写一行 gate.jsonl，工具（browser.mjs）动手以前查它，没有就不做
   PostToolUse       （没做成是 PostToolUseFailure）同一条记录再记一版：做成了没有、那一格里现在是什么；查到的“关于我”“我的习惯”记进 facts.jsonl
-  Stop、SessionEnd  这一轮记下了什么，告诉他；结束时把没点头的、办完记总账，都记进去了就把这次的文件夹删掉
+  Stop              办完了没有（check.py），和这一轮记下了什么，告诉他：第一行是「办完了」「没办完」「要你看」
+  SessionEnd        把没点头的、办完记总账，都记进去了就把这次的文件夹删掉
 
 总账（docs/protocol.md「办事」）：来源 mac:errand，一件事的编号是这次文件夹的名字。走收件接口，用搬运器的那个令牌。
   errand.said       他说的一句（编号/s几）
   errand.step       打开、填一格、点一下，各一条（编号/这次调用的编号），一步一步写新的一版：doing 放行了、asking 停下来问了 →
                     done 做成了、refused 他没点头、failed 没做成；denied 是关卡拦下的（不带值）
+  errand.page       每一步（打开、看、填、点）做完以后的网页（编号/o 加第几步），办完了没有拿它当证据
+  errand.needs      从他的话里拆出来的要求（编号/needs），他说了新的话就拆一遍，新的一版
+  errand.verdict    办完了没有（编号/verdict），每一轮末尾判，结论变了才写新的一版
   errand.run        办完（编号）
 送不进去的先留在 ledger.jsonl，下一步以前补送；还送不进去，那一步就不做。没正常退出的，下次 ./do 起来时收尾（over）。
 
@@ -53,12 +57,15 @@ from urllib.parse import unquote, urlsplit
 import httpx
 from dotenv import dotenv_values
 
+import check
 from cells import HOME, NAME, YES_NO, notes, personal
 from local_helper.client import Client, UploadError
+from local_helper.vision import BadAnswer, ModelUnavailable, Vision
 from words import acts, undoable
 
 RUN = Path(os.environ["ERRAND_RUN"])
 FREE = ("mcp__errand__look", "mcp__local-helper__about_me", "mcp__local-helper__my_habits")
+ACTS = ("open", "fill", "click", "look")                                # 每一步做完以后存下网页的几样，按先后编号
 GUESS, SAID, ABOUT, HABIT, PAGE = "guess", "said", "about_me", "habit", "page"
 ID = re.compile(r"(?<![A-Za-z0-9])[fh]\d+(?![A-Za-z0-9])")              # “关于我”“我的习惯”里一条的编号
 
@@ -71,6 +78,9 @@ AGREE_HOW = "同意、声明这一类用 fill 填「勾上」（选项写那一�
 SIGN = re.compile(r"签名|签字|签署|signature|\bsign\b|initials", re.I)
 NO = re.compile(r"(?!无异议|没有?异议|不反对|无意见|no objection)(不|否|无|没|未|拒绝)|(no|not|none|never|disagree|decline|reject|do not|don't|i do not|i don't)\b", re.I)
 WRITE = re.compile(r"备注|留言|附言|说|写|注明|提一?[下句]|补充|加[上一]|强调|告诉|转告|通知|问|\b(notes?|comments?|remarks?|message|mention|tell|ask|say|write|add|let \w+ know)\b", re.I)      # 他要往备注框里写什么，那一句里有这样的字
+WHOLE = re.compile(r"(?:^|：\n)网址：")                                  # 工具回的是整页（打开、看、点了、在弹出来的列表里选了），不只是「某格现在是什么」
+LATE = re.compile(r"^点了「.*」，过了 \d+ 秒网页还没加载完")                 # browser.mjs：点下去以后网页一直没回话，这一步做没做成不知道，不存网页
+YOURS = re.compile(r"由用户自己|请用户自己|用户自己在浏览器|告诉用户自己|不归你填")       # 关卡说这一处要他自己来
 
 DAY, MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"
 YMD = re.compile(r"(?<!\d)((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)")       # 日期连着写：20270301
@@ -237,12 +247,17 @@ def ledger(kind: str, ext_id: str, t_ms: int, payload: dict) -> None:
                          "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": {"errand": RUN.name, **payload}})
 
 
+def settings() -> dict:
+    """项目的 .env，环境变量优先。"""
+    return {**dotenv_values(Path(__file__).resolve().parent.parent / ".env"), **os.environ}
+
+
 def post() -> None:
     """还没送的按先后送进总账。"""
     recs, n = rows("ledger.jsonl"), load("sent.json").get("n", 0)
     if not recs[n:]:
         return
-    env = {**dotenv_values(Path(__file__).resolve().parent.parent / ".env"), **os.environ}
+    env = settings()
     try:
         Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10)).upload(recs[n:])
     except httpx.TransportError as e:
@@ -475,6 +490,116 @@ def listing(first: str, st: dict) -> str:
     return "\n".join(out if ours else [*out, "这次我一格都没填。"])
 
 
+# ───────────── 办完了没有（check.py） ─────────────
+
+def order() -> list[str]:
+    """打开、看、填、点的每一次调用（被拦下的也算），按先后：第几个就是第几步。"""
+    return [g["id"] for g in rows("gate.jsonl") if g["tool"] in ACTS]
+
+
+def saw(g: dict, shown: str) -> None:
+    """这一步做完以后的网页：存下来，记总账。shown 是工具回给模型的那段；words 是页面上的字（不含格子里的值），只在回的是整页时有。"""
+    st, n = load("state.json"), order().index(g["id"]) + 1
+    p = {"n": n, "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": st.get("text") if WHOLE.search(shown) else None, "shown": shown}
+    add("pages.jsonl", p)
+    ledger("errand.page", f"{RUN.name}/o{n}", now(), p)
+
+
+def act(g: dict) -> str:
+    """这一步做了什么，一句。"""
+    a = g["input"]
+    if g["tool"] in ("open", "look"):
+        return f"打开 {a['url']}" if g["tool"] == "open" else "看页面"
+    name = (f"{g['at']['group']} / " if g["at"].get("group") else "") + (g.get("name") or "没写字的按钮")
+    if g["tool"] == "click":
+        return f"按「{name}」"
+    return {"勾上": f"勾上「{name}」", "不勾": f"不勾「{name}」"}.get(a["value"], f"「{name}」填「{a['value']}」")
+
+
+def steps() -> tuple[list[dict], dict[str, dict]]:
+    """每一步（编号、做了什么、做成没有、做完以后的网页是哪一页），和存下来的每一页（o 几 → 那一页）。
+    做成了：存下了网页；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是网页一直没加载完（LATE）。"""
+    pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
+    gates = {g["id"]: g for g in rows("gate.jsonl")}
+    out = []
+    for n, i in enumerate(order(), 1):
+        g, obs = gates[i], f"o{n}"
+        state = ("done" if obs in pages else "failed" if after.get(i, {}).get("failed") else "refused" if after.get(i, {}).get("refused")
+                 else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" else "unknown")
+        out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" else None, "asked": g["decision"] == "ask",
+                    "site": g.get("host"), "note": after.get(i, {}).get("failed")})
+    return out, pages
+
+
+def model() -> tuple[check.Ask, str]:
+    """本机模型（.env 里看图的那个，原版档）：拆要求、逐条判，不带工具。"""
+    env = settings()
+    v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
+    return lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0], v.model
+
+
+def split(said: list[dict]) -> dict:
+    """从他的话里拆要求，存下来，记总账。本机模型连不上、回答一直不能用：记下原因，这一轮的结论是要你看，下一轮再拆。"""
+    ask, name = model()
+    try:
+        got, error = check.split(ask, [r["text"] for r in said]), None
+    except (ModelUnavailable, BadAnswer) as e:
+        got, error = {"submit": None, "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{str(e)[:300]}"
+    needs = {**got, "said": len(said), "model": name, "prompt": check.NEEDS_VERSION, "error": error}
+    (RUN / "needs.json").write_text(json.dumps(needs, ensure_ascii=False))
+    ledger("errand.needs", f"{RUN.name}/needs", now(), needs)
+    return needs
+
+
+def judged(d: dict | None, ask: bool) -> dict | None:
+    """这件事现在办完了没有：结论和给他看的话。ask：能叫本机模型（每一轮末尾）；结束时不叫，模型那几条记成看不出。
+    从上次判到现在什么都没变的，用上次的；结论变了才记总账。他一句话都没说过的，没有要办的事。"""
+    said = rows("said.jsonl")
+    if not said:
+        return None
+    needs = load("needs.json")
+    if ask and (needs.get("said") != len(said) or needs.get("error")):
+        needs = split(said)
+    ss, pages = steps()
+    key = hashlib.sha256(json.dumps([needs, [(s["n"], s["state"]) for s in ss], sorted(pages)], ensure_ascii=False).encode()).hexdigest()
+    last = load("verdict.json")
+    if last.get("key") == key and not (ask and last["again"]):
+        return last["v"]
+    st = load("state.json")
+    shown = check.review(pages, st.get("seen", {}))
+    reqs = check.requirements(needs or {"submit": None, "needs": []}, bool(st.get("seen")), bool(shown))
+    got = check.program(reqs, ss, pages, st.get("seen", {}), shown)
+    theirs, judge = [r for r in reqs if r["by"] == "model"], None
+    why = [needs["error"]] if needs.get("error") else ["还没从你的话里拆出要求（中途退出）"] if not needs else ["你后来说的话还没拆成要求（中途退出）"] if needs["said"] != len(said) else []
+    if theirs and any(r["status"] == check.UNMET for r in reqs if r["by"] == "program"):
+        check.skip(theirs, "前面几条办好了再判")
+    elif theirs and not ask:
+        check.skip(theirs, "最后一轮没判（中途退出）")
+    elif theirs:
+        ask_, name = model()
+        try:
+            judge = check.judge(ask_, theirs, ss, pages) | {"model": name}
+        except ModelUnavailable as e:
+            check.skip(theirs, "本机模型连不上，没能判")
+            judge = {"model": name, "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [], "failed": True}
+            why.append(f"本机模型连不上：{str(e)[:300]}")
+        if judge.get("failed") and judge["errors"]:
+            why.append(f"本机模型判了 {judge['tries']} 次，回答都不能用（最后一次：{'；'.join(judge['errors'][-1])[:300]}）")
+    if unsure := [s for s in ss if s["do"] != "look" and s["state"] == "unknown" and not any(p["n"] > s["n"] for p in pages.values())]:      # 后面又存下了网页的：看得到后来怎样了
+        why.append(f"有 {len(unsure)} 步做没做成不知道：" + "、".join(f"第 {s['n']} 步{s['what']}" for s in unsure))
+    v = check.conclude(reqs, why)
+    nodded = {call(g["input"]) for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] == "ask"}          # 同意、声明：他点了头的不算猜的
+    guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and call(f["call"]) not in nodded] if st.get("filled") else []
+    yours = list(dict.fromkeys(g["name"] for g in rows("gate.jsonl") if g["decision"] == "deny" and g.get("name") and YOURS.search(g["why"])))
+    out = {**v, "requirements": reqs, "told": check.told(v, reqs, got, guessed, yours), "upto": {"steps": len(ss), "said": len(said)}, "judge": judge,
+           "session": d and d.get("session_id"), "turn": d and turn(d)}
+    if [out[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
+        ledger("errand.verdict", f"{RUN.name}/verdict", now(), out)
+    again = bool(needs.get("error") or (judge or {}).get("failed"))            # 模型没拆成、没判成的：下一轮末尾什么都没变也再试
+    (RUN / "verdict.json").write_text(json.dumps({"key": key, "again": again, "v": out}, ensure_ascii=False))
+    return out
+
+
 # ───────────── 每件事 ─────────────
 
 def before(d: dict) -> None:
@@ -529,12 +654,16 @@ def after(d: dict) -> None:
         add("facts.jsonl", {e["id"]: {k: e[k] for k in ("line", "created_ms", "changed_ms")} for e in got.get("facts", got.get("habits"))})
         return
     g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"]), None)
+    shown = "".join(p["text"] for p in d["tool_response"]["llmContent"])
+    if g and g["tool"] in ACTS and not LATE.match(shown):
+        saw(g, shown)
     if not g or name in FREE:
+        sent()
         return
     if g.get("host"):
         add("hosts.jsonl", {"host": g["host"]})
     f = next(x for x in reversed(done(load("state.json"))) if call(x["call"]) == call(a)) if g["tool"] == "fill" else None
-    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}))
+    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"late": True} if LATE.match(shown) else {}))      # late：网页一直没回话，点上没有不知道
     sent()
 
 
@@ -560,7 +689,7 @@ def waiting() -> list[dict]:
 def refused(answer: str | None = None) -> None:
     """他说下一句（answer）、或者结束时，还没做的就是他没点头的：记总账，这一件从此可以再问。"""
     for g in waiting():
-        add("after.jsonl", {"id": g["id"]})
+        add("after.jsonl", {"id": g["id"], "refused": True})
         step(g, "refused", answer=answer)
 
 
@@ -574,6 +703,7 @@ def over(reason: str | None) -> None:
     """这件事办完了：都进了总账就删掉这次的文件夹，没进去的留着，下次 ./do 起来时再来一遍。"""
     if rows("ledger.jsonl") and not (RUN / "over.json").exists():
         refused()
+        judged(None, ask=False)                                # 最后一轮没判完的（中途退出）补一版，不叫模型
         ledger("errand.run", RUN.name, now(), {"state": "over", "reason": reason})
         (RUN / "over.json").write_text("{}")
     post()
@@ -611,9 +741,11 @@ def main() -> None:
             if g := next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None):
                 step(g, "failed", error=d["error"])
                 sent()
-        case "Stop":
-            if new := noted("told.json"):
-                print(json.dumps({"systemMessage": f"这一轮记下了 {len(new)} 条：" + "；".join(new)}, ensure_ascii=False))
+        case "Stop":                                           # 他看到的最后一段话由程序写：模型自己说办完了不算
+            v, new = judged(d, ask=True), noted("told.json")
+            sent()
+            if say := [v["told"]] * bool(v) + [f"这一轮记下了 {len(new)} 条：" + "；".join(new)] * bool(new):
+                print(json.dumps({"systemMessage": "\n".join(say)}, ensure_ascii=False))
         case "SessionEnd" if d.get("reason") != "clear":       # /clear 只清对话，事还在办
             try:
                 over(d.get("reason"))

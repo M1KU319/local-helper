@@ -25,7 +25,7 @@ BUCKET_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY, 
 
 class SearchProjector(Projector):
     name = "search"
-    version = 6              # 6：办的事一件一篇（errand.py）
+    version = 7              # 6：办的事一件一篇（errand.py）；7：那一篇里加上办完了没有
     tables = ("search_docs",)
 
     def __init__(self) -> None:

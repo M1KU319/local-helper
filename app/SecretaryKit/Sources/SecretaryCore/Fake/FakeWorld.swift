@@ -184,7 +184,8 @@ struct FakeWorld: Sendable {
             for (id, e) in errands {
                 let last = decisions.last { $0.errandID == id }!
                 let derived = decisions.filter { $0.errandID == id && $0.point == "fill" && $0.detail.exact == false }.count
-                let parts = ["填了 \(e.filled) 处", "猜了 \(e.guessed) 处", "推了 \(derived) 处", "你改了 \(e.corrected) 处", "问过你 \(e.asked) 次"] + e.pressed.map { "按了「\($0)」" }
+                let verdict = e.verdict.map { [$0.verdict + ($0.verdict == "没办完" ? "（差 \($0.missing.count) 条）" : "")] } ?? []
+                let parts = verdict + ["填了 \(e.filled) 处", "猜了 \(e.guessed) 处", "推了 \(derived) 处", "你改了 \(e.corrected) 处", "问过你 \(e.asked) 次"] + e.pressed.map { "按了「\($0)」" }
                 rows.append(Decision(id: "errand/\(id)", seq: last.seq, createdMs: last.createdMs, point: "errand",
                                      chose: "\(e.site)：" + parts.joined(separator: "，"), why: "你说的：\(e.said ?? "")",
                                      basis: e.guessed > 0 ? .own : .said, by: "model", errandID: id, errand: e))
@@ -632,7 +633,14 @@ struct FakeWorld: Sendable {
         decide(ask(12, "你点了头", fixed))
         decide(Decision(id: "", seq: 0, createdMs: t + 250_000, point: "remember", chose: "记下了（关于你）：妈妈叫陈桂芳",
                         why: "你 \(Self.hm(t + 200_000)) 办事的时候说的那句话里告诉我的", basis: .said, by: "model", errandID: id))
-        errands[id] = Errand(id: id, site: site, title: "签证申请", filled: 10, guessed: 2, corrected: 1, asked: 3, pressed: ["提交申请"], said: said)
+        let verdict = ErrandVerdict(verdict: "办完了", requirements: [
+            .init(id: "r1", text: "每页必填的都填了", status: "satisfied", reason: "走过的 3 页上必填的都有值"),
+            .init(id: "r2", text: "交上去", status: "satisfied", reason: "第 14 步按「提交申请」，你点了头"),
+            .init(id: "r3", text: "交完看到确认页和申请号", status: "satisfied", reason: "o14 上有确认的字，申请号 VN20270301A"),
+            .init(id: "r4", text: "把要付的钱、约的时间、下一步告诉你", status: "satisfied", reason: "确认页上的写给你了"),
+            .init(id: "r5", text: "出发日期是 2027 年 3 月 1 日", status: "satisfied", reason: "第 3 步填了入境日期，o14 上是 2027-03-01"),
+            .init(id: "r6", text: "紧急联系人是我妈陈桂芳", status: "satisfied", reason: "第 11 步填了陈桂芳")])
+        errands[id] = Errand(id: id, site: site, title: "签证申请", filled: 10, guessed: 2, corrected: 1, asked: 3, pressed: ["提交申请"], said: said, verdict: verdict)
     }
 
     /// 判断过的几个名字，和顺口问的一句。

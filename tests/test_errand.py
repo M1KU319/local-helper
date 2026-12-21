@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pty
+import re
 import shutil
 import subprocess
 import sys
@@ -48,22 +49,63 @@ class Inbox(BaseHTTPRequestHandler):
         pass
 
 
+class Model(BaseHTTPRequestHandler):
+    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503。
+    prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
+    prompts: list[str] = []
+    formats: list[dict] = []
+    down = False
+    answer = None
+
+    @staticmethod
+    def plain(text: str) -> dict:
+        return {"no_submit": [], "needs": []} if "拆成几条要求" in text else {"requirements": []}
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        text = body["messages"][0]["content"][-1]["text"]
+        Model.prompts.append(text)
+        Model.formats.append(body["response_format"])
+        ans = (Model.answer or Model.plain)(text)
+        out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
+        self.send_response(503 if Model.down else 200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a) -> None:
+        pass
+
+
+def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
+    """关卡叫的本机模型换成 Model（环境变量先于 .env：测试不碰 .env 里真的模型）。"""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
+    Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
+    return server
+
+
 @pytest.fixture(scope="module", autouse=True)
 def inbox():
-    """这里的测试都往它那儿记，不碰 .env 里的收件接口（环境变量先于 .env）。"""
+    """这里的测试都往它那儿记，不碰 .env 里的收件接口和本机模型（环境变量先于 .env）。"""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Inbox)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with pytest.MonkeyPatch.context() as m:
         m.setenv("LOCAL_HELPER_URL", f"http://127.0.0.1:{server.server_port}")
         m.setenv("LOCAL_HELPER_TOKEN", "fake")
         m.setenv("ERRAND_MODEL", "编的模型")
+        model = fake_model(m)
         yield
     server.shutdown()
+    model.shutdown()
 
 
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
     Inbox.got, Inbox.down = [], False
+    Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
 
 
 class Run:
@@ -114,7 +156,7 @@ class Run:
         key = f"{self.state['page']}|{i['label']}"
         self.state["filled"].append({"key": key, "page": self.state["page"], "url": self.state["url"], "group": i["group"], "label": i["label"], "value": value, "call": args})
         self.state["seen"][key] = {"page": self.state["page"], "group": i["group"], "label": i["label"], "role": i["role"], "value": "" if value == "不勾" else value, "required": i["required"], "secret": None}
-        self.post("mcp__errand__fill", args, f"t{self.n}")
+        self.post("mcp__errand__fill", args, f"t{self.n}", f"「{i['label']}」现在是「{value}」")
         return say
 
     def rows(self, name: str) -> list[dict]:
@@ -724,7 +766,7 @@ def test_what_cannot_be_recorded_is_not_done(run: Run) -> None:
     assert run.d.exists() and len(Inbox.got) == n                                                    # 没记进去的留着
     Inbox.down = False
     subprocess.run([sys.executable, "gate.py", "over"], cwd=ERRAND, env=run.env, check=True)                     # 下次 ./do 起来时再送
-    assert [(r["ext_id"].split("/")[-1], r["payload"].get("state")) for r in Inbox.got[n:]] == [("t1", "doing"), ("t1", "denied"), ("s2", None), (run.d.name, "over")]
+    assert [(r["ext_id"].split("/")[-1], r["payload"].get("state")) for r in Inbox.got[n:]] == [("t1", "doing"), ("t1", "denied"), ("s2", None), ("verdict", None), (run.d.name, "over")]
     assert not run.d.exists()
 
 
@@ -780,10 +822,11 @@ def test_after_a_no_it_is_not_asked_again_until_he_speaks(run: Run) -> None:
 
 
 def test_noted_is_told_once(run: Run) -> None:
-    assert run.hook("Stop") == {}
+    first = run.hook("Stop")["systemMessage"]                                                       # 每一轮末尾都说办完了没有
+    assert first.startswith("没办完。") and "记下了" not in first
     (run.d / "noted.txt").write_text("妈妈叫王芳\n")
-    assert "妈妈叫王芳" in run.hook("Stop")["systemMessage"]
-    assert run.hook("Stop") == {}
+    assert run.hook("Stop")["systemMessage"] == first + "\n这一轮记下了 1 条：妈妈叫王芳"
+    assert run.hook("Stop")["systemMessage"] == first
 
 
 @pytest.mark.parametrize("args", [["-p", "填表"], ["填表", "--yolo"], ["填表"]], ids=["带 -p", "带别的参数", "不在终端里"])
@@ -837,6 +880,60 @@ def test_the_whole_form_in_a_hidden_view(home: Path) -> None:
     """和真 Chrome 里试的是同一个脚本：填三页、提交，核对网站收到的和清单。"""
     p = subprocess.run([NODE, ERRAND / "try/try.mjs"], env={**os.environ, "HOME": str(home)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100)
     assert p.returncode == 0 and p.stdout.rstrip().endswith("都对"), p.stdout + p.stderr
+
+
+class Slow(BaseHTTPRequestHandler):
+    """一张只有「提交」的表；交上去以后只回半页，一直不结束（网站一直没回完）。"""
+    held = threading.Event()
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write('<!doctype html><title>t</title><h1>报名</h1><form method="post" action="/slow"><button>提交</button></form>'.encode())
+
+    def do_POST(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write("<!doctype html><title>t</title><h1>正在处理</h1><p>请稍候".encode())
+        self.wfile.flush()
+        Slow.held.wait(60)
+
+    def log_message(self, *a) -> None:
+        pass
+
+
+def test_a_click_never_hangs(home: Path, tmp_path: Path, monkeypatch) -> None:
+    """点下去以后网页一直没加载完：click 15 秒左右如实回话（关卡认这句），之后 look 照样能看。2026-12-21 考卷里一次点击挂住了 90 秒以上。"""
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{site.server_port}/"
+    p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**os.environ, "HOME": str(home), "ERRAND_RUN": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def call(n: int, tool: str, args: dict) -> str:
+        with open(tmp_path / "gate.jsonl", "a") as f:
+            f.write(json.dumps({"tool": tool, "input": args, "decision": "allow"}) + "\n")
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": tool, "arguments": args}}) + "\n")
+        p.stdin.flush()
+        return json.loads(p.stdout.readline())["result"]["content"][0]["text"]
+    p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}) + "\n"
+                  + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    p.stdin.flush()
+    p.stdout.readline()
+    ref = re.search(r'button "提交" \[ref=(\w+)\]', call(1, "open", {"url": url}))[1]
+    t = time.monotonic()
+    said = call(2, "click", {"ref": ref})
+    took = time.monotonic() - t
+    assert said == "点了「提交」，过了 15 秒网页还没加载完，不知道点上没有。过一会儿用 look 看现在的页面，不要直接再点一次。" and 14 < took < 25
+    monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import gate
+    assert gate.LATE.match(said) and call(3, "look", {}).startswith(f"网址：{url}slow\n")
+    Slow.held.set()
+    p.stdin.close()
+    assert p.wait(10) == 0
+    site.shutdown()
 
 
 def test_tools_do_nothing_when_the_gate_did_not_run(home: Path, tmp_path: Path) -> None:

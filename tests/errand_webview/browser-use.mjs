@@ -16,11 +16,13 @@ function send(o) {
     readline.createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l), [ok, no] = waiting.get(m.id); waiting.delete(m.id); m.error ? no(new Error(m.error)) : ok(m.value); }); return p; })();
   return new Promise((ok, no) => { waiting.set(++n, [ok, no]); view.stdin.write(JSON.stringify({ id: n, ...o }) + '\n'); });
 }
-const js = async (code) => { if (!(await send({ js: 'return !!window.__pw' }))) await send({ js: READY }); return JSON.parse(await send({ js: `return JSON.stringify((await (async () => { ${code} })()) ?? null)` })); };
+const ready = async () => { if (!(await send({ js: 'return !!window.__pw' }))) await send({ js: READY }); };
+const js = async (code) => { await ready(); return JSON.parse(await send({ js: `return JSON.stringify((await (async () => { ${code} })()) ?? null)` })); };
+const run = async (code) => { await ready(); return send({ run: `(() => { ${code}; return true })()` }); };     // 同步的：点了按钮页面跳走，也先回话
 const locator = (sel) => {
   const on = (code) => js(`const el = __pw.querySelector(__pw.parseSelector(${JSON.stringify(sel)}), document, true); ${code}`), J = JSON.stringify;
   return { count: () => js(`return __pw.querySelectorAll(__pw.parseSelector(${J(sel)}), document).length`), evaluate: (fn, arg) => on(`return (${fn})(el, ${J(arg ?? null)})`),
-    click: () => on("el.removeAttribute('target'); el.click()"), check: () => on('el.checked || el.click()'), setChecked: (v) => on(`el.checked === ${v} || el.click()`),
+    click: () => run(`const el = __pw.querySelector(__pw.parseSelector(${J(sel)}), document, true); el.removeAttribute('target'); el.click()`), check: () => on('el.checked || el.click()'), setChecked: (v) => on(`el.checked === ${v} || el.click()`),
     selectOption: ({ label }) => on(`const r = __pw.selectOptions(el, [{ label: ${J(label)} }]); if (typeof r === 'string') throw new Error(r)`),
     fill: (v) => on(`if (__pw.fill(el, ${J(v)}) === 'needsinput') { el.value = ${J(v)}; el.dispatchEvent(new Event('input', { bubbles: true })); }`) };
 };

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from test_errand import ERRAND, POST, SITE, Run, T
+from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
 from test_secretary import REMEMBER, Lh
 
 from local_helper import erase
@@ -21,6 +21,7 @@ RUN = "2026-12-20-153012"
 SAID = f"帮我填 https://{SITE}/apply 这张签证表，2027-03-01 出发"
 FIX = "职业写错了，我是会计。我妈叫陈桂芳，紧急联系人填她"
 C = "checkbox"
+DONE = "提交成功\n申请号：VN20270301A\n请于 2027 年 2 月 20 日前递交护照"
 
 
 @pytest.fixture()
@@ -45,8 +46,10 @@ def ledger(env, monkeypatch):
     monkeypatch.setenv("LOCAL_HELPER_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("LOCAL_HELPER_TOKEN", env.w.headers["Authorization"].removeprefix("Bearer "))
     monkeypatch.setenv("ERRAND_MODEL", "编的模型")
+    model = fake_model(monkeypatch)
     yield Pipe
     server.shutdown()
+    model.shutdown()
 
 
 @pytest.fixture()
@@ -64,14 +67,8 @@ def at(run: Run, page: str, **state) -> None:
     run.items.clear()
 
 
-def nod(run: Run, tool: str, args: dict) -> None:
-    """停下来问了，他点了头，做成了。"""
-    assert run.pre(tool, args)[0] == "ask"
-    run.post(f"mcp__errand__{tool}", args, f"t{run.n}")
-
-
 def do_it(lh: Lh, *, close: bool = True) -> Run:
-    """三页的假表单：有猜的、推的、问的，中途他改了一格、说了一句关于自己的事。"""
+    """三页的假表单：有猜的、推的、问的，中途他改了一格、说了一句关于自己的事；交上去，看到确认页，这一轮末尾判办完了没有。"""
     folder = Path(lh.settings.errand_dir) / RUN
     folder.mkdir(parents=True)
     run = Run(folder, SAID).facts()
@@ -101,8 +98,11 @@ def do_it(lh: Lh, *, close: bool = True) -> Run:
     run.filled("e5", "陈桂芳", "said", "我妈叫陈桂芳")
     at(run, "提交")
     run.put("e1", "button", "提交申请", form=POST)
-    nod(run, "click", {"ref": "e1"})
+    assert run.pre("click", {"ref": "e1"})[0] == "ask"                                              # 他点了头，交上了
+    at(run, "提交成功", text=DONE)
+    run.post("mcp__errand__click", {"ref": "e1"}, f"t{run.n}", f"点了「提交申请」。现在的页面：\n网址：https://{SITE}/done\n标题：签证申请\n{DONE}")
     if close:
+        run.hook("Stop")
         run.hook("SessionEnd", reason="prompt_input_exit")
     return run
 
@@ -125,7 +125,8 @@ def test_one_errand_from_the_gate_to_the_app(lh):
 
     # 记下的事：写进 noted.txt（状态行和这一轮末尾显示），这一轮末尾说一遍
     assert (run.d / "noted.txt").read_text() == "妈妈叫陈桂芳（关于你）\n"
-    assert run.hook("Stop")["systemMessage"] == "这一轮记下了 1 条：妈妈叫陈桂芳（关于你）"
+    say = run.hook("Stop")["systemMessage"]
+    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.endswith("\n这一轮记下了 1 条：妈妈叫陈桂芳（关于你）")
     [fact] = rows(lh, "chat.fact")
     assert (fact["payload"]["origin"]["errand"], fact["payload"]["said_in"]) == ({"id": RUN, "step": f"{RUN}/s2"}, None)
     assert "妈妈叫陈桂芳" in (lh.tmp / "关于我.md").read_text()
@@ -156,9 +157,12 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     app = lh.client()
     page = app.decisions()
     [row] = page["decisions"]
-    assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 3 次，按了「提交申请」")
-    assert row["errand"] == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 8, "guessed": 1, "corrected": 1, "asked": 3,
-                             "pressed": ["提交申请"], "over": True, "said": SAID}
+    assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：办完了，填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 3 次，按了「提交申请」")
+    assert {k: v for k, v in row["errand"].items() if k != "verdict"} == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 8, "guessed": 1, "corrected": 1, "asked": 3,
+                                                                       "pressed": ["提交申请"], "over": True, "said": SAID}
+    v = row["errand"]["verdict"]
+    assert (v["verdict"], v["missing"], v["why"]) == ("办完了", [], []) and v["requirements"][1] == {"id": "r2", "text": "交上去", "status": "satisfied",
+                                                                                                "reason": "第 13 步按「提交申请」，你点了头"}
     assert (page["week"]["mine"]["fill"], page["week"]["corrected"]) == (2, 1) and page["freshness"]["mac:errand"]
     detail = app.decisions(**{"errand_id": RUN})
     assert [d["chose"] for d in detail["decisions"]] == [
@@ -174,6 +178,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     whole = lh.env.http.get(f"/v1/records/{hit['seq']}", headers=lh.env.r.headers).json()["errand"]
     assert whole["id"] == RUN and "「职业」填「会计」（你 " in whole["text"] and "；先填过「学生」）" in whole["text"]
     assert "「称谓」填「Mr」（“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男）" in whole["text"]
+    assert "办完了没有：\n办完了（做了 13 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "r3 交完看到确认页和申请号：办到了，o13 上有确认的字，申请号 VN20270301A" in whole["text"]
 
 
 def test_a_wrong_derivation_counts_as_its_mistake(lh):
@@ -195,11 +200,13 @@ def test_erase_one_errand(lh, env, monkeypatch):
     env.project()
     args = lambda **k: type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": False, **k})      # noqa: E731
     before = env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL")
+    kinds = lambda: env.scalar("SELECT string_agg(DISTINCT kind, ' ' ORDER BY kind) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL")      # noqa: E731
+    assert kinds() == "errand.needs errand.page errand.run errand.said errand.step errand.verdict"
     out = erase.cli(args(), lh.settings, env.pool)
     assert "预演" in out and f"办的一件事 {RUN}" in out and "记住的事：1 条跟着删掉" in out
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL") == before
     out = erase.cli(args(execute=True), lh.settings, env.pool)
-    assert "已删除" in out
+    assert "已删除" in out and kinds() is None                                                       # 存下的网页、拆的要求、结论跟着删
     left = env.scalar("SELECT string_agg(payload::text, ' ') FROM records WHERE erased_by IS NULL")
     assert not any(x in left for x in ("ZHANG", "会计", "陈桂芳", "酒店", SITE))
     for table in ("search_docs", "chunks"):

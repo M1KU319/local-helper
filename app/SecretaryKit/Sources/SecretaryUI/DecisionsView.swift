@@ -128,6 +128,26 @@ struct ErrandView: View {
                     } footer: {
                         Text("要彻底删掉这件事，在 Mac 上用命令 local-helper erase errand 加这个编号。")
                     }
+                    if let v = e.verdict {
+                        Section {
+                            ForEach(v.requirements) { r in
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(r.text)
+                                        if let reason = r.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                } icon: {
+                                    Image(systemName: r.status == "satisfied" ? "checkmark.circle" : r.status == "unmet" ? "xmark.circle" : "questionmark.circle")
+                                        .foregroundStyle(r.status == "satisfied" ? Color.green : r.status == "unmet" ? Color.red : Color.orange)
+                                }
+                            }
+                            ForEach(v.why, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                        } header: {
+                            Text("办完了没有：\(v.verdict)")
+                        } footer: {
+                            Text("每一轮末尾对着存下的网页一条一条查：每条都有证据地办到了才算办完；它自己说办完了不算。")
+                        }
+                    }
                     ForEach(Self.groups(page.decisions), id: \.title) { g in
                         Section("\(g.title)（\(g.rows.count) 处）") {
                             ForEach(g.rows) { d in

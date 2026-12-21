@@ -370,9 +370,11 @@ public struct Errand: Codable, Sendable, Hashable, Identifiable {
     public var over: Bool
     /// 你说的第一句。
     public var said: String?
+    /// 办完了没有：最后一次判的结论和逐条的判定；还没判过是 nil。
+    public var verdict: ErrandVerdict?
 
     public init(id: String, site: String, title: String? = nil, filled: Int, guessed: Int, corrected: Int = 0, asked: Int,
-                pressed: [String] = [], over: Bool = true, said: String? = nil) {
+                pressed: [String] = [], over: Bool = true, said: String? = nil, verdict: ErrandVerdict? = nil) {
         self.id = id
         self.site = site
         self.title = title
@@ -383,6 +385,40 @@ public struct Errand: Codable, Sendable, Hashable, Identifiable {
         self.pressed = pressed
         self.over = over
         self.said = said
+        self.verdict = verdict
+    }
+}
+
+/// 办的一件事办完了没有（接口 3.9）：`./do` 每一轮末尾对着存下的网页逐条判，按死规矩定结论。
+public struct ErrandVerdict: Codable, Sendable, Hashable {
+    /// 「办完了」「没办完」「要你看」。
+    public var verdict: String
+    /// 没办完：差的那几条；要你看：看不出的那几条。
+    public var missing: [String]
+    /// 要求以外让人拿不准的（本机模型连不上、有一步做没做成不知道……）。
+    public var why: [String]
+    public var requirements: [Requirement]
+
+    public struct Requirement: Codable, Sendable, Hashable, Identifiable {
+        public var id: String
+        public var text: String
+        /// `satisfied` 办到了、`unmet` 没办到、`unknown` 看不出。
+        public var status: String
+        public var reason: String?
+
+        public init(id: String, text: String, status: String, reason: String? = nil) {
+            self.id = id
+            self.text = text
+            self.status = status
+            self.reason = reason
+        }
+    }
+
+    public init(verdict: String, missing: [String] = [], why: [String] = [], requirements: [Requirement] = []) {
+        self.verdict = verdict
+        self.missing = missing
+        self.why = why
+        self.requirements = requirements
     }
 }
 

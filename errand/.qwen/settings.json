@@ -14,7 +14,7 @@
     "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
     "PostToolUse": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
     "PostToolUseFailure": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 900}]}],
     "SessionEnd": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}]
   }
 }
