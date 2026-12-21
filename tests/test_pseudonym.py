@@ -368,7 +368,8 @@ def test_titles_in_the_last_look():
 @pytest.mark.parametrize("text, entities, out", [
     ("班主任在 Year 3 Willow 班，周四开会", [("机构", "Willow 班")], "班主任在 <机构1>,周四开会"),
     ("在Year 3 Willow班开会", [("机构", "Year 3 Willow")], "在<机构1>开会"),
-    ("三年级 Willow 班家长群", [("机构", "Willow")], "<机构1>家长群"),
+    ("三年级 Willow 班家长群", [("机构", "Willow")], "<机构1>"),                 # 群名的尾巴也并进去
+    ("Year 3 Willow 班的家长会", [], "<机构1>的家长会"),                       # 年级、班名、班
     ("在 Year 3 Willow 班,学号", [("地点", "Year 3 Willow")], "在 <机构1>,学号"),            # 模型把班级列成过地点
     ("三年级 2 班的家长会", [], "<机构1>的家长会"),
     ("三年级2班的家长会", [("机构", "2班")], "<机构1>的家长会"),
@@ -385,6 +386,112 @@ def test_grade_goes_into_the_class_code(text, entities, out):
     got = p.final_check(p.apply(text))
     assert re.sub(r"机构[0-9]+", "机构", got) == re.sub(r"机构[0-9]+", "机构", out)
     assert CODE_RE.sub(lambda m: p.book.value(m.group()), got) == normalize(text)
+
+
+@pytest.mark.parametrize("text, dictionary, entities, out", [
+    # 学校、班名后面的班、群
+    ("明德小学三(2)班家长群：明天穿校服", [("机构", ["明德小学"])], [], "<机构2>:明天穿校服"),
+    ("明德小学家校群", [("机构", ["明德小学"])], [], "<机构2>"),
+    ("Larkfield Primary 三年级家长群 有 12 条新消息", [("机构", ["Larkfield Primary"])], [], "<机构2> 有 12 条新消息"),
+    ("Larkfield Primary PTA: cake sale", [("机构", ["Larkfield Primary"])], [], "<机构2>: cake sale"),
+    ("明德小学三年级的学生", [("机构", ["明德小学"])], [], "<机构2>的学生"),
+    ("Year 3 Willow 班", [], [("人物", "Willow")], "<机构1>"),                 # 人名夹在年级和「班」中间：是班名
+    # 公司的法律后缀
+    ("合同方：Kessler Logistik GmbH", [], [("公司", "Kessler Logistik")], "合同方:<公司2>"),
+    ("Kessler Logistik GmbH & Co. KG", [], [("公司", "Kessler Logistik GmbH")], "<公司2>"),
+    ("付款给 Vantor Systems B.V.", [], [("公司", "Vantor Systems")], "付款给 <公司2>"),
+    ("启岚科技（杭州）有限公司 11 月工资条", [("公司", ["启岚科技"])], [], "<公司2> 11 月工资条"),
+    # 不并的
+    ("明德小学会通知", [("机构", ["明德小学"])], [], "<机构1>会通知"),
+    ("明德小学班主任", [("机构", ["明德小学"])], [], "<机构1>班主任"),
+    ("Alice Wang 三年级", [("人物", ["Alice Wang"])], [], "<人物1> 三年级"),
+])
+def test_class_group_and_company_tails_join_the_code(text, dictionary, entities, out):
+    """班、群、法律后缀并进前面的代号，换回是原来的写法（词典里写了的，名字换回词典的写法）。"""
+    p = Pseudonymizer(Codebook(), Dictionary(dictionary), 1, entities)
+    got = p.final_check(p.apply(text))
+    assert re.sub(r"(机构|公司|人物)[0-9]+", r"\1", got) == re.sub(r"(机构|公司|人物)[0-9]+", r"\1", out)
+    assert CODE_RE.sub(lambda m: p.book.value(m.group()), got) == normalize(text)
+
+
+@pytest.mark.parametrize("text", [
+    "罚单号 4402 1188 3021 7765，请在 15 天内缴纳", "罚单号：0058 1461 1891 8583", "Penalty notice 0074-8962-3172-3498 issued",
+    "罚单号 7549 5282 2129 8375", "违章编号 8574 0090 3662 0498 7323 已处理", "Ref 1788 0021 5810 due 3 Jan",
+])
+def test_grouped_long_numbers_are_one_code(text):
+    """四位一组的长号码：卡号、国际电话的规则不从中间切走几组，整串是一个代号。"""
+    got = code(text, ())
+    assert len(CODE_RE.findall(got)) == 1 and not re.search(r"[0-9]{4}(?![0-9]* 天)", re.sub(r"[0-9]{1,2} (?:天|Jan)", "", got))
+
+
+@pytest.mark.parametrize("text, entities, out", [
+    ("git clone git@github.com:jdoe/orion-api.git", [], "git clone <网址1>"),
+    ("git clone git@github.com:jdoe/orion-api.git", [("项目", "git@github.com:jdoe/orion-api.git")], "git clone <网址1>"),
+    ("remote: git@gitlab.lanternhq.io:infra/lantern-api.git", [], "remote: <网址1>"),
+    ("ssh://git@git.tideledger.dev:2222/core/tide-ledger.git", [], "<网址1>"),
+    ("写信给 jdoe@example.com：", [], "写信给 <邮箱1>:"),                        # 邮箱照旧
+])
+def test_git_ssh_address_is_one_code(text, entities, out):
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, entities)
+    got = p.final_check(p.apply(text))
+    assert got == out and CODE_RE.sub(lambda m: p.book.value(m.group()), got) == normalize(text)
+
+
+@pytest.mark.parametrize("text, entity, value", [
+    ("她在 Northbridge大学读书", ("机构", "University of Northbridge"), "University of Northbridge"),
+    ("他是 Northbridge 大学的博士", ("机构", "University of Northbridge"), "University of Northbridge"),
+    ("我们都在 Ashworth University 读过书", ("机构", "University of Ashworth"), "University of Ashworth"),
+    ("Offer from the University of Ashworth", ("机构", "Ashworth大学"), "Ashworth大学"),
+    ("女儿在 Fallowmere小学上三年级", ("机构", "Fallowmere Primary School"), "Fallowmere Primary School"),
+    ("在 Hollins Grove诊所看的", ("机构", "Hollins Grove Medical Centre"), "Hollins Grove Medical Centre"),
+    ("Kingsmere医院复查", ("机构", "Kingsmere Hospital"), "Kingsmere Hospital"),
+    ("我是爱丁堡大学毕业的", ("机构", "University of Edinburgh"), "University of Edinburgh"),       # 城市名照公开名单译
+    ("My degree is from the University of Manchester", ("机构", "曼彻斯特大学"), "曼彻斯特大学"),
+])
+def test_listed_school_written_the_other_way(text, entity, value):
+    """列的英文校名、院名，文里写成「X大学」「X医院」（反过来也一样）：用同一个代号，换回是列的那个写法。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [entity])
+    got = p.final_check(p.apply(text))
+    assert [m.group() for m in CODE_RE.finditer(got)] == ["<机构1>"] and p.book.value("<机构1>") == value
+
+
+@pytest.mark.parametrize("text, out", [
+    ("姓王的那个人又打电话来了", "<姓名1>那个人又打电话来了"),
+    ("那个姓黄的说明天来", "那个<姓名1>说明天来"),
+    ("姓欧阳的发来合同", "<姓名1>发来合同"),
+    ("老师姓王,教数学", "老师姓王,教数学"),
+    ("姓名和出生日期都要填", "姓名和出生日期都要填"),
+])
+def test_known_surname_as_xing_de(text, out):
+    """认得的人被叫成「姓王的」：连「姓」「的」一起换，换回原来的写法。"""
+    d = Dictionary([("人物", ["王建军"]), ("人物", ["黄丽娟"]), ("人物", ["欧阳文静"])])
+    assert code(text, (), d) == out
+
+
+@pytest.mark.parametrize("text, out", [
+    ("其中「出生日期」填了 1962-07-08、「家庭住址」填了杭州", "其中「出生日期」填了 <日期1>、「家庭住址」填了杭州"),
+    ("「基本信息 / 出生日期」填了 1962-07-08(来自 f9)", "「基本信息 / 出生日期」填了 <日期1>(来自 f9)"),
+    ("「生日」是 7 月 8 日", "「生日」是 <生日1>"),
+    ("「紧急联系人」填了魏清河", "「紧急联系人」填了<人物1>"),
+    ("基本信息填了姓 WANG、名 XIULAN", "基本信息填了姓 <姓名1>、名 <姓名2>"),
+    ("「基本信息」填了:姓WANG、名XIULAN", "「基本信息」填了:姓<姓名1>、名<姓名2>"),
+])
+def test_label_closed_by_a_quote_then_filled(text, out):
+    """Qwen 改写办过的事：标签带着引号、后面跟「填了」，姓直接连着拼音。"""
+    assert code(text, ()) == out
+
+
+def test_longer_name_wins_over_an_earlier_code():
+    """先换了「Willow」，这一轮才知道「Willow 合唱团」：历史里的「<Willow> 合唱团」整个换成长名字的代号。"""
+    book = Codebook()
+    p = Pseudonymizer(book, Dictionary(), 1, [("人物", "Willow")])
+    first = p.final_check(p.apply("Willow 合唱团周六排练"))
+    assert first == "<人物1> 合唱团周六排练"
+    p = Pseudonymizer(book, Dictionary(), 2, [("机构", "Willow 合唱团")])
+    assert p.final_check(p.apply(first)) == "<机构1>周六排练"
+    assert book.value("<机构1>") == "Willow 合唱团"
+    p = Pseudonymizer(book, Dictionary(), 3, [("机构", "Willow 合唱团")])
+    assert p.final_check(p.apply("<人物1> 来了")) == "<人物1> 来了"                 # 只有代号、没有露着的字：不动
 
 
 def test_grade_goes_into_the_code_in_the_last_look():

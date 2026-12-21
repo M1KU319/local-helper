@@ -43,7 +43,7 @@ import opencc
 from pypinyin import Style, pinyin
 
 from . import secret_rules
-from .public_names import CITIES, KIN, NAMES, ORDINARY_NAMES, PUBLIC_DOMAINS, PUBLIC_HOSTS, TITLES
+from .public_names import _WORLD, CITIES, KIN, NAMES, ORDINARY_NAMES, PUBLIC_DOMAINS, PUBLIC_HOSTS, TITLES
 
 ME = "你"
 PENDING = "待确认"
@@ -343,6 +343,8 @@ _BARE_URL = re.compile(rf"(?<![A-Za-z0-9@./_-])(?P<host>(?:[A-Za-z0-9](?:[A-Za-z
                        rf"(?P<port>:[0-9]{{1,5}})?(?P<rest>[/?#][!-~]*)?(?![A-Za-z0-9-])", re.IGNORECASE)
 _EMAIL = re.compile(r"(?:(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+|(?<![一-鿿])[一-鿿]{1,4})@"
                     r"(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}|localhost)(?![A-Za-z0-9-])")
+# git 的 SSH 地址（git@github.com:用户/仓库.git）：整个是一个代号，不当邮箱
+_GIT_SSH = re.compile(r"(?<![A-Za-z0-9._%+\-@/])[A-Za-z0-9._-]{1,32}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,24}:(?!//)[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*")
 _AT = r"(?:[\[({][ \t]*(?i:at)[ \t]*[\])}]|[ \t]+(?i:at)[ \t]+)"
 _DOT = r"(?:[ \t]*\.[ \t]*|[ \t]*[\[({][ \t]*(?i:dot)[ \t]*[\])}][ \t]*|[ \t]+(?i:dot)[ \t]+)"
 _EMAIL_AT = re.compile(rf"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+[ \t]*{_AT}[ \t]*[A-Za-z0-9-]+(?:{_DOT}[A-Za-z0-9-]+)+"
@@ -381,6 +383,7 @@ _PHONE_CN = re.compile(r"(?<![0-9])(?:86[ -]?)?1[3-9][0-9](?:[ .\-/]?[0-9]{4}){2
 _PHONE_CN_LAND = re.compile(r"(?<![0-9])(?:\(0[1-9][0-9]{1,2}\)|0[1-9][0-9]{1,2})[ \-]?[0-9]{7,8}"
                             r"(?:[ ]?(?:转|分机|ext\.?|x|-)[ ]?[0-9]{1,5})?(?![0-9])")
 _PHONE_UK = re.compile(r"(?<![0-9])0[1-9][0-9]{1,9}(?:[ -][0-9]{3,6}){0,2}(?![0-9])")   # 0 开头共 10–11 位
+_IN_RUN = re.compile(r"[0-9][ -]$")        # 前面紧挨着「数字、空格或横杠」：是一串分组的数字中间（「罚单号 4402 1188 3021 7765」）
 _PHONE_US = re.compile(r"(?<![0-9])(?:1[ .-]?)?\(?[2-9][0-9]{2}\)?[ .-]?[2-9][0-9]{2}[ .-][0-9]{4}(?![0-9])")
 _OCT = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
 _IP = re.compile(rf"(?<![0-9A-Za-z.]){_OCT}(?:\.{_OCT}){{3}}(?::[0-9]{{1,5}})?(?![0-9]|\.[0-9])")
@@ -437,10 +440,22 @@ _DOOR_BEFORE = re.compile(r"(?i:flat|apt\.?|apartment|unit|suite|room)[ \t]?[0-9
 # 年级、班级：「三年级 2 班」「初二(3)班」「Year 3, Class 2B」整个换；年级后面、「班」前面紧挨着代号的并进那个代号（_grades）
 _GRADE = r"(?:(?<![A-Za-z])(?i:year|grade)[ ]?[0-9]{1,2}|(?:[一二三四五六七八九]|(?<![0-9])[1-9])年级)"
 _CLASS = re.compile(r"(?:" + _GRADE + r"|[初高][一二三])[ ]?\(?[ ]?(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})[ ]?\)?[ ]?班"
-                    r"|" + _GRADE + r",?[ ]?(?i:class)[ ]?[0-9A-Z]{1,2}(?![0-9A-Za-z])")
+                    r"|" + _GRADE + r",?[ ]?(?i:class)[ ]?[0-9A-Z]{1,2}(?![0-9A-Za-z])"
+                    r"|" + _GRADE + r"[ ]?(?:[A-Z][a-z]+(?:[ ][A-Z][a-z]+)?[ ]?(?:班|[Cc]lass(?![A-Za-z]))|(?:(?![的了在是和与及每全各这那哪几个一两同上下本])[一-鿿]){1,3}班)(?!主任|级|车|组)")
 _GRADE_BEFORE = re.compile(_GRADE + r"[ ]?$")
-_CLASS_AFTER = re.compile(r"[ ]?班(?!主任|级|车|组)")
+# 班、群的名字里，学校、班名后面的那一截（「<明德小学>三(2)班家长群」「<Fallowmere> Year 3 Parents」）：并进前面的代号（_grades）
+_LEVEL_ZH = r"(?:(?:19|20)?[0-9]{2}[ ]?[级届][ ]?)?(?:(?:[一二三四五六七八九]|(?<![0-9])[1-9])年级|[初高][一二三])?[ ]?"
+_GROUP_ZH = r"(?:家委会群?|(?:家长|家校|学生|同学|校友|班级|年级|老师|教师|全体|业主|宝妈|妈妈|爸爸)?群(?:聊)?(?!众))"
+_CLASS_AFTER = re.compile(r"[ ]?" + _LEVEL_ZH + r"(?:(?:[一二三四五六七八九1-9][ ]?(?=\())?(?:\(?[ ]?(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})[ ]?\)?[ ]?)?"
+                          r"班(?!主任|级|车|组|长|干部)[ ]?)?(?:" + _GROUP_ZH + r")?(?:(?<=[班群聊会级届])|(?<=[初高][一二三]))"
+                          r"|[ ]?(?:(?i:year|grade|class)[ ]?[0-9]{1,2}[A-Z]?(?![A-Za-z0-9])[ ]?)?(?:(?:Parents?|PTA|PTFA|PTO|Families|Mums|Dads)['’]?"
+                          r"(?:[ ](?:Group|Chat|Forum|Association|WhatsApp))?|(?:WhatsApp[ ])?(?:Group|Chat))?(?<=[A-Za-z0-9’'])(?![A-Za-z])")
 _CLASS_CATS = ("机构", "公司", "项目", "地点", "账号", OTHER)        # 本地模型把班名、群名列成的类别
+# 公司名的法律后缀（「<Kessler Logistik> GmbH」「<启岚科技>（杭州）有限公司」）：并进前面的代号
+_LEGAL_AFTER = re.compile(r"(?:,?[ ](?:GmbH(?:[ ]&[ ]Co\.?[ ]KG)?|&[ ]Co\.?[ ]KG|AG|KG|SE|S\.A\.S\.?|SAS|S\.?A\.?|SARL|S\.r\.l\.?|Srl|S\.p\.A\.?|SpA|B\.V\.?|BV"
+                          r"|N\.V\.?|NV|Ltd\.?|Limited|LLC|L\.L\.C\.|LLP|PLC|plc|Inc\.?|Corp\.?|Corporation|Co\.,?[ ]Ltd\.?|Pty\.?(?:[ ]Ltd\.?)?|K\.K\.?|Oy|AB|A/S|ApS"
+                          r"|Sp\.[ ]z[ ]o\.o\.|e\.V\.)(?![A-Za-z])"
+                          r"|[ ]?[（(][一-鿿]{2,6}[)）][ ]?(?:股份)?有限(?:责任)?公司|(?:股份)?有限(?:责任)?公司)")
 _STOP_CLASS = "在住到于去从是的和与及家我你他她们了"
 _ADDR_STOP = set(_STOP_CLASS)
 _ADMIN = set("区县市镇乡省")
@@ -708,6 +723,14 @@ def national(digits: str) -> str:
     if digits.startswith("44") and len(digits) == 12:
         return "0" + digits[2:]
     return digits
+
+
+_GROUPED = ("证件", "银行卡", "银行账户", "电话")
+
+
+def _cut_run(text: str, a: int, b: int) -> bool:
+    """text[a:b] 是一串分组的数字（中间隔着空格、横杠）里的几组：卡号、电话的规则不认它，整串留给「长数字」换成一个代号。"""
+    return bool(_IN_RUN.search(text, max(0, a - 2), a)) or bool(re.match(r"[ -][0-9]", text[b:b + 2]))
 
 
 def _unwrap(s: str) -> tuple[int, str]:
@@ -1050,7 +1073,8 @@ def _calls(given: Iterable[str], surnames: Iterable[str]) -> list[re.Pattern]:
         rf"(?<![A-Za-z])(?P<v>(?i:{_any(w for w in given if not _han(w[0]) and w not in _ORDINARY)}))(?=['’]s(?![A-Za-z]))",
         rf"(?P<v>{_any(zh)})(?=[哥姐叔姨伯嫂]|{_ROLE_ZH})",
         rf"(?P<v>{_any(zh_sur)}(?:{_ROLE_ZH}))",                              # 长的称呼先：「黄叔叔」不是「黄叔」
-        rf"(?P<v>[小老阿]{_any(short)}|{_any(zh_sur)}[{_SUFFIX_ZH}])")]
+        rf"(?P<v>[小老阿]{_any(short)}|{_any(zh_sur)}[{_SUFFIX_ZH}])",
+        rf"(?P<v>姓{_any(zh_sur)}的)")]                                     # 「那个姓王的」
 
 
 @dataclass(frozen=True)
@@ -1074,7 +1098,7 @@ _WHO_ZH = (r"(?:紧急联系|联系|收件|收货|寄件|发件|申请|投保|�
                   r"|见?证|赞助|资助|翻译|签字|委托|法定代表|法)人|乘客|旅客|租客|患者|病人|户主|车主|房东|员工|母亲|父亲|家长|配偶|丈夫|妻子|儿子|女儿")
 _WHOSE = r"(?:" + _WHO_EN + r"|customer|guest|student|pupil|contact|sender|your|his|her)(?:['’]s)?(?:[ ]?[0-9]{1,2})?"
 _PART_LABEL = (r"(?<![A-Za-z])(?i:(?:" + _WHOSE + r"[ _])?(?:first|last|given|family|middle|maiden|previous|former)[ _]?names?(?:\(s\))?|surnames?|forenames?)(?![A-Za-z])"
-               r"|姓氏|(?<![一-鿿])[姓名]|(?<=的)姓|姓(?=先?填|写)")
+               r"|姓氏|(?<![一-鿿])[姓名]|(?<=的)姓|姓(?=先?填|写|[ ]?[A-Z])")
 _NAME_LABEL = (r"(?<![A-Za-z])(?i:(?:" + _WHOSE + r"[ _]){0,2}(?:full|preferred|legal|real|chinese|english)[ _]name|" + _WHOSE + r"[ _](?:full[ _])?name)(?![A-Za-z])"
                r"|(?P<whose>[一-鿿]{0,8}?)(?:姓名|名字|全名|曾用名|中文名|英文名|户名)")
 _ROLE_LABEL = (r"(?<![A-Za-z])(?i:(?<![A-Za-z][ _-])name|contact person|(?:signed|witnessed) by|" + _WHO_EN + r")(?![A-Za-z])|" + _WHO_ZH)
@@ -1082,8 +1106,8 @@ _LABEL_END = r"(?:[ ]?[0-9]{1,2}(?![0-9]))?(?:拼音|汉字|[及和、/](?:联�
 _NAME_LABELS = rf"(?:(?P<part>{_PART_LABEL})|(?P<full>{_NAME_LABEL})|(?P<role>{_ROLE_LABEL})){_LABEL_END}"
 _WORD_EN = r"(?:[A-Za-z]\.|[A-Za-z][A-Za-z'’-]*)"
 _FILLED = r"(?:先?填(?:的是|[的了写成过为])?|写(?:的是|成了|[的了成为])?|[是为叫])"         # 「姓填的是 ZHANG」「紧急联系人是陈桂芳」：本地模型挑资料时改写的
-_NAMED = re.compile(_NAME_LABELS + rf"(?:(?P<colon>[\"'”]?[ \t]*(?:[:=]|(?:{_FILLED}[ \t]*)?(?=[「“]))[ \t]*[「\"'“]?)|[ \t]*(?P<filled>{_FILLED})[ \t]*"
-                    r"|[ \t*:]*(?P<line>\n)\s*|[ \t]+|(?<=\)))"
+_NAMED = re.compile(_NAME_LABELS + rf"(?:(?P<colon>[\"'”」』]?[ \t]*(?:[:=]|(?:{_FILLED}[ \t]*)?(?=[「“]))[ \t]*[「\"'“]?)|[」』\"'”]?[ \t]*(?P<filled>{_FILLED})[ \t]*"
+                    r"|[ \t*:]*(?P<line>\n)\s*|[ \t]+|(?<=\))|(?<=[姓名])(?=[A-Z]))"
                     r"(?P<v>(?:[一-鿿](?:[ ][一-鿿]){1,2}|[一-鿿]{1,6}(?:[·•・][一-鿿]{1,10}){0,3})(?![一-鿿]|[ ]?[:=])"
                     rf"|{_WORD_EN},[ ]{_WORD_EN}(?:[ ]{_WORD_EN})?|{_WORD_EN}(?:[ /]{_WORD_EN}){{0,3}})")
 _NAME_CELL = re.compile(rf"(?:.*/)?[ ]*(?:{_NAME_LABELS})[ *:]*")
@@ -1110,7 +1134,7 @@ _FULL_DATE = (r"(?:(?:(?:19|20)[0-9]{2}[ ]?[-/.年]|[0-9]{2}[ ]?年)[ ]?[0-9]{1,
               r"|[0-9]{1,2}[-/.][0-9]{1,2}[-/.](?:19|20)[0-9]{2}|" + _DATE_EN + r",?[ ](?:19|20)[0-9]{2})")
 _SHORT_DATE = (r"(?:(?:19|20)[0-9]{2}(?:[ ]?[-/.年][ ]?[0-9]{1,2}(?:[ ]?月)?|[ ]?年)?|[0-9]{1,2}[ ]?月[ ]?[0-9]{1,2}(?:[ ]?[日号])?|[0-9]{1,2}[-/.][0-9]{1,2}(?:[-/.][0-9]{2})?|"
                + _DATE_EN + ")")
-_BIRTHDAY = re.compile(rf"(?:{_BIRTH.pattern})" r"(?:[ ]?\([^()\n]{0,30}\))?(?:[\"'”]?[ \t]*(?:[:=在]|" + _FILLED + r")?[ \t]*[「\"'“(]?|[ \t*:]*\n\s*)"
+_BIRTHDAY = re.compile(rf"(?:{_BIRTH.pattern})" r"(?:[ ]?\([^()\n]{0,30}\))?(?:[\"'”」』]?[ \t]*(?:[:=在]|(?i:is|was)(?=[ ])|" + _FILLED + r")?[ \t]*[「\"'“(]?|[ \t*:]*\n\s*)"
                        rf"(?P<v>(?P<full>{_FULL_DATE})|{_SHORT_DATE})(?![0-9])|(?<![0-9])(?P<before>{_FULL_DATE})(?=[ ]?出生)")
 
 
@@ -1130,6 +1154,72 @@ def _org_short(v: str) -> list[str]:
         if v.endswith(tail) and len(key(s := v[:-len(tail)].rstrip(" ,.") + short)) >= 2 and key(s) not in PUBLIC_KEYS:
             out.append(s)
     return out
+
+
+# 英文的学校、医院、公司名和中文的叫法：「University of Northbridge」「Northbridge University」「Northbridge大学」是同一个
+_ORG_KINDS = (("大学", r"(?:The[ ])?University[ ]of[ ](?P<x>.+)|(?P<y>.+?)[ ]University"), ("学院", r"(?P<y>.+?)[ ]College"),
+              ("小学", r"(?P<y>.+?)[ ](?:Primary|Infants?|Junior|Elementary)(?:[ ]School)?"), ("中学", r"(?P<y>.+?)[ ](?:High|Secondary|Grammar|Middle)[ ]School|(?P<z>.+?)[ ]Academy"),
+              ("学校", r"(?P<y>.+?)[ ]School"), ("医院", r"(?P<y>.+?)[ ](?:Hospital|Infirmary)"),
+              ("诊所", r"(?P<y>.+?)[ ](?:Medical[ ]Cent(?:re|er)|Health[ ]Cent(?:re|er)|Surgery|Clinic|Practice)"), ("牙科", r"(?P<y>.+?)[ ]Dental(?:[ ].+)?"),
+              ("幼儿园", r"(?P<y>.+?)[ ](?:Nursery|Kindergarten|Pre-?school)"), ("律所", r"(?P<y>.+?)[ ](?:Solicitors|Law|Legal)"))
+_ORG_EN = {"大学": ("University of {}", "{} University"), "学院": ("{} College",), "小学": ("{} Primary School", "{} Primary"),
+           "中学": ("{} High School", "{} Academy"), "医院": ("{} Hospital",), "诊所": ("{} Clinic", "{} Medical Centre", "{} Surgery"),
+           "牙科": ("{} Dental",), "幼儿园": ("{} Nursery",), "律所": ("{} Solicitors",)}
+
+
+def _town_names() -> dict[str, list[str]]:
+    """公开名单里外国城市的中英文名（「爱丁堡、Edinburgh」挨着写）：英文 → 中文。"""
+    out, han = {}, []
+    for n in _WORLD[:_WORLD.index("中国")]:
+        if re.search(r"[一-鿿]", n):
+            han.append(n)
+            continue
+        if han:
+            out[n] = han
+        han = []
+    return out
+
+
+_TOWN_ZH = _town_names()
+_TOWN_EN = {zh: en for en, zhs in _TOWN_ZH.items() for zh in zhs}
+
+
+def _org_variants(v: str) -> list[str]:
+    """英文的机构名换成中文的叫法（「University of Northbridge」→「Northbridge大学」「Northbridge University」，城市名也译：
+    「University of Edinburgh」→「爱丁堡大学」），英文名、城市的中文名加中文后缀的换成英文的叫法（「Northbridge大学」「爱丁堡大学」→
+    「University of …」）。名字本身至少三个字母。"""
+    v, out = normalize(v).strip(), []
+    for zh, rx in _ORG_KINDS:
+        if (m := re.fullmatch(rx, v)) and (x := next(g for g in m.groups() if g)) and re.fullmatch(r"[A-Z][A-Za-z'’&. -]{2,}", x):
+            out += [x + zh, *(c + zh for c in _TOWN_ZH.get(x, ())), *(f.format(x) for f in _ORG_EN.get(zh, ()) if f.format(x) != v)]
+            break
+    if m := re.fullmatch(r"(?P<x>[A-Z][A-Za-z'’&. -]{2,}?)[ ]?(?P<zh>" + "|".join(_ORG_EN) + ")", v):
+        out += [f.format(m["x"]) for f in _ORG_EN[m["zh"]]]
+    if (m := re.fullmatch(r"(?P<x>[一-鿿]{2,5}?)(?P<zh>" + "|".join(_ORG_EN) + ")", v)) and (x := _TOWN_EN.get(m["x"])):
+        out += [f.format(x) for f in _ORG_EN[m["zh"]]]
+    return out
+
+
+_GROUP_TAIL = re.compile(r"(?:[ ]?" + _GROUP_ZH + r"|[ ](?:Parents?|PTA|Group|Chat)(?:[ ](?:Group|Chat))?)$")
+
+
+def _class_short(v: str) -> list[str]:
+    """班、群的名字去掉「家长群」「班」这些尾巴、打头的年级（「三年级 Willow 班家长群」→「三年级 Willow 班」「三年级 Willow」「Willow 班」
+    「Willow」）；剩下不到四个字的不要。"""
+    v = normalize(v).strip()
+    out = [v]
+    if m := _GROUP_TAIL.search(v):
+        out.append(v[:m.start()].rstrip())
+    out += [x[:m.start()].rstrip() for x in list(out) if (m := re.search(r"[ ]?(?:班|[Cc]lass)$", x))]
+    if len(out) > 1 or re.fullmatch(_GRADE + r",?[ ]?[A-Z][a-z]+", v):
+        out += [x[m.end():].lstrip(" ,") for x in list(out) if (m := re.match(_GRADE + r"|[初高][一二三]", x))]
+    bare = lambda x: re.sub(_GROUP_TAIL.pattern[:-1] + r"|班|[Cc]lass|" + _GRADE + r"|[初高][一二三]", "", x)      # noqa: E731
+    return [x for x in dict.fromkeys(out[1:]) if len(key(x)) >= 4 and not public(x) and x != v and re.search(r"[A-Za-z]{3}|[一-鿿]{2}", bare(x))]
+
+
+def _aliases(cat: str, v: str) -> list[str]:
+    """同一个机构、班、群的别的写法：简称、中英文的叫法、去掉尾巴的班名群名。"""
+    return [*(_org_short(v) + _org_variants(v) if cat in ("公司", "机构") else ()), *(_class_short(v) if cat in _CLASS_CATS else ())]
 
 
 def _unlabeled(cat: str, v: str) -> str:
@@ -1189,8 +1279,7 @@ class Pseudonymizer:
                     for c in book.codes if c["category"] not in STRUCTURAL and not self._dated(c["category"], c["value"])]
         targets += [(cat, v, (v,), v, cat in PERSONS) for cat, v in self._split(entities) if not self._dated(cat, v)]
         targets += [(OTHER, v, (v,), v, True) for v in dictionary.pending]
-        targets += [(cat, name, also, s, False) for cat, name, also, v, _ in list(targets) if cat in ("公司", "机构")
-                    for s in _org_short(v)]
+        targets += [(cat, name, also, s, False) for cat, name, also, v, _ in list(targets) for s in _aliases(cat, v)]
         # 人人都知道的（public_names.py）、「不换」里的：只有词典里写了才换
         self._targets = [t for t in targets if key(t[3]) in named or not self._public(t[3], t[0])]
         self._seen = [(OTHER, v, (v,), v, False) for v in seen if not self._public(v)]
@@ -1366,7 +1455,9 @@ class Pseudonymizer:
         rest = (m["rest"] or "").rstrip(".,;:!?)]}'\"")
         end = m.end("port") if m["port"] else m.end("host")
         end += len(rest)
-        if m.groupdict().get("user") is not None:
+        if m.groupdict().get("user") == "git":           # ssh://git@主机：git 是登录用的名字，不是账号密码
+            scheme += "git@"
+        elif m.groupdict().get("user") is not None:
             self.removed.append({"type": "网址里的账号密码", "chars": len(m["user"]) + 1})
         host = m["host"]
         if not _public(host):
@@ -1410,7 +1501,7 @@ class Pseudonymizer:
         def find(text):
             for m in rx.finditer(text):
                 g = group if isinstance(group, int) or m.group(group) else 0
-                if m.group(g) and ok(m.group(g)):
+                if m.group(g) and ok(m.group(g)) and not (category in _GROUPED and _cut_run(text, m.start(g), m.end(g))):
                     yield m.start(g), m.end(g), self._code(category, m.group(g))
         return find
 
@@ -1433,7 +1524,8 @@ class Pseudonymizer:
             s = _intl(m.group())
             if s:
                 a, s = _unwrap(s)
-                yield m.start() + a, m.start() + a + len(s), self._code("电话", s)
+                if not _cut_run(text, m.start() + a, m.start() + a + len(s)):
+                    yield m.start() + a, m.start() + a + len(s), self._code("电话", s)
 
     @staticmethod
     def _owner(text: str, at: int, longest: int, stop: set[str] = frozenset()) -> int:
@@ -1538,22 +1630,61 @@ class Pseudonymizer:
             last = end
             yield a, end, self._code("地址", text[a:end])
 
-    def _absorb(self, ps: list[Piece], cats: tuple[str, ...], category: str, before: re.Pattern, after: re.Pattern) -> list[Piece]:
-        """紧挨着 cats 这几类代号的零头（前面的 before、后面的 after）并进去：连同那个代号换成一个新的代号，换回还是原来的写法。"""
+    def _absorb(self, ps: list[Piece], cats: tuple[str, ...], category: str, before: re.Pattern, after: re.Pattern,
+                both: tuple[str, ...] = ()) -> list[Piece]:
+        """紧挨着 cats 这几类代号的零头（前面的 before、后面的 after）并进去：连同那个代号换成一个新的代号，换回还是原来的写法。
+        both 这几类的代号要前后都有零头才并。"""
         out = list(ps)
         for i, (t, done) in enumerate(out):
             c = self.book.get(t) if done else None
-            if not c or c["category"] not in cats:
+            if not c or c["category"] not in (*cats, *both):
                 continue
             value = c["value"]
-            if i + 1 < len(out) and not out[i + 1][1] and (m := after.match(out[i + 1][0])):
+            m = after.match(out[i + 1][0]) if i + 1 < len(out) and not out[i + 1][1] else None
+            n = before.search(out[i - 1][0]) if i > 0 and not out[i - 1][1] else None
+            if c["category"] not in cats and not (m and n):
+                continue
+            if m:
                 value += m.group()
                 out[i + 1] = (out[i + 1][0][m.end():], False)
-            if i > 0 and not out[i - 1][1] and (m := before.search(out[i - 1][0])):
-                value = m.group() + value
-                out[i - 1] = (out[i - 1][0][:m.start()], False)
+            if n:
+                value = n.group() + value
+                out[i - 1] = (out[i - 1][0][:n.start()], False)
             if value != c["value"]:
                 out[i] = (self._code(category, value), True)
+        return [p for p in out if p[0]]
+
+    def _longer(self, ps: list[Piece], forms: list[_Form]) -> list[Piece]:
+        """长的名字赢：把代号换回真名再找 forms，找到的一段里有整个的代号、也有露着的字（「<Willow> 合唱团」对「Willow 合唱团」），
+        连代号一起换成这个名字的代号。只切开露着的字，不切开代号、删掉的密钥；认得的人只写了名的（part）不算。"""
+        spans, s = [], ""
+        for t, done in ps:
+            c = self.book.get(t) if done else None
+            r = c["value"] if c else t
+            spans.append((len(s), len(s) + len(r), t, done, bool(c)))
+            s += r
+        if not any(code for *_, code in spans):
+            return ps
+        hits = []
+        for a, b, form in _hits(s, [f for f in forms if not f.part]):
+            inside = [(x, y, done, code) for x, y, _, done, code in spans if x < b and a < y]
+            if (any(code for *_, code in inside) and all(code and a <= x and y <= b or not done for x, y, done, code in inside)
+                    and re.search(r"[^\W_]", "".join(s[max(a, x):min(b, y)] for x, y, done, code in inside if not done))):
+                hits.append((a, b, self._target(form.cat, form.name, form.also)))
+        if not hits:
+            return ps
+        out: list[Piece] = []
+
+        def keep(lo: int, hi: int) -> None:
+            for x, y, t, done, code in spans:
+                if x < hi and lo < y:
+                    out.append((t, done) if done else (s[max(lo, x):min(hi, y)], False))
+        at = 0
+        for a, b, new in hits:
+            keep(at, a)
+            out.append((new, True))
+            at = b
+        keep(at, len(s))
         return [p for p in out if p[0]]
 
     def _doors(self, ps: list[Piece]) -> list[Piece]:
@@ -1561,8 +1692,10 @@ class Pseudonymizer:
         return self._absorb(ps, ("地址", "地点"), "地址", _DOOR_BEFORE, _DOOR_AFTER)
 
     def _grades(self, ps: list[Piece]) -> list[Piece]:
-        """年级和「班」并进班级的代号：「Year 3 <Willow 班>」「<Year 3 Willow>班」整个是一个代号。"""
-        return self._absorb(ps, _CLASS_CATS, "机构", _GRADE_BEFORE, _CLASS_AFTER)
+        """年级、班、群并进班级、学校的代号：「Year 3 <Willow 班>」「<Year 3 Willow>班」「<明德小学>三(2)班家长群」整个是一个代号；
+        夹在年级和「班」中间的人名也是班名（「Year 3 <Willow> 班」）。公司名的法律后缀并进公司的代号（「<Kessler Logistik> GmbH」）。"""
+        ps = self._absorb(ps, _CLASS_CATS, "机构", _GRADE_BEFORE, _CLASS_AFTER, both=PERSONS)
+        return self._absorb(ps, ("公司", "机构", OTHER), "公司", re.compile("(?!)"), _LEGAL_AFTER)
 
     def _districts(self, text: str) -> Iterator[tuple[int, int, str]]:
         for a, b, sure in self._places(text):
@@ -1627,7 +1760,7 @@ class Pseudonymizer:
         for rx in known.calls:
             for m in rx.finditer(text):
                 (a, b), v = m.span("v"), m["v"]
-                if not _own_word(text, a, b) if _han(v[0]) else v.lower() in _ORDINARY and not v[0].isupper():
+                if (v[0] != "姓" and not _own_word(text, a, b)) if _han(v[0]) else v.lower() in _ORDINARY and not v[0].isupper():
                     continue
                 x, y = (a, b) if _han(v[0]) else _whole_en(text, a, b, known.every)
                 if not any(x < q and p < y for p, q, _ in out):
@@ -1701,7 +1834,7 @@ class Pseudonymizer:
         return [*[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[:2]],
                 *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
                 *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]],
-                ("网址", self._scheme_urls), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
+                ("网址", self._scheme_urls), ("git 地址", self._regex(_GIT_SSH, "网址")), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
                 ("不带协议的网址", self._bare_urls), ("不换", self._keep), ("列的整段", self._listed), ("标签", self._labelled),
                 *self._shapes(), ("名字", self._names), ("称呼", lambda t: self._called(t, self._known)), ("班级", self._regex(_CLASS, "机构")), ("中文数字", self._zh_numbers),
                 ("长数字", self._numbers)]
@@ -1738,8 +1871,8 @@ class Pseudonymizer:
         text = normalize(text)
         known = self._people([*self._targets, *[(c["category"], c["value"], (c["value"],), c["value"], c["category"] in PERSONS)
                               for c in self.book.codes if c["category"] not in STRUCTURAL and not self._public(c["value"], c["category"])]])
-        forms = known.forms + self._forms([*self._seen, *[(cat, v, (v,), v, cat in PERSONS) for cat, v in others
-                                                          if cat in GLOBAL and not self._public(v)]])
+        others = [(cat, v) for cat, v in others if cat in GLOBAL and not self._public(v)]
+        forms = known.forms + self._forms([*self._seen, *[(cat, v, (v,), s, cat in PERSONS and s == v) for cat, v in others for s in (v, *_aliases(cat, v))]])
         ps = _sub(self._protected(text), lambda t: self._keep(t, forms))
 
         def find(piece):
@@ -1754,7 +1887,7 @@ class Pseudonymizer:
             for a, b, new in self._called(piece, known):
                 self.caught.append({"value": piece[a:b], "code": new, "found": piece[a:b]})
                 yield a, b, new
-        return _join(self._grades(_sub(_sub(ps, find), called)))
+        return _join(self._grades(self._longer(_sub(_sub(ps, find), called), forms)))
 
     def scan(self, text: str, items: Iterable[tuple[str, str]]) -> str:
         """发出前再看一遍（gateway.py 第 7 步：本地模型只看要发的这一段，列出还剩的名字、号码）：列的换成代号，记进 scanned。
@@ -1772,7 +1905,7 @@ class Pseudonymizer:
                 c, name, also, _ = min(same, key=lambda t: len(key(t[3])))
                 forms += self._forms([(c, name, also, v, False)])
             else:
-                forms += self._forms([(cat, v, (v,), v, False)])
+                forms += self._forms([(cat, v, (v,), s, False) for s in (v, *_aliases(cat, v))])
 
         def find(piece):
             for a, b, form in _hits(piece, forms):
@@ -1782,7 +1915,7 @@ class Pseudonymizer:
         ps = _sub([(normalize(text), False)], lambda t: self._around_codes(t, [x for x in items if x[0] in WHOLE]))
         ps = [q for t, done in ps for q in ([(t, True)] if done else self._protected(t))]
         ps = _sub(ps, lambda t: self._keep(t, forms))
-        return _join(self._grades(_sub(ps, find)))
+        return _join(self._grades(self._longer(_sub(ps, find), forms)))
 
     def _around_codes(self, text: str, items: list[tuple[str, str]]) -> Iterator[tuple[int, int, str]]:
         """再看一遍列的整段地址、号码里夹着换好的代号的（「Unit 5, <地址1>」）：露着的是门牌、号码的一截，连代号换成一个新代号。

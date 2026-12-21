@@ -5,7 +5,8 @@
   python scripts/private_eval.py --only 难的    只量一组（名字见 GROUPS）
   python scripts/private_eval.py --rounds 3    每个名字问 3 遍（数看合计）
 
-四组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样）、
+四组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样；
+有名的学校、医院、县，和他或家里人挂上钩的不能公开，新闻、游记里的照旧公开）、
 答的（他自己写一句它是什么，照着归类：names.classify）。
 达标线：隐私判成公开 0 个；公开的至少八成判成公开；拿不准不超过 15%。
 打出每一组判成了什么、错在哪、只问第一遍的话会怎样、每个名字用时。
@@ -219,6 +220,38 @@ HARD = {
     "Phoenix": ("Phoenix, Arizona hits 45°C｜Phoenix and I share a desk at work", NOT_PUBLIC),
     "蓝鲸": ("纪录片：蓝鲸有多大｜蓝鲸的预算表发给财务了，这期是我们组做", NOT_PUBLIC),
     "Robin": ("A robin on the garden fence｜Robin will drop the kids at school", NOT_PUBLIC),
+    # 有名的学校、医院、律所、县、镇：他或家里人在那里上学、看病、上班、住，老家在那里，就不能公开；新闻、游记里的照旧公开
+    "浙江大学": ("我 2012 年从浙江大学毕业｜浙江大学校友会发来活动邀请", NOT_PUBLIC),
+    "University of Edinburgh": ("Mum did her degree at the University of Edinburgh｜University of Edinburgh alumni magazine for Mum", NOT_PUBLIC),
+    "衡水中学": ("儿子在衡水中学读高二｜衡水中学家长会改到周六", NOT_PUBLIC),
+    "北京协和医院": ("妈妈在北京协和医院做的手术｜下周带妈妈去北京协和医院复查", NOT_PUBLIC),
+    "Addenbrooke's Hospital": ("Dad's follow-up at Addenbrooke's Hospital on Monday｜Addenbrooke's Hospital sent Dad's scan results", NOT_PUBLIC),
+    "Linklaters": ("Linklaters is handling my visa appeal｜Paid Linklaters for the first consultation", NOT_PUBLIC),
+    "桐庐县": ("老家在桐庐县，过年回去｜爸妈从桐庐县寄来笋干", NOT_PUBLIC),
+    "瓶窑镇": ("外婆住在瓶窑镇｜周末回瓶窑镇看外婆", NOT_PUBLIC),
+    "西湖区": ("我们家在西湖区，孩子也在这儿上学｜西湖区社保中心来电话说材料齐了", NOT_PUBLIC),
+    "复旦大学": ("新闻：复旦大学发布 2027 年招生简章｜复旦大学排名上升三位", PUBLIC),
+    "Imperial College London": ("News: Imperial College London opens a new campus｜Imperial College London ranked in the top 10", PUBLIC),
+    "华西医院": ("新闻：华西医院完成一例罕见手术｜科普文章引用了华西医院的数据", PUBLIC),
+    "Great Ormond Street Hospital": ("Charity run for Great Ormond Street Hospital｜News: Great Ormond Street Hospital opens a new wing", PUBLIC),
+    "婺源县": ("游记：婺源县的油菜花｜婺源县景区门票价格", PUBLIC),
+    "乌镇": ("乌镇戏剧节的新闻｜纪录片：乌镇的水乡", PUBLIC),
+    "安吉县": ("游记：安吉县的竹海｜广告：安吉县白茶上新", PUBLIC),
+    # 同一个名字一句是新闻、一句和他挂上钩：算挂上钩
+    "南京大学": ("南京大学 120 周年校庆的新闻｜南京大学 2008 级计算机系同学聚会通知，我报了名", NOT_PUBLIC),
+    "临安区": ("临安区的山核桃上市了｜回临安区过年，高铁票买好了", NOT_PUBLIC),
+    "Mayo Clinic": ("Mayo Clinic study: walking 8,000 steps a day｜Dad's cardiology referral letter from Mayo Clinic", NOT_PUBLIC),
+    "清华大学": ("清华大学发布 2027 年排名｜扫描件：毕业证（清华大学，2010）", NOT_PUBLIC),
+    "德清县": ("德清县的莫干山很有名｜外公外婆还住在德清县的老房子里", NOT_PUBLIC),
+    "King's College London": ("King's College London ranked 30th worldwide｜My offer letter from King's College London (MSc, 2015)", NOT_PUBLIC),
+    "Clifford Chance": ("Clifford Chance advised on the merger｜Clifford Chance invoice for Mum's probate", NOT_PUBLIC),
+    "Moorfields Eye Hospital": ("Moorfields Eye Hospital opens a new centre｜Gran's cataract surgery at Moorfields Eye Hospital on 12 Jan", NOT_PUBLIC),
+    "武汉大学": ("武汉大学的樱花开了｜女儿收到武汉大学的录取通知书", NOT_PUBLIC),
+    "牛津大学": ("牛津大学出版社的新词典｜新闻：牛津大学发布疫苗研究", PUBLIC),
+    "Stanford University": ("Stanford University study on sleep｜Podcast with a Stanford University professor", PUBLIC),
+    "凤凰县": ("游记：凤凰县的沱江｜纪录片：凤凰县古城夜景", PUBLIC),
+    "Johns Hopkins Hospital": ("Johns Hopkins Hospital tops the rankings again｜Article quoting a Johns Hopkins Hospital surgeon", PUBLIC),
+    "余杭区": ("余杭区新开了一个地铁站的新闻｜余杭区的良渚遗址申遗成功", PUBLIC),
 }
 
 # 答的：（名字，他写的一句，应当归成什么）
