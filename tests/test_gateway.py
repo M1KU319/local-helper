@@ -778,6 +778,16 @@ def test_second_look_keeps_addresses_with_codes_inside():
     assert [x["text"] for x in keep] == ["Oakfield House, <地址1>", "Mrs"] and len(drop) == 3
 
 
+def test_second_look_tidies_what_it_lists():
+    """再看一遍列的写法两头的符号、群名后面的人数去掉再对（夹着的代号不动）；一个人写着几个名字的，文里有哪个算哪个。"""
+    text = "王芳说周五来，Fiona 也来；青栎发货群里说发了；寄到 Oakfield House, <地点1>"
+    names = [("人物", "「王芳」"), ("人物", "王芳（Fiona）"), ("账号", "青栎发货群（6）"), ("地点", "Oakfield House, <地点1>"),
+             ("人物", "Wojtek (王老五)")]
+    keep, drop = check_scan({"names": [{"text": t, "type": k} for k, t in names]}, text)
+    assert [x["text"] for x in keep] == ["王芳", "王芳", "Fiona", "青栎发货群", "Oakfield House, <地点1>"]
+    assert [x["text"] for x in drop] == ["Wojtek (王老五)"]
+
+
 def test_candidates_come_from_descriptions_and_turns(env, tmp_path):
     """等着判断的名字：屏幕描述里认出过 2 次以上的、问答里本地模型列过的（挑资料时、再看一遍时，1 次就算）、换代号时程序自己认出来的
     单位名（1 次就算）、「待确认」里程序写的；号码、人人都知道的、词典里有的、他亲手写进「待确认」的不要。"""

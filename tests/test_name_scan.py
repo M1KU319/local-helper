@@ -154,3 +154,30 @@ def test_voice_errand_and_replay(env):
         request_replay(conn, "name_scan")
     env.project()
     assert set(texts(env)) == {("errand.doc", "e1"), ("voice.transcript", "v1")} and set(lines(env).values()) == {None}
+
+
+def test_candidates_merge_member_counts_and_keep_nicknames_listed_as_persons(env):
+    """判断名字的候选：群名带不带人数（「青栎发货群(6)」「青栎发货群（6）」「青栎发货群」）是一个名字；和软件同名的小名列成人物过的要判断，
+    只当牌子列的不要；开头是县名、中间带「农业农村」的局名也进候选（以前被村名的规则切开，算不上一个名字）。"""
+    env.w.upload([frame("2026-12-09T10:00:00", "WeChat", "青栎发货群(6)", "青栎发货群(6)\n小周：发了"),
+                  note("n1", "周六带小米去游泳", "2026-12-09T08:00:00"),
+                  note("n2", "小米手机降价了", "2026-12-09T08:10:00"),
+                  note("n3", "岚溪县农业农村局来电话", "2026-12-09T08:20:00"),
+                  note("n4", "问一下青栎发货群（6）里的人", "2026-12-09T08:30:00")])
+    env.project()
+    clock = Clock("2026-12-09T12:00:00")
+    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+
+    def names(prompt: str) -> dict:
+        body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        got = [{"text": "青栎发货群(6)", "type": "账号"}] if "青栎发货群(6)" in body else []
+        got += [{"text": "青栎发货群（6）", "type": "账号"}] if "青栎发货群(6)里" in body else []
+        got += [{"text": "小米", "type": "人物"}] if "带小米" in body else []
+        got += [{"text": "小米", "type": "公司"}] if "小米手机" in body else []
+        return {"names": got + [{"text": "岚溪县农业农村局", "type": "机构"}] * ("农业农村局" in body)}
+    proxy.names = [names]
+    run(env, worker(env, proxy, clock))
+    c = found(env)
+    assert c["青栎发货群"][0] >= 2 and not any("(6)" in n or "（6）" in n for n in c)
+    assert "小米" in c and "岚溪县农业农村局" in c
+    assert "小米" not in found(env, Dictionary(entries=[("人物", ["小米"])]))
