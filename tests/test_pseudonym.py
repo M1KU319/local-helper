@@ -1421,7 +1421,7 @@ def test_cities_labels_dates_and_whole_place_names(text, entities, out):
     # 日期、时间、金额列了也不换
     ("再看：2026 年 11 月 30 日扣 980.00", (("号码", "2026 年 11 月 30 日"), ("号码", "980.00")), "再看:2026 年 11 月 30 日扣 980.00"),
     # 号码前面的说明留在外面；说明里夹着名字的整个换；很短的号码只换真当号码用的那几处
-    ("预约号 88-31-Q，预约号 88-31-Q 作废", (("号码", "预约号 88-31-Q"),), "预约号 <号码1>,预约号 <号码1> 作废"),
+    ("预约号 88-31-Q，预约号 88-31-Q 作废", (("号码", "预约号 88-31-Q"),), "预约号 <编号1>,预约号 <编号1> 作废"),
     ("座位号 7C 靠窗，7C 航站楼", (("号码", "座位号 7C"),), "座位号 <号码1> 靠窗,7C 航站楼"),
     ("表号 0093-A，抄表 93 度", (("号码", "表号 0093-A"),), "表号 <号码1>,抄表 93 度"),
     ("抽签号 33，33 床有人", (("号码", "抽签号 33"),), "抽签号 <号码1>,33 床有人"),
@@ -2129,3 +2129,72 @@ def test_the_counting_script_keeps_up():
     p.hits, p.forms = Counter(), defaultdict(set)
     p.apply("张三和张三说，平安银行的人打 07700 900123 找他")
     assert (p.hits["名字"], len(p.forms["名字"]), p.hits["不换"], sum(p.hits.values())) == (2, 1, 1, 4)
+
+
+# ───────────── 分段的短编号 ─────────────
+
+@pytest.mark.parametrize("text, want", [
+    ("您的编号 KJT-26-11873 已受理", "您的编号 <编号1> 已受理"),
+    ("信上写着 LRN/2026/0417，请保存", "信上写着 <编号1>,请保存"),
+    ("ABC-1187-26 这一单", "<编号1> 这一单"),
+    ("KJT–26–11873", "<编号1>"),
+    ("BS/2026/0417 来信", "<编号1> 来信"),                       # 和标准号的字母一样，写法不像标准
+    ("KJT-26-2011", "<编号1>"),
+    ("HX24-1187-03", "<编号1>"),
+    ("LRN/2026/041712", "<编号1>"),
+    ("文件 KJT-26-11873.pdf", "文件 <编号1>.pdf"),
+    ("（LRN/2026/0417）和 #KJT-26-11873", "(<编号1>)和 #<编号2>"),
+    # 前后写着是编号的：一段数字、小写、像日期的也算
+    ("参考号：HX-8821", "参考号:<编号1>"),
+    ("参考号 BS-1187-26", "参考号 <编号1>"),
+    ("学号 STU-2026-12", "学号 <编号1>"),
+    ("Ref: HX/118", "Ref: <编号1>"),
+    ("Reference\nQVN-26-118", "Reference\n<编号1>"),
+    ("Case reference number: QVN-118", "Case reference number: <编号1>"),
+    ("Your case (QVN-118) is open", "Your case (<编号1>) is open"),
+    ("Your application QDR-26-3 has been received", "Your application <编号1> has been received"),
+    ("case no. hbt-4471-b", "case no. <编号1>"),
+    ("QDR-26-3 is your reference", "<编号1> is your reference"),
+    ("QVN-26-118 这个案件怎么样了", "<编号1> 这个案件怎么样了"),
+    ("REF-4471 和 INV-0386", "<编号1> 和 <编号2>"),
+    ("Ref/2026/0417", "<编号1>"),
+    ("Student ref. N26-0417-B", "Student ref. <编号1>"),
+    ("Booking ref XK7-2QP", "Booking ref <编号1>"),
+    # 数字打头的：旁边写着才算
+    ("Reference No: 2026/LRN/0417", "Reference No: <编号1>"),
+    ("编号 26-11873-KJT", "编号 <编号1>"),
+])
+def test_segmented_code(text, want):
+    assert code(text) == want
+
+
+@pytest.mark.parametrize("text", [
+    # 漏洞、补丁、标准、协议、算法：人人都是这个号，前面写着「编号」也不换
+    "漏洞编号 CVE-2024-3094", "CVE-2024-123456 影响 xz", "CWE-79", "RFC-9110 和 RFC/2119", "编号 ISO-9001-2015", "ISO/IEC-27001-2022", "ISO-8859-15",
+    "标准 BS-EN-12464-1", "BS-EN-12464-1", "BS EN 12464-1:2021", "GB/T 7714-2015", "GB-2312-80", "Windows 更新 KB5034441 装不上", "补丁 KB-5034441",
+    "SHA-512/256", "AES-128/256", "UTF-8/16", "HTTP/1.1", "IEEE-802-11", "FIPS-140-2",
+    "Regulation (EU) 2016/679", "Directive 2004/38/EC", "SI 2020/1187 第 9 条", "MPEG-4-14496", "GB-T-7714-2015",
+    # 型号、版本
+    "RTX-4090 和 RTX-4090-24", "订单 RTX-4090", "GPT-4-1106 和 gpt-4o-2024-08-06", "qwen3-0.6b 和 qwen4-35b-a3b", "XPS-15-9530", "型号 WD-1187-2600",
+    "model KDL-55-9000", "WH-1000XM5", "M4-16-512", "DDR5-5600-32", "XIAOMI-14-512", "SM-S938B-256", "26-KJT-1187", "版本 A-12-3456", "v1.2.3 和 3.13.0",
+    # 日期、学年、尺寸、时区
+    "build-2026-12-22", "REPORT-2026-12-22", "REL-2026-12", "FY-2026-27", "Q3-2026", "DEC-22-2026", "REPORT-12-2026", "A4-210-297", "GMT-08-00", "COVID-19", "24/7",
+    # 代码里的
+    "feature/LH-482", "LH-482 合了", "in case ABC-118 fails", "test case TC-1187", "error E-1187", "错误码 ERR-1187", "ticket fix-1187", "w3-12-1187", "EN-US",
+    "MS17-010",
+])
+def test_not_a_segmented_code(text):
+    assert code(text) == normalize(text)
+
+
+@pytest.mark.parametrize("v", ["CVE-2024-3094", "ISO-9001-2015", "ISO 9001", "RFC 9110", "GB/T 7714-2015"])
+def test_public_code_listed(v):
+    """本地模型把人人都用的编号列成了单号：不换。"""
+    assert code(f"文件里提到 {v}，照着做", [("单号", v)]) == f"文件里提到 {v},照着做"
+
+
+def test_segmented_code_named_in_dictionary():
+    """词典里有的、本地模型列了的：照词典的类别、列的类别。"""
+    assert code("ABC-1187-26 的进度", dictionary=Dictionary(entries=(("项目", ("ABC-1187-26",)),))) == "<项目1> 的进度"
+    assert code("CVE-2024-3094 的进度", dictionary=Dictionary(entries=(("项目", ("CVE-2024-3094",)),))) == "<项目1> 的进度"
+    assert code("编号 KJT-26-11873", [("单号", "KJT-26-11873")]) == "编号 <单号1>"

@@ -17,7 +17,8 @@ Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类�
      词典的先，其次长的先；长的把词典的整个包在里面的，长的先（见 _hits）。
      人名也认拼音；认得的人只写名（明远、Mingyuan）也认，名本身是平常的词的不认（_parts、_ordinary）。
   8. 称呼、落款这种位置上认得的人的名和姓（_calls）：「Hi Lei」「Dear Mr Zhang」「陈阿姨」「小张」。「三年级 2 班」整个换。
-  9. 兜底：7 位以上的数字串 → <号码N>；数字很多的字母数字混合编号 → <编号N>。
+  9. 兜底：7 位以上的数字串 → <号码N>；数字很多的字母数字混合编号、分段的短编号（「KJT-26-11873」，_segmented）→ <编号N>。
+     漏洞、标准、补丁的编号人人都一样，不换（_PUBLIC_ID、_PUBLIC_CODE）。
   最后，紧挨着地址、地点代号的门牌零头（Flat 2、no. 212）并进地址代号；紧挨着班级代号的年级和「班」（Year 3 <Willow 班>）并进那个代号。
 Pseudonymizer.final_check()：发出前最后一查。7、8 两步再走一遍，加上屏幕描述和总结里认出的专有名词、别的对话的对照表。查到就换，记进 caught。
 Pseudonymizer.scan()：发出前再看一遍，本地模型列的还剩的名字、号码换成代号（简称用全称的代号；列的整段地址、号码里夹着代号的，
@@ -705,6 +706,49 @@ _QUANTITY = re.compile(r"(?:[¥￥$£€]|一共|总共|共|约|大概|第|满|�
 _FAMILY = {"人物": "人物", "公司": "机构", "机构": "机构", "项目": "项目", "地点": "地点", "地址": "地点"}   # 再看一遍列的简称认同一类
 _CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
                          r"(?![A-Za-z0-9_-])")
+# 分段的编号（「KJT-26-11873」「LRN/2026/0417」）：横杠、斜杠隔开的几段，每一段都可以很短；数字打头的（「2026/LRN/0417」）要旁边写着是编号（Pseudonymizer._segmented）
+_SEGMENTED = re.compile(r"(?<![A-Za-z0-9/\\~@])(?<![A-Za-z0-9]" + _DASH + r")(?P<head>[A-Za-z]{1,8}|(?=[0-9/-]*[A-Z]))(?P<glued>[0-9]{0,5})"
+                        r"(?P<rest>(?:(?:" + _DASH + r"|/)[A-Za-z0-9]{1,8}){1,7})(?![A-Za-z0-9@]|(?:" + _DASH + r"|[/\\])[A-Za-z0-9]|\.[0-9])")
+# 人人都用同一个号的：漏洞、标准、协议、算法、编码、模型和硬件的型号、尺寸。前面写着「编号」也不换
+_PUBLIC_CODE = re.compile(
+    r"(?i:CVE|CWE|CNVD|CNNVD|CAPEC|GHSA|RFC|PEP|KB|ISO|IEC|IEEE|ANSI|ASTM|NIST|FIPS|ECMA|OWASP|MIL|GB[/-]T|POSIX|MPEG|IATA|COVID|ICD|DSM|EPSG|WGS|UTC|GMT|UTF|GBK|RGB|RGBA|HSL"
+    r"|SHA|AES|RSA|HMAC|ECDSA|TCP|UDP|HTTPS?|TLS|SSL|IPV|USB|HDMI|PCIE|NVME|L?P?DDR|GDDR|LGA|UHD|FHD|QHD"
+    r"|GPT|LLAMA|QWEN|GLM|CLAUDE|GEMINI|GEMMA|MISTRAL|DEEPSEEK|WHISPER|BERT|SDXL|RTX|GTX|EPYC|XEON|RYZEN|THREADRIPPER|XPS|IPHONE|IPAD|MACBOOK|WWDC)"
+    r"(?![A-Za-z])|SM-[A-Z][0-9]{3}|[AB][0-9]-[0-9]{2,3}-[0-9]{2,3}(?![0-9A-Za-z])|M[1-9]-[0-9]{1,2}-[0-9]{3,4}(?![0-9A-Za-z])")
+# 漏洞、补丁、带年份的标准号（「GB/T 7714-2015」）、欧盟和英国的法规号（「(EU) 2016/679」「SI 2020/1187」），数字够 6 位的也不换；补丁号（「KB5034441」）和证件号一个样子，旁边说到补丁、系统的才算
+_PUBLIC_ID = re.compile(r"(?<![A-Za-z0-9_-])(?i:CVE-[0-9]{4}-[0-9]{4,7}|CNVD-[0-9]{4}-[0-9]{4,6}|CNNVD-[0-9]{6}-[0-9]{3,5}|(?P<kb>KB-?[2-9][0-9]{6}))(?![A-Za-z0-9_-])"
+                        r"|(?<![A-Za-z0-9])(?:GB(?:/[TZ])?|(?:BS[ ])?EN(?:[ ]ISO)?|BS|DIN|ISO(?:/IEC)?|IEC|IEEE|JIS)[ ][0-9]{3,5}(?:[-.][0-9]{1,2})?[-:](?:19|20)[0-9]{2}(?![0-9])"
+                        r"|(?<![A-Za-z0-9])(?:(?:Regulation|Directive|Decision)[ ])?(?:\((?:EU|EC|EEC)\)|EU|EC|Directive)(?:[ ]No\.?)?[ /][0-9]{1,4}/[0-9]{1,4}(?:/(?:EU|EC|EEC))?(?![0-9/])"
+                        r"|(?<![A-Za-z0-9])SI[ ](?:19|20)[0-9]{2}/[0-9]{1,4}(?![0-9/])")
+_PATCH = re.compile(r"更新|补丁|安装|装不上|卸载|微软|(?i:windows|microsoft|update|patch|hotfix|install|rollup)")
+# 单位名的缩写也可能是这几个字母（BS、EN、SP）：前后写着是编号的照换；不然要长得像标准号（「BS-EN-12464-1」「GB-2312-80」）
+_STANDARD = re.compile(r"(?:(?:BS|EN|DIN|GB|SP|UL|JIS)(?:" + _DASH + r"|/|(?=[0-9])))+[0-9]{3,5}(?:" + _DASH + r"[0-9]{1,2})?(?:[-:]" + r"(?:19|20)[0-9]{2})?")
+_NOT_CODE_BEFORE = re.compile(r"(?:型号|机型|版本号?|固件|标准号?|规范|漏洞(?:编号)?|错误(?:编号|码)|(?<![A-Za-z])(?i:model|version|standard|release|build|branch|error|chapter|figure|table)"
+                              r"(?:[ ](?i:number|no\.?|code))?)[ \t:=#是为(「“\"'\[]*$")
+# 前面、后面写着这是一个编号
+_CODE_LABEL_ZH = (r"编号|编码|单号|号码|案号|文号|案件号?|案子|受理号|申请号|参考号?|订单号?|工单号?|保单号?|合同号?|档案号?|学号|工号|卡号|证号|票号|报案号?|赔案号?|理赔号?"
+                  r"|回执号?|凭证号?|批次号?|流水号|会员号|客户号|病历号|预约号|登记号|备案号|许可证?号?|罚单号?")
+_CODE_LABEL_EN = (r"ref(?:erence|s)?|case|application|claim|policy|booking|invoice|ticket|permit|licen[cs]e|certificate|account|appointment|patient|enquiry|complaint"
+                  r"|membership|customer|student|tenancy|contract|receipt|docket|dossier|matter|order|consignment")
+_CODE_BEFORE = re.compile(r"(?:(?:" + _CODE_LABEL_ZH + r")|(?<![A-Za-z])(?<![Ii]n )(?<![Uu]se )(?<![Tt]est )(?<![Ss]pecial )(?i:" + _CODE_LABEL_EN + r")(?:['’]s)?|(?<![A-Za-z])(?i:no\.|number|nr\.)|№)"
+                          r"(?:[ \t]*(?:(?i:number|numbers|no\.?|id|code|is|was|ref(?:erence)?)(?![A-Za-z])|编号|号码?|是|为|填|写)|[ \t]*[:.=#(「“\"'\[*|)」]|[ \t]*\n)*[ \t]*$")
+_CODE_AFTER = re.compile(r"[ ]?[)」”\"'\]]?[ ]?(?:[(（][ ]?)?(?:这|那)?[个张份笔件]?[ ]?(?:的)?(?:号?案件|案子|编号|单号|参考号|受理号|案号|保单|报案|赔案"
+                         r"|(?i:(?:is|was|as)[ ](?:your|our|the|my)[ ](?:" + _CODE_LABEL_EN + r")|ref(?:erence)?)(?![A-Za-z]))")
+_CODE_HEADS = set("ref inv case clm pol ord tkt pcn".split())          # 打头的几个字母自己就写着是编号（「REF-4471」「INV-0386」）
+_MONTHS = set("jan feb mar apr may jun jul aug sep sept oct nov dec mon tue wed thu fri sat sun fy ay q h".split())
+
+
+def _date_like(nums: list[str]) -> bool:
+    """一串数字段是年、年月、月年、学年、年月日、日月年：不当编号。"""
+    year = lambda n: len(n) == 4 and n[:2] in ("19", "20")      # noqa: E731
+    small = lambda n, most: len(n) <= 2 and 1 <= int(n) <= most      # noqa: E731
+    if len(nums) == 3:
+        return year(nums[0]) and small(nums[1], 12) and small(nums[2], 31) or year(nums[2]) and small(nums[0], 31) and small(nums[1], 31)
+    if len(nums) == 2:
+        a, b = nums
+        return year(a) and (small(b, 12) or len(b) == 2 and int(b) == (int(a) + 1) % 100 or year(b)) or small(a, 12) and year(b)
+    return len(nums) == 1 and year(nums[0])
+
 
 # ── 一句没有空格的话里，地名从哪个字开始（Pseudonymizer._name_start）──
 
@@ -2024,6 +2068,7 @@ class Pseudonymizer:
         self._known = self._people(self._targets)
         self._apply_forms = self._known.forms
         self._name_forms = _Forms(f for f in self._apply_forms if f.cat not in WHOLE)
+        self._listed_keys = {f.s for f in self._apply_forms}
         self._memory_forms = _Forms(self._forms(mem))
         whole = [(cat, name, also, v) if key(v) in named else (cat, (u := _unlabeled(cat, v)), (u,), u)
                  for cat, name, also, v, _ in self._targets if cat in WHOLE]
@@ -2066,10 +2111,14 @@ class Pseudonymizer:
                 and not {key(v)} & (self._named | self._remembered))
 
     def _not_number(self, cat: str, v: str) -> bool:
-        """列成号码却没有数字的（「学号」「NHS号」是名称，「LEGO City Fire Station」是商品），金额、日期，依据的编号（「关于我的 f10」）：不换。
+        """列成号码却没有数字的（「学号」「NHS号」是名称，「LEGO City Fire Station」是商品），金额、日期，依据的编号（「关于我的 f10」），
+        漏洞、标准的编号（_PUBLIC_ID、_PUBLIC_CODE）：不换。
         几个大写字母的（「KF」）是号码的开头：照换，后面连着的数字一起并进去（_number_bits）。"""
-        return (self._dated(cat, v) or bool(_EVIDENCE_ID.fullmatch(normalize(v).strip()))
-                or (cat in NUMBERS and not re.search(r"[0-9]", v) and not _CAPS_ONLY.fullmatch(normalize(v).strip())))
+        n = normalize(v).strip()
+        if cat in NUMBERS and ((m := _PUBLIC_ID.fullmatch(n)) and not m["kb"] or _PUBLIC_CODE.match(n) and re.fullmatch(r"[A-Za-z/]+[ -]?[0-9][0-9.:/-]*", n)):
+            return True
+        return (self._dated(cat, v) or bool(_EVIDENCE_ID.fullmatch(n))
+                or (cat in NUMBERS and not re.search(r"[0-9]", v) and not _CAPS_ONLY.fullmatch(n)))
 
     def _forms(self, targets) -> list[_Form]:
         """各种写法；人名（targets 里 person 是真的）也认拼音。同一个写法先到先得，后来的带的分隔符并进去。"""
@@ -2699,6 +2748,35 @@ class Pseudonymizer:
             if any(len(_digits(part)) >= 6 for part in re.split(r"[-_]", m.group())):
                 yield m.start(), m.end(), self._code("编号", m.group())
 
+    def _segmented(self, text: str) -> Iterator[tuple[int, int, str]]:
+        """每一段数字都不到 6 位的分段编号（_SEGMENTED）。全是大写、两段以上有数字、加起来至少 5 位、不是日期的，自己就算；
+        前后写着是编号的（_CODE_BEFORE、_CODE_AFTER），一段数字、小写的也算。漏洞、标准、型号（_PUBLIC_CODE、_STANDARD）不算；
+        词典里有的、本地模型列了的，留给「名字」那一步。"""
+        for m in _SEGMENTED.finditer(text):
+            (a, b), v, head = m.span(), m.group(), m["head"].lower()
+            if _PUBLIC_CODE.match(v) or _NOT_CODE_BEFORE.search(text, max(0, a - 30), a) or key(v) in self._listed_keys:
+                continue
+            segments = re.split(_DASH + "|/", m["rest"])[1:]
+            nums, letters = [n for x in segments if (n := _digits(x))], [w for x in (head, *segments) for w in re.findall("[a-z]+", x)]
+            total, upper = sum(map(len, nums)), v == v.upper()
+            labelled = bool(_CODE_BEFORE.search(text, max(0, a - 60), a)) or bool(_CODE_AFTER.match(text, b)) and len(nums) > 1
+            if not head and not (labelled and upper) or not labelled and len(head) >= 4 and public(head):
+                continue                       # 「XIAOMI-14-512」：牌子打头的是型号
+            if labelled or head in _CODE_HEADS and v[0].isupper() and max(map(len, nums), default=0) >= 3 and not _date_like(nums):
+                digits = total + len(m["glued"])
+                sure = (digits >= (3 if upper else 4) or upper and digits == 2 and len(key(v)) >= 6) and (upper or not any(len(w) > 5 or len(w) > 2 and _en_common(w) and w not in _CODE_HEADS for w in letters))
+            else:
+                sure = (upper and len(nums) > 1 and total >= 5 and any(x.isdigit() for x in segments) and not _date_like(nums) and head not in _MONTHS
+                        and not _STANDARD.fullmatch(v))
+            if sure:
+                yield a, b, self._code("编号", v)
+
+    def _public_ids(self, text: str) -> Iterator[tuple[int, int, str]]:
+        """漏洞、补丁、标准的编号（_PUBLIC_ID）：原样留着。"""
+        for m in _PUBLIC_ID.finditer(text):
+            if key(m.group()) not in self._named and (not m["kb"] or _PATCH.search(text[max(0, m.start() - 40):m.end() + 40])):
+                yield m.start(), m.end(), m.group()
+
     def _names(self, text: str) -> Iterator[tuple[int, int, str]]:
         inside = self._inside_open(text)
         for a, b, form in _hits(text, self._apply_forms):
@@ -2820,7 +2898,7 @@ class Pseudonymizer:
                 *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
                 *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]],
                 ("网址", self._scheme_urls), ("git 地址", self._regex(_GIT_SSH, "网址")), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
-                ("不带协议的网址", self._bare_urls), ("不换", self._keep), ("列的整段", self._listed), ("标签", self._labelled),
+                ("不带协议的网址", self._bare_urls), ("不换", self._keep), ("公开的编号", self._public_ids), ("列的整段", self._listed), ("标签", self._labelled),
                 *self._shapes(), *([("单位名", self._orgs), ("单位名的简称", self._org_shorts)] if guess else []), ("名字", self._names), ("称呼", lambda t: self._called(t, self._known)),
                 ("姓", lambda t: self._last(t, self._known)), ("班级", self._regex(_CLASS, "机构")), ("中文数字", self._zh_numbers),
                 ("长数字", self._numbers)]
@@ -2832,7 +2910,7 @@ class Pseudonymizer:
                 ("护照", self._regex(_PASSPORT, "证件")), ("NI 号", self._regex(_NI, "证件")),
                 ("IBAN", self._regex(_IBAN, "银行账户", iban_ok)), ("sort code", self._regex(_SORT_CODE, "银行账户", group="v")),
                 ("银行卡", self._regex(_CARD, "银行卡", luhn_ok)), ("尾号", self._regex(_TAIL, "尾号", group="v")),
-                ("代码里的编号", self._code_tokens), ("留着的数（日期、金额、版本号）", self._keep_numbers),
+                ("代码里的编号", self._code_tokens), ("分段的编号", self._segmented), ("留着的数（日期、金额、版本号）", self._keep_numbers),
                 ("国际电话", self._phones_intl), ("中国手机", self._regex(_PHONE_CN, "电话")),
                 ("中国座机", self._regex(_PHONE_CN_LAND, "电话")), ("英国电话", self._regex(_PHONE_UK, "电话", _uk_ok)),
                 ("美国电话", self._regex(_PHONE_US, "电话")), ("IP", self._regex(_IP, "IP")),
