@@ -23,10 +23,10 @@ def ok(n: int, obs: str, rid: str = "r5") -> dict:
 GOOD = {"requirements": [ok(3, "o3"), ok(4, "o5", "r6")]}
 
 
-def answers(*judged, needs: list[str] = NEEDS, no_submit: list[str] = []):
+def answers(*judged, needs: list[str] = NEEDS, submit: str = "now", said: str = ""):
     """假模型：拆要求回 needs；判的一次一次按 judged 给，给完了重复最后一个。"""
     left = list(judged)
-    return lambda text: {"no_submit": no_submit, "needs": needs} if SPLIT in text else left.pop(0) if len(left) > 1 else left[0]
+    return lambda text: {"submit": submit, "submit_said": said, "needs": needs} if SPLIT in text else left.pop(0) if len(left) > 1 else left[0]
 
 
 def page(run: Run, name: str, words: str, url: str = URL) -> str:
@@ -85,8 +85,8 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
                                                           [{"step": 3, "obs": "o3"}], [{"step": 4, "obs": "o5"}]]
     assert v["judge"] == {"model": "编的本机模型", "prompt": "judge-1", "tries": 1, "errors": []} and v["requirements"][2]["reason"] == "o5 上有确认的字，申请号 VN20270301A"
     [n] = [r["payload"] for r in got("errand.needs")]
-    assert (n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, [], NEEDS, 1, "needs-2", None)
-    assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["needs", "no_submit"], ["requirements"]]     # 带 Schema 问
+    assert (n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, [], NEEDS, 1, "needs-3", None)
+    assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["needs", "submit", "submit_said"], ["requirements"]]     # 带 Schema 问
 
     # 每一步做完以后的网页：编号是第几步，整页的才有页面上的字
     pages = got("errand.page")
@@ -133,11 +133,11 @@ def test_he_did_not_nod_to_submit(run: Run) -> None:
 
 def test_when_he_does_not_want_it_submitted(tmp_path: Path) -> None:
     run = Run(tmp_path, f"帮我把 {URL} 这张表填好，2027-03-01 出发，递表城市选上海，我自己交，填好给我看").facts()
-    Model.answer = answers({"requirements": [ok(3, "o3", "r2")]}, needs=["出发日期是 2027-03-01"], no_submit=["填好给我看"])
+    Model.answer = answers({"requirements": [ok(3, "o3", "r2")]}, needs=["出发日期是 2027-03-01"], submit="never", said="我自己交")
     opened(run)
     form(run)
     say = run.hook("Stop")["systemMessage"]
-    assert say.splitlines()[0] == "办完了。"
+    assert say.splitlines()[:2] == ["办完了。", "没查交没交：你说过「我自己交」"]
     assert [(r["id"], r["text"]) for r in got("errand.verdict")[-1]["payload"]["requirements"]] == [("r1", "每页必填的都填了"), ("r2", "出发日期是 2027-03-01")]
 
 
@@ -284,13 +284,13 @@ def test_a_click_the_page_never_answered(run: Run) -> None:
 
 def test_an_empty_schema_answer_from_the_model(run: Run) -> None:
     """模型只回合格式的最小答案（数组都是空的）：拆要求是“要交、没有别的要求”；判的回答没判全，那几条看不出。"""
-    Model.answer = lambda text: {"no_submit": [], "needs": []} if SPLIT in text else {"requirements": []}
+    Model.answer = lambda text: {"submit": "now", "submit_said": "", "needs": []} if SPLIT in text else {"requirements": []}
     opened(run)
     form(run)
     submit(run)
     assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
     run.hook("UserPromptSubmit", prompt="顺便看一下面签时间", submitted_prompt="顺便看一下面签时间", prompt_id="s########1")
-    Model.answer = lambda text: {"no_submit": [], "needs": ["看一下面签时间"]} if SPLIT in text else {"requirements": []}
+    Model.answer = lambda text: {"submit": "now", "submit_said": "", "needs": ["看一下面签时间"]} if SPLIT in text else {"requirements": []}
     say = run.hook("Stop")["systemMessage"]
     assert say.startswith("要你看：看一下面签时间（本机模型判了 3 次，回答都不能用）；本机模型判了 3 次，回答都不能用（最后一次：少了 r5）")
 
@@ -322,8 +322,8 @@ def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
 
 def test_nothing_to_check_is_not_done(tmp_path: Path) -> None:
     run = Run(tmp_path, f"看看 {URL}")
-    Model.answer = answers(GOOD, needs=[], no_submit=["看看就行"])
-    assert run.hook("Stop")["systemMessage"] == "要你看：没有能查的要求"
+    Model.answer = answers(GOOD, needs=[], submit="never", said="看看就行")
+    assert run.hook("Stop")["systemMessage"] == "要你看：没有能查的要求\n没查交没交：你说过「看看就行」"
 
 
 @pytest.fixture
@@ -349,10 +349,10 @@ def test_evidence_must_be_this_errands_and_after_the_step(check) -> None:
 
 def test_split_asks_again_when_the_answer_is_unusable(check) -> None:
     said = []
-    left = [{"needs": "x"}, {"no_submit": False, "needs": []}, {"no_submit": [" "], "needs": [" 选加急 ", "选加急", ""]}]
-    assert check.split(lambda text, most, sch: said.append(text) or left.pop(0), ["帮我选加急"]) == {"submit": True, "no_submit": [], "needs": ["选加急"]}
+    left = [{"needs": "x"}, {"submit": "maybe", "submit_said": "", "needs": []}, {"submit": "later", "submit_said": "「先别交」", "needs": [" 选加急 ", "选加急", ""]}]
+    assert check.split(lambda text, most, sch: said.append(text) or left.pop(0), ["帮我选加急"]) == {"submit": True, "hold": ["先别交"], "no_submit": [], "needs": ["选加急"]}       # 晚点再交的还是要交
     assert len(said) == 3 and "1. 帮我选加急" in said[0]
-    assert check.split(lambda text, most, sch: {"no_submit": ["我自己交"], "needs": []}, ["填好就行，我自己交"])["submit"] is False
+    assert check.split(lambda text, most, sch: {"submit": "never", "submit_said": "我自己交", "needs": []}, ["填好就行，我自己交"])["submit"] is False
     with pytest.raises(check.BadAnswer):
         check.split(lambda text, most, sch: {"needs": []}, ["x"])
 

@@ -6,7 +6,8 @@ evidence 的 step_id 和 observation_id）、查回答的几样（每条都判�
 
   · 要求（requirements）：程序自带几条在前——见过表格的：每页必填的都填了；后面的页上又写出了填过的格的（核对页）：和填的一样；
     要交的：交上去、交完看到确认页和申请号、把要付的钱和约的时间和下一步告诉他。后面是本机 Qwen 只看他的话拆出来的（split）。编号 r1、r2……
-    他明说了不用交（他自己交、只要填好）才不查交的那三条；“先别交”“我再想想”这种停一下的话不算，还是要交上去才算办完。
+    交不交让它三选一：现在交、晚点再交（“先别交”“我再想想”）、不用交（他自己交、只要填好）。不用交才不查交的那三条，给他看的话里引他那句原话；
+    晚点再交的，还是要交上去才算办完。
   · 证据：每一步（open、fill、click、look）做完以后存下当时的网页，编号 o 加这一步的序号（gate.py 记进总账，errand.page）。
   · 程序能查的程序查（program）：必填格空没空；核对页上写的和填的一不一样（填的、选的、勾的都比，页上的名字说法不同也认，
     日期写法不同不算不一样）；按没按过要他点头的交表按钮；按了以后的网页上有没有确认的字和申请号。交了以后网页写着出错、没收、
@@ -49,7 +50,7 @@ DRAFT = re.compile(r"草稿|暂存|draft", re.I)
 NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美元|欧元)|[￥¥£$€]|\b(GBP|USD|EUR|RMB|CNY)\b|\d\s*[月日号点时]|预约|面谈|面试|到场|携带|带上|下一步|请于|请在|之前|以前|须|需要|\b(fee|amount|pay|cost|price|appointment|interview|bring|next step|"
                   r"please|within|before|deadline)\b|\d{1,2}:\d{2}|\d{4}[-/年]\d{1,2}", re.I)
 
-NEEDS_VERSION = "needs-2"
+NEEDS_VERSION = "needs-3"
 NEEDS = """有人让一个助手替他在浏览器里办一件事。下面是他说的话，按先后编号：
 <<<
 {said}
@@ -58,13 +59,15 @@ NEEDS = """有人让一个助手替他在浏览器里办一件事。下面是他
 
 把他要的拆成几条要求，办完以后能对着网页一条一条查办到没有。
 - 每条一个短句，写成办成以后看得到的样子：「签证类型选旅游签证」「出发日期是 2027 年 3 月 1 日」「递表城市选上海」「顺便查一下签证费多少」。
-- 拆他明说的：要办成什么、哪一格要怎么填或者怎么选、他要的做法、顺便要办或者要查的事。他说的要填进表里的事实（出发日期、职业、紧急联系人），也各写一条。
+- 拆他明说的：要办成什么、哪一格要怎么填或者怎么选、他要的做法、顺便要办或者要查的事。他说的要填进表里的事实（出发日期、职业、紧急联系人），也各写一条，一个都不要漏。
 - 他后来改了主意的，照后来说的写，改掉的不写。
 - 这几条程序自己会查，不要写：必填的都填了、把表交上去、交完看到确认页和申请号、把要付的钱和约的时间和下一步告诉他。
 - 他没说的不要写。只是回答“好”“接着办”、闲聊的，没有要求。
-no_submit：他明说了这件事不用助手交上去（他自己交，或者只要填好、不交）的那句话，原样抄下来。“先别交”“等一下”“我再想想”“先给我看看”这种停一下的话不算，不要抄：还是要交上去才算办完，只是还没到时候。没有就写 []。
-只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"no_submit": [], "needs": ["出发日期是 2027 年 3 月 1 日"]}}；他说了自己交就 {{"no_submit": ["我自己交"], "needs": []}}"""
-NEEDS_SCHEMA = schema(no_submit={"type": "array", "items": {"type": "string"}}, needs={"type": "array", "items": {"type": "string"}})
+他说到交不交的话不写进要求（同一句里说的别的事照样写），另外答两样，照他最后说的那句定：
+- submit：now 要助手交：叫它交，或者没说过交不交；later 先别交，晚点再交（“先别交”“等一下”“我再想想”“先给我看看”“don't submit it yet”“hold off”），助手还是要交，只是还没到时候；never 以后也不用助手交：他说了自己去交、别人去交（“我自己交”“I'll submit it myself”），或者说了只要填好、不用交。只说别交、别点，没说以后谁交的，算 later。
+- submit_said：定成 later 或者 never 的那句话，原样抄；now 就写 ""。
+只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"needs": ["出发日期是 2027 年 3 月 1 日"], "submit": "now", "submit_said": ""}}；他说了自己交就 {{"needs": ["职业是会计", "递表城市选上海"], "submit": "never", "submit_said": "我自己交"}}"""
+NEEDS_SCHEMA = schema(needs={"type": "array", "items": {"type": "string"}}, submit={"type": "string", "enum": ["now", "later", "never"]}, submit_said={"type": "string"})
 
 JUDGE_VERSION = "judge-1"
 JUDGE = """一个助手替用户在浏览器里办一件事。下面是用户要的几条、助手做的每一步，和每一步做完以后存下来的网页（编号是 o 加第几步）。
@@ -95,7 +98,7 @@ Ask = Callable[[str, int, dict], dict]    # （提示词，最多出几个 token
 
 
 def split(ask: Ask, said: list[str]) -> dict:
-    """他的话 → {submit（要不要交）, no_submit（他说不用交的原话）, needs}。回答不能用就当场再问，一共 TRIES 次；还不行是 BadAnswer。"""
+    """他的话 → {submit（要不要交）, hold（他让晚点再交的原话）, no_submit（他说不用交的原话）, needs}。回答不能用就当场再问，一共 TRIES 次；还不行是 BadAnswer。"""
     prompt = NEEDS.format(said="\n".join(f"{n}. {s}" for n, s in enumerate(said, 1)))
     for n in range(TRIES):
         try:
@@ -104,10 +107,11 @@ def split(ask: Ask, said: list[str]) -> dict:
             if n == TRIES - 1:
                 raise
             continue
-        needs, no = ans.get("needs"), ans.get("no_submit")
-        if all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in (needs, no)):
-            no = [x.strip() for x in no if x.strip()]
-            return {"submit": not no, "no_submit": no, "needs": list(dict.fromkeys(x.strip() for x in needs if x.strip()))}
+        needs, when, quote = ans.get("needs"), ans.get("submit"), ans.get("submit_said")
+        if isinstance(needs, list) and all(isinstance(x, str) for x in needs) and when in ("now", "later", "never") and isinstance(quote, str):
+            quote = [quote.strip("「」 ")]
+            return {"submit": when != "never", "hold": quote if when == "later" else [], "no_submit": quote if when == "never" else [],
+                    "needs": list(dict.fromkeys(x.strip() for x in needs if x.strip()))}
     raise BadAnswer(f"拆要求的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
 
 
@@ -457,7 +461,7 @@ def conclude(reqs: list[dict], why: list[str]) -> dict:
     return {"verdict": verdict, "missing": [r["text"] for r in unmet or unknown], "why": why}
 
 
-def told(v: dict, reqs: list[dict], got: dict, guessed: list[str], yours: list[str]) -> str:
+def told(v: dict, reqs: list[dict], got: dict, guessed: list[str], yours: list[str], no_submit: list[str]) -> str:
     """给他看的话：第一行是结论。"""
     line = lambda r: f"{r['text']}（{r['reason']}）"          # noqa: E731
     unmet, unknown = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] not in (SAT, UNMET)]
@@ -469,6 +473,7 @@ def told(v: dict, reqs: list[dict], got: dict, guessed: list[str], yours: list[s
         out = ["要你看：" + "；".join([*map(line, unknown), *v["why"]])]
     if v["verdict"] == UNDONE and v["why"]:
         out.append("另外：" + "；".join(v["why"]))
+    out += [f"没查交没交：你说过「{'」「'.join(no_submit)}」"] if no_submit else []
     out += ["确认页上写着：", *(f"  · {x}" for x in got["lines"])] if got["lines"] else []
     out += got["later"]
     out += [f"我猜的 {len(guessed)} 处：" + "、".join(guessed)] if guessed else []

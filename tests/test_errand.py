@@ -59,7 +59,7 @@ class Model(BaseHTTPRequestHandler):
 
     @staticmethod
     def plain(text: str) -> dict:
-        return {"no_submit": [], "needs": []} if "拆成几条要求" in text else {"requirements": []}
+        return {"submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"requirements": []}
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

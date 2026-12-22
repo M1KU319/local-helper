@@ -546,7 +546,7 @@ def split(said: list[dict]) -> dict:
     try:
         got, error = check.split(ask, [r["text"] for r in said]), None
     except (ModelUnavailable, BadAnswer) as e:
-        got, error = {"submit": None, "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{str(e)[:300]}"
+        got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{str(e)[:300]}"
     needs = {**got, "said": len(said), "model": name, "prompt": check.NEEDS_VERSION, "error": error}
     (RUN / "needs.json").write_text(json.dumps(needs, ensure_ascii=False))
     ledger("errand.needs", f"{RUN.name}/needs", now(), needs)
@@ -595,7 +595,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     nodded = {call(g["input"]) for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] == "ask"}          # 同意、声明：他点了头的不算猜的
     guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and call(f["call"]) not in nodded] if st.get("filled") else []
     yours = list(dict.fromkeys(g["name"] for g in rows("gate.jsonl") if g["decision"] == "deny" and g.get("name") and YOURS.search(g["why"])))
-    out = {**v, "requirements": reqs, "told": check.told(v, reqs, got, guessed, yours), "upto": {"steps": len(ss), "said": len(said)}, "judge": judge,
+    out = {**v, "requirements": reqs, "told": check.told(v, reqs, got, guessed, yours, needs.get("no_submit", [])), "upto": {"steps": len(ss), "said": len(said)}, "judge": judge,
            "session": d and d.get("session_id"), "turn": d and turn(d)}
     if [out[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
         ledger("errand.verdict", f"{RUN.name}/verdict", now(), out)
