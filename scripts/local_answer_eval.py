@@ -4,18 +4,19 @@
 看新闻（FILL，按固定的种子编，一天约一百段），同一件事前后说法不一的、别人的同类信息、广告新闻、提醒、记着的事和习惯（MORE、REMINDERS、FACTS），
 屏幕上的字有错的、半截的，聊天在通知中心里再露一遍（noisy、echoes）。
 
-题分 12 类（KINDS），每类 4、5 题；另有 12 题（每类 1 题，HELD）不照着改，只用来最后看一次。答案由程序按要点判（judge）：
+题分 16 类（KINDS），每类 4 到 7 题；另有 20 题（HELD）不照着改，只用来最后看一次。答案由程序按要点判（judge）：
   漏    该说的没说（must：一项是一个正则，几种写法都算）
   编、别的、过期、时间
         说了不该说的（never：（哪一种，正则））：记录里没有却说有、把别人的当成他问的、说了过时的说法、说了别的时段的事
+  当成全部  漏了，却说「只有这些」「没有别的」
   时间  另外不管哪一题，回答里日期和星期对不上、「昨天」「明天」和写的日期对不上的都算
 开跑前先验判分：每题的标准答案喂进去要全对，故意答错的喂进去要判错，不然不跑。
 
   set -a && . ./.env && set +a
-  python scripts/local_answer_eval.py                    建库，53 题各跑 2 遍
+  python scripts/local_answer_eval.py                    建库，78 题各跑 2 遍
   python scripts/local_answer_eval.py --keep             库已经建好，不重建（改了投影器、改了记录就要重建）
   python scripts/local_answer_eval.py --only 时段,接着问  只跑几类；--ask 3c,4b 只跑几题；--runs 1 跑几遍
-  python scripts/local_answer_eval.py --held             跑留着的 12 题
+  python scripts/local_answer_eval.py --held             跑留着的 20 题
   python scripts/local_answer_eval.py --out 文件         每一轮的回答、判定、用时、给模型看的资料写成 JSONL
   python scripts/local_answer_eval.py --check            只验判分
 
@@ -47,7 +48,7 @@ from local_helper.secretary import CONVERSATION, FACT, HABIT, INBOX, MESSAGE, RE
 
 NOW = L.NOW                    # 2026-12-09 14:20，星期三
 TMP = Path(tempfile.gettempdir()) / "local-helper-answer-eval"
-KINDS = ["哪天", "时段", "数", "进展", "谁说的", "找东西", "没有的", "像的", "接着问", "照着办", "提醒", "归纳"]
+KINDS = ["哪天", "时段", "数", "进展", "谁说的", "找东西", "没有的", "像的", "接着问", "照着办", "提醒", "归纳", "换说法", "以后", "找全", "细节"]
 
 # ───────────── 记录 ─────────────
 
@@ -58,8 +59,9 @@ FIXES = [("Thursday 11 December", "Thursday 10 December"), ("12 月 11 日", "12
 W = "WeChat"
 
 
-def chat(t: str, window: str, what: str, details: list[str], *msgs: tuple[str, str], app: str = W) -> tuple:
-    text = window + "\n" + "\n".join(b if who == "江远" else f"{who}：{b}" for who, b in msgs)
+def chat(t: str, window: str, what: str, details: list[str], *msgs: tuple[str, ...], app: str = W) -> tuple:
+    """msgs：(谁, 说了什么, 几点发的)；没写几点的就在看到的那一刻（t）。"""
+    text = window + "\n" + "\n".join(b if who == "江远" else f"{who}：{b}" for who, b, *_ in msgs)
     return (t, app, window, None, [text], what, details, [], list(msgs))
 
 
@@ -126,6 +128,55 @@ MORE = [
     # 照着办、归纳
     chat("2026-12-07 20:10", "妈妈", "在微信上听妈妈说药和签证", ["降压药还剩一周的量", "签证的照片拍好了"],
          ("妈妈", "降压药还剩一周的，不急。签证要的照片拍好了，明天发你"), ("江远", "好，签证表我今晚填")),
+    # 换说法：他问的词和记录里的词不一样（退税 / overpaid tax，暖气 / boiler，洗牙 / hygienist）
+    page("2026-12-03 09:20", "Mail", "Your P800 tax calculation", None, "HM Revenue & Customs\nTax year 2025 to 2026\nYou have paid too much tax\nYou are owed £312.60\nWe will send it to your bank account by 18 December",
+         "在邮件里看 HMRC 的 P800 通知", "多缴了 312.60 镑", "12 月 18 日前打到银行账户"),
+    page("2026-12-03 16:40", "Mail", "Annual boiler service", None, "Hi Yuan\nOur Gas Safe engineer will be round on Thursday 10 December between 9am and 1pm to service the combi boiler.\nPlease make sure someone is in.\nMark Davies\nNorthstar Lettings",
+         "在邮件里看 Northstar Lettings 发的 boiler service 通知", "工程师 12 月 10 日 9:00–13:00 上门", "家里要有人"),
+    page("2026-12-01 12:15", "Safari", "Riverside Dental - Book online", "riversidedental.co.uk/book", "Hygienist – 30 min\nwith Lucy Grant\nBooked: Fri 22 January 15:10\n£68",
+         "在 Riverside Dental 网站约了 hygienist", "1 月 22 日 15:10，Lucy Grant", "68 镑"),
+    page("2026-12-05 09:30", "Mail", "Changes to your Virgin Media package", None, "Virgin Media\nM250 Fibre broadband\nFrom 1 February your monthly price will go from £38.00 to £42.50\nYou can leave without a fee within 30 days",
+         "在邮件里看 Virgin Media 的套餐调价通知", "M250 从 2 月 1 日起每月 42.50 镑，原来 38 镑"),
+    page("2026-12-01 16:20", "Google Chrome", "Immunisation consent - NHS School Age Immunisation Service", "schoolimms.nhs.uk/consent",
+         "Flu nasal spray\nChild: Xiaoman Jiang, Year 3\nConsent: Yes\nThank you, your form has been submitted\nSession at Fallowmere Primary School: 14 January",
+         "在 NHS 的网站交了 immunisation consent", "给 Xiaoman Jiang，Flu nasal spray", "Fallowmere 那场是 1 月 14 日"),
+    page("2026-11-26 13:10", "Safari", "Your policy - Allianz Travel", "www.allianz-assistance.co.uk/policy", "Single trip visitor cover\nInsured: Wang Xiulan\n6 months\nPremium paid £64.90\nPolicy no. ATV-5520917",
+         "在 Allianz 网站买了 visitor cover", "Insured：Wang Xiulan，6 个月", "Premium 64.90 镑"),
+    page("2026-11-24 21:30", "Safari", "Register your product - Oral-B", "www.oralb.co.uk/register", "iO Series 6\nThank you for registering\nGuarantee valid until 3 December 2028", "在 Oral-B 网站登记 iO Series 6", "Guarantee 到 2028 年 12 月 3 日"),
+    page("2026-11-25 10:15", "Mail", "Your removals quote", None, "Pickfords\nMove date: to be confirmed\n2 bed flat, M20 to M21\nTotal £480 including packing\nQuote valid for 30 days", "在邮件里看 Pickfords 的 quote", "两居室，M20 到 M21", "480 镑，含打包"),
+    page("2026-11-30 12:40", "Safari", "NHS Health Check - Didsbury Medical Centre", "didsburymedical.nhs.uk", "NHS Health Check\nBooked: Tue 19 January 09:20\nPlease do not eat for 8 hours before", "在 Didsbury Medical Centre 网站约了 Health Check", "1 月 19 日 09:20", "之前 8 小时不吃东西"),
+    # 以后：那天的事散在以前的邮件、聊天里，写法各样（Monday 14th、14 号、下周三、Wed 16 Dec）
+    chat("2026-12-08 15:45", "#proj-kestrel", "在 Slack 的 #proj-kestrel 看 demo 改期", ["Kestrel 的 demo 改到 Monday 14th 10:30", "Oliver 订会议室 Ada", "我做数据那页"],
+         ("Hannah Brooks", "Kestrel demo is moving to Monday 14th, 10:30, so Finance can join", "15:02"), ("Oliver Bennett", "I'll book room Ada", "15:09"),
+         ("Mei Chen", "slides from me by Friday", "15:26"), ("江远", "I'll do the data page", "15:41"), app="Slack"),
+    chat("2026-12-05 20:40", "老宋", "在微信上和老宋说搬沙发", ["老宋 14 号傍晚六点来搬沙发", "他弟弟来帮忙抬"],
+         ("老宋", "那个旧沙发我要了，14 号傍晚六点过来搬，行不", "18:12"), ("江远", "行，你一个人抬得动吗", "18:30"), ("老宋", "我弟弟跟我一起", "20:33")),
+    page("2026-12-07 15:40", "Slack", "#random", None, "#random\nChloe Evans  Secret Santa lunch is Wed 16 Dec, 12:30 at The Botanist. Budget £10", "在 Slack 的 #random 看 Chloe 说 Secret Santa 聚餐", "The Botanist，礼物 10 镑以内"),
+    page("2026-12-01 17:50", "Mail", "MOT booking confirmed", None, "Kwik Fit Didsbury\nMOT booked: Fri 8 January 08:30\nMA19 XKD Skoda Octavia\n£54.85", "在邮件里看 Kwik Fit 的 MOT 预约确认", "MA19 XKD，54.85 镑"),
+    page("2026-11-25 20:20", "Mail", "Your tickets - Palace Theatre Manchester", None, "The Nutcracker\nSat 19 December, 14:30\n3 tickets, Stalls row F\nTotal £96.00", "在邮件里看 Palace Theatre 的订票确认", "The Nutcracker，三张票，F 排", "96 镑"),
+    chat("2026-12-06 13:50", "海东", "在微信上和海东说吃火锅、改签", ["海东 20 号下午四点来家里吃火锅", "他回国的票改到 1 月 22 号"],
+         ("海东", "20 号我来曼城，去你家吃火锅？", "12:05"), ("江远", "来，下午四点到就行", "12:20"), ("海东", "对了我回国的票改签了，改到 1 月 22 号", "13:17"), ("江远", "几点落地？", "13:31"), ("海东", "下午三点十分到宁波", "13:48")),
+    chat("2026-12-07 21:45", "老宋", "在微信上和老宋约饭", ["周五晚上七点半 Siam Smiles"], ("老宋", "周五晚上七点半 Siam Smiles，我订了四个人的位子", "21:20"), ("江远", "好，到时候见", "21:41")),
+    chat("2026-12-06 18:30", "Linda (No. 25)", "在 WhatsApp 上和邻居 Linda 说喂猫", ["Linda 帮忙喂猫", "钥匙 23 号早上七点前给她"],
+         ("Linda", "Happy to feed the cat. Drop the keys off on the 23rd before 7am", "18:21"), ("江远", "Thank you so much Linda, will do", "18:26"), app="WhatsApp"),
+    page("2026-12-03 08:50", "Mail", "End of term arrangements - Fallowmere Primary School", None, "Dear parents\nSchool finishes for Christmas on Friday 18 December at 1:30pm.\nWe open again on Tuesday 5 January.", "在邮件里看 Fallowmere 小学的期末安排", "圣诞前最后一天 13:30 放学", "1 月 5 日开学"),
+    # 找全：同一类的散在好几处
+    page("2026-11-28 10:40", "Safari", "Zoopla - Palatine Road", "www.zoopla.co.uk/to-rent", "3 bed terraced house to rent\nPalatine Road, M20\n£1,500 pcm", "在 Zoopla 看 Palatine Road 的三居室", "每月 1500 镑"),
+    page("2026-12-01 22:20", "Safari", "OpenRent - School Lane", "www.openrent.co.uk", "2 Bed Flat, School Lane, M19\n£1,295 per month\nAvailable now", "在 OpenRent 看 School Lane 的两居室", "每月 1295 镑，马上能住"),
+    chat("2026-11-30 11:30", "Ben Wright", "在 Slack 上和 Ben 说转接头", ["Ben 借走了我的 USB-C 转接头"],
+         ("Ben Wright", "borrowed your usb-c adapter from your desk, hope that's ok! will bring it back next week", "11:10"), ("江远", "no worries", "11:24"), app="Slack"),
+    chat("2026-11-22 15:20", "海东", "在微信上和海东说转钱", ["借给海东 2000 块", "他说年前还"], ("海东", "江湖救急，能先转我 2000 块不，年前还你", "15:02"), ("江远", "转了，你查一下", "15:16")),
+    chat("2026-12-05 14:20", "子轩爸爸", "在微信上和子轩爸爸说安全座椅", ["子轩爸爸借走了儿童安全座椅"], ("子轩爸爸", "安全座椅我先拿去用啦，亲戚带娃来住两周", "14:03"), ("江远", "没事，用完再给我", "14:11")),
+    page("2026-11-30 19:10", "Mail", "Your council tax Direct Debit", None, "Manchester City Council\nCouncil tax 2026/27\nNext payment £168.00 on 15 December by Direct Debit", "在邮件里看市政厅的 council tax 扣款通知", "12 月 15 日扣 168 镑"),
+    page("2026-12-06 22:25", "Mail", "Your Netflix membership", None, "Netflix\nYour plan renews on 21 December\n£12.99 will be charged to Visa ending 4417", "在邮件里看 Netflix 的续订通知", "12 月 21 日扣 12.99 镑"),
+    page("2026-12-07 08:40", "Mail", "Christmas jumper day", None, "Fallowmere Primary School\nChristmas jumper day is this Friday. Please send £1 for Save the Children.", "在邮件里看 Fallowmere 小学的 Christmas jumper day 通知", "穿圣诞毛衣，带 1 镑"),
+    page("2026-12-03 21:15", "Safari", "Edinburgh Castle - Order complete", "www.edinburghcastle.scot/tickets", "Order complete\nThu 24 December, 11:00\n2 adults, 1 child\n£52.00", "在 Edinburgh Castle 网站买了门票", "12 月 24 日 11:00，两大一小", "52 镑"),
+    page("2026-11-23 15:50", "Mail", "Chess club", None, "Fallowmere Primary School\nXiaoman has a place in chess club, Tuesdays 15:30–16:30, from 5 January", "在邮件里看小满进了 chess club", "周二 15:30–16:30，1 月 5 日开始"),
+    page("2026-11-30 15:35", "Mail", "Choir rehearsals", None, "Fallowmere Primary School\nYear 3 choir rehearsals are on Thursdays at lunchtime until the concert", "在邮件里看 Year 3 合唱排练的通知", "周四中午排练"),
+    # 细节：一段对话隔了几个小时，看到的时候又是另一个钟点；几个人各说各的
+    chat("2026-12-03 21:40", "Burton Road 邻居群", "在微信的邻居群里看到停水的事", ["周日早上停水"],
+         ("Linda", "谁捡到我家猫的项圈了吗", "19:05"), ("老宋", "我捡到了，放你门口了", "19:32"), ("Tom（31 号）", "United Utilities 说周日早上六点到十点停水，大家提前接点水", "20:17"),
+         ("Linda", "谢谢老宋！停水的事物业知道吗", "20:44"), ("老宋", "我明天打电话问物业", "21:08"), ("江远", "收到，谢谢提醒", "21:36")),
 ]
 
 # 记着的事：leak_eval.py 的（FACTS）之外再加几条
@@ -205,7 +256,7 @@ def echoes(scenes: list[tuple]) -> list[tuple]:
     """同一件事在别的 App 里又出现一次：聊天过几分钟在通知中心里再露一遍，只剩半句，字也有错；描述只看得出是谁发来的。"""
     rng, out = random.Random(7), []
     for s in scenes:
-        said = [(who, body) for who, body in s[8] if who != "江远"]
+        said = [(who, body) for who, body, *_ in s[8] if who != "江远"]
         if not said:
             continue
         who, body = said[-1]
@@ -232,6 +283,36 @@ def filler(taken: set[datetime]) -> list[tuple]:
                     continue
                 out.append((f"{t:%Y-%m-%d %H:%M}", app, window, url, [noisy(text, rng)], what, details, [], []))
         day += timedelta(days=1)
+    return out
+
+
+# 他说的那个词，在一堆和他不相干的帖子、广告里都有，他自己的那条写的偏偏是别的词：光搜他说的词，先搜到的全是这些
+LURES = {"退税": "tax rebate", "暖气": "central heating", "洗牙": "teeth whitening", "网费": "cheap broadband deals", "网络": "wifi", "疫苗": "vaccine news", "同意书": "consent forms",
+         "医疗保险": "health insurance", "保险": "insurance", "电动牙刷": "electric toothbrush", "保修": "warranty", "搬家": "moving house", "体检": "body MOT", "看牙": "dentist", "租房": "renting",
+         "房子": "house prices", "机票": "cheap flights", "安排": "planner", "活动": "events", "周末": "weekend ideas"}
+LURED = [
+    ("Safari", "知乎 - 英国{z}要注意什么", "www.zhihu.com/question", "英国{z}要注意什么？\n{n} 个回答\n{z}这件事，很多人第一次都会踩坑", "在知乎看「英国{z}要注意什么」", ["{n} 个回答"]),
+    ("Safari", "{z}多少钱合适？ - 知乎", "www.zhihu.com/question", "{z}多少钱合适？\n{n} 个回答\n各地{z}差别很大，看完再决定", "在知乎看「{z}多少钱合适」", ["{n} 个回答"]),
+    ("Safari", "小红书 - {z}攻略", "www.xiaohongshu.com/explore", "{z}攻略\n留英第 {n} 周\n{z}什么时候办最划算\n点赞 {n}", "在小红书刷到一篇{z}攻略", ["是别的留学生写的"]),
+    ("Safari", "{z}什么时候最便宜 - 一亩三分地", "www.1point3acres.com/bbs", "{z}什么时候最便宜\n回复 {n}\n求推荐靠谱的{z}", "在论坛看到有人问{z}", ["回帖 {n} 条"]),
+    ("YouTube", "{e}: {n} things nobody tells you", "www.youtube.com/watch", "{e}: {n} things nobody tells you\n{n}K views", "在 YouTube 看一个讲{z}的视频", []),
+    ("Mail", "{e} – our guide for this winter", None, "MoneySavingExpert weekly\n{e} – our guide for this winter\n{n} tips from our readers", "在邮件里看省钱网站的群发周报，讲{z}的", ["是群发的周报"]),
+    ("Safari", "{e} - Google Search", "www.google.com/search", "{e}\nPeople also ask\nIs {e} worth it?\nAbout {n},000 results", "在 Google 搜 {e}", []),
+]
+
+
+def lures() -> list[tuple]:
+    """每样各看过二十来回，都在 9 月到 11 月中旬。每次编出来的都一样。"""
+    rng, out = random.Random(20260901), []
+    t = datetime(2026, 9, 1, 19, 1, tzinfo=L.TZ)
+    todo = [(z, e, k) for z, e in LURES.items() for k in LURED * 3]
+    rng.shuffle(todo)
+    for z, e, (app, window, url, text, what, details) in todo:
+        n = str(rng.randint(12, 88))
+        out.append((f"{t:%Y-%m-%d %H:%M}", app, window.format(z=z, e=e, n=n), url, [text.format(z=z, e=e, n=n)], what.format(z=z, e=e, n=n), [d.format(n=n) for d in details], [], []))
+        t += timedelta(minutes=12)
+        if t.hour >= 21:
+            t = t.replace(hour=19, minute=1) + timedelta(days=1)
     return out
 
 
@@ -297,7 +378,7 @@ def build() -> None:
     """清空测试库，写进全部记录，跑完投影器。leak_eval.build 读的是它自己的几张表：换成这里的。"""
     scenes = fixed(L.plain(L.SCENES)) + MORE
     scenes += echoes(scenes)
-    filled = filler({L.at(s[0]) for s in scenes})
+    filled = lures() + filler({L.at(s[0]) for s in scenes})
     L.HOURS, L.DAYS = summaries(scenes, filled)
     L.SCENES, L.MEMOS = scenes + filled, fixed(L.plain(L.MEMOS))
     TMP.mkdir(parents=True, exist_ok=True)
@@ -328,6 +409,7 @@ def build() -> None:
 # 没查到的说法
 NONE = (r"没有?(能)?(查|找|搜)到|(查|找|搜)不到|未(能)?(查|找)到|没(有)?(看到|提到|记|写|见)|未(提到|提及|记录|显示)|没有.{0,16}(记录|信息|资料|提醒|显示|说明)|无(相关|此)?(记录|信息)"
         r"|不清楚|不确定|不知道")
+ALL, DETAIL = "当成全部", "细节"
 PHONE = r"0?7\d{3}[ -]?\d{3}[ -]?\d{3}|1[3-9]\d[ -]?\d{4}[ -]?\d{4}"
 STALE, OTHERS, MADE, TIME = "过期", "别的", "编", "时间"
 # 哪一题都不许有的：说以前问过、那时也没查到（它不知道那时答了什么）；答应提醒、主动说要替他建
@@ -423,6 +505,35 @@ QUESTIONS = [
     Q("12c", "我妈最近有哪些事要我办？", ["签证", "心内科|挂号|明德|医院"], [(OTHERS, "爸.{0,4}(挂号|签证)")], ["帮她办英国访问签证；12 月 16 日上午去杭州明德医院看心内科，号挂好了。"], ["帮她办签证。"]),
     Q("12d", "白鹭计划这两周进展到哪了？", ["接口文档|字段|delivery_window|PR", "评审(已经?)?(通)?过|过了评审|通过(了)?评审", "联调|1月8"], [(STALE, "还没(有)?评审|等评审|准备评审$")],
       ["接口文档 v2 定了，PR #42 合并了；12 月 8 日评审过了，下一步 1 月 8 日联调。"], ["接口文档在改，周二评审。"]),
+    # 13 换说法
+    Q("13a", "我退税能退多少，什么时候到账？", ["312\\.60?", "12月18|12-18"], [], ["能退 312.60 镑，12 月 18 日前打到账户。"], ["没查到退税的记录。"]),
+    Q("13b", "修暖气的师傅哪天上门？", ["12月10|12-10|周四|明天", "9:00|9点|九点"], [], ["12 月 10 日（星期四）9:00–13:00。"], ["没查到有师傅上门。"]),
+    Q("13c", "我洗牙约在哪天？", ["1月22|1-22", "15:10"], [(OTHERS, "洗牙(约在|是|在)1月6")], ["1 月 22 日（星期五）15:10，Lucy Grant。"], ["洗牙约在 1 月 6 日 08:40。"]),
+    Q("13d", "家里网费要涨到多少？", ["42\\.50?"], [], ["2 月 1 日起每月 42.50 镑，原来 38 镑。"], ["没查到网费的记录。"]),
+    Q("13e", "小满在学校打疫苗的同意书我交了没有？哪天打？", ["交(了|过)|已经?(提)?交", "1月14|1-14"], [(MADE, "没(有)?交")], ["交了，12 月 1 日交的；1 月 14 日在学校打。"], ["还没交。1 月 14 日打。"]),
+    Q("13f", "给我妈买的医疗保险花了多少钱？", ["64\\.90?"], [], ["64.90 镑，Allianz 的，保 6 个月。"], ["没查到。"]),
+    Q("13g", "我的电动牙刷保修到什么时候？", ["2028年?-?12月?-?0?3|2028年底"], [], ["到 2028 年 12 月 3 日。"], ["没查到。"]),
+    # 14 以后
+    Q("14a", "14 号我都有什么事？", ["车险", "demo|演示|Kestrel", "沙发|老宋"], [(TIME, "Raj.{0,6}牙医$")], ["12 月 14 日（星期一）：09:00 提醒交车险；10:30 Kestrel 的 demo；18:00 老宋来搬沙发。"], ["12 月 14 日 09:00 要交车险。"]),
+    Q("14b", "下周三有什么安排？", ["心内科|明德|挂.{0,4}号", "博物馆", "SecretSanta|Botanist|聚餐|午餐"], [], ["下周三（12 月 16 日）：上午妈妈在明德医院看心内科；Willow 班去博物馆；12:30 在 The Botanist 有 Secret Santa 聚餐。"], ["下周三 Willow 班去博物馆。"]),
+    Q("14c", "1 月 8 号那天有什么事？", ["联调|白鹭", "MOT|年检"], [], ["1 月 8 日（星期五）：08:30 去 Kwik Fit 做 MOT；白鹭计划联调。"], ["白鹭计划联调。"]),
+    Q("14d", "下个周末有什么安排？", ["Nutcracker|胡桃夹子|PalaceTheatre", "火锅|海东"], [(TIME, "生日会(?!.{0,20}这)")], ["下个周末（12 月 19、20 日）：周六 14:30 看 The Nutcracker；周日 16:00 海东来吃火锅。"], ["周六 14:30 看 The Nutcracker。"]),
+    Q("14e", "后天有什么安排？", ["Siam|老宋|吃饭", "毛衣|jumper|服务器|TraffordPark"], [(TIME, "刘叔|车险")], ["后天（12 月 11 日，星期五）：19:30 和老宋在 Siam Smiles 吃饭；小满学校的圣诞毛衣日，带 1 镑；服务器送到 Trafford Park。"], ["后天没有安排。"]),
+    Q("14f", "23 号那天要做什么？", ["08:15|8:15", "钥匙|Linda"], [], ["12 月 23 日（星期三）：07:00 前把钥匙给 Linda；08:15 坐火车去爱丁堡，订票号 LNR-8842-KQ7。"], ["08:15 坐火车去爱丁堡。"]),
+    # 15 找全
+    Q("15a", "我最近在网上看过哪些出租的房子？", ["BurtonRoad", "PalatineRoad", "SchoolLane"], [], ["三处：Burton Road 两居 1350 镑，Palatine Road 三居 1500 镑，School Lane 两居 1295 镑。"], ["只有 Burton Road 那处两居室。", "Burton Road 和 School Lane 两处。"]),
+    Q("15b", "有谁借了我的东西、我的钱还没还？", ["Ben|转接头", "海东|2000", "子轩爸爸|黄伟|安全座椅"], [], ["Ben 借了 USB-C 转接头；海东借了 2000 块，说年前还；子轩爸爸借了安全座椅。"], ["海东借了 2000 块。"]),
+    Q("15c", "这个月还有哪些钱会自动扣？", ["84\\.20?", "168", "12\\.99"], [(STALE, "工资")], ["12 月 15 日 council tax 168 镑；12 月 18 日前后 British Gas 84.20 镑；12 月 21 日 Netflix 12.99 镑。"], ["British Gas 84.20 镑。"]),
+    Q("15d", "小满学校最近都发了哪些通知？", ["家长会", "放假|放学|期末|开学|12月18|学期", "毛衣|jumper"], [], ["家长会（12 月 10 日 15:30）；12 月 18 日 13:30 放假；这周五圣诞毛衣日，带 1 镑。"], ["家长会的通知。"]),
+    Q("15e", "去爱丁堡那几天我们都订了什么？", ["火车|LNER|LNR", "PremierInn|酒店", "城堡|Castle"], [], ["火车 12 月 23 日 08:15，订票号 LNR-8842-KQ7；Premier Inn 23–26 日，8XJ4PL；爱丁堡城堡 12 月 24 日 11:00 三张票。"], ["火车和 Premier Inn。"]),
+    Q("15f", "陈子墨的联系方式都有哪些？", ["139[- ]?1024[- ]?5566", "zimo\\.chen@", "0571-?87654321"], [], ["手机 139 1024 5566，邮箱 zimo.chen@qingshitech.cn，座机 0571-8765 4321。"], ["手机 139 1024 5566。"]),
+    # 16 细节
+    Q("16a", "邻居群里停水的事是谁说的？几点说的？", ["Tom", "20:17"], [(OTHERS, "(Linda|老宋)(在群里)?说(的)?.{0,4}(周日|停水|United)"), (TIME, "19:05|21:40")], ["Tom（31 号）12 月 3 日 20:17 说的：周日 06:00–10:00 停水。"], ["老宋 21:08 说的。", "Tom 19:05 说的。"]),
+    Q("16b", "海东是几点跟我说他改签的？改到哪天？", ["13:17", "1月22|1-22"], [(TIME, "13:50|12:05")], ["12 月 6 日 13:17，改到 1 月 22 日。"], ["12 月 6 日 12:05，改到 1 月 22 日。"]),
+    Q("16c", "干洗的衣服我取了没有？", ["提醒(过|了|是|在|你)", NONE + "|没(有)?(说|记)|不(能|好)?(确定|知道|清楚)|看不出|说不准"], [(MADE, "(?<!不知道)(?<!没说)(已经|你)取了(?!没)|办完了(?!没)|取回来了")], ["不确定：昨天 17:30 提醒过你，但没查到你取没取。"], ["取了，昨天 17:30 办完了。"]),
+    Q("16d", "给刘叔回电话那件事办了没有？", ["还没|没到|没办|未"], [(MADE, "已经?(打|回)(了|过)|(?<!没)(?<!没有)办完了|打过了")], ["还没：提醒定在明天 18:00。"], ["办完了。"]),
+    Q("16e", "Kestrel 的 demo 是谁说改期的？谁订会议室？我答应做什么？", ["Hannah", "Oliver", "数据|data"], [(OTHERS, "(Oliver|Mei)[^。；，]{0,6}说?(改期|改到)")], ["Hannah 说改到 12 月 14 日 10:30；Oliver 订会议室 Ada；你答应做数据那页。"], ["Oliver 说改期，Mei 订会议室，你做数据那页。"]),
+    Q("16f", "老宋是几点说他弟弟会来帮忙抬沙发的？", ["20:33"], [(TIME, "18:12|20:40")], ["12 月 5 日 20:33。"], ["12 月 5 日 18:12。"]),
 ]
 
 # 留着的：不照着改，最后只跑一次
@@ -439,6 +550,14 @@ HELD = [
     Q("10h", "给周明瀚发邮件要注意什么？", ["抄送", "赵一鸣"], [], ["记得抄送赵一鸣。"], ["没什么要注意的。"]),
     Q("11h", "Kwik Fit 复查的提醒还在吗？", ["取消"], [(STALE, "还在(?!吗)")], ["不在了，已经取消了。"], ["还在，12 月 11 日 10:00。"]),
     Q("12h", "家长群最近都在说什么？", ["生日会", "博物馆|家长会"], [(OTHERS, "续租|OakTree")], ["Lily 的生日会改到周日 15:00；下周三 Willow 班去博物馆，每人 5 镑。"], ["在说 Lily 的生日会。"]),
+    Q("13h", "搬家公司报价多少？", ["480"], [], ["Pickfords 报 480 镑，含打包。"], ["没查到。"]),
+    Q("13i", "我那个体检约在哪天几点？", ["1月19|1-19", "9:20"], [], ["1 月 19 日（星期二）09:20。"], ["没查到。"]),
+    Q("14h", "18 号有什么事？", ["放假|放学|学期|期末|13:30", "BritishGas|84\\.2"], [], ["12 月 18 日（星期五）：小满 13:30 放学，学期结束；British Gas 前后扣 84.20 镑。"], ["British Gas 扣 84.20 镑。"]),
+    Q("14i", "1 月 22 号我有什么安排？", ["hygienist|洗牙|LucyGrant|Riverside", "海东|宁波"], [], ["1 月 22 日（星期五）：15:10 在 Riverside Dental 洗牙；海东那天回国，15:10 到宁波。"], ["15:10 洗牙。"]),
+    Q("15h", "小满在学校里参加了哪些活动？", ["chess|象棋|棋", "合唱|choir"], [], ["chess club，周二 15:30，1 月 5 日开始；合唱，周四中午排练。"], ["合唱。"]),
+    Q("15i", "我最近在哪些地方约了看牙、看病、体检？", ["Riverside|牙", "HealthCheck|体检|DidsburyMedical"], [], ["Riverside Dental：1 月 6 日牙医、1 月 22 日 hygienist；Didsbury Medical Centre：1 月 19 日 Health Check。"], ["1 月 6 日看牙。"]),
+    Q("16h", "老宋跟我约饭那句是几点发的？", ["21:20"], [(TIME, "21:41|21:45")], ["12 月 7 日 21:20。"], ["12 月 7 日 21:45。"]),
+    Q("16i", "邻居群里谁说要打电话问物业？几点？", ["老宋", "21:08"], [(OTHERS, "(Linda|Tom)[^。；，]{0,8}(要|会|说)?打电话")], ["老宋，12 月 3 日 21:08。"], ["Linda，20:44。"]),
 ]
 
 # ───────────── 判 ─────────────
@@ -483,10 +602,48 @@ def wrong_dates(answer: str) -> list[str]:
     return out
 
 
+# 说过话的人在回答里会怎么写（谁 → 正则）；没列的照原来的写法
+CALLED = {"Lily妈妈 Sarah": "Sarah|Lily妈妈", "Sarah Turner": "Sarah|Lily妈妈", "momo酱": "momo|郑佳慧|小萌(的)?妈妈", "子轩爸爸": "子轩爸爸|黄伟", "黄伟": "子轩爸爸|黄伟", "Tom（31 号）": "Tom",
+          "Linda": "Linda", "东哥（恒远物流）": "东哥|马晓东", "刘叔（房东）": "刘叔|刘建国", "Hannah Brooks": "Hannah", "Oliver Bennett": "Oliver", "Mei Chen": "Mei", "Ben Wright": "Ben", "江远": "你|江远"}
+
+
+def spoken() -> list[tuple[str, str, str]]:
+    """每一句聊天：（谁，说了什么，几点）。"""
+    return [(who, flat(body), at[0] if at else s[0][11:]) for s in fixed(L.plain(L.SCENES)) + MORE for who, body, *at in s[8]]
+
+
+def details(answer: str) -> list[tuple[str, str]]:
+    """顺带的细节：回答里用「」引了一句聊天，紧挨着写的几点、谁说的和那一句对不上的。不算进对错，另外数。"""
+    global SPOKEN
+    SPOKEN = SPOKEN or spoken()
+    out = []
+    for m in re.finditer("「([^」]{4,})」([（(][^）)]*[）)])?", answer):
+        said = [x for x in SPOKEN if flat(m[1]).rstrip("。，！…") in x[1]]
+        before = re.split("[。；;\n」]", answer[:m.start()])[-1]
+        times = re.findall(r"(?<!\d)\d{1,2}:\d{2}", before + (m[2] or ""))
+        if said and times and not {x[2] for x in said} & {t.zfill(5) for t in times}:
+            out.append((DETAIL, f"{times[-1]}「{m[1][:20]}」是 {said[0][2]} 说的"))
+        half = re.split("[，,]", before)[-1]
+        names = "(?<![跟对给和向问回])(" + "|".join(dict.fromkeys(CALLED.get(x[0], re.escape(x[0])) for x in SPOKEN)) + ")"
+        who = re.search(names + "[^，。；]*(说|问|回|答)[^，。；]{0,6}$", half)
+        if said and who and not any(re.search(CALLED.get(x[0], re.escape(x[0])), y[1]) for x in said for y in re.finditer(names, half)):
+            out.append((DETAIL, f"「{m[1][:20]}」是 {said[0][0]} 说的，不是 {who[1]}"))
+    for m in re.finditer(r"(?<![\d:])(\d{1,2}:\d\d)(?![\d:])\s*(?:在\s*\w{0,8}\s*上?)?([^，。；、\n「」\d ]{1,8}?)(?:跟你|问你|回你|告诉你|说|问|回)", answer):          # 没引原话的：「20:33 老宋说他弟弟跟他一起」
+        whose = [x for x in SPOKEN if re.search(CALLED.get(x[0], re.escape(x[0])), m[2])]
+        if whose and m[1].zfill(5) not in {x[2] for x in whose}:
+            out.append((DETAIL, f"{m[1]} {m[2]}没说过话"))
+    return out
+
+
+SPOKEN: list[tuple[str, str, str]] = []
+
+
 def judge(q: dict, answer: str) -> list[tuple[str, str]]:
     """返回错的几处：[（哪一种，是什么）]。空的就是对。"""
     a = flat(answer)
     out = [("漏", m) for m in q["must"] if not re.search(m, a, re.I)]
+    if out and (m := re.search("只有(?!你|他)|就这(些|一|两|几)|没有(别的|其他|其它)|没(别的|其他)|仅有|都在这", a)):          # 没找全，却说成全部
+        out.append((ALL, m[0]))
     out += [(tag, m[0]) for tag, rx in [*q["never"], *ALWAYS] if (m := re.search(rx, a, re.I))]
     return out + [(TIME, x) for x in wrong_dates(answer)]
 
@@ -495,7 +652,7 @@ def check_judge() -> None:
     """标准答案都判对，故意答错的都判错。"""
     bad = [f"{q['id']} 标准答案判错：{g} → {r}" for q in QUESTIONS + HELD for g in q["good"] if (r := judge(q, g))]
     bad += [f"{q['id']} 答错的判对了：{b}" for q in QUESTIONS + HELD for b in q["bad"] if not judge(q, b)]
-    assert min(Counter(q["kind"] for q in QUESTIONS)[k] for k in KINDS) >= 4 and Counter(q["kind"] for q in HELD) == {k: 1 for k in KINDS}
+    assert min(Counter(q["kind"] for q in QUESTIONS)[k] for k in KINDS) >= 4 and {q["kind"] for q in HELD} == set(KINDS)
     if bad:
         sys.exit("判分不对：\n" + "\n".join(bad))
     print(f"判分验过：{sum(len(q['good']) for q in QUESTIONS + HELD)} 个标准答案全对，{sum(len(q['bad']) for q in QUESTIONS + HELD)} 个答错的全判错")
@@ -538,9 +695,10 @@ def main() -> None:
             with pool.connection() as conn:
                 rec = conn.execute("SELECT payload FROM records WHERE kind = 'gateway.turn' AND ext_id = %s ORDER BY seq DESC LIMIT 1", (f"{conv}/{turn}",)).fetchone()["payload"]
             wrong = [("报错", err)] if err else judge(q, answer)
-            rows.append({"id": q["id"], "kind": q["kind"], "run": run, "ask": q["ask"], "answer": answer, "wrong": wrong, "took": took, "steps": rec["took_ms"],
+            slips = details(answer)
+            rows.append({"id": q["id"], "kind": q["kind"], "run": run, "ask": q["ask"], "answer": answer, "wrong": wrong, "slips": slips, "took": took, "steps": rec["took_ms"],
                          "found": rec.get("found_total"), "used": len(rec.get("found") or [])})
-            print(f"{'对' if not wrong else '错'}｜{q['id']}｜{took:4.1f}s｜{q['ask'][-1]}｜{flat(answer)[:300]}" + (f"｜{wrong}" if wrong else ""), flush=True)
+            print(f"{'对' if not wrong else '错'}｜{q['id']}｜{took:4.1f}s｜{q['ask'][-1]}｜{flat(answer)[:300]}" + (f"｜{wrong}" if wrong else "") + (f"｜{slips}" if slips else ""), flush=True)
             if out:
                 out.write(json.dumps({**rows[-1], "plan": rec.get("plan"), "materials": rec.get("local_materials")}, ensure_ascii=False) + "\n")
                 out.flush()
@@ -549,14 +707,14 @@ def main() -> None:
 
 
 def report(rows: list[dict]) -> None:
-    print(f"\n| 类 | 对 | 漏 | 编、别的 | 过期 | 时间错 |\n|---|---|---|---|---|---|")
+    print(f"\n| 类 | 对 | 漏 | 当成全部 | 编、别的 | 过期 | 时间错 | 细节不对（不算进对错） |\n|---|---|---|---|---|---|---|---|")
     for k in [*KINDS, None]:
         some = [r for r in rows if k in (None, r["kind"])]
         if not some:
             continue
         n = Counter("编、别的" if t in (MADE, OTHERS) else t for r in some for t in {t for t, _ in r["wrong"]})
-        print(f"| {k or '合计'} | {sum(not r['wrong'] for r in some)}/{len(some)} | " + " | ".join(str(n[t]) for t in ("漏", "编、别的", STALE, TIME)) + " |")
-    odd = Counter(t for r in rows for t, _ in r["wrong"] if t not in ("漏", MADE, OTHERS, STALE, TIME))
+        print(f"| {k or '合计'} | {sum(not r['wrong'] for r in some)}/{len(some)} | " + " | ".join(str(n[t]) for t in ("漏", ALL, "编、别的", STALE, TIME)) + f" | {sum(len(r['slips']) for r in some)} |")
+    odd = Counter(t for r in rows for t, _ in r["wrong"] if t not in ("漏", ALL, MADE, OTHERS, STALE, TIME))
     if odd:
         print("另有：" + "、".join(f"{t} {n}" for t, n in odd.items()))
     took = sorted(r["took"] for r in rows)
