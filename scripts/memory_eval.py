@@ -365,9 +365,9 @@ SUBTLE_GONE = [[], ["车险续了没有"], ["车险续了没有", "论文投出�
 SUBTLE_RUNS = 3
 
 
-def ask(v: Vision, prompt: str, max_tokens: int, schema: dict) -> tuple[dict, float]:
+def ask(v: Vision, prompt: str, max_tokens: int, schema: dict, think: str = "none") -> tuple[dict, float]:
     t0 = time.monotonic()
-    ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema)
+    ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema, think=think)
     return ans, time.monotonic() - t0
 
 
@@ -382,7 +382,7 @@ def known() -> list[dict]:
 
 def extract(v: Vision, text: str, times: list) -> list[dict]:
     """照入口的做法（remember.Hear）：只给他自己说的，再查回答。"""
-    ans, t = ask(v, remember.prompt(NOW, remember.own_words(text), known()), 2048, remember.SCHEMA)
+    ans, t = ask(v, remember.prompt(NOW, remember.own_words(text), known()), 2048, remember.SCHEMA, remember.THINK)
     times.append(t)
     return remember.check(ans, memory.offered(known()))
 
@@ -444,7 +444,7 @@ def run_fill(v: Vision) -> None:
             (f"填值（习惯，{memory.FILL_HABITS_VERSION}）", "h", "我的习惯", memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, FILL_H)):
         lines = {f"{prefix}{i + 1}": line for i, (line, _) in enumerate(cases)}
         ans, t = ask(v, template.format(title=title, lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
-                                        types="、".join(memory.VALUE_TYPES)), 2048, sch)
+                                        types="、".join(memory.VALUE_TYPES)), 2048, sch, memory.FILL_THINK)
         got = {x["id"]: memory.check_values(x["values"], lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
         right = miss = extra = typed = 0
         for i, (line, want) in enumerate(cases):
@@ -657,7 +657,7 @@ def run_rules(v: Vision) -> None:
     times, right = [], [0, 0]
     lines = {f"h{i + 1}": line for i, (line, _) in enumerate(RULES)}
     ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
-                                              types="、".join(memory.VALUE_TYPES)), 2048, memory.FILL_HABITS_SCHEMA)
+                                              types="、".join(memory.VALUE_TYPES)), 2048, memory.FILL_HABITS_SCHEMA, memory.FILL_THINK)
     times.append(t)
     got = {x["id"]: rules.check(x.get("rule"), lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
     for i, (line, want) in enumerate(RULES):
@@ -698,7 +698,7 @@ def run_fix(v: Vision) -> None:
         times.append(t)
         flag = gateway.check_plan(ans)["correct"] or bool(correct.WORDS.search(text))
         flags += flag == should
-        ans, t = ask(v, correct.prompt(NOW, text, shown), 1024, correct.SCHEMA)
+        ans, t = ask(v, correct.prompt(NOW, text, shown), 1024, correct.SCHEMA, correct.THINK)
         times.append(t)
         raw = correct.check(ans)
         got = sorted((x for x in (applied(c, text) for c in raw) if x is not None), key=str) if flag else []
@@ -718,7 +718,7 @@ def run_fix(v: Vision) -> None:
 def run_learn(v: Vision) -> None:
     times, right = [], 0
     for d, c, prev, want in LEARNS:
-        ans, t = ask(v, learn.prompt(d, c, prev, []), 512, learn.SCHEMA)
+        ans, t = ask(v, learn.prompt(d, c, prev, []), 512, learn.SCHEMA, learn.THINK)
         times.append(t)
         got = learn.check(ans)
         right += bool(got) == want
@@ -727,13 +727,13 @@ def run_learn(v: Vision) -> None:
     print(f"归纳习惯：{len(LEARNS)} 条，对 {right}；用时 {ms(times)}")
     ok = 0
     for d, c, hours in LEARN_LEAD:
-        ans, t = ask(v, learn.prompt(d, c, None, []), 512, learn.SCHEMA)
+        ans, t = ask(v, learn.prompt(d, c, None, []), 512, learn.SCHEMA, learn.THINK)
         times.append(t)
         line = learn.check(ans)
         rule = None
         if line:
             ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines=f"h1：{line}", types="、".join(memory.VALUE_TYPES)),
-                         1024, memory.FILL_HABITS_SCHEMA)
+                         1024, memory.FILL_HABITS_SCHEMA, memory.FILL_THINK)
             times.append(t)
             rule = rules.check(ans["lines"][0].get("rule"), line) if ans["lines"] else None
         ok += rule == {"kind": "lead", "n": hours}

@@ -29,7 +29,7 @@ from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
 from local_helper.secretary.server import Entrance, Reply
-from local_helper.vision import Vision
+from local_helper.vision import THINK_TOKENS, Vision
 
 CLOUD_MODEL, CLOUD_KEY = "gemini-4-carbon", "test-key-not-real"
 TEAM, KEY_ID, TOPIC = "TEAM000000", "KEY0000000", "com.example.secretary"
@@ -87,6 +87,8 @@ class FakeLocal:
         body = json.loads(request.content)
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, FOLLOWUP, NAME_SAID))
+        assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:
             self.hold[1].wait(5)

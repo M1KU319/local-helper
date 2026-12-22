@@ -36,7 +36,8 @@ from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, SERVER, 
 AGAIN = timedelta(days=30)          # 同一种改动 30 天里第二次就问
 MAX_LINE = 60
 
-PROMPT_VERSION = "learn-4"
+THINK = "low"
+PROMPT_VERSION = "learn-5"
 PROMPT = """你在帮一个人的私人秘书学他的习惯。秘书之前替他定了一件事，他改了：
 <<<
 秘书定的：{chose}
@@ -162,7 +163,7 @@ def _one(app, vision, r: dict, now: datetime) -> int:
         rec.update(model=vision.model, prompt=PROMPT_VERSION)
         # 出错往上抛（心跳告诉你）：没写留底，这条下次心跳再看
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(
-            d, c, (prev_d, prev["payload"]) if prev and prev_d else None, declined)}], 512, schema=SCHEMA)
+            d, c, (prev_d, prev["payload"]) if prev and prev_d else None, declined)}], 512, schema=SCHEMA, think=THINK)
         app.model_ok()
         rec["drafted"] = check(ans)
         known = {when.flat(x) for x in [*(x["line"] for x in learns), *active]}

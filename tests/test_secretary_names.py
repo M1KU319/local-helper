@@ -85,7 +85,7 @@ class FakeVision:
     def __init__(self, *got):
         self.got, self.prompts = list(got), []
 
-    def ask(self, parts, max_tokens=1024, schema=None):
+    def ask(self, parts, max_tokens=1024, schema=None, think="none"):
         self.prompts.append(parts[0]["text"])
         return self.got.pop(0), {"prompt_tokens": 1}, 0.0
 

@@ -3,8 +3,9 @@
 接口见 docs/模型接口.md。这里只包一层 HTTP；什么时候调由 projections/worker.py 定。
   · status()：GET /v1/status。不加载模型。ready(status)：加载着的是不是我们用的型号。
   · load()：POST /v1/load，加载我们用的型号；加载着别的型号时换过去。
-  · ask(content, schema=…)：POST /v1/chat/completions，关思考、temperature 0.2，出一个 JSON 对象。每次都带 JSON Schema：输出按它的
+  · ask(content, schema=…)：POST /v1/chat/completions，temperature 0.2，出一个 JSON 对象。每次都带 JSON Schema：输出按它的
     语法约束，字段、次序、类型、可选值都只能照它写，所以拿到的回答不再查形状，只查意思；到了 max_tokens 会断在半截（BadAnswer）。
+    think 是思考档位（none、low、high、xhigh）：默认 none；量下来不思考会判错的那几步用 low，每次多花约 1 秒。
     给 abort（abort.py）：点停止时马上断开。
   · ping()：极小的聊天请求（1 个 token），让模型别因为空闲被卸载；没加载时它会先加载。
 """
@@ -18,6 +19,9 @@ import httpx
 
 from .abort import Abort
 from .config import Settings
+
+
+THINK_TOKENS = 8192         # 开思考时多给的 token：max_tokens 把思考也算在内
 
 
 class ModelUnavailable(Exception):
@@ -72,11 +76,11 @@ class Vision:
         if r.status_code != 200:
             raise ModelUnavailable(f"保持加载的请求返回 {r.status_code}：{r.text[:300]}")
 
-    def ask(self, content: list[dict], max_tokens: int = 1024, abort: Abort | None = None, *, schema: dict
-            ) -> tuple[dict, dict | None, float]:
-        """返回（回答的 JSON 对象，模型报的 token 数，用了几秒）。"""
+    def ask(self, content: list[dict], max_tokens: int = 1024, abort: Abort | None = None, *, schema: dict,
+            think: str = "none") -> tuple[dict, dict | None, float]:
+        """返回（回答的 JSON 对象，模型报的 token 数，用了几秒）。max_tokens 是给回答的，思考的另加。"""
         body = {"model": self.model, "messages": [{"role": "user", "content": content}],
-                "temperature": 0.2, "max_tokens": max_tokens, "reasoning_effort": "none",
+                "temperature": 0.2, "max_tokens": max_tokens + (0 if think == "none" else THINK_TOKENS), "reasoning_effort": think,
                 "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}}
         t0 = time.monotonic()
         r = self._post(f"{self.url}/chat/completions", 300, abort, json=body)

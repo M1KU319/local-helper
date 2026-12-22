@@ -319,7 +319,8 @@ def sync(files: Files, vision=None) -> dict:
 
 # ───────────── 填 values（你亲手写、亲手改的）─────────────
 
-FILL_VERSION = "fill-1"
+FILL_THINK = "low"                    # 填值、认习惯管着哪一样，都开 low
+FILL_VERSION = "fill-2"
 FILL = """下面几句是一个人亲手写进自己的「{title}」文件里的，一行一条（编号：一句）：
 <<<
 {lines}
@@ -331,7 +332,7 @@ FILL = """下面几句是一个人亲手写进自己的「{title}」文件里的
 VALUE_SCHEMA = {"type": "array", "items": schema(value={"type": "string"}, type={"type": "string", "enum": list(VALUE_TYPES)})}
 FILL_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": "string"}, values=VALUE_SCHEMA)})
 # 习惯：顺带认它是不是在定程序的那几样（rules.py）
-FILL_HABITS_VERSION = "fill-habits-4"
+FILL_HABITS_VERSION = "fill-habits-5"
 FILL_HABITS = FILL.replace("每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n",
                            "每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n" + rules.ASK.replace("{", "{{").replace("}", "}}")
                            ).replace('"id": "f12"', '"id": "h3"').replace('[{{"value": "王芳", "type": "人物"}}]}}]}}',
@@ -370,7 +371,7 @@ def fill(files: Files, conn: Connection, vision) -> int:
                                    else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
         ans, _, _ = vision.ask([{"type": "text", "text": template.format(
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
-            types="、".join(VALUE_TYPES))}], 2048, schema=sch)
+            types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK)
         got = ans.get("lines")
         if not isinstance(got, list):
             raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")

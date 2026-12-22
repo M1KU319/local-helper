@@ -799,5 +799,5 @@ def test_correct_prompt_and_checks():
     with pytest.raises(Exception):
         correct.check({"changes": [{"target": "r1", "action": "delete"}]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
-    assert remember.PROMPT_VERSION == "remember-6"
+    assert remember.PROMPT_VERSION == "remember-7"
     assert memory.FILL_HABITS != memory.FILL and DECISION

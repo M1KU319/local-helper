@@ -52,7 +52,8 @@ INFER = """你在帮一个人留意以后该回头跟进的事。现在是 {now}
 - when：什么时候问，只能原样写这几个里的一个：{buckets}。他说的时长不在里面的，挑最接近的（「等十来天」写「两周后」，「等五六周」写「一个月后」）。
 只输出一个 JSON：{{"followups": [{{"what": "报告交了没有", "when": "明天上午"}}]}}；没有就 {{"followups": []}}。"""
 
-FOLLOWUP_VERSION = "followup-7"
+FOLLOWUP_THINK = "low"                # 不思考时会把「下周找个时间去复查」当成办了
+FOLLOWUP_VERSION = "followup-8"
 FOLLOWUP = """你是一个人的私人秘书。{said_at}他说过：
 <<<
 {origin}
@@ -287,7 +288,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (FOLLOWUP_H if hs else FOLLOWUP).format(
             said_at=said_at, origin=origin or "（找不到原话）", due=day_time(_local(p["due_ms"], zone)),
             what=p["text"], now=day_time(now.astimezone(zone)), later="\n".join(lines) or "（没有）",
-            habits=memory.block(hs))}], 1024, schema=FOLLOWUP_SCHEMA_H if hs else FOLLOWUP_SCHEMA)
+            habits=memory.block(hs))}], 1024, schema=FOLLOWUP_SCHEMA_H if hs else FOLLOWUP_SCHEMA, think=FOLLOWUP_THINK)
         app.model_ok()
         out = check_due(ans)
         habit = memory.pick(ans.get("habit"), memory.offered(hs))

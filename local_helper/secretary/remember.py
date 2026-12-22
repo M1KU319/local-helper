@@ -28,7 +28,8 @@ from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, decisions, ledger, memory, rules, when
 from .when import day_time
 
-PROMPT_VERSION = "remember-6"       # remember-6：输出前加了引原话用「」（话里带引号时回答常不成 JSON）
+PROMPT_VERSION = "remember-7"       # remember-7：已经记着的又说一遍也列出来；开 low 思考
+THINK = "low"
 PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得上的事。现在是 {now}（他那边的时间）。
 他这次说的：
 <<<
@@ -50,7 +51,7 @@ PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得�
 - line：记下来的一句话，短，照他的意思，不写「他」「我」（「妈妈叫王芳」「邮件都用英文回」）。说的是家人的，写上是谁（「儿子对鸡蛋过敏」）。
 - section：fact 属于哪一类，只能从这几个里挑：{sections}；habit 写 null。
 - values：line 里发给别人以前要换成代号的值，照 line 里的写法原样摘：人名、地名、机构和公司名、证件号、电话、银行卡号、住址、生日和别的日期。每个写 value 和 type（type 只能是：{types}）。没有就写 []。
-- same：已经记着的哪一条和这件说的是同一件事、意思一样，写它的编号；没有写 null。
+- same：已经记着的哪一条和这件说的是同一件事、意思一样，写它的编号；没有写 null。已经记着的他又说一遍，也照样列出来、写上编号，不要省掉。
 - replaces：已经记着的哪一条和这件冲突、这件是新的说法（记着「住在伦敦」，他说「我搬到曼城了」），写它的编号；没有写 null。
 {rule}只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"items": [{{"type": "fact", "line": "妈妈叫王芳", "section": "家人和朋友", "values": [{{"value": "王芳", "type": "人物"}}], "same": null, "replaces": null, "rule": {{"kind": "none", "at": null, "part": null, "start": null, "end": null, "n": null}}}}]}}；没有就 {{"items": []}}。"""
 RULE = rules.ASK.replace("- rule：这条做法", "- rule：habit 的这条做法").replace("不是就写", "fact 和不是的就写")
@@ -163,7 +164,7 @@ class Hear:
         try:
             now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
             ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, own_words(self.text), known)}], 2048,
-                                              schema=SCHEMA)
+                                              schema=SCHEMA, think=THINK)
             app.model_ok()
             items = check(ans, by_id)
             rec["found"] = len(items)

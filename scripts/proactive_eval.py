@@ -381,9 +381,9 @@ assert all(OLD_PLAN.count(k) == 0 for k in ("remind", "remember", "correct"))
 OLD_PLAN_SCHEMA = schema(**{k: gateway.PLAN_SCHEMA["properties"][k] for k in ("keywords", "from", "to")})
 
 
-def ask(v: Vision, prompt: str, max_tokens: int, schema: dict) -> tuple[dict, float]:
+def ask(v: Vision, prompt: str, max_tokens: int, schema: dict, think: str = "none") -> tuple[dict, float]:
     t0 = time.monotonic()
-    ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema)
+    ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema, think=think)
     return ans, time.monotonic() - t0
 
 
@@ -720,7 +720,7 @@ def run_due(v: Vision, wrong: list | None = None) -> None:
         ans, t = ask(v, (followups.FOLLOWUP_H if HAB else followups.FOLLOWUP).format(
             said_at="12 月 9 日（星期三）14:20 ", origin=origin, due="12 月 10 日（星期四）09:00", what=what,
             now="12 月 15 日（星期二）10:00", later="\n".join(later) or "（没有）", habits=memory.block(HAB)),
-            1024, followups.FOLLOWUP_SCHEMA_H if HAB else followups.FOLLOWUP_SCHEMA)
+            1024, followups.FOLLOWUP_SCHEMA_H if HAB else followups.FOLLOWUP_SCHEMA, followups.FOLLOWUP_THINK)
         times.append(t)
         cite(ans, None, "到点的跟进 " + what)
         out = followups.check_due(ans)

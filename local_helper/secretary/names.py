@@ -87,7 +87,8 @@ LOOK = """有人要把「{name}」这个名字原样发给不认识他的人，�
 只输出一个 JSON：{{"what": "你本来就知道的它是什么，一句话；不知道写不知道", "open": false, "tied": true}}"""
 LOOK_SCHEMA = schema(what={"type": "string"}, open={"type": "boolean"}, tied={"type": "boolean"})
 
-SAID_VERSION = "name-said-2"
+SAID_THINK = "low"
+SAID_VERSION = "name-said-3"
 SAID = """一个人的秘书问他「{name}」是不是他的隐私，他自己写了一句它是什么：
 <<<
 {line}
@@ -104,8 +105,8 @@ QUESTION = "「{name}」我先当你的隐私，换成代号才发的。它是�
 
 # ───────────── 问模型 ─────────────
 
-def _ask(vision, template: str, sch: dict, what: str, ok, **kw) -> dict:
-    ans, _, _ = vision.ask([{"type": "text", "text": template.format(kinds="、".join(SECTION), **kw)}], 512, schema=sch)
+def _ask(vision, template: str, sch: dict, what: str, ok, think: str = "none", **kw) -> dict:
+    ans, _, _ = vision.ask([{"type": "text", "text": template.format(kinds="、".join(SECTION), **kw)}], 512, schema=sch, think=think)
     if not ok(ans):
         raise BadAnswer(f"{what}的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
     return ans
@@ -131,7 +132,7 @@ def judge(vision, name: str, count: int, days: list[str], lines: list[str]) -> d
 
 def classify(vision, name: str, line: str) -> dict:
     """照你写的那句话归类：{kind, verdict}（隐私 / 公开）。"""
-    a = _ask(vision, SAID, SAID_SCHEMA, "照你的话归类", lambda a: a.get("kind") in SECTION and a.get("verdict") in (PRIVATE, PUBLIC),
+    a = _ask(vision, SAID, SAID_SCHEMA, "照你的话归类", lambda a: a.get("kind") in SECTION and a.get("verdict") in (PRIVATE, PUBLIC), SAID_THINK,
              name=name, line=line)
     return {"kind": a["kind"], "verdict": a["verdict"]}
 

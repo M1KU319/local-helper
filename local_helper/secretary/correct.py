@@ -26,7 +26,8 @@ from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, corrections, ledger, 
 from .remember import own_words
 from .when import day_time
 
-PROMPT_VERSION = "correct-1"
+PROMPT_VERSION = "correct-2"           # correct-2：开 low 思考
+THINK = "low"                          # 不思考时，想改内容的（「买鸡蛋改成买牛奶」）会答成撤销、改时间，「别改了」会答成取消
 PROMPT = """你在帮一个人改你之前替他定的、建的、记下的东西。现在是 {now}（他那边的时间）。
 他这次说的：
 <<<
@@ -155,7 +156,7 @@ class Fix:
         if shown:
             try:
                 ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, own_words(self.text), shown)}], 1024,
-                                                  schema=SCHEMA)
+                                                  schema=SCHEMA, think=THINK)
                 app.model_ok()
                 rec["found"] = check(ans)
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
