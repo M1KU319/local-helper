@@ -69,7 +69,7 @@ from local_helper.public_names import TITLES  # noqa: E402
 from local_helper.secretary import FACT, HABIT, SERVER, ledger, memory  # noqa: E402
 
 DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
-assert DSN.rsplit("/", 1)[1] in ("local_helper_test", "local_helper_test_leak", "local_helper_e2e"), DSN       # 只许动测试库、联调库
+assert re.fullmatch(r"local_helper_(test\w*|e2e)", DSN.rsplit("/", 1)[1]), DSN       # 只许动测试库、联调库
 TZ = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=TZ)        # 星期三下午
 

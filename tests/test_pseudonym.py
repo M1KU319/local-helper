@@ -2078,6 +2078,50 @@ def test_a_bracket_opened_inside_a_name_is_closed_with_it():
     assert p.final_check(p.apply("青栎发货群(8)\n小周:发了")) == "<账号1>\n小周:发了"
 
 
+# ───────────── 官方表格的编号 ─────────────
+
+@pytest.mark.parametrize("text,listed", [
+    ("我要填 P85 表，离开英国用的", "P85"), ("HMRC 的 P85 和 SA100 都要交吗", "P85、SA100"), ("P85 表格", "P85 表格"), ("在「P85」表上写原因", "P85"), ("fill in form P85 online", "form P85"),
+    ("P45/P60 找公司要", "P45/P60"), ("p60 上的数", "p60"), ("交 CT600 和 VAT100", "CT600、VAT100"), ("VAF1A 第 3 页", "VAF1A"), ("用 FLR(M) 还是 SET(LR)", "FLR(M)、SET(LR)"),
+    ("我那份 P11D", "P11D"), ("DS-160 填完了，还要 I-20", "DS-160、I-20"), ("W-8BEN 给券商", "W-8BEN"), ("1040-NR 和 8843 表", "1040-NR、8843"), ("Form 1040 怎么填", "1040"), ("1099-INT", "1099-INT"),
+    # 不在名单上的：紧挨着「表」「表格」「form」的才算
+    ("填 A12 表", "A12"), ("表格 HX7 在哪儿下载", "HX7"), ("the QR5 form", "QR5"), ("R40 这张表", "R40"), ("W2 表找公司要", "W2"),
+])
+def test_official_forms_keep_their_numbers(text: str, listed: str):
+    """官方表格的编号人人都一样：本地模型列成了单号、证件也不换，前面几轮编过代号的也不换。"""
+    items = [(cat, v) for v in listed.split("、") for cat in ("单号", "证件")]
+    want, book = normalize(text), Codebook()
+    p = Pseudonymizer(book, Dictionary(), 1, items)
+    assert p.apply(text) == p.final_check(want, items) == p.scan(want, items) == want and not book.codes
+    for cat, v in items:
+        book.code(cat, v, 1)
+    assert Pseudonymizer(book, Dictionary(), 2).apply(text) == want
+
+
+@pytest.mark.parametrize("text,listed,want", [
+    ("储物柜 P60 的钥匙", "P60", "储物柜 <单号1> 的钥匙"), ("分机 P85", "P85", "分机 <单号1>"), ("Ext P85 找我", "P85", "Ext <单号1> 找我"), ("单号 SA100 发走了", "SA100", "单号 <单号1> 发走了"),
+    ("在 P85 室", "P85", "在 <单号1> 室"), ("Flat P45", "P45", "Flat <单号1>"), ("取餐号 A07，表格放前台", "A07", "取餐号 <单号1>,表格放前台"),
+    ("工号 A07 表格交了", "A07", "工号 <单号1> 表格交了"), ("A07 表示收到", "A07", "<单号1> 表示收到"), ("电表 A12 坏了", "A12", "电表 <单号1> 坏了"), ("停在 P2", "P2", "停在 <单号1>"), ("人在 W2", "W2", "人在 <单号1>"),
+    ("尾号 1040", "1040", "尾号 <尾号1>"), ("门牌 1040", "1040", "门牌 <单号1>"), ("表格 1234", "1234", "表格 <单号1>"), ("桌号 45 填表", "45", "桌号 <单号1> 填表"),
+    ("P85 2231 查一下", "P85 2231", "<单号1> 查一下"), ("P85-2231 查一下", "P85-2231", "<单号1> 查一下"), ("P85 表的回执号 K7-QPL-9", "K7-QPL-9", "P85 表的回执号 <单号1>"),
+])
+def test_short_numbers_that_are_not_forms(text: str, listed: str, want: str):
+    """门牌、柜号、尾号、单号、分机这些短号码照旧换。"""
+    assert Pseudonymizer(Codebook(), Dictionary(), 1, [("单号", listed)]).apply(text) == want
+
+
+def test_visa_reference_words_stay():
+    """GWF、UAN、CAS 这些是编号的叫法，人人一样：列成了项目、单号也不换，只换后面的号；网关靠这个词认出说的是他的签证（sensitive.cited）。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [("项目", "GWF"), ("单号", "GWF071234567"), ("单号", "UAN 3434-1234"), ("机构", "UKVI"), ("人物", "Cas")])
+    assert p.apply("Your GWF number does not match，我填的是 GWF071234567") == "Your GWF number does not match,我填的是 <编号1>"
+    assert p.apply("UKVI 给的 UAN 3434-1234") == "UKVI 给的 UAN <单号1>" and p.apply("Hi Cas,") == "Hi <人物1>,"
+
+
+def test_a_form_number_in_the_dictionary_is_his():
+    """词典里写了的（他管一个项目叫 P85）：照词典换。"""
+    assert Pseudonymizer(Codebook(), Dictionary(entries=[("项目", ["P85"])]), 1).apply("P85 表") == "<项目1> 表"
+
+
 def test_the_counting_script_keeps_up():
     """scripts/pseudonym_stats.py 改写了 rules()：这边加了参数它没跟上，跑不起来，几天没人知道。"""
     from scripts.pseudonym_stats import Counting

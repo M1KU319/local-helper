@@ -862,8 +862,11 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
 
 @pytest.fixture(scope="module")
 def home(tmp_path_factory) -> Path:
+    return hidden_browser(tmp_path_factory.mktemp("home"))
+
+
+def hidden_browser(h: Path) -> Path:
     """假的家目录：里面的 browser-use 换成不露面的 WKWebView，别的程序包用装好的。"""
-    h = tmp_path_factory.mktemp("home")
     mods = h / ".qwen/browser-use/node_modules"
     dist = mods / "@qwen-code/browser-use/dist"
     dist.mkdir(parents=True)
