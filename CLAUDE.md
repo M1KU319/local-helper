@@ -73,6 +73,8 @@ python -m pytest -q
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
 | `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`（你取消过的不再建：找出来以后另问一次是不是同一件事）、心跳 `heartbeat.py`、时间换算 `when.py`（含截止：带“前”字或模型说是截止，默认提前 1 小时；重复的截止）、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；记住的事（`memory.py`：关于你 `chat.fact`、你的习惯 `chat.habit`，写成 `docs/关于我.md`、`docs/我的习惯.md`，读回你的改动；`remember.py`：从你在对话里说的话里记）；学你改的（`corrections.py` 更正记录、`correct.py` 认你在对话里改它定的、`learn.py` 问“以后都这样吗”和每周的数、`rules.py` 程序认得的几样规矩）；判断一个名字是不是你的隐私（模型空着就判）、记进词典、拿不准的在对话里问一句（`names.py`）；私事发不发云端问你一句、记成规矩、点了“这次发”就让云端重答（`consent.py`）；读办的事进了总账的记录（`errands.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
 | `scripts/errand_check_eval.py` | 在真 Qwen 上量“办完了没有”的两步提示词：从他的话里拆要求、逐条判（话和网页是编的）；改了这两个提示词就跑一遍 |
+| `scripts/expert_eval.py` | 在真 Qwen 上量 `./do` 问 Gemini 的话漏不漏真名真号、认不认得出他的私事（问话是编的，不起 `agy`）；改了换代号的代码、`errand/expert.py` 的 `mask` 就跑一遍 |
+| `scripts/expert_ask_eval.py` | 在真的 Qwen Code 里量该问 Gemini 的时候问不问：两张编的小表，`agy` 是假的，接测试库、临时的家目录；改了 `errand/prompt.md` 就跑一遍 |
 | `scripts/proactive_eval.py` | 在真 Qwen 上量“主动”那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/asr_eval.py` | 用编的音频量语音转文字的速度、内存、错率；换模型、改切段的参数就跑一遍 |
 | `scripts/summary_eval.py` | 在真 Qwen 上量总结的提示词（例子是编的）；改了总结的提示词就跑一遍 |
