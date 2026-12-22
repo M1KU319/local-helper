@@ -20,7 +20,7 @@ counts：只有改的是它自己定的（决定的依据是 found、self），�
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from psycopg import Connection
 
@@ -67,6 +67,35 @@ def record(d: dict | None, action: str, target: dict, before: str, after: str, w
 
 def reminder_line(p: dict) -> str:
     return f"提醒「{p['text']}」（{day_time(datetime.fromtimestamp(p['due_ms'] / 1000, when.zone(p['tz'])))}）"
+
+
+ORIGIN = {"asked": "你明说要提醒的", "heard": "我从口述备忘里听出来的", "inferred": "我自己要回头问你的跟进"}
+ENDED = timedelta(days=14)      # 响过的、办完的、取消的，这么久以内动过的还列
+
+
+def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict]]:
+    """他的提醒清单，给本地模型看：[(编号, 一行, 是哪条记录 {kind, seq, t})]。还没到点的全部，再加最近响过、办完、取消的，每样按到点的先后。
+    状态写在最前面，时间带星期。"""
+    rows = conn.execute("SELECT c.reminder_id AS id, r.seq, r.t_event, r.payload, r.t_captured FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
+                        " WHERE r.erased_by IS NULL ORDER BY c.due_ms").fetchall()
+    groups: dict[str, list[tuple[str, str, dict]]] = {"还没到点": [], "到点提醒过": [], "办完了": [], "取消了": []}
+    for r in rows:
+        p = r["payload"]
+        at = lambda ms: day_time(datetime.fromtimestamp(ms / 1000, when.zone(p["tz"])))     # noqa: E731
+        rang = p["fired_ms"] and at(p["fired_ms"])
+        if p["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"]):
+            state, said = "还没到点", ((f"{p['repeat']['text']}提醒，下一次 " if p.get("repeat") else "定在 ") + at(p["due_ms"])
+                                   + (f"，上一次提醒是 {rang}" if rang else "" if p.get("repeat") else " 提醒"))
+        elif r["t_captured"] < now - ENDED:
+            continue
+        elif p["status"] == "active":
+            state, said = "到点提醒过", rang
+        else:
+            state = "办完了" if p["status"] == "done" else "取消了"
+            said = f"{rang} 提醒过" if rang else f"本来定在 {at(p['due_ms'])}"
+        groups[state].append((r["id"], f"{state}：{p['text']}（{said}；{ORIGIN[p['origin']]}）",
+                              {"kind": REMINDER, "seq": r["seq"], "t": r["t_event"].isoformat()}))
+    return [x for g in groups.values() for x in g]
 
 
 def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: str | None, now: int,

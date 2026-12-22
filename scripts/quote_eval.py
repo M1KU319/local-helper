@@ -204,7 +204,7 @@ def _sensitive(q):
 
 def _local(q):
     """只在本机答：他的原话、原始的资料（真名）、关于他的事。"""
-    return gateway.local_prompt(gateway._now(NOW), "", q, MATERIALS, [x for _, x in FACTS], ["回答都用中文"], None), 2048, \
+    return gateway.local_prompt(NOW, "", q, MATERIALS, [x for _, x in FACTS], ["回答都用中文"], None), 2048, \
         gateway.LOCAL_SCHEMA, gateway.check_local
 
 
@@ -265,7 +265,7 @@ VERSIONS = {"定查什么": "plan", "挑资料": gateway.PREPARE_VERSION, "挑�
             "口述备忘找跟进": memos.MEMO_INFER_VERSION, "到点的跟进": followups.FOLLOWUP_VERSION, "看清单": heartbeat.CHECK_VERSION,
             "摘要记的事": remember.PROMPT_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,
             "认改动": correct.PROMPT_VERSION, "起草习惯": learn.PROMPT_VERSION, "认取消过的": followups.CANCELLED_VERSION}
-THINKS = {"认私事": sensitive.THINK, "口述备忘摘提醒": memos.THINK, "找跟进": followups.THINK, "口述备忘找跟进": followups.THINK, "到点的跟进": followups.THINK,
+THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "口述备忘摘提醒": memos.THINK, "找跟进": followups.THINK, "口述备忘找跟进": followups.THINK, "到点的跟进": followups.THINK,
           "摘要记的事": remember.THINK, "填值": memory.FILL_THINK, "习惯填值": memory.FILL_THINK, "认改动": correct.THINK,
           "起草习惯": learn.THINK}         # 没写的不思考
 

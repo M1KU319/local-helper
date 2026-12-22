@@ -129,7 +129,7 @@ def test_explain_materials_codes_secrets_and_refusal():
     out = {s["title"]: s["lines"] for s in decisions.explain(rec, None, None)}
     hm = [f"{datetime.fromisoformat(f['t']).astimezone():%m-%d %H:%M}" for f in rec["found"]]
     assert out["查资料"][0] == "搜的词：预算" and out["查资料"][1].endswith(" 以后")
-    assert out["查资料"][2] == "找到 5 条，用了 3 条（资料最多给本地模型 2 万字，后面的没用上）"
+    assert out["查资料"][2] == "找到 5 条，用了 3 条（资料最多给本地模型 2 万字，装不下的没用上）"
     assert out["查资料"][3:] == [f"屏幕片段 2 条：{hm[0]}、{hm[2]}", f"邮件 1 条：{hm[1]}"]
     assert out["整理"] == ["问题改写成：预算表最后改到哪一版", "留下 1 条资料，用本地模型自己的话压缩过：",
                          "· 12 月 8 日在邮件里说到预算表 v3"]
