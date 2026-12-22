@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -58,47 +59,67 @@ def expert(box, tmp_path, monkeypatch):
 def tried(expert, box: Path, *what: list) -> list[str]:
     """在真的沙箱里试这几件事，各是什么结果。"""
     (box / "do.json").write_text(json.dumps({"try": what, "report": True}))
+    return started(expert, "问")[0]["got"]
+
+
+def started(expert, text: str) -> tuple[dict, dict]:
+    """在真的沙箱里起一次假的 agy：它看到的（参数、环境、试的结果），转发口连了、拒了哪几台。"""
     work = expert.RUN / "g1.work"
-    work.mkdir(exist_ok=True)
-    r = expert.run(os.environ["LOCAL_HELPER_AGY"], "问", work)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    r, net = expert.run(os.environ["LOCAL_HELPER_AGY"], text, work)
     assert r.returncode == 0, r.stderr
-    return json.loads(json.loads(r.stdout)["response"])["got"]
+    return json.loads(json.loads(r.stdout)["response"]), net
 
 
 def test_sandbox_cannot_read_the_users_files(expert, box, tmp_path) -> None:
-    """用户目录、这个项目、这次文件夹里别的东西：读不到，列不出，连有没有都看不到。"""
+    """用户目录、这个项目、这次文件夹里别的东西、登录的原件：读不到，列不出，连有没有都看不到。/etc/hosts 读得到。"""
     mine = expert.RUN / "said.jsonl"
     mine.write_text("他说的话")
     link = box / "link"
     link.symlink_to(mine)
     here = Path.home()
-    got = tried(expert, box, ["read", str(mine)], ["read", str(link)], ["stat", str(mine)], ["read", str(ROOT / "CLAUDE.md")], ["read", str(here / ".zshrc")],
+    got = tried(expert, box, ["read", str(mine)], ["read", "~/link"], ["read", str(link)], ["read", str(box / "do.json")], ["list", str(box)], ["stat", str(mine)], ["read", str(ROOT / "CLAUDE.md")], ["read", str(here / ".zshrc")],
                 ["list", str(here)], ["list", str(here / "Desktop")], ["list", str(ROOT)], ["list", str(here / ".gemini")], ["list", str(here / "Library/Keychains")],
                 ["list", "/Users"], ["list", "/Volumes"], ["list", "/Applications"], ["list", "/private/tmp"], ["list", str(expert.RUN)])
     assert set(got) == {"Operation not permitted"}
-    assert tried(expert, box, ["read", str(box / "do.json")], ["list", str(expert.RUN / "g1.work")]) == ["ok", "ok"]
+    assert tried(expert, box, ["read", "~/do.json"], ["list", str(expert.RUN / "g1.work")], ["read", "/private/etc/hosts"]) == ["ok"] * 3
 
 
-def test_sandbox_writes_only_its_own_two_folders(expert, box, agy, tmp_path) -> None:
+def test_sandbox_writes_only_its_own_folder(expert, box, agy, tmp_path) -> None:
     work = expert.RUN / "g1.work"
-    got = tried(expert, box, ["write", str(tmp_path / "x")], ["write", str(expert.RUN / "g2.json")], ["write", str(agy)], ["write", str(agy.parent / "x")], ["write", "/private/tmp/errand-x"])
+    got = tried(expert, box, ["write", str(tmp_path / "x")], ["write", str(box / "x")], ["write", str(box / "do.json")], ["write", "/private/etc/hosts"], ["write", str(expert.RUN / "g2.json")], ["write", str(agy)], ["write", str(agy.parent / "x")], ["write", "/private/tmp/errand-x"])
     assert set(got) == {"Operation not permitted"} and not (tmp_path / "x").exists()
-    assert tried(expert, box, ["write", str(work / "x")], ["write", str(box / "x")]) == ["ok", "ok"]
+    assert tried(expert, box, ["write", str(work / "x")], ["write", str(work / "cwd/x")], ["write", "~/x"], ["write", "~/do.json"]) == ["ok"] * 4
 
 
 def test_sandbox_cannot_reach_this_mac_or_the_lan(expert, box) -> None:
-    """本机的口（真开着一个）、局域网、公网直连都不行；经 relay 也只转去公网的 443。"""
+    """本机的口（真开着一个）、局域网、公网直连都不行；经 relay 的，名单以外的也不行，记下拒了哪几台。"""
     with socket.create_server(("127.0.0.1", 0)) as s, socket.create_server(("::1", 0), family=socket.AF_INET6) as s6:
         port, lan = s.getsockname()[1], socket.gethostbyname(socket.gethostname())
         got = tried(expert, box, ["connect", "127.0.0.1", port], ["connect", "::1", s6.getsockname()[1]], *(["connect", "127.0.0.1", p] for p in (443, 5432, 8080, 8090, 8091, 11434, 18080)),
                     ["connect", lan, port], *(["connect", h, p] for h in ("192.168.1.1", "10.0.0.1", "169.254.1.1") for p in (443, 8080)), ["connect", "1.1.1.1", 443], ["connect", "1.1.1.1", 53])
         assert set(got) == {"Operation not permitted"}
-        got = tried(expert, box, ["proxy", "127.0.0.1", port], ["proxy", "1.1.1.1", 80], *(["proxy", h, 443] for h in ("127.0.0.1", "localhost", "192.168.1.1", "10.0.0.1", "169.254.1.1", "[::1]", "[::ffff:192.168.1.1]", "0.0.0.0")))
-        assert set(got) == {"HTTP/1.1 403 Forbidden"}
+        hosts = ("127.0.0.1", "localhost", "192.168.1.1", "[::1]", "0.0.0.0", "8.8.8.8", "play.googleapis.com", "accounts.google.com", "example.com", "x.cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com.example.com")
+        (box / "do.json").write_text(json.dumps({"try": [["proxy", "127.0.0.1", port], ["proxy", "oauth2.googleapis.com", 80], *(["proxy", h, 443] for h in hosts)], "report": True}))
+        saw, net = started(expert, "问")
+        assert set(saw["got"]) == {"HTTP/1.1 403 Forbidden"}
+        assert net == {"connected": [], "refused": [f"127.0.0.1:{port}", "oauth2.googleapis.com:80", *hosts], "failed": []}
+
+
+@pytest.mark.parametrize("ip", ["192.168.1.1", "127.0.0.1", "10.0.0.1", "169.254.1.1", "::1", "::ffff:192.168.1.1", "0.0.0.0"])
+def test_a_listed_name_that_points_home_is_refused(expert, monkeypatch, ip: str) -> None:
+    """名单上的域名查出来却是本机、局域网：不转。"""
+    monkeypatch.setattr(expert.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (ip, 443))])
+    with expert.relay() as (port, net), socket.socket() as c:
+        c.connect(("127.0.0.1", port))
+        c.sendall(b"CONNECT cloudcode-pa.googleapis.com:443 HTTP/1.1\r\n\r\n")
+        assert c.recv(100).startswith(b"HTTP/1.1 403")
+    assert net == {"connected": {}, "refused": {"cloudcode-pa.googleapis.com": True}, "failed": {}}
 
 
 def test_relay_carries_both_ways(expert, monkeypatch) -> None:
-    """公网的才转，两头的字节原样过去。公网那一头用本机的一个口顶替。"""
+    """名单上的才转，两头的字节原样过去。公网那一头用本机的一个口顶替。名单上的连不通：记下来。"""
     with socket.create_server(("127.0.0.1", 0)) as far:
         def echo() -> None:
             c, _ = far.accept()
@@ -108,11 +129,18 @@ def test_relay_carries_both_ways(expert, monkeypatch) -> None:
         monkeypatch.setattr(expert, "public", lambda host: {"aicode.googleapis.com": "8.8.8.8"}.get(host))
         dial = socket.create_connection
         monkeypatch.setattr(expert.socket, "create_connection", lambda a, *r: dial(far.getsockname() if a == ("8.8.8.8", 443) else a, *r))
-        with expert.relay() as port, dial(("127.0.0.1", port)) as c:
+        with expert.relay() as (port, net), dial(("127.0.0.1", port)) as c:
             c.sendall(b"CONNECT aicode.googleapis.com:443 HTTP/1.1\r\nHost: x\r\n\r\n")
             assert c.recv(100) == b"HTTP/1.1 200 Connection established\r\n\r\n"
             c.sendall(b"abc")
-            assert c.recv(100) == b"cba" and c.recv(100) == b""
+            assert c.recv(100) == b"cba" and c.recv(100) == b"" and net == {"connected": {"aicode.googleapis.com": True}, "refused": {}, "failed": {}}
+
+        def offline(host: str) -> None:
+            raise socket.gaierror(8, "nodename nor servname provided")
+        monkeypatch.setattr(expert, "public", offline)
+        with expert.relay() as (port, net), dial(("127.0.0.1", port)) as c:
+            c.sendall(b"CONNECT oauth2.googleapis.com:443 HTTP/1.1\r\n\r\n")
+            assert c.recv(100).startswith(b"HTTP/1.1 403") and net["failed"] == {"oauth2.googleapis.com": True}
 
 
 def test_sandbox_cannot_start_other_programs(expert, box, tmp_path) -> None:
@@ -139,29 +167,36 @@ def test_the_same_tries_work_outside_the_sandbox(expert, box, tmp_path) -> None:
         what = [["read", str(mine)], ["stat", str(mine)], ["list", str(expert.RUN)], ["list", str(ROOT)], ["list", "/Users"], ["write", str(tmp_path / "x")],
                 ["connect", "127.0.0.1", s.getsockname()[1]], ["exec", "/usr/bin/true"], ["fork"], ["lookup", "com.apple.coreservices.launchservicesd"], ["lookup", "com.apple.SecurityServer"]]
         (box / "do.json").write_text(json.dumps({"try": what, "report": True}))
-        r = subprocess.run([os.environ["LOCAL_HELPER_AGY"], "-p", "问"], env=expert.env(), cwd=tmp_path, capture_output=True, text=True, check=True)
+        r = subprocess.run([os.environ["LOCAL_HELPER_AGY"], "-p", "问"], env=expert.env(box), cwd=tmp_path, capture_output=True, text=True, check=True)
     got = json.loads(json.loads(r.stdout)["response"])["got"]
     assert got == ["ok"] * len(what), list(zip(what, got))
 
 
 def test_how_agy_is_started(expert, box) -> None:
     (box / "do.json").write_text(json.dumps({"report": True}))
-    work = expert.RUN / "g1.work"
-    work.mkdir()
-    got = json.loads(json.loads(expert.run(os.environ["LOCAL_HELPER_AGY"], "-问\n/login", work).stdout)["response"])
+    got, work = started(expert, "-问\n/login")[0], (expert.RUN / "g1.work").resolve()
     deny = {"permissions": {"deny": ["read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "command(*)", "mcp(*)"]}}
     assert got["args"][:-1] == ["-p", "-问\n/login", "--model", "gemini-4-neon-xhigh", "--output-format", "json", "--no-server", "--disable-slash-commands", "--settings"]
     assert json.loads(got["args"][-1]) == deny
-    assert got["cwd"] == str(work.resolve()) and got["env"]["HOME"] == str(box.resolve())
+    assert got["cwd"] == got["env"]["TMPDIR"] == str(work / "cwd") and got["env"]["HOME"] == str(work / "home")
     assert {k for k in got["env"] if not k.startswith("__")} == {"HOME", "PATH", "LANG", "TERM", "TMPDIR", "HTTPS_PROXY", "HTTP_PROXY", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE"}
 
 
-def test_login_is_kept_apart(box) -> None:
-    """errand/login：登录进 data/agy，不是他平时那份。"""
+@pytest.mark.parametrize("configured", [True, False])
+def test_login_is_kept_apart(box, agy, tmp_path, monkeypatch, configured: bool) -> None:
+    """errand/login：先说清三步，再开能打字的 agy；登录进 data/agy，不是他平时那份；在一个空的临时目录里。.env 里没配：用 ~/.local/bin/agy。"""
     (box / "do.json").write_text(json.dumps({"report": True}))
+    if not configured:
+        (tmp_path / "me/.local/bin").mkdir(parents=True)
+        (tmp_path / "me/.local/bin/agy").symlink_to(agy)
+        monkeypatch.setenv("LOCAL_HELPER_AGY", "")
+        monkeypatch.setenv("HOME", str(tmp_path / "me"))
     r = subprocess.run([ERRAND / "login"], env={**os.environ, "TERM": "xterm"}, capture_output=True, text=True, check=True)
-    got = json.loads(json.loads(r.stdout)["response"])
-    assert got["args"] == ["login"] and got["env"]["HOME"] == str(box.resolve()) and got["env"]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "true"
+    says, out = r.stdout[:r.stdout.index("{")], json.loads(r.stdout[r.stdout.index("{"):])
+    got = json.loads(out["response"])
+    assert "登录" in says and "/config" in says and "Enable Telemetry" in says
+    assert got["args"] == ["--no-server"] and got["env"]["HOME"] == str(box.resolve()) and got["env"]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "true"
+    assert not Path(got["cwd"]).exists() and str(tmp_path) not in got["cwd"] and "local-helper" not in got["cwd"]
 
 
 # ───────────── 从问话到回答 ─────────────
@@ -337,6 +372,9 @@ def test_no_answer(his, box) -> None:
     _, text = his.ask(HARD)
     assert text == "没问到 Gemini：authentication required。不要再问，拿不准的停下来问用户。"
     assert (his.asks()[-1]["state"], his.asks()[-1]["error"], his.asks()[-1]["sent"]) == ("failed", "authentication required", True)
+    (box / "do.json").write_text(json.dumps({"error": "timeout", "try": [["proxy", "play.googleapis.com", 443], ["proxy", "example.com", 443], ["proxy", "example.com", 443]]}))
+    assert his.ask(HARD)[1].startswith("没问到 Gemini：timeout（没让它连：play.googleapis.com、example.com）。")
+    assert his.asks()[-1]["net"] == {"connected": [], "refused": ["play.googleapis.com", "example.com"], "failed": []}
     (box / "do.json").write_text(json.dumps({"response": " "}))
     assert "没有回答" in his.ask(HARD)[1]
 
@@ -358,15 +396,17 @@ def test_stopped_halfway(his, box) -> None:
     assert (his.asks()[-1]["state"], his.asks()[-1]["sent"], his.asks()[-1]["error"]) == ("failed", True, "发出去了，没等到回答就停了")
 
 
-def test_agy_leaves_nothing_behind(his, box, tmp_path) -> None:
-    """它新写的（对话、缓存）问完就删，登录留着。"""
+def test_agy_leaves_nothing_behind(his, box) -> None:
+    """它在原有的文件里接着写、新写的（问过的话都在里面）：写在拷贝里，问完一起删。data/agy 里每个文件和问以前一个字节不差。"""
+    (box / "conversations").mkdir()
     (box / "login").write_text("登录")
-    new = box / "conversations"
-    new.mkdir()
-    (box / "do.json").write_text(json.dumps({"try": [["write", str(new / "c1")], ["write", str(box / "login")]], "report": True}))
-    _, text = his.ask(HARD)
-    assert json.loads(text.split("<<<\n")[1].split("\n>>>")[0])["got"] == ["ok", "ok"]
-    assert {p.name for p in box.rglob("*") if p.is_file()} == {"do.json", "login"} and not (his.d / "g1.work").exists()
+    (box / "conversation_summaries.db").write_bytes(b"\0db")
+    (box / "do.json").write_text(json.dumps({"try": [["write", "~/conversations/c1"], ["write", "~/conversation_summaries.db"], ["write", "~/login"], ["read", "~/login"]], "report": True}))
+    snap = lambda: {str(p.relative_to(box)): (p.stat().st_mtime_ns, p.stat().st_mode, p.read_bytes() if p.is_file() else None) for p in box.rglob("*")}      # noqa: E731
+    before = snap()
+    his.ask(HARD)
+    assert json.loads(his.asks()[-1]["answer_raw"])["got"] == ["ok"] * 4 and his.asks()[-1]["net"] == {"connected": [], "refused": [], "failed": []}
+    assert snap() == before and not (his.d / "g1.work").exists()
 
 
 # ───────────── 关卡 ─────────────

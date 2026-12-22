@@ -1,6 +1,7 @@
 // 假的 agy（Antigravity 命令行）：收的参数、回的 JSON 照 1.6.1 的说明。做什么看 HOME/do.json：
 //   try       挨个试的事，试成了没有写进回答：["read", 文件] ["list", 文件夹] ["stat", 文件] ["write", 文件] ["connect", 主机, 端口] ["exec", 程序]
 //             ["fork"] ["open", App]（叫系统替它起）["lookup", 系统服务名] ["proxy", 主机, 端口]（走 HTTPS_PROXY）
+//             文件写 ~/ 开头的，是它的 HOME 里面；write 是在原有的后面接着写
 //   response  回答；report 是真：回答换成 {args, env, cwd, got}
 //   error     答不出来：status 写 ERROR，退出码 1
 //   sleep     先等几秒
@@ -23,7 +24,7 @@ func dial(_ host: String, _ port: Int) -> (Int32, String) {
 }
 
 func attempt(_ x: [Any]) -> String {
-  let what = x[0] as! String, arg = x.count > 1 ? x[1] as! String : ""
+  let what = x[0] as! String, raw = x.count > 1 ? x[1] as! String : "", arg = raw.hasPrefix("~/") ? home + raw.dropFirst() : raw
   switch what {
   case "read":
     let f = open(arg, O_RDONLY); if f < 0 { return why() }
@@ -35,7 +36,7 @@ func attempt(_ x: [Any]) -> String {
   case "stat":
     var s = stat(); return stat(arg, &s) == 0 ? "ok" : why()
   case "write":
-    let f = open(arg, O_WRONLY | O_CREAT, 0o600); if f < 0 { return why() }
+    let f = open(arg, O_WRONLY | O_CREAT | O_APPEND, 0o600); if f < 0 { return why() }
     write(f, "x", 1); close(f); return "ok"
   case "connect":
     let (s, said) = dial(arg, x[2] as! Int); if s >= 0 { close(s) }

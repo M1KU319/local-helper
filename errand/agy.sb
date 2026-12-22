@@ -1,8 +1,8 @@
 ; 关 agy 的沙箱（expert.py 用 sandbox-exec 起它）：没写允许的都不许。
-; 能读：系统自带的库、它自己的程序、它自己的目录 HOME、这一次的空目录 WORK。用户目录里别的一律读不到，连有哪些文件也看不到。
-; 能写：HOME 和 WORK。起不了别的程序，也不能让系统替它起（不许找 LaunchServices，不许发 Apple 事件）。
-; 网络：只连得到本机 PORT 这一个口，是 expert.py 开的，只转去公网的 443；别的口、局域网、本机的服务都连不到，域名也由它去查。
-; 它自己可以在本机开一个口（它里面带着一个小服务），但连不到。它要是非得连自己这个口才答得了，就会问不到：没登录以前验不了，登录以后先看这个。
+; 能读：系统自带的库、它自己的程序、/etc/hosts（它自己的小服务要查 localhost）、这一次的目录 WORK。用户目录里别的一律读不到，连有哪些文件也看不到。
+; 能写：只有 WORK。它的 HOME 是 WORK 里的一份拷贝，问完整个删掉。起不了别的程序，也不能让系统替它起（不许找 LaunchServices，不许发 Apple 事件）。
+; 网络：只连得到本机 PORT 这一个口，是 expert.py 开的，只转去名单上的几台；别的口、局域网、本机的服务都连不到，域名也由它去查。
+; 它自己可以在本机开一个口（它里面带着一个小服务），但连不到。没登录时它用不着连（2026-12-22 断网起过，一直走到“没登录”）；答的时候用不用得着，登录以后才知道。
 ; 钥匙串：不许用（没有 securityd 那几样）。登录存在 HOME 里的文件，见 expert.py 的 env()。
 (version 1)
 (deny default)
@@ -10,8 +10,8 @@
 (allow process-exec (literal (param "AGY")))
 (allow signal (target self))
 (allow file-read* file-map-executable (literal (param "AGY")))
-(allow file-read* file-write* (subpath (param "HOME")) (subpath (param "WORK")))
-(allow file-read-metadata (path-ancestors (param "AGY")) (path-ancestors (param "HOME")) (path-ancestors (param "WORK")))
-(allow file-read* (subpath "/private/etc/ssl"))
+(allow file-read* file-write* (subpath (param "WORK")))
+(allow file-read-metadata (path-ancestors (param "AGY")) (path-ancestors (param "WORK")))
+(allow file-read* (subpath "/private/etc/ssl") (literal "/private/etc/hosts"))
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip (string-append "localhost:" (param "PORT"))))

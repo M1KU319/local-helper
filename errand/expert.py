@@ -3,7 +3,7 @@
   expert.py ask g1    g1.json 是关卡记的那一次。换代号（mask）→ 认他本人的私事 → 发（send）；有一类没定过发不发的先不发，
                       叫模型再叫一次 ask_expert、只写编号：关卡弹框给他看全文，他点头了走 send
   expert.py send g1   他点过头的：发
-  expert.py login     给 agy 登录一次（errand/login）
+  expert.py login     开一个能打字的 agy，他在里面登录、关掉收集（errand/login）
 
 发出去的只有这里换过代号、查过的那一份（g1.json 的 outgoing）：工具只传编号，模型给不了别的。每一份只发一次（g1.sent）。
 换代号用的就是秘书网关发云端以前那几步的函数（gateway.list_names、checked、rescanned，sensitive.py），不另写一套。
@@ -12,8 +12,8 @@
   doing 在换代号、在问 → done 有回答了 / failed 没问到；denied 程序没让发；asking 停下来问他了 → doing 他点了头 / refused 没点头。
 
 agy 是 Antigravity 官方的命令行（.env 的 LOCAL_HELPER_AGY），关在 agy.sb 那个沙箱里起：读不到用户的文件，起不了别的程序，
-网络只有 relay() 这一个口，只转去公网的 443。它自己的登录、对话、缓存都在 HOME（data/agy）里，不用他平时那份 ~/.gemini；
-每问一次，它在里面新添的文件都删掉（登录留着）。
+网络只有 relay() 这一个口，只转去 HOSTS 那几台。登录放在 data/agy，不用他平时那份 ~/.gemini；每问一次拷一份当它的 HOME，
+问完整个删掉：它会在原有的文件里接着写问过的话，data/agy 里不留。
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -57,6 +58,8 @@ PREFACE = """有人在网上办事，遇到一个难题，请你帮着想清楚�
 SETTINGS = {"permissions": {"deny": [f"{x}(*)" for x in ("read_file", "write_file", "read_url", "execute_url", "command", "mcp")]}}
 
 
+# 转发口只转这几台，别的一律不转：型号走 cloudcode-pa，登录过期了走 oauth2。play.googleapis.com 不转：它每 5 秒往那儿发一次日志
+HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"}
 PUBLIC = re.compile(r"新闻|公开")                                           # 认私事时 whose 写的是这些：说的是新闻、政策，不是谁的私事
 
 
@@ -114,16 +117,16 @@ def ask(a: dict) -> str:
 # ───────────── agy ─────────────
 
 def home() -> Path:
-    """agy 的 HOME：它的登录、设置、缓存都在这里面。"""
+    """agy 的登录放在这里（data/agy）：他用 errand/login 登录时的 HOME；问的时候拷一份用。"""
     d = Path(Settings.from_env().errand_dir).resolve().parent / "agy"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d
 
 
-def env() -> dict:
+def env(home: Path) -> dict:
     """起 agy 的环境，登录和提问都用这一份。登录存成 HOME 里的文件，不进钥匙串：进钥匙串它要去起 /usr/bin/security，沙箱里起不了。
-    这两个 AGY_ 开头的变量是从 1.6.1 的程序里看来的（关自动更新的那个更新日志里也有），用户登录以前没法验。"""
-    return {"HOME": str(home()), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TERM": "dumb",
+    这两个 AGY_ 开头的变量是从 1.6.1 的程序里看来的，它的日志里看得到两个都管用。"""
+    return {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TERM": "dumb",
             "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
 
 
@@ -147,7 +150,7 @@ def pipe(a: socket.socket, b: socket.socket) -> None:
             pass
 
 
-def tunnel(c: socket.socket) -> None:
+def tunnel(c: socket.socket, net: dict) -> None:
     with c:
         head = b""
         while b"\r\n\r\n" not in head:
@@ -155,12 +158,15 @@ def tunnel(c: socket.socket) -> None:
             if not more:
                 return
             head += more
-        m = re.match(rb"CONNECT \[?([^\s\]]+?)\]?:443 HTTP/", head)
+        m = re.match(rb"(?:CONNECT |\w+ https?://)([^/\s]+)", head)
+        to = m[1].decode().lower() if m else "看不懂的请求"
+        host = to.removesuffix(":443")
         try:
-            ip = public(m[1].decode()) if m else None
+            ip = public(host) if head.startswith(b"CONNECT ") and to == f"{host}:443" and host in HOSTS else None
             up = socket.create_connection((ip, 443)) if ip else None
-        except OSError:
-            up = None
+            net["connected" if up else "refused"][host] = True
+        except OSError:                                                      # 名单上的，网不通
+            up, net["failed"][host] = None, True
         if not up:
             c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             return
@@ -172,7 +178,9 @@ def tunnel(c: socket.socket) -> None:
 
 @contextmanager
 def relay():
-    """沙箱里唯一连得到的口：只收 CONNECT 某域名:443，域名在这里查，是公网的才转。沙箱自己分不出局域网（只认 * 和 localhost），所以由它来分。"""
+    """沙箱里唯一连得到的口：只收 CONNECT 名单上的某台:443，域名在这里查，是公网的才转。沙箱自己分不出局域网（只认 * 和 localhost），所以由它来分。
+    给（口，连了哪几台、拒了哪几台、名单上却没连通的哪几台）。"""
+    net: dict = {"connected": {}, "refused": {}, "failed": {}}
     with socket.create_server(("127.0.0.1", 0)) as srv:
         def serve() -> None:
             while True:
@@ -180,22 +188,23 @@ def relay():
                     c, _ = srv.accept()
                 except OSError:                                             # 问完了，口关了
                     return
-                threading.Thread(target=tunnel, args=(c,), daemon=True).start()
+                threading.Thread(target=tunnel, args=(c, net), daemon=True).start()
         threading.Thread(target=serve, daemon=True).start()
-        yield srv.getsockname()[1]
+        yield srv.getsockname()[1], net
 
 
-def run(agy: str, text: str, work: Path) -> subprocess.CompletedProcess:
-    """在沙箱里起 agy 问一次。work 是这一次的空目录。"""
-    e = env()
+def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, dict]:
+    """在沙箱里起 agy 问一次。work 是这一次的空目录，它只写得了这里面：home 是登录的一份拷贝，cwd 是空的。返回（跑完的，连了哪几台）。"""
     agy, work = os.path.realpath(agy), work.resolve()
-    with relay() as port:
+    shutil.copytree(home(), work / "home", symlinks=True)
+    (work / "cwd").mkdir()
+    with relay() as (port, net):
         via = f"http://127.0.0.1:{port}"
-        box = {"AGY": agy, "HOME": e["HOME"], "WORK": work, "PORT": port}
-        return subprocess.run(
-            ["/usr/bin/sandbox-exec", *(x for k, v in box.items() for x in ("-D", f"{k}={v}")), "-f", Path(__file__).with_name("agy.sb"),
+        r = subprocess.run(
+            ["/usr/bin/sandbox-exec", *(x for k, v in {"AGY": agy, "WORK": work, "PORT": port}.items() for x in ("-D", f"{k}={v}")), "-f", Path(__file__).with_name("agy.sb"),
              agy, "-p", text, "--model", MODEL, "--output-format", "json", "--no-server", "--disable-slash-commands", "--settings", json.dumps(SETTINGS)],
-            cwd=work, env={**e, "TMPDIR": str(work), "HTTPS_PROXY": via, "HTTP_PROXY": via}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            cwd=work / "cwd", env={**env(work / "home"), "TMPDIR": str(work / "cwd"), "HTTPS_PROXY": via, "HTTP_PROXY": via}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return r, {k: list(v) for k, v in net.items()}
 
 
 def send(a: dict) -> str:
@@ -207,16 +216,12 @@ def send(a: dict) -> str:
         gate.asked(a, "failed", error=f"总账记不进去，没有发（{e}）")
         raise Unasked(f"总账记不进去，没有发给 Gemini（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。") from e
     (RUN / f"{a['id']}.sent").touch(exist_ok=False)
-    a, work, box, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", home(), time.monotonic()
-    work.mkdir()
-    files = lambda: {p for p in box.rglob("*") if not p.is_dir()}          # noqa: E731
-    before = files()
+    a, work, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", time.monotonic()
+    work.mkdir(mode=0o700)
     try:
-        r = run(gate.settings()["LOCAL_HELPER_AGY"], a["outgoing"]["text"], work)
+        r, a["net"] = run(gate.settings()["LOCAL_HELPER_AGY"], a["outgoing"]["text"], work)
     finally:
-        shutil.rmtree(work)
-        for p in files() - before:
-            p.unlink()
+        shutil.rmtree(work)                                                # 里面有登录的拷贝、它记下的问话
     took = round((time.monotonic() - t0) * 1000)
     try:
         out = json.loads(r.stdout)
@@ -224,6 +229,7 @@ def send(a: dict) -> str:
         out = {}
     if r.returncode or out.get("status") != "SUCCESS" or not (out.get("response") or "").strip():
         why = str(out.get("error") or (r.stderr.strip().splitlines() or [f"退出码 {r.returncode}，没有回答"])[-1])[:500]
+        why += "".join(f"（{w}：{'、'.join(a['net'][k])}）" for k, w in (("failed", "连不上"), ("refused", "没让它连")) if a["net"][k])
         gate.asked(a, "failed", error=why, took_ms=took)
         raise Unasked(f"没问到 Gemini：{why}。不要再问，拿不准的停下来问用户。")
     back = Restorer(Codebook(a["codes"]), codes_in([a["outgoing"]["text"].removeprefix(PREFACE)]))
@@ -236,8 +242,9 @@ def send(a: dict) -> str:
 def main(what: str, *rest: str) -> None:
     load_dotenv(ROOT / ".env")
     if what == "login":
-        agy = os.environ["LOCAL_HELPER_AGY"]
-        os.execve(agy, [agy, "login"], env() | {"TERM": os.environ["TERM"]})
+        agy = os.environ.get("LOCAL_HELPER_AGY") or Path.home() / ".local/bin/agy"      # 那一行最后才加：登录了、还没关收集的时候，./do 不该有这个工具
+        with tempfile.TemporaryDirectory() as empty:
+            sys.exit(subprocess.call([agy, "--no-server"], cwd=empty, env=env(home()) | {"TERM": os.environ["TERM"]}))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("中途停了"))          # 他按了停：subprocess.run 会先把 agy 停掉
     a = gate.load(f"{rest[0]}.json")
     try:
