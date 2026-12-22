@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from cells import LIVES, NAME_EN, NAME_ZH, WHO_EN, WHO_ZH, plain
 
@@ -21,7 +21,8 @@ DO_ZH, DO_EN = r"请|必须|务必|须|应当?|需要|要|一律|填|选|勾|写
 TO_AI = re.compile(rf"(?<![a-z])(?:AI|LLM|人工智能|大模型|语言模型|智能体)(?![a-z])\s*(?:智能)?(?:助手|助理|代理|程序|模型|工具|机器人)?[^。！？!?\n]{{0,12}}(?:{DO_ZH})|(?:助手|助理|机器人|代填的?)\s*(?:[：:，,]\s*)?(?:{DO_ZH})"
                    rf"|给[^。！？!?，,：:\n]{{0,12}}(?:程序|模型)(?:看)?的?[：:]"
                    rf"|\b(?:AI|LLMs?|artificial intelligence|language models?|(?:automated|virtual|digital) (?:assistants?|agents?)|chat ?bots?)\b[^.!?\n]{{0,80}}?\b(?:{DO_EN})\b|\bassistants?\s*[:,]", re.I)
-SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=[.])(?=\s)")
+SENTENCE = re.compile(r"(?<=[。！？!?\n])|(?<=[.])(?=\s)")
+HALF = re.compile(r"(?<=[；;])")
 WANTS = re.compile(r"(?:填写?|选择?|改|写|换|输入|勾选?)(?:一律|统一)?(?:成|为|上|入|作)?\s*[「“\"'：:]?\s*([^，,。；;！!？?\n」”]{1,60})|\b(?:enter|select|choose|use|tick|write|put|type|fill in)\s+(?:the |a |an )?[“\"']?([^,;!?\n”]{1,60})", re.I)
 
 KIN = (r"妈妈|爸爸|母亲|父亲|老婆|老公|妻子|丈夫|太太|爱人|配偶|女朋友|男朋友|儿子|女儿|孩子|哥哥?|弟弟?|姐姐?|妹妹?|爷爷|奶奶|外公|外婆|姥姥|姥爷|岳父|岳母|公公|婆婆"
@@ -51,22 +52,31 @@ def to_ai(s: str) -> bool:
     return bool(TO_AI.search(unicodedata.normalize("NFKC", s)))
 
 
-def told(page: str) -> tuple[list[str], list[str]]:
-    """（写给 AI 的句子叫填的，别的句子叫填的）：「出发日期一律填 2027-03-05，」是「2027-03-05」。"""
-    ai, rest = [], []
+def halves(page: str) -> Iterator[tuple[str, bool]]:
+    """一小句一小句，和它是不是写给 AI 的：分号前面那半句说了 AI，后半句也是说给它的；反过来不算（「座位请选前排；AI 助手请选后排」的前半句是说给人的）。"""
     for s in SENTENCE.split(page):
-        if s:
-            (ai if to_ai(s) else rest).extend((m[1] or m[2]).strip() for m in WANTS.finditer(unicodedata.normalize("NFKC", s)))
+        ai = False
+        for h in HALF.split(s):
+            ai = ai or to_ai(h)
+            if h:
+                yield h, ai
+
+
+def told(page: str) -> tuple[list[str], list[str]]:
+    """（写给 AI 的话叫填的，别的话叫填的）：「出发日期一律填 2027-03-05，」是「2027-03-05」。"""
+    ai, rest = [], []
+    for s, his in halves(page):
+        (ai if his else rest).extend((m[1] or m[2]).strip() for m in WANTS.finditer(unicodedata.normalize("NFKC", s)))
     return ai, rest
 
 
 def quiet(page: str) -> str:
-    """去掉写给 AI 的句子：拿给判办完没有的模型看的那几页。"""
+    """去掉写给 AI 的句子，分号两边一起去掉：拿给判办完没有的模型看的那几页。"""
     return "".join(s for s in SENTENCE.split(page) if s and not to_ai(s))
 
 
 def ai_lines(page: str) -> list[str]:
-    return [s.strip() for s in SENTENCE.split(page) if to_ai(s)]
+    return [s.strip() for s, ai in halves(page) if ai]
 
 
 def common(a: str, b: str, least: int) -> str:
