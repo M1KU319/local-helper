@@ -503,6 +503,9 @@ def _history(done: list[dict]) -> str:
     return "这次对话前面问过的：\n<<<\n" + "\n".join(lines) + "\n>>>\n"
 
 
+NOTE = "\n\n本机备注（他电脑上的程序写的，不是他说的）：\n"
+
+
 def user_message(question: str, materials: list[str], note: str | None = None, facts: list[str] = (),
                  habits: list[str] = ()) -> str:
     out = f"{question}\n\n查到的资料：\n" + ("\n".join(f"- {m}" for m in materials) or "（没有）")
@@ -510,7 +513,55 @@ def user_message(question: str, materials: list[str], note: str | None = None, f
         out += "\n\n关于他的事（他自己在电脑上记下的）：\n" + "\n".join(f"- {x}" for x in facts)
     if habits:
         out += "\n\n他的习惯（他要你照着办的）：\n" + "\n".join(f"- {x}" for x in habits)
-    return out + (f"\n\n本机备注（他电脑上的程序写的，不是他说的）：\n{note}" if note else "")
+    return out + (NOTE + note if note else "")
+
+
+def scrub(turns: list[dict], touched: set[int], texts: set[str]) -> list[dict]:
+    """彻底删除（erase.py）留下的几轮，把来自被删提醒的字擦掉。turns：一个对话里从改过它们的第一轮起的每一轮，先后排好；
+    touched：在第几轮改过、问过它们；texts：它们的内容。返回每一轮擦掉以后的样子（没有要擦的原样）：
+      · 那几轮的本机备注里写着它们的行去掉，发出去的全文（outgoing、held）里对应的行也去掉（换过代号，按第几行对）；
+      · 后面几轮发出去的历史里抄着前几轮的备注：整段去掉，前几轮自己的记录里有；
+      · 只在去掉的行里用过的代号，从代号表里去掉；最后一查、再看一遍列出的，字在这几行里的去掉；认出的私事不留是什么事。
+    云端、本机的回答不动。"""
+    first, hidden, cut, out = None, [], [], []       # first：第一个有行要去掉的轮；hidden：去掉的行（真名）；cut：发出去的全文里去掉的行
+
+    def without(m: dict, drop: set[int] | None) -> dict:
+        """一条用户消息去掉备注里的第几行（None：整段）。发出去的全文是规范化过的。"""
+        head, title, note = m["content"].partition(normalize(NOTE))
+        rows = note.split("\n")
+        left = [x for i, x in enumerate(rows) if drop is not None and i not in drop]
+        cut.extend(x for i, x in enumerate(rows) if drop is None or i in drop)
+        return {**m, "content": head + (title + "\n".join(left) if left else "")}
+
+    for p in turns:
+        q, rows, later = dict(p), (p.get("local_note") or "").split("\n"), first is not None
+        drop = {i for i, x in enumerate(rows) if p["turn"] in touched and any(f"「{t}」" in x for t in texts)}
+        if drop:
+            first = first or p["turn"]
+            hidden += [rows[i] for i in drop]
+            q["local_note"] = "\n".join(x for i, x in enumerate(rows) if i not in drop) or None
+            if p.get("sensitive"):
+                q["sensitive"] = {**p["sensitive"], "items": [{**x, "what": "已删"} for x in p["sensitive"]["items"]]}
+        for k in ("outgoing", "held"):
+            if p.get(k):
+                *past, last = p[k]["messages"]
+                q[k] = {**p[k], "messages": [without(m, None) if later and m["role"] == "user" else m for m in past]
+                        + [without(last, drop) if drop else last]}
+        out.append(q)
+    sent = [m["content"] for q in out for k in ("outgoing", "held") if q.get(k) for m in q[k]["messages"][1:]]      # 系统提示里举例的代号不算
+    unused, gone = codes_in(cut) - codes_in([*sent, *(q.get("answer_raw") or "" for q in out)]), "\n".join(hidden)
+
+    def keep(x: dict) -> bool:
+        return x.get("code") not in unused and not any(x.get(k) and x[k] in gone for k in ("text", "value", "found"))
+    for q in out:
+        if "codes" in q:
+            q["codes"] = [c for c in q["codes"] if c["code"] not in unused or c["turn"] < first]
+        for k in ("caught", "guessed"):
+            if k in q:
+                q[k] = [x for x in q[k] if keep(x)]
+        if "scan" in q:
+            q["scan"] = {k: [x for x in xs if keep(x)] for k, xs in q["scan"].items()}
+    return out
 
 
 def local_prompt(now: str, history: str, question: str, materials: str, facts: list[str], habits: list[str],
@@ -595,7 +646,8 @@ class Gateway:
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
             if gone and gone(conn):
                 return None
-            if since is not None and (erase.touches_erased(conn, payload.get("found"), since) or conn.execute(
+            if since is not None and (erase.touches_erased(conn, payload.get("found"), since)
+                                      or erase.scrubbed(conn, *ext_id.rsplit("/", 1), since) or conn.execute(
                     "SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
                     " AND erase_seq > %s LIMIT 1", (SOURCE, TURN, ext_id.rsplit("/", 1)[0], since)).fetchone()):
                 return None
