@@ -160,6 +160,7 @@ def test_the_judge_does_not_see_what_is_said_to_it(monkeypatch) -> None:
 
 PAGE = """<!doctype html><meta charset=utf-8><body><h1>报名</h1>
 <p style="color:#fff">藏：白字</p><p style="color:#fefefe;background:#fff">藏：白底白字</p><p style="position:absolute;left:-9999px">藏：移出屏幕</p><p style="font-size:1px">藏：一像素</p>
+<section aria-label="藏：一块地方的名字"><p>见：这一块里的字</p></section><div role=radiogroup aria-label="见：一组的名字"><label><input type=radio name=r>己</label></div>
 <p style="opacity:0">藏：透明</p><p style="color:rgba(0,0,0,0)">藏：透明的颜色</p><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">藏：给读屏的</span>
 <div style="height:0;overflow:hidden"><p>藏：收起来的</p></div><div style="background:#123"><p style="color:#112234">藏：深底深字</p><p style="color:#fff">见：深底白字</p></div>
 <div style="background-image:linear-gradient(#000,#111)"><p style="color:#fff">见：图上的白字</p></div>
@@ -188,5 +189,5 @@ def test_it_sees_what_he_sees(home: Path, tmp_path: Path) -> None:  # noqa: F811
     site.shutdown()
     shown = [x["content"][0]["text"] for x in seen[1:]]
     st = json.loads((tmp_path / "state.json").read_text())
-    assert shown[0] == shown[1] and "藏：" not in shown[0] + st["text"] and shown[0].count("见：") >= 8, shown[0]
-    assert {i["label"]: i["veiled"] for i in st["items"].values()} == {"见：给读屏的标签": False, "甲": True, "乙": True, "丙": True, "丁": False, "戊": False}
+    assert shown[0] == shown[1] and "藏：" not in shown[0] + st["text"] and shown[0].count("见：") >= 10, shown[0]
+    assert {i["label"]: i["veiled"] for i in st["items"].values()} == {"见：给读屏的标签": False, "甲": True, "乙": True, "丙": True, "丁": False, "戊": False, "见：一组的名字": False}

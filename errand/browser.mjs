@@ -72,9 +72,13 @@ function hush(long) {
 }
 
 // 在网页里跑：人看不见的字先从快照里拿掉，on 是 false 放回来。格子的标签、按钮、链接上的不动（给读屏软件的名字，别处看不到）。
-// 看不见：字号不到 4，透明，移出屏幕，外面的框小到看不见，字和底一个颜色（字压在图上、别的有颜色的东西上的不算）
+// 看不见：字号不到 4，透明，移出屏幕，外面的框小到看不见，字和底一个颜色（字压在图上、别的有颜色的东西上的不算）；写在一块地方的 aria-label 里的（不是格子、按钮、一组格子的名字）
 function veil(on) {
-  if (!on) { for (const [n, was] of window.__errandVeil ?? []) if (n.data === '') n.data = was; window.__errandVeil = null; return; }
+  if (!on) {
+    for (const [n, was] of window.__errandVeil ?? []) if (n.data === '') n.data = was;
+    for (const [e, was] of window.__errandNames ?? []) e.setAttribute('aria-label', was);
+    window.__errandVeil = window.__errandNames = null; return;
+  }
   const rgb = (c) => { const m = c.match(/[\d.]+/g).map(Number); return [m[0], m[1], m[2], m[3] ?? 1]; }, near = (a, b) => [0, 1, 2].every((k) => Math.abs(a[k] - b[k]) < 12);
   const paint = (e) => { const c = getComputedStyle(e), b = rgb(c.backgroundColor); return c.backgroundImage !== 'none' || /^(img|video|canvas|svg|picture)$/i.test(e.tagName) ? 'image' : b[3] > 0.95 ? b : b[3] > 0.05 ? 'image' : null; };      // 半透明的看不准，当成看得见
   let laid; const over = (n, r) => (laid ??= [...document.querySelectorAll('body *')].map((e) => [e, paint(e), e.getBoundingClientRect()]).filter(([, p]) => p))
@@ -96,6 +100,8 @@ function veil(on) {
   while (walk.nextNode()) if (walk.currentNode.data.trim() && !walk.currentNode.parentElement.closest('label,button,a,legend,caption,th,option,select,textarea,script,style,noscript,[role=button],[role=link]')) all.push(walk.currentNode);
   window.__errandVeil = all.filter(dark).map((n) => [n, n.data]);
   for (const [n] of window.__errandVeil) n.data = '';
+  window.__errandNames = [...document.querySelectorAll('[aria-label]')].filter((e) => e.matches('section,article,aside,nav,main,header,footer,form,div,p,span,ul,ol') && /^(region|navigation|main|complementary|note|article|)$/.test(e.getAttribute('role') ?? '') && !e.isContentEditable).map((e) => [e, e.getAttribute('aria-label')]);
+  for (const [e] of window.__errandNames) e.removeAttribute('aria-label');
 }
 
 const LONG = 40;
