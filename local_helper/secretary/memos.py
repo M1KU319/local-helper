@@ -38,7 +38,7 @@ from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_MEMO, INBOX, REMINDER, decisions, ledger, memory, rules, when
 from .asked import WORDS, check as check_asked, settle
 from .when import day_time
-from .followups import INFER, INFER_VERSION, active, cancelled, check_found, drop_cancelled, version
+from .followups import INFER, INFER_VERSION, THINK, active, cancelled, check_found, drop_cancelled, version
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -284,7 +284,7 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
     known = {when.flat(t) for t, _ in have} | {when.flat(t) for t in gone}
     ans, usage, _ = vision.ask([{"type": "text", "text": infer_prompt(
         at, text, "\n".join(f"- {day_time(datetime.fromtimestamp(d / 1000, zone)) + ' ' if d else ''}{t}" for t, d in have)
-        or "（没有）", job["names"], mh)}], 1024, schema=MEMO_INFER_SCHEMA_H if mh else MEMO_INFER_SCHEMA)
+        or "（没有）", job["names"], mh)}], 1024, schema=MEMO_INFER_SCHEMA_H if mh else MEMO_INFER_SCHEMA, think=THINK)
     app.model_ok()
     rec["usage"].append(usage)
     found, rejected = check_inferred(ans, ("habit",) if mh else ())

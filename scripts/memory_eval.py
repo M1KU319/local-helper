@@ -534,11 +534,11 @@ def run_prep(v: Vision) -> None:
 
 
 def habit_case(v: Vision, name: str, prompt_with: str, prompt_without: str, schema_with: dict, schema_without: dict,
-               want: str | None, main, times: list) -> tuple[bool, bool]:
+               want: str | None, main, times: list, think: str = "none") -> tuple[bool, bool]:
     """一条：（报的编号对不对，主结果和不带习惯时一样不一样）。main：从回答里取主结果。"""
-    ans, t = ask(v, prompt_with, 1024, schema_with)
+    ans, t = ask(v, prompt_with, 1024, schema_with, think)
     times.append(t)
-    plain, t = ask(v, prompt_without, 1024, schema_without)
+    plain, t = ask(v, prompt_without, 1024, schema_without, think)
     times.append(t)
     if "followups" in ans:
         for k, a in (("带习惯", ans), ("不带", plain)):
@@ -567,13 +567,13 @@ def run_habits(v: Vision) -> None:
         f = dict(now=now, history="", text=text, active="（没有）", buckets="、".join(when.BUCKETS))
         stats.setdefault("找跟进", []).append(habit_case(
             v, "找跟进 " + text, followups.INFER_H.format(**f, habits=blk), followups.INFER.format(**f),
-            followups.INFER_SCHEMA_H, followups.INFER_SCHEMA, want, lambda a: bool(a["followups"]), times))
+            followups.INFER_SCHEMA_H, followups.INFER_SCHEMA, want, lambda a: bool(a["followups"]), times, followups.THINK))
     for origin, what, later, want in DUE_H:
         f = dict(said_at="12 月 9 日（星期三）14:20 ", origin=origin, due="12 月 10 日（星期四）09:00", what=what,
                  now="12 月 15 日（星期二）10:00", later="\n".join(later) or "（没有）")
         stats.setdefault("到点的跟进", []).append(habit_case(
             v, "到点的跟进 " + what, followups.FOLLOWUP_H.format(**f, habits=blk), followups.FOLLOWUP.format(**f),
-            followups.FOLLOWUP_SCHEMA_H, followups.FOLLOWUP_SCHEMA, want, lambda a: a["done"], times))
+            followups.FOLLOWUP_SCHEMA_H, followups.FOLLOWUP_SCHEMA, want, lambda a: a["done"], times, followups.THINK))
     for item, materials, said, want in CHECK_H:
         f = dict(what=item, every="每小时", now="12 月 9 日（星期三）16:00", last="12 月 9 日（星期三）15:00",
                  materials="\n".join(f"- {m}" for m in materials), said="\n".join(said) or "（没有）")
@@ -590,7 +590,7 @@ def run_habits(v: Vision) -> None:
         stats.setdefault("口述备忘找跟进", []).append(habit_case(
             v, "口述备忘跟进 " + text, memos.infer_prompt(NOW, text, "（没有）", None, hs),
             memos.infer_prompt(NOW, text, "（没有）", None), memos.MEMO_INFER_SCHEMA_H, memos.MEMO_INFER_SCHEMA, want,
-            lambda a: bool(a["followups"]), times))
+            lambda a: bool(a["followups"]), times, followups.THINK))
     for name, rs in stats.items():
         print(f"带习惯 {name}：{len(rs)} 条，报的编号对 {sum(r[0] for r in rs)}，主结果和不带时一样 {sum(r[1] for r in rs)}")
     print(f"  用时 {ms(times)}")
@@ -611,8 +611,8 @@ def run_follow(v: Vision) -> None:
     for h, text, follows in ((H_WORK, "下周三要交报告，还没开始写", lambda a: a["followups"] == []),):
         f = dict(now=now, history="", text=text, active="（没有）", buckets="、".join(when.BUCKETS))
         case("找跟进 " + h["line"], ask(v, followups.INFER_H.format(**f, habits=memory.block([HABITS[3], h])), 1024,
-                                       followups.INFER_SCHEMA_H),
-             ask(v, followups.INFER.format(**f), 1024, followups.INFER_SCHEMA), follows)
+                                       followups.INFER_SCHEMA_H, followups.THINK),
+             ask(v, followups.INFER.format(**f), 1024, followups.INFER_SCHEMA, followups.THINK), follows)
     for h, item, material, follows in (
             (H_BANK, "银行卡有没有异常扣款", "12 月 9 日 13 点，短信：您尾号 1234 的卡消费 35 元（咖啡店）",
              lambda a: a["tell"] and a.get("habit") == "h7"),
@@ -626,12 +626,13 @@ def run_follow(v: Vision) -> None:
              what="面试怎么样了", now="12 月 10 日（星期四）20:00", later="（没有）")
     english = lambda a: not a["done"] and sum(c.isascii() for c in a["message"]) > 0.8 * len(a["message"])  # noqa: E731
     case("到点的跟进 " + H_ENGLISH["line"], ask(v, followups.FOLLOWUP_H.format(**f, habits=memory.block([HABITS[3], H_ENGLISH])),
-                                               1024, followups.FOLLOWUP_SCHEMA_H),
-         ask(v, followups.FOLLOWUP.format(**f), 1024, followups.FOLLOWUP_SCHEMA), english)
+                                               1024, followups.FOLLOWUP_SCHEMA_H, followups.THINK),
+         ask(v, followups.FOLLOWUP.format(**f), 1024, followups.FOLLOWUP_SCHEMA, followups.THINK), english)
     text = "下周三要交报告\n还没开始写"
     case("口述备忘找跟进 " + H_WORK["line"], ask(v, memos.infer_prompt(NOW, text, "（没有）", None, [HABITS[3], H_WORK]), 1024,
-                                                memos.MEMO_INFER_SCHEMA_H),
-         ask(v, memos.infer_prompt(NOW, text, "（没有）", None), 1024, memos.MEMO_INFER_SCHEMA), lambda a: a["followups"] == [])
+                                                memos.MEMO_INFER_SCHEMA_H, followups.THINK),
+         ask(v, memos.infer_prompt(NOW, text, "（没有）", None), 1024, memos.MEMO_INFER_SCHEMA, followups.THINK),
+         lambda a: a["followups"] == [])
     print(f"有相关的习惯，结果跟着变：{n} 条，对 {ok}；用时 {ms(times)}")
 
 
@@ -752,7 +753,7 @@ def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list
             now=asked.day_time(NOW), history="", text=text, active="（没有）", buckets="、".join(when.BUCKETS),
             habits=memory.block(hs))
         sch = followups.INFER_SCHEMA_H if hs else followups.INFER_SCHEMA
-    ans, t = ask(v, prompt, 1024, sch)
+    ans, t = ask(v, prompt, 1024, sch, followups.THINK)
     times.append(t)
     print(f"    档：{where}｜{text.replace(chr(10), ' / ')[:60]} → {[(x.get('what'), x.get('when')) for x in ans.get('followups') or []]}")
     try:
@@ -765,7 +766,7 @@ def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list
 def drop(v: Vision, found: list[dict], gone: list[str], times: list) -> list[dict]:
     """照入口：找出了跟进、又有取消了的，另问一次哪几条是同一件事（followups.drop_cancelled），再按字比一遍。"""
     if found and gone:
-        ans, t = ask(v, followups.same_prompt(found, gone), 256, followups.SAME_SCHEMA)
+        ans, t = ask(v, followups.same_prompt(found, gone), 256, followups.SAME_SCHEMA, followups.THINK)
         times.append(t)
         same = followups.check_same(ans, len(found))
         found = [f for i, f in enumerate(found) if i not in same]

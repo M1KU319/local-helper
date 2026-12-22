@@ -279,7 +279,7 @@ def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | Non
             if whats is not None:
                 whats += [it["what"] for it, _ in done]
         ans, t = ask(v, memos.infer_prompt(at, text, "\n".join(f"- {g[0]}" for g in got) or "（没有）", names, HAB),
-                     1024, memos.MEMO_INFER_SCHEMA_H if HAB else memos.MEMO_INFER_SCHEMA)
+                     1024, memos.MEMO_INFER_SCHEMA_H if HAB else memos.MEMO_INFER_SCHEMA, followups.THINK)
         times.append(t)
         cite(ans, "followups", "口述备忘找跟进 " + text)
         log_when("口述备忘" + ("（带习惯）" if HAB else ""), text, ans)
@@ -674,7 +674,7 @@ def drop_gone(v: Vision, found: list[dict], times: list) -> list[dict]:
     """有取消了的跟进（--cancelled）：照入口另问一次哪几条是同一件事，去掉（followups.drop_cancelled）。"""
     if not (found and GONE):
         return found
-    ans, t = ask(v, followups.same_prompt(found, GONE), 256, followups.SAME_SCHEMA)
+    ans, t = ask(v, followups.same_prompt(found, GONE), 256, followups.SAME_SCHEMA, followups.THINK)
     times.append(t)
     same = followups.check_same(ans, len(found))
     return [f for i, f in enumerate(found) if i not in same]
@@ -690,7 +690,7 @@ def run_inferred(v: Vision) -> None:
         template = followups.INFER_H if HAB else followups.INFER
         ans, t = ask(v, template.format(now=now, history=history, text=text, active=active, buckets="、".join(when.BUCKETS),
                                         habits=memory.block(HAB)),
-                     1024, followups.INFER_SCHEMA_H if HAB else followups.INFER_SCHEMA)
+                     1024, followups.INFER_SCHEMA_H if HAB else followups.INFER_SCHEMA, followups.THINK)
         times.append(t)
         cite(ans, "followups", "找跟进 " + text)
         log_when("推断的跟进" + ("（带习惯）" if HAB else ""), text, ans)
@@ -720,7 +720,7 @@ def run_due(v: Vision, wrong: list | None = None) -> None:
         ans, t = ask(v, (followups.FOLLOWUP_H if HAB else followups.FOLLOWUP).format(
             said_at="12 月 9 日（星期三）14:20 ", origin=origin, due="12 月 10 日（星期四）09:00", what=what,
             now="12 月 15 日（星期二）10:00", later="\n".join(later) or "（没有）", habits=memory.block(HAB)),
-            1024, followups.FOLLOWUP_SCHEMA_H if HAB else followups.FOLLOWUP_SCHEMA, followups.FOLLOWUP_THINK)
+            1024, followups.FOLLOWUP_SCHEMA_H if HAB else followups.FOLLOWUP_SCHEMA, followups.THINK)
         times.append(t)
         cite(ans, None, "到点的跟进 " + what)
         out = followups.check_due(ans)

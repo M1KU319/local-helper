@@ -32,8 +32,9 @@ ACTIVE = 30          # 最多列多少条还没完成的提醒
 CANCELLED = 20       # 最多列多少条你取消了的跟进
 CANCELLED_DAYS = 30  # 多少天里取消的
 LATER = 20           # 到点时最多看后来的多少条消息
+THINK = "low"        # 找跟进、认取消过的、到点的跟进都开 low：不思考会把「下周去复查」当成办了，记着「工作上的事不用跟进」也照样建
 
-INFER_VERSION = "inferred-4"
+INFER_VERSION = "inferred-5"
 INFER = """你在帮一个人留意以后该回头跟进的事。现在是 {now}（他那边的时间）。
 {history}他刚说的：
 <<<
@@ -52,7 +53,6 @@ INFER = """你在帮一个人留意以后该回头跟进的事。现在是 {now}
 - when：什么时候问，只能原样写这几个里的一个：{buckets}。他说的时长不在里面的，挑最接近的（「等十来天」写「两周后」，「等五六周」写「一个月后」）。
 只输出一个 JSON：{{"followups": [{{"what": "报告交了没有", "when": "明天上午"}}]}}；没有就 {{"followups": []}}。"""
 
-FOLLOWUP_THINK = "low"                # 不思考时会把「下周找个时间去复查」当成办了
 FOLLOWUP_VERSION = "followup-8"
 FOLLOWUP = """你是一个人的私人秘书。{said_at}他说过：
 <<<
@@ -90,7 +90,7 @@ FOLLOWUP_SCHEMA_H = schema(done={"type": "boolean"}, message={"type": "string"},
 # 你取消了的跟进（最近 30 天）不再建：找跟进的提示词不带它们（有没有取消过的都一字不差）；找出了跟进、又有取消了的，
 # 另问一次本地模型，新找出的哪几条和取消了的是同一件事，是的不建。2026-12-20 量过，把取消了的放进找跟进的提示词里，
 # 拿不准的事少找（对话里 14 句各 3 次：不带 38 次，带 1 条、3 条不相干的都是 32 次）。
-CANCELLED_VERSION = "same1"
+CANCELLED_VERSION = "same2"
 SAME = """你在帮一个人看新找出的跟进是不是他取消过的事。
 他之前取消了的跟进（他不想被问这些事）：
 <<<
@@ -130,7 +130,7 @@ def drop_cancelled(vision, found: list[dict], gone: list[str]) -> tuple[list[dic
     """新找出的跟进里，和你取消了的同一件事的去掉。返回（留下的，留底）；没找出、没取消过：不问，留底是 None。"""
     if not (found and gone):
         return found, None
-    ans, usage, _ = vision.ask([{"type": "text", "text": same_prompt(found, gone)}], 256, schema=SAME_SCHEMA)
+    ans, usage, _ = vision.ask([{"type": "text", "text": same_prompt(found, gone)}], 256, schema=SAME_SCHEMA, think=THINK)
     same = check_same(ans, len(found))
     return [it for i, it in enumerate(found) if i not in same], {
         "dropped": [it["what"] for i, it in enumerate(found) if i in same], "usage": usage}
@@ -203,7 +203,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             now=day_time(now), history=history, text=text,
             active="\n".join(f"- {day_time(_local(r['due_ms'], zone))} {r['text']}" for r in have) or "（没有）",
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
-            1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA)
+            1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
         rec["found"], rec["rejected"] = check_found(ans, ("habit",) if mh else ())
         keep, rec["same"] = drop_cancelled(vision, rec["found"], gone)
@@ -288,7 +288,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (FOLLOWUP_H if hs else FOLLOWUP).format(
             said_at=said_at, origin=origin or "（找不到原话）", due=day_time(_local(p["due_ms"], zone)),
             what=p["text"], now=day_time(now.astimezone(zone)), later="\n".join(lines) or "（没有）",
-            habits=memory.block(hs))}], 1024, schema=FOLLOWUP_SCHEMA_H if hs else FOLLOWUP_SCHEMA, think=FOLLOWUP_THINK)
+            habits=memory.block(hs))}], 1024, schema=FOLLOWUP_SCHEMA_H if hs else FOLLOWUP_SCHEMA, think=THINK)
         app.model_ok()
         out = check_due(ans)
         habit = memory.pick(ans.get("habit"), memory.offered(hs))

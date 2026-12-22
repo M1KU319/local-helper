@@ -542,7 +542,7 @@ def test_cancelled_followup_is_not_made_again(lh, env):
     assert "<<<\n- 面试怎么样了\n>>>" in s and "n1：面试结果出来了吗\nn2：体检报告拿到没有" in s
     assert [r["text"] for r in reminders(env) if r["origin"] == "inferred" and r["status"] == "active"] == ["体检报告拿到没有"]
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1")
-    assert rec["prompt"] == "inferred-4+same1" and rec["same"]["dropped"] == ["面试结果出来了吗"]
+    assert rec["prompt"] == "inferred-5+same2" and rec["same"]["dropped"] == ["面试结果出来了吗"]
     assert [f["what"] for f in rec["found"]] == ["面试结果出来了吗", "体检报告拿到没有"]
     # 一字不差的：程序不建（模型说不是同一件事也一样）
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
