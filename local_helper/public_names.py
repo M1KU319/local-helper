@@ -56,6 +56,7 @@ Wall Street Journal、华尔街日报
 Screenpipe、Qwen Code、Open WebUI、Tailscale、ngrok、cloudflared、OpenCC、pypinyin、Presidio、gitleaks、pgvector、FFmpeg
 AirDrop、Microsoft Remote Desktop、Remote Desktop、YouTube Kids、Minecraft、LEGO、乐高、Kindle Paperwhite、Clubcard、Nectar
 NHS、HMRC、HM Revenue & Customs、DVLA、Home Office、GOV.UK、Royal Mail、Evri、DPD、DHL、UPS、FedEx、Parcelforce
+UKVI、GWF、UAN、BRP、CAS、CoS、IHS、eVisa、EUSS、USCIS、SEVIS
 Tesco、Sainsbury's、Asda、Morrisons、Waitrose、Aldi、Lidl、Co-op、Marks & Spencer、M&S、Boots、Argos、John Lewis、Currys
 IKEA、Primark、Ocado、Deliveroo、Uber Eats、Just Eat、LNER、Avanti West Coast、Northern、TransPennine Express、National Rail
 Trainline、TfL、Kwik Fit、Halfords、Admiral、Aviva、Direct Line、Barclays、HSBC、Lloyds、NatWest、Santander、Nationwide

@@ -638,7 +638,7 @@ _LABEL_ZH = set("""会员 学生 学籍 学 员工 职工 工作 工 座位 座 
 报案 回执 寄存 存包 注册 登记 备案 许可 执照 营业 缴费 用电 用水 用气 贷款 借款 理赔 赔案 就医 诊疗 处方 样品 商品 仓库 库位 货架 站台 检票口
 舱位 工位 会籍 会议 抽奖 中奖 抽签 签到 包间 包厢 停车位 停车 泊位 宿舍 教室 门票 门禁 保修 维修 质保 序号 出厂 生产 房产证 不动产 学生证 图书 借书 借阅 专利 商标 罚款
 违章 违停 决定书 通知书 学位 毕业 资格 合约 号码 编号 号 码 单号 单 是 为 的 我 本人""".split())
-_LABEL_EN = set("""sort code account acct ac a c national insurance driving number no nhs ni utr pcn brp iban vat id ref reference order booking
+_LABEL_EN = set("""sort code account acct ac a c national insurance driving number no nhs ni utr pcn brp gwf uan ihs iban vat id ref reference order booking
 reservation confirmation invoice ticket tracking container passport licence license policy member membership student staff employee customer
 client card loyalty tel telephone phone mobile room table seat locker gate bay desk case claim application receipt parcel shipment
 consignment serial platform bed ward file meter tax pupil badge library payroll imei crn mot model

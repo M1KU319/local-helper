@@ -2087,6 +2087,13 @@ def test_short_numbers_that_are_not_forms(text: str, listed: str, want: str):
     assert Pseudonymizer(Codebook(), Dictionary(), 1, [("单号", listed)]).apply(text) == want
 
 
+def test_visa_reference_words_stay():
+    """GWF、UAN、CAS 这些是编号的叫法，人人一样：列成了项目、单号也不换，只换后面的号；网关靠这个词认出说的是他的签证（sensitive.cited）。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, [("项目", "GWF"), ("单号", "GWF071234567"), ("单号", "UAN 3434-1234"), ("机构", "UKVI"), ("人物", "Cas")])
+    assert p.apply("Your GWF number does not match，我填的是 GWF071234567") == "Your GWF number does not match,我填的是 <编号1>"
+    assert p.apply("UKVI 给的 UAN 3434-1234") == "UKVI 给的 UAN <单号1>" and p.apply("Hi Cas,") == "Hi <人物1>,"
+
+
 def test_a_form_number_in_the_dictionary_is_his():
     """词典里写了的（他管一个项目叫 P85）：照词典换。"""
     assert Pseudonymizer(Codebook(), Dictionary(entries=[("项目", ["P85"])]), 1).apply("P85 表") == "<项目1> 表"

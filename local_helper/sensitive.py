@@ -55,16 +55,15 @@ SCHEMA = schema(items={"type": "array", "items": schema(what=STRING, topic=STRIN
 
 # 签证、居留的编号（cited）：这些词后面不远跟着一个号码的代号，就是说他自己的那一个；光说词的（「GWF 号是什么」）不算
 _REF = r"(?:number|no|id|ref(?:erence)?)"
-_VISA_WORD = (r"(?<![A-Za-z])(?:C[oO]S|CAS|CoA|(?i:gwf|uan|brp|brc|ihs|sevis|e-?visa|vignette|share[ ]?code|a-number|alien[ ](?:registration[ ])?number|ds-?160|i-(?:94|20|797)"
+_VISA_WORD = re.compile(r"(?<![A-Za-z])(?:CoS|COS(?=[ ]?(?:号|编号|[Nn]umber|[Rr]ef))|CAS|CoA|(?i:gwf|uan|brp|brc|ihs|sevis|e-?visa|vignette|share[ ]?code|a-number|alien[ ](?:registration[ ])?number|ds-?160|i-(?:94|20|797)"
               rf"|visa[ ](?:(?:application|case|appointment|grant|document|permit|reference)[ ]){{0,3}}{_REF}"
               rf"|(?:ukvi|uscis|vfs|home[ ]office|immigration)[ ](?:(?:application|case|customer|account|reference)[ ]){{0,3}}{_REF}"
               r"|residence[ ](?:permit|card)|immigration[ ]health[ ]surcharge|certificate[ ]of[ ](?:sponsorship|application)|confirmation[ ]of[ ]acceptance))(?![A-Za-z])"
               r"|(?:签证|签注|居留|永居|工签|学签|工作许可|入籍|归化|移民局|内政部|(?i:ukvi|uscis|vfs))(?:中心|申请|参考|档案|受理|案件|预约|确认|查询|许可|账户|的|卡|证|[ ]){0,4}(?:编号|号码|号|码|账号)"
               r"|(?:居留|居住|永居)(?:许可|证|卡)|绿卡|电子签证|(?:雇主)?担保(?:证明|证书|书|函|编号|号)|录取确认(?:函|书|信|编号|号)?|医疗附加费"
               r"|生物(?:识别|信息)[一-鿿]{0,4}(?:卡|证|许可)|分享码|共享码")
-_NUMBER_CODE = rf"[<＜][ ]?(?:{'|'.join((*NUMBERS, '编号', '账号', '电话', '尾号'))})[ ]?[0-9]{{1,4}}[ ]?[>＞]"
-_NEAR = r"[^<>＜＞。!?！？;；\n]"
-_CITED = re.compile(rf"(?P<w>{_VISA_WORD}){_NEAR}{{0,20}}\n?[ ]*(?P<c>{_NUMBER_CODE})|(?P<c2>{_NUMBER_CODE}){_NEAR}{{0,6}}?(?P<w2>{_VISA_WORD})")
+_NUMBER_CODE = re.compile(rf"[<＜][ ]?(?:{'|'.join((*NUMBERS, '编号', '账号', '电话', '尾号'))})[ ]?[0-9]{{1,4}}[ ]?[>＞]")
+_NEAR = 60          # 隔几个字还算（「GWF number does not match our records。我填的是 <编号1>」隔着一句）；号码写在词前面的只看紧挨着的 20 个字
 
 
 def topics_in(s: str) -> list[str]:
@@ -86,8 +85,13 @@ def check(ans: dict) -> list[dict]:
 
 
 def cited(text: str) -> list[dict]:
-    """要发的全文里写着的签证、居留编号：每一处一条，都算他的。"""
-    return [{"what": f"{m['w'] or m['w2']} {m['c'] or m['c2']}", "topic": "status", "whose": "他本人", "his": True} for m in _CITED.finditer(text)]
+    """要发的全文里写着的签证、居留编号：一处一条，都算他的。"""
+    out = []
+    for m in _VISA_WORD.finditer(text):
+        a, b = m.span()
+        if c := _NUMBER_CODE.search(text, b, b + _NEAR) or _NUMBER_CODE.search(text, max(0, a - 20), a):
+            out.append(f"{m.group()} {c.group()}")
+    return [{"what": w, "topic": "status", "whose": "他本人", "his": True} for w in dict.fromkeys(out)]
 
 
 def classify(vision, messages: list[dict], abort=None) -> tuple[list[dict], dict | None]:

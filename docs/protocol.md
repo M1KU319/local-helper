@@ -203,7 +203,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 - `question`：模型写的问话（真名）。`state`：`doing`（在换代号、在问）、`asking`（停下来问他了）→ `done`、`failed`（没问到，`error`）、`denied`（程序没让发，`why`）、`refused`（他没点头，`answered` 是他接着说的那句）。`sent`：真发出去了是 `true`。
 - 发出去的：`outgoing`（`model`、`text`：换过代号的全文，前面一段固定的话在内）、`codes`（代号对照）、`removed`、`caught`、`scan`（本机模型两次各列了哪些名字、最后一次换了什么）、`sensitive`（认出的私事、照哪条规矩、发不发，和 `gateway.turn` 的一样）、`prompts`（几份提示词的版本）。
-- 回来的：`answer_raw`（带代号的）、`answer`（换回真名的）、`took_ms`。
+- 回来的：`answer_raw`（带代号的）、`answer`（换回真名的）、`took_ms`。`net`：`agy` 这一次要连的几台，`connected`（连了）、`refused`（没让它连）、`failed`（名单上的，没连上）。
 - `errand`、`session`、`turn`、`model`、`prompt`：同 `errand.step`。
 
 `errand.step` 照 Gemini 说的填的那一格另有 `gemini`（是哪几次问的，`["g1"]`），`basis` 一定是 `guess`。
