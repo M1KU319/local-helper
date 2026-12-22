@@ -617,7 +617,9 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
         out.append({"title": "提醒", "lines": lines})
     if check is not None or "memory" in r:
         out.append({"title": "记住", "lines": _kept(r, kept, entries or {})})
-    if "sensitive" in r:
+    if r.get("no_cloud"):
+        out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
+    elif "sensitive" in r:
         out.append({"title": "发不发云端", "lines": _sent(r)})
     if fixed is not None:
         out.append({"title": "改", "lines": _fixed(fixed)})

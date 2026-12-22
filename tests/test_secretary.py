@@ -46,7 +46,7 @@ CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个�
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
-JUDGE, LOOK, NAME_SAID = "一个名字是不是他的隐私", "你来挑错：从它能不能看出跟他有关系", "他自己写了一句它是什么"
+JUDGE, LOOK, LEVEL, NAME_SAID = "一个名字是不是他的隐私", "你来挑错：从它能不能看出跟他有关系", "是哪一级的地方？", "他自己写了一句它是什么"
 
 
 def fill_none(prompt: str) -> dict:
@@ -70,7 +70,8 @@ class FakeLocal:
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
-                        LOOK: {"what": "不知道", "open": False, "tied": True}, NAME_SAID: {"kind": "其他", "verdict": "隐私"},
+                        LOOK: {"what": "不知道", "open": False, "tied": True}, LEVEL: {"what": "软件", "level": "不是地方"},
+                        NAME_SAID: {"kind": "其他", "verdict": "隐私"},
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
@@ -413,6 +414,16 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
 
 # ───────────── 配对（第 2 节）─────────────
 
+def test_pair_copy_puts_the_line_on_the_clipboard(lh, env, monkeypatch):
+    """--copy：那一行原样进剪贴板，终端里不画二维码、也不打出来。不动真的剪贴板。"""
+    ran = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kw: ran.append((cmd, kw)))
+    out = io.StringIO()
+    inv = cli.pair(env.pool, lh.settings, out=out, copy=True)
+    assert ran == [(["/usr/bin/pbcopy"], {"input": json.dumps(inv, ensure_ascii=False, separators=(",", ":")).encode(), "check": True})]
+    assert "剪贴板" in out.getvalue() and inv["code"] not in out.getvalue() and "█" not in out.getvalue()
+
+
 def test_pairing_invite_and_codes(lh, env):
     out = io.StringIO()
     inv = cli.pair(env.pool, lh.settings, out=out)
@@ -633,13 +644,32 @@ def test_turn_running_and_cancel(lh):
     assert e.value.status == 404
 
 
-def test_unconfigured_cloud_is_reported_and_nothing_is_written(lh):
-    lh.app.cloud = None
+def test_without_a_cloud_key_turns_are_answered_here(lh):
+    """没配云端的 key：每一轮在本机答，不出“发不发云端”的卡片；hello 告诉 App 没有云端。"""
     c = lh.client()
+    assert c.hello()["cloud"] is True
+    lh.app.cloud = None
+    assert c.hello()["cloud"] is False
+    conv = uid()
+    got = follow(c.send(conv, uid(), "我的降压药该什么时候吃"))
+    assert [e["stage"] for e in got["events"] if e["type"] == "stage"] == ["search", "local"]
+    assert got["text"] == got["end"]["message"]["text"] == "本机答的" and got["end"]["outgoing"] is None
+    turn = got["end"]["turn"]
+    assert (turn["answered_by"], turn["cloud_called"], turn["model"]) == ("local", False, VISION_MODEL)
+    d = c.turn(conv, 1)
+    assert d["record"]["no_cloud"] is True and "没配云端的 key" in str([x for x in d["explain"] if x["title"] == "发不发云端"])
+    assert "换代号" not in [x["title"] for x in d["explain"]]
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'"))        # 答完以后那几样都跑过了
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind IN ('chat.learn', 'chat.proactive')") == 0
+
+
+def test_no_model_at_all_is_reported_and_nothing_is_written(lh):
+    c = lh.client()
+    lh.app.ctx.vision = None
     with pytest.raises(ApiError) as e:
         list(c.send(uid(), uid(), "你好"))
     assert (e.value.status, e.value.body["error"]) == (503, "unavailable")
-    assert "LOCAL_HELPER_CLOUD_KEY" in e.value.body["detail"]
+    assert "LOCAL_HELPER_VISION_URL" in e.value.body["detail"]
     assert lh.scalar("SELECT count(*) FROM records WHERE source_id IN ('secretary', 'mac:gateway')") == 0
 
 

@@ -208,11 +208,10 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert len(summaries(env)) == 5
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
 
-    # 没有口述备忘的小时、天：指纹和加备忘以前的代码算的一样（这几个是用加备忘以前的代码跑这个测试量出来的），
-    # 提示词版本也没变：正式库里已有的总结不会因为加了备忘而重做
-    assert summary.PROMPT_VERSION == "aaf3c311"
+    # 提示词、资料的写法钉在这里：没打算重做正式库里的总结时，这几个数不该变（39dcb5e3：写明资料里要它怎么写的话不照做，2026-12-22）
+    assert summary.PROMPT_VERSION == "39dcb5e3"
     assert env.scalar("SELECT array_agg(basis ORDER BY level, t_start) FROM screen_summaries") == [
-        "f8b6b36e9008416c", "1ae6197fb27f04ca", "e2ff7a565ea15090", "4ab051a393c720e0", "7c4e97a3ca7b4f14"]
+        "70da5ab46f0e853c", "f83f934222646cd8", "be0b6f8cacc9cd9f", "43e59061fe0ca4ff", "82c87ec4cf87cd21"]
 
 
 def test_bad_answer_is_asked_again_recorded_and_retried(env):

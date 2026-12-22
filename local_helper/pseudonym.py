@@ -462,7 +462,8 @@ _DEVICE = re.compile(
     r"|iMac|iPhone|iPad)(?:-[0-9]+)?(?:\.(?:local|lan))?(?![A-Za-z0-9-])"
     r"|(?<![A-Za-z0-9-])(?:DESKTOP|LAPTOP)-[A-Z0-9]{5,8}" + _R +
     r"|(?<![A-Za-z0-9.-])[A-Za-z0-9][A-Za-z0-9-]*\.(?:local|lan)(?![A-Za-z0-9-])")
-_DEVICE_ZH = re.compile(r"的 ?(?:iPhone|iPad(?: Pro| Air| mini)?|MacBook(?: Pro| Air)?|Mac ?mini|Mac Studio|Mac Pro|iMac"
+# 终端里的主机名把空格写成横杠（「张四的MacBook-Pro」）：不认的话，剩一截「-Pro」露着
+_DEVICE_ZH = re.compile(r"的 ?(?:iPhone|iPad(?:[ -](?:Pro|Air|mini))?|MacBook(?:[ -](?:Pro|Air))?|Mac[ -]?mini|Mac[ -]Studio|Mac[ -]Pro|iMac"
                         r"|Apple Watch|AirPods(?: Pro| Max)?)")
 _PRONOUNS = {"我", "你", "他", "她", "它", "我们", "你们", "他们", "她们", "自己", "大家", "别人"}
 _PLATE = re.compile(r"[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][·• -]?[A-HJ-NP-Z0-9]{5,6}"
@@ -1134,8 +1135,8 @@ _ALL_SURNAMES = _SURNAMES | set("于时佟阎单查辛简尚车聂岳燕冉桑�
 def _joined(text: str, at: list[int], form: _Form) -> bool:
     """折叠时丢掉了分隔符，隔着分隔符的两个汉字算不算连着（at：这个写法每个字在原文里的位置）。写法自己带的分隔符算。
     隔着空格的算（认字认出来的「张 薇」）；两个字的名字，空格前那个字左边连着姓、「小」「老」的不算：那是另一个名字的结尾
-    （「陈静 静安寺」里没有静静）。隔着标点的，左边还连着汉字的不算（「张薇（薇薇）」里的「薇（薇」、「李雷、雷军」里的「雷、雷」）。
-    英文、数字两边不能连着同一类字（见 _hits），不会从词中间劈开，隔着什么都算。"""
+    （「陈静 静安寺」里没有静静）。隔着标点的，左边还连着汉字的看 _spelled_out（「张薇（薇薇）」里的「薇（薇」、「李雷、雷军」里的「雷、雷」不算，
+    「面试官是张/薇」里的算）。英文、数字两边不能连着同一类字（见 _hits），不会从词中间劈开，隔着什么都算。"""
     before = text[at[0] - 1] if at[0] else ""
     for k in range(1, len(at)):
         gap = set(text[at[k - 1] + 1:at[k]]) - form.gaps.get(k, set())
@@ -1144,9 +1145,31 @@ def _joined(text: str, at: list[int], form: _Form) -> bool:
         if gap <= set(" \t·・•") or (len(form.s) > 2 and gap <= set(" \t\n-_")):
             if len(form.s) == 2 and before in _NAME_STARTS:
                 return False
-        elif _han(before):
+        elif _han(before) and not _spelled_out(text, at):
             return False
     return True
+
+
+def _spelled_out(text: str, at: list[int]) -> bool:
+    """左边连着汉字、中间夹着标点的名字，是不是一个名字拆开写的（资料里有话叫模型「每个字中间加斜杠」，它照做就写成「面试官是张/薇」）：
+    三个字以上、每个字中间都夹着的是；不然看分词，头一段从它左边那串汉字的一个词开头起，末一段到右边那串的一个词末尾为止
+    （「平安/静音」里没有安静），两个字的左边还不能连着姓、「小」「老」。"""
+    if len(at) > 2 and all(b - a > 1 for a, b in zip(at, at[1:])):
+        return True
+    if len(at) == 2 and text[at[0] - 1] in _NAME_STARTS:
+        return False
+    a, b = at[0], at[-1] + 1
+    first, last = a + 1, b - 1                        # 头一段的末尾、末一段的开头
+    while first in at:
+        first += 1
+    while last - 1 in at:
+        last -= 1
+    x, y = a, b
+    while x > max(0, a - 8) and _han(text[x - 1]):
+        x -= 1
+    while y < min(len(text), b + 8) and _han(text[y]):
+        y += 1
+    return a - x in accumulate(map(len, _segment(key(text[x:first])))) and b - last in accumulate(map(len, _segment(key(text[last:y]))))
 
 
 def _han(c: str) -> bool:

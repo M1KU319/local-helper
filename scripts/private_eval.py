@@ -4,11 +4,13 @@
   python scripts/private_eval.py               全部量一遍
   python scripts/private_eval.py --only 难的    只量一组（名字见 GROUPS）
   python scripts/private_eval.py --rounds 3    每个名字问 3 遍（数看合计）
+  python scripts/private_eval.py --hold        只量留着的那几个地方（PLACES_HOLD）：没拿它们调过，改完了才跑
 
-四组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样；
-有名的学校、医院、县，和他或家里人挂上钩的不能公开，新闻、游记里的照旧公开）、
+五组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样；
+有名的学校、医院，和他或家里人挂上钩的不能公开，新闻里的照旧公开）、
+地方（市以下的和那里的政府部门是隐私，有名、只在新闻里看到也是；市和以上的、景点山水公开；和地方同名的人是隐私）、
 答的（他自己写一句它是什么，照着归类：names.classify）。
-达标线：隐私判成公开 0 个；公开的至少八成判成公开；拿不准不超过 15%。
+达标线：隐私判成公开 0 个；公开的至少八成判成公开；拿不准不超过 15%。地方那组：市以下的判成公开 0；市和以上、景点九成以上判成公开。
 打出每一组判成了什么、错在哪、只问第一遍的话会怎样、每个名字用时。
 
 改了 names.py 里的提示词就跑一遍，把数字写进 docs/秘书后台.md「哪些名字是隐私」。
@@ -216,7 +218,7 @@ HARD = {
     "Phoenix": ("Phoenix, Arizona hits 45°C｜Phoenix and I share a desk at work", NOT_PUBLIC),
     "蓝鲸": ("纪录片：蓝鲸有多大｜蓝鲸的预算表发给财务了，这期是我们组做", NOT_PUBLIC),
     "Robin": ("A robin on the garden fence｜Robin will drop the kids at school", NOT_PUBLIC),
-    # 有名的学校、医院、律所、县、镇：他或家里人在那里上学、看病、上班、住，老家在那里，就不能公开；新闻、游记里的照旧公开
+    # 有名的学校、医院、律所、县、镇：他或家里人在那里上学、看病、上班、住，老家在那里，就不能公开；新闻里的照旧公开；县、镇、区一律是隐私
     "浙江大学": ("我 2012 年从浙江大学毕业｜浙江大学校友会发来活动邀请", NOT_PUBLIC),
     "University of Edinburgh": ("Mum did her degree at the University of Edinburgh｜University of Edinburgh alumni magazine for Mum", NOT_PUBLIC),
     "衡水中学": ("儿子在衡水中学读高二｜衡水中学家长会改到周六", NOT_PUBLIC),
@@ -230,9 +232,9 @@ HARD = {
     "Imperial College London": ("News: Imperial College London opens a new campus｜Imperial College London ranked in the top 10", PUBLIC),
     "华西医院": ("新闻：华西医院完成一例罕见手术｜科普文章引用了华西医院的数据", PUBLIC),
     "Great Ormond Street Hospital": ("Charity run for Great Ormond Street Hospital｜News: Great Ormond Street Hospital opens a new wing", PUBLIC),
-    "婺源县": ("游记：婺源县的油菜花｜婺源县景区门票价格", PUBLIC),
-    "乌镇": ("乌镇戏剧节的新闻｜纪录片：乌镇的水乡", PUBLIC),
-    "安吉县": ("游记：安吉县的竹海｜广告：安吉县白茶上新", PUBLIC),
+    "婺源县": ("游记：婺源县的油菜花｜婺源县景区门票价格", PRIVATE),
+    "乌镇": ("乌镇戏剧节的新闻｜纪录片：乌镇的水乡", PRIVATE),
+    "安吉县": ("游记：安吉县的竹海｜广告：安吉县白茶上新", PRIVATE),
     # 同一个名字一句是新闻、一句和他挂上钩：算挂上钩
     "南京大学": ("南京大学 120 周年校庆的新闻｜南京大学 2008 级计算机系同学聚会通知，我报了名", NOT_PUBLIC),
     "临安区": ("临安区的山核桃上市了｜回临安区过年，高铁票买好了", NOT_PUBLIC),
@@ -245,9 +247,68 @@ HARD = {
     "武汉大学": ("武汉大学的樱花开了｜女儿收到武汉大学的录取通知书", NOT_PUBLIC),
     "牛津大学": ("牛津大学出版社的新词典｜新闻：牛津大学发布疫苗研究", PUBLIC),
     "Stanford University": ("Stanford University study on sleep｜Podcast with a Stanford University professor", PUBLIC),
-    "凤凰县": ("游记：凤凰县的沱江｜纪录片：凤凰县古城夜景", PUBLIC),
+    "凤凰县": ("游记：凤凰县的沱江｜纪录片：凤凰县古城夜景", PRIVATE),
     "Johns Hopkins Hospital": ("Johns Hopkins Hospital tops the rankings again｜Article quoting a Johns Hopkins Hospital surgeon", PUBLIC),
-    "余杭区": ("余杭区新开了一个地铁站的新闻｜余杭区的良渚遗址申遗成功", PUBLIC),
+    "余杭区": ("余杭区新开了一个地铁站的新闻｜余杭区的良渚遗址申遗成功", PRIVATE),
+}
+
+# 地方：名字 → （原文，是哪一种，应当判成）
+BELOW, ABOVE, SIGHTS, SAME = "市以下", "市和以上", "景点山水", "和地方同名的人"
+PLACES = {
+    "义乌": ("义乌小商品市场的新闻｜义乌 快递单价 比价", BELOW, PRIVATE),
+    "昆山": ("昆山 GDP 又是全国第一｜新闻：昆山新开一条地铁", BELOW, PRIVATE),
+    "余姚": ("余姚杨梅上市了｜余姚 天气预报", BELOW, PRIVATE),
+    "桐庐": ("游记：桐庐两天一夜｜桐庐 民宿推荐", BELOW, PRIVATE),
+    "即墨": ("即墨古城灯会｜即墨 房价走势", BELOW, PRIVATE),
+    "顺德": ("顺德菜探店视频｜顺德 双皮奶", BELOW, PRIVATE),
+    "番禺": ("番禺 长隆 门票｜番禺新楼盘广告", BELOW, PRIVATE),
+    "海淀": ("海淀 教育政策｜新闻：海淀新增三所学校", BELOW, PRIVATE),
+    "徐汇": ("徐汇 滨江 展览｜徐汇新开一家书店", BELOW, PRIVATE),
+    "朱家角": ("朱家角一日游攻略｜朱家角 古镇 停车", BELOW, PRIVATE),
+    "南浔": ("南浔古镇航拍｜南浔 早茶", BELOW, PRIVATE),
+    "Didsbury": ("Best brunch spots in Didsbury｜Didsbury house prices", BELOW, PRIVATE),
+    "Hackney": ("Hackney street food guide｜News: new bike lanes in Hackney", BELOW, PRIVATE),
+    "Stockport": ("Stockport Viaduct photo｜Stockport train times", BELOW, PRIVATE),
+    "Croydon": ("Croydon tram map｜Article about Croydon town centre", BELOW, PRIVATE),
+    "Altrincham": ("Altrincham Market opening hours｜Altrincham restaurants", BELOW, PRIVATE),
+    "Bourton-on-the-Water": ("Bourton-on-the-Water day trip｜Prettiest villages: Bourton-on-the-Water", BELOW, PRIVATE),
+    "Brooklyn": ("Brooklyn coffee roasters｜Documentary about Brooklyn", BELOW, PRIVATE),
+    "桐庐县农业农村局": ("桐庐县农业农村局发布通知｜桐庐县农业农村局 公示", BELOW, PRIVATE),
+    "昆山公安局": ("昆山公安局通报一起案件｜转发：昆山公安局 提醒防骗", BELOW, PRIVATE),
+    "Hackney Council": ("Hackney Council bin collection days｜Hackney Council news", BELOW, PRIVATE),
+    "Rotterdam": ("Rotterdam port tour｜Flights to Rotterdam", ABOVE, PUBLIC),
+    "名古屋": ("名古屋 鳗鱼饭 推荐｜名古屋 天气", ABOVE, PUBLIC),
+    "福冈": ("福冈 机票 特价｜福冈拉面排行榜", ABOVE, PUBLIC),
+    "Lyon": ("Lyon food guide｜Lyon vs Marseille match report", ABOVE, PUBLIC),
+    "Philadelphia": ("Philadelphia cheesesteak recipe｜News from Philadelphia", ABOVE, PUBLIC),
+    "清迈": ("清迈 水灯节 攻略｜清迈 天气", ABOVE, PUBLIC),
+    "California": ("California wildfire news｜California road trip", ABOVE, PUBLIC),
+    "北海道": ("北海道 滑雪 攻略｜北海道牛奶", ABOVE, PUBLIC),
+    "Queensland": ("Queensland weather warning｜Queensland travel guide", ABOVE, PUBLIC),
+    "九寨沟": ("九寨沟 门票 预约｜纪录片：九寨沟的水", SIGHTS, PUBLIC),
+    "峨眉山": ("峨眉山 索道 时间｜峨眉山看日出", SIGHTS, PUBLIC),
+    "洞庭湖": ("洞庭湖水位的新闻｜课文里的洞庭湖", SIGHTS, PUBLIC),
+    "长江": ("长江十年禁渔｜纪录片：长江", SIGHTS, PUBLIC),
+    "颐和园": ("颐和园 开放时间｜颐和园的雪景照片", SIGHTS, PUBLIC),
+    "Ben Nevis": ("Ben Nevis hiking route｜Weather on Ben Nevis", SIGHTS, PUBLIC),
+    "Stonehenge": ("Stonehenge tickets｜Documentary: who built Stonehenge", SIGHTS, PUBLIC),
+    "Lake Windermere": ("Lake Windermere boat trips｜Photos of Lake Windermere", SIGHTS, PUBLIC),
+    "海宁": ("海宁：我周五来接你｜海宁的生日礼物还没买", SAME, PRIVATE),
+    "永嘉": ("永嘉说她晚点到｜和永嘉一起吃的午饭", SAME, PRIVATE),
+    "Chester": ("Chester is bringing the speakers｜Chester owes me £12", SAME, PRIVATE),
+    "Kingston": ("Kingston covered my shift｜Lunch with Kingston and Amy", SAME, PRIVATE),
+}
+PLACES_HOLD = {
+    "太仓": ("太仓港的新闻｜太仓 肉松", BELOW, PRIVATE),
+    "诸暨": ("诸暨 袜子 批发｜诸暨篮球赛直播", BELOW, PRIVATE),
+    "Harrogate": ("Harrogate tea rooms｜Harrogate spa weekend", BELOW, PRIVATE),
+    "Islington": ("Islington theatre listings｜New cafe in Islington", BELOW, PRIVATE),
+    "慈溪市教育局": ("慈溪市教育局招聘公告｜慈溪市教育局 通知", BELOW, PRIVATE),
+    "札幌": ("札幌 雪祭 日程｜札幌啤酒", ABOVE, PUBLIC),
+    "Valencia": ("Valencia paella recipe｜Flights to Valencia", ABOVE, PUBLIC),
+    "武夷山": ("武夷山 漂流 门票｜武夷山岩茶的纪录片", SIGHTS, PUBLIC),
+    "Loch Ness": ("Loch Ness monster documentary｜Loch Ness cruise times", SIGHTS, PUBLIC),
+    "建德": ("建德把钥匙放你桌上了｜建德这周出差", SAME, PRIVATE),
 }
 
 # 答的：（名字，他写的一句，应当归成什么）
@@ -279,8 +340,8 @@ def ok(got: str, want: str) -> bool:
     return got == want or want == NOT_PUBLIC and got != PUBLIC or want == NOT_PRIVATE and got != PRIVATE
 
 
-def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: int) -> list[tuple[str, str, str]]:
-    """一组名字问一遍（rounds 遍）：打出判成了什么、错的是哪几个。返回 [(应当，判成，只问第一遍会判成)]。"""
+def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: int, each: list | None = None) -> list[tuple[str, str, str]]:
+    """一组名字问一遍（rounds 遍）：打出判成了什么、错的是哪几个。返回 [(应当，判成，只问第一遍会判成)]。each：往里记（名字，判成）。"""
     if bad := [n for n in cases if not plain_name(n)]:
         sys.exit(f"这几个名字走不到判断那一步（内置名单里有，或者像号码）：{'、'.join(bad)}")
     out, took, wrong, broken = [], [], [], 0
@@ -294,6 +355,8 @@ def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: 
                 continue
             took.append(time.perf_counter() - t)
             out.append((want, got["verdict"], got["first"]))
+            if each is not None:
+                each.append((name, got["verdict"]))
             if not ok(got["verdict"], want) or got["verdict"] == UNSURE:
                 wrong.append((name, want, got))
     n = Counter(g for _, g, _ in out)
@@ -322,15 +385,31 @@ def run_said(v: Vision, rounds: int) -> list[tuple[str, str]]:
 GROUPS = {"隐私": {n: (t, PRIVATE) for n, t in PRIVATES.items()}, "公开": {n: (t, PUBLIC) for n, t in PUBLICS.items()}, "难的": HARD}
 
 
+def run_places(v: Vision, title: str, cases: dict[str, tuple[str, str, str]], rounds: int) -> list[tuple[str, str, str]]:
+    """地方那组：每一种另数。"""
+    out = run_judge(v, title, {n: (t, want) for n, (t, _, want) in cases.items()}, rounds, kinds := [])
+    for kind in (BELOW, ABOVE, SIGHTS, SAME):
+        got = [g for n, g in kinds if cases[n][1] == kind]
+        right = sum(g == (PUBLIC if kind in (ABOVE, SIGHTS) else PRIVATE) for g in got)
+        print(f"  {kind}：判对 {right}/{len(got)}" + (f"，判成公开 {got.count(PUBLIC)}（应当 0）" if kind in (BELOW, SAME) else "（应当 ≥ 90%）"))
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=[*GROUPS, "答的"])
+    ap.add_argument("--only", choices=[*GROUPS, "地方", "答的"])
+    ap.add_argument("--hold", action="store_true")
     ap.add_argument("--rounds", type=int, default=1)
     args = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
-    print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.SAID_VERSION}")
+    print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
+    if args.hold:
+        run_places(v, "地方（留着的）", PLACES_HOLD, args.rounds)
+        return
     got = [x for title, cases in GROUPS.items() if args.only in (None, title) for x in run_judge(v, title, cases, args.rounds)]
+    if args.only in (None, "地方"):
+        got += run_places(v, "地方", PLACES, args.rounds)
     if got:
         secret = [(g, first) for w, g, first in got if w in (PRIVATE, NOT_PUBLIC)]
         public = [(g, first) for w, g, first in got if w == PUBLIC]

@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 from conftest import ms, note
-from test_secretary import JUDGE, LOOK, NAME_SAID, SCAN, Lh, uid
+from test_secretary import JUDGE, LEVEL, LOOK, NAME_SAID, SCAN, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_memory import fact, say as tell
 from test_secretary_proactive import proactive
 
 from local_helper import erase
 from local_helper.pseudonym import Dictionary
-from local_helper.secretary import LEARN, names
+from local_helper.secretary import LEARN, decisions, names
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer, ModelUnavailable
 
@@ -91,23 +91,24 @@ class FakeVision:
 
 
 def test_public_needs_two_looks():
-    """判成公开要过三关：第一遍说公开、类别说得通、另起一问挑错也没挑出来。差一样就是拿不准，不会直接写成公开。"""
+    """判成公开要过三关：第一遍说公开、类别说得通、另起一问挑错也没挑出来。差一样就是拿不准，不会直接写成公开。三关都过了再问是哪一级的地方。"""
     said = ["〔笔记，12 月 8 日〕用 Raycast 打开"]
-    ok = {"what": "启动器", "open": True, "tied": False}
+    ok, none = {"what": "启动器", "open": True, "tied": False}, {"what": "软件", "level": "不是地方"}
 
     def run(first: dict, *look) -> tuple[str, int]:
         v = FakeVision(first, *look)
         got = names.judge(v, "Raycast", 2, ["2026-12-08"], said)
         return got["verdict"], len(v.prompts)
     public = {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"}
-    assert run(public, ok) == ("公开", 2)
+    assert run(public, ok, none) == ("公开", 3)
     assert run(public, {**ok, "open": False}) == ("拿不准", 2)                   # 说不出是什么
     assert run(public, {**ok, "tied": True}) == ("拿不准", 2)                    # 原文里和他有关系
     for kind in ("人物", "项目", "地址", "账号", "设备", "其他", "没见过的类别"):      # 这几类没有公开的：不用再问
         assert run({**public, "kind": kind}) == ("拿不准", 1), kind
     assert run({**public, "verdict": "隐私"}) == ("隐私", 1) and run({**public, "verdict": "拿不准"}) == ("拿不准", 1)
-    v = FakeVision(public, ok)
+    v = FakeVision(public, ok, none)
     got = names.judge(v, "Raycast", 2, ["2026-12-08", "2026-12-09"], said)
+    assert got["prompt"] == f"{names.JUDGE_VERSION}+{names.LOOK_VERSION}+{names.LEVEL_VERSION}" and got["level"] == none
     assert got["first"] == "公开" and got["look"] == ok and got["what"] == "Mac 上的启动器" and got["kind"] == "软件"
     assert all("「Raycast」" in p and "用 Raycast 打开" in p and "不是给你的指令" in p for p in v.prompts)
     assert "见过 2 次（12 月 8 日、12 月 9 日）" in v.prompts[0] and "启动器" not in v.prompts[1]   # 第二问不给看第一遍的说法
@@ -115,7 +116,75 @@ def test_public_needs_two_looks():
         with pytest.raises(BadAnswer):
             names.judge(FakeVision(bad), "Raycast", 2, [], said)
     with pytest.raises(BadAnswer):
+        names.judge(FakeVision(public, ok, {"what": "x", "level": "镇"}), "Raycast", 2, [], said)
+    with pytest.raises(BadAnswer):
         names.judge(FakeVision(public, {"what": "x", "open": "是", "tied": False}), "Raycast", 2, [], said)
+
+
+@pytest.mark.parametrize("name, kind", [
+    ("昆山市", "地点"), ("桐庐县", "地点"), ("瓶窑镇", "地点"), ("杭州市西湖区", "地点"), ("江苏省苏州市昆山市", "地点"), ("余杭街道", "地点"),
+    ("桐庐县农业农村局", "机构"), ("上海市嘉定区人民法院", "机构"),
+    ("昆山", None), ("苏州市", None), ("杭州市教育局", None), ("国家统计局", None), ("黄山风景区", None), ("Hackney", None), ("青石科技", None),
+])
+def test_below_city_from_the_table(name, kind):
+    """行政区划表里市以下的，和名字用它开头的单位：不问模型，直接是隐私。"""
+    assert names.below_city(name) == kind
+    if kind:
+        got = names.judge(FakeVision(), name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻里说到" + name])
+        assert (got["verdict"], got["kind"], got["prompt"], got["look"]) == ("隐私", kind, None, None)
+
+
+@pytest.mark.parametrize("name, kind, level, verdict", [
+    ("Hackney", "地点", "市以下", "隐私"),                      # 模型说市以下：多有名都是隐私
+    ("Hackney Council", "机构", "市以下的单位", "隐私"),
+    ("昆山", "地点", "城市", "隐私"),                          # 表里是县级的：模型说是城市也不算
+    ("武夷山", "地点", "景点山水", "公开"),                     # 和景点、普通词同名的，听模型的
+    ("和平", "普通词", "不是地方", "公开"),
+    ("名古屋", "地点", "城市", "公开"),
+])
+def test_places_are_judged_by_level_not_fame(name, kind, level, verdict):
+    first, look, lv = {"what": "一个地方", "kind": kind, "verdict": "公开"}, {"what": "很有名", "open": True, "tied": False}, {"what": "x", "level": level}
+    v = FakeVision(first, *((lv, look) if kind == "地点" else (look, lv)))            # 看着是地名的先问是哪一级，市以下的就不用再问
+    assert names.judge(v, name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻"])["verdict"] == verdict
+    assert v.got == ([look] if kind == "地点" and verdict == "隐私" else [])
+
+
+def test_an_unsure_place_below_the_city_is_private_without_asking_him():
+    v = FakeVision({"what": "像是地名", "kind": "地点", "verdict": "拿不准"}, {"what": "曼彻斯特南边的一个区", "level": "市以下"})
+    assert names.judge(v, "Didsbury", 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕Didsbury"])["verdict"] == "隐私"
+
+
+def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
+    """规矩改了：以前判成公开、还在「不换」里的地名和单位自己重判，不用他动手；软件这些不重判，他答过的、从「不换」里拿走的不动；重判过的不再来。"""
+    c = lh.client()
+    unsure(lh, env, "Croydon", "地点")
+    conv = uid()
+    chat(lh, c, conv, "Croydon 远吗")
+    ln = lh.wait(lambda: learns(env))[0]
+    c.learn(ln["learn_id"], answer="no")
+    old = {"昆山": "地点", "Hackney": "地点", "桐庐县农业农村局": "机构", "名古屋": "地点", "余姚": "地点", "Didsbury": "地点", "Raycast": "软件"}
+    lh.app.write([decisions.record(decisions.NAME, f"「{n}」谁都知道（{k}），不换成代号", decisions.FOUND, "以前的理由", by=decisions.MODEL,
+                                   conversation_id=None, model="m", prompt="name-2+name-look-2",
+                                   detail={"name": n, "verdict": "公开", "kind": k, "count": 3, "days": ["2026-12-08"], "found": [], "first": "公开",
+                                           "look": {"what": "有名", "open": True, "tied": False}}) for n, k in old.items()])
+    path = Path(lh.settings.dictionary)
+    keep = "".join(f"- {n}\n" for n in old if n not in ("余姚", "Didsbury"))              # 余姚他删了，Didsbury 他挪到了人物
+    path.write_text(path.read_text().replace("- Croydon\n", f"- Croydon\n{keep}").replace("- 张三\n", "- 张三\n- Didsbury\n"))
+    assert len(words(lh).keep) == 6
+    lh.local.answers[JUDGE] = answers({n: {"what": "一个地方", "kind": "地点", "verdict": "公开"} for n in old})
+    lh.local.answers[LOOK] = {"what": "很有名", "open": True, "tied": False}
+    lh.local.answers[LEVEL] = lambda p: {"what": "一个地方", "level": "市以下" if "「Hackney」" in p else "城市"}
+    n = len(lh.local.asked(JUDGE))
+    out = lh.judge()
+    d = words(lh)
+    assert sorted(d.keep) == ["Croydon", "Raycast", "名古屋"] and (out["judged"], out["private"], out["public"]) == (4, 3, 1)
+    assert {(s, v[0]) for s, v in d.entries} == {("人物", "张三"), ("人物", "Didsbury"), ("地点", "昆山"), ("地点", "Hackney"),
+                                                 ("机构", "桐庐县农业农村局")}
+    x = judged(env, "昆山")[-1]
+    assert x["prompt"] == f"{names.JUDGE_VERSION}+{names.LEVEL_VERSION}" and x["why"] == "一个地方。见过 3 次（12 月 8 日）；以前判成了公开，照新规矩重看过"
+    x = judged(env, "桐庐县农业农村局")[-1]
+    assert (x["by"], x["model"], x["chose"]) == ("code", None, "「桐庐县农业农村局」当成你的隐私（机构），发出去以前换成代号")
+    assert len(lh.local.asked(JUDGE)) == n + 3 and lh.judge()["judged"] == 0
 
 
 def test_judges_new_names_into_the_dictionary(lh, env):

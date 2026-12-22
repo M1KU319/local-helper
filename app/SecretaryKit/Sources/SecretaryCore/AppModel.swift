@@ -49,6 +49,8 @@ public final class AppModel {
     /// 对话编号 → 正在收的一轮。
     public private(set) var live: [String: LiveTurn] = [:]
     public private(set) var connection: Connection = .idle
+    /// Mac 上配没配云端（hello 里说的）。没配：每一轮只在 Mac 上答。
+    public private(set) var cloud = true
     /// 正在看的对话：它的新消息直接算已读，它正在跑的轮次自动接着收。
     public private(set) var openConversationID: String?
     /// 刚发现删了的：界面说一句（看完调 `dismissErasure`）。
@@ -146,6 +148,7 @@ public final class AppModel {
                 connection = .connecting
                 let hello = try await client.hello(device)
                 guard hello.protocols.contains(1) else { throw SecretaryError.outdated }
+                cloud = hello.cloud ?? true
                 // hello 通了就算连上：之后的长轮询一等就是 50 秒。
                 connection = .online
                 while !Task.isCancelled {

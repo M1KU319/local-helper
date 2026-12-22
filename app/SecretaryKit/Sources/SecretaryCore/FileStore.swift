@@ -1,7 +1,7 @@
 import Foundation
 
 /// 本机的两个文件：`cache.json`（对话缓存）和 `device.json`（这台设备的开关）。
-/// 目录标成不进 iCloud 备份（接口第 8 节）。配对信息和钥匙不在这里，在客户端自己的存处（钥匙串）。
+/// 目录标成不进 iCloud 备份（接口第 8 节）。配对信息和钥匙由客户端自己存：iPhone 在钥匙串，Mac 版在同一个目录的 `credentials.json`。
 public struct FileStore: Sendable {
     public let directory: URL
 
@@ -14,9 +14,16 @@ public struct FileStore: Sendable {
         try dir.setResourceValues(values)
     }
 
-    /// App 自己的 Application Support 下的 `Secretary/`。
-    public static func standard() throws -> FileStore {
-        try FileStore(directory: URL.applicationSupportDirectory.appending(path: "Secretary", directoryHint: .isDirectory))
+    /// iPhone：App 自己的 Application Support 下的 `Secretary/`。Mac 版没有沙盒，Application Support 是所有程序共用的：目录用 bundle id 当名字。
+    /// `demo`：演示数据的那一份，另放一处。
+    public static func standard(demo: Bool = false) throws -> FileStore {
+        #if os(macOS)
+        let name = Bundle.main.bundleIdentifier!
+        #else
+        let name = "Secretary"
+        #endif
+        return try FileStore(directory: URL.applicationSupportDirectory.appending(path: demo ? name + "-demo" : name,
+                                                                                  directoryHint: .isDirectory))
     }
 
     var cacheURL: URL { directory.appending(path: "cache.json") }

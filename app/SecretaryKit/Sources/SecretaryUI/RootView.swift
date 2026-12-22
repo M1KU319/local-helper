@@ -157,6 +157,32 @@ struct ConnectionText: View {
     }
 }
 
+/// 带说明的一节。Mac 的列表里 footer 只有一行高，长了就截断：在 Mac 上说明放成这一节的最后一行。
+struct NotedSection<Header: View, Content: View>: View {
+    let note: String
+    @ViewBuilder let content: Content
+    @ViewBuilder let header: Header
+
+    var body: some View {
+        #if os(macOS)
+        Section {
+            content
+            Text(note).font(.caption).foregroundStyle(.secondary)
+        } header: {
+            header
+        }
+        #else
+        Section { content } header: { header } footer: { Text(note) }
+        #endif
+    }
+}
+
+extension NotedSection where Header == EmptyView {
+    init(note: String, @ViewBuilder content: () -> Content) {
+        self.init(note: note, content: content, header: { EmptyView() })
+    }
+}
+
 extension View {
     /// 出错时弹一个框，说中文原因。
     func errorAlert(_ message: Binding<String?>) -> some View {

@@ -49,10 +49,10 @@ public enum SystemHooks {
 
     /// 你自己扫码或粘贴配好对以后：打开通知；Mac 上设成登录时打开。
     public static func afterPairing(_ model: AppModel) async throws {
-        try await enableNotifications(model)
         #if os(macOS)
         try LoginItem.set(true)
         #endif
+        try await enableNotifications(model)
     }
 
     #if os(macOS)
