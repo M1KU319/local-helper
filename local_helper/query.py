@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 import psycopg
 from psycopg import Connection
@@ -17,6 +18,7 @@ from .projections.summary import DAY, HOUR, label
 from .projections.voice import MEMO, TRANSCRIPT, transcript
 
 RRF_K = 60
+LOOK = 2000                   # search 的 only：最多看几行
 SEGMENT_KINDS = (SEGMENT, DESCRIPTION)     # 检索结果里带片段的起止、App、帧、描述
 SUMMARY_KINDS = (HOUR, DAY)                # 检索结果里带那一小时、那一天的总结
 SCREEN_KINDS = SEGMENT_KINDS + SUMMARY_KINDS   # 都算屏幕帧（screen.frame）这个来源的
@@ -93,7 +95,8 @@ def _snippet(body: str, terms: list[str], width: int = 90) -> str:
 
 
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
-           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int = 90) -> dict:
+           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int = 90,
+           only: Callable[[dict], str | None] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -103,6 +106,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     另给 summary（和 /v1/summaries 的一项一样）。
     口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
     snippet 是关键词前后的一段，大约 width * 2 个字。
+    only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -126,15 +130,18 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             " ts_rank_cd(d.tokens, x.q) AS score"
             " FROM search_docs d, (SELECT %s::tsquery AS q) x"
             " WHERE d.tokens @@ x.q" + f_sql +
-            " ORDER BY score DESC, d.t_event DESC LIMIT %s",
-            [tsq, *f_args, max(limit * 5, 50)],
+            f" ORDER BY {'' if only else 'score DESC, '}d.t_event DESC LIMIT %s",
+            [tsq, *f_args, LOOK if only else max(limit * 5, 50)],
         ).fetchall()
         rank = 0
         for r in rows:
             key = (r["source_id"], r["kind"], r["ext_id"])
-            if key not in hits:
-                rank += 1
-                add(key, r, rank, "keyword", r["body"])
+            if key in hits or only and not (about := only(r)):
+                continue
+            rank += 1
+            add(key, r, rank, "keyword", r["body"])
+            if only:
+                hits[key]["about"] = about
 
     if embedder is None:
         vector = {"status": "off", "detail": "没配向量模型，只按关键词找"}
@@ -154,7 +161,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
 
     results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
     for h in results:
-        h.update(score=round(h["score"], 6), snippet=_snippet(h["snippet"], terms, width))
+        h.update(score=round(h["score"], 6), snippet=_snippet(h["snippet"], [h["about"]] if "about" in h else terms, width))
     segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(

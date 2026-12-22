@@ -332,6 +332,8 @@ class Local(BaseHTTPRequestHandler):
             body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"lines": [{"id": x.split("：", 1)[0], "values": []} | ({"rule": fill_rule(x)} if "- rule：" in prompt else {})
                              for x in body.splitlines()]}
+        elif "多半会印着的词写出来" in prompt:
+            ans = {"words": []}
         elif "定下怎么查" in prompt:
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒我|叫我", question)),

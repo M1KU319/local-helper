@@ -89,7 +89,7 @@ def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict]]:
         elif r["t_captured"] < now - ENDED:
             continue
         elif p["status"] == "active":
-            state, said = "到点提醒过", rang
+            state, said = "到点提醒过", f"{rang}，办没办他没说"
         else:
             state = "办完了" if p["status"] == "done" else "取消了"
             said = f"{rang} 提醒过" if rang else f"本来定在 {at(p['due_ms'])}"

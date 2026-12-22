@@ -96,6 +96,8 @@ class FakeLocal:
         if "定下怎么查" in text:
             ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
                    "remember": self.remember, "correct": self.correct}
+        elif "多半会印着的词写出来" in text:
+            ans = {"words": []}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans

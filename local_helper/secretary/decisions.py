@@ -563,6 +563,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     plan = r.get("plan")
     if plan:
         lines = ["搜的词：" + "、".join(plan["keywords"]) if plan["keywords"] else "没定关键词，只按意思搜了你这句话",
+                 *(["记录里可能的别的写法，也搜了：" + "、".join(plan["also"])] if plan.get("also") else []),
                  (f"时间：{_span(plan['from'], plan['to'])}" + (f"（照你说的「{plan['said']}」算的）" if plan.get("said") else ""))
                  if plan["from"] or plan["to"] else "没限定时间"]
         if "found" in r:
