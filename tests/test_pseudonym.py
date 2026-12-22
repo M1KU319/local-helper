@@ -1421,7 +1421,7 @@ def test_cities_labels_dates_and_whole_place_names(text, entities, out):
     # 日期、时间、金额列了也不换
     ("再看：2026 年 11 月 30 日扣 980.00", (("号码", "2026 年 11 月 30 日"), ("号码", "980.00")), "再看:2026 年 11 月 30 日扣 980.00"),
     # 号码前面的说明留在外面；说明里夹着名字的整个换；很短的号码只换真当号码用的那几处
-    ("预约号 88-31-Q，预约号 88-31-Q 作废", (("号码", "预约号 88-31-Q"),), "预约号 <号码1>,预约号 <号码1> 作废"),
+    ("预约号 88-31-Q，预约号 88-31-Q 作废", (("号码", "预约号 88-31-Q"),), "预约号 <编号1>,预约号 <编号1> 作废"),
     ("座位号 7C 靠窗，7C 航站楼", (("号码", "座位号 7C"),), "座位号 <号码1> 靠窗,7C 航站楼"),
     ("表号 0093-A，抄表 93 度", (("号码", "表号 0093-A"),), "表号 <号码1>,抄表 93 度"),
     ("抽签号 33，33 床有人", (("号码", "抽签号 33"),), "抽签号 <号码1>,33 床有人"),
@@ -2129,3 +2129,155 @@ def test_the_counting_script_keeps_up():
     p.hits, p.forms = Counter(), defaultdict(set)
     p.apply("张三和张三说，平安银行的人打 07700 900123 找他")
     assert (p.hits["名字"], len(p.forms["名字"]), p.hits["不换"], sum(p.hits.values())) == (2, 1, 1, 4)
+
+
+# ───────────── 分段的短编号 ─────────────
+
+@pytest.mark.parametrize("text, want", [
+    ("您的编号 KJT-26-11873 已受理", "您的编号 <编号1> 已受理"),
+    ("信上写着 LRN/2026/0417，请保存", "信上写着 <编号1>,请保存"),
+    ("ABC-1187-26 这一单", "<编号1> 这一单"),
+    ("KJT–26–11873", "<编号1>"),
+    ("BS/2026/0417 来信", "<编号1> 来信"),                       # 和标准号的字母一样，写法不像标准
+    ("KJT-26-2011", "<编号1>"),
+    ("HX24-1187-03", "<编号1>"),
+    ("LRN/2026/041712", "<编号1>"),
+    ("文件 KJT-26-11873.pdf", "文件 <编号1>.pdf"),
+    ("（LRN/2026/0417）和 #KJT-26-11873", "(<编号1>)和 #<编号2>"),
+    # 前后写着是编号的：一段数字、小写、像日期的也算
+    ("参考号：HX-8821", "参考号:<编号1>"),
+    ("参考号 BS-1187-26", "参考号 <编号1>"),
+    ("学号 STU-2026-12", "学号 <编号1>"),
+    ("Ref: HX/118", "Ref: <编号1>"),
+    ("Reference\nQVN-26-118", "Reference\n<编号1>"),
+    ("Case reference number: QVN-118", "Case reference number: <编号1>"),
+    ("Your case (QVN-118) is open", "Your case (<编号1>) is open"),
+    ("Your application QDR-26-3 has been received", "Your application <编号1> has been received"),
+    ("case no. hbt-4471-b", "case no. <编号1>"),
+    ("QDR-26-3 is your reference", "<编号1> is your reference"),
+    ("QVN-26-118 这个案件怎么样了", "<编号1> 这个案件怎么样了"),
+    ("REF-4471 和 INV-0386", "<编号1> 和 <编号2>"),
+    ("Ref/2026/0417", "<编号1>"),
+    ("Student ref. N26-0417-B", "Student ref. <编号1>"),
+    ("Booking ref XK7-2QP", "Booking ref <编号1>"),
+    # 数字打头的：旁边写着才算
+    ("Reference No: 2026/LRN/0417", "Reference No: <编号1>"),
+    ("编号 26-11873-KJT", "编号 <编号1>"),
+])
+def test_segmented_code(text, want):
+    assert code(text) == want
+
+
+@pytest.mark.parametrize("text", [
+    # 漏洞、补丁、标准、协议、算法：人人都是这个号，前面写着「编号」也不换
+    "漏洞编号 CVE-2024-3094", "CVE-2024-123456 影响 xz", "CWE-79", "RFC-9110 和 RFC/2119", "编号 ISO-9001-2015", "ISO/IEC-27001-2022", "ISO-8859-15",
+    "标准 BS-EN-12464-1", "BS-EN-12464-1", "BS EN 12464-1:2021", "GB/T 7714-2015", "GB-2312-80", "Windows 更新 KB5034441 装不上", "补丁 KB-5034441",
+    "SHA-512/256", "AES-128/256", "UTF-8/16", "HTTP/1.1", "IEEE-802-11", "FIPS-140-2",
+    "Regulation (EU) 2016/679", "Directive 2004/38/EC", "SI 2020/1187 第 9 条", "MPEG-4-14496", "GB-T-7714-2015",
+    # 型号、版本
+    "RTX-4090 和 RTX-4090-24", "订单 RTX-4090", "GPT-4-1106 和 gpt-4o-2024-08-06", "qwen3-0.6b 和 qwen4-35b-a3b", "XPS-15-9530", "型号 WD-1187-2600",
+    "model KDL-55-9000", "WH-1000XM5", "M4-16-512", "DDR5-5600-32", "XIAOMI-14-512", "SM-S938B-256", "26-KJT-1187", "版本 A-12-3456", "v1.2.3 和 3.13.0",
+    # 日期、学年、尺寸、时区
+    "build-2026-12-22", "REPORT-2026-12-22", "REL-2026-12", "FY-2026-27", "Q3-2026", "DEC-22-2026", "REPORT-12-2026", "A4-210-297", "GMT-08-00", "COVID-19", "24/7",
+    # 代码里的
+    "feature/LH-482", "LH-482 合了", "in case ABC-118 fails", "test case TC-1187", "error E-1187", "错误码 ERR-1187", "ticket fix-1187", "w3-12-1187", "EN-US",
+    "MS17-010",
+])
+def test_not_a_segmented_code(text):
+    assert code(text) == normalize(text)
+
+
+@pytest.mark.parametrize("v", ["CVE-2024-3094", "ISO-9001-2015", "ISO 9001", "RFC 9110", "GB/T 7714-2015"])
+def test_public_code_listed(v):
+    """本地模型把人人都用的编号列成了单号：不换。"""
+    assert code(f"文件里提到 {v}，照着做", [("单号", v)]) == f"文件里提到 {v},照着做"
+
+
+def test_segmented_code_named_in_dictionary():
+    """词典里有的、本地模型列了的：照词典的类别、列的类别。"""
+    assert code("ABC-1187-26 的进度", dictionary=Dictionary(entries=(("项目", ("ABC-1187-26",)),))) == "<项目1> 的进度"
+    assert code("CVE-2024-3094 的进度", dictionary=Dictionary(entries=(("项目", ("CVE-2024-3094",)),))) == "<项目1> 的进度"
+    assert code("编号 KJT-26-11873", [("单号", "KJT-26-11873")]) == "编号 <单号1>"
+
+
+# ───────────── 小店、中介的简称 ─────────────
+
+@pytest.mark.parametrize("name, text, want", [
+    ("远帆留学", "远帆留学说材料齐了。远帆那边让我周五去", "<公司1>说材料齐了。<公司1>那边让我周五去"),
+    ("青禾月嫂", "青禾今天到，阿姨是青禾派的", "<公司1>今天到,阿姨是<公司1>派的"),
+    ("青禾月嫂服务有限公司", "合同是青禾月嫂的，问过青禾了", "合同是<公司1>的,问过<公司1>了"),
+    ("启航移民", "启航的顾问回我了", "<公司1>的顾问回我了"),
+    ("杭州云舟签证中心", "云舟说下周出签", "<公司1>说下周出签"),
+    ("蓝湖驾校", "去蓝湖练车", "去<公司1>练车"),
+    ("渡岚婚庆", "渡岚的报价贵", "<公司1>的报价贵"),
+    ("岚川租车", "车是岚川的", "车是<公司1>的"),
+    ("明悦口腔", "明悦约了周三", "<公司1>约了周三"),
+    ("Brightpath留学", "Brightpath 催材料", "<公司1> 催材料"),
+    ("Brightpath Visas", "Brightpath called about it", "<公司1> called about it"),
+    ("Larkfield Lettings", "Larkfield wants the deposit", "<公司1> wants the deposit"),
+    ("Harrow Dental", "Harrow moved my check-up", "<公司1> moved my check-up"),
+    ("Kestrel Immigration Ltd", "Kestrel sent the letter", "<公司1> sent the letter"),
+    ("Tidewell Movers", "Tidewell come at nine", "<公司1> come at nine"),
+])
+def test_trade_names_shortened(name, text, want):
+    assert code(text, [("公司", name)]) == want
+
+
+@pytest.mark.parametrize("name, text", [
+    # 剩下的那一截是平常的词、修饰的词、公开的名字
+    ("配偶签证", "配偶要一起去"), ("学生签证", "学生要证明"), ("旅游签证", "旅游几天"), ("波兰签证", "去波兰玩"), ("雇主移民", "雇主写了信"), ("技术移民", "技术不错"),
+    ("英国留学", "英国很冷"), ("海外留学", "海外经历"), ("长途搬家", "长途很累"), ("全屋装修", "全屋地暖"), ("二手中介", "二手车"), ("黑心中介", "太黑心"),
+    ("汽车租赁", "汽车保险"), ("无痛口腔", "无痛的"), ("家庭教育", "家庭聚会"), ("法律咨询", "法律规定"), ("住房贷款", "住房紧张"), ("金牌月嫂", "拿了金牌"),
+    ("废品回收", "废品太多"), ("人脸检测", "人脸识别"), ("异步编程", "异步任务"), ("实木家具", "实木地板"), ("重庆火锅", "重庆很热"), ("美好家政", "美好的一天"),
+    ("Student Visa", "the student is here, Student ID"), ("Dependant Visa", "Dependant name"), ("Private Tuition", "Private room"), ("Used Cars", "Used it. Cars are parked"),
+    ("Swift Removals", "Swift is a language"), ("Brightpath Visas", "Visas are due and visas expire"), ("Tidewell Movers", "Movers come at nine"),
+    # 简称夹在别的词里
+    ("远帆留学", "一帆风顺，千帆远航"), ("青禾月嫂", "青禾苗长得好"),
+])
+def test_trade_words_left_alone(name, text):
+    assert code(text, [("公司", name)]) == normalize(text)
+
+
+# ───────────── 中文句子里和常用词同形的英文名 ─────────────
+
+@pytest.mark.parametrize("text, want", [
+    ("接手的 Will 说周五来", "接手的 <姓名1> 说周五来"),
+    ("同事 Grace 问我要表格，Grace 的电话打不通", "同事 <姓名1> 问我要表格,<姓名1> 的电话打不通"),
+    ("Grace 的电话打不通，Grace 昨天给我发了消息", "<姓名1> 的电话打不通,<姓名1> 昨天给我发了消息"),                # 前面那处最后一查换
+    ("Mark 让我先交押金。Mark the date, and mark it paid", "<姓名1> 让我先交押金。Mark the date, and mark it paid"),
+    ("经理 Art 来电，那边的 Hope 也觉得贵", "经理 <姓名1> 来电,那边的 <姓名2> 也觉得贵"),
+    ("那边的 Will 回了邮件。Will you come?", "那边的 <姓名1> 回了邮件。Will you come?"),
+    ("Rose 答应周三给答复", "<姓名1> 答应周三给答复"),
+    ("接手的是 Grace", "接手的是 <姓名1>"),
+    ("经理 Will 的邮件", "经理 <姓名1> 的邮件"),
+    ("Rob 让 Mark 去拿", "<姓名1> 让 Mark 去拿"),
+    ("Mark和Grace都说没问题，Mark 说明天来", "<姓名1>和<姓名2>都说没问题,<姓名1> 说明天来"),
+    ("中介May催我签字，May 5th 之前", "中介<姓名1>催我签字,May 5th 之前"),
+    ("Will Carter 说材料齐了", "<人物1> 说材料齐了"),
+    ("同事 Priya 说她请假", "同事 <人物1> 说她请假"),                       # 不和常用词同形的：前后都有才算
+    ("老师 Austin 说作业多", "老师 <姓名1> 说作业多"),
+])
+def test_word_names(text, want):
+    assert code(text, ()) == want
+
+
+@pytest.mark.parametrize("text", [
+    # 软件、牌子、程序
+    "Siri 说听不懂", "Google 说这家店关了", "同事 Docker 说不好用", "Windows 让我重启", "Claude 说可以", "Kimi 回了", "Ruby 说这是关键字", "经理 Excel 发我了", "那边的 Nginx 回了 502",
+    "那边的 Pydantic 说类型不对", "Pydantic 说类型不对", "Agent 说已经完成", "同事 Agent 说", "客户端 Server 回 500", "README 说先装依赖", "API 让我重试", "file.Mark 说", "Mark-down 说",
+    # 不是人做的动作
+    "Rose 说明书", "Chase 发布了新卡", "Art 发票", "June 发票", "May 发布会", "Summer 发行", "Sky 发生变化", "Jack 回滚", "Rose 问题不大", "Mark 说明", "June 发薪日", "Joy 发自内心", "May 让人想起春天", "Art 让生活更好", "Will 是助动词", "Hope 是希望的意思",
+    # 当动词、当月份用的，小写、全大写的，英文句子里的
+    "请 Mark 一下这封邮件", "同事 Mark 了这封邮件", "May 5 说好了", "April 2026 说", "mark 说", "MARK 说", "The Will 说", "Grace period 说明",
+    "I will ask Grace about it. Mark the date.",
+])
+def test_not_a_word_name(text):
+    assert code(text, ()) == normalize(text)
+
+
+def test_word_name_already_known():
+    """认得的人：用他的代号；「不换」里的不动。"""
+    assert code("接手的 Will 说周五来，will 不确定", [("人物", "Will Carter")]) == "接手的 <人物1> 说周五来,will 不确定"
+    assert code("Will 让张三去", [("人物", "张三")]) == "<姓名1> 让<人物1>去"
+    assert code("Mark 说周五来", (), Dictionary(keep=("Mark",))) == "Mark 说周五来"
+    assert code("Mark 说周五来", (), Dictionary(entries=(("人物", ("Mark",)),))) == "<人物1> 说周五来"
