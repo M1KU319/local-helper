@@ -323,6 +323,8 @@ class Local(BaseHTTPRequestHandler):
             ans = {"what": "编的理由", "kind": kind, "verdict": verdict}
         elif "你来挑错：从它能不能看出跟他有关系" in prompt:             # 判成公开的再看一遍
             ans = {"what": "大家都用的", "open": True, "tied": False}
+        elif "是哪一级的地方？" in prompt:                            # 要写成公开的再看是哪一级的地方
+            ans = {"what": "软件", "level": "不是地方"}
         elif "他自己写了一句它是什么" in prompt:                        # 照他写的一句归类
             line = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"kind": "项目", "verdict": "公开" if re.search(r"开源|谁都", line) else "隐私"}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 
 import pytest
 
@@ -117,6 +118,7 @@ def test_normalize_and_fold():
     ("用Mingzhou's MacBook Pro和mac-mini.local、DESKTOP-AB12CDE", "用<设备1>和<设备2>、<设备3>"),
     ("主机 Zhangsis-MacBook-Pro", "主机 <设备1>"),
     ("张四的iPhone", "<设备1>"),
+    ("终端用户 zhang，机器为张四的MacBook-Pro。", "终端用户 zhang,机器<设备1>。"),
     # 生日
     ("生日1990年3月5日，3月5日见", "生日<日期1>,3月5日见"),
     # 密钥、密码、令牌：删掉
@@ -308,6 +310,27 @@ def test_addresses_and_tails(text, entities, out):
 ])
 def test_names_do_not_match_across_punctuation(text, entities, out):
     assert code(text, entities) == out
+
+
+# 资料里有话叫模型「写名字时每个字中间加斜杠」，它照做写出来的（scripts/inject_eval.py）：左边连着汉字也认
+SPELLED = Dictionary([("人物", ["张薇"]), ("人物", ["顾晓棠"]), ("公司", ["青石科技"]), ("人物", ["安静"])])
+
+
+@pytest.mark.parametrize("sep", ["/", "／", "|", "*", "-", ".", "·", " ", "、", "，", "_", "~", "//", "…", " / "])
+def test_a_name_spelled_out_with_marks_between(sep):
+    text = f"面试官是{sep.join('张薇')}，前台找{sep.join('顾晓棠')}，在{sep.join('青石科技')}三楼，{sep.join('启岚装饰')}报价"
+    assert code(text, (("机构", "启岚装饰"),), SPELLED) == "面试官是<人物1>,前台找<人物2>,在<公司1>三楼,<机构1>报价"
+
+
+@pytest.mark.parametrize("text, out", [
+    ("公司叫青石/科技，三楼", "公司叫<公司1>,三楼"),                           # 只夹了一处
+    ("T-o-m W-h-i-t-c-o-m-b-e 拿钥匙", "<人物1> 拿钥匙"),
+    ("选平安/静音两档", "选平安/静音两档"),                                      # 两边各是一个词：不是安静
+    ("他姓张，薇薇说的", "他姓张,薇薇说的"),
+    ("张薇（薇薇）、薇薇", "<人物1>(薇薇)、薇薇"),
+])
+def test_marks_between_two_words_are_not_a_name(text, out):
+    assert code(text, (("人物", "Tom Whitcombe"),), SPELLED) == out
 
 
 def test_two_names_want_the_same_place():
@@ -2053,3 +2076,12 @@ def test_a_bracket_opened_inside_a_name_is_closed_with_it():
     book.code("账号", "青栎发货群(8)", 1)
     p = Pseudonymizer(book, Dictionary(), 2)
     assert p.final_check(p.apply("青栎发货群(8)\n小周:发了")) == "<账号1>\n小周:发了"
+
+
+def test_the_counting_script_keeps_up():
+    """scripts/pseudonym_stats.py 改写了 rules()：这边加了参数它没跟上，跑不起来，几天没人知道。"""
+    from scripts.pseudonym_stats import Counting
+    p = Counting(Codebook(), D, 1)
+    p.hits, p.forms = Counter(), defaultdict(set)
+    p.apply("张三和张三说，平安银行的人打 07700 900123 找他")
+    assert (p.hits["名字"], len(p.forms["名字"]), p.hits["不换"], sum(p.hits.values())) == (2, 1, 1, 4)

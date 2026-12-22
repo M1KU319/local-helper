@@ -30,8 +30,8 @@ class Counting(Pseudonymizer):
     hits: Counter
     forms: defaultdict
 
-    def rules(self, text):
-        return [(name, self._counted(name, find)) for name, find in super().rules(text)]
+    def rules(self, text, guess=True):
+        return [(name, self._counted(name, find)) for name, find in super().rules(text, guess)]
 
     def _counted(self, name, find):
         def run(piece):
