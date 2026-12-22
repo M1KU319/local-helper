@@ -722,7 +722,7 @@ class Entrance:
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix)
             hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=on_plan,
-                             note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
+                             note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
                 if ev["type"] == "done":
                     post(self._done(run, ev))
                 elif ev["type"] == "stage":

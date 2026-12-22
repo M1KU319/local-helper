@@ -15,6 +15,8 @@
   · 秘书的一个对话（--id）、引用过被删内容的问答（--turns）：按身份删（所有版本），记进 tombstones，以后再送来拒收。
   · 办的一件事（./do，errand）：按编号删，或者时间窗碰到它的任何一条，都整件删（_errand_all）：提交前的清单、每一格的依据里
     互相抄着填的值和他说的话，删一部分删不干净。由它写出来的决定、更正、留底、检索里的那一篇一起删。
+  · 从被删的东西建出来的提醒，后来在别处的对话里改过、问过的那几轮：算“用到了被删的内容”，带 --turns 跟着删；留着的，
+    本机写的备注、留底里提到这些提醒的字擦掉（_scrub：写一个擦掉以后的新版本，旧版本清空），他说的话和回答不动。
 删掉的行：编号、时间、来源、种类、ext_id 留着，内容清空（payload 换成 {}、内容指纹换掉、gone 是 true），erased_by 是删除记录的编号。
 这是“总账只增不改”唯一的例外。各处的“当前版本”都不算删掉的版本。
   · 文件（帧自带的图、界面元素、邮件原文……）没有别的记录在用的，从文件库删掉，指纹记进 erased_blobs：又传回来、没人引用的，
@@ -223,6 +225,7 @@ class Plan:
     memory: dict = field(default_factory=lambda: {"gone": [], "kept": []})   # 记住的事：一版不剩的、还剩你亲手改的版本的
     said: list = field(default_factory=list)              # 删一条记住的事：它是在哪个对话哪一轮（办哪件事时）说的（那句话不跟着删）
     errands: list = field(default_factory=list)           # 办的事：删了哪几件（整件）
+    scrub: list = field(default_factory=list)             # 留着、只擦掉几个字的记录：（写它的设备，擦掉以后的新版本）
     learned: list = field(default_factory=list)           # 删对话：从这里的改动学来的习惯的编号（不跟着删）
     links: dict = field(default_factory=dict)             # 屏幕上的对话：这次认出的解析（存进 erase_scopes）
     screenpipe: dict = field(default_factory=dict)
@@ -230,6 +233,10 @@ class Plan:
     @property
     def empty(self) -> bool:
         return not (self.rows or self.image_rows or self.videos)
+
+    @property
+    def scrubbed(self) -> set[tuple[str, str, str]]:
+        return {(x["source"], x["kind"], x["ext_id"]) for _, x in self.scrub}
 
 
 def _ids(rows) -> set[tuple[str, str, str]]:
@@ -389,6 +396,85 @@ def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
                             " AND kind = ANY(%s) AND payload->>'reminder_id' = ANY(%s)",
                             (CHAT_SOURCE, [AUDIT_FOLLOWUP, PROACTIVE, DECISION, CORRECTION], reminders)))
     return ids | _pushes(cur, [i[2] for i in ids if i[1] in (PROACTIVE, TURN)])
+
+
+def _touched(cur: Cursor, ids: set) -> set[tuple[str, int]]:
+    """要删的提醒（ids 里的）后来在哪几轮对话里改过、问过：在对话里改的更正记录，和认改动的留底（没动、问他的也在里面）。
+    本来就要删的那几轮不算。返回 {(对话, 第几轮)}。"""
+    reminders = [i[2] for i in ids if i[:2] == (CHAT_SOURCE, REMINDER)]
+    if not reminders:
+        return set()
+    rows = cur.execute(
+        "SELECT payload->'where'->>'conversation_id' AS c, (payload->'where'->>'turn')::int AS n FROM records"
+        " WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND payload->'where'->>'by' = 'chat'"
+        " AND payload->>'reminder_id' = ANY(%s) UNION SELECT split_part(ext_id, '/', 1), split_part(ext_id, '/', 2)::int"
+        " FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND payload->'reminder_ids' ?| %s",
+        (CHAT_SOURCE, CORRECTION, reminders, CHAT_SOURCE, AUDIT_CORRECT, reminders)).fetchall()
+    return {(r["c"], r["n"]) for r in rows if (CHAT_SOURCE, AUDIT_CORRECT, f"{r['c']}/{r['n']}") not in ids}
+
+
+def _from_turns(cur: Cursor, ids: set, used: set[tuple[str, int]]) -> tuple[dict[str, int], set]:
+    """带 --turns 时从用到了的那几轮（used）起删什么：（每个对话从第几轮起，按身份删的）。那几轮里建的提醒又在别的对话里改过的，
+    那边从改它的那一轮起也算，一直找到没有新的。ids：本来就要删的。"""
+    first: dict[str, int] = {}
+    doomed: set = set()
+    while (new := {c: min(n for x, n in used if x == c) for c, _ in used}) != first:
+        first = new
+        doomed = set().union(*(_turns_from(cur, c, n) for c, n in first.items()))
+        used = used | _touched(cur, ids | doomed)
+    return first, doomed
+
+
+def _heads(cur: Cursor, where: str, args: list) -> list[dict]:
+    return cur.execute(f"SELECT DISTINCT ON (r.source_id, r.kind, r.ext_id) r.* FROM records r WHERE r.erased_by IS NULL AND {where}"
+                       " ORDER BY r.source_id, r.kind, r.ext_id, r.t_captured DESC, r.seq DESC", args).fetchall()
+
+
+def _scrub(cur: Cursor, ids: set) -> list[tuple[str, dict]]:
+    """改过、问过被删的提醒、自己留着的那几轮（_touched）：本机写的字里来自这些提醒的擦掉，每条记录写一个擦掉以后的新版本，
+    旧版本清空。返回 [(写它的设备, 新版本)]。
+      · 秘书网关的那一轮，和同一个对话后面的几轮（发出去的历史里抄着它）：gateway.scrub；
+      · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；
+      · 这一轮发不发云端的那条决定：认出的是什么事不留。"""
+    from . import sensitive
+    from .gateway import scrub           # 秘书网关也用这个文件
+    out: list[tuple[str, dict]] = []
+
+    def again(h: dict, payload: dict) -> None:
+        if payload != h["payload"]:
+            out.append((h["device_id"], {
+                "source": h["source_id"], "kind": h["kind"], "ext_id": h["ext_id"], "t_event_ms": _ms(h["t_event"]),
+                "t_captured_ms": _ms(h["t_captured"]), "tz_offset_min": h["tz_offset_min"], "payload": payload}))
+    touched = _touched(cur, ids)
+    texts = {r["t"] for r in cur.execute(
+        "SELECT DISTINCT payload->>'text' AS t FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND ext_id = ANY(%s)",
+        (CHAT_SOURCE, REMINDER, [i[2] for i in ids if i[:2] == (CHAT_SOURCE, REMINDER)]))} if touched else set()
+    for conv in sorted({c for c, _ in touched}):
+        ns = {n for c, n in touched if c == conv}
+        turns = sorted((h for h in _heads(cur, f"r.source_id = %s AND r.kind = %s AND split_part(r.ext_id, '/', 1) = %s AND {_TURN_NO} >= %s",
+                                          [GW_SOURCE, TURN, conv, min(ns)]) if (GW_SOURCE, TURN, h["ext_id"]) not in ids),
+                       key=lambda h: h["payload"]["turn"])
+        clean = scrub([h["payload"] for h in turns], ns, texts)
+        for h, q in zip(turns, clean):
+            again(h, q)
+        for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
+                        [CHAT_SOURCE, AUDIT_CORRECT, [f"{conv}/{n}" for n in ns]]):
+            again(h, {**h["payload"], "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "erased": True})
+        seen = {h["payload"]["turn"]: [sensitive.seen(p["sensitive"], h["payload"]["codes"]) for p in (h["payload"], q)]
+                for h, q in zip(turns, clean) if q.get("sensitive")}
+        for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->>'point' = 'cloud' AND r.payload->>'conversation_id' = %s"
+                             " AND (r.payload->>'turn')::int = ANY(%s)", [CHAT_SOURCE, DECISION, conv, list(seen)]):
+            again(h, {**h["payload"], "why": h["payload"]["why"].replace(*seen[h["payload"]["turn"]])})
+    return out
+
+
+def scrubbed(conn: Connection | Cursor, conversation: str, turn: str, since: int) -> bool:
+    """写一轮问答之前，调用方拿着收件的锁查：since 以后有没有哪次删除擦过这个对话里到这一轮为止的哪一轮（_scrub）：
+    正在跑的这一轮带着擦以前的历史、代号，不能再写。"""
+    return conn.execute(
+        "SELECT 1 FROM records r, jsonb_array_elements_text(r.payload->'scrubbed') x WHERE r.source_id = %s AND r.kind = %s AND r.seq > %s"
+        " AND split_part(x, '/', 1) = %s AND split_part(x, '/', 2)::int <= %s LIMIT 1",
+        (SOURCE, ERASE, since, conversation, int(turn))).fetchone() is not None
 
 
 def _memory_from(cur: Cursor, conversation: str, first: int) -> list[dict]:
@@ -686,25 +772,21 @@ def plan(conn: Connection, s: Scope, store: BlobStore | None = None) -> Plan:
         p.identity = p.identity | ids
         p.rows = _merge(p.rows, _rows(cur, ids), told)
     p.frames = {(r["source_id"], r["ext_id"]): r["t_event"] for r in p.rows if r["kind"] == FRAME}
-    if s.seq is None and (s.windowed or s.errand):
-        turns, checks = _references(cur, p.rows)
-        first = {}
-        for c, n in turns:
-            first[c] = min(n, first.get(c, n))
-        live = {tuple(r["ext_id"].rsplit("/", 1)) for r in cur.execute(
-            "SELECT DISTINCT ext_id FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
-            " AND split_part(ext_id, '/', 1) = ANY(%s)", (GW_SOURCE, TURN, list(first)))}
-        later = {(c, int(n)) for c, n in live if int(n) > first[c]} - set(turns)
-        p.turns = {"referencing": len(turns), "later": len(later), "checks": len(checks)}
-        if s.turns and (turns or checks):
-            ids = set().union(*(_turns_from(cur, c, n) for c, n in first.items())) | _check_ids(cur, checks)
-            p.identity = p.identity | ids
-            p.rows = _merge(p.rows, _rows(cur, ids), *(_memory_from(cur, c, n) for c, n in first.items()))
     memos = [r["seq"] for r in p.rows if r["kind"] == VOICE_MEMO]
     if memos:                    # 从删掉的备忘筛出来的东西一起删（按身份，所有版本）：不用 --turns
         ids = _memo_derived(cur, memos)
         p.identity = p.identity | ids
-        p.rows = sorted({r["seq"]: r for r in p.rows + _rows(cur, ids)}.values(), key=lambda r: r["seq"])
+        p.rows = _merge(p.rows, _rows(cur, ids))
+    if s.seq is None and (s.windowed or s.errand):
+        turns, checks = _references(cur, p.rows)
+        used = set(turns) | _touched(cur, p.identity)
+        first, ids = _from_turns(cur, p.identity, used)
+        gone = {i[2] for i in ids if i[:2] == (GW_SOURCE, TURN)}
+        p.turns = {"referencing": len(used), "later": len(gone - {f"{c}/{n}" for c, n in used}), "checks": len(checks)}
+        if s.turns and (used or checks):
+            ids = ids | _check_ids(cur, checks)
+            p.identity = p.identity | ids
+            p.rows = _merge(p.rows, _rows(cur, ids), *(_memory_from(cur, c, n) for c, n in first.items()))
     if s.seq is None and (names := _names_from(cur, p.rows) - p.identity):    # 看着这些原文判断过的名字：不用 --turns
         p.identity = p.identity | names
         p.rows = _merge(p.rows, _rows(cur, names))
@@ -713,6 +795,8 @@ def plan(conn: Connection, s: Scope, store: BlobStore | None = None) -> Plan:
         p.rows = _merge(p.rows, _rows(cur, more))
     if s.conversation is not None:
         p.learned = _learned(cur, [i[2] for i in p.identity if i[0] == CHAT_SOURCE and i[1] == CORRECTION])
+    p.scrub = _scrub(cur, p.identity)
+    p.rows = _merge(p.rows, _rows(cur, p.scrubbed))
     return _finish_plan(cur, p, store=store)
 
 
@@ -815,7 +899,7 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | N
 
 def report(p: Plan) -> dict:
     """会删（删了）多少：预演打出来的、删除记录里写的。不含被删的内容。"""
-    heads = {(r["source_id"], r["kind"], r["ext_id"]): r["kind"] for r in p.rows}
+    heads = {i: i[1] for i in _ids(p.rows) - p.scrubbed}
     return {
         "mode": "images" if p.scope.rules is not None else "erase",
         "scope": p.scope.describe(),
@@ -832,6 +916,7 @@ def report(p: Plan) -> dict:
         "descriptions": p.descriptions,
         "summaries": p.summaries,
         "turns": {**p.turns, "erased": bool(p.scope.turns and (p.turns["referencing"] or p.turns["checks"]))},
+        "scrubbed": sorted(x for _, kind, x in p.scrubbed if kind == TURN),     # 留着、擦掉了几个字的问答：对话/第几轮
         "reindex": p.reindex,
         "transcripts": p.transcripts,
         "names": p.names,
@@ -950,6 +1035,8 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
                   "t_captured_ms": now, "tz_offset_min": tz,
                   # segment_starts：重切以前含被删帧的片段的第一帧（touches_erased 认片段用；片段这时已经重切了）
                   "payload": {"by": by, **rep, "segment_starts": p.segments}})
+    for device in sorted({d for d, _ in p.scrub}):
+        ingest.append_records(conn, store, device, [x for d, x in p.scrub if d == device], max_bytes)
     seq = ingest.append_records(conn, store, DEVICE, lines, max_bytes)[-1]
 
     erased = [r["seq"] for r in p.rows]
@@ -1554,7 +1641,10 @@ def text(rep: dict) -> str:
         if m["gone"] or m["kept"]:
             out.append(f"记住的事：{m['gone']} 条跟着删掉；{m['kept']} 条只删从这里来的版本，你亲手改过的那一版留着"
                        "（删完重写 关于我.md、我的习惯.md）")
-        t = rep["turns"]
+        t, kept = rep["turns"], rep["scrubbed"]
+        if kept:
+            out.append(f"改过、问过从这里建的提醒的问答：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写的备注、留底里提到这些提醒的字擦掉；"
+                       "你说的话和回答不动，要连它们一起删：" + ("加 --turns" if "turns" in sc else "删那个对话"))
         if "conversation" not in sc:
             out.append(f"引用过这段内容的问答：{t['referencing']} 轮，因此一并删的后面几轮 {t['later']} 轮；"
                        f"引用过的看清单 {t['checks']} 次" + ("（一并删掉）" if t["erased"] else

@@ -11,7 +11,7 @@ from test_secretary_learn import learns
 from test_secretary_proactive import proactive
 
 from local_helper import erase
-from local_helper.secretary import ledger
+from local_helper.secretary import INBOX, ledger
 from local_helper.secretary.client import ApiError, follow
 
 WORDS = {"降压药": ("降压药", "健康"), "工资": ("工资", "钱"), "签证": ("签证", "身份和居留")}
@@ -194,3 +194,26 @@ def test_erase_takes_the_card_and_keeps_the_rule(lh, env):
     with pytest.raises(ApiError) as err:
         c.learn(ln["learn_id"], answer="never")
     assert err.value.status == 410
+
+
+def test_erasing_the_memo_wipes_what_was_private_about_its_reminder(lh, env):
+    """本机备注里写着「吃降压药」、只在本机答的一轮：建这条提醒的口述备忘删了（不带 --turns），“发不发云端”那条决定、要发的全文里
+    都没有这几个字；之后点“这次发”，发出去的也没有。"""
+    from test_secretary_erase import heard, holding, run, the_memo
+    from test_secretary_learn import retimed
+    from test_secretary import CORRECT
+    c = lh.client()
+    _, t = heard(lh, c, "吃降压药")
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{**retimed("r1", "后天下午四点"), "what": None, "reason": None}]}
+    chat(lh, c, INBOX, "那条提醒改到后天下午四点")
+    lh.local.correct = False
+    (ln,) = lh.wait(lambda: learns(env))
+    assert "（降压药）" in decided(env)[0]["why"] and "吃降压药" in head(env, INBOX, 1)["held"]["messages"][-1]["content"]
+    run(env, lh, the_memo(t))
+    assert holding(env, "降压药") == {}
+    assert decided(env)[0]["why"].startswith("认出这一轮要发的有你的〈健康〉（已删）；")
+    lh.cloud.answers.append(["好的。"])
+    c.learn(ln["learn_id"], answer="once")
+    lh.wait(lambda: head(env, INBOX, 1)["answered_by"] == "cloud")
+    assert "降压药" not in str(lh.cloud.bodies[-1]) and "那条提醒改到后天下午四点" in str(lh.cloud.bodies[-1])

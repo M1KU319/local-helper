@@ -85,7 +85,8 @@ BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话�
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
                     "words": "话里有“记住”“以后都”这类字"}
-BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字"}
+BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
+                   "mention": "话里提到了还在等的提醒"}
 
 
 def _local(ms: int, zone) -> datetime:
@@ -607,7 +608,9 @@ def _fixed(f: dict) -> list[str]:
     if f["error"]:
         return lines + ["没能检查（出错了），什么都没改"]
     if not f["targets"]:
-        return lines + ["这个对话里没有还能改的提醒、记下的事，什么都没改"]
+        return lines + ["没有还能改的提醒，这个对话里也没有记下的事，什么都没改"]
+    if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
+        return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
     lines += [f"改了：{m['line']}" for m in f["made"]]
     lines += [f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
     return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]

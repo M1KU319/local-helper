@@ -228,19 +228,24 @@ def fill_rule(line: str) -> dict:
 
 def corrections(text: str, targets: list[str]) -> list[dict]:
     """假的本地模型认改动：「不用了」「取消」→ 取消最新的那条提醒；「改成/改到 X」→ X 里有钟点、日子就改时间，
-    没有就是改内容；「不是这个意思」→ 撤销最新记下的。「因为……」是原因。"""
+    没有就是改内容；「不是这个意思」→ 撤销最新记下的。「因为……」是原因；重复的提醒，话里有“这次”“明天”“今天”“这周”就是只这一次。"""
+    return [{"what": None, "when": None, "reason": None, "once": bool(re.search("这次|明天|今天|这周", text)), **x}
+            for x in changed(text, targets)]
+
+
+def changed(text: str, targets: list[str]) -> list[dict]:
     reason = (m.group(1) if (m := re.search(r"因为([^，。,.\n]+)", text)) else None)
     reminders = [t for t in targets if t.startswith("r")]
     memory = [t for t in targets if not t.startswith("r")]
     if re.search(r"不用了|取消|别跟进", text) and reminders:
-        return [{"target": reminders[0], "action": "cancel", "when": None, "reason": reason}]
+        return [{"target": reminders[0], "action": "cancel", "reason": reason}]
     if (m := re.search(r"(?:改成|改到)([^，。,.\n]+)", text)) and reminders:
         x = m.group(1).strip()
         if re.search(r"[点号天早晚]|周[一二三四五六日天]|上午|下午", x):
-            return [{"target": reminders[0], "action": "retime", "what": None, "when": x, "reason": reason}]
-        return [{"target": reminders[0], "action": "reword", "what": x, "when": None, "reason": reason}]
+            return [{"target": reminders[0], "action": "retime", "when": x, "reason": reason}]
+        return [{"target": reminders[0], "action": "reword", "what": x, "reason": reason}]
     if re.search(r"不是这个意思|别记", text) and memory:
-        return [{"target": memory[-1], "action": "undo", "when": None, "reason": reason}]
+        return [{"target": memory[-1], "action": "undo", "reason": reason}]
     return []
 
 
@@ -295,7 +300,7 @@ class Local(BaseHTTPRequestHandler):
             ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
         elif "你在帮一个人改你之前替他定的" in prompt:                # 认改动（secretary/correct.py）
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            listed = prompt.split("这个对话里还能改的（编号：是什么）：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
         elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 归纳习惯（secretary/learn.py）：时间改到几点就归纳成那个钟点
             m = re.search(r"他的改动：时间从 .+ 改到 .*?([0-9]{1,2}):00", prompt)
