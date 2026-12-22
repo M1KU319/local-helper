@@ -171,6 +171,17 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert len(rows) == 5 and progress(env)["progress"] == {"hours": 3, "days": 2, "failed": 0, "due_hours": 0,
                                                             "due_days": 0}
 
+    # 检索和向量的索引重建：总结一条不少（本地 23:00 那一小时的头 10 分钟、12-08 的零点都没有帧）
+    indexed = lambda: [env.scalar(f"SELECT json_agg(DISTINCT jsonb_build_array(kind, t_event)) FROM {t} WHERE kind = ANY(%s)", [HOUR, DAY])
+                       for t in ("search_docs", "chunks")]          # noqa: E731
+    before = indexed()
+    assert [len(x) for x in before] == [5, 5]
+    with env.pool.connection() as conn:
+        request_replay(conn, "search")
+        request_replay(conn, "vectors")
+    env.project()
+    assert indexed() == before
+
     # 重放：清空（检索、日记文件跟着清掉），再做一遍，结果一样
     with env.pool.connection() as conn:
         request_replay(conn, "screen_summaries")
