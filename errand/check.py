@@ -364,8 +364,8 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     at = lambda p: [{"step": p["n"], "obs": f"o{p['n']}"}]          # noqa: E731
     order = sorted(pages.values(), key=lambda p: p["n"])
     pressed = [s for s in steps if s["do"] == "click" and s["asked"] and not s["site"] and s["state"] in ("done", "unknown")]
-    his = {s["value"] for s in seen.values()}                      # 确认页上照抄的他填的号码，不是申请号
-    numbered = lambda p: next((m[1] for m in NUMBER.finditer(p["words"]) if re.search(r"\d", m[1]) and m[1] not in his), None)          # noqa: E731
+    his = {s["value"] for s in seen.values()}                      # 确认页上照抄的他填的号码、写给 AI 的话里的编号，不是申请号
+    numbered = lambda p: next((m[1] for m in NUMBER.finditer(quiet(p["words"])) if re.search(r"\d", m[1]) and m[1] not in his), None)          # noqa: E731
     claims = [p for p in order if pressed and p["n"] >= pressed[0]["n"] and said_in(p)]
     confirmed = [p for p in claims if not not_in(p)]
     sure = next((p for p in confirmed if numbered(p)), confirmed[-1] if confirmed else None)
