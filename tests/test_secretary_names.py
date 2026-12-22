@@ -102,10 +102,12 @@ def test_public_needs_two_looks():
     public = {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"}
     assert run(public, ok, none) == ("公开", 3)
     assert run(public, {**ok, "tied": True}) == ("拿不准", 2)                    # 原文里和他有关系
-    for kind in ("人物", "项目", "地址", "账号", "设备", "其他", "没见过的类别"):      # 这几类没有公开的：不用再问
+    for kind in ("人物", "地址", "账号", "设备", "没见过的类别"):                    # 这几类没有公开的：不用再问
         assert run({**public, "kind": kind}) == ("拿不准", 1), kind
     for other in ("有出处", "没出处", "分不清"):                                   # 只是原文里写着从哪来的也不算
         assert run(public, {**ok, "open": other}) == ("拿不准", 2), other
+    for kind in ("项目", "其他"):                                                 # 别人放出来的可以公开，他自己的照样过不了第二关
+        assert run({**public, "kind": kind}, ok, none) == ("公开", 3) and run({**public, "kind": kind}, {**ok, "tied": True}) == ("拿不准", 2)
     assert run({**public, "verdict": "隐私"}) == ("隐私", 1) and run({**public, "verdict": "拿不准"}) == ("拿不准", 1)
     v = FakeVision(public, ok, none)
     got = names.judge(v, "Raycast", 2, ["2026-12-08", "2026-12-09"], said)
