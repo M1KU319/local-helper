@@ -85,7 +85,7 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
                                                           [{"step": 3, "obs": "o3"}], [{"step": 4, "obs": "o5"}]]
     assert v["judge"] == {"model": "编的本机模型", "prompt": "judge-1", "tries": 1, "errors": []} and v["requirements"][2]["reason"] == "o5 上有确认的字，申请号 VN20270301A"
     [n] = [r["payload"] for r in got("errand.needs")]
-    assert (n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, [], NEEDS, 1, "needs-3", None)
+    assert (n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, [], NEEDS, 1, "needs-4", None)
     assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["needs", "submit", "submit_said"], ["requirements"]]     # 带 Schema 问
 
     # 每一步做完以后的网页：编号是第几步，整页的才有页面上的字

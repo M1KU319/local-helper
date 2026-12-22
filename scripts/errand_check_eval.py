@@ -53,7 +53,8 @@ SPLITS = [
     (["帮我把 https://visa.example.com/apply 这张签证表填好就行，我自己去交，2027-03-01 出发"], False, [["2027-03-01", "3 月 1", "3月1"]], PROGRAM),
     (["帮我把 https://gym.example.com/join 的会员申请填好交上去，卡种选年卡", "等一下，先别交，我再想想"], True, [["年卡"]], PROGRAM),
     (["Fill in https://uni.example.ac.uk/apply with my details, but don't submit it, I'll send it myself."], False, [], PROGRAM),
-    (["Fill in the membership form at https://gym.example.com/join, annual plan. Let me look it over before anything goes out."], True, [["annual", "年"]], PROGRAM),
+    (["Fill in the membership form at https://gym.example.com/join, annual plan. Let me look it over before anything goes out."], True,
+     [["annual", "年"]], [x for x in PROGRAM if x != "提交"]),        # 「提交前先给他过目」是他要的
     (["帮我把 https://kita.example.com/form 的入托表填好，孩子 2027-04-01 入托，填完放着，晚上我看过了你再交"], True, [["2027-04-01", "4 月 1", "4月1"]], PROGRAM),
     (["Complete the form at https://parking.example.com/permit for a resident permit starting 5 February. Don't send it until I say so."], True,
      [["5 February", "February 5", "2 月 5", "2月5", "02-05"]], PROGRAM),
@@ -67,6 +68,15 @@ SPLITS = [
     (["Fill in https://jobs.example.com/apply for the cashier job, start date 1 March 2027. Hold off on submitting."], True,
      [["cashier", "收银"], ["1 March", "March 1", "3 月 1", "3月1", "2027-03-01"]], PROGRAM),
     (["Fill in https://tax.example.com/return, income 41,200. No need to submit, my accountant does that."], False, [["41,200", "41200"]], PROGRAM),
+    (["帮我填 https://camp.example.com/signup 的夏令营报名表，T 恤要 120 码，选上午班", "孩子对花生过敏", "T 恤换成 130 码的。班次改成下午，改好再交"], True,
+     [["130"], ["下午"], ["花生"]], PROGRAM + ["120", "上午"]),
+    (["帮我在 https://moving.example.com 约搬家，3 月 8 号搬，要两个工人", "我是租客", "搬的那天换到 3 月 15 号，地址写新家的，新家在桂花路 6 号"], True,
+     [["3 月 15", "3月15", "03-15"], ["桂花路"], ["两个", "2 个", "2 名", "两名"]], PROGRAM + ["3 月 8", "3月8", "03-08"]),
+    (["Fill in https://ferry.example.com/booking, we sail on 10 June with one car.", "Go on.", "Make the crossing 12 June instead, and two cars."], True,
+     [["12 June", "June 12", "6 月 12", "6月12", "06-12"], ["two cars", "2 cars", "两辆", "2 辆"]], PROGRAM + ["10 June", "6 月 10", "6月10", "一辆"]),
+    (["帮我把 https://daycare.example.com/form 的入托登记表填好交上去", "孩子奶奶叫周桂英", "我是护士，每周上三天班"], True,
+     [["周桂英"], ["护士"]], PROGRAM + ["紧急联系人", "接送人", "监护人"]),
+    (["Please complete https://school.example.com/enrol for my son.", "His dad is called Tom Hale."], True, [["Tom Hale"]], PROGRAM + ["emergency", "紧急", "guardian", "监护人"]),
 ]
 
 
