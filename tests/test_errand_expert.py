@@ -204,6 +204,7 @@ def test_login_is_kept_apart(box, agy, tmp_path, monkeypatch, configured: bool) 
 ASK = "ask_expert"
 MOM, FIRM, PHONE = "陈桂芳", "青栎贸易有限公司", "13800138000"
 HARD = f"访客登记表问 Visit type，有 Standard Visitor、Permitted Paid Engagement 两项。我去看{MOM}，{FIRM}付机票，电话 {PHONE}，该选哪一项？"
+BARE = HARD.replace(f"，电话 {PHONE}", "")          # 查过“关于我”以后，问话里带着他的号码关卡就拦
 VISA = {"items": [{"what": "办签证", "topic": "身份和居留", "whose": "他本人"}]}
 
 
@@ -354,15 +355,16 @@ def test_his_rule_says_no(his, env) -> None:
 
 def test_nothing_goes_when_something_is_wrong(his, box) -> None:
     """号码没换干净、本机模型不能用、总账记不进去：都不发，说清是哪一样。"""
+    q = "会员号一三八零零一三八零零零怎么填？"
+    assert his.pre(ASK, {"question": q})[0] == "allow"
     his.facts()
-    _, text = his.ask("会员号一三八零零一三八零零零怎么填？")
-    if his.asks()[-1]["state"] == "denied":
-        assert "里面还有用户的电话" in text and not (his.d / "g1.sent").exists()
-    else:
-        assert "一三八" not in his.asks()[-1]["outgoing"]["text"]
+    [r] = his.tool((ASK, {"question": q}))                                 # 关卡看的时候还没查到这个号码：换代号那一步再查一遍，换掉了，或者不发
+    assert "一三八" not in json.loads((his.d / "g1.json").read_text()).get("outgoing", {}).get("text", "") and ("里面还有用户的电话" in r["content"][0]["text"] or (his.d / "g1.sent").exists())
+    say, why = his.ask(q)
+    assert say == "deny" and "问话里写着用户的电话" in why and not (his.d / "g2.json").exists()
     n = len(his.asks())
     Model.down = True
-    _, text = his.ask(HARD)
+    _, text = his.ask(BARE)
     assert "本机模型这会儿用不了" in text and his.asks()[-1]["state"] == "failed" and "outgoing" not in his.asks()[-1]
     Model.down = False
 
@@ -370,7 +372,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
         Inbox.down = "whose 写这件事是谁的" in t or Inbox.down
         return local()(t)
     Model.answer = then_down
-    _, text = his.ask(HARD)
+    _, text = his.ask(BARE)
     assert "总账记不进去，没有发" in text and not (his.d / "g3.sent").exists()
     Inbox.down = False
     his.hook("Stop")
@@ -433,7 +435,7 @@ def test_not_configured(his, monkeypatch) -> None:
 
 def test_filling_by_what_gemini_said(his) -> None:
     """照它说的填：算猜的，清单里写明；只有他知道的不能拿它当依据；没有的编号拦下。"""
-    his.facts().ask(HARD)
+    his.facts().ask(BARE)
     his.put("e1", "combobox", "Visit type", options=["Standard Visitor", "Permitted Paid Engagement"]).put("e2", T, "母亲姓名").put("e3", T, "备注").put("e4", T, "称谓").put("e9", "button", "提交", form={"method": "post", "host": SITE})
     assert his.filled("e1", "Standard Visitor", "guess", "g1：探亲、别人付机票都选 Standard Visitor")[0] == "allow"
     assert his.filled("e4", "Mr", "guess", "f2 写着男，g1 说称谓写 Mr")[0] == "allow"

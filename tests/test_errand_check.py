@@ -371,7 +371,7 @@ def test_the_judge_sees_the_latest_pages_first(check, monkeypatch) -> None:
 
 def cells(*xs: tuple) -> dict:
     """走过的格（browser.mjs 的 seen）：(标签, 值, 种类, 组名)。"""
-    return {f"基本信息|{g}|{label}": {"page": "基本信息", "group": g, "label": label, "role": role, "value": v, "required": False, "secret": None}
+    return {f"基本信息|{g}|{label}": {"page": "基本信息", "group": g, "label": label, "role": role, "value": v, "required": False, "secret": None, "look": 1, "since": 1}
             for label, v, role, g in ((*x, *(T, "")[len(x) - 2:]) for x in xs)}
 
 
