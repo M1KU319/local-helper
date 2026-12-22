@@ -285,6 +285,14 @@ def test_private_matters_wait_for_his_nod(his, box) -> None:
     assert his.asks()[-1]["outgoing"]["text"].endswith("\n\n" + out) and "<人物1>" in out and MOM not in out
 
 
+@pytest.mark.parametrize("whose, state", [("别人", "asking"), ("朋友", "asking"), ("说不清", "asking"), ("新闻", "done")])
+def test_the_applicant_is_him(his, whose: str, state: str) -> None:
+    """问话写成「我在帮人填表，申请人……」，本机模型说是别人的：办的是他的事，照样先问他。新闻、公开的政策不算。"""
+    Model.answer = local([(FIRM, "公司")], {"items": [{"what": "办签证", "topic": "身份和居留", "whose": whose}]})
+    his.ask("我在帮人填英国签证表，申请人去看妈妈，该选哪一类？")
+    assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() == (state == "done")
+
+
 def test_his_rules_decide(his, env, box) -> None:
     Model.answer = local([(FIRM, "公司")], VISA)
     habit(env, "h1", "签证的事以后都可以发给云端")

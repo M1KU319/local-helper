@@ -57,6 +57,9 @@ PREFACE = """有人在网上办事，遇到一个难题，请你帮着想清楚�
 SETTINGS = {"permissions": {"deny": [f"{x}(*)" for x in ("read_file", "write_file", "read_url", "execute_url", "command", "mcp")]}}
 
 
+PUBLIC = re.compile(r"新闻|公开")                                           # 认私事时 whose 写的是这些：说的是新闻、政策，不是谁的私事
+
+
 class Unasked(Exception):
     """没问到。"""
 
@@ -79,6 +82,7 @@ def mask(a: dict) -> dict:
     if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):
         raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
     items, _ = sensitive.classify(vision, messages)
+    items = [{**x, "his": not PUBLIC.search(x["whose"])} for x in items]    # 办的是他的事，问话却常写成「我在帮人填表，申请人……」，本机模型就当成别人的：都算他的
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, cloud)},
             "prompts": {"scan": SCAN_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}

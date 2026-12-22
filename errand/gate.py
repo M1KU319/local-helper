@@ -726,7 +726,7 @@ def before(d: dict) -> None:
         elif name == EXPERT:
             g = expert(a, row)
         else:
-            raise Stop("这里只能用 open、look、fill、click、about_me、my_habits。")
+            raise Stop("这里只能用 open、look、fill、click、about_me、my_habits" + "、ask_expert" * bool(settings().get("LOCAL_HELPER_AGY")) + "。")
         if g["decision"] == "ask" and any(same_thing(x) == same_thing({**row, **g}) for x in waiting()):
             raise Stop("这一件刚才问过用户，他没点头。不要再做，停下来问他想怎么改，等他说话。")
     except Stop as e:
