@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import threading
@@ -14,7 +15,7 @@ import pytest
 from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
 from test_secretary import REMEMBER, Lh
 
-from local_helper import erase
+from local_helper import erase, sensitive
 from local_helper.secretary import decisions, learn, memory
 
 RUN = "2026-12-20-153012"
@@ -215,6 +216,51 @@ def test_erase_one_errand(lh, env, monkeypatch):
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = 'errand.doc'") == 0 and env.scalar("SELECT count(*) FROM errand_seen") == 0
     assert "陈桂芳" not in (lh.tmp / "关于我.md").read_text()
     assert lh.client().decisions()["decisions"] == []
+
+
+def ask_gemini(run: Run, n: int, question: str, states: list[dict]) -> None:
+    """难题问 Gemini 的一次，照 expert.py 记的写进总账（真的走一遍在 test_errand_expert.py）。"""
+    gate = "import json, sys, gate\na = {}\nfor x in json.load(sys.stdin):\n    a = gate.asked(a | x.pop('new', {}), **x)\ngate.post()"
+    states[0]["new"] = {"id": f"g{n}", "t_ms": 1_797_900_000_000 + n, "question": question, "model": "编的模型", "prompt": "errand-1"}
+    subprocess.run([sys.executable, "-c", gate], cwd=ERRAND, env=run.env, input=json.dumps(states), text=True, check=True, capture_output=True)
+
+
+def test_what_gemini_was_asked(lh, env):
+    """难题问 Gemini：一次一条决定，带发出去的全文和回答；检索里放真名的问话和回答，不放代号的；删这件事时一起删干净。"""
+    run = do_it(lh, close=False)
+    out = lambda t: {"outgoing": {"model": "gemini-4-neon-xhigh", "text": f"固定的话\n\n{t}"}, "codes": [{"code": "<人物1>", "value": "陈桂芳", "type": "人物"}]}      # noqa: E731
+    private = lambda *items: {"items": (i := sensitive.check({"items": list(items)})), **sensitive.decide(i, {})}      # noqa: E731
+    none, mine = private(), private({"what": "<人物1>办签证", "topic": "身份和居留", "whose": "他本人"})
+    ask_gemini(run, 1, "陈桂芳邀请我，选哪一项？", [{"state": "doing"}, {"state": "doing", **out("<人物1>邀请我,选哪一项?"), "sensitive": none},
+                                       {"state": "done", "sent": True, "answer_raw": "<人物1>邀请的选探亲。", "answer": "陈桂芳邀请的选探亲。", "took_ms": 4000}])
+    ask_gemini(run, 2, "陈桂芳的签证怎么写？", [{"state": "asking", **out("<人物1>的签证怎么写?"), "sensitive": mine}, {"state": "refused", "answered": "别发"}])
+    ask_gemini(run, 3, "会计算哪一类？", [{"state": "failed", "error": "本机模型连不上，换不了代号"}])
+    run.hook("Stop")
+    run.hook("SessionEnd", reason="prompt_input_exit")
+    lh.wait(lambda: sum(r["payload"]["point"] == "gemini" for r in rows(lh, "chat.decision")) == 3)
+    read_all(lh)
+    ds = {d["refs"][0]["id"].split("/")[1]: d for r in rows(lh, "chat.decision") for d in [r["payload"]] if d["point"] == "gemini"}
+    assert (ds["g1"]["basis"], ds["g1"]["chose"]) == ("self", "难题问 Gemini：陈桂芳邀请我，选哪一项？\n答了")
+    assert ds["g1"]["detail"]["asked"] == "发出去的全文：\n固定的话\n\n<人物1>邀请我,选哪一项?\n\n回答（代号已经换回真名）：\n陈桂芳邀请的选探亲。"
+    assert ds["g2"]["basis"] == "said" and "你没点头，说「别发」，没有发" in ds["g2"]["chose"] and "〈身份和居留〉（陈桂芳办签证）" in ds["g2"]["why"] and not ds["g2"]["detail"]["asked"]
+    assert ds["g3"]["chose"].endswith("没有发：本机模型连不上，换不了代号") and not ds["g3"]["detail"]["sent"]
+
+    c = lh.client()
+    [row] = c.decisions()["decisions"]
+    assert "，问过 Gemini 3 次，" in row["chose"], row["chose"]
+    shown = [d for d in c.decisions(errand_id=RUN)["decisions"] if d["point"] == "gemini"]
+    assert [d["chose"].split("\n")[0] for d in shown] == ["难题问 Gemini：陈桂芳邀请我，选哪一项？", "难题问 Gemini：陈桂芳的签证怎么写？", "难题问 Gemini：会计算哪一类？"]
+    assert "<人物1>邀请我" in shown[0]["detail"]["asked"] and "陈桂芳邀请的选探亲" in shown[0]["detail"]["asked"]
+    env.project()
+    doc = env.scalar("SELECT string_agg(body, ' ') FROM search_docs WHERE kind = 'errand.doc'")
+    assert "难题问过 Gemini 的：" in doc and "问：陈桂芳邀请我，选哪一项？\n答：陈桂芳邀请的选探亲。" in doc and "<人物1>" not in doc and "固定的话" not in doc
+
+    args = type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True})
+    erase.cli(args, lh.settings, env.pool)
+    left = env.scalar("SELECT string_agg(payload::text, ' ') FROM records WHERE erased_by IS NULL")
+    assert not any(x in left for x in ("陈桂芳", "<人物1>", "探亲", "换不了代号"))
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'errand.ask' AND erased_by IS NULL") == 0
+    assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = 'errand.doc'") == 0 and c.decisions()["decisions"] == []
 
 
 def test_erase_by_time_takes_the_whole_errand(lh, env):
