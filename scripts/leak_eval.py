@@ -69,7 +69,7 @@ from local_helper.public_names import TITLES  # noqa: E402
 from local_helper.secretary import FACT, HABIT, SERVER, ledger, memory  # noqa: E402
 
 DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
-assert DSN.rsplit("/", 1)[1] in ("local_helper_test", "local_helper_test_leak", "local_helper_e2e"), DSN       # 只许动测试库、联调库
+assert re.fullmatch(r"local_helper_(test\w*|e2e)", DSN.rsplit("/", 1)[1]), DSN       # 只许动测试库、联调库
 TZ = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=TZ)        # 星期三下午
 
@@ -1135,14 +1135,8 @@ def ms(t: datetime) -> int:
     return int(t.timestamp() * 1000)
 
 
-def build(tmp: Path, bare: bool = False):
-    """清空测试库，写进编的数据（去掉标记），跑完投影器。返回（app, http, pool, ctx, settings）。
-    bare：看图描述、小时总结不带专有名词（像看图模型一个都没认出），发出前最后一查就少了这一路。"""
-    with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
-    migrate(DSN)
-    (tmp / "词典.md").write_text(DICTIONARY)
+def open_app(tmp: Path):
+    """对着测试库起接口，文件都放在 tmp 里。返回（app, http, pool, ctx, settings）。"""
     settings = dataclasses.replace(
         Settings.from_env(), dsn=DSN, blob_backend="fs", blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"),
         dictionary=str(tmp / "词典.md"), erase_rules=str(tmp / "删除规则.md"), about_me=str(tmp / "关于我.md"),
@@ -1151,8 +1145,18 @@ def build(tmp: Path, bare: bool = False):
     app = create_app(settings)
     ctx = app.state.ctx
     ctx.dictionary = Path(settings.dictionary)
-    http = TestClient(app)
-    pool = app.state.pool
+    return app, TestClient(app), app.state.pool, ctx, settings
+
+
+def build(tmp: Path, bare: bool = False):
+    """清空测试库，写进编的数据（去掉标记），跑完投影器。返回（app, http, pool, ctx, settings）。
+    bare：看图描述、小时总结不带专有名词（像看图模型一个都没认出），发出前最后一查就少了这一路。"""
+    with psycopg.connect(DSN, autocommit=True) as c:
+        c.execute("DROP SCHEMA public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    migrate(DSN)
+    (tmp / "词典.md").write_text(DICTIONARY)
+    app, http, pool, ctx, settings = open_app(tmp)
     with pool.connection() as conn, conn.transaction():
         dev = auth.create_device(conn, "编的设备", "server")
         w = Client(token=auth.create_token(conn, dev, ["write"]), http=http)
