@@ -68,7 +68,7 @@ public struct Turn: Codable, Sendable, Hashable {
     public var endedMs: Int?
     /// 答的那个模型：云端的，只在本机答的是本地模型。
     public var model: String?
-    /// 谁答的：`cloud` / `local`（有你本人的私事、还没定发不发，只在 Mac 上答的）。以前的轮次没有。
+    /// 谁答的：`cloud` / `local`（没配云端，或者有你本人的私事、还没定发不发，只在 Mac 上答的）。以前的轮次没有。
     public var answeredBy: String?
 
     public var key: TurnKey { TurnKey(conversationID: conversationID, turn: turn) }
@@ -734,9 +734,11 @@ public struct Hello: Codable, Sendable, Hashable {
     /// Mac 现在在用的网关公钥（`application/ohttp-keys` 的 base64）和推送发件公钥。和存的不同就换。
     public var ohttpKeys: String?
     public var pushKeys: [PushKey]?
+    /// Mac 上配没配云端的 key。没配：每一轮只在 Mac 上答。以前的后台没有这一项（那时没配就发不了消息）。
+    public var cloud: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case protocols
+        case protocols, cloud
         case deviceID = "device_id"
         case serverVersion = "server_version"
         case serverTimeMs = "server_time_ms"

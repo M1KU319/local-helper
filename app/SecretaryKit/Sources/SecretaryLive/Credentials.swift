@@ -28,19 +28,19 @@ public struct Identity: Sendable {
     public var pushKey: P256.KeyAgreement.PrivateKey?
 }
 
-/// 存配对信息和钥匙的地方：App 用钥匙串，命令行和测试用文件或内存。
+/// 存配对信息和钥匙的地方：iPhone 用钥匙串，Mac 版和命令行用文件，测试用文件或内存。
 public protocol CredentialStore: Sendable {
     func load() throws -> Identity?
     func save(_ identity: Identity) throws
     func delete() throws
 }
 
-// MARK: - 钥匙串（App）
+#if os(iOS)
+// MARK: - 钥匙串（iPhone）
 
-/// App 用的钥匙串（2.3）。项一律 `AfterFirstUnlockThisDeviceOnly`、不同步到 iCloud。
+/// iPhone 版用的钥匙串（2.3）。项一律 `AfterFirstUnlockThisDeviceOnly`、不同步到 iCloud。
 /// - 主 App 自己的组：配对信息、签名钥匙。
 /// - 共享组（通知扩展要读）：推送私钥、`push_keys`。共享组要签名的 Team 才有；模拟器上不用组。
-/// - Mac 加 `kSecUseDataProtectionKeychain`（也要 Team 才能用）。
 public struct KeychainCredentialStore: CredentialStore {
     let service = "secretary"
     let sharedGroup: String?
@@ -51,7 +51,7 @@ public struct KeychainCredentialStore: CredentialStore {
 
     /// 这个 App（或它的通知扩展）的：共享组从 Info.plist 的 `LHSharedKeychainGroup` 来，模拟器上不用组。
     public static func forThisApp() -> KeychainCredentialStore {
-        #if targetEnvironment(simulator) || os(macOS)
+        #if targetEnvironment(simulator)
         KeychainCredentialStore(sharedGroup: nil)
         #else
         KeychainCredentialStore(sharedGroup: Bundle.main.object(forInfoDictionaryKey: "LHSharedKeychainGroup") as? String)
@@ -99,9 +99,6 @@ public struct KeychainCredentialStore: CredentialStore {
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false,
         ]
-        #if os(macOS)
-        q[kSecUseDataProtectionKeychain as String] = true
-        #endif
         if let group { q[kSecAttrAccessGroup as String] = group }
         return q
     }
@@ -131,10 +128,12 @@ public struct KeychainError: Error, CustomStringConvertible {
     public let status: OSStatus
     public var description: String { "钥匙串出错（\(status)）" }
 }
+#endif
 
-// MARK: - 文件（命令行、测试）
+// MARK: - 文件（Mac 版、命令行、测试）
 
-/// 存在一个 JSON 文件里，文件权限 600。命令行工具用：它没有钥匙串的权限。签名钥匙照样在 Secure Enclave 里，文件里只有它的 `dataRepresentation`。
+/// 存在一个 JSON 文件里，文件权限 600。Mac 版和命令行用：Mac 的钥匙串要么要 Team，要么认的是这一次编出来的签名，重新编一版就读不到。
+/// 签名钥匙照样在 Secure Enclave 里，文件里只有它的 `dataRepresentation`：只有这台 Mac 解得开，拷走没用。
 public struct FileCredentialStore: CredentialStore {
     public let url: URL
 

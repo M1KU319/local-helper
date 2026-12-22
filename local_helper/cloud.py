@@ -57,5 +57,5 @@ class Cloud:
 
 
 def make_cloud(s: Settings) -> Cloud | None:
-    """没配 key：None，问秘书时直接报出来。"""
+    """没配 key：None，秘书每一轮只在本机答。"""
     return Cloud(s.cloud_url, s.cloud_model, s.cloud_key) if s.cloud_key else None

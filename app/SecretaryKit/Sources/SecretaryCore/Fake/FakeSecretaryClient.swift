@@ -12,13 +12,16 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var holdAfter: Int?
         /// 模拟连不上家里的 Mac：所有请求都失败。
         public var offline: Bool
+        /// Mac 上配没配云端；没配的每一轮只在 Mac 上答。
+        public var cloud: Bool
 
         public init(pace: Duration = .milliseconds(900), deltaPace: Duration = .milliseconds(40),
-                    holdAfter: Int? = nil, offline: Bool = false) {
+                    holdAfter: Int? = nil, offline: Bool = false, cloud: Bool = true) {
             self.pace = pace
             self.deltaPace = deltaPace
             self.holdAfter = holdAfter
             self.offline = offline
+            self.cloud = cloud
         }
 
         public static let instant = Options(pace: .zero, deltaPace: .zero)
@@ -58,7 +61,7 @@ public actor FakeSecretaryClient: SecretaryClient {
 
     /// 带演示数据的假后台。`deviceID` 给了就当已经配好对。
     public static func demo(device: DeviceInfo, deviceID: String?, options: Options = Options()) -> FakeSecretaryClient {
-        FakeSecretaryClient(world: .demo(now: Clock.nowMs, me: deviceID.map { ($0, device) }),
+        FakeSecretaryClient(world: .demo(now: Clock.nowMs, me: deviceID.map { ($0, device) }, cloud: options.cloud),
                             current: deviceID, options: options)
     }
 
@@ -103,7 +106,7 @@ public actor FakeSecretaryClient: SecretaryClient {
     public func hello(_ device: DeviceInfo) async throws -> Hello {
         let id = try authorized()
         world.devices[id] = device
-        return Hello(deviceID: id, protocols: [1], serverVersion: "0.1.0（假后台）", serverTimeMs: Clock.nowMs)
+        return Hello(deviceID: id, protocols: [1], serverVersion: "0.1.0（假后台）", serverTimeMs: Clock.nowMs, cloud: options.cloud)
     }
 
     public func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage {
@@ -304,7 +307,9 @@ public actor FakeSecretaryClient: SecretaryClient {
             }
             let (turn, message, created) = world.accept(request, deviceID: device, now: Clock.nowMs)
             let key = TurnKey(conversationID: request.conversationID, turn: turn)
-            let run = Run(question: message, script: .reply(to: request.text))
+            var script = FakeScript.reply(to: request.text)
+            script.local = !options.cloud
+            let run = Run(question: message, script: script)
             runs[key.id] = run
             run.listeners.append(continuation)
             emit(run, .accepted(turn: turn, message: message, conversation: created))
@@ -326,8 +331,8 @@ public actor FakeSecretaryClient: SecretaryClient {
             // 入口不再留这一轮的事件（演示数据里早就结束的）：只回 accepted 和结局。
             if let t = world.turns[key.id], let r = world.records[key.id], let q = world.messages[t.questionMessageID] {
                 continuation.yield(TurnEvent(n: 0, kind: .accepted(turn: t.turn, message: q, conversation: nil)))
-                if t.status == .done, let a = t.answerMessageID.flatMap({ world.messages[$0] }), let o = r.outgoing {
-                    continuation.yield(TurnEvent(n: 1, kind: .done(TurnDone(turn: t, message: a, outgoing: o,
+                if t.status == .done, let a = t.answerMessageID.flatMap({ world.messages[$0] }) {
+                    continuation.yield(TurnEvent(n: 1, kind: .done(TurnDone(turn: t, message: a, outgoing: r.outgoing,
                                                                             tookMs: r.tookMs ?? [:]))))
                 } else if t.status == .failed {
                     continuation.yield(TurnEvent(n: 1, kind: .error(code: t.errorCode ?? "internal", detail: t.error ?? "")))
@@ -384,8 +389,8 @@ public actor FakeSecretaryClient: SecretaryClient {
                 emit(run, .delta(text))
             case .done:
                 let (t, answer) = world.answer(key, question: run.question, script: run.script, now: Clock.nowMs)
-                end(run, .done(TurnDone(turn: t, message: answer, outgoing: run.script.outgoing,
-                                        tookMs: FakeScript.took)), turn: t)
+                end(run, .done(TurnDone(turn: t, message: answer, outgoing: run.script.local ? nil : run.script.outgoing,
+                                        tookMs: run.script.local ? FakeScript.tookLocal : FakeScript.took)), turn: t)
                 world.inferFollowups(key, question: run.question, now: Clock.nowMs)
             case .fail(let code, let detail):
                 let t = world.fail(key, question: run.question, script: run.script, code: code, error: detail,

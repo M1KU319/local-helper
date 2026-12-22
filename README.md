@@ -70,7 +70,7 @@ LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
 iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。协议见 [docs/秘书接口.md](docs/秘书接口.md)，怎么起、命令、配置、钥匙见 [docs/秘书后台.md](docs/秘书后台.md)。
 
 ```bash
-local-helper secretary pair        # 终端里画配对二维码，下面打出给 Mac 版 App 粘贴的那一行
+local-helper secretary pair        # 终端里画配对二维码；--copy：把给 Mac 版 App 粘贴的那一行放进剪贴板
 local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 ```
 
@@ -91,10 +91,10 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 | `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
 | `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
 | `local-helper revoke 设备编号` | 作废一台设备的全部令牌 |
-| `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
+| `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来；没配云端的 key 就只在本机答（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
 | `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
 | `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
-| `local-helper secretary pair` | 秘书 App 配对：二维码和给 Mac 版粘贴的一行（15 分钟、一次性） |
+| `local-helper secretary pair` | 秘书 App 配对：二维码和给 Mac 版粘贴的一行（15 分钟、一次性）；`--copy` 把那一行放进剪贴板 |
 | `local-helper secretary devices` / `revoke dev_…` | 秘书 App 的设备列表 / 吊销一台 |
 | `local-helper secretary reset-keys` | 入口的钥匙全换（所有设备重新配对） |
 | `local-helper secretary push-test` | 给所有 iPhone 发一条测试推送 |
@@ -148,7 +148,7 @@ python -m pytest -q
   改了总结的提示词就跑 `scripts/summary_eval.py`（真 Qwen，例子是编的：屏幕加备忘、只有备忘、没有备忘），见 [docs/screen-capture.md](docs/screen-capture.md)。
 - 秘书在真跑：Qwen Code 通过 5 个只读工具（`local_helper/mcp_server.py`，登记在 `qwen-mcp.json`，只给 Qwen Code，Claude Code 不带）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
 - 秘书网关：代码和测试做完了（本机查资料 → Qwen 挑资料、改写、列实体 → 换成代号、发出前最后一查 → 云端大模型回答 → 边收边换回真名，每一轮留底在总账；`POST /v1/gateway/ask`、`GET /v1/gateway/turns`、`local-helper ask`、`local-helper preview`）。2026-12-09 按复查补了规范化、折叠匹配、正则、密钥规则表（gitleaks）、网址、换回只在链接外；本机的 Qwen 已在真数据上跑到发出前一步；云端还没接（等 key），见 [docs/秘书网关.md](docs/秘书网关.md)。
-- 秘书 App 的入口：常驻在 127.0.0.1:8091（launchd `local-helper.secretary`）。加密层过了 RFC 9458 附录 A、分块 OHTTP 草案 08 附录 A 的例子和两份测试向量（Python 生成的、Swift 生成的）；参考客户端对着常驻的入口走过配对、hello、同步、发消息（没配云端 key，回 503）。推送只对着假的 APNs 走过（等 `.p8`），隧道还没接，见 [docs/秘书后台.md](docs/秘书后台.md)。
+- 秘书 App 的入口：常驻在 127.0.0.1:8091（launchd `local-helper.secretary`）。加密层过了 RFC 9458 附录 A、分块 OHTTP 草案 08 附录 A 的例子和两份测试向量（Python 生成的、Swift 生成的）；参考客户端对着常驻的入口走过配对、hello、同步。没配云端的 key，每一轮只在本机答。推送只对着假的 APNs 走过（等 `.p8`），隧道还没接，见 [docs/秘书后台.md](docs/秘书后台.md)。
 - 语音转文字：2026-12-09 装到正式环境，模型装好了（sherpa-onnx 2.0.3 + Qwen3-ASR-0.6B int8 + Silero VAD，全在这台 Mac 上跑）。编的音频一分钟 6–7 秒转完、内存峰值 2–3 GB、中文字错率 1.1%；正式库里还没有口述备忘（等 App 装到真机），见 [docs/语音转文字.md](docs/语音转文字.md)。
 - 向量模型：Ollama 0.40.21 + `qwen3-embedding:0.6b`（1024 维）。`embed-check` 小测验 4/4，每秒约 4,700 字，见 [docs/local-embedding.md](docs/local-embedding.md)。
 

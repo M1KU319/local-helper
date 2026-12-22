@@ -35,7 +35,11 @@ struct DecodingTests {
 
         // 只在本机答的一轮：阶段 local，done 里 outgoing 是 null，轮次写着谁答的
         #expect(try event(#"{"n":3,"type":"stage","stage":"local","t_ms":7}"#).kind == .stage(.local, tMs: 7))
-        #expect(Stage.local.steps == [.search, .pseudonymize, .local] && Stage.cloud.steps == [.search, .pseudonymize, .cloud])
+        #expect(Stage.local.steps(cloud: true) == [.search, .pseudonymize, .local] && Stage.cloud.steps(cloud: true) == [.search, .pseudonymize, .cloud])
+        // 没配云端：查完资料就在本机答，不写换代号
+        #expect(Stage.search.steps(cloud: false) == [.search, .local] && Stage.local.steps(cloud: false) == [.search, .local])
+        // 刚配上 key、还没重新 hello：照走到的那一步写
+        #expect(Stage.cloud.steps(cloud: false) == [.search, .pseudonymize, .cloud])
         let local = try event(#"""
             {"n":5,"type":"done","turn":{"conversation_id":"c1","turn":4,"question_message_id":"m4","answer_message_id":"c1/4","status":"done","error":null,"error_code":null,"cloud_called":false,"started_ms":1,"ended_ms":2,"model":"qwen","answered_by":"local"},"message":{"id":"c1/4","conversation_id":"c1","seq":1300,"role":"assistant","proactive":false,"text":"本机答的","created_ms":3,"device_id":null,"turn":4},"outgoing":null,"took_ms":{"total":900}}
             """#)

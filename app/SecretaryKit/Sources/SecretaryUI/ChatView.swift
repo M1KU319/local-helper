@@ -19,8 +19,10 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if messages.isEmpty, live == nil {
                         ContentUnavailableView("问秘书一件事", systemImage: "text.bubble",
-                                               description: Text("先在本机查你的记录、把名字换成代号，再交给云端回答。"))
+                                               description: Text(model.cloud ? "先在本机查你的记录、把名字换成代号，再交给云端回答。"
+                                                                 : "查你的记录、回答都在你的 Mac 上，什么都不发出去。"))
                             .padding(.top, 60)
+                            .frame(maxWidth: .infinity)
                     }
                     ForEach(messages) { m in
                         row(m)
@@ -39,6 +41,7 @@ struct ChatView: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 12)
+                .chatWidth()
             }
             // 打开时在最底下，排版长高时也贴着最底下（Markdown 排完版才知道高度）。
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -94,6 +97,11 @@ struct ChatView: View {
             }
         }
     }
+}
+
+private extension View {
+    /// 窗口拉得再宽，对话也只占中间一栏：一行太长不好读，按钮也离得太远。
+    func chatWidth() -> some View { frame(maxWidth: 860).frame(maxWidth: .infinity) }
 }
 
 /// 你说的一句：右边的气泡。没发出去、这一轮失败了，都写在它下面。
@@ -456,16 +464,18 @@ struct LiveTurnView: View {
     }
 }
 
-/// 查资料 → 换代号 → 云端回答（或只在本机答）：做完的打勾，正在做的转圈。
+/// 查资料 → 换代号 → 云端回答（或只在本机答；没配云端的是查资料 → 只在本机答）：做完的打勾，正在做的转圈。
 struct StageSteps: View {
+    @Environment(AppModel.self) private var model
     let stage: Stage?
 
     var body: some View {
         if let stage {
+            let steps = stage.steps(cloud: model.cloud)
             HStack(spacing: 6) {
-                ForEach(stage.steps, id: \.self) { s in
-                    step(s, current: stage)
-                    if s != stage.steps.last {
+                ForEach(steps, id: \.self) { s in
+                    step(s, current: stage, in: steps)
+                    if s != steps.last {
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                     }
                 }
@@ -482,8 +492,7 @@ struct StageSteps: View {
     }
 
     @ViewBuilder
-    private func step(_ s: Stage, current: Stage) -> some View {
-        let order = current.steps
+    private func step(_ s: Stage, current: Stage, in order: [Stage]) -> some View {
         let i = order.firstIndex(of: s)!, now = order.firstIndex(of: current)!
         HStack(spacing: 4) {
             if i < now {
@@ -542,6 +551,7 @@ struct Composer: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
+        .chatWidth()
         .background(.bar)
     }
 }

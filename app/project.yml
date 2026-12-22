@@ -15,7 +15,7 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.1"
     CURRENT_PROJECT_VERSION: "1"
-    # 签名的 Team 先不填；模拟器不需要签名，Mac 版用本地临时签名，不碰钥匙串。
+    # 签名的 Team 先不填；模拟器不需要签名，Mac 版用本地临时签名，不开沙盒（开了的话，临时签名每编一版都变，系统会弹框问）。
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     GENERATE_INFOPLIST_FILE: YES
@@ -92,7 +92,6 @@ targets:
         PRODUCT_NAME: Secretary
         PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID)
         CODE_SIGN_IDENTITY: "-"
-        CODE_SIGN_ENTITLEMENTS: Config/macOS.entitlements
         INFOPLIST_FILE: Config/macOS.plist
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
     scheme: {}

@@ -45,7 +45,7 @@ class Settings:
     models_dir: str = str(ROOT / "data" / "models")
 
     # 云端大模型（秘书网关用，见 docs/秘书网关.md）：OpenAI 格式的聊天接口，换一家只改这三项。
-    # 默认 Gemini（型号 2026-12-09 在 Google 官方型号页核对：最强的是 gemini-4-carbon）。没配 key 时问秘书直接报错。
+    # 默认 Gemini（型号 2026-12-09 在 Google 官方型号页核对：最强的是 gemini-4-carbon）。没配 key 时每一轮只在本机答。
     cloud_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     cloud_model: str = "gemini-4-carbon"
     cloud_key: str | None = None

@@ -108,7 +108,7 @@ public struct Launched {
     let fake: FakeSecretaryClient?
 }
 
-/// 默认连真的后台（`LiveSecretaryClient`，配对信息和钥匙在钥匙串里）。
+/// 默认连真的后台（`LiveSecretaryClient`；配对信息和钥匙 iPhone 存在钥匙串里，Mac 版存在文件里）。
 ///
 /// 启动参数：
 /// - `-LHDemo YES`：用假后台和演示数据（`FakeSecretaryClient`），当已配好对；缓存另放一处，不和真的混。
@@ -123,7 +123,8 @@ public struct Launched {
 /// - `-LHFresh YES`：先删掉本机缓存（演示用的那一份）。
 /// - `-LHScrollBottom YES`：设置、采集、提醒这几页一打开就停在最底下（截图看最后一行有没有被标签栏挡住）；
 ///   “它替你定的”停在“只看它自己定的”那一行，办的一件事停在“停下来问过你的”、清单展开，一轮的留底停在答的过程的最后三段。
-/// - `-LHOffline YES`：假后台连不上。
+/// - `-LHOffline YES`：假后台连不上。`-LHNoCloud YES`：假后台没配云端，每一轮只在 Mac 上答（多一个编好的对话；
+///   页名 `local`、`local-detail`、`new`：那个对话、它那一轮的留底、一个新对话）。
 /// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
 /// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。
 /// - `-LHAsk '问题'`：同步完开一个新对话问这一句；带 `-LHAskIn 对话编号` 就问在那个对话里。
@@ -143,10 +144,14 @@ public enum Launch {
         let router = Router()
 
         guard screen != nil || defaults.bool(forKey: "LHDemo") else {
+            let store = try! FileStore.standard()
+            #if os(macOS)
+            let credentials = FileCredentialStore(url: store.directory.appending(path: "credentials.json"))
+            #else
             let credentials = KeychainCredentialStore.forThisApp()
+            #endif
             let pairing = try! credentials.load()?.credentials.pairing
             let client = try! LiveSecretaryClient(store: credentials)
-            let store = try! FileStore.standard()
             let model = try! AppModel(client: client, device: device, store: store, pairing: pairing)
             let notifications = NotificationRouter(router: router, model: model)
             notifications.install()
@@ -172,7 +177,7 @@ public enum Launch {
                             collectFailure: collectFailure, screen: nil, fake: nil)
         }
 
-        let store = try! FileStore(directory: URL.applicationSupportDirectory.appending(path: "Secretary-demo"))
+        let store = try! FileStore.standard(demo: true)
         if screen != nil || defaults.bool(forKey: "LHFresh") {
             try! store.reset()
             try! Collector.erase(root: store.directory)
@@ -182,8 +187,9 @@ public enum Launch {
                       url: "https://s.example.org/lh", local: "http://127.0.0.1:8091/lh", pairedMs: Clock.nowMs)
         var options = FakeSecretaryClient.Options()
         options.offline = defaults.bool(forKey: "LHOffline")
+        options.cloud = !defaults.bool(forKey: "LHNoCloud")
         switch screen {
-        case "stage": options.holdAfter = 2        // 停在“换代号”
+        case "stage": options.holdAfter = options.cloud ? 2 : 1      // 停在“换代号”（没配云端的停在“查资料”）
         case "streaming": options.holdAfter = 30   // 停在回答到一半
         default: break
         }
@@ -359,6 +365,14 @@ public enum Launch {
             router.openConversation(FakeDemo.review)
             await synced(model)
             router.detail = TurnKey(conversationID: FakeDemo.review, turn: 1)
+        case "new":
+            router.newConversation()
+        case "local":
+            router.openConversation(FakeDemo.parking)
+        case "local-detail":
+            router.openConversation(FakeDemo.parking)
+            await synced(model)
+            router.detail = TurnKey(conversationID: FakeDemo.parking, turn: 1)
         case "explain":
             router.openConversation(FakeDemo.trip)
             await synced(model)

@@ -360,4 +360,22 @@ struct AppModelTests {
         #expect(!m.isPaired && m.conversations.isEmpty)
         await #expect(throws: SecretaryError.rejected) { try await m.syncOnce(wait: 0) }
     }
+
+    /// Mac 上没配云端：hello 里说了，每一轮只在 Mac 上答，没有发给云端的原文；答的过程里写明是没配云端。
+    @Test func noCloud() async throws {
+        let f = demoFake(.init(pace: .zero, deltaPace: .zero, cloud: false))
+        let m = try AppModel(client: f, device: me, store: nil,
+                             pairing: Pairing(deviceID: "dev_test0000000000", url: "u", local: "l", pairedMs: 1))
+        m.setActive(true)
+        await eventually { m.cache.syncedMs != nil }
+        #expect(!m.cloud)
+        m.send("周五几点？", in: FakeDemo.review)
+        await eventually { m.live[FakeDemo.review] == nil && m.cache.turn(TurnKey(conversationID: FakeDemo.review, turn: 3))?.status == .done }
+        let t = try #require(m.cache.turn(TurnKey(conversationID: FakeDemo.review, turn: 3)))
+        #expect(t.answeredBy == "local" && t.cloudCalled == false)
+        let d = try await f.detail(in: FakeDemo.review, turn: 3)
+        #expect(d.record.outgoing == nil && d.record.caught == nil && !d.explain.contains { $0.title == "换代号" })
+        #expect(d.explain.last?.title == "发不发云端")
+        m.setActive(false)
+    }
 }

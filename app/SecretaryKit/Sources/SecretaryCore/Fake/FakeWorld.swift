@@ -12,6 +12,8 @@ public enum FakeDemo {
     public static let daily = "5d7f9b1c-3e5a-4c7e-9f1b-3d5f7a9c1e3b"
     /// “秘书”对话：不属于哪个对话的主动消息（后台出了问题、看检查清单发现的事）发在这里。
     public static let inbox = "00000000-0000-4000-8000-000000000000"
+    /// 停车罚单：没配云端时的一轮，只在 Mac 上答的（`Options.cloud` 是 false 才有）。
+    public static let parking = "7c3e5a1d-9b2f-4e6c-8a0d-1f3b5d7e9c2a"
     /// 办的一件事：填签证表。
     public static let errand = "2026-12-20-153012"
 }
@@ -396,8 +398,9 @@ struct FakeWorld: Sendable {
     mutating func answer(_ key: TurnKey, question: Message, script: FakeScript, now: Int) -> (Turn, Message) {
         let answerID = key.id
         let t = Turn(conversationID: key.conversationID, turn: key.turn, questionMessageID: question.id,
-                     answerMessageID: answerID, status: .done, error: nil, cloudCalled: true,
-                     startedMs: question.createdMs, endedMs: now, model: FakeScript.model)
+                     answerMessageID: answerID, status: .done, error: nil, cloudCalled: !script.local,
+                     startedMs: question.createdMs, endedMs: now, model: script.local ? FakeScript.localModel : FakeScript.model,
+                     answeredBy: script.local ? "local" : "cloud")
         let a = Message(id: answerID, conversationID: key.conversationID, seq: nil, role: .assistant, proactive: false,
                         text: script.answer, createdMs: now, deviceID: nil, turn: key.turn)
         return finish(t, answer: a, record: script.record(status: "done"))
@@ -427,7 +430,7 @@ struct FakeWorld: Sendable {
     static let macID = "dev_7e91c04ab2d35f68"
 
     /// 三个对话（一轮答完的、带主动消息的、失败的）和几条提醒。时间都相对 `now`。
-    static func demo(now: Int, me: (id: String, info: DeviceInfo)?) -> FakeWorld {
+    static func demo(now: Int, me: (id: String, info: DeviceInfo)?, cloud: Bool = true) -> FakeWorld {
         var w = FakeWorld()
         w.devices[macID] = DeviceInfo(name: "书房的 Mac mini", platform: .macos, appVersion: "0.1 (1)", osVersion: "macOS 27.2")
         if let me { w.devices[me.id] = me.info }
@@ -526,6 +529,11 @@ struct FakeWorld: Sendable {
         w.seedTurn(d, 3, at: now - 6 * min, device: phone, script: .pressure)
         for (id, h) in [("rem-bp-am", 8), ("rem-bp-pm", 20)] {
             w.putDaily(FakeWorld.daily("量血压", id: id, hour: h, conversationID: d, turn: 3, createdMs: now - 6 * min + 1_000))
+        }
+
+        if !cloud {
+            w.put(Conversation(id: FakeDemo.parking, title: "停车罚单多少钱，我交了没有？", createdMs: now - 3 * min))
+            w.seedTurn(FakeDemo.parking, 1, at: now - 3 * min, device: phone, script: .parking)
         }
 
         // “秘书”对话：后台有东西坏了。
@@ -664,7 +672,7 @@ struct FakeWorld: Sendable {
         let q = put(Message(id: "msg-\(conversationID.prefix(4))-\(turn)", conversationID: conversationID, seq: nil,
                             role: .user, proactive: false, text: script.question, createdMs: ms, deviceID: device, turn: turn))
         let key = TurnKey(conversationID: conversationID, turn: turn)
-        markSent(key, question: q, script: script)
+        if !script.local { markSent(key, question: q, script: script) }
         _ = answer(key, question: q, script: script, now: ms + 21_000)
     }
 }

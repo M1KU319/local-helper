@@ -11,6 +11,11 @@ struct PairingView: View {
     @State private var scanning = false
     @State private var working = false
     @State private var failure: String?
+    #if os(iOS)
+    private static let command = "local-helper secretary pair"
+    #else
+    private static let command = "~/Desktop/local-helper/.venv/bin/local-helper secretary pair --copy"
+    #endif
 
     var body: some View {
         ScrollView {
@@ -23,14 +28,22 @@ struct PairingView: View {
                 #if os(iOS)
                 Text("在 Mac 的终端里运行下面这条命令，再用这台 iPhone 扫它显示的二维码。")
                 #else
-                Text("在终端里运行下面这条命令，把它在二维码下面打出来的那一行文字粘贴到这里。")
+                Text("在终端里运行下面这条命令，配对的那一行就在剪贴板里了，粘贴到这里。")
                 #endif
-                Text(verbatim: "local-helper secretary pair")
-                    .font(.callout.monospaced())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 8))
-                    .textSelection(.enabled)
+                VStack(spacing: 8) {
+                    Text(verbatim: Self.command)
+                        .font(.callout.monospaced())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 8))
+                        .textSelection(.enabled)
+                    #if os(macOS)
+                    Button("复制命令") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(Self.command, forType: .string)
+                    }
+                    #endif
+                }
                 #if os(iOS)
                 Button { scanning = true } label: {
                     Label("扫描二维码", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
@@ -61,7 +74,7 @@ struct PairingView: View {
             }
             .multilineTextAlignment(.center)
             .padding(24)
-            .frame(maxWidth: 480)
+            .frame(maxWidth: 600)
             .frame(maxWidth: .infinity)
         }
         #if os(iOS)
