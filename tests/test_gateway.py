@@ -74,6 +74,8 @@ class FakeLocal:
             self.others.append(text)
             step = self.sensitive if "几类私事" in text else self.local
             ans = step(text) if callable(step) else step
+            if '"open"' in text:                     # 头一次问：没给要打开看哪几条的，就是不用
+                ans = {"open": [], **ans}
             return reply(body, ans)
         if "多半会印着的词写出来" in text:
             self.asked_also.append(text)
@@ -326,7 +328,7 @@ def test_errands_as_material_come_whole(env):
     with env.pool.connection() as conn:
         lines = gateway.gather(conn, None, "签证表都填了什么", plan, datetime.now(timezone.utc))[0].split("\n")
     assert [f"值{n}-20" in line for n, line in enumerate(lines, 1)] == [True, False, True, True]
-    assert all("办过的事｜办事 visa.example.com 申请：" in x and "errand.doc" not in x for x in lines) and lines[1].endswith("…") and len(lines[1]) < 300 < 850 < len(lines[0])
+    assert all("办过的事｜办事 visa.example.com 申请：" in x and "errand.doc" not in x for x in lines) and lines[1].endswith("…") and len(lines[1]) < 400 < 850 < len(lines[0])
 
 
 def test_materials_fit_by_priority(env, monkeypatch):
@@ -376,6 +378,106 @@ def test_a_chat_line_carries_its_own_time_and_quotes_are_checked(env, tmp_path):
     line = "12-05 周六 18:12 消息｜WeChat｜老宋：老宋：那个旧沙发我要了，下周过来搬 / 18:30 江远：行，你一个人抬得动吗 / 20:33 老宋：我弟弟跟我一起 / 老宋：车也借好了"
     assert line in local.others[-1]
     assert done["answer"] == "老宋 20:33 说「我弟弟跟我一起」，你说「行，你一个人抬得动吗」，他约的是 14:00，后来说「车也借好了」（12 月 5 日 20:33）。"
+
+
+def test_a_long_message_gives_the_part_that_matches(env, tmp_path):
+    """和 AI 助手的长对话：搜到的一条给最对得上的那一段（不是开头），不带前后几条；短的才带前后，合起来有个总字数。按意思搜到的长页面也给对得上的那一段。"""
+    pad = "先把日志打出来再看下一步。" * 60
+    env.w.upload([said("2026-11-18T21:40:00", "江远", "继续" + "。" * 3, "etl 重构", "Claude"), said("2026-11-18T21:41:00", "Claude", pad + "最后定的是每批写 5,000 行。" + pad, "etl 重构", "Claude"),
+                  said("2026-11-18T21:42:00", "Claude", "接着说清洗那一步：" + pad, "etl 重构", "Claude"),
+                  said("2026-11-20T09:00:00", "江远", "每批的行数记到文档里了", "etl 重构", "Claude"), said("2026-11-20T09:01:00", "Claude", "好。" + pad, "etl 重构", "Claude"),
+                  *(said(f"2026-11-20T09:0{m}:00", "江远", "收到" * 140, "etl 重构", "Claude") for m in range(2, 8)),
+                  frame("2026-11-21T10:00:00", "Safari", "文档", pad + "每批默认 800 行。" + pad)])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["每批"], "from": None, "to": None}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    list(gw.ask("c", 1, "etl 每批写多少行？"))
+    lines = [x for x in local.others[-1].splitlines() if re.match(r"\[\d+\] ", x)]
+    long, = [p for x in lines for p in x.split(" / ") if "5,000 行" in p]
+    assert "21:41" in long and "Claude：…" in long and long.endswith("…") and len(long) < gateway.WIDE_PART + 100
+    short, = [x for x in lines if "记到文档里了" in x]
+    assert "11-20 周五 09:00 消息" in short and "09:01 Claude：好。" in short and len(short) < gateway.TALK_CHARS + 300 and short.count(" / ") < 6
+    assert any("屏幕上的字：…" in x and "每批默认 800 行" in x for x in lines)
+
+
+def test_the_same_page_is_given_once(env, tmp_path):
+    """停在同一页上，隔一会儿又记了一段：字只放一次，别的时间记一句。同样的字在聊天里已经有了的，屏幕那条不再放字。"""
+    page = "热泵补贴 7,500 镑，到 2028 年为止。" + "申请要先找有资质的安装商，等审批下来再动工，补贴直接从报价里减掉。" * 4
+    env.w.upload([*(frame(f"2026-12-01T10:{m:02}:00", "Safari", "热泵值不值", page) for m in (0, 15, 30)), frame("2026-12-02T09:00:00", "Safari", "别的网站", "热泵补贴改成 5,000 镑的提议没通过"),
+                  said("2026-12-03T09:00:00", "Claude", "看完了：热泵补贴的事按上面说的办，先找安装商报价，再交申请，批下来大约要三个星期，别急着付定金。", "热泵", "Claude"),
+                  frame("2026-12-03T09:01:00", "Claude", "热泵", "看完了：热泵补贴的事按上面说的办，先找安装商报价，再交申请，批下来大约要三个星期，别急着付定金。")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["热泵补贴"], "from": None, "to": None}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    list(gw.ask("c", 1, "热泵补贴多少？"))
+    text = local.others[-1]
+    assert text.count("热泵补贴 7,500 镑") == 1 and "（同一页另外 2 次：12-01 周二 10:" in text and "5,000 镑的提议" in text
+    assert text.count("看完了：热泵补贴的事") == 1
+    (v,) = versions(env, "c/1")
+    assert sum(x["kind"] == "screen.segment" for x in v["found"]) == 5              # 没放字的也算用到了：删除靠它找这一轮
+
+
+def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):
+    """资料里只有半截的：它写要打开看哪几条，程序拿来全文再问一次，这一次不许再开。消息带前后几条，屏幕片段是整段的字，总结是那一小时里最对得上的。"""
+    pad = "先把日志打出来再看下一步，别着急改，改一处量一次。" * 30
+    env.w.upload([said("2026-12-01T10:00:00", "江远", "etl 的批次怎么定", "etl", "Claude"),
+                  said("2026-12-01T10:01:00", "Claude", f"etl 的批次分两步定。{pad}最后定成一批五千行。{pad}", "etl", "Claude"),
+                  frame("2026-12-02T09:00:00", "Safari", "热泵值不值", f"热泵值不值 {pad}补贴七千五百镑。{pad}"),
+                  frame("2026-12-02T14:05:00", "Safari", "别的", "十一月的电费单一共八十二镑")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["etl", "热泵"], "from": None, "to": None}
+    asked = []
+
+    def answer(text: str) -> dict:
+        asked.append(text)
+        lines = re.findall(r"^\[(\d+)\] (.*)$", text, re.M)
+        if gateway.OPENED in text:
+            return {"answer": "一批五千行，补贴七千五百镑。"}
+        return {"open": [int(n) for n, x in lines if "Claude｜etl" in x or "热泵值不值" in x] + [99], "answer": ""}
+
+    local.local = answer
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    done = list(gw.ask("c", 1, "那两件事最后怎么说的？"))[-1]
+    assert done["answer"] == "一批五千行，补贴七千五百镑。" and len(asked) == 2
+    assert "五千行" not in asked[0] and "七千五百" not in asked[0]
+    before, opened = asked[1].split(gateway.OPENED)
+    assert before == asked[0].split("\n>>>\n前面的问题")[0] + "\n"                     # 前面一字不差：模型不用重看
+    assert "10:01 Claude：etl 的批次分两步定。" in opened and "江远：etl 的批次怎么定" in opened and "五千行" in opened and "七千五百镑" in opened
+    (v,) = versions(env, "c/1")
+    assert len(v["opened"]) == 2 and {"local", "open", "opened"} <= v["took_ms"].keys() and "七千五百镑" in v["local_materials"]
+    seqs = [(x["kind"], x["seq"]) for x in v["found"]]
+    assert len(seqs) == len(set(seqs)) == v["found_total"]                              # 打开看的也是那几条：不重复记
+
+    asked.clear()
+    local.local = lambda text: asked.append(text) or {"open": [], "answer": "够了"}
+    assert list(gw.ask("c", 2, "etl 怎么定的？"))[-1]["answer"] == "够了" and len(asked) == 1        # 够用的一步不多
+
+
+def test_a_summary_is_opened_as_what_happened_then(env, tmp_path):
+    env.w.upload([frame("2026-12-02T14:05:00", "Safari", "账单", "十一月的电费单一共八十二镑"), frame("2026-12-02T15:05:00", "Safari", "别的账单", "水费单一共三十镑")])
+    env.project()
+    fakes(env, tmp_path)
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    rec = {"plan": {"keywords": ["账单"], "also": [], "from": None, "to": None}, "found_total": 1,
+           "found": [{"kind": "screen.hour", "seq": None, "t": "2026-12-02T14:00:00+00:00", "n": 1}]}
+    text = gw.open("电费多少？", utc("2026-12-09T14:20:00"), rec, [1], "c")
+    assert text.startswith("[2] 12-02 周三 14:05") and "八十二镑" in text and "三十镑" not in text
+    assert rec["opened"] == [1] and [x["kind"] for x in rec["found"]] == ["screen.hour", "screen.segment"] and rec["found_total"] == 2
+
+
+def test_the_time_he_said_may_be_wrong(env, tmp_path):
+    """他说是昨天，其实是上周：那天里没有的，照没说时间那样找，放在「不在他问的那段时间里」那一节。"""
+    env.w.upload([frame("2026-12-08T10:00:00", "Safari", "新闻", "天气转冷，路上小心"), frame("2026-12-08T11:00:00", "Safari", "锅炉", "锅炉的牌子有哪些"),
+                  *(frame(f"2026-12-0{d}T16:00:00", "Safari", f"锅炉报价 {d}", f"锅炉报价 第 {d} 家要 {d}100 镑") for d in range(1, 8))])
+    env.project()
+    fakes(env, tmp_path)
+    plan = {"keywords": ["报价", "锅炉"], "from": utc("2026-12-08T00:00:00"), "to": utc("2026-12-09T00:00:00")}
+    with env.pool.connection() as conn:
+        inside, outside = gateway.gather(conn, None, "昨天看的锅炉报价是多少", plan, utc("2026-12-09T12:00:00"))[0].split(f"\n{gateway.OUTSIDE}\n")
+    assert "锅炉的牌子" in inside and all(f"第 {d} 家要 {d}100 镑" in outside for d in range(1, 8))
 
 
 @pytest.mark.parametrize("answer, right", [
@@ -914,7 +1016,7 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
     local.prepare = compress
     cloud.answers.append(["<人物1>约你明天上午十点打电话。"])
     done = ask(env, headers, "我跟杭一舟约了什么？")[-1]
-    assert "他的口述备忘｜杭一舟、老杭：杭一舟、老杭 明天上午十点给杭一周打电话 老航说" in local.prompts[1]
+    assert "他的口述备忘｜杭一舟、老杭：明天上午十点给杭一周打电话 老航说" in local.prompts[1]
     sent = cloud.bodies[0]["messages"][-1]["content"]
     assert sent == ("我跟<人物1>约了什么?\n\n查到的资料:\n"
                     "- 12 月 1 日 9 点口述:明天上午十点给<人物1>打电话,<人物1>说周五把合同带来。")
@@ -922,7 +1024,7 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
     assert done["answer"] == "杭一舟约你明天上午十点打电话。" and done["caught"] == []
     t = env.r.get("/v1/gateway/turns", conversation=done["conversation"])["turns"][0]
     assert t["codes"] == [{"code": "<人物1>", "category": "人物", "value": "杭一舟", "turn": 1}]
-    assert t["found"] == [{"kind": "voice.transcript", "seq": seq, "t": t["found"][0]["t"]}]
+    assert t["found"] == [{"kind": "voice.transcript", "seq": seq, "t": t["found"][0]["t"], "n": 1}]
     env.project()
     assert env.scalar("SELECT json_agg(json_build_array(code, value)) FROM gateway_codes") == [["<人物1>", "杭一舟"]]
 

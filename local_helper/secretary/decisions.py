@@ -574,6 +574,8 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
             for f in found:
                 groups[label(f["kind"])].append(f"{datetime.fromisoformat(f['t']).astimezone():%m-%d %H:%M}")
             lines += [f"{k} {len(v)} 条：{'、'.join(v)}" for k, v in groups.items()]
+            if r.get("opened"):
+                lines.append(f"资料里只有半截，又打开 {len(r['opened'])} 条看了全文再答")
         out.append({"title": "查资料", "lines": lines})
     if "rewritten" in r:
         picked = r.get("picked") or []

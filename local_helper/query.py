@@ -80,22 +80,40 @@ def _edge(body: str, at: int, step: int) -> int:
     return next((i for rx in (_BREAK, _SPACE) for i in near if not 0 < i < len(body) or rx.match(body, i - 1) or rx.match(body, i)), at)
 
 
-def _snippet(body: str, terms: list[str], width: int = 90) -> str:
-    """body 里第一个关键词前后的一段，大约 width * 2 个字。"""
-    low = cjk.normalize(body)
-    hit = -1
-    for t in terms:
-        i = low.find(cjk.normalize(t))
-        if i >= 0 and (hit < 0 or i < hit):
-            hit = i
-    start = max(0, (hit if hit >= 0 else 0) - width // 2)
-    start, end = _edge(body, start, -1), _edge(body, start + width * 2, 1)
+def best_part(body: str, terms: dict[str, float], chars: int) -> tuple[float, str]:
+    """body 里最对得上的一段，大约 chars 个字：（有多对得上，那一段）。terms：词 → 多要紧；一段里出现的不同的词加起来越要紧越好，一样的取靠前的；
+    一个词都没有的（0）从头取。"""
+    low, marks = cjk.normalize(body), []
+    for t, w in terms.items():
+        t = cjk.normalize(t)
+        rx = ("(?<![a-z0-9])" if re.match("[a-z0-9]", t) else "") + re.escape(t) + ("(?![a-z0-9])" if re.fullmatch("[a-z0-9]{1,3}", t) else "")
+        marks += [(m.start(), m.end(), t, w) for m in re.finditer(rx, low)] if t else []
+    marks.sort()
+    best, at, first = 0.0, 0, 0
+    for i, _, _, _ in marks:
+        while marks[first][0] < i - chars // 4:
+            first += 1
+        inside = {}
+        for a, b, t, w in marks[first:]:
+            if a >= i - chars // 4 + chars:
+                break
+            if b <= i - chars // 4 + chars:
+                inside[t] = w
+        if (score := sum(inside.values())) > best + 1e-9:
+            best, at = score, i
+    start = max(0, at - chars // 4)
+    start, end = _edge(body, start, -1), _edge(body, start + chars, 1)
     s = " ".join(body[start:end].split())
-    return ("…" if start > 0 else "") + s + ("…" if end < len(body) else "")
+    return best, ("…" if start > 0 else "") + s + ("…" if end < len(body) else "")
+
+
+def _snippet(body: str, terms: list[str], width: int = 90) -> str:
+    """body 里不同的关键词最多的一段，大约 width * 2 个字。"""
+    return best_part(body, dict.fromkeys(terms, 1.0), width * 2)[1]
 
 
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
-           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int = 90,
+           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
            only: Callable[[dict], str | None] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
@@ -105,7 +123,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     每小时、每天的总结各成一条（kind = screen.hour、screen.day）：t_event 到 t_end 是那一小时、那一天，
     另给 summary（和 /v1/summaries 的一项一样）。
     口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
-    snippet 是关键词前后的一段，大约 width * 2 个字。
+    snippet 是关键词前后的一段，大约 width * 2 个字；width 是 None：搜到的那一截全文（最多 4000 字），按意思搜到的另给最像的那一块 chunk（约 800 字）。
     only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
     """
     synonyms = load_synonyms(conn) if expand else {}
@@ -158,10 +176,14 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             seen.add(key)
             rank += 1
             add(key, r, rank, "vector", r["text"])
+            if width is None:
+                hits[key]["chunk"] = r["text"]
 
     results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
     for h in results:
-        h.update(score=round(h["score"], 6), snippet=_snippet(h["snippet"], [h["about"]] if "about" in h else terms, width))
+        h["score"] = round(h["score"], 6)
+        if width:
+            h["snippet"] = _snippet(h["snippet"], [h["about"]] if "about" in h else terms, width)
     segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(
