@@ -664,7 +664,7 @@ def main() -> None:
     args = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
-    print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
+    print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.USE_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
     if args.hold:
         if args.only in (None, "地方"):
             run_places(v, "地方（留着的）", PLACES_HOLD, args.rounds)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from conftest import frame, ms, note
-from test_secretary import JUDGE, LEVEL, LOOK, NAME_SAID, SCAN, Lh, uid
+from test_secretary import JUDGE, LEVEL, LOOK, NAME_SAID, SCAN, USE, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_memory import fact, say as tell
 from test_secretary_proactive import proactive
@@ -101,10 +101,10 @@ def test_public_needs_two_looks():
         return got["verdict"], len(v.prompts)
     public = {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"}
     assert run(public, ok, none) == ("公开", 3)
-    assert run(public, {**ok, "open": False}) == ("拿不准", 2)                   # 说不出是什么
     assert run(public, {**ok, "tied": True}) == ("拿不准", 2)                    # 原文里和他有关系
     for kind in ("人物", "项目", "地址", "账号", "设备", "其他", "没见过的类别"):      # 这几类没有公开的：不用再问
         assert run({**public, "kind": kind}) == ("拿不准", 1), kind
+    assert run(public, {**ok, "open": False}) == ("拿不准", 2)                   # 说不出是什么
     assert run({**public, "verdict": "隐私"}) == ("隐私", 1) and run({**public, "verdict": "拿不准"}) == ("拿不准", 1)
     v = FakeVision(public, ok, none)
     got = names.judge(v, "Raycast", 2, ["2026-12-08", "2026-12-09"], said)
@@ -119,6 +119,22 @@ def test_public_needs_two_looks():
         names.judge(FakeVision(public, ok, {"what": "x", "level": "镇"}), "Raycast", 2, [], said)
     with pytest.raises(BadAnswer):
         names.judge(FakeVision(public, {"what": "x", "open": "是", "tied": False}), "Raycast", 2, [], said)
+
+
+def test_everyday_words_are_asked_how_they_are_used():
+    """第一遍说是普通词的：不问认不认识它，只问在这几句里是不是拿来当名字。"""
+    word = {"what": "一种会", "kind": "普通词", "verdict": "公开"}
+
+    def run(use: str, *more) -> tuple[str, int]:
+        v = FakeVision(word, {"what": "x", "use": use}, *more)
+        got = names.judge(v, "需求评审", 2, ["2026-12-08"], ["〔屏幕片段，12 月 8 日〕下午有个需求评审"])
+        assert got["look"] == {"what": "x", "use": use} and names.USE_VERSION in got["prompt"] and names.LOOK_VERSION not in got["prompt"]
+        return got["verdict"], len(v.prompts)
+    assert run("平常的词", {"what": "x", "level": "不是地方"}) == ("公开", 3)
+    assert run("平常的词", {"what": "x", "level": "市以下"}) == ("隐私", 3)
+    assert run("拿来当名字") == run("看不出") == ("拿不准", 2)
+    with pytest.raises(BadAnswer):
+        names.judge(FakeVision(word, {"what": "x", "open": True, "tied": False}), "需求评审", 2, [], [])
 
 
 @pytest.mark.parametrize("name, kind", [
@@ -144,6 +160,7 @@ def test_below_city_from_the_table(name, kind):
 ])
 def test_places_are_judged_by_level_not_fame(name, kind, level, verdict):
     first, look, lv = {"what": "一个地方", "kind": kind, "verdict": "公开"}, {"what": "很有名", "open": True, "tied": False}, {"what": "x", "level": level}
+    look = {"what": "很有名", "use": "平常的词"} if kind == "普通词" else look
     v = FakeVision(first, *((lv, look) if kind == "地点" else (look, lv)))            # 看着是地名的先问是哪一级，市以下的就不用再问
     assert names.judge(v, name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻"])["verdict"] == verdict
     assert v.got == ([look] if kind == "地点" and verdict == "隐私" else [])
@@ -236,7 +253,7 @@ def test_judges_new_names_into_the_dictionary(lh, env):
         "Raycast": {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"},
         "需求评审": {"what": "一种会", "kind": "普通词", "verdict": "公开"},
         "白鹭": {"what": "看不出是人还是项目", "kind": "项目", "verdict": "拿不准"}})
-    lh.local.answers[LOOK] = {"what": "大家都用的", "open": True, "tied": False}
+    lh.local.answers[LOOK], lh.local.answers[USE] = {"what": "大家都用的", "open": True, "tied": False}, {"what": "一种会", "use": "平常的词"}
     assert lh.judge() == {"judged": 4, "private": 1, "public": 2, "unsure": 1, "said": 0, "left": 0, "busy": False}
     d = words(lh)
     assert d.entries == [("人物", ["张三"]), ("机构", ["蓝湖诊所"])] and d.keep == ["Raycast"]
