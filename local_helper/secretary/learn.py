@@ -98,6 +98,8 @@ def did(c: dict) -> str:
     a, line = c["action"], c["target"]["line"]
     if a == corrections.CANCEL:
         return f"取消了“{line}”的跟进" if c["point"] == "followup" else f"取消了提醒“{line}”"
+    if a == corrections.RETIME and c.get("scope"):
+        return f"把“{line}”从“{c['before']}”改成“{c['after']}”"
     if a == corrections.RETIME:
         (bd, bt), (ad, at) = (x.split("）") for x in (c["before"], c["after"]))
         return f"把“{line}”从 {bt} 改到 {at}" if bd == ad else f"把“{line}”从 {c['before']} 改到 {c['after']}"
