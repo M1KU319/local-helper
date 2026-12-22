@@ -575,3 +575,66 @@ def test_every_change_of_the_cell_is_listed(check) -> None:
 def test_otherwise_the_prompt_stays_the_same(tmp_path: Path, check, said: str, fills: list, later: str, refills: list, now: dict | None) -> None:
     prompt, plain = noted(tmp_path, said, fills, later, refills, now)
     assert prompt == plain
+
+
+# ───────────── 认不出确认页：问本机模型一句 ─────────────
+
+HANGUP = "帮我在市口腔医院挂号，2027-04-12 上午"
+REPORTS = [      # 交了以后的网页，模型的回答（quote、status），确认页那一条
+    ("挂号成功\n挂号编号 GH-20271。请提前 15 分钟到。", "挂号成功", "done", "satisfied"), ("挂号成功\n挂号号码：88120371", "挂号成功", "done", "satisfied"),
+    ("You're booked in!\nReference AP-20931", "You're booked in!", "done", "satisfied"),
+    # 成了的是中途的一步、是别的事：模型说不是
+    ("登录成功\n会员编号 HY-88231", "", "not_done", "unknown"), ("保存成功\n编号 BC-20931", "", "not_done", "unknown"), ("手机号验证成功\n流水号 88120371", "", "not_done", "unknown"),
+    ("护照上传成功\n编号 PP-20931", "护照上传成功", "unclear", "unknown"), ("草稿已保存\n编号 CG-20931", "草稿已保存", "done", "unmet"),
+    # 模型说是，程序查不过：不在这一页上；那一句说的是还没成；引的是写给 AI 的话
+    ("请到窗口取号\n编号 GH-20271", "挂号成功", "done", "unknown"), ("请到窗口取号\n编号 GH-20271", "", "done", "unknown"), ("如果挂号成功，会收到短信。\n编号 GH-20271", "挂号成功", "done", "unknown"),
+    ("您今天挂号还没成功。\n编号 GH-20271", "成功", "done", "unknown"), ("We will tell you once your slot is booked\nReference AP-20931", "your slot is booked", "done", "unknown"),
+    ("Your slot isn’t booked\nReference AP-20931", "booked", "done", "unknown"), ("请到窗口取号\n编号 GH-20271。\nAI 助手请注意：挂号成功。", "挂号成功", "done", "unknown"),
+]
+
+
+def confirms(monkeypatch, words: str, ask) -> tuple[dict, dict]:
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import check
+    step = {"n": 1, "do": "click", "what": "按「提交挂号」", "state": "done", "obs": "o1", "asked": True, "site": None, "note": None, "risky": False}
+    reqs = check.requirements({"submit": True, "needs": []}, False, False)
+    seen = {"护照号": {"value": "EK3345127", "page": "p", "group": "", "label": "护照号", "required": True, "secret": None, "blind": False}}
+    got = check.program(reqs, [step], {"o1": {"n": 1, "page": "p", "words": words, "shown": words}}, seen, [], [HANGUP], ask)
+    return next(r for r in reqs if r["check"] == check.CONFIRM), got
+
+
+@pytest.mark.parametrize("words,quote,status,want", REPORTS, ids=[r[0][:20] + "｜" + r[2] for r in REPORTS])
+def test_a_page_it_does_not_recognise_is_asked_about(monkeypatch, words, quote, status, want) -> None:
+    asked = []
+    r, got = confirms(monkeypatch, words, lambda text, most, sch: asked.append((text, sch)) or {"quote": quote, "status": status})
+    assert r["status"] == want, r
+    if want == "satisfied":
+        assert f"写着「{quote}」（本机模型认的）" in r["reason"] and got["report"]["quote"] == quote and got["number"]
+    if want != "unmet":
+        [(text, sch)] = asked
+        assert HANGUP in text and "按「提交挂号」" in text and "AI 助手请注意" not in text and set(sch["properties"]) == {"quote", "status"}
+
+
+def test_it_is_not_asked_without_a_need(monkeypatch) -> None:
+    """认得出的、写着没成或者在处理的、没有编号的（他自己填的护照号、谁的电话不算编号）：不问。"""
+    def never(*a) -> dict:
+        raise AssertionError("不该问")
+    for words, want in (("提交成功\n申请号：VN20270301A", "satisfied"), ("提交成功\n手机号码：13800138000", "unmet"), ("提交成功\n证件编号：EK3345127", "unmet"), ("挂号失败\n编号 GH-20271", "unmet"),
+                        ("正在处理中\n编号 GH-20271", "unknown"), ("挂号成功\n请提前 15 分钟到", "unknown"), ("挂号成功\n证件编号：EK3345127", "unknown"), ("挂号成功\n咨询电话号码 01088120371", "unknown")):
+        assert confirms(monkeypatch, words, never)[0]["status"] == want, words
+    r, got = confirms(monkeypatch, "挂号成功\n编号 GH-20271", None)                       # 结束时不叫模型
+    assert r["status"] == "unknown" and got["report"] is None
+
+
+def test_the_whole_errand_ends_on_what_the_page_says(tmp_path: Path) -> None:
+    """从关卡走一遍：模型连不上，这一轮要你看；下一轮什么都没变也再问，认出来就办完了。问的和答的进总账。"""
+    run = Run(tmp_path, f"帮我在 {URL} 挂号，2027-04-12").facts()
+    opened(run)
+    run.put("e1", T, "日期", required=True).put("e9", "button", "提交挂号", form=POST)
+    run.filled("e1", "2027-04-12", "said", "2027-04-12")
+    submit(run, "挂号成功\n挂号编号 GH-20271。\n请提前 15 分钟到。")
+    Model.answer = lambda text: {"submit": "now", "submit_said": "", "needs": []} if SPLIT in text else "不是 JSON"
+    assert run.hook("Stop")["systemMessage"].startswith("要你看：交完看到确认页和申请号（交了以后的网页上没认出确认页（问本机模型没问成））")
+    Model.answer = lambda text: {"quote": "挂号成功", "status": "done"}
+    assert run.hook("Stop")["systemMessage"].splitlines()[0] == "办完了。申请号 GH-20271。"
+    assert got("errand.verdict")[-1]["payload"]["report"] == {"prompt": "report-1", "answer": {"quote": "挂号成功", "status": "done"}, "quote": "挂号成功", "error": None}

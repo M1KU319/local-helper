@@ -760,7 +760,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     st = load("state.json")
     shown = check.review(pages, st.get("seen", {}), st.get("filled", []))
     reqs = check.requirements(needs or {"submit": None, "needs": []}, bool(st.get("seen")), bool(shown))
-    got = check.program(reqs, ss, pages, st.get("seen", {}), shown)
+    got = check.program(reqs, ss, pages, st.get("seen", {}), shown, [r["text"] for r in said], model()[0] if ask else None)
     theirs, judge = [r for r in reqs if r["by"] == "model"], None
     why = [needs["error"]] if needs.get("error") else ["还没从你的话里拆出要求（中途退出）"] if not needs else ["你后来说的话还没拆成要求（中途退出）"] if needs["said"] != len(said) else []
     if theirs and any(r["status"] == check.UNMET for r in reqs if r["by"] == "program"):
@@ -785,11 +785,11 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     nodded = {call(g["input"]) for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] == "ask"}          # 同意、声明：他点了头的不算猜的
     guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and call(f["call"]) not in nodded] if st.get("filled") else []
     yours = list(dict.fromkeys(g["name"] for g in rows("gate.jsonl") if g["decision"] == "deny" and g.get("name") and YOURS.search(g["why"])))
-    out = {**v, "requirements": reqs, "told": check.told(v, reqs, got, guessed, yours, needs.get("no_submit", [])), "upto": {"steps": len(ss), "said": len(said)}, "judge": judge,
+    out = {**v, "requirements": reqs, "told": check.told(v, reqs, got, guessed, yours, needs.get("no_submit", [])), "upto": {"steps": len(ss), "said": len(said)}, "judge": judge, "report": got["report"],
            "session": d and d.get("session_id"), "turn": d and turn(d)}
     if [out[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
         ledger("errand.verdict", f"{RUN.name}/verdict", now(), out)
-    again = bool(needs.get("error") or (judge or {}).get("failed"))            # 模型没拆成、没判成的：下一轮末尾什么都没变也再试
+    again = bool(needs.get("error") or (judge or {}).get("failed") or (got["report"] or {}).get("error"))            # 模型没拆成、没判成、没问成的：下一轮末尾什么都没变也再试
     (RUN / "verdict.json").write_text(json.dumps({"key": key, "again": again, "v": out}, ensure_ascii=False))
     return out
 
