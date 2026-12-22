@@ -16,7 +16,7 @@ from conftest import VISION_MODEL, frame, ms, note, reply
 from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
-from local_helper import auth, erase, gateway, ingest
+from local_helper import auth, erase, gateway, ingest, sensitive
 from local_helper.secretary import FACT, HABIT, INBOX, MESSAGE, REMINDER, SERVER, decisions, ledger, memory, rules
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
@@ -674,6 +674,27 @@ def habit(env, mid: str, line: str) -> None:
 
 def health(whose: str = "他本人", topic: str = "健康") -> dict:
     return {"items": [{"what": "他的降压药", "topic": topic, "whose": whose}]}
+
+
+@pytest.mark.parametrize("text,what", [
+    ("我的 GWF 号是 <单号1>，在哪儿查进度？", ["GWF <单号1>"]), ("GWF reference number\n<编号1>", ["GWF <编号1>"]), ("UAN: <号码2>", ["UAN <号码2>"]), ("BRP 卡丢了，卡号 <证件1>", ["BRP <证件1>"]),
+    ("学校给的 CAS 是 <编号1>", ["CAS <编号1>"]), ("CoS 编号 <单号1>", ["CoS <单号1>"]), ("IHS 付款单 <单号1>", ["IHS <单号1>"]), ("eVisa 登录用 <账号1>", ["eVisa <账号1>"]),
+    ("签证申请号 <单号1>", ["签证申请号 <单号1>"]), ("签证中心预约号:<单号1>", ["签证中心预约号 <单号1>"]), ("居留卡 <证件1> 到期", ["居留卡 <证件1>"]), ("担保证明 <编号1>", ["担保证明 <编号1>"]),
+    ("the visa application reference <单号1>", ["visa application reference <单号1>"]), ("DS-160 confirmation <编号1>", ["DS-160 <编号1>"]), ("<单号1> 是我的 GWF 号", ["GWF <单号1>"]),
+    ("网页报错 Your GWF number does not match our records。我填的是 <编号1>,邮箱 <邮箱1>。", ["GWF <编号1>"]), ("GWF 填的 <编号1>，GWF 号 <编号1> 不对", ["GWF <编号1>"]), ("COS 编号 <单号1>", ["COS <单号1>"]),
+    # 说政策的、说别的号码的、隔得远的：不算
+    ("GWF 号是什么？在哪儿能查到？", []), ("什么是 eVisa？BRP 还用不用带？", []), ("GWF 号是什么？" + "在网上找了一圈也没看懂，" * 6 + "快递 <单号1> 到了没有？", []), ("UKVI 的客服电话 <电话1>", []), ("CAS 是谁发的，<公司1> 吗", []),
+    ("Visa card <银行卡1>", []), ("cos 是余弦，<编号1>", []), ("COS 桶 <编号1>", []), ("快递单号 <单号1>", []), ("The visas <单号1>", []), ("移民律师的电话 <电话1>", []),
+])
+def test_visa_references_are_his_status(text, what):
+    """签证、居留的编号换成代号以后，模型常当成普通单号：程序认，算他的身份和居留。只说这个词、没跟着号码的不算。"""
+    class Blind:
+        def ask(self, *a, **k):
+            return {"items": []}, None, 0.0
+    items, _ = sensitive.classify(Blind(), [{"content": "前几轮的 GWF <单号9>"}, {"content": text}])
+    assert [x["what"].replace("  ", " ") for x in items] == what
+    assert all(x["topic"] == "status" and x["his"] for x in items)
+    assert sensitive.decide(items, {})["ask"] == (["status"] if what else [])
 
 
 def test_his_health_is_answered_here_until_he_says(env, tmp_path):

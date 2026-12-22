@@ -5,7 +5,7 @@
 
 Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类字符），再按这个顺序换，换过的地方不再动：
   1. 密钥、密码、令牌：删掉，写成 [已删除的密钥]，不进对照表。gitleaks 的规则表 + 这里补的写法（中文、JSON、口令、Basic……）。
-  2. 词典「不换」里的词：原样留着，后面的都不动它；它是一个更长的名字、门牌的一部分时照换（_keep）。
+  2. 词典「不换」里的词、官方表格的编号（「P85 表」「SA100」，_form_names）：原样留着，后面的都不动它；「不换」的词是一个更长的名字、门牌的一部分时照换（_keep）。
   3. 网址（带不带协议都认）：userinfo 删掉；主机是常见公共站点的留主机、路径换成代号，别的整个网址换成代号。
   4. 本地模型列的整段地址、地点、号码（还有词典、这个对话的对照表里的这几类），规则会把它切开的，先整段换成一个代号（_listed）。
      列的先拆过（_pieces）：省市、号码前面的说明留在外面；日期、时间、金额不换（_dated）；很短的号码看前后的字（_numbered）。
@@ -639,7 +639,7 @@ _LABEL_ZH = set("""会员 学生 学籍 学 员工 职工 工作 工 座位 座 
 报案 回执 寄存 存包 注册 登记 备案 许可 执照 营业 缴费 用电 用水 用气 贷款 借款 理赔 赔案 就医 诊疗 处方 样品 商品 仓库 库位 货架 站台 检票口
 舱位 工位 会籍 会议 抽奖 中奖 抽签 签到 包间 包厢 停车位 停车 泊位 宿舍 教室 门票 门禁 保修 维修 质保 序号 出厂 生产 房产证 不动产 学生证 图书 借书 借阅 专利 商标 罚款
 违章 违停 决定书 通知书 学位 毕业 资格 合约 号码 编号 号 码 单号 单 是 为 的 我 本人""".split())
-_LABEL_EN = set("""sort code account acct ac a c national insurance driving number no nhs ni utr pcn brp iban vat id ref reference order booking
+_LABEL_EN = set("""sort code account acct ac a c national insurance driving number no nhs ni utr pcn brp gwf uan ihs iban vat id ref reference order booking
 reservation confirmation invoice ticket tracking container passport licence license policy member membership student staff employee customer
 client card loyalty tel telephone phone mobile room table seat locker gate bay desk case claim application receipt parcel shipment
 consignment serial platform bed ward file meter tax pupil badge library payroll imei crn mot model
@@ -661,6 +661,24 @@ _NAMES_NUMBER = re.compile(r"(?:" + "|".join(sorted(_LABEL_ZH - {"的", "我", "
                            r"|(?<![A-Za-z])(?i:room|table|seat|locker|gate|bay|desk|ticket|order|card|ext|extension))[ \t:.#是为]*$")
 _COUNTED = re.compile(r"[ ]?(?:[个人位名次元块万千百亿条张本件套只台辆家间所份杯瓶盒包斤页题章节课道篇段句字岁天周年月日号分秒时度米层楼栋幢折倍成期届班级起]|小时"
                       r"|公里|公斤|厘米|毫米|英镑|美元|点(?![菜单餐了])|航站楼|单元|多|%|(?i:kg|km|cm|mm|gb|mb|am|pm|people|days?|hours?|minutes?|mins?|years?|months?|weeks?)(?![A-Za-z]))")
+# 官方表格的编号（「P85 表」「SA100」）：人人都用同一个号，换掉了云端就不知道说的是哪张表（Pseudonymizer._form_names）。
+# 单写着也认的（_FORM_NAMES）：英国的税表、签证表、别的政府表，美国的税表、签证表。和伦敦邮区、楼层、柜号撞的短的（P2、SA1、W2、1040）不在里面，
+# 要紧挨着「表」「表格」「form」才算（_FORM_LIKE：字母加几个数字的，和 _FORM_DIGITS 里那几个光是数字的）
+_FORM_NAMES = (r"P(?:45|46|50|53|55|60|85|86|87|800|810|11D)|SA(?:10[0-9]|110|200|30[23]|316|[789]00|970)|CWF1|CT600[A-Z]?|VAT(?:100|484|65[02])"
+               r"|IHT(?:100|205|4[0-3][0-9])|SDLT1|CA(?:3916|5403|8421)|VAF[0-9]{1,2}[A-K]?|(?:FLR|SET) ?\((?:M|FP|IR|HRO|LR|O|F|DV)\)|SU07|MATB1|SSP1"
+               r"|V5C(?:/[0-9])?|V11|V62|V888|FW8|FP92A|BR19|N244|D81|C100A?|LP1[FH]"
+               r"|W-(?:2|4|7|8BEN(?:-E)?|8ECI|9)|10(?:40|42|95|98|99)-?(?:NR|SR|X|ES|S|A|B|C|T|E|INT|DIV|MISC|NEC|K|R|G)|SS-[458]"
+               r"|DS-?(?:11|82|156|157|160|26[01]|2019|5535|7002)|I-(?:9|20|90|94|102|129F?|13[014]|140|360|485|539|589|60[01]A?|693|751|765|797[A-F]?|821D|824"
+               r"|864(?:EZ)?|90[17]|912)|N-(?:336|400|565|600)|G-(?:28|325A|1145|1450)|AR-11|ETA-90(?:35|89)")
+_FORM_DIGITS = "1040|1042|1095|1098|1099|1116|2555|2848|4868|8233|8833|8840|8843|8938|8949|94[01]|64-8"
+_FORM_WORD = r"(?:表格|(?<![水电气手钟仪油代列课外秒])表|(?<![A-Za-z])(?i:forms?))"
+_FORM_AFTER = re.compile(r"[」”\"')]?[ ]?(?:(?:这|那)?[张份]?(?:税|申请|申报|登记)?表(?![示面明达哥弟姐妹嫂叔姑姨舅情演现扬态决述白彰率])|(?i:forms?)(?![A-Za-z]))")
+_FORM_BEFORE = re.compile(_FORM_WORD + r"[ ]?[「“\"'(]?$")
+_FORM_NAME = re.compile(r"(?<![A-Za-z0-9_-])(?:(?P<known>(?i:" + _FORM_NAMES + r"))|(?P<like>[A-Z]{1,4}-?[0-9]{1,3}[A-Z]{0,2}|" + _FORM_DIGITS
+                        + r"))(?![A-Za-z0-9_]|-[A-Za-z0-9])")
+# 前后写着是门牌、柜子、分机、单号的（「储物柜 P60」「P85 室」）：不是表
+_NOT_FORM_BEFORE = re.compile(r"(?:(?<![A-Za-z])(?i:flat|unit|apt|apartment|house|suite|door|plot|level|floor|zone|row|extension)[ ]|(?:分机|内线)[ ]?)$")
+_NOT_FORM_AFTER = re.compile(r"[ ]?(?:号(?!表)|室|房|栋|楼|幢|单元|层|座|柜|桌|床|车位|门)")
 _QUANTITY = re.compile(r"(?:[¥￥$£€]|一共|总共|共|约|大概|第|满|超过?|近|[0-9][-/.:,])[ ]?$")
 _FAMILY = {"人物": "人物", "公司": "机构", "机构": "机构", "项目": "项目", "地点": "地点", "地址": "地点"}   # 再看一遍列的简称认同一类
 _CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
@@ -2105,19 +2123,44 @@ class Pseudonymizer:
                 yield self._drop(f"gitleaks:{rule.id}", a, b)
         return find
 
+    def _form_names(self, text: str, forms: list[_Form]) -> list[tuple[int, int]]:
+        """官方表格的编号在哪几处（_FORM_NAME）。词典里写了的、前后写着是门牌单号的（「储物柜 P60」「分机 P85」）不算；
+        是一个更长的名字、还带着别的数字的号码的一部分的（「P85 2231」；「P45/P60」是两张表）也不算。"""
+        out, longer = [], None
+        for m in _FORM_NAME.finditer(text):
+            (a, b), before = m.span(), text[max(0, m.start() - 24):m.start()]
+            named = bool(_FORM_BEFORE.search(before))
+            if (not (m["known"] or named or _FORM_AFTER.match(text, b)) or key(m.group()) in self._named or key(m.group()) in self._remembered
+                    or not named and (_IS_NUMBER.search(before) or _NAMES_NUMBER.search(before)) or _NOT_FORM_BEFORE.search(before)
+                    or _NOT_FORM_AFTER.match(text, b) or _POSTCODE.match(text, a)):
+                continue
+            if longer is None:
+                longer = [(x, y, f.cat) for x, y, f in _hits(text, forms)]
+            if not any(x <= a and b <= y and (x, y) != (a, b) and (cat not in NUMBERS or re.search("[0-9]", _FORM_NAME.sub("", text[x:y]))) for x, y, cat in longer):
+                out.append((a, b))
+        return out
+
     def _keep(self, text: str, forms: list[_Form] | None = None) -> Iterator[tuple[int, int, str]]:
-        """「不换」里的词原样留着。它是一个更长的名字（forms，默认 apply 用的那些）、门牌、区县的一部分时不留：
+        """「不换」里的词、官方表格的编号（_form_names）原样留着。「不换」的词是一个更长的名字（forms，默认 apply 用的那些）、门牌、区县的一部分时不留：
         「不换」有「阳光」，「阳光诊所」「阳光路 8 号」照换。"""
-        hits = [(a, b) for a, b, _ in _hits(text, self._keep_forms)]
+        forms = self._apply_forms if forms is None else forms
+        hits, official = [(a, b) for a, b, _ in _hits(text, self._keep_forms)], self._form_names(text, forms)
+        last = 0
+        for a, b in sorted({*self._kept_words(text, hits, forms), *official}):
+            if a >= last:
+                yield a, b, text[a:b]
+                last = b
+
+    def _kept_words(self, text: str, hits: list[tuple[int, int]], forms: list[_Form]) -> Iterator[tuple[int, int]]:
         if not hits:
             return
         book, self.book = self.book, Codebook()      # 这里只看位置，不在这个对话的对照表里编号
         longer = [(a, b) for find in (self._addresses, self._districts, self._regex(_ADDR_EN, "地址")) for a, b, _ in find(text)]
         self.book = book
-        longer += [(a, b) for a, b, _ in _hits(text, self._apply_forms if forms is None else forms)]
+        longer += [(a, b) for a, b, _ in _hits(text, forms)]
         for a, b in hits:
             if not any(x <= a and b <= y and (x, y) != (a, b) for x, y in longer):
-                yield a, b, text[a:b]
+                yield a, b
 
     def _ruled(self, text: str) -> list[tuple[int, int, str]]:
         """光用规则（_shapes）的话这段文字会动哪几处：（开始，结束，哪一样规则）。只看位置，不编号、不记删了什么。"""

@@ -104,7 +104,8 @@ struct GroupRow: View {
     }
 }
 
-/// 办的一件事：每一格现在填的是什么、依据是什么，猜的在最前；再是停下来问过你的（当时的清单、你怎么答的）、从你的话里记下的。
+/// 办的一件事：每一格现在填的是什么、依据是什么，猜的在最前；再是停下来问过你的（当时的清单、你怎么答的）、
+/// 难题问过 Gemini 的（每次发出去的全文和回答）、从你的话里记下的。
 struct ErrandView: View {
     @Environment(AppModel.self) private var model
     let id: String
@@ -147,7 +148,7 @@ struct ErrandView: View {
                             ForEach(g.rows) { d in
                                 DecisionRow(decision: d)
                                 if let asked = d.detail.asked {
-                                    DisclosureGroup("停下来问你时给你看的", isExpanded: Binding(
+                                    DisclosureGroup(d.point == "gemini" ? "发出去的全文和回答" : "停下来问你时给你看的", isExpanded: Binding(
                                         get: { open.contains(d.id) }, set: { if $0 { open.insert(d.id) } else { open.remove(d.id) } })) {
                                         Text(asked).font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                     }
@@ -183,10 +184,11 @@ struct ErrandView: View {
             switch d.point {
             case "fill": d.basis == .own ? "猜的" : d.detail.exact == false ? "推出来的" : "有依据的"
             case "ask": "停下来问过你的"
+            case "gemini": "难题问过 Gemini 的"
             default: "记下的"
             }
         }
-        return ["猜的", "推出来的", "有依据的", "停下来问过你的", "记下的"].map { t in (t, rows.filter { kind($0) == t }) }.filter { !$0.rows.isEmpty }
+        return ["猜的", "推出来的", "有依据的", "停下来问过你的", "难题问过 Gemini 的", "记下的"].map { t in (t, rows.filter { kind($0) == t }) }.filter { !$0.rows.isEmpty }
     }
 
     private func load() async {

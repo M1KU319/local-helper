@@ -13,7 +13,8 @@ for d in ../data/errand/*/; do      # 以前办事留下的：没送进总账的
   if [ -f "$d/over.json" ] || [ -z "$(find "$d" -mmin -1440 | head -1)" ]; then ERRAND_RUN=${d%/} ../.venv/bin/python gate.py over; fi
 done
 mkdir -p "$ERRAND_RUN"
+export LOCAL_HELPER_AGY="$(../.venv/bin/python -c 'import gate; print(gate.settings().get("LOCAL_HELPER_AGY") or "")')"      # 难题问 Gemini 用的命令行；.env 里没配：没有那个工具，提示词里也没有那一条
 printf %s "$*" > "$ERRAND_RUN/opening.txt"      # 命令后面那句也是你亲口说的；0.30.6 的钩子不给它标 submitted_prompt，关卡照这个认
 exec qwen --mcp-config mcp.json --allowed-mcp-server-names errand,local-helper --approval-mode default -m "$ERRAND_MODEL" \
-  --system-prompt "$(cat prompt.md)
+  --system-prompt "$(sed "${LOCAL_HELPER_AGY:+s/^〔ask_expert〕//;}/^〔ask_expert〕/d" prompt.md)
 今天是 $(date +%Y-%m-%d)。" ${1:+-i "$*"}
