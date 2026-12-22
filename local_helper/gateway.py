@@ -61,7 +61,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PERSONS, WHOLE, Codebook, Dictionary, Pseudonymizer, Restorer,
                         codes_in, key, name_parts, normalize, plain_name, tidy)
 from .secretary import memory, rules
-from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, schema
+from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 ERRANDS = 3             # 办过的事，和问题最相关的几件给整篇（每一格填了什么），再往后的给片段
@@ -468,6 +468,35 @@ def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
     return [y for ys in found for y in ys], [x for x, ys in zip(items, found) if not ys]
 
 
+def list_names(vision: Vision, text: str, abort: Abort | None = None) -> tuple[list[dict], list[dict], dict | None]:
+    """本地模型看一段文字，列出能让人认出他的名字、号码：（真在里面的，不在的，用了多少 token）。"""
+    ans, usage, _ = vision.ask([{"type": "text", "text": SCAN.format(text=text, types="、".join(ENTITY_TYPES))}], 1024, abort, schema=SCAN_SCHEMA)
+    return *check_scan(ans, text), usage
+
+
+def entities(listed: list[dict]) -> list[tuple[str, str]]:
+    """列出来的 → Pseudonymizer 认的（类别，原文）。"""
+    return [(x["type"] if x["type"] in ENTITY_TYPES else OTHER, x["text"]) for x in listed]
+
+
+# 发出去以前的最后两步，网关（_prepare）和 ./do 问 Gemini（errand/expert.py）都走这两个
+def checked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]]) -> list[dict]:
+    """发出前最后一查：每一条都查。太长的：Refused。"""
+    messages = [{**m, "content": p.final_check(m["content"], others)} for m in messages]
+    size = sum(len(m["content"]) for m in messages)
+    if size > OUTGOING_CHARS:
+        raise Refused(f"外发全文 {size} 字，超过上限 {OUTGOING_CHARS}")
+    return messages
+
+
+def rescanned(vision: Vision, p: Pseudonymizer, messages: list[dict], abort: Abort | None = None) -> tuple[list[dict], dict, dict | None]:
+    """发出前再看一遍：本地模型看最后一条，列出还剩的名字、号码，列的换成代号。返回（消息，列了什么、换了什么，用了多少 token）。"""
+    last = messages[-1]["content"]
+    listed, dropped, usage = list_names(vision, last, abort)
+    messages = [*messages[:-1], {**messages[-1], "content": p.scan(last, entities(listed))}]
+    return messages, {"listed": listed, "dropped": dropped, "replaced": p.scanned}, usage
+
+
 def copied(picked: list[str], materials: str, own: str = "") -> int:
     """挑出的资料（或改写的问题）和查到的原文连续相同的最长一段有几个字（都先规范化、空白压成一个空格；只数到 COPY_CHARS
     的两倍）。own：他自己的原话：和它连续相同 24 字以上的地方不算（他把一段话贴进问题里问，这段话本机也录到过）。"""
@@ -694,20 +723,11 @@ class Gateway:
         # 6. 发出前最后一查：每一条都查，系统提示词和历史也查
         with self.pool.connection() as conn:
             others = known_codes(conn)
-        messages = [{**m, "content": p.final_check(m["content"], others)} for m in messages]
-        size = sum(len(m["content"]) for m in messages)
-        if size > OUTGOING_CHARS:
-            raise Refused(f"外发全文 {size} 字，超过上限 {OUTGOING_CHARS}")
+        messages = checked(p, messages, others)
         clock.mark("check")
         _check(abort)
         # 7. 发出前再看一遍：本地模型只看这一轮要发的那一段，列出还剩的名字、号码，列的换成代号
-        last = messages[-1]["content"]
-        ans, rec["usage"]["scan"], _ = self.vision.ask([{"type": "text", "text": SCAN.format(
-            text=last, types="、".join(ENTITY_TYPES))}], 1024, abort, schema=SCAN_SCHEMA)
-        listed, dropped = check_scan(ans, last)
-        messages[-1] = {**messages[-1], "content": p.scan(last, [(x["type"] if x["type"] in ENTITY_TYPES else OTHER, x["text"])
-                                                                 for x in listed])}
-        rec["scan"] = {"listed": listed, "dropped": dropped, "replaced": p.scanned}
+        messages, rec["scan"], rec["usage"]["scan"] = rescanned(self.vision, p, messages, abort)
         rec["guessed"] = [{"type": cat, "text": v} for cat, v in p.guessed]
         rec.update(removed=p.removed, caught=p.caught, outgoing={"model": self.cloud.model if self.cloud else None,
                                                                    "messages": messages})
