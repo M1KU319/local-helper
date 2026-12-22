@@ -483,7 +483,7 @@ def test_names_go_to_the_local_model(lh, env):
         assert "- 「杭一周」→「杭一舟」\n" in p
     assert "said 还是照原文抄" in p_infer and "said 还是照原文抄" not in p_memo
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.memo'")
-    assert audit["prompts"] == [memos.PROMPT_VERSION, "inferred-5+said+names3"]
+    assert audit["prompts"] == [memos.PROMPT_VERSION, "inferred-6+said+names3"]
     assert [r["text"] for r in reminders(lh)] == ["给杭一舟打电话"]
 
     lh.local.answers[MEMO] = {"reminders": []}

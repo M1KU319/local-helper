@@ -152,7 +152,7 @@ def test_followup_decisions_closed_and_held(lh, env):
     rid = lh.wait(lambda: env.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
     ds = by_point(lh.wait(lambda: len(rows(env, reminder_id=rid)) == 2 and rows(env, reminder_id=rid)))
     (f,) = ds["followup"]
-    assert (f["basis"], f["by"], f["prompt"], f["refs"]) == ("self", "model", "inferred-5", [{"kind": "chat.message", "id": mid}])
+    assert (f["basis"], f["by"], f["prompt"], f["refs"]) == ("self", "model", "inferred-6", [{"kind": "chat.message", "id": mid}])
     assert f["why"].startswith("你没让我提醒，是我自己要跟进的。起因：你 ") and f["why"].endswith("说的那句话")
     (t,) = ds["time"]
     assert (t["basis"], t["by"]) == ("self", "model") and t["why"].startswith("你没说什么时候问，我挑了“明天上午”")

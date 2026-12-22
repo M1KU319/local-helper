@@ -87,7 +87,7 @@ class FakeLocal:
         body = json.loads(request.content)
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, SAME, FOLLOWUP, NAME_SAID))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:

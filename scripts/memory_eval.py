@@ -632,7 +632,7 @@ def run_habits(v: Vision) -> None:
         text = "\n".join(said)
         stats.setdefault("口述备忘摘提醒", []).append(habit_case(
             v, "口述备忘 " + text, memos.ask_prompt(NOW, text, None, hs), memos.ask_prompt(NOW, text, None), memos.SCHEMA_H,
-            memos.SCHEMA, want, whats("reminders"), times))
+            memos.SCHEMA, want, whats("reminders"), times, memos.THINK))
     for said, want in MEMO_INFER_H:
         text = "\n".join(said)
         stats.setdefault("口述备忘找跟进", []).append(habit_case(
@@ -687,7 +687,7 @@ def run_follow(v: Vision) -> None:
 def run_types(v: Vision) -> None:
     times, right, marked = [], {"asked": [0, 0], "heard": [0, 0]}, []
     for text, want in TYPES:
-        ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA)
+        ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA, memos.THINK)
         times.append(t)
         items = memos.check(ans)
         marked += [f"{text} → {x['what']}（{x['when']}）" for x in items if x.get("deadline")]
@@ -854,7 +854,7 @@ def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list
 def drop(v: Vision, found: list[dict], gone: list[str], times: list) -> list[dict]:
     """照入口：找出了跟进、又有取消了的，另问一次哪几条是同一件事（followups.drop_cancelled），再按字比一遍。"""
     if found and gone:
-        ans, t = ask(v, followups.same_prompt(found, gone), 256, followups.SAME_SCHEMA, followups.THINK)
+        ans, t = ask(v, followups.same_prompt(found, gone), 256, followups.SAME_SCHEMA)
         times.append(t)
         same = followups.check_same(ans, len(found))
         found = [f for i, f in enumerate(found) if i not in same]

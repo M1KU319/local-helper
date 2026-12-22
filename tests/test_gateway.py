@@ -63,8 +63,8 @@ class FakeLocal:
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
-        assert body["model"] == VISION_MODEL and body["reasoning_effort"] == "none"
         text = body["messages"][0]["content"][-1]["text"]
+        assert body["model"] == VISION_MODEL and body["reasoning_effort"] == ("low" if "几类私事" in text else "none")
         if "几类私事" in text or "这一轮只在他自己的电脑上答" in text:
             self.others.append(text)
             step = self.sensitive if "几类私事" in text else self.local
@@ -217,7 +217,7 @@ def test_ask_end_to_end(env, tmp_path):
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
-    assert t["sensitive"] == {"prompt": "sensitive-2", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
+    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION}

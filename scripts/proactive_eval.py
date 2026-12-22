@@ -265,7 +265,7 @@ def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | Non
     for part in parts:
         text = "\n".join(s["text"] for s in part)
         at = NOW + timedelta(seconds=part[0]["start"])
-        ans, t = ask(v, memos.ask_prompt(at, text, names, HAB), 1024, memos.SCHEMA_H if HAB else memos.SCHEMA)
+        ans, t = ask(v, memos.ask_prompt(at, text, names, HAB), 1024, memos.SCHEMA_H if HAB else memos.SCHEMA, memos.THINK)
         times.append(t)
         cite(ans, "reminders", "口述备忘摘提醒 " + text)
         items = memos.check(ans)
@@ -533,7 +533,7 @@ def run_deadlines(v: Vision) -> None:
             items, got = made(v, text, times) if flag else ([], [])
             got = [d for d, _ in got]
         else:
-            ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA)
+            ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA, memos.THINK)
             times.append(t)
             items = memos.check(ans)
             got = sorted(f"{w.due:%Y-%m-%d %H:%M}" for _, w in asked.settle(items, text, NOW)[0])
@@ -588,7 +588,7 @@ def run_repeat_deadlines(v: Vision) -> None:
             flag = gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))
             items, got = made(v, text, times) if flag else ([], [])
         else:
-            ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA)
+            ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA, memos.THINK)
             times.append(t)
             items = memos.check(ans)
             got = sorted((f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"]) for _, w in asked.settle(items, text, NOW)[0])
@@ -674,7 +674,7 @@ def drop_gone(v: Vision, found: list[dict], times: list) -> list[dict]:
     """有取消了的跟进（--cancelled）：照入口另问一次哪几条是同一件事，去掉（followups.drop_cancelled）。"""
     if not (found and GONE):
         return found
-    ans, t = ask(v, followups.same_prompt(found, GONE), 256, followups.SAME_SCHEMA, followups.THINK)
+    ans, t = ask(v, followups.same_prompt(found, GONE), 256, followups.SAME_SCHEMA)
     times.append(t)
     same = followups.check_same(ans, len(found))
     return [f for i, f in enumerate(found) if i not in same]

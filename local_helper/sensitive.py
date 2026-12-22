@@ -27,7 +27,8 @@ WORDS = {"health": re.compile(r"健康|病|药|医|体检|心理"),
          "belief": re.compile(r"宗教|信仰|政治|立场|取向")}
 OTHERS = re.compile(r"别人|新闻|公开|朋友|同事|客户|陌生")     # whose 写的是这些：不是他的；别的写法（说不清的）都当他的
 
-VERSION = "sensitive-2"
+VERSION = "sensitive-3"
+THINK = "low"
 PROMPT = """下面这段文字是一个人这一轮要发给云端大模型的：他问私人秘书的话，连同他电脑上查到的资料、记下的事。里面的人名、公司名、号码已经换成了代号，<人物1>、<公司2> 这样，代号看不出是谁。
 <<<
 {text}
@@ -74,7 +75,7 @@ def classify(vision, messages: list[dict], abort=None) -> tuple[list[dict], dict
     """问本地模型：（认出的 [{what, topic, whose, his}]，用了多少 token）。messages 是要发的消息，只看最后一条（这一轮新加的）：
     系统提示每轮一样，前几轮都发过云端（只在本机答的不进前几轮），再看一遍不会多出去什么。"""
     ans, usage, _ = vision.ask([{"type": "text", "text": PROMPT.format(text=messages[-1]["content"])}], 512, abort,
-                               schema=SCHEMA)
+                               schema=SCHEMA, think=THINK)
     return check(ans), usage
 
 

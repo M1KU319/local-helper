@@ -46,7 +46,7 @@ CHUNK_CHARS = 1500           # 一块最多这么多字（约 4 分钟的话）
 # 说这件事的那一段里有这些字：是你明说要我提醒的（origin asked）；没有：是我听出来的（origin heard）
 ASKED_WORDS = re.compile(WORDS.pattern + r"|帮我记|替我记|给我记|记一下|提醒一下", re.I)
 EXCERPT_S = 120              # 到点的跟进给本地模型看的原话：从说那件事起这么多秒
-PROMPT_VERSION = "memo-11"            # memo-11：输出前加了引原话用「」（话里带引号时回答常不成 JSON）
+PROMPT_VERSION = "memo-12"            # memo-11：输出前加了引原话用「」（话里带引号时回答常不成 JSON）；memo-12：开 low 思考（人名转写成同音字的认得准一些）
 PROMPT = """你在帮一个人从他的口述备忘里记下要到点提醒他的事。他对着手机录了一段话，下面是语音转出来的文字：口语、零碎，\
 可能有同音字、错字，一段里可能说了好几件事。他说这段话的时候是 {now}（他那边的时间）。
 <<<
@@ -259,7 +259,7 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
     text = "\n".join(s["text"] for s in part)
     at = start + timedelta(seconds=part[0]["start"])
     ans, usage, _ = vision.ask([{"type": "text", "text": ask_prompt(at, text, job["names"], mh)}], 1024,
-                               schema=SCHEMA_H if mh else SCHEMA)
+                               schema=SCHEMA_H if mh else SCHEMA, think=THINK)
     app.model_ok()
     rec["usage"].append(usage)
     items = check(ans)
