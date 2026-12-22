@@ -149,17 +149,14 @@ def cancelled(conn, now: datetime) -> list[str]:
         " ORDER BY r.t_event DESC LIMIT %s", (SOURCE, REMINDER, since, CANCELLED))]
 
 
-def check_found(ans: dict, keep: tuple[str, ...] = ()) -> tuple[list[dict], list[dict]]:
-    """找跟进的回答 → （要建的，when 不在那几档里的：what、when 原样）。不在档里的只丢这一条，别的照建。
-    别的格式错误整条作废（BadAnswer）。keep：每条另外原样带上的几样（habit、said）。"""
+def check_found(ans: dict, keep: tuple[str, ...] = ()) -> list[dict]:
+    """找跟进的回答 → 要建的。格式不对：BadAnswer。keep：每条另外原样带上的几样（habit、said）。"""
     items = ans.get("followups")
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip() and isinstance(x.get("when"), str)
             for x in items)):
         raise BadAnswer(f"找跟进的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    return ([{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}}
-             for x in items if x["when"] in when.BUCKETS],
-            [{"what": x["what"], "when": x["when"]} for x in items if x["when"] not in when.BUCKETS])
+    return [{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}} for x in items]
 
 
 def check_due(ans: dict) -> dict:
@@ -184,7 +181,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased。"""
     vision, t0, zone = app.ctx.vision, time.monotonic(), when.zone(tz)
     now = _local(t_ms, zone)
-    rec = {"conversation": conversation, "turn": turn, "found": None, "rejected": [], "same": None, "made": [],
+    rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [],
            "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
     recs, failed, keep = [], None, []
     with app.pool.connection() as conn:
@@ -207,7 +204,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
-        rec["found"], rec["rejected"] = check_found(ans, ("habit",) if mh else ())
+        rec["found"] = check_found(ans, ("habit",) if mh else ())
         keep, rec["same"] = drop_cancelled(vision, rec["found"], gone)
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
         rec["error"], failed, keep = error_text(e), e, []
@@ -255,6 +252,7 @@ def hold(app, rid: str, now: datetime, daily: int, habit: dict | None = None) ->
 
 def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habit: dict | None = None) -> str:
     """处理一条到点的跟进：已经办了就悄悄标完成，否则发一条。返回 done / sent / skipped（期间被改了、被彻底删了）。
+    问模型的那一会儿里你改了它（换了内容、改了时间、取消了）：什么都不写，下一次心跳照新的来。
     window：允许说的时段（几点到几点；window_habit：是这条习惯定的）。到点以后第一次心跳不在这个时段里、这时在：消息是等到时段
     开始才发的，另写一条决定记录。"""
     vision, t0 = app.ctx.vision, time.monotonic()
@@ -304,24 +302,29 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         raise
     t = int(now.timestamp() * 1000)
     try:                  # 问模型的这一会儿它的对话或这条提醒被彻底删了（删了它出自的备忘、--turns），或者读给模型的
-        if out["done"]:   # 后来那几条被 --turns 删了：什么都不写（Entrance.write）
-            rec["decision"] = "done"
-            app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t),
-                       decisions.follow(decisions.closed(p, read, vision.model, rec["prompt"], t), habit)],
-                      conv=conv, reminder_id=rid, read=read)
-        else:
-            rec["decision"] = "sent"
-            mid = str(uuid.uuid4())
-            slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
-            waited = not window[0] <= slot.hour < window[1] and window[0] <= now.hour < window[1]
-            rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"],
-                                        reminder_id=rid, message_id=mid, read=read,
-                                        also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t),
-                                              *([decisions.held(p, "window", now, window, message_id=mid, habit=window_habit)] if waited
-                                                else [])])
+                          # 后来那几条被 --turns 删了：什么都不写（Entrance.write）
+        with app.reminder_lock:
+            with app.pool.connection() as conn:
+                cur = ledger.head(conn, REMINDER, rid)
+            if cur is not None and cur["seq"] != h["seq"]:       # 这一会儿你改了它：不写，只留底
+                rec["decision"] = "changed"
+            elif out["done"]:
+                rec["decision"] = "done"
+                app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t),
+                           decisions.follow(decisions.closed(p, read, vision.model, rec["prompt"], t), habit)],
+                          conv=conv, reminder_id=rid, read=read)
+            else:
+                rec["decision"] = "sent"
+                mid = str(uuid.uuid4())
+                slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
+                waited = not window[0] <= slot.hour < window[1] and window[0] <= now.hour < window[1]
+                held = [decisions.held(p, "window", now, window, message_id=mid, habit=window_habit)] if waited else []
+                rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], reminder_id=rid,
+                                            message_id=mid, read=read,
+                                            also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t), *held])
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)
         app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
                   reminder_id=rid, read=read)
     except Erased:
         return "skipped"
-    return rec["decision"]
+    return "skipped" if rec["decision"] == "changed" else rec["decision"]

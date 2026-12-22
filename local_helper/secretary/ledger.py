@@ -190,8 +190,9 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
 
 def erased_items(conn: Connection, r: dict) -> list[dict]:
     """一条删除记录 → 一条 erased 同步条目（seq 是删除记录的）：它清空的 App 这层的东西，App 删掉本机那一份。
-    秘书的记录只按身份删（整个对话，或 --turns 从某一轮起，erase.py），所有版本一起删、以后再送来也拒收，
-    所以列出来的就是没了。“秘书”对话只清空，它自己那条不删：conversations 里没有它。
+    秘书的记录按身份删（整个对话，或 --turns 从某一轮起，erase.py）：所有版本一起删、以后再送来也拒收，列出来的就是没了。
+    只擦掉几个字的那几轮（erase._scrub）旧版本清空了、新版本还在：不列，新版本在它自己的位置上照常给。
+    “秘书”对话只清空，它自己那条不删：conversations 里没有它。
     口述备忘（voice.memo）一个版本都不剩的列进 memos（手机删掉缓存的文字和那一行）。
     记住的事按版本删（删对话时只删从那里来的版本，你亲手改的留着）：一版不剩的列进 memory；还剩的、说它的那一轮也还在的
     另给一条 memory 条目（现在的样子，可能回到了以前的版本；那一轮删了的 App 跟着对话、轮次一起删掉）。
@@ -206,8 +207,10 @@ def erased_items(conn: Connection, r: dict) -> list[dict]:
         "SELECT DISTINCT r.ext_id FROM records r WHERE r.erased_by = %s AND r.kind = %s AND NOT EXISTS (SELECT 1 FROM records n"
         " WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL) ORDER BY 1",
         (r["seq"], VOICE_MEMO))]
-    for x in conn.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by = %s AND"
-                          " ((source_id = %s AND kind = ANY(%s)) OR (source_id = %s AND kind = %s)) ORDER BY 1, 2, 3",
+    for x in conn.execute("SELECT DISTINCT r.source_id, r.kind, r.ext_id FROM records r WHERE r.erased_by = %s AND"
+                          " ((source_id = %s AND kind = ANY(%s)) OR (source_id = %s AND kind = %s)) AND NOT EXISTS (SELECT 1 FROM"
+                          " records n WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id"
+                          " AND n.erased_by IS NULL) ORDER BY 1, 2, 3",
                           (r["seq"], SOURCE, list(SYNC_KINDS), GW_SOURCE, TURN)):
         kind, ext_id = x["kind"], x["ext_id"]
         if kind == CONVERSATION:

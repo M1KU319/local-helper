@@ -378,20 +378,6 @@ def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int =
     return rid
 
 
-def test_followup_outside_the_buckets_drops_only_itself(lh, env):
-    """对话里找跟进写了档外的 when：只丢这一条（留底 rejected），别的照建。"""
-    c = lh.client()
-    lh.local.answers[INFERRED] = {"followups": [{"what": "护照续签好了没有", "when": "四周后"},
-                                                {"what": "复查去了没有", "when": "两周后"}]}
-    lh.cloud.answers.append(["好的。"])
-    follow(c.send(uid(), uid(), "护照寄去续签了，说要等四周；医生让我两周后去复查"))
-    r = lh.wait(lambda: [x for x in reminders(env) if x["origin"] == "inferred"])
-    assert [x["text"] for x in r] == ["复查去了没有"] and r[0]["when"] == "两周后"
-    rec = env.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred'")
-    assert rec["rejected"] == [{"what": "护照续签好了没有", "when": "四周后"}] and rec["error"] is None
-    assert [f["what"] for f in rec["found"]] == ["复查去了没有"]
-
-
 def test_inferred_followup_is_silent_then_checked(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
@@ -424,6 +410,30 @@ def test_inferred_followup_is_silent_then_checked(lh, env):
     assert (m["text"], m["reminder_id"], m["conversation_id"], m["summary"]) == ("昨天的面试怎么样？", rid, conv, "面试怎么样")
     assert c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])["body"] == "面试怎么样"
     assert [x["fired_ms"] for x in reminders(env) if x["reminder_id"] == rid][0]
+
+
+def test_followup_changed_while_the_model_is_asked(lh, env):
+    """到点的跟进在问模型的那一会儿里你改了它（内容、时间、取消）：问完什么都不写，你的改动留着；下一次心跳照新的来。"""
+    c = lh.client()
+    conv, now = uid(), datetime.now().astimezone()
+    day = (now + timedelta(days=2)).replace(hour=10, minute=0, second=0, microsecond=0)
+    head = lambda rid: [x for x in reminders(env) if x["reminder_id"] == rid][0]     # noqa: E731
+    for change, done in (({"due_ms": int((day + timedelta(days=5)).timestamp() * 1000)}, False), ({"status": "cancelled"}, True)):
+        rid = inferred(env, "报告交了没有", day - timedelta(hours=1), conv)
+
+        def answer(prompt: str) -> dict:
+            c.reminder(rid, **change)
+            return {"done": done, "message": "" if done else "报告交了吗？", "alert": "" if done else "报告"}
+        lh.local.answers[FOLLOWUP] = answer
+        lh.beat(day)
+        r = head(rid)
+        assert {k: r[k] for k in change} == change and r["fired_ms"] is None and proactive(env, "followup") == []
+        assert env.scalar("SELECT payload->>'decision' FROM records WHERE kind = 'audit.followup' ORDER BY seq DESC LIMIT 1") == "changed"
+        lh.local.answers[FOLLOWUP] = {"done": False, "message": "报告交了吗？", "alert": "报告"}
+        lh.beat(day + timedelta(minutes=30))
+        assert proactive(env, "followup") == []                       # 改到五天后、取消了的：不问
+    lh.beat(day + timedelta(days=5, minutes=30))
+    assert [m["text"] for m in proactive(env, "followup")] == ["报告交了吗？"]
 
 
 def test_daily_limit_window_and_the_next_day(lh, env):

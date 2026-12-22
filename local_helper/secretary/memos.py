@@ -141,10 +141,9 @@ def infer_prompt(at: datetime, text: str, active: str, names: list[dict] | None,
         names=hint(names, text, said=True), habits=memory.block(list(habits)))
 
 
-def check_inferred(ans: dict, keep: tuple[str, ...] = ()) -> tuple[list[dict], list[dict]]:
-    """找跟进的回答：照对话里的查（check_found：when 不在档里的那一条不建，记进 rejected），再带上 said（不是字符串的当没有）。"""
-    found, rejected = check_found(ans, ("said", *keep))
-    return [{**f, "said": f["said"] if isinstance(f["said"], str) else None} for f in found], rejected
+def check_inferred(ans: dict, keep: tuple[str, ...] = ()) -> list[dict]:
+    """找跟进的回答：照对话里的查（check_found），再带上 said。"""
+    return check_found(ans, ("said", *keep))
 
 
 def zone_of(offset_min: int | None, t: datetime) -> str:
@@ -219,7 +218,7 @@ def screen(app, job: dict) -> dict:
         have = [(r["text"], r["due_ms"]) for r in active(conn)]
         hs = memory.habits(conn)
         gone = cancelled(conn, real_now)
-    rec = {"memo": link(job), "chunks": len(parts), "found": [], "inferred": [], "rejected": [], "made": [], "unclear": [],
+    rec = {"memo": link(job), "chunks": len(parts), "found": [], "inferred": [], "made": [], "unclear": [],
            "model": vision.model, "prompts": [version(PROMPT_VERSION, memory.for_model(hs)),
                                               version(MEMO_INFER_VERSION, memory.for_model(hs), gone)],
            "usage": [], "took_ms": None, "error": None}
@@ -287,9 +286,8 @@ def _chunk(app, job, part, start, zone, tz, real_now, rec, recs, lines, have, hs
         or "（没有）", job["names"], mh)}], 1024, schema=MEMO_INFER_SCHEMA_H if mh else MEMO_INFER_SCHEMA, think=THINK)
     app.model_ok()
     rec["usage"].append(usage)
-    found, rejected = check_inferred(ans, ("habit",) if mh else ())
+    found = check_inferred(ans, ("habit",) if mh else ())
     rec["inferred"] += found
-    rec["rejected"] += rejected
     found, same = drop_cancelled(vision, found, gone)
     if same:
         rec.setdefault("same", []).append(same)

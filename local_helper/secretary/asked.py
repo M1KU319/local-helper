@@ -146,12 +146,13 @@ class Screen:
         with app.pool.connection() as conn:
             prev = ledger.head(conn, AUDIT_ASKED, f"{conversation}/{turn - 1}") if turn > 1 else None
         self.pending = prev["payload"]["pending_out"] if prev else []
-        if self.pending:
-            self.start("pending")
 
     def planned(self, plan: dict) -> dict:
-        """网关的钩子：定查什么判断为要提醒，或话里有“提醒我”这类字。返回筛没筛、为什么（记进这一轮的 remind_check）。"""
-        if plan["remind"]:
+        """网关的钩子：上一轮在等他补时间、定查什么判断为要提醒、话里有“提醒我”这类字，有一样就筛。返回筛没筛、为什么
+        （记进这一轮的 remind_check）。等到这时候才筛：同一轮认改动的（fix）这时已经定了看不看，筛以前要等它改完。"""
+        if self.pending:
+            self.start("pending")
+        elif plan["remind"]:
             self.start("plan")
         elif WORDS.search(self.text):
             self.start("words")

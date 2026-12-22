@@ -20,6 +20,7 @@ from local_helper import erase
 from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, ledger,
                                     memory, memos, remember, rules, when)
 from local_helper.secretary.client import ApiError, follow
+from local_helper.vision import BadAnswer
 
 
 @pytest.fixture()
@@ -72,7 +73,7 @@ def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: b
     """说一句（定查什么判断在改：plan；认改动的回答：changes），答完。返回 follow 的结果。"""
     lh.local.correct = plan
     if changes is not None:
-        lh.local.answers[CORRECT] = {"changes": changes}
+        lh.local.answers[CORRECT] = {"changes": [{"what": None, "once": False, "reason": None, **x} for x in changes]}
     lh.cloud.answers.append(["好的。"])
     got = follow(c.send(conv, uid(), text))
     lh.local.correct, lh.local.answers[CORRECT] = False, {"changes": []}
@@ -92,12 +93,12 @@ def fill_rules(by_line: dict[str, dict]):
     return f
 
 
-def asked_record(env, what: str, due: datetime, fired: datetime | None = None, repeat: dict | None = None) -> str:
+def asked_record(env, what: str, due: datetime, fired: datetime | None = None, repeat: dict | None = None, conv: str = INBOX) -> str:
     """直接建一条明说的提醒（没有决定记录：命令行建的那种）。"""
     rid = str(uuid.uuid4())
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
-            "reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": ledger.ms(due), "tz": "Europe/London",
+            "reminder_id": rid, "conversation_id": conv, "text": what, "due_ms": ledger.ms(due), "tz": "Europe/London",
             "status": "active", "fired_ms": fired and ledger.ms(fired), "turn": None, "created_ms": ledger.now_ms() - 60_000,
             "origin": "asked", "when": None, "how": {}, "repeat": repeat}, ledger.now_ms())], 1 << 20)
     return rid
@@ -331,6 +332,188 @@ def test_chat_reword_of_a_repeating_reminder_and_of_a_followup(lh, env):
     assert c.decisions()["week"]["corrected"] == 2
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0))
     assert lh.local.asked(LEARN) == [] and learns(env) == [] and proactive(env, "learn") == []
+
+
+def retimed(target: str, when_said: str, once: bool = False) -> dict:
+    return {"target": target, "action": "retime", "when": when_said, "once": once}
+
+
+def test_chat_retime_of_a_repeating_reminder_changes_every_time(lh, env):
+    """「每天 08:00」吃药，“改到九点”：以后每一次都改，备注和“改了”写清从什么改成什么、下一次是哪天；撤销连规则一起改回。
+    又改过一次的，前一次撤销不了（409）。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "每天早上8点提醒我吃药", "吃药", "早上8点", repeat="每天")
+    was = head(env, rid)
+    talk(lh, c, conv, "吃药改到九点", [retimed("r1", "九点")])
+    p = lh.local.asked(CORRECT)[-1]
+    assert "r1：提醒「吃药」（每天 08:00，下一次 " in p
+    h = head(env, rid)
+    assert h["repeat"]["text"] == "每天 09:00" and datetime.fromtimestamp(h["due_ms"] / 1000).strftime("%H:%M") == "09:00"
+    after = when.next_time(h["repeat"], h["tz"], datetime.fromtimestamp(h["due_ms"] / 1000).astimezone())
+    assert ledger.ms(after) - h["due_ms"] == 86_400_000                               # 之后每天都是 9 点
+    (k,) = corrs(env)
+    assert (k["action"], k["scope"], k["point"], k["before"], k["after"]) == ("retime", "every", "time", "每天 08:00", "每天 09:00")
+    assert found(cloud_user(lh), "改了：提醒「吃药」从「每天 08:00」改成「每天 09:00」。下一次：")
+    assert explain(c, conv, 2)["改"][1] == "改了：提醒「吃药」从「每天 08:00」改成「每天 09:00」"
+    (item,) = [i["correction"] for i in c.sync("0")["items"] if i["type"] == "correction"]
+    assert item["line"] == "提醒「吃药」从「每天 08:00」改成「每天 09:00」"
+    assert [i["reminder"]["repeat"]["text"] for i in c.sync("0")["items"] if i["type"] == "reminder"][-1] == "每天 09:00"
+    talk(lh, c, conv, "还是八点半吧", [retimed("r1", "八点半")])
+    with pytest.raises(ApiError) as e:
+        c.correction(k["correction_id"], status="undone")
+    assert e.value.status == 409 and head(env, rid)["repeat"]["text"] == "每天 08:30"
+    c.correction(corrs(env)[1]["correction_id"], status="undone")
+    assert head(env, rid) == h
+    c.correction(k["correction_id"], status="undone")
+    assert head(env, rid) == was
+    assert len(reminders(env)) == 1
+
+
+def test_chat_retime_and_skip_only_this_time(lh, env):
+    """明说只这一次的：只挪那一次，规则、以后照旧；往前挪了的，原来那个钟点不再响。只这一次不用了：跳过它，整条还在。撤销都改回来。
+    只这一次的改动不算它定错了。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "每天晚上8点提醒我练琴", "练琴", "晚上8点", repeat="每天")
+    was = head(env, rid)
+    first = datetime.fromtimestamp(was["due_ms"] / 1000).astimezone()
+    for text, ch, said, due in (
+            ("就这一次，练琴晚一个小时", retimed("r1", "晚一个小时", once=True), "这一次改到", first + timedelta(hours=1)),
+            ("练琴这次不用提醒", {"target": "r1", "action": "cancel", "when": None, "once": True}, "跳过", first + timedelta(days=1))):
+        talk(lh, c, conv, text, [ch])
+        h = head(env, rid)
+        assert (h["status"], h["repeat"]["text"], h["due_ms"]) == ("active", "每天 20:00", ledger.ms(due))
+        assert when.next_time(h["repeat"], h["tz"], due) == (first if said == "这一次改到" else due) + timedelta(days=1)
+        k = corrs(env)[-1]
+        assert (k["action"], k["scope"], k["counts"]) == (("retime", "once", False) if said == "这一次改到" else ("skip", None, False))
+        line = explain(c, conv, k["where"]["turn"])["改"][1]
+        assert line.startswith("改了：提醒「练琴」" + said) and line.endswith("，以后还是每天 20:00")
+        c.correction(k["correction_id"], status="undone")
+        assert head(env, rid) == was
+    # 没认出是哪一次：不动，请云端问
+    talk(lh, c, conv, "练琴这两天不用提醒", [{"target": "r1", "action": "cancel", "when": None, "once": True}])
+    assert head(env, rid) == was and found(cloud_user(lh), "他说「练琴」有一次不用提醒，但没认出是哪一次（没说清是哪几天），没动。请问他是哪天的")
+
+
+def test_a_message_that_mentions_a_reminder_is_looked_at(lh, env):
+    """定查什么没判出来、话里也没有“改成”这类字：提到了还在等的提醒就去认一次；没提到的不去。留底、“答的过程”写明为什么看。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
+    talk(lh, c, conv, "今天天气怎么样", plan=False)
+    assert lh.local.asked(CORRECT) == []
+    talk(lh, c, conv, "鸡蛋后天下午三点再买", [retimed("r1", "后天下午三点")], plan=False)
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 15
+    assert lh.scalar("SELECT payload->>'because' FROM records WHERE kind = 'audit.correct'") == "mention"
+    assert explain(c, conv, 3)["改"][0] == "看了你是不是在改我之前定的：话里提到了还在等的提醒"
+    talk(lh, c, conv, "刚才那条提醒还在吧", plan=False)                     # 指着说的也看
+    assert len(lh.local.asked(CORRECT)) == 2
+    c.reminder(rid, status="cancelled")
+    talk(lh, c, conv, "鸡蛋放冰箱能放多久", plan=False)                     # 没有还在等的了：不看
+    assert len(lh.local.asked(CORRECT)) == 2
+
+
+@pytest.mark.parametrize("text, line, yes", [
+    ("房东那边我不打了", "给房东打电话", True), ("例会换到周二了", "开例会", True), ("明天的药晚点吃", "吃药", True),
+    ("PPT 不做了", "PPT 做完了没有", True), ("提醒我一下明天的事情", "明天买鸡蛋", False), ("给我讲个笑话", "给房东打电话", False),
+    ("下午天气怎么样", "下午取快递", False)])
+def test_what_counts_as_mentioning(text, line, yes):
+    assert correct.mentions(text, line) is yes
+
+
+def test_chat_changes_a_reminder_from_another_conversation(lh, env):
+    """在新对话里改别处建的提醒（对话里说的、口述备忘里听出来的都算）：这个对话里的排前面，别处的写明是别处建的；更正记在说改动的
+    这个对话这一轮，“撤销”照常。只说“刚才那个”、话里没提到它的：模型指了别处的也不动，请云端问他是不是这一条。"""
+    c = lh.client()
+    a, b = uid(), uid()
+    eggs = remind(lh, c, a, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
+    was = head(env, eggs)
+    talk(lh, c, b, "刚才那个不用了", [{"target": "r1", "action": "cancel", "when": None}])
+    assert "r1：提醒「买鸡蛋」（" in lh.local.asked(CORRECT)[-1] and "，别的对话里建的\n" in lh.local.asked(CORRECT)[-1]
+    assert head(env, eggs) == was and corrs(env) == []
+    assert found(cloud_user(lh), "他要改的像是在别的对话里建的提醒「买鸡蛋」，但他没说到它，没动。请问他是不是这一条")
+    here = remind(lh, c, b, "后天提醒我取快递", "取快递", "后天")
+    talk(lh, c, b, "买鸡蛋那条改成买牛奶", [reword("r2", "买牛奶")])
+    listed = lh.local.asked(CORRECT)[-1].split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0].splitlines()
+    assert [x[:9] for x in listed] == ["r1：提醒「取快递", "r2：提醒「买鸡蛋"] and [x.endswith("别的对话里建的") for x in listed] == [False, True]
+    assert head(env, eggs) == {**was, "text": "买牛奶"} and head(env, here)["text"] == "取快递"
+    (k,) = corrs(env)
+    assert (k["conversation_id"], k["where"]["conversation_id"], k["where"]["turn"]) == (a, b, 3)
+    (item,) = [i["correction"] for i in c.sync("0")["items"] if i["type"] == "correction"]
+    assert (item["conversation_id"], item["turn"], item["line"]) == (b, 3, "提醒「买鸡蛋」改成「买牛奶」")
+    assert explain(c, b, 3)["改"][1] == "改了：提醒「买鸡蛋」改成「买牛奶」"
+    c.correction(k["correction_id"], status="undone")
+    assert head(env, eggs) == was
+    # 两条都说得通：不动，问他，备注里列出像是哪几条
+    remind(lh, c, a, "明天提醒我取快递单", "取快递单", "明天")
+    talk(lh, c, b, "快递那个取消", [{"target": None, "action": "cancel", "when": None}])
+    assert found(cloud_user(lh), "没说清是哪一条（像是「取快递」、「取快递单」），没动。请问他是哪一条") and len(corrs(env)) == 1
+    # 模型自己挑了一条的也一样；他把那条说全了，就是那条
+    talk(lh, c, b, "快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
+    assert found(cloud_user(lh), "没说清是哪一条（像是「取快递」、「取快递单」），没动。请问他是哪一条") and len(corrs(env)) == 1
+    talk(lh, c, b, "取快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
+    assert head(env, here)["status"] == "cancelled" and len(corrs(env)) == 2
+
+
+@pytest.mark.parametrize("text, target, when, more, rival", [
+    ("快递那个取消", "取快递", None, [], ["寄快递给表弟"]),                          # 只说了快递，两条都是
+    ("快递那条改到五点", "取快递", "五点", [], ["寄快递给表弟"]),                    # 新时间不帮着认是哪条
+    ("取快递那个不用了", "取快递", None, [], []),                                    # 说全了
+    ("给表弟的快递不用了", "寄快递给表弟", None, [], []),                            # 有另一条没有的字
+    ("六点的快递不用了", "取快递", None, [], []),                                    # 说了几点的：听模型的
+    ("快递那两个都取消", "取快递", None, ["寄快递给表弟"], []),                      # 两条都要改
+    ("刚才说的快递那个不用了", "取快递", None, [], []),                              # 刚才：这个对话里的
+    ("那个不用了", "取快递", None, [], []),                                          # 没说是什么事：听模型的
+    ("鸡蛋不用买了", "买鸡蛋", None, [], []),
+    ("买鸡蛋那条取消", "买鸡蛋", None, [], []),                                      # 说全了这条，那条没有
+    ("鸡蛋那条取消", "买鸡蛋", None, [], ["买鸡蛋和牛奶"]),
+])
+def test_two_reminders_that_fit_his_words_equally(text, target, when, more, rival):
+    """模型指了一条，照他的话另一条一样说得通：不动，问他。"""
+    texts = {"r1": "取快递", "r2": "买鸡蛋", "r3": "寄快递给表弟", "r4": "买鸡蛋和牛奶", "r5": "交电费"}
+    if text == "鸡蛋不用买了":
+        del texts["r4"]
+    shown = {k: {"kind": "chat.reminder", "p": {"text": t}, "here": k in ("r1", "r2")} for k, t in texts.items()}
+    ids = {t: k for k, t in texts.items()}
+    found_ = [{"target": ids[t], "action": "cancel", "when": when} for t in (target, *more)]
+    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_)] == rival
+
+
+def test_the_list_of_reminders_is_capped(lh, env):
+    """最多给它看 20 条、这个对话里的 12 条：超过的，话里提到的先留，再按这个对话里后建的、别处快到点的。响过的只看这个对话里的。"""
+    now = datetime.now().astimezone()
+    conv = uid()
+    lh.client()
+    for i in range(16):
+        asked_record(env, f"别处的事{i:02d}号", now + timedelta(days=30 - i))
+    asked_record(env, "别处响过的", now - timedelta(hours=1), fired=now - timedelta(hours=1))
+    for i in range(15):
+        asked_record(env, f"这里的事{i:02d}号", now + timedelta(days=1), conv=conv)
+    asked_record(env, "这里响过的", now - timedelta(hours=1), fired=now - timedelta(hours=1), conv=conv)
+    asked_record(env, "交物业费", now + timedelta(days=300))
+    lh.app.catch_up()
+    with env.pool.connection() as conn:
+        got = [(p["text"], here) for p, here in correct.waiting(conn, conv, "物业费那条不用了")]
+        assert [t for t, here in got if here] == ["这里响过的", *(f"这里的事{i:02d}号" for i in range(14, 3, -1))]
+        assert [t for t, here in got if not here] == [*(f"别处的事{i:02d}号" for i in range(15, 8, -1)), "交物业费"]
+
+
+def test_pending_time_waits_for_the_change(lh, env):
+    """上一轮在等补时间，这一轮说的是改以前的一条：摘提醒等改完再摘，把改了什么写给它看，不再建一遍。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
+    lh.local.remind = True
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交水费", "when": None, "deadline": False, "repeat": None, "until": None}]}
+    lh.cloud.answers.append(["什么时候？"])
+    follow(c.send(conv, uid(), "提醒我交水费"))
+    lh.local.remind = False
+    lh.local.answers[ASKED] = lambda p: {"reminders": [] if "改好了：\n<<<\n- 提醒「买鸡蛋」改成「买牛奶」\n>>>" in p else [
+        {"what": "买牛奶", "when": "明天", "deadline": False, "repeat": None, "until": None}]}
+    talk(lh, c, conv, "明天买鸡蛋那条，改成买牛奶", [reword("r1", "买牛奶")])
+    assert "交水费" in lh.local.asked(ASKED)[-1]                          # 等着补的照旧写给它看
+    assert lh.scalar("SELECT json_agg(text) FROM chat_reminders") == ["买牛奶"] and head(env, rid)["text"] == "买牛奶"
 
 
 def test_erasing_the_turn_the_memo_or_the_conversation_takes_the_rewording(lh, env):
@@ -959,12 +1142,11 @@ def test_correct_prompt_and_checks():
     now = datetime(2026, 12, 9, 14, 20).astimezone()
     p = correct.prompt(now, "那个不用了", {"r1": {"show": "提醒「交房租」"}})
     assert "r1：提醒「交房租」" in p and "{" not in p.split("只输出一个 JSON：", 1)[0].replace("{\"changes\": []}", "")
-    assert correct.check({"changes": [{"target": None, "action": "cancel", "what": None, "when": None, "reason": " "}]}) == [
-        {"target": None, "action": "cancel", "what": None, "when": None, "reason": None}]
-    assert correct.check({"changes": [{"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "reason": None}]}) == [
-        {"target": "r1", "action": "reword", "what": "买牛奶", "when": None, "reason": None}]
-    with pytest.raises(Exception):
-        correct.check({"changes": [{"target": "r1", "action": "delete"}]})
+    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "reason": " "}
+    assert correct.check({"changes": [one]}) == [{**one, "what": "买牛奶", "reason": None}]
+    for bad in ({**one, "action": "delete"}, {**one, "once": None}):
+        with pytest.raises(BadAnswer):
+            correct.check({"changes": [bad]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
     assert correct.WORDS.search("房东那条再加一句") and correct.WORDS.search("报告的跟进改问老板看过了没有")
     assert remember.PROMPT_VERSION == "remember-7"

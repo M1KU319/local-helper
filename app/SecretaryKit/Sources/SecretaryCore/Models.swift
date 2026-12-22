@@ -425,7 +425,7 @@ public struct ErrandVerdict: Codable, Sendable, Hashable {
 /// 决定下面挂的一处“你改了”（接口 3.9）：`line` 是入口写好的一句（“你改了：取消了这条提醒（原因：…），在 App 里”）。
 public struct DecisionCorrection: Codable, Sendable, Hashable, Identifiable {
     public var id: String
-    /// `cancel`、`retime`、`reword`（提醒的内容换了）、`undo`、`edit`、`remove`、`refill`（办事时填过的一格换了）。
+    /// `cancel`、`retime`、`skip`（重复的提醒跳过了一次）、`reword`（提醒的内容换了）、`undo`、`edit`、`remove`、`refill`（办事时填过的一格换了）。
     public var action: String
     public var line: String
     public var reason: String?
@@ -841,7 +841,7 @@ public struct Correction: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var id: String
-    /// `cancel`、`retime`、`reword`、`undo`。
+    /// `cancel`、`retime`、`skip`、`reword`、`undo`。
     public var action: String
     /// “取消了提醒「交房租」（明天 09:00）”“提醒「交房租」改到 12 月 21 日（星期一）10:00”“提醒「买鸡蛋」改成「买牛奶」”“撤销了记下的「住在曼城」”。
     public var line: String
