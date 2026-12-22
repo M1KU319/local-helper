@@ -7,8 +7,9 @@
     认出过一次就记住，以后到处都换，不靠模型每次都认出来。判断过的（有决定记录的）不再判断：你删掉的、挪过的，程序不会再写回去。
   · 给本地模型看这个名字、见过几次、哪几天、最多三句原文（evidence），回答隐私 / 公开 / 拿不准，带类别和一句理由。
   · 判成公开会漏出去，判成隐私只是多问一句，所以公开要过三关（judge）：第一遍说公开；类别是公开的东西才有的那几类；
-    再另问一次（LOOK，不给看第一遍的说法），说它本来就知道这是什么、不是你这边的：你在用、在看、
-    在讨论它不算，你自己做的、你单位的、你身边的人才知道的才算。第一遍说是普通词的，另问的是在这几句里是不是拿来当名字（USE）。差一关就是拿不准。
+    再另问一次（LOOK，不给看第一遍的说法），说它认识这个、原文里不是你这边的：你自己做的、你单位的、你身边的人才知道的算你这边的，你在用、
+    在看、在讨论它不算；还要光给名字、不给原文也说得出是什么（KNOW）。第一遍说是普通词的，另问的是在这几句里是不是拿来当名字（USE）。
+    差一关就是拿不准。
   · 地方按级定，不看出不出名：国家、省、地级以上的城市、国外的大城市、景点山水可以公开，市以下的（县级市、县、区、镇、乡、街道、村，
     英国的 borough、town、suburb、village）和那里的政府部门一律是隐私。中国的查行政区划表（below_city、_county）；别的单独问一次它是
     哪一级（LEVEL）：看着是地名的，和三关都过了、要写成公开的，都问。
@@ -120,6 +121,17 @@ LOOK = """有人要把「{name}」这个名字原样发给不认识他的人，�
 只输出一个 JSON：{{"line": "没有", "tied": false, "what": "它是什么、从哪看出来的，一句话", "open": "分不清"}}"""
 LOOK_SCHEMA = schema(line={"type": "string"}, tied={"type": "boolean"}, what={"type": "string"}, open={"type": "string", "enum": list(OPEN)})
 
+# 光给名字、不给原文，问它是什么。和原文放在一起问，模型看着原文就说自己知道：编的内部系统，原文里有一句同名的「官网下载页」，它说知道
+KNOW_VERSION = "name-know-1"
+KNOW = """「{name}」是什么？不给你上下文，只凭你本来就知道的答，不要照字面猜。
+know 只能写下面一个：
+- 知道：你说得出它具体是哪一个：谁做的、谁写的、在哪里、因为什么出名。软件、牌子、机构、地方、名人、书、技术名词都算。
+- 猜的：照字面猜得出大概是什么，说不出具体是哪一个。
+- 不知道：没听说过。
+字符串里引用原话用「」，不要用英文双引号。
+只输出一个 JSON：{{"what": "它具体是哪一个，一句话", "know": "不知道"}}"""
+KNOW_SCHEMA = schema(what={"type": "string"}, know={"type": "string", "enum": [KNOWN, "猜的", "不知道"]})
+
 # 第一遍说是普通词的，另问的是这个：问「认不认识」不对路，普通词没有谁认识谁
 PLAIN_USE = "平常的词"
 USES = (PLAIN_USE, "拿来当名字", "看不出")
@@ -203,17 +215,17 @@ def _ask(vision, template: str, sch: dict, what: str, ok, think: str = "none", *
 
 
 def judge(vision, name: str, count: int, days: list[str], lines: list[str]) -> dict:
-    """判断一个名字：{verdict, kind, what, first（第一遍怎么说的）, look（另问的 LOOK 或 USE）、level（没问是 None）,
+    """判断一个名字：{verdict, kind, what, first（第一遍怎么说的）, look（另问的 LOOK 或 USE）、know、level（没问是 None）,
     prompt（问了哪几份）}。
     lines：出现它的几句原文。程序自己认得的（below_city）不问模型，prompt 是 None。"""
     if kind := below_city(name):
         return {"verdict": PRIVATE, "kind": kind, "what": "市以下的地方" + ("的单位" if kind == "机构" else ""), "first": PRIVATE,
-                "look": None, "level": None, "prompt": None}
+                "look": None, "know": None, "level": None, "prompt": None}
     shown = "\n".join(f"- {x}" for x in lines) or "（没找到原文）"
     a = _ask(vision, JUDGE, JUDGE_SCHEMA, "判断名字", lambda a: isinstance(a.get("what"), str) and isinstance(a.get("kind"), str)
              and a.get("verdict") in (PRIVATE, PUBLIC, UNSURE), name=name, count=count, days=span(days), lines=shown)
     out = {"verdict": a["verdict"], "kind": a["kind"] if a["kind"] in SECTION else OTHER, "what": a["what"].strip().rstrip("。"),
-           "first": a["verdict"], "look": None, "level": None, "prompt": JUDGE_VERSION}
+           "first": a["verdict"], "look": None, "know": None, "level": None, "prompt": JUDGE_VERSION}
 
     def below() -> bool:
         """单独问一次是哪一级：市以下的吗。表里是县级、模型说是城市的也算；和景点、普通词同名的听模型的。"""
@@ -238,6 +250,12 @@ def judge(vision, name: str, count: int, days: list[str], lines: list[str]) -> d
             out["look"] = {k: look[k] for k in ("what", "open", "tied")}
             out["prompt"] += f"+{LOOK_VERSION}"
             fine = look["open"] == KNOWN and not look["tied"]
+            if fine:
+                know = _ask(vision, KNOW, KNOW_SCHEMA, "看认不认识这个名字", lambda a: isinstance(a.get("what"), str)
+                            and a.get("know") in (KNOWN, "猜的", "不知道"), name=name)
+                out["know"] = {k: know[k] for k in ("what", "know")}
+                out["prompt"] += f"+{KNOW_VERSION}"
+                fine = know["know"] == KNOWN
         if fine:
             out["verdict"] = PRIVATE if out["level"] is None and below() else PUBLIC
     return out
@@ -367,7 +385,7 @@ def _judge(app, c: dict) -> str:
         lines, found = evidence(conn, c["name"])
         apps = [] if below_city(c["name"]) or _county(c["name"]) else media(conn, c["name"])
     if apps:
-        got = {"verdict": PUBLIC, "kind": OTHER, "what": f"只在「{'」「'.join(apps)}」里见过", "first": PUBLIC, "look": None,
+        got = {"verdict": PUBLIC, "kind": OTHER, "what": f"只在「{'」「'.join(apps)}」里见过", "first": PUBLIC, "look": None, "know": None,
                "level": None, "prompt": None}
     else:
         got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
@@ -379,12 +397,13 @@ def _judge(app, c: dict) -> str:
     why = (got["what"] + "。" + (f"见过 {c['count']} 次（{span(c['days'])}）" if c["count"] else "以前记在「待确认」里")
            + (f"，在{where}里" if where else "") + (f"；以前{'判成了公开' if c['before'] == PUBLIC else '拿不准'}，又看了一遍" if "before" in c else ""))
     section = {PRIVATE: SECTION[kind], PUBLIC: None if kind == WORD else KEEP, UNSURE: PENDING}[verdict]
+    chose = f"「{c['name']}」是「{apps[0]}」里放的内容，不换成代号" if apps else _chose(c["name"], verdict, kind)
     _write(app, decisions.record(
-        decisions.NAME, f"「{c['name']}」是「{apps[0]}」里放的内容，不换成代号" if apps else _chose(c["name"], verdict, kind), decisions.FOUND if found else decisions.SELF, why, by=decisions.MODEL if asked else decisions.CODE,
+        decisions.NAME, chose, decisions.FOUND if found else decisions.SELF, why, by=decisions.MODEL if asked else decisions.CODE,
         conversation_id=None, refs=[{k: f[k] for k in ("kind", "id", "seq")} for f in found],
         model=app.ctx.vision.model if asked else None, prompt=got["prompt"],
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
-                "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], "first": got["first"], "look": got["look"], "level": got["level"],
+                "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], **{k: got[k] for k in ("first", "look", "know", "level")},
                 "rules": RULES, **({"media": apps} if apps else {})}),
         section=section, movable=(PENDING, KEEP) if c.get("before") == PUBLIC else (PENDING,), count=c["count"] if verdict == UNSURE else None,
         found=(found, top))

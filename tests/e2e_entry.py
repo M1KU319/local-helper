@@ -323,6 +323,8 @@ class Local(BaseHTTPRequestHandler):
             ans = {"what": "编的理由", "kind": kind, "verdict": verdict}
         elif "你来挑错：它是外面公开的东西，还是他这边的东西" in prompt:             # 判成公开的再看一遍
             ans = {"what": "大家都用的", "open": "知道", "tied": False}
+        elif "只凭你本来就知道的答" in prompt:                          # 光给名字，问认不认识
+            ans = {"what": "大家都用的", "know": "知道"}
         elif "是哪一级的地方？" in prompt:                            # 要写成公开的再看是哪一级的地方
             ans = {"what": "软件", "level": "不是地方"}
         elif "他自己写了一句它是什么" in prompt:                        # 照他写的一句归类

@@ -46,8 +46,9 @@ CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个�
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
-JUDGE, LOOK, USE, LEVEL, NAME_SAID = ("一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "是一个平常说的词，也可能有人拿它当名字",
-                                      "是哪一级的地方？", "他自己写了一句它是什么")
+JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
+    "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
+    "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
 
 
 def fill_none(prompt: str) -> dict:
@@ -71,7 +72,8 @@ class FakeLocal:
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
-                        LOOK: {"what": "不知道", "open": "没出处", "tied": True}, USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
+                        LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
+                        USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
                         NAME_SAID: {"kind": "其他", "verdict": "隐私"},
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}

@@ -601,7 +601,7 @@ def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: 
           f"判成隐私 {n[PRIVATE]}、公开 {n[PUBLIC]}、拿不准 {n[UNSURE]}；回答不合格式 {broken}；"
           + (f"每个 中位 {statistics.median(took):.1f} 秒，最慢 {max(took):.1f} 秒" if took else ""))
     for name, want, g in wrong:
-        look = f"；另问：{g['look']}" if g["look"] else ""
+        look = "".join(f"；另问：{g[k]}" for k in ("look", "know") if g[k])
         print(f"  {'拿不准' if ok(g['verdict'], want) else '错'}：{name}（应当{want}）判成{g['verdict']}，第一遍说{g['first']}（{g['kind']}）：{g['what']}{look}")
     return out
 
@@ -664,7 +664,7 @@ def main() -> None:
     args = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
-    print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.USE_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
+    print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.KNOW_VERSION}、{names.USE_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
     if args.hold:
         if args.only in (None, "地方"):
             run_places(v, "地方（留着的）", PLACES_HOLD, args.rounds)
