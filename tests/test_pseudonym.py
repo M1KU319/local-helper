@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 
 import pytest
 
@@ -2119,3 +2120,12 @@ def test_visa_reference_words_stay():
 def test_a_form_number_in_the_dictionary_is_his():
     """词典里写了的（他管一个项目叫 P85）：照词典换。"""
     assert Pseudonymizer(Codebook(), Dictionary(entries=[("项目", ["P85"])]), 1).apply("P85 表") == "<项目1> 表"
+
+
+def test_the_counting_script_keeps_up():
+    """scripts/pseudonym_stats.py 改写了 rules()：这边加了参数它没跟上，跑不起来，几天没人知道。"""
+    from scripts.pseudonym_stats import Counting
+    p = Counting(Codebook(), D, 1)
+    p.hits, p.forms = Counter(), defaultdict(set)
+    p.apply("张三和张三说，平安银行的人打 07700 900123 找他")
+    assert (p.hits["名字"], len(p.forms["名字"]), p.hits["不换"], sum(p.hits.values())) == (2, 1, 1, 4)

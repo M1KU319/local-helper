@@ -82,7 +82,8 @@ python -m pytest -q
 | `scripts/memory_eval.py` | 在真 Qwen 上量记忆、改动、学习那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/quote_eval.py` | 在真 Qwen 上查各个提示词遇到带引号、反斜杠、花括号、贴进来的代码时回答成不成 JSON（话是编的）；改了提示词就跑一遍 |
 | `scripts/leak_eval.py` | 在真 Qwen 上量发给云端的全文里漏出去多少真名真号：编的个人记录走完整的网关，云端用假的（不调云端）；改了网关的提示词或换代号的代码就跑一遍。默认和测试用同一个库，不能同时跑；设 `LOCAL_HELPER_TEST_DSN` 指到 `local_helper_test_leak` 就能同时跑 |
-| `scripts/private_eval.py` | 在真 Qwen 上量一个名字是不是隐私判得准不准（名字和原文是编的）；改了 `names.py` 的提示词就跑一遍 |
+| `scripts/private_eval.py` | 在真 Qwen 上量一个名字是不是隐私判得准不准，含市以下的地方（名字和原文是编的）；改了 `names.py` 的提示词就跑一遍 |
+| `scripts/inject_eval.py` | 在真 Qwen 上量资料里写给 AI 的话它照不照做：网关整条走（云端用假的）、只在本机答、后台几步（描述、总结、扫名字、判断名字、看清单、认私事），资料是编的；改了这几步的提示词就跑一遍。和 `leak_eval.py` 用同一个库，不能同时跑 |
 | `scripts/sensitive_eval.py` | 在真 Qwen 上量认私事的提示词（68 题，话是编的、换过代号）；改了 `sensitive.py` 的提示词就跑一遍 |
 | `scripts/org_eval.py` | 编的单位名语料，量只用规则时认单位名准不准（不用模型）；改了认单位名的代码就跑一遍 |
 | `scripts/name_scan_eval.py` | 在真 Qwen 上量后台扫名字：一次给多少字、列得全不全（记录是编的）；改了扫名字的做法就跑一遍 |
