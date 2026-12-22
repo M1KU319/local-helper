@@ -328,7 +328,7 @@ def test_materials_fit_by_priority(env, monkeypatch):
     """资料装不下时：搜到的先装，这段时间的片段均匀地留（最晚的不会全丢）；这段时间以外搜到的另放在后面；每行带星期几。
     他对秘书说的话：这个对话里的不放。提醒带到点的时刻、状态。"""
     env.w.upload([frame(f"2026-12-08T{h:02}:{m:02}:00", "Code", f"文件{h}-{m}", f"第 {h} 点 {m} 分写的代码") for h in range(9, 21) for m in range(0, 60, 12)]
-                 + [frame("2026-12-08T15:30:00", "微信", "刘叔", "刘叔：房租涨到 1200"), frame("2026-12-01T10:00:00", "微信", "刘叔", "刘叔：房租可能涨到 1250")])
+                 + [frame("2026-12-08T15:30:00", "微信", "刘叔", "刘叔：房租涨到 1200，周五给准话。今天看了 3 小时今日头条"), frame("2026-12-01T10:00:00", "微信", "刘叔", "刘叔：房租可能涨到 1250")])
     env.project()
     made, due = ms("2026-12-08T13:00:00"), ms("2026-12-14T09:00:00")
     with env.pool.connection() as conn:
@@ -344,6 +344,7 @@ def test_materials_fit_by_priority(env, monkeypatch):
         text, used, total, _, _ = gateway.gather(conn, None, "昨天刘叔说房租多少", day, utc("2026-12-09T12:00:00"), "here")
     inside, outside = text.split("\n" + gateway.OUTSIDE + "\n")
     assert len(text) <= 1500 + len(gateway.OUTSIDE) and len(used) < total
+    assert "周五给准话。当天看了 3 小时今日头条（周五是 12-11）" in inside      # 照抄出来不会成了现在的今天；说的周五是几号
     assert "12-08 周二 15:30–15:30 屏幕｜微信｜刘叔" in inside and "12-01 周二 10:00–10:00 屏幕｜微信｜刘叔" in outside and "1250" in outside
     assert "提醒｜还没到点：交房租（定在 12 月 14 日（星期一）09:00 提醒；你明说要提醒的）" in inside
     assert "刘叔说房租 1200（there）" in inside and "（here）" not in text

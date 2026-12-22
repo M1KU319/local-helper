@@ -545,7 +545,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     room, took = MATERIALS, []
     for k, (at, line, refs, *rest) in items.items():
         if refs[0]["kind"] != MESSAGE and at.astimezone().date() != now.astimezone().date():
-            line = re.sub("今[天日]", "当天", line)            # 照抄出来就成了现在的今天。聊天的原话不动
+            line = re.sub("今天|今日(?!头条)", "当天", line)            # 照抄出来就成了现在的今天。聊天的原话不动
         if said := when.said_weekdays(line, at.astimezone().date()):
             line += f"（{said}）"
         if len(line) + 7 <= room:            # 7：编号和换行
