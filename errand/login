@@ -1,0 +1,4 @@
+#!/bin/sh
+# 难题问 Gemini 用的 agy 登录一次（docs/秘书.md）：会打开浏览器，用你的 Google 账号登录。
+# 登录只存在 data/agy 里，不进钥匙串，也不动你平时那份 ~/.gemini。
+cd "$(dirname "$0")" && ERRAND_RUN=. exec ../.venv/bin/python expert.py login

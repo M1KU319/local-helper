@@ -1,4 +1,5 @@
 // ./do 用的浏览器工具（MCP，标准输入输出）：open、look、fill、click 四样，直接用装好的 @qwen-code/browser-use 连用户的 Chrome。
+// 配了 LOCAL_HELPER_AGY 的再加一样 ask_expert：难题问 Gemini，事都在 expert.py 里做，这里只把关卡给的编号交给它。
 // 不带原来的 js 工具：它能跑任意代码，关卡看不住（gate.py 只看得见这里的参数）。
 //
 // 每次看页面都把关卡要用的写进 $ERRAND_RUN/state.json：
@@ -8,6 +9,7 @@
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
 // 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
 // open、fill、click 动手以前先查 gate.jsonl：关卡没放行过这一次的调用，就是钩子没跑（没批准），一律不做。
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 
@@ -197,6 +199,13 @@ async function click(args) {
   return `点了「${name}」。现在的页面（还没变就过一会儿再 look）：\n` + await look();
 }
 
+// 难题问 Gemini：只交编号，问话由 expert.py 照关卡记下的那份换代号、查过再发。他按了停（signal）就把它停掉
+function ask(args, { signal }) {
+  const g = passed('ask_expert', args);
+  return new Promise((ok, no) => execFile('../.venv/bin/python', ['expert.py', g.decision === 'ask' ? 'send' : 'ask', g.ask], { signal, maxBuffer: 2 ** 26 },
+    (e, out, err) => (e ? no(new Error(err.trim() || e.message)) : ok(out.trim()))));
+}
+
 async function open(args) {
   passed('open', args);
   agent ??= await setupBrowserRuntime(); browser ??= await agent.browsers.get('chrome');
@@ -207,7 +216,7 @@ async function open(args) {
 }
 
 const server = new McpServer({ name: 'errand', version: '1' });
-const tool = (name, description, inputSchema, run) => server.registerTool(name, { description, inputSchema }, async (args) => ({ content: [{ type: 'text', text: await run(args) }] }));
+const tool = (name, description, inputSchema, run) => server.registerTool(name, { description, inputSchema }, async (args, extra) => ({ content: [{ type: 'text', text: await run(args, extra) }] }));
 const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
 tool('open', '打开一个网址，返回页面上的字和每个能动的东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, open);
 tool('look', '再看一遍现在的页面：上面的字、每个能动的东西的 ref、每一格现在的值。', {}, () => { if (!tab) throw new Error('还没打开网页，先 open。'); return look(); });
@@ -218,6 +227,9 @@ tool('fill', '填一格：打字、在下拉框里选、选中一个单选、勾
   source: z.string().min(1).describe('依据：said 抄用户说的那几个字；about_me、habit 写那一条的编号（如 f3、h1，几条用逗号隔开）；page 抄网页上的那句话；guess 推的、翻译的写从哪一条（编号，或者用「」引用户的原话）、怎么推的，没有依据的写为什么这么选'),
 }, fill);
 tool('click', '点一下按钮、链接、下拉框。改不回的（提交、发送、删除、同意条款）程序会先停下来问用户。返回点完以后的页面。', { ref }, click);
+if (process.env.LOCAL_HELPER_AGY) tool('ask_expert', '遇到难题问 Gemini：官方规定怎么理解、该选哪一类、网页报的错是什么意思、要写一段长的正式的话。名字号码由程序换成代号再发，回答里换回来。要等几分钟。', {
+  question: z.string().min(1).describe('问话。Gemini 看不见网页，也不知道前面说过什么：把要知道的背景、网页上的原话、有哪几个选项、你拿不准什么都写进去。程序叫你只写编号时，写 g1 这样的编号'),
+}, ask);
 
 async function leave() {               // 退出：填到一半的页面留在用户的 Chrome 里
   if (tab) await browser.tabs.finalize({ keep: [{ tab, status: 'deliverable' }] });
