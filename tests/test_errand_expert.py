@@ -380,7 +380,7 @@ def test_no_answer(his, box) -> None:
 
 
 def test_stopped_halfway(his, box) -> None:
-    """他按了停：agy 跟着停；下一句话时记成发出去了、没等到回答。"""
+    """他按了停：agy 跟着停，它的目录删掉；下一句话时记成发出去了、没等到回答。"""
     (box / "do.json").write_text(json.dumps({"sleep": 60, "response": "x"}))
     assert his.pre(ASK, {"question": HARD})[0] == "allow"
     p = subprocess.Popen([sys.executable, "expert.py", "ask", "g1"], cwd=ERRAND, env=his.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -392,6 +392,7 @@ def test_stopped_halfway(his, box) -> None:
     assert subprocess.run(["pgrep", "-f", f"^{agy}"], capture_output=True).returncode == 0
     p.send_signal(signal.SIGTERM)
     assert p.wait(10) == 1 and subprocess.run(["pgrep", "-f", f"^{agy}"], capture_output=True).returncode == 1
+    assert not (his.d / "g1.work").exists()                                # 登录的拷贝、它记下的问话也删了
     his.hook("UserPromptSubmit", prompt="算了", submitted_prompt="算了", prompt_id="s########1")
     assert (his.asks()[-1]["state"], his.asks()[-1]["sent"], his.asks()[-1]["error"]) == ("failed", True, "发出去了，没等到回答就停了")
 
