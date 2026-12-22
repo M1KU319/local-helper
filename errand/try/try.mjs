@@ -10,9 +10,9 @@ import { serve } from './form.mjs';
 
 const HERE = path.dirname(import.meta.dirname), M = os.homedir() + '/.qwen/browser-use/node_modules/@modelcontextprotocol/sdk/dist/esm/client/';
 const { Client } = await import(M + 'index.js'), { StdioClientTransport } = await import(M + 'stdio.js');
-const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted"}')));
+const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted","facts":[]}')));
 await new Promise((ready) => inbox.listen(0, '127.0.0.1', ready));
-const RUN = fs.mkdtempSync(os.tmpdir() + '/errand-'), env = { ...process.env, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
+const RUN = fs.mkdtempSync(os.tmpdir() + '/errand-'), env = { ...process.env, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', LOCAL_HELPER_READ_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
 const form = await serve(0), URL0 = `http://127.0.0.1:${form.port}/apply`;
 const mcp = new Client({ name: 'try', version: '1' });
 await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [HERE + '/browser.mjs'], env, cwd: HERE, stderr: 'inherit' }));
