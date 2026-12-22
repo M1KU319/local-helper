@@ -1,13 +1,12 @@
 """扫名字（projections/name_scan.py）：每条带字的记录切成行、去重，后台让本地模型列出名字，交给判断名字的那一步（gateway.candidates）。
-模型是 test_screen_descriptions.py 的假代理；字、名字全是编的。"""
+模型是 test_screen_descriptions.py 的假服务；字、名字全是编的。"""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-import httpx
 from conftest import frame, ms, note
-from test_screen_descriptions import ORIG, Clock, FakeProxy, run, worker
+from test_screen_descriptions import QWEN, Clock, FakeModel, run, worker
 from test_voice import FakeAsr, memo, sha
 from test_voice import worker as voice_worker
 
@@ -72,11 +71,11 @@ def test_each_line_is_scanned_once_and_feeds_the_candidates(env):
     assert set(lines(env).values()) == {None}
 
     clock = Clock("2026-12-09T12:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.names = [lister(("林晓棠", "人物"), ("老潘", "人物"), ("88213", "单号"), ("不在字里的名字", "人物"))]
-    d = worker(env, proxy, clock)
+    model = FakeModel(clock, loaded=QWEN)
+    model.names = [lister(("林晓棠", "人物"), ("老潘", "人物"), ("88213", "单号"), ("不在字里的名字", "人物"))]
+    d = worker(env, model, clock)
     run(env, d)
-    assert len(proxy.scans) == 1 and "马上要发给云端的大模型" in proxy.scans[0]          # 字不多：一次扫完
+    assert len(model.scans) == 1 and "马上要发给云端的大模型" in model.scans[0]          # 字不多：一次扫完
     got = lines(env)
     assert got["林晓棠:周五去青梧科技面试"] == ["林晓棠", "青梧科技"] and got["老潘"] == ["老潘"] and got["联系人"] == []
     assert got["林晓棠:订单 88213 到了"] == ["林晓棠", "88213"]
@@ -87,29 +86,29 @@ def test_each_line_is_scanned_once_and_feeds_the_candidates(env):
     assert c["青梧科技"] == (1, ["2026-12-08"]) and "88213" not in c
     assert "林晓棠" not in found(env, Dictionary(entries=[("人物", ["林晓棠"])]))           # 词典里有的不要
     run(env, d)
-    assert len(proxy.scans) == 1                                                           # 扫过的不再扫
+    assert len(model.scans) == 1                                                           # 扫过的不再扫
 
     # 新来的一帧：只扫没见过的那一行；模型正忙着就等它空下来
     env.w.upload([frame("2026-12-09T11:00:00", "WeChat", "林晓棠", f"{side}\n林晓棠：好的")])
     env.project()
-    proxy.in_flight = 1
+    model.in_flight = 1
     run(env, d)
-    assert len(proxy.scans) == 1 and d.note == "扫名字：等模型空下来"
-    proxy.in_flight = 0
+    assert len(model.scans) == 1 and d.note == "扫名字：等模型空下来"
+    model.in_flight = 0
     run(env, d)
-    assert len(proxy.scans) == 2 and proxy.scans[1].split("<<<\n", 1)[1].startswith("林晓棠:好的\n>>>")
+    assert len(model.scans) == 2 and model.scans[1].split("<<<\n", 1)[1].startswith("林晓棠:好的\n>>>")
     assert next(p for p in env.r.status()["projections"] if p["name"] == "name_scan")["progress"] == {
         "texts": 6, "lines": 13, "scanned": 13, "failed": 0, "named": 7, "waiting_chars": 0}
 
     # 回答一直不能用：问 3 次，这几行记下原因，不再扫
     env.w.upload([note("n2", "周日和阿岚爬山")])
     env.project()
-    proxy.names = [httpx.Response(200, json={"choices": [{"message": {"content": "不是 JSON"}}]})] * 3
+    model.names = ['{"names": [{"text": "断在'] * 3
     run(env, d)
-    assert len(proxy.scans) == 5
+    assert len(model.scans) == 5
     assert env.scalar("SELECT error FROM name_lines WHERE line = '周日和阿岚爬山'").startswith("回答不是 JSON")
     run(env, d)
-    assert len(proxy.scans) == 5
+    assert len(model.scans) == 5
 
 
 def test_erase_takes_the_lines_and_names_with_it(env):
@@ -118,9 +117,9 @@ def test_erase_takes_the_lines_and_names_with_it(env):
                   note("b", "群聊\n联系人 林晓棠\n好的", "2026-12-08T11:00:00")])
     env.project()
     clock = Clock("2026-12-08T12:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.names = [lister(("林晓棠", "人物"), ("韩医生", "人物"))]
-    run(env, worker(env, proxy, clock))
+    model = FakeModel(clock, loaded=QWEN)
+    model.names = [lister(("林晓棠", "人物"), ("韩医生", "人物"))]
+    run(env, worker(env, model, clock))
     assert set(found(env)) == {"林晓棠", "韩医生", "蓝湖诊所"}
     t = datetime(2026, 12, 8, 9, tzinfo=timezone.utc)
     scope = erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes")
@@ -166,7 +165,7 @@ def test_candidates_merge_member_counts_and_keep_nicknames_listed_as_persons(env
                   note("n4", "问一下青栎发货群（6）里的人", "2026-12-09T08:30:00")])
     env.project()
     clock = Clock("2026-12-09T12:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
+    model = FakeModel(clock, loaded=QWEN)
 
     def names(prompt: str) -> dict:
         body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
@@ -175,8 +174,8 @@ def test_candidates_merge_member_counts_and_keep_nicknames_listed_as_persons(env
         got += [{"text": "小米", "type": "人物"}] if "带小米" in body else []
         got += [{"text": "小米", "type": "公司"}] if "小米手机" in body else []
         return {"names": got + [{"text": "岚溪县农业农村局", "type": "机构"}] * ("农业农村局" in body)}
-    proxy.names = [names]
-    run(env, worker(env, proxy, clock))
+    model.names = [names]
+    run(env, worker(env, model, clock))
     c = found(env)
     assert c["青栎发货群"][0] >= 2 and not any("(6)" in n or "（6）" in n for n in c)
     assert "小米" in c and "岚溪县农业农村局" in c

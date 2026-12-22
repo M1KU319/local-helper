@@ -35,8 +35,8 @@ class Settings:
     chunk_chars: int = 800                   # 每段多少个字
     chunk_overlap: int = 100                 # 相邻两段重叠多少个字
 
-    # 看图模型：给屏幕片段写描述，写每小时、每天的总结。OpenAI 格式的聊天接口（/v1），前面是 Windows 上管加载、换档、卸载的代理
-    # （/proxy/status 等，在地址去掉 /v1 的根上）。没配时描述和总结整个不启动、不连网，别的投影器照常。见 docs/模型接口.md。
+    # 看图模型：给屏幕片段写描述，写每小时、每天的总结。OpenAI 格式的聊天接口（/v1），Windows 上的 Basalt；
+    # 看状态、加载也在 /v1 下（/v1/status、/v1/load）。没配时描述和总结整个不启动、不连网，别的投影器照常。见 docs/模型接口.md。
     vision_url: str | None = None
     vision_model: str = ""
     vision_key: str | None = None

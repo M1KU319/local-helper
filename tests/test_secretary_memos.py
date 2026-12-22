@@ -445,7 +445,7 @@ def test_followup_is_dated_from_where_it_was_said(lh, env):
 
 
 def test_followup_outside_the_buckets_drops_only_itself(lh, env):
-    """找跟进的 when 写了档外的（「四周后」：代理不按 enum 约束）：只丢这一条，记进留底的 rejected；同一段里明说的提醒、
+    """找跟进的 when 写了档外的（「四周后」）：只丢这一条，记进留底的 rejected；同一段里明说的提醒、
     别的跟进照建。两周后、一个月后是档。"""
     c = lh.client()
     t = datetime.now().astimezone() - timedelta(minutes=5)

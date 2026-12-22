@@ -1,4 +1,4 @@
-"""每小时、每天的总结：接在看图描述后面，用同一台模型（Windows 上的 Qwen 原版档）。
+"""每小时、每天的总结：接在看图描述后面，用同一台模型（Windows 上的 Qwen）。
 
   · 每小时：这一小时的各段（起止｜App｜窗口｜what｜details，没有记录的空档单独一行），
     和这一小时里开始录的、转好了的口述备忘（几点开始、录了多长、转出的字）→ summary、blocks、entities。
@@ -23,14 +23,13 @@
 写好一条：全文、向量把它收进去（kind 是 screen.hour、screen.day），
 日记文件（docs/总结/YYYY-MM-DD.md，见 write_diary）重写一遍。
 
-回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：当场再问，一共最多 3 次；还不行，这一条记下 error，往下走。
+回答不能用（断在半截）：当场再问，一共最多 3 次；还不行，这一条记下 error，往下走。
 `local-helper retry screen_summaries` 把没写成的重做一遍（to_retry）：一小时重做成了，那一天的资料变了，投影器删掉它、后台活重做。
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
@@ -39,7 +38,7 @@ from pathlib import Path
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 
-from ..vision import BadAnswer
+from ..vision import STRING, STRINGS, schema
 from . import Ctx, Projector, describe, screen, touch, voice
 
 HOUR, DAY = "screen.hour", "screen.day"
@@ -95,6 +94,10 @@ DAY_PROMPT = """你在给一个人的电脑使用记录写一天的总结。
  "done": ["有结果的事"],
  "open": ["没做完的事"],
  "timeline": [{{"start": "HH:MM", "end": "HH:MM", "title": "动词开头，15 字以内"}}]}}"""
+
+_BLOCKS = {"type": "array", "items": schema(start=STRING, end=STRING, title=STRING)}
+SCHEMA = {"hour": schema(summary=STRING, blocks=_BLOCKS, entities=STRINGS),      # 有没有备忘都是这一份
+          "day": schema(summary=STRING, done=STRINGS, open=STRINGS, timeline=_BLOCKS)}
 
 # 提示词和资料的写法：一变，指纹就变，清空重算
 PROMPT_VERSION = hashlib.sha256(f"{HOUR_PROMPT}|{DAY_PROMPT}|{EMPTY}|{screen.GAP}".encode()).hexdigest()[:8]
@@ -399,29 +402,6 @@ def request(conn: Connection, period: Hour | Day, model: str) -> tuple[str, dict
            "summary": None, "blocks": None, "entities": None, "done": None, "open": None, "timeline": None,
            "apps": apps, "error": None, "model": model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": 0}
     return text, row
-
-
-def _blocks(v: object) -> list[dict]:
-    if not (isinstance(v, list) and all(isinstance(b, dict) and all(isinstance(b.get(k), str)
-                                                                    for k in ("start", "end", "title")) for b in v)):
-        raise BadAnswer(f"时间块不对：{json.dumps(v, ensure_ascii=False)[:500]}")
-    return [{"start": b["start"], "end": b["end"], "title": b["title"]} for b in v]
-
-
-def _strings(ans: dict, key: str) -> list[str]:
-    if not isinstance(ans.get(key), list):
-        raise BadAnswer(f"回答缺 {key}：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    return [str(x) for x in ans[key]]
-
-
-def check(level: str, ans: dict) -> dict:
-    """模型的回答 → 要存的几项。缺字段：BadAnswer。"""
-    if not isinstance(ans.get("summary"), str):
-        raise BadAnswer(f"回答缺 summary：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    if level == "hour":
-        return {"summary": ans["summary"], "blocks": _blocks(ans.get("blocks")), "entities": _strings(ans, "entities")}
-    return {"summary": ans["summary"], "done": _strings(ans, "done"), "open": _strings(ans, "open"),
-            "timeline": _blocks(ans.get("timeline"))}
 
 
 def current_basis(conn: Connection | Cursor, r: dict) -> str | None:

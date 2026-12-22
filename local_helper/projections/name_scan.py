@@ -192,7 +192,7 @@ def prompt(lines: list[dict]) -> str:
 
 
 def found(lines: list[dict], ans: dict) -> list[list[dict]]:
-    """本地模型的回答（gateway.check_scan 查过格式、只留真在这几行里的）加上程序按尾巴认出的单位名，记在各自所在的那几行上。"""
+    """本地模型的回答（gateway.check_scan 只留真在这几行里的）加上程序按尾巴认出的单位名，记在各自所在的那几行上。"""
     from ..gateway import check_scan
     body = "\n".join(x["line"] for x in lines)
     listed, _ = check_scan(ans, body)

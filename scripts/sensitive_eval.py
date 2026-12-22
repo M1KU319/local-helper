@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“这一轮要发给云端的那条里有没有他本人的私事”（local_helper/sensitive.py）：
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“这一轮要发给云端的那条里有没有他本人的私事”（local_helper/sensitive.py）：
 话和资料全是编的，已经换成了代号，和网关发出去的样子一样（gateway.user_message）；不碰总账。
 
   python scripts/sensitive_eval.py              每题问 3 遍

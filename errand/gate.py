@@ -534,7 +534,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
 
 
 def model() -> tuple[check.Ask, str]:
-    """本机模型（.env 里看图的那个，原版档）：拆要求、逐条判，不带工具。"""
+    """本机模型（.env 里看图的那个）：拆要求、逐条判，不带工具。"""
     env = settings()
     v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
     return lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0], v.model

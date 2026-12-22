@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "moto[s3]"]
+dev = ["pytest", "moto[s3]", "jsonschema"]
 
 [project.scripts]
 local-helper = "local_helper.cli:main"

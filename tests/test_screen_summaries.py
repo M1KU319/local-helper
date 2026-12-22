@@ -1,4 +1,4 @@
-"""每小时、每天的总结：接在看图描述后面，同一个后台活、同一台模型（测试里是假的代理，见 test_screen_descriptions.py）。
+"""每小时、每天的总结：接在看图描述后面，同一个后台活、同一台模型（测试里是假的服务，见 test_screen_descriptions.py）。
 口述备忘的文字用假的转写（test_voice.py 的 FakeAsr）。
 
 帧和备忘带着 tz_offset_min = 480（北京时间）：本地的 2026-12-09 从 2026-12-08T16:00Z 开始。
@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import anyio
 from fastapi.testclient import TestClient
 from mcp.client import Client
-from test_screen_descriptions import ORIG, SCREEN, Clock, FakeProxy, run, shot, video, worker
+from test_screen_descriptions import QWEN, SCREEN, Clock, FakeModel, run, shot, video, worker
 from test_voice import SOURCE as VOICE
 from test_voice import FakeAsr, sha
 from test_voice import memo as voice_memo
@@ -87,15 +87,15 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     ])
     env.project()
     clock = Clock("2026-12-08T17:30:00")                       # 本地 12-09 01:30
-    proxy = FakeProxy(clock)                                   # 休眠
-    proxy.answers.update({"2026-12-08 23:00–24:00": HOUR_23, "2026-12-08": DAY_8})
-    w = worker(env, proxy, clock)
+    model = FakeModel(clock)                                   # 没加载
+    model.answers.update({"2026-12-08 23:00–24:00": HOUR_23, "2026-12-08": DAY_8})
+    w = worker(env, model, clock)
     run(env, w)
 
-    # 先发保持加载的极小请求（代理因此把原版加载上，不用再唤醒）；再描述能描述的段，再总结过完的两个小时，
+    # 先发保持加载的极小请求（服务因此把模型加载上，不用再加载）；再描述能描述的段，再总结过完的两个小时，
     # 再总结过完的一天（本地 12-08）；不卸载。01:00 这一小时没过完、里面的段也还在等图：不做。12-09 没过完：不做
-    assert proxy.calls == ["ping"] + ["describe"] * 4 + ["hour", "hour", "day"]
-    hour_23, hour_00, day_8 = proxy.prompts
+    assert model.calls == ["ping"] + ["describe"] * 4 + ["hour", "hour", "day"]
+    hour_23, hour_00, day_8 = model.prompts
     assert "这一小时：2026-12-08 23:00–24:00\n" in hour_23
     # 每段一行；没有记录满 5 分钟的空档照实写，不让模型编
     assert "<<<\n23:00–23:10｜（没有记录）\n23:10–23:10｜Claude｜Claude｜在 Claude 里看东西｜\n" \
@@ -155,16 +155,16 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     # 01:00 这一小时过完了，可里面的段还没描述（等图）：不做（过了 50 分钟，只再发一个保持加载的请求）
     clock.set("2026-12-08T18:30:00")
     run(env, w)
-    assert proxy.calls[8:] == ["ping"] and progress(env)["progress"]["due_hours"] == 0
+    assert model.calls[8:] == ["ping"] and progress(env)["progress"]["due_hours"] == 0
 
     # 图到了：描述它，接着总结这一小时；12-09 还没过完
     env.w.upload([video(env, [("2026-12-08T17:05:00", "cyan")])])
     env.project()
     run(env, w)
-    assert proxy.calls[9:] == ["describe", "hour"]
+    assert model.calls[9:] == ["describe", "hour"]
     clock.set("2026-12-09T16:02:01")                         # 本地 12-10 00:02
     run(env, w)
-    assert proxy.calls[11:] == ["ping", "day"]
+    assert model.calls[11:] == ["ping", "day"]
     first = {k: v for k, v in diary(env).items()}
     rows = env.scalar("SELECT json_agg(json_build_array(level, t_start, summary, blocks, done, open, timeline, apps)"
                       " ORDER BY level, t_start) FROM screen_summaries")
@@ -178,10 +178,10 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert summaries(env) == [] and diary(env) == {}
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = ANY(%s)", [HOUR, DAY]) == 0
     assert env.scalar("SELECT count(*) FROM chunks WHERE kind = ANY(%s)", [HOUR, DAY]) == 0
-    prompts = list(proxy.prompts)
+    prompts = list(model.prompts)
     run(env, w)
-    assert proxy.calls[13:] == ["hour", "hour", "hour", "day", "day"]
-    assert proxy.prompts[5:] == prompts[:2] + [prompts[3], prompts[2], prompts[4]]   # 喂的资料一字不差
+    assert model.calls[13:] == ["hour", "hour", "hour", "day", "day"]
+    assert model.prompts[5:] == prompts[:2] + [prompts[3], prompts[2], prompts[4]]   # 喂的资料一字不差
     assert diary(env) == first
     assert env.scalar("SELECT json_agg(json_build_array(level, t_start, summary, blocks, done, open, timeline, apps)"
                       " ORDER BY level, t_start) FROM screen_summaries") == rows
@@ -195,8 +195,8 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = %s AND t_event = %s", HOUR,
                       "2026-12-08T16:00:00Z") == 0
     run(env, w)
-    assert proxy.calls[18:] == ["describe", "hour", "day"]
-    assert "00:10–00:10｜Mail｜收件箱｜在 Mail 里看东西｜" in proxy.prompts[-2]
+    assert model.calls[18:] == ["describe", "hour", "day"]
+    assert "00:10–00:10｜Mail｜收件箱｜在 Mail 里看东西｜" in model.prompts[-2]
     assert diary(env)["2026-12-08.md"] == DIARY_8 and len(summaries(env)) == 5
     assert "**各 App**：Mail 2 分钟、Finder 1 分钟、Notes 1 分钟\n" in diary(env)["2026-12-09.md"]
 
@@ -219,24 +219,24 @@ def test_bad_answer_is_asked_again_recorded_and_retried(env):
     env.w.upload([bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938")])
     env.project()
     clock = Clock("2026-12-08T17:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.answers["2026-12-08 23:00–24:00"] = {"summary": "缺了时间块"}
-    w = worker(env, proxy, clock)
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["2026-12-08 23:00–24:00"] = '{"summary": "断在半截'
+    w = worker(env, model, clock)
     run(env, w)
     run(env, w)
     # 小时的回答不能用：当场再问，一共 3 次；还不行就记下来，往下走；这一天照样总结（资料里写这一小时没写成）
-    assert proxy.calls == ["ping", "describe", "hour", "hour", "hour", "day"]
-    assert "23:00–24:00\n（这一小时的小结没写成）" in proxy.prompts[-1]
+    assert model.calls == ["ping", "describe", "hour", "hour", "hour", "day"]
+    assert "23:00–24:00\n（这一小时的小结没写成）" in model.prompts[-1]
     hour = summaries(env, level="hour")[0]
-    assert hour["summary"] is None and "时间块不对" in hour["error"]
+    assert hour["summary"] is None and "断在半截" in hour["error"]
     assert progress(env)["progress"]["failed"] == 1
     assert "## 23:00–24:00\n\n（这一小时的小结没写成）\n" in diary(env)["2026-12-08.md"]
 
-    # local-helper retry screen_summaries：重做没写成的小时（模型睡着了就先唤醒原版）
-    proxy.answers["2026-12-08 23:00–24:00"] = HOUR_23
-    proxy.loaded = None
+    # local-helper retry screen_summaries：重做没写成的小时（模型没加载就先加载）
+    model.answers["2026-12-08 23:00–24:00"] = HOUR_23
+    model.loaded = None
     assert w.retry("screen_summaries") == {"retried": 1, "done": 1, "failed": 0}
-    assert proxy.calls[6:] == [f"wake {ORIG}", "hour"]
+    assert model.calls[6:] == [f"load {QWEN}", "hour"]
     assert summaries(env, level="hour")[0]["summary"] == HOUR_23["summary"] and progress(env)["progress"]["failed"] == 0
     assert [h["kind"] for h in env.r.get("/v1/search", q="酒店", mode="keyword")["results"]] == []   # 投影器还没跑
     # 投影器：检索收进这一小时；这一天的资料变了，删掉那条天的总结；后台活重做这一天，资料里有了这一小时的小结
@@ -244,27 +244,27 @@ def test_bad_answer_is_asked_again_recorded_and_retried(env):
     assert [h["kind"] for h in env.r.get("/v1/search", q="酒店", mode="keyword")["results"]] == [HOUR]
     assert [s["level"] for s in summaries(env)] == ["hour"]
     run(env, w)
-    assert proxy.calls[8:] == ["day"] and "小结：改签了 CA938，又订了酒店。" in proxy.prompts[-1]
+    assert model.calls[8:] == ["day"] and "小结：改签了 CA938，又订了酒店。" in model.prompts[-1]
     assert "改签了 CA938，又订了酒店。" in diary(env)["2026-12-08.md"]
 
-    # 天没写成也一样：晚到一帧，这一小时、这一天重做，天的回答 3 次都不能用，记下来；retry 重做成（模型加载着：不再唤醒）
-    proxy.answers["2026-12-08"] = [{"summary": "缺了几项"}] * 3 + [DAY_8]
+    # 天没写成也一样：晚到一帧，这一小时、这一天重做，天的回答 3 次都不能用，记下来；retry 重做成（模型加载着：不再加载）
+    model.answers["2026-12-08"] = ['{"summary": "又断了'] * 3 + [DAY_8]
     env.w.upload([bj(env, "2026-12-08T15:15:00", "Notes", "笔记", "酒店地址")])
     env.project()
     assert summaries(env) == []
     run(env, w)
-    assert proxy.calls[9:] == ["describe", "hour", "day", "day", "day"]
-    assert "缺了几项" in summaries(env, level="day")[0]["error"]
+    assert model.calls[9:] == ["describe", "hour", "day", "day", "day"]
+    assert "又断了" in summaries(env, level="day")[0]["error"]
     assert w.retry("screen_summaries") == {"retried": 1, "done": 1, "failed": 0}
-    assert proxy.calls[14:] == ["day"] and summaries(env, level="day")[0]["summary"] == DAY_8["summary"]
+    assert model.calls[14:] == ["day"] and summaries(env, level="day")[0]["summary"] == DAY_8["summary"]
     assert diary(env)["2026-12-08.md"].startswith("# 2026-12-08\n\n改签了 CA938，订了酒店。\n")
     env.project()
     assert len(summaries(env)) == 2 and progress(env)["progress"]["failed"] == 0
     # 没有要重做的：不碰模型
-    proxy.loaded = None
-    statuses = proxy.statuses
+    model.loaded = None
+    statuses = model.statuses
     assert w.retry("screen_summaries") == {"retried": 0, "done": 0, "failed": 0}
-    assert proxy.calls[15:] == [] and proxy.statuses == statuses
+    assert model.calls[15:] == [] and model.statuses == statuses
 
 
 def test_nothing_runs_without_the_model(env):
@@ -333,8 +333,8 @@ def test_memos_go_into_hours_and_days(env):
     env.project()
     transcribe_all(env, asr)
     clock = Clock("2026-12-09T16:05:00")                                                          # 本地 12-10 00:05
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.answers.update({   # 照资料答：资料里有备忘就带着备忘的话，删了以后重做时不带
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers.update({   # 照资料答：资料里有备忘就带着备忘的话，删了以后重做时不带
         "2026-12-08 23:00–24:00": [
             {"summary": "改签了 CA938。口述：明天上午十点给王建国打电话。", "entities": ["王建国"],
              "blocks": [{"start": "23:10", "end": "23:31", "title": "改签航班"}]},
@@ -348,12 +348,12 @@ def test_memos_go_into_hours_and_days(env):
         "2026-12-09": [{"summary": "看了账单，口述了天王盖地虎。", "done": [], "open": [], "timeline": []},
                        {"summary": "看了账单。", "done": [], "open": [], "timeline": []}],
     })
-    w = worker(env, proxy, clock)
+    w = worker(env, model, clock)
     run(env, w)
 
     # 两段描述；三个小时（屏幕加备忘、只有屏幕、只有备忘）；两天。没说话的那条不算资料，00:40 不另成一小时
-    assert proxy.calls == ["ping", "describe", "describe", "hour", "hour", "hour", "day", "day"]
-    hour_23, hour_00, hour_01, day_8, day_9 = proxy.prompts
+    assert model.calls == ["ping", "describe", "describe", "hour", "hour", "hour", "day", "day"]
+    hour_23, hour_00, hour_01, day_8, day_9 = model.prompts
     assert hour_23.startswith("你在给一个人写每小时的小结。资料有两种：")
     assert "<<<\n23:00–23:10｜（没有记录）\n23:10–23:10｜Claude｜Claude｜在 Claude 里看东西｜\n23:10–24:00｜（没有记录）\n>>>" \
            in hour_23
@@ -385,8 +385,8 @@ def test_memos_go_into_hours_and_days(env):
     assert "2026-12-08.md" not in diary(env)
     assert where(env, "王建国") == [] and where(env, "水电费") == []
     run(env, w)
-    assert proxy.calls[8:] == ["hour", "day"] and "口述备忘" not in proxy.prompts[-2]
-    assert proxy.prompts[-2].startswith("你在给一个人的电脑使用记录写每小时的小结。")
+    assert model.calls[8:] == ["hour", "day"] and "口述备忘" not in model.prompts[-2]
+    assert model.prompts[-2].startswith("你在给一个人的电脑使用记录写每小时的小结。")
     assert "**口述备忘**" not in diary(env)["2026-12-08.md"] and where(env, "王建国") == []
 
     # 彻底删除 01:20 那条：只有它的那一小时没了（日记里那一段跟着没了），那一天删掉重做；00:00 那一小时没有备忘，不动
@@ -398,7 +398,7 @@ def test_memos_go_into_hours_and_days(env):
     assert diary(env)["2026-12-09.md"] == "# 2026-12-09\n\n## 00:00–01:00\n\n看了账单。\n\n- 00:05–00:06 看账单\n"
     assert where(env, "天王盖地虎") == []
     run(env, w)
-    assert proxy.calls[10:] == ["day"] and "天王盖地虎" not in proxy.prompts[-1]
+    assert model.calls[10:] == ["day"] and "天王盖地虎" not in model.prompts[-1]
     assert diary(env)["2026-12-09.md"].startswith("# 2026-12-09\n\n看了账单。\n") and where(env, "天王盖地虎") == []
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
 
@@ -411,35 +411,35 @@ def test_late_retried_and_new_version_transcripts_redo_the_hour(env):
     env.w.upload([bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938"), first])
     env.project()
     clock = Clock("2026-12-08T17:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    w = worker(env, proxy, clock)
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
     run(env, w)
-    assert proxy.calls == ["ping", "describe", "hour", "day"] and "口述备忘" not in proxy.prompts[0]
+    assert model.calls == ["ping", "describe", "hour", "day"] and "口述备忘" not in model.prompts[0]
 
     d = voice_worker(env, asr)
     d.step()                                               # 没转成
     env.project()
     run(env, w)
-    assert proxy.calls[4:] == [] and len(summaries(env)) == 2
+    assert model.calls[4:] == [] and len(summaries(env)) == 2
 
     asr.said[sha(first)] = ["记得买牛奶"]
     assert d.retry()["done"] == 1                          # local-helper retry voice_transcripts
     env.project()
     assert summaries(env) == []
     run(env, w)
-    assert proxy.calls[4:] == ["hour", "day"] and "<<<\n23:30 开始录，录了 1 分：\n记得买牛奶\n>>>" in proxy.prompts[-2]
+    assert model.calls[4:] == ["hour", "day"] and "<<<\n23:30 开始录，录了 1 分：\n记得买牛奶\n>>>" in model.prompts[-2]
 
     # 换了一版录音：旧的字马上不算（新的还没转），重做；新的转好了，再重做
     env.w.upload([said(env, asr, "m", "2026-12-08T15:30:00", ["改成去银行办卡"], captured="2026-12-08T15:40:00")])
     env.project()
     assert summaries(env) == []
     run(env, w)
-    assert proxy.calls[6:] == ["hour", "day"] and "口述备忘" not in proxy.prompts[-2]
+    assert model.calls[6:] == ["hour", "day"] and "口述备忘" not in model.prompts[-2]
     transcribe_all(env, asr)
     assert summaries(env) == []
     run(env, w)
-    assert proxy.calls[8:] == ["hour", "day"] and "<<<\n23:30 开始录，录了 1 分：\n改成去银行办卡\n>>>" in proxy.prompts[-2]
-    assert all("买牛奶" not in p for p in proxy.prompts[-4:])
+    assert model.calls[8:] == ["hour", "day"] and "<<<\n23:30 开始录，录了 1 分：\n改成去银行办卡\n>>>" in model.prompts[-2]
+    assert all("买牛奶" not in p for p in model.prompts[-4:])
 
 
 def test_a_memo_only_day_goes_away_with_its_memo(env):
@@ -449,13 +449,13 @@ def test_a_memo_only_day_goes_away_with_its_memo(env):
     env.project()
     transcribe_all(env, asr)
     clock = Clock("2026-12-08T16:05:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.answers["2026-12-08 11:00–12:00"] = {"summary": "口述：下午三点去取快递。", "entities": [],
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["2026-12-08 11:00–12:00"] = {"summary": "口述：下午三点去取快递。", "entities": [],
                                                "blocks": [{"start": "11:10", "end": "11:11", "title": "口述：取快递"}]}
-    w = worker(env, proxy, clock)
+    w = worker(env, model, clock)
     run(env, w)
-    assert proxy.calls == ["ping", "hour", "day"]
-    assert "各 App 的使用时间（从屏幕记录算的）：都不到 1 分钟" in proxy.prompts[1]
+    assert model.calls == ["ping", "hour", "day"]
+    assert "各 App 的使用时间（从屏幕记录算的）：都不到 1 分钟" in model.prompts[1]
     assert [(s["label"], s["source"]) for s in summaries(env)] == [("2026-12-08", VOICE), ("2026-12-08 11:00–12:00", VOICE)]
     assert "## 11:00–12:00\n\n口述：下午三点去取快递。\n\n- 11:10–11:11 口述：取快递\n\n**口述备忘**：11:10（1 分）\n" \
            in diary(env)["2026-12-08.md"]
@@ -465,7 +465,7 @@ def test_a_memo_only_day_goes_away_with_its_memo(env):
     assert summaries(env) == [] and diary(env) == {} and where(env, "取快递") == []
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = ANY(%s)", [HOUR, DAY]) == 0
     run(env, w)
-    assert proxy.calls[3:] == []
+    assert model.calls[3:] == []
 
 
 def test_erase_takes_memo_summaries_out_at_once(env):
@@ -480,14 +480,14 @@ def test_erase_takes_memo_summaries_out_at_once(env):
     env.project()
     transcribe_all(env, asr)
     clock = Clock("2026-12-08T16:05:00")                                                          # 本地 12-09 00:05
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.answers.update({
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers.update({
         "2026-12-08 11:00–12:00": [{"summary": "改签了 CA938。口述：暗号是天王盖地虎。", "entities": [], "blocks": []},
                                    {"summary": "改签了 CA938。", "entities": [], "blocks": []}],
         "2026-12-08 14:00–15:00": {"summary": "口述：下午三点去取快递。", "entities": [], "blocks": []},
         "2026-12-08": [{"summary": "改签，对暗号天王盖地虎，取快递。", "done": [], "open": [], "timeline": []},
                        {"summary": "改签，取快递。", "done": [], "open": [], "timeline": []}]})
-    w = worker(env, proxy, clock)
+    w = worker(env, model, clock)
     run(env, w)
     assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 11:00–12:00", "2026-12-08 14:00–15:00"]
     hours = {t: env.scalar("SELECT seq FROM screen_summaries WHERE level = 'hour' AND t_start = %s", t)
@@ -514,7 +514,7 @@ def test_erase_takes_memo_summaries_out_at_once(env):
                       " AND split_part(ext_id, '/', 1) = 'd'") == 1
     env.project()
     run(env, w)
-    assert proxy.calls[-2:] == ["hour", "day"] and "天王盖地虎" not in proxy.prompts[-2]
+    assert model.calls[-2:] == ["hour", "day"] and "天王盖地虎" not in model.prompts[-2]
     assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 11:00–12:00", "2026-12-08 14:00–15:00"]
     assert where(env, "天王盖地虎") == []
 
@@ -530,18 +530,18 @@ def test_after_an_erase_segments_are_recut_at_once(env):
                   bj(env, "2026-12-08T15:12:00", "Finder", "下载", "下载 苹果")])                     # 23:12，同一个 10 分钟、没变
     env.project()
     clock = Clock("2026-12-09T16:05:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.answers.update({"15:10:00": [{"what": "在 Notes 里对暗号天王盖地虎", "details": [], "entities": [],
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers.update({"15:10:00": [{"what": "在 Notes 里对暗号天王盖地虎", "details": [], "entities": [],
                                         "category": "沟通"},
                                        {"what": "在 Notes 里讨论西瓜", "details": [], "entities": [], "category": "沟通"}],
                           "2026-12-08 23:00–24:00": [{"summary": "对了暗号天王盖地虎。", "blocks": [], "entities": []},
                                                      {"summary": "讨论了西瓜。", "blocks": [], "entities": []}]})
-    w = worker(env, proxy, clock)
+    w = worker(env, model, clock)
     run(env, w)
     assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 22:00–23:00", "2026-12-08 23:00–24:00"]
     kinds = {h["kind"] for h in env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"]}
     assert {"screen.segment", "screen.description", HOUR} <= kinds
-    calls = len(proxy.calls)
+    calls = len(model.calls)
     window = {"from": "2026-12-08T15:00:00+00:00", "to": "2026-12-08T15:20:00+00:00"}
     plan = {"keywords": ["天王盖地虎", "西瓜"], "from": datetime(2026, 12, 8, 15, tzinfo=timezone.utc),
             "to": datetime(2026, 12, 8, 15, 20, tzinfo=timezone.utc)}
@@ -560,11 +560,11 @@ def test_after_an_erase_segments_are_recut_at_once(env):
         "SELECT count(*) FROM screen_descriptions WHERE what LIKE %s", "%天王盖地虎%") == 0
 
     run(env, w)                                                  # 后台活照重切好的片段做：只描述变了的那一段
-    assert proxy.calls[calls:] == ["describe", "hour", "day"] and all("天王盖地虎" not in x for x in proxy.prompts[calls:])
+    assert model.calls[calls:] == ["describe", "hour", "day"] and all("天王盖地虎" not in x for x in model.prompts[calls:])
     assert [x["label"] for x in summaries(env)] == ["2026-12-08", "2026-12-08 22:00–23:00", "2026-12-08 23:00–24:00"]
     env.project()
     run(env, w)
-    assert proxy.calls[calls:] == ["describe", "hour", "day"]           # 投影器重切出来一样：不再多问
+    assert model.calls[calls:] == ["describe", "hour", "day"]           # 投影器重切出来一样：不再多问
     assert where(env, "天王盖地虎") == [] and env.r.get("/v1/search", q="西瓜", mode="keyword")["results"]
 
 
@@ -599,11 +599,11 @@ def test_names_in_memo_hours(env):
     env.project()
     transcribe_all(env, asr)
     clock = Clock("2026-12-08T17:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    w = worker(env, proxy, clock)
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
     run(env, w)
-    assert proxy.calls == ["ping", "describe", "describe", "hour", "hour", "day"]
-    plain, named = proxy.prompts[0], proxy.prompts[1]
+    assert model.calls == ["ping", "describe", "describe", "hour", "hour", "day"]
+    plain, named = model.prompts[0], model.prompts[1]
     assert "读音和词典里的名字一样" not in plain and plain.startswith("你在给一个人的电脑使用记录写每小时的小结")
     assert "23:30 开始录，录了 1 分：\n明天给杭一周打电话\n（读音和词典里的名字一样：「杭一周」→「杭一舟」）\n>>>" in named
 
@@ -612,11 +612,11 @@ def test_names_in_memo_hours(env):
     d.step()
     env.project()
     run(env, w)
-    assert len(proxy.calls) == 6 and len(summaries(env)) == 3
+    assert len(model.calls) == 6 and len(summaries(env)) == 3
     env.ctx.dictionary.write_text("# 词典\n\n## 人物\n\n- 牧云霁\n")                # 名字变了：那一小时、那一天重做
     d.step()
     env.project()
     assert [s["label"] for s in summaries(env)] == ["2026-12-08 22:00–23:00"]
     run(env, w)
-    assert proxy.calls[6:] == ["hour", "day"] and "读音和词典里的名字一样" not in proxy.prompts[-2]
-    assert "<<<\n23:30 开始录，录了 1 分：\n明天给杭一周打电话\n>>>" in proxy.prompts[-2]
+    assert model.calls[6:] == ["hour", "day"] and "读音和词典里的名字一样" not in model.prompts[-2]
+    assert "<<<\n23:30 开始录，录了 1 分：\n明天给杭一周打电话\n>>>" in model.prompts[-2]

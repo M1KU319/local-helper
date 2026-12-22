@@ -147,8 +147,7 @@ def cancelled(conn, now: datetime) -> list[str]:
 
 
 def check_found(ans: dict, keep: tuple[str, ...] = ()) -> tuple[list[dict], list[dict]]:
-    """找跟进的回答 → （要建的，when 不在那几档里的：what、when 原样，这一条不建）。代理不按 schema 的 enum 约束
-    （2026-12-20 试过五种写法，见 docs/模型接口.md），模型会写档外的（「说要等四周」写成「四周后」）：只丢这一条，别的照建。
+    """找跟进的回答 → （要建的，when 不在那几档里的：what、when 原样）。不在档里的只丢这一条，别的照建。
     别的格式错误整条作废（BadAnswer）。keep：每条另外原样带上的几样（habit、said）。"""
     items = ans.get("followups")
     if not (isinstance(items, list) and all(

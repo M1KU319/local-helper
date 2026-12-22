@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“记住的事”这几步的提示词：话、名字、号码全是编的，不碰总账。
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“记住的事”这几步的提示词：话、名字、号码全是编的，不碰总账。
 
   python scripts/memory_eval.py              全部量一遍，打出对了几条、错在哪、用时：
                                                要不要记：gateway.PLAN 的 remember（加上 remember.WORDS 兜的）
@@ -365,7 +365,7 @@ SUBTLE_GONE = [[], ["车险续了没有"], ["车险续了没有", "论文投出�
 SUBTLE_RUNS = 3
 
 
-def ask(v: Vision, prompt: str, max_tokens: int, schema: dict | None = None) -> tuple[dict, float]:
+def ask(v: Vision, prompt: str, max_tokens: int, schema: dict) -> tuple[dict, float]:
     t0 = time.monotonic()
     ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema)
     return ans, time.monotonic() - t0
@@ -388,7 +388,7 @@ def extract(v: Vision, text: str, times: list) -> list[dict]:
 
 
 def plan_flag(v: Vision, text: str, times: list) -> bool:
-    ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512)
+    ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512, gateway.PLAN_SCHEMA)
     times.append(t)
     return gateway.check_plan(ans)["remember"] or bool(remember.WORDS.search(remember.own_words(text)))
 
@@ -466,7 +466,8 @@ def prepare(v: Vision, q: str, materials: list[str], times: list, facts: bool = 
     ans, t = ask(v, (gateway.PREPARE_FACTS if facts else gateway.PREPARE).format(
         now=gateway._now(NOW), history="", question=q,
         materials="\n".join(f"[{k}] {m}" for k, m in enumerate(materials, 1)) or "（没有）",
-        seen="（没有）", types="、".join(gateway.ENTITY_TYPES), facts="\n".join(f"{i}：{line}" for i, line in FACTS)), 4096)
+        seen="（没有）", types="、".join(gateway.ENTITY_TYPES), facts="\n".join(f"{i}：{line}" for i, line in FACTS)), 4096,
+                 gateway.PREPARE_FACTS_SCHEMA if facts else gateway.PREPARE_SCHEMA)
     times.append(t)
     return gateway.check_prepare(ans, {i for i, _ in FACTS} if facts else None)
 
@@ -693,7 +694,7 @@ def run_fix(v: Vision) -> None:
     shown = {k: {"show": x} for k, x in TARGETS.items()}
     for text, accept in FIXES:
         should = any(accept)
-        ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512)
+        ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512, gateway.PLAN_SCHEMA)
         times.append(t)
         flag = gateway.check_plan(ans)["correct"] or bool(correct.WORDS.search(text))
         flags += flag == should

@@ -1,4 +1,4 @@
-"""秘书网关：本地模型（Windows 上的 Qwen，经代理）和云端模型都是测试里的假服务（httpx.MockTransport），
+"""秘书网关：本地模型（Windows 上的 Qwen）和云端模型都是测试里的假服务（httpx.MockTransport），
 不连任何真的模型；local-helper 这头走真实的接口和数据库。换代号本身的细节测试在 test_pseudonym.py。"""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import time
 
 import httpx
 import pytest
-from conftest import VISION_MODEL, frame, ms, note
+from conftest import VISION_MODEL, frame, ms, note, reply
 from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
@@ -63,21 +63,18 @@ class FakeLocal:
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
-        assert body["model"] == VISION_MODEL and body["chat_template_kwargs"] == {"enable_thinking": False}
-        assert body["response_format"] == {"type": "json_object"}
+        assert body["model"] == VISION_MODEL and body["reasoning_effort"] == "none"
         text = body["messages"][0]["content"][-1]["text"]
         if "几类私事" in text or "这一轮只在他自己的电脑上答" in text:
             self.others.append(text)
             step = self.sensitive if "几类私事" in text else self.local
             ans = step(text) if callable(step) else step
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
-                                             "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
+            return reply(body, ans)
         self.prompts.append(text)
         step = self.scan if "马上要发给云端的大模型" in text else self.prepare
         ans = ({"remind": False, "remember": False, "correct": False, **self.plan} if "定下怎么查" in text
                else step(text) if callable(step) else step)
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
-                                         "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
+        return reply(body, ans)
 
 
 class FakeCloud:
@@ -344,9 +341,9 @@ def test_scan_before_sending(env, tmp_path):
     assert [(x["value"], x["code"], x["found"]) for x in t["scan"]["replaced"]] == [("Tom", "<人物1>", "Tom")]
     assert t["guessed"] == []
 
-    local.scan = {"names": "不是列表"}
+    local.scan = '{"names": [{"text": "断在'
     events = ask(env, chat(env), "再问一次", "s1")
-    assert events[-1]["error"] == "local_model" and "再看一遍的回答不对" in events[-1]["detail"]
+    assert events[-1]["error"] == "local_model" and "回答不是 JSON" in events[-1]["detail"]
     assert len(cloud.bodies) == 1
 
 
@@ -375,9 +372,9 @@ def test_errors_are_reported_and_kept(env, tmp_path):
     assert [m["role"] for m in cloud.bodies[-1]["messages"]] == ["system", "user"]
 
     # 本地模型的回答不对：直接报错，记下来，不发云端
-    local.prepare = {"materials": "不是列表", "question": "x", "entities": []}
+    local.prepare = {"materials": [], "question": " ", "entities": []}
     events = ask(env, headers, "再问一次", "c1")
-    assert events[-1]["error"] == "local_model" and "挑资料、改写的回答不对" in events[-1]["detail"]
+    assert events[-1]["error"] == "local_model" and "改写的问题是空的" in events[-1]["detail"]
     assert [(v["status"], v["cloud_called"], v["error_code"]) for v in versions(env, "c1/3")] == [
         ("failed", False, "local_model")]
     assert "outgoing" not in versions(env, "c1/3")[0] and len(cloud.bodies) == 2

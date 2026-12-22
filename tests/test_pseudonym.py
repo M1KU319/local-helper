@@ -157,7 +157,7 @@ def test_each_kind_is_replaced(text, out):
     "我的iPhone、My iPhone",
     "task-abcdefghijklmnopqrstuvwxyz、sk-short、max_tokens: 1024",
     "@property、@types/node、a@",
-    "qwen4-35b-a3b-ud-iq3_xxs 和 text-embedding-3-small、gemini-4-carbon",  # 型号
+    "qwen4-35b-a3b、mistral-5-nano 和 text-embedding-3-small、gemini-4-carbon",  # 型号
     "getUserProfileById2024Handler、CA938 航班、2560×1440、x86_64、123456",    # 代码里的名字、航班、分辨率、6 位以下
     "main.py、README.md、logger.info、self.app",                             # 像网址的文件名、属性名
 ])

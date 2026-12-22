@@ -1,7 +1,7 @@
 """哪些名字是你的隐私（docs/秘书后台.md「哪些名字是隐私」）：秘书自己判断，记进 docs/词典.md，拿不准的在对话里顺口问一句。
 
 判断（入口里一个循环一直调 step：本地模型空着就判，一次一个请求，一个名字单独问一次模型，不和别的名字放在一起）：
-  · 模型空着：/proxy/status 说加载着原版、没在换档、没有请求在跑（in_flight）。别人的请求（问答、看图描述）先跑；判一个名字
+  · 模型空着：/v1/status 说加载着我们的型号、没在换型号、没有请求在跑（activity.in_flight）。别人的请求（问答、看图描述）先跑；判一个名字
     以前都再看一眼。一次最多 PER_PASS 个，判完重新取候选（新扫出来的、你刚改的词典跟着用上）；没有要判的，过 IDLE 秒再看。
   · 候选是 gateway.candidates：屏幕描述里认出过两次以上的，后台扫过的每条记录里列出的（projections/name_scan.py）、问答里本地模型列过的。
     认出过一次就记住，以后到处都换，不靠模型每次都认出来。判断过的（有决定记录的）不再判断：你删掉的、挪过的，程序不会再写回去。
@@ -41,8 +41,8 @@ from .learn import STATUS, Answered
 log = logging.getLogger("local_helper.secretary")
 
 PER_PASS = 20                      # 一次最多判断几个，判完重新取候选
-IDLE = 60.0                        # 没有要判断的、模型没加载原版：过几秒再看
-BUSY = 5.0                         # 模型正忙（别人的请求在跑、在换档）：过几秒再看
+IDLE = 60.0                        # 没有要判断的、我们的模型没加载：过几秒再看
+BUSY = 5.0                         # 模型正忙（别人的请求在跑、在换型号）：过几秒再看
 SENTENCES = 3                      # 给模型看几句原文
 PRIVATE, PUBLIC, UNSURE = decisions.VERDICTS
 WORD = "普通词"
@@ -254,11 +254,11 @@ def _settle(app, q: dict, verdict: str, kind: str, why: str, *, by: str, also: l
 # ───────────── 一直判 ─────────────
 
 def idle(vision) -> bool | None:
-    """本地模型空着没有：加载着原版、没在换档、没有请求在跑。没加载原版（休眠、别的档）是 None：不叫醒它，等看图描述的后台活去叫。"""
+    """本地模型空着没有：加载着我们的型号、没在换型号、没有请求在跑。没加载、加载着别的型号是 None：不去加载，等看图描述的后台活去加载。"""
     st = vision.status()
-    if not (st.get("loaded") and st.get("loaded_tier") == vision.tier(st)):
+    if not vision.ready(st):
         return None
-    return not (st.get("switching_to") or st.get("in_flight"))
+    return not (st["swap"] or st["activity"]["in_flight"])
 
 
 def step(app) -> tuple[dict, float]:

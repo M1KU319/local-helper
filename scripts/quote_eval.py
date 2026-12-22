@@ -1,9 +1,9 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量：他的话里带引号、反斜杠、花括号、换行、贴进来的 JSON 或代码时，
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量：他的话里带引号、反斜杠、花括号、换行、贴进来的 JSON 或代码时，
 各个提示词的回答还是不是合格的 JSON。话全是编的，不碰总账。
 
   python scripts/quote_eval.py              每个提示词 8 句（中文双引号、英文双引号、单引号、书名号、反斜杠、花括号、换行、
                                               贴进来的 JSON 或代码，各一句），每句跑 3 遍，数回答不合格式的次数（BadAnswer，
-                                              含代理回的 structured_output_failed；回答格式由入口同一段查回答的代码查）
+                                              回答格式由入口同一段查回答的代码查）
   python scripts/quote_eval.py --only 摘提醒  只量一个（名字见 CASES）
   python scripts/quote_eval.py --runs 5      每句跑几遍
 
@@ -170,7 +170,7 @@ SAMES = [
 
 
 def _plan(q):
-    return gateway.PLAN.format(now=gateway._now(NOW), history="", question=q), 512, None, gateway.check_plan
+    return gateway.PLAN.format(now=gateway._now(NOW), history="", question=q), 512, gateway.PLAN_SCHEMA, gateway.check_plan
 
 
 def _prepare(q, facts=False):
@@ -181,13 +181,14 @@ def _prepare(q, facts=False):
     def check(a):
         out = gateway.check_prepare(a, {i for i, _ in FACTS} if facts else None)
         return {**out, "copied_question": gateway.copied([out["question"]], MATERIALS, q)}
-    return (gateway.PREPARE_FACTS if facts else gateway.PREPARE).format(**kw), 4096, None, check
+    return ((gateway.PREPARE_FACTS if facts else gateway.PREPARE).format(**kw), 4096,
+            gateway.PREPARE_FACTS_SCHEMA if facts else gateway.PREPARE_SCHEMA, check)
 
 
 def _scan(q):
     """发出前再看一遍：要发的那一段是换过代号的问题加一条资料。"""
     text = f"{q}\n\n查到的资料:\n- 12 月 8 日 13 点,<人物1>在<账号1>里说「下周上线」,文件在 ~\\Documents\\报告.docx。"
-    return gateway.SCAN.format(text=text, types="、".join(gateway.ENTITY_TYPES)), 1024, None, \
+    return gateway.SCAN.format(text=text, types="、".join(gateway.ENTITY_TYPES)), 1024, gateway.SCAN_SCHEMA, \
         lambda a: gateway.check_scan(a, text)[0]
 
 
@@ -196,13 +197,13 @@ def _sensitive(q):
     text = gateway.user_message(q, [
         "12 月 8 日 13 点,<人物1>在<账号1>里说「下周上线」,文件在 ~\\Documents\\报告.docx。",
         "12 月 5 日,<机构1>的短信:你的体检报告出来了,“血脂偏高”,请周五来复查。"])
-    return sensitive.PROMPT.format(text=text), 512, None, sensitive.check
+    return sensitive.PROMPT.format(text=text), 512, sensitive.SCHEMA, sensitive.check
 
 
 def _local(q):
     """只在本机答：他的原话、原始的资料（真名）、关于他的事。"""
-    return gateway.local_prompt(gateway._now(NOW), "", q, MATERIALS, [x for _, x in FACTS], ["回答都用中文"], None), 2048, None, \
-        gateway.check_local
+    return gateway.local_prompt(gateway._now(NOW), "", q, MATERIALS, [x for _, x in FACTS], ["回答都用中文"], None), 2048, \
+        gateway.LOCAL_SCHEMA, gateway.check_local
 
 
 def _check_list(ans):

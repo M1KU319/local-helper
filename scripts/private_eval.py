@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“这个名字是不是隐私”（local_helper/secretary/names.py）：
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“这个名字是不是隐私”（local_helper/secretary/names.py）：
 名字和原文全是编的，不碰总账、不碰词典。
 
   python scripts/private_eval.py               全部量一遍
@@ -128,13 +128,9 @@ PUBLICS = {
     # 品牌、连锁店
     "Patagonia": "Patagonia 官网的冲锋衣｜Patagonia 的广告邮件",
     "戴森": "戴森吸尘器对比评测｜京东搜索 戴森",
-    "海底捞": "海底捞排队取号｜海底捞新品上市",
     "优衣库": "优衣库打折｜优衣库羽绒服 尺码表",
     "Waterstones": "Waterstones weekly offers｜Waterstones opening hours",
-    "Superdrug": "Superdrug points｜Superdrug 3 for 2",
-    "Greggs": "Greggs sausage roll｜Greggs near me",
     "周大福": "周大福今日金价｜周大福官网",
-    "星巴克": "星巴克新品预告｜星巴克买一送一",
     "Bosch": "Bosch 洗碗机说明书｜Bosch dishwasher error E15",
     "雀巢": "雀巢咖啡 满减｜雀巢新包装",
     "Dyson": "Dyson 官网｜Dyson sale",

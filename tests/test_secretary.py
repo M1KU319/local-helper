@@ -61,11 +61,11 @@ class FakeLocal:
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
-    down：/proxy/status 和聊天都回 503（连不上）；in_flight：/proxy/status 说别人有几个请求在跑。"""
+    down：/v1/status 和聊天都回 503（连不上）；in_flight：/v1/status 说别人有几个请求在跑。"""
 
     def __init__(self):
         self.remind, self.remember, self.correct, self.down, self.prompts = False, False, False, False, []
-        self.in_flight = 0                  # /proxy/status 说有几个请求在跑
+        self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
@@ -81,10 +81,12 @@ class FakeLocal:
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:
             return httpx.Response(503, text="down")
-        if request.url.path == "/proxy/status":
-            return httpx.Response(200, json={"loaded": True, "loaded_tier": "ud-iq3_xxs", "switching_to": None, "in_flight": self.in_flight,
-                                             "available_tiers": [{"tier": "ud-iq3_xxs", "model_id": VISION_MODEL}]})
-        text = json.loads(request.content)["messages"][0]["content"][-1]["text"]
+        if request.url.path == "/v1/status":
+            return httpx.Response(200, json={"loaded": True, "model": VISION_MODEL, "loading": False, "swap": None,
+                                             "activity": {"in_flight": self.in_flight}})
+        body = json.loads(request.content)
+        assert body["response_format"]["type"] == "json_schema"
+        text = body["messages"][0]["content"][-1]["text"]
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:
             self.hold[1].wait(5)
@@ -96,8 +98,8 @@ class FakeLocal:
             ans = ans(text) if callable(ans) else ans
             if ans is self.prepare and "他让你记着的关于他的事" in text:     # 给了记着的事：一条都不挑
                 ans = {"facts": [], **ans}
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
-                                         "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+        text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
 
     def asked(self, marker: str) -> list[str]:
         return [t for t in self.prompts if marker in t]

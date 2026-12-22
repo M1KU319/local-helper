@@ -243,9 +243,8 @@ def corrections(text: str, targets: list[str]) -> list[dict]:
 
 class Local(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        if self.path == "/proxy/status":
-            self.reply({"loaded": True, "loaded_tier": "original", "switching_to": None, "in_flight": 0,
-                        "available_tiers": [{"tier": "original", "model_id": "fake-local"}]})
+        if self.path == "/v1/status":
+            self.reply({"loaded": True, "model": "fake-local", "loading": False, "swap": None, "activity": {"in_flight": 0}})
         else:
             self.send_error(404)
 

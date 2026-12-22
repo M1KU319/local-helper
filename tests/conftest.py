@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import httpx
+import jsonschema
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -23,7 +25,19 @@ from local_helper.projections import Ctx, run_all
 from local_helper.vision import Vision
 
 DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
-VISION_MODEL = "qwen4-35b-a3b-ud-iq3_xxs"
+VISION_MODEL = "qwen4-35b-a3b"
+
+
+def reply(body: dict, ans: object, **usage) -> httpx.Response:
+    """假的本地模型照 Basalt 回答。每个请求都要带 JSON Schema，回答照着它（真的服务写不出别的样子）；ans 是字符串：断在半截的回答，原样给。"""
+    fmt = body["response_format"]
+    assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
+    if not isinstance(ans, str):
+        jsonschema.validate(ans, fmt["json_schema"]["schema"])
+    return httpx.Response(200, json={
+        "model": body["model"], "usage": usage or {"prompt_tokens": 100, "completion_tokens": 20},
+        "choices": [{"message": {"role": "assistant", "content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)},
+                     "finish_reason": "length" if isinstance(ans, str) else "stop"}]})
 
 
 def no_model_calls(request: httpx.Request) -> httpx.Response:

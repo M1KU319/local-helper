@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量 ./do “办完了没有”的两个提示词（errand/check.py）：
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量 ./do “办完了没有”的两个提示词（errand/check.py）：
 话、网页、每一步全是编的，不碰总账，不碰浏览器。
 
   python scripts/errand_check_eval.py              两组都量，每题 3 遍

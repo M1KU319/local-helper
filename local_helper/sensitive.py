@@ -16,7 +16,7 @@ import json
 import re
 
 from .pseudonym import CODE_RE
-from .vision import BadAnswer
+from .vision import STRING, BadAnswer, schema
 
 TOPICS = {"health": "健康", "money": "钱", "status": "身份和居留", "legal": "官司和案底", "belief": "宗教、政治、性取向"}
 # 认是哪一类：模型写的 topic、习惯里那一行都用它
@@ -48,6 +48,8 @@ whose 写这件事是谁的：
 不列：只提到地方、东西，没说到谁有这些事的（约在医院门口见、路过签证中心、银行的广告）；买东西、吃饭、房租水电这些日常开销；工作上的公司预算、报销、账目。
 同一类说了几处只列一条。没有就写空的。
 只输出一个 JSON：{{"items": [{{"what": "几个字说是什么事", "topic": "健康", "whose": "他本人"}}]}}；topic 只能写：健康、钱、身份和居留、官司和案底、宗教政治性取向；whose 只能写：他本人、家里人、别人、新闻。字符串里不要用英文双引号。"""
+# topic、whose 不用 enum：表里没有「都不是」「说不清」。别的写法程序自己认（WORDS、OTHERS），说不清是谁的当他的
+SCHEMA = schema(items={"type": "array", "items": schema(what=STRING, topic=STRING, whose=STRING)})
 
 
 def topics_in(s: str) -> list[str]:
@@ -58,12 +60,8 @@ def topics_in(s: str) -> list[str]:
 def check(ans: dict) -> list[dict]:
     """{items: [{what, topic, whose}]} → [{what, topic（类的键）, whose, his}]；一条说了两类的拆成两条。
     topic 认不出是哪一类：BadAnswer。whose 说不清的当他的（拿不准的先当隐私）。"""
-    items = ans.get("items")
-    if not (isinstance(items, list) and all(isinstance(x, dict) and all(isinstance(x.get(k), str) for k in ("what", "topic", "whose"))
-                                            for x in items)):
-        raise BadAnswer(f"认私事的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
     out = []
-    for x in items:
+    for x in ans["items"]:
         keys = topics_in(x["topic"])
         if not keys:
             raise BadAnswer(f"认私事的回答里有认不出的一类：{json.dumps(x, ensure_ascii=False)[:300]}")
@@ -75,7 +73,8 @@ def check(ans: dict) -> list[dict]:
 def classify(vision, messages: list[dict], abort=None) -> tuple[list[dict], dict | None]:
     """问本地模型：（认出的 [{what, topic, whose, his}]，用了多少 token）。messages 是要发的消息，只看最后一条（这一轮新加的）：
     系统提示每轮一样，前几轮都发过云端（只在本机答的不进前几轮），再看一遍不会多出去什么。"""
-    ans, usage, _ = vision.ask([{"type": "text", "text": PROMPT.format(text=messages[-1]["content"])}], 512, abort)
+    ans, usage, _ = vision.ask([{"type": "text", "text": PROMPT.format(text=messages[-1]["content"])}], 512, abort,
+                               schema=SCHEMA)
     return check(ans), usage
 
 

@@ -712,7 +712,7 @@ def test_background_loops_exit_the_process(lh, env):
 
 def test_logs_carry_no_content(lh, caplog):
     c = lh.client()
-    lh.local.prepare = {"materials": "不是列表：张三的秘密 13800001111"}
+    lh.local.prepare = '{"materials": ["断在半截：张三的秘密 13800001111'
     with caplog.at_level(logging.INFO):
         st = follow(c.send(uid(), uid(), "张三的秘密是什么"))
     assert st["end"]["error"] == "local_model"

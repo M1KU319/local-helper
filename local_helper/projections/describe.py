@@ -1,4 +1,4 @@
-"""看图描述：给每个屏幕片段写一条“这段时间在干什么”，用局域网 Windows 上的 Qwen 原版档（vision.py）。
+"""看图描述：给每个屏幕片段写一条“这段时间在干什么”，用局域网 Windows 上的 Qwen（vision.py）。
 
 两部分：
   · 投影器（跟着总账走，很快）：一帧新来、换了版本或被删，把它所在 10 分钟里和片段对不上号的描述删掉。
@@ -17,9 +17,9 @@
   · 最多 3 张图：有图的帧里第一张、新字最多的一张、最后一张，各缩到 1920 宽。
   · 起止时间、帧数、App、窗口、网址。
   · 字：只给同一窗口（App + 窗口标题）前 60 分钟内没出现过的行。
-  · 关思考，temperature 0.2，只出一个 JSON：what、details、entities、category。
+  · 关思考，temperature 0.2，只出一个 JSON（SCHEMA）：what、details、entities、category。
 
-回答不能用（代理说结构化输出失败、不是 JSON、缺字段）：当场再问，一共最多 3 次；还不行，这段记一条错
+回答不能用（断在半截）：当场再问，一共最多 3 次；还不行，这段记一条错
 （error 列和 projection_errors），往下走。`local-helper retry screen_descriptions` 把记下错的重做一遍（to_retry）。
 """
 
@@ -35,6 +35,7 @@ from psycopg import Connection, Cursor
 from psycopg_pool import ConnectionPool
 
 from .. import video
+from ..vision import STRING, STRINGS, schema
 from . import Ctx, Projector, screen
 
 DESCRIPTION = "screen.description"
@@ -69,6 +70,9 @@ App、窗口、网址是系统记的，是准的。另附这段时间的截图�
  "details": ["关键事实，每条一句，30 字以内，最多 3 条；没有就空"],
  "entities": ["专有名词"],
  "category": "工作|学习|沟通|娱乐|系统|其他"}}"""
+
+SCHEMA = schema(what=STRING, details=STRINGS, entities=STRINGS,
+                category={"type": "string", "enum": ["工作", "学习", "沟通", "娱乐", "系统", "其他"]})
 
 # 提示词和挑图、挑字的做法：一变，指纹就变，清空重算
 PROMPT_VERSION = hashlib.sha256(f"{PROMPT}|{IMAGES}|{CONTEXT}|{WIDTH}".encode()).hexdigest()[:8]

@@ -1,12 +1,12 @@
 #!/bin/sh
 # 让它去办一件事：./do 帮我把 https://… 这张表填好
-# 在本机的 Qwen Code（原版档）里办，开着的是你自己的 Chrome。改不回的先停下来问你，所以只能在终端里一来一回地用，不收 -p 这类参数。
+# 在本机的 Qwen Code 里办，开着的是你自己的 Chrome。改不回的先停下来问你，所以只能在终端里一来一回地用，不收 -p 这类参数。
 # 第一次进来会问要不要批准钩子：选 1。不批准，它什么都不会做。
 for a; do case $a in -*) echo "./do 只收要办的事，不收参数：$a" >&2; exit 2;; esac; done
 [ -t 0 ] && [ -t 1 ] || { echo "./do 要在终端里用：提交以前要停下来问你。" >&2; exit 2; }
 cd "$(dirname "$0")/errand" || exit
 umask 077
-export ERRAND_RUN="$PWD/../data/errand/$(date +%Y-%m-%d-%H%M%S)" QWEN_CODE_LEGACY_MCP_BLOCKING=1 ERRAND_MODEL=qwen4-35b-a3b-ud-iq3_xxs
+export ERRAND_RUN="$PWD/../data/errand/$(date +%Y-%m-%d-%H%M%S)" QWEN_CODE_LEGACY_MCP_BLOCKING=1 ERRAND_MODEL=qwen4-35b-a3b
 export QWEN_RUNTIME_DIR="$ERRAND_RUN/qwen"      # Qwen Code 自己另存的（按 ↑ 翻历史用的、贴进来的图）也落在这一次的文件夹里，跟着一起删
 for d in ../data/errand/*/; do      # 以前办事留下的：没送进总账的再送，没正常退出的（一天没动过）收尾；都进了总账就删掉
   [ -d "$d" ] || continue

@@ -1,4 +1,4 @@
--- 006：每小时、每天的总结。由投影器 screen_summaries 算出来（后台调 Windows 上的 Qwen 原版档），随时可以清空重算。
+-- 006：每小时、每天的总结。由投影器 screen_summaries 算出来（后台调 Windows 上的 Qwen），随时可以清空重算。
 -- 小时和天都按用户的本地时间切；起止存成 UTC。
 
 CREATE TABLE screen_summaries (

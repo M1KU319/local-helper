@@ -1,4 +1,4 @@
--- 005：屏幕片段的看图描述。由投影器 screen_descriptions 算出来（后台调 Windows 上的 Qwen 原版档），随时可以清空重算。
+-- 005：屏幕片段的看图描述。由投影器 screen_descriptions 算出来（后台调 Windows 上的 Qwen），随时可以清空重算。
 
 CREATE TABLE screen_descriptions (
   source_id    text NOT NULL,
@@ -33,5 +33,5 @@ CREATE TABLE projection_touches (
   PRIMARY KEY (name, source_id, bucket)
 );
 
--- 后台活自己的状态（比如看图描述唤醒过模型、要把默认档改回去），重启后接着用；/v1/status 原样给。
+-- 后台活自己的状态（比如看图描述在干什么、等什么），重启后接着用；/v1/status 原样给。
 ALTER TABLE projections ADD COLUMN state jsonb;

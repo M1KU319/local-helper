@@ -16,7 +16,7 @@ import psycopg
 import pytest
 import zstandard
 from conftest import DSN, ms, note
-from test_screen_descriptions import ORIG, Clock, FakeProxy, jpeg, run, shot, video, worker
+from test_screen_descriptions import QWEN, Clock, FakeModel, jpeg, run, shot, video, worker
 from test_screenpipe_collector import FakeScreenpipe, check, no_jpeg_copies, sync  # noqa: F401（fixture）
 
 from local_helper import erase, gateway, ingest, video as videos
@@ -170,13 +170,13 @@ def test_erase_a_time_range(env):
 
     # 看图描述、每小时和每天的总结、日记：模型（假的）把要删的字写了进去
     clock = Clock("2026-12-09T01:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    proxy.answers["13:00:00"] = {"what": "在微信里对暗号 天王盖地虎", "details": [], "entities": ["小王"], "category": "沟通"}
-    proxy.answers["2026-12-08 13:00–14:00"] = {"summary": "对了暗号 天王盖地虎。", "blocks": [], "entities": []}
-    proxy.answers["2026-12-08"] = {"summary": "白天对了暗号 宝塔镇河妖。", "done": [], "open": [], "timeline": []}
-    d = worker(env, proxy, clock)
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["13:00:00"] = {"what": "在微信里对暗号 天王盖地虎", "details": [], "entities": ["小王"], "category": "沟通"}
+    model.answers["2026-12-08 13:00–14:00"] = {"summary": "对了暗号 天王盖地虎。", "blocks": [], "entities": []}
+    model.answers["2026-12-08"] = {"summary": "白天对了暗号 宝塔镇河妖。", "done": [], "open": [], "timeline": []}
+    d = worker(env, model, clock)
     run(env, d)
-    assert proxy.calls.count("hour") == 2 and proxy.calls.count("day") == 1
+    assert model.calls.count("hour") == 2 and model.calls.count("day") == 1
     assert has_secret(env.ctx.diary.joinpath("2026-12-08.md").read_text())
     seq = seqs_by_ext(env, "screen.frame")
     frames = {name: seq[r["ext_id"]] for name, r in f.items()}
@@ -288,10 +288,10 @@ def test_erase_a_time_range(env):
     assert [s["label"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]] == ["2026-12-08 12:00–13:00"]
     assert not has_secret(env.ctx.diary.joinpath("2026-12-08.md").read_text())
     for k in ("13:00:00", "2026-12-08 13:00–14:00", "2026-12-08"):
-        del proxy.answers[k]
+        del model.answers[k]
     run(env, d)
-    assert proxy.calls.count("hour") == 3 and proxy.calls.count("day") == 2
-    assert not any(has_secret(p) for p in proxy.prompts[-2:])
+    assert model.calls.count("hour") == 3 and model.calls.count("day") == 2
+    assert not any(has_secret(p) for p in model.prompts[-2:])
     assert [s["label"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]] == [
         "2026-12-08", "2026-12-08 12:00–13:00", "2026-12-08 13:00–14:00"]
     diary = env.ctx.diary.joinpath("2026-12-08.md").read_text()
@@ -1012,10 +1012,10 @@ def test_image_rules(env):
                   video(env, [("2026-12-08T10:00:00", "yellow")])])
     env.project()
     clock = Clock("2026-12-08T12:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    d = worker(env, proxy, clock)
+    model = FakeModel(clock, loaded=QWEN)
+    d = worker(env, model, clock)
     run(env, d)
-    described = proxy.calls.count("describe")
+    described = model.calls.count("describe")
     descriptions = env.r.get("/v1/segments", order="asc")["segments"]
     seq = {r["ext_id"]: r["seq"] for r in env.r.get("/v1/records", kind="screen.frame")["records"]}
     frames = [seq[r["ext_id"]] for r in [*old, recent]]
@@ -1076,7 +1076,7 @@ def test_image_rules(env):
     assert len(env.r.get("/v1/search", q="微信消息", mode="keyword")["results"]) == 2
     assert env.r.get("/v1/segments", order="asc")["segments"] == descriptions        # 描述不重写
     run(env, d)
-    assert proxy.calls.count("describe") == described
+    assert model.calls.count("describe") == described
 
     # 同一天再看：不跑；过一天没有新的到期：不记删除记录
     job.step()

@@ -354,7 +354,7 @@ def test_late_memo_in_an_erased_window(env):
 
 def test_a_long_recording_does_not_hold_up_descriptions(env):
     """后台活各开一个线程：一段录音转着的时候，看图描述照常做完。"""
-    from test_screen_descriptions import ORIG, Clock, FakeProxy, run, shot
+    from test_screen_descriptions import QWEN, Clock, FakeModel, run, shot
     from test_screen_descriptions import worker as describe_worker
 
     env.w.upload([shot(env, "2026-12-01T08:00:00", "Notes", "笔记", "编的字", "red")])
@@ -369,9 +369,9 @@ def test_a_long_recording_does_not_hold_up_descriptions(env):
     t.start()
     assert started.wait(10)
     clock = Clock("2026-12-01T09:00:00")
-    proxy = FakeProxy(clock, loaded=ORIG, active=ORIG)
-    run(env, describe_worker(env, proxy, clock))
-    assert "describe" in proxy.calls and t.is_alive()
+    model = FakeModel(clock, loaded=QWEN)
+    run(env, describe_worker(env, model, clock))
+    assert "describe" in model.calls and t.is_alive()
     release.set()
     t.join(10)
     env.project()

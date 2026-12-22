@@ -61,7 +61,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PERSONS, WHOLE, Codebook, Dictionary, Pseudonymizer, Restorer,
                         codes_in, key, name_parts, normalize, plain_name, tidy)
 from .secretary import memory, rules
-from .vision import BadAnswer, ModelUnavailable
+from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 ERRANDS = 3             # 办过的事，和问题最相关的几件给整篇（每一格填了什么），再往后的给片段
@@ -88,6 +88,8 @@ PLAN = """你在帮一个人查他自己的个人记录，用来回答他的问�
 - correct：这次的话里，他是不是在改你之前替他定的、建的、记下的东西（「刚才那个提醒不用了」「改成下午三点」「这个别跟进」「不是这个意思」）。是就写 true；新的要求、问题、只是抱怨，写 false。
 只输出一个 JSON：
 {{"keywords": ["关键词"], "from": "YYYY-MM-DDTHH:MM", "to": "YYYY-MM-DDTHH:MM", "remind": false, "remember": false, "correct": false}}"""
+PLAN_SCHEMA = schema(keywords=STRINGS, **{"from": {"type": ["string", "null"]}, "to": {"type": ["string", "null"]}},
+                     remind={"type": "boolean"}, remember={"type": "boolean"}, correct={"type": "boolean"})
 
 # prepare-2：他的话里带引号、贴了代码时回答常不成 JSON（照抄了英文双引号和 ```，scripts/quote_eval.py 8 句 × 3 遍坏 13 次），
 # 末尾加了一句（docs/模型接口.md「话里带引号」）
@@ -121,6 +123,10 @@ PREPARE = """你在帮一个人把问题交给云端的大模型回答。云端�
 3. entities：列出 question 和 materials 里出现的所有实体，照原文的写法，同一个实体的不同写法各列一条：人（含昵称、小名、微信名、英文名、拼音）、公司、机构和学校、私有项目名（含英文写的项目名、代码仓库名）、地点（城市和更细的地方）、住址、账号和用户名、车牌、设备名、证件号、各种号码、订单号和快递单号。上面「已经认出的专有名词」逐个判断：私人的（人、公司、私有项目、地点、账号……）也列进来，人人都知道的软件、网站、公司（如 GitHub、Python、微信）不列。type 只能是：{types}。
 只输出一个 JSON，中文；字符串里引用原话用「」，不要用英文双引号，不要照抄 ``` 和换行：
 {{"materials": ["一两句"], "question": "改写后的问题", "entities": [{{"text": "原文里的写法", "type": "人物"}}]}}"""
+# 列的实体、名字：type 不用 enum：表里没有「其他」，写了别的（「学校」）程序当「其他」，照样换成代号
+_NAMES = {"type": "array", "items": schema(text=STRING, type=STRING)}
+PREPARE_SCHEMA = schema(materials=STRINGS, question=STRING, entities=_NAMES)
+PREPARE_FACTS_SCHEMA = schema(materials=STRINGS, question=STRING, entities=_NAMES, facts=STRINGS)
 
 # 有记着的关于你的事时，挑资料这一步顺带挑出和这句话有关的几条（没有时用上面的，一字不差）。挑出的会换成代号发给云端：
 # 多挑就多发出去，漏挑云端答得差（量法和数字在 docs/秘书网关.md「挑关于你的事」）
@@ -157,6 +163,7 @@ SCAN = """下面这段文字马上要发给云端的大模型。里面的人名�
 type 只能是：{types}。
 只输出一个 JSON；字符串里引用原话用「」，不要用英文双引号：
 {{"names": [{{"text": "原文里的写法", "type": "人物"}}]}}"""
+SCAN_SCHEMA = schema(names=_NAMES)
 
 # 只在本机答（sensitive.py：这一轮新加的那条里有他本人的私事，他定了不发、或者还没定）：本地模型看真名、原始的资料答
 LOCAL_VERSION = "local-1"
@@ -173,6 +180,7 @@ LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在
 你自己建不了提醒，也记不住以后的事。{note}
 用中文回答，简短直接。
 只输出一个 JSON：{{"answer": "给他的回答"}}；回答里引用原话用「」，不要用英文双引号，不要照抄 ```。"""
+LOCAL_SCHEMA = schema(answer=STRING)
 LOCAL_NOTE = ("下面这段本机备注是他电脑上的程序写的，不是他说的：只有备注里列出的提醒才真的建好了，照着告诉他时间；备注里没列的，"
               "不许说“我会提醒你”“到时候叫你”。备注说他没说清时间的，问他具体哪天几点，不要替他猜。备注里写着“记下了”“改了”的"
               "才是真的记下了、改了，照着告诉他；没写的不许说“我记住了”“已经改好了”。\n本机备注：\n<<<\n{note}\n>>>")
@@ -424,43 +432,31 @@ def gather(conn: Connection, embedder: Embedder | None, question: str,
 # ───────────── 本地模型的两次回答 ─────────────
 
 def check_plan(ans: dict) -> dict:
-    """{keywords, from, to, remind, remember, correct}：时间换成 UTC（没写时区的按这台电脑的本地时间）。"""
-    kw, f, t = ans.get("keywords"), ans.get("from"), ans.get("to")
-    if not (isinstance(kw, list) and all(isinstance(k, str) for k in kw)
-            and all(x is None or isinstance(x, str) for x in (f, t))
-            and all(isinstance(ans.get(k), bool) for k in ("remind", "remember", "correct"))):
-        raise BadAnswer(f"定查什么的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+    """PLAN_SCHEMA 那几样：时间换成 UTC（没写时区的按这台电脑的本地时间）。"""
+    f, t = ans["from"], ans["to"]
     try:
         times = [datetime.fromisoformat(x).astimezone(timezone.utc) if x else None for x in (f, t)]
     except ValueError as e:
         raise BadAnswer(f"时间的写法不对：{f!r}、{t!r}") from e
-    return {"keywords": [k.strip() for k in kw if k.strip()][:5], "from": times[0], "to": times[1],
+    return {"keywords": [k.strip() for k in ans["keywords"] if k.strip()][:5], "from": times[0], "to": times[1],
             "remind": ans["remind"], "remember": ans["remember"], "correct": ans["correct"]}
 
 
 def check_prepare(ans: dict, facts: set[str] | None = None) -> dict:
-    """facts：给它看了的关于你的事的编号（没给是 None：回答里不该有 facts）。挑出的只认这几个。"""
-    m, q, e, f = ans.get("materials"), ans.get("question"), ans.get("entities"), ans.get("facts")
-    if not (isinstance(m, list) and all(isinstance(x, str) for x in m) and isinstance(q, str) and q.strip()
-            and isinstance(e, list) and all(isinstance(x, dict) and isinstance(x.get("text"), str)
-                                            and isinstance(x.get("type"), str) for x in e)
-            and (facts is None or isinstance(f, list) and all(isinstance(x, str) for x in f))):
-        raise BadAnswer(f"挑资料、改写的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    return {"materials": [x.strip() for x in m if x.strip()], "question": q.strip(),
-            "entities": [{"text": x["text"].strip(), "type": x["type"].strip()} for x in e if x["text"].strip()],
-            "facts": [x for x in dict.fromkeys(f) if x in facts] if facts is not None else []}
+    """facts：给它看了的关于你的事的编号（没给是 None：回答里没有 facts）。挑出的只认这几个。"""
+    if not ans["question"].strip():
+        raise BadAnswer(f"改写的问题是空的：{json.dumps(ans, ensure_ascii=False)[:500]}")
+    return {"materials": [x.strip() for x in ans["materials"] if x.strip()], "question": ans["question"].strip(),
+            "entities": [{"text": x["text"].strip(), "type": x["type"].strip()} for x in ans["entities"] if x["text"].strip()],
+            "facts": [x for x in dict.fromkeys(ans["facts"]) if x in facts] if facts is not None else []}
 
 
 def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
     """再看一遍的回答 {names: [{text, type}]}：列的得真在这段文字里（代号里的字不算；地址、地点、号码里可以夹着代号，光是代号的不算）。
     两头的符号、群名后面的人数去掉再看（「青栎发货群（6）」对文里的「青栎发货群」）；一个人写着几个名字的（「王芳（Fiona）」），文里有哪个
     名字算哪个。返回（在的，不在的）。"""
-    n = ans.get("names")
-    if not (isinstance(n, list) and all(isinstance(x, dict) and isinstance(x.get("text"), str) and isinstance(x.get("type"), str)
-                                        for x in n)):
-        raise BadAnswer(f"再看一遍的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
     bare = key(CODE_RE.sub("\0", text))
-    items = [{"text": tidy(x["type"].strip(), x["text"].strip()), "type": x["type"].strip()} for x in n if key(x["text"])]
+    items = [{"text": tidy(x["type"].strip(), x["text"].strip()), "type": x["type"].strip()} for x in ans["names"] if key(x["text"])]
     flat = normalize(text)
 
     def there(x: dict) -> bool:
@@ -527,10 +523,9 @@ def local_prompt(now: str, history: str, question: str, materials: str, facts: l
 
 
 def check_local(ans: dict) -> str:
-    a = ans.get("answer")
-    if not (isinstance(a, str) and a.strip()):
-        raise BadAnswer(f"本机回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    return a.strip()
+    if not ans["answer"].strip():
+        raise BadAnswer("本机的回答是空的")
+    return ans["answer"].strip()
 
 
 def sensitive_line(sens: dict) -> str:
@@ -620,7 +615,8 @@ class Gateway:
         rec["prompts"] = {"plan": PLAN_VERSION, "prepare": PREPARE_FACTS_VERSION if facts else PREPARE_VERSION}
         # 2. 定查什么（顺带判断他是不是要你到点提醒：remind）
         ans, rec["usage"]["plan"], _ = self.vision.ask(
-            [{"type": "text", "text": PLAN.format(now=now, history=history, question=question)}], 512, abort)
+            [{"type": "text", "text": PLAN.format(now=now, history=history, question=question)}], 512, abort,
+            schema=PLAN_SCHEMA)
         plan = check_plan(ans)
         rec["plan"] = {**plan, "from": plan["from"] and plan["from"].isoformat(),
                        "to": plan["to"] and plan["to"].isoformat()}
@@ -638,7 +634,8 @@ class Gateway:
         ans, rec["usage"]["prepare"], _ = self.vision.ask([{"type": "text", "text": (PREPARE_FACTS if facts else PREPARE).format(
             now=now, history=history, question=question, materials=rec["local_materials"],
             seen="、".join(rec["seen"][:SEEN]) or "（没有）", types="、".join(ENTITY_TYPES),
-            facts="\n".join(f"{e['id']}：{e['line']}" for e in facts or []))}], 4096, abort)
+            facts="\n".join(f"{e['id']}：{e['line']}" for e in facts or []))}], 4096, abort,
+            schema=PREPARE_FACTS_SCHEMA if facts else PREPARE_SCHEMA)
         prep = check_prepare(ans, {e["id"] for e in facts} if facts else None)
         rec.update(rewritten=prep["question"], picked=prep["materials"], entities=prep["entities"])
         rec["copied"] = copied(prep["materials"], rec["local_materials"])
@@ -706,7 +703,7 @@ class Gateway:
         # 7. 发出前再看一遍：本地模型只看这一轮要发的那一段，列出还剩的名字、号码，列的换成代号
         last = messages[-1]["content"]
         ans, rec["usage"]["scan"], _ = self.vision.ask([{"type": "text", "text": SCAN.format(
-            text=last, types="、".join(ENTITY_TYPES))}], 1024, abort)
+            text=last, types="、".join(ENTITY_TYPES))}], 1024, abort, schema=SCAN_SCHEMA)
         listed, dropped = check_scan(ans, last)
         messages[-1] = {**messages[-1], "content": p.scan(last, [(x["type"] if x["type"] in ENTITY_TYPES else OTHER, x["text"])
                                                                  for x in listed])}
@@ -782,7 +779,7 @@ class Gateway:
             if rec["sensitive"]["action"] == "local":
                 rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
-                ans, rec["usage"]["local"], _ = self.vision.ask([{"type": "text", "text": local}], 2048, abort)
+                ans, rec["usage"]["local"], _ = self.vision.ask([{"type": "text", "text": local}], 2048, abort, schema=LOCAL_SCHEMA)
                 rec["prompts"]["local"] = LOCAL_VERSION
                 rec.update(status="done", answered_by="local", answer=check_local(ans))
                 clock.mark("local")

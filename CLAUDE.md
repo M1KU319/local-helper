@@ -64,7 +64,7 @@ python -m pytest -q
 | `local_helper/transcribe.py` | 语音转文字：ffmpeg 解码、Silero VAD 切段、Qwen3-ASR 转（sherpa-onnx，在本机跑）；投影器 `voice_transcripts` 在子进程里调它 |
 | `local_helper/homophones.py` | 口述备忘里听着像词典里名字的地方：按读音对词典（原文不改），存在转写表上；检索、筛提醒、日记都读它 |
 | `local_helper/erase.py` | 删除：彻底删除（时间窗 × 条件，窗一直有效，晚到的也补删）和只删图的规则；命令是 `local-helper erase …`（`erase memory 编号` 彻底删一条记住的事，`erase errand 编号` 彻底删办的一件事），不加 `--execute` 只预演 |
-| `local_helper/vision.py` | 看图模型客户端（Windows 上的 Qwen 原版档） |
+| `local_helper/vision.py` | 本地模型客户端（Windows 上的 Qwen，Basalt 跑的）：看状态、加载、发请求；每个请求都带 JSON Schema、写明思考档位 |
 | `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 发出前让本地模型再看一遍 → 认出关于你的私事 → 云端回答 → 换回；私事没有规矩时只在本机答） |
 | `local_helper/sensitive.py` | 认出要发出去的全文里关于你本人和家里人的私事（健康、钱、身份和居留、官司和案底、宗教政治性取向），照我的习惯.md 里的规矩定这一轮发不发云端 |
 | `local_helper/pseudonym.py` | 词典、代号对照、正则、程序自己按尾巴认单位名、发出前最后一查、边收边换回 |
@@ -88,7 +88,7 @@ python -m pytest -q
 | `scripts/pseudonym_stats.py` | 在真数据上数换代号的每条规则换了几处、几种写法，看有没有乱换：读词典和屏幕文字，只打数字，不用模型 |
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
-| `ask` | 一条命令问秘书：`./ask 问题`，用原版档，只带 local-helper 的工具 |
+| `ask` | 一条命令问秘书：`./ask 问题`，只带 local-helper 的工具 |
 | `do`、`errand/` | 让它去办一件事：`./do 要办的事`，在本机的 Qwen Code 里办，开着用户自己的 Chrome。`browser.mjs` 只有打开、看、填、点四个动作；`gate.py` 是关卡（每一格对依据，改不回的、认不出的停下来问），`words.py` 认按钮上的字；`check.py` 判办完了没有（开头从他的话里拆出几条要求，每一步存下网页；每一轮末尾程序先查，剩下的让本机 Qwen 不带工具逐条判、每条引用存下的网页；结论按死规矩定成办完了、没办完、要你看，执行模型自己说的不算）；`try/` 是本机假表单和在真 Chrome 上试它的脚本；测试和考卷里用 `tests/errand_webview/`（一个不露面的 WKWebView）顶替 Chrome。每一步先记进总账（来源 `mac:errand`，经 8090）再做，记不进去就不做；后台从总账里写决定、更正、记住的事（`secretary/errands.py`），检索里一件事一篇（`projections/errand.py`）。这一次的临时文件在 `data/errand/`，办完、都进了总账就删。在真模型上考过（三张编的表各 5 遍，填错又标成有依据的 0 格），还没在真 Chrome 上试过 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历）和口述备忘（录音页），先落进手机上的发件箱再传回 Mac |
@@ -137,5 +137,5 @@ python -m pytest -q
 - 语音转文字的模型（Qwen3-ASR-0.6B int8 + Silero VAD，共 972 MB）在 `data/models/`，不进 git；sherpa-onnx 2.0.3 装在 `.venv` 里。装法和四个文件的摘要见 [docs/语音转文字.md](docs/语音转文字.md)。
 - Antigravity 桌面版和命令行 `agy`（1.6.1，`~/.local/bin/agy`，2026-12-20 按官方清单下载、核对过指纹和签名，没跑它的 `install`）都装着，命令行还没登录。条款（第 6 节，2026-12-20 查）允许无界面运行、被别的程序当工具调；不许把登录凭证拿到别的软件里用，不许当别的程序的后端，所以秘书 App 的回答不走它。它没有关掉全部工具的开关，默认能读本机文件，只能在系统沙箱里起，并且要加 `--no-server`（它默认接到一个共用的后台服务上，那个服务不在沙箱里）。用户在设置里关掉 Enable Telemetry 以前，不拿它问用户的事。
 - 每日新闻：云端定时任务“每日 local-helper 方向新闻”，每天 9:00（伦敦时间）跑，结果推送到用户手机。项目方向变了就更新它的说明。
-- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。调用一律用原版档（`tier=original`），不用去对齐版。代理不按请求里的 JSON Schema 约束输出（2026-12-20 试了五种写法，见 docs/模型接口.md）：模型的回答都要程序自己查。模型对提示词的措辞很敏感（加一句话就可能翻转边界例子）：改提示词必须升版本号、重跑那几组评测。
+- 本地 AI：局域网里一台 Windows 电脑上的 Qwen 35B 聊天模型，地址和用法见 [docs/模型接口.md](docs/模型接口.md)。匿名化、提取、看图描述、总结默认接它；它不能算向量。这台模型优先给 local-helper 用，用户平时不用它（2026-12-08 定）：有活就用，不用等它空闲。2026-12-22 起由 Basalt 跑（以前是 Strata），型号名 `qwen4-35b-a3b`，思考档位用 `reasoning_effort` 选（none / low / high / xhigh）。JSON Schema 真的约束输出：每个调用都带一份，可选值里要留一个“都不是”，不然没有合适的它也只能挑一个。模型对提示词的措辞很敏感（加一句话就可能翻转边界例子）：改提示词必须升版本号、重跑那几组评测。
 - 常驻任务连 Windows 那台走本机转发（2026-12-20 装上）：`.env` 里的地址是 `http://127.0.0.1:18080/v1`，launchd 在这个口听着，每个连接起一个系统自带的 `nc` 接到 Windows 那台的 8080（任务名 `local-helper.model-relay`）。原因：常驻的 Python 直连局域网要过系统的“本地网络”权限，这个权限开着也会断（装 App、编译秘书 App、某些网络变化会让系统重算放行规则并卡住，到下一次网络变化才恢复；12-09 四次共 171 分钟，12-19 一次 10 小时 40 分钟），系统程序 nc 不归它管。经过和退回的办法见 [docs/mac.md](docs/mac.md)。从终端里起的程序两个地址都连得上。只换代码不升建表时，用 `launchctl kickstart -k` 重启；用 `bootout` 停的，等它注销了再 `bootstrap`。

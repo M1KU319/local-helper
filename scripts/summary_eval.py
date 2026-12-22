@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量每小时总结的提示词：资料全是编的，不碰数据库。
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量每小时总结的提示词：资料全是编的，不碰数据库。
 
   .venv/bin/python -m dotenv -f .env run -- .venv/bin/python scripts/summary_eval.py [--runs 3]
 
@@ -73,13 +73,11 @@ CASES = [
 
 
 def ready(v: Vision) -> None:
-    """休眠、加载着别的档：唤醒原版。"""
-    st = v.status()
-    orig = v.tier(st)
-    if not (st["loaded"] and st["loaded_tier"] == orig):
+    """没加载、加载着别的型号：加载我们的。"""
+    if not v.ready(v.status()):
         t0 = time.monotonic()
-        v.wake(orig)
-        print(f"（唤醒 {orig}：{time.monotonic() - t0:.0f} 秒）")
+        v.load()
+        print(f"（加载 {v.model}：{time.monotonic() - t0:.0f} 秒）")
 
 
 def main() -> None:
@@ -97,17 +95,16 @@ def main() -> None:
         for i in range(args.runs):
             t0 = time.monotonic()
             try:
-                ans, usage, _ = v.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS)
-                out = summary.check("hour", ans)
+                ans, usage, _ = v.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS, schema=summary.SCHEMA["hour"])
             except BadAnswer as e:     # 回答不能用：记下来，接着量
                 failed += 1
                 print(f"--- 第 {i + 1} 次：回答不能用（{type(e).__name__}: {str(e)[:200]}）")
                 continue
             took = time.monotonic() - t0
             times.append(took)
-            text = "\n".join([out["summary"], *(b["title"] for b in out["blocks"])])
+            text = "\n".join([ans["summary"], *(b["title"] for b in ans["blocks"])])
             got = [p for p in points if p in text]
-            bad = [p for p in absent if p in text + "".join(out["entities"])]
+            bad = [p for p in absent if p in text + "".join(ans["entities"])]
             ok = ("口述：" in text) == memos
             hits += len(got)
             marked += ok
@@ -115,9 +112,9 @@ def main() -> None:
             print(f"--- 第 {i + 1} 次：{took:.1f} 秒，提示 {(usage or {}).get('prompt_tokens')} token；"
                   f"要点 {len(got)}/{len(points)}{'' if len(got) == len(points) else '（漏了 ' + '、'.join(set(points) - set(got)) + '）'}；"
                   f"「口述：」{'对' if ok else '不对'}" + (f"；出现了不该有的写法：{'、'.join(bad)}" if bad else ""))
-            print(f"summary：{out['summary']}")
-            print("时间块：" + "；".join(f"{b['start']}–{b['end']} {b['title']}" for b in out["blocks"]))
-            print("专有名词：" + "、".join(out["entities"]))
+            print(f"summary：{ans['summary']}")
+            print("时间块：" + "；".join(f"{b['start']}–{b['end']} {b['title']}" for b in ans["blocks"]))
+            print("专有名词：" + "、".join(ans["entities"]))
         totals.append((name, times, hits, len(points) * (args.runs - failed), marked, failed, wrong if absent else None))
     print("\n===== 汇总 =====")
     for name, times, hits, want, marked, failed, wrong in totals:

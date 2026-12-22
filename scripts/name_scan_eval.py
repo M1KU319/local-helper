@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量后台扫名字（local_helper/projections/name_scan.py）：
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量后台扫名字（local_helper/projections/name_scan.py）：
 一次给多少字合适，列得全不全，多列了多少。记录全是编的（屏幕上的字、消息、笔记、邮件），不碰总账。
 
   set -a && . ./.env && set +a
@@ -7,7 +7,7 @@
 
 和真的一样：每条切成行（name_scan.lines_of）、整份去重，凑够字数一次问一回（提示词是 gateway.SCAN），再加程序按尾巴认的单位名。
 打出：要问几次、每次几秒、提示和回答各多少 token；隐私的名字列出了几个（漏的是哪些）；公开的名字列了几个（多判断几个）；
-别的多列的（不在两张表里的，列一些看看）。每次请求前看 /proxy/status：模型在忙（别的请求在跑）就等它空下来，一次只发一个。
+别的多列的（不在两张表里的，列一些看看）。每次请求前看 /v1/status：模型在忙（别的请求在跑）就等它空下来，一次只发一个。
 改了 gateway.SCAN、name_scan 的切法或 CHARS 就跑一遍，数字写进 docs/秘书后台.md「扫名字」。
 """
 
@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from local_helper.gateway import SCAN_SCHEMA  # noqa: E402
 from local_helper.projections import name_scan  # noqa: E402
 from local_helper.pseudonym import NUMBERS, key  # noqa: E402
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
@@ -159,7 +160,7 @@ iPhone 18|雷军|小米|小米汽车|杭州|杭州亚运会|刘慈欣|三体|飞
 def wait_free(v: Vision) -> None:
     while True:
         st = v.status()
-        if st.get("loaded") and st.get("loaded_tier") == v.tier(st) and not st.get("in_flight") and not st.get("switching_to"):
+        if v.ready(st) and not st["swap"] and not st["activity"]["in_flight"]:
             return
         time.sleep(2)
 
@@ -183,7 +184,7 @@ def once(v: Vision, chars: int) -> dict:
         wait_free(v)
         for i in range(3):
             try:
-                ans, usage, t = v.ask([{"type": "text", "text": name_scan.prompt(c)}], name_scan.MAX_TOKENS)
+                ans, usage, t = v.ask([{"type": "text", "text": name_scan.prompt(c)}], name_scan.MAX_TOKENS, schema=SCAN_SCHEMA)
                 names = name_scan.found(c, ans)
                 break
             except BadAnswer:

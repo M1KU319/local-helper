@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL，原版档）上量“主动”这几步的提示词：话全是编的，不碰总账。
+"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“主动”这几步的提示词：话全是编的，不碰总账。
 
   python scripts/proactive_eval.py            全部量一遍，打出查全、查准、用时：
                                                 明说的提醒：gateway.PLAN 的 remind + asked.PROMPT 摘提醒 + 换算时间（一次性的、重复的）
@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from local_helper import gateway, homophones  # noqa: E402
 from local_helper.secretary import asked, followups, heartbeat, memory, memos, rules, when  # noqa: E402
 from local_helper.pseudonym import Dictionary  # noqa: E402
-from local_helper.vision import Vision  # noqa: E402
+from local_helper.vision import Vision, schema  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
 D = "2026-12-"
@@ -378,9 +378,10 @@ for _k in ("remind", "remember", "correct"):
     OLD_PLAN = OLD_PLAN.replace(f"\n- {_k}：" + OLD_PLAN.split(f"\n- {_k}：", 1)[1].split("\n", 1)[0], "")
 OLD_PLAN = OLD_PLAN.replace(', "remind": false, "remember": false, "correct": false}}', "}}")
 assert all(OLD_PLAN.count(k) == 0 for k in ("remind", "remember", "correct"))
+OLD_PLAN_SCHEMA = schema(**{k: gateway.PLAN_SCHEMA["properties"][k] for k in ("keywords", "from", "to")})
 
 
-def ask(v: Vision, prompt: str, max_tokens: int, schema: dict | None = None) -> tuple[dict, float]:
+def ask(v: Vision, prompt: str, max_tokens: int, schema: dict) -> tuple[dict, float]:
     t0 = time.monotonic()
     ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema)
     return ans, time.monotonic() - t0
@@ -526,7 +527,7 @@ def run_deadlines(v: Vision) -> None:
     GROUP[0] = ""
     for kind, where, text, want in DEADLINES:
         if where == "对话":
-            plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
+            plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512, gateway.PLAN_SCHEMA)
             times.append(t)
             flag = gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))
             items, got = made(v, text, times) if flag else ([], [])
@@ -582,7 +583,7 @@ def run_repeat_deadlines(v: Vision) -> None:
     GROUP[0] = ""
     for kind, where, text, want in REPEAT_DEADLINES:
         if where == "对话":
-            plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
+            plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512, gateway.PLAN_SCHEMA)
             times.append(t)
             flag = gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))
             items, got = made(v, text, times) if flag else ([], [])
@@ -612,7 +613,7 @@ def run_asked(v: Vision) -> None:
     plan_t, ext_t, ok_time, bad = [], [], 0, []
     for text, want, due, *rule in ASKED:
         rule = rule[0] if rule else None
-        plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
+        plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512, gateway.PLAN_SCHEMA)
         plan_t.append(t)
         by_plan += gateway.check_plan(plan)["remind"] and want
         flag = gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))   # 和入口一样：模型判断或者有“提醒我”这类字
@@ -651,7 +652,7 @@ def run_repeat(v: Vision) -> None:
         else:
             group = "该重复的" if rule else "说不清的" if due is None else "一次性的"
             expect = [(due, rule)] if due else []
-        plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512)
+        plan, t = ask(v, gateway.PLAN.format(now=now, history="", question=text), 512, gateway.PLAN_SCHEMA)
         plan_t.append(t)
         flagged += gateway.check_plan(plan)["remind"] or bool(asked.WORDS.search(text))
         items, got = made(v, text, times)
@@ -752,8 +753,8 @@ def plan_cost(v: Vision) -> None:
     now = gateway._now(NOW)
     new, old = [], []
     for text, *_ in ASKED[::2]:
-        for prompt, out in ((OLD_PLAN, old), (gateway.PLAN, new)):
-            out.append(ask(v, prompt.format(now=now, history="", question=text), 512)[1])
+        for prompt, sch, out in ((OLD_PLAN, OLD_PLAN_SCHEMA, old), (gateway.PLAN, gateway.PLAN_SCHEMA, new)):
+            out.append(ask(v, prompt.format(now=now, history="", question=text), 512, sch)[1])
     print(f"定查什么：不带 remind、remember {ms(old)}；带上 {ms(new)}；"
           f"中位多 {(statistics.median(new) - statistics.median(old)) * 1000:.0f} 毫秒")
 
