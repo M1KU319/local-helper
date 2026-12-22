@@ -596,7 +596,20 @@ _ORG_KINDS_ZH = set("""科技 网络 信息 技术 数码 电子 软件 智能 �
 老字号 正宗 网红 亲子 情侣 度假 温泉 海景 江景 湖景 山景 农家 私房 自助 西式 中式 日式 韩式 泰式 法式 意式 粤式 素食 清真 纯素 师范 理工 交通 医科 财经
 政法 工业 商业 林业 海洋 石油 邮电 航空 航天 民族 农林 中医药 医学 药科 电影 戏剧 科学技术 区块链 人工智能 新能源 量子
 半导体 芯片 云计算 大数据 物联网 机器人 光电 新材料 假日 唱片 分 总 子 母 大""".split())
-_ORG_KINDS_ONLY = "(?:" + "|".join(sorted((k for k in _ORG_KINDS_ZH if len(k) > 1), key=len, reverse=True)) + ")+"      # 只有行业、没有尾巴：「明德装饰」
+# 小店、中介常拿来跟在名字后面的行业（「远帆留学」「青禾月嫂」「云舟签证中心」）：只用来从列的单位名里推简称（_org_bare），程序自己认单位名不看它
+_TRADES_ZH = "(?:" + "|".join(sorted({*(k for k in _ORG_KINDS_ZH if len(k) > 1), *"""出国 留学 游学 移民 签证 护照 租赁 租车 租房 装潢 软装 家装 搬运 搬迁 拉货 货运 月嫂 保洁
+保姆 育儿嫂 育婴 陪护 护工 护理 养老 驾校 驾培 陪练 代驾 齿科 正畸 美发 美甲 美睫 纹绣 医美 护肤 养生 推拿 按摩 足浴 足疗 理疗 针灸 正骨 减肥 婚庆 婚礼 婚纱 婚介 摄影 照相 跟拍
+化妆 代办 代购 代账 代写 财税 财务 记账 会计 税务 审计 法律 法务 律师 翻译 公证 认证 贷款 理财 信贷 担保 典当 拍卖 招聘 劳务 外包 培训 辅导 补习 家教 托管 托班 幼教 考研 考公
+雅思 托福 日语 韩语 法语 德语 编程 书法 钢琴 琴行 健身 瑜伽 普拉提 游泳 武术 跆拳道 击剑 旅行 旅行社 票务 民宿 外卖 烘焙 蛋糕 甜品 茶饮 奶茶 咖啡 火锅 烧烤 小吃 水果 生鲜 花艺 鲜花 兽医
+宠物店 眼镜 配镜 验光 母婴 童装 服饰 服装 家居 家具 建材 门窗 橱柜 地板 瓷砖 灯饰 电器 家电 维修 开锁 换锁 疏通 管道 空调 洗衣 干洗 改衣 裁缝 汽修 汽配 洗车 修车 二手车 车行 车务 快运 速运 速递
+速达 仓储 集运 印刷 图文 打印 策划 直播 电商 安保 保安 园林 绿化 检测 殡葬 回收 典藏 古玩 珠宝 钟表 乐器 棋牌""".split()}, key=len, reverse=True)) + ")+"
+_TRADE_ENDS = "(?:机构|中心|顾问|公司|门店|店铺|店|馆|行|社|部|网|平台|服务部|工作室|事务所|学校|集团|有限公司|有限责任公司|股份有限公司)?"
+# 跟这些行业连着说的修饰词，不是名字（「配偶签证」「长途搬家」「全屋装修」）
+_NOT_TRADE_NAMES = set("""配偶 家属 探亲 雇主 出境 入境 过境 落地 加急 长途 短途 同城 异地 跨省 全屋 整屋 半包 全包 旧房 老房 毛坯 精装 二手 无痛 隐形 金牌 王牌 住家 不住家 黑心 良心 无良
+一站式 上门 到家 户外 旅拍 新娘 新郎 跟妆 自动挡 手动挡 科目 商铺 写字楼 厂房 卫生间 墙面 硕士 本科 博士 研究生 英联邦 一对一 小班 线上 线下 网上 名校 高考 中考 学前 英文 中文
+陌生 骗子 熟人 街边 路边 路口 门口 小区 老牌 连锁 平价 豪华 深度 海淘 高仿 大件 小件 冷链 废品 旧衣 实木 真丝 纯棉 羊绒 进口 国产 手工 现磨 手冲 美式 冰美式 巧克力 港式 台式 川味
+术后 产后 产前 居家 核酸 人脸 指纹 实名 学历 学位 同声 异步 校园 岗前 暑期 暑假 寒假 周末 夜间""".split())
+_NOT_TRADE_EN = set("dependant dependent skilled worker payday schengen graduate biryani sourdough".split())
 _ORG_TAIL_ZH = re.compile("(?P<kinds>(?:第[一二三四五六七八九十0-9]{1,3}|" + "|".join(sorted(_ORG_KINDS_ZH, key=len, reverse=True)) + ")*)"
                           "(?P<tail>" + "|".join(sorted(_ORG_TAILS_ZH, key=len, reverse=True)) + r")(?![路街道巷])")
 # 尾巴前面不是名字的词：泛称、指代、动词（「附近的医院」「一家公司」「那所小学」「联系学校」）
@@ -1719,6 +1732,15 @@ Capital Investment Investments Tech Technology Technologies Systems Solutions Se
 Dental Hotel GP NHS Local Boutique Leisure Sixth Form Walk-in Food Bank Garden Shopping Job Visitor Country House Spa Student Union Further Higher
 Education Adult Night Sunday Summer Holiday Breakfast After Youth Kids Baby Toddler Driving Recording Photography Thai Indian Italian Chinese Japanese
 French Mexican Turkish Greek Vegan""".split()} | {w.lower() for w in _ORG_TAILS_EN}
+# 只用来推简称的行业（「Brightpath Visas」→「Brightpath」），单写也不算名字；程序自己认单位名不看它（「Swift Visas Ltd」的「Visas」要算进名字）
+_TRADES_EN = _ORG_KINDS_EN | {w.lower() for w in """Visa Visas Immigration Migration Emigration Relocation Relocations Abroad Overseas Admissions Tutors Tutoring Tuition Coaching Lets Rentals
+Rental Realty Homes Housing Properties Mortgage Mortgages Loans Lending Movers Moving Haulage Storage Couriers Courier Freight Shipping Cars Car Taxis Taxi Cabs Chauffeurs Autos Auto Motors Garage
+Tyres Mechanics Repairs Repair Locksmiths Locksmith Plumbers Electricians Electrical Heating Gas Roofing Roofers Builders Building Joinery Carpentry Flooring Carpets Kitchens Bathrooms Windows
+Interiors Decorators Decorating Decor Renovations Scaffolding Landscaping Gardens Gardeners Cleaners Cleaning Laundry Launderette Tailors Tailoring Alterations Nannies Nanny Childminding Childcare
+Carers Homecare Orthodontics Dentistry Dentist Implants Opticians Optometrists Eyecare Physio Physiotherapy Osteopathy Chiropractic Podiatry Therapy Therapies Counselling Massage Aesthetics Skincare
+Cosmetics Lashes Brows Nails Tattoo Tattoos Grooming Kennels Cattery Weddings Wedding Bridal Events Catering Caterers Florist Florists Flowers Photos Films Productions Printing Printers Print Signs
+Accountants Accountancy Bookkeeping Tax Payroll Recruitment Staffing Recruiters Translations Translation Interpreting Notary Notaries Conveyancing Lawyers Advisers Advisors Consultants Consultancy
+Butchers Bakers Fishmongers Grocers Groceries Kebabs Noodles Sushi Grill Diner Deli Cakes Desserts Jewellers Jewellery Opticals Cycles Bikes Furniture Appliances Computers Electronics Mobiles""".split()}
 _ORG_FIRST_EN = ("Hotel", "Café", "Cafe", "Restaurant", "Hostel", "Bistro")      # 尾巴在前：「Hotel Rivoli」
 _ORG_OF_EN = ("University", "College", "Academy", "School", "Institute")        # 「University of Northbridge」
 _EN_NAME_WORD = r"(?:[A-Z][a-z]*(?:['’-][A-Za-z]+)*(?:['’]s)?|[A-Z]{2,}|St\.?|Mc[A-Z][a-z]+)"
@@ -1741,7 +1763,7 @@ def _en_common(w: str) -> bool:
 def _en_org_name(words: list[str]) -> bool:
     """尾巴前面这几个词能不能当单位的名字：不全是表单上的词、虚词、种类，不是公开的名字（城市：「Hotel Vienna」）；只有一个词的，
     不是英文常用词（「Park」「Royal」不算，「Marigold」「Fernhill」算），几个大写字母的（「ABC」）算。"""
-    content = [w for w in words if w != "&" and w.lower() not in _PLAIN_EN and w.lower() not in _ORG_KINDS_EN]
+    content = [w for w in words if w != "&" and w.lower() not in _PLAIN_EN and w.lower() not in _ORG_KINDS_EN and w.lower() not in _NOT_TRADE_EN]
     if not content or public(" ".join(content)):
         return False
     return len(content) > 1 or content[0].isupper() and len(content[0]) >= 2 or not _en_common(content[0]) and len(content[0]) >= 3
@@ -1805,11 +1827,11 @@ def _org_bare(v: str) -> list[str]:
     「杭州启岚科技有限公司」→「杭州启岚」「启岚」、「Fernhill小学」→「Fernhill」）。中文的要是 _zh_org_name 认得的名字；英文的照 _en_org_name（「Park Hotel」的「Park」
     是常用词，不要）；公开的、常用词拼成的不要。"""
     v, out = normalize(v).strip(), []
-    if (m := re.fullmatch(r"(?P<n>[一-鿿]{2,8}?)(?:" + _ORG_TAIL_ZH.pattern + "|" + _ORG_KINDS_ONLY + ")", v)) and _zh_org_name(m["n"], len(m["n"])) == 0:
-        n = m["n"]
-        c = (city := _CITY_ZH.match(n)) and city.end() + (n[city.end():city.end() + 1] in ("省", "市"))
-        out += [n, *([n[c:]] if c and _zh_org_name(n[c:], len(n) - c) == 0 else [])]
-    if (m := re.fullmatch(r"(?P<n>[A-Z][A-Za-z'’&. -]*?)[ ]?" + _ORG_TAIL_ZH.pattern, v)) and _en_org_name(m["n"].split(" ")):
+    for tail, plain in ((_ORG_TAIL_ZH.pattern, ()), (_TRADES_ZH + _TRADE_ENDS, _NOT_TRADE_NAMES)):      # 后一种：「远帆留学」「青禾月嫂服务有限公司」「杭州云舟签证中心」
+        if (m := re.fullmatch(r"(?P<n>[一-鿿]{2,8}?)(?:" + tail + ")", v)) and _zh_org_name(n := m["n"], len(n)) == 0 and n not in plain:
+            c = (city := _CITY_ZH.match(n)) and city.end() + (n[city.end():city.end() + 1] in ("省", "市"))
+            out += [n, *([n[c:]] if c and _zh_org_name(n[c:], len(n) - c) == 0 and n[c:] not in plain else [])]
+    if (m := re.fullmatch(r"(?P<n>[A-Z][A-Za-z'’&. -]*?)[ ]?(?:" + _ORG_TAIL_ZH.pattern + "|" + _TRADES_ZH + _TRADE_ENDS + ")", v)) and _en_org_name(m["n"].split(" ")):
         out.append(m["n"])                 # 「PureGym健身房」→「PureGym」
     words = v.split(" ")
     if len(words) > 1 and words[0] in _ORG_FIRST_EN:
@@ -1818,7 +1840,7 @@ def _org_bare(v: str) -> list[str]:
         stages = [m["n"].split(" ")]
     else:                                  # 一个一个去掉尾巴、种类，每一步都算（「Fernhill Capital LLP」→「Fernhill Capital」「Fernhill」）
         stages = [words]
-        while len(stages[-1]) > 1 and stages[-1][-1].lower() in _ORG_KINDS_EN:
+        while len(stages[-1]) > 1 and stages[-1][-1].lower() in _TRADES_EN:
             stages.append(stages[-1][:-1])
         stages = [w[1:] if w[0] == "The" and len(w) > 1 else w for w in stages]
     for words in stages:
@@ -1834,7 +1856,7 @@ def _en_words(v: str) -> list[str]:
     branded = {k for a in range(len(words)) for b in range(a + 2, len(words) + 1) if key(" ".join(words[a:b])) in PUBLIC_KEYS
                for k in range(a, b)}                # 人人都知道的牌子里的词（「Kwik Fit Didsbury」的「Kwik」）不算
     return [w for i, w in enumerate(words) if len(words) > 1 and i not in branded and re.fullmatch(r"[A-Z][a-z]{3,}", w) and not _en_common(w)
-            and w.lower() not in _ORG_KINDS_EN and w.lower() not in _PLAIN_EN and not public(w) and not common(w)]
+            and w.lower() not in _TRADES_EN | _NOT_TRADE_EN and w.lower() not in _PLAIN_EN and not public(w) and not common(w)]
 
 
 def _org_short(v: str) -> list[str]:

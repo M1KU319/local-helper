@@ -2198,3 +2198,41 @@ def test_segmented_code_named_in_dictionary():
     assert code("ABC-1187-26 的进度", dictionary=Dictionary(entries=(("项目", ("ABC-1187-26",)),))) == "<项目1> 的进度"
     assert code("CVE-2024-3094 的进度", dictionary=Dictionary(entries=(("项目", ("CVE-2024-3094",)),))) == "<项目1> 的进度"
     assert code("编号 KJT-26-11873", [("单号", "KJT-26-11873")]) == "编号 <单号1>"
+
+
+# ───────────── 小店、中介的简称 ─────────────
+
+@pytest.mark.parametrize("name, text, want", [
+    ("远帆留学", "远帆留学说材料齐了。远帆那边让我周五去", "<公司1>说材料齐了。<公司1>那边让我周五去"),
+    ("青禾月嫂", "青禾今天到，阿姨是青禾派的", "<公司1>今天到,阿姨是<公司1>派的"),
+    ("青禾月嫂服务有限公司", "合同是青禾月嫂的，问过青禾了", "合同是<公司1>的,问过<公司1>了"),
+    ("启航移民", "启航的顾问回我了", "<公司1>的顾问回我了"),
+    ("杭州云舟签证中心", "云舟说下周出签", "<公司1>说下周出签"),
+    ("蓝湖驾校", "去蓝湖练车", "去<公司1>练车"),
+    ("渡岚婚庆", "渡岚的报价贵", "<公司1>的报价贵"),
+    ("岚川租车", "车是岚川的", "车是<公司1>的"),
+    ("明悦口腔", "明悦约了周三", "<公司1>约了周三"),
+    ("Brightpath留学", "Brightpath 催材料", "<公司1> 催材料"),
+    ("Brightpath Visas", "Brightpath called about it", "<公司1> called about it"),
+    ("Larkfield Lettings", "Larkfield wants the deposit", "<公司1> wants the deposit"),
+    ("Harrow Dental", "Harrow moved my check-up", "<公司1> moved my check-up"),
+    ("Kestrel Immigration Ltd", "Kestrel sent the letter", "<公司1> sent the letter"),
+    ("Tidewell Movers", "Tidewell come at nine", "<公司1> come at nine"),
+])
+def test_trade_names_shortened(name, text, want):
+    assert code(text, [("公司", name)]) == want
+
+
+@pytest.mark.parametrize("name, text", [
+    # 剩下的那一截是平常的词、修饰的词、公开的名字
+    ("配偶签证", "配偶要一起去"), ("学生签证", "学生要证明"), ("旅游签证", "旅游几天"), ("波兰签证", "去波兰玩"), ("雇主移民", "雇主写了信"), ("技术移民", "技术不错"),
+    ("英国留学", "英国很冷"), ("海外留学", "海外经历"), ("长途搬家", "长途很累"), ("全屋装修", "全屋地暖"), ("二手中介", "二手车"), ("黑心中介", "太黑心"),
+    ("汽车租赁", "汽车保险"), ("无痛口腔", "无痛的"), ("家庭教育", "家庭聚会"), ("法律咨询", "法律规定"), ("住房贷款", "住房紧张"), ("金牌月嫂", "拿了金牌"),
+    ("废品回收", "废品太多"), ("人脸检测", "人脸识别"), ("异步编程", "异步任务"), ("实木家具", "实木地板"), ("重庆火锅", "重庆很热"), ("美好家政", "美好的一天"),
+    ("Student Visa", "the student is here, Student ID"), ("Dependant Visa", "Dependant name"), ("Private Tuition", "Private room"), ("Used Cars", "Used it. Cars are parked"),
+    ("Swift Removals", "Swift is a language"), ("Brightpath Visas", "Visas are due and visas expire"), ("Tidewell Movers", "Movers come at nine"),
+    # 简称夹在别的词里
+    ("远帆留学", "一帆风顺，千帆远航"), ("青禾月嫂", "青禾苗长得好"),
+])
+def test_trade_words_left_alone(name, text):
+    assert code(text, [("公司", name)]) == normalize(text)
