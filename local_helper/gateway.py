@@ -1,6 +1,6 @@
 """秘书网关：问一句话 → 本机查资料 → 本地模型挑资料、改写提问、列出实体 → 换成代号 → 本地模型再看一遍要发的那段 →
 认他本人的私事（sensitive.py：他定了不发、还没定的，这一轮只在本机答）→ 云端大模型回答 → 边收边换回真名。
-没配云端的 key：查完资料就只在本机答，后面几步都不做（什么都不发）。
+没配云端的 key：查完资料就只在本机答，后面几步都不做（什么都不发）。挑出的资料、改写的问题照抄了一大段原文：也不发，在本机答。
 做法见 docs/秘书网关.md。换代号、最后一查、换回在 pseudonym.py；云端在 cloud.py；本地模型是 vision.py 的那台。
 
 Gateway.ask(对话编号, 第几轮, 这句话)：对话编号和轮次都由调用方给（App 的入口收到消息时定，见 docs/秘书接口.md 第 3.3 节；
@@ -17,10 +17,11 @@ values 没填的不发。发之前和别的一样换代号：它们的 values �
   {"type": "stage", "stage": "search" | "pseudonymize" | "cloud" | "local", "t_ms"}
                                                                            进到哪个阶段：查资料 / 换代号 / 云端回答 / 只在本机答
   {"type": "delta", "text": "…"}                                          回答的增量，已经换回真名（本机答的一次给全）
-  {"type": "done", "conversation", "turn", "seq", "answer", "answered_by", "outgoing", "sensitive", "caught",
+  {"type": "done", "conversation", "turn", "seq", "answer", "answered_by", "outgoing", "sensitive", "refused", "caught",
    "unknown_codes", "took_ms"}                                             收尾；answered_by 是 cloud / local；outgoing 是这一轮
                                                                            发给云端的全文（本机答的是 null）；sensitive 是认出的私事
-                                                                           和照哪条规矩办的（没配云端的没认，是 null）
+                                                                           和照哪条规矩办的（没配云端的没认，是 null）；refused 是照抄了
+                                                                           原文、没发的原因（没这回事是 null）
 出错直接抛出来，不兜底、不改走别的路；error_code() 说是哪一头的错（local_model / cloud / internal）。
 调用方中途不要了（关掉这个生成器，或 abort）：记一版 failed，error 和 error_code 写 cancelled；abort 的抛 Cancelled。
 Gateway.preview(对话编号, 这句话)：走到发出前为止，返回（将要发给云端的消息，认出的私事）；不发、不留底。
@@ -30,7 +31,7 @@ Gateway.look(这句话, …)：只走本机的三步（定查什么 → 查资�
 留底：每一轮是总账里的一条记录（来源 mac:gateway，种类 gateway.turn，ext_id 是「对话/第几轮」，记在网关自己的设备
 dev_gateway 名下），只增不改：发给云端之前写一版（status=sent：问题、外发全文、代号对照），回答完再写一版
 （status=done：加上原始回答、换回后的回答、用时）；出错写一版 status=failed、原因 error 和 error_code。只在本机答的一轮
-不写 sent，done 那一版没有 outgoing，要发的消息在 held（没配云端才在本机答的记 no_cloud，没有 held）；之后发了（resend）再写两版（发之前、答完，status 都是 done），本机的回答留在 local_answer。
+不写 sent，done 那一版没有 outgoing，要发的消息在 held（没配云端才在本机答的记 no_cloud，照抄了原文才没发的记 refused：原因，都没有 held）；之后发了（resend）再写两版（发之前、答完，status 都是 done），本机的回答留在 local_answer。
 每一版都有 cloud_called：请求发没发到云端。同一对话的下一轮从总账里读上一轮的代号对照和历史（只认 dev_gateway 写的），
 所以编号前后一致。记录里不用 text、summary 这类字段名，全文检索、向量、时间序列都不收它（它是留底，不是资料）。
 """
@@ -82,7 +83,7 @@ HISTORY = 6             # 给本地模型看这个对话最近几轮的问题
 ANSWER_CHARS = 600      # 本机答的那几轮，回答给本地模型看前多少字
 CLOUD_HISTORY = 4       # 发给云端的历史最多几轮
 OUTGOING_CHARS = 30_000  # 发给云端的全文最多多少字，多了这一轮报错、不发
-COPY_CHARS = 120        # 挑出的资料、改写的问题和查到的原文连续这么多字相同：算照抄，这一轮报错、不发（真数据上正常压缩时最长 61 字）
+COPY_CHARS = 120        # 挑出的资料、改写的问题和查到的原文连续这么多字相同：算照抄，不发，这一轮在本机答（真数据上正常压缩时最长 61 字）
 SEEN = 300              # 屏幕上认出的专有名词最多列给本地模型几个
 
 PLAN_VERSION = "plan-1"
@@ -232,6 +233,10 @@ class Refused(BadAnswer):
 
 class Erased(Exception):
     """这一轮所在的对话（或这一轮本身）回答到一半被彻底删了（erase.py，docs/删除.md）：停下，什么都不再写。"""
+
+
+class Copied(Refused):
+    """挑出的资料、改写的问题照抄了一大段原文（COPY_CHARS）。"""
 
 
 def new_conversation() -> str:
@@ -866,7 +871,7 @@ class Gateway:
              done: list[dict] = (), abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
              facts: list[dict] | None = None, conversation: str | None = None) -> dict:
         """search 的两步，再加第三步：挑出并压缩资料、改写提问、列出实体（给了 facts：记着的关于你的事，顺带挑出用得上的编号）。
-        返回第三步的回答，另带 heard（search 返回的）。入口的心跳看检查清单时也用它。"""
+        返回第三步的回答，另带 heard（search 返回的）。照抄了一大段原文：抛 Copied。入口的心跳看检查清单时也用它。"""
         clock = clock or _Clock()
         names = self.search(question, t_event, rec, clock, done=done, abort=abort, on_plan=on_plan, conversation=conversation)
         rec["prompts"]["prepare"] = PREPARE_FACTS_VERSION if facts else PREPARE_VERSION
@@ -881,11 +886,11 @@ class Gateway:
         rec.update(rewritten=prep["question"], picked=prep["materials"], entities=prep["entities"])
         rec["copied"] = copied(prep["materials"], rec["local_materials"])
         rec["copied_question"] = copied([prep["question"]], rec["local_materials"], question)
-        if self.sends and rec["copied"] >= COPY_CHARS:
-            raise Refused(f"挑出的资料照抄了原文（连续 {rec['copied']} 个字相同，上限 {COPY_CHARS}）")
-        if self.sends and rec["copied_question"] >= COPY_CHARS:
-            raise Refused(f"改写的问题照抄了原文（他原话里没有的连续 {rec['copied_question']} 个字和原文相同，上限 {COPY_CHARS}）")
         clock.mark("prepare")
+        if self.sends and rec["copied"] >= COPY_CHARS:
+            raise Copied(f"挑出的资料照抄了原文（连续 {rec['copied']} 个字相同，上限 {COPY_CHARS}）")
+        if self.sends and rec["copied_question"] >= COPY_CHARS:
+            raise Copied(f"改写的问题照抄了原文（他原话里没有的连续 {rec['copied_question']} 个字和原文相同，上限 {COPY_CHARS}）")
         _check(abort)
         return {**prep, "heard": names}
 
@@ -893,7 +898,8 @@ class Gateway:
                  abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
                  note: Callable[[], str | None] | None = None) -> Generator[dict, None, tuple[Codebook, list[dict], str]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec；吐出阶段事件，
-        最后返回（代号对照，外发的消息，只在本机答时给本地模型的提示词）。没配云端：查完资料就返回，没有外发的消息。"""
+        最后返回（代号对照，外发的消息，只在本机答时给本地模型的提示词）。没配云端：查完资料就返回，没有外发的消息；
+        挑资料时照抄了原文（rec["refused"]）：也没有。"""
         # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：
         #    入口补写的中断记录（docs/秘书接口.md 第 7 节，error_code 是 interrupted）不带 codes
         with self.pool.connection() as conn:
@@ -907,7 +913,10 @@ class Gateway:
         yield {"type": "stage", "stage": "search", "t_ms": _ms()}
         look = {"done": done, "abort": abort, "on_plan": on_plan, "conversation": conversation}
         if self.sends:
-            prep = self.look(question, t_event, rec, clock, facts=facts, **look)
+            try:
+                prep = self.look(question, t_event, rec, clock, facts=facts, **look)
+            except Copied as e:
+                rec["refused"] = str(e)
         else:                                       # 什么都不发：不用挑资料、改写、列实体
             self.search(question, t_event, rec, clock, **look)
         # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）
@@ -924,8 +933,10 @@ class Gateway:
         rec["reminders"] = [ref for _, _, ref in due]
         local = local_prompt(t_event, _history(done, True), question, rec["local_materials"], [e["line"] for e in mine],
                              [e["line"] for e in his], rec["local_note"], _span(rec["plan"]), [line for _, line, _ in due])
-        if not self.sends:
-            rec.update(no_cloud=True, memory={"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his]})
+        if not self.sends or "refused" in rec:
+            rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his]}
+            if not self.sends:
+                rec["no_cloud"] = True
             return book, [], local
         picked = [e for e in facts if e["id"] in prep["facts"]]
         rec["memory"] = {"facts": [e["id"] for e in picked], "habits": [e["id"] for e in habits]}
@@ -968,7 +979,7 @@ class Gateway:
         return book, messages, local
 
     def preview(self, conversation: str | None, question: str) -> tuple[list[dict], dict]:
-        """走到发出前为止：（将要发给云端的消息，认出的私事和这一轮发不发：rec["sensitive"]）。不发、不写总账。"""
+        """走到发出前为止：（将要发给云端的消息，认出的私事和这一轮发不发：rec["sensitive"]）。不发、不写总账。照抄了原文、不会发的：抛 Copied。"""
         conversation = conversation or new_conversation()
         with self.pool.connection() as conn:
             turn = next_turn(conn, conversation)
@@ -978,6 +989,8 @@ class Gateway:
             try:
                 next(steps)
             except StopIteration as stop:
+                if "refused" in rec:
+                    raise Copied(rec["refused"])
                 return stop.value[1], rec["sensitive"]
 
     def _stream(self, book: Codebook, messages: list[dict], rec: dict, raw: list[str], answer: list[str], state: dict,
@@ -1007,7 +1020,7 @@ class Gateway:
         """gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再照原样发（resend）。没配云端：每一轮都这样在本机答，
-        没有要发的消息，也没有 held（rec["no_cloud"]）。"""
+        没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因）。"""
         t_event, clock = self.clock(), _Clock()
         with self.pool.connection() as conn:
             since = erase.ledger_top(conn)           # 这以后带 --turns 删掉了这一轮要用的资料：不写（_write）
@@ -1064,7 +1077,7 @@ class Gateway:
             raise
         yield {"type": "done", "conversation": conversation, "turn": turn, "seq": seq, "answer": rec["answer"],
                "answered_by": rec["answered_by"], "outgoing": rec.get("outgoing"), "sensitive": rec.get("sensitive"),
-               "caught": rec.get("caught", []), "unknown_codes": rec.get("unknown_codes", []), "took_ms": clock.took}
+               "refused": rec.get("refused"), "caught": rec.get("caught", []), "unknown_codes": rec.get("unknown_codes", []), "took_ms": clock.took}
 
     def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> int:
         """这一轮先只在本机答了（held）：照原样发给云端重答。发之前写一版（还是本机的回答，cloud_called、outgoing 记上：

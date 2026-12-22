@@ -433,8 +433,8 @@ def test_errors_are_reported_and_kept(env, tmp_path):
     assert [(v["status"], v["cloud_called"]) for v in versions(env, "c1/4")] == [("sent", True), ("failed", False)]
 
 
-def test_copying_and_oversize_are_refused(env, tmp_path):
-    """本地模型照抄了查到的原文、或者外发太长：这一轮报错，不发云端。"""
+def test_copying_is_answered_here_and_oversize_is_refused(env, tmp_path):
+    """本地模型照抄了查到的原文：不发云端，在本机答，留底写明原因；没照抄的下一句照常发。外发太长：这一轮报错，不发。"""
     long_text = "这是一段很长的聊天记录，里面有很多私事和细节，" * 12
     env.w.upload([frame("2026-12-08T13:00:00", "微信", "群聊", long_text)])
     env.project()
@@ -442,19 +442,29 @@ def test_copying_and_oversize_are_refused(env, tmp_path):
     headers = chat(env)
     local.plan = {"keywords": [], "from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}
     local.prepare = {"materials": [long_text], "question": "群里说了什么？", "entities": []}
-    events = ask(env, headers, "群里说了什么？", "c2")
-    assert events[-1]["error"] == "local_model" and events[-1]["detail"].startswith("Refused: 挑出的资料照抄了原文")
+    done = ask(env, headers, "群里说了什么？", "c2")[-1]
+    assert (done["type"], done["answered_by"], done["outgoing"]) == ("done", "local", None) and done["answer"]
+    assert done["refused"].startswith("挑出的资料照抄了原文")
+    (v,) = versions(env, "c2/1")
+    assert (v["status"], v["cloud_called"], v["answered_by"], v["refused"]) == ("done", False, "local", done["refused"])
+    assert not {"outgoing", "held", "no_cloud", "sensitive"} & set(v) and v["error"] is None
+    lines = {x["title"]: x["lines"] for x in decisions.explain({**v, "turn": 1}, None, None)}
+    assert lines["发不发云端"] == ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"] and "换代号" not in lines
     local.prepare = {"materials": ["甲乙丙丁戊己庚辛" * (OUTGOING_CHARS // 8)], "question": "群里说了什么？", "entities": []}
     events = ask(env, headers, "群里说了什么？", "c2")
     assert events[-1]["error"] == "local_model" and "超过上限" in events[-1]["detail"]
-    assert cloud.bodies == []
-    assert [v["cloud_called"] for v in versions(env, "c2/1") + versions(env, "c2/2")] == [False, False]
+    assert cloud.bodies == [] and not versions(env, "c2/2")[-1]["cloud_called"]
     # 改写的问题照抄了原文：一样拦
     local.prepare = {"materials": ["12 月 8 日 13 点，群里聊了些私事。"], "question": f"群里说的「{long_text}」是什么意思？",
                      "entities": []}
-    events = ask(env, headers, "群里说了什么？", "c2")
-    assert events[-1]["error"] == "local_model" and events[-1]["detail"].startswith("Refused: 改写的问题照抄了原文")
+    done = ask(env, headers, "群里说了什么？", "c2")[-1]
+    assert done["answered_by"] == "local" and done["refused"].startswith("改写的问题照抄了原文")
     assert cloud.bodies == [] and versions(env, "c2/3")[-1]["copied_question"] >= COPY_CHARS
+    # 没照抄的照常发
+    local.prepare = {"materials": ["12 月 8 日 13 点，群里聊了些私事。"], "question": "群里说了什么？", "entities": []}
+    cloud.answers.append(["聊了些私事。"])
+    done = ask(env, headers, "群里说了什么？", "c2")[-1]
+    assert (done["answered_by"], done["refused"], len(cloud.bodies)) == ("cloud", None, 1) and "refused" not in versions(env, "c2/4")[-1]
 
 
 def test_his_own_pasted_text_is_not_copying(env, tmp_path):
@@ -474,7 +484,7 @@ def test_his_own_pasted_text_is_not_copying(env, tmp_path):
     assert versions(env, "own/1")[-1]["copied_question"] == 0
     local.prepare = {**local.prepare, "question": f"「{pasted}」这段话是什么意思？{extra}"}
     events = ask(env, headers, f"{pasted}\n这段话是什么意思？", "own")
-    assert events[-1]["detail"].startswith("Refused: 改写的问题照抄了原文") and len(cloud.bodies) == 1
+    assert events[-1]["refused"].startswith("改写的问题照抄了原文") and len(cloud.bodies) == 1
     assert versions(env, "own/2")[-1]["copied_question"] == len(extra)
 
 
