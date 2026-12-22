@@ -315,7 +315,7 @@ def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict
                           " unnest(entities) e GROUP BY 1, 2", (zone,)):
         saw(r["e"], r["day"], r["n"])
     for r in conn.execute("SELECT x->>'text' AS v, x->>'type' AS cat, (t.t_event AT TIME ZONE %s)::date AS day, count(DISTINCT t.id) AS n"
-                          " FROM name_lines l CROSS JOIN jsonb_array_elements(l.names) x JOIN name_texts t ON t.lines @> ARRAY[l.hash]"
+                          " FROM name_texts t CROSS JOIN unnest(t.lines) h JOIN name_lines l ON l.hash = h CROSS JOIN jsonb_array_elements(l.names) x"
                           " WHERE jsonb_array_length(l.names) > 0 AND NOT x->>'type' = ANY(%s) GROUP BY 1, 2, 3", (zone, list(NUMBERS))):
         saw(r["v"], r["day"], r["n"], r["cat"])
         listed.add(key(tidy(OTHER, re.sub(r"[|｜]", "/", r["v"]).strip())))
