@@ -74,7 +74,6 @@ POINT = re.compile("(?:刚才|刚刚|上面)(?:的|[那这])|[那这](?:个|条)
 COMMON = re.compile("提醒|跟进|一下|今天|明天|后天|昨天|今晚|明晚|早上|上午|中午|下午|晚上|每天|每周|每月|时候|时间|事情|东西|怎么|什么|多少|"
                     "没有|知道|觉得|记得|已经|可以|需要|应该|现在|以后|之前|小时|分钟|问问|看看|帮我|周[一二三四五六日天末]|星期|[一两几]个|"
                     "[的了吗呢吧啊呀嘛是不有我你他她它您们这那哪谁就都也还在和跟给把被让叫去来到要能很太没再又]")
-ORIGIN = {"asked": "你明说要提醒的", "heard": "我从口述备忘里听出来的", "inferred": "我自己要回头问你的跟进"}
 
 
 class Changed(Exception):
@@ -160,7 +159,7 @@ def targets(conn, conversation: str, text: str) -> dict[str, dict]:
 def show(p: dict, here: bool) -> str:
     """提醒「吃药」（每天 08:00，下一次 12 月 10 日（星期四）08:00），你明说要提醒的，别的对话里建的"""
     due = day_time(datetime.fromtimestamp(p["due_ms"] / 1000, when.zone(p["tz"])))
-    return (f"提醒「{p['text']}」（{p['repeat']['text'] + '，下一次 ' if p.get('repeat') else ''}{due}），{ORIGIN.get(p['origin'], '')}"
+    return (f"提醒「{p['text']}」（{p['repeat']['text'] + '，下一次 ' if p.get('repeat') else ''}{due}），{corrections.ORIGIN.get(p['origin'], '')}"
             + ("" if here else "，别的对话里建的"))
 
 

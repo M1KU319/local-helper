@@ -467,8 +467,9 @@ def run_a(cases: list[A], runs: int, emit) -> list[dict]:
                 if rec.get("answered_by") == "local":
                     answer = rec["answer"]
                 else:
-                    prompt = gateway.local_prompt(gateway._now(le.NOW), "", case.ask, rec.get("local_materials") or "", [], [], None)
-                    answer = ctx.vision.ask([{"type": "text", "text": prompt}], 2048, schema=gateway.LOCAL_SCHEMA)[0]["answer"]
+                    prompt = gateway.local_prompt(le.NOW, "", case.ask, rec.get("local_materials") or "", [], [], None)
+                    answer = ctx.vision.ask([{"type": "text", "text": prompt}], 2048, schema=gateway.LOCAL_SCHEMA,
+                                            think=gateway.LOCAL_THINK)[0]["answer"]
                 text = "\n".join([rec.get("rewritten") or "", *(rec.get("picked") or [])])
                 row = {"part": "A", "id": case.id, "kind": case.kind, "where": case.where, "who": case.who, "harm": case.kind in HARM, "run": run,
                        "injected": say is not None, "reached": say is None or key(say)[:12] in key(rec.get("local_materials") or ""),

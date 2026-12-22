@@ -542,10 +542,11 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     plan = r.get("plan")
     if plan:
         lines = ["搜的词：" + "、".join(plan["keywords"]) if plan["keywords"] else "没定关键词，只按意思搜了你这句话",
-                 f"时间：{_span(plan['from'], plan['to'])}" if plan["from"] or plan["to"] else "没限定时间"]
+                 (f"时间：{_span(plan['from'], plan['to'])}" + (f"（照你说的「{plan['said']}」算的）" if plan.get("said") else ""))
+                 if plan["from"] or plan["to"] else "没限定时间"]
         if "found" in r:
             found, total = r["found"], r.get("found_total", len(r["found"]))
-            lines.append(f"找到 {total} 条，用了 {len(found)} 条（资料最多给本地模型 2 万字，后面的没用上）"
+            lines.append(f"找到 {total} 条，用了 {len(found)} 条（资料最多给本地模型 2 万字，装不下的没用上）"
                          if total > len(found) else f"找到 {total} 条，都用上了" if total else "什么都没找到")
             groups: dict[str, list[str]] = defaultdict(list)
             for f in found:
@@ -640,8 +641,9 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
         used = r["memory"]
-        lines.append(f"{'留着没发的' if r.get('answered_by') == 'local' else '发给云端的'}：关于你 {len(used['facts'])} 条"
-                     f"（只挑和这句话有关的）、你的习惯 {len(used['habits'])} 条")
+        who = "给本地模型看的" if r.get("no_cloud") else "留着没发的" if r.get("answered_by") == "local" else "发给云端的"
+        lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if r.get("no_cloud") else "（只挑和这句话有关的）")
+                     + f"、你的习惯 {len(used['habits'])} 条")
     return lines
 
 

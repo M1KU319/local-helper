@@ -93,7 +93,7 @@ def _snippet(body: str, terms: list[str], width: int = 90) -> str:
 
 
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
-           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True) -> dict:
+           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, wide: int = 0) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -102,17 +102,18 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     每小时、每天的总结各成一条（kind = screen.hour、screen.day）：t_event 到 t_end 是那一小时、那一天，
     另给 summary（和 /v1/summaries 的一项一样）。
     口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
+    snippet 是关键词前后约 180 字，排在最前面的 wide 条约 600 字。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
     tsq = cjk.build_tsquery(q, synonyms)
     hits: dict[tuple, dict] = {}
 
-    def add(key, row, rank, via, snippet):
+    def add(key, row, rank, via, body):
         h = hits.setdefault(key, {
             "seq": row["record_seq"], "source": row["source_id"], "kind": row["kind"],
             "ext_id": row["ext_id"], "t_event": row["t_event"], "title": row.get("title"),
-            "snippet": snippet, "score": 0.0, "matched": [],
+            "snippet": body, "score": 0.0, "matched": [],
         })
         h["score"] += 1.0 / (RRF_K + rank)
         if via not in h["matched"]:
@@ -133,7 +134,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             key = (r["source_id"], r["kind"], r["ext_id"])
             if key not in hits:
                 rank += 1
-                add(key, r, rank, "keyword", _snippet(r["body"], terms))
+                add(key, r, rank, "keyword", r["body"])
 
     if embedder is None:
         vector = {"status": "off", "detail": "没配向量模型，只按关键词找"}
@@ -149,11 +150,11 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
                 continue
             seen.add(key)
             rank += 1
-            add(key, r, rank, "vector", _snippet(r["text"], terms))
+            add(key, r, rank, "vector", r["text"])
 
     results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
-    for h in results:
-        h["score"] = round(h["score"], 6)
+    for i, h in enumerate(results):
+        h.update(score=round(h["score"], 6), snippet=_snippet(h["snippet"], terms, *((300,) if i < wide else ())))
     segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(

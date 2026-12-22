@@ -553,7 +553,7 @@ def test_after_an_erase_segments_are_recut_at_once(env):
     assert "天王盖地虎" not in json.dumps(segs, ensure_ascii=False) and segs[1]["description"]
     assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []
     with env.pool.connection() as conn:
-        materials, found, _, _, _ = gateway.gather(conn, env.embedder, "暗号是什么", plan)
+        materials, found, _, _, _ = gateway.gather(conn, env.embedder, "暗号是什么", plan, datetime.now(timezone.utc))
     assert "天王盖地虎" not in materials and "Notes｜暗号文档" in materials                # 留下的那一帧的片段照给
     assert where(env, "天王盖地虎") == [] and env.scalar(
         "SELECT count(*) FROM screen_descriptions WHERE what LIKE %s", "%天王盖地虎%") == 0

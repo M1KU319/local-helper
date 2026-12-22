@@ -74,6 +74,7 @@ class _QuietJioNLP(logging.Filter):
 logging.getLogger().addFilter(_QuietJioNLP())
 
 PARSER = f"jionlp {jionlp.__version__}"
+DAYS = "一二三四五六日"
 SHORT = {"今晚": "今天晚上", "明晚": "明天晚上", "今早": "今天早上", "明早": "明天早上"}
 PARTS = {(6, 9): 8, (7, 11): 9, (12, 13): 12, (13, 17): 15, (18, 23): 20}   # 时段（JioNLP 给的起止钟点）→ 取几点
 PART_RULE = {(7, 11): "morning", (13, 17): "afternoon", (18, 23): "evening"}   # 习惯管得到的时段（rules.py）
@@ -92,7 +93,103 @@ BUCKETS = {"今晚": (0, 20), "明天上午": (1, 9), "明天晚上": (1, 20), "
 
 def day_time(t: datetime) -> str:
     """12 月 10 日（星期四）09:00"""
-    return f"{t.month} 月 {t.day} 日（星期{'一二三四五六日'[t.weekday()]}）{t:%H:%M}"
+    return f"{t.month} 月 {t.day} 日（星期{DAYS[t.weekday()]}）{t:%H:%M}"
+
+
+ASKED = {"昨晚": "昨天晚上", "昨夜": "昨天晚上", "前晚": "前天晚上", **SHORT}
+NIGHT = re.compile("晚|夜")
+THIS_WEEK = re.compile("(?:周|星期|礼拜)[一二三四五六日天末]")
+LATE = timedelta(hours=4)          # 「昨天晚上」算到第二天凌晨 4 点
+SINCE = re.compile("[以之]后|以来|起|开始|到现在|至今")
+UNTIL = re.compile("[以之]?前")
+
+
+def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, datetime, str] | None:
+    """他问的话里说的那段时间（「昨天晚上」「上周三下午」「上个周末」「12 月 6 号」）→ 起、止（到现在为止）、他的说法。
+    话里没说、说了不止一段、说的是以后、只说了一段时长（「这两周」）、「上周五以前」：None。JioNLP 认，这里补几处：晚上算到第二天
+    凌晨 4 点；「最近三天」从那天零点算起；周末是星期六、日两天（它只给星期日）；「上周五以后」到现在为止；光说「周五」「周末」它给还没到的那个，past（定查什么
+    的模型说问的是过去）时挪到上一个。"""
+    q = flat(question)
+    for a, b in ASKED.items():
+        q = q.replace(a, b)
+    base = now.replace(tzinfo=None)
+    found = [x for x in jionlp.ner.extract_time(q, time_base=base, with_parsing=True) if x["type"] in ("time_point", "time_span")]
+    if len(found) != 1:
+        return None
+    said, (start, end) = found[0]["text"], found[0]["detail"]["time"]
+    rest = q[found[0]["offset"][1]:]
+    if UNTIL.match(rest):
+        return None
+    if start in (None, "inf", "-inf") or end in (None, "inf", "-inf"):
+        return None
+    a, b = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    if b.second == 59:
+        b += timedelta(seconds=1)
+    if a > base and past and THIS_WEEK.match(said):
+        a, b = a - timedelta(days=7), b - timedelta(days=7)
+    if "周末" in said and b - a == timedelta(days=1):
+        a -= timedelta(days=1)
+    if NIGHT.search(said) and b.time() == datetime.min.time():
+        b += LATE
+    if a >= base:
+        return None
+    if m := SINCE.match(rest):
+        said, b = said + m[0], base
+    if b == base and b - a >= timedelta(days=1):         # 「最近三天」它从三天前的这个钟点算起：从那天零点算
+        a = a.replace(hour=0, minute=0, second=0)
+    return a.replace(tzinfo=now.tzinfo), min(b, base).replace(tzinfo=now.tzinfo), said
+
+
+def calendar(now: datetime) -> str:
+    """上周、这周、下周的每一天是几号，写给本地模型看：它自己从「周日」算几号常差一天。"""
+    monday = now - timedelta(days=now.weekday())
+    return "；".join(f"{name}：" + "、".join(f"周{DAYS[i]} {monday + timedelta(days=7 * k + i):%m-%d}" for i in range(7))
+                    for k, name in ((-1, "上周"), (0, "这周"), (1, "下周")))
+
+
+_DATE = r"(?:(20\d\d)\s*[年-]\s*)?(?:(1[0-2]|[1-9])(\s*月\s*)(3[01]|[12]\d|[1-9])|(1[0-2]|0[1-9])-(3[01]|[012]\d))(?!\d)"
+WEEKS = {"上": -1, "这": 0, "本": 0, "下": 1}
+_DOW = r"([上这本下]?)((?:星期|周|礼拜))([一二三四五六日天])(?![一二三四五六日天0-9])"
+# 日期在前：「12 月 8 日（星期二）」「2026-12-08 周二」「12-08（昨天，周二）」「12 月 16 日（下周三）」；星期几在前：「周二（12 月 8 日）」
+DATE_DOW = re.compile(r"(?<!\d)" + _DATE + r"(\s*[日号]?\s*[（(，,]?\s*(?:(?:今|昨|前|明|后)天[，,、]?\s*)?)" + _DOW)
+DOW_DATE = re.compile(_DOW + r"\s*[（(]\s*" + _DATE)
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def fix_dates(text: str, now: datetime, source: str) -> str:
+    """回答里日期和星期几对不上的（「12 月 8 日（星期三）」「周日（12 月 14 日）」「12 月 16 日（下周二）」），照日历改对。哪个是对的看
+    source（给模型看的资料）：日期是资料里原样写着的，改星期几；日期是它从资料里的「周日」算出来的，改日期（说了上周、下周的取那一周的，
+    没说的取离它最近的那个星期几）。资料里日期旁边就写着星期几的不算数：程序写的，照抄错不了。没写年的取离现在最近的那一年。"""
+    base = now.replace(tzinfo=None)
+    monday = datetime(base.year, base.month, base.day) - timedelta(days=base.weekday())
+    loose = DATE_DOW.sub(" ", source)
+
+    def day(year: str | None, mo: str, d: str) -> datetime | None:
+        days = []
+        for y in [int(year)] if year else (base.year - 1, base.year, base.year + 1):
+            with contextlib.suppress(ValueError):
+                days.append(datetime(y, int(mo), int(d)))
+        return min(days, key=lambda x: abs(x - base), default=None)
+
+    def written(t: datetime) -> bool:
+        m = MONTHS[t.month - 1]
+        return bool(re.search(rf"(?<!\d)(?:{t.month}\s*月\s*{t.day}(?!\d)|{t:%m-%d}(?!\d)|0?{t.day}\s*(?:st|nd|rd|th)?\s+{m}|{m}[a-z]*\s+0?{t.day}(?!\d))",
+                              loose, re.I))
+
+    def right(m: re.Match, date_first: bool) -> str:
+        g = m.groups()
+        (year, mo, gap, d, mo2, d2), (which, name, w) = (g[:6], g[7:]) if date_first else (g[3:], g[:3])
+        t = day(year, mo or mo2, d or d2)
+        want = DAYS.index(w.replace("天", "日"))
+        if t is None or (t.weekday() == want and (not which or (t - monday).days // 7 == WEEKS[which])):
+            return m[0]
+        if date_first and (written(t) or not re.search(f"(?:星期|周|礼拜){w}", loose)):
+            week = {-1: "上", 0: "这", 1: "下"}.get((t - monday).days // 7, "") if which else ""
+            return m[0][:-len(which + name + w)] + week + name + DAYS[t.weekday()]
+        t = monday + timedelta(days=7 * WEEKS[which] + want) if which else t + timedelta(days=(want - t.weekday() + 3) % 7 - 3)
+        old, new = (f"{mo}{gap}{d}", f"{t.month}{gap}{t.day}") if mo else (f"{mo2}-{d2}", f"{t:%m-%d}")
+        return m[0].replace(old, new, 1)
+    return DOW_DATE.sub(lambda m: right(m, False), DATE_DOW.sub(lambda m: right(m, True), text))
 
 
 def local_zone() -> str:
@@ -330,7 +427,6 @@ def split_times(said: str) -> list[str]:
     return [parts[0], *(p if DAY.search(p) or not day else day.group(0) + p for p in parts[1:])]
 WORKDAYS = re.compile("工作日|(?:周|星期|礼拜)一到(?:周|星期|礼拜)?五")
 WEEKDAY_RUN = re.compile(r"(?:周|星期|礼拜)([一二三四五六日天](?:[、，,和及与]?[一二三四五六日天])*)")
-DAYS = "一二三四五六日"
 FREQ = {"second": SECONDLY, "minute": MINUTELY, "hour": HOURLY, "day": DAILY, "month": MONTHLY, "year": YEARLY}
 
 
