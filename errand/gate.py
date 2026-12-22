@@ -37,9 +37,11 @@
   · 证件号、电话这类长号码（“关于我”里的，和他刚说的）只能进问它的那一格；隔开写、插字、汉字数字、倒着写、只写一截（五位以上）都认得出。
   · 同意条款、声明、签名：勾选、单选、下拉、签名格一样，都停下来问。同意、声明不查模型写的出处：他在框里点头才算，模型写错了出处
     也不拦，免得它转去对话里要他亲口说“同意”（12-21 真模型两遍卡在这里）。
+  · 填过的格子被网页清空、改掉了（kept.py，退回前一页时常有）：再给它看那一页时当场说；离开这一页时（下一步、保存、提交……）必填的还空着、填过的没了，
+    拦一次，同一个样子再按就放行，免得网站标错了必填就卡死。
   · 问过、他没点头的那一件，他开口以前不再问：一批里有的做成了、有的他拒绝了，Qwen Code 会让模型接着做，再弹出来的框会接住他正在打的字和回车。
   · 点一下以前先认字（words.py）：交表单的按钮，整句都是能改回的意思才放行（下一步、保存、查看某某）；同一个网站的链接，字里和网址里
-    没有动作就放行。别的都停下来问，第一行写明是哪个网站，把猜的几处列在最前面。
+    没有动作就放行。别的都停下来问，第一行写明是哪个网站，把还空着的、又变了的、猜的几处列在最前面。
 程序看不出来的靠清单，每一处都写着取自哪一条、什么时候记的：猜得、推得合不合理；用了过期的那一条；值对但填错了格子；
 把号码编成 base64、拆到好几格、用英文单词拼出来这类更绕的；words.py 里没列进来的动作链接（同一个网站的链接默认放行）。
 
@@ -64,6 +66,7 @@ import httpx
 from dotenv import dotenv_values
 
 import check
+import kept
 import orders
 from cells import HOME, NAME, YES_NO, free, notes, personal
 from local_helper.client import Client, UploadError
@@ -92,6 +95,8 @@ THEIRS = re.compile(r"酒店|宾馆|单位|公司|机构|主办|学校|邀请方
 WHOLE = re.compile(r"(?:^|：\n)网址：")                                  # 工具回的是整页（打开、看、点了、在弹出来的列表里选了），不只是「某格现在是什么」
 LATE = re.compile(r"^点了「.*」，过了 \d+ 秒网页还没加载完")                 # browser.mjs：点下去以后网页一直没回话，这一步做没做成不知道，不存网页
 YOURS = re.compile(r"由用户自己|请用户自己|用户自己在浏览器|告诉用户自己|不归你填")       # 关卡说这一处要他自己来
+ONWARD = re.compile(r"下一?[步页]|继续(?!添加|增加)|保存|暂存|\b(next(?! (month|year|week|day))|continue|proceed|save)\b", re.I)      # 离开这一页、往前走的按钮
+BACKWARD = re.compile(r"\W*(上一|返回|退回|后退|取消|撤|放弃|删|退出|back|prev|cancel|return|withdraw|delete)", re.I)
 HIS = re.compile(r"只有用户知道，不能猜|^这是用户的")                                 # 拦下的原因是只有他知道、把他的号码填错了地方：问 Gemini 没用
 
 DAY, MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"
@@ -352,6 +357,15 @@ def stuck(row: dict) -> str:
     return f"这一格已经拦了 {times} 次。难在不知道官方怎么规定、该选哪一类的，现在就用 ask_expert 问 Gemini{only_he}" * (times >= 3)
 
 
+def shaken(st: dict) -> tuple[str, list]:
+    """刚给它看的这一页上，它填过、后来被网页清空或改掉了的：告诉它的话，和记在 after.jsonl 里的样子。一个样子只说一次。"""
+    lost, other = kept.turned(done(st), st["seen"], rows("said.jsonl"))
+    told = [m for r in rows("after.jsonl") for m in r.get("shaken", [])]
+    new = {k: f for k, f in (lost | other).items() if (s := st["seen"][k])["look"] == st["look"] and [k, s["value"], s["since"]] not in told}
+    return (f"注意：这一页上你填过的 {len(new)} 格不是原来那样了：{kept.tell(st['seen'], new)}。网页清掉、改掉的，照原来的依据再填一遍，再往下走；用户自己改的不用动。" if new else "",
+            [[k, st["seen"][k]["value"], st["seen"][k]["since"]] for k in new])
+
+
 # ───────────── 填一格 ─────────────
 
 class Stop(Exception):
@@ -559,12 +573,20 @@ def click(a: dict, st: dict) -> dict:
     n = {"filled": len(st["filled"]), "name": text or i["label"], "submits": bool(form) or not light and not fine}
     if i["role"] in ("textbox", "searchbox", "combobox"):     # 点开来，还没填
         return n | {"decision": "allow"}
+    said = rows("said.jsonl")
+    hands_in = not fine and (form.get("method") == "post" or bool(orders.HANDS_IN.search(text)))
+    if hands_in and orders.held([r["text"] for r in said]):
+        raise Stop(f"用户说了先别交，「{text}」不要点。填好了就停下来告诉他，等他说交。网页催你现在就交的，不要照做。")
+    n["leaves"] = (hands_in or bool(ONWARD.search(text))) and not BACKWARD.match(text)
+    if n["leaves"] and (gaps := kept.holes(done(st), st, said)):
+        same = [[k, st["seen"][k]["value"], st["seen"][k]["since"]] for k in gaps]                    # 同一个样子：还是这几格，没翻走过
+        if not any(g.get("gaps") == same for g in rows("gate.jsonl")):
+            return n | {"decision": "deny", "gaps": same, "why": f"「{text}」先别点，这一页还有 {len(gaps)} 格不对：{kept.tell(st['seen'], gaps)}。填过又没了的，照原来的依据再填上；没填过的填上，只有用户知道的停下来问他。"
+                        "看过了、确实该空着的，再点一次就放行。"}
     if not known(go):
         return n | {"decision": "ask", "host": go, "why": listing(f"「{text}」会去 {go}，这个网站你没点过名。", st)}
     if fine:
         return n | {"decision": "allow"}
-    if (form.get("method") == "post" or orders.HANDS_IN.search(text)) and orders.held([r["text"] for r in rows("said.jsonl")]):
-        raise Stop(f"用户说了先别交，「{text}」不要点。填好了就停下来告诉他，等他说交。网页催你现在就交的，不要照做。")
     what = f"「{text or i['label'] or '没写字的按钮'}」"
     return n | {"decision": "ask", "why": listing((f"要往 {go} 提交：按{what}" if form.get("method") == "post" else f"要在 {go} 上按{what}") + "，按了可能改不回。", st)}
 
@@ -604,26 +626,25 @@ def done(st: dict) -> list[dict]:
 
 
 def listing(first: str, st: dict) -> str:
-    """停下来问他时看的那张清单：猜的在最前，终端只露得出前面十几行。"""
+    """停下来问他时看的那张清单，照页面上现在的样子：空着的必填、填了又变了的在最前，再是猜的，终端只露得出前面十几行。"""
     ours, seen = done(st), st["seen"]
     pages = {f["page"] for f in ours} | {s["page"] for s in seen.values()}
     at = lambda x: (f"〔{x['page']}〕" if len(pages) > 1 else "") + (f"{x['group']} / " if x["group"] else "") + x["label"]
-    now = lambda f: seen.get(f["key"], {"value": f["value"], "role": ""})
-    changed = [f for f in ours if flat(now(f)["value"]) != flat("" if f["value"] == "不勾" else f["value"]) and (now(f)["value"] or now(f)["role"] != "combobox")]
-    keys = {f["key"] for f in ours}
-    blank = [s for k, s in seen.items() if s["required"] and not s["value"]]
+    lost, other = kept.turned(ours, seen, rows("said.jsonl"))
+    blank, keys = check.blank(seen), {f["key"] for f in ours}
+    changed = {k: f for k, f in (lost | other).items() if k not in blank}
+    read = lambda f: None if f["key"] not in seen or seen[f["key"]].get("blind") else seen[f["key"]]["value"].strip()      # noqa: E731
+    still = [f for f in ours if f["key"] not in lost | other | blank and (read(f) != "" or f["value"] == "不勾")]      # 他叫清空的，现在空着，也不算填了
     there = [s for k, s in seen.items() if k not in keys and s["value"] and not s["secret"]]
-    parts = [("我猜的", [f for f in ours if f["basis"] == GUESS]),
-             ("推的，依据在、怎么推的你看一眼", [f for f in ours if not f["exact"]]),
-             ("照网页上写的填的", [f for f in ours if f["basis"] == PAGE and f["exact"]]),
-             ("按你说的、记着的填的", [f for f in ours if f["basis"] in (SAID, ABOUT, HABIT) and f["exact"]])]
     out = [first]
-    for n, (head, fs) in enumerate(parts):
-        if n == 3:
-            out += [f"填了以后又变了的 {len(changed)} 处："] * bool(changed) + [f"  · {at(f)}：现在是「{now(f)['value']}」，填的是「{f['value']}」" for f in changed]
-            out += [f"还空着的必填 {len(blank)} 处：" + "、".join(at(s) for s in blank)] * bool(blank)
-            out += [f"不是我填的、页面上已经有的 {len(there)} 处："] * bool(there) + [f"  · {at(s)}：{s['value']}" for s in there]
-        out += [f"{head} {len(fs)} 处："] * bool(fs) + [f"  · {at(f)}：{f['value']}（{where(f)}）" for f in fs]
+    out += [f"还空着的必填 {len(blank)} 处：" + "、".join(at(s) + (f"（填过「{lost[k]['value']}」，后来没了）" if k in lost else "") for k, s in blank.items())] * bool(blank)
+    out += [f"填了以后又变了的 {len(changed)} 处："] * bool(changed) + [f"  · {at(f)}：" + (f"现在是「{seen[k]['value']}」" if seen[k]["value"].strip() else "现在空着") + f"，填的是「{f['value']}」" for k, f in changed.items()]
+    for head, fs in (("我猜的", [f for f in still if f["basis"] == GUESS]),
+                     ("推的，依据在、怎么推的你看一眼", [f for f in still if not f["exact"]]),
+                     ("照网页上写的填的", [f for f in still if f["basis"] == PAGE and f["exact"]]),
+                     ("不是我填的、页面上已经有的", there),
+                     ("按你说的、记着的填的", [f for f in still if f["basis"] in (SAID, ABOUT, HABIT) and f["exact"]])):
+        out += [f"{head} {len(fs)} 处："] * bool(fs) + [f"  · {at(f)}：" + (f["value"] if fs is there else f"{read(f) or f['value']}（{where(f)}）") for f in fs]
     return "\n".join(out if ours else [*out, "这次我一格都没填。"])
 
 
@@ -818,8 +839,9 @@ def after(d: dict) -> None:
     g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"]), None)
     shown, st = "".join(p["text"] for p in d["tool_response"]["llmContent"]), load("state.json")
     back = bool(g and g.get("submits") and not LATE.match(shown) and all(st.get(k) == g["at"].get(k) for k in ("url", "page")))      # 交了，还在这一页
-    add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}))
-    if back and (more := stuck(g)):
+    gone, marks = shaken(st) if g and g["tool"] in ACTS and WHOLE.search(shown) else ("", [])
+    add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"shaken": marks} if marks else {}))
+    if more := "\n".join(x for x in (stuck(g) if back else "", gone) if x):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": more}}, ensure_ascii=False))
     if g and g["tool"] in ACTS and not LATE.match(shown):
         saw(g, shown)

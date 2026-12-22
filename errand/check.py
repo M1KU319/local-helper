@@ -191,8 +191,13 @@ def alike(a: str, b: str) -> int:
     return 0 if re.match(r"[a-z0-9]", edge) and re.match(r"[a-z0-9]", joint) else 1
 
 
+def blank(seen: dict[str, dict]) -> dict[str, dict]:
+    """必填、还空着的格。填过、网页上却读不出值的（blind，网页自己画的下拉）不算空着。"""
+    return {k: s for k, s in seen.items() if s["required"] and not s["value"].strip() and not s.get("blind")}
+
+
 def cells(seen: dict[str, dict], filled: list[dict]) -> list[dict]:
-    """要拿来比的格：走过的每一格（密码这类不比；空着的只比勾选的，空着就是没勾）；在弹出来的列表、日历里挑的、没进 seen 的（filled 里最后一次）；
+    """要拿来比的格：走过的每一格（密码这类不比；空着的只比勾选的，空着就是没勾）；在弹出来的列表、日历里挑的、没进 seen 或者读不出的（filled 里最后一次）；
     一组勾选另算一格（组名 → 勾了哪几项）。每格 {page, label, names（页上可能叫的名字，细的在前：组名加标签、标签）, kind（text 一个值、tick 勾没勾、ticks 一组勾了哪几项）, value}。"""
     out = []
     for c in seen.values():
@@ -213,7 +218,7 @@ def cells(seen: dict[str, dict], filled: list[dict]) -> list[dict]:
             out.append({"page": page, "label": group, "names": [group], "kind": "ticks", "on": on, "off": [c["label"] for c in cs if not c["value"]],
                         "value": "、".join(on) or "一个都没勾"})
     for k, f in {f["key"]: f for f in filled}.items():
-        if k not in seen and (f["label"] or f["group"]):
+        if (k not in seen or seen[k].get("blind")) and (f["label"] or f["group"]):
             out.append({"page": f["page"], "label": f["label"] or f["group"], "names": [x for x in (f["label"], f["group"]) if x], "kind": "text", "value": f["value"]})
     return out
 
@@ -343,11 +348,11 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     for r in reqs:
         match r["check"]:
             case "fields":
-                blank = [s for s in seen.values() if s["required"] and not s["value"]]
+                empty = blank(seen).values()
                 where = lambda s: (f"〔{s['page']}〕" if len({x["page"] for x in seen.values()}) > 1 else "") + (f"{s['group']} / " if s["group"] else "") + s["label"] + ("（要你自己填）" if s["secret"] else "")      # noqa: E731
                 last = {p["page"]: p for p in sorted(pages.values(), key=lambda p: p["n"])}
-                if blank:
-                    set_(r, UNMET, "还空着：" + "、".join(where(s) for s in blank), [])
+                if empty:
+                    set_(r, UNMET, "还空着：" + "、".join(where(s) for s in empty), [])
                 else:
                     walked = {s["page"] for s in seen.values()}
                     set_(r, SAT, f"走过的 {len(walked)} 页上必填的都有值", [e for p in walked if p in last for e in at(last[p])] if walked <= set(last) else [])

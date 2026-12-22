@@ -4,8 +4,8 @@
 //
 // 每次看页面都把关卡要用的写进 $ERRAND_RUN/state.json：
 //   items   这一页每个能动的东西（ref → 名字、种类、值、在哪个网站、按钮会怎样）
-//   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）
-//   filled  我们真填上的，按先后
+//   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）；blind：我们填过、网页上读不出值（网页自己画的下拉）
+//   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
 // 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
 // 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
@@ -44,10 +44,11 @@ function describe(el) {
   const box = t.closest('fieldset,[role=group],[role=radiogroup]');
   const group = box ? clean(box.querySelector(':scope > legend')?.innerText || named(box.getAttribute('aria-labelledby')) || box.getAttribute('aria-label')) : '';
   const on = t.checked ?? a('aria-checked') === 'true', opt = tag === 'select' ? t.selectedOptions[0] : null;
+  const picked = (s) => (/^(-+|请选择.*|(please )?(select|choose)\b.*)$/i.test(clean(s)) ? '' : clean(s));      // 下拉里的「请选择」：没选
   const value = type === 'checkbox' || a('role') === 'checkbox' || a('role') === 'switch' ? (on ? '勾上' : '')
     : type === 'radio' || a('role') === 'radio' ? (on ? own : '')
-    : tag === 'select' ? (!opt || opt.value === '' || /^(-+|请选择.*|(please )?(select|choose)\b.*)$/i.test(clean(opt.label)) ? '' : clean(opt.label))
-    : 'value' in t && tag !== 'button' ? t.value : clean(t.innerText);
+    : tag === 'select' ? (!opt || opt.value === '' ? '' : picked(opt.label))
+    : 'value' in t && tag !== 'button' ? t.value : a('role') === 'combobox' ? picked(t.innerText) : clean(t.innerText);
   const to = (u) => new URL(u || '', win.location.href);
   const form = t.form && (type === 'submit' || type === 'image')
     ? { method: (a('formmethod') || t.form.getAttribute('method') || 'get').toLowerCase(), host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
@@ -118,14 +119,18 @@ function item(role, name, d) {
 }
 const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
 
-function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条
-  const k = keyOf(i), old = state.seen[k];
+const mine = (k) => state.filled.findLast((f) => f.key === k);       // 这一格我们最后一次填的
+
+function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
+  const k = keyOf(i), old = state.seen[k], f = mine(k);
   const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
-  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look };
+  if (f?.read === null && value && (value !== f.was || value === f.value)) f.read = value;
+  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
+    since: old && old.look >= state.look - 1 ? old.since : state.look, ...(f?.read === null && { blind: true }) };
 }
 
 async function look() {
-  state.url = await tab.url(); state.host = new URL(state.url).hostname; state.look = (state.look ?? 0) + 1;
+  state.url = await tab.url(); state.host = new URL(state.url).hostname; state.look = (state.look ?? 0) + 1; state.at = Date.now();
   await tab.playwright.evaluate(hush, LONG);                       // 快照最多 2 万字，几张国家表就占满了：长的下拉先不让它列
   await tab.playwright.evaluate(veil, true);
   const lines = (await tab.playwright.domSnapshot()).split('\n');
@@ -191,26 +196,30 @@ async function fill(args) {
   else if (i.readonly) throw new Error('这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   else await loc.fill(value);
   let got = value;
-  if (!CHOICE.includes(i.role)) {
+  const pick = CHOICE.includes(i.role), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
+  if (!pick) {
     got = item(i.role, i.role === 'radio' ? i.choice : '', await loc.evaluate(describe)).value;
     if (!got && value !== '不勾') throw new Error(`没填进去：「${i.label}」还是空的。`);
     i.value = got;
     if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';
-    remember(i);
   }
-  state.filled.push({ key: CHOICE.includes(i.role) ? state.opened?.key ?? keyOf(i) : keyOf(i), page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, call: args, t: Date.now() });
+  state.filled.push({ key, page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, was, read: pick ? null : got, call: args, t: Date.now() });
+  if (!pick) remember(i);
   save();
-  if (CHOICE.includes(i.role)) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look();
+  if (pick) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look();
   return `「${i.label}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
 }
 
 async function click(args) {
   const g = passed('click', args), { ref } = args, i = state.items[ref];
   await still(ref);
-  if (g.decision === 'ask') {          // 用户点头的是那张清单：清单之后又填了、页面上的值变了，都要重新问
-    if (g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
-    const was = JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value])); await look();
-    if (was !== JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value]))) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
+  if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
+  if (g.decision === 'ask' || g.leaves) {      // 用户点头的是那张清单，页面上的值变了要重新问；要离开这一页的，关卡看过以后又空了的也要再过一遍关卡
+    const was = { ...state.seen }; await look();
+    const gone = Object.entries(state.seen).filter(([k, s]) => was[k]?.value && !s.value).map(([, s]) => `「${s.label}」`);
+    if (gone.length) throw new Error(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
+    const all = (seen) => JSON.stringify(Object.values(seen).map((s) => [s.label, s.value]));
+    if (g.decision === 'ask' && all(was) !== all(state.seen)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   }
   const before = await browser.tabs.list(), name = i.text || i.label;
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
