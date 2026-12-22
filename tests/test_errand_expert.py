@@ -203,7 +203,7 @@ def test_login_is_kept_apart(box, agy, tmp_path, monkeypatch, configured: bool) 
 
 ASK = "ask_expert"
 MOM, FIRM, PHONE = "陈桂芳", "青栎贸易有限公司", "13800138000"
-HARD = f"英国签证表问 Visit type，有 Standard Visitor、Permitted Paid Engagement 两项。我去看{MOM}，{FIRM}付机票，电话 {PHONE}，该选哪一项？"
+HARD = f"访客登记表问 Visit type，有 Standard Visitor、Permitted Paid Engagement 两项。我去看{MOM}，{FIRM}付机票，电话 {PHONE}，该选哪一项？"
 VISA = {"items": [{"what": "办签证", "topic": "身份和居留", "whose": "他本人"}]}
 
 
@@ -326,6 +326,16 @@ def test_the_applicant_is_him(his, whose: str, state: str) -> None:
     Model.answer = local([(FIRM, "公司")], {"items": [{"what": "办签证", "topic": "身份和居留", "whose": whose}]})
     his.ask("我在帮人填英国签证表，申请人去看妈妈，该选哪一类？")
     assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() == (state == "done")
+
+
+@pytest.mark.parametrize("question, state", [(f"签证表要写 Employer address：申请人公司{FIRM}在表上只有一行，怎么写？", "asking"), (f"UK visa form 问 host，是{MOM}吗？", "asking"),
+                                             ("英国访客签证一次最多待几个月？", "done"), (f"{MOM}的 Visa 卡能付这笔钱吗？", "done")])
+def test_his_visa_when_the_model_lists_nothing(his, question: str, state: str) -> None:
+    """本机模型偶尔一条都不列：说签证、又带着他的东西（换出了代号）的，程序当成他的签证，先问他。只问规定的不算。"""
+    his.ask(question)
+    assert his.asks()[-1]["state"] == state
+    if state == "asking":
+        assert his.asks()[-1]["sensitive"]["ask"] == ["status"] and "你的〈身份和居留〉（他的签证、居留）" in his.pre(ASK, {"question": "g1"})[1]
 
 
 def test_his_rules_decide(his, env, box) -> None:

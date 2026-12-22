@@ -42,7 +42,7 @@ from gate import RUN
 from local_helper import sensitive
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import SCAN_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
-from local_helper.pseudonym import Codebook, Dictionary, Pseudonymizer, Restorer, codes_in
+from local_helper.pseudonym import CODE_RE, Codebook, Dictionary, Pseudonymizer, Restorer, codes_in
 from local_helper.secretary import memory, rules
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
@@ -60,6 +60,7 @@ SETTINGS = {"permissions": {"deny": [f"{x}(*)" for x in ("read_file", "write_fil
 
 # 转发口只转这几台，别的一律不转：型号走 cloudcode-pa，登录过期了走 oauth2。play.googleapis.com 不转：它每 5 秒往那儿发一次日志
 HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"}
+VISA = re.compile(r"签证|居留|移民|入籍|入境|国籍|(?<![A-Za-z])(?i:visas?(?![ ]?(?:card|debit|credit|卡))|immigration|residence permit)(?![A-Za-z])")
 PUBLIC = re.compile(r"新闻|公开")                                           # 认私事时 whose 写的是这些：说的是新闻、政策，不是谁的私事
 
 
@@ -86,6 +87,8 @@ def mask(a: dict) -> dict:
         raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
     items, _ = sensitive.classify(vision, messages)
     items = [{**x, "his": not PUBLIC.search(x["whose"])} for x in items]    # 办的是他的事，问话却常写成「我在帮人填表，申请人……」，本机模型就当成别人的：都算他的
+    if VISA.search(text) and CODE_RE.search(text) and not any(x["his"] and x["topic"] == "status" for x in items):       # 说签证、又带着他的东西（有代号）：就是他的签证。模型偶尔一条都不列
+        items.append({"what": "他的签证、居留", "topic": "status", "whose": "他本人", "his": True})
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, cloud)},
             "prompts": {"scan": SCAN_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
