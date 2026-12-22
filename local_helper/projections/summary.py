@@ -497,6 +497,14 @@ def write_diary(conn: Connection | Cursor, folder: Path, day: date) -> None:
     path.write_text(render(day, rows, memos), encoding="utf-8")
 
 
+def starts(cur: Cursor, touched: list[tuple[str, datetime]]) -> set[tuple[str, datetime]]:
+    """盖住这些 10 分钟的总结，各自起点所在的那 10 分钟。总结在索引里算在起点那一格（docs），一小时的头 10 分钟、一天的零点多半没有帧：
+    只重算碰到的那几格，索引重建以后总结就丢了（2026-12-22 正式库里 78 份小时的丢过 25 份，9 份天的丢过 7 份）。"""
+    return {(r["source_id"], screen.bucket_of(r["t_start"])) for r in cur.execute(
+        "SELECT DISTINCT s.source_id, s.t_start FROM screen_summaries s JOIN unnest(%s::timestamptz[]) AS b(t)"
+        " ON s.t_start < b.t + %s AND s.t_end > b.t WHERE s.summary IS NOT NULL", ([t for _, t in touched], screen.BUCKET))}
+
+
 # ───────────── 投影器 ─────────────
 
 class ScreenSummariesProjector(Projector):

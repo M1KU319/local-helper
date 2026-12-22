@@ -48,7 +48,7 @@ def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
 
 class VectorProjector(Projector):
     name = "vectors"
-    version = 8              # 6：办的事一件一篇（errand.py）；7：那一篇里加上办完了没有；8：加上问 Gemini 的
+    version = 9              # 6：办的事一件一篇（errand.py）；7：那一篇里加上办完了没有；8：加上问 Gemini 的；9：重建时总结不再丢（summary.starts）
     tables = ("chunks",)
     batch_size = 100  # 调模型慢：一批少一点，模型中途断了，白算的也少
 
@@ -128,7 +128,8 @@ class VectorProjector(Projector):
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         assert ctx is not None
-        for source_id, start in self._buckets.take():
+        touched = self._buckets.take()
+        for source_id, start in sorted({*touched, *summary.starts(cur, touched)}):
             cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s AND t_event < %s",
                         (source_id, BUCKET_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
