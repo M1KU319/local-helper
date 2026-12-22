@@ -207,6 +207,43 @@ def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
     assert len(lh.local.asked(JUDGE)) == n + 3 and lh.judge()["judged"] == 0
 
 
+def test_unsure_names_are_judged_again_when_the_rules_change(lh, env, monkeypatch):
+    """规矩变了（RULES）：以前拿不准、还在「待确认」里的自己重判，次数用现在的；新名字先判，重判的一次一批、歇一会儿再来。
+    问过他的、他挪走的、判成隐私的不动；重判过的不再来。"""
+    c = lh.client()
+    monkeypatch.setattr(names, "RULES", names.RULES - 1)
+    for i, n in enumerate(("白鹭", "灰雁", "Raycast", "Zellij", "松针")):
+        seen(env, n, f"{n}打开了", n=6 - i)
+    seen(env, "蓝湖诊所", "去蓝湖诊所复查")
+    lh.local.answers[JUDGE] = answers({"蓝湖诊所": {"what": "诊所", "kind": "机构", "verdict": "隐私"}})
+    lh.judge()
+    assert sorted(words(lh).counted) == ["Raycast", "Zellij", "松针", "灰雁", "白鹭"]
+    chat(lh, c, uid(), "松针怎么样了")
+    lh.wait(lambda: learns(env))                                                         # 松针问过他了，还没答
+    path = Path(lh.settings.dictionary)
+    path.write_text(path.read_text().replace("- 灰雁（5 次）\n", "").replace("- 张三\n", "- 张三\n- 灰雁\n"))     # 灰雁他挪到了人物
+    monkeypatch.undo()
+    monkeypatch.setattr(names, "PER_PASS", 2)
+    with env.pool.connection() as conn:                                                   # 白鹭后来又见过三次
+        conn.execute("UPDATE screen_descriptions SET entities = entities || '{白鹭}' WHERE ext_id LIKE 'Raycast-%' AND ext_id < 'Raycast-3'")
+    seen(env, "青石科技", "青石科技的周会")
+    lh.local.answers[JUDGE] = answers({"Raycast": {"what": "启动器", "kind": "软件", "verdict": "公开"},
+                                       "青石科技": {"what": "他上班的公司", "kind": "公司", "verdict": "隐私"}})
+    lh.local.answers[LOOK] = {"what": "启动器", "open": "知道", "tied": False}
+    n = len(lh.local.asked(JUDGE))
+
+    def asked() -> list[str]:
+        return [p.split("」", 1)[0].split("「")[1] for p in lh.local.asked(JUDGE)[n:]]
+    out, wait = names.step(lh.app)
+    assert asked() == ["青石科技", "白鹭"] and (out["left"], out["again"], wait) == (0, 2, names.IDLE)
+    assert [x["detail"]["count"] for x in judged(env, "白鹭")] == [6, 9]
+    out, wait = names.step(lh.app)
+    assert asked()[2:] == ["Raycast", "Zellij"] and (out["public"], out["unsure"], out["again"]) == (1, 1, 0)
+    d = words(lh)
+    assert d.keep == ["Raycast"] and sorted(d.counted) == ["Zellij", "松针", "白鹭"] and ("人物", ["灰雁"]) in d.entries
+    assert judged(env, "Raycast")[-1]["why"].endswith("；以前拿不准，又看了一遍") and lh.judge()["judged"] == 0
+
+
 def on_screen(env, name: str, app: str, text: str, t: str, source: str = "accessibility", n: int = 2) -> None:
     """在这个 App 里见过它：一帧屏幕，看图描述里认出过 n 次。"""
     f = frame(t, app, None, text)
@@ -257,7 +294,7 @@ def test_judges_new_names_into_the_dictionary(lh, env):
         "需求评审": {"what": "一种会", "kind": "普通词", "verdict": "公开"},
         "白鹭": {"what": "看不出是人还是项目", "kind": "项目", "verdict": "拿不准"}})
     lh.local.answers[LOOK], lh.local.answers[USE] = {"what": "大家都用的", "open": "知道", "tied": False}, {"what": "一种会", "use": "平常的词"}
-    assert lh.judge() == {"judged": 4, "private": 1, "public": 2, "unsure": 1, "said": 0, "left": 0, "busy": False}
+    assert lh.judge() == {"judged": 4, "private": 1, "public": 2, "unsure": 1, "said": 0, "left": 0, "again": 0, "busy": False}
     d = words(lh)
     assert d.entries == [("人物", ["张三"]), ("机构", ["蓝湖诊所"])] and d.keep == ["Raycast"]
     assert d.pending == d.counted == ["白鹭"] and "- 白鹭（2 次）" in Path(lh.settings.dictionary).read_text()
@@ -304,7 +341,7 @@ def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monke
         seen(env, n, f"{n}的合同", n=5 - i)
     lh.local.answers[JUDGE] = answers({"甲木科技": {"what": "x"}, "乙火科技": {"what": "客户", "kind": "公司", "verdict": "隐私"}})
     lh.local.in_flight = 1
-    assert names.step(lh.app) == ({"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "busy": True}, names.BUSY)
+    assert names.step(lh.app) == ({"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "again": 0, "busy": True}, names.BUSY)
     assert lh.local.asked(JUDGE) == []
     lh.local.in_flight = 0
     out, wait = names.step(lh.app)

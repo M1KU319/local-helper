@@ -12,7 +12,8 @@
   · 地方按级定，不看出不出名：国家、省、地级以上的城市、国外的大城市、景点山水可以公开，市以下的（县级市、县、区、镇、乡、街道、村，
     英国的 borough、town、suburb、village）和那里的政府部门一律是隐私。中国的查行政区划表（below_city、_county）；别的单独问一次它是
     哪一级（LEVEL）：看着是地名的，和三关都过了、要写成公开的，都问。
-  · 规矩改了（版本号变了），以前判成公开、还在「不换」里的地名和单位自己重判一遍（stale）；你答过的不动。
+  · 规矩改了，以前判的自己重判一遍（stale）：判成公开、还在「不换」里的地名和单位；判成拿不准、还在「待确认」里的（RULES 变了）。
+    问过你的、你答过的不动，判成隐私的不动。以前拿不准的多，新名字先判，它们一次 PER_PASS 个，歇 IDLE 秒再来，不一直占着模型。
   · 只在“音乐”这一类系统 App（MEDIA）里见过的（歌手、歌、节目）：不问模型，直接是公开；以后在别处又见到，重判（stale）。
   · 「关于我」「我的习惯」里记着的名字（memory.py 的 values）：不问模型，直接是隐私；程序以前判成公开、拿不准的也改回来。
 写进词典（pseudonym.place）：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」（照样换代号），行尾带（N 次）。
@@ -50,6 +51,7 @@ from .learn import STATUS, Answered
 
 log = logging.getLogger("local_helper.secretary")
 
+RULES = 2                          # 判法的版本：提示词、哪几类能公开、程序自己定的规矩改了就加一，以前拿不准的照新的重判
 PER_PASS = 20                      # 一次最多判断几个，判完重新取候选
 IDLE = 60.0                        # 没有要判断的、我们的模型没加载：过几秒再看
 BUSY = 5.0                         # 模型正忙（别人的请求在跑、在换型号）：过几秒再看
@@ -340,6 +342,14 @@ def _chose(name: str, verdict: str, kind: str, said: bool = False) -> str:
     return f"「{name}」" + ("是平常说的词，不用换成代号" if kind == WORD else f"谁都知道（{kind}），不换成代号")
 
 
+def unsettled(known: dict[str, dict], pending: set[str], asked: set[str], seen: dict[str, dict]) -> list[dict]:
+    """照以前的规矩（RULES）判成拿不准、还在「待确认」里的，见得多的在前。问过你的不动。pending：「待确认」里程序写的，asked：问过你的，
+    都是 key；seen：candidates，次数用它的（比判的时候又见多了）。"""
+    out = [{**{f: seen.get(k, p["detail"])[f] for f in ("name", "count", "days")}, "before": UNSURE} for k, p in known.items()
+           if p["detail"]["verdict"] == UNSURE and k in pending - asked and p["detail"].get("rules") != RULES]
+    return sorted(out, key=lambda c: -c["count"])
+
+
 def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict]:
     """以前判成公开、还在「不换」里，现在要重判的（known：judged；keep：「不换」里的 key），写法和 candidates 的一项一样：
     以前的规矩判的地名和单位（现在判成公开的都单独问过是哪一级，提示词里没有这一份的就是以前判的）；只在 MEDIA 里见过、后来又在别处见到的。
@@ -367,7 +377,7 @@ def _judge(app, c: dict) -> str:
     verdict, kind = got["verdict"], got["kind"]
     where = "、".join(dict.fromkeys(decisions.label(f["kind"]) for f in found))
     why = (got["what"] + "。" + (f"见过 {c['count']} 次（{span(c['days'])}）" if c["count"] else "以前记在「待确认」里")
-           + (f"，在{where}里" if where else "") + ("；以前判成了公开，又看了一遍" if "before" in c else ""))
+           + (f"，在{where}里" if where else "") + (f"；以前{'判成了公开' if c['before'] == PUBLIC else '拿不准'}，又看了一遍" if "before" in c else ""))
     section = {PRIVATE: SECTION[kind], PUBLIC: None if kind == WORD else KEEP, UNSURE: PENDING}[verdict]
     _write(app, decisions.record(
         decisions.NAME, f"「{c['name']}」是「{apps[0]}」里放的内容，不换成代号" if apps else _chose(c["name"], verdict, kind), decisions.FOUND if found else decisions.SELF, why, by=decisions.MODEL if asked else decisions.CODE,
@@ -375,8 +385,8 @@ def _judge(app, c: dict) -> str:
         model=app.ctx.vision.model if asked else None, prompt=got["prompt"],
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
                 "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], "first": got["first"], "look": got["look"], "level": got["level"],
-                **({"media": apps} if apps else {})}),
-        section=section, movable=(PENDING, KEEP) if "before" in c else (PENDING,), count=c["count"] if verdict == UNSURE else None,
+                "rules": RULES, **({"media": apps} if apps else {})}),
+        section=section, movable=(PENDING, KEEP) if c.get("before") == PUBLIC else (PENDING,), count=c["count"] if verdict == UNSURE else None,
         found=(found, top))
     return verdict
 
@@ -413,7 +423,7 @@ def idle(vision) -> bool | None:
 
 def step(app) -> tuple[dict, float]:
     """判断的循环（server.judging）调一次：模型空着就判一批（consider）。返回（判了什么，过几秒再来）。"""
-    out = {"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "busy": False}
+    out = {"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "again": 0, "busy": False}
     try:
         free = idle(app.ctx.vision)
     except ModelUnavailable as e:
@@ -424,31 +434,34 @@ def step(app) -> tuple[dict, float]:
         return out, BUSY if free is False else IDLE
     consider(app, out, lambda: idle(app.ctx.vision))
     if out["judged"] or out["said"]:
-        log.info("判断名字：判了 %d 个（隐私 %d、公开 %d、拿不准 %d），照你的话归类 %d 个，还剩 %d 个", out["judged"], out["private"],
-                 out["public"], out["unsure"], out["said"], out["left"])
+        log.info("判断名字：判了 %d 个（隐私 %d、公开 %d、拿不准 %d），照你的话归类 %d 个，还剩 %d 个，以前拿不准要重判的 %d 个", out["judged"],
+                 out["private"], out["public"], out["unsure"], out["said"], out["left"], out["again"])
     return out, BUSY if out["busy"] else 0.0 if out["left"] and out["judged"] else IDLE
 
 
 def consider(app, out: dict, free=lambda: True) -> None:
-    """判断一批新名字（先归类你改过一句的，再看记着的事里有的，剩下的问模型，最多 PER_PASS 个）。out 里记：判断了几个（judged）、
-    各判成什么、照你的话归类了几个（said）、还剩几个没判断（left）、是不是因为模型忙停下的（busy）。free()：问模型以前看一眼它空着没有。"""
+    """判断一批名字（先归类你改过一句的，再看记着的事里有的，剩下的问模型，最多 PER_PASS 个：新的先判，再是以前拿不准的）。out 里记：
+    判断了几个（judged）、各判成什么、照你的话归类了几个（said）、还剩几个没判断（left）、几个以前拿不准的还没重判（again）、
+    是不是因为模型忙停下的（busy）。free()：问模型以前看一眼它空着没有。"""
     path, vision = Path(app.s.dictionary), app.ctx.vision
     if not path.exists():
         path.write_text(TEMPLATE, encoding="utf-8")
     d = Dictionary.load(path)
     with app.pool.connection() as conn:
         mine, known, asked = told(conn), judged(conn), questions(conn)
-        todo = [c for c in candidates(conn, d, when.local_zone()) if key(c["name"]) not in known]
+        seen = {key(c["name"]): c for c in candidates(conn, d, when.local_zone())}
+        todo = [c for k, c in seen.items() if k not in known]
         settled = {r["payload"]["detail"]["learn_id"] for r in conn.execute(
             "SELECT payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->>'point' = %s AND payload->'detail' ? 'learn_id'", (SOURCE, DECISION, SERVER, decisions.NAME))}
         kept, pending = set(map(key, d.keep)), set(map(key, d.counted))
-        again = stale(conn, known, kept)
+        todo = [*stale(conn, known, kept), *todo]
+        again = unsettled(known, pending, {key(q["payload"]["word"]) for q in asked}, seen)
     back = [(p["detail"]["name"], p["detail"]["verdict"]) for k, p in known.items() if k in mine and p["basis"] != decisions.SAID
             and (p["detail"]["verdict"] == PUBLIC and k in kept or p["detail"]["verdict"] == UNSURE and k in pending)]
     hits = [(c["name"], None) for c in todo if key(c["name"]) in mine]
-    todo = [c for c in [*again, *todo] if key(c["name"]) not in mine]
-    out["left"] = len(todo)
+    todo, again = ([c for c in part if key(c["name"]) not in mine] for part in (todo, again))
+    out["left"], out["again"] = len(todo), len(again)
     for name, before in [*back, *hits]:
         _, kind, e = mine[key(name)]
         _remembered(app, name, kind, e, before)
@@ -464,9 +477,9 @@ def consider(app, out: dict, free=lambda: True) -> None:
     def new(c: dict) -> None:
         out[{PRIVATE: "private", PUBLIC: "public", UNSURE: "unsure"}[_judge(app, c)]] += 1
         out["judged"] += 1
-        out["left"] -= 1
+        out["again" if c.get("before") == UNSURE else "left"] -= 1
     edited = [q["payload"] for q in asked if q["payload"]["status"] == STATUS["edit"] and q["ext_id"] not in settled]
-    for part, x in [*((said, q) for q in edited), *((new, c) for c in todo[:PER_PASS])]:
+    for part, x in [*((said, q) for q in edited), *((new, c) for c in [*todo, *again][:PER_PASS])]:
         try:
             if not free():
                 out["busy"] = True
