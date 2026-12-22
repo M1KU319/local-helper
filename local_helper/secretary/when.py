@@ -53,7 +53,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -150,16 +150,37 @@ def calendar(now: datetime) -> str:
 _DATE = r"(?:(20\d\d)\s*[年-]\s*)?(?:(1[0-2]|[1-9])(\s*月\s*)(3[01]|[12]\d|[1-9])|(1[0-2]|0[1-9])-(3[01]|[012]\d))(?!\d)"
 WEEKS = {"上": -1, "这": 0, "本": 0, "下": 1}
 _DOW = r"([上这本下]?)((?:星期|周|礼拜))([一二三四五六日天])(?![一二三四五六日天0-9])"
-# 日期在前：「12 月 8 日（星期二）」「2026-12-08 周二」「12-08（昨天，周二）」「12 月 16 日（下周三）」；星期几在前：「周二（12 月 8 日）」
+# 日期在前：「12 月 8 日（星期二）」「2026-12-08 周二」「12-08（昨天，周二）」「12 月 16 日（下周三）」；星期几在前：「周二（12 月 8 日）」「周二，也就是 12 月 8 日」
 DATE_DOW = re.compile(r"(?<!\d)" + _DATE + r"(\s*[日号]?\s*[（(，,]?\s*(?:(?:今|昨|前|明|后)天[，,、]?\s*)?)" + _DOW)
-DOW_DATE = re.compile(_DOW + r"\s*[（(]\s*" + _DATE)
+DOW_DATE = re.compile(_DOW + r"(?:\s*[（(]\s*|[，,]?\s*(?:也就是|就是|即|是)\s*)" + _DATE)
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+SAID_DOW = re.compile(r"(?<![上下这本每逢个（(\d日])(?<!\d )(?<![周期拜][一二三四五六日天][到至])" + _DOW + r"(?!\s*[）)]|\s*[（(]?\s*\d{1,2}(?:-\d|\s*月))")
+ENGLISH_DOW = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+SAID_ENGLISH = re.compile(rf"(?<!last )(?<!next )(?<!every )(?<![a-z])({'|'.join(ENGLISH_DOW)})(?![a-z]|,?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{'|'.join(MONTHS)})|(?:{'|'.join(MONTHS)})))", re.I)
+
+
+def said_weekdays(text: str, day: date) -> str:
+    """day 那天的记录里说到的「周五」「下周二」「Friday」是几号，写成一句注：「周五是 12-04、下周二是 12-08」；没有就是空的。
+    光说周几的，只注那一周里还没到的（周三说的周五）；已经过了的（周三说的周一）说不准是哪一周，不注。旁边写着日期的不注。"""
+    monday, out = day - timedelta(days=day.weekday()), {}
+    for m in SAID_DOW.finditer(text):
+        want = monday + timedelta(days=7 * WEEKS.get(m[1], 0) + DAYS.index(m[3].replace("天", "日")))
+        if m[1] or want > day:
+            out[m[0]] = want
+    for m in SAID_ENGLISH.finditer(text):
+        want = monday + timedelta(days=ENGLISH_DOW.index(m[1].lower()))
+        if want > day:
+            out[m[0]] = want
+    return "、".join(f"{k}是 {v:%m-%d}" for k, v in out.items())
 
 
 def fix_dates(text: str, now: datetime, source: str) -> str:
     """回答里日期和星期几对不上的（「12 月 8 日（星期三）」「周日（12 月 14 日）」「12 月 16 日（下周二）」），照日历改对。哪个是对的看
     source（给模型看的资料）：日期是资料里原样写着的，改星期几；日期是它从资料里的「周日」算出来的，改日期（说了上周、下周的取那一周的，
-    没说的取离它最近的那个星期几）。资料里日期旁边就写着星期几的不算数：程序写的，照抄错不了。没写年的取离现在最近的那一年。"""
+    没说的取离它最近的那个星期几）。资料里日期旁边就写着星期几的不算数：程序写的，照抄错不了。没写年的取离现在最近的那一年。
+    「下周二」是资料里那天说的、后面注着是几号的（said_weekdays），不从今天算。"""
     base = now.replace(tzinfo=None)
     monday = datetime(base.year, base.month, base.day) - timedelta(days=base.weekday())
     loose = DATE_DOW.sub(" ", source)
@@ -181,7 +202,7 @@ def fix_dates(text: str, now: datetime, source: str) -> str:
         (year, mo, gap, d, mo2, d2), (which, name, w) = (g[:6], g[7:]) if date_first else (g[3:], g[:3])
         t = day(year, mo or mo2, d or d2)
         want = DAYS.index(w.replace("天", "日"))
-        if t is None or (t.weekday() == want and (not which or (t - monday).days // 7 == WEEKS[which])):
+        if t is None or (t.weekday() == want and (not which or (t - monday).days // 7 == WEEKS[which] or f"{which}{name}{w}是 {t:%m-%d}" in source)):
             return m[0]
         if date_first and (written(t) or not re.search(f"(?:星期|周|礼拜){w}", loose)):
             week = {-1: "上", 0: "这", 1: "下"}.get((t - monday).days // 7, "") if which else ""

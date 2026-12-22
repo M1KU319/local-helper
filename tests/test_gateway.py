@@ -610,7 +610,7 @@ def test_a_person_is_searched_under_every_name():
     book = [("人物", ["张薇", "薇薇", "Wei Zhang"]), ("人物", ["刘建国", "刘叔"])]
     assert gateway.known_as(["妈", "妈妈"], book, facts) == ["王秀兰"]
     assert gateway.known_as(["王秀兰", "药"], book, facts) == ["妈妈"]
-    assert gateway.known_as(["太太", "图书馆"], book, facts) == ["张薇", "薇薇", "Wei Zhang"]
+    assert gateway.known_as(["太太", "图书馆"], book, facts) == gateway.known_as(["老婆"], book, facts) == ["张薇", "薇薇", "Wei Zhang"]
     assert gateway.known_as(["刘叔", "房租"], book, facts) == ["刘建国"] and gateway.known_as(["李明"], book, facts) == []
 
 

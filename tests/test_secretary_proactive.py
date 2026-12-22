@@ -12,7 +12,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
@@ -95,12 +95,25 @@ def test_weekdays_in_an_answer_follow_the_calendar(said, right):
     ("改到 12 月 14 日（周日）15:00", "12-09 周三 09:40 消息：改到周日下午三点", "改到 12 月 13 日（周日）15:00"),       # 资料里写的是「周日」
     ("改到周日（12月14日）15:00", "改到周日下午三点", "改到周日（12月13日）15:00"),
     ("12 月 11 日（周四）中午前", "提前到周四；原来是 12 月 12 日前；提醒 12 月 11 日（星期五）10:00", "12 月 10 日（周四）中午前"),    # 旁边有星期几的不算
+    ("那天说的周五，也就是 12 月 6 日", "周五 19:00 在 Rudy's", "那天说的周五，也就是 12 月 4 日"),
+    ("他说下周二（12 月 8 日）评审", "下周二评审（下周二是 12-08）", "他说下周二（12 月 8 日）评审"),
     ("12 月 16 日（下周二）上午", "12 月 16 日上午，心内科", "12 月 16 日（下周三）上午"), ("12 月 20 日（下周三）去博物馆", "下周三去博物馆", "12 月 16 日（下周三）去博物馆"),
     ("12 月 4 日（上周五）、12 月 10 日（下周四）", "12 月 10 日", "12 月 4 日（上周五）、12 月 10 日（这周四）"),
     ("12月23日（周二）出发", "周二出票；23 Dec 08:15 Manchester Piccadilly", "12月23日（周三）出发"),                    # 日期是原样写着的
     ("12-06（周六）和 12-07（周一）", "12 月 6 号我做了什么；周六", "12-06（周日）和 12-07（周一）")])
 def test_a_date_worked_out_from_a_weekday_is_put_right(said, source, right):
     assert when.fix_dates(said, datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London")), source) == right
+
+
+@pytest.mark.parametrize("day, said, note", [
+    ("2026-12-02", "团建：周五 19:00 在 Rudy's", "周五是 12-04"), ("2026-12-04", "下周二评审，周五写完", "下周二是 12-08"),
+    ("2026-12-07", "生日会改到周日下午三点", "周日是 12-13"), ("2026-12-02", "周一我跟他说过了，每周五开会", ""),
+    ("2026-12-08", "12-08 周二 19:20 周一到周五上班，12 月 14 日（星期一）交，周六 12 月 12 日去", ""),
+    ("2026-12-02", "booked at Rudy's, Friday 7pm", "Friday是 12-04"), ("2026-12-02", "Thursday 10 December, next Friday, last Saturday", ""),
+    ("2026-12-29", "周五见", "周五是 01-01"), ("2026-12-02", "上周五、下下周三、星期六", "上周五是 11-27、星期六是 12-05"),
+])
+def test_weekdays_said_that_day_are_dated(day, said, note):
+    assert when.said_weekdays(said, date.fromisoformat(day)) == note
 
 
 def test_calendar_for_the_model():

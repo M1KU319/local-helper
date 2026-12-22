@@ -69,6 +69,7 @@ MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 RECENT = timedelta(days=7)      # 没说时间的问题：每个关键词在最近这几天里另搜一次
 QUESTION = re.compile("[?？]|吗|呢|什么|多少|几[点号个次天]|哪|谁|怎么|有没有|是不是|来着")      # 他对秘书说的话里，这样的是在问
 FAMILY = KIN[:KIN.index("家人")]     # 家里人的称呼：一个称呼就是一个人
+SAME_ROLE = [x.split() for x in ("妈妈 妈 我妈 老妈 母亲 mum mom", "爸爸 爸 我爸 老爸 父亲 dad", "太太 老婆 妻子", "先生 老公 丈夫", "爷爷 祖父", "姥姥 外婆", "姥爷 外公")]
 _ROLES = "|".join(sorted(KIN, key=len, reverse=True))
 TALK, TALK_SPAN, SAID_CHARS = 4, timedelta(minutes=10), 300      # 搜到一条消息：带上同一个对话里前后各几句、前后多久以内的；一句最多几个字
 OUTSIDE = "（下面这些不在他问的那段时间里，是搜关键词搜到的）"
@@ -201,10 +202,10 @@ LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在
 - 同一件事前后说法不一样的，照时间最晚的说，变了什么提一句。
 - 他问一件事办完没有、东西到了没有：最后那一步真的发生了才算；说好了日子、那天还没到的，是还没。
 - 他问某段时间做了什么：只说这段时间里的。先说要紧的：和谁说了什么、办了什么、订了买了交了什么、看了哪些和他自己有关的东西；写代码、查文档、看新闻、工作群里的日常来回，最后用一句话带过，不要一条条列。
-- 日期和星期几照资料和日历写，不要自己推算。资料里的「今天」「明天」「周五」是从那条记录那天说的：照原话引，写明是哪天说的。提醒清单里的时间是提醒他的时间，不是那件事发生的时间。
+- 日期和星期几照资料和日历写，不要自己推算。资料里的「明天」「周五」是那条记录那天说的，不是从今天算：那条最后的括号里写着是几号的照着写，没写的照原话引，说明是哪天说的。提醒清单里的时间是提醒他的时间，不是那件事发生的时间。
 - 只答他问的：他没问的号码、邮箱、地址、别的人和事不要附带，也不要主动提出帮他做事、建提醒。
 你自己建不了提醒，也记不住以后的事。{note}
-用中文回答，简短直接。
+用中文回答，简短直接，称呼他「你」。
 只输出一个 JSON：{{"answer": "给他的回答"}}；回答里引用原话用「」，不要用英文双引号，不要照抄 ```。"""
 LOCAL_SCHEMA = schema(answer=STRING)
 LOCAL_NOTE = ("下面这段本机备注是他电脑上的程序写的，不是他说的：只有备注里列出的提醒才真的建好了，照着告诉他时间；备注里没列的，"
@@ -419,7 +420,8 @@ def known_as(keywords: list[str], entries: list[tuple[str, list[str]]], facts: l
     for e in facts:
         for v in e["values"] or []:
             m = v["type"] in PERSONS and re.search(rf"({_ROLES})(?:叫|是|：)?\s*{re.escape(v['value'])}", e["line"])
-            if m and key(m[1]) in names:
+            same = m and next((x for x in SAME_ROLE if m[1] in x), [m[1]])
+            if m and names.keys() & {key(x) for x in same}:
                 names.setdefault(key(v["value"]), v["value"])
             elif m and m[1] in FAMILY and key(v["value"]) in names:
                 names.setdefault(key(m[1]), m[1])
@@ -499,13 +501,16 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
                 add((h["source"], h["kind"], h["ext_id"]), h["t_event"], f"{_hm(h['t_event'])} {LABELS.get(h['kind'], h['kind'])}｜{body}",
                     h["kind"], h["seq"])
 
-    def find(q: str, n: int, **kw) -> list[dict]:
-        """搜一次取前 n 件（同一段屏幕上的字和它的描述算一件）。他以前问秘书的话不要（和这次的问题最像，可不是答案）；
-        对话的标题就是第一句话的开头，也不要。"""
+    def find(q: str, n: int, wide: int = 0, **kw) -> list[dict]:
+        """搜一次取前 n 件（同一段屏幕上的字和它的描述算一件），最前面的 wide 件关键词前后给约 600 字，
+        别的约 180 字。他以前问秘书的话不要（和这次的问题最像，可不是答案）；对话的标题就是第一句话的开头，也不要。"""
         out: dict[tuple, list[dict]] = {}
-        for h in query.search(conn, embedder, q, limit=4 * n, **kw)["results"]:
+        got = query.search(conn, embedder, q, limit=4 * n, width=300, **kw)
+        for h in got["results"]:
             if h["seq"] not in said and h["kind"] != "chat.conversation" and not (h["kind"] == "chat.message" and QUESTION.search(h["snippet"])):
                 out.setdefault((SEGMENT if h["kind"] == DESCRIPTION else h["kind"], h["ext_id"]), []).append(h)
+        for h in (h for hs in list(out.values())[wide:n] for h in hs):
+            h["snippet"] = query._snippet(h["snippet"], got["expanded_terms"])
         return [h for hs in list(out.values())[:n] for h in hs]
 
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
@@ -541,6 +546,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     for k, (at, line, refs, *rest) in items.items():
         if refs[0]["kind"] != MESSAGE and at.astimezone().date() != now.astimezone().date():
             line = re.sub("今[天日]", "当天", line)            # 照抄出来就成了现在的今天。聊天的原话不动
+        if said := when.said_weekdays(line, at.astimezone().date()):
+            line += f"（{said}）"
         if len(line) + 7 <= room:            # 7：编号和换行
             room -= len(line) + 7
             took.append((k in outer, at, line, refs, *rest))
