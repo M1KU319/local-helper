@@ -93,7 +93,7 @@ class FakeVision:
 def test_public_needs_two_looks():
     """判成公开要过三关：第一遍说公开、类别说得通、另起一问挑错也没挑出来。差一样就是拿不准，不会直接写成公开。三关都过了再问是哪一级的地方。"""
     said = ["〔笔记，12 月 8 日〕用 Raycast 打开"]
-    ok, none = {"what": "启动器", "open": True, "tied": False}, {"what": "软件", "level": "不是地方"}
+    ok, none = {"what": "启动器", "open": "知道", "tied": False}, {"what": "软件", "level": "不是地方"}
 
     def run(first: dict, *look) -> tuple[str, int]:
         v = FakeVision(first, *look)
@@ -104,7 +104,8 @@ def test_public_needs_two_looks():
     assert run(public, {**ok, "tied": True}) == ("拿不准", 2)                    # 原文里和他有关系
     for kind in ("人物", "项目", "地址", "账号", "设备", "其他", "没见过的类别"):      # 这几类没有公开的：不用再问
         assert run({**public, "kind": kind}) == ("拿不准", 1), kind
-    assert run(public, {**ok, "open": False}) == ("拿不准", 2)                   # 说不出是什么
+    for other in ("有出处", "没出处", "分不清"):                                   # 只是原文里写着从哪来的也不算
+        assert run(public, {**ok, "open": other}) == ("拿不准", 2), other
     assert run({**public, "verdict": "隐私"}) == ("隐私", 1) and run({**public, "verdict": "拿不准"}) == ("拿不准", 1)
     v = FakeVision(public, ok, none)
     got = names.judge(v, "Raycast", 2, ["2026-12-08", "2026-12-09"], said)
@@ -118,7 +119,7 @@ def test_public_needs_two_looks():
     with pytest.raises(BadAnswer):
         names.judge(FakeVision(public, ok, {"what": "x", "level": "镇"}), "Raycast", 2, [], said)
     with pytest.raises(BadAnswer):
-        names.judge(FakeVision(public, {"what": "x", "open": "是", "tied": False}), "Raycast", 2, [], said)
+        names.judge(FakeVision(public, {"what": "x", "open": True, "tied": False}), "Raycast", 2, [], said)
 
 
 def test_everyday_words_are_asked_how_they_are_used():
@@ -134,7 +135,7 @@ def test_everyday_words_are_asked_how_they_are_used():
     assert run("平常的词", {"what": "x", "level": "市以下"}) == ("隐私", 3)
     assert run("拿来当名字") == run("看不出") == ("拿不准", 2)
     with pytest.raises(BadAnswer):
-        names.judge(FakeVision(word, {"what": "x", "open": True, "tied": False}), "需求评审", 2, [], [])
+        names.judge(FakeVision(word, {"what": "x", "open": "知道", "tied": False}), "需求评审", 2, [], [])
 
 
 @pytest.mark.parametrize("name, kind", [
@@ -159,7 +160,7 @@ def test_below_city_from_the_table(name, kind):
     ("名古屋", "地点", "城市", "公开"),
 ])
 def test_places_are_judged_by_level_not_fame(name, kind, level, verdict):
-    first, look, lv = {"what": "一个地方", "kind": kind, "verdict": "公开"}, {"what": "很有名", "open": True, "tied": False}, {"what": "x", "level": level}
+    first, look, lv = {"what": "一个地方", "kind": kind, "verdict": "公开"}, {"what": "很有名", "open": "知道", "tied": False}, {"what": "x", "level": level}
     look = {"what": "很有名", "use": "平常的词"} if kind == "普通词" else look
     v = FakeVision(first, *((lv, look) if kind == "地点" else (look, lv)))            # 看着是地名的先问是哪一级，市以下的就不用再问
     assert names.judge(v, name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻"])["verdict"] == verdict
@@ -189,7 +190,7 @@ def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
     path.write_text(path.read_text().replace("- Croydon\n", f"- Croydon\n{keep}").replace("- 张三\n", "- 张三\n- Didsbury\n"))
     assert len(words(lh).keep) == 6
     lh.local.answers[JUDGE] = answers({n: {"what": "一个地方", "kind": "地点", "verdict": "公开"} for n in old})
-    lh.local.answers[LOOK] = {"what": "很有名", "open": True, "tied": False}
+    lh.local.answers[LOOK] = {"what": "很有名", "open": "知道", "tied": False}
     lh.local.answers[LEVEL] = lambda p: {"what": "一个地方", "level": "市以下" if "「Hackney」" in p else "城市"}
     n = len(lh.local.asked(JUDGE))
     out = lh.judge()
@@ -253,7 +254,7 @@ def test_judges_new_names_into_the_dictionary(lh, env):
         "Raycast": {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"},
         "需求评审": {"what": "一种会", "kind": "普通词", "verdict": "公开"},
         "白鹭": {"what": "看不出是人还是项目", "kind": "项目", "verdict": "拿不准"}})
-    lh.local.answers[LOOK], lh.local.answers[USE] = {"what": "大家都用的", "open": True, "tied": False}, {"what": "一种会", "use": "平常的词"}
+    lh.local.answers[LOOK], lh.local.answers[USE] = {"what": "大家都用的", "open": "知道", "tied": False}, {"what": "一种会", "use": "平常的词"}
     assert lh.judge() == {"judged": 4, "private": 1, "public": 2, "unsure": 1, "said": 0, "left": 0, "busy": False}
     d = words(lh)
     assert d.entries == [("人物", ["张三"]), ("机构", ["蓝湖诊所"])] and d.keep == ["Raycast"]
@@ -266,7 +267,7 @@ def test_judges_new_names_into_the_dictionary(lh, env):
     assert a["why"] == "他复查去的诊所。见过 2 次（12 月 8 日、12 月 9 日），在笔记里"
     assert [r["kind"] for r in a["refs"]] == ["note"] * 3 and len(a["detail"]["found"]) == 3
     (b,) = judged(env, "Raycast")
-    assert b["chose"] == "「Raycast」谁都知道（软件），不换成代号" and b["detail"]["look"]["open"] is True
+    assert b["chose"] == "「Raycast」谁都知道（软件），不换成代号" and b["detail"]["look"]["open"] == "知道"
     assert judged(env, "白鹭")[0]["chose"] == "「白鹭」拿不准，先当成你的隐私，换成代号"
     listed = c.decisions(mine=True)
     assert [x["point"] for x in listed["decisions"]] == ["names"] and {x["point"] for x in c.decisions(point="name")["decisions"]} == {"name"} and listed["week"]["mine_total"] == 0     # 不数进每周的数
@@ -325,7 +326,7 @@ def test_names_he_told_are_private_without_asking_the_model(lh, env):
     seen(env, "Raycast", "用 Raycast 打开访达")
     seen(env, "白鹭", "白鹭明天上线吗")
     lh.local.answers[JUDGE] = answers({"Raycast": {"what": "启动器", "kind": "软件", "verdict": "公开"}})
-    lh.local.answers[LOOK] = {"what": "启动器", "open": True, "tied": False}
+    lh.local.answers[LOOK] = {"what": "启动器", "open": "知道", "tied": False}
     lh.judge()
     assert words(lh).keep == ["Raycast"] and words(lh).pending == ["白鹭"]
     n = len(lh.local.asked(JUDGE))
