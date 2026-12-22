@@ -578,7 +578,7 @@ class Entrance:
             self.spawn(self.warm())
         await reply.answer(200, {"device_id": caller.keyid, "protocols": [1], "server_version": __version__,
                                  "server_time_ms": ledger.now_ms(), "ohttp_keys": wire.b64(self.keys.ohttp_keys()),
-                                 "push_keys": self.keys.push_keys()})
+                                 "push_keys": self.keys.push_keys(), "cloud": self.cloud is not None})
 
     async def do_push_token(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         token, env = body.get("token"), body.get("env")

@@ -2,6 +2,7 @@
 
   python tests/e2e_entry.py                         起：清空并重建库 local_helper_e2e，起假本地模型（8095）、假云端（8094）、
                                                     入口（8092），打出一行配对文字；Ctrl-C 停
+  python tests/e2e_entry.py --no-cloud              同上，但不配云端的 key：每一轮只在本机答（没有外部地址、没有 key 的 Mac 就是这样）
   python tests/e2e_entry.py pair                    再要一行配对文字（配对码 15 分钟、一次性）
   python tests/e2e_entry.py devices | revoke dev_…  其余照 local-helper secretary …，都指向联调库
 
@@ -166,6 +167,8 @@ def env() -> dict[str, str]:
 
 
 os.environ.update(env())
+if sys.argv[1:] == ["--no-cloud"]:
+    del os.environ["LOCAL_HELPER_CLOUD_KEY"]
 
 from local_helper.config import Settings  # noqa: E402
 from local_helper.db import make_pool, migrate  # noqa: E402
@@ -652,7 +655,7 @@ def erase_conversation(conv: str | None) -> None:
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if not args:
+    if args in ([], ["--no-cloud"]):
         serve()
     elif args == ["pair"]:
         print(pair_line())

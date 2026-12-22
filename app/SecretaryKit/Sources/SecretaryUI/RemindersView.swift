@@ -132,7 +132,9 @@ struct ReminderRow: View {
             .accessibilityLabel("推迟或取消")
         }
         .padding(.vertical, 2)
-        #if os(iOS)
+        #if os(macOS)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }      // 不设的话，隔开两条的线从最后一行的“为什么”后面才开始
+        #else
         .swipeActions(edge: .leading) {
             Button("完成") { act(.complete, reminder) }.tint(.green)
         }
@@ -226,7 +228,9 @@ struct RepeatingRow: View {
             }
         }
         .padding(.vertical, 2)
-        #if os(iOS)
+        #if os(macOS)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }      // 不设的话，隔开两条的线从最后一行的“为什么”后面才开始
+        #else
         .swipeActions(edge: .leading) {
             if reminder.awaitingDone {
                 Button("完成这一次") { act(.complete, reminder) }.tint(.green)

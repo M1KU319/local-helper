@@ -2,7 +2,7 @@ import Foundation
 
 /// 回答前的三个阶段。
 public enum Stage: String, Codable, Sendable, Hashable, CaseIterable {
-    /// local：这一轮的问题和资料里有你本人的私事、你还没定发不发（或定了不发），这一轮只在 Mac 上答，不发云端。
+    /// local：这一轮只在 Mac 上答，不发云端。没配云端的 key 时每一轮都是；配了的，问题和资料里有你本人的私事、你还没定发不发（或定了不发）时是。
     case search, pseudonymize, cloud, local
 
     public var label: String {
@@ -14,8 +14,11 @@ public enum Stage: String, Codable, Sendable, Hashable, CaseIterable {
         }
     }
 
-    /// 走到这一步时的几步：最后一步是云端回答或只在本机答。
-    public var steps: [Stage] { [.search, .pseudonymize, self == .local ? .local : .cloud] }
+    /// 走到这一步时的几步：最后一步是云端回答或只在本机答。`cloud`：Mac 上配没配云端；没配的查完资料就在本机答，不换代号。
+    public func steps(cloud: Bool) -> [Stage] {
+        if !cloud, self == .search || self == .local { return [.search, .local] }
+        return [.search, .pseudonymize, self == .local ? .local : .cloud]
+    }
 }
 
 /// `POST /v1/messages` 和 `…/turns/{turn}/events` 流里的一行（接口第 3.3 节）。

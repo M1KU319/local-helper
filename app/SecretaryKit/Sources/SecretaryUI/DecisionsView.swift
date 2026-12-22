@@ -24,10 +24,8 @@ struct DecisionsView: View {
                     Text("这一周")
                 }
             }
-            Section {
+            NotedSection(note: "它自己定的：从你的资料里找到的、我自己定的。你说的、“关于我”里记着的、按你习惯的、网页上写的不算。") {
                 Toggle("只看它自己定的", isOn: $mine).id("mine")
-            } footer: {
-                Text("它自己定的：从你的资料里找到的、我自己定的。你说的、“关于我”里记着的、按你习惯的、网页上写的不算。")
             }
             Section {
                 if loaded, rows.isEmpty {
@@ -119,17 +117,15 @@ struct ErrandView: View {
         ScrollViewReader { proxy in List {
             if let page {
                 if let e = page.errand {
-                    Section {
+                    NotedSection(note: "要彻底删掉这件事，在 Mac 上用命令 local-helper erase errand 加这个编号。") {
                         if let said = e.said { LabeledContent("你说的") { Text(said) } }
                         LabeledContent("网站", value: e.site)
                         if let title = e.title { LabeledContent("网页", value: title) }
                         LabeledContent("按了的", value: e.pressed.isEmpty ? (e.over ? "没提交" : "还没提交") : e.pressed.joined(separator: "、"))
                         LabeledContent("编号") { Text(e.id).textSelection(.enabled).monospacedDigit() }
-                    } footer: {
-                        Text("要彻底删掉这件事，在 Mac 上用命令 local-helper erase errand 加这个编号。")
                     }
                     if let v = e.verdict {
-                        Section {
+                        NotedSection(note: "每一轮末尾对着存下的网页一条一条查：每条都有证据地办到了才算办完；它自己说办完了不算。") {
                             ForEach(v.requirements) { r in
                                 Label {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -144,8 +140,6 @@ struct ErrandView: View {
                             ForEach(v.why, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                         } header: {
                             Text("办完了没有：\(v.verdict)")
-                        } footer: {
-                            Text("每一轮末尾对着存下的网页一条一条查：每条都有证据地办到了才算办完；它自己说办完了不算。")
                         }
                     }
                     ForEach(Self.groups(page.decisions), id: \.title) { g in

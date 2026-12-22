@@ -450,12 +450,9 @@ def test_missing_settings_and_permissions(env, tmp_path, monkeypatch):
     assert env.http.post("/v1/gateway/ask", json={"text": "x"}, headers=env.r.headers).status_code == 403
     assert env.http.post("/v1/gateway/ask", json={"text": "x"}, headers=env.w.headers).status_code == 403
     assert env.http.post("/v1/gateway/ask", json={"text": "x"}).status_code == 401
-    # 没配云端 key：问一句直接报出原因，不调本地模型（conftest 里的本地模型一调就让测试失败）
     assert make_cloud(Settings()) is None
-    r = env.http.post("/v1/gateway/ask", json={"text": "你好"}, headers=headers)
-    assert r.status_code == 503 and "LOCAL_HELPER_CLOUD_KEY" in r.json()["detail"]
 
-    # 配了云端、没配本地模型
+    # 没配本地模型：问一句直接报出原因
     monkeypatch.setenv("LOCAL_HELPER_CLOUD_KEY", CLOUD_KEY)
     s = Settings.from_env()
     c = make_cloud(s)
@@ -558,8 +555,45 @@ def test_preview_sends_nothing(env, tmp_path):
     assert messages[-1]["content"] == "<人物1>说了什么?\n\n查到的资料:\n- <人物1>说 <电话1>。"
     assert sens["action"] == "cloud" and gateway.sensitive_line(sens) == "没认出他本人的私事；这一轮：发给云端"
     assert cloud.bodies == [] and env.scalar("SELECT count(*) FROM records WHERE kind = %s", TURN) == 0
-    with pytest.raises(Exception, match="LOCAL_HELPER_CLOUD_KEY"):
-        Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x")
+
+
+def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
+    """没配云端的 key：查完资料就在本机答（真名、原始的资料），不换代号、不再看一遍、不认私事；留底写明是没配云端。
+    配上 key 以后同一个对话照常走云端，历史里没有本机答的那几轮。"""
+    said = "张三：明天 10 点在盈科资本开会，" + "资料照抄也不要紧，反正不发出去" * 10
+    env.w.upload([frame("2026-12-08T13:00:00", "微信", "张三", said)])
+    env.project()
+    local, cloud = fakes(env, tmp_path)
+    configured, env.http.app.state.cloud = env.http.app.state.cloud, None
+    headers = chat(env)
+    local.plan = {"keywords": ["张三"], "from": None, "to": None}
+    local.prepare = {"materials": [said], "question": "张三约我几点开会？", "entities": [{"text": "张三", "type": "人物"}]}
+    local.local = {"answer": "张三约你明天 10 点在盈科资本开会。"}
+    events = ask(env, headers, "张三约我几点开会？")
+    assert [e["stage"] for e in events if e["type"] == "stage"] == ["search", "local"]
+    done = events[-1]
+    assert deltas(events) == [done["answer"]] == ["张三约你明天 10 点在盈科资本开会。"]
+    assert (done["answered_by"], done["outgoing"], done["sensitive"], done["caught"]) == ("local", None, None, [])
+    # 本地模型：定查什么、挑资料、只在本机答，一共三次
+    assert len(local.prompts) == 2 and len(local.others) == 1
+    assert "这一轮只在他自己的电脑上答" in local.others[0] and "张三：明天 10 点在盈科资本开会" in local.others[0]
+    (v,) = versions(env, f"{done['conversation']}/1")
+    assert (v["status"], v["cloud_called"], v["answered_by"], v["no_cloud"], v["models"]["cloud"]) == ("done", False, "local", True, None)
+    assert v["copied"] >= gateway.COPY_CHARS and v["entities"] == local.prepare["entities"] and v["codes"] == []
+    assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed"} & set(v)
+    assert set(v["took_ms"]) == {"history", "plan", "search", "prepare", "note", "local", "total"}
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_ask(TestClient(env.http.app, headers=headers), "再问一次", None, out=out, err=err) == 0
+    assert "只在本机答" in err.getvalue() and "没配云端的 key" in err.getvalue()
+    # 没有要发的消息，也没有云端可发
+    with pytest.raises(gateway.NotConfigured, match="LOCAL_HELPER_CLOUD_KEY"):
+        Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x").resend(done["conversation"], 1, {"by": "test"})
+
+    env.http.app.state.cloud = configured
+    local.prepare = {"materials": [], "question": "那天还有别的事吗？", "entities": []}
+    cloud.answers.append(["没有。"])
+    events = ask(env, headers, "那天还有别的事吗？", done["conversation"])
+    assert events[-1]["answered_by"] == "cloud" and [m["role"] for m in cloud.bodies[0]["messages"]] == ["system", "user"]
 
 
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────

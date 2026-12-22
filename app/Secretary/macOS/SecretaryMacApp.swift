@@ -3,6 +3,15 @@ import SecretaryCore
 import SecretaryUI
 
 @main
+enum Main {
+    static func main() {
+        #if DEBUG
+        if MacShots.wanted { MacShots.run() }
+        #endif
+        SecretaryMacApp.main()
+    }
+}
+
 struct SecretaryMacApp: App {
     @State private var app: Launched
 
@@ -18,6 +27,7 @@ struct SecretaryMacApp: App {
             RootView()
                 .environment(app.model)
                 .environment(app.router)
+                .frame(minWidth: 640, minHeight: 480)
                 .task { await Launch.play(app) }
         }
         .defaultSize(width: 980, height: 680)
