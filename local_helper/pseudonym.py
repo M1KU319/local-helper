@@ -42,7 +42,7 @@ from typing import Callable, Iterable, Iterator
 import opencc
 from pypinyin import Style, pinyin
 
-from . import secret_rules
+from . import open_names, secret_rules
 from .public_names import _WORLD, CITIES, COMMON_WORDS, KIN, NAMES, ORDINARY_NAMES, PUBLIC_DOMAINS, PUBLIC_HOSTS, TITLES
 
 ME = "你"
@@ -126,7 +126,8 @@ def _made_of(k: str, names: set[str]) -> bool:
 
 @lru_cache(maxsize=1 << 16)
 def public(v: str, category: str = "") -> bool:
-    """人人都知道的名字（public_names.py），或者整个由几个这样的名字拼成（「浙江省杭州市」「Tesco Clubcard」）。
+    """人人都知道的名字（public_names.py 的 NAMES），或者整个由几个这样的名字拼成（「浙江省杭州市」「Tesco Clubcard」）。一个名字换不换看 open_name；
+    这里只有 NAMES，认他认识的人和单位的短写法、拼音时用它：名单加大了，这些不跟着少认。
     列成人物的只看称呼、身份（KIN）：叫「朝阳」「海东」的人、小名和软件同名的（「小米」「豆包」「Kimi」）照换，当牌子用的地方不换（_brand_use）；
     三个字以上的外国城市的中文名（「曼彻斯特」）没有人叫，不换。"""
     if category in PERSONS:
@@ -163,15 +164,36 @@ def common(v: str, category: str = "") -> bool:
     v = normalize(v).strip()
     if _HOSTNAME.fullmatch(v) and _public(v) or v[-1:] in _KIND_TAILS and v in _words() or _A_KIND_OF_CLASS.fullmatch(v):
         return True
-    units = _BITS.findall(v)
+    return _spelled(v, lambda x: False)
+
+
+def _spelled(v: str, known: Callable[[str], bool]) -> bool:
+    """v 能不能整个拆成公开的名字、普通的词（COMMON_WORDS）、known 认得的名字。"""
+    bits = list(_BITS.finditer(v))
+    units = [m.group() for m in bits]
     ok = [True] + [False] * len(units)          # 前 i 块能拼出来
     for i in range(len(units)):
         if not ok[i]:
             continue
         ok[i + 1] |= _free(units, i) or i == len(units) - 1 and units[i] in _KIND_TAILS
-        for j in range(i + 1, min(len(units), i + 12) + 1):
-            ok[j] |= (k := key("".join(units[i:j]))) in COMMON_KEYS or k in PUBLIC_KEYS
+        for j in range(i + 1, min(len(units), i + 24) + 1):
+            ok[j] = ok[j] or (k := key("".join(units[i:j]))) in COMMON_KEYS or k in PUBLIC_KEYS or known(v[bits[i].start():bits[j - 1].end()])
     return ok[-1] and len(units) > 0
+
+
+_OPEN_TYPES = ("", OTHER, "公司", "机构", "项目", "地点", "地址")
+
+
+@lru_cache(maxsize=1 << 16)
+def open_name(v: str, category: str = "") -> bool:
+    """这个名字不换：public、common，再加大名单（open_names.py：国家、城市、机关、部门、亲属称呼、药名，后面可以跟普通的词：「波兰签证」）。
+    列成人物的只多放行英文的亲属称呼；账号、设备、号码不看大名单（账号「weifang」是他的）。"""
+    if public(v, category) or common(v, category):
+        return True
+    v = simplified(normalize(v)).strip()
+    if category in PERSONS:
+        return open_names.kin(v)
+    return category in _OPEN_TYPES and _spelled(v, lambda x: open_names.listed(x, category in ("地点", "地址")))
 
 
 # ───────────── 词典 ─────────────
@@ -887,7 +909,7 @@ def _city_prefix(v: str) -> int:
 
 
 _POSTCODE_OUT = r"[A-Z]{1,2}[0-9][A-Z0-9]?(?:[ ]?[0-9][A-Z]{2})?"
-_CITY_EN = re.compile(r"(?P<whole>^(?:[0-9]{4,6}[ ])?)?(?<![A-Za-z])(?P<city>[A-Za-z][A-Za-z ]*[A-Za-z])(?=(?:[ ]+(?:" + _POSTCODE_OUT + r"|[0-9]{4,6}))?[ ]*$)")
+_CITY_EN = re.compile(r"(?P<whole>^(?:[0-9]{4,6}[ ])?)?(?<![A-Za-zÀ-ɏ])(?P<city>[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ '’-]*[A-Za-zÀ-ɏ])(?=(?:[ ]+(?:" + _POSTCODE_OUT + r"|[0-9]{4,6}))?[ ]*$)")
 _STREET_END = re.compile(r"(?:(?<![A-Za-z])" + _STREET_EN + r"|" + _FLAT + r")\.?[ ]+$")
 
 
@@ -903,9 +925,11 @@ def _cities(v: str) -> list[tuple[int, int]]:
             a += 1
         if not (m := _CITY_EN.search(v[a:b])):
             continue
-        words = [a + m.start("city") + w.start() for w in re.finditer(r"[A-Za-z]+", m["city"])]
+        words = [a + m.start("city") + w.start() for w in re.finditer(r"[A-Za-zÀ-ɏ]+(?:['’-][A-Za-zÀ-ɏ]+)*", m["city"])]
         for at in words:
-            if _made_of(key(v[at:a + m.end("city")]), CITY_KEYS) and (m["whole"] is not None and at == words[0] or _STREET_END.search(v[a:at])):
+            city = v[at:a + m.end("city")]
+            # 打头的一段可能是收件人（「Victoria, 14 Alder Lane」）：和人名同一个写法的不算城市
+            if (_made_of(key(city), CITY_KEYS) or open_names.place(city, sure=part.start() > 0)) and (m["whole"] is not None and at == words[0] or _STREET_END.search(v[a:at])):
                 out.append((at, a + m.end("city")))
                 break
     return out
@@ -1957,7 +1981,7 @@ class Pseudonymizer:
     def __init__(self, book: Codebook, dictionary: Dictionary, turn: int, entities: Iterable[tuple[str, str]] = (),
                  seen: Iterable[str] = (), heard: Iterable[tuple[str, str]] = (),
                  memory: Iterable[tuple[str, str]] = ()):
-        self.book, self.dictionary, self.turn = book, dictionary, turn
+        self.book, self.dictionary, self.turn, entities = book, dictionary, turn, list(entities)
         self.removed: list[dict] = []
         self.caught: list[dict] = []
         self.scanned: list[dict] = []
@@ -1993,7 +2017,10 @@ class Pseudonymizer:
                     for s in _aliases(cat, v)]                     # 公开的、不是名字的（「三年级重点班」）没有别的写法要换
         # 人人都知道的（public_names.py）、「不换」里的：只有词典里写了才换
         self._targets = [t for t in targets if key(t[3]) in named or not self._public(t[3], t[0])]
-        self._seen = [(OTHER, v, (v,), v, False) for v in seen if not self._public(v)]
+        # 屏幕上认出的没有类别：这一轮列成了地点、没列成人物的，和人名同一个写法的地名（「Georgia」）也按地点看
+        kinds = {c: {key(v) for cat, v in entities if cat in c} for c in (PERSONS, ("地点", "地址"))}
+        spots = kinds["地点", "地址"] - kinds[PERSONS]
+        self._seen = [(OTHER, v, (v,), v, False) for v in seen if not self._public(v, "地点" if key(v) in spots else "")]
         self._known = self._people(self._targets)
         self._apply_forms = self._known.forms
         self._name_forms = _Forms(f for f in self._apply_forms if f.cat not in WHOLE)
@@ -2002,11 +2029,13 @@ class Pseudonymizer:
                  for cat, name, also, v, _ in self._targets if cat in WHOLE]
         self._whole_forms = _Forms(self._forms([(*t, False) for t in whole if not self._not_number(t[0], t[3])]))
         self._keep_forms = _Forms(self._forms([(KEEP, v, (v,), v, False) for v in self._keep_words]))
+        # 列了的、整个是公开名字的（「中国驻英国大使馆」）：里面碰巧是别的名字的一截（群名叫「使馆」）不换（_inside_open）
+        self._open_forms = _Forms(self._forms([(KEEP, v, (v,), v, False) for cat, v in entities if cat not in (*PERSONS, *NUMBERS) and self._public(v, cat)]))
 
     def _public(self, v: str, category: str = "") -> bool:
-        """人人都知道的名字、城市，不是名字的东西（common），或者「不换」里的（词典里写了的除外）。"""
+        """人人都知道的名字、城市，不是名字的东西（open_name），或者「不换」里的（词典里写了的除外）。"""
         k = key(v)
-        return k not in self._named and (k in self._kept or public(v, category) or common(v, category))
+        return k not in self._named and (k in self._kept or open_name(v, category))
 
     def _split(self, items: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
         """列的地址、地点、号码只留要换代号的那几截（_pieces）；别的类别、词典里写了的、「不换」里的、人人都知道的不拆。"""
@@ -2671,8 +2700,15 @@ class Pseudonymizer:
                 yield m.start(), m.end(), self._code("编号", m.group())
 
     def _names(self, text: str) -> Iterator[tuple[int, int, str]]:
+        inside = self._inside_open(text)
         for a, b, form in _hits(text, self._apply_forms):
-            yield a, b, self._found(form, text[a:b], self._known)
+            if not inside(a, b, form):
+                yield a, b, self._found(form, text[a:b], self._known)
+
+    def _inside_open(self, text: str) -> Callable[[int, int, _Form], bool]:
+        """text[a:b] 是列的群名、地名，夹在一个更长的公开名字里（_open_forms），又不是词典里写的。认得的人、单位照换（叫「玉林」的人，「广西玉林」里也换）。"""
+        spans = [(x, y) for x, y, _ in _hits(text, self._open_forms)]
+        return lambda a, b, form: form.cat in ("账号", "地点") and not form.first and any(x <= a and b <= y and (x, y) != (a, b) for x, y in spans)
 
     def _found(self, form: _Form, v: str, known: _Known) -> str:
         if not form.part:
@@ -2821,13 +2857,16 @@ class Pseudonymizer:
         text = normalize(text)
         known = self._people([*self._targets, *[(c["category"], c["value"], (c["value"],), c["value"], c["category"] in PERSONS)
                               for c in self.book.codes if c["category"] not in STRUCTURAL and not self._public(c["value"], c["category"])]])
-        others = [(cat, v) for cat, v in others if cat in GLOBAL and not self._public(v)]
+        others = [(cat, v) for cat, v in others if cat in GLOBAL and not self._public(v, cat if cat in WHOLE else "")]
         forms = _Forms(known.forms + self._forms([*self._seen, *[(cat, v, (v,), s, cat in PERSONS and s == v) for cat, v in others
                                                                   for s in (v, *_aliases(cat, v))]]) + self._guesses())
         ps = _sub(self._protected(text), lambda t: self._keep(t, forms))
 
         def find(piece):
+            inside = self._inside_open(piece)
             for a, b, form in _hits(piece, forms):
+                if inside(a, b, form):
+                    continue
                 if form.cat == "尾号" and any(m.start() <= a < m.end() for m in _KEEP_NUM.finditer(piece)):
                     continue                       # 尾号和日期、金额里的数碰巧一样
                 new = self._found(form, piece[a:b], known)
@@ -2885,7 +2924,7 @@ class Pseudonymizer:
             for c, x, y in _pieces(cat, whole) if CODE_RE.search(whole) else ():
                 v = whole[x:y]
                 bits = [b.strip() for b in CODE_RE.sub("\0", v).split("\0") if key(b)]
-                if not CODE_RE.search(v) or all(public(b) or cat in NUMBERS and re.fullmatch(_LABEL, b) for b in bits):
+                if not CODE_RE.search(v) or all(open_name(b) or cat in NUMBERS and re.fullmatch(_LABEL, b) for b in bits):
                     continue
                 at = text.find(whole)
                 while at >= 0:
@@ -2910,7 +2949,7 @@ def plain_name(v: str, person: bool = False) -> bool:
     称呼、城市不算（叫「朝阳」的人只在列了他的那个对话里换）。"""
     flat, cat = normalize(v), PERSONS[0] if person else ""
     return (len(key(v)) >= 2 and bool(re.search(r"[^\W\d_]", flat)) and not re.search(r"[\n\r]|^\s*\[", v)
-            and not public(v, cat) and not (person and _made_of(key(v), CITY_KEYS)) and not common(v, cat)
+            and not open_name(v, cat) and not (person and _made_of(key(v), CITY_KEYS))
             and not CODE_RE.search(v) and not _NOT_LISTED.fullmatch(flat.strip()) and not _EVIDENCE_ID.fullmatch(flat.strip())
             and Pseudonymizer(Codebook(), Dictionary(), 0).apply(flat, False) == flat)
 

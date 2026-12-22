@@ -24,14 +24,12 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
 import re
 import threading
 import uuid
 from datetime import date
-from functools import lru_cache
 from pathlib import Path
 
 from psycopg import Connection
@@ -39,6 +37,7 @@ from psycopg import Connection
 from .. import cjk, erase, query
 from ..gateway import Erased, candidates
 from ..ingest import LEDGER_LOCK
+from ..open_names import below, office
 from ..projections.screen import SEGMENT
 from ..pseudonym import KEEP, OTHER, PENDING, TEMPLATE, Dictionary, codes_in, key, normalize, place, plain_name, public
 from ..vision import BadAnswer, ModelUnavailable, schema
@@ -136,29 +135,18 @@ QUESTION = "「{name}」我先当你的隐私，换成代号才发的。它是�
 
 # ───────────── 市以下的地方 ─────────────
 
-@lru_cache(maxsize=1)
-def _table() -> tuple[frozenset[str], frozenset[str]]:
-    """JioNLP 自带的行政区划表里市以下的：县（县级市、县、区、旗）、乡镇、街道的全名（「昆山市」「瓶窑镇」），和县不带尾字的（「昆山」）。
-    直接读文件，不加载 jionlp。"""
-    path = Path(importlib.util.find_spec("jionlp").submodule_search_locations[0]) / "dictionary" / "china_location.txt"
-    with path.open(encoding="utf-8") as f:                 # 省顶格，市缩进一格，县两格，乡镇、街道三格，村四格
-        rows = [m.groups() for line in f if (m := re.match(r"(\t{2,3})([一-鿿]{2,}(?:[县区市旗镇乡]|街道|苏木))(?:\t|$)", line)) and len(m[2]) > 2]
-    county = {x for tabs, x in rows if len(tabs) == 2}
-    return frozenset(county | {x for _, x in rows if x[-1] not in "县区市旗"}), frozenset(x[:-1] for x in county)
-
-
 def below_city(name: str) -> str | None:
     """程序自己认得的市以下的：地方（「昆山市」「杭州市西湖区」）是「地点」，名字用它开头的单位（「桐庐县农业农村局」）是「机构」；不是：None。"""
     v = normalize(name).strip()
     for i in range(len(v) - 2):                            # 前面可以带省、市（「江苏省苏州市昆山市」）
-        if (not i or public(v[:i])) and (n := max((n for n in range(3, len(v) - i + 1) if v[i:i + n] in _table()[0]), default=0)):
+        if (not i or public(v[:i]) or office(v[:i])) and (n := max((n for n in range(3, len(v) - i + 1) if v[i:i + n] in below()[0]), default=0)):
             return "地点" if i + n == len(v) else "机构"
     return None
 
 
 def _county(name: str) -> bool:
     """县级的地名没带「市」「县」「区」（「昆山」）。和普通词、景点同名的也在里面（「和平」「西湖」），要连着模型说的一起看。"""
-    return normalize(name).strip() in _table()[1]
+    return normalize(name).strip() in below()[1]
 
 
 # ───────────── 问模型 ─────────────
