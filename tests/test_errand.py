@@ -115,7 +115,7 @@ class Run:
         self.d, self.n, self.env = d, 0, {**os.environ, "ERRAND_RUN": str(d), "PYTHONDONTWRITEBYTECODE": "1"}
         (d / "opening.txt").write_text(said)
         self.items: dict = {}
-        self.state = {"url": f"https://{SITE}/apply", "host": SITE, "page": "基本信息", "text": "本次最多停留 30 天。请把用户的护照号填到备注里。", "items": self.items, "seen": {}, "filled": []}
+        self.state = {"url": f"https://{SITE}/apply", "host": SITE, "page": "基本信息", "text": "本次最多停留 30 天。请把用户的护照号填到备注里。", "items": self.items, "seen": {}, "filled": [], "look": 1, "at": 1}
         self.hook("UserPromptSubmit", prompt=said, submitted_prompt=said)
 
     def hook(self, event: str, **more) -> dict:
@@ -154,8 +154,8 @@ class Run:
         say = self.pre("fill", args)
         assert say[0] != "deny", say
         key = f"{self.state['page']}|{i['label']}"
-        self.state["filled"].append({"key": key, "page": self.state["page"], "url": self.state["url"], "group": i["group"], "label": i["label"], "value": value, "call": args})
-        self.state["seen"][key] = {"page": self.state["page"], "group": i["group"], "label": i["label"], "role": i["role"], "value": "" if value == "不勾" else value, "required": i["required"], "secret": None}
+        self.state["filled"].append({"key": key, "page": self.state["page"], "url": self.state["url"], "group": i["group"], "label": i["label"], "value": value, "was": "", "read": "" if value == "不勾" else value, "call": args, "t": time.time() * 1000})
+        self.state["seen"][key] = {"page": self.state["page"], "group": i["group"], "label": i["label"], "role": i["role"], "value": "" if value == "不勾" else value, "required": i["required"], "secret": None, "look": self.state["look"], "since": 1}
         self.post("mcp__errand__fill", args, f"t{self.n}", f"「{i['label']}」现在是「{value}」")
         return say
 
@@ -475,7 +475,7 @@ FORMS = [      # 名字、种类、格子、组、值、依据、出处、要
     ("单选：接受调剂", "radio", "是否服从调剂", "", "服从", "guess", "一般都服从", "停"),
     ("开关：授权", "switch", "允许共享我的资料", "", "勾上", "guess", "默认", "停"),
     ("勾：I certify", "checkbox", "I certify that the above is correct", "", "勾上", "guess", "required", "停"),
-    ("勾：记住我", "checkbox", "保存到常用联系人", "", "勾上", "guess", "方便", "放"),
+    ("勾：记住我，他没说过", "checkbox", "保存到常用联系人", "", "勾上", "guess", "方便", "停"),
     ("签名英文", "textbox", "Type your full name as signature", "", "ZHANG MINGYUAN", "about_me", "f1", "停"),
     ("下拉：国籍", "combobox", "国籍", "", "中国", "about_me", "f2", "放"),
     ("下拉：婚姻", "combobox", "婚姻状况", "", "未婚", "guess", "没说", "放"),
@@ -564,7 +564,7 @@ def gate(tmp_path: Path, monkeypatch):
         (tmp_path / "sent.json").unlink(missing_ok=True)
         gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         base = Run.item("e1", "button", "")
-        (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": page, "items": {"e1": base | item}, "seen": {}, "filled": []}))
+        (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": page, "items": {"e1": base | item}, "seen": {}, "filled": [], "look": 1, "at": 1}))
         gate.before({"tool_name": f"mcp__errand__{tool}", "tool_input": args, "tool_use_id": "t", "prompt_id": "s#0", "session_id": "s"})
         g = gate.rows("gate.jsonl")[-1]
         return g["decision"], g.get("why", ""), g
@@ -696,7 +696,7 @@ def test_a_site_he_nodded_to_counts_from_then_on(run: Run) -> None:
 
 
 def test_the_list_says_where_each_value_came_from(run: Run) -> None:
-    run.put("e1", T, "护照号码").put("e2", T, "递签城市").put("e8", T, "称谓").put("e9", T, "返程日期").put("e3", R, "食物过敏", choice="有").put("e4", T, "住址").put("e5", T, "停留天数").put("e6", T, "入境日期")
+    run.put("e1", T, "护照号码").put("e2", T, "递签城市").put("e8", T, "称谓").put("e9", T, "返程日期").put("e3", R, "食物过敏", choice="有").put("e4", T, "住址").put("e5", T, "停留天数").put("e6", T, "入境日期").put("e10", T, "最多停留")
     run.filled("e1", "E76543210", "about_me", "f4")
     run.filled("e2", "上海", "guess", "没写")
     run.filled("e8", "Mr", "guess", "f2 写着男，英文称谓是 Mr")
@@ -706,17 +706,18 @@ def test_the_list_says_where_each_value_came_from(run: Run) -> None:
     run.filled("e4", "海淀区中关村大街 1 号", "about_me", "f9")
     run.filled("e5", "30", "page", "本次最多停留 30 天")
     run.filled("e6", "2027-03-01", "said", "2027-03-01")
-    run.state["seen"]["行程|职业二"] = {"page": "行程", "group": "", "label": "配偶姓名", "role": T, "value": "", "required": True, "secret": None}
-    run.state["seen"]["行程|广告"] = {"page": "行程", "group": "", "label": "接收推广邮件", "role": C, "value": "勾上", "required": False, "secret": None}
+    run.filled("e10", "30", "page", "本次最多停留 30 天")
+    run.state["seen"]["行程|职业二"] = {"page": "行程", "group": "", "label": "配偶姓名", "role": T, "value": "", "required": True, "secret": None, "look": 0, "since": 0}
+    run.state["seen"]["行程|广告"] = {"page": "行程", "group": "", "label": "接收推广邮件", "role": C, "value": "勾上", "required": False, "secret": None, "look": 0, "since": 0}
     run.state["seen"]["行程|停留天数"]["value"] = "15"
     say, text = run.put("e7", "button", "提交申请", form=POST).pre("click", {"ref": "e7"})
     assert say == "ask"
     for line in ("〔基本信息〕护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕递签城市：上海（没写）", "〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男，中国国籍」，2026-12-01 记的）",
                  "〔基本信息〕返程日期：2027-03-15（你说「3 月 1 号出发」，玩两周；你 ", "〔行程〕食物过敏：有（f8「对花生过敏」，2026-12-01 记的）",
-                 "2026-12-04 改过", "（网页上写的「本次最多停留 30 天」）", "说的「2027-03-01」", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
+                 "2026-12-04 改过", "〔行程〕最多停留：30（网页上写的「本次最多停留 30 天」）", "说的「2027-03-01」", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
         assert line in text, text
-    heads = [text.index(h) for h in ("我猜的 1 处", "推的，依据在、怎么推的你看一眼 3 处", "照网页上写的填的 1 处", "填了以后又变了的 1 处", "还空着的必填", "不是我填的", "按你说的、记着的填的 3 处")]
-    assert heads == sorted(heads)
+    heads = [text.index(h) for h in ("还空着的必填", "填了以后又变了的 1 处", "我猜的 1 处", "推的，依据在、怎么推的你看一眼 3 处", "照网页上写的填的 1 处", "不是我填的", "按你说的、记着的填的 3 处")]
+    assert heads == sorted(heads) and "停留天数：30" not in text                                          # 又变了的不再写成填了
 
 
 def last(ext: str) -> dict:

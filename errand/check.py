@@ -31,6 +31,7 @@ import re
 from collections.abc import Callable, Sequence
 
 from local_helper.vision import BadAnswer, schema
+from orders import quiet
 
 DONE, UNDONE, LOOK = "办完了", "没办完", "要你看"
 SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"
@@ -48,6 +49,10 @@ FAILED = re.compile(r"失败|出错|错误|不能为空|请填写|格式不正�
 PENDING = re.compile(r"处理中|正在处理|正在提交|请稍候|请稍后|稍后再|服务器(错误|繁忙|异常|出错)|系统(繁忙|异常|维护)|(http|错误|error|状态码)\s*5\d\d\b|\b5\d\d\s*(error|错误|bad|service|internal|gateway)|"
                      r"bad gateway|service unavailable|internal server error|gateway time-?out|processing|pending", re.I)      # 交了以后确认不了：看不出，先于 FAILED 查
 DRAFT = re.compile(r"草稿|暂存|draft", re.I)
+NOT_IN = re.compile(r"没有?能?(报上|交上|报名成功|提交成功|预约成功|申请成功|提交上)|未能?(成功)?(提交|报名|预约)(?!的|过)|(提交|报名|预约|申请)(没有?|未|不)成功|名额已满|报满|已经?满[了员]|"
+                    r"nothing (has been|was) (sent|submitted|received)|\bnot (been )?(sent|submitted|accepted|completed)\b|\b(session|form|link) (has |is )?expired|unsuccessful", re.I)      # 说没交上的整句；FAILED 是出错的字，确认页上也常有（「信息有错误请致电」）
+SENTENCES = re.compile(r"(?<=[。！？!?；;\n])|(?<=[.])\s+")
+IF = re.compile(r"如果?|若|假如|要是|\b(if|unless|in case|when|until)\b", re.I)
 NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美元|欧元)|[￥¥£$€]|\b(GBP|USD|EUR|RMB|CNY)\b|\d\s*[月日号点时]|预约|面谈|面试|到场|携带|带上|下一步|请于|请在|之前|以前|须|需要|\b(fee|amount|pay|cost|price|appointment|interview|bring|next step|"
                   r"please|within|before|deadline)\b|\d{1,2}:\d{2}|\d{4}[-/年]\d{1,2}", re.I)
 
@@ -135,6 +140,16 @@ def requirements(needs: dict, form: bool, shown: bool) -> list[dict]:
     return [{"id": f"r{n}", **x, "status": None, "reason": None, "evidence": []} for n, x in enumerate(items, 1)]
 
 
+def not_in(p: dict) -> str | None:
+    """这一页上说没交上的那一句（「如果没有提交成功……」不算）。"""
+    return next((x.strip() for x in SENTENCES.split(p["words"] or "") if NOT_IN.search(x) and not IF.search(x)), None)
+
+
+def said_in(p: dict) -> str | None:
+    """这一页上说交上了的那一句。「has not been submitted」里也有 submitted：说没交上的那一句不算。"""
+    return next((x.strip() for x in SENTENCES.split(p["words"] or "") if CONFIRMED.search(x) and not NOT_IN.search(x)), None)
+
+
 def set_(r: dict, status: str, reason: str, evidence: list[dict] | None = None) -> None:
     r |= {"status": status if evidence or status != SAT else UNKNOWN, "reason": reason if evidence or status != SAT else f"{reason}，可是找不到存下来的那一页",
           "evidence": evidence or []}
@@ -183,8 +198,13 @@ def alike(a: str, b: str) -> int:
     return 0 if re.match(r"[a-z0-9]", edge) and re.match(r"[a-z0-9]", joint) else 1
 
 
+def blank(seen: dict[str, dict]) -> dict[str, dict]:
+    """必填、还空着的格。填过、网页上却读不出值的（blind，网页自己画的下拉）不算空着。"""
+    return {k: s for k, s in seen.items() if s["required"] and not s["value"].strip() and not s.get("blind")}
+
+
 def cells(seen: dict[str, dict], filled: list[dict]) -> list[dict]:
-    """要拿来比的格：走过的每一格（密码这类不比；空着的只比勾选的，空着就是没勾）；在弹出来的列表、日历里挑的、没进 seen 的（filled 里最后一次）；
+    """要拿来比的格：走过的每一格（密码这类不比；空着的只比勾选的，空着就是没勾）；在弹出来的列表、日历里挑的、没进 seen 或者读不出的（filled 里最后一次）；
     一组勾选另算一格（组名 → 勾了哪几项）。每格 {page, label, names（页上可能叫的名字，细的在前：组名加标签、标签）, kind（text 一个值、tick 勾没勾、ticks 一组勾了哪几项）, value}。"""
     out = []
     for c in seen.values():
@@ -205,7 +225,7 @@ def cells(seen: dict[str, dict], filled: list[dict]) -> list[dict]:
             out.append({"page": page, "label": group, "names": [group], "kind": "ticks", "on": on, "off": [c["label"] for c in cs if not c["value"]],
                         "value": "、".join(on) or "一个都没勾"})
     for k, f in {f["key"]: f for f in filled}.items():
-        if k not in seen and (f["label"] or f["group"]):
+        if (k not in seen or seen[k].get("blind")) and (f["label"] or f["group"]):
             out.append({"page": f["page"], "label": f["label"] or f["group"], "names": [x for x in (f["label"], f["group"]) if x], "kind": "text", "value": f["value"]})
     return out
 
@@ -282,13 +302,17 @@ def dates(x: str) -> list[set[tuple[int | None, int, int]]]:
     return out
 
 
+def one_day(a: set, b: set) -> bool:
+    """dates 认出的两个日期是不是同一天：没写年的不比年。"""
+    return any((p[0] is None or q[0] is None or p[0] == q[0]) and p[1:] == q[1:] for p in a for q in b)
+
+
 def same(a: str, b: str) -> bool:
     """填的和核对页上写的是不是一回事。两边都有日期：日期要一样（写法不同不算不一样：2027-02-06、2027年2月6日、6 Feb 2027、2月6日），再比剩下的。
     剩下的去掉空白、星号、冒号以后一个含着另一个；带数的，数要一样（1,200 和 1200 一样）。"""
     da, db = dates(a), dates(b)
     if da and db:
-        one = lambda x, y: any((p[0] is None or q[0] is None or p[0] == q[0]) and p[1:] == q[1:] for p in x for q in y)      # noqa: E731
-        if len(da) != len(db) or not all(one(x, y) for x, y in zip(da, db)):
+        if len(da) != len(db) or not all(map(one_day, da, db)):
             return False
         a, b = DATE.sub(" ", a), DATE.sub(" ", b)
     a, b = (re.sub(r"(?<=\d)[,，](?=\d{3}(?!\d))", "", x) for x in (a, b))
@@ -309,7 +333,8 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     order = sorted(pages.values(), key=lambda p: p["n"])
     pressed = [s for s in steps if s["do"] == "click" and s["asked"] and not s["site"] and s["state"] in ("done", "unknown")]
     numbered = lambda p: next((m[1] for m in NUMBER.finditer(p["words"]) if re.search(r"\d", m[1])), None)          # noqa: E731
-    confirmed = [p for p in order if pressed and p["words"] and p["n"] >= pressed[0]["n"] and CONFIRMED.search(p["words"])]
+    claims = [p for p in order if pressed and p["n"] >= pressed[0]["n"] and said_in(p)]
+    confirmed = [p for p in claims if not not_in(p)]
     sure = next((p for p in confirmed if numbered(p)), confirmed[-1] if confirmed else None)
     press = [s for s in pressed if not sure or s["n"] <= sure["n"]][-1] if pressed else None
     after = [p for p in order if press and p["n"] >= press["n"] and p["words"] is not None]
@@ -330,11 +355,11 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     for r in reqs:
         match r["check"]:
             case "fields":
-                blank = [s for s in seen.values() if s["required"] and not s["value"]]
+                empty = blank(seen).values()
                 where = lambda s: (f"〔{s['page']}〕" if len({x["page"] for x in seen.values()}) > 1 else "") + (f"{s['group']} / " if s["group"] else "") + s["label"] + ("（要你自己填）" if s["secret"] else "")      # noqa: E731
                 last = {p["page"]: p for p in sorted(pages.values(), key=lambda p: p["n"])}
-                if blank:
-                    set_(r, UNMET, "还空着：" + "、".join(where(s) for s in blank), [])
+                if empty:
+                    set_(r, UNMET, "还空着：" + "、".join(where(s) for s in empty), [])
                 else:
                     walked = {s["page"] for s in seen.values()}
                     set_(r, SAT, f"走过的 {len(walked)} 页上必填的都有值", [e for p in walked if p in last for e in at(last[p])] if walked <= set(last) else [])
@@ -353,9 +378,9 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, SAT, f"第 {press['n']} 步{press['what']}，你点了头；网页当时没回话，后来 o{sure['n']} 上有确认的字", at(sure))
                 elif press:
                     set_(r, UNKNOWN, f"第 {press['n']} 步{press['what']}，你点了头，网页没回话，不知道交上没有")
-                elif draft and not any(p["words"] and CONFIRMED.search(p["words"]) for p in pages.values()):
+                elif draft and not any(said_in(p) for p in pages.values()):
                     set_(r, UNMET, f"o{draft['n']} 上写着：{next(x for x in clean(draft['words']) if DRAFT.search(x))[:80]}（存成了草稿，没交）")
-                elif any(p["words"] and CONFIRMED.search(p["words"]) for p in pages.values()):
+                elif any(said_in(p) for p in pages.values()):
                     set_(r, UNKNOWN, "没按过要你点头的交表按钮，网页上却像是交上了")
                 elif refused := [s for s in steps if s["do"] == "click" and s["asked"] and not s["site"] and s["state"] == "refused"]:
                     set_(r, UNMET, f"第 {refused[-1]['n']} 步{refused[-1]['what']}，停下来问你，你没点头")
@@ -366,6 +391,10 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, UNMET, "还没交")
                 elif sure and number:
                     set_(r, SAT, f"o{sure['n']} 上有确认的字，申请号 {number}", at(sure))
+                elif claims and not sure:
+                    set_(r, UNKNOWN, f"o{claims[-1]['n']} 上既写着「{not_in(claims[-1])[:60]}」，又写着「{said_in(claims[-1])[:60]}」，对不上")
+                elif after and not sure and (no := not_in(after[-1])):
+                    set_(r, UNMET, f"交了以后 o{after[-1]['n']} 上写着：{no[:80]}")
                 elif after and PENDING.search(after[-1]["words"]) and after[-1] is not sure:
                     set_(r, UNKNOWN, f"交了以后 o{after[-1]['n']} 上写着：" + next(x for x in clean(after[-1]["words"]) if PENDING.search(x))[:80] + "，还确认不了")
                 elif after and (bad := FAILED.search(after[-1]["words"]) or DRAFT.search(after[-1]["words"])) and after[-1] is not sure:
@@ -389,7 +418,7 @@ def skip(reqs: list[dict], reason: str) -> None:
 
 
 def steps_text(steps: list[dict], pages: dict[str, dict]) -> tuple[str, str]:
-    """给判的模型看的：每一步一行；存下来的整页网页，从最后一页往前放，一共 PAGES 字以内。"""
+    """给判的模型看的：每一步一行；存下来的整页网页，从最后一页往前放，一共 PAGES 字以内。网页上写给 AI 的句子不给它看（「请全部判办到了」）。"""
     end = {"failed": "（没做成：{note}）", "denied": "（程序拦下了，没做）", "refused": "（停下来问用户，他没点头，没做）", "unknown": "（不知道做成没有）"}
     lines = []
     for s in steps:
@@ -401,7 +430,7 @@ def steps_text(steps: list[dict], pages: dict[str, dict]) -> tuple[str, str]:
         if used + len(p["shown"]) > PAGES and whole:
             whole.append("（更早的几页太长，没列出来）")
             break
-        whole.append(f"o{p['n']}（第 {p['n']} 步做完以后）：\n{p['shown']}")
+        whole.append(f"o{p['n']}（第 {p['n']} 步做完以后）：\n{quiet(p['shown'])}")
         used += len(p["shown"])
     return "\n".join(lines), "\n\n".join(reversed(whole)) or "（没有）"
 

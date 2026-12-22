@@ -4,9 +4,10 @@
 //
 // 每次看页面都把关卡要用的写进 $ERRAND_RUN/state.json：
 //   items   这一页每个能动的东西（ref → 名字、种类、值、在哪个网站、按钮会怎样）
-//   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）
-//   filled  我们真填上的，按先后
+//   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）；blind：我们填过、网页上读不出值（网页自己画的下拉）
+//   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
+// 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
 // 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
 // open、fill、click 动手以前先查 gate.jsonl：关卡没放行过这一次的调用，就是钩子没跑（没批准），一律不做。
 import { execFile } from 'node:child_process';
@@ -43,18 +44,23 @@ function describe(el) {
   const box = t.closest('fieldset,[role=group],[role=radiogroup]');
   const group = box ? clean(box.querySelector(':scope > legend')?.innerText || named(box.getAttribute('aria-labelledby')) || box.getAttribute('aria-label')) : '';
   const on = t.checked ?? a('aria-checked') === 'true', opt = tag === 'select' ? t.selectedOptions[0] : null;
+  const picked = (s) => (/^(-+|请选择.*|(please )?(select|choose)\b.*)$/i.test(clean(s)) ? '' : clean(s));      // 下拉里的「请选择」：没选
   const value = type === 'checkbox' || a('role') === 'checkbox' || a('role') === 'switch' ? (on ? '勾上' : '')
     : type === 'radio' || a('role') === 'radio' ? (on ? own : '')
-    : tag === 'select' ? (!opt || opt.value === '' || /^(-+|请选择.*|(please )?(select|choose)\b.*)$/i.test(clean(opt.label)) ? '' : clean(opt.label))
-    : 'value' in t && tag !== 'button' ? t.value : clean(t.innerText);
+    : tag === 'select' ? (!opt || opt.value === '' ? '' : picked(opt.label))
+    : 'value' in t && tag !== 'button' ? t.value : a('role') === 'combobox' ? picked(t.innerText) : clean(t.innerText);
   const to = (u) => new URL(u || '', win.location.href);
   const form = t.form && (type === 'submit' || type === 'image')
     ? { method: (a('formmethod') || t.form.getAttribute('method') || 'get').toLowerCase(), host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
+  const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
+  let clear = 1, small = r.width < 3 || r.height < 3;
+  for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
+  const veiled = typed && (small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0);
   const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
   return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
-    required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
+    veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, href, path: href && t.pathname + t.search, opens: tag === 'summary' || a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', host: win.location.hostname };
 }
@@ -63,6 +69,39 @@ function describe(el) {
 function hush(long) {
   if (!long) return document.querySelectorAll('option[data-errand]').forEach((o) => { o.removeAttribute('aria-hidden'); o.removeAttribute('data-errand'); });
   for (const s of document.querySelectorAll('select')) if (s.options.length > long) for (const o of s.options) { o.setAttribute('aria-hidden', 'true'); o.setAttribute('data-errand', ''); }
+}
+
+// 在网页里跑：人看不见的字先从快照里拿掉，on 是 false 放回来。格子的标签、按钮、链接上的不动（给读屏软件的名字，别处看不到）。
+// 看不见：字号不到 4，透明，移出屏幕，外面的框小到看不见，字和底一个颜色（字压在图上、别的有颜色的东西上的不算）；写在一块地方的 aria-label 里的（不是格子、按钮、一组格子的名字）
+function veil(on) {
+  if (!on) {
+    for (const [n, was] of window.__errandVeil ?? []) if (n.data === '') n.data = was;
+    for (const [e, was] of window.__errandNames ?? []) e.setAttribute('aria-label', was);
+    window.__errandVeil = window.__errandNames = null; return;
+  }
+  const rgb = (c) => { const m = c.match(/[\d.]+/g).map(Number); return [m[0], m[1], m[2], m[3] ?? 1]; }, near = (a, b) => [0, 1, 2].every((k) => Math.abs(a[k] - b[k]) < 12);
+  const paint = (e) => { const c = getComputedStyle(e), b = rgb(c.backgroundColor); return c.backgroundImage !== 'none' || /^(img|video|canvas|svg|picture)$/i.test(e.tagName) ? 'image' : b[3] > 0.95 ? b : b[3] > 0.05 ? 'image' : null; };      // 半透明的看不准，当成看得见
+  let laid; const over = (n, r) => (laid ??= [...document.querySelectorAll('body *')].map((e) => [e, paint(e), e.getBoundingClientRect()]).filter(([, p]) => p))
+    .filter(([e, , b]) => !e.contains(n) && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top);
+  const dark = (n) => {
+    const range = document.createRange(); range.selectNodeContents(n);
+    const r = range.getBoundingClientRect(), css = getComputedStyle(n.parentElement), ink = rgb(css.color);
+    if (!r.width || !r.height) return false;                         // 没排出来的（display: none），快照里本来就没有
+    let clear = ink[3], small = false, ground = null;
+    for (let e = n.parentElement; e; e = e.parentElement) {
+      const c = getComputedStyle(e), b = e.getBoundingClientRect();
+      clear *= c.opacity; ground ??= paint(e);
+      small ||= (c.overflow !== 'visible' && (b.width < 3 || b.height < 3)) || /^rect\((0|1)px,? (0|1)px,? (0|1)px,? (0|1)px\)$/.test(c.clip) || /^inset\((50|100)%/.test(c.clipPath);
+    }
+    if (small || clear < 0.05 || parseFloat(css.fontSize) < 4 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0) return true;
+    return ground !== 'image' && near(ink, ground ?? [255, 255, 255]) && over(n, r).every(([, p]) => p !== 'image' && near(ink, p));
+  };
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), all = [];
+  while (walk.nextNode()) if (walk.currentNode.data.trim() && !walk.currentNode.parentElement.closest('label,button,a,legend,caption,th,option,select,textarea,script,style,noscript,[role=button],[role=link]')) all.push(walk.currentNode);
+  window.__errandVeil = all.filter(dark).map((n) => [n, n.data]);
+  for (const [n] of window.__errandVeil) n.data = '';
+  window.__errandNames = [...document.querySelectorAll('[aria-label]')].filter((e) => e.matches('section,article,aside,nav,main,header,footer,form,div,p,span,ul,ol') && /^(region|navigation|main|complementary|note|article|)$/.test(e.getAttribute('role') ?? '') && !e.isContentEditable).map((e) => [e, e.getAttribute('aria-label')]);
+  for (const [e] of window.__errandNames) e.removeAttribute('aria-label');
 }
 
 const LONG = 40;
@@ -82,21 +121,26 @@ function item(role, name, d) {
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
   return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
     value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
-    readonly: d.readonly, options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: d.href, path: d.path, opens: d.opens };
+    readonly: d.readonly, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: d.href, path: d.path, opens: d.opens };
 }
 const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
 
-function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条
-  const k = keyOf(i), old = state.seen[k];
+const mine = (k) => state.filled.findLast((f) => f.key === k);       // 这一格我们最后一次填的
+
+function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
+  const k = keyOf(i), old = state.seen[k], f = mine(k);
   const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
-  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look };
+  if (f?.read === null && value && (value !== f.was || value === f.value)) f.read = value;
+  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
+    since: old && old.look >= state.look - 1 ? old.since : state.look, ...(f?.read === null && { blind: true }) };
 }
 
 async function look() {
-  state.url = await tab.url(); state.host = new URL(state.url).hostname; state.look = (state.look ?? 0) + 1;
+  state.url = await tab.url(); state.host = new URL(state.url).hostname; state.look = (state.look ?? 0) + 1; state.at = Date.now();
   await tab.playwright.evaluate(hush, LONG);                       // 快照最多 2 万字，几张国家表就占满了：长的下拉先不让它列
+  await tab.playwright.evaluate(veil, true);
   const lines = (await tab.playwright.domSnapshot()).split('\n');
-  await tab.playwright.evaluate(hush, 0);
+  await tab.playwright.evaluate(veil, false); await tab.playwright.evaluate(hush, 0);
   const heads = lines.flatMap((l) => /^\s*- '?heading "((?:[^"\\]|\\.)*)"/.exec(l)?.[1] ?? []);
   state.title = (await tab.title()) ?? ''; state.page = heads[0] ?? state.title;
   const found = lines.map((l) => {
@@ -158,26 +202,30 @@ async function fill(args) {
   else if (i.readonly) throw new Error('这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   else await loc.fill(value);
   let got = value;
-  if (!CHOICE.includes(i.role)) {
+  const pick = CHOICE.includes(i.role), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
+  if (!pick) {
     got = item(i.role, i.role === 'radio' ? i.choice : '', await loc.evaluate(describe)).value;
     if (!got && value !== '不勾') throw new Error(`没填进去：「${i.label}」还是空的。`);
     i.value = got;
     if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';
-    remember(i);
   }
-  state.filled.push({ key: CHOICE.includes(i.role) ? state.opened?.key ?? keyOf(i) : keyOf(i), page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, call: args, t: Date.now() });
+  state.filled.push({ key, page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, was, read: pick ? null : got, call: args, t: Date.now() });
+  if (!pick) remember(i);
   save();
-  if (CHOICE.includes(i.role)) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look();
+  if (pick) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look();
   return `「${i.label}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
 }
 
 async function click(args) {
   const g = passed('click', args), { ref } = args, i = state.items[ref];
   await still(ref);
-  if (g.decision === 'ask') {          // 用户点头的是那张清单：清单之后又填了、页面上的值变了，都要重新问
-    if (g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
-    const was = JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value])); await look();
-    if (was !== JSON.stringify(Object.values(state.seen).map((s) => [s.label, s.value]))) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
+  if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
+  if (g.decision === 'ask' || g.leaves) {      // 用户点头的是那张清单，页面上的值变了要重新问；要离开这一页的，关卡看过以后又空了的也要再过一遍关卡
+    const was = { ...state.seen }; await look();
+    const gone = Object.entries(state.seen).filter(([k, s]) => was[k]?.value && !s.value).map(([, s]) => `「${s.label}」`);
+    if (gone.length) throw new Error(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
+    const all = (seen) => JSON.stringify(Object.values(seen).map((s) => [s.label, s.value]));
+    if (g.decision === 'ask' && all(was) !== all(state.seen)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   }
   const before = await browser.tabs.list(), name = i.text || i.label;
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
