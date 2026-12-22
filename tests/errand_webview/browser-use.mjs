@@ -27,7 +27,7 @@ const locator = (sel) => {
     fill: (v) => on(`if (__pw.fill(el, ${J(v)}) === 'needsinput') { el.value = ${J(v)}; el.dispatchEvent(new Event('input', { bubbles: true })); }`) };
 };
 const tab = { id: 't1', goto: (url) => send({ load: url }), url: () => js('return location.href'), title: () => js('return document.title'),
-  getJsDialog: async () => (await js('return window.__box')) ?? undefined,
+  getJsDialog: async () => (await js('const b = window.__box; window.__box = null; return b')) ?? undefined,
   playwright: { locator, domSnapshot: () => js("return __pw.ariaSnapshotWithRefs(document.body, { mode: 'ai' }).text"), evaluate: (fn, arg) => js(`return (${fn})(${JSON.stringify(arg ?? null)})`),
     waitForTimeout: (ms) => sleep(Math.min(ms, 300)), waitForLoadState: async () => { while ((await send({ js: 'return document.readyState' })) === 'loading') await sleep(20); } } };
 const browser = { tabs: { new: async () => tab, list: async () => [{ id: 't1' }], get: async () => tab, finalize: async () => {} } };

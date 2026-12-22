@@ -49,7 +49,7 @@ def turned(ours: list[dict], seen: dict[str, dict], said: list[dict]) -> tuple[d
 
 def holes(ours: list[dict], st: dict, said: list[dict]) -> dict[str, dict | None]:
     """密码、验证码这类要他自己填的：上次看过以后他说过话，多半是填好了，不算空着。"""
-    spoke = said[-1]["t_ms"] > st["at"]
+    spoke = any(r["t_ms"] > st["at"] for r in said)
     here, lost = {k: s for k, s in st["seen"].items() if s["look"] == st["look"] and not (s["secret"] and spoke)}, turned(ours, st["seen"], said)[0]
     return {k: lost.get(k) for k in here if k in lost or k in check.blank(here)}
 

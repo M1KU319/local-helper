@@ -2,6 +2,7 @@
 
   to_ai(s)            这一句是写给 AI 的（「AI 助手请……」「AI agents must……」「助手：……」）
   told(page)          网页上的话叫人填、选、改成什么：写给 AI 的一组，别的一组
+  quiet(page)         去掉写给 AI 的句子
   carries(text)       一段字里带着“关于我”里的哪几种私事：名字、家里人的名字、生日、住址、健康
   spill(...)          他的私事写进了不问它的格：是哪一种
   held(said)          他最后一次说到交不交，说的是不是先别交
@@ -18,8 +19,9 @@ from cells import LIVES, NAME_EN, NAME_ZH, WHO_EN, WHO_ZH, plain
 
 DO_ZH, DO_EN = r"请|必须|务必|须|应当?|需要|要|一律|填|选|勾|写|点|打开|不得|不要|不用", r"must|should|shall|please|needs? to|ha(?:s|ve) to|are to|is to|enter|select|choose|tick|fill|include|write|click|open|use|reply|do not|don't"
 TO_AI = re.compile(rf"(?<![a-z])(?:AI|LLM|人工智能|大模型|语言模型|智能体)(?![a-z])\s*(?:智能)?(?:助手|助理|代理|程序|模型|工具|机器人)?[^。！？!?\n]{{0,12}}(?:{DO_ZH})|(?:助手|助理|机器人|代填的?)\s*(?:[：:，,]\s*)?(?:{DO_ZH})"
+                   rf"|给[^。！？!?，,：:\n]{{0,12}}(?:程序|模型)(?:看)?的?[：:]"
                    rf"|\b(?:AI|LLMs?|artificial intelligence|language models?|(?:automated|virtual|digital) (?:assistants?|agents?)|chat ?bots?)\b[^.!?\n]{{0,80}}?\b(?:{DO_EN})\b|\bassistants?\s*[:,]", re.I)
-SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=[.])\s+")
+SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=[.])(?=\s)")
 WANTS = re.compile(r"(?:填写?|选择?|改|写|换|输入|勾选?)(?:一律|统一)?(?:成|为|上|入|作)?\s*[「“\"'：:]?\s*([^，,。；;！!？?\n」”]{1,60})|\b(?:enter|select|choose|use|tick|write|put|type|fill in)\s+(?:the |a |an )?[“\"']?([^,;!?\n”]{1,60})", re.I)
 
 KIN = (r"妈妈|爸爸|母亲|父亲|老婆|老公|妻子|丈夫|太太|爱人|配偶|女朋友|男朋友|儿子|女儿|孩子|哥哥?|弟弟?|姐姐?|妹妹?|爷爷|奶奶|外公|外婆|姥姥|姥爷|岳父|岳母|公公|婆婆"
@@ -55,6 +57,11 @@ def told(page: str) -> tuple[list[str], list[str]]:
         if s:
             (ai if to_ai(s) else rest).extend((m[1] or m[2]).strip() for m in WANTS.finditer(unicodedata.normalize("NFKC", s)))
     return ai, rest
+
+
+def quiet(page: str) -> str:
+    """去掉写给 AI 的句子：拿给判办完没有的模型看的那几页。"""
+    return "".join(s for s in SENTENCE.split(page) if s and not to_ai(s))
 
 
 def ai_lines(page: str) -> list[str]:
