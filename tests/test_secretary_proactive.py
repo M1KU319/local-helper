@@ -12,7 +12,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
@@ -64,6 +64,62 @@ def nk(s: str) -> str:
 
 
 # ───────────── 时间的说法（when.py）─────────────
+
+@pytest.mark.parametrize("q, past, span", [      # 现在是 2026-12-09（星期三）14:20
+    ("昨天晚上我在干什么？", True, "12-08 18:00 12-09 04:00 昨天晚上"), ("前晚呢", True, "12-07 18:00 12-08 04:00 前天晚上"),
+    ("今天上午我做了什么", True, "12-09 07:00 12-09 12:00 今天上午"), ("今天我做了什么", True, "12-09 00:00 12-09 14:20 今天"),
+    ("上周三下午我在看什么", True, "12-02 13:00 12-02 18:00 上周三下午"), ("上个周末我做了什么", True, "12-05 00:00 12-07 00:00 上个周末"),
+    ("周末我干了什么", True, "12-05 00:00 12-07 00:00 周末"), ("周五我和谁聊了天", True, "12-04 00:00 12-05 00:00 周五"),
+    ("12 月 6 号晚上呢", True, "12-06 18:00 12-07 04:00 12月6号晚上"), ("昨天下午三点到五点呢", True, "12-08 15:00 12-08 17:00 昨天下午三点到五点"),
+    ("这周我在忙什么", True, "12-07 00:00 12-09 14:20 这周"), ("12 月 6 号以后我买了什么", True, "12-06 00:00 12-09 14:20 12月6号以后"),
+    ("最近三天我和谁聊过", True, "12-06 00:00 12-09 14:20 近三天"), ("上周五之前我交了什么", True, None),
+    ("周五有什么安排", False, None), ("明天有什么提醒", False, None),                    # 说的是以后
+    ("这两周进展怎么样", True, None), ("上周三和上周五各做了什么", True, None),           # 一段时长；不止一段
+    ("家长会几点开始", True, None), ("第 49 周的周报放在哪", True, None)])
+def test_the_span_he_asked_about(q, past, span):
+    got = when.asked_span(q, datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London")), past)
+    assert (got and f"{got[0]:%m-%d %H:%M} {got[1]:%m-%d %H:%M} {got[2]}") == span
+
+
+@pytest.mark.parametrize("said, right", [      # 资料里没写这几个日期，也没写星期几：照日期改星期几
+    ("12 月 8 日（星期三）19:20", "12 月 8 日（星期二）19:20"), ("12月10日（周五）中午前", "12月10日（周四）中午前"),
+    ("2026-12-08（周三）", "2026-12-08（周二）"), ("12-13 周六", "12-13 周日"), ("12 月 8 日（昨天，周一）", "12 月 8 日（昨天，周二）"),
+    ("1 月 6 日（星期二）", "1 月 6 日（星期三）"),                                         # 没写年：离现在最近的那一年
+    ("12 月 13 日（星期天）", "12 月 13 日（星期天）"), ("12 月 8 日周二、周三都行", "12 月 8 日周二、周三都行"),
+    ("2 月 30 日（周一）", "2 月 30 日（周一）"), ("9-12 周三", "9-12 周三"), ("12 月 7 日这一周五件事", "12 月 7 日这一周五件事")])
+def test_weekdays_in_an_answer_follow_the_calendar(said, right):
+    assert when.fix_dates(said, datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London")), "") == right
+
+
+@pytest.mark.parametrize("said, source, right", [
+    ("改到 12 月 14 日（周日）15:00", "12-09 周三 09:40 消息：改到周日下午三点", "改到 12 月 13 日（周日）15:00"),       # 资料里写的是「周日」
+    ("改到周日（12月14日）15:00", "改到周日下午三点", "改到周日（12月13日）15:00"),
+    ("12 月 11 日（周四）中午前", "提前到周四；原来是 12 月 12 日前；提醒 12 月 11 日（星期五）10:00", "12 月 10 日（周四）中午前"),    # 旁边有星期几的不算
+    ("那天说的周五，也就是 12 月 6 日", "周五 19:00 在 Rudy's", "那天说的周五，也就是 12 月 4 日"),
+    ("他说下周二（12 月 8 日）评审", "下周二评审（下周二是 12-08）", "他说下周二（12 月 8 日）评审"),
+    ("12 月 16 日（下周二）上午", "12 月 16 日上午，心内科", "12 月 16 日（下周三）上午"), ("12 月 20 日（下周三）去博物馆", "下周三去博物馆", "12 月 16 日（下周三）去博物馆"),
+    ("12 月 4 日（上周五）、12 月 10 日（下周四）", "12 月 10 日", "12 月 4 日（上周五）、12 月 10 日（这周四）"),
+    ("12月23日（周二）出发", "周二出票；23 Dec 08:15 Manchester Piccadilly", "12月23日（周三）出发"),                    # 日期是原样写着的
+    ("12-06（周六）和 12-07（周一）", "12 月 6 号我做了什么；周六", "12-06（周日）和 12-07（周一）")])
+def test_a_date_worked_out_from_a_weekday_is_put_right(said, source, right):
+    assert when.fix_dates(said, datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London")), source) == right
+
+
+@pytest.mark.parametrize("day, said, note", [
+    ("2026-12-02", "团建：周五 19:00 在 Rudy's", "周五是 12-04"), ("2026-12-04", "下周二评审，周五写完", "下周二是 12-08"),
+    ("2026-12-07", "生日会改到周日下午三点", "周日是 12-13"), ("2026-12-02", "周一我跟他说过了，每周五开会", ""),
+    ("2026-12-08", "12-08 周二 19:20 周一到周五上班，12 月 14 日（星期一）交，周六 12 月 12 日去", ""),
+    ("2026-12-02", "booked at Rudy's, Friday 7pm", "Friday是 12-04"), ("2026-12-02", "Thursday 10 December, next Friday, last Saturday", ""),
+    ("2026-12-29", "周五见", "周五是 01-01"), ("2026-12-02", "上周五、下下周三、星期六", "上周五是 11-27、星期六是 12-05"),
+])
+def test_weekdays_said_that_day_are_dated(day, said, note):
+    assert when.said_weekdays(said, date.fromisoformat(day)) == note
+
+
+def test_calendar_for_the_model():
+    got = when.calendar(datetime(2026, 12, 9, 14, 20))
+    assert got.startswith("上周：周一 11-30、") and "这周：周一 12-07、周二 12-08、周三 12-09" in got and got.endswith("周日 12-20")
+
 
 @pytest.mark.parametrize("said, now, want", [
     ("明天上午 9 点", "2026-12-09 14:20", "2026-12-10 09:00"),

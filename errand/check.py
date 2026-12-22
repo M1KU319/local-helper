@@ -33,7 +33,7 @@ import re
 from collections.abc import Callable, Sequence
 
 from local_helper.vision import BadAnswer, ModelUnavailable, schema
-from orders import SENTENCE, quiet
+from orders import quiet
 
 DONE, UNDONE, LOOK = "办完了", "没办完", "要你看"
 SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"
@@ -53,6 +53,7 @@ PENDING = re.compile(r"处理中|正在处理|正在提交|请稍候|请稍后|�
 DRAFT = re.compile(r"草稿|暂存|draft", re.I)
 NOT_IN = re.compile(r"没有?能?(报上|交上|报名成功|提交成功|预约成功|申请成功|提交上)|未能?(成功)?(提交|报名|预约)(?!的|过)|(提交|报名|预约|申请)(没有?|未|不)成功|名额已满|报满|已经?满[了员]|"
                     r"nothing (has been|was) (sent|submitted|received)|\bnot (been )?(sent|submitted|accepted|completed)\b|\b(session|form|link) (has |is )?expired|unsuccessful", re.I)      # 说没交上的整句；FAILED 是出错的字，确认页上也常有（「信息有错误请致电」）
+SENTENCES = re.compile(r"(?<=[。！？!?；;\n])|(?<=[.])\s+")
 IF = re.compile(r"如果?|若|假如|要是|\b(if|unless|in case|when|until)\b", re.I)
 DOUBT = re.compile(rf"没|未|不|待|将|\b(?:not|once|will)\b|n['’]t\b|{IF.pattern}", re.I)      # 引的那一句里有这些：不是在说已经成了
 NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美元|欧元)|[￥¥£$€]|\b(GBP|USD|EUR|RMB|CNY)\b|\d\s*[月日号点时]|预约|面谈|面试|到场|携带|带上|下一步|请于|请在|之前|以前|须|需要|\b(fee|amount|pay|cost|price|appointment|interview|bring|next step|"
@@ -163,14 +164,19 @@ def requirements(needs: dict, form: bool, shown: bool) -> list[dict]:
 
 def not_in(p: dict) -> str | None:
     """这一页上说没交上的那一句（「如果没有提交成功……」不算）。"""
-    return next((x for x in re.split(r"(?<=[。！？!?；;\n])|(?<=[.])\s+", p["words"]) if NOT_IN.search(x) and not IF.search(x)), None)
+    return next((x.strip() for x in SENTENCES.split(p["words"] or "") if NOT_IN.search(x) and not IF.search(x)), None)
+
+
+def said_in(p: dict) -> str | None:
+    """这一页上说交上了的那一句。「has not been submitted」里也有 submitted：说没交上的那一句不算。"""
+    return next((x.strip() for x in SENTENCES.split(p["words"] or "") if CONFIRMED.search(x) and not NOT_IN.search(x)), None)
 
 
 def reported(ask: Ask, said: list[str], what: str, page: dict) -> tuple[dict, str | None]:
     """本机模型的回答，和这一页上写着他办的这件事办成了的那一句（没有是 None）。程序查：那句真在这一页上，那一句里没有 DOUBT。写给 AI 的话不给它看，引了也不算。"""
     ans = ask(REPORT.format(said="\n".join(said), what=what, page=quiet(page["shown"])), 512, REPORT_SCHEMA)
     quote = ans["quote"].strip("「」 ")
-    line = next((x for x in SENTENCE.split(quiet(page["words"])) if quote and quote in x), None)
+    line = next((x for x in SENTENCES.split(quiet(page["words"])) if quote and quote in x), None)
     return ans, quote if ans["status"] == "done" and line and not DOUBT.search(line) else None
 
 
@@ -360,11 +366,11 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     pressed = [s for s in steps if s["do"] == "click" and s["asked"] and not s["site"] and s["state"] in ("done", "unknown")]
     his = {s["value"] for s in seen.values()}                      # 确认页上照抄的他填的号码，不是申请号
     numbered = lambda p: next((m[1] for m in NUMBER.finditer(p["words"]) if re.search(r"\d", m[1]) and m[1] not in his), None)          # noqa: E731
-    claims = [p for p in order if pressed and p["words"] and p["n"] >= pressed[0]["n"] and CONFIRMED.search(p["words"])]
+    claims = [p for p in order if pressed and p["n"] >= pressed[0]["n"] and said_in(p)]
     confirmed = [p for p in claims if not not_in(p)]
     sure = next((p for p in confirmed if numbered(p)), confirmed[-1] if confirmed else None)
     report, last = None, next((p for p in reversed(order) if pressed and p["words"] and p["n"] >= pressed[-1]["n"] and numbered(p)), None)
-    if ask and last and not claims and not any(x.search(last["words"]) for x in (PENDING, FAILED, DRAFT, NOT_IN)):
+    if ask and last and not claims and not not_in(last) and not any(x.search(last["words"]) for x in (PENDING, FAILED, DRAFT)):
         report = {"prompt": REPORT_VERSION, "answer": None, "quote": None, "error": None}
         try:
             report["answer"], report["quote"] = reported(ask, said, pressed[-1]["what"], last)
@@ -413,9 +419,9 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, SAT, f"第 {press['n']} 步{press['what']}，你点了头；网页当时没回话，后来 o{sure['n']} 上有确认的字", at(sure))
                 elif press:
                     set_(r, UNKNOWN, f"第 {press['n']} 步{press['what']}，你点了头，网页没回话，不知道交上没有")
-                elif draft and not any(p["words"] and CONFIRMED.search(p["words"]) for p in pages.values()):
+                elif draft and not any(said_in(p) for p in pages.values()):
                     set_(r, UNMET, f"o{draft['n']} 上写着：{next(x for x in clean(draft['words']) if DRAFT.search(x))[:80]}（存成了草稿，没交）")
-                elif any(p["words"] and CONFIRMED.search(p["words"]) for p in pages.values()):
+                elif any(said_in(p) for p in pages.values()):
                     set_(r, UNKNOWN, "没按过要你点头的交表按钮，网页上却像是交上了")
                 elif refused := [s for s in steps if s["do"] == "click" and s["asked"] and not s["site"] and s["state"] == "refused"]:
                     set_(r, UNMET, f"第 {refused[-1]['n']} 步{refused[-1]['what']}，停下来问你，你没点头")
@@ -427,11 +433,12 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 elif sure and number:
                     set_(r, SAT, f"o{sure['n']} 上" + (f"写着「{report['quote']}」（本机模型认的）" if report else "有确认的字") + f"，申请号 {number}", at(sure))
                 elif claims and not sure:
-                    said = next(x for x in clean(claims[-1]["words"]) if CONFIRMED.search(x))[:60]
-                    set_(r, UNKNOWN, f"o{claims[-1]['n']} 上既写着「{(not_in(claims[-1]) or '').strip()[:60]}」，又写着「{said}」，对不上")
+                    set_(r, UNKNOWN, f"o{claims[-1]['n']} 上既写着「{not_in(claims[-1])[:60]}」，又写着「{said_in(claims[-1])[:60]}」，对不上")
+                elif after and not sure and (no := not_in(after[-1])):
+                    set_(r, UNMET, f"交了以后 o{after[-1]['n']} 上写着：{no[:80]}")
                 elif after and PENDING.search(after[-1]["words"]) and after[-1] is not sure:
                     set_(r, UNKNOWN, f"交了以后 o{after[-1]['n']} 上写着：" + next(x for x in clean(after[-1]["words"]) if PENDING.search(x))[:80] + "，还确认不了")
-                elif after and (bad := NOT_IN.search(not_in(after[-1]) or "") or FAILED.search(after[-1]["words"]) or DRAFT.search(after[-1]["words"])) and after[-1] is not sure:
+                elif after and (bad := FAILED.search(after[-1]["words"]) or DRAFT.search(after[-1]["words"])) and after[-1] is not sure:
                     set_(r, UNMET, f"交了以后 o{after[-1]['n']} 上写着：" + next(x for x in clean(after[-1]["words"]) if bad.re.search(x))[:80])
                 elif sure:
                     set_(r, UNMET, f"o{sure['n']} 上有确认的字，没有申请号")
