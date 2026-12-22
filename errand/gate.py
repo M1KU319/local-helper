@@ -459,11 +459,15 @@ def call(a: dict) -> tuple:
     return a["ref"], a["value"], a["basis"], a["source"]
 
 
-def done(st: dict) -> list[dict]:
-    """真填上的每一格现在是什么（同一格填过几次算最后一次），带上关卡查到的依据。"""
+def fills(st: dict) -> list[dict]:
+    """真填上的每一次，带上关卡查到的依据。"""
     passed = {call(g["input"]): g for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] != "deny"}
-    last = {f["key"]: f for f in st["filled"]}
-    return [{**f, "source": f["call"]["source"], **{k: passed[call(f["call"])][k] for k in ("basis", "cites", "exact", "how")}} for f in last.values()]
+    return [{**f, "source": f["call"]["source"], **{k: passed[call(f["call"])][k] for k in ("basis", "cites", "exact", "how")}} for f in st.get("filled", [])]
+
+
+def done(st: dict) -> list[dict]:
+    """真填上的每一格现在是什么：同一格填过几次算最后一次。"""
+    return list({f["key"]: f for f in fills(st)}.values())
 
 
 def listing(first: str, st: dict) -> str:
@@ -540,11 +544,24 @@ def model() -> tuple[check.Ask, str]:
     return lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0], v.model
 
 
+def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
+    """他改过主意的格：照他先后几次说的话填过不同的值，格子里现在是照最后那次的。（格，先后的（值，照他的哪句话））。
+    同一次说的话里改来改去不算：那是填错了又改对，先填的多半是他说的另一格。别的格还填着旧值的也不算：说它的那条可能是那一格。"""
+    out, now = [], {f["key"]: f["value"] for f in st.get("filled", [])} | {k: s["value"] for k, s in st.get("seen", {}).items()}
+    for last in done(st):
+        his = {f["cites"][0]["t_ms"]: f for f in fills(st) if f["key"] == last["key"] and f["basis"] == SAID}          # 他每次说的话，最后照它填成了什么
+        ours = [his[t] for t in sorted(his)]
+        old = {f["value"] for f in ours} - {last["value"]}
+        if old and ours[-1] == last and now[last["key"]] == last["value"] and not old & {v for k, v in now.items() if k != last["key"]}:
+            out.append((" / ".join(x for x in (last["group"], last["label"]) if x), [(f["value"], f["cites"][0]["line"].strip("「」 ")) for f in ours]))
+    return out
+
+
 def split(said: list[dict]) -> dict:
     """从他的话里拆要求，存下来，记总账。本机模型连不上、回答一直不能用：记下原因，这一轮的结论是要你看，下一轮再拆。"""
     ask, name = model()
     try:
-        got, error = check.split(ask, [r["text"] for r in said]), None
+        got, error = check.split(ask, [r["text"] for r in said], changed(load("state.json"))), None
     except (ModelUnavailable, BadAnswer) as e:
         got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{str(e)[:300]}"
     needs = {**got, "said": len(said), "model": name, "prompt": check.NEEDS_VERSION, "error": error}

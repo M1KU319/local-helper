@@ -186,7 +186,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 | `errand.said` | `<编号>/s<第几句>` | 他说了一句 | `session`、`turn`、`said`（全文，贴进来的也在内）、`typed`（他自己敲的，贴进来的一大段是一个占位） |
 | `errand.step` | `<编号>/<这次调用的编号>` | 打开、填一格、点一下，走一步写一版 | 见下 |
 | `errand.page` | `<编号>/o<第几步>` | 打开、看、填、点做完以后，存下当时的网页 | 见下 |
-| `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求）、`said`（用到他的第几句）、`model`、`prompt`、`error`（没拆成的原因） |
+| `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求；他改过主意的格，提示词里带上改前改后，从 `errand.step` 里看得到）、`said`（用到他的第几句）、`model`、`prompt`、`error`（没拆成的原因） |
 | `errand.verdict` | `<编号>/verdict` | 这一轮末尾判办完了没有，结论变了写新的一版；中途退出的，结束时不叫模型再判一版 | 见下 |
 | `errand.run` | `<编号>` | 办完 | `state`（`over`）、`reason`（怎么结束的） |
 

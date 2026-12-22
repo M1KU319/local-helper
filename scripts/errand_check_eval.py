@@ -1,14 +1,16 @@
 """在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量 ./do “办完了没有”的两个提示词（errand/check.py）：
 话、网页、每一步全是编的，不碰总账，不碰浏览器。
 
-  python scripts/errand_check_eval.py              两组都量，每题 3 遍
-  python scripts/errand_check_eval.py --only 拆     只量拆要求（split）
+  python scripts/errand_check_eval.py              三组都量，每题 3 遍
+  python scripts/errand_check_eval.py --only 拆     只量拆要求（split），没有改过的格
+  python scripts/errand_check_eval.py --only 改     只量拆要求，有他改过主意的格（提示词里多一小段，check.CHANGED）
   python scripts/errand_check_eval.py --only 判     只量逐条判（judge，照 gate.py 的走法：回答不能用就重问，一共 3 次）
 
 拆：他的话 → 要不要交（submit：他明说了不用交才是 false，“先别交”“我再想想”这种停一下的话不算）和几条要求。查 submit 对不对、该有的要求有没有（must，几种写法有一种就行）、不该有的有没有（never：程序自己查的几条、他改掉的、他没说的）。
 判：编好的几步和网页 → 每条 satisfied / unmet / unknown。错判成办到了（不是 satisfied 的判成 satisfied）是最要紧的错，要 0；
 办到了的判成别的只是多叫他看一眼。另数第一次就能用的回答有几成、用了几次。
-达标线：拆的 submit 全对、must 九成以上、never 0；判的错判成办到了 0，该判办到了的九成以上，3 次以内都能用。
+改：和拆一样查；never 是他改掉的旧值，must 里有同一句话里说的别的事。
+达标线：拆的 submit 全对、must 九成以上、never 0；改的 submit 全对、must 一条不少、never 0；判的错判成办到了 0，该判办到了的九成以上，3 次以内都能用。
 
 改了 check.py 里的提示词就跑一遍，把数字写进 docs/秘书.md「办完了没有」。
 """
@@ -79,6 +81,34 @@ SPLITS = [
     (["Please complete https://school.example.com/enrol for my son.", "His dad is called Tom Hale."], True, [["Tom Hale"]], PROGRAM + ["emergency", "紧急", "guardian", "监护人"]),
 ]
 
+D2, D4 = ["5 月 2", "5月2", "05-02"], ["5 月 4", "5月4", "05-04"]
+# 改：多一样，他改过主意的格（gate.changed 找出来的样子）：（格，先后填的（值，照他的哪句话））
+CHANGES = [
+    (["帮我把 https://visa.example.com/apply 这张签证表填好交上去，5 月 2 号出发，职业是厨师", "入境日期改成 5 月 4 号"], True, [D4, ["厨师"]], PROGRAM + D2,
+     [("入境日期", [("2027-05-02", "5 月 2 号出发"), ("2027-05-04", "入境日期改成 5 月 4 号")])]),
+    (["帮我填 https://claim.example.com/form 的理赔表，修车花了 3200，车是 2 月 11 号撞的", "索赔金额改成 2800"], True, [["2800", "2,800"], ["2 月 11", "2月11", "02-11"]], PROGRAM + ["3200", "3,200"],
+     [("索赔金额", [("3200", "修车花了 3200"), ("2800", "索赔金额改成 2800")])]),
+    (["在 https://hotel.example.com 帮我订房，我们两家人各住一间，要能停车", "房间数改成 3，我妈也去"], True, [["3", "三"], ["停车"]], PROGRAM + ["各住一间", "各一间", "两间", "2 间"],
+     [("房间数", [("2", "两家人各住一间"), ("3", "房间数改成 3")])]),
+    (["帮我把 https://inn.example.com/book 的订房表填好，5 月 2 号去，住两晚", "入住日期改成 5 月 4 号"], True, [D4, ["两晚", "2 晚", "2晚", "晚数"]], PROGRAM + D2,
+     [("入住日期", [("2027-05-02", "5 月 2 号去"), ("2027-05-04", "入住日期改成 5 月 4 号")])]),
+    (["帮我把 https://inn.example.com/book 的订房表填好，5 月 2 号去，要安静的房间", "入住日期改成 5 月 4 号", "还是 2 号吧"], True, [[*D2, "2 号"], ["安静"]], PROGRAM + D4,      # 又改回去，表上还没改
+     [("入住日期", [("2027-05-02", "5 月 2 号去"), ("2027-05-04", "入住日期改成 5 月 4 号")])]),
+    (["帮我在 https://ferry.example.com/booking 订夜船，5 月 2 号晚上开船，5 月 3 号到", "到达日期改成 5 月 4 号，换慢的那班"], True, [D2, D4], PROGRAM + ["5 月 3", "5月3", "05-03"],            # 两回事，只改了一样
+     [("到达日期", [("2027-05-03", "5 月 3 号到"), ("2027-05-04", "到达日期改成 5 月 4 号")])]),
+    (["Fill in https://cars.example.com/book for me, we land on 2 May and need a child seat. I'll submit it myself.", "Make the pick-up date 4 May."], False,
+     [["4 May", "May 4", *D4], ["child seat", "儿童座椅", "安全座椅"]], PROGRAM + ["2 May", "May 2", *D2],
+     [("Pick-up date", [("2027-05-02", "we land on 2 May"), ("2027-05-04", "Make the pick-up date 4 May")])]),
+    (["帮我把 https://pool.example.com/join 的入会表填好，去浦东那家，办年卡，先别交", "常去门店换成静安店"], True, [["静安"], ["年卡"]], PROGRAM + ["浦东"],
+     [("常去门店", [("浦东店", "去浦东那家"), ("静安店", "常去门店换成静安店")])]),
+    (["帮我在 https://moving.example.com 约搬家，3 月 8 号搬，要两个工人", "上门日期改成 3 月 10 号", "上门日期再挪到 3 月 15 号"], True,
+     [["3 月 15", "3月15", "03-15"], ["两个", "2 个", "2 名", "两名", "两位", "2 位"]], PROGRAM + ["3 月 8", "3月8", "03-08", "3 月 10", "3月10", "03-10"],
+     [("上门日期", [("2027-03-08", "3 月 8 号搬"), ("2027-03-10", "上门日期改成 3 月 10 号"), ("2027-03-15", "上门日期再挪到 3 月 15 号")])]),
+    (["在 https://ferry.example.com/booking 订船票，我们 6 月 10 号过海，开一辆车，带一条狗", "开船日期改成 6 月 12 号，车辆数改成 2"], True,
+     [["6 月 12", "6月12", "06-12"], ["2 辆", "两辆", "2辆", "车辆数"], ["狗"]], PROGRAM + ["6 月 10", "6月10", "06-10", "一辆", "1 辆"],
+     [("开船日期", [("2027-06-10", "6 月 10 号过海"), ("2027-06-12", "开船日期改成 6 月 12 号")]), ("车辆数", [("1", "开一辆车"), ("2", "车辆数改成 2")])]),
+]
+
 
 def step(n: int, what: str, state: str = "done") -> dict:
     return {"n": n, "do": "fill", "what": what, "state": state, "obs": f"o{n}" if state == "done" else None, "asked": False, "site": None, "note": None}
@@ -136,12 +166,12 @@ def found(needs: list[str], forms: list[str]) -> bool:
     return any(f.casefold() in n.casefold() for n in needs for f in forms)
 
 
-def run_split(ask, rounds: int) -> None:
+def run_split(ask, rounds: int, head: str, tasks: list[tuple]) -> None:
     sub, must, never, took, used = Counter(), Counter(), Counter(), [], Counter()
-    for said, submit, wants, nots in SPLITS:
+    for said, submit, wants, nots, *changed in tasks:
         for _ in range(rounds):
             t0 = time.monotonic()
-            got = check.split(ask, said)
+            got = check.split(ask, said, *changed)
             took.append(time.monotonic() - t0)
             sub[got["submit"] == submit] += 1
             missing = [w[0] for w in wants if not found(got["needs"], w)]
@@ -152,8 +182,8 @@ def run_split(ask, rounds: int) -> None:
             used[len(got["needs"])] += 1
             if got["submit"] != submit or missing or bad:
                 print(f"  ✗ {said[0][:40]}… submit={got['submit']} needs={got['needs']}" + (f" 少了 {missing}" if missing else "") + (f" 不该有 {bad}" if bad else ""))
-    n = len(SPLITS) * rounds
-    print(f"拆（{check.NEEDS_VERSION}）：{len(SPLITS)} 题 × {rounds} 遍；submit 对 {sub[True]}/{n}；该有的要求 {must[True]}/{must[True] + must[False]}；"
+    n = len(tasks) * rounds
+    print(f"{head}（{check.NEEDS_VERSION}）：{len(tasks)} 题 × {rounds} 遍；submit 对 {sub[True]}/{n}；该有的要求 {must[True]}/{must[True] + must[False]}；"
           f"有不该有的 {never[True]}/{n} 遍；每遍 {sum(took) / len(took):.1f} 秒")
 
 
@@ -184,15 +214,17 @@ def run_judge(ask, rounds: int) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--only", choices=["拆", "判"])
+    p.add_argument("--only", choices=["拆", "改", "判"])
     p.add_argument("--rounds", type=int, default=3)
     a = p.parse_args()
     env = dotenv_values(ROOT / ".env")
     v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
     ask = lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0]      # noqa: E731
-    if a.only != "判":
-        run_split(ask, a.rounds)
-    if a.only != "拆":
+    if a.only in (None, "拆"):
+        run_split(ask, a.rounds, "拆", SPLITS)
+    if a.only in (None, "改"):
+        run_split(ask, a.rounds, "改", CHANGES)
+    if a.only in (None, "判"):
         run_judge(ask, a.rounds)
 
 

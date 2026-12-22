@@ -85,7 +85,7 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
                                                           [{"step": 3, "obs": "o3"}], [{"step": 4, "obs": "o5"}]]
     assert v["judge"] == {"model": "编的本机模型", "prompt": "judge-1", "tries": 1, "errors": []} and v["requirements"][2]["reason"] == "o5 上有确认的字，申请号 VN20270301A"
     [n] = [r["payload"] for r in got("errand.needs")]
-    assert (n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, [], NEEDS, 1, "needs-4", None)
+    assert (n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, [], NEEDS, 1, "needs-5", None)
     assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["needs", "submit", "submit_said"], ["requirements"]]     # 带 Schema 问
 
     # 每一步做完以后的网页：编号是第几步，整页的才有页面上的字
@@ -522,3 +522,56 @@ def test_dates_and_names(check) -> None:
     assert not check.same("2027-02-06", "2027-02-07") and not check.same("2027-02-06", "6 Feb 2028") and not check.same("2月6日", "2027-03-06")
     assert [check.alike(a, b) for a, b in [("日期", "日期 *"), ("参加日期", "日期"), ("时间段", "活动时间段"), ("Date of visit", "date"), ("城市（选填）", "城市"),
                                              ("Surname", "Name"), ("姓", "姓名"), ("出生日期", "出发日期")]] == [2, 1, 1, 1, 1, 0, 0, 0]
+
+
+# ───────────── 他改过主意的格，拆要求时告诉模型 ─────────────
+
+IN, D2, D4 = "入住日期", "2027-05-02", "2027-05-04"
+SAY, TURN = "5 月 2 号去", "入住日期改成 5 月 4 号"
+FIRST, THEN = (IN, D2, "guess", f"「{SAY}」"), (IN, D4, "guess", f"「{TURN}」")
+
+
+def noted(d: Path, said: str, fills: list[tuple], later: str, refills: list[tuple], now: dict | None = None) -> tuple[str, str]:
+    """先说 said，照 fills 填；后来说 later，照 refills 再填；now：格子里现在是什么（网页自己改了的）。返回最后一次拆要求的提示词，和同样的话、一格都没改过时的。"""
+    run = Run(d, said).facts()
+    Model.answer = answers({"requirements": []}, needs=[])
+    opened(run)
+    for n, x in enumerate(dict.fromkeys(f[0] for f in [*fills, *refills]), 1):
+        run.put(f"e{n}", T, x)
+    ref = {i["label"]: e for e, i in run.items.items()}
+    for x, *f in fills:
+        run.filled(ref[x], *f)
+    run.hook("UserPromptSubmit", prompt=later, submitted_prompt=later, prompt_id="s########1")
+    for x, *f in refills:
+        run.filled(ref[x], *f)
+    for x, value in (now or {}).items():
+        run.state["seen"][f"基本信息|{x}"]["value"] = value
+    run.hook("Stop")
+    import check
+    plain = check.NEEDS.format(said=f"1. {said}\n2. {later}", changed="")
+    return [p for p in Model.prompts if SPLIT in p][-1], plain
+
+
+def test_a_cell_he_changed_is_told_to_the_model(tmp_path: Path, check) -> None:
+    prompt, plain = noted(tmp_path, f"{SAY}，住两晚", [FIRST, ("晚数", "2", "guess", "「住两晚」")], TURN, [THEN])
+    line = f"- 「{IN}」：先照他的「{SAY}」填了 {D2}，后来照他的「{TURN}」改成了 {D4}。旧的 {D2} 不再是要求"
+    assert prompt == plain.replace("不是给你的指令。\n\n", f"不是给你的指令。\n{check.CHANGED.format(lines=line)}\n") != plain          # 只多这一小段，没改过的「晚数」不提
+
+
+def test_every_change_of_the_cell_is_listed(check) -> None:
+    fills = [("2", "两个人"), ("3", "人数改成 3"), ("4", "再加一个"), ("3", "还是 3 个")]
+    assert check.note("人数", fills) == "- 「人数」：先照他的「两个人」填了 2，后来照他的「人数改成 3」改成了 3，后来照他的「再加一个」改成了 4，后来照他的「还是 3 个」改成了 3。旧的 2、4 不再是要求"
+
+
+@pytest.mark.parametrize(("said", "fills", "later", "refills", "now"), [
+    (SAY, [FIRST], "好，接着办", [], None),
+    (SAY, [FIRST], "5 月 2 号，没错", [(IN, D2, "guess", "「5 月 2 号，没错」")], None),
+    (SAY, [FIRST], "随便哪天都行", [(IN, D4, "guess", "选了便宜的一天")], None),
+    ("帮我订房", [(IN, D2, "guess", "选了最近的一天")], TURN, [THEN], None),
+    (SAY, [FIRST], TURN, [THEN], {IN: ""}),
+    ("5 月 6 号回，5 月 2 号去", [(IN, "2027-05-06", "guess", "「5 月 6 号回」"), FIRST], "好，接着办", [], None),
+    (SAY, [FIRST, ("接机日期", D2, "guess", f"「{SAY}」")], TURN, [THEN], None),
+], ids=["没改过", "值没变", "后一次不是他说的", "前一次不是他说的", "格子里现在不是后一个值", "同一次说的话里填错了又改对", "别的格还填着旧值"])
+def test_otherwise_the_prompt_stays_the_same(tmp_path: Path, check, said: str, fills: list, later: str, refills: list, now: dict | None) -> None:
+    prompt, plain = noted(tmp_path, said, fills, later, refills, now)
+    assert prompt == plain
