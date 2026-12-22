@@ -3,7 +3,7 @@
 
 网关每一轮换完代号、发云端以前，本地模型看一遍这一轮新加的那条（classify：问的话、资料、记着的事、备注；前几轮都发过云端，
 不再看），认出里面说到他本人、他家里人的哪几类私事（健康、钱、身份和居留、官司和案底、宗教政治和性取向；别人的、新闻里的不算）；
-再照他定的规矩定这一轮发不发（decide）。
+再照他定的规矩定这一轮发不发（decide）。签证、居留的编号（「我的 GWF 号是 <单号1>」）模型常当成普通单号，由程序认（cited）。
 规矩是“我的习惯”里的一行，一行管一类（secretary/rules.py 的 cloud.<类>）：
   都有“可以发”的规矩（或者什么都没认出）  发云端
   有一类定了“不发”                      这一轮只在本机答，不问
@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 
-from .pseudonym import CODE_RE
+from .pseudonym import CODE_RE, NUMBERS
 from .vision import STRING, BadAnswer, schema
 
 TOPICS = {"health": "健康", "money": "钱", "status": "身份和居留", "legal": "官司和案底", "belief": "宗教、政治、性取向"}
@@ -53,6 +53,20 @@ whose 写这件事是谁的：
 SCHEMA = schema(items={"type": "array", "items": schema(what=STRING, topic=STRING, whose=STRING)})
 
 
+# 签证、居留的编号（cited）：这些词后面不远跟着一个号码的代号，就是说他自己的那一个；光说词的（「GWF 号是什么」）不算
+_REF = r"(?:number|no|id|ref(?:erence)?)"
+_VISA_WORD = (r"(?<![A-Za-z])(?:C[oO]S|CAS|CoA|(?i:gwf|uan|brp|brc|ihs|sevis|e-?visa|vignette|share[ ]?code|a-number|alien[ ](?:registration[ ])?number|ds-?160|i-(?:94|20|797)"
+              rf"|visa[ ](?:(?:application|case|appointment|grant|document|permit|reference)[ ]){{0,3}}{_REF}"
+              rf"|(?:ukvi|uscis|vfs|home[ ]office|immigration)[ ](?:(?:application|case|customer|account|reference)[ ]){{0,3}}{_REF}"
+              r"|residence[ ](?:permit|card)|immigration[ ]health[ ]surcharge|certificate[ ]of[ ](?:sponsorship|application)|confirmation[ ]of[ ]acceptance))(?![A-Za-z])"
+              r"|(?:签证|签注|居留|永居|工签|学签|工作许可|入籍|归化|移民局|内政部|(?i:ukvi|uscis|vfs))(?:中心|申请|参考|档案|受理|案件|预约|确认|查询|许可|账户|的|卡|证|[ ]){0,4}(?:编号|号码|号|码|账号)"
+              r"|(?:居留|居住|永居)(?:许可|证|卡)|绿卡|电子签证|(?:雇主)?担保(?:证明|证书|书|函|编号|号)|录取确认(?:函|书|信|编号|号)?|医疗附加费"
+              r"|生物(?:识别|信息)[一-鿿]{0,4}(?:卡|证|许可)|分享码|共享码")
+_NUMBER_CODE = rf"[<＜][ ]?(?:{'|'.join((*NUMBERS, '编号', '账号', '电话', '尾号'))})[ ]?[0-9]{{1,4}}[ ]?[>＞]"
+_NEAR = r"[^<>＜＞。!?！？;；\n]"
+_CITED = re.compile(rf"(?P<w>{_VISA_WORD}){_NEAR}{{0,20}}\n?[ ]*(?P<c>{_NUMBER_CODE})|(?P<c2>{_NUMBER_CODE}){_NEAR}{{0,6}}?(?P<w2>{_VISA_WORD})")
+
+
 def topics_in(s: str) -> list[str]:
     """一段话说的是哪几类（按 WORDS）。"""
     return [k for k, w in WORDS.items() if w.search(s)]
@@ -71,12 +85,20 @@ def check(ans: dict) -> list[dict]:
     return out
 
 
+def cited(text: str) -> list[dict]:
+    """要发的全文里写着的签证、居留编号：每一处一条，都算他的。"""
+    return [{"what": f"{m['w'] or m['w2']} {m['c'] or m['c2']}", "topic": "status", "whose": "他本人", "his": True} for m in _CITED.finditer(text)]
+
+
 def classify(vision, messages: list[dict], abort=None) -> tuple[list[dict], dict | None]:
     """问本地模型：（认出的 [{what, topic, whose, his}]，用了多少 token）。messages 是要发的消息，只看最后一条（这一轮新加的）：
     系统提示每轮一样，前几轮都发过云端（只在本机答的不进前几轮），再看一遍不会多出去什么。"""
     ans, usage, _ = vision.ask([{"type": "text", "text": PROMPT.format(text=messages[-1]["content"])}], 512, abort,
                                schema=SCHEMA, think=THINK)
-    return check(ans), usage
+    items = check(ans)
+    if not any(x["his"] and x["topic"] == "status" for x in items):
+        items += cited(messages[-1]["content"])
+    return items, usage
 
 
 def decide(items: list[dict], rules: dict[str, dict]) -> dict:
