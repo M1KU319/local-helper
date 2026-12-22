@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 
 import pytest
 
@@ -2075,3 +2076,12 @@ def test_a_bracket_opened_inside_a_name_is_closed_with_it():
     book.code("账号", "青栎发货群(8)", 1)
     p = Pseudonymizer(book, Dictionary(), 2)
     assert p.final_check(p.apply("青栎发货群(8)\n小周:发了")) == "<账号1>\n小周:发了"
+
+
+def test_the_counting_script_keeps_up():
+    """scripts/pseudonym_stats.py 改写了 rules()：这边加了参数它没跟上，跑不起来，几天没人知道。"""
+    from scripts.pseudonym_stats import Counting
+    p = Counting(Codebook(), D, 1)
+    p.hits, p.forms = Counter(), defaultdict(set)
+    p.apply("张三和张三说，平安银行的人打 07700 900123 找他")
+    assert (p.hits["名字"], len(p.forms["名字"]), p.hits["不换"], sum(p.hits.values())) == (2, 1, 1, 4)
