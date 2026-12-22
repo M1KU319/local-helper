@@ -86,6 +86,13 @@ jade pearl olive violet lily daisy iris ivy holly heather hazel crystal angel de
 sage sterling noble christian duke earl dean cliff lance dale glen reed robin wade ward pierce penny rocky misty mason porter cooper carter baker taylor
 wanting siting dating timing naming dining lining mining mending tuning canning banning tanning pining tiling fanning gaming taxing linen linger woman women
 human panda shine mango bingo he she you me man men song sun pan pen pin""".split()
+# 和常用词同形的英文名：中文句子里大写开头、旁边是人才有的说法的，就是人（pseudonym.py 的 _word_names）
+WORD_NAMES = """will grace mark rose hope faith joy dawn summer autumn april june august may art bill frank chase grant guy hunter miles rich
+drew pat don gene norm max sandy sage sterling christian earl dean cliff lance dale glen reed robin wade ward pierce penny rocky misty mason porter cooper carter
+baker taylor honey cherry candy sunny ginger amber jade pearl olive violet lily daisy iris ivy holly heather hazel crystal angel destiny charity harmony melody mercy
+patience trinity jack nick rob sue bob carol eve jean jay ray sonny buddy chuck curt dusty ernest fern flora ford foster grey hank heath joey kit lane laurel opal
+piper poppy rusty sally scout spencer tanner terry troy victor wayne winter willow clay brook brooke bud blake josh bella jasmine sky jewel tina gale basil herb
+""".split()
 
 KIN = """妈妈 爸爸 我妈 我爸 老妈 老爸 妈 爸 父亲 母亲 老婆 老公 妻子 丈夫 太太 先生 儿子 女儿 孩子 哥哥 姐姐 弟弟 妹妹 爷爷 奶奶
 外公 外婆 姥姥 姥爷 岳父 岳母 公公 婆婆 叔叔 阿姨 舅舅 舅妈 姑姑 姑父 表妹 表弟 表哥 表姐 堂妹 堂弟 家人 家长 邻居 朋友 同事 同学

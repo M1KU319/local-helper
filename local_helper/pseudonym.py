@@ -17,6 +17,7 @@ Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类�
      词典的先，其次长的先；长的把词典的整个包在里面的，长的先（见 _hits）。
      人名也认拼音；认得的人只写名（明远、Mingyuan）也认，名本身是平常的词的不认（_parts、_ordinary）。
   8. 称呼、落款这种位置上认得的人的名和姓（_calls）：「Hi Lei」「Dear Mr Zhang」「陈阿姨」「小张」。「三年级 2 班」整个换。
+     中文句子里和常用词同形的英文名，看旁边的字认（_word_names：「接手的 Will 说」）。
   9. 兜底：7 位以上的数字串 → <号码N>；数字很多的字母数字混合编号、分段的短编号（「KJT-26-11873」，_segmented）→ <编号N>。
      漏洞、标准、补丁的编号人人都一样，不换（_PUBLIC_ID、_PUBLIC_CODE）。
   最后，紧挨着地址、地点代号的门牌零头（Flat 2、no. 212）并进地址代号；紧挨着班级代号的年级和「班」（Year 3 <Willow 班>）并进那个代号。
@@ -44,7 +45,7 @@ import opencc
 from pypinyin import Style, pinyin
 
 from . import open_names, secret_rules
-from .public_names import _WORLD, CITIES, COMMON_WORDS, KIN, NAMES, ORDINARY_NAMES, PUBLIC_DOMAINS, PUBLIC_HOSTS, TITLES
+from .public_names import _WORLD, CITIES, COMMON_WORDS, KIN, NAMES, ORDINARY_NAMES, PUBLIC_DOMAINS, PUBLIC_HOSTS, TITLES, WORD_NAMES
 
 ME = "你"
 PENDING = "待确认"
@@ -1572,6 +1573,11 @@ def _own_word(text: str, a: int, b: int, most: float = 99) -> bool:
     return left + min(own, most) + right <= run + 0.01
 
 
+def _han_near(text: str, a: int, b: int) -> bool:
+    """text[a:b] 挨着汉字（隔一个空格也算）：写在中文句子里。"""
+    return _han(text[:a].rstrip(" ")[-1:]) or _han(text[b:b + 2].lstrip(" ")[:1])
+
+
 def _surname_before(text: str, a: int) -> int:
     """名的前面单独一个字是姓：是同名的另一个人（「李明远」对张明远），连姓一起。"""
     run = re.search(r"[一-鿿]*$", text[max(0, a - 8):a]).group()
@@ -1633,6 +1639,22 @@ def _calls(given: tuple[str, ...], surnames: tuple[str, ...]) -> list[re.Pattern
         rf"(?P<v>{_any(zh_sur)}(?:{_ROLE_ZH}))",                              # 长的称呼先：「黄叔叔」不是「黄叔」
         rf"(?P<v>[小老阿]{_any(short)}|{_any(zh_sur)}[{_SUFFIX_ZH}])",
         rf"(?P<v>姓{_any(zh_sur)}的)")]                                     # 「那个姓王的」
+
+
+# ── 中文句子里和常用词同形的英文名（「接手的 Will 说」，Pseudonymizer._word_names）──
+
+_WORD_NAMES = frozenset(WORD_NAMES)
+# 前面是人的身份（「同事 Will」「接手的是 Grace」），后面是人才做的动作（「Mark 让我……」「Art 来电」）
+_WHO_BEFORE = re.compile(r"(?:同事|经理|主管|老板|领导|上司|下属|组长|店长|队长|院长|校长|负责人|联系人|经办人|接待员|前台|客服|客户|老师|医生|大夫|护士|律师|会计|中介|房东|室友|邻居"
+                         r"|朋友|同学|师傅|司机|教练|顾问|助理|秘书|销售|实习生|新人|房客|租客|(?:接手|负责|对接|管事|值班|新来|带我|面试我?|联系我?)的(?:那个|那位|人)?|那个叫|一个叫|名叫)"
+                         r"(?:是|叫)?[ ]?$|(?P<weak>[那这]边的|(?:公司|部门|组里|隔壁|团队|学校|诊所|银行|店里)的)[ ]?$")
+_DOES = re.compile(r"(?:[ ]?(?:和|跟|与|、)[ ]?[A-Z][a-z]+){0,2}[ ]?(?:也|又|还|就|都|刚刚?|刚才|已经|一直|后来|昨天|今天|早上|上午|中午|下午|晚上|昨晚|周[一二三四五六日天]|没|不|跟[我你他她]们?|和[我你他她]们?|给[我你他她]们?){0,2}[ ]?"
+                   r"(?:说(?!明(?!天|早|晚|年|日|儿)|法|辞)|问(?!题|卷|世|号)|回(?!车|收|滚|调|归|路|形|退|声|放|扣|档)|发(?=[了来过我你他她给的]|消息|信息|短信|微信|邮件|图|文件|语音|位置|链接|货了|[ ]?[:：,，])|(?:叫|让)(?=[我你他她咱大您]|[ ]?(?:[A-Z][a-z]|$))"
+                   r"|答应|觉得|来电|打电话|打来|打了电话|告诉|提醒|转告|通知[我你他她]|催[我你他她]|约[我你他她了]|请假|同意|拒绝|认为|希望|想(?!法|象)|道歉|抱怨|建议|答复)")
+_MARKED = re.compile(r"[ ]?(?:了|一下|过|为|成|上|掉|完|出|到)")             # 当动词用的（「Mark 一下」）
+_WORD_NAME = re.compile(r"(?<![A-Za-z0-9_.@/#'’-])(?<![A-Za-z][ ])(?P<v>[A-Z][a-z]+(?P<family>[ ][A-Z][a-z'’-]+)?)(?![A-Za-z0-9_@/'’-]|\.[A-Za-z0-9]|[ ][A-Za-z0-9])")
+_NOT_PEOPLE = set("agent bot server client team support manager admin system service desk helpdesk reception staff teacher doctor nurse landlord agency office bank school company user app hr it "
+                  "email mail phone message hi hello hey ok okay yes no sorry thanks please he she they we you it this that there here".split())
 
 
 @dataclass(frozen=True)
@@ -2053,6 +2075,7 @@ class Pseudonymizer:
         self.scanned: list[dict] = []
         self.guessed: list[tuple[str, str]] = []
         self._guessed_at, self._guessed_forms = 0, []
+        self._spotted: set[str] = set()                # _word_names 认出来的名字
         # 两头的符号、群名后面的人数不算名字的一部分（tidy）：「青栎发货群(6)」和「青栎发货群」是一个
         entries = [(cat, list(dict.fromkeys(tidy(cat, v) for v in values))) for cat, values in dictionary.entries]
         pending = list(dict.fromkeys(tidy(OTHER, v) for v in dictionary.pending))
@@ -2851,6 +2874,23 @@ class Pseudonymizer:
             if text[a].isupper():
                 yield a, b, self.book.code("姓名", text[a:b], self.turn)
 
+    def _word_names(self, text: str, known: _Known) -> Iterator[tuple[int, int, str]]:
+        """中文句子里大写开头的英文词当人名用的（_WORD_NAME）：和常用词同形的名字（_WORD_NAMES），前面是身份或者后面是人才做的动作；
+        别的词要前后都有。人人都知道的软件、牌子不算（「Siri 说」）。认出来以后，同一个名字在中文里别的地方也换（「Will 的电话」），
+        英文句子里的不动（「Will you come」）。和常用词同形的记成「姓名」：只在认出来的地方换。"""
+        for m in _WORD_NAME.finditer(text):
+            (a, b), v, w = m.span("v"), m["v"], m["v"].split(" ")[0].lower()
+            if public(v) or public(w) and w not in CITY_KEYS or common(w) and w not in _WORD_NAMES or w in _NOT_PEOPLE or {key(v), w} & self._kept:
+                continue
+            who, does = _WHO_BEFORE.search(text, max(0, a - 12), a), _DOES.match(text, b)
+            named = w in _WORD_NAMES
+            if not (does and (named or who and not who["weak"]) or named and not _MARKED.match(text, b) and (who or v in self._spotted and _han_near(text, a, b))):
+                continue
+            self._spotted.add(v)
+            family = (m["family"] or "").strip()
+            yield a, b, (self._whole(v, known) if family else self._part(w, v, known) if named or _en_common(w) or w in known.given
+                         else self.book.code("人物", v, self.turn))
+
     def _labelled(self, text: str) -> Iterator[tuple[int, int, str]]:
         """标签说了是人名、生日的：「姓（拼音）」填「ZHANG」，姓名：林雨辰，标签和值上下两行。拆开的姓和名、不带年的生日各记各的
         （姓名、生日），只在标签后面换；整的记成人物、日期，别处出现也换。词典、记住的事里有的整名、日期留给后面的步骤。"""
@@ -2922,7 +2962,7 @@ class Pseudonymizer:
                 ("网址", self._scheme_urls), ("git 地址", self._regex(_GIT_SSH, "网址")), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
                 ("不带协议的网址", self._bare_urls), ("不换", self._keep), ("公开的编号", self._public_ids), ("列的整段", self._listed), ("标签", self._labelled),
                 *self._shapes(), *([("单位名", self._orgs), ("单位名的简称", self._org_shorts)] if guess else []), ("名字", self._names), ("称呼", lambda t: self._called(t, self._known)),
-                ("姓", lambda t: self._last(t, self._known)), ("班级", self._regex(_CLASS, "机构")), ("中文数字", self._zh_numbers),
+                ("姓", lambda t: self._last(t, self._known)), ("和常用词同形的英文名", lambda t: self._word_names(t, self._known)), ("班级", self._regex(_CLASS, "机构")), ("中文数字", self._zh_numbers),
                 ("长数字", self._numbers)]
 
     def _shapes(self) -> list[tuple[str, Finder]]:
@@ -2979,7 +3019,7 @@ class Pseudonymizer:
                 yield a, b, new
 
         def last(piece):
-            for a, b, new in self._last(piece, known):
+            for a, b, new in sorted([*self._last(piece, known), *self._word_names(piece, known)]):
                 self.caught.append({"value": piece[a:b], "code": new, "found": piece[a:b]})
                 yield a, b, new
         return _join(self._glue(self._longer(_sub(_sub(_sub(ps, find), called), last), forms)))

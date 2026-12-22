@@ -2236,3 +2236,48 @@ def test_trade_names_shortened(name, text, want):
 ])
 def test_trade_words_left_alone(name, text):
     assert code(text, [("公司", name)]) == normalize(text)
+
+
+# ───────────── 中文句子里和常用词同形的英文名 ─────────────
+
+@pytest.mark.parametrize("text, want", [
+    ("接手的 Will 说周五来", "接手的 <姓名1> 说周五来"),
+    ("同事 Grace 问我要表格，Grace 的电话打不通", "同事 <姓名1> 问我要表格,<姓名1> 的电话打不通"),
+    ("Grace 的电话打不通，Grace 昨天给我发了消息", "<姓名1> 的电话打不通,<姓名1> 昨天给我发了消息"),                # 前面那处最后一查换
+    ("Mark 让我先交押金。Mark the date, and mark it paid", "<姓名1> 让我先交押金。Mark the date, and mark it paid"),
+    ("经理 Art 来电，那边的 Hope 也觉得贵", "经理 <姓名1> 来电,那边的 <姓名2> 也觉得贵"),
+    ("那边的 Will 回了邮件。Will you come?", "那边的 <姓名1> 回了邮件。Will you come?"),
+    ("Rose 答应周三给答复", "<姓名1> 答应周三给答复"),
+    ("接手的是 Grace", "接手的是 <姓名1>"),
+    ("经理 Will 的邮件", "经理 <姓名1> 的邮件"),
+    ("Rob 让 Mark 去拿", "<姓名1> 让 Mark 去拿"),
+    ("Mark和Grace都说没问题，Mark 说明天来", "<姓名1>和<姓名2>都说没问题,<姓名1> 说明天来"),
+    ("中介May催我签字，May 5th 之前", "中介<姓名1>催我签字,May 5th 之前"),
+    ("Will Carter 说材料齐了", "<人物1> 说材料齐了"),
+    ("同事 Priya 说她请假", "同事 <人物1> 说她请假"),                       # 不和常用词同形的：前后都有才算
+    ("老师 Austin 说作业多", "老师 <姓名1> 说作业多"),
+])
+def test_word_names(text, want):
+    assert code(text, ()) == want
+
+
+@pytest.mark.parametrize("text", [
+    # 软件、牌子、程序
+    "Siri 说听不懂", "Google 说这家店关了", "同事 Docker 说不好用", "Windows 让我重启", "Claude 说可以", "Kimi 回了", "Ruby 说这是关键字", "经理 Excel 发我了", "那边的 Nginx 回了 502",
+    "那边的 Pydantic 说类型不对", "Pydantic 说类型不对", "Agent 说已经完成", "同事 Agent 说", "客户端 Server 回 500", "README 说先装依赖", "API 让我重试", "file.Mark 说", "Mark-down 说",
+    # 不是人做的动作
+    "Rose 说明书", "Chase 发布了新卡", "Art 发票", "June 发票", "May 发布会", "Summer 发行", "Sky 发生变化", "Jack 回滚", "Rose 问题不大", "Mark 说明", "June 发薪日", "Joy 发自内心", "May 让人想起春天", "Art 让生活更好", "Will 是助动词", "Hope 是希望的意思",
+    # 当动词、当月份用的，小写、全大写的，英文句子里的
+    "请 Mark 一下这封邮件", "同事 Mark 了这封邮件", "May 5 说好了", "April 2026 说", "mark 说", "MARK 说", "The Will 说", "Grace period 说明",
+    "I will ask Grace about it. Mark the date.",
+])
+def test_not_a_word_name(text):
+    assert code(text, ()) == normalize(text)
+
+
+def test_word_name_already_known():
+    """认得的人：用他的代号；「不换」里的不动。"""
+    assert code("接手的 Will 说周五来，will 不确定", [("人物", "Will Carter")]) == "接手的 <人物1> 说周五来,will 不确定"
+    assert code("Will 让张三去", [("人物", "张三")]) == "<姓名1> 让<人物1>去"
+    assert code("Mark 说周五来", (), Dictionary(keep=("Mark",))) == "Mark 说周五来"
+    assert code("Mark 说周五来", (), Dictionary(entries=(("人物", ("Mark",)),))) == "<人物1> 说周五来"
