@@ -475,7 +475,7 @@ FORMS = [      # 名字、种类、格子、组、值、依据、出处、要
     ("单选：接受调剂", "radio", "是否服从调剂", "", "服从", "guess", "一般都服从", "停"),
     ("开关：授权", "switch", "允许共享我的资料", "", "勾上", "guess", "默认", "停"),
     ("勾：I certify", "checkbox", "I certify that the above is correct", "", "勾上", "guess", "required", "停"),
-    ("勾：记住我", "checkbox", "保存到常用联系人", "", "勾上", "guess", "方便", "放"),
+    ("勾：记住我，他没说过", "checkbox", "保存到常用联系人", "", "勾上", "guess", "方便", "停"),
     ("签名英文", "textbox", "Type your full name as signature", "", "ZHANG MINGYUAN", "about_me", "f1", "停"),
     ("下拉：国籍", "combobox", "国籍", "", "中国", "about_me", "f2", "放"),
     ("下拉：婚姻", "combobox", "婚姻状况", "", "未婚", "guess", "没说", "放"),

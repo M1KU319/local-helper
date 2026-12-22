@@ -12,6 +12,7 @@
     ]
   },
   "general": {"chatRecording": false},
+  "memory": {"enableManagedAutoMemory": false, "enableManagedAutoDream": false},
   "tools": {"toolSearch": {"enabled": false}},
   "permissions": {
     "allow": ["mcp__errand", "mcp__local-helper"],
