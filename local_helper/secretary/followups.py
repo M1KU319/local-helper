@@ -149,17 +149,14 @@ def cancelled(conn, now: datetime) -> list[str]:
         " ORDER BY r.t_event DESC LIMIT %s", (SOURCE, REMINDER, since, CANCELLED))]
 
 
-def check_found(ans: dict, keep: tuple[str, ...] = ()) -> tuple[list[dict], list[dict]]:
-    """找跟进的回答 → （要建的，when 不在那几档里的：what、when 原样）。不在档里的只丢这一条，别的照建。
-    别的格式错误整条作废（BadAnswer）。keep：每条另外原样带上的几样（habit、said）。"""
+def check_found(ans: dict, keep: tuple[str, ...] = ()) -> list[dict]:
+    """找跟进的回答 → 要建的。格式不对：BadAnswer。keep：每条另外原样带上的几样（habit、said）。"""
     items = ans.get("followups")
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip() and isinstance(x.get("when"), str)
             for x in items)):
         raise BadAnswer(f"找跟进的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    return ([{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}}
-             for x in items if x["when"] in when.BUCKETS],
-            [{"what": x["what"], "when": x["when"]} for x in items if x["when"] not in when.BUCKETS])
+    return [{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}} for x in items]
 
 
 def check_due(ans: dict) -> dict:
@@ -184,7 +181,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased。"""
     vision, t0, zone = app.ctx.vision, time.monotonic(), when.zone(tz)
     now = _local(t_ms, zone)
-    rec = {"conversation": conversation, "turn": turn, "found": None, "rejected": [], "same": None, "made": [],
+    rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [],
            "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
     recs, failed, keep = [], None, []
     with app.pool.connection() as conn:
@@ -207,7 +204,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
-        rec["found"], rec["rejected"] = check_found(ans, ("habit",) if mh else ())
+        rec["found"] = check_found(ans, ("habit",) if mh else ())
         keep, rec["same"] = drop_cancelled(vision, rec["found"], gone)
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
         rec["error"], failed, keep = error_text(e), e, []

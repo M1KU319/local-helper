@@ -378,20 +378,6 @@ def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int =
     return rid
 
 
-def test_followup_outside_the_buckets_drops_only_itself(lh, env):
-    """对话里找跟进写了档外的 when：只丢这一条（留底 rejected），别的照建。"""
-    c = lh.client()
-    lh.local.answers[INFERRED] = {"followups": [{"what": "护照续签好了没有", "when": "四周后"},
-                                                {"what": "复查去了没有", "when": "两周后"}]}
-    lh.cloud.answers.append(["好的。"])
-    follow(c.send(uid(), uid(), "护照寄去续签了，说要等四周；医生让我两周后去复查"))
-    r = lh.wait(lambda: [x for x in reminders(env) if x["origin"] == "inferred"])
-    assert [x["text"] for x in r] == ["复查去了没有"] and r[0]["when"] == "两周后"
-    rec = env.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred'")
-    assert rec["rejected"] == [{"what": "护照续签好了没有", "when": "四周后"}] and rec["error"] is None
-    assert [f["what"] for f in rec["found"]] == ["复查去了没有"]
-
-
 def test_inferred_followup_is_silent_then_checked(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)

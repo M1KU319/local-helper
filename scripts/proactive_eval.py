@@ -283,7 +283,7 @@ def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | Non
         times.append(t)
         cite(ans, "followups", "口述备忘找跟进 " + text)
         log_when("口述备忘" + ("（带习惯）" if HAB else ""), text, ans)
-        kept = drop_gone(v, memos.check_inferred(ans)[0], times)
+        kept = drop_gone(v, memos.check_inferred(ans), times)
         for f in kept:
             follow_time(f, NOW + timedelta(seconds=memos._said_at(part, {"said": f["said"], "what": f["what"]})))
         follow += [{**f, "found": memos.segment(part, f["said"]) is not None} for f in kept]
@@ -694,7 +694,7 @@ def run_inferred(v: Vision) -> None:
         times.append(t)
         cite(ans, "followups", "找跟进 " + text)
         log_when("推断的跟进" + ("（带习惯）" if HAB else ""), text, ans)
-        found = drop_gone(v, followups.check_found(ans)[0], times)
+        found = drop_gone(v, followups.check_found(ans), times)
         for f in found:
             follow_time(f, NOW)
         whats += [f["what"] for f in found]
