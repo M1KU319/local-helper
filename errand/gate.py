@@ -553,6 +553,17 @@ def fill(a: dict, st: dict) -> dict:
 
 # ───────────── 点一下 ─────────────
 
+def cells(st: dict) -> list[str]:
+    """这一页上的格子；没有格子的（核对页）是按钮。"""
+    named = lambda ok: sorted({f"{i['group']} / {i['label'] or i['text']}" for i in st["items"].values() if ok(i["role"])})      # noqa: E731
+    return named(lambda r: r not in ("button", "link", "tab", "menuitem")) or named(lambda r: r == "button")
+
+
+def same_cells(was: list[str], now: list[str]) -> bool:
+    """还是那一批：原来的一半以上还在。一步一步、网址和标题都不变的表，到了下一步格子就换了一批；没收的那一页会多出一两格。"""
+    return 2 * len(set(was) & set(now)) > len(was) or was == now
+
+
 def click(a: dict, st: dict) -> dict:
     i = st.get("items", {}).get(a["ref"])
     if not i:
@@ -570,7 +581,7 @@ def click(a: dict, st: dict) -> dict:
     fine = not acts(text, i.get("path") or "") if light else undoable(text)
     if not light and not fine and OWNER.search(text):
         raise Stop(f"「{text}」：付款、注册账号由用户自己在浏览器里点。告诉他。")
-    n = {"filled": len(st["filled"]), "name": text or i["label"], "submits": bool(form) or not light and not fine}
+    n = {"filled": len(st["filled"]), "name": text or i["label"], "submits": bool(form) or not light and not fine, "cells": cells(st)}
     if i["role"] in ("textbox", "searchbox", "combobox"):     # 点开来，还没填
         return n | {"decision": "allow"}
     said = rows("said.jsonl")
@@ -838,7 +849,7 @@ def after(d: dict) -> None:
         return
     g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"]), None)
     shown, st = "".join(p["text"] for p in d["tool_response"]["llmContent"]), load("state.json")
-    back = bool(g and g.get("submits") and not LATE.match(shown) and all(st.get(k) == g["at"].get(k) for k in ("url", "page")))      # 交了，还在这一页
+    back = bool(g and g.get("submits") and not LATE.match(shown) and all(st.get(k) == g["at"].get(k) for k in ("url", "page")) and same_cells(g["cells"], cells(st)))      # 交了，还在这一页
     gone, marks = shaken(st) if g and g["tool"] in ACTS and WHOLE.search(shown) else ("", [])
     add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"shaken": marks} if marks else {}))
     if more := "\n".join(x for x in (stuck(g) if back else "", gone) if x):

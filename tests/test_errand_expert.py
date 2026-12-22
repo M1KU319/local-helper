@@ -466,6 +466,26 @@ def test_told_to_ask_when_stuck(his) -> None:
     assert "ask_expert" not in his.pre("fill", bad)[1] and submit() == {}
 
 
+def test_a_form_in_steps_is_not_stuck(his) -> None:
+    """一步一步、网址和标题都不变的表：格子换了一批，不是「交了还在这一页」。没收、多出一格的还是。"""
+    form, shown = {"method": "post", "host": SITE}, "点了「下一步」。现在的页面：\n网址：x"
+
+    def step(before: list[str], after: list[str], button: str = "下一步") -> dict:
+        def show(labels: list[str]) -> None:
+            his.items.clear()
+            for n, x in enumerate(labels):
+                his.put(f"e{n}", T, x)
+            his.put("e8", "button", "上一步", form=form).put("e9", "button", button, form=form)
+        show(before)
+        his.pre("click", {"ref": "e9"})
+        show(after) if after else his.items.clear()
+        return his.hook("PostToolUse", tool_name="mcp__errand__click", tool_input={"ref": "e9"}, tool_use_id=f"t{his.n}", tool_response={"llmContent": [{"text": shown}]})
+    pages = [["就诊人", "手机号"], ["日期", "科室", "手机号"], ["症状"], [], []]
+    assert [step(a, b) for a, b in zip(pages, pages[1:])] == [{}] * 4                                                  # 最后两步是核对页（只有按钮）和办完了的页
+    assert step(["姓名", "电话"], ["姓名", "电话", "验证码"], "提交") == {}
+    assert "这一页交了 2 次，还在这一页" in step(["姓名", "电话", "验证码"], ["姓名", "电话", "验证码"], "提交")["hookSpecificOutput"]["additionalContext"]
+
+
 def test_do_gives_the_tool_only_when_configured(tmp_path) -> None:
     """./do：配了才有那一条提示词；没配的和以前一个字不差。"""
     prompt = (ERRAND / "prompt.md").read_text()
