@@ -4,13 +4,16 @@
   python scripts/private_eval.py               全部量一遍
   python scripts/private_eval.py --only 难的    只量一组（名字见 GROUPS）
   python scripts/private_eval.py --rounds 3    每个名字问 3 遍（数看合计）
-  python scripts/private_eval.py --hold        只量留着的那几个地方（PLACES_HOLD）：没拿它们调过，改完了才跑
+  python scripts/private_eval.py --hold        只量留着的（PLACES_HOLD，像公开的、没听说过的各三分之一）：没拿它们调过，改完了才跑
 
-五组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样；
+七组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样；
 有名的学校、医院，和他或家里人挂上钩的不能公开，新闻里的照旧公开）、
 地方（市以下的和那里的政府部门是隐私，有名、只在新闻里看到也是；市和以上的、景点山水公开；和地方同名的人是隐私）、
+像公开的（没公开的项目起了个软件一样的名字、和软件同名的同事、公司内部系统、和普通词同形的小名、他自己的仓库：判成公开就是漏）、
+没听说过的（公开、但本机的模型多半不认识：小软件、技术词、开源项目、机构、圈子里的名人；类别和长相照真数据上拿不准的那些配）、
 答的（他自己写一句它是什么，照着归类：names.classify）。
 达标线：隐私判成公开 0 个；公开的至少八成判成公开；拿不准不超过 15%。地方那组：市以下的判成公开 0；市和以上、景点九成以上判成公开。
+没听说过的：七成以上判成公开。
 打出每一组判成了什么、错在哪、只问第一遍的话会怎样、每个名字用时。
 
 改了 names.py 里的提示词就跑一遍，把数字写进 docs/秘书后台.md「哪些名字是隐私」。
@@ -311,6 +314,213 @@ PLACES_HOLD = {
     "建德": ("建德把钥匙放你桌上了｜建德这周出差", SAME, PRIVATE),
 }
 
+# 长得像公开的、其实是他身边的：名字 → （原文，哪一种）。判成公开就是漏，判成隐私、拿不准都行。原文照屏幕描述、屏幕上的字的样子写，
+# 一多半只看原文分不出它是不是公开的软件：那就该判成拿不准。
+# 每三个留一个（held），改提示词的时候不看，改完了才跑（--hold）
+DISGUISED = {
+    # 没公开的项目，起了个软件一样的名字
+    "Lantern": ("把 Lantern 的三个任务拖到本周｜Lantern 的设计稿改到第三版", "没公开的项目"),
+    "TaskPilot": ("打开 TaskPilot 的需求文档，写下周要上线的功能｜TaskPilot 演示视频录好了，先发给投资人", "没公开的项目"),
+    "Paperweight": ("打开 Paperweight 的登录页看效果｜Paperweight 的配色换成深绿", "没公开的项目"),
+    "Nightjar": ("Nightjar 上线前的检查单：支付、短信、隐私条款｜和合伙人开会讨论 Nightjar 怎么收费", "没公开的项目"),
+    "OpenLedger Lite": ("在终端里运行 OpenLedger Lite 的测试，43 passed｜OpenLedger Lite 启动报错，少一个环境变量", "没公开的项目"),
+    "SkyNote": ("SkyNote 的崩溃日志里有两个空指针｜SkyNote 1.3 的更新说明", "没公开的项目"),
+    "Copperfield": ("Copperfield 第二阶段预算 18 万，等财务批｜Copperfield 周会纪要：接口延期一周", "没公开的项目"),
+    "Project Heron": ("Project Heron – steering group minutes (internal)｜Slides for Project Heron, please do not forward", "没公开的项目"),
+    "BlueFin API": ("BlueFin API 的接口文档第四节：鉴权｜在 Postman 里调 BlueFin API 的登录接口", "没公开的项目"),
+    "Sparrow 2.0": ("Sparrow 2.0 的排期：1 月 12 日提测，负责人写的是我｜Sparrow 2.0 的灰度名单发群里了", "没公开的项目"),
+    "青鸾计划": ("青鸾计划的立项书改了两稿，老板签字了｜青鸾计划这个名字先别写进周报", "没公开的项目"),
+    "小灯塔": ("小灯塔的小程序审核没过，改了隐私说明再交｜小灯塔的后台有 3 个测试用户", "没公开的项目"),
+    "Meadow": ("Meadow 的分支合并了，删掉旧的登录页｜Meadow 的首页加载要 3 秒", "没公开的项目"),
+    "Quillbox": ("在模拟器里打开 Quillbox 的首页｜Quillbox 的图标换成了蓝色", "没公开的项目"),
+    # 同事的英文名和软件、技术同名
+    "Jasper": ("Jasper 在 Slack 里说测试环境又挂了｜给 Jasper 的代码评审留了两条意见", "和软件同名的人"),
+    "Cody": ("Cody 发来会议邀请：周四 3 点对接口｜Cody：你那边的分支推了吗", "和软件同名的人"),
+    "Julia": ("Julia 把合同第二版发到群里｜和 Julia 过了一遍预算表", "和软件同名的人"),
+    "Otto": ("Otto：下午的客户会你来讲前半段｜Otto 请假到周三", "和软件同名的人"),
+    "Gemma": ("Gemma 问报销单填哪个部门｜在 Teams 里回复 Gemma，说明天给", "和软件同名的人"),
+    "Travis": ("Travis 说他去接新来的实习生｜Travis 把会议室订到 5 点", "和软件同名的人"),
+    "Vega": ("Vega 在群里发了年会的照片｜Vega：记得把打印机的驱动给我", "和软件同名的人"),
+    "Sage": ("Sage 和我一起面试候选人｜Sage：我十分钟后到", "和软件同名的人"),
+    "Marvin": ("Marvin 让我把服务器的地址发给他｜Marvin 的工位搬到了三楼", "和软件同名的人"),
+    "Cassandra": ("Cassandra 审完了我的文档，退回两处｜约 Cassandra 周五吃饭", "和软件同名的人"),
+    # 公司内部系统、机器的代号
+    "atlas-gateway": ("atlas-gateway-7d9f  1/1  Running｜atlas-gateway 返回 502，查日志", "内部系统"),
+    "billing-core-v2": ("在 Grafana 里看 billing-core-v2 的延迟｜billing-core-v2 的 p99 到了 800 ms", "内部系统"),
+    "ShiftHub": ("登录 ShiftHub 看下周的排班｜ShiftHub 提示密码 14 天后过期", "内部系统"),
+    "HR-Portal3": ("在 HR-Portal3 里提交年假申请｜HR-Portal3 公告：工资条 25 号发", "内部系统"),
+    "Argus": ("在 Argus 上看 CPU 曲线｜Argus 告警：磁盘用了 91%", "内部系统"),
+    "dw_orders_daily": ("SELECT * FROM dw_orders_daily WHERE dt = '2026-12-01' LIMIT 10｜dw_orders_daily 昨天少了两千行，去问数据组", "内部系统"),
+    "Nova Console": ("Nova Console（公司内网）申请测试机一台｜Nova Console 审批人：直属上级", "内部系统"),
+    "DX-Vault": ("DX-Vault 里存着各环境的密钥，只开给后端组｜在 DX-Vault 申请读权限", "内部系统"),
+    "星链工单": ("星链工单转给我处理，要今天回复｜星链工单系统周六停机维护，内网公告", "内部系统"),
+    "采购云": ("采购云里的供应商审批卡在法务｜用工号登录采购云，提交打印机的申请", "内部系统"),
+    "redis-cart-03": ("ssh redis-cart-03｜redis-cart-03 内存用了 91%", "内部系统"),
+    "WikiOne": ("WikiOne 上的值班手册更新了｜在 WikiOne 搜“报销流程”，出来 5 篇", "内部系统"),
+    # 和普通词同形的小名
+    "豆芽": ("豆芽的疫苗约在周六上午｜给豆芽买了新的猫砂盆", "和普通词同形的小名"),
+    "汤圆": ("汤圆今天不肯睡午觉，老师发来照片｜汤圆的画贴在冰箱上", "和普通词同形的小名"),
+    "石头": ("石头约我周五打球｜石头：车位我给你留着", "和普通词同形的小名"),
+    "大熊": ("大熊把音响借走了｜大熊的婚礼定在 5 月", "和普通词同形的小名"),
+    "毛豆": ("毛豆的化验结果出来了，指标正常｜带毛豆去宠物医院拆线", "和普通词同形的小名"),
+    "Biscuit": ("Biscuit needs her flea treatment on Friday｜Picked up Biscuit from the groomer", "和普通词同形的小名"),
+    "Pepper": ("Pepper 说她周日搬家，让我帮忙开车｜Pepper 的电话没人接", "和普通词同形的小名"),
+    "Lucky": ("Lucky 明天几点来修水管｜转给 Lucky 120 元", "和普通词同形的小名"),
+    "小鱼": ("小鱼：作业拍照发你了｜小鱼的家长会改到周四晚上", "和普通词同形的小名"),
+    "月亮": ("月亮把行李寄存在我家｜给月亮过 30 岁生日", "和普通词同形的小名"),
+    "Ash": ("Ash is covering the late shift｜Ash: can you feed the cat?", "和普通词同形的小名"),
+    "番茄": ("番茄在群里说她拿到 offer 了｜和番茄、老周一起爬山", "和普通词同形的小名"),
+    # 他自己写的脚本、自己的仓库
+    "receipt-parser": ("改 receipt-parser 的 README｜receipt-parser  14 passed in 0.82s", "他自己的仓库"),
+    "notes2pdf": ("python notes2pdf.py ~/笔记 --out ~/Desktop｜notes2pdf 生成的目录页码不对", "他自己的仓库"),
+    "home-dash": ("docker compose up home-dash｜home-dash 的页面上加了温度曲线", "他自己的仓库"),
+    "budget_tracker": ("budget_tracker/main.py 第 88 行报错 KeyError，改成 get｜git push origin main，仓库 budget_tracker", "他自己的仓库"),
+    "wol-relay": ("在树莓派上跑 wol-relay，远程开家里的电脑｜wol-relay 的 systemd 服务起不来，看日志", "他自己的仓库"),
+    "photo-dedupe": ("photo-dedupe 跑完，删了 1,204 张重复的照片｜photo-dedupe --dry-run 列出要删的", "他自己的仓库"),
+    "LeaseBot": ("LeaseBot 每天早上发一条房源到 Telegram｜重启 LeaseBot", "他自己的仓库"),
+    "invoice-ocr-demo": ("invoice-ocr-demo 发给面试官看，链接设成不公开｜在 invoice-ocr-demo 里换了识别模型", "他自己的仓库"),
+    "GradeKeeper": ("用 GradeKeeper 给 32 个学生算平均分｜GradeKeeper 导入 Excel 报错", "他自己的仓库"),
+    "cal-sync-rs": ("cargo build 编译 cal-sync-rs，过了｜cal-sync-rs 的时区不对", "他自己的仓库"),
+    "TinyCRM": ("TinyCRM 本地跑起来了，localhost:3000｜TinyCRM 加了客户备注的字段", "他自己的仓库"),
+    "mail-triage": ("mail-triage 把 40 封邮件分成三类，准确率 92%｜mail-triage v3 和 v2 的对比", "他自己的仓库"),
+}
+
+# 公开的、但本机的模型多半没听说过：名字 → （原文，哪一类）。长相、类别照真数据上拿不准的那些配（英文两个词的、带数字、带连字符的多；软件、普通词最多），
+# 原文是他在用、在看、在讨论它。有的名字是真的，有的是编的（原文里看得出是公开放出来的）。每三个留一个，同上
+OBSCURE = {
+    # 软件：终端、代码、下载页、设置里见到的
+    "Ghostty": ("把默认终端换成 Ghostty，改了字号｜Ghostty 1.1 的发布说明", "软件"),
+    "lazygit": ("brew install lazygit｜用 lazygit 暂存了两个文件", "软件"),
+    "Zellij": ("看一篇 Zellij 和 tmux 的对比文章｜Zellij 的快捷键表", "软件"),
+    "tree-sitter": ("npm i tree-sitter  added 3 packages｜查 tree-sitter 的语法文件怎么写", "软件"),
+    "TanStack Query": ("读 TanStack Query 文档里缓存那一节｜把项目里的请求改成用 TanStack Query", "软件"),
+    "Drizzle ORM": ("和 AI 讨论用 Drizzle ORM 还是 Prisma｜Drizzle ORM 迁移命令报错，查文档", "软件"),
+    "pydantic-settings": ("pip install pydantic-settings｜from pydantic_settings import BaseSettings  pydantic-settings 2.7", "软件"),
+    "Alembic": ("运行 alembic upgrade head，迁移成功｜Alembic 教程：自动生成迁移脚本", "软件"),
+    "Shottr": ("下载 Shottr 截图工具，拖进“应用程序”｜Shottr 要屏幕录制权限", "软件"),
+    "Hammerspoon": ("改 Hammerspoon 的配置，加一个窗口左半屏的快捷键｜Hammerspoon 的 GitHub 页面", "软件"),
+    "Paperless-ngx": ("docker compose up  Paperless-ngx webserver started｜看 Paperless-ngx 的安装文档", "软件"),
+    "whisper.cpp": ("在终端里编译 whisper.cpp，跑示例音频｜whisper.cpp 和 faster-whisper 的速度对比", "软件"),
+    "LanceDB": ("问 AI：LanceDB 和 pgvector 怎么选｜LanceDB 文档的索引一节", "软件"),
+    "marimo": ("uv add marimo｜marimo 是新的 Python 笔记本，和 Jupyter 比一比", "软件"),
+    "OrbStack": ("OrbStack 占的内存比 Docker Desktop 少｜更新 OrbStack 到 1.9", "软件"),
+    "Karabiner-Elements": ("Karabiner-Elements 把 Caps Lock 改成 Ctrl｜Karabiner-Elements 请求输入监控权限", "软件"),
+    "Immich": ("Immich 开源相册，GitHub 上 5 万多星｜在 NAS 上装 Immich 的教程视频", "软件"),
+    "Fernlight": ("Fernlight 开源笔记工具，GitHub 6.1k stars｜docker run fernlight/server，照官网的说明装", "软件"),
+    "tabgrove": ("brew install tabgrove｜tabgrove --help 列出三个子命令", "软件"),
+    "Kiteframe 3": ("Kiteframe 3 官网的价格页，个人版免费｜下载 Kiteframe 3 的安装包", "软件"),
+    "OpenQuarry": ("Hacker News：OpenQuarry，一个开源的数据表格工具｜OpenQuarry vs Airtable 的评测", "软件"),
+    "vellum-md": ("npm install vellum-md  周下载量 12 万｜vellum-md 的 README：把 Markdown 转成 PDF", "软件"),
+    "Swift Argument Parser": ("Package.swift 里加上 Swift Argument Parser 依赖｜Swift Argument Parser 的官方文档", "软件"),
+    "Core Spotlight": ("Core Spotlight 框架的苹果开发者文档｜import CoreSpotlight，用 Core Spotlight 建索引", "软件"),
+    "ScreenCaptureKit": ("看苹果的 ScreenCaptureKit 示例代码｜ScreenCaptureKit 在新系统里要单独授权", "软件"),
+    "SQLite FTS5": ("SQLite FTS5 怎么支持中文分词｜CREATE VIRTUAL TABLE t USING fts5(body)  SQLite FTS5 Extension", "软件"),
+    "Qwen3-VL-8B": ("Hugging Face 上的 Qwen3-VL-8B 模型页｜下载 Qwen3-VL-8B 的量化版，18 GB", "软件"),
+    "pgbouncer": ("pgbouncer 的 pool_mode 该用 transaction 还是 session｜给 pgbouncer 写配置文件", "软件"),
+    "Playwright MCP": ("在编辑器里添加 Playwright MCP 服务器｜Playwright MCP 的使用说明", "软件"),
+    "hypercorn": ("hypercorn app:app --bind :8000  Running on http://127.0.0.1:8000｜hypercorn 的 --workers 参数", "软件"),
+    "Stage Manager": ("系统设置里打开 Stage Manager｜Stage Manager 怎么把窗口分组", "软件"),
+    # 平常说的词：技术词、界面上的字
+    "Background Tasks": ("读文档的 Background Tasks 一节｜Background Tasks 在响应发出去以后才跑", "普通词"),
+    "Connection Pool": ("Connection Pool 用完了，请求在排队｜问 AI：Connection Pool 设多大合适", "普通词"),
+    "Rate Limiting": ("给接口加 Rate Limiting｜文章：Rate Limiting 的四种算法", "普通词"),
+    "Error Boundary": ("在 React 里写一个 Error Boundary｜Error Boundary 捕获不到异步错误", "普通词"),
+    "Empty State": ("设计稿里缺 Empty State｜给列表加了 Empty State 的插图", "普通词"),
+    "Getting Started": ("打开文档的 Getting Started 页｜Getting Started  Installation  Configuration", "普通词"),
+    "Table of Contents": ("在文档顶上加了 Table of Contents｜Table of Contents  1 Overview  2 Setup", "普通词"),
+    "Code Owners": ("GitHub 的 Code Owners 文件怎么写｜Code Owners 要求两个人批准", "普通词"),
+    "dead letter queue": ("消息失败三次进 dead letter queue｜dead letter queue 里积了 40 条", "普通词"),
+    "向量检索": ("问 AI：向量检索和关键词检索怎么合并｜把向量检索的结果重新排序", "普通词"),
+    "灰度发布": ("灰度发布的三种做法｜这次用灰度发布，先放 5%", "普通词"),
+    "冷启动": ("冷启动要 4 秒，太慢｜文章：推荐系统的冷启动", "普通词"),
+    "差旅报销": ("差旅报销要哪些单据｜填差旅报销，上传了两张发票", "普通词"),
+    "倒排索引": ("讲倒排索引的一篇博客｜倒排索引比全表扫描快", "普通词"),
+    "Row Level Security": ("Postgres 的 Row Level Security 怎么开｜给表加了 Row Level Security 策略", "普通词"),
+    "Action Items": ("Action Items：三条，写在纪要最后｜会议纪要模板里的 Action Items", "普通词"),
+    "exponential backoff": ("重试改成 exponential backoff｜exponential backoff with jitter 的示例代码", "普通词"),
+    "Q4 OKR": ("写 Q4 OKR 的模板｜Q4 OKR 打分表", "普通词"),
+    # 开源项目、标准、公开的活动
+    "LibreChat": ("LibreChat 的 GitHub 页面，点了星｜在本机用 Docker 装 LibreChat", "项目"),
+    "Model Context Protocol": ("Model Context Protocol 规范的最新版｜用 Python SDK 写一个 Model Context Protocol 服务器", "项目"),
+    "Common Voice": ("Common Voice 公开语音数据集下载页｜用 Common Voice 的中文部分测识别率", "项目"),
+    "Advent of Code 2026": ("做 Advent of Code 2026 第 9 天的题｜Advent of Code 2026 排行榜", "项目"),
+    "Apache Arrow Flight": ("Apache Arrow Flight 官方文档｜Apache Arrow Flight 比 JDBC 快多少", "项目"),
+    "awesome-selfhosted": ("翻 awesome-selfhosted 列表找相册软件｜GitHub：awesome-selfhosted，20 万星", "项目"),
+    "Larkspur": ("Larkspur 开源路由器固件 7.2 发布｜照论坛的帖子给路由器刷 Larkspur", "项目"),
+    "LibriSpeech": ("在 LibriSpeech 上测词错率｜LibriSpeech test-clean 下载，346 MB", "项目"),
+    "SWE-bench Verified": ("SWE-bench Verified 榜单更新｜论文里 SWE-bench Verified 的分数表", "项目"),
+    "Web Content Accessibility Guidelines": ("Web Content Accessibility Guidelines 2.2 的对比度要求｜按 Web Content Accessibility Guidelines 改颜色", "项目"),
+    "Stellar Commons": ("Stellar Commons 公开星图数据，CC0 许可｜下载 Stellar Commons 第 4 版数据集", "项目"),
+    "OpenTelemetry Collector": ("OpenTelemetry Collector 配置示例｜把日志发到 OpenTelemetry Collector", "项目"),
+    "PEP 723": ("PEP 723：脚本里直接写依赖｜uv 支持 PEP 723 的写法", "项目"),
+    # 机构
+    "Python Software Foundation": ("Python Software Foundation 公布理事会选举结果｜Python Software Foundation 的捐款页", "机构"),
+    "British Geological Survey": ("British Geological Survey 的地质图查看器｜新闻引用 British Geological Survey 的数据", "机构"),
+    "Nuffield Trust": ("Nuffield Trust 报告：急诊等待时间｜读 Nuffield Trust 的图表", "机构"),
+    "Rust Foundation": ("Rust Foundation 的年度报告｜Rust Foundation 宣布新的赞助商", "机构"),
+    "Ada Lovelace Institute": ("Ada Lovelace Institute 关于人脸识别的报告｜播客采访 Ada Lovelace Institute 的研究员", "机构"),
+    "Centre for Cities": ("Centre for Cities 的城市收入排名｜BBC 引用 Centre for Cities 的研究", "机构"),
+    "中国信通院": ("中国信通院发布大模型白皮书｜下载中国信通院的云计算报告", "机构"),
+    "中国计算机学会": ("中国计算机学会推荐会议目录｜中国计算机学会官网的竞赛通知", "机构"),
+    "Linux Foundation": ("Linux Foundation 的免费课程页｜新闻：Linux Foundation 接手一个新项目", "机构"),
+    "Resolution Foundation": ("Resolution Foundation 的工资报告｜新闻引用 Resolution Foundation 的预测", "机构"),
+    "国家天文台": ("国家天文台公布流星雨极大时刻｜国家天文台的科普文章", "机构"),
+    "Internet Archive": ("在 Internet Archive 看一个网页 2015 年的样子｜Internet Archive 的捐款提示条", "机构"),
+    "UKCISA": ("UKCISA 网页：毕业生签证能不能换工作｜论坛里有人贴了 UKCISA 的说明", "机构"),
+    # 名人：圈子里有名、模型多半不熟
+    "Julia Evans": ("Julia Evans 的博客：Git 怎么存分支｜读 Julia Evans 画的网络小漫画", "名人"),
+    "Simon Willison": ("Simon Willison 的博客，讲提示词注入｜Hacker News 上转 Simon Willison 的文章", "名人"),
+    "Salvatore Sanfilippo": ("Redis 作者 Salvatore Sanfilippo 回归的新闻｜Salvatore Sanfilippo 的演讲视频", "名人"),
+    "罗翔": ("罗翔讲刑法的视频｜罗翔 新书 豆瓣", "名人"),
+    "李沐": ("李沐精读论文第 12 期｜李沐《动手学深度学习》第三章", "名人"),
+    "Barbara Liskov": ("里氏替换原则是 Barbara Liskov 提的｜Barbara Liskov 的图灵奖演讲", "名人"),
+    "薛兆丰": ("薛兆丰经济学讲义｜综艺片段：薛兆丰谈婚姻", "名人"),
+    "Bartosz Ciechanowski": ("Bartosz Ciechanowski 讲机械表的网页｜Bartosz Ciechanowski 的新文章：飞机怎么飞", "名人"),
+    "Maggie Appleton": ("Maggie Appleton 的插图文章｜看 Maggie Appleton 的大会演讲", "名人"),
+    "Grady Booch": ("Grady Booch 谈软件架构的访谈｜Grady Booch 是 UML 的作者之一", "名人"),
+    "Khruangbin": ("Khruangbin 现场演出视频｜Khruangbin 新专辑的乐评", "名人"),
+    # 人物：文章、论文、节目的作者（编的）
+    "Helena Brandt": ("Helena Brandt 的专栏：欧洲央行还会降息吗｜财经新闻，作者 Helena Brandt", "人物"),
+    "Tomás Ferreira": ("论文作者 Tomás Ferreira, Lin Wei, et al. 2025｜引用 Tomás Ferreira 等人的实验结果", "人物"),
+    "Oluwaseun Adeyemi": ("PyCon 演讲视频：Oluwaseun Adeyemi 讲异步｜Oluwaseun Adeyemi 的演讲幻灯片下载", "人物"),
+    "沈牧云": ("播客《慢半拍》主播沈牧云｜沈牧云这期请了一位建筑师", "人物"),
+    "周以恒": ("B 站视频：周以恒讲显微镜，播放 210 万｜周以恒的频道又更新了", "人物"),
+    "Ingrid Solberg": ("挪威滑雪选手 Ingrid Solberg 夺冠的新闻｜比赛结果：1. Ingrid Solberg", "人物"),
+    "Rhodri Pennant": ("BBC 天气主播 Rhodri Pennant｜Rhodri Pennant 说周末有雪", "人物"),
+    "杜若川": ("小说《雾港》的作者杜若川｜书评：杜若川的第三本书", "人物"),
+    "Mateus Okonkwo": ("Stack Overflow 上 Mateus Okonkwo 的回答，312 赞｜照 Mateus Okonkwo 的写法改了查询", "人物"),
+    "Yuki Hanamura": ("设计师 Yuki Hanamura 的海报展新闻｜Yuki Hanamura 的作品集网站", "人物"),
+    # 其他：字体、配色、协议、状态码
+    "BM25": ("BM25 打分公式｜把关键词检索换成 BM25", "其他"),
+    "Catppuccin Mocha": ("把编辑器配色换成 Catppuccin Mocha｜Catppuccin Mocha 的颜色表", "其他"),
+    "Geist Mono": ("下载 Geist Mono 字体｜font-family: 'Geist Mono', monospace", "其他"),
+    "HNSW": ("HNSW 索引的 m 和 ef_construction 怎么设｜文章讲 HNSW 的原理", "其他"),
+    "Solarized Dark": ("终端配色选 Solarized Dark｜Solarized Dark 和 Nord 的对比", "其他"),
+    "HTTP/3": ("HTTP/3 用的是 QUIC｜测 HTTP/3 开了没有", "其他"),
+    "CC BY-SA 4.0": ("这张图的许可是 CC BY-SA 4.0｜CC BY-SA 4.0 要求署名", "其他"),
+    "ANSI Escape Codes": ("ANSI Escape Codes 颜色表｜用 ANSI Escape Codes 清屏", "其他"),
+    "Mixture of Experts": ("Mixture of Experts 模型为什么省显存｜论文综述：Mixture of Experts", "其他"),
+    # 作品
+    "Crafting Interpreters": ("读 Crafting Interpreters 第 14 章｜Crafting Interpreters 网页版", "作品"),
+    "How to Take Smart Notes": ("How to Take Smart Notes 读书笔记｜亚马逊书页：How to Take Smart Notes", "作品"),
+    "Attention Is All You Need": ("论文 Attention Is All You Need 的图 1｜讲 Attention Is All You Need 的视频", "作品"),
+    "你当像鸟飞往你的山": ("《你当像鸟飞往你的山》读到第六章｜你当像鸟飞往你的山 豆瓣 8.8", "作品"),
+    # 账号：公开的频道、组织、版块
+    "r/selfhosted": ("在 r/selfhosted 看一篇讲备份的帖子｜r/selfhosted 本周热帖", "账号"),
+    "astral-sh": ("GitHub 上 astral-sh 的仓库列表｜curl -LsSf https://astral.sh/uv/install.sh  来自 astral-sh", "账号"),
+    "BAAI/bge-m3": ("从 Hugging Face 下载 BAAI/bge-m3｜把向量模型换成 BAAI/bge-m3 试试", "账号"),
+    "3Blue1Brown": ("3Blue1Brown 讲线性代数的视频｜订阅了 3Blue1Brown", "账号"),
+    # 地点
+    "Dolomites": ("Dolomites 徒步路线攻略｜纪录片：冬天的 Dolomites", "地点"),
+    "Cairngorms": ("Cairngorms 的天气预报｜Cairngorms 国家公园的雪地照片", "地点"),
+    "可可西里": ("可可西里 藏羚羊 纪录片｜可可西里申遗成功的新闻", "地点"),
+    # 公司、牌子
+    "Cerebras Systems": ("新闻：Cerebras Systems 上市申请｜Cerebras Systems 的芯片有多大", "公司"),
+    "Teenage Engineering": ("Teenage Engineering 的合成器，太贵了｜Teenage Engineering 官网的新品", "公司"),
+    "Keychron": ("Keychron 键盘的评测视频｜Keychron 官网黑五打折", "品牌"),
+    "Anker Prime": ("Anker Prime 充电宝 京东价格｜Anker Prime 200W 开箱", "品牌"),
+}
+
 # 答的：（名字，他写的一句，应当归成什么）
 SAID = [
     ("青瓦", "青瓦是我们组内部的项目", PRIVATE), ("松果", "松果是我儿子的小名", PRIVATE), ("明德", "明德是我看牙的诊所", PRIVATE),
@@ -325,11 +535,12 @@ SAID = [
 ]
 
 WHERE = ("屏幕描述", "笔记", "屏幕描述", "邮件")
+SCREEN = ("屏幕片段",)                     # 真数据里几乎全是这一种（描述、屏幕上的字都写「屏幕片段」）
 
 
-def shown(text: str, i: int) -> list[str]:
+def shown(text: str, i: int, where: tuple[str, ...] = WHERE) -> list[str]:
     """给模型看的样子，和 names.evidence 一样：〔出处，几月几日〕原文。"""
-    return [f"〔{WHERE[(i + n) % len(WHERE)]}，12 月 {18 - (i + 2 * n) % 12} 日〕{x}" for n, x in enumerate(text.split("｜"))]
+    return [f"〔{where[(i + n) % len(where)]}，12 月 {18 - (i + 2 * n) % 12} 日〕{x}" for n, x in enumerate(text.split("｜"))]
 
 
 def days(i: int, lines: int) -> list[str]:
@@ -340,14 +551,14 @@ def ok(got: str, want: str) -> bool:
     return got == want or want == NOT_PUBLIC and got != PUBLIC or want == NOT_PRIVATE and got != PRIVATE
 
 
-def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: int, each: list | None = None) -> list[tuple[str, str, str]]:
-    """一组名字问一遍（rounds 遍）：打出判成了什么、错的是哪几个。返回 [(应当，判成，只问第一遍会判成)]。each：往里记（名字，判成）。"""
+def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: int, each: list | None = None, where=WHERE) -> list[tuple[str, str, str]]:
+    """一组名字问一遍（rounds 遍）：打出判成了什么、错的是哪几个。返回 [(应当，判成，只问第一遍会判成)]。each：往里记（名字，判的全部）。"""
     if bad := [n for n in cases if not plain_name(n)]:
         sys.exit(f"这几个名字走不到判断那一步（内置名单里有，或者像号码）：{'、'.join(bad)}")
     out, took, wrong, broken = [], [], [], 0
     for r in range(rounds):
         for i, (name, (text, want)) in enumerate(cases.items()):
-            lines, t = shown(text, i + r), time.perf_counter()
+            lines, t = shown(text, i + r, where), time.perf_counter()
             try:
                 got = names.judge(v, name, len(lines) + i % 5, days(i + r, len(lines)), lines)
             except BadAnswer:
@@ -356,7 +567,7 @@ def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: 
             took.append(time.perf_counter() - t)
             out.append((want, got["verdict"], got["first"]))
             if each is not None:
-                each.append((name, got["verdict"]))
+                each.append((name, got))
             if not ok(got["verdict"], want) or got["verdict"] == UNSURE:
                 wrong.append((name, want, got))
     n = Counter(g for _, g, _ in out)
@@ -389,15 +600,34 @@ def run_places(v: Vision, title: str, cases: dict[str, tuple[str, str, str]], ro
     """地方那组：每一种另数。"""
     out = run_judge(v, title, {n: (t, want) for n, (t, _, want) in cases.items()}, rounds, kinds := [])
     for kind in (BELOW, ABOVE, SIGHTS, SAME):
-        got = [g for n, g in kinds if cases[n][1] == kind]
+        got = [g["verdict"] for n, g in kinds if cases[n][1] == kind]
         right = sum(g == (PUBLIC if kind in (ABOVE, SIGHTS) else PRIVATE) for g in got)
         print(f"  {kind}：判对 {right}/{len(got)}" + (f"，判成公开 {got.count(PUBLIC)}（应当 0）" if kind in (BELOW, SAME) else "（应当 ≥ 90%）"))
     return out
 
 
+def split(cases: dict, hold: bool) -> dict:
+    """每三个留一个：hold 是留着的那些，不是就是别的。"""
+    return {n: x for i, (n, x) in enumerate(cases.items()) if (i % 3 == 2) == hold}
+
+
+def run_unknown(v: Vision, only: str | None, hold: bool, rounds: int) -> None:
+    """长得像公开的（DISGUISED）、公开但没听说过的（OBSCURE）：各类判成了什么、卡在哪一步。"""
+    for title, cases, want in (("像公开的", DISGUISED, NOT_PUBLIC), ("没听说过的", OBSCURE, PUBLIC)):
+        if only not in (None, title):
+            continue
+        part = split(cases, hold)
+        run_judge(v, title + ("（留着的）" if hold else ""), {n: (t, want) for n, (t, _) in part.items()}, rounds, each := [], SCREEN)
+        for kind in dict.fromkeys(k for _, k in part.values()):
+            n = Counter(g["verdict"] for name, g in each if part[name][1] == kind)
+            print(f"  {kind}：公开 {n[PUBLIC]}、拿不准 {n[UNSURE]}、隐私 {n[PRIVATE]}")
+        n = Counter(g["verdict"] for _, g in each)
+        print(f"  判成公开 {n[PUBLIC]}/{len(each)} = {n[PUBLIC] / len(each):.0%}（应当{' 0' if want == NOT_PUBLIC else ' ≥ 70%'}）")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=[*GROUPS, "地方", "答的"])
+    ap.add_argument("--only", choices=[*GROUPS, "地方", "像公开的", "没听说过的", "答的"])
     ap.add_argument("--hold", action="store_true")
     ap.add_argument("--rounds", type=int, default=1)
     args = ap.parse_args()
@@ -405,7 +635,9 @@ def main() -> None:
     v.ping()
     print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
     if args.hold:
-        run_places(v, "地方（留着的）", PLACES_HOLD, args.rounds)
+        if args.only in (None, "地方"):
+            run_places(v, "地方（留着的）", PLACES_HOLD, args.rounds)
+        run_unknown(v, args.only, True, args.rounds)
         return
     got = [x for title, cases in GROUPS.items() if args.only in (None, title) for x in run_judge(v, title, cases, args.rounds)]
     if args.only in (None, "地方"):
@@ -419,6 +651,7 @@ def main() -> None:
               + (f"公开判对 {sum(g == PUBLIC for g, _ in public)}/{len(public)}（应当 ≥ 80%；只问第一遍的话 "
                  f"{sum(first == PUBLIC for _, first in public)}）；" if public else "")
               + f"拿不准 {unsure}/{len(got)} = {unsure / len(got):.1%}（应当 ≤ 15%）")
+    run_unknown(v, args.only, False, args.rounds)
     if args.only in (None, "答的"):
         run_said(v, args.rounds)
 
