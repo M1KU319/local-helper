@@ -71,6 +71,20 @@ def test_what_the_page_asks_for(gate, page, role, label, group, options, value, 
     assert right(want, got), got
 
 
+ASKED = {"成都市武侯区长寿路 17 号 2 栋 903": "上车地点｜接送地点｜上门地点｜服务地点｜安装位置｜取件地址｜户籍所在地｜常住地｜从哪里出发｜Pick-up point｜Residence｜Where do you live?｜Street｜Address line 1｜House number｜账单地址",
+         "苏晚晴": "邀请人｜介绍人｜推荐人｜病人姓名｜就诊人｜担保人姓名｜2号旅客｜Guest 2｜家长姓名｜投保人｜户主｜Next of kin", "1990-03-08": "出生年月｜DOB｜Birthday", "对芒果过敏": "特别要求｜症状｜主诉｜忌口｜Dietary requirements｜Any special requests"}
+
+
+@pytest.mark.parametrize("value,label", [(v, x) for v, xs in ASKED.items() for x in xs.split("｜")])
+def test_cells_that_do_ask_for_it(monkeypatch, value, label) -> None:
+    monkeypatch.syspath_prepend(str(ERRAND))
+    monkeypatch.setenv("ERRAND_RUN", "/nowhere")
+    import gate
+    import orders
+    assert orders.spill(label, "", value, list(FACTS.values()), SAID, gate.nums) is None
+    assert orders.spill("从哪里知道我们", "", value, list(FACTS.values()), SAID, gate.nums) and orders.spill("Where did you hear about us", "", value, list(FACTS.values()), SAID, gate.nums)
+
+
 def test_he_said_to_write_it(gate) -> None:  # noqa: F811
     """他自己说过要写的，不拦。"""
     for value, source in (("对芒果过敏", "说一句我对芒果过敏"), ("妈妈苏晚晴介绍的", "是我妈妈苏晚晴介绍的")):

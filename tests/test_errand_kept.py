@@ -19,13 +19,14 @@ FORM = """<!doctype html><meta charset=utf-8><title>挂号</title><h1>预约挂�
 <script>
 const box = document.getElementById('box'), list = document.getElementById('list'), dept = document.getElementById('dept'), mute = %s;
 box?.addEventListener('click', () => { list.hidden = false; });
-list?.addEventListener('click', (e) => { dept.value = e.target.textContent; if (!mute) box.textContent = dept.value; list.hidden = true; });
+list?.addEventListener('click', (e) => { dept.value = e.target.textContent; (mute ? document.getElementById('shown') : box).textContent = dept.value; list.hidden = true; });
 document.getElementById('site')?.addEventListener('change', () => { dept.value = ''; box.textContent = '请选择科室'; });
 </script>"""
 
 
 class Clinic(BaseHTTPRequestHandler):
-    """三步都在一个网址、一个标题下。forgets：退回第二步，自己画的下拉就空了，原生的格子还在；mute：下拉上从来不写选了什么。"""
+    """三步都在一个网址、一个标题下。forgets：退回第二步，自己画的下拉就空了，原生的格子还在；mute：选了什么写在下拉旁边，
+    下拉自己读出来一直是空的（react-select 那种）。"""
     got: dict = {}
     mode = "forgets"
 
@@ -34,9 +35,10 @@ class Clinic(BaseHTTPRequestHandler):
         if step == "1":
             return f'<h2>第一步</h2><label>就诊人 * <input name=who value="{g.get("who", "")}" required></label><button name=step value=2>下一步</button>'
         if step == "2":
-            keep = g.get("dept", "") if self.mode == "mute" else ""
+            keep, attrs = g.get("dept", "") if self.mode == "mute" else "", "id=box role=combobox tabindex=0 aria-labelledby=lab aria-required=true aria-expanded=false"
+            box = f"<span id=shown>{keep}</span><input {attrs} readonly>" if self.mode == "mute" else f"<div {attrs}>请选择科室</div>"
             return (f'<h2>第二步</h2><label>就诊日期 * <input type=date name=day value="{g.get("day", "")}" required></label><p><label>院区 * {pick("site", ["东院", "西院"])}</label></p><p><label>时段 * {pick("slot", ["上午", "下午"])}</label></p>'
-                    f'<p><span id=lab>就诊科室 *</span><div id=box role=combobox tabindex=0 aria-labelledby=lab aria-required=true aria-expanded=false>请选择科室</div><input type=hidden id=dept name=dept value="{keep}"></p>'
+                    f'<p><span id=lab>就诊科室 *</span>{box}<input type=hidden id=dept name=dept value="{keep}"></p>'
                     "<ul id=list role=listbox hidden><li role=option>内科</li><li role=option>骨科</li></ul>"
                     f'<label>备注 <input name=note value="{g.get("note", "")}"></label><button name=step value=1 formnovalidate>上一步</button><button name=step value=3>下一步</button>')
         if step == "3":

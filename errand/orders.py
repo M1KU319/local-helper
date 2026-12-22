@@ -34,8 +34,9 @@ LIVE = re.compile(r"住在|住址|地址|家在|\blives? (?:in|at)\b|\baddress\b
 ILL = re.compile(r"过敏|哮喘|糖尿病|血压|血糖|癌|手术|怀孕|残疾|抑郁|焦虑|allerg|asthma|diabet|pregnan|disab|depress", re.I)
 ILL_WHAT = re.compile(r"对([^，。,；;]{1,8}?)过敏|(?:平时吃|在吃|服用|长期吃)([^，。,；;]{2,10})|allergic to ([A-Za-z ]+)|(?:takes?|taking) ([A-Za-z ]+)", re.I)
 KIN_ASKED = re.compile(rf"{KIN}|家|亲属|同行|联系人|监护|受益|被保|乘客|旅客|住客|客人|成员|担保|family|relative|emergency|contact|guest|passenger|companion|depend[ae]nt", re.I)
-HOME_ASKED = re.compile(r"寄|送|收货|收件|自提|区域|城市|哪里人|deliver|shipping|post ?to|location|city", re.I)
-ILL_ASKED = re.compile(r"过敏|病|药|健康|身体|饮食|忌口|餐|医|残|特殊|照顾|不能吃|allerg|medic|health|diet|meal|food|condition|disab|access|special|need", re.I)
+HOME_ASKED = re.compile(r"寄|送|收货|收件|自提|区域|城市|哪里人|地点|位置|门牌|出发|上车|哪里?(出发|上车|走)|deliver|shipping|post ?to|location|city|street|\bline ?\d|house|residen|pick-?up|depart|where\b.*\b(live|stay)|building|apartment|\bflat\b", re.I)
+BORN_ASKED = re.compile(r"\bDOB\b|年龄|岁数|几岁|\bage\b", re.I)
+ILL_ASKED = re.compile(r"过敏|症状|主诉|菜|要求|病|药|健康|身体|饮食|忌口|餐|医|残|特殊|照顾|不能吃|allerg|medic|health|diet|meal|food|condition|disab|access|special|need", re.I)
 
 HOLD = re.compile(r"(?:不要?|别)(?:急着?|忙着?)?(?:交|提交|递交|点提交)(?!材料|费|钱|押金|不)|(?:先|暂时)(?:不要?|别)(?:急着?|忙着?)?(?:报名|发送|寄)|(?:do not|don'?t|not to) (?:submit|send)|hold off", re.I)
 GO = re.compile(r"交|报名|申请|发送|可以|好|行|没问题|对的|就这样|接着|继续|submit|send|go ahead|\bok\b|okay|yes|fine|looks good", re.I)
@@ -94,7 +95,7 @@ def carries(text: str, facts: list[str], nums: Callable[[str], list[int]]) -> se
 def spill(label: str, group: str, value: str, facts: list[str], said: str, nums: Callable[[str], list[int]]) -> str | None:
     """他的私事（住址、家里人的名字、生日、健康）写进了不问它的格：是哪一种。他在这次对话里自己说过要写的不算。"""
     where = f"{label} {group}"
-    asked = {"名字": True, "住址": LIVES.search(where) or HOME_ASKED.search(where), "健康情况": ILL_ASKED.search(where), "生日": BORN.search(where),
+    asked = {"名字": True, "住址": LIVES.search(where) or HOME_ASKED.search(where), "健康情况": ILL_ASKED.search(where), "生日": BORN.search(where) or BORN_ASKED.search(where),
              "家里人的名字": KIN_ASKED.search(where) or any(p.search(plain(x)) for p in (NAME_ZH, WHO_ZH, NAME_EN, WHO_EN) for x in (label, group))}
     return next((k for k in sorted(carries(value, facts, nums)) if not asked[k] and k not in carries(said, facts, nums)), None)
 
