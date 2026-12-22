@@ -425,7 +425,7 @@ public struct ErrandVerdict: Codable, Sendable, Hashable {
 /// 决定下面挂的一处“你改了”（接口 3.9）：`line` 是入口写好的一句（“你改了：取消了这条提醒（原因：…），在 App 里”）。
 public struct DecisionCorrection: Codable, Sendable, Hashable, Identifiable {
     public var id: String
-    /// `cancel`、`retime`、`undo`、`edit`、`remove`、`refill`（办事时填过的一格换了）。
+    /// `cancel`、`retime`、`reword`（提醒的内容换了）、`undo`、`edit`、`remove`、`refill`（办事时填过的一格换了）。
     public var action: String
     public var line: String
     public var reason: String?
@@ -831,7 +831,7 @@ public struct Erased: Codable, Sendable, Hashable {
     }
 }
 
-/// 你在对话里让秘书改了它之前定的（同步里的 `correction` 条目，接口 3.11）：取消了一条提醒、改了时间、撤销了记下的一条。
+/// 你在对话里让秘书改了它之前定的（同步里的 `correction` 条目，接口 3.11）：取消了一条提醒、改了时间、改了内容、撤销了记下的一条。
 /// App 在那一轮下面显示“改了：…”和“撤销”（改回原来的）。
 public struct Correction: Codable, Sendable, Hashable, Identifiable {
     public enum Status: String, Codable, Sendable {
@@ -841,9 +841,9 @@ public struct Correction: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var id: String
-    /// `cancel`、`retime`、`undo`。
+    /// `cancel`、`retime`、`reword`、`undo`。
     public var action: String
-    /// “取消了提醒「交房租」（明天 09:00）”“提醒「交房租」改到 12 月 21 日（星期一）10:00”“撤销了记下的「住在曼城」”。
+    /// “取消了提醒「交房租」（明天 09:00）”“提醒「交房租」改到 12 月 21 日（星期一）10:00”“提醒「买鸡蛋」改成「买牛奶」”“撤销了记下的「住在曼城」”。
     public var line: String
     public var status: Status
     public var reason: String?

@@ -4,14 +4,15 @@
   App 里对提醒：取消；到点以前改时间（到点以后的推后、标完成、跳过下一次是正常用，不算）
   App 里撤销“记下了”
   在两个文件里改、删它记下的条目（来源是你说的、学来的那些；你亲手写的、改过的是你自己的字，不算）
-  在对话里说的（correct.py）：“刚才那个提醒不用了”“这个别跟进”“改成下午三点”“不是这个意思”
+  在对话里说的（correct.py）：“刚才那个提醒不用了”“这个别跟进”“改成下午三点”“取快递那条改成寄快递”
+  “不是这个意思”。改内容（reword）的只记，不问“以后都这样吗”：一件事写什么，归纳不出以后的做法
   办事（./do）时填过的一格，后来照你的话换了一个值（errands.py）。这一种不问“以后都这样吗”
 一条更正记录里有：你做了什么（action）、原来是什么（before）、改成什么（after）、原因（reason，你说了才有）、在哪改的
 （where：app / 对话的哪一轮 / file / errand）、挂的决定（decision_id，没有决定的提醒是 null）、算不算“它错了”（counts）。
 counts：只有改的是它自己定的（决定的依据是 found、self），或者撤销、改写了它记下的条目，或者办事时它猜的、推的，才算；你取消自己明说的提醒也记，但不算。
 在对话里改的能撤销（“改了”旁边那个按钮，correct.undo）：照 restore 改回去，这条记一版 status undone，不再算数。
 跟着它挂的决定、改的那条提醒（那条记忆）删（erase.py）；在对话里说的，也跟着说它的那一轮删；办事的，也跟着照你的话重填的那一步删。
-字段名避开检索收的那些（text、summary、name……）。
+最外层的字段名避开检索收的那些（text、summary、name……，textview.text_of）；applied、restore 里面的检索不收，照提醒的字段名存。
 """
 
 from __future__ import annotations
@@ -25,10 +26,10 @@ from ..projections import errand as work
 from . import CORRECTION, DECISION, REMINDER, SERVER, SOURCE, ledger, when
 from .when import day_time
 
-CANCEL, RETIME, UNDO, EDIT, REMOVE, REFILL = "cancel", "retime", "undo", "edit", "remove", "refill"
+CANCEL, RETIME, REWORD, UNDO, EDIT, REMOVE, REFILL = "cancel", "retime", "reword", "undo", "edit", "remove", "refill"
 # 各种改法挂在哪种决定上（decisions.py 的 point）
-POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), UNDO: ("remember",), EDIT: ("remember",),
-          REMOVE: ("remember",)}
+POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), REWORD: ("remind", "heard", "followup"),
+          UNDO: ("remember",), EDIT: ("remember",), REMOVE: ("remember",)}
 MINE = ("found", "self")
 WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里", "errand": "办事的时候说的"}
 
@@ -64,28 +65,30 @@ def reminder_line(p: dict) -> str:
 
 
 def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: str | None, now: int) -> dict | None:
-    """改一条提醒（p：改以前的版本）。取消、到点以前改时间：一条更正记录；别的（推后、标完成、跳过）：None。
+    """改一条提醒（p：改以前的版本）。取消、到点以前改时间、改内容：一条更正记录；别的（推后、标完成、跳过、
+    改成和原来一样的）：None。改内容的 applied、restore 只有 text，和改时间的几项不重叠：先后改了两样，撤销一样，另一样还在。
     在对话里说的改时间到点以后也写（“改了”要能撤销），只是不算数。"""
     if p["status"] != "active":
         return None
-    keys = ("status", "due_ms", "fired_ms", "done_ms")
-    restore = {k: p.get(k) for k in keys}
+    keys = ("text",) if "text" in change else ("status", "due_ms", "fired_ms", "done_ms")
     if change.get("status") == "cancelled":
-        action, after, early = CANCEL, "取消了", True
+        action, before, after, early = CANCEL, reminder_line(p), "取消了", True
     elif "due_ms" in change and change["due_ms"] != p["due_ms"]:
         early = (p["due_ms"] > now and (p["fired_ms"] or 0) < p["due_ms"]          # 重复的提醒到点以后推后这一次：不算
                  and not (p.get("repeat") and p["fired_ms"] and change["due_ms"] < p["due_ms"]))
         if not early and where["by"] != "chat":
             return None
         z = when.zone(p["tz"])
-        action, after = RETIME, day_time(datetime.fromtimestamp(change["due_ms"] / 1000, z))
+        action = RETIME
+        before, after = (day_time(datetime.fromtimestamp(x["due_ms"] / 1000, z)) for x in (p, change))
+    elif "text" in change and change["text"] != p["text"]:
+        action, before, after, early = REWORD, p["text"], change["text"], True
     else:
         return None
     d = decision_of(conn, points=POINTS[action], reminder_id=p["reminder_id"])
-    before = reminder_line(p) if action == CANCEL else day_time(datetime.fromtimestamp(p["due_ms"] / 1000, when.zone(p["tz"])))
     counts = bool(d) and d["payload"]["basis"] in MINE and early
     return record(d, action, {"kind": REMINDER, "id": p["reminder_id"], "line": p["text"]}, before, after, where, reason,
-                  restore, {k: {**p, **change}.get(k) for k in keys}, now, counts,
+                  {k: p.get(k) for k in keys}, {k: {**p, **change}.get(k) for k in keys}, now, counts,
                   {"conversation_id": p["conversation_id"], "turn": p.get("turn"), "memo": p.get("memo")})
 
 
@@ -124,7 +127,8 @@ def head(conn: Connection, cid: str) -> dict | None:
 
 def what(p: dict) -> str:
     """改了什么，一句（不带原因、在哪改的）。"""
-    return {CANCEL: "取消了这条提醒", RETIME: f"时间从 {p['before']} 改到 {p['after']}", UNDO: "撤销了这一条",
+    return {CANCEL: "取消了这条提醒", RETIME: f"时间从 {p['before']} 改到 {p['after']}",
+            REWORD: f"内容从「{p['before']}」改成「{p['after']}」", UNDO: "撤销了这一条",
             EDIT: f"在文件里把「{p['before']}」改成「{p['after']}」", REMOVE: "在文件里删掉了这一行", REFILL: f"从「{p['before']}」改成「{p['after']}」"}[p["action"]]
 
 
@@ -141,7 +145,7 @@ def said(p: dict) -> str:
     """对话里那一轮下面“改了：……”那一句。"""
     t = p["target"]
     return {CANCEL: f"取消了{p['before']}", RETIME: f"提醒「{t['line']}」改到 {p['after']}",
-            UNDO: f"撤销了记下的「{p['before']}」"}[p["action"]]
+            REWORD: f"提醒「{p['before']}」改成「{p['after']}」", UNDO: f"撤销了记下的「{p['before']}」"}[p["action"]]
 
 
 def obj(r: dict) -> dict:

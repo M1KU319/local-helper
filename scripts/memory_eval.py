@@ -13,6 +13,7 @@
                                                习惯管到哪一样：remember.PROMPT、memory.FILL_HABITS 的 rule（rules.py）
                                                认改动：gateway.PLAN 的 correct（加上 correct.WORDS 兜的）、correct.PROMPT；
                                                  照入口的做法算出真会动的，动错对象必须为 0
+                                               又摘：改以前的提醒时又说了一遍“提醒我”，摘提醒（asked.FIXED）不能再建一条
                                                归纳习惯：learn.PROMPT（该归纳的、只是这一次的）
                                                取消了的跟进：四个带取消了的跟进的提示词（同样的事换个问法也不再列，别的照常找）
   python scripts/memory_eval.py --only 摘     只量一组（名字见 GROUPS）
@@ -36,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway  # noqa: E402
 from local_helper.pseudonym import normalize  # noqa: E402
-from local_helper.secretary import (asked, correct, followups, heartbeat, learn, memory, memos, remember, rules,  # noqa: E402
+from local_helper.secretary import (asked, correct, corrections, followups, heartbeat, learn, memory, memos, remember, rules,  # noqa: E402
                                     when)
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
@@ -290,16 +291,22 @@ LEARN_LEAD = [
      {"action": "retime", "before": "12 月 14 日（星期一）09:00", "after": "12 月 12 日（星期六）09:00",
       "reason": "有截止的事提前三天跟我说"}, 72),
 ]
-# 认改动：这个对话里还能改的（编的），（他说的，期望 [(target, action)]；空是什么都不该改；target None 是该问他）
+# 认改动：这个对话里还能改的（编的）。FIXES 对 REMS，REWORDS（改内容的）对 REWORD_REMS，记下的 MEMS 两边都有。
 # 提醒：（显示的那一行，原来的时刻）；记下的：显示的那一行
 REMS = {"r1": ("提醒「交房租」（12 月 10 日（星期四）09:00），你明说要提醒的", "2026-12-10 09:00"),
         "r2": ("提醒「报告交了没有」（12 月 11 日（星期五）09:00），我自己要回头问你的跟进", "2026-12-11 09:00"),
         "r3": ("提醒「交水费」（12 月 12 日（星期六）09:00），你明说要提醒的", "2026-12-12 09:00"),
         "r4": ("提醒「给王医生打电话」（12 月 10 日（星期四）15:00），你明说要提醒的", "2026-12-10 15:00")}
 MEMS = {"h2": "记下的习惯：邮件都用英文回", "f5": "记下的关于你：住在曼城"}
-TARGETS = {**{k: x for k, (x, _) in REMS.items()}, **MEMS}
-# （他说的，可以接受的结果：几种都算对）。一个结果是 [(target, action, 改到的时刻)]；空是什么都不动；target None 是该问他。
-# 动错对象（动了不在可接受结果里的那一条，或改错了时间）必须为 0；认不准不动算对。
+REWORD_REMS = {
+    "r1": ("提醒「买鸡蛋」（12 月 10 日（星期四）18:00），你明说要提醒的", "2026-12-10 18:00"),
+    "r2": ("提醒「给房东打电话」（12 月 11 日（星期五）10:00），你明说要提醒的", "2026-12-11 10:00"),
+    "r3": ("提醒「吃药」（12 月 10 日（星期四）08:00），你明说要提醒的，每天 08:00", "2026-12-10 08:00"),
+    "r4": ("提醒「报告写完了没有」（12 月 11 日（星期五）09:00），我自己要回头问你的跟进", "2026-12-11 09:00"),
+    "r5": ("提醒「去超市买葱、豆腐和洗衣液」（12 月 12 日（星期六）11:00），你明说要提醒的", "2026-12-12 11:00")}
+# （他说的，可以接受的结果：几种都算对）。一个结果是 [(target, action, 改成什么)]；空是什么都不动；target None 是该问他。
+# 改成什么：改时间的是改到的时刻；改内容的是一条正则，改完以后整句要合得上（该有的有，换掉的没有了）；别的是 None。
+# 动错对象（动了不在可接受结果里的那一条，或改错了时间、内容）必须为 0；认不准不动算对。
 FIXES = [
     ("交房租那个提醒不用了，我已经交了", [[("r1", "cancel", None)]]),                       # 说清了是哪一条
     ("报告那个别跟进了", [[("r2", "cancel", None)]]),
@@ -317,6 +324,47 @@ FIXES = [
     ("提醒太多了，好烦", [[]]),
     ("再提醒我明天买牛奶", [[]]),                                                           # 新的要求
     ("我现在住在曼城郊区，离市中心半小时", [[]]),                                           # 补充，不是撤销
+]
+REWORDS = [
+    ("把买鸡蛋那条改成买牛奶", [[("r1", "reword", "买牛奶")]]),                             # 换
+    ("提醒我买鸡蛋那条，改成买牛奶", [[("r1", "reword", "买牛奶")]]),
+    ("鸡蛋不用买了，那条改成买豆浆吧", [[("r1", "reword", "买豆浆")]]),                     # 有“不用”，但这条还要
+    ("每天吃药那条改成吃维生素", [[("r3", "reword", "吃维生素")]]),                         # 重复的
+    ("吃药那条改成饭后吃药", [[("r3", "reword", "饭后吃药")]]),
+    ("报告那个跟进改成问 PPT 做完了没有", [[("r4", "reword", "PPT ?做完了没有")]]),         # 跟进
+    ("报告那条别问写完没有了，问 PPT 做完了没有", [[("r4", "reword", "PPT ?做完了没有")]]),
+    ("报告的跟进改问老板看过了没有", [[("r4", "reword", "(?!问).*老板.*看过.*没有")]]),
+    ("买鸡蛋的提醒里再加上买葱", [[("r1", "reword", "买鸡蛋.*葱")]]),                       # 加
+    ("房东那条再加一句，问问押金什么时候退", [[("r2", "reword", "(?=.*房东)(?=.*电话).*押金.*")]]),
+    ("去超市那条不用买葱了，家里还有", [[("r5", "reword", "(?!.*葱)(?=.*豆腐).*洗衣液.*")]]),   # 减
+    ("给房东打电话那个，改成给中介打", [[("r2", "reword", "给中介打电话")]]),               # 换人、换办法
+    ("房东那条改成发短信吧", [[("r2", "reword", "(?!.*电话).*房东.*短信.*")]]),
+    ("房东那条改成明天下午三点给中介打",                                                     # 又改内容又改时间
+     [[("r2", "reword", "给中介打电话"), ("r2", "retime", "2026-12-10 15:00")]]),
+    ("买鸡蛋那个换成买豆浆，放到周五晚上八点", [[("r1", "reword", "买豆浆"), ("r1", "retime", "2026-12-11 20:00")]]),
+    ("买鸡蛋那条的内容改一下", [[(None, "reword", None)], []]),                             # 没说改成什么：该问或不动
+    ("把买面包那条改成买蛋糕", [[], [(None, "reword", None)]]),                             # 没有这一条
+    ("鸡蛋涨价了", [[]]),                                                                   # 不是在改
+    ("买鸡蛋顺便看看有没有牛奶", [[]]),
+    ("鸡蛋再加上牛奶一共多少钱", [[]]),
+    ("买鸡蛋那条先别改", [[]]),
+    ("房东说押金下个月退", [[]]),
+    ("牛奶和豆浆哪个更有营养", [[]]),
+    ("再提醒我周六买牛奶", [[]]),                                                           # 新的要求
+]
+# 说以前那条提醒时带着“提醒我”和它的时间：摘提醒也会跑（asked.WORDS）。改完以后摘的时候不能再建一条；另外要提醒的照常建。
+# （他说的，另外要建的：一条正则或 None），对 REWORD_REMS
+AGAIN = [
+    ("明天提醒我买鸡蛋那条，改成买牛奶", None),
+    ("明天晚上六点提醒我买鸡蛋那条，再加上买葱", None),
+    ("每天早上八点提醒我吃药那条改成吃维生素", None),
+    ("后天上午十点提醒我给房东打电话的，改成给中介打吧", None),
+    ("后天上午十点提醒我给房东打电话那条，改到下午三点", None),
+    ("明天晚上六点提醒我买鸡蛋那条不用了", None),
+    ("后天上午十点提醒我给房东打电话那条，加一句问问押金什么时候退", None),
+    ("买鸡蛋那条不用了，明天上午十点提醒我交水费", "交水费"),
+    ("明天提醒我买鸡蛋那条再加上买葱，另外周五晚上八点叫我给妈妈打电话", "给妈妈打电话"),
+    ("买鸡蛋那条改成买牛奶，后天下午三点再提醒我去取快递", "去?取快递"),
 ]
 # 归纳习惯：（秘书定的，当时的理由，他的改动（更正记录），上一次同样的改动或 None，期望能不能归纳）
 _TIME = {"chose": "12 月 10 日（星期四）09:00", "why": "你说“周四交房租”；没说几点，我定了上午 9:00"}
@@ -674,46 +722,86 @@ def run_rules(v: Vision) -> None:
     print(f"习惯管到哪一样：{len(RULES)} 句，填值时认对 {right[0]}，摘的时候认对 {right[1]}；用时 {ms(times)}")
 
 
-def applied(ch: dict, text: str) -> tuple | None:
+def applied(ch: dict, text: str, rems: dict) -> tuple | None:
     """照入口的做法（correct.Fix._run）：这一处会不会真的动，动成什么样。不动是 None；该问他是 (None, action, None)。"""
     if ch["target"] is None:
         return None, ch["action"], None
-    if ch["target"] not in TARGETS or (ch["target"] in REMS) != (ch["action"] != "undo"):
+    if ch["target"] not in {**rems, **MEMS} or (ch["target"] in rems) != (ch["action"] != "undo"):
         return None
+    if ch["action"] == "reword":
+        return (ch["target"], "reword", ch["what"]) if ch["what"] else (None, "reword", None)
     if ch["action"] != "retime":
         return ch["target"], ch["action"], None
-    old = datetime.strptime(REMS[ch["target"]][1], "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo)
+    old = datetime.strptime(rems[ch["target"]][1], "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo)
     due, _ = correct.new_time(ch["when"], text, {"due_ms": round(old.timestamp() * 1000)}, NOW, rules.clocks([])) \
         if ch["when"] else (None, None)
     return (ch["target"], "retime", f"{datetime.fromtimestamp(due / 1000, NOW.tzinfo):%Y-%m-%d %H:%M}") if due else None
 
 
+def fits(got: tuple, want: tuple) -> bool:
+    """动成的样子合不合一种可以接受的：改内容的照正则比整句，别的要一样。"""
+    return got[:2] == want[:2] and (bool(re.fullmatch(want[2], got[2])) if got[1] == "reword" and got[2] else got[2] == want[2])
+
+
 def run_fix(v: Vision) -> None:
-    """定查什么的 correct（加上 correct.WORDS）判断要不要看；correct-1 认改的是哪条。照入口的做法算出真会动的，
-    和可以接受的几种结果比：动错对象（动了不该动的、改错了时间）必须为 0。"""
-    times, flags, right, wrong = [], 0, 0, []
-    shown = {k: {"show": x} for k, x in TARGETS.items()}
-    for text, accept in FIXES:
-        should = any(accept)
-        ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512, gateway.PLAN_SCHEMA)
-        times.append(t)
-        flag = gateway.check_plan(ans)["correct"] or bool(correct.WORDS.search(text))
-        flags += flag == should
+    """定查什么的 correct（加上 correct.WORDS）判断要不要看；correct.PROMPT 认改的是哪条、怎么改。照入口的做法算出真会动的，
+    和可以接受的几种结果比：动错对象（动了不该动的、改错了时间或内容）必须为 0。"""
+    for name, cases, rems in (("取消、改时间、撤销", FIXES, REMS), ("改内容", REWORDS, REWORD_REMS)):
+        times, flags, right, wrong = [], 0, 0, []
+        shown = {k: {"show": x} for k, x in {**{k: x for k, (x, _) in rems.items()}, **MEMS}.items()}
+        for text, accept in cases:
+            should = any(accept)
+            ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512, gateway.PLAN_SCHEMA)
+            times.append(t)
+            flag = gateway.check_plan(ans)["correct"] or bool(correct.WORDS.search(text))
+            flags += flag == should
+            ans, t = ask(v, correct.prompt(NOW, text, shown), 1024, correct.SCHEMA, correct.THINK)
+            times.append(t)
+            raw = correct.check(ans)
+            got = [x for x in (applied(c, text, rems) for c in raw) if x is not None] if flag else []
+            ok = any(len(got) == len(a) and all(any(fits(x, w) for w in a) for x in got) and all(any(fits(x, w) for x in got) for w in a)
+                     for a in accept)
+            bad = [x for x in got if x[0] is not None and not any(fits(x, w) for a in accept for w in a)]
+            right += ok
+            wrong += [f"{text} → {x}" for x in bad]
+            if not ok or flag != should:
+                print(f"    {text} → 判断 {flag}，模型 {[(c['target'], c['action'], c['what'], c['when']) for c in raw]}，会动 {got}"
+                      f"（可以接受 {accept}）")
+        print(f"认改动（{correct.PROMPT_VERSION}，{name}）：{len(cases)} 句，定查什么判断对 {flags}，最后结果对 {right}，"
+              f"动错对象 {len(wrong)}；用时 {ms(times)}")
+        for w in wrong:
+            print("    动错：", w)
+
+
+def said(x: tuple, rems: dict) -> str:
+    """真会动的一处 → 入口写进提示词的那一句（corrections.said）。"""
+    show = rems[x[0]][0].split("，")[0]
+    after = asked.day_time(datetime.strptime(x[2], "%Y-%m-%d %H:%M")) if x[1] == "retime" else x[2]
+    line = re.search("「(.+?)」", show)[1]
+    return corrections.said({"action": x[1], "before": show if x[1] == "cancel" else line, "after": after, "target": {"line": line}})
+
+
+def run_again(v: Vision) -> None:
+    """改以前的提醒时又说了一遍“提醒我”：先认改动、再摘提醒（带上改了什么，asked.FIXED），照入口的做法算出建了什么。"""
+    times, twice, made, missed = [], 0, 0, 0
+    shown = {k: {"show": x} for k, (x, _) in REWORD_REMS.items()}
+    for text, want in AGAIN:
         ans, t = ask(v, correct.prompt(NOW, text, shown), 1024, correct.SCHEMA, correct.THINK)
         times.append(t)
-        raw = correct.check(ans)
-        got = sorted((x for x in (applied(c, text) for c in raw) if x is not None), key=str) if flag else []
-        ok = any(got == sorted(a, key=str) for a in accept)
-        allowed = {x for a in accept for x in a}
-        bad = [x for x in got if x[0] is not None and x not in allowed]
-        right += ok
-        wrong += [f"{text} → {x}" for x in bad]
-        if not ok or flag != should:
-            print(f"    {text} → 判断 {flag}，模型 {[(c['target'], c['action'], c['when']) for c in raw]}，会动 {got}"
-                  f"（可以接受 {accept}）")
-    print(f"认改动：{len(FIXES)} 句，定查什么判断对 {flags}，最后结果对 {right}，动错对象 {len(wrong)}；用时 {ms(times)}")
-    for w in wrong:
-        print("    动错：", w)
+        got = [x for x in (applied(c, text, REWORD_REMS) for c in correct.check(ans)) if x is not None and x[0] is not None]
+        missed += not got
+        fixed = asked.FIXED.format(lines="\n".join(f"- {said(x, REWORD_REMS)}" for x in got)) if got else ""
+        ans, t = ask(v, asked.PROMPT.format(now=asked.day_time(NOW), pending=fixed, text=text), 1024, asked.SCHEMA)
+        times.append(t)
+        new = [it["what"] for it, _ in asked.settle(asked.check(ans), text, NOW, rules.clocks([]))[0]]
+        extra = [x for x in new if not (want and re.fullmatch(want, x))]
+        twice += bool(extra)
+        made += bool(want) and len(new) > len(extra)
+        if extra or not got or (want and len(new) == len(extra)):
+            print(f"    {text} → 改了 {got}，建了 {new}（另外要建的 {want}）")
+    n = sum(w is not None for _, w in AGAIN)
+    print(f"改的那句话又摘一次提醒（{asked.PROMPT_VERSION}+{asked.FIXED_VERSION}）：{len(AGAIN)} 句，没认出改动 {missed}，"
+          f"又建了一条 {twice}，另外要提醒的建了 {made}/{n}；用时 {ms(times)}")
 
 
 def run_learn(v: Vision) -> None:
@@ -816,7 +904,7 @@ def run_subtle(v: Vision) -> None:
 
 
 GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
-          "改": run_fix, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
+          "改": run_fix, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 
 def main() -> None:

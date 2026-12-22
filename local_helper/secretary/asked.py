@@ -10,6 +10,8 @@
   · 重复的（每天早上 8 点、每周一、每个月 1 号、工作日、每隔两天，可以带截止）：建一条带规则的提醒（repeat，见 when.repeating），
     每次到点照常发，推进到下一次；备注里写规则和下一次。说不清的重复（经常、时不时）、认不出的截止：没说清，不建。
   · 每件多摘一样 deadline：他说的时间是不是截止（「最晚周五下午三点」「周五截止」）。截止怎么换算见 when.py 开头。
+  · 同一句话在改以前的提醒（「明天提醒我买鸡蛋那条，改成买牛奶」）：等认改动的（correct.Fix）改完，把改了什么写进提示词（FIXED），
+    说的是那几条的不再摘成新的。这一句什么都没改：提示词一字不差。
   · 一次性的、摘出的时间里没有日子、原话里它前面紧挨着一个日子：接回去再算（when.date_before）。
   · 一件事几个时刻（「每天早晚8点」「早上7点和晚上10点」）：每个时刻建一条（提醒列表里一眼看到几条都在）；有一个算不出
     就这件事一条都不建，让云端问清楚，不会只留下一个（settle）。
@@ -52,6 +54,14 @@ repeat 和 when 连起来要能读通，比如「每周一」+「上午9点」�
 一件事要在几个时刻提醒（「每天早晚8点」「早上7点和晚上10点」）：when 把这几个时刻照原话一起写（「早晚8点」「早上7点和晚上10点」），不要只写其中一个。
 只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"reminders": [{{"what": "吃药", "when": "早上8点", "deadline": false, "repeat": "每天", "until": null}}]}}；没有就 {{"reminders": []}}。"""
 PENDING = """上一条消息里他要你提醒「{what}」，但没说清时间。这条消息里要是补了时间，也把它列出来：what 照写「{what}」，when 摘这条消息里的时间。
+"""
+# 这条消息里改了以前的提醒（correct.Fix.changed）：不带这一段时「明天提醒我买鸡蛋那条，改成买牛奶」会再建一条明天买牛奶的
+FIXED_VERSION = "fixed1"
+FIXED = """这条消息里有些话说的是以前建过的提醒，那几条已经照他说的改好了：
+<<<
+{lines}
+>>>
+这几条不要再列，连同消息里说它们原来是什么、几点的那几个字；只列他另外要你提醒的，没有另外的就是空的。
 """
 NOT_CHECKED = "- 本机没能检查这句话里有没有要建的提醒（出错了），不要说会提醒他。"
 SCHEMA = schema(reminders={"type": "array", "items": schema(
@@ -125,11 +135,11 @@ def settle(items: list[dict], text: str, now: datetime,
 
 
 class Screen:
-    def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None):
+    def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None, fix):
         """app：入口（server.Entrance）。t_ms、tz：消息到达的时刻和时区，时间按它们算。message_id：你发的那句
-        （这个对话或这一句被彻底删了就不写，见 Entrance.write）。"""
+        （这个对话或这一句被彻底删了就不写，见 Entrance.write）。fix：同一轮认改动的（correct.Fix）。"""
         self.app, self.conv, self.turn, self.text, self.tz, self.t_ms = app, conversation, turn, text, tz, t_ms
-        self.message_id = message_id
+        self.message_id, self.fix = message_id, fix
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
@@ -175,13 +185,17 @@ class Screen:
         with app.pool.connection() as conn:
             hs = memory.habits(conn)
         mh = memory.for_model(hs)
-        given, version = memory.offered(mh), f"{PROMPT_VERSION}+{memory.HABITS_VERSION}" if mh else PROMPT_VERSION
+        fixed = self.fix.changed()
+        given, version = memory.offered(mh), "+".join(
+            [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([FIXED_VERSION] if fixed else [])])
         rec = {"conversation": self.conv, "turn": self.turn, "pending_in": self.pending, "found": None, "made": [],
                "unclear": [], "pending_out": [], "local_note": None, "model": vision.model, "prompt": version,
                "usage": None, "took_ms": None, "error": None}
         recs, failed = [], None
         try:
             pending = "".join(PENDING.format(what=p["what"]) for p in self.pending)
+            if fixed:
+                pending += FIXED.format(lines="\n".join(f"- {x}" for x in fixed))
             ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (PROMPT_H if mh else PROMPT).format(
                 now=day_time(now), pending=pending, text=self.text, habits=memory.block(mh))}], 1024,
                 schema=SCHEMA_H if mh else SCHEMA)

@@ -29,6 +29,23 @@ struct LearnTests {
             """#.utf8))
         #expect(e.rule == "以后没说几点的提醒定在 8:00" && e.origin == "learned")
 
+        // 一句话又改内容又改时间：同一轮下面两条，撤销一条，另一条照旧
+        let w = try JSONDecoder().decode(SyncItem.self, from: Data(#"""
+            {"seq":48,"type":"correction","correction":{"id":"k0","action":"reword","line":"提醒「给房东打电话」改成「给中介打电话」",
+             "status":"done","reason":null,"conversation_id":"c1","turn":5,"created_ms":6,"changed_ms":6}}
+            """#.utf8))
+        guard case .correction(48, let reworded) = w else { Issue.record("\(w)"); return }
+        var both = Cache()
+        both.apply(w)
+        both.apply(.correction(seq: 48, Correction(id: "k9", action: "retime", line: "提醒「给中介打电话」改到 12 月 23 日（星期三）15:00",
+                                                   conversationID: "c1", turn: 5, createdMs: 7)))
+        let fifth = TurnKey(conversationID: "c1", turn: 5)
+        #expect(both.corrections(of: fifth).map(\.action) == ["reword", "retime"])
+        var back = reworded
+        back.status = .undone
+        both.apply(.correction(seq: 49, back))
+        #expect(both.corrections(of: fifth).map(\.status) == [.undone, .done])
+
         var c = Cache()
         c.apply(k)
         c.apply(l)

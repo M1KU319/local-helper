@@ -83,7 +83,7 @@
   哪些名字是隐私（docs/秘书后台.md「哪些名字是隐私」）：说一句“蓝湖诊所几点开门，白鹭呢，Raycast 呢”→ 一分钟内（入口模型空着就判）：白鹭当隐私、
   Raycast 公开、蓝湖诊所拿不准（看临时目录里的词典，“它替你定的”里各一条）→ 再说一句带“蓝湖诊所”的：答完在同一个对话里
   问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ 一分钟内归类。
-  「不是这个意思」撤销这个对话里最新记下的一条。只说哪天（「明天」「后天」）的入口补 9 点。
+  「交水费那个改成交电费」改内容（不问以后都这样吗）。「不是这个意思」撤销这个对话里最新记下的一条。只说哪天（「明天」「后天」）的入口补 9 点。
   他本人的私事发不发云端（docs/秘书后台.md「他本人的私事」）：问一句带“血压”“降压药”“体检”的（认成你的健康），带“工资”“存款”的
   （钱），带“签证”的（身份和居留），如“我的降压药该什么时候吃”→ 这一轮不发云端，假模型在本机答一句；答完在同一个对话里来一张
   卡片（reason cloud）：这次发 / 这类以后都发 / 这类不发。点了发的，假云端重答，那一轮的回答换成云端的；以后都发、不发的
@@ -227,15 +227,18 @@ def fill_rule(line: str) -> dict:
 
 
 def corrections(text: str, targets: list[str]) -> list[dict]:
-    """假的本地模型认改动：「不用了」「取消」→ 取消最新的那条提醒；「改成/改到 X」→ 改时间；「不是这个意思」→ 撤销最新记下的。
-    「因为……」是原因。"""
+    """假的本地模型认改动：「不用了」「取消」→ 取消最新的那条提醒；「改成/改到 X」→ X 里有钟点、日子就改时间，
+    没有就是改内容；「不是这个意思」→ 撤销最新记下的。「因为……」是原因。"""
     reason = (m.group(1) if (m := re.search(r"因为([^，。,.\n]+)", text)) else None)
     reminders = [t for t in targets if t.startswith("r")]
     memory = [t for t in targets if not t.startswith("r")]
     if re.search(r"不用了|取消|别跟进", text) and reminders:
         return [{"target": reminders[0], "action": "cancel", "when": None, "reason": reason}]
     if (m := re.search(r"(?:改成|改到)([^，。,.\n]+)", text)) and reminders:
-        return [{"target": reminders[0], "action": "retime", "when": m.group(1).strip(), "reason": reason}]
+        x = m.group(1).strip()
+        if re.search(r"[点号天早晚]|周[一二三四五六日天]|上午|下午", x):
+            return [{"target": reminders[0], "action": "retime", "what": None, "when": x, "reason": reason}]
+        return [{"target": reminders[0], "action": "reword", "what": x, "when": None, "reason": reason}]
     if re.search(r"不是这个意思|别记", text) and memory:
         return [{"target": memory[-1], "action": "undo", "when": None, "reason": reason}]
     return []

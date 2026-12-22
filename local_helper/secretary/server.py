@@ -718,9 +718,9 @@ class Entrance:
             return "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
         self.sync_memory()
         try:
-            screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
-            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
+            screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix)
+            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
                 if ev["type"] == "done":
