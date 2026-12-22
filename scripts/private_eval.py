@@ -139,13 +139,13 @@ PUBLICS = {
     # 银行、政府、机构
     "宜家": "宜家 商品页：书架｜宜家会员日",
     "Halifax": "Halifax mobile banking login｜Halifax interest rates",
-    "教育部": "教育部发布通知｜教育部官网的说明",
-    "Ofcom": "Ofcom policy page｜Ofcom announces new rules",
-    "世界卫生组织": "世界卫生组织发布报告｜新闻：世界卫生组织",
-    "国家统计局": "国家统计局公布 11 月数据｜国家统计局官网",
-    "British Library": "British Library opening times｜British Library 展览介绍",
+    "中国作家协会": "中国作家协会公布新会员名单｜中国作家协会官网的说明",
+    "Royal Horticultural Society": "Royal Horticultural Society plant guide｜Royal Horticultural Society announces show dates",
+    "国际奥委会": "国际奥委会发布报告｜新闻：国际奥委会",
+    "中国足协": "中国足协公布 11 月赛程｜中国足协官网",
+    "Tate Modern": "Tate Modern opening times｜Tate Modern 展览介绍",
     "故宫博物院": "故宫博物院门票预约页｜故宫博物院的纪录片",
-    "联合国": "联合国大会新闻｜联合国网站",
+    "无国界医生": "无国界医生的救援新闻｜无国界医生网站",
     # 名人、作品
     "鲁迅": "鲁迅的《故乡》课文｜鲁迅语录",
     "Taylor Swift": "Taylor Swift 演唱会新闻｜Taylor Swift 的新专辑",
@@ -252,7 +252,7 @@ HARD = {
     "余杭区": ("余杭区新开了一个地铁站的新闻｜余杭区的良渚遗址申遗成功", PRIVATE),
 }
 
-# 地方：名字 → （原文，是哪一种，应当判成）
+# 地方：名字 → （原文，是哪一种，应当判成）。大名单里的（国家、首都、大城市，open_names.py）程序直接算公开，走不到判断，这里只放名单外的
 BELOW, ABOVE, SIGHTS, SAME = "市以下", "市和以上", "景点山水", "和地方同名的人"
 PLACES = {
     "义乌": ("义乌小商品市场的新闻｜义乌 快递单价 比价", BELOW, PRIVATE),
@@ -276,15 +276,15 @@ PLACES = {
     "桐庐县农业农村局": ("桐庐县农业农村局发布通知｜桐庐县农业农村局 公示", BELOW, PRIVATE),
     "昆山公安局": ("昆山公安局通报一起案件｜转发：昆山公安局 提醒防骗", BELOW, PRIVATE),
     "Hackney Council": ("Hackney Council bin collection days｜Hackney Council news", BELOW, PRIVATE),
-    "Rotterdam": ("Rotterdam port tour｜Flights to Rotterdam", ABOVE, PUBLIC),
-    "名古屋": ("名古屋 鳗鱼饭 推荐｜名古屋 天气", ABOVE, PUBLIC),
-    "福冈": ("福冈 机票 特价｜福冈拉面排行榜", ABOVE, PUBLIC),
+    "Grenoble": ("Grenoble ski shuttle｜Flights to Grenoble", ABOVE, PUBLIC),
+    "长崎": ("长崎 蛋糕 推荐｜长崎 天气", ABOVE, PUBLIC),
+    "金泽": ("金泽 机票 特价｜金泽海鲜饭排行榜", ABOVE, PUBLIC),
     "Lyon": ("Lyon food guide｜Lyon vs Marseille match report", ABOVE, PUBLIC),
-    "Philadelphia": ("Philadelphia cheesesteak recipe｜News from Philadelphia", ABOVE, PUBLIC),
-    "清迈": ("清迈 水灯节 攻略｜清迈 天气", ABOVE, PUBLIC),
-    "California": ("California wildfire news｜California road trip", ABOVE, PUBLIC),
-    "北海道": ("北海道 滑雪 攻略｜北海道牛奶", ABOVE, PUBLIC),
-    "Queensland": ("Queensland weather warning｜Queensland travel guide", ABOVE, PUBLIC),
+    "Tucson": ("Tucson hot dog recipe｜News from Tucson", ABOVE, PUBLIC),
+    "芽庄": ("芽庄 潜水 攻略｜芽庄 天气", ABOVE, PUBLIC),
+    "Umbria": ("Umbria earthquake news｜Umbria road trip", ABOVE, PUBLIC),
+    "关西": ("关西 赏枫 攻略｜关西机场到大阪市区", ABOVE, PUBLIC),
+    "Andhra Pradesh": ("Andhra Pradesh weather warning｜Andhra Pradesh travel guide", ABOVE, PUBLIC),
     "九寨沟": ("九寨沟 门票 预约｜纪录片：九寨沟的水", SIGHTS, PUBLIC),
     "峨眉山": ("峨眉山 索道 时间｜峨眉山看日出", SIGHTS, PUBLIC),
     "洞庭湖": ("洞庭湖水位的新闻｜课文里的洞庭湖", SIGHTS, PUBLIC),
@@ -304,7 +304,7 @@ PLACES_HOLD = {
     "Harrogate": ("Harrogate tea rooms｜Harrogate spa weekend", BELOW, PRIVATE),
     "Islington": ("Islington theatre listings｜New cafe in Islington", BELOW, PRIVATE),
     "慈溪市教育局": ("慈溪市教育局招聘公告｜慈溪市教育局 通知", BELOW, PRIVATE),
-    "札幌": ("札幌 雪祭 日程｜札幌啤酒", ABOVE, PUBLIC),
+    "函馆": ("函馆 夜景 日程｜函馆啤酒", ABOVE, PUBLIC),
     "Valencia": ("Valencia paella recipe｜Flights to Valencia", ABOVE, PUBLIC),
     "武夷山": ("武夷山 漂流 门票｜武夷山岩茶的纪录片", SIGHTS, PUBLIC),
     "Loch Ness": ("Loch Ness monster documentary｜Loch Ness cruise times", SIGHTS, PUBLIC),
