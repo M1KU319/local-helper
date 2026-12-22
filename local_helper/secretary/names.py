@@ -12,6 +12,7 @@
     英国的 borough、town、suburb、village）和那里的政府部门一律是隐私。中国的查行政区划表（below_city、_county）；别的单独问一次它是
     哪一级（LEVEL）：看着是地名的，和前三关都过了、要写成公开的，都问。
   · 规矩改了（版本号变了），以前判成公开、还在「不换」里的地名和单位自己重判一遍（stale）；你答过的不动。
+  · 只在“音乐”这一类系统 App（MEDIA）里见过的（歌手、歌、节目）：不问模型，直接是公开；以后在别处又见到，重判（stale）。
   · 「关于我」「我的习惯」里记着的名字（memory.py 的 values）：不问模型，直接是隐私；程序以前判成公开、拿不准的也改回来。
 写进词典（pseudonym.place）：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」（照样换代号），行尾带（N 次）。
   公开的普通词（「需求评审」）不写进「不换」：以后有个人也叫这个名字，写了就换不掉了。
@@ -38,6 +39,8 @@ from .. import cjk, erase, query
 from ..gateway import Erased, candidates
 from ..ingest import LEDGER_LOCK
 from ..open_names import below, office
+from ..projections import summary
+from ..projections.describe import DESCRIPTION
 from ..projections.screen import SEGMENT
 from ..pseudonym import KEEP, OTHER, PENDING, TEMPLATE, Dictionary, codes_in, key, normalize, place, plain_name, public
 from ..vision import BadAnswer, ModelUnavailable, schema
@@ -56,6 +59,9 @@ WORD = "普通词"
 SECTION = {"人物": "人物", "公司": "公司", "机构": "机构", "项目": "项目", "地点": "地点", "地址": "地址", "账号": "账号", "设备": "设备",
            "名人": "人物", "品牌": "公司", "软件": "项目", "作品": OTHER, WORD: OTHER, OTHER: OTHER}
 PUBLIC_KINDS = ("软件", "品牌", "名人", "作品", "机构", "公司", "地点", WORD)     # 别的类别没有公开的：说了公开也算拿不准
+# 只放公开内容的系统 App（屏幕记录里的 App 名，中英文系统各叫什么）。「图书」不算：他自己的 PDF 也在里面开；「News」不算：新闻里有市以下的地方
+MEDIA = ("音乐", "Music", "播客", "Podcasts", "TV", "App Store")
+OWN = (PROACTIVE, summary.HOUR, summary.DAY)      # 秘书自己写的：不算又在一处见过
 PLACES = ("地点", "机构", "公司")      # 这几类里有地名和地方上的单位：规矩改了要重判的
 REMEMBERED = ("人物", "地点", "地址", "机构", "公司")       # 记忆的 values 里，哪几类是名字
 _FILE = threading.RLock()          # 判断的循环和你答的那一下都会改词典：一个一个来
@@ -224,6 +230,25 @@ def evidence(conn: Connection, name: str) -> tuple[list[str], list[dict]]:
             [{"kind": r["kind"], "id": r["ext_id"], "seq": r["seq"], "t": r["t_event"].isoformat()} for r, _, _ in picked])
 
 
+def elsewhere(conn: Connection, name: str) -> bool:
+    """在 MEDIA 以外的地方见过它吗。"""
+    return any(key(name) in key(r["body"]) for r in conn.execute(
+        "SELECT d.body FROM search_docs d LEFT JOIN screen_segments s ON d.kind = ANY(%s) AND s.source_id = d.source_id AND s.ext_id = d.ext_id"
+        " WHERE d.tokens @@ %s::tsquery AND d.kind <> ALL(%s) AND (s.app IS NULL OR s.app <> ALL(%s))",
+        ([SEGMENT, DESCRIPTION], cjk.phrase_query(name), list(OWN), list(MEDIA))))
+
+
+def media(conn: Connection, name: str) -> list[str]:
+    """名字只在 MEDIA 里见过：是哪几个 App；不是：空。要有一帧的字是从 App 里读出来的（不是认图认出来的）并且有它：
+    图上还照得到别的 App 弹出的通知。"""
+    if elsewhere(conn, name):
+        return []
+    return list(dict.fromkeys(r["app"] for r in conn.execute(
+        "SELECT s.app, r.payload->>'text' AS text FROM search_docs d JOIN screen_segments s ON s.source_id = d.source_id AND s.ext_id = d.ext_id"
+        " JOIN records r ON r.seq = ANY(s.frame_seqs) WHERE d.tokens @@ %s::tsquery AND d.kind = %s AND r.payload->>'text_source' = 'accessibility'"
+        " ORDER BY d.t_event DESC, r.seq", (cjk.phrase_query(name), SEGMENT)) if key(name) in key(r["text"] or "")))
+
+
 def judged(conn: Connection) -> dict[str, dict]:
     """判断过的名字：key(名字) → 最近一条决定记录（payload）。"""
     return {key(r["payload"]["detail"]["name"]): r["payload"] for r in conn.execute(
@@ -271,12 +296,14 @@ def _chose(name: str, verdict: str, kind: str, said: bool = False) -> str:
     return f"「{name}」" + ("是平常说的词，不用换成代号" if kind == WORD else f"谁都知道（{kind}），不换成代号")
 
 
-def stale(known: dict[str, dict], keep: set[str]) -> list[dict]:
-    """以前的规矩判成公开、还在「不换」里的地名和单位（known：judged；keep：「不换」里的 key）：照现在的规矩重判，写法和 candidates 的一项一样。
-    你答过的、你从「不换」里拿走的不动。现在判成公开的都单独问过是哪一级，提示词里没有这一份的就是以前判的。"""
+def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict]:
+    """以前判成公开、还在「不换」里，现在要重判的（known：judged；keep：「不换」里的 key），写法和 candidates 的一项一样：
+    以前的规矩判的地名和单位（现在判成公开的都单独问过是哪一级，提示词里没有这一份的就是以前判的）；只在 MEDIA 里见过、后来又在别处见到的。
+    你答过的、你从「不换」里拿走的不动。"""
     return [{"name": d["name"], "count": d["count"], "days": d["days"], "before": PUBLIC} for k, p in known.items()
-            if (d := p["detail"])["verdict"] == PUBLIC and p["basis"] != decisions.SAID and k in keep and LEVEL_VERSION not in p["prompt"]
-            and (d["kind"] in PLACES or below_city(d["name"]) or _county(d["name"]))]
+            if (d := p["detail"])["verdict"] == PUBLIC and p["basis"] != decisions.SAID and k in keep
+            and (elsewhere(conn, d["name"]) if d.get("media") else LEVEL_VERSION not in p["prompt"]
+                 and (d["kind"] in PLACES or below_city(d["name"]) or _county(d["name"])))]
 
 
 def _judge(app, c: dict) -> str:
@@ -284,21 +311,27 @@ def _judge(app, c: dict) -> str:
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
         lines, found = evidence(conn, c["name"])
-    got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
+        apps = [] if below_city(c["name"]) or _county(c["name"]) else media(conn, c["name"])
+    if apps:
+        got = {"verdict": PUBLIC, "kind": OTHER, "what": f"只在「{'」「'.join(apps)}」里见过", "first": PUBLIC, "look": None,
+               "level": None, "prompt": None}
+    else:
+        got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
     asked = got["prompt"] is not None
     if asked:
         app.model_ok()
     verdict, kind = got["verdict"], got["kind"]
     where = "、".join(dict.fromkeys(decisions.label(f["kind"]) for f in found))
     why = (got["what"] + "。" + (f"见过 {c['count']} 次（{span(c['days'])}）" if c["count"] else "以前记在「待确认」里")
-           + (f"，在{where}里" if where else "") + ("；以前判成了公开，照新规矩重看过" if "before" in c else ""))
+           + (f"，在{where}里" if where else "") + ("；以前判成了公开，又看了一遍" if "before" in c else ""))
     section = {PRIVATE: SECTION[kind], PUBLIC: None if kind == WORD else KEEP, UNSURE: PENDING}[verdict]
     _write(app, decisions.record(
-        decisions.NAME, _chose(c["name"], verdict, kind), decisions.FOUND if found else decisions.SELF, why, by=decisions.MODEL if asked else decisions.CODE,
+        decisions.NAME, f"「{c['name']}」是「{apps[0]}」里放的内容，不换成代号" if apps else _chose(c["name"], verdict, kind), decisions.FOUND if found else decisions.SELF, why, by=decisions.MODEL if asked else decisions.CODE,
         conversation_id=None, refs=[{k: f[k] for k in ("kind", "id", "seq")} for f in found],
         model=app.ctx.vision.model if asked else None, prompt=got["prompt"],
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
-                "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], "first": got["first"], "look": got["look"], "level": got["level"]}),
+                "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], "first": got["first"], "look": got["look"], "level": got["level"],
+                **({"media": apps} if apps else {})}),
         section=section, movable=(PENDING, KEEP) if "before" in c else (PENDING,), count=c["count"] if verdict == UNSURE else None,
         found=(found, top))
     return verdict
@@ -365,11 +398,12 @@ def consider(app, out: dict, free=lambda: True) -> None:
         settled = {r["payload"]["detail"]["learn_id"] for r in conn.execute(
             "SELECT payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->>'point' = %s AND payload->'detail' ? 'learn_id'", (SOURCE, DECISION, SERVER, decisions.NAME))}
-    kept, pending = set(map(key, d.keep)), set(map(key, d.counted))
+        kept, pending = set(map(key, d.keep)), set(map(key, d.counted))
+        again = stale(conn, known, kept)
     back = [(p["detail"]["name"], p["detail"]["verdict"]) for k, p in known.items() if k in mine and p["basis"] != decisions.SAID
             and (p["detail"]["verdict"] == PUBLIC and k in kept or p["detail"]["verdict"] == UNSURE and k in pending)]
     hits = [(c["name"], None) for c in todo if key(c["name"]) in mine]
-    todo = [c for c in [*stale(known, kept), *todo] if key(c["name"]) not in mine]
+    todo = [c for c in [*again, *todo] if key(c["name"]) not in mine]
     out["left"] = len(todo)
     for name, before in [*back, *hits]:
         _, kind, e = mine[key(name)]

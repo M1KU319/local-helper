@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from conftest import ms, note
+from conftest import frame, ms, note
 from test_secretary import JUDGE, LEVEL, LOOK, NAME_SAID, SCAN, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_memory import fact, say as tell
@@ -181,10 +181,46 @@ def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
     assert {(s, v[0]) for s, v in d.entries} == {("人物", "张三"), ("人物", "Didsbury"), ("地点", "昆山"), ("地点", "Hackney"),
                                                  ("机构", "桐庐县农业农村局")}
     x = judged(env, "昆山")[-1]
-    assert x["prompt"] == f"{names.JUDGE_VERSION}+{names.LEVEL_VERSION}" and x["why"] == "一个地方。见过 3 次（12 月 8 日）；以前判成了公开，照新规矩重看过"
+    assert x["prompt"] == f"{names.JUDGE_VERSION}+{names.LEVEL_VERSION}" and x["why"] == "一个地方。见过 3 次（12 月 8 日）；以前判成了公开，又看了一遍"
     x = judged(env, "桐庐县农业农村局")[-1]
     assert (x["by"], x["model"], x["chose"]) == ("code", None, "「桐庐县农业农村局」当成你的隐私（机构），发出去以前换成代号")
     assert len(lh.local.asked(JUDGE)) == n + 3 and lh.judge()["judged"] == 0
+
+
+def on_screen(env, name: str, app: str, text: str, t: str, source: str = "accessibility", n: int = 2) -> None:
+    """在这个 App 里见过它：一帧屏幕，看图描述里认出过 n 次。"""
+    f = frame(t, app, None, text)
+    env.w.upload([{**f, "payload": {**f["payload"], "text_source": source}}])
+    seen(env, name, n=n)
+
+
+def test_names_seen_only_in_the_music_app_are_public_without_the_model(lh, env):
+    """只在“音乐”这类 App 里见过的：不问模型，直接写进「不换」；只在图上认出来的（别的 App 弹的通知也照在图上）、别处也见过的、
+    市以下的地方，照旧问；以后在别处又见到，重判。"""
+    c = lh.client()
+    on_screen(env, "云雀与铁轨", "音乐", "正在播放 云雀与铁轨 – 夜班车", "2026-12-08T08:00:00")
+    on_screen(env, "Pale Harbour", "Podcasts", "Pale Harbour  Episode 12", "2026-12-08T09:00:00")
+    on_screen(env, "顾晓棠", "音乐", "顾晓棠：周六一起吃火锅吗", "2026-12-08T10:00:00", "ocr")
+    on_screen(env, "白鹭", "音乐", "歌单 白鹭", "2026-12-08T11:00:00")
+    on_screen(env, "白鹭", "Slack", "白鹭明天上线吗", "2026-12-08T12:00:00", n=0)
+    on_screen(env, "昆山", "音乐", "昆山 – 现场版", "2026-12-08T13:00:00")
+    lh.judge()
+    d = words(lh)
+    assert sorted(d.keep) == ["Pale Harbour", "云雀与铁轨"] and sorted(d.counted) == ["昆山", "白鹭", "顾晓棠"]
+    asked = [p.split("」", 1)[0].split("「")[1] for p in lh.local.asked(JUDGE)]
+    assert sorted(asked) == ["昆山", "白鹭", "顾晓棠"]
+    (a,) = judged(env, "云雀与铁轨")
+    assert (a["by"], a["model"], a["prompt"], a["basis"], a["detail"]["media"]) == ("code", None, None, "found", ["音乐"])
+    assert a["chose"] == "「云雀与铁轨」是「音乐」里放的内容，不换成代号"
+    assert a["why"] == "只在「音乐」里见过。见过 2 次（12 月 8 日、12 月 9 日），在屏幕片段里"
+    assert lh.judge()["judged"] == 0
+    chat(lh, c, uid(), "云雀与铁轨是哪一年的")                                             # 他在秘书里提到了：不再是只在一处见过
+    env.project()
+    lh.local.answers[JUDGE] = answers({"云雀与铁轨": {"what": "他朋友的乐队", "kind": "人物", "verdict": "隐私"}})
+    assert lh.judge()["private"] == 1
+    d = words(lh)
+    assert d.keep == ["Pale Harbour"] and ("人物", ["云雀与铁轨"]) in d.entries
+    assert judged(env, "云雀与铁轨")[-1]["why"].endswith("；以前判成了公开，又看了一遍") and lh.judge()["judged"] == 0
 
 
 def test_judges_new_names_into_the_dictionary(lh, env):
