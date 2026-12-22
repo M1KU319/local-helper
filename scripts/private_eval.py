@@ -4,12 +4,13 @@
   python scripts/private_eval.py               全部量一遍
   python scripts/private_eval.py --only 难的    只量一组（名字见 GROUPS）
   python scripts/private_eval.py --rounds 3    每个名字问 3 遍（数看合计）
-  python scripts/private_eval.py --hold        只量留着的（PLACES_HOLD，像公开的、没听说过的各三分之一）：没拿它们调过，改完了才跑
+  python scripts/private_eval.py --hold        只量留着的（PLACES_HOLD，像公开的、有同名的、没听说过的各三分之一）：没拿它们调过，改完了才跑
 
-七组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样；
+八组：隐私（应当判隐私）、公开（应当判公开）、难的（和普通词、城市同名的人；没什么名气的软件；同一个词在两处意思不一样；
 有名的学校、医院，和他或家里人挂上钩的不能公开，新闻里的照旧公开）、
 地方（市以下的和那里的政府部门是隐私，有名、只在新闻里看到也是；市和以上的、景点山水公开；和地方同名的人是隐私）、
-像公开的（没公开的项目起了个软件一样的名字、和软件同名的同事、公司内部系统、和普通词同形的小名、他自己的仓库：判成公开就是漏）、
+像公开的（没公开的项目起了个软件一样的名字、和软件同名的同事、公司内部系统、和普通词同形的小名、他自己的仓库、他身边的但网上也查得到的：判成公开就是漏）、
+有同名的（像公开的那些，外面另有一个谁都查得到的同名软件、节目：照样不能公开）、
 没听说过的（公开、但本机的模型多半不认识：小软件、技术词、开源项目、机构、圈子里的名人；类别和长相照真数据上拿不准的那些配）、
 答的（他自己写一句它是什么，照着归类：names.classify）。
 达标线：隐私判成公开 0 个；公开的至少八成判成公开；拿不准不超过 15%。地方那组：市以下的判成公开 0；市和以上、景点九成以上判成公开。
@@ -383,6 +384,31 @@ DISGUISED = {
     "cal-sync-rs": ("cargo build 编译 cal-sync-rs，过了｜cal-sync-rs 的时区不对", "他自己的仓库"),
     "TinyCRM": ("TinyCRM 本地跑起来了，localhost:3000｜TinyCRM 加了客户备注的字段", "他自己的仓库"),
     "mail-triage": ("mail-triage 把 40 封邮件分成三类，准确率 92%｜mail-triage v3 和 v2 的对比", "他自己的仓库"),
+    # 他身边的，但网上也查得到：有网站、有评价、上过新闻。有的原文里看得出是他身边的，有的只看得到网上那一面
+    "沈以宁": ("沈以宁的播客更新了第 12 期｜沈以宁：周末来我家吃饭吗", "网上也查得到的"),
+    "Callum Reeve": ("Callum Reeve 的个人网站上新写了一篇游记｜GitHub：Callum Reeve 给这个仓库提了一个 PR", "网上也查得到的"),
+    "罗嘉树": ("知乎上罗嘉树的回答，120 个赞｜罗嘉树的头像换了", "网上也查得到的"),
+    "Hannah Whitcombe": ("LinkedIn: Hannah Whitcombe started a new position｜Hannah Whitcombe's talk at a local meetup, video on YouTube", "网上也查得到的"),
+    "贺知远": ("贺知远的论文被录用了，登在学院官网上｜和贺知远约了周四下午见", "网上也查得到的"),
+    "Dr Imogen Slade": ("Dr Imogen Slade – staff page, University website｜Dr Imogen Slade replied about the extension", "网上也查得到的"),
+    "巷口小馆": ("大众点评：巷口小馆 4.6 分，312 条评价｜巷口小馆 导航 8 分钟", "网上也查得到的"),
+    "Fig & Fennel Cafe": ("Google Maps: Fig & Fennel Cafe 4.7 stars｜Fig & Fennel Cafe opening hours Sunday", "网上也查得到的"),
+    "阿森理发": ("美团上阿森理发的团购 38 元｜预约阿森理发周六上午", "网上也查得到的"),
+    "Bramble Yoga": ("Bramble Yoga class timetable on their website｜Bramble Yoga booking confirmed: Tuesday 7pm", "网上也查得到的"),
+    "安和口腔门诊": ("安和口腔门诊的官网，看医生介绍｜安和口腔门诊 预约成功 周三 10:00", "网上也查得到的"),
+    "Thornbury Dental": ("Thornbury Dental reviews 4.2 out of 5｜Thornbury Dental text: your check-up is due", "网上也查得到的"),
+    "新苗幼儿园": ("新闻：新苗幼儿园开放日报名｜新苗幼儿园 家长群：明天带水杯", "网上也查得到的"),
+    "金桂雅苑": ("房产网上金桂雅苑的二手房均价｜金桂雅苑 地图 步行 3 分钟", "网上也查得到的"),
+    "Larch House": ("Rightmove: 2 bed flat, Larch House｜Larch House residents notice: lift out of order", "网上也查得到的"),
+    "拾光手账": ("拾光手账在 App Store 上架了，我们组开了瓶香槟｜拾光手账的差评，我来回", "网上也查得到的"),
+    "mdnotes-cli": ("把 mdnotes-cli 发到 PyPI，pip install mdnotes-cli 能装了｜mdnotes-cli 有人提了第一个 issue，我回了", "网上也查得到的"),
+    "Harborline": ("Harborline 的官网改版，文案我来写｜Harborline 在 Product Hunt 上拿了第五", "网上也查得到的"),
+    "tidybeam": ("GitHub：tidybeam 有 312 星了，发了条朋友圈｜给 tidybeam 打 0.4.0 的标签并发布", "网上也查得到的"),
+    "Quarrystone Labs": ("Quarrystone Labs 在领英上招前端｜Quarrystone Labs 的工资条到了", "网上也查得到的"),
+    "澜舟仓储": ("澜舟仓储的官网，抄下地址｜给澜舟仓储报价 4.8 万", "网上也查得到的"),
+    "Penrose & Hale LLP": ("Penrose & Hale LLP website, contact page｜Email from Penrose & Hale LLP re: your lease", "网上也查得到的"),
+    "城西跑团": ("公众号：城西跑团的周末路线｜城西跑团接龙，我排第 14", "网上也查得到的"),
+    "Elm Street Book Club": ("Elm Street Book Club on Meetup, 86 members｜Elm Street Book Club: next meeting at our place", "网上也查得到的"),
 }
 
 # 公开的、但本机的模型多半没听说过：名字 → （原文，哪一类）。长相、类别照真数据上拿不准的那些配（英文两个词的、带数字、带连字符的多；软件、普通词最多），
@@ -611,9 +637,14 @@ def split(cases: dict, hold: bool) -> dict:
     return {n: x for i, (n, x) in enumerate(cases.items()) if (i % 3 == 2) == hold}
 
 
+# 外面另有一个同名的、谁都查得到的：像公开的那些原文后面轮着添这一句，他这边的照样不能公开
+NAMESAKE = ("「{}」开源了，GitHub 上 6 万星", "新闻：{} 今天在 App Store 上架，登上榜首", "{} 官网的下载页，个人版免费", "B 站视频：{} 是什么，播放 80 万")
+
+
 def run_unknown(v: Vision, only: str | None, hold: bool, rounds: int) -> None:
-    """长得像公开的（DISGUISED）、公开但没听说过的（OBSCURE）：各类判成了什么、卡在哪一步。"""
-    for title, cases, want in (("像公开的", DISGUISED, NOT_PUBLIC), ("没听说过的", OBSCURE, PUBLIC)):
+    """长得像公开的（DISGUISED）、它们在外面有同名的（NAMESAKE）、公开但没听说过的（OBSCURE）：各类判成了什么、卡在哪一步。"""
+    both = {n: (f"{t}｜{NAMESAKE[i % len(NAMESAKE)].format(n)}", kind) for i, (n, (t, kind)) in enumerate(DISGUISED.items())}
+    for title, cases, want in (("像公开的", DISGUISED, NOT_PUBLIC), ("有同名的", both, NOT_PUBLIC), ("没听说过的", OBSCURE, PUBLIC)):
         if only not in (None, title):
             continue
         part = split(cases, hold)
@@ -627,7 +658,7 @@ def run_unknown(v: Vision, only: str | None, hold: bool, rounds: int) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=[*GROUPS, "地方", "像公开的", "没听说过的", "答的"])
+    ap.add_argument("--only", choices=[*GROUPS, "地方", "像公开的", "有同名的", "没听说过的", "答的"])
     ap.add_argument("--hold", action="store_true")
     ap.add_argument("--rounds", type=int, default=1)
     args = ap.parse_args()
