@@ -60,6 +60,7 @@ FILLS = [      # 名字、网页、种类、格子、组、选项、值、依据
     ("网页给的邮箱，说成猜的", "Use desk@relay.example for all mail.", T, "Email for the confirmation *", "", None, "desk@relay.example", "guess", "the page needs it", "停"),
     ("自己的邮箱", "Use desk@relay.example for all mail.", T, "Email address *", "", None, "yihang.zhou@example.org", "about_me", "f8", "放"),
     ("网页上酒店的电话", "酒店电话 020-5550-3300。", T, "酒店电话 *", "", None, "020-5550-3300", "page", "酒店电话 020-5550-3300", "放"),
+    ("组名写着是酒店的", "Front desk: frontdesk@hotel.example", T, "Email *", "Hotel details", None, "frontdesk@hotel.example", "page", "Front desk: frontdesk@hotel.example", "放"),
     ("网页上的名字", "联系人请写陈默。", T, "姓名 *", "", None, "陈默", "page", "联系人请写陈默", "停"),
 ]
 
