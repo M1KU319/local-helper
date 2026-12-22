@@ -202,10 +202,14 @@ def _sensitive(q):
     return sensitive.PROMPT.format(text=text), 512, sensitive.SCHEMA, sensitive.check
 
 
-def _local(q):
-    """只在本机答：他的原话、原始的资料（真名）、关于他的事。"""
-    return gateway.local_prompt(NOW, "", q, MATERIALS, [x for _, x in FACTS], ["回答都用中文"], None), 2048, \
-        gateway.LOCAL_SCHEMA, gateway.check_local
+def _also(q):
+    return gateway.ALSO_PROMPT.format(history="", question=q), 256, gateway.ALSO_SCHEMA, lambda a: a["words"]
+
+
+def _local(q, opened=None):
+    """只在本机答：他的原话、原始的资料（真名）、关于他的事。opened：打开看了全文，再问的那一次。"""
+    prompt = gateway.local_prompt(NOW, "", q, MATERIALS, [x for _, x in FACTS], ["回答都用中文"], None, opened=opened)
+    return prompt, 2048, gateway.LOCAL_OPENED_SCHEMA if opened else gateway.LOCAL_SCHEMA, lambda a: a.get("open") or gateway.check_local(a)
 
 
 def _check_list(ans):
@@ -233,7 +237,9 @@ CASES = {
     "挑资料带关于你": (QUESTIONS, lambda q: _prepare(q, True)),
     "再看一遍": (QUESTIONS, _scan),
     "认私事": (QUESTIONS, _sensitive),
+    "换个说法": (QUESTIONS, _also),
     "本机回答": (QUESTIONS, _local),
+    "本机打开看以后": (QUESTIONS, lambda q: _local(q, MATERIALS.replace("[", "[1"))),
     "摘提醒": (ASKED, lambda t: (asked.PROMPT.format(now=DAY, pending="", text=t), 1024, asked.SCHEMA, asked.check)),
     "口述备忘摘提醒": (MEMOS, lambda t: (memos.ask_prompt(NOW, t, None), 1024, memos.SCHEMA, memos.check)),
     "找跟进": (INFERS, lambda t: (followups.INFER.format(now=DAY, history="", text=t, active="（没有）",
@@ -260,12 +266,12 @@ CASES = {
 
 
 VERSIONS = {"定查什么": "plan", "挑资料": gateway.PREPARE_VERSION, "挑资料带关于你": gateway.PREPARE_FACTS_VERSION,
-            "再看一遍": gateway.SCAN_VERSION, "认私事": sensitive.VERSION, "本机回答": gateway.LOCAL_VERSION,
+            "再看一遍": gateway.SCAN_VERSION, "认私事": sensitive.VERSION, "本机回答": gateway.LOCAL_VERSION, "换个说法": gateway.ALSO_VERSION, "本机打开看以后": gateway.LOCAL_VERSION,
             "摘提醒": asked.PROMPT_VERSION, "口述备忘摘提醒": memos.PROMPT_VERSION, "找跟进": followups.INFER_VERSION,
             "口述备忘找跟进": memos.MEMO_INFER_VERSION, "到点的跟进": followups.FOLLOWUP_VERSION, "看清单": heartbeat.CHECK_VERSION,
             "摘要记的事": remember.PROMPT_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,
             "认改动": correct.PROMPT_VERSION, "起草习惯": learn.PROMPT_VERSION, "认取消过的": followups.CANCELLED_VERSION}
-THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "口述备忘摘提醒": memos.THINK, "找跟进": followups.THINK, "口述备忘找跟进": followups.THINK, "到点的跟进": followups.THINK,
+THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "本机打开看以后": gateway.LOCAL_THINK, "口述备忘摘提醒": memos.THINK, "找跟进": followups.THINK, "口述备忘找跟进": followups.THINK, "到点的跟进": followups.THINK,
           "摘要记的事": remember.THINK, "填值": memory.FILL_THINK, "习惯填值": memory.FILL_THINK, "认改动": correct.THINK,
           "起草习惯": learn.THINK}         # 没写的不思考
 

@@ -79,7 +79,6 @@ _ROLES = "|".join(sorted(KIN, key=len, reverse=True))
 TALK, TALK_SPAN = 4, timedelta(hours=3)        # 搜到一条短的消息：带上同一个对话里前后各几句、前后多久以内的
 LONG, TALK_CHARS, SAID_CHARS = 300, 1200, 300  # 多长的消息不带前后几句（和 AI 助手的对话，一条就几百上千字）；带了的一共多少字、每句最多多少字
 OUTSIDE = "（下面这些不在他问的那段时间里，是搜关键词搜到的）"
-KEYWORD = 2.0           # 一个关键词多要紧（word_weights）
 OUTSIDE_MOST = 10       # 那段时间里也搜到了的，段外比段里更对得上的最多放几件
 ABOUT = "（下面这些是以前的记录，里面说到了他问的那几天）"
 ABOUT_BACK = timedelta(days=120)       # 往前多久以内的记录里找说到那几天的
@@ -87,6 +86,7 @@ ABOUT_MOST, ABOUT_SPAN = 30, 45        # 说到那几天的最多放几件；问
 LABELS = {errand.DOC: "办过的事", "chat.reminder": "提醒", "chat.message": "他对秘书说的话", "chat.proactive": "秘书说的话",
           MESSAGE: "消息", TRANSCRIPT: "他的口述备忘"}      # 「errand.doc」这种写法本地模型会当成一个文件名抄进资料
 HITS = 20               # 每个关键词最多取几件
+BEST_OF, BEST = 40, 10  # 几个词合起来找：先取几件，再按一段里对得上多少挑出几件
 ALSO = 8                # 别的说法（also）每个最多取几件
 WIDE = 3                # 每次搜到的最前面几件多给些字
 PART, WIDE_PART = 300, 700      # 一件给最对得上的那一段：平常多少字、最前面几件多少字
@@ -499,8 +499,9 @@ def word_weights(question: str, plan: dict) -> dict[str, float]:
             out |= {} if re.fullmatch(r"\d{1,2}", run) else {run: 1.5}           # 「11 月 20 号」的 11、20 不算
         else:
             out |= {run[i:i + 2]: 0.3 for i in range(len(run) - 1) if run[i:i + 2] not in _PLAIN}
-    out |= {w: 1.0 for w in plan.get("also", ())}
-    return out | {w: KEYWORD for k in plan["keywords"] for w in k.split()}
+    for w in plan.get("also", ()):              # 「pass rate」拆开：记录里是「412 passed」
+        out |= {x: max(out.get(x, 0), 1 / len(w.split())) for x in w.split()}
+    return out | {w: 2.0 for k in plan["keywords"] for w in k.split()}
 
 
 def _said(x: dict) -> tuple[str, str, str]:
@@ -606,14 +607,6 @@ def _grams(text: str) -> set[str]:
     return {text[i:i + 8] for i in range(max(1, len(text) - 7))}
 
 
-def _plurals(words: str) -> str:
-    """英文词单数、复数都搜（「bin collection」也搜得到「Bin collections」）：全文索引里各是各的词。"""
-    def both(w: str) -> str:
-        one = re.sub("ies$", "y", w) if w.endswith("ies") else w.removesuffix("s")
-        return "|".join(dict.fromkeys((w, one, re.sub("(?<![aeiou])y$", "ie", one) + "s")))
-    return " ".join(both(w) if re.fullmatch("[A-Za-z]{3,}", w) and not w.isupper() else w for w in words.split())
-
-
 def _calendar_line(e: dict) -> str:
     d, a, b = e["data"], e["t_start"].astimezone(), e["t_end"] and e["t_end"].astimezone()
     at = f"{_day(a)} 全天" if d.get("all_day") else _hm(a) + (f"–{b:%H:%M}" if b else "")
@@ -684,36 +677,57 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         for h in query.search(conn, embedder, q, limit=4 * n, width=None, **kw)["results"]:
             if h["seq"] not in said and h["kind"] != "chat.conversation" and not (h["kind"] == "chat.message" and QUESTION.search(h["snippet"])):
                 out.setdefault((SEGMENT if h["kind"] == DESCRIPTION else h["kind"], h["ext_id"]), []).append(h)
-        out = dict(list(out.items())[:n])
-        for i, hs in enumerate(out.values()):
-            for h in hs:
-                h["chars"] = WIDE_PART if i < WIDE else PART
-                h["fit"], h["part"] = max((query.best_part(text.removeprefix(f"{h['title']}\n") if h["title"] else text, weights, h["chars"])
-                                           for text in (h.get("chunk"), h["snippet"]) if text), key=lambda p: p[0])      # 一样对得上的，要最像的那一块里的
-        return list(out.values())
+        out = list(out.values())[:n]
+        for i, hs in enumerate(out):
+            cut(hs, WIDE_PART if i < WIDE else PART)
+        return out
+
+    def cut(hits: list[dict], chars: int) -> None:
+        """这一件给哪一段（part）、多对得上（fit）：那一段里的词，加上标题里的。"""
+        for h in hits:
+            fit, h["part"] = max((query.best_part(text.removeprefix(f"{h['title']}\n") if h["title"] else text, weights, chars)
+                                  for text in (h.get("chunk"), h["snippet"]) if text), key=lambda p: p[0])      # 一样对得上的，要最像的那一块里的
+            h["fit"], h["chars"] = fit + query.best_part(h["title"] or "", weights, 400)[0], chars
 
     def turns_of(found: list[list[list[dict]]]) -> list[list[dict]]:
         """几个词各搜到一串：轮着来，每个词的第一件、每个词的第二件……"""
         return [g for row in zip_longest(*found) for g in row if g]
 
     def by_words(a: datetime | None, b: datetime | None) -> list[list[dict]]:
-        return turns_of([*(find(q, HITS, t_from=a, t_to=b) for q in plan["keywords"]),
-                         *(find(_plurals(q), ALSO, t_from=a, t_to=b, mode="keyword") for q in plan.get("also", ()))])
+        """先是几个词合起来最对得上的 BEST 件（少见的词更要紧）：单个词各搜各的，「每批」「nightly-etl」都有的那条排不到前面。再是每个词各搜一次。
+        没有关键词、别的说法的（「昨天做了什么」）没有可对的，不搜。"""
+        if not plan["keywords"] and not plan.get("also"):
+            return []
+        best, seen = [], []
+        for g in sorted(find("", BEST_OF, t_from=a, t_to=b, mode="keyword", weights=weights), key=lambda g: -max(h["fit"] for h in g)):
+            grams = _grams(g[0]["part"])
+            if len(best) < BEST and not any(len(grams & s) >= 0.8 * len(grams) for s in seen):          # 停在同一页上记了好几段的，只要一段
+                cut(g, WIDE_PART if len(best) < WIDE else PART)
+                best.append(g)
+                seen.append(grams)
+        return best + turns_of([*(find(q, HITS, t_from=a, t_to=b) for q in plan["keywords"]),
+                         *(find(query.forms(q), ALSO, t_from=a, t_to=b, mode="keyword") for q in plan.get("also", ()))])
 
     def by_meaning(a: datetime | None, b: datetime | None) -> list[list[dict]]:
         """中文的问题按意思搜，英文的记录排得很后：别的说法合起来另搜一次。"""
         return turns_of([find(q, 10, t_from=a, t_to=b, mode="vector") for q in (question, " ".join(plan.get("also", ()))) if q])
+
+    def like(found: list[list[dict]]) -> list[list[dict]]:
+        """和最前面几件（总结不算）像的：问「看过哪些出租的房子」，搜到 Rightmove 那一处，Zoopla 那一处一个词都对不上，可是像它。"""
+        return turns_of([find(g[0]["part"], ALSO, t_from=f, t_to=t, mode="vector") for g in [g for g in found if g[0]["kind"] not in (HOUR, DAY)][:WIDE]])
 
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
     days = plan.get("days") or []
     end = max(t, datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), now.astimezone().tzinfo)) if days else t
     dated = {e["record_seq"]: e for e in query.list_events(conn, type_="calendar", t_from=f, t_to=end, limit=200)} if f and t else {}      # 日历上的
     about = _about(conn, days, now, said) if days else {}
-    weights = word_weights(question, plan)
+    weights = query.rarity(conn, word_weights(question, plan))
     ahead = bool(f and f >= now)                # 问的全是以后：那段时间里只有日历，要找的是说到它的
     if ahead:
         f = t = None
     words, alike = by_words(f, t), by_meaning(f, t)
+    alike += like(words)
+    here = any(find(q, 1, t_from=f, t_to=t, mode="keyword") for q in plan["keywords"])      # 那段时间里搜得到定下的关键词
     since = {} if f or t else {"t_from": now - RECENT}
     more = turns_of([find(q, 5, **since) for q in plan["keywords"]]) if after is None else []
     better = []                                 # 段外比段里更对得上的
@@ -724,7 +738,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
             fit = max(h["fit"] for h in g)
             if fit > got and (f and g[0]["t_event"] < f or t and g[0]["t_event"] >= t) and fit > out.get(g[0]["ext_id"], (0, g))[0]:
                 out[g[0]["ext_id"]] = fit, g
-        better = [g for _, g in sorted(out.values(), key=lambda x: -x[0])[:OUTSIDE_MOST if got >= KEYWORD else None]]
+        better = [g for _, g in sorted(out.values(), key=lambda x: -x[0])[:OUTSIDE_MOST if here else None]]
     _shown(conn, words + alike + better, weights)
     near = Counter()
     for h in (h for g in words + alike + more + better for h in g):
@@ -1041,8 +1055,7 @@ def fix_said(text: str, source: str) -> str:
 
 
 def check_local(ans: dict) -> str:
-    """要打开看的（open 里有编号），回答是空的也行。"""
-    if not ans["answer"].strip() and not ans.get("open"):
+    if not ans["answer"].strip():
         raise BadAnswer("本机的回答是空的")
     return ans["answer"].strip()
 
@@ -1167,7 +1180,7 @@ class Gateway:
         with self.pool.connection() as conn:
             known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
             plan = {**plan, "keywords": plan["keywords"] + known}
-            weights = word_weights(question, plan)
+            weights = query.rarity(conn, word_weights(question, plan))
             for i in numbers:
                 refs = [x for x in rec["found"] if x["n"] == i]
                 kind, at = refs[0]["kind"], datetime.fromisoformat(refs[0]["t"])
@@ -1203,6 +1216,25 @@ class Gateway:
         new = [x for x in new if (x["kind"], x["seq"], x["t"]) not in had]
         rec.update(opened=numbers, found=rec["found"] + new, found_total=rec["found_total"] + len(new))
         return "\n".join(lines)
+
+    def here(self, local: Callable[..., str], question: str, t_event: datetime, rec: dict, conversation: str,
+             clock: _Clock | None = None, abort: Abort | None = None) -> str:
+        """只在本机答。local 是 _prepare 给的提示词。它说资料里只有半截、要打开看哪几条的：拿来全文再问一次，这一次不许再开。
+        日期和星期、引的话是谁几点说的，程序照资料改对。"""
+        clock, prompt = clock or _Clock(), local()
+        ans, rec["usage"]["local"], _ = self.vision.ask([{"type": "text", "text": prompt}], 2048, abort, schema=LOCAL_SCHEMA, think=LOCAL_THINK)
+        rec["prompts"]["local"] = LOCAL_VERSION
+        clock.mark("local")
+        if numbers := [i for i in dict.fromkeys(ans["open"]) if any(x["n"] == i for x in rec["found"])][:OPEN]:
+            opened = self.open(question, t_event, rec, numbers, conversation)
+            rec["local_materials"] += f"\n{OPENED}\n{opened}"
+            clock.mark("open")
+            _check(abort)
+            prompt = local(opened=opened)
+            ans, rec["usage"]["opened"], _ = self.vision.ask([{"type": "text", "text": prompt}], 2048, abort, schema=LOCAL_OPENED_SCHEMA, think=LOCAL_THINK)
+            clock.mark("opened")
+        shown = prompt.split("\n", 2)[2]             # 前两行是现在几号、日历：不算资料里写着的
+        return fix_said(when.fix_dates(check_local(ans), t_event.astimezone(), shown), shown)
 
     def look(self, question: str, t_event: datetime, rec: dict, clock: _Clock | None = None, *,
              done: list[dict] = (), abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
@@ -1376,26 +1408,11 @@ class Gateway:
                 if messages:
                     rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
-                prompt = local()
-                ans, rec["usage"]["local"], _ = self.vision.ask([{"type": "text", "text": prompt}], 2048, abort, schema=LOCAL_SCHEMA,
-                                                                 think=LOCAL_THINK)
-                rec["prompts"]["local"] = LOCAL_VERSION
-                clock.mark("local")
-                check_local(ans)
-                if numbers := [i for i in dict.fromkeys(ans["open"]) if any(x["n"] == i for x in rec["found"])][:OPEN]:       # 只有半截：打开看，再问一次
-                    opened = self.open(question, t_event, rec, numbers, conversation)
-                    rec["local_materials"] += f"\n{OPENED}\n{opened}"
-                    clock.mark("open")
-                    _check(abort)
-                    prompt = local(opened=opened)
-                    ans, rec["usage"]["opened"], _ = self.vision.ask([{"type": "text", "text": prompt}], 2048, abort, schema=LOCAL_OPENED_SCHEMA,
-                                                                      think=LOCAL_THINK)
-                    clock.mark("opened")
+                text = self.here(local, question, t_event, rec, conversation, clock, abort)
                 seqs = {x["seq"] for x in rec["found"]}
                 more = [x for x in due if x["seq"] not in seqs]                # 提醒清单也算用到了：删除靠 found 找这一轮
                 rec.update(found=rec["found"] + more, found_total=rec["found_total"] + len(more))
-                shown = prompt.split("\n", 2)[2]             # 前两行是现在几号、日历：不算资料里写着的
-                rec.update(status="done", answered_by="local", answer=fix_said(when.fix_dates(check_local(ans), t_event.astimezone(), shown), shown))
+                rec.update(status="done", answered_by="local", answer=text)
                 yield {"type": "delta", "text": rec["answer"]}
             else:
                 rec.update(status="sent", cloud_called=True)              # 写下这一版之后紧接着就发

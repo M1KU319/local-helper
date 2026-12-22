@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -112,9 +113,29 @@ def _snippet(body: str, terms: list[str], width: int = 90) -> str:
     return best_part(body, dict.fromkeys(terms, 1.0), width * 2)[1]
 
 
+def forms(words: str) -> str:
+    """英文词的单数、复数、过去、进行都搜（「bin collection」也搜得到「Bin collections」，「fail」也搜得到「failed」）：全文索引里各是各的词。"""
+    def each(w: str) -> str:
+        one = re.sub("ies$", "y", w) if w.endswith("ies") else w.removesuffix("s")
+        stem = one.removesuffix("e")
+        return "|".join(dict.fromkeys((w, one, re.sub("(?<![aeiou])y$", "ie", one) + "s", stem + "ed", stem + "ing")))
+    return " ".join(each(w) if re.fullmatch("[A-Za-z]{3,}", w) and not w.isupper() else w for w in words.split())
+
+
+def rarity(conn: Connection, terms: dict[str, float]) -> dict[str, float]:
+    """词 → 多要紧，再乘上它有多少见（0 到 1）：哪一篇都有的词不要紧，只有几篇有的最要紧。"""
+    total = conn.execute("SELECT count(*) AS n FROM search_docs").fetchone()["n"]
+    out = {}
+    for t, w in terms.items():
+        if q := cjk.build_tsquery(forms(t)):
+            n = conn.execute("SELECT count(*) AS n FROM search_docs WHERE tokens @@ %s::tsquery", (q,)).fetchone()["n"]
+            out[t] = w * math.log((total + 1) / (n + 1)) / math.log(total + 2)
+    return out
+
+
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
-           only: Callable[[dict], str | None] | None = None) -> dict:
+           only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -125,6 +146,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
     snippet 是关键词前后的一段，大约 width * 2 个字；width 是 None：搜到的那一截全文（最多 4000 字），按意思搜到的另给最像的那一块 chunk（约 800 字）。
     only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
+    weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -141,7 +163,18 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
         if via not in h["matched"]:
             h["matched"].append(via)
 
-    if tsq and mode in ("auto", "keyword"):
+    if weights is not None:
+        f_sql, f_args = _filters("d", kinds, source, t_from, t_to)
+        words = [(cjk.build_tsquery(forms(t)), w) for t, w in weights.items()]
+        rows = conn.execute(
+            "SELECT * FROM (SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
+            " (SELECT sum(w) FROM unnest(%s::text[], %s::float8[]) x(q, w) WHERE d.tokens @@ x.q::tsquery) AS score, ts_rank_cd(d.tokens, a.q) AS often"
+            " FROM search_docs d, (SELECT %s::tsquery AS q) a WHERE d.tokens @@ a.q" + f_sql + ") s ORDER BY score DESC, often DESC, t_event DESC LIMIT %s",
+            [[q for q, _ in words], [w for _, w in words], " | ".join(q for q, _ in words), *f_args, max(limit * 5, 50)]).fetchall() if words else []
+        for rank, r in enumerate(rows, 1):
+            if (r["source_id"], r["kind"], r["ext_id"]) not in hits:
+                add((r["source_id"], r["kind"], r["ext_id"]), r, rank, "keyword", r["body"])
+    elif tsq and mode in ("auto", "keyword"):
         f_sql, f_args = _filters("d", kinds, source, t_from, t_to)
         rows = conn.execute(
             "SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"

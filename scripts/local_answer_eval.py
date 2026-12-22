@@ -731,6 +731,10 @@ def main() -> None:
     if not args.keep:
         build()
     _, _, pool, ctx, settings = L.open_app(TMP)
+    with pool.connection() as conn:             # 以前几次问的话：和这次的一字不差，会把别的挤下去
+        for table in ("search_docs", "chunks"):
+            conn.execute(f"DELETE FROM {table} WHERE kind IN ('chat.message', 'chat.conversation') AND record_seq IN"
+                         " (SELECT seq FROM records WHERE payload->>'conversation_id' LIKE 'eval-%%')")
     gw = Gateway(pool, ctx, None, settings, "eval", clock=lambda: NOW)
     kinds, ids = [k for k in args.only.split(",") if k], [i for i in args.ask.split(",") if i]
     qs = [q for q in (HELD if args.held else QUESTIONS) if (not kinds or q["kind"] in kinds) and (not ids or q["id"] in ids)]
