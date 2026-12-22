@@ -125,12 +125,8 @@ def errand(tmp: Path, env: dict, which: str, n: int, site: str) -> dict:
             "code": r.returncode, "took": time.monotonic() - t0, "err": r.stderr[-300:]}
 
 
-def main() -> None:
-    a = argparse.ArgumentParser()
-    a.add_argument("--runs", type=int, default=3)
-    a.add_argument("--only", choices=list(FORMS))
-    a = a.parse_args()
-    tmp = Path(tempfile.mkdtemp(prefix="expert-ask-"))
+def stage(tmp: Path) -> dict:
+    """清空测试库、起收件接口、编好假的 agy、临时的家目录。返回 Qwen Code 的环境变量。"""
     with leak.psycopg.connect(leak.DSN, autocommit=True) as c:
         c.execute("DROP SCHEMA public CASCADE")
         c.execute("CREATE SCHEMA public")
@@ -146,10 +142,19 @@ def main() -> None:
     (tmp / "mcp.json").write_text(json.dumps({"mcpServers": {
         "errand": {"command": NODE, "args": ["browser.mjs"]},
         "local-helper": {"command": sys.executable, "args": ["-m", "local_helper.mcp_server"], "cwd": str(ROOT), "includeTools": ["about_me", "my_habits"]}}}))
-    env = {"HOME": str(home), "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "PYTHONPATH": str(ROOT), "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "ERRAND_MODEL": "qwen4-35b-a3b",
+    return {"HOME": str(home), "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "PYTHONPATH": str(ROOT), "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "ERRAND_MODEL": "qwen4-35b-a3b",
            "LOCAL_HELPER_AGY": str(agy), "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": url, "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
            "LOCAL_HELPER_DSN": leak.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md"),
            **{k: os.environ[k] for k in ("LOCAL_HELPER_VISION_URL", "LOCAL_HELPER_VISION_MODEL")}}
+
+
+def main() -> None:
+    a = argparse.ArgumentParser()
+    a.add_argument("--runs", type=int, default=3)
+    a.add_argument("--only", choices=list(FORMS))
+    a = a.parse_args()
+    tmp = Path(tempfile.mkdtemp(prefix="expert-ask-"))
+    env = stage(tmp)
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     print("每次的全部记录在", tmp, flush=True)
