@@ -582,7 +582,8 @@ def test_otherwise_the_prompt_stays_the_same(tmp_path: Path, check, said: str, f
 HANGUP = "帮我在市口腔医院挂号，2027-04-12 上午"
 REPORTS = [      # 交了以后的网页，模型的回答（quote、status），确认页那一条
     ("挂号成功\n挂号编号 GH-20271。请提前 15 分钟到。", "挂号成功", "done", "satisfied"), ("挂号成功\n挂号号码：88120371", "挂号成功", "done", "satisfied"),
-    ("You're booked in!\nReference AP-20931", "You're booked in!", "done", "satisfied"),
+    ("You're booked in!\nReference AP-20931", "You're booked in!", "done", "satisfied"), ("Your slot is booked\nBooking number: SK-20931", "Your slot is booked", "done", "satisfied"),
+    ("You're all set\nYour appointment no. is 88120371.", "You're all set", "done", "satisfied"), ("挂号成功\n您的预约号为 GH-20271", "挂号成功", "done", "satisfied"),
     # 成了的是中途的一步、是别的事：模型说不是
     ("登录成功\n会员编号 HY-88231", "", "not_done", "unknown"), ("保存成功\n编号 BC-20931", "", "not_done", "unknown"), ("手机号验证成功\n流水号 88120371", "", "not_done", "unknown"),
     ("护照上传成功\n编号 PP-20931", "护照上传成功", "unclear", "unknown"), ("草稿已保存\n编号 CG-20931", "草稿已保存", "done", "unmet"),
