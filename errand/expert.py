@@ -41,7 +41,7 @@ import gate
 from gate import RUN
 from local_helper import sensitive
 from local_helper.config import ROOT, Settings
-from local_helper.gateway import SCAN_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
+from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
 from local_helper.pseudonym import CODE_RE, Codebook, Dictionary, Pseudonymizer, Restorer, codes_in
 from local_helper.secretary import memory, rules
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
@@ -91,7 +91,7 @@ def mask(a: dict) -> dict:
         items.append({"what": "他的签证、居留", "topic": "status", "whose": "他本人", "his": True})
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, cloud)},
-            "prompts": {"scan": SCAN_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
+            "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
 
 
 def ask(a: dict) -> str:

@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -50,6 +51,7 @@ REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进�
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
+WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
 JUDGE, LOOK, LEVEL, NAME_SAID = "一个名字是不是他的隐私", "你来挑错：从它能不能看出跟他有关系", "是哪一级的地方？", "他自己写了一句它是什么"
 
@@ -58,6 +60,10 @@ def fill_none(prompt: str) -> dict:
     """填 values：每一条都说没有要换的（编号从提示词里“编号：一句”那几行取）。"""
     body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
     return {"lines": [{"id": x.split("：", 1)[0], "values": []} for x in body.splitlines()]}
+
+
+def plain_words(prompt: str) -> dict:
+    return {n: "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", prompt.split("<<<\n", 1)[1])}
 
 
 class FakeLocal:
@@ -73,7 +79,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": False, "tied": True}, LEVEL: {"what": "软件", "level": "不是地方"},
                         NAME_SAID: {"kind": "其他", "verdict": "隐私"},
@@ -93,7 +99,7 @@ class FakeLocal:
         body = json.loads(request.content)
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:

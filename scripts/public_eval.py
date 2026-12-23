@@ -262,7 +262,8 @@ def quick(cases: list[C]) -> None:
         listed = [(TYPES.get(k, "地点"), n) for n, k in (names | mine).items()]
         p = Pseudonymizer(Codebook(), Dictionary(), 1, listed)
         for s in texts:
-            out = CODE_RE.sub("◆", p.final_check(p.apply(le.plain(s))))
+            text = p.final_check(p.apply(le.plain(s)))
+            out = CODE_RE.sub("◆", p.settle([text], p.spots([text]), set())[0])          # 和平常的词同形的，每一处都当人名
             before, after = count(le.MARK.sub("◆", s), names), count(out, names)
             seen.update(names[n] for n in before.elements())
             lost.update(names[n] for n in (before - after).elements())

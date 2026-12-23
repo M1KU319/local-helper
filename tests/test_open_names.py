@@ -10,7 +10,8 @@ from local_helper.secretary.names import below_city
 
 def code(text, entities=(), dictionary=None, seen=()):
     p = Pseudonymizer(Codebook(), dictionary or Dictionary(), 1, entities, seen)
-    return CODE_RE.sub("#", p.final_check(p.apply(text)))
+    text = p.final_check(p.apply(text))
+    return CODE_RE.sub("#", p.settle([text], p.spots([text]), set())[0])        # 和平常的词同形的英文名：每一处都当人名
 
 
 @pytest.mark.parametrize("text, entities", [

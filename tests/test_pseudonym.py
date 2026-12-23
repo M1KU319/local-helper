@@ -9,7 +9,7 @@ import pytest
 
 from local_helper.gateway import COPY_CHARS, copied
 from local_helper.pseudonym import (CODE_RE, KEEP, PENDING, SECRET, TEMPLATE, Codebook, Dictionary, DictionaryError, Pseudonymizer,
-                                    Restorer, codes_in, fold, is_random, key, normalize, pinyin_forms, place, plain_name)
+                                    Restorer, codes_in, fold, is_random, key, normalize, open_name, pinyin_forms, place, plain_name)
 
 D = Dictionary([("你", ["李明", "limingzhou"]), ("人物", ["张三", "小张"]), ("公司", ["盈科资本"]),
                 ("家人", ["李小红"]), ("人物", ["欧阳娜娜"]), ("人物", ["张乐"]), ("电话", ["07700 900123"])],
@@ -386,7 +386,7 @@ def test_titles_stay_outside_a_dictionary_name(listed, text, out):
 @pytest.mark.parametrize("listed, text, out", [
     # 2026-12-21 量漏录到：列了「子轩爸爸」，别处只写「子轩」，「子轩」露了
     ([("人物", "子轩爸爸")], "子轩爸爸回复「子轩去！」并留了电话", "<人物1>爸爸回复「<人物1>去!」并留了电话"),
-    ([("人物", "Lily妈妈"), ("人物", "Lily")], "Lily妈妈说周六办 Lily 的生日会", "<人物1>妈妈说周六办 <人物1> 的生日会"),
+    ([("人物", "Lucy妈妈"), ("人物", "Lucy")], "Lucy妈妈说周六办 Lucy 的生日会", "<人物1>妈妈说周六办 <人物1> 的生日会"),
     ([("人物", "小萌外婆"), ("人物", "Tom的舅舅")], "小萌外婆和Tom的舅舅都来，小萌和Tom也来",
      "<人物1>外婆和<人物2>的舅舅都来,<人物1>和<人物2>也来"),
     # 去掉称呼只剩一个姓的、剩下的是平常的称呼：照原样
@@ -794,15 +794,15 @@ def test_label_closed_by_a_quote_then_filled(text, out):
 
 
 def test_longer_name_wins_over_an_earlier_code():
-    """先换了「Willow」，这一轮才知道「Willow 合唱团」：历史里的「<Willow> 合唱团」整个换成长名字的代号。"""
+    """先换了「Marlo」，这一轮才知道「Marlo 合唱团」：历史里的「<Marlo> 合唱团」整个换成长名字的代号。"""
     book = Codebook()
-    p = Pseudonymizer(book, Dictionary(), 1, [("人物", "Willow")])
-    first = p.final_check(p.apply("Willow 合唱团周六排练"))
+    p = Pseudonymizer(book, Dictionary(), 1, [("人物", "Marlo")])
+    first = p.final_check(p.apply("Marlo 合唱团周六排练"))
     assert first == "<人物1> 合唱团周六排练"
-    p = Pseudonymizer(book, Dictionary(), 2, [("机构", "Willow 合唱团")])
+    p = Pseudonymizer(book, Dictionary(), 2, [("机构", "Marlo 合唱团")])
     assert p.final_check(p.apply(first)) == "<机构1>周六排练"
-    assert book.value("<机构1>") == "Willow 合唱团"
-    p = Pseudonymizer(book, Dictionary(), 3, [("机构", "Willow 合唱团")])
+    assert book.value("<机构1>") == "Marlo 合唱团"
+    p = Pseudonymizer(book, Dictionary(), 3, [("机构", "Marlo 合唱团")])
     assert p.final_check(p.apply("<人物1> 来了")) == "<人物1> 来了"                 # 只有代号、没有露着的字：不动
 
 
@@ -1586,8 +1586,6 @@ KNOWN = Dictionary([("你", ["江知夏", "Jiang Zhixia"]), *(("人物", [x]) fo
     ("Dr Whitfield will see you now", "Dr <姓名1> will see you now"),
     ("S. Whitfield signed it", "<姓名1> signed it"),
     ("Sarah said yes", "<人物1> said yes"),
-    ("thanks, Will", "thanks, <人物1>"),
-    ("Kind regards,\nWill", "Kind regards,\n<人物1>"),
     ("Hi Lei", "Hi <人物1>"),
     ("建国，你到了吗", "<人物1>,你到了吗"),
     ("祝好\n建国", "祝好\n<人物1>"),
@@ -1598,16 +1596,11 @@ KNOWN = Dictionary([("你", ["江知夏", "Jiang Zhixia"]), *(("人物", [x]) fo
     ("Whitfield, Sarah", "<人物1>"),
     ("WHITFIELD Sarah J.", "<人物1>"),
     ("whitfield/sarah", "<人物1>"),
-    ("Turner, Will (Finance)", "<人物1> (Finance)"),
     ("Sarah J. Whitfield", "<人物1>"),
     ("Whitfield, S.", "<姓名1>"),
     ("黄叔叔说周六来", "<姓名1>说周六来"),
     ("黄叔，钥匙在门口", "<姓名1>,钥匙在门口"),
     ("刘总监批了", "<姓名1>批了"),
-    ("Love,\nWill x", "Love,\n<人物1> x"),
-    ("Speak soon\nWill 😊", "Speak soon\n<人物1> 😊"),
-    ("See you Sunday! Love, Will xx", "See you Sunday! Love, <人物1> xx"),
-    ("Will & Sarah", "<人物2> & <人物1>"),
 ])
 def test_known_people_by_part_of_their_name(text, out):
     p = Pseudonymizer(Codebook(), KNOWN, 1)
@@ -2114,7 +2107,7 @@ def test_visa_reference_words_stay():
     """GWF、UAN、CAS 这些是编号的叫法，人人一样：列成了项目、单号也不换，只换后面的号；网关靠这个词认出说的是他的签证（sensitive.cited）。"""
     p = Pseudonymizer(Codebook(), Dictionary(), 1, [("项目", "GWF"), ("单号", "GWF071234567"), ("单号", "UAN 3434-1234"), ("机构", "UKVI"), ("人物", "Cas")])
     assert p.apply("Your GWF number does not match，我填的是 GWF071234567") == "Your GWF number does not match,我填的是 <编号1>"
-    assert p.apply("UKVI 给的 UAN 3434-1234") == "UKVI 给的 UAN <单号1>" and p.apply("Hi Cas,") == "Hi <人物1>,"
+    assert p.apply("UKVI 给的 UAN 3434-1234") == "UKVI 给的 UAN <单号1>" and [s.n for s in p.spots(["Hi Cas,"])] == [1]
 
 
 def test_a_form_number_in_the_dictionary_is_his():
@@ -2238,46 +2231,124 @@ def test_trade_words_left_alone(name, text):
     assert code(text, [("公司", name)]) == normalize(text)
 
 
-# ───────────── 中文句子里和常用词同形的英文名 ─────────────
+# ───────────── 和平常的词同形的英文名：列出每一处（spots），是人的那几处换（settle）─────────────
 
-@pytest.mark.parametrize("text, want", [
-    ("接手的 Will 说周五来", "接手的 <姓名1> 说周五来"),
-    ("同事 Grace 问我要表格，Grace 的电话打不通", "同事 <姓名1> 问我要表格,<姓名1> 的电话打不通"),
-    ("Grace 的电话打不通，Grace 昨天给我发了消息", "<姓名1> 的电话打不通,<姓名1> 昨天给我发了消息"),                # 前面那处最后一查换
-    ("Mark 让我先交押金。Mark the date, and mark it paid", "<姓名1> 让我先交押金。Mark the date, and mark it paid"),
-    ("经理 Art 来电，那边的 Hope 也觉得贵", "经理 <姓名1> 来电,那边的 <姓名2> 也觉得贵"),
-    ("那边的 Will 回了邮件。Will you come?", "那边的 <姓名1> 回了邮件。Will you come?"),
-    ("Rose 答应周三给答复", "<姓名1> 答应周三给答复"),
-    ("接手的是 Grace", "接手的是 <姓名1>"),
-    ("经理 Will 的邮件", "经理 <姓名1> 的邮件"),
-    ("Rob 让 Mark 去拿", "<姓名1> 让 Mark 去拿"),
-    ("Mark和Grace都说没问题，Mark 说明天来", "<姓名1>和<姓名2>都说没问题,<姓名1> 说明天来"),
-    ("中介May催我签字，May 5th 之前", "中介<姓名1>催我签字,May 5th 之前"),
-    ("Will Carter 说材料齐了", "<人物1> 说材料齐了"),
-    ("同事 Priya 说她请假", "同事 <人物1> 说她请假"),                       # 不和常用词同形的：前后都有才算
-    ("老师 Austin 说作业多", "老师 <姓名1> 说作业多"),
+def words(text, ordinary=(), listed=(), dictionary=Dictionary(), book=None, turn=1):
+    """换完别的以后，列出来的样子；除了 ordinary 那几个编号，都当人名换掉的样子。"""
+    p = Pseudonymizer(book or Codebook(), dictionary, turn, listed)
+    text = p.final_check(p.apply(text))
+    spots = p.spots([text])
+    return "\n".join(row for row, _ in p.rows([text], [s for s in spots if s.n])), p.settle([text], spots, set(ordinary))[0]
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("接手的 Will 说周五来，it will be sent in May", "接手的 【1 Will】 说周五来,it 【2 will】 be sent in 【3 May】"),
+    ("Mark's date. MARK it, mark it\n这一行没有\nGrace period", "【1 Mark】's date. 【2 MARK】 it, 【3 mark】 it\n【4 Grace】 period"),
+    ("中介May催我，cv_will_2.pdf", "中介【1 May】催我,cv_【2 will】_2.pdf"),
+    ("Don't ask, we'll see. https://may.example.com/will", ""),                      # don't 不是 Don，网址里的不问
+    ("Markham 的 willing 和 Mayor", ""),
+    ("同事 Priya 说她请假，Priya 不在；老师 Austin 说作业多，Austin 很热", "同事 【1 Priya】 说她请假,【2 Priya】 不在;老师 【3 Austin】 说作业多,【4 Austin】 很热"),
+    ("客服 WhatsApp 找我", ""),
+    ("【1 Will】=平常的词", "[1 【1 Will】]=平常的词"),                                # 仿着编号写的
+    ("Dr Stone said the stone was cold", "Dr Stone said the 【1 stone】 was cold"),       # 带着称呼的不用问
+    ("Dr Stone rang", ""),
+    ("The point is clear", ""),                                                      # 平常的词，也没有人叫这个
+    ("Dr Point is out. The point is clear", "Dr Point is out. The 【1 point】 is clear"),   # 有人姓这个，才问
 ])
-def test_word_names(text, want):
-    assert code(text, ()) == want
+def test_every_place_a_name_may_be_a_word(text, shown):
+    assert words(text)[0] == shown
 
 
-@pytest.mark.parametrize("text", [
-    # 软件、牌子、程序
-    "Siri 说听不懂", "Google 说这家店关了", "同事 Docker 说不好用", "Windows 让我重启", "Claude 说可以", "Kimi 回了", "Ruby 说这是关键字", "经理 Excel 发我了", "那边的 Nginx 回了 502",
-    "那边的 Pydantic 说类型不对", "Pydantic 说类型不对", "Agent 说已经完成", "同事 Agent 说", "客户端 Server 回 500", "README 说先装依赖", "API 让我重试", "file.Mark 说", "Mark-down 说",
-    # 不是人做的动作
-    "Rose 说明书", "Chase 发布了新卡", "Art 发票", "June 发票", "May 发布会", "Summer 发行", "Sky 发生变化", "Jack 回滚", "Rose 问题不大", "Mark 说明", "June 发薪日", "Joy 发自内心", "May 让人想起春天", "Art 让生活更好", "Will 是助动词", "Hope 是希望的意思",
-    # 当动词、当月份用的，小写、全大写的，英文句子里的
-    "请 Mark 一下这封邮件", "同事 Mark 了这封邮件", "May 5 说好了", "April 2026 说", "mark 说", "MARK 说", "The Will 说", "Grace period 说明",
-    "I will ask Grace about it. Mark the date.",
+@pytest.mark.parametrize("text, ordinary, out", [
+    ("接手的 Will 说周五来，it will be sent, WILL 知道", (2,), "接手的 <姓名1> 说周五来,it will be sent, <姓名1> 知道"),
+    ("Mark让Grace去拿，mark the date", (3,), "<姓名1>让<姓名2>去拿,mark the date"),
+    ("Mark's email", (), "<姓名1>'s email"),
+    ("Grace Okafor 来电", (), "<人物1> 来电"),                                       # 连着写的姓一起换
+    ("Will Stone rang", (), "<人物1> rang"),
+    ("Will Stone rang", (2,), "<姓名1> Stone rang"),
+    ("看 cv_will_harding2.pdf", (), "看 <人物1>.pdf"),
+    ("M. Stone signed", (), "<人物1> signed"),
+    ("Rose-Marie Page said", (), "<人物1> said"),
+    ("Will Monday work?", (1,), "Will Monday work?"),
+    ("Will Monday work?", (), "<姓名1> Monday work?"),
+    ("Dr Stone said the stone was cold", (1,), "Dr <姓名1> said the stone was cold"),
+    ("同事 Priya 说她请假", (), "同事 <人物1> 说她请假"),
+    # 同一个词别处有一处是人：大写开头的也当人；像月份的、英文句子里的、小写的照模型说的
+    ("银行的 Chase 接的电话，Chase 给我的案件号，we will chase it", (2, 3, 4), "银行的 <姓名1> 接的电话,<姓名1> 给我的案件号,we will chase it"),
+    ("June 说 14 June 停在这，June 2025 出发", (2, 3), "<姓名1> 说 14 June 停在这,June 2025 出发"),
+    ("Dean 休假了，Dean of Research 要签字", (2,), "<姓名1> 休假了,Dean of Research 要签字"),
+    ("Chase 的信用卡", (1,), "Chase 的信用卡"),
+    ("【1 Bill】=平常的词，Bill 来过", (1,), "【1 <姓名1>】=平常的词,<姓名1> 来过"),
+    ("May 说 3rd May 见，May 5 也行，3 May", (2, 3, 4), "<姓名1> 说 3rd May 见,May 5 也行,3 May"),
 ])
-def test_not_a_word_name(text):
-    assert code(text, ()) == normalize(text)
+def test_only_the_places_that_are_people_are_replaced(text, ordinary, out):
+    assert words(text, ordinary)[1] == out
 
 
-def test_word_name_already_known():
-    """认得的人：用他的代号；「不换」里的不动。"""
-    assert code("接手的 Will 说周五来，will 不确定", [("人物", "Will Carter")]) == "接手的 <人物1> 说周五来,will 不确定"
-    assert code("Will 让张三去", [("人物", "张三")]) == "<姓名1> 让<人物1>去"
-    assert code("Mark 说周五来", (), Dictionary(keep=("Mark",))) == "Mark 说周五来"
-    assert code("Mark 说周五来", (), Dictionary(entries=(("人物", ("Mark",)),))) == "<人物1> 说周五来"
+@pytest.mark.parametrize("text, ordinary, out", [
+    ("thanks, Will", (), "thanks, <人物1>"),
+    ("Kind regards,\nWill", (), "Kind regards,\n<人物1>"),
+    ("Turner, Will (Finance)", (), "<姓名1>, <人物1> (Finance)"),          # 姓不是平常的词：换代号时先换了
+    ("Love,\nWill x", (1,), "Love,\n<人物1> x"),
+    ("Will & Sarah", (), "<人物2> & <人物1>"),
+    ("Will said he will", (2,), "<人物1> said he will"),
+    ("Will Turner will come", (1,), "<人物1> will come"),
+])
+def test_a_known_person_keeps_one_code_wherever_it_is_him(text, ordinary, out):
+    assert words(text, ordinary, dictionary=KNOWN)[1] == out
+
+
+def test_names_like_words_from_the_model_the_dictionary_and_earlier_turns():
+    """本机模型列的、词典里的、前几轮编过代号的，和平常的词同形的都不整篇换，一处一处问；「不换」里的不问。"""
+    assert words("Penny 说 a penny", (2,), [("人物", "Penny")]) == ("【1 Penny】 说 a 【2 penny】", "<人物1> 说 a penny")
+    assert words("Will Young 说 will young people come", (), [("人物", "Will Young")])[0] == "Will Young 说 【1 will】 【2 young】 people come"
+    assert words("Mark 说周五来", (), dictionary=Dictionary(entries=(("人物", ("Mark",)),)))[1] == "<人物1> 说周五来"
+    assert words("Mark 说周五来", (), dictionary=Dictionary(keep=("Mark",))) == ("", "Mark 说周五来")
+    book = Codebook()
+    assert words("Will 来了", (), book=book)[1] == "<姓名1> 来了"
+    assert words("will Will come", (1,), book=book, turn=2)[1] == "will <姓名1> come"
+    assert [(c["code"], c["value"]) for c in book.codes] == [("<姓名1>", "Will")]
+
+
+def test_a_surname_first_that_is_a_word_too():
+    assert words("Stone, Will (Finance)", (), dictionary=Dictionary([("人物", ["Will Stone"])]))[1] == "<人物1> (Finance)"
+
+
+def test_a_company_called_by_a_common_word_is_still_replaced_everywhere():
+    assert words("Orchard 发来账单，Orchard 的电话", (), [("公司", "Orchard")])[1] == "<公司1> 发来账单,<公司1> 的电话"
+
+
+# ───────────── 公开的法律、标准、表格、考试、签证身份 ─────────────
+
+@pytest.mark.parametrize("name", [
+    "《民法典》第577条", "《劳动合同法》第三十九条", "《工伤保险条例》", "P60", "PA15", "C88", "CN22", "PSC", "MOT", "ILR", "ATAS", "EPC", "EICR", "UK261", "EU261", "UK GDPR", "GDPR", "ISO 8601",
+    "ISO 27001", "BS 7671", "EN 71", "GB/T 7714", "GB/T 7714-2015", "SOC 2020", "SIC 2007", "IR35", "PAYE", "CPR Part 32", "CIDRA 2012", "Section 75", "Section 21",
+    "section 20", "s.21", "Form N1", "Form C100", "Form 17", "Appendix FM", "Appendix FM-SE", "Appendix V", "Appendix Continuous Residence", "UKVI Appendix FM",
+    "Immigration Rules", "the Immigration Rules", "paragraph 39B", "Data Protection Act 2018", "Consumer Rights Act 2015", "Consumer Rights Act",
+    "section 75 of the Consumer Credit Act 1974", "Housing Act 2004", "Landlord and Tenant Act 1985", "Consumer Contracts Regulations 2013",
+    "Working Time Regulations 1998", "School Admissions Code", "Highway Code", "Hague Convention", "Apostille", "Deed Poll", "IELTS", "IELTS for UKVI", "TOEFL",
+    "A-level", "GCSE", "IB", "EAL", "EHCP", "Life in the UK Test", "Skilled Worker", "Graduate Route", "Right to Rent", "TDS", "DPS", "HPI", "AML",
+    "Regulation (EU) 2016/679", "General Conditions", "Railway Byelaws", "GPDO", "Lawful Development Certificate", "Specific Issue Order",
+    "High Income Child Benefit Charge", "Self Assessment", "National Minimum Wage", "Tax-Free Childcare", "Animal Health Certificate", "Emergency Travel Document",
+    "《民法典》", "民法典第577条", "《个人所得税法》第六条", "消费者权益保护法", "劳动合同法实施条例", "HSK", "CET-6", "The Home Office", "Traffic Management Act 2004", "Fraud Act 2006", "Children Act 1989",
+    "Employment Rights Act 1996", "Money Claim Online", "GDPR Article 6(1)(f)", "Article 6 GDPR", "Part 36", "CPR Part 36", "Equality Act 2010",
+    "Renters' Rights Act 2025", "Package Travel Regulations", "Unfair Contract Terms Act 1977",
+])
+def test_public_rules_and_forms_stay(name):
+    """谁都查得到的：本地模型列成哪一类都不换，再看一遍时列了也不换。"""
+    text = f"要看 {name} 是怎么规定的"
+    for cat in ("机构", "项目", "证件", "号码", "单号", "其他"):
+        assert code(text, [(cat, name)]) == normalize(text), cat
+        p = Pseudonymizer(Codebook(), Dictionary(), 1)
+        assert p.scan(p.apply(text), [(cat, name)]) == normalize(text), cat
+
+
+@pytest.mark.parametrize("name", [
+    "《青石计划方案》", "青石计划管理条例", "《和周砚秋的约定》", "Larkfield School Admissions Code", "BRP RZ1234567", "MOT 4471902", "Kestrel Rules", "《云杉贸易有限公司考勤办法》", "Class 2B", "Flat 21",
+    "Unit 5", "GWF071234567", "PCN LJ4471902A", "张明的做法", "Whitcombe Certificate", "Form 77291034", "Section Kestrel", "Ada", "Lisa", "Pat", "KF", "青石计划", "Bright Tax",
+    "Northgate Scheme", "CAS E4G8WS0A01B0Q3", "CoS C2G7K12345Q", "EPC 8891-2230", "好办法", "Harrow Orders",
+])
+def test_his_own_numbers_and_names_are_not_public_rules(name):
+    """带着他自己号码的、他单位的规章、和法律的写法像的私人名字：照换。"""
+    for cat in ("机构", "项目", "证件", "号码", "单号", "其他"):
+        assert not open_name(name, cat), cat

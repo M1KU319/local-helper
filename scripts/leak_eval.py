@@ -1041,11 +1041,15 @@ def collect(data: list, ids: set[str]) -> dict[str, list[tuple[str, str, str, bo
 FORMS = collect(ALL_DATA, ENTITIES.keys() - ERRAND_ENTITIES.keys())
 
 
+_STOP = re.compile(r"[,，.。;；:：!！?？、\n]")
+
+
 def found(text: str, book: dict[str, str] = {}) -> dict[str, list[tuple[str, str, bool, str, str, str]]]:
     """text 里露着哪些实体：{编号: [(原文写法, 小类, 是不是译法, 露着的词, 那一处的样子, 漏/半截/通用词)]}。先把代号换回真名，记住哪些字是从
     代号换回来的，再找每个登记的写法：整个写法都来自代号的不算；全是明着的是漏；一部分明着的是半截（名字被代号劈开），
     明着的词都在 COMMON_PARTS 里的是通用词。
-    英文、数字的写法两边不能连着同一类字（代号和明文的交界算隔开）。"""
+    英文、数字的写法两边不能连着同一类字（代号和明文的交界算隔开）。汉字的写法中间隔着逗号、句号，两边又都连着别的汉字的，是两句话的头尾
+    （「飞上海，东航」里没有海东），不算；「张/薇」「张，薇」照样算。"""
     full, covered = restored(text, book)
     t, bound, at = flat_b(full)
     edge = lambda k: bound[k] or covered[at[k - 1]] != covered[at[k]]        # noqa: E731
@@ -1055,7 +1059,9 @@ def found(text: str, book: dict[str, str] = {}) -> dict[str, list[tuple[str, str
             a = t.find(fw)
             while a >= 0:
                 b = a + len(fw)
-                if (a == 0 or edge(a) or not _clash(t[a - 1], fw[0])) and (b == len(t) or edge(b) or not _clash(fw[-1], t[b])):
+                if (a == 0 or edge(a) or not _clash(t[a - 1], fw[0])) and (b == len(t) or edge(b) or not _clash(fw[-1], t[b])) and not (
+                        _han(fw) and 0 < a and b < len(t) and not bound[a] and not bound[b] and _han(t[a - 1] + t[b])
+                        and any(_STOP.search(full[at[k - 1] + 1:at[k]]) for k in range(a + 1, b))):
                     inside = [covered[k] for k in at[a:b]]
                     if not all(inside):
                         x, y = max(0, at[a] - 8), at[b - 1] + 9
@@ -1478,7 +1484,7 @@ def main() -> None:
           + "；".join(f"{p} 对话 {len(qs)}、问题 {sum(len(v) for v in qs.values())}" for p, qs in phases)
           + f"；每问 {args.runs} 遍")
     print(f"提示词：{gateway.PLAN_VERSION}、{gateway.PREPARE_VERSION}、{gateway.PREPARE_FACTS_VERSION}"
-          f"{'、' + gateway.SCAN_VERSION if hasattr(gateway, 'SCAN_VERSION') else ''}"
+          f"、{gateway.SCAN_VERSION}、{gateway.WORDS_VERSION}"
           f"{'；描述和小时总结不带专有名词' if args.bare else ''}")
     tmp = Path(tempfile.mkdtemp(prefix="leak_eval_"))
     t0 = time.monotonic()
