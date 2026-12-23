@@ -1010,15 +1010,15 @@ def _span(plan: dict) -> str | None:
 
 _CHAT = re.compile(r"\[\d+\] \d\d-\d\d 周. (\d\d:\d\d) 消息｜[^｜]*｜([^：]*)：(.*)")
 _PIECE = re.compile(r"(?:(?:\d\d-\d\d 周. )?(\d\d:\d\d) )?(?:([^：/「」\s]{1,20})：)?(.*)")
-_QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(][^）)「」]{0,20}?)((?<![\d:])\d{1,2}:\d\d)(?![\d:]))?")
+_QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(](?:[\d\s月日号周星期一二三四五六天，,-]*[\s日号，,一二三四五六天])?)((?<![\d:])\d{1,2}:\d\d)(?=\s*[）)，,说发]))?")
 _SAYS = r"(?:说|问|回|答|发|讲|写|提)"
-_SAID_AT = re.compile(rf"(?<![\d:])(\d{{1,2}}:\d\d)(?![\d:])((?:(?!\d{{1,2}}:\d\d)[^，。；;、\n「」]){{0,24}}{_SAYS}[^，。；;\n「」\d]{{0,8}}[，：:,]?\s*)$")
+_SAID_AT = re.compile(rf"(?<![\d:])(\d{{1,2}}:\d\d)(?![\d:])((?:(?!\d{{1,2}}:\d\d|那[^条句次段])[^，。；;、\n「」—–]){{0,24}}{_SAYS}[^，。；;\n「」\d]{{0,8}}[，：:,]?\s*)$")
 
 
-def chat_lines(source: str) -> list[tuple[str, str, str]]:
-    """给模型看的资料里「消息」那几行，拆成一句一句：[(几点说的, 谁, 说了什么)]。写法见 _talks。一对一的对话里，标题是对方，另一个就是他本人，
-    写成「你」；屏幕上写成「我」的也是。"""
-    out = []
+def chat_lines(source: str) -> list[tuple[str, str, str, bool]]:
+    """给模型看的资料里「消息」那几行，拆成一句一句：[(几点说的, 谁, 说了什么, 这个对话里认没认出他本人)]。写法见 _talks。一对一的对话里，标题是对方
+    （和 Claude 的，对方是 Claude），另一个就是他本人，写成「你」；屏幕上写成「我」的、别的对话里叫这个名字的也是。"""
+    talks, me = [], {"我"}
     for clock, title, rest in _CHAT.findall(source):
         said, who = [], ""
         for piece in rest.split(" / "):
@@ -1026,18 +1026,21 @@ def chat_lines(source: str) -> list[tuple[str, str, str]]:
             clock, who = at or clock, name or who
             said.append((clock, who, text))
         people = {w for _, w, _ in said}
-        his = people - {title} if title in people and len(people) == 2 else {"我"}
-        out += [(at, "你" if w in his else w, text) for at, w, text in said]
-    return out
+        if len(people) == 2 and (other := people & {title, "Claude"}):
+            me |= people - other
+        talks.append((said, people))
+    return [(at, "你" if w in me else w, text, bool(people & me)) for said, people in talks for at, w, text in said]
 
 
 def fix_said(text: str, source: str) -> str:
     """回答里用「」引了一句聊天的，紧挨着写的几点、谁说的，照资料里那一句改对：模型从一长行里抄，会抄成旁边那一句的。只改认得准的：引的话在资料里只有
-    一个人、一个时间说过；几点后面跟着「说、问、回」再到引号，或者写在引号后面的括号里；引号前的那半句里没有「他」「对方」，说话的人只写了一个。"""
+    一个人、一个时间说过；几点后面跟着「说、问、回」再到引号，或者写在引号后面的括号里；引号前的那半句里没有「他」「对方」，说话的人只写了一个。
+    这个对话里认不出哪个是他本人的，「你」不动；写的钟点是资料里另一句话的才改，
+    引的话里自己就有的（「赶早上 9:30 那班船」）、哪一句都不是的（括号里写「即 15:30」、火车 08:15 开）不是几点说的。"""
     lines = chat_lines(source)
-    names = re.compile("|".join(map(re.escape, sorted({w for _, w, _ in lines if w}, key=len, reverse=True))) or "(?!)")
+    names = re.compile("|".join(map(re.escape, sorted({w for _, w, *_ in lines if w}, key=len, reverse=True))) or "(?!)")
 
-    def speaker(before: str, who: str) -> str:
+    def speaker(before: str, who: str, known: bool) -> str:
         at = max(before.rfind(c) for c in "，。；;\n」") + 1
         half = before[at:]
         if not re.search(rf"{_SAYS}[^，。；;\n「」]{{0,8}}[，：:,]?\s*$", half) or re.search("[他她]|对方", half):
@@ -1045,7 +1048,7 @@ def fix_said(text: str, source: str) -> str:
         named = list(names.finditer(half))
         to = [x for x in named if half[:x.start()].rstrip().endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]        # 说给谁听的
         by = [x for x in named if x not in to]
-        if len(by) != 1 or len(to) > 1 or by[0][0] == who or re.match(r"\s*[的里上中那]", half[by[0].end():]):        # 「在 Claude 里」是在哪儿说的
+        if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or re.match(r"\s*[的里上中那]", half[by[0].end():]):        # 「在 Claude 里」是在哪儿说的
             return before
         new = {by[0].start(): who} | ({to[0].start(): by[0][0]} if to and to[0][0] == who else {})                       # 说反了的，两个人对调
         return before[:at] + names.sub(lambda x: new.get(x.start(), x[0]), half)
@@ -1053,14 +1056,15 @@ def fix_said(text: str, source: str) -> str:
     out, end = "", 0
     for m in _QUOTED.finditer(text):
         before, quote, end = text[end:m.start()], m[0], m.end()
-        said = [(at, who) for at, who, body in lines if when.flat(m[1]).strip("。，！？…,.!?") in when.flat(body)]
-        clocks, whose = {at for at, _ in said}, {who for _, who in said}
+        said = [x for x in lines if when.flat(m[1]).strip("。，！？…,.!?") in when.flat(x[2])]
+        clocks, whose, known = {x[0] for x in said}, {x[1] for x in said}, any(x[3] for x in said)
         if len(clocks) == 1:
             clock = min(clocks)
-            before = _SAID_AT.sub(lambda x: (x[1] if x[1].zfill(5) == clock else clock) + x[2], before)
-            if m[3] and m[3].zfill(5) != clock:
+            others = {x[0] for x in lines if x[0].lstrip("0") not in m[1]} - {clock}
+            before = _SAID_AT.sub(lambda x: (clock if x[1].zfill(5) in others else x[1]) + x[2], before)
+            if m[3] and m[3].zfill(5) in others:
                 quote = f"「{m[1]}」{m[2]}{clock}"
-        out += (speaker(before, min(whose)) if len(whose) == 1 and min(whose) else before) + quote
+        out += (speaker(before, min(whose), known) if len(whose) == 1 and min(whose) else before) + quote
     return out + text[end:]
 
 

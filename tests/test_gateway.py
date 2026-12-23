@@ -521,10 +521,28 @@ def test_who_said_it_and_when_follow_the_source(answer, right):
 
 @pytest.mark.parametrize("answer, right", [
     *((x, x) for x in ("你在 Claude 里说「旧表先留十四天」", "你跟 Claude 说「旧表先留十四天」", "你在 Claude 上写「旧表先留十四天」", "你在和 Claude 的对话里说「旧表先留十四天」", "你告诉 Claude：说好「旧表先留十四天」")),
-    ("Claude 21:00 说「旧表先留十四天」", "李四 21:03 说「旧表先留十四天」"), ("李四跟 Claude 说「好，十四天以后再删」", "Claude跟 李四 说「好，十四天以后再删」")])
+    ("Claude 21:00 说「旧表先留十四天」", "你 21:03 说「旧表先留十四天」"), ("你跟 Claude 说「好，十四天以后再删」", "Claude跟 你 说「好，十四天以后再删」")])
 def test_talking_to_claude_in_claude_is_not_claude_talking(answer, right):
     """和 AI 助手的对话：Claude 是在哪儿说的、说给谁听的，不是说话的人，名字不换。"""
     assert gateway.fix_said(answer, "[3] 12-08 周二 21:00 消息｜Claude｜etl 重构：Claude：先把日志打出来 / 21:03 李四：旧表先留十四天 / 21:04 Claude：好，十四天以后再删") == right
+
+
+_GROUP = "[1] 12-09 周三 09:40 消息｜WeChat｜家长群：Sarah：改到周日下午三点 / 江远：好的，周日我送孩子过去 / 09:52 momo：收到，周日见"
+
+
+@pytest.mark.parametrize("answer, source, right", [
+    ("你回过「好的，周日我送孩子过去」", _GROUP, "你回过「好的，周日我送孩子过去」"),                            # 群里认不出哪个是他本人：「你」不动
+    ("你回过「好的，周日我送孩子过去」", _GROUP + "\n[2] 12-08 周二 20:00 消息｜Slack｜Hannah：Hannah：done? / Yuan J：yes", "你回过「好的，周日我送孩子过去」"),
+    ("momo 说「改到周日下午三点」", _GROUP, "Sarah 说「改到周日下午三点」"),
+    ("Sarah 回过「好的，周日我送孩子过去」", _GROUP + "\n[2] 12-08 周二 20:00 消息｜WeChat｜老宋：老宋：到了没有 / 江远：到了", "你 回过「好的，周日我送孩子过去」"),      # 别的对话里认出来了
+    ("Claude 说「浴室先不做防水」", "[1] 11-18 周三 20:00 消息｜Claude｜装修：Claude：先列一张表 / 20:05 江远：浴室先不做防水", "你 说「浴室先不做防水」"),      # 和 Claude 两个人的对话，标题不是对方
+    *((x, "[1] 10-31 周六 21:30 消息｜Claude｜旅行攻略：Claude：第 4 天去冰河湖，赶早上 9:30 那班船。", x) for x in (
+        "船是早上 09:30 那班——攻略里写的「第 4 天去冰河湖，赶早上 9:30 那班船」", "早上 09:30 那班船，攻略里写的「第 4 天去冰河湖」", "赶 09:30 那班船是攻略里写的「第 4 天去冰河湖」")),     # 船几点开，不是几点说的
+    *((x, _GROUP + "\n[2] 12-08 周二 15:00 消息｜WeChat｜家长群：Sarah：三点半放学，记得来接 / 15:30 momo：好 / 08:15 momo：早", x) for x in (
+        "Sarah 说「三点半放学，记得来接」（即 15:30）", "「三点半放学，记得来接」（校车 12 月 8 日 08:15 开）", "「三点半放学，记得来接」（12 月 8 日 08:15 开的校车）", "Sarah 说「三点半放学，记得来接」（15:35）")),
+    ("Sarah 说「改到周日下午三点」（12-09 周三 09:52）", _GROUP, "Sarah 说「改到周日下午三点」（12-09 周三 09:40）"), ("「改到周日下午三点」（9:52）", _GROUP, "「改到周日下午三点」（09:40）")])
+def test_only_the_time_it_was_said_and_the_one_who_said_it_change(answer, source, right):
+    assert gateway.fix_said(answer, source) == right
 
 
 def test_the_days_ahead_are_found_where_they_were_talked_about(env, tmp_path):
