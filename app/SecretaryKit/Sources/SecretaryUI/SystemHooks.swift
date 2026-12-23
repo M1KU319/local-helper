@@ -47,7 +47,7 @@ public enum SystemHooks {
         #endif
     }
 
-    /// 你自己扫码或粘贴配好对以后：打开通知；Mac 上设成登录时打开。
+    /// 你自己扫码或点“配对”配好以后：打开通知；Mac 上设成登录时打开。
     public static func afterPairing(_ model: AppModel) async throws {
         #if os(macOS)
         try LoginItem.set(true)

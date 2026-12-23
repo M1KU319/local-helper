@@ -666,7 +666,8 @@ def heard(lh, c, what: str) -> tuple[str, datetime]:
     from test_voice import FakeAsr
     lh.asr = FakeAsr()
     lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": what, "when": "明天下午三点", "repeat": None, "until": None}]}
-    t = datetime.now().astimezone() - timedelta(hours=1)
+    now = datetime.now().astimezone()
+    t = max(now - timedelta(hours=1), now.replace(hour=0, minute=0, second=0, microsecond=0))      # 半夜跑也是今天录的：「明天」才是明天
     ext, _ = upload(lh, c, [f"明天下午三点{what}"], t)
     transcribe_all(lh)
     screened(lh, ext)

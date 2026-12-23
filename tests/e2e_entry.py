@@ -68,6 +68,9 @@
 - 钥匙、文件库、日记、词典都在 $TMPDIR/local-helper-e2e/，每次起时重建。词典是编的。
 - 向量模型用本机的 Ollama：只从 .env 里读 LOCAL_HELPER_EMBED_URL、LOCAL_HELPER_EMBED_MODEL 两行。
 - 配对文字里的 url 和 local 都是 http://127.0.0.1:8092/lh。
+- Mac 版 App 配对连的套接字在 ~/Library/Application Support/bid.smarttally.secretary.test/pair.sock：用测试的 bundle id 编的那份 App
+  （xcodebuild … LH_BUNDLE_ID=bid.smarttally.secretary.test）找到的就是这个入口。`-LHPair YES` 启动它就自己配上，
+  不问通知的权限；`open -g -j` 起不露窗口。
 - 假本地模型：定查什么 → 什么都不查，问题里有“提醒”“叫我”就判断为要提醒；挑资料改写 → 问题原样、认出编的几个名字；
   摘提醒 → 用正则摘“提醒我”后面的事、“明天上午 9 点”“10 分钟后”“早晚8点”“早上7点和晚上10点”这类时间、“每天”“每周一”
   “工作日”这类重复和“这周”“月底”这类截止；找跟进 → 话里有“面试”就记一条明天上午的；
@@ -95,7 +98,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
@@ -116,6 +118,7 @@ ENTRY, CLOUD, LOCAL = 8092, 8094, 8095
 DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
 TMP = Path(tempfile.gettempdir()) / "local-helper-e2e"
 URL = f"http://127.0.0.1:{ENTRY}/lh"
+PAIR_SOCKET = Path.home() / "Library" / "Application Support" / "bid.smarttally.secretary.test" / "pair.sock"
 DICTIONARY = """# 词典（联调用，全是编的）
 
 ## 你
@@ -158,6 +161,8 @@ def env() -> dict[str, str]:
         "LOCAL_HELPER_HABITS": str(TMP / "我的习惯.md"),
         "LOCAL_HELPER_SECRETARY_DIR": str(TMP / "secretary"),
         "LOCAL_HELPER_SECRETARY_URL": URL,
+        "LOCAL_HELPER_SECRETARY_LOCAL_URL": URL,
+        "LOCAL_HELPER_PAIR_SOCKET": str(PAIR_SOCKET),
         "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{LOCAL}/v1",
         "LOCAL_HELPER_VISION_MODEL": "fake-local",
         "LOCAL_HELPER_CLOUD_URL": f"http://127.0.0.1:{CLOUD}/v1",
@@ -172,7 +177,8 @@ if sys.argv[1:] == ["--no-cloud"]:
 
 from local_helper.config import Settings  # noqa: E402
 from local_helper.db import make_pool, migrate  # noqa: E402
-from local_helper.secretary import cli  # noqa: E402
+from local_helper.secretary import cli, pairing  # noqa: E402
+from local_helper.secretary.keys import Keys  # noqa: E402
 
 
 # ───────────── 库和临时目录 ─────────────
@@ -193,14 +199,12 @@ def reset() -> None:
 
 
 def pair_line() -> str:
-    """生成一个配对码；local 改成联调入口的地址（local-helper secretary pair 写死的是正式的 8091）。"""
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=1)
     try:
-        invite = cli.pair(pool, s, out=io.StringIO())
+        return pairing.invite(pool, s, Keys(s.secretary_dir))
     finally:
         pool.close()
-    return json.dumps({**invite, "local": URL}, ensure_ascii=False, separators=(",", ":"))
 
 
 # ───────────── 假的本地模型（8095）─────────────
@@ -321,8 +325,10 @@ class Local(BaseHTTPRequestHandler):
             name = re.search(r"「(.+?)」", prompt).group(1)
             kind, verdict = {"白鹭": ("项目", "隐私"), "Raycast": ("软件", "公开")}.get(name, ("机构", "拿不准"))
             ans = {"what": "编的理由", "kind": kind, "verdict": verdict}
-        elif "你来挑错：从它能不能看出跟他有关系" in prompt:             # 判成公开的再看一遍
-            ans = {"what": "大家都用的", "open": True, "tied": False}
+        elif "你来挑错：它是外面公开的东西，还是他这边的东西" in prompt:             # 判成公开的再看一遍
+            ans = {"what": "大家都用的", "open": "知道", "tied": False}
+        elif "只凭你本来就知道的答" in prompt:                          # 光给名字，问认不认识
+            ans = {"what": "大家都用的", "know": "知道"}
         elif "是哪一级的地方？" in prompt:                            # 要写成公开的再看是哪一级的地方
             ans = {"what": "软件", "level": "不是地方"}
         elif "他自己写了一句它是什么" in prompt:                        # 照他写的一句归类

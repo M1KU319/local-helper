@@ -1,6 +1,6 @@
 """local-helper secretary …：秘书 App 的入口在 Mac 上的命令（docs/秘书后台.md）。
 
-  pair [--copy]                     生成配对码：终端里画二维码，下面打出同样内容的一行；--copy：不画，那一行直接放进剪贴板（Mac 版 App 粘贴它）
+  pair                              生成配对码：终端里画给 iPhone 扫的二维码，下面打出同样内容的一行
   devices                           列出配对过的设备
   revoke dev_…                      吊销：之后的请求被拒、开着的连接马上断、推送令牌作废
   reset-keys                        怀疑私钥泄露：删掉入口的全部钥匙、生成新的，所有设备要重新配对
@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 import time
 import uuid
@@ -30,29 +29,20 @@ from .. import auth
 from ..blobstore import make_blobstore
 from ..config import Settings
 from ..db import make_pool
-from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, LOCAL_URL, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
+from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, pairing
 from .keys import Keys
 from .when import cli_repeat, local_zone
 
 
-def pair(pool, s: Settings, out=sys.stdout, *, copy: bool = False) -> dict:
+def pair(pool, s: Settings, out=sys.stdout) -> dict:
     keys = Keys(s.secretary_dir)
     if not keys.ohttp:
         keys.rotate()                                  # 入口还没起过：先生成（入口起来时读同一个目录）
-    with pool.connection() as conn:
-        code, expires = auth.create_pair_code(conn, ["chat"], 15)
-    invite = {"lh_pair": 1, "url": s.secretary_url or "", "local": LOCAL_URL, "code": code,
-              "ohttp_keys": wire.b64(keys.ohttp_keys()), "push_keys": keys.push_keys(),
-              "exp_ms": int(expires.timestamp() * 1000)}
-    line = json.dumps(invite, ensure_ascii=False, separators=(",", ":"))
-    if copy:
-        subprocess.run(["/usr/bin/pbcopy"], input=line.encode(), check=True)
-        print(f"配对的那一行在剪贴板里了：到 Mac 版 App 里粘贴。15 分钟内有效（到 {expires.astimezone():%H:%M}），只能用一次。", file=out)
-        return invite
+    line = pairing.invite(pool, s, keys)
+    invite = json.loads(line)
     segno.make(line, error="l").terminal(out=out, compact=True)
     print(line, file=out)
-    print(f"15 分钟内有效（到 {expires.astimezone():%H:%M}），只能用一次。iPhone：在 App 里扫码。"
-          "Mac 版 App：把上面那一行粘进去。", file=out)
+    print(f"15 分钟内有效（到 {datetime.fromtimestamp(invite['exp_ms'] / 1000):%H:%M}），只能用一次。iPhone：在 App 里扫码。", file=out)
     if not s.secretary_url:
         print("外部地址还没配（.env 的 LOCAL_HELPER_SECRETARY_URL）：二维码里的 url 是空的，"
               "iPhone 要等 Cloudflare 隧道接好后重新生成再扫。", file=out)
@@ -206,8 +196,7 @@ def beat_text(b: dict) -> str:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="local-helper secretary", description="秘书 App 的入口")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("pair", help="生成配对码和二维码")
-    p.add_argument("--copy", action="store_true", help="不画二维码，把配对的那一行放进剪贴板（给 Mac 版 App 粘贴）")
+    sub.add_parser("pair", help="生成配对码和给 iPhone 扫的二维码")
     sub.add_parser("devices", help="列出配对过的设备")
     p = sub.add_parser("revoke", help="吊销一台设备")
     p.add_argument("device_id")
@@ -230,7 +219,7 @@ def main(argv: list[str]) -> int:
     pool = make_pool(s.dsn, max_size=2)
     try:
         if args.cmd == "pair":
-            pair(pool, s, copy=args.copy)
+            pair(pool, s)
         elif args.cmd == "devices":
             devices(pool)
         elif args.cmd == "revoke":

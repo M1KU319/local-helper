@@ -17,7 +17,7 @@
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
   GET  /v1/series   /v1/series/{名字}   时间序列
   GET  /v1/events                   结构化事件
-  GET  /v1/memory/facts  /v1/memory/habits   秘书记住的事：关于你（可以带 q 只要含这些词的）、你的习惯；在用的，真名；
+  GET  /v1/memory/facts  /v1/memory/habits   秘书记住的事：关于你（可以带 q 只要含这些词的；values=1 连每条里的名字和类型一起给，./do 的关卡用）、你的习惯；在用的，真名；
                                     读以前先读回两个文件（memory.sync，不填 values）
 秘书网关（只在本机用，见 docs/秘书网关.md）：
   POST /v1/gateway/ask              问一句（需要 chat 权限：会把换了代号的问题和资料发给云端）：一行一个 JSON 事件，
@@ -420,10 +420,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         memory.sync(memory.Files(pool, ctx.blobs, settings.max_batch_bytes, Path(settings.about_me), Path(settings.habits)))
 
     @app.get("/v1/memory/facts")
-    def get_facts(q: str | None = None, _c: Caller = Depends(need("read"))):
+    def get_facts(q: str | None = None, values: bool = False, _c: Caller = Depends(need("read"))):
         read_back()
         with pool.connection() as conn:
-            return {"facts": [memory.local_obj(e) for e in memory.find_facts(conn, q)],
+            return {"facts": [memory.local_obj(e) | ({"values": e["values"]} if values else {}) for e in memory.find_facts(conn, q)],
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/memory/habits")

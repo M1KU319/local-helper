@@ -84,7 +84,7 @@ class Client:
 
     @classmethod
     def from_invite(cls, line: str, *, local: bool = True, **kw) -> "Client":
-        """读二维码（或 Mac 版粘贴）的那一行。local：连本机地址（Mac 版），否则连外部地址（iPhone）。"""
+        """读配对的那一行（二维码里的，或 pair.sock 给的）。local：连本机地址（Mac 版），否则连外部地址（iPhone）。"""
         inv = json.loads(line)
         if inv["lh_pair"] != 1:
             raise ValueError("配对格式不是第 1 版")

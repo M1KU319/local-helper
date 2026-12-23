@@ -60,11 +60,15 @@ class Settings:
     stale_hours: int = 24
 
     # 秘书 App 的入口（docs/秘书后台.md）：入口自己的钥匙放在这个目录（默认在项目目录里，不看当前目录）；
-    # 外部地址（Cloudflare 子域名上的 …/lh）写进配对二维码
+    # 外部地址（Cloudflare 子域名上的 …/lh）和本机地址写进配对的内容
     secretary_dir: str = str(ROOT / "data" / "secretary")
     # 办事（./do）正在办的放在哪：一件一个文件夹，办完都进了总账就没了。秘书后台往里写 noted.txt（记下了什么）
     errand_dir: str = str(ROOT / "data" / "errand")
     secretary_url: str | None = None
+    secretary_local_url: str = "http://127.0.0.1:8091/lh"
+    # 给同一台 Mac 上的 App 配对用的 Unix 套接字（secretary/pairing.py）。App 按自己的 bundle id 找它。
+    # 正式的路径只在 from_env 里：测试自己建的 Settings 不给路径，入口就起不来，不会占掉正式的那个
+    pair_socket: str | None = None
     # 推送（docs/秘书接口.md 第 4.4 节）：Team ID、iOS App 的 bundle id，每个环境的 Key ID 和 .p8 文件。没配就不发推送
     apns_team_id: str | None = None
     apns_topic: str | None = None
@@ -126,6 +130,9 @@ class Settings:
             secretary_dir=env("LOCAL_HELPER_SECRETARY_DIR", d.secretary_dir),
             errand_dir=env("LOCAL_HELPER_ERRAND_DIR", d.errand_dir),
             secretary_url=env("LOCAL_HELPER_SECRETARY_URL") or None,
+            secretary_local_url=env("LOCAL_HELPER_SECRETARY_LOCAL_URL", d.secretary_local_url),
+            pair_socket=env("LOCAL_HELPER_PAIR_SOCKET",
+                            str(Path.home() / "Library/Application Support/bid.smarttally.secretary/pair.sock")),
             apns_team_id=env("LOCAL_HELPER_APNS_TEAM_ID") or None,
             apns_topic=env("LOCAL_HELPER_APNS_TOPIC") or None,
             apns_key_id_sandbox=env("LOCAL_HELPER_APNS_KEY_ID_SANDBOX") or None,

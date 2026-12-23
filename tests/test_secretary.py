@@ -3,10 +3,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
+import shutil
 import socket
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -24,11 +29,11 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from local_helper.cloud import Cloud
 from local_helper.config import Settings
 from local_helper.projections import Ctx
-from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, wire
+from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, pairing, wire
 from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
-from local_helper.secretary.server import Entrance, Reply
+from local_helper.secretary.server import ROUTES, Entrance, Reply
 from local_helper.vision import THINK_TOKENS, Vision
 
 CLOUD_MODEL, CLOUD_KEY = "gemini-4-carbon", "test-key-not-real"
@@ -46,7 +51,9 @@ CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个�
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
-JUDGE, LOOK, LEVEL, NAME_SAID = "一个名字是不是他的隐私", "你来挑错：从它能不能看出跟他有关系", "是哪一级的地方？", "他自己写了一句它是什么"
+JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
+    "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
+    "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
 
 
 def fill_none(prompt: str) -> dict:
@@ -70,7 +77,8 @@ class FakeLocal:
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
-                        LOOK: {"what": "不知道", "open": False, "tied": True}, LEVEL: {"what": "软件", "level": "不是地方"},
+                        LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
+                        USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
                         NAME_SAID: {"kind": "其他", "verdict": "隐私"},
                         FOLLOWUP: {"done": False, "message": "上次你说的事办了吗？", "alert": "问问那件事"},
                         CHECK: {"tell": False, "message": "", "alert": ""}}
@@ -163,12 +171,14 @@ class Lh:
         p8 = ec.generate_private_key(ec.SECP256R1())                    # 假的 APNs 钥匙，测试里现生成
         (tmp_path / "AuthKey_TEST.p8").write_bytes(p8.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
         self.apns = FakeApns(p8.public_key())
+        self.short = Path(tempfile.mkdtemp(prefix="lh-", dir="/tmp"))      # 套接字的路径最长 104 个字节，tmp_path 太长
         self.settings = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"),
                                  diary_dir=str(tmp_path / "总结"), secretary_dir=str(keys_dir or tmp_path / "secretary"),
                                  apns_team_id=TEAM, apns_topic=TOPIC, apns_key_id_sandbox=KEY_ID,
                                  apns_key_file_sandbox=str(tmp_path / "AuthKey_TEST.p8"),
                                  checklist=str(tmp_path / "检查清单.md"), about_me=str(tmp_path / "关于我.md"),
-                                 habits=str(tmp_path / "我的习惯.md"), **settings)
+                                 habits=str(tmp_path / "我的习惯.md"), pair_socket=str(self.short / "app" / "pair.sock"),
+                                 **settings)
         (tmp_path / "词典.md").write_text("# 词典\n\n## 人物\n\n- 张三\n")
         Path(self.settings.secretary_dir).mkdir(mode=0o700, exist_ok=True)   # 目录已有：不跑 tmutil（一次 11 秒，单测一项）
         self.ctx = Ctx(blobs=env.ctx.blobs, embedder=env.embedder,
@@ -202,6 +212,7 @@ class Lh:
     def stop(self):
         self.server.should_exit = True
         self.thread.join(10)
+        shutil.rmtree(self.short, ignore_errors=True)
 
     def scalar(self, sql: str, *args):
         return self.env.scalar(sql, *args)
@@ -220,7 +231,6 @@ class Lh:
 
     def beat(self, now: datetime | None = None):
         """拨钟（带这台 Mac 的时区），心跳一次。"""
-        import asyncio
         if now is not None:
             self.now = now
         asyncio.run_coroutine_threadsafe(self.app.heartbeat(), self.app.loop).result(30)
@@ -406,7 +416,6 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
 
         async def receive():
             return sent.pop(0)
-        import asyncio
         caller, plaintext, hctx, enc = asyncio.run(app.outer(scope, receive))
         assert caller.keyid == keyid and plaintext == bytes.fromhex(req["plaintext"])
         assert json.loads(plaintext) == json.loads(req["envelope"])
@@ -416,14 +425,58 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
 
 # ───────────── 配对（第 2 节）─────────────
 
-def test_pair_copy_puts_the_line_on_the_clipboard(lh, env, monkeypatch):
-    """--copy：那一行原样进剪贴板，终端里不画二维码、也不打出来。不动真的剪贴板。"""
-    ran = []
-    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kw: ran.append((cmd, kw)))
-    out = io.StringIO()
-    inv = cli.pair(env.pool, lh.settings, out=out, copy=True)
-    assert ran == [(["/usr/bin/pbcopy"], {"input": json.dumps(inv, ensure_ascii=False, separators=(",", ":")).encode(), "check": True})]
-    assert "剪贴板" in out.getvalue() and inv["code"] not in out.getvalue() and "█" not in out.getvalue()
+def from_socket(path: str) -> str:
+    """连上 pair.sock，读到对方关掉为止。"""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect(path)
+        return b"".join(iter(lambda: s.recv(4096), b"")).decode()
+
+
+def test_pair_socket_gives_an_invite_to_this_user_only(lh, env):
+    """同一台 Mac 上的 App：连上套接字拿到一行，和命令生成的一样，当场配上。"""
+    path = Path(lh.settings.pair_socket)
+    assert stat.S_ISSOCK(path.stat().st_mode)
+    assert oct(path.stat().st_mode & 0o777) == "0o600" and oct(path.parent.stat().st_mode & 0o777) == "0o700"
+    line = from_socket(str(path))
+    inv, by_command = json.loads(line), cli.pair(env.pool, lh.settings, out=io.StringIO())
+    assert "\n" not in line and inv.keys() == by_command.keys() and inv["code"] != by_command["code"]
+    assert all(inv[k] == by_command[k] for k in ("lh_pair", "url", "local", "ohttp_keys", "push_keys"))
+    assert lh.scalar("SELECT count(*) FROM pair_codes WHERE scopes = '{chat}'") == 2
+    c = Client.from_invite(json.dumps({**inv, "local": lh.url}), platform="macos")
+    c.pair("我的 Mac")
+    assert c.hello()["device_id"] == c.device_id
+    assert json.loads(from_socket(str(path)))["code"] != inv["code"]             # 每连一次一份新的
+
+
+def test_pair_socket_is_not_an_http_route(lh):
+    """8091 上要不到配对码：隧道来的请求也是从 127.0.0.1 进来的。"""
+    for method in ("GET", "POST"):
+        for path in ("/pair", "/v1/pair", "/pair.sock"):
+            assert httpx.request(method, lh.url.removesuffix("/lh") + path).status_code == 404
+    assert lh.scalar("SELECT count(*) FROM pair_codes") == 0
+    assert [p.pattern for _, p, _ in ROUTES if "pair" in p.pattern] == ["/v1/pair"]      # 只有用码来配对的那一个
+
+
+def test_pair_socket_is_removed_on_exit_and_replaced_when_left_over(lh):
+    path = Path(lh.settings.pair_socket)
+    lh.server.should_exit = True
+    lh.thread.join(10)
+    assert not path.exists() and path.parent.exists()
+    with socket.socket(socket.AF_UNIX) as left:                                  # 上次被 kill -9，留下一个没人听的
+        left.bind(str(path))
+    os.chmod(path.parent, 0o755)
+    lh.start()
+    assert oct(path.stat().st_mode & 0o777) == "0o600" and oct(path.parent.stat().st_mode & 0o777) == "0o700"
+    assert json.loads(from_socket(str(path)))["lh_pair"] == 1
+
+
+def test_an_entrance_without_a_pair_socket_path_does_not_start(env, tmp_path):
+    """正式的路径只从 .env 那条路来：测试忘了给，入口起不来，不会占掉正式的那个。"""
+    assert Settings().pair_socket is None
+    assert Settings.from_env().pair_socket.endswith("/Library/Application Support/bid.smarttally.secretary/pair.sock")
+    with pytest.raises(TypeError):
+        asyncio.run(pairing.listen(env.pool, Settings(dsn=DSN), Keys(tmp_path)))
 
 
 def test_pairing_invite_and_codes(lh, env):
@@ -432,6 +485,7 @@ def test_pairing_invite_and_codes(lh, env):
     text = out.getvalue()
     line = json.dumps(inv, ensure_ascii=False, separators=(",", ":"))
     assert line in text.splitlines() and ("▀" in text or "▄" in text or "█" in text)   # 二维码，下面是同样内容的一行
+    assert "iPhone" in text and "Mac 版" not in text and "粘" not in text
     assert set(inv) == {"lh_pair", "url", "local", "code", "ohttp_keys", "push_keys", "exp_ms"}
     assert inv["lh_pair"] == 1 and inv["local"] == "http://127.0.0.1:8091/lh" and inv["url"] == ""
     keys = wire.parse_ohttp_keys(wire.unb64(inv["ohttp_keys"]))
@@ -825,7 +879,6 @@ def test_push_payload_and_apns_answers(lh, env):
     async_send = lh.app.pusher.send
 
     def push(body: str):
-        import asyncio
         fut = asyncio.run_coroutine_threadsafe(async_send("proactive", INBOX, uid(), "秘书", body), lh.app.loop)
         tasks = fut.result(5)
         for t in tasks:

@@ -24,6 +24,7 @@ final class StubClient: SecretaryClient {
     }
 
     func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing { fatalError() }
+    func localInvite() async throws -> String { fatalError() }
     func hello(_ device: DeviceInfo) async throws -> Hello { fatalError() }
     func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage { fatalError() }
     func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
@@ -359,6 +360,20 @@ struct AppModelTests {
         try await m.forgetPairing()
         #expect(!m.isPaired && m.conversations.isEmpty)
         await #expect(throws: SecretaryError.rejected) { try await m.syncOnce(wait: 0) }
+    }
+
+    /// Mac 版点“配对”：跟后台要一份内容，马上配上。后台没在跑：说清楚，还是没配对。
+    @Test func pairingHere() async throws {
+        let m = try AppModel(client: demoFake(paired: false), device: me, store: try tempStore(), pairing: nil)
+        try await m.pairHere()
+        #expect(m.isPaired)
+        m.setActive(false)
+
+        var options = FakeSecretaryClient.Options.instant
+        options.offline = true
+        let down = try AppModel(client: demoFake(options, paired: false), device: me, store: try tempStore(), pairing: nil)
+        await #expect(throws: SecretaryError.backendDown) { try await down.pairHere() }
+        #expect(!down.isPaired)
     }
 
     /// Mac 上没配云端：hello 里说了，每一轮只在 Mac 上答，没有发给云端的原文；答的过程里写明是没配云端。

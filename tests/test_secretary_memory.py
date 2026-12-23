@@ -432,6 +432,9 @@ def test_memory_tools(lh, env):
     assert [f["id"] for f in some["facts"]] == ["f1"] and facts["freshness"]
     assert [(h["id"], h["line"], h["origin"]) for h in habits["habits"]] == [("h1", "邮件都用英文回", "你说的")]
     assert "section" not in habits["habits"][0]
+    # 名字和类型只给要了的（./do 的关卡），工具给模型的那份没有
+    [f1] = env.r.get("/v1/memory/facts", values=True)["facts"]
+    assert f1["values"] == [{"value": "王芳", "type": "人物"}] and f1 | facts["facts"][0] == f1 and "values" not in facts["facts"][0]
 
 
 # ───────────── 换代号（不走入口）─────────────

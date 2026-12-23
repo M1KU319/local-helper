@@ -8,6 +8,11 @@ public protocol SecretaryClient: Sendable {
     /// `POST /v1/pair`。真实现在这里生成 Secure Enclave 钥匙，配好后把钥匙和 `device_id` 存进钥匙串。
     func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing
 
+    #if os(macOS)
+    /// 跟同一台 Mac 上的后台要一份新的配对内容（2.1 那一行 JSON，15 分钟、一次性）。后台没在跑抛 `backendDown`。
+    func localInvite() async throws -> String
+    #endif
+
     /// `POST /v1/hello`：每次启动、回到前台先调。
     func hello(_ device: DeviceInfo) async throws -> Hello
 

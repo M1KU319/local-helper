@@ -13,6 +13,7 @@ public struct SettingsView: View {
     @State private var confirmForget = false
     @State private var failure: String?
     #if os(macOS)
+    @Environment(Router.self) private var router
     @State private var launchAtLogin = SystemHooks.LoginItem.isOn
     #endif
 
@@ -84,6 +85,14 @@ public struct SettingsView: View {
                 #endif
             }
 
+            #if os(macOS)
+            Section {
+                Button("添加 iPhone…") { router.addingPhone = true }
+            } footer: {
+                Text("显示一个二维码，用 iPhone 上的“秘书”扫，就和这台 Mac 配好对了。")
+            }
+            #endif
+
             Section {
                 LabeledContent("名字", value: model.device.name)
                 if let p = model.pairing {
@@ -108,6 +117,9 @@ public struct SettingsView: View {
         .modifier(ScrollForScreenshot(proxy: proxy, id: "forget"))
         }
         .navigationTitle("设置")
+        #if os(macOS)
+        .sheet(isPresented: Binding(get: { router.addingPhone }, set: { router.addingPhone = $0 })) { AddPhoneView() }
+        #endif
         .confirmationDialog("忘掉这次配对？", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("忘掉配对，重新配对", role: .destructive) { run { try await model.forgetPairing() } }
         } message: {

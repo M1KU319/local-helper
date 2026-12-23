@@ -40,12 +40,20 @@ def ledger(env, monkeypatch):
             self.end_headers()
             self.wfile.write(out)
 
+        def do_GET(self) -> None:
+            r = env.http.request("GET", self.path, headers={"Authorization": self.headers["Authorization"]})
+            self.send_response(r.status_code)
+            self.send_header("Content-Length", str(len(r.content)))
+            self.end_headers()
+            self.wfile.write(r.content)
+
         def log_message(self, *a) -> None:
             pass
     server = ThreadingHTTPServer(("127.0.0.1", 0), Pipe)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("LOCAL_HELPER_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("LOCAL_HELPER_TOKEN", env.w.headers["Authorization"].removeprefix("Bearer "))
+    monkeypatch.setenv("LOCAL_HELPER_READ_TOKEN", env.r.headers["Authorization"].removeprefix("Bearer "))
     monkeypatch.setenv("ERRAND_MODEL", "编的模型")
     model = fake_model(monkeypatch)
     yield Pipe

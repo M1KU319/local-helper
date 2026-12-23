@@ -31,9 +31,18 @@ SAID = f"帮我把 https://{SITE}/apply 这张旅游签证申请表填好，我 
 
 
 class Inbox(BaseHTTPRequestHandler):
-    """假的收件接口：收到的记录攒在 got 里；down 是 True 时回 503。"""
+    """假的收件接口：收到的记录攒在 got 里；down 是 True 时回 503。关卡来取记着的事（名字和类型）时给 facts。"""
     got: list[dict] = []
+    facts: list[dict] = []
     down = False
+
+    def do_GET(self) -> None:
+        assert self.path == "/v1/memory/facts?values=true" and self.headers["Authorization"] == "Bearer fake-read"
+        out = json.dumps({"facts": Inbox.facts}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
 
     def do_PUT(self) -> None:
         lines = zstandard.ZstdDecompressor().decompress(self.rfile.read(int(self.headers["Content-Length"])), 1 << 26).decode().splitlines()
@@ -59,7 +68,7 @@ class Model(BaseHTTPRequestHandler):
 
     @staticmethod
     def plain(text: str) -> dict:
-        return {"submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"requirements": []}
+        return {"submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"quote": "", "status": "unclear"} if "- quote：" in text else {"requirements": []}
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -95,6 +104,7 @@ def inbox():
     with pytest.MonkeyPatch.context() as m:
         m.setenv("LOCAL_HELPER_URL", f"http://127.0.0.1:{server.server_port}")
         m.setenv("LOCAL_HELPER_TOKEN", "fake")
+        m.setenv("LOCAL_HELPER_READ_TOKEN", "fake-read")
         m.setenv("ERRAND_MODEL", "编的模型")
         model = fake_model(m)
         yield
@@ -104,7 +114,7 @@ def inbox():
 
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
-    Inbox.got, Inbox.down = [], False
+    Inbox.got, Inbox.facts, Inbox.down = [], [], False
     Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
 
 

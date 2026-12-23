@@ -707,7 +707,7 @@ public struct PairInvite: Codable, Sendable, Hashable {
         case expMs = "exp_ms"
     }
 
-    /// 读扫到或粘贴进来的一行。认格式版本 1；过期的不收。
+    /// 读配对的那一行。认格式版本 1；过期的不收。
     public init(line: String, nowMs: Int) throws {
         let data = Data(line.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
         let invite: PairInvite
@@ -720,7 +720,7 @@ public struct PairInvite: Codable, Sendable, Hashable {
             throw SecretaryError.badInvite("配对格式是第 \(invite.lhPair) 版，这个 App 只认第 1 版，先更新 App。")
         }
         guard invite.expMs > nowMs else {
-            throw SecretaryError.badInvite("配对码过期了。在 Mac 上重新运行 local-helper secretary pair。")
+            throw SecretaryError.badInvite("配对码过期了。在 Mac 上重新生成二维码再扫。")
         }
         self = invite
     }
