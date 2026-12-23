@@ -1043,9 +1043,9 @@ def fix_said(text: str, source: str) -> str:
         if not re.search(rf"{_SAYS}[^，。；;\n「」]{{0,8}}[，：:,]?\s*$", half) or re.search("[他她]|对方", half):
             return before
         named = list(names.finditer(half))
-        to = [x for x in named if half[:x.start()].endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]        # 说给谁听的
+        to = [x for x in named if half[:x.start()].rstrip().endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]        # 说给谁听的
         by = [x for x in named if x not in to]
-        if len(by) != 1 or len(to) > 1 or by[0][0] == who or half[by[0].end():][:1] == "的":
+        if len(by) != 1 or len(to) > 1 or by[0][0] == who or re.match(r"\s*[的里上中那]", half[by[0].end():]):        # 「在 Claude 里」是在哪儿说的
             return before
         new = {by[0].start(): who} | ({to[0].start(): by[0][0]} if to and to[0][0] == who else {})                       # 说反了的，两个人对调
         return before[:at] + names.sub(lambda x: new.get(x.start(), x[0]), half)

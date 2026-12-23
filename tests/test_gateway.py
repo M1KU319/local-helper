@@ -460,6 +460,13 @@ def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):
     assert list(gw.ask("c", 2, "etl 怎么定的？"))[-1]["answer"] == "够了" and len(asked) == 1        # 够用的一步不多
 
 
+def test_the_sentences_copied_from_an_erased_reminder_go_too():
+    """删了一条提醒、留着的那一轮：本机答的时候照抄的那几句里有它的去掉，别的留着。"""
+    turn = {"turn": 1, "local_note": "建了提醒「看牙」\n建了提醒「买鸡蛋」", "answer": "周四", "points": [{"ask": "哪天", "said": "12-10 周四 10:00 看牙"}, {"ask": "买什么", "said": "买鸡蛋"}, {"ask": "几点", "said": ""}]}
+    (kept,) = gateway.scrub([turn], {1}, {"看牙"})
+    assert [x["ask"] for x in kept["points"]] == ["买什么", "几点"] and kept["local_note"] == "建了提醒「买鸡蛋」" and kept["answer"] == "周四"
+
+
 def test_a_summary_is_opened_as_what_happened_then(env, tmp_path):
     env.w.upload([frame("2026-12-02T14:05:00", "Safari", "账单", "十一月的电费单一共八十二镑"), frame("2026-12-02T15:05:00", "Safari", "别的账单", "水费单一共三十镑")])
     env.project()
@@ -510,6 +517,14 @@ def test_who_said_it_and_when_follow_the_source(answer, right):
     source = ("[1] 12-05 周六 18:12 消息｜WeChat｜老宋：老宋：那个旧沙发我要了 / 18:30 江远：行，你一个人抬得动吗\n[2] 12-08 周二 09:00 消息｜WeChat｜家人：张薇：妈的药到了吗 / "
               "我：到了，早上拿的 / 09:05 爸：那就好，辛苦了 / 09:06 张薇：好的好的 / 23:58 爸：好的好的 / 12-09 周三 00:03 我：还没睡（周五是 12-11）")
     assert gateway.fix_said(answer, source) == right
+
+
+@pytest.mark.parametrize("answer, right", [
+    *((x, x) for x in ("你在 Claude 里说「旧表先留十四天」", "你跟 Claude 说「旧表先留十四天」", "你在 Claude 上写「旧表先留十四天」", "你在和 Claude 的对话里说「旧表先留十四天」", "你告诉 Claude：说好「旧表先留十四天」")),
+    ("Claude 21:00 说「旧表先留十四天」", "李四 21:03 说「旧表先留十四天」"), ("李四跟 Claude 说「好，十四天以后再删」", "Claude跟 李四 说「好，十四天以后再删」")])
+def test_talking_to_claude_in_claude_is_not_claude_talking(answer, right):
+    """和 AI 助手的对话：Claude 是在哪儿说的、说给谁听的，不是说话的人，名字不换。"""
+    assert gateway.fix_said(answer, "[3] 12-08 周二 21:00 消息｜Claude｜etl 重构：Claude：先把日志打出来 / 21:03 李四：旧表先留十四天 / 21:04 Claude：好，十四天以后再删") == right
 
 
 def test_the_days_ahead_are_found_where_they_were_talked_about(env, tmp_path):
