@@ -23,7 +23,7 @@ import httpx
 import jwt
 import pytest
 import uvicorn
-from conftest import DSN, VISION_MODEL
+from conftest import DSN, VISION_MODEL, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
@@ -118,7 +118,10 @@ class FakeLocal:
             if ans is self.prepare and "他让你记着的关于他的事" in text:     # 给了记着的事：一条都不挑
                 ans = {"facts": [], **ans}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
-        return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+        usage = {"prompt_tokens": 10, "completion_tokens": 5}
+        if body.get("stream"):
+            return httpx.Response(200, content=b"".join(sse(text, usage)))
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": usage})
 
     def asked(self, marker: str) -> list[str]:
         return [t for t in self.prompts if marker in t]
@@ -713,9 +716,11 @@ def test_without_a_cloud_key_turns_are_answered_here(lh):
     lh.app.cloud = None
     assert c.hello()["cloud"] is False
     conv = uid()
+    lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": "2026 年 12 月 9 日（星期二）早上。"}
     got = follow(c.send(conv, uid(), "我的降压药该什么时候吃"))
     assert [e["stage"] for e in got["events"] if e["type"] == "stage"] == ["search", "local"]
-    assert got["text"] == got["end"]["message"]["text"] == "本机答的" and got["end"]["outgoing"] is None
+    assert "".join(e["text"] for e in got["events"] if e["type"] == "delta") == "2026 年 12 月 9 日（星期二）早上。"
+    assert got["text"] == got["end"]["message"]["text"] == "2026 年 12 月 9 日（星期三）早上。" and got["end"]["outgoing"] is None      # 改过的换掉拼出来的
     turn = got["end"]["turn"]
     assert (turn["answered_by"], turn["cloud_called"], turn["model"]) == ("local", False, VISION_MODEL)
     d = c.turn(conv, 1)

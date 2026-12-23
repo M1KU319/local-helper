@@ -25,7 +25,7 @@ from local_helper.config import Settings
 from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, candidates, check_scan
 from local_helper.projections import request_replay
 from local_helper.pseudonym import SECRET, Codebook, Dictionary, Pseudonymizer, key
-from local_helper.vision import Vision
+from local_helper.vision import BadAnswer, ModelUnavailable, Vision
 
 CLOUD_MODEL = "gemini-4-carbon"
 CLOUD_KEY = "test-key-not-real"
@@ -80,6 +80,8 @@ class FakeLocal:
             self.others.append(text)
             step = self.sensitive if "几类私事" in text else self.local
             ans = step(text) if callable(step) else step
+            if isinstance(ans, str):                 # 断在半截的，原样给
+                return reply(body, ans)
             if '"open"' in text:                     # 头一次问：没给要打开看哪几条的，就是不用
                 ans = {"open": [], **ans}
             if '"points"' in text:
@@ -462,12 +464,12 @@ def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):
         lines = re.findall(r"^\[(\d+)\] (.*)$", text, re.M)
         if gateway.OPENED in text:
             return {"points": [{"ask": "一批多少行", "said": "最后定成一批五千行"}, {"ask": "谁定的", "said": ""}], "answer": "一批五千行，补贴七千五百镑。"}
-        return {"open": [int(n) for n, x in lines if "Claude｜etl" in x or "热泵值不值" in x] + [99], "answer": ""}
+        return {"open": [int(n) for n, x in lines if "Claude｜etl" in x or "热泵值不值" in x] + [99], "answer": "照半截的猜"}
 
     local.local = answer
     gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
-    done = list(gw.ask("c", 1, "那两件事最后怎么说的？"))[-1]
-    assert done["answer"] == "一批五千行，补贴七千五百镑。" and len(asked) == 2
+    *events, done = gw.ask("c", 1, "那两件事最后怎么说的？")
+    assert "".join(deltas(events)) == done["answer"] == "一批五千行，补贴七千五百镑。" and len(asked) == 2        # 要打开看的那一次，一个字不出
     assert "五千行" not in asked[0] and "七千五百" not in asked[0]
     before, opened = asked[1].split(gateway.OPENED)
     assert before == asked[0].split("\n>>>\n前面的问题")[0] + "\n"                     # 前面一字不差：模型不用重看
@@ -479,8 +481,9 @@ def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):
     assert len(seqs) == len(set(seqs)) == v["found_total"]                              # 打开看的也是那几条：不重复记
 
     asked.clear()
-    local.local = lambda text: asked.append(text) or {"open": [], "answer": "够了"}
-    assert list(gw.ask("c", 2, "etl 怎么定的？"))[-1]["answer"] == "够了" and len(asked) == 1        # 够用的一步不多
+    local.local = lambda text: asked.append(text) or {"open": [99], "answer": "够了"}
+    *events, done = gw.ask("c", 2, "etl 怎么定的？")
+    assert deltas(events) == ["够", "了"] and done["answer"] == "够了" and len(asked) == 1        # 够用的（要打开的没有这一条）一步不多
 
 
 def test_the_sentences_copied_from_an_erased_reminder_go_too():
@@ -942,22 +945,25 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     events = ask(env, headers, "张三约我几点开会？")
     assert [e["stage"] for e in events if e["type"] == "stage"] == ["search", "local"]
     done = events[-1]
-    assert deltas(events) == [done["answer"]] == ["张三约你 2026 年 12 月 9 日（星期三）10 点在盈科资本开会。"]
+    assert "".join(deltas(events)) == local.local["answer"] and len(deltas(events)) > 20         # 写到哪儿出到哪儿
+    assert done["answer"] == "张三约你 2026 年 12 月 9 日（星期三）10 点在盈科资本开会。"            # 改过的以 done 为准，总账里也是这一版
     assert (done["answered_by"], done["outgoing"], done["sensitive"], done["caught"]) == ("local", None, None, [])
     # 本地模型：定查什么、换个说法、只在本机答，一共三次；关于他的事全给
     assert len(local.prompts) == 1 and len(local.others) == 1 and "- 张三是大学同学" in local.others[0]
     assert "这一轮只在他自己的电脑上答" in local.others[0] and "张三：明天 10 点在盈科资本开会" in local.others[0]
     (v,) = versions(env, f"{done['conversation']}/1")
     assert (v["status"], v["cloud_called"], v["answered_by"], v["no_cloud"], v["models"]["cloud"]) == ("done", False, "local", True, None)
+    assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], {"prompt_tokens": 100, "completion_tokens": 20})
     assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": []}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)
-    assert set(v["took_ms"]) == {"history", "plan", "also", "search", "note", "local", "total"}
+    assert set(v["took_ms"]) == {"history", "plan", "also", "search", "note", "first_token", "local", "total"}
     ask(env, headers, "他是谁？", done["conversation"])
     past = f"问：张三约我几点开会？\n答：{done['answer']}\n>>>"
     assert past in local.prompts[-1] and past in local.others[-1]
     out, err = io.StringIO(), io.StringIO()
     assert cli_ask(TestClient(env.http.app, headers=headers), "再问一次", None, out=out, err=err) == 0
     assert "只在本机答" in err.getvalue() and "没配云端的 key" in err.getvalue()
+    assert out.getvalue() == f"{local.local['answer']}\n\n照资料改对的全文：\n{done['answer']}\n"
     # 没有要发的消息，也没有云端可发
     with pytest.raises(gateway.NotConfigured, match="LOCAL_HELPER_CLOUD_KEY"):
         Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x").resend(done["conversation"], 1, {"by": "test"})
@@ -970,6 +976,28 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     assert events[-1]["answered_by"] == "cloud" and [m["role"] for m in cloud.bodies[0]["messages"]] == ["system", "user"]
     plan, prepare = local.prompts[:2]
     assert past[:-4] in plan and "问：张三约我几点开会？\n问：他是谁？\n>>>" in prepare and "答：" not in prepare
+
+
+def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
+    """本机的回答写到哪儿出到哪儿：引号、反斜杠、换行、表情的转义切在两块中间的，等写全了再出；points 里照抄的话长得像 answer 也不当成回答。"""
+    local, _ = fakes(env, tmp_path)
+    text = '他说 "a\\"\n路径 C:\\Users\\x\n```\nprint(f"{x}\\n")\n```\n好 😀👨‍👩‍👧。'
+    local.local = {"points": [{"ask": "answer", "said": '"answer": "不是这个'}], "answer": f"\n {text} \n"}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x")
+    *events, done = gw.ask("c", 1, "他说了什么？")
+    assert "".join(deltas(events)) == done["answer"] == text and deltas(events)[0] == "他" and " 😀" in deltas(events)
+    # 断在半截的（max_tokens）：出过的半句不算回答，这一轮记成失败
+    local.local = lambda prompt: '{"points": [], "open": [], "answer": "说到一半\\u4f'
+    run, got = gw.ask("c", 2, "再说一遍"), []
+    with pytest.raises(BadAnswer, match="回答不是 JSON"):
+        got.extend(iter(lambda: next(run), None))
+    assert "".join(deltas(got)) == "说到一半"
+    (v,) = versions(env, "c/2")
+    assert (v["status"], v["error_code"], "answer" in v) == ("failed", "local_model", False)
+    # 200 以后才报错的
+    env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'data: {"error": {"message": "out of memory"}}\n\n')))
+    with pytest.raises(ModelUnavailable, match="out of memory"):
+        list(env.ctx.vision.stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
 
 
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────
@@ -1020,7 +1048,7 @@ def test_his_health_is_answered_here_until_he_says(env, tmp_path):
     events = ask(env, headers, "我的降压药在哪买的？")
     assert [e["stage"] for e in events if e["type"] == "stage"] == ["search", "pseudonymize", "local"]
     done = events[-1]
-    assert deltas(events) == ["张三说在盈科资本楼下的药店买的。"] and done["answer"] == "张三说在盈科资本楼下的药店买的。"
+    assert "".join(deltas(events)) == done["answer"] == "张三说在盈科资本楼下的药店买的。"
     assert done["answered_by"] == "local" and done["outgoing"] is None and cloud.bodies == []
     assert done["sensitive"]["found"] == ["health"] and done["sensitive"]["action"] == "local" and done["sensitive"]["ask"] == ["health"]
     # 本机答的提示词：他的原话、查到的原文（真名），没有代号

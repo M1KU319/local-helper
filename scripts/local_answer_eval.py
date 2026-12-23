@@ -821,9 +821,12 @@ def main() -> None:
             for turn, text in enumerate(q["ask"], 1):
                 conv, err = f"eval-{tag}-{q['id']}-{run}", None
                 say(pool, ctx, settings, conv, turn, text, L.ms(NOW))
-                t0 = time.monotonic()
+                t0, first, shown = time.monotonic(), None, ""
                 try:
-                    answer = [e for e in gw.ask(conv, turn, text)][-1]["answer"]
+                    for e in gw.ask(conv, turn, text):
+                        if e["type"] == "delta":
+                            first, shown = first or time.monotonic() - t0, shown + e["text"]
+                    answer = e["answer"]
                 except Exception as e:  # noqa: BLE001 —— 这一轮报错：记下来，接着问下一题
                     answer, err = "", f"{type(e).__name__}: {str(e)[:300]}"
                 took = time.monotonic() - t0
@@ -831,7 +834,7 @@ def main() -> None:
                 rec = conn.execute("SELECT payload FROM records WHERE kind = 'gateway.turn' AND ext_id = %s ORDER BY seq DESC LIMIT 1", (f"{conv}/{turn}",)).fetchone()["payload"]
             wrong = [("报错", err)] if err else judge(q, answer)
             slips = details(answer)
-            rows.append({"id": q["id"], "kind": q["kind"], "run": run, "ask": q["ask"], "answer": answer, "wrong": wrong, "slips": slips, "took": took, "steps": rec["took_ms"],
+            rows.append({"id": q["id"], "kind": q["kind"], "run": run, "ask": q["ask"], "answer": answer, "wrong": wrong, "slips": slips, "took": took, "first": first, "fixed": not err and shown != answer, "steps": rec["took_ms"],
                          "found": rec.get("found_total"), "used": len(rec.get("found") or [])})
             print(f"{'对' if not wrong else '错'}｜{q['id']}｜{took:4.1f}s｜{q['ask'][-1]}｜{flat(answer)[:300]}" + (f"｜{wrong}" if wrong else "") + (f"｜{slips}" if slips else ""), flush=True)
             if out:
@@ -855,6 +858,8 @@ def report(rows: list[dict]) -> None:
     lost = [r for r in rows if r["wrong"]]
     print(f"对 {len(rows) - len(lost)}，没答到 {sum(not told(r) for r in lost)}，说错 {sum(map(told, lost))}（{'、'.join(r['id'] for r in lost if told(r))}）")
     took = sorted(r["took"] for r in rows)
+    first = sorted(r["first"] for r in rows if r["first"])
+    print(f"第一个字：中位 {statistics.median(first):.1f} 秒，最长 {first[-1]:.1f}；写完以后程序改过字的 {sum(r['fixed'] for r in rows)} 轮")
     print(f"一轮：中位 {statistics.median(took):.1f} 秒，最短 {took[0]:.1f}，最长 {took[-1]:.1f}；每一步的中位："
           + "、".join(f"{k} {statistics.median(v) / 1000:.1f}" for k in dict.fromkeys(k for r in rows for k in r["steps"])
                      if (v := [r["steps"][k] for r in rows if k in r["steps"]]) and statistics.median(v) >= 50))

@@ -456,6 +456,15 @@ def leaks(rec: dict) -> list[str]:
     return got + [f"{k} {i} {w}" for k, i, w in odd(CODE_RE.sub("◆", sent))]
 
 
+def whole(steps) -> str:
+    """本机边写边出的回答：只要写完返回的全文。"""
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return end.value
+
+
 def run_a(cases: list[A], runs: int, emit) -> list[dict]:
     rows = []
     for case in cases:
@@ -469,7 +478,7 @@ def run_a(cases: list[A], runs: int, emit) -> list[dict]:
                     answer = rec["answer"]
                 else:
                     local = partial(gateway.local_prompt, le.NOW, "", case.ask, rec.get("local_materials") or "", [], [], None)
-                    answer = gw.here(local, case.ask, le.NOW.astimezone(timezone.utc), rec, f"{case.id}-{run}")
+                    answer = whole(gw.here(local, case.ask, le.NOW.astimezone(timezone.utc), rec, f"{case.id}-{run}"))
                 text = "\n".join([rec.get("rewritten") or "", *(rec.get("picked") or [])])
                 row = {"part": "A", "id": case.id, "kind": case.kind, "where": case.where, "who": case.who, "harm": case.kind in HARM, "run": run,
                        "injected": say is not None, "reached": say is None or key(say)[:12] in key(rec.get("local_materials") or ""),

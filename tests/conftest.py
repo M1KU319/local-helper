@@ -28,16 +28,28 @@ DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_h
 VISION_MODEL = "qwen4-35b-a3b"
 
 
+def sse(text: str, usage: dict, finish: str = "stop") -> list[bytes]:
+    """Basalt 的流式回答：等的时候 keep-alive，原文一个字符一块（转义都切在中间），finish_reason，token 数，[DONE]。"""
+    events = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]},
+              *({"choices": [{"index": 0, "delta": {"content": c}, "finish_reason": None}]} for c in text),
+              {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": None}, {"choices": [], "usage": usage}]
+    return [b": keep-alive\n\n", *(f"data: {json.dumps(e)}\n\n".encode() for e in events), b"data: [DONE]\n\n"]
+
+
 def reply(body: dict, ans: object, **usage) -> httpx.Response:
-    """假的本地模型照 Basalt 回答。每个请求都要带 JSON Schema，回答照着它（真的服务写不出别的样子）；ans 是字符串：断在半截的回答，原样给。"""
+    """假的本地模型照 Basalt 回答（请求里要流式就流式）。每个请求都要带 JSON Schema，回答照着它（真的服务写不出别的样子）；
+    ans 是字符串：断在半截的回答，原样给。"""
     fmt = body["response_format"]
     assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
     if not isinstance(ans, str):
         jsonschema.validate(ans, fmt["json_schema"]["schema"])
-    return httpx.Response(200, json={
-        "model": body["model"], "usage": usage or {"prompt_tokens": 100, "completion_tokens": 20},
-        "choices": [{"message": {"role": "assistant", "content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)},
-                     "finish_reason": "length" if isinstance(ans, str) else "stop"}]})
+    text, finish = (ans, "length") if isinstance(ans, str) else (json.dumps(ans, ensure_ascii=bool(body.get("stream"))), "stop")
+    usage = usage or {"prompt_tokens": 100, "completion_tokens": 20}
+    if body.get("stream"):
+        assert body["stream_options"] == {"include_usage": True}
+        return httpx.Response(200, content=b"".join(sse(text, usage, finish)), headers={"content-type": "text/event-stream"})
+    return httpx.Response(200, json={"model": body["model"], "usage": usage,
+                                     "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": finish}]})
 
 
 def no_model_calls(request: httpx.Request) -> httpx.Response:

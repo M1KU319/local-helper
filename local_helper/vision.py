@@ -7,6 +7,7 @@
     语法约束，字段、次序、类型、可选值都只能照它写，所以拿到的回答不再查形状，只查意思；到了 max_tokens 会断在半截（BadAnswer）。
     think 是思考档位（none、low、high、xhigh）：默认 none；量下来不思考会判错的那几步用 low，每次多花约 1 秒。
     给 abort（abort.py）：点停止时马上断开。
+  · stream(content, schema=…)：同一个请求，边写边出（只有秘书在本机答用，gateway.py）。读半截的 JSON 用 pydantic 自带的 from_json。
   · ping()：极小的聊天请求（1 个 token），让模型别因为空闲被卸载；没加载时它会先加载。
 """
 
@@ -14,8 +15,10 @@ from __future__ import annotations
 
 import json
 import time
+from typing import Iterator
 
 import httpx
+from pydantic_core import from_json
 
 from .abort import Abort
 from .config import Settings
@@ -47,13 +50,16 @@ class Vision:
             return self._http.post(url, timeout=httpx.Timeout(timeout, connect=5.0),
                                    extensions={"trace": abort.trace()} if abort else None, **kw)
         except httpx.HTTPError as e:
-            raise ModelUnavailable(f"连不上模型 {self.url}：{type(e).__name__} {e}") from e
+            raise self._down(e) from e
+
+    def _down(self, e: httpx.HTTPError) -> ModelUnavailable:
+        return ModelUnavailable(f"连不上模型 {self.url}：{type(e).__name__} {e}")
 
     def status(self) -> dict:
         try:
             r = self._http.get(f"{self.url}/status")
         except httpx.HTTPError as e:
-            raise ModelUnavailable(f"连不上模型 {self.url}：{type(e).__name__} {e}") from e
+            raise self._down(e) from e
         if r.status_code != 200:
             raise ModelUnavailable(f"/v1/status 返回 {r.status_code}：{r.text[:300]}")
         return r.json()
@@ -76,24 +82,63 @@ class Vision:
         if r.status_code != 200:
             raise ModelUnavailable(f"保持加载的请求返回 {r.status_code}：{r.text[:300]}")
 
+    def _body(self, content: list[dict], max_tokens: int, schema: dict, think: str) -> dict:
+        return {"model": self.model, "messages": [{"role": "user", "content": content}],
+                "temperature": 0.2, "max_tokens": max_tokens + (0 if think == "none" else THINK_TOKENS), "reasoning_effort": think,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}}
+
     def ask(self, content: list[dict], max_tokens: int = 1024, abort: Abort | None = None, *, schema: dict,
             think: str = "none") -> tuple[dict, dict | None, float]:
         """返回（回答的 JSON 对象，模型报的 token 数，用了几秒）。max_tokens 是给回答的，思考的另加。"""
-        body = {"model": self.model, "messages": [{"role": "user", "content": content}],
-                "temperature": 0.2, "max_tokens": max_tokens + (0 if think == "none" else THINK_TOKENS), "reasoning_effort": think,
-                "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}}
         t0 = time.monotonic()
-        r = self._post(f"{self.url}/chat/completions", 300, abort, json=body)
+        r = self._post(f"{self.url}/chat/completions", 300, abort, json=self._body(content, max_tokens, schema, think))
         took = time.monotonic() - t0
-        if r.status_code != 200:
-            raise ModelUnavailable(f"模型返回 {r.status_code}：{r.text[:300]}")
+        _ok(r)
         data = r.json()
-        text = data["choices"][0]["message"]["content"]
+        return _parsed(data["choices"][0]["message"]["content"]), data.get("usage"), took
+
+    def stream(self, content: list[dict], max_tokens: int, usage: dict, abort: Abort | None = None, *, schema: dict,
+               think: str = "none") -> Iterator[dict]:
+        """和 ask 一样问，边写边出：每来一块，吐一次写到这里的对象（最后那个字符串可以是半截；转义切在中间的，那一个字先不算）；
+        最后吐的是写完的，和 ask 返回的一样。模型报的 token 数写进 usage。中途断线、断在半截：照 ask 那样报错。"""
+        body = {**self._body(content, max_tokens, schema, think), "stream": True, "stream_options": {"include_usage": True}}
+        text = ""
         try:
-            ans = json.loads(text)
-        except ValueError as e:
-            raise BadAnswer(f"回答不是 JSON：{text[:500]}") from e
-        return ans, data.get("usage"), took
+            with self._http.stream("POST", f"{self.url}/chat/completions", json=body, timeout=httpx.Timeout(300, connect=5.0),
+                                   extensions={"trace": abort.trace()} if abort else None) as r:
+                _ok(r)
+                for line in r.iter_lines():
+                    if line == "data: [DONE]":
+                        break
+                    if not line.startswith("data: "):            # 空行；还没轮到、还在读提示时的 ": keep-alive"
+                        continue
+                    try:
+                        chunk = json.loads(line[6:])
+                    except ValueError:                           # 断在一行中间：后面没有 [DONE]
+                        continue
+                    if "error" in chunk:
+                        raise ModelUnavailable(f"模型报错：{json.dumps(chunk['error'], ensure_ascii=False)[:300]}")
+                    usage.update(chunk.get("usage") or {})
+                    if piece := "".join(c["delta"].get("content") or "" for c in chunk["choices"]):
+                        text += piece
+                        yield from_json(text, allow_partial="trailing-strings")
+                else:                                            # 流里不写总长：断了线看着和正常结束一样，只差最后这一行
+                    raise ModelUnavailable(f"模型 {self.url} 答到一半断了")
+        except httpx.HTTPError as e:
+            raise self._down(e) from e
+        yield _parsed(text)
+
+
+def _ok(r: httpx.Response) -> None:
+    if r.status_code != 200:
+        raise ModelUnavailable(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
+
+
+def _parsed(text: str) -> dict:
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise BadAnswer(f"回答不是 JSON：{text[:500]}") from e
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

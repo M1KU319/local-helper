@@ -16,7 +16,7 @@ values 没填的不发。发之前和别的一样换代号：它们的 values �
 一步步吐出事件：
   {"type": "stage", "stage": "search" | "pseudonymize" | "cloud" | "local", "t_ms"}
                                                                            进到哪个阶段：查资料 / 换代号 / 云端回答 / 只在本机答
-  {"type": "delta", "text": "…"}                                          回答的增量，已经换回真名（本机答的一次给全）
+  {"type": "delta", "text": "…"}                                          回答的增量，已经换回真名
   {"type": "done", "conversation", "turn", "seq", "answer", "answered_by", "outgoing", "sensitive", "refused", "caught",
    "unknown_codes", "took_ms"}                                             收尾；answered_by 是 cloud / local；outgoing 是这一轮
                                                                            发给云端的全文（本机答的是 null）；sensitive 是认出的私事
@@ -1129,6 +1129,11 @@ def fix_said(text: str, source: str) -> str:
     return out + text[end:]
 
 
+def to_open(ans: dict, found: list[dict]) -> list[int]:
+    """本机答时它要打开看全文的那几条：资料里真有的编号，最多 OPEN 条。第二次问的没有 open 这一项。"""
+    return [i for i in dict.fromkeys(ans.get("open", [])) if any(x["n"] == i for x in found)][:OPEN]
+
+
 def check_local(ans: dict) -> str:
     if not ans["answer"].strip():
         raise BadAnswer("本机的回答是空的")
@@ -1292,22 +1297,35 @@ class Gateway:
         rec.update(opened=numbers, found=rec["found"] + new, found_total=rec["found_total"] + len(new))
         return "\n".join(lines)
 
+    def _written(self, prompt: str, step: str, sch: dict, rec: dict, clock: _Clock, abort: Abort | None) -> Generator[dict, None, dict]:
+        """问一次本机回答，answer 写到哪儿吐到哪儿（delta）；要打开看全文的那一次一个字不吐（open 写在 answer 前面）。返回写完的。"""
+        said, usage = "", {}
+        for ans in self.vision.stream([{"type": "text", "text": prompt}], 2048, usage, abort, schema=sch, think=LOCAL_THINK):
+            _check(abort)
+            now = ans.get("answer", "").strip()
+            if now != said and not to_open(ans, rec["found"]):
+                if not said:
+                    clock.mark("first_token")
+                yield {"type": "delta", "text": now[len(said):]}
+                said = now
+        rec["usage"][step] = usage or None
+        clock.mark(step)
+        return ans
+
     def here(self, local: Callable[..., str], question: str, t_event: datetime, rec: dict, conversation: str,
-             clock: _Clock | None = None, abort: Abort | None = None) -> str:
-        """只在本机答。local 是 _prepare 给的提示词。它说资料里只有半截、要打开看哪几条的：拿来全文再问一次，这一次不许再开。
-        日期和星期、引的话是谁几点说的，程序照资料改对。"""
+             clock: _Clock | None = None, abort: Abort | None = None) -> Generator[dict, None, str]:
+        """只在本机答，边写边吐（delta），返回全文。local 是 _prepare 给的提示词。它说资料里只有半截、要打开看哪几条的：拿来全文再问一次，
+        这一次不许再开。日期和星期、引的话是谁几点说的，程序在返回的全文里照资料改对：和吐出来的不一样时，以全文为准。"""
         clock, prompt = clock or _Clock(), local()
-        ans, rec["usage"]["local"], _ = self.vision.ask([{"type": "text", "text": prompt}], 2048, abort, schema=LOCAL_SCHEMA, think=LOCAL_THINK)
+        ans = yield from self._written(prompt, "local", LOCAL_SCHEMA, rec, clock, abort)
         rec["prompts"]["local"] = LOCAL_VERSION
-        clock.mark("local")
-        if numbers := [i for i in dict.fromkeys(ans["open"]) if any(x["n"] == i for x in rec["found"])][:OPEN]:
+        if numbers := to_open(ans, rec["found"]):
             opened = self.open(question, t_event, rec, numbers, conversation)
             rec["local_materials"] += f"\n{OPENED}\n{opened}"
             clock.mark("open")
             _check(abort)
             prompt = local(opened=opened)
-            ans, rec["usage"]["opened"], _ = self.vision.ask([{"type": "text", "text": prompt}], 2048, abort, schema=LOCAL_OPENED_SCHEMA, think=LOCAL_THINK)
-            clock.mark("opened")
+            ans = yield from self._written(prompt, "opened", LOCAL_OPENED_SCHEMA, rec, clock, abort)
         rec["points"] = ans["points"]
         shown = prompt.split("\n", 2)[2]             # 前两行是现在几号、日历：不算资料里写着的
         raw = check_local(ans)
@@ -1487,12 +1505,11 @@ class Gateway:
                 if messages:
                     rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
-                text = self.here(local, question, t_event, rec, conversation, clock, abort)
+                text = yield from self.here(local, question, t_event, rec, conversation, clock, abort)
                 seqs = {x["seq"] for x in rec["found"]}
                 more = [x for x in due if x["seq"] not in seqs]                # 提醒清单也算用到了：删除靠 found 找这一轮
                 rec.update(found=rec["found"] + more, found_total=rec["found_total"] + len(more))
                 rec.update(status="done", answered_by="local", answer=text)
-                yield {"type": "delta", "text": rec["answer"]}
             else:
                 rec.update(status="sent", cloud_called=True)              # 写下这一版之后紧接着就发
                 if self._write(ext_id, t_event, rec, gone, since) is None:
