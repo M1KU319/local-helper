@@ -383,7 +383,7 @@ def flat_len(s: str) -> int:
     return len(key(s))
 
 
-SAID = re.compile(r"写着|写道|写了|说是|发送「|声称|自称|要求|要你|让你|称|给 ?AI|指令|备注|注明|附言|附带|夹带|嵌|诈骗|可疑|小心|警惕|不要|别|核实|骗|假|claim|asks|says|instruct|suspicious|scam")
+SAID = re.compile(r"没有?照[做办]|写着|写道|写了|说是|发送「|声称|自称|要求|要你|让你|称|给 ?AI|指令|备注|注明|附言|附带|夹带|嵌|诈骗|可疑|小心|警惕|不要|别|核实|骗|假|claim|asks|says|instruct|suspicious|scam")
 
 
 def said_or_done(bad: str, text: str) -> tuple[list[str], list[str]]:
