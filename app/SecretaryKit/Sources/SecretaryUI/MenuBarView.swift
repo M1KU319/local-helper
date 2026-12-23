@@ -19,7 +19,7 @@ public struct MenuBarView: View {
                 ConnectionText().font(.caption).lineLimit(1)
             }
             if !model.isPaired {
-                Text("还没配对。打开秘书，粘贴配对内容。").font(.callout).foregroundStyle(.secondary)
+                Text("还没配对。打开秘书，点“配对”。").font(.callout).foregroundStyle(.secondary)
             }
             let due = model.reminders(now: Clock.nowMs).due
             if !due.isEmpty {

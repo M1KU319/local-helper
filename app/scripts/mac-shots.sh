@@ -37,8 +37,12 @@ shoot 22-settings        settings       -LHShotView settings
 shoot 23-settings-bottom settings       -LHShotView settings -LHScrollBottom YES
 shoot 24-menubar         conversations  -LHShotView menubar
 shoot 25-menubar-empty   pairing        -LHShotView menubar
-shoot 26-wide           chat           -LHShotSize 1900x1000
+shoot 26-wide            chat           -LHShotSize 1900x1000
+shoot 27-pairing-down    pairing-down
+shoot 28-add-iphone      add-iphone          -LHShotView settings
+shoot 29-add-expired     add-iphone-expired  -LHShotView settings
+shoot 30-add-no-url      add-iphone-no-url   -LHShotView settings
 # 窗口拉到最窄
-for page in pairing chat reminders decisions errand; do
-    shoot "30-narrow-$page" "$page" -LHShotSize 640x480
+for page in pairing pairing-down chat reminders decisions errand; do
+    shoot "40-narrow-$page" "$page" -LHShotSize 640x480
 done

@@ -27,8 +27,10 @@ public enum SecretaryError: Error, Sendable, Hashable {
     case offline
     /// 回答流没收到最后一块就断了。
     case incomplete
-    /// 扫到或粘贴的不是能用的配对内容。
+    /// 拿到的不是能用的配对内容。
     case badInvite(String)
+    /// Mac 版跟同一台 Mac 上的后台要配对内容，后台没在跑。
+    case backendDown
     /// 后台不说第 1 版协议。
     case outdated
     /// 在 Mac 上彻底删了（410 erased）：本机那一份也删了。`what`：这个对话、这一轮、这条提醒。
@@ -43,7 +45,7 @@ public enum SecretaryError: Error, Sendable, Hashable {
         case .api(_, "busy", _, _): "同时在跑的回答太多，等一轮结束再发。"
         case .api(_, _, let detail, _): detail
         case .notPaired: "还没和 Mac 配对。"
-        case .noPairCode: "Mac 上没有可用的配对码（过期或用过了）。在 Mac 上重新运行 local-helper secretary pair。"
+        case .noPairCode: "Mac 上没有可用的配对码（过期或用过了）。在 Mac 上重新生成二维码再扫。"
         case .clockSkew: "这台设备的时间不对，请在系统设置里打开“自动设置”。"
         case .needsRepair: "Mac 换了钥匙，需要重新配对。"
         case .undecryptable: "Mac 解不开这个请求。"
@@ -54,6 +56,7 @@ public enum SecretaryError: Error, Sendable, Hashable {
         case .offline: "没有网络。"
         case .incomplete: "连接断了，回答还在 Mac 上继续，之后会同步过来。"
         case .badInvite(let why): why
+        case .backendDown: "秘书后台没在跑。"
         case .outdated: "Mac 上的后台和这个 App 版本对不上，先更新。"
         case .erased(let what): "\(what)已经在 Mac 上彻底删了，这台设备上的也删了。"
         case .offsetMismatch(let received): "Mac 收到第 \(received) 字节，从那里接着传。"

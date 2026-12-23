@@ -1,6 +1,7 @@
 """入口：秘书 App 连的就是它（协议 docs/秘书接口.md；怎么起、有哪些命令见 docs/秘书后台.md）。
 
 只有 POST /lh 一个路由，只听 127.0.0.1:8091：iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。
+另听一个 Unix 套接字 pair.sock，只做一件事：给同一台 Mac 上的 App 一份配对的内容（pairing.py）。
 起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
 
 一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 17 个接口之一
@@ -62,7 +63,7 @@ from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..vision import BadAnswer, ModelUnavailable, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, consent, correct, corrections, decisions, errands, followups, heartbeat,
-               learn, ledger, memory, memos, names, remember, uploads, when, wire)
+               learn, ledger, memory, memos, names, pairing, remember, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -369,6 +370,7 @@ class Entrance:
                              on_error=lambda e: self.spawn(asyncio.to_thread(self.job_error, "push", "发推送", e)))
         await asyncio.to_thread(self.keys.rotate)
         await asyncio.to_thread(self.recover)
+        self.pair_socket = await pairing.listen(self.pool, s, self.keys)
         self.listen_thread = threading.Thread(target=self.listen, name="secretary-listen", daemon=True)
         self.listen_thread.start()
         self.spawn(self.forever("提醒", self.reminders()))
@@ -383,6 +385,7 @@ class Entrance:
         log.info("入口起来了：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
 
     async def shutdown(self) -> None:
+        self.pair_socket.close()
         for t in list(self.tasks):
             t.cancel()
         self.stopping.set()
@@ -558,7 +561,7 @@ class Entrance:
                 conn.execute("UPDATE pair_codes SET expires_at = now() WHERE used_at IS NULL AND expires_at > now()"
                              " AND 'chat' = ANY(scopes)")
                 log.warning("配对码错了 %d 次：作废了所有没用的码", WRONG_CODES)
-        raise Api(403, "bad_code", "配对码不对、过期、用过或已作废：在 Mac 上重新运行 local-helper secretary pair")
+        raise Api(403, "bad_code", "配对码不对、过期、用过或已作废：在 Mac 上重新生成二维码再扫")
 
     # hello、推送令牌（第 3.4 节）
 

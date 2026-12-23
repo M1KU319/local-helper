@@ -14,6 +14,10 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var offline: Bool
         /// Mac 上配没配云端；没配的每一轮只在 Mac 上答。
         public var cloud: Bool
+        /// 配对内容里从外面连的地址；空的就是隧道还没接好。
+        public var url = "https://s.example.org/lh"
+        /// 配对内容多久过期。
+        public var inviteFor: Duration = .seconds(15 * 60)
 
         public init(pace: Duration = .milliseconds(900), deltaPace: Duration = .milliseconds(40),
                     holdAfter: Int? = nil, offline: Bool = false, cloud: Bool = true) {
@@ -65,13 +69,13 @@ public actor FakeSecretaryClient: SecretaryClient {
                             current: deviceID, options: options)
     }
 
-    /// 演示用的配对内容（Mac 版粘贴这一行就能配上假后台）。
-    public static func sampleInvite(nowMs: Int) -> String {
+    /// 演示用的配对内容。
+    public static func sampleInvite(nowMs: Int, options: Options = .instant) -> String {
         """
-        {"lh_pair":1,"url":"https://s.example.org/lh","local":"http://127.0.0.1:8091/lh","code":"3fa1-09bc-77de",\
+        {"lh_pair":1,"url":"\(options.url)","local":"http://127.0.0.1:8091/lh","code":"3fa1-09bc-77de",\
         "ohttp_keys":"AEoBABAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAABAAI=",\
         "push_keys":[{"k":1,"pub":"BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}],\
-        "exp_ms":\(nowMs + 15 * 60_000)}
+        "exp_ms":\(nowMs + Int(options.inviteFor.components.seconds) * 1000)}
         """
     }
 
@@ -91,6 +95,13 @@ public actor FakeSecretaryClient: SecretaryClient {
     }
 
     // MARK: - 接口
+
+    #if os(macOS)
+    public func localInvite() async throws -> String {
+        if offline { throw SecretaryError.backendDown }
+        return Self.sampleInvite(nowMs: Clock.nowMs, options: options)
+    }
+    #endif
 
     public func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing {
         try reachable()
