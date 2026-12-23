@@ -421,6 +421,7 @@ class Cloud(BaseHTTPRequestHandler):
 def serve() -> None:
     import logging
 
+    import plists
     import uvicorn
 
     from local_helper.secretary.server import Entrance
@@ -432,7 +433,7 @@ def serve() -> None:
         server = ThreadingHTTPServer(("127.0.0.1", port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     app = Entrance(Settings.from_env())
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=ENTRY, lifespan="on", log_level="warning"))
+    server = uvicorn.Server(plists.config("secretary", app, port=ENTRY, log_level="warning"))
 
     def announce() -> None:
         while not server.started:

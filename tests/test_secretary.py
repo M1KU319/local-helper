@@ -21,6 +21,7 @@ from pathlib import Path
 
 import httpx
 import jwt
+import plists
 import pytest
 import uvicorn
 from conftest import DSN, VISION_MODEL, sse
@@ -206,8 +207,7 @@ class Lh:
         self.start()
 
     def start(self):
-        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=0, lifespan="on",
-                                                    log_level="warning"))
+        self.server = uvicorn.Server(plists.config("secretary", self.app, port=0, log_level="warning"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()
         for _ in range(1000):

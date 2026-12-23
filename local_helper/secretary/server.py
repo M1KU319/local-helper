@@ -2,7 +2,7 @@
 
 只有 POST /lh 一个路由，只听 127.0.0.1:8091：iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。
 另听一个 Unix 套接字 pair.sock，只做一件事：给同一台 Mac 上的 App 一份配对的内容（pairing.py）。
-起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
+起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log --lifespan on
 
 一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 19 个接口之一
 → 回答分块加密传回：第 0 块（状态行，流式接口连同 accepted）马上发，之后每 250 毫秒最多一块。
@@ -17,7 +17,7 @@
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）；
 判断哪些名字是隐私另有一个循环，本地模型空着就判（names.step）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
-上次没答完的轮次补写一版 failed（interrupted）。
+上次没答完的轮次补写一版 failed（interrupted）。启动里哪一步出错都退出（数据库还没起来也是），launchd 过 10 秒再拉起来。
 手机传文件（第 3.7 节）：分块传、断了接着传；传到一半一天没下文的、传完一天没有记录引用的，每小时清一次，吊销设备时马上清（uploads.py）。
 一直跑的后台循环（LISTEN、提醒、心跳、换钥匙、清传到一半的文件）出错：记一行，整个进程退出，launchd 把它重新拉起来。
 日志只记异常的类型和出在哪一行，不记内容（详细的错误在总账的留底里）。
@@ -348,7 +348,12 @@ class Entrance:
             while True:
                 msg = await receive()
                 if msg["type"] == "lifespan.startup":
-                    await self.startup()
+                    try:
+                        await self.startup()
+                    except Exception as e:  # noqa: BLE001 —— 告诉 uvicorn 起不来：它退出，不开端口
+                        log.error("入口起不来：%s", where(e))
+                        await send({"type": "lifespan.startup.failed", "message": ""})
+                        return
                     await send({"type": "lifespan.startup.complete"})
                 else:
                     await self.shutdown()
@@ -363,7 +368,8 @@ class Entrance:
         self.started = self.now()
         self.lock = await asyncio.to_thread(psycopg.connect, s.dsn, autocommit=True)   # 一直拿着，进程退出才放
         if not self.lock.execute("SELECT pg_try_advisory_lock(%s) AS ok", (ONE_ENTRANCE,)).fetchone()[0]:
-            raise RuntimeError("这个库已经有一个入口在跑（咨询锁拿不到）：先停掉它（launchctl bootout …），或者换一个库")
+            log.error("这个库已经有一个入口在跑（咨询锁拿不到）：先停掉它（launchctl bootout …），或者换一个库")
+            raise RuntimeError("已经有一个入口")
         self.pool = make_pool(s.dsn)
         if self.ctx is None:
             self.ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s),
