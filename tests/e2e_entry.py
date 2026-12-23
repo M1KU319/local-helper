@@ -110,10 +110,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import psycopg
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+import testdb
 
 ENTRY, CLOUD, LOCAL = 8092, 8094, 8095
 DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
@@ -142,7 +139,7 @@ NAMES = [("林晓雨", "人物"), ("Lin Xiaoyu", "人物"), ("周明", "人物")
 def embed_settings() -> dict[str, str]:
     """.env 里只读向量模型的两行。"""
     out = {}
-    for line in (ROOT / ".env").read_text().splitlines():
+    for line in (testdb.home() / ".env").read_text().splitlines():
         key, _, value = line.partition("=")
         if key.strip() in ("LOCAL_HELPER_EMBED_URL", "LOCAL_HELPER_EMBED_MODEL"):
             out[key.strip()] = value.strip().strip('"').strip("'")
@@ -161,6 +158,8 @@ def env() -> dict[str, str]:
         "LOCAL_HELPER_ABOUT_ME": str(TMP / "关于我.md"),
         "LOCAL_HELPER_HABITS": str(TMP / "我的习惯.md"),
         "LOCAL_HELPER_SECRETARY_DIR": str(TMP / "secretary"),
+        "LOCAL_HELPER_ERRAND_DIR": str(TMP / "errand"),
+        "LOCAL_HELPER_ERASE_RULES": str(TMP / "删除规则.md"),
         "LOCAL_HELPER_SECRETARY_URL": URL,
         "LOCAL_HELPER_SECRETARY_LOCAL_URL": URL,
         "LOCAL_HELPER_PAIR_SOCKET": str(PAIR_SOCKET),
@@ -172,6 +171,7 @@ def env() -> dict[str, str]:
     }
 
 
+testdb.forget_env()             # 这个终端里要是读进过 .env：正式的推送钥匙、文件库那些都不带进来
 os.environ.update(env())
 if sys.argv[1:] == ["--no-cloud"]:
     del os.environ["LOCAL_HELPER_CLOUD_KEY"]
@@ -185,12 +185,8 @@ from local_helper.secretary.keys import Keys  # noqa: E402
 # ───────────── 库和临时目录 ─────────────
 
 def reset() -> None:
-    with psycopg.connect("postgresql://local_helper:local_helper@127.0.0.1:5432/postgres", autocommit=True) as c:
-        if not c.execute("SELECT 1 FROM pg_database WHERE datname = 'local_helper_e2e'").fetchone():
-            c.execute("CREATE DATABASE local_helper_e2e OWNER local_helper")
-    with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
+    testdb.create(DSN)
+    testdb.reset(DSN)
     migrate(DSN)
     shutil.rmtree(TMP, ignore_errors=True)
     for d in ("archive", "总结"):
@@ -568,8 +564,6 @@ def decisions_demo() -> None:
     from local_helper.secretary.memos import PROMPT_VERSION as MEMO_VERSION
 
     s = Settings.from_env()
-    if s.dsn != DSN:
-        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
     tz = when.local_zone()
     t = ledger.now_ms()
     now = datetime.fromtimestamp(t / 1000, when.zone(tz))
@@ -629,8 +623,6 @@ def erase_memo(ext_id: str) -> None:
     from local_helper.blobstore import make_blobstore
 
     s = Settings.from_env()
-    if s.dsn != DSN:
-        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
     pool = make_pool(s.dsn, max_size=2)
     try:
         with pool.connection() as conn:
@@ -647,15 +639,13 @@ def erase_memo(ext_id: str) -> None:
 
 
 def erase_conversation(conv: str | None) -> None:
-    """彻底删联调库里的一个秘书对话：真的删除代码（erase.execute），库是联调库（DSN 写死在这个文件里）。
+    """彻底删联调库里的一个秘书对话：真的删除代码（erase.execute），库是联调库（DSN 写死在这个文件里，testdb.py 每次连上都核对）。
     不给编号：列出对话（不打标题：App 在真手机上联调时，对话是人打的字）。"""
     from local_helper import erase
     from local_helper.blobstore import make_blobstore
     from local_helper.secretary import memory
 
     s = Settings.from_env()
-    if s.dsn != DSN:
-        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
     pool = make_pool(s.dsn, max_size=2)
     try:
         if conv is None:
@@ -679,6 +669,8 @@ def erase_conversation(conv: str | None) -> None:
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args not in ([], ["--no-cloud"]):
+        testdb.verify(DSN)
     if args in ([], ["--no-cloud"]):
         serve()
     elif args == ["pair"]:

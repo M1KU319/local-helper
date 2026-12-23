@@ -87,6 +87,11 @@ psycopg.Connection.connect = classmethod(_checked)
 psycopg.connect = psycopg.Connection.connect
 
 
+def verify(dsn: str) -> None:
+    """不清空、接着用的：不是测试库当场报错（连接池会先重试满 30 秒）。"""
+    psycopg.connect(dsn).close()
+
+
 def reset(dsn: str) -> None:
     """清空测试库。核对和清空在同一个连接上。"""
     with psycopg.connect(dsn, autocommit=True) as conn:
@@ -103,7 +108,7 @@ def create(dsn: str) -> None:
         if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
             conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
             conn.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(name), sql.Literal(MARK)))
-    psycopg.connect(dsn).close()
+    verify(dsn)
 
 
 def forget_env() -> None:

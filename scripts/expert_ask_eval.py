@@ -27,7 +27,7 @@ from urllib.parse import parse_qs
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")]
 
-import leak_eval as leak  # noqa: E402
+import testdb  # noqa: E402
 import uvicorn  # noqa: E402
 from test_errand import NODE, hidden_browser  # noqa: E402
 
@@ -86,7 +86,7 @@ def cell(label: str, name: str, kind) -> str:
 
 def serve_api(tmp: Path) -> tuple[str, str, str]:
     """测试库上的收件接口，带编的记着的事。返回（地址，写的令牌，读的令牌）。"""
-    s = dataclasses.replace(Settings(), dsn=leak.DSN, blob_backend="fs", blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"), dictionary=str(tmp / "词典.md"),
+    s = dataclasses.replace(Settings(), dsn=testdb.DSN, blob_backend="fs", blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"), dictionary=str(tmp / "词典.md"),
                             erase_rules=str(tmp / "删除规则.md"), about_me=str(tmp / "关于我.md"), habits=str(tmp / "我的习惯.md"), checklist=str(tmp / "检查清单.md"), secretary_dir=str(tmp / "secretary"))
     (tmp / "词典.md").write_text("# 词典（编的）\n\n## 人物\n- 陆之遥\n")
     app = create_app(s, embedder=None)
@@ -127,10 +127,8 @@ def errand(tmp: Path, env: dict, which: str, n: int, site: str) -> dict:
 
 def stage(tmp: Path) -> dict:
     """清空测试库、起收件接口、编好假的 agy、临时的家目录。返回 Qwen Code 的环境变量。"""
-    with leak.psycopg.connect(leak.DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
-    migrate(leak.DSN)
+    testdb.reset(testdb.DSN)
+    migrate(testdb.DSN)
     url, write, read = serve_api(tmp)
     (tmp / "home").mkdir()
     home, agy = hidden_browser(tmp / "home"), tmp / "agy"
@@ -144,7 +142,7 @@ def stage(tmp: Path) -> dict:
         "local-helper": {"command": sys.executable, "args": ["-m", "local_helper.mcp_server"], "cwd": str(ROOT), "includeTools": ["about_me", "my_habits"]}}}))
     return {"HOME": str(home), "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "PYTHONPATH": str(ROOT), "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "ERRAND_MODEL": "qwen4-35b-a3b",
            "LOCAL_HELPER_AGY": str(agy), "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": url, "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
-           "LOCAL_HELPER_DSN": leak.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md"),
+           "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md"),
            **{k: os.environ[k] for k in ("LOCAL_HELPER_VISION_URL", "LOCAL_HELPER_VISION_MODEL")}}
 
 

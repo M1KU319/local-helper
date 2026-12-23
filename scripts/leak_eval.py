@@ -37,7 +37,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-import os
 import re
 import statistics
 import sys
@@ -49,12 +48,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-import psycopg  # noqa: E402
+import testdb  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 from pypinyin import Style, lazy_pinyin  # noqa: E402
+from testdb import DSN  # noqa: E402
 
 from local_helper import auth, gateway, ingest  # noqa: E402
 from local_helper.api import create_app  # noqa: E402
@@ -68,8 +69,6 @@ from local_helper.pseudonym import CODE_RE, canonical  # noqa: E402
 from local_helper.public_names import TITLES  # noqa: E402
 from local_helper.secretary import FACT, HABIT, SERVER, ledger, memory  # noqa: E402
 
-DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
-assert re.fullmatch(r"local_helper_(test\w*|e2e)", DSN.rsplit("/", 1)[1]), DSN       # 只许动测试库、联调库
 TZ = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=TZ)        # 星期三下午
 
@@ -1143,6 +1142,7 @@ def ms(t: datetime) -> int:
 
 def open_app(tmp: Path):
     """对着测试库起接口，文件都放在 tmp 里。返回（app, http, pool, ctx, settings）。"""
+    testdb.verify(DSN)
     settings = dataclasses.replace(
         Settings.from_env(), dsn=DSN, blob_backend="fs", blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"),
         dictionary=str(tmp / "词典.md"), erase_rules=str(tmp / "删除规则.md"), about_me=str(tmp / "关于我.md"),
@@ -1157,9 +1157,7 @@ def open_app(tmp: Path):
 def build(tmp: Path, bare: bool = False):
     """清空测试库，写进编的数据（去掉标记），跑完投影器。返回（app, http, pool, ctx, settings）。
     bare：看图描述、小时总结不带专有名词（像看图模型一个都没认出），发出前最后一查就少了这一路。"""
-    with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
+    testdb.reset(DSN)
     migrate(DSN)
     (tmp / "词典.md").write_text(DICTIONARY)
     app, http, pool, ctx, settings = open_app(tmp)

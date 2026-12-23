@@ -75,6 +75,7 @@ def main() -> None:
     pool = make_pool(s.dsn, max_size=1)
     try:
         with pool.connection() as conn, conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
             out = stats(conn, dictionary)
     finally:
         pool.close()
