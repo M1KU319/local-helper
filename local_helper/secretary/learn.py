@@ -59,8 +59,7 @@ SCHEMA = schema(habit={"type": ["string", "null"]})
 AGAIN_KIND = {("followup", corrections.CANCEL): "取消我自己记下的跟进",
               ("heard", corrections.CANCEL): "取消我从口述备忘里听出来的提醒",
               ("remind", corrections.CANCEL): "取消我建的提醒", ("time", corrections.RETIME): "改我定的提醒时间",
-              ("remember", corrections.UNDO): "撤销我记下的事", ("remember", corrections.EDIT): "在文件里改我记下的事",
-              ("remember", corrections.REMOVE): "在文件里删我记下的事"}
+              ("remember", corrections.UNDO): "撤销我记下的事", ("remember", corrections.REMOVE): "去掉我记下的事"}
 ANSWERS = ("yes", "no", "edit")
 STATUS = {"yes": "yes", "no": "no", "edit": "edited"}
 
@@ -103,9 +102,7 @@ def did(c: dict) -> str:
     if a == corrections.RETIME:
         (bd, bt), (ad, at) = (x.split("）") for x in (c["before"], c["after"]))
         return f"把“{line}”从 {bt} 改到 {at}" if bd == ad else f"把“{line}”从 {c['before']} 改到 {c['after']}"
-    return {corrections.UNDO: f"撤销了记下的“{c['before']}”",
-            corrections.EDIT: f"在文件里把“{c['before']}”改成“{c['after']}”",
-            corrections.REMOVE: f"在文件里删掉了记下的“{c['before']}”"}[a]
+    return {corrections.UNDO: f"撤销了记下的“{c['before']}”", corrections.REMOVE: f"{c['after']}记下的“{c['before']}”"}[a]
 
 
 def because(c: dict, trigger: str) -> str:
@@ -122,15 +119,21 @@ def prompt(d: dict, c: dict, prev: tuple[dict, dict] | None, declined: list[str]
         if prev else "", declined=DECLINED.format(lines="\n".join(f"- {x}" for x in declined)) if declined else "")
 
 
+def asks(c: dict) -> bool:
+    """这一处改动看不看“以后都这样吗”。只记、不问的：办事时改的、改提醒内容的；改记下的一句（多半是事情变了）；
+    去掉一条习惯（这一条不想要了，不是以后别记这一类）。"""
+    return c["action"] not in (corrections.REFILL, corrections.REWORD, corrections.EDIT) and (
+        c["action"], c["target"]["kind"]) != (corrections.REMOVE, HABIT)
+
+
 def consider(app, now: datetime) -> int:
-    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。办事时改的、改提醒内容的只记，不问。"""
+    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。"""
     vision, made = app.ctx.vision, 0
     with app.pool.connection() as conn:
         seen = {r["ext_id"] for r in conn.execute(
             "SELECT DISTINCT ext_id FROM records WHERE source_id = %s AND kind = %s", (SOURCE, AUDIT_LEARN))}
-        todo = sorted((r for r in corrections.heads(conn, " AND (r.payload->>'counts')::boolean AND r.payload->>'action' <> ALL(%s)",
-                                                                ([corrections.REFILL, corrections.REWORD],))
-                       if r["payload"]["status"] == "done" and r["ext_id"] not in seen),
+        todo = sorted((r for r in corrections.heads(conn, " AND (r.payload->>'counts')::boolean")
+                       if asks(r["payload"]) and r["payload"]["status"] == "done" and r["ext_id"] not in seen),
                       key=lambda r: r["payload"]["created_ms"])
     for r in todo:
         made += _one(app, vision, r, now)
@@ -146,7 +149,7 @@ def _one(app, vision, r: dict, now: datetime) -> int:
         since = c["created_ms"] - int(AGAIN.total_seconds() * 1000)
         same = [x for x in corrections.heads(conn, " AND (r.payload->>'counts')::boolean AND r.payload->>'point' = %s"
                                              " AND r.payload->>'action' = %s", (c["point"] or "", c["action"]))
-                if x["payload"]["status"] == "done" and x["ext_id"] != cid and since <= x["payload"]["created_ms"] <= c["created_ms"]]
+                if asks(x["payload"]) and x["payload"]["status"] == "done" and x["ext_id"] != cid and since <= x["payload"]["created_ms"] <= c["created_ms"]]
         learns = [x["payload"] for x in heads(conn)]
         active = [e["line"] for e in memory.active(conn, (HABIT,))]
         prev = max(same, key=lambda x: x["payload"]["created_ms"]) if same else None

@@ -51,7 +51,10 @@ public enum MacShots {
         host.view.layoutSubtreeIfNeeded()
 
         await Launch.play(app)
-        while app.model.isPaired, app.model.cache.syncedMs == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        while app.model.isPaired, app.model.cache.syncedMs == nil {       // -LHOffline：连不上，等不到同步
+            if case .offline = app.model.connection { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
         for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             NSApp.appearance = NSAppearance(named: look)
             try? await Task.sleep(for: .seconds(2))

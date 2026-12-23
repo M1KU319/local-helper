@@ -3,7 +3,8 @@
 算你改了它定的东西的，只有这几样：
   App 里对提醒：取消；到点以前改时间（到点以后的推后、标完成、跳过下一次是正常用，不算）
   App 里撤销“记下了”
-  在两个文件里改、删它记下的条目（来源是你说的、学来的那些；你亲手写的、改过的是你自己的字，不算）
+  在两个文件里、在 App「记住的事」那一页改、去掉它记下的条目（来源是你说的、学来的那些；你亲手写的、改过的是你自己的字，不算）。
+  去掉了又写回来（App 里点“撤回”）：去掉那一下记一版 status undone，不再算数
   在对话里说的（correct.py）：“刚才那个提醒不用了”“这个别跟进”“改成下午三点”“取快递那条改成寄快递”
   “不是这个意思”。改内容（reword）的只记，不问“以后都这样吗”：一件事写什么，归纳不出以后的做法
   重复的提醒：改了以后每一次的（scope every，before、after 是两条规则）照一次性的改时间算；只挪这一次的（scope once）、
@@ -35,6 +36,7 @@ POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), SKIP: ("ti
           UNDO: ("remember",), EDIT: ("remember",), REMOVE: ("remember",)}
 MINE = ("found", "self")
 WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里", "errand": "办事的时候说的"}
+DROPPED = {"file": "在文件里删掉了", "app": "在 App 里去掉了"}      # 记住的一条没了（action remove）的 after
 
 
 def decision_of(conn: Connection, *, points: tuple[str, ...], reminder_id: str | None = None,
@@ -165,6 +167,12 @@ def head(conn: Connection, cid: str) -> dict | None:
     return rows[0] if rows else None
 
 
+def dropping(conn: Connection, mid: str) -> list[dict]:
+    """去掉记住的这一条的、还算数的更正（写回来的时候标成 undone，memory.rewritten）。"""
+    return [r for r in heads(conn, " AND r.payload->>'memory_id' = %s AND r.payload->>'action' = %s", (mid, REMOVE))
+            if r["payload"]["status"] == "done"]
+
+
 def _timing(p: dict) -> str:
     """改时间改了什么：从 A 改到 B；重复的：从「每天 08:00」改成「每天 09:00」；这一次改到 B（跳过哪一次），以后还是每天 08:00。"""
     if p.get("scope") == ALWAYS:
@@ -178,7 +186,8 @@ def what(p: dict) -> str:
     """改了什么，一句（不带原因、在哪改的）。"""
     return {CANCEL: "取消了这条提醒", RETIME: ("" if p.get("scope") == ONCE else "时间") + _timing(p), SKIP: _timing(p),
             REWORD: f"内容从「{p['before']}」改成「{p['after']}」", UNDO: "撤销了这一条",
-            EDIT: f"在文件里把「{p['before']}」改成「{p['after']}」", REMOVE: "在文件里删掉了这一行", REFILL: f"从「{p['before']}」改成「{p['after']}」"}[p["action"]]
+            EDIT: f"{WHERE[p['where']['by']]}把「{p['before']}」改成「{p['after']}」", REMOVE: p["after"] + ("这一行" if p["where"]["by"] == "file" else "这一条"),
+            REFILL: f"从「{p['before']}」改成「{p['after']}」"}[p["action"]]
 
 
 def phrase(p: dict) -> str:

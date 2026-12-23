@@ -10,6 +10,8 @@ public enum FakeDemo {
     public static let vaccine = "2c4e6a8b-0d1f-4e3a-b5c7-d9e1f3a5b7c9"
     /// 每天的事：三轮都建了重复的提醒（每天的、带截止的、一句话建了两条的）。
     public static let daily = "5d7f9b1c-3e5a-4c7e-9f1b-3d5f7a9c1e3b"
+    /// 花生过敏：一轮答完，记下了一件关于你的事。
+    public static let peanut = "3a5c7e9f-2b4d-4f6a-8c0e-1d3f5a7c9e2b"
     /// “秘书”对话：不属于哪个对话的主动消息（后台出了问题、看检查清单发现的事）发在这里。
     public static let inbox = "00000000-0000-4000-8000-000000000000"
     /// 停车罚单：没配云端时的一轮，只在 Mac 上答的（`Options.cloud` 是 false 才有）。
@@ -98,9 +100,33 @@ struct FakeWorld: Sendable {
         log.append(.reminder(seq: next(), r))
     }
 
+    /// 在对话里说的才进同步（真后台也一样）；你亲手写的、学来的只在“记住的事”那一页和 Mac 的文件里。
     mutating func put(_ e: MemoryEntry) {
         memory[e.id] = e
-        log.append(.memory(seq: next(), e))
+        if e.conversationID != nil { log.append(.memory(seq: next(), e)) }
+    }
+
+    /// 在用的每一条，照文件里的先后：关于你按节，再是你的习惯。
+    var memoryInUse: [MemoryEntry] {
+        let fixed = ["身份", "家人和朋友", "住处和联系方式", "健康", "工作和学习", "其他"]
+        let rank = { (e: MemoryEntry) -> Int in
+            e.kind == .habit ? 100 : e.section.map { fixed.firstIndex(of: $0) ?? 50 } ?? -1
+        }
+        return memory.values.filter { $0.status == .active }.sorted { (rank($0), $0.createdMs, $0.id) < (rank($1), $1.createdMs, $1.id) }
+    }
+
+    /// 用过的最大号往后数，彻底删了的也算用过。
+    func nextMemoryID(_ kind: MemoryEntry.Kind) -> String {
+        let prefix = kind == .fact ? "f" : "h"
+        return prefix + String((erasedMemory.union(memory.keys).filter { $0.hasPrefix(prefix) }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
+    }
+
+    /// 在“记住的事”那一页改了、去掉了它记下的一条（你说的、学来的）：挂在记下它的那条决定下面。
+    mutating func corrected(memory e: MemoryEntry, _ what: String, now: Int) {
+        guard ["said", "learned"].contains(e.origin), let i = decisions.firstIndex(where: { $0.memoryID == e.id }) else { return }
+        decisions[i].corrections.append(DecisionCorrection(id: "k\(decisions[i].corrections.count + 1)-\(e.id)", action: "edit",
+                                                           line: "你改了：" + what, reason: nil, where: "app", counts: true,
+                                                           createdMs: now))
     }
 
     mutating func put(_ k: Correction) {
@@ -135,9 +161,9 @@ struct FakeWorld: Sendable {
         } else {
             return
         }
-        let prefix = kind == .fact ? "f" : "h"
-        let id = prefix + String((memory.keys.filter { $0.hasPrefix(prefix) }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
-        let e = MemoryEntry(id: id, kind: kind, line: line, conversationID: conversationID, turn: turn, createdMs: now)
+        let id = nextMemoryID(kind)
+        let e = MemoryEntry(id: id, kind: kind, line: line, section: line.hasPrefix("妈妈") ? "家人和朋友" : kind == .fact ? "其他" : nil,
+                            conversationID: conversationID, turn: turn, createdMs: now)
         put(e)
         decide(Decision(id: "", seq: 0, createdMs: now, point: "remember", chose: "记下了（\(e.label)）：\(line)",
                         why: "你 \(Self.hm(now)) 说的那句话里告诉我的", basis: .said, by: "model",
@@ -181,7 +207,7 @@ struct FakeWorld: Sendable {
             return DecisionPage(decisions: its.sorted { (rank($0), $0.seq) < (rank($1), $1.seq) }, more: false, week: week(), errand: errands[id])
         }
         var rows = decisions
-        if q.point == nil, q.reminderID == nil, q.messageID == nil, q.conversationID == nil {
+        if q.point == nil, q.reminderID == nil, q.messageID == nil, q.conversationID == nil, q.memoryID == nil {
             rows = decisions.filter { $0.errandID == nil && $0.point != "name" }
             for (id, e) in errands {
                 let last = decisions.last { $0.errandID == id }!
@@ -201,6 +227,7 @@ struct FakeWorld: Sendable {
         var out = rows.filter { d in
             if let p = q.point { return d.point == p }
             if let id = q.reminderID { return d.reminderID == id }
+            if let id = q.memoryID { return d.memoryID == id }
             if let id = q.messageID {
                 let m = messages[id]
                 return d.messageID == id || (m?.reminderID != nil && d.reminderID == m?.reminderID)
@@ -586,12 +613,40 @@ struct FakeWorld: Sendable {
                           conversationID: FakeDemo.inbox, checkID: "c0ffee"))
         train.firedMs = now - 50 * min
         w.put(train)
+        w.seedMemory(now, device: phone)
         w.seedErrand(now - 12 * min)
         w.seedNames(now - 20 * min, learnAt: now - 4 * hour)
         // 决定的先后照时间排（入口的 seq 跟着时间走）。
         w.decisions.sort { ($0.createdMs, $0.seq) < ($1.createdMs, $1.seq) }
         for i in w.decisions.indices { w.decisions[i].seq = i + 1 }
         return w
+    }
+
+    /// “记住的事”那一页（编的）：在对话里说的、亲手写的、改过的、学来的各有，关于你分在几节，有一节是自己加的。
+    private mutating func seedMemory(_ now: Int, device: String) {
+        let day = 86_400_000
+        put(Conversation(id: FakeDemo.peanut, title: "我对花生过敏，点外卖要避开花生酱", createdMs: now - 8 * day))
+        seedTurn(FakeDemo.peanut, 1, at: now - 8 * day, device: device, script: .peanut)
+        let rows: [(MemoryEntry.Kind, String, String?, String, Int, String?)] = [
+            (.fact, "妈妈叫王芳，生日是 3 月 5 日", "家人和朋友", "edited", 9, nil),
+            (.fact, "对花生过敏，点外卖要避开花生酱", "健康", "said", 8, nil),
+            (.fact, "周二、周四在家办公", "工作和学习", "written", 6, nil),
+            (.fact, "左脚穿 43 码，右脚穿 42 码半", "其他", "written", 6, nil),
+            (.fact, "团子是 2024 年 3 月生的，打针都去滨江那家宠物医院", "宠物", "written", 3, nil),
+            (.habit, "每天最多主动找我 5 次", nil, "learned", 4, "以后每天最多主动找你 5 次"),
+            (.habit, "回答先说结论，再说理由", nil, "written", 2, nil),
+        ]
+        for (kind, line, section, origin, days, rule) in rows {
+            let at = now - days * day, said = origin == "said"
+            let e = MemoryEntry(id: nextMemoryID(kind), kind: kind, line: line, section: section, origin: origin,
+                                conversationID: said ? FakeDemo.peanut : nil, turn: said ? 1 : nil, createdMs: at, rule: rule)
+            put(e)
+            guard origin == "said" || origin == "learned" else { continue }
+            decide(Decision(id: "", seq: 0, createdMs: at, point: "remember", chose: "记下了（\(e.label)）：\(line)",
+                            why: said ? "你 \(Self.hm(at)) 说的那句话里告诉我的" : "我问你“以后都这样吗”，你答了“是”",
+                            basis: .said, by: said ? "model" : "code", conversationID: said ? FakeDemo.peanut : FakeDemo.inbox,
+                            turn: said ? 1 : nil, memoryID: e.id))
+        }
     }
 
     /// 办的一件事（./do）：填签证表，有猜的、有推的、有问过的，中途他改了一格、说了一句关于自己的事。只有他知道的它不猜。

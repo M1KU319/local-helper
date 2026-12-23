@@ -105,6 +105,8 @@ struct MainView: View {
                     .tag(Router.Item.reminders)
                 Label("它替你定的", systemImage: "list.bullet.clipboard")
                     .tag(Router.Item.decisions)
+                Label("记住的事", systemImage: "bookmark")
+                    .tag(Router.Item.memory)
                 Section("对话") {
                     ForEach(model.conversations) { c in
                         ConversationRow(conversation: c).tag(Router.Item.conversation(c.id))
@@ -113,7 +115,7 @@ struct MainView: View {
             }
             .navigationSplitViewColumnWidth(min: 240, ideal: 280)
             .safeAreaInset(edge: .bottom) {
-                ConnectionText().font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                ConnectionText().font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
             }
             .toolbar {
                 Button { router.newConversation() } label: { Label("新对话", systemImage: "square.and.pencil") }
@@ -125,6 +127,8 @@ struct MainView: View {
                 RemindersView()
             case .decisions?:
                 NavigationStack(path: $router.decisionsPath) { DecisionsView() }
+            case .memory?:
+                MemoryView()
             case .conversation(let id)?:
                 ChatView(conversationID: id).id(id)
             case nil:

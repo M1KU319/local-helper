@@ -150,12 +150,13 @@ def memory_entry(r: dict) -> dict:
 
 
 def memory_obj(e: dict) -> dict:
-    """App 看到的一条记住的事（同步、PATCH /v1/memory/{id} 的回答，第 3.10 节）。"""
+    """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
+    名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。"""
     said = e["said_in"] or {}
-    return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "status": e["status"],
-            "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
+    return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
+            "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": e.get("rule") and describe(e["rule"])}
+            "changed_ms": e["changed_ms"], "rule": e.get("rule") and describe(e["rule"]), "values_filled": e["values"] is not None}
 
 
 def correction_obj(r: dict) -> dict:

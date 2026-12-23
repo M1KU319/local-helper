@@ -175,6 +175,45 @@ def test_memory_undo_and_file_edits_become_corrections(lh, env):
     assert ds["f2"]["corrections"][0]["line"] == "你改了：撤销了这一条，在 App 里"
 
 
+def test_dropping_on_the_page_and_in_the_file_is_the_same_change(lh, env):
+    """App「记住的事」那一页的“不用了”和在文件里删一行是同一种改动：各一次就是第二次，问“以后都这样吗”；点了又撤回的不算。"""
+    c = lh.client()
+    say(lh, c, "我对花生过敏，车位在 B2，最近在读《三体》",
+        [fact("对花生过敏", "健康"), fact("车位在 B2", "其他"), fact("最近在读《三体》", "其他")])
+    day = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
+    lh.local.answers[LEARN] = {"habit": "在读什么书不用记"}
+    c.rewrite("f1", None)
+    c.rewrite("f1", "对花生过敏")
+    c.rewrite("f2", None)
+    lh.beat(day)
+    assert lh.local.asked(LEARN) == [] and [(k["memory_id"], k["status"]) for k in corrs(env)] == [("f1", "undone"), ("f2", "done")]
+    about = Path(lh.settings.about_me)
+    about.write_text(about.read_text().replace("- 最近在读《三体》 ^f3\n", ""))
+    lh.beat(day + timedelta(minutes=30))
+    (p,) = lh.local.asked(LEARN)
+    assert "他的改动：在文件里删掉了这一行\n" in p and "他的改动：在 App 里去掉了这一条\n" in p
+    (m,) = proactive(env, "learn")
+    assert m["text"] == ("这是你 30 天里第二次去掉我记下的事，这次在文件里删掉了记下的“最近在读《三体》”。"
+                         "以后都这样吗：在读什么书不用记")
+
+
+def test_editing_a_line_or_dropping_a_habit_is_only_recorded(lh, env):
+    """改记下的一句（事情变了）、去掉一条习惯（不想要了）：记成更正，第二次也不问“以后都这样吗”；也不算去掉一件事的第一次。"""
+    c = lh.client()
+    say(lh, c, "我在学法语，家里养了只猫，车位在 B2，以后邮件都用英文回，提醒写短一点",
+        [fact("在学法语", "工作和学习"), fact("养了只猫", "其他"), fact("车位在 B2", "其他"), habit("邮件都用英文回"), habit("提醒写短一点")])
+    lh.local.answers[LEARN] = {"habit": "记事都补上细节"}
+    c.rewrite("f1", "在学法语，每周二上课")
+    c.rewrite("f2", "养了只猫，叫团子")
+    c.rewrite("h1", None)
+    c.rewrite("h2", None)
+    c.rewrite("f3", None)
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0))
+    assert [(k["action"], k["memory_id"], k["counts"]) for k in corrs(env)] == [
+        ("edit", "f1", True), ("edit", "f2", True), ("remove", "h1", True), ("remove", "h2", True), ("remove", "f3", True)]
+    assert lh.local.asked(LEARN) == []
+
+
 def test_chat_cancel_retime_undo_and_the_undo_button(lh, env):
     """对话里“那个提醒不用了”：给模型看这个对话里还在的提醒（r1…），取消对的那一条，那一轮下面“改了”，云端从备注里知道；
     “撤销”改回原来的。模型报一个没给它看过的编号：什么都不改。没说清是哪一条：不改，请云端问他。改时间照 when.py。"""

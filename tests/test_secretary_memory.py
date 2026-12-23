@@ -1,11 +1,13 @@
 """秘书记住的事（secretary/memory.py、remember.py，docs/秘书后台.md「它记住什么」）：从你说的话里记、撤销、冲突和重复、
-两个文件读回、发云端换代号、习惯带进本地的提示词、删除、本机的只读工具。真的 uvicorn + 真的数据库 + 参考客户端；
+两个文件读回、App 里那一页、发云端换代号、习惯带进本地的提示词、删除、本机的只读工具。真的 uvicorn + 真的数据库 + 参考客户端；
 本地模型、云端是假服务。话、名字、号码全是编的。"""
 
 from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,7 @@ from test_secretary import ASKED, FILL, INFERRED, REMEMBER, Lh, uid
 
 from local_helper import erase, gateway
 from local_helper.pseudonym import normalize
-from local_helper.secretary import asked, decisions, followups, heartbeat, memory, memos
+from local_helper.secretary import asked, decisions, followups, heartbeat, memory, memos, rules
 from local_helper.secretary.client import ApiError, follow
 
 
@@ -415,6 +417,180 @@ def test_erase_one_entry_by_id(lh, env):
     assert e.value.status == 410
     with pytest.raises(ValueError):
         erase.Scope(memory="x1").check()
+
+
+# ───────────── App 里的「记住的事」那一页 ─────────────
+
+def rows(c) -> list[tuple[str, str, str | None]]:
+    return [(m["id"], m["line"], m["section"]) for m in c.memory()]
+
+
+def test_page_lists_everything_in_use_in_file_order(lh, env):
+    """GET /v1/memory：在用的每一条，两类都有，哪儿来的都有，照两个文件里的先后；先读回文件里刚改的。带 freshness。
+    文件里新写的一条里的名字在后台补上，不挡着取。"""
+    c = lh.client()
+    about, habits = Path(lh.settings.about_me), Path(lh.settings.habits)
+    out = c.call("GET", "/v1/memory")
+    assert out["memory"] == [] and out["freshness"]
+    conv, _ = say(lh, c, "记住：我对花生过敏，我妈叫王芳，以后邮件都用英文回",
+                  [fact("对花生过敏", "健康"), fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), habit("邮件都用英文回")])
+    lh.local.answers[FILL] = fill_from({"孙悦琪": "人物"})
+    about.write_text(about.read_text() + "\n## 宠物\n\n- 猫叫咪咪\n\n## 家人和朋友\n\n- 表妹叫孙悦琪\n")
+    habits.write_text(habits.read_text().replace("邮件都用英文回", "工作邮件都用英文回"))
+    assert rows(c) == [("f2", "妈妈叫王芳", "家人和朋友"), ("f4", "表妹叫孙悦琪", "家人和朋友"), ("f1", "对花生过敏", "健康"),
+                       ("f3", "猫叫咪咪", "宠物"), ("h1", "工作邮件都用英文回", None)]
+    assert [m["id"] for m in c.memory()] == re.findall(r"\^(\w+)$", about.read_text() + habits.read_text(), re.M)
+    got = {m["id"]: m for m in c.memory()}
+    assert [got[i]["origin"] for i in ("f2", "f4", "h1")] == ["said", "written", "edited"]
+    assert (got["f2"]["conversation_id"], got["f2"]["turn"], got["f4"]["turn"]) == (conv, 1, None)
+    lh.wait(lambda: all(m["values_filled"] for m in c.memory()))
+    assert heads(env)["f4"]["values"] == [{"value": "孙悦琪", "type": "人物"}]
+    with pytest.raises(ApiError) as e:
+        c.call("GET", "/v1/memory", {"limit": 3})
+    assert e.value.status == 400
+
+
+def test_page_edit_is_the_same_as_editing_the_file(lh, env):
+    """在 App 里改一句：文件跟着变；总账里的一版、更正记录和在文件里改同一句只差 by；里面的名字在后台补上。再改一次是改你自己
+    的字，不算更正。一样的字不写。"""
+    c = lh.client()
+    about = Path(lh.settings.about_me)
+    lh.local.answers[FILL] = fill_from({"王芳": "人物", "李梅": "人物", "赵敏": "人物"})
+    say(lh, c, "记住我妈叫王芳，我姐叫李梅", [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), fact("姐姐叫李梅", "家人和朋友", ("李梅", "人物"))])
+    out = c.rewrite("f1", "  妈妈叫赵敏 ")
+    assert (out["line"], out["origin"], out["status"], out["section"], out["values_filled"]) == (
+        "妈妈叫赵敏", "edited", "active", "家人和朋友", False)
+    assert "- 妈妈叫赵敏 ^f1\n- 姐姐叫李梅 ^f2\n" in about.read_text()
+    lh.wait(lambda: heads(env)["f1"]["values"] == [{"value": "赵敏", "type": "人物"}])
+    about.write_text(about.read_text().replace("姐姐叫李梅", "姐姐叫赵敏"))
+    lh.app.sync_memory()
+
+    def trail(mid: str) -> tuple[list, dict]:
+        with env.pool.connection() as conn:
+            vs = [r["payload"] for r in conn.execute("SELECT payload FROM records WHERE kind = 'chat.fact' AND ext_id = %s ORDER BY seq",
+                                                     (mid,))]
+            (k,) = [r["payload"] for r in conn.execute("SELECT payload FROM records WHERE kind = 'chat.correction'"
+                                                       " AND payload->>'memory_id' = %s", (mid,))]
+        return [{k: v for k, v in p.items() if k not in ("memory_id", "line", "values", "created_ms", "cause")} for p in vs], k
+    (app, ka), (file, kf) = trail("f1"), trail("f2")
+    assert len(app) == 3 and app == file
+    assert (ka["where"]["by"], kf["where"]) == ("app", {"by": "file"}) and ka["where"]["device_id"] == c.device_id
+    assert [(k["action"], k["counts"], k["point"], k["after"]) for k in (ka, kf)] == [
+        ("edit", True, "remember", "妈妈叫赵敏"), ("edit", True, "remember", "姐姐叫赵敏")]
+    (d,) = c.decisions(memory_id="f1")["decisions"]              # “为什么”：记下它的那一处，后来怎么改的
+    assert (d["point"], d["chose"], d["basis"]) == ("remember", "记下了（关于你）：妈妈叫王芳", "said")
+    assert [k["line"] for k in d["corrections"]] == ["你改了：在 App 里把「妈妈叫王芳」改成「妈妈叫赵敏」"]
+    c.rewrite("f1", "妈妈叫赵敏，住在曼城")
+    n = versions(env, "f1")
+    c.rewrite("f1", "妈妈叫赵敏，住在曼城")
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.correction'") == 2
+    lh.wait(lambda: heads(env)["f1"]["values"])
+    assert versions(env, "f1") == n + 1                          # 只多了补名字的那一版
+
+
+def test_page_drop_and_put_back(lh, env):
+    """不用了：等于在文件里删这一行，它换掉过的那条不回来（撤销“记下了”才回来）；一条更正。撤回：把这一行写回去，回到在用，
+    那条更正不再算数。"""
+    c = lh.client()
+    about = Path(lh.settings.about_me)
+    conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
+    say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
+    cursor = c.sync("0")["cursor"]
+    out = c.rewrite("f2", None)
+    assert (out["status"], out["removed_by"], out["line"]) == ("removed", "app", "住在曼城")
+    assert rows(c) == [] and heads(env)["f1"]["status"] == "replaced" and "住在" not in about.read_text().split("\n", 1)[1]
+    assert c.rewrite("f2", None)["status"] == "removed" and versions(env, "f2") == 2        # 再点一次：原样
+    assert [(m["id"], m["status"], m["removed_by"]) for m in mem_items(c, cursor)] == [("f2", "removed", "app")]
+    (d,) = c.decisions(memory_id="f2")["decisions"]
+    assert [(k["line"], k["status"]) for k in d["corrections"]] == [("你改了：在 App 里去掉了这一条", "done")]
+    assert c.decisions()["week"]["corrected"] == 1
+    out = c.rewrite("f2", "住在曼城")
+    assert (out["status"], out["removed_by"], out["origin"], out["values_filled"]) == ("active", None, "said", True)
+    assert rows(c) == [("f2", "住在曼城", "住处和联系方式")] and "- 住在曼城 ^f2" in about.read_text()
+    (d,) = c.decisions(memory_id="f2")["decisions"]
+    assert [(k["line"], k["status"]) for k in d["corrections"]] == [("你改了：在 App 里去掉了这一条（后来又撤销了）", "undone")]
+    assert c.decisions()["week"]["corrected"] == 0
+    # 在文件里删了、又写回来，一样
+    text = about.read_text()
+    about.write_text(text.replace("- 住在曼城 ^f2\n", ""))
+    assert rows(c) == [] and c.decisions()["week"]["corrected"] == 1
+    about.write_text(text)
+    assert [r[0] for r in rows(c)] == ["f2"] and c.decisions()["week"]["corrected"] == 0
+
+
+def test_page_add(lh, env):
+    """加一条：等于在文件里加一行（关于你的在「其他」），记成你亲手写的；习惯管着程序哪一样照样认出来，换掉管着同一样的旧习惯；
+    一字不差的不重复记。"""
+    c = lh.client()
+    about, habits = Path(lh.settings.about_me), Path(lh.settings.habits)
+    clock = {"没说几点的提醒都定在早上 8 点": "08:00", "没说几点的提醒都定在早上 7 点": "07:00"}
+
+    def fills(prompt: str) -> dict:
+        got = [x.split("：", 1) for x in prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0].splitlines()]
+        return {"lines": [{"id": i, "values": [], "rule": {**rules.NONE, "kind": "time", "at": clock[x]} if x in clock else rules.NONE}
+                          for i, x in got]}
+    lh.local.answers[FILL] = fills
+    out = c.remember("fact", "左脚穿 43 码")
+    assert (out["id"], out["kind"], out["section"], out["origin"], out["turn"]) == ("f1", "fact", "其他", "written", None)
+    assert "## 其他\n\n- 左脚穿 43 码 ^f1\n" in about.read_text()
+    assert c.remember("fact", "左脚穿 43 码")["id"] == "f1" and len(heads(env)) == 1
+    assert c.remember("habit", "没说几点的提醒都定在早上 8 点")["id"] == "h1" and "- 没说几点的提醒都定在早上 8 点 ^h1" in habits.read_text()
+    lh.wait(lambda: [m["rule"] for m in c.memory()] == [None, "以后没说几点的提醒定在 8:00"])
+    c.remember("habit", "没说几点的提醒都定在早上 7 点")
+    lh.wait(lambda: [m["rule"] for m in c.memory()] == [None, "以后没说几点的提醒定在 7:00"])
+    assert heads(env)["h1"]["replaced_by"] == "h2" and c.decisions(memory_id="h2")["decisions"] == []
+
+
+def test_page_refuses_what_is_not_one_line(lh, env):
+    """空的、多行的、太长的不收；改成和别的一条一字不差的不收；没有的 404，彻底删了的 410。没改成的那一次，文件里新写的行
+    也只读回一遍。"""
+    c = lh.client()
+    about = Path(lh.settings.about_me)
+    c.remember("fact", "对花生过敏")
+    c.remember("fact", "左脚穿 43 码")
+    for line in ("", "  ", "两\n行", "两\r行", "两\u2028行", "字" * (memory.MAX_LINE + 1), "带\x00的", 3, ["x"]):
+        for call in (lambda: c.call("POST", "/v1/memory", {"kind": "fact", "line": line}), lambda: c.rewrite("f1", line)):
+            with pytest.raises(ApiError) as e:
+                call()
+            assert (e.value.status, e.value.body["error"]) == (400, "bad_request")
+    for body in ({"kind": "fact"}, {"line": "x"}, {"kind": "chat.fact", "line": "x"}, {"kind": ["fact"], "line": "x"},
+                 {"kind": "fact", "line": None}, {"kind": "fact", "line": "x", "section": "健康"}):
+        with pytest.raises(ApiError) as e:
+            c.call("POST", "/v1/memory", body)
+        assert e.value.status == 400
+    with pytest.raises(ApiError) as e:
+        c.rewrite("f1", "左脚穿 43 码")
+    assert (e.value.status, e.value.body["error"]) == (409, "duplicate")
+    about.write_text(about.read_text() + "- 车位在 B2\n")
+    for mid in ("f9", "h1"):
+        with pytest.raises(ApiError) as e:
+            c.rewrite(mid, "x")
+        assert e.value.status == 404
+    assert [r[1] for r in rows(c)] == ["对花生过敏", "左脚穿 43 码", "车位在 B2"]
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="f2"), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
+    for line in ("左脚穿 43 码", None):
+        with pytest.raises(ApiError) as e:
+            c.rewrite("f2", line)
+        assert (e.value.status, e.value.body["error"]) == (410, "erased")
+    assert c.remember("fact", "字" * memory.MAX_LINE)["line"] == "字" * memory.MAX_LINE
+
+
+def test_page_is_not_held_up_by_the_local_model(lh, env):
+    """本地模型正在认名字的时候，那一页照样能取、能改；它认完时这一条已经又改过了：旧的结果不写，再认一次。"""
+    c, go = lh.client(), threading.Event()
+    lh.local.answers[FILL] = fill_from({"王芳": "人物", "赵敏": "人物"})
+    lh.local.hold = (FILL, go)
+    try:
+        c.remember("fact", "妈妈叫王芳")
+        lh.wait(lambda: lh.local.asked(FILL))
+        t0 = time.monotonic()
+        assert not c.memory()[0]["values_filled"]
+        c.rewrite("f1", "妈妈叫赵敏")
+        assert time.monotonic() - t0 < 3
+    finally:
+        go.set()
+    lh.wait(lambda: heads(env)["f1"]["values"])
+    assert heads(env)["f1"]["values"] == [{"value": "赵敏", "type": "人物"}] and len(lh.local.asked(FILL)) == 2
 
 
 # ───────────── 本机的只读工具 ─────────────

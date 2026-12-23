@@ -33,6 +33,40 @@ struct RouterTests {
         #expect(router.tab == .voice && Router.tabKey == "tab")
     }
 
+    /// “记住的事”：关于你按节分，“其他”放最后（加的一条记在那里），再是你的习惯；空的那一块只有一节。
+    @Test func memoryPageBlocks() {
+        func e(_ id: String, _ section: String?, _ kind: MemoryEntry.Kind = .fact) -> MemoryEntry {
+            MemoryEntry(id: id, kind: kind, line: id, section: section, conversationID: nil, turn: nil, createdMs: 0)
+        }
+        let blocks = MemoryView.groups([e("f1", "健康"), e("f2", "其他"), e("f3", "宠物"), e("f4", "健康")])
+        #expect(blocks.map(\.title) == ["关于你 · 健康", "关于你 · 宠物", "关于你 · 其他", "你的习惯"])
+        #expect(blocks.map { $0.entries.map(\.id) } == [["f1", "f4"], ["f3"], ["f2"], []] && blocks.map(\.adds) == [false, false, true, true])
+        #expect(MemoryView.groups([e("h1", nil, .habit), e("f1", nil)]).map(\.title) == ["关于你", "关于你 · 其他", "你的习惯"])
+        #expect(MemoryView.groups([]).map(\.title) == ["关于你", "你的习惯"] && MemoryView.groups([]).allSatisfy(\.adds))
+    }
+
+    /// 一条下面的小字；写一句只收一行。
+    @Test func memoryRowTexts() {
+        let now = Calendar.current.date(bySettingHour: 15, minute: 0, second: 0, of: .now)!
+        let at = Int(now.timeIntervalSince1970 * 1000) - 3_600_000
+        var e = MemoryEntry(id: "f1", kind: .fact, line: "x", conversationID: "c", turn: 1, createdMs: at - 86_400_000, changedMs: at)
+        #expect(MemoryRow.caption(e, now: now) == "昨天 14:00 · 你说的" && MemoryRow.hasWhy(e))
+        e.origin = "edited"
+        #expect(MemoryRow.caption(e, now: now) == "14:00 · 你改的" && MemoryRow.hasWhy(e))
+        (e.status, e.removedBy, e.origin) = (.removed, "app", "written")
+        #expect(MemoryRow.caption(e, now: now) == "已去掉" && !MemoryRow.hasWhy(e))
+        #expect(MemoryEditor.oneLine(" 对花生\n过敏\r\n") == "对花生 过敏")
+        #expect(MemoryEditor.fits("好") && !MemoryEditor.fits(" \n ") && MemoryEditor.fits(String(repeating: "字", count: 200))
+                && !MemoryEditor.fits(String(repeating: "字", count: 201)))
+    }
+
+    /// 打开“记住的事”：Mac 在侧栏里选中它。
+    @Test func openMemory() {
+        let router = Router()
+        router.openMemory()
+        #expect(router.selection == .memory && router.tab == .decisions && router.decisionsPath.isEmpty)
+    }
+
     /// 一轮下面的提醒：第一行谁记的、什么时候，第二行事情本身；两种排法一样。
     @Test func reminderNoteHeaders() {
         let cal = Calendar.current

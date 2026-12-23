@@ -130,7 +130,7 @@ struct LearnTests {
         let answered = try #require(m.cache.learns[learn.id])
         #expect(answered.status == .edited && answered.answerText == "记下了（你的习惯）：没说几点的提醒都定在上午 10 点半")
         try await m.syncOnce(wait: 0)
-        #expect(answered.habitID == "h3" && m.cache.memory["h3"] == nil)
+        #expect(answered.habitID == "h5" && m.cache.memory["h5"] == nil)
         try await m.answer(answered, .edit("没说几点的提醒都定在上午 10 点半"))         // 一样的：原样
         await #expect(throws: SecretaryError.api(status: 409, code: "answered", detail: "这一次已经答过了，答的不一样", turn: nil)) {
             try await m.answer(answered, .no)

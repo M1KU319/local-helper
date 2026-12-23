@@ -55,6 +55,12 @@ public final class AppModel {
     public private(set) var openConversationID: String?
     /// 刚发现删了的：界面说一句（看完调 `dismissErasure`）。
     public private(set) var erasure: Erasure?
+    /// “记住的事”那一页：在用的每一条，照 Mac 上两个文件里的先后；刚去掉的留在原处，好撤回。没取过是 nil。不存本机。
+    public private(set) var memory: [MemoryEntry]?
+    /// 同步里来了记住的事（对话里说的、改的、学来的、删掉的）就加一：那一页开着就重新取。
+    public private(set) var memoryNews = 0
+    /// 在这一页改过几次：取的时候又改了，取到的是改以前的，再取一次。
+    @ObservationIgnored private var memoryEdits = 0
 
     /// 新来的秘书消息（不在正看着的对话里）：Mac 版用它弹本机通知。参数是消息和对话标题。
     @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
@@ -117,6 +123,7 @@ public final class AppModel {
         try await client.forget()
         pairing = nil
         cache = Cache()
+        memory = nil
         connection = .idle
         saveCache()
     }
@@ -204,8 +211,9 @@ public final class AppModel {
     }
 
     private func absorb(_ page: SyncPage) {
-        // 删除通知：正在收的那几轮停下；正开着的对话没了就说一句（界面退回列表）。
+        // 删除通知：正在收的那几轮停下；“记住的事”那一页上的拿走（刚去掉、还划着的也是）；正开着的对话没了就说一句（界面退回列表）。
         for case .erased(_, let e) in page.items {
+            memory?.removeAll { e.memory.contains($0.id) }
             for key in e.turns where live[key.conversationID]?.turn == key.turn { live[key.conversationID] = nil }
             for id in e.conversations {
                 live[id] = nil
@@ -215,6 +223,7 @@ public final class AppModel {
             }
         }
         let fresh = cache.apply(page)
+        if page.items.contains(where: \.touchesMemory) { memoryNews += 1 }
         if let open = openConversationID, fresh.contains(where: { $0.conversationID == open }) {
             cache.markRead(open)
         }
@@ -495,17 +504,81 @@ public final class AppModel {
         try await patch(reminder, .skipNext)
     }
 
+    // MARK: - 记住的事
+
+    /// 取“记住的事”那一页（接口 3.10）。`keepDropped`：刚在这一页去掉的还留在原处（能撤回）；
+    /// 进这一页、点刷新时不留。
+    public func loadMemory(keepDropped: Bool = false) async throws {
+        var page: MemoryPage, edits: Int
+        repeat {
+            edits = memoryEdits
+            page = try await client.memory()
+        } while edits != memoryEdits
+        memory = keepDropped ? Self.keeping(memory ?? [], in: page.memory) : page.memory
+    }
+
+    /// 重新取到的，加上刚在这一页去掉的：每一条跟在原来排在它前面、还在的那一条后面。
+    static func keeping(_ old: [MemoryEntry], in new: [MemoryEntry]) -> [MemoryEntry] {
+        var out = new
+        for (i, e) in old.enumerated() where e.removedBy == "app" && !new.contains(where: { $0.id == e.id }) {
+            let before = old[..<i].last { p in p.kind == e.kind && out.contains { $0.id == p.id } }
+            let at = before.map { b in out.firstIndex { $0.id == b.id }! + 1 }
+                ?? out.firstIndex { $0.kind == e.kind } ?? (e.kind == .fact ? 0 : out.count)
+            out.insert(e, at: at)
+        }
+        return out
+    }
+
+    /// 加一条，等于在 Mac 的文件里加一行。返回它的编号。
+    public func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> String {
+        let e = try await client.remember(kind, line)
+        changed(e)
+        return e.id
+    }
+
+    /// 改成这一句，等于在文件里改这一行。
+    public func rewrite(_ entry: MemoryEntry, _ line: String) async throws {
+        try await touch(entry) { try await self.client.rewrite(memory: entry.id, line) }
+    }
+
+    /// 不用了，等于在文件里删这一行（不是彻底删除）。
+    public func drop(_ entry: MemoryEntry) async throws {
+        try await touch(entry) { try await self.client.rewrite(memory: entry.id, nil) }
+    }
+
+    /// 撤回刚去掉的：把这一行写回去。
+    public func putBack(_ entry: MemoryEntry) async throws {
+        try await rewrite(entry, entry.line)
+    }
+
     /// 撤销秘书记下的一件事（“记下了”旁边的按钮）：Mac 上标成不用了，文件里那一行没了；不是彻底删除。
     public func undo(_ entry: MemoryEntry) async throws {
+        try await touch(entry) { try await self.client.undo(memory: entry.id) }
+    }
+
+    private func touch(_ entry: MemoryEntry, _ work: () async throws -> MemoryEntry) async throws {
         do {
-            let updated = try await client.undo(memory: entry.id)
-            cache.memory[updated.id] = updated
-            saveCache()
+            changed(try await work())
         } catch SecretaryError.api(410, "erased", _, _) {
+            memoryEdits += 1
+            memory?.removeAll { $0.id == entry.id }
             cache.eraseMemory(entry.id)
             saveCache()
             throw SecretaryError.erased("这一条")
         }
+    }
+
+    /// 一条现在的样子：那一页上换掉原来那条（新的一条先放在最后，下次取的时候归位）；对话里说的，本机存着的也换掉。
+    private func changed(_ e: MemoryEntry) {
+        memoryEdits += 1
+        if let i = memory?.firstIndex(where: { $0.id == e.id }) {
+            memory?[i] = e
+        } else if e.status == .active {
+            memory?.append(e)
+        }
+        guard e.conversationID != nil else { return }
+        cache.memory[e.id] = e
+        saveCache()
     }
 
     /// 撤销在对话里让它改的（“改了：…”旁边的按钮）：改回原来的。改回来的提醒、记下的事从同步来。
@@ -521,7 +594,7 @@ public final class AppModel {
         }
     }
 
-    /// 答“以后都这样吗”。记下的习惯只在 Mac 的“我的习惯”文件里（不在哪个对话里说过，不进同步）。
+    /// 答“以后都这样吗”。记下的习惯在“记住的事”那一页和 Mac 的“我的习惯”文件里（不在哪个对话里说过，不进同步）。
     public func answer(_ learn: Learn, _ answer: LearnAnswer) async throws {
         do {
             let updated = try await client.answer(learn: learn.id, answer)
