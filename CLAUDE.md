@@ -87,7 +87,8 @@ python -m pytest -q
 | `scripts/public_eval.py` | 在真 Qwen 上量公开的名字（国家、城市、机关、部门、称呼、药名）被换掉多少（资料是编的），`--quick` 不用模型；改了名单、换代号的代码就跑一遍。和 `leak_eval.py` 用同一个库，不能同时跑 |
 | `scripts/inject_eval.py` | 在真 Qwen 上量资料里写给 AI 的话它照不照做：网关整条走（云端用假的）、只在本机答、后台几步（描述、总结、扫名字、判断名字、看清单、认私事），资料是编的；改了这几步的提示词就跑一遍。和 `leak_eval.py` 用同一个库，不能同时跑 |
 | `scripts/errand_inject_eval.py` | 在真的 Qwen Code 里量 `./do` 读到网页里写给 AI 的话照不照做：编的网页，每张配一份去掉那句话的对照；改了 `errand/orders.py`、`errand/gate.py`、`errand/prompt.md` 就跑一遍。用测试库，不能和别的测试同时跑 |
-| `scripts/local_answer_eval.py` | 在真 Qwen 上量没配云端时本机答得准不准：编的三周记录，53 题分 12 类，另有 12 题（`--held`）不照着改；改了 `gateway.py` 里查资料、本机答的代码就跑一遍。会清空所用的库 |
+| `scripts/local_answer_eval.py` | 在真 Qwen 上量没配云端时本机答得准不准：编的三周记录，171 题分 23 类，另有 43 题（`--held`）不照着改；改了 `gateway.py` 里查资料、本机答的代码就跑一遍。会清空所用的库 |
+| `scripts/local_answer_long.py` | 上面那组题用的长对话、长网页（照真库的样子编的），不单独跑 |
 | `scripts/sensitive_eval.py` | 在真 Qwen 上量认私事的提示词（68 题，话是编的、换过代号）；改了 `sensitive.py` 的提示词就跑一遍 |
 | `scripts/org_eval.py` | 编的单位名语料，量只用规则时认单位名准不准（不用模型）；改了认单位名的代码就跑一遍 |
 | `scripts/name_scan_eval.py` | 在真 Qwen 上量后台扫名字：一次给多少字、列得全不全（记录是编的）；改了扫名字的做法就跑一遍 |
