@@ -60,6 +60,12 @@ def test_private_ones_are_still_coded(text, entities, out):
     assert code(text, entities) == out
 
 
+def test_drugs_listed_as_people():
+    """一页药名，Qwen 偶尔全列成人物：不换。"""
+    text = "With food: naproxen, metformin 500mg, doxycycline. Ask Sabine."
+    assert code(text, [("人物", x) for x in ("naproxen", "metformin", "doxycycline", "Sabine")]) == text.replace("Sabine", "#")
+
+
 def test_dictionary_comes_first():
     """词典里写了的照换，大名单里有也换。"""
     d = Dictionary([("人物", ["Georgia"]), ("机构", ["Companies House"])])

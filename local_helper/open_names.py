@@ -2,7 +2,7 @@
 这些换成代号以后云端答不准，又认不出是谁，所以不换（pseudonym.py 的 open_name）。
 
 只认整个名字：不去掉空格、不几个拼在一起认（「Lin Yi」不是 Linyi，「Ma Li」不是 Mali）；全大写的缩写（ICO、NICE）要大写才算。
-和人名同一个写法的地名（Georgia、Chester、Kaifeng），类别是地点、地址时才算。列成人物的只放行亲属称呼。
+和人名同一个写法的地名（Georgia、Chester、Kaifeng），类别是地点、地址时才算。列成人物的只放行亲属称呼、英文的药名。
 
 机关是一条规矩的两边，用同一张行政区划表：公开的地名（地级以上）加机关的叫法（「杭州市公安局」「Leeds City Council」）是公开（office）；
 市以下的地方和那里的机关（「西湖区」「桐庐县公安局」）是隐私（secretary/names.py 的 below_city）。

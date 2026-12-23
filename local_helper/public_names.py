@@ -420,7 +420,7 @@ DRUGS = [n for line in """
 aspirin、paracetamol、acetaminophen、ibuprofen、codeine、co-codamol、co-amoxiclav、morphine、tramadol、fentanyl、oxycodone、gabapentin、pregabalin、amitriptyline、diazepam、zopiclone、melatonin、sertraline、citalopram、escitalopram
 venlafaxine、duloxetine、mirtazapine、lithium、levothyroxine、thyroxine、liothyronine、carbimazole、metformin、insulin、gliclazide、semaglutide、tirzepatide、liraglutide、warfarin、heparin、clopidogrel、digoxin、amiodarone、furosemide、spironolactone
 finasteride、dutasteride、sildenafil、tadalafil、tamsulosin、salbutamol、budesonide、beclometasone、prednisolone、prednisone、hydrocortisone、dexamethasone、betamethasone、methotrexate、azathioprine、sulfasalazine、hydroxychloroquine、colchicine
-allopurinol、isotretinoin、tretinoin、adapalene、minoxidil、clobetasone、loratadine、cetirizine、fexofenadine、chlorphenamine、loperamide、lactulose、omeprazole、nitrofurantoin、trimethoprim、penicillin、flucloxacillin、cefalexin
+allopurinol、isotretinoin、tretinoin、adapalene、minoxidil、clobetasone、loratadine、cetirizine、fexofenadine、chlorphenamine、loperamide、lactulose、omeprazole、naproxen、nitrofurantoin、trimethoprim、penicillin、flucloxacillin、cefalexin
 cefuroxime、ceftriaxone、cefixime、vancomycin、aciclovir、acyclovir、oseltamivir、ivermectin、mebendazole、folic acid、ferrous sulfate、ferrous fumarate、vitamin D、vitamin C、vitamin B12、progesterone、oestrogen、estradiol、levonorgestrel、desogestrel
 methylphenidate、lisdexamfetamine、atomoxetine、lamotrigine、levetiracetam、carbamazepine、sodium valproate、valproate、phenytoin、topiramate、haloperidol、olanzapine、quetiapine、risperidone、aripiprazole、clozapine、donepezil、memantine、levodopa
 losartan、hyoscine、cyclizine、terbinafine、permethrin、buspirone、indapamide、alendronic acid、bisoprolol

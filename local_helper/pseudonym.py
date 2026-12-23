@@ -248,14 +248,14 @@ _OPEN_TYPES = ("", OTHER, "公司", "机构", "项目", "地点", "地址")
 @lru_cache(maxsize=1 << 16)
 def open_name(v: str, category: str = "") -> bool:
     """这个名字不换：public、common、_rulebook，再加大名单（open_names.py：国家、城市、机关、部门、亲属称呼、药名，后面可以跟普通的词：「波兰签证」）。
-    列成人物的只多放行英文的亲属称呼；账号、设备、号码不看大名单（账号「weifang」是他的）。"""
+    列成人物的只多放行英文的亲属称呼、药名（Qwen 会把一整页药名列成人物）；账号、设备、号码不看大名单（账号「weifang」是他的）。"""
     if public(v, category) or common(v, category):
         return True
     v = simplified(normalize(v)).strip()
     if category in _RULE_TYPES and _rulebook(v, category):
         return True
     if category in PERSONS:
-        return open_names.kin(v)
+        return open_names.kin(v) or v.isascii() and open_names.drug(v)
     return category in _OPEN_TYPES and _spelled(v, lambda x: open_names.listed(x, category in ("地点", "地址")))
 
 
