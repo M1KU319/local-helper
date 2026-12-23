@@ -129,6 +129,17 @@ struct MemoryTests {
         let gone = m.memory!.first { $0.line == "妈妈叫赵敏" }!
         await #expect(throws: SecretaryError.erased("这一条")) { try await m.rewrite(gone, "x") }
         #expect(!m.memory!.contains { $0.id == gone.id })
+
+        m.send("记住，我妈叫李梅", in: "c-again")
+        await eventually { m.live["c-again"] == nil }
+        try await m.syncOnce(wait: 0)
+        try await m.loadMemory(keepDropped: true)
+        let again = m.memory!.first { $0.line == "妈妈叫李梅" }!
+        try await m.drop(again)
+        await fake.erase(conversation: "c-again")                                             // 刚去掉、还划着，又彻底删了
+        try await m.syncOnce(wait: 0)
+        try await m.loadMemory(keepDropped: true)
+        #expect(!m.memory!.contains { $0.id == again.id })
     }
 
     /// 刚去掉的几条留在原来的位置：跟在原来排在它前面、还在的那条后面；前面没有的放在这一类的最前。

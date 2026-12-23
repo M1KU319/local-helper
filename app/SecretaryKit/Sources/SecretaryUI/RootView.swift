@@ -115,7 +115,7 @@ struct MainView: View {
             }
             .navigationSplitViewColumnWidth(min: 240, ideal: 280)
             .safeAreaInset(edge: .bottom) {
-                ConnectionText().font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                ConnectionText().font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
             }
             .toolbar {
                 Button { router.newConversation() } label: { Label("新对话", systemImage: "square.and.pencil") }

@@ -115,9 +115,10 @@ struct FakeWorld: Sendable {
         return memory.values.filter { $0.status == .active }.sorted { (rank($0), $0.createdMs, $0.id) < (rank($1), $1.createdMs, $1.id) }
     }
 
+    /// 用过的最大号往后数，彻底删了的也算用过。
     func nextMemoryID(_ kind: MemoryEntry.Kind) -> String {
         let prefix = kind == .fact ? "f" : "h"
-        return prefix + String((memory.keys.filter { $0.hasPrefix(prefix) }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
+        return prefix + String((erasedMemory.union(memory.keys).filter { $0.hasPrefix(prefix) }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
     }
 
     /// 在“记住的事”那一页改了、去掉了它记下的一条（你说的、学来的）：挂在记下它的那条决定下面。

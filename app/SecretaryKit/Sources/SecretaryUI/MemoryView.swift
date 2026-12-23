@@ -129,12 +129,12 @@ struct MemoryView: View {
         writing = what
     }
 
-    /// 写好的一句送过去；成了才收起来，没成的字还在。
+    /// 写好的一句送过去；成了才收起来，没成的字还在。送的时候又点开了别的一条：不收那一条。
     private func save(_ work: @escaping @MainActor (String) async throws -> Void) {
-        let line = MemoryEditor.oneLine(draft)
+        let line = MemoryEditor.oneLine(draft), what = writing
         run {
             try await work(line)
-            writing = nil
+            if writing == what { writing = nil }
         }
     }
 

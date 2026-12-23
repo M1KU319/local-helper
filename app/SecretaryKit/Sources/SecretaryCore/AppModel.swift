@@ -211,8 +211,9 @@ public final class AppModel {
     }
 
     private func absorb(_ page: SyncPage) {
-        // 删除通知：正在收的那几轮停下；正开着的对话没了就说一句（界面退回列表）。
+        // 删除通知：正在收的那几轮停下；“记住的事”那一页上的拿走（刚去掉、还划着的也是）；正开着的对话没了就说一句（界面退回列表）。
         for case .erased(_, let e) in page.items {
+            memory?.removeAll { e.memory.contains($0.id) }
             for key in e.turns where live[key.conversationID]?.turn == key.turn { live[key.conversationID] = nil }
             for id in e.conversations {
                 live[id] = nil
