@@ -723,6 +723,10 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     def by_meaning(q: str, a: datetime | None, b: datetime | None) -> list[list[dict]]:
         return find(q, 10, t_from=a, t_to=b, mode="vector")
 
+    def like(found: list[list[dict]]) -> list[list[dict]]:
+        """和最前面几件（总结不算）像的：问「看过哪些出租的房子」，搜到 Rightmove 那一处，Zoopla 那一处一个词都对不上，可是像它。"""
+        return turns_of([find(g[0]["part"], ALSO, t_from=f, t_to=t, mode="vector") for g in [g for g in found if g[0]["kind"] not in (HOUR, DAY)][:WIDE]])
+
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
     days = plan.get("days") or []
     end = max(t, datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), now.astimezone().tzinfo)) if days else t
@@ -736,7 +740,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     best, close = matching(f, t), [by_meaning(q, f, t) for q in asks]
     words = turns_of([*(find(q, HITS, t_from=f, t_to=t) for q in plan["keywords"]),
                       *(find(query.forms(q), ALSO, t_from=f, t_to=t, mode="keyword") for q in plan.get("also", ()))])
-    alike = turns_of(close)
+    alike = turns_of([*close, like(best)])
     since = {} if f or t else {"t_from": now - RECENT}
     more = turns_of([find(q, 5, **since) for q in plan["keywords"]]) if after is None else []
     better = []                                 # 段外比段里更对得上的
