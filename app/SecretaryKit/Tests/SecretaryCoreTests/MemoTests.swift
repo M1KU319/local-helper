@@ -61,7 +61,7 @@ struct MemoTests {
     @Test func syncHandsErasedMemosOver() async throws {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
                                             options: .init(pace: .milliseconds(50), deltaPace: .zero))
-        let m = try AppModel(client: fake, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: fake, device: me, store: nil, pairing: nil)
         var handed: [[String]] = []
         m.onErasedMemos = { handed.append($0) }
         try await m.syncOnce(wait: 0)

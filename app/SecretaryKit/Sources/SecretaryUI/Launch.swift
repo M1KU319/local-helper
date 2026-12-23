@@ -58,11 +58,12 @@ public final class Router {
         openConversation(UUID().uuidString.lowercased())
     }
 
-    /// 这个对话在 Mac 上彻底删了：正开着就退回列表，“发给云端的原文”也关掉。
-    public func closeErased(_ conversationID: String) {
-        if path.contains(conversationID) { path = [] }
-        if selection == .conversation(conversationID) { selection = nil }
-        if detail?.conversationID == conversationID { detail = nil }
+    /// 有东西在 Mac 上彻底删了：正开着那个对话就退回列表；那一轮的“发给云端的原文”、它的“为什么”也关掉。
+    public func closeErased(_ cache: Cache) {
+        if path.contains(where: cache.isErased(conversation:)) { path = [] }
+        if case .conversation(let id)? = selection, cache.isErased(conversation: id) { selection = nil }
+        if let key = detail, cache.isErased(turn: key) { detail = nil }
+        if let query = why, cache.isErased(query) { why = nil }
     }
 
     public func openReminders() {
@@ -165,7 +166,7 @@ public enum Launch {
         let router = Router()
 
         guard screen != nil || defaults.bool(forKey: "LHDemo") else {
-            let store = try! FileStore.standard()
+            let store = FileStore.standard()
             #if os(macOS)
             let credentials = FileCredentialStore(url: store.directory.appending(path: "credentials.json"))
             #else
@@ -173,13 +174,15 @@ public enum Launch {
             #endif
             let pairing = try! credentials.load()?.credentials.pairing
             let client = try! LiveSecretaryClient(store: credentials)
-            let model = try! AppModel(client: client, device: device, store: store, pairing: pairing)
+            let model = AppModel(client: client, device: device, store: store, pairing: pairing)
             let notifications = NotificationRouter(router: router, model: model)
             notifications.install()
+            model.onErased = { Task { await SystemHooks.withdrawErased(model) } }
             #if os(macOS)
             model.onArrival = { message, title in
-                if model.notifications { SystemHooks.announce(message, conversationTitle: title) }
+                if model.notifications { SystemHooks.announce(message, conversationTitle: title, model) }
             }
+            model.onErasedMemos = { _ in }      // 这台上没有录音，没有要删的
             let collect: CollectHub? = nil
             let collectFailure: String? = nil
             #else
@@ -198,7 +201,7 @@ public enum Launch {
                             collectFailure: collectFailure, screen: nil, fake: nil)
         }
 
-        let store = try! FileStore.standard(demo: true)
+        let store = FileStore.standard(demo: true)
         if screen != nil || defaults.bool(forKey: "LHFresh") {
             try! store.reset()
             try! Collector.erase(root: store.directory)
@@ -219,7 +222,7 @@ public enum Launch {
         default: break
         }
         let fake = FakeSecretaryClient.demo(device: device, deviceID: pairing?.deviceID, options: options)
-        let model = try! AppModel(client: fake, device: device, store: store, pairing: pairing)
+        let model = AppModel(client: fake, device: device, store: store, pairing: pairing)
         let notifications = NotificationRouter(router: router, model: model)
         notifications.install()
         #if os(iOS)

@@ -238,8 +238,8 @@ final class MockGateway: @unchecked Sendable {
                                            "tz": "Europe/London", "status": "active", "created_ms": 1, "fired_ms": 50]
             if let status = body["status"] { reminder["status"] = status }
             if let reason = body["reason"] as? String { reminder["text"] = "打电话（\(reason)）" }
-            if let due = body["due_ms"] { reminder["due_ms"] = due; reminder["fired_ms"] = NSNull() }
-            if body["skip"] as? String == "next" {
+            if body["skip"] == nil, let due = body["due_ms"] { reminder["due_ms"] = due; reminder["fired_ms"] = NSNull() }
+            if body["skip"] as? String == "next", body["due_ms"] as? Int == 100 {
                 reminder["repeat"] = ["text": "每天 08:00", "rule": "DTSTART:20261209T080000\nRRULE:FREQ=DAILY", "until_ms": NSNull()]
                 reminder["due_ms"] = 86_400_100
                 reminder["done_ms"] = nowMs

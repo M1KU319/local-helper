@@ -91,8 +91,7 @@ struct ChatView: View {
     }
 
     private func send() {
-        model.send(draft, in: conversationID)
-        draft = ""
+        if model.send(draft, in: conversationID) { draft = "" }
     }
 
     private func stop() {

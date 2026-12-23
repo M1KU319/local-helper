@@ -130,6 +130,7 @@ struct LearnAnswerView: View {
 
 /// 取消一条提醒前问一句，可以写原因（不写也行）。重复的提醒说清是以后都不来。
 struct CancelReason: ViewModifier {
+    @Environment(AppModel.self) private var model
     @Binding var reminder: Reminder?
     let cancel: (Reminder, String) -> Void
     @State private var reason = ""
@@ -146,6 +147,9 @@ struct CancelReason: ViewModifier {
         } message: { r in
             Text(r.isRepeating ? "这是重复的提醒（\(r.repeats?.text ?? "")），取消后以后都不再来。只想跳过一次，用“跳过下一次”。"
                  : "写了原因，秘书会记着，下次少这样定。")
+        }
+        .onChange(of: model.erasures) {
+            if let r = reminder, model.cache.isErased(r) { reminder = nil }      // 问到一半，它在 Mac 上彻底删了
         }
     }
 

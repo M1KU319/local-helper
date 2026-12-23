@@ -4,6 +4,9 @@ import Foundation
 // 不认识的字段跳过（Codable 默认如此）。
 
 public struct Conversation: Codable, Sendable, Hashable, Identifiable {
+    /// “秘书”那个固定的对话（主动消息都在里面）。每台 Mac 上都是这个编号；彻底删它只是清空。
+    public static let inboxID = "00000000-0000-4000-8000-000000000000"
+
     public var id: String
     public var title: String
     public var createdMs: Int
@@ -817,13 +820,12 @@ public enum SyncItem: Decodable, Sendable, Hashable {
         }
     }
 
-    /// 记住的事变了（“记住的事”那一页要重新取）：对话里说的、改的，答了“以后都这样吗”学来的，彻底删掉的。
+    /// 记住的事变了（“记住的事”那一页要重新取）：对话里说的、改的，答了“以后都这样吗”学来的。彻底删掉的另有 `AppModel.swept`。
     /// 你亲手写的、改的不进同步。
     var touchesMemory: Bool {
         switch self {
         case .memory: true
         case .learn(_, let l): l.habitID != nil
-        case .erased(_, let e): !e.memory.isEmpty
         default: false
         }
     }
@@ -1173,7 +1175,9 @@ public enum ReminderPatch: Encodable, Sendable, Hashable {
     case due(Int)
     /// 原因：一行，最多 200 字；没写是 nil。
     case cancelled(reason: String?)
-    case skipNext
+    /// 跳过的是哪一次：点的那一刻界面上写的 `due_ms`。Mac 上的下一次已经不是它了（这一下送过一遍、别处跳过了），
+    /// 什么都不改，原样回现在的样子：同一下重发不会跳两次。
+    case skipNext(dueMs: Int)
 
     enum CodingKeys: String, CodingKey {
         case status, skip, reason
@@ -1188,7 +1192,9 @@ public enum ReminderPatch: Encodable, Sendable, Hashable {
         case .cancelled(let reason):
             try c.encode(Reminder.Status.cancelled, forKey: .status)
             try c.encodeIfPresent(reason, forKey: .reason)
-        case .skipNext: try c.encode("next", forKey: .skip)
+        case .skipNext(let ms):
+            try c.encode("next", forKey: .skip)
+            try c.encode(ms, forKey: .dueMs)
         }
     }
 }

@@ -123,7 +123,9 @@ public struct SettingsView: View {
         .confirmationDialog("忘掉这次配对？", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("忘掉配对，重新配对", role: .destructive) { run { try await model.forgetPairing() } }
         } message: {
-            Text("本机的钥匙和存的对话会删掉，配好以后从 Mac 重新同步。Mac 上的对话不受影响。")
+            let waiting = model.cache.undelivered.count
+            Text("本机的钥匙和存的对话会删掉，配好以后从 Mac 重新同步。Mac 上的对话不受影响。"
+                 + (waiting > 0 ? "还有 \(waiting) 句话没送到 Mac，会跟着删掉、找不回来。" : ""))
         }
         .errorAlert($failure)
     }

@@ -13,7 +13,7 @@ public enum FakeDemo {
     /// 花生过敏：一轮答完，记下了一件关于你的事。
     public static let peanut = "3a5c7e9f-2b4d-4f6a-8c0e-1d3f5a7c9e2b"
     /// “秘书”对话：不属于哪个对话的主动消息（后台出了问题、看检查清单发现的事）发在这里。
-    public static let inbox = "00000000-0000-4000-8000-000000000000"
+    public static let inbox = Conversation.inboxID
     /// 停车罚单：没配云端时的一轮，只在 Mac 上答的（`Options.cloud` 是 false 才有）。
     public static let parking = "7c3e5a1d-9b2f-4e6c-8a0d-1f3b5d7e9c2a"
     /// 办的一件事：填签证表。

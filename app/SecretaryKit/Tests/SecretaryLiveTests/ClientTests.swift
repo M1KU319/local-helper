@@ -122,9 +122,12 @@ struct ClientTests {
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "cancelled"])
         let later = try await c.update(reminder: "r1", .due(500))
         #expect(later.dueMs == 500 && later.firedMs == nil)
-        let skipped = try await c.update(reminder: "r1", .skipNext)
-        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["skip": "next"])
+        let skipped = try await c.update(reminder: "r1", .skipNext(dueMs: 100))
+        let sent = gateway.with { $0.envelopes.last!["body"] as? [String: Any] }
+        #expect(sent?["skip"] as? String == "next" && sent?["due_ms"] as? Int == 100 && sent?.count == 2)
         #expect(skipped.repeats?.text == "每天 08:00" && skipped.doneMs != nil && skipped.dueMs == 86_400_100)
+        // 说的那一次已经不是下一次了：什么都不改。
+        #expect(try await c.update(reminder: "r1", .skipNext(dueMs: 99)).dueMs == 100)
 
         let undone = try await c.undo(memory: "f1")
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/memory/f1")

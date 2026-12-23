@@ -16,6 +16,8 @@ struct MemoryView: View {
     /// 改一句、去掉这些没做成。
     @State private var failure: String?
     @State private var opened = false
+    /// 正在送写好的那一句：再点一下“记下”不再送一遍（加的一条会变成两条）。
+    @State private var saving = false
 
     enum Writing: Hashable {
         case edit(String)
@@ -64,6 +66,13 @@ struct MemoryView: View {
                 try? await Task.sleep(for: .seconds(pause))
                 await load(keepDropped: true)
                 pause = min(pause * 2, 60)
+            }
+        }
+        // 正在改的那一条彻底删了：写到一半的字也不留。
+        .onChange(of: model.erasures) {
+            if case .edit(let id)? = writing, model.cache.isErased(memory: id) {
+                writing = nil
+                draft = ""
             }
         }
         .sheet(item: $why) { WhySheet(query: $0) }
@@ -131,8 +140,11 @@ struct MemoryView: View {
 
     /// 写好的一句送过去；成了才收起来，没成的字还在。送的时候又点开了别的一条：不收那一条。
     private func save(_ work: @escaping @MainActor (String) async throws -> Void) {
+        guard !saving else { return }
+        saving = true
         let line = MemoryEditor.oneLine(draft), what = writing
         run {
+            defer { saving = false }
             try await work(line)
             if writing == what { writing = nil }
         }

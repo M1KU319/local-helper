@@ -32,7 +32,13 @@ struct SecretaryApp: App {
                     app.model.setActive(phase == .active)
                     // 录音页的时长和音量只在前台刷新（后台录音时不白费电）。
                     app.collect?.recorder.setForeground(phase == .active)
-                    if phase == .active { Task { await app.collect?.run() } }
+                    switch phase {
+                    case .active:
+                        Task { await app.collect?.run() }
+                        Task { await SystemHooks.withdrawErased(app.model) }
+                    case .background: SystemHooks.enterBackground(app.model)
+                    default: break
+                    }
                 }
         }
     }

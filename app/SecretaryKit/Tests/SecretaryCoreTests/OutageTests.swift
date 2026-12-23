@@ -19,7 +19,7 @@ struct OutageTests {
     }
 
     func model(_ pages: Pages) throws -> (AppModel, () -> [String]) {
-        let m = try AppModel(client: StubClient(pages: pages.next), device: me, store: nil, pairing: nil)
+        let m = AppModel(client: StubClient(pages: pages.next), device: me, store: nil, pairing: nil)
         return (m, arrivals(m))
     }
 
@@ -43,7 +43,7 @@ struct OutageTests {
     /// 第一次同步：以前的都不弹通知、不算未读。之后来的才弹。
     @Test func firstSyncIsSilent() async throws {
         let f = demoFake()
-        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         let arrived = arrivals(m)
         try await m.syncOnce(wait: 0)
         #expect(arrived() == [])
@@ -79,7 +79,7 @@ struct OutageTests {
     /// 好了：同一条换成好了的，留在原来的位置，时刻不变，不算未读，不弹。同一天又断：还在那里，算未读，不弹。
     @Test func aFixedOneStaysInPlace() async throws {
         let f = demoFake()
-        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
         await f.postProactive(in: FakeDemo.inbox, text: "快递到了")
         try await m.syncOnce(wait: 0)
@@ -115,8 +115,8 @@ struct OutageTests {
     @Test func fourteenOldOnesAreOneRow() async throws {
         var options = FakeSecretaryClient.Options.instant
         options.oldOutages = true
-        let store = try tempStore()
-        let m = try AppModel(client: demoFake(options), device: me, store: store, pairing: nil)
+        let store = tempStore()
+        let m = AppModel(client: demoFake(options), device: me, store: store, pairing: nil)
         let arrived = arrivals(m)
         try await m.syncOnce(wait: 0)
         let messages = m.messages(in: FakeDemo.inbox)
@@ -125,7 +125,7 @@ struct OutageTests {
         #expect(ChatRow.rows(Array(messages[..<11])) == [.message(messages[0])])
         #expect(arrived() == [] && m.cache.unread(in: FakeDemo.inbox) == 0)
         // 位置跟着缓存存下来。
-        #expect(store.loadCache() == m.cache)
+        #expect(try store.load().cache == m.cache)
     }
 
     /// 只收连着的、都好了的；单独一条不收，断着的、别的消息隔开。

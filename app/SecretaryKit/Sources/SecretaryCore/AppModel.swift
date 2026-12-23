@@ -55,11 +55,17 @@ public final class AppModel {
     public private(set) var openConversationID: String?
     /// 刚发现删了的：界面说一句（看完调 `dismissErasure`）。
     public private(set) var erasure: Erasure?
+    /// 本机删过几次东西：开着的详情、“为什么”、列表照它关掉或重新取。
+    public private(set) var erasures = 0
+    /// 存不进（或读不出）这台设备：一直在，界面上一直说着；存进去了就没了。
+    public private(set) var storageProblem: String?
+    /// 打开时发现坏了、改名放到一边的文件：界面说一句（看完调 `dismissBrokenFiles`）。
+    public private(set) var brokenFiles: [String] = []
     /// “记住的事”那一页：在用的每一条，照 Mac 上两个文件里的先后；刚去掉的留在原处，好撤回。没取过是 nil。不存本机。
     public private(set) var memory: [MemoryEntry]?
     /// 同步里来了记住的事（对话里说的、改的、学来的、删掉的）就加一：那一页开着就重新取。
     public private(set) var memoryNews = 0
-    /// 在这一页改过几次：取的时候又改了，取到的是改以前的，再取一次。
+    /// 在这一页改过几次、本机删过几次：取的时候又改了、又删了，取到的是以前的，再取一次。
     @ObservationIgnored private var memoryEdits = 0
 
     /// 新来的秘书消息（不在正看着的对话里；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知。
@@ -67,26 +73,44 @@ public final class AppModel {
     @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
     /// 没配对时拿到的推送令牌（十六进制、环境）：配对以后马上送（`pair(line:)`）。
     @ObservationIgnored private(set) var unsentPush: (token: String, env: String)?
-    /// 删除通知里的口述备忘（iPhone：录音页那一行和缓存的文字删掉）。做完才往下走，游标在这之后才存。
-    @ObservationIgnored public var onErasedMemos: (@MainActor ([String]) async -> Void)?
+    /// 删除通知里的口述备忘（iPhone：录音页那一行、录音文件和缓存的文字删掉）。没删干净就抛错：编号留着，下次同步、下次打开 App 接着删。
+    @ObservationIgnored public var onErasedMemos: (@MainActor ([String]) async throws -> Void)?
+    /// 本机删了东西：弹出来的系统通知里带着它的，撤掉。
+    @ObservationIgnored public var onErased: (@MainActor () -> Void)?
     /// 长轮询等几秒（接口上限 50）。
     @ObservationIgnored public var syncWait = 50
     /// 同步出错后隔多久再连。
     @ObservationIgnored public var retryAfter: Duration = .seconds(10)
     @ObservationIgnored private var loop: Task<Void, Never>?
-    @ObservationIgnored private var followers: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var followers: [UUID: Follower] = [:]
+    /// iPhone 退到后台了（`enterBackground`），还没回来。
+    @ObservationIgnored private var inBackground = false
+    /// 第几本总账：配对、忘掉配对、游标重置各加一。请求、流、同步发出去时记下，回来时变了就什么都不写。
+    @ObservationIgnored private var library = 0
+    /// 本机的文件读出来了没有。读不了（手机重启后还没解锁过）时只在内存里：不拿空的盖掉没读出来的。
+    @ObservationIgnored private var loaded = false
+    /// 文件里现在写着的：没送达的话、这台设备的开关。
+    @ObservationIgnored private var savedUnsent: [Message] = []
+    @ObservationIgnored private var savedDevice: DeviceState?
 
     /// `pairing` 是客户端存着的配对（没配对为 nil）。`store` 为 nil 时只在内存里（测试用）。
-    public init(client: any SecretaryClient, device: DeviceInfo, store: FileStore?, pairing: Pairing?) throws {
+    public init(client: any SecretaryClient, device: DeviceInfo, store: FileStore?, pairing: Pairing?) {
         self.client = client
         self.device = device
         self.store = store
         self.pairing = pairing
-        notifications = try store?.loadDevice().notifications ?? false
-        cache = store?.loadCache() ?? Cache()
+        notifications = false
+        cache = Cache()
+        load()
     }
 
     public var isPaired: Bool { pairing != nil }
+
+    /// 正在收的一条流：哪个对话的。
+    private struct Follower {
+        var conversationID: String
+        var task: Task<Void, Never>
+    }
 
     // MARK: - 配对
 
@@ -101,8 +125,8 @@ public final class AppModel {
     public func pair(line: String) async throws {
         let invite = try PairInvite(line: line, nowMs: Clock.nowMs)
         pairing = try await client.pair(invite, as: device)
-        cache = Cache()
-        saveCache()
+        startOver()
+        save()
         setActive(true)
         // 没配对时拿到的推送令牌，现在送。送不成和平时一样只记一句：每次启动都会再登记一次。
         if let push = unsentPush {
@@ -115,18 +139,32 @@ public final class AppModel {
         }
     }
 
-    /// 在这台设备上忘掉配对（删掉本机的钥匙），回到配对页。吊销设备在 Mac 上做。
+    /// 在这台设备上忘掉配对（删掉本机的钥匙和存的对话，没送到的话也删），回到配对页。吊销设备在 Mac 上做。
     public func forgetPairing() async throws {
+        try await client.forget()
         setActive(false)
-        for task in followers.values { task.cancel() }
+        pairing = nil
+        startOver(keepingUndelivered: false)
+        connection = .idle
+        save()
+        try store?.dropBroken()
+    }
+
+    /// 换了一本总账：在跑的流停下，还没收下的那句留着、可以再发；还在路上的请求回来了不写（`library` 变了）。
+    private func startOver(keepingUndelivered: Bool = true) {
+        dropRequests()
+        cache.startOver(keepingUndelivered: keepingUndelivered)
+        memory = nil
+        swept()
+    }
+
+    /// 缓存要整个换掉：在跑的流停下，还没收下的那句标成没送到；还在路上的请求回来了不写（`library` 变了）。
+    private func dropRequests() {
+        library += 1
+        dropUnaccepted()
+        for f in followers.values { f.task.cancel() }
         followers = [:]
         live = [:]
-        try await client.forget()
-        pairing = nil
-        cache = Cache()
-        memory = nil
-        connection = .idle
-        saveCache()
     }
 
     /// iPhone 拿到推送令牌（每次都登记，令牌会变）。`env`：Debug 编译是 `sandbox`，否则 `production`。
@@ -142,18 +180,50 @@ public final class AppModel {
 
     public func setNotifications(_ on: Bool) {
         notifications = on
-        saveDevice()
+        save()
     }
 
     // MARK: - 同步
 
     /// 前台（iPhone）或一直（Mac）调 `true`：先 hello，再一直长轮询同步。退到后台调 `false`。
     public func setActive(_ active: Bool) {
+        if active {
+            inBackground = false
+            load()
+        }
         if active, isPaired, loop == nil {
             loop = Task { await self.run() }
         } else if !active {
             loop?.cancel()
             loop = nil
+        }
+    }
+
+    /// App 真的退到后台了（iPhone；拉下通知中心不算）：断开正在收的流。连接还开着的话，Mac 以为你在看，答完了不推送。
+    /// 刚发出去、Mac 还没收下的那句等它收下再断，不然就白发了：都断开了才返回。回到前台（`setActive(true)`）照常接着收。
+    public func enterBackground() async {
+        inBackground = true
+        for (conversation, l) in live where l.turn != nil { detach(conversation) }
+        for f in followers.values { await f.task.value }
+    }
+
+    /// 系统给的后台时间用完了：还没等到收下的也断开，标成没送到。Mac 其实收下了的话，同步会带来它。
+    public func backgroundTimeEnded() {
+        dropUnaccepted()
+        for f in followers.values { f.task.cancel() }
+        save()
+    }
+
+    private func detach(_ conversationID: String) {
+        live[conversationID]?.detached = "退到后台时断开了，回来接着收。"
+        for f in followers.values where f.conversationID == conversationID { f.task.cancel() }
+    }
+
+    /// 正在发、还没收下的：标成没送到，可以再发。
+    private func dropUnaccepted() {
+        for (conversation, l) in live where l.turn == nil {
+            cache.mark(unsent: l.questionID, in: conversation, "没等到 Mac 收下，再发一次。")
+            live[conversation] = nil
         }
     }
 
@@ -170,7 +240,7 @@ public final class AppModel {
                     try await syncOnce(wait: syncWait)
                 }
             } catch is CancellationError {
-                return
+                if Task.isCancelled { return }      // 不是的话：等同步的时候换了一本总账，接着来
             } catch {
                 connection = .offline(SecretaryError.message(error))
                 try? await Task.sleep(for: retryAfter)
@@ -180,22 +250,24 @@ public final class AppModel {
 
     /// 按游标一直取到最新。第一次（刚配对、清空过，中途断了接着取的也是）取全部：取完全部算已读，不弹通知。
     public func syncOnce(wait: Int) async throws {
-        let first = cache.syncedMs == nil
-        var page: SyncPage
-        do {
-            page = try await client.sync(after: cache.cursor, limit: 500, wait: first ? 0 : wait)
-        } catch SecretaryError.api(_, "cursor_reset", _, _) {
-            // 后台的库换过：清掉本地，从 0 重来。
-            cache = Cache()
-            try await syncOnce(wait: 0)
-            return
-        }
-        var fresh = absorb(page)
-        await eraseMemos(page)
-        while page.more {
-            page = try await client.sync(after: cache.cursor, limit: 500, wait: 0)
+        let library = library, first = cache.syncedMs == nil
+        var fresh: [Message] = [], wait = first ? 0 : wait, more = true
+        while more {
+            let page: SyncPage
+            do {
+                page = try await client.sync(after: cache.cursor, limit: 500, wait: wait)
+            } catch SecretaryError.api(_, "cursor_reset", _, _) where library == self.library {
+                // 后台的库换过：同步来的清掉，从 0 重来。没送达的话留着。
+                startOver()
+                save()
+                return try await syncOnce(wait: 0)
+            }
+            guard library == self.library else { throw CancellationError() }
             fresh += absorb(page)
-            await eraseMemos(page)
+            await clearErasedMemos()
+            guard library == self.library else { throw CancellationError() }
+            more = page.more
+            wait = 0
         }
         if first {
             cache.markAllRead()
@@ -205,33 +277,38 @@ public final class AppModel {
                 if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), now.fixedMs == nil { announce(now) }
             }
         }
-        cache.syncedMs = Clock.nowMs
+        cache.synced(atMs: Clock.nowMs)
         connection = .online
-        saveCache()
+        save()
         if let open = openConversationID { attachIfRunning(open) }
     }
 
-    /// 删除通知里的口述备忘交给录音页那一层（`onErasedMemos`），等它删完。
-    private func eraseMemos(_ page: SyncPage) async {
-        var ids: [String] = []
-        for case .erased(_, let e) in page.items { ids += e.memos }
-        if !ids.isEmpty { await onErasedMemos?(ids) }
+    /// 删除通知里的口述备忘交给录音页那一层（`onErasedMemos`），删干净了才划掉。
+    /// 先存盘再删：编号和游标一起落了盘，删到一半 App 没了，下次打开接着删。启动时在找回录音之前也要调一次。
+    public func clearErasedMemos() async {
+        let ids = cache.erasedMemos
+        guard !ids.isEmpty, let clear = onErasedMemos else { return }
+        save()
+        do {
+            try await clear(ids)
+        } catch {
+            return      // 录音页上说了；编号还留着
+        }
+        cache.cleared(memos: ids)
+        save()
     }
 
     /// 合并一页。返回第一次见的秘书消息。
     private func absorb(_ page: SyncPage) -> [Message] {
-        // 删除通知：正在收的那几轮停下；“记住的事”那一页上的拿走（刚去掉、还划着的也是）；正开着的对话没了就说一句（界面退回列表）。
+        let fresh = cache.apply(page)
+        var erased = false
         for case .erased(_, let e) in page.items {
-            memory?.removeAll { e.memory.contains($0.id) }
-            for key in e.turns where live[key.conversationID]?.turn == key.turn { live[key.conversationID] = nil }
-            for id in e.conversations {
-                live[id] = nil
-                if id == openConversationID {
-                    erasure = Erasure(conversationID: id, text: SecretaryError.erased("这个对话").message)
-                }
+            erased = true
+            if let open = openConversationID, e.conversations.contains(open) {
+                erasure = Erasure(conversationID: open, text: SecretaryError.erased("这个对话").message)
             }
         }
-        let fresh = cache.apply(page)
+        if erased { swept() }
         if page.items.contains(where: \.touchesMemory) { memoryNews += 1 }
         if let open = openConversationID { cache.markRead(open) }
         // 同步先带来了这一轮的结局（比如流断了）：不用再边收边显示了。
@@ -239,6 +316,20 @@ public final class AppModel {
             live[t.conversationID] = nil
         }
         return fresh
+    }
+
+    /// 缓存里删了东西以后：正在收的那几轮停下，“记住的事”那一页上的拿走、重新取，开着的页（照 `erasures`）和弹出来的通知收掉。
+    private func swept() {
+        erasures += 1
+        for (conversation, l) in live
+        where cache.isErased(conversation: conversation) || cache.isErased(message: l.questionID)
+            || l.turn.map({ cache.isErased(turn: TurnKey(conversationID: conversation, turn: $0)) }) == true {
+            live[conversation] = nil
+        }
+        memory?.removeAll { cache.isErased($0) }
+        memoryEdits += 1
+        memoryNews += 1
+        onErased?()
     }
 
     // MARK: - 对话
@@ -261,7 +352,7 @@ public final class AppModel {
     public func open(_ conversationID: String) {
         openConversationID = conversationID
         cache.markRead(conversationID)
-        saveCache()
+        save()
         attachIfRunning(conversationID)
     }
 
@@ -269,27 +360,30 @@ public final class AppModel {
         if openConversationID == conversationID { openConversationID = nil }
     }
 
-    /// 发一条。对话编号没见过就是新对话，后台收到第一条时建。
-    public func send(_ text: String, in conversationID: String) {
+    /// 发一条。对话编号没见过就是新对话，后台收到第一条时建。返回发了没有：没发的字留在输入框里。
+    @discardableResult
+    public func send(_ text: String, in conversationID: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, live[conversationID] == nil else { return }
+        guard !text.isEmpty, live[conversationID] == nil else { return false }
+        guard !cache.isErased(conversation: conversationID) else {
+            erasure = Erasure(conversationID: conversationID, text: SecretaryError.erased("这个对话").message)
+            return false
+        }
         let message = Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
                               role: .user, proactive: false, text: text, createdMs: Clock.nowMs,
                               deviceID: pairing?.deviceID, turn: nil)
-        if cache.conversations[conversationID] == nil {
-            cache.conversations[conversationID] = Conversation(id: conversationID, title: text.scalarPrefix(20),
-                                                               createdMs: message.createdMs)
-        }
-        cache.merge(message)
-        saveCache()
+        // 先落盘再发：发到一半 App 没了，下次打开它还在，能再发。
+        cache.add(unsent: message)
+        save()
         start(message)
+        return true
     }
 
     /// 没发出去的那条用同一个编号再发：后台见过就不新建，从头回放。
     public func resend(_ messageID: String, in conversationID: String) {
         guard live[conversationID] == nil,
               let message = cache.messages[conversationID]?.first(where: { $0.id == messageID }) else { return }
-        cache.unsent[messageID] = nil
+        cache.mark(unsent: messageID, in: conversationID, nil)
         start(message)
     }
 
@@ -300,7 +394,7 @@ public final class AppModel {
         do {
             try await client.cancel(in: conversationID, turn: turn)
         } catch SecretaryError.api(410, "erased", _, _) {
-            eraseTurn(TurnKey(conversationID: conversationID, turn: turn), question: l.questionID)
+            erased(l, in: conversationID)
         } catch {
             live[conversationID]?.stopping = false
             throw error
@@ -315,7 +409,7 @@ public final class AppModel {
     }
 
     private func attachIfRunning(_ conversationID: String) {
-        guard live[conversationID]?.detached != nil || live[conversationID] == nil,
+        guard !inBackground, live[conversationID]?.detached != nil || live[conversationID] == nil,
               let turn = cache.runningTurn(in: conversationID),
               let question = cache.messages[conversationID]?.last(where: { $0.role == .user && $0.turn == turn })
         else { return }
@@ -332,29 +426,32 @@ public final class AppModel {
 
     /// 收一条流，直到 `done` 或 `error`。每条流只动它自己那一轮（按提问的编号认）的显示。
     private func follow(_ stream: AsyncThrowingStream<TurnEvent, any Error>, in conversationID: String, question: String) {
-        let token = UUID()
-        followers[token] = Task {
+        let token = UUID(), library = library
+        followers[token] = Follower(conversationID: conversationID, task: Task {
             defer { followers[token] = nil }
             do {
                 for try await event in stream {
+                    guard library == self.library else { return }
                     if handle(event, in: conversationID, question: question) { return }
                 }
                 throw SecretaryError.incomplete
-            } catch is CancellationError {
             } catch {
-                lost(error, in: conversationID, question: question)
+                // 自己断开的（退到后台、换了总账）不算断线。
+                if library == self.library, !Task.isCancelled, !(error is CancellationError) {
+                    lost(error, in: conversationID, question: question)
+                }
             }
-        }
+        })
     }
 
     /// 处理一个事件。返回这一轮是不是结束了（`done` 或 `error`）。
     private func handle(_ event: TurnEvent, in conversationID: String, question: String) -> Bool {
         guard var l = live[conversationID], l.questionID == question else {
-            // 显示已经不归这条流了（同步先带来了结局）：只把结局并进缓存。
+            // 显示已经不归这条流了（同步先带来了结局，或者这一轮删了）：只把结局并进缓存，删了的缓存不收。
             if case .done(let done) = event.kind {
                 cache.set(done.turn, seq: done.message.seq)
                 cache.merge(done.message)
-                saveCache()
+                save()
             }
             return event.kind.ends
         }
@@ -365,11 +462,15 @@ public final class AppModel {
         }
         switch event.kind {
         case .accepted(let turn, let message, let conversation):
-            if let conversation { cache.conversations[conversation.id] = conversation }
+            if let conversation { cache.put(conversation) }
             cache.merge(message)
             l.turn = turn
             live[conversationID] = l
-            saveCache()
+            save()
+            if inBackground {       // 等的就是这一下：收下了，断开
+                detach(conversationID)
+                return true
+            }
         case .stage(let stage, _):
             l.stage = stage
             live[conversationID] = l
@@ -378,23 +479,18 @@ public final class AppModel {
             live[conversationID] = l
         case .done(let done):
             // 回答全文以 `done` 里的为准，拼出来的不要了。轮次和回答在总账里是同一个 `seq`。
-            let isNew = cache.messages[conversationID]?.contains { $0.id == done.message.id } != true
             cache.set(done.turn, seq: done.message.seq)
-            cache.merge(done.message)
+            let isNew = cache.merge(done.message)
             live[conversationID] = nil
             if openConversationID == conversationID {
                 cache.markRead(conversationID)
             } else if isNew {
                 announce(done.message)
             }
-            saveCache()
+            save()
         case .error("erased", _):
             // 回答到一半，这一轮（或整个对话）在 Mac 上彻底删了：什么都不再记。
-            if let turn = l.turn {
-                eraseTurn(TurnKey(conversationID: conversationID, turn: turn), question: question)
-            } else {
-                live[conversationID] = nil
-            }
+            erased(l, in: conversationID)
         case .error(let code, let detail):
             if let turn = l.turn {
                 // 先记一版失败；同步带来的那一版会覆盖它。
@@ -406,7 +502,7 @@ public final class AppModel {
                                startedMs: started, endedMs: Clock.nowMs, model: nil), seq: nil)
             }
             live[conversationID] = nil
-            saveCache()
+            save()
         case .ping, .unknown:
             live[conversationID] = l
         }
@@ -416,22 +512,22 @@ public final class AppModel {
     private func lost(_ error: any Error, in conversationID: String, question: String) {
         guard let l = live[conversationID], l.questionID == question else { return }
         if case SecretaryError.api(410, "erased", _, _) = error {
-            // 发消息：这个对话删了。接着收一轮：这一轮（或整个对话）删了，删除通知随后会到。
-            if let turn = l.turn {
-                eraseTurn(TurnKey(conversationID: conversationID, turn: turn), question: question)
-            } else {
-                eraseConversation(conversationID)
-            }
-            return
-        }
-        if l.turn == nil {
+            erased(l, in: conversationID)
+        } else if l.turn == nil {
             // 后台没收下：这条没发出去，可以原样重发。
-            cache.unsent[question] = SecretaryError.message(error)
+            cache.mark(unsent: question, in: conversationID, SecretaryError.message(error))
             live[conversationID] = nil
-            saveCache()
+            save()
         } else {
             live[conversationID]?.detached = SecretaryError.message(error)
         }
+    }
+
+    /// 这条通知还要不要弹：说的东西彻底删了的不弹；正开着那个对话、这一条已经在上面了的也不弹。
+    public func shows(notificationFor messageID: String?, in conversationID: String?) -> Bool {
+        if cache.isErased(message: messageID, in: conversationID) { return false }
+        guard let conversationID, conversationID == openConversationID else { return true }
+        return cache.messages[conversationID]?.contains { $0.id == messageID } != true
     }
 
     private func announce(_ message: Message) {
@@ -440,20 +536,37 @@ public final class AppModel {
 
     // MARK: - 彻底删了（410 erased、流里的 erased）
 
-    private func eraseConversation(_ id: String) {
-        live[id] = nil
-        cache.eraseConversation(id)
-        saveCache()
-        erasure = Erasure(conversationID: id, text: SecretaryError.erased("这个对话").message)
+    /// Mac 说正在收的这一轮删了：提问、回答、摘要、留底都删掉。还没收下的（发消息回 410）只删这一句：
+    /// 是整个对话删了还是只删了这一句，回答里分不出，整个对话删了的话删除通知随后会到。
+    private func erased(_ l: LiveTurn, in conversationID: String) {
+        if let turn = l.turn {
+            erase(Erased(turns: [TurnKey(conversationID: conversationID, turn: turn)]))
+            erasure = Erasure(conversationID: nil, text: SecretaryError.erased("这一轮").message)
+        } else {
+            erase(Erased(messages: [l.questionID]))
+            erasure = Erasure(conversationID: nil, text: SecretaryError.erased("这个对话（或这一句）").message)
+        }
     }
 
-    /// 一轮删了：它的提问、回答、摘要、留底都删掉。对话还在（整个对话删了的话，删除通知随后会到）。
-    private func eraseTurn(_ key: TurnKey, question: String?) {
-        if live[key.conversationID]?.turn == key.turn { live[key.conversationID] = nil }
-        let ids = [question, key.id, cache.turns[key.id]?.questionMessageID].compactMap { $0 }
-        cache.erase(Erased(messages: ids, turns: [key]))
-        saveCache()
-        erasure = Erasure(conversationID: nil, text: SecretaryError.erased("这一轮").message)
+    /// 删掉本机那一份。
+    private func erase(_ e: Erased) {
+        cache.erase(e)
+        swept()
+        save()
+    }
+
+    /// 发一个请求，回答由 `write` 写进缓存。回来时已经换了一本总账的不写；Mac 说彻底删了（410），本机那一份也删掉。
+    private func ask<T>(_ what: String, _ e: Erased, _ work: () async throws -> T, write: (inout Cache, T) -> Void) async throws {
+        let library = library
+        do {
+            let answer = try await work()
+            guard library == self.library else { return }
+            write(&cache, answer)
+            save()
+        } catch SecretaryError.api(410, "erased", _, _) {
+            if library == self.library { erase(e) }
+            throw SecretaryError.erased(what)
+        }
     }
 
     public func dismissErasure() {
@@ -465,23 +578,24 @@ public final class AppModel {
     /// 这一轮发给云端的原文、代号对照。看过的留在本机；还在跑的每次重新取。
     public func detail(_ key: TurnKey) async throws -> TurnDetail {
         if let d = cache.details[key.id], d.turn.status != .sent { return d }
-        do {
-            let d = try await client.detail(in: key.conversationID, turn: key.turn)
-            cache.details[key.id] = d
-            saveCache()
-            return d
-        } catch SecretaryError.api(410, "erased", _, _) {
-            cache.erase(Erased(messages: [key.id, cache.turns[key.id]?.questionMessageID].compactMap { $0 }, turns: [key]))
-            saveCache()
-            throw SecretaryError.erased("这一轮")
+        var detail: TurnDetail?
+        try await ask("这一轮", Erased(turns: [key])) {
+            try await client.detail(in: key.conversationID, turn: key.turn)
+        } write: { cache, d in
+            cache.put(d)
+            detail = cache.isErased(d.turn) ? nil : d
         }
+        guard let detail else { throw SecretaryError.erased("这一轮") }      // 等回答的时候删了
+        return detail
     }
 
     // MARK: - 替你定的事
 
-    /// 秘书替你定的事（接口 3.9）：每次现取，不存本机。
+    /// 秘书替你定的事（接口 3.9）：每次现取，不存本机。取的时候删了的不给。
     public func decisions(_ query: DecisionQuery) async throws -> DecisionPage {
-        try await client.decisions(query)
+        var page = try await client.decisions(query)
+        page.decisions.removeAll { cache.isErased($0) }
+        return page
     }
 
     // MARK: - 提醒
@@ -504,9 +618,9 @@ public final class AppModel {
         try await patch(reminder, .cancelled(reason: reason?.isEmpty == false ? reason : nil))
     }
 
-    /// 重复的提醒跳过下一次（这次提前做了）。
+    /// 重复的提醒跳过下一次（这次提前做了）。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
     public func skipNext(_ reminder: Reminder) async throws {
-        try await patch(reminder, .skipNext)
+        try await patch(reminder, .skipNext(dueMs: reminder.dueMs))
     }
 
     // MARK: - 记住的事
@@ -514,10 +628,12 @@ public final class AppModel {
     /// 取“记住的事”那一页（接口 3.10）。`keepDropped`：刚在这一页去掉的还留在原处（能撤回）；
     /// 进这一页、点刷新时不留。
     public func loadMemory(keepDropped: Bool = false) async throws {
+        let library = library
         var page: MemoryPage, edits: Int
         repeat {
             edits = memoryEdits
             page = try await client.memory()
+            guard library == self.library else { return }
         } while edits != memoryEdits
         memory = keepDropped ? Self.keeping(memory ?? [], in: page.memory) : page.memory
     }
@@ -536,19 +652,17 @@ public final class AppModel {
 
     /// 加一条，等于在 Mac 的文件里加一行。返回它的编号。
     public func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> String {
-        let e = try await client.remember(kind, line)
-        changed(e)
-        return e.id
+        try await touch(nil) { try await self.client.remember(kind, line) }
     }
 
     /// 改成这一句，等于在文件里改这一行。
     public func rewrite(_ entry: MemoryEntry, _ line: String) async throws {
-        try await touch(entry) { try await self.client.rewrite(memory: entry.id, line) }
+        _ = try await touch(entry) { try await self.client.rewrite(memory: entry.id, line) }
     }
 
     /// 不用了，等于在文件里删这一行（不是彻底删除）。
     public func drop(_ entry: MemoryEntry) async throws {
-        try await touch(entry) { try await self.client.rewrite(memory: entry.id, nil) }
+        _ = try await touch(entry) { try await self.client.rewrite(memory: entry.id, nil) }
     }
 
     /// 撤回刚去掉的：把这一行写回去。
@@ -558,79 +672,99 @@ public final class AppModel {
 
     /// 撤销秘书记下的一件事（“记下了”旁边的按钮）：Mac 上标成不用了，文件里那一行没了；不是彻底删除。
     public func undo(_ entry: MemoryEntry) async throws {
-        try await touch(entry) { try await self.client.undo(memory: entry.id) }
+        _ = try await touch(entry) { try await self.client.undo(memory: entry.id) }
     }
 
-    private func touch(_ entry: MemoryEntry, _ work: () async throws -> MemoryEntry) async throws {
-        do {
-            changed(try await work())
-        } catch SecretaryError.api(410, "erased", _, _) {
+    /// 改一条（`entry` 是 nil：加一条），把它现在的样子放上那一页：换掉原来那条，新的一条先放在最后，下次取的时候归位；
+    /// 对话里说的，本机存着的也换掉。返回编号。
+    private func touch(_ entry: MemoryEntry?, _ work: () async throws -> MemoryEntry) async throws -> String {
+        let erasures = erasures, version = entry.flatMap { cache.versions["memory:\($0.id)"] }
+        var id = ""
+        try await ask("这一条", Erased(memory: entry.map { [$0.id] } ?? []), work) { cache, e in
+            id = e.id
             memoryEdits += 1
-            memory?.removeAll { $0.id == entry.id }
-            cache.eraseMemory(entry.id)
-            saveCache()
-            throw SecretaryError.erased("这一条")
+            // 等的时候删过东西：回答可能是删以前的样子，不用它，重新取。
+            guard erasures == self.erasures else { memoryNews += 1; return }
+            if let i = memory?.firstIndex(where: { $0.id == e.id }) {
+                memory?[i] = e
+            } else if e.status == .active {
+                memory?.append(e)
+            }
+            if e.conversationID != nil { cache.put(e, asOf: version) }
         }
-    }
-
-    /// 一条现在的样子：那一页上换掉原来那条（新的一条先放在最后，下次取的时候归位）；对话里说的，本机存着的也换掉。
-    private func changed(_ e: MemoryEntry) {
-        memoryEdits += 1
-        if let i = memory?.firstIndex(where: { $0.id == e.id }) {
-            memory?[i] = e
-        } else if e.status == .active {
-            memory?.append(e)
-        }
-        guard e.conversationID != nil else { return }
-        cache.memory[e.id] = e
-        saveCache()
+        return id
     }
 
     /// 撤销在对话里让它改的（“改了：…”旁边的按钮）：改回原来的。改回来的提醒、记下的事从同步来。
     public func undo(_ correction: Correction) async throws {
-        do {
-            let updated = try await client.undo(correction: correction.id)
-            cache.corrections[updated.id] = updated
-            saveCache()
-        } catch SecretaryError.api(410, "erased", _, _) {
-            cache.eraseCorrection(correction.id)
-            saveCache()
-            throw SecretaryError.erased("这一处改动")
-        }
+        let version = cache.versions["correction:\(correction.id)"]
+        try await ask("这一处改动", Erased(corrections: [correction.id])) {
+            try await client.undo(correction: correction.id)
+        } write: { $0.put($1, asOf: version) }
     }
 
     /// 答“以后都这样吗”。记下的习惯在“记住的事”那一页和 Mac 的“我的习惯”文件里（不在哪个对话里说过，不进同步）。
     public func answer(_ learn: Learn, _ answer: LearnAnswer) async throws {
-        do {
-            let updated = try await client.answer(learn: learn.id, answer)
-            cache.learns[updated.id] = updated
-            saveCache()
-        } catch SecretaryError.api(410, "erased", _, _) {
-            cache.eraseLearn(learn.id)
-            saveCache()
-            throw SecretaryError.erased("这一次问")
-        }
+        let version = cache.versions["learn:\(learn.id)"]
+        try await ask("这一次问", Erased(learns: [learn.id])) {
+            try await client.answer(learn: learn.id, answer)
+        } write: { $0.put($1, asOf: version) }
     }
 
     private func patch(_ reminder: Reminder, _ patch: ReminderPatch) async throws {
-        do {
-            let updated = try await client.update(reminder: reminder.id, patch)
-            cache.reminders[updated.id] = updated
-            saveCache()
-        } catch SecretaryError.api(410, "erased", _, _) {
-            cache.eraseReminder(reminder.id)
-            saveCache()
-            throw SecretaryError.erased("这条提醒")
-        }
+        let version = cache.versions["reminder:\(reminder.id)"]
+        try await ask("这条提醒", Erased(reminders: [reminder.id])) {
+            try await client.update(reminder: reminder.id, patch)
+        } write: { $0.put($1, asOf: version) }
     }
 
     // MARK: - 存盘
 
-    private func saveCache() {
-        try! store?.save(cache)
+    /// 读本机的文件。读不了的话先只在内存里，下次回到前台再读。
+    private func load() {
+        guard let store, !loaded else { return }
+        do {
+            let stored = try store.load()
+            loaded = true
+            dropRequests()      // 第一次没读出来、已经在内存里同步过的：换成文件里那份，照它的游标接着取
+            let mine = cache.undelivered
+            cache = stored.cache
+            for m in mine { cache.add(unsent: m) }
+            notifications = stored.device.notifications
+            (savedUnsent, savedDevice) = (stored.unsent, stored.device)
+            brokenFiles = stored.setAside
+            storageProblem = nil
+            if cache.undelivered != savedUnsent { save() }
+        } catch {
+            storageProblem = "读不出这台设备上存的（\(error.localizedDescription)）。先从 Mac 重新取，这次的只在内存里，App 一关就没了。"
+        }
     }
 
-    private func saveDevice() {
-        try! store?.save(DeviceState(notifications: notifications))
+    /// 存盘。存不进：界面上说清楚，内存里的照常用，下次再存（连着的时候不到一分钟就会再存一次）。
+    /// 没送达的话先写，它只有这一份；已经删了东西的，坏了放在一边的那份缓存也不留。
+    private func save() {
+        guard let store, loaded else { return }
+        var failed: (any Error)?
+        func attempt(_ work: () throws -> Void) {
+            do { try work() } catch { failed = failed ?? error }
+        }
+        let undelivered = cache.undelivered, device = DeviceState(notifications: notifications)
+        if undelivered != savedUnsent {
+            attempt { try store.save(unsent: undelivered); savedUnsent = undelivered }
+        }
+        attempt { try store.save(cache) }
+        if device != savedDevice {
+            attempt { try store.save(device); savedDevice = device }
+        }
+        if !cache.erased.isEmpty { attempt { try store.dropBrokenCache() } }
+        storageProblem = failed.map { error in
+            let why = (error as? CocoaError)?.code == .fileWriteOutOfSpace ? "空间满了" : error.localizedDescription
+            let waiting = undelivered.count { !savedUnsent.contains($0) }
+            return "存不进这台设备（\(why)）。新来的\(waiting > 0 ? "、还没送到的 \(waiting) 句话" : "")只在内存里，App 一关就没了；能存了会自动再存。"
+        }
+    }
+
+    public func dismissBrokenFiles() {
+        brokenFiles = []
     }
 }

@@ -72,6 +72,10 @@ struct DecisionsView: View {
         }
         .task(id: mine) { await load(before: nil) }
         .refreshable { await load(before: nil) }
+        .onChange(of: model.erasures) {
+            rows.removeAll { model.cache.isErased($0) }
+            Task { await load(before: nil) }
+        }
         .errorAlert($failure)
     }
 
@@ -180,6 +184,8 @@ struct ErrandView: View {
         #endif
         .task { await load() }
         .refreshable { await load() }
+        // 办的事删了没有通知：别的东西删的时候重新取一次，它也没了就看得出来。
+        .onChange(of: model.erasures) { Task { await load() } }
         .errorAlert($failure)
     }
 
@@ -226,6 +232,10 @@ struct NamesView: View {
         #endif
         .task { await load(before: nil) }
         .refreshable { await load(before: nil) }
+        .onChange(of: model.erasures) {
+            rows.removeAll { model.cache.isErased($0) }
+            Task { await load(before: nil) }
+        }
         .errorAlert($failure)
     }
 
@@ -345,6 +355,10 @@ struct WhySheet: View {
             #else
             TurnDetailView(key: key)
             #endif
+        }
+        .onChange(of: model.erasures) {
+            rows?.removeAll { model.cache.isErased($0) }
+            if model.cache.isErased(query) { dismiss() }
         }
         .task {
             do {

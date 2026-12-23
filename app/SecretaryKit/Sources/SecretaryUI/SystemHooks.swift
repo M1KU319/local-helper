@@ -55,15 +55,66 @@ public enum SystemHooks {
         try await enableNotifications(model)
     }
 
+    /// 撤掉通知中心里说的东西已经彻底删了的通知（推送来的、本机弹的都有）；忘掉了配对，对话的全撤。
+    /// 有东西删了时、回到前台时各做一次：App 没在跑的时候到的推送，那时才看得到。
+    public static func withdrawErased(_ model: AppModel) async {
+        let center = UNUserNotificationCenter.current()
+        let shown = await center.deliveredNotifications().map { ($0.request.identifier, Notice($0.request.content)) }
+        let gone = shown.filter { _, n in
+            model.isPaired ? model.cache.isErased(message: n.message, in: n.conversation) : n.conversation != nil
+        }
+        center.removeDeliveredNotifications(withIdentifiers: gone.map(\.0))
+    }
+
+    /// 通知里带着的编号（本机弹的、通知扩展解开的推送，写法一样）。
+    struct Notice: Sendable {
+        var conversation: String?
+        var message: String?
+
+        init(_ content: UNNotificationContent) {
+            conversation = content.userInfo["conversation_id"] as? String
+            message = content.userInfo["message_id"] as? String
+        }
+    }
+
+    #if os(iOS)
+    /// 退到后台：跟系统要一点时间，断开正在收的流（`AppModel.enterBackground`）。
+    public static func enterBackground(_ model: AppModel) {
+        let app = UIApplication.shared
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            app.endBackgroundTask(id)
+            id = .invalid
+        }
+        id = app.beginBackgroundTask {
+            model.backgroundTimeEnded()
+            end()
+        }
+        Task {
+            await model.enterBackground()
+            end()
+        }
+    }
+    #endif
+
     #if os(macOS)
     /// Mac 版：秘书新发来的（那个对话不在前台显示时）弹一条本机通知。内容在本机，不另加密。
-    public static func announce(_ message: Message, conversationTitle: String) {
+    /// 交给系统以后再看一眼：等的时候彻底删了就撤掉。
+    public static func announce(_ message: Message, conversationTitle: String, _ model: AppModel) {
         let content = UNMutableNotificationContent()
         content.title = message.proactive ? "秘书" : conversationTitle
         content.body = String(ConversationRow.plain(message.text).prefix(200))
         content.threadIdentifier = message.conversationID
         content.userInfo = ["conversation_id": message.conversationID, "message_id": message.id]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: message.id, content: content, trigger: nil))
+        let request = UNNotificationRequest(identifier: message.id, content: content, trigger: nil)
+        Task {
+            do {
+                try await UNUserNotificationCenter.current().add(request)
+            } catch {
+                print("弹不了通知：\(error.localizedDescription)")
+            }
+            await withdrawErased(model)
+        }
     }
 
     /// 登录时自动打开（`SMAppService.mainApp`）。
@@ -102,6 +153,7 @@ public final class NotificationRouter: NSObject, UNUserNotificationCenterDelegat
 
     public func userNotificationCenter(_ center: UNUserNotificationCenter,
                                        willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        let notice = SystemHooks.Notice(notification.request.content)
+        return await model.shows(notificationFor: notice.message, in: notice.conversation) ? [.banner, .list, .sound] : []
     }
 }

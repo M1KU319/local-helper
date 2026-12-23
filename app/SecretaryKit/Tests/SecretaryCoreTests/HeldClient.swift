@@ -1,0 +1,109 @@
+import Foundation
+import Synchronization
+@testable import SecretaryCore
+
+/// 一道门：请求走到这里停住，等测试放行。
+actor Gate {
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var watchers: [CheckedContinuation<Void, Never>] = []
+    private var arrivals = 0
+    private var isOpen = false
+
+    func pass() async {
+        arrivals += 1
+        watchers.forEach { $0.resume() }
+        watchers = []
+        if !isOpen { await withCheckedContinuation { held.append($0) } }
+    }
+
+    /// 等到有请求停在门口。
+    func arrived() async {
+        if arrivals == 0 { await withCheckedContinuation { watchers.append($0) } }
+    }
+
+    func open() {
+        isOpen = true
+        held.forEach { $0.resume() }
+        held = []
+    }
+}
+
+/// 回答停在半路的后台：每个请求先在 `gate` 门口停住，测试放行以后才给 `answers` 里事先写好的回答。
+/// 同步不停（长轮询除外）：`pages` 里一页一页给，给完了就是空页。流由测试自己往里推。
+final class HeldClient: SecretaryClient {
+    struct Answers: Sendable {
+        var reminder: Reminder?
+        var memory: MemoryEntry?
+        /// “记住的事”那一页：一次取一份，按请求到的先后。
+        var pages: [MemoryPage] = []
+        var correction: Correction?
+        var learn: Learn?
+        var detail: TurnDetail?
+        var decisions: DecisionPage?
+    }
+
+    let gate = Gate()
+    /// 长轮询（`wait` 大于 0 的同步）停在这里。
+    let longPoll = Gate()
+    let answers: Answers
+    private let pages: Mutex<[Result<SyncPage, any Error>]>
+    private let asked = Mutex(0)
+    /// 还开着几条流（连接）。
+    let openStreams = Mutex(0)
+    private let streams = Mutex<[AsyncThrowingStream<TurnEvent, any Error>.Continuation]>([])
+
+    init(_ pages: [SyncPage] = [], _ answers: Answers = Answers()) {
+        self.pages = Mutex(pages.map { .success($0) })
+        self.answers = answers
+    }
+
+    func add(_ page: SyncPage) { pages.withLock { $0.append(.success(page)) } }
+
+    /// 下一次同步出这个错。
+    func add(error: any Error) { pages.withLock { $0.append(.failure(error)) } }
+
+    /// 往最后一条流里推一个事件。
+    func push(_ event: TurnEvent.Kind, n: Int? = nil) {
+        _ = streams.withLock { $0.last!.yield(TurnEvent(n: n, kind: event)) }
+    }
+
+    func fail(_ error: any Error) { streams.withLock { $0.last!.finish(throwing: error) } }
+
+    private func stream() -> AsyncThrowingStream<TurnEvent, any Error> {
+        let (stream, c) = AsyncThrowingStream<TurnEvent, any Error>.makeStream()
+        openStreams.withLock { $0 += 1 }
+        c.onTermination = { [weak self] _ in self?.openStreams.withLock { $0 -= 1 } }
+        streams.withLock { $0.append(c) }
+        return stream
+    }
+
+    func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage {
+        if wait > 0 { await longPoll.pass() }
+        return try pages.withLock { $0.isEmpty ? .success(SyncPage(items: [], cursor: cursor, more: false, freshness: [:])) : $0.removeFirst() }.get()
+    }
+
+    func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
+    func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
+
+    func detail(in conversationID: String, turn: Int) async throws -> TurnDetail { await gate.pass(); return answers.detail! }
+    func decisions(_ query: DecisionQuery) async throws -> DecisionPage { await gate.pass(); return answers.decisions! }
+    func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder { await gate.pass(); return answers.reminder! }
+    func memory() async throws -> MemoryPage {
+        let i = asked.withLock { $0 += 1; return $0 - 1 }
+        await gate.pass()
+        return answers.pages[i]
+    }
+
+    func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
+    func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
+    func undo(memory id: String) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
+    func undo(correction id: String) async throws -> Correction { await gate.pass(); return answers.correction! }
+    func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { await gate.pass(); return answers.learn! }
+
+    func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing { fatalError() }
+    func localInvite() async throws -> String { fatalError() }
+    func hello(_ device: DeviceInfo) async throws -> Hello { fatalError() }
+    func cancel(in conversationID: String, turn: Int) async throws { fatalError() }
+    func registerPush(token: String, env: String) async throws { fatalError() }
+    func forget() async throws {}
+}

@@ -25,15 +25,47 @@ public struct RootView: View {
             }
             #endif
         }
+        .safeAreaInset(edge: .top, spacing: 0) { StorageProblem() }
         .environment(\.locale, Fmt.locale)
-        // 在 Mac 上彻底删了：正开着那个对话就退回列表，说一句（不是普通的出错，不用重试）。
-        .onChange(of: model.erasure) { _, erasure in
-            if let id = erasure?.conversationID { router.closeErased(id) }
-        }
+        // 在 Mac 上彻底删了：开着的是它就关掉、退回列表；正开着那个对话时说一句（不是普通的出错，不用重试）。
+        .onChange(of: model.erasures) { router.closeErased(model.cache) }
         .alert("已经删了", isPresented: Binding(get: { model.erasure != nil }, set: { if !$0 { model.dismissErasure() } })) {
             Button("好") {}
         } message: {
             Text(model.erasure?.text ?? "")
+        }
+        .alert("存的内容坏了", isPresented: Binding(get: { !model.brokenFiles.isEmpty }, set: { if !$0 { model.dismissBrokenFiles() } })) {
+            Button("好") {}
+        } message: {
+            Text(Self.broken(model.brokenFiles))
+        }
+    }
+
+    /// 打开时发现坏了的文件怎么说：各丢了什么、怎么补回来。
+    static func broken(_ files: [String]) -> String {
+        let what = files.map { file in
+            switch file.split(separator: ".").first {
+            case "cache": "存的对话读不出来，正在从 Mac 重新取。"
+            case "unsent": "还没送到 Mac 的话读不出来：里面有的话要重新发。"
+            default: "这台设备的开关读不出来，通知要在设置里重新打开。"
+            }
+        }
+        return what.joined() + "坏的那份没有扔，改名放在旁边（\(files.joined(separator: "、"))）。"
+    }
+}
+
+/// 存不进、读不出这台设备：最上面一直说着，好了就没了。
+struct StorageProblem: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let problem = model.storageProblem {
+            Label(problem, systemImage: "externaldrive.badge.exclamationmark")
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.red.opacity(0.14))
         }
     }
 }
