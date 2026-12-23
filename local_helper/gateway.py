@@ -787,11 +787,12 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         head, sep, shown = line.partition(ON_SCREEN)
         grams, window = _grams(shown if sep else line), head.split("：")[0].split(" ", 3)[-1] if sep else ""
         if sep and (same := next((i for i, (g, _) in enumerate(texts) if len(grams & g) >= 0.8 * len(grams)), None)) is not None:
-            if texts[same][1] == window:         # 停在同一页上，隔一会儿又记了一段：只放一次，别的时间记一句
-                took[same][4].append(_hm(at))
+            if (page := texts[same][1] == window) or took[same][3][0]["kind"] == MESSAGE:     # 停在同一页上，隔一会儿又记了一段：只放一次，别的时间记一句
+                took[same][4].extend([_hm(at)] if page else [])                                # 这几句在对话那一条里已经有了：并进那一条
                 took[same][3].extend(refs)
+                took[same][5] = [*took[same][5], *rest[0]]              # 认出的名字：换代号靠它
                 continue
-            line, window = head.rstrip("；"), ""     # 这几句在对话那一条里已经有了
+            line, window = head.rstrip("；"), ""     # 别的窗口里一样的字（通知）
         if refs[0]["kind"] != MESSAGE and day != now.astimezone().date():
             line = re.sub("今天|今日(?!头条)", "当天", line)            # 照抄出来就成了现在的今天。聊天的原话不动
         notes = [when.said_weekdays(line, day)]
@@ -801,9 +802,13 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
             line += f"（{'、'.join(x for x in notes if x)}）"
         if len(line) + 7 <= room:            # 7：编号和换行
             room -= len(line) + 7
-            for i, (g, w) in enumerate(texts):
-                if w and refs[0]["kind"] == MESSAGE and len(grams & g) >= 0.8 * len(g):         # 屏幕那条先装的：字让给对话这一条，它写着谁几点说的
-                    took[i][2], texts[i] = took[i][2].partition(ON_SCREEN)[0].rstrip("；"), (set(), "")
+            if refs[0]["kind"] == MESSAGE:
+                refs = list(refs)
+                for i in [i for i, (g, w) in enumerate(texts) if w and len(grams & g) >= 0.8 * len(g)][::-1]:       # 屏幕那条先装的：并进对话这一条，它写着谁几点说的
+                    room += len(took[i][2]) + 7
+                    *_, more_refs, _, names, _ = took.pop(i)
+                    refs, rest = refs + more_refs, [[*rest[0], *names], *rest[1:]]
+                    texts.pop(i)
             took.append([ABOUT if k in named and (ahead or k in outer) else OUTSIDE if k in outer else "", at, line, refs, [], *rest])
             texts.append((grams, window))
     lines, used, seen, memos, spans, part = [], [], {}, [], [], ""

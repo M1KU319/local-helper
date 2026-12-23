@@ -316,6 +316,23 @@ def test_screen_entities_are_listed_and_checked(env, tmp_path):
     assert events[-1]["caught"] == [{"value": "Kestrel", "code": "<其他1>", "found": "Kestrel"}]
 
 
+@pytest.mark.parametrize("first", ["screen", "talk"])
+def test_names_seen_on_a_screen_stay_when_it_joins_the_talk(env, first):
+    """聊天和屏幕上是同样的字：屏幕那条并进聊天那条，它认出的名字、它的记录都还在。哪条先装的都一样。"""
+    words = "首页的稿子周五给 Kestrel 看，别忘了带上两种配色，字号照上次说好的那一套，图标先用旧的，等他点头了再换新的，会议室我来订。"
+    env.w.upload([said("2026-12-08T13:00:00", "王五", words, "设计群"),
+                  frame("2026-12-08T13:00:30", "WeChat", "设计群", words)])
+    env.project()
+    plan = {"keywords": ["稿子"] if first == "talk" else [], "from": utc("2026-12-08T00:00:00"), "to": utc("2026-12-09T00:00:00")}
+    with env.pool.connection() as conn:
+        x = conn.execute("SELECT ext_id, frame_seqs, t_start, t_end FROM screen_segments").fetchone()
+        conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, what, details, entities, model, prompt, image_width, image_seqs, took_ms)"
+                     " VALUES ('mac:screen', %s, %s, %s, %s, '在微信群里看消息', '{}', '{Kestrel}', 'm', 'p', 1920, '{}', 0)", (x["ext_id"], x["frame_seqs"], x["t_start"], x["t_end"]))
+        text, used, _, seen, _ = gateway.gather(conn, env.embedder, "稿子什么时候给人看？", plan, utc("2026-12-09T14:20:00"))
+    assert text.count("首页的稿子周五给") == 1 and "看消息" not in text and "[2]" not in text and "Kestrel" in seen
+    assert {u["kind"] for u in used} == {gateway.MESSAGE, gateway.SEGMENT}
+
+
 def test_errands_as_material_come_whole(env):
     """办过的事当资料：最相关的 3 件给整篇，再往后的给关键词前后一段。"""
     def errand(n: int, times: int) -> list[dict]:
@@ -405,7 +422,7 @@ def test_a_long_message_gives_the_part_that_matches(env, tmp_path):
 
 
 def test_the_same_page_is_given_once(env, tmp_path):
-    """停在同一页上，隔一会儿又记了一段：字只放一次，别的时间记一句。同样的字在聊天里已经有了的，屏幕那条不再放字。"""
+    """停在同一页上，隔一会儿又记了一段：字只放一次，别的时间记一句。同样的字在聊天里已经有了的，屏幕那条并进聊天那一条，不剩一行没有字的。"""
     page = "热泵补贴 7,500 镑，到 2028 年为止。" + "申请要先找有资质的安装商，等审批下来再动工，补贴直接从报价里减掉。" * 4
     env.w.upload([*(frame(f"2026-12-01T10:{m:02}:00", "Safari", "热泵值不值", page) for m in (0, 15, 30)), frame("2026-12-02T09:00:00", "Safari", "别的网站", "热泵补贴改成 5,000 镑的提议没通过"),
                   said("2026-12-03T09:00:00", "Claude", "看完了：热泵补贴的事按上面说的办，先找安装商报价，再交申请，批下来大约要三个星期，别急着付定金。", "热泵", "Claude"),
@@ -417,7 +434,7 @@ def test_the_same_page_is_given_once(env, tmp_path):
     list(gw.ask("c", 1, "热泵补贴多少？"))
     text = local.others[-1]
     assert text.count("热泵补贴 7,500 镑") == 1 and "（同一页另外 2 次：12-01 周二 10:" in text and "5,000 镑的提议" in text
-    assert text.count("看完了：热泵补贴的事") == 1
+    assert text.count("看完了：热泵补贴的事") == 1 and "12-03 周四 09:01" not in text
     (v,) = versions(env, "c/1")
     assert sum(x["kind"] == "screen.segment" for x in v["found"]) == 5              # 没放字的也算用到了：删除靠它找这一轮
 
