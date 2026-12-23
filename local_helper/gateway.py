@@ -645,13 +645,13 @@ def checked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]
     return messages
 
 
-def rescanned(vision: Vision, p: Pseudonymizer, messages: list[dict], abort: Abort | None = None) -> tuple[list[dict], dict, dict | None]:
-    """发出前再看一遍：本地模型看最后一条，列出还剩的名字、号码，列的换成代号；再认和平常的词同形的英文名（worded）。
-    返回（消息，列了什么、换了什么，用了多少 token）。"""
+def rescanned(vision: Vision, p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]], abort: Abort | None = None) -> tuple[list[dict], dict, dict | None]:
+    """发出前再看一遍：本地模型看最后一条，列出还剩的名字、号码，列的换成代号；再认和平常的词同形的英文名（worded）；最后再查一遍（checked）：
+    新认出来的名字，别处还有没有。返回（消息，列了什么、换了什么，用了多少 token）。"""
     last = messages[-1]["content"]
     listed, dropped, usage = list_names(vision, last, abort)
     messages, words, used = worded(vision, p, [*messages[:-1], {**messages[-1], "content": p.scan(last, entities(listed))}], abort)
-    return messages, {"listed": listed, "dropped": dropped, "replaced": p.scanned, "words": words}, {**(usage or {}), "words": used} if used else usage
+    return checked(p, messages, others), {"listed": listed, "dropped": dropped, "replaced": p.scanned, "words": words}, {**(usage or {}), "words": used} if used else usage
 
 
 def worded(vision: Vision, p: Pseudonymizer, messages: list[dict], abort: Abort | None = None) -> tuple[list[dict], list[dict], list[dict]]:
@@ -1002,7 +1002,7 @@ class Gateway:
         clock.mark("check")
         _check(abort)
         # 7. 发出前再看一遍：本地模型只看这一轮要发的那一段，列出还剩的名字、号码，列的换成代号
-        messages, rec["scan"], rec["usage"]["scan"] = rescanned(self.vision, p, messages, abort)
+        messages, rec["scan"], rec["usage"]["scan"] = rescanned(self.vision, p, messages, others, abort)
         rec["guessed"] = [{"type": cat, "text": v} for cat, v in p.guessed]
         rec.update(removed=p.removed, caught=p.caught, outgoing={"model": self.cloud.model if self.cloud else None,
                                                                    "messages": messages})

@@ -108,7 +108,7 @@ roy russell ryan sam samuel sarah scott sean sharon sid simon smith sol stan sta
 victoria vincent virginia walter warren william williams wilson""".split())
 
 RULES_CAPS = frozenset("""GDPR DPA PECR CCPA CPRA PIPL HIPAA FERPA FOIA FATCA CRS AML KYC CDD PSD2 SOX CPR FPR PACE POCA CIDRA COBRA ADA FMLA FCRA TCPA TUPE GPDO NPPF CDM COSHH RIDDOR PAYE IR CGT SDLT CIS MTD
-NIC NICs HICBC ISA LISA SIPP SMP SPP SSP SAP ESA PIP DLA NMW NLW NRPF ILR LTR FLR SET EUSS ETA ETIAS ESTA EES BRP BRC BNO CoS CAS ATAS IHS TB CIR TIE NIE VLS EHIC GHIC OPT CPT LMIA PGWP SOC SIC NACE UK EU EC PSC
+NIC NICs HICBC ISA SIPP SMP SPP SSP SAP ESA PIP DLA NMW NLW NRPF ILR LTR FLR SET EUSS ETA ETIAS ESTA EES BRP BRC BNO CoS CAS ATAS IHS TB CIR TIE NIE VLS EHIC GHIC OPT CPT LMIA PGWP SOC SIC NACE UK EU EC PSC
 LLP EPC EICR HMO LHA AST TDS DPS PCN MOT SORN HPI CE UKCA RoHS REACH PAT MSDS SDS FCC WEEE IELTS TOEFL TOEIC PTE GRE GMAT SAT ACT LSAT MCAT GCSE IGCSE IB BTEC NVQ HND HNC SQE LPC GDL PGCE QTS EAL EHCP EHC SEN
 SEND CEFR HSK CET TEM PMP PRINCE2 CFA ACCA CPA CIMA CSCS DBS SAR DSAR LPA PCI""".split())
 # 法律、规定的名字里常见、英文常用词表里没有的词（「Landlord and Tenant」「School Admissions Code」）
@@ -120,8 +120,8 @@ RULES = """UK GDPR、EU GDPR、BN(O)、A-level、A level、AS-level、O-level、
 Skilled Worker、Skilled Worker visa、Health and Care Worker、Graduate Route、Graduate visa、Global Talent、High Potential Individual、Standard Visitor、Student Route、Student visa、Youth Mobility、Youth Mobility Scheme、Innovator Founder、Expansion Worker
 Right to Work、Right to Rent、Settled Status、Pre-settled Status、Indefinite Leave to Remain、Leave to Remain、Money Claim Online、Self Assessment、Universal Credit、Child Benefit、Council Tax、Tax-Free Childcare、Statutory Sick Pay、National Insurance
 Letters of Administration、Lasting Power of Attorney、Grant of Probate、Power of Attorney、Schengen、Highway Code、Brussels Regulation、Rome Statute、Warsaw Convention、Montreal Convention、Geneva Convention、Hague Convention、Incoterms
-UK261、EU261、EC261
-雅思、托福、四级、六级、专四、专八、海牙认证、个税汇算、个人所得税年度汇算、公证认证""".replace("\n", "、").split("、")
+UK261、EU261、EC261、IR35、CET-4、CET-6
+公司法、刑法、民法典、雅思、托福、四级、六级、专四、专八、海牙认证、个税汇算、个人所得税年度汇算、公证认证""".replace("\n", "、").split("、")
 
 KIN = """妈妈 爸爸 我妈 我爸 老妈 老爸 妈 爸 父亲 母亲 老婆 老公 妻子 丈夫 太太 先生 儿子 女儿 孩子 哥哥 姐姐 弟弟 妹妹 爷爷 奶奶
 外公 外婆 姥姥 姥爷 岳父 岳母 公公 婆婆 叔叔 阿姨 舅舅 舅妈 姑姑 姑父 表妹 表弟 表哥 表姐 堂妹 堂弟 家人 家长 邻居 朋友 同事 同学

@@ -80,8 +80,7 @@ def mask(a: dict) -> dict:
     listed, _, _ = list_names(vision, text)
     book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
     p = Pseudonymizer(book, Dictionary.load(Path(s.dictionary)), turn, entities(listed), memory=memory.values(facts + habits))
-    messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others))
-    messages = checked(p, messages, others)                                 # 再看一遍时又认出来的名字，别处还有没有
+    messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     text = messages[-1]["content"]
     if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):
         raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
