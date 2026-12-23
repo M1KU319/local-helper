@@ -9,6 +9,7 @@
     给 abort（abort.py）：点停止时马上断开。
   · stream(content, schema=…)：同一个请求，边写边出（只有秘书在本机答用，gateway.py）。读半截的 JSON 用 pydantic 自带的 from_json。
   · ping()：极小的聊天请求（1 个 token），让模型别因为空闲被卸载；没加载时它会先加载。
+发出去的是原文、截图：直连，不看系统和环境变量里的代理（trust_env=False；httpx 默认连 127.0.0.1 也走代理）。
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ class Vision:
         self.url = url.rstrip("/")                 # OpenAI 格式的根，…/v1
         self.model = model
         headers = {"Connection": "close", **({"Authorization": f"Bearer {key}"} if key else {})}   # 每个请求新连接：abort.py
-        self._http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0))
+        self._http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False)
 
     def _post(self, url: str, timeout: float, abort: Abort | None = None, **kw) -> httpx.Response:
         try:

@@ -185,7 +185,7 @@ def build(http: httpx.Client) -> MCPServer:
 
 
 def main() -> None:
-    http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=60,
+    http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=60, trust_env=False,      # 直连，不走系统的代理
                         headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_READ_TOKEN']}"})
     build(http).run()
 

@@ -5,6 +5,7 @@
   2. 把没有的文件按指纹传上去（PUT /v1/blobs/sha256:…）
   3. 把记录写成 JSONL、压缩、算指纹，按指纹上传（PUT /v1/batches/sha256:…）
 每一步都可以原样重发，结果不变。
+接口在本机，送的是原文：直连，不看系统的代理（trust_env=False）。
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ class UploadError(Exception):
 
 class Client:
     def __init__(self, base_url: str = "", token: str = "", http: httpx.Client | None = None):
-        self.http = http or httpx.Client(base_url=base_url, timeout=120)
+        self.http = http or httpx.Client(base_url=base_url, timeout=120, trust_env=False)
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def _check(self, r: httpx.Response) -> dict:
@@ -45,7 +46,7 @@ class Client:
     @classmethod
     def pair(cls, base_url: str, code: str, name: str, platform: str,
              http: httpx.Client | None = None) -> tuple["Client", dict]:
-        http = http or httpx.Client(base_url=base_url, timeout=120)
+        http = http or httpx.Client(base_url=base_url, timeout=120, trust_env=False)
         r = http.post("/v1/pair", json={"code": code, "name": name, "platform": platform})
         if r.status_code >= 400:
             raise UploadError(r.status_code, r.text)
