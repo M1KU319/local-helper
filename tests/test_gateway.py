@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import threading
 import time
@@ -76,6 +77,8 @@ class FakeLocal:
             ans = step(text) if callable(step) else step
             if '"open"' in text:                     # 头一次问：没给要打开看哪几条的，就是不用
                 ans = {"open": [], **ans}
+            if '"points"' in text:
+                ans = {"points": [], **ans}
             return reply(body, ans)
         if "多半会印着的词写出来" in text:
             self.asked_also.append(text)
@@ -435,7 +438,7 @@ def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):
         asked.append(text)
         lines = re.findall(r"^\[(\d+)\] (.*)$", text, re.M)
         if gateway.OPENED in text:
-            return {"answer": "一批五千行，补贴七千五百镑。"}
+            return {"points": [{"ask": "一批多少行", "said": "最后定成一批五千行"}, {"ask": "谁定的", "said": ""}], "answer": "一批五千行，补贴七千五百镑。"}
         return {"open": [int(n) for n, x in lines if "Claude｜etl" in x or "热泵值不值" in x] + [99], "answer": ""}
 
     local.local = answer
@@ -447,6 +450,7 @@ def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):
     assert before == asked[0].split("\n>>>\n前面的问题")[0] + "\n"                     # 前面一字不差：模型不用重看
     assert "10:01 Claude：etl 的批次分两步定。" in opened and "江远：etl 的批次怎么定" in opened and "五千行" in opened and "七千五百镑" in opened
     (v,) = versions(env, "c/1")
+    assert [x["said"] for x in v["points"]] == ["最后定成一批五千行", ""]                 # 第二次问的：每一点照抄的是哪一句
     assert len(v["opened"]) == 2 and {"local", "open", "opened"} <= v["took_ms"].keys() and "七千五百镑" in v["local_materials"]
     seqs = [(x["kind"], x["seq"]) for x in v["found"]]
     assert len(seqs) == len(set(seqs)) == v["found_total"]                              # 打开看的也是那几条：不重复记
@@ -478,6 +482,21 @@ def test_the_time_he_said_may_be_wrong(env, tmp_path):
     with env.pool.connection() as conn:
         inside, outside = gateway.gather(conn, None, "昨天看的锅炉报价是多少", plan, utc("2026-12-09T12:00:00"))[0].split(f"\n{gateway.OUTSIDE}\n")
     assert "锅炉的牌子" in inside and all(f"第 {d} 家要 {d}100 镑" in outside for d in range(1, 8))
+
+
+def test_the_best_match_outside_the_time_he_said_is_kept(env, tmp_path, monkeypatch):
+    """那天里也搜到了关键词：段外的只放 OUTSIDE_MOST 件。几个词都对得上的那条先放：按意思搜它排在最后，也不跟着排到后面去。"""
+    far = lambda text: next((x for word, x in (("威能", 0.5), ("保修", 0.8), ("牌子", 1.0)) if word in text), 0.0)         # 离问的那句多远
+    monkeypatch.setattr(env.embedder, "_raw_embed", lambda texts: [[math.cos(far(x)), math.sin(far(x)), *[0.0] * 1534] for x in texts])
+    env.w.upload([frame("2026-12-08T10:00:00", "Safari", "新闻", "锅炉的牌子有哪些"), frame("2026-11-20T16:00:00", "Safari", "网页", "昨天看的锅炉报价：威能那家 2,140 镑"),
+                  *(frame(f"2026-11-0{d}T16:00:00", "Safari", f"天气 {d}", f"第 {d} 天有雨") for d in range(1, 10)),
+                  *(frame(f"2026-11-1{d}T16:00:00", "Safari", f"网页 {d}", f"锅炉报价 {d * 1111}：锅炉、报价、保修、锅炉、报价") for d in range(1, 9))])
+    env.project()
+    fakes(env, tmp_path)
+    plan = {"keywords": ["锅炉", "报价"], "from": utc("2026-12-08T00:00:00"), "to": utc("2026-12-09T00:00:00")}
+    with env.pool.connection() as conn:
+        outside = gateway.gather(conn, env.embedder, "昨天看的锅炉报价是多少", plan, utc("2026-12-09T12:00:00"))[0].split(f"\n{gateway.OUTSIDE}\n")[1]
+    assert "2,140 镑" in outside
 
 
 @pytest.mark.parametrize("answer, right", [

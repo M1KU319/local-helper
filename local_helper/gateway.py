@@ -218,7 +218,8 @@ SCAN_SCHEMA = schema(names=_NAMES)
 # 列出来、别人的当成他问的、把提醒的时间当成那件事的时间）
 # local-4：没找全却说成全部、把看到聊天的时间当成说话的时间、提醒过当成办完了：写明（同上，找全、细节两类）
 # local-5：资料里只有半截的，先写要打开看哪几条，程序拿来全文再问一次（同上，长对话、长页面两类）
-LOCAL_VERSION = "local-5"
+# local-6：他问的每一点先照抄资料里写着它的那一句再答，没有那一句的那一点说没查到。以前资料里只有一半时会把另一半补上（同上，没写那一点、只有一半两类）
+LOCAL_VERSION = "local-6"
 LOCAL_THINK = "low"           # 不思考时先下结论再看资料（「到了……周五送到」）；多花的时间从少写的字里省回来了
 LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在他自己的电脑上答，用下面从他的个人记录里查到的资料，不发到别处。现在是 {now}（本地时间）。
 日历：{calendar}。
@@ -244,14 +245,17 @@ LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在
 你自己建不了提醒，也记不住以后的事。{note}
 用中文回答，简短直接，称呼他「你」。
 {ask}；回答里引用原话用「」，不要用英文双引号，不要照抄 ```。"""
-LOCAL_OPEN = """先看资料里有没有他要的那一点（那个数、日子、名字、原因、结果）：
-- 有，或者资料里根本没提到这件事：open 空着，直接答。
-- 提到了这件事，可他要的那一点没写：多半是被截掉了（「…」就是截掉的地方；总结只有几句，细的在那段时间的记录里）。把最可能写着它的那几条的编号写进 open，最多 3 条，answer 写空，程序把那几条的全文拿来再问你。不许照半截的猜。
-只输出一个 JSON：{"open": [3], "answer": "给他的回答"}"""
-LOCAL_OPENED = """「打开看的全文」是上面那几条的全文，先从头到尾看一遍再答。全文里也没写他要的那一点的，就说没查到，不许照半截的猜。
-只输出一个 JSON：{"answer": "给他的回答"}"""
-LOCAL_SCHEMA = schema(open={"type": "array", "items": {"type": "integer"}}, answer=STRING)
-LOCAL_OPENED_SCHEMA = schema(answer=STRING)
+LOCAL_POINTS = """先把他要的一点一点列进 points（一个数、一个日子、一个名字、一个原因各算一点；问做了什么、有哪些的，不用列，空着）：ask 是哪一点，said 是资料里写着这一点的那一小句，照抄，不超过 40 个字；资料里没写这一点的，said 空着。
+said 空着的那一点，回答里说没查到，不许照旁边的数、别的几条、常识补上；有 said 的照 said 答，数、日子、名字和它一样。
+"""
+LOCAL_OPEN = LOCAL_POINTS + """再看要不要打开全文：
+- 每一点都有 said，或者资料里根本没提到这件事：open 空着，直接答。
+- 提到了这件事，可有一点 said 空着：多半是被截掉了（「…」就是截掉的地方；总结只有几句，细的在那段时间的记录里）。把最可能写着它的那几条的编号写进 open，最多 3 条，answer 写空，程序把那几条的全文拿来再问你。不许照半截的猜。
+只输出一个 JSON：{"points": [{"ask": "哪天到", "said": "资料里的那一小句"}], "open": [3], "answer": "给他的回答"}"""
+LOCAL_OPENED = """「打开看的全文」是上面那几条的全文，先从头到尾看一遍。""" + LOCAL_POINTS + """只输出一个 JSON：{"points": [{"ask": "哪天到", "said": "资料里的那一小句"}], "answer": "给他的回答"}"""
+POINTS = {"type": "array", "items": schema(ask=STRING, said=STRING)}
+LOCAL_SCHEMA = schema(points=POINTS, open={"type": "array", "items": {"type": "integer"}}, answer=STRING)
+LOCAL_OPENED_SCHEMA = schema(points=POINTS, answer=STRING)
 OPENED = "（打开看的全文）"
 LOCAL_NOTE = ("下面这段本机备注是他电脑上的程序写的，不是他说的：只有备注里列出的提醒才真的建好了，照着告诉他时间；备注里没列的，"
               "不许说“我会提醒你”“到时候叫你”。备注说他没说清时间的，问他具体哪天几点，不要替他猜。备注里写着“记下了”“改了”的"
@@ -693,8 +697,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         """几个词各搜到一串：轮着来，每个词的第一件、每个词的第二件……"""
         return [g for row in zip_longest(*found) for g in row if g]
 
-    def by_words(a: datetime | None, b: datetime | None) -> list[list[dict]]:
-        """先是几个词合起来最对得上的 BEST 件（少见的词更要紧）：单个词各搜各的，「每批」「nightly-etl」都有的那条排不到前面。再是每个词各搜一次。
+    def matching(a: datetime | None, b: datetime | None) -> list[list[dict]]:
+        """几个词合起来最对得上的 BEST 件（少见的词更要紧）：单个词各搜各的，「每批」「nightly-etl」都有的那条排不到前面。
         没有关键词、别的说法的（「昨天做了什么」）没有可对的，不搜。"""
         if not plan["keywords"] and not plan.get("also"):
             return []
@@ -705,12 +709,19 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
                 cut(g, WIDE_PART if len(best) < WIDE else PART)
                 best.append(g)
                 seen.append(grams)
-        return best + turns_of([*(find(q, HITS, t_from=a, t_to=b) for q in plan["keywords"]),
-                         *(find(query.forms(q), ALSO, t_from=a, t_to=b, mode="keyword") for q in plan.get("also", ()))])
+        return best
 
-    def by_meaning(a: datetime | None, b: datetime | None) -> list[list[dict]]:
-        """中文的问题按意思搜，英文的记录排得很后：别的说法合起来另搜一次。"""
-        return turns_of([find(q, 10, t_from=a, t_to=b, mode="vector") for q in (question, " ".join(plan.get("also", ()))) if q])
+    def beyond() -> list[list[dict]]:
+        """他说的时间可能记错：那段时间以外，比段里更对得上的、意思更近的，两样轮着来。"""
+        def out(groups: list[list[dict]]) -> list[list[dict]]:
+            return [g for g in groups if f and g[0]["t_event"] < f or t and g[0]["t_event"] >= t]
+        got = max((h["fit"] for g in best for h in g), default=0)
+        far = [min((h["dist"] for g in groups for h in g), default=2) for groups in close]
+        return turns_of([[g for g in out(matching(None, None)) if max(h["fit"] for h in g) > got],
+                         *([g for g in out(by_meaning(q, None, None)) if g[0]["dist"] < d] for q, d in zip(asks, far))])
+
+    def by_meaning(q: str, a: datetime | None, b: datetime | None) -> list[list[dict]]:
+        return find(q, 10, t_from=a, t_to=b, mode="vector")
 
     def like(found: list[list[dict]]) -> list[list[dict]]:
         """和最前面几件（总结不算）像的：问「看过哪些出租的房子」，搜到 Rightmove 那一处，Zoopla 那一处一个词都对不上，可是像它。"""
@@ -725,42 +736,42 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     ahead = bool(f and f >= now)                # 问的全是以后：那段时间里只有日历，要找的是说到它的
     if ahead:
         f = t = None
-    words, alike = by_words(f, t), by_meaning(f, t)
-    alike += like(words)
-    here = any(find(q, 1, t_from=f, t_to=t, mode="keyword") for q in plan["keywords"])      # 那段时间里搜得到定下的关键词
+    asks = [q for q in (question, " ".join(plan.get("also", ()))) if q]        # 中文的问题按意思搜，英文的记录排得很后：别的说法合起来另搜一次
+    best, close = matching(f, t), [by_meaning(q, f, t) for q in asks]
+    words = turns_of([*(find(q, HITS, t_from=f, t_to=t) for q in plan["keywords"]),
+                      *(find(query.forms(q), ALSO, t_from=f, t_to=t, mode="keyword") for q in plan.get("also", ()))])
+    alike = turns_of([*close, like(best)])
     since = {} if f or t else {"t_from": now - RECENT}
     more = turns_of([find(q, 5, **since) for q in plan["keywords"]]) if after is None else []
     better = []                                 # 段外比段里更对得上的
-    if (f or t) and after is None and plan["keywords"]:
-        got = max((h["fit"] for g in words + alike for h in g), default=0)
-        out = {}                                # 一件一组，几个词都搜到的取最对得上的那次
-        for g in by_words(None, None) + by_meaning(None, None):
-            fit = max(h["fit"] for h in g)
-            if fit > got and (f and g[0]["t_event"] < f or t and g[0]["t_event"] >= t) and fit > out.get(g[0]["ext_id"], (0, g))[0]:
-                out[g[0]["ext_id"]] = fit, g
-        better = [g for _, g in sorted(out.values(), key=lambda x: -x[0])[:OUTSIDE_MOST if here else None]]
-    _shown(conn, words + alike + better, weights)
+    if (f or t) and after is None and (plan["keywords"] or plan.get("also")):
+        here = any(find(q, 1, t_from=f, t_to=t, mode="keyword") for q in plan["keywords"])      # 那段时间里搜得到定下的关键词
+        out: dict[str, list[dict]] = {}
+        for g in beyond():
+            out.setdefault(g[0]["ext_id"], g)
+        better = list(out.values())[:OUTSIDE_MOST if here else None]
+    _shown(conn, best + words + alike + better, weights)
     near = Counter()
-    for h in (h for g in words + alike + more + better for h in g):
+    for h in (h for g in best + words + alike + more + better for h in g):
         if h["kind"] == errand.DOC:
             near[h["ext_id"]] += h["score"]
     whole = {h["ext_id"]: f"{title}：{' '.join(body.split())}" for h, title, body in errand.docs(conn, [i for i, _ in near.most_common(ERRANDS)])}
     due = {i: line for i, line, _ in corrections.reminders(conn, now)}
-    talks = _talks(conn, [h for g in [*words, *alike, *more, *better, *about.values()] for h in g], weights)
+    talks = _talks(conn, [h for g in [*best, *words, *alike, *more, *better, *about.values()] for h in g], weights)
     for seq, e in dated.items():
         add(("calendar.event", seq), e["t_start"], _calendar_line(e), "calendar.event", seq)
     dated |= {e["record_seq"]: e for e in conn.execute("SELECT record_seq, title, t_start, t_end, data FROM events WHERE type = 'calendar' AND record_seq = ANY(%s)",
-                                                       ([h["seq"] for g in [*words, *alike, *more, *better] for h in g if h["kind"] == "calendar.event"],))}
+                                                       ([h["seq"] for g in [*best, *words, *alike, *more, *better] for h in g if h["kind"] == "calendar.event"],))}
     if ahead:
         add_hits(list(about.values()))
-    add_hits(words if f or t else words + more)
+    add_hits(best)
     inner = set(items)                       # 问的那段时间里的
     add_hits(better)
     sums = query.list_summaries(conn, t_from=f, t_to=t, limit=2000, newest_first=False) if (f or t) and after is None else []
     for s in _spread([s for s in sums if s["level"] == "day"]):
         add_summary(s["source"], s)
-    add_hits(alike)
-    inner |= {item(h) for g in alike for h in g}
+    add_hits(turns_of([words, alike]) if f or t else words + more + alike)          # 那段时间里一个常见的词就能搜到几十件，按意思搜到的排在后面就装不下了：轮着装
+    inner |= {item(h) for g in words + alike for h in g}
     add_hits(more)
     add_hits(list(about.values()))
     outer = {k for k, x in items.items() if k not in inner and ((f and x[0] < f) or (t and x[0] >= t))}
@@ -1233,6 +1244,7 @@ class Gateway:
             prompt = local(opened=opened)
             ans, rec["usage"]["opened"], _ = self.vision.ask([{"type": "text", "text": prompt}], 2048, abort, schema=LOCAL_OPENED_SCHEMA, think=LOCAL_THINK)
             clock.mark("opened")
+        rec["points"] = ans["points"]
         shown = prompt.split("\n", 2)[2]             # 前两行是现在几号、日历：不算资料里写着的
         return fix_said(when.fix_dates(check_local(ans), t_event.astimezone(), shown), shown)
 

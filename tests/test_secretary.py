@@ -68,7 +68,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"open": [], "answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": False, "tied": True}, LEVEL: {"what": "软件", "level": "不是地方"},
                         NAME_SAID: {"kind": "其他", "verdict": "隐私"},

@@ -152,6 +152,11 @@ ON_PAGE = [
 ]
 
 
+# 忙的那几天：真库里一天有约两百段屏幕，说了是哪天的问题，那天里不相干的东西能把资料占满
+BUSY = ["2026-10-24", "2026-10-31", "2026-11-12", "2026-11-14", "2026-11-18", "2026-11-20", "2026-11-21", "2026-11-25", "2026-12-02", "2026-12-07"]
+BUSY_SEGMENTS = 150
+
+
 def _fill(s: str, rng: random.Random) -> str:
     return s.replace("{n}", str(rng.randint(12, 88))).replace("{fn}", rng.choice(FUNCS)).replace("{f}", rng.choice(FILES))
 
@@ -182,6 +187,8 @@ def talks() -> list[tuple]:
         starts = [datetime.fromisoformat(f[1]) - timedelta(minutes=6) for f in facts]
         while sum(12 for _ in starts) < n:
             t = datetime(2026, 10, 5, 19, 0) + timedelta(days=rng.randint(0, 54), minutes=rng.randint(0, 150))
+            if rng.random() < 0.5:                       # 一半在忙的那几天，从早到晚
+                t = datetime.fromisoformat(rng.choice(BUSY[:8])) + timedelta(hours=9, minutes=rng.randint(0, 800))
             if all(abs(t - s) > timedelta(minutes=40) for s in starts):
                 starts.append(t)
         for start in sorted(starts):
@@ -226,10 +233,25 @@ def pages() -> list[tuple]:
     return out
 
 
+def busy() -> list[tuple]:
+    rng, out = random.Random("busy"), []
+    for day in BUSY:
+        at = datetime.fromisoformat(day) + timedelta(hours=9)
+        for _ in range(BUSY_SEGMENTS):
+            kind = rng.choice([k for k in SITES for _ in range(3 if k in ("claude", "term", "code") else 2)])
+            window, app, url, _, pool = SITES[kind]
+            topic = rng.choice(list(TOPICS))
+            window = _fill(window, rng) if kind != "claude" else TOPICS[topic][0]
+            body = _prose(pool or TOPICS[topic][2] + GLUE, rng.choice([rng.randint(300, 1400), rng.randint(1000, 2200), rng.randint(2200, 3900)]), rng, "\n")
+            out.append((f"{at:%Y-%m-%d %H:%M}", app, window, url, [f"{window}\n{body}"[:4000]], f"在 {app} 里看 {window}", [], [], []))
+            at += timedelta(minutes=rng.randint(4, 7))
+    return out
+
+
 def scenes(taken: set[datetime]) -> list[tuple]:
     """全部，按时间排；开始时间撞在同一分钟的挪开（同一刻只能有一段）。taken：别的记录占着的（不带时区）。"""
     out, taken, last = [], set(taken), {}
-    for s in sorted(talks() + pages(), key=lambda s: s[0]):
+    for s in sorted(talks() + pages() + busy(), key=lambda s: s[0]):
         t = max(datetime.fromisoformat(s[0]), last.get(s[1:3], datetime.min) + timedelta(minutes=11))          # 同一个窗口挨得太近会并成一段
         while t in taken:
             t += timedelta(minutes=2)
