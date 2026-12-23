@@ -75,7 +75,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
                         USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
@@ -104,6 +104,8 @@ class FakeLocal:
         if "定下怎么查" in text:
             ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
                    "remember": self.remember, "correct": self.correct}
+        elif "多半会印着的词写出来" in text:
+            ans = {"words": []}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans

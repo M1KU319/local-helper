@@ -1172,8 +1172,8 @@ def build(tmp: Path, bare: bool = False):
                          "payload": {"app": app_name, "window": window, "url": url, "text": text,
                                      "text_source": "accessibility", "display": "monitor_1", "trigger": "idle",
                                      "screenpipe_frame_id": n}})
-        for k, (who, body) in enumerate(msgs):
-            mt = start + timedelta(seconds=5 * k)
+        for k, (who, body, *said_at) in enumerate(msgs):           # said_at：那句是几点发的（「20:17」）；没写的就在看到的那一刻
+            mt = at(f"{t[:10]} {said_at[0]}") if said_at else start + timedelta(seconds=5 * k)
             recs.append({"source": "mac:screen", "kind": "screen.message", "ext_id": f"msg-{ms(mt)}-{k}", "t_event_ms": ms(mt),
                          "payload": {"body": body, "actor": who, "conversation": window, "app": app_name, "app_id": app_name}})
     said = {}

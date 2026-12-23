@@ -30,10 +30,10 @@ def written(s: dict) -> object:
 @pytest.mark.parametrize("prompt, schema", [
     (gateway.PLAN, gateway.PLAN_SCHEMA), (gateway.PREPARE, gateway.PREPARE_SCHEMA),
     (gateway.PREPARE_FACTS, gateway.PREPARE_FACTS_SCHEMA), (gateway.SCAN, gateway.SCAN_SCHEMA),
-    (gateway.LOCAL, gateway.LOCAL_SCHEMA), (sensitive.PROMPT, sensitive.SCHEMA), (describe.PROMPT, describe.SCHEMA),
+    (gateway.LOCAL_OPEN, gateway.LOCAL_SCHEMA), (gateway.LOCAL_OPENED, gateway.LOCAL_OPENED_SCHEMA), (sensitive.PROMPT, sensitive.SCHEMA), (describe.PROMPT, describe.SCHEMA),
     (summary.HOUR_PROMPT, summary.SCHEMA["hour"]), (summary.HOUR_MEMO_PROMPT, summary.SCHEMA["hour"]),
     (summary.DAY_PROMPT, summary.SCHEMA["day"]),
-], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "认私事", "看图描述", "小时", "小时带备忘", "天"])
+], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "本机打开看以后", "认私事", "看图描述", "小时", "小时带备忘", "天"])
 def test_schema_matches_the_example_in_the_prompt(prompt, schema):
     assert shape(demo(prompt)) == written(schema)
 

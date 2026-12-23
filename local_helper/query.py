@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 import psycopg
 from psycopg import Connection
@@ -17,6 +19,7 @@ from .projections.summary import DAY, HOUR, label
 from .projections.voice import MEMO, TRANSCRIPT, transcript
 
 RRF_K = 60
+LOOK = 2000                   # search 的 only：最多看几行
 SEGMENT_KINDS = (SEGMENT, DESCRIPTION)     # 检索结果里带片段的起止、App、帧、描述
 SUMMARY_KINDS = (HOUR, DAY)                # 检索结果里带那一小时、那一天的总结
 SCREEN_KINDS = SEGMENT_KINDS + SUMMARY_KINDS   # 都算屏幕帧（screen.frame）这个来源的
@@ -78,22 +81,61 @@ def _edge(body: str, at: int, step: int) -> int:
     return next((i for rx in (_BREAK, _SPACE) for i in near if not 0 < i < len(body) or rx.match(body, i - 1) or rx.match(body, i)), at)
 
 
-def _snippet(body: str, terms: list[str], width: int = 90) -> str:
-    """body 里第一个关键词前后的一段，大约 width * 2 个字。"""
-    low = cjk.normalize(body)
-    hit = -1
-    for t in terms:
-        i = low.find(cjk.normalize(t))
-        if i >= 0 and (hit < 0 or i < hit):
-            hit = i
-    start = max(0, (hit if hit >= 0 else 0) - width // 2)
-    start, end = _edge(body, start, -1), _edge(body, start + width * 2, 1)
+def best_part(body: str, terms: dict[str, float], chars: int) -> tuple[float, str]:
+    """body 里最对得上的一段，大约 chars 个字：（有多对得上，那一段）。terms：词 → 多要紧；一段里出现的不同的词加起来越要紧越好，一样的取靠前的；
+    一个词都没有的（0）从头取。"""
+    low, marks = cjk.normalize(body), []
+    for t, w in terms.items():
+        t = cjk.normalize(t)
+        rx = ("(?<![a-z0-9])" if re.match("[a-z0-9]", t) else "") + re.escape(t) + ("(?![a-z0-9])" if re.fullmatch("[a-z0-9]{1,3}", t) else "")
+        marks += [(m.start(), m.end(), t, w) for m in re.finditer(rx, low)] if t else []
+    marks.sort()
+    best, at, first = 0.0, 0, 0
+    for i, _, _, _ in marks:
+        while marks[first][0] < i - chars // 4:
+            first += 1
+        inside = {}
+        for a, b, t, w in marks[first:]:
+            if a >= i - chars // 4 + chars:
+                break
+            if b <= i - chars // 4 + chars:
+                inside[t] = w
+        if (score := sum(inside.values())) > best + 1e-9:
+            best, at = score, i
+    start = max(0, at - chars // 4)
+    start, end = _edge(body, start, -1), _edge(body, start + chars, 1)
     s = " ".join(body[start:end].split())
-    return ("…" if start > 0 else "") + s + ("…" if end < len(body) else "")
+    return best, ("…" if start > 0 else "") + s + ("…" if end < len(body) else "")
+
+
+def _snippet(body: str, terms: list[str], width: int = 90) -> str:
+    """body 里不同的关键词最多的一段，大约 width * 2 个字。"""
+    return best_part(body, dict.fromkeys(terms, 1.0), width * 2)[1]
+
+
+def forms(words: str) -> str:
+    """英文词的单数、复数、过去、进行都搜（「bin collection」也搜得到「Bin collections」，「fail」也搜得到「failed」）：全文索引里各是各的词。"""
+    def each(w: str) -> str:
+        one = re.sub("ies$", "y", w) if w.endswith("ies") else w.removesuffix("s")
+        stem = one.removesuffix("e")
+        return "|".join(dict.fromkeys((w, one, re.sub("(?<![aeiou])y$", "ie", one) + "s", stem + "ed", stem + "ing")))
+    return " ".join(each(w) if re.fullmatch("[A-Za-z]{3,}", w) and not w.isupper() else w for w in words.split())
+
+
+def rarity(conn: Connection, terms: dict[str, float]) -> dict[str, float]:
+    """词 → 多要紧，再乘上它有多少见（0 到 1）：哪一篇都有的词不要紧，只有几篇有的最要紧。"""
+    total = conn.execute("SELECT count(*) AS n FROM search_docs").fetchone()["n"]
+    out = {}
+    for t, w in terms.items():
+        if q := cjk.build_tsquery(forms(t)):
+            n = conn.execute("SELECT count(*) AS n FROM search_docs WHERE tokens @@ %s::tsquery", (q,)).fetchone()["n"]
+            out[t] = w * math.log((total + 1) / (n + 1)) / math.log(total + 2)
+    return out
 
 
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
-           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int = 90) -> dict:
+           t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
+           only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -102,7 +144,9 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     每小时、每天的总结各成一条（kind = screen.hour、screen.day）：t_event 到 t_end 是那一小时、那一天，
     另给 summary（和 /v1/summaries 的一项一样）。
     口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
-    snippet 是关键词前后的一段，大约 width * 2 个字。
+    snippet 是关键词前后的一段，大约 width * 2 个字；width 是 None：搜到的那一截全文（最多 4000 字），按意思搜到的另给最像的那一块 chunk（约 800 字）、离得多远 dist。
+    only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
+    weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -119,22 +163,36 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
         if via not in h["matched"]:
             h["matched"].append(via)
 
-    if tsq and mode in ("auto", "keyword"):
+    if weights is not None:
+        f_sql, f_args = _filters("d", kinds, source, t_from, t_to)
+        words = [(cjk.build_tsquery(forms(t)), w) for t, w in weights.items()]
+        rows = conn.execute(
+            "SELECT * FROM (SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
+            " (SELECT sum(w) FROM unnest(%s::text[], %s::float8[]) x(q, w) WHERE d.tokens @@ x.q::tsquery) AS score, ts_rank_cd(d.tokens, a.q) AS often"
+            " FROM search_docs d, (SELECT %s::tsquery AS q) a WHERE d.tokens @@ a.q" + f_sql + ") s ORDER BY score DESC, often DESC, t_event DESC LIMIT %s",
+            [[q for q, _ in words], [w for _, w in words], " | ".join(q for q, _ in words), *f_args, max(limit * 5, 50)]).fetchall() if words else []
+        for rank, r in enumerate(rows, 1):
+            if (r["source_id"], r["kind"], r["ext_id"]) not in hits:
+                add((r["source_id"], r["kind"], r["ext_id"]), r, rank, "keyword", r["body"])
+    elif tsq and mode in ("auto", "keyword"):
         f_sql, f_args = _filters("d", kinds, source, t_from, t_to)
         rows = conn.execute(
             "SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
             " ts_rank_cd(d.tokens, x.q) AS score"
             " FROM search_docs d, (SELECT %s::tsquery AS q) x"
             " WHERE d.tokens @@ x.q" + f_sql +
-            " ORDER BY score DESC, d.t_event DESC LIMIT %s",
-            [tsq, *f_args, max(limit * 5, 50)],
+            f" ORDER BY {'' if only else 'score DESC, '}d.t_event DESC LIMIT %s",
+            [tsq, *f_args, LOOK if only else max(limit * 5, 50)],
         ).fetchall()
         rank = 0
         for r in rows:
             key = (r["source_id"], r["kind"], r["ext_id"])
-            if key not in hits:
-                rank += 1
-                add(key, r, rank, "keyword", r["body"])
+            if key in hits or only and not (about := only(r)):
+                continue
+            rank += 1
+            add(key, r, rank, "keyword", r["body"])
+            if only:
+                hits[key]["about"] = about
 
     if embedder is None:
         vector = {"status": "off", "detail": "没配向量模型，只按关键词找"}
@@ -151,10 +209,14 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             seen.add(key)
             rank += 1
             add(key, r, rank, "vector", r["text"])
+            if width is None:
+                hits[key].update(chunk=r["text"], dist=r["dist"])
 
     results = sorted(hits.values(), key=lambda h: (-h["score"], -h["t_event"].timestamp()))[:limit]
     for h in results:
-        h.update(score=round(h["score"], 6), snippet=_snippet(h["snippet"], terms, width))
+        h["score"] = round(h["score"], 6)
+        if width:
+            h["snippet"] = _snippet(h["snippet"], [h["about"]] if "about" in h else terms, width)
     segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(

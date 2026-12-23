@@ -267,7 +267,7 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     assert found(last, "他的习惯（他要你照着办的）：\n- 给", r"<人物\d+>的邮件都抄送我")
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND ext_id = %s", f"{conv}/2")
     assert len(rec["memory"]["facts"]) == 5 and len(rec["memory"]["habits"]) == 1
-    assert rec["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_FACTS_VERSION,    # 带了记着的事
+    assert rec["prompts"] == {"plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_FACTS_VERSION,    # 带了记着的事
                               "scan": gateway.SCAN_VERSION}
     assert rec["models"]["local"] == lh.ctx.vision.model
     assert explain(c, conv, 2)["记住"][-1] == "发给云端的：关于你 5 条（只挑和这句话有关的）、你的习惯 1 条"

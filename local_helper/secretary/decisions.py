@@ -565,6 +565,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     plan = r.get("plan")
     if plan:
         lines = ["搜的词：" + "、".join(plan["keywords"]) if plan["keywords"] else "没定关键词，只按意思搜了你这句话",
+                 *(["记录里可能的别的写法，也搜了：" + "、".join(plan["also"])] if plan.get("also") else []),
                  (f"时间：{_span(plan['from'], plan['to'])}" + (f"（照你说的「{plan['said']}」算的）" if plan.get("said") else ""))
                  if plan["from"] or plan["to"] else "没限定时间"]
         if "found" in r:
@@ -575,10 +576,12 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
             for f in found:
                 groups[label(f["kind"])].append(f"{datetime.fromisoformat(f['t']).astimezone():%m-%d %H:%M}")
             lines += [f"{k} {len(v)} 条：{'、'.join(v)}" for k, v in groups.items()]
+            if r.get("opened"):
+                lines.append(f"资料里只有半截，又打开 {len(r['opened'])} 条看了全文再答")
         out.append({"title": "查资料", "lines": lines})
     if "rewritten" in r:
         picked = r.get("picked") or []
-        lines = [f"问题改写成：{r['rewritten']}", f"留下 {len(picked)} 条资料，用本地模型自己的话压缩过：" if picked
+        lines = [f"问题改写成：{r['rewritten']}", f"留下 {len(picked)} 条资料" + ("：" if r.get("refused") else "，用本地模型自己的话压缩过：") if picked
                  else "一条资料也没留：查到的都用不上"]
         out.append({"title": "整理", "lines": lines + [f"· {m}" for m in picked]})
     if "removed" in r or (r.get("error") or "").startswith("Refused: "):
@@ -622,6 +625,8 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
         out.append({"title": "记住", "lines": _kept(r, kept, entries or {})})
     if r.get("no_cloud"):
         out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
+    elif r.get("refused"):
+        out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
         out.append({"title": "发不发云端", "lines": _sent(r)})
     if fixed is not None:
@@ -663,9 +668,9 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         if not kept["made"] and not kept["same"]:
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
-        used = r["memory"]
-        who = "给本地模型看的" if r.get("no_cloud") else "留着没发的" if r.get("answered_by") == "local" else "发给云端的"
-        lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if r.get("no_cloud") else "（只挑和这句话有关的）")
+        used, here = r["memory"], r.get("no_cloud") or r.get("refused")
+        who = "给本地模型看的" if here else "留着没发的" if r.get("answered_by") == "local" else "发给云端的"
+        lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if here else "（只挑和这句话有关的）")
                      + f"、你的习惯 {len(used['habits'])} 条")
     return lines
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import threading
 import time
@@ -59,6 +60,8 @@ class FakeLocal:
         self.scan: dict = {"names": []}
         self.sensitive: dict = {"items": []}
         self.local: dict = {"answer": "本机答的"}
+        self.also: list[str] = []            # 换个说法：想到的别的写法
+        self.asked_also: list[str] = []
         self.prompts: list[str] = []
         self.others: list[str] = []
 
@@ -72,7 +75,14 @@ class FakeLocal:
             self.others.append(text)
             step = self.sensitive if "几类私事" in text else self.local
             ans = step(text) if callable(step) else step
+            if '"open"' in text:                     # 头一次问：没给要打开看哪几条的，就是不用
+                ans = {"open": [], **ans}
+            if '"points"' in text:
+                ans = {"points": [], **ans}
             return reply(body, ans)
+        if "多半会印着的词写出来" in text:
+            self.asked_also.append(text)
+            return reply(body, {"words": self.also})
         self.prompts.append(text)
         step = self.scan if "马上要发给云端的大模型" in text else self.prepare
         ans = ({"remind": False, "remember": False, "correct": False, **self.plan} if "定下怎么查" in text
@@ -214,7 +224,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"history", "plan", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
+    assert set(t["took_ms"]) == {"history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
                                  "write", "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
@@ -222,9 +232,9 @@ def test_ask_end_to_end(env, tmp_path):
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
     assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
-    assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
+    assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION}
-    assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20},
+    assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20}, "also": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
                           "scan": {"prompt_tokens": 100, "completion_tokens": 20},
                           "sensitive": {"prompt_tokens": 100, "completion_tokens": 20},
@@ -306,6 +316,23 @@ def test_screen_entities_are_listed_and_checked(env, tmp_path):
     assert events[-1]["caught"] == [{"value": "Kestrel", "code": "<其他1>", "found": "Kestrel"}]
 
 
+@pytest.mark.parametrize("first", ["screen", "talk"])
+def test_names_seen_on_a_screen_stay_when_it_joins_the_talk(env, first):
+    """聊天和屏幕上是同样的字：屏幕那条并进聊天那条，它认出的名字、它的记录都还在。哪条先装的都一样。"""
+    words = "首页的稿子周五给 Kestrel 看，别忘了带上两种配色，字号照上次说好的那一套，图标先用旧的，等他点头了再换新的，会议室我来订。"
+    env.w.upload([said("2026-12-08T13:00:00", "王五", words, "设计群"),
+                  frame("2026-12-08T13:00:30", "WeChat", "设计群", words)])
+    env.project()
+    plan = {"keywords": ["稿子"] if first == "talk" else [], "from": utc("2026-12-08T00:00:00"), "to": utc("2026-12-09T00:00:00")}
+    with env.pool.connection() as conn:
+        x = conn.execute("SELECT ext_id, frame_seqs, t_start, t_end FROM screen_segments").fetchone()
+        conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, what, details, entities, model, prompt, image_width, image_seqs, took_ms)"
+                     " VALUES ('mac:screen', %s, %s, %s, %s, '在微信群里看消息', '{}', '{Kestrel}', 'm', 'p', 1920, '{}', 0)", (x["ext_id"], x["frame_seqs"], x["t_start"], x["t_end"]))
+        text, used, _, seen, _ = gateway.gather(conn, env.embedder, "稿子什么时候给人看？", plan, utc("2026-12-09T14:20:00"))
+    assert text.count("首页的稿子周五给") == 1 and "看消息" not in text and "[2]" not in text and "Kestrel" in seen
+    assert {u["kind"] for u in used} == {gateway.MESSAGE, gateway.SEGMENT}
+
+
 def test_errands_as_material_come_whole(env):
     """办过的事当资料：最相关的 3 件给整篇，再往后的给关键词前后一段。"""
     def errand(n: int, times: int) -> list[dict]:
@@ -321,7 +348,7 @@ def test_errands_as_material_come_whole(env):
     with env.pool.connection() as conn:
         lines = gateway.gather(conn, None, "签证表都填了什么", plan, datetime.now(timezone.utc))[0].split("\n")
     assert [f"值{n}-20" in line for n, line in enumerate(lines, 1)] == [True, False, True, True]
-    assert all("办过的事｜办事 visa.example.com 申请：" in x and "errand.doc" not in x for x in lines) and lines[1].endswith("…") and len(lines[1]) < 300 < 850 < len(lines[0])
+    assert all("办过的事｜办事 visa.example.com 申请：" in x and "errand.doc" not in x for x in lines) and lines[1].endswith("…") and len(lines[1]) < 400 < 850 < len(lines[0])
 
 
 def test_materials_fit_by_priority(env, monkeypatch):
@@ -350,6 +377,227 @@ def test_materials_fit_by_priority(env, monkeypatch):
     assert "刘叔说房租 1200（there）" in inside and "（here）" not in text
     hours = sorted({int(x) for x in re.findall(r"文件(\d+)-", inside)})
     assert hours[0] <= 11 and hours[-1] >= 18                       # 早上的、晚上的都有
+
+
+def said(at: str, who: str, body: str, talk: str, app: str = "WeChat") -> dict:
+    """聊天里的一句：at 是说的时候。"""
+    return {"source": "mac:screen", "kind": "screen.message", "ext_id": f"msg-{ms(at)}", "t_event_ms": ms(at),
+            "payload": {"body": body, "actor": who, "conversation": talk, "app": app, "app_id": app}}
+
+
+def test_a_chat_line_carries_its_own_time_and_quotes_are_checked(env, tmp_path):
+    """一段聊天拼成一行，每一句前面写着它自己几点说的；回答里引的原话，几点、谁说的抄串了，程序照原文改对。"""
+    env.w.upload([said("2026-12-05T18:12:00", "老宋", "那个旧沙发我要了，下周过来搬", "老宋"), said("2026-12-05T18:30:00", "江远", "行，你一个人抬得动吗", "老宋"),
+                  said("2026-12-05T20:33:00", "老宋", "我弟弟跟我一起", "老宋"), said("2026-12-05T20:33:20", "老宋", "车也借好了", "老宋")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["沙发"], "from": None, "to": None}
+    local.local = {"answer": "老宋 18:12 说「我弟弟跟我一起」，老宋说「行，你一个人抬得动吗」，他约的是 14:00，后来说「车也借好了」（12 月 5 日 18:30）。"}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    done = list(gw.ask("c", 1, "沙发谁来搬？"))[-1]
+    line = "12-05 周六 18:12 消息｜WeChat｜老宋：老宋：那个旧沙发我要了，下周过来搬 / 18:30 江远：行，你一个人抬得动吗 / 20:33 老宋：我弟弟跟我一起 / 老宋：车也借好了"
+    assert line in local.others[-1]
+    assert done["answer"] == "老宋 20:33 说「我弟弟跟我一起」，你说「行，你一个人抬得动吗」，他约的是 14:00，后来说「车也借好了」（12 月 5 日 20:33）。"
+
+
+def test_a_long_message_gives_the_part_that_matches(env, tmp_path):
+    """和 AI 助手的长对话：搜到的一条给最对得上的那一段（不是开头），不带前后几条；短的才带前后，合起来有个总字数。按意思搜到的长页面也给对得上的那一段。"""
+    pad = "先把日志打出来再看下一步。" * 60
+    env.w.upload([said("2026-11-18T21:40:00", "江远", "继续" + "。" * 3, "etl 重构", "Claude"), said("2026-11-18T21:41:00", "Claude", pad + "最后定的是每批写 5,000 行。" + pad, "etl 重构", "Claude"),
+                  said("2026-11-18T21:42:00", "Claude", "接着说清洗那一步：" + pad, "etl 重构", "Claude"),
+                  said("2026-11-20T09:00:00", "江远", "每批的行数记到文档里了", "etl 重构", "Claude"), said("2026-11-20T09:01:00", "Claude", "好。" + pad, "etl 重构", "Claude"),
+                  *(said(f"2026-11-20T09:0{m}:00", "江远", "收到" * 140, "etl 重构", "Claude") for m in range(2, 8)),
+                  frame("2026-11-21T10:00:00", "Safari", "文档", pad + "每批默认 800 行。" + pad)])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["每批"], "from": None, "to": None}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    list(gw.ask("c", 1, "etl 每批写多少行？"))
+    lines = [x for x in local.others[-1].splitlines() if re.match(r"\[\d+\] ", x)]
+    long, = [p for x in lines for p in x.split(" / ") if "5,000 行" in p]
+    assert "21:41" in long and "Claude：…" in long and long.endswith("…") and len(long) < gateway.WIDE_PART + 100
+    short, = [x for x in lines if "记到文档里了" in x]
+    assert "11-20 周五 09:00 消息" in short and "09:01 Claude：好。" in short and len(short) < gateway.TALK_CHARS + 300 and short.count(" / ") < 6
+    assert any("屏幕上的字：…" in x and "每批默认 800 行" in x for x in lines)
+
+
+def test_the_same_page_is_given_once(env, tmp_path):
+    """停在同一页上，隔一会儿又记了一段：字只放一次，别的时间记一句。同样的字在聊天里已经有了的，屏幕那条并进聊天那一条，不剩一行没有字的。"""
+    page = "热泵补贴 7,500 镑，到 2028 年为止。" + "申请要先找有资质的安装商，等审批下来再动工，补贴直接从报价里减掉。" * 4
+    env.w.upload([*(frame(f"2026-12-01T10:{m:02}:00", "Safari", "热泵值不值", page) for m in (0, 15, 30)), frame("2026-12-02T09:00:00", "Safari", "别的网站", "热泵补贴改成 5,000 镑的提议没通过"),
+                  said("2026-12-03T09:00:00", "Claude", "看完了：热泵补贴的事按上面说的办，先找安装商报价，再交申请，批下来大约要三个星期，别急着付定金。", "热泵", "Claude"),
+                  frame("2026-12-03T09:01:00", "Claude", "热泵", "看完了：热泵补贴的事按上面说的办，先找安装商报价，再交申请，批下来大约要三个星期，别急着付定金。")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["热泵补贴"], "from": None, "to": None}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    list(gw.ask("c", 1, "热泵补贴多少？"))
+    text = local.others[-1]
+    assert text.count("热泵补贴 7,500 镑") == 1 and "（同一页另外 2 次：12-01 周二 10:" in text and "5,000 镑的提议" in text
+    assert text.count("看完了：热泵补贴的事") == 1 and "12-03 周四 09:01" not in text
+    (v,) = versions(env, "c/1")
+    assert sum(x["kind"] == "screen.segment" for x in v["found"]) == 5              # 没放字的也算用到了：删除靠它找这一轮
+
+
+def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):
+    """资料里只有半截的：它写要打开看哪几条，程序拿来全文再问一次，这一次不许再开。消息带前后几条，屏幕片段是整段的字，总结是那一小时里最对得上的。"""
+    pad = "先把日志打出来再看下一步，别着急改，改一处量一次。" * 30
+    env.w.upload([said("2026-12-01T10:00:00", "江远", "etl 的批次怎么定", "etl", "Claude"),
+                  said("2026-12-01T10:01:00", "Claude", f"etl 的批次分两步定。{pad}最后定成一批五千行。{pad}", "etl", "Claude"),
+                  frame("2026-12-02T09:00:00", "Safari", "热泵值不值", f"热泵值不值 {pad}补贴七千五百镑。{pad}"),
+                  frame("2026-12-02T14:05:00", "Safari", "别的", "十一月的电费单一共八十二镑")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["etl", "热泵"], "from": None, "to": None}
+    asked = []
+
+    def answer(text: str) -> dict:
+        asked.append(text)
+        lines = re.findall(r"^\[(\d+)\] (.*)$", text, re.M)
+        if gateway.OPENED in text:
+            return {"points": [{"ask": "一批多少行", "said": "最后定成一批五千行"}, {"ask": "谁定的", "said": ""}], "answer": "一批五千行，补贴七千五百镑。"}
+        return {"open": [int(n) for n, x in lines if "Claude｜etl" in x or "热泵值不值" in x] + [99], "answer": ""}
+
+    local.local = answer
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    done = list(gw.ask("c", 1, "那两件事最后怎么说的？"))[-1]
+    assert done["answer"] == "一批五千行，补贴七千五百镑。" and len(asked) == 2
+    assert "五千行" not in asked[0] and "七千五百" not in asked[0]
+    before, opened = asked[1].split(gateway.OPENED)
+    assert before == asked[0].split("\n>>>\n前面的问题")[0] + "\n"                     # 前面一字不差：模型不用重看
+    assert "10:01 Claude：etl 的批次分两步定。" in opened and "江远：etl 的批次怎么定" in opened and "五千行" in opened and "七千五百镑" in opened
+    (v,) = versions(env, "c/1")
+    assert [x["said"] for x in v["points"]] == ["最后定成一批五千行", ""]                 # 第二次问的：每一点照抄的是哪一句
+    assert len(v["opened"]) == 2 and {"local", "open", "opened"} <= v["took_ms"].keys() and "七千五百镑" in v["local_materials"]
+    seqs = [(x["kind"], x["seq"]) for x in v["found"]]
+    assert len(seqs) == len(set(seqs)) == v["found_total"]                              # 打开看的也是那几条：不重复记
+
+    asked.clear()
+    local.local = lambda text: asked.append(text) or {"open": [], "answer": "够了"}
+    assert list(gw.ask("c", 2, "etl 怎么定的？"))[-1]["answer"] == "够了" and len(asked) == 1        # 够用的一步不多
+
+
+def test_the_sentences_copied_from_an_erased_reminder_go_too():
+    """删了一条提醒、留着的那一轮：本机答的时候照抄的那几句里有它的去掉，别的留着。"""
+    turn = {"turn": 1, "local_note": "建了提醒「看牙」\n建了提醒「买鸡蛋」", "answer": "周四", "points": [{"ask": "哪天", "said": "12-10 周四 10:00 看牙"}, {"ask": "买什么", "said": "买鸡蛋"}, {"ask": "几点", "said": ""}]}
+    (kept,) = gateway.scrub([turn], {1}, {"看牙"})
+    assert [x["ask"] for x in kept["points"]] == ["买什么", "几点"] and kept["local_note"] == "建了提醒「买鸡蛋」" and kept["answer"] == "周四"
+
+
+def test_a_summary_is_opened_as_what_happened_then(env, tmp_path):
+    env.w.upload([frame("2026-12-02T14:05:00", "Safari", "账单", "十一月的电费单一共八十二镑"), frame("2026-12-02T15:05:00", "Safari", "别的账单", "水费单一共三十镑")])
+    env.project()
+    fakes(env, tmp_path)
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    rec = {"plan": {"keywords": ["账单"], "also": [], "from": None, "to": None}, "found_total": 1,
+           "found": [{"kind": "screen.hour", "seq": None, "t": "2026-12-02T14:00:00+00:00", "n": 1}]}
+    text = gw.open("电费多少？", utc("2026-12-09T14:20:00"), rec, [1], "c")
+    assert text.startswith("[2] 12-02 周三 14:05") and "八十二镑" in text and "三十镑" not in text
+    assert rec["opened"] == [1] and [x["kind"] for x in rec["found"]] == ["screen.hour", "screen.segment"] and rec["found_total"] == 2
+
+
+def test_the_time_he_said_may_be_wrong(env, tmp_path):
+    """他说是昨天，其实是上周：那天里没有的，照没说时间那样找，放在「不在他问的那段时间里」那一节。"""
+    env.w.upload([frame("2026-12-08T10:00:00", "Safari", "新闻", "天气转冷，路上小心"), frame("2026-12-08T11:00:00", "Safari", "锅炉", "锅炉的牌子有哪些"),
+                  *(frame(f"2026-12-0{d}T16:00:00", "Safari", f"锅炉报价 {d}", f"锅炉报价 第 {d} 家要 {d}100 镑") for d in range(1, 8))])
+    env.project()
+    fakes(env, tmp_path)
+    plan = {"keywords": ["报价", "锅炉"], "from": utc("2026-12-08T00:00:00"), "to": utc("2026-12-09T00:00:00")}
+    with env.pool.connection() as conn:
+        inside, outside = gateway.gather(conn, None, "昨天看的锅炉报价是多少", plan, utc("2026-12-09T12:00:00"))[0].split(f"\n{gateway.OUTSIDE}\n")
+    assert "锅炉的牌子" in inside and all(f"第 {d} 家要 {d}100 镑" in outside for d in range(1, 8))
+
+
+def test_the_best_match_outside_the_time_he_said_is_kept(env, tmp_path, monkeypatch):
+    """那天里也搜到了关键词：段外的只放 OUTSIDE_MOST 件。几个词都对得上的那条先放：按意思搜它排在最后，也不跟着排到后面去。"""
+    far = lambda text: next((x for word, x in (("威能", 0.5), ("保修", 0.8), ("牌子", 1.0)) if word in text), 0.0)         # 离问的那句多远
+    monkeypatch.setattr(env.embedder, "_raw_embed", lambda texts: [[math.cos(far(x)), math.sin(far(x)), *[0.0] * 1534] for x in texts])
+    env.w.upload([frame("2026-12-08T10:00:00", "Safari", "新闻", "锅炉的牌子有哪些"), frame("2026-11-20T16:00:00", "Safari", "网页", "昨天看的锅炉报价：威能那家 2,140 镑"),
+                  *(frame(f"2026-11-0{d}T16:00:00", "Safari", f"天气 {d}", f"第 {d} 天有雨") for d in range(1, 10)),
+                  *(frame(f"2026-11-1{d}T16:00:00", "Safari", f"网页 {d}", f"锅炉报价 {d * 1111}：锅炉、报价、保修、锅炉、报价") for d in range(1, 9))])
+    env.project()
+    fakes(env, tmp_path)
+    plan = {"keywords": ["锅炉", "报价"], "from": utc("2026-12-08T00:00:00"), "to": utc("2026-12-09T00:00:00")}
+    with env.pool.connection() as conn:
+        outside = gateway.gather(conn, env.embedder, "昨天看的锅炉报价是多少", plan, utc("2026-12-09T12:00:00"))[0].split(f"\n{gateway.OUTSIDE}\n")[1]
+    assert "2,140 镑" in outside
+
+
+@pytest.mark.parametrize("answer, right", [
+    ("老宋跟你说「行，你一个人抬得动吗」", "你跟老宋说「行，你一个人抬得动吗」"),                         # 说反了
+    ("爸 9:00 在群里说「那就好，辛苦了」", "爸 09:05 在群里说「那就好，辛苦了」"), ("张薇回「那就好，辛苦了」", "爸回「那就好，辛苦了」"),
+    ("你 9:00 说「到了，早上拿的」", "你 9:00 说「到了，早上拿的」"),
+    ("他 9:00 说「好的」", "他 9:00 说「好的」"), ("张薇说「好的好的」", "张薇说「好的好的」"),                     # 太短；两个人都说过
+    ("药 12:00 到，爸说「那就好，辛苦了」", "药 12:00 到，爸说「那就好，辛苦了」"), ("张薇的消息里说「那就好，辛苦了」", "张薇的消息里说「那就好，辛苦了」"),
+    ("张薇说「这句资料里没有」", "张薇说「这句资料里没有」")])
+def test_who_said_it_and_when_follow_the_source(answer, right):
+    source = ("[1] 12-05 周六 18:12 消息｜WeChat｜老宋：老宋：那个旧沙发我要了 / 18:30 江远：行，你一个人抬得动吗\n[2] 12-08 周二 09:00 消息｜WeChat｜家人：张薇：妈的药到了吗 / "
+              "我：到了，早上拿的 / 09:05 爸：那就好，辛苦了 / 09:06 张薇：好的好的 / 23:58 爸：好的好的 / 12-09 周三 00:03 我：还没睡（周五是 12-11）")
+    assert gateway.fix_said(answer, source) == right
+
+
+@pytest.mark.parametrize("answer, right", [
+    *((x, x) for x in ("你在 Claude 里说「旧表先留十四天」", "你跟 Claude 说「旧表先留十四天」", "你在 Claude 上写「旧表先留十四天」", "你在和 Claude 的对话里说「旧表先留十四天」", "你告诉 Claude：说好「旧表先留十四天」")),
+    ("Claude 21:00 说「旧表先留十四天」", "你 21:03 说「旧表先留十四天」"), ("你跟 Claude 说「好，十四天以后再删」", "Claude跟 你 说「好，十四天以后再删」")])
+def test_talking_to_claude_in_claude_is_not_claude_talking(answer, right):
+    """和 AI 助手的对话：Claude 是在哪儿说的、说给谁听的，不是说话的人，名字不换。"""
+    assert gateway.fix_said(answer, "[3] 12-08 周二 21:00 消息｜Claude｜etl 重构：Claude：先把日志打出来 / 21:03 李四：旧表先留十四天 / 21:04 Claude：好，十四天以后再删") == right
+
+
+_GROUP = "[1] 12-09 周三 09:40 消息｜WeChat｜家长群：Sarah：改到周日下午三点 / 江远：好的，周日我送孩子过去 / 09:52 momo：收到，周日见"
+
+
+@pytest.mark.parametrize("answer, source, right", [
+    ("你回过「好的，周日我送孩子过去」", _GROUP, "你回过「好的，周日我送孩子过去」"),                            # 群里认不出哪个是他本人：「你」不动
+    ("你回过「好的，周日我送孩子过去」", _GROUP + "\n[2] 12-08 周二 20:00 消息｜Slack｜Hannah：Hannah：done? / Yuan J：yes", "你回过「好的，周日我送孩子过去」"),
+    *((x, _GROUP + "\n[2] 12-08 周二 20:00 消息｜WeChat｜妈妈：妈妈：药还剩一周的 / 江远：好", x) for x in ("你妈说「药还剩一周的」", "你妈妈 20:00 说「药还剩一周的」", "momo 她妈说「改到周日下午三点」", "momo Lee 说「改到周日下午三点」")),      # 名字后面还有字，是别人
+    ("momo 说「改到周日下午三点」", _GROUP, "Sarah 说「改到周日下午三点」"),
+    ("Sarah 回过「好的，周日我送孩子过去」", _GROUP + "\n[2] 12-08 周二 20:00 消息｜WeChat｜老宋：老宋：到了没有 / 江远：到了", "你 回过「好的，周日我送孩子过去」"),      # 别的对话里认出来了
+    ("Claude 说「浴室先不做防水」", "[1] 11-18 周三 20:00 消息｜Claude｜装修：Claude：先列一张表 / 20:05 江远：浴室先不做防水", "你 说「浴室先不做防水」"),      # 和 Claude 两个人的对话，标题不是对方
+    *((x, "[1] 10-31 周六 21:30 消息｜Claude｜旅行攻略：Claude：第 4 天去冰河湖，赶早上 9:30 那班船。", x) for x in (
+        "船是早上 09:30 那班——攻略里写的「第 4 天去冰河湖，赶早上 9:30 那班船」", "早上 09:30 那班船，攻略里写的「第 4 天去冰河湖」", "赶 09:30 那班船是攻略里写的「第 4 天去冰河湖」")),     # 船几点开，不是几点说的
+    *((x, _GROUP + "\n[2] 12-08 周二 15:00 消息｜WeChat｜家长群：Sarah：三点半放学，记得来接 / 15:30 momo：好 / 08:15 momo：早", x) for x in (
+        "Sarah 说「三点半放学，记得来接」（即 15:30）", "「三点半放学，记得来接」（校车 12 月 8 日 08:15 开）", "「三点半放学，记得来接」（12 月 8 日 08:15 开的校车）", "Sarah 说「三点半放学，记得来接」（15:35）")),
+    ("Sarah 说「改到周日下午三点」（12-09 周三 09:52）", _GROUP, "Sarah 说「改到周日下午三点」（12-09 周三 09:40）"), ("「改到周日下午三点」（9:52）", _GROUP, "「改到周日下午三点」（09:40）")])
+def test_only_the_time_it_was_said_and_the_one_who_said_it_change(answer, source, right):
+    assert gateway.fix_said(answer, source) == right
+
+
+def test_the_days_ahead_are_found_where_they_were_talked_about(env, tmp_path):
+    """问以后哪天有什么事：那几天的记录还是空的。查日历，和以前的记录里说到那一天的（「14 号」「Monday 14th」「下周一」），别的日子的、门牌号不要。"""
+    env.w.upload([said("2026-12-05T18:12:00", "老宋", "那个旧沙发我要了，14 号傍晚六点过来搬", "老宋"), said("2026-12-08T15:02:00", "Hannah", "Kestrel demo is moving to Monday 14th, 10:30", "#proj", "Slack"),
+                  said("2026-12-08T19:00:00", "王老师", "下周一穿校服", "家长群"), said("2026-12-07T19:00:00", "Tom", "bins go out on Monday 21st", "Neighbours"),
+                  frame("2026-12-08T13:00:00", "Safari", "地图", "文三路 14 号到西湖怎么走"),
+                  *({"source": "iphone:calendar", "kind": "calendar.event", "ext_id": i, "t_event_ms": ms(a), "t_event_end_ms": ms(b), "payload": {"title": t, "place": "Didsbury"}}
+                    for i, a, b, t in (("e1", "2026-12-14T09:00:00", "2026-12-14T09:30:00", "补牙"), ("e2", "2026-12-15T09:00:00", "2026-12-15T09:30:00", "修车")))])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": [], "from": "2026-12-14T00:00", "to": "2026-12-15T00:00"}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    list(gw.ask("c", 1, "14 号我有什么事？"))
+    seen = local.others[-1]
+    assert "12-14 周一 09:00–09:30 日历｜补牙｜Didsbury" in seen
+    head, about = seen.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)
+    assert "补牙" in head and "补牙" not in about and "12-15 周二 09:00–09:30 日历｜修车｜Didsbury" in head       # 按意思搜到的，日子写清楚
+    assert "14 号傍晚六点过来搬（14 号是 12-14）" in about and "Monday 14th, 10:30（14th是 12-14）" in about and "下周一穿校服（下周一是 12-14）" in about
+    assert "21st" not in about and "文三路" not in about
+    (v,) = versions(env, "c/1")
+    assert (v["plan"]["from"], v["plan"]["said"]) == ("2026-12-14T00:00:00+00:00", "14号")
+
+
+def test_other_ways_to_say_it_are_searched_too(env, tmp_path):
+    """他说「退税」，记录里写的是「You have paid too much tax」：本地模型另想几个说法，也拿去搜。"""
+    env.w.upload([frame("2026-12-01T10:00:00", "Mail", "HMRC", "Your P800: you paid too much tax"), *(
+        frame(f"2026-11-{d:02}T10:00:00", "Safari", f"知乎 {d}", f"退税攻略第 {d} 篇") for d in range(1, 29))])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.plan = {"keywords": ["退税"], "from": None, "to": None}
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:20:00"))
+    local.also = ["P800", "退税", " "]
+    list(gw.ask("c", 1, "退税能退多少？"))
+    assert "退税能退多少？" in local.asked_also[-1] and "you paid too much tax" in local.others[-1]
+    (v,) = versions(env, "c/1")
+    assert v["plan"]["also"] == ["P800"] and v["prompts"]["also"] == gateway.ALSO_VERSION
 
 
 def test_the_time_he_said_is_worked_out_here(env, tmp_path):
@@ -433,8 +681,8 @@ def test_errors_are_reported_and_kept(env, tmp_path):
     assert [(v["status"], v["cloud_called"]) for v in versions(env, "c1/4")] == [("sent", True), ("failed", False)]
 
 
-def test_copying_and_oversize_are_refused(env, tmp_path):
-    """本地模型照抄了查到的原文、或者外发太长：这一轮报错，不发云端。"""
+def test_copying_is_answered_here_and_oversize_is_refused(env, tmp_path):
+    """本地模型照抄了查到的原文：不发云端，在本机答，留底写明原因；没照抄的下一句照常发。外发太长：这一轮报错，不发。"""
     long_text = "这是一段很长的聊天记录，里面有很多私事和细节，" * 12
     env.w.upload([frame("2026-12-08T13:00:00", "微信", "群聊", long_text)])
     env.project()
@@ -442,19 +690,29 @@ def test_copying_and_oversize_are_refused(env, tmp_path):
     headers = chat(env)
     local.plan = {"keywords": [], "from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}
     local.prepare = {"materials": [long_text], "question": "群里说了什么？", "entities": []}
-    events = ask(env, headers, "群里说了什么？", "c2")
-    assert events[-1]["error"] == "local_model" and events[-1]["detail"].startswith("Refused: 挑出的资料照抄了原文")
+    done = ask(env, headers, "群里说了什么？", "c2")[-1]
+    assert (done["type"], done["answered_by"], done["outgoing"]) == ("done", "local", None) and done["answer"]
+    assert done["refused"].startswith("挑出的资料照抄了原文")
+    (v,) = versions(env, "c2/1")
+    assert (v["status"], v["cloud_called"], v["answered_by"], v["refused"]) == ("done", False, "local", done["refused"])
+    assert not {"outgoing", "held", "no_cloud", "sensitive"} & set(v) and v["error"] is None
+    lines = {x["title"]: x["lines"] for x in decisions.explain({**v, "turn": 1}, None, None)}
+    assert lines["发不发云端"] == ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"] and "换代号" not in lines
     local.prepare = {"materials": ["甲乙丙丁戊己庚辛" * (OUTGOING_CHARS // 8)], "question": "群里说了什么？", "entities": []}
     events = ask(env, headers, "群里说了什么？", "c2")
     assert events[-1]["error"] == "local_model" and "超过上限" in events[-1]["detail"]
-    assert cloud.bodies == []
-    assert [v["cloud_called"] for v in versions(env, "c2/1") + versions(env, "c2/2")] == [False, False]
+    assert cloud.bodies == [] and not versions(env, "c2/2")[-1]["cloud_called"]
     # 改写的问题照抄了原文：一样拦
     local.prepare = {"materials": ["12 月 8 日 13 点，群里聊了些私事。"], "question": f"群里说的「{long_text}」是什么意思？",
                      "entities": []}
-    events = ask(env, headers, "群里说了什么？", "c2")
-    assert events[-1]["error"] == "local_model" and events[-1]["detail"].startswith("Refused: 改写的问题照抄了原文")
+    done = ask(env, headers, "群里说了什么？", "c2")[-1]
+    assert done["answered_by"] == "local" and done["refused"].startswith("改写的问题照抄了原文")
     assert cloud.bodies == [] and versions(env, "c2/3")[-1]["copied_question"] >= COPY_CHARS
+    # 没照抄的照常发
+    local.prepare = {"materials": ["12 月 8 日 13 点，群里聊了些私事。"], "question": "群里说了什么？", "entities": []}
+    cloud.answers.append(["聊了些私事。"])
+    done = ask(env, headers, "群里说了什么？", "c2")[-1]
+    assert (done["answered_by"], done["refused"], len(cloud.bodies)) == ("cloud", None, 1) and "refused" not in versions(env, "c2/4")[-1]
 
 
 def test_his_own_pasted_text_is_not_copying(env, tmp_path):
@@ -474,7 +732,7 @@ def test_his_own_pasted_text_is_not_copying(env, tmp_path):
     assert versions(env, "own/1")[-1]["copied_question"] == 0
     local.prepare = {**local.prepare, "question": f"「{pasted}」这段话是什么意思？{extra}"}
     events = ask(env, headers, f"{pasted}\n这段话是什么意思？", "own")
-    assert events[-1]["detail"].startswith("Refused: 改写的问题照抄了原文") and len(cloud.bodies) == 1
+    assert events[-1]["refused"].startswith("改写的问题照抄了原文") and len(cloud.bodies) == 1
     assert versions(env, "own/2")[-1]["copied_question"] == len(extra)
 
 
@@ -609,10 +867,10 @@ def test_a_person_is_searched_under_every_name():
              {"line": "太太张薇在曼城的图书馆上班", "values": [{"value": "张薇", "type": "人物"}]},
              {"line": "公司里归李明管，太太不认识他", "values": [{"value": "李明", "type": "人物"}]}, {"line": "刚写的", "values": None}]
     book = [("人物", ["张薇", "薇薇", "Wei Zhang"]), ("人物", ["刘建国", "刘叔"])]
-    assert gateway.known_as(["妈", "妈妈"], book, facts) == ["王秀兰"]
-    assert gateway.known_as(["王秀兰", "药"], book, facts) == ["妈妈"]
+    assert gateway.known_as(["妈", "妈妈"], book, facts) == ["王秀兰", "wang xiulan"]          # 英国的单子上只有拼音
+    assert gateway.known_as(["王秀兰", "药"], book, facts) == ["妈妈", "wang xiulan"]
     assert gateway.known_as(["太太", "图书馆"], book, facts) == gateway.known_as(["老婆"], book, facts) == ["张薇", "薇薇", "Wei Zhang"]
-    assert gateway.known_as(["刘叔", "房租"], book, facts) == ["刘建国"] and gateway.known_as(["李明"], book, facts) == []
+    assert gateway.known_as(["刘叔", "房租"], book, facts) == ["刘建国", "liu jianguo"] and gateway.known_as(["李明"], book, facts) == ["li ming"]
 
 
 def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
@@ -633,14 +891,14 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     done = events[-1]
     assert deltas(events) == [done["answer"]] == ["张三约你 2026 年 12 月 9 日（星期三）10 点在盈科资本开会。"]
     assert (done["answered_by"], done["outgoing"], done["sensitive"], done["caught"]) == ("local", None, None, [])
-    # 本地模型：定查什么、只在本机答，一共两次；关于他的事全给
+    # 本地模型：定查什么、换个说法、只在本机答，一共三次；关于他的事全给
     assert len(local.prompts) == 1 and len(local.others) == 1 and "- 张三是大学同学" in local.others[0]
     assert "这一轮只在他自己的电脑上答" in local.others[0] and "张三：明天 10 点在盈科资本开会" in local.others[0]
     (v,) = versions(env, f"{done['conversation']}/1")
     assert (v["status"], v["cloud_called"], v["answered_by"], v["no_cloud"], v["models"]["cloud"]) == ("done", False, "local", True, None)
     assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": []}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)
-    assert set(v["took_ms"]) == {"history", "plan", "search", "note", "local", "total"}
+    assert set(v["took_ms"]) == {"history", "plan", "also", "search", "note", "local", "total"}
     ask(env, headers, "他是谁？", done["conversation"])
     past = f"问：张三约我几点开会？\n答：{done['answer']}\n>>>"
     assert past in local.prompts[-1] and past in local.others[-1]
@@ -828,7 +1086,7 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
     local.prepare = compress
     cloud.answers.append(["<人物1>约你明天上午十点打电话。"])
     done = ask(env, headers, "我跟杭一舟约了什么？")[-1]
-    assert "他的口述备忘｜杭一舟、老杭：杭一舟、老杭 明天上午十点给杭一周打电话 老航说" in local.prompts[1]
+    assert "他的口述备忘｜杭一舟、老杭：明天上午十点给杭一周打电话 老航说" in local.prompts[1]
     sent = cloud.bodies[0]["messages"][-1]["content"]
     assert sent == ("我跟<人物1>约了什么?\n\n查到的资料:\n"
                     "- 12 月 1 日 9 点口述:明天上午十点给<人物1>打电话,<人物1>说周五把合同带来。")
@@ -836,7 +1094,7 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
     assert done["answer"] == "杭一舟约你明天上午十点打电话。" and done["caught"] == []
     t = env.r.get("/v1/gateway/turns", conversation=done["conversation"])["turns"][0]
     assert t["codes"] == [{"code": "<人物1>", "category": "人物", "value": "杭一舟", "turn": 1}]
-    assert t["found"] == [{"kind": "voice.transcript", "seq": seq, "t": t["found"][0]["t"]}]
+    assert t["found"] == [{"kind": "voice.transcript", "seq": seq, "t": t["found"][0]["t"], "n": 1}]
     env.project()
     assert env.scalar("SELECT json_agg(json_build_array(code, value)) FROM gateway_codes") == [["<人物1>", "杭一舟"]]
 
