@@ -141,6 +141,20 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         return result.reminder
     }
 
+    public func memory() async throws -> MemoryPage {
+        try await call("GET", "/v1/memory", Empty())
+    }
+
+    public func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry {
+        let result: MemoryResult = try await call("POST", "/v1/memory", MemoryAdd(kind: kind, line: line))
+        return result.memory
+    }
+
+    public func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry {
+        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryLine(line: line))
+        return result.memory
+    }
+
     public func undo(memory id: String) async throws -> MemoryEntry {
         let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryUndo())
         return result.memory
@@ -421,6 +435,22 @@ struct PushTokenBody: Encodable, Sendable {
 
 struct ReminderResult: Decodable {
     var reminder: Reminder
+}
+
+struct MemoryAdd: Encodable, Sendable {
+    var kind: MemoryEntry.Kind
+    var line: String
+}
+
+struct MemoryLine: Encodable, Sendable {
+    var line: String?
+
+    enum CodingKeys: String, CodingKey { case line }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(line, forKey: .line)          // 不用了写 null
+    }
 }
 
 struct MemoryUndo: Encodable, Sendable {

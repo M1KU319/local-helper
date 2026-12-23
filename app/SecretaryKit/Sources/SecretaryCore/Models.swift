@@ -496,7 +496,7 @@ public struct DecisionPage: Codable, Sendable, Hashable {
 }
 
 /// `GET /v1/decisions` 的正文：筛法最多一种（这条提醒的、这条主动消息的、这个对话这一轮的、
-/// 办的这件事的、`point` 是 `name` 的每个名字），或者都不给（最近的）。
+/// 办的这件事的、记住的这一条的、`point` 是 `name` 的每个名字），或者都不给（最近的）。
 public struct DecisionQuery: Codable, Sendable, Hashable, Identifiable {
     public var id: Self { self }
     public var limit: Int?
@@ -509,12 +509,14 @@ public struct DecisionQuery: Codable, Sendable, Hashable, Identifiable {
     public var conversationID: String?
     public var turn: Int?
     public var errandID: String?
+    public var memoryID: String?
     public var point: String?
 
     public init(limit: Int? = nil, before: Int? = nil, mine: Bool? = nil, reminderID: String? = nil,
                 messageID: String? = nil, conversationID: String? = nil, turn: Int? = nil, errandID: String? = nil,
-                point: String? = nil) {
+                memoryID: String? = nil, point: String? = nil) {
         self.errandID = errandID
+        self.memoryID = memoryID
         self.point = point
         self.limit = limit
         self.before = before
@@ -528,6 +530,7 @@ public struct DecisionQuery: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case limit, before, mine, turn, point
         case errandID = "errand_id"
+        case memoryID = "memory_id"
         case reminderID = "reminder_id"
         case messageID = "message_id"
         case conversationID = "conversation_id"
@@ -781,6 +784,17 @@ public enum SyncItem: Decodable, Sendable, Hashable {
         }
     }
 
+    /// 记住的事变了（“记住的事”那一页要重新取）：对话里说的、改的，答了“以后都这样吗”学来的，彻底删掉的。
+    /// 你亲手写的、改的不进同步。
+    var touchesMemory: Bool {
+        switch self {
+        case .memory: true
+        case .learn(_, let l): l.habitID != nil
+        case .erased(_, let e): !e.memory.isEmpty
+        default: false
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case seq, type, conversation, message, turn, reminder, memory, correction, learn, erased
     }
@@ -966,8 +980,8 @@ public enum LearnAnswer: Encodable, Sendable, Hashable {
     }
 }
 
-/// 秘书从你在对话里说的话里记下的一件事（同步里的 `memory` 条目，接口 3.10）：关于你的事（`f12`）或你的习惯（`h3`）。
-/// App 在说它的那一轮下面显示“记下了：…”和“撤销”。
+/// 秘书记住的一件事（接口 3.10）：关于你的事（`f12`）或你的习惯（`h3`）。你在对话里说的也在同步里（`memory` 条目），
+/// App 在说它的那一轮下面显示“记下了：…”和“撤销”；在用的每一条都在“记住的事”那一页（`GET /v1/memory`）。
 public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable {
         case fact
@@ -979,17 +993,19 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
         case active
         /// 被 `replacedBy` 那一条换掉了。
         case replaced
-        /// 不用了：`removedBy` 是 `undo`（App 里撤销的）或 `file`（在 Mac 的文件里删了这一行）。
+        /// 不用了：`removedBy` 是 `undo`（撤销了“记下了”）、`file`（在 Mac 的文件里删了这一行）或 `app`（在“记住的事”那一页去掉的）。
         case removed
     }
 
     public var id: String
     public var kind: Kind
     public var line: String
+    /// 关于你分在哪一节（“家人和朋友”），或你在 Mac 的文件里自己加的标题；没分节的是 nil。
+    public var section: String?
     public var status: Status
     public var replacedBy: String?
     public var removedBy: String?
-    /// 这一句现在是谁写的：`said`（你说的）、`edited`（你在 Mac 的文件里亲手改过）、`written`、`learned`（你答了“以后都这样”）。
+    /// 这一句现在是谁写的：`said`（你说的）、`edited`（你亲手改过）、`written`（你亲手写的）、`learned`（你答了“以后都这样”）。
     public var origin: String
     public var conversationID: String?
     public var turn: Int?
@@ -997,13 +1013,17 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public var changedMs: Int
     /// 习惯管着程序的哪个默认值：“以后没说几点的提醒定在 8:00”；不管的是 nil。
     public var rule: String?
+    /// 你亲手写、亲手改的：本地模型认好了里面的名字、管着哪个默认值没有。
+    public var valuesFilled: Bool?
 
-    public init(id: String, kind: Kind, line: String, status: Status = .active, replacedBy: String? = nil,
+    public init(id: String, kind: Kind, line: String, section: String? = nil, status: Status = .active, replacedBy: String? = nil,
                 removedBy: String? = nil, origin: String = "said", conversationID: String?, turn: Int?, createdMs: Int,
-                changedMs: Int? = nil, rule: String? = nil) {
+                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true) {
         self.id = id
         self.kind = kind
         self.line = line
+        self.section = section
+        self.valuesFilled = valuesFilled
         self.status = status
         self.replacedBy = replacedBy
         self.removedBy = removedBy
@@ -1016,7 +1036,8 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, line, status, origin, turn, rule
+        case id, kind, line, section, status, origin, turn, rule
+        case valuesFilled = "values_filled"
         case replacedBy = "replaced_by"
         case removedBy = "removed_by"
         case conversationID = "conversation_id"
@@ -1027,13 +1048,37 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     /// “关于你”“你的习惯”。
     public var label: String { kind == .fact ? "关于你" : "你的习惯" }
 
-    /// 不在用时的说明：“已撤销”“已换掉”“已从文件里删掉”；在用的是 nil。
+    /// 这一句是谁写的：“你说的”“你写的”“你改的”“学来的”。
+    public var originText: String {
+        switch origin {
+        case "written": "你写的"
+        case "edited": "你改的"
+        case "learned": "学来的"
+        default: "你说的"
+        }
+    }
+
+    /// 不在用时的说明：“已撤销”“已换掉”“已从文件里删掉”“已去掉”；在用的是 nil。
     public var statusText: String? {
         switch status {
         case .active: nil
         case .replaced: "已换掉"
-        case .removed: removedBy == "file" ? "已从文件里删掉" : "已撤销"
+        case .removed: ["file": "已从文件里删掉", "app": "已去掉"][removedBy] ?? "已撤销"
         }
+    }
+
+    /// 改一句、加一条时最多多少字（和入口一样按码位数）。
+    public static let maxLine = 200
+}
+
+/// `GET /v1/memory` 的回答：在用的每一条，照 Mac 上两个文件里的先后。
+public struct MemoryPage: Codable, Sendable, Hashable {
+    public var memory: [MemoryEntry]
+    public var freshness: Freshness
+
+    public init(memory: [MemoryEntry], freshness: Freshness = [:]) {
+        self.memory = memory
+        self.freshness = freshness
     }
 }
 

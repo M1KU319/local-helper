@@ -18,11 +18,15 @@ let usage = """
       events 对话编号 轮次 [--after 事件号] 接着收这一轮
       cancel 对话编号 轮次                停止这一轮
       turn 对话编号 轮次                  这一轮的留底：答的过程、发给云端的原文、代号对照
-      decisions [--mine] [--reminder 编号 | --message 编号 | --conversation 编号 [--turn 轮次] | --errand 编号 | --point name] [--before seq] [--limit 条]
+      decisions [--mine] [--reminder 编号 | --message 编号 | --conversation 编号 [--turn 轮次] | --errand 编号 | --memory 编号 | --point name] [--before seq] [--limit 条]
                                           秘书替你定的事，新的在前，一条一行
       reminder 提醒编号 done|cancel [原因…]|due 毫秒
                                           标完成、取消（可以带原因）、推迟到某个时刻
-      undo 编号                           撤销秘书记下的一件事（f12、h3；不是彻底删除）
+      memory                              记住的事：在用的每一条，一条一行
+      remember fact|habit 一句            加一条（关于你、你的习惯），等于在文件里加一行
+      rewrite 编号 一句                   改成这一句，等于在文件里改这一行（不在用的回到在用）
+      drop 编号                           不用了，等于在文件里删这一行
+      undo 编号                           撤销秘书记下的一件事（f12、h3；它换掉的那条回来；不是彻底删除）
       unfix 编号                          撤销在对话里让它改的（改回原来的）
       learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”；问发不发云端的答 once|always|never
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
@@ -95,6 +99,10 @@ func show(_ event: TurnEvent) {
     case .unknown(let type):
         print("[\(n)\(type)] 不认识，跳过")
     }
+}
+
+func line(_ e: MemoryEntry) -> String {
+    "\(e.id) \(e.status.rawValue)（\(e.label)\(e.section.map { " · \($0)" } ?? "")）：\(e.line)（\(e.originText)）" + (e.rule.map { "（\($0)）" } ?? "")
 }
 
 func item(_ item: SyncItem) -> String {
@@ -186,7 +194,8 @@ do {
         let query = DecisionQuery(limit: option("--limit").map { Int($0)! }, before: option("--before").map { Int($0)! },
                                   mine: flag("--mine") ? true : nil, reminderID: option("--reminder"),
                                   messageID: option("--message"), conversationID: option("--conversation"),
-                                  turn: option("--turn").map { Int($0)! }, errandID: option("--errand"), point: option("--point"))
+                                  turn: option("--turn").map { Int($0)! }, errandID: option("--errand"), memoryID: option("--memory"),
+                                  point: option("--point"))
         let page = try await client.decisions(query)
         print("这一周：它自己定了 \(page.week.mineTotal) 处，你改了 \(page.week.corrected) 处")
         for d in page.decisions {
@@ -204,6 +213,17 @@ do {
         }
         let r = try await client.update(reminder: args[0], patch)
         print("\(r.id) \(r.status.rawValue) 到点 \(r.dueMs)：\(r.text)")
+    case "memory":
+        for e in try await client.memory().memory { print(line(e)) }
+    case "remember":
+        guard args.count > 1, let kind = MemoryEntry.Kind(rawValue: args[0]) else { fail(usage) }
+        print(line(try await client.remember(kind, args.dropFirst().joined(separator: " "))))
+    case "rewrite":
+        guard args.count > 1 else { fail(usage) }
+        print(line(try await client.rewrite(memory: args[0], args.dropFirst().joined(separator: " "))))
+    case "drop":
+        guard args.count == 1 else { fail(usage) }
+        print(line(try await client.rewrite(memory: args[0], nil)))
     case "undo":
         guard args.count == 1 else { fail(usage) }
         let e = try await client.undo(memory: args[0])

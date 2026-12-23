@@ -7,20 +7,23 @@
             （gateway.py 把它们交给 Pseudonymizer：换的时候先认它们，发出前最后一查也认）。None：还没填（你亲手写、亲手改的，
             等本地模型填），没填的这一条不进任何发给云端的东西
   rule      习惯管到程序定的哪一样（rules.py：没说几点的提醒定在几点、主动消息的时段、每天几条）；不是这几样的、关于你的是 None
-  origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你在
-            文件里亲手改的）、written（你在文件里亲手写的）、learned（你答了“以后都这样吗”，learn.py，带那次的编号）
+  origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你
+            亲手改的：在文件里，或在 App「记住的事」那一页）、written（你亲手写的，同样两处）、learned（你答了“以后都
+            这样吗”，learn.py，带那次的编号）
   said_in   这一条是在哪一轮说的（App 在那一轮下面显示“记下了”；又说了一遍是最新那一轮）；亲手写的、学来的没有
-  status    active（在用）、replaced（被 replaced_by 那一条换掉了）、removed（不用了：removed_by 是 undo（你在 App 里撤销）
-            或 file（你在文件里删了这一行））
-  cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、undo（App 里撤销，
-            带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
+  status    active（在用）、replaced（被 replaced_by 那一条换掉了）、removed（不用了：removed_by 是 undo（你撤销了“记下了”）、
+            file（你在文件里删了这一行）或 app（你在 App 那一页点了“不用了”））
+  cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、app（App 那一页，
+            带设备）、undo（撤销“记下了”，带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
 Obsidian 的块编号（^f12）。读回（sync）：按编号对，改了字的写一版 edited，少了的标成 removed（file），没编号的新行建一条
 written；然后重写文件（给新行加上编号）。你写的字一个都不丢：认不出的写法也当成一条。改、删的是它记下的（你说的、学来的）：
-另写一条更正记录（corrections.py）。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件以前；8090 的问答
-（/v1/gateway/ask）和两个读接口用以前也读回（不填 values）。读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改。
+另写一条更正记录（corrections.py）；删了又写回来，那条更正不再算数。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件
+以前、App 取「记住的事」那一页时；8090 的问答（/v1/gateway/ask）和两个读接口用以前也读回（不填 values）。
+读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改；问本地模型填 values 时不拿着。
+App 那一页改一句、去掉、加一条（edit、add）：等于在文件里改这一行、删这一行、加一行，和读回走同一段（rewritten、dropped、written）。
 
 用：gateway.py 每一轮挑相关的几条关于你（本地模型挑资料时一起挑）和全部习惯，换代号以后发云端；本地筛提醒、找跟进、
 到点的跟进、看清单、筛口述备忘的提示词带上全部习惯（没有习惯时提示词和以前一字不差），模型说照着哪条办的（habit），
@@ -36,7 +39,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
@@ -45,7 +48,7 @@ from ..blobstore import BlobStore
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import normalize
 from ..vision import BadAnswer, schema
-from . import FACT, HABIT, SERVER, SOURCE, corrections, ledger, rules
+from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, corrections, ledger, rules
 
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
 KINDS = (FACT, HABIT)
@@ -53,6 +56,8 @@ TYPE = {FACT: "fact", HABIT: "habit"}
 KIND = {v: k for k, v in TYPE.items()}
 PREFIX = {FACT: "f", HABIT: "h"}
 SECTIONS = ("身份", "家人和朋友", "住处和联系方式", "健康", "工作和学习", "其他")
+REST = SECTIONS[-1]             # 关于你、没说在哪一节的，记在这一节
+MAX_LINE = 200                  # App 里写的一句最多多少字
 VALUE_TYPES = ("人物", "地点", "地址", "机构", "公司", "证件", "电话", "银行卡", "日期", "号码")
 ORIGINS = {"said": "你说的", "edited": "你亲手改的", "written": "你亲手写的", "learned": "学来的"}
 LABEL = {FACT: "关于你", HABIT: "你的习惯"}
@@ -64,7 +69,7 @@ HEAD = {
            "新加的行不用写。删一行只是“不用了”；要彻底删除用 local-helper erase memory 编号 --execute"
            "（docs/秘书后台.md「它记住什么」）。",
 }
-_THREAD = threading.Lock()
+_THREAD, _FILLING = threading.Lock(), threading.Lock()
 
 
 @dataclass
@@ -220,18 +225,21 @@ def parse(text: str) -> list[tuple[str | None, str, str | None]]:
     return out
 
 
-def render(kind: str, entries: list[dict]) -> str:
-    """在用的条目 → 文件。关于你：固定的几节都写出来（空的也写，好知道往哪儿加），你自己加的节跟在后面；没分节的在最前面。"""
+def sections(kind: str, entries: list[dict]) -> list[tuple[str | None, list[dict]]]:
+    """这一种在用的条目分好节，照文件里的先后：没分节的在最前面，固定的几节都有（空的也有），你自己加的节跟在后面。"""
     fixed = list(SECTIONS) if kind == FACT else []
     groups: dict[str | None, list[dict]] = {}
     for e in entries:
-        groups.setdefault(e["section"], []).append(e)
+        if e["kind"] == kind:
+            groups.setdefault(e["section"], []).append(e)
     order = [None, *fixed, *[s for s in groups if s is not None and s not in fixed]]
+    return [(s, groups.get(s, [])) for s in order if s in groups or s in fixed]
+
+
+def render(kind: str, entries: list[dict]) -> str:
+    """在用的条目 → 文件。关于你的固定几节空的也写出来，好知道往哪儿加。"""
     out = [HEAD[kind], ""]
-    for sec in order:
-        items = groups.get(sec, [])
-        if not items and sec not in fixed:
-            continue
+    for sec, items in sections(kind, entries):
         if sec is not None:
             out += [f"## {sec}", ""]
         out += [f"- {e['line']} ^{e['id']}" for e in items]
@@ -240,40 +248,57 @@ def render(kind: str, entries: list[dict]) -> str:
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
+# by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
+
+def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int) -> list[dict]:
+    """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填；发不发云端的规矩照字当场认出来，
+    rules.parse_cloud，不等模型：下一轮就照改后的办），节变了、以前不在用的（被换掉、去掉过）也写一版。它记下的改了字：
+    一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
+    recs, changes = [], {}
+    if line != e["line"]:
+        changes.update(line=line, values=None, rule=rules.parse_cloud(line) if e["kind"] == HABIT else None, origin={"by": "edited"})
+        if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, line, by, t)):
+            recs.append(c)
+    if section != e["section"]:
+        changes["section"] = section
+    if e["status"] != "active":
+        changes.update(status="active", replaced_by=None, removed_by=None)
+        recs += [ledger.record(CORRECTION, r["ext_id"], {**r["payload"], "status": "undone", "undone": {**by, "t_ms": t}}, t)
+                 for r in corrections.dropping(conn, e["id"])]
+    return recs + ([version(e, changes, by, t)] if changes else [])
+
+
+def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
+    """在用的这一条没了（文件里删了这一行、App 里点了“不用了”）：标成 removed。它记下的：一条更正。"""
+    c = corrections.of_memory(conn, e, corrections.REMOVE, corrections.DROPPED[by["by"]], by, t)
+    return [version(e, {"status": "removed", "removed_by": by["by"]}, by, t), *([c] if c else [])]
+
+
+def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int) -> dict:
+    """你亲手写的新的一条。"""
+    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t,
+               rule=rules.parse_cloud(line) if kind == HABIT else None)
+
+
 def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[dict]:
-    """读回一个文件（调用方在事务里）：返回要写的版本。按编号对上的：字改了写一版 edited（values 清空，等填；发不发云端的规矩
-    照字当场认出来，rules.parse_cloud，不等模型：下一轮就照改后的办），节变了、
-    以前不在用的（被换掉、撤销过）也写一版；在用、文件里没有的：removed（file）；没编号、编号没见过、同一个编号第二次出现
-    的行：新建一条 written。编号见过、却没有一版还在的（彻底删了）：这一行不要。"""
+    """读回一个文件（调用方在事务里）：返回要写的版本。按编号对上的：rewritten；在用、文件里没有的：dropped；没编号、
+    编号没见过、同一个编号第二次出现的行：written。编号见过、却没有一版还在的（彻底删了）：这一行不要。"""
     have = {e["id"]: e for e in heads(conn, (kind,))}
-    seen, used, recs, fresh, file = ever(conn, kind), set(), [], [], {"by": "file"}
+    seen, used, recs, fresh, by = ever(conn, kind), set(), [], [], {"by": "file"}
     for section, body, mid in parse(text):
         e = have.get(mid) if mid and mid not in used else None
         if e is not None:
             used.add(mid)
-            changes: dict = {}
-            if body != e["line"]:
-                changes.update(line=body, values=None, rule=rules.parse_cloud(body) if kind == HABIT else None, origin={"by": "edited"})
-                if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, body, file, t)):
-                    recs.append(c)
-            if section != e["section"]:
-                changes["section"] = section
-            if e["status"] != "active":
-                changes.update(status="active", replaced_by=None, removed_by=None)
-            if changes:
-                recs.append(version(e, changes, {"by": "file"}, t))
+            recs += rewritten(conn, e, body, section, by, t)
         elif mid and mid in seen and mid not in used:
             continue
         else:
             fresh.append((section, body))
     for e in have.values():
         if e["status"] == "active" and e["id"] not in used:
-            recs.append(version(e, {"status": "removed", "removed_by": "file"}, file, t))
-            if c := corrections.of_memory(conn, e, corrections.REMOVE, "在文件里删掉了", file, t):
-                recs.append(c)
-    recs += [new(kind, ids(kind), body, section, None, {"by": "written"}, None, {"by": "file"}, t,
-                 rule=rules.parse_cloud(body) if kind == HABIT else None) for section, body in fresh]
-    return recs
+            recs += dropped(conn, e, by, t)
+    return recs + [written(kind, ids(kind), body, section, by, t) for section, body in fresh]
 
 
 def _read(path: Path) -> str | None:
@@ -281,40 +306,38 @@ def _read(path: Path) -> str | None:
 
 
 def pull(files: Files, conn: Connection) -> int:
-    """读回两个文件（拿着锁）。返回写了几版。文件不在：不读（下面 push 照总账重写一份）。"""
+    """读回两个文件（拿着锁）。返回写了几版。文件不在：不读（下面 push 照总账重写一份）。读回了就马上重写，给新行补上编号：
+    后面的事没做成（那一条彻底删了、已经答过了），下次也不会把同一行再读成新的一条。"""
     t = ledger.now_ms()
     with conn.transaction():
         ids = Ids(conn)
         recs = [r for kind in KINDS if (text := _read(files.path(kind))) is not None
                 for r in read_back(conn, kind, text, ids, t)]
         append(files, conn, recs)
+    if recs:
+        push(files, conn)
     return len(recs)
 
 
-def push(files: Files, conn: Connection) -> list[str]:
-    """照总账重写两个文件（拿着锁，先 pull 过）。没变的不碰。返回重写了哪几个。"""
+def push(files: Files, conn: Connection) -> None:
+    """照总账重写两个文件（拿着锁，先 pull 过）。没变的不碰。"""
     with conn.transaction():
         now = active(conn)
-    out = []
     for kind in KINDS:
-        path, text = files.path(kind), render(kind, [e for e in now if e["kind"] == kind])
+        path, text = files.path(kind), render(kind, now)
         if _read(path) != text:
             tmp = path.with_name(f".{path.name}.tmp")
             tmp.write_text(text)
             os.replace(tmp, path)
-            out.append(path.name)
-    return out
 
 
-def sync(files: Files, vision=None) -> dict:
-    """读回、（给了本地模型就）填 values、重写。入口每一轮用记忆以前、每次心跳调；删除命令删完调（不填）。"""
+def sync(files: Files, vision=None) -> None:
+    """读回、重写，（给了本地模型就）填 values。入口每一轮用记忆以前、每次心跳、App 里改了以后调；删除命令删完调（不填）。"""
     with locked(files.pool) as conn:
-        out = {"pulled": pull(files, conn), "filled": 0, "pushed": push(files, conn)}
-        if vision is not None:
-            out["filled"] = fill(files, conn, vision)
-            if out["filled"]:
-                out["pushed"] += push(files, conn)
-    return out
+        pull(files, conn)
+        push(files, conn)                        # 文件不在、少了的：照总账补一份
+    if vision is not None:
+        fill(files, vision)
 
 
 # ───────────── 填 values（你亲手写、亲手改的）─────────────
@@ -357,43 +380,45 @@ def check_values(raw, line: str) -> list[dict] | None:
     return out
 
 
-def fill(files: Files, conn: Connection, vision) -> int:
+def fill(files: Files, vision) -> None:
     """在用、values 还没填的条目：每一种问本地模型一次，填上的写一版（cause fill）。习惯顺带认 rule（rules.py），
-    认出来的换掉管着同一样的旧习惯。返回填了几条。连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。"""
-    with conn.transaction():
-        todo = [e for e in active(conn) if e["values"] is None]
-    done = 0
-    for kind in KINDS:
-        mine = {e["id"]: e for e in todo if e["kind"] == kind}
-        if not mine:
-            continue
-        template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
-                                   else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
-        ans, _, _ = vision.ask([{"type": "text", "text": template.format(
-            title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
-            types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK)
-        got = ans.get("lines")
-        if not isinstance(got, list):
-            raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
-        t, recs = ledger.now_ms(), []
-        cause = {"by": "fill", "model": vision.model, "prompt": version_}
-        with conn.transaction():
-            for x in got:
-                e = mine.pop(x.get("id"), None) if isinstance(x, dict) else None
-                if e is None:
-                    continue
-                now = head(conn, kind, e["id"])          # 问模型这一会儿没变过才填（拿着锁，只有删除会动它）
-                vals = check_values(x.get("values"), e["line"])
-                if now and now["seq"] == e["seq"] and vals is not None:
-                    rule = rules.check(x.get("rule"), e["line"]) if kind == HABIT else None
-                    recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
-                    recs += replacing(active(conn, (HABIT,)), e["id"], rule, cause, t)
-            append(files, conn, recs)
-        done += sum(1 for r in recs if r["payload"]["cause"] is cause)
-    return done
+    认出来的换掉管着同一样的旧习惯。连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。
+    问的时候不拿着 MEMORY_LOCK（一次能问几分钟，App 那一页要拿它）；问完拿着锁再认一遍这一条没变过才写。
+    同一个进程里一次只有一个在填：后来的等前面的填完，剩下没填的才问。"""
+    with _FILLING:
+        with files.pool.connection() as conn:
+            todo = [e for e in active(conn) if e["values"] is None]
+        for kind in KINDS:
+            mine = {e["id"]: e for e in todo if e["kind"] == kind}
+            if not mine:
+                continue
+            template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
+                                       else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
+            ans, _, _ = vision.ask([{"type": "text", "text": template.format(
+                title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
+                types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK)
+            got = ans.get("lines")
+            if not isinstance(got, list):
+                raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+            recs, cause = [], {"by": "fill", "model": vision.model, "prompt": version_}
+            with locked(files.pool) as conn:
+                pull(files, conn)                            # 问模型这一会儿你在文件里改的先读回，再认没变过
+                t = ledger.now_ms()
+                with conn.transaction():
+                    for x in got:
+                        e = mine.pop(x.get("id"), None) if isinstance(x, dict) else None
+                        if e is None:
+                            continue
+                        now, vals = head(conn, kind, e["id"]), check_values(x.get("values"), e["line"])
+                        if now and now["seq"] == e["seq"] and vals is not None:
+                            rule = rules.check(x.get("rule"), e["line"]) if kind == HABIT else None
+                            recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
+                            recs += replacing(active(conn, (HABIT,)), e["id"], rule, cause, t)
+                    append(files, conn, recs)
+                push(files, conn)
 
 
-# ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
+# ───────────── App 里的「记住的事」那一页 ─────────────
 
 class NotFound(Exception):
     pass
@@ -402,6 +427,67 @@ class NotFound(Exception):
 class Gone(Exception):
     """彻底删了：按编号删的（拒收名单里有它），或跟着对话、那几轮删的（行留着编号）。"""
 
+
+class Duplicate(Exception):
+    """改成了和别的一条在用的一字不差。"""
+
+
+def find(conn: Connection, mid: str) -> dict:
+    """编号 → 它的当前版本。彻底删了：Gone；没有：NotFound。"""
+    kind = kind_of(mid)
+    e = head(conn, kind, mid) if kind else None
+    if e is None:
+        raise (Gone if kind and mid in ever(conn, kind) else NotFound)(mid)
+    return e
+
+
+def listing(files: Files) -> tuple[list[dict], int]:
+    """在用的每一条，照两个文件里的先后；先读回文件里的改动。返回（条目，读回了几版）。"""
+    with locked(files.pool) as conn:
+        pulled = pull(files, conn)
+        push(files, conn)
+        with conn.transaction():
+            now = active(conn)
+    return [e for kind in KINDS for _, items in sections(kind, now) for e in items], pulled
+
+
+def edit(files: Files, mid: str, line: str | None, by: dict) -> dict:
+    """在 App 里改一条，等于在文件里改这一行（不在用的：把这一行写回去，回到在用）；line 是 None：等于删这一行，
+    不在用的原样返回。by：{by: app, device_id}。返回它现在的样子。"""
+    def recs(conn: Connection, t: int) -> tuple[str, list[dict]]:
+        e = find(conn, mid)
+        if line is None:
+            return mid, dropped(conn, e, by, t) if e["status"] == "active" else []
+        if any(o["line"] == line and o["id"] != mid for o in active(conn, (e["kind"],))):
+            raise Duplicate(mid)
+        return mid, rewritten(conn, e, line, e["section"], by, t)
+    return _by_hand(files, recs)
+
+
+def add(files: Files, kind: str, line: str, by: dict) -> dict:
+    """在 App 里加一条，等于在文件里加一行（关于你的加在「其他」那一节）。在用的里有一字不差的：不重复记，返回那一条。"""
+    def recs(conn: Connection, t: int) -> tuple[str, list[dict]]:
+        twin = next((e["id"] for e in active(conn, (kind,)) if e["line"] == line), None)
+        if twin:
+            return twin, []
+        mid = Ids(conn)(kind)
+        return mid, [written(kind, mid, line, REST if kind == FACT else None, by, t)]
+    return _by_hand(files, recs)
+
+
+def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dict]]]) -> dict:
+    """先读回文件，再写 recs(conn, t) 给的（编号，要写的），再重写文件。返回那一条现在的样子。"""
+    with locked(files.pool) as conn:
+        pull(files, conn)
+        with conn.transaction():
+            mid, out = recs(conn, ledger.now_ms())
+            append(files, conn, out)
+            e = head(conn, kind_of(mid), mid)
+        push(files, conn)
+    return e
+
+
+# ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
 
 def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
          check=None) -> tuple[dict, dict | None]:
@@ -413,11 +499,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
     with locked(files.pool) as conn:
         pull(files, conn)
         with conn.transaction():
-            e = head(conn, kind, mid) if kind else None
-            if e is None:
-                if kind and mid in ever(conn, kind):
-                    raise Gone(mid)
-                raise NotFound(mid)
+            e = find(conn, mid)
             if e["status"] != "active":
                 return e, None
             t = ledger.now_ms()

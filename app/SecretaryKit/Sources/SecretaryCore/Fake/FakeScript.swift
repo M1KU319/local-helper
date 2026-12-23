@@ -224,6 +224,11 @@ struct FakeScript: Sendable {
             "12-02 20:00 前后：确认邮件写着入住前一天 18:00 前可以免费取消",
         ])
 
+    static let peanut = FakeScript(
+        question: "我对花生过敏，点外卖要避开花生酱",
+        answerRaw: "记下了。以后帮你看外卖，会先看有没有花生和花生酱。",
+        materials: [])
+
     static let emailHabit = FakeScript(
         question: "记住，以后邮件都用英文回，杭州那边的客户看不懂中文。",
         answerRaw: "好，记下了：以后邮件都用英文回。",

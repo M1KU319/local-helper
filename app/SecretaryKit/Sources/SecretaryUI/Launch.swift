@@ -12,7 +12,7 @@ public final class Router {
     /// 本机通知里写这个键（值是 `Tab` 的名字）：点开就跳到那一页（录音停了的通知跳到录音页）。
     public nonisolated static let tabKey = "tab"
     /// Mac 版侧栏里的一项。
-    public enum Item: Hashable { case reminders, decisions, conversation(String) }
+    public enum Item: Hashable { case reminders, decisions, memory, conversation(String) }
     /// iPhone：设置页里点进去的。
     public enum SettingsPage: Hashable { case collect }
 
@@ -21,8 +21,8 @@ public final class Router {
     public var path: [String] = []
     /// iPhone：设置页的栈。
     public var settingsPath: [SettingsPage] = []
-    /// “它替你定的”点进去的：办的一件事、名字。
-    public enum DecisionsPage: Hashable { case errand(String), names(mine: Bool) }
+    /// “它替你定的”点进去的：办的一件事、名字；iPhone 上“记住的事”也从这里进。
+    public enum DecisionsPage: Hashable { case errand(String), names(mine: Bool), memory }
     public var decisionsPath: [DecisionsPage] = []
     /// iPhone：录音页里点开的那一条（备忘编号）。
     public var voicePath: [String] = []
@@ -34,6 +34,8 @@ public final class Router {
     public var why: DecisionQuery?
     /// 截图用：提醒页一打开就问“取消这条提醒？”（提醒编号）。
     public var cancelling: String?
+    /// 截图用：“记住的事”一打开就在改这一条（编号）。
+    public var editingMemory: String?
     /// 截图用：“它替你定的”一打开就只看它自己定的。
     public var decisionsMine = false
     /// Mac：设置里正开着“添加 iPhone”。
@@ -69,6 +71,14 @@ public final class Router {
     public func openDecisions() {
         tab = .decisions
         selection = .decisions
+    }
+
+    public func openMemory() {
+        tab = .decisions
+        #if os(iOS)
+        decisionsPath = [.memory]
+        #endif
+        selection = .memory
     }
 
     /// 点“它替你定的”里的一条：说的是一条还在的提醒，去提醒页；不然去它所在的对话（一轮建的、跟进问的、看清单说的）。
@@ -121,7 +131,8 @@ public struct Launched {
 ///   秘书替你定的、记下的、改的、学的（截图用）：`explain`（出差那个对话第 3 轮的“答的过程”：记下了、改了）、
 ///   `why-asked`、`why-heard`、`why-followup`（提醒页上打开一条明说的、听出来的、跟进的“为什么”）、`decisions-mine`
 ///   （只看它自己定的）、`pairing-down`（Mac：点了“配对”，后台没在跑）、`add-iphone`、`add-iphone-expired`、`add-iphone-no-url`
-///   （Mac 设置里的“添加 iPhone”：二维码、过期了、隧道还没接）、`errand`、`names`（点进办的一件事、判断过的名字）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）。
+///   （Mac 设置里的“添加 iPhone”：二维码、过期了、隧道还没接）、`errand`、`names`（点进办的一件事、判断过的名字）、`memory`（记住的事）、`memory-edit`（正在改一条）、
+///   `memory-dropped`（刚去掉一条）、`memory-empty`（什么都没记）、`why-memory`（一条的“为什么”）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
 ///   `-LHCollectAsk health|location|motion|calendar`：启动后点一下这一类的“允许读取”（弹系统的权限框）。
@@ -137,7 +148,7 @@ public struct Launched {
 /// - `-LHReminder '文字:done|skip|cancel'`：同步完对这条提醒点“完成这一次 / 跳过下一次 / 以后都不提醒”。
 /// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
-/// - `-LHTab reminders|decisions|settings|collect|voice`：切到提醒、“它替你定的”、设置、设置里的“采集”，或录音页。
+/// - `-LHTab reminders|decisions|memory|settings|collect|voice`：切到提醒、“它替你定的”、“记住的事”、设置、设置里的“采集”，或录音页。
 ///   Mac 版 `add-iphone`：设置里的“添加 iPhone”（设置窗口要开着，和 `-LHShotView settings` 一起用）。
 /// - `-LHErrand 编号`：打开“它替你定的”里办的这一件事。
 /// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 `.aac`（ADTS）当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
@@ -341,6 +352,7 @@ public enum Launch {
             switch arg("-LHTab") {
             case "reminders": router.openReminders()
             case "decisions": router.openDecisions()
+            case "memory": router.openMemory()
             case "settings": router.tab = .settings
             case "collect":
                 router.tab = .settings
@@ -416,6 +428,23 @@ public enum Launch {
         case "names":
             router.openDecisions()
             router.decisionsPath = [.names(mine: false)]
+        case "memory":
+            router.openMemory()
+        case "memory-edit":
+            router.editingMemory = "f1"
+            router.openMemory()
+        case "memory-dropped":
+            router.openMemory()
+            while model.memory == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            try? await model.drop(model.memory![1])
+        case "memory-empty":
+            for e in (try? await fake.memory().memory) ?? [] { _ = try? await fake.rewrite(memory: e.id, nil) }
+            await synced(model)
+            router.openMemory()
+        case "why-memory":
+            router.openMemory()
+            await synced(model)
+            router.why = DecisionQuery(memoryID: "f2")
         case "inbox-name":
             await synced(model)
             try? await model.answer(model.cache.learns["learn-name"]!, .no)
