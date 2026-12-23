@@ -51,11 +51,13 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
         if r.status_code != 200:
             print(f"出错（HTTP {r.status_code}）：{r.read().decode()}", file=err)
             return 1
+        said = ""
         for line in r.iter_lines():
             ev = json.loads(line)
             if ev["type"] == "stage":
                 print(f"（{STAGES[ev['stage']]}…）", file=err, flush=True)
             elif ev["type"] == "delta":
+                said += ev["text"]
                 print(ev["text"], end="", file=out, flush=True)
             elif ev["type"] == "error":
                 print(f"\n出错（{ev['error']}）：{ev['detail']}（对话 {ev['conversation']} 第 {ev['turn']} 轮，已记进留底）",
@@ -63,6 +65,8 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
                 return 1
             else:
                 print(file=out)
+                if ev["answer"] != said:              # 本机答的：日期和星期、谁几点说的，写完才照资料改对（Gateway.here）
+                    print(f"\n照资料改对的全文：\n{ev['answer']}", file=out)
                 if outgoing:
                     print(json.dumps(ev["outgoing"], ensure_ascii=False, indent=2), file=err)
                 if ev["caught"]:

@@ -16,9 +16,10 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
+import httpx
 import psycopg
 import pytest
-from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, Lh, uid
+from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
 
 from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
@@ -816,6 +817,50 @@ def test_stop_returns_at_once_and_cuts_the_request(env, tmp_path):
         assert lh.wait(lambda: Slow.cut) == ["/local/v1/chat/completions"]   # 那次请求被断开了
         assert follow(stream)["end"]["error"] == "cancelled"
         print(f"停止用了 {took * 1000:.0f} 毫秒")
+    finally:
+        lh.stop()
+        srv.shutdown()
+
+
+def test_stop_and_a_cut_line_halfway_through_an_answer_written_here(env, tmp_path):
+    """本机的回答出了半句：点停止马上断开；线断了（Basalt 的流不写总长，断了看着像正常结束）记成失败。两样都不把半句记下来。"""
+    cuts, hold = [], [True, False]
+
+    class Half(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            got = lh.local.handle(httpx.Request("POST", "http://x" + self.path, content=raw)).content
+            stream = json.loads(raw).get("stream")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(got[:-400] if stream else got)            # 少了最后几块和 [DONE]
+            if stream and hold.pop(0):
+                self.connection.settimeout(20)
+                cuts.append(self.connection.recv(1))                   # 对面断开时马上读到空
+
+        def log_message(self, *args) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Half)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    lh = Lh(env, tmp_path, local_url=f"http://127.0.0.1:{srv.server_address[1]}/v1")
+    lh.app.cloud = None
+    lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": "先说前半句，再说后半句"}
+    try:
+        c, conv = lh.client(), uid()
+        stream, st = c.send(conv, uid(), "随便问一句"), {"n": -1, "text": "", "end": None, "events": []}
+        for ev in stream:
+            if ev["type"] == "delta":
+                break
+        t0 = time.monotonic()
+        out = c.cancel(conv, 1)
+        assert time.monotonic() - t0 < 0.5 and out["turn"]["error_code"] == "cancelled" and lh.wait(lambda: cuts) == [b""]
+        assert "先说前半句，再说后半句".startswith(ev["text"]) and follow(stream, st)["end"]["error"] == "cancelled"
+        end = follow(c.send(conv, uid(), "再问一次"))["end"]
+        assert end["error"] == "local_model" and "答到一半断了" in end["detail"]
+        for turn in (1, 2):
+            rec = c.turn(conv, turn)["record"]
+            assert rec["status"] == "failed" and "answer" not in rec
     finally:
         lh.stop()
         srv.shutdown()

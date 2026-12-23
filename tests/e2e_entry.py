@@ -94,7 +94,7 @@
   卡片（reason cloud）：这次发 / 这类以后都发 / 这类不发。点了发的，假云端重答，那一轮的回答换成云端的；以后都发、不发的
   记进临时目录里的我的习惯.md，下一次照它办、不再问。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
-  问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。
+  问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。假本地模型只在本机答的那一步也这样吐。
 """
 
 from __future__ import annotations
@@ -257,6 +257,28 @@ def changed(text: str, targets: list[str]) -> list[dict]:
     return []
 
 
+def cut(text: str) -> list[str]:
+    return [text[i:i + 5] for i in range(0, len(text), 5)]
+
+
+def stream(h: BaseHTTPRequestHandler, pieces: list[str], pace: float, usage: dict) -> None:
+    """OpenAI 格式的流式回答，每隔 pace 秒一块；入口停止了这一轮、断开了就停下。"""
+    def event(obj: dict) -> None:
+        h.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode())
+        h.wfile.flush()
+    h.send_response(200)
+    h.send_header("Content-Type", "text/event-stream")
+    h.end_headers()
+    try:
+        for p in pieces:
+            event({"choices": [{"index": 0, "delta": {"content": p}}]})
+            time.sleep(pace)
+        event({"choices": [], "usage": usage})
+        h.wfile.write(b"data: [DONE]\n\n")
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+
 class Local(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/v1/status":
@@ -357,8 +379,12 @@ class Local(BaseHTTPRequestHandler):
             if "他让你记着的关于他的事" in prompt:                       # 记着的关于他的事：全挑上
                 facts = prompt.split("他让你记着的关于他的事（编号：一句）：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
                 ans["facts"] = [x.split("：", 1)[0] for x in facts.splitlines()]
-        self.reply({"choices": [{"message": {"content": json.dumps(ans, ensure_ascii=False)}}],
-                    "usage": {"prompt_tokens": len(prompt), "completion_tokens": 40}})
+        text, usage = json.dumps(ans, ensure_ascii=False), {"prompt_tokens": len(prompt), "completion_tokens": 40}
+        if body.get("stream"):                                       # 只在本机答：回答以前的几项一块给，回答和云端一样慢慢写
+            head, tail = text.split('"answer": "', 1)
+            stream(self, [head + '"answer": "', *cut(tail)], 0.8 if "慢" in question else 0.15, usage)
+        else:
+            self.reply({"choices": [{"message": {"content": text}}], "usage": usage})
 
     def reply(self, obj: dict) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode()
@@ -383,23 +409,8 @@ class Cloud(BaseHTTPRequestHandler):
         company = next((c for c in codes if c.startswith("<公司")), "公司")
         answer = (f"我查了你最近几天的记录：\n\n- **周三下午**你和{person}开过一次会，讨论{company}第二季度的预算。\n"
                   f"- 会后你在改《预算表 v3》，最后一次保存是 **16:42**。\n\n要我把这几件事整理成提醒吗？")
-        pace = 0.8 if "慢" in question else 0.15
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        try:
-            for i in range(0, len(answer), 5):            # 代号会被切开：入口要等到 > 再整体换回
-                self.event({"choices": [{"index": 0, "delta": {"content": answer[i:i + 5]}}]})
-                time.sleep(pace)
-            self.event({"choices": [], "usage": {"prompt_tokens": len(json.dumps(body)), "completion_tokens": len(answer)}})
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass                                          # 入口停止了这一轮，断开了
-
-    def event(self, obj: dict) -> None:
-        self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode())
-        self.wfile.flush()
+        stream(self, cut(answer), 0.8 if "慢" in question else 0.15,        # 代号会被切开：入口要等到 > 再整体换回
+               {"prompt_tokens": len(json.dumps(body)), "completion_tokens": len(answer)})
 
     def log_message(self, *args) -> None:
         pass

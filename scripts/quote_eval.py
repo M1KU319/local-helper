@@ -276,6 +276,17 @@ THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "�
           "起草习惯": learn.THINK}         # 没写的不思考
 
 
+def answered(v: Vision, name: str, prompt: str, max_tokens: int, sch: dict) -> dict:
+    """照程序那样问。只在本机答的两步边写边出：中间吐的每一份，answer 都得是写完的那份的开头。"""
+    content, think = [{"type": "text", "text": prompt}], THINKS.get(name, "none")
+    if not name.startswith("本机"):
+        return v.ask(content, max_tokens, schema=sch, think=think)[0]
+    *parts, ans = v.stream(content, max_tokens, {}, schema=sch, think=think)
+    if parts[-1] != ans or not all(ans["answer"].startswith(p.get("answer", "")) for p in parts):
+        raise BadAnswer(f"边写边出的和写完的不一样：{json.dumps(ans, ensure_ascii=False)[:300]}")
+    return ans
+
+
 def run(v: Vision, name: str, runs: int) -> int:
     cases, build = CASES[name]
     bad, copy = 0, []
@@ -283,8 +294,7 @@ def run(v: Vision, name: str, runs: int) -> int:
         for _ in range(runs):
             prompt, max_tokens, sch, check = build(case)
             try:
-                ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=sch, think=THINKS.get(name, "none"))
-                out = check(ans)
+                out = check(answered(v, name, prompt, max_tokens, sch))
                 if isinstance(out, dict) and "copied_question" in out:
                     copy.append(out["copied_question"])
                 print(f"    对｜{json.dumps(case, ensure_ascii=False)[:80]} → {json.dumps(out, ensure_ascii=False, default=str)[:200]}")
