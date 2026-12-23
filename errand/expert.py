@@ -41,7 +41,7 @@ import gate
 from gate import RUN
 from local_helper import sensitive
 from local_helper.config import ROOT, Settings
-from local_helper.gateway import SCAN_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
+from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
 from local_helper.pseudonym import CODE_RE, Codebook, Dictionary, Pseudonymizer, Restorer, codes_in
 from local_helper.secretary import memory, rules
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
@@ -80,8 +80,7 @@ def mask(a: dict) -> dict:
     listed, _, _ = list_names(vision, text)
     book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
     p = Pseudonymizer(book, Dictionary.load(Path(s.dictionary)), turn, entities(listed), memory=memory.values(facts + habits))
-    messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others))
-    messages = checked(p, messages, others)                                 # 再看一遍时又认出来的名字，别处还有没有
+    messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     text = messages[-1]["content"]
     if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):
         raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
@@ -91,7 +90,7 @@ def mask(a: dict) -> dict:
         items.append({"what": "他的签证、居留", "topic": "status", "whose": "他本人", "his": True})
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, cloud)},
-            "prompts": {"scan": SCAN_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
+            "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
 
 
 def ask(a: dict) -> str:

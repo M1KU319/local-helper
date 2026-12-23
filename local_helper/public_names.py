@@ -6,7 +6,8 @@ CITIES：地级以上的城市、省、常见的外国城市和国家（中文�
   也在 NAMES 里。例外：本地模型列成人物的照换（叫「朝阳」「海东」的人），只在那个对话里换，不记进词典。
 TITLES：连着名字说的称呼：列的名字带着它、去掉以后词典里有的，称呼留在外面（pseudonym.py）；露在外面不算漏（scripts/leak_eval.py）。
   名单是定死的（2026-12-20）。
-ORDINARY_NAMES：本身是平常词的英文名、拼音名（may、will、grace……）：只在称呼、落款、标签后面才算是人（pseudonym.py 的 _ordinary）。
+NAME_WORDS：既有人拿来当名字、又是平常的词的英文词（may、will、grace……），PLAIN_NAMES：常用词表里只当人名的（pseudonym.py 的 _two_ways）。
+RULES_CAPS、RULES、RULE_WORDS：法律、规定、标准、考试、证书、签证身份的缩写和名字，人人查得到（pseudonym.py 的 _rulebook，另按写法认「… Act 2015」「Section 21」「《民法典》」）。
 KIN：称呼、身份（妈妈、房东、班主任、Dr……）：不是名字，本地模型常列成实体；也在 NAMES 里。
 COMMON_WORDS：卡、网页、订单、商品、服务这些东西的叫法。公开的名字后面跟着它们（「招行卡」「英国签证网站」「荣泰按摩椅」
   「Premier Inn Edinburgh City Centre」），或者整个只由它们拼成（「Standard Visitor visa」「Your Orders」、代码里的字段名
@@ -80,19 +81,47 @@ Volvo、Land Rover、Jaguar、Mazda、Kia、Hyundai
 
 TITLES = """Mr Mrs Ms Miss Dr Prof 先生 女士 小姐 老师 教练 医生 师傅 同学 妈妈 爸爸 奶奶 爷爷 阿姨 叔叔""".split()
 
-ORDINARY_NAMES = """may will grace mark rose hope faith joy dawn summer autumn april june august art bill frank chase grant guy hunter miles page major rich
-skip star sky stone king queen prince young long cook van trip don pat drew lane forest river temple paris china honey cherry candy sunny ginger amber ruby
-jade pearl olive violet lily daisy iris ivy holly heather hazel crystal angel destiny charity harmony melody mercy patience trinity jack gene norm max sandy
-sage sterling noble christian duke earl dean cliff lance dale glen reed robin wade ward pierce penny rocky misty mason porter cooper carter baker taylor
-wanting siting dating timing naming dining lining mining mending tuning canning banning tanning pining tiling fanning gaming taxing linen linger woman women
-human panda shine mango bingo he she you me man men song sun pan pen pin""".split()
-# 和常用词同形的英文名：中文句子里大写开头、旁边是人才有的说法的，就是人（pseudonym.py 的 _word_names）
-WORD_NAMES = """will grace mark rose hope faith joy dawn summer autumn april june august may art bill frank chase grant guy hunter miles rich
-drew pat don gene norm max sandy sage sterling christian earl dean cliff lance dale glen reed robin wade ward pierce penny rocky misty mason porter cooper carter
-baker taylor honey cherry candy sunny ginger amber jade pearl olive violet lily daisy iris ivy holly heather hazel crystal angel destiny charity harmony melody mercy
-patience trinity jack nick rob sue bob carol eve jean jay ray sonny buddy chuck curt dusty ernest fern flora ford foster grey hank heath joey kit lane laurel opal
-piper poppy rusty sally scout spencer tanner terry troy victor wayne winter willow clay brook brooke bud blake josh bella jasmine sky jewel tina gale basil herb
-""".split()
+# 既有人拿来当名字、又是平常的词的英文词（月份、花、宝石、职业、动词……）：全文里每一处都问本机模型这一处是不是人（pseudonym.py 的 spots）
+NAME_WORDS = frozenset("""will grace mark rose hope faith joy dawn summer autumn april june july august may art bill frank chase grant guy hunter miles rich drew pat don gene norm max
+sandy sage sterling christian earl dean cliff lance dale glen reed robin wade ward pierce penny rocky misty mason porter cooper carter baker taylor honey
+cherry candy sunny ginger amber jade pearl olive violet lily daisy iris ivy holly heather hazel crystal angel destiny charity harmony melody mercy patience
+trinity jack nick rob sue bob carol eve jean jay ray sonny buddy chuck curt dusty ernest fern flora ford foster grey gray hank heath joey kit lane laurel opal
+piper poppy rusty sally scout spencer tanner terry troy victor wayne winter willow clay brook brooke bud blake josh bella jasmine sky skye jewel tina gale
+basil herb ace addison amity archer ash aspen aster aurora axel bailey barb barker bay bear beau beck bell belle berry beverly birdie bishop blaze bliss
+blossom bobby bonny booker brad brandy breeze briar buck bunny buster butch cadence cash cassia cat cedar chance chandler chip clarity clark clover coco colt
+constance cookie coral cricket dahlia dash deacon dee dick diamond dolly dot dove duke dutch easton easter ebony echo ember emerald emery faye fawn felicity
+fisher flint florence flower forest forrest foxy freedom frost gail gem glory golden happy harper haven hawk hero honor honour hopper indigo ivory jasper jazz
+jet jock journey julep juniper justice kelvin king kitty knight lacy lark lavender leaf liberty lilac linden lotus love lucky luna magnolia major mandy
+margarita marina marsh marshal marshall mat maverick meadow midge milo minty missy mocha moon moose morgan myrtle nan nana noble nova oak ocean otter
+page paige panda pansy parker peace peaches penn pepper perry petal petunia phoenix pip pippin pixie polly prince princess promise prudence quill queen
+queenie rain rainbow randy raven red reef reggie rhyme ridge rio river rock rod roman rosemary rosy rowan ruby rue russet sabre sailor sapphire saturn scarlet
+scarlett shade shadow sierra silver skip skipper snow snowy sparky sparrow spike star starry stone stormy storm sugar sweetie swan taffy tabby tansy tawny
+teddy temperance tiger tilly timber tiny toffee topaz trip tulip unity valentine van verity viola walker wolf woody wren young zen""".split())
+# 英文常用词表里只当人名、没有别的意思的：认得的人叫这个，照旧全换，不一处一处问
+PLAIN_NAMES = frozenset("""aaron adam alan albert alex alexander alice allen amy anderson andre andrew andy ann anna anne anthony anton antonio arthur bart ben benjamin bernie beth
+brian bruce carl carlos charles charlie charlotte chris christopher clinton craig daniel dave david davis diego donald edward elizabeth emily emma eric fran
+francis francisco fred gary george gordon graham greg hal hamilton hans harris harrison harry harvey henry hillary howard hugh ian jackson jacob james jane
+jason jeff jennifer jeremy jerry jess jessica jim jimmy joe john johnson jon jonathan jones jordan jose joseph joshua juan julia justin karen kate kelly ken
+kevin kim kyle larry laura lawrence lee len leon lewis lin lincoln linda lisa lou louis lucas luis luke maria mario martin mary matt matthew michael michelle
+mike mitch mitchell moore morris murray nancy nelson nicholas oliver patrick paul peter phil philip rachel ralph rebecca richard rick robert roger ron ross
+roy russell ryan sam samuel sarah scott sean sharon sid simon smith sol stan stanley stephen steve steven stewart susan ted thomas tim tod todd tom tony val
+victoria vincent virginia walter warren william williams wilson""".split())
+
+RULES_CAPS = frozenset("""GDPR DPA PECR CCPA CPRA PIPL HIPAA FERPA FOIA FATCA CRS AML KYC CDD PSD2 SOX CPR FPR PACE POCA CIDRA COBRA ADA FMLA FCRA TCPA TUPE GPDO NPPF CDM COSHH RIDDOR PAYE IR CGT SDLT CIS MTD
+NIC NICs HICBC ISA SIPP SMP SPP SSP SAP ESA PIP DLA NMW NLW NRPF ILR LTR FLR SET EUSS ETA ETIAS ESTA EES BRP BRC BNO CoS CAS ATAS IHS TB CIR TIE NIE VLS EHIC GHIC OPT CPT LMIA PGWP SOC SIC NACE UK EU EC PSC
+LLP EPC EICR HMO LHA AST TDS DPS PCN MOT SORN HPI CE UKCA RoHS REACH PAT MSDS SDS FCC WEEE IELTS TOEFL TOEIC PTE GRE GMAT SAT ACT LSAT MCAT GCSE IGCSE IB BTEC NVQ HND HNC SQE LPC GDL PGCE QTS EAL EHCP EHC SEN
+SEND CEFR HSK CET TEM PMP PRINCE2 CFA ACCA CPA CIMA CSCS DBS SAR DSAR LPA PCI""".split())
+# 法律、规定的名字里常见、英文常用词表里没有的词（「Landlord and Tenant」「School Admissions Code」）
+RULE_WORDS = frozenset("""landlord landlords tenancy tenancies lettings leasehold freehold admissions railway railways lawful byelaws renters renter homelessness licensing deregulation dismissal redundancy maternity paternity
+parental flexible gambling obscene firearms trespass nuisance neighbourhood conveyancing probate wills guardianship adoption safeguarding pupils apprenticeships immigration nationality asylum citizenship settlement continuous residence
+withholding stamp dividend inheritance bankruptcy insolvency arbitration limitation defamation copyright trademarks patents misrepresentation unfair resale hallmarking cosmetics allergens hygiene roadworthiness cycling pedestrians
+parking penalty congestion toll drones aviation carriage baggage denied boarding package travel timeshare mortgage pensions auto enrolment statutory wages deductions garnishment eviction possession prescribed specific exceptional""".split())
+RULES = """UK GDPR、EU GDPR、BN(O)、A-level、A level、AS-level、O-level、T-level、PCI DSS、Apostille、Hague Apostille、Deed Poll、Life in the UK、Life in the UK Test、IELTS for UKVI、IELTS Academic、IELTS General Training、Cambridge English
+Skilled Worker、Skilled Worker visa、Health and Care Worker、Graduate Route、Graduate visa、Global Talent、High Potential Individual、Standard Visitor、Student Route、Student visa、Youth Mobility、Youth Mobility Scheme、Innovator Founder、Expansion Worker
+Right to Work、Right to Rent、Settled Status、Pre-settled Status、Indefinite Leave to Remain、Leave to Remain、Money Claim Online、Self Assessment、Universal Credit、Child Benefit、Council Tax、Tax-Free Childcare、Statutory Sick Pay、National Insurance
+Letters of Administration、Lasting Power of Attorney、Grant of Probate、Power of Attorney、Schengen、Highway Code、Brussels Regulation、Rome Statute、Warsaw Convention、Montreal Convention、Geneva Convention、Hague Convention、Incoterms
+UK261、EU261、EC261、IR35、CET-4、CET-6
+公司法、刑法、民法典、雅思、托福、四级、六级、专四、专八、海牙认证、个税汇算、个人所得税年度汇算、公证认证""".replace("\n", "、").split("、")
 
 KIN = """妈妈 爸爸 我妈 我爸 老妈 老爸 妈 爸 父亲 母亲 老婆 老公 妻子 丈夫 太太 先生 儿子 女儿 孩子 哥哥 姐姐 弟弟 妹妹 爷爷 奶奶
 外公 外婆 姥姥 姥爷 岳父 岳母 公公 婆婆 叔叔 阿姨 舅舅 舅妈 姑姑 姑父 表妹 表弟 表哥 表姐 堂妹 堂弟 家人 家长 邻居 朋友 同事 同学

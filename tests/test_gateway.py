@@ -24,7 +24,7 @@ from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
 from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, candidates, check_scan
 from local_helper.projections import request_replay
-from local_helper.pseudonym import SECRET, Dictionary, key
+from local_helper.pseudonym import SECRET, Codebook, Dictionary, Pseudonymizer, key
 from local_helper.vision import Vision
 
 CLOUD_MODEL = "gemini-4-carbon"
@@ -51,7 +51,8 @@ DICTIONARY = """# 词典
 
 
 class FakeLocal:
-    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍 / 认私事 / 只在本机答），回答测试给的 JSON。
+    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍 / 一处一处认英文名 / 认私事 / 只在本机答），回答测试给的 JSON。
+    一处一处认英文名：people 里的词是人名，别的是平常的词。
     prepare、scan、sensitive 也可以是一个函数：拿提示词，给回答（看它拿到了什么）。认私事、本机答的提示词另记（不占 prompts 的位置）。"""
 
     def __init__(self):
@@ -62,6 +63,7 @@ class FakeLocal:
         self.local: dict = {"answer": "本机答的"}
         self.also: list[str] = []            # 换个说法：想到的别的写法
         self.asked_also: list[str] = []
+        self.people: set[str] = set()
         self.prompts: list[str] = []
         self.others: list[str] = []
 
@@ -70,7 +72,10 @@ class FakeLocal:
         body = json.loads(request.content)
         text = body["messages"][0]["content"][-1]["text"]
         assert body["model"] == VISION_MODEL and body["reasoning_effort"] == (
-            "low" if "几类私事" in text or "这一轮只在他自己的电脑上答" in text else "none")
+            "low" if "几类私事" in text or "这一轮只在他自己的电脑上答" in text or "每一处都标了编号" in text else "none")
+        if "每一处都标了编号" in text:
+            self.others.append(text)
+            return reply(body, {n: "人名" if w in self.people else "平常的词" for n, w in re.findall(r"【([0-9]+) ([A-Za-z]+)】", text.split("<<<")[1])})
         if "几类私事" in text or "这一轮只在他自己的电脑上答" in text:
             self.others.append(text)
             step = self.sensitive if "几类私事" in text else self.local
@@ -233,13 +238,13 @@ def test_ask_end_to_end(env, tmp_path):
     assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
-                            "scan": gateway.SCAN_VERSION}
+                            "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
     assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20}, "also": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
                           "scan": {"prompt_tokens": 100, "completion_tokens": 20},
                           "sensitive": {"prompt_tokens": 100, "completion_tokens": 20},
                           "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
-    assert t["scan"] == {"listed": [], "dropped": [], "replaced": []}
+    assert t["scan"] == {"listed": [], "dropped": [], "replaced": [], "words": []}
 
     # 留底不当资料：全文、向量、时间序列都不收它
     env.project()
@@ -640,6 +645,53 @@ def test_scan_before_sending(env, tmp_path):
     events = ask(env, chat(env), "再问一次", "s1")
     assert events[-1]["error"] == "local_model" and "回答不是 JSON" in events[-1]["detail"]
     assert len(cloud.bodies) == 1
+
+
+def test_many_places_are_asked_in_parts(env, tmp_path):
+    """处数多的分几次问，一行不拆开；编号接着往下排，每一处都有答案。"""
+    local, _ = fakes(env, tmp_path)
+    local.people = {"Will"}
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    text = "\n".join(["Will may call. " * 10] * 5)
+    [out], words, used = gateway.worded(env.ctx.vision, p, [{"role": "user", "content": text}])
+    assert out["content"] == text.replace("Will", "<姓名1>") and len(words) == 100 and len(used) == 3
+    assert [len(re.findall("【", x.split("<<<")[1])) for x in local.others] == [40, 40, 20]
+
+
+def test_a_place_that_looks_like_a_name_needs_two_answers_to_stay():
+    """写法像名字的，两次都说是平常的词才留着；小写的、像月份的只问一次。"""
+    class Twice:
+        said = [{"1": "平常的词", "2": "平常的词", "3": "平常的词"}, {"1": "看不出"}]
+
+        def ask(self, content, max_tokens, abort, *, schema, think):
+            ans = self.said.pop(0)
+            assert list(schema["properties"]) == list(ans) and think == "low"
+            return ans, None, 0.1
+    [out], words, _ = gateway.worded(Twice(), Pseudonymizer(Codebook(), Dictionary(), 1), [{"role": "user", "content": "Chase 给我的号，will be sent 3 May"}])
+    assert out["content"] == "<姓名1> 给我的号，will be sent 3 May" and [w["is"] for w in words] == ["看不出", "平常的词", "平常的词"] and not Twice.said
+
+
+def test_names_that_are_also_words_are_judged_place_by_place(env, tmp_path):
+    """和平常的词同形的英文名：别的都换完以后问一次，每一处一个编号；说是人的那一处换，别的原样；回答里换回来。一处都没有的不问。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["12 月 8 日 13 点，Will Harding 说 it will arrive in May，王五也在。"], "question": "Will 说几月到？", "entities": [{"text": "Will Harding", "type": "人物"}]}
+    local.people = {"Will"}
+    cloud.answers += [["<人物1> 说 5 月。"], ["好的。"]]
+    events = ask(env, chat(env), "Will 说几月到？", "w1")
+    first, again = [x.split("<<<\n")[1].split("\n>>>")[0] for x in local.others if "每一处都标了编号" in x]
+    assert first == "【1 Will】 说几月到?\n- 12 月 8 日 13 点,Will Harding 说 it 【2 will】 arrive in 【3 May】,王五也在。"
+    assert again == "- 12 月 8 日 13 点,Will Harding 说 it will arrive in 【3 May】,王五也在。"        # 写法像名字、说是平常的词的，再问一次
+    last = cloud.bodies[0]["messages"][-1]["content"]
+    assert last.startswith("<人物1> 说几月到?") and "<人物1> 说 it will arrive in May,<其他1>也在" in last
+    assert events[-1]["answer"] == "Will Harding 说 5 月。"
+    t = env.r.get("/v1/gateway/turns", conversation="w1")["turns"][0]
+    assert t["scan"]["words"] == [{"found": "Will", "is": "人名"}, {"found": "will", "is": "平常的词"}, {"found": "May", "is": "平常的词"}]
+    assert [(x["found"], x["code"]) for x in t["scan"]["replaced"]] == [("Will", "<人物1>")] and t["usage"]["scan"]["words"] == [{"prompt_tokens": 100, "completion_tokens": 20}] * 2
+
+    n = len(local.others)
+    local.prepare = {"materials": [], "question": "谢谢", "entities": []}
+    list(ask(env, chat(env), "谢谢", "w2"))
+    assert not [x for x in local.others[n:] if "每一处都标了编号" in x]
 
 
 def test_errors_are_reported_and_kept(env, tmp_path):

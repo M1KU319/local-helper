@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -208,9 +209,11 @@ BARE = HARD.replace(f"，电话 {PHONE}", "")          # 查过“关于我”�
 VISA = {"items": [{"what": "办签证", "topic": "身份和居留", "whose": "他本人"}]}
 
 
-def local(names: list[tuple[str, str]] = (), private: dict | None = None):
-    """假的本机模型：列名字、认私事。"""
+def local(names: list[tuple[str, str]] = (), private: dict | None = None, people: str = ""):
+    """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事。"""
     def answer(text: str) -> dict:
+        if "每一处都标了编号" in text:
+            return {n: "人名" if n in people.split() else "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", text.split("<<<\n")[1])}
         if "找出还没换成代号" in text:
             body = text.split("<<<\n")[1].split("\n>>>")[0]
             return {"names": [{"text": n, "type": t} for n, t in names if n in body]}
