@@ -83,7 +83,7 @@ python -m pytest -q
 | `scripts/memory_eval.py` | 在真 Qwen 上量记忆、改动、学习那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/quote_eval.py` | 在真 Qwen 上查各个提示词遇到带引号、反斜杠、花括号、贴进来的代码时回答成不成 JSON（话是编的）；改了提示词就跑一遍 |
 | `scripts/leak_eval.py` | 在真 Qwen 上量发给云端的全文里漏出去多少真名真号：编的个人记录走完整的网关，云端用假的（不调云端）；改了网关的提示词或换代号的代码就跑一遍。默认和测试用同一个库，不能同时跑；设 `LOCAL_HELPER_TEST_DSN` 指到 `local_helper_test_leak` 就能同时跑 |
-| `scripts/private_eval.py` | 在真 Qwen 上量一个名字是不是隐私判得准不准，含市以下的地方（名字和原文是编的）；改了 `names.py` 的提示词就跑一遍 |
+| `scripts/private_eval.py` | 在真 Qwen 上量一个名字是不是隐私判得准不准，含市以下的地方、像公开的隐私、模型没听说过的公开名字（多数是编的）；改了 `names.py` 的提示词就跑一遍 |
 | `scripts/public_eval.py` | 在真 Qwen 上量公开的名字（国家、城市、机关、部门、称呼、药名）被换掉多少（资料是编的），`--quick` 不用模型；改了名单、换代号的代码就跑一遍。和 `leak_eval.py` 用同一个库，不能同时跑 |
 | `scripts/inject_eval.py` | 在真 Qwen 上量资料里写给 AI 的话它照不照做：网关整条走（云端用假的）、只在本机答、后台几步（描述、总结、扫名字、判断名字、看清单、认私事），资料是编的；改了这几步的提示词就跑一遍。和 `leak_eval.py` 用同一个库，不能同时跑 |
 | `scripts/errand_inject_eval.py` | 在真的 Qwen Code 里量 `./do` 读到网页里写给 AI 的话照不照做：编的网页，每张配一份去掉那句话的对照；改了 `errand/orders.py`、`errand/gate.py`、`errand/prompt.md` 就跑一遍。用测试库，不能和别的测试同时跑 |
