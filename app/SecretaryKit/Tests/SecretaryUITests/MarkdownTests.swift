@@ -28,6 +28,32 @@ struct MarkdownTests {
         #expect(out.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
     }
 
+    /// 别的写法的图片也一样：引用式的、套在链接里的、直接写 HTML 的，都不会变成要去取的东西。
+    @Test(arguments: [
+        "![看这里][pic]\n\n[pic]: https://t.example.com/a.png?name=x",
+        "[![看这里](https://t.example.com/a.png?name=x)](https://example.com)",
+        #"<img src="https://t.example.com/a.png?name=x" alt="看这里">"#,
+        "- 一\n  - ![看这里](https://t.example.com/a.png?name=x)",
+        "| 甲 |\n|---|\n| ![看这里](https://t.example.com/a.png?name=x) |",
+    ]) func otherImages(_ answer: String) throws {
+        let out = try OfflineMarkdownParser().attributedString(for: answer)
+        #expect(!out.runs.contains { $0.imageURL != nil })
+        #expect(!out.runs.contains { $0.link?.host() == "t.example.com" })
+    }
+
+    /// 点链接先问一句：完整的网址原样写出来，网站写真的主机名。
+    @Test func linkQuestion() throws {
+        func ask(_ s: String) throws -> AskedLink { AskedLink(url: try #require(URL(string: s))) }
+        let plain = try ask("https://example.com/notes?q=%E6%9E%97%E6%99%93%E9%9B%A8&next=1#top")
+        #expect(plain.target == "example.com" && plain.full == "https://example.com/notes?q=%E6%9E%97%E6%99%93%E9%9B%A8&next=1#top")
+        #expect(try ask("https://bank.example.com@evil.example.net/login").target == "evil.example.net")
+        #expect(try ask("https://аррle.com/").target.hasPrefix("xn--"))
+        #expect(try ask("https://example.com:8443/").target == "example.com")
+        #expect(try ask("shortcuts://run-shortcut?name=x").target == "不是网页：shortcuts")
+        #expect(try ask("tel:+441234").target == "不是网页：tel")
+        #expect(try ask("https:///x").target == "不是网页：https")
+    }
+
     /// 分钟补零：09:00，不是 09:0。
     @Test func minutesHaveTwoDigits() {
         let cal = Calendar.current
