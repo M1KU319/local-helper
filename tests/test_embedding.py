@@ -8,6 +8,7 @@ import math
 import httpx
 import psycopg
 import pytest
+import testdb
 from conftest import DSN, note
 from fastapi.testclient import TestClient
 
@@ -316,9 +317,8 @@ def test_embed_check_reports_dims_quiz_and_speed():
 def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
     """001 时代用 OpenAI 算过的向量，升级后改名留在缓存里，重建时不再付费。"""
     text = "周末去爬山"
+    testdb.reset(DSN)
     with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
         c.execute("CREATE TABLE schema_migrations (version int PRIMARY KEY,"
                   " applied_at timestamptz NOT NULL DEFAULT now())")
         c.execute((SQL_DIR / "001_schema.sql").read_text(encoding="utf-8"))

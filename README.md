@@ -114,6 +114,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export LOCAL_HELPER_TEST_DSN=postgresql://用户:密码@127.0.0.1:5432/local_helper_test
+python tests/testdb.py create local_helper_test      # 测试会清空它，见 docs/mac.md 第 3 步
 python -m pytest -q
 ```
 

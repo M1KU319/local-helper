@@ -25,7 +25,6 @@ Homebrew 装的 PostgreSQL，默认用你的 Mac 用户名就能登录：
 ```bash
 psql postgres -c "CREATE ROLE local_helper LOGIN SUPERUSER PASSWORD 'local_helper';"
 createdb -O local_helper local_helper         # 正式用的库
-createdb -O local_helper local_helper_test    # 跑测试用的库（测试会清空它）
 ```
 
 **3. 装项目，跑测试**
@@ -34,8 +33,22 @@ createdb -O local_helper local_helper_test    # 跑测试用的库（测试会�
 cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
+python tests/testdb.py create local_helper_test      # 跑测试用的库（测试会清空它）
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
-python -m pytest -q                 # 应该是 89 passed（测试要用 ffmpeg，第 7 步装）
+python -m pytest -q                 # 全部通过才算装好（测试要用 ffmpeg，第 7 步装）
+```
+
+跑测试用的库：正式库和测试库在同一个 PostgreSQL 里，测试和会写库的评测脚本每次都清空自己那个库，所以都从 `tests/testdb.py` 进。
+它一连上就核对实际连到的那个库，三样都对才往下走，不对就报错退出，什么都不动：
+
+- 库名是 `local_helper_test……` 或 `local_helper_e2e`；
+- 不是 `.env` 里 `LOCAL_HELPER_DSN` 用的那个库；
+- 库上有测试标记。正式库永远不打。
+
+`testdb.py create 库名` 建库、打标记一步做完，要几个人同时跑测试就多建几个。已经有的库它不动；确定里面没有要留的东西，才手工打：
+
+```bash
+psql postgres -c "COMMENT ON DATABASE local_helper_test IS 'local-helper test database';"
 ```
 
 **4. 写设置文件**
