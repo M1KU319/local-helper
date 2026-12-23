@@ -21,7 +21,7 @@
   4. 后台出问题（reason job_failed）：
        python tests/e2e_entry.py check --bad            往清单里加一行认不出的
        python tests/e2e_entry.py beat                   清单写错了：在“秘书”对话里报一条 job_failed
-       python tests/e2e_entry.py check --reset          清单改回只有说明的样子
+       python tests/e2e_entry.py check --reset          清单改回只有说明的样子；再 beat，那一条变成好了的
   5. 重复的提醒：
        python tests/e2e_entry.py remind --in 20s --repeat 30s 喝水
                                                         20 秒后第一次，之后每 30 秒一次（--repeat 还能写 daily、weekdays、
@@ -61,7 +61,8 @@
                                                     iphone:voice）：从它筛出来的提醒、跟进、“记下了什么”一起删；
                                                     同步的 erased 里 memos 有它，POST /v1/memos 回 erased
 
-  - beat 不看时段；跟进和清单的消息合起来每天最多 3 条（名额满了 beat 会打出来）；同一个问题的 job_failed 一天只报一次。
+  - beat 不看时段；跟进和清单的消息合起来每天最多 3 条（名额满了 beat 会打出来）；清单写错了（job_failed）
+    没改好以前只报一次。
     要从头再来：Ctrl-C 后重新起（库和临时目录都重建）。
   - 消息都从同步里出来（GET /v1/sync），iPhone 收推送要配 APNs（联调入口没配，不发推送）。
 

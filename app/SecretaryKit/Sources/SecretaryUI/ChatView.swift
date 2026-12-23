@@ -24,14 +24,19 @@ struct ChatView: View {
                             .padding(.top, 60)
                             .frame(maxWidth: .infinity)
                     }
-                    ForEach(messages) { m in
-                        row(m)
-                        // 这一轮建的提醒、记下的事、改的，放在这一轮下面（回答还没来时放在问题下面）。
-                        if let turn = m.turn, !m.proactive,
-                           m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
-                            TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
-                            TurnCorrections(key: TurnKey(conversationID: conversationID, turn: turn))
-                            TurnMemory(key: TurnKey(conversationID: conversationID, turn: turn))
+                    ForEach(ChatRow.rows(messages)) { r in
+                        switch r {
+                        case .fixed(let list):
+                            FixedGroup(messages: list)
+                        case .message(let m):
+                            row(m)
+                            // 这一轮建的提醒、记下的事、改的，放在这一轮下面（回答还没来时放在问题下面）。
+                            if let turn = m.turn, !m.proactive,
+                               m.role == .assistant || !messages.contains(where: { $0.role == .assistant && $0.turn == turn }) {
+                                TurnReminders(key: TurnKey(conversationID: conversationID, turn: turn))
+                                TurnCorrections(key: TurnKey(conversationID: conversationID, turn: turn))
+                                TurnMemory(key: TurnKey(conversationID: conversationID, turn: turn))
+                            }
                         }
                     }
                     if let live {
@@ -73,6 +78,8 @@ struct ChatView: View {
         switch m.role {
         case .user:
             UserMessageView(message: m, conversationID: conversationID)
+        case .assistant where m.fixedMs != nil:
+            FixedRow(text: m.text)
         case .assistant where m.proactive:
             ProactiveCard(message: m)
         case .assistant:
@@ -197,7 +204,7 @@ struct AnswerCard: View {
 }
 
 /// 秘书主动发来的：带颜色的边，标着为什么发。提醒到点、跟进到点的那条连着提醒，可以直接标完成；
-/// “以后都这样吗”下面是三个答法；后台出了问题的是红色的。
+/// “以后都这样吗”下面是三个答法；后台出了问题的是红色的（好了的另画，`FixedRow`）。
 struct ProactiveCard: View {
     @Environment(AppModel.self) private var model
     let message: Message
@@ -296,6 +303,43 @@ struct ProactiveCard: View {
         case .ended: "\(rule)，已经是最后一次"
         case .cancelled: "已取消，以后都不提醒"
         }
+    }
+}
+
+/// 后台的毛病好了：灰的一行。
+struct FixedRow: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "checkmark.circle")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 连着几条都好了的后台毛病：收成一行，点开看每一条。
+struct FixedGroup: View {
+    @Environment(Router.self) private var router
+    let messages: [Message]
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 6) {
+                    FixedRow(text: "后台出过 \(messages.count) 次毛病，都好了").fixedSize()
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                ForEach(messages) { FixedRow(text: $0.text) }
+                    .padding(.leading, 20)
+            }
+        }
+        .onAppear { if router.showFixed { open = true } }
     }
 }
 

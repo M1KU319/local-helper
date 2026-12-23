@@ -62,7 +62,8 @@ public final class AppModel {
     /// 在这一页改过几次：取的时候又改了，取到的是改以前的，再取一次。
     @ObservationIgnored private var memoryEdits = 0
 
-    /// 新来的秘书消息（不在正看着的对话里）：Mac 版用它弹本机通知。参数是消息和对话标题。
+    /// 新来的秘书消息（不在正看着的对话里；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知。
+    /// 参数是消息和对话标题。
     @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
     /// 没配对时拿到的推送令牌（十六进制、环境）：配对以后马上送（`pair(line:)`）。
     @ObservationIgnored private(set) var unsentPush: (token: String, env: String)?
@@ -177,9 +178,9 @@ public final class AppModel {
         }
     }
 
-    /// 按游标一直取到最新。第一次（游标 0）取全部，取完全部算已读。
+    /// 按游标一直取到最新。第一次（刚配对、清空过，中途断了接着取的也是）取全部：取完全部算已读，不弹通知。
     public func syncOnce(wait: Int) async throws {
-        let first = cache.cursor == "0"
+        let first = cache.syncedMs == nil
         var page: SyncPage
         do {
             page = try await client.sync(after: cache.cursor, limit: 500, wait: first ? 0 : wait)
@@ -189,14 +190,21 @@ public final class AppModel {
             try await syncOnce(wait: 0)
             return
         }
-        absorb(page)
+        var fresh = absorb(page)
         await eraseMemos(page)
         while page.more {
             page = try await client.sync(after: cache.cursor, limit: 500, wait: 0)
-            absorb(page)
+            fresh += absorb(page)
             await eraseMemos(page)
         }
-        if first { cache.markAllRead() }
+        if first {
+            cache.markAllRead()
+        } else {
+            // 都取完了再弹，照每一条最后的样子：后面几页里又改成好了的、删掉了的不弹。
+            for m in fresh where m.conversationID != openConversationID {
+                if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), now.fixedMs == nil { announce(now) }
+            }
+        }
         cache.syncedMs = Clock.nowMs
         connection = .online
         saveCache()
@@ -210,7 +218,8 @@ public final class AppModel {
         if !ids.isEmpty { await onErasedMemos?(ids) }
     }
 
-    private func absorb(_ page: SyncPage) {
+    /// 合并一页。返回第一次见的秘书消息。
+    private func absorb(_ page: SyncPage) -> [Message] {
         // 删除通知：正在收的那几轮停下；“记住的事”那一页上的拿走（刚去掉、还划着的也是）；正开着的对话没了就说一句（界面退回列表）。
         for case .erased(_, let e) in page.items {
             memory?.removeAll { e.memory.contains($0.id) }
@@ -224,16 +233,12 @@ public final class AppModel {
         }
         let fresh = cache.apply(page)
         if page.items.contains(where: \.touchesMemory) { memoryNews += 1 }
-        if let open = openConversationID, fresh.contains(where: { $0.conversationID == open }) {
-            cache.markRead(open)
-        }
-        for message in fresh where message.conversationID != openConversationID {
-            announce(message)
-        }
+        if let open = openConversationID { cache.markRead(open) }
         // 同步先带来了这一轮的结局（比如流断了）：不用再边收边显示了。
         for case .turn(_, let t) in page.items where t.status != .sent && live[t.conversationID]?.turn == t.turn {
             live[t.conversationID] = nil
         }
+        return fresh
     }
 
     // MARK: - 对话

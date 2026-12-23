@@ -1358,7 +1358,8 @@ class Entrance:
         return mid
 
     def failed(self, key: str, text: str) -> bool:
-        """出了问题：在“秘书”对话里说一句（job_failed，不占名额）。同一个问题（key）一个本地日只说一次。返回这次说没说。"""
+        """出了一次事（后台任务出错、有记录没处理成、推送被拒）：在“秘书”对话里说一句（job_failed，不占名额）。同一个问题（key）
+        一个本地日只说一次。返回这次说没说。看得出好没好的毛病（本地模型连不上……）归 outages.py。"""
         now = self.now()
         with self.fail_lock:
             with self.pool.connection() as conn:

@@ -48,6 +48,9 @@ shoot 33-memory-dropped  memory-dropped
 shoot 34-memory-empty    memory-empty
 shoot 35-memory-offline  memory         -LHOffline YES
 shoot 36-why-memory      why-memory
+shoot 37-inbox-fixed     inbox-fixed
+shoot 38-inbox-old       inbox-old
+shoot 39-inbox-old-open  inbox-old-open
 # 窗口拉到最窄
 for page in pairing pairing-down chat reminders decisions memory errand; do
     shoot "40-narrow-$page" "$page" -LHShotSize 640x480

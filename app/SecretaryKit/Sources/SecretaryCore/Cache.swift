@@ -36,9 +36,10 @@ public struct Cache: Codable, Sendable, Hashable {
     // MARK: - 合并
 
     /// 合并一条消息：按编号，`seq` 大的覆盖小的；没有 `seq` 的（本机刚发的）总被有 `seq` 的覆盖。
-    /// 返回这条是不是第一次见。
+    /// 秘书主动发的改过以后（后台的毛病好了）留在原来的位置。返回这条是不是第一次见。
     @discardableResult
     public mutating func merge(_ message: Message) -> Bool {
+        var message = message
         var list = messages[message.conversationID, default: []]
         var isNew = true
         if let i = list.firstIndex(where: { $0.id == message.id }) {
@@ -49,6 +50,7 @@ public struct Cache: Codable, Sendable, Hashable {
             case let (.some(o), .some(n)) where n < o: return false
             default: list.remove(at: i)
             }
+            if message.proactive { message.place = old.place ?? old.seq }
         }
         let at = list.firstIndex { Self.precedes(message, $0) } ?? list.endIndex
         list.insert(message, at: at)
@@ -58,10 +60,10 @@ public struct Cache: Codable, Sendable, Hashable {
     }
 
     static func precedes(_ a: Message, _ b: Message) -> Bool {
-        (a.seq ?? .max, a.createdMs) < (b.seq ?? .max, b.createdMs)
+        (a.place ?? a.seq ?? .max, a.createdMs) < (b.place ?? b.seq ?? .max, b.createdMs)
     }
 
-    /// 合并一条同步条目。返回第一次见的秘书消息（算未读、以后弹通知用）。
+    /// 合并一条同步条目。返回第一次见的秘书消息（弹通知用）。
     @discardableResult
     public mutating func apply(_ item: SyncItem) -> Message? {
         switch item {
@@ -202,10 +204,10 @@ public struct Cache: Codable, Sendable, Hashable {
         }
     }
 
-    /// `unread`：这台设备上次打开这个对话之后来的秘书消息条数。
+    /// `unread`：这台设备上次打开这个对话之后来的秘书消息条数。好了的后台毛病不算。
     public func unread(in conversationID: String) -> Int {
         let mark = readUpTo[conversationID] ?? 0
-        return messages[conversationID]?.count(where: { $0.role == .assistant && ($0.seq ?? 0) > mark }) ?? 0
+        return messages[conversationID]?.count(where: { $0.role == .assistant && ($0.seq ?? 0) > mark && $0.fixedMs == nil }) ?? 0
     }
 
     public mutating func markRead(_ conversationID: String) {

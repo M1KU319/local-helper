@@ -535,39 +535,218 @@ def test_daily_limit_window_and_the_next_day(lh, env):
 
 # ───────────── 心跳：系统检查 ─────────────
 
-def test_health_problems_are_told_once_a_day(lh, env):
-    lh.client()
+def outages(env) -> list[dict]:
+    """说过的后台毛病（job_failed）每一条现在的样子，先说的在前。"""
+    return env.scalar("SELECT coalesce(json_agg(p ORDER BY first), '[]') FROM (SELECT DISTINCT ON (ext_id) payload p,"
+                      " min(seq) OVER (PARTITION BY ext_id) AS first FROM records WHERE kind = 'chat.proactive'"
+                      " AND payload->>'reason' = 'job_failed' ORDER BY ext_id, seq DESC) x")
+
+
+def test_an_outage_is_told_once_and_then_marked_fixed(lh, env):
+    c = lh.client()
+    c.push_token("ab" * 32)
     start = local(2027, 3, 1, 10)                                     # 入口起来时
     lh.app.started = start
     lh.down = {"local-helper.api"}
     lh.beat(start)
-    assert proactive(env, "job_failed") == []                        # 拿不准的（常驻任务不在跑）要连着 25 分钟以上
+    assert outages(env) == []                                        # 拿不准的（常驻任务不在跑）要连着 25 分钟以上
     lh.beat(start + timedelta(minutes=5))                            # 中间手工跑一次也不提前说
-    assert proactive(env, "job_failed") == []
+    assert outages(env) == []
     lh.beat(start + timedelta(minutes=30))
-    (m,) = proactive(env, "job_failed")
-    assert m["problem"] == "service:local-helper.api" and "launchctl print" in m["text"]
+    (m,) = outages(env)
+    assert m["problem"] == "service:local-helper.api" and m["fixed_ms"] is None and m["since_ms"] == ledger.ms(start)
+    assert m["text"] == ("常驻任务 local-helper.api 从 3 月 1 日 10:00 起没在跑，用 launchctl print gui/$(id -u)/local-helper.api "
+                         "看它的状态，日志在 data/logs/ 下。")
+    assert m["summary"] == "常驻任务 local-helper.api 从 3 月 1 日 10:00 起没在跑"
+    lh.wait(lambda: len(lh.apns.got) == 1)
+    said = c.sync("0")
+    (was,) = [i["message"] for i in said["items"] if i["type"] == "message"]
+    assert was["fixed_ms"] is None and was["created_ms"] == ledger.ms(start + timedelta(minutes=30))
+    # 没好：同一天、隔天都不再说，也不改那一条
     lh.beat(start + timedelta(minutes=60))
-    assert len(proactive(env, "job_failed")) == 1                    # 同一个问题一天只说一次
+    for day in (1, 2, 3):
+        lh.beat(start + timedelta(days=day))
+    assert len(proactive(env, "job_failed")) == 1
+    b = env.scalar("SELECT payload->'health' FROM records WHERE kind = 'audit.beat' ORDER BY seq DESC LIMIT 1")
+    assert b["told"] == b["fixed"] == b["watching"] == [] and [x["problem"] for x in b["known"]] == ["service:local-helper.api"]
+    # 好了：同一条写成好了的，时刻、位置还认头一次说的；不另发，不推送
     lh.down = set()
-    # 本地模型连不上：入口起来后头 10 分钟不算，之后连不上 30 分钟才说
-    lh.local.down = True
-    lh.beat(start + timedelta(minutes=90))
-    lh.beat(start + timedelta(minutes=120))
-    assert [x["problem"] for x in proactive(env, "job_failed")] == ["service:local-helper.api", "model"]
-    lh.local.down = False
-    # 推送被 Apple 拒了：马上说
-    with env.pool.connection() as conn:
-        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("push.sent", uid(), {
-            "device_id": "dev_x", "env": "sandbox", "k": 1, "message_id": "m", "alert_title": "秘书", "alert_body": "x",
-            "status": 400, "reason": "BadDeviceToken"}, int((start + timedelta(minutes=140)).timestamp() * 1000))], 1 << 20)
-    lh.beat(start + timedelta(minutes=150))
-    assert proactive(env, "job_failed")[-1]["problem"] == "push" and "BadDeviceToken" in proactive(env)[-1]["text"]
-    # 第二天同一个问题再说一次
+    lh.beat(start + timedelta(days=3, minutes=30))
+    (m,) = outages(env)
+    assert m["text"] == "常驻任务 local-helper.api 3 月 1 日 10:00 到 3 月 4 日 10:30 没在跑，现在好了。"
+    assert m["fixed_ms"] == ledger.ms(start + timedelta(days=3, minutes=30)) and m["since_ms"] == ledger.ms(start)
+    (now,) = [i["message"] for i in c.sync(said["cursor"])["items"] if i["type"] == "message"]
+    assert now["id"] == was["id"] and now["seq"] > was["seq"] and now["created_ms"] == was["created_ms"]
+    assert now["text"] == m["text"] and now["fixed_ms"] == m["fixed_ms"]
+    lh.beat(start + timedelta(days=3, minutes=60))                   # 好着：什么都不写
+    assert len(proactive(env, "job_failed")) == 2 and len(lh.apns.got) == 1
+    # 以后又断：另说一条，推送
     lh.down = {"local-helper.api"}
-    lh.beat(start + timedelta(days=1))
-    lh.beat(start + timedelta(days=1, minutes=30))
-    assert [x["problem"] for x in proactive(env, "job_failed")].count("service:local-helper.api") == 2
+    lh.beat(start + timedelta(days=5))
+    lh.beat(start + timedelta(days=5, minutes=30))
+    assert [bool(x["fixed_ms"]) for x in outages(env)] == [True, False]
+    lh.wait(lambda: len(lh.apns.got) == 2)
+
+
+def test_model_down_again_the_same_day_reuses_the_message(lh, env):
+    lh.client().push_token("ab" * 32)
+    t = local(2027, 3, 1, 10)
+    lh.app.started = t
+    lh.local.down = True
+    lh.beat(t)
+    assert outages(env) == []                                        # 入口起来后头 10 分钟不算，之后连不上 30 分钟才说
+    lh.beat(t + timedelta(minutes=30))
+    assert outages(env) == []
+    lh.beat(t + timedelta(minutes=60))
+    (m,) = outages(env)
+    assert m["problem"] == "model" and m["summary"] == "Windows 那台的本地模型从 3 月 1 日 10:00 起连不上"
+    lh.local.down = False
+    lh.beat(t + timedelta(minutes=90))
+    (m,) = outages(env)
+    assert m["text"] == "Windows 那台的本地模型 3 月 1 日 10:00 到 11:30 连不上，现在好了。"
+    # 同一天又断：没到 30 分钟，那一条还是好了的；到了就接着用它，从新的时刻算起
+    lh.local.down = True
+    lh.beat(t + timedelta(minutes=240))
+    (m,) = outages(env)
+    assert m["fixed_ms"]
+    lh.beat(t + timedelta(minutes=270))
+    (again,) = outages(env)
+    assert again["message_id"] == m["message_id"] and again["fixed_ms"] is None
+    assert again["since_ms"] == ledger.ms(t + timedelta(minutes=240)) and "从 3 月 1 日 14:00 起连不上" in again["text"]
+    assert again["created_ms"] == ledger.ms(t + timedelta(minutes=60))
+    lh.beat(t + timedelta(days=1))                                   # 隔天还断着：还是那一条
+    assert len(outages(env)) == 1
+    lh.wait(lambda: lh.apns.got)
+    assert len(lh.apns.got) == 1                                     # 一共只推送过一次
+
+
+def test_an_outage_goes_on_after_a_restart(env, tmp_path):
+    lh = Lh(env, tmp_path)
+    t = local(2027, 3, 1, 10)
+    lh.app.started = t
+    lh.local.down, lh.down = True, {"com.screenpipe.agent"}
+    with env.pool.connection() as conn:                              # 停着的投影器：后面有记录，不往前走
+        conn.execute("INSERT INTO projections (name, version, cursor_seq) VALUES ('fake', 1, 0)")
+    cli.remind(env.pool, lh.settings, "一个月后的事", within="30d")
+    for m in (0, 30, 60):
+        lh.beat(t + timedelta(minutes=m))
+    before = outages(env)
+    assert {x["problem"] for x in before} == {"service:com.screenpipe.agent", "model", "projector:fake"}
+    lh.stop()
+    (tmp_path / "again").mkdir()
+    lh = Lh(env, tmp_path / "again")
+    try:
+        lh.app.started = t + timedelta(days=1)
+        lh.local.down, lh.down = True, {"com.screenpipe.agent"}
+        for m in (0, 30, 60, 90):                                    # 刚起来还不能算断的那一会儿：说过的那条不动，也不当好了
+            lh.beat(t + timedelta(days=1, minutes=m))
+        assert outages(env) == before
+        lh.local.down, lh.down = False, set()
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE projections SET cursor_seq = 1 WHERE name = 'fake'")
+        lh.beat(t + timedelta(days=1, minutes=120))
+        assert {x["text"] for x in outages(env)} == {
+            "常驻任务 com.screenpipe.agent 3 月 1 日 10:00 到 3 月 2 日 12:00 没在跑，现在好了。",
+            "Windows 那台的本地模型 3 月 1 日 10:00 到 3 月 2 日 12:00 连不上，现在好了。",
+            "投影器 fake 3 月 1 日 10:00 到 3 月 2 日 12:00 停着，现在好了。"}
+    finally:
+        lh.stop()
+
+
+def test_old_messages_are_marked_fixed_on_the_first_beat(lh, env):
+    """2026-12-23 以前每天说一遍的那些：没记从什么时候起，好了也没人改。照以前的样子编 14 条和每次心跳的留底。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    recs, texts = [], []
+
+    def beat(t: datetime, problem: dict | None, told: bool = False) -> None:
+        h = {"told": [problem] if told else [], "known_today": [problem] if problem and not told else [], "watching": []}
+        recs.append(ledger.record("audit.beat", f"timer-{ledger.ms(t)}", {"health": h}, ledger.ms(t)))
+
+    def outage(down: datetime, back: datetime, days: list[datetime]) -> None:
+        for t in days:
+            text = (f"Windows 那台的本地模型连不上已经 {int((t - down).total_seconds() // 60)} 分钟了，筛提醒、跟进、检查清单都停着。"
+                    "看看那台电脑开着没有（地址见 docs/模型接口.md）。")
+            mid, p = uid(), {"problem": "model", "text": text}
+            recs.append(ledger.record("chat.proactive", mid, {
+                "conversation_id": INBOX, "message_id": mid, "text": text, "summary": text.split("，")[0], "reason": "job_failed",
+                "reminder_id": None, "problem": "model"}, ledger.ms(t + timedelta(seconds=2))))
+            beat(t, p, told=True)
+            beat(t + timedelta(minutes=30), p)
+        beat(back, None)
+        beat(back + timedelta(minutes=30), None)
+        end = f"{back:%H:%M}" if back.date() == down.date() else f"12 月 {back.day} 日 {back:%H:%M}"
+        texts.extend([f"Windows 那台的本地模型 12 月 {down.day} 日 {down:%H:%M} 到 {end} 连不上，现在好了。"] * len(days))
+
+    outage(local(2026, 12, 2, 17, 20), local(2026, 12, 12, 9, 30), [local(2026, 12, 2, 18)] + [local(2026, 12, d, 9) for d in range(3, 13)])
+    for d in (13, 14, 15):
+        outage(local(2026, 12, d, 11, 10), local(2026, 12, d, 15), [local(2026, 12, d, 12)])
+    assert len(texts) == 14
+    mid = uid()                                                      # 算不出从什么时候起的：从说的那一刻算
+    recs.append(ledger.record("chat.proactive", mid, {
+        "conversation_id": INBOX, "message_id": mid, "text": "常驻任务 local-helper.api 没在跑。", "summary": "x", "reason": "job_failed",
+        "reminder_id": None, "problem": "service:local-helper.api"}, ledger.ms(local(2026, 12, 15, 16))))
+    texts.append("常驻任务 local-helper.api 12 月 15 日 16:00 到 12 月 16 日 09:00 没在跑，现在好了。")
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, recs, 1 << 20)
+    lh.beat(local(2026, 12, 16, 9))
+    assert [m["text"] for m in outages(env)] == texts and all(m["fixed_ms"] for m in outages(env))
+    lh.beat(local(2026, 12, 16, 9, 30))                              # 改过一次就不再动
+    assert len(proactive(env, "job_failed")) == 30 and lh.apns.got == []
+    # 第一次同步：每一条最后都是好了的，时刻还是说的那天
+    last = {i["message"]["id"]: i["message"] for i in c.sync("0", limit=1000)["items"] if i["type"] == "message"}
+    assert len(last) == 15 and all(m["fixed_ms"] for m in last.values())
+    assert datetime.fromtimestamp(min(m["created_ms"] for m in last.values()) / 1000).day == 2
+
+
+def test_old_messages_when_it_is_down_right_now(lh, env):
+    """装上的时候正断着：早就好了的那次写成好了的，这一次的接着用今天那条，不另说。"""
+    lh.client()
+    t = local(2026, 12, 16, 10)
+    recs = []
+    for at, minutes, ended in ((t - timedelta(days=2), 60, t - timedelta(days=2) + timedelta(hours=1)), (t, 90, None)):
+        mid = uid()
+        recs.append(ledger.record("chat.proactive", mid, {
+            "conversation_id": INBOX, "message_id": mid, "text": f"Windows 那台的本地模型连不上已经 {minutes} 分钟了，……", "summary": "x",
+            "reason": "job_failed", "reminder_id": None, "problem": "model"}, ledger.ms(at)))
+        if ended:
+            recs.append(ledger.record("audit.beat", f"timer-{ledger.ms(ended)}", {
+                "health": {"told": [], "known_today": [], "watching": []}}, ledger.ms(ended)))
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, recs, 1 << 20)
+    lh.app.started, lh.local.down = t, True
+    for m in (30, 60, 90):
+        lh.beat(t + timedelta(minutes=m))
+    old, today = outages(env)
+    assert old["text"] == "Windows 那台的本地模型 12 月 14 日 09:00 到 11:00 连不上，现在好了。"
+    assert today["fixed_ms"] is None and today["summary"] == "Windows 那台的本地模型从 12 月 16 日 08:30 起连不上"
+
+
+def test_events_are_told_once_a_day(lh, env):
+    """推送被拒、有记录没处理成、后台任务出错：没有“好了”这一说，照旧一天一次。"""
+    lh.client()
+    t = local(2027, 3, 1, 10)
+    lh.beat(t)
+
+    def rejected(at: datetime) -> None:
+        with env.pool.connection() as conn:
+            ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("push.sent", uid(), {
+                "device_id": "dev_x", "env": "sandbox", "k": 1, "message_id": "m", "alert_title": "秘书", "alert_body": "x",
+                "status": 400, "reason": "BadDeviceToken"}, ledger.ms(at))], 1 << 20)
+    rejected(t + timedelta(minutes=10))
+    lh.beat(t + timedelta(minutes=30))
+    rejected(t + timedelta(minutes=40))
+    lh.beat(t + timedelta(minutes=60))
+    lh.beat(t + timedelta(minutes=90))                               # 没有新的被拒：那一条还是原样
+    (m,) = proactive(env, "job_failed")
+    assert m["problem"] == "push" and "BadDeviceToken" in m["text"] and "fixed_ms" not in m
+    rejected(t + timedelta(days=1, minutes=-10))
+    lh.beat(t + timedelta(days=1))
+    assert [x["problem"] for x in proactive(env, "job_failed")] == ["push", "push"]
+    lh.app.job_error("followup", "处理到点的跟进", ValueError("x"))
+    lh.app.job_error("followup", "处理到点的跟进", ValueError("x"))
+    assert [x["problem"] for x in proactive(env, "job_failed")] == ["push", "push", "job:followup"]
+    assert len({x["message_id"] for x in proactive(env)}) == 3       # 都是单独的一条，没有第二版
 
 
 def test_stuck_projector_is_told(lh, env):
@@ -579,6 +758,9 @@ def test_stuck_projector_is_told(lh, env):
     lh.beat(t)
     lh.beat(t + timedelta(minutes=5))
     assert proactive(env, "job_failed") == []                        # 5 分钟没动不算卡住
+    # 第一眼就落后的看不出停没停，不列；没往前走才列进“看到了”
+    assert env.scalar("SELECT json_agg(payload->'health'->'watching' ORDER BY seq) FROM records WHERE kind = 'audit.beat'") == [
+        [], ["projector:fake"]]
     lh.beat(t + timedelta(minutes=30))                               # 后面还有记录，位置 30 分钟没动
     assert [x["problem"] for x in proactive(env, "job_failed")] == ["projector:fake"]
     beats = env.scalar("SELECT json_agg(payload ORDER BY seq) FROM records WHERE kind = 'audit.beat'")
@@ -643,16 +825,25 @@ def test_checklist(lh, env, tmp_path):
     lh.beat(t + timedelta(minutes=90))
     assert len(lh.local.asked(CHECK)) == 2 and "快递到驿站了，取件码 8-3-1022。" in lh.local.asked(CHECK)[-1]
     assert len(proactive(env, "heartbeat")) == 1                     # 没有新的：不出声
-    # 写错了：报错（job_failed，一天一次），整份这次不看
+    # 写错了：说一次（job_failed），整份不看；改对了，那一条写成好了的
     path.write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n快递\n"))
     lh.beat(t + timedelta(minutes=180))
     lh.beat(t + timedelta(minutes=210))
     (m,) = proactive(env, "job_failed")
     n = path.read_text().splitlines().index("快递") + 1
     assert m["problem"] == "checklist" and m["text"] == (
-        f"检查清单第 {n} 行「快递」看不懂，要写成「- 每 2 小时：要看什么」，这次整份没看。改好 检查清单.md 里这一行就行。")
-    assert m["summary"] == f"检查清单第 {n} 行「快递」看不懂" and "/" not in m["text"]
+        f"检查清单从 3 月 3 日 12:00 起有一行写错，整份没看：第 {n} 行「快递」看不懂，要写成「- 每 2 小时：要看什么」。改好这一行就行。")
+    assert m["summary"] == "检查清单从 3 月 3 日 12:00 起有一行写错" and "/" not in m["text"]
     assert len(lh.local.asked(CHECK)) == 2
+    path.write_text(path.read_text().replace("\n快递\n", "\n%% 快递 %%\n药\n"))      # 改好一行，还有一行不对：还是那一条，说现在这一行
+    lh.beat(t + timedelta(minutes=240))
+    (m,) = outages(env)
+    assert f"起有一行写错，整份没看：第 {n + 1} 行「药」看不懂" in m["text"] and m["since_ms"] == ledger.ms(t + timedelta(minutes=180))
+    path.write_text(path.read_text().replace("\n药\n", "\n"))
+    lh.beat(t + timedelta(minutes=270))
+    (m,) = outages(env)
+    assert m["text"] == "检查清单 3 月 3 日 12:00 到 13:30 有一行写错，现在好了。" and m["fixed_ms"]
+    assert len(lh.local.asked(CHECK)) == 3
 
 
 # ───────────── 停止马上生效 ─────────────

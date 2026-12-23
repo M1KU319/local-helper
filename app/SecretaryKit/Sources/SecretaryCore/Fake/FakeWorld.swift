@@ -403,6 +403,8 @@ struct FakeWorld: Sendable {
                time: "你没说什么时候问，我挑了“明天上午”", timeBasis: .own)
     }
 
+    static func date(_ ms: Int) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
+
     /// “14:20”。
     static func hm(_ ms: Int) -> String {
         let c = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: Double(ms) / 1000))
@@ -601,8 +603,7 @@ struct FakeWorld: Sendable {
                           chose: "今天看了「有没有新的快递取件码」5 次，没什么要说",
                           why: "每次都从你的资料里查了（一共用到 7 条），没有你还不知道的新情况", basis: .found, by: "model",
                           conversationID: FakeDemo.inbox, checkID: "c0ffee", count: 5))
-        w.put(Message(id: "msg-job-failed", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
-                      text: FakeScript.jobFailed, createdMs: now - 2 * hour, deviceID: nil, turn: nil, reason: "job_failed"))
+        w.put(outage("msg-job-failed", from: now - 2 * hour - 40 * min, saidMs: now - 2 * hour))
 
         w.put(Message(id: "msg-proactive-trip", conversationID: b, seq: nil, role: .assistant, proactive: true,
                       text: FakeScript.proactiveTrip, createdMs: now - 50 * min, deviceID: nil, turn: nil,
@@ -620,6 +621,35 @@ struct FakeWorld: Sendable {
         w.decisions.sort { ($0.createdMs, $0.seq) < ($1.createdMs, $1.seq) }
         for i in w.decisions.indices { w.decisions[i].seq = i + 1 }
         return w
+    }
+
+    /// “秘书”对话里说后台毛病的一条：Windows 那台的本地模型从 `from` 起连不上，`to` 是好了的时刻（还断着是 nil）。
+    static func outage(_ id: String, from: Int, to: Int? = nil, saidMs: Int) -> Message {
+        func at(_ ms: Int) -> String {
+            let c = Calendar.current.dateComponents([.month, .day], from: Date(timeIntervalSince1970: Double(ms) / 1000))
+            return "\(c.month!) 月 \(c.day!) 日 \(hm(ms))"
+        }
+        let text = if let to {
+            "Windows 那台的本地模型 \(at(from)) 到 \(Calendar.current.isDate(date(from), inSameDayAs: date(to)) ? hm(to) : at(to)) 连不上，现在好了。"
+        } else {
+            "Windows 那台的本地模型从 \(at(from)) 起连不上，筛提醒、跟进、检查清单都停着。看看那台电脑开着没有（地址见 docs/模型接口.md）。"
+        }
+        return Message(id: id, conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true, text: text,
+                       createdMs: saidMs, deviceID: nil, turn: nil, reason: "job_failed", fixedMs: to)
+    }
+
+    /// 配对以前攒下的 14 条后台毛病：说的时候都断着，后来一条一条改成好了的。“秘书”对话里只有它们。
+    mutating func onlyOldOutages(now: Int) {
+        log.removeAll { if case .message(_, let m) = $0 { m.conversationID == FakeDemo.inbox } else { false } }
+        messages = messages.filter { $0.value.conversationID != FakeDemo.inbox }
+        func at(_ daysAgo: Int, _ hour: Int, _ minute: Int = 0) -> Int {
+            let day = Calendar.current.date(byAdding: .day, value: -daysAgo, to: Self.date(now))!
+            return Int(Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: day)!.timeIntervalSince1970 * 1000)
+        }
+        var all = (0..<11).map { (from: at(14, 17, 20), to: at(4, 21, 30), said: $0 == 0 ? at(14, 18) : at(14 - $0, 9)) }
+        all += [(at(3, 10, 5), at(3, 12, 30), at(3, 11)), (at(2, 14, 40), at(2, 16), at(2, 15, 30)), (at(1, 9, 10), at(1, 11), at(1, 10))]
+        for (i, o) in all.enumerated() { put(Self.outage("old-\(i)", from: o.from, saidMs: o.said)) }
+        for (i, o) in all.enumerated() { put(Self.outage("old-\(i)", from: o.from, to: o.to, saidMs: o.said)) }
     }
 
     /// “记住的事”那一页（编的）：在对话里说的、亲手写的、改过的、学来的各有，关于你分在几节，有一节是自己加的。

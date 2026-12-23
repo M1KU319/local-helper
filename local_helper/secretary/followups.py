@@ -272,11 +272,11 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
             q = ledger.question(conn, conv, p["turn"])
             origin, said_at = (q["payload"]["text"], f"{day_time(q['t_event'].astimezone(zone))} ") if q else (None, "")
         hs = memory.for_model(memory.habits(conn))          # 只给模型看的那几条（程序照办的不给）
-        # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了
+        # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；后台出了什么毛病（job_failed）和他的事无关
         later = conn.execute(
             f"SELECT r.kind, r.ext_id, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
             f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND r.t_event > %s AND {TRUSTED_SQL}"
-            " AND coalesce(r.payload->>'reason', '') <> 'memo' ORDER BY r.seq DESC LIMIT %s",
+            " AND coalesce(r.payload->>'reason', '') NOT IN ('memo', 'job_failed') ORDER BY r.seq DESC LIMIT %s",
             (SOURCE, [MESSAGE, PROACTIVE], conv, datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc), LATER)
         ).fetchall()
     lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"

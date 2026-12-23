@@ -98,9 +98,9 @@ def message_obj(r: dict) -> dict:
                 "proactive": False, "text": p["text"], "created_ms": ms(r["t_event"]), "device_id": r["device_id"],
                 "turn": p["turn"], "reason": None, "reminder_id": None}
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "role": "assistant",
-            "proactive": True, "text": p["text"], "created_ms": ms(r["t_event"]), "device_id": None, "turn": None,
-            "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p),
-            "learn_id": p.get("learn_id")}
+            "proactive": True, "text": p["text"], "created_ms": p.get("created_ms") or ms(r["t_event"]), "device_id": None,
+            "turn": None, "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p),
+            "learn_id": p.get("learn_id"), "fixed_ms": p.get("fixed_ms")}      # 改过的（outages.py）带着头一次说的时刻
 
 
 def memo_obj(p: dict) -> dict | None:
