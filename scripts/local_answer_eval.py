@@ -835,7 +835,7 @@ def main() -> None:
                          "found": rec.get("found_total"), "used": len(rec.get("found") or [])})
             print(f"{'对' if not wrong else '错'}｜{q['id']}｜{took:4.1f}s｜{q['ask'][-1]}｜{flat(answer)[:300]}" + (f"｜{wrong}" if wrong else "") + (f"｜{slips}" if slips else ""), flush=True)
             if out:
-                out.write(json.dumps({**rows[-1], "plan": rec.get("plan"), "points": rec.get("points"), "materials": rec.get("local_materials")}, ensure_ascii=False) + "\n")
+                out.write(json.dumps({**rows[-1], "plan": rec.get("plan"), "points": rec.get("points"), "raw": rec.get("local_raw"), "materials": rec.get("local_materials")}, ensure_ascii=False) + "\n")
                 out.flush()
     pool.close()
     report(rows)

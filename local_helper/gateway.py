@@ -723,10 +723,6 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     def by_meaning(q: str, a: datetime | None, b: datetime | None) -> list[list[dict]]:
         return find(q, 10, t_from=a, t_to=b, mode="vector")
 
-    def like(found: list[list[dict]]) -> list[list[dict]]:
-        """和最前面几件（总结不算）像的：问「看过哪些出租的房子」，搜到 Rightmove 那一处，Zoopla 那一处一个词都对不上，可是像它。"""
-        return turns_of([find(g[0]["part"], ALSO, t_from=f, t_to=t, mode="vector") for g in [g for g in found if g[0]["kind"] not in (HOUR, DAY)][:WIDE]])
-
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
     days = plan.get("days") or []
     end = max(t, datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), now.astimezone().tzinfo)) if days else t
@@ -740,7 +736,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     best, close = matching(f, t), [by_meaning(q, f, t) for q in asks]
     words = turns_of([*(find(q, HITS, t_from=f, t_to=t) for q in plan["keywords"]),
                       *(find(query.forms(q), ALSO, t_from=f, t_to=t, mode="keyword") for q in plan.get("also", ()))])
-    alike = turns_of([*close, like(best)])
+    alike = turns_of(close)
     since = {} if f or t else {"t_from": now - RECENT}
     more = turns_of([find(q, 5, **since) for q in plan["keywords"]]) if after is None else []
     better = []                                 # 段外比段里更对得上的
@@ -945,6 +941,7 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str]) -> list[dict]:
     touched：在第几轮改过、问过它们；texts：它们的内容。返回每一轮擦掉以后的样子（没有要擦的原样）：
       · 那几轮的本机备注里写着它们的行去掉，发出去的全文（outgoing、held）里对应的行也去掉（换过代号，按第几行对）；
       · 后面几轮发出去的历史里抄着前几轮的备注：整段去掉，前几轮自己的记录里有；
+      · 本机答的时候照抄的那几句（points）里有它们的去掉；
       · 只在去掉的行里用过的代号，从代号表里去掉；最后一查、再看一遍列出的，字在这几行里的去掉；认出的私事不留是什么事。
     云端、本机的回答不动。"""
     first, hidden, cut, out = None, [], [], []       # first：第一个有行要去掉的轮；hidden：去掉的行（真名）；cut：发出去的全文里去掉的行
@@ -964,6 +961,8 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str]) -> list[dict]:
             first = first or p["turn"]
             hidden += [rows[i] for i in drop]
             q["local_note"] = "\n".join(x for i, x in enumerate(rows) if i not in drop) or None
+            if p.get("points"):
+                q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in texts)]
             if p.get("sensitive"):
                 q["sensitive"] = {**p["sensitive"], "items": [{**x, "what": "已删"} for x in p["sensitive"]["items"]]}
         for k in ("outgoing", "held"):
@@ -1246,7 +1245,10 @@ class Gateway:
             clock.mark("opened")
         rec["points"] = ans["points"]
         shown = prompt.split("\n", 2)[2]             # 前两行是现在几号、日历：不算资料里写着的
-        return fix_said(when.fix_dates(check_local(ans), t_event.astimezone(), shown), shown)
+        raw = check_local(ans)
+        if (answer := fix_said(when.fix_dates(raw, t_event.astimezone(), shown), shown)) != raw:
+            rec["local_raw"] = raw
+        return answer
 
     def look(self, question: str, t_event: datetime, rec: dict, clock: _Clock | None = None, *,
              done: list[dict] = (), abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
