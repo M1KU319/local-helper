@@ -33,8 +33,8 @@ createdb -O local_helper local_helper         # 正式用的库
 cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-python tests/testdb.py create local_helper_test      # 跑测试用的库（测试会清空它）
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
+python tests/testdb.py create local_helper_test      # 跑测试用的库（测试会清空它）
 python -m pytest -q                 # 全部通过才算装好（测试要用 ffmpeg，第 7 步装）
 ```
 
@@ -45,7 +45,10 @@ python -m pytest -q                 # 全部通过才算装好（测试要用 ff
 - 不是 `.env` 里 `LOCAL_HELPER_DSN` 用的那个库；
 - 库上有测试标记。正式库永远不打。
 
-`testdb.py create 库名` 建库、打标记一步做完，要几个人同时跑测试就多建几个。已经有的库它不动；确定里面没有要留的东西，才手工打：
+用哪个库只看 `LOCAL_HELPER_TEST_DSN`，没设就报错退出，没有默认的。一个库同一时间只归一个程序：第一次清库时占下，占到它结束（被杀也会放掉）；
+别人正占着就报错，写出是哪个进程，什么都不动。几个人同时跑，各用各的库。
+
+`testdb.py create 库名` 建库、打标记一步做完。已经有的库它不动；确定里面没有要留的东西，才手工打：
 
 ```bash
 psql postgres -c "COMMENT ON DATABASE local_helper_test IS 'local-helper test database';"

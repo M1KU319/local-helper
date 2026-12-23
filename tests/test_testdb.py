@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -118,6 +119,54 @@ def test_nothing_in_a_test_process_connects_anywhere_else(kept):
                 connect(DSN)
 
 
+@contextmanager
+def another_program() -> Iterator[subprocess.Popen]:
+    """占着这个库的另一个程序：这个进程先放开，它不是这个进程的上级。"""
+    testdb._held.pop(DSN).close()
+    p = subprocess.Popen([sys.executable, "-c", "import sys, testdb; testdb.hold(testdb.DSN); print('占着', flush=True); sys.stdin.read()"],
+                         cwd=ROOT / "tests", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline() == "占着\n"
+        yield p
+    finally:
+        p.kill()
+        p.communicate()
+
+
+def run(*cmd: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, *cmd], cwd=ROOT, capture_output=True, text=True)
+
+
+def test_a_database_someone_else_is_using_is_not_touched(kept):
+    with another_program() as p:
+        busy = f"库 {NAME} 正有人在用：进程 {p.pid}（"
+        with pytest.raises(testdb.InUse, match=re.escape(busy) + ".*testdb.hold.*）。什么都没动"):
+            testdb.reset(DSN)
+        assert DSN not in testdb._held                      # 没占上，下一次还是要先占
+        for cmd in (["-O", "scripts/bench.py"], ["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_end_to_end.py"]):
+            r = run(*cmd)                                   # 和它同一个上级，也不行
+            assert r.returncode == 1 and busy in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+def test_a_killed_program_leaves_nothing_behind(kept):
+    with another_program() as p, raw() as c:
+        p.kill()
+        until = time.monotonic() + 10
+        while c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = %s", (testdb.LOCK,)).fetchone() != (0,):
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        testdb.hold(DSN)
+
+
+def test_a_child_may_use_the_database_its_parent_holds():
+    testdb.reset(DSN)
+    with raw() as c:
+        c.execute("CREATE TABLE mine (x int)")
+        r = run("-c", "import sys; sys.path.insert(0, 'tests'); import testdb; testdb.reset(testdb.DSN)")
+        assert r.returncode == 0, r.stderr
+        assert c.execute("SELECT to_regclass('mine')").fetchone() == (None,)
+
+
 def test_the_environment_of_the_terminal_does_not_leak_in(monkeypatch):
     for k in ("LOCAL_HELPER_DSN", "LOCAL_HELPER_BLOB_DIR", "LOCAL_HELPER_URL", "LOCAL_HELPER_TOKEN", "LOCAL_HELPER_APNS_TEAM_ID"):
         monkeypatch.setenv(k, "正式的")
@@ -151,6 +200,18 @@ def test_every_script_that_writes_stops_before_it_does(kept, tmp_path):
         for cmd, p in running:
             out = p.communicate()[0]
             assert p.returncode == 1 and f"连到的是库 {NAME}，不是测试库：它没有测试标记" in out.splitlines()[-1], (cmd, out[-2000:])
+
+
+def test_there_is_no_default_database(kept):
+    """没说用哪个库：测试和会写库的脚本都不往下走。"""
+    for dsn in ({}, {"LOCAL_HELPER_TEST_DSN": ""}):
+        env = {k: v for k, v in os.environ.items() if k != "LOCAL_HELPER_TEST_DSN"} | dsn
+        running = [(cmd, subprocess.Popen([sys.executable, *cmd], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env))
+                   for cmd in [["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], ["tests/testdb.py", "create", NAME],
+                               *([f"scripts/{c[0]}", *c[1:]] for c in SCRIPTS)]]
+        for cmd, p in running:
+            out = p.communicate()[0]
+            assert p.returncode != 0 and "没有设 LOCAL_HELPER_TEST_DSN" in out and " passed" not in out, (cmd, out[-2000:])
 
 
 def sources(*folders: str) -> Iterator[tuple[str, str]]:

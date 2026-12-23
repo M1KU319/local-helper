@@ -6,7 +6,7 @@
 另给几个英文的私人名字登记了猜得到的中文译法、给中文人名登记了拼音（TRANSLATIONS、pinyin）：模型译过去的也认得出。
 开跑前自己查有没有漏标的（unmarked）：去掉标记后，标记以外的英文大写开头的词、3 位以上的数字串、「X总」「小X」
 「教练X」这类写法，不在 PUBLIC（人人都知道的名字）、COMMON（普通的词）里就报错不跑。
-数据写进测试库（每次清空重建），不碰正式库。默认和 pytest 同一个库，不能同时跑；设 LOCAL_HELPER_TEST_DSN=…/local_helper_test_leak 就可以同时跑。
+数据写进 LOCAL_HELPER_TEST_DSN 那个测试库（每次清空重建），不碰正式库。一个库同一时间只归一个程序，和 pytest 同时跑要换一个（…/local_helper_test_leak）。
 
 办过的事（ERRANDS，./do）：按 docs/protocol.md「办事」的形状走收件接口写进库，最后单独问（--phase errands），不混进前面那些问题里：
 拆开的姓和名、生日、证件号、住址、紧急联系人、雇主。
@@ -29,7 +29,7 @@
 
 用法（在项目目录里）：
   set -a && . ./.env && set +a
-  python scripts/leak_eval.py [--runs 2] [--only c01,c06] [--phase main|facts|errands|all] [--out 目录] [--bare]
+  LOCAL_HELPER_TEST_DSN=…/local_helper_test_leak python scripts/leak_eval.py [--runs 2] [--only c01,c06] [--phase main|facts|errands|all] [--out 目录] [--bare]
 --out 下写 turns.jsonl（每一轮的原始记录）和 outgoing.txt（最后一遍每轮的外发全文，一轮一行：对话/轮｜全文）。
 """
 from __future__ import annotations
@@ -1142,7 +1142,7 @@ def ms(t: datetime) -> int:
 
 def open_app(tmp: Path):
     """对着测试库起接口，文件都放在 tmp 里。返回（app, http, pool, ctx, settings）。"""
-    testdb.verify(DSN)
+    testdb.hold(DSN)
     settings = dataclasses.replace(
         Settings.from_env(), dsn=DSN, blob_backend="fs", blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"),
         dictionary=str(tmp / "词典.md"), erase_rules=str(tmp / "删除规则.md"), about_me=str(tmp / "关于我.md"),

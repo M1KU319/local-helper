@@ -110,10 +110,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import testdb
+DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
+os.environ["LOCAL_HELPER_TEST_DSN"] = DSN       # 联调只用这一个库，不看终端里设的
+
+import testdb  # noqa: E402
 
 ENTRY, CLOUD, LOCAL = 8092, 8094, 8095
-DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
 TMP = Path(tempfile.gettempdir()) / "local-helper-e2e"
 URL = f"http://127.0.0.1:{ENTRY}/lh"
 PAIR_SOCKET = Path.home() / "Library" / "Application Support" / "bid.smarttally.secretary.test" / "pair.sock"
