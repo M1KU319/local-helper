@@ -256,5 +256,4 @@ struct FakeScript: Sendable {
 
     static let proactiveTrip = "你说过出发前一天提醒你：明天 **8:35** 的高铁去杭州，7:40 要出门。充电器和工牌别忘了。"
     static let proactiveFollowup = "周明刚回了邮件：杭州那边下周一 **9:20** 在东站出口接你。要我加一条提醒吗？"
-    static let jobFailed = "屏幕记录的投影器连着两次报错，最近一小时的屏幕片段没有描述。去看 `data/logs/projector.log`。"
 }

@@ -18,6 +18,8 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var url = "https://s.example.org/lh"
         /// 配对内容多久过期。
         public var inviteFor: Duration = .seconds(15 * 60)
+        /// “秘书”对话里只有配对以前攒下的 14 条后台毛病，都好了。
+        public var oldOutages = false
 
         public init(pace: Duration = .milliseconds(900), deltaPace: Duration = .milliseconds(40),
                     holdAfter: Int? = nil, offline: Bool = false, cloud: Bool = true) {
@@ -65,8 +67,9 @@ public actor FakeSecretaryClient: SecretaryClient {
 
     /// 带演示数据的假后台。`deviceID` 给了就当已经配好对。
     public static func demo(device: DeviceInfo, deviceID: String?, options: Options = Options()) -> FakeSecretaryClient {
-        FakeSecretaryClient(world: .demo(now: Clock.nowMs, me: deviceID.map { ($0, device) }, cloud: options.cloud),
-                            current: deviceID, options: options)
+        var world = FakeWorld.demo(now: Clock.nowMs, me: deviceID.map { ($0, device) }, cloud: options.cloud)
+        if options.oldOutages { world.onlyOldOutages(now: Clock.nowMs) }
+        return FakeSecretaryClient(world: world, current: deviceID, options: options)
     }
 
     /// 演示用的配对内容。
@@ -92,6 +95,11 @@ public actor FakeSecretaryClient: SecretaryClient {
         world.put(Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
                           role: .assistant, proactive: true, text: text, createdMs: Clock.nowMs,
                           deviceID: nil, turn: nil, reason: reason, reminderID: reminderID))
+    }
+
+    /// 演示里说后台毛病的那一条再写一版：好了（`end`），或者又断了（nil）。同一个编号，新的 `seq`。
+    public func outage(from: Int, until end: Int?) {
+        world.put(FakeWorld.outage("msg-job-failed", from: from, to: end, saidMs: world.messages["msg-job-failed"]!.createdMs))
     }
 
     // MARK: - 接口

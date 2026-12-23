@@ -15,18 +15,21 @@ func tempStore() throws -> FileStore {
     try FileStore(directory: FileManager.default.temporaryDirectory.appending(path: "lh-test-\(UUID().uuidString)"))
 }
 
-/// 只按给定的事件吐流的客户端：测 App 怎么对付流（断线、`done` 换掉拼出来的字）。
+/// 只按给定的事件吐流、按给定的几页同步的客户端：测 App 怎么对付流（断线、`done` 换掉拼出来的字）和同步。
 final class StubClient: SecretaryClient {
     let stream: @Sendable () -> AsyncThrowingStream<TurnEvent, any Error>
+    let pages: @Sendable (_ after: String, _ wait: Int) throws -> SyncPage
 
-    init(_ stream: @escaping @Sendable () -> AsyncThrowingStream<TurnEvent, any Error>) {
+    init(_ stream: @escaping @Sendable () -> AsyncThrowingStream<TurnEvent, any Error> = { fatalError() },
+         pages: @escaping @Sendable (String, Int) throws -> SyncPage = { _, _ in fatalError() }) {
         self.stream = stream
+        self.pages = pages
     }
 
     func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing { fatalError() }
     func localInvite() async throws -> String { fatalError() }
     func hello(_ device: DeviceInfo) async throws -> Hello { fatalError() }
-    func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage { fatalError() }
+    func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage { try pages(cursor, wait) }
     func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
     func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
     func cancel(in conversationID: String, turn: Int) async throws { fatalError() }

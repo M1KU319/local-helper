@@ -298,6 +298,23 @@ def test_quota_counts_erased_proactive_messages(lh, env):
     assert heartbeat.left(lh.app, now, heartbeat.DAILY) == heartbeat.DAILY - 2          # 宁可少发：提醒那条也算进去了
 
 
+def test_quota_counts_a_rewritten_message_on_its_first_day(lh, env):
+    """以前说的后台毛病今天改成好了的，再清空“秘书”对话：它是以前那天说的，不占今天的名额。"""
+    from local_helper.secretary import heartbeat, ledger
+    now = datetime.now().astimezone().replace(hour=12)                # 心跳只在时段里
+    mid, old = uid(), now - timedelta(days=5)
+    p = {"conversation_id": INBOX, "message_id": mid, "text": "Windows 那台的本地模型连不上已经 40 分钟了。", "summary": "x",
+         "reason": "job_failed", "reminder_id": None, "problem": "model"}
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, ledger.SERVER, [ledger.record("chat.proactive", mid, p, ledger.ms(old))], 1 << 20)
+    lh.beat(now)
+    versions = "SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND ext_id = %s"
+    assert env.scalar(versions, mid) == 2
+    erase_conversation(env, INBOX)
+    assert env.scalar(versions + " AND erased_by IS NOT NULL", mid) == 2
+    assert heartbeat.left(lh.app, now, heartbeat.DAILY) == heartbeat.DAILY
+
+
 def test_turns_erased_while_the_followup_asks_the_model(lh, env):
     """--turns 删掉了建跟进的那一轮（对话本身还在）：跟进到点、正在问本地模型时删的，答回来以后什么都不写。"""
     c = lh.client()

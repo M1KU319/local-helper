@@ -175,12 +175,14 @@ def beat_text(b: dict) -> str:
     lines = [f"心跳跑完了，用了 {b['took_ms'] / 1000:.1f} 秒。",
              f"到点的跟进：{f['due']} 条；发了 {f['sent']} 条，悄悄完成 {f['done']} 条"
              + (f"，名额不够留到明天 {held} 条" if held else "") + (f"，出错 {f['errors']} 条" if f["errors"] else "") + "。"]
-    if not (h["told"] or h["known_today"] or h["watching"]):
+    if not (h["told"] or h["known"] or h["fixed"] or h["watching"]):
         lines.append("系统检查：没发现问题。")
     for x in h["told"]:
         lines.append(f"系统检查，这次说了：{x['text']}")
-    for x in h["known_today"]:
-        lines.append(f"系统检查，今天已经说过（不再说）：{x['text']}")
+    for x in h["known"]:
+        lines.append(f"系统检查，说过了（不再说）：{x['text']}")
+    for x in h["fixed"]:
+        lines.append(f"系统检查，好了：{x['text']}")
     if h["watching"]:
         lines.append(f"系统检查，看到了、连着 25 分钟都在才说：{'、'.join(h['watching'])}")
     lines.append(f"检查清单：{c['error']}，这次整份没看。" if c["error"] else

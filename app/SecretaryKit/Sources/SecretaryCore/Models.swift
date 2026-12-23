@@ -30,7 +30,7 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var deviceID: String?
     public var turn: Int?
     /// 主动消息为什么发：`reminder`（提醒到点）、`followup`（秘书记下的事到点，回头问一句）、
-    /// `heartbeat`（看检查清单发现了事）、`job_failed`（后台有东西坏了）；不是主动消息为 nil。
+    /// `heartbeat`（看检查清单发现了事）、`job_failed`（后台有东西坏了，好了的带 `fixedMs`）；不是主动消息为 nil。
     public var reason: String?
     /// 提醒到点发的那条，连着这个提醒。
     public var reminderID: String?
@@ -38,14 +38,44 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var memo: MemoOrigin?
     /// “以后都这样吗”（`reason: "learn"`，接口 3.12）：问的是哪一次。别的为 nil。
     public var learnID: String?
+    /// 后台的毛病（`reason: "job_failed"`）什么时候好的：Mac 把同一条改成好了的。还没好、没有“好了”这一说的为 nil。
+    public var fixedMs: Int?
+    /// 只在本机：秘书主动发的一条改过以后（`seq` 变大），头一版的 `seq`。它留在原来的位置。
+    var place: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, role, proactive, text, turn, reason, memo
+        case id, seq, role, proactive, text, turn, reason, memo, place
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
         case deviceID = "device_id"
         case reminderID = "reminder_id"
         case learnID = "learn_id"
+        case fixedMs = "fixed_ms"
+    }
+}
+
+/// 对话页上的一行：一条消息，或者连着几条都好了的后台毛病收成的一行。
+public enum ChatRow: Sendable, Hashable, Identifiable {
+    case message(Message)
+    case fixed([Message])
+
+    public var id: String {
+        switch self {
+        case .message(let m): m.id
+        case .fixed(let list): "fixed/\(list[0].id)"
+        }
+    }
+
+    public static func rows(_ messages: [Message]) -> [ChatRow] {
+        var rows: [ChatRow] = []
+        for m in messages {
+            switch rows.last {
+            case .message(let last)? where m.fixedMs != nil && last.fixedMs != nil: rows[rows.count - 1] = .fixed([last, m])
+            case .fixed(let list)? where m.fixedMs != nil: rows[rows.count - 1] = .fixed(list + [m])
+            default: rows.append(.message(m))
+            }
+        }
+        return rows
     }
 }
 
