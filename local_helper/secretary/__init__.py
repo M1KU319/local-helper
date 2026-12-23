@@ -6,6 +6,7 @@
   push.py     推送：直连 APNs（HTTP/2、ES256 的 JWT）、加密的固定长度载荷、错误和重试
   server.py   入口本身：POST /lh 一个路由，外层检查、10 个接口（含手机采集的上传）、流式回答、到点发提醒
   client.py   Python 写的参考客户端（测试用，也给写 App 的人当对照）
+  pairing.py  配对的内容：命令和 pair.sock（同一台 Mac 上的 App 来要的口）共用
   cli.py      local-helper secretary …：配对、设备、吊销、换钥匙、测试推送、建提醒
   when.py     时间的说法 → 具体时刻（JioNLP），推断的跟进的几档时间
   asked.py    明说的提醒：一轮里筛、建、给云端的本机备注
@@ -44,7 +45,6 @@ SERVER = "dev_secretary"             # 入口自己写的记录记在它名下�
 GATEWAY = "dev_gateway"              # 秘书网关写 gateway.turn 用的设备（gateway.DEVICE，sql/008 建）
 INBOX = "00000000-0000-4000-8000-000000000000"   # 不属于哪个对话的主动消息发在这里，标题“秘书”
 INBOX_TITLE = "秘书"
-LOCAL_URL = "http://127.0.0.1:8091/lh"           # Mac 版 App 连的地址（第 5 节）
 
 # 认哪些设备写的 App 记录：入口自己，和配对过的 App（吊销前写的照样算）。这个来源只有本机进程写得进去
 # （8090 的收件接口和手机的上传都不收，ingest.LOCAL_SOURCES）：入口自己写的记在 dev_secretary 名下，替 App 写的

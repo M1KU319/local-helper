@@ -83,7 +83,14 @@ public final class AppModel {
 
     // MARK: - 配对
 
-    /// 扫到或粘贴进来的那一行。
+    #if os(macOS)
+    /// 和这台 Mac 上的后台配对：跟它要一份配对的内容，马上用掉。
+    public func pairHere() async throws {
+        try await pair(line: client.localInvite())
+    }
+    #endif
+
+    /// 配对的那一行：iPhone 扫到的，或这台 Mac 上的后台给的。
     public func pair(line: String) async throws {
         let invite = try PairInvite(line: line, nowMs: Clock.nowMs)
         pairing = try await client.pair(invite, as: device)

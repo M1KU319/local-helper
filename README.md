@@ -67,10 +67,10 @@ LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
 ### 秘书 App 的入口
 
 秘书 App（iPhone、Mac）连的是另一个入口：只听 127.0.0.1:8091，只有 `POST /lh`；请求加密给这台 Mac 的公钥、带设备签名，回答分块加密传回。
-iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。协议见 [docs/秘书接口.md](docs/秘书接口.md)，怎么起、命令、配置、钥匙见 [docs/秘书后台.md](docs/秘书后台.md)。
+iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。配对码只从一个本用户才连得上的 Unix 套接字给（`pair.sock`）。协议见 [docs/秘书接口.md](docs/秘书接口.md)，怎么起、命令、配置、钥匙见 [docs/秘书后台.md](docs/秘书后台.md)。
 
 ```bash
-local-helper secretary pair        # 终端里画配对二维码；--copy：把给 Mac 版 App 粘贴的那一行放进剪贴板
+local-helper secretary pair        # 终端里画给 iPhone 扫的配对二维码；Mac 版 App 不用它，点“配对”就行
 local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 ```
 
@@ -94,7 +94,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 | `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来；没配云端的 key 就只在本机答（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
 | `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
 | `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
-| `local-helper secretary pair` | 秘书 App 配对：二维码和给 Mac 版粘贴的一行（15 分钟、一次性）；`--copy` 把那一行放进剪贴板 |
+| `local-helper secretary pair` | 给 iPhone 扫的配对二维码（15 分钟、一次性），下面是同样内容的一行；Mac 版“秘书”的设置里也能出 |
 | `local-helper secretary devices` / `revoke dev_…` | 秘书 App 的设备列表 / 吊销一台 |
 | `local-helper secretary reset-keys` | 入口的钥匙全换（所有设备重新配对） |
 | `local-helper secretary push-test` | 给所有 iPhone 发一条测试推送 |

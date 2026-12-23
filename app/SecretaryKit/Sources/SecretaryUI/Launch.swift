@@ -36,6 +36,10 @@ public final class Router {
     public var cancelling: String?
     /// 截图用：“它替你定的”一打开就只看它自己定的。
     public var decisionsMine = false
+    /// Mac：设置里正开着“添加 iPhone”。
+    public var addingPhone = false
+    /// 截图用：替你点一下配对页上的“配对”。
+    public var pressPair = false
 
     public init() {}
 
@@ -116,7 +120,8 @@ public struct Launched {
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 ///   秘书替你定的、记下的、改的、学的（截图用）：`explain`（出差那个对话第 3 轮的“答的过程”：记下了、改了）、
 ///   `why-asked`、`why-heard`、`why-followup`（提醒页上打开一条明说的、听出来的、跟进的“为什么”）、`decisions-mine`
-///   （只看它自己定的）、`errand`、`names`（点进办的一件事、判断过的名字）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）。
+///   （只看它自己定的）、`pairing-down`（Mac：点了“配对”，后台没在跑）、`add-iphone`、`add-iphone-expired`、`add-iphone-no-url`
+///   （Mac 设置里的“添加 iPhone”：二维码、过期了、隧道还没接）、`errand`、`names`（点进办的一件事、判断过的名字）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
 ///   `-LHCollectAsk health|location|motion|calendar`：启动后点一下这一类的“允许读取”（弹系统的权限框）。
@@ -126,12 +131,14 @@ public struct Launched {
 /// - `-LHOffline YES`：假后台连不上。`-LHNoCloud YES`：假后台没配云端，每一轮只在 Mac 上答（多一个编好的对话；
 ///   页名 `local`、`local-detail`、`new`：那个对话、它那一轮的留底、一个新对话）。
 /// 真后台的联调参数（只用于测试：模拟器扫不了码，截图时也不点屏幕）：
-/// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。
+/// - `-LHPairLine '<配对那一行>'`：还没配对就拿这一行配对。Mac 版 `-LHPair YES`：还没配对就跟后台要一份配上，和点“配对”一样，
+///   只是不接着问通知的权限、不设成登录时打开。
 /// - `-LHAsk '问题'`：同步完开一个新对话问这一句；带 `-LHAskIn 对话编号` 就问在那个对话里。
 /// - `-LHReminder '文字:done|skip|cancel'`：同步完对这条提醒点“完成这一次 / 跳过下一次 / 以后都不提醒”。
 /// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
 /// - `-LHTab reminders|decisions|settings|collect|voice`：切到提醒、“它替你定的”、设置、设置里的“采集”，或录音页。
+///   Mac 版 `add-iphone`：设置里的“添加 iPhone”（设置窗口要开着，和 `-LHShotView settings` 一起用）。
 /// - `-LHErrand 编号`：打开“它替你定的”里办的这一件事。
 /// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 `.aac`（ADTS）当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
 ///   `-LHVoiceDelete newest`：删掉最新一条还没传的录音；`-LHMemo newest`：取一次转出的文字，点开最新的一条。
@@ -182,7 +189,7 @@ public enum Launch {
             try! store.reset()
             try! Collector.erase(root: store.directory)
         }
-        let pairing = screen == "pairing" ? nil
+        let pairing = screen?.hasPrefix("pairing") == true ? nil
             : Pairing(deviceID: device.platform == .ios ? "dev_3fa109bc77de0a1b" : "dev_5b2e8d14c9a07f36",
                       url: "https://s.example.org/lh", local: "http://127.0.0.1:8091/lh", pairedMs: Clock.nowMs)
         var options = FakeSecretaryClient.Options()
@@ -191,6 +198,9 @@ public enum Launch {
         switch screen {
         case "stage": options.holdAfter = options.cloud ? 2 : 1      // 停在“换代号”（没配云端的停在“查资料”）
         case "streaming": options.holdAfter = 30   // 停在回答到一半
+        case "pairing-down": options.offline = true
+        case "add-iphone-no-url": options.url = ""
+        case "add-iphone-expired": options.inviteFor = .seconds(1)
         default: break
         }
         let fake = FakeSecretaryClient.demo(device: device, deviceID: pairing?.deviceID, options: options)
@@ -266,6 +276,16 @@ public enum Launch {
                     return
                 }
             }
+            #if os(macOS)
+            if !model.isPaired, UserDefaults.standard.bool(forKey: "LHPair") {
+                do {
+                    try await model.pairHere()
+                } catch {
+                    print("配对失败：\(SecretaryError.message(error))")
+                    return
+                }
+            }
+            #endif
             #if os(iOS)
             // 没配对：录音页照样能用（录好的留在手机上，配对以后才传）；对话、提醒两页是配对页。
             if !model.isPaired {
@@ -326,6 +346,7 @@ public enum Launch {
                 router.tab = .settings
                 router.settingsPath = [.collect]
             case "voice": router.tab = .voice
+            case "add-iphone": router.addingPhone = true
             default: break
             }
             return
@@ -413,6 +434,10 @@ public enum Launch {
             router.openDecisions()
         case "settings":
             router.tab = .settings
+        case "pairing-down":
+            router.pressPair = true
+        case "add-iphone", "add-iphone-expired", "add-iphone-no-url":
+            router.addingPhone = true
         case "collect":
             router.tab = .settings
             router.settingsPath = [.collect]

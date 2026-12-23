@@ -49,6 +49,12 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
 
     // MARK: - 配对、hello
 
+    #if os(macOS)
+    public func localInvite() async throws -> String {
+        try await PairSocket.forThisApp().line()
+    }
+    #endif
+
     public func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing {
         guard let keys = Data(base64Encoded: invite.ohttpKeys), let configs = try? KeyConfig.parseList(keys) else {
             throw SecretaryError.badInvite("配对内容里 Mac 的钥匙格式不对。")
