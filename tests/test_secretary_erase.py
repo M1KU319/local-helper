@@ -303,8 +303,8 @@ def test_quota_counts_a_rewritten_message_on_its_first_day(lh, env):
     from local_helper.secretary import heartbeat, ledger
     now = datetime.now().astimezone().replace(hour=12)                # 心跳只在时段里
     mid, old = uid(), now - timedelta(days=5)
-    p = {"conversation_id": INBOX, "message_id": mid, "text": "Windows 那台的本地模型连不上已经 40 分钟了。", "summary": "x",
-         "reason": "job_failed", "reminder_id": None, "problem": "model"}
+    p = {"conversation_id": INBOX, "message_id": mid, "text": "Windows 那台的本地模型从那天起连不上。", "summary": "x",
+         "reason": "job_failed", "reminder_id": None, "problem": "model", "since_ms": ledger.ms(old), "fixed_ms": None}
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, ledger.SERVER, [ledger.record("chat.proactive", mid, p, ledger.ms(old))], 1 << 20)
     lh.beat(now)
