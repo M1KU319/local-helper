@@ -247,10 +247,20 @@ final class MockGateway: @unchecked Sendable {
             return [["status": 200], ["reminder": reminder]]
         case ("PATCH", _) where parts.count == 3 && parts[1] == "memory":
             guard parts[2] != "f404" else { return [["status": 404], ["error": "not_found", "detail": "没有这一条"]] }
-            return [["status": 200], ["memory": ["id": parts[2], "kind": "fact", "line": "妈妈叫王芳",
-                                                 "status": body["status"] ?? "active", "replaced_by": NSNull(),
-                                                 "removed_by": "undo", "origin": "said", "conversation_id": "c1", "turn": 1,
-                                                 "created_ms": 1, "changed_ms": nowMs]]]
+            var entry = Self.fact(parts[2], changed: nowMs)
+            if let line = body["line"] as? String {
+                entry.merge(["line": line, "origin": "edited", "values_filled": false]) { $1 }
+            } else {
+                entry.merge(["status": "removed", "removed_by": body["status"] == nil ? "app" : "undo"]) { $1 }
+            }
+            return [["status": 200], ["memory": entry]]
+        case ("GET", "/v1/memory"):
+            return [["status": 200], ["memory": [Self.fact("f1", changed: 1)], "freshness": [String: Any]()]]
+        case ("POST", "/v1/memory"):
+            var entry = Self.fact("f2", changed: nowMs)
+            entry.merge(["kind": body["kind"]!, "line": body["line"]!, "section": NSNull(), "origin": "written",
+                         "conversation_id": NSNull(), "turn": NSNull(), "values_filled": false]) { $1 }
+            return [["status": 200], ["memory": entry]]
         case ("PATCH", _) where parts.count == 3 && parts[1] == "corrections":
             guard parts[2] != "k409" else { return [["status": 409], ["error": "changed", "detail": "改完以后这一条又被改过了，没有撤销"]] }
             return [["status": 200], ["correction": ["id": parts[2], "action": "cancel", "line": "取消了提醒「打电话」（明天 09:00）",
@@ -288,6 +298,12 @@ final class MockGateway: @unchecked Sendable {
 
     private func error(_ status: Int, _ code: String, _ detail: String) -> [Any] {
         [["status": status], ["error": code, "detail": detail]]
+    }
+
+    static func fact(_ id: String, changed: Int) -> [String: Any] {
+        ["id": id, "kind": "fact", "line": "妈妈叫王芳", "section": "家人和朋友", "status": "active", "replaced_by": NSNull(),
+         "removed_by": NSNull(), "origin": "said", "conversation_id": "c1", "turn": 1, "created_ms": 1, "changed_ms": changed,
+         "rule": NSNull(), "values_filled": true]
     }
 
     static var question: [String: Any] { ["id": "q1", "conversation_id": "c1", "seq": 2, "role": "user", "proactive": false,

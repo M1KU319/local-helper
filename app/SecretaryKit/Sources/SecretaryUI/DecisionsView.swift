@@ -17,6 +17,10 @@ struct DecisionsView: View {
 
     var body: some View {
         ScrollViewReader { proxy in List {
+            #if os(iOS)
+            // 标签栏满五个了，再多一个就收进“更多”：“记住的事”从这里点进去（Mac 上在侧栏里）。
+            NavigationLink(value: Router.DecisionsPage.memory) { Label("记住的事", systemImage: "bookmark") }
+            #endif
             if let week {
                 Section {
                     WeekHeader(week: week)
@@ -57,6 +61,7 @@ struct DecisionsView: View {
             switch $0 {
             case .errand(let id): ErrandView(id: id)
             case .names(let mine): NamesView(mine: mine)
+            case .memory: MemoryView()
             }
         }
         .onAppear {
@@ -292,21 +297,31 @@ struct BasisBadge: View {
 }
 
 /// “为什么”：一条提醒或主动消息背后替你定的事（为什么有这条、时间怎么定的、为什么这时候才说），先发生的在上。
+/// 记住的一条：什么时候记下的、你后来怎么改的，下面是你说的那句原话，点进去看那一轮。
 struct WhySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let query: DecisionQuery
     @State private var rows: [Decision]?
     @State private var failure: String?
+    /// 正打开着的那一轮。
+    @State private var turn: TurnKey?
 
     var body: some View {
         NavigationStack {
             Group {
                 if let rows, rows.isEmpty {
                     ContentUnavailableView("没有记下替你定的事", systemImage: "list.bullet.clipboard",
-                                           description: Text("这条不是秘书定的，比如在 Mac 上用命令建的提醒。"))
+                                           description: Text(query.memoryID == nil ? "这条不是秘书定的，比如在 Mac 上用命令建的提醒。"
+                                                             : "这条是你自己写的，不是秘书定的。"))
                 } else if let rows {
-                    List(rows.reversed()) { DecisionRow(decision: $0) }
+                    List(rows.reversed()) { d in
+                        DecisionRow(decision: d)
+                        if query.memoryID != nil, let c = d.conversationID, let n = d.turn {
+                            let key = TurnKey(conversationID: c, turn: n)
+                            Button { turn = key } label: { said(key).contentShape(Rectangle()) }.buttonStyle(.plain)
+                        }
+                    }
                 } else if let failure {
                     ContentUnavailableView("取不到", systemImage: "exclamationmark.icloud", description: Text(failure))
                 } else {
@@ -324,6 +339,13 @@ struct WhySheet: View {
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 360)
         #endif
+        .sheet(item: $turn) { key in
+            #if os(macOS)
+            TurnDetailView(key: key).frame(minWidth: 620, minHeight: 560)
+            #else
+            TurnDetailView(key: key)
+            #endif
+        }
         .task {
             do {
                 rows = try await model.decisions(query).decisions
@@ -331,6 +353,20 @@ struct WhySheet: View {
                 failure = SecretaryError.message(error)
             }
         }
+    }
+
+    /// 那一轮你说的那句（本机同步来的）。
+    private func said(_ key: TurnKey) -> some View {
+        let question = model.messages(in: key.conversationID).first { $0.role == .user && $0.turn == key.turn }
+        return HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(question.map { "你 \(Fmt.short($0.createdMs)) 说的" } ?? "你说的那一轮").font(.caption).foregroundStyle(.secondary)
+                if let question { Text(question.text) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .accessibilityHint("看这一轮的过程")
     }
 }
 

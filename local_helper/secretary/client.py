@@ -189,6 +189,18 @@ class Client:
         """自己传的口述备忘转出的文字（第 3.8 节）：每条 {ext_id, status, …}，顺序和 ext_ids 一样。"""
         return self.call("POST", "/v1/memos", {"ext_ids": ext_ids})["memos"]
 
+    def memory(self) -> list[dict]:
+        """在用的每一条记住的事（第 3.10 节），照两个文件里的先后。"""
+        return self.call("GET", "/v1/memory")["memory"]
+
+    def remember(self, kind: str, line: str) -> dict:
+        """在 App 里加一条：kind 是 fact、habit。"""
+        return self.call("POST", "/v1/memory", {"kind": kind, "line": line})["memory"]
+
+    def rewrite(self, memory_id: str, line: str | None) -> dict:
+        """在 App 里改一条（不在用的回到在用）；line=None：不用了。"""
+        return self.call("PATCH", f"/v1/memory/{memory_id}", {"line": line})["memory"]
+
     def correction(self, correction_id: str, **patch) -> dict:
         """撤销在对话里的一处改动（第 3.11 节）：status="undone"。"""
         return self.call("PATCH", f"/v1/corrections/{correction_id}", patch)["correction"]
@@ -198,7 +210,7 @@ class Client:
         return self.call("PATCH", f"/v1/learn/{learn_id}", body)["learn"]
 
     def decisions(self, **query) -> dict:
-        """替你定的事（第 3.9 节）：limit、before、mine，筛法最多一种（reminder_id、message_id、conversation_id + turn）。"""
+        """替你定的事（第 3.9 节）：limit、before、mine，筛法最多一种（reminder_id、message_id、conversation_id + turn、memory_id）。"""
         return self.call("GET", "/v1/decisions", query)
 
     # ───────────── 传文件（第 3.7 节）─────────────

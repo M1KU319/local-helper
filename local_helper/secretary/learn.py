@@ -59,8 +59,8 @@ SCHEMA = schema(habit={"type": ["string", "null"]})
 AGAIN_KIND = {("followup", corrections.CANCEL): "取消我自己记下的跟进",
               ("heard", corrections.CANCEL): "取消我从口述备忘里听出来的提醒",
               ("remind", corrections.CANCEL): "取消我建的提醒", ("time", corrections.RETIME): "改我定的提醒时间",
-              ("remember", corrections.UNDO): "撤销我记下的事", ("remember", corrections.EDIT): "在文件里改我记下的事",
-              ("remember", corrections.REMOVE): "在文件里删我记下的事"}
+              ("remember", corrections.UNDO): "撤销我记下的事", ("remember", corrections.EDIT): "改我记下的事",
+              ("remember", corrections.REMOVE): "去掉我记下的事"}
 ANSWERS = ("yes", "no", "edit")
 STATUS = {"yes": "yes", "no": "no", "edit": "edited"}
 
@@ -104,8 +104,8 @@ def did(c: dict) -> str:
         (bd, bt), (ad, at) = (x.split("）") for x in (c["before"], c["after"]))
         return f"把“{line}”从 {bt} 改到 {at}" if bd == ad else f"把“{line}”从 {c['before']} 改到 {c['after']}"
     return {corrections.UNDO: f"撤销了记下的“{c['before']}”",
-            corrections.EDIT: f"在文件里把“{c['before']}”改成“{c['after']}”",
-            corrections.REMOVE: f"在文件里删掉了记下的“{c['before']}”"}[a]
+            corrections.EDIT: f"把记下的“{c['before']}”改成“{c['after']}”",
+            corrections.REMOVE: f"{c['after']}记下的“{c['before']}”"}[a]
 
 
 def because(c: dict, trigger: str) -> str:

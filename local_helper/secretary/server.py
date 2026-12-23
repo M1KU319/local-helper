@@ -4,7 +4,7 @@
 另听一个 Unix 套接字 pair.sock，只做一件事：给同一台 Mac 上的 App 一份配对的内容（pairing.py）。
 起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
 
-一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 17 个接口之一
+一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 19 个接口之一
 → 回答分块加密传回：第 0 块（状态行，流式接口连同 accepted）马上发，之后每 250 毫秒最多一块。
 第 9 步解密之前的错是外层错误（没加密）；之后的错放在加密回答里。
 
@@ -98,11 +98,14 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("PUT", r"/v1/blobs/sha256:([0-9a-f]{64})", "blob"),
     ("POST", r"/v1/memos", "memos"),
     ("GET", r"/v1/decisions", "decisions"),
-    ("PATCH", r"/v1/memory/([fh][0-9]{1,9})", "memory"),
+    ("GET", r"/v1/memory", "memory"),
+    ("POST", r"/v1/memory", "memory_add"),
+    ("PATCH", r"/v1/memory/([fh][0-9]{1,9})", "memory_change"),
     ("PATCH", rf"/v1/corrections/({UUID})", "correction"),
     ("PATCH", rf"/v1/learn/({UUID})", "learn"),
 )]
 MAX_REASON = 200
+ONE_LINE = f"line 是一行，最多 {memory.MAX_LINE} 字"
 _UNSET = object()
 
 
@@ -262,6 +265,12 @@ def _int(v, lo: int, hi: int) -> bool:
 def _str(v) -> bool:
     """字符串，且不带 \\u0000（PostgreSQL 的 jsonb 存不了它）。"""
     return isinstance(v, str) and "\x00" not in v
+
+
+def _line(v) -> str | None:
+    """你在 App 里写的一句，去掉两头的空白；空的、不止一行的（和读文件一样的分法）、超过 MAX_LINE 字的：None。"""
+    s = v.strip() if _str(v) else ""
+    return s if len(s.splitlines()) == 1 and len(s) <= memory.MAX_LINE else None
 
 
 def where(e: BaseException) -> str:
@@ -890,7 +899,7 @@ class Entrance:
 
     async def do_decisions(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         limit, before, mine = body.get("limit", 50), body.get("before"), body.get("mine", False)
-        by = {k: body[k] for k in ("reminder_id", "message_id", "conversation_id", "errand_id", "point") if k in body}
+        by = {k: body[k] for k in ("reminder_id", "message_id", "conversation_id", "errand_id", "memory_id", "point") if k in body}
         turn = body.get("turn")
         if not (set(body) <= {"limit", "before", "mine", "turn", *by}
                 and _int(limit, 1, decisions.MAX) and (before is None or _int(before, 1, 1 << 62))
@@ -898,7 +907,7 @@ class Entrance:
                 and by.get("point", decisions.NAME) == decisions.NAME
                 and (turn is None or ("conversation_id" in by and _int(turn, 1, 999_999_999)))):
             raise Api(400, "bad_request", f"limit 1–{decisions.MAX}；before 是上一页最后一条的 seq；mine 是 true/false；"
-                      "筛法最多一种：reminder_id、message_id、conversation_id（可以带 turn）、errand_id、point（只有 name）")
+                      "筛法最多一种：reminder_id、message_id、conversation_id（可以带 turn）、errand_id、memory_id、point（只有 name）")
         await reply.answer(200, await asyncio.to_thread(self._decisions, limit, before, mine, by, turn))
 
     def _decisions(self, limit: int, before: int | None, mine: bool, by: dict, turn: int | None) -> dict:
@@ -906,22 +915,54 @@ class Entrance:
             return {**decisions.listing(conn, limit=limit, before=before, mine=mine, turn=turn, **by),
                     "freshness": self._freshness(conn, ERRAND_SOURCE)}
 
-    # 记住的事（第 3.10 节）：撤销
+    # 记住的事（第 3.10 节）：看、改一句、去掉、加一条；撤销“记下了”
 
-    async def do_memory(self, caller: Caller, reply: Reply, body: dict, receive, mid: str) -> None:
-        if body != {"status": "removed"}:
-            raise Api(400, "bad_request", '只能是 {"status":"removed"}（撤销：标成不用了，不是彻底删除）')
-        await reply.answer(200, {"memory": await asyncio.to_thread(self._undo, caller.keyid, mid)})
+    async def do_memory(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        if body:
+            raise Api(400, "bad_request", "没有参数：在用的一次全给")
+        out, pulled = await asyncio.to_thread(self._memory)
+        if pulled:                                    # 文件里刚改的、刚写的：补上里面的名字
+            self.spawn(asyncio.to_thread(self.sync_memory))
+        await reply.answer(200, out)
 
-    def _undo(self, device_id: str, mid: str) -> dict:
+    def _memory(self) -> tuple[dict, int]:
+        entries, pulled = memory.listing(self.memory_files())
+        with self.pool.connection() as conn:
+            return {"memory": [memory.entry_obj(e) for e in entries], "freshness": self._freshness(conn)}, pulled
+
+    async def do_memory_add(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        kind, line = body.get("kind"), _line(body.get("line"))
+        if set(body) != {"kind", "line"} or kind not in ("fact", "habit") or line is None:
+            raise Api(400, "bad_request", f'写成 {{"kind":"fact"或"habit","line":"一句"}}；{ONE_LINE}')
+        await self._by_hand(reply, memory.add, memory.KIND[kind], line, {"by": "app", "device_id": caller.keyid})
+
+    async def do_memory_change(self, caller: Caller, reply: Reply, body: dict, receive, mid: str) -> None:
+        by = {"by": "app", "device_id": caller.keyid}
+        if body == {"status": "removed"}:
+            e = await self._memory_call(memory.undo, mid, {"by": "undo", "device_id": caller.keyid}, by)
+            return await reply.answer(200, {"memory": memory.entry_obj(e[0])})
+        line = _line(body.get("line"))
+        if set(body) != {"line"} or (line is None and body["line"] is not None):
+            raise Api(400, "bad_request", '三选一：{"line":"改过的一句"}（不在用的回到在用）、{"line":null}（不用了，等于在文件里删这一行）、'
+                      f'{{"status":"removed"}}（撤销“记下了”：它换掉的那条回来）；{ONE_LINE}')
+        await self._by_hand(reply, memory.edit, mid, line, by)
+
+    async def _by_hand(self, reply: Reply, fn: Callable, *args) -> None:
+        """在 App 里写了一条：回它现在的样子，后台补上里面的名字（习惯管着程序哪一样也是这时认的）。"""
+        e = await self._memory_call(fn, *args)
+        if e["status"] == "active" and e["values"] is None:
+            self.spawn(asyncio.to_thread(self.sync_memory))
+        await reply.answer(200, {"memory": memory.entry_obj(e)})
+
+    async def _memory_call(self, fn: Callable, *args):
         try:
-            e, _ = memory.undo(self.memory_files(), mid, {"by": "undo", "device_id": device_id},
-                               {"by": "app", "device_id": device_id})
-            return memory.entry_obj(e)
+            return await asyncio.to_thread(fn, self.memory_files(), *args)
         except memory.Gone:
             raise Api(410, "erased", "这一条已经彻底删了（local-helper erase memory）") from None
         except memory.NotFound:
             raise Api(404, "not_found", "没有这一条") from None
+        except memory.Duplicate:
+            raise Api(409, "duplicate", "已经记着一样的一句了") from None
 
     def memory_files(self) -> memory.Files:
         return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits))

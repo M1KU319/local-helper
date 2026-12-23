@@ -40,7 +40,17 @@ public protocol SecretaryClient: Sendable {
     /// `PATCH /v1/reminders/{id}`：标完成、推迟、取消（可以带原因）、跳过下一次，四选一。
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder
 
-    /// `PATCH /v1/memory/{id}`（接口 3.10）：撤销秘书记下的一件事（标成不用了，不是彻底删除）。
+    /// `GET /v1/memory`（接口 3.10）：在用的每一条记住的事。Mac 先读回两个文件里的改动再给。
+    func memory() async throws -> MemoryPage
+
+    /// `POST /v1/memory`：加一条，等于在文件里加一行。已经有一字不差的就给那一条。
+    func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry
+
+    /// `PATCH /v1/memory/{id}`：改成这一句，等于在文件里改这一行（不在用的回到在用）；nil 是不用了，等于删这一行。
+    /// 改成和别的一条一字不差的抛 `409 duplicate`。
+    func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry
+
+    /// `PATCH /v1/memory/{id}`：撤销秘书记下的一件事（标成不用了，它换掉的那条回来；不是彻底删除）。
     func undo(memory id: String) async throws -> MemoryEntry
 
     /// `PATCH /v1/corrections/{id}`（接口 3.11）：撤销在对话里让它改的，改回原来的。改完以后又被改过的抛 `409 changed`。

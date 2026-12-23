@@ -67,19 +67,81 @@ struct MemoryTests {
         try await m.syncOnce(wait: 0)
         let key = TurnKey(conversationID: "c-mom", turn: 1)
         let e = try #require(m.cache.memory(of: key).first)
-        #expect(e.id == "f1" && e.line == "妈妈叫王芳" && e.kind == .fact && e.status == .active)
+        #expect(e.line == "妈妈叫王芳" && e.kind == .fact && e.status == .active)
         let ds = try await fake.decisions(DecisionQuery(conversationID: "c-mom", turn: 1)).decisions
-        #expect(ds.map(\.point) == ["remember"] && ds[0].memoryID == "f1" && ds[0].basis == .said)
+        #expect(ds.map(\.point) == ["remember"] && ds[0].memoryID == e.id && ds[0].basis == .said)
 
         try await m.undo(e)
-        #expect(m.cache.memory["f1"]?.status == .removed && m.cache.memory["f1"]?.statusText == "已撤销")
-        try await m.undo(m.cache.memory["f1"]!)
+        #expect(m.cache.memory[e.id]?.status == .removed && m.cache.memory[e.id]?.statusText == "已撤销")
+        try await m.undo(m.cache.memory[e.id]!)
         try await m.syncOnce(wait: 0)
-        #expect(m.cache.memory["f1"]?.removedBy == "undo")
+        #expect(m.cache.memory[e.id]?.removedBy == "undo")
 
         await fake.erase(conversation: "c-mom")
         try await m.syncOnce(wait: 0)
-        #expect(m.cache.memory["f1"] == nil)
+        #expect(m.cache.memory[e.id] == nil)
         await #expect(throws: SecretaryError.erased("这一条")) { try await m.undo(e) }
+    }
+
+    /// “记住的事”那一页：在用的每一条，两类都有；改一句、去掉、撤回、加一条都当场换在原处；对话里又记下一条，同步到了就该重取。
+    @Test func thePageEditsDropsPutsBackAndAdds() async throws {
+        let (m, fake) = try model()
+        #expect(m.memory == nil)
+        try await m.syncOnce(wait: 0)
+        try await m.loadMemory()
+        #expect(m.memory!.map(\.id) == ["f1", "f2", "f3", "f4", "f5", "h3", "h4", "h2"])      // 撤销了的 h1 不在
+        #expect(m.memory!.map(\.originText) == ["你改的", "你说的", "你写的", "你写的", "你写的", "学来的", "你写的", "你说的"])
+
+        let e = m.memory![1], news = m.memoryNews
+        try await m.rewrite(e, "对花生和腰果过敏")
+        #expect(m.memory![1].line == "对花生和腰果过敏" && m.memory![1].origin == "edited")
+        #expect(m.cache.memory["f2"]?.line == "对花生和腰果过敏")                              // 说它的那一轮下面也是新的
+        let d = try await fake.decisions(DecisionQuery(memoryID: "f2")).decisions
+        #expect(d.count == 1 && d[0].corrections.map(\.line) == ["你改了：在 App 里把「\(e.line)」改成「对花生和腰果过敏」"])
+
+        try await m.drop(m.memory![1])
+        #expect(m.memory![1].status == .removed && m.memory![1].statusText == "已去掉")
+        try await m.syncOnce(wait: 0)
+        #expect(m.memoryNews == news + 1)                                                    // 说过的那条变了：同步带来
+        try await m.loadMemory(keepDropped: true)
+        #expect(m.memory!.map(\.id) == ["f1", "f2", "f3", "f4", "f5", "h3", "h4", "h2"])      // 还在原处，好撤回
+        try await m.putBack(m.memory![1])
+        #expect(m.memory![1].status == .active && m.memory![1].line == "对花生和腰果过敏")
+
+        let id = try await m.remember(.habit, "周末不谈工作")
+        #expect(id == "h5" && m.memory!.last?.id == "h5" && m.memory!.last?.origin == "written")
+        #expect(try await m.remember(.habit, "周末不谈工作") == "h5" && m.memory!.count == 9)
+        await #expect(throws: SecretaryError.api(status: 409, code: "duplicate", detail: "已经记着一样的一句了", turn: nil)) {
+            try await m.rewrite(m.memory![5], "周末不谈工作")
+        }
+        try await m.drop(m.memory!.last!)
+        try await m.loadMemory()                                                             // 重新进这一页：去掉的不留
+        #expect(m.memory!.map(\.id) == ["f1", "f2", "f3", "f4", "f5", "h3", "h4", "h2"])
+
+        m.send("记住，我妈叫赵敏", in: "c-mom")
+        await eventually { m.live["c-mom"] == nil }
+        let before = m.memoryNews
+        try await m.syncOnce(wait: 0)
+        #expect(m.memoryNews == before + 1)
+        try await m.loadMemory(keepDropped: true)
+        #expect(m.memory!.contains { $0.line == "妈妈叫赵敏" })
+        await fake.erase(conversation: "c-mom")
+        let gone = m.memory!.first { $0.line == "妈妈叫赵敏" }!
+        await #expect(throws: SecretaryError.erased("这一条")) { try await m.rewrite(gone, "x") }
+        #expect(!m.memory!.contains { $0.id == gone.id })
+    }
+
+    /// 刚去掉的几条留在原来的位置：跟在原来排在它前面、还在的那条后面；前面没有的放在这一类的最前。
+    @Test func droppedOnesStayWhereTheyWere() {
+        func e(_ id: String, _ section: String? = nil, dropped: Bool = false) -> MemoryEntry {
+            MemoryEntry(id: id, kind: id.hasPrefix("f") ? .fact : .habit, line: id, section: section, status: dropped ? .removed : .active,
+                        removedBy: dropped ? "app" : nil, conversationID: nil, turn: nil, createdMs: 1)
+        }
+        let old = [e("f1", "健康", dropped: true), e("f2", "健康"), e("f3", "健康", dropped: true), e("f4", "健康", dropped: true),
+                   e("f5", "其他", dropped: true), e("h1"), e("h2", dropped: true)]
+        let new = [e("f2", "健康"), e("f6", "健康"), e("h1"), e("h3")]
+        #expect(AppModel.keeping(old, in: new).map(\.id) == ["f1", "f2", "f3", "f4", "f5", "f6", "h1", "h2", "h3"])
+        #expect(AppModel.keeping(old, in: [e("h2")]).map(\.id) == ["f1", "f3", "f4", "f5", "h2"])     // 在别处写回来了：用新的
+        #expect(AppModel.keeping([], in: new) == new)
     }
 }

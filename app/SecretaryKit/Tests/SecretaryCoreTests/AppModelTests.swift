@@ -33,6 +33,9 @@ final class StubClient: SecretaryClient {
     func detail(in conversationID: String, turn: Int) async throws -> TurnDetail { fatalError() }
     func decisions(_ query: DecisionQuery) async throws -> DecisionPage { fatalError() }
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder { fatalError() }
+    func memory() async throws -> MemoryPage { fatalError() }
+    func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry { fatalError() }
+    func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry { fatalError() }
     func undo(memory id: String) async throws -> MemoryEntry { fatalError() }
     func undo(correction id: String) async throws -> Correction { fatalError() }
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { fatalError() }
@@ -64,7 +67,7 @@ struct AppModelTests {
         #expect(m.connection == .online)
         #expect(m.cache.cursor != "0" && m.cache.syncedMs != nil)
         // “每天的事”排在哪儿看现在几点（吃药的提醒每天 8 点来一条），不比它。
-        #expect(m.conversations.map(\.id).filter { $0 != FakeDemo.daily } == [FakeDemo.trip, FakeDemo.inbox, FakeDemo.vaccine, FakeDemo.review])
+        #expect(m.conversations.map(\.id).filter { $0 != FakeDemo.daily } == [FakeDemo.trip, FakeDemo.inbox, FakeDemo.vaccine, FakeDemo.review, FakeDemo.peanut])
         #expect(m.cache.lastMessage(in: FakeDemo.inbox)?.reason == "job_failed")
         #expect(m.conversations.allSatisfy { m.cache.unread(in: $0.id) == 0 })
         #expect(m.cache.lastMessage(in: FakeDemo.trip)?.proactive == true)
@@ -242,7 +245,7 @@ struct AppModelTests {
         let m = try AppModel(client: demoFake(), device: me, store: store, pairing: nil)
         try await m.syncOnce(wait: 0)
         #expect(m.cache.conversations["gone"] == nil)
-        #expect(m.conversations.count == 5)
+        #expect(m.conversations.count == 6)
     }
 
     @Test func offlineStillShowsWhatWasSynced() async throws {
@@ -251,7 +254,7 @@ struct AppModelTests {
         try await online.syncOnce(wait: 0)
 
         let offline = try AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: nil)
-        #expect(offline.conversations.count == 5)
+        #expect(offline.conversations.count == 6)
         #expect(offline.messages(in: FakeDemo.review).count == 5)
         await #expect(throws: SecretaryError.macUnreachable) { try await offline.syncOnce(wait: 0) }
     }
@@ -355,7 +358,7 @@ struct AppModelTests {
         #expect(m.isPaired && m.pairing?.local == "http://127.0.0.1:8091/lh")
         m.setActive(false)
         try await m.syncOnce(wait: 0)
-        #expect(m.conversations.count == 5)
+        #expect(m.conversations.count == 6)
 
         try await m.forgetPairing()
         #expect(!m.isPaired && m.conversations.isEmpty)

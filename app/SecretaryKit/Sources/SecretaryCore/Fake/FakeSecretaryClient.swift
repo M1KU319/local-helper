@@ -182,14 +182,65 @@ public actor FakeSecretaryClient: SecretaryClient {
         return world.decisions(query)
     }
 
-    public func undo(memory id: String) async throws -> MemoryEntry {
+    public func memory() async throws -> MemoryPage {
         try authorized()
+        return MemoryPage(memory: world.memoryInUse, freshness: world.freshness(now: Clock.nowMs))
+    }
+
+    public func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry {
+        try authorized()
+        let line = try oneLine(line)
+        if let twin = world.memoryInUse.first(where: { $0.kind == kind && $0.line == line }) { return twin }
+        let e = MemoryEntry(id: world.nextMemoryID(kind), kind: kind, line: line, section: kind == .fact ? "其他" : nil,
+                            origin: "written", conversationID: nil, turn: nil, createdMs: Clock.nowMs)
+        world.put(e)
+        return e
+    }
+
+    public func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry {
+        try authorized()
+        var e = try remembered(id)
+        guard let line = try line.map(oneLine) else {
+            guard e.status == .active else { return e }
+            (e.status, e.removedBy, e.changedMs) = (.removed, "app", Clock.nowMs)
+            world.put(e)
+            world.corrected(memory: e, "在 App 里去掉了这一条", now: e.changedMs)
+            return e
+        }
+        if world.memoryInUse.contains(where: { $0.kind == e.kind && $0.line == line && $0.id != id }) {
+            throw SecretaryError.api(status: 409, code: "duplicate", detail: "已经记着一样的一句了", turn: nil)
+        }
+        guard e.line != line || e.status != .active else { return e }
+        if e.line != line {
+            world.corrected(memory: e, "在 App 里把「\(e.line)」改成「\(line)」", now: Clock.nowMs)
+            (e.line, e.origin, e.rule) = (line, "edited", nil)
+        }
+        (e.status, e.replacedBy, e.removedBy, e.changedMs) = (.active, nil, nil, Clock.nowMs)
+        world.put(e)
+        return e
+    }
+
+    private func oneLine(_ line: String) throws -> String {
+        let s = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.unicodeScalars.count <= MemoryEntry.maxLine, !s.contains(where: \.isNewline) else {
+            throw SecretaryError.api(status: 400, code: "bad_request", detail: "line 是一行，最多 \(MemoryEntry.maxLine) 字", turn: nil)
+        }
+        return s
+    }
+
+    private func remembered(_ id: String) throws -> MemoryEntry {
         if world.erasedMemory.contains(id) {
             throw SecretaryError.api(status: 410, code: "erased", detail: "这一条已经彻底删了。", turn: nil)
         }
-        guard var e = world.memory[id] else {
+        guard let e = world.memory[id] else {
             throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一条", turn: nil)
         }
+        return e
+    }
+
+    public func undo(memory id: String) async throws -> MemoryEntry {
+        try authorized()
+        var e = try remembered(id)
         guard e.status == .active else { return e }
         e.status = .removed
         e.removedBy = "undo"
@@ -238,10 +289,8 @@ public actor FakeSecretaryClient: SecretaryClient {
         }
         let now = Clock.nowMs
         if status != .no, l.about == .habit {
-            let id = "h" + String((world.memory.keys.filter { $0.hasPrefix("h") }.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1)
-            // 学来的习惯不在哪个对话里说过：不进同步（真后台也一样），只在 Mac 的“我的习惯”文件里。
-            world.memory[id] = MemoryEntry(id: id, kind: .habit, line: line, origin: "learned", conversationID: nil, turn: nil,
-                                           createdMs: now)
+            let id = world.nextMemoryID(.habit)
+            world.put(MemoryEntry(id: id, kind: .habit, line: line, origin: "learned", conversationID: nil, turn: nil, createdMs: now))
             l.habitID = id
         }
         (l.status, l.line, l.changedMs) = (status, line, now)

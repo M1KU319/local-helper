@@ -1,0 +1,294 @@
+import SwiftUI
+import SecretaryCore
+
+/// 记住的事（接口 3.10）：秘书记着的关于你的事（按节分）和你的习惯。每一条能改一句、去掉（马上能撤回）、看为什么；
+/// 每一块能加一条。改的就是 Mac 上“关于我”“我的习惯”那两个文件，在文件里改也一样。
+/// 进这一页取一次；对话里说的、改的一同步到就重新取；在文件里刚改的点刷新（iPhone 下拉）。
+struct MemoryView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    /// 正在写的：改哪一条，或者往哪一块加。
+    @State private var writing: Writing?
+    @State private var draft = ""
+    @State private var why: DecisionQuery?
+    /// 没取到的说法；取到了是 nil。
+    @State private var unreachable: String?
+    /// 改一句、去掉这些没做成。
+    @State private var failure: String?
+    @State private var opened = false
+
+    enum Writing: Hashable {
+        case edit(String)
+        case add(MemoryEntry.Kind)
+    }
+
+    var body: some View {
+        Group {
+            if let entries = model.memory {
+                list(entries)
+            } else if let unreachable {
+                ContentUnavailableView {
+                    Label("取不到", systemImage: "exclamationmark.icloud")
+                } description: {
+                    Text(unreachable)
+                } actions: {
+                    Button("再取一次") { Task { await load() } }
+                }
+            } else {
+                ProgressView("正在从 Mac 上取…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .navigationTitle("记住的事")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #else
+        .toolbar {
+            Button { Task { await load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                .keyboardShortcut("r")
+                .help("在 Mac 的文件里刚改的，点一下就取过来")
+        }
+        #endif
+        .task(id: Reload(news: model.memoryNews, online: model.connection == .online)) {
+            await load(keepDropped: opened)
+            opened = true
+        }
+        .task(id: model.memory == nil) {
+            guard let id = router.editingMemory, let e = model.memory?.first(where: { $0.id == id }) else { return }
+            router.editingMemory = nil
+            start(.edit(id), with: e.line)
+        }
+        // 刚写的一条：Mac 上的本地模型认出它管着哪个默认值以后（几秒），那一句才出来；换掉的旧习惯也是那时没的。
+        .task(id: waiting) {
+            var pause = 2
+            while !waiting.isEmpty, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(pause))
+                await load(keepDropped: true)
+                pause = min(pause * 2, 60)
+            }
+        }
+        .sheet(item: $why) { WhySheet(query: $0) }
+        .errorAlert($failure)
+    }
+
+    private struct Reload: Equatable {
+        var news: Int
+        var online: Bool
+    }
+
+    private var waiting: [String] {
+        (model.memory ?? []).filter { $0.status == .active && $0.valuesFilled == false }.map(\.line)
+    }
+
+    private func list(_ entries: [MemoryEntry]) -> some View {
+        ScrollViewReader { proxy in
+            List {
+                if let unreachable {
+                    Label("\(unreachable)下面是上一次取到的。", systemImage: "wifi.exclamationmark").font(.callout).foregroundStyle(.orange)
+                }
+                ForEach(Self.groups(entries)) { g in
+                    Section(g.title) {
+                        if g.entries.isEmpty, !entries.contains(where: { $0.kind == g.kind }) {
+                            Text(Self.empty(g.kind)).foregroundStyle(.secondary)
+                        }
+                        ForEach(g.entries) { row($0) }
+                        if g.adds { adder(g.kind) }
+                    }
+                }
+            }
+            .refreshable { await load() }
+            .modifier(ScrollForScreenshot(proxy: proxy, id: "add-habit"))
+        }
+    }
+
+    // MARK: - 一条
+
+    @ViewBuilder
+    private func row(_ e: MemoryEntry) -> some View {
+        if writing == .edit(e.id) {
+            MemoryEditor(prompt: "改成…", line: $draft, save: { save { try await model.rewrite(e, $0) } }, cancel: { writing = nil })
+        } else {
+            MemoryRow(entry: e, edit: { start(.edit(e.id), with: e.line) }, drop: { run { try await model.drop(e) } },
+                      putBack: { run { try await model.putBack(e) } }, why: { why = DecisionQuery(memoryID: e.id) })
+        }
+    }
+
+    @ViewBuilder
+    private func adder(_ kind: MemoryEntry.Kind) -> some View {
+        if writing == .add(kind) {
+            MemoryEditor(prompt: kind == .fact ? "关于你的一件事" : "以后都照着办的一条", line: $draft,
+                         save: { save { _ = try await model.remember(kind, $0) } }, cancel: { writing = nil })
+        } else {
+            Button { start(.add(kind), with: "") } label: { Label("加一条", systemImage: "plus") }
+                .buttonStyle(.borderless)
+                .id(kind == .fact ? "add-fact" : "add-habit")
+        }
+    }
+
+    private func start(_ what: Writing, with line: String) {
+        draft = line
+        writing = what
+    }
+
+    /// 写好的一句送过去；成了才收起来，没成的字还在。
+    private func save(_ work: @escaping @MainActor (String) async throws -> Void) {
+        let line = MemoryEditor.oneLine(draft)
+        run {
+            try await work(line)
+            writing = nil
+        }
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await work()
+            } catch {
+                failure = SecretaryError.message(error)
+            }
+        }
+    }
+
+    private func load(keepDropped: Bool = false) async {
+        do {
+            try await model.loadMemory(keepDropped: keepDropped)
+            unreachable = nil
+        } catch {
+            if !Task.isCancelled { unreachable = SecretaryError.message(error) }
+        }
+    }
+
+    // MARK: - 分块
+
+    struct Block: Identifiable {
+        var id: String { title }
+        let title: String
+        let kind: MemoryEntry.Kind
+        let entries: [MemoryEntry]
+        /// 这一节最后有“加一条”。
+        let adds: Bool
+    }
+
+    /// 关于你按节分（照文件里的先后），“其他”放在最后：加的一条就记在那一节。再是你的习惯。
+    static func groups(_ entries: [MemoryEntry]) -> [Block] {
+        [MemoryEntry.Kind.fact, .habit].flatMap { kind -> [Block] in
+            let its = entries.filter { $0.kind == kind }, home = kind == .fact && !its.isEmpty ? "其他" : nil
+            var names: [String?] = []
+            for e in its where !names.contains(e.section) { names.append(e.section) }
+            names = names.filter { $0 != home } + [home]
+            let label = kind == .fact ? "关于你" : "你的习惯"
+            return names.map { n in
+                Block(title: n.map { "\(label) · \($0)" } ?? label, kind: kind, entries: its.filter { $0.section == n }, adds: n == home)
+            }
+        }
+    }
+
+    static func empty(_ kind: MemoryEntry.Kind) -> String {
+        kind == .fact ? "跟秘书说“记住……”，它就记在这里。" : "跟秘书说“以后都……”，它就记在这里，以后照着办。"
+    }
+}
+
+/// 一条：那一句；下面小字写哪天、哪儿来的，管着程序默认值的写管着什么。去掉的划掉、留在原处，能撤回。
+struct MemoryRow: View {
+    let entry: MemoryEntry
+    let edit: () -> Void
+    let drop: () -> Void
+    let putBack: () -> Void
+    let why: () -> Void
+
+    var body: some View {
+        let active = entry.status == .active
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.line)
+                    .strikethrough(!active)
+                    .foregroundStyle(active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                    .textSelection(.enabled)
+                if active, let rule = entry.rule {
+                    Label(rule, systemImage: "gearshape").font(.caption).foregroundStyle(.green)
+                }
+                HStack(spacing: 10) {
+                    Text(Self.caption(entry)).font(.caption).foregroundStyle(.secondary)
+                    if Self.hasWhy(entry) { WhyButton(action: why) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if active {
+                Menu {
+                    Button("改一句", action: edit)
+                    Button("不用了", role: .destructive, action: drop)
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3)
+                }
+                .menuIndicator(.hidden)
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .accessibilityLabel("改一句或去掉")
+            } else {
+                Button("撤回", action: putBack).buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        .padding(.vertical, 2)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        #if os(iOS)
+        .swipeActions(edge: .trailing) {
+            if active {
+                Button("不用了", action: drop).tint(.red)
+                Button("改一句", action: edit).tint(.orange)
+            }
+        }
+        #endif
+    }
+
+    /// “12月9日 · 你说的”；你改过的写改的那天；去掉了的写已去掉。
+    static func caption(_ e: MemoryEntry, now: Date = .now) -> String {
+        guard e.status == .active else { return e.statusText! }
+        return "\(Fmt.short(e.origin == "edited" ? e.changedMs : e.createdMs, now: now)) · \(e.originText)"
+    }
+
+    /// 你亲手写的不是它定的，没有“为什么”。
+    static func hasWhy(_ e: MemoryEntry) -> Bool { e.origin != "written" }
+}
+
+/// 写一句：改的、加的都用它。只有一行：贴进来的换行变成空格，按回车就是记下。
+struct MemoryEditor: View {
+    let prompt: String
+    @Binding var line: String
+    let save: () -> Void
+    let cancel: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let ok = Self.fits(line)
+        VStack(alignment: .leading, spacing: 8) {
+            TextField(prompt, text: $line, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { if ok { save() } }
+                .onChange(of: line) { old, new in
+                    guard new.contains(where: \.isNewline) else { return }
+                    line = Self.oneLine(new)
+                    if new.last?.isNewline == true, new.dropLast() == old, Self.fits(old) { save() }
+                }
+            HStack {
+                Button("记下", action: save).buttonStyle(.borderedProminent).disabled(!ok)
+                Button("算了", action: cancel).buttonStyle(.bordered)
+                if line.unicodeScalars.count > MemoryEntry.maxLine {
+                    Text("一句最多 \(MemoryEntry.maxLine) 字").font(.caption).foregroundStyle(.red)
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(.vertical, 4)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        .onAppear { focused = true }
+    }
+
+    static func oneLine(_ s: String) -> String {
+        s.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func fits(_ s: String) -> Bool {
+        let line = oneLine(s)
+        return !line.isEmpty && line.unicodeScalars.count <= MemoryEntry.maxLine
+    }
+}

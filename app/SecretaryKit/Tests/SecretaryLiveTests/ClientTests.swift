@@ -134,6 +134,20 @@ struct ClientTests {
             try await c.undo(memory: "f404")
         }
 
+        let kept = try await c.memory().memory
+        #expect(gateway.with { $0.envelopes.last!["method"] as? String } == "GET")
+        #expect(kept.map(\.line) == ["妈妈叫王芳"] && kept[0].section == "家人和朋友" && kept[0].valuesFilled == true)
+        let edited1 = try await c.rewrite(memory: "f1", "妈妈叫赵敏")
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["line": "妈妈叫赵敏"])
+        #expect(edited1.line == "妈妈叫赵敏" && edited1.originText == "你改的" && edited1.valuesFilled == false)
+        let dropped = try await c.rewrite(memory: "f1", nil)
+        #expect(gateway.with { ($0.envelopes.last!["body"] as? [String: Any])?["line"] is NSNull })      // 要写明 null，不是不写
+        #expect(dropped.status == .removed && dropped.statusText == "已去掉")
+        let added = try await c.remember(.habit, "回答先说结论")
+        #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/memory")
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["kind": "habit", "line": "回答先说结论"])
+        #expect(added.kind == .habit && added.section == nil && added.originText == "你写的" && added.turn == nil)
+
         let unfixed = try await c.undo(correction: "k1")
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/corrections/k1")
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "undone"])

@@ -450,10 +450,10 @@ def _names_row(conn: Connection, before: int, mine: list[str]) -> list[dict]:
 
 def listing(conn: Connection, *, limit: int = 50, before: int | None = None, mine: bool = False,
             reminder_id: str | None = None, message_id: str | None = None, conversation_id: str | None = None,
-            turn: int | None = None, errand_id: str | None = None, point: str | None = None) -> dict:
+            turn: int | None = None, errand_id: str | None = None, memory_id: str | None = None, point: str | None = None) -> dict:
     """最近的决定，新的在上（按 seq）。筛法最多一种：这条提醒的；这条主动消息的（它自己的，它连着的提醒的，
     它出自的口述备忘的，它问的那个名字是怎么判断的）；这个对话（这一轮）的；办的这件事的（of_errand，一次全给）；
-    point 是 name：每个名字现在判成什么。mine：只要它自己定的（found、self）。
+    记住的这一条的（什么时候记下的、你后来怎么改的）；point 是 name：每个名字现在判成什么。mine：只要它自己定的（found、self）。
     不筛的时候几样合成一行，seq 是那一组最后一条的：看清单“没什么要说”的按天、按项一条；办的事一件一条（照 mine 筛时，
     有过猜的才有）；名字一共一条。"""
     if errand_id:
@@ -472,6 +472,8 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         if turn is not None:
             sql += " AND (r.payload->>'turn')::int = %s"
             args.append(turn)
+    elif memory_id:
+        sql, args = " AND r.payload->>'memory_id' = %s", [memory_id]
     elif point == NAME:
         table = _NAMES
     else:
@@ -487,7 +489,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         " ORDER BY r.seq DESC LIMIT %s", [*args, limit + 1]).fetchall()
     out = [decision_obj(r) for r in rows]
     corrections.attach(conn, out)
-    if not (reminder_id or message_id or conversation_id or point):
+    if not (reminder_id or message_id or conversation_id or memory_id or point):
         top = before or (1 << 62)
         groups = conn.execute(
             f"SELECT r.payload->'errand'->>'id' AS id, max(r.seq) AS seq, max(r.t_event) AS t FROM records r WHERE {_WRITTEN}"

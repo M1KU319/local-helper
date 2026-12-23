@@ -52,6 +52,13 @@ shoot 23-errand         errand        5
 shoot 24-errand-asked   errand        6 -LHScrollBottom YES
 shoot 25-names          names         5
 shoot 26-name-answered  inbox-name    6 -LHScrollBottom YES
+shoot 27-memory         memory        5
+shoot 28-memory-bottom  memory        6 -LHScrollBottom YES
+shoot 29-memory-edit    memory-edit   5
+shoot 30-memory-dropped memory-dropped 5
+shoot 31-memory-empty   memory-empty  5
+shoot 32-memory-offline memory        5 -LHOffline YES
+shoot 33-why-memory     why-memory    5
 
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 xcrun simctl status_bar "$udid" clear
