@@ -437,6 +437,7 @@ def test_the_same_page_is_given_once(env, tmp_path):
     assert text.count("看完了：热泵补贴的事") == 1 and "12-03 周四 09:01" not in text
     (v,) = versions(env, "c/1")
     assert sum(x["kind"] == "screen.segment" for x in v["found"]) == 5              # 没放字的也算用到了：删除靠它找这一轮
+    assert len(v["found"]) == v["found_total"] == 6                                  # 并在一起的不多数
 
 
 def test_half_a_record_is_opened_and_asked_once_more(env, tmp_path):

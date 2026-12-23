@@ -781,6 +781,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     for s in _spread(query.list_segments(conn, t_from=f, t_to=t, limit=2000)) if f or t else []:
         add((s["source"], SEGMENT, s["ext_id"]), s["t_start"], _segment_line(s), SEGMENT, s["frames"][0],
             (s.get("description") or {}).get("entities"))
+    total = sum(len(x[2]) for x in items.values())       # 下面并在一起时 refs 会接长，先数好
     room, took, texts = MATERIALS if after is None else OPEN_CHARS, [], []        # texts：装进去的每一条的字（_grams）、是哪个窗口
     for k, (at, line, refs, *rest) in items.items():
         day = at.astimezone().date()
@@ -824,7 +825,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         memos += [x["seq"] for x in refs if x["kind"] in (TRANSCRIPT, MEMO)]
         if span:
             spans.append(span)
-    return "\n".join(lines) or "（没有查到）", used, sum(len(x[2]) for x in items.values()), list(seen.values()), heard(conn, memos, spans)
+    return "\n".join(lines) or "（没有查到）", used, total, list(seen.values()), heard(conn, memos, spans)
 
 
 # ───────────── 本地模型的两次回答 ─────────────
