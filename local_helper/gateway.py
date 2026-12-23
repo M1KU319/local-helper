@@ -181,7 +181,8 @@ type 只能是：{types}。
 SCAN_SCHEMA = schema(names=_NAMES)
 
 # 和平常的词同形的英文名（Will、Grace、May）：别的都换完以后，一处一处问（worded）。拿不准的当人名
-# 开 low 思考：不思考 300 处人名漏 6 处，先写一句这个词在句里是什么再选漏 13 处，low 漏 0 处（scripts/words_eval.py 的 32 段各 3 遍）
+# 开 low 思考：不思考 300 处人名漏 6 处，先写一句这个词在句里是什么再选漏 13 处，low 只问一次漏 0 到 3 处，
+# 写法像名字的再问一次漏 0 处（scripts/words_eval.py 的 32 段各 3 遍）
 WORDS_VERSION = "words-1"
 WORDS_THINK = "low"
 WORDS_AT_ONCE = 40            # 一次最多问几处（一行不拆开）：192 处一次问，思考 8,500 token，快到上限（vision.THINK_TOKENS），再多会断在半截
