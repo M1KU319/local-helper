@@ -18,7 +18,7 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var url = "https://s.example.org/lh"
         /// 配对内容多久过期。
         public var inviteFor: Duration = .seconds(15 * 60)
-        /// “秘书”对话里只有配对以前攒下的 14 条后台毛病，都好了。
+        /// “秘书”对话里只有配对以前攒下的 14 条后台毛病（断了 4 次），都好了。
         public var oldOutages = false
 
         public init(pace: Duration = .milliseconds(900), deltaPace: Duration = .milliseconds(40),

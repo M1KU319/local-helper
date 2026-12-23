@@ -318,7 +318,7 @@ struct FixedRow: View {
     }
 }
 
-/// 连着几条都好了的后台毛病：收成一行，点开看每一条。
+/// 连着几次都好了的后台毛病：收成一行，点开看每一次。
 struct FixedGroup: View {
     @Environment(Router.self) private var router
     let messages: [Message]

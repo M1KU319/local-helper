@@ -638,7 +638,7 @@ struct FakeWorld: Sendable {
                        createdMs: saidMs, deviceID: nil, turn: nil, reason: "job_failed", fixedMs: to)
     }
 
-    /// 配对以前攒下的 14 条后台毛病：说的时候都断着，后来一条一条改成好了的。“秘书”对话里只有它们。
+    /// 配对以前攒下的 14 条后台毛病（断了 4 次，头一次每天说了一遍）：说的时候都断着，后来一条一条改成好了的。“秘书”对话里只有它们。
     mutating func onlyOldOutages(now: Int) {
         log.removeAll { if case .message(_, let m) = $0 { m.conversationID == FakeDemo.inbox } else { false } }
         messages = messages.filter { $0.value.conversationID != FakeDemo.inbox }

@@ -135,7 +135,7 @@ public struct Launched {
 ///   （只看它自己定的）、`pairing-down`（Mac：点了“配对”，后台没在跑）、`add-iphone`、`add-iphone-expired`、`add-iphone-no-url`
 ///   （Mac 设置里的“添加 iPhone”：二维码、过期了、隧道还没接）、`errand`、`names`（点进办的一件事、判断过的名字）、`memory`（记住的事）、`memory-edit`（正在改一条）、
 ///   `memory-dropped`（刚去掉一条）、`memory-empty`（什么都没记）、`why-memory`（一条的“为什么”）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）、
-///   `inbox-fixed`（后台的毛病好了）、`inbox-old`、`inbox-old-open`（配对以前攒下的 14 条毛病收成一行、展开）。
+///   `inbox-fixed`（后台的毛病好了）、`inbox-old`、`inbox-old-open`（配对以前攒下的 14 条、4 次毛病收成一行、展开）。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
 ///   `-LHCollectAsk health|location|motion|calendar`：启动后点一下这一类的“允许读取”（弹系统的权限框）。

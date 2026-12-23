@@ -54,7 +54,8 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// 对话页上的一行：一条消息，或者连着几条都好了的后台毛病收成的一行。
+/// 对话页上的一行：一条消息，或者连着几次都好了的后台毛病收成的一行。
+/// 2026-12-23 以前断一次每天说一遍，改成好了的以后这几条一字不差，是同一次：只留头一条。
 public enum ChatRow: Sendable, Hashable, Identifiable {
     case message(Message)
     case fixed([Message])
@@ -70,8 +71,10 @@ public enum ChatRow: Sendable, Hashable, Identifiable {
         var rows: [ChatRow] = []
         for m in messages {
             switch rows.last {
-            case .message(let last)? where m.fixedMs != nil && last.fixedMs != nil: rows[rows.count - 1] = .fixed([last, m])
-            case .fixed(let list)? where m.fixedMs != nil: rows[rows.count - 1] = .fixed(list + [m])
+            case .message(let last)? where m.fixedMs != nil && last.fixedMs != nil:
+                if m.text != last.text { rows[rows.count - 1] = .fixed([last, m]) }
+            case .fixed(let list)? where m.fixedMs != nil:
+                if m.text != list.last!.text { rows[rows.count - 1] = .fixed(list + [m]) }
             default: rows.append(.message(m))
             }
         }

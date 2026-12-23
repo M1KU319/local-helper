@@ -111,7 +111,7 @@ struct OutageTests {
         #expect(m.cache.unread(in: FakeDemo.inbox) == 0)
     }
 
-    /// 配对以前攒下的 14 条：第一次同步以后是一行，不弹、不算未读，先后不变。
+    /// 配对以前攒下的 14 条：第一次同步以后是一行，说的是同一次的只算一次；不弹、不算未读，先后不变。
     @Test func fourteenOldOnesAreOneRow() async throws {
         var options = FakeSecretaryClient.Options.instant
         options.oldOutages = true
@@ -121,7 +121,8 @@ struct OutageTests {
         try await m.syncOnce(wait: 0)
         let messages = m.messages(in: FakeDemo.inbox)
         #expect(messages.map(\.id) == (0..<14).map { "old-\($0)" } && messages.allSatisfy { $0.fixedMs != nil })
-        #expect(ChatRow.rows(messages) == [.fixed(messages)])
+        #expect(ChatRow.rows(messages) == [.fixed([messages[0]] + messages[11...])])
+        #expect(ChatRow.rows(Array(messages[..<11])) == [.message(messages[0])])
         #expect(arrived() == [] && m.cache.unread(in: FakeDemo.inbox) == 0)
         // 位置跟着缓存存下来。
         #expect(store.loadCache() == m.cache)
