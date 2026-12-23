@@ -1016,6 +1016,7 @@ _CHAT = re.compile(r"\[\d+\] \d\d-\d\d 周. (\d\d:\d\d) 消息｜[^｜]*｜([^�
 _PIECE = re.compile(r"(?:(?:\d\d-\d\d 周. )?(\d\d:\d\d) )?(?:([^：/「」\s]{1,20})：)?(.*)")
 _QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(](?:[\d\s月日号周星期一二三四五六天，,-]*[\s日号，,一二三四五六天])?)((?<![\d:])\d{1,2}:\d\d)(?=\s*[）)，,说发]))?")
 _SAYS = r"(?:说|问|回|答|发|讲|写|提)"
+_TALKER = re.compile(rf"\s*(?:\d|[：:（(在跟对给和向告当后又也就先还刚都才再]|{_SAYS}|[上下]午|[早晚]上)")      # 说话的人后面跟着的；「你妈说」「在 Claude 里说」不是
 _SAID_AT = re.compile(rf"(?<![\d:])(\d{{1,2}}:\d\d)(?![\d:])((?:(?!\d{{1,2}}:\d\d|那[^条句次段])[^，。；;、\n「」—–]){{0,24}}{_SAYS}[^，。；;\n「」\d]{{0,8}}[，：:,]?\s*)$")
 
 
@@ -1052,7 +1053,7 @@ def fix_said(text: str, source: str) -> str:
         named = list(names.finditer(half))
         to = [x for x in named if half[:x.start()].rstrip().endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]        # 说给谁听的
         by = [x for x in named if x not in to]
-        if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or re.match(r"\s*[的里上中那]", half[by[0].end():]):        # 「在 Claude 里」是在哪儿说的
+        if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or not _TALKER.match(half, by[0].end()):
             return before
         new = {by[0].start(): who} | ({to[0].start(): by[0][0]} if to and to[0][0] == who else {})                       # 说反了的，两个人对调
         return before[:at] + names.sub(lambda x: new.get(x.start(), x[0]), half)
