@@ -67,7 +67,7 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
         return "撤销"
     p = t["p"]
     try:
-        new, scope, on = correct.change_of(p, ch, correct.part(text, p, ch, found), NOW, {}, p, NOW, found, correct.beside(t, sees))
+        new, scope, on = correct.change_of(p, ch, text, NOW, {}, p, NOW, found, correct.beside(t, sees))
     except retime.Unclear as e:
         return f"问：{e}"
     if "text" in new:

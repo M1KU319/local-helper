@@ -522,7 +522,7 @@ RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     ("A", "之后|以后|过后|后", None), ("B", "之前|以前|前", None), ("W", "之内|以内|内(?!容)", None),
     ("X", "最晚|最迟|至迟|不晚于|不迟于|赶在|截止到|截至到?", None), ("Z", "截止|为止", None),
     ("F", "从|自", None), ("G", "开始|起(?!床)", None), ("T", "(?<![改推挪移延拖定排换调提放])(?<!提[前早])(?<!推[迟后])(?<!延[后迟期])(?<![往向][前后])(?:直到|到|至)", None), ("U", "除了|除(?!夕)", None), ("O", "之外|以外|除外|外", None),
-    ("J", "还有|以及|和|跟|及|与|、|,|;", None),
+    ("J", "还有|以及|然后|和|跟|及|与|、|,|;", None),
     ("-", "|".join(IDLE), None),
     # 像钟点、像几号可不是的（「25 点」「32 号」「三四点」）：整个当不认得
     ("?", rf"[0-9]{{1,4}}:[0-9]{{1,4}}|{NUM}[点号日]", None))]
@@ -775,6 +775,23 @@ def split(ws: list[Word]) -> list[list[Word]]:
     if len(ends) > 1:
         raise puzzled(ws)
     return out
+
+
+def days(ws: list[Word]) -> str:
+    """说哪天的那几个字（「明天和后天早上八点」→「明天和后天」）。"""
+    return text_of([w for w in ws if w.kind in "DSLIAJ"]).strip("和跟及与、,;")
+
+
+def carry(before: str, said: str, base: date) -> str:
+    """前面一件说了哪天（before：「明天下午三点」），后面一件只说了几点（said：「六点」）→ 后一件连着日子的说法（「明天下午六点」）。和一件事里
+    连着说的两个钟点一样算（split）：没说上午下午的，照前面那个时段说得通、又在它后面，就照那个时段。"""
+    ws = words(norm(before), base)
+    for head in (text_of(ws), days(ws)):                        # 前面那件带着「前」、没说几点的：只接它的日子
+        with contextlib.suppress(Unclear):
+            got = [text_of(s) for s in split(known(words(f"{head}和{said}", base))) if any(w.kind in "PC" and w.a > len(head) for w in s)]
+            if got:
+                return "和".join(got)
+    raise Unclear(f"「{days(ws)}」和「{said}」接不起来")
 
 
 def _follows(part: list[Word], before: list[Word], at: list[Word]) -> bool:
@@ -1186,6 +1203,13 @@ class Talk:
             raise Unclear(f"「{s[:20]}」在他的话里不止一处，没说清是哪一处")
         return got
 
+    def bare(self, said: str | None) -> tuple[str, str]:
+        """模型摘的时间 → （它另补的日子，原话里的那几个字）：「明天早上八点吃药，晚上八点遛狗」里摘的「明天晚上八点」是（「明天」，「晚上八点」）。"""
+        s = norm(said or "")
+        k = 0 if s in self.t else next((i for i in range(min(len(s), 40) - 1, 0, -1) if s[:i] in self.t and s[i:] in self.t
+                                        and kinds(words(s[:i], self.base)) in ("D", "S")), 0)
+        return s[:k], s[k:]
+
     def mask(self, spans: list[tuple[int, int]]) -> bytearray:
         out = bytearray(len(self.t) + 1)
         for a, b in spans:
@@ -1247,12 +1271,25 @@ def _next(ws: list[Word], k: int) -> bool:
     return ws[k].kind in TIME + "J" or _bridge(ws[k]) or bool(odd(ws[k]))
 
 
+_MOVED = re.compile("[改挪推换调延移][到成为在]")
+
+
+def _apart(ws: list[Word], k: int) -> bool:
+    """第 k 个词是逗号，前后两小句一句在改以前的、一句是另外要提醒的（「看牙改到明天九点，十一点提醒我交表」）：两个时间各是各的。"""
+    if ws[k].said != ",":
+        return False
+    a = next((i for i in range(k - 1, -1, -1) if ws[i].said == ","), -1)
+    b = next((i for i in range(k + 1, len(ws)) if ws[i].said == ","), len(ws))
+    left, right = text_of(ws[a + 1:k]), text_of(ws[k + 1:b])
+    return bool(_MOVED.search(left) and _REMIND.search(right) and not _MOVED.search(right) or _REMIND.search(left) and not _MOVED.search(left) and _MOVED.search(right))
+
+
 def _stretch(ws: list[Word], idx: list[int], free) -> tuple[int, int]:
     """idx 那几个词在原话里连着的一整截说时间的话（中间可以有「和」「的」、逗号）：第一个、最后一个词的位置。free(k)：没被别的一件摘走。"""
     i, j = idx[0], idx[-1]
-    while i and _next(ws, i - 1) and free(i - 1):
+    while i and _next(ws, i - 1) and free(i - 1) and not _apart(ws, i - 1):
         i -= 1
-    while j + 1 < len(ws) and _next(ws, j + 1) and free(j + 1):
+    while j + 1 < len(ws) and _next(ws, j + 1) and free(j + 1) and not _apart(ws, j + 1):
         j += 1
     while i < idx[0] and ws[i].kind in "JZWBOAG-":            # 两头落单的（「8点到公司」的「到」）：不是说时间的
         i += 1
@@ -1296,7 +1333,7 @@ def whole(said: str, text: str | Talk, base: date, others: list[str] = (), what:
         got = _text(x, i, j, a, b, idx[0], idx[-1])
         if not any(w.kind in "DSLHV" for w in ws[i:j + 1]):   # 前面几个里说过哪天：用最近的那一段日子
             k = i
-            while k and (ws[k - 1].kind in TIME + "J" or _bridge(ws[k - 1])):
+            while k and (ws[k - 1].kind in TIME + "J" or _bridge(ws[k - 1])) and not _apart(ws, k - 1):
                 k -= 1
             days = [n for n in range(k, i) if ws[n].kind in "DSL"]
             if days:
@@ -1320,9 +1357,9 @@ def _soft(s: str, what: str = "") -> str:
 
 
 def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] = (), spans: list[tuple[int, int]] = (), due: date | None = None,
-           apart: list[str] = ()) -> str | None:
+           apart: list[str] = (), led: bool = False) -> str | None:
     """这一整句里还有没有说时间的字没着落（got：这一件用上的）：返回那几个字。要提醒的事里的（「交周五的报告」）、别的几件用掉的、
-    spans（「提前半小时」算过了的）、说着别的一件事（apart）的那几小句不算。
+    spans（「提前半小时」算过了的）、说着别的一件事（apart）的那几小句不算。led：没说哪天，接着前面一件的日子，同说了哪天的。
       · 同一小句里的，都算；说了哪天的，「提醒我」后面的是要做的事，不算（「明天提醒我后天开会」）。
       · 别的小句里的：重复的都算，还要看有没有「不用」「结束」「七次」「吃到」；一次性的，自己说着另一件事的（「我后天要去北京」）
         不算，接着说这一件的（「周六也要」「不行就30号」）算。
@@ -1335,7 +1372,7 @@ def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] 
     used = {w.said for w in mine_ws}
     # 要做的事里的字不算；摘出的事不是原话的（「把下周的菜买好」摘成「买下周的菜」），算一样的那几截
     mine = x.places(what) or about(x.t, what, base)
-    dated, clocked = any(w.kind in "DSLNV" for w in mine_ws), any(w.kind in "CL" for w in mine_ws)
+    dated, clocked = led or any(w.kind in "DSLNV" for w in mine_ws), any(w.kind in "CL" for w in mine_ws)
     core = next((w for w in mine_ws if w.kind in "CPLDSNVH"), None)
     if core is None:
         return None

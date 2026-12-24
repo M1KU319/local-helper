@@ -830,7 +830,7 @@ def applied(ch: dict, text: str, shown: dict, found: list[dict]) -> tuple | None
     if correct.doubt(text, ch, shown, found, NOW):
         return None, ch["action"], None
     try:
-        change, scope, after = correct.change_of(p, ch, correct.part(text, p, ch, found), NOW, rules.clocks([]), found=found, others=correct.beside(t, shown))
+        change, scope, after = correct.change_of(p, ch, text, NOW, rules.clocks([]), found=found, others=correct.beside(t, shown))
     except retime.Unclear:
         return None, ch["action"], None
     if "text" in change:

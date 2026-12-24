@@ -7,6 +7,7 @@ import asyncio
 import re
 import time
 from datetime import datetime, timedelta
+from datetime import time as dtime
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,39 @@ def test_so_long_ahead_is_worked_out_here(lh, env):
     assert "提前 30 分钟" in note
     (why,) = lh.scalar("SELECT json_agg(payload->>'why') FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'time'")
     assert why == "你说“明天下午3点”，“提前半小时”提醒"
+
+
+def test_the_second_thing_takes_the_day_of_the_first(lh, env):
+    """「明天九点提醒我交表，十一点提醒我开会」：开会也是明天，上午十一点；「为什么」里写明日子接着哪几个字。隔了句号的不知道是哪天：不建，两种都说出来；
+    他答「明天」：几点照上一句；只答了几点的：还是不知道是哪天，接着问。"""
+    c, conv, tomorrow = lh.client(), uid(), datetime.now(when.zone("Europe/London")).date() + timedelta(days=1)
+    say(lh, c, conv, "明天九点提醒我交表，十一点提醒我开会", items(("交表", "明天九点"), ("开会", "十一点")))
+    assert {r["text"]: local(r["due_ms"]).replace(tzinfo=None) for r in reminders(env)} == {
+        "交表": datetime.combine(tomorrow, dtime(9)), "开会": datetime.combine(tomorrow, dtime(11))}
+    whys = lh.scalar("SELECT json_agg(payload->>'why') FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'time'")
+    assert "你说“十一点”，日子接着前面说的“明天”" in whys
+    note = say(lh, c, conv, "后天九点提醒我抽血。早上七点提醒我关暖气", items(("抽血", "后天九点"), ("关暖气", "早上七点")))
+    assert note.count("07：00") == 2 and "没说清是哪天的" in note and len(reminders(env)) == 3
+    assert "没说是哪天的" in say(lh, c, conv, "早上八点", items(("关暖气", "早上八点"))) and len(reminders(env)) == 3
+    say(lh, c, conv, "后天", items(("关暖气", "后天")))
+    (r,) = [r for r in reminders(env) if r["text"] == "关暖气"]
+    assert local(r["due_ms"]).replace(tzinfo=None) == datetime.combine(tomorrow + timedelta(days=1), dtime(8))
+
+
+def test_a_memo_with_two_things_and_one_day(lh, env):
+    """口述备忘里也一样：同一句里后一件接着前一件的日子；隔了一句的问他，不建。"""
+    c, t = lh.client(), datetime.now().astimezone() - timedelta(minutes=5)
+    lh.local.answers[MEMO] = {"reminders": [
+        {"type": 1, "what": x, "when": w, "repeat": None, "until": None, "deadline": False, "after": "没有"}
+        for x, w in (("交水费", "后天上午十点"), ("取快递", "下午三点"), ("关暖气", "早上七点"))]}
+    ext, _ = upload(lh, c, ["记一下后天上午十点交水费，下午三点取快递", "早上七点关暖气"], t)
+    transcribe_all(lh)
+    screened(lh, ext)
+    day = t.date() + timedelta(days=2)
+    assert {r["text"]: local(r["due_ms"]).replace(tzinfo=None) for r in reminders(env)} == {
+        "交水费": datetime.combine(day, dtime(10)), "取快递": datetime.combine(day, dtime(15))}
+    (m,) = proactive(env, "memo")
+    assert "「关暖气」没说清什么时候（「早上七点」没说清是哪天的：是 " in m["text"]
 
 
 def test_a_day_left_out_of_a_repeating_one(lh, env):
