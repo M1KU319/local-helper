@@ -1,0 +1,43 @@
+"""本地模型客户端：回答写得不成样子时报“回答的格式不对”（BadAnswer），不是别的错。"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from local_helper.vision import STRING, BadAnswer, Vision, schema
+
+ANSWER = schema(answer=STRING)
+
+
+def vision(content, pieces: list | None = None) -> Vision:
+    """ask 答 content；stream 一块一块吐 pieces。"""
+    def handle(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("stream"):
+            lines = [json.dumps({"choices": [{"delta": {"content": p}}]}) for p in pieces] + ["[DONE]"]
+            return httpx.Response(200, content="".join(f"data: {x}\n\n" for x in lines).encode())
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+    return Vision("http://x/v1", "m", transport=httpx.MockTransport(handle))
+
+
+@pytest.mark.parametrize("content", [None, "", " \n", "[1]", '"好"', "null", '{"answer": "半'])
+def test_an_answer_that_is_not_an_object_is_a_bad_answer(content):
+    with pytest.raises(BadAnswer):
+        vision(content).ask([{"type": "text", "text": "问"}], schema=ANSWER)
+
+
+def stream(*pieces) -> list[dict]:
+    return list(vision(None, list(pieces)).stream([{"type": "text", "text": "问"}], 10, {}, schema=ANSWER))
+
+
+def test_blanks_before_the_answer_are_only_blanks():
+    assert stream("\n", "  ", '{"answer": "好', '的"}') == [{"answer": "好"}, {"answer": "好的"}, {"answer": "好的"}]
+    assert stream(None, '{"answer": "好"}')[-1] == {"answer": "好"}
+
+
+@pytest.mark.parametrize("pieces", [(), ("\n",), (None, None), ("好的，", "我来答"), ("[1", "]"), ('{"answer": "半',)])
+def test_a_stream_that_is_not_an_object_is_a_bad_answer(pieces):
+    with pytest.raises(BadAnswer):
+        stream(*pieces)

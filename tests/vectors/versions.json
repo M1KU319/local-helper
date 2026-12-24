@@ -1,0 +1,168 @@
+{
+ "about": "总账的版本规则（docs/protocol.md 第 3 节）。base 是一条记录；每个例子里 records 按到的先后，一项一项盖在 base 上，一条一批地送。new：每一条算不算新的（回答里的 new）；versions：最后总账里几版；current：现在的内容是 records 里第几条说的（从 0 数）；current_t_captured_ms：现在这版的采集时间。files：blobs 里引用的文件，指纹到内容。全部再送一遍，一版都不多。mac：这台 Mac 自己写的另有一条。",
+ "base": {
+  "source": "iphone:calendar",
+  "kind": "calendar.event",
+  "ext_id": "E-1",
+  "t_event_ms": 1796800000000
+ },
+ "files": {
+  "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd": "附件一",
+  "c3d96e9a55d383e77e976779bec16b6b371bbc95b03f8424817c5f75ad2d3ff9": "附件二"
+ },
+ "cases": [
+  {"name": "改了又改回来", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}}],
+   "new": [true, true, true], "versions": 3, "current": 2, "current_t_captured_ms": 1796800003000},
+  {"name": "删了又恢复", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {}, "gone": true},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}}],
+   "new": [true, true, true], "versions": 3, "current": 2, "current_t_captured_ms": 1796800003000},
+  {"name": "删了、又说一遍删了", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {}, "gone": true},
+    {"t_captured_ms": 1796800003000, "payload": {}, "gone": true}],
+   "new": [true, true, false], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "重扫没变", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}}],
+   "new": [true, false, false], "versions": 1, "current": 0, "current_t_captured_ms": 1796800001000},
+  {"name": "旧的一版重传", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}}],
+   "new": [true, true, false], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "旧的一版晚到，进历史，不当现在的", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "十一点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "十点"}}],
+   "new": [true, true, true], "versions": 3, "current": 1, "current_t_captured_ms": 1796800003000},
+  {"name": "旧的一版晚到，和它前面那版一样", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}}],
+   "new": [true, true, false], "versions": 2, "current": 1, "current_t_captured_ms": 1796800003000},
+  {"name": "最早的一版晚到", "records": [
+    {"t_captured_ms": 1796800003000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}}],
+   "new": [true, true], "versions": 2, "current": 0, "current_t_captured_ms": 1796800003000},
+  {"name": "现在这版更早说过的一次晚到", "records": [
+    {"t_captured_ms": 1796800003000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "十点"}}],
+   "new": [true, true], "versions": 2, "current": 0, "current_t_captured_ms": 1796800003000},
+  {"name": "只改了时区偏移", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "tz_offset_min": 0},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "tz_offset_min": 480}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "去掉了时区偏移", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "tz_offset_min": 480},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "只改了开始时间", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "t_event_ms": 1796800060000}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "只改了结束时间", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "t_event_end_ms": 1796800060000}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "附件只改了名字", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子（新）.pdf", "mime": "application/pdf"}]}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "附件只改了类型", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "image/png"}]}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "附件只改了角色", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "attachment", "name": "单子.pdf", "mime": "application/pdf"}]}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "附件换了一个", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "blobs": [{"sha256": "c3d96e9a55d383e77e976779bec16b6b371bbc95b03f8424817c5f75ad2d3ff9", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "附件换了次序不算改", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}, {"sha256": "c3d96e9a55d383e77e976779bec16b6b371bbc95b03f8424817c5f75ad2d3ff9", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "blobs": [{"sha256": "c3d96e9a55d383e77e976779bec16b6b371bbc95b03f8424817c5f75ad2d3ff9", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}, {"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]}],
+   "new": [true, false], "versions": 1, "current": 0, "current_t_captured_ms": 1796800001000},
+  {"name": "同一个文件用两个名字附了两次，去掉一个", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}, {"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "副本.pdf", "mime": "application/pdf"}]},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "九点"}, "blobs": [{"sha256": "7987561696fd96d317d0726c0463134f139a0f0f15568aa642678442e69ff3bd", "role": "original", "name": "单子.pdf", "mime": "application/pdf"}]}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+  {"name": "同一刻说了两样，后到的算", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800001000, "payload": {"title": "十点"}}],
+   "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800001000},
+  {"name": "同一刻说了两样，先到的那样重传", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800001000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}}],
+   "new": [true, true, false], "versions": 2, "current": 1, "current_t_captured_ms": 1796800001000},
+  {"name": "说过没变以后，中间的一版才到：现在还是没变的那样", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "十点"}}],
+   "new": [true, false, true], "versions": 3, "current": 1, "current_t_captured_ms": 1796800003000},
+  {"name": "说过两次没变以后，中间的两版才到", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800005000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800004000, "payload": {"title": "十一点"}}],
+   "new": [true, false, false, true, true], "versions": 5, "current": 2, "current_t_captured_ms": 1796800005000},
+  {"name": "说没变的同一刻又改了，后到的算", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "十点"}}],
+   "new": [true, false, true], "versions": 2, "current": 2, "current_t_captured_ms": 1796800003000},
+  {"name": "说没变的同一刻又改了，中间的一版才到，说没变的那次再重传", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "十点"}},
+    {"t_captured_ms": 1796800002000, "payload": {"title": "十一点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}}],
+   "new": [true, false, true, true, false], "versions": 3, "current": 2, "current_t_captured_ms": 1796800003000},
+  {"name": "说过没变以后，中间删了一次的那版才到", "records": [
+    {"t_captured_ms": 1796800001000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800003000, "payload": {"title": "九点"}},
+    {"t_captured_ms": 1796800002000, "payload": {}, "gone": true}],
+   "new": [true, false, true], "versions": 3, "current": 1, "current_t_captured_ms": 1796800003000}
+ ],
+ "mac": {
+  "about": "这台 Mac 上的程序自己写的（来源 secretary、mac:gateway、local-helper）：写在最后的就是现在的。采集时间取它写的时刻、和这条最后一次的时刻加 1 毫秒里晚的那个，所以和编号（App 按编号合并）的先后一致。格式和上面一样。",
+  "base": {"source": "secretary", "kind": "chat.reminder", "ext_id": "R-1", "t_event_ms": 1796800000000},
+  "cases": [
+   {"name": "照常写两次", "records": [
+     {"t_captured_ms": 1796800001000, "payload": {"text": "交房租", "status": "active"}},
+     {"t_captured_ms": 1796800002000, "payload": {"text": "交房租", "status": "done"}}],
+    "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800002000},
+   {"name": "钟往回拨过以后写的，照样是现在的", "records": [
+     {"t_captured_ms": 1796800120000, "payload": {"text": "交房租", "status": "active"}},
+     {"t_captured_ms": 1796800001000, "payload": {"text": "交房租", "status": "done"}}],
+    "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800120001},
+   {"name": "钟往回拨过以后又改回去", "records": [
+     {"t_captured_ms": 1796800120000, "payload": {"text": "交房租", "status": "active"}},
+     {"t_captured_ms": 1796800001000, "payload": {"text": "交房租", "status": "done"}},
+     {"t_captured_ms": 1796800002000, "payload": {"text": "交房租", "status": "active"}}],
+    "new": [true, true, true], "versions": 3, "current": 2, "current_t_captured_ms": 1796800120002},
+   {"name": "钟往回拨过以后写了一样的", "records": [
+     {"t_captured_ms": 1796800120000, "payload": {"text": "交房租", "status": "active"}},
+     {"t_captured_ms": 1796800001000, "payload": {"text": "交房租", "status": "active"}}],
+    "new": [true, false], "versions": 1, "current": 0, "current_t_captured_ms": 1796800120000},
+   {"name": "钟走过去以后，用它自己的时刻", "records": [
+     {"t_captured_ms": 1796800120000, "payload": {"text": "交房租", "status": "active"}},
+     {"t_captured_ms": 1796800001000, "payload": {"text": "交房租", "status": "done"}},
+     {"t_captured_ms": 1796800130000, "payload": {"text": "交房租", "status": "active"}}],
+    "new": [true, true, true], "versions": 3, "current": 2, "current_t_captured_ms": 1796800130000},
+   {"name": "同一毫秒写两次", "records": [
+     {"t_captured_ms": 1796800001000, "payload": {"text": "交房租", "status": "active"}},
+     {"t_captured_ms": 1796800001000, "payload": {"text": "交房租", "status": "done"}}],
+    "new": [true, true], "versions": 2, "current": 1, "current_t_captured_ms": 1796800001001}
+  ]
+ }
+}

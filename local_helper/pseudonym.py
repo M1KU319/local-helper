@@ -2891,7 +2891,7 @@ class Pseudonymizer:
 
     def _wipe(self, text: str) -> Iterator[tuple[int, int, str]]:
         """再看一遍列出来的密码（_wiped）：照原文找，也不分大小写、全角半角地找，后面紧跟着的符号一起删。
-        不到 6 个字的，夹在一个更长的词、更长的数里的不算（「2580」对「12580 元」）。"""
+        不到 6 个字的，夹在一个更长的词、更长的数里的不算（「2580」对「12580 元」）。跨着行的一行删一截：行数不变，彻底删除按第几行找备注（gateway.scrub）。"""
         f, idx = fold(text) if self._wiped else ("", [])
         found = [m.span() for v in self._wiped for m in re.finditer(re.escape(v), text)]
         for k in {key(v) for v in self._wiped} - {""}:
@@ -2904,7 +2904,7 @@ class Pseudonymizer:
         last = 0
         for a, b in sorted(found, key=lambda x: (x[0], -x[1])):
             if a >= last:
-                yield self._drop(PASSWORD, a, b)
+                yield from (self._drop(PASSWORD, *m.span()) for m in re.compile(r"\S[^\n]*").finditer(text, a, b))
                 last = b
 
     def _gitleaks(self, rule) -> Finder:

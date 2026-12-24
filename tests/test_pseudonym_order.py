@@ -544,6 +544,21 @@ def test_only_the_listed_password_is_deleted(text, listed, out):
     assert p.scan(text, [("密码", listed)]).replace(SECRET, "#") == out
 
 
+def test_a_listed_password_across_lines_is_deleted_line_by_line():
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.scan("口诀 青梧\n  看海！ 那句\n芝麻", [(PASSWORD, "青梧\n  看海!"), (PASSWORD, "芝麻")]) == f"口诀 {SECRET}\n  {SECRET} 那句\n{SECRET}"
+
+
+@pytest.mark.parametrize("line", [
+    "有的关键词对上的很多，每个词只取了最对得上的 40 件", "共找到 128 条，只放了 60 条，都在 12-01 周二 到 12-08 周二 之间", "屏幕记录只到 12-08 周二 18:05，后面的没有",
+    "问的那段时间里有 5 段没有屏幕记录，最长的 3 段：12-08 周二 09:00 到 12-08 周二 11:30；2025-12-09 周二 13:00 到 2025-12-10 周三 08:00", "有 3 条记录没能整理进检索，可能查不到",
+    "12-08 周二 09:00 以后收到的还没整理好，可能查不到", "他没说到哪天为止：日历上 2027-01-05 周二以后的没放进来", "按意思搜这次没做成，只按关键词查了：换了说法写的可能没查到",
+])
+def test_what_could_not_be_looked_up_is_sent_as_written(line):
+    """没查全的说明（gateway 的 missing）和资料一起换代号：里面的时间、几条都原样。"""
+    assert sent(line)[0] == normalize(line)
+
+
 def test_the_last_look_asks_for_passwords():
     assert PASSWORD in gateway.SCAN and PASSWORD in gateway.SCAN_TYPES
 

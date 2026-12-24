@@ -52,6 +52,7 @@ def day_time(ms: int) -> str:
 def test_asked_reminder_decisions_and_the_turn_explained(lh, env):
     """明说的提醒：为什么有（你说的，指到你那句话）、时间（你说的照你说的；只说了哪天，程序补 9 点是我自己定的）；
     没说清的不建，记一条“先问你”。提醒对象带 when、how；一轮的过程里说清筛没筛、建了什么。"""
+    env.project()                                # 投影器都跑过了：没有查不全的地方
     c = lh.client()
     lh.local.remind = True
     lh.local.answers[ASKED] = {"reminders": [
@@ -137,6 +138,15 @@ def test_explain_materials_codes_secrets_and_refusal():
                           "删了 github-pat 2 处（发出去的是“[已删除的密钥]”）", "发出前最后一查又拦下 1 处，换成了代号",
                           "发出前本地模型再看了一遍，又换了 1 处", "没发出去：外发全文 31000 字，超过上限 30000"]
     assert "编的名字" not in str(out) and "编的简称" not in str(out)
+
+
+def test_explain_says_what_was_not_searched():
+    """没查全的地方、没说上午下午时中间没查的那一段，写在“查资料”里。"""
+    rec = {"turn": 1, "plan": {"keywords": [], "from": "2026-12-08T03:00:00+00:00", "to": "2026-12-08T16:00:00+00:00", "said": "昨天三点",
+                               "gap": ["2026-12-08T04:00:00+00:00", "2026-12-08T15:00:00+00:00"]}, "found": [], "missing": ["按意思搜这次没做成"]}
+    lines = decisions.explain(rec, None, None)[0]["lines"]
+    assert lines[1] == "时间：12 月 8 日 03:00 到 12 月 8 日 16:00（没说上午还是下午，中间 12 月 8 日 04:00 到 12 月 8 日 15:00 没查）（照你说的「昨天三点」算的）"
+    assert lines[2:] == ["没查全：按意思搜这次没做成", "什么都没找到"]
 
 
 # ───────────── 推断的跟进（第 9、10、11 处） ─────────────

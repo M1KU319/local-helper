@@ -33,8 +33,8 @@ createdb -O local_helper local_helper         # 正式用的库
 cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-python tests/testdb.py create local_helper_test      # 跑测试用的库（测试会清空它）
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
+python tests/testdb.py create local_helper_test      # 跑测试用的库（测试会清空它）
 python -m pytest -q                 # 全部通过才算装好（测试要用 ffmpeg，第 7 步装）
 ```
 
@@ -45,7 +45,10 @@ python -m pytest -q                 # 全部通过才算装好（测试要用 ff
 - 不是 `.env` 里 `LOCAL_HELPER_DSN` 用的那个库；
 - 库上有测试标记。正式库永远不打。
 
-`testdb.py create 库名` 建库、打标记一步做完，要几个人同时跑测试就多建几个。已经有的库它不动；确定里面没有要留的东西，才手工打：
+用哪个库只看 `LOCAL_HELPER_TEST_DSN`，没设就报错退出，没有默认的。一个库同一时间只归一个程序：第一次清库时占下，占到它结束（被杀也会放掉）；
+别人正占着就报错，写出是哪个进程，什么都不动。几个人同时跑，各用各的库。
+
+`testdb.py create 库名` 建库、打标记一步做完。已经有的库它不动；确定里面没有要留的东西，才手工打：
 
 ```bash
 psql postgres -c "COMMENT ON DATABASE local_helper_test IS 'local-helper test database';"
@@ -55,9 +58,10 @@ psql postgres -c "COMMENT ON DATABASE local_helper_test IS 'local-helper test da
 
 ```bash
 cp .env.example .env
+mkdir -p data/archive      # 文件库：程序不自己建，目录不在就报错
 ```
 
-里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
+`.env` 里写的相对路径按项目目录算，不看在哪个目录里跑命令。里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
 `.env` 不会被提交到 git（已经写在 `.gitignore` 里），密钥可以放这里。
 
 **5. 启动**
@@ -133,7 +137,7 @@ mkdir -p ~/.local/screenpipe && curl -L https://github.com/screenpipe/screenpipe
 # Screenpipe 在自己旁边找 ffmpeg；找不到会自己去网上下载，所以指向 Homebrew 的
 ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/homebrew/bin/ffprobe ~/.local/screenpipe/bin/ffprobe
 # 用它自带的命令装成 LaunchAgent（写 ~/Library/LaunchAgents/com.screenpipe.agent.plist 并启动）；改参数就再运行一次这条
-~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain::"
+~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain:: --ignored-windows local-helper-test::"
 ```
 
 | 参数 | 作用 |
@@ -142,7 +146,7 @@ ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/ho
 | `--language chinese --language english` | 识别中文和英文 |
 | `--video-quality max` | 截图按屏幕原尺寸存（2560×1440），压 MP4 用最高画质（HEVC `-q:v 85`）。默认 `balanced` 会缩到宽 1920 |
 | `--retention-days 7 --retention-mode all` | Screenpipe 那边全部只留 7 天：帧、字、界面元素、界面事件、解析、图都删（7 天是给搬运器补传的余量）。取值有 `media`（只删图）、`lean`（再删界面元素、界面事件）、`all`。2026-12-09 对账对平后从 `media` 改成 `all` |
-| `--ignored-windows Passwords::`、`Keychain::` | 不录“密码”App 和“钥匙串访问”。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
+| `--ignored-windows Passwords::`、`Keychain::`、`local-helper-test::` | 不录“密码”App、“钥匙串访问”，和秘书办事的考卷、测试用的窗口（里面全是编的；万一录到了，搬运器也不搬）。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
 
 - JPEG 压进 MP4（snapshot compaction）开着：截图放满 10 分钟后压成 MP4 段，删掉 JPEG，搬运器把 MP4 段搬进文件库。
   Screenpipe 自己从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数，所以它的 `/frames/{编号}` 对压过的帧取不出图；
@@ -219,8 +223,10 @@ local-helper embed-check            # 先读进 .env（第 5 步的两行）
 Mac 睡眠时，服务器也跟着停。
 
 - Screenpipe 的数据本来就存在本机（`~/.screenpipe`，留 7 天），搬运器醒来后从书签接着搬，不丢。
+- 断网、超时、那头 5xx，搬运器和邮件采集器都不退出，下一轮从原来的书签再来。令牌、密码、地址不对的，说明原因后退出。
 - 以后的 iPhone App 按协议先把数据存在手机上，服务器回来后再补传。
 - 邮件采集器下次运行时，从上次停下的地方接着收。
+- 有一封邮件、一帧屏幕怎么也收不进来：别的照收，每一轮再试它。`local-helper status` 里那个来源的 `stuck` 写着是哪一个、为什么；空的就是都收了。
 
 以后想换到一台一直开着的机器（迷你主机、NAS）：把数据库导出（`pg_dump`），
 连同 `data` 文件夹一起拷过去。代码一行不用改。
@@ -235,6 +241,11 @@ Mac 睡眠时，服务器也跟着停。
 - 升级 Python、重建 `.venv`、编译秘书 App 都不影响它。Windows 那台换了地址：改这个文件，`bootout` 再 `bootstrap`。
 - Windows 那台不在时，程序里还是报“连不上模型”，后台的活照旧等着重试。
 - 12-09 在本机用假接口试过（只连 127.0.0.1）：一个连接上连发 3 个请求只起一个 nc；流式回复逐条到；3 路同时流式各起一个 nc，互不等；8 MB 的请求体完整；客户端关掉连接 nc 就退出；对面不在时客户端直接报错。
+
+### 不走代理
+
+系统开着代理（VPN、Clash）时，连本机和局域网的客户端照样直连：模型、向量模型、8090、8091、Screenpipe，代码里都写着 `trust_env=False`。不写，httpx 连 `127.0.0.1` 也会走代理，真名和截图就明文交给了那个程序。
+走系统代理的只有两处：云端模型（必须是 `https`）和 Apple 的推送，代理只看到连的是哪台。`tests/test_direct.py` 查每一处，新加的没写就不过。
 
 ### 为什么不直连
 

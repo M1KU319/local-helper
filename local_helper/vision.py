@@ -9,13 +9,14 @@
     给 abort（abort.py）：点停止时马上断开。
   · stream(content, schema=…)：同一个请求，边写边出（只有秘书在本机答用，gateway.py）。读半截的 JSON 用 pydantic 自带的 from_json。
   · ping()：极小的聊天请求（1 个 token），让模型别因为空闲被卸载；没加载时它会先加载。
+发出去的是原文、截图：直连，不看系统和环境变量里的代理（trust_env=False；httpx 默认连 127.0.0.1 也走代理）。
 """
 
 from __future__ import annotations
 
 import json
 import time
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 import httpx
 from pydantic_core import from_json
@@ -43,7 +44,7 @@ class Vision:
         self.url = url.rstrip("/")                 # OpenAI 格式的根，…/v1
         self.model = model
         headers = {"Connection": "close", **({"Authorization": f"Bearer {key}"} if key else {})}   # 每个请求新连接：abort.py
-        self._http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0))
+        self._http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False)
 
     def _post(self, url: str, timeout: float, abort: Abort | None = None, **kw) -> httpx.Response:
         try:
@@ -121,7 +122,8 @@ class Vision:
                     usage.update(chunk.get("usage") or {})
                     if piece := "".join(c["delta"].get("content") or "" for c in chunk["choices"]):
                         text += piece
-                        yield from_json(text, allow_partial="trailing-strings")
+                        if text.strip():                         # 开头可以先来几个空白
+                            yield _parsed(text, lambda x: from_json(x, allow_partial="trailing-strings"))
                 else:                                            # 流里不写总长：断了线看着和正常结束一样，只差最后这一行
                     raise ModelUnavailable(f"模型 {self.url} 答到一半断了")
         except httpx.HTTPError as e:
@@ -134,11 +136,15 @@ def _ok(r: httpx.Response) -> None:
         raise ModelUnavailable(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
 
 
-def _parsed(text: str) -> dict:
+def _parsed(text: str | None, read: Callable[[str], Any] = json.loads) -> dict:
+    """回答的字 → JSON 对象。没有字（思考把 token 用完了，content 是 null）、不是 JSON、不是对象：BadAnswer。"""
     try:
-        return json.loads(text)
+        ans = read(text or "")
     except ValueError as e:
-        raise BadAnswer(f"回答不是 JSON：{text[:500]}") from e
+        raise BadAnswer(f"回答不是 JSON：{(text or '（空的）')[:500]}") from e
+    if not isinstance(ans, dict):
+        raise BadAnswer(f"回答不是 JSON 对象：{text[:500]}")
+    return ans
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
