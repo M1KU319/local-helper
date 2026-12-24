@@ -1,0 +1,128 @@
+"""采集器共用的搬法（collectors/drain.py）：两头都是假的，随机地坏、断、删，看书签守不守得住。"""
+
+from __future__ import annotations
+
+import random
+
+import httpx
+import pytest
+
+from collectors import drain
+from collectors.drain import Mark, NotNow, last_page
+
+
+def test_last_page_is_the_end_of_the_table():
+    for seed in range(300):
+        rnd = random.Random(seed)
+        n, size, at = rnd.randint(0, 400), rnd.randint(1, 20), rnd.randint(0, 50)
+        rows = sorted(rnd.sample(range(1, rnd.choice((500, 100_000))), n))
+        asked = []
+
+        def after(i: int) -> dict:
+            asked.append(i)
+            return {r: r for r in [r for r in rows if r > i][:size]}
+        page = last_page(after, at)
+        left = [r for r in rows if r > at]
+        assert list(page) == left[len(left) - len(page):] and bool(page) == bool(left)      # 就是最后那几个
+        assert len(asked) < 60
+
+
+class World:
+    """一张表、一本总账。rows：编号 → 好的（ok）、取不出来（bad）、总账不收（refused）、不用搬（skip）、文件没了（none）。"""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.rows, self.next = rnd, {}, 1
+        self.ledger: set[int] = set()
+        self.saved = Mark()
+        self.dead = 0                       # 接下来第几次问那头时断一下，0 是不断
+        self.cut = 0                        # 接下来第几次写总账时断，0 是不断；断的时候可能已经写进去了
+
+    def add(self, n: int, kinds: list[str]) -> None:
+        for _ in range(n):
+            self.next += self.rnd.choice((1, 1, 1, 3))
+            self.rows[self.next] = self.rnd.choice(kinds)
+            self.next += 1
+
+    def ask(self) -> None:
+        if self.dead:
+            self.dead -= 1
+            if not self.dead:
+                self.dead = 1               # 断了就一直断着，到这一轮完
+                raise httpx.ConnectError("那头断了")
+
+    def after(self, i: int) -> dict:
+        self.ask()
+        return {r: r for r in sorted(r for r in self.rows if r > i)[:7]}
+
+    def again(self, i: int) -> dict:
+        self.ask()
+        return {i: i} if i in self.rows else {}
+
+    def take(self, rows: dict) -> dict:
+        self.ask()
+        if self.rnd.random() < 0.5 and any(self.rows[i] == "bad" for i in rows):
+            raise ValueError("一起取就整批不成")
+        return {i: {"ok": ([i], {}), "refused": ([i], {}), "skip": ([], {}), "none": None,
+                    "bad": ValueError("坏的")}[self.rows[i]] for i in rows}
+
+    def upload(self, recs: list, blobs: dict, mark: Mark | None) -> int:
+        if self.cut:
+            self.cut -= 1
+            if not self.cut:
+                self.cut = 1
+                if self.rnd.random() < 0.5:
+                    self._write(recs, mark)      # 写进去了，回答没收到
+                raise httpx.ReadError("总账断了")
+        return self._write(recs, mark)
+
+    def ledger_there(self) -> None:
+        if self.cut:
+            self.upload([], {}, None)
+
+    def _write(self, recs: list, mark: Mark | None) -> int:
+        if any(self.rows.get(i) == "refused" for i in recs):
+            raise ValueError("总账不收")
+        new = len(set(recs) - self.ledger)
+        self.ledger |= set(recs)
+        if mark is not None:
+            self.saved = Mark.load(mark.done, mark.more(), mark.lost)      # 存下去再读回来，和真的一样
+        return new
+
+    def round(self) -> None:
+        try:
+            drain.drain(self.saved, what="表", after=self.after, again=self.again, take=self.take, upload=self.upload,
+                        alive=self.ask, ledger=self.ledger_there)
+        except (NotNow, httpx.TransportError):
+            pass
+
+
+@pytest.mark.parametrize("seed", range(400))
+def test_the_bookmark_never_passes_a_row_without_an_answer(seed):
+    rnd = random.Random(seed)
+    w = World(rnd)
+    ever: dict[int, str] = {}
+    gone: set[int] = set()                  # 书签里正记着没搬成，那头把它删了的
+    for _ in range(12):
+        kinds = rnd.choice((["ok"], ["ok", "bad"], ["bad"], ["bad", "skip"], ["ok", "refused", "none", "skip"], ["bad", "none"]))
+        w.add(rnd.choice((0, 1, 5, 60)), kinds)
+        ever |= w.rows
+        w.dead, w.cut = rnd.choice((0, 0, 0, rnd.randint(1, 30))), rnd.choice((0, 0, 0, rnd.randint(1, 8)))
+        w.round()
+        broke, w.dead, w.cut = bool(w.dead or w.cut), 0, 0
+        m = w.saved
+        for i, kind in ever.items():
+            if i <= m.ahead and i not in m.stuck:        # 走过去的每一个：进了总账，或者那头没有了、不用搬
+                assert i in w.ledger or i not in w.rows or w.rows[i] in ("skip", "none"), (i, kind)
+        assert m.done < min(m.stuck, default=m.ahead + 1) and not (set(m.stuck) - set(ever))
+        assert broke or m.down or not [i for i in w.rows if i > m.ahead]      # 没断，就搬到了头；不然书签里写着停住了
+        for i in rnd.sample(sorted(w.rows), len(w.rows) // 8):      # 那头删掉一些、修好一些
+            if rnd.random() < 0.5:
+                del w.rows[i]
+                gone |= {i} & ({*m.stuck, *m.down.get("ids", [])} - w.ledger)
+            elif w.rows[i] in ("bad", "refused"):
+                w.rows[i] = "ok"
+    w.rows = {i: "ok" for i in w.rows}
+    w.round()
+    m = w.saved
+    assert m.more() == {} and set(w.rows) <= w.ledger | {i for i in ever if i <= m.ahead and ever[i] in ("skip", "none")}
+    assert m.lost.get("n", 0) >= len(gone)               # 丢了的一个不少地说了

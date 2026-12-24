@@ -6,7 +6,7 @@
 环境变量：
   LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN        服务器地址和一个有 write 权限的令牌
   IMAP_HOST、IMAP_PORT（默认 993）、IMAP_USER、IMAP_PASSWORD
-  IMAP_MAILBOXES（默认 INBOX，多个用逗号分隔）、IMAP_POLL_SECONDS（默认 300）
+  IMAP_MAILBOXES（默认 INBOX，多个用逗号分隔，中文名照写）、IMAP_POLL_SECONDS（默认 300）
   MAIL_SOURCE（默认 mail:<IMAP_USER>）
 
 采集器只做一件事：整封邮件的原始字节作为文件上传，另写一条 kind=email 的记录指向它。
@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import imaplib
@@ -72,16 +73,18 @@ def email_to_record(raw: bytes, source: str, received_ms: int | None = None,
                     received_from: str = "server") -> tuple[dict, dict]:
     """一封原始邮件 →（一条记录，它引用的文件）。同一封信从不同文件夹取到、再取一遍，内容完全相同。
 
+    ext_id 是原信的指纹。不用 Message-ID：那是写信的人填的，两封不同的信可以一样，后来的就把前一封盖住了。
+
     时间是它自己的 Date。没有、读不懂：用它自己最上面那个 Received（最后一站收到的时间，跟着信走）；也没有：用
     received_ms（received_from 是 server：邮箱记的收到时间，file：文件的时间）；都没有就是不知道，记成 0。
     不是照 Date 来的，payload 里的 time_from 写明从哪儿来：received、server、file、unknown。
 
-    采集时间是邮箱记的收到时间，没有就用信的时间，不写现在：总账按它排先后，从头再取时还是它，才认得出是同一版，不多出版本。"""
+    采集时间和信的时间一样，不写现在，也不写邮箱记的收到时间：总账按它排先后，从哪个文件夹取、再取几遍都是它，才认得出是同一版。"""
     sha = hashlib.sha256(raw).hexdigest()
     headers = BytesHeaderParser(policy=default_policy).parsebytes(raw)
     payload = {k: v for k, h in
-               (("subject", "Subject"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("date", "Date"))
-               if (v := _header(headers, h))}
+               (("subject", "Subject"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("date", "Date"),
+                ("message_id", "Message-ID")) if (v := _header(headers, h).strip())}
     payload["size"] = len(raw)
     t_ms = _ms(_header(headers, "Date"))
     if t_ms is None:
@@ -94,8 +97,7 @@ def email_to_record(raw: bytes, source: str, received_ms: int | None = None,
     if payload_bytes(payload) > MAX_PAYLOAD_BYTES:      # 收件人有几万个。整封信在文件里
         payload = {k: v[:LONG] if isinstance(v, str) else v for k, v in payload.items()} | {"headers_cut": True}
     rec = {
-        "source": source, "kind": "email", "ext_id": storable(_header(headers, "Message-ID")).strip() or sha, "t_event_ms": t_ms,
-        "t_captured_ms": received_ms if received_ms is not None and received_from == "server" else t_ms,
+        "source": source, "kind": "email", "ext_id": sha, "t_event_ms": t_ms, "t_captured_ms": t_ms,
         "payload": payload,
         "blobs": [{"sha256": sha, "role": "original", "mime": "message/rfc822"}],
     }
@@ -146,6 +148,16 @@ def parse_fetch(data: list) -> Iterator[tuple[int, int | None, bytes]]:
         yield int(m.group(1)), received_ms, item[1]
 
 
+def mailbox_name(name: str) -> str:
+    """文件夹名写成 IMAP 要的样子（RFC 3501 5.1.3）：带引号；ASCII 照写，& 写成 &-，别的字是夹在 & 和 - 中间的
+    base64（UTF-16，/ 写成逗号，不补等号）。「已发送」→ "&XfJT0ZAB-"。"""
+    def coded(m: re.Match) -> str:
+        return "&" + base64.b64encode(m[0].encode("utf-16-be")).decode().rstrip("=").replace("/", ",") + "-"
+
+    name = re.sub(r"[^\x20-\x7e]+", coded, name.replace("&", "&-"))
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 class Imap:
     """一条登录好的邮箱连接，断了能再连一条。connect() → 登录好的 imaplib 连接。"""
 
@@ -169,10 +181,10 @@ class Imap:
 
 def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -> int:
     """取一个文件夹里的新邮件，返回新增几封。boxes 是各文件夹的书签，会被原地更新：
-    {文件夹: {uidvalidity, last_uid}}，有没收成的再加 ahead、stuck（见 drain.py 的 Mark）。"""
+    {文件夹: {uidvalidity, last_uid}}，有没收成的再加 ahead、stuck，停住了加 down，丢过的加 lost（见 drain.py 的 Mark）。"""
 
     def select() -> int:
-        typ, data = imap.select(f'"{mailbox}"', readonly=True)
+        typ, data = imap.select(mailbox_name(mailbox), readonly=True)
         if typ != "OK":
             raise NotNow(f"打不开这个文件夹：{data!r}")
         _typ, resp = imap.response("UIDVALIDITY")
@@ -216,23 +228,30 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
         if mark is None:
             return client.upload(recs, blobs)["new"]
         # 书签和这批记录在服务器上同时生效：要么都记下，要么都没记
-        box = {"uidvalidity": validity, "last_uid": mark.done, **mark.more()}
+        box = {"uidvalidity": validity, "last_uid": mark.done, **mark.more(), **({"lost": mark.lost} if mark.lost else {})}
         new = client.upload(recs, blobs, cursors={source: {"mailboxes": {**boxes, mailbox: box}}})["new"]
         boxes[mailbox] = box
         return new
 
-    validity = select()
-    st = boxes.get(mailbox) or {}
-    # UIDVALIDITY 变了：文件夹被重建过，以前的 UID 全部作废，从头取（取过的内容一样，不会多出来）
-    mark = Mark.load(st["last_uid"], st) if st.get("uidvalidity") == validity else Mark()
-    found = search(f"{mark.ahead + 1}:*")           # “n:*” 至少会给最后一封，哪怕它不到 n
+    st = boxes.get(mailbox) or {"uidvalidity": 0, "last_uid": 0}
+    mark, validity = Mark.load(st["last_uid"], st, st.get("lost", {})), st["uidvalidity"]
+    try:
+        if (now := select()) != validity:
+            # 文件夹被重建过，以前的 UID 全部作废，从头取（取过的内容一样，不会多出来）
+            mark, validity = Mark(lost=mark.lost), now
+        found = search(f"{mark.ahead + 1}:*")       # “n:*” 至少会给最后一封，哪怕它不到 n
+    except (NotNow, imaplib.IMAP4.error) as e:
+        halted = mark.halt(mark.ahead + 1, said(e))
+        if not isinstance(e, imaplib.IMAP4.abort) and halted != mark:       # abort 是连接断了，不是这个文件夹的事
+            upload([], {}, halted)
+        raise
 
     def after(uid: int) -> dict[int, int]:
         i = bisect_right(found, uid)
         return {u: u for u in found[i:i + CHUNK]}
 
-    return drain(mark, what=mailbox, after=after, again=lambda uids: {u: u for u in search(",".join(map(str, uids)))},
-                 take=take, upload=upload, alive=alive)
+    return drain(mark, what=mailbox, after=after, again=lambda uid: {u: u for u in search(str(uid))},
+                 take=take, upload=upload, alive=alive, ledger=lambda: client.exchange([source]))
 
 
 def run_imap(client: Client, source: str) -> None:
@@ -258,7 +277,9 @@ def run_imap(client: Client, source: str) -> None:
     while True:
         try:
             saved = (client.exchange([source])["sources"][source] or {}).get("cursor") or {}
-            boxes = dict(saved.get("mailboxes") or {})
+            before = saved.get("mailboxes") or {}
+            if (boxes := {k: v for k, v in before.items() if k in mailboxes}) != before:
+                client.upload([], {}, cursors={source: {"mailboxes": boxes}})       # 不收了的文件夹（名字写错的）不留：不然 status 一直说它停住了
             imap = Imap(connect)
             try:
                 for box in mailboxes:
