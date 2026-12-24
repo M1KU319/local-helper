@@ -21,7 +21,7 @@ from conftest import ms
 
 from local_helper import erase, transcribe
 from local_helper.blobstore import blob_key
-from local_helper.config import Settings
+from local_helper.config import ROOT
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.voice import POLL, TRANSCRIPT, VoiceWorker
 
@@ -228,7 +228,7 @@ def test_real_model(env, tmp_path):
     env.w.upload(recs)
     env.project()
     before = sorted(p for p in env.ctx.blobs.root.rglob("*") if p.is_file())
-    d = VoiceWorker(env.pool, replace(env.ctx, models=Path(Settings().models_dir)), projector())
+    d = VoiceWorker(env.pool, replace(env.ctx, models=ROOT / "data" / "models"), projector())
     assert [d.step() for _ in range(4)] == [0, 0, 0, POLL]
     env.project()
     assert sorted(p for p in env.ctx.blobs.root.rglob("*") if p.is_file()) == before

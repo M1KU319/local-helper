@@ -37,7 +37,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
-from collectors.drain import Mark, NotNow, drain, each
+from collectors.drain import Mark, NotNow, drain, each, said
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
 
 log = logging.getLogger("collectors.imap_mail")
@@ -199,7 +199,7 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
                 out |= take({uid: uid})
             elif search(str(uid)):
                 why = "回答里没有它" if typ == "OK" else repr(data)      # OK 的回答里可能有信的内容，不往外抄
-                out[uid] = RuntimeError(f"邮件还在邮箱里，取不出来：{why}")
+                out[uid] = NotNow(f"邮件还在邮箱里，取不出来：{why}")
             else:
                 out[uid] = ([], {})
         return out
@@ -268,15 +268,15 @@ def run_imap(client: Client, source: str) -> None:
                     except imaplib.IMAP4.abort:
                         raise
                     except (NotNow, imaplib.IMAP4.error) as e:      # 这一个文件夹的事，别的照取
-                        log.warning("%s 这一轮没取成，下一轮从原来的书签再来：%s", box, e)
+                        log.warning("%s 这一轮没取成，下一轮从原来的书签再来：%s", box, said(e))
             finally:
                 imap.close()
         except (imaplib.IMAP4.error, OSError) as e:
-            log.warning("邮箱连接出错，稍后重试：%s", e)
+            log.warning("邮箱连接出错，稍后重试：%s", said(e))
         except Exception as e:  # noqa: BLE001
             if not temporary(e):
                 raise
-            log.warning("local-helper 暂时连不上，稍后重试：%s", e)
+            log.warning("local-helper 暂时连不上，稍后重试：%s", said(e))
         time.sleep(poll)
 
 

@@ -45,7 +45,7 @@ import psycopg
 import zstandard
 from psycopg.rows import dict_row
 
-from collectors.drain import Mark, Moved, drain
+from collectors.drain import Mark, Moved, NotNow, drain, said
 from local_helper import video
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
 from local_helper.config import Settings
@@ -186,7 +186,7 @@ def image_size(sp: httpx.Client, row: dict) -> tuple[int, int] | None:
     try:
         return size_now(sp, now[0]) if now else None
     except NO_IMAGE as e:
-        log.warning("第 %d 帧的图读不出来，只搬它的字：%s", row["id"], e)
+        log.warning("第 %d 帧的图读不出来，只搬它的字：%s", row["id"], said(e))
         return None
 
 
@@ -247,17 +247,8 @@ def videos(sp: httpx.Client, where: str) -> list[dict]:
                        f" (SELECT 1 FROM frames f WHERE f.video_chunk_id = video_chunks.id) ORDER BY id LIMIT {VIDEOS}")
 
 
-def without_tests(mp4: bytes, tests: set[int]) -> bytes:
-    """段里测试窗口的那几帧换成黑帧。硬件编码器写进去的附加信息（SEI）每次有一个字节不一样，去掉它，
-    同一段再搬一遍才一模一样，不会变成新的一版。"""
-    return subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", "pipe:0", "-c", "copy", "-bsf:v", "filter_units=remove_types=39", "-tag:v", "hvc1",
-         "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"],
-        input=video.black_frames(mp4, tests), capture_output=True, check=True, timeout=120).stdout
-
-
 def build_videos(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
-    """一段 → 一条 screen.video，frames 是段里的帧（按在 MP4 里的位置）。"""
+    """一段 → 一条 screen.video，frames 是段里的帧（按在 MP4 里的位置）。测试窗口的那几帧换成黑帧。"""
     out: dict[int, Moved] = {}
     for chunk in rows:
         inside = sorted(all_rows(sp, "SELECT id, timestamp, device_name, app_name, offset_index FROM frames"
@@ -269,7 +260,7 @@ def build_videos(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
         if mp4 is None:
             out[chunk["id"]] = [], {}
             continue
-        rec, blobs = video_record(chunk, his, without_tests(mp4, tests) if tests else mp4)
+        rec, blobs = video_record(chunk, his, video.black_frames(mp4, tests) if tests else mp4)
         out[chunk["id"]] = [rec], blobs
     return out
 
@@ -387,7 +378,7 @@ def items_of(sp: httpx.Client, runs: str) -> dict[int, list[dict]]:
     for r in raw_sql(sp, f"SELECT run_id, count(*) AS n FROM semantic_run_items WHERE run_id IN ({runs})"
                          f" GROUP BY run_id LIMIT {PAGE}"):
         if len(got := out.get(r["run_id"], [])) != r["n"]:
-            raise ValueError(f"第 {r['run_id']} 次解析有 {r['n']} 个条目，只取到 {len(got)} 个")
+            raise NotNow(f"第 {r['run_id']} 次解析有 {r['n']} 个条目，只取到 {len(got)} 个")
     return out
 
 
@@ -574,7 +565,7 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
         except Exception as e:  # noqa: BLE001
             alive()                         # 哪一头断了、令牌不对：由这两句抛出去，这一轮到此为止
             client.exchange([SOURCE])
-            log.warning("%s 这一轮没搬完，书签没动，下一轮再来：%r", t.what, e)
+            log.warning("%s 这一轮没搬完，书签没动，下一轮再来：%s", t.what, said(e))
     return cursor
 
 
@@ -586,7 +577,7 @@ def run(sp: httpx.Client, client: Client) -> None:
         except Exception as e:  # noqa: BLE001
             if not temporary(e):
                 raise
-            log.warning("连不上 Screenpipe 或服务器，稍后从原来的书签再来：%s", e)
+            log.warning("连不上 Screenpipe 或服务器，稍后从原来的书签再来：%s", said(e))
         time.sleep(POLL_SECONDS)
 
 

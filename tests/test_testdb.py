@@ -19,7 +19,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg_pool import ConnectionPool
 
-from local_helper.config import Settings
+from local_helper.config import PATHS, Settings
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = conninfo_to_dict(DSN)["dbname"]
@@ -169,13 +169,24 @@ def test_a_child_may_use_the_database_its_parent_holds():
 
 
 def test_the_environment_of_the_terminal_does_not_leak_in(monkeypatch):
-    for k in ("LOCAL_HELPER_DSN", "LOCAL_HELPER_BLOB_DIR", "LOCAL_HELPER_URL", "LOCAL_HELPER_TOKEN", "LOCAL_HELPER_APNS_TEAM_ID"):
+    for k in ("LOCAL_HELPER_DSN", "LOCAL_HELPER_BLOB_DIR", "LOCAL_HELPER_URL", "LOCAL_HELPER_TOKEN", "LOCAL_HELPER_APNS_TEAM_ID", "SCREENPIPE_URL", "SCREENPIPE_TOKEN",
+              "IMAP_PASSWORD", "ERRAND_RUN"):
         monkeypatch.setenv(k, "正式的")
     monkeypatch.setenv("LOCAL_HELPER_TEST_DSN", DSN)
     testdb.forget_env()
     s = Settings.from_env()
-    assert (s.dsn, s.blob_dir, s.apns_team_id) == (DSN, Settings().blob_dir, None)
+    assert (s.dsn, s.apns_team_id, s.screenpipe_url, s.screenpipe_token) == (DSN, None, "http://127.0.0.1:9", None)
     assert "正式的" not in os.environ.values() and os.environ["LOCAL_HELPER_TEST_DSN"] == DSN
+
+
+def test_no_test_reaches_his_files():
+    """他的词典、记住的事、文件库、日记、钥匙、配对的套接字：测试自己建的 Settings 没给的是空的，从环境变量来的指到一个建不出东西的地方。"""
+    testdb.forget_env()
+    assert {f for f, _ in PATHS.values() if getattr(Settings(), f)} == set()
+    s = Settings.from_env()
+    assert {f for f, default in PATHS.values() if default and getattr(s, f) != f"{testdb.NOWHERE}/{f}"} == set()
+    with pytest.raises(OSError):
+        Path(testdb.NOWHERE).mkdir()
 
 
 def test_pytest_stops_at_the_first_test(kept):

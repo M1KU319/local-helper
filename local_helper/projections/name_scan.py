@@ -27,6 +27,7 @@ from itertools import accumulate
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 
+from ..ingest import LEDGER_LOCK
 from ..pseudonym import ENTITY_TYPES, Codebook, Dictionary, Pseudonymizer, key, normalize
 from ..textview import text_of
 from . import Ctx, Projector, errand, screen, voice
@@ -161,9 +162,15 @@ def _put(cur: Cursor, source_id: str, kind: str, ext_id: str, seqs: list[int], t
 
 
 def _orphans(cur: Cursor, hashes: list[int]) -> None:
-    """这几行哪条记录里都没有了：连同列出的名字一起删。"""
-    cur.execute("DELETE FROM name_lines l WHERE l.hash = ANY(%s) AND NOT EXISTS"
-                " (SELECT 1 FROM name_texts t WHERE t.lines @> ARRAY[l.hash])", (hashes,))
+    """这几行哪条记录里都没有了：连同列出的名字一起删。名字可以跨行（attribute）：和它们一次扫的别的行上，不全在自己那一行里的名字也去掉。"""
+    scans = {r["scanned_at"] for r in cur.execute(
+        "DELETE FROM name_lines l WHERE l.hash = ANY(%s) AND NOT EXISTS (SELECT 1 FROM name_texts t WHERE t.lines @> ARRAY[l.hash])"
+        " RETURNING scanned_at", (hashes,)) if r["scanned_at"]}
+    for r in cur.execute("SELECT hash, line, names FROM name_lines WHERE scanned_at = ANY(%s) AND jsonb_array_length(names) > 0",
+                         (list(scans),)).fetchall():
+        own = [n for n in r["names"] if key(n["text"]) in key(r["line"])]
+        if own != r["names"]:
+            cur.execute("UPDATE name_lines SET names = %s WHERE hash = %s", (Jsonb(own), r["hash"]))
 
 
 def forget(cur: Cursor, seqs: list[int]) -> None:
@@ -219,9 +226,14 @@ def attribute(lines: list[str], names: list[dict]) -> list[list[dict]]:
 
 
 def store(conn: Connection, lines: list[dict], names: list[list[dict]] | None, model: str, error: str | None = None) -> None:
-    """扫的结果写进这几行：names 和 lines 一一对应；没扫成是 None，带 error。这期间被删了的行没有了，不写。"""
+    """扫的结果写进这几行：names 和 lines 一一对应；没扫成是 None，带 error（只有类型）。这期间有一行没有了（删了、换了版本）：
+    都不写，下次再扫：留下的行上记的名字可能跨着那一行。先拿收件的锁再看，看完、写以前不会有删除夹进来（erase.py）。"""
     from ..gateway import SCAN_VERSION
-    conn.execute("UPDATE name_lines l SET names = x.names, error = %s, model = %s, prompt = %s, scanned_at = now()"
-                 " FROM unnest(%s::bigint[], %s::jsonb[]) x(hash, names) WHERE l.hash = x.hash AND l.scanned_at IS NULL",
-                 (error, model, SCAN_VERSION, [x["hash"] for x in lines],
-                  [None] * len(lines) if names is None else [Jsonb(n) for n in names]))
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        if conn.execute("SELECT count(*) AS n FROM name_lines WHERE hash = ANY(%s)", ([x["hash"] for x in lines],)).fetchone()["n"] < len(lines):
+            return
+        conn.execute("UPDATE name_lines l SET names = x.names, error = %s, model = %s, prompt = %s, scanned_at = now()"
+                     " FROM unnest(%s::bigint[], %s::jsonb[]) x(hash, names) WHERE l.hash = x.hash AND l.scanned_at IS NULL",
+                     (error, model, SCAN_VERSION, [x["hash"] for x in lines],
+                      [None] * len(lines) if names is None else [Jsonb(n) for n in names]))

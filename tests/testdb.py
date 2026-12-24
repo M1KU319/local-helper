@@ -33,7 +33,7 @@ from psycopg.rows import dict_row, tuple_row
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from local_helper.config import Settings  # noqa: E402
+from local_helper.config import PATHS, Settings  # noqa: E402
 from local_helper.db import SQL_DIR  # noqa: E402
 
 MARK = "local-helper test database"
@@ -188,13 +188,17 @@ def create(dsn: str) -> None:
     verify(dsn)
 
 
+NOWHERE = "/var/empty/local-helper-test"       # 不在、也建不出来的地方（/var/empty 是系统的空目录，谁都写不进去）
+
+
 def forget_env() -> None:
-    """这个终端里读进来的 .env（正式的库、文件库、推送钥匙……）都不要，只留测试库的地址。没给 DSN 的地方也连测试库；没给收件接口的
-    地方连不上（errand/gate.py 环境变量里没有就去读 .env，会带着真的令牌往正式的总账里写）。"""
-    for k in [k for k in os.environ if k.startswith("LOCAL_HELPER_") and k != "LOCAL_HELPER_TEST_DSN"]:
+    """这个终端里读进来的 .env（正式的库、文件库、推送钥匙、Screenpipe 的令牌、邮箱……）都不要，只留测试库的地址。没给 DSN 的地方也连测试库；
+    没给收件接口的地方连不上（errand/gate.py 环境变量里没有就去读 .env，会带着真的令牌往正式的总账里写），Screenpipe 也连不上（按时间段删会
+    连它那边一起删）；没给路径的地方（local-helper 的命令按环境变量找文件库、词典、日记）指到 NOWHERE，一用就报错，碰不到他的文件。"""
+    for k in [k for k in os.environ if k.startswith(("LOCAL_HELPER_", "SCREENPIPE_", "IMAP_", "MAIL_", "ERRAND_")) and k != "LOCAL_HELPER_TEST_DSN"]:
         del os.environ[k]
     os.environ |= {"LOCAL_HELPER_DSN": DSN, "LOCAL_HELPER_URL": "http://127.0.0.1:9", "LOCAL_HELPER_TOKEN": "fake",
-                   "LOCAL_HELPER_READ_TOKEN": "fake"}
+                   "LOCAL_HELPER_READ_TOKEN": "fake", "SCREENPIPE_URL": "http://127.0.0.1:9", **{name: f"{NOWHERE}/{field}" for name, (field, default) in PATHS.items() if default}}
 
 
 if __name__ == "__main__":

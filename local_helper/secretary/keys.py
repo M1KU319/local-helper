@@ -6,7 +6,7 @@
 
   · 没有钥匙就生成：网关钥匙 key_id = 1，推送发件钥匙 k = 1。
   · rotate()：入口启动时查一次，之后每天查一次。最新的超过 30 天就生成一把新的（编号加一，1–255 循环）；超过 60 天的删掉私钥文件。
-  · reset()：删掉全部、生成新的（编号接着往后数，旧设备拿旧编号来时收到 400 #ohttp-key，提示重新配对）。
+  · reset()：生成新的、删掉以前的全部（编号接着往后数，旧设备拿旧编号来时收到 400 #ohttp-key，提示重新配对）。
 """
 
 from __future__ import annotations
@@ -90,12 +90,24 @@ class Keys:
         if not out.startswith("[Excluded]"):
             subprocess.run(["tmutil", "addexclusion", str(self.root)], check=True, capture_output=True)
 
+    def _sync(self) -> None:
+        fd = os.open(self.root, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def _new(self, kind: str, key_id: int, now: datetime) -> None:
+        """写完、落盘，才改成正式的名字，目录也落盘。断电留下半把钥匙的话，load() 读不了它，入口再也起不来。"""
         sk = ec.generate_private_key(ec.SECP256R1())
         path = self.root / f"{kind}-{key_id}-{now.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}.pem"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
+        tmp = self.root / f"{kind}.tmp"            # 名字固定：上次断在半路剩下的，这次盖掉
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
             f.write(sk.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        self._sync()
         log.info("生成了新钥匙：%s %d", kind, key_id)
 
     def rotate(self, now: datetime | None = None) -> bool:
@@ -118,13 +130,14 @@ class Keys:
         return changed
 
     def reset(self, now: datetime | None = None) -> None:
-        """怀疑私钥泄露：删掉全部，生成新的。所有设备要重新配对。"""
+        """怀疑私钥泄露：生成新的，删掉以前的全部。所有设备要重新配对。先写新的再删：断在中间，编号也接得下去。"""
         now = now or datetime.now(timezone.utc)
         self._dir()
         for kind in KINDS:
             have: list[Key] = getattr(self, kind)
             last = max((k.id for k in have), default=0)
+            self._new(kind, last % 255 + 1, now)
             for k in have:
                 k.path.unlink()
-            self._new(kind, last % 255 + 1, now)
+            self._sync()
         self.load()

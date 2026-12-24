@@ -23,7 +23,8 @@ import threading
 import time
 from datetime import datetime
 
-from ..gateway import Erased, error_text
+from .. import erase
+from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, decisions, ledger, memory, rules, when
 from .when import day_time
@@ -129,7 +130,11 @@ class Hear:
 
     def run(self) -> None:
         try:
-            self._run()
+            while True:
+                try:
+                    return self._run()
+                except Stale:                        # 他说的不能跟着别的东西丢了：重新读、重新摘
+                    self.lines = []
         except Erased:                               # 对话（或这一句）刚好被彻底删了：什么都不写
             self.lines = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
@@ -158,6 +163,7 @@ class Hear:
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "made": [],
                "same": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None}
         with app.pool.connection() as conn:
+            since = erase.ledger_top(conn)
             known = memory.active(conn)
         by_id = memory.offered(known)
         failed, items = None, []
@@ -177,6 +183,8 @@ class Hear:
             with conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (memory.LEDGER_LOCK,))
                 self.claim(conn)
+                if erase.wiped(conn, since):
+                    raise Stale(self.audit)
                 recs = self._records(conn, items, said, rec)
                 memory.append(files, conn, [*recs, ledger.record(AUDIT_REMEMBER, self.audit, {
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])

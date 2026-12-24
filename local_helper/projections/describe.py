@@ -35,6 +35,7 @@ from psycopg import Connection, Cursor
 from psycopg_pool import ConnectionPool
 
 from .. import video
+from ..ingest import LEDGER_LOCK
 from ..vision import STRING, STRINGS, schema
 from . import Ctx, Projector, screen
 
@@ -231,7 +232,9 @@ _STORE = (
 
 
 def store(conn: Connection, row: dict) -> bool:
-    """存一条描述（或失败的原因）。这段在描述的时候变了：不存，返回 False。"""
+    """存一条描述（或失败的原因）。这段在描述的时候变了（晚到的帧、删了）：不存，返回 False。
+    在调用方的事务里：先拿收件的锁再核对，核对完、写以前不会有删除夹进来（erase.py）。"""
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     return conn.execute(_STORE, row).rowcount > 0
 
 

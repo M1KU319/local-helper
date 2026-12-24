@@ -58,9 +58,10 @@ psql postgres -c "COMMENT ON DATABASE local_helper_test IS 'local-helper test da
 
 ```bash
 cp .env.example .env
+mkdir -p data/archive      # 文件库：程序不自己建，目录不在就报错
 ```
 
-里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
+`.env` 里写的相对路径按项目目录算，不看在哪个目录里跑命令。里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
 `.env` 不会被提交到 git（已经写在 `.gitignore` 里），密钥可以放这里。
 
 **5. 启动**
@@ -240,6 +241,11 @@ Mac 睡眠时，服务器也跟着停。
 - 升级 Python、重建 `.venv`、编译秘书 App 都不影响它。Windows 那台换了地址：改这个文件，`bootout` 再 `bootstrap`。
 - Windows 那台不在时，程序里还是报“连不上模型”，后台的活照旧等着重试。
 - 12-09 在本机用假接口试过（只连 127.0.0.1）：一个连接上连发 3 个请求只起一个 nc；流式回复逐条到；3 路同时流式各起一个 nc，互不等；8 MB 的请求体完整；客户端关掉连接 nc 就退出；对面不在时客户端直接报错。
+
+### 不走代理
+
+系统开着代理（VPN、Clash）时，连本机和局域网的客户端照样直连：模型、向量模型、8090、8091、Screenpipe，代码里都写着 `trust_env=False`。不写，httpx 连 `127.0.0.1` 也会走代理，真名和截图就明文交给了那个程序。
+走系统代理的只有两处：云端模型（必须是 `https`）和 Apple 的推送，代理只看到连的是哪台。`tests/test_direct.py` 查每一处，新加的没写就不过。
 
 ### 为什么不直连
 

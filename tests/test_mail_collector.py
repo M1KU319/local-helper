@@ -234,6 +234,27 @@ def test_reason_never_quotes_the_mail(env, caplog):
         assert "Subject" not in text and "a@example.com" not in text
 
 
+def test_an_error_that_quotes_the_mail_is_told_by_its_place(env, caplog, monkeypatch):
+    """出的错里抄着信（imaplib 把看不懂的那一行整个写进去，读信的错带着那个头）：书签、状态、日志里只写是哪种错、在哪一行。"""
+    imap, uid, read = FakeImap({1: A, 2: B, 3: C}), FakeImap.uid, imap_mail.email_to_record
+
+    def garbled(self, command, *args):
+        if command == "fetch" and "2" in args[0].split(","):
+            raise imaplib.IMAP4.abort(f"unexpected response: {B!r}")
+        return uid(self, command, *args)
+
+    def unreadable(raw, *args):
+        if raw == C:
+            raise ValueError(f"认不出的信头：{raw!r}")
+        return read(raw, *args)
+    monkeypatch.setattr(FakeImap, "uid", garbled)
+    monkeypatch.setattr(imap_mail, "email_to_record", unreadable)
+    assert sync_mailbox(imap, env.w, SOURCE, "INBOX", {}) == 1
+    for text in (stuck(env), caplog.text):
+        assert "abort（" in text and "ValueError（" in text and "test_mail_collector.py" in text
+        assert "Subject" not in text and "@example.com" not in text
+
+
 def test_unfetchable_mail_that_is_deleted_or_renumbered_leaves_the_list(env):
     imap = FakeImap({8: A, 9: B})
     imap.unreadable = {8}
@@ -290,7 +311,7 @@ def test_mail_that_makes_the_server_hang_up(env):
     imap = FakeImap({1: A, 2: B, 3: C})
     imap.kills = {2}
     assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes := {}) == 2
-    assert boxes == saved(env) and boxes["INBOX"]["last_uid"] == 1 and "EOF" in stuck(env)
+    assert boxes == saved(env) and boxes["INBOX"]["last_uid"] == 1 and "abort（test_mail_collector.py" in stuck(env)
 
 
 def test_search_refused_is_not_an_empty_mailbox(env):

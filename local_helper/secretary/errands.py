@@ -15,6 +15,7 @@ from pathlib import Path
 
 from psycopg import Connection
 
+from .. import erase
 from ..gateway import Erased
 from ..projections import errand as work
 from . import DECISION, SERVER, SOURCE, corrections, decisions, ledger, memory, remember
@@ -31,8 +32,11 @@ WAITING = ("SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, 
 
 
 def next_waiting(app) -> dict | None:
+    """下一条没处理的，带上读它以前总账的最大编号（since，写的时候用）。"""
     with app.pool.connection() as conn:
-        return conn.execute(WAITING, (work.SOURCE, [work.SAID, work.STEP, work.CONSULT], work.SAID, work.CONSULT, work.SAID)).fetchone()
+        since = erase.ledger_top(conn)
+        r = conn.execute(WAITING, (work.SOURCE, [work.SAID, work.STEP, work.CONSULT], work.SAID, work.CONSULT, work.SAID)).fetchone()
+    return r and {**r, "since": since}
 
 
 def claim(conn: Connection, seq: int) -> None:
@@ -49,10 +53,10 @@ def handle(app, r: dict) -> None:
     p, t = r["payload"], ledger.ms(r["t_event"])
     link = {"id": work.id_of(r["ext_id"]), "step": r["ext_id"]}
     if r["kind"] == work.CONSULT:
-        app.write([decisions.consulted(p, link, r["seq"], t)], errand=r["seq"])
+        app.write([decisions.consulted(p, link, r["seq"], t)], since=r["since"], errand=r["seq"])
         return
     if p["do"] != "fill" or p["state"] != "done":
-        app.write([decisions.stopped(p, link, r["seq"], t)], errand=r["seq"])
+        app.write([decisions.stopped(p, link, r["seq"], t)], since=r["since"], errand=r["seq"])
         return
     with app.pool.connection() as conn:
         old = conn.execute(
@@ -63,7 +67,7 @@ def handle(app, r: dict) -> None:
     if (old and p["basis"] == "said" and old["payload"]["detail"]["value"] != p["value"]
             and p["cites"][0]["t_ms"] > ledger.ms(old["t_event"])):
         recs.append(corrections.of_errand(old, p, link, t))
-    app.write(recs, errand=r["seq"])
+    app.write(recs, since=r["since"], errand=r["seq"])
 
 
 class Told(remember.Hear):
