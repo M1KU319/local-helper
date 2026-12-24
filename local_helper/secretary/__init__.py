@@ -8,7 +8,8 @@
   client.py   Python 写的参考客户端（测试用，也给写 App 的人当对照）
   pairing.py  配对的内容：命令和 pair.sock（同一台 Mac 上的 App 来要的口）共用
   cli.py      local-helper secretary …：配对、设备、吊销、换钥匙、测试推送、建提醒
-  when.py     时间的说法 → 具体时刻（JioNLP），推断的跟进的几档时间
+  phrase.py   说时间的话怎么拆：每个字都要有着落，有剩的就说出是哪几个字
+  when.py     时间的说法 → 具体时刻、重复的规则，推断的跟进的几档时间
   asked.py    明说的提醒：一轮里筛、建、给云端的本机备注
   followups.py  推断的跟进：一轮答完后找，到点先看办没办再发
   heartbeat.py  心跳：每 30 分钟（允许的时段里）处理到点的跟进、检查系统、看检查清单；每天最多 3 条

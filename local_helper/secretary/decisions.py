@@ -81,6 +81,12 @@ DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小�
              ("只说了哪天：取上午 9 点", "没说几点，我定了上午 9:00"),
              ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
              ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
+             (phrase.AFTERNOON, "没说上午还是下午，我当成下午"),
+             (phrase.EARLY, "没说上午还是下午，这是要早起、熬夜的事，我当成凌晨"),
+             ("约数：取小的那个", "说的是个约数，我取了小的那个"),
+             ("半个月按 15 天", "半个月我按 15 天算"),
+             ("说的是一段时间：取开始", "说的是一段时间，我定在开始的时候"),
+             ("没有这一天的月份在最后一天", "没有这一天的月份，我定在最后一天"),
              ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
 CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), ("截止是一段日子：取第一天", "（说的是一段日子，取第一天）"),
        ("截止是一段日子：取最后一天", "（说的是一段日子，取最后一天）"), ("截止是一段时长", "（从现在算）"))   # 截止怎么读出来的
@@ -194,10 +200,10 @@ def _time(p: dict, cause: dict) -> dict:
                       refs=[cause], detail=detail, **_on(p))
     if p["repeat"]:
         rep, at, until = (how.get("said") or [None, None, None])[:3]
-        said = (rep or "") + (at or "")
+        said = how.get("whole") or (rep or "") + (at or "")       # whole：照原话接全了的（模型少摘了几个字，asked.judge）
         chose = f"定成{p['repeat']['text']}，下一次 {day_time(due)}"
     else:
-        said, until, chose = how.get("said") or p["when"], None, f"定成 {day_time(due)}"
+        said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due)}"
     quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "")
     note = "".join(text for key, text in CUT if key in rule)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
