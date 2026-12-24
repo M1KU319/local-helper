@@ -857,7 +857,8 @@ class Entrance:
         def note() -> tuple[str | None, set[consent.Source]]:
             text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
             with self.pool.connection() as conn:     # 原话和这一轮一样、没答完的那几轮：说的就是这一句，这一轮自己会认，不算以前的
-                same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text)}
+                same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text,
+                                                                    _at(run.t_ms).astimezone(when.zone(run.tz)), self.now())}
             return text, (fix.told_in() | screen.told_in() | hear.kept_in) - same
         jobs: list = []                              # 认改动、筛提醒：这一轮没答完，也要等它们停下，把做了的告诉他
         try:
@@ -1258,7 +1259,7 @@ class Entrance:
             c = None
             if "skip" not in want and not (p.get("repeat") and "due_ms" in want and retime.waiting(p)):     # 响过以后推后那一次：正常用
                 c = corrections.of_reminder(conn, p, change, {"by": "app", "device_id": device_id}, reason, now, **(
-                    {"scope": corrections.ONCE, "after": when.day_time(_at(want["due_ms"]).astimezone(here.tzinfo))}
+                    {"scope": corrections.ONCE, "after": when.day_time(_at(want["due_ms"]).astimezone(here.tzinfo), here)}
                     if "repeat" in change else {}))
             (seq,) = ledger.append(conn, self.ctx.blobs, device_id,
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
@@ -1522,7 +1523,7 @@ class Entrance:
             if p.get("repeat"):
                 nxt = when.next_time(p["repeat"], p["tz"], _at(now))
                 new.update({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done", "done_by": "repeat_end"})
-            planned = when.day_time(_at(p["due_ms"]).astimezone(when.zone(p["tz"])))
+            planned = when.day_time(_at(p["due_ms"]).astimezone(when.zone(p["tz"])), _at(now))
             late = f"（原定 {planned}）" if now - p["due_ms"] >= LATE else ""
             self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}{late}", f"{p['text']}{late}", since=since, reminder_id=rid,
                      rang=now, also=[ledger.record(REMINDER, rid, new, now)])

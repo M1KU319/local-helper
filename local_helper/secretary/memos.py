@@ -294,7 +294,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
     audit = ledger.record(AUDIT_MEMO, f"{job['source_id']}|{job['ext_id']}|{job['record_seq']}", rec, ledger.now_ms())
     if lines or lost:
         n = len(rec["made"])
-        app.say(INBOX, "memo", f"从你 {day_time(start)} 录的口述备忘里" + ("记下了：\n" if n else "听到这些：\n" if lines else "没筛完：\n")
+        app.say(INBOX, "memo", f"从你 {day_time(start, app.now())} 录的口述备忘里" + ("记下了：\n" if n else "听到这些：\n" if lines else "没筛完：\n")
                 + "\n".join([*lines, *lost]),
                 (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没建提醒，要问你" if rec["unclear"] else
                  "口述备忘里说的已经记着了" if lines else "有一条口述备忘没筛成")
@@ -311,7 +311,7 @@ def _paused(app, job: dict, start: datetime, stopped: list[str]) -> None:
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         steps.alive(conn, job["record_seq"])
-    app.say(INBOX, "memo", f"你 {day_time(start)} 录的口述备忘里说到发不发云端：{consent.told(stopped)}。",
+    app.say(INBOX, "memo", f"你 {day_time(start, app.now())} 录的口述备忘里说到发不发云端：{consent.told(stopped)}。",
             f"{sensitive.names(stopped)}先不发给云端了", since=since, extra={"memo": link(job)})
 
 
@@ -344,8 +344,8 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[list[dict
         for it in unclear:
             it = {k: v for k, v in it.items() if k != "spoken"}
             out["unclear"].append({**it, "at_s": said})
-            out["lines"].append((f"- 「{it['what']}」没建：{it['why']}。还" if it["gone"] else f"- 「{it['what']}」没说清什么时候（{it['why']}），没建：")
-                                + "要提醒的话在对话里告诉我哪天几点。")
+            out["lines"].append((f"- 「{it['what']}」没建：{it['why'].to_you if it['doubt'] else it['why']}。还" if it["gone"] or it["doubt"] else
+                                 f"- 「{it['what']}」没说清什么时候（{it['why']}），没建：") + "要提醒的话在对话里告诉我哪天几点。")
             recs.append(decisions.unclear(it, conversation_id=INBOX, tz=tz, model=vision.model, prompt=prompt,
                                           memo={**link(job), "at_s": said}))
         for it, w in made:
@@ -412,7 +412,7 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
         with app.pool.connection() as conn:
             have = again.same_reminder(conn, what, due_ms, repeat)
         if have or any(m["what"] == what and (m["due"], m["repeat"]) == (due.isoformat(), repeat and repeat["text"]) for m in out["made"]):
-            out["lines"] += [f"- 已经有了，没再建：{again.line(have)}。"] if have else []
+            out["lines"] += [f"- 已经有了，没再建：{again.line(have, real_now)}。"] if have else []
             return
     rid, t = str(uuid.uuid4()), ledger.now_ms()
     p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": "active",
@@ -423,13 +423,13 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
         recs.append(decisions.late(p, first, real_now))
     out["made"].append({"reminder_id": rid, "what": what, "origin": origin, "due": due.isoformat(), "late": late,
                         "repeat": repeat and repeat["text"], "at_s": at_s})
-    shown, told = day_time(due.astimezone(zone)), when.assumed(w)
+    shown, told = day_time(due.astimezone(zone), real_now), when.assumed(w)
     heard = ("（你没说“提醒我”，我听出来的）" if origin == "heard" else "") + (f"（{told.replace('他', '你')}）" if told and origin != "inferred" else "")
     if origin == "inferred":
         out["lines"].append(f"- {shown} 来问你：{what}" + ("（这个时候已经过了，下次心跳就来问）" if late else ""))
     elif repeat:
         out["lines"].append(f"- {repeat['text']}提醒你：{what}{heard}。"
-                            + (f"照你说的第一次（{day_time(first.astimezone(zone))}）已经过了，" if late else "") + f"下一次：{shown}。")
+                            + (f"照你说的第一次（{day_time(first.astimezone(zone), real_now)}）已经过了，" if late else "") + f"下一次：{shown}。")
     else:
         out["lines"].append(f"- {shown} 提醒你：{what}{heard}。")
 
