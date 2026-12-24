@@ -206,13 +206,13 @@ def test_erase_a_time_range(env):
     assert rep["turns"] == {"referencing": 1, "later": 0, "checks": 0, "erased": False}
     assert rep["screenpipe"] == {"action": "delete-range", "start": "2026-12-08T13:00:00+00:00",
                                  "end": "2026-12-08T13:04:59.999000+00:00"}
-    out = erase.cli(SimpleNamespace(what="range", t_from="2026-12-08T13:00:00+00:00", t_to="2026-12-08T13:05:00+00:00",
-                                    source=None, app=None, turns=False, execute=False), env.http.app.state.settings, env.pool)
+    out = erase.text(erase.cli(SimpleNamespace(what="range", t_from="2026-12-08T13:00:00+00:00", t_to="2026-12-08T13:05:00+00:00",
+                                               source=None, app=None, turns=False, execute=False), env.http.app.state.settings, env.pool))
     assert out.startswith("预演") and "引用过这段内容的问答：1 轮" in out and "加 --turns 一并删掉" in out
     assert "注意：没限来源，这个窗对所有来源一直有效" in out
     assert snapshot(env) == before
 
-    # 真删：先删 Screenpipe 那边（连同本机文件），再删这边
+    # 真删：删这边，再叫 Screenpipe 删它那边（连同本机文件）
     calls = []
     old_mp4 = {r["ext_id"]: env.r.get(f"/v1/records/{r['seq']}")["blobs"][0]["sha256"]
                for r in env.r.get("/v1/records", kind="screen.video")["records"]}
@@ -614,17 +614,14 @@ def test_failures_leave_nothing_behind(env, monkeypatch):
                                   app=None, turns=False, execute=False), env.http.app.state.settings, env.pool)
     with pytest.raises(NotConfigured):
         erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
-    # Screenpipe 回 500：什么都没动
-    calls = []
-    with pytest.raises(httpx.HTTPStatusError):
-        erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls, 500))
     assert snapshot(env) == before
-    # 编码以后、提交以前出错：临时文件删掉，文件库里不多一个文件
+    # 编码以后、提交以前出错：临时文件删掉，文件库里不多一个文件，也没叫 Screenpipe 删
+    calls = []
     monkeypatch.setattr(ingest, "append_records", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("写坏了")))
     with pytest.raises(RuntimeError):
         erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls))
     monkeypatch.undo()
-    assert snapshot(env)[0] == before[0] and snapshot(env)[1] == before[1]
+    assert snapshot(env)[0] == before[0] and snapshot(env)[1] == before[1] and calls == []
 
     # 提交以后要动的文件：本来就不在的不算做完，报出来；上一次删到一半、已经删掉了的（dropping_at 有值）算
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls))
@@ -638,7 +635,7 @@ def test_failures_leave_nothing_behind(env, monkeypatch):
     with env.pool.connection() as conn:
         errors = dict(erase.finish_files(conn, env.ctx.blobs))
         assert set(errors) == {"blobs/00/00/" + "0" * 64, "inbox/2026/12/gone.jsonl"} and all("没见过" in e for e in errors.values())
-        assert erase._pending(conn) == {"batches": 1, "videos": 0, "files": 1, "diary_days": 0, "errand_folders": 0}
+        assert erase._pending(conn) == {"batches": 1, "videos": 0, "files": 1, "diary_days": 0, "errand_folders": 0, "screenpipe": 0}
 
 
 def test_projector_stops_on_an_erase_it_cannot_clear(env, monkeypatch):
@@ -810,7 +807,7 @@ def test_frames_missing_from_the_payload(env):
     """MP4 段里有 payload 没列的帧（搬之前 Screenpipe 那边删了它们的行，文件里还有画面）：
     · 换黑帧以后的帧数和原文件自己的比：删得了；不是按时间段删的，没列的帧不动。
     · 按时间段删（Screenpipe 那边也删）以后才收进来的段：没列的帧换黑（它们的行是 delete-range 删的）。
-    · 调 Screenpipe 以后、拿到锁以前收进来的段（收的时候窗还没记下）：删除在锁里补上，一样换黑。"""
+    · 叫 Screenpipe 删的时候收进来的段：窗已经记下了，收的时候一样换黑。"""
     def segment(frames: list[tuple[str, str]], listed: list[int]) -> dict:
         seg = video(env, frames)
         seg["payload"]["frames"] = [f for f in seg["payload"]["frames"] if f["offset_index"] in listed]
@@ -1039,7 +1036,7 @@ def test_image_rules(env):
     job = RulesJob(env.pool, env.ctx, p, clock=rules_clock)
 
     # 预演不建规则文件；默认没有规则：后台活建一个只有写法说明的文件，什么都不删
-    out = erase.cli(SimpleNamespace(what="rules", execute=False), settings, env.pool)
+    out = erase.text(erase.cli(SimpleNamespace(what="rules", execute=False), settings, env.pool))
     assert "没有规则，什么都不删" in out and not env.ctx.erase_rules.exists()
     assert job.step() == erase.TICK
     assert erase.load_rules(env.ctx.erase_rules) == [] and "## 只删图" in env.ctx.erase_rules.read_text()

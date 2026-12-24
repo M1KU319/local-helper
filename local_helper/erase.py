@@ -25,12 +25,14 @@
   · 屏幕帧在 MP4 段里的那一格换成黑帧（video.black_frames），别的帧不动：段写新版本（同一个 ext_id）指向新文件；
     旧文件等新文件确实放进文件库、投影器 screen_video 跟过这条删除记录再删。段里的帧全黑了就整段删。
   · 封存的批次里去掉它们的行。总账里追加一条删除记录（ledger.erase）；投影器看到它就清掉、重算（projections._forget）。
-  · 按时间段删（不限 App、来源不限或是 mac:screen）时，Screenpipe 那边同一段也删（/data/delete-range，local_only）。
+  · 按时间段删（不限 App、来源不限或是 mac:screen）时，Screenpipe 那边同一段也删（/data/delete-range，local_only）：先提交总账这边的，
+    连同窗和“要叫它删哪一段”（screenpipe_ranges），再叫它删（drop_ranges）。断在中间，窗已经记下了，它再送来的收的时候都认得；
+    没删成的那一段还在表里，常驻的投影器每分钟再叫。
 只删图：帧的记录和字都留着，只删图，帧的各版本记下 image_erased_by。
 
 文件：新编出来的 MP4 先放文件库的 tmp/，数据库提交以后才放进去；要删的、要放的记在 erase_files，提交以后做，
 中途断了常驻的投影器下次醒来（一分钟内）接着做（finish_files）。临时文件用不了：从原文件再编一份（_redo）。
-日记要重写的那几天记在 diary_days（summary.mark），提交以后写（summary.write_diaries）。这几样没做完以前，命令和 local-helper status
+日记要重写的那几天记在 diary_days（summary.mark），提交以后写（summary.write_diaries）。这几样、Screenpipe 那边没做完以前，命令和 local-helper status
 都说还剩几样（_pending），不算删干净。
 “秘书”这个固定的对话（INBOX）只清空，不会没有。
 
@@ -72,6 +74,7 @@ from psycopg_pool import ConnectionPool
 
 from . import ingest, video
 from .blobstore import BlobStore, blob_key, sync
+from .config import Settings
 from .errors import where
 from .ingest import ERASE, LEDGER_LOCK, identity, sha256_hex
 from .projections import Ctx, Projector, errand, load_state, save_state
@@ -145,7 +148,6 @@ class Scope:
     seq: int | None = None              # 收件时补删：这个窗是哪一次删除定下的（erase_scopes）
     runs: list[int] = field(default_factory=list)    # 这个窗已有的删除记录（下令那次和补删的）
     links: dict = field(default_factory=dict)        # 屏幕上的对话：认出的解析 {"runs": [[Screenpipe 的编号, 毫秒时间]]}
-    since: datetime | None = None       # 调 Screenpipe 的 delete-range 以前的时刻（_late）
 
     def __post_init__(self) -> None:
         self.chat = self.chat or self.title is not None
@@ -865,14 +867,16 @@ def _screenpipe(s: Scope) -> dict:
                                         "（这期间它再送来的，这边照样补删）"}
     if s.source not in (None, SCREEN):
         return {"action": None, "note": "不是屏幕记录"}
-    # local_only：连同本机的 MP4、截图文件一起删（不加只删库里的行，文件成了以后谁都不清的孤儿）。
-    # 它按 BETWEEN 删（两头都算）：结束减 1 毫秒，和这边的前闭后开一样
-    return {"action": "delete-range", "start": s.t_from.astimezone(timezone.utc).isoformat(),
-            "end": (s.end - timedelta(milliseconds=1)).astimezone(timezone.utc).isoformat()}
+    return {"action": "delete-range", **_range(s.t_from, s.end)}
+
+
+def _range(t_from: datetime, t_to: datetime) -> dict:
+    """delete-range 的起止。它按 BETWEEN 删（两头都算）：结束减 1 毫秒，和这边的前闭后开一样。"""
+    return {"start": t_from.astimezone(timezone.utc).isoformat(), "end": (t_to - timedelta(milliseconds=1)).astimezone(timezone.utc).isoformat()}
 
 
 def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
-    """算出会删什么。只读。store：看截短了的记录的全文（_whole）；s.since 有值时数 MP4 段的帧（_late）。"""
+    """算出会删什么。只读。store：看截短了的记录的全文（_whole）。"""
     cur = conn.cursor()
     p = Plan(s, screenpipe=_screenpipe(s))
     if s.rules is not None:
@@ -919,7 +923,7 @@ def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
         p.learned = _learned(cur, [i[2] for i in p.identity if i[0] == CHAT_SOURCE and i[1] == CORRECTION])
     p.scrub = _scrub(cur, p.identity)
     p.rows = _merge(p.rows, _rows(cur, p.scrubbed))
-    return _finish_plan(cur, p, store=store)
+    return _finish_plan(cur, p)
 
 
 def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
@@ -948,36 +952,11 @@ def _images(cur: Cursor, p: Plan, store: BlobStore) -> Plan:
     return _finish_plan(cur, p, videos=False)
 
 
-def _late(cur: Cursor, store: BlobStore, p: Plan) -> None:
-    """按时间段删、Screenpipe 那边也删了的：调 delete-range 以后、拿到锁以前收进来的 MP4 段（收的时候这个窗还没记下，
-    black_incoming 没认出来），文件里有、payload 里没列的帧也换黑。"""
-    s = p.scope
-    have = {v.head["seq"]: v for v in p.videos}
-    for h in cur.execute(
-            "SELECT r.* FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL AND NOT r.gone"
-            " AND r.t_received >= %s AND r.t_event < %s AND coalesce(r.t_event_end, r.t_event) >= %s AND NOT EXISTS"
-            " (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id"
-            " AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))",
-            (SCREEN, VIDEO, s.since, s.end + MARGIN, s.t_from - MARGIN)).fetchall():
-        b = cur.execute("SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'",
-                        (h["seq"],)).fetchone()
-        unlisted = (set(range(video.count(video.read(cur, store, b["sha256"]))))
-                    - {f["offset_index"] for f in h["payload"]["frames"]})
-        if not unlisted:
-            continue
-        if h["seq"] in have:
-            have[h["seq"]].black |= unlisted
-            continue
-        seqs = [r["seq"] for r in cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s"
-                                              " AND ext_id = %s AND erased_by IS NULL", (SCREEN, VIDEO, h["ext_id"]))]
-        p.videos.append(Video(h, seqs, b["sha256"], b["mime"], b["name"], unlisted, h["payload"]["frames"], False))
-
-
 # 去掉哪些文件引用（Plan.unlink，Plan.image_rows）：删掉的行的全去掉；只删图的帧只去掉图，全文文件（role 是 payload）是字，留着
 UNLINKED = "(rb.record_seq = ANY(%s) OR rb.record_seq = ANY(%s) AND rb.role = 'original')"
 
 
-def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | None = None) -> Plan:
+def _finish_plan(cur: Cursor, p: Plan, videos: bool = True) -> Plan:
     """文件、批次、受影响的投影、要换进检索的消息。"""
     s = p.scope
     if videos:
@@ -991,8 +970,6 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | N
         lost = {k: t for k, t in lost.items() if k in black}      # 别的在后来的一版里已经换黑了
         p.frames.update(lost)
         p.unrecorded["frames"] = len(lost)
-        if s.since is not None:
-            _late(cur, store, p)
         whole = {(v.head["source_id"], VIDEO, v.head["ext_id"]) for v in p.videos if v.whole}
         if whole:
             p.rows = sorted({r["seq"]: r for r in p.rows + _rows(cur, whole)}.values(), key=lambda r: r["seq"])
@@ -1144,7 +1121,7 @@ def _version(h: dict, frames: list[dict], sha: str, mime: str | None, name: str 
 def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict, by: str, max_bytes: int,
            made: list[str]) -> tuple[int, list[str], set[str]]:
     """一个事务里（调用方拿着 LEDGER_LOCK，锁着 projections：_quiet）：MP4 段的新版本和删除记录写进总账，清空被删的行，去掉文件引用，
-    清掉投影出来的（_clear_projected），记下要放进、要删的文件、要改写的批次、要重写的日记、拒收名单、窗。
+    清掉投影出来的（_clear_projected），记下要放进、要删的文件、要改写的批次、要重写的日记、拒收名单、窗、要叫 Screenpipe 删的那一段。
     返回（删除记录的编号，erase_files 里这次的 key，记进去等着放进文件库的临时文件）。"""
     cur = conn.cursor()
     now = _ms(datetime.now(timezone.utc))
@@ -1196,6 +1173,8 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     elif s.windowed:
         cur.execute("UPDATE erase_scopes SET runs = array_append(runs, %s), links = %s WHERE erase_seq = %s",
                     (seq, Jsonb(p.links), s.seq))
+    if p.screenpipe["action"] is not None:
+        cur.execute("INSERT INTO screenpipe_ranges (erase_seq, t_from, t_to) VALUES (%s, %s, %s)", (seq, s.t_from, s.end))
     keys = [blob_key(f) for f in files] + [b["object_key"] for b in p.batches] + new
     return seq, keys, {e.path for e in publish}
 
@@ -1294,6 +1273,11 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
         out = _execute(pool, store, s, by=by, screenpipe=screenpipe, max_bytes=max_bytes, diary=diary, errands=errands)
         if memory_files:
             memory.push(memory_files, conn)
+    if out["seq"] is not None and out["screenpipe"]["action"] is not None:      # 它可能很久才回：这边的都做完了、放开了记忆的锁再叫
+        with pool.connection() as conn:
+            told, errors = drop_ranges(conn, screenpipe)
+            out["screenpipe"].update(result=told.get(out["seq"]), error=dict(errors).get(_theirs(out["seq"])))
+            out.update(errors=out["errors"] + errors, pending=_pending(conn))
     return out
 
 
@@ -1302,19 +1286,11 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
     s.check()
     with pool.connection() as conn:
         p = plan(conn, s, store)
-    sp = p.screenpipe.get("action") == "delete-range"
-    if sp and screenpipe is None:   # 在做任何事以前
+    if p.screenpipe["action"] is not None and screenpipe is None:   # 在做任何事以前
         raise NotConfigured("按时间段删要连同 Screenpipe 那边一起删：在 .env 里设 SCREENPIPE_TOKEN（搬运器用的那个）")
     unsent = s.errand is not None and errands is not None and (errands / s.errand).exists()    # 办的事一条都没送进来：文件夹里有
-    if p.empty and not sp and not s.windowed and not unsent:   # 按时间窗删的没东西也要记下这个窗：删的时候还没搬进来的，以后补删
+    if p.empty and not s.windowed and not unsent:   # 按时间窗删的没东西也要记下这个窗：删的时候还没搬进来的，以后补删
         return {**report(p), "seq": None}
-    result = None
-    if sp:
-        s = replace(s, since=datetime.now(timezone.utc))
-        r = screenpipe.post("/data/delete-range", json={"start": p.screenpipe["start"], "end": p.screenpipe["end"],
-                                                        "local_only": True})
-        r.raise_for_status()
-        result = r.json()
     made: list[str] = []
     try:
         # 重新编码慢（一段约 1 秒）：放在拿锁以前做；拿了锁再算一遍，对不上的那几段在锁里补做
@@ -1333,8 +1309,6 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
             _quiet(conn)
             p = plan(conn, s, store)
             rep = report(p)
-            if result is not None:
-                rep["screenpipe"]["result"] = result
             seq, keys, used = _write(conn, store, p, rep, encoded, by, max_bytes, made)
             held = time.monotonic() - t0
         made = [m for m in made if m not in used]    # 已经记进 erase_files 的，提交以后放进文件库；别的删掉
@@ -1351,12 +1325,50 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
 
 
 def _pending(conn: Connection) -> dict:
-    """提交以后还没做完的：要改写的封存批次、要放进去的新 MP4、要删的文件、要重写的日记、要删的办的事的文件夹各几个。"""
+    """提交以后还没做完的：要改写的封存批次、要放进去的新 MP4、要删的文件、要重写的日记、要删的办的事的文件夹、
+    要叫 Screenpipe 删的时间段各几个。"""
     return conn.execute(
         "SELECT count(*) FILTER (WHERE starts_with(key, 'inbox/')) AS batches, count(*) FILTER (WHERE frames IS NOT NULL) AS videos,"
         " count(*) FILTER (WHERE starts_with(key, 'blobs/') AND frames IS NULL) AS files, (SELECT count(*) FROM diary_days) AS diary_days,"
-        " (SELECT count(*) FROM errand_folders) AS errand_folders"
+        " (SELECT count(*) FROM errand_folders) AS errand_folders, (SELECT count(*) FROM screenpipe_ranges) AS screenpipe"
         " FROM erase_files WHERE done_at IS NULL").fetchone()
+
+
+def screenpipe_client(s: Settings) -> httpx.Client | None:
+    """Screenpipe 的本机接口；没配 SCREENPIPE_TOKEN 是 None。开着系统代理也不走代理（httpx 连 127.0.0.1 都会走）。"""
+    return httpx.Client(base_url=s.screenpipe_url, timeout=600, headers={"Authorization": f"Bearer {s.screenpipe_token}"},
+                        trust_env=False) if s.screenpipe_token else None
+
+
+def _theirs(seq: int) -> str:
+    return f"Screenpipe 那边（删除记录 {seq}）"
+
+
+def drop_ranges(conn: Connection, screenpipe: httpx.Client | None) -> tuple[dict[int, dict], list[tuple[str, str]]]:
+    """叫 Screenpipe 把它那边的删掉（screenpipe_ranges 里的每一段），它回了删好了才去掉那一行。连不上、超时、回了错、回答认不出的都不算：
+    留着下次再叫；同一段删两遍没有害处。conn 是调用方空着的连接，等它回答的时候不开着事务。
+    local_only：连同本机的 MP4、截图文件一起删（不加只删库里的行，文件成了以后谁都不清的孤儿）。
+    返回（{删除记录的编号: 它回的}，没删成的 [(哪一段, 原因)]）。"""
+    with conn.transaction():
+        todo = conn.execute("SELECT * FROM screenpipe_ranges ORDER BY erase_seq").fetchall()
+    done, errors = {}, []
+    for r in todo:
+        try:
+            if screenpipe is None:
+                raise NotConfigured("没设 SCREENPIPE_TOKEN")
+            answer = screenpipe.post("/data/delete-range", json={**_range(r["t_from"], r["t_to"]), "local_only": True})
+            answer.raise_for_status()
+            if not isinstance(said := answer.json(), dict):
+                raise ValueError("回答认不出")
+        except (httpx.HTTPError, ValueError, NotConfigured) as e:
+            why = f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else f"{type(e).__name__}：{e}"[:300]
+            log.warning("Screenpipe 那边还没删（删除记录 %d）：%s", r["erase_seq"], why)
+            errors.append((_theirs(r["erase_seq"]), why))
+            continue
+        with conn.transaction():
+            conn.execute("DELETE FROM screenpipe_ranges WHERE erase_seq = %s", (r["erase_seq"],))
+        done[r["erase_seq"]] = said
+    return done, errors
 
 
 # ───────────── 收件时 ─────────────
@@ -1786,10 +1798,10 @@ def load_rules(path: Path, create: bool = False) -> list[Rule]:
 class RulesJob:
     """后台活（常驻的投影器进程里单开一个线程，挂在投影器 erase_rules 上），每分钟一次：
     扫掉又传上来、一小时没人用的删掉的文件（sweep_stale），做完删除提交以后没做完的文件（finish_files）、没写的日记（summary.write_diaries）、
-    没删的办的事的文件夹（drop_errands），删掉没提交的批次留下的封存文件（ingest.clean_pending），
-    清掉用不着的对话标题；到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
+    没删的办的事的文件夹（drop_errands），删掉没提交的批次留下的封存文件（ingest.clean_pending），清掉用不着的对话标题，
+    叫 Screenpipe 删它那边还没删的（drop_ranges；它可能很久才回，放在最后）；到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
     状态（projections.state）：ran_at 上次照规则跑的时间、next_at 下次、rules 几条、erase_seq 和 frames 删除记录的编号和
-    删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件、日记（下一分钟再试）。"""
+    删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件、日记、Screenpipe 那边（下一分钟再试）。"""
 
     def __init__(self, pool: ConnectionPool, ctx: Ctx, projector: Projector,
                  clock: Callable[[], datetime] | None = None):
@@ -1803,6 +1815,7 @@ class RulesJob:
             errors = finish_files(conn, self.ctx.blobs) + summary.write_diaries(conn, self.ctx.diary) + drop_errands(conn, self.ctx.errands)[1]
             ingest.clean_pending(conn, self.ctx.blobs)
             clear_titles(conn)
+            errors += drop_ranges(conn, self.ctx.screenpipe)[1]
             state = load_state(conn, self.p.name)
         state["files_errors"] = [{"key": k, "error": e} for k, e in errors[:20]] or None
         if state.get("next_at") and now < datetime.fromisoformat(state["next_at"]):
@@ -1926,7 +1939,9 @@ def text(rep: dict) -> str:
                        f"引用过的看清单 {t['checks']} 次" + ("（一并删掉）" if t["erased"] else
                                                      ("（没动；加 --turns 一并删掉）" if t["referencing"] or t["checks"] else "")))
     sp = rep["screenpipe"]
-    if sp["action"] == "delete-range":
+    if sp.get("error"):
+        out.append(f"Screenpipe：那边还没删（{sp['start']} 到 {sp['end']}）：{sp['error']}。常驻的投影器每分钟再叫它删，直到删掉")
+    elif sp["action"] == "delete-range":
         out.append(f"Screenpipe：{'删了' if done else '会删'} {sp['start']} 到 {sp['end']} 的记录和本机的 MP4、截图"
                    "（跨过边界的 MP4 段它留着，最多 7 天）"
                    + (f"：{json.dumps(sp['result'], ensure_ascii=False)}" if sp.get("result") else ""))
@@ -1943,12 +1958,12 @@ def text(rep: dict) -> str:
 
 def _left(pending: dict) -> str:
     names = {"batches": "封存的批次 {} 个没改写", "videos": "换过黑帧的 MP4 {} 个没放进文件库", "files": "文件 {} 个没删",
-             "diary_days": "日记 {} 天没重写", "errand_folders": "办的事的文件夹 {} 个没删"}
+             "diary_days": "日记 {} 天没重写", "errand_folders": "办的事的文件夹 {} 个没删", "screenpipe": "Screenpipe 那边 {} 段没删"}
     return "、".join(names[k].format(n) for k, n in pending.items() if n)
 
 
-def cli(args, s, pool: ConnectionPool) -> str:
-    """local-helper erase …（cli.py 解析好参数）。参数写错：SystemExit。"""
+def cli(args, s: Settings, pool: ConnectionPool) -> dict:
+    """local-helper erase …（cli.py 解析好参数）。返回 report()，真删的另有 errors：有没做成的，命令的退出码不是 0。参数写错：SystemExit。"""
     if args.what == "rules":
         scope = Scope(rules=load_rules(Path(s.erase_rules)))
     elif args.what == "memory":
@@ -1967,11 +1982,7 @@ def cli(args, s, pool: ConnectionPool) -> str:
     store = BlobStore(s.blob_dir)
     if not args.execute:
         with pool.connection() as conn:
-            return text(report(plan(conn, scope, store)))
-    sp = (httpx.Client(base_url=s.screenpipe_url, timeout=600, headers={"Authorization": f"Bearer {s.screenpipe_token}"},
-                       trust_env=False)        # 本机的接口：系统开着代理时也不走代理（httpx 连 127.0.0.1 都会走）
-          if s.screenpipe_token else None)
+            return report(plan(conn, scope, store))
     by = f"{'删除规则，' if args.what == 'rules' else ''}命令行（{getpass.getuser()}）"
-    out = text(execute(pool, store, scope, by=by, screenpipe=sp, max_bytes=s.max_batch_bytes, diary=Path(s.diary_dir),
-                       errands=Path(s.errand_dir), memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits))))
-    return out
+    return execute(pool, store, scope, by=by, screenpipe=screenpipe_client(s), max_bytes=s.max_batch_bytes, diary=Path(s.diary_dir),
+                   errands=Path(s.errand_dir), memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits)))

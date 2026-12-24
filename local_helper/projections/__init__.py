@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
 
+import httpx
 import psycopg
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
@@ -70,6 +71,7 @@ class Ctx:
     errands: Path | None = None     # 办的事每一次的文件夹放在这里（data/errand），删掉的由 erase.py 的后台活接着删
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
     dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
+    screenpipe: httpx.Client | None = None    # Screenpipe 的本机接口：删除的后台活叫它把那边还没删的删掉（erase.drop_ranges）
 
     def get_blob(self, sha256: str) -> bytes:
         return self.blobs.get_bytes(blob_key(sha256))
