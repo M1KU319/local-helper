@@ -679,15 +679,16 @@ def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
 
 
 def test_followup_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env):
-    """跟进的回答不合格，里面复述了读过的一句；那一句在问模型的时候被 --turns 删了：出错的留底不写，出的错照样报。"""
+    """跟进的回答不合格，里面复述了读过的一句；那一句在问模型的时候被 --turns 删了：出错的留底不写，出的错照样报，话里没有那一句。"""
     from local_helper.secretary import followups
     from local_helper.vision import BadAnswer
     conv, rid = followup_with_a_later_turn(lh, env)
     lh.local.answers[FOLLOWUP] = {"done": "不知道", "message": "他说面试官说暗号甲乙丙"}
     t = erase_while_asked(lh, env, FOLLOWUP)
-    with pytest.raises(BadAnswer, match="暗号甲乙丙"):
+    with pytest.raises(BadAnswer, match="^跟进的回答不对$") as e:
         followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21))
     t.join(10)
+    assert "暗号甲乙丙" in e.value.answer and "暗号甲乙丙" not in str(e.value)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.followup'") == 0
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND payload::text LIKE %s", "%暗号甲乙丙%") == 0
 
