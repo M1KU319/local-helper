@@ -26,7 +26,7 @@ from test_voice import worker as voice_worker
 from local_helper import erase, ingest, secretary
 from local_helper.blobstore import blob_key
 from local_helper.projections.registry import REGISTRY
-from local_helper.secretary import CORRECTION, FACT, HABIT, INBOX, SERVER, cli, memory
+from local_helper.secretary import CORRECTION, FACT, HABIT, INBOX, SERVER, cli, kept, memory
 from local_helper.secretary import ledger as book
 from local_helper.secretary.client import follow
 from local_helper.secretary.checklist import TEMPLATE
@@ -265,6 +265,7 @@ def test_nothing_is_left_and_nothing_comes_back(lh, env, tmp_path, monkeypatch, 
                    "payload": {"errand": ERRAND_2, "session": "s", "turn": 0, "said": "kd7lateerrand", "typed": "kd7lateerrand"}}])
     at_errand.reached()
     lh.local.answers[INFERRED] = parked(at_followup, "kd7latetalk", {"followups": [{"what": "kd7latefollowup", "when": "明天上午"}]}, {"followups": []})
+    monkeypatch.setattr(kept, "_to_compare", lambda *a: [])         # 有备忘停在没转成字的时候，别往外说的一查一律拦下（test_kept.py）；这里要发出去、答到一半
     conv2, conv3, hold = uid(), uid(), Hold()
     lh.cloud.answers.append(["kd7reply"])
     follow(c.send(conv2, uid(), "说起 kd7latetalk"))
@@ -353,7 +354,6 @@ def test_nothing_is_left_and_nothing_comes_back(lh, env, tmp_path, monkeypatch, 
     assert not any(w in caplog.text.lower() for w in WORDS)
 
     # ── 别的照样在 ──
-    kept = everywhere(env, ["留下的"], tmp_path)
-    assert {"records.payload", "search_docs.body"} <= set(kept)
+    assert {"records.payload", "search_docs.body"} <= set(everywhere(env, ["留下的"], tmp_path))
     assert env.ctx.get_blob(shared[0]["sha256"]) == "两条都用的附件".encode() and env.ctx.blobs.has(blob_key(shared[0]["sha256"]))
     assert not lh.died
