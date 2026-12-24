@@ -58,6 +58,9 @@ public actor FakeMac: BatchUploader {
     /// 和这台“手机”配好对了没有。
     public private(set) var paired = true
     public private(set) var mode = Mode.accept
+    /// 现在这台“手机”配对得来的设备编号，和每条录音是哪一台送的：文字只答自己送的（接口 3.8）。
+    var device = 1
+    var senders: [String: Set<Int>] = [:]
     /// 每条的各个版本，按收到的顺序。
     public private(set) var versions: [Key: [CollectRecord]] = [:]
     /// 成功收下的批数、每批几条。
@@ -126,6 +129,11 @@ public actor FakeMac: BatchUploader {
         paired = on
     }
 
+    /// 测试用：忘掉配对、重新配了一次：Mac 给了新的设备编号。
+    public func pairAgain() {
+        device += 1
+    }
+
     /// 测试用：传块回 500。
     public func breakChunks(_ on: Bool) {
         brokenChunks = on
@@ -152,7 +160,7 @@ public actor FakeMac: BatchUploader {
             return .exists
         }
         guard chunk.data.count <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
-        guard !badChunks else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
+        guard !badChunks, !chunk.data.isEmpty else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
         guard !brokenChunks else { throw SecretaryError.api(status: 500, code: "internal", detail: "编的：Mac 那边出错了", turn: nil) }
         guard chunk.size <= maxFileBytes, chunk.data.count <= maxChunkBytes else {
             throw SecretaryError.api(status: 413, code: "too_large", detail: "文件超过 256 MiB，或一块超过 512 KiB", turn: nil)
@@ -196,6 +204,10 @@ public actor FakeMac: BatchUploader {
         case .reject: throw SecretaryError.api(status: 422, code: "bad_batch", detail: "第 1 行：kind 不合法", turn: nil)
         case .revoked: throw SecretaryError.rejected
         }
+        // 照真的：数据库存不了 \u0000。一行不行，整批一条都不收（接口 3.6）。
+        if let i = records.firstIndex(where: { String(decoding: $0, as: UTF8.self).contains("\\u0000") }) {
+            throw SecretaryError.api(status: 422, code: "bad_batch", detail: "第 \(i + 1) 行：字符串里有 \\u0000", turn: nil)
+        }
         let bytes = records.reduce(records.count - 1) { $0 + $1.count }
         guard bytes <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
         let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
@@ -219,6 +231,7 @@ public actor FakeMac: BatchUploader {
         var new = 0
         for r in decoded {
             let key = Key(source: r.source, kind: r.kind, extID: r.extID)
+            if r.kind == "voice.memo" { senders[r.extID, default: []].insert(device) }
             guard Self.isNew(r, among: versions[key] ?? []) else { continue }
             versions[key, default: []].append(r)
             new += 1
@@ -264,6 +277,7 @@ public actor FakeMac: BatchUploader {
         try reachable()
         memoAsks.append(extIDs)
         return extIDs.map { id in
+            guard senders[id]?.contains(device) == true else { return MemoText(extID: id, status: .unknown) }
             if erasedMemos.contains(id) { return MemoText(extID: id, status: .erased) }
             guard let r = current[Key(source: "iphone:voice", kind: "voice.memo", extID: id)] else {
                 return MemoText(extID: id, status: .unknown)

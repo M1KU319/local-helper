@@ -188,6 +188,7 @@ extension CollectHub {
         let end = Clock.nowMs
         let duration = VoiceStore.duration(copy)
         try await addRecording(id: id, file: copy, startMs: end - Int(duration * 1000), endMs: end, durationS: nil, stop: .user)
+        await uploadInBackground()
     }
 }
 #endif

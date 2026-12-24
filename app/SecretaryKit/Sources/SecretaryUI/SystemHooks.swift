@@ -15,6 +15,7 @@ public enum SystemHooks {
     public static func enableNotifications(_ model: AppModel) async throws {
         let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
         model.setNotifications(granted)
+        setup.clear(.notifications)
         #if os(iOS)
         if granted { UIApplication.shared.registerForRemoteNotifications() }
         #endif
@@ -47,12 +48,16 @@ public enum SystemHooks {
         #endif
     }
 
-    /// 你自己扫码或点“配对”配好以后：打开通知；Mac 上设成登录时打开。
-    public static func afterPairing(_ model: AppModel) async throws {
+    /// 配好以后没打开成的，主页面上写着（`SetupProblem`）。
+    static let setup = Setup()
+
+    /// 你自己扫码或点“配对”配好以后：打开通知；Mac 上再设成登录时打开。哪一件没成都不挡另一件：配对已经成了。
+    public static func afterPairing(_ model: AppModel) async {
+        var steps: [(Setup.Step, @MainActor () async throws -> Void)] = [(.notifications, { try await enableNotifications(model) })]
         #if os(macOS)
-        try LoginItem.set(true)
+        steps.append((.loginItem, { try LoginItem.set(true) }))
         #endif
-        try await enableNotifications(model)
+        await setup.run(steps)
     }
 
     /// 撤掉通知中心里说的东西已经彻底删了的通知（推送来的、本机弹的都有）；忘掉了配对，对话的全撤
@@ -119,11 +124,13 @@ public enum SystemHooks {
     }
 
     /// 登录时自动打开（`SMAppService.mainApp`）。
+    @MainActor
     public enum LoginItem {
         public static var isOn: Bool { SMAppService.mainApp.status == .enabled }
 
         public static func set(_ on: Bool) throws {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            setup.clear(.loginItem)
         }
     }
     #endif

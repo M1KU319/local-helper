@@ -69,21 +69,14 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
             session = CLBackgroundActivitySession()
             let continuation = continuation
             live = Task.detached {
-                do {
-                    for try await update in CLLocationUpdate.liveUpdates() {
-                        if let location = update.location {
-                            continuation.yield(.points([LocationPoint(location)]))
-                        }
-                    }
-                } catch {
-                    print("连续定位停了：\(error.localizedDescription)")
-                }
+                await followLive({ CLLocationUpdate.liveUpdates().map { $0.location.flatMap(LocationPoint.init) } },
+                                 pause: { try await Task.sleep(for: .seconds(60)) }, yield: { continuation.yield($0) })
             }
         }
     }
 
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        continuation.yield(.points(locations.map(LocationPoint.init)))
+        continuation.yield(.points(locations.compactMap(LocationPoint.init)))
     }
 
     public func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {

@@ -63,11 +63,11 @@ public struct SettingsView: View {
                 Section {
                     NavigationLink(value: Router.SettingsPage.collect) {
                         LabeledContent("采集") {
-                            Text(collect.status.pending == 0 ? "都送到 Mac 了" : "发件箱 \(collect.status.pending) 条")
+                            Text(collect.status.summary)
                         }
                     }
                 } footer: {
-                    Text("健康、位置、运动、日历，只送到你自己的 Mac。")
+                    Text("健康、位置、运动、日历，先送到你自己的 Mac。")
                 }
                 .task { await collect.refresh() }
             }

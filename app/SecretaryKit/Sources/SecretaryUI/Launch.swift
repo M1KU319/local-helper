@@ -328,7 +328,7 @@ public enum Launch {
             if let memo = collect.status.memos.first(where: { $0.state == .pending }) {
                 router.tab = .voice
                 do {
-                    try await collect.deleteMemo(memo.id)
+                    try await collect.deleteMemo(memo)
                 } catch {
                     print("删不了录音：\(SecretaryError.message(error))")
                 }

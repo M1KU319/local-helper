@@ -58,9 +58,10 @@ public struct Outbox: Sendable {
         if !lines.isEmpty { try write(lines, seq, category, to: directory) }
     }
 
-    /// 不进发件箱，直接放进隔离区（太大、切不开的一条）。
-    func setAside(_ record: CollectRecord, _ category: CollectCategory) throws {
-        try write([record.line()], nextSeq(), category, to: quarantineDirectory)
+    /// 不进发件箱，直接放进隔离区（太大、切不开的一条，转不了的样本）。`id`：这个编号的已经放过就不再放（中途被杀重读出来的）。
+    func setAside(_ record: CollectRecord, _ category: CollectCategory, id: String = UUID().uuidString.lowercased()) throws {
+        guard try !quarantined().contains(where: { $0.id == id }) else { return }
+        try write([record.line()], nextSeq(), category, id: id, to: quarantineDirectory)
     }
 
     private func nextSeq() throws -> Int {

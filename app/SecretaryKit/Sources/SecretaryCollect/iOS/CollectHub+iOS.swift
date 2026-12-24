@@ -13,7 +13,11 @@ extension CollectHub {
                                         calendar: EventKitSource(), microphone: AudioMicrophone())
         let hub = CollectHub(collector: try Collector(root: root, sources: sources, uploader: uploader, chunkPause: chunkPause),
                              recorder: VoiceRecorder(engine: AudioRecorderEngine()), player: VoicePlayer(engine: AudioPlayerEngine()))
-        hub.onStart = { $0.observeChanges(health) }
+        hub.onStart = {
+            $0.observeHealth(health)
+            $0.observeCalendar()
+        }
+        hub.onAsked = { if $1 == .health { $0.observeHealth(health) } }
         return hub
     }
 
@@ -59,8 +63,9 @@ extension CollectHub {
         }
     }
 
-    /// 健康库变了（系统在后台叫醒）、日历变了，就读一遍、送一遍。
-    func observeChanges(_ health: HealthKitSource) {
+    /// 健康库变了（系统在后台叫醒），就读一遍、送一遍。打开 App 时登记一次，点了“允许”以后再登记一次：没有权限时登记的，
+    /// 系统不叫。
+    func observeHealth(_ health: HealthKitSource) {
         do {
             try health.observe { done in
                 Task { @MainActor in
@@ -71,6 +76,10 @@ extension CollectHub {
         } catch {
             print("盯不了健康库：\(error.localizedDescription)")
         }
+    }
+
+    /// 日历变了，就读一遍、送一遍。
+    func observeCalendar() {
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 await self.collector.collect(.calendar)

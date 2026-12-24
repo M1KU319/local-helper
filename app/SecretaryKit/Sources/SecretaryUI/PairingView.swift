@@ -126,7 +126,7 @@ struct PairingView: View {
         Task {
             do {
                 try await how()
-                try await SystemHooks.afterPairing(model)
+                await SystemHooks.afterPairing(model)
             } catch {
                 failure = error
             }

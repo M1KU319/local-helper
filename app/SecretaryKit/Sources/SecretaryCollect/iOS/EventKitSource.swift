@@ -4,7 +4,7 @@ import Foundation
 import SecretaryCore
 
 /// 日历：全部日历里的日程，重复的日程每次一条。EventKit 一次最多查 4 年，分段查。
-/// 一个日程先拆成 `EventFacts`，再按 `CalendarItem.init(_:)` 拼成记录（和 Mac 上的测试、样例同一段代码）。
+/// 一个日程先拆成 `EventFacts`，再按 `CalendarItem.init(_:in:)` 拼成记录（和 Mac 上的测试、样例同一段代码）。
 /// 生日日历不读：它是通讯录算出来的（通讯录以后单独采）。
 public final class EventKitSource: CalendarSource, @unchecked Sendable {
     let store = EKEventStore()
@@ -26,14 +26,14 @@ public final class EventKitSource: CalendarSource, @unchecked Sendable {
 
     public func events(fromMs: Int, toMs: Int) async throws -> [CalendarItem] {
         let calendars = store.calendars(for: .event).filter { $0.type != .birthday }
-        guard !calendars.isEmpty else { return [] }
+        guard !calendars.isEmpty else { throw CollectError.noCalendars }
         var items: [String: CalendarItem] = [:]
         var start = Date(ms: fromMs)
-        let end = Date(ms: toMs)
+        let end = Date(ms: toMs), tz = TimeZone.current
         while start < end {
             let stop = min(start.addingTimeInterval(Self.window), end)
             for e in store.events(matching: store.predicateForEvents(withStart: start, end: stop, calendars: calendars)) {
-                let item = Self.item(e)
+                let item = Self.item(e, in: tz)
                 items[item.extID] = item   // 跨两段的日程两段都查得到
             }
             start = stop
@@ -41,7 +41,7 @@ public final class EventKitSource: CalendarSource, @unchecked Sendable {
         return items.values.sorted { $0.startMs < $1.startMs }
     }
 
-    static func item(_ e: EKEvent) -> CalendarItem {
+    static func item(_ e: EKEvent, in tz: TimeZone) -> CalendarItem {
         CalendarItem(EventFacts(
             itemID: e.calendarItemIdentifier, recurring: e.hasRecurrenceRules || e.isDetached, detached: e.isDetached,
             occurrenceMs: e.occurrenceDate.ms, startMs: e.startDate.ms, endMs: e.endDate.ms,
@@ -54,7 +54,7 @@ public final class EventKitSource: CalendarSource, @unchecked Sendable {
             rules: (e.recurrenceRules ?? []).map(rule),
             alarms: (e.alarms ?? []).map { EventFacts.Alarm(atMs: $0.absoluteDate?.ms, beforeS: -$0.relativeOffset) },
             placeLat: e.structuredLocation?.geoLocation?.coordinate.latitude,
-            placeLon: e.structuredLocation?.geoLocation?.coordinate.longitude))
+            placeLon: e.structuredLocation?.geoLocation?.coordinate.longitude), in: tz)
     }
 
     static func person(_ p: EKParticipant) -> EventFacts.Person {

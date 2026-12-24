@@ -57,9 +57,38 @@ public final class VoiceRecorder {
     public private(set) var startMs: Int?
     public private(set) var elapsed: TimeInterval = 0
     public private(set) var level: Double = 0
-    /// 上一段是怎么停下的（不是按停止的才说）。
-    public private(set) var lastStop: VoiceMemo.Stop?
+    /// 上一段是怎么停下的、存下了没有。存完才写上：没存下的不能先说存下了。
+    public private(set) var lastStop: Stopped?
+    /// 没成的事，一行一件，留到下次按开始。
     public private(set) var failure: String?
+
+    /// 停下的一段。
+    public struct Stopped: Sendable, Hashable {
+        public enum Kept: Sendable, Hashable {
+            case saved
+            /// 一帧都没录上。
+            case empty
+            /// 没存下，原因在 `failure` 里。
+            case failed
+        }
+
+        public var stop: VoiceMemo.Stop
+        public var kept: Kept
+
+        /// 录音页上说的一句。按停止停下的不说（空的、没存下的在 `failure` 里说）；刚开始就被打断的空段也不说。
+        public var text: String? {
+            guard let why = VoiceRecorder.why(stop), !(stop == .interrupted && kept == .empty) else { return nil }
+            return "上一段：\(why)，\(outcome)。"
+        }
+
+        var outcome: String {
+            switch kept {
+            case .saved: "已录的部分存下了"
+            case .empty: "没录上声音"
+            case .failed: "已录的部分没存下"
+            }
+        }
+    }
 
     /// 大按钮是“停”：在录，或者被打断了、等着接着录。
     public var active: Bool { phase == .recording || phase == .interrupted }
@@ -87,6 +116,8 @@ public final class VoiceRecorder {
     @ObservationIgnored private var previous: String?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var limitTimer: Task<Void, Never>?
+    /// 正在存的那一段、正要说的那一句。后来的等先来的做完：说的先后和发生的先后一样。
+    @ObservationIgnored private(set) var saving: Task<Void, Never>?
 
     public init(engine: any RecorderEngine, freeSpace: (@MainActor () -> Int64)? = nil, limit: TimeInterval = VoiceRecorder.limit,
                 resumeWindow: Duration = VoiceRecorder.resumeWindow) {
@@ -136,9 +167,10 @@ public final class VoiceRecorder {
         }
     }
 
-    /// 录音页上说一句（比如找回上次的录音时出错）。
+    /// 录音页上说一句（比如找回上次的录音时出错）。前面说过的还留着；同一句不说两遍。
     public func report(_ text: String) {
-        failure = text
+        guard let failure else { return failure = text }
+        if !failure.contains(text) { self.failure = "\(failure)\n\(text)" }
     }
 
     /// App 进前台、退后台（iPhone 上接 scenePhase）。
@@ -165,14 +197,14 @@ public final class VoiceRecorder {
             if let at = interruptedAt, ContinuousClock.now - at > resumeWindow {
                 phase = .idle
                 engine.close()
-                failure = "打断超过 5 分钟，没有自动接着录。"
+                report("打断超过 5 分钟，没有自动接着录。")
                 tell("打断超过 5 分钟，没有自动接着录。")
                 return
             }
             if let error = begin(hub) {
                 phase = .idle
                 engine.close()
-                failure = "打断结束了，但没能接着录：\(error)"
+                report("打断结束了，但没能接着录：\(error)")
                 tell("打断结束了，但没能接着录：\(error)")
             } else {
                 tell("打断结束，又开始录了（新的一段），麦克风开着。")
@@ -220,7 +252,7 @@ public final class VoiceRecorder {
         engine.close()
     }
 
-    /// 停下这一段、收尾：先同步向系统要后台时间（不然停下以后 App 可能马上被挂起），再存进清单、开始上传。
+    /// 停下这一段、收尾：先同步向系统要后台时间（不然停下以后 App 可能马上被挂起），再存进清单、说一句存下了没有、开始上传。
     private func save(_ stop: VoiceMemo.Stop) {
         guard let id, let startMs, let hub else { return }
         let release = hub.holdBackgroundTime()
@@ -234,24 +266,34 @@ public final class VoiceRecorder {
         let file = hub.collector.voice.recordingURL(id)
         // 刚开始录就被打断，一帧都没写进去：这一段是空的。不报错（存的时候删掉）；下一段接的还是再上一段。
         let empty = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int ?? 0) == 0
-        // 第几分钟从 1 数起：录了 40 秒就是“第 1 分钟”。
-        if let why = Self.why(stop) {
-            tell("录音停在第 \((end - startMs) / 60_000 + 1) 分钟：\(why)。" + (empty ? "还没录上声音。" : "已录的部分存下了。"))
-        }
-        lastStop = stop == .user ? nil : stop
         let continues = previous
         if !empty { previous = id }
         self.id = nil
         self.startMs = nil
-        Task {
-            defer { release() }
+        let before = saving
+        let saving = Task {
+            await before?.value
+            var kept = Stopped.Kept.saved
             do {
                 try await hub.addRecording(id: id, file: file, startMs: startMs, endMs: end, durationS: nil, stop: stop,
                                            continues: continues)
             } catch CollectError.emptyRecording {
+                kept = .empty
+                if stop == .user { report(CollectError.message(CollectError.emptyRecording)) }
             } catch {
-                failure = "保存不了这段录音：\(CollectError.message(error))"
+                kept = .failed
+                report("保存不了这段录音：\(CollectError.message(error))")
             }
+            let stopped = Stopped(stop: stop, kept: kept)
+            lastStop = stopped
+            // 第几分钟从 1 数起：录了 40 秒就是“第 1 分钟”。
+            if let why = Self.why(stop) { say("录音停在第 \((end - startMs) / 60_000 + 1) 分钟：\(why)。\(stopped.outcome)。") }
+        }
+        self.saving = saving
+        Task {
+            defer { release() }
+            await saving.value
+            await hub.uploadInBackground()
         }
     }
 
@@ -269,12 +311,21 @@ public final class VoiceRecorder {
         }
     }
 
+    /// 前面那一段存完了再说：先说停了、存下了没有，再说又开始了。
     private func tell(_ text: String) {
+        let before = saving
+        saving = Task {
+            await before?.value
+            say(text)
+        }
+    }
+
+    private func say(_ text: String) {
         if !foreground { notify?(text) }
     }
 
     /// 不是按停止停下的，说一句为什么。
-    public static func why(_ stop: VoiceMemo.Stop) -> String? {
+    public nonisolated static func why(_ stop: VoiceMemo.Stop) -> String? {
         switch stop {
         case .user: nil
         case .interrupted: "被打断了"
