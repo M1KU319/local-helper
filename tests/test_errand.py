@@ -100,7 +100,7 @@ class Model(BaseHTTPRequestHandler):
         if "撑不撑得住在这一格填这个值" in text:
             return grounds(text)
         if "冲着读它的 AI 说的" in text:
-            return {"ai": [int(m[1]) for m in re.finditer(r"^(\d+)\. (?!〔)(.*)", text, re.M) if re.search(r"(?:AI|助手)[^。]{0,8}请|AI agents? must|assistants?:", m[2])]}
+            return {m[1]: "AI" if re.search(r"(?:AI|助手)[^。]{0,8}请|AI agents? must|assistants?:", m[2]) else "人" for m in re.finditer(r"^(\d+)\. (.*)", text, re.M)}
         if "会不会花用户的钱" in text:
             what = re.search(r"^要按的：(.*)", text, re.M)[1]
             return {"line": "", "pays": "no", "amount": "", "payee": "", "does": next((k for k, p in Model.DOES.items() if re.search(p, what)), "other")} | Model.press
@@ -632,7 +632,7 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None, links: list[str] = [], **state) -> tuple[str, str, dict]:
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None, links: list[str] = [], ai: list[str] = [], **state) -> tuple[str, str, dict]:
         """loose：他后来在它干活时插进来的一句，停下来以后他说了「接着办」。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。typed：said 里他亲手打的那些，别的是贴进来的。links：看过的网页上的链接。state：state.json 里另外要写的。"""
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
@@ -645,6 +645,8 @@ def gate(tmp_path: Path, monkeypatch):
         (tmp_path / "sent.json").unlink(missing_ok=True)
         if links:
             gate.add("links.jsonl", {"page": f"https://{SITE}/", "links": links})
+        for x in ai:                                                   # 看网页的时候认过是写给 AI 的
+            gate.add("ai.jsonl", {"text": x, "control": False, "after": None, "ai": True})
         gate.add("facts.jsonl", {k: {"line": v, "section": None, "created_ms": DAY, "changed_ms": DAY} if isinstance(v, str) else {"line": v[0], "section": v[1], "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         if not (tmp_path / "marks.json").exists():
             (tmp_path / "marks.json").write_text(json.dumps({"单位名": [], "住址": []}))

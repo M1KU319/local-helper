@@ -846,9 +846,11 @@ def stuff(a: dict, st: dict) -> list[Bit]:
 
 
 def place(quote_: str, bits: list[Bit]) -> dict | None:
-    """本机模型引的那几个字是哪一处：先看他说的（后说的在前），再看记着的、查到的、网页上的。只在它问他的话里有的，算他答的那一句。它把「用户说：」也抄进来了，或者引了两截的，一截一截找。"""
-    said = [b for b in bits if b.show.startswith(("用户说", "助手问"))]
-    for q in dict.fromkeys(x for x in (quote_, *re.split(r"[「」…\n]+", quote_)[::-1]) if flat(x)):
+    """本机模型引的那几个字是哪一处：先看他说的（后说的在前），再看记着的、查到的、网页上的。只在它问他的话里有的，算他答的那一句。它把「用户说：」也抄进来了，或者引了两截的，一截一截找；有一截哪儿都没有的，不算。"""
+    said, cuts = [b for b in bits if b.show.startswith(("用户说", "助手问"))], [x for x in re.split(r"[「」…\n]+", quote_) if flat(x)]
+    if not all(any(flat(x) in flat(b.show) for b in bits) for x in cuts):
+        return None
+    for q in dict.fromkeys((quote_, *cuts[::-1]) if cuts else ()):
         for b in (*reversed(said), *bits[len(said):]):
             if at := orders.spots(q, orders.evened(b.text)):
                 return b.at(*at[-1])

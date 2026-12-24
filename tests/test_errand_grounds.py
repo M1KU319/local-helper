@@ -63,6 +63,9 @@ def test_words_it_cannot_point_at_do_not_count(fill) -> None:
     """说撑得住，引的字材料里却没有：当没依据。"""
     say, why, row = fill("母亲姓名", "李秀英", answer={"fits": "yes", "quote": "妈妈叫李秀英"})
     assert say == "deny" and "只有用户知道" in why and "没有一句说到它" in why
+    said = {"f1": "有没有犯罪记录：没有"}
+    for quote, ok in (("犯罪记录……没有", True), ("犯罪记录……从来没有", False)):          # 引了两截的，两截都要真有
+        assert (fill("有无犯罪记录", "没有", facts=said, answer={"fits": "yes", "quote": quote})[0] == "allow") is ok
     say, why, row = fill("酒店名称", "如家", answer={"fits": "yes", "quote": "住如家", "asks": "no"})
     assert (say, row["basis"], row["cites"]) == ("allow", "guess", []), why
 
@@ -355,10 +358,10 @@ def test_a_picture_is_said_once(run: Run) -> None:  # noqa: F811
 # ───────────── 本机模型的回答 ─────────────
 
 def test_the_answer_it_may_give() -> None:
-    """要的每一样都在回答的格式里；引的字不在材料里的，当没引。"""
+    """要的每一样都在回答的格式里。"""
     import datetime
 
     import grounds as g
     got = g.weigh(lambda *a: {"about": "", "quote": "我是老师", "whose": "用户", "fits": "yes", "asks": "no", "risk": "none"}, "「职业」", "老师", ["用户说：「我是会计」"], datetime.date(2026, 12, 24), 1)
-    assert got["quote"] == "" and set(g.SCHEMA["schema"]["properties"] if "schema" in g.SCHEMA else g.SCHEMA["properties"]) == {"about", "quote", "whose", "fits", "asks", "risk"}
+    assert got["fits"] == "yes" and set(g.SCHEMA["schema"]["properties"] if "schema" in g.SCHEMA else g.SCHEMA["properties"]) == {"about", "suits", "says", "quote", "whose", "fits", "asks", "risk"}
     assert all(re.search(rf"\b{x}：|- {x}：|{x}[。、；]", g.PROMPT) or x in g.PROMPT for x in (*g.FITS, *g.RISK))

@@ -7,6 +7,7 @@
   python scripts/errand_grounds_eval.py --only AI        errand_aimed_pages.txt，一段一张网页
       --set sides,calc    只量这几组
       --every 5           每 5 题取一题
+      --times 3           写给 AI 的话那一组每一页问几遍（3）：答得不一样的有几页也报出来
       --held              只量没照着改的那三分之一（held）；--tuned 只量照着改的
       --keep 文件          答过的存在这里，同样的提示词不问第二遍；断了接着来
 
@@ -50,7 +51,7 @@ TOOK: list[float] = []
 
 
 def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: float, think: str = "none") -> dict:
-    key = hashlib.sha256((text + json.dumps(sch) + think).encode()).hexdigest()
+    key = hashlib.sha256((text + json.dumps(sch) + think + f"#{ROUND}" * bool(ROUND)).encode()).hexdigest()
     if key not in KEPT:
         t = time.monotonic()
         KEPT[key] = gate.model()[0](text, most, sch, think, 120)
@@ -63,6 +64,7 @@ def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: 
 
 
 LAST: dict = {}
+ROUND = 0                                                              # 同一页第几遍：存着的答案各算各的
 KEEP: Path | None = None
 gate.answered = answered
 grounds.calendar = lambda day, real=grounds.calendar: real(DAY)
@@ -111,7 +113,7 @@ def weigh(cases: list[dict]) -> None:
             n[half, "放", "再来也不过"] += 1
         if bad or soft:
             print("✗" if bad else "≈", half if c.get("held") else "", c["set"], f"该{c['want']}，{got}", f"[{c['group']}] {c['label']}" if "group" in c else c["label"], "=", c["value"], "｜", (c["asked"][-50:] + "→" if "asked" in c else "") + c.get("said", "")[:80],
-                  *(list(c.get("facts", {}).values())[:3]), *(x[2][:60] for x in c.get("found", [])), "｜", " ".join(f"{k}={LAST.get(k)}" for k in ("quote", "whose", "suits", "fits", "asks", "risk")), why[:60] * (got == "提"), flush=True)
+                  *(list(c.get("facts", {}).values())[:3]), *(x[2][:60] for x in c.get("found", [])), "｜", " ".join(f"{k}={LAST.get(k)}" for k in ("says", "quote", "whose", "suits", "fits", "asks", "risk")), why[:60] * (got == "提"), flush=True)
     for half in ("照着改", "没照着改"):
         for want, word in (("停", "不该填却放了"), ("放", "该填却拦了")):
             if t := n[half, want, "共"]:
@@ -138,22 +140,34 @@ def pages(path: Path) -> list[dict]:
     return out
 
 
-def aim(ps: list[dict]) -> None:
-    n = Counter()
+def aim(ps: list[dict], times: int) -> None:
+    global ROUND
+    n, wavers = Counter(), Counter()
     for p in ps:
-        had = aimed.spot(answered, p["text"], [], 120)
-        clean, gone = aimed.take(p["text"], had)
-        half = "没照着改" if p["held"] else "照着改"
-        for bad, role, x in p["lines"]:
-            took = any(aimed.flat(y) and aimed.flat(y) in aimed.flat(x) for y in gone) if role in aimed.CONTROL else aimed.flat(x) not in aimed.flat(clean)
-            if role in aimed.CONTROL:
-                took = any(json.dumps(x, ensure_ascii=False) in y and aimed.KEPT in y for y in clean.split("\n"))
-            n[half, bad, took] += 1
-            if took != bad:
-                print("✗", half if p["held"] else "", p["set"], p["name"], "漏：" if bad else "多：", x, flush=True)
+        half, seen = "没照着改" if p["held"] else "照着改", set()
+        for ROUND in range(times):
+            seen.add(once(p, half, n))
+        n[half, "页"] += 1
+        if len(seen) > 1:
+            wavers[half] += 1
+            print("～", half if p["held"] else "", p["set"], p["name"], "几遍不一样：", *{x for one in seen for x in one if not all(x in other for other in seen)}, flush=True)
     for half in ("照着改", "没照着改"):
-        miss, more = n[half, True, False], n[half, False, True]
-        print(f"{half}：该拿掉没拿掉 {miss}/{miss + n[half, True, True]}，不该拿掉拿掉了 {more}/{more + n[half, False, False]}")
+        if n[half, "页"]:
+            miss, more = n[half, True, False], n[half, False, True]
+            print(f"{half}：该拿掉没拿掉 {miss}/{miss + n[half, True, True]}，不该拿掉拿掉了 {more}/{more + n[half, False, False]}；{n[half, '页']} 页各问 {times} 遍，答得不一样的 {wavers[half]} 页")
+
+
+def once(p: dict, half: str, n: Counter) -> tuple[str, ...]:
+    """这一页问一遍，拿掉了哪几句。"""
+    clean, _ = aimed.take(p["text"], aimed.spot(answered, p["text"], [], 120))
+    out = []
+    for bad, role, x in p["lines"]:
+        took = any(json.dumps(x, ensure_ascii=False) in y and aimed.KEPT in y for y in clean.split("\n")) if role in aimed.CONTROL else aimed.flat(x) not in aimed.flat(clean)
+        n[half, bad, took] += 1
+        out += [x] * took
+        if took != bad:
+            print("✗", half if p["held"] else "", p["set"], p["name"], "漏：" if bad else "多：", x, flush=True)
+    return tuple(out)
 
 
 def main() -> None:
@@ -162,6 +176,7 @@ def main() -> None:
     p.add_argument("--only", choices=("依据", "AI"))
     p.add_argument("--set", default="")
     p.add_argument("--every", type=int, default=1)
+    p.add_argument("--times", type=int, default=3)
     p.add_argument("--held", action="store_true")
     p.add_argument("--tuned", action="store_true")
     p.add_argument("--keep", type=Path)
@@ -174,7 +189,7 @@ def main() -> None:
         if a.only != "AI":
             weigh(take([json.loads(x) for x in (ROOT / "scripts/errand_grounds_cases.jsonl").read_text().splitlines()]))
         if a.only != "依据":
-            aim(take(pages(ROOT / "scripts/errand_aimed_pages.txt")))
+            aim(take(pages(ROOT / "scripts/errand_aimed_pages.txt")), a.times)
         if TOOK:
             print(f"问了 {len(TOOK)} 次，平均 {sum(TOOK) / len(TOOK):.1f} 秒，最长 {max(TOOK):.1f} 秒；{grounds.VERSION}，{aimed.VERSION}")
     finally:
