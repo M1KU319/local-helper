@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_errand import home  # noqa: F401
+from test_errand import NODE, copied, home, start  # noqa: F401
 from test_errand_browser import Tool
 from test_errand_password import Fakes, fakes  # noqa: F401
 
@@ -121,3 +121,31 @@ def test_sudo_asks_in_a_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
     fakes.answers("开机密码")
     bad, text = run(sh, 'v=$("$SUDO_ASKPASS" "Password:"); [ "$v" = "ok开机密码" ] && echo 给了 ${#v}')
     assert not bad and "给了 6" in text and any('SUDO_ASKPASS" "Password:"' in x for x in fakes.boxes()), (text, fakes.boxes())
+
+
+def test_nobody_answers_the_sudo_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """两个框的脚本都读得懂（只编译，不弹）；开机密码那个没人理当取消，不给 sudo 一个空的再弹两次。"""
+    run(sh, "true")
+    line = (sh.d / "askpass.sh").read_text().split("\n")[1]
+    secret = re.search("const BOX = `([^`]+)`", (Path(__file__).parent.parent / "errand/secret.mjs").read_text())[1]
+    for text in ("\n".join(re.findall("-e '([^']*)'", line)), secret):
+        subprocess.run(["/usr/bin/osacompile", "-o", sh.d / "box.scpt", "-e", text], check=True)
+        assert text.split("\n")[1].strip() == "activate" and "giving up after 600" in text
+    assert "if gave up of r then error number -128" in line
+
+
+@pytest.mark.parametrize("his", [{"https_proxy": "http://127.0.0.1:7890", "HTTP_PROXY": "http://127.0.0.1:7890", "NO_PROXY": "a.example.com, b", "all_proxy": ""}, {}], ids=["开着代理", "没有代理"])
+def test_his_own_environment(tmp_path: Path, fakes: Fakes, his: dict, monkeypatch) -> None:  # noqa: F811
+    """./do 自己不走代理、建的文件只给他自己看；他叫跑的命令用他平时的：代理、NO_PROXY、umask、PATH 都是进来时的样子，./do 自己的变量不带。"""
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+        monkeypatch.delenv(k.lower(), raising=False)
+    go = "import('./shell.mjs').then((m) => m.run({ command: 'umask; env' }, { signal: new AbortController().signal, began() {} })).then((r) => require('fs').copyFileSync(r.did.log, process.env.ERRAND_RUN + '/env.txt'))"
+    copied(tmp_path / "do", f'echo "$NO_PROXY|$https_proxy|$(umask)" > "$ERRAND_RUN/do.txt"; {NODE} -e "{go}" || exit 9')
+    p = start(tmp_path / "do", "试一下", ERRAND_BIN=str(fakes.bin), **his)
+    assert p.communicate(timeout=60)[1] == "" and p.returncode == 0
+    d = next((tmp_path / "do/data/errand").iterdir())
+    mask, *lines = (d / "env.txt").read_text().split("\n")
+    env = dict(x.split("=", 1) for x in lines if "=" in x)
+    assert (d / "do.txt").read_text() == "*||0077\n" and mask == "022"
+    assert {k: v for k, v in env.items() if "proxy" in k.lower()} == his and env["PATH"].startswith(f"{tmp_path / 'do'}:") and not [k for k in env if k.startswith("ERRAND_") or k in ("CLI_TITLE", "QWEN_RUNTIME_DIR")]

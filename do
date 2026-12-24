@@ -5,6 +5,9 @@
 for a; do case $a in -*) echo "./do 只收要办的事，不收参数：$a" >&2; exit 2;; esac; done
 [ -t 0 ] && [ -t 1 ] || { echo "./do 要在终端里用：付钱以前要停下来问你。" >&2; exit 2; }
 cd "$(dirname "$0")/errand" || exit
+# 他叫跑的命令要用他平时的环境：下面改掉的代理、建文件的权限，原来的值另存一份，shell.mjs 起命令的时候放回去
+for v in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do eval "[ -z \"\${$v+x}\" ] || export ERRAND_HIS_$v=\"\$$v\""; done
+export ERRAND_HIS_UMASK="$(umask)"
 umask 077
 # 这里连的都是本机：开着代理时也不走代理，不然你的原话就交给代理程序了。NO_PROXY 是 * 时，系统设置里的代理也不看。问 Gemini 的 agy 用 expert.py 自己给的环境，不受影响
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
