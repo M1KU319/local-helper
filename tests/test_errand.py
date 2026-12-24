@@ -1876,6 +1876,23 @@ def test_the_model_is_given_only_so_long(gate, monkeypatch, half: bool) -> None:
     server.shutdown()
 
 
+def test_the_same_question_is_asked_once(gate) -> None:
+    """同样的问题不问第二遍；提示词差一个字、版本变了，再问；没答上来的不记，下次还问。"""
+    import gate as g
+    ask = lambda text="问", version="v-1", what="press": g.answered(what, version, text, 9, {}, 5)          # noqa: E731
+    Model.down = True
+    with pytest.raises(g.ModelUnavailable):
+        ask()
+    Model.down, Model.answer = False, lambda text: "不是 JSON"
+    with pytest.raises(g.BadAnswer):
+        ask()
+    assert g.rows("judged.jsonl") == []
+    Model.answer = lambda text: {"n": len(Model.prompts)}
+    assert ask() == ask() == {"n": 3} and len(Model.prompts) == 3
+    assert [ask("问？"), ask(version="v-2"), ask(what="brake"), ask()] == [{"n": 4}, {"n": 5}, {"n": 6}, {"n": 3}]
+    assert [sorted(r) for r in g.rows("judged.jsonl")] == [["answer", "secs", "sha256", "version", "what"]] * 4
+
+
 def test_a_crash_is_said_out_loud(run: Run) -> None:
     """钩子自己崩了：他说的那句告诉他没收到，他再说一遍以前什么都不做；一轮末尾告诉他没查成，不拿模型的话当结论。"""
     whole = (run.d / "ledger.jsonl").read_text()
