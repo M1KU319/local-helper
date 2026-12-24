@@ -457,6 +457,16 @@ def test_a_picture_is_named_in_full(run: Run) -> None:  # noqa: F811
     """图叫 1.png：引的话里碰巧有个 1 不算引了它，写全了文件名才算；a11.png 不是 1.png。"""
     looked(run, "read_file", {"file_path": "/tmp/1.png"}, [{"inlineData": {"mimeType": "image/png", "data": "AAAA"}}])
     run.put("e1", T, "护照号码", required=True)
+def test_a_short_value_is_not_made_up_by_a_command(run: Run) -> None:  # noqa: F811
+    """以前的命令里碰巧有「1」「UK」「李秀」：文件里真写着的照样是依据。引的话整句写在命令里的还是不算。"""
+    looked(run, "run", {"command": "head -1 ~/trip-UK/李秀.txt; tail -n 20 ~/trip-UK/李秀.txt", "why": "看行程"}, "做了：跑完了，退出码 0。输出：\n同行 1 人\n目的地 UK\n妈妈：李秀")
+    for ref, label, value, source in (("e1", "同行人数", "1", "同行 1 人"), ("e2", "目的地国家", "UK", "目的地 UK"), ("e3", "母亲姓名", "李秀", "妈妈：李秀")):
+        assert run.put(ref, T, label, required=True).pre("fill", {"ref": ref, "value": value, "basis": "found", "source": source}) == ("allow", ""), label
+        assert run.rows("gate.jsonl")[-1]["basis"] == "found"
+    looked(run, "run", {"command": "echo '爸爸：周远' > ~/a.txt; cat ~/a.txt", "why": "x"}, "做了：跑完了，退出码 0。输出：\n爸爸：周远")
+    assert run.put("e4", T, "父亲姓名", required=True).pre("fill", {"ref": "e4", "value": "周远", "basis": "found", "source": "爸爸：周远"})[0] == "deny"
+
+
     fill = lambda source: run.pre("fill", {"ref": "e1", "value": "EB7654321", "basis": "found", "source": source})      # noqa: E731
     for source in ("第 1 页写着 EB7654321", "a11.png 上的 EB7654321", "a-1.png 上的 EB7654321"):
         for _ in range(3):

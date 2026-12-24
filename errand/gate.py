@@ -876,11 +876,12 @@ def numbered(source: str) -> list[dict]:
 
 
 def dug(quote: str, value: str) -> dict | None:
-    """这几个字在查到的东西里（found.jsonl，后查到的在前）：哪个工具查到的、总账里哪一条。这以前的命令里自己写着的不算：echo 一遍不能就成了依据。
+    """这几个字在查到的东西里（found.jsonl，后查到的在前）：哪个工具查到的、总账里哪一条。引的这几个字这以前的命令里自己写着的不算：echo 一遍不能就成了依据。
+    值也看，要五个字以上才看：「1」「UK」哪条命令里都有。
     命令从网上取来的（web），和网页上的字一样：上面写的名字、证件号不是他的。"""
     said = [(g["t_ms"], flat(g["input"]["command"])) for g in rows("gate.jsonl") if g["tool"] == "run"]
     for r in reversed(rows("found.jsonl")) if len(flat(quote)) > 1 else []:
-        if flat(quote) in flat(r["text"]) and not any(t <= r["t_ms"] and (flat(quote) in c or flat(value) and flat(value) in c) for t, c in said):
+        if flat(quote) in flat(r["text"]) and not any(t <= r["t_ms"] and (flat(quote) in c or len(flat(value)) > 4 and flat(value) in c) for t, c in said):
             return {"line": quote} if r.get("web") else {"found": r["tool"], "seq": r["seq"], "line": quote}
     return None
 
