@@ -1814,7 +1814,7 @@ def test_a_line_whose_old_one_was_erased(lh, env):                       # noqa:
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory=mid), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     write(lh, there, lambda t: t + line + "\n")
     c.memory()
-    assert still_held(lh, env, c)["seen"] is None
+    assert still_held(lh, env, c)["seen"]["marks"] == ["unclear"]
 
 
 def test_a_line_he_changed_on_the_way(lh, env):                          # noqa: F811
