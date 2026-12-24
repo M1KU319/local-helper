@@ -322,7 +322,7 @@ def test_a_password_he_said_earlier_is_deleted(his, box, put_in: bool) -> None:
     line = "阁楼的门锁密码是 pear5521，别写进表里"
     his.hook("UserPromptSubmit", prompt=line, prompt_id="s########1", **({} if put_in else {"submitted_prompt": line}))
     out = heard_by_agy(box, his, f"表上问 Access，填 pear5521 行不行？我去看{MOM}")
-    assert "pear5521" not in out and "[已删除的密钥]" in out and "<人物1>" in out and "pear5521" not in json.dumps(his.asks()[-1]["outgoing"], ensure_ascii=False)
+    assert "pear5521" not in out and "填 〔密码〕 行不行" in out and "<人物1>" in out and "pear5521" not in json.dumps(his.asks()[-1]["outgoing"], ensure_ascii=False)
 
 
 @pytest.mark.parametrize("name, row", [
@@ -331,6 +331,52 @@ def test_a_password_the_model_read_is_deleted(his, box, name: str, row: dict) ->
     """模型在网页上、“关于我”里看到的密码，抄进问话只剩那一串：也删。"""
     (his.d / name).write_text(json.dumps(row, ensure_ascii=False) + "\n")
     assert "pear5521" not in heard_by_agy(box, his, "表上问 Access，填 pear5521 行不行？")
+
+
+def typed(his: Asker, line: str, asked: str = "") -> None:
+    """他说了一句。asked：他是在答哪一问。"""
+    if asked:
+        (his.d / "asked.txt").write_text(asked)
+    his.hook("UserPromptSubmit", prompt=line, submitted_prompt=line, prompt_id="s########1")
+
+
+LOGIN = "登录要密码，这个网站的密码是多少？"
+
+
+@pytest.mark.parametrize("asked, line, kept_, written", [
+    (LOGIN, "Mango!tree88", "Mango!tree88", "Mango!tree88"), (LOGIN, "lu / Mango!tree88", "Mango!tree88", "Mango!tree88"),
+    ("", "账号 lu-xm，Mango!tree88", "Mango!tree88", "Mango!tree88"), ("", "log in with lu@example.com and Mango!tree88", "Mango!tree88", "Mango!tree88"),
+    (LOGIN, "Mango!tree88", "Mango!tree88", "Ｍａｎｇｏ！ｔｒｅｅ８８"), (LOGIN, "Mango!tree88", "Mango!tree88", "Mango%21tree88"),
+    (LOGIN, "Guifang!tree88", "Guifang!tree88", "Guifang!tree88")],
+    ids=["只回了一串", "账号斜杠密码", "账号后面跟着", "英文说的", "模型写成全角的", "写成网址编码的", "里面夹着词典里的名字"])
+def test_a_password_the_gate_has_kept_is_covered(his, box, tmp_path, asked: str, line: str, kept_: str, written: str) -> None:
+    """关卡认得、存下的密码，他的话里没有「密码」两个字：问话里再出现也盖掉，一截都不剩。这次文件夹里的、总账里的、发出去的是同一份。"""
+    (tmp_path / "词典.md").write_text(f"# 词典\n\n## 人物\n- {MOM} | Guifang\n")
+    typed(his, line, asked)
+    assert [x["value"] for x in json.loads((his.d / "secrets.json").read_text())] == [kept_]
+    out = heard_by_agy(box, his, f"表上问 Access，填 {written} 说格式不对，该怎么填？我去看{MOM}")
+    assert "填 〔密码〕 说格式不对" in out and "tree88" not in out and out.rsplit("\n\n", 1)[1].count("<人物1>") == 1          # 名字夹在密码里的那一处也不剩
+    assert json.loads((his.d / "g1.json").read_text())["outgoing"]["text"] == out == his.asks()[-1]["outgoing"]["text"]
+
+
+def test_the_box_does_not_show_a_kept_password(his) -> None:
+    """要先给他看的那一份也盖着：弹框上没有，模型写成全角的也没有。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    typed(his, "Mango!tree88", LOGIN)
+    his.ask("表上问 Visit type 和 Access，填 Ｍａｎｇｏ！ｔｒｅｅ８８ 说格式不对，该选哪一项？")
+    say, shown = his.pre(ASK, {"question": "g1"})
+    assert say == "ask" and "填 〔密码〕 说格式不对" in shown and "tree88" not in shown
+
+
+def test_a_password_he_gave_before_the_nod_is_covered(his, box) -> None:
+    """弹框里看着还是平常的一串，他没点头，接着说那就是密码；再问同一份，点了头：真要发的那一刻盖掉。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    his.ask("表上问 Visit type 和 Access，填 Mango!tree88 说格式不对，该选哪一项？")
+    assert "Mango!tree88" in his.pre(ASK, {"question": "g1"})[1] and his.asks()[-1]["state"] == "asking"
+    typed(his, "Mango!tree88", LOGIN)
+    (box / "do.json").write_text(json.dumps({"report": True}))
+    his.ask("g1")
+    assert his.asks()[-1]["state"] == "done" and "填 〔密码〕 说格式不对" in raw(his)["args"][1] and "tree88" not in raw(his)["args"][1]
 
 
 def test_what_he_wrote_down_before_the_nod_is_masked(his, box, tmp_path) -> None:

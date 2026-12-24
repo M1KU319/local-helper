@@ -12,7 +12,8 @@
 
 发出去的只有这里换过代号、查过的那一份（g1.json 的 outgoing）：工具只传编号，模型给不了别的。每一份只发一次（g1.sent）。
 换代号用的就是秘书网关发云端以前那几步的函数（gateway.list_names、checked、rescanned，sensitive.py），不另写一套；真要发的那一刻
-照这一刻的词典、记住的事再过一遍（gateway.rechecked），换代号不再问本机模型。他在这件事里说过的、网页上和“关于我”里写着的密码，问话里再出现也删（seen_here）。
+照这一刻的词典、记住的事再过一遍（gateway.rechecked），换代号不再问本机模型。他在这件事里说过的、网页上和“关于我”里写着的密码，问话里再出现也删（seen_here）；
+关卡存着的（他只回了一串、话里没有「密码」两个字的，这件事里用过的，命令从钥匙串里打出来的）也盖掉（gate.masks、covered）：换代号的时候一遍，真要发的那一刻再一遍。
 换代号要叫三次本机模型，放在工具里做，不放在钩子里：Qwen Code 的 PreToolUse 钩子最多等 60 秒，别的活在排队时不够。
 走到哪一步都先记总账（errand.ask，编号 办的事/g几），记不进去就不发：
   doing 在换代号、在问 → done 有回答了 / failed 没问到；denied 程序没让发；asking 停下来问他了 → doing 他点了头 / refused 没点头。
@@ -121,16 +122,16 @@ def masker(a: dict, listed: list[dict]) -> tuple[Pseudonymizer, list[tuple[str, 
 def mask(a: dict, missing: Sequence[str] = ()) -> dict:
     """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权。missing：没读成的文件（unread；考卷的脚本直接叫这里，不读那几个文件），有的话开着的也不算。
     换不干净、太长：Refused；词典读不了：DictionaryError；本机模型不能用：ModelUnavailable、BadAnswer。"""
-    s, text = Settings.from_env(), a["question"]
-    vision = make_vision(s)
+    s, hide = Settings.from_env(), gate.masks()
+    vision, text = make_vision(s), gate.covered(a["question"], hide)      # 关卡存着的密码换代号以前先盖一遍：里面夹着名字的，换过代号就对不上了
     listed, _, _ = list_names(vision, text)
     p, others, _ = masker(a, listed)
     for x in seen_here():
         p.recall(x)
     p.notice([text])
     messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
+    messages = [{"role": "user", "content": (text := gate.covered(messages[-1]["content"], hide))}]      # 再盖一遍：写成全角的，规范化以后才对得上
     fitted(messages, [])
-    text = messages[-1]["content"]
     if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):
         raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
     items, _ = sensitive.classify(vision, messages, originals=[a["question"]], errand=True)
@@ -178,7 +179,8 @@ def again(a: dict) -> tuple[dict, Dictionary]:
     """换过代号的那一份，真要发的那一刻照这一刻的词典、记住的事再过一遍（gateway.rechecked）：换完到现在（他看弹框、点头要时间）新写进去的也换掉。
     返回（变了的几样，照的是哪一本词典）。"""
     p, others, words = masker(a, a["scan"]["first"])
-    messages = rechecked(p, question(a), others, seen_here(), [x["found"] for x in a["scan"]["words"]])
+    messages = [{"role": "user", "content": gate.covered(question(a)[0]["content"], gate.masks())}]      # 换完到现在他才说出来的密码
+    messages = rechecked(p, messages, others, seen_here(), [x["found"] for x in a["scan"]["words"]])
     fitted(messages, [])
     return {"outgoing": {**a["outgoing"], "text": PREFACE + messages[0]["content"]}, "codes": p.book.codes, "removed": [*a["removed"], *p.removed], "caught": [*a["caught"], *p.caught],
             "scan": {**a["scan"], "replaced": [*a["scan"]["replaced"], *p.scanned]}}, words
