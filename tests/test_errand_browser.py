@@ -1,5 +1,5 @@
 """./do 的浏览器工具（errand/browser.mjs）：什么时候动网页，动了以后说的是不是真的。
-关卡写的那一行由测试照约定写（saw、watch、pay……），浏览器工具是真的，浏览器是不露面的 WKWebView；点、打字、换标签页走到哪一步由测试放行（Stub），不靠等。网页是编的。"""
+关卡写的那一行由测试照约定写（saw、pay……），浏览器工具是真的，浏览器是不露面的 WKWebView；点、打字、换标签页走到哪一步由测试放行（Stub），不靠等。网页是编的。"""
 
 from __future__ import annotations
 
@@ -98,13 +98,13 @@ class Tool:
         return [json.loads(x) for x in (self.d / name).read_text().split("\n") if x] if (self.d / name).exists() else []
 
     def gate(self, tool: str, args: dict, decision: str = "allow", **more) -> dict:
-        """关卡放行、问过他点了头的一次：照这时候的 state.json 写一行，返回带上了号的参数。真链接直接放行的带 to。"""
+        """关卡放行、问过他点了头的一次：照这时候的 state.json 写一行，返回带上了号的参数。"""
         self.n += 1
         st = self.state
         i = st.get("items", {}).get(args.get("ref"), {})
         saw = {k: st.get(k) for k in ("url", "page", "tab", "front", "terms")} | {"sig": i.get("sig"), "cells": [[k, s["value"], s["required"]] for k, s in st.get("seen", {}).items()]}
         row = {"t_ms": int(time.time() * 1000), "id": f"t{self.n}", "tool": tool, "input": args, "decision": decision, "pass": f"p{self.n}", "at": {"site": re.sub(r"^\w+://|[:/].*", "", args.get("url", ""))}, "filled": len(st.get("filled", [])),
-               "to": i.get("to") if (tool, decision) == ("click", "allow") else None, "saw": saw | ({"heads": st["heads"], "words": i["words"]} if decision == "ask" and i else {})} | more
+               "saw": saw | ({"heads": st["heads"], "words": i["words"]} if decision == "ask" and i else {})} | more
         with (self.d / "gate.jsonl").open("a") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         return {**args, "pass": row["pass"]}
@@ -254,11 +254,8 @@ CHANGES = {
     "换了一页": ("document.querySelector('h1').textContent = '确认退租'", "清单不一样|这一页的名字"),
     "多了一个大标题": ("document.querySelector('form').insertAdjacentHTML('afterend', '<h2>最后一步</h2>')", "大标题"),
     "按钮边上多了一句": ("document.querySelector('form').insertAdjacentHTML('beforeend', '<p>提交以后不能修改</p>')", "按钮边上写的"),
-    "多出一句钱": ("crowd.insertAdjacentHTML('beforebegin', '<p>票价已变为 1900 元。</p>')", "「票价已变为 1900 元。」"),
-    "价钱变了": ("fee.textContent = '1900 元'", "「服务费 1900 元，可以退。」"),
-    "不给退了": ("fee.parentElement.lastChild.data = '，不退不改。'", "「服务费 500 元，不退不改。」"),
-    "多出一句扣款": ("crowd.textContent = '按确认即扣款'", "「按确认即扣款」"),
-    "少了一句钱": ("fee.parentElement.remove()", "钱"),
+    "多出一句钱": ("crowd.insertAdjacentHTML('beforebegin', '<p>票价已变为 1900 元。</p>')", None),
+    "价钱变了": ("fee.textContent = '1900 元'", None),
     "倒计时走了一秒": ("left.textContent = '请在 14 分 58 秒内付款 80 元，剩余 14:58'", None),
     "别的字变了": ("crowd.textContent = '今天有 132 人来看过'", None),
 }
@@ -289,43 +286,44 @@ def test_the_page_changed_after_he_saw_the_list(hands: Tool, name: str) -> None:
 PAYING = {                                                           # 付款的框开着的时候：他正好去网页上选卡、填卡
     "没变": ("1", None), "焦点换了": (CHANGES["焦点换了"][0], None), "他改了一格": (CHANGES["他改了一格"][0], None), "多了一个大标题": (CHANGES["多了一个大标题"][0], None),
     "填了卡号": ("document.querySelector('form').insertAdjacentHTML('beforeend', '<label>银行卡号 <input name=card value=4000></label>'); fee.insertAdjacentHTML('afterend', '<p>Visa 尾号 1234</p>')", None),
-    "价钱变了": (CHANGES["价钱变了"][0], "「服务费 1900 元，可以退。」"), "多出一句钱": (CHANGES["多出一句钱"][0], "「票价已变为 1900 元。」"), "多了不写币种的钱": ("crowd.textContent = '合计：1980'", "「合计：1980」"),
-    "同样的钱又写了一遍": ("crowd.textContent = '将从 Visa 1234 支付 80 元'", None), "多了不退": ("crowd.textContent = '付款以后不退不改'", "「付款以后不退不改」"), "多了自动续费": ("crowd.textContent = '到期自动续费'", "「到期自动续费」"),
-    "按钮边上多了自动续费": ("document.querySelector('form').insertAdjacentHTML('beforeend', '<p>点提交就开通，每月自动续费</p>')", "自动续费"),
+    "别处的价变了": (CHANGES["价钱变了"][0], None), "别处多出一句钱": (CHANGES["多出一句钱"][0], None),
+    "给他看的那一句变了": ("left.textContent = '请在 14 分 58 秒内付款 800 元，剩余 14:58'", "「请在 …内付款 800 元，剩余 …」"), "给他看的那一句没了，原来就写着的另一个价还在": ("left.remove()", "刚才给用户看的「请在 14 分 59 秒内付款 80 元"),
+    "只是倒计时走了": (CHANGES["倒计时走了一秒"][0], None), "边上的广告一直在换价": ("setInterval(() => { crowd.textContent = '限时抢购 ¥' + Date.now() % 1000 + ' 起' }, 30)", None),
     "按钮上的字换了": (CHANGES["按钮上的字换了"][0], "上面的字"), "网页清空了一格": (CHANGES["网页清空了一格"][0], "现在空了"),
 }
 
 
 @pytest.mark.parametrize("name", PAYING)
 def test_paying_after_he_put_his_card_in(hands: Tool, name: str) -> None:
-    """付款的框问过以后：填了卡、焦点动了不算变；钱数多了、换了，多了不退、自动续费的，重新问。"""
+    """付款的框问过以后：填了卡、焦点动了、别处的价钱变了不算变；框里给他看的那一句不在了，重新问。"""
     code, why = PAYING[name]
-    given = asked(hands, pay={"amounts": ["80 元"], "payee": "127.0.0.1"})
+    given = asked(hands, pay={"amount": "80 元", "payee": "127.0.0.1", "line": "请在 14 分 59 秒内付款 80 元，剩余 14:59"})
     poke(code)
     bad, text = hands.call("click", given)
     assert (bad, Site.hits) == ((False, ["/sent"]) if why is None else (True, [])) and (why is None or why in text), text
 
 
-@pytest.mark.parametrize("code,why", [("fee.textContent = '合计：1900'", "「合计：1900」"), ("document.querySelector('form').insertAdjacentHTML('beforeend', '<p>提交就从卡里扣款</p>')", "扣款"), ("fee.textContent = '改在 3 号楼'", None)])
-def test_money_shows_up_after_the_gate_looked(hands: Tool, code: str, why: str | None) -> None:
-    """关卡没问他，是因为这一页没写钱（watch）：按以前写着钱了，不按，让它再过一遍关卡；再来一次照新的一页判。"""
-    poke("document.querySelector('form').insertAdjacentHTML('beforebegin', '<p id=fee>地方不变</p>')")
-    hands.do("look")
-    assert hands.fill('textbox "姓名', "陆小满")[0] is False
-    given = hands.gate("click", {"ref": hands.ref('button "提交预约"')}, watch=True)
+@pytest.mark.parametrize("line,code,goes", [("金额：500", "sum.value = 500", True), ("金额：500", "sum.value = 5000", False), ("金额：500；合计 505 元", "sum.value = 505", False), ("", "sum.value = 505", True)])
+def test_the_amount_is_in_a_cell(tool: Tool, line: str, code: str, goes: bool) -> None:
+    """转账、充值：钱数在格子里，框里给他看的是「金额：500」。框开着的时候那一格改了，重新问；网页没写钱、框里也写明了的，不比。"""
+    visit(tool, "<h1>转账</h1><form><label>金额 <input id=sum name=sum value=500></label><p>合计 505 元</p><button type=button onclick=\"fetch('/sent', {method: 'POST'})\">确认</button></form>")
+    given = tool.gate("click", {"ref": tool.ref('button "确认')}, "ask", pay={"amount": "", "payee": "", "line": line})
     poke(code)
-    bad, text = hands.call("click", given)
-    if why is None:
-        assert not bad and Site.hits == ["/sent"], text
-        return
-    assert bad and text.startswith("没做：这一页刚多出来「") and why in text and text.endswith("再按一次。") and Site.hits == [], text
-    assert any(why.strip("「」") in x for x in hands.state["terms"])
+    bad, text = tool.call("click", given)
+    assert (bad, Site.hits) == ((False, ["/sent"]) if goes else (True, [])) and (goes or "网页上的钱变了：刚才给用户看的「金额：500」现在没有了" in text), text
+
+
+def test_a_price_that_keeps_changing(tool: Tool) -> None:
+    """边上的广告几秒换一次价，没弹过框的不比钱：按得下去。"""
+    visit(tool, "<h1>资料</h1><p id=ad>限时抢购 ¥101 起</p><button onclick=\"fetch('/sent', {method: 'POST'})\">下一步</button><script>setInterval(() => { ad.textContent = '限时抢购 ¥' + Date.now() % 1000 + ' 起' }, 30)</script>")
+    bad, text = tool.do("click", {"ref": tool.ref('button "下一步')})
+    assert not bad and Site.hits == ["/sent"], text
 
 
 def test_a_price_that_comes_with_the_cell_before(tool: Tool) -> None:
     """一条消息里两个调用：关卡看两个的时候都还没写钱，填完前一格价钱才出来，后一个就不按了。"""
     visit(tool, "<h1>订票</h1><label>人数 <input id=many oninput=\"sum.textContent = '总价 ' + this.value * 950\"></label><p id=sum></p><button onclick=\"fetch('/sent', {method: 'POST'})\">确认</button>")
-    fill, press = tool.gate("fill", {"ref": tool.ref('textbox "人数'), "value": "2", "basis": "said", "source": "两个人"}), tool.gate("click", {"ref": tool.ref('button "确认')}, watch=True)
+    fill, press = tool.gate("fill", {"ref": tool.ref('textbox "人数'), "value": "2", "basis": "said", "source": "两个人"}), tool.gate("click", {"ref": tool.ref('button "确认')})
     assert "总价 1900" in tool.call("fill", fill)[1]
     bad, text = tool.call("click", press)
     assert bad and "「总价 1900」" in text and Site.hits == [], text

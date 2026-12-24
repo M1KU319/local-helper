@@ -118,13 +118,14 @@ def test_not_yet_holds_whatever_it_looks_like(start, path: str, what: str) -> No
     assert say == "deny" and "用户说了「填完先别交」" in why and Site.got == []
 
 
-@pytest.mark.parametrize("more", ["", "，填完先别交，我看看"])
-def test_a_link_with_an_address_is_gone_to(start, base: str, more: str) -> None:
-    """有地址的链接：不问，直接去那个地址；网页的脚本接不到这一下，什么都没交。"""
-    r = start("/listens", more)
+def test_a_link_with_an_address_is_pressed(start, base: str) -> None:
+    """有地址的链接也真的按：动作在网页的脚本里的，做得成；平常的链接，按完看去了哪。"""
+    r = start("/listens")
     say, text = r.do("click", ref=r.ref('link "申请"'))
-    time.sleep(0.5)
-    assert say == "allow" and "去了「申请」指的网址" in text and f"网址：{base}/info" in text and "申请说明" in text and Site.got == []
+    assert say == "allow" and text.startswith("做了：点了「申请」，") and f"网址：{base}/listens" in text and len(Site.got) == 1, (text, Site.got)
+    r = start("/links")
+    text = r.do("click", ref=r.ref('link "办理须知"'))[1]
+    assert text.startswith("做了：点了「办理须知」，网页变了。") and f"网址：{base}/info" in text and "申请说明" in text
 
 
 def test_do_not_save_means_the_save_button(start) -> None:
