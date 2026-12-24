@@ -27,6 +27,7 @@ import uvicorn
 from conftest import DSN, VISION_MODEL, reply, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+from private import nothing
 
 from local_helper import auth
 from local_helper.cloud import Cloud
@@ -87,7 +88,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
                         USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
