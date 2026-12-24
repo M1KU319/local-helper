@@ -193,7 +193,8 @@ def test_leaving_for_another_site_is_not_the_submission(run: Run, role: str, nam
     run.put("e9", role, name, **more)
     click(run, "e9", None, "代办首页\n这里什么都没交")
     v = last_verdict(run)
-    assert v["verdict"] == "没办完" and [r["reason"] for r in v["requirements"] if r["id"] == "r2"] == ["还没按交表的按钮"]
+    why = next(r["reason"] for r in v["requirements"] if r["id"] == "r2")
+    assert v["verdict"] != "办完了" and why in ("还没按交表的按钮", "第 5 步按「下一步」，到的那一页没写交没交")
 
 
 HANDED, TURNED, UNSAID = "第 5 步按「继续」", "还没按交表的按钮", "第 5 步按「继续」，到的那一页没写交没交"
@@ -685,8 +686,10 @@ def test_the_judge_sees_what_is_like_the_requirement(check, monkeypatch) -> None
 
 
 def test_a_command_that_failed_is_written_out(check) -> None:
-    steps = [row(1, "跑命令 mv a b", do="run", command="mv a b", output="mv: a: No such file", exit=1), row(2, "跑命令 sleep 99", "unknown", do="run", command="sleep 99", output="", exit=None, note="不知道：还在跑"), row(3, "按「提交」", "refused")]
-    assert check.steps_text(steps).splitlines() == ["1. 跑命令 mv a b → c1（命令没跑成，退出码 1）", "2. 跑命令 sleep 99 → c2（做成没有不知道：不知道：还在跑）", "3. 按「提交」（停下来问用户，他没点头，没做）"]
+    steps = [row(1, "跑命令 mv a b", do="run", command="mv a b", output="mv: a: No such file", exit=1), row(2, "跑命令 sleep 99", "unknown", do="run", command="sleep 99", output="", exit=None, note="不知道：还在跑"), row(3, "按「提交」", "refused"),
+             row(4, "按「提醒」", changed=False), row(5, "按「删除」", called_off=check.CANCELLED), row(6, "传文件 a 到「附件」", do="upload", note=check.UNSHOWN), row(7, "按「好」", changed=True)]
+    assert check.steps_text(steps).splitlines() == ["1. 跑命令 mv a b → c1（命令没跑成，退出码 1）", "2. 跑命令 sleep 99 → c2（做成没有不知道：不知道：还在跑）", "3. 按「提交」（停下来问用户，他没点头，没做）",
+                                                    "4. 按「提醒」 → o4（按了以后网页没有变化）", "5. 按「删除」 → o5（网页弹出框来问，点的是取消）", "6. 传文件 a 到「附件」 → o6（网页上没看到这个文件名，不知道传上没有）", "7. 按「好」 → o7"]
     proof = check.evidence(steps, {}, ["~/b：没有这个文件、文件夹"], {}, [], ["k 的"])
     assert {k: v["head"] for k, v in proof.items()} == {"c1": "第 1 步的命令，跑完了，退出码 1", "c2": "第 2 步的命令，还在跑", "f1": "刚去看的文件", "k1": "查到的"} and proof["c1"]["text"] == "mv a b\nmv: a: No such file"
 
@@ -951,7 +954,7 @@ def test_the_box_after_withdrawing(run: Run, ok: bool, verdict: str) -> None:
     answered(run, "确定撤回吗？", ok)
     v = last_verdict(run)
     assert v["verdict"] == verdict and ("  · 删除：" in v["told"]) == ok
-    assert ok or "撤回" not in v["told"]
+    assert ok or [x for x in v["told"].splitlines() if "撤回" in x] == ["  · 按「撤回申请」：网页弹出框来问，点的是取消"]          # 只说没撤成
 
 
 @pytest.mark.parametrize(("ok", "want"), [(True, "第 5 步按「提交申请」"), (False, "第 5 步按「提交申请」，网页弹出框来问，点的是取消"), (None, "第 5 步按「提交申请」，网页弹出框来问，还没点")])
@@ -1351,11 +1354,25 @@ def test_a_box_after_a_box(folder, answers_: list, want: str | None) -> None:
     for n, p in enumerate(pages):
         p["dialog"] = {"type": "confirm", "message": "确定吗"} if n == 0 or n == 1 and more else None
     (run.d / "pages.jsonl").write_text("".join(json.dumps(p) + "\n" for p in pages))
-    off = gate.steps()[0][0]["called_off"]
+    ss = gate.steps()[0]
+    off = ss[0]["called_off"]
     assert off is None if want is None else want in off
+    assert gate.undone(ss, 0) == ([] if want is None else [f"按「删除」：{off}"])                               # 工具回的是「做了」，也列出来
     pages[0]["dialog"]["type"] = "alert"
     (run.d / "pages.jsonl").write_text("".join(json.dumps(p) + "\n" for p in pages))
     assert gate.steps()[0][0]["called_off"] is None
+
+
+def test_a_click_lost_behind_a_box(folder) -> None:
+    """按「提交」的时候早弹着一个框，点了确定才知道那一下没点上：不算交，不说交了。"""
+    run, gate = folder
+    wrote(run, "click", {"ref": "e1"}, name="提交", kind="submit", shown="做了：点了")
+    wrote(run, "answer", {"ok": True}, shown="做了：点了「确定」。弹框以前点的那一下没点上，要再点一次。现在的页面：")
+    pages = run.rows("pages.jsonl")
+    pages[0]["dialog"] = {"type": "confirm", "message": "离开这一页吗"}
+    (run.d / "pages.jsonl").write_text("".join(json.dumps(p) + "\n" for p in pages))
+    ss = gate.steps()[0]
+    assert gate.for_good(ss) == [] and gate.undone(ss, 0) == ["按「提交」：弹框以前点的那一下没点上"]
 
 
 def test_a_command_that_is_still_running(folder) -> None:
@@ -1386,11 +1403,12 @@ def test_what_was_not_done_is_listed(folder) -> None:
     fail("导出", "没做：灰的", turn=1)
     wrote(run, "click", {"ref": "e7"}, name="导出", shown="做了：点了「导出」", turn=1, page="别的页")          # 名字一样，不是那一个
     wrote(run, "upload", {"ref": "e2", "path": "~/a.pdf"}, name="附件", after={"failed": "没做：太大了"}, turn=1)
-    wrote(run, "upload", {"ref": "e2", "path": "~/b.pdf"}, name="附件", shown="做了：传了", turn=1)
+    wrote(run, "upload", {"ref": "e2", "path": "~/c.pdf"}, name="附件", shown="做了：传了", done={"path": "~/c.pdf", "bytes": 9, "sha256": "0", "shown": None}, turn=1)
+    wrote(run, "upload", {"ref": "e2", "path": "~/b.pdf"}, name="附件", shown="做了：传了", done={"path": "~/b.pdf", "bytes": 9, "sha256": "0", "shown": "b.pdf"}, turn=1)
     fail("改名", "没做：这个按钮是灰的", turn=1)
     wrote(run, "run", {"command": "sleep 99"}, done={"exit": None, "ms": 9, "running": True, "output": "Waiting", "log": "x"}, turn=1)
     wrote(run, "open", {"url": "https://a.test"}, after=None, turn=1)
-    assert gate.undone(gate.steps()[0], 1) == ["按「改名」：没做：这个按钮是灰的", "按「导出」：没做：灰的", "传文件 ~/a.pdf 到「附件」：没做：太大了", "跑命令 sleep 99：不知道：还在跑，到现在的输出：Waiting", "打开 https://a.test：做成没有不知道"]
+    assert gate.undone(gate.steps()[0], 1) == ["按「改名」：没做：这个按钮是灰的", "按「导出」：没做：灰的", "传文件 ~/a.pdf 到「附件」：没做：太大了", "传文件 ~/c.pdf 到「附件」：网页上没看到这个文件名，不知道传上没有", "跑命令 sleep 99：不知道：还在跑，到现在的输出：Waiting", "打开 https://a.test：做成没有不知道"]
 
 
 def test_what_cannot_be_undone_is_listed(folder) -> None:

@@ -1277,13 +1277,13 @@ def still_filling(i: str, after: dict) -> bool:
 def steps() -> tuple[list[dict], dict[str, dict]]:
     """每一步（编号、做了什么、做成没有、做完以后的网页是哪一页），和存下来的每一页（o 几 → 那一页）。
     做成了：存下了网页，或者工具写下了做完的结果（did.jsonl）；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是不知道、命令还在跑。
-    工具回话的头一个词说了算：「没做：」「不知道：」的，存下了网页也不算做成。note 是没做成的原话。
+    工具回话的头一个词说了算：「没做：」「不知道：」的，存下了网页也不算做成。note 是没做成的原话；做了、可是网页上没看到传的文件的，也写在这里。
     kind：关卡认的是哪一类（提交、付钱、删除……）；maybe：认不出是不是最后一步的「继续」「下一步」。
     site：跳到了他没点过名的别的网站（链接、表单里的下一步）；交表的按钮交到别的域名的不算跳走，照样是交表那一下。
     left：填完网页自己走了（一选就交、一选就换一页）。
     turned：没认出是最后一步的「下一步」「保存」。按了以后看到的（接着又看了几眼的也算）还在表里、还在这一页，是 True；看不出还在表里、没看到的是 None，算不算交表那一下由 check.py 看那一页写了什么；别的按钮是 False。
     risky：删除、撤回、取消，和又交了一次的：交上了以后再按这样的，要他看一眼。认不出是哪一类的照按钮上的字（只是打印的不算）。
-    called_off：按了以后网页弹出框来问，点的是取消，或者还没点：那一下不算数。"""
+    called_off：按了以后网页弹出框来问，点的是取消，或者还没点，或者点了确定才知道那一下没点上：不算数。"""
     pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
     gates, did = {g["id"]: g for g in rows("gate.jsonl")}, {r["pass"]: r for r in rows("did.jsonl")}
     out = []
@@ -1293,7 +1293,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         state = ("failed" if "failed" in r or said.startswith("没做：") else "unknown" if said.startswith("不知道：") or "late" in r or d.get("running") else "done" if obs in pages or d else "refused" if r.get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" and obs in pages else None, "asked": g["decision"] == "ask",
-                    "note": {"failed": r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output']}" if d.get("running") else said or r.get("late")}.get(state), "turn": g["turn"], "job": job(g),
+                    "note": {"failed": r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output']}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
                     "kind": g.get("kind"), "maybe": bool(g.get("maybe") or g.get("went")), "submits": bool(g.get("submits")), "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"),
                     "left": "left" in r, "turned": bool(g.get("maybe") or g.get("went")) and (still_filling(i, after) or None),
                     "risky": g["tool"] == "click" and (g.get("kind") in ("delete", "submit") or not g.get("kind") and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))),
@@ -1302,6 +1302,8 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         if not s["obs"] or not (box := pages[s["obs"]]["dialog"]) or box["type"] == "alert":
             return None
         then = next((x for x in out[s["n"]:] if x["do"] == "answer" and x["state"] == "done"), None)
+        if then and then["obs"] and check.LOST in pages[then["obs"]]["shown"]:
+            return check.LOST
         return check.WAITS if not then else boxed(then) if gates[then["id"]]["input"]["ok"] else check.CANCELLED
     for s in out:
         if s["do"] == "click":
@@ -1437,9 +1439,10 @@ def for_good(ss: list[dict]) -> list[str]:
 
 
 def undone(ss: list[dict], t: int | None) -> list[str]:
-    """这一轮没做成的、不知道做成没有的每一步，照工具的原话；后来同一件又做成了的不列，试了几次的列最后一次。它说没说都列。"""
-    out = {s["job"]: s for s in ss if s["turn"] == t and s["state"] != "done" and not any(x["job"] == s["job"] and x["state"] == "done" and x["n"] > s["n"] for x in ss)}
-    return [f"{s['what']}：" + (check.brief(s["note"]) if s["note"] else {"refused": "停下来问你，你没点头", "unknown": "做成没有不知道"}.get(s["state"], "没做成")) for s in out.values()]
+    """这一轮没做成的、不知道做成没有的每一步，照工具的原话；网页弹的框没点确定的、传的文件网页上没显示的也算。后来同一件又做成了的不列，试了几次的列最后一次。它说没说都列。"""
+    short = lambda s: s["state"] != "done" or s["called_off"] or s["note"]          # noqa: E731
+    out = {s["job"]: s for s in ss if s["turn"] == t and short(s) and not any(x["job"] == s["job"] and not short(x) and x["n"] > s["n"] for x in ss)}
+    return [f"{s['what']}：" + (check.brief(s["called_off"] or s["note"]) if s["called_off"] or s["note"] else {"refused": "停下来问你，你没点头", "unknown": "做成没有不知道"}.get(s["state"], "没做成")) for s in out.values()]
 
 
 def own(ss: list[dict], st: dict) -> list[str]:

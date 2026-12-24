@@ -59,7 +59,8 @@ BLOCK = 1_500                        # 一块多少字
 STEPS = ("open", "look", "find", "fill", "click", "upload", "password", "answer", "run")      # 编号的几样，按先后：第几个就是第几步
 SEES = ("open", "look", "find")      # 只是看，什么都没动
 HANDS = ("submit", "send", "register", "pay")          # 按下去就是交上去的几类（gate.py 认的 kind）
-WAITS, CANCELLED = "网页弹出框来问，还没点", "网页弹出框来问，点的是取消"      # 按了以后网页要他再点一次「确定」的，没点确定那一下就不算（steps 的 called_off）
+WAITS, CANCELLED, LOST = "网页弹出框来问，还没点", "网页弹出框来问，点的是取消", "弹框以前点的那一下没点上"      # 按了以后网页要他再点一次「确定」的，没点确定那一下就不算（steps 的 called_off）；LOST 照 browser.mjs 的原话认
+UNSHOWN = "网页上没看到这个文件名，不知道传上没有"          # 传了文件，网页没有显示出来的（steps 的 note）
 FOR_GOOD = {"pay": "付钱", "submit": "提交", "send": "发送", "delete": "删除", "agree": "同意", "sign": "签名", "register": "注册"}      # 改不回的，做了要告诉他
 
 CONFIRMED = re.compile(r"提交成功|已提交|成功提交|申请成功|报名成功|预约成功|办理成功|已受理|受理成功|已收到|收到(了)?(您|你)的|\bsubmitted\b|has been received|"
@@ -669,12 +670,17 @@ def skip(reqs: list[dict], reason: str) -> None:
         set_(r, UNKNOWN, reason)
 
 
+def hitch(s: dict) -> str | None:
+    """工具回了「做了」，看着却没成的：网页弹的框没点确定，传的文件网页上没显示，按了以后网页没有变化。"""
+    return (s["called_off"] or s["note"] or ("按了以后网页没有变化" if s["changed"] is False else None)) if s["state"] == "done" else None
+
+
 def steps_text(steps: list[dict]) -> str:
     """给模型看的：每一步一行，做成没有、没做成的原话、做完以后的依据是哪几个。"""
     end = {"failed": "没做成", "denied": "程序拦下了，没做", "refused": "停下来问用户，他没点头，没做", "unknown": "做成没有不知道"}
     refs = lambda s: "、".join([s["obs"]] * bool(s["obs"]) + [f"c{s['n']}"] * (s.get("output") is not None))          # noqa: E731
     return "\n".join(f"{s['n']}. {s['what']}" + (f" → {refs(s)}" if refs(s) else "") + (
-        (f"（{end[s['state']]}" + (f"：{brief(s['note'])}" if s["note"] else "") + "）") if s["state"] in end else f"（命令没跑成，退出码 {s['exit']}）" if s.get("exit") else "") for s in steps)
+        (f"（{end[s['state']]}" + (f"：{brief(s['note'])}" if s["note"] else "") + "）") if s["state"] in end else f"（命令没跑成，退出码 {s['exit']}）" if s.get("exit") else f"（{why}）" if (why := hitch(s)) else "") for s in steps)
 
 
 def brief(note: str) -> str:
