@@ -151,6 +151,47 @@ def test_what_only_he_knows_is_not_made_up(fill, gate, answer, word) -> None:  #
     assert again(gate, "1994-05-02")["decision"] == "deny"
 
 
+BILL = f"帮我把 https://{SITE}/ 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com"
+
+
+@pytest.mark.parametrize("label,value,said,quote,more,ok", [
+    ("邮箱", "zhiyao.lu@example.com", BILL, "账号 zhiyao.lu@example.com", {}, True),
+    ("手机号", "13800138000", "旧手机停机了，手机号换成 138 0013 8000", "手机号换成 138 0013 8000", {}, False),                       # 隔着空格的不敢算：说的是哪一样看不全
+    ("联系电话", "13800138000", "座机不用了，电话是 13800138000", "电话是 13800138000", {}, True),
+    ("地址", "幸福路 12 号 3 单元", "旧地址不用了，现在住幸福路 12 号 3 单元", "现在住幸福路 12 号 3 单元", {}, True),
+    ("账单邮箱", "zhiyao.lu@example.com", BILL, "账号 zhiyao.lu@example.com", {}, False),                                          # 他说了这一样要换
+    ("身份证号", "EA1234567", "护照号 EA1234567", "护照号 EA1234567", {}, False), ("家庭电话", "13800138000", "工作电话 13800138000", "工作电话 13800138000", {}, False),
+    ("邮箱", "zhiyao.lu@example.com", BILL, "账号 zhiyao.lu@example.com", {"stands": "past"}, True), ("邮箱", "zhiyao.lu@example.com", BILL, "现在这个不用了。账号 zhiyao.lu@example.com", {}, True),
+    ("手机号码", "13700137000", "以前那个号 13700137000 不用了，账号是 13900139000", "以前那个号 13700137000 不用了，账号是 13900139000", {}, False), ("邮箱", "zhiyao.lu@example.com", BILL, "账号 zhiyao.lu@example.com", {"whose": "王芳"}, False),
+    ("邮箱", "zhiyao.lu@example.com", "账号 zhiyao.lu@example.com，早不用了", "账号 zhiyao.lu@example.com", {"stands": "past"}, False), ("手机号", "13800138000", "13800138000 换了", "13800138000 换了", {"stands": "past"}, False),
+    ("邮箱", "zhiyao.lu@example.com", "账号是 zhiyao.lu@example.com 吗？", "账号是 zhiyao.lu@example.com", {}, False), ("邮箱", "bills-lu@example.com", BILL + "。换成 bills-lu@example.com", "换成 bills-lu@example.com", {}, False),
+    ("账单邮箱", "bills-lu@example.com", BILL + "。换成 bills-lu@example.com", "换成 bills-lu@example.com", {}, True),
+    ("邮箱", "zhiyao.lu@example.org", BILL, "账号 zhiyao.lu@example.com", {}, False), ("签发日期", "2030-01-05", "护照 2030-01-05 到期", "2030-01-05", {}, False)])
+def test_word_for_word_what_he_said(fill, label, value, said, quote, more, ok) -> None:
+    """他亲口说的、一字不差，模型说对不上：算他说的。他把它叫成别的一样东西的、另外说起过这一格的、说不要了的、说的是别人的，照旧拦。"""
+    say, why, row = fill(label, value, said, said, {}, {"fits": "against", "quote": quote, "whose": "用户", "asks": "yes", "stands": "now"} | more)
+    assert (say, row.get("basis"), row.get("exact")) == (("allow", "said", True) if ok else ("deny", None, None)), why
+
+
+@pytest.mark.parametrize("value,stands,word", [("zhiyao.lu@example.com", "past", "像是说这个以前的、不要了"), ("zhiyao.lu@example.com", "no", "像是说这个以前的、不要了"), ("zhiyao.lu@example.com", "now", "像是说的另一样，不是「账单邮箱」"),
+                                               ("lu@example.org", "now", "和「lu@example.org」对不上"), ("lu@example.org", "past", "不是说要填「lu@example.org」")])
+@pytest.mark.parametrize("asks", ["yes", "no"])
+def test_the_reason_is_the_right_one(fill, value, stands, word, asks) -> None:
+    """字一样的，不许说「对不上」：它会去找自己哪个字打错了。"""
+    _, why, _ = fill("账单邮箱", value, BILL, BILL, {}, {"fits": "against", "quote": "账号 zhiyao.lu@example.com", "whose": "用户", "asks": asks, "stands": stands})
+    assert word in why and ("对不上" in why) is ("对不上" in word), why
+
+
+def test_the_third_time_it_is_told_to_stop(run: Run) -> None:  # noqa: F811
+    """同一格同一个值，出处换着写：第三回直说别再试了。换了值的、他后来又说了话的，从头数。"""
+    run.hook("UserPromptSubmit", prompt=HIM, submitted_prompt=HIM)
+    run.put("e1", T, "护照号码")
+    whys = [run.pre("fill", {"ref": "e1", "value": v, "basis": "said", "source": f"他说的第 {n} 句"})[1] for n, v in enumerate(["EB5550001", "EB5550001", "EB5550002", "EB 5550001", "EB5550001"])]
+    assert ["照原样再填，还是这样" in x for x in whys] == [False, False, False, True, True] and "已经拦了 3 次" in whys[3] and "空着，最后问他" in whys[3], whys
+    run.hook("UserPromptSubmit", prompt="护照就在桌上", submitted_prompt="护照就在桌上")
+    assert "照原样再填" not in run.pre("fill", {"ref": "e1", "value": "EB5550001", "basis": "said", "source": "他说的"})[1]
+
+
 @pytest.mark.parametrize("answer,key,his", [({"fits": "against", "quote": "我喜欢靠窗"}, "against", "你说的是「我喜欢靠窗」"), ({"fits": "other", "quote": "我喜欢靠窗", "whose": "王芳"}, "other", "依据说的是王芳"), ({"fits": "unsure", "quote": "我喜欢靠窗"}, "unsure", "依据没看准")])
 def test_the_rest_is_said_once(fill, gate, answer, key, his) -> None:  # noqa: F811
     """别的只提醒一次：原样再来就填，给他看的是半句。"""
@@ -337,7 +378,7 @@ def test_what_the_model_is_shown(fill) -> None:
     """这一格的名字、组名、提示、能选的；他说过的每一句，带着在答什么；记着的每一条；引了的网页；今天和这两周的日历。"""
     fill("座位", "靠窗", "网页上写着座位说明", said="先帮我看看", then="靠窗的", asked="要靠窗还是过道？", facts={"f1": "怕冷", "h1": "都要靠前的"}, page="座位说明：靠窗的有电源。", more={"role": S, "options": ["靠窗", "过道"], "group": "去程", "hint": "可改", "required": True})
     text = next(x for x in Model.prompts if "撑不撑得住" in x)
-    for x in ("「座位」，在「去程」这一组里，边上的提示：「可改」，从这几样里选：靠窗／过道，必填", "要填的：靠窗", "用户说：「先帮我看看」", "助手问：「要靠窗还是过道？」用户答：「靠窗的」", "记着的 f1：「怕冷」", "他的习惯 h1：「都要靠前的」", "这张网页上写着：「座位说明：靠窗的有电源。」"):
+    for x in ("「座位」，在「p」这一页，在「去程」这一组里，边上的提示：「可改」，从这几样里选：靠窗／过道，必填", "要填的：靠窗", "用户说：「先帮我看看」", "助手问：「要靠窗还是过道？」用户答：「靠窗的」", "记着的 f1：「怕冷」", "他的习惯 h1：「都要靠前的」", "这张网页上写着：「座位说明：靠窗的有电源。」"):
         assert x in text, x
     import datetime
     today = datetime.date.today()

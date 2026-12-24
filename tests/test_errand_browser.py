@@ -578,7 +578,7 @@ def test_what_a_page_writes_is_not_the_log(tool: Tool) -> None:
     Site.on["click"] = lambda: {"error": "elementHandle.click: Timeout 5000ms exceeded.\nCall log:\n  - attempting click action\n  -   2 × waiting for element to be visible\n      - performing click action\n      - <p>click action done</p> intercepts pointer events\n      - retrying click action"}
     visit(tool, BOARD)
     bad, text = tool.click('button "没用的')
-    assert bad and text.startswith("没做：没点上（上面盖着别的东西：<p>click action done</p>") and "missed" in tool.marks(), text
+    assert bad and text.startswith("没做：没点上（上面盖着别的东西：「<p>click action done</p>") and "missed" in tool.marks(), text
 
 
 def test_a_click_that_waited_too_long(hands: Tool) -> None:
@@ -814,7 +814,7 @@ def test_a_file_goes_up(tool: Tool, tmp_path: Path) -> None:
 @pytest.mark.parametrize("script,start,says", [
     ("n.textContent = f.name + ' 太大，没有上传。最多 2 KB'", "不知道：", "网页上写着「护照.jpg 太大，没有上传。最多 2 KB」，看着没传上"),
     ("n.textContent = f.name; e.textContent = 'Unsupported file type'", "不知道：", "「Unsupported file type」，看着没传上"),
-    ("let k = 6; const t = setInterval(() => { n.textContent = `${f.name} 正在上传 ${k}%`; k += 30; if (k > 100) { clearInterval(t); n.textContent = f.name + ' 已上传' } }, 900)", "做了：", "网页上现在显示：护照.jpg 已上传"),
+    ("let k = 6; const t = setInterval(() => { n.textContent = `${f.name} 正在上传 ${k}%`; k += 30; if (k > 100) { clearInterval(t); n.textContent = f.name + ' 已上传' } }, 900)", "做了：", "网页上现在显示：「护照.jpg 已上传」"),
     ("n.textContent = f.name + ' 上传成功'; e.textContent = '传错误的照片会被退回，提交后不能修改'", "做了：", "护照.jpg 上传成功"),
     ("n.textContent = f.name + ' 已上传'; fetch('/long'); setInterval(() => { e.textContent = '在线 ' + Math.floor(1000 + Math.random() * 9000) }, 200)", "做了：", "护照.jpg 已上传"),
     ("n.textContent = f.name + ' 6%'", "不知道：", "还在传：网页上写着「护照.jpg 6%」。过一会儿再 look"),
