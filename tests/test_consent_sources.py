@@ -1101,7 +1101,7 @@ def pushed(lh, c, n: int = 1) -> list[str]:                              # noqa:
 
 @pytest.mark.parametrize("which", ["能发", "建的时候说了", "建完才说", "没写出处"])
 def test_the_banner_of_a_reminder(lh, env, which):                       # noqa: F811
-    """到点的提醒：出自他说过别往外说的，横幅上只写「有一件事要跟你说」，全文在对话里；送以前那一刻算，建完以后才说的也算。别的照写。"""
+    """到点的提醒：出自他说过别往外说的、说不清出自哪里的，横幅上只写「有一件事要跟你说」，全文在对话里；送以前那一刻算，建完以后才说的也算。能发的照写。"""
     c, conv = lh.client(), uid()
     c.push_token("ab" * 32)
     remind(lh, ("去青栎公司谈跳槽", "明天早上8点"))
@@ -1119,8 +1119,43 @@ def test_the_banner_of_a_reminder(lh, env, which):                       # noqa:
     [m] = proactive(env, "reminder")
     assert "去青栎公司谈跳槽" in m["text"]
     [body] = pushed(lh, c)
-    assert body == (consent.QUIET if which in ("建的时候说了", "建完才说") else m["summary"]) and (WORD in body) == (which in ("能发", "没写出处"))
+    assert body == (m["summary"] if which == "能发" else consent.QUIET) and (WORD in body) == (which == "能发")
     lh.wait(lambda: env.scalar("SELECT payload->>'alert_body' FROM records WHERE kind = 'push.sent'") == body)
+
+
+def test_the_banner_of_something_from_several_places(lh, env):           # noqa: F811
+    """出处里认得出的和说不清的、删了的一起记着：有一处不能发，横幅上就不写内容。都能发的、哪儿都不出自的照写。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    chat(lh, c, held := uid(), SAID)
+    chat(lh, c, free := uid(), "青栎公司周五给信", cloud=["好的。"])
+    ways = [{(free, 1)}, set(), {(held, 1)}, {(held, 1), consent.UNCLEAR}, {(free, 1), consent.UNCLEAR}, {(free, 1), consent.LOST}, {(free, 1), consent.Errand("没认过的一件")}]
+    for i, seen in enumerate(ways):
+        lh.app.say(INBOX, "heartbeat", f"第 {i} 句：跳槽的事", f"第 {i} 句：跳槽的事", since=None, seen=seen)
+    assert [consent.unpack(m["seen"]) for m in proactive(env, "heartbeat")] == ways
+    assert sorted(pushed(lh, c, len(ways))) == sorted(["第 0 句：跳槽的事", "第 1 句：跳槽的事", *[consent.QUIET] * 5])
+    with env.pool.connection() as conn:                  # 没有这一轮
+        assert consent.banner(conn, f"{uid()}/1", "周五给信") == consent.QUIET
+
+
+def test_the_banner_of_a_reminder_with_no_sources_that_he_reworded(lh, env):         # noqa: F811
+    """以前建的提醒没写出处，后来他在对话里改了内容、说了别告诉别人：那一轮记进去了，说不清的也还在。横幅上不写，也不发。"""
+    c, conv = lh.client(), uid()
+    c.push_token("ab" * 32)
+    remind(lh, ("去邮局那边", "明天早上8点"))
+    chat(lh, c, uid(), "明天早上8点提醒我去邮局那边", cloud=["好。"])
+    remind(lh)
+    [r] = reminders(env)
+    lh.app.write([ledger.record(REMINDER, r["reminder_id"], {k: v for k, v in r.items() if k != "seen"}, ledger.now_ms())], since=None)
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{"target": "r1", "action": "reword", "when": None, "what": "去青栎公司谈跳槽", "once": False, "reason": None}]}
+    chat(lh, c, conv, "去邮局那边那条改成去青栎公司谈跳槽，别告诉别人")
+    lh.local.correct = False
+    [r] = reminders(env)
+    assert WORD in r["text"] and consent.unpack(r["seen"]) == {consent.UNCLEAR, (conv, 1)}
+    lh.app.write([ledger.record(REMINDER, r["reminder_id"], {**r, "due_ms": ledger.now_ms() - 1000}, ledger.now_ms())], since=None)
+    lh.app.fire_due()
+    assert pushed(lh, c) == [consent.QUIET]
 
 
 def test_the_banner_of_a_memo_and_of_what_it_was_sent_again_as(lh, env):              # noqa: F811
@@ -1142,7 +1177,9 @@ def test_the_banner_of_a_memo_and_of_what_it_was_sent_again_as(lh, env):        
 def test_the_banner_of_an_answer(lh, env, said):                         # noqa: F811
     """他不在看着的时候答完的一轮：说了别往外说的，横幅上不写回答。"""
     with env.pool.connection() as conn:
-        ledger.append(conn, env.ctx.blobs, GATEWAY, [ledger.record(TURN, "c1/1", {"conversation": "c1", "turn": 1, "status": "done", "heeded": True, "stay": "now" if said else None},
+        ledger.append(conn, env.ctx.blobs, GATEWAY, [ledger.record(TURN, "c1/1", {
+            "conversation": "c1", "turn": 1, "status": "done", "heeded": True, "stay": "now" if said else None, "answered_by": "local", "history": [],
+            "note_from": consent.pack(set()), "sensitive": {"found": []}},
                                                                   ledger.now_ms(), source=gateway.SOURCE)], 1 << 20)
         assert consent.banner(conn, "c1/1", "周五去青栎公司") == (consent.QUIET if said else "周五去青栎公司")
 

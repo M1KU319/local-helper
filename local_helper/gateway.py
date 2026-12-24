@@ -49,7 +49,7 @@ dev_gateway 名下），只增不改：发给云端之前写一版（status=sent
 只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
 记 refused：原因，没认就不发的记 stay：now 他这句话里说了别往外发，past 接着的是不能发的那几轮的话；都没有 held）。
 heeded：认过他这句话里说没说别往外发。history：本机的几步看过前面第几轮；shown：写要发的那一份的时候给它看过第几轮；from：给它看过的资料、
-记着的事、本机备注，和它们的出处（consent.pack，说不清是 null）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
+记着的事、本机备注，和它们的出处（consent.pack）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
 unread：这一轮开头没读成的那两个文件。
 之后发了（resend），重答走到哪一步写在 resent.state：sending 发出去了还没答完 → done 答完了（answered_by 改成 cloud，本机的回答留在
 local_answer）/ failed 出错 / withdrawn 点了以后又收回了，没发 / interrupted 没答完入口就重启了（consent.restarted 写的）。

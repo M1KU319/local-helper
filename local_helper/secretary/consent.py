@@ -295,8 +295,8 @@ class Used:
 
 
 class Mark(Enum):
-    UNCLEAR = "说不清出自哪里"
-    LOST = "出自的一样彻底删了"
+    UNCLEAR = "unclear"        # 说不清出自哪里
+    LOST = "lost"              # 出自的一样彻底删了
 
 
 UNCLEAR, LOST = Mark
@@ -304,24 +304,23 @@ Told = Errand | Memo | Check | Typed  # 对话以外他说的话：说没说别�
 Source = Round | Told | Used | Mark
 
 
-def pack(sources: set[Source]) -> dict | None:
-    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：六种各一串。说不清的是 null。
-    同一样资料用过几次的，只写最早的一次：那以后删了的都算。
+def pack(sources: set[Source]) -> dict:
+    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：六种各一串，说不清的、删了的另写在 marks 里，认得出的照样留着。
+    没有这一项的（以前写的），说不清。同一样资料用过几次的，只写最早的一次：那以后删了的都算。
     两个 PATCH 接口带的 seen（answer、memory.edit：他在屏幕上看到的那一句）是另一样东西。"""
-    if sources & {UNCLEAR, LOST}:
-        return None
-
     def of(kind: type) -> list:
         return sorted((x for x in sources if isinstance(x, kind)), key=repr)
     first = {(x.kind, x.seq, x.t): x for x in sorted(of(Used), key=lambda x: -x.since)}
     return {"turns": [list(x) for x in of(tuple)], "errands": [x.id for x in of(Errand)], "memos": [[x.source, x.ext_id] for x in of(Memo)],
-            "checks": [x.id for x in of(Check)], "typed": [[x.kind, x.id] for x in of(Typed)], "used": [asdict(x) for x in sorted(first.values(), key=repr)]}
+            "checks": [x.id for x in of(Check)], "typed": [[x.kind, x.id] for x in of(Typed)], "used": [asdict(x) for x in sorted(first.values(), key=repr)],
+            "marks": [x.value for x in of(Mark)]}
 
 
 def unpack(seen: dict | None) -> set[Source]:
     if seen is None:
         return {UNCLEAR}
-    return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]), *map(Check, seen["checks"]), *(Typed(*x) for x in seen["typed"]), *(Used(**x) for x in seen["used"])}
+    return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]), *map(Check, seen["checks"]),
+            *(Typed(*x) for x in seen["typed"]), *(Used(**x) for x in seen["used"]), *map(Mark, seen["marks"])}
 
 
 def born(origin: dict) -> set[Source]:
@@ -529,12 +528,11 @@ def answered(conn: Connection, rows: list[dict], p: dict) -> set[Source]:
     return out.union(*found_in(conn, [x for q in here for x in q.get("found") or []]).values(), *(unpack(q.get("note_from")) for q in here))
 
 
-def rounds(conn: Connection, which: set[Round], here: Round | None = None, clicked: tuple[str, int] | None = None, sure: bool = False) -> dict[Round, list[str] | None]:
+def rounds(conn: Connection, which: set[Round], here: Round | None = None, clicked: tuple[str, int] | None = None) -> dict[Round, list[str] | None]:
     """以前的几轮里他说的话，各带着哪几类私事：那一轮认出的；没配云端的时候说的没有认，是空的，发以前照样认。不能发的是 None：
       · 他在那一轮里说了别往外发的（stay），没认过他说没说的（heeded：出错了、按了停），没走到认私事那一步的，彻底删了的
       · 后来有一轮说了别往外发，它是那一轮的本机模型看得到的（HISTORY）：他指的是前面哪一轮不去猜。后来的一轮还没认过说没说的，当他说了
-    here：正在办的那一轮，不算后来的。clicked：他在哪个对话里点了“这次发”、那一下在总账里的编号：那以前后来的几轮说的，这个对话里不再算（点的在后）。
-    sure：不问能不能发，只问他真说了没有（withheld）：没认过的、删了的不当他说了。"""
+    here：正在办的那一轮，不算后来的。clicked：他在哪个对话里点了“这次发”、那一下在总账里的编号：那以前后来的几轮说的，这个对话里不再算（点的在后）。"""
     from ..gateway import HISTORY
     turns: dict[str, dict[int, dict]] = {c: {} for c, _ in which}
     for r in conn.execute(
@@ -552,18 +550,16 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
     def covers(c: str, m: int, n: int) -> bool:
         """第 m 轮说了（或者没认过说没说）别往外发，第 n 轮算不算在里面。"""
         x = turns[c][m]
-        if m <= n or (c, m) == here or (sure or x["heeded"]) and x["stay"] != "now" or clicked and c == clicked[0] and x["seq"] < clicked[1]:
+        if m <= n or (c, m) == here or x["heeded"] and x["stay"] != "now" or clicked and c == clicked[0] and x["seq"] < clicked[1]:
             return False
         done = [k for k in sorted(turns[c]) if k < m and turns[c][k]["status"] == "done"][-HISTORY:]
         return len(done) < HISTORY or n >= done[0]
 
     def has(c: str, n: int) -> list[str] | None:
         x = turns[c].get(n)
-        if x and x["stay"] or any(covers(c, m, n) for m in turns[c]):
+        if x is None or x["stay"] or not x["heeded"] or any(covers(c, m, n) for m in turns[c]):
             return None
-        if sure:
-            return []
-        return None if x is None or not x["heeded"] else [] if x["no_cloud"] else x["found"]
+        return [] if x["no_cloud"] else x["found"]
     return {(c, n): has(c, n) for c, n in which}
 
 
@@ -664,20 +660,19 @@ QUIET = "有一件事要跟你说"
 
 
 def banner(conn: Connection, message_id: str, body: str) -> str:
-    """推送的横幅、锁屏上写的那一句（push.py，每次送以前问）：别人看得到。秘书主动说的一句（message_id）、一轮的回答（「对话/第几轮」），出处里有一处
-    他说过别往外说的，只写 QUIET，点开才看得到全文。回答的出处，本机答的（answered）、发给云端的（origin）都算。照这一刻算：说完、还没送到的时候
-    他才说的，也算。别的照原样（body）：没说清出自哪里的、测试的那条。"""
+    """推送的横幅、锁屏上写的那一句（push.py，每次送以前问）：别人看得到。秘书主动说的一句（message_id）、一轮的回答（「对话/第几轮」；云端答的照发出去的
+    那一份算，origin；本机答的照 answered），出处里有一处不能发的（carried 是 None）：他说过别往外说的、没认过的、说不清的、删了的，只写 QUIET，
+    点开才看得到全文。照这一刻算：说完、还没送到的时候他才说的，也算。不在总账里的只有测试推送那一句（server.listen），照原样。"""
     from ..gateway import turns
     conv, _, turn = message_id.partition("/")
     if turn:
         rows = turns(conn, conv)
-        seen = set().union(*(answered(conn, rows, p) | origin(conn, rows, p) for p in rows if p["turn"] == int(turn)))
+        p = next((p for p in rows if p["turn"] == int(turn)), None)
+        seen = {UNCLEAR} if p is None else origin(conn, rows, p) if p.get("answered_by") == "cloud" else answered(conn, rows, p)
     else:
         h = ledger.head(conn, PROACTIVE, message_id)
         seen = unpack(h["payload"].get("seen")) if h else set()
-    kept = (None in rounds(conn, {s for s in seen if isinstance(s, tuple)}, sure=True).values()
-            or True in _judged(conn, {s for s in seen if isinstance(s, Told)}).values() or True in _own(conn, {s for s in seen if isinstance(s, Used)}).values())
-    return QUIET if kept else body
+    return QUIET if carried(conn, {0: seen})[0] is None else body
 
 
 def shut(topics: list[str] | None, grants: dict[str, dict]) -> bool:
