@@ -40,6 +40,10 @@ class Memo:
             memory.push(self.files, conn)
         return mid
 
+    def edit(self, mid: str, line: str | None) -> dict:
+        """他在 App 那一页改一句、去掉（None），那一页是刚刷新过的。"""
+        return memory.edit(self.files, mid, line, APP, self.heads()[mid]["line"])
+
     def sync(self) -> None:
         memory.sync(self.files)
 
@@ -135,12 +139,12 @@ def test_a_change_in_the_app_survives_a_failed_write(memo, monkeypatch, step):
     """App 里改一句、去掉一条、写回一条，文件没写成：旧的文件不能盖回去。"""
     for x in ("妈妈叫王芳", "住在曼城", "对花生过敏"):
         memo.say(x)
-    memory.edit(memo.files, "f3", None, APP)                         # f3 先去掉
+    memo.edit("f3", None)                         # f3 先去掉
     n, had = memo.versions(), memo.corrections()
     for mid, line in (("f1", "妈妈叫王芳，住在伦敦"), ("f2", None), ("f3", "对花生过敏")):
         mend = breaks_at(monkeypatch, step)
         with pytest.raises((Crash, OSError)):
-            memory.edit(memo.files, mid, line, APP)
+            memo.edit(mid, line)
         mend()
     want = sorted([("f1", "edit", "done"), ("f2", "remove", "done"), ("f3", "remove", "undone")])
     assert [x for x in had] == [("f3", "remove", "done")]
@@ -164,7 +168,7 @@ def test_what_he_did_in_the_file_is_read_once(memo, monkeypatch, step):
         for mid, line in (("f1", "妈妈叫王芬"), ("f3", "左脚穿 44 码")):
             mend = breaks_at(monkeypatch, step)
             with pytest.raises((Crash, OSError)):
-                memory.edit(memo.files, mid, line, APP)
+                memo.edit(mid, line)
             mend()
         memo.settled({"f1": "妈妈叫王芬", "f3": "左脚穿 44 码"}, 7, done)
     else:
@@ -199,8 +203,8 @@ def test_an_old_buffer_does_not_delete_what_came_later(memo):
         memo.say(x)
     old = memo.about.read_text()
     memo.say("猫叫咪咪", "其他")
-    memory.edit(memo.files, "f2", "住在伦敦", APP)
-    memory.edit(memo.files, "f3", None, APP)
+    memo.edit("f2", "住在伦敦")
+    memo.edit("f3", None)
     n = memo.versions()
     memo.save(old.replace("妈妈叫王芳", "妈妈叫王方").replace("- 左脚穿 43 码 ^f4\n", "- 左脚穿 43 码 ^f4\n- 右脚也是\n"))
     memo.settled({"f1": "妈妈叫王方", "f2": "住在伦敦", "f4": "左脚穿 43 码", "f5": "猫叫咪咪", "f6": "右脚也是"}, n + 2,
@@ -217,8 +221,8 @@ def test_the_same_old_buffer_saved_again_and_again(memo):
     memo.save(buf.replace("妈妈叫王芳", "妈妈叫王方"))
     memo.sync()
     assert memo.lines() == {"f1": "妈妈叫王方", "f2": "猫叫咪咪", "f3": "对花生过敏"}
-    memory.edit(memo.files, "f2", "猫叫咪咪，三岁", APP)
-    memory.edit(memo.files, "f1", "妈妈叫王芬", APP)
+    memo.edit("f2", "猫叫咪咪，三岁")
+    memo.edit("f1", "妈妈叫王芬")
     n = memo.versions()
     memo.save(buf.replace("妈妈叫王芳", "妈妈叫王方") + "\n- 狗叫旺财\n")
     memo.settled({"f1": "妈妈叫王芬", "f2": "猫叫咪咪，三岁", "f3": "对花生过敏", "f4": "狗叫旺财"}, n + 1,
@@ -230,8 +234,8 @@ def test_both_changed_the_same_line(memo):
     for x in ("住在曼城", "妈妈叫王芳"):
         memo.say(x)
     old = memo.about.read_text()
-    memory.edit(memo.files, "f1", "住在伦敦", APP)
-    memory.edit(memo.files, "f2", "妈妈叫王芬", APP)
+    memo.edit("f1", "住在伦敦")
+    memo.edit("f2", "妈妈叫王芬")
     memo.save(old.replace("住在曼城", "住在利兹").replace("- 妈妈叫王芳 ^f2\n", ""))
     memo.sync()
     assert memo.lines() == {"f1": "住在利兹", "f2": "妈妈叫王芬"}
@@ -256,8 +260,8 @@ def test_an_old_buffer_edits_a_line_that_was_dropped(memo):
     for x in ("住在曼城", "妈妈叫王芳"):
         memo.say(x)
     old = memo.about.read_text()
-    memory.edit(memo.files, "f1", None, APP)
-    memory.edit(memo.files, "f2", None, APP)
+    memo.edit("f1", None)
+    memo.edit("f2", None)
     memo.save(old.replace("住在曼城", "住在利兹"))
     memo.sync()
     assert memo.lines() == {"f1": "住在利兹"}
@@ -424,9 +428,9 @@ def test_an_old_buffer_without_the_version_line_against_the_app(memo):
     buf = handfile.bare(memo.about.read_text()).rstrip() + "\n- 猫叫咪咪\n"
     memo.save(buf)
     memo.sync()
-    memory.edit(memo.files, "f1", "妈妈叫王芬", APP)
-    memory.edit(memo.files, "f2", None, APP)
-    memory.edit(memo.files, "f5", "猫叫咪咪，三岁", APP)
+    memo.edit("f1", "妈妈叫王芬")
+    memo.edit("f2", None)
+    memo.edit("f5", "猫叫咪咪，三岁")
     memo.say("狗叫旺财")
     n, had = memo.versions(), memo.corrections()
     memo.save(buf.replace("43 码", "44 码") + "- 骑车上班\n")
@@ -440,7 +444,7 @@ def test_an_old_buffer_of_one_line(memo):
     buf = handfile.bare(memo.about.read_text()).rstrip() + "\n"
     memo.save(buf)
     memo.sync()
-    memory.edit(memo.files, "f1", "妈妈叫王芬", APP)
+    memo.edit("f1", "妈妈叫王芬")
     memo.save(buf + "- 猫叫咪咪\n")
     memo.settled({"f1": "妈妈叫王芬", "f2": "猫叫咪咪"}, 3, [("f1", "edit", "done")])
 
@@ -596,7 +600,7 @@ def test_an_unreadable_file_stops_only_itself(memo):
         memo.sync()
         assert memo.about.read_bytes() == bad and [k for k, _ in memo.told][:1] == ["memory_unreadable:fact"]
     assert memory.add(memo.files, FACT, "住在曼城", APP)["id"] == "f2"
-    assert memory.edit(memo.files, "h1", "邮件都用英文回", APP)["line"] == "邮件都用英文回"
+    assert memo.edit("h1", "邮件都用英文回")["line"] == "邮件都用英文回"
     assert "邮件都用英文回" in memo.habits.read_text() and memo.about.read_bytes() == bad
     memo.files.tell = None
     with pytest.raises(handfile.Unreadable):
@@ -623,7 +627,7 @@ def test_an_unknown_version_deletes_nothing(memo):
     for x in ("妈妈叫王芳", "住在曼城", "对花生过敏"):
         memo.say(x)
     old = memo.about.read_text()
-    memory.edit(memo.files, "f2", "住在伦敦", APP)
+    memo.edit("f2", "住在伦敦")
     n = memo.versions()
     memo.save(re.sub(r"第 [0-9]+ 版", "第 7777 版", old.replace("- 对花生过敏 ^f3\n", "- 猫叫咪咪\n").replace("王芳", "王方")))
     want = {"f1": "妈妈叫王方", "f2": "住在伦敦", "f3": "对花生过敏", "f4": "猫叫咪咪"}
@@ -637,7 +641,7 @@ def test_files_from_before_there_were_versions(memo):
     """第一次用上版次：文件没带这一行，表是空的。他刚改的字、刚加的行收下；少了的行分不清是他删的还是没写完的：不删，补回去。"""
     for x in ("妈妈叫王芳", "住在曼城", "对花生过敏"):
         memo.say(x)
-    memory.edit(memo.files, "f3", "对花生和虾过敏", APP)
+    memo.edit("f3", "对花生和虾过敏")
     with memo.env.pool.connection() as conn:
         conn.execute("DELETE FROM memory_exports")
     text = re.sub(r"%%.*%%\n", "", memo.about.read_text())
@@ -752,7 +756,7 @@ def test_an_erase_waits_for_a_write_that_has_read(memo, monkeypatch, who):
     elif who == "撤销":
         memory.undo(memo.files, "f1", {"by": "undo", "device_id": "dev_test"}, {"by": "app", "device_id": "dev_test"})
     else:
-        memory.edit(memo.files, "f1", "妈妈叫王芳，生日是 3 月 5 日" if who == "App 里改" else None, APP)
+        memo.edit("f1", "妈妈叫王芳，生日是 3 月 5 日" if who == "App 里改" else None)
     jobs[0].join(20)
     his = ["妈妈叫王芳，生日是 3 月 5 日"] if who == "App 里改" else []              # 他亲手写的那一版是他的，留着
     left = memo.env.scalar("SELECT coalesce(json_agg(payload->>'line'), '[]') FROM records WHERE kind IN ('chat.fact', 'chat.habit') AND erased_by IS NULL")
@@ -795,7 +799,7 @@ def test_the_change_is_kept_when_only_the_file_fails(memo, monkeypatch):
     told = []
     memo.files.failed = told.append
     mend = breaks_at(monkeypatch, "换文件时")
-    assert memory.edit(memo.files, "f1", "妈妈叫王芬", APP)["line"] == "妈妈叫王芬"
+    assert memo.edit("f1", "妈妈叫王芬")["line"] == "妈妈叫王芬"
     assert memory.add(memo.files, FACT, "住在曼城", APP)["id"] == "f2"
     mend()
     assert [type(e) for e in told] == [OSError, OSError] and "王芬" not in memo.about.read_text()

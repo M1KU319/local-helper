@@ -284,6 +284,7 @@ public actor FakeSecretaryClient: SecretaryClient {
         guard var l = world.learns[id] else {
             throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一次问", turn: nil)
         }
+        if l.status == .asked, let seen = answer.seen, seen != l.line { throw SecretaryError.cardChanged(l, world.messages[l.messageID!]!) }
         let status: Learn.Status, line: String
         switch answer {
         case .yes where l.about == .name: (status, line) = (.yes, "「\(l.line.dropLast())」是你的隐私，发出去以前换成代号")
@@ -548,7 +549,7 @@ public actor FakeSecretaryClient: SecretaryClient {
         return k
     }
 
-    /// 测试用：这一轮有这几类私事，在“秘书”对话里问一句发不发云端。
+    /// 测试用：这一轮有这几类私事，在“秘书”对话里问一句发不发云端。同一个编号再来一次：没发成，卡片改成问这几类。
     public func ask(cloud names: [String], id: String) {
         let now = Clock.nowMs, topics = names.joined(separator: "、")
         world.put(Learn(id: id, about: .cloud, line: topics, messageID: "msg-\(id)", createdMs: now))

@@ -14,8 +14,9 @@ import pytest
 from conftest import frame, ms
 from psycopg.types.json import Jsonb
 from test_gateway import fakes, said, utc, versions
+from test_voice import FakeAsr, memo, sha, worker
 
-from local_helper import gateway
+from local_helper import gateway, transcribe
 from local_helper.embedder import EmbedderError
 from local_helper.gateway import Gateway
 from local_helper.secretary import MESSAGE, SERVER, ledger, when
@@ -512,6 +513,39 @@ def test_what_is_not_indexed_yet_is_told(env, tmp_path, name, line):
     assert asked(env, local, f"{now:%Y-%m-%dT%H:%M:%S}", "快递柜怎么了", plan, turn=3)[1]["missing"] == []                    # 刚收到，还在整理
     old = {**plan, "from": "2026-11-01T00:00", "to": "2026-11-02T00:00"}
     assert not any("以后收到的" in x for x in asked(env, local, late, "那天快递柜怎么了", old, turn=4)[1]["missing"])
+
+
+def test_recordings_without_words_are_told(env, tmp_path):
+    """录音还没转成文字、没能转成：说了什么查不到，不能答成「没有」。换了版本、删了的，别的时间录的不算；转好了就不提。"""
+    a, b, c = (memo(env, i, f"2026-12-08T1{n}:00:00") for n, i in enumerate("abc"))
+    old = memo(env, "a", "2026-12-08T10:00:00", captured="2026-12-08T09:00:00")
+    env.w.upload([old, a, b, c, memo(env, "far", "2026-11-01T10:00:00")])
+    env.project()
+    asr = FakeAsr()
+    asr.said = {sha(a): ["物业说周五来修"], sha(b): transcribe.Failed("ffmpeg 解不开这个文件"), sha(c): ["没什么事"]}
+    local, _ = fakes(env, tmp_path)
+    turn = iter(range(1, 99))
+
+    def missing(plan: dict) -> list[str]:
+        prompt, v = asked(env, local, "2026-12-09T14:00:00", "我录过什么", plan, turn=next(turn))
+        assert all(f"（{x}）" in prompt for x in v["missing"])
+        return v["missing"]
+    day = {"from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}
+    assert missing(day) == ["有 3 条录音还没转成文字，里面说的可能查不到"] and missing({}) == ["有 4 条录音还没转成文字，里面说的可能查不到"]
+    d = worker(env, asr)
+    d.step(), d.step()                                         # 新录的先转：c 转好了，b 没转成
+    env.project()
+    assert missing(day) == ["有 1 条录音还没转成文字、1 条录音没能转成文字，里面说的可能查不到"]
+    assert missing({"from": "2026-12-08T10:30", "to": "2026-12-08T11:30"}) == ["有 1 条录音没能转成文字，里面说的可能查不到"]
+    d.step()
+    env.project()
+    env.w.upload([{**{k: b[k] for k in ("source", "kind", "ext_id", "t_event_ms")}, "t_captured_ms": b["t_event_ms"] + 9_000_000, "gone": True, "payload": {}}])
+    env.project()
+    assert missing(day) == []
+    with env.pool.connection() as conn:                        # 转写的投影器停着：还没给它建等着转的那一行
+        conn.execute("UPDATE projections SET cursor_seq = 0 WHERE name = 'voice_transcripts'")
+        conn.execute("DELETE FROM voice_transcripts WHERE ext_id = 'c'")
+    assert missing(day) == ["有 1 条录音还没转成文字，里面说的可能查不到"]
 
 
 @pytest.mark.parametrize("plan, line", [

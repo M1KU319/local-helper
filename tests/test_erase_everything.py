@@ -112,19 +112,22 @@ def test_every_table_is_accounted_for(env):
 BY_KIND = {
     "chat.conversation": "删对话（“秘书”那个只清空，它自己留着）",
     "chat.message": "删对话、从某一轮起",
-    "chat.proactive": "删对话；备忘、提醒、看清单、名字引出来的跟着那一样；说一条记住的事名字填不上的跟着那一条（erase._gave_up）",
-    "chat.reminder": "删对话、从某一轮起；从备忘里来的跟着备忘",
+    "chat.proactive": "删对话；备忘、提醒、看清单、名字、“以后都这样吗”引出来的跟着那一样；说一条记住的事名字填不上的跟着那一条（erase._gave_up）",
+    "chat.reminder": "删对话、从某一轮起；从备忘里来的跟着备忘。照习惯定的只记那条习惯的编号，不跟着习惯删",
     "push.sent": "跟着那条消息（erase._pushes）",
-    "chat.decision": "跟着对话、轮次、备忘、提醒、记住的事、办的事；发不发云端的那条里是什么事，擦成“已删”（erase._scrub）",
+    "chat.decision": "跟着对话、轮次、备忘、提醒、记住的事、办的事；引着被删的记住的事那一句的（erase._quoting）；换掉了哪条只记编号；"
+                     "发不发云端的那条里是什么事，擦成“已删”（erase._scrub）",
     "chat.fact": "erase memory；在被删的对话里说的那几版",
     "chat.habit": "同上",
-    "chat.correction": "跟着它挂的那条决定、那一轮",
-    "chat.learn": "跟着那处改动、那条决定；问发不发云端的跟着那个对话",
+    "chat.correction": "跟着它挂的那条决定、那一轮、它改的那条记住的事",
+    "chat.learn": "跟着那处改动、那条决定、它记成的那条习惯；问发不发云端的跟着那个对话",
     "chat.consent": "不擦：哪一类、发不发、什么时候定的、谁定的（按钮、App、命令、一句话），出处只有编号；停它的那一句现查现写（consent._why），那一句删了就查不到。"
                     "删了他说过的话，他定的“不发”不能跟着没了",
-    "audit.asked": "跟着那一轮", "audit.inferred": "跟着那一轮", "audit.remember": "跟着那一轮",
+    "audit.asked": "跟着那一轮", "audit.inferred": "跟着那一轮",
+    "audit.remember": "跟着那一轮；记下、换掉、又说了一遍的只有编号，靠它找到备注里写着它们的那几轮（erase._noted）",
     "audit.correct": "跟着那一轮；留着的只留编号（erase._scrub）",
-    "audit.followup": "跟着那条提醒", "audit.memo": "跟着备忘", "audit.learn": "跟着那处改动",
+    "audit.followup": "跟着那条提醒", "audit.memo": "跟着备忘",
+    "audit.learn": "跟着那处改动、那次问；归纳出来、和被删的习惯一字不差没问的也跟着它（erase._quoting）",
     "audit.check": "用到的资料删了，加 --turns 跟着删；它发的消息删了也跟着",
     "audit.beat": "不擦：后台哪里坏了、几条，写死的几句", "audit.weekly": "不擦：只有几个数",
     "voice.memo": "手机传来的，按时间删",
@@ -149,7 +152,7 @@ def test_every_kind_is_accounted_for():
 
 def test_every_field_of_a_turn_is_accounted_for(lh, env):     # noqa: F811
     """一轮的留底里加了新的一样：想清楚删了提醒、记住的事、资料以后里面还有没有它的字，写进上面。发了的、扣下的、重答了的、他说了别发的、没配云端的都走一遍。"""
-    from test_secretary_consent import SENSITIVE, chat, mine
+    from test_secretary_consent import SENSITIVE, chat, click, mine
     lh.local.answers[SENSITIVE] = mine
     c, conv = lh.client(), uid()
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
@@ -157,7 +160,7 @@ def test_every_field_of_a_turn_is_accounted_for(lh, env):     # noqa: F811
     chat(lh, c, conv, "这件事别发给云端：我下午去哪")
     (q,) = [i["learn"] for i in c.sync("0")["items"] if i["type"] == "learn"]
     lh.cloud.answers.append(["三天。"])
-    c.learn(q["id"], answer="once")
+    click(lh, c, q["id"], "once")
     lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND payload->'resent'->>'state' = 'done'"))
     lh.app.cloud = None
     chat(lh, c, uid(), "几点了")

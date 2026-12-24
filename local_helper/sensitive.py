@@ -84,7 +84,7 @@ _VISA_WORD = re.compile(r"(?<![A-Za-z])(?:CoS|COS(?=[ ]?(?:号|编号|[Nn]umber|
 _NUMBER_CODE = re.compile(rf"[<＜][ ]?(?:{'|'.join((*NUMBERS, '编号', '账号', '电话', '尾号'))})[ ]?[0-9]{{1,4}}[ ]?[>＞]")
 # 没换代号的号码：字母数字几段连着（「W12 345 678」「3434-5678-9012-3456」「ZU1234567」），够 6 位、有 4 个数字；日期、钟点先拿掉。
 # 分享码是 9 位，数字可以只有一个（「SVY 3BF 7QX」）
-_NUMBER = re.compile(r"(?<![0-9A-Za-z])(?:[A-Z]{1,4}[ -]?)?[0-9A-Za-z]*[0-9][0-9A-Za-z]*(?:[ -](?:[0-9A-Za-z]*[0-9][0-9A-Za-z]*|[A-Z]{1,4}(?![A-Za-z])))*")
+_NUMBER = re.compile(r"(?<![0-9A-Za-z])(?:[A-Z]{1,4}[ -]?)?[A-Za-z]*+[0-9][0-9A-Za-z]*+(?:[ -](?:[A-Za-z]*+[0-9][0-9A-Za-z]*+|[A-Z]{1,4}(?![A-Za-z])))*")
 _SHARE = re.compile(r"(?<![0-9A-Za-z])(?=[A-Z0-9 -]{0,10}[0-9])[A-Z0-9]{3}[ -]?[A-Z0-9]{3}[ -]?[A-Z0-9]{3}(?![0-9A-Za-z])")
 _WHEN = re.compile(r"(?<![0-9])(?:[0-9]{1,4}[-/.][0-9]{1,2}(?:[-/.][0-9]{1,4})?|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)(?![0-9])")
 _NEAR = 60          # 隔几个字还算（「GWF number does not match our records。我填的是 <编号1>」隔着一句）；号码写在词前面的只看紧挨着的 20 个字
@@ -102,7 +102,7 @@ def check(ans: dict) -> list[dict]:
     for x in ans["items"]:
         keys = topics_in(x["topic"])
         if not keys:
-            raise BadAnswer(f"认私事的回答里有认不出的一类：{json.dumps(x, ensure_ascii=False)[:300]}")
+            raise BadAnswer("认私事的回答里有认不出的一类", json.dumps(x, ensure_ascii=False))
         whose = "".join(x["whose"].split())
         out += [{"what": x["what"].strip(), "topic": k, "whose": whose, "his": whose not in NOT_HIS} for k in keys]
     return out
@@ -261,5 +261,5 @@ def hush(vision, text: str, abort=None) -> bool:
     from .gateway import plain           # 秘书网关也用这个文件
     ans, _, _ = vision.ask([{"type": "text", "text": HUSH.format(text=plain(text))}], 32, abort, schema=HUSH_SCHEMA, think="none")
     if (says := ans.get("says")) not in ("有", "没有"):
-        raise BadAnswer(f"认他说没说别往外说的回答不对：{json.dumps(ans, ensure_ascii=False)[:300]}")
+        raise BadAnswer("认他说没说别往外说的回答不对", json.dumps(ans, ensure_ascii=False))
     return says == "有"

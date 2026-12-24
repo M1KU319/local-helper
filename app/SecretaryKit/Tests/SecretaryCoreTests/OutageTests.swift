@@ -109,7 +109,7 @@ struct OutageTests {
         var options = FakeSecretaryClient.Options.instant
         options.oldOutages = true
         let store = tempStore()
-        let m = AppModel(client: demoFake(options), device: me, store: store, pairing: nil)
+        let m = AppModel(client: demoFake(options), device: me, store: store, pairing: .made)
         let arrived = arrivals(m)
         try await m.syncOnce(wait: 0)
         let messages = m.messages(in: FakeDemo.inbox)

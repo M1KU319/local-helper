@@ -5,14 +5,15 @@
 // 每次看页面都把关卡要用的写进 $ERRAND_RUN/state.json：
 //   items   这一页每个能动的东西（ref → 名字、种类、值、在哪个网站、按钮会怎样）
 //   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）；blind：我们填过、网页上读不出值（网页自己画的下拉）
-//   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）
+//           名字一样的几格（两位旅客两个「姓名」）各是各的，nth 是写给人看的「（第 2 个）」，照页上的先后；删掉一行，后面的往前顶
+//   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）；gone：那一行后来被网页删掉了
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
 // 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
 // 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
 //
 // 什么时候才动网页：
 //   · 关卡放行一次就给一个号（pass，钩子加进这一次调用的参数里，模型看不见）。open、fill、click、ask_expert 动手以前拿号去 gate.jsonl 里找那一行：
-//     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做。
+//     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做；真要动网页了再记一行（hand），没点上的再记一行（missed）。
 //   · 那一行里记着关卡看的是哪一页、哪个东西（saw）。动手以前在网页上再看一眼，不是那一页、那个东西了就不动；停下来问过他的，
 //     整张清单、焦点、弹出来的框也要和他看的时候一样。
 //   · 动网页的一个一个来。他按了停，或者点一下到了 LOAD 毫秒，这一次就作废（alive 变成 false）：它后面的每一步先看自己作废没有，
@@ -65,13 +66,14 @@ const describe = sent(function (el) {
     : 'value' in t && tag !== 'button' ? t.value : a('role') === 'combobox' ? picked(t.innerText) : clean(t.innerText);
   const to = (u) => new URL(u || '', win.location.href);
   const form = t.form && (type === 'submit' || type === 'image')
-    ? { method: (a('formmethod') || t.form.getAttribute('method') || 'get').toLowerCase(), host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
+    ? { method: (a('formmethod') || t.form.getAttribute('method') || '').toLowerCase() || null, host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;
   for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
   const veiled = typed && (small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0);
   const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
-  return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
+  return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
+    hint: clean(a('placeholder')),
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: whole([...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
     near: whole(clean(t.closest('tr,li,[role=row],[role=listitem]')?.innerText), 200), veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
@@ -128,10 +130,16 @@ const LONG = 40;
 // 标题、网址、回给模型的一段、报的错最多多少字：网页想写多长写多长，太长了总账放不下（一条 512 KB，gate.py 的 ledger），这一步就没记上
 const TITLE = 300, ADDRESS = 20000, REPLY = 24000, ERROR = 4000;
 const address = (u) => whole(u, ADDRESS);
-const LOAD = 15000, PRESS = 5000;                                   // 从开始点算，最多等网页多久（只管点一下）；点的那一下自己最多多久
+const LOAD = 15000, PRESS = 5000, SETTLE = 500;                     // 从开始点算，最多等网页多久；点的那一下自己最多多久；选了一项以后，给网页多久自己动
 let agent, browser, tab;
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', front: '', items: {}, seen: {}, filled: [], opened: null };
-const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
+const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(state)); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
+// 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl 只有这里写
+function add(name, row) {
+  const f = `${RUN}/${name}`, had = fs.existsSync(f) ? fs.readFileSync(f) : Buffer.alloc(0), end = had.lastIndexOf(10) + 1;
+  if (end < had.length) fs.truncateSync(f, end);
+  fs.appendFileSync(f, JSON.stringify(row) + '\n');
+}
 const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
@@ -142,19 +150,36 @@ function item(role, name, d) {
   const words = [label, d.group, d.name, name].join(' ');
   const secret = d.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
-  return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
+  return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: role === 'radio' ? d.set : d.name, hint: d.hint, host: d.host, secret,
     value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
     sig: JSON.stringify([d.type, d.name, d.host, d.form, d.href, d.path, d.group, d.label, d.own, ...(CLICK.includes(role) ? [d.text, d.near] : [])]), readonly: d.readonly, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: d.href, path: d.path, opens: d.opens };
 }
-const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
+// 一格的键。同一页上名字都一样的，从第二个起加上第几个；单选的一组有 name 的照它分，没有的，同一个选项又来一遍就是下一组
+const plainKey = (i) => [state.page, i.host, i.group, i.label, i.name].join('|');
+const keyOf = (i) => plainKey(i) + (i.dup > 1 ? `|第${i.dup}` : '');
+function number(cells) {
+  const times = {}, most = {}, named = {}, name = (i) => `${i.group}|${i.label}`;
+  for (const i of cells) {
+    const k = plainKey(i), t = i.role === 'radio' ? `${k}|${i.choice}` : k;
+    i.dup = times[t] = (times[t] ?? 0) + 1; most[k] = Math.max(most[k] ?? 0, i.dup);
+    (named[name(i)] ??= new Set()).add(keyOf(i));
+  }
+  for (const i of cells) { const all = [...named[name(i)]]; i.nth = all.length > 1 ? `（第 ${all.indexOf(keyOf(i)) + 1} 个）` : ''; }
+  for (const k of Object.keys(state.seen)) {                         // 这一页上现在没有第这么多个了：那一行删掉了
+    const [, base, n] = /^(.*)\|第(\d+)$/s.exec(k) ?? [];
+    if (!(most[base] < n)) continue;
+    delete state.seen[k];
+    for (const f of state.filled) if (f.key === k) f.gone = true;
+  }
+}
 
-const mine = (k) => state.filled.findLast((f) => f.key === k);       // 这一格我们最后一次填的
+const mine = (k) => state.filled.findLast((f) => f.key === k && !f.gone);       // 这一格我们最后一次填的
 
 function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
   const k = keyOf(i), old = state.seen[k], f = mine(k);
   const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
   if (f?.read === null && value && (value !== f.was || value === f.value)) f.read = value;
-  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
+  state.seen[k] = { page: state.page, group: i.group, label: i.label, nth: i.nth, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
     since: old && old.look >= state.look - 1 ? old.since : state.look, ...(f?.read === null && { blind: true }) };
 }
 
@@ -173,15 +198,17 @@ const inTurn = (run) => (args, { signal }) => {
     const over = () => { if (alive()) turn++; };
     const stopped = new Promise((_, no) => signal.addEventListener('abort', () => { over(); no(new Error('停下了。做到哪一步不知道，先 look。')); }, { once: true }));
     stopped.catch(() => {});
-    try { return await Promise.race([run(args, { alive, step, over }), stopped]); } finally { over(); }
+    const note = (what) => add('used.jsonl', { pass: args.pass, [what]: Date.now() });
+    try { return await Promise.race([run(args, { alive, step, over, note }), stopped]); } finally { over(); }
   });
   line = go.catch(() => {});
   return go;
 };
 
 // 在网页上动一下：没作废才动。landed：真动了的那一刻记一笔，这时候已经作废了也记（只记不碰网页）
-function touch({ alive, step }, act, landed = () => {}) {
+function touch({ alive, step, note }, act, landed = () => {}) {
   if (!alive()) throw new Gone('停下了。');
+  note('hand');
   hand = act().then(landed);
   return step(hand);
 }
@@ -217,6 +244,8 @@ async function look(now) {
   const face = await step(front(t)), title = whole((await step(t.title())) ?? '', TITLE), url = await step(t.url());
   Object.assign(state, { url: address(url), host: new URL(url).hostname, tab: t.id, title, page: heads[0] ?? title, front: face, look: (state.look ?? 0) + 1, at: Date.now() });
   state.items = Object.fromEntries(live.map((f, n) => [f.ref, item(f.role, f.name, ds[n])]));
+  const cells = Object.values(state.items).filter((i) => INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options));      // 弹出来的列表不是一格
+  number(cells);
   const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
   lines.forEach((l, n) => {
     const f = found[n], i = f && state.items[f.ref], depth = l.search(/\S/);
@@ -228,19 +257,19 @@ async function look(now) {
       return;
     }
     under = INPUT.includes(f.role) ? { indent: depth, secret: i.secret } : null;
-    const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，请用户自己来', i.secret && `${i.secret}，请用户自己填${i.value ? '，已填' : ''}`].filter(Boolean);
+    const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.nth && `同名的${i.nth.slice(1, -1)}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，请用户自己来', i.secret && `${i.secret}，请用户自己填${i.value ? '，已填' : ''}`].filter(Boolean);
     const line = i.secret ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
     shown.push(line.replace(/(\[ref=\w+\])/, (r) => r + notes.map((x) => `[${x}]`).join('')));
   });
   state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
-  for (const i of Object.values(state.items)) if (INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options)) remember(i);   // 弹出来的列表不是一格
+  cells.forEach(remember);
   save();
   return `网址：${state.url}\n标题：${state.title}\n${shown.join('\n')}`;
 }
 
 // ───────────── 关卡放行的那一次 ─────────────
 
-const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);      // 最后没有换行的一截是写到一半断了的
 
 // 关卡给这一次调用的那一行（gate.py 写的），用掉它。没有：钩子没跑；用过了：同一次放行又来一遍
 function passed(tool, { pass, ...args }) {
@@ -248,7 +277,7 @@ function passed(tool, { pass, ...args }) {
   const g = pass && rows('gate.jsonl').find((x) => x.pass === pass && x.tool === tool && x.decision !== 'deny' && same(args, x.input));
   if (!g) throw new Error('关卡没有跑，这一步不做。告诉用户：退出，重新进 ./do，批准钩子。');
   if (rows('used.jsonl').some((x) => x.pass === pass)) throw new Error('这一次放行已经用过了，不再做一遍。先 look 看现在的页面。');
-  fs.appendFileSync(RUN + '/used.jsonl', JSON.stringify({ pass, t: Date.now() }) + '\n');
+  add('used.jsonl', { pass, t: Date.now() });
   return g;
 }
 
@@ -267,16 +296,32 @@ async function press(ref, now, landed) {
   try { await touch(now, () => at(ref).click({ timeoutMs: PRESS }), landed); return true; } catch (e) {
     const said = String(e?.message ?? e);
     if (e instanceof Gone) throw e;
-    if (said.includes('Call log') && !said.includes('performing click action') && said.length < 4000) throw new Error(`没点上（${whole(said.split('\n')[0], 200)}）。先 look 看现在的页面。`);
+    if (said.includes('Call log') && !said.includes('performing click action') && said.length < 4000) { now.note('missed'); throw new Error(`没点上（${whole(said.split('\n')[0], 200)}）。先 look 看现在的页面。`); }
     return false;
   }
 }
 
+// 在网页里跑：记一笔，网页自己动身要走（beforeunload）就改掉；换了一张网页，这一笔就没有了
+function stay() {
+  if (window.__errandStay === undefined) { window.__errandStay = true; addEventListener('beforeunload', () => { window.__errandStay = false; }, { once: true }); }
+}
+
+// 填完网页自己走了没有（一选就交、一选就换一页的下拉、单选）：没走 null；走了，等新的一页出来看一眼，回那一页，等不到是 ''。看的时候网页正好在换，也是走了
+async function moved(ref, now, wait) {
+  const { step } = now, until = Date.now() + LOAD, staying = () => step(tab.playwright.evaluate(() => window.__errandStay ?? null)).catch((e) => { if (e instanceof Gone) throw e; return null; });
+  if (wait) await step(tab.playwright.waitForTimeout(SETTLE));
+  if (await staying() === true && await step(at(ref).count()) === 1) return null;
+  while (await staying() === false) { if (Date.now() > until) return ''; await step(tab.playwright.waitForTimeout(200)); }
+  await step(tab.playwright.waitForLoadState({ state: 'domcontentloaded' }));
+  return look(now);
+}
+
 async function fill(args, now) {
   const g = passed('fill', args), { step } = now, { ref, value } = g.input, i = await still(g, now), loc = at(ref);
-  const pick = CHOICE.includes(i.role), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
+  const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   const f = { id: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value, was, read: null, call: g.input, t: 0 };
-  const landed = () => { f.t = Date.now(); state.filled.push(f); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
+  const landed = () => { f.t = Date.now(); state.filled.push(f); save(); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
+  await step(tab.playwright.evaluate(stay));
   if (i.options) {
     if (!i.options.includes(value.trim())) throw new Error(`没有「${value}」这一项。有这些：${i.options.slice(0, 60).join('、')}${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
     await touch(now, () => loc.selectOption({ label: value.trim() }), landed);
@@ -285,10 +330,18 @@ async function fill(args, now) {
   else if (pick) { if (!(await press(ref, now, landed))) throw new Error(`「${i.label}」选「${value}」：不知道点上没有。先 look 看现在是什么。`); }
   else if (i.readonly) throw new Error('这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   else await touch(now, () => loc.fill(value), landed);
+  const typed = !pick && !i.options && !['radio', 'checkbox', 'switch'].includes(i.role), next = await moved(ref, now, !typed);
+  if (next !== null) {
+    const same = next && Object.values(state.items).find((x) => keyOf(x) === key), blank = same && !same.value && value !== '不勾';      // 又空了：没填进去，还是交上去以后换了张新的，看不出
+    Object.assign(f, same && !blank ? { value: same.value || value, read: same.value } : { left: true });
+    save();
+    if (same && !blank) return `「${called}」现在是「${f.value}」。填完网页自己换了一遍，还是这一页，现在的页面：\n${next}`;
+    return `「${called}」填了「${value}」，网页自己走了，没有按按钮${blank ? '；现在这一格又是空的' : ''}：可能已经交上去了，也可能没有。马上告诉用户。` + (next ? `现在的页面：\n${next}` : `过了 ${LOAD / 1000} 秒新的一页还没出来，过一会儿用 look 看。`);
+  }
   const got = pick ? value : item(i.role, i.role === 'radio' ? i.choice : '', await step(seeing(loc))).value;
   if (!pick) {
     state.front = await step(front(tab));
-    if (!got && value !== '不勾') { state.filled.pop(); throw new Error(`没填进去：「${i.label}」还是空的。`); }
+    if (!got && value !== '不勾') { state.filled.pop(); save(); throw new Error(`没填进去：「${called}」还是空的。`); }
     Object.assign(f, { value: got || value, read: got });
     i.value = got;
     if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';
@@ -296,7 +349,7 @@ async function fill(args, now) {
   if (!pick) remember(i);
   save();
   if (pick) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look(now);
-  return `「${i.label}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
+  return `「${called}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
 }
 
 // 他点头的是那张清单：页面、格子里的值、焦点、弹框变了要重新问。要离开这一页的（leaves），关卡看过以后又空了的也要再过一遍关卡
@@ -346,7 +399,8 @@ function ask(args, { signal }) {                                     // 不动�
 }
 
 async function open(args, now) {
-  const { url } = passed('open', args).input, { step } = now;
+  const g = passed('open', args), { url } = g.input, { step } = now, host = new URL(url).hostname;
+  if (host !== g.at.site) throw new Error(`浏览器会把这个网址读成 ${host}，关卡看的是 ${g.at.site}：不去。告诉用户。`);
   agent ??= await step(setupBrowserRuntime()); browser ??= await step(agent.browsers.get('chrome'));
   tab ??= await step(browser.tabs.new());
   const there = (await step(browser.tabs.list())).find((t) => t.id !== tab.id && t.url === url);

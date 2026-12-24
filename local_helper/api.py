@@ -354,8 +354,9 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(422, "mode 只能是 auto、keyword、vector")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
-            return query.search(conn, ctx.embedder, q, kinds=kinds, source=source, t_from=f, t_to=t,
-                                limit=limit, mode=mode, expand=expand)
+            late = query.unread(conn, "search")         # 找以前先数：数完才收进来的，多算一条不要紧，不会漏说
+            return {**query.search(conn, ctx.embedder, q, kinds=kinds, source=source, t_from=f, t_to=t,
+                                   limit=limit, mode=mode, expand=expand), "keyword": late}
 
     @app.get("/v1/records")
     def get_records(kinds: list[str] | None = Depends(_kinds), source: Given = None,
@@ -475,6 +476,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             evs = query.list_events(conn, type_=type, identifier=id, t_from=f, t_to=t, limit=limit)
             return {"events": evs,
+                    "undated": query.undated_events(conn, type_=type, identifier=id, t_from=f, t_to=t) if f or t else 0,
                     "freshness": query.freshness_for(conn, found={e["source"] for e in evs})}
 
     # ───────────── 秘书网关 ─────────────

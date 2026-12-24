@@ -241,7 +241,7 @@ def test_bad_answer_is_asked_again_recorded_and_retried(env):
     assert model.calls == ["ping", "describe", "hour", "hour", "hour", "day"]
     assert "23:00–24:00\n（这一小时的小结没写成）" in model.prompts[-1]
     hour = summaries(env, level="hour")[0]
-    assert hour["summary"] is None and "断在半截" in hour["error"]
+    assert hour["summary"] is None and hour["error"] == "回答不是 JSON（17 字）"        # 不抄它答的字
     assert progress(env)["progress"]["failed"] == 1
     assert "## 23:00–24:00\n\n（这一小时的小结没写成）\n" in diary(env)["2026-12-08.md"]
 
@@ -267,7 +267,7 @@ def test_bad_answer_is_asked_again_recorded_and_retried(env):
     assert summaries(env) == []
     run(env, w)
     assert model.calls[9:] == ["describe", "hour", "day", "day", "day"]
-    assert "又断了" in summaries(env, level="day")[0]["error"]
+    assert summaries(env, level="day")[0]["error"] == "回答不是 JSON（16 字）"
     assert w.retry("screen_summaries") == {"retried": 1, "done": 1, "failed": 0}
     assert model.calls[14:] == ["day"] and summaries(env, level="day")[0]["summary"] == DAY_8["summary"]
     assert diary(env)["2026-12-08.md"].startswith("# 2026-12-08\n\n改签了 CA938，订了酒店。\n")

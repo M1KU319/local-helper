@@ -21,7 +21,7 @@ struct TurnDetailView: View {
                     ProgressView("正在从 Mac 上取…")
                 }
             }
-            .navigationTitle(detail?.record.answeredBy == "local" ? "这一轮的留底" : "发给云端的原文")
+            .navigationTitle(detail?.title ?? "这一轮的留底")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -40,15 +40,13 @@ struct TurnDetailView: View {
     }
 
     private func content(_ d: TurnDetail) -> some View {
-        let r = d.record
-        let about = r.answeredBy == "local" ? "下面是答的过程。查资料、回答都在你的 Mac 上，这一轮什么都没发出去。"
-            : "下面先是答的过程，再是这一轮发给云端的全部内容，一字不差。名字、号码在发出前已换成代号；代号对照只在你的 Mac 和这台设备上。"
+        let r = d.record, sent = d.turn.stayedOnMac ? nil : r.outgoing
         return ScrollViewReader { proxy in List {
-            NotedSection(note: about) {
+            NotedSection(note: d.about) {
                 LabeledContent("第几轮", value: "第 \(d.turn.turn) 轮")
                 LabeledContent("状态", value: status(d.turn))
-                if r.answeredBy == "local" { LabeledContent("谁答的", value: "只在 Mac 上答（没发给云端）") }
-                if let m = r.outgoing?.model, r.cloudCalled != false { LabeledContent("云端型号", value: m) }
+                if let who = d.whoAnswered { LabeledContent("谁答的", value: who) }
+                if let sent { LabeledContent("云端型号", value: sent.model) }
                 if let total = r.tookMs?["total"] { LabeledContent("一共用时", value: Fmt.seconds(total)) }
                 if let tokens = tokens(r.usage) { LabeledContent("token", value: tokens) }
             }
@@ -61,19 +59,15 @@ struct TurnDetailView: View {
                 }
             }
 
-            if let o = r.outgoing, r.cloudCalled != false {
-                Section("发给云端的原文（\(o.messages.count) 条）") {
-                    ForEach(Array(o.messages.enumerated()), id: \.offset) { _, line in
+            if let sent {
+                Section("发给云端的原文（\(sent.messages.count) 条）") {
+                    ForEach(Array(sent.messages.enumerated()), id: \.offset) { _, line in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(role(line.role)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             Text(verbatim: line.content).font(.callout.monospaced()).textSelection(.enabled)
                         }
                         .padding(.vertical, 4)
                     }
-                }
-            } else if r.answeredBy != "local" {
-                Section {
-                    Text("这一轮没有发到云端。").foregroundStyle(.secondary)
                 }
             }
 

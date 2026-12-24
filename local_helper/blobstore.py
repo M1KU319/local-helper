@@ -20,6 +20,10 @@ def blob_key(sha256: str) -> str:
     return f"blobs/{sha256[:2]}/{sha256[2:4]}/{sha256}"
 
 
+class Offline(OSError):
+    """整个文件库读不了（盘没挂上、目录挪走了），不是少了哪一个文件：什么都不能当成“没有”。"""
+
+
 class HashMismatch(ValueError):
     def __init__(self, expected: str, actual: str):
         super().__init__(f"指纹对不上：说的是 {expected}，算出来是 {actual}")
@@ -74,17 +78,23 @@ class BlobStore:
             raise FileNotFoundError(f"没有文件库这个目录：{root}（LOCAL_HELPER_BLOB_DIR）")
         (self.root / "tmp").mkdir(exist_ok=True)
 
+    def _only_this(self) -> None:
+        """要的那个文件不在：少的只是它一个（tmp/ 还在，它是建好文件库时就有的）；不是就抛 Offline。"""
+        if not (self.root / "tmp").is_dir():
+            raise Offline(f"文件库读不了：{self.root}")
+
     def tmp_dir(self) -> str:
         return str(self.root / "tmp")
 
     def has(self, key: str) -> bool:
-        return (self.root / key).is_file()
+        return self.size(key) is not None
 
     def size(self, key: str) -> int | None:
-        """这个文件多少字节；没有是 None。"""
+        """这个文件多少字节；没有是 None。整个文件库读不了、没有权限：抛错，不说没有。"""
         try:
             return (self.root / key).stat().st_size
         except FileNotFoundError:
+            self._only_this()
             return None
 
     def put_file(self, key: str, path: str) -> None:
@@ -116,12 +126,20 @@ class BlobStore:
     def delete(self, key: str) -> None:
         """只给彻底删除、清没提交的批次用；已经没了不报错（中途断了重做）。"""
         path = self.root / key
-        if path.exists():
+        try:
             path.unlink()
+        except FileNotFoundError:
+            self._only_this()
+        else:
             sync(path.parent)
 
     def get_bytes(self, key: str) -> bytes:
-        return (self.root / key).read_bytes()
+        """没有这个文件：FileNotFoundError。整个文件库读不了：Offline。"""
+        try:
+            return (self.root / key).read_bytes()
+        except FileNotFoundError:
+            self._only_this()
+            raise
 
     def iter_bytes(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]:
         with open(self.root / key, "rb") as f:

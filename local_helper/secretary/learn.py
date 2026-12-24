@@ -72,7 +72,7 @@ class Answered(Exception):
 def check(ans: dict) -> str | None:
     h = ans.get("habit")
     if not (h is None or isinstance(h, str)):
-        raise BadAnswer(f"归纳习惯的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("归纳习惯的回答不对", json.dumps(ans, ensure_ascii=False))
     h = (h or "").strip().strip("「」“”\"")
     return h[:MAX_LINE] or None
 
@@ -90,7 +90,7 @@ def _decision(conn, did: str | None) -> dict | None:
         return None
     r = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NULL"
                      " ORDER BY seq DESC LIMIT 1", (SOURCE, DECISION, did)).fetchone()
-    return r and r["payload"]
+    return r and decisions.over(conn, [r["payload"]])[0]
 
 
 def did(c: dict) -> str:
@@ -227,7 +227,8 @@ def send(app, now: datetime, room) -> int:
 
 
 def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
-    """答一次“以后都这样吗”。是、改一下再记：记一条习惯；不是：记下不要。答过一样的原样返回；答法不一样：Answered。
+    """答一次“以后都这样吗”。是、改一下再记：记一条习惯，已经有一字不差、在用的就指到那一条，出处加上他改的那一处；不是：记下不要。答过一样的原样返回；
+    答法不一样：Answered。
     彻底删了：memory.Gone；没有：memory.NotFound。"""
     files, t = app.memory_files(), ledger.now_ms()
     with memory.locked(files.pool) as conn:
@@ -249,16 +250,20 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
             recs = []
             if how != "no":
                 text = p["line"] if how == "yes" else line
-                hid = memory.Ids(conn)(HABIT)
-                origin = {"by": "learned", "learn_id": lid, "correction_id": p["correction_id"]}
-                h = memory.new(HABIT, hid, text, None, None, origin, None, {"by": "learned", "learn_id": lid, "device_id": device_id}, t,
-                               seen=consent.unpack(p.get("seen")))
+                seen, cause = consent.unpack(p.get("seen")), {"by": "learned", "learn_id": lid, "device_id": device_id}
+                e = next((e for e in memory.active(conn, (HABIT,)) if e["line"] == text), None)
+                hid = e["id"] if e else memory.Ids(conn)(HABIT)
+                if e and seen - consent.told_in(e):
+                    recs.append(memory.version(e, {}, cause, t, seen))
+                if e is None:
+                    origin = {"by": "learned", "learn_id": lid, "correction_id": p["correction_id"]}
+                    h = memory.new(HABIT, hid, text, None, None, origin, None, cause, t, seen=seen)
+                    recs += [h, decisions.record(
+                        decisions.REMEMBER, f"记下了（你的习惯）：{text}", decisions.SAID,
+                        "我问你“以后都这样吗”，你答了" + ("“是”" if how == "yes" else "，还改了一下字"),
+                        by=decisions.CODE, conversation_id=INBOX, message_id=p["message_id"], memory_id=hid,
+                        refs=[{"kind": LEARN, "id": lid}, {"kind": HABIT, "id": hid}], t_ms=t)]
                 done.update(habit_id=hid, line=text)
-                recs += [h, decisions.record(
-                    decisions.REMEMBER, f"记下了（你的习惯）：{text}", decisions.SAID,
-                    "我问你“以后都这样吗”，你答了" + ("“是”" if how == "yes" else "，还改了一下字"),
-                    by=decisions.CODE, conversation_id=INBOX, message_id=p["message_id"], memory_id=hid,
-                    refs=[{"kind": LEARN, "id": lid}, {"kind": HABIT, "id": hid}], t_ms=t)]
             memory.append(files, conn, [*recs, ledger.record(LEARN, lid, done, t)])
             r = heads(conn, " AND r.ext_id = %s", (lid,))[0]
         memory.publish(files, conn)

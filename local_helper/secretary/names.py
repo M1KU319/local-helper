@@ -211,7 +211,7 @@ def _county(name: str) -> bool:
 def _ask(vision, template: str, sch: dict, what: str, ok, think: str = "none", **kw) -> dict:
     ans, _, _ = vision.ask([{"type": "text", "text": template.format(kinds="、".join(SECTION), **kw)}], 512, schema=sch, think=think)
     if not ok(ans):
-        raise BadAnswer(f"{what}的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer(f"{what}的回答不对", json.dumps(ans, ensure_ascii=False))
     return ans
 
 

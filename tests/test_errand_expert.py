@@ -390,12 +390,13 @@ def test_a_nod_is_for_this_question_only(his, env, box) -> None:
         assert consent.now(conn)["status"]["send"] is None
 
 
+@pytest.mark.parametrize("put_in", [False, True], ids=["停下来以后说的", "它干活时插进来的"])
 @pytest.mark.parametrize("said", ["别告诉 Gemini 我的事", "签证的事不要发给云端", "这些别往外发"])
-def test_he_said_not_to_send(his, env, said: str) -> None:
+def test_he_said_not_to_send(his, env, said: str, put_in: bool) -> None:
     """这件事里他说过别往外发：开着的那一类也停下来问，不自己发。"""
     Model.answer = local([(FIRM, "公司")], VISA)
     grant(env, "status", True)
-    his.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
+    his.hook("UserPromptSubmit", prompt=said, prompt_id="s########1", **({} if put_in else {"submitted_prompt": said}))
     _, text = his.ask(HARD)
     assert text.startswith("还没有发。他说过有的事别往外说") and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
     assert "你在这件事里说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
@@ -602,6 +603,17 @@ def test_stopped_halfway(his, box) -> None:
     assert not (his.d / "g1.work").exists()                                # 登录的拷贝、它记下的问话也删了
     his.hook("UserPromptSubmit", prompt="算了", submitted_prompt="算了", prompt_id="s########1")
     assert (his.asks()[-1]["state"], his.asks()[-1]["sent"], his.asks()[-1]["error"]) == ("failed", True, "发出去了，没等到回答就停了")
+
+
+def test_it_waits_only_so_long(his, box) -> None:
+    """到点还没回答：agy 停掉，它的目录删掉，算没问到。Qwen Code 等这个工具的时间比它长，不会先放手。"""
+    (box / "do.json").write_text(json.dumps({"sleep": 60, "response": "x"}))
+    assert his.pre(ASK, {"question": HARD})[0] == "allow"
+    p = subprocess.run([sys.executable, "-c", "import expert, sys; print(expert.LIMIT); expert.LIMIT = 2; expert.main('ask', 'g1')"], cwd=ERRAND, env=his.env, capture_output=True, text=True, timeout=50)
+    assert p.returncode == 1 and p.stderr.startswith("没问到 Gemini：") and "没有回答，停掉了" in p.stderr
+    assert (his.asks()[-1]["state"], his.asks()[-1]["sent"]) == ("failed", True) and "没有回答，停掉了" in his.asks()[-1]["error"]
+    assert subprocess.run(["pgrep", "-f", f"^{os.environ['LOCAL_HELPER_AGY']}"], capture_output=True).returncode == 1 and not (his.d / "g1.work").exists()
+    assert p.stdout.split()[0] == "600" and json.loads((ERRAND / "mcp.json").read_text())["mcpServers"]["errand"]["timeout"] >= 1000 * (600 + 240)
 
 
 def test_agy_leaves_nothing_behind(his, box) -> None:

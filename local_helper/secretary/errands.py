@@ -4,10 +4,11 @@
     做成了的打开、点击，没停下来问过的不写。
   · 难题问 Gemini 的一次有了下文（答了、没问到、没让发、他没点头）：写一条（decisions.consulted），带发出去的全文和回答。
   · 同一格以前填过别的值，这次照他后来说的话换了：再写一条更正，挂到原来那条决定上（corrections.of_errand）。
-  · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的。记下了什么，写一行进这一次的
-    noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
-  · 他说的每一句（连贴进来的），认他有没有说别往外说（consent.heard）：说到发不发云端的，那几类授权停下来，也写一行；认的结果记进这一句的
-    留底（audit.remember 的 stay），这件事和从它来的东西发不发照它算（consent.py「出处」）。处理过了、留底里没有这一项的（试满了没摘成的），只补认这一样。
+  · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的；它干活时插进来的一句（loose，不知道是不是他
+    亲手打的）不从里面记。记下了什么，写一行进这一次的 noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
+  · 他说的每一句（贴进来的、插进来的都在内），认他有没有说别往外说（consent.heard）：说到发不发云端的，那几类授权停下来，也写一行；认的结果
+    记进这一句的留底（audit.remember 的 stay），这件事和从它来的东西发不发照它算（consent.py「出处」）。插进来的一句、处理过了留底里却没有
+    这一项的（试满了没摘成的），只认这一样。
 处理过的是哪一版记在 errand_seen，和写出来的同一个事务；这一版已经彻底删了就不写。
 没做成的过几分钟再读，先读别的；试了 3 次还不行就记成处理过了，在“秘书”对话里说是什么时候的哪一处（steps.py）。
 """
@@ -78,8 +79,8 @@ def read(app, r: dict) -> None:
 
 def handle(app, r: dict) -> None:
     if r["kind"] == work.SAID:
-        Told(app, r)._run()
-        return
+        told = Told(app, r)
+        return told.judge() if r["payload"].get("loose") else told._run()
     p, t = r["payload"], ledger.ms(r["t_event"])
     link = {"id": work.id_of(r["ext_id"]), "step": r["ext_id"]}
     if r["kind"] == work.CONSULT:
@@ -93,11 +94,18 @@ def handle(app, r: dict) -> None:
             "SELECT ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->'errand'->>'id' = %s AND payload->>'point' = %s AND payload->'detail'->>'cell' = %s ORDER BY seq DESC LIMIT 1",
             (SOURCE, DECISION, SERVER, link["id"], decisions.FILL, p["cell"])).fetchone()
-    recs = [decisions.filled(p, link, r["seq"], t)]
+    recs = [decisions.filled(p, link, r["seq"], t, r["tz_offset_min"])]
     if (old and p["basis"] == "said" and old["payload"]["detail"]["value"] != p["value"]
             and p["cites"][0]["t_ms"] > ledger.ms(old["t_event"])):
         recs.append(corrections.of_errand(old, p, link, t))
     app.write(recs, since=r["since"], errand=r["seq"])
+
+
+def noted(app, r: dict, lines: list[str]) -> None:
+    folder = Path(app.s.errand_dir) / work.id_of(r["ext_id"])
+    if lines and folder.exists():                            # 办完了的没有了
+        with (folder / "noted.txt").open("a") as f:
+            f.writelines(f"{x}\n" for x in lines)
 
 
 class Told(remember.Hear):
@@ -105,8 +113,7 @@ class Told(remember.Hear):
     later = True
 
     def __init__(self, app, r: dict):
-        p = r["payload"]
-        super().__init__(app, None, None, work.PASTE.sub("", p["typed"]), zone_of(r["tz_offset_min"], r["t_event"]), ledger.ms(r["t_event"]))
+        super().__init__(app, None, None, work.PASTE.sub("", r["payload"]["typed"]), zone_of(r["tz_offset_min"], r["t_event"]), ledger.ms(r["t_event"]))
         self.because, self.r = "errand", r
 
     @property
@@ -123,22 +130,16 @@ class Told(remember.Hear):
     def _run(self) -> None:
         self.stay = self._stays()
         super()._run()
-        self._noted([f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made])
+        noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made])
 
     def _stays(self) -> bool:
         """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，那几类停下来，说一声。"""
         return consent.heard(self.app, [(self.r["payload"]["said"], self.t_ms)], {"by": "errand", "id": work.id_of(self.r["ext_id"])},
-                             lambda stopped: self._noted([consent.told(stopped)]))
+                             lambda stopped: noted(self.app, self.r, [consent.told(stopped)]))
 
     def judge(self) -> None:
-        """处理过的一句，留底里没有认过他说没说别往外说：只认这一样，写成留底的新一版。"""
+        """只认这一句说没说别往外说，写成留底的新一版，记成处理过了。"""
         with self.app.pool.connection() as conn:
             old = ledger.head(conn, AUDIT_REMEMBER, self.audit)
         rec = {**(old["payload"] if old else {"because": self.because}), "stay": self._stays()}
         self.app.write([ledger.record(AUDIT_REMEMBER, self.audit, rec, ledger.now_ms())], since=self.r["since"], errand=self.r["seq"])
-
-    def _noted(self, lines: list[str]) -> None:
-        folder = Path(self.app.s.errand_dir) / work.id_of(self.r["ext_id"])
-        if lines and folder.exists():                        # 办完了的没有了
-            with (folder / "noted.txt").open("a") as f:
-                f.writelines(f"{x}\n" for x in lines)

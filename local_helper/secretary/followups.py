@@ -125,7 +125,7 @@ def check_same(ans: dict, n: int) -> set[int]:
     same = ans.get("same")
     ids = {f"n{i}": i - 1 for i in range(1, n + 1)}
     if not (isinstance(same, list) and all(x in ids for x in same)):
-        raise BadAnswer(f"认取消过的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("认取消过的回答不对", json.dumps(ans, ensure_ascii=False))
     return {ids[x] for x in same}
 
 
@@ -156,14 +156,14 @@ def check_found(ans: dict, keep: tuple[str, ...] = ()) -> list[dict]:
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip() and isinstance(x.get("when"), str)
             for x in items)):
-        raise BadAnswer(f"找跟进的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("找跟进的回答不对", json.dumps(ans, ensure_ascii=False))
     return [{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}} for x in items]
 
 
 def check_due(ans: dict) -> dict:
     done, msg, alert = ans.get("done"), ans.get("message"), ans.get("alert")
     if not (isinstance(done, bool) and isinstance(msg, str) and isinstance(alert, str) and (done or msg.strip())):
-        raise BadAnswer(f"跟进的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("跟进的回答不对", json.dumps(ans, ensure_ascii=False))
     return {"done": done, "message": msg.strip(), "alert": alert.strip()[:60]}
 
 
@@ -243,7 +243,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
              "created_ms": t, "origin": "inferred", "when": it["when"], "how": w.how, "repeat": None,
              "model": vision.model, "prompt": rec["prompt"], "seen": seen}
         recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
-            p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given))]
+            p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
         if w.due <= (real := app.now()):             # 手机断网攒着的话，几个小时后才看到：下次心跳就来问
             recs.append(decisions.late(p, w.due, real, message_id=message_id, said_ms=t_ms))
         rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat()})

@@ -35,7 +35,7 @@ class Abort:
         key = object()
 
         def on(name: str, info: dict) -> None:
-            if name in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+            if name.endswith(("connect_tcp.complete", "start_tls.complete")):     # 走代理的，TLS 那一步叫 proxy.start_tls
                 sock = info["return_value"].get_extra_info("socket")
                 with self._lock:
                     self._socks[id(key)] = sock          # TLS 时换成包好的那个（原来的 socket 已被它接管）

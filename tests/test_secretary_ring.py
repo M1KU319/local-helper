@@ -234,7 +234,7 @@ def test_a_late_one_says_when_it_was_due(lh, env):
     make(env, "交房租", due)
     make(env, "买牛奶", datetime.now().astimezone() - timedelta(seconds=5))
     lh.wait(lambda: len(proactive(env, "reminder")) == 2)
-    assert {m["text"] for m in proactive(env, "reminder")} == {f"提醒：交房租（原定 {when.day_time(due)}）", "提醒：买牛奶"}
+    assert {m["text"] for m in proactive(env, "reminder")} == {f"提醒：交房租（原定 {when.day_time(due, datetime.now())}）", "提醒：买牛奶"}
 
 
 # ───────────── 推送没送成 ─────────────

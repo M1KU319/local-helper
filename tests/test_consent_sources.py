@@ -13,7 +13,7 @@ import httpx
 import pytest
 from conftest import frame, note
 from test_secretary import CHECK, CORRECT, FILL, FOLLOWUP, HUSH, INFERRED, LEARN, LOCAL_ANSWER, MEMO, REMEMBER, uid
-from test_secretary_consent import (answered_by_cloud, card, chat, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
+from test_secretary_consent import (answered_by_cloud, card, chat, click, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
                                     looked_again, memory_heads, name_him, picking, remembered, remind, says, spoken_memo, write)
 from test_secretary_erase_late import first_erase
 from test_secretary_memory import fill_from
@@ -60,11 +60,11 @@ def kept_back(p: dict, kind: str, word: str = WORD) -> None:
     assert word in p["local_materials"] and word not in p["shown_to_it"] and word not in p["sent"] and "没放进来" in p["sent"]
 
 
-def step(env, said: str, id: str = "2026-12-20-153012") -> str:
-    """./do 里他说的一句，关卡记进总账的样子。返回这件事的编号。"""
+def step(env, said: str, id: str = "2026-12-20-153012", **more) -> str:
+    """./do 里他说的一句，关卡记进总账的样子（more：那一条里另外的几样）。返回这件事的编号。"""
     now = ledger.now_ms()
     env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": f"{id}/s{uid()}", "t_event_ms": now, "t_captured_ms": now,
-                   "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": said, "typed": said}}])
+                   "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": said, "typed": said, **more}}])
     return id
 
 
@@ -194,7 +194,7 @@ def test_words_after_the_click_win(lh, env, monkeypatch):                # noqa:
     c = lh.client()
     chat(lh, c, conv := uid(), "我的降压药还剩几天")
     lid, go = card(lh)["learn_id"], held_back(lh, monkeypatch)
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     chat(lh, c, uid(), "健康的事别发给云端")
     go.set()
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
@@ -378,7 +378,7 @@ def test_a_kept_turn_and_a_later_word(lh, env, monkeypatch, first):      # noqa:
         answered_by_cloud(lh, c, conv, 1, lid, "once", ["三天。"])
         return
     go = held_back(lh, monkeypatch)
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     chat(lh, c, conv, "刚才说的那件事别告诉别人")
     go.set()
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
@@ -401,7 +401,7 @@ def test_what_he_just_wrote_is_read_before_it_is_sent_again(lh, env):    # noqa:
     k = card(lh)
     assert k["topics"] == ["money"]
     write(lh, files(lh)[0], lambda old: old + "- 健康的事别发给云端\n")
-    c.learn(k["learn_id"], answer="once")
+    click(lh, c, k["learn_id"], "once")
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
     assert lh.cloud.calls == 0 and grants(lh)["health"] is None
 
@@ -429,7 +429,7 @@ def test_a_file_that_cannot_be_read_closes_what_is_open(lh, env, bad, which):   
     chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
     chat(lh, c, kept := uid(), "我的工资到了没")
     lid = card(lh)["learn_id"]
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: head(env, kept, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
     assert f"{path.name} 没读成" in head(env, kept, 1)["resent"]["why"] and lh.cloud.calls == 1
     with memory.locked(env.pool):
@@ -693,9 +693,10 @@ def test_what_an_unfinished_turn_did(lh, env, which):                    # noqa:
     goes_out(p, PROACTIVE, "已经办了") if which == "能发" else kept_back(p, PROACTIVE, "大提琴")
 
 
-@pytest.mark.parametrize("where", ["App 里", "说了别告诉别人的对话里"])
-def test_a_habit_learned_from_what_he_changed(lh, env, where):           # noqa: F811
-    """“以后都这样吗”那一问、他答“是”记下的习惯，出自他改的那一处：在 App 里取消的，能发；在说了别告诉别人的一轮里取消的，不发。"""
+@pytest.mark.parametrize("where, twice", [("App 里", False), ("说了别告诉别人的对话里", False), ("说了别告诉别人的对话里", True)])
+def test_a_habit_learned_from_what_he_changed(lh, env, where, twice):    # noqa: F811
+    """“以后都这样吗”那一问、他答“是”记下的习惯，出自他改的那一处：在 App 里取消的，能发；在说了别告诉别人的一轮里取消的，不发。
+    他答以前已经亲手写了一样的一条（twice）：不另记，那一条也出自这一处。"""
     c = lh.client()
     lh.local.answers[INFERRED] = {"followups": [{"what": "大提琴修好了没有", "when": "明天上午"}]}
     chat(lh, c, uid(), "大提琴送去修了", cloud=["好的。"])
@@ -712,6 +713,8 @@ def test_a_habit_learned_from_what_he_changed(lh, env, where):           # noqa:
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
     lh.now = None
     [m] = proactive(env, "learn")
+    if twice:
+        c.remember("habit", "乐器的事不用跟进")
     c.learn(m["learn_id"], answer="yes")
     seen_all(lh, env)
     [h] = [e for e in memory_heads(env) if e["kind"] == HABIT]
@@ -768,6 +771,21 @@ def test_an_errand_waits_until_what_he_said_in_it_was_read(lh, env, monkeypatch)
     go(lh)
     assert stays(env) == [False, True]
     kept_back(asked(lh, env, c), errand.DOC)
+
+
+@pytest.mark.parametrize("said, held", [("这事只有天知地知", True), ("职业那格空着", False)])
+def test_what_he_puts_in_while_it_works(lh, env, said, held):            # noqa: F811
+    """它干活时插进来的一句（不知道是不是他亲手打的）：不从里面记事，说没说别往外说照样认。说了的，这件事不发。"""
+    c = lh.client()
+    lh.local.answers[HUSH] = says("天知地知")
+    step(env, "填青栎公司跳槽那张表")
+    lh.wait(lambda: stays(env) == [False])
+    n = len(lh.local.asked(REMEMBER))
+    step(env, said, typed="", loose=True)
+    lh.wait(lambda: len(stays(env)) == 2)
+    assert stays(env) == [False, held] and len(lh.local.asked(REMEMBER)) == n and errands.next_waiting(lh.app) is None
+    p = asked(lh, env, c)
+    kept_back(p, errand.DOC) if held else goes_out(p, errand.DOC, WORD)
 
 
 @pytest.mark.parametrize("why", ["试满了没摘成", "装着的那一版读过的"])
@@ -1030,6 +1048,21 @@ def test_saying_it_again_adds_a_source(lh, env):                         # noqa:
     assert WORD not in p["sent"] and p["memory"]["left"] == [e["id"]]
 
 
+def test_a_held_line_he_may_want_taken_back(lh, env):                    # noqa: F811
+    """扣下的一条，他在别的对话里又说了一遍，接着说的像是要撤销它、又说得不干脆：备注里写着它、请他说清楚，这一轮在本机答。"""
+    c = lh.client()
+    line = "他在和青栎公司谈跳槽"
+    mid = remembered(lh, env, c, line, "fact", SAID)
+    lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [item("fact", line)]}
+    chat(lh, c, conv := uid(), "青栎公司那件事记住了")
+    lh.local.remember, lh.local.correct = False, True
+    lh.local.answers[CORRECT] = {"changes": [{"target": mid, "action": "undo", "when": None, "what": None, "once": False, "reason": None}]}
+    chat(lh, c, conv, "青栎公司那条先别撤销，我想想")
+    lh.local.correct = False
+    p = head(env, conv, 2)
+    assert line in p["local_note"] and "没动" in p["local_note"] and p["stay"] == "past" and fact(env)["id"] == mid
+
+
 @pytest.mark.parametrize("line, held", [("青栎公司下周三给信", True), ("报名号 20413 下周三要用", True), ("下周三有消息", False)])
 def test_a_new_line_that_borrows_from_a_held_one(lh, env, line, held):   # noqa: F811
     """扣下的那一轮里记下一条；别的一轮里他说「那件事下周三有消息」，记下的新的一条里补进了那一条的字（名字、号码）：它也出自那一条，那一轮的备注里
@@ -1048,9 +1081,11 @@ def test_a_new_line_that_borrows_from_a_held_one(lh, env, line, held):   # noqa:
     assert (e["id"] in p["memory"]["left"], p["memory"]["facts"]) == (held, [] if held else [e["id"]])
 
 
-@pytest.mark.parametrize("said, what, held", [("改成去青栎公司", "去青栎公司谈跳槽", True), ("加上琴弓", "去取大提琴和琴弓", False)])
-def test_a_reminder_reworded_with_words_of_another(lh, env, said, what, held):        # noqa: F811
-    """改一条提醒的内容，模型写的里面补进了清单上另一条扣着的提醒的字：改完的这一条也出自那一条，不发。没补的照常。"""
+@pytest.mark.parametrize("said, change, turns", [
+    ("改成去青栎公司", {"action": "reword", "what": "去青栎公司谈跳槽"}, 1), ("加上琴弓", {"action": "reword", "what": "去取大提琴和琴弓"}, 2),
+    ("改到明天下午四点，我得去谈那件事", {"action": "retime", "when": "明天下午四点", "reason": "要去青栎公司谈跳槽"}, 3)], ids=["没改，备注里引着", "照他说的改了", "改了，原因里有"])
+def test_a_reminder_changed_with_words_of_another(lh, env, said, change, turns):      # noqa: F811
+    """改一条提醒，模型摘的几样里补进了清单上另一条扣着的提醒的字：这一轮在本机答；改了的，这一条、那处改动也出自那一条。没补的照常发。"""
     c = lh.client()
     remind(lh, ("去青栎公司谈跳槽", "后天早上8点"))
     chat(lh, c, uid(), "后天早上8点提醒我，别告诉别人")
@@ -1058,11 +1093,13 @@ def test_a_reminder_reworded_with_words_of_another(lh, env, said, what, held):  
     chat(lh, c, conv := uid(), "明天早上8点提醒我取大提琴", cloud=["好。"])
     remind(lh)
     lh.local.correct = True
-    lh.local.answers[CORRECT] = {"changes": [{"target": "r1", "action": "reword", "what": what, "when": None, "once": False, "reason": None}]}
+    lh.local.answers[CORRECT] = {"changes": [{"target": "r1", "what": None, "when": None, "once": False, "reason": None, **change}]}
+    held = turns != 2
     chat(lh, c, conv, "取大提琴那条" + said, cloud=None if held else ["好。"])
     lh.local.correct = False
-    r = next(r for r in reminders(env) if r["text"] == what and r["conversation_id"] == conv)
-    assert len(r["seen"]["turns"]) == (3 if held else 2)
+    p, [r] = head(env, conv, 2), [r for r in reminders(env) if r["conversation_id"] == conv]
+    assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
+    assert (WORD in p["local_note"], "没动" in p["local_note"]) == (turns == 1, turns == 1) and len(r["seen"]["turns"]) == turns
 
 
 def test_the_line_that_took_its_place(lh, env):                          # noqa: F811

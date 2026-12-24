@@ -354,8 +354,8 @@ def test_errands_as_material_come_whole(env):
         eid, t = f"2026-12-0{n}-100000", ms(f"2026-12-0{n}T10:00:00")
         step = {"do": "fill", "state": "done", "url": "https://visa.example.com", "site": "visa.example.com", "title": "申请", "page": "申请人", "group": "基本信息",
                 "why": None, "new_site": None, "basis": "said", "source": "他说的", "cites": [{"t_ms": t, "pasted": False, "line": "照这个填"}], "exact": True}
-        return [{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": "填签证表。" * times, "typed": ""}},
-                *({"source": "mac:errand", "kind": "errand.step", "ext_id": f"{eid}/t{k}", "t_event_ms": t + k,
+        return [{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "tz_offset_min": 0, "payload": {"errand": eid, "said": "填签证表。" * times, "typed": ""}},
+                *({"source": "mac:errand", "kind": "errand.step", "ext_id": f"{eid}/t{k}", "t_event_ms": t + k, "tz_offset_min": 0,
                    "payload": {"errand": eid, **step, "on": f"第 {k} 格", "cell": f"c{k}", "value": f"值{n}-{k}"}} for k in range(1, 21))]
     env.w.upload([r for n, times in ((1, 4), (2, 1), (3, 6), (4, 5)) for r in errand(n, times)])
     env.project()
@@ -622,6 +622,20 @@ def test_only_the_time_it_was_said_and_the_one_who_said_it_change(answer, source
     assert gateway.fix_said(answer, source) == right
 
 
+def test_a_long_run_of_blanks_is_read_once():
+    """网页、屏幕上的字里常有一长串空格。同一串从每一格重新看一遍，两万个就要好几秒，这期间整个服务都不回话。认得的一样：空白再多，也只当隔开。"""
+    blanks, clean = " " * 20000, "\u3000" * 20000
+    t0 = time.monotonic()
+    assert gateway.plain(f"甲{blanks}乙{clean}丙{blanks}\n{clean}丁\r\n \u2028 戊\x1f己") == f"甲{blanks}乙{clean}丙 丁 戊\x1f己"
+    assert gateway.plain("\n" * 20000 + "甲" + " \n" * 10000) == " 甲 "
+    for gap in ("", " ", blanks):
+        assert gateway.fix_said(f"momo{gap}说「改到周日下午三点」", _GROUP) == f"Sarah{gap}说「改到周日下午三点」"
+        for after in (f"{gap}，{gap}不是", f"{gap}吗", f"，{gap}没有吧", f"{gap}？"):                 # 在问、说不是：不改
+            assert gateway.fix_said(f"momo 说「改到周日下午三点」{after}", _GROUP) == f"momo 说「改到周日下午三点」{after}"
+        assert gateway.fix_said(f"momo 说「改到周日下午三点」{gap}，{gap}行", _GROUP) == f"Sarah 说「改到周日下午三点」{gap}，{gap}行"
+    assert time.monotonic() - t0 < 2
+
+
 def test_the_days_ahead_are_found_where_they_were_talked_about(env, tmp_path):
     """问以后哪天有什么事：那几天的记录还是空的。查日历，和以前的记录里说到那一天的（「14 号」「Monday 14th」「下周一」），别的日子的、门牌号不要。"""
     env.w.upload([said("2026-12-05T18:12:00", "老宋", "那个旧沙发我要了，14 号傍晚六点过来搬", "老宋"), said("2026-12-08T15:02:00", "Hannah", "Kestrel demo is moving to Monday 14th, 10:30", "#proj", "Slack"),
@@ -717,6 +731,39 @@ def test_a_password_listed_in_the_second_look_is_deleted_everywhere(env, tmp_pat
     assert not any("2580" in c["value"] for c in t["codes"]) and {"type": "密码", "chars": 10} in t["removed"]
     with env.pool.connection() as conn:
         assert not [c for c in gateway.candidates(conn, Dictionary(), "Europe/London") if "2580" in c["name"] or c["name"] == SECRET]
+
+
+def test_a_password_he_said_in_an_earlier_turn_is_deleted_when_it_stands_alone(env, tmp_path):
+    """前一轮他说了「密码是 …」，这一轮光说那一串：发给云端的全文里没有它，也不编代号。"""
+    local, cloud = fakes(env, tmp_path)
+    cloud.answers += [["好的。"], ["好的。"]]
+    local.prepare = {"materials": [], "question": "阁楼的密码是 x9Kp27，记一下", "entities": []}
+    ask(env, chat(env), "阁楼的密码是 x9Kp27，记一下", "again")
+    local.prepare = {"materials": [], "question": "x9Kp27 连不上", "entities": []}
+    assert ask(env, chat(env), "x9Kp27 连不上", "again")[-1]["type"] == "done"
+    assert all("x9Kp27" not in json.dumps(b["messages"], ensure_ascii=False) for b in cloud.bodies) and f"{SECRET} 连不上" in cloud.bodies[1]["messages"][-1]["content"]
+    assert not any("x9Kp27" in c["value"] for c in env.r.get("/v1/gateway/turns", conversation="again")["turns"][0]["codes"])
+
+
+def test_a_password_he_just_said_is_deleted_from_the_rewritten_question(env, tmp_path):
+    """这一轮的原话写明了是密码，本机模型改写的问题、挑的资料里只剩那一串：也删。"""
+    local, cloud = fakes(env, tmp_path)
+    cloud.answers.append(["好的。"])
+    local.prepare = {"materials": ["12 月 8 日，路由器上贴着 quince77。"], "question": "路由器输 quince77 连不上怎么办？", "entities": []}
+    assert ask(env, chat(env), "WiFi 密码是 quince77，路由器连不上怎么办", "now")[-1]["type"] == "done"
+    text = cloud.bodies[0]["messages"][-1]["content"]
+    assert "quince77" not in text and text.count(SECRET) == 2
+
+
+def test_a_password_said_in_a_round_that_failed_is_deleted(env, tmp_path):
+    """那一轮出错了、没答完，他说的密码照样记得。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = "断在半截"
+    assert ask(env, chat(env), "阁楼的密码是 x9Kp27，记一下", "broke")[-1]["type"] == "error"
+    cloud.answers.append(["好的。"])
+    local.prepare = {"materials": [], "question": "x9Kp27 连不上", "entities": []}
+    assert ask(env, chat(env), "x9Kp27 连不上", "broke")[-1]["type"] == "done"
+    assert "x9Kp27" not in json.dumps(cloud.bodies[0]["messages"], ensure_ascii=False)
 
 
 def test_the_background_scan_does_not_ask_for_passwords():
@@ -1038,11 +1085,6 @@ def test_other_line_separators_do_not_cut_an_answer():
     assert cli_ask(http, "问", None, out=out, err=io.StringIO()) == 0 and out.getvalue() == said + "\n"
 
 
-def grant(env, topic: str, send: bool | None) -> None:
-    with env.pool.connection() as conn, conn.transaction():
-        consent.put(conn, env.ctx.blobs, 1 << 20, topic, send, {"by": "cli"}, said="编的")
-
-
 def test_what_the_words_miss_is_asked_first(env, tmp_path):
     """词没认出来的，查资料以前先问本机模型：有就只在本机答，挑资料、换代号都不做；没有照常发。连不上：这一轮出错，什么都不发。"""
     local, cloud = fakes(env, tmp_path)
@@ -1185,8 +1227,9 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
     assert (v["status"], v["error_code"], "answer" in v) == ("failed", "local_model", False)
     # 200 以后才报错的
     env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'data: {"error": {"message": "out of memory"}}\n\n')))
-    with pytest.raises(ModelUnavailable, match="out of memory"):
+    with pytest.raises(ModelUnavailable) as e:
         list(env.ctx.vision.stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
+    assert str(e.value) == "模型答到一半报错" and "out of memory" in e.value.answer       # 原文不进话里
 
 
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────

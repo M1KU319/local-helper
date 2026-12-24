@@ -62,11 +62,11 @@ struct ReconnectTests {
         m.open(c)
         m.send("周五几点", in: c)
         var q = m.messages(in: c)[0]
-        (q.seq, q.turn) = (2, 1)
+        (q.seq, q.place, q.turn) = (2, 2, 1)
         let turn = Turn(conversationID: c, turn: 1, questionMessageID: q.id, answerMessageID: "\(c)/1", status: .done, error: nil,
                         startedMs: 1, endedMs: 2, model: "m")
         let answer = Message(id: "\(c)/1", conversationID: c, seq: 3, role: .assistant, proactive: false, text: "十点", createdMs: 2,
-                             deviceID: nil, turn: 1)
+                             deviceID: nil, turn: 1, place: 3)
         client.add(SyncPage(items: [.message(seq: 2, q), .turn(seq: 3, turn), .message(seq: 3, answer)], cursor: "3", more: false, freshness: [:]))
         try await m.syncOnce(wait: 0)
         client.push(.accepted(turn: 1, message: q, conversation: nil), n: 0)

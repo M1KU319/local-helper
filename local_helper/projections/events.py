@@ -113,7 +113,7 @@ def event_of(obj: dict, sent: datetime) -> dict | None:
 
 class JsonLdEventsProjector(Projector):
     name = "events_jsonld"
-    version = 3              # 2：改回旧值、删了又恢复的也收得到（总账的版本规则）；3：没写时区的时间不猜
+    version = 3              # 2：改回旧值、删了又恢复的也收得到（总账的版本规则）；3：没写时区的时间不猜，库里存不下的字、数换掉，@graph 里的不重复抄
 
     def wants(self, rec: dict) -> bool:
         return rec["kind"] == "email"
