@@ -301,7 +301,7 @@ def test_a_name_read_before_the_erase_is_not_written_after_it(lh, env, malformed
 # ───────────── 写在问完云端、等完 Apple 以后的 ─────────────
 
 def test_a_turn_that_carries_an_erased_habit_is_not_written(lh, env):
-    """云端正在答，这一轮发出去的话里带着的一条习惯删了：答完那一版不写。"""
+    """云端正在答，这一轮发出去的话里带着的一条习惯删了：答的不写，只记没答完；里面没有那一条。"""
     c = lh.client()
     h = keep(lh)
     conv, gate = uid(), threading.Event()
@@ -312,10 +312,11 @@ def test_a_turn_that_carries_an_erased_habit_is_not_written(lh, env):
             break
     assert WORD in json.dumps(lh.cloud.bodies[-1], ensure_ascii=False)
     forget(lh, h)
-    before = env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn'")
     gate.set()
-    assert follow(stream)["end"]["error"] == "erased"
-    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn'") == before
+    assert follow(stream)["end"]["error"] == "material_erased"
+    p = env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")
+    assert (p["status"], p["error_code"]) == ("failed", "material_erased") and "前半句" not in str(p)
+    nowhere(lh)
 
 
 @pytest.mark.parametrize("replies", [[(200, None)], [(503, "ServiceUnavailable")], [(400, "BadDeviceToken")], [(429, "TooManyRequests"), (200, None)]],

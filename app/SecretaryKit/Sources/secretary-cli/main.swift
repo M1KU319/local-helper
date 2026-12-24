@@ -28,7 +28,9 @@ let usage = """
       drop 编号 --seen 看到的那句         不用了，等于在文件里删这一行
       undo 编号 --seen 看到的那句         撤销秘书记下的一件事（f12、h3；它换掉的那条回来；不是彻底删除）
       unfix 编号                          撤销在对话里让它改的（改回原来的）
-      learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”；问发不发云端的答 once|always|never
+      learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”
+      learn 编号 once|always|never --seen 看到的那几类
+                                          答发不发云端；--seen 是卡片上问的（健康、钱），现在问的不是这几类就不算
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
 
       --state   默认 ~/Library/Application Support/SecretaryCLI/state.json
@@ -183,13 +185,9 @@ do {
     case "turn":
         guard args.count == 2, let turn = Int(args[1]) else { fail(usage) }
         let d = try await client.detail(in: args[0], turn: turn)
-        print("第 \(d.turn.turn) 轮，\(d.turn.status.rawValue)，发到云端：\(d.record.cloudCalled.map { $0 ? "是" : "否" } ?? "—")")
+        print("第 \(d.turn.turn) 轮，\(d.turn.status.rawValue)，发到云端：\(d.turn.stayedOnMac ? "否" : "是")\(d.whoAnswered.map { "，谁答的：\($0)" } ?? "")")
         for s in d.explain { print("【\(s.title)】\n" + s.lines.joined(separator: "\n")) }
-        if let o = d.record.outgoing {
-            for line in o.messages { print("--- \(line.role) ---\n\(line.content)") }
-        } else {
-            print("没有发到云端")
-        }
+        for line in d.turn.stayedOnMac ? [] : d.record.outgoing?.messages ?? [] { print("--- \(line.role) ---\n\(line.content)") }
         for c in d.record.codes ?? [] { print("\(c.code) = \(c.value)（\(c.category)）") }
     case "decisions":
         let query = DecisionQuery(limit: option("--limit").map { Int($0)! }, before: option("--before").map { Int($0)! },
@@ -234,14 +232,15 @@ do {
         let k = try await client.undo(correction: args[0])
         print("\(k.id) \(k.status.rawValue)：\(k.line)")
     case "learn":
+        let seen = option("--seen")
         guard args.count >= 2 else { fail(usage) }
-        let answer: LearnAnswer = switch args[1] {
-        case "yes": .yes
-        case "no": .no
-        case "edit" where args.count > 2: .edit(args[2...].joined(separator: " "))
-        case "once": .once
-        case "always": .always
-        case "never": .never
+        let answer: LearnAnswer = switch (args[1], seen) {
+        case ("yes", nil) where args.count == 2: .yes
+        case ("no", nil) where args.count == 2: .no
+        case ("edit", nil) where args.count > 2: .edit(args[2...].joined(separator: " "))
+        case ("once", let seen?) where args.count == 2: .once(seen: seen)
+        case ("always", let seen?) where args.count == 2: .always(seen: seen)
+        case ("never", let seen?) where args.count == 2: .never(seen: seen)
         default: fail(usage)
         }
         let l = try await client.answer(learn: args[0], answer)

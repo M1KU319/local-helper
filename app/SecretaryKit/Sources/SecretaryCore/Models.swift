@@ -43,11 +43,15 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var learnID: String?
     /// 后台的毛病（`reason: "job_failed"`）什么时候好的：Mac 把同一条改成好了的。还没好、没有“好了”这一说的为 nil。
     public var fixedMs: Int?
-    /// 只在本机：秘书主动发的一条改过以后（`seq` 变大），头一版的 `seq`。它留在原来的位置。
-    var place: Int?
+    /// 它第一次写下的位置：同一条改写了（重新答了、擦掉了几个字、毛病好了），`seq` 变大，这个不变。排在哪照它。
+    /// 和 `seq` 一样，Mac 还没收下的没有。
+    public var place: Int?
+    /// 只在本机：`text` 是从哪一个 `seq` 起是这几个字的（`Cache.merge` 记）。没有就是从这一版（`seq`）起。
+    var textSeq: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, seq, role, proactive, text, turn, reason, memo, place
+        case textSeq = "text_seq"
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
         case deviceID = "device_id"
@@ -119,6 +123,18 @@ public struct Turn: Codable, Sendable, Hashable {
         case startedMs = "started_ms"
         case endedMs = "ended_ms"
         case answeredBy = "answered_by"
+    }
+}
+
+/// 发没发给云端，只看 `cloudCalled`，不看谁答的：先只在 Mac 上答、你点了发、没答成的，回答还是 Mac 上的，话已经发出去了。
+extension Turn {
+    /// 这一轮什么都没发给云端。
+    public var stayedOnMac: Bool { cloudCalled == false }
+
+    /// 回答下面那个入口写什么。
+    public var answerLabel: String {
+        guard answeredBy == "local" else { return "发给云端的原文" }
+        return stayedOnMac ? "只在 Mac 上答的，没发给云端" : "发给过云端；这是 Mac 上的回答"
     }
 }
 
@@ -268,6 +284,31 @@ public struct TurnDetail: Codable, Sendable, Hashable {
     public var record: TurnRecord
     /// 答的过程，入口写好的几节（查资料、整理、换代号、提醒），原样显示。
     public var explain: [ExplainSection]
+
+    public var title: String { turn.stayedOnMac ? "这一轮的留底" : "发给云端的原文" }
+
+    /// 这一页开头的那段说明。
+    public var about: String {
+        turn.stayedOnMac ? "下面是答的过程。都在你的 Mac 上做的，这一轮什么都没发给云端。"
+            : "下面先是答的过程，再是这一轮发给云端的全部内容，一字不差。名字、号码在发出前已换成代号；代号对照只在你的 Mac 和这台设备上。"
+    }
+
+    /// 谁答的；云端答的、没答出来的是 nil。你点了发以后走到了哪一步，这里只说一句，为什么写在「答的过程 · 发不发云端」里。
+    public var whoAnswered: String? {
+        guard record.answeredBy == "local" else { return nil }
+        if turn.stayedOnMac {
+            return record.resent == nil ? "只在 Mac 上答（没发给云端）" : "只在 Mac 上答（你点过发，没有发出去）"
+        }
+        let went = switch (record.resent?.state, record.resent?.errorCode) {
+        case ("sending"?, _): "正在发给云端重答"
+        case ("withdrawn"?, _), ("failed"?, "dictionary"?): "以前发给过云端，没答成；这次没有发"
+        case ("failed"?, _): "发给云端重答，没答成"
+        case ("interrupted"?, _): "发给云端重答，没答完 Mac 上的入口就重启了"
+        case ("gone"?, _): "发给过云端；用到的东西后来彻底删了，没有云端的回答"
+        default: "发给过云端"
+        }
+        return "Mac 上的回答（\(went)）"
+    }
 }
 
 /// 答的过程里的一节：标题和几行中文。
@@ -590,6 +631,19 @@ public struct TurnRecord: Codable, Sendable, Hashable {
         public var found: String
     }
 
+    /// 先只在 Mac 上答、后来你点了发：重答走到了哪一步（`gateway.resend`）。
+    public struct Resent: Codable, Sendable, Hashable {
+        /// `sending` / `done` / `failed` / `interrupted` / `withdrawn`（没有发）/ `gone`（用到的东西彻底删了）。
+        public var state: String
+        /// `failed` 时哪一头出的错；`dictionary`：词典读不了，没有发。
+        public var errorCode: String?
+
+        enum CodingKeys: String, CodingKey {
+            case state
+            case errorCode = "error_code"
+        }
+    }
+
     public var status: String?
     public var question: String?
     public var answer: String?
@@ -607,9 +661,11 @@ public struct TurnRecord: Codable, Sendable, Hashable {
     public var answeredBy: String?
     /// 先只在本机答、后来你点了发的：本机那一版回答。
     public var localAnswer: String?
+    /// 没点过发的没有。
+    public var resent: Resent?
 
     enum CodingKeys: String, CodingKey {
-        case status, question, answer, outgoing, codes, caught, usage, error
+        case status, question, answer, outgoing, codes, caught, usage, error, resent
         case answerRaw = "answer_raw"
         case tookMs = "took_ms"
         case errorCode = "error_code"
@@ -990,19 +1046,34 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case .yes, .edited: "记下了（你的习惯）：\(line)"
         case .always, .never: "定下了：\(line)。在“发不发云端”里能改"
         case .no: "好，不记"
-        case .once: "这次发了：云端重答，回答换成云端的"
+        case .once: "你点了“这次发”"
         }
+    }
+
+    /// 问发不发云端的，按钮上面那一句：这次问的是哪几类。按钮送出去的 `seen` 和它是同一个 `line`，点的就是看到的这几类。
+    public var asks: String? {
+        about == .cloud && status == .asked ? "这次问的是：\(line)" : nil
     }
 }
 
-/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。问发不发云端的：once、always、never。
+/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。
+/// 问发不发云端的：这次发、这类以后都发、这类不发，都带着 `seen`：你看到的那张卡片问的是哪几类（`Learn.line`）。
+/// Mac 上现在问的不是这几类就不算，抛 `cardChanged`。
 public enum LearnAnswer: Encodable, Sendable, Hashable {
     case yes
     case no
     case edit(String)
-    case once, always, never
+    case once(seen: String), always(seen: String), never(seen: String)
 
-    enum CodingKeys: String, CodingKey { case answer, line }
+    enum CodingKeys: String, CodingKey { case answer, line, seen }
+
+    /// 问发不发云端的才有：你看到的那张卡片问的是哪几类。
+    public var seen: String? {
+        switch self {
+        case .once(let seen), .always(let seen), .never(let seen): seen
+        case .yes, .no, .edit: nil
+        }
+    }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1016,6 +1087,7 @@ public enum LearnAnswer: Encodable, Sendable, Hashable {
         case .always: try c.encode("always", forKey: .answer)
         case .never: try c.encode("never", forKey: .answer)
         }
+        try c.encodeIfPresent(seen, forKey: .seen)
     }
 }
 

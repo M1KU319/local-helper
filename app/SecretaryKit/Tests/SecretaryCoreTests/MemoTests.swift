@@ -18,7 +18,7 @@ struct MemoTests {
     /// 例子里会变的值是占位：seq 依次编号，created_ms 换成一个编的数。
     func items(_ key: String) throws -> [SyncItem] {
         var text = try String(contentsOf: Self.vector, encoding: .utf8)
-            .replacingOccurrences(of: "\"<created_ms>\"", with: "1799748070000")
+            .replacingOccurrences(of: "\"<created_ms>\"", with: "1799748070000").replacingOccurrences(of: "\"<place>\"", with: "100")
         var n = 100
         while let r = text.range(of: "\"<seq>\"") {
             text.replaceSubrange(r, with: String(n))
@@ -76,12 +76,12 @@ struct MemoTests {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
                                             options: .init(pace: .zero, deltaPace: .zero))
         let store = FileStore(directory: dir)
-        let m = AppModel(client: fake, device: me, store: store, pairing: nil)
+        let m = AppModel(client: fake, device: me, store: store, pairing: .made)
         try await m.syncOnce(wait: 0)
         await fake.erase(memo: memo)
         var asked = 0, broken = true
         m.onErasedMemos = { ids in
-            let onDisk = AppModel(client: fake, device: me, store: store, pairing: nil)
+            let onDisk = AppModel(client: fake, device: me, store: store, pairing: .made)
             #expect(onDisk.cache.erasedMemos == [memo] && ids == [memo] && onDisk.cache.cursor == m.cache.cursor)
             asked += 1
             if broken { throw CancellationError() }
@@ -91,7 +91,7 @@ struct MemoTests {
         broken = false
         try await m.syncOnce(wait: 0)
         #expect(asked == 2 && m.cache.erasedMemos.isEmpty)
-        #expect(AppModel(client: fake, device: me, store: store, pairing: nil).cache.erasedMemos.isEmpty)
+        #expect(AppModel(client: fake, device: me, store: store, pairing: .made).cache.erasedMemos.isEmpty)
         try await m.syncOnce(wait: 0)
         #expect(asked == 2)
     }

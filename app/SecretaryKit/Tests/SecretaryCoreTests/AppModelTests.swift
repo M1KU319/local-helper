@@ -258,10 +258,11 @@ struct AppModelTests {
     @Test func cursorResetRebuildsFromZero() async throws {
         let store = tempStore()
         var stale = Cache()
+        stale.startOver(keepingUndelivered: true, owner: Pairing.made.deviceID)
         _ = stale.apply(SyncPage(items: [.conversation(seq: 1, Conversation(id: "gone", title: "旧库里的", createdMs: 1))], cursor: "999999",
                                  more: false, freshness: [:]))
         try store.save(stale)
-        let m = AppModel(client: demoFake(), device: me, store: store, pairing: nil)
+        let m = AppModel(client: demoFake(), device: me, store: store, pairing: .made)
         try await m.syncOnce(wait: 0)
         #expect(m.cache.conversations["gone"] == nil)
         #expect(m.conversations.count == 6)
@@ -269,10 +270,10 @@ struct AppModelTests {
 
     @Test func offlineStillShowsWhatWasSynced() async throws {
         let store = tempStore()
-        let online = AppModel(client: demoFake(), device: me, store: store, pairing: nil)
+        let online = AppModel(client: demoFake(), device: me, store: store, pairing: .made)
         try await online.syncOnce(wait: 0)
 
-        let offline = AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: nil)
+        let offline = AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: .made)
         #expect(offline.conversations.count == 6)
         #expect(offline.messages(in: FakeDemo.review).count == 5)
         await #expect(throws: SecretaryError.macUnreachable) { try await offline.syncOnce(wait: 0) }

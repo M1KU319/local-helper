@@ -147,7 +147,8 @@ def test_a_change_made_before_the_erase_is_not_made_again(lh, env, other, monkey
 # ───────────── 用到的资料删了：这一轮停下，办了的照样告诉他 ─────────────
 
 def test_a_turn_stopped_by_an_erase_says_what_it_did(lh, env):
-    """提醒建好了，云端正在答，发出去的话里带着的一条习惯删了：回答停下，对话里说一句已经建了；同一句再发来，不再建。"""
+    """提醒建好了，云端正在答，发出去的话里带着的一条习惯删了：对话、他那句都在，这一轮记成没答完（照擦过的那一版写），每台设备都知道它完了；
+    对话里说一句已经建了。同一个编号再发来，说的还是没答完；他用原话再问一遍，是新的一轮，不再建。"""
     c, h, conv, mid, gate = lh.client(), keep(lh), uid(), uid(), threading.Event()
     lh.local.answers[ASKED], lh.local.remind = items(("交房租", "明天上午九点")), True
     lh.cloud.answers.append(["前半句", gate, "后半句"])
@@ -157,13 +158,24 @@ def test_a_turn_stopped_by_an_erase_says_what_it_did(lh, env):
             break
     forget(lh, h)
     gate.set()
-    assert follow(stream)["end"]["error"] == "erased"
+    end = follow(stream)["end"]
+    assert (end["error"], end["detail"]) == ("material_erased", "用到的一样资料刚彻底删了，这一轮没答完。可以再问一遍")
+    p = turn_of(env, conv, 1)
+    assert (p["status"], p["error_code"], p["error"], p["question"], p["cloud_called"]) == ("failed", "material_erased", end["detail"], RENT, True)
+    assert "outgoing" in p and "answer" not in p and (conv, 1) not in lh.app.runs
+    nowhere(lh)
+    other = lh.client().sync("0")["items"]                             # 另一台设备
+    assert [i["turn"]["error_code"] for i in other if i["type"] == "turn"][-1] == "material_erased"
+    assert [i["message"]["text"] for i in other if i["type"] == "message" and i["message"]["role"] == "user"] == [RENT]
+    assert not any(i["type"] == "erased" and (i["erased"]["messages"] or i["erased"]["turns"] or i["erased"]["conversations"]) for i in other)
     (m,) = proactive(env, "made")
     assert m["conversation_id"] == conv and m["turn"] == 1 and "交房租" in m["text"]
-    follow(c.send(conv, mid, RENT))                                   # App 没等到结尾，同一个编号再发
+    again = follow(c.send(conv, mid, RENT))["end"]                    # App 没等到结尾，同一个编号再发
+    assert (again["error"], again["detail"]) == (end["error"], end["detail"]) and lh.cloud.calls == 1
     lh.cloud.answers.append(["好"])
-    follow(c.send(conv, uid(), RENT))                                 # 他自己又说一遍
-    assert [r["text"] for r in listed(lh)] == ["交房租"] and len(proactive(env, "made")) == 1
+    end = follow(c.send(conv, uid(), RENT))["end"]                    # 他自己又说一遍
+    assert end["type"] == "done" and end["turn"]["turn"] == 2
+    assert [r["text"] for r in listed(lh)] == ["交房租"] and len(proactive(env, "made")) == 1 and "已经有了" in outgoing_user(lh)
 
 
 # ───────────── 没做完的步子里不留被删的字 ─────────────

@@ -354,8 +354,8 @@ def test_errands_as_material_come_whole(env):
         eid, t = f"2026-12-0{n}-100000", ms(f"2026-12-0{n}T10:00:00")
         step = {"do": "fill", "state": "done", "url": "https://visa.example.com", "site": "visa.example.com", "title": "申请", "page": "申请人", "group": "基本信息",
                 "why": None, "new_site": None, "basis": "said", "source": "他说的", "cites": [{"t_ms": t, "pasted": False, "line": "照这个填"}], "exact": True}
-        return [{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": "填签证表。" * times, "typed": ""}},
-                *({"source": "mac:errand", "kind": "errand.step", "ext_id": f"{eid}/t{k}", "t_event_ms": t + k,
+        return [{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "tz_offset_min": 0, "payload": {"errand": eid, "said": "填签证表。" * times, "typed": ""}},
+                *({"source": "mac:errand", "kind": "errand.step", "ext_id": f"{eid}/t{k}", "t_event_ms": t + k, "tz_offset_min": 0,
                    "payload": {"errand": eid, **step, "on": f"第 {k} 格", "cell": f"c{k}", "value": f"值{n}-{k}"}} for k in range(1, 21))]
     env.w.upload([r for n, times in ((1, 4), (2, 1), (3, 6), (4, 5)) for r in errand(n, times)])
     env.project()

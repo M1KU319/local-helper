@@ -25,7 +25,7 @@ from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, ledger, when
 from local_helper.secretary.client import ApiError, follow
-from local_helper.secretary.heartbeat import TEMPLATE
+from local_helper.secretary.heartbeat import TEMPLATE, Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
 
@@ -702,6 +702,90 @@ def test_events_are_told_once_a_day(lh, env):
     lh.app.job_error("followup", "处理到点的跟进", ValueError("x"))
     assert [x["problem"] for x in proactive(env, "job_failed")] == ["push", "push", "job:followup"]
     assert len({x["message_id"] for x in proactive(env)}) == 3       # 都是单独的一条，没有第二版
+
+
+def lost_push(env, at: datetime, status: int | None = 400, message: str | None = None) -> None:
+    """一条没送到的推送的回执。"""
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("push.sent", uid(), {
+            "device_id": "dev_x", "env": "sandbox", "k": 1, "message_id": message or uid(), "alert_title": "秘书", "alert_body": "x",
+            "status": status, "reason": "x"}, ledger.ms(at))], 1 << 20)
+
+
+def restart(lh) -> None:
+    """入口停了再起来：内存里的都没有了。"""
+    lh.server.should_exit = True
+    lh.thread.join(10)
+    lh.app.health = Health()
+    lh.start()
+
+
+def test_what_went_wrong_later_that_day_is_told_the_next_day(lh, env):
+    """一天说一次：说过以后又出的，第二天连着一起说，一条不少、说过的不再数。入口重启过也一样。"""
+    lh.client()
+    t = local(2026, 3, 2, 10)                                        # 过去的一天：出错的时刻自己写
+
+    def wrong(name: str, n: int, at: datetime) -> None:
+        with env.pool.connection() as conn:
+            conn.execute("INSERT INTO projection_errors (name, record_seq, error, at) SELECT %s, m + i, 'x', %s"
+                         " FROM (SELECT coalesce(max(record_seq), 0) AS m FROM projection_errors) x, generate_series(1, %s) i", (name, at, n))
+
+    def said() -> list[str]:
+        return [x["text"].split("。")[0] for x in proactive(env, "job_failed")]
+    wrong("search", 1, t - timedelta(minutes=10))
+    lost_push(env, t - timedelta(minutes=9))
+    lh.beat(t)
+    one = ["投影器 search 有 1 条记录没处理成", "有一条推送没发到手机（Apple 回 400 x，设备 dev_x）"]
+    assert said() == one
+    wrong("search", 3, t + timedelta(minutes=10))
+    wrong("vectors", 2, t + timedelta(minutes=11))                   # 另一个投影器头一次出错：当场就说
+    lost_push(env, t + timedelta(minutes=12))
+    lost_push(env, t + timedelta(minutes=13), 410)
+    lh.beat(t + timedelta(minutes=30))
+    assert said() == [*one, "投影器 vectors 有 2 条记录没处理成"]
+    lh.beat(t + timedelta(minutes=60))
+    restart(lh)                                                      # 说到哪儿了不能忘
+    lh.beat(t + timedelta(days=1))
+    more = [*one, "投影器 vectors 有 2 条记录没处理成", "投影器 search 有 3 条记录没处理成", "有 2 条推送没发到手机（最近一条：Apple 回 410 x，设备 dev_x）"]
+    assert said() == more
+    lh.beat(t + timedelta(days=2))
+    assert said() == more                                            # 没有新的：不再说
+
+
+def test_an_error_written_by_a_transaction_that_began_before_the_beat_is_told(lh, env):
+    """投影器的事务先开始、心跳看过以后才提交：那条错的时刻在说过的以前，下次照样数到。"""
+    lh.client()
+    now = datetime.now().astimezone()
+    beat = lambda: {k: text.split("。")[0] for k, text, _ in lh.app.health.run(lh.app, datetime.now().astimezone())[3]}       # noqa: E731
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error, at) VALUES ('search', 1, 'x', %s)", (now - timedelta(hours=1),))
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES ('search', 2, 'x')")
+        *_, events = lh.app.health.run(lh.app, datetime.now().astimezone())
+        (_, text, upto), = events
+        assert "有 1 条" in text
+        lh.app.write([ledger.record("audit.beat", "b", {"health": {"told": [{"problem": "records:search", "text": text, **upto}]}}, ledger.now_ms())], since=None)
+    assert beat() == {"records:search": "投影器 search 有 1 条记录没处理成"}
+
+
+def test_a_push_waiting_to_be_sent_again_when_it_restarts_is_told(lh, env):
+    """Apple 忙（5xx、429）：过一会儿再送，等着的时候不算没送到。等着的时候入口重启了，没有人再送：说没送到。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.app.pusher.wait_5xx = lh.app.pusher.wait_429 = 1000
+
+    def lost() -> list[str]:
+        return [text for k, text, _ in lh.app.health.run(lh.app, datetime.now().astimezone())[3] if k == "push"]
+    lh.apns.replies = [(503, "ServiceUnavailable"), (429, "TooManyRequests"), (200, None)]
+    mids = [lh.app.say(INBOX, "learn", f"编的话 {i}", "编的话", since=None, extra={}) for i in range(3)]
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent'") == 3)
+    assert len(mids) == 3 and lost() == []                           # 都还有人管
+    restart(lh)
+    (text,) = lost()
+    assert text.startswith("有 2 条推送没发到手机（最近一条：Apple 回 ") and len(lh.apns.got) == 3
+    with env.pool.connection() as conn:
+        auth.revoke_device(conn, c.device_id)
+    assert lost() == []                                              # 解除了配对的手机：不用说
 
 
 def test_stuck_projector_is_told(lh, env):

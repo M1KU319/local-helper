@@ -701,7 +701,7 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
         used, here = r["memory"], r.get("no_cloud") or r.get("refused") or r.get("stay")
-        who = "给本地模型看的" if here else "留着没发的" if r.get("answered_by") == "local" else "发给云端的"
+        who = "给本地模型看的" if here else "发给云端的" if r.get("cloud_called") else "留着没发的"
         lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if here else "（只挑和这句话有关的）")
                      + f"、你的习惯 {len(used['habits'])} 条")
         if used.get("left"):
