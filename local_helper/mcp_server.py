@@ -19,6 +19,7 @@ about_me、my_habits 读秘书记住的事（/v1/memory/facts、/v1/memory/habit
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import datetime
 from typing import Annotated
@@ -187,7 +188,9 @@ def build(http: httpx.Client) -> MCPServer:
 def main() -> None:
     http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=60, trust_env=False,      # 直连，不走系统的代理
                         headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_READ_TOKEN']}"})
-    build(http).run()
+    server = build(http)              # 它把日志级别开到 INFO
+    logging.getLogger("httpx").setLevel(logging.WARNING)     # 不然每次查都把整条网址写到标准错误，里面有检索的词
+    server.run()
 
 
 if __name__ == "__main__":

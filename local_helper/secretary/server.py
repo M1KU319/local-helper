@@ -36,7 +36,6 @@ import secrets
 import sys
 import threading
 import time
-import traceback
 import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -57,7 +56,7 @@ from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
 from ..embedder import make_embedder
-from ..projections import Ctx, run_all
+from ..projections import Ctx, run_all, where
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
@@ -281,14 +280,14 @@ def _line(v) -> str | None:
     return s if len(s.splitlines()) == 1 and len(s) <= memory.MAX_LINE else None
 
 
-def where(e: BaseException) -> str:
-    """日志里写的出错：只有类型和最后几层的文件、行号，不带异常的内容（里面可能有模型原文、真名）。"""
-    frames = traceback.extract_tb(e.__traceback__)[-3:]
-    return f"{type(e).__name__}（{' ← '.join(f'{Path(f.filename).name}:{f.lineno}' for f in reversed(frames))}）"
-
-
 def _at(ms: int) -> datetime:
     return datetime.fromtimestamp(ms / 1000, timezone.utc)
+
+
+def _loop_error(_loop, context: dict) -> None:
+    """事件循环里没人接的出错。asyncio 自己的写法带着回调的参数和异常的内容，不用它的。"""
+    e = context.get("exception")
+    log.error("事件循环里出错：%s", where(e) if e else context["message"])
 
 
 def _exit() -> None:
@@ -374,6 +373,7 @@ class Entrance:
     async def startup(self) -> None:
         s = self.s
         self.loop = asyncio.get_running_loop()
+        self.loop.set_exception_handler(_loop_error)
         self.started = self.now()
         self.lock = await asyncio.to_thread(psycopg.connect, s.dsn, autocommit=True)   # 一直拿着，进程退出才放
         if not self.lock.execute("SELECT pg_try_advisory_lock(%s) AS ok", (ONE_ENTRANCE,)).fetchone()[0]:
@@ -454,6 +454,10 @@ class Entrance:
         except Outer as e:
             await plain(send, e.status, e.problem)
             log.info("外层 %d：%s", e.status, e)
+            return
+        except Exception as e:  # noqa: BLE001 —— 验签的时候出错（例如数据库连不上）：没解开信封，只能回外层的状态码
+            log.error("外层出错：%s", where(e))
+            await plain(send, 503)
             return
         reply, what = Reply(send, hctx, enc, lis), "（信封不对）"
         try:
@@ -1606,4 +1610,5 @@ def create_app() -> Entrance:
     """uvicorn --factory 用：照 .env 起。"""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    threading.excepthook = lambda a: log.error("后台线程 %s 出错：%s", a.thread and a.thread.name, where(a.exc_value))
     return Entrance(Settings.from_env())

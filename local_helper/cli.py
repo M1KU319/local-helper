@@ -60,8 +60,8 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
                 said += ev["text"]
                 print(ev["text"], end="", file=out, flush=True)
             elif ev["type"] == "error":
-                print(f"\n出错（{ev['error']}）：{ev['detail']}（对话 {ev['conversation']} 第 {ev['turn']} 轮，已记进留底）",
-                      file=err)
+                at = f"对话 {ev['conversation']} 第 {ev['turn']} 轮" if ev["turn"] else "还没开始答，没有留底"
+                print(f"\n出错（{ev['error']}）：{ev['detail']}（{at}）", file=err)
                 return 1
             else:
                 print(file=out)

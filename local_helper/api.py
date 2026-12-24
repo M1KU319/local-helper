@@ -55,7 +55,7 @@ from .cloud import make_cloud
 from .config import Settings
 from .db import make_pool
 from .embedder import Embedder, make_embedder
-from .projections import Ctx
+from .projections import Ctx, where
 from .projections.registry import REGISTRY
 from .projections.screen import SEGMENT
 from .projections.summary import HOUR
@@ -66,6 +66,39 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 CONVERSATION = r"^[A-Za-z0-9_-]{1,64}$"
 _UNSET = object()
 log = logging.getLogger("local_helper.api")
+
+
+def _no_query(r: logging.LogRecord) -> bool:
+    """uvicorn 的访问日志不写查询串：里面是检索用的词，彻底删除管不到日志。"""
+    client, method, path, *rest = r.args
+    r.args = (client, method, path.split("?")[0], *rest)
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_no_query)
+
+
+class Quiet:
+    """没人接的出错在这里接住：日志里只写类型和行号，回 500；已经开始传的断开。再往外抛，uvicorn 会把异常的内容整段写进日志。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def out(msg) -> None:
+            nonlocal started
+            started = True
+            await send(msg)
+        try:
+            await self.app(scope, receive, out)
+        except Exception as e:  # noqa: BLE001
+            log.error("接口出错：%s %s：%s", scope["method"], scope["path"], where(e))
+            if not started:
+                await JSONResponse({"detail": "接口出错，原因在 data/logs/api.log"}, 500)(scope, receive, send)
 
 
 @dataclass
@@ -125,6 +158,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         pool.close()
 
     app = FastAPI(title="local-helper", version=__version__, lifespan=lifespan)
+    app.add_middleware(Quiet)
     app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
     app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
 
@@ -414,15 +448,16 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             lock = locks.setdefault(conversation, threading.Lock())
 
         def lines():
+            turn = None                    # 还没定下是第几轮就出错的：没有这一轮，总账里也没有
             with lock:
-                read_back()
-                with pool.connection() as conn:
-                    turn = gateway.next_turn(conn, conversation)
                 try:
+                    read_back()
+                    with pool.connection() as conn:
+                        turn = gateway.next_turn(conn, conversation)
                     for ev in gw.ask(conversation, turn, body.text):
                         yield json.dumps(ev, ensure_ascii=False) + "\n"
-                except Exception as e:  # noqa: BLE001 —— 已经开始传了，状态码改不了：最后一行说出了什么错（这一轮已记进总账）
-                    log.exception("秘书网关：对话 %s 第 %d 轮出错", conversation, turn)
+                except Exception as e:  # noqa: BLE001 —— 已经开始传了，状态码改不了：最后一行说出了什么错
+                    log.error("秘书网关：对话 %s 第 %s 轮出错：%s", conversation, turn, where(e))
                     yield json.dumps({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e),
                                       "conversation": conversation, "turn": turn}, ensure_ascii=False) + "\n"
 
