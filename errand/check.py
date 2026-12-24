@@ -17,8 +17,10 @@ evidence 的 step_id 和 observation_id）、查回答的几样（每条都判�
     很久以前交的那一次，都不算；申请号按以前就在网页上、同一种写了好几个的，看不出是不是这一次的。
     哪一页上有了确认的字和申请号就算交上了，之后再按什么都抹不掉；之后又按了改不回的（撤回、取消……）要他看，
     别的做没做成不知道的（打印回执弹了个框）只告诉他一句。
-    按了以后的网页一个确认的字都认不出、也没写着没成的，页上有编号，才问本机 Qwen 一句（reported）：这一页是不是说他办的这件事办成了，引一句原文
-    （「挂号成功」「Your slot is booked」）。程序查：引的那句真在那一页上；那一句里没有「没、未、不、如果、not、if」这类。少一样就是没认出确认页。
+    词会认错（「照片提交成功」「申请已提交，待支付」），所以词认出来的那一页还要问本机 Qwen 一句（reported）：这一页是不是说他办的这件事办成了，引一句原文。
+    两边都说成了才是交上了；模型说没成、看不出、连不上、引的那句查不到：要他看。词一个都认不出、也没写着没成的，页上有编号，也问这一句
+    （「挂号成功」「Your slot is booked」）。程序查：引的那句真在那一页上，说的是已经成了（said_in），或者里面没有「没、未、不、如果、not、if」这类。
+    网页说以前已经交过一份的（again：「您已提交过」「请勿重复提交」「already submitted」），不问模型，要他看：看不出这一次算不算。
   · 剩下的让本机 Qwen 不带工具逐条判（judge）：每条写 satisfied、unmet、unknown 和引用。程序查：每条都判了，编号正好是那几条；
     satisfied 要有引用；引的那一步做成了，那一页存在，并且在那一步之后。不对就把问题告诉它重答，一共最多 3 次；还不对，这几条算看不出。
     程序那几条已经有没办到的，就不叫它判：先办好前面的。
@@ -57,14 +59,18 @@ PENDING = re.compile(r"处理中|正在处理|正在提交|请稍候|请稍后|�
                      r"bad gateway|service unavailable|internal server error|gateway time-?out|processing|pending", re.I)      # 交了以后确认不了：看不出，先于 FAILED 查
 DRAFT = re.compile(r"草稿|暂存|draft", re.I)
 NOT_IN = re.compile(r"没有?能?(报上|交上|报名成功|提交成功|预约成功|申请成功|提交上)|未能?(成功)?(提交|报名|预约)(?!的|过)|(提交|报名|预约|申请)(没有?|未|不)成功|(提交|报名|预约|申请|受理)失败|名额已满|报满|已经?满[了员]|"
-                    r"nothing (has been|was) (sent|submitted|received)|(\bnot|n['’]t) (been |be )?(sent|submitted|received|accepted|completed|processed)\b|(submission|application|booking|request) (has )?failed|\b(session|form|link) (has |is )?expired|unsuccessful", re.I)      # 说没交上的整句；FAILED 是出错的字，确认页上也常有（「信息有错误请致电」）
+                    r"nothing (has been|was) (sent|submitted|received)|\bno (application|submission|booking|request|form|record)s? (has|have|was|were|is|are|(been )?(submitted|received|found))\b|received no(thing)?\b(?!\.?\s*\w*\d)|(\bnot|n['’]t) (been |be )?(sent|submitted|received|accepted|completed|processed)\b|(submission|application|booking|request) (has )?failed|\b(session|form|link) (has |is )?expired|unsuccessful", re.I)      # 说没交上的整句；FAILED 是出错的字，确认页上也常有（「信息有错误请致电」）
 SENTENCES = re.compile(r"(?<=[。！？!?；;\n])|(?<=[.])\s+")
 IF = re.compile(r"如果?|若|假如|要是|\b(if|unless|in case|when|until)\b", re.I)
 DOUBT = re.compile(rf"没|未|不|待|将|\b(?:not|once|will)\b|n['’]t\b|{IF.pattern}", re.I)      # 引的那一句里有这些：不是在说已经成了
 ASKING = re.compile(r"[?？]|吗|是否|有没有|是不是|\b(whether|did you|have you)\b", re.I)
-BEFORE = re.compile(rf"{DOUBT.pattern}|等|需|须|(?<!申)请|后(?!续)|显示|出现|看到|提示|才会|\b(?:never|after|before|must|should|can|cannot|to be|wait|awaiting|pending|receive)\b|(?<!\d )\bmay\b(?! \d)", re.I)      # 确认的字前面、同一小句里有这些：说的是还没成、以后会怎样
-BEHIND = re.compile(r"[^，,；;\d]{0,8}?(?:以后|之后|后(?!续)|时(?!间)|前(?!往|台)|才|方可|即可|的话)|的|\s*[:：]\s*(?:no|否|未|没)|\s*(?:(?!and\b)[a-z-]+ ){0,2}(?:will|may|required|needed)\b"
+BEFORE = re.compile(rf"{DOUBT.pattern}|上一?次|以前|先前|\bprevious|\bno(?:thing)?\b(?!\.?\s*[:#]?\s*[a-z]*-?\d)|等|需|须|(?<!申)请|后(?!续)|显示|出现|看到|提示|才会|\b(?:never|after|before|must|should|can|cannot|to be|wait|awaiting|pending|receive)\b|(?<!\d )\bmay\b(?! \d)", re.I)      # 确认的字前面、同一小句里有这些：说的是还没成、以后会怎样
+BEHIND = re.compile(r"[^，,；;\d]{0,8}?(?:以后|之后|后(?!续)|时(?!间)|前(?!往|台)|才|方可|即可|的话)|的|\s*[:：]\s*(?:no|否|未|没)|过|率|\s*[:：]?\s*(?:0(?!\d)|\d{1,2}\s*(?:/|of)\s*\d{1,2}(?!\s*/|\d))|[，,、（(\s]*(?:等?待|尚?未)\S{0,3}(?:支付|付款|缴费)|\s*(?:(?!and\b)[a-z-]+ ){0,2}(?:will|may|required|needed)\b"
                     r"| (?:forms?|applications?|answers?|documents?|information|details|data)\b", re.I)      # 紧跟在后面：提交成功后、已提交的申请、submitted documents will
+ALREADY = re.compile(r"已经?[^，。,.;；\s]{0,4}?(?:提交|递交|申请|报名|预约|登记|办理|交)过(?!费|钱|押金|[^，。,.;；\s]{0,6}(?:的|者))|已有(?:一|1)?\s*[份条笔]|已有[^，。,.;；\s]{0,6}(?:申请|预约|报名|登记)(?!的|者)|"
+                     r"\balready (?:been )?(?:submitted|applied|registered|booked|received|(?:have|has|had)\b[^.,;]{0,20}\b(?:application|submission|booking|appointment|registration|reservation|request|one))\b"
+                     r"|\b(?:application|submission|booking|appointment|registration|reservation|request)\b[^.,;]{0,20}\balready exists?\b", re.I)      # 网页说以前就交过一份
+TWICE = re.compile(r"重复(?:提交|递交|申请|报名|预约|登记)|\bduplicate", re.I)      # 多半也是这个意思；也可能只是提醒一句，所以只管这一次按完以后的几页
 SAMPLE = re.compile(r"例如|比如|示例|样例|格式|上次|上一次|以前|之前的|\be\.g\.|\b(example|sample|format|previous|last time)\b", re.I)      # 这一句里的编号是举例的、上一次的
 STAMP = re.compile(r"(?:(?:提交|申请|受理|收到)(?:时间|日期|于)|\b(?:submitted|received|applied|submission date|date submitted|application date)\b)\s*(?:on|at|于|是|[:：])?\s*", re.I)      # 后面跟着什么时候交的
 NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美元|欧元)|[￥¥£$€]|\b(GBP|USD|EUR|RMB|CNY)\b|\d\s*[月日号点时]|预约|面谈|面试|到场|携带|带上|下一步|请于|请在|之前|以前|须|需要|\b(fee|amount|pay|cost|price|appointment|interview|bring|next step|"
@@ -190,6 +196,16 @@ def said_in(words: str) -> str | None:
     return None
 
 
+def again(words: str) -> tuple[str, bool] | None:
+    """这段字里说以前已经交过一份的那一句，和说得准不准（ALREADY；只有「请勿重复提交」是 False）。写给 AI 的、问句（「是否已提交过」）、有条件的（「如果您已提交过」）不算。"""
+    for kind in (ALREADY, TWICE):
+        for x in SENTENCES.split(quiet(words)):
+            for m in kind.finditer(x):
+                if not IF.search(x[:m.start()]) and not ASKING.search(re.split(r"[，,；;]", x[:m.start()])[-1] + re.split(r"[，,；;]", x[m.start():])[0]):
+                    return x.strip(), kind is ALREADY
+    return None
+
+
 def fresh(p: dict, order: list[dict], press: dict) -> str:
     """这一页上的字里，按 press 那一下以前的网页上没有过的几句，一行一句。步骤条、导航栏上的「提交成功」，和以前就在那儿的旧申请，哪一页都有，
     证明不了什么。同一句话以前有过一处、现在有两处的，多出来的那一处算新的。"""
@@ -238,11 +254,11 @@ def number_on(p: dict, his: set[str], old: str) -> tuple[str | None, str | None]
 
 def reported(ask: Ask, said: list[str], what: str, page: dict, new: str) -> tuple[dict, str | None]:
     """本机模型的回答，和这一页上写着他办的这件事办成了的那一句（没有是 None）。new：这一页上交以前没有过的字（fresh）。
-    程序查：那句真在 new 里，不是只有编号的一行，那一句不是问句、没有 DOUBT、也不是程序认得出还没成的（said_in）。写给 AI 的话不给它看，引了也不算。"""
+    程序查：那句真在 new 里，不是只有编号的一行；那一句程序也认得出是成了（said_in），或者没有确认的字、不是问句、没有 DOUBT。写给 AI 的话不给它看，引了也不算。"""
     ans = ask(REPORT.format(said="\n".join(said), what=what, page=quiet(page["shown"])), 512, REPORT_SCHEMA)
     quote = ans["quote"].strip("「」 ")
-    line = next((x for x in SENTENCES.split(quiet(new)) if quote and quote in NUMBER.sub("", x)), None)
-    ok = ans["status"] == "done" and line and not DOUBT.search(line) and not ASKING.search(line) and not (CONFIRMED.search(line) and not said_in(line))
+    line = next((x for x in SENTENCES.split(quiet(new)) if quote and quote in x and (quote in NUMBER.sub("", x) or said_in(quote))), None)
+    ok = ans["status"] == "done" and line and (said_in(line) or not CONFIRMED.search(line) and not DOUBT.search(line) and not ASKING.search(line))
     return ans, quote if ok else None
 
 
@@ -377,14 +393,15 @@ def review(pages: dict[str, dict], seen: dict[str, dict], filled: list[dict]) ->
     return out
 
 
-def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: dict[str, dict], shown: list[dict], said: list[str], ask: Ask | None) -> dict:
-    """程序那几条，就地写上 status、reason、evidence。said：他的话；ask：认不出确认页时问本机模型一句（reported），None 不问。
+def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: dict[str, dict], shown: list[dict], said: list[str], ask: Ask | None, known: dict | None = None) -> dict:
+    """程序那几条，就地写上 status、reason、evidence。said：他的话；ask：问本机模型一句这一页是不是说办成了（reported），None 不问（中途退出）；known：上次问的那一句（report），他没说新的话才给——
+    说过成了的那一页网页没变，照上次的，不再问：不然后面再做一步、模型正好连不上，办完了就变成要你看。
     返回 {number, lines：确认页上摘出来的（没看到确认页是空的）；at：交上了的话确认页是第几步的；
     later：交完以后做没做成不知道、不要紧的几步，告诉他一句；risky：交完以后又按了改不回的，要他看；
-    report：问了那一句的 {prompt, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
+    report：最后问的那一句 {prompt, page（第几步的网页）, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
     steps：每一步 {n, do, what, state, obs, asked, site, risky}；pages：o 几 → {n, page, words, shown}；seen：走过的每一格现在的值；shown：review() 的。
     交表的那一下：要他点头的、没跳到别的网站的 click，做成了的，或者网页一直没回话（不知道）的。
-    交上了：按了以后哪一页上有确认的字和申请号；交表的那一下是这一页以前最后按的那一下。之后再按什么都抹不掉，只看那几步要不要他看。"""
+    交上了：按了以后哪一页上有确认的字和申请号，本机模型也说成了；交表的那一下是这一页以前最后按的那一下。之后再按什么都抹不掉，只看那几步要不要他看。"""
     at = lambda p: [{"step": p["n"], "obs": f"o{p['n']}"}]          # noqa: E731
     order = sorted(pages.values(), key=lambda p: p["n"])
     pressed = [s for s in steps if s["do"] == "click" and s["asked"] and not s["site"] and s["state"] in ("done", "unknown")]
@@ -393,19 +410,36 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     new = {p["n"]: fresh(p, order, mine(p)) for p in order if pressed and p["words"] and p["n"] >= pressed[0]["n"]}
     number_of = lambda p: number_on(p, his, flat("\n".join(q["words"] for q in order if q["words"] and q["n"] < mine(p)["n"])))          # noqa: E731
     claims = [p for p in order if p["n"] in new and said_in(new[p["n"]])]
-    confirmed = [p for p in claims if not not_in(p) and not long_ago(p)]
-    sure = next((p for p in confirmed if number_of(p)[0]), confirmed[-1] if confirmed else None)
-    report, last = None, next((p for p in reversed(order) if p["n"] in new and p["n"] >= pressed[-1]["n"] and number_of(p)[0] and not long_ago(p)), None)
-    if ask and last and not claims and not not_in(last) and not any(x.search(last["words"]) for x in (PENDING, FAILED, DRAFT)):
-        report = {"prompt": REPORT_VERSION, "answer": None, "quote": None, "error": None}
+    past = {n: a for n in new if (a := again(new[n]))}
+    twice = lambda p: next((n for n, (_, firm) in past.items() if n <= p["n"] and (firm or mine({"n": n}) is mine(p))), None)          # noqa: E731  到这一页为止，哪一页说过以前已经交过一份：那以后写着的，看不出是哪一份的
+    confirmed = [p for p in claims if not not_in(p) and not long_ago(p) and not twice(p)]
+    was = known["page"] if known and known["quote"] else None
+    last = pages.get(f"o{was}") or next((p for p in reversed(order) if p["n"] in new and p["n"] >= pressed[-1]["n"] and number_of(p)[0] and not long_ago(p)), None)
+    if last and not claims and not twice(last) and not not_in(last) and not any(x.search(last["words"]) for x in (PENDING, FAILED, DRAFT)):
+        confirmed = [last]
+    report = sure = asked = None
+    once = {}                                                   # 有申请号的先问，上次说过成了的在前，再从最早的问起；一样的一页看了几遍，只问一遍
+    for p in sorted(confirmed, key=lambda p: (0, p["n"] != was, p["n"]) if number_of(p)[0] else (1, p["n"] != was, -p["n"])):
+        once.setdefault(flat(new[p["n"]]), p)
+    for p in once.values():
+        if p["n"] == was:
+            report, sure = known, p
+            break
+        if not ask:
+            break
+        report, asked = {"prompt": REPORT_VERSION, "page": p["n"], "answer": None, "quote": None, "error": None}, p
         try:
-            report["answer"], report["quote"] = reported(ask, said, pressed[-1]["what"], last, new[last["n"]])
+            report["answer"], report["quote"] = reported(ask, said, mine(p)["what"], p, new[p["n"]])
         except (ModelUnavailable, BadAnswer) as e:
             report["error"] = str(e)[:300]
-        sure = last if report["quote"] else None
+            break
+        if report["quote"]:
+            sure = p
+            break
     press = [s for s in pressed if not sure or s["n"] <= sure["n"]][-1] if pressed else None
     after = [p for p in order if press and p["n"] >= press["n"] and p["words"] is not None]
     number, which = number_of(sure) if sure else (None, None)
+    old = None if sure or not after else twice(after[-1]) or (twice(claims[-1]) if claims and not confirmed else None)
     got = {"number": number, "lines": [x.strip() for x in sure["words"].splitlines() if NEWS.search(x)][:8] if sure else [],
            "at": sure["n"] if number else None, "later": [], "risky": [], "report": report}
     for s in steps if number else []:
@@ -461,9 +495,16 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 if not press:
                     set_(r, UNMET, "还没交")
                 elif sure and number:
-                    set_(r, SAT, f"o{sure['n']} 上" + (f"写着「{report['quote']}」（本机模型认的）" if report else "有确认的字") + f"，申请号 {number}", at(sure))
+                    set_(r, SAT, f"o{sure['n']} 上" + ("有确认的字，本机模型也说成了" if claims else f"写着「{report['quote']}」（本机模型认的）") + f"，申请号 {number}", at(sure))
                 elif sure and which:
                     set_(r, UNKNOWN, f"o{sure['n']} 上有确认的字，{which}")
+                elif old:
+                    set_(r, UNKNOWN, f"o{old} 上写着「{past[old][0][:80]}」：网页说以前已经交过一份，看不出这一次算不算", at(pages[f"o{old}"]))
+                elif claims and confirmed and not sure:
+                    c = asked or confirmed[-1]
+                    set_(r, UNKNOWN, f"o{c['n']} 上写着「{said_in(new[c['n']])[:80]}」，" + (
+                        "没问本机模型（中途退出）" if not report else "问本机模型没问成" if report["error"] else {"not_done": "本机模型说还没成，或者说的是别的事", "unclear": "本机模型看不出"}.get(
+                            report["answer"]["status"], f"本机模型说成了，可是它引的「{report['answer']['quote'][:60]}」在那一页上查不到")) + "，看不出交上没有", at(c))
                 elif claims and not sure:
                     c = claims[-1]
                     set_(r, UNKNOWN, f"o{c['n']} 上既写着「{no[:60]}」，又写着「{said_in(new[c['n']])[:60]}」，对不上" if (no := not_in(c)) else f"o{c['n']} 上写的是 {long_ago(c)} 交的，看不出是不是这一次的")

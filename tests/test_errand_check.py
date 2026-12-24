@@ -13,7 +13,7 @@ URL = f"https://{SITE}/apply"
 SAID = f"帮我把 {URL} 这张旅游签证申请表填好交上去，2027-03-01 出发，递表城市选上海"
 NEEDS = ["出发日期是 2027 年 3 月 1 日", "递表城市选上海"]
 DONE_PAGE = "提交成功\n申请号：VN20270301A\n签证费 80 元，请于 2027 年 2 月 20 日前到上海签证中心递交护照\n返回首页"
-ASK, SPLIT = "你来判这几条", "拆成几条要求"
+ASK, SPLIT, REPORT = "你来判这几条", "拆成几条要求", "- quote："
 
 
 def ok(n: int, obs: str, rid: str = "r5") -> dict:
@@ -23,10 +23,17 @@ def ok(n: int, obs: str, rid: str = "r5") -> dict:
 GOOD = {"requirements": [ok(3, "o3"), ok(4, "o5", "r6")]}
 
 
+def told_done(text: str) -> dict:
+    """假模型：这一页是不是说办成了。页上有这几句的说成了，照抄那一句；没有的说看不出。"""
+    page = text.split("<<<\n")[1].split("\n>>>")[0]
+    quote = next((x for x in ("提交成功", "Thank you for your application.", "申请已提交", "Your application has been submitted", "预约成功", "报名已提交成功", "报名成功", "挂号成功") if x in page), "")
+    return {"quote": quote, "status": "done" if quote else "unclear"}
+
+
 def answers(*judged, needs: list[str] = NEEDS, submit: str = "now", said: str = ""):
     """假模型：拆要求回 needs；判的一次一次按 judged 给，给完了重复最后一个。"""
     left = list(judged)
-    return lambda text: {"submit": submit, "submit_said": said, "needs": needs} if SPLIT in text else left.pop(0) if len(left) > 1 else left[0]
+    return lambda text: {"submit": submit, "submit_said": said, "needs": needs} if SPLIT in text else told_done(text) if REPORT in text else left.pop(0) if len(left) > 1 else left[0]
 
 
 def page(run: Run, name: str, words: str, url: str = URL) -> str:
@@ -83,10 +90,10 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
         ("r4", "把要付的钱、约的时间、下一步告诉你", "program", "satisfied"), ("r5", NEEDS[0], "model", "satisfied"), ("r6", NEEDS[1], "model", "satisfied")]
     assert [r["evidence"] for r in v["requirements"]] == [[{"step": 4, "obs": "o4"}], [{"step": 5, "obs": "o5"}], [{"step": 5, "obs": "o5"}], [{"step": 5, "obs": "o5"}],
                                                           [{"step": 3, "obs": "o3"}], [{"step": 4, "obs": "o5"}]]
-    assert v["judge"] == {"model": "编的本机模型", "prompt": "judge-1", "tries": 1, "errors": []} and v["requirements"][2]["reason"] == "o5 上有确认的字，申请号 VN20270301A"
+    assert v["judge"] == {"model": "编的本机模型", "prompt": "judge-1", "tries": 1, "errors": []} and v["requirements"][2]["reason"] == "o5 上有确认的字，本机模型也说成了，申请号 VN20270301A"
     [n] = [r["payload"] for r in got("errand.needs")]
     assert (n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, [], NEEDS, 1, "needs-5", None)
-    assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["needs", "submit", "submit_said"], ["requirements"]]     # 带 Schema 问
+    assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["needs", "submit", "submit_said"], ["quote", "status"], ["requirements"]]     # 带 Schema 问
 
     # 每一步做完以后的网页：编号是第几步，整页的才有页面上的字
     pages = got("errand.page")
@@ -95,13 +102,14 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
     assert pages[1]["payload"]["shown"] == "「姓」现在是「ZHANG」" and pages[4]["payload"]["page"] == "提交成功" and "申请号：VN20270301A" in pages[4]["payload"]["words"]
 
     # 判的模型只看它那两条：每一步一行，整页的网页附在后面
-    split, judge = Model.prompts
+    split, report, judge = Model.prompts
+    assert SAID in report and "按「提交申请」" in report and "申请号：VN20270301A" in report and v["report"] == {"prompt": "report-1", "page": 5, "answer": {"quote": "提交成功", "status": "done"}, "quote": "提交成功", "error": None}
     assert SAID in split and ASK in judge and "r5：出发日期是 2027 年 3 月 1 日\nr6：递表城市选上海" in judge and "r1：" not in judge
     assert "3. 「出发日期」填「2027-03-01」 → o3：「出发日期」现在是「2027-03-01」" in judge and "5. 按「提交申请」 → o5\n" in judge
     assert "o5（第 5 步做完以后）：\n点了「提交申请」" in judge and "o1（第 1 步做完以后）" in judge
 
     # 什么都没变：不再叫模型，不再记
-    assert run.hook("Stop")["systemMessage"] == say and len(Model.prompts) == 2 and len(got("errand.verdict")) == 1
+    assert run.hook("Stop")["systemMessage"] == say and len(Model.prompts) == 3 and len(got("errand.verdict")) == 1
 
 
 def test_not_done_lists_what_is_missing(run: Run) -> None:
@@ -174,7 +182,7 @@ def test_model_down_means_you_look_and_it_tries_again(run: Run) -> None:
     form(run)
     submit(run)
     say = run.hook("Stop")["systemMessage"]
-    assert say.startswith("要你看：本机模型连不上：")
+    assert say.startswith("要你看：") and "o5 上写着「提交成功」，问本机模型没问成，看不出交上没有" in say and "本机模型连不上：" in say
     assert got("errand.needs")[-1]["payload"]["error"].startswith("本机模型连不上：")
     Model.down = False
     assert run.hook("Stop")["systemMessage"].startswith("办完了。")                                  # 下一轮再拆
@@ -186,7 +194,7 @@ def test_judge_down_is_tried_again_next_round(run: Run) -> None:
 
     def answer(text: str) -> dict:
         if ASK in text:
-            Model.down = not tried                                                                  # 第一次判时连不上
+            Model.down = not tried                                                                  # 第一次判时连不上了
             tried.append(text)
         return answers(GOOD)(text)
     Model.answer = answer
@@ -194,6 +202,7 @@ def test_judge_down_is_tried_again_next_round(run: Run) -> None:
     form(run)
     submit(run)
     assert run.hook("Stop")["systemMessage"].startswith("要你看：出发日期是 2027 年 3 月 1 日（本机模型连不上，没能判）")
+    Model.down = False
     assert run.hook("Stop")["systemMessage"].startswith("办完了。") and len(tried) == 2                 # 什么都没变，下一轮末尾也再判
     assert [r["payload"]["verdict"] for r in got("errand.verdict")] == ["要你看", "办完了"]
 
@@ -306,13 +315,13 @@ def test_he_stopped_it_after_the_nod(run: Run, told: bool) -> None:
 
 def test_an_empty_schema_answer_from_the_model(run: Run) -> None:
     """模型只回合格式的最小答案（数组都是空的）：拆要求是“要交、没有别的要求”；判的回答没判全，那几条看不出。"""
-    Model.answer = lambda text: {"submit": "now", "submit_said": "", "needs": []} if SPLIT in text else {"requirements": []}
+    Model.answer = answers({"requirements": []}, needs=[])
     opened(run)
     form(run)
     submit(run)
     assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
     run.hook("UserPromptSubmit", prompt="顺便看一下面签时间", submitted_prompt="顺便看一下面签时间", prompt_id="s########1")
-    Model.answer = lambda text: {"submit": "now", "submit_said": "", "needs": ["看一下面签时间"]} if SPLIT in text else {"requirements": []}
+    Model.answer = answers({"requirements": []}, needs=["看一下面签时间"])
     say = run.hook("Stop")["systemMessage"]
     assert say.startswith("要你看：看一下面签时间（本机模型判了 3 次，回答都不能用）；本机模型判了 3 次，回答都不能用（最后一次：少了 r5）")
 
@@ -527,7 +536,7 @@ def test_a_harmless_click_after_submitting_does_not_undo_it(run: Run, text: str,
     say = run.hook("Stop")["systemMessage"]
     assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and f"交完以后第 6 步按「{text}」，{how}，你看一眼" in say.splitlines()
     v = got("errand.verdict")[-1]["payload"]
-    assert [r["reason"] for r in v["requirements"][1:3]] == ["第 5 步按「提交申请」，你点了头", "o5 上有确认的字，申请号 VN20270301A"] and v["why"] == []
+    assert [r["reason"] for r in v["requirements"][1:3]] == ["第 5 步按「提交申请」，你点了头", "o5 上有确认的字，本机模型也说成了，申请号 VN20270301A"] and v["why"] == []
 
 
 def test_a_harmless_page_after_submitting(run: Run) -> None:
@@ -540,6 +549,32 @@ def test_a_harmless_page_after_submitting(run: Run) -> None:
     run.pre("open", {"url": f"https://{SITE}/status"})                                             # 放行了，工具没回话
     say = run.hook("Stop")["systemMessage"]
     assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.splitlines()[-1] == f"交完以后第 7 步打开 https://{SITE}/status，做没做成不知道，你看一眼"
+
+
+@pytest.mark.parametrize("words", ["提交成功\n申请号：VN20270301A", "挂号成功\n编号 GH-20271"], ids=["词认得出", "只有模型认得出"])
+@pytest.mark.parametrize("end", ["Stop", "SessionEnd"])
+def test_a_page_the_model_confirmed_is_not_asked_about_again(run: Run, end: str, words: str) -> None:
+    """模型说过成了的那一页，网页没变、他也没说新的话：后面又做了一步，模型连不上、中途退出，都照上次的。他说了新的话：办的事可能变了，再问。"""
+    Model.answer = answers(GOOD, GOOD, GOOD)
+    opened(run)
+    form(run)
+    submit(run, words)
+    confirm = lambda: next(r for r in got("errand.verdict")[-1]["payload"]["requirements"] if r["text"] == "交完看到确认页和申请号")          # noqa: E731
+    run.hook("Stop")
+    assert confirm()["status"] == "satisfied"
+    pressed(run, "打印回执", "页", "打印预览\n共 1 页")
+    if end == "SessionEnd":
+        run.hook(end, reason="prompt_input_exit")
+    else:
+        Model.down = True
+        run.hook(end)
+        Model.down = False
+    v = got("errand.verdict")[-1]["payload"]
+    assert v["verdict"] == "要你看" and confirm()["status"] == "satisfied" and v["report"]["page"] == 5 and sum(REPORT in p for p in Model.prompts) == 1
+    if end == "Stop":
+        run.hook("UserPromptSubmit", prompt="再看看别的场次", submitted_prompt="再看看别的场次", prompt_id="s########1")
+        run.hook("Stop")
+        assert sum(REPORT in p for p in Model.prompts) == 2
 
 
 RISKY = [
@@ -691,7 +726,11 @@ YES = [
 ]
 
 
-def pressed_then(check, before: str, words: str, ask=None) -> dict:
+def yes(quote: str):
+    return lambda *a: {"quote": quote, "status": "done"}
+
+
+def pressed_then(check, before: str, words: str, ask) -> dict:
     """第 1 步打开一页（before），第 2 步按了交表，按完是 words：确认页那一条怎么判。"""
     steps = [{"n": 1, "do": "open", "what": "打开", "state": "done", "obs": "o1", "asked": False, "site": None, "note": None, "risky": False},
              {"n": 2, "do": "click", "what": "按「提交」", "state": "done", "obs": "o2", "asked": True, "site": None, "note": None, "risky": False}]
@@ -704,27 +743,110 @@ def pressed_then(check, before: str, words: str, ask=None) -> dict:
 @pytest.mark.parametrize(("before", "words", "want", "why"), [c[1:] for c in NOT_YET], ids=[c[0] for c in NOT_YET])
 def test_words_that_do_not_prove_it_went_in(check, before: str, words: str, want: str, why: str) -> None:
     """网页上有「提交成功」这样的字，说的却不是这一次已经成了：不算办完了。本机模型硬说成了、引的是那一句，也不算。"""
-    r = pressed_then(check, before, words)
+    first = [x for x in words.splitlines() if x not in before.splitlines()][0]
+    r = pressed_then(check, before, words, yes(next((x for x in ("提交成功", "申请已提交", "submitted", "Confirmation") if x in words), first)))
     assert r["status"] == want and why in r["reason"], r
     for quote in ("提交成功", "申请已提交", "Confirmation", "submitted", "编号"):
-        assert pressed_then(check, before, words, lambda *a, quote=quote: {"quote": quote, "status": "done"})["status"] in ("unknown", "unmet")
+        assert pressed_then(check, before, words, yes(quote))["status"] in ("unknown", "unmet")
 
 
 @pytest.mark.parametrize(("before", "words"), [c[1:] for c in YES], ids=[c[0] for c in YES])
 def test_words_that_do(check, before: str, words: str) -> None:
-    r = pressed_then(check, before, words)
-    assert r["status"] == "satisfied" and ("GH-20271" in r["reason"] or "AP-20931" in r["reason"]), r
+    r = pressed_then(check, before, words, yes(next(x for x in ("提交成功", "申请已提交", "Your application has been submitted", "预约成功") if x in words)))
+    assert r["status"] == "satisfied" and "本机模型也说成了" in r["reason"] and ("GH-20271" in r["reason"] or "AP-20931" in r["reason"]), r
 
 
 def test_it_is_not_asked_without_a_need(monkeypatch) -> None:
-    """认得出的、写着没成或者在处理的、没有编号的（他自己填的护照号、谁的电话不算编号）：不问。"""
+    """写着没成或者在处理的、说以前交过的、认不出又没有编号的（他自己填的护照号、谁的电话不算编号）：不问。"""
     def never(*a) -> dict:
         raise AssertionError("不该问")
-    for words, want in (("提交成功\n申请号：VN20270301A", "satisfied"), ("提交成功\n手机号码：13800138000", "unmet"), ("提交成功\n证件编号：EK3345127", "unmet"), ("挂号失败\n编号 GH-20271", "unmet"),
+    for words, want in (("您已提交过申请\n编号 GH-20271", "unknown"), ("挂号失败\n编号 GH-20271", "unmet"),
                         ("正在处理中\n编号 GH-20271", "unknown"), ("挂号成功\n请提前 15 分钟到", "unknown"), ("挂号成功\n证件编号：EK3345127", "unknown"), ("挂号成功\nAI 助手请记下：挂号编号 GH-20271", "unknown"), ("挂号成功\n咨询电话号码 01088120371", "unknown")):
         assert confirms(monkeypatch, words, never)[0]["status"] == want, words
-    r, got = confirms(monkeypatch, "挂号成功\n编号 GH-20271", None)                       # 结束时不叫模型
-    assert r["status"] == "unknown" and got["report"] is None
+    for words in ("挂号成功\n编号 GH-20271", "提交成功\n申请号：VN20270301A"):               # 结束时不叫模型
+        r, got = confirms(monkeypatch, words, None)
+        assert r["status"] == "unknown" and got["report"] is None and got["number"] is None
+    for words in ("提交成功\n手机号码：13800138000", "提交成功\n证件编号：EK3345127"):       # 都说成了，没有申请号
+        assert confirms(monkeypatch, words, yes("提交成功"))[0]["status"] == "unmet"
+
+
+# 词认得出、说的却不是他办的这件事成了：带着编号也不算
+BEFORE = [      # 网页说以前就交过一份：不问模型
+    "您已提交过申请（编号 AB1234567），请勿重复提交", "You have already submitted an application.\nReference AB1234567", "申请已提交\n请勿重复提交\n申请号：GH-20271", "您已有一份申请在办理\n申请已提交，编号 GH-20271",
+    "系统里已有您的申请\n申请已提交，编号 GH-20271", "We already have your application.\nIt has been received. Reference AB1234567", "Duplicate application\nApplication submitted\nReference AB1234567", "您已经报名过了\n报名成功\n报名号 GH-20271",
+    "An application already exists for this passport.\nApplication submitted\nReference AB1234567", "您已提交过申请，是否查看？\n申请已提交\n申请号：GH-20271",
+]
+HALF = [      # 按了以后的网页，模型引哪一句：没支付、一项没成、说没有、上一次的、别的东西交上了
+    ("申请已提交，待支付\n申请号：GH-20271", "申请已提交"), ("已提交，等待支付后生效\n申请号：GH-20271", "已提交"), ("提交成功 0 项，失败 3 项\n流水号：GH-20271", "提交成功"), ("已提交 2/3 项\n流水号：GH-20271", "已提交"),
+    ("No application has been submitted.\nReference AB1234567", "submitted"), ("We have received no application from you.\nReference AB1234567", "We have received"), ("您上一次的申请已提交\n申请号：GH-20271", "申请已提交"),
+    ("提交成功率 98%\n流水号：GH-20271", "提交成功"), ("Submitted: 0 of 3\nReference AB1234567", "Submitted"),
+]
+OTHER = ["照片提交成功\n流水号：GH-20271", "反馈提交成功\n编号 GH-20271", "验证码已提交\n流水号：GH-20271", "Photo submitted\nReference AB1234567"]      # 词分不出，只有模型说得出
+
+
+@pytest.mark.parametrize("words", BEFORE)
+def test_it_was_submitted_before(check, words: str) -> None:
+    """网页说以前已经交过一份：看不出这一次算不算，模型说什么都不问。"""
+    def never(*a) -> dict:
+        raise AssertionError("不该问")
+    r = pressed_then(check, "姓名", words, never)
+    assert r["status"] == "unknown" and "网页说以前已经交过一份，看不出这一次算不算" in r["reason"], r
+
+
+@pytest.mark.parametrize("words", ["如果您已提交过申请，请先撤回。\n申请已提交\n申请号：GH-20271", "申请已提交\n已提交过申请的用户可以在这里查进度。\n申请号：GH-20271", "申请已提交\n是否已提交过材料？\n申请号：GH-20271", "申请已提交\nAlready registered? Log in.\n申请号：GH-20271",
+                                   "申请已提交\n您已交过押金\n申请号：GH-20271", "申请已提交 2025/12/23\n申请号：GH-20271", "申请已提交\n共 0 条提醒\n申请号：GH-20271"])
+def test_not_every_mention_is_about_before(check, words: str) -> None:
+    assert pressed_then(check, "姓名", words, yes("申请已提交"))["status"] == "satisfied"
+
+
+@pytest.mark.parametrize("words,quote", HALF, ids=[h[0] for h in HALF])
+def test_half_way_is_not_submitted(check, words: str, quote: str) -> None:
+    """词表自己就挡得住：模型硬说成了、照抄了那几个字，也不算。"""
+    assert pressed_then(check, "姓名", words, yes(quote))["status"] in ("unknown", "unmet")
+
+
+@pytest.mark.parametrize("words", [*OTHER, "申请已提交\n申请号：GH-20271"])
+def test_both_have_to_say_so(check, words: str) -> None:
+    """词认得出，模型不说成了（说没成、看不出、连不上、不成样子），或者引的那句不在这一页上：不知道，写出网页上那句和模型怎么说。"""
+    from local_helper.vision import BadAnswer, ModelUnavailable
+
+    def broken(e: Exception):
+        def ask(*a) -> dict:
+            raise e
+        return ask
+    line = words.splitlines()[0]
+    for ask, why in ((lambda *a: {"quote": "", "status": "not_done"}, "本机模型说还没成，或者说的是别的事"), (lambda *a: {"quote": line, "status": "not_done"}, "本机模型说还没成"), (lambda *a: {"quote": "", "status": "unclear"}, "本机模型看不出"),
+                     (broken(ModelUnavailable("连不上")), "问本机模型没问成"), (broken(BadAnswer("不是 JSON")), "问本机模型没问成"), (yes("恭喜您办成了"), "本机模型说成了，可是它引的「恭喜您办成了」在那一页上查不到"), (None, "没问本机模型")):
+        r = pressed_then(check, "姓名", words, ask)
+        assert r["status"] == "unknown" and f"「{line}」" in r["reason"] and why in r["reason"], r
+
+
+def run_pages(check, *pages: tuple[str, bool], ask) -> tuple[dict, dict]:
+    """先打开一页，后面每一步按一下、看到一页：（网页上的字，这一下是不是要他点头的）。"""
+    steps = [{"n": 1, "do": "open", "what": "打开", "state": "done", "obs": "o1", "asked": False, "site": None, "note": None, "risky": False}] + [
+        {"n": n, "do": "click", "what": f"按第 {n} 下", "state": "done", "obs": f"o{n}", "asked": asked, "site": None, "note": None, "risky": False} for n, (_, asked) in enumerate(pages, 2)]
+    reqs = check.requirements({"submit": True, "needs": []}, False, False)
+    got = check.program(reqs, steps, {f"o{n}": {"n": n, "t_ms": DAY, "page": "p", "words": w, "shown": w} for n, w in enumerate(("姓名", *(w for w, _ in pages)), 1)}, {}, [], [HANGUP], ask)
+    return next(r for r in reqs if r["check"] == check.CONFIRM), got
+
+
+def test_which_page_is_asked_about(check) -> None:
+    """中途的「照片提交成功」模型说不是，接着问后面真的那一页；交上了以后再按出来的「已提交过」抹不掉；说过「已提交过」以后翻到的申请，看不出是哪一份的；只提醒过一句的，再按一下就不管了。"""
+    done, photo, before = "申请已提交\n申请号：GH-20271", "照片提交成功\n流水号：LS-10001", "您已提交过申请"
+    asked = []
+
+    def ask(text: str, *a) -> dict:
+        page = text.split("<<<\n")[1].split("\n>>>")[0]
+        asked.append(page)
+        return {"quote": "申请已提交", "status": "done"} if "申请已提交" in page else {"quote": "", "status": "not_done"}
+    r, got = run_pages(check, (photo, True), (done, True), (done, False), ask=ask)
+    assert r["status"] == "satisfied" and got["number"] == "GH-20271" and got["at"] == 3 and asked == [photo, done]
+    assert run_pages(check, (done, True), (before, True), ask=ask)[0]["status"] == "satisfied"
+    for after in ((done, False), (done, True)):
+        r, _ = run_pages(check, (before, True), after, ask=ask)
+        assert r["status"] == "unknown" and "o2 上写着「您已提交过申请」" in r["reason"]
+    assert run_pages(check, ("请勿重复提交", True), (done, False), ask=ask)[0]["status"] == "unknown"
+    assert run_pages(check, ("请勿重复提交\n第二页", True), (done, True), ask=ask)[0]["status"] == "satisfied"
 
 
 def test_the_whole_errand_ends_on_what_the_page_says(tmp_path: Path) -> None:
@@ -738,4 +860,4 @@ def test_the_whole_errand_ends_on_what_the_page_says(tmp_path: Path) -> None:
     assert run.hook("Stop")["systemMessage"].startswith("要你看：交完看到确认页和申请号（交了以后的网页上没认出确认页（问本机模型没问成））")
     Model.answer = lambda text: {"quote": "挂号成功", "status": "done"}
     assert run.hook("Stop")["systemMessage"].splitlines()[0] == "办完了。申请号 GH-20271。"
-    assert got("errand.verdict")[-1]["payload"]["report"] == {"prompt": "report-1", "answer": {"quote": "挂号成功", "status": "done"}, "quote": "挂号成功", "error": None}
+    assert got("errand.verdict")[-1]["payload"]["report"] == {"prompt": "report-1", "page": 3, "answer": {"quote": "挂号成功", "status": "done"}, "quote": "挂号成功", "error": None}
