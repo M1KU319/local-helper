@@ -49,17 +49,21 @@ class Fresh:
     docs: list[tuple[str, str, str]]
     refs: set[tuple]                 # 它们在留底里的写法（ref）
     upto: dict
+    under: int                       # 它们里总账编号最小的那一条的前一条
     before: dict | None              # 上次的 upto
+    rest: list[dict]                 # 上次的 left
     left: list[dict] = field(default_factory=list)
     failed: bool = False
 
-    def record(self) -> dict:
-        """留底里记的两样。按意思搜没做成的，按意思搜得到哪儿还算上次的（没有上次的，算一条都没看过）：这次只有关键词对得上的给它看过。"""
-        upto = self.upto
+    def record(self, found: list[dict]) -> dict:
+        """留底里记的两样（found：这次给它看了的）。按意思搜没做成的，这次只有关键词对得上的给它看过：按意思搜得到哪儿还算上次的
+        （没有上次的，算到这次该看的那几篇以前），上次没放下、这次没搜到的接着留。"""
+        upto, left = self.upto, self.left
         if self.failed and upto["meaning"]:
-            upto = {**upto, "meaning": (self.before or {}).get("meaning") or {"seq": 0, "at": self.since.isoformat()}}
-        return {"upto": upto,
-                "left": [x for x in self.left if ref(x["kind"], x["seq"], x["t"]) in self.refs]}
+            upto = {**upto, "meaning": (self.before or {}).get("meaning") or {"seq": self.under, "at": self.since.isoformat()}}
+            left = left + self.rest
+        given = {ref(x["kind"], x["seq"], x["t"]) for x in found}
+        return {"upto": upto, "left": [*{k: x for x in left if (k := ref(x["kind"], x["seq"], x["t"])) in self.refs - given}.values()]}
 
 
 def ref(kind: str, seq: int | None, t: str | datetime) -> tuple:
@@ -93,7 +97,8 @@ def fresh(conn: Connection, item: str, now: datetime, last: datetime | None, eve
                           " AND device_id = %s AND erased_by IS NULL AND payload->>'item_id' = %s AND payload->>'error' IS NULL AND t_event >= %s"
                           " ORDER BY t_event, seq", (SOURCE, AUDIT_CHECK, SERVER, item, start - BACK)).fetchall()
     before = audits[-1]["upto"] if audits else None
-    rest = {ref(x["kind"], x["seq"], x["t"]) for x in audits[-1]["rest"] or []} if audits else set()
+    rest = (audits[-1]["rest"] or []) if audits else []
+    again = {ref(x["kind"], x["seq"], x["t"]) for x in rest}
     given = {ref(x["kind"], x["seq"], x["t"]): a["upto"] for a in audits for x in a["found"]}
     seen = [x for x in (before, before["meaning"]) if x] if before else []
     rows = conn.execute(f"SELECT * FROM ({_DOCS}) x WHERE x.seq > %(seq)s OR x.at >= %(at)s OR %(seq)s::bigint IS NULL AND x.till >= %(start)s"
@@ -101,7 +106,7 @@ def fresh(conn: Connection, item: str, now: datetime, last: datetime | None, eve
                         {"made": [*MADE, "chat.conversation"], "transcript": voice.TRANSCRIPT, "segment": SEGMENT, "hour": summary.HOUR, "day": summary.DAY,
                          "floor": start - BACK, "start": start, "seq": min((x["seq"] for x in seen), default=None),
                          "at": min((datetime.fromisoformat(x["at"]) for x in seen), default=None),
-                         "refs": [x for _, x in rest if isinstance(x, int)], "times": [x for _, x in rest if isinstance(x, datetime)]}).fetchall()
+                         "refs": [x for _, x in again if isinstance(x, int)], "times": [x for _, x in again if isinstance(x, datetime)]}).fetchall()
 
     def stale(r: dict) -> bool:
         """给它看过了，后来也没变：段里没有再来的帧，描述、总结、文字没有重写。"""
@@ -113,4 +118,5 @@ def fresh(conn: Connection, item: str, now: datetime, last: datetime | None, eve
 
     rows = [r for r in rows if not stale(r)]
     docs = [(r["source_id"], kind, r["ext_id"] or summary.ext_id(r["t"])) for r in rows for kind in ([SEGMENT, DESCRIPTION] if r["kind"] == SEGMENT else [r["kind"]])]
-    return Fresh(min([start, *(r["t"] for r in rows)]) if before else start, start, docs, {ref(r["kind"], r["ref"], r["t"]) for r in rows}, upto, before)
+    return Fresh(min([start, *(r["t"] for r in rows)]) if before else start, start, docs, {ref(r["kind"], r["ref"], r["t"]) for r in rows}, upto,
+                 min((r["seq"] - 1 for r in rows if r["seq"]), default=upto["seq"]), before, rest)

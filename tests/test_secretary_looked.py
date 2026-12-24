@@ -258,8 +258,29 @@ def test_without_search_by_meaning_what_it_could_have_found_comes_next_time(lh, 
     assert look(lh, 210)[0]["found"] == []
 
 
+def test_what_did_not_fit_is_not_forgotten_when_search_by_meaning_fails(lh, env, monkeypatch):
+    """上次按意思搜到、没放下的，这次按意思搜没做成：接着留着，不能当看过了。"""
+    n = said(env, "a", "房东：明早能不能去看一下水管", at(20))
+    (item,) = load_checklist(lh.tmp / "检查清单.md")
+    mark, left = {"seq": env.scalar("SELECT max(seq) FROM records"), "at": env.scalar("SELECT now()").isoformat()}, [{"n": 9, "kind": "note", "seq": n, "t": at(20).isoformat()}]
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(AUDIT_CHECK, f"{item.id}/1", {
+            "item_id": item.id, "found": [], "upto": {**mark, "meaning": mark}, "left": left, "tell": False, "error": None}, ledger.ms(at(30)))], 1 << 20)
+    env.project()
+
+    def broken(q):
+        raise EmbedderError("连不上")
+    monkeypatch.setattr(env.embedder, "embed_query", broken)
+    a, _ = look(lh, 90)
+    assert a["found"] == [] and [x["seq"] for x in a["left"]] == [n]
+    monkeypatch.undo()
+    a, _ = look(lh, 150)
+    assert seqs(a) == [n] and a["left"] == [] and look(lh, 210)[0]["found"] == []
+
+
 def test_the_first_look_without_search_by_meaning(lh, env, monkeypatch):
-    """头一次看就没做成按意思搜：关键词对不上的，下一次照样给。"""
+    """头一次看就没做成按意思搜：关键词对不上的，下一次照样给；头一次本来就不看的旧事，不跟着翻出来。"""
+    said(env, "old", "五天前的旧事：房东来看过水管", at(-5 * 24 * 60))
     a1, a2 = said(env, "a", "房东：明早能不能去看一下水管", at(20)), said(env, "b", "合同要回我", at(21))
 
     def broken(q):
@@ -267,5 +288,18 @@ def test_the_first_look_without_search_by_meaning(lh, env, monkeypatch):
     monkeypatch.setattr(env.embedder, "embed_query", broken)
     assert seqs(look(lh, 30)[0]) == [a2]
     monkeypatch.undo()
-    assert seqs(look(lh, 90)[0]) == [a1]
+    a3 = said(env, "c", "快递员：放门口了", at(40))
+    assert sorted(seqs(look(lh, 90)[0])) == [a1, a3]
     assert look(lh, 150)[0]["found"] == []
+
+
+def test_the_first_look_without_search_by_meaning_and_nothing_to_look_at(lh, env, monkeypatch):
+    said(env, "old", "五天前的旧事：房东来看过水管", at(-5 * 24 * 60))
+
+    def broken(q):
+        raise EmbedderError("连不上")
+    monkeypatch.setattr(env.embedder, "embed_query", broken)
+    assert look(lh, 30)[0]["found"] == []
+    monkeypatch.undo()
+    new = said(env, "new", "快递员：放门口了", at(40))
+    assert seqs(look(lh, 90)[0]) == [new]

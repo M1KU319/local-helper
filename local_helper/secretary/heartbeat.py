@@ -197,7 +197,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
-        rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record())
+        rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record(look["found"]))
         with app.pool.connection() as conn:
             said = conn.execute(
                 "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
