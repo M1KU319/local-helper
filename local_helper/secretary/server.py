@@ -1148,31 +1148,34 @@ class Entrance:
         await self._by_hand(reply, memory.add, memory.KIND[kind], line, {"by": "app", "device_id": caller.keyid})
 
     async def do_memory_change(self, caller: Caller, reply: Reply, body: dict, receive, mid: str) -> None:
-        by = {"by": "app", "device_id": caller.keyid}
-        if body == {"status": "removed"}:
-            e = await self._memory_call(memory.undo, mid, {"by": "undo", "device_id": caller.keyid}, by)
+        """seen：他在屏幕上看到的那一句（不是总账里那个 seen：那是这一条出自哪里，consent.Source）。"""
+        by, seen = {"by": "app", "device_id": caller.keyid}, body.pop("seen", None)
+        if _str(seen) and body == {"status": "removed"}:
+            e = await self._memory_call(memory.undo, mid, {"by": "undo", "device_id": caller.keyid}, by, seen=seen)
             return await reply.answer(200, {"memory": memory.entry_obj(e[0])})
         line = _line(body.get("line"))
-        if set(body) != {"line"} or (line is None and body["line"] is not None):
+        if not _str(seen) or set(body) != {"line"} or (line is None and body["line"] is not None):
             raise Api(400, "bad_request", '三选一：{"line":"改过的一句"}（不在用的回到在用）、{"line":null}（不用了，等于在文件里删这一行）、'
-                      f'{{"status":"removed"}}（撤销“记下了”：它换掉的那条回来）；{ONE_LINE}')
-        await self._by_hand(reply, memory.edit, mid, line, by)
+                      f'{{"status":"removed"}}（撤销“记下了”：它换掉的那条回来），都带 "seen"：你看到的那一句；{ONE_LINE}')
+        await self._by_hand(reply, memory.edit, mid, line, by, seen)
 
     async def _by_hand(self, reply: Reply, fn: Callable, *args) -> None:
-        """在 App 里写了一条：回它现在的样子，后台补上里面的名字（习惯管着程序哪一样也是这时认的）。"""
-        e = await self._memory_call(fn, *args)
-        self.unfilled.set()
-        await reply.answer(200, {"memory": memory.entry_obj(e)})
+        """在 App 里写了一条：回它现在的样子。"""
+        await reply.answer(200, {"memory": memory.entry_obj(await self._memory_call(fn, *args))})
 
-    async def _memory_call(self, fn: Callable, *args):
+    async def _memory_call(self, fn: Callable, *args, **kw):
         try:
-            return await asyncio.to_thread(fn, self.memory_files(), *args)
+            return await asyncio.to_thread(fn, self.memory_files(), *args, **kw)
         except memory.Gone:
             raise Api(410, "erased", "这一条已经彻底删了（local-helper erase memory）") from None
         except memory.NotFound:
             raise Api(404, "not_found", "没有这一条") from None
         except memory.Duplicate:
             raise Api(409, "duplicate", "已经记着一样的一句了") from None
+        except memory.Changed as e:
+            raise Api(409, "changed", "这一条在别处改过了，不是你看到的那一句：没有改", memory=memory.entry_obj(e.entry)) from None
+        finally:
+            self.unfilled.set()                       # 都先读回了文件（没改成的也是）：补上里面的名字，习惯管着程序哪一样也是这时认的
 
     def memory_files(self) -> memory.Files:
         return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits),

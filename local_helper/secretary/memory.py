@@ -885,7 +885,7 @@ def listing(files: Files) -> list[dict]:
     return [e for kind in KINDS for _, items in sections(kind, now) for e in items]
 
 
-def edit(files: Files, mid: str, line: str | None, by: dict, seen: str | None = None) -> dict:
+def edit(files: Files, mid: str, line: str | None, by: dict, seen: str) -> dict:
     """在 App 里改一条，等于在文件里改这一行（不在用的：把这一行写回去，回到在用）；line 是 None：等于删这一行，
     不在用的原样返回。by：{by: app, device_id}。seen：他看到的那一句；和现在的不一样（文件里、对话里刚改过）：不写，抛 Changed。
     已经是要改成的样子（同一下来了两次）：照旧算成。返回它现在的样子。"""
@@ -893,7 +893,7 @@ def edit(files: Files, mid: str, line: str | None, by: dict, seen: str | None = 
         e = find(conn, mid)
         if line is None and e["status"] != "active":
             return mid, []
-        if seen not in (None, e["line"]) and line != e["line"]:
+        if seen != e["line"] and line != e["line"]:
             raise Changed(e)
         if line is None:
             return mid, dropped(conn, e, by, t)
@@ -933,7 +933,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
     """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（这一句等于没说过）。已经不在用的原样返回。
     cause：App 里点的 {by: undo, device_id}，对话里说的 {by: said, 对话、轮次、那句话}；where：更正记录里写在哪改的。
     check(conn)：写以前（拿着收件的锁）再认一遍，它自己抛错（对话里说的：那个对话这时被删了，抛 gateway.Erased）。
-    seen：他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。
+    seen：App 里点的，他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。对话里说的没有这一样（本机模型刚从现在的几条里认的）。
     返回（这一条的当前版本，写的更正记录；它不是你说的、学来的，或者已经不在用：None）。"""
     kind = kind_of(mid)
     with locked(files.pool) as conn:

@@ -202,6 +202,20 @@ def one_at_a_time(fn):
     return run
 
 
+class Phone(Client):
+    """参考客户端。改、去掉、撤销记住的一条，没另给 seen 的：他看到的就是现在的那一句（那一页刚刷新过）。"""
+
+    def _now(self, mid: str) -> str:
+        return self.env.scalar("SELECT payload->>'line' FROM records WHERE ext_id = %s AND kind IN ('chat.fact', 'chat.habit') AND erased_by IS NULL"
+                               " ORDER BY t_captured DESC, seq DESC LIMIT 1", mid) or "没有这一条"
+
+    def rewrite(self, mid: str, line: str | None, seen: str | None = None) -> dict:
+        return super().rewrite(mid, line, seen or self._now(mid))
+
+    def undo(self, mid: str, seen: str | None = None) -> dict:
+        return super().undo(mid, seen or self._now(mid))
+
+
 class Lh:
     """入口。now：主动这部分的钟（测试里可以拨），默认真的现在；心跳、判断名字不自己跑（测试调 beat()、judge()）；常驻任务都当在跑
     （down 里的除外）；后台循环坏了不退出进程，只记下（died）。"""
@@ -268,7 +282,8 @@ class Lh:
         return json.dumps(inv, ensure_ascii=False)
 
     def client(self, platform: str = "ios", name: str = "测试 iPhone", *, pair: bool = True) -> Client:
-        c = Client.from_invite(self.invite(), platform=platform)
+        c = Phone.from_invite(self.invite(), platform=platform)
+        c.env = self.env
         if pair:
             c.pair(name)
             c.hello()

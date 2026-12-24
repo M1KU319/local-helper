@@ -171,7 +171,7 @@ def test_memory_undo_and_file_edits_become_corrections(lh, env):
     c = lh.client()
     conv, _ = say(lh, c, "记住我妈叫王芳，我对花生过敏，以后邮件都用英文回",
                   [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), fact("对花生过敏", "健康"), habit("邮件都用英文回")])
-    c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
+    c.undo("f2")
     (k,) = corrs(env)
     assert (k["action"], k["point"], k["counts"], k["memory_id"], k["before"], k["where"]["by"]) == (
         "undo", "remember", True, "f2", "对花生过敏", "app")
