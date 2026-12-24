@@ -57,7 +57,7 @@ _FILL = _any("你|您|我|咱|把|将|帮我|帮忙|帮|给我|替我|给|麻烦
              "这个|那个|这条|那条|这件|那件|这|那|它|个|条|件|事|事情|事儿|时间|的|地|得|之|另外|对了|还有|顺便|然后|接着|所以|不过|但是|但|因为|由于|"
              "既然|其实|反正|嗯嗯|小助手|秘书|亲爱的|干活|记得|一定|务必|千万|不好意思|抱歉|对不起|打扰了?|打扰一下|劳烦")
 _CHANGE = _any(_FILL, "提醒|跟进|闹钟|日程|安排|通知|刚|刚才|刚刚|上面|前面|之前|说的|建的|定的|设的|记的|加的|叫你|让你|这边|那边|里面|里头|里|掉|"
-               "这次|那次|这回|那回|下次|那一次|这一次|下一次|当天|现在|先|暂时|临时|要不(?!要)|是|去|来|在|这事|那事|整条|整个|彻底|永久|永远|统统|"
+               "所有|这次|那次|这回|那回|下次|那一次|这一次|下一次|当天|现在|先|暂时|临时|要不(?!要)|是|去|来|在|这事|那事|整条|整个|彻底|永久|永远|统统|"
                "原来(?=[的那定约说])|本来(?=[的那定约说])|又(?=[得要])")
 _POLITE = re.compile(f"(?:{_ASK}|能|可以|方便|可否)")
 _TAG = re.compile("(?:好吗|行吗|可以吗|好么|行么|可以么|好不好|行不行|可不可以|成吗|好嘛|好不|行不|ok吗)?$")
@@ -195,17 +195,36 @@ def _counts(x: str, names: tuple[str, ...]) -> list[tuple[int, int, int | None]]
     return [(*m.span(), phrase.number(m["n"]) if m["n"] else 2) for m in _MANY.finditer(x) if not any(a < m.end() and m.start() < b for a, b in held)]
 
 
-def miscounted(text: str, action: str, many: int, names: list[str], base: date) -> str | None:
-    """他说了是几条（「那两条都取消」），和这一轮这样改的条数（many）不一样：他说的那几个字。别的小句里说的是别的东西的（「家里还有两条鱼」）、
-    说的是另一种改法的，不算。"""
+def named(text: str, line: str, action: str, base: date) -> bool:
+    """他说到了这一条的内容：两个字连着一样（mentions，说时间的字不算：「改到十点」没说到「十点开会」）；只说了里头一个字的，那个字要单独
+    成词，在动手的那一小句里，或者起头（「药那条改到九点」「会不开了，取消」；「我会记得」不是说「开会」）。"""
+    t, cs = clauses(text)
+    if mentions(_without(t, [(w.a, w.b) for w in phrase.words(t, base) if w.kind in phrase.TIME]), line):
+        return True
+    mine = set("".join(core(line)))
+    return any(set(w) <= mine and (ACT[action].search(c.text) or re.match(f"(?:把|将|那个?|这个?)?{re.escape(w)}", c.text))
+               for c in cs for w in rest(ACT[action].sub(" ", c.text), _EVERY, base).split())
+
+
+def everything(text: str, action: str, when: str | None, names: list[str]) -> bool:
+    """动手的那一小句里说了「都、全部、所有」：说的不止一条。"""
+    held, new = [phrase.norm(n) for n in names], phrase.norm(when or "")
+    return any((STRONG[action].search(c.text) or new and new in c.text) and any(
+        not any(a <= m.start() < b for n in held for a, b in phrase.commons(c.text, n)) for m in re.finditer("都|(?<![完安])全|所有|统统|通通|一律", c.text))
+        for c in clauses(text)[1])
+
+
+def counted(text: str, action: str, names: list[str], base: date) -> list[tuple[str, int | None]]:
+    """他说了是几条的（「那两条都取消」）：他说的那几个字，几条。别的小句里说的是别的东西的（「家里还有两条鱼」）、说的是另一种改法的，不算。"""
+    out = []
     for c in clauses(text)[1]:
         for a, b, n in _counts(c.text, tuple(map(phrase.norm, names))):
             x = c.text[:a] + " " + c.text[b:]
             its = STRONG[action].search(x) or not any(p.search(x) for k, p in STRONG.items() if k != action) and (
                 re.search("^[这那].{1,2}条|提醒|跟进", c.text[a:b]) or not re.sub("[一总]共|加起来", "", _WORDS.sub("", x)).strip() or ACT[action].search(x) and not rest(ACT[action].sub(" ", x), _EVERY, base).strip())
-            if its and n != many:
-                return c.text[a:b]
-    return None
+            if its:
+                out.append((c.text[a:b], n))
+    return out
 
 
 def _about(cs: list[Clause], line: str, others: list[str]) -> list[Clause]:

@@ -262,7 +262,7 @@ def test_chat_cancel_retime_undo_and_the_undo_button(lh, env):
     assert head(env, rid)["status"] == "active" and len(corrs(env)) == 1
     # 没说清是哪一条：不动，请云端问
     talk(lh, c, conv, "那个不用了", [{"target": None, "action": "cancel", "when": None, "reason": None}])
-    assert head(env, rid)["status"] == "active" and found(cloud_user(lh), "没说清是哪一条，没动。请问他是哪一条")
+    assert head(env, rid)["status"] == "active" and found(cloud_user(lh), "，交房租），没动。请问他是哪一条")
     # 改到下午三点：没说哪天的照那条提醒原来那天
     talk(lh, c, conv, "改成下午三点", [{"target": "r1", "action": "retime", "when": "下午三点", "reason": None}])
     new = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone()
@@ -1256,7 +1256,7 @@ def test_correct_prompt_and_checks():
     now = datetime(2026, 12, 9, 14, 20).astimezone()
     p = correct.prompt(now, "那个不用了", {"r1": {"show": "提醒「交房租」"}})
     assert "r1：提醒「交房租」" in p and "{" not in p.split("只输出一个 JSON：", 1)[0].replace("{\"changes\": []}", "")
-    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "which": None, "reason": " "}
+    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "which": None, "reason": " ", "after": "没有"}
     assert correct.check({"changes": [one]}) == [{**one, "what": "买牛奶", "reason": None}]
     for bad in ({**one, "action": "delete"}, {**one, "once": None}):
         with pytest.raises(BadAnswer):
