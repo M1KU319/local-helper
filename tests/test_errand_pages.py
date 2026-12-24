@@ -265,9 +265,23 @@ def test_buttons_without_words(visit) -> None:
     t = visit(drawn("icons", """<button onclick="document.title = '删了'"><svg class="h-4 lucide lucide-trash-2" width=9 height=9></svg></button><button><svg width=9 height=9><use href="#i-send"/></svg></button><button><i class="fa fa-download"></i></button>
 <button aria-label=关闭><i class="fa fa-times"></i></button><button><svg width=9 height=9></svg></button><button><img src="/img/print-order.png?v=2"></button><div role=presentation onclick="document.title = '展开了'">见：展开</div>"""))
     notes = re.findall(r"button .*?\[(没有字.*?)\]", t.shown)
-    assert [x.removeprefix("没有字，图标在代码里叫 ") for x in notes] == ["lucide-trash-2", "i-send", "fa-download", "没有字", "print-order"] and "没有字" not in t.state["text"], t.shown
+    assert [x.removeprefix("没有字，图标在代码里叫 ").split("；")[0] for x in notes] == ["lucide-trash-2", "i-send", "fa-download", "没有字", "print-order"] and "没有字" not in t.state["text"], t.shown
     assert "网页变了" in t.click("lucide-trash-2")[1] and t.state["title"] == "删了"
-    assert "网页变了" in t.click("见：展开")[1] and t.state["title"] == "展开了"
+    assert "网页变了" in t.click("generic .*: 见：展开")[1] and t.state["title"] == "展开了"
+
+
+def test_an_icon_in_a_row(visit) -> None:
+    """一张表每一行一个图标，没写名字：样式名、data-、onclick 里写着什么，和那一行的字都写在边上。写了 onclick、鼠标移上去不变成手的也有编号，看完样子放回去。"""
+    icon = "display:inline-block;width:20px;height:20px;background:#09f"
+    rows = "".join(f"<tr><td>{who}</td><td>{day}</td><td><i class='h-4 btn-del' style='{icon}' onclick='gone(this)'></i> <span class='flex css-1a2b' data-id=8812 data-tip=改名 style='{icon};cursor:pointer'></span></td></tr>" for who, day in (("见：陆小满", "见：周一"), ("见：周野", "见：周二")))
+    t = visit(drawn("rows", f"<table>{rows}</table><div style='{icon}' onclick='app.share(1)'></div><input type=password value=Kx7pQ9z><i style='{icon}' id=x onclick='document.title = x.getAttribute(\"style\")'></i><script>function gone(e) {{ e.closest('tr').remove() }}</script>"))
+    notes = re.findall(r"\[(没有字.*?)\]", t.shown)
+    assert notes[:4] == ["没有字，代码里写着 btn-del gone；旁边写着「见：陆小满 见：周一」", "没有字，代码里写着 改名；旁边写着「见：陆小满 见：周一」", "没有字，代码里写着 btn-del gone；旁边写着「见：周野 见：周二」", "没有字，代码里写着 改名；旁边写着「见：周野 见：周二」"], t.shown
+    assert notes[4].startswith("没有字，代码里写着 share") and "Kx7pQ9z" not in t.shown, t.shown
+    text = t.click("btn-del gone；旁边写着「见：周野")[1]
+    assert "网页变了" in text and "周野" not in text and "见：陆小满" in text
+    t.click(r"\[ref=\w+\]\[没有字(?!.*(?:btn-del|改名|share))")
+    assert "inline-block" in t.state["title"] and "cursor" not in t.state["title"]
 
 
 def test_words_split_over_a_few_lines(visit) -> None:

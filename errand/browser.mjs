@@ -139,11 +139,15 @@ const describe = sent(function (el) {
     if (brief.length >= 200) break;
   }
   const words = clean(plain ? brief : t.innerText || [...nodesOf(t)].filter((n) => n.nodeType === 3 && drawn(n)).map((n) => n.data).join(' '));      // innerText 不算插进组件里的字
-  // 只有图标、没写字的：图标在代码里叫什么（trash、fa-download），人看图标，它看这个
-  const ICON = /icon|glyph|^(fa|bi|mdi|ri|ti|lucide)-/i, icon = words || own ? '' : whole([...new Set([...t.querySelectorAll('svg,use,i,span,img')].slice(0, 10).concat(t).flatMap((e) => [e.getAttribute('data-icon'), e.getAttribute('data-testid'), e.id, e.localName === 'use' && (e.getAttribute('href') ?? e.getAttribute('xlink:href')), e.localName === 'img' && (e.getAttribute('src') ?? '').split(/[?#]/)[0].split('/').at(-1), ...[...e.classList].filter((c) => ICON.test(c))]).filter(Boolean).map((x) => x.replace(/^#|\.\w+$/g, '')).filter((x) => /^[\w-]{2,40}$/.test(x)))].join(' '), 80);
+  // 只有图标、没写字的：图标在代码里叫什么（trash、fa-download），没有的看样式名、data-、onclick 里写着什么（btn-del、delete、delRow）。人看图标，它看这个
+  const ICON = /icon|glyph|^(fa|bi|mdi|ri|ti|lucide)-/i, bald = !words && !own, parts = bald ? [t, ...[...t.querySelectorAll('svg,use,i,span,img')].slice(0, 10)] : [];
+  const STYLE = /[\d:[\]/!]|^(css|sc|jsx?|svelte|flex|grid|block|inline|hidden|relative|absolute|fixed|rounded|border|items|justify|text|bg|cursor|font|shadow|transition|opacity|outline|overflow|btn|button|active|disabled|clickable|pointer)$|^(items|justify|text|bg|cursor|font|shadow|transition|border|rounded|focus|hover|css|sc|jsx|svelte)-/i;      // 只管样子的，和编出来的
+  const says = (all) => whole([...new Set(all.filter(Boolean).map((x) => clean(x).replace(/^#|\.\w+$/g, '')).filter((x) => /[^\W\d_]{2}|[\u4e00-\u9fff]/.test(x) && x.length <= 40 && !x.includes('/')))].join(' '), 80);
+  const icon = says(parts.flatMap((e) => [e.getAttribute('data-icon'), e.getAttribute('data-testid'), e.id, e.localName === 'use' && (e.getAttribute('href') ?? e.getAttribute('xlink:href')), e.localName === 'img' && (e.getAttribute('src') ?? '').split(/[?#]/)[0].split('/').at(-1), ...[...e.classList].filter((c) => ICON.test(c))]));
+  const code = !bald || icon ? '' : says(parts.flatMap((e) => [...[...e.attributes].filter((x) => x.name.startsWith('data-') && x.name !== 'data-errand').map((x) => x.value), ...[...e.classList].filter((c) => !STYLE.test(c)), /^\s*(?:return\s+)?(?:\w+\.)*(\w+)\s*\(/.exec(e.getAttribute('onclick') ?? '')?.[1]]));
   const unseen = small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0, veiled = typed && unseen;
   return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
-    hint: clean(a('placeholder')), icon,
+    hint: clean(a('placeholder')), icon, code,
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: whole([...new Set([words, tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
     veiled, unseen, plain, spot, pressed, autofilled: t.matches(':autofill'), doc: win.__errandDoc ??= Math.random(), required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
@@ -190,13 +194,17 @@ const veil = sent(function veil(on, view = window) {
   for (const [n, was] of view.__errandVeil ?? []) if (n.data === '') n.data = was;
   for (const [e, name, was] of view.__errandNames ?? []) e.setAttribute(name, was);
   for (const n of view.__errandSpots ?? []) n.remove();
-  view.__errandVeil = view.__errandNames = view.__errandSpots = null;
+  for (const [e, was, how] of view.__errandHands ?? []) e.style.setProperty('cursor', was, how);
+  view.__errandVeil = view.__errandNames = view.__errandSpots = view.__errandHands = null;
   if (!on) return;
   const css = new Map(), styled = (e) => css.get(e) ?? css.set(e, getComputedStyle(e)).get(e);
   // 点得动的（有 onclick、能用 Tab 走到、鼠标移上去变成手），快照可能只当它是字、不给 ref：行内的一段字（<span>详情</span>），多放一个空的进去；写着 role=presentation 的，那几个字先拿掉
   const hot = (e) => e.matches('[onclick],[tabindex]') || e.onclick || (styled(e).cursor === 'pointer' && outer(e) && styled(outer(e)).cursor !== 'pointer');
   const INLINE = 'span,b,i,em,strong,u,small,a:not([href]),font', NONE = '[role=none],[role=presentation]';
   view.__errandSpots = here.filter((e) => e.matches(INLINE) && e.childNodes.length === 1 && e.firstChild.nodeType === 3 && e.firstChild.data.trim() && hot(e)).map((e) => e.appendChild(document.createTextNode('')));
+  // 只有图标、又没变成手的，快照里整个没有：看的时候先让它变成手
+  view.__errandHands = here.filter((e) => (e.matches('[onclick],[tabindex="0"]') || e.onclick) && !e.matches('a[href],button,input,select,textarea,svg *') && styled(e).cursor !== 'pointer' && !e.textContent.trim() && e.getClientRects().length).map((e) => [e, e.style.getPropertyValue('cursor'), e.style.getPropertyPriority('cursor')]);
+  for (const [e] of view.__errandHands) e.style.setProperty('cursor', 'pointer', 'important');
   const names = here.filter((e) => e.matches('[aria-label]') && e.matches('section,article,aside,nav,main,header,footer,form,div,p,span,ul,ol') && /^(region|navigation|main|complementary|note|article|)$/.test(e.getAttribute('role') ?? '') && !e.isContentEditable).map((e) => [e, 'aria-label']);
   view.__errandNames = [...names, ...here.filter((e) => e.matches(NONE) && hot(e)).map((e) => [e, 'role'])].map(([e, name]) => [e, name, e.getAttribute(name)]);
   const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true }), known = new Map();
@@ -283,6 +291,7 @@ const LOAD = 15000, PRESS = 5000, SETTLE = 500;                     // 从开始
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 let agent, browser, tab, view = null, views = [];                   // view：上一眼的整页，见 look；views：最近五眼，新的在前
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], more: { down: 0, shut: 0 }, items: {}, seen: {}, filled: [], opened: null, dialog: null };
+if (fs.existsSync(RUN + '/state.json')) Object.assign(state, JSON.parse(fs.readFileSync(RUN + '/state.json', 'utf8')), { tab: null, items: {}, opened: null, dialog: null });      // 进程断了重起的：前面填过的、猜过的、见过的格子接着算；编号、标签页是上一个进程的，不要
 const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(hidden(state))); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
 // 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl、did.jsonl 只有这里写
 function add(name, row) {
@@ -521,11 +530,21 @@ async function look(now, shot) {
   const cells = found.filter((f) => f.i && INPUT.includes(f.role) && f.i.type !== 'file' && (f.role !== 'listbox' || f.i.options)).map((f) => f.i);      // 弹出来的列表不是一格
   number(cells);
   const named = /"(?:[^"\\]|\\.)*"/, shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
+  // 没有字的旁边写着什么：外面最近的、写着字的那一层（一行、一条），六十行以上的不算旁边
+  const beside = (n) => {
+    for (const u of found[n].up.toReversed()) {
+      const a = found.indexOf(u); let b = a + 1; while (b < found.length && found[b].indent > u.indent) if (++b - a > 60) return '';
+      const words = lines.slice(a + 1, b).filter((_, k) => { const x = found[a + 1 + k]; return a + 1 + k !== n && !INPUT.includes(x.role) && !x.up.some((y) => INPUT.includes(y.role)) && !x.bare && x.role !== '/url'; })
+        .map((l) => l.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').replace(/"((?:[^"\\]|\\.)*)"/, '$1').replace(/[:']+$/, '').replace(/\s+/g, ' ').trim()).filter((x, k, all) => x && all.indexOf(x) === k).join(' ');
+      if (words) return words.length > 120 ? '' : `；旁边写着「${whole(words, 60)}」`;
+    }
+    return '';
+  };
   lines.forEach((l, n) => {
     const f = found[n], { i } = f; l = f.bare ? l.replace(named, '') : l;
     if (under && f.indent > under.indent) { shown.push(under.secret ? null : l); return; }
     under = null;
-    const bald = f.d && !f.name && !f.d.text && (CLICK.includes(f.role) || f.hand) && `没有字${f.d.icon && `，图标在代码里叫 ${f.d.icon}`}`;
+    const bald = f.d && !f.name && !f.d.text && (CLICK.includes(f.role) || f.hand) && `没有字${f.d.icon ? `，图标在代码里叫 ${f.d.icon}` : f.d.code && `，代码里写着 ${f.d.code}`}${beside(n)}`;
     if (!i || !f.quiet) {                                          // 一行的名字可能是拿格子里的值拼出来的（表格的一行）：下面还有东西的只留标题的
       shown.push(bald ? l.replace(/(\[ref=\w+\])/, `$1[${bald}]`) : l); if (f.role !== 'option') plain.push(/:$/.test(l) && f.role !== 'heading' ? l.replace(named, '') : l);
       return;
@@ -986,11 +1005,16 @@ async function hit(tool, args, now) {
 
 // 传一个文件：把内容直接交给网页的上传格子；按钮后面藏着格子的，点它，接住选文件的框
 const MOST = 11 * 2 ** 20;                                          // 扩展一次最多带 16 MB 的话，文件变成字以后大三分之一
+const COMING = /(?<![\d.])\d{1,2}(?:\.\d+)?\s*[%％]|正在(?:上传|处理|读取)|(?:上传|处理|读取)中|uploading|processing/i;      // 还在传。100% 不算
+const REFUSED = /[太过]大|(?<!不|不得|不能)超[过出]|不支持|不符|格式[不错有]|失败|出错|错误|没有?(?:能)?(?:上)?传|未(?:能)?上传|(?:不能|无法)(?:上传|识别|读取|打开|处理|使用)|重试|拒绝|too (?:large|big)|exceed|unsupported|not (?:supported|allowed|accepted|uploaded)|invalid|fail|error|unable|(?:can(?:no|['’])t|couldn['’]t) (?:be )?(?:upload|read|open|process|accept)|try again|reject/i;
+const THERE = /上传成功|上传完成|已上传|传好了|upload(?:ed)? (?:successful|complete)|successfully uploaded/i;
+
 async function upload(args, now) {
   const g = passed('upload', args), { step } = now, file = g.input.path.replace(/^~(?=\/)/, os.homedir()), stat = path.isAbsolute(file) ? fs.statSync(file, { throwIfNoEntry: false }) : null;
   if (!stat?.isFile()) throw new Error(`没做：没有这个文件：${file}${path.isAbsolute(file) ? '' : '（写全路径）'}`);
   if (stat.size > MOST) throw new Error(`没做：这个文件 ${(stat.size / 2 ** 20).toFixed(1)} MB，一次最多传 11 MB。能压小的用 run 压小了再传，不能的告诉用户。`);
   const { i, h, d } = await hold(g, now), before = view, buffer = fs.readFileSync(file), name = path.basename(file), what = { name, buffer };
+  pressing = Date.now();
   if (i.type === 'file') await touch(now, () => h.setInputFiles(what, { timeout: LOAD }));
   else {
     const choosing = pageOf(tab).waitForEvent('filechooser', { timeout: LOAD }).catch(() => null);
@@ -998,12 +1022,20 @@ async function upload(args, now) {
     if (!chooser) throw new Error(`不知道：点了「${brief(i.text || i.label)}」${hit ? '' : '（不知道点上没有）'}，没有弹出选文件的框，文件没有传。先 look 看现在的页面。`);
     await touch(now, () => chooser.setFiles(what, { timeout: LOAD }));
   }
-  await step(sleep(1000));
-  await look(now);
+  let last, shot, more;                                             // 等到多出来的那几行不再变、网站也回完了，最多半分钟：一秒的时候写着的多半是「正在上传 6%」
+  for (const until = pressing + 2 * LOAD; ; last = more.join('\n')) {
+    await step(sleep(1000));
+    shot = await take(now); more = diff(before, shot).more.map((k) => shot.flat[k]);
+    if (Date.now() > until || (last === more.join('\n') && !waiting() && !more.some((l) => COMING.test(l)))) break;
+  }
+  await look(now, shot);
   const held = i.type === 'file' ? await step(h.evaluate((e) => (e.control ?? e).files?.[0]?.name ?? null)).catch(soft(null)) : null, stem = path.parse(name).name;
-  const shown = diff(before, view).more.map((k) => view.shown[k]).find((l) => l?.includes(stem))?.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').trim() ?? held;
+  const lines = diff(before, view).more.map((k) => view.shown[k]?.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').trim()).filter(Boolean), shown = lines.find((l) => l.includes(stem)) ?? held;
+  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = lines.some((l) => l.includes(stem) && THERE.test(l) && !REFUSED.test(l)), bad = !fine && lines.find((l) => REFUSED.test(l)), coming = lines.find((l) => COMING.test(l));
+  if (bad) return `不知道：${to}，网页上写着「${whole(bad, 200)}」，看着没传上，别当成传好了${news(before, g.input.ref)}`;
+  if (coming || waiting()) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
   add('did.jsonl', { pass: g.pass, path: file, bytes: stat.size, sha256: createHash('sha256').update(buffer).digest('hex'), shown: shown && whole(shown, 200) });
-  return `做了：把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」。${shown ? `网页上现在显示：${whole(shown, 200)}` : '网页上没看到这个文件名，别当成传好了'}${news(before, g.input.ref)}`;
+  return `做了：${to}。${shown ? `网页上现在显示：${whole(shown, 200)}` : '网页上没看到这个文件名，别当成传好了'}${news(before, g.input.ref)}`;
 }
 
 async function password(args, now) {
