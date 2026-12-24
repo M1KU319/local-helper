@@ -91,7 +91,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, WHOLE, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
-from .secretary import consent, corrections, looked, memory, when
+from .secretary import checklist, consent, corrections, looked, memory, when
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
@@ -1715,6 +1715,7 @@ class Gateway:
         self.dictionary, self.max_batch_bytes = Path(settings.dictionary), settings.max_batch_bytes
         self.device_id, self.stale = device_id, timedelta(hours=settings.stale_hours)
         self.files = memory.Files(pool, ctx.blobs, settings.max_batch_bytes, Path(settings.about_me), Path(settings.habits))
+        self.checklist = Path(settings.checklist)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def now(self, tz: str | None = None, at: datetime | None = None) -> datetime:
@@ -2249,9 +2250,9 @@ class Gateway:
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再发（resend）。没配云端：每一轮都这样在本机答，
         没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因），他说了别往外发的、
         在那个对话里后来说的也是（rec["stay"]）。他这句话里说到发不发云端：先把开着的授权都停了（rec["paused"]），再往下走。
-        一开头先读回记住的事那两个文件：没读成的记进 rec["unread"]，这一轮打开着的授权都不算数（consent.sendable）。"""
+        一开头先读回记住的事那两个文件、读一遍检查清单（_unread）：没读成的记进 rec["unread"]，这一轮打开着的授权都不算数（consent.sendable）。"""
         t_event, clock = self.now(tz, at), _Clock()
-        unread = memory.unread(self.files)
+        unread = self._unread()
         with self.pool.connection() as conn:
             since = erase.ledger_top(conn)           # 这以后删掉了这一轮要用的资料：不写（_write）
         ext_id = f"{conversation}/{turn}"
@@ -2326,13 +2327,17 @@ class Gateway:
         return {**old, part: {**held, "messages": messages, "history": history, "note_lines": lines}, "caught": [*old["caught"], *p.caught],
                 "scan": {**old["scan"], "replaced": [*old["scan"]["replaced"], *p.scanned]}, "removed": [*old["removed"], *p.removed], "codes": [c for c in book.codes if c["code"] in mine]}, words
 
+    def _unread(self) -> list[str]:
+        """往外发以前，他写在文件里的话先读回来：记住的事那两个文件、检查清单。返回没读成的。"""
+        return memory.unread(self.files) + checklist.unread(self.files, self.checklist)
+
     def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> None:
         """这一轮先只在本机答了（held），他点了发：发给云端重答。why：他点的那一下（secretary/consent.py 的 answer：by、learn_id，
         topics 问的哪几类，seq 那一下在总账里的编号），记进 resent。
-        先读回记住的事那两个文件（memory.unread），照这一刻的词典再查一遍（_masked，不拿着锁）；再在一个事务里（拿着收件的锁）核一遍。
+        先读回记住的事那两个文件、读一遍检查清单（_unread），照这一刻的词典再查一遍（_masked，不拿着锁）；再在一个事务里（拿着收件的锁）核一遍。
         这一轮、词典在这之间变了：从头来。
           held 的出处（consent.origin）里，写下以后有一样彻底删了：不发，写一版 resent.state gone。held 里抄着它，删掉的不能再发出去；以后再点也不发
-          出处里有一处这会儿不能发（他后来说了别往外发、还没认过）；那两个文件有没读成的，点了以后写进去的有一条还没看过；
+          出处里有一处这会儿不能发（他后来说了别往外发、还没认过）；那几个文件有没读成的，点了以后写进去的有一条还没看过；
           认出的、出处带着的有一类，不是他这次点的（点了以后那一类的授权又动过也不算），此刻也没开着：
           不发，写一版 resent.state withdrawn、为什么、是哪几类没开着（back：卡片再问的时候把它们也写上）
           都是：历史照这一刻的授权再筛一遍，真正要发的写进 outgoing，写一版 sending，写完紧接着就发
@@ -2351,7 +2356,7 @@ class Gateway:
                 self._dropped(ext_id, resent, called, gone)
         rec = None
         while rec is None:
-            unread = memory.unread(self.files)
+            unread = self._unread()
             with self.pool.connection() as conn:
                 since = erase.ledger_top(conn)
                 row = self._current(conn, ext_id)

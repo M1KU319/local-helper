@@ -18,7 +18,7 @@ from test_voice import FakeAsr
 from local_helper import erase
 from local_helper.secretary import decisions, memos
 from local_helper.secretary.client import ApiError, follow
-from local_helper.secretary.heartbeat import TEMPLATE
+from local_helper.secretary.checklist import TEMPLATE
 
 
 @pytest.fixture()
