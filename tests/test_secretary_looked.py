@@ -17,7 +17,7 @@ from local_helper import erase
 from local_helper.embedder import EmbedderError
 from local_helper.projections import screen, touch
 from local_helper.secretary import AUDIT_CHECK, SERVER, ledger, looked
-from local_helper.secretary.heartbeat import TEMPLATE, line_ids, load_checklist
+from local_helper.secretary.checklist import TEMPLATE, line_ids, load
 
 NINE = local(2027, 3, 3, 9)
 
@@ -242,7 +242,7 @@ def test_days_ahead_are_given_every_time(lh, env):
 def test_a_record_kept_before_this_was_counted_by_time(lh, env):
     """旧的留底没写看到哪儿：照上次看的时刻算，不把七天里的都当新的。"""
     said(env, "old", "上次看以前的，回我", at(10))
-    (item,) = load_checklist(lh.tmp / "检查清单.md")
+    (item,) = load(lh.tmp / "检查清单.md")
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(AUDIT_CHECK, f"{item.id}/1", {"item_id": item.id, "found": [], "tell": False, "error": None}, ledger.ms(at(30)))], 1 << 20)
     new = said(env, "new", "上次看以后的，回我", at(40))
@@ -276,7 +276,7 @@ def test_without_search_by_meaning_what_it_could_have_found_comes_next_time(lh, 
 def test_what_did_not_fit_is_not_forgotten_when_search_by_meaning_fails(lh, env, monkeypatch):
     """上次按意思搜到、没放下的：这次按意思搜没做成也给，它不靠搜。"""
     n = said(env, "a", "房东：明早能不能去看一下水管", at(20))
-    (item,) = load_checklist(lh.tmp / "检查清单.md")
+    (item,) = load(lh.tmp / "检查清单.md")
     mark, left = {"seq": env.scalar("SELECT max(seq) FROM records"), "at": env.scalar("SELECT now()").isoformat()}, [{"n": 9, "kind": "note", "seq": n, "t": at(20).isoformat()}]
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(AUDIT_CHECK, f"{item.id}/1", {
@@ -452,7 +452,7 @@ def test_a_new_line_starts_afresh(lh, env):
     with env.pool.connection() as conn:
         one, two = (r["was"] for r in conn.execute("SELECT payload->'was' AS was FROM records WHERE kind = 'audit.check' ORDER BY seq DESC LIMIT 2"))
         assert sorted([len(one), len(two)]) == [0, 1]
-        lines = load_checklist(lh.tmp / "检查清单.md")
+        lines = load(lh.tmp / "检查清单.md")
         assert sorted(len(line_ids(conn, x, lines)) for x in lines) == [1, 2]                      # 再看也还是这样
 
 

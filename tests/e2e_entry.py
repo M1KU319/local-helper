@@ -478,7 +478,7 @@ def due(rid: str | None) -> None:
 
 def check(arg: str) -> None:
     """改联调用的检查清单：加一条、加一行认不出的（--bad）、改回只有说明（--reset）。"""
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
 
     path = TMP / "检查清单.md"
     if arg == "--reset" or not path.exists():

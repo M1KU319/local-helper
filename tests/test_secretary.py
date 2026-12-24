@@ -473,7 +473,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
     assert keys.ohttp_keys().hex() == gateway["key_config"]
     clock = {"t": 0.0}
     app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"), dictionary=str(keys_dir / "词典.md"),
-                            habits=str(keys_dir / "我的习惯.md")), clock=lambda: clock["t"])
+                            habits=str(keys_dir / "我的习惯.md"), checklist=str(keys_dir / "检查清单.md")), clock=lambda: clock["t"])
     app.quick_pool = env.pool
     for req in requests:
         headers = req["headers"]
