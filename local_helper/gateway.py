@@ -303,6 +303,20 @@ class Erased(Exception):
     """这一轮所在的对话（或这一轮本身）回答到一半被彻底删了（erase.py，docs/删除.md）：停下，什么都不再写。"""
 
 
+class Stale(Erased):
+    """它自己没被删，可是从它读总账到现在有记录被彻底删了（erase.wiped）：手里拿着的、模型照着答的，可能有删掉的字，不写。
+    重新读就没有了：重来（afresh），或者等下一次。"""
+
+
+def afresh(part: Callable):
+    """做一件“读总账、（问模型）、写”的事，返回它的结果。Stale：从头再读一遍、再做。每重来一次都是因为又删了一次，不会没完没了。"""
+    while True:
+        try:
+            return part()
+        except Stale:
+            pass
+
+
 class Copied(Refused):
     """挑出的资料、改写的问题照抄了一大段原文（COPY_CHARS）。"""
 
@@ -1006,13 +1020,20 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str]) -> list[dict]:
     云端、本机的回答不动。"""
     first, hidden, cut, out = None, [], [], []       # first：第一个有行要去掉的轮；hidden：去掉的行（真名）；cut：发出去的全文里去掉的行
 
-    def without(m: dict, drop: set[int] | None) -> dict:
-        """一条用户消息去掉备注里的第几行（None：整段）。发出去的全文是规范化过的。"""
-        head, title, note = m["content"].partition(normalize(NOTE))
-        rows = note.split("\n")
-        left = [x for i, x in enumerate(rows) if drop is not None and i not in drop]
-        cut.extend(x for i, x in enumerate(rows) if drop is None or i in drop)
-        return {**m, "content": head + (title + "\n".join(left) if left else "")}
+    def without(m: dict, n: int, drop: set[int] | None, of: int = 0) -> tuple[dict, int]:
+        """一条消息去掉末尾的备注（n 行，note_lines 里记的）里的第几行（None：整段；行数和真名的那一份 of 对不上，也整段）。
+        返回去掉以后的消息、还剩几行备注。备注总在最后（user_message），按它在哪儿找，不按那行标题找：他的话里可以贴着同样的字。
+        数过去不是那行标题（换代号时少了几行）：分不清哪些是备注，整条去掉；他说的话在 question 里有。"""
+        if not n:
+            return m, 0
+        rows = m["content"].split("\n")
+        head, title, note = rows[:-n - 2], rows[-n - 2:-n], rows[-n:]
+        if normalize("\n".join(["", *title, ""])) != normalize(NOTE):
+            cut.extend(rows)
+            return {**m, "content": ""}, 0
+        left = [x for i, x in enumerate(note) if drop is not None and of == n and i not in drop]
+        cut.extend(x for x in note if x not in left)
+        return {**m, "content": "\n".join(head + (title + left if left else []))}, len(left)
 
     for p in turns:
         q, rows, later = dict(p), (p.get("local_note") or "").split("\n"), first is not None
@@ -1027,9 +1048,9 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str]) -> list[dict]:
                 q["sensitive"] = {**p["sensitive"], "items": [{**x, "what": "已删"} for x in p["sensitive"]["items"]]}
         for k in ("outgoing", "held"):
             if p.get(k):
-                *past, last = p[k]["messages"]
-                q[k] = {**p[k], "messages": [without(m, None) if later and m["role"] == "user" else m for m in past]
-                        + [without(last, drop) if drop else last]}
+                *past, last = zip(p[k]["messages"], p["note_lines"])
+                got = [without(*m, None) if later else m for m in past] + [without(*last, drop, len(rows)) if drop else last]
+                q[k], q["note_lines"] = {**p[k], "messages": [m for m, _ in got]}, [n for _, n in got]
         out.append(q)
     sent = [m["content"] for q in out for k in ("outgoing", "held") if q.get(k) for m in q[k]["messages"][1:]]      # 系统提示里举例的代号不算
     unused, gone = codes_in(cut) - codes_in([*sent, *(q.get("answer_raw") or "" for q in out)]), "\n".join(hidden)
@@ -1198,8 +1219,8 @@ class Gateway:
         这一轮已经彻底删了（erase.py）：不写，返回 None。gone(conn)：调用方另外认的“删了”（入口：这个对话、这一轮你发的那句
         被删了）；和写在同一个事务里、拿着收件的锁查，删除命令也拿这把锁，查完到写进去之间删不进来。
         拒收（tombstones：这一轮的身份被删过）也算删了。since：这一轮开始时总账的最大编号；这一轮用到的资料（found）
-        被这以后带 --turns 的删除删了（erase.touches_erased），或者这个对话里有一轮在这以后进了拒收名单（这一轮带着的历史
-        里有它），也算删了：删除那一刻这一轮还没写进总账，删除命令找不到它。"""
+        被这以后的删除删了（erase.touches_erased，带不带 --turns 都算），或者这个对话里有一轮在这以后进了拒收名单（这一轮带着的历史
+        里有它），或者记住的事删了一条（挑资料、发出去的话、本机备注里都可能有它），也算删了：删除那一刻这一轮还没写进总账，删除命令找不到它。"""
         line = {"source": SOURCE, "kind": TURN, "ext_id": ext_id, "t_event_ms": int(t_event.timestamp() * 1000),
                 "t_captured_ms": int(time.time() * 1000),
                 "tz_offset_min": int(t_event.astimezone().utcoffset().total_seconds() // 60), "payload": payload}
@@ -1210,6 +1231,8 @@ class Gateway:
                 return None
             if since is not None and (erase.touches_erased(conn, payload.get("found"), since)
                                       or erase.scrubbed(conn, *ext_id.rsplit("/", 1), since) or conn.execute(
+                    "SELECT 1 FROM records WHERE erased_by > %s AND kind = ANY(%s) LIMIT 1", (since, [memory.FACT, memory.HABIT])).fetchone()
+                                      or conn.execute(
                     "SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
                     " AND erase_seq > %s LIMIT 1", (SOURCE, TURN, ext_id.rsplit("/", 1)[0], since)).fetchone()):
                 return None
@@ -1415,13 +1438,16 @@ class Gateway:
                           rec["seen"], prep["heard"], memory.values(facts + habits))
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
+        rec["note_lines"] = [0]                     # 每一条消息的末尾有几行是本机备注（擦的时候按它找，scrub）
         for q in sent[-CLOUD_HISTORY:]:
             messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"])},
                          {"role": "assistant", "content": p.apply(q["answer_raw"])}]
+            rec["note_lines"] += [q["note_lines"][-1], 0]
+        wrote = p.apply(rec["local_note"]) if rec["local_note"] else None
         messages.append({"role": "user", "content": user_message(
-            p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]],
-            p.apply(rec["local_note"]) if rec["local_note"] else None,
+            p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]], wrote,
             [p.apply(e["line"]) for e in picked], [p.apply(e["line"]) for e in habits])})
+        rec["note_lines"].append(len(wrote.split("\n")) if wrote else 0)
         clock.mark("pseudonymize")
         # 6. 发出前最后一查：每一条都查，系统提示词和历史也查
         with self.pool.connection() as conn:
@@ -1489,7 +1515,7 @@ class Gateway:
         没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因）。"""
         t_event, clock = self.clock(), _Clock()
         with self.pool.connection() as conn:
-            since = erase.ledger_top(conn)           # 这以后带 --turns 删掉了这一轮要用的资料：不写（_write）
+            since = erase.ledger_top(conn)           # 这以后删掉了这一轮要用的资料：不写（_write）
         ext_id = f"{conversation}/{turn}"
         rec: dict = {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None,
                      "question": question, "asked_by": self.device_id, "cloud_called": False, "codes": [],

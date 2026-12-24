@@ -20,11 +20,13 @@ from pathlib import Path
 
 from psycopg_pool import ConnectionPool
 
-from ..blobstore import BlobStore, HashMismatch, blob_key, keep, known
+from .. import erase
+from ..blobstore import BlobStore, HashMismatch, keep, known
 from ..ingest import LEDGER_LOCK
 
 log = logging.getLogger("local_helper.secretary")
 
+PART = "upload-"                   # 传到一半的临时文件（tmp/ 里）名字的开头
 CHUNK = 512 * 1024                 # 一块最多这么多字节（解开 base64 以后）
 MAX_FILE = 256 * 1024 * 1024       # 一个文件最多这么大：64 kbps 的 AAC 约 8 小时
 KEEP = timedelta(days=1)           # 传到一半这么久没有新的一块、传完这么久没有记录引用：删掉
@@ -40,7 +42,7 @@ class Refused(Exception):
 
 
 def part_path(store: BlobStore, device_id: str, sha256: str) -> Path:
-    return Path(store.tmp_dir()) / f"upload-{device_id}-{sha256}"
+    return Path(store.tmp_dir()) / f"{PART}{device_id}-{sha256}"
 
 
 def _on_disk(path: Path) -> int:
@@ -123,7 +125,6 @@ def _write(conn, store: BlobStore, path: Path, device_id: str, sha256: str, offs
     with open(path, "rb") as f:
         while b := f.read(1 << 20):
             digest.update(b)
-    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))      # 和 gc 删文件、收件查文件排队
     try:
         keep(conn, store, sha256, str(path), size, mime, digest.hexdigest())
     except HashMismatch as e:
@@ -146,9 +147,9 @@ def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:
     """清两样，返回（传到一半的删了几个，传完没人用的删了几个）：
       · 传到一半的：KEEP 没有新的一块、文件库里已经有了（别的设备传完了）、设备吊销了；
       · 传完的（uploaded）：有记录引用了的不再管；KEEP 还没有记录引用、或者设备吊销了的，从文件库里删掉，连登记。
-    传到一半的文件在提交以前删。传完没人用的先去掉登记、提交，再删文件（和删除 erase.py 一样）：提交失败时文件还在，
-    不会“登记着、文件没了”（那样 held 说有，手机就不再传）。去登记、删文件都拿着收件的锁：收件查“文件在不在”、
-    最后一块进文件库都和它排队；删文件前再看一眼，同一个文件这期间又传完、又登记了的不删。
+    传到一半的文件在提交以前删。传完没人用的先去掉登记、记下要删的文件（erase_files）、提交，再删文件（erase.finish_files，
+    和删除是同一段代码）：提交失败时文件还在，不会“登记着、文件没了”（那样 held 说有，手机就不再传）；提交以后没来得及删的，
+    常驻的投影器接着删；删以前再看一眼，同一个文件这期间又传完、又登记了的不删。
     第一样和后两步分开事务：chunk 先锁 uploads 的行、再拿收件的锁，第一样锁 uploads 的行时不能拿着收件的锁。"""
     with pool.connection() as conn:
         with conn.transaction():
@@ -164,14 +165,8 @@ def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:
             unused = [r["sha256"] for r in conn.execute(
                 "DELETE FROM uploaded u USING devices d WHERE d.device_id = u.device_id"
                 " AND (u.stored_at < now() - %s OR d.revoked_at IS NOT NULL) RETURNING u.sha256", (KEEP,))]
-            conn.execute("DELETE FROM blobs WHERE sha256 = ANY(%s)", (unused,))
-        if unused:
-            with conn.transaction():
-                conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-                back = {r["sha256"] for r in conn.execute("SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (unused,))}
-                for sha in unused:
-                    if sha not in back:
-                        store.delete(blob_key(sha))
+            keys = erase.drop_files(conn.cursor(), unused)
+        erase.finish_files(conn, store, keys)
     if parts or unused:
         log.info("分块上传：清掉 %d 个传到一半的、%d 个传完了一直没有记录引用的文件", len(parts), len(unused))
     return len(parts), len(unused)

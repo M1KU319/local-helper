@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 import segno
 
 from .. import auth
-from ..blobstore import make_blobstore
+from ..blobstore import BlobStore
 from ..config import Settings
 from ..db import make_pool
 from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, pairing
@@ -145,7 +145,7 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
                 raise ValueError(f"没有这个对话：{conv}")
             recs.append(ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t))
         recs.append(ledger.record(REMINDER, rid, payload, t))
-        ledger.append(conn, make_blobstore(s), SERVER, recs, s.max_batch_bytes)
+        ledger.append(conn, BlobStore(s.blob_dir), SERVER, recs, s.max_batch_bytes)
     return payload
 
 

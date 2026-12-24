@@ -91,8 +91,9 @@ def env(tmp_path):
         c.execute("CREATE SCHEMA public")
     migrate(DSN)
     embedder = FakeEmbedder()
+    (tmp_path / "archive").mkdir()
     (tmp_path / "词典.md").write_text("# 词典\n")       # 空词典；要名字的测试自己重写这个文件
-    settings = Settings(dsn=DSN, blob_backend="fs", blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"),
+    settings = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"),
                         dictionary=str(tmp_path / "词典.md"), erase_rules=str(tmp_path / "删除规则.md"),
                         about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"))
     app = create_app(settings, embedder=embedder)

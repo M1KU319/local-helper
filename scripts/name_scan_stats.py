@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from local_helper.blobstore import blob_key, make_blobstore  # noqa: E402
+from local_helper.blobstore import BlobStore, blob_key  # noqa: E402
 from local_helper.config import Settings  # noqa: E402
 from local_helper.db import make_pool  # noqa: E402
 from local_helper.projections import errand, name_scan  # noqa: E402
@@ -80,7 +80,7 @@ def main() -> None:
     try:
         with pool.connection() as conn, conn.transaction():
             conn.execute("SET TRANSACTION READ ONLY")
-            out = stats(conn, make_blobstore(s))
+            out = stats(conn, BlobStore(s.blob_dir))
     finally:
         pool.close()
     print("种类｜条｜行｜字")

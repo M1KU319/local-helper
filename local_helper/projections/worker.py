@@ -30,7 +30,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from ..vision import BadAnswer
-from . import Ctx, Projector, describe, load_state, save_state, name_scan, screen, summary, touch
+from . import Ctx, Projector, describe, load_state, save_state, name_scan, screen, summary, touch, where
 
 log = logging.getLogger("local_helper.worker")
 
@@ -69,9 +69,7 @@ class Worker:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         enabled = {p.name for p in REGISTRY if p.enabled(ctx)}
         self.after_describe = [n for n in describe.INDEXERS if n in enabled]
-        # 写好一条总结：检索、向量收进去；投影器 screen_summaries 也看一遍那 10 分钟
-        # （重做成一个没写成的小时，那一天已经有的总结资料就变了，要删掉重做）
-        self.after_summary = [n for n in (*summary.INDEXERS, summary.ScreenSummariesProjector.name) if n in enabled]
+        self.after_summary = [n for n in summary.INDEXERS if n in enabled]
         self.scan = name_scan.NameScanProjector.name in enabled
         self.note: str | None = None
         self.pinged: datetime | None = None   # 上一次发保持加载的请求
@@ -138,7 +136,7 @@ class Worker:
             with self.pool.connection() as conn:
                 job = describe.build(conn, self.ctx, seg)
         except Exception as e:  # noqa: BLE001 —— 这一段取不出图之类：记下来跳过，和投影器对一条记录出错的做法一样
-            log.exception("描述 %s 时准备材料出错", seg["ext_id"])
+            log.error("描述 %s 时准备材料出错：%s", seg["ext_id"], where(e))
             self._store_description(seg, {**row, "error": f"{type(e).__name__}: {e}"[:2000]})
             return False
         row["image_seqs"] = job.image_seqs
@@ -149,8 +147,8 @@ class Worker:
             row["error"] = str(e)[:2000]
         else:
             row.update(ans, usage=Jsonb(usage), took_ms=round(took * 1000))
-            log.info("描述 %s %s–%s %s（%d 帧，%d 张图，%d 字）：%.1f 秒", seg["ext_id"],
-                     f"{_local(seg['t_start']):%H:%M:%S}", f"{_local(seg['t_end']):%H:%M:%S}", seg["app"],
+            log.info("描述 %s %s–%s（%d 帧，%d 张图，%d 字）：%.1f 秒", seg["ext_id"],
+                     f"{_local(seg['t_start']):%H:%M:%S}", f"{_local(seg['t_end']):%H:%M:%S}",
                      len(seg["frame_seqs"]), len(job.image_seqs), job.text_chars, took)
         return self._store_description(seg, row) and row["error"] is None
 
@@ -193,7 +191,7 @@ class Worker:
                     return False
                 touch(conn, self.after_summary, row["source_id"], screen.bucket_of(row["t_start"]))
                 conn.execute("NOTIFY local_helper_records")
-            summary.write_diary(conn, self.ctx.diary, row["day"])
+            summary.write_diaries(conn, self.ctx.diary)
         return row["error"] is None
 
     # ───────────── 扫一段字里的名字 ─────────────
@@ -209,10 +207,10 @@ class Worker:
 
         try:
             names, usage, took = _tries(once, f"扫名字 {len(lines)} 行")
-        except BadAnswer as e:
+        except BadAnswer as e:     # 只记类型：原话里有这一批每一行的字，记在哪一行上，别的行删了都还留着
             log.warning("扫名字 %d 行失败：%s", len(lines), type(e).__name__)
             with self.pool.connection() as conn:
-                name_scan.store(conn, lines, None, self.vision.model, str(e)[:2000])
+                name_scan.store(conn, lines, None, self.vision.model, type(e).__name__)
             return
         with self.pool.connection() as conn:
             name_scan.store(conn, lines, names, self.vision.model)

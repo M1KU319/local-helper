@@ -29,7 +29,12 @@ from .blobstore import BlobStore, batch_key
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 GZIP_MAGIC = b"\x1f\x8b"
 
-LEDGER_LOCK = 727274          # 追加日志时拿的锁：保证 seq 的顺序就是提交的顺序
+# 收件的锁：写总账、删总账里的内容、往文件库里放和从文件库里删，都拿着它。保证 seq 的顺序就是提交的顺序。
+# 锁的先后，全项目一条，从左到右拿，不许反着（反着会互相等死）：
+#   MEMORY_LOCK（secretary/memory.locked）→ uploads 的行（secretary/uploads.py）→ LEDGER_LOCK
+#   → projections（删除锁整张表 erase._quiet；投影器每一批锁自己那一行）→ erase_files 的行 → diary_days 的行 → 别的表
+# 投影器的事务里不写总账、不拿 LEDGER_LOCK；问模型、连网、编码 MP4 都在拿这几样以前做。
+LEDGER_LOCK = 727274
 ERASE = "ledger.erase"        # 删除记录（erase.py）：谁、什么时候、删的范围、各删了多少
 # 只能由本机进程直接写（append_batch 带 local=True）的来源和种类：秘书 App 的入口（secretary/）、秘书网关（gateway.py）、
 # 删除（erase.py）。8090 的收件接口拒收：拿采集端的写令牌写一版这些记录，就能删掉提醒、改掉轮次的状态（投影器按采集时间挑当前版本）。
@@ -315,7 +320,7 @@ def _seal(blobs: BlobStore, key: str, data: bytes) -> str:
     mark = os.path.join(blobs.tmp_dir(), f"{PENDING}{year}-{month}-{name}")
     with open(mark, "w", encoding="utf-8") as f:     # 空文件，有它就行
         os.fsync(f.fileno())
-    blobs.put_bytes(key, data)
+    blobs.put_bytes(key, data)       # 上次没提交的同一批留下的，整个换掉：那以后可能删过东西，这次要去掉的行更多
     return mark
 
 
@@ -436,13 +441,17 @@ def _append(cur: Cursor, device_id: str, batch_sha: str, raw: bytes, header: dic
 
 
 def _refuse(cur: Cursor, recs: list[dict]) -> tuple[list[dict], set[tuple[str, str, str]]]:
-    """拒收按身份删掉的（tombstones：秘书的对话、问答）。返回（留下的记录，拒收的身份）。"""
+    """拒收按身份删掉的（tombstones：秘书的对话、问答），和整件删掉的办的事的每一条（erase.WHOLE_ERRAND：那边可能还没停，接着送来）。
+    返回（留下的记录，拒收的身份）。"""
+    from .erase import WHOLE_ERRAND
+
     if not recs:
         return recs, set()
     ids = [identity(r) for r in recs]
-    banned = {(r["source_id"], r["kind"], r["ext_id"]) for r in cur.execute(
-        "SELECT source_id, kind, ext_id FROM tombstones WHERE (source_id, kind, ext_id) IN"
-        " (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))", [list(x) for x in zip(*ids)])}
+    banned = {(r["s"], r["k"], r["x"]) for r in cur.execute(
+        "SELECT r.s, r.k, r.x FROM unnest(%s::text[], %s::text[], %s::text[]) r(s, k, x) WHERE EXISTS (SELECT 1 FROM tombstones t"
+        " WHERE t.source_id = r.s AND ((t.kind, t.ext_id) = (r.k, r.x) OR (t.source_id, t.kind, t.ext_id) = (%s, %s, split_part(r.x, '/', 1))))",
+        [*(list(x) for x in zip(*ids)), *WHOLE_ERRAND])}
     return [r for r in recs if identity(r) not in banned], {i for i in ids if i in banned}
 
 

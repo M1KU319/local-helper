@@ -16,7 +16,7 @@ import uuid
 
 from psycopg import Connection
 
-from .. import sensitive
+from .. import erase, sensitive
 from . import HABIT, LEARN, SERVER, SOURCE, decisions, ledger, memory, rules
 from .learn import Answered
 
@@ -54,20 +54,22 @@ def _decision(p: dict, sens: dict, *, message_id: str | None, t: int) -> dict:
 
 
 def after(app, conversation: str, turn: int) -> str | None:
-    """一轮答完：认出了私事就写决定记录；有要问的类，发卡片。返回问的编号（没问是 None）。"""
+    """一轮答完：认出了私事就写决定记录；有要问的类，发卡片。返回问的编号（没问是 None）。
+    读那一轮到写之间有记录被彻底删了：抛 gateway.Stale，调用方重来。"""
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         p = ledger.turn_head(conn, conversation, turn)["payload"]
     sens = p.get("sensitive")
     if not sens or not sens["found"]:
         return None
     t = ledger.now_ms()
     if not sens["ask"]:
-        app.write([_decision(p, sens, message_id=None, t=t)], conv=conversation)
+        app.write([_decision(p, sens, message_id=None, t=t)], since=since, conv=conversation)
         return None
     lid, mid = str(uuid.uuid4()), str(uuid.uuid4())
     d = _decision(p, sens, message_id=mid, t=t)
     text = QUESTION.format(topics=sensitive.names(sens["ask"]))
-    app.say(conversation, "cloud", text, text[:60], message_id=mid, push=False,
+    app.say(conversation, "cloud", text, text[:60], since=since, message_id=mid, push=False,
             extra={"learn_id": lid, "decision_id": d["payload"]["decision_id"]}, also=[d, ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": conversation, "turn": turn, "topics": sens["ask"],
                 "line": "、".join(sensitive.TOPICS[k] for k in sens["ask"]), "correction_id": None,

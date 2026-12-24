@@ -15,6 +15,8 @@ import subprocess
 
 from .blobstore import BlobStore, blob_key
 
+LIMIT = 120        # ffmpeg、ffprobe 做一件事最多多少秒（一段换黑帧约 1 秒）：坏文件能让它们一直不返回，过了就停掉，抛 subprocess.TimeoutExpired
+
 
 def source(conn, store: BlobStore, sha256: str) -> tuple[str, list[int]]:
     """一个截图文件（帧自带的图或 MP4 段）从文件库的哪个 key 读：（key，读的是原文件时新文件里换黑了的帧）。"""
@@ -37,7 +39,7 @@ def read(conn, store: BlobStore, sha256: str) -> bytes:
 def size(mp4: bytes) -> tuple[int, int]:
     """MP4 画面的（宽，高）。"""
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-                          "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True).stdout
+                          "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True, timeout=LIMIT).stdout
     w, h = out.decode().split(",")
     return int(w), int(h)
 
@@ -51,7 +53,7 @@ def frame_jpeg(data: bytes, index: int = 0, max_width: int | None = None) -> byt
     out = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", vf, "-frames:v", "1",
          "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"],
-        input=data, capture_output=True, check=True).stdout
+        input=data, capture_output=True, check=True, timeout=LIMIT).stdout
     if not out:
         raise ValueError(f"MP4 里没有第 {index} 帧")
     return out
@@ -61,7 +63,8 @@ def count(mp4: bytes) -> int:
     """MP4 里有几帧：数视频的包（一帧一个包），不解码。2560×1440、100 帧一段约 0.02 秒（一帧一帧解要约 0.9 秒）。
     空文件、不是 MP4 报错。"""
     out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
-                          "stream=nb_read_packets", "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True).stdout
+                          "stream=nb_read_packets", "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True,
+                         timeout=LIMIT).stdout
     return int(out)
 
 
@@ -75,4 +78,4 @@ def black_frames(mp4: bytes, indices: set[int]) -> bytes:
          "-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{enable}'", "-fps_mode", "passthrough",
          "-c:v", "hevc_videotoolbox", "-q:v", "85", "-bf", "0", "-g", "25", "-tag:v", "hvc1",
          "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"],
-        input=mp4, capture_output=True, check=True).stdout
+        input=mp4, capture_output=True, check=True, timeout=LIMIT).stdout

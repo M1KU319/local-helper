@@ -124,7 +124,7 @@ def test_erase_takes_the_lines_and_names_with_it(env):
     t = datetime(2026, 12, 8, 9, tzinfo=timezone.utc)
     scope = erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes")
     with env.pool.connection() as conn:
-        assert erase.report(erase.plan(conn, scope))["names"] == 1
+        assert erase.report(erase.plan(conn, scope, env.ctx.blobs))["names"] == 1
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
     assert set(lines(env)) == {"联系人 林晓棠", "群聊", "好的"} and set(found(env)) == {"林晓棠"}
     assert env.scalar("SELECT count(*) FROM name_lines WHERE line LIKE %s OR names::text LIKE %s", "%韩医生%", "%韩医生%") == 0

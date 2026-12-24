@@ -9,7 +9,6 @@ import pytest
 from conftest import email_record, make_eml, ms, note
 
 from local_helper import auth, cjk, query
-from local_helper.blobstore import S3BlobStore, blob_key
 from local_helper.client import UploadError
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.search import SearchProjector
@@ -392,25 +391,3 @@ def test_status_shows_freshness_and_lag(env):
     # 对表：服务器保管着采集端的书签
     ex = env.w.exchange(["iphone:notes", "iphone:health"])["sources"]
     assert ex["iphone:notes"]["cursor"] == {"anchor": 42} and ex["iphone:health"] is None
-
-
-# ───────────── S3 后端 ─────────────
-
-def test_s3_blobstore(tmp_path):
-    import boto3
-    from moto import mock_aws
-
-    with mock_aws():
-        client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x",
-                              aws_secret_access_key="y")
-        store = S3BlobStore("local-helper-test", None, None, None, client=client)
-        key = blob_key("ab" * 32)
-        assert not store.has(key)
-        store.put_bytes(key, b"data")
-        store.put_bytes(key, b"data")
-        assert store.has(key) and store.get_bytes(key) == b"data"
-        assert b"".join(store.iter_bytes(key)) == b"data"
-        p = tmp_path / "f"
-        p.write_bytes(b"file")
-        store.put_file("blobs/x", str(p))
-        assert store.get_bytes("blobs/x") == b"file"

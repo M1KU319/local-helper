@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import traceback
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,13 @@ from ..vision import Vision
 log = logging.getLogger("local_helper.projections")
 
 
+def where(e: BaseException) -> str:
+    """日志、投影器的状态里写的出错：只有类型和最后几层的文件、行号，不带异常的内容。里面可能有模型的回答、数据库报出来的那一行、真名，
+    挂不到哪一条记录上，彻底删除（erase.py）清不到。"""
+    frames = traceback.extract_tb(e.__traceback__)[-3:]
+    return f"{type(e).__name__}（{' ← '.join(f'{Path(f.filename).name}:{f.lineno}' for f in reversed(frames))}）"
+
+
 class RetryLater(Exception):
     """暂时性失败（比如外部接口不通）：这一批整体回滚，位置不动，稍后重试。"""
 
@@ -49,6 +57,7 @@ class Ctx:
     vision: Vision | None = None
     diary: Path | None = None       # 每天的总结写成文件放在这里（docs/总结），见 projections/summary.py
     erase_rules: Path | None = None  # 只删图的规则（docs/删除规则.md），后台每天照着做一次，见 erase.py
+    errands: Path | None = None     # 办的事每一次的文件夹放在这里（data/errand），删掉的由 erase.py 的后台活接着删
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
     dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
 
@@ -93,6 +102,9 @@ class Projector:
 
     def discard(self) -> None:
         """丢掉攒着但还没写的行。"""
+
+    def committed(self, conn: Connection, ctx: Ctx) -> None:
+        """一批提交以后调（conn 空着）：数据库以外的东西在这里写（日记文件），不在事务里写。"""
 
     def touch(self, source_id: str, bucket: datetime) -> None:
         """把这个来源从 bucket 起的 10 分钟记下来，flush 时重算（projection_touches 来的）。"""
@@ -250,8 +262,8 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                 except Exception as e:  # noqa: BLE001
                     p.discard()
                     if r["kind"] == ERASE:     # 删掉的内容不能留在投影里：停在这条删除记录上，直到清掉
-                        raise RetryLater(f"清不掉删除记录 {r['seq']}：{type(e).__name__}: {e}") from e
-                    log.exception("投影器 %s 处理记录 %s 失败", p.name, r["seq"])
+                        raise RetryLater(f"清不掉删除记录 {r['seq']}：{where(e)}") from e
+                    log.error("投影器 %s 处理记录 %s 失败：%s", p.name, r["seq"], where(e))
                     cur.execute(
                         "INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
                         " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()",
@@ -297,6 +309,7 @@ def run_all(pool: ConnectionPool, ctx: Ctx, projectors: Iterable[Projector] | No
             try:
                 with pool.connection() as conn:
                     n = run_projector(conn, ctx, p, n_max)
+                    p.committed(conn, ctx)
             except RetryLater as e:
                 error = str(e) or type(e).__name__
                 break
@@ -355,9 +368,9 @@ def _work(pool: ConnectionPool, p: Projector, step: Callable[[], float]) -> None
         except Exception as e:  # noqa: BLE001
             wait_err = min(max(wait_err * 2, 5.0), 300.0)
             wait = wait_err
-            log.exception("投影器 %s 的后台活出错，%.0f 秒后再试", p.name, wait)
+            log.error("投影器 %s 的后台活出错，%.0f 秒后再试：%s", p.name, wait, where(e))
             with pool.connection() as conn:
-                save_state(conn, p, {**load_state(conn, p.name), "error": f"{type(e).__name__}: {e}"[:2000],
+                save_state(conn, p, {**load_state(conn, p.name), "error": where(e),
                                      "error_at": datetime.now().astimezone().isoformat()})
         time.sleep(wait)
 
@@ -378,8 +391,8 @@ def watch(pool: ConnectionPool, ctx: Ctx, dsn: str, poll_seconds: float = 5.0) -
     while True:
         try:
             run_all(pool, ctx, backoff=backoff)
-        except Exception:  # noqa: BLE001
-            log.exception("投影器这一轮出错")
+        except Exception as e:  # noqa: BLE001
+            log.error("投影器这一轮出错：%s", where(e))
             time.sleep(poll_seconds)
         for _ in listen.notifies(timeout=poll_seconds, stop_after=1):
             pass

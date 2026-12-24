@@ -86,8 +86,9 @@ def cell(label: str, name: str, kind) -> str:
 
 def serve_api(tmp: Path) -> tuple[str, str, str]:
     """测试库上的收件接口，带编的记着的事。返回（地址，写的令牌，读的令牌）。"""
-    s = dataclasses.replace(Settings(), dsn=leak.DSN, blob_backend="fs", blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"), dictionary=str(tmp / "词典.md"),
+    s = dataclasses.replace(Settings(), dsn=leak.DSN, blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"), dictionary=str(tmp / "词典.md"),
                             erase_rules=str(tmp / "删除规则.md"), about_me=str(tmp / "关于我.md"), habits=str(tmp / "我的习惯.md"), checklist=str(tmp / "检查清单.md"), secretary_dir=str(tmp / "secretary"))
+    (tmp / "archive").mkdir()
     (tmp / "词典.md").write_text("# 词典（编的）\n\n## 人物\n- 陆之遥\n")
     app = create_app(s, embedder=None)
     now = ledger.now_ms()

@@ -192,7 +192,7 @@ def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
     lh.app.write([decisions.record(decisions.NAME, f"「{n}」谁都知道（{k}），不换成代号", decisions.FOUND, "以前的理由", by=decisions.MODEL,
                                    conversation_id=None, model="m", prompt="name-2+name-look-2",
                                    detail={"name": n, "verdict": "公开", "kind": k, "count": 3, "days": ["2026-12-08"], "found": [], "first": "公开",
-                                           "look": {"what": "有名", "open": True, "tied": False}}) for n, k in old.items()])
+                                           "look": {"what": "有名", "open": True, "tied": False}}) for n, k in old.items()], since=None)
     path = Path(lh.settings.dictionary)
     keep = "".join(f"- {n}\n" for n in old if n not in ("余姚", "Didsbury"))              # 余姚他删了，Didsbury 他挪到了人物
     path.write_text(path.read_text().replace("- Croydon\n", f"- Croydon\n{keep}").replace("- 张三\n", "- 张三\n- Didsbury\n"))
@@ -512,7 +512,7 @@ def test_erase(lh, env):
     t = datetime.fromtimestamp(ms("2026-12-08T08:00:00") / 1000, timezone.utc)
     scope = erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes")
     with env.pool.connection() as conn:
-        assert erase.report(erase.plan(conn, scope))["records"]["chat.decision"] == 1
+        assert erase.report(erase.plan(conn, scope, env.ctx.blobs))["records"]["chat.decision"] == 1
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
     assert judged(env) == [] and ("机构", ["蓝湖诊所"]) in words(lh).entries
     assert env.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", LEARN) == 0
