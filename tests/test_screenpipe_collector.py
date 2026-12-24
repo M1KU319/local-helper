@@ -14,10 +14,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
+import testdb
 import zstandard
 
 from collectors import screenpipe
 from collectors.screenpipe import CURSOR, SOURCE, check, print_check, sync
+from local_helper import ingest
 from local_helper.client import Client, UploadError
 from local_helper.projections import request_replay
 from local_helper.video import frame_jpeg
@@ -521,6 +523,110 @@ def test_rerun_backfill_and_cursors_per_table(env, no_jpeg_copies):
     after = sync(sp.client(), env.w, saved_cursor(env))
     assert after == {**before, "ui_event_id": 3}
     assert env.scalar("SELECT count(*) FROM records") == n + 1
+
+
+def ledger(env) -> list[tuple]:
+    """总账里的每一版：种类、ext_id、采集时间、内容指纹、有没有图、是不是当前版。"""
+    with env.pool.connection() as conn:
+        return [tuple(r.values()) for r in conn.execute(
+            "SELECT kind, ext_id, t_captured, content_sha256, EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original') AS file,"
+            " NOT EXISTS (SELECT 1 FROM records n WHERE (n.source_id, n.kind, n.ext_id) = (r.source_id, r.kind, r.ext_id)"
+            "   AND (n.t_captured, n.seq) > (r.t_captured, r.seq)) AS head FROM records r ORDER BY seq")]
+
+
+def whole_day(sp: FakeScreenpipe) -> None:
+    """每一种都有：一直没压的两帧（各发两版）、压进 MP4 的两帧、一次放不下要分成几条的解析。"""
+    claude_session(sp)
+    for i in (4, 5):
+        sp.add(i, f"2026-12-08T21:0{i}:00+00:00", "Code", "a.py", f"第 {i} 帧", color="blue")
+    sp.compact([4, 5])
+    big_run(sp, 3000)
+
+
+def test_moving_everything_again_changes_nothing(env):
+    """书签丢了、Screenpipe 的库重建了，从头再搬两遍：版本一版不多，哪版是当前的也不变，中间也没有一会儿变回不带图的那版。"""
+    sp = FakeScreenpipe()
+    whole_day(sp)
+    sync(sp.client(), env.w, {})
+    before = ledger(env)
+    assert len({k for k, *_ in before}) == 9 and sum(k == "screen.semantic_run" for k, *_ in before) > 3
+    assert [(x, file, head) for k, x, _, _, file, head in before if k == "screen.frame" and x == "monitor_3-1796763600000"] == [
+        ("monitor_3-1796763600000", False, False), ("monitor_3-1796763600000", True, True)]
+    for _ in range(2):
+        during = []
+        real = env.w.upload
+
+        def upload(*a, **kw):
+            out = real(*a, **kw)
+            during.append(ledger(env))
+            return out
+        env.w.upload = upload
+        sync(sp.client(), env.w, {})
+        env.w.upload = real
+        assert during and all(x == before for x in during)
+
+
+class Direct:
+    """不走接口，直接写进这个连接的总账（升级测试用：表在另一个 schema 里）。"""
+
+    def __init__(self, conn, env):
+        self.conn, self.env = conn, env
+        self.device = conn.execute("SELECT device_id FROM devices WHERE name = '测试设备'").fetchone()["device_id"]
+
+    def upload(self, recs, blobs=None, cursors=None):
+        for sha_, (data, mime) in (blobs or {}).items():
+            ingest.register_blob(self.conn, sha_, len(data), mime)
+        raw = b"".join(json.dumps(x, ensure_ascii=False).encode() + b"\n" for x in [{"local_helper_batch": 1, "cursors": cursors or {}}, *recs])
+        return ingest.append_batch(self.conn, self.env.ctx.blobs, self.device, hashlib.sha256(raw).hexdigest(), raw, 1 << 26)
+
+
+def test_upgrade_then_moving_again(env):
+    """sql/024 装上的那一刻：以前搬进来的行，采集时间是收到的时刻（这里比那一帧晚三个小时，搬运器停过）。升级以后：
+    以前只搬了第一版的那帧，新发的带 JPEG 的一版是当前版；从头再搬，别的一版不多；删除命令写的那一版还是当前的。"""
+    sp = FakeScreenpipe()
+    whole_day(sp)
+    sync(sp.client(), env.w, {})
+    with testdb.upgrading("024") as (conn, upgrade):
+        old = "INSERT INTO records (seq, source_id, kind, ext_id, content_sha256, t_event, t_event_end, tz_offset_min, t_captured, device_id," \
+              " batch_sha256, gone, payload) OVERRIDING SYSTEM VALUE SELECT {seq}, source_id, kind, ext_id, 'old' || {seq}, t_event, t_event_end," \
+              " tz_offset_min, '2026-12-09T00:10:00Z'::timestamptz + {seq} * interval '1 s', {device}, 'x', gone, payload FROM public.records r"
+        second = "r.kind = 'screen.frame' AND r.ext_id = 'monitor_3-1796763630000' AND EXISTS (SELECT 1 FROM public.record_blobs b WHERE b.record_seq = r.seq)"
+        conn.execute(old.format(seq="seq", device="device_id") + f" WHERE NOT ({second})")
+        conn.execute(old.format(seq="(seq + 100000)", device="'dev_erase'") + " WHERE r.kind = 'screen.video'")
+        conn.execute("INSERT INTO record_blobs SELECT * FROM public.record_blobs WHERE record_seq IN (SELECT seq FROM records)")
+        conn.execute("SELECT setval(pg_get_serial_sequence('records', 'seq'), 200000)")
+        order = "SELECT DISTINCT ON (kind, ext_id) kind, ext_id, seq FROM records ORDER BY kind, ext_id, t_captured DESC, seq DESC"
+        heads = {(r["kind"], r["ext_id"]): r["seq"] for r in conn.execute(order)}
+        n = len(conn.execute("SELECT 1 FROM records").fetchall())
+        upgrade()
+        now = lambda: {(r["kind"], r["ext_id"]): r["seq"] for r in conn.execute(order)}      # noqa: E731
+        assert now() == heads
+
+        direct = Direct(conn, env)
+        sync(sp.client(), direct, {})
+        after = now()
+        changed = {k for k in after if after[k] != heads.get(k)}
+        assert changed == {("screen.frame", "monitor_3-1796763630000")}
+        assert conn.execute("SELECT 1 FROM record_blobs WHERE record_seq = %s", (after[changed.pop()],)).fetchone()
+        assert conn.execute("SELECT count(*) AS n FROM records").fetchone()["n"] == n + 1
+        sync(sp.client(), direct, {})
+        assert conn.execute("SELECT count(*) AS n FROM records").fetchone()["n"] == n + 1 and now() == after
+
+
+def test_a_record_the_ledger_refuses_blocks_nobody(env, no_jpeg_copies, monkeypatch):
+    """一页五帧里有一帧总账不收，整批退回来：四帧进了总账，那一帧在 stuck 里，书签停在它前面；修好了就补上，不多出版本。"""
+    sp = FakeScreenpipe()
+    for i in range(1, 6):
+        sp.add(i, f"2026-12-08T21:0{i}:00+00:00", "Claude", "Claude", "字" * (300_000 if i == 2 else 10))
+    with monkeypatch.context() as m:
+        m.setattr(screenpipe, "MAX_PAYLOAD_BYTES", 10**9)          # 搬运器以为放得下
+        cursor = sync(sp.client(), env.w, {})
+        assert (cursor["frame_id"], cursor["elements_frame_id"]) == (1, 5) and set(frame_seqs(env)) == {1, 3, 4, 5}
+        assert len(stuck(env)) == 1 and "frame_id 2" in stuck(env)[0] and "payload 太大" in stuck(env)[0]
+        assert saved_cursor(env) == cursor
+        assert sync(sp.client(), env.w, cursor) == cursor
+    assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=5, elements_frame_id=5) and stuck(env) == []
+    assert set(frame_seqs(env)) == {1, 2, 3, 4, 5} and env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.frame'") == 5
 
 
 def test_elements_and_events_wait_until_written(env, no_jpeg_copies, monkeypatch):

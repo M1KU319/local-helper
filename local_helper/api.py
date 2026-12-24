@@ -5,8 +5,9 @@
   POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
   POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
   PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）
-  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：成功但什么都不改）。来源 secretary、mac:gateway 和
-                                    chat.*、gateway.turn、push.sent 拒收：只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
+  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：什么都不改，回答和第一次一样）。有一条不对的整批不收，回 422，
+                                    bad 里写第几行、为什么。来源 secretary、mac:gateway 和 chat.*、gateway.turn、push.sent 不收：
+                                    只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
   GET  /v1/search                   检索
@@ -42,6 +43,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -94,6 +96,17 @@ class HeldIn(BaseModel):
 class AskIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     conversation: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")   # 不给：开一个新对话
+
+
+async def read_body(chunks: AsyncIterator[bytes], limit: int) -> bytes:
+    """读正文，边收边数：超过 limit 个字节马上 413，不等收完。"""
+    parts, size = [], 0
+    async for chunk in chunks:
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(413, "这批太大，请拆小")
+        parts.append(chunk)
+    return b"".join(parts)
 
 
 def _csv(v: str | None) -> list[str] | None:
@@ -233,9 +246,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     async def put_batch(sha: str, request: Request, c: Caller = Depends(need("write"))):
         if not _SHA_RE.match(sha):
             raise HTTPException(422, "指纹必须是 64 位小写十六进制")
-        raw = await request.body()
-        if len(raw) > settings.max_batch_bytes:
-            raise HTTPException(413, "这批太大，请拆小")
+        raw = await read_body(request.stream(), settings.max_batch_bytes)
         actual = ingest.sha256_hex(raw)
         if actual != sha:
             return JSONResponse(status_code=422, content={
@@ -245,7 +256,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         except ingest.MissingBlobs as e:
             return JSONResponse(status_code=409, content={"error": "missing_blobs", "missing": e.missing})
         except ingest.BatchError as e:
-            return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e)})
+            return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e), "bad": e.bad})
 
     # ───────────── 读 ─────────────
 

@@ -20,18 +20,21 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Callable, Iterator
 
 import psycopg
 from dotenv import dotenv_values
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from psycopg.rows import tuple_row
+from psycopg.rows import dict_row, tuple_row
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from local_helper.config import Settings  # noqa: E402
+from local_helper.db import SQL_DIR  # noqa: E402
 
 MARK = "local-helper test database"
 NAME = re.compile(r"local_helper_(test[a-z0-9_]*|e2e)")
@@ -151,6 +154,26 @@ def reset(dsn: str) -> None:
     check(conn)
     conn.execute("DROP SCHEMA public CASCADE")
     conn.execute("CREATE SCHEMA public")
+
+
+@contextmanager
+def upgrading(number: str) -> Iterator[tuple[psycopg.Connection, Callable[[], None]]]:
+    """升级脚本 number（比如 024）的测试用。在另一个 schema 里从 001 跑到它前一个，带上 public 里的文件、设备，和登记过的一批 x；
+    给出（连接，把剩下的脚本跑完）。都在一个事务里，出来就回滚，什么都不留。"""
+    scripts = sorted(SQL_DIR.glob("[0-9][0-9][0-9]_*.sql"))
+
+    def run(todo: list[Path]) -> None:
+        for p in todo:
+            conn.execute(p.read_text())
+    with psycopg.connect(DSN, row_factory=dict_row) as conn, conn.transaction(force_rollback=True):
+        conn.execute("CREATE SCHEMA upgrade")
+        conn.execute("SET LOCAL search_path = upgrade, public")
+        run([p for p in scripts if p.name < number])
+        conn.execute("INSERT INTO blobs (sha256, byte_size) SELECT sha256, byte_size FROM public.blobs")
+        conn.execute("INSERT INTO devices SELECT * FROM public.devices WHERE device_id NOT IN (SELECT device_id FROM devices)")
+        conn.execute("INSERT INTO batches (batch_sha256, device_id, record_count, new_records, byte_size, object_key)"
+                     " SELECT 'x', device_id, 5, 3, 1, 'inbox/x' FROM devices LIMIT 1")
+        yield conn, lambda: run([p for p in scripts if p.name >= number])
 
 
 def create(dsn: str) -> None:

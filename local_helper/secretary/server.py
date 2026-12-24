@@ -36,7 +36,6 @@ import secrets
 import sys
 import threading
 import time
-import traceback
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -56,7 +55,7 @@ from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
 from ..embedder import make_embedder
-from ..projections import Ctx, run_all
+from ..projections import Ctx, run_all, where
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
@@ -273,10 +272,13 @@ def _line(v) -> str | None:
     return s if len(s.splitlines()) == 1 and len(s) <= memory.MAX_LINE else None
 
 
-def where(e: BaseException) -> str:
-    """日志里写的出错：只有类型和最后几层的文件、行号，不带异常的内容（里面可能有模型原文、真名）。"""
-    frames = traceback.extract_tb(e.__traceback__)[-3:]
-    return f"{type(e).__name__}（{' ← '.join(f'{Path(f.filename).name}:{f.lineno}' for f in reversed(frames))}）"
+def from_phone(source: str, kind: str) -> str | None:
+    """手机采集的一条（第 3.6 节）收不收这个来源、种类；不收：为什么。"""
+    if not source.startswith("iphone:"):
+        return f"来源 {source!r} 不收，这里只收 iphone: 开头的"
+    if ingest.local_only(source, kind) or kind.startswith("audit."):
+        return f"种类 {kind!r} 只能由这台 Mac 自己写"
+    return None
 
 
 def _at(ms: int) -> datetime:
@@ -1131,38 +1133,23 @@ class Entrance:
         await reply.answer(200, await asyncio.to_thread(self._batch, caller.keyid, records))
 
     def _batch(self, device_id: str, records: list) -> dict:
-        """查过每一条（只收 iphone: 开头的来源、不收本机专用的种类），一条一行交给 ingest.append_batch，
-        记在这台设备名下。不加批次头：没有书签，t_captured_ms 每条自己带；行号就是第几条。
+        """一条一行交给 ingest.append_batch（检查、版本规则和 8090 是同一套），记在这台设备名下。不收批次头：没有书签，
+        t_captured_ms 每条自己带；行号就是第几条。
         引用的文件（blobs）要先传好（第 3.7 节）：没传全回 409 missing_blobs，这批什么都不收。
-        这批永远收不了的回 422（App 把它挪进隔离区），别的错原样抛（App 留着重送）。"""
-        lines = []
-        for n, r in enumerate(records, 1):
-            if not isinstance(r, dict):
-                raise Api(422, "bad_batch", f"第 {n} 行：不是一个对象")
-            source, kind = r.get("source"), r.get("kind")
-            if not (isinstance(source, str) and source.startswith("iphone:")):
-                raise Api(422, "bad_batch", f"第 {n} 行：来源 {source!r} 不收，这里只收 iphone: 开头的")
-            if not isinstance(kind, str) or ingest.local_only(source, kind) or kind.startswith("audit."):
-                raise Api(422, "bad_batch", f"第 {n} 行：种类 {kind!r} 只能由这台 Mac 自己写")
-            if "local_helper_batch" in r:
-                raise Api(422, "bad_batch", f"第 {n} 行：这个接口不收批次头")
-            line = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
-            if "\\u0000" in line:                    # PostgreSQL 的 jsonb 存不了它
-                raise Api(422, "bad_batch", f"第 {n} 行：字符串里有 \\u0000")
-            lines.append(line.encode() + b"\n")
-        raw = b"".join(lines)
+        有一条不对的、这里不收的回 422，这批什么都不收，bad 里写是哪几条（App 找出来挪进隔离区）；别的错原样抛（App 留着重送）。"""
+        raw = b"".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass") + b"\n" for r in records)
         with self.pool.connection() as conn:
             try:
                 out = ingest.append_batch(conn, self.ctx.blobs, device_id, ingest.sha256_hex(raw), raw,
-                                          self.s.max_batch_bytes)
+                                          self.s.max_batch_bytes, admit=from_phone, header=False)
             except ingest.BatchError as e:
-                raise Api(422, "bad_batch", str(e)) from None
+                raise Api(422, "bad_batch", str(e), bad=e.bad) from None
             except ingest.MissingBlobs as e:
                 raise Api(409, "missing_blobs", f"引用的 {len(e.missing)} 个文件还没传全：传完再送这一批",
                           missing=e.missing) from None
-            uploads.referenced(conn, sorted({b["sha256"] for r in records for b in r.get("blobs") or []}))
+            uploads.referenced(conn)
         log.info("收到一批采集：%d 条，新的 %d 条，拒收 %d 条", out["records"], out["new"], out["refused"])
-        return {"records": out["records"], "new": out["new"], "refused": out["refused"]}
+        return {k: out[k] for k in ("records", "new", "same", "refused")}
 
     async def memos(self) -> None:
         """转好的口述备忘一条一条筛（memos.py）。转写写进去时会发新记录的通知，叫醒这里；最多 60 秒看一次。"""

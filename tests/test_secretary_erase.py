@@ -240,11 +240,11 @@ def test_upload_answer_has_refused(lh, env):
     c = lh.client()
     rec = {"source": "iphone:health", "kind": "health.sample", "ext_id": "H-1", "t_event_ms": 1_796_700_000_000,
            "t_captured_ms": 1_796_700_060_000, "payload": {"type": "heart_rate", "value": 62}}
-    assert c.upload([rec]) == {"records": 1, "new": 1, "refused": 0}
+    assert c.upload([rec]) == {"records": 1, "new": 1, "same": 0, "refused": 0}
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime.fromtimestamp(1_796_699_999).astimezone(),
                                                        datetime.fromtimestamp(1_796_700_001).astimezone(),
                                                        source="iphone:health"), by="测试", screenpipe=None)
-    assert c.upload([{**rec, "t_captured_ms": 1_796_700_070_000}]) == {"records": 1, "new": 0, "refused": 1}
+    assert c.upload([{**rec, "t_captured_ms": 1_796_700_070_000}]) == {"records": 1, "new": 0, "same": 0, "refused": 1}
 
 
 def test_chat_projection_clears_by_full_identity(lh, env):

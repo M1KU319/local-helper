@@ -937,15 +937,16 @@ def test_untrusted_versions_are_ignored_by_the_chat_projector(lh, env):
 
 
 def test_append_returns_the_seq_of_its_own_write(env):
-    """同一条内容再写一次（ON CONFLICT 不插）：拿到的是那一条的编号，不是这条记录最新那一版的。"""
+    """拿到的是这次写成的那一版的编号；和现在的一样、没存新的，是现在那一版的。改回旧的样子也是新的一版。"""
     t = ledger.now_ms()
     rec = ledger.record("chat.conversation", "c1", {"conversation_id": "c1", "title": "一"}, t)
     with env.pool.connection() as conn:
         (first,) = ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
-        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("chat.conversation", "c1",
-                                                                  {"conversation_id": "c1", "title": "二"}, t)], 1 << 20)
-        (again,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 5}], 1 << 20)
-    assert again == first
+        (same,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 5}], 1 << 20)
+        (second,) = ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("chat.conversation", "c1",
+                                                                              {"conversation_id": "c1", "title": "二"}, t)], 1 << 20)
+        (back,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 10}], 1 << 20)
+    assert same == first < second < back
 
 
 def test_background_loops_exit_the_process(lh, env):

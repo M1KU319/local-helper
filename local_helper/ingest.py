@@ -4,6 +4,9 @@
 第一行可以是批次头：{"local_helper_batch": 1, "created_ms": …, "cursors": {来源: 书签}}
 其余每行一条记录，字段见 docs/protocol.md。
 
+一批要么每一条都有着落，要么什么都没变：有一行不对，整批不收（BatchError，写明每一行为什么），书签也不动。检查在 parse_batch，两个入口都用它。
+一条记录存不存新的一版、哪一版是当前的，规则在 History。同一批再来，回第一次的回答（batches.receipt）。
+
 本人删掉的（erase.py，docs/删除.md）再送来不留：按身份删的拒收；落在某次删除的时间窗里、符合那次条件的收下就补删。
 回答里的 refused 是这两样一共几条，封存的批次里也不留它们的行；MP4 段里有删掉的帧，那几帧换成黑帧再收。
 """
@@ -13,12 +16,15 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-import re
-from datetime import datetime, timezone
-from pathlib import Path
 import logging
 import os
-from typing import Any, Callable
+import re
+import zlib
+from bisect import bisect_right
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterator
 
 import zstandard
 from psycopg import Connection, Cursor, pq
@@ -38,14 +44,23 @@ LOCAL_KINDS = ("gateway.turn", "push.sent", ERASE)
 log = logging.getLogger("local_helper.ingest")
 MAX_LINES = 200_000
 MAX_PAYLOAD_BYTES = 512 * 1024
+MAX_EXPAND = 20                # 解压以后最多是压缩上限的几倍
 
-_SOURCE_RE = re.compile(r"^[A-Za-z0-9_.:@+\-/]{1,200}$")
-_KIND_RE = re.compile(r"^[a-z0-9_.\-]{1,100}$")
-_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_SOURCE_RE = re.compile(r"[A-Za-z0-9_.:@+\-/]{1,200}")
+_KIND_RE = re.compile(r"[a-z0-9_.\-]{1,100}")
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
+
+
+MAX_BAD = 100                  # 回答里最多列几行不对的
 
 
 class BatchError(ValueError):
-    """这批数据格式不对；重发也没用，采集端应当隔离它。"""
+    """这批数据不对，什么都没存；原样重发也没用，采集端找出不对的那几条、隔离它们。bad：不对的那几行（最多头 MAX_BAD 行）
+    [{"line": 第几行（从 1 数）, "error": 为什么}]，不带内容；整批读不了的是空的。"""
+
+    def __init__(self, detail: str, bad: list[dict] | None = None):
+        super().__init__(detail)
+        self.bad = bad or []
 
 
 class MissingBlobs(Exception):
@@ -68,126 +83,243 @@ def ms_to_dt(ms: float | int) -> datetime:
     return datetime.fromtimestamp(float(ms) / 1000.0, tz=timezone.utc)
 
 
-def _decompress(raw: bytes, limit: int) -> tuple[bytes, str]:
+def _frames(raw: bytes) -> Iterator[bytes]:
+    """一批的原始字节 → 解开的内容，一小块一小块给。几帧（gzip 是几个成员）可以接在一起，每一帧都读到它的结束标记；
+    断在半截的、后面有多余字节的抛 BatchError。没压缩的原样给。"""
     if raw[:4] == ZSTD_MAGIC:
-        data = zstandard.ZstdDecompressor().decompressobj().decompress(raw)
-        suffix = ".jsonl.zst"
+        start = lambda: zstandard.ZstdDecompressor().decompressobj()      # noqa: E731
+        feed = 1024        # zstd 的一块最少 4 字节，最多解出 128 KB：一次喂这么多，最多解出 32 MB
     elif raw[:2] == GZIP_MAGIC:
-        data = gzip.decompress(raw)
-        suffix = ".jsonl.gz"
+        start = lambda: zlib.decompressobj(wbits=31)      # noqa: E731
+        feed = 32 * 1024   # deflate 最多约一千倍，也是 32 MB
     else:
-        data, suffix = raw, ".jsonl"
-    if len(data) > limit * 20:
-        raise BatchError("解压后太大")
-    return data, suffix
+        yield raw
+        return
+    at = 0
+    while at < len(raw):
+        frame = start()
+        while not frame.eof:
+            if at >= len(raw):
+                raise BatchError("压缩数据不完整：最后一帧没有读到结尾")
+            try:
+                yield frame.decompress(raw[at:at + feed])
+            except (zstandard.ZstdError, zlib.error) as e:
+                raise BatchError(f"压缩数据坏了，或者后面有多余的字节：{e}") from None
+            at = min(at + feed, len(raw))
+        at -= len(frame.unused_data)
 
 
-def _num(obj: dict, key: str, required: bool = False) -> float | None:
-    v = obj.get(key)
-    if v is None:
-        if required:
-            raise BatchError(f"缺少 {key}")
-        return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise BatchError(f"{key} 必须是数字（毫秒）")
-    return float(v)
+def _decompress(raw: bytes, limit: int | None) -> tuple[bytes, str]:
+    """整个解开，返回（内容，封存文件的后缀）。超过 limit 个字节马上停。封存的批次收的时候量过，不再限。"""
+    parts, size = [], 0
+    for part in _frames(raw):
+        size += len(part)
+        if limit is not None and size > limit:
+            raise BatchError(f"解压后太大：超过 {limit} 字节")
+        parts.append(part)
+    return b"".join(parts), ".jsonl.zst" if raw[:4] == ZSTD_MAGIC else ".jsonl.gz" if raw[:2] == GZIP_MAGIC else ".jsonl"
 
 
-def parse_batch(raw: bytes, max_bytes: int) -> tuple[dict, list[dict], str]:
-    """返回（批次头，规范化后的记录，封存文件的后缀）。"""
-    data, suffix = _decompress(raw, max_bytes)
-    header: dict = {}
-    records: list[dict] = []
-    lines = data.split(b"\n")
-    if len(lines) > MAX_LINES:
-        raise BatchError("一批最多 %d 行" % MAX_LINES)
-    for n, line in enumerate(lines, 1):
+def _compress(body: bytes, suffix: str) -> bytes:
+    if suffix == ".jsonl.zst":
+        return zstandard.ZstdCompressor(level=6).compress(body)
+    return gzip.compress(body, mtime=0) if suffix == ".jsonl.gz" else body
+
+
+@dataclass
+class Batch:
+    """读好的一批。"""
+    header: dict = field(default_factory=dict)
+    head: bytes | None = None                             # 批次头那一行原样
+    records: list[dict] = field(default_factory=list)     # raw 是那一行原样
+    suffix: str = ".jsonl"
+
+
+def parse_batch(raw: bytes, max_bytes: int, admit: Callable[[str, str], str | None] | None = None, header: bool = True) -> Batch:
+    """每一行都看完，有不对的抛 BatchError，写明是哪几行。
+    max_bytes：压缩后的上限，解开的最多是它的 MAX_EXPAND 倍。admit：这个入口收不收这个来源、种类，不收返回为什么。
+    header：收不收批次头；不收的入口里，带批次头那个键的一行不对。"""
+    data, suffix = _decompress(raw, max_bytes * MAX_EXPAND)
+    if data.count(b"\n", 0, len(data) - 1) >= MAX_LINES:
+        raise BatchError(f"一批最多 {MAX_LINES} 行")
+    out, bad, count = Batch(suffix=suffix), [], 0
+    first = True
+    for n, line in enumerate(data.split(b"\n"), 1):
         if not line.strip():
             continue
         try:
-            obj = json.loads(line)
-        except json.JSONDecodeError as e:
-            raise BatchError(f"第 {n} 行不是合法 JSON：{e}") from None
-        if not isinstance(obj, dict):
-            raise BatchError(f"第 {n} 行必须是一个对象")
-        if "local_helper_batch" in obj:
-            if records or header:
-                raise BatchError("批次头只能出现在第一行")
-            header = obj
-            continue
-        try:
-            records.append(_normalize(obj, header))
-        except BatchError as e:
-            raise BatchError(f"第 {n} 行：{e}") from None
-    return header, records, suffix
+            try:
+                obj = json.loads(line.decode("utf-8", "surrogatepass"))
+            except json.JSONDecodeError as e:
+                raise _Bad(f"不是合法 JSON：{e.msg}（第 {e.pos + 1} 个字符）") from None
+            except UnicodeDecodeError:
+                raise _Bad("不是 UTF-8") from None
+            except (ValueError, RecursionError):
+                raise _Bad("读不了：数字太长，或者套得太深") from None
+            if header and isinstance(obj, dict) and "local_helper_batch" in obj:
+                if not first:
+                    raise _Bad("批次头只能出现在第一行")
+                out.header, out.head = _header(obj), line
+            else:
+                out.records.append({**_normalize(obj, out.header, admit), "raw": line})
+        except _Bad as e:
+            count += 1
+            if len(bad) < MAX_BAD:
+                bad.append({"line": n, "error": str(e)})
+        first = False
+    if bad:
+        raise BatchError(f"第 {bad[0]['line']} 行：{bad[0]['error']}" + (f"（一共 {count} 行不对）" if count > 1 else ""), bad)
+    return out
 
 
-def _normalize(obj: dict, header: dict) -> dict:
+class _Bad(ValueError):
+    """这一行不对。"""
+
+
+def _storable(value: Any, what: str) -> int:
+    """数据库存不存得下：没有 NaN、无穷大，字符串（连同键）里没有 \\u0000、没有落单的代理字符。返回写成 JSON 有多少字节。"""
+    try:
+        text = json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        size = len(text.encode())
+    except UnicodeEncodeError:
+        raise _Bad(f"{what} 里有落单的代理字符，不是完整的文字") from None
+    except ValueError:
+        raise _Bad(f"{what} 里有 NaN 或无穷大：数字只能是有限的") from None
+    except RecursionError:
+        raise _Bad("读不了：套得太深") from None
+    if "\\u0000" in text and _has_nul(value):       # 字面上写着反斜杠 u0000 的一句话不算
+        raise _Bad(f"{what} 里有 \\u0000：存不下，发之前去掉")
+    return size
+
+
+def _has_nul(value: Any) -> bool:
+    todo = [value]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, str) and "\0" in x:
+            return True
+        todo += [*x, *x.values()] if isinstance(x, dict) else x if isinstance(x, list) else []
+    return False
+
+
+def _time(obj: dict, key: str) -> datetime | None:
+    v = obj.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise _Bad(f"{key} 必须是数字（毫秒）")
+    try:
+        t = ms_to_dt(v)
+    except (OverflowError, ValueError, OSError):       # NaN、无穷大也在这里
+        t = None
+    if t is None or not 1 < t.year < 9999:             # 两头各留一年：后面要加减时间、换时区
+        raise _Bad(f"{key} 不是能表示的时间（公元 2 年到 9998 年）")
+    return t
+
+
+def _header(obj: dict) -> dict:
+    """批次头 → {created, cursors}。"""
+    try:
+        if isinstance(obj["local_helper_batch"], bool) or obj["local_helper_batch"] != 1:
+            raise _Bad("local_helper_batch 只认 1")
+        cursors = obj.get("cursors")
+        if cursors is not None and not isinstance(cursors, dict):
+            raise _Bad("cursors 必须是一个对象")
+        for s in cursors or {}:
+            if not _SOURCE_RE.fullmatch(s):
+                raise _Bad("cursors 里的来源名不合法")
+        _storable(cursors, "cursors")
+        return {"created": _time(obj, "created_ms"), "cursors": cursors or {}}
+    except _Bad as e:
+        raise _Bad(f"批次头：{e}") from None
+
+
+def _normalize(obj: Any, header: dict, admit: Callable[[str, str], str | None] | None) -> dict:
+    """一行 → 一条记录。类型不对的、认不出的不猜，抛 _Bad。"""
+    if not isinstance(obj, dict):
+        raise _Bad("必须是一个对象")
+    if "local_helper_batch" in obj:
+        raise _Bad("这个接口不收批次头")
     source, kind = obj.get("source"), obj.get("kind")
-    if not isinstance(source, str) or not _SOURCE_RE.match(source):
-        raise BatchError("source 不合法")
-    if not isinstance(kind, str) or not _KIND_RE.match(kind):
-        raise BatchError("kind 不合法（小写字母、数字、点、下划线、连字符）")
+    if not isinstance(source, str) or not _SOURCE_RE.fullmatch(source):
+        raise _Bad("source 不合法")
+    if not isinstance(kind, str) or not _KIND_RE.fullmatch(kind):
+        raise _Bad("kind 不合法（小写字母、数字、点、下划线、连字符）")
+    if admit and (why := admit(source, kind)):
+        raise _Bad(why)
 
+    gone = obj.get("gone", False)
+    if not isinstance(gone, bool):
+        raise _Bad("gone 只能是 true 或 false")
     payload = obj.get("payload", {})
     if not isinstance(payload, dict):
-        raise BatchError("payload 必须是一个对象")
-    if len(canonical(payload)) > MAX_PAYLOAD_BYTES:
-        raise BatchError("payload 太大；大块内容请作为文件上传，在 blobs 里引用")
+        raise _Bad("payload 必须是一个对象")
+    if _storable(payload, "payload") > MAX_PAYLOAD_BYTES:
+        raise _Bad("payload 太大；大块内容请作为文件上传，在 blobs 里引用")
 
-    blobs = []
-    for b in obj.get("blobs") or []:
-        if not isinstance(b, dict) or not _SHA_RE.match(str(b.get("sha256", ""))):
-            raise BatchError("blobs 里每项都要有 64 位十六进制的 sha256")
-        blobs.append({
-            "sha256": b["sha256"],
-            "role": str(b.get("role") or "original")[:50],
-            "name": (str(b["name"])[:500] if b.get("name") else None),
-            "mime": (str(b["mime"])[:200] if b.get("mime") else None),
-        })
-
-    t_event = _num(obj, "t_event_ms", required=True)
-    t_end = _num(obj, "t_event_end_ms")
-    t_captured = _num(obj, "t_captured_ms") or _num(header, "created_ms")
-    gone = bool(obj.get("gone", False))
+    t_event = _time(obj, "t_event_ms")
+    if t_event is None:
+        raise _Bad("缺少 t_event_ms")
+    t_captured = _time(obj, "t_captured_ms")
     tz = obj.get("tz_offset_min")
-    if tz is not None and (isinstance(tz, bool) or not isinstance(tz, int)):
-        raise BatchError("tz_offset_min 必须是整数（分钟）")
-
-    rec = {
-        "source": source,
-        "kind": kind,
-        "t_event_ms": t_event,
-        "t_event_end_ms": t_end,
-        "t_event": ms_to_dt(t_event),          # type: ignore[arg-type]
-        "t_event_end": ms_to_dt(t_end) if t_end is not None else None,
-        "tz_offset_min": tz,
-        "t_captured": ms_to_dt(t_captured) if t_captured is not None else None,
-        "gone": gone,
-        "payload": payload,
-        "blobs": blobs,
-    }
-    rec["content_sha256"] = content_sha = _content_sha(rec)
-
+    if tz is not None and (isinstance(tz, bool) or not isinstance(tz, int) or abs(tz) >= 1440):
+        raise _Bad("tz_offset_min 必须是整数（分钟），不到 24 小时")
     ext_id = obj.get("ext_id")
+    if ext_id is not None and (isinstance(ext_id, bool) or not isinstance(ext_id, (str, int))):
+        raise _Bad("ext_id 必须是字符串或整数")
+    _storable(ext_id, "ext_id")
+    rec = {
+        "source": source, "kind": kind, "t_event": t_event, "t_event_end": _time(obj, "t_event_end_ms"), "tz_offset_min": tz,
+        "t_captured": header.get("created") if t_captured is None else t_captured, "gone": gone, "payload": payload,
+        "blobs": _blobs(obj.get("blobs", [])),
+    }
+    if kind == "screen.video":
+        _video(rec)
+    return {**rec, "ext_id": _ext_id(obj)}
+
+
+def _blobs(blobs: Any) -> list[dict]:
+    if not isinstance(blobs, list):
+        raise _Bad("blobs 必须是一个数组")
+    out = []
+    for b in blobs:
+        if not isinstance(b, dict) or not isinstance(b.get("sha256"), str) or not _SHA_RE.fullmatch(b["sha256"]):
+            raise _Bad("blobs 里每项都要有 64 位十六进制的 sha256")
+        for key in ("role", "name", "mime"):
+            if b.get(key) is not None and not isinstance(b[key], str):
+                raise _Bad(f"blobs 里的 {key} 必须是字符串")
+        out.append({"sha256": b["sha256"], "role": b.get("role") or "original", "name": b.get("name") or None, "mime": b.get("mime") or None})
+    if _storable(out, "blobs") > MAX_PAYLOAD_BYTES:
+        raise _Bad("blobs 太大")
+    return out
+
+
+def _video(rec: dict) -> None:
+    """MP4 段：收件时要照 frames 把删掉的帧换黑（erase.black_incoming），缺了就没法对。没了的（gone）不换，所以不许带文件。"""
+    if rec["gone"]:
+        if rec["blobs"]:
+            raise _Bad("gone 的 screen.video 不能带文件")
+        return
+    frames = rec["payload"].get("frames")
+    if not isinstance(frames, list) or not all(
+            isinstance(f, dict) and isinstance(f.get("ext_id"), str) and isinstance(f.get("offset_index"), int) and not isinstance(f["offset_index"], bool)
+            and 0 <= f["offset_index"] < 2**31 for f in frames):
+        raise _Bad("screen.video 的 payload.frames 必须是数组，每项有 ext_id 和 offset_index")
+    if not any(b["role"] == "original" for b in rec["blobs"]):
+        raise _Bad("screen.video 要带一个 role 是 original 的文件")
+
+
+def _ext_id(obj: dict) -> str:
+    """一行记录的 ext_id。没写的用内容算一个（来源没有编号的，内容一样就是同一条），太长的用它的指纹。
+    封存的批次里没写的也这样认，所以算法不能变；它是身份，和内容指纹（record_content）是两回事。"""
+    ext_id, end = obj.get("ext_id"), obj.get("t_event_end_ms")
     if ext_id is None or ext_id == "":
-        ext_id = content_sha
+        return sha256_hex(canonical({
+            "payload": obj.get("payload", {}), "gone": bool(obj.get("gone", False)),
+            "blobs": sorted([b["sha256"], str(b.get("role") or "original")[:50]] for b in obj.get("blobs") or []),
+            "t_event_ms": float(obj["t_event_ms"]), "t_event_end_ms": None if end is None else float(end)}))
     ext_id = str(ext_id)
-    if len(ext_id) > 500:
-        ext_id = sha256_hex(ext_id.encode("utf-8"))
-    rec["ext_id"] = ext_id
-    return rec
-
-
-def _content_sha(r: dict) -> str:
-    """内容指纹：这一版的内容 + 它所带文件的指纹。内容不变，指纹就不变。"""
-    return sha256_hex(canonical({
-        "payload": r["payload"],
-        "blobs": sorted([b["sha256"], b["role"]] for b in r["blobs"]),
-        "gone": r["gone"],
-        "t_event_ms": r["t_event_ms"],
-        "t_event_end_ms": r["t_event_end_ms"],
-    }))
+    return ext_id if len(ext_id) <= 500 else sha256_hex(ext_id.encode("utf-8"))
 
 
 def identity(r: dict) -> tuple[str, str, str]:
@@ -196,22 +328,12 @@ def identity(r: dict) -> tuple[str, str, str]:
 
 def _line(obj: dict) -> dict:
     """封存的一行记录 → 认它要的几样（来源、种类、ext_id、t_event），和收件时算的一样；别的不再校验（规矩以后改严了也照样认）。"""
-    t, end = float(obj["t_event_ms"]), obj.get("t_event_end_ms")
-    ext_id = obj.get("ext_id")
-    if ext_id is None or ext_id == "":
-        ext_id = _content_sha({
-            "payload": obj.get("payload", {}), "gone": bool(obj.get("gone", False)), "t_event_ms": t,
-            "t_event_end_ms": None if end is None else float(end),
-            "blobs": [{"sha256": b["sha256"], "role": str(b.get("role") or "original")[:50]} for b in obj.get("blobs") or []]})
-    ext_id = str(ext_id)
-    if len(ext_id) > 500:
-        ext_id = sha256_hex(ext_id.encode("utf-8"))
-    return {"source": obj["source"], "kind": obj["kind"], "ext_id": ext_id, "t_event": ms_to_dt(t)}
+    return {"source": obj["source"], "kind": obj["kind"], "ext_id": _ext_id(obj), "t_event": ms_to_dt(obj["t_event_ms"])}
 
 
 def batch_lines(raw: bytes) -> tuple[str, list[tuple[bytes, dict | None]]]:
     """封存的一批：（压缩后缀，[(这一行原样, 认它要的几样；批次头是 None)]）。"""
-    data, suffix = _decompress(raw, len(raw) * 1000)
+    data, suffix = _decompress(raw, None)
     out: list[tuple[bytes, dict | None]] = []
     for line in data.split(b"\n"):
         if line.strip():
@@ -223,23 +345,28 @@ def batch_lines(raw: bytes) -> tuple[str, list[tuple[bytes, dict | None]]]:
 def strip_batch(raw: bytes, drop: Callable[[dict], bool]) -> bytes:
     """这批原始字节去掉 drop 说要去掉的记录的行，其余的行原样，按原来的压缩方式再压回去。"""
     suffix, lines = batch_lines(raw)
-    body = b"".join(line + b"\n" for line, r in lines if r is None or not drop(r))
-    if suffix == ".jsonl.zst":
-        return zstandard.ZstdCompressor(level=6).compress(body)
-    if suffix == ".jsonl.gz":
-        return gzip.compress(body, mtime=0)
-    return body
+    return _compress(b"".join(line + b"\n" for line, r in lines if r is None or not drop(r)), suffix)
 
 
 def local_only(source: str, kind: str) -> bool:
     return source in LOCAL_SOURCES or kind in LOCAL_KINDS or kind.startswith("chat.")
 
 
-def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str,
-                 raw: bytes, max_bytes: int, *, local: bool = False) -> dict:
-    """把一批记录追加进日志。同一批重发：什么都不改，照样回答成功。
-    local：本机进程直接写的（入口、秘书网关）。不是的不许写 LOCAL_SOURCES、LOCAL_KINDS 和 chat.*；
-    是的回答里多一项 seqs：每条记录的编号（和这一版内容一样的已经在了：那一条的编号；拒收的不在里面）。
+def _from_outside(source: str, kind: str) -> str | None:
+    if local_only(source, kind):
+        return f"来源 {source}、种类 {kind} 只能由这台 Mac 上的入口和秘书网关直接写"
+    return None
+
+
+def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, raw: bytes, max_bytes: int, *,
+                 local: bool = False, admit: Callable[[str, str], str | None] = _from_outside, header: bool = True) -> dict:
+    """把一批记录追加进日志。回答：records 这批几条，new 新存的几条，same 和总账里已有的一样、没存的几条，refused 本人删过所以
+    不留的几条；三样加起来就是 records，每一条都有着落。同一批再来：什么都不改，status 写 duplicate，别的和第一次一样
+    （第一次的回答可能没送到）。有一行不对的抛 BatchError，缺文件的抛 MissingBlobs：什么都没存，书签没动。
+
+    admit、header：这个入口收什么（parse_batch）。
+    local：本机进程直接写的（入口、秘书网关），什么来源和种类都能写；写在最后的就是当前版（_store）。
+    回答里多一项 seqs：每条记录是总账里的哪一版（没存新的：和它一样的那一版；拒收的不在里面）。
 
     本人删掉的（erase.py，docs/删除.md）：按身份删的（秘书的对话、问答，tombstones）拒收；落在某次删除的时间窗里、
     又符合那次的条件的，收下以后在同一个事务里对那个窗再跑一遍同一个删除计划（erase.rerun）。两样都数进回答的 refused，
@@ -253,9 +380,10 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
     from . import erase
 
     nested = conn.info.transaction_status != pq.TransactionStatus.IDLE
-    header, recs, suffix = parse_batch(raw, max_bytes)
-    if not local and (bad := next((r for r in recs if local_only(r["source"], r["kind"])), None)):
-        raise BatchError(f"来源 {bad['source']}、种类 {bad['kind']} 只能由这台 Mac 上的入口和秘书网关直接写")
+    with conn.transaction():        # 收过的先认出来，不用再解一遍；拿到锁以后再看一次
+        if again := _again(conn.cursor(), batch_sha, local):
+            return again
+    batch = parse_batch(raw, max_bytes, None if local else admit, header)
     now = datetime.now(timezone.utc)
 
     made: list[str] = []     # 删掉的帧换黑以后的新 MP4（临时文件）：提交以后才放进文件库；没提交就删掉
@@ -263,14 +391,11 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
         with conn.transaction():
             cur = conn.cursor()
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            dup = cur.execute("SELECT new_records, record_count FROM batches WHERE batch_sha256 = %s",
-                              (batch_sha,)).fetchone()
-            if dup:
-                out = {"status": "duplicate", "records": dup["record_count"], "new": 0, "refused": 0}
-                return {**out, "seqs": [s for s in (_seq_of(cur, r) for r in recs) if s]} if local else out
+            if again := _again(cur, batch_sha, local):
+                return again
 
-            shas = sorted({b["sha256"] for r in recs for b in r["blobs"]})
-            n, (recs, banned) = len(recs), _refuse(cur, recs)
+            shas = sorted({b["sha256"] for r in batch.records for b in r["blobs"]})
+            recs = _allowed(cur, batch.records)
             wanted = {b["sha256"] for r in recs for b in r["blobs"]}
             if wanted:
                 have = {r["sha256"] for r in cur.execute(
@@ -278,27 +403,45 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
                 if wanted - have:
                     raise MissingBlobs(sorted(wanted - have))
             files = erase.black_incoming(cur, blobs, recs, made)
-            out, seqs = _append(cur, device_id, batch_sha, raw, header, recs, now, suffix)
+            key = _append(cur, device_id, batch_sha, len(raw), batch, recs, now, local)
             gone, more = erase.rerun(conn, blobs, recs, max_bytes, made)
             files += more + erase.sweep(cur, shas)
-            refused = n - len(recs) + sum(1 for r in recs if (identity(r), r["t_event"]) in gone)
+            kept = [r for r in recs if (identity(r), r["t_event"]) not in gone]
+            out = _receipt(cur, batch_sha, batch, kept, local)
             # 原始字节最后封存：拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
-            drop = (lambda r: identity(r) in banned or (identity(r), r["t_event"]) in gone) if refused else None
-            mark = _seal(blobs, _inbox_key(cur, batch_sha), strip_batch(raw, drop) if drop else raw)
-            out["refused"] = refused
-            out["new"] -= sum(1 for q, r in zip(seqs, recs) if q is not None and (identity(r), r["t_event"]) in gone)
-            if local:
-                out["seqs"] = [s if s is not None else _seq_of(cur, r) for s, r in zip(seqs, recs)
-                               if (identity(r), r["t_event"]) not in gone]
+            mark = _seal(blobs, key, raw if len(kept) == out["records"] else _compress(b"".join(
+                x + b"\n" for x in ([batch.head] if batch.head else []) + [r["raw"] for r in kept]), batch.suffix))
     except BaseException:
         for m in made:
             os.unlink(m)
         raise
-    if refused:
-        log.warning("收件：这一批 %d 条里拒收、补删了 %d 条（本人删掉的，见 docs/删除.md）", n, refused)
+    if out["refused"]:
+        log.warning("收件：这一批 %d 条里拒收、补删了 %d 条（本人删掉的，见 docs/删除.md）", out["records"], out["refused"])
     if not nested:
         Path(mark).unlink(missing_ok=True)      # 提交了。后台活可能已经看到提交、先删了
         erase.finish_files(conn, blobs, files)
+    return {"status": "stored", **out}
+
+
+def _receipt(cur: Cursor, batch_sha: str, batch: Batch, kept: list[dict], seqs: bool) -> dict:
+    """这一批的回答，记进 batches.receipt。kept：留在总账里的那几条。"""
+    new = sum(r["new"] for r in kept)
+    out = {"records": len(batch.records), "new": new, "same": len(kept) - new, "refused": len(batch.records) - len(kept),
+           **({"seqs": [r["seq"] for r in kept]} if seqs else {})}
+    cur.execute("UPDATE batches SET receipt = %s WHERE batch_sha256 = %s", (Jsonb(out), batch_sha))
+    return out
+
+
+def _again(cur: Cursor, batch_sha: str, local: bool) -> dict | None:
+    """这一批收过：第一次的回答。seqs 里后来彻底删掉的不给。"""
+    row = cur.execute("SELECT receipt FROM batches WHERE batch_sha256 = %s", (batch_sha,)).fetchone()
+    if not row:
+        return None
+    seqs = row["receipt"].pop("seqs", [])
+    out = {"status": "duplicate", **row["receipt"]}
+    if local:
+        left = {r["seq"] for r in cur.execute("SELECT seq FROM records WHERE seq = ANY(%s) AND erased_by IS NULL", (seqs,))}
+        out["seqs"] = [s for s in seqs if s in left]
     return out
 
 
@@ -349,76 +492,46 @@ def clean_pending(conn: Connection, blobs: BlobStore) -> int:
     return n
 
 
-def _seq_of(cur: Cursor, r: dict) -> int | None:
-    row = cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
-                      " AND content_sha256 = %s", (r["source"], r["kind"], r["ext_id"], r["content_sha256"])).fetchone()
-    return row and row["seq"]
-
-
-def _inbox_key(cur: Cursor, batch_sha: str) -> str:
-    return cur.execute("SELECT object_key FROM batches WHERE batch_sha256 = %s", (batch_sha,)).fetchone()["object_key"]
-
-
 def append_records(conn: Connection, blobs: BlobStore, device_id: str, lines: list[dict], max_bytes: int) -> list[int]:
     """本机直接写一批（删除命令写删除记录、MP4 段的新版本）：照常封存、写进总账，不拒收、不补删。返回每条的编号。
     调用方已经在事务里、拿着 LEDGER_LOCK。"""
     raw = b"".join(json.dumps(x, ensure_ascii=False).encode() + b"\n" for x in lines)
-    header, recs, suffix = parse_batch(raw, max_bytes)
+    batch = parse_batch(raw, max_bytes)
     batch_sha = sha256_hex(raw)
     with conn.transaction():
         cur = conn.cursor()
-        _, seqs = _append(cur, device_id, batch_sha, raw, header, recs, datetime.now(timezone.utc), suffix)
-        _seal(blobs, _inbox_key(cur, batch_sha), raw)      # 包在调用方的事务里：标记留给后台活
-    return [s if s is not None else _seq_of(conn.cursor(), r) for s, r in zip(seqs, recs)]
+        key = _append(cur, device_id, batch_sha, len(raw), batch, batch.records, datetime.now(timezone.utc), True)
+        out = _receipt(cur, batch_sha, batch, batch.records, True)
+        _seal(blobs, key, raw)      # 包在调用方的事务里：标记留给后台活
+    return out["seqs"]
 
 
-def _append(cur: Cursor, device_id: str, batch_sha: str, raw: bytes, header: dict, recs: list[dict], now: datetime,
-            suffix: str) -> tuple[dict, list[int | None]]:
-    """登记这一批、写进记录（同一版内容已经在的跳过），更新来源。返回（回答，每条的编号：跳过的是 None）。"""
-    key = batch_key(batch_sha, now.year, now.month, suffix)
+def _allowed(cur: Cursor, recs: list[dict]) -> list[dict]:
+    """去掉按身份删掉的（tombstones：秘书的对话、问答）。"""
+    if not recs:
+        return []
+    banned = {(r["source_id"], r["kind"], r["ext_id"]) for r in cur.execute(
+        "SELECT source_id, kind, ext_id FROM tombstones WHERE (source_id, kind, ext_id) IN"
+        " (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))", [list(x) for x in zip(*map(identity, recs))])}
+    return [r for r in recs if identity(r) not in banned]
+
+
+def _append(cur: Cursor, device_id: str, batch_sha: str, size: int, batch: Batch, recs: list[dict], now: datetime, local: bool) -> str:
+    """登记这一批、照版本规则写进记录（_store），更新来源。recs：这一批里要存的。返回封存文件的 key。回答由调用方写（_receipt）。"""
+    key = batch_key(batch_sha, now.year, now.month, batch.suffix)
     cur.execute(
-        "INSERT INTO batches (batch_sha256, device_id, record_count, new_records, byte_size, object_key)"
-        " VALUES (%s, %s, %s, 0, %s, %s)",
-        (batch_sha, device_id, len(recs), len(raw), key),
-    )
-    sources = sorted({r["source"] for r in recs} | set((header.get("cursors") or {}).keys()))
+        "INSERT INTO batches (batch_sha256, device_id, record_count, new_records, byte_size, object_key, receipt)"
+        " VALUES (%s, %s, %s, 0, %s, %s, '{}')", (batch_sha, device_id, len(recs), size, key))
+    cursors = batch.header.get("cursors") or {}
+    sources = sorted({r["source"] for r in recs} | set(cursors))
     for s in sources:
-        if not _SOURCE_RE.match(s):
-            raise BatchError("cursors 里的来源名不合法")
         cur.execute("INSERT INTO sources (source_id, device_id) VALUES (%s, %s)"
                     " ON CONFLICT (source_id) DO NOTHING", (s, device_id))
 
-    new_by_source: dict[str, int] = {}
+    added = _store(cur, device_id, batch_sha, recs, now, local) if recs else {}
     last_event: dict[str, datetime] = {}
-    seqs: list[int | None] = []
-    if recs:
-        cur.executemany(
-            "INSERT INTO records (source_id, kind, ext_id, content_sha256, t_event, t_event_end,"
-            " tz_offset_min, t_captured, device_id, batch_sha256, gone, payload)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-            " ON CONFLICT (source_id, kind, ext_id, content_sha256) DO NOTHING RETURNING seq",
-            [(r["source"], r["kind"], r["ext_id"], r["content_sha256"], r["t_event"],
-              r["t_event_end"], r["tz_offset_min"], r["t_captured"] or now, device_id,
-              batch_sha, r["gone"], Jsonb(r["payload"])) for r in recs],
-            returning=True,
-        )
-        blob_rows = []
-        for r in recs:
-            row = cur.fetchone()
-            seqs.append(row["seq"] if row else None)
-            if row:
-                new_by_source[r["source"]] = new_by_source.get(r["source"], 0) + 1
-                for b in r["blobs"]:
-                    blob_rows.append((row["seq"], b["sha256"], b["role"], b["name"], b["mime"]))
-            if r["source"] not in last_event or r["t_event"] > last_event[r["source"]]:
-                last_event[r["source"]] = r["t_event"]
-            cur.nextset()
-        if blob_rows:
-            cur.executemany(
-                "INSERT INTO record_blobs (record_seq, sha256, role, name, mime)"
-                " VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING", blob_rows)
-
-    cursors = header.get("cursors") or {}
+    for r in recs:
+        last_event[r["source"]] = max(r["t_event"], last_event.get(r["source"], r["t_event"]))
     for s in sources:
         cur.execute(
             "UPDATE sources SET device_id = %s, last_received = %s,"
@@ -426,24 +539,153 @@ def _append(cur: Cursor, device_id: str, batch_sha: str, raw: bytes, header: dic
             " last_event = GREATEST(last_event, %s),"
             " record_count = record_count + %s,"
             " cursor = COALESCE(%s, cursor) WHERE source_id = %s",
-            (device_id, now, now, last_event.get(s), new_by_source.get(s, 0),
+            (device_id, now, now, last_event.get(s), added.get(s, 0),
              Jsonb(cursors[s]) if s in cursors else None, s),
         )
-    total_new = sum(new_by_source.values())
-    cur.execute("UPDATE batches SET new_records = %s WHERE batch_sha256 = %s", (total_new, batch_sha))
+    cur.execute("UPDATE batches SET new_records = %s WHERE batch_sha256 = %s", (sum(r["new"] for r in recs), batch_sha))
     cur.execute("NOTIFY local_helper_records")
-    return {"status": "stored", "records": len(recs), "new": total_new}, seqs
+    return key
 
 
-def _refuse(cur: Cursor, recs: list[dict]) -> tuple[list[dict], set[tuple[str, str, str]]]:
-    """拒收按身份删掉的（tombstones：秘书的对话、问答）。返回（留下的记录，拒收的身份）。"""
-    if not recs:
-        return recs, set()
-    ids = [identity(r) for r in recs]
-    banned = {(r["source_id"], r["kind"], r["ext_id"]) for r in cur.execute(
-        "SELECT source_id, kind, ext_id FROM tombstones WHERE (source_id, kind, ext_id) IN"
-        " (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))", [list(x) for x in zip(*ids)])}
-    return [r for r in recs if identity(r) not in banned], {i for i in ids if i in banned}
+# ───────────── 版本规则（docs/protocol.md 第 3 节）─────────────
+
+@dataclass
+class Said:
+    """来源说过一次：一条记录在 t 的时候是什么内容。"""
+    t: datetime          # 采集时间
+    n: int               # 谁先到（records.seq、record_seen.n，同一个序列里取的号）
+    content: str         # 内容指纹（record_content）
+    seq: int             # 总账里的哪一版
+    device: str          # 哪台设备、哪一批说的
+    batch: str
+
+    @property
+    def own(self) -> bool:
+        """这一次自己就是那一版；不是的话，是说“和那一版一样，没变”。"""
+        return self.n == self.seq
+
+
+class History:
+    """一条记录（来源、种类、ext_id）来源说过的每一次，按采集时间、谁先到排；彻底删掉的不算。总账里的版本是它的变化点：
+    内容和前一次不一样的那一次存成一版。所以当前版（采集时间最晚、同一刻里后到的那版）的内容，就是来源最后一次说的。"""
+
+    def __init__(self, said: list[Said]) -> None:
+        self.said = sorted(said, key=self._order)
+        self._at = {(s.t, s.content): s for s in said}
+
+    @staticmethod
+    def _order(s: Said) -> tuple[datetime, int]:
+        return s.t, s.n
+
+    def add(self, new: Said, number: Callable[[], int]) -> tuple[bool, tuple[Said, int] | None]:
+        """来源又说了一次。new.n 比以前的都大，new.seq 先写成 new.n（自己是新的一版）。返回（记不记这一次，要补的一版）。
+          1. 同一刻说过一样的：重传，不记；new.seq 改成那一版。
+          2. 不晚于它的里头最新的那次一样：没变，new.seq 改成那一版。
+          3. 别的：存成新的一版。它插在一次“没变”前面时，来源那时候是又变回去了，那一次也要成一版：换一个新的号（number），
+             和它原来等于的那一版的号一起返回，内容照那一版抄。同一刻后来又改了的不用补。"""
+        if old := self._at.get((new.t, new.content)):
+            new.seq = old.seq
+            return False, None
+        self._at[new.t, new.content] = new
+        i = bisect_right(self.said, self._order(new), key=self._order)
+        before = self.said[i - 1] if i else None
+        self.said.insert(i, new)
+        if before and before.content == new.content:
+            new.seq = before.seq
+            return True, None
+        after = self.said[i + 1:i + 3]
+        if not after or after[0].own or (len(after) > 1 and after[1].t == after[0].t):
+            return True, None
+        back, old_seq = after[0], after[0].seq
+        back.n = back.seq = number()
+        for s in self.said[i + 2:]:
+            if s.seq != old_seq:
+                break
+            s.seq = back.seq
+        return True, (back, old_seq)
+
+
+def _store(cur: Cursor, device_id: str, batch_sha: str, recs: list[dict], now: datetime, local: bool) -> dict[str, int]:
+    """照版本规则（History）定每条存不存，写进 records、record_blobs、record_seen。每条写上 seq（总账里的哪一版）、new（是不是新存的）。
+    返回每个来源多了几版。
+
+    local：这台 Mac 上的程序自己写的，写在最后的就是当前的。采集时间取“它写的时刻”和“这条最后一次的时刻加 1 毫秒”里晚的：
+    钟往回拨过、两个线程抢着写，先后也和编号（App 按编号合并）一致。采集端送来的照它们自己的时刻。"""
+    cur.executemany("SELECT record_content(%s, %s, %s, %s, %s, %s) AS content",
+                    [(Jsonb(r["payload"]), r["gone"], r["t_event"], r["t_event_end"], r["tz_offset_min"], Jsonb(r["blobs"])) for r in recs],
+                    returning=True)
+    content = [cur.fetchone()["content"]]
+    while cur.nextset():
+        content.append(cur.fetchone()["content"])
+
+    said: dict[tuple, list[Said]] = {identity(r): [] for r in recs}
+    known: dict[int, int] = {}       # record_seen 里现在的：号 → 哪一版
+    for r in cur.execute(
+            "WITH v AS (SELECT r.* FROM unnest(%s::text[], %s::text[], %s::text[]) i(s, k, x) JOIN records r ON r.source_id = i.s"
+            " AND r.kind = i.k AND r.ext_id = i.x WHERE r.erased_by IS NULL)"
+            " SELECT source_id, kind, ext_id, t_captured, seq AS n, content_sha256, seq, device_id, batch_sha256 FROM v UNION ALL"
+            " SELECT v.source_id, v.kind, v.ext_id, s.t_captured, s.n, v.content_sha256, s.seq, s.device_id, s.batch_sha256"
+            " FROM record_seen s JOIN v ON v.seq = s.seq", [list(x) for x in zip(*said)]).fetchall():
+        said[r["source_id"], r["kind"], r["ext_id"]].append(
+            Said(r["t_captured"], r["n"], r["content_sha256"], r["seq"], r["device_id"], r["batch_sha256"]))
+        if r["n"] != r["seq"]:
+            known[r["n"]] = r["seq"]
+    history = {i: History(s) for i, s in said.items()}
+
+    # 先用一串比谁都大的假号排先后，都定下来再从序列里取真的：要几个取几个，先后不变
+    fresh: dict[int, int] = {}
+
+    def number() -> int:
+        n = (1 << 62) + len(fresh)
+        fresh[n] = n
+        return n
+
+    unused, copies = [], []
+    for r, c in zip(recs, content):
+        h, t, n = history[identity(r)], r["t_captured"] or now, number()
+        if local and h.said:
+            t = max(t, h.said[-1].t + timedelta(milliseconds=1))
+        r["said"] = Said(t, n, c, n, device_id, batch_sha)
+        noted, back = h.add(r["said"], number)
+        r["new"] = noted and r["said"].own
+        if not noted:
+            unused.append(n)
+        if back:
+            copies.append((r["source"], *back))
+    for n in unused:
+        del fresh[n]
+    fresh = dict(zip(sorted(fresh), sorted(x["n"] for x in cur.execute(
+        "SELECT nextval(pg_get_serial_sequence('records', 'seq')) AS n FROM generate_series(1, %s)", (len(fresh),)))))
+    real = lambda n: fresh.get(n, n)      # noqa: E731
+
+    for r in recs:
+        r["seq"] = real(r["said"].seq)
+    own = [r for r in recs if r["new"]]
+    cur.executemany(
+        "INSERT INTO records (seq, source_id, kind, ext_id, content_sha256, t_event, t_event_end, tz_offset_min, t_captured,"
+        " device_id, batch_sha256, gone, payload) OVERRIDING SYSTEM VALUE VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        [(r["seq"], r["source"], r["kind"], r["ext_id"], r["said"].content, r["t_event"], r["t_event_end"], r["tz_offset_min"],
+          r["said"].t, device_id, batch_sha, r["gone"], Jsonb(r["payload"])) for r in own])
+    cur.executemany("INSERT INTO record_blobs (record_seq, sha256, role, name, mime) VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                    [(r["seq"], b["sha256"], b["role"], b["name"], b["mime"]) for r in own for b in r["blobs"]])
+    for _, back, old in copies:
+        cur.execute("INSERT INTO records (seq, source_id, kind, ext_id, content_sha256, t_event, t_event_end, tz_offset_min, t_captured,"
+                    " device_id, batch_sha256, gone, payload, image_erased_by) OVERRIDING SYSTEM VALUE SELECT %s, source_id, kind, ext_id,"
+                    " content_sha256, t_event, t_event_end, tz_offset_min, %s, %s, %s, gone, payload, image_erased_by FROM records WHERE seq = %s",
+                    (real(back.seq), back.t, back.device, back.batch, real(old)))
+        cur.execute("INSERT INTO record_blobs (record_seq, sha256, role, name, mime) SELECT %s, sha256, role, name, mime FROM record_blobs"
+                    " WHERE record_seq = %s", (real(back.seq), real(old)))
+
+    seen = {real(s.n): s for h in history.values() for s in h.said if not s.own}
+    cur.execute("DELETE FROM record_seen WHERE n = ANY(%s)", ([n for n in known if n not in seen],))
+    cur.executemany("UPDATE record_seen SET seq = %s WHERE n = %s",
+                    [(real(s.seq), n) for n, s in seen.items() if n in known and known[n] != real(s.seq)])
+    cur.executemany("INSERT INTO record_seen (n, seq, t_captured, device_id, batch_sha256) VALUES (%s, %s, %s, %s, %s)",
+                    [(n, real(s.seq), s.t, s.device, s.batch) for n, s in seen.items() if n not in known])
+    added: dict[str, int] = {}
+    for source in [r["source"] for r in own] + [c[0] for c in copies]:
+        added[source] = added.get(source, 0) + 1
+    return added
 
 
 def register_blob(conn: Connection, sha256: str, size: int, mime: str | None) -> bool:

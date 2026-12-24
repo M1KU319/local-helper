@@ -325,7 +325,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - `video_chunk`：Screenpipe `video_chunks` 表里这一段的全部字段，原样。
 - `frames`：段里每一帧：`ext_id`（对上 `screen.frame`）、Screenpipe 的帧编号和时间、`offset_index`（在 MP4 里按解码顺序是第几帧，从 0 数）。
   某一帧带 `"erased": true`：这一帧在 MP4 里换成了黑帧（删除，见 [删除.md](删除.md)），MP4 是重新编码过的。
-- 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。
+- 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。一帧列在几段里的（同一批截图又压了一次），每段记一行，读图认编号最大的那段。
 - 改版时把 Screenpipe 里已有的 6 段都搬了，其中的帧文件库里 JPEG 和 MP4 各有一份。
 
 ### 1. 屏幕记录：Screenpipe + 搬运器
@@ -357,7 +357,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - 书签以前的每一行都有着落。取不出来、总账不收的那一行，书签停在它前面，后面的照搬，每一轮再试它：搬成了、或者 Screenpipe 那边没有了才划掉。
   是哪一行、为什么，在 `local-helper status` 里 `mac:screen` 的 `stuck`。一张表整个搬不动，别的表照搬，日志里有一句。
 - 图读不出来不挡着字：宽高是 `null`，字照搬。
-- Screenpipe 的库重建过（编号从 1 重新数）：每张表从头搬，搬过的内容一样，不会多出来。
+- Screenpipe 的库重建过（编号从 1 重新数）：每张表从头搬。采集时间由那一行自己的时间算出来（带 JPEG 的那一版晚 70 分钟），总账认得出是同一版，不会多出来。
 - App 名是 `local-helper-test` 的不搬：秘书办事的考卷、测试用的窗口，里面全是编的。帧、元素、事件、解析都丢掉；和别的帧压在同一段 MP4 里的，那几帧换成黑帧。
   它露在别的 App 的整屏截图里，搬运器认不出来，靠下面“隐私”里的 `--ignored-windows` 不录。
 - 连 Screenpipe 不走代理：电脑上开了代理，屏幕上的字也不经过它。
