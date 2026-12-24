@@ -16,8 +16,9 @@ from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import consent, ledger, server, when
+from local_helper.secretary import asked, consent, correct, ledger, server, when
 from local_helper.secretary.client import follow
+from local_helper.vision import BadAnswer
 
 DAY = 86_400_000
 
@@ -84,6 +85,34 @@ def test_not_an_order_to_cancel(lh, env, text):
 def test_not_an_order_to_remind(lh, env):
     note = say(lh, lh.client(), uid(), "明天下午3点开会，你别提醒我了", items(("开会", "明天下午3点")))
     assert reminders(env) == [] and "没建" in note
+
+
+def test_the_model_says_he_went_on_to_take_it_back(lh, env):
+    """词表认不出的（「主任又变卦了」）：模型说他接着又说不办了、还没定，就不动、问他；说的是缘由的照办。"""
+    c, conv = lh.client(), uid()
+    text, it = "明天下午3点提醒我开会，主任又变卦了", items(("开会", "明天下午3点"))
+    note = say(lh, c, conv, text, {"reminders": [{**it["reminders"][0], "after": "不办了"}]})
+    assert reminders(env) == [] and "没建提醒：说完又像是这件事不办了" in note and "要不要到时候提醒" in note
+    (why,) = lh.scalar("SELECT json_agg(payload->>'why') FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'unclear'")
+    assert "说完又像是这件事不办了" in why and "没有把握就不建" in why
+    say(lh, c, conv, "还是要，明天下午3点提醒我", it)
+    assert [r["text"] for r in reminders(env)] == ["开会"]
+    rid = reminders(env)[0]["reminder_id"]
+    note = say(lh, c, conv, "开会取消吧，老板那边八字没一撇", change=changes({"action": "cancel", "after": "没定"}))
+    assert head(env, rid)["status"] == "active" and "不能确定他是不是要取消（说完又像是还没定）" in note
+    say(lh, c, conv, "开会取消吧，老板出差了", change=changes({"action": "cancel", "after": "没有"}))
+    assert head(env, rid)["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("after", [None, "", "有", "不办了吧"])
+def test_an_answer_that_does_not_say_what_came_after_is_not_used(after):
+    more = {} if after is None else {"after": after}
+    with pytest.raises(BadAnswer):
+        asked.check({"reminders": [{**items(("开会", "明天下午3点"))["reminders"][0], **more}]})
+    with pytest.raises(BadAnswer):
+        correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], **more}]})
+    with pytest.raises(BadAnswer):                    # 改动没有「不办了」这一个
+        correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], "after": "不办了"}]})
 
 
 def test_the_day_he_named_belongs_to_the_other_one(lh, env):

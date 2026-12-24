@@ -81,7 +81,7 @@ SCHEMA = schema(reminders={"type": "array", "items": schema(
 
 def check(ans: dict) -> list[dict]:
     """摘提醒的回答：照对话里的查（asked.check），再带上 type（模型说是第 1 种还是第 2 种）。"""
-    items = check_asked(ans)
+    items = check_asked(ans, after=False)
     kinds = [x.get("type") for x in ans["reminders"]]
     if any(k not in (1, 2) or isinstance(k, bool) for k in kinds):
         raise BadAnswer("摘提醒的回答里 type 不对", str(kinds))

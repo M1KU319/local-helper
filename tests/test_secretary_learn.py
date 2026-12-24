@@ -362,7 +362,7 @@ def test_a_message_that_changes_a_reminder_does_not_build_it_again(lh, env):
     talk(lh, c, conv, "明天提醒我买鸡蛋那条，改成买牛奶，后天再提醒我交水费", [reword("r1", "买牛奶")])
     assert sorted(lh.scalar("SELECT json_agg(text) FROM chat_reminders")) == ["买牛奶", "交水费"]
     assert head(env, rid)["text"] == "买牛奶"
-    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-6+fixed1"
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-7+fixed1"
 
 
 def test_chat_reword_of_a_repeating_reminder_and_of_a_followup(lh, env):
@@ -1222,7 +1222,7 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
         assert p.startswith(plain) and "他定下的习惯" not in p and "h1" not in p
     assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1") \
         == followups.INFER_VERSION
-    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-6"
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-7"
     assert found(cloud_user(lh), "他的习惯（他要你照着办的）：", r"\\n- 跟进的事都放在晚上问")
     # 口述备忘
     lh.local.answers[MEMO] = {"reminders": []}

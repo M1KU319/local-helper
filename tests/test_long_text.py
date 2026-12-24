@@ -84,10 +84,10 @@ def test_a_long_run_of_the_same_is_answered_in_seconds(run):
     long = run * (19_900 // len(run))
     text = f"{long}，看牙改到四点，明天下午3点提醒我看牙"
     steps = {
-        "建": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False}], text, NOW),
-        "建，一长串在后面": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False}], f"明天下午3点提醒我看牙，{long}", NOW),
+        "建": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False, "after": "没有"}], text, NOW),
+        "建，一长串在后面": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False, "after": "没有"}], f"明天下午3点提醒我看牙，{long}", NOW),
         "改，一长串在后面": lambda: orders.change("改时间", "看牙", f"看牙改到四点，{long}", "四点"),
-        "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True}], long, NOW),
+        "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True, "after": "没有"}], long, NOW),
         **{do + name: lambda do=do, at=at, name=name: orders.change(do, name, text, at, what="洗牙" if do == "改内容" else None)
            for do, at, name in (("取消", None, "看牙"), ("改时间", "四点", "看牙"), ("改时间", "四点", "吃药"), ("改内容", None, "看牙"), ("撤销", None, "住在曼城"))}}
     for step, f in steps.items():

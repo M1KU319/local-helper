@@ -19,7 +19,7 @@ NOW = datetime(2026, 12, 24, 10, 0, tzinfo=LONDON)       # 星期四
 TABLE = Path(__file__).with_name("orders.txt")
 DO = {"取消": "cancel", "改时间": "retime", "改内容": "reword", "撤销": "undo"}
 DAY = re.compile(r"(?:(\d{4}) 年 )?(\d+) 月 (\d+) 日（星期.）")
-KEYS = {"哪次": "which", "成": "what", "因": "reason"}
+KEYS = {"哪次": "which", "成": "what", "因": "reason", "后": "after"}
 
 
 def once(text: str, at: str, origin: str = "asked") -> dict:
@@ -50,7 +50,7 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
     """模型说他要改 name 这一条：入口会怎么做。also：这一轮别的几处改动（动作，哪一条，改到什么时候）。"""
     sees = sees or shown()
     at = {(x["p"]["text"] if "p" in x else x["e"]["line"]): k for k, x in reversed(sees.items())}
-    blank = {"what": None, "which": None, "once": False, "reason": None}
+    blank = {"what": None, "which": None, "once": False, "reason": None, "after": "没有"}
     ch = {**blank, "target": at[name], "action": DO[do], "when": when_, **ch}
     found, t = [ch, *({**blank, "target": at[n], "action": DO[a], "when": w} for a, n, w in also)], sees[at[name]]
     if t["kind"] == REMINDER and (like := correct.rivals(text, ch, sees, found, NOW)):
@@ -87,7 +87,7 @@ def run(left: str) -> str:
     head, *rest = left.split("；")
     do, name = head.split(" ", 1)
     text, bare, ch, also, items, more, only = "", None, {}, [], [], [], None
-    it = {"what": name, "when": None, "repeat": None, "until": None, "deadline": False}
+    it = {"what": name, "when": None, "repeat": None, "until": None, "deadline": False, "after": "没有"}
     for x in rest:
         k, _, v = x.partition("：")
         if k == "句":
@@ -102,6 +102,8 @@ def run(left: str) -> str:
             more.append(once(name, v))
         elif k in ("重复", "到"):
             it["repeat" if k == "重复" else "until"] = v or None
+        elif k == "后" and do == "建":
+            it["after"] = v
         elif k in KEYS:
             ch[KEYS[k]] = v
         elif k == "还改":
@@ -109,7 +111,7 @@ def run(left: str) -> str:
             also.append((a, n, w[0] if w else None))
         elif k == "另有":
             n, w = v.split("|")
-            items.append({"what": n, "when": w, "repeat": None, "until": None, "deadline": False})
+            items.append({"what": n, "when": w, "repeat": None, "until": None, "deadline": False, "after": "没有"})
         else:
             bare = x
     if do == "建":

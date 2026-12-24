@@ -16,7 +16,7 @@
   · 手机断网攒着的话几个小时后才到：日子、钟点、「这一次」对着他说话的那一刻算（as_of、retime.py 的 then、real）；那一次已经响过、
     改到的时候已经过了、那条是他说这话以后才建才改的：不动，告诉他。
   · 动手以前程序看他是不是在干脆地吩咐（plain.change）：动手的那一小句里每个字都认得、没在问、没在假设、不是别人说的，才动；
-    不是的不动，写一行，说出是哪几个字。话里说时间的字也都要有着落（retime.stray）：不是新时间、不是哪一次，又和这条提醒对不上的，问他。
+    不是的不动，写一行，说出是哪几个字。模型说他接着又收回了、还没定（after）的，也不动。话里说时间的字也都要有着落（retime.stray）：不是新时间、不是哪一次，又和这条提醒对不上的，问他。
   · 上一轮没答完（没答出来、被停下）、他把原话又发了一遍：上一轮改过的不再改一遍，备注写「刚才已经改了」（again.py）。
   · 每改一处写一条更正记录（corrections.py，where 是这个对话这一轮），App 在这一轮下面显示“改了：……”和“撤销”（undo）。
   · 网关发给云端之前调 note()：等改完，返回本机备注（改了什么），和别的一样换代号、最后一查。
@@ -43,7 +43,7 @@ from .plain import mentions
 from .remember import own_words
 from .when import day_time
 
-PROMPT_VERSION = "correct-5"           # correct-5：重复的说的是哪几天、哪一次，摘原话（which）
+PROMPT_VERSION = "correct-6"           # correct-5：重复的说的是哪几天、哪一次，摘原话（which）；correct-6：说完以后又说了什么（after）
 THINK = "low"                          # 不思考时，想改内容的（「买鸡蛋改成买牛奶」）会答成撤销、改时间，「别改了」会答成取消
 PROMPT = """你在帮一个人改你之前替他定的、建的、记下的东西。现在是 {now}（他那边的时间）。
 他这次说的：
@@ -69,12 +69,18 @@ PROMPT = """你在帮一个人改你之前替他定的、建的、记下的东�
 - once：重复的提醒（每天、每周、每月、工作日的）才看：他说的只是其中某一次（「后天那次」「这周的」「今天先」「就这一次」），以后照旧，写 true；他说以后都这样，或者没说只是哪一次，写 false。不是重复的写 false。
 - which：重复的提醒，他说的是哪一次、哪几天的那几个字（「后天那次」「这周的」「周末」「除了周五，这周」），从他的话里原样摘；没说哪一次的写 null。改到的新时间不写在这里，写在 when 里。话里别的日子（「后天有客人」「明天照旧」）不写。
 - reason：他说的原因，照原话摘（「那天我不在家」）；没说写 null。
+- after：他说了要这样改以后，接着又说了什么，写下面一个：
+  「没有」：没再说什么；或者说的是为什么要改、已经跟谁说好了、别的事（「那天要加班」「他们说行」）。
+  「收回」：又说不改了、不对、算了、当他没说、还是照旧。
+  「没定」：又说还没定、还没跟人说好、要等别人答应。
+  「说不准」：看不出是哪一种；或者这话不是他自己的意思，是别人说的。
 一句话里又改内容又改时间（「取快递那条改成周五上午去寄」）：写两件，target 一样，一件 reword，一件 retime。
 他只是抱怨、评价、问问题、说别的事，或者说他自己办这件事的时候顺便还要做什么（「去超市顺便看看有没有鱼」），没叫你改、没叫你写上带上的：不算，写 {{"changes": []}}。拿不准就不算。
-只输出一个 JSON：{{"changes": [{{"target": "r1", "action": "cancel", "what": null, "when": null, "once": false, "which": null, "reason": null}}]}}；没有就 {{"changes": []}}。"""
+只输出一个 JSON：{{"changes": [{{"target": "r1", "action": "cancel", "what": null, "when": null, "once": false, "which": null, "reason": null, "after": "没有"}}]}}；没有就 {{"changes": []}}。"""
 SCHEMA = schema(changes={"type": "array", "items": schema(
     target={"type": ["string", "null"]}, action={"type": "string", "enum": ["cancel", "retime", "reword", "undo"]},
-    what={"type": ["string", "null"]}, when={"type": ["string", "null"]}, once={"type": "boolean"}, which={"type": ["string", "null"]}, reason={"type": ["string", "null"]})})
+    what={"type": ["string", "null"]}, when={"type": ["string", "null"]}, once={"type": "boolean"}, which={"type": ["string", "null"]}, reason={"type": ["string", "null"]},
+    after={"type": "string", "enum": [plain.NOTHING, *plain.AGAIN_CHANGE]})})
 AS_IS = "本来就是这样"
 NOT_CHECKED = "- 本机没能检查他是不是在改之前定的东西（出错了），不要说已经改好了。"
 # 定查什么漏判时兜一下：话里有这些字也看一次（提示词很严，不是在改的什么都认不出来，只多花一次调用）
@@ -194,9 +200,10 @@ def check(ans: dict) -> list[dict]:
     items = ans.get("changes")
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and x.get("action") in ("cancel", "retime", "reword", "undo") and isinstance(x.get("once"), bool)
+            and x.get("after") in (plain.NOTHING, *plain.AGAIN_CHANGE)
             and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("target", "what", "when", "which", "reason")) for x in items)):
         raise BadAnswer("认改动的回答不对", json.dumps(ans, ensure_ascii=False))
-    return [{"target": x.get("target"), "action": x["action"], "once": x["once"],
+    return [{"target": x.get("target"), "action": x["action"], "once": x["once"], "after": x["after"],
              **{k: (x.get(k) or "").strip() or None for k in ("what", "when", "which", "reason")}} for x in items]
 
 
@@ -206,7 +213,8 @@ def beside(t: dict, shown: dict[str, dict]) -> list[str]:
 
 
 def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: datetime) -> str | None:
-    """他是不是在干脆地吩咐改模型指的这一条（plain.change），说了是几条的，条数对不对得上（plain.miscounted）。是：None；不是、说不准：为什么。
+    """他是不是在干脆地吩咐改模型指的这一条（plain.change），说了是几条的，条数对得上（plain.miscounted），模型说他接着没再收回、没说还没定
+    （after）。是：None；不是、说不准：为什么。
     found：这一轮的几处改动。"""
     t = shown[ch["target"]]
     line, repeated = (t["p"]["text"], bool(t["p"].get("repeat"))) if t["kind"] == REMINDER else (t["e"]["line"], False)
@@ -218,7 +226,7 @@ def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: d
     many = len({c["target"] for c in found if c["action"] == ch["action"] and (x := shown.get(c["target"])) and (x["kind"] == REMINDER) == (c["action"] != "undo")})
     if said := plain.miscounted(text, ch["action"], many, [line, *near, ch["what"] or ""], now.date()):
         return f"他说了「{said}」，认出来的是 {many} 条，没说清是哪几条"
-    return None
+    return plain.AGAIN_CHANGE.get(ch["after"])
 
 
 DOING = {"cancel": "取消", "retime": "改时间", "reword": "改内容", "undo": "撤销"}
