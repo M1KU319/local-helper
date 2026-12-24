@@ -17,12 +17,15 @@ from pathlib import Path
 
 import pytest
 from conftest import DSN
+from private import nothing, private
+from test_consent_sources import listing
 from test_gateway import habit, memo_heard
+from test_kept import same
 from test_errand import ERRAND, NODE, ROOT, SITE, Inbox, Model, Run, T, home, inbox      # noqa: F401  home、inbox 是夹具
 
 from local_helper import gateway, sensitive
 from local_helper.projections import errand
-from local_helper.secretary import SERVER, consent, ledger
+from local_helper.secretary import SERVER, consent, decisions, kept, ledger
 
 pytestmark = pytest.mark.usefixtures("inbox")
 
@@ -210,12 +213,15 @@ ASK = "ask_expert"
 MOM, FIRM, PHONE = "陈桂芳", "青栎贸易有限公司", "13800138000"
 HARD = f"访客登记表问 Visit type，有 Standard Visitor、Permitted Paid Engagement 两项。我去看{MOM}，{FIRM}付机票，电话 {PHONE}，该选哪一项？"
 BARE = HARD.replace(f"，电话 {PHONE}", "")          # 查过“关于我”以后，问话里带着他的号码关卡就拦
-VISA = {"items": [{"what": "办签证", "topic": "身份和居留", "whose": "他本人"}]}
+VISA = private({"该选哪一项": "身份和居留"})         # 问话里有这几个字的那一段，本机模型认成他的身份和居留
+OURS, TOLD = "几类私事", "他说过不想让外人知道的几句话"           # 认私事的、别往外说的一查的提示词里各有的几个字
 
 
-def local(names: list[tuple[str, str]] = (), private: dict | None = None, people: str = "", hush: str = "没有"):
-    """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事、他说没说别往外说（hush）。"""
+def local(names: list[tuple[str, str]] = (), mine=nothing, people: str = "", hush: str = "没有", told=lambda text: {"told": []}):
+    """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事（mine）、他说没说别往外说（hush）、要发的里面说没说到他说过别往外说的（told）。"""
     def answer(text: str) -> dict:
+        if TOLD in text:
+            return told(text)
         if "他这句话说的是哪一种" in text:
             return {"says": "别往外说"}
         if "不想让外面的公司、外面的模型或者别人知道" in text:
@@ -225,7 +231,7 @@ def local(names: list[tuple[str, str]] = (), private: dict | None = None, people
         if "找出还没换成代号" in text:
             body = text.split("<<<\n")[1].split("\n>>>")[0]
             return {"names": [{"text": n, "type": t} for n, t in names if n in body]}
-        return (private or {"items": []}) if "whose 写这件事是谁的" in text else Model.plain(text)
+        return mine(text) if OURS in text else Model.plain(text)
     return answer
 
 
@@ -274,10 +280,11 @@ class Asker(Run):
 
 @pytest.fixture
 def his(env, box, tmp_path, home, monkeypatch) -> Asker:
-    for k, v in {"DSN": DSN, "DICTIONARY": tmp_path / "词典.md", "ABOUT_ME": tmp_path / "关于我.md", "HABITS": tmp_path / "我的习惯.md", "BLOB_DIR": tmp_path / "blobs"}.items():
+    for k, v in {"DSN": DSN, "DICTIONARY": tmp_path / "词典.md", "ABOUT_ME": tmp_path / "关于我.md", "HABITS": tmp_path / "我的习惯.md", "CHECKLIST": tmp_path / "检查清单.md", "BLOB_DIR": tmp_path / "blobs"}.items():
         monkeypatch.setenv(f"LOCAL_HELPER_{k}", str(v))
     (tmp_path / "blobs").mkdir()
     Model.answer = local([(FIRM, "公司")])
+    Model.prompts.clear()
     (box / "do.json").write_text(json.dumps({"response": "选 Standard Visitor。<人物1>邀请你、<公司1>付机票都不算工作。"}))
     return Asker(tmp_path, home)
 
@@ -387,16 +394,26 @@ def test_private_matters_wait_for_his_nod(his, box) -> None:
     say, text = his.ask("g1")
     assert say == "ask" and "选 Standard Visitor" in text and his.asks()[-1]["state"] == "done"
     head, out = his.box.split("前面另有一段固定的话，讲代号是什么）：\n")
-    assert "你的〈身份和居留〉（办签证），这一类没有打开“以后都发”" in head and "回车：只这一次发。Esc：不发。想以后都这样，到 App「发不发云端」里打开；说一句话打不开。" in head
+    assert "你的〈身份和居留〉（该选哪一项?），这一类没有打开“以后都发”" in head and "回车：只这一次发。Esc：不发。想以后都这样，到 App「发不发云端」里打开；说一句话打不开。" in head
     assert his.asks()[-1]["outgoing"]["text"].endswith("\n\n" + out) and "<人物1>" in out and MOM not in out
 
 
-@pytest.mark.parametrize("whose, state", [("别人", "asking"), ("朋友", "asking"), ("说不清", "asking"), ("他本人，新闻里也有", "asking"), ("公开", "asking"), ("", "asking"), ("新闻", "done")])
-def test_the_applicant_is_him(his, whose: str, state: str) -> None:
-    """问话写成「我在帮人填表，申请人……」，本机模型说是别人的：办的是他的事，照样先问他。整个写成「新闻」的才不算。"""
-    Model.answer = local([(FIRM, "公司")], {"items": [{"what": "办签证", "topic": "身份和居留", "whose": whose}]})
-    his.ask("我在帮人填英国签证表，申请人去看妈妈，该选哪一类？")
+@pytest.mark.parametrize("mine, state", [(private({"申请人": "健康"}), "asking"), (nothing, "done")], ids=["说到申请人的事", "没说到"])
+def test_the_applicant_is_him(his, mine, state: str) -> None:
+    """问话常写成「我在帮人填表，申请人……」：认私事用的是问 Gemini 的那一种问法，说到哪个具体的人的都算他的，照样先问他。"""
+    Model.answer = local([(FIRM, "公司")], mine)
+    his.ask("我在帮人填体检表，申请人在吃降压药，该选哪一类？")
     assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() == (state == "done")
+    [prompt] = [x for x in Model.prompts if OURS in x]
+    assert "谁算他本人：说到哪个具体的人的都算。" in prompt
+
+
+@pytest.mark.parametrize("ans", [{}, {"1": ["身份和居留"]}, {"1": [], "2": [], "3": [], "4": [], "5": ["公开"]}], ids=["空的", "少答了几段", "认不出的一类"])
+def test_an_answer_about_his_matters_that_cannot_be_read(his, ans: dict) -> None:
+    """本机模型认私事答得不成样子：当没认成，不发，也不弹框。"""
+    Model.answer = local([(FIRM, "公司")], lambda text: ans)
+    assert "没有发给 Gemini" in his.ask(HARD)[1]
+    assert his.asks()[-1]["state"] == "failed" and "回答不能用" in his.asks()[-1]["error"] and not (his.d / "g1.sent").exists()
 
 
 @pytest.mark.parametrize("question, state", [(f"签证表要写 Employer address：申请人公司{FIRM}在表上只有一行，怎么写？", "asking"), (f"UK visa form 问 host，是{MOM}吗？", "asking"),
@@ -457,8 +474,10 @@ def test_he_said_not_to_send(his, env, said: str, put_in: bool) -> None:
     grant(env, "status", True)
     his.hook("UserPromptSubmit", prompt=said, prompt_id="s########1", **({} if put_in else {"submitted_prompt": said}))
     _, text = his.ask(HARD)
-    assert text.startswith("还没有发。他说过有的事别往外说") and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
+    assert text.startswith("还没有发。要先给他看，弹框上写着「你在这件事里说过别往外发」") and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
     assert "你在这件事里说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
+    his.tool((ASK, his.given))                                               # 他看过全文、点了头：那句话在前，点的在后
+    assert his.asks()[-1]["state"] == "done"
 
 
 @pytest.mark.parametrize("hush,state", [("有", "asking"), ("没有", "done"), ("说不好", "failed")])
@@ -481,31 +500,127 @@ def test_he_said_it_in_what_he_pasted(his) -> None:
     assert his.asks()[-1]["state"] == "asking" and "你在这件事里说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
 
 
-def said_elsewhere(env, where: str) -> None:
-    """他在别处说过一次别往外说；办的另一件事是还没认过说没说。"""
+JOB = f"表上问 Reason for leaving current job，他在和{FIRM}谈跳槽，还没定，该填 Career change 还是 Other？"
+
+
+def said_elsewhere(env, where: str, line: str = f"我在和{FIRM}谈跳槽，别告诉别人", errand_id: str = "2026-12-20-153012") -> None:
+    """他在别处说过一次别往外说；办的事里说的一句是还没认过说没说。"""
     t = ledger.now_ms()
     if where == "记住的事":
-        habit(env, "f1", f"他在和{FIRM}谈跳槽，这件事别往外说", True)
+        habit(env, "f1", line, True)
     with env.pool.connection() as conn:
         if where == "对话":
             ledger.append(conn, env.ctx.blobs, gateway.DEVICE, [ledger.record(gateway.TURN, "c/1", {
-                "conversation": "c", "turn": 1, "question": "我在谈跳槽，别告诉别人", "status": "done", "heeded": True, "stay": "now"}, t, source=gateway.SOURCE)], 1 << 20)
+                "conversation": "c", "turn": 1, "question": line, "status": "done", "heeded": True, "stay": "now"}, t, source=gateway.SOURCE)], 1 << 20)
         if where == "办的事":
-            ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(errand.SAID, "2026-12-20-153012/s1", {"said": "填那张表", "typed": "填那张表"}, t, source=errand.SOURCE)], 1 << 20)
+            ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(errand.SAID, f"{errand_id}/s1", {"said": line, "typed": line}, t, source=errand.SOURCE)], 1 << 20)
+
+
+def compared() -> list[str]:
+    """别往外说的一查问了本机模型几次，各是什么。"""
+    return [x for x in Model.prompts if TOLD in x]
+
+
+def on_the_way(his: Asker, monkeypatch, then, n: int = 1) -> None:
+    """g几（n）定下能发、记进总账的那一下（还没拿到锁、还没发），出一次事：then()。"""
+    put, file, left = Inbox.do_PUT, his.d / f"g{n}.json", [1]
+
+    def wait(self) -> None:
+        if left and file.exists() and (a := json.loads(file.read_text())).get("kept") and a["state"] == "doing":
+            left.pop()
+            then()
+        put(self)
+    monkeypatch.setattr(Inbox, "do_PUT", wait)
 
 
 @pytest.mark.parametrize("where", ["记住的事", "对话", "办的事"])
-def test_he_said_somewhere_that_something_stays_here(his, env, where: str) -> None:
-    """他说过一次有的事别往外说，不管在哪儿：问话里认不出私事也不自己发，弹框给他看全文、写明为什么。他点了头，只发这一次。"""
+def test_it_speaks_of_what_he_asked_to_keep_in(his, env, where: str) -> None:
+    """他说过别往外说的事，问话里说到了：不管在哪儿说的，认不认得出私事，都不自己发，弹框给他看全文、写明为什么。他点了头，只发这一次。
+    代号换回真名再比：要发的里面只有 <公司1>。留底写着是哪一处，不抄那一句。"""
     said_elsewhere(env, where)
-    q = f"表上问 Reason for leaving current job，他在和{FIRM}谈跳槽，还没定，该选 Career change 还是 Other？"
-    _, text = his.ask(q)
+    Model.answer = local([(FIRM, "公司")], told=same)
+    _, text = his.ask(JOB)
     a = his.asks()[-1]
-    assert text.startswith("还没有发。他说过有的事别往外说") and a["state"] == "asking" and a["sensitive"]["found"] == [] and not (his.d / "g1.sent").exists()
+    assert text.startswith("还没有发。要先给他看") and a["state"] == "asking" and a["sensitive"]["found"] == [] and not (his.d / "g1.sent").exists()
+    assert len(compared()) == 1 and FIRM in compared()[0].split("要发的文字：")[1] and FIRM not in a["outgoing"]["text"]
+    assert decisions.places(x["kind"] for x in a["kept"]["told"]) == where and "跳槽" not in json.dumps(a["kept"], ensure_ascii=False) and (a["kept"]["of"], a["kept"]["odd"]) == (1, None)
     say, text = his.ask("g1")
-    assert say == "ask" and f"（在{where}里），这句问话里有没有它，程序不猜" in his.box and "在和<公司1>谈跳槽" in his.box and "选 Standard Visitor" in text
-    his.ask(q + "急")
+    assert say == "ask" and f"里面说到了你说过别往外说的事，或者那一句还没认过说没说（在这些地方说的：{where}）" in his.box and "在和<公司1>谈跳槽" in his.box and "选 Standard Visitor" in text
+    his.ask(JOB + "急")
     assert his.asks()[-1]["state"] == "asking"
+
+
+def test_it_does_not_speak_of_it(his, env) -> None:
+    """他说过别往外说的是另一件事：问过本机模型一次，照常发，不弹框。一句都没说过的，不问。"""
+    Model.answer = local([(FIRM, "公司")], told=same)
+    his.ask("表上问 Visit type，去看朋友该填哪一类？")
+    assert his.asks()[-1]["state"] == "done" and compared() == [] and his.asks()[-1]["kept"]["of"] == 0
+    said_elsewhere(env, "对话")
+    his.ask("表上问 Visit type，去看亲戚该填哪一类？")
+    a = his.asks()[-1]
+    assert a["state"] == "done" and len(compared()) == 1 and a["stay"] is None and a["kept"] | {"prompt": 0} == {"prompt": 0, "of": 1, "told": [], "odd": None}
+
+
+def test_what_he_said_in_this_errand_is_judged_on_the_spot(his, env) -> None:
+    """这件事里他说的一句刚进总账，后台还没认：名单上当他说过别往外说。问以前当场认过了，没说，不为它弹框。"""
+    said_elsewhere(env, "办的事", f"帮我填{FIRM}的离职表", his.d.name)
+    Model.answer = local([(FIRM, "公司")], told=same)
+    his.ask(JOB)
+    a = his.asks()[-1]
+    assert a["state"] == "done" and a["kept"]["told"] == [] and a["kept"]["of"] == 1
+
+
+def test_a_line_he_just_put_on_the_check_list(his, env, tmp_path) -> None:
+    """他刚在检查清单上写了一行别告诉别人，还没人读过：问以前先读，说到它的停下来问他。"""
+    Model.answer = local([(FIRM, "公司")], told=same)
+    listing(tmp_path, f"- 每周：看看{FIRM}的招聘页，别告诉别人")
+    his.ask(JOB)
+    assert his.asks()[-1]["state"] == "asking" and "（在这些地方说的：检查清单）" in his.pre(ASK, {"question": "g1"})[1]
+
+
+def test_no_way_to_tell_whether_it_speaks_of_it(his, env) -> None:
+    """本机模型答得不成样子：没认出来，不自己发，弹框写明是没认出来。他点了头，还是没认出来的，发；这时认出来说到了的，弹框里没写过，不发。"""
+    said_elsewhere(env, "对话")
+    Model.answer = local([(FIRM, "公司")], told=lambda text: {"told": "说不好"})
+    for n in (1, 2):
+        _, text = his.ask(JOB + "急" * n)
+        assert "没认出来有没有说到" in text and his.asks()[-1]["state"] == "asking"
+        assert "没认出来有没有说到" in his.pre(ASK, {"question": f"g{n}"})[1]
+        his.tool((ASK, his.given))
+        assert (his.d / f"g{n}.sent").exists() is (n == 1)
+        his.hook("PostToolUse", tool_name=f"mcp__errand__{ASK}", tool_input={"question": f"g{n}"}, tool_use_id=f"t{his.n}", tool_response={"llmContent": [{"text": "好"}]})
+        Model.answer = local([(FIRM, "公司")], told=lambda text: {"told": "说不好"} if len(compared()) < 4 else same(text))
+    a = json.loads((his.d / "g2.json").read_text())
+    assert a["state"] == "denied" and "里面说到了你说过别往外说的事" in a["why"]
+
+
+@pytest.mark.parametrize("nodded", [False, True], ids=["问的时候", "他点了头以后"])
+def test_the_local_model_is_gone_for_the_last_look(his, env, monkeypatch, nodded: bool) -> None:
+    """只有别往外说的一查没问成：不发，他点过头的也不发，说清是本机模型。"""
+    said_elsewhere(env, "对话")
+    Model.answer = local([(FIRM, "公司")], VISA, told=same)
+    if nodded:
+        his.ask("表上问 Visit type，去看亲戚，该选哪一项？")
+        assert his.asks()[-1]["state"] == "asking"
+    monkeypatch.setattr(Model, "down", TOLD)
+    _, text = his.ask("g1" if nodded else "表上问 Visit type，去看亲戚，该选哪一项？")
+    a = his.asks()[-1]
+    assert "本机模型这会儿用不了" in text and a["state"] == "failed" and "查不了能不能发" in a["error"] and not (his.d / "g1.sent").exists()
+
+
+def test_a_check_list_that_cannot_be_read(his, tmp_path) -> None:
+    """清单上有一行写错了，里面可能刚写了别往外说：没认出私事的也停下来问他，写明是哪个文件。他点了头的发；改好了，照常。"""
+    path = tmp_path / "检查清单.md"
+    listing(tmp_path, "看看招聘页，别告诉别人")
+    _, text = his.ask(HARD)
+    assert f"{path.name} 没读成" in text and his.asks()[-1]["state"] == "asking" and his.asks()[-1]["unread"] == [path.name]
+    assert f"{path.name} 没读成" in his.pre(ASK, {"question": "g1"})[1]
+    his.tool((ASK, his.given))
+    assert his.asks()[-1]["state"] == "done"
+    his.hook("PostToolUse", tool_name=f"mcp__errand__{ASK}", tool_input={"question": "g1"}, tool_use_id=f"t{his.n}", tool_response={"llmContent": [{"text": "好"}]})
+    path.unlink()
+    his.ask(HARD + "急")
+    assert his.asks()[-1]["state"] == "done"
 
 
 def test_a_file_that_cannot_be_read(his, env, tmp_path) -> None:
@@ -576,24 +691,117 @@ def test_withdrawn_just_before_it_leaves(his, env, box, monkeypatch) -> None:
     assert a["state"] == "denied" and "刚改成了不发或者先问" in a["why"] and not (his.d / "g1.sent").exists()
 
 
-def test_he_said_it_elsewhere_just_before_it_leaves(his, env, box, monkeypatch) -> None:
-    """签证开着，没有要他点头的。认完、记进总账的时候，他在手机上说了别往外说：不发，说清在哪儿说的。再问一次弹框，他点了头的发。"""
-    Model.answer = local([(FIRM, "公司")], VISA)
-    grant(env, "status", True)
-    put, file, left = Inbox.do_PUT, his.d / "g1.json", [1]
-
-    def said(self) -> None:
-        if left and file.exists() and "sensitive" in json.loads(file.read_text()):
-            left.pop()
-            said_elsewhere(env, "对话")
-        put(self)
-    monkeypatch.setattr(Inbox, "do_PUT", said)
-    _, text = his.ask(HARD)
-    a = json.loads(file.read_text())
-    assert a["state"] == "denied" and "（在对话里）" in a["why"] and a["why"] in text and not (his.d / "g1.sent").exists()
-    assert his.ask(HARD)[1].startswith("还没有发。他说过有的事别往外说")
+@pytest.mark.parametrize("nodded", [False, True], ids=["没弹过框的", "他点过头的"])
+def test_he_said_it_elsewhere_just_before_it_leaves(his, env, monkeypatch, nodded: bool) -> None:
+    """定下能发、还没发的时候，他在手机上说了别往外说：不发，不在锁里问模型。再问一次，说到了的弹框，他点了头的发。"""
+    Model.answer = local([(FIRM, "公司")], private({"还是": "钱"}) if nodded else nothing, told=same)
+    if nodded:
+        his.ask(JOB)
+        assert his.asks()[-1]["state"] == "asking"
+    on_the_way(his, monkeypatch, lambda: said_elsewhere(env, "对话"))
+    _, text = his.ask("g1" if nodded else JOB)
+    a = json.loads((his.d / "g1.json").read_text())
+    assert a["state"] == "denied" and a["why"] in text and not (his.d / "g1.sent").exists()
+    assert ("里面说到了你说过别往外说的事" if nodded else "查完以后你在别处又说了一句") in a["why"] and len(compared()) == int(nodded)       # 点过头的，发以前本来就要再比一次
+    assert "还没有发。" in his.ask(JOB + "急")[1] and "（在这些地方说的：对话）" in his.asks()[-1]["stay"]
     say, _ = his.ask("g2")
     assert say == "ask" and (his.d / "g2.sent").exists()
+
+
+def test_he_said_it_elsewhere_after_the_last_look(his, env, expert, monkeypatch) -> None:
+    """他点过头的，再比过一次以后、拿到锁以前他又说了一句：照样不发。"""
+    monkeypatch.setattr(expert, "RUN", his.d)
+    monkeypatch.setattr(expert.gate, "RUN", his.d)
+    Model.answer = local([(FIRM, "公司")], VISA, told=same)
+    his.ask(HARD)
+    real = kept.Look.at
+
+    def at(self, *a) -> bool:
+        out = real(self, *a)
+        said_elsewhere(env, "对话")
+        return out
+    monkeypatch.setattr(kept.Look, "at", at)
+    with pytest.raises(expert.Unasked, match="查完以后你在别处又说了一句"):
+        expert.nod(json.loads((his.d / "g1.json").read_text()))
+    assert compared() == [] and not (his.d / "g1.sent").exists()
+
+
+@pytest.mark.parametrize("nodded", [False, True], ids=["没弹过框的", "他点过头的"])
+def test_he_said_it_here_just_before_it_leaves(his, monkeypatch, nodded: bool) -> None:
+    """定下能发、还没发的时候，他在这件事里插进来一句：没认过说没说，不发。"""
+    Model.answer = local([(FIRM, "公司")], VISA if nodded else nothing)
+    if nodded:
+        his.ask(HARD)
+    row = {"t_ms": ledger.now_ms(), "turn": 1, "text": "等等，先别发", "typed": "等等，先别发"}
+
+    def put_in() -> None:
+        with (his.d / "said.jsonl").open("a") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    on_the_way(his, monkeypatch, put_in)
+    his.ask("g1" if nodded else HARD)
+    a = json.loads((his.d / "g1.json").read_text())
+    assert a["state"] == "denied" and "你在这件事里刚又说了一句" in a["why"] and not (his.d / "g1.sent").exists()
+
+
+def test_he_said_it_elsewhere_while_the_box_was_open(his, env) -> None:
+    """弹框里只写了一类私事。他点头以前在别处说了别往外说，问话说到了它：弹框里没写过，不发。再问一次写上，他点了头的发。"""
+    Model.answer = local([(FIRM, "公司")], VISA, told=same)
+    q = JOB.replace("该填", "该选哪一项，")
+    his.ask(q)
+    say, why = his.pre(ASK, {"question": "g1"})
+    assert say == "ask" and "别往外说" not in why
+    said_elsewhere(env, "对话")
+    [r] = his.tool((ASK, his.given))
+    his.hook("PostToolUseFailure", tool_name=f"mcp__errand__{ASK}", tool_input={"question": "g1"}, tool_use_id=f"t{his.n}", error="x")
+    a = json.loads((his.d / "g1.json").read_text())
+    assert a["state"] == "denied" and "里面说到了你说过别往外说的事" in a["why"] and a["why"] in r["content"][0]["text"] and not (his.d / "g1.sent").exists()
+    his.ask(q + "急")
+    say, _ = his.ask("g2")
+    assert say == "ask" and "〈身份和居留〉" in his.box and "里面说到了你说过别往外说的事" in his.box and his.asks()[-1]["state"] == "done"
+
+
+def test_he_turned_it_off_after_the_nod(his, env, monkeypatch) -> None:
+    """点了头、还没发的时候，他把那一类改成了不发：点的在前，改的在后，不发。点头以前改的，点的那一下压过它。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    his.ask(HARD)
+    on_the_way(his, monkeypatch, lambda: grant(env, "status", False))
+    his.ask("g1")
+    a = json.loads((his.d / "g1.json").read_text())
+    assert a["state"] == "denied" and "刚改成了不发或者先问" in a["why"] and not (his.d / "g1.sent").exists()
+    grant(env, "status", None)
+    his.ask(HARD + "急")
+    grant(env, "status", False)
+    his.ask("g2")
+    assert his.asks()[-1]["state"] == "done"
+
+
+def test_a_file_that_breaks_just_before_it_leaves(his, tmp_path, monkeypatch) -> None:
+    """定下能发、还没发的时候，清单存坏了：不发，写明是哪个文件。"""
+    on_the_way(his, monkeypatch, lambda: listing(tmp_path, "看看招聘页，别告诉别人"))
+    his.ask(HARD)
+    a = json.loads((his.d / "g1.json").read_text())
+    assert a["state"] == "denied" and "检查清单.md 没读成" in a["why"] and not (his.d / "g1.sent").exists()
+
+
+def test_the_dictionary_changes_just_before_it_leaves(his, env, box, expert, tmp_path, monkeypatch) -> None:
+    """换完、还没拿到锁的时候他往词典里写了一个名字：照新的从头换一遍再发。发出去的里面没有那个名字。"""
+    (box / "do.json").write_text(json.dumps({"report": True}))
+    monkeypatch.setattr(expert, "RUN", his.d)
+    monkeypatch.setattr(expert.gate, "RUN", his.d)
+    assert his.pre(ASK, {"question": HARD + "陪我去的是佟芷兮。"})[0] == "allow"
+    real, left = expert.unread, [1, 1]
+
+    def read(pool) -> list[str]:
+        left.pop()
+        if not left:                                                         # 第二回：真要发的那一刻
+            (tmp_path / "词典.md").write_text(f"# 词典\n\n## 人物\n- {MOM}\n- 佟芷兮\n")
+            left.extend([1] * 9)
+        return real(pool)
+    monkeypatch.setattr(expert, "unread", read)
+    expert.ask(json.loads((his.d / "g1.json").read_text()))
+    a = json.loads((his.d / "g1.json").read_text())
+    got = json.loads(json.loads(a["answer_raw"]))["args"][1] if a["answer_raw"].startswith('"') else json.loads(a["answer_raw"])["args"][1]
+    assert a["state"] == "done" and got == a["outgoing"]["text"] and "佟芷兮" not in got and "陪我去的是<人物2>" in got
 
 
 def test_a_visa_number_in_the_question(his) -> None:
@@ -624,7 +832,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
     book.write_text(words)
 
     def then_down(t: str) -> dict:
-        Inbox.down = "whose 写这件事是谁的" in t or Inbox.down
+        Inbox.down = OURS in t or Inbox.down
         return local()(t)
     Model.answer = then_down
     _, text = his.ask(BARE)
