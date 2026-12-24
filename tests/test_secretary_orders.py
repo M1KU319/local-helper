@@ -91,6 +91,26 @@ def test_morning_or_evening_when_it_comes_out_earlier_than_the_one_before(lh, en
     assert local(r["due_ms"]).replace(tzinfo=None) == datetime.combine(tomorrow, dtime(18))
 
 
+def test_again_after_a_reminder_on_another_day(lh, env):
+    """说过了 5 天后的提醒，接着「十一点五十再提醒我出门」：是今天还是那天，问；他说是哪天，照那天建。中间隔着一件没说清是哪天、还没建的，也一样。
+    没带「再、还、也」的照平常算。"""
+    c, conv, now = lh.client(), uid(), datetime.now(when.zone("Europe/London"))
+    day = now.date() + timedelta(days=5)
+    said, late = f"{day.month} 月 {day.day} 日", lambda name: next(r for r in reminders(env) if r["text"] == name)
+    say(lh, c, conv, f"{day.month}月{day.day}号下午两点提醒我看牙", items(("看牙", f"{day.month}月{day.day}号下午两点")))
+    note = say(lh, c, conv, "晚上十一点五十再提醒我出门", items(("出门", "晚上十一点五十")))
+    assert [r["text"] for r in reminders(env)] == ["看牙"] and note.count("23：50") == 2 and said in note
+    say(lh, c, conv, f"{day.day}号的", items(("出门", f"{day.day}号")))
+    assert local(late("出门")["due_ms"]).replace(tzinfo=None) == datetime.combine(day, dtime(23, 50))
+    say(lh, c, conv, "那天下午三点提醒我买菜", items(("买菜", "那天下午三点")))
+    note = say(lh, c, conv, "晚上十一点五十五也提醒我关灯", items(("关灯", "晚上十一点五十五")))
+    assert {r["text"] for r in reminders(env)} == {"看牙", "出门"} and note.count("23：55") == 2 and said in note
+    say(lh, c, conv, "晚上十一点五十六提醒我锁门", items(("锁门", "晚上十一点五十六")))
+    assert local(late("锁门")["due_ms"]).date() == now.date()
+    say(lh, c, uid(), "晚上十一点五十七再提醒我睡觉", items(("睡觉", "晚上十一点五十七")))        # 别的对话里说的不算
+    assert local(late("睡觉")["due_ms"]).date() == now.date()
+
+
 @pytest.mark.parametrize("said, found, built, asks", [
     ("明天九点交表，六点接孩子", [("交表", "明天九点"), ("接孩子", "六点")], {"交表": "09:00"}, ["06:00", "18:00"]),
     ("每周三下午五点倒垃圾，六点做饭", [("倒垃圾", "下午五点", "每周三"), ("做饭", "六点", "每周三")], {"倒垃圾": "17:00"}, ["每周三 06:00", "每周三 18:00"]),

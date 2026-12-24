@@ -48,7 +48,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, REMINDER, again, consent, decisions, ledger, memory, phrase, plain, rules, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, REMINDER, SERVER, SOURCE, again, consent, decisions, ledger, memory, phrase, plain, rules, when
 from .when import day_time
 
 PROMPT_VERSION = "asked-7"            # asked-6：输出前加了引原话用「」（话里带引号时回答常不成 JSON）；asked-7：说完以后又说了什么（after）
@@ -153,6 +153,8 @@ class _Seen:
 
 _LIST = re.compile("(?:我|一共|总共|就|还){0,2}(?:有|要|得)?(?:这|那)?(?:几|好几|两|[0-9]|[一二三四五六七八九十])[件个](?:要[办做]的)?事情?(?:要提醒我?|提醒我)?|的?(?:安排|计划|日程|行程|待办)(?:是|有|如下)?")
 _USUAL = re.compile("以后|往后|今后|固定|一直|平时|通常")             # 「以后周六都十点」：没说「每」，说的也可能是每周六
+_MORE = re.compile("再(?!说)|还有?(?!是)|也|然后|接着|另外")                      # 「五点半再提醒我出门」：接着上回说的那一条
+UNSAID = "没说清是哪天"
 _AFTER = re.compile("(?:然后|接着|随后|之后|完了|再)[^,]{0,3}$")      # 「然后两小时后」：从哪一刻算
 
 
@@ -179,7 +181,7 @@ def _once(it: dict, base: date) -> dict:
     return {**it, "repeat": None, "when": at if rep in at else rep + at}
 
 
-def following(items: list[dict], text: str, now: datetime, clocks: dict | None = None) -> list[tuple[dict, list[Day]]]:
+def following(items: list[dict], text: str, now: datetime, clocks: dict | None = None, last: date | str | None = None) -> list[tuple[dict, list[Day]]]:
     """一段话里摘出的几件 → [(那一件，它的几种读法)]：空的，照它自己说的算；一种，照它算；两种以上（Day），由 judge 去算，算出来不一样就问。
     只说了几点的一件（没说哪天、多久以后、多久一次），前面说过哪天的，跟着前面走：
       · 同一句里（到 。？！、换行为止）排在它前面、离它最近的那一件说的那天；那一件是重复的，它也照那样重复；
@@ -192,7 +194,9 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
       · 没说上午下午，算出来比同一天前面那一件早（「明天九点交表，六点接孩子」，halves）；
       · 「周日」「2 号」，从现在往后找的，和从前面那一件说全了的那天往后找的，不是同一天；
       · 没说「每」的「周六」，同一句里别的一件是重复的，或者说了「以后」「都」；
-      · 「再过两小时」跟在一件后面：从现在算，还是从那一件算。"""
+      · 「再过两小时」跟在一件后面：从现在算，还是从那一件算。
+    last：这个对话里上回说的提醒是哪天的（last_day）。话里没说过哪天、带着「再、还、也、然后、接着」的（「五点半再提醒我出门」），是那天还是今天，也
+    说不准；上回那条自己就没说清是哪天（UNSAID）：不知道是哪天的（undated）。"""
     base = now.date()
     x, was = phrase.Talk(text, base), items
     items = [_once(it, base) for it in items]
@@ -262,6 +266,7 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
         return [d]
     out: list[tuple[dict, list[Day]]] = [(it, []) for it in items]
     told: list[_Spot] = []                                    # 说了哪天的几件，照话里的先后
+    more = -1                                                 # 哪一句里有接着上回（last）说的
     for i in sorted((i for i, a in enumerate(at) if a is not None), key=lambda i: at[i]):
         it, (given, said), rep, a = items[i], cut[i], reps[i], at[i]
         others = [f for k, fs in enumerate(fields) if k != i for f in fs]
@@ -301,7 +306,15 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
         if given and any(_usual(x, k.a, was[i]) and k.dates == _dates(phrase.words(given, base)) for k in before):      # 「以后周六都十点提醒我洗车」
             out[i] = {**it, "when": said}, [Day(given), Day("", _each(phrase.words(given, base)), it["until"])]
             continue
-        if len(items) == 1 and (before or not given):         # 只有一件：日子由 judge 去接
+        here = x.part(a)
+        if last and (last == UNSAID or last > base) and (any(not named[m.start()] for m in _MORE.finditer(x.t, *x.parts[here][:2]))
+                                                         or here and _MORE.fullmatch(x.t, *x.parts[here - 1][:2])):
+            more = n
+        if more == n and not told and not loose and last == UNSAID:
+            out[i] = {**it, "undated": True}, []
+            continue
+        also = Day(_date(last)) if more == n and not told and not loose else None
+        if len(items) == 1 and (before or not given) and not also:      # 只有一件：日子由 judge 去接
             continue
         whole = sorted([*before, *loose], key=lambda k: k.a)
         each_day = list({k.dates: k for k in whole}.values())
@@ -316,7 +329,7 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
         elif told:
             near, reads = told[-1], [Day(), told[-1].day]
         else:
-            reads = [Day()]
+            reads = [Day(), also] if also else [Day()]
         if len(reads) == 1 and _another_part(reads[0], ws, base):
             reads = [*reads, replace(reads[0], said="" if reads[0].repeat else phrase.days(phrase.words(phrase.norm(reads[0].said), base)))]
         reads = [h for d in reads for h in halves(i, d, said)]
@@ -608,7 +621,7 @@ def passed(it: dict, ws: list[when.When], real: datetime) -> str | None:
 
 
 def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = None,
-           pending: list[dict] = (), before: str = "", found: list[dict] | None = None,
+           pending: list[dict] = (), before: str = "", found: list[dict] | None = None, last: date | str | None = None,
            real: datetime | None = None, done: list[str] = ()) -> tuple[list[tuple[dict, when.When]], list[dict]]:
     """摘出的几件 → （要建的：[(那一件, 一个时刻)]，没说清的：[{那一件, why, times, rest, said_ms}]）。
     now：说这段话的时刻，时间都从它算；real：现在，算出来已经过了的（passed）和没说清的一样不建，gone 是 true；说不准他是不是要提醒的
@@ -616,7 +629,7 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
     不止一种读法的（Either）clear 是 true：话里别的字都看过了；早上晚上也说不准的，both 是 true。ahead：他说的提前多久，那几个字。
     同一件事（what 一样）在几件里、或一件里有几个时刻：都算得出才建，有一个算不出就这件事一个都不建，
     免得只留下一个时刻（「每天早晚8点」只剩晚上那次）。rest：同一件事里说清了的另外几个时刻，等那一个补上了一起建（这一轮没说到它们，after 当「没有」）。
-    pending：上一轮没说清、等他补的（pending_out）；before：说那几样的原话。
+    pending：上一轮没说清、等他补的（pending_out）；before：说那几样的原话；last：这个对话里上回说的提醒是哪天的（last_day）。
     found：这段话里摘出的全部（items 只是其中一部分时给）；done：同一段话里已经改了的几处（judge）。"""
     parts = {id(it): _apart(it, now.date()) for it in found or items}      # 「明天九点和六点」：两件
     items = [x for it in items for x in parts[id(it)]]
@@ -629,7 +642,7 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
     # 只说了几点的，接着前面哪一天
     led, lost = [(it, []) for it in found or items], None
     try:
-        led = following(found or items, text, now, clocks)
+        led = following(found or items, text, now, clocks, last)
     except phrase.Unclear as e:                      # 同样的几个字太多处：不知道谁在谁前面，一件都不建
         lost = str(e)
     days = {id(it): d for it, d in led}
@@ -702,6 +715,28 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
             made += [(it, w) for it, ws, _ in judged for w in ws
                      if (k := (w.due, w.repeat and w.repeat["text"])) not in seen and not seen.add(k)]
     return made, unclear
+
+
+def last_day(conn, conversation: str, turn: int, now: datetime) -> date | str | None:
+    """这个对话里、这一轮以前，最近一次说的提醒（建了、没说清问了他、说到要改）是哪天的。它自己没说清是哪天（「那天下午三点」）：再往前一次的那天，也没有
+    就是 UNSAID。是重复的、没说过提醒：None。"""
+    base, unsaid = now.date(), None
+    for n in range(turn - 1, 0, -1):
+        asked, fixed = (h and h["payload"] for h in (ledger.head(conn, k, f"{conversation}/{n}") for k in (AUDIT_ASKED, AUDIT_CORRECT)))
+        if asked and (left := asked["pending_out"]):
+            said = phrase.norm(left[-1]["when"] or "")
+            days = [w for w in phrase.words(said, datetime.fromtimestamp(left[-1]["said_ms"] / 1000, now.tzinfo).date()) if w.kind in "DSNML"]
+            if left[-1].get("undated") or re.search("那天|当天|到时", said) or days and not (days[0].kind == "D" and days[0].v[0].options):
+                unsaid = UNSAID
+                continue
+            day = days[0].v[0].options[0] if days and not left[-1]["repeat"] else None
+        elif ids := [x["reminder_id"] for x in asked["made"]] if asked and asked["made"] else fixed and fixed["reminder_ids"]:
+            h = ledger.head(conn, REMINDER, ids[-1])
+            day = datetime.fromtimestamp(h["payload"]["due_ms"] / 1000, now.tzinfo).date() if h and not h["payload"].get("repeat") else None
+        else:
+            continue
+        return day if day and day > base else unsaid
+    return unsaid
 
 
 class Screen:
@@ -782,6 +817,7 @@ class Screen:
             old = [p for p in again.built(conn, self.conv, turns) if again.coming(p)]
             before = "\n".join(q["payload"]["text"] for n in sorted({n for p in self.pending for n in p["turns"]})
                                if (q := ledger.question(conn, self.conv, n)) is not None)
+            last = last_day(conn, self.conv, self.turn, now) if _MORE.search(self.text) else None
         mh = memory.for_model(hs)
         given, version = memory.offered(mh), "+".join(
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([FIXED_VERSION] if fixed else [])])
@@ -804,7 +840,7 @@ class Screen:
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
-        made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed)
+        made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed, last=last)
         # 上一轮没答完、他把原话又发了一遍，那一轮里建过了（那一轮的几条是一起写进去的，要么都在要么都不在）
         self.lines += [f"- 已经有了（上一轮建的），没再建：{again.line(p, now)}。" for p in old]
         if old:

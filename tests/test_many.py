@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -20,9 +20,9 @@ def at(s: str) -> datetime:
     return datetime.strptime(s if s.count("-") == 2 else f"{NOW.year}-{s}", "%Y-%m-%d %H:%M").replace(tzinfo=LONDON)
 
 
-def read(line: str) -> tuple[str, list[dict], datetime, list[str]]:
+def read(line: str) -> tuple[str, list[dict], datetime, date | None, list[str]]:
     left, right = line.split(" => ")
-    text, items, now = "", [], NOW
+    text, items, now, last = "", [], NOW, None
     for part in left.split("；"):
         key, _, x = part.partition("：")
         if key == "摘":
@@ -30,15 +30,17 @@ def read(line: str) -> tuple[str, list[dict], datetime, list[str]]:
             items.append({"what": what, "when": when_, "repeat": repeat, "until": until, "deadline": bool(when_ and when_.endswith("前")), "after": "没有"})
         elif key == "现在":
             now = at(x)
+        elif key == "上回":
+            last = asked.UNSAID if x == "没说清" else at(x + " 00:00").date()
         else:
             text = x.replace("⏎", "\n")
-    return text, items, now, right.split("；")
+    return text, items, now, last, right.split("；")
 
 
 @pytest.mark.parametrize("line", ROWS)
 def test_the_day_of_each(line):
-    text, items, now, want = read(line)
-    made, unclear = asked.settle(items, text, now, real=now)
+    text, items, now, last, want = read(line)
+    made, unclear = asked.settle(items, text, now, real=now, last=last)
     for it, each in zip(items, want, strict=True):
         ws, why = [w for x, w in made if x["what"] == it["what"]], next((x["why"] for x in unclear if x["what"] == it["what"]), None)
         if each.startswith("问："):
