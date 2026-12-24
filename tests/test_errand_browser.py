@@ -719,6 +719,28 @@ def test_only_a_number_changed(tool: Tool, was: str, now: str) -> None:
     assert f"，网页上只有这几处数字变了：" in text and now in text.split("现在的页面")[0] and "秒" not in text.split("现在的页面")[0] and tool.did()["changed"] is True, text
 
 
+def test_the_tool_was_started_again(tool: Tool, home: Path) -> None:  # noqa: F811
+    """工具进程断了重起：前面填过的、见过的格子接着算，不从空的开始；旧的编号不认，要先看。"""
+    form = "<h1>订房</h1><label>姓名 <input value='{}'></label><label>床型 <input value='{}'></label><button>下一步</button>"
+    visit(tool, form.format("", ""))
+    assert tool.do("fill", {"ref": tool.ref('textbox "床型'), "value": "大床", "basis": "guess", "source": "没说"})[1].startswith("做了：")
+    was, old = tool.state, tool.ref('button "下一步')
+    tool.p.kill()
+    tool.p.wait()
+    again = Tool(tool.d, home)
+    try:
+        again.n = tool.n
+        assert again.state["filled"] == was["filled"]
+        Site.pages["/page"] = Site.pages["/page"].replace(form.format("", ""), form.format("", "大床"))
+        assert "没做" in again.do("click", {"ref": old})[1]
+        again.do("open", {"url": tool.url + "page"})
+        assert again.state["filled"] == was["filled"] and [s["value"] for s in again.state["seen"].values()] == ["", "大床"] and again.state["look"] > was["look"], again.state
+        assert again.do("fill", {"ref": again.ref('textbox "姓名'), "value": "郑小满", "basis": "said", "source": "郑小满"})[1].startswith("做了：")
+        assert [f["value"] for f in again.state["filled"]] == ["大床", "郑小满"]
+    finally:
+        again.close()
+
+
 # ───────────── 下载、上传 ─────────────
 
 def test_two_files_at_once_and_a_late_one(tool: Tool, home: Path) -> None:  # noqa: F811
