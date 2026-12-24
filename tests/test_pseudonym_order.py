@@ -691,7 +691,7 @@ def test_a_line_between_two_passwords(value):
     assert not left(out.replace(SECRET, ""), value) and "仓库:老王" in out, out
 
 
-@pytest.mark.parametrize("value, again", [("x9Kp27", "x9Kp27"), ("x9Kp27", "X9KP27"), ("wu#qing", "wu#qing"), ("#44*1", "#44*1"), ("春江花月", "春江花月"), ("7719", "7719"), ("48-21-07", "482107"), ("小满2580", "小满 2580"), ("生日0423", "生日0423")])
+@pytest.mark.parametrize("value, again", [("x9Kp27", "x9Kp27"), ("x9Kp27", "X9KP27"), ("wu#qing", "wu#qing"), ("#44*1", "#44*1"), ("7719", "7719"), ("48-21-07", "482107"), ("小满2580", "小满 2580"), ("生日0423", "生日0423")])
 def test_a_deleted_password_is_deleted_wherever_it_stands(value, again):
     """规则删过的一个值，这一次要发的别处再出现也删：同一条里前面、后面，别的几条里，哪一条先看都一样。"""
     texts = [f"上回说的 {again} 是哪家的", f"阁楼密码：{value}\n| 豆瓣 | {again} |", f"{again} 连不上"]
@@ -707,6 +707,62 @@ def test_the_same_letters_that_are_plainly_something_else_stay(value, text):
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     p.apply(f"阁楼密码：{value}")
     assert p.final_check(p.apply(text)) == normalize(text)
+
+
+@pytest.mark.parametrize("line, value", [
+    ("mysql -uroot -p{v} 报错", "quince77"), ("sshpass -p {v} ssh pi@nas.example.net", "Maple-771"), ("redis-cli -a {v} ping", "Fern-2291"), ("curl -u pi:{v} https://nas.example.net/a", "quince77"),
+    ("psql postgres://pi:{v}@db.example.net/x 连不上", "quince77"), ("打开 https://pi:{v}@nas.example.net", "Maple-771"), ("Authorization: Bearer {v}", "a1B2c3D4e5F6g7H8"),
+    ("WIFI:S:Larkhall;T:WPA;P:{v};;", "quince77"), ("DB_PASSWORD={v}", "quince77"), ("阁楼的密码是{v}", "春江花月"), ("阁楼的密码改成{v}了", "春江花月"), ("阁楼的口令叫「{v}」", "春江花月")])
+def test_every_rule_that_deletes_a_password_remembers_it(line, value):
+    """命令行里的、网址里的、令牌、二维码里的，和写明是密码的一样：别处再出现也删，哪一段先看都一样；他前几轮说过的也算。"""
+    texts = [f"{value} 上周刚换过", line.format(v=value), f"再试 {value}"]
+    for order in (texts, texts[::-1]):
+        p = Pseudonymizer(Codebook(), Dictionary([("人物", ["Fern Whitlock"])]), 1)
+        p.notice(order)
+        for out in [p.final_check(t) for t in [p.apply(t) for t in order]]:
+            assert not left(out.replace(SECRET, ""), value), out
+        assert not any(left(c["value"], value) for c in p.book.codes if c["category"] != "网址")
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    p.recall(line.format(v=value))
+    assert not p.removed and not p.book.codes and p.final_check(p.apply(f"{value} 上周刚换过")) == f"{SECRET} 上周刚换过"
+
+
+def test_a_password_in_a_link_may_be_written_with_escapes():
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.final_check(p.apply("https://pi:qu%40nce77@nas.example.net/ 打不开，qu@nce77 是对的")) == f"<网址1> 打不开,{SECRET} 是对的"
+
+
+def test_what_was_sent_before_is_not_read_as_passwords():
+    """前几轮发出去的那一份里「[已删除的密钥]」这几个字自己带着「密钥」：旁边的字不是值。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    text = f"文件在 ~/Desktop;key 是 {SECRET}。"
+    p.notice([text])
+    assert p.final_check(p.apply(text, coded=True)) == text
+
+
+@pytest.mark.parametrize("line, text", [
+    ("会议室的 WiFi 密码：没有设置", "昨晚没有设置闹钟"), ("密码：短信验证", "短信验证要等一分钟"), ("怎么改密码：设置 - 账户安全", "账户安全页面打不开"), ("密码\n稍后再说", "这件事稍后再说"),
+    ("mysql -uroot -p$MYSQL_ROOT_PASSWORD", "echo $MYSQL_ROOT_PASSWORD"), ("mysql -uroot -p'****' x", "**** 重点 ****")])
+def test_an_explanation_after_a_password_is_deleted_only_there(line, text):
+    """冒号、换行后面光是汉字的，多半是说明：只删那一处，别处一样的平常话留着。程序里的变量名、星号也一样。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert SECRET in p.apply(line) and p.final_check(p.apply(text)) == text
+
+
+@pytest.mark.parametrize("line", ["WIFI:S:Larkhall;T:WPA;P:{v};;", "WIFI:T:WPA;P:{v};S:Larkhall;H:true;;", "パスワード：{v}", "パスワードは {v} です", "暗証番号は {v}", "Passwort: {v}", "Das Passwort ist {v}",
+                                  "mot de passe : {v}", "Le mot de passe est {v}", "contraseña: {v}", "La contraseña es {v}", "비밀번호: {v}", "비밀번호는 {v}", "门锁码 {v}", "柜门码是 {v}", "单元门码：{v}",
+                                  "密码箱密码是 {v}", "密码本\n豆瓣 {v}", "密码本：{v}", "口令红包的口令是 {v}"])
+def test_passwords_named_in_other_ways(line):
+    out, _ = sent(line.format(v="quince77"))
+    assert not left(out.replace(SECRET, ""), "quince77"), out
+
+
+@pytest.mark.parametrize("text", [
+    "密码箱 20 寸的，1299 元", "密码箱：银色那只", "密码箱里有 4821 元", "密码本：蓝色封面", "我买了密码本和笔", "密码学作业交了", "口令红包 188 元", "口令红包：恭喜发财", "发了个口令红包，恭喜发财",
+    "门锁码记得改", "柜门码是多少", "パスワードを変更しました", "Passwort vergessen?", "He olvidado mi contraseña", "mot de passe oublié"])
+def test_things_with_password_in_their_name_are_not_passwords(text):
+    out, _ = sent(text)
+    assert out == normalize(text)
 
 
 def test_passwords_he_said_before_are_remembered():

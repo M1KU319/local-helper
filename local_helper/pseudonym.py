@@ -10,11 +10,12 @@
   · 像号码的先当号码：电话、卡、证件、账号排在金额、日期、编号前面。
   · 两个不同的人、不同的号不会是同一个代号（identity、_owner_of）；拿不准就给两个：一个简称、一个名两家都有的（notice 先把要发的每一段看一遍），
     旁边还连着别的名字的（_whole_en、_other_org），都另编一个号。
-  · 密码、口令、验证码删掉，不编代号。
+  · 密码、口令、验证码删掉，不编代号。换以前先把要发的每一段（notice）、他在这个对话里说过的每一句（recall）看一遍：哪一段写明是密码的，别的几段里也删。
   · 类别只有固定的几种（CATEGORIES）：词典里自起的节名写成「其他」。
 
 Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类字符），再按这个顺序换（rules），换过的地方不再动：
-  1. 密钥、密码、令牌、验证码：删掉，写成 [已删除的密钥]，不进对照表。gitleaks 的规则表 + 这里补的写法（中文、JSON、Basic……）+ 写明是密码的（_passwords）。
+  1. 密钥、密码、令牌、验证码：删掉，写成 [已删除的密钥]，不进对照表。gitleaks 的规则表 + 这里补的写法（中文、JSON、Basic……）+ 写明是密码的（_passwords）
+     + 网址里冒号到 @ 的那一段（_login_urls）；这几样删过的值（_note），别处再出现也删（_repeated）。
   2. 网址（带不带协议都认）：userinfo 删掉；主机整个在公开名单里的留主机、路径换成代号，别的（用户自己能起的子域名也是）整个网址换成代号。邮箱（含 at/dot 写法）。
   3. 放行的先锁住（_release）：「不换」里的词、官方表格的编号（「P85 表」「SA100」，_form_names）、漏洞和标准的编号（_public_ids）。
   4. 本地模型列的整段地址、地点、号码（还有词典、这个对话的对照表里的这几类），规则会把它切开的，先整段换成一个代号（_listed）。
@@ -56,6 +57,7 @@ from functools import cached_property, lru_cache
 from itertools import accumulate, islice, product
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
+from urllib.parse import unquote
 
 import opencc
 from pypinyin import Style, pinyin
@@ -754,6 +756,7 @@ _SECRETS = [(name, re.compile(p)) for name, p in (
     ("密码", r"(?<![\w.-])(?:(?:mysql(?:dump|admin|import|check|show|slap|sh)?|mariadb(?:-[a-z]+)?|7z[az]?|rar|unrar)(?:\.exe)?[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-p"
      r"|(?:sshpass|mongo[a-z]*|docker login|podman login)[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-p[ =]?|redis-cli[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-a[ ]?|(?:un)?zip[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-P[ ]?)"
      r"(?:\"(?P<v>[^\"\n]+)\"|'(?P<v2>[^'\n]+)'|(?P<v3>(?!-|[0-9]+:[0-9]+(?![0-9A-Za-z]))[^\s\"'`;|&<>)，。；、）]+))"),
+    ("密码", r"(?<![A-Za-z0-9])WIFI:(?:(?:\\[^\n]|[^;\\\n]){0,120};){0,6}?P:(?P<v>(?:\\[^\n]|[^;\\\n]){1,120})"),          # WiFi 二维码里的字
     # 拆成两段（换行、空格）的 key：前缀 + 一段，后面跟着带数字的一段
     ("拆开的 key", _L + _PREFIX + r"[A-Za-z0-9_-]{4}(?:[A-Za-z0-9_-]*+(?:(?:[ \t]++\n?|\n)[ \t]*+(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,}+)++|(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,}+)"),
     ("Bearer 令牌", r"(?i:bearer)[ \t]*:?[ \t]+(?P<v>[A-Za-z0-9._~+/=-]{12,})"),
@@ -762,12 +765,13 @@ _SECRETS = [(name, re.compile(p)) for name, p in (
 _SECRET_GROUPS = ("v", "v2", "v3")
 
 # 写明是密码、口令、验证码的（_password_spans）：叫法在下面，在换成简体的文字上找。英文的 pass、token、secret、my code 平常的意思多，后面写着值才算
-# 「密码管理器」「密码框」「密码强度」和管密码的软件（1Password）不是密码的名称，它们旁边带数字、符号的一串还是当密码（_PW_WEAK）
-_PW_WEAK = re.compile(r"密[ ]{0,4}码(?:管理(?:器|软件)|(?:输入)?框|强度)|(?i:pass ?words?[ ]managers?(?![A-Za-z])|(?<![A-Za-z0-9])(?:"
+# 「密码管理器」「密码框」「密码强度」「密码箱」「口令红包」和管密码的软件（1Password）不是密码的名称，它们旁边带数字、符号的一串还是当密码（_PW_WEAK）
+_PW_WEAK = re.compile(r"密[ ]{0,4}码(?:管理(?:器|软件)|(?:输入)?框|强度|箱|本(?![ ]*[:=]?[ ]*(?:\n|$)))|口令红包|(?i:pass ?words?[ ]managers?(?![A-Za-z])|(?<![A-Za-z0-9])(?:"
                       + "|".join(sorted((re.escape(n) for n in NAMES if re.search("(?i)pass", n)), key=len, reverse=True)) + "))")
 _PW_NAME = (r"密[ ]{0,4}码(?![学子])[锁箱牌本]?|口令|暗号|助记词|[密秘][钥匙]|令牌"
-            r"|(?:密保|安全|提示)问题的?答案|密保的?答案|(?:授权|验证|动态|校验|门禁|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
+            r"|(?:密保|安全|提示)问题的?答案|密保的?答案|(?:授权|验证|动态|校验|门禁|门锁|柜门|单元门|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
             r"|(?i:pass ?words?|passwd|pwd|pass ?codes?|pass ?phrases?)(?:(?![A-Za-z])|(?=[!-~]*[0-9]))"
+            r"|(?:パスワード|暗[証证]番[号號])(?=(?:[ ]?(?:は|が|[:=]))?[ ]{0,2}[\n「『\"'(]{0,3}[!-~])|비밀번호|(?<![A-Za-z])(?i:(?:pass|kenn)wort|mots?[ ]de[ ]passe|contrase[ñn]as?|senha|wachtwoord)(?![A-Za-z])"
             r"|(?<![A-Za-z0-9])(?i:pin(?:[ -]?(?:码|codes?|numbers?)|s)?|pw|otp|cvv2?|cvc2?|pass ?key|(?:seed|recovery)[ ]phrase"
             r"|(?:verification|security|login|sign-in|one-time|access|door|entry|gate|unlock|auth|authentication|alarm|safe|lock|key|activation|invite|backup|recovery|pairing|wi-?fi|sms)[ ]codes?"
             r"|(?:wi-?fi|wlan|wpa[23]?|wep|network|encryption|recovery)[ _-]?key|(?:licen[cs]e|product|activation)[ ]key|(?:wpa[23]?[ _-]?)?psk"
@@ -782,6 +786,7 @@ _PW_IS = re.compile(r"[ ]?(?:(?:我|我们|你|他|她)?(?:记得|觉得|猜)?(?
                     r"(?:是|为|叫|(?:改|换|设|变|重置|设置|更新|修改)(?:成(?!功)|为|回(?![来去到答复]))了?)[ ]?)+"
                     r"|(?:[ ](?i:is|was|are|has been|(?:should|will|must|may|might|could)[ ]be|now|still|(?:set|changed|reset|updated)[ ]to)(?![A-Za-z]))+[ ]?")
 _PW_TIE = re.compile(r"是|为|成了?|回|叫|填的?|输入?|(?i:(?<![A-Za-z])(?:is|was|be|to|now)(?![A-Za-z]))")          # 值和它前面的话在这里分开（「改成了小满2580」）
+_PW_SAID_ZH = re.compile(r"(?:是|为|叫|(?:改|换|设|变|重置|设置|更新|修改)成了?)[ ]?[\"'“‘「『《(【]?$")          # 光是汉字的值前面是这些：是他说出来的
 _PW_TIED = re.compile(f"(?:{_PW_TIE.pattern})$")
 # 后面的分句里的值（_pw_after）。分句的开头是一串，前面最多是这些连着的词：「就是」「新的是」「改成」「or」「new one」
 _PW_JOIN = (r"(?:(?i:(?:(?:or|and|now|new|old|other|one|the|an?|no|nope|not|wait|sorry|actually|maybe|probably|perhaps|possibly|previously|formerly|i\.e\.?|e\.g\.?|aka|meaning|namely|then|also|just|like|say|so|well|ok|okay|oh|u[mh]+|hm+"
@@ -1253,7 +1258,7 @@ def _password_spans(text: str, at: int, stop: int, name: str, clauses: list[tupl
 def _pw_near_box(text: str, at: int, stop: int, clauses: list[tuple[int, int, int]], owned: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """「密码框」「密码强度」「1Password」后面（到 at 为止是它，分句到 stop 完）的值在哪几处：带数字、符号的每一串；紧跟着冒号、等号、箭头、引号的一整段。"""
     m = re.compile(r"[ ]?(?:(?:[:=]|[-=]+>|→)[ ]*|[ ]?(?=[\"“‘「『]))").match(text, at)
-    if m and text[m.end():_pw_run(text, m.end())].rstrip("?") not in _PW_APPS and m.end() < stop:
+    if m and (v := text[m.end():_pw_run(text, m.end())].rstrip("?")) not in _PW_APPS and m.end() < stop and not (text[at - 1:at] in tuple("箱本包") and re.fullmatch("[一-鿿]+", v)):
         return _password_spans(text, at, stop, "密码", clauses, owned)[0]
     here = _pw_strings(text, at, stop, 4, owned)
     after = [v] if text[stop:stop + 1] == "\n" and not text[at:stop].strip() and (v := _pw_line(text, stop + 1, False)) else _pw_after(text, stop, clauses, owned, here) if text[stop:stop + 1] in tuple(",;!?.。") else []
@@ -3105,7 +3110,7 @@ def _other_org(text: str, a: int, b: int, form: _Form) -> tuple[int, int]:
         return (_surname_before(text, a) if b - a == 2 else a), (b if key(form.name).startswith(key(text[a:y])) else y)
     if text[a].isupper():
         x = _name_before(text, a, b)
-        a = x if x < a and not public(text[x:a].strip()) else a
+        a = x if x < a and not public(text[x:a].strip()) and not ((m := _TWO_BEFORE.search(text, max(0, a - 40), a)) and public(m["w"])) else a          # 「Kwik Fit Didsbury」：前面是一个牌子
         if (m := _NEXT_WORD.match(text, b)) and (m["w"].lower() in _ANOTHER_EN or _nameish(m["w"].lower()) and not public(m["w"])) and not key(form.name).startswith(key(text[a:m.end()])):
             b = m.end()
     return a, b
@@ -3200,6 +3205,7 @@ short sharp bush banks waters rivers brooks parks moss burns wells cole carr for
 _LOW_NEXT = re.compile(r"[ ](?P<w>[a-z]+)(?![A-Za-z0-9@'’-])")
 _HYPHEN_NEXT, _HYPHEN_BEFORE = re.compile(rf"-(?P<w>[{_AZ}][{_AZ}'’]+)(?![0-9@])"), re.compile(rf"(?<![{_AZ}0-9'’.@-])(?P<w>[{_AZ}][{_AZ}'’]+)-$")
 _WORD_BEFORE = re.compile(rf"(?<![{_AZ}0-9'’.@-])(?P<w>[{_AZ}][{_AZ}'’]+)[ ]$")
+_TWO_BEFORE = re.compile(rf"(?<![{_AZ}0-9'’.@-])(?P<w>[{_UP}][{_AZ}'’]+[ ][{_UP}][{_AZ}'’]+)[ ]$")
 # 名字前面大写开头、却不是名字的词：打招呼的、叫家里人的、身份
 _NOT_GIVEN = _NOT_SURNAMES - NAME_WORDS | set("""hiya heya howdy cheerio ciao hola bonjour hallo apologies oi goodnight xoxo congrats greetings btw fyi asap attn sadly luckily
 fortunately emailing texting manager director boss coach teacher tutor agent chef host ceo cto cfo coo vp hr president chairman engineer uncle aunt auntie granny grandma grandpa nanny grandad mummy daddy cousin nephew niece landlord landlady""".split())
@@ -4107,9 +4113,15 @@ class Pseudonymizer:
         name = key(name)
         return any(other != k and name not in other and other not in name and other not in self._rivals.get(name, ()) for other in self._rivals.get(k, ()))
 
-    def notice(self, texts: Iterable[str]) -> None:
-        """换以前先把要发的每一段看一遍，记下程序照尾巴认得出的单位（_org_spans），和简称后面连着说明是另一家的（_other_org）。一个简称两家都有的，
-        哪家的代号都不用；先换的那一段也一样，所以要一起先看。"""
+    def notice(self, texts: list[str]) -> None:
+        """换以前先把要发的每一段看一遍（和先换哪一段没有关系）：里面的密码记下来，别的几段里单写也删；程序照尾巴认出来的单位，见 _name_rivals。"""
+        for text in texts:
+            self.recall(text)
+        self._name_rivals(texts)
+
+    def _name_rivals(self, texts: Iterable[str]) -> None:
+        """记下程序照尾巴认得出的单位（_org_spans），和简称后面连着说明是另一家的（_other_org）。一个简称两家都有的，
+        哪家的代号都不用。"""
         before = {k: set(v) for k, v in self._rivals.items()}
         for text in map(normalize, texts):
             orgs = [(cat, text[a:b]) for a, b, cat in _org_spans(text)]
@@ -4269,6 +4281,7 @@ class Pseudonymizer:
         def find(text):
             for m in rx.finditer(text):
                 g = next((g for g in _SECRET_GROUPS if g in rx.groupindex and m.group(g)), 0)
+                self._note(text, *m.span(g))
                 yield self._drop(kind, m.start(g), m.end(g))
         return find
 
@@ -4303,26 +4316,38 @@ class Pseudonymizer:
                     spans += _pw_near_box(plain, m.end(), min([clauses[k][2], *(x.start() for x in names[n + 1:n + 2])]), clauses, owned)
                 low = max(low, ends.get(m.start(), m.end()))
             for a, b in lists.settle(text, spans, base):
-                self._note(text[a:b])
+                self._note(text, a, b)
                 yield self._drop(PASSWORD, a, b)
             base += len(text)
         return find
 
-    def recall(self, text: str) -> None:
-        """前几轮他说过的话（原文，只在本机看）：里面写着的密码这一轮再出现也删。"""
-        removed, text = self.removed, normalize(text)
-        self.removed = []
-        for _ in self._passwords(text)(text):
-            pass
-        self.removed = removed
+    def _login_urls(self, text: str) -> Iterator[tuple[int, int, str]]:
+        """网址里写着「用户:密码@」的：照别的网址换（_url），冒号到 @ 的那一段是密码，别处再出现也删。"""
+        for m in _SCHEME_URL.finditer(text):
+            if ":" in (m["user"] or ""):
+                user, _, word = m["user"].partition(":")
+                for v in {word, unquote(word)} - {user}:          # 和用户名一样的：别处写的是用户名、项目名
+                    self._note(v)
+                yield self._url(text, m, m["scheme"])
 
-    def _note(self, value: str) -> None:
-        """记下规则删掉的一处，一处里列着几个的一个一个记：带字母又带数字、带符号的 4 个字以上，汉字 4 个字以上，光是数字的 4 位以上、不像年份。
-        光是字母的不记：平常的词太多；说密码是什么的话（「我的生日」「手机号后六位」）也不记，别处说的多半就是生日、手机号。"""
+    def recall(self, text: str) -> None:
+        """他在这个对话里说过的话（原文，只在本机看）：里面当密码删的（_secret_rules），要发的字里再出现也删。"""
+        ps = self._protected(text := normalize(text))          # 前几轮发出去的那一份里，换过的、删掉的不看
+        with self._peek():
+            for _, find in self._secret_rules(text):
+                ps = _sub(ps, find)
+
+    def _note(self, text: str, a: int = 0, b: int | None = None) -> None:
+        """记下规则删掉的一处（text[a:b]），一处里列着几个的一个一个记：带字母又带数字、带符号的 4 个字以上，光是数字的 4 位以上、不像年份；
+        光是汉字的 4 个字以上，要原文是用「是」「改成」「叫」说出来的（_PW_SAID_ZH）：冒号、换行后面的多半是说明（「密码：手机验证」）。
+        光是字母的不记：平常的词太多；说密码是什么的话（「我的生日」「手机号后六位」）也不记，别处说的多半就是生日、手机号。程序里的变量名（$DB_PASS）不是值。"""
+        value = text[a:b]
+        said = bool(_PW_SAID_ZH.search(simplified(text[max(0, a - 12):a])))
         parts = [m.group() for m in re.finditer(r"[^\s、,/|&]+", value) if not _pw_other(value[m.start():m.end() + 8], 0)]
-        for v in {x.strip(" <>()[]{}\"'`:;,") for x in (value, *parts)}:
+        for v in {x.strip(" <>()[]{}\"'`:;,") for x in (value, *parts, *(re.sub("[了啊呀吧哦呢啦]$", "", x) for x in (value, *parts)))}:
             han, digits = re.fullmatch("[一-鿿]+", v), re.fullmatch("[0-9]+", v)
-            if len(v) < 4 or v in SECRET or public(v) or _PW_TOLD.search(v) and not re.search(r"[!-~]{4}", v) or re.fullmatch(r"(?:19|20)[0-9]{2}", v) or not (han or digits or _pw_odd(v)):
+            if (len(v) < 4 or v in SECRET or public(v) or _PW_TOLD.search(v) and not re.search(r"[!-~]{4}", v) or re.fullmatch(r"(?:19|20)[0-9]{2}", v)
+                    or not re.search(r"[^\W_]", v) or re.fullmatch(r"\$(?:\{\w+\}?|[A-Z]+(?:_[A-Z]+)+)", v) or not (said if han else digits or _pw_odd(v))):
                 continue
             k = key(v)
             k = v if len(k) < 4 or k.isascii() and k.isalpha() else k          # 「oak!」「wu#qing」去掉符号就是平常的词：照原样找
@@ -4374,6 +4399,9 @@ class Pseudonymizer:
     def _gitleaks(self, rule) -> Finder:
         def find(text):
             for a, b in secret_rules.matches(rule, text):
+                self._note(text, a, b)
+                if rule.id == "curl-auth-user":                  # 「用户:密码」
+                    self._note(text[a:b].partition(":")[2])
                 yield self._drop(f"gitleaks:{rule.id}", a, b)
         return find
 
@@ -5221,13 +5249,17 @@ class Pseudonymizer:
     def rules(self, text: str, guess: bool = True) -> list[tuple[str, Finder]]:
         """apply 按这个次序一样一样换：（名字，找法）。scripts/pseudonym_stats.py 按名字数每一样换了几处。
         guess：程序自己认单位名（_orgs）；plain_name 不用它（认出来的单位名要留给 names.py 判断）。"""
-        return [*[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[:2]],
-                *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
-                *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]], ("密钥:密码", self._passwords(text)), ("密钥:又出现的密码", self._repeated),
+        return [*self._secret_rules(text), ("密钥:又出现的密码", self._repeated),
                 ("网址", self._scheme_urls), ("git 地址", self._regex(_GIT_SSH, "网址")), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
                 ("不带协议的网址", self._bare_urls), ("中文网址", self._han_urls), ("不换", lambda t: self._release(t, self._apply_forms, self._known)), ("列的整段", self._listed), ("标签", self._labelled),
                 *self._shapes(), *([("单位名", self._orgs)] if guess else []), *self._name_rules(self._apply_forms, self._known),
                 ("班级", self._regex(_CLASS, "机构")), ("写明的号码", self._his_numbers), ("留着的数（日期、金额、版本号）", self._keep_numbers), ("中文数字", self._zh_numbers), ("长数字", self._numbers)]
+
+    def _secret_rules(self, text: str) -> list[tuple[str, Finder]]:
+        """删密钥、密码的规则（recall 也走这几样）：删掉的都记下（_note），别处再出现也删（_repeated）。"""
+        return [*[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[:2]],
+                *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
+                *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]], ("密钥:密码", self._passwords(text)), ("网址里的密码", self._login_urls)]
 
     def _shapes(self) -> list[tuple[str, Finder]]:
         """名字以前的那些规则：记住的事，和按写法认的号码、设备、地址。"""
@@ -5252,7 +5284,7 @@ class Pseudonymizer:
         换回的时候不会当成代号。"""
         text = CODE_RE.sub(lambda m: m.group() if coded and self.book.get(canonical(m)) else f"〈{m['cat']}{m['n']}〉", normalize(text))
         if guess:
-            self.notice([text])
+            self._name_rivals([text])
         ps = self._protected(text)
         for _, find in self.rules(text, guess):
             ps = _sub(ps, find)

@@ -1951,19 +1951,19 @@ class Gateway:
             words, told = dictionary.load(conn, self.dictionary), memory.values(conn)
             alike = heard(conn, words, rec["found"])
         p = Pseudonymizer(book, words, turn, named(prep["entities"]), rec["seen"], alike, told)
-        for q in done:                              # 前几轮他说过的密码，这一轮单独再出现也删
-            p.recall(q["question"])
+        for said in (question, *(q["question"] for q in before)):          # 他在这个对话里说过的密码（这一轮的原话，出错、停掉、没发的几轮也算），单独再出现也删
+            p.recall(said)
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         with self.pool.connection() as conn:
             past = recent(conn, done, consent.sendable(conn, rec["unread"]), CLOUD_HISTORY, here)
         rec["shown"] = sorted({*rec["shown"], *(q["turn"] for q in past)})
-        # 要发的先一起看一遍：一个简称是不是两家都有，和先换哪一段没有关系
-        p.notice([*(x for q in past for x in (q["outgoing"]["messages"][-1]["content"], q["answer_raw"])), prep["question"], *prep["materials"], *(e["line"] for e in [*picked, *habits])])
+        to_say = "\n".join(x for x in (rec["local_note"], rec["withheld"] and LEFT.format(n=len(rec["withheld"]))) if x)
+        p.notice([*(x for q in past for x in (q["outgoing"]["messages"][-1]["content"], q["answer_raw"])), prep["question"], *prep["materials"], to_say,
+                  *(e["line"] for e in [*picked, *habits])])
         for q in past:
             messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"], coded=True)},
                          {"role": "assistant", "content": p.apply(q["answer_raw"], coded=True)}]
-        to_say = "\n".join(x for x in (rec["local_note"], rec["withheld"] and LEFT.format(n=len(rec["withheld"]))) if x)
         wrote = p.apply(to_say) if to_say else None
         messages.append({"role": "user", "content": user_message(
             p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]], wrote,
@@ -2148,8 +2148,11 @@ class Gateway:
         with self.pool.connection() as conn:
             words = dictionary.load(conn, self.dictionary)
             told, others = memory.values(conn), known_codes(conn)
-            book, held, alike = codebook([*turns(conn, conversation), old]), old[part], heard(conn, words, old["found"])
+            every = [*turns(conn, conversation), old]
+            book, held, alike = codebook(every), old[part], heard(conn, words, old["found"])
         p = Pseudonymizer(book, words, old["turn"], named(old["entities"]), old["seen"], alike, told)
+        for q in every:                              # 他在这个对话里说过的密码
+            p.recall(q["question"])
         messages, history = fitted(checked(p, held["messages"], others), held["history"])
         first = len(held["messages"]) - 1 - 2 * len(held["history"])
         lines = [*held["note_lines"][:first], *held["note_lines"][len(held["note_lines"]) - 1 - 2 * len(history):]]
