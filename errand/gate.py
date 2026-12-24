@@ -1261,9 +1261,10 @@ def act(g: dict) -> str:
 
 
 def job(g: dict) -> tuple:
-    """做的是不是同一件：同一个按钮、同一格（填的不一样也算）、同一个网址、同一条命令。后来做成了的，前面没做成的几次就不用再说。"""
+    """做的是不是同一件：同一页上的同一个按钮、同一格（填的不一样也算，传的要是同一个文件）、同一个网址、同一条命令。后来做成了的，前面没做成的几次就不用再说；
+    别的页上也有个「下载」，那个做成了，这个还是没做成。"""
     a = g["input"]
-    return g["tool"], a.get("url") or a.get("command") or a.get("text") or (g["at"].get("group"), g.get("name"))
+    return g["tool"], a.get("url") or a.get("command") or a.get("text") or (g["at"].get("page"), g["at"].get("group"), g.get("name"), a.get("path"))
 
 
 def still_filling(i: str, after: dict) -> bool:

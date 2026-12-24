@@ -84,7 +84,7 @@ def wrote(run: Run, tool: str, a: dict, *, name: str | None = None, shown: str |
     """这一步照规格第 9 节手写几行（上传、密码、点框、命令的关卡归别人写）：放行的一行，工具做完的一行（done），回来的一行（after，None 是没回来），存下的网页（shown、words）。返回编号。"""
     run.n += 1
     i, n = f"t{run.n}", 1 + sum(g["tool"] in ("open", "look", "find", "fill", "click", "upload", "password", "answer", "run") for g in run.rows("gate.jsonl"))
-    lines = {"gate.jsonl": {"t_ms": DAY, "id": i, "session": "s", "turn": turn, "tool": tool, "input": a, "at": {"url": f"https://{SITE}/apply", "site": SITE, "group": None}, "decision": "allow", "name": name, "kind": None, "pass": f"p-{i}"} | more}
+    lines = {"gate.jsonl": {"t_ms": DAY, "id": i, "session": "s", "turn": turn, "tool": tool, "input": a, "at": {"url": f"https://{SITE}/apply", "site": SITE, "group": None, "page": page}, "decision": "allow", "name": name, "kind": None, "pass": f"p-{i}"} | more}
     if after is not None:
         lines["after.jsonl"] = {"id": i} | after
     if done is not None:
@@ -1383,10 +1383,14 @@ def test_what_was_not_done_is_listed(folder) -> None:
     fail("下载", "没做：网页变了", turn=1)
     fail("改名", "没做：没有 e4", turn=1)
     wrote(run, "click", {"ref": "e7"}, name="下载", shown="做了：点了「下载」", turn=1)
+    fail("导出", "没做：灰的", turn=1)
+    wrote(run, "click", {"ref": "e7"}, name="导出", shown="做了：点了「导出」", turn=1, page="别的页")          # 名字一样，不是那一个
+    wrote(run, "upload", {"ref": "e2", "path": "~/a.pdf"}, name="附件", after={"failed": "没做：太大了"}, turn=1)
+    wrote(run, "upload", {"ref": "e2", "path": "~/b.pdf"}, name="附件", shown="做了：传了", turn=1)
     fail("改名", "没做：这个按钮是灰的", turn=1)
     wrote(run, "run", {"command": "sleep 99"}, done={"exit": None, "ms": 9, "running": True, "output": "Waiting", "log": "x"}, turn=1)
     wrote(run, "open", {"url": "https://a.test"}, after=None, turn=1)
-    assert gate.undone(gate.steps()[0], 1) == ["按「改名」：没做：这个按钮是灰的", "跑命令 sleep 99：不知道：还在跑，到现在的输出：Waiting", "打开 https://a.test：做成没有不知道"]
+    assert gate.undone(gate.steps()[0], 1) == ["按「改名」：没做：这个按钮是灰的", "按「导出」：没做：灰的", "传文件 ~/a.pdf 到「附件」：没做：太大了", "跑命令 sleep 99：不知道：还在跑，到现在的输出：Waiting", "打开 https://a.test：做成没有不知道"]
 
 
 def test_what_cannot_be_undone_is_listed(folder) -> None:
