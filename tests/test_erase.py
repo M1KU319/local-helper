@@ -517,7 +517,11 @@ def test_shared_elements_outside_the_window(env, no_jpeg_copies):
     sp.add(2, "2026-12-08T14:10:00+00:00", "Claude", "Claude", "窗外", color=None, ref=1)
     refused = []
     real_upload = env.w.upload
-    env.w.upload = lambda *a, **kw: refused.append(real_upload(*a, **kw)["refused"]) or {"status": "stored"}
+
+    def upload(*a, **kw):
+        refused.append((out := real_upload(*a, **kw))["refused"])
+        return out
+    env.w.upload = upload
     sync(sp.client(), env.w, cursor)
     env.w.upload = real_upload
     assert sum(refused) == 0
