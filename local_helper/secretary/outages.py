@@ -59,7 +59,7 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
 
     with app.fail_lock:
         with app.pool.connection() as conn:
-            since = erase.ledger_top(conn)
+            top = erase.ledger_top(conn)
             for m in _messages(conn, kinds):
                 p, key = m["payload"], m["payload"]["problem"]
                 said = _time(p["created_ms"]) if "created_ms" in p else m["t_event"].astimezone()
@@ -87,7 +87,7 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
             out["told"].append({"problem": key, "text": new["text"]})
         if recs:
             try:
-                app.write(recs, since=since)
+                app.write(recs, since=top)
             except Stale:                            # 这一刻有记录被彻底删了，要改的那几条可能在里面：下次心跳照新的改
                 pass
     return out
