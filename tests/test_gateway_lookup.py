@@ -184,6 +184,39 @@ def test_an_odd_clock_in_a_summary_is_only_words(env, tmp_path, start, end, tz):
     assert ("；时间块：改预算；22:30–22:55 回邮件" if tz else f"；时间块：{start}–{end} 改预算；14:30–14:55 回邮件") in prompt
 
 
+# ───────────── 引的话是谁说的 ─────────────
+
+_TALK = "[1] 12-05 周六 18:12 消息｜WeChat｜项目群：李雷：旧表先留十四天再删 / 18:30 王芳：好，就这么办"
+
+
+@pytest.mark.parametrize("more", ["[2] 12-04 周五 10:00 邮件｜数据清理：发件人 王芳：旧表先留十四天再删", "[2] 12-04 周五 10:00 屏幕｜备忘录｜会议记录：王芳：旧表先留十四天再删",
+                                  "[2] 12-04 周五 10:00 消息｜Slack｜#etl：王芳：旧表先留十四天再删"])
+@pytest.mark.parametrize("answer", ["王芳在 12-04 的邮件里说「旧表先留十四天再删」。", "王芳说「旧表先留十四天再删」", "王芳 10:00 说「旧表先留十四天再删」", "王芳说「旧表先留十四天再删」（10:00）"])
+def test_a_quote_that_is_also_somewhere_else_is_left_alone(answer, more):
+    """这句话聊天以外的资料里也有、不止一个人说过：说不准他引的是哪一处，回答一个字不动。"""
+    assert gateway.fix_said(answer, f"{_TALK}\n{more}") == answer
+
+
+@pytest.mark.parametrize("answer, right", [
+    ("王芳说「旧表先留十四天再删」", "李雷说「旧表先留十四天再删」"), ("王芳 18:30 说「旧表先留十四天再删」", "李雷 18:12 说「旧表先留十四天再删」"),
+    ("王芳没提别的。王芳说「旧表先留十四天再删」。不急。", "王芳没提别的。李雷说「旧表先留十四天再删」。不急。"),
+    *((x, x) for x in ("王芳没说「旧表先留十四天再删」", "王芳没有说过「旧表先留十四天再删」", "不是王芳说「旧表先留十四天再删」", "不是王芳 18:30 说「旧表先留十四天再删」，是李雷", "没有哪一条是王芳说「旧表先留十四天再删」的",
+                       "王芳说「旧表先留十四天再删」？不是她，是李雷", "王芳说过「旧表先留十四天再删」吗：没有", "王芳从没说「好的好的」，也没说「旧表先留十四天再删」", "并非王芳说「旧表先留十四天再删」"))])
+def test_only_a_plain_wrong_name_is_put_right(answer, right):
+    """只有一个人说过、回答写成了另一个人的才改；说「没说」「不是谁说的」的本来就对。"""
+    assert gateway.fix_said(answer, _TALK) == right
+
+
+def test_words_in_his_question_do_not_count_as_material(env, tmp_path):
+    """他问的话里也引了那一句：看的只是查到的资料，照样改对。"""
+    env.w.upload([said("2026-12-08T18:12:00", "李雷", "旧表先留十四天再删", "项目群"), said("2026-12-08T18:30:00", "王芳", "好，就这么办", "项目群")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    local.local = {"answer": "王芳说「旧表先留十四天再删」"}
+    _, v = asked(env, local, "2026-12-09T14:00:00", "谁说的「旧表先留十四天再删」", {"keywords": ["旧表"]})
+    assert v["answer"] == "李雷说「旧表先留十四天再删」" and v["local_raw"] == "王芳说「旧表先留十四天再删」"
+
+
 # ───────────── 去年的聊天 ─────────────
 
 def test_last_years_chat_is_read_the_same(env, tmp_path):

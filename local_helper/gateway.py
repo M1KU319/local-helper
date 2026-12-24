@@ -1178,6 +1178,7 @@ _DAY = r"(?:\d{4}-)?\d\d-\d\d 周. "                  # _hm 写的日子：不�
 _CHAT = re.compile(rf"^\[\d+\] {_DAY}(\d\d:\d\d) 消息｜[^｜]*｜([^：]*)：(.*)", re.M)
 _PIECE = re.compile(rf"(?:(?:{_DAY})?(\d\d:\d\d) )?" r"(?:([^：/「」\s]{1,20})：)?(.*)")
 _QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(](?:[\d\s月日号周星期一二三四五六天，,-]*[\s日号，,一二三四五六天])?)((?<![\d:])\d{1,2}:\d\d)(?=\s*[）)，,说发]))?")
+_DENIED = re.compile(r"\s*[，,：:]?\s*(?:[?？]|吗|不是|没)")       # 引的话后面跟着这些：在问，或者说不是
 _SAYS = r"(?:说|问|回|答|发|讲|写|提)"
 _TALKER = re.compile(rf"\s*(?:\d|[：:（(在跟对给和向告当后又也就先还刚都才再]|{_SAYS}|[上下]午|[早晚]上)")      # 说话的人后面跟着的；「你妈说」「在 Claude 里说」不是
 _SAID_AT = re.compile(rf"(?<![\d:])(\d{{1,2}}:\d\d)(?![\d:])((?:(?!\d{{1,2}}:\d\d|那[^条句次段])[^，。；;、\n「」—–]){{0,24}}{_SAYS}[^，。；;\n「」\d]{{0,8}}[，：:,]?\s*)$")
@@ -1201,11 +1202,13 @@ def chat_lines(source: str) -> list[tuple[str, str, str, bool]]:
 
 
 def fix_said(text: str, source: str) -> str:
-    """回答里用「」引了一句聊天的，紧挨着写的几点、谁说的，照资料里那一句改对：模型从一长行里抄，会抄成旁边那一句的。只改认得准的：引的话在资料里只有
-    一个人、一个时间说过；几点后面跟着「说、问、回」再到引号，或者写在引号后面的括号里；引号前的那半句里没有「他」「对方」，说话的人只写了一个。
+    """回答里用「」引了一句聊天的，紧挨着写的几点、谁说的，照资料里那一句改对：模型从一长行里抄，会抄成旁边那一句的。source 是查到的资料
+    （不是整个提示词：他问的话里也会引这一句）。只改认得准的：引的话在资料里只有一个人说过，聊天以外的资料（邮件、屏幕）里也没有，不然说不准它引的是哪一处；
+    这句话前面没有「不」「没」、后面不是在问（「王芳没说「…」」「不是王芳说的」本来就对）；改几点的，还要只在一个时间说过；几点后面跟着「说、问、回」再到引号，或者写在引号后面的括号里；引号前的那半句里没有「他」「对方」，说话的人只写了一个。
     这个对话里认不出哪个是他本人的，「你」不动；写的钟点是资料里另一句话的才改，
     引的话里自己就有的（「赶早上 9:30 那班船」）、哪一句都不是的（括号里写「即 15:30」、火车 08:15 开）不是几点说的。"""
     lines = chat_lines(source)
+    elsewhere = when.flat("\n".join(x for x in source.split("\n") if not _CHAT.match(x)))
     names = re.compile("|".join(map(re.escape, sorted({w for _, w, *_ in lines if w}, key=len, reverse=True))) or "(?!)")
 
     def speaker(before: str, who: str, known: bool) -> str:
@@ -1224,15 +1227,19 @@ def fix_said(text: str, source: str) -> str:
     out, end = "", 0
     for m in _QUOTED.finditer(text):
         before, quote, end = text[end:m.start()], m[0], m.end()
-        said = [x for x in lines if when.flat(m[1]).strip("。，！？…,.!?") in when.flat(x[2])]
+        words, sentence = when.flat(m[1]).strip("。，！？…,.!?"), re.split(r"[。！!？?；;\n]", re.sub("「[^「」]*」", "", text[:m.start()]))[-1]
+        said = [x for x in lines if words in when.flat(x[2])]
         clocks, whose, known = {x[0] for x in said}, {x[1] for x in said}, any(x[3] for x in said)
+        if len(whose) != 1 or words in elsewhere or re.search("[不没]|并非|从未", sentence) or _DENIED.match(text, end):
+            out += before + quote
+            continue
         if len(clocks) == 1:
             clock = min(clocks)
             others = {x[0] for x in lines if x[0].lstrip("0") not in m[1]} - {clock}
             before = _SAID_AT.sub(lambda x: (clock if x[1].zfill(5) in others else x[1]) + x[2], before)
             if m[3] and m[3].zfill(5) in others:
                 quote = f"「{m[1]}」{m[2]}{clock}"
-        out += (speaker(before, min(whose), known) if len(whose) == 1 and min(whose) else before) + quote
+        out += (speaker(before, min(whose), known) if min(whose) else before) + quote
     return out + text[end:]
 
 
@@ -1457,7 +1464,7 @@ class Gateway:
         rec["points"] = ans["points"]
         shown = prompt.split("\n", 2)[2]             # 前两行是现在几号、日历：不算资料里写着的
         raw = check_local(ans)
-        if (answer := fix_said(when.fix_dates(raw, t_event, shown), shown)) != raw:
+        if (answer := fix_said(when.fix_dates(raw, t_event, shown), rec["local_materials"])) != raw:
             rec["local_raw"] = raw
         return answer
 
