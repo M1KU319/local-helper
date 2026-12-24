@@ -75,13 +75,26 @@ const steady = (x) => TICKS.reduce((s, t) => s.replace(t, '…'), x);     // 时
 const calm = (x) => steady(x).replace(/[(（]\s*\d{1,3}\s*[)）]/g, '…');   // 「重新发送 (59)」这种只有一个数的也换
 const costs = (s) => Boolean(s.match(SUM) || s.match(PRICE) || DEAL.test(s));
 
+// 网页组件（影子 DOM）里的东西，querySelector、closest、TreeWalker 都走不进去也走不出来，这几个走得过去。照排出来的样子走：插进组件里的，算在插的那个位置上
+const outer = (n) => n.assignedSlot ?? n.parentElement ?? n.getRootNode().host ?? null;      // 往外一层
+const around = (e, what) => { while (e && !e.matches(what)) e = outer(e); return e; };       // 组件里外都算的 closest
+const nodesOf = function* (top) {                                    // 它和它里面的每一个东西、每一段字，按先后，要一个找一个
+  const todo = [top];
+  while (todo.length) {
+    const n = todo.pop(), put = n.localName === 'slot' ? n.assignedNodes() : [];
+    yield n;
+    for (const k of [...(put.length ? put : (n.shadowRoot ?? n).childNodes)].reverse()) todo.push(k);
+  }
+};
+const drawn = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getClientRects().length > 0 && getComputedStyle(n.parentElement ?? n.getRootNode().host).visibility !== 'hidden'; };      // 这一段字排出来了没有
+
 // 送进网页里跑的函数，整段会变成字符串，用不了外面的变量：用得到的写进它里面
-const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole}, SUM = ${SUM}, PRICE = ${PRICE}, DEAL = ${DEAL}, FIRST = ${FIRST}, TICKS = [${TICKS}], steady = ${steady}, costs = ${costs}, CONTROL = '${CONTROL}';`)})`);
+const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole}, outer = ${outer}, around = ${around}, nodesOf = ${nodesOf}, drawn = ${drawn}, SUM = ${SUM}, PRICE = ${PRICE}, DEAL = ${DEAL}, FIRST = ${FIRST}, TICKS = [${TICKS}], steady = ${steady}, costs = ${costs}, CONTROL = '${CONTROL}';`)})`);
 
 // 在网页里跑：一个东西是什么
 const describe = sent(function (el) {
   const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
-  const t = el.matches(CONTROL) ? el : el.closest(CONTROL) ?? el.closest('label')?.control ?? el, plain = !t.matches(CONTROL);
+  const t = around(el, CONTROL) ?? el.closest('label')?.control ?? el, plain = !t.matches(CONTROL);
   const a = (n) => t.getAttribute(n), root = t.getRootNode(), win = t.ownerDocument.defaultView;
   const named = (ids) => clean((ids ?? '').split(/\s+/).map((i) => (i ? root.getElementById(i)?.innerText : '')).join(' '));
   const tag = t.tagName.toLowerCase(), type = tag === 'input' || tag === 'button' ? t.type : tag;
@@ -101,46 +114,49 @@ const describe = sent(function (el) {
   // 真链接：去的是另一个地址（# 后面的不算），自己身上没有 onclick，也不是下载。关卡放行的，直接去那个地址，不在网页上按它
   const link = tag === 'a' && /^https?:$/.test(t.protocol) && t.href.split('#')[0] !== win.location.href.split('#')[0] && a('onclick') === null && !t.onclick && a('download') === null;
   // 按的东西在不在表单里：写着交（submit）的，交到哪；type=button 的、不是真链接的 <a>，交的动作多半在脚本里，也算在表单里
-  const inside = t.form ?? t.closest('form'), sends = type === 'submit' || type === 'image';
+  const inside = t.form ?? around(t, 'form'), sends = type === 'submit' || type === 'image', forms = win.__errandForms ??= new Map();
+  if (inside && !forms.has(inside)) forms.set(inside, forms.size);
   const pressed = !link && !/^(select|textarea)$/.test(tag) && (tag !== 'input' || /^(submit|image|button|reset)$/.test(type)) && !t.isContentEditable;
   const form = inside && pressed
     ? { method: sends ? (a('formmethod') || inside.getAttribute('method') || '').toLowerCase() || null : null, host: sends ? to(a('formaction') || inside.getAttribute('action')).hostname : win.location.hostname } : null;
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;
-  for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
+  for (let e = t; e; e = outer(e)) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
   // 一块地方（表格行、一段字）：上面写的头 200 个字，和第一处不在按钮、链接里的字在哪儿——点就点在那几个字上，正中间可能是空的，也可能正好是别的按钮
   let brief = '', spot = null;
-  if (plain) for (const walk = t.ownerDocument.createTreeWalker(t, 4); brief.length < 200 && walk.nextNode();) {
-    const n = walk.currentNode, range = n.data.trim() && !n.parentElement.closest('script,style,noscript') && t.ownerDocument.createRange();
-    if (!range) continue;
-    range.selectNodeContents(n); const [q] = range.getClientRects();
-    if (!q?.width || !q.height || w.getComputedStyle(n.parentElement).visibility === 'hidden') continue;
+  if (plain) for (const n of nodesOf(t)) {
+    if (n.nodeType !== 3 || !n.data.trim() || around(outer(n), 'script,style,noscript') || !drawn(n)) continue;
+    const range = t.ownerDocument.createRange(); range.selectNodeContents(n); const [q] = range.getClientRects();
+    if (!q.width || !q.height) continue;
     brief += ` ${n.data}`;
-    if (!n.parentElement.closest(CONTROL)) spot ??= { x: q.left + q.width / 2 - r.left - t.clientLeft, y: q.top + q.height / 2 - r.top - t.clientTop };
+    if (!around(outer(n), CONTROL)) spot ??= { x: q.left + q.width / 2 - r.left - t.clientLeft, y: q.top + q.height / 2 - r.top - t.clientTop };
+    if (brief.length >= 200) break;
   }
+  const words = clean(plain ? brief : t.innerText || [...nodesOf(t)].filter((n) => n.nodeType === 3 && drawn(n)).map((n) => n.data).join(' '));      // innerText 不算插进组件里的字
   const unseen = small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0, veiled = typed && unseen;
   return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
     hint: clean(a('placeholder')),
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
-    text: whole([...new Set([clean(plain ? brief : t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
+    text: whole([...new Set([words, tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
     veiled, unseen, plain, spot, pressed, autofilled: t.matches(':autofill'), doc: win.__errandDoc ??= Math.random(), required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, href: link ? t.hostname : null, to: link ? t.href : null, blank: link && !/^(|_self|_top|_parent)$/i.test(t.target), summary: tag === 'summary' && a('onclick') === null && !t.onclick,
-    sends: !!inside && sends, list: a('aria-haspopup') === 'listbox' && !sends, opens: a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', box: inside ? [...t.ownerDocument.forms].indexOf(inside) : -1, host: win.location.hostname };
+    sends: !!inside && sends, list: a('aria-haspopup') === 'listbox' && !sends, opens: a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', box: inside ? forms.get(inside) : -1, host: win.location.hostname };
 });
 
 // 在网页里跑：这张表单里（不在表单里的，整页去掉导航和页脚），说到按、继续、最后一步，说到提交、说改不了撤不回的几句：words.py 的 final 看是不是按下去就交。同一张表单里的东西都是这几句，只算一次
 const nearby = sent(function (el) {
-  const t = el.matches(CONTROL) ? el : el.closest(CONTROL) ?? el, win = t.ownerDocument.defaultView, inside = t.form ?? t.closest('form'), page = inside ?? t.ownerDocument.body, clean = (s) => s.replace(/\s+/g, ' ').trim(), walk = t.ownerDocument.createTreeWalker(page, 5), BREAK = 'br,hr,input,select,textarea,label,legend', KEY = 'button,[role=button]';
-  const row = (n) => { let e = n; while (e !== page && !e.matches('label,legend') && /^(inline|contents)/.test(win.getComputedStyle(e).display)) e = e.parentElement; return e; };
+  const t = around(el, CONTROL) ?? el, inside = t.form ?? around(t, 'form'), page = inside ?? document.body, clean = (s) => s.replace(/\s+/g, ' ').trim(), BREAK = 'br,hr,input,select,textarea,label,legend', KEY = 'button,[role=button]';
+  const row = (n) => { let e = outer(n); while (e !== page && !e.matches('label,legend') && /^(inline|contents)/.test(getComputedStyle(e).display)) e = outer(e); return e; };
   const lines = []; let last = null;                                 // 一行一行的字，和 innerText 差在：格子的名字、格子断行；并排的按钮各是各的（「城市 [　] 上一步 继续」不是一句话），夹在一句话里的按钮不断
-  while (walk.nextNode()) {
-    const n = walk.currentNode, e = n.nodeType === 1 ? n : n.parentElement;
-    if (n.nodeType === 1) { if (n.matches(BREAK)) last = null; continue; }
-    if (!n.data.trim() || e.closest('script,style,noscript,option,textarea') || !e.getClientRects().length || win.getComputedStyle(e).visibility === 'hidden' || (!inside && e.closest('nav,footer,[role=navigation],[role=contentinfo]'))) { if (last && !n.data.trim()) lines.at(-1).push([' ', null]); continue; }
-    const at = row(e);
+  for (const n of nodesOf(page)) {
+    if (n.nodeType === 1) { if (n !== page && n.matches(BREAK)) last = null; continue; }
+    if (n.nodeType !== 3) continue;
+    const e = outer(n);
+    if (!n.data.trim() || around(e, 'script,style,noscript,option,textarea') || !drawn(n) || (!inside && around(e, 'nav,footer,[role=navigation],[role=contentinfo]'))) { if (last && !n.data.trim()) lines.at(-1).push([' ', null]); continue; }
+    const at = row(n);
     if (at !== last) lines.push([]);
-    lines.at(-1).push([n.data, e.closest(KEY)]); last = at;
+    lines.at(-1).push([n.data, around(e, KEY)]); last = at;
   }
   const said = lines.flatMap((l) => (l.some(([x, key]) => x.trim() && !key) ? [l.map(([x]) => x).join('')] : [...new Set(l.map(([, key]) => key))].filter(Boolean).map((key) => l.filter(([, k]) => k === key).map(([x]) => x).join(''))));
   const told = /[点按击继存选改退换补锁撤扣费钱款给将会限]|不[可能得许准予再允支受接]|下一|最后|最终|提交|递交|交上去|反悔|不可逆|概不|一[经次]|无法|没法|没办法|即[止时将生]|回不了|视为|机会|卡[里中上]|永久|禁止|严禁|没有|更正|编辑|冻结|注销|作废|失效|公[示开]|下单|放弃|通知|代[您你为]|自动|立即|马上|归|客服|click|press|continu|select|proceed|submi|sav|tap|choos|last|final|next|button|irrevers|undo|binding|\bno\b|\bnot\b|n[’']t\b|cannot|unable|will|shall|[’']ll\b|only|once|permanent|lock|charge|commit|chance|attempt|try|disabled|refund|possible|lose|lost|share|cost|fee|clos|waiv|forfeit|bill|money|pay|deduct|straight|stay|use up|expir|automatic|immediate|instant|accept|agree|notif|leaving|go(?:es|ing) (?:to|on|live)|就|默认|回头|影响|生效|becom|effect|counts?|giv(?:e|ing) up|gets?\b|pass|nobody|kept|ends?\b|shot|stands/i, on = /^(?:此|这|该|本操作|之后|随后|届时|然后|一旦|(?:this|it|that|these|then|after|once|you|we)\b)/i;
@@ -151,69 +167,91 @@ const nearby = sent(function (el) {
 });
 
 // 在网页里跑：项数多过 long 的下拉，选项先从快照里藏起来；long 是 0：放回来
-function hush(long) {
-  if (!long) return document.querySelectorAll('option[data-errand]').forEach((o) => { o.removeAttribute('aria-hidden'); o.removeAttribute('data-errand'); });
-  for (const s of document.querySelectorAll('select')) if (s.options.length > long) for (const o of s.options) { o.setAttribute('aria-hidden', 'true'); o.setAttribute('data-errand', ''); }
-}
+const hush = sent(function (long) {
+  const all = [...nodesOf(document)].filter((e) => e.localName === 'select');
+  if (!long) { for (const s of all) for (const o of s.querySelectorAll('option[data-errand]')) { o.removeAttribute('aria-hidden'); o.removeAttribute('data-errand'); } return; }
+  for (const s of all) if (s.options.length > long) for (const o of s.options) { o.setAttribute('aria-hidden', 'true'); o.setAttribute('data-errand', ''); }
+});
 
 // 在网页里跑：人看不见的字先从快照里拿掉，on 是 false 放回来。格子的标签、按钮、链接上的不动（给读屏软件的名字，别处看不到）。
-// 看不见：字号不到 4，透明，移出屏幕，外面的框小到看不见，字和底一个颜色（字压在图上、别的有颜色的东西上的不算）；写在一块地方的 aria-label 里的（不是格子、按钮、一组格子的名字）
-function veil(on) {
-  for (const [n, was] of window.__errandVeil ?? []) if (n.data === '') n.data = was;
-  for (const [e, was] of window.__errandNames ?? []) e.setAttribute('aria-label', was);
-  for (const n of window.__errandSpots ?? []) n.remove();
-  window.__errandVeil = window.__errandNames = window.__errandSpots = null;
+// 看不见：字号不到 4，移出屏幕，外面的框小到看不见，透明，字和底一个颜色；写在一块地方的 aria-label 里的（不是格子、按钮、一组格子的名字）。
+// 颜色由浏览器算（什么写法都行）。有把握才拿：底是图、渐变、半透明的，压在别的有颜色的东西上的，颜色算不出来的，都当看得见；照颜色判，一半以上的字都看不见的，是认错了，一段都不拿
+const veil = sent(function veil(on, view = window) {
+  const { document } = view, all = [...nodesOf(document)], here = all.filter((n) => n.nodeType === 1);
+  for (const f of here) if (/^i?frame$/.test(f.localName) && f.contentDocument) veil(on, f.contentWindow);      // 嵌进来的、同一个网站的
+  for (const [n, was] of view.__errandVeil ?? []) if (n.data === '') n.data = was;
+  for (const [e, name, was] of view.__errandNames ?? []) e.setAttribute(name, was);
+  for (const n of view.__errandSpots ?? []) n.remove();
+  view.__errandVeil = view.__errandNames = view.__errandSpots = null;
   if (!on) return;
-  // 行内的一段字（<span>详情</span>），快照只当它是字、不给 ref：点得动的（鼠标移上去变成手、有 onclick、能用 Tab 走到），多放一个空的进去，快照就当它是一样东西
-  const hot = (e) => e.matches('[onclick],[tabindex]') || e.onclick || (getComputedStyle(e).cursor === 'pointer' && getComputedStyle(e.parentElement).cursor !== 'pointer');
-  window.__errandSpots = [...document.querySelectorAll('body span,body b,body i,body em,body strong,body u,body small,body a:not([href]),body font')].filter((e) => e.childNodes.length === 1 && e.firstChild.nodeType === 3 && e.firstChild.data.trim() && hot(e)).map((e) => e.appendChild(document.createTextNode('')));
-  const rgb = (c) => { const m = c.match(/[\d.]+/g).map(Number); return [m[0], m[1], m[2], m[3] ?? 1]; }, near = (a, b) => [0, 1, 2].every((k) => Math.abs(a[k] - b[k]) < 12);
-  const paint = (e) => { const c = getComputedStyle(e), b = rgb(c.backgroundColor); return c.backgroundImage !== 'none' || /^(img|video|canvas|svg|picture)$/i.test(e.tagName) ? 'image' : b[3] > 0.95 ? b : b[3] > 0.05 ? 'image' : null; };      // 半透明的看不准，当成看得见
-  let laid; const over = (n, r) => (laid ??= [...document.querySelectorAll('body *')].map((e) => [e, paint(e), e.getBoundingClientRect()]).filter(([, p]) => p))
-    .filter(([e, , b]) => !e.contains(n) && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top);
-  const dark = (n) => {
+  const css = new Map(), styled = (e) => css.get(e) ?? css.set(e, getComputedStyle(e)).get(e);
+  // 点得动的（有 onclick、能用 Tab 走到、鼠标移上去变成手），快照可能只当它是字、不给 ref：行内的一段字（<span>详情</span>），多放一个空的进去；写着 role=presentation 的，那几个字先拿掉
+  const hot = (e) => e.matches('[onclick],[tabindex]') || e.onclick || (styled(e).cursor === 'pointer' && outer(e) && styled(outer(e)).cursor !== 'pointer');
+  const INLINE = 'span,b,i,em,strong,u,small,a:not([href]),font', NONE = '[role=none],[role=presentation]';
+  view.__errandSpots = here.filter((e) => e.matches(INLINE) && e.childNodes.length === 1 && e.firstChild.nodeType === 3 && e.firstChild.data.trim() && hot(e)).map((e) => e.appendChild(document.createTextNode('')));
+  const names = here.filter((e) => e.matches('[aria-label]') && e.matches('section,article,aside,nav,main,header,footer,form,div,p,span,ul,ol') && /^(region|navigation|main|complementary|note|article|)$/.test(e.getAttribute('role') ?? '') && !e.isContentEditable).map((e) => [e, 'aria-label']);
+  view.__errandNames = [...names, ...here.filter((e) => e.matches(NONE) && hot(e)).map((e) => [e, 'role'])].map(([e, name]) => [e, name, e.getAttribute(name)]);
+  const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true }), known = new Map();
+  const rgb = (c) => known.get(c) ?? known.set(c, (() => {            // [红, 绿, 蓝, 透明度]；浏览器不认得的写法 null
+    pen.fillStyle = '#010203'; pen.fillStyle = c; const one = pen.fillStyle; pen.fillStyle = '#030201'; pen.fillStyle = c;
+    if (one !== pen.fillStyle) return null;
+    pen.clearRect(0, 0, 1, 1); pen.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data; return [r, g, b, a / 255];
+  })()).get(c);
+  const near = (a, b) => [0, 1, 2].every((k) => Math.abs(a[k] - b[k]) < 12);
+  // 它自己的底：颜色；'?' 认不出（图、渐变、半透明、算不出来的）；null 没有底，看外面一层
+  const paint = (e) => { const c = styled(e), b = rgb(c.backgroundColor); return c.backgroundImage !== 'none' || /^(img|video|canvas|svg|picture|iframe|object|embed)$/i.test(e.tagName) || !b ? '?' : b[3] > 0.95 ? b : b[3] > 0.05 ? '?' : null; };
+  const probe = document.documentElement.appendChild(document.createElement('i')); probe.style.cssText = 'background: Canvas';      // 一层底都没写的，是浏览器给的：平时白，color-scheme: dark 的是深的
+  const base = view === top ? rgb(getComputedStyle(probe).backgroundColor) ?? '?' : '?'; probe.remove();
+  let laid; const over = (n, ups, r) => (laid ??= here.map((e) => [e, paint(e), e.getBoundingClientRect()]).filter(([, p]) => p)).filter(([e, , b]) => !ups.has(e) && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top);
+  // 一段字：'gone' 照位置、大小看不见；'pale' 照颜色看不见；null 看得见
+  const lost = (n) => {
     const range = document.createRange(); range.selectNodeContents(n);
-    const r = range.getBoundingClientRect(), css = getComputedStyle(n.parentElement), ink = rgb(css.color);
-    if (!r.width || !r.height) return false;                         // 没排出来的（display: none），快照里本来就没有
-    let clear = ink[3], small = false, ground = null;
-    for (let e = n.parentElement; e; e = e.parentElement) {
-      const c = getComputedStyle(e), b = e.getBoundingClientRect();
-      clear *= c.opacity; ground ??= paint(e);
-      small ||= (c.overflow !== 'visible' && (b.width < 3 || b.height < 3)) || /^rect\((0|1)px,? (0|1)px,? (0|1)px,? (0|1)px\)$/.test(c.clip) || /^inset\((50|100)%/.test(c.clipPath);
+    const r = range.getBoundingClientRect(), own = styled(n.parentElement ?? n.getRootNode().host), ink = rgb(own.webkitTextFillColor || own.color), ups = new Set();
+    let clear = 1, small = false, ground = null, cut = false;         // cut：底只画在字上的（渐变的大字），字写成透明也看得见
+    for (let e = outer(n); e; e = outer(e)) {
+      const c = styled(e), b = e.getBoundingClientRect();
+      ups.add(e); clear *= c.opacity; ground ??= paint(e); cut ||= /text/.test(`${c.webkitBackgroundClip} ${c.backgroundClip}`);
+      small ||= (c.overflow !== 'visible' && c.display !== 'contents' && (b.width < 3 || b.height < 3)) || /^rect\((0|1)px,? (0|1)px,? (0|1)px,? (0|1)px\)$/.test(c.clip) || /^inset\((50|100)%/.test(c.clipPath);
     }
-    if (small || clear < 0.05 || parseFloat(css.fontSize) < 4 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0) return true;
-    return ground !== 'image' && near(ink, ground ?? [255, 255, 255]) && over(n, r).every(([, p]) => p !== 'image' && near(ink, p));
+    if (small || parseFloat(own.fontSize) < 4 || r.right + view.scrollX <= 0 || r.bottom + view.scrollY <= 0) return 'gone';
+    if (clear < 0.05) return 'pale';
+    if (!ink || cut) return null;
+    if (ink[3] < 0.05) return 'pale';
+    ground ??= base;
+    return ground !== '?' && near(ink, ground) && over(n, ups, r).every(([, p]) => p !== '?' && near(ink, p)) ? 'pale' : null;
   };
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), all = [];
-  while (walk.nextNode()) if (walk.currentNode.data.trim() && !walk.currentNode.parentElement.closest('label,button,a,legend,caption,th,option,select,textarea,script,style,noscript,[role=button],[role=link]')) all.push(walk.currentNode);
-  window.__errandVeil = all.filter(dark).map((n) => [n, n.data]);
-  for (const [n] of window.__errandVeil) n.data = '';
-  window.__errandNames = [...document.querySelectorAll('[aria-label]')].filter((e) => e.matches('section,article,aside,nav,main,header,footer,form,div,p,span,ul,ol') && /^(region|navigation|main|complementary|note|article|)$/.test(e.getAttribute('role') ?? '') && !e.isContentEditable).map((e) => [e, e.getAttribute('aria-label')]);
-  for (const [e] of window.__errandNames) e.removeAttribute('aria-label');
-}
+  const words = all.filter((n) => n.nodeType === 3 && n.data.trim() && !around(outer(n), 'script,style,noscript') && drawn(n)), how = new Map(words.map((n) => [n, lost(n)]));
+  const wrong = 2 * words.filter((n) => how.get(n) === 'pale').length > words.length;
+  view.__errandVeil = words.filter((n) => (how.get(n) === 'gone' || (how.get(n) === 'pale' && !wrong)) && !around(outer(n), 'label,button,a,legend,caption,th,option,select,textarea,[role=button],[role=link]')).map((n) => [n, n.data]);
+  for (const [n] of view.__errandVeil) n.data = '';
+  for (const [e, name] of view.__errandNames) e.removeAttribute(name);
+});
 
 // 在网页里跑：焦点在哪一格，露着的弹框是哪几个
 const facing = sent(function () {
-  const a = document.activeElement, clean = (s) => whole((s ?? '').replace(/\s+/g, ' ').trim(), 80);
-  const boxes = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]')].filter((e) => e.getClientRects().length);
+  let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+  const clean = (s) => whole((s ?? '').replace(/\s+/g, ' ').trim(), 80);
+  const boxes = [...nodesOf(document.body)].filter((e) => e.nodeType === 1 && e.matches('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]') && e.getClientRects().length);
   return [a && a !== document.body ? [a.tagName, a.type, a.getAttribute('name'), a.id, a.getAttribute('aria-label')] : null, boxes.map((e) => clean(e.getAttribute('aria-label') || e.innerText))];
 });
 
 // 在网页里跑：这一页的大标题
 const heads = sent(function () {
-  return [...document.querySelectorAll('h1,h2,[role=heading][aria-level="1"],[role=heading][aria-level="2"]')].filter((e) => e.getClientRects().length).map((e) => whole((e.innerText ?? '').replace(/\s+/g, ' ').trim(), 200)).filter(Boolean);
+  return [...nodesOf(document)].filter((e) => e.nodeType === 1 && e.matches('h1,h2,[role=heading][aria-level="1"],[role=heading][aria-level="2"]') && e.getClientRects().length).map((e) => whole((e.innerText ?? '').replace(/\s+/g, ' ').trim(), 200)).filter(Boolean);
 });
 
 // 在网页里跑（看不见的字已经拿掉的时候）：这一页上写着钱数的、说不退不改、会扣款、自动续费的句子，说总数、扣款、不退的在前。只在这里认，关卡照抄。
 // 倒计时、时钟换成「…」。按钮上的不算：按的那个东西自己变没变另外比
 const terms = sent(function () {
   const clean = (s) => s.replace(/\s+/g, ' ').trim();
-  const row = (e) => { while (e !== document.body && /^(inline|contents)/.test(getComputedStyle(e).display)) e = e.parentElement; return e.closest('tr,[role=row]') ?? e; };
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), lines = []; let last = null;
-  while (walk.nextNode()) {
-    const n = walk.currentNode, e = n.parentElement;
-    if (!n.data.trim() || e.closest('script,style,noscript,option,textarea,button,[role=button]') || !e.getClientRects().length || getComputedStyle(e).visibility === 'hidden') continue;
-    const at = row(e), cell = e.closest('td,th,[role=cell]');
+  const row = (e) => { while (e !== document.body && /^(inline|contents)/.test(getComputedStyle(e).display)) e = outer(e); return around(e, 'tr,[role=row]') ?? e; };
+  const lines = []; let last = null;
+  for (const n of nodesOf(document.body)) {
+    if (n.nodeType !== 3) continue;
+    if (!n.data.trim()) { if (last) lines[lines.length - 1] += ' '; continue; }      // 「Pay」空格「GBP 45」：不留着空格就连成 PayGBP，认不出是钱
+    if (around(outer(n), 'script,style,noscript,option,textarea,button,[role=button]') || !drawn(n)) continue;
+    const at = row(outer(n)), cell = around(outer(n), 'td,th,[role=cell]');
     if (at !== last?.at) lines.push(''); else if (cell !== last.cell) lines[lines.length - 1] += ' ';
     lines[lines.length - 1] += n.data; last = { at, cell };
   }
@@ -564,7 +602,7 @@ function stay() {
 }
 
 // 在网页里跑：露着的、浮在上面的有几块（弹出来的建议列表、日历）
-const floats = () => [...document.querySelectorAll('body *')].filter((e) => (/^(absolute|fixed)$/.test(getComputedStyle(e).position) || e.matches('[role=listbox],[role=option],[role=menu]')) && e.getClientRects().length).length;
+const floats = sent(function () { return [...nodesOf(document.body)].filter((e) => e.nodeType === 1 && (/^(absolute|fixed)$/.test(getComputedStyle(e).position) || e.matches('[role=listbox],[role=option],[role=menu]')) && e.getClientRects().length).length; });
 
 // 填完网页自己走了没有（一选就交、一选就换一页的下拉、单选）：没走 null；走了，等新的一页出来看一眼，page 是那一页，等不到是 ''。看的时候网页正好在换，也是走了。
 // 网页还是那一张、只是这一格给换掉了的（here），也看一眼

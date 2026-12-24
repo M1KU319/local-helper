@@ -1,4 +1,4 @@
-"""./do 的浏览器工具在几种少见的网页上：表单没写怎么交、两格一样的名字、网页改了填的值、一选就交、付款框嵌在别的网页里、很大的网页。
+"""./do 的浏览器工具在几种少见的网页上：表单没写怎么交、两格一样的名字、网页改了填的值、一选就交、付款框嵌在别的网页里、很大的网页、各种写法的颜色、网页组件（影子 DOM）。
 浏览器工具是真的，浏览器是不露面的 WKWebView，关卡写的那一行由测试照约定写（test_errand_browser.Tool）；网页是编的，网站收到什么记在 Site.got 里。不用模型，不碰数据库，不碰 Chrome。"""
 
 from __future__ import annotations
@@ -177,3 +177,84 @@ def test_a_big_page(visit) -> None:
     bad, text = t.do("find", {"text": "记录 299"})
     assert not bad and "不能修改第 299 条" in text
     json.dumps(t.state, ensure_ascii=False).encode()
+
+
+# ───────────── 人看得见的，它也看得见 ─────────────
+
+COLORS = {      # 底、看得见的字、和底一样的字
+    "rgb": ("rgb(255 255 255)", "#111", "rgb(254, 254, 254)"), "hsl": ("hsl(210 40% 98%)", "hsl(222 47% 11%)", "hsl(210 40% 98%)"), "hwb": ("hwb(0 100% 0%)", "hwb(0 5% 95%)", "hwb(0 99% 0%)"),
+    "oklch": ("oklch(1 0 0)", "oklch(0.145 0 0)", "oklch(0.995 0 0)"), "oklab": ("oklab(1 0 0)", "oklab(0.2 0 0)", "oklab(0.995 0 0)"), "lab": ("lab(100 0 0)", "lab(10 0 0)", "lab(99.5 0 0)"), "lch": ("lch(100 0 0)", "lch(10 0 0)", "lch(99.5 0 0)"),
+    "p3": ("color(display-p3 1 1 1)", "color(display-p3 0.1 0.1 0.1)", "color(display-p3 0.99 0.99 0.99)"), "srgb": ("color(srgb 1 1 1)", "color(srgb 0 0 0)", "color(srgb 0.99 0.99 0.99)"), "mix": ("color-mix(in oklab, white, black 1%)", "color-mix(in oklab, white, black 90%)", "color-mix(in oklab, white, black 1%)"),
+    "深色的底": ("oklch(0.145 0 0)", "oklch(0.985 0 0)", "oklch(0.15 0 0)"),
+}
+
+
+def drawn(name: str, body: str, style: str = "", head: str = "") -> str:
+    """编一页，返回它的路径。"""
+    PAGES[f"/{name}"] = HEAD + f"<title>编的一页</title>{head}<style>{style}</style><h1>见：标题</h1><p>见：第一段</p><p>见：第二段</p>{body}"
+    return f"/{name}"
+
+
+@pytest.mark.parametrize("name", COLORS)
+def test_every_way_to_write_a_color(visit, name: str) -> None:
+    """颜色用什么写法都一样：看得见的都在，和底一个颜色的拿掉。"""
+    ground, ink, same = COLORS[name]
+    t = visit(drawn("colors", f"<p style='color:{same}'>藏：和底一样</p><div><p>见：没写底色的一层里面</p></div>", f"body {{ background: {ground}; color: {ink} }}"))
+    assert t.shown.count("见：") == 4 and "藏：" not in t.shown + t.state["text"], t.shown
+
+
+UNSURE = {      # 看不准的，一个字都不拿
+    "底是半透明的": "<div style='background:rgb(255 255 255 / 50%)'><p style='color:#fff'>见：这一句</p></div>", "半透明的 oklch": "<div style='background:oklch(1 0 0 / 0.5)'><p style='color:#fff'>见：这一句</p></div>",
+    "底是渐变": "<div style='background:linear-gradient(#fff, #fff)'><p style='color:#fff'>见：这一句</p></div>", "压在图上": "<div style='position:relative;height:40px'><canvas style='position:absolute;inset:0;width:100%;height:40px'></canvas><p style='position:relative;color:#fff'>见：这一句</p></div>",
+    "渐变的大字": "<p style='color:transparent;background:linear-gradient(red, blue);-webkit-background-clip:text;background-clip:text'>见：这一句</p>", "渐变的大字，另一种写法": "<p style='-webkit-text-fill-color:transparent;background:linear-gradient(red, blue);-webkit-background-clip:text'>见：这一句</p>",
+    "字的颜色另写的": "<p style='color:#fff;-webkit-text-fill-color:#111'>见：这一句</p>",
+}
+
+
+@pytest.mark.parametrize("name", UNSURE)
+def test_not_sure_is_seen(visit, name: str) -> None:
+    """底看不准的、字是渐变画出来的：当看得见。"""
+    t = visit(drawn("unsure", UNSURE[name] + "<p style='color:#fff'>藏：白底白字</p>"))
+    assert "见：这一句" in t.shown and "藏：" not in t.shown, t.shown
+
+
+@pytest.mark.parametrize("how", ["<meta name=color-scheme content=dark>", "<style>:root { color-scheme: dark }</style>"])
+def test_a_dark_page_without_a_color(visit, how: str) -> None:
+    """网页说自己是深色的、没写底色：底是浏览器给的深色，白字看得见。"""
+    t = visit(drawn("dark", "<p style='color:#fff'>见：白字</p><p style='color:Canvas'>藏：和底一样</p>", "", how))
+    assert t.shown.count("见：") == 4 and "藏：" not in t.shown, t.shown
+
+
+def test_most_of_the_page_cannot_be_unseen(visit) -> None:
+    """照颜色判，一半以上都看不见：是认错了（这一页是反着混出来的颜色），一段都不拿。移出屏幕的照样拿。"""
+    t = visit(drawn("blend", "<label>见：姓名 <input></label><p style='position:absolute;left:-9999px'>藏：移出屏幕</p>", "body { background: #fff } h1, p, label { color: #fff; mix-blend-mode: difference }"))
+    assert t.shown.count("见：") == 5 and "藏：" not in t.shown, t.shown            # 格子的名字又算一处
+
+
+PARTS = """<shop-pay><p slot=note>见：付款以后不退款。</p></shop-pay><form action=/send><x-key>提交订单</x-key></form><script>
+const part = (name, html) => customElements.define(name, class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = html } });
+part('x-sum', '<style>:host { display: contents }</style><span>见：合计</span> <b>¥1,900</b>');
+part('x-key', '<button type=button><slot></slot></button>');
+part('shop-pay', '<h2>见：结账</h2><x-sum></x-sum><p style="color:#fff">藏：白字</p><form><slot name=note></slot><label>见：备注 <input></label><button>见：确认付款</button></form><select><option>请选择</option>' + '<option>一项</option>'.repeat(50) + '</select>')</script>"""
+
+
+def test_the_parts_a_page_is_made_of(visit) -> None:
+    """网页组件里的：写着的钱、不退款、大标题、付款按钮边上的几句都看得见；藏着的字拿掉，看完放回去；长的下拉收起来；组件里的按钮知道自己在外面哪张表单里。"""
+    t = visit(drawn("parts", PARTS))
+    st, key = t.state, {i["text"]: i for i in t.state["items"].values() if i["role"] == "button"}
+    assert st["terms"] == ["见：合计 ¥1,900", "见：付款以后不退款。"] and "见：结账" in st["heads"]
+    assert "见：付款以后不退款。" in key["见：确认付款"]["words"] and "提交订单" in json.loads(key["提交订单"]["sig"])["text"] and key["提交订单"]["form"] and key["提交订单"]["box"] != key["见：确认付款"]["box"]
+    assert "藏：" not in t.shown and "共 51 项" in t.shown and 'option "一项' not in t.shown, t.shown
+    left = "document.querySelector('shop-pay').shadowRoot"
+    PAGES["/parts"] += f"<button onclick=\"document.title = {left}.querySelector('p').textContent + {left}.querySelectorAll('[aria-hidden]').length\">看看</button>"
+    t = visit("/parts")
+    t.click('button "看看')
+    assert t.state["title"] == "藏：白字0"
+
+
+def test_a_page_inside_the_page(visit) -> None:
+    """同一个网站嵌进来的一页：看的时候里面藏着的字也拿掉，看完放回去。"""
+    PAGES["/inner"] = HEAD + "<p>见：里面</p><p>见：里面二</p><p id=x style='position:absolute;left:-9999px'>藏：里面的</p><script>new MutationObserver((all) => all.forEach(() => { parent.saw.textContent += '[' + x.textContent + ']' })).observe(x, { characterData: true, subtree: true })</script>"
+    t = visit(drawn("frames", "<p id=saw></p><iframe src=/inner></iframe>"))
+    time.sleep(0.5)
+    assert "[藏：里面的]" in t.do("look")[1]

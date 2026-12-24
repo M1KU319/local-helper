@@ -370,7 +370,7 @@ def test_an_old_number(hands: Tool) -> None:
 # ───────────── 说钱的句子 ─────────────
 
 MONEY = [      # 网页上的一段、记下来的几句
-    ("<p>票价 500 元，可以退</p><p>地址：长寿路 17 号</p>", ["票价 500 元，可以退"]), ("<p>Total: <b>£120.50</b></p>", ["Total: £120.50"]), ("<p>总价</p><p>¥1,280</p>", ["总价 ¥1,280"]),
+    ("<p>票价 500 元，可以退</p><p>地址：长寿路 17 号</p>", ["票价 500 元，可以退"]), ("<p>Total: <b>£120.50</b></p>", ["Total: £120.50"]), ("<p><span>Pay</span> <b>GBP 45</b></p>", ["Pay GBP 45"]), ("<p>总价</p><p>¥1,280</p>", ["总价 ¥1,280"]),
     ("<table><tr><td>房费</td><td>880 元</td></tr><tr><td>早餐</td><td>包含</td></tr></table>", ["房费 880 元"]), ("<p>本票不退不改。请提前到场。</p>", ["本票不退不改。"]), ("<p>到期自动续费，可随时取消。</p>", ["到期自动续费，可随时取消。"]),
     ("<p>This booking is non-refundable. Breakfast is included.</p>", ["This booking is non-refundable."]), ("<p>Your card will be charged today.</p>", ["Your card will be charged today."]), ("<p>You cannot cancel after booking.</p>", ["You cannot cancel after booking."]),
     ("<p>订金 USD 50，取消不予退还</p>", ["订金 USD 50，取消不予退还"]), ("<p>还剩 09:41，超时自动取消，应付 60 元</p>", ["还剩 …，超时自动取消，应付 60 元"]), ("<p>Pay £20 within 9 min 41 sec</p>", ["Pay £20 within …"]), ("<p>30 分钟内可以免费取消，之后收 50 元</p>", ["30 分钟内可以免费取消，之后收 50 元"]),
