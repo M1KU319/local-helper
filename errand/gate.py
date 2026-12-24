@@ -46,7 +46,7 @@
   · 记着的每一条、他随口说的健康、钱、身份、案底、信仰，和要填的那一格各认一遍是哪一类（topics.py）：对得上才不问；对不上、哪一边认不出，停下来问他。
     单位名、住处的一截是照记着的事里带的名字和类型认的（orders.marks），一样的规矩。他亲手打的、说着它的那一小句叫写在这一格的（topics.points）不问。
   · 证件号、电话这类长号码（“关于我”里的，和他刚说的）只能进问它的那一格；隔开写、插字、汉字数字、倒着写、只写一截（五位以上）都认得出。
-  · 同意条款、声明、签名：勾选、单选、下拉、文本框里打的「我同意」、签名格一样，都停下来问；整个就是「否」「不同意」这几个字的才算没同意，认不出的当同意；
+  · 同意条款、声明、签名（声明、签署那一组下面写名字的一格也是）：勾选、单选、下拉、文本框里打的「我同意」、签名格一样，都停下来问；整个就是「否」「不同意」这几个字的才算没同意，认不出的当同意；
     问的是「不同意……」「拒绝……」的，选什么都问。同意、声明不查模型写的出处：他在框里点头才算，模型写错了出处
     也不拦，免得它转去对话里要他亲口说“同意”（12-21 真模型两遍卡在这里）。
   · 填过的格子被网页清空、改掉了（kept.py，退回前一页时常有）：再给它看那一页时当场说；离开这一页时（下一步、保存、提交……）必填的还空着、填过的没了，
@@ -124,7 +124,9 @@ HANDS_IN = re.compile(r"(?<![社外成])交(?![通流易际友叉])|递|呈|上�
 AGREE = re.compile(r"同意|接受|条款|声明|承诺|授权|协议|隐私|知悉|知晓|知情|已阅读|已读|阅读并|属实|真实|保证|允许|签署|异议|愿意|自愿|服从|遵守|承担|agree|accept|consent|\bterms\b|declar|certif|privacy|"
                    r"\bconfirm|authori[sz]|have read|acknowledge|i understand|undertake|comply|abide|\ballow\b|permission", re.I)
 AGREE_HOW = "同意、声明这一类用 fill 填「勾上」（选项写那一项的字），basis 写 guess，source 写为什么要勾。程序会弹框请用户点头，他点了才勾；不要在对话里另外问他。"
-SIGN = re.compile(r"签名|签字|签署|signature|\bsign\b(?![ -]?(?:in|up|on|out)\b)|initials", re.I)
+SIGN = re.compile(r"签名|签字|签署|signature|signatory|\bsign\b(?![ -]?(?:in|up|on|out)\b)|initials|\btype your (?:full |legal )*name\b|\bprinted name\b|输入[^，。]{0,8}姓名以", re.I)
+SIGNED = re.compile(r"声明|确认|承诺|授权|委托书|签(?![证发到约注收])|declar|certif|attest|undertak|\bsign(?:ed|ing)?\b(?![ -]?(?:in|up|on|out)\b)", re.I)      # 这一组是声明、签署：下面写名字的一格也是签名
+NAME_CELL = re.compile(r"姓名|名字|\bnames?\b", re.I)
 ANSWER = re.compile(rf"{YES_NO.pattern}|是的|不是|有的|没|需要|不需要|不用|y|n|none", re.I)                 # 是、否这类回答：一处出处都没有的，弹框问
 REPLY = re.compile(r"(?:(?<![a-z])(?:yes|no|none|true|false|y|n|i|have|not|never|all|both|to|of|them|those|these|the|for|answer|is|it)(?![a-z])|不需要|不[是用]|需要|从来|上面|问题|第?[\d一二两三四五六七八九十几]++"
                    r"|[是否有无没我都全也就填选写答说过这那个格项条吧的了啊嗯对]|[\W_])++", re.I)      # 他那一小句只有这些：是在回它停下来问的那一问（replied）
@@ -132,8 +134,13 @@ CONSENT = re.compile(r"同意|接受|授权|允许|愿意|自愿|agree|accept|co
 KNOWS = re.compile(r"明白|了解|知道|清楚|理解|将被|会被|\b(?:understand|aware|(?:will|may) be)\b", re.I)                    # 「我明白信息不实将被拒签」：说的是后果，不是他有没有过
 REFUSED = re.compile(r"(?:我)?(?:否|不|不是|不同意|不接受|不愿意?|不需要|不要|不用|不授权|不允许|不参加|不服从|拒绝|无|没有|无需|暂不同意)|no|none|never|n|disagree|decline|reject|refuse|no,? thank(?:s| you)"
                      r"|i (?:disagree|decline|refuse)|(?:i )?(?:do not|don't) (?:agree|accept|consent|authori[sz]e|allow)", re.I)      # 同意的事上选了这几样，整个就是这几个字的，才算没同意；认不出的当同意，弹框
-AGAINST = re.compile(r"(?:不|未|拒绝|反对)(?:想|愿意?|希望|再)?(?:同意|接受|接收|授权|允许|参加|分享|共享|公开|使用|收到)|(?<!被)拒绝(?!入境|过|签)|反对|\bopt(?:ing)?[ -]?out\b|\b(?:do not|don't|not)\b[^.?!]{0,20}\b(?:agree|accept|consent|allow|share|contact|send|receive|use|want)\b"
+AGAINST = re.compile(r"(?:不|未|拒绝|反对)(?:想|愿意?|希望|再)?(?:同意|接受|接收|授权|允许|参加|分享|共享|公开|使用|收到)|(?<!被)拒绝(?!入境|过|签)|反对|退订|拒收|屏蔽|免打扰|取消(?:订阅|接收|授权|推送)|停止(?:接收|发送|推送)|(?:不要?|别|勿|禁止)[^，。]{0,12}(?:给|提供|发送?|推送|透露|共享|分享|联系|打扰)|\bopt(?:ing)?[ -]?out\b|\bunsubscribe\b|\bstop (?:send|receiv|contact)|\b(?:do not|don't|not)\b[^.?!]{0,20}\b(?:agree|accept|consent|allow|share|contact|send|receive|use|want)\b"
                      r"|\b(?:disagree|decline|object to|refuse|withhold)\b", re.I)      # 这一格问的是「不同意……」：选「否」、不勾反倒是同意了，选什么都弹框
+# 预先勾好的一项是接收推广、订阅、把资料给别人：去掉不用问。带着 NOT_PROMO 这些字的不算：去掉了他会漏掉一个提醒、一条通知
+PROMO = re.compile(r"推广|营销|促销|广告|特惠|优惠|电子报|周刊|月刊|资讯|新品|订阅|推荐产品|marketing|promotion|newsletter|mailing list|special offers?|exclusive offers?|\boffers\b|\bdeals\b|discounts|\bads\b|advertis|new products"
+                   r"|(?:信息|资料|数据|隐私)[^，。]{0,12}(?:合作|第三方|关联|广告商|赞助商|其他公司)|(?:合作|第三方|关联|广告商|赞助商|其他公司)[^，。]{0,12}(?:信息|资料|数据)"
+                   r"|\b(?:share|pass|sell|disclose|provide)\b[^.]{0,40}\b(?:partners?|third[ -]part(?:y|ies)|affiliate[sd]?|sponsors)\b", re.I)
+NOT_PROMO = re.compile(r"提醒|到期|订单|预[订约定]|航班|行程|进度|结果|物流|账单|安全|付款|价|续|remind|expir|booking|\border\b|flight|status|results?\b|security|\bbill|renew|price|pay", re.I)
 # 文本框里打的同意：整个就是「我同意」这样的话；或者这一格写着请打这几个字
 TYPED = re.compile(r"(?:我|本人)?(?:已经?(?:仔细|认真|完整|全部|完全)*(?:阅读|读过|知悉|知晓|了解|明白|理解)(?:[^。;；\n]{0,40})|(?:(?:仔细|认真|完整)?(?:阅读|知悉|了解)并)?(?:完全|自愿|郑重)*(?:同意(?!书)|接受(?!过)|确认(?![号码函书件邮])|承诺(?!书)|声明(?!书)|保证(?![金人书])|授权(?!书))[^。;；\n]{0,40})"
                    r"|(?:yes,? )?(?:(?:i|we) )?(?:have |hereby |fully |do |read and |understand and )*(?:agreed?|accept(?:ed)?|understand|understood|confirm(?:ed)?|certify|consent|acknowledge|declare|authori[sz]e|attest|undertake)\b[^\n]{0,200}", re.I)
@@ -1030,9 +1037,11 @@ def fill(a: dict, st: dict) -> dict:
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上{what}：{heard_as}对的话你点头。"}
     if value == "勾上" and check and not any(len(flat(label)) > 1 and stated(label, quoted(c)) for c in his):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上勾上「{name}」。你没说过要勾这一项，要你点头。"}
+    if value == "不勾" and i["value"] == "勾上" and (NOT_PROMO.search(asked) or not PROMO.search(asked)) and not any(stated(label, quoted(c)) or topics.same_matter(f"{label} {i['group']}", said_of(c)) for c in his):
+        return out | {"decision": "ask", "why": f"要在 {i['host']} 上去掉预先勾好的「{name}」。你没说过不要这一项，要你点头。"}
     if answer and not his and not (REFUSED.fullmatch(tidy) and CONSENT.search(asked)):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上把「{name}」{'选' if pick else '填'}成「{value}」：没有依据，是猜的。对的话你点头。"}
-    if i["choice"] is None and not i["options"] and not check and SIGN.search(f"{label} {i['group']}") and not DATE_FIELD.search(label):
+    if i["choice"] is None and not i["options"] and not check and (SIGN.search(f"{label} {i['group']}") or SIGNED.search(i["group"]) and NAME_CELL.search(label)) and not DATE_FIELD.search(label):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上签名：「{title}」填「{value}」。签名要你点头。"}
     return out
 
