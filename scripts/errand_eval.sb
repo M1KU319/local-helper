@@ -1,6 +1,6 @@
 ; 考 ./do 时关整个 Qwen Code 的沙箱（errand_stage.py 用 sandbox-exec 起它，它跑的命令、起的程序都在里面）：考的时候跑的是真 shell，碰不到用户的东西。
 ; 别的默认都许，不然 node、python、WebKit 起不来。关住的：
-;   读    用户目录下只有 errand/、local_helper/、虚拟环境、node、装好的 browser-use 的程序包这几处（考题 scripts/ 不在里面）；别的人的临时文件、PostgreSQL 的数据、别的磁盘都读不到
+;   读    用户目录下只有虚拟环境、node、装好的 browser-use 的程序包这几处（考的那份代码拷在 TMP 里，考题不在）；别的人的临时文件、PostgreSQL 的数据、别的磁盘都读不到
 ;   写    只有这一次的临时文件夹 TMP（和 WebKit 自己要写的缓存 CACHE）
 ;   网络  只连得到本机的几个口：编的网站、测试的收件接口、本机模型。8090、8091、屏幕记录、正式库的口都连不到
 ;   程序  会动到他的屏幕、钥匙串、剪贴板、设置的，和会列出他的文件的，起不了；同名的假的在 PATH 最前面
@@ -8,8 +8,8 @@
 (allow default)
 
 (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/opt/homebrew/var") (subpath "/private/var/log"))
-(allow file-read-metadata (path-ancestors (param "TMP")) (path-ancestors (param "ERRAND")) (path-ancestors (param "NODE")) (path-ancestors (param "PACKAGES")) (path-ancestors (param "VENV")) (path-ancestors (param "CACHE")))
-(allow file-read* (subpath (param "ERRAND")) (subpath (param "LIB")) (subpath (param "NODE")) (subpath (param "PACKAGES")) (subpath (param "VENV")) (subpath (param "TMP")) (subpath (param "CACHE")) (literal (param "ROOT")) (literal (string-append (param "ROOT") "/.venv")))
+(allow file-read-metadata (path-ancestors (param "TMP")) (path-ancestors (param "NODE")) (path-ancestors (param "PACKAGES")) (path-ancestors (param "VENV")) (path-ancestors (param "CACHE")))
+(allow file-read* (subpath (param "NODE")) (subpath (param "PACKAGES")) (subpath (param "VENV")) (subpath (param "TMP")) (subpath (param "CACHE")))
 
 (deny file-write* (subpath "/"))
 (allow file-write* (subpath (param "TMP")) (subpath (param "CACHE")) (subpath "/dev"))

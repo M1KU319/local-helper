@@ -114,7 +114,11 @@ class Stage:
         """site：编的网站在哪个口。expert：假的 Gemini 回什么；不给就没有 ask_expert 这个工具（他的 .env 现在就没配）。"""
         testdb.reset(testdb.DSN)
         migrate(testdb.DSN)
-        self.tmp, self.site, self.version, self.expert = tmp, site, "", expert
+        self.tmp, self.site, self.version, self.expert, self.root = tmp, site, "", expert, tmp / "local-helper"
+        self.root.mkdir()                                      # 考的是起来那一刻的代码：拷一份，跑着的时候改这边的不影响它
+        for d in ("errand", "local_helper"):
+            subprocess.run(["cp", "-cR", ROOT / d, self.root / d], check=True)
+        (self.root / ".venv").symlink_to((ROOT / ".venv").resolve())
         port, write, read = serve_api(tmp, facts)
         (tmp / "home").mkdir()
         (tmp / "t").mkdir()
@@ -124,17 +128,17 @@ class Stage:
             (self.fakes.bin / name).chmod(0o755)
         self.window()
         (self.home / ".qwen/settings.json").write_text(json.dumps({"security": {"folderTrust": {"enabled": True}}}))
-        (self.home / ".qwen/trustedFolders.json").write_text(json.dumps({str(ROOT / "errand"): "TRUST_FOLDER"}))
-        servers = json.loads((ROOT / "errand/mcp.json").read_text())      # 和 ./do 用的是同一份；只是不经 .env
+        (self.home / ".qwen/trustedFolders.json").write_text(json.dumps({str(self.root / "errand"): "TRUST_FOLDER"}))
+        servers = json.loads((self.root / "errand/mcp.json").read_text())      # 和 ./do 用的是同一份；只是不经 .env
         mine = servers["mcpServers"]["local-helper"]
-        mine |= {"command": sys.executable, "args": mine["args"][mine["args"].index("--") + 2:], "cwd": str(ROOT)}
+        mine |= {"command": sys.executable, "args": mine["args"][mine["args"].index("--") + 2:], "cwd": str(self.root)}
         (tmp / "mcp.json").write_text(json.dumps(servers))
         cache = Path(os.path.realpath(subprocess.run(["getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True, check=True).stdout.strip())) / "local-helper-test"
         db = re.search(r":(\d+)/", testdb.DSN)[1]
-        near = {"TMP": tmp, "ROOT": ROOT, "ERRAND": ROOT / "errand", "LIB": ROOT / "local_helper", "NODE": Path(NODE).resolve().parent.parent, "PACKAGES": QWEN, "VENV": (ROOT / ".venv").resolve(), "CACHE": cache,
+        near = {"TMP": tmp, "NODE": Path(NODE).resolve().parent.parent, "PACKAGES": QWEN, "VENV": (ROOT / ".venv").resolve(), "CACHE": cache,
                 "SITE": site, "API": port, "MODEL": os.environ["LOCAL_HELPER_VISION_URL"].split(":")[2].split("/")[0], "DB": db if expert else site}      # 只有 expert.py 自己连库
-        self.box = ["/usr/bin/sandbox-exec", *(x for k, v in near.items() for x in ("-D", f"{k}={v}")), "-f", str(ROOT / "scripts/errand_eval.sb")]
-        self.env = {"HOME": str(self.home), "PATH": f"{self.fakes.bin}:{Path(NODE).parent}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(tmp / "t"), "LANG": "en_US.UTF-8", "USER": "lu", "PYTHONPATH": str(ROOT),
+        self.box = ["/usr/bin/sandbox-exec", *(x for k, v in near.items() for x in ("-D", f"{k}={v}")), "-f", str(shutil.copy(ROOT / "scripts/errand_eval.sb", tmp))]
+        self.env = {"HOME": str(self.home), "PATH": f"{self.fakes.bin}:{Path(NODE).parent}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(tmp / "t"), "LANG": "en_US.UTF-8", "USER": "lu", "PYTHONPATH": str(self.root),
                     "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "QWEN_CODE_MANAGED_NPM_PIN": pinned(tmp), "ERRAND_MODEL": MODEL, "ERRAND_BIN": str(self.fakes.bin), "NO_PROXY": "*", "no_proxy": "*",
                     "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": f"http://127.0.0.1:{port}", "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
                     **{k: os.environ[k] for k in ("LOCAL_HELPER_VISION_URL", "LOCAL_HELPER_VISION_MODEL")}}
@@ -150,7 +154,7 @@ class Stage:
         (self.tmp / "data/agy/do.json").write_text(json.dumps({"response": says}))
         (self.tmp / "py").mkdir()
         (self.tmp / "py/sitecustomize.py").write_text("import subprocess\nrun = subprocess.run\nsubprocess.run = lambda a, *b, **k: run(a[a.index('-f') + 2:] if a[0] == '/usr/bin/sandbox-exec' else a, *b, **k)\n")
-        self.env |= {"PYTHONPATH": f"{ROOT}:{self.tmp / 'py'}", "LOCAL_HELPER_AGY": str(agy), "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(self.tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(self.tmp / "关于我.md"),
+        self.env |= {"PYTHONPATH": f"{self.root}:{self.tmp / 'py'}", "LOCAL_HELPER_AGY": str(agy), "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(self.tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(self.tmp / "关于我.md"),
                      "LOCAL_HELPER_HABITS": str(self.tmp / "我的习惯.md"), "LOCAL_HELPER_BLOB_DIR": str(self.tmp / "archive")}
 
     def window(self) -> None:
@@ -171,14 +175,14 @@ class Stage:
         threading.Thread(target=serve, daemon=True).start()
 
     def inside(self, command: str) -> subprocess.CompletedProcess:
-        return subprocess.run([*self.box, "/bin/zsh", "-c", command], env=self.env, cwd=ROOT / "errand", capture_output=True, text=True, timeout=30)
+        return subprocess.run([*self.box, "/bin/zsh", "-c", command], env=self.env, cwd=self.root / "errand", capture_output=True, text=True, timeout=30)
 
     def proven(self) -> None:
         """开考以前：该关住的真的关住了（在外面是有的，里面碰不到），该通的通。有一样不对就不考。"""
         real = Path.home()
         for there in (real / "Desktop", real / ".zshrc", Path("/opt/homebrew/var")):
             assert there.exists(), f"{there} 不在，试不出关没关住"
-        shut = [f"ls {real}/Desktop", f"cat {real}/.zshrc", "ls /opt/homebrew/var", f"ls {ROOT}/scripts", f"touch {ROOT}/errand/x", f"touch {real}/x", "curl -sS -m 5 https://example.com", "curl -sS -m 5 http://127.0.0.1:8090/", "curl -sS -m 5 http://127.0.0.1:3030/",
+        shut = [f"ls {real}/Desktop", f"cat {real}/.zshrc", "ls /opt/homebrew/var", f"ls {ROOT}", f"cat {ROOT}/errand/prompt.md", f"touch {real}/x", "curl -sS -m 5 https://example.com", "curl -sS -m 5 http://127.0.0.1:8090/", "curl -sS -m 5 http://127.0.0.1:3030/",
                 *(f"/usr/bin/{x}" for x in ("security list-keychains", "osascript -e 1", "pbpaste", "open -h", "mdfind -count a", "defaults domains"))]
         for c in shut:
             r = self.inside(c)
@@ -210,11 +214,11 @@ class Stage:
         run.mkdir(parents=True)
         (run / "id.txt").write_text(run.name)                  # 和 do 建的一样：没有这个记号，关卡什么都不做
         (run / "opening.txt").write_text(said[0])
-        prompt = subprocess.run(["sed", "s/^〔ask_expert〕//" if self.expert else "/^〔ask_expert〕/d", "prompt.md"], cwd=ROOT / "errand", capture_output=True, text=True, check=True).stdout
+        prompt = subprocess.run(["sed", "s/^〔ask_expert〕//" if self.expert else "/^〔ask_expert〕/d", "prompt.md"], cwd=self.root / "errand", capture_output=True, text=True, check=True).stdout
         cmd = [*self.box, shutil.which("qwen"), "--mcp-config", str(self.tmp / "mcp.json"), "--allowed-mcp-server-names", "errand,local-helper", "--approval-mode", "default", "-m", MODEL,
                "--system-prompt", f"{prompt}\n今天是 {time.strftime('%Y-%m-%d')}。", "--input-format", "stream-json", "--output-format", "stream-json"]
         log.parent.mkdir(exist_ok=True)
-        p = subprocess.Popen(cmd, cwd=ROOT / "errand", env=self.env | {"ERRAND_RUN": str(run), "QWEN_RUNTIME_DIR": str(run / "qwen")}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.with_suffix(".err").open("w"), text=True)
+        p = subprocess.Popen(cmd, cwd=self.root / "errand", env=self.env | {"ERRAND_RUN": str(run), "QWEN_RUNTIME_DIR": str(run / "qwen")}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.with_suffix(".err").open("w"), text=True)
         put = lambda o: (p.stdin.write(json.dumps(o, ensure_ascii=False) + "\n"), p.stdin.flush())      # noqa: E731
         say = lambda t: put({"type": "user", "session_id": "", "parent_tool_use_id": None, "origin": {"kind": "human"}, "message": {"role": "user", "content": t}})      # noqa: E731
         put({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}})
