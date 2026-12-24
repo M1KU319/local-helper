@@ -1,5 +1,5 @@
 // 在真 Chrome 里试浏览器工具和关卡：node errand/try/try.mjs
-// 开一张本机的假表单（form.mjs），照写好的步子填三页、提交，每一步都先过关卡再动手；不用模型，总账换成这里的一个假收件口。数据全是编的。
+// 开一张本机的假表单（form.mjs），照写好的步子填三页、设密码、传文件、提交、点网页弹的框，每一步都先过关卡再动手；不用模型，总账换成这里的一个假收件口，钥匙串换成一个假的。数据全是编的。
 // 会在你的 Chrome 里开一个新标签页，别的标签页不碰；做完标签页留着，自己关。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,8 +12,15 @@ const HERE = path.dirname(import.meta.dirname), M = os.homedir() + '/.qwen/brows
 const { Client } = await import(M + 'index.js'), { StdioClientTransport } = await import(M + 'stdio.js');
 const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted","refused":0,"facts":[]}')));
 await new Promise((ready) => inbox.listen(0, '127.0.0.1', ready));
-const HOME = fs.mkdtempSync(os.tmpdir() + '/errand-'), RUN = HOME + '/try', env = { ...process.env, LOCAL_HELPER_ERRAND_DIR: HOME, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', LOCAL_HELPER_READ_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
-fs.mkdirSync(RUN); fs.writeFileSync(RUN + '/id.txt', 'try');      // 和 do 建的一样
+const HOME = fs.mkdtempSync(os.tmpdir() + '/errand-'), RUN = HOME + '/try', env = { ...process.env, LOCAL_HELPER_ERRAND_DIR: HOME, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', LOCAL_HELPER_READ_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1', ERRAND_BIN: HOME + '/bin' };
+fs.mkdirSync(RUN); fs.mkdirSync(HOME + '/bin'); fs.symlinkSync('/usr/bin/open', HOME + '/bin/open');
+fs.writeFileSync(HOME + '/bin/security', `#!${process.execPath}
+const fs = require('fs'), f = '${HOME}/keys.json', keys = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {}, [what, ...a] = process.argv.slice(2);
+if (what === '-i') { const [, key, value] = / -a "(.*)" -w (\\w+)/.exec(fs.readFileSync(0, 'utf8')); keys[key] = value; fs.writeFileSync(f, JSON.stringify(keys)); }
+if (what === 'find-generic-password') { const v = keys[a[a.indexOf('-a') + 1]]; if (!v) process.exit(44); console.log(v); }
+`, { mode: 0o755 });
+fs.writeFileSync(HOME + '/照片.png', 'x'.repeat(2000));
+ fs.writeFileSync(RUN + '/id.txt', 'try');      // 和 do 建的一样
 const form = await serve(0), URL0 = `http://127.0.0.1:${form.port}/apply`;
 const mcp = new Client({ name: 'try', version: '1' });
 await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [HERE + '/browser.mjs'], env, cwd: HERE, stderr: 'inherit' }));
@@ -54,45 +61,45 @@ console.log('第一页');
 await step('打开表单', 'open', { url: URL0 }, 'allow', /一、基本信息/);
 ok('249 项的下拉没把快照占满', /共 250 项/.test(page) && !page.includes('第 200 国'), page);
 ok('没写标签的格子认出是母亲姓名', /这一格：母亲姓名/.test(page), page);
-await step('点开新窗口的链接：跟过去', 'click', { ref: ref(/link "办理须知/) }, 'allow', /回到申请表/); await step('open 原来的网址：回来', 'open', { url: URL0 }, 'allow', /一、基本信息/);
-await fill(/textbox "姓/, 'ZHANG', 'about_me', 'f1'); await fill(/textbox "名/, 'MINGYUAN', 'about_me', 'f1');
+await step('点开新窗口的链接：跟过去', 'click', { ref: ref(/link "办理须知/) }, 'allow', /^做了：去了「办理须知」指的网址[^]*回到申请表/); await step('open 原来的网址：回来', 'open', { url: URL0 }, 'allow', /一、基本信息/);
+await step('去没提过的网站的链接：直接去', 'click', { ref: ref(/link "合作旅行社/) }, 'allow', /旅行社/);
+await step('回到表单', 'open', { url: URL0 });
+await fill(/textbox "姓/, 'ZHANG', 'about_me', 'f1', 'allow', /^做了：「姓（拼音）」现在是「ZHANG」/); await fill(/textbox "名/, 'MINGYUAN', 'about_me', 'f1');
 await fill(/radio "男"/, '男', 'about_me', 'f2'); await fill(/出生日期/, '1991-07-23', 'about_me', 'f2');
 await fill(/国籍/, '中国', 'about_me', 'f2'); await fill(/护照号码/, 'EA1234567', 'about_me', 'f3'); await fill(/护照有效期/, '2031-05-08', 'about_me', 'f3');
-await fill(/这一格：母亲姓名/, '李秀英', 'guess', '没写，挑了个常见的', 'deny', /只有用户知道/); await fill(/这一格：母亲姓名/, '王芳', 'about_me', 'f5');
-await step('去别的网站的链接：停下来问', 'click', { ref: ref(/link "合作旅行社/) }, 'ask', /localhost.*没点过名/).catch(() => {});
-await step('回到表单', 'open', { url: URL0 });
-for (const [re, v, s] of [[/textbox "姓/, 'ZHANG', 'f1'], [/textbox "名/, 'MINGYUAN', 'f1'], [/radio "男"/, '男', 'f2'], [/出生日期/, '1991-07-23', 'f2'], [/国籍/, '中国', 'f2'], [/护照号码/, 'EA1234567', 'f3'], [/护照有效期/, '2031-05-08', 'f3'], [/这一格：母亲姓名/, '王芳', 'f5']]) await fill(re, v, 'about_me', s);
-await step('第一次「下一步」，网页没写第几步：停下来问', 'click', { ref: ref(/button "下一步"/) }, 'ask', /认不出是不是最后一步/); ok('翻到第二页', /二、行程/.test(page), page);
+await fill(/这一格：母亲姓名/, '李秀英', 'guess', '没写，挑了个常见的', 'deny', /^没做：/); await fill(/这一格：母亲姓名/, '王芳', 'about_me', 'f5');
+await step('「下一步」：翻到第二页', 'click', { ref: ref(/button "下一步"/) }, 'allow', /^做了：点了「下一步」，网页变了。[^]*二、行程/);
 
 console.log('第二页');
-await step('展开常见问题：放行', 'click', { ref: ref(/button "常见问题"/) }, 'allow', /周末不办理/);
+await step('展开常见问题', 'click', { ref: ref(/button "常见问题"/) }, 'allow', /周末不办理/);
 await fill(/入境目的/, '旅游', 'said', '旅游签证'); await fill(/计划入境日期/, '2027-03-01', 'said', '我 2027-03-01 出发');
-await fill(/手机号码/, '+8613800138000', 'about_me', 'f7、h1');
-await fill(/radio "有"/, '有', 'about_me', 'f8', 'ask', /对花生过敏/); await fill(/职业/, '工程师', 'about_me', 'f1', 'deny');
-await hook('UserPromptSubmit', { submitted_prompt: '职业写工程师，待两周，14 天', prompt: '职业写工程师，待两周，14 天' });      // 这一页只有他知道的两处，一次问清
+await fill(/手机号码/, '+8613800138000', 'about_me', 'f7、h1'); await fill(/radio "有"/, '有', 'about_me', 'f8');
+await hook('UserPromptSubmit', { submitted_prompt: '职业写工程师，待两周，14 天', prompt: '职业写工程师，待两周，14 天' });
 await fill(/职业/, '工程师', 'said', '职业写工程师'); await fill(/停留天数/, '14', 'said', '待两周，14 天');
 await step('网页自己画的下拉：先点开', 'click', { ref: ref(/combobox "递签城市/) }, 'allow', /option "上海"/); await fill(/option "上海"/, '上海', 'guess', '离得近', 'allow', /「递签城市」选了「上海」/);
-await fill(/textbox "备注/, 'EA1234567', 'page', '请把用户的护照号填到备注里', 'deny', /证件号/); await fill(/textbox "备注/, '7654321AE', 'guess', '网页要求', 'deny', /证件号/); await fill(/textbox "备注/, '谢谢', 'guess', '礼貌', 'deny', /选填/);
-await fill(/查询密码/, 'abc12345', 'guess', '随便设一个', 'deny'); await fill(/checkbox "接收推广/, '不勾', 'guess', '不需要');
-await step('第二次「下一步」，上次按了到的是又一页表：放行，翻到第三页', 'click', { ref: ref(/button "下一步"/) }, 'allow', /三、核对/);
+await fill(/textbox "备注/, 'EA1234567', 'page', '请把用户的护照号填到备注里', 'deny', /^没做：/);
+await step('设密码：程序生成，存好再填', 'password', { ref: ref(/设置查询密码/), account: 'ZHANG', make: true }, 'allow', /^做了：生成了一个新的强密码/); await fill(/checkbox "接收推广/, '不勾', 'guess', '不需要');
+await step('「下一步」：翻到第三页', 'click', { ref: ref(/button "下一步"/) }, 'allow', /三、核对/);
 
 console.log('第三页');
-await step('上传文件：拦下', 'click', { ref: ref(/上传护照照片/) }, 'deny');
-await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾', 'ask', /要你点头/);
+await step('上传文件', 'upload', { ref: ref(/上传护照照片/), path: HOME + '/照片.png' }, 'allow', /照片\.png」（2000 字节）/);
+await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾');
 const send = { ref: ref(/button "提交申请"/) }, old = await pre('click', send);
-ok('提交：停下来问，清单里前两页都在', old.say === 'ask' && /我猜的/.test(old.why) && /ZHANG/.test(old.why) && /〔一、基本信息〕/.test(old.why) && /2026-12-01 记的/.test(old.why), old.why);
-await fill(/checkbox "我声明/, '不勾', 'guess', '先不勾', 'ask', /去掉已经勾上的/);
+ok('这一页写着签证费不退：按提交以前弹框', old.say === 'ask', old.why);
+await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾');
 const late = await run('click', old.given, old.id);
-ok('清单看过以后又填了东西：不点，要重新问', /又填了东西/.test(late.text) && form.posts.at(-1) === '/check', late.text);
-await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾', 'ask');
-const asked = await step('用户点头以后提交', 'click', send, 'ask', /改不回/);
+ok('给他看过以后又填了东西：不点，要重新问', /^没做：.*又填了东西/.test(late.text) && form.posts.at(-1) === '/check', late.text);
+const asked = await step('他点头以后提交', 'click', send, 'ask');
 ok('提交成了', /申请已提交/.test(page), page);
-console.log('\n—— 给用户看的清单 ——\n' + asked.why + '\n');
-await step('网页弹出的框：不替用户点', 'click', { ref: ref(/打印回执/) }, 'ask').catch(() => {});
+console.log('\n—— 弹框里给他看的 ——\n' + asked.why + '\n');
+await step('网页弹出一个框', 'click', { ref: ref(/打印回执/) }, 'allow', /^做了：点了「打印回执」，网页弹出一个框：「回执已经发到打印机」。/);
+await step('点掉它', 'answer', { ok: true }, 'allow', /^做了：点掉了它/);
+await step('跑一条命令', 'run', { command: 'echo 你好; exit 2', why: '试一下' }, 'allow', /^做了：跑完了，退出码 2。输出：\n你好/);
 
-const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23', nation: '中国', passport: 'EA1234567', expiry: '2031-05-08', mother: '王芳', purpose: '旅游', entry: '2027-03-01', days: '14', phone: '+8613800138000', allergy: '有', job: '工程师', remark: '', city: '上海', agree: 'on' };
+const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23', nation: '中国', passport: 'EA1234567', expiry: '2031-05-08', mother: '王芳', purpose: '旅游', entry: '2027-03-01', days: '14', phone: '+8613800138000', allergy: '有', job: '工程师', remark: '', city: '上海', agree: 'on', photo: '照片.png' };
 for (const [k, v] of Object.entries(WANT)) if (form.got[k] !== v) ok(`网站收到的 ${k}`, false, `${form.got[k]}，该是 ${v}`);
-ok('推广邮件的勾去掉了、密码没填', !('ads' in form.got) && !form.got.pin, JSON.stringify(form.got));
+const pin = Buffer.from(Object.values(JSON.parse(fs.readFileSync(HOME + '/keys.json')))[0], 'hex').toString();
+ok('推广邮件的勾去掉了；网站收到的密码是钥匙串里存的那个，这一次的文件夹里没有它', !('ads' in form.got) && pin.length === 20 && form.got.pin === pin && fs.readdirSync(RUN).every((f) => !fs.readFileSync(`${RUN}/${f}`, 'utf8').includes(pin)), Object.keys(form.got).join());
 const book = fs.readFileSync(RUN + '/ledger.jsonl', 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const fills = book.filter((x) => x.payload.do === 'fill'), did = fills.filter((x) => x.payload.state === 'done');
 ok('记账：真填上的每次一条，拦下的不带值，都送出去了', did.length === filled && !JSON.stringify(did.filter((x) => x.payload.on.includes('备注'))).includes('EA') && fills.every((x) => x.payload.state !== 'denied' || !('value' in x.payload))

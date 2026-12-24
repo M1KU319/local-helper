@@ -1,5 +1,7 @@
 // 一个不露面的 WKWebView：从标准输入一行一个 JSON {"id":1,"load":"http://…"}、{"id":2,"js":"return …"}（异步函数体）
 // 或 {"id":3,"run":"…"}（同步求值：页面跟着跳走也先回话，点按钮用它），结果一行一个 JSON。{"id":4,"ax":true}：读屏软件从这个程序里看得到什么。
+// 网页弹的 alert、confirm、prompt 真的停在那里，和 Chrome 一样网页里什么都不走：报一行 {"event":"dialog",…}，等 {"id":5,"answer":true,"text":"…"}。
+// 下载（写着 attachment 的回话、<a download>）落进 HOME 的 Downloads，下完以前名字带 .crdownload：开始、下完各报一行。
 // 视图放在一个屏幕外、全透明、不抢焦点的窗口里，并关掉遮挡检测：不然 WebKit 当它看不见，每两次请求之间把网页进程挂起，
 // 网页里的定时器不走，一段异步脚本还没回话页面就跳走时回话会丢（2026-12-21 考卷里一次点击挂住，就是这样）。
 // 屏幕记录（Screenpipe）走系统的辅助功能读窗口里的字，屏幕外、全透明的也读得到：编的网页会当成他看过的记进总账。所以程序、窗口、网页
@@ -30,8 +32,8 @@ final class HiddenWeb: WKWebView {
     override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
     override func accessibilityAttributeValue(_ name: NSAccessibility.Attribute) -> Any? { nil }
 }
-final class Page: NSObject, WKNavigationDelegate, WKUIDelegate {
-    let web: WKWebView; let window: NSWindow; var waiting: ((String?) -> Void)?
+final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    let web: WKWebView; let window: NSWindow; var waiting: ((String?) -> Void)?, asking: ((Bool, String?) -> Void)?, file: URL?
     override init() {
         let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent()
         web = HiddenWeb(frame: NSRect(x: 0, y: 0, width: 1200, height: 1600), configuration: c)
@@ -41,6 +43,23 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate {
         window.alphaValue = 0; window.ignoresMouseEvents = true; window.contentView = web
         web.setValue(false, forKey: "windowOcclusionDetectionEnabled"); window.orderFrontRegardless()
     }
+    func ask(_ type: String, _ message: String, _ text: String?, _ then: @escaping (Bool, String?) -> Void) { asking = then; put(["event": "dialog", "type": type, "message": message, "text": text ?? ""]) }
+    func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping () -> Void) { ask("alert", m, nil) { _, _ in done() } }
+    func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping (Bool) -> Void) { ask("confirm", m, nil) { ok, _ in done(ok) } }
+    func webView(_ w: WKWebView, runJavaScriptTextInputPanelWithPrompt m: String, defaultText t: String?, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping (String?) -> Void) { ask("prompt", m, t) { ok, text in done(ok ? text : nil) } }
+    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler done: @escaping (WKNavigationActionPolicy) -> Void) { done(a.shouldPerformDownload ? .download : .allow) }
+    func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler done: @escaping (WKNavigationResponsePolicy) -> Void) {
+        done((r.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.hasPrefix("attachment") == true ? .download : .allow)
+    }
+    func webView(_ w: WKWebView, navigationAction: WKNavigationAction, didBecome d: WKDownload) { d.delegate = self }
+    func webView(_ w: WKWebView, navigationResponse: WKNavigationResponse, didBecome d: WKDownload) { d.delegate = self }
+    func download(_ d: WKDownload, decideDestinationUsing r: URLResponse, suggestedFilename name: String, completionHandler done: @escaping (URL?) -> Void) {
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"]! + "/Downloads"), stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        file = (0...).lazy.map { dir.appendingPathComponent($0 == 0 ? name : "\(stem) (\($0)).\(ext)") }.first { !FileManager.default.fileExists(atPath: $0.path) }      // 同名的，Chrome 加上 (1)
+        put(["event": "download", "name": name]); done(file!.appendingPathExtension("crdownload"))
+    }
+    func downloadDidFinish(_ d: WKDownload) { try! FileManager.default.moveItem(at: file!.appendingPathExtension("crdownload"), to: file!); put(["event": "downloaded", "error": NSNull()]) }
+    func download(_ d: WKDownload, didFailWithError e: Error, resumeData: Data?) { put(["event": "downloaded", "error": "canceled"]) }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) { waiting?(nil); waiting = nil }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { waiting?("\(e)"); waiting = nil }
 }
@@ -70,6 +89,7 @@ Thread.detachNewThread {
         let m = try! JSONSerialization.jsonObject(with: Data(l.utf8)) as! [String: Any], id = m["id"]!
         DispatchQueue.main.async {
             if let u = m["load"] as? String { page.waiting = { e in put(["id": id, "error": e ?? NSNull()]) }; page.web.load(URLRequest(url: URL(string: u)!)) }
+            else if let ok = m["answer"] as? Bool { let done = page.asking; page.asking = nil; done?(ok, m["text"] as? String); put(["id": id, "value": true]) }
             else if m["ax"] != nil { put(["id": id, "value": ["app": NSRunningApplication.current.localizedName ?? "", "sees": reachable(page)] as [String: Any]]) }
             else if let code = m["run"] as? String { page.web.evaluateJavaScript(code) { v, e in
                 put(e.map { ["id": id, "error": "\(($0 as NSError).userInfo["WKJavaScriptExceptionMessage"] ?? $0)"] } ?? ["id": id, "value": v ?? NSNull()]) } }

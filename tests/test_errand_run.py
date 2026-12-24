@@ -1,0 +1,123 @@
+"""./do 在这台 Mac 上跑命令（errand/shell.mjs，工具 run）：真的跑，钥匙串换成假的（tests/test_errand_password.py 的 fakes）。关卡写的那一行由测试照约定写。"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from test_errand import home  # noqa: F401
+from test_errand_browser import Tool
+from test_errand_password import Fakes, fakes  # noqa: F401
+
+
+@pytest.fixture
+def sh(home: Path, tmp_path: Path, fakes: Fakes):  # noqa: F811
+    (tmp_path / "run").mkdir()
+    t = Tool(tmp_path / "run", home, ERRAND_BIN=str(fakes.bin))
+    yield t
+    if t.p.poll() is None:
+        t.close()
+
+
+def run(t: Tool, command: str, **more) -> tuple[bool, str]:
+    return t.do("run", {"command": command, "why": "试一下", **more})
+
+
+def ends(f: str | Path, what: str) -> bool:
+    """等这个文件里写上 what。"""
+    for _ in range(100):
+        if Path(f).exists() and re.search(what, Path(f).read_text()):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("command,code,out", [("pwd; echo 好", 0, "好"), ("echo 错了 >&2; exit 3", 3, "错了"), ("ls 没有这个文件夹", 1, "No such file"), ("没有这条命令", 127, "not found"), ("read x; echo \"[$x]\"", 0, "[]"), ("true", 0, "没有输出"), ("kill -9 $$", 137, "没有输出"),
+                                              ("if then", 1, "parse error"), ("env | grep -c ^ERRAND_", 1, "0"), ("echo a; exit 0; echo b", 0, "a")])
+def test_what_the_command_did(sh: Tool, command: str, code: int, out: str) -> None:
+    """真的跑了的都说做了、写明退出码，报错的输出也给；没有终端，等输入的马上读到头。环境里没有这件事自己的东西。"""
+    bad, text = run(sh, command)
+    assert not bad and text.startswith(f"做了：跑完了，退出码 {code}。") and out in text, text
+    did = sh.did()
+    assert (did["exit"], did["running"]) == (code, False) and set(did) == {"pass", "exit", "ms", "running", "output", "log"} and sh.marks() == {"t", "hand"}
+    assert did["output"] == Path(did["log"]).read_text() and (command != "pwd; echo 好" or str(Path.home()) not in text)
+
+
+def test_a_command_that_takes_long(sh: Tool) -> None:
+    """到点还没跑完的不杀：说还在跑、输出在哪个文件；后来跑完了，那个文件最后写着退出码。"""
+    bad, text = run(sh, "echo 开始; sleep 3; echo 结束; exit 4", wait=1)
+    did = sh.did()
+    assert not bad and text.startswith("不知道：还在跑") and "开始" in text and did["log"] in text and (did["exit"], did["running"]) == (None, True), text
+    bad, text = run(sh, f"tail -c 200 {did['log']}")                  # 前一个还在跑，后一个照样能跑
+    assert not bad and "开始" in text and "跑完了，退出码 4" not in text
+    assert ends(did["log"], "结束\n\n〔跑完了，退出码 4〕")
+
+
+def test_something_left_in_the_background(sh: Tool) -> None:
+    """命令自己在后台另起了一个：命令完了就回话，不等那一个。"""
+    t = time.monotonic()
+    bad, text = run(sh, "(sleep 5; echo 晚的) & echo 早的")
+    assert not bad and text.startswith("做了：跑完了，退出码 0。") and "早的" in text and time.monotonic() - t < 4
+    assert ends(sh.did()["log"], "晚的")
+
+
+def test_a_long_output(sh: Tool) -> None:
+    """超过两万字的留头尾，中间写省了多少，全文在文件里；记账的最多 4,000 字。"""
+    bad, text = run(sh, "seq 1 20000")
+    did, all = sh.did(), "".join(f"{k}\n" for k in range(1, 20001))
+    assert not bad and len(text) < 20300 and "\n1\n2\n3\n" in text and text.rstrip().endswith("19999\n20000") and f"中间省了 {len(all) - 20000} 字" in text and did["log"] in text
+    assert Path(did["log"]).read_text() == all and len(did["output"]) <= 4000 and did["output"].startswith("1\n2\n") and did["output"].endswith("20000\n")
+
+
+def test_no_password_comes_out(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """存过的、他在对话里打的密码，命令的输出里出现了（原样的、十六进制、base64、网址编码，一半一半地出来）：回话、文件、记账的都抹掉。"""
+    fakes.keep("https://a.example.com|lu", "Tr0ub&dor 密")
+    (sh.d / "secrets.json").write_text(json.dumps([{"value": "chat-secret-9", "t_ms": 1}]))
+    bad, text = run(sh, "printf 'x Tr0ub'; sleep 0.3; printf '&dor 密 y\\n'; printf 'Tr0ub&dor 密' | base64; printf 'Tr0ub&dor 密' | xxd -p; echo 'Tr0ub%26dor%20%E5%AF%86'; echo chat-secret-9; echo Tr0ub")
+    everything = text + (sh.d / "did.jsonl").read_text() + Path(sh.did()["log"]).read_text()
+    assert not bad and text.split("输出：\n")[1] == "x 〔密码〕 y\n〔密码〕\n〔密码〕\n〔密码〕\n〔密码〕\nTr0ub\n", text
+    assert not re.search("Tr0ub.dor|VHIwdW|5472307562|chat-secret", everything)
+
+
+def test_no_keychain_no_command(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """钥匙串读不出来：认不出密码，命令不跑。"""
+    fakes.broken()
+    bad, text = run(sh, f"touch {sh.d}/ran")
+    assert bad and text.startswith("没做：钥匙串出错") and not (sh.d / "ran").exists() and sh.marks() == {"t"}
+
+
+def alive(what: str) -> bool:
+    return subprocess.run(["pgrep", "-f", what], capture_output=True).returncode == 0
+
+
+def test_stopped(sh: Tool) -> None:
+    """他按了停：命令和它叫起来的一起关掉，说做到哪一步不知道。"""
+    sh.send(9, "run", sh.gate("run", {"command": "sleep 7301 | cat", "why": "试"}))
+    for _ in range(100):
+        if alive("sleep 7301"):
+            break
+        time.sleep(0.1)
+    sh.stop(9)
+    for _ in range(100):
+        if not alive("sleep 7301"):
+            break
+        time.sleep(0.1)
+    assert not alive("sleep 7301") and sh.marks() == {"t", "hand"}
+
+
+def test_leaving_stops_what_still_runs(sh: Tool) -> None:
+    """退出 ./do：还在跑的关掉。"""
+    assert "还在跑" in run(sh, "sleep 7302; echo 不该到这里", wait=1)[1] and alive("sleep 7302")
+    sh.close()
+    assert not alive("sleep 7302")
+
+
+def test_sudo_asks_in_a_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """sudo -A 叫的是弹框的小脚本：框里写着是哪一条命令要的，密码只从标准输出给 sudo。"""
+    fakes.answers("开机密码")
+    bad, text = run(sh, 'v=$("$SUDO_ASKPASS" "Password:"); [ "$v" = "ok开机密码" ] && echo 给了 ${#v}')
+    assert not bad and "给了 6" in text and any('SUDO_ASKPASS" "Password:"' in x for x in fakes.boxes()), (text, fakes.boxes())
