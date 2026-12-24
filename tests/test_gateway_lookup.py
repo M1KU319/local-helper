@@ -3,6 +3,10 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -12,16 +16,18 @@ from psycopg.types.json import Jsonb
 from test_gateway import fakes, said, utc, versions
 
 from local_helper import gateway
+from local_helper.embedder import EmbedderError
 from local_helper.gateway import Gateway
 from local_helper.secretary import MESSAGE, SERVER, ledger, when
 
 LONDON = ZoneInfo("Europe/London")
+NO_MEANING = "按意思搜这次没做成，只按关键词查了：换了说法写的可能没查到"
 
 
-def asked(env, local, at: str, question: str, plan: dict, conv: str = "c", turn: int = 1, tz: str | None = None) -> tuple[str, dict]:
+def asked(env, local, at: str, question: str, plan: dict, conv: str = "c", turn: int = 1, tz: str | None = None, **settings) -> tuple[str, dict]:
     """没配云端问一句：（本机答的那一次给模型的全文，这一轮的留底）。"""
     local.plan = {"keywords": [], "from": None, "to": None, **plan}
-    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x", clock=lambda: utc(at))
+    gw = Gateway(env.pool, env.ctx, None, replace(env.http.app.state.settings, **settings), "x", clock=lambda: utc(at))
     list(gw.ask(conv, turn, question, **({"tz": tz} if tz else {})))
     return next(x for x in reversed(local.others) if "这一轮只在他自己的电脑上答" in x), versions(env, f"{conv}/{turn}")[-1]
 
@@ -46,11 +52,19 @@ def summed(conn, level: str, a: str, b: str, text: str, blocks: list[dict] | Non
                  (level, a, b, a, offset_min, offset_min, text, Jsonb(blocks or [])))
 
 
+def segments(conn, a: str, b: str, step: str) -> int:
+    """从 a 到 b 每隔 step 一段屏幕片段（直接写进片段表），返回几段。"""
+    return conn.execute("INSERT INTO screen_segments (source_id, ext_id, t_start, t_end, app, window_name, frame_seqs, text) SELECT 'mac:screen', 's-' || extract(epoch FROM t), t, t,"
+                        " 'Code', 'w-' || to_char(t AT TIME ZONE 'UTC', 'MMDD-HH24MI'), ARRAY[1::bigint], 'x' FROM generate_series(%s::timestamptz, %s::timestamptz, %s::interval) t",
+                        (a, b, step)).rowcount
+
+
 # ───────────── 他问的是哪段时间 ─────────────
 
 @pytest.mark.parametrize("q", [
     "2 号楼的快递柜密码是多少", "2 号线几点停运", "2 号会议室在哪", "三点的会改到几点了", "周一的例会每次几点开", "周一例会改到几点了", "5 号的机票是哪天买的",
     "3 月 5 号的机票是哪天买的", "8 点半的闹钟是干什么的", "8 点闹钟响了没有",                        # 说的是一样东西
+    "9999 年 12 月 31 日有什么", "公元前 221 年发生了什么", "13 月 5 号我在干嘛", "昨天 25 点我在干嘛", "昨天 8:75 我在干嘛", "2026-12-32 我在干嘛",      # 不成日子的，只认出一截
     "去年这个时候我在做什么", "国庆假期我去哪了", "春节期间我在哪", "前两天我在干嘛", "8 点以后我做了什么", "每周一我几点到公司"])      # 只认出半截；说不准
 def test_a_thing_named_after_a_time_is_not_the_time_he_asks(q):
     assert when.asked_span(q, datetime(2026, 12, 23, 15, 0, tzinfo=LONDON), True) is None
@@ -157,6 +171,19 @@ def test_when_the_model_is_unreadable_only_a_sure_time_is_used(env, tmp_path, q,
     assert v["plan"]["from"] == want and ("时间没认出来" in prompt) == (want is None)
 
 
+@pytest.mark.parametrize("start, end", [("14:05:00", "14:20:00"), ("14：05", "14：20"), ("约 14:00", "快三点"), ("", ""), ("25:70", "26:00"), ("14:05", "")])
+@pytest.mark.parametrize("tz", [None, "Asia/Shanghai"])
+def test_an_odd_clock_in_a_summary_is_only_words(env, tmp_path, start, end, tz):
+    """总结里时间块的钟点是本机模型随手写的：认不出的照样答得出。他和 Mac 在一个时区：原样写；不在：这一块不写钟点（写了会以为换算过）。"""
+    with env.pool.connection() as conn:
+        summed(conn, "hour", "2026-12-08T14:00:00Z", "2026-12-08T15:00:00Z", "改了预算表",
+               [{"start": start, "end": end, "title": "改预算"}, {"start": "14:30", "end": "14:55", "title": "回邮件"}])
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-09T10:00:00", "昨天在干嘛", {"from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}, tz=tz)
+    assert v["status"] == "done" and "改了预算表" in prompt
+    assert ("；时间块：改预算；22:30–22:55 回邮件" if tz else f"；时间块：{start}–{end} 改预算；14:30–14:55 回邮件") in prompt
+
+
 # ───────────── 去年的聊天 ─────────────
 
 def test_last_years_chat_is_read_the_same(env, tmp_path):
@@ -173,10 +200,11 @@ def test_last_years_chat_is_read_the_same(env, tmp_path):
 # ───────────── 日历 ─────────────
 
 def material(env, plan: dict, now: str = "2026-12-09T12:00:00", question: str = "有什么安排") -> tuple[str, list[str]]:
-    """只查资料，不问模型：（查到的资料，没查全的地方）。"""
+    """只查资料，不问模型，不按意思搜（几条记录里按意思搜，哪条都搜得到）：（查到的资料，没查全的地方）。"""
     missing: list[str] = []
     with env.pool.connection() as conn:
         out = gateway.gather(conn, None, question, {"keywords": [], "from": None, "to": None, **plan}, utc(now).astimezone(LONDON), missing=missing)
+    assert missing.pop() == NO_MEANING
     return out[0], missing
 
 
@@ -243,3 +271,164 @@ def test_old_questions_do_not_crowd_out_the_answer(env):
     env.project()
     out, _ = material(env, {"keywords": ["锅炉报价"]}, question="锅炉报价是多少")
     assert "2,140 镑" in out and "他对秘书说的话" not in out
+
+
+# ───────────── 哪里没查、没查全 ─────────────
+
+
+def test_nothing_is_said_when_nothing_is_missing(env, tmp_path):
+    """平常什么都不缺：给模型的字一个不多。留底里写着数据截至什么时候。"""
+    env.w.upload([frame("2026-12-09T09:00:00", "微信", "物业", "快递柜今天停用检修")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-09T14:00:00", "快递柜怎么了", {"keywords": ["快递柜"]})
+    assert v["missing"] == [] and v["local_materials"] in prompt and not any(x in prompt for x in ("（按意思", "（屏幕记录", "（共找到", "还没整理"))
+    got = v["freshness"]["mac:screen"]
+    assert got["last_event"] == "2026-12-09T09:00:00+00:00" and datetime.fromisoformat(got["last_received"]).tzinfo
+    assert "freshness" not in prompt and "last_event" not in prompt
+
+
+@pytest.mark.parametrize("how", ["down", "none", "other"])
+def test_a_search_by_meaning_that_failed_is_told(env, tmp_path, monkeypatch, how):
+    """向量模型连不上、没配、向量库是按别的模型建的：没按意思搜，模型和留底里都写着。"""
+    env.w.upload([frame("2026-12-09T09:00:00", "微信", "物业", "快递柜今天停用检修")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    if how == "down":
+        def down(texts):
+            raise EmbedderError("连不上")
+        monkeypatch.setattr(env.embedder, "_raw_embed", down)
+    elif how == "none":
+        monkeypatch.setattr(env.ctx, "embedder", None)
+    else:
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE projections SET fingerprint = 'other|x' WHERE name = 'vectors'")
+    prompt, v = asked(env, local, "2026-12-09T14:00:00", "取包裹的地方怎么了", {"keywords": ["包裹"]})
+    assert v["missing"] == [NO_MEANING] and f"（{NO_MEANING}）" in prompt
+
+
+def test_the_cloud_is_told_what_was_not_searched(env, tmp_path, monkeypatch):
+    env.w.upload([frame("2026-12-09T09:00:00", "微信", "物业", "快递柜今天停用检修")])
+    env.project()
+    monkeypatch.setattr(env.ctx, "embedder", None)
+    local, cloud = fakes(env, tmp_path)
+    local.plan = {"keywords": ["快递柜"], "from": None, "to": None}
+    local.prepare = {"materials": ["快递柜停用检修"], "question": "快递柜怎么了", "entities": []}
+    cloud.answers.append(["在检修。"])
+    gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x", clock=lambda: utc("2026-12-09T14:00:00"))
+    list(gw.ask("c", 1, "快递柜怎么了"))
+    assert unicodedata.normalize("NFKC", NO_MEANING) in cloud.bodies[-1]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("name, line", [
+    ("search", "以后收到的还没整理好，可能查不到"), ("events_calendar", "以后收到的还没整理好，可能查不到"), ("vectors", "以后收到的还不能按意思搜，只按关键词查了")])
+def test_what_is_not_indexed_yet_is_told(env, tmp_path, name, line):
+    """投影器卡住、正在从头重算：它还没读到的记录查不到，照实说。刚收到的、和问的那段时间不相干的不说。"""
+    now = datetime.now(timezone.utc)
+    env.w.upload([frame(f"{now - timedelta(hours=2):%Y-%m-%dT%H:%M:%S}", "微信", "物业", "快递柜今天停用检修")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    late, plan = f"{now + timedelta(hours=1):%Y-%m-%dT%H:%M:%S}", {"keywords": ["快递柜"]}
+    assert asked(env, local, late, "快递柜怎么了", plan)[1]["missing"] == []
+    env.project()                                # 刚才那一轮的留底也收进来
+    with env.pool.connection() as conn:
+        conn.execute("UPDATE projections SET cursor_seq = 0 WHERE name = %s", (name,))
+    prompt, v = asked(env, local, late, "快递柜怎么了", plan, turn=2)
+    got = env.scalar("SELECT min(t_received) FROM records").astimezone(LONDON)
+    assert v["missing"] == [f"{got:%m-%d} 周{'一二三四五六日'[got.weekday()]} {got:%H:%M} {line}"] and v["missing"][0] in prompt
+    assert asked(env, local, f"{now:%Y-%m-%dT%H:%M:%S}", "快递柜怎么了", plan, turn=3)[1]["missing"] == []                    # 刚收到，还在整理
+    old = {**plan, "from": "2026-11-01T00:00", "to": "2026-11-02T00:00"}
+    assert not any("以后收到的" in x for x in asked(env, local, late, "那天快递柜怎么了", old, turn=4)[1]["missing"])
+
+
+@pytest.mark.parametrize("plan, line", [
+    ({}, "屏幕记录只到 12-06 周日 21:05，后面的没有"), ({"from": "2026-12-06T00:00", "to": "2026-12-09T00:00"}, "屏幕记录只到 12-06 周日 21:05，后面的没有"),
+    ({"from": "2026-12-06T00:00", "to": "2026-12-06T22:00"}, None), ({"from": "2026-12-02T00:00", "to": "2026-12-05T00:00"}, None),
+    ({"from": "2026-12-07T00:00", "to": "2026-12-08T00:00"}, "问的那段时间一条屏幕记录都没有（前一条是 12-06 周日 21:05，后面还没有）"),
+    ({"from": "2026-12-03T00:00", "to": "2026-12-04T00:00"}, "问的那段时间一条屏幕记录都没有（前一条是 12-02 周三 10:00，后一条是 12-04 周五 10:00）"),
+    ({"from": "2026-11-01T00:00", "to": "2026-11-02T00:00"}, "问的那段时间一条屏幕记录都没有（后一条是 12-02 周三 10:00）"),
+    ({"from": "2026-12-10T00:00", "to": "2026-12-11T00:00"}, None)])
+def test_a_screen_that_was_not_recorded_is_told(env, tmp_path, plan, line):
+    """屏幕记录断了、那段时间一条都没有：和「查了没有」分得开。记到的那几天照常，问以后的不说。"""
+    env.w.upload([frame(t, "微信", "物业", "快递柜今天停用检修") for t in ("2026-12-02T10:00:00", "2026-12-04T10:00:00", "2026-12-06T21:05:00")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-09T14:00:00", "我在看什么", plan, stale_hours=24)
+    assert v["missing"] == ([line] if line else []) and (line is None or f"（{line}）" in prompt)
+
+
+# ───────────── 装不下的 ─────────────
+
+def test_a_long_span_is_taken_evenly_and_says_what_was_left_out(env, tmp_path):
+    """问的那段比一次取的多：先在库里按时间均匀取，不是最新的（最早的）那些；没放下的写明一共几条、放了几条、都在什么时候。"""
+    with env.pool.connection() as conn:
+        n = segments(conn, "2026-10-01T00:00:00Z", "2026-11-30T00:00:00Z", "20 min")
+        for i in range(2400):
+            at = utc("2026-08-22T00:00:00") + timedelta(hours=i)
+            summed(conn, "hour", at.isoformat(), (at + timedelta(hours=1)).isoformat(), f"写了第 {i} 段代码")
+    assert n > 2 * 2000
+    text, missing = material(env, {"from": utc("2026-10-01T00:00:00"), "to": utc("2026-12-01T00:00:00")})
+    months = Counter(re.findall(r"^\[\d+\] (\d\d)-\d\d", text, re.M))
+    assert months["10"] > 50 and months["11"] > 50
+    placed = len(re.findall(r"^\[\d+\]", text, re.M))
+    hours = 2400 - (utc("2026-10-01T00:00:00") - utc("2026-08-22T00:00:00")).days * 24
+    assert re.fullmatch(rf"共找到 {n + hours} 条，只放了 {placed} 条，都在 (09-30|10-01) 周. \d\d:\d\d 到 11-(29|30) 周. \d\d:\d\d 之间", missing[0]), missing
+
+
+def test_an_odd_calendar_entry_is_only_words(env):
+    """手机传来的日程里，该是字的地方不是字、参与人不是一串：照样进检索、照样查得到。"""
+    env.w.upload([event("odd", "2026-12-15T09:00:00", "2026-12-15T10:00:00", "搬家", place=17, note={"a": "三箱书"}, attendees=5, organizer="x", status=["y"])])
+    env.project()
+    text, _ = material(env, {"from": utc("2026-12-15T00:00:00"), "to": utc("2026-12-16T00:00:00"), "keywords": ["搬家"]})
+    assert "日历｜搬家｜17｜" in text and "三箱书" in text
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0
+
+
+def test_many_calendar_events_are_taken_evenly(env, monkeypatch):
+    env.w.upload([event(f"e-{i}", f"{utc('2026-06-01T09:00:00') + timedelta(hours=12 * i):%Y-%m-%dT%H:%M:%S}", None, f"第 {i} 件事") for i in range(300)])
+    env.project()
+    text, missing = material(env, {"from": utc("2026-06-01T00:00:00"), "to": utc("2026-12-01T00:00:00")})
+    got = [int(x) for x in re.findall(r"第 (\d+) 件事", text)]
+    assert len(got) == 300 and missing == []
+    monkeypatch.setattr(gateway, "MATERIALS", 6000)
+    text, missing = material(env, {"from": utc("2026-06-01T00:00:00"), "to": utc("2026-12-01T00:00:00")})
+    got = [int(x) for x in re.findall(r"第 (\d+) 件事", text)]
+    assert min(got) < 10 and max(got) > 290 and missing[0].startswith(f"共找到 300 条，只放了 {len(got)} 条，都在 06-0") and "到 10-2" in missing[0]
+
+
+def test_one_huge_entry_does_not_push_everything_out(env):
+    """一条日程的备注有几万字：放得下的那一截照放，别的也还在。"""
+    env.w.upload([event("big", "2026-12-15T09:00:00", "2026-12-15T10:00:00", "搬家", note="箱" * 30_000), event("small", "2026-12-15T11:00:00", "2026-12-15T12:00:00", "补牙")])
+    env.project()
+    text, missing = material(env, {"from": utc("2026-12-15T00:00:00"), "to": utc("2026-12-16T00:00:00")})
+    assert "日历｜搬家｜箱箱" in text and "……（太长，后面没放）" in text and "补牙" in text and len(text) < gateway.MATERIALS and missing == []
+
+
+def test_what_was_left_out_of_an_opened_summary_is_told(env, tmp_path):
+    """打开看一小时的总结：那一小时里装不下的，也写明一共几条、放了几条。"""
+    with env.pool.connection() as conn:
+        segments(conn, "2026-12-08T10:00:00Z", "2026-12-08T10:59:50Z", "10 sec")
+        summed(conn, "hour", "2026-12-08T10:00:00Z", "2026-12-08T11:00:00Z", "写了代码")
+    local, _ = fakes(env, tmp_path)
+    local.local = lambda prompt: {"answer": "写了代码", **({"open": [int(re.search(r"\[(\d+)\] 12-08 周二 10:00–11:00 这一小时的总结", prompt)[1])]} if '"open"' in prompt else {})}
+    prompt, v = asked(env, local, "2026-12-09T14:00:00", "昨天十点那会儿写的什么", {"from": "2026-12-08T10:00", "to": "2026-12-08T11:00"})
+    opened = prompt.split(gateway.OPENED)[1]
+    assert re.search(r"（共找到 360 条，只放了 \d+ 条，都在 12-08 周二 10:\d\d 到 12-08 周二 10:\d\d 之间）", opened)
+
+
+def test_words_that_match_too_much_say_so(env):
+    """一个词对上的比取的多：说只取了几件，不写是哪个词（发给云端的也有这一行）。"""
+    env.w.upload([frame(f"2026-12-0{d}T{h:02}:00:00", "微信", f"物业{d}-{h}", f"快递柜第 {d}-{h} 次通知，和别的都不一样{'甲乙丙丁戊己庚辛'[d]}{h}") for d in range(1, 6) for h in range(8, 20)])
+    env.project()
+    _, missing = material(env, {"keywords": ["快递柜"]})
+    assert "有的关键词对上的很多，每个词只取了最对得上的 20 件" in missing
+    _, missing = material(env, {"keywords": ["第 3-9 次"]})
+    assert not any("关键词" in x for x in missing)
+
+
+def test_what_was_said_about_days_ahead_is_cut_aloud(env):
+    env.w.upload([said(f"2026-11-{d:02}T{h:02}:00:00", "刘叔", f"12 月 14 号来搬第 {d}-{h} 件", f"群{d}-{h}") for d in range(10, 30) for h in (9, 15)])
+    env.project()
+    ask = {"from": utc("2026-12-14T00:00:00"), "to": utc("2026-12-15T00:00:00"), "days": [datetime(2026, 12, 14).date()]}
+    _, missing = material(env, ask)
+    assert "以前的记录里说到那几天的不止这些，只找了最近的一部分" in missing

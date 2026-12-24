@@ -909,6 +909,7 @@ def test_same_conversation_waits_its_turn(env, tmp_path):
 def test_preview_sends_nothing(env, tmp_path):
     local, cloud = fakes(env, tmp_path)
     local.prepare = {"materials": ["张三说 13812345678。"], "question": "张三说了什么？", "entities": []}
+    env.project()
     gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True)
     messages, sens = gw.preview(None, "张三说了什么？")
     assert [m["role"] for m in messages] == ["system", "user"]

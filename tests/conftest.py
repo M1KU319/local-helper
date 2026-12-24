@@ -97,7 +97,8 @@ def env(tmp_path, request):
     migrate(DSN)
     embedder = FakeEmbedder()
     (tmp_path / "词典.md").write_text("# 词典\n")       # 空词典；要名字的测试自己重写这个文件
-    settings = Settings(dsn=DSN, blob_backend="fs", blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"),
+    # stale_hours：编的记录多是几天前的。屏幕记录断了多久才说一句，由测它的那几项自己设
+    settings = Settings(dsn=DSN, stale_hours=24 * 30, blob_backend="fs", blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"),
                         dictionary=str(tmp_path / "词典.md"), erase_rules=str(tmp_path / "删除规则.md"),
                         about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"))
     app = create_app(settings, embedder=embedder)

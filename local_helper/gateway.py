@@ -71,6 +71,7 @@ from .secretary import corrections, memory, rules, when
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
+SAMPLE = 2000           # 问的那段时间里日历上的、总结、屏幕片段，每样最多均匀地取多少条来装
 RECENT = timedelta(days=7)      # 没说时间的问题：每个关键词在最近这几天里另搜一次
 FAMILY = KIN[:KIN.index("家人")]     # 家里人的称呼：一个称呼就是一个人
 SAME_ROLE = [x.split() for x in ("妈妈 妈 我妈 老妈 母亲 mum mom", "爸爸 爸 我爸 老爸 父亲 dad", "太太 老婆 妻子", "先生 老公 丈夫", "爷爷 祖父", "姥姥 外婆", "姥爷 外公")]
@@ -80,7 +81,9 @@ LONG, TALK_CHARS, SAID_CHARS = 300, 1200, 300  # 多长的消息不带前后几�
 OUTSIDE = "（下面这些不在他问的那段时间里，是搜关键词搜到的）"
 OUTSIDE_MOST = 10       # 那段时间里也搜到了的，段外比段里更对得上的最多放几件
 ABOUT = "（下面这些是以前的记录，里面说到了他问的那几天）"
+CALENDAR_MOST = 200     # 那段时间日历上的，先装这么多条，再多的等别的都装了
 CALENDAR_SPAN = timedelta(days=28)     # 只说了从哪天起、到哪天为止的，日历看多久
+UNREAD = timedelta(minutes=10)        # 收到这么久还没整理进检索的，说一句；平常几秒就整理好
 ABOUT_BACK = timedelta(days=120)       # 往前多久以内的记录里找说到那几天的
 ABOUT_MOST, ABOUT_SPAN = 30, 45        # 说到那几天的最多放几件；问的那段最多几天（再长的不找）
 LABELS = {errand.DOC: "办过的事", "chat.reminder": "提醒", "chat.message": "他对秘书说的话", "chat.proactive": "秘书说的话",
@@ -455,12 +458,12 @@ def _segment_line(s: dict, now: datetime, snippet: str | None = None) -> str:
     return head + "：" + ("；".join(parts) or "（还没有描述）")
 
 
-def _summary_line(s: dict, now: datetime) -> str:
-    if s["level"] == "hour":
-        end = s["t_end"].astimezone(now.tzinfo)
 _CLOCK = re.compile("([01]?[0-9]|2[0-4]):([0-5][0-9])")
 
 
+def _summary_line(s: dict, now: datetime) -> str:
+    if s["level"] == "hour":
+        end = s["t_end"].astimezone(now.tzinfo)
         away = int(s["t_start"].astimezone(now.tzinfo).utcoffset().total_seconds() // 60) - s["tz_offset_min"]
 
         def block(b: dict) -> str:
@@ -603,9 +606,9 @@ def _talks(conn: Connection, hits: list[dict], weights: dict[str, float], now: d
     return out
 
 
-def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) -> dict[tuple, list[dict]]:
+def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) -> tuple[dict[tuple, list[dict]], bool]:
     """以前的记录里说到了 days 那几天的（「14 号来搬」「Wed 16 Dec」「下周三去博物馆」）：{哪一件: 搜到的几条}，最近的在前，
-    光是屏幕上的字里有的排在后面（网页上的日期多半不相干）。日历在 events 里另取，总结说的都是原来那几条，不要。"""
+    光是屏幕上的字里有的排在后面（网页上的日期多半不相干）。日历在 events 里另取，总结说的都是原来那几条，不要。另返回是不是还有没放进来的（对上的太多，没往更早看；超过 ABOUT_MOST 件）。"""
     want, first = set(days), datetime.combine(min(days), datetime.min.time(), now.tzinfo)
     drop = {"not_kinds": (HOUR, DAY, "chat.conversation", "chat.reminder", "calendar.event"), "not_seqs": skip, "questions": False}
 
@@ -615,15 +618,47 @@ def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) ->
 
     written, loose = (list(dict.fromkeys(w for d in days for w in when.day_words(d)[i])) for i in (0, 1))
     months = list(dict.fromkeys(x for d in days for x in (f"{d.month}月", f"{d:%b}", f"{d:%B}")))        # 一段日子中间的那几天（「23–26 Dec」）
-    hits = {}
+    hits, more = {}, False
     for words, since, kinds in ((written, now - ABOUT_BACK, None), (loose, first - timedelta(days=13), None), (months, now - ABOUT_BACK, (MESSAGE, DESCRIPTION, TRANSCRIPT))):
-        for h in query.search(conn, None, "|".join(words), t_from=since, t_to=now, kinds=kinds, mode="keyword", expand=False, limit=4 * ABOUT_MOST, only=about, **drop)["results"]:
+        got = query.search(conn, None, "|".join(words), t_from=since, t_to=now, kinds=kinds, mode="keyword", expand=False, limit=4 * ABOUT_MOST, only=about, **drop)
+        more |= got["more"]
+        for h in got["results"]:
             h["fit"], h["part"] = 0.0, h["snippet"]
             hits.setdefault((h["kind"], h["ext_id"]), h)
     out: dict[tuple, list[dict]] = {}
     for h in sorted(hits.values(), key=lambda h: h["t_event"], reverse=True):
         out.setdefault((SEGMENT if h["kind"] == DESCRIPTION else h["kind"], h["ext_id"]), []).append(h)
-    return dict(sorted(out.items(), key=lambda x: all(h["kind"] == SEGMENT for h in x[1]))[:ABOUT_MOST])
+    return dict(sorted(out.items(), key=lambda x: all(h["kind"] == SEGMENT for h in x[1]))[:ABOUT_MOST]), more or len(out) > ABOUT_MOST
+
+
+def _lacking(conn: Connection, f: datetime | None, t: datetime | None, now: datetime, by_meaning: bool, stale: timedelta) -> list[str]:
+    """问的那段时间（f、t，None 是不限）的记录里，这会儿查不到的有哪些、为什么，一条一句：收到了还没整理进检索的（投影器卡住了、正在从头重算），
+    屏幕记录断了的、那段时间一条都没有的。只看屏幕记录：别的来源（邮件、手机）没有新的不等于断了。什么都不缺就是空的。"""
+    out, late = [], {}
+    for name in ("search", "screen_segments", "events_calendar", *(["vectors"] if by_meaning else [])):
+        done = conn.execute("SELECT cursor_seq FROM projections WHERE name = %s", (name,)).fetchone()
+        done = done["cursor_seq"] if done else 0
+        first = conn.execute("SELECT t_received FROM records WHERE seq > %s ORDER BY seq LIMIT 1", (done,)).fetchone()
+        if first and first["t_received"] < now - UNREAD and conn.execute(
+                "SELECT 1 FROM records WHERE seq > %s AND t_event >= COALESCE(%s, '-infinity'::timestamptz) AND t_event < COALESCE(%s, 'infinity'::timestamptz) LIMIT 1",
+                (done, f, t)).fetchone():
+            late[name] = first["t_received"]
+    if rest := [at for name, at in late.items() if name != "vectors"]:
+        out.append(f"{_hm(min(rest), now)} 以后收到的还没整理好，可能查不到")
+    elif late:
+        out.append(f"{_hm(late['vectors'], now)} 以后收到的还不能按意思搜，只按关键词查了")
+    if f and f >= now:
+        return out
+    end = min(t or now, now)
+    last, next_ = (conn.execute(f"SELECT t_event FROM records WHERE kind = 'screen.frame' AND t_event {sign} %s ORDER BY t_event {order} LIMIT 1", (end,)).fetchone()
+                   for sign, order in (("<", "DESC"), (">=", "ASC")))
+    last, next_ = last and last["t_event"], next_ and next_["t_event"]
+    if t and t < now and (last or next_) and (not last or f and last < f):
+        near = [*([f"前一条是 {_hm(last, now)}"] if last else []), f"后一条是 {_hm(next_, now)}" if next_ else "后面还没有"]
+        out.append(f"问的那段时间一条屏幕记录都没有（{'，'.join(near)}）")
+    elif last and not next_ and end - last > stale:
+        out.append(f"屏幕记录只到 {_hm(last, now)}，后面的没有")
+    return out
 
 
 def _shown(conn: Connection, found: list[list[dict]], weights: dict[str, float]) -> None:
@@ -716,9 +751,15 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         """搜一次取前 n 件，一件一组（同一段屏幕上的字和它的描述算一件）。每条给最对得上的那一段（part）：最前面的 WIDE 件 WIDE_PART 字，别的 PART 字；
         按意思搜到的从最像的那一块里取。他以前问秘书的话（整句都在问的，query._filters）不要（和这次的问题最像，可不是答案），告诉过秘书的事要；对话的标题就是第一句话的开头，也不要。"""
         out: dict[tuple, list[dict]] = {}
-        for h in query.search(conn, embedder, q, limit=4 * n, width=None, not_kinds=("chat.conversation",), not_seqs=said, questions=False, **kw)["results"]:
+        # 按意思搜一次没做成，这一轮就不再试了：一次最多等 15 秒，要搜几十次
+        got = query.search(conn, None if failed else embedder, q, limit=4 * n, width=None, not_kinds=("chat.conversation",), not_seqs=said, questions=False, **kw)
+        if kw.get("mode") != "keyword" and q.strip() and got["vector"]["status"] != "ok":
+            failed.append(got["vector"])
+        for h in got["results"]:
             out.setdefault((SEGMENT if h["kind"] == DESCRIPTION else h["kind"], h["ext_id"]), []).append(h)
-        out = list(out.values())[:n]
+        out, rest = list(out.values())[:n], list(out.values())[n:]
+        if got["more"] or any("keyword" in h["matched"] for g in rest for h in g):
+            crowded.add(q)
         for i, hs in enumerate(out):
             cut(hs, WIDE_PART if i < WIDE else PART)
         return out
@@ -766,16 +807,22 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
     days = plan.get("days") or []
     missing = [] if missing is None else missing
+    failed: list[dict] = []                     # 按意思搜没做成（query.search 的 vector）
+    crowded: set[str] = set()                   # 对上的比取的多的
+    unseen = 0                                  # 那段时间里的日程、总结、片段，均匀地取时没取到的有几条
     dated = {}                                  # 日历上的
     if f or t:
         end = max(t, datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), now.tzinfo)) if days else t or max(f, now) + CALENDAR_SPAN
         start = f or (now if t > now else t - CALENDAR_SPAN)
-        dated = {e["record_seq"]: e for e in query.list_events(conn, type_="calendar", t_from=start, t_to=end, limit=200, but=[gap] if gap else [])}
+        dated = {e["record_seq"]: e for e in _spread(query.list_events(conn, type_="calendar", t_from=start, t_to=end, limit=SAMPLE, but=[gap] if gap else [], evenly=True))}
+        unseen += next((e["total"] - len(dated) for e in dated.values()), 0)
         if not t and conn.execute("SELECT 1 FROM events WHERE type = 'calendar' AND t_start >= %s LIMIT 1", (end,)).fetchone():
             missing.append(f"他没说到哪天为止：日历上 {_date(end.astimezone(now.tzinfo).date(), now)}以后的没放进来")
         if not f and t <= now and conn.execute("SELECT 1 FROM events WHERE type = 'calendar' AND COALESCE(t_end, t_start) < %s LIMIT 1", (start,)).fetchone():
             missing.append(f"他没说从哪天起：日历上 {_date(start.astimezone(now.tzinfo).date(), now)}以前的没放进来")
-    about = _about(conn, days, now, said) if days else {}
+    about, clipped = _about(conn, days, now, said) if days else ({}, False)
+    if clipped:
+        missing.append("以前的记录里说到那几天的不止这些，只找了最近的一部分")
     weights = query.rarity(conn, word_weights(question, plan))
     ahead = bool(f and f >= now)                # 问的全是以后：那段时间里只有日历，要找的是说到它的
     if ahead:
@@ -785,6 +832,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     best, close = matching(span), [by_meaning(q, span) for q in asks]
     words = turns_of([*(find(q, HITS, **span) for q in plan["keywords"]),
                       *(find(query.forms(q), ALSO, **span, mode="keyword") for q in plan.get("also", ()))])
+    if any(q in crowded for q in plan["keywords"]):
+        missing.append(f"有的关键词对上的很多，每个词只取了最对得上的 {HITS} 件")
     alike = turns_of([*close, like(best)])
     since = {} if f or t else {"t_from": now - RECENT}
     more = turns_of([find(q, 5, **since) for q in plan["keywords"]]) if after is None else []
@@ -803,7 +852,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     whole = {h["ext_id"]: f"{title}：{' '.join(body.split())}" for h, title, body in errand.docs(conn, [i for i, _ in near.most_common(ERRANDS)])}
     due = {i: line for i, line, _ in corrections.reminders(conn, now)}
     talks = _talks(conn, [h for g in [*best, *words, *alike, *more, *better, *about.values()] for h in g], weights, now)
-    for seq, e in dated.items():
+    planned = list(dated.items())
+    for seq, e in planned[:CALENDAR_MOST]:
         add(("calendar.event", seq), e["t_start"], _calendar_line(e, now), "calendar.event", seq)
     dated |= {e["record_seq"]: e for e in conn.execute("SELECT record_seq, title, t_start, t_end, data FROM events WHERE type = 'calendar' AND record_seq = ANY(%s)",
                                                        ([h["seq"] for g in [*best, *words, *alike, *more, *better] for h in g if h["kind"] == "calendar.event"],))}
@@ -812,8 +862,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     add_hits(best)
     inner = set(items)                       # 问的那段时间里的
     add_hits(better)
-    sums = query.list_summaries(conn, **span, limit=2000, newest_first=False) if (f or t) and after is None else []
-    for s in _spread([s for s in sums if s["level"] == "day"]):
+    sums = {level: query.list_summaries(conn, level=level, **span, limit=SAMPLE, evenly=True) if (f or t) and after is None else [] for level in ("day", "hour")}
+    for s in _spread(sums["day"]):
         add_summary(s["source"], s)
     add_hits(turns_of([words, alike]) if f or t else words + more + alike)          # 那段时间里一个常见的词就能搜到几十件，按意思搜到的排在后面就装不下了：轮着装
     inner |= {item(h) for g in words + alike for h in g}
@@ -821,13 +871,20 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     add_hits(list(about.values()))
     outer = {k for k, x in items.items() if k not in inner and (f and x[0] < f or t and x[0] >= t or gap and gap[0] <= x[0] < gap[1])}
     named = {item(h): h["about"] for g in about.values() for h in g}
-    for s in _spread([s for s in sums if s["level"] == "hour"]):
+    segs = query.list_segments(conn, **span, limit=SAMPLE, evenly=True) if f or t else []
+    for kind, rows in ((HOUR, sums["hour"]), (SEGMENT, segs)):          # 取到的都会放进 items：别处已经搜到、这次没取到的，不重复数
+        unseen += rows[0]["total"] - len({k for k in items if k[1] == kind and k not in outer} | {
+            (s["source"], kind, s["ext_id"] if kind == SEGMENT else s["t_start"].astimezone(timezone.utc).isoformat()) for s in rows}) if rows else 0
+    for s in _spread(sums["hour"]):
         add_summary(s["source"], s)
-    for s in _spread(query.list_segments(conn, **span, limit=2000)) if f or t else []:
+    for s in _spread(segs):
         add((s["source"], SEGMENT, s["ext_id"]), s["t_start"], _segment_line(s, now), SEGMENT, s["frames"][0],
             (s.get("description") or {}).get("entities"))
-    total = sum(len(x[2]) for x in items.values())       # 下面并在一起时 refs 会接长，先数好
-    room, took, texts = MATERIALS if after is None else OPEN_CHARS, [], []        # texts：装进去的每一条的字（_grams）、是哪个窗口
+    for seq, e in planned[CALENDAR_MOST:]:
+        add(("calendar.event", seq), e["t_start"], _calendar_line(e, now), "calendar.event", seq)
+    total = sum(len(x[2]) for x in items.values()) + unseen       # 下面并在一起时 refs 会接长，先数好
+    room = MATERIALS if after is None else OPEN_CHARS
+    longest, took, texts = room // 2, [], []        # longest：一条最多占一半（日历的备注能有几万字）。texts：装进去的每一条的字（_grams）、是哪个窗口
     for k, (at, line, refs, *rest) in items.items():
         day = at.astimezone(now.tzinfo).date()
         head, sep, shown = line.partition(ON_SCREEN)
@@ -846,6 +903,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
             notes += [f"{x}是 {on:%m-%d}" for x, on in when.named_days(named[k], day, True) if on in days][:1]
         if any(notes):
             line += f"（{'、'.join(x for x in notes if x)}）"
+        if len(line) > longest:
+            line = f"{line[:longest - 12]}……（太长，后面没放）"
         if len(line) + 7 <= room:            # 7：编号和换行
             room -= len(line) + 7
             if refs[0]["kind"] == MESSAGE:
@@ -870,6 +929,11 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         memos += [x["seq"] for x in refs if x["kind"] in (TRANSCRIPT, MEMO)]
         if span:
             spans.append(span)
+    if total > len(used):
+        a, b = (_hm(x, now) for x in (min(x[1] for x in took), max(x[1] for x in took)))
+        missing.append(f"共找到 {total} 条，只放了 {len(used)} 条，都在 {a} 到 {b} 之间")
+    if failed:
+        missing.append("按意思搜这次没做成，只按关键词查了：换了说法写的可能没查到")
     return "\n".join(lines) or "（没有查到）", used, total, list(seen.values()), heard(conn, memos, spans)
 
 
@@ -1232,7 +1296,7 @@ class Gateway:
         self.pool, self.ctx, self.vision, self.cloud = pool, ctx, ctx.vision, cloud
         self.sends = preview or cloud is not None
         self.dictionary, self.max_batch_bytes = Path(settings.dictionary), settings.max_batch_bytes
-        self.device_id = device_id
+        self.device_id, self.stale = device_id, timedelta(hours=settings.stale_hours)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def now(self, tz: str | None = None) -> datetime:
@@ -1303,6 +1367,8 @@ class Gateway:
         # 3. 在本机查
         with self.pool.connection() as conn:
             known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
+            rec["freshness"] = {s: x and {k: v and v.isoformat() for k, v in x.items()} for s, x in query.freshness_for(conn).items()}
+            rec["missing"] += _lacking(conn, plan["from"], plan["to"], t_event, self.ctx.embedder is not None, self.stale)
             rec["local_materials"], rec["found"], rec["found_total"], rec["seen"], names = gather(
                 conn, self.ctx.embedder, question, {**plan, "keywords": plan["keywords"] + known, "days": days}, t_event, conversation, missing=rec["missing"])
         clock.mark("search")
@@ -1321,9 +1387,10 @@ class Gateway:
                 refs = [x for x in rec["found"] if x["n"] == i]
                 kind, at = refs[0]["kind"], datetime.fromisoformat(refs[0]["t"])
                 if kind in (HOUR, DAY):
+                    left: list[str] = []
                     text, used, *_ = gather(conn, self.ctx.embedder, question, {**plan, "from": at, "to": self._end(kind, at), "gap": None},
-                                            t_event, conversation, after=n)
-                    lines.append(text)
+                                            t_event, conversation, after=n, missing=left)
+                    lines += [text, *(f"（{x}）" for x in left if x not in rec["missing"])]
                     n, new = max((x["n"] for x in used), default=n), new + used
                     continue
                 n += 1
