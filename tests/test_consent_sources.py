@@ -17,6 +17,7 @@ from conftest import frame, note
 from test_secretary import CHECK, CORRECT, FILL, FOLLOWUP, HUSH, INFERRED, LEARN, LOCAL_ANSWER, MEMO, REMEMBER, uid
 from test_secretary_consent import (answered_by_cloud, card, chat, click, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
                                     looked_again, memory_heads, name_him, picking, remembered, remind, says, spoken_memo, write)
+from test_secretary_erase import erase_conversation
 from test_secretary_erase_late import first_erase
 from test_secretary_memory import fill_from
 from test_secretary_memos import transcribe_all, upload
@@ -27,6 +28,7 @@ from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
 from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
+from local_helper.secretary.client import ApiError
 from local_helper.secretary.heartbeat import TEMPLATE
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
@@ -1241,6 +1243,79 @@ def test_the_banner_of_an_answer_the_cloud_gave(lh, env):                # noqa:
     lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'") == 2)
     with env.pool.connection() as conn:
         assert consent.banner(conn, f"{p['conversation']}/1", "周五给信") == consent.QUIET
+
+
+# ───────────── Mac 上弹的系统通知：弹以前问写什么 ─────────────
+
+def mac_shows(c, message_id: str) -> tuple[str, str]:
+    """Mac 版 App 弹这一条以前问到的：标题、一句话。"""
+    a = c.banner(message_id)
+    assert set(a["freshness"]) == {"secretary", "mac:gateway"}
+    return a["title"], a["body"]
+
+
+def refused(c, message_id: str) -> tuple[int, str]:
+    with pytest.raises(ApiError) as e:
+        c.banner(message_id)
+    return e.value.status, e.value.body["error"]
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["说了", "没说"])
+def test_the_mac_is_told_what_to_write_about_a_reminder(lh, env, held):  # noqa: F811
+    """到点的提醒，Mac 上弹的和手机上的横幅一样：出自他说过别往外说的，只写「有一件事要跟你说」；别的写摘要，不是对话里那句全文。"""
+    c, conv = lh.client("macos"), uid()
+    remind(lh, ("去青栎公司谈跳槽", "明天早上8点"))
+    chat(lh, c, conv, "明天早上8点提醒我去青栎公司谈跳槽" + ("，别告诉别人" if held else ""), cloud=None if held else ["好。"])
+    remind(lh)
+    [r] = reminders(env)
+    lh.app.write([ledger.record(REMINDER, r["reminder_id"], {**r, "due_ms": ledger.now_ms() - 1000}, ledger.now_ms())], since=None)
+    lh.app.fire_due()
+    [m] = proactive(env, "reminder")
+    assert m["text"] != m["summary"] and WORD in m["summary"]
+    assert mac_shows(c, m["message_id"]) == ("提醒", consent.QUIET if held else m["summary"])
+
+
+def test_the_mac_is_told_what_to_write_at_the_moment_it_asks(lh, env):   # noqa: F811
+    """主动说的一条、一轮的回答：平常的照写；说完以后他才说别告诉别人，再问就只剩「有一件事要跟你说」。出处不相干的那一条照旧。"""
+    c = lh.client("macos")
+    chat(lh, c, conv := uid(), "青栎公司周五给信", cloud=["好的，周五等信。"])
+    chat(lh, c, other := uid(), "大提琴修好了", cloud=["那可以去取了。"])
+    told = lh.app.say(INBOX, "heartbeat", "青栎公司给信了，信里写着十点见", "青栎公司给信了", since=None, seen={(conv, 1)})
+    assert mac_shows(c, told) == ("秘书", "青栎公司给信了") and mac_shows(c, f"{conv}/1") == ("秘书", "好的，周五等信。")
+    chat(lh, c, conv, "刚才那件事别告诉别人")
+    assert mac_shows(c, told) == mac_shows(c, f"{conv}/1") == ("秘书", consent.QUIET)
+    assert mac_shows(c, f"{other}/1") == ("秘书", "那可以去取了。")
+
+
+@pytest.mark.parametrize("when", ["问以前删的", "问的时候删的"])
+def test_the_mac_is_told_nothing_about_what_was_erased(lh, env, monkeypatch, when):              # noqa: F811
+    """彻底删了的回 410。定写哪一句要几秒：这几秒里删了的也是，不把刚删的字给出去。"""
+    c = lh.client("macos")
+    chat(lh, c, conv := uid(), "青栎公司周五给信", cloud=["好的，周五等信。"])
+    told = lh.app.say(INBOX, "heartbeat", "青栎公司给信了", "青栎公司给信了", since=None, seen=set())
+    for where, mid in ((conv, f"{conv}/1"), (INBOX, told)):
+        with monkeypatch.context() as m:
+            if when == "问以前删的":
+                erase_conversation(env, where)
+            else:
+                first_erase(m, consent, "banner", lambda where=where: erase_conversation(env, where))
+            assert refused(c, mid) == (410, "erased")
+        assert refused(c, mid) == (410, "erased")
+
+
+def test_the_mac_asks_about_something_the_secretary_never_said(lh, env):  # noqa: F811
+    """不认识的编号、他自己说的那一句、还没答完的一轮、没有的一轮：404。"""
+    c, conv, mine, gate = lh.client("macos"), uid(), uid(), threading.Event()
+    lh.cloud.answers.append(["前半句", gate, "后半句"])
+    stream = c.send(conv, mine, "讲个长故事")
+    try:
+        assert next(ev for ev in stream if ev["type"] == "delta")
+        for mid in (uid(), mine, conv, f"{conv}/1", f"{conv}/2", f"{conv}/0", "p1"):
+            assert refused(c, mid) == (404, "not_found"), mid
+    finally:
+        gate.set()
+    follow(stream)
+    assert mac_shows(c, f"{conv}/1") == ("秘书", "前半句后半句")
 
 
 # ───────────── 秘书自己的窗口 ─────────────

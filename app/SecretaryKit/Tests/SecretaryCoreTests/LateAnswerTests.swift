@@ -153,7 +153,7 @@ struct LateAnswerTests {
         let client = HeldClient([page([])])
         let m = AppModel(client: client, device: me, store: store, pairing: .made)
         var arrived: [String] = []
-        m.onArrival = { message, _ in arrived.append(message.text) }
+        m.onArrival = { arrived.append($0.text) }
         try await m.syncOnce(wait: 0)
         m.send("秘密的问题", in: c)
         let mine = m.messages(in: c)[0]

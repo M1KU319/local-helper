@@ -97,6 +97,7 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/events", "events"),
     ("POST", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/cancel", "cancel"),
     ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})", "turn"),
+    ("GET", rf"/v1/messages/({UUID}(?:/[1-9][0-9]{{0,8}})?)/banner", "banner"),
     ("PUT", r"/v1/push-token", "push_token"),
     ("PATCH", r"/v1/reminders/([0-9A-Za-z_-]{1,64})", "reminder"),
     ("POST", r"/v1/batches", "batches"),
@@ -307,6 +308,11 @@ def _loop_error(_loop, context: dict) -> None:
     """事件循环里没人接的出错。asyncio 自己的写法带着回调的参数和异常的内容，不用它的。"""
     e = context.get("exception")
     log.error("事件循环里出错：%s", where(e) if e else context["message"])
+
+
+def banner_title(reason: str) -> str:
+    """秘书主动说的一条，横幅上的标题（手机上的推送、Mac 上弹的）。"""
+    return "提醒" if reason == "reminder" else "秘书"
 
 
 def _exit() -> None:
@@ -1129,6 +1135,32 @@ class Entrance:
                                                  c and c["payload"]),
                     "freshness": self._freshness(conn)}
 
+    # 通知上写什么（第 3.14 节）
+
+    async def do_banner(self, caller: Caller, reply: Reply, body: dict, receive, message_id: str) -> None:
+        if body:
+            raise Api(400, "bad_request", "没有参数")
+        await reply.answer(200, await asyncio.to_thread(self._banner, message_id))
+
+    def _banner(self, message_id: str) -> dict:
+        """秘书的一条消息（主动说的，或一轮的回答「对话/第几轮」），此刻弹出来的通知上写什么：Mac 版 App 弹以前问。标题、一句话和推送的一样，
+        也过 consent.banner。它可能要问本机模型，几秒：删没删放在它后面看，这几秒里删了的也不给。"""
+        conv, _, turn = message_id.partition("/")
+        with self.pool.connection() as conn:
+            if turn:
+                h = ledger.turn_head(conn, conv, int(turn))
+                title, text = "秘书", h["payload"]["answer"] if h and h["payload"]["status"] == "done" else None
+            else:
+                h = ledger.head(conn, PROACTIVE, message_id)
+                title, text = (banner_title(h["payload"]["reason"]), h["payload"]["summary"]) if h else (None, None)
+            line = None if text is None else consent.banner(conn, message_id, text)
+            gone = self._gone(conn, conv, turn=int(turn)) if turn else Pusher.erased(conn, message_id)
+            if gone:
+                raise Api(410, "erased", "这一条已经彻底删了（local-helper erase）")
+            if line is None:
+                raise Api(404, "not_found", "没有这一条，或者这一轮还没答完")
+            return {"title": title, "body": line, "freshness": self._freshness(conn)}
+
     # 替你定的事（第 3.9 节）
 
     async def do_decisions(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
@@ -1644,7 +1676,7 @@ class Entrance:
             extra: dict | None = None, also: list[dict] = (), memo: dict | None = None, errand: int | None = None,
             message_id: str | None = None, push: bool = True, rang: int | None = None) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
-        also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里的摘要；push=False 不推）。
+        also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里、Mac 弹的通知上的摘要；push=False 不推）。
         返回消息编号（message_id：调用方事先定好的，also 里要引用它时给）。since、memo、errand 见 write。
         seen：这句话出自哪里（secretary/consent.py）：写它的时候给模型看过的、抄进去的每一样，和它们自己的出处，记在消息上：发不发得出去
         照它算。空的：里面没有他的话、他的资料。每个调用方都要说。
@@ -1658,10 +1690,9 @@ class Entrance:
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
                 "reminder_id": reminder_id, "seen": consent.pack(seen), **({"rang_ms": rang} if rang else {}), **(extra or {})}, t), *also], since=since,
                 conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id)
-        title = "提醒" if reason == "reminder" else "秘书"
         if push:
             self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send(
-                "proactive", conv, mid, title, summary, (reminder_id, rang) if rang else None)))
+                "proactive", conv, mid, banner_title(reason), summary, (reminder_id, rang) if rang else None)))
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 

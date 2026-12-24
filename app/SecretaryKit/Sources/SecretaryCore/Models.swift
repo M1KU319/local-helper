@@ -17,6 +17,20 @@ public struct Conversation: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// 弹出来的通知上写的标题和一句话（接口 3.14）：别人看得到，截图也录得到，所以写什么由 Mac 定。
+public struct Banner: Codable, Sendable, Hashable {
+    public var title: String
+    public var body: String
+
+    public init(title: String, body: String) {
+        self.title = title
+        self.body = body
+    }
+
+    /// 不写是什么事：他说过别往外说的，Mac 给的也是这一句。
+    public static let quiet = Banner(title: "秘书", body: "有一件事要跟你说")
+}
+
 public struct Message: Codable, Sendable, Hashable, Identifiable {
     public enum Role: String, Codable, Sendable { case user, assistant }
 
