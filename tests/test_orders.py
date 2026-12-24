@@ -66,10 +66,11 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
         return "问：没说是哪一条，只能是 " + "、".join(p["text"] for p in like)
     if t["kind"] == REMINDER and (like := correct.rivals(text, ch, sees, found, NOW)):
         return "问：是哪一条，像的还有 " + "、".join(when.day_time(datetime.fromtimestamp(p["due_ms"] / 1000, LONDON)) + p["text"] for p in like)
+    if do == "撤销":
+        how, why = correct.unwanted(text, ch, sees, found, NOW)
+        return {"drop": "撤销", "fix": f"问：他还说了「{why}」", "ask": f"问：{why}"}[how]
     if no := correct.doubt(text, ch, sees, found, NOW):
         return f"问：{no}"
-    if do == "撤销":
-        return "撤销"
     p = t["p"]
     try:
         new, scope, on = correct.change_of(p, ch, text, NOW, {}, p, NOW, found, correct.beside(t, sees))

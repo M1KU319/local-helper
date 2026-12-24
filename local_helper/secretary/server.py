@@ -869,7 +869,7 @@ class Entrance:
             fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix, run.abort)
             jobs += [fix, screen]
-            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
+            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort, fix)
             for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
                 if ev["type"] == "done":

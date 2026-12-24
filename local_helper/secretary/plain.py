@@ -814,3 +814,86 @@ def _blank(x: str, base: date) -> str:
         if w.kind not in "?-":
             out[w.a:w.b] = " " * (w.b - w.a)
     return "".join(out)
+
+
+# ───────────── 不要了的一句：撤销记下的（correct.py 里记住的事那一半）─────────────
+
+# 说这一条不对、记错了；说不要它了。两样分开：不对，后面多半接着说对的是什么；不要了，后面多半是缘由
+_WRONG = re.compile("(?:是?[我你])?(?:说|记|搞|弄|写|打|听|讲)[错反]了?|(?<!对)(?:不对)+(?![劲称付等])|(?<![没说记搞弄写打听讲不])错了|不准确?|不正确|不属实|有误|不算数?(?!了?吗)|不是这样|不是(?:这个|那个|这)?意思|"
+                    "我?(?:可|从来|根本)?没(?:有)?(?:这么|这样|那么)?说过?|(?:that'?s|it'?s)?(?:wrong|notright|incorrect)")
+_DROP = re.compile("(?:不用|不要|不必|不需要|没必要|用不着|别|甭)再?(?:帮我|给我)?(?:记|留|存|保留|保存)(?:着|住|下来|下|在)?(?!得)了?|(?:不要|不用)(?=[了啦吧]|$)|删[掉除去]?|去掉|撤[销回掉]?|取消|划掉|拿掉|清掉|清除|抹掉|擦掉|"
+                   "作废|忘掉|忘了(?=吧|它|[这那刚])|(?:delete|remove|forget)(?=it|that|this|the|$)")
+# 有没有都一样的字：是哪一条、谁记的、口气。「我」「对」「是」不在里面：「是我对花生过敏」「对虾过敏」说的是别的
+_ENTRY = re.compile("[你我](?:刚才|刚刚|刚|上面|前面|之前)?(?:说|讲|写|记|存|加)(?:过的|下来的|下的|的)|(?:说|讲|写|记|存|加)(?:过的|下来的|下的|的)|我(?:想要|想|要|让|叫)(?:请?你)?(?=[把将删去忘撤划取])|"
+                    "我的(?=[ 这那])|(?:麻烦|请|劳驾)你|你(?:帮我)?(?=[别把将删去忘撤划取不给])|[这那]?[一两二三四五六七八九十俩](?:条|句|个|件)?(?=都|全|[不别删去忘撤划取记]|$)|"
+                    + _any("把|将|请|麻烦|劳驾|帮我|帮忙|给我|替我|刚刚|刚才|刚|上面|前面|之前|先前|最后|记忆里|记录里|里面|里头|里|关于|有关|这|那|它|条|句话|句|个|件|行|样|些|记录|记忆|内容|的|都|全都|全部|全|统统|"
+                           "也|就|先|还是|直接|赶紧|马上|立刻|干脆|彻底|吧|了|啦|啊|呀|哦|噢|哈|嗯|呗|嘛|嘞|哎呀|哎|唉|喂|诶|呃|额|嘿|好的|好了|好|行了|行|ok|okay|那么|一下|谢谢你|谢谢|谢了|多谢|辛苦了|辛苦|不好意思|"
+                           "抱歉|对不起|秘书|小助手|please|pls|the|that|this|one|it|note"))
+_THIS = re.compile("[这那刚]|它")
+_NEVER = re.compile("算[了啦][吧啊]?")                                                     # 「算了，别记了」；「别记了，算了」是收回
+# 说不要它的缘由，没说别的：随口说的、没用、以前的事
+_IDLE = re.compile("(?:我|那|这)?(?:就|只|都)?(?:是|只是|就是)?(?:随口(?:一)?说说?的?|说着玩的?|开玩笑的?|瞎说的?|没(?:什么|啥)?用|不重要|没(?:这个)?必要|用不[着上]|(?:以前|过去|从前|老早)的事情?|过时|过期)[了吧啦]{0,2}")
+_INSTEAD = re.compile("改[成为]|换成|写成|应该|而是|其实|是|叫|[他她它]")          # 说的是对的是什么
+_GOES_ON = re.compile(f"{_INSTEAD.pattern}|我|不是")                                          # 紧跟在「记错了」后面：接着说对的是什么
+_LOOSE = re.compile(f"{_MIGHT}|{_UNSETTLED}|{_VOID}")                                          # 还没定、又收回了
+
+
+def disown(text: str, line: str, others: list[str], base: date, elsewhere: list[str] = ()) -> tuple[str, str]:
+    """他是不是说记着的这一条（line）不要了、不对。返回（哪一种，他还说了什么）：
+      drop  不要了、不对，别的什么都没说；或者说了不要它，又说了和它不相干的话（「那条删了吧，我搬走了」）：撤销
+      fix   不对，又说了对的是什么、是谁（「不对，是对虾过敏」）；说不要它，又说着它的事：不撤，另去记他说的（remember.py）
+      ask   认不出：不动，问他
+    others：别的几条；elsewhere：这句话里已经当成改别的一条的那几个字。和别处一样，不列举反着说的写法：说不要的那一小句里，去掉说不要的字、
+    是哪一条、有没有都一样的字，一个字都不许剩（「那条别删」剩「别」，「是不是记错了」剩「是不是」）。"""
+    t, all_ = clauses(text)
+    line, others, given = phrase.norm(line), [phrase.norm(o) for o in others], [phrase.norm(x) for x in elsewhere if x]
+    if but := next((c.text for c in all_ if re.search(_VOID, c.text) or _spared(c.text, base, "")), None):
+        return "ask", but
+    cs = [c for c in _about(all_, line, others, base) if mentions(c.text, line) or not REMIND.search(c.text) and not any(g in c.text for g in given)]
+    said, dropped, at, more_ = False, False, set(), []
+
+    def left(x: str) -> tuple[str, bool]:
+        """这一小句去掉认得的以后剩下的字；里面有没有说着这一条的内容。"""
+        mine = [(a, b) for a, b in phrase.commons(x, line) if core(x[a:b])]
+        mine += [m.span() for m in re.finditer("[\u4e00-\u9fff](?=的?[这那][条句个])", x) if m[0] in line and core(m[0])]
+        y = _without(x, mine)
+        for p in (_WRONG, _DROP, _ENTRY):
+            y = p.sub(lambda m: " " * len(m[0]), y)
+        return re.sub(r"[\W_]+", "", y), bool(mine)
+    for c in cs:
+        x = _HM.sub("", c.text)
+        tag = _TAG.search(x)[0]
+        y = _ALLOWED.sub("请请", x[:len(x) - len(tag)])
+        if _HELP.search(y) and (m := _POLITE.search(y)):
+            y, tag = y[:m.start()] + "请" * (m.end() - m.start()) + re.sub("[吗么]$", "", y[m.end():]), tag or "好吗"
+        more, named = ("", False) if (never := _NEVER.fullmatch(y)) else left(y)
+        wrong, drop = _WRONG.search(_without(y, phrase.commons(y, line))), _DROP.search(_without(y, phrase.commons(y, line)))
+        if never and dropped:                                                         # 「别记了，算了」
+            return "ask", x
+        if wrong or drop:
+            at.add(c.n)
+            if dropped and not drop and not _THIS.search(y) and not named:          # 「那条删掉，不对」：收回了
+                return "ask", x
+            if more and (m := wrong or drop) and not left(y[:m.end()])[0] and _GOES_ON.match(y[m.end():]):      # 「记错了是小王对花生过敏」
+                more_.append((c, y[m.end():]))
+            elif more or c.asks and not tag or not drop and re.search("吧$", y):       # 「不对吧」：吃不准
+                return "ask", x
+            said, dropped = said or bool(wrong), dropped or bool(drop)
+        elif more or said and named and not _THIS.search(y):                          # 「过敏那条，」「嗯，谢谢」不是别的；「不对，对花生过敏」是
+            more_.append((c, x + "?" * c.asks))
+    if not said and not dropped:
+        return ("fix" if _INSTEAD.search(t) and not any(c.asks or re.search("[吗么]$|谁|什么|哪|怎么|是不是|有没有", c.text) for c in cs) else "ask"), t
+    # 只说记着的不是这样的、不要它的缘由，不是别的；隔了句号问的另一件事也不是（「那条删掉吧。今天天气怎么样？」）
+    rest_ = [x for c, x in more_ if not _denies(x, line, dropped) and not (dropped and _IDLE.fullmatch(re.sub(r"\s+", "", _without(x, phrase.commons(x, line)))))
+             and not (c.asks and c.n not in at and not _INSTEAD.search(x) and not phrase.commons(x, line))]
+    if lost := next((x for x in rest_ if x.endswith(("?", "吗", "么")) or _LOOSE.search(x)), None):
+        return "ask", lost
+    if not rest_:
+        return "drop", ""
+    return "drop" if not said and not any(_INSTEAD.search(x) or phrase.commons(x, line) for x in rest_) else "fix", "，".join(rest_)
+
+
+def _denies(x: str, line: str, dropped: bool) -> bool:
+    """这一小句只是说记着的这一条不是这样，没说别的：「我没住在曼城」。说不要它的时候，「我不住曼城了」也是。"""
+    y = _without(x, phrase.commons(x, line))
+    return bool(re.search("没|不", y) if dropped else re.search("没", y)) and not "".join(c for c in re.sub("没有?|已经|早就|现在|不再|不用|[我不都了啊呀吧啦早 ]", "", y) if c not in line)

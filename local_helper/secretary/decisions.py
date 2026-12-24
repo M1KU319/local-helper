@@ -95,7 +95,7 @@ CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), 
 BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话里有“提醒我”这类字",
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
-                    "words": "话里有“记住”“以后都”这类字"}
+                    "words": "话里有“记住”“以后都”这类字", "correct": "你说记着的一条不对，又说了别的"}
 BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
                    "mention": "话里提到了还在等的提醒"}
 
@@ -658,22 +658,24 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     elif "sensitive" in r:
         out.append({"title": "发不发云端", "lines": _sent(r)})
     if fixed is not None:
-        out.append({"title": "改", "lines": _fixed(fixed)})
+        out.append({"title": "改", "lines": _fixed(fixed, kept)})
     return out
 
 
-def _fixed(f: dict) -> list[str]:
+def _fixed(f: dict, kept: dict | None) -> list[str]:
     lines = [f"看了你是不是在改我之前定的：{BECAUSE_CORRECT[f['because']]}"]
     if f["error"]:
         return lines + ["没能检查（出错了），什么都没改"]
     if f.get("again") and not f["made"]:
         return lines + ["刚才没答完的那一轮已经照这句话改过了，没再改一遍"]
-    if not f["targets"] and not f["made"]:
+    if not f["targets"] and not f["made"] and not f["unclear"]:
         return lines + ["没有还能改的提醒，这个对话里也没有记下的事，什么都没改"]
     if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
     lines += [f"改了：{m['line']}" for m in f["made"]]
-    lines += [f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
+    swapped = {m["replaced"] for m in kept["made"]} if kept else set()
+    lines += ["你说记着的一条不对：照你说的换掉了（见“记住”）" if swapped & set((u.get("left") or {}).get("ids", [])) else
+              f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
     return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]
 
 
