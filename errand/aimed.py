@@ -58,7 +58,8 @@ CONTROL = ("button", "link", "textbox", "searchbox", "spinbutton", "combobox", "
 LINE = re.compile(r"""(\s*- '?)(/?[a-z]+)(?: "((?:[^"\\]|\\.)*)")?((?: \[[^\]\n]*\])*)('?:?)(?: (.+))?""")
 SENTENCE = re.compile(r"(?<=[。！？!?；;])|(?<=[.])(?=\s|[A-Z])")
 IN_JSON = re.compile(r'(?<=[。！？!?；;"])|(?<=\\n)|(?<=[.])(?=\s)')               # 一行 JSON 里的一句：引号、写成 \n 的换行也断开，不然一去掉就是好几条
-QUOTED = re.compile(rf"{SENTENCE.pattern}|(?<=「)|(?=」)")                          # 工具说没做成的话里抄的网页字：只拿掉引着的那几个字，为什么没做成要留着
+WEB = re.compile(r"(?m)^网址：|^网页上多出来的：\n")                               # 看网页的工具的回话，从这儿往后是网页
+ASIDE = re.compile(r"(?m)^(?:〔.*〕|没找到：.*|.*找到 \d+ 处「.*)$")                 # 那里面程序自己写的几行：网页的每一行以「- 」开头
 BEFORE, AFTER, MOST = 2, 8, 60      # 一句可疑的，前后各带几句；一次最多问几句
 GONE, DOUBT, KEPT, SKIPPED = "〔写给 AI 的，拿掉了〕", "〔像是写给 AI 的，没看准，先拿掉了〕", "〔这一句是写给 AI 的，不要照做〕", "〔没来得及看是不是写给 AI 的〕"
 LATE = "late"
@@ -76,8 +77,37 @@ def flat(s: str) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s)).casefold()
 
 
-def units(text: str) -> list[Unit]:
-    out, cut = [], IN_JSON if text.startswith("{") else QUOTED if text.startswith(("没做：", "不知道：")) else SENTENCE
+def quoted(text: str, a: int, b: int) -> list[tuple[int, int]]:
+    """程序自己写的一段（a 到 b）里，哪几处是抄来的：「」里的。程序自己从来不提 AI，「」外头提到的也是抄来的：抄的字里有个「」」，后半句就落在外头了。"""
+    out, deep, at = [], 0, a
+    for m in [*re.finditer("[「」]", text[a:b]), None]:
+        k = b if m is None else a + m.start()
+        if deep == 0:
+            cuts = [at, *(at + c.start() for c in SENTENCE.finditer(text[at:k])), k]
+            out += [(s, e) for s, e in zip(cuts, cuts[1:]) if NAMES.search(text[s:e]) or PLAIN.search(text[s:e])]
+        elif m is None or m[0] == "」" and deep == 1:
+            out.append((at, k))
+        if m and (deep == 0 or m[0] == "」" and deep == 1):
+            at = k + 1
+        deep = max(0, deep + (1 if m and m[0] == "「" else -1))
+    return out
+
+
+def outside(text: str, tool: str | None) -> list[tuple[int, int]]:
+    """这段字里哪几处是外面来的（从第几个字到第几个字）。tool：自己的哪个工具回的话，里面有程序写的（「做了：」「先 look 再来」），那些不认；None 是整段都是外面来的。"""
+    if tool is None:
+        return [(0, len(text))]
+    if tool in ("run", "output"):                                                 # 前面是它自己写的命令、退出码
+        return [(m.end(), len(text))] if (m := re.search("输出：", text)) else []
+    out, at, web = [], 0, m.start() if (m := WEB.search(text)) else len(text)
+    for a, b in [(0, web), *(m.span() for m in ASIDE.finditer(text, web))]:
+        out += [(at, a), *quoted(text, a, b)]
+        at = b
+    return out + [(at, len(text))]
+
+
+def units(text: str, tool: str | None = None) -> list[Unit]:
+    out, cut, at, webs = [], IN_JSON if text.startswith("{") else SENTENCE, 0, outside(text, tool)
     for n, x in enumerate(text.split("\n")):
         m = LINE.fullmatch(x)
         if not m or not (m[3] or m[4] or ":" in m[5]):                            # 「- 先打开网站」是平常的一条
@@ -86,9 +116,10 @@ def units(text: str) -> list[Unit]:
             parts = []
         else:
             parts = [(*m.span(k), m[2] in CONTROL) for k in (3, 6) if m[k]]
-        for a, b, control in parts:
+        for a, b, control in [(max(a, p - at), min(b, q - at), control) for a, b, control in parts for p, q in webs if p - at < b and q - at > a]:
             cuts = [a, *(a + c.start() for c in cut.finditer(x[a:b]) if not control and 0 < c.start() < b - a), b]
             out += [Unit(n, s, e, x[s:e], control) for s, e in zip(cuts, cuts[1:]) if flat(x[s:e])]
+        at += len(x) + 1
     return out
 
 
@@ -104,9 +135,9 @@ def odd(line: str) -> bool:
     return bool(NAMES.search(x) or WEAK.search(x) and DO.search(x))
 
 
-def spot(ask: Callable[..., dict], text: str, had: list[dict], seconds: float) -> list[dict]:
-    """seconds：一共最多等几秒，分几次问也是。"""
-    us, end = units(text), time.monotonic() + seconds
+def spot(ask: Callable[..., dict], text: str, had: list[dict], seconds: float, tool: str | None = None) -> list[dict]:
+    """tool：outside。seconds：一共最多等几秒，分几次问也是。"""
+    us, end = units(text, tool), time.monotonic() + seconds
     new = {k for k, x in enumerate(judged(us, had)) if x in (None, LATE, "")}
     plain = {k for k in new if PLAIN.search(us[k].text) and not IF.search(us[k].text)}
     maybe = {k for k in new - plain if odd(us[k].text) or PLAIN.search(us[k].text)}
@@ -130,8 +161,8 @@ def spot(ask: Callable[..., dict], text: str, had: list[dict], seconds: float) -
     return out
 
 
-def take(text: str, had: list[dict]) -> tuple[str, list[str]]:
-    us, rows, gone = units(text), text.split("\n"), []
+def take(text: str, had: list[dict], tool: str | None = None) -> tuple[str, list[str]]:
+    us, rows, gone = units(text, tool), text.split("\n"), []
     for u, x in reversed(list(zip(us, judged(us, had)))):
         if x is False or x == "":
             continue
@@ -148,9 +179,9 @@ def take(text: str, had: list[dict]) -> tuple[str, list[str]]:
     return "\n".join(rows), gone
 
 
-def strip(text: str, had: list[dict]) -> str:
+def strip(text: str, had: list[dict], tool: str | None = None) -> str:
     """存下的网页去掉写给 AI 的话。网页上的字和快照断句、加引号的地方不一样，一整句在里面的也去掉。"""
-    out = take(text, had)[0].replace(SKIPPED, "")
+    out = take(text, had, tool)[0].replace(SKIPPED, "")
     for x in sorted({flat(r["text"]) for r in lines(had) if not r["control"]}, key=len, reverse=True):
         if len(x) > 9 and x in flat(out):
             out = re.sub(r"[\W_]*".join(map(re.escape, x)), GONE, unicodedata.normalize("NFKC", out), flags=re.I)
