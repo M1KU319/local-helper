@@ -43,7 +43,6 @@ Restorer：边收边换回，见它的说明。
 from __future__ import annotations
 
 import importlib.util
-import os
 import re
 import string
 import unicodedata
@@ -58,7 +57,7 @@ from typing import Callable, Iterable, Iterator
 import opencc
 from pypinyin import Style, pinyin
 
-from . import open_names, secret_rules
+from . import handfile, open_names, secret_rules
 from .public_names import (_WORLD, CITIES, COMMON_WORDS, KIN, LOCAL_TOO, NAME_WORDS, NAMES, OWN_ZONES, PLAIN_NAMES, PUBLIC_DOMAINS, PUBLIC_HOSTS, RULE_WORDS, RULES, RULES_CAPS,
                            SITE_PARTS, TITLES, TRADE_WORDS)
 
@@ -337,10 +336,12 @@ def open_name(v: str, category: str = "") -> bool:
 TEMPLATE = """# 词典
 
 秘书网关把要发给云端的文字换成代号时，先按这里换。一行一个人或一样东西：`- 真名 | 别名 | 别名`，同一行的换成同一个代号。
-节名就是代号的类别，用中文（人物、公司、机构、地点、地址、电话、邮箱、账号、设备……）；「你」这一节写你自己的名字、昵称、用户名，都换成「你」。
+节名就是代号的类别，用中文（人物、公司、机构、地点、地址、电话、邮箱、账号、设备……）；「你」这一节写你自己的名字、昵称、用户名，都换成「你」；自己起的节名也行，都算「其他」。
 「不换」里的词永远不换。「待确认」里的词出现了就换（记成「其他」）。
 名字由秘书自己判断、自己往这里记，拿不准的记在「待确认」，用到的时候在对话里问你一句；你写的、改过的、挪过的行它不动，删掉的不再加。
-行尾的（N 次）是它记的那个名字见过几次，不用删。只写名、姓加称呼（「三丰」「张总」「老张」「Mr Zhang」）会自动认；小名、外号要加在那一行的别名里。存盘就生效。
+它判成隐私、拿不准的名字，从这里删掉也照样换；不想换的写进「不换」。
+名字后面可以写说明：`- 张三（大学同学）`，说明不换；分不清是名字还是说明的都换。整个名字用反引号括起来就原样算一个。
+行尾的（N 次）是它记的那个名字见过几次，不用删。只写名、姓加称呼（「三丰」「张总」「老张」「Mr Zhang」）会自动认；小名、外号要加在那一行的别名里，一个字的用不上，它会在后面写明。存盘就生效。
 
 ## 你
 
@@ -354,27 +355,122 @@ TEMPLATE = """# 词典
 """
 
 _COUNT = re.compile(r"\s*[（(][0-9]+ ?次[)）]\s*$")      # 程序写进「待确认」的名字后面的（N 次）
-_ITEM = re.compile(r"^(?:[-*+]|[0-9]+[.)])[ \t]+(?P<v>.+)$")
+_SHORT = re.compile(r"\s*[（(](?:「[^「」]*」)*只有一个字，没用上[)）]\s*$")      # 程序写在一个字的别名后面的（mark_short）
+_ITEM = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])[ \t]+(?P<v>.+?)\s*$")
+_BAR = re.compile(r"[|｜]")
+_QUOTED = re.compile(r"`([^`]+)`")
+_TITLES = {ME, KEEP, PENDING, OTHER, *ENTITY_TYPES, *GLOBAL}
+_AROUND = " \t\u3000：:。.、，,；;！!？?—-*_#`'\"「」『』【】“”‘’"      # 节名两头不算数的标点
+
+# 一格里的名字和说明怎么拆：分三种节。ALIKE：隔开几个写法，算同一行的别名；APART：隔开名字和说明
+_ORGS = ("公司", "机构", "项目", "地点")                   # 名字里常有括号、逗号、斜线
+_BRACKET = re.compile(r"[（(【\[]([^（()）【】\[\]]*)[)）】\]]")
+_TRAILING = re.compile(r"(?P<name>.*[^（(【\[\s])\s*[（(【\[](?P<note>[^（()）【】\[\]]*)[)）】\]]")
+_ALIKE = {"人": re.compile(r"[、，,；;/／]"), "单位": re.compile(r"[、，；;]"), "号码": re.compile(r"[、；]")}
+_APART = {"人": re.compile(r"[：:]|\s+[-–]+\s+|\s*—+\s*|\s+(?=#)|(?<=\S\S)\s+(?=[㐀-鿿]{2})|(?<=[㐀-鿿]{2})\s+(?=\S\S)"),
+          "单位": re.compile(r"：|:\s+|\s+[-–]+\s+|\s*——\s*"), "号码": re.compile(r"：|:\s+|\s+[-–]+\s+|\s*——\s*")}
+_MIXED = re.compile(r"[（()）【】\[\]：:—#]|\s[-–]")      # 有说明的写法
+_BEFORE = ("外号|小名|昵称|绰号|花名|英文名|中文名|本名|真名|原名|曾用名|全名|简称|缩写|旧称|别名|又名|也叫|又叫|叫", "微信名|微信号|微信|手机号|手机|电话|座机|邮箱|账号|用户名|网名|住址|地址|QQ")
+_CALLED, _REACHED = (re.compile(rf"(?:{x})(?:是|叫)?\s*(?P<v>\S.*)") for x in _BEFORE)
+# 说明里的词：一段全由这些拼成的（「我以前的大学同学」）是说明，不是名字。只由单个的字拼成的（「家家」）不算
+_NOTES = sorted({
+    *"我 他 她 的 是 在 前 老 家 没 我家 他家 她家 老家 我的 他的 她的 家里 自己 公开 以前 之前 从前 现在 大学 高中 初中 中学 小学 幼儿园 本科 硕士 博士 研究生 公司 单位 学校 医院 诊所 部门 团队 项目 工作 生意".split(),
+    *"同学 同事 朋友 好友 闺蜜 室友 舍友 邻居 网友 群友 校友 战友 队友 客户 房东 房客 租客 中介 老师 导师 教授 学生 老板 领导 上司 下属 经理 主管 同行".split(),
+    *"合伙人 医生 牙医 护士 律师 会计 顾问 教练 司机 保姆 亲戚 亲人 家人 家长 男朋友 女朋友 男友 女友 对象 前任 前妻 前夫 同乡 老乡".split(),
+    *"软件 工具 网站 品牌 应用 游戏 乐队 歌手 书 电影 店 餐厅 超市 银行 咖啡店 健身房".split(), *"|".join(_BEFORE).split("|"), *(k for k in KIN if not k.isascii()),
+    *"friend colleague classmate roommate flatmate neighbour landlord client boss manager doctor dentist teacher tutor cousin school work home mobile".split(),
+    "GP", "old", "my", "ex", "from", "at", " ", "-"}, key=len, reverse=True)
+_NOTE = re.compile("(?=.*(?:" + "|".join(x for x in _NOTES if len(x) > 1) + "))(?:" + "|".join(_NOTES) + ")+", re.IGNORECASE)
+_MARKUP = re.compile(r"\[\[|\]\]|\*\*|==|~~")            # Obsidian 的链接、粗体、高亮、删除线
 
 
-def _values(row: str) -> list[str]:
-    """一行的真名和别名（去掉（N 次））。"""
-    return [x for x in (_COUNT.sub("", v).strip() for v in re.split(r"[|｜]", row)) if x]
+def _cell(cell: str, title: str) -> tuple[list[str], list[list[str]]]:
+    """一格 → （名字和别名，[另算的名字…]）。写了说明的（「张三（大学同学）」「张三：大学同学」）去掉说明；一个写法包着另一个的（「张晓明、晓明」）
+    算别名。说不清哪一段是名字的、写着两个人的（「张三、李四」）：整格原样算一个，每一段又各算一个，各有各的代号，换回来还是原来的字。
+    反引号括起来的原样。"""
+    if m := _QUOTED.fullmatch(cell):
+        return [m[1].strip()], []
+    how = "号码" if re.search(r"://|\w@\w", cell) else "单位" if title in _ORGS else "人" if title in (ME, OTHER, PENDING, *PERSONS) else "号码"
+    if how == "人":
+        outer, notes = re.sub(r"\s+", " ", _BRACKET.sub(" ", cell)).strip(), _BRACKET.findall(cell)
+    else:
+        m = _TRAILING.fullmatch(cell)
+        outer, notes = (m["name"], [m["note"]]) if m else (cell, [])
+    parts = [[x for v in _ALIKE[how].split(part) if key(x := v.strip().lstrip("#").strip())] for part in [*_APART[how].split(outer), *notes]]
+    parts = [part for part in parts if part]
+    called = _CALLED.fullmatch(cell) or _REACHED.fullmatch(cell)
+    if parts == [[cell]]:                                  # 没有可拆的：「妈妈」也照写的算；「外号田鼠」里的田鼠另算一个
+        return [cell], [[called["v"]]] if called else []
+
+    def note(x: str, part: list[str]) -> bool:
+        """说明，不是名字：说明里的词；单独一段的公开地方（「张三（北京）」）、公开的名字（「GitHub：zhou_hang88」）。"""
+        return x in _NOTES or len(x) <= 20 and bool(_NOTE.fullmatch(x)) or len(parts) > 1 and len(part) == 1 and (
+            public(x) if how != "人" else open_names.place(x) and key(cell).count(key(x)) < 2)
+    groups, alias = [], []
+    for part in parts:
+        names: list[list[str]] = []
+        for x in part:
+            if note(x, part):
+                continue
+            if m := _CALLED.fullmatch(x):
+                alias.append(m["v"])
+            elif how != "号码" and (m := _REACHED.fullmatch(x)):
+                names.append([m["v"]])
+            elif same := next((g for g in names if key(x) in key(g[0]) or key(g[0]) in key(x)), None):
+                same.append(x)
+            else:
+                names.append([x])
+        groups += names
+    if len(groups) != 1:
+        return [cell], ([*groups, *([v] for v in alias)] or [[x] for part in parts for x in part if not _NOTE.fullmatch(x)]
+                        or [[x] for part in parts for x in part])
+    names = groups[0]
+    if how == "单位" and _BRACKET.search(names[0]):         # 「青石科技（深圳）有限公司」：不带括号的写法也算
+        names = [*names, _BRACKET.sub("", names[0]).strip()]
+    return [v for v in (*names, *alias) if v], []
+
+
+def _row(row: str, title: str) -> tuple[list[str], list[list[str]]]:
+    """一行（去掉列表记号）→ （真名和别名，[另算的名字…]）。行尾有（N 次）的是程序写的，原样一格一个名字。"""
+    cells = [x for v in _BAR.split(row) if (x := _unmarked(v if "`" in v else _MARKUP.sub("", v)))]
+    got = [([x], []) if _counted(row) else _cell(x, title) for x in cells]
+    return list(dict.fromkeys(v for names, _ in got for v in names)), [g for _, others in got for g in others]
+
+
+def _values(row: str, title: str) -> list[str]:
+    """一行里全部要换的写法。"""
+    values, others = _row(row, title)
+    return [*values, *(v for g in others for v in g)]
+
+
+def _unmarked(cell: str) -> str:
+    """一格去掉程序写在后面的（N 次）、（只有一个字，没用上）。"""
+    return _COUNT.sub("", _SHORT.sub("", cell)).strip()
 
 
 def _counted(row: str) -> bool:
-    return any(_COUNT.search(v) for v in re.split(r"[|｜]", row))
+    return any(_COUNT.search(_SHORT.sub("", v)) for v in _BAR.split(row))
+
+
+def _title(line: str) -> str | None:
+    """这一行是节名：归成哪一节（「不换：」「 不换 」是「不换」；不在固定的类别里的都算「其他」，代号里的类别只有那几种）；不是节名：None。"""
+    s = line.strip()
+    if not s.startswith("## "):
+        return None
+    name = s[3:].strip(_AROUND)
+    return name if name in _TITLES else OTHER
 
 
 class DictionaryError(ValueError):
-    """词典文件有认不出的行。"""
+    """词典文件不在、没存完整、有认不出的行。"""
 
 
 @dataclass
 class Dictionary:
-    """docs/词典.md：用户自己改的长期词典。
+    """docs/词典.md：长期词典。
     entries：[(节名, [真名, 别名…])]，「不换」「待确认」两节除外；keep：「不换」里的词；pending：「待确认」里的词；
-    counted：「待确认」里程序写的那几行（行尾有（N 次））的词；kept：「不换」里程序写的那几行的词（也在 keep 里）。"""
+    counted：「待确认」里程序写的那几行（行尾有（N 次））的词；kept：「不换」里程序自己判成公开写进去的词（也在 keep 里，dictionary.load 照总账填）。
+    要换代号发出去的地方读 dictionary.load：再加上总账里判过的。"""
     entries: list[tuple[str, list[str]]] = field(default_factory=list)
     keep: list[str] = field(default_factory=list)
     pending: list[str] = field(default_factory=list)
@@ -383,76 +479,153 @@ class Dictionary:
 
     @classmethod
     def load(cls, path: Path) -> "Dictionary":
+        _, text = read_dictionary(path)
+        if not text.strip():
+            raise DictionaryError(f"词典 {path} 是空的")
+        return cls.parse(text, path)
+
+    @classmethod
+    def parse(cls, text: str, path: Path) -> "Dictionary":
         """严格读：第一个「## 」节之前只能有标题和说明文字；节里只能是列表行（- * + 或 1.）。认不出就报错。"""
         d = cls()
         section = None
-        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        for n, line in enumerate(handfile.bare(text).split("\n"), 1):
             s = line.strip()
             if not s:
                 continue
-            if s.startswith("## "):
-                section = s[3:].strip()
-                if not section:
-                    raise DictionaryError(f"{path} 第 {n} 行：节名是空的")
+            if (title := _title(line)) is not None:
+                section = title
                 continue
-            m = _ITEM.match(s)
+            m = _ITEM.match(line)
             if section is None:
                 if m or (s.startswith("#") and not s.startswith("# ")):
                     raise DictionaryError(f"{path} 第 {n} 行：第一个「## 」节之前只能写标题和说明")
                 continue
             if not m or re.match(r"\[[ xX]\]", m["v"]):
                 raise DictionaryError(f"{path} 第 {n} 行认不出：节里每行写 `- 名字 | 别名`")
-            values = _values(m["v"])
+            values, others = _row(m["v"], section)
             if not values:
                 raise DictionaryError(f"{path} 第 {n} 行是空的")
-            if section == KEEP:
-                d.keep += values
+            if section == KEEP:                          # 「灰雁、白鹭」几个都放行；分不清名字和说明的，只放行原样那一整格
+                names = values if _MIXED.search(m["v"]) else _values(m["v"], section)
+                d.keep += {key(v): v for v in [*map(_unmarked, _BAR.split(m["v"])), *names] if v}.values()
             elif section == PENDING:
-                d.pending += values
+                d.pending += _values(m["v"], section)
                 d.counted += values if _counted(m["v"]) else []
             else:
-                d.entries.append((section, values))
+                d.entries += [(section, values), *((section, g) for g in others)]
         return d
 
 
-def _section(lines: list[str], name: str) -> tuple[int, int] | None:
-    start = next((i for i, x in enumerate(lines) if x.strip() == f"## {name}"), None)
-    if start is None:
-        return None
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    return start, end
+def read_dictionary(path: Path) -> tuple[str, str]:
+    """词典文件的全文：（原样，换行统一成 \\n 的）。"""
+    try:
+        raw = handfile.read(path)
+    except handfile.Unreadable as e:
+        raise DictionaryError(f"词典 {e}") from None
+    return raw, raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def place(path: Path, name: str, section: str | None, *, movable: tuple[str, ...] = (PENDING,), count: int | None = None) -> bool:
-    """程序往词典里记一个名字，放进 section 这一节（没有就在最后新建；None：只拿掉）。它已经在 movable 的节里：整行连别名挪过去；
-    在别的节里：那是用户写的、挪过的，不动，返回 False。写法里的「|」换成「/」。count：行尾写（N 次）。"""
-    lines = path.read_text(encoding="utf-8").rstrip("\n").split("\n")
-    rows, at = [], None                              # 有这个名字的行：（第几行，哪一节，真名和别名）
+def dictionary_rows(text: str) -> list[tuple[int, str, str, list[str]]]:
+    """词典里的每一行：（第几行，哪一节，这一行的字，里面全部的写法）。"""
+    out, at = [], None
+    for i, line in enumerate(text.split("\n")):
+        if (title := _title(line)) is not None:
+            at = title
+        elif at and (m := _ITEM.match(line)):
+            out.append((i, at, m["v"], _values(m["v"], at)))
+    return out
+
+
+@dataclass(eq=False)
+class _Line:
+    section: str
+    row: str                                         # 去掉列表记号的一行
+    values: list[str]
+    at: int | None                                   # 在原文第几行；None：新加的
+
+
+class DictionaryText:
+    """词典的全文，往里加、挪名字。只读一遍，记下每个名字在哪几行；改的都先记着，text() 一起写出来：几千个名字也只读这一遍。"""
+
+    def __init__(self, text: str):
+        self._was, self._lines = text, text.rstrip("\n").split("\n")
+        self._out: set[int] = set()                  # 拿掉了的原文的行
+        self._new: dict[str, list[_Line]] = {}       # 节 → 加在它末尾的行
+        self._rows: dict[str, list[_Line]] = {}      # key(写法) → 有它的行，照先后
+        for at, section, row, values in dictionary_rows(text):
+            self._know(_Line(section, row, values, at))
+
+    def __contains__(self, value: str) -> bool:
+        return key(value) in self._rows
+
+    def _know(self, x: _Line) -> None:
+        for k in dict.fromkeys(map(key, x.values)):
+            self._rows.setdefault(k, []).append(x)
+
+    def add(self, section: str, row: str) -> None:
+        """在 section 这一节末尾加一行，没有这一节就在最后新建。"""
+        x = _Line(section, row, _values(row, section), None)
+        self._new.setdefault(section, []).append(x)
+        self._know(x)
+
+    def _drop(self, x: _Line) -> None:
+        for k in dict.fromkeys(map(key, x.values)):
+            self._rows[k].remove(x)
+            if not self._rows[k]:
+                del self._rows[k]
+        self._new[x.section].remove(x) if x.at is None else self._out.add(x.at)
+
+    def place(self, name: str, section: str | None, *, movable: tuple[str, ...] = (PENDING,), count: int | None = None) -> None:
+        """记一个名字，放进 section 这一节（None：只拿掉）。它已经在 movable 的节里：整行连别名、说明挪过去；在别的节里：那是用户写的、
+        挪过的，不动。名字里的「|」换成「/」、换行一类的字换成空格；会被拆开的写法用反引号括起来。写出来的一定读得回：开头的「[x]」（像待办）
+        换成全角的括号，没有一个字的不写。count：行尾写（N 次）。"""
+        one = re.sub(r"\s+", " ", "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in name)).replace("`", "").strip()
+        one = re.sub(r"^\[([ xX])\]", r"［\1］", _BAR.sub("/", one))
+        rows = list(dict.fromkeys(x for k in (key(name), key(one)) for x in self._rows.get(k, ())))
+        if not key(one) or any(x.section == section or x.section not in movable for x in rows):
+            return
+        for x in rows:
+            self._drop(x)
+        if section is None:
+            return
+        row = " | ".join(" | ".join(map(_unmarked, _BAR.split(x.row))) for x in rows)
+        if key(name) not in map(key, _values(row, section)):
+            one = one if count is not None or _row(one, section) == ([one], []) else f"`{one}`"
+            row = f"{one} | {row}" if rows else one
+        self.add(section, row + (f"（{count} 次）" if count is not None else ""))
+
+    def text(self) -> str:
+        new = {section: [f"- {x.row}" for x in xs] for section, xs in self._new.items() if xs}
+        if not new and not self._out:
+            return self._was
+        lines = [x for n, x in enumerate(self._lines) if n not in self._out]
+        titles = [(n, title) for n, x in enumerate(lines) if (title := _title(x)) is not None]
+        for (start, title), (stop, _) in reversed(list(zip(titles, [*titles[1:], (len(lines), None)]))):      # 从后往前插，前面的行号不变
+            if title in new and title not in [x for n, x in titles if n < start]:                             # 同名的几节：加在头一个
+                end = next(n for n in range(stop, start, -1) if lines[n - 1].strip())                         # 这一节最后一行有字的后面
+                lines[end:end] = [*([""] if end == start + 1 else []), *new.pop(title)]
+        for section, rows in new.items():
+            lines += ["", f"## {section}", "", *rows]
+        return "\n".join(lines) + "\n"
+
+
+def mark_short(text: str) -> str:
+    """一个字、一个字母的写法不换（到处都是这个字）：在它后面写明没用上，改长了的去掉。"""
+    def cell(v: str, title: str) -> str:
+        bare, end = _SHORT.sub("", v), v[len(v.rstrip()):]
+        name = _unmarked(bare)
+        short = [x for x in dict.fromkeys(_values(name, title)) if len(key(x)) < 2] if name else []
+        if not short:
+            return v if bare == v else bare + end
+        return bare.rstrip() + ("（只有一个字，没用上）" if short == [name] else f"（{''.join(f'「{x}」' for x in short)}只有一个字，没用上）") + end
+    lines, at = text.split("\n"), None
     for i, line in enumerate(lines):
-        if line.strip().startswith("## "):
-            at = line.strip()[3:].strip()
-        elif at and (m := _ITEM.match(line.strip())) and key(name) in map(key, _values(m["v"])):
-            rows.append((i, at, _values(m["v"])))
-    if any(sec == section for _, sec, _ in rows):
-        return True
-    if any(sec not in movable for _, sec, _ in rows):
-        return False
-    if section is None and not rows:
-        return True
-    values = [v for _, _, vs in rows for v in vs] or [re.sub(r"[|｜]", "/", name)]
-    for i, _, _ in reversed(rows):
-        del lines[i]
-    if section is not None:
-        row = "- " + " | ".join(values) + (f"（{count} 次）" if count is not None else "")
-        if (span := _section(lines, section)) is None:
-            lines += ["", f"## {section}", "", row]
-        else:
-            end = next(i for i in range(span[1], span[0], -1) if lines[i - 1].strip())     # 这一节最后一行有字的后面
-            lines[end:end] = ["", row] if end == span[0] + 1 else [row]
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-    return True
+        if (title := _title(line)) is not None:
+            at = title
+        elif at and (m := _ITEM.match(line)):
+            lines[i] = line[:m.start("v")] + "".join(v if _BAR.fullmatch(v) else cell(v, at) for v in re.split(r"([|｜])", m["v"])) + line[m.end("v"):]
+    return "\n".join(lines)
 
 
 # ───────────── 代号对照 ─────────────

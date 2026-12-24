@@ -61,11 +61,11 @@ def test_good_buckets(lh):
 @pytest.mark.parametrize("path", [f"/v1/series/{SERIES}", "/v1/records", "/v1/segments", "/v1/summaries", "/v1/events", "/v1/search"])
 def test_strange_times(lh, path):
     more = {"q": "CA938"} if path == "/v1/search" else {}
-    for bad in ("9999999999999999", "-9999999999999999", "yesterday", "2026-13-01", "2026-12-01\x00", "0"):
+    for bad in ("9999999999999999", "-9999999999999999", "253402300799000", "20261224093000", "yesterday", "2026-13-01", "2026-12-01\x00", "0"):      # 数字只认 10 位的秒、11 到 13 位的毫秒
         assert code(lh, path, **{"from": bad}, **more) == code(lh, path, to=bad, **more) == 422, bad
     # 年份的两头：能表示的时间都不出错
     for a, b in (("0001-01-01", "9999-12-31T23:59:59"), ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"),
-                 ("-62135596800000", "253402300799000")):
+                 ("-9999999999999", "9999999999999")):
         assert code(lh, path, **{"from": a, "to": b}, **more) == 200, (a, b)
     # 倒过来的一段里什么都没有，不是错
     out = lh.r.get(path, **{"from": "2026-12-02", "to": "2026-12-01"}, **more)

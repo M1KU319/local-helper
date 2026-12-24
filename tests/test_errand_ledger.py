@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from late import everywhere
 from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
+from test_errand_check import REPORT, told_done
 from test_secretary import REMEMBER, Lh
 
 from local_helper import erase, sensitive
@@ -131,6 +132,7 @@ def read_all(lh: Lh) -> None:
 
 
 def test_one_errand_from_the_gate_to_the_app(lh):
+    Model.answer = lambda t: told_done(t) if REPORT in t else Model.plain(t)                       # 确认页那一句：本机模型也说成了
     run = do_it(lh, close=False)
     read_all(lh)
 
@@ -189,7 +191,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     whole = lh.env.http.get(f"/v1/records/{hit['seq']}", headers=lh.env.r.headers).json()["errand"]
     assert whole["id"] == RUN and "「职业」填「会计」（你 " in whole["text"] and "；先填过「学生」）" in whole["text"]
     assert "「称谓」填「Mr」（“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男）" in whole["text"]
-    assert "办完了没有：\n办完了（做了 13 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "r3 交完看到确认页和申请号：办到了，o13 上有确认的字，申请号 VN20270301A" in whole["text"]
+    assert "办完了没有：\n办完了（做了 13 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "r3 交完看到确认页和申请号：办到了，o13 上有确认的字，本机模型也说成了，申请号 VN20270301A" in whole["text"]
 
 
 def test_a_wrong_derivation_counts_as_its_mistake(lh):
@@ -348,6 +350,39 @@ def test_the_folder_is_removed_after_a_crash(lh, env, monkeypatch):
     assert not run.d.exists() and folder.exists() and lh.tmp.exists()
     with env.pool.connection() as conn:
         assert not any(erase._pending(conn).values())
+
+
+def test_erasing_one_errand_leaves_the_others_and_waits_for_its_window(lh, env):
+    """同一秒开了两件，删一件：它的文件夹没了，另一件的还在、接着办。删的那件窗口还开着：它接着做的都拦下，不把文件夹建回来；
+    Qwen Code 自己建回来的，常驻的后台活再删；窗口关了才算删干净。"""
+    window = subprocess.Popen(["qwen", "60"], executable="/bin/sleep")
+    try:
+        root, runs = Path(lh.settings.errand_dir), []
+        for x in (f"2026-12-24-090000-{window.pid}", "2026-12-24-090000-1"):
+            (root / x).mkdir(parents=True)
+            runs.append(Run(root / x, f"{FIX} https://{SITE}/").facts().put("e1", T, "职业"))
+        mine, other = runs
+        out = erase.cli(type("A", (), {"what": "errand", "id": mine.d.name, "turns": False, "execute": True}), lh.settings, env.pool)
+        assert str(mine.d) in out and str(other.d) not in out and "窗口还开着" in out and not mine.d.exists()
+        assert (other.d / "id.txt").read_text() == other.d.name and other.filled("e1", "会计", "said", "我是会计")[0] == "allow"
+        assert env.scalar("SELECT array_agg(DISTINCT payload->>'errand') FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL") == [other.d.name]
+
+        p = mine.gate("PreToolUse", tool_name="mcp__errand__fill", tool_input={"ref": "e1", "value": "会计", "basis": "said", "source": "我是会计"}, tool_use_id="t1")
+        assert p.returncode == 2 and "彻底删除" in p.stderr and not mine.d.exists()
+        (mine.d / "qwen/tmp/clipboard").mkdir(parents=True)
+        job = erase.RulesJob(env.pool, env.ctx, next(p for p in REGISTRY if p.name == "erase_rules"))
+        env.ctx.erase_rules, env.ctx.errands = lh.tmp / "删除规则.md", root
+        left = lambda: env.scalar("SELECT count(*) FROM errand_folders")      # noqa: E731
+        job.step()
+        assert not mine.d.exists() and left() == 1 and other.d.exists()
+        window.kill()
+        window.wait()
+        (mine.d / "qwen").mkdir(parents=True)
+        job.step()
+        assert not mine.d.exists() and left() == 0 and other.d.exists()
+    finally:
+        window.kill()
+        window.wait()
 
 
 def test_erase_an_errand_that_never_reached_the_ledger(lh, env, ledger):

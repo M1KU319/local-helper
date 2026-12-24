@@ -11,6 +11,7 @@ import subprocess
 import threading
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
@@ -974,6 +975,16 @@ def test_loop_stops_when_a_token_is_wrong(env, monkeypatch):
 
 
 # ───────────── 测试窗口 ─────────────
+
+def test_the_app_tried_against_made_up_data_is_a_test_window():
+    """对着联调入口用的那份 Mac 版（它的 bundle id 找到的是联调入口的套接字）叫 local-helper-test；装着用的那份不叫。"""
+    root = Path(__file__).resolve().parent.parent
+    (bundle,) = set(re.findall(r'"(bid\.[a-z.]+)" / "pair\.sock"', (root / "tests/e2e_entry.py").read_text()))
+    names = dict(re.findall(r"^LH_NAME_(\w+) = (.+)$", (root / "app/Config/App.xcconfig").read_text(), re.M))
+    assert names == {bundle.replace(".", "_"): screenpipe.TEST_APP}
+    mac = (root / "app/project.yml").read_text().split("Secretary-macOS:")[1]
+    assert re.findall(r"(PRODUCT_NAME|CFBundleDisplayName): \$\(LH_NAME_\$\(LH_BUNDLE_ID:c99extidentifier\):default=(\w+)\)", mac) == [("PRODUCT_NAME", "Secretary"), ("CFBundleDisplayName", "秘书")]
+
 
 def test_the_test_window_never_enters_the_ledger(env, no_jpeg_copies):
     """秘书办事的考卷用的窗口叫 local-helper-test，不是他的事：帧、元素、事件、解析、图，一样都不进总账。书签照走。"""

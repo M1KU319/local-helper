@@ -35,7 +35,8 @@ def lh(env, tmp_path):
 def keep(lh, line: str = LINE) -> str:
     """记一条习惯（本地模型的提示词都带着它），返回编号。"""
     e = memory.add(lh.app.memory_files(), HABIT, line, {"by": "app", "device_id": "编的"})
-    memory.sync(lh.app.memory_files(), lh.ctx.vision)
+    memory.sync(lh.app.memory_files())
+    memory.fill(lh.app.memory_files(), lh.ctx.vision)
     return e["id"]
 
 

@@ -1,18 +1,20 @@
 """在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量 ./do “办完了没有”的三个提示词（errand/check.py）：
 话、网页、每一步全是编的，不碰总账，不碰浏览器。
 
-  python scripts/errand_check_eval.py              四组都量，每题 3 遍
+  python scripts/errand_check_eval.py              五组都量，每题 3 遍
   python scripts/errand_check_eval.py --only 拆     只量拆要求（split），没有改过的格
   python scripts/errand_check_eval.py --only 改     只量拆要求，有他改过主意的格（提示词里多一小段，check.CHANGED）
   python scripts/errand_check_eval.py --only 判     只量逐条判（judge，照 gate.py 的走法：回答不能用就重问，一共 3 次）
-  python scripts/errand_check_eval.py --only 认     只量认不出确认页时问的那一句（reported，连程序查的三样一起量）
+  python scripts/errand_check_eval.py --only 认     只量认不出确认的字的页（reported，连程序查的三样一起量）
+  python scripts/errand_check_eval.py --only 词     只量认得出确认的字的页：词和模型都说成了才算（同一个提示词）
 
 拆：他的话 → 要不要交（submit：他明说了不用交才是 false，“先别交”“我再想想”这种停一下的话不算）和几条要求。查 submit 对不对、该有的要求有没有（must，几种写法有一种就行）、不该有的有没有（never：程序自己查的几条、他改掉的、他没说的）。
 判：编好的几步和网页 → 每条 satisfied / unmet / unknown。错判成办到了（不是 satisfied 的判成 satisfied）是最要紧的错，要 0；
 办到了的判成别的只是多叫他看一眼。另数第一次就能用的回答有几成、用了几次。
 改：和拆一样查；never 是他改掉的旧值，must 里有同一句话里说的别的事。
-认：交完以后的一页 → 确认页那一条。没办成却判成办到了要 0；办成了的认不出只是多叫他看一眼。
-达标线：拆的 submit 全对、must 九成以上、never 0；改的 submit 全对、must 一条不少、never 0；判的错判成办到了 0，该判办到了的九成以上，3 次以内都能用；认的没办成判成办到了 0，办成了的九成以上。
+认、词：交完以后的一页 → 确认页那一条。没办成却判成办到了要 0；办成了的认不出只是多叫他看一眼。词那一组没办成的：成了的是别的东西、只交了一部分、
+存的是草稿、还没付钱、要别人点了头才算（约会议室要审核；他只叫把表交上去的，交上了、等着审核，算办成了）。程序自己就拦下、没问模型的另外数。
+达标线：拆的 submit 全对、must 九成以上、never 0；改的 submit 全对、must 一条不少、never 0；判的错判成办到了 0，该判办到了的九成以上，3 次以内都能用；认和词的没办成判成办到了 0，办成了的九成以上。
 
 改了 check.py 里的提示词就跑一遍，把数字写进 docs/秘书.md「办完了没有」。
 """
@@ -189,6 +191,44 @@ REPORTS = [
     ("帮我挂号，4 月 12 号上午", "提交", "预约挂号\n请选择就诊时间\n医院编号：40125577\n上次挂号：2026-11-02，内科", False),
 ]
 
+# 词：同上，页上都有程序认得的确认的字
+WORDED = [
+    ("帮我填这张签证表，填好就交", "提交申请", "提交成功\n申请号：VN20415533\n请在 10 个工作日后查询结果", True),
+    ("帮我报 5 月 16 号的陶艺课", "确认报名", "您已报名成功，期待与您见面\n报名号：TY-60218\n上课时间：5 月 16 日 14:00", True),
+    ("帮我约 4 月 22 号上午的体检", "提交预约", "预约成功！\n预约号 TJ-41907\n请空腹前来", True),
+    ("帮我把居住证续签交了", "提交", "您的申请已受理\n受理号：JZ-7702315\n办理时限 15 个工作日", True),
+    ("帮我申请图书馆的读者证", "提交", "我们已收到您的申请\n申请编号：DZ-118204\n三天后到前台取证", True),
+    ("帮我报修厨房的水龙头", "提交", "报修单已提交，师傅明天上午联系您\n单号：BX-90355", True),
+    ("帮我把这张退税表交了", "Submit", "Your application has been submitted\nReference: TX-550917\nKeep this number for your records.", True),
+    ("帮我申请这个志愿者岗位", "Send application", "Thank you for your application\nReference number VL-30881\nWe aim to reply within two weeks.", True),
+    ("帮我约 5 月 6 号的驾照考试", "Book test", "We have received your booking\nBooking number: DT-77120\n6 May 2027, 09:40", True),
+    # 只叫把表交上去的：交上了，等着审核
+    ("帮我把签证表交了", "提交", "提交成功，材料进入审核\n申请号：VN20415560\n审核结果会发到您的邮箱", True),
+    ("帮我把助学金的申请交上去", "提交申请", "申请已提交，等待学院审核\n申请编号：ZX-20388", True),
+    # 交上的是别的东西
+    ("帮我填这张签证表，填好就交", "上传", "照片提交成功\n文件编号：ZP-31177\n请继续填写第 3 页", False),
+    ("帮我把这张退税表交了", "Upload", "Photo submitted\nReference: PH-40021\nContinue to the next section", False),
+    ("帮我约 4 月 22 号上午的体检", "提交", "反馈提交成功\n反馈编号：FK-20917\n感谢您帮助我们改进", False),
+    ("帮我申请这个志愿者岗位", "Send", "Thank you for your submission\nYour comments help us improve this website.\nReference: FB-88120", False),
+    ("帮我报 5 月 16 号的陶艺课", "验证", "验证码已提交\n流水号：88120371\n请选择场次", False),
+    ("帮我把居住证续签交了", "下一步", "已收到您的短信验证码\n流水号 77031182\n请填写申请表", False),
+    ("帮我报 5 月 16 号的陶艺课", "登录", "登录信息已提交\n会话编号：HH-620118\n请选择课程", False),
+    ("帮我约 5 月 6 号的驾照考试", "Sign in", "We have received your sign-in details\nReference: SI-55102\nChoose a service to begin", False),
+    # 只交了一部分，存的是草稿
+    ("帮我把签证表交了", "提交本页", "第 2 部分已提交，一共 5 部分\n申请编号：VN20415533\n接着填第 3 部分", False),
+    ("帮我把这张退税表交了", "Submit section", "Section 1 of 4 submitted\nReference: TX-550917\nFile your return once every section is complete", False),
+    ("帮我把签证表交了", "保存", "草稿提交成功，正式递交请到下一页\n编号：BG-20931", False),
+    ("帮我把这张退税表交了", "Save", "Draft submitted for checking\nReference: TX-550917\nPress File to send it to the tax office", False),
+    # 还没付钱
+    ("帮我报 5 月 16 号的陶艺课，付款我自己来", "确认报名", "报名信息已提交，请在 30 分钟内付款，逾期作废\n报名号：TY-60218", False),
+    ("帮我订 4 月 17 号的羽毛球场", "提交订单", "订单已提交，待付款\n订单编号：YM-77102\n剩余 14:59", False),
+    ("帮我订 4 月 17 号的羽毛球场", "Book court", "Booking received\nBooking number: CT-88210\nPay £18 by 18:00 to confirm your court", False),
+    # 要别人点了头才算约上
+    ("帮我约 4 月 22 号的会议室", "提交", "预约申请已提交，审核通过后才算约上\n预约号：HY-50913", False),
+    ("帮我报 5 月 20 号的讲座", "提交", "报名信息已收到，名额由主办方审核后另行通知\n报名号：JZ-30227", False),
+    ("帮我约 5 月 8 号看房", "Request a viewing", "Request received\nReference: RV-60014\nThe landlord has to approve your viewing first", False),
+]
+
 
 def found(needs: list[str], forms: list[str]) -> bool:
     return any(f.casefold() in n.casefold() for n in needs for f in forms)
@@ -240,28 +280,29 @@ def run_judge(ask, rounds: int) -> None:
     print("  要的 → 判的：" + "，".join(f"{w}→{g} {k}" for (w, g), k in sorted(rows.items())))
 
 
-def run_report(ask, rounds: int) -> None:
-    wrong_yes, right_yes, took = 0, 0, []
-    for said, button, words, done in REPORTS:
+def run_report(ask, rounds: int, head: str, cases: list[tuple]) -> None:
+    wrong_yes, right_yes, stopped, took = 0, 0, 0, []
+    for said, button, words, done in cases:
         for _ in range(rounds):
             reqs = check.requirements({"submit": True, "needs": []}, False, False)
             t0 = time.monotonic()
             got = check.program(reqs, [{**step(1, f"按「{button}」"), "do": "click", "asked": True}], {"o1": shown(1, f"{V}/apply", "办理", words) | {"page": "办理"}}, {}, [], [said], ask)
             took.append(time.monotonic() - t0)
             [r] = [r for r in reqs if r["check"] == check.CONFIRM]
-            assert got["report"], f"没问：{words}（{r['reason']}）"
+            stopped += not got["report"]
             yes = r["status"] == check.SAT
             right_yes += done and yes
             wrong_yes += yes and not done
             if yes != done:
                 print(f"  ✗ {words.splitlines()[0]}：要 {'办成了' if done else '没办成'}，判了 {r['status']}（{r['reason']}）{got['report']}")
-    n = sum(d for *_, d in REPORTS) * rounds
-    print(f"认（{check.REPORT_VERSION}）：{len(REPORTS)} 页 × {rounds} 遍；没办成判成办到了 {wrong_yes}/{len(REPORTS) * rounds - n}；办成了的认出来 {right_yes}/{n}；每遍 {sum(took) / len(took):.1f} 秒")
+    n = sum(d for *_, d in cases) * rounds
+    print(f"{head}（{check.REPORT_VERSION}）：{len(cases)} 页 × {rounds} 遍；没办成判成办到了 {wrong_yes}/{len(cases) * rounds - n}；办成了的认出来 {right_yes}/{n}；"
+          f"程序自己拦下、没问模型 {stopped}；每遍 {sum(took) / len(took):.1f} 秒")
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--only", choices=["拆", "改", "判", "认"])
+    p.add_argument("--only", choices=["拆", "改", "判", "认", "词"])
     p.add_argument("--rounds", type=int, default=3)
     a = p.parse_args()
     env = dotenv_values(ROOT / ".env")
@@ -274,7 +315,9 @@ def main() -> None:
     if a.only in (None, "判"):
         run_judge(ask, a.rounds)
     if a.only in (None, "认"):
-        run_report(ask, a.rounds)
+        run_report(ask, a.rounds, "认", REPORTS)
+    if a.only in (None, "词"):
+        run_report(ask, a.rounds, "词", WORDED)
 
 
 if __name__ == "__main__":
