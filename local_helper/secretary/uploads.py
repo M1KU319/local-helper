@@ -4,10 +4,11 @@
 收下的接在临时文件后面（文件库的 tmp/upload-<设备>-<指纹>），收了多少记在 uploads 表（sql/014）。
 临时文件不在了或比记下的短（入口重启、上次收完那一步半路失败）：收了多少按临时文件的实际长度算。
 最后一块到了：重算指纹，对上了进文件库（blobstore.keep，和 8090 的 PUT /v1/blobs/… 同一段代码），对不上整个作废。
+这时临时文件先换个名字（_whole），登记提交以后才删；没登记成的归 erase._clean_tmp，手机从头再传。
 传完的记在 uploaded 表（sql/016）：哪台设备、什么时候传完的。引用它的记录到了就不再管它。
 一台设备只能接着传自己传到一半的（主键里有设备）。
-gc：KEEP 没有新的一块的传到一半的删掉；传完 KEEP 还没有记录引用的从文件库里删掉（连登记）；
-吊销了的设备，这两样马上删。别的来源（8090）传的文件一律不动；同一个文件有记录在用就不删。
+gc：KEEP 没有新的一块的传到一半的删掉；吊销了的设备，传到一半的、传完还没有记录引用的马上删掉。
+传完一天还没有记录引用的，不管是谁传的，常驻的投影器删（erase.sweep_unused）。同一个文件有记录在用就不删。
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from pathlib import Path
 from psycopg_pool import ConnectionPool
 
 from .. import erase
-from ..blobstore import BlobStore, HashMismatch, keep, known
+from ..blobstore import BlobStore, HashMismatch, keep, present
 from ..ingest import LEDGER_LOCK
 
 log = logging.getLogger("local_helper.secretary")
@@ -29,7 +30,7 @@ log = logging.getLogger("local_helper.secretary")
 PART = "upload-"                   # 传到一半的临时文件（tmp/ 里）名字的开头
 CHUNK = 512 * 1024                 # 一块最多这么多字节（解开 base64 以后）
 MAX_FILE = 256 * 1024 * 1024       # 一个文件最多这么大：64 kbps 的 AAC 约 8 小时
-KEEP = timedelta(days=1)           # 传到一半这么久没有新的一块、传完这么久没有记录引用：删掉
+KEEP = timedelta(days=1)           # 传到一半这么久没有新的一块：删掉
 MAX_HELD = 1000                    # 一次最多问这么多个指纹
 
 
@@ -43,6 +44,11 @@ class Refused(Exception):
 
 def part_path(store: BlobStore, device_id: str, sha256: str) -> Path:
     return Path(store.tmp_dir()) / f"{PART}{device_id}-{sha256}"
+
+
+def _whole(store: BlobStore, device_id: str, sha256: str) -> Path:
+    """收全了、正在进文件库的那一个。不以 PART 开头：没登记成的归 erase._clean_tmp。"""
+    return Path(store.tmp_dir()) / f"whole-{device_id}-{sha256}"
 
 
 def _on_disk(path: Path) -> int:
@@ -62,14 +68,14 @@ def _received(conn, store: BlobStore, device_id: str, sha256: str, received: int
 
 def held(conn, store: BlobStore, device_id: str, shas: list[str]) -> dict:
     """这些文件：文件库里已经有的（held），没有的（missing），没有的里面这台设备传到一半的收了多少（partial）。"""
-    have = {r["sha256"] for r in conn.execute("SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (shas,))}
+    have = present(conn, store, shas)
     partial = {}
     with conn.transaction():
         for r in conn.execute("SELECT sha256, received FROM uploads WHERE device_id = %s AND sha256 = ANY(%s)"
                               " AND received > 0 FOR UPDATE", (device_id, [s for s in shas if s not in have])).fetchall():
             if n := _received(conn, store, device_id, r["sha256"], r["received"]):
                 partial[r["sha256"]] = n
-    return {"held": sorted(have), "missing": sorted(set(shas) - have), "partial": partial}
+    return {"held": sorted(have), "missing": sorted(set(shas) - have.keys()), "partial": partial}
 
 
 def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, offset: int, size: int,
@@ -80,7 +86,7 @@ def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, o
     refused = None
     with pool.connection() as conn:
         with conn.transaction():
-            if known(conn, sha256):                   # 已经有了（以前传过，或者别的设备刚传完）：不用再传
+            if present(conn, store, [sha256]):        # 已经有了（以前传过，或者别的设备刚传完）：不用再传
                 if conn.execute("DELETE FROM uploads WHERE device_id = %s AND sha256 = %s",
                                 (device_id, sha256)).rowcount:
                     path.unlink(missing_ok=True)
@@ -102,6 +108,7 @@ def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, o
             raise refused
     if offset + len(data) < size:
         return 200, {"status": "partial", "received": offset + len(data), "size": size}
+    _whole(store, device_id, sha256).unlink(missing_ok=True)
     log.info("分块上传：收全了一个文件 %s，%d 字节", sha256[:12], size)
     return 201, {"status": "stored", "size": size}
 
@@ -125,10 +132,11 @@ def _write(conn, store: BlobStore, path: Path, device_id: str, sha256: str, offs
     with open(path, "rb") as f:
         while b := f.read(1 << 20):
             digest.update(b)
+    path.rename(whole := _whole(store, device_id, sha256))
     try:
-        keep(conn, store, sha256, str(path), size, mime, digest.hexdigest())
+        keep(conn, store, sha256, str(whole), size, mime, digest.hexdigest())
     except HashMismatch as e:
-        path.unlink()
+        whole.unlink()
         log.warning("分块上传：%s 传完了指纹对不上，作废", sha256[:12])
         return Refused(422, "hash_mismatch", "传完的文件算出来的指纹和说的不一样：整个作废，从头再传",
                        expected=e.expected, actual=e.actual)
@@ -139,34 +147,35 @@ def _write(conn, store: BlobStore, path: Path, device_id: str, sha256: str, offs
 
 
 def referenced(conn) -> None:
-    """有记录在用的：不再管它们。记录没留下的（落在删过的窗里）还留着，过 KEEP 由 gc 删掉文件。"""
-    conn.execute("DELETE FROM uploaded u WHERE EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = u.sha256)")
+    """有记录在用的、文件已经删掉了的（登记没了）：不再管它们。"""
+    conn.execute("DELETE FROM uploaded u WHERE EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = u.sha256)"
+                 " OR NOT EXISTS (SELECT 1 FROM blobs b WHERE b.sha256 = u.sha256)")
 
 
 def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:
     """清两样，返回（传到一半的删了几个，传完没人用的删了几个）：
-      · 传到一半的：KEEP 没有新的一块、文件库里已经有了（别的设备传完了）、设备吊销了；
-      · 传完的（uploaded）：有记录引用了的不再管；KEEP 还没有记录引用、或者设备吊销了的，从文件库里删掉，连登记。
+      · 传到一半的：KEEP 没有新的一块、文件库里已经有了（别的设备传完了）、设备吊销了。登记着、文件没了的不算有：
+        传到一半的这份正是来补它的；
+      · 传完的（uploaded）：有记录引用了的不再管；还没有记录引用、设备吊销了的，从文件库里删掉，连登记。
     传到一半的文件在提交以前删。传完没人用的先去掉登记、记下要删的文件（erase_files）、提交，再删文件（erase.finish_files，
     和删除是同一段代码）：提交失败时文件还在，不会“登记着、文件没了”（那样 held 说有，手机就不再传）；提交以后没来得及删的，
     常驻的投影器接着删；删以前再看一眼，同一个文件这期间又传完、又登记了的不删。
     第一样和后两步分开事务：chunk 先锁 uploads 的行、再拿收件的锁，第一样锁 uploads 的行时不能拿着收件的锁。"""
     with pool.connection() as conn:
         with conn.transaction():
+            have = present(conn, store, [r["sha256"] for r in conn.execute("SELECT sha256 FROM uploads")])
             parts = conn.execute(
                 "DELETE FROM uploads u USING devices d WHERE d.device_id = u.device_id AND (u.updated_at < now() - %s"
-                " OR d.revoked_at IS NOT NULL OR EXISTS (SELECT 1 FROM blobs b WHERE b.sha256 = u.sha256))"
-                " RETURNING u.device_id, u.sha256", (KEEP,)).fetchall()
+                " OR d.revoked_at IS NOT NULL OR u.sha256 = ANY(%s)) RETURNING u.device_id, u.sha256", (KEEP, list(have))).fetchall()
             for r in parts:
                 part_path(store, r["device_id"], r["sha256"]).unlink(missing_ok=True)
         with conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            conn.execute("DELETE FROM uploaded u WHERE EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = u.sha256)")
+            referenced(conn)
             unused = [r["sha256"] for r in conn.execute(
-                "DELETE FROM uploaded u USING devices d WHERE d.device_id = u.device_id"
-                " AND (u.stored_at < now() - %s OR d.revoked_at IS NOT NULL) RETURNING u.sha256", (KEEP,))]
+                "DELETE FROM uploaded u USING devices d WHERE d.device_id = u.device_id AND d.revoked_at IS NOT NULL RETURNING u.sha256")]
             keys = erase.drop_files(conn.cursor(), unused)
         erase.finish_files(conn, store, keys)
     if parts or unused:
-        log.info("分块上传：清掉 %d 个传到一半的、%d 个传完了一直没有记录引用的文件", len(parts), len(unused))
+        log.info("分块上传：清掉 %d 个传到一半的、吊销了的设备传完了没有记录引用的 %d 个文件", len(parts), len(unused))
     return len(parts), len(unused)

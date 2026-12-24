@@ -315,6 +315,33 @@ def test_structured_event_from_email_markup(env):
     assert env.r.get(f"/v1/records/{e['record_seq']}")["kind"] == "email"
 
 
+@pytest.mark.parametrize("departs, lands, t_start, t_end", [
+    ("2026-12-26T13:00:00", "2026-12-26T17:30:00", None, None),                                # 机票上印的是机场当地几点，没写时区
+    ("26 Dec 2026 13:00", "2026-12-26T17:30:00Z", None, "2026-12-26T17:30:00+00:00"),            # 认不出
+    ("2026-12-26", None, None, None),                                                          # 只有哪一天
+    (1798290000, "2026-12-26T17:30:00+00:00", None, "2026-12-26T17:30:00+00:00"),                # 不是字
+    ("2026-12-26T13:00:00+08:00", "0001-01-01T00:00:00Z", "2026-12-26T05:00:00+00:00", None),    # 没填的
+    ({"@type": "DateTime", "@value": "2026-12-26T13:00:00+08:00"}, None, "2026-12-26T05:00:00+00:00", None),
+    (None, None, "2026-12-03T21:30:00+00:00", None),                                           # 根本没写：用这封信的时间
+])
+def test_a_time_without_a_zone_is_not_guessed(env, departs, lands, t_start, t_end):
+    """信里写了几点、没写时区：t_start、t_end 空着，原话在 data 里；读得出来，按编号查得到，排在有时间的后面。"""
+    def booked(number: str, dep, arr) -> None:
+        ld = {"@type": "FlightReservation", "reservationNumber": number, "reservationFor": {
+            "@type": "Flight", "flightNumber": "938", "airline": {"iataCode": "CA"}, "departureTime": dep, "arrivalTime": arr}}
+        rec, blobs = email_record(env.w, make_eml(f"出票 {number}", "x", message_id=f"<{number}@example.com>",
+                                                  html=f'<script type="application/ld+json">{json.dumps(ld)}</script>'))
+        env.w.upload([rec], blobs)
+    booked("ABC123", departs, lands)
+    booked("OLD456", "2020-01-01T00:00:00Z", None)
+    env.project()
+    e = env.r.get("/v1/events", id="ABC123")["events"][0]
+    assert (e["t_start"], e["t_end"]) == (t_start, t_end) and e["data"]["reservationFor"]["departureTime"] == departs
+    assert [x["identifiers"][0] for x in env.r.get("/v1/events")["events"]] == (["ABC123", "OLD456"] if t_start else ["OLD456", "ABC123"])
+    in_2026 = env.r.get("/v1/events", **{"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"})["events"]
+    assert len(in_2026) == (1 if t_start else 0)
+
+
 # ───────────── 投影器：重放、出错、向量 ─────────────
 
 def test_replay_rebuilds_the_same_stores(env):

@@ -74,7 +74,8 @@ ITEM_COLUMNS = ("SELECT id, lower(hex(entity_fingerprint)) AS entity_fingerprint
                 " lower(hex(version_fingerprint)) AS version_fingerprint, kind, item_key, identity_quality, title, body,"
                 " actor, occurred_at, timestamp_precision, status, metadata_json, created_at FROM semantic_items")
 LINK_COLUMNS = ("run_id", "local_id", "parent_local_id", "sort_order", "app_id", "parser_id", "app_version", "conversation")
-# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE）；别的（5xx、超时）可能过一会儿就好
+# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE；它自己退出的才算，被杀掉的不算）；
+# 别的（5xx、超时、ffprobe 被杀掉）可能过一会儿就好
 UNREADABLE = (IndexError, ValueError, subprocess.CalledProcessError)
 NO_IMAGE = (*UNREADABLE, httpx.HTTPError, subprocess.TimeoutExpired)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -186,7 +187,8 @@ def image_size(sp: httpx.Client, row: dict) -> tuple[int, int] | None:
         now = frames(sp, f"id = {int(row['id'])}")
         if now and now[0] != row:
             return image_size(sp, now[0])
-        sure = not now or isinstance(e, UNREADABLE) or isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
+        killed = isinstance(e, subprocess.CalledProcessError) and e.returncode < 0
+        sure = not now or isinstance(e, UNREADABLE) and not killed or isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
         if not sure:
             if not settled([row], JPEG_AFTER):
                 raise
@@ -387,19 +389,21 @@ def semantic_runs(sp: httpx.Client, where: str) -> list[dict]:
 
 def items_of(sp: httpx.Client, runs: str) -> dict[int, list[dict]]:
     """这几次解析的全部条目（semantic_run_items 的行，条目写成它的 version_fingerprint，对上条目记录的 ext_id），
-    按在解析里的次序，一页一页取完。取到的和表里的数对不上就报错：不把一半当成全部。"""
+    按在解析里的次序，一页一页取完。次序（sort_order）会重复，翻页的键再加上 local_id（一次解析里不重），比的是它的十六进制：
+    查询里不用写它原来的字。取到的和表里的数对不上就报错：不把一半当成全部。"""
     out: dict[int, list[dict]] = {}
-    last = (-1, -1)
+    last = -1, -1, ""
     while True:
         page = raw_sql(sp, "SELECT ri.run_id, ri.local_id, lower(hex(i.version_fingerprint)) AS item, i.kind,"
-                           " ri.parent_local_id, ri.sort_order, lower(hex(ri.source_node_ids)) AS source_node_ids"
+                           " ri.parent_local_id, ri.sort_order, lower(hex(ri.source_node_ids)) AS source_node_ids, hex(ri.local_id) AS local"
                            " FROM semantic_run_items ri LEFT JOIN semantic_items i ON i.id = ri.item_id"
-                           f" WHERE ri.run_id IN ({runs}) AND (ri.run_id, ri.sort_order) > ({last[0]}, {last[1]})"
-                           f" ORDER BY ri.run_id, ri.sort_order LIMIT {PAGE}")
+                           f" WHERE ri.run_id IN ({runs}) AND (ri.run_id, ri.sort_order, hex(ri.local_id)) > ({last[0]}, {last[1]}, '{last[2]}')"
+                           f" ORDER BY ri.run_id, ri.sort_order, hex(ri.local_id) LIMIT {PAGE}")
         if not page:
             break
-        last = int(page[-1]["run_id"]), int(page[-1]["sort_order"])
+        last = int(page[-1]["run_id"]), int(page[-1]["sort_order"]), page[-1]["local"]
         for it in page:
+            del it["local"]
             out.setdefault(it.pop("run_id"), []).append(it)
     for r in raw_sql(sp, f"SELECT run_id, count(*) AS n FROM semantic_run_items WHERE run_id IN ({runs})"
                          f" GROUP BY run_id LIMIT {PAGE}"):
@@ -454,14 +458,14 @@ def build_items(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
       · Screenpipe 认定的说话人：actor_id、actor_name。
     条目和解析是同一个事务写进 Screenpipe 的，所以搬的时候都在。"""
     item_ids = ids(rows)
-    # 每个条目最多一行：同一次解析里出现两次的，取次序靠前的那一次
+    # 每个条目最多一行：同一次解析里出现两次的，取次序靠前的那一次，次序也一样的取 local_id 靠前的
     links = {r["item_id"]: r for r in raw_sql(
         sp, "SELECT ri.item_id, ri.run_id, ri.local_id, ri.parent_local_id, ri.sort_order, r.app_id, r.app_executable,"
             " r.parser_id, r.app_version, (SELECT p.title FROM semantic_run_items pr JOIN semantic_items p ON p.id = pr.item_id"
             "   WHERE pr.run_id = ri.run_id AND pr.local_id = ri.parent_local_id AND p.kind = 'conversation') AS conversation"
             " FROM semantic_run_items ri JOIN semantic_runs r ON r.id = ri.run_id"
-            f" WHERE ri.item_id IN ({item_ids}) AND (ri.run_id, ri.sort_order) = (SELECT x.run_id, x.sort_order"
-            f"   FROM semantic_run_items x WHERE x.item_id = ri.item_id ORDER BY x.run_id, x.sort_order LIMIT 1) LIMIT {PAGE}")}
+            f" WHERE ri.item_id IN ({item_ids}) AND (ri.run_id, ri.local_id) = (SELECT x.run_id, x.local_id FROM"
+            f"   semantic_run_items x WHERE x.item_id = ri.item_id ORDER BY x.run_id, x.sort_order, x.local_id LIMIT 1) LIMIT {PAGE}")}
     actors = {r["item_id"]: r for r in raw_sql(
         sp, "SELECT ia.item_id, a.id AS actor_id, a.name AS actor_name FROM semantic_item_actors ia"
             f" JOIN semantic_actors a ON a.id = ia.actor_id WHERE ia.item_id IN ({item_ids}) LIMIT {PAGE}")}

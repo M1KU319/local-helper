@@ -257,7 +257,7 @@ CROSS = FALSE2[8:]      # 前后两个词各取一半凑出来的读音：匹配
 
 def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | None = None,
                 whats: list | None = None) -> tuple[list, list, int]:
-    """照入口的做法（memos._chunk）筛一段：（建出来的 [(时刻, 规则)]，找到的跟进，几块）。
+    """照入口的做法（memos._asked、_inferred）筛一段：（建出来的 [(时刻, 规则)]，找到的跟进，几块）。
     names：听着像词典里名字的地方（转写表里的 names）；whats：建出来的提醒的 what 记在这里。"""
     segs = [{"start": 10.0 * i, "end": 10.0 * i + 8, "text": t} for i, t in enumerate(said)]
     got, follow = [], []
@@ -274,7 +274,7 @@ def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | Non
         for it in items:
             by.setdefault(memos._said_at(part, it), []).append(it)
         for said_s, group in by.items():
-            done = asked.settle(group, text, NOW + timedelta(seconds=said_s))[0]
+            done = asked.settle(group, text, NOW + timedelta(seconds=said_s), found=items)[0]
             got += [(f"{w.due:%Y-%m-%d %H:%M}", w.repeat and w.repeat["text"]) for _, w in done]
             if whats is not None:
                 whats += [it["what"] for it, _ in done]

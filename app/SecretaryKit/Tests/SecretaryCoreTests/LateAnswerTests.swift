@@ -101,6 +101,15 @@ struct LateAnswerTests {
         try await late(how, .init(memory: entry)) { try await $0.rewrite(self.entry, "秘密的另一句") }
     }
 
+    /// 回答是“别处改过了，现在是……”，等的时候那一条删了：现在的那一句也不能露出来。
+    @Test(arguments: Erasing.allCases) func memoryChanged(_ how: Erasing) async throws {
+        var now = entry
+        now.line = "秘密的现在的一句"
+        try await late(how, .init(memory: now)) { m in
+            await #expect(throws: SecretaryError.erased("这一条")) { try await m.rewrite(self.entry, "秘密的另一句") }
+        }
+    }
+
     @Test(arguments: Erasing.allCases) func correction(_ how: Erasing) async throws {
         try await late(how, .init(correction: correction)) { try await $0.undo(self.correction) }
     }

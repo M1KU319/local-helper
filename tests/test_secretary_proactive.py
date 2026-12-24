@@ -46,7 +46,7 @@ def local(y, mo, d, h, mi=0) -> datetime:
 
 def proactive(env, reason: str | None = None) -> list[dict]:
     rows = env.scalar("SELECT coalesce(json_agg(payload ORDER BY seq), '[]') FROM records WHERE kind = 'chat.proactive'")
-    return [r for r in rows if reason is None or r["reason"] == reason]
+    return [r for r in rows if reason is None or r.get("reason") == reason]          # 彻底删了的内容是空的
 
 
 def reminders(env) -> list[dict]:
@@ -191,7 +191,7 @@ def test_time_phrases(said, now, want, tz):
     if want is None:
         assert w.due is None and w.how["why"]
     else:
-        assert w.due == datetime.fromisoformat(want).replace(tzinfo=z) and w.how["parser"].startswith("jionlp")
+        assert w.due == datetime.fromisoformat(want).replace(tzinfo=z) and w.how["parser"].startswith("phrase")
 
 
 def test_deadline_rules_and_the_lead_habit():
@@ -244,7 +244,7 @@ def test_deadline_said_by_the_model():
     ("最晚这周", True, "12-12 09:00", "2026-12-13"),
     ("这个月内", True, "12-30 09:00", "2026-12-31"),
     ("今年之内", True, "12-30 09:00", "2026-12-31"),
-    ("这周前", False, None, "2026-12-07"),                          # 这一段的第一天已经过了
+    ("这周前", False, None, None),                                  # 这一段的第一天已经过了：没说清
     ("月底前", False, "12-30 09:00", "2026-12-31"),                 # 照旧：最后一天
     ("三天前", True, None, None),                                   # 以「前」结尾的时长：过去
 ])
@@ -285,36 +285,45 @@ def test_deadline_span_rules():
     ("明天凌晨两点提醒我看比赛", "两点", ["2026-12-10 02:00"]),
     ("明天傍晚六点提醒我遛狗", "六点", ["2026-12-10 18:00"]),
     ("12月20日中午12点提醒我订餐", "12点", ["2026-12-20 12:00"]),
-    # 不该接
-    ("明天，晚上8点提醒我打电话", "晚上8点", ["2026-12-09 20:00"]),        # 隔着标点
-    ("明天晚上，8点提醒我打电话", "8点", ["2026-12-09 20:00"]),            # 时段词后面隔着标点
-    ("明天的晚上8点提醒我", "8点", ["2026-12-09 20:00"]),                  # 日子和时段词中间隔着字
-    ("明天晚饭后8点提醒我", "8点", ["2026-12-09 20:00"]),                  # 隔着的不是时段词
-    ("明天晚上吃完饭8点提醒我", "8点", ["2026-12-09 20:00"]),              # 时段词后面隔着字
-    ("明天还有晚上8点的会，提醒我", "晚上8点", ["2026-12-09 20:00"]),      # 隔着别的字
-    ("周五的事先不说，晚上8点提醒我打电话", "晚上8点", ["2026-12-09 20:00"]),
+    # 中间隔着停顿、「的」「还有」：说的还是明天
+    ("明天，晚上8点提醒我打电话", "晚上8点", ["2026-12-10 20:00"]),
+    ("明天晚上，8点提醒我打电话", "8点", ["2026-12-10 20:00"]),
+    ("明天的晚上8点提醒我", "8点", ["2026-12-10 20:00"]),
+    ("明天还有晚上8点的会，提醒我", "晚上8点", ["2026-12-10 20:00"]),
+    # 中间隔着没听懂的字、这几个字不止一处：不建，问
+    ("明天晚饭后8点提醒我", "8点", "晚饭后"),
+    ("明天晚上吃完饭8点提醒我", "8点", "明天"),
+    ("今天晚上8点开会，明天晚上8点提醒我打电话", "晚上8点", "不止一处"),
+    # 没说哪天，同一句前面说着别的一天：分不清是哪天的晚上，问；另起的一句不管
+    ("周五的事先不说，晚上8点提醒我打电话", "晚上8点", "周五"),
+    ("明天有客人来，晚上8点提醒我买菜", "晚上8点", "明天"),
+    ("明天有客人来。晚上8点提醒我买菜", "晚上8点", ["2026-12-09 20:00"]),
+    ("今天有客人来，晚上8点提醒我买菜", "晚上8点", ["2026-12-09 20:00"]),
+    ("昨天没睡好，晚上8点提醒我睡觉", "晚上8点", ["2026-12-09 20:00"]),
+    ("明天有客人来，10分钟后提醒我买菜", "10分钟后", ["2026-12-09 14:30"]),
     ("明天晚上8点提醒我打电话", "明天晚上8点", ["2026-12-10 20:00"]),      # when 里本来就有日子
-    ("今天晚上8点开会，明天晚上8点提醒我打电话", "晚上8点", ["2026-12-09 20:00"]),   # 原话里不止一处
     ("下午三点提醒我开会", "下午三点", ["2026-12-09 15:00"]),               # 前面没有日子
 ])
-def test_date_dropped_by_the_model_is_put_back(text, said, want):
-    """一次性的提醒，模型摘时间时丢了前面紧挨着的日子：接回去，how 里记下接了什么；隔着字、标点、不止一处、本来有日子的不接。"""
+def test_words_dropped_by_the_model_are_put_back(text, said, want):
+    """一次性的提醒，模型摘时间时丢了紧挨着的字：照原话接全，how 里记下接成了什么；接不清楚的不建，不拿半句话去建。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
     ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False}, text, now)
+    if isinstance(want, str):
+        assert ws == [] and want in why
+        return
     assert why is None and [f"{w.due:%Y-%m-%d %H:%M}" for w in ws] == want
-    put = when.date_before(said, text)
-    assert [w.how.get("date_from_text") for w in ws] == [put] * len(ws)
+    assert all((w.how.get("whole") is None) == (when.same(said) == w.how["parsed_as"]) for w in ws)
 
 
-def test_repeating_reminders_get_no_date_put_back():
-    """重复的不接：「明天开始每天早上8点」摘成 repeat「每天」、when「早上8点」，还是每天 08:00。"""
+def test_repeating_reminders_keep_when_they_start():
+    """「明天早上8点起每天」摘成 repeat「每天」、when「早上8点」：每天 08:00，从明天起。"""
     from local_helper.secretary import asked
-    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    now = datetime(2026, 12, 9, 6, 20, tzinfo=SHANGHAI)
     (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False},
                             "明天早上8点起每天提醒我吃药", now)
-    assert why is None and w.repeat["text"] == "每天 08:00" and "date_from_text" not in w.how
-    assert when.date_before("早上8点", "明天早上8点起每天提醒我吃药") == "明天"           # 一次性的才会接
+    assert why is None and w.repeat["text"] == "每天 08:00" and w.how["whole"] == "明天早上8点起每天"
+    assert w.due == datetime(2026, 12, 10, 8, 0, tzinfo=SHANGHAI)         # 今天 8 点还没到，也不从今天起
 
 
 def test_time_period_and_buckets():
@@ -427,7 +436,7 @@ def test_made_up_time_and_repeats(lh, env):
     assert made["背单词"]["repeat"]["text"].startswith("每天 22:00，到 ") and made["背单词"]["repeat"]["until_ms"]
     note = outgoing_user(lh)
     assert nk(f"已建重复提醒：每天 08:00，吃药。下一次：{want.month} 月 {want.day} 日") in note
-    assert nk("他要每次都提醒「喝水」，但没说清（没认出多久重复一次），没建。请问他多久一次、几点。") in note
+    assert nk("他要每次都提醒「喝水」，但没说清（没听懂「经常」），没建。请问他多久一次、几点。") in note
     assert "摘出的时间不是消息里的原话" in note
     # 同步里：一条提醒，带显示用的一句和下一次
     rem = {i["reminder"]["text"]: i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"}
@@ -1268,14 +1277,14 @@ def test_done_never_skips_skip_is_asked_for(lh, env):
     out = c.reminder(r["reminder_id"], status="done")["reminder"]          # 还没到点：没有可标的，什么都不变
     assert (out["status"], out["due_ms"], out["done_ms"]) == ("active", r["due_ms"], None)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.reminder'") == seqs   # 没写新版本
-    out = c.reminder(r["reminder_id"], skip="next")["reminder"]            # 明说跳过下一次：跳到明天
+    out = c.reminder(r["reminder_id"], skip="next", due_ms=r["due_ms"])["reminder"]      # 明说跳过下一次：跳到明天
     assert out["status"] == "active" and out["due_ms"] == r["due_ms"] + 86_400_000 and out["done_ms"]
     once = cli.remind(env.pool, lh.settings, "交房租", within="1h")
     with pytest.raises(ApiError) as e:                                     # 一次性的没有“下一次”
-        c.reminder(once["reminder_id"], skip="next")
+        c.reminder(once["reminder_id"], skip="next", due_ms=once["due_ms"])
     assert e.value.body["error"] == "bad_request"
     with pytest.raises(ApiError):
-        c.reminder(r["reminder_id"], skip="all")
+        c.reminder(r["reminder_id"], skip="all", due_ms=out["due_ms"])
 
 
 def test_missed_times_fire_once(lh, env):
@@ -1340,16 +1349,18 @@ def test_judge_takes_shorthand_as_verbatim():
 
 
 @pytest.mark.parametrize("said, want", [
-    ("早晚8点", ["早上8点", "晚上8点"]),
-    ("早晚各9点半", ["早上9点半", "晚上9点半"]),
-    ("早上7点和晚上10点", ["早上7点", "晚上10点"]),
-    ("上午9点、下午3点", ["上午9点", "下午3点"]),
-    ("明天早上8点和晚上8点", ["明天早上8点", "明天晚上8点"]),
-    ("周一和周三上午9点", ["周一和周三上午9点"]),            # 几个星期几是一条规则，不拆
-    ("晚上10点", ["晚上10点"]),
+    ("早晚8点", ["12-10 08:00", "12-09 20:00"]),
+    ("早晚各9点半", ["12-10 09:30", "12-09 21:30"]),
+    ("早上7点和晚上10点", ["12-10 07:00", "12-09 22:00"]),
+    ("上午9点、下午3点", ["12-10 09:00", "12-09 15:00"]),
+    ("明天早上8点和晚上8点", ["12-10 08:00", "12-10 20:00"]),
+    ("周一和周三上午9点", ["12-14 09:00", "12-16 09:00"]),        # 只响一次的：两天各一条
+    ("明天下午3点和5点", ["12-10 15:00", "12-10 17:00"]),
+    ("晚上10点", ["12-09 22:00"]),
 ])
 def test_split_times(said, want):
-    assert when.split_times(said) == want
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
+    assert [f"{w.due:%m-%d %H:%M}" for w in when.several(said, now)] == want
 
 
 def test_several_times_are_all_made_or_none():
@@ -1370,7 +1381,7 @@ def test_several_times_are_all_made_or_none():
                                  "每天早上7点和睡前提醒我吃药", now)
     assert made == [] and unclear[0]["what"] == "吃药" and unclear[0]["times"] == 2
     made, unclear = asked.settle([{"what": "吃药", "when": None, "repeat": "一天三次", "until": None, "deadline": False}], "一天三次提醒我吃药", now)
-    assert made == [] and unclear[0]["why"] == "没认出多久重复一次"
+    assert made == [] and unclear[0]["why"] == "没听懂「三次」"
 
 
 def test_two_times_in_one_message_make_two_reminders(lh, env):

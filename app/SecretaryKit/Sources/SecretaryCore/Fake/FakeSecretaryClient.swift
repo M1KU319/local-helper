@@ -208,11 +208,13 @@ public actor FakeSecretaryClient: SecretaryClient {
         return e
     }
 
-    public func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry {
+    public func rewrite(memory id: String, _ line: String?, seen: String) async throws -> MemoryEntry {
         try authorized()
         var e = try remembered(id)
-        guard let line = try line.map(oneLine) else {
-            guard e.status == .active else { return e }
+        let line = try line.map(oneLine)
+        if line == nil, e.status != .active { return e }
+        guard seen == e.line || line == e.line else { throw SecretaryError.memoryChanged(e) }
+        guard let line else {
             (e.status, e.removedBy, e.changedMs) = (.removed, "app", Clock.nowMs)
             world.put(e)
             world.corrected(memory: e, "在 App 里去掉了这一条", now: e.changedMs)
@@ -249,10 +251,11 @@ public actor FakeSecretaryClient: SecretaryClient {
         return e
     }
 
-    public func undo(memory id: String) async throws -> MemoryEntry {
+    public func undo(memory id: String, seen: String) async throws -> MemoryEntry {
         try authorized()
         var e = try remembered(id)
         guard e.status == .active else { return e }
+        guard seen == e.line else { throw SecretaryError.memoryChanged(e) }
         e.status = .removed
         e.removedBy = "undo"
         e.changedMs = Clock.nowMs

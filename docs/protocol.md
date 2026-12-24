@@ -27,7 +27,12 @@ POST /v1/pair
 因为地址里带着内容的指纹，每个请求都可以原样重发，结果不变；一批的回答也和第一次一样，只是 `status` 是 `duplicate`。
 
 一批的正文可以不压缩，也可以用 zstd 或 gzip，几帧接在一起也行，每一帧都读到结束标记。断在半截的、后面有多余字节的：422，什么都不收。
-正文最多 64 MiB，解开以后最多是它的 20 倍（`max_batch_bytes`，边收边数，超过了马上停）；一批最多 200,000 行。
+正文最多 64 MiB（`max_batch_bytes`），解开以后最多是它的 4 倍，256 MiB（边解边数，超过了马上停）；一批最多 200,000 行。
+
+第 1 步的“有”只有一个意思：登记着，文件也在文件库里，大小和登记的一样。登记着、文件没了（或者大小不对）的在 `missing` 里，第 3 步引用了它也回 409；
+照常再传一遍（第 2 步）就补上了，以前引用它的记录跟着就取得到。
+常驻的投影器每天把登记的和文件库里的对一遍，结果在 `GET /v1/status` 里投影器 `erase_rules` 的 `state.files_check`：`at` 什么时候对的，
+`files` 登记着、文件不在或大小不对的几个，`batches` 封存的批次里文件不在的几个，`first` 头 5 个是哪几个。不是 0 的，`projector.log` 里写一行错误。补上以后，下一次对的时候才变回 0。
 
 一批只有两种结果。收下了（200）：每一条都有着落，书签也走了。别的：什么都没变，这批没登记，书签没动。
 
@@ -101,7 +106,9 @@ POST /v1/pair
 `cursors` 是采集端的书签。它和这批记录在服务器上同时生效。
 App 重装后调用 `POST /v1/exchange {"sources": ["iphone:health"]}` 取回书签，接着往下读。
 
-有一条字段不对（类型不对、缺了、这个入口不收的来源和种类），整批不收（第 2 节的 422）。8090 和秘书入口用的是同一套检查。
+只有上面这几个字段。写了别的（比如把 `payload` 拼错了），这一行不对：不当成没写，不然存下来的是一条空的。来源自己的东西都放在 `payload` 里，里面叫什么都行。
+
+有一条字段不对（类型不对、缺了、多了不认得的、这个入口不收的来源和种类），整批不收（第 2 节的 422）。8090 和秘书入口用的是同一套检查。
 
 ### 同一条记录的版本
 
@@ -124,7 +131,7 @@ Mac 的钟往回拨过也一样，所以按 `seq` 认的（App）和按采集时
 本人删掉的（`local-helper erase`，见 [删除.md](删除.md)）再上传：按身份删的（秘书的对话、问答，整件删掉的办的事的每一条）拒收；落在某次删除的时间窗里、
 符合那次条件的，收下以后马上补删（窗外的版本、窗外的新版本照收）。回答照样成功，`refused` 是这两样一共几条（`new` 里不算），
 封存的批次里不留它们的行。文件照常传：删掉的文件又传上来、没有记录在用，收完就删掉。
-MP4 段（`screen.video`）里有删掉的帧：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是删掉的帧：这一段不收。`gone` 的段不能带文件。
+MP4 段（`screen.video`）里有删掉的帧，或者落在删过的窗里、总账里又没有记录的帧（同一批里送来的算有）：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是这样的帧：这一段不收。要换黑、可是这个 MP4 编不出来（文件坏了，或者两分钟没编完）：这一行不对，整批不收（第 2 节的 422），`error` 里写着原因。早就在总账里的一段，这一批的帧要它换黑：文件坏了，那一段整段删，这一批照收；没坏、这一次没编成，不对的是帧那几行，过一会儿再送就行。`gone` 的段不能带文件。
 
 ### 书签里没收成的
 
@@ -234,7 +241,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 | 数据（Screenpipe 的表） | kind | ext_id | t_event | payload | 文件 |
 |---|---|---|---|---|---|
 | 一帧屏幕（`frames`） | `screen.frame` | 显示器-毫秒时间 | 截图时间 | `app`、`window`、`url`、`text`、`text_source`、`display`、`trigger`、`screenpipe_frame_id`、`width`、`height` | 平时不带（图在 `screen.video` 里）。截下 70 分钟还没压进 MP4 的，再发一版带 JPEG。2026-12-08 22:23 以前的帧带一张 JPEG |
-| 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id` 和它是 MP4 的第几帧 `offset_index`） | MP4（`video/mp4`） |
+| 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id`、它是 MP4 的第几帧 `offset_index`、截图时间 `timestamp`） | MP4（`video/mp4`） |
 | 一帧的界面元素和其余的列（`elements`，`frames` 里 `screen.frame` 没带的列） | `screen.elements` | 同一帧的 ext_id | 截图时间 | `screenpipe_frame_id`、`elements_frame_id`（元素是哪一帧的）、`rows`（几个元素）、`focused`、`document_path`、`semantic_run_id` | 这一帧的元素：`elements` 表的行原样排成 JSON 数组、zstd 压缩（`application/zstd`）。没有元素的帧不带 |
 | 一个界面事件（`ui_events`） | `screen.ui_event` | 事件类型-微秒时间，如 `click-1796763606000001` | 事件时间 | `ui_events` 的一行，另加 `frame_ext_id`（对上的那一帧） | |
 | 一次解析（`semantic_runs`、`semantic_run_items`） | `screen.semantic_run` | `input_fingerprint`；分成几条的，第 2 条起加 `\|2`、`\|3` | 解析时间 | 这一行，另加 `items`（解析出的条目，按顺序：`local_id`、`item`（条目的 ext_id）、`kind`、`parent_local_id`、`sort_order`、`source_node_ids`）、最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`）。一条放不下的分成几条，见下 | |
@@ -274,7 +281,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 `errand.ask` 的 `payload`（`errand/expert.py`）：
 
 - `question`：模型写的问话（真名）。`state`：`doing`（在换代号、在问）、`asking`（停下来问他了）→ `done`、`failed`（没问到，`error`）、`denied`（程序没让发，`why`）、`refused`（他没点头，`answered` 是他接着说的那句）。`sent`：真发出去了是 `true`。
-- 发出去的：`outgoing`（`model`、`text`：换过代号的全文，前面一段固定的话在内）、`codes`（代号对照）、`removed`、`caught`、`scan`（本机模型两次各列了哪些名字、最后一次换了什么）、`sensitive`（认出的私事、照哪条规矩、发不发，和 `gateway.turn` 的一样）、`prompts`（几份提示词的版本）。
+- 发出去的：`outgoing`（`model`、`text`：换过代号的全文，前面一段固定的话在内）、`codes`（代号对照）、`removed`、`caught`、`scan`（本机模型两次各列了哪些名字、最后一次换了什么）、`sensitive`（认出的私事、照哪条授权、发不发，和 `gateway.turn` 的一样）、`stay`（他在这件事里说过别往外发）、`prompts`（几份提示词的版本）。
 - 回来的：`answer_raw`（带代号的）、`answer`（换回真名的）、`took_ms`。`net`：`agy` 这一次要连的几台，`connected`（连了）、`refused`（没让它连）、`failed`（名单上的，没连上）。
 - `errand`、`session`、`turn`、`model`、`prompt`：同 `errand.step`。
 
@@ -289,7 +296,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 - `told`：给他看的那段话，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后第 6 步按「打印回执」，网页弹了一个框（「…」），你看一眼」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
 - `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：3 次都不能用）；没叫是 `null`。`report`：问本机模型那一页是不是说办成了的最后一次（`prompt`、`page`：第几步的网页、`answer`：两问的回答，`short` 是差在哪、`quote`：查得过的那一句，没有是 `null`、`error`）；没问是 `null`。`session`、`turn`：哪一轮末尾判的，结束时补的是 `null`。
 
-这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页不进这一篇）。决定、更正由秘书入口从这里读出来写。
+这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页不进这一篇；缺了一样、类型不对写不出来的那一条不在这一篇里，错记在它自己上）。决定、更正由秘书入口从这里读出来写。
 
 ### 新增一种数据
 
@@ -301,16 +308,16 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 
 | 接口 | 作用 |
 |---|---|
-| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`）和丢了的（`lost`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
+| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`）和丢了的（`lost`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、文件库里少了几个文件（`erase_rules` 的 `state.files_check`，第 2 节）、用的哪个向量模型（`embedder`） |
 | `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。全天的日程另有 `start_day`、`end_day` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
 | `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）；邮件另有 `text`（标题、发件人、收件人、抄送、日期、附件名、正文，从原文里取）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
 | `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧 |
-| `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4、图删了时 404 |
-| `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
+| `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4、图删了、文件库里没有那个文件时 404 |
+| `GET /v1/blobs/sha256:<指纹>` | 取回原始文件；文件库里没有（登记着、文件没了的也是）：404 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总；最多 `limit` 个（默认 10000），还有没给出来的，`truncated` 是 `true` |
-| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天 |
+| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天。邮件里写了几点、没写时区（或者认不出）的：`t_start`、`t_end` 空着，原话在 `data` 里，排在最后，按时间段查不到，按编号查得到 |
 
 `from`、`to` 写 ISO 时间（不写时区按 UTC）、毫秒时间戳（11 到 13 位数字）或秒时间戳（10 位）；别的写法回 422。
 

@@ -210,13 +210,13 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         return result.memory
     }
 
-    public func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry {
-        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryLine(line: line))
+    public func rewrite(memory id: String, _ line: String?, seen: String) async throws -> MemoryEntry {
+        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryLine(line: line, seen: seen))
         return result.memory
     }
 
-    public func undo(memory id: String) async throws -> MemoryEntry {
-        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryUndo())
+    public func undo(memory id: String, seen: String) async throws -> MemoryEntry {
+        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryUndo(seen: seen))
         return result.memory
     }
 
@@ -404,9 +404,10 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
                             }
                             guard s == 200 || s == 201 else {
                                 let e = try JSONDecoder().decode(ErrorLine.self, from: line)
-                                switch (s, e.error, e.received, e.missing) {
-                                case (409, "offset_mismatch", let received?, _): throw SecretaryError.offsetMismatch(received: received)
-                                case (409, "missing_blobs", _, let missing?): throw SecretaryError.missingBlobs(missing)
+                                switch (s, e.error, e.received, e.missing, e.memory) {
+                                case (409, "offset_mismatch", let received?, _, _): throw SecretaryError.offsetMismatch(received: received)
+                                case (409, "missing_blobs", _, let missing?, _): throw SecretaryError.missingBlobs(missing)
+                                case (409, "changed", _, _, let now?): throw SecretaryError.memoryChanged(now)
                                 default: throw SecretaryError.api(status: s, code: e.error, detail: e.detail, turn: e.turn)
                                 }
                             }
@@ -549,17 +550,20 @@ struct MemoryAdd: Encodable, Sendable {
 
 struct MemoryLine: Encodable, Sendable {
     var line: String?
+    var seen: String
 
-    enum CodingKeys: String, CodingKey { case line }
+    enum CodingKeys: String, CodingKey { case line, seen }
 
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(line, forKey: .line)          // 不用了写 null
+        try c.encode(seen, forKey: .seen)
     }
 }
 
 struct MemoryUndo: Encodable, Sendable {
     var status = "removed"
+    var seen: String
 }
 
 struct MemoryResult: Decodable {
@@ -590,6 +594,8 @@ struct ErrorLine: Decodable {
     var received: Int?
     /// `missing_blobs`：Mac 还没有的文件。
     var missing: [String]?
+    /// `changed`：记住的事里你点的那一条现在的样子。
+    var memory: MemoryEntry?
 }
 
 struct HeldBody: Encodable, Sendable {

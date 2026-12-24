@@ -26,11 +26,12 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
             哪个对话（conversation_id 是 null）；不数进每周的数
   fill      办事（./do）时填了网页上的一格：填了什么、依据；从依据推出来的写怎么推的（detail.exact 是 false）；没依据的是猜的（self）。停下来问过你、你点了头的，依据是你说的
   ask       办事时停下来问你：打开没点过名的网站、按改不回的按钮；连同当时给你看的清单（detail.asked）和你的回答
-  gemini    办事时把一个难题换成代号问 Gemini（errand.ask）：为什么能发（没有你本人的私事、你定过可以发、你点了头）；
+  gemini    办事时把一个难题换成代号问 Gemini（errand.ask）：为什么能发（没有你本人的私事、你在 App 里开了这一类、你点了头）；
             发出去的全文和回答在 detail.asked。没发的、没问到的也写
   remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
-  cloud     这一轮发不发给云端（../sensitive.py、consent.py）：这一轮的问题和资料里认出了你本人、家里人的哪几类私事，照哪条规矩办的
-            （没认出的不写）；你点了卡片上的“这次发”“这类以后都发”，再写一条：这一轮发给云端重答
+  cloud     这一轮发不发给云端（../sensitive.py、consent.py）：这一轮的问题和资料里认出了你本人、家里人的哪几类私事，照哪条授权办的
+            （没认出的不写）；你说了别往外发的那一轮；你点了卡片上的“这次发”“这类以后都发”，再写一条：这一轮发给云端重答；
+            授权每变一次一条：你点的（said），或者你的一句话说到了发不发出去、程序先停下来（self）
 谁定的（by）：code（程序），model（本地模型，带提示词版本）。
 程序定的默认值（没说几点定在几点、主动消息的时段、每天几条）有你的习惯管着时照习惯（rules.py），依据是 habit。
 你改了它定的东西：更正记录（corrections.py）挂在决定上，listing() 给每条决定带上（corrections），另给这一周的两个数（week）。
@@ -51,8 +52,9 @@ from psycopg import Connection
 
 from .. import sensitive
 from ..projections import errand as work
-from . import AUDIT_CHECK, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
-    VOICE_MEMO, corrections, ledger, when
+from . import AUDIT_CHECK, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
+    VOICE_MEMO, corrections, ledger, phrase, when
+from .rules import window_text
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
@@ -72,7 +74,7 @@ KINDS = {"screen.segment": "屏幕片段", "screen.description": "屏幕片段",
          "screen.day": "每天的总结", "voice.transcript": "口述备忘", "voice.memo": "口述备忘", "email": "邮件",
          "note": "笔记", "calendar.event": "日历", "health.sample": "健康数据", "health.workout": "锻炼",
          "location.visit": "到访的地方", "screen.message": "屏幕上的消息", MESSAGE: "你在秘书里说的话",
-         PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯"}
+         PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯", CONSENT: "发不发云端"}
 # 时间是程序补的（when.py 用的规则里有这几句）→ 补了什么
 DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小时"),
              ("定在现在和截止的正中间", "离截止已经很近，我定在现在和截止的正中间"),
@@ -80,6 +82,12 @@ DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小�
              ("只说了哪天：取上午 9 点", "没说几点，我定了上午 9:00"),
              ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
              ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
+             (phrase.AFTERNOON, "没说上午还是下午，我当成下午"),
+             (phrase.EARLY, "没说上午还是下午，这是要早起、熬夜的事，我当成凌晨"),
+             ("约数：取小的那个", "说的是个约数，我取了小的那个"),
+             ("半个月按 15 天", "半个月我按 15 天算"),
+             ("说的是一段时间：取开始", "说的是一段时间，我定在开始的时候"),
+             ("没有这一天的月份在最后一天", "没有这一天的月份，我定在最后一天"),
              ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
 CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), ("截止是一段日子：取第一天", "（说的是一段日子，取第一天）"),
        ("截止是一段日子：取最后一天", "（说的是一段日子，取最后一天）"), ("截止是一段时长", "（从现在算）"))   # 截止怎么读出来的
@@ -193,10 +201,10 @@ def _time(p: dict, cause: dict) -> dict:
                       refs=[cause], detail=detail, **_on(p))
     if p["repeat"]:
         rep, at, until = (how.get("said") or [None, None, None])[:3]
-        said = (rep or "") + (at or "")
+        said = how.get("whole") or (rep or "") + (at or "")       # whole：照原话接全了的（模型少摘了几个字，asked.judge）
         chose = f"定成{p['repeat']['text']}，下一次 {day_time(due)}"
     else:
-        said, until, chose = how.get("said") or p["when"], None, f"定成 {day_time(due)}"
+        said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due)}"
     quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "")
     note = "".join(text for key, text in CUT if key in rule)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
@@ -247,27 +255,20 @@ def unclear(it: dict, *, conversation_id: str, tz: str, model: str, prompt: str,
     else:
         ref, said, quote = {"kind": MESSAGE, "id": message_id}, "你", "，让云端问你哪天几点"
     return record(UNCLEAR, f"没建提醒「{it['what']}」，先问你", SAID,
-                  f"{said}没说清什么时候（{it['why']}），我不替你定" + quote, by=CODE, conversation_id=conversation_id,
+                  (f"{said}说的{it['why']}，我不替你挪到别的时候" if it.get("gone") else f"{said}没说清什么时候（{it['why']}），我不替你定") + quote, by=CODE, conversation_id=conversation_id,
                   turn=turn, memo=memo, refs=[ref], detail={"what": it["what"], "why": it["why"], "tz": tz},
                   model=model, prompt=prompt)
 
 
-def late(p: dict, first_due: datetime, now: datetime) -> dict:
-    """口述备忘里说的时刻，筛出来时已经过了（memos._reminder）：一次性的明说的、听出来的记成已发；重复的挪到下一次；
-    跟进下次心跳就来问。"""
+def late(p: dict, first_due: datetime, now: datetime, *, message_id: str | None = None, said_ms: int | None = None) -> dict:
+    """说的第一次，看到的时候（now）已经过了（早先录的备忘、手机断网攒着的话）：重复的从下一次开始；跟进下次心跳就来问。
+    message_id、said_ms 同 of_reminder。"""
     zone = when.zone(p["tz"])
-    first = day_time(first_due.astimezone(zone))
-    if p["origin"] == "inferred":
-        chose = "这个时候已经过了，下次心跳就来问"
-    elif p["repeat"]:
-        chose = (f"录的时候说的第一次（{first}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone))} 开始提醒"
-                 if p["status"] == "active" else "已经过了截止的时候，没再排")
-    else:
-        chose = f"录的时候说的 {first} 已经过了，没再到点提醒，只在“记下了什么”里告诉你"
-    return record(LATE, chose, SELF, f"这段口述备忘 {day_time(now.astimezone(zone))} 才转成文字、筛出来，那时已经过了点："
-                  "这是程序的默认做法", by=CODE, refs=[{"kind": VOICE_MEMO, "id": p["memo"]["ext_id"], "seq": p["memo"]["seq"],
-                                                   "at_s": p["memo"].get("at_s")}],
-                  detail={"due_ms": ledger.ms(first_due)}, **_on(p))
+    cause, _, said = _cause(p, message_id, said_ms)
+    chose = "这个时候已经过了，下次心跳就来问" if p["origin"] == "inferred" else (
+        f"照你说的第一次（{day_time(first_due.astimezone(zone))}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone))} 开始提醒")
+    return record(LATE, chose, SELF, f"{said}，{day_time(now.astimezone(zone))} 才看到，那时已经过了点：这是程序的默认做法",
+                  by=CODE, refs=[cause], detail={"due_ms": ledger.ms(first_due)}, **_on(p))
 
 
 def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None, habit: dict | None = None) -> dict:
@@ -277,7 +278,7 @@ def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None
     at = f"{due:%H:%M}" if due.date() == now.date() else f"{due.month} 月 {due.day} 日 {due:%H:%M}"
     rule = f"你的习惯「{habit['line']}」" if habit else None
     if kind == "window":
-        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {limit[0]}–{limit[1]} 点说”的默认规矩")
+        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {window_text(limit)}说”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "hours": list(limit)}
     else:
         chose = "留到下一个允许的时段再说"
@@ -325,18 +326,19 @@ def stopped(p: dict, link: dict, seq: int, t_ms: int) -> dict:
 
 
 def consulted(p: dict, link: dict, seq: int, t_ms: int) -> dict:
-    """办事时难题问 Gemini 的一次。依据是凭什么发、不发：你点了头、你定过的规矩、没认出你本人的私事。"""
+    """办事时难题问 Gemini 的一次。依据是凭什么发、不发：你点了头、你开过的授权、没认出你本人的私事。"""
     sens = p.get("sensitive") or {"found": [], "rules": {}, "ask": []}
-    seen, ruled = sensitive.seen(sens, p.get("codes", [])) if sens["found"] else "", [r for r in sens["rules"].values()]
-    if sens["ask"]:
-        basis, why = SAID, f"里面说到你的{seen}，发以前停下来问你，" + ("你没点头" if p["state"] == "refused" else "你点了头" if p.get("sent") else "没等到你点头")
+    seen, ruled = sensitive.seen(sens, p.get("codes", [])) if sens["found"] else "", sens["rules"]
+    if sens["ask"] or sens.get("wait") or p.get("stay"):
+        what = f"里面说到你的{seen}" + (f"，{sensitive.WAIT}" if sens.get("wait") else "") if sens["ask"] or sens.get("wait") else "你说过别往外发"
+        basis, why = SAID, f"{what}，发以前停下来问你，" + ("你没点头" if p["state"] == "refused" else "你点了头" if p.get("sent") else "没等到你点头")
     elif ruled:
-        basis, why = HABIT, f"里面说到你的{seen}，照你定的办：" + "；".join(f"{r['habit_id']}「{r['line']}」" for r in ruled)
+        basis, why = SAID, f"里面说到你的{seen}，照你定的办：" + "；".join(f"{sensitive.names([k])}{'发' if r['send'] else '不发'}（{r['why']}）" for k, r in ruled.items())
     else:
         basis, why = SELF, "名字、号码换成了代号，没认出你本人的私事" if p.get("outgoing") else "发出去以前由程序换代号、查一遍"
     sent = p["outgoing"]["text"] if p.get("sent") else None
     return record(GEMINI, f"难题问 Gemini：{p['question']}\n{work.consulted(p)}", basis, why, by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
-                  refs=[{"kind": work.CONSULT, "id": link["step"], "seq": seq}, *({"kind": HABIT_KIND, "id": r["habit_id"]} for r in ruled)],
+                  refs=[{"kind": work.CONSULT, "id": link["step"], "seq": seq}, *({"kind": CONSENT, "id": k} for k in ruled)],
                   detail={"state": p["state"], "sent": bool(sent), "took_ms": p.get("took_ms"), "model": sent and p["outgoing"]["model"],
                           "asked": sent and f"发出去的全文：\n{sent}" + (f"\n\n回答（代号已经换回真名）：\n{p['answer']}" if p["state"] == "done" else "")},
                   model=p["model"], prompt=p["prompt"])
@@ -627,6 +629,8 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
         out.append({"title": "记住", "lines": _kept(r, kept, entries or {})})
     if r.get("no_cloud"):
         out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
+    elif r.get("stay"):
+        out.append({"title": "发不发云端", "lines": [f"{sensitive.STAY[r['stay']]}：这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
         out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
@@ -640,7 +644,9 @@ def _fixed(f: dict) -> list[str]:
     lines = [f"看了你是不是在改我之前定的：{BECAUSE_CORRECT[f['because']]}"]
     if f["error"]:
         return lines + ["没能检查（出错了），什么都没改"]
-    if not f["targets"]:
+    if f.get("again") and not f["made"]:
+        return lines + ["刚才没答完的那一轮已经照这句话改过了，没再改一遍"]
+    if not f["targets"] and not f["made"]:
         return lines + ["没有还能改的提醒，这个对话里也没有记下的事，什么都没改"]
     if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
@@ -672,31 +678,39 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         if not kept["made"] and not kept["same"]:
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
-        used, here = r["memory"], r.get("no_cloud") or r.get("refused")
+        used, here = r["memory"], r.get("no_cloud") or r.get("refused") or r.get("stay")
         who = "给本地模型看的" if here else "留着没发的" if r.get("answered_by") == "local" else "发给云端的"
         lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if here else "（只挑和这句话有关的）")
                      + f"、你的习惯 {len(used['habits'])} 条")
+        if used.get("left"):
+            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if i in entries) + "，是你在没发云端的那几轮里说的")
     return lines
 
 
 def _sent(r: dict) -> list[str]:
-    """发不发云端（sensitive.py）：认出了什么、照哪条规矩、怎么办的；先在本机答、后来发了的也写上。"""
-    s = r["sensitive"]
-    if not s["found"]:
-        return ["这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事"]
-    lines = [f"这一轮的问题和资料里认出了你的{sensitive.seen(s, r.get('codes') or [])}"]
-    lines += [f"{sensitive.TOPICS[k]}：按你的习惯「{x['line']}」{'发' if x['send'] else '不发'}" for k, x in s["rules"].items()]
-    if s["action"] == "cloud":
-        lines.append("发给了云端（名字换成代号）")
-    elif s["ask"]:
-        lines.append(f"你还没定{sensitive.names(s['ask'])}发不发给云端：这一轮先只在本机答，答完问你")
+    """发不发云端（sensitive.py）：认出了什么、照哪条授权、怎么办的；先在本机答、后来点了发的，写走到了哪一步（resent.state）。"""
+    s, sent = r["sensitive"], r.get("resent")
+    lines = [f"因为你这句话，{sensitive.names(r['paused'])}先不发给云端了，回到每次先问你"] if r.get("paused") else []
+    if s["found"]:
+        lines.append(f"这一轮的问题和资料里认出了你的{sensitive.seen(s, r.get('codes') or [])}")
+        lines += [f"{sensitive.TOPICS[k]}：{'发' if x['send'] else '不发'}，{x['why']}" for k, x in s["rules"].items()]
+        lines.append("发给了云端（名字换成代号）" if s["action"] == "cloud"
+                     else f"你还没定{sensitive.names(s['ask'])}发不发给云端：这一轮先只在本机答，答完问你" if s["ask"] else "只在本机答，没发给云端")
+        if s.get("wait"):
+            lines.append(f"{sensitive.names(s['wait'])}开着，可{sensitive.WAIT}")
     else:
-        lines.append("只在本机答，没发给云端")
-    sent = r.get("resent")
+        lines.append("这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事")
     if sent:
-        lines.append(f"你点了“{CLOUD_ANSWERS[sent['by']]}”：" + (f"发给云端时出错了（{sent['error']}），回答还是本机的" if sent.get("error")
-                                                         else "发给云端重答了，现在的回答是云端的" if r.get("answered_by") == "cloud"
-                                                         else "正在发给云端重答"))
+        lines.append(f"你点了“{CLOUD_ANSWERS[sent['by']]}”：" + {
+            "sending": "正在发给云端重答", "done": "发给云端重答了，现在的回答是云端的",
+            "failed": f"{'没有发' if sent.get('error_code') == 'dictionary' else '发给云端时出错了'}（{sent.get('error')}），回答还是本机的",
+            "withdrawn": f"没有发，{sent.get('why')}，回答还是本机的",
+            "gone": f"没有重答，{sent.get('why')}。回答还是本机的",
+            "interrupted": "还没答完后台就重启了，没再发，回答还是本机的"}[sent["state"]])
+    if r.get("withheld"):
+        lines.append(f"查到的资料里有 {len(r['withheld'])} 条是你在没发云端的那几轮里说的，没放进要发的")
+    if r.get("cloud_called") and (past := r["outgoing"]["history"]):
+        lines.append(f"发出去的带着前面第 {'、'.join(map(str, past))} 轮的问答")
     return lines
 
 

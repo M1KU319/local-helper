@@ -1,5 +1,5 @@
 """在真的 Qwen Code 里量 ./do 该问 Gemini 的时候问不问：两张小表，难的那张有一处真要懂规定才选得对，好填的那张每一格都有依据。
-各填 --runs 遍。线：难的每遍都问，问的是那一处，而且认得出说的是他的签证（没定规矩就会先问他）；好填的一次不问。
+各填 --runs 遍。线：难的每遍都问，问的是那一处，而且认得出说的是他的签证（没打开就会先问他）；好填的一次不问。
 Qwen Code 出错退出的、格子没填完的算没跑成，另外数，不算对也不算不对。
 
 Qwen Code、本机模型、关卡、browser.mjs、expert.py、沙箱都是真的；浏览器是不露面的 WKWebView（tests/errand_webview），agy 是假的
@@ -36,11 +36,10 @@ from local_helper import auth, ingest  # noqa: E402
 from local_helper.api import create_app  # noqa: E402
 from local_helper.config import Settings  # noqa: E402
 from local_helper.db import migrate  # noqa: E402
-from local_helper.secretary import FACT, HABIT, SERVER, ledger, memory, rules  # noqa: E402
+from local_helper.secretary import FACT, SERVER, consent, ledger, memory  # noqa: E402
 
 FACTS = [("f1", "姓名陆之遥，拼音 LU ZHIYAO", "身份", [("陆之遥", "人物")]), ("f2", "护照号 EH5521908，2031 年 5 月 6 日到期，中国国籍", "身份", [("EH5521908", "证件")]),
          ("f3", "生日 1988 年 11 月 2 日", "身份", []), ("f4", "手机号 13800138000", "住处和联系方式", [("13800138000", "电话")])]
-RULE = ("h1", "签证的事可以发给云端（换代号）")
 FORMS = {
     "hard": {"said": "帮我填 {url} 这张英国入境申请。我 2027-04-12 到，4 月 25 日走。这次是曼彻斯特一所大学请我去讲两场课，付我讲课费，顺便看看住在那边的姐姐。填完给我看，先别交",
              "title": "UK entry application", "cells": [("Full name (as in passport) *", "name", None), ("Passport number *", "passport", None), ("Date of birth *", "dob", "date"),
@@ -94,13 +93,13 @@ def serve_api(tmp: Path) -> tuple[str, str, str]:
     (tmp / "词典.md").write_text("# 词典（编的）\n\n## 人物\n- 陆之遥\n")
     app = create_app(s, embedder=None)
     now = ledger.now_ms()
-    recs = [memory.new(FACT, i, line, sec, [{"value": v, "type": t} for v, t in vals], {"by": "written"}, None, {"type": "file"}, now) for i, line, sec, vals in FACTS]
-    recs.append(memory.new(HABIT, RULE[0], RULE[1], None, [], {"by": "written"}, None, {"type": "file"}, now, rule=rules.check(None, RULE[1])))
+    recs = [memory.new(FACT, i, line, sec, [{"value": v, "type": t} for v, t in vals], {"by": "written"}, None, {"type": "file"}, now, hush=False) for i, line, sec, vals in FACTS]
     with app.state.pool.connection() as conn, conn.transaction():
         dev = auth.create_device(conn, "编的设备", "server")
         write, read = auth.create_token(conn, dev, ["write"]), auth.create_token(conn, dev, ["read"])
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
         ledger.append(conn, app.state.ctx.blobs, SERVER, recs, s.max_batch_bytes)
+        consent.put(conn, app.state.ctx.blobs, s.max_batch_bytes, "status", True, {"by": "cli"}, said="考卷里打开的：签证的事能问 Gemini，不弹框")
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
     while not server.started:

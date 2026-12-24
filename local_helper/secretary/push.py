@@ -9,6 +9,9 @@
     标题和摘要记成 alert_title、alert_body：叫 title、body 会被检索投影器收进去，和主动消息重复。
   · Apple 回的错按第 4.4 节的表处理：令牌作废、换 JWT 重试一次、429 过 60 秒再试、5xx 过 15 分钟再试且间隔翻倍、
     过了 apns-expiration 不再试；其他（包括连不上）不重试，记下原因。
+  · 到点的提醒（rang：响的那一刻）另有一套：连不上、5xx 过 30 秒、1、2、5、10 分钟再送，到响了半小时为止；每次送以前再看一眼，
+    响的那一次还在等他（没标完成、没推迟、没取消、没删）才送。入口重启：半小时内响过、还没有一次送成的，启动时接着送（unsent）。
+    送成了、回执没收到的会再送一遍：apns-collapse-id 用消息的编号，手机上只留一条。
 只有入口发推送（local-helper secretary push-test 也是让入口发），JWT 的换新节奏只在一个进程里算。
 """
 
@@ -28,13 +31,15 @@ from ..blobstore import BlobStore
 from ..config import Settings
 from ..ingest import LEDGER_LOCK
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import PROACTIVE, PUSH_SENT, SERVER, SOURCE, ledger, wire
+from . import PROACTIVE, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
 from .keys import Keys
 
 HOSTS = {"sandbox": "https://api.sandbox.push.apple.com", "production": "https://api.push.apple.com"}
 DEAD = {(400, "BadDeviceToken"), (400, "DeviceTokenNotForTopic"), (410, "Unregistered"), (410, "ExpiredToken")}
 RENEW = {(403, "ExpiredProviderToken"), (403, "InvalidProviderToken")}
 APNS_MAX = 4096
+RING_WAITS = (30.0, 60.0, 120.0, 300.0, 600.0)     # 到点的提醒没送成：过这么久再送，之后一直隔最后这么久
+RING_FOR = 1800.0                                  # 响了这么久还没送成：不送了
 log = logging.getLogger("local_helper.secretary")
 
 
@@ -62,11 +67,11 @@ class Apns:
         return tok
 
     async def post(self, env: str, device_token: str, apns_id: str, expiration: int, payload: bytes, *,
-                   renew: bool = False) -> tuple[int | None, str | None]:
-        """（HTTP 状态，Apple 的 reason）。连不上：（None，错误原文）。"""
+                   renew: bool = False, collapse: str | None = None) -> tuple[int | None, str | None]:
+        """（HTTP 状态，Apple 的 reason）。连不上：（None，错误原文）。collapse：同一个编号的几条，手机上只留最后一条。"""
         headers = {"authorization": f"bearer {self.token(env, renew=renew)}", "apns-push-type": "alert",
                    "apns-topic": self.topic, "apns-priority": "10", "apns-expiration": str(expiration),
-                   "apns-id": apns_id}
+                   "apns-id": apns_id, **({"apns-collapse-id": collapse} if collapse else {})}
         try:
             r = await self._http[env].post(f"/3/device/{device_token}", content=payload, headers=headers)
         except httpx.HTTPError as e:
@@ -110,15 +115,37 @@ class Pusher:
                 " WHERE d.platform = 'ios' AND d.revoked_at IS NULL AND d.push_pub IS NOT NULL ORDER BY d.device_id"
             ).fetchall()
 
-    async def send(self, type_: str, conversation_id: str, message_id: str, title: str, body: str) -> list[asyncio.Task]:
-        """推给所有 iPhone；每台一个后台任务（重试在任务里等）。返回这些任务（测试等它们）。"""
+    def unsent(self) -> list[dict]:
+        """半小时以内响过的提醒（到点发的那条主动消息），和已经送到了哪几台（got）。"""
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT m.payload AS p, ARRAY(SELECT s.payload->>'device_id' FROM records s WHERE s.source_id = m.source_id AND s.kind = %s"
+                "  AND s.erased_by IS NULL AND s.payload->>'message_id' = m.ext_id AND s.payload->>'status' = '200') AS got"
+                " FROM records m WHERE m.source_id = %s AND m.kind = %s AND m.device_id = %s AND m.erased_by IS NULL"
+                " AND m.payload->>'reason' = 'reminder' AND (m.payload->>'rang_ms')::bigint > %s ORDER BY m.seq",
+                (PUSH_SENT, SOURCE, PROACTIVE, SERVER, ledger.now_ms() - RING_FOR * 1000)).fetchall()
+
+    def ringing(self, reminder_id: str, rang: int) -> bool:
+        """rang 那一刻响的那一次还在等他：没标完成、没推迟、没取消、没删，后面也没有再响。"""
+        with self.pool.connection() as conn:
+            h = ledger.head(conn, REMINDER, reminder_id)
+        p = h and h["payload"]
+        return bool(p) and p["fired_ms"] == rang and (p.get("done_ms") or 0) < rang and (
+            p["status"] == "active" or p.get("done_by") == "repeat_end")
+
+    async def send(self, type_: str, conversation_id: str, message_id: str, title: str, body: str,
+                   ring: tuple[str, int] | None = None, got: list[str] = ()) -> list[asyncio.Task]:
+        """推给所有 iPhone；每台一个后台任务（重试在任务里等）。返回这些任务（测试等它们）。
+        ring：到点的提醒（哪一条，响的那一刻）。got：已经送到了的几台，不再送。"""
         if self.apns is None:
             log.info("没配 APNs，不发推送（%s %s）", type_, message_id)
             return []
         out = []
         for t in await asyncio.to_thread(self.targets):
+            if t["device_id"] in got:
+                continue
             task = asyncio.get_running_loop().create_task(
-                self._deliver(t, type_, conversation_id, message_id, title, body))
+                self._deliver(t, type_, conversation_id, message_id, title, body, ring))
             self.tasks.add(task)
             task.add_done_callback(self._done)
             out.append(task)
@@ -164,7 +191,8 @@ class Pusher:
             conn.execute("UPDATE push_tokens SET invalid_at = now(), reason = %s WHERE id = %s AND invalid_at IS NULL",
                          (reason, t["token_id"]))
 
-    async def _deliver(self, t: dict, type_: str, conversation_id: str, message_id: str, title: str, body: str) -> None:
+    async def _deliver(self, t: dict, type_: str, conversation_id: str, message_id: str, title: str, body: str,
+                       ring: tuple[str, int] | None = None) -> None:
         env = t["env"]
         if env not in self.apns.keys:
             log.info("没配 %s 的 APNs 钥匙，不推给 %s", env, t["device_id"])
@@ -177,6 +205,7 @@ class Pusher:
             raise ValueError(f"推送载荷 {len(payload)} 字节，超过 Apple 的上限 {APNS_MAX}")
         apns_id, expiration = str(uuid.uuid4()), int(time.time()) + 86400
         renew, renewed, backoff = False, False, self.wait_5xx      # renew：这一次发之前换 JWT（403 之后重试的那一次）
+        waits, until = iter(RING_WAITS), ring[1] / 1000 + RING_FOR if ring else expiration
         while True:
             if not await asyncio.to_thread(self._alive, t):
                 log.info("推送 %s：设备或令牌已作废，不再发", apns_id)
@@ -184,7 +213,11 @@ class Pusher:
             if not await asyncio.to_thread(self._wanted, message_id):   # 排着队、等着重试的这一阵里，这条消息被彻底删了（erase.py）
                 log.info("推送 %s：这条消息已经彻底删了，不再发", apns_id)
                 return
-            status, reason = await self.apns.post(env, t["token"], apns_id, expiration, payload, renew=renew)
+            if ring and not await asyncio.to_thread(self.ringing, *ring):
+                log.info("推送 %s：这一次提醒不用再送了", apns_id)
+                return
+            status, reason = await self.apns.post(env, t["token"], apns_id, expiration, payload, renew=renew,
+                                                  collapse=message_id if ring else None)
             renew = False
             await asyncio.to_thread(self._record, apns_id, t, key.id, message_id, title, body, status, reason)
             log.info("推送 %s → %s：%s %s", apns_id, t["device_id"], status, reason or "")
@@ -196,13 +229,15 @@ class Pusher:
             if (status, reason) in RENEW and not renewed:
                 renew = renewed = True
                 continue
-            if status == 429:
+            if ring and (status is None or status >= 500):
+                wait = next(waits, RING_WAITS[-1])
+            elif status == 429:
                 wait = self.wait_429
             elif status is not None and status >= 500:
                 wait, backoff = backoff, backoff * 2
             else:
                 return
-            if time.time() + wait > expiration:
+            if time.time() + wait > until:
                 return
             await asyncio.sleep(wait)
 

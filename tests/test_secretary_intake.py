@@ -241,19 +241,19 @@ HOUR = 3600_000
 
 
 def test_a_message_written_offline_counts_from_when_he_wrote_it(lh):
-    """手机断着网，他说“明天上午九点提醒我”，二十几个小时以后才到：按他说的那天算。消息的时刻也是那时。"""
-    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None}]}
+    """手机断着网，他说“五天后上午九点提醒我”，二十几个小时以后才到：按他说的那天算。消息的时刻也是那时。"""
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "五天后上午九点", "repeat": None, "until": None}]}
     lh.cloud.answers.append(["记着了。"])
     c, conv, mid, wrote = lh.client(), uid(), uid(), ledger.now_ms() - 26 * HOUR
-    s, end = post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)
+    s, end = post(c, conv, mid, "五天后上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)
     assert (s, end["type"]) == (200, "done")
     (m,) = [i["message"] for i in c.sync("0")["items"] if i["type"] == "message" and i["message"]["role"] == "user"]
     assert m["created_ms"] == wrote
     tz = when.zone("Europe/London")
-    day = datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=1)
+    day = datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=5)
     due = lh.scalar("SELECT payload->>'due_ms' FROM records WHERE kind = 'chat.reminder' ORDER BY seq LIMIT 1")
     assert datetime.fromtimestamp(int(due) / 1000, tz) == datetime.combine(day, clock(9), tz)
-    assert post(c, conv, mid, "明天上午九点提醒我交报告", written_ms=wrote)[1]["type"] == "done" and messages(lh) == 1
+    assert post(c, conv, mid, "五天后上午九点提醒我交报告", written_ms=wrote)[1]["type"] == "done" and messages(lh) == 1
 
 
 def test_a_question_written_offline_is_looked_up_from_when_he_wrote_it(lh):
@@ -291,15 +291,15 @@ def test_a_written_time_that_is_not_one(lh, bad):
 
 def test_a_message_started_again_keeps_its_time(lh, monkeypatch):
     """断网攒着的一句收下了、没起来：重发时照它原来的时刻跑。"""
-    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None}]}
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "五天后上午九点", "repeat": None, "until": None}]}
     lh.cloud.answers.append(["记着了。"])
     c, conv, mid, wrote = lh.client(), uid(), uid(), ledger.now_ms() - 50 * HOUR
     break_once(monkeypatch, "线程")
-    assert post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[0] == 500
-    assert post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[1]["type"] == "done"
+    assert post(c, conv, mid, "五天后上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[0] == 500
+    assert post(c, conv, mid, "五天后上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[1]["type"] == "done"
     tz = when.zone("Europe/London")
     due = lh.scalar("SELECT payload->>'due_ms' FROM records WHERE kind = 'chat.reminder' ORDER BY seq LIMIT 1")
-    assert datetime.fromtimestamp(int(due) / 1000, tz).date() == datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=1)
+    assert datetime.fromtimestamp(int(due) / 1000, tz).date() == datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=5)
 
 
 # ───────────── 断在半路 ─────────────
@@ -375,7 +375,7 @@ def test_recovery_cli(lh, env, tmp_path, capsys, monkeypatch, step):
         with env.pool.connection() as conn:
             (r,) = gateway.list_turns(conn, conversation=conv)
         want = {"conversation", "turn", "status", "error", "error_code", "question", "asked_by", "cloud_called", "codes", "models", "usage", "took_ms",
-                "missing", "freshness", "note_lines"}
+                "missing", "freshness"}
         assert want <= r.keys() and cli._brief(r)["error"] == "interrupted" and r["models"].keys() == {"local", "cloud"}
         monkeypatch.setenv("LOCAL_HELPER_DSN", again.settings.dsn)
         assert cli.main(["turns", "-c", conv]) in (0, None)
@@ -414,7 +414,7 @@ def test_a_killed_resend_does_not_stay_sending(lh, env, tmp_path):
         c.url = again.url
         got = c.turn(conv, 1)
         assert (got["turn"]["status"], got["turn"]["answered_by"], got["turn"]["cloud_called"]) == ("done", "local", True)
-        assert got["record"]["resent"]["error"] == "interrupted" and got["record"]["answer"] == "本机答的"
+        assert got["record"]["resent"]["state"] == "interrupted" and got["record"]["answer"] == "本机答的"
         assert "正在发给云端重答" not in json.dumps(got["explain"], ensure_ascii=False)
         n = env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn'")
         again.app.recover()

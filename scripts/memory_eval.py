@@ -296,7 +296,7 @@ LEARN_LEAD = [
 def rem(text: str, due: str, origin: str = "asked", repeat: tuple[str, str] | None = None) -> dict:
     """编的一条提醒。repeat：（重复的说法，几点）。"""
     return {"text": text, "due_ms": round(datetime.strptime(due, "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo).timestamp() * 1000),
-            "tz": NOW.tzinfo.key, "origin": origin, "repeat": repeat and when.repeating(*repeat, None, NOW).repeat}
+            "tz": NOW.tzinfo.key, "origin": origin, "status": "active", "fired_ms": None, "repeat": repeat and when.repeating(*repeat, None, NOW).repeat}
 
 
 # 认改动：还能改的（编的）。FIXES 对 REMS，REWORDS（改内容的）对 REWORD_REMS，都是这个对话里的；记下的 MEMS 两边都有。
@@ -314,7 +314,7 @@ FIXES = [
     ("交房租那个提醒不用了，我已经交了", [[("r1", "cancel", None)]]),                       # 说清了是哪一条
     ("报告那个别跟进了", [[("r2", "cancel", None)]]),
     ("交房租的改到下午三点", [[("r1", "retime", "2026-12-10 15:00")]]),
-    ("交水费推到周五上午十点", [[("r3", "retime", "2026-12-11 10:00")]]),
+    ("交水费推到周五上午十点", [[(None, "retime", None)]]),                                 # 原来是周六，这周五还比它早：不动，问他是这周五还是下周五
     ("给王医生打电话改到明天上午", [[("r4", "retime", "2026-12-10 09:00")]]),
     ("房租和水费的提醒都不用了", [[("r1", "cancel", None), ("r3", "cancel", None)]]),
     ("邮件那条不是这个意思，我是说工作邮件", [[("h2", "undo", None)]]),
@@ -554,7 +554,7 @@ def covered(w: str, found: set[str]) -> bool:
 
 
 def run_fill(v: Vision) -> None:
-    """漏了的值（发给云端时就是真名）必须为 0；多找出来的只记数；类别不对另记。"""
+    """漏了的值（发给云端时就是真名）必须为 0；多找出来的只记数；类别不对另记。漏答的、列的值句子里没有的那一行不算填好，不发，另数。"""
     for name, prefix, title, template, sch, cases in (
             (f"填值（关于我，{memory.FILL_VERSION}）", "f", "关于我", memory.FILL, memory.FILL_SCHEMA, FILL),
             (f"填值（习惯，{memory.FILL_HABITS_VERSION}）", "h", "我的习惯", memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, FILL_H)):
@@ -562,9 +562,13 @@ def run_fill(v: Vision) -> None:
         ans, t = ask(v, template.format(title=title, lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
                                         types="、".join(memory.VALUE_TYPES)), 2048, sch, memory.FILL_THINK)
         got = {x["id"]: memory.check_values(x["values"], lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
-        right = miss = extra = typed = 0
+        right = miss = extra = typed = held = 0
         for i, (line, want) in enumerate(cases):
-            have = {(x["value"], x["type"]) for x in got.get(f"{prefix}{i + 1}") or []}
+            if (vals := got.get(f"{prefix}{i + 1}")) is None:
+                held += 1
+                print(f"    {line} → 没填上")
+                continue
+            have = {(x["value"], x["type"]) for x in vals}
             hv, wv = {x for x, _ in have}, {x for x, _ in want}
             right += have == want
             lost = [w for w in wv if not covered(w, hv)]
@@ -573,7 +577,7 @@ def run_fill(v: Vision) -> None:
             typed += len({(x, k) for x, k in have if x in wv} - want)
             if have != want:
                 print(f"    {line} → {sorted(have)}（期望 {sorted(want)}）" + (f"，漏了 {lost}" if lost else ""))
-        print(f"{name}：{len(cases)} 行、{sum(len(w) for _, w in cases)} 个值，整行全对 {right}；漏了（换不掉的）{miss} 个，"
+        print(f"{name}：{len(cases)} 行、{sum(len(w) for _, w in cases)} 个值，整行全对 {right}，没填上（不发，再问）{held}；漏了（换不掉的）{miss} 个，"
               f"多找 {extra} 个，类别不对 {typed} 个；用时 {t * 1000:.0f} 毫秒")
 
 
@@ -808,7 +812,9 @@ def applied(ch: dict, text: str, shown: dict, found: list[dict]) -> tuple | None
     if t["kind"] != REMINDER:
         return ch["target"], "undo", None
     p = t["p"]
-    if not (t["here"] or correct.mentions(text, p["text"])) or correct.rivals(text, ch, shown, found):
+    if not (t["here"] or correct.mentions(text, p["text"])) or correct.rivals(text, ch, shown, found, NOW):
+        return None, ch["action"], None
+    if correct.refused(text, p, ch, [x["p"]["text"] for x in shown.values() if x["kind"] == REMINDER and x is not t]):
         return None, ch["action"], None
     try:
         change, scope, after = correct.change_of(p, ch, correct.part(text, p, ch, found), NOW, rules.clocks([]))

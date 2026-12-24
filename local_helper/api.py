@@ -53,7 +53,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__, auth, gateway, ingest, query, video
-from .blobstore import BlobStore, HashMismatch, blob_key, keep, known
+from .blobstore import BlobStore, HashMismatch, blob_key, keep, present
 from .client import storable
 from .cloud import make_cloud
 from .config import Settings
@@ -71,6 +71,8 @@ from .vision import make_vision
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 CONVERSATION_ID = r"^[A-Za-z0-9_-]{1,64}$"
 _UNSET = object()
+GONE = ("文件库里没有这个文件：没传过；或者登记着、文件没了（再传一遍就补上，一共少了几个看 status 里 erase_rules 的 files_check）；"
+        "或者是删除刚编出来的 MP4，一般一分钟以内放进去")
 log = logging.getLogger("local_helper.api")
 
 
@@ -271,13 +273,12 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     def held(body: HeldIn, _c: Caller = Depends(need("write"))):
         wanted = [s for s in body.sha256 if _SHA_RE.fullmatch(s)]
         with pool.connection() as conn:
-            have = {r["sha256"] for r in conn.execute(
-                "SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (wanted,))}
-        return {"held": sorted(have), "missing": sorted(set(body.sha256) - have)}
+            have = present(conn, store, wanted)
+        return {"held": sorted(have), "missing": sorted(set(body.sha256) - have.keys())}
 
-    def _blob_known(sha: str) -> dict | None:
+    def _blob(sha: str) -> dict | None:
         with pool.connection() as conn:
-            return known(conn, sha)
+            return present(conn, store, [sha]).get(sha)
 
     def _keep(sha: str, path: str, size: int, mime: str | None, actual: str) -> None:
         with pool.connection() as conn:
@@ -287,7 +288,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     async def put_blob(sha: str, request: Request, _c: Caller = Depends(need("write"))):
         if not _SHA_RE.fullmatch(sha):
             raise HTTPException(422, "指纹必须是 64 位小写十六进制")
-        if await run_in_threadpool(_blob_known, sha):
+        if await run_in_threadpool(_blob, sha):
             async for _ in request.stream():
                 pass
             return {"status": "exists"}
@@ -303,14 +304,16 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                     digest.update(chunk)
                     f.write(chunk)
             await run_in_threadpool(need("write"), request)      # 正文可以传很久：收完再查一次令牌
+        except BaseException:
+            os.unlink(tmp)
+            raise
+        try:                 # 没登记成（别的错）：临时文件留着，后台活照它把放进去的那一份也删掉（blobstore.keep）
             await run_in_threadpool(_keep, sha, tmp, size, request.headers.get("content-type"), digest.hexdigest())
-            tmp = ""
         except HashMismatch as e:
+            os.unlink(tmp)
             return JSONResponse(status_code=422, content={"error": "hash_mismatch", "expected": e.expected,
                                                           "actual": e.actual})
-        finally:
-            if tmp and os.path.exists(tmp):
-                os.unlink(tmp)
+        Path(tmp).unlink(missing_ok=True)
         return JSONResponse(status_code=201, content={"status": "stored", "size": size})
 
     def _append(device_id: str, sha: str, raw: bytes) -> dict:
@@ -413,30 +416,33 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             where = query.frame_image(conn, seq)
             if where is not None and "video" in where:     # 删除刚编出来的新 MP4 还没放进文件库：读原文件（video.read）
-                mp4 = video.read(conn, store, where["video"]["sha256"])
+                try:
+                    mp4 = video.read(conn, store, where["video"]["sha256"])
+                except FileNotFoundError:
+                    raise HTTPException(404, GONE) from None
         if where is None:
             raise HTTPException(404, "没有这一帧屏幕记录")
         if "erased" in where:
             raise HTTPException(404, f"这一帧的图已经删了（删除记录 {where['erased']}，见 docs/删除.md）")
         if "blob" in where:
-            b = where["blob"]
-            return StreamingResponse(store.iter_bytes(blob_key(b["sha256"])), media_type=b["mime"],
-                                     headers={"content-length": str(b["byte_size"])})
+            return _send(where["blob"]["sha256"])
         if "video" in where:
             return Response(video.frame_jpeg(mp4, where["video"]["offset_index"]), media_type="image/jpeg")
         raise HTTPException(404, "这一帧还没有图：Screenpipe 把截图放满 10 分钟才压进 MP4 段，搬运器随后上传；"
                                  "或者截图被 Screenpipe 扣下了（设了不录的窗口）")
 
-    @app.get("/v1/blobs/sha256:{sha}")
-    def get_blob(sha: str, _c: Caller = Depends(need("read"))):
-        row = _blob_known(sha) if _SHA_RE.fullmatch(sha) else None
+    def _send(sha: str) -> StreamingResponse:
+        """一个文件原样给出去；文件库里没有：404。"""
+        row = _blob(sha) if _SHA_RE.fullmatch(sha) else None
         if not row:
-            raise HTTPException(404, "没有这个文件")
-        if not store.has(blob_key(sha)):           # 删除刚编出来的新 MP4：登记了，提交以后才放进文件库（erase.py）
-            raise HTTPException(404, "这个文件还没放进文件库（删除刚编出来的 MP4，一般一分钟以内放进去）")
+            raise HTTPException(404, GONE)
         return StreamingResponse(store.iter_bytes(blob_key(sha)),
                                  media_type=row["mime"] or "application/octet-stream",
                                  headers={"content-length": str(row["byte_size"])})
+
+    @app.get("/v1/blobs/sha256:{sha}")
+    def get_blob(sha: str, _c: Caller = Depends(need("read"))):
+        return _send(sha)
 
     @app.get("/v1/series")
     def get_series_list(_c: Caller = Depends(need("read"))):

@@ -13,20 +13,22 @@ from datetime import datetime, timezone
 
 from psycopg import Connection
 
-from .. import ingest
+from .. import ingest, sensitive
 from ..blobstore import BlobStore
 from ..ingest import ERASE
 from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import (CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL,
-               VOICE_MEMO)
-from .rules import describe
+from . import (CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
+               TRUSTED_SQL, VOICE_MEMO)
+from . import rules
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
-# 更正记录（corrections.py）只同步在对话里改的（App 在那一轮下面显示“改了”）；问“以后都这样吗”（learn.py）都同步
+# 更正记录（corrections.py）只同步在对话里改的（App 在那一轮下面显示“改了”）；问“以后都这样吗”（learn.py）、
+# 发不发云端的授权（consent.py）都同步
 ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
 SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
+OFFLINE = 60_000              # 见 late
 
 
 def now_ms() -> int:
@@ -35,6 +37,11 @@ def now_ms() -> int:
 
 def ms(t: datetime) -> int:
     return int(t.timestamp() * 1000)
+
+
+def late(said_ms: int, got_ms: int) -> bool:
+    """说完隔了 OFFLINE 以上才收到的话（手机断网时攒着的）：照说的那一刻算。差得不多的不算：几台设备的钟会差几秒。"""
+    return got_ms - said_ms >= OFFLINE
 
 
 # ───────────── 写 ─────────────
@@ -63,11 +70,25 @@ def head(conn: Connection, kind: str, ext_id: str) -> dict | None:
                         f" AND {TRUSTED_SQL}" + _HEAD, (SOURCE, kind, ext_id)).fetchone()
 
 
+def versions(conn: Connection, kind: str, ext_id: str) -> list[dict]:
+    """App 记录的各个版本，先写的在前（只认入口和 App 写的，彻底删了的不算）。"""
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
+                        f" AND r.erased_by IS NULL AND {TRUSTED_SQL} ORDER BY r.seq", (SOURCE, kind, ext_id)).fetchall()
+
+
 def turn_head(conn: Connection, conversation: str, turn: int) -> dict | None:
     """这一轮在总账里的当前版本（只认秘书网关写的）。还没写（查资料、换代号时）是 None。"""
     return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
                         " AND r.device_id = %s" + _HEAD,
                         (GW_SOURCE, TURN, f"{conversation}/{turn}", GATEWAY)).fetchone()
+
+
+def answered(conn: Connection, conversation: str, turn: int) -> dict:
+    """答完的这一轮的当前版本；它这时已经彻底删了：抛 gateway.Erased。"""
+    from ..gateway import Erased        # 网关也用这个包
+    if (r := turn_head(conn, conversation, turn)) is None:
+        raise Erased(f"{conversation}/{turn}")
+    return r
 
 
 def question(conn: Connection, conversation: str, turn: int) -> dict | None:
@@ -146,18 +167,19 @@ def reminder_obj(r: dict) -> dict:
 
 
 def memory_entry(r: dict) -> dict:
-    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）。"""
-    return {**r["payload"], "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。"""
+    return {**r["payload"], "rule": rules.known(r["payload"].get("rule")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
 def memory_obj(e: dict) -> dict:
     """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
-    名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。"""
+    名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。rule：这一句管到了程序的哪一样；说到“发不发出去”的，
+    写清楚那只认他点的。"""
     said = e["said_in"] or {}
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": e.get("rule") and describe(e["rule"]), "values_filled": e["values"] is not None}
+            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
 
 
 def correction_obj(r: dict) -> dict:
@@ -175,6 +197,12 @@ def learn_obj(r: dict) -> dict:
             "message_id": p["message_id"], "created_ms": p["created_ms"], "changed_ms": ms(r["t_event"])}
 
 
+def consent_obj(r: dict) -> dict:
+    """App 看到的一类授权变了（同步里的 consent 条目，接口 3.13）。为什么（why）不在这里：要给人看就取 GET /v1/consent。"""
+    p = r["payload"]
+    return {"topic": p["topic"], "name": sensitive.TOPICS[p["topic"]], "send": p["send"], "changed_ms": ms(r["t_event"])}
+
+
 # ───────────── 同步（第 3.2 节）─────────────
 
 # 彻底删掉的（erase.py）不给：内容已经清空。删除记录（ledger.erase）在它自己的位置上给一条 erased（第 3.2 节），
@@ -184,6 +212,7 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
          " OR (r.source_id = %s AND r.kind = ANY(%s) AND r.device_id = %s AND r.payload->>'said_in' IS NOT NULL)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->'where'->>'by' = 'chat')"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'status' <> 'pending')"
+         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
          "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s AND c.erased_by IS NULL))"
          " OR (r.source_id = %s AND r.kind = %s))"
@@ -258,6 +287,8 @@ def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
         return [{"seq": seq, "type": "correction", "correction": correction_obj(r)}]
     if kind == LEARN:
         return [{"seq": seq, "type": "learn", "learn": learn_obj(r)}]
+    if kind == CONSENT:
+        return [{"seq": seq, "type": "consent", "consent": consent_obj(r)}]
     p = r["payload"]
     if (p["conversation"], p["turn"]) not in questions:     # 不是 App 发的这一轮（比如对着 App 的对话跑了 local-helper ask）
         return []
@@ -278,8 +309,8 @@ def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, 
 def sync_page(conn: Connection, after: int, limit: int) -> dict:
     """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
     rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), SOURCE,
-                                list(MEMORY_KINDS), SERVER, SOURCE, CORRECTION, SERVER, SOURCE, LEARN, SERVER, GW_SOURCE,
-                                TURN, GATEWAY, SOURCE, CONVERSATION, ERASE_SOURCE, ERASE, limit + 1)).fetchall()
+                                list(MEMORY_KINDS), SERVER, SOURCE, CORRECTION, SERVER, SOURCE, LEARN, SERVER, SOURCE, CONSENT, SERVER,
+                                GW_SOURCE, TURN, GATEWAY, SOURCE, CONVERSATION, ERASE_SOURCE, ERASE, limit + 1)).fetchall()
     questions = questions_for(conn, {r["payload"]["conversation"] for r in rows if r["kind"] == TURN})
     items: list[dict] = []
     size, cursor, used = 0, after, 0

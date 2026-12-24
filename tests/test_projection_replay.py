@@ -1,22 +1,39 @@
 """同一份总账，边收边投影和从空的重放，每张派生的表都一样。随机的一串记录：换值、丢字段、换形状、删了又恢复、乱序、重传、
-投不了的；投影随时插进来，一次投几条也随机。"""
+投不了的；投影随时插进来，一次投几条也随机。后台活（描述、转写、总结）写的也比：模型是假的，资料一样答的就一样。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 
 import pytest
-from conftest import make_eml, ms
+from conftest import frame, make_eml, ms
+from test_screen_descriptions import QWEN, Clock, FakeModel, worker
+from test_voice import FakeAsr
+from test_voice import worker as voice_worker
 
-from local_helper import ingest, query
+from local_helper import ingest, query, transcribe
+from local_helper.embedder import EmbedderError, FakeEmbedder
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import GATEWAY, SERVER
+from local_helper.vision import Vision
 
 DAY = ms("2026-12-01T08:00:00")
 # 不比的列：自增的编号、写的时间、随机的向量、扫名字的先后（只定先扫哪行）
-SKIP = {"id", "chunk_id", "event_id", "at", "embedding", "first_seq", "pos", "created_at"}
+SKIP = {"id", "chunk_id", "event_id", "at", "embedding", "first_seq", "pos", "created_at", "described_at", "transcribed_at", "summarized_at",
+        "scanned_at", "took_ms"}
+
+
+class Picky(FakeEmbedder):
+    """有几句话算不出向量。"""
+
+    def _raw_embed(self, texts):
+        for word, error in (("咖啡", {"per_input": True}), ("聊天", {"unsure": True}), ("再填", {"unsure": True}), ("周六", {"per_input": True})):
+            if any(word in t for t in texts):
+                raise EmbedderError(f"算不了（{word}）", **error)
+        return super()._raw_embed(texts)
 
 
 def tables(env) -> dict[str, list[str]]:
@@ -185,6 +202,29 @@ def test_an_errand_record_that_is_gone(env):
     same(env)
 
 
+def test_a_broken_record_in_an_errand_costs_only_itself(env):
+    """办的一件事里有一条写不出来：这一篇照别的写，后来的也进得去；错只记在它自己上，改好了就没了。哪一步都和从头重放一样。"""
+    step = {"do": "fill", "state": "done", "cell": "c1", "on": "职业", "value": "工程师", "basis": "guess", "source": "没说", "why": None, "site": "example.com", "title": "签证表"}
+    r = lambda x, t, kind="errand.said", **p: {"source": "mac:errand", "kind": kind, "ext_id": f"run/{x}", "t_event_ms": DAY + t, "t_captured_ms": DAY + t, "payload": p}      # noqa: E731
+    env.ctx.vision = Vision("http://127.0.0.1:1/v1", QWEN)         # 只为让扫名字的投影器跑起来，不发请求
+    body = lambda: env.scalar("SELECT string_agg(body, '') FROM search_docs WHERE kind = 'errand.doc'")      # noqa: E731
+    errors = lambda: env.scalar("SELECT coalesce(json_agg(json_build_array(name, record_seq, error) ORDER BY name, record_seq), '[]') FROM projection_errors")      # noqa: E731
+    env.w.upload([r("a", 1, said="帮我填表")])
+    env.project()
+    env.w.upload([r("b", 2, oops=1), r("s1", 3, "errand.step", **{**step, "on": None, "group": {"x": 1}, "value": {"y": 2}})])
+    env.w.upload([r("s2", 4, "errand.step", **step), r("c", 5, said="填快一点")])
+    env.project()
+    assert "帮我填表" in body() and "工程师" in body() and "填快一点" in body()
+    assert {(n, s) for n, s, _ in errors()} == {(n, s) for n in ("name_scan", "search", "vectors") for s in (2, 3)}
+    assert errors()[0][2] == "KeyError: 'said'"
+    assert "填快一点" in env.r.get("/v1/records/5")["errand"]["text"]
+    same(env)
+    env.w.upload([r("b", 2, said="改好了") | {"t_captured_ms": DAY + 9}])
+    env.project()
+    assert "改好了" in body() and {s for _, s, _ in errors()} == {3}
+    same(env)
+
+
 POISON = {"samples": [{"t_ms": 1e300, "value": 1}]}       # 收得下、投不了
 
 
@@ -234,7 +274,7 @@ def pool(env, rng: random.Random) -> list[tuple[str, list[dict]]]:
         add(None, {"source": "imap:x", "kind": "email", "ext_id": f"mail{i}"}, [{"payload": {}, "blobs": [{"sha256": s}]} for s in mails] + [{"payload": {}}, gone])
         add(None, {"source": "iphone:voice", "kind": "voice.memo", "ext_id": f"vm{i}"},
             [{"payload": {"duration_s": 3}, "blobs": [{"sha256": s}]} for s in audio] + [{"payload": {"duration_s": 3}}, gone])
-        add(None, {"source": "mac:errand", "kind": "errand.said", "ext_id": f"run{i % 2}/{i}"}, [{"payload": {"said": x}} for x in ("填表", "再填一张")] + [gone])
+        add(None, {"source": "mac:errand", "kind": "errand.said", "ext_id": f"run{i % 2}/{i}"}, [{"payload": {"said": x}} for x in ("填表", "再填一张")] + [{"payload": {"oops": i}}, gone])
         turn = lambda s, v: {"conversation": "c", "turn": i + 1, "status": s, "question": "问", "answer": "答", "codes": [  # noqa: E731,B023
             {"code": f"<人物{i}>", "category": "人物", "value": v, "turn": i + 1}]}  # noqa: B023
         add(GATEWAY, {"source": "mac:gateway", "kind": "gateway.turn", "ext_id": f"c/{i + 1}"}, [{"payload": turn(s, v)} for s, v in (("sent", "甲"), ("done", "甲"), ("failed", "乙"))])
@@ -252,6 +292,7 @@ def pool(env, rng: random.Random) -> list[tuple[str, list[dict]]]:
 def test_random_ledger(env, seed):
     rng = random.Random(seed)
     stranger = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    env.ctx.embedder = Picky()
     things = pool(env, rng)
     sent: list[dict] = []
     for _ in range(60):
@@ -267,8 +308,71 @@ def test_random_ledger(env, seed):
             put(env, recs, who)
         if rng.random() < 0.6:
             run_all(env.pool, env.ctx, rng.sample(REGISTRY, rng.randrange(1, len(REGISTRY))), limit=rng.choice([1, 2, 7, 500]))
+    env.w.upload([{"source": "iphone:notes", "kind": "note", "ext_id": "最后", "t_event_ms": DAY, "payload": {"text": "买咖啡"}}])
     assert env.scalar("SELECT count(*) FROM records") > 120
     same(env)
     full = [t for t in ("ts_points", "events", "search_docs", "chunks", "screen_segments", "screen_frame_video", "voice_transcripts", "gateway_codes",
                         "chat_turns", "name_texts") if env.scalar(f"SELECT count(*) FROM {t}")]
     assert len(full) >= 8           # 不是拿空表对空表
+    assert env.scalar("SELECT count(*) FROM chunks WHERE refused IS NOT NULL")
+
+
+class Same(dict):
+    """总结照喂的资料答：资料一样，答的就一样。"""
+
+    def get(self, key, default):
+        if "summary" not in default:
+            return default                       # 看图描述照 App 答（FakeModel）：它不跟着前面的段重做，喂的资料可以不一样
+        return lambda text: {**default, "summary": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def idle(env, *workers) -> None:
+    """投影器、后台活轮着做，做到都没有要做的。"""
+    for _ in range(300):
+        env.project()
+        if all([w.step() > 0 for w in workers]):
+            env.project()
+            if all([w.step() > 0 for w in workers]):
+                return
+    raise AssertionError("后台活停不下来")
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_random_summaries(env, seed):
+    """小时、天的总结：帧、备忘晚到、换时间、换时区（差半小时、45 分的也有）、删了、换录音，后台活随时插进来。
+    最后表里、日记里的样子只看总账里有什么。"""
+    rng = random.Random(seed)
+    clock = Clock("2026-12-05T00:00:00")
+    model, asr = FakeModel(clock, loaded=QWEN), FakeAsr()
+    model.answers = Same()
+    audio = [env.w.put_blob(f"编的录音 {i}".encode()) for i in range(4)]
+    asr.said = dict(zip(audio, (["记得买牛奶"], ["取快递", "交房租"], [], transcribe.Failed("录音坏了"))))
+    workers = worker(env, model, clock), voice_worker(env, asr)
+    when = lambda: ms("2026-12-01T22:00:00") + rng.randrange(10) * 1_200_000 + rng.randrange(2) * 86_400_000       # noqa: E731
+    zones = rng.choice([(0, 330), (0, 480, -480), (330, 345, 0), (None, 0, 330, 480), (330, 345)])
+
+    def one() -> dict:
+        t, zone = when(), rng.choice(zones)
+        extra = {"t_event_ms": t, "t_captured_ms": DAY + rng.randrange(40) * 1000, **({} if zone is None else {"tz_offset_min": zone})}
+        if rng.random() < 0.15:
+            extra |= {"gone": True, "payload": {}}
+        if rng.random() < 0.6:
+            return {**frame("2026-12-01T22:00:00", rng.choice(["Safari", "微信"]), "窗口", rng.choice(["第一行", "第二行"])), "ext_id": f"f{rng.randrange(6)}", **extra}
+        blobs = {} if extra.get("gone") else {"blobs": [{"sha256": rng.choice(audio)}]}
+        return {"source": "iphone:voice", "kind": "voice.memo", "ext_id": f"v{rng.randrange(5)}", "payload": {"duration_s": 3}, **extra, **blobs}
+
+    for _ in range(25):
+        env.w.upload([one() for _ in range(rng.randrange(1, 4))])
+        for _ in range(rng.randrange(4)):
+            run_all(env.pool, env.ctx, rng.sample(REGISTRY, rng.randrange(1, len(REGISTRY))), limit=rng.choice([1, 2, 500]))
+            rng.choice(workers).step()
+    diaries = lambda: {p.name: p.read_text() for p in env.ctx.diary.glob("*.md")}       # noqa: E731
+    idle(env, *workers)
+    now, written = tables(env), diaries()
+    assert len(now["screen_summaries"]) >= 4 and written
+    replayed(env)
+    idle(env, *workers)
+    again = tables(env)
+    for t in now:
+        assert now[t] == again[t], t
+    assert written == diaries()

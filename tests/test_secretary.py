@@ -49,12 +49,14 @@ VECTORS = Path(__file__).resolve().parent / "vectors"
 ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提醒的事", "你在帮一个人留意以后该回头跟进的事",
                                     "你当时记下，到", "替他定时留意一件事")
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
+CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
+HUSH = "不想让外面的公司、外面的模型或者别人知道"
 JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
     "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
     "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
@@ -73,17 +75,18 @@ def plain_words(prompt: str) -> dict:
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
     没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
-    归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、只在本机答回 self.answers
+    归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
-    down：/v1/status 和聊天都回 503（连不上）；in_flight：/v1/status 说别人有几个请求在跑。"""
+    里的回答是 httpx.Response 的：原样回（这一个请求不收、出错）。
+    down：/v1/status 和聊天都回 503（连不上）；broken：/v1/status 是好的，一问就回 500；refusing：一问就回 400（换了参数，什么都不收）；in_flight：/v1/status 说别人有几个请求在跑。"""
 
     def __init__(self):
-        self.remind, self.remember, self.correct, self.down, self.prompts = False, False, False, False, []
+        self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
                         USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
@@ -102,6 +105,12 @@ class FakeLocal:
             return httpx.Response(200, json={"loaded": True, "model": VISION_MODEL, "loading": False, "swap": None,
                                              "activity": {"in_flight": self.in_flight}})
         body = json.loads(request.content)
+        if self.broken:
+            return httpx.Response(500, text="broken")
+        if self.refusing:
+            return httpx.Response(400, text="unknown parameter")
+        if body["max_tokens"] == 1:                          # ping
+            return httpx.Response(200, json={})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
         thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS))
@@ -117,6 +126,8 @@ class FakeLocal:
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans
+            if isinstance(ans, httpx.Response):
+                return ans
             if ans is self.prepare and "他让你记着的关于他的事" in text:     # 给了记着的事：一条都不挑
                 ans = {"facts": [], **ans}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
@@ -130,7 +141,9 @@ class FakeLocal:
 
 
 class FakeCloud:
-    """云端：按 answers 里的下一组一块一块地给（SSE）。一项是 threading.Event 时先等它（测断线、停止）。"""
+    """云端：按 answers 里的下一组一块一块地给（SSE），好好说完（finish_reason 是 stop，再给 [DONE]）。一项是 threading.Event 时
+    先等它（测断线、停止）；是 {"finish": …} 时照它收尾（length、content_filter、None：没有结束标记）；是 CUT 时流停在这里；
+    是异常时连接断在这里。整组是 httpx.Response：原样回。"""
 
     def __init__(self):
         self.answers: list[list] = []
@@ -141,13 +154,23 @@ class FakeCloud:
         self.calls += 1
         self.bodies.append(json.loads(request.content))
         pieces = self.answers.pop(0)
+        if isinstance(pieces, httpx.Response):
+            return pieces
 
         def sse():
+            finish = "stop"
             for p in pieces:
                 if isinstance(p, threading.Event):
                     assert p.wait(10)
-                    continue
-                yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': p}}]})}\n\n".encode()
+                elif p is CUT:
+                    return
+                elif isinstance(p, Exception):
+                    raise p
+                elif isinstance(p, dict):
+                    finish = p["finish"]
+                else:
+                    yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': p}}]})}\n\n".encode()
+            yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]})}\n\n".encode()
             yield b"data: [DONE]\n\n"
         return httpx.Response(200, content=sse(), headers={"content-type": "text/event-stream"})
 
@@ -169,6 +192,15 @@ class FakeApns:
 
 
 # ───────────── 入口 ─────────────
+
+def one_at_a_time(fn):
+    lock = threading.Lock()
+
+    def run():
+        with lock:
+            return fn()
+    return run
+
 
 class Lh:
     """入口。now：主动这部分的钟（测试里可以拨），默认真的现在；心跳、判断名字不自己跑（测试调 beat()、judge()）；常驻任务都当在跑
@@ -203,6 +235,8 @@ class Lh:
                                       transport=httpx.MockTransport(self.apns.handle)),
                             clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
                             beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
+        for name in ("screen_memos", "read_errands"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
+            setattr(self.app, name, one_at_a_time(getattr(self.app, name)))
         self.now: datetime | None = None
         self.down: set[str] = set()
         self.died: list[int] = []

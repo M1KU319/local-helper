@@ -208,10 +208,10 @@ def said(p: dict) -> str:
 
 
 def obj(r: dict) -> dict:
-    """App 看到的一条（同步里的 correction 条目、PATCH /v1/corrections/{id} 的回答，接口 3.11）：只有在对话里改的。"""
+    """App 看到的一条（同步里的 correction 条目，只有在对话里改的；PATCH /v1/corrections/{id} 的回答，哪里改的都行，接口 3.11）。"""
     p, w = r["payload"], r["payload"]["where"]
     return {"id": r["ext_id"], "action": p["action"], "line": said(p), "status": p["status"], "reason": p["reason"],
-            "conversation_id": w["conversation_id"], "turn": w["turn"], "created_ms": p["created_ms"],
+            "conversation_id": w.get("conversation_id"), "turn": w.get("turn"), "created_ms": p["created_ms"],
             "changed_ms": ledger.ms(r["t_event"])}
 
 

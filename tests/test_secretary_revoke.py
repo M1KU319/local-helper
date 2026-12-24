@@ -160,11 +160,11 @@ def test_the_entrance_exits_when_it_cannot_tell_who_was_revoked(lh, env, monkeyp
 # ───────────── 防重放 ─────────────
 
 def skipped(at: Lh, env) -> tuple[bytes, dict, object]:
-    """一个“跳过下一次”的请求（办两遍就跳两天）：（正文，头，现在的到点日子）。"""
+    """一个“跳过下一次”的请求：（正文，头，现在的到点日子）。"""
     c = at.client()
     p = cli.remind(env.pool, at.settings, "编的：倒垃圾", at="2027-01-05T09:00", repeat="daily", tz="Europe/London")
     at.app.catch_up()
-    raw, headers, _, _ = c.seal("PATCH", f"/v1/reminders/{p['reminder_id']}", {"skip": "next"})
+    raw, headers, _, _ = c.seal("PATCH", f"/v1/reminders/{p['reminder_id']}", {"skip": "next", "due_ms": p["due_ms"]})
     return raw, headers, lambda: env.scalar("SELECT to_char(to_timestamp(due_ms / 1000) AT TIME ZONE 'Europe/London', 'MM-DD') AS d"
                                             " FROM chat_reminders WHERE reminder_id = %s", p["reminder_id"])
 

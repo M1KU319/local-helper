@@ -31,7 +31,7 @@
        secretary-cli reminder 提醒编号 cancel           取消：整条取消，以后都不再来
      也可以在 App 里说“每天早上 8 点提醒我吃药”“工作日 18 点提醒我打卡”“这周每天晚上 10 点提醒我背单词”；
      “每天早晚8点提醒我量血压”建两条（每天 08:00、每天 20:00）。
-     跳过下一次（App 上单独的按钮）：PATCH /v1/reminders/{id} 带 {"skip":"next"}；再点一次“完成”不会跳过（见 docs/秘书接口.md 3.4）。
+     跳过下一次（App 上单独的按钮）：PATCH /v1/reminders/{id} 带 {"skip":"next","due_ms":界面上看到的那一次}；再点一次“完成”不会跳过（见 docs/秘书接口.md 3.4）。
 替你定的事（docs/秘书后台.md「它会替你定哪些事」，App 的“它替你定的”页、提醒和主动消息下的“为什么”）：
   python tests/e2e_entry.py decisions               在“秘书”对话里写几条编的提醒和它们的决定记录，每种一条以上：明说的
                                                     （时间照说的、没说几点补 9:00）、口述备忘里听出来的、秘书自己记下的跟进、
@@ -92,7 +92,7 @@
   他本人的私事发不发云端（docs/秘书后台.md「他本人的私事」）：问一句带“血压”“降压药”“体检”的（认成你的健康），带“工资”“存款”的
   （钱），带“签证”的（身份和居留），如“我的降压药该什么时候吃”→ 这一轮不发云端，假模型在本机答一句；答完在同一个对话里来一张
   卡片（reason cloud）：这次发 / 这类以后都发 / 这类不发。点了发的，假云端重答，那一轮的回答换成云端的；以后都发、不发的
-  记进临时目录里的我的习惯.md，下一次照它办、不再问。
+  存成这一类的授权，下一次照它办、不再问。看、改授权：python tests/e2e_entry.py consent [health on|off|ask]。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。假本地模型只在本机答的那一步也这样吐。
 """
@@ -272,6 +272,7 @@ def stream(h: BaseHTTPRequestHandler, pieces: list[str], pace: float, usage: dic
         for p in pieces:
             event({"choices": [{"index": 0, "delta": {"content": p}}]})
             time.sleep(pace)
+        event({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         event({"choices": [], "usage": usage})
         h.wfile.write(b"data: [DONE]\n\n")
     except (BrokenPipeError, ConnectionResetError):
@@ -338,6 +339,8 @@ class Local(BaseHTTPRequestHandler):
             ans = {"names": []}
         elif "每一处都标了编号" in prompt:                             # 一处一处认英文名（gateway.worded）
             ans = {n: "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", prompt.split("<<<\n", 1)[1])}
+        elif "不想让外面的公司、外面的模型或者别人知道" in prompt:        # 他这句话里有没有别往外说的意思（sensitive.hush）
+            ans = {"says": "有" if "就咱俩晓得" in prompt else "没有"}
         elif "几类私事" in prompt:                                    # 认他本人的私事（sensitive.py）
             text = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"items": [{"what": m[0], "topic": topic, "whose": "他本人"} for words, topic in (
@@ -594,9 +597,10 @@ def decisions_demo() -> None:
     made(reminder("面试怎么样了", "明天上午", "inferred"))                    # 秘书自己记下的跟进
     recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”"}, conversation_id=INBOX, tz=tz,
                                   model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
-    first = now - timedelta(hours=1)                                       # 备忘里说的时刻转完文字时已经过了
-    p = reminder("给物业打电话", "一小时前", "asked", when.When(first, {"said": "一小时前", "rule": "取开始的时刻"}),
-                 memo=memo, fired_ms=t)
+    first = datetime.fromtimestamp((memo["t_ms"] + 3500) / 1000, when.zone(tz)) + timedelta(hours=1)   # 备忘里说的第一次，看到的时候已经过了
+    w = when.repeating("每天", f"{first:%H:%M}", None, first - timedelta(hours=1))
+    first, w.due = w.due, when.next_time(w.repeat, tz, now)
+    p = reminder("给阳台的花浇水", f"{first:%H:%M}", "asked", w, memo=memo)
     recs += [*decisions.of_reminder(p), decisions.late(p, first, now)]
     at9 = now.replace(hour=9, minute=0, second=0, microsecond=0)          # 22:10 到点，等到 9:00 才说
     at9 -= timedelta(days=1) if at9 > now else timedelta()

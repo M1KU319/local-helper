@@ -338,7 +338,7 @@ def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_arg
             conn.execute(f"SET LOCAL enable_indexscan = {index}")
             rows = conn.execute(
                 "SELECT c.source_id, c.kind, c.ext_id, c.record_seq, c.t_event, c.text,"
-                " c.embedding <=> %s::vector AS dist FROM chunks c WHERE c.space = %s" + f_sql +
+                " c.embedding <=> %s::vector AS dist FROM chunks c WHERE c.space = %s AND c.refused IS NULL" + f_sql +
                 " ORDER BY c.embedding <=> %s::vector LIMIT %s", [qv, space, *f_args, qv, n]).fetchall()
             if len(rows) == n:
                 break

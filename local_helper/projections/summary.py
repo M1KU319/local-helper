@@ -6,13 +6,19 @@
   · 每天：这一天各小时的总结，加上各 App 用了几分钟（从帧算：每帧算到同一块屏的下一帧，最多 60 秒）
     → summary、done、open、timeline。
 小时和天按用户的本地时间切：帧记录、备忘记录里的 tz_offset_min；没带的（2026-12-08 的屏幕帧）按这台 Mac 当时的时区。
+有哪几个小时：每一段、每条备忘按自己的时区算它所在的本地整点（hour_of），从那儿起一小时。时区和 UTC 差整小时的，整点都落在一处，
+换了时区也是同一批小时。差半小时、45 分的（印度、尼泊尔）整点落在中间，会和别的小时叠着：它所在的 UTC 整点那一小时里有差整小时的资料，
+就归那一小时，不另起；没有，才从自己的整点起一小时。所以有哪几个小时只看总账里现在有什么，和先来后到没有关系。
+一小时从哪儿起定了，资料就是它起止里的所有段和备忘（_hours，挑活、核对、重做都用它）。
+哪一天：一小时的本地日期（day 列）。天的起止是本地的零点（_midnight）。
 总结按人算，不分来源：一小时一条、一天一条，资料是这段时间里所有来源的屏幕片段和口述备忘。
 表里一行的 source_id 是它第一份资料的来源（第一段屏幕记录的；只有备忘的小时是第一条备忘的；天是第一个小时的）。
 
 两部分（和看图描述一样）：
   · 投影器 screen_summaries（快）：一帧、一条备忘新来、换了版本、手机上删了（gone）或被彻底删除，
     或者一段的描述、一条备忘的文字、一条总结写好了（projection_touches），把这个 10 分钟所在的小时、天喂给模型的资料重算一遍；
-    和写总结时的不一样（basis 变了）就删掉这条，日记文件跟着重写。换模型、总结或描述的提示词，指纹就变，清空重算。
+    和写总结时的不一样（basis 变了）、不该有这一小时了，就删掉这条，日记文件跟着重写。一小时的总结写好了、删了，按 day 找它那一天的重看。
+    换模型、总结或描述的提示词，指纹就变，清空重算。
   · 后台活（worker.py，和看图描述同一个线程）：描述做完，接着做到期的小时，再做到期的天。
 
 什么时候到期：
@@ -31,11 +37,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
@@ -191,21 +198,24 @@ _SEGMENTS = (
     " d.ext_id IS NOT NULL AS described, d.what, d.details"
     " FROM screen_segments s JOIN records r ON r.seq = s.frame_seqs[1]"
     " LEFT JOIN screen_descriptions d ON " + describe.MATCH)
-# 还没有小时总结的段
-_UNCOVERED = (_SEGMENTS + " WHERE NOT EXISTS (SELECT 1 FROM screen_summaries h"
-              " WHERE h.level = 'hour' AND s.t_start >= h.t_start AND s.t_start < h.t_end) ORDER BY s.t_start, s.ext_id")
-_IN_HOUR = _SEGMENTS + " WHERE s.t_start >= %s AND s.t_start < %s ORDER BY s.t_start, s.ext_id"
-
 # 转好了的口述备忘：那条记录是当前版本、没删、手机上没删（gone），转出了字（没说话的、没转成的、还在等的不算）
 _MEMOS = (
-    "SELECT v.record_seq, v.source_id, v.t_event, v.audio_s, v.text, v.names, r.tz_offset_min"
+    "SELECT v.record_seq, v.source_id, v.t_event, v.t_event AS t_start, v.audio_s, v.text, v.names, r.tz_offset_min"
     " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
     " WHERE v.text <> '' AND r.erased_by IS NULL AND NOT r.gone AND NOT EXISTS (SELECT 1 FROM records n"
     "   WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
     "   AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
-_MEMOS_UNCOVERED = (_MEMOS + " AND NOT EXISTS (SELECT 1 FROM screen_summaries h WHERE h.level = 'hour'"
-                    " AND v.t_event >= h.t_start AND v.t_event < h.t_end) ORDER BY v.t_event, v.record_seq")
 _MEMOS_IN = _MEMOS + " AND v.t_event >= %s AND v.t_event < %s ORDER BY v.t_event, v.record_seq"
+# 还没有小时总结的段、备忘：盖着它的小时，整点和它自己的落在一处，或者就在 UTC 的整点上（见文件开头）。别的叠着的不算。
+# 参数是没带时区的记录用的时差（这台 Mac 的）
+_UNCOVERED = ("SELECT x.* FROM (SELECT s.t_start, r.tz_offset_min FROM screen_segments s JOIN records r ON r.seq = s.frame_seqs[1]"
+              " UNION ALL SELECT t_start, tz_offset_min FROM (" + _MEMOS + ") m) x WHERE NOT EXISTS (SELECT 1 FROM screen_summaries h"
+              " WHERE h.level = 'hour' AND x.t_start >= h.t_start AND x.t_start < h.t_end AND (mod(h.tz_offset_min, 60) = 0"
+              " OR mod(h.tz_offset_min - COALESCE(x.tz_offset_min, %s), 60) = 0))")
+# 几个小时（起点 at）里的段、备忘；[a, b) 是要看的那一段时间
+_IN_HOURS = "SELECT h.at, x.* FROM unnest(%s::timestamptz[], %s::timestamptz[], %s::timestamptz[]) h(at, a, b) JOIN LATERAL ({}) x ON true"
+_SEGMENTS_OF = _IN_HOURS.format(_SEGMENTS + " WHERE s.t_start >= h.a AND s.t_start < h.b") + " ORDER BY h.at, x.t_start, x.ext_id"
+_MEMOS_OF = _IN_HOURS.format(_MEMOS + " AND v.t_event >= h.a AND v.t_event < h.b") + " ORDER BY h.at, x.t_start, x.record_seq"
 
 
 def _length(seconds: float) -> str:
@@ -229,7 +239,7 @@ def _cut(text: str) -> str:
 
 @dataclass
 class Hour:
-    source_id: str        # 第一段屏幕记录的来源；只有备忘：第一条备忘的来源
+    source_id: str        # 整点从这儿起的第一段屏幕记录的来源；没有段：第一条备忘的来源。时区也是它的
     t_start: datetime     # 本地整点（UTC）
     tz: timezone
     segs: list[dict]      # 这一小时开始的段，按时间
@@ -286,11 +296,26 @@ def hour_of(t: datetime, offset_min: int | None) -> tuple[datetime, timezone]:
     return t.astimezone(tz).replace(minute=0, second=0, microsecond=0).astimezone(timezone.utc), tz
 
 
-def _hour(conn: Connection | Cursor, r: dict) -> Hour:
-    """表里的一行小时总结 → 现在这一小时的段和备忘。"""
-    span = (r["t_start"], r["t_end"])
-    return Hour(r["source_id"], r["t_start"], _tz(r["tz_offset_min"]), conn.execute(_IN_HOUR, span).fetchall(),
-                conn.execute(_MEMOS_IN, span).fetchall())
+def _utc_hour(t: datetime) -> datetime:
+    return t.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
+def _hours(conn: Connection | Cursor, starts: Iterable[datetime]) -> list[Hour]:
+    """从这些时刻起的各一小时，照现在的资料是什么样，按时间。没有这一小时的（没有资料是从这儿起的，或者都归了 UTC 整点的小时）不给。"""
+    starts = sorted(set(starts))
+    # 不在 UTC 整点上的，连同它跨着的两个 UTC 整点小时一起看：里面有没有差整小时的资料
+    spans = (starts, [_utc_hour(t) for t in starts], [_utc_hour(t) + (2 if t.minute else 1) * ONE_HOUR for t in starts])
+    segs, memos = ({at: list(g) for at, g in groupby(conn.execute(q, spans).fetchall(), key=lambda r: r["at"])}
+                   for q in (_SEGMENTS_OF, _MEMOS_OF))
+    out = []
+    for at in starts:
+        near = [(r, *hour_of(r["t_start"], r["tz_offset_min"])) for r in segs.get(at, []) + memos.get(at, [])]
+        taken = {start for _, start, _ in near if start.minute == 0} if at.minute else set()      # 有差整小时的资料的 UTC 整点小时
+        first = next(((r, tz) for r, start, tz in near if start == at and _utc_hour(r["t_start"]) not in taken), None)
+        if first:
+            inside = [[r for r in rows.get(at, []) if at <= r["t_start"] < at + ONE_HOUR] for rows in (segs, memos)]
+            out.append(Hour(first[0]["source_id"], at, first[1], *inside))
+    return out
 
 
 # ───────────── 天 ─────────────
@@ -310,6 +335,14 @@ _UNSUMMED = ("SELECT * FROM screen_summaries h WHERE h.level = 'hour' AND NOT EX
              " WHERE d.level = 'day' AND d.day = h.day) ORDER BY h.day, h.t_start")
 
 
+def _midnight(day: date, h: dict) -> datetime:
+    """这一天本地的零点（UTC）。h：这一天的一个小时。它的时差和这台 Mac 那时候的一样，零点就按 Mac 的时区规则算：换夏令时的那天，
+    零点的时差和白天的不一样。不一样（在别处记的）：只知道这一个时差，就用它。"""
+    if _offset(zone(h["t_start"], None)) == h["tz_offset_min"]:
+        return datetime.combine(day, time()).astimezone(timezone.utc)          # 不带时区的当成 Mac 的本地时间
+    return datetime.combine(day, time(), _tz(h["tz_offset_min"])).astimezone(timezone.utc)
+
+
 @dataclass
 class Day:
     source_id: str        # 第一个小时的来源
@@ -324,12 +357,11 @@ class Day:
 
     @property
     def t_start(self) -> datetime:
-        return datetime.combine(self.day, time(), self.tz).astimezone(timezone.utc)
+        return _midnight(self.day, self.hours[0])
 
     @property
     def t_end(self) -> datetime:
-        last = _tz(self.hours[-1]["tz_offset_min"])
-        return datetime.combine(self.day + timedelta(days=1), time(), last).astimezone(timezone.utc)
+        return _midnight(self.day + timedelta(days=1), self.hours[-1])
 
     @property
     def label(self) -> str:
@@ -363,16 +395,10 @@ def apps_text(apps: list[dict]) -> str:
 
 def due(conn: Connection, now: datetime) -> tuple[list[Hour], list[Day]]:
     """现在就能总结的小时、天，按时间。"""
-    pending: dict[datetime, Hour] = {}
-    for r in conn.execute(_UNCOVERED).fetchall():
-        start, tz = hour_of(r["t_start"], r["tz_offset_min"])
-        pending.setdefault(start, Hour(r["source_id"], start, tz, [])).segs.append(r)
-    for m in conn.execute(_MEMOS_UNCOVERED).fetchall():
-        start, tz = hour_of(m["t_event"], m["tz_offset_min"])
-        pending.setdefault(start, Hour(m["source_id"], start, tz, [])).memos.append(m)
-    hours = sorted((h for h in pending.values() if now >= h.t_end + SETTLE and all(s["described"] for s in h.segs)),
-                   key=lambda h: h.t_start)
-    waiting = {h.day for h in pending.values()}
+    uncovered = conn.execute(_UNCOVERED, (_offset(zone(now, None)),)).fetchall()
+    pending = _hours(conn, {hour_of(r["t_start"], r["tz_offset_min"])[0] for r in uncovered})
+    hours = [h for h in pending if now >= h.t_end + SETTLE and all(s["described"] for s in h.segs)]
+    waiting = {h.day for h in pending}
     days = []
     for day, rows in groupby(conn.execute(_UNSUMMED).fetchall(), key=lambda r: r["day"]):
         rows = list(rows)
@@ -388,14 +414,12 @@ _FAILED = "SELECT * FROM screen_summaries WHERE level = %s AND error IS NOT NULL
 def to_retry(conn: Connection, level: str) -> list[Hour | Day]:
     """local-helper retry 要重做的：没写成的小时或天（error 列），按现在的资料。"""
     rows = conn.execute(_FAILED, (level,)).fetchall()
-    if level == "hour":
-        return [_hour(conn, r) for r in rows]
-    return [Day(r["source_id"], r["day"], conn.execute(_HOURS_OF, (r["day"],)).fetchall()) for r in rows]
+    return _hours(conn, [r["t_start"] for r in rows]) if level == "hour" else [d for r in rows if (d := _day(conn, r["day"]))]
 
 
 # ───────────── 喂给模型、查回答、存 ─────────────
 
-def request(conn: Connection, period: Hour | Day, model: str) -> tuple[str, dict]:
+def request(conn: Connection | Cursor, period: Hour | Day, model: str) -> tuple[str, dict]:
     """（提示词，要存的一行：回答的几项先空着）。"""
     apps = None
     if isinstance(period, Hour):   # seq：第一段的第一帧；只有备忘：第一条备忘
@@ -410,16 +434,19 @@ def request(conn: Connection, period: Hour | Day, model: str) -> tuple[str, dict
     return text, row
 
 
-def current_basis(conn: Connection | Cursor, r: dict) -> str | None:
-    """表里一行总结的资料现在是什么样（指纹）。一小时里的段、备忘都没了，这一天的小时总结都没了：None。"""
-    if r["level"] == "hour":
-        h = _hour(conn, r)
-        return _basis(h.prompt()) if h.segs or h.memos else None
-    hours = conn.execute(_HOURS_OF, (r["day"],)).fetchall()
-    if not hours:
-        return None
-    d = Day(r["source_id"], r["day"], hours)
-    return _basis(d.prompt(d.apps(conn)))
+def _day(conn: Connection | Cursor, day: date) -> Day | None:
+    """这一天照现在各小时的总结是什么样；一条都没有是 None。"""
+    hours = conn.execute(_HOURS_OF, (day,)).fetchall()
+    return Day(hours[0]["source_id"], day, hours) if hours else None
+
+
+def stands(conn: Connection | Cursor, r: dict) -> bool:
+    """一行总结（表里的，或者正要存的）照现在的资料还对不对：还有这一小时、这一天，起止、时区、出处、喂给模型的资料、各 App 的分钟数都没变。"""
+    now = next(iter(_hours(conn, [r["t_start"]])), None) if r["level"] == "hour" else _day(conn, r["day"])
+    if now is None:
+        return False
+    _, row = request(conn, now, r["model"])
+    return all(row[k] == r[k] for k in ("source_id", "t_start", "t_end", "day", "tz_offset_min", "seq", "basis", "apps"))
 
 
 _JSON = ("blocks", "timeline", "apps", "usage")
@@ -437,7 +464,7 @@ def store(conn: Connection, row: dict) -> bool:
     这个放在动总结、日记以前：它自己也是先拿走这一行、再动总结、日记、别的投影器的，先后一样，不会互相等死。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     touch(conn, [ScreenSummariesProjector.name], row["source_id"], screen.bucket_of(row["t_start"]))
-    if current_basis(conn, row) != row["basis"]:
+    if not stands(conn, row):
         return False
     conn.execute(_STORE, {**row, **{k: None if row[k] is None else Jsonb(row[k]) for k in _JSON}})
     mark(conn, [row["day"]])
@@ -538,6 +565,13 @@ def _write_diary(conn: Connection, folder: Path, day: date) -> None:
     sync(folder)
 
 
+def _diary_days(folder: Path) -> Iterator[date]:
+    """文件夹里现有的日记是哪几天的。名字不是一个日子的（2026-13-45.md）不是日记，不动它。"""
+    for f in folder.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md"):
+        with suppress(ValueError):
+            yield date.fromisoformat(f.stem)
+
+
 def starts(cur: Cursor, touched: list[tuple[str, datetime]]) -> set[tuple[str, datetime]]:
     """盖住这些 10 分钟的总结，各自起点所在的那 10 分钟。总结在索引里算在起点那一格（docs），一小时的头 10 分钟、一天的零点多半没有帧：
     只重算碰到的那几格，索引重建以后总结就丢了（2026-12-22 正式库里 78 份小时的丢过 25 份，9 份天的丢过 7 份）。"""
@@ -547,6 +581,14 @@ def starts(cur: Cursor, touched: list[tuple[str, datetime]]) -> set[tuple[str, d
 
 
 # ───────────── 投影器 ─────────────
+
+# 碰到的这些 10 分钟要重看哪几行（ScreenSummariesProjector.flush）
+_HOURS_AT = ("SELECT * FROM screen_summaries s WHERE s.level = 'hour' AND EXISTS (SELECT 1 FROM unnest(%s::timestamptz[]) b(t)"
+             " WHERE s.t_start < b.t + %s AND s.t_end > b.t OR mod(s.tz_offset_min, 60) <> 0"
+             " AND s.t_start < date_trunc('hour', b.t, 'UTC') + interval '1 hour' AND s.t_end > date_trunc('hour', b.t, 'UTC')) ORDER BY s.t_start")
+_DAYS_AT = ("SELECT * FROM screen_summaries s WHERE s.level = 'day' AND (s.day = ANY(%s) OR EXISTS (SELECT 1 FROM unnest(%s::timestamptz[]) b(t)"
+            " WHERE s.t_start < b.t + %s AND s.t_end > b.t)) ORDER BY s.t_start")
+
 
 class ScreenSummariesProjector(Projector):
     name = "screen_summaries"
@@ -571,7 +613,7 @@ class ScreenSummariesProjector(Projector):
         cur.execute("TRUNCATE screen_summaries")
         cur.execute("DELETE FROM search_docs WHERE kind = ANY(%s)", ([HOUR, DAY],))
         cur.execute("DELETE FROM chunks WHERE kind = ANY(%s)", ([HOUR, DAY],))
-        mark(cur, [date.fromisoformat(f.stem) for f in ctx.diary.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md")])
+        mark(cur, _diary_days(ctx.diary))
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         self._touched.add_versions(cur, seqs)
@@ -583,24 +625,28 @@ class ScreenSummariesProjector(Projector):
         self._touched.add_bucket(source_id, bucket)
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
-        """碰到的每个 10 分钟（不分来源：总结按人算）：所在小时、天的资料变了，就删掉那条总结
-        （先小时，后天：天的资料里有小时的总结）。"""
+        """碰到的每个 10 分钟（不分来源：总结按人算）：所在小时、天的资料变了，就删掉那条总结。先小时，后天：天的资料里有小时的总结。
+        小时不在 UTC 整点上的，多看它跨着的 UTC 整点小时：那里来了差整小时的资料，它自己的段、备忘就可能归了别的小时。
+        天除了碰到的，还有碰到的小时那一天（day）的：时区不一样的一小时，时刻可以不在那一天的起止里。"""
         assert ctx is not None
         from .registry import REGISTRY
 
         indexers = [p.name for p in REGISTRY if p.name in INDEXERS and p.enabled(ctx)]
         gone: list[dict] = []
-        for start in sorted({start for _, start in self._touched.take()}):
-            for level in ("hour", "day"):
-                for r in cur.execute("SELECT * FROM screen_summaries WHERE level = %s AND t_start < %s AND t_end > %s",
-                                     (level, start + screen.BUCKET, start)).fetchall():
-                    if current_basis(cur, r) != r["basis"]:
-                        cur.execute("DELETE FROM screen_summaries WHERE source_id = %s AND level = %s AND t_start = %s",
-                                    (r["source_id"], level, r["t_start"]))
-                        gone.append(r)
+
+        def check(rows: list[dict]) -> None:
+            for r in rows:
+                if not stands(cur, r):
+                    cur.execute("DELETE FROM screen_summaries WHERE source_id = %s AND level = %s AND t_start = %s",
+                                (r["source_id"], r["level"], r["t_start"]))
+                    gone.append(r)
+        touched = sorted({start for _, start in self._touched.take()})
+        hours = cur.execute(_HOURS_AT, (touched, screen.BUCKET)).fetchall()
+        check(hours)
+        check(cur.execute(_DAYS_AT, (list({r["day"] for r in hours}), touched, screen.BUCKET)).fetchall())
         mark(cur, [r["day"] for r in gone])        # 先记日记、再 touch：和后台活存总结（worker._summarize）一个先后，不会互相等死
-        for r in gone:
-            touch(cur, indexers, r["source_id"], screen.bucket_of(r["t_start"]))
+        for source_id, start in sorted({(r["source_id"], screen.bucket_of(r["t_start"])) for r in gone}):
+            touch(cur, indexers, source_id, start)
 
     def committed(self, conn: Connection, ctx: Ctx) -> None:
         write_diaries(conn, ctx.diary)

@@ -210,6 +210,14 @@ class Client:
         """答“以后都这样吗”（第 3.12 节）：answer="yes" / "no"，或 answer="edit", line="改过的一句"。"""
         return self.call("PATCH", f"/v1/learn/{learn_id}", body)["learn"]
 
+    def consent(self) -> list[dict]:
+        """发不发云端：五类此刻的授权（第 3.13 节）。"""
+        return self.call("GET", "/v1/consent")["topics"]
+
+    def set_consent(self, topic: str, send: bool | None) -> dict:
+        """改一类：True 以后都发、False 不发、None 每次先问。返回这一类现在的样子。"""
+        return self.call("PUT", f"/v1/consent/{topic}", {"send": send})
+
     def decisions(self, **query) -> dict:
         """替你定的事（第 3.9 节）：limit、before、mine，筛法最多一种（reminder_id、message_id、conversation_id + turn、memory_id）。"""
         return self.call("GET", "/v1/decisions", query)

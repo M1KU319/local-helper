@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -22,6 +23,7 @@ from conftest import ms
 from local_helper import erase, transcribe
 from local_helper.blobstore import blob_key
 from local_helper.config import ROOT
+from local_helper.projections import RetryLater
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.voice import POLL, TRANSCRIPT, VoiceWorker
 
@@ -547,29 +549,136 @@ def test_recording_ffmpeg_cannot_read_says_why(tmp_path, monkeypatch):
 def test_ffmpeg_that_hangs_is_killed(tmp_path, monkeypatch):
     monkeypatch.setattr(transcribe, "QUIET", 0.5, raising=False)
     got, pid = segments(tmp_path, monkeypatch, SOUND + "exec sleep 600")
-    assert isinstance(got, Exception) and "没动静" in str(got)
+    assert isinstance(got, Exception) and "没解出声音" in str(got)
     assert not alive(pid)
 
 
+def clock(monkeypatch, tick: float) -> list[float]:
+    """pcm 看的钟换成假的：看一次走 tick 秒。返回 [现在几点]，测试可以拨。"""
+    now = [0.0]
+
+    def monotonic() -> float:
+        now[0] += tick
+        return now[0]
+    monkeypatch.setattr(transcribe, "time", SimpleNamespace(monotonic=monotonic))
+    return now
+
+
+COMPLAINS = "yes '编的：这一帧坏了' | head -c %d >&2\n"
+
+
+def test_ffmpeg_that_only_complains_is_killed(tmp_path, monkeypatch):
+    """一直往外写错误、又不出声音：报错的字不算动静，照样停。先出过一点声音的也一样。"""
+    clock(monkeypatch, 1.0)
+    got, pid = segments(tmp_path, monkeypatch, SOUND + COMPLAINS % 200_000_000)
+    assert isinstance(got, RuntimeError) and "60 秒没解出声音" in str(got) and "这一帧坏了" in str(got)
+    assert not alive(pid)
+
+
+def test_ffmpeg_that_complains_and_goes_on_is_left_alone(tmp_path, monkeypatch):
+    """一边报错一边出声音，一共过了好几个 60 秒：每出一次声音重新算。"""
+    now = clock(monkeypatch, 1.0)
+    got, _pid = segments(tmp_path, monkeypatch, (COMPLAINS % 40_000 + SOUND) * 30)
+    assert isinstance(got, list) and got[-1]["end"] > 89 and now[0] > 2 * transcribe.QUIET
+
+
+def test_time_we_spend_transcribing_is_not_ffmpegs(tmp_path, monkeypatch):
+    """转写一段要很久，这段时间没去读，不算 ffmpeg 没动静。"""
+    (tmp_path / "bin").mkdir()
+    script(tmp_path / "bin" / "ffmpeg", "dd if=/dev/zero bs=32000 count=45 2>/dev/null\n")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    now, size = clock(monkeypatch, 0.0), 0
+    for data in transcribe.pcm(tmp_path / "a.m4a"):
+        now[0] += 1000
+        size += len(data)
+    assert size == 45 * 32000 and now[0] == 5000
+
+
+def child(env, tmp_path, monkeypatch, body: str) -> VoiceWorker:
+    """后台活，转写的子进程换成一段 sh（$5 是录音的文件）。"""
+    monkeypatch.setattr(transcribe.sys, "executable", str(script(tmp_path / "python", body)))
+    monkeypatch.setattr(transcribe, "paths", lambda models: {})
+    return VoiceWorker(env.pool, env.ctx, projector())
+
+
+def says(tmp_path, *texts: str) -> str:
+    """子进程照约好的样子写出这几段字。"""
+    rows = [{"start": i, "end": i + 1, "text": t} for i, t in enumerate(texts)] + [{"audio_s": 1.0, "load_s": 0.1, "took_s": 0.1}]
+    (tmp_path / "out").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in rows) + "\n")
+    return f'cat "{tmp_path}/out"\n'
+
+
 def test_recording_that_hangs_does_not_hold_up_the_next(env, tmp_path, monkeypatch):
-    """转写的子进程自己卡住（原生库的毛病）：到时限杀掉，算这一条没转成，后面的照转。"""
-    stuck, fine = memo(env, "m-1", "2026-12-01T09:00:00"), memo(env, "m-2", "2026-12-01T08:00:00")
+    """转写的子进程自己卡住：到时限杀掉，不算这一条坏了，它照样等着；后面的照转，都转过了再转它。"""
+    stuck, fine, late = memo(env, "m-1", "2026-12-01T09:00:00"), memo(env, "m-2", "2026-12-01T08:00:00"), memo(env, "m-3", "2026-12-01T07:00:00")
     env.w.upload([stuck, fine])
     env.project()
-    out = "\n".join(json.dumps(x, ensure_ascii=False) for x in (
-        {"start": 0, "end": 1, "text": "记得交水\x00电费"}, {"audio_s": 1.0, "load_s": 0.1, "took_s": 0.1}))
-    (tmp_path / "out").write_text(out)
-    fake = script(tmp_path / "python", f'echo "$5" >> "{tmp_path}/asked"\ncase "$5" in *{sha(stuck)}*) exec sleep 600;; esac\n'
-                                       f'cat "{tmp_path}/out"')
-    monkeypatch.setattr(transcribe.sys, "executable", str(fake))
-    monkeypatch.setattr(transcribe, "paths", lambda models: {})
-    monkeypatch.setattr(transcribe, "LIMIT", 1, raising=False)
-    w = VoiceWorker(env.pool, env.ctx, projector())
-    done = threading.Thread(target=lambda: [w.step(), w.step()], daemon=True)
+    w = child(env, tmp_path, monkeypatch, f'case "$5" in *{sha(stuck)}*) exec sleep 600;; esac\n' + says(tmp_path, "记得交水\x00电费"))
+    monkeypatch.setattr(transcribe, "LIMIT", 1)
     t0 = time.monotonic()
-    done.start()
-    done.join(20)
-    assert not done.is_alive() and time.monotonic() - t0 < 20
-    assert progress(env)["progress"] | {"memos": 2, "transcribed": 1, "failed": 1, "waiting": 0} == progress(env)["progress"]
-    assert "时限" in env.r.get(f"/v1/records/{seq_of(env, 'm-1')}")["transcript"]["error"]
-    assert env.r.get(f"/v1/records/{seq_of(env, 'm-2')}")["transcript"]["text"] == "记得交水电费"
+    with pytest.raises(RetryLater, match="过了时限"):
+        w.step()
+    assert w.step() == 0
+    env.w.upload([late])
+    env.project()
+    assert w.step() == 0
+    with pytest.raises(RetryLater):
+        w.step()
+    assert time.monotonic() - t0 < 20
+    assert progress(env)["progress"] | {"memos": 3, "transcribed": 2, "failed": 0, "waiting": 1} == progress(env)["progress"]
+    assert env.r.get(f"/v1/records/{seq_of(env, 'm-2')}")["transcript"]["text"] == "记得交水电费" and progress(env)["errors"] == 0
+
+
+@pytest.mark.parametrize("why, told", [("echo 'ModuleNotFoundError: No module named sherpa_onnx' >&2\nexit 1", "退出码 1，ModuleNotFoundError"),
+                                       ("echo '抄着天王盖地虎' >&2\nkill -9 $$", "退出码 -9")])
+def test_trouble_on_this_mac_counts_on_no_memo(env, tmp_path, monkeypatch, why, told):
+    """子进程没起好、被杀掉：一条都不记错，都等着；好了以后全都转出来。告诉人的原因里只有退出码和类型。"""
+    env.w.upload([memo(env, f"m-{i}", f"2026-12-01T0{i}:00:00") for i in range(1, 4)])
+    env.project()
+    w = child(env, tmp_path, monkeypatch, why)
+    for _ in range(5):
+        with pytest.raises(RetryLater) as e:
+            w.step()
+        assert str(e.value) == f"转写的子进程没转完：{told}"
+    assert progress(env)["progress"] | {"transcribed": 0, "failed": 0, "waiting": 3} == progress(env)["progress"] and progress(env)["errors"] == 0
+    child(env, tmp_path, monkeypatch, says(tmp_path, "好了"))
+    assert [w.step() for _ in range(4)] == [0, 0, 0, POLL] and progress(env)["progress"]["transcribed"] == 3
+
+
+def test_the_child_says_when_the_recording_is_bad(env, tmp_path, monkeypatch):
+    """子进程用约好的退出码说录音坏了：记在这一条上，后面的照转。真的起子进程走一遍它的 main，ffmpeg 也是真的，只有模型是假的。"""
+    env.w.upload([memo(env, "m-1", "2026-12-01T09:00:00")])
+    env.project()
+    main = tmp_path / "main.py"
+    main.write_text(f"import sys\nsys.path.insert(0, {str(Path(transcribe.__file__).parents[1])!r})\nfrom local_helper import transcribe\n"
+                    "t = transcribe.Transcriber\nt.__init__ = lambda self, *a: None\n"
+                    "t.segments = lambda self, audio: (dict(text='x') for _ in transcribe.pcm(audio))\n"
+                    "transcribe.main(sys.argv[1:])\n")
+    w = child(env, tmp_path, monkeypatch, f'shift 3\nexec "{sys.executable}" "{main}" "$@"\n')
+    assert w.step() == 0
+    error = env.r.get(f"/v1/records/{seq_of(env, 'm-1')}")["transcript"]["error"]
+    assert error.startswith("ffmpeg 解不开这个文件（退出码") and progress(env)["errors"] == 1
+    assert w.step() == POLL                       # 不再自己重转
+
+
+def test_a_missing_recording_is_not_a_bad_one(env, tmp_path, monkeypatch):
+    """文件库里读不到这个录音：不是 ffmpeg 解不开，不记成录音坏了。"""
+    rec = memo(env, "m-1", "2026-12-01T09:00:00")
+    env.w.upload([rec])
+    env.project()
+    w = child(env, tmp_path, monkeypatch, says(tmp_path, "转出来了"))
+    path = env.ctx.blobs.root / blob_key(sha(rec))
+    away = path.rename(tmp_path / "away")
+    with pytest.raises(FileNotFoundError):
+        w.step()
+    away.rename(path)
+    assert w.step() == 0 and progress(env)["progress"]["transcribed"] == 1
+
+
+def test_other_line_separators_in_the_words(env, tmp_path, monkeypatch):
+    """转出的字里有 U+2028、U+0085：子进程写的还是一段一行。"""
+    env.w.upload([memo(env, "m-1", "2026-12-01T09:00:00")])
+    env.project()
+    w = child(env, tmp_path, monkeypatch, says(tmp_path, "甲\u2028乙", "丙\x85丁"))
+    assert w.step() == 0
+    assert env.r.get(f"/v1/records/{seq_of(env, 'm-1')}")["transcript"]["text"] == "甲\u2028乙\n丙\x85丁"

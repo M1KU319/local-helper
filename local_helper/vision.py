@@ -9,6 +9,7 @@
     给 abort（abort.py）：点停止时马上断开。
   · stream(content, schema=…)：同一个请求，边写边出（只有秘书在本机答用，gateway.py）。读半截的 JSON 用 pydantic 自带的 from_json。
   · ping()：极小的聊天请求（1 个 token），让模型别因为空闲被卸载；没加载时它会先加载。
+  · asking(vision, call)：后台为一件事问，没问成的分清是模型断了，还是这一件的事。
 发出去的是原文、截图：直连，不看系统和环境变量里的代理（trust_env=False；httpx 默认连 127.0.0.1 也走代理）。
 """
 
@@ -16,14 +17,16 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 import httpx
 from pydantic_core import from_json
 
 from .abort import Abort
+from .client import lines, storable
 from .config import Settings
 
+T = TypeVar("T")
 
 THINK_TOKENS = 8192         # 开思考时多给的 token：max_tokens 把思考也算在内
 
@@ -34,6 +37,10 @@ class ModelUnavailable(Exception):
 
 class BadAnswer(Exception):
     """这一次的回答不能用（断在半截，或意思上不对）：记下来，跳过。"""
+
+
+class Rejected(BadAnswer):
+    """模型不收这一个请求（太长、格式不对）。多半是这一个请求的错，再问别的照样能答；服务换了参数、什么都不收，也是这个：拿 ping 分。"""
 
 
 class Vision:
@@ -76,12 +83,11 @@ class Vision:
             raise ModelUnavailable(f"/v1/load 返回 {r.status_code}：{r.text[:300]}")
 
     def ping(self) -> None:
-        """极小的请求：隔一阵发一个，模型就不会因为空闲被卸载（秘书网关要它随时能答）。"""
-        body = {"model": self.model, "messages": [{"role": "user", "content": "1"}], "max_tokens": 1,
-                "reasoning_effort": "none"}
-        r = self._post(f"{self.url}/chat/completions", 300, json=body)
+        """极小的请求，写法和 ask 的一样（只要一个 token）。两处用它：隔一阵发一个，模型就不会因为空闲被卸载（秘书网关要它随时能答）；
+        一个请求被拒、报错了，拿它分是那个请求的事，还是服务的事（换了参数，什么都不收）。没答成：ModelUnavailable。"""
+        r = self._post(f"{self.url}/chat/completions", 300, json=self._body([{"type": "text", "text": "1"}], 1, schema(answer=STRING), "none"))
         if r.status_code != 200:
-            raise ModelUnavailable(f"保持加载的请求返回 {r.status_code}：{r.text[:300]}")
+            raise ModelUnavailable(f"极小的请求返回 {r.status_code}：{r.text[:300]}")
 
     def _body(self, content: list[dict], max_tokens: int, schema: dict, think: str) -> dict:
         return {"model": self.model, "messages": [{"role": "user", "content": content}],
@@ -108,15 +114,15 @@ class Vision:
             with self._http.stream("POST", f"{self.url}/chat/completions", json=body, timeout=httpx.Timeout(300, connect=5.0),
                                    extensions={"trace": abort.trace()} if abort else None) as r:
                 _ok(r)
-                for line in r.iter_lines():
+                for line in lines(r):
                     if line == "data: [DONE]":
                         break
                     if not line.startswith("data: "):            # 空行；还没轮到、还在读提示时的 ": keep-alive"
                         continue
                     try:
                         chunk = json.loads(line[6:])
-                    except ValueError:                           # 断在一行中间：后面没有 [DONE]
-                        continue
+                    except ValueError as e:                      # 断在一行中间，或者中间坏了一块：少了字，不能当写完的
+                        raise ModelUnavailable(f"模型 {self.url} 答到一半断了") from e
                     if "error" in chunk:
                         raise ModelUnavailable(f"模型报错：{json.dumps(chunk['error'], ensure_ascii=False)[:300]}")
                     usage.update(chunk.get("usage") or {})
@@ -132,19 +138,39 @@ class Vision:
 
 
 def _ok(r: httpx.Response) -> None:
+    """不是 200 的分两种：服务那边的（5xx，忙：409、429，等太久：408，钥匙、地址、型号不对：401、403、404——换哪个请求都一样）是连不上；
+    别的 4xx 是这一个请求的错。"""
     if r.status_code != 200:
-        raise ModelUnavailable(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
+        down = r.status_code >= 500 or r.status_code in (401, 403, 404, 408, 409, 429)
+        raise (ModelUnavailable if down else Rejected)(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
 
 
 def _parsed(text: str | None, read: Callable[[str], Any] = json.loads) -> dict:
-    """回答的字 → JSON 对象。没有字（思考把 token 用完了，content 是 null）、不是 JSON、不是对象：BadAnswer。"""
+    """回答的字 → JSON 对象。没有字（思考把 token 用完了，content 是 null）、不是 JSON、不是对象：BadAnswer。
+    数据库存不下的字（NUL、落单的代理项）在这里换掉（storable），报错的话里也一样：不然写的时候才出错，这一件一直做不完。"""
+    text = storable(text or "")
     try:
-        ans = read(text or "")
+        ans = read(text)
     except ValueError as e:
-        raise BadAnswer(f"回答不是 JSON：{(text or '（空的）')[:500]}") from e
+        raise BadAnswer(f"回答不是 JSON：{text[:500] or '（空的）'}") from e
     if not isinstance(ans, dict):
         raise BadAnswer(f"回答不是 JSON 对象：{text[:500]}")
-    return ans
+    return storable(ans)
+
+
+def asking(vision, call: Callable[[], T], tries: int = 1) -> T:
+    """后台为一件事问模型（call）。连不上、报错、不收：先发那个极小的请求（ping）。它也不成，是模型断了，或者换了参数什么都不收：抛
+    ModelUnavailable，不算在这一件上。它成了，是这一件的事：抛 Rejected（报错的先当场再问，一共 tries 次）。"""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return call()
+        except Rejected:
+            vision.ping()
+            raise
+        except ModelUnavailable as e:
+            vision.ping()
+            if not left:
+                raise Rejected(str(e)) from e
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

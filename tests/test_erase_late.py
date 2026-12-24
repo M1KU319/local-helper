@@ -164,7 +164,7 @@ def test_screenpipe_is_reached_without_the_proxy(env, monkeypatch):
     env.project()
     s = dataclasses.replace(env.http.app.state.settings, screenpipe_url=f"http://127.0.0.1:{server.server_port}", screenpipe_token="made-up")
     args = SimpleNamespace(what="range", t_from=D + "12:59:00+00:00", t_to=D + "13:01:00+00:00", source=None, app=None, turns=False, execute=True)
-    assert "已删除" in erase.cli(args, s, env.pool)
+    assert "已删除" in erase.text(erase.cli(args, s, env.pool))
     server.shutdown()
     assert got == [("/data/delete-range", True)] and left(env) == {}
 
@@ -360,7 +360,7 @@ def test_a_summary_stored_while_the_erase_is_not_committed(env, monkeypatch):
     d = worker(env, model, clock)
     run(env, d)
     clock.set(D + "14:10:00")
-    gate = stop(monkeypatch, summary, "current_basis", after=True)
+    gate = stop(monkeypatch, summary, "stands", after=True)
     late = Job(d.step)
     gate.reached()
     second = Job(wipe, env, "13:00", "13:10", "mac:screen")

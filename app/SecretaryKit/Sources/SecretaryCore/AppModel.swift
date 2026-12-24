@@ -801,14 +801,15 @@ public final class AppModel {
         try await touch(nil) { try await self.client.remember(kind, line) }
     }
 
-    /// 改成这一句，等于在文件里改这一行。
+    /// 改成这一句，等于在文件里改这一行。这几个的 `entry` 都是你看到的那一条：那一句在别处改过了，就不写，抛 `memoryChanged`，
+    /// 页上换成现在的那一句。
     public func rewrite(_ entry: MemoryEntry, _ line: String) async throws {
-        _ = try await touch(entry) { try await self.client.rewrite(memory: entry.id, line) }
+        _ = try await touch(entry) { try await self.client.rewrite(memory: entry.id, line, seen: entry.line) }
     }
 
     /// 不用了，等于在文件里删这一行（不是彻底删除）。
     public func drop(_ entry: MemoryEntry) async throws {
-        _ = try await touch(entry) { try await self.client.rewrite(memory: entry.id, nil) }
+        _ = try await touch(entry) { try await self.client.rewrite(memory: entry.id, nil, seen: entry.line) }
     }
 
     /// 撤回刚去掉的：把这一行写回去。
@@ -818,15 +819,22 @@ public final class AppModel {
 
     /// 撤销秘书记下的一件事（“记下了”旁边的按钮）：Mac 上标成不用了，文件里那一行没了；不是彻底删除。
     public func undo(_ entry: MemoryEntry) async throws {
-        _ = try await touch(entry) { try await self.client.undo(memory: entry.id) }
+        _ = try await touch(entry) { try await self.client.undo(memory: entry.id, seen: entry.line) }
     }
 
     /// 改一条（`entry` 是 nil：加一条），把它现在的样子放上那一页：换掉原来那条，新的一条先放在最后，下次取的时候归位；
     /// 对话里说的，本机存着的也换掉。返回编号。
     private func touch(_ entry: MemoryEntry?, _ work: () async throws -> MemoryEntry) async throws -> String {
         let erasures = erasures, version = entry.flatMap { cache.versions["memory:\($0.id)"] }
-        var id = ""
-        try await ask("这一条", Erased(memory: entry.map { [$0.id] } ?? []), work) { cache, e in
+        var id = "", changed: MemoryEntry?
+        try await ask("这一条", Erased(memory: entry.map { [$0.id] } ?? [])) {
+            do {
+                return try await work()
+            } catch SecretaryError.memoryChanged(let now) {
+                changed = now
+                return now
+            }
+        } write: { cache, e in
             id = e.id
             memoryEdits += 1
             // 等的时候删过东西：回答可能是删以前的样子，不用它，重新取。
@@ -837,6 +845,9 @@ public final class AppModel {
                 memory?.append(e)
             }
             if e.conversationID != nil { cache.put(e, asOf: version) }
+        }
+        if let changed, id == changed.id {
+            throw cache.isErased(changed) ? SecretaryError.erased("这一条") : SecretaryError.memoryChanged(changed)
         }
         return id
     }

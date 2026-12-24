@@ -531,7 +531,7 @@ public enum Launch {
             while model.memory == nil { try? await Task.sleep(for: .milliseconds(100)) }
             try? await model.drop(model.memory![1])
         case "memory-empty":
-            for e in (try? await fake.memory().memory) ?? [] { _ = try? await fake.rewrite(memory: e.id, nil) }
+            for e in (try? await fake.memory().memory) ?? [] { _ = try? await fake.rewrite(memory: e.id, nil, seen: e.line) }
             await synced(model)
             router.openMemory()
         case "consent":
