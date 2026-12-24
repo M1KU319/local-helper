@@ -67,6 +67,10 @@ final class HeldClient: SecretaryClient {
     /// 忘掉配对出这个错；`forgetting` 是忘的时候还要做的（等的时候又发生了别的事）。
     let forgetError = Mutex<(any Error)?>(nil)
     let forgetting = Mutex<(@Sendable () async -> Void)?>(nil)
+    /// 问过通知上写什么的那几条，按先后；`banners` 里没有的一直不回答（取消了才断）。回答以前先做 `beforeBanner`。
+    let bannersAsked = Mutex<[String]>([])
+    let banners = Mutex<[String: Result<Banner, any Error>]>([:])
+    let beforeBanner = Mutex<(@Sendable () async -> Void)?>(nil)
     private let streams = Mutex<[AsyncThrowingStream<TurnEvent, any Error>.Continuation]>([])
 
     init(_ pages: [SyncPage] = [], _ answers: Answers = Answers()) {
@@ -106,6 +110,15 @@ final class HeldClient: SecretaryClient {
     func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
 
     func detail(in conversationID: String, turn: Int) async throws -> TurnDetail { await gate.pass(); return answers.detail! }
+    func banner(of messageID: String) async throws -> Banner {
+        bannersAsked.withLock { $0.append(messageID) }
+        await beforeBanner.withLock { $0 }?()
+        guard let answer = banners.withLock({ $0[messageID] }) else {
+            try await Task.sleep(for: .seconds(60))
+            throw SecretaryError.macUnreachable
+        }
+        return try answer.get()
+    }
     func decisions(_ query: DecisionQuery) async throws -> DecisionPage { await gate.pass(); return answers.decisions! }
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder { await gate.pass(); return answers.reminder! }
     func memory() async throws -> MemoryPage {

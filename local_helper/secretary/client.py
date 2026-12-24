@@ -175,6 +175,10 @@ class Client:
     def turn(self, conversation_id: str, turn: int) -> dict:
         return self.call("GET", f"/v1/conversations/{conversation_id}/turns/{turn}")
 
+    def banner(self, message_id: str) -> dict:
+        """秘书的一条消息（主动说的，或一轮的回答「对话/第几轮」），此刻通知上写什么（第 3.14 节）：{"title", "body", "freshness"}。"""
+        return self.call("GET", f"/v1/messages/{message_id}/banner")
+
     def push_token(self, token: str, env: str = "sandbox") -> dict:
         return self.call("PUT", "/v1/push-token", {"token": token, "env": env})
 

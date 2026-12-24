@@ -252,9 +252,7 @@ public enum Launch {
                                  keysProblem: client.atLaunch.problem)
             model.onErased = { Task { await SystemHooks.withdrawErased(model) } }
             #if os(macOS)
-            model.onArrival = { message, title in
-                if model.notifications { SystemHooks.announce(message, conversationTitle: title, model) }
-            }
+            model.onArrival = { message in Task { await SystemHooks.announce(message, model) } }
             model.onErasedMemos = { _ in }      // 这台上没有录音，没有要删的
             let app = Launched(model: model, router: router, screen: nil, fake: nil, makeCollect: nil)
             #else

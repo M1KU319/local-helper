@@ -78,9 +78,10 @@ public final class AppModel {
     /// 正在改的那几类：等到 Mac 的回答再能点下一次，先点的不会后到。
     public private(set) var choosing: Set<String> = []
 
-    /// 新来的秘书消息（不是正看着的；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知。
-    /// 参数是消息和对话标题。
-    @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
+    /// 新来的秘书消息（不是正看着的；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知，写什么问 `banner(for:)`。
+    @ObservationIgnored public var onArrival: (@MainActor (Message) -> Void)?
+    /// 问通知上写什么，最多等多久。
+    @ObservationIgnored public var bannerWait: Duration = .seconds(20)
     /// 还没登记成的推送令牌（十六进制、环境）：配好对、每次 hello 通了都再送，Mac 收下了才丢。
     @ObservationIgnored private(set) var unsentPush: PushToken?
     @ObservationIgnored private var sendingPush = false
@@ -387,7 +388,7 @@ public final class AppModel {
         } else {
             // 都取完了再弹，照每一条最后的样子：看过了的、后面几页里又改成好了的、删掉了的不弹。
             for m in arrived {
-                if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), cache.isUnread(now) { announce(now) }
+                if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), cache.isUnread(now) { onArrival?(now) }
             }
         }
         cache.synced(atMs: Clock.nowMs)
@@ -600,7 +601,7 @@ public final class AppModel {
             if sees(conversationID) {
                 cache.markRead(conversationID)
             } else if isNew {
-                announce(done.message)
+                onArrival?(done.message)
             }
             save()
         case .error("erased", _):
@@ -646,8 +647,30 @@ public final class AppModel {
         return cache.messages[conversationID]?.contains { $0.id == messageID } != true
     }
 
-    private func announce(_ message: Message) {
-        onArrival?(message, title(of: message.conversationID))
+    /// 这一条的通知上写什么：照 Mac 给的写。没问到（断网、出错、过了 `bannerWait`）写 `Banner.quiet`：不知道他是不是说过别往外说，
+    /// 这一条的字、对话的标题都不能写。等的时候看过了、好了、删了的，不弹（nil）。
+    public func banner(for message: Message) async -> Banner? {
+        let client = client, wait = bannerWait
+        let banner = await withTaskGroup(of: Banner?.self) { group in
+            group.addTask {
+                do {
+                    return try await client.banner(of: message.id)
+                } catch SecretaryError.api(410, "erased", _, _) {
+                    return nil          // 本机那一份等同步里的删除通知删
+                } catch {
+                    return .quiet
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: wait)
+                return .quiet
+            }
+            let first = await group.next()!
+            group.cancelAll()
+            return first
+        }
+        let now = cache.messages[message.conversationID]?.first { $0.id == message.id }
+        return now.map(cache.isUnread) == true ? banner : nil
     }
 
     // MARK: - 彻底删了（410 erased、流里的 erased）

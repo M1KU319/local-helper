@@ -34,6 +34,9 @@ public protocol SecretaryClient: Sendable {
     /// `GET /v1/conversations/{id}/turns/{turn}`：发给云端的原文、代号对照、用时。
     func detail(in conversationID: String, turn: Int) async throws -> TurnDetail
 
+    /// `GET /v1/messages/{id}/banner`（接口 3.14）：秘书的这一条，此刻弹出来的通知上写什么。只有 Mac 问。Mac 上可能要几秒才定得下来。
+    func banner(of messageID: String) async throws -> Banner
+
     /// `GET /v1/decisions`（接口 3.9）：秘书替你定的事，新的在前。
     func decisions(_ query: DecisionQuery) async throws -> DecisionPage
 

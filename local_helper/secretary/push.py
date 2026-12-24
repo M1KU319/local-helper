@@ -165,7 +165,7 @@ class Pusher:
                 " AND t.invalid_at IS NULL AND d.revoked_at IS NULL", (t["token_id"],)).fetchone())
 
     @staticmethod
-    def _erased(conn, message_id: str) -> bool:
+    def erased(conn, message_id: str) -> bool:
         """这条消息（主动消息，或一轮的回答「对话/轮」）进了拒收名单：彻底删了。"""
         return bool(conn.execute(
             "SELECT 1 FROM tombstones WHERE ext_id = %s AND ((source_id = %s AND kind = %s) OR (source_id = %s AND kind = %s))",
@@ -174,7 +174,7 @@ class Pusher:
     def _shown(self, message_id: str, body: str) -> str | None:
         """这一次送，横幅上写哪一句；这条消息彻底删了：None，不送。"""
         with self.pool.connection() as conn:
-            return None if self._erased(conn, message_id) else consent.banner(conn, message_id, body)
+            return None if self.erased(conn, message_id) else consent.banner(conn, message_id, body)
 
     def _record(self, apns_id: str, t: dict, k: int, message_id: str, title: str, body: str,
                 status: int | None, reason: str | None) -> None:
@@ -182,7 +182,7 @@ class Pusher:
         payload = {"device_id": t["device_id"], "env": t["env"], "k": k, "status": status, "reason": reason}
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            if self._erased(conn, message_id):
+            if self.erased(conn, message_id):
                 payload["erased"] = True
             else:
                 payload.update(message_id=message_id, alert_title=title, alert_body=body)
