@@ -651,6 +651,30 @@ def test_scan_before_sending(env, tmp_path):
     assert len(cloud.bodies) == 1
 
 
+def test_a_password_listed_in_the_second_look_is_deleted_everywhere(env, tmp_path):
+    """再看一遍列出来的密码：要发的每一条里都删掉（前几轮的也是），不编代号；留底的 scan、代号表、等着判断的名字里都没有它的值。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["12 月 8 日 13 点，聊天里单发了一句 Larch-2580。"], "question": "门口怎么进？", "entities": []}
+    cloud.answers += [["好的。"], ["好的。"]]
+    ask(env, chat(env), "门口怎么进？", "pw")
+    assert "Larch-2580" in cloud.bodies[0]["messages"][-1]["content"]                      # 没写着是密码，规则认不出
+    local.scan = {"names": [{"text": "larch-2580", "type": "密码"}, {"text": "Larch-2580", "type": "密码"}]}
+    events = ask(env, chat(env), "再说一遍", "pw")
+    sent = json.dumps(cloud.bodies[1]["messages"], ensure_ascii=False)
+    assert "2580" not in sent and [m["content"].count(SECRET) for m in cloud.bodies[1]["messages"][1:]] == [1, 0, 1]
+    assert events[-1]["type"] == "done"
+    t = env.r.get("/v1/gateway/turns", conversation="pw")["turns"][0]
+    assert {x["text"] for x in [*t["scan"]["listed"], *t["scan"]["dropped"]]} == {SECRET} and t["scan"]["replaced"] == []
+    assert not any("2580" in c["value"] for c in t["codes"]) and {"type": "密码", "chars": 10} in t["removed"]
+    with env.pool.connection() as conn:
+        assert not [c for c in gateway.candidates(conn, Dictionary(), "Europe/London") if "2580" in c["name"] or c["name"] == SECRET]
+
+
+def test_the_background_scan_does_not_ask_for_passwords():
+    """后台扫名字用的提示词只差密码那一句：它找的是要记进词典的名字。"""
+    assert gateway.SCAN.replace(gateway.SCAN_PASSWORDS, "") == gateway.SCAN_NAMES != gateway.SCAN and "密码" not in gateway.SCAN_NAMES
+
+
 def test_codes_in_the_system_prompt_were_never_sent():
     """系统提示词里举例的代号不算发出去过：这一轮没发 <公司2>，云端照着例子写了，不换回。"""
     book = Codebook([{"code": "<人物1>", "category": "人物", "value": "张三", "turn": 1}, {"code": "<公司2>", "category": "公司", "value": "盈科资本", "turn": 1}])

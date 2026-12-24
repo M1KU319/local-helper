@@ -10,6 +10,7 @@ import re
 
 import pytest
 
+from local_helper import gateway
 from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, codes_in, key, normalize)
 
 
@@ -375,6 +376,18 @@ def test_a_password_the_model_lists_is_deleted(value):
 def test_only_the_listed_password_is_deleted(text, listed, out):
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     assert p.scan(text, [("密码", listed)]).replace(SECRET, "#") == out
+
+
+def test_the_last_look_asks_for_passwords():
+    assert PASSWORD in gateway.SCAN and PASSWORD in gateway.SCAN_TYPES
+
+
+@pytest.mark.parametrize("text", ["找 bob@Larchmere Labs 去", "关注 @Larchmere Labs 去", "到 £12.50@Larchmere Labs 去"])
+def test_a_username_does_not_cut_a_name_in_two(text):
+    """「@」后面的名字是一个认得的名字的前半截：整个名字一起换，换回来一字不差。"""
+    for kw in ({"entries": [("公司", ["Larchmere Labs"])]}, {"listed": [("公司", "Larchmere Labs")]}):
+        out, p = sent(text, **kw)
+        assert "Larchmere" not in out and "Labs" not in out and back(p, out) == normalize(text)
 
 
 # ───────────── 换回：链接、网址里的一律不换 ─────────────
