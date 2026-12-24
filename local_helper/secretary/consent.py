@@ -517,12 +517,14 @@ QUIET = "有一件事要跟你说"
 
 
 def banner(conn: Connection, message_id: str, body: str) -> str:
-    """推送的横幅、锁屏上写的那一句（push.py，每次送以前问）：别人看得到。秘书主动说的一句（message_id），出处里有一处他说过别往外说的，只写 QUIET，点开才看得到
-    全文；一轮的回答（「对话/第几轮」），他在那一轮、那个对话里说过的也是。照这一刻算：说完、还没送到的时候他才说的，也算。别的照原样（body）：
-    没说清出自哪里的、测试的那条。"""
+    """推送的横幅、锁屏上写的那一句（push.py，每次送以前问）：别人看得到。秘书主动说的一句（message_id）、一轮的回答（「对话/第几轮」），出处里有一处
+    他说过别往外说的，只写 QUIET，点开才看得到全文。回答的出处，本机答的（answered）、发给云端的（origin）都算。照这一刻算：说完、还没送到的时候
+    他才说的，也算。别的照原样（body）：没说清出自哪里的、测试的那条。"""
+    from ..gateway import turns
     conv, _, turn = message_id.partition("/")
     if turn:
-        seen: set[Source] = {(conv, int(turn))}
+        rows = turns(conn, conv)
+        seen = set().union(*(answered(conn, rows, p) | origin(conn, rows, p) for p in rows if p["turn"] == int(turn)))
     else:
         h = ledger.head(conn, PROACTIVE, message_id)
         seen = unpack(h["payload"].get("seen")) if h else set()

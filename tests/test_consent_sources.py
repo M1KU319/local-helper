@@ -929,6 +929,40 @@ def test_the_banner_of_an_answer(lh, env, said):                         # noqa:
         assert consent.banner(conn, "c1/1", "周五去青栎公司") == (consent.QUIET if said else "周五去青栎公司")
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["说了", "没说"])
+@pytest.mark.parametrize("what", ["备忘", "记住的事"])
+def test_the_banner_of_an_answer_from_something_said_elsewhere(lh, env, what, held):              # noqa: F811
+    """换个对话问「上次那件事怎么样了」，本机照一条备忘、一条记着的事答的：那里面说了别告诉别人的，横幅上只写「有一件事要跟你说」；没说的照写。"""
+    c, line = lh.client(), "在和青栎公司谈跳槽"
+    lh.app.cloud = None
+    if what == "备忘":
+        recorded(lh, c, line + ("，别告诉别人" if held else ""))
+        lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'"))
+        lh.local.keywords = [WORD]
+    else:
+        remembered(lh, env, c, line, "fact", SAID if held else line)
+    follow(c.send(conv := uid(), uid(), "上次那件事怎么样了"))
+    p = head(env, conv, 1)
+    assert "voice.transcript" in {x["kind"] for x in p["found"]} if what == "备忘" else len(p["memory"]["facts"]) == 1
+    with env.pool.connection() as conn:
+        assert consent.banner(conn, f"{conv}/1", "青栎公司周五给信") == (consent.QUIET if held else "青栎公司周五给信")
+
+
+def test_the_banner_of_an_answer_the_cloud_gave(lh, env):                # noqa: F811
+    """云端照一条能发的备忘答的，还没送到手机的时候，那条备忘补送了一版，里面说了别告诉别人：横幅上不写回答。"""
+    c = lh.client()
+    ext, _ = recorded(lh, c, "青栎公司跳槽的事周五给信")
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'"))
+    p = asked(lh, env, c)
+    goes_out(p, "voice.transcript", "周五给信")
+    with env.pool.connection() as conn:
+        assert consent.banner(conn, f"{p['conversation']}/1", "周五给信") == "周五给信"
+    recorded(lh, c, "青栎公司跳槽的事周五给信，别告诉别人", ext_id=ext)
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'") == 2)
+    with env.pool.connection() as conn:
+        assert consent.banner(conn, f"{p['conversation']}/1", "周五给信") == consent.QUIET
+
+
 # ───────────── 秘书自己的窗口 ─────────────
 
 @pytest.mark.parametrize("app, window", [("秘书", "秘书"), ("Secretary", None), ("终端", "local-helper-do — 80×24"), ("iTerm2", "Qwen - errand")])
