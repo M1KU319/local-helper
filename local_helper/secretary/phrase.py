@@ -157,10 +157,10 @@ class Nth:
     weekday: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class Word:
     """一个词。kind（一个字母，拼起来好用正则对句式）：
-      D 日子（v 是几天的列表） H 工作日 S 一段日子 N 第几个星期几 M 一个月里倒数的第几天
+      D 日子（v 是几天，一个 tuple） H 工作日 S 一段日子 N 第几个星期几 M 一个月里倒数的第几天
       P 时段 Q 早晚 C 钟点 L 多久 I 过、再过 V 每 J 和、逗号
       A 以后 B 以前 W 以内 Z 截止、为止 X 最晚 F 从 G 开始、起 T 到 U 除了 O 除外
       - 有没有都一样的字 ? 不认得的字"""
@@ -553,7 +553,7 @@ def _split(s: str, base: date, but: bool) -> list[Word]:
                 continue
             v = fn(m, base) if fn else None
             if fn is None or v is not None and v != []:
-                best = Word("D" if isinstance(v, list) else kind, i, m.end(), m[0], v)      # 「下个月第一个周一」是一天
+                best = Word("D", i, m.end(), m[0], tuple(v)) if isinstance(v, list) else Word(kind, i, m.end(), m[0], v)      # 「下个月第一个周一」是一天
         best = best or Word("?", i, i + 1, s[i])
         hence = best.said in ("以后", "往后") and s[best.b:best.b + 1] in ("每", "都")      # 「房租以后每月一号交」：从今往后，不是「交完房租以后」
         if out and out[-1].kind == "?" and (best.kind in ("?", "A", "B", "W") and not hence or best.said in ("的时候", "时候")):
@@ -745,8 +745,8 @@ def split(ws: list[Word]) -> list[list[Word]]:
             if re.search(f"{WD}(?:到|至|-|~)|{W}{WD}.*{WD}", w.said):          # 「周一三五」「周一到周三」：一般说的是每周
                 raise Unclear(f"「{w.said}」说的是好几天，没说是不是每周都要")
             for d in w.v[:-1]:
-                flat_segs.append([Word("D", w.a, w.b, f"{d.options[0].month}月{d.options[0].day}日", [d])])
-            seg = [Word("D", w.a, w.b, f"{w.v[-1].options[0].month}月{w.v[-1].options[0].day}日", [w.v[-1]]) if x is w else x for x in seg]
+                flat_segs.append([Word("D", w.a, w.b, f"{d.options[0].month}月{d.options[0].day}日", (d,))])
+            seg = [Word("D", w.a, w.b, f"{w.v[-1].options[0].month}月{w.v[-1].options[0].day}日", (w.v[-1],)) if x is w else x for x in seg]
         flat_segs.append(seg)
     out, days, group, had_time = [], [], [], False
     for seg in flat_segs:
