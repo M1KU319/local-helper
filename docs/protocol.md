@@ -128,14 +128,21 @@ MP4 段（`screen.video`）里有删掉的帧：收，那几帧换成黑帧，`f
 
 ### 书签里没收成的
 
-Mac 上的两个采集器（搬运器、邮件）的书签只走到有着落的地方：取不出来、总账不收的那一个，书签停在它前面，后面的照搬，每一轮再试它。
-这时书签里另有：
+Mac 上的两个采集器（搬运器、邮件）的书签只走到有着落的地方：收进了总账，或者问过、那头已经没有了。书签里另有：
 
-- `ahead`：已经看到第几个；`stuck`：看过、没收成、那头还在的，`{"编号": "为什么（哪天起）"}`。都收成了就没有这两项。
+- `ahead`、`stuck`：有几个自己坏了（取不出来、总账不收，后面的都成）。`ahead` 是已经看到第几个，`stuck` 是没收成、那头还在的，
+  `{"编号": "为什么（哪天起）"}`。书签停在它们前面，后面的照搬，每一轮再试它们。
+- `down`：停住了，这一个起一个也收不成，往后看了五页、又看了最后一页都没有成的，或者整张表、整个文件夹问不出来。
+  `{"from": 从第几个起, "why": 为什么, "day": 哪天开始的, "ids": [试过的那几个]}`。书签不动，每一轮再来；有一个收成了就没有这一项。
+- `lost`：没收成，那头又删掉了，找不回来的。`{"n": 一共几个, "last": 最后一个的编号, "why": 它为什么没收成, "day": 哪天发现的}`，一直留着。
+
+`stuck` 和 `down` 都没有 = 书签以前的每一个都有着落，也没有停住。
+
 - 邮件：写在那个文件夹自己的一项里，`{"mailboxes":{"INBOX":{"uidvalidity":7,"last_uid":41,"ahead":58,"stuck":{"42":"…"}}}}`。
-- 搬运器：放在 `late` 里，按哪张表，`{"frame_id":41,…,"late":{"frame_id":{"ahead":58,"stuck":{"42":"…"}}}}`。
+- 搬运器：前三样放在 `late` 里，按哪张表，`{"frame_id":41,…,"late":{"frame_id":{"ahead":58,"stuck":{"42":"…"}}}}`；`late` 里没有这张表，就是都有着落、没有停住。
+  `lost` 另放一项，`{"lost":{"frame_id":{…}}}`。书签里的 `library` 是这些编号属于哪个 Screenpipe 的库（哪天建的）。
 
-`GET /v1/status` 每个来源的 `stuck` 就是把这些列成一行一个（`INBOX 42：…`、`frame_id 42：…`），空的就是都收了。
+`GET /v1/status` 每个来源的 `stuck` 把没收成的、停住的列成一行一个（`INBOX 42：…`、`frame_id 从第 42 个起停住了（…）：…`），空的就是都收了，`lost` 列丢了的。
 
 ## 4. 各类数据怎么填
 
@@ -192,10 +199,10 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 
 邮件（`mail:<地址>`，`email`，`collectors/imap_mail.py`）：
 
-- `ext_id`：信的 Message-ID，没有就用原信的指纹。同一个 Message-ID 在两个文件夹里字节不一样的，各是一版。
-- `payload`：`subject`、`from`、`to`、`cc`、`date`（原样的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
+- `ext_id`：原信的 SHA-256。同一封从两个文件夹取到、字节一样的是一条；字节不一样的各是一条，Message-ID 相同也一样（那是写信的人填的）。
+- `payload`：`subject`、`from`、`to`、`cc`、`date`、`message_id`（信里的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
 - `t_event_ms`：信自己的 Date。没有、读不懂的，`time_from` 写明从哪儿来：`received`（它自己最上面那个 Received）、`server`（邮箱记的收到时间）、`file`（导入的那个文件的时间）、`unknown`（都没有，时间记成 0）。照 Date 来的没有 `time_from`。
-- `t_captured_ms`：邮箱记的收到时间，没有就和 `t_event_ms` 一样。
+- `t_captured_ms`：和 `t_event_ms` 一样，所以从哪个文件夹取、再取几遍都是同一版。
 
 日历（`iphone:calendar`，`calendar.event`）：
 
@@ -294,7 +301,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 
 | 接口 | 作用 |
 |---|---|
-| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
+| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`）和丢了的（`lost`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
 | `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。全天的日程另有 `start_day`、`end_day` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
 | `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）；邮件另有 `text`（标题、发件人、收件人、抄送、日期、附件名、正文，从原文里取）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
