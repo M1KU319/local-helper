@@ -4,7 +4,7 @@
 「有空的时候」），或者几个词凑在一起说不通：没说清（due 是 None，how.why 说出是哪几个字），不拿剩下的一半去算。
 在消息的时区里、按消息到达的时刻算：
   · 说了几点的照说的。没说上午下午的 1 到 5 点当下午；话里或者要提醒的事里有「起床」「早班」「看球」这类的，当凌晨（phrase.DAWN）。
-    两样都写进 how.rule，回答里把钟点说全（assumed）。6 到 11 点照说的算，没说哪天、又已经过了的，挪到晚上。
+    两样都写进 how.rule，回答里把钟点说全（assumed）。6 到 11 点照说的算，没说哪天、说的是今天，又已经过了的，挪到晚上。
   · 只说了时段的取这个时段的常用钟点：早上 8 点、上午 9 点、中午 12 点、下午 15 点、晚上 20 点（phrase.PARTS）；只说了哪天的取上午 9 点。
     有管着这几样的习惯（rules.py）：照习惯的钟点，how 里记下是哪一条（只记编号，不抄那一句：提醒不跟着习惯删）。
   · 一个日子带几个钟点、几个日子带一个钟点（「周一和周三上午9点」）：各是一个时刻。
@@ -358,8 +358,8 @@ def _clock(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool, sta
 
 
 def _pick(m: phrase.Moment, at: phrase.At, now: datetime) -> tuple[datetime, str]:
-    """哪一天的这个时刻 → 真正的时刻、补一句怎么取的。没说哪天的取最近的一个；说了哪天又已经过了的：没说清；光说周几、几号的，
-    这一个过了就是下一个。"""
+    """哪一天的这个时刻 → 真正的时刻、补一句怎么取的。没说哪天的取最近的一个；说了哪天又已经过了的：没说清（「今天六点」早上的过了，
+    就是晚上的）；光说周几、几号的，这一个过了就是下一个。"""
     today, midnight = now.date(), time()
 
     def on(d: date, off: timedelta) -> datetime | None:
@@ -386,6 +386,8 @@ def _pick(m: phrase.Moment, at: phrase.At, now: datetime) -> tuple[datetime, str
     for i, d in enumerate(day.options):
         if t := on(d, at.off):
             return t, "已经过了，按偏向未来再算：下一个" if i else ""
+        if at.evening and not day.bare and d == today and (t := on(d, at.off + half)):       # 「今天六点」：今天只剩晚上的那个
+            return t, phrase.TO_NIGHT
         if day.bare and at.evening and d == today and on(d, at.off + half):
             raise Unclear("上午的已经过了，没说清是今天晚上还是下一个")
     raise Unclear(day.bad or "说的时刻已经过了")

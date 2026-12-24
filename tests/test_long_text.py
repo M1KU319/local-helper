@@ -75,16 +75,18 @@ def test_every_pattern_put_together_on_the_spot_answers_at_once(monkeypatch):
     assert not (bad := {k: repr(t[:40]) for k in sorted(built()) if (t := every.slow(seen[k]) or every.drags(seen[k]))}), bad
 
 
-RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改到四点，", "看牙取消？", "明天", "提醒我", "如果", "\n"]
+RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改到四点，", "看牙取消？", "明天", "提醒我", "如果", "\n", "那天", "不过，", "天热，", "我妈去取，", "就"]
 
 
 @pytest.mark.parametrize("run", RUNS)
 def test_a_long_run_of_the_same_is_answered_in_seconds(run):
-    """平常的一句前面接着一长串：建提醒、改提醒、撤销各走一遍。慢的是一个词一个词地看，那时候别的事照样有人答。"""
+    """平常的一句前面、后面接着一长串：建提醒、改提醒、撤销各走一遍。慢的是一个词一个词地看，那时候别的事照样有人答。"""
     long = run * (19_900 // len(run))
     text = f"{long}，看牙改到四点，明天下午3点提醒我看牙"
     steps = {
         "建": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False}], text, NOW),
+        "建，一长串在后面": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False}], f"明天下午3点提醒我看牙，{long}", NOW),
+        "改，一长串在后面": lambda: orders.change("改时间", "看牙", f"看牙改到四点，{long}", "四点"),
         "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True}], long, NOW),
         **{do + name: lambda do=do, at=at, name=name: orders.change(do, name, text, at, what="洗牙" if do == "改内容" else None)
            for do, at, name in (("取消", None, "看牙"), ("改时间", "四点", "看牙"), ("改时间", "四点", "吃药"), ("改内容", None, "看牙"), ("撤销", None, "住在曼城"))}}
