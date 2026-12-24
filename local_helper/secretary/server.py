@@ -1601,7 +1601,7 @@ class Entrance:
                                                                     source=GW_SOURCE)], self.s.max_batch_bytes)
 
     async def uploads_gc(self) -> None:
-        """启动时和之后每小时：清掉传到一半一天没有新的一块的、传完一天还没有记录引用的文件（uploads.gc）。"""
+        """启动时和之后每小时：清掉传到一半一天没有新的一块的文件（uploads.gc）。"""
         while True:
             await asyncio.to_thread(uploads.gc, self.pool, self.ctx.blobs)
             await asyncio.sleep(3600)

@@ -303,14 +303,16 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                     digest.update(chunk)
                     f.write(chunk)
             await run_in_threadpool(need("write"), request)      # 正文可以传很久：收完再查一次令牌
+        except BaseException:
+            os.unlink(tmp)
+            raise
+        try:                 # 没登记成（别的错）：临时文件留着，后台活照它把放进去的那一份也删掉（blobstore.keep）
             await run_in_threadpool(_keep, sha, tmp, size, request.headers.get("content-type"), digest.hexdigest())
-            tmp = ""
         except HashMismatch as e:
+            os.unlink(tmp)
             return JSONResponse(status_code=422, content={"error": "hash_mismatch", "expected": e.expected,
                                                           "actual": e.actual})
-        finally:
-            if tmp and os.path.exists(tmp):
-                os.unlink(tmp)
+        Path(tmp).unlink(missing_ok=True)
         return JSONResponse(status_code=201, content={"status": "stored", "size": size})
 
     def _append(device_id: str, sha: str, raw: bytes) -> dict:

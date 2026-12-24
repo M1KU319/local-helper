@@ -15,7 +15,12 @@ import subprocess
 
 from .blobstore import BlobStore, blob_key
 
+INVALID = 183      # ffmpeg 的退出码：输入的数据不对（AVERROR_INVALIDDATA 的最低一个字节）。没起来、没权限、内存不够、被停掉的都是别的数
 LIMIT = 120        # ffmpeg、ffprobe 做一件事最多多少秒（一段换黑帧约 1 秒）：坏文件能让它们一直不返回，过了就停掉，抛 subprocess.TimeoutExpired
+
+
+class NoFrames(ValueError):
+    """ffprobe 好好地跑完了，说这个 MP4 里一帧画面都没有。"""
 
 
 def source(conn, store: BlobStore, sha256: str) -> tuple[str, list[int]]:
@@ -61,11 +66,29 @@ def frame_jpeg(data: bytes, index: int = 0, max_width: int | None = None) -> byt
 
 def count(mp4: bytes) -> int:
     """MP4 里有几帧：数视频的包（一帧一个包），不解码。2560×1440、100 帧一段约 0.02 秒（一帧一帧解要约 0.9 秒）。
-    空文件、不是 MP4 报错。"""
+    空文件、不是 MP4 报错；里面没有画面（只写了个头就断了的）抛 NoFrames。"""
     out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
                           "stream=nb_read_packets", "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True,
                          timeout=LIMIT).stdout
+    if out.strip() in (b"", b"N/A"):
+        raise NoFrames("MP4 里没有画面")
     return int(out)
+
+
+def unreadable(mp4: bytes) -> bool:
+    """这个 MP4 坏了、解不开。只认说得准的两样：里面一帧都没有（NoFrames）；单独从头解码一遍，ffmpeg 说数据不对（INVALID）。
+    别的（没起来、被停掉、内存不够、两分钟没做完）分不清是文件还是这台机器的事：不算坏，好的段不能因为它整段删掉。"""
+    try:
+        count(mp4)
+    except NoFrames:
+        return True
+    except (subprocess.SubprocessError, ValueError):
+        pass                    # ffprobe 出什么错都是 1，看不出是谁的事：看下面
+    try:
+        return subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", "pipe:0", "-map", "0:v:0", "-f", "null", "-"],
+                              input=mp4, capture_output=True, timeout=LIMIT).returncode == INVALID
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def black_frames(mp4: bytes, indices: set[int]) -> bytes:
