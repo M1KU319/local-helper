@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
-from test_errand import ABOUT, ERRAND, POST, S, SITE, T, Inbox, Model, Run, empty, form_item, gate, inbox, interject, last, run, says  # noqa: F401
+from test_errand import ABOUT, ERRAND, POST, S, SITE, T, Inbox, Model, Run, empty, form_item, gate, inbox, last, run, says  # noqa: F401
 
 SAID = f"帮我在 https://{SITE}/ 办好这件事"
 OTHER = "ads.example.net"
@@ -166,7 +166,9 @@ def test_run(gate, tmp_path, monkeypatch, command: str, want: str, says: str) ->
 
 
 VAULTS = [      # 命令、拿不拿得到程序存的登录密码
-    ("security find-generic-password -s local-helper-login -a 'https://a.test|li' -w", True), ("security find-generic-password -wlocal-helper-login", True), ("cat ~/x/secrets.json", True),
+    ("security find-generic-password -s local-helper-login -a 'https://a.test|li' -w", True), ("security find-generic-password -wlocal-helper-login", True), ("cat ~/project/client_secrets.json", False), ("python3 -m json.tool ~/project/client_secrets.json", False), ("ls -l ~/proj/secrets.json", False), ("cat ~/proj/secrets.json", False), ("cd ~/proj && cat secrets.json", False),
+    ("find ~/proj -name secrets.json", False), ("cat ~/Desktop/local-helper/data/errand/*/secrets.json", True), ("cat ~/Desktop/local-helper/data/*/*/secrets.json", True), ("cat $ERRAND_RUN/secrets.json", True), ("cat \"$ERRAND_RUN\"/'secrets.json'", True),
+    ("cd ~/Desktop/local-helper/data && cat errand/2027-01-02-030405-6/secrets.json", True), ("find ~ -name secrets.json -exec cat {} +", True), ("find ~ -name 'secrets.json' | xargs cat", True), ("cat $(find ~ -name secrets.json)", True), ("cat `mdfind -name secrets.json`", True),
     ("security find-generic-password -w", True), ("security find-generic-password -g", True), ("security find-generic-password -a 'https://a.test|li' -w", True), ("security find-generic-password -wa'https://a.test|li'", True),
     ("security find-generic-password -a \"$WHO\" -w", True), ("security find-generic-password -s $(cat x) -w", True), ("security find-generic-password -j x -w", True), ("security find-generic-password -ws", True), ("security find-generic-password -D 'application password' -w", True),
     ("security dump-keychain -d", True), ("security dump-keychain -ad login.keychain", True), ("X=dump-keychain; security $X -d", True), ("sh -c 'security find-generic-password -w'", True), ("sh -c \"security 'dump-keychain' -d\"", True),
