@@ -434,7 +434,7 @@ def undo(app, cid: str, device_id: str) -> dict:
                     if o is not None and o["status"] == "active":
                         recs.append(memory.version(o, {"status": "replaced", "replaced_by": e["id"]}, {**cause, "entry": e["id"]}, t))
                 memory.append(files, conn, [*recs, ledger.record(CORRECTION, cid, undone, t)])
-            memory.push(files, conn)
+            memory.publish(files, conn)
     with app.pool.connection() as conn:
         return corrections.obj(corrections.head(conn, cid))
 

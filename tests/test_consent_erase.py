@@ -74,7 +74,7 @@ def refused(lh, c, conv: str, turn: int, lid: str, why: str, calls: int) -> None
     how, n = next(x for x in learns(env) if x["learn_id"] == lid)["status"], env.scalar("SELECT count(*) FROM records")
     c.learn(lid, answer=how)
     lh.wait(lambda: not lh.app.resending)
-    assert consent.restarted(lh.app) == 0
+    lh.app.recover()
     assert lh.cloud.calls == calls and env.scalar("SELECT count(*) FROM records") == n
 
 
@@ -195,7 +195,7 @@ def test_the_message_that_gave_up_on_a_line_goes_with_it(lh, env, tmp_path):    
     lh.local.answers[FILL] = {"lines": []}
     c.rewrite(e["id"], "港口的事都提前一天说")
     for _ in range(memory.TRIES):
-        lh.app.sync_memory()
+        lh.app.fill_memory()
     lh.wait(lambda: holding(env, WORD).get("push.sent"))
     assert holding(env, WORD).keys() >= {"chat.habit", "chat.proactive", "push.sent"}
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=e["said_in"]["conversation_id"]), by="测试", screenpipe=None, memory_files=lh.app.memory_files())

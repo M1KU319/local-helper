@@ -26,13 +26,16 @@
             重答在后台线程里（gateway.resend），发的那一刻再核一遍授权
   reopen()  没发成（云端出错、点了以后又收回了、答到一半入口重启）：卡片回到可以点的样子，写明上次没做成。这一轮用到的东西彻底删了：
             再点也不会发，卡片不回去，只写明为什么
-  restarted()  入口启动时：上次点了、还没答完的，记成 interrupted、reopen()。不替他补发
+  restarted()  入口启动时（recover 的事务里）：上次点了、还没答完的，记成 interrupted、reopen()。不替他补发
+授权不写在记住的事那两个文件里。打开授权以前先读回那两个文件（_opening），读回了就照总账重写它们（memory.publish）：写不成另外告诉他，
+授权已经记成了；总账没写成，什么都不算。
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import contextmanager
 from typing import Iterator
 
 from psycopg import Connection
@@ -162,12 +165,24 @@ def told(stopped: list[str]) -> str:
     return f"{sensitive.names(stopped)}先不发给云端了，回到每次先问你；{ONLY_CLICKS}"
 
 
+@contextmanager
+def _opening(files, wide: bool) -> Iterator[Connection]:
+    """他亲手改授权用的连接（files：memory.Files）。要打开的（wide）：他写在文件里、还没读回的先读回，按先后算，他这一下在后；
+    改完照总账重写那两个文件。不打开的用不着读文件，文件读不了也关得掉。"""
+    from . import memory
+    if not wide:
+        with files.pool.connection() as conn:
+            yield conn
+        return
+    with memory.locked(files.pool) as conn:
+        memory.pull(files, conn)
+        yield conn
+        memory.publish(files, conn)
+
+
 def choose(files, topic: str, send: bool | None, by: dict, said: str) -> dict:
     """他在 App、命令行里把一类改成 send。返回这一类现在的样子。files：memory.Files。"""
-    from . import memory
-    if send:                    # 他写在文件里、还没读回的先读回：按先后算，他这一下在后
-        memory.sync(files)
-    with files.pool.connection() as conn, conn.transaction():
+    with _opening(files, send is True) as conn, conn.transaction():
         put(conn, files.blobs, files.max_bytes, topic, send, by, said=said)
         return now(conn)[topic]
 
@@ -318,10 +333,8 @@ def answer(app, lid: str, how: str, device_id: str) -> dict:
     算原来那一下的（那以后收回了就不发），什么都不多写。点过别的：Answered；彻底删了：memory.Gone。"""
     from . import memory
     from .learn import Answered
-    if how == ALWAYS:           # 同 choose：文件里写了还没读回的先读回
-        memory.sync(app.memory_files())
     max_bytes = app.s.max_batch_bytes
-    with app.pool.connection() as conn, conn.transaction():
+    with _opening(app.memory_files(), how == ALWAYS) as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
         rows = questions(conn, lid)
         if not rows:
@@ -387,24 +400,30 @@ def lost(resent: dict | None) -> str:
     return "还没答完后台就重启了" if state == "interrupted" else "出错了，没发出去"
 
 
-def restarted(app) -> int:
-    """入口启动时：上次点了发、还没有云端回答的，这一轮记成 interrupted，卡片回到可以点的样子。什么都不发。返回回到可以点的有几张。"""
-    n = 0
-    with app.pool.connection() as conn, conn.transaction():
-        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-        for r in questions(conn):
-            q = r["payload"]
-            if q["status"] not in (ONCE, ALWAYS):
-                continue
-            h = ledger.turn_head(conn, q["conversation_id"], q["turn"])
-            p = h["payload"]
-            if p["answered_by"] == "cloud":
-                continue
-            state = (p.get("resent") or {}).get("state")
-            if state not in ("failed", "withdrawn", "gone"):
-                p = {**p, "resent": {**(p.get("resent") or {"by": q["status"], "learn_id": r["ext_id"]}), "state": "interrupted"}}
-                ledger.append(conn, app.ctx.blobs, GATEWAY, [ledger.record(TURN, h["ext_id"], p, ledger.ms(h["t_event"]), source=GW_SOURCE)],
-                              app.s.max_batch_bytes)
-            reopen(app, conn, r["ext_id"])
-            n += state != "gone"
+def restarted(app, conn: Connection) -> int:
+    """入口启动时（recover，调用方在事务里、拿着收件的锁）：上次点了发、没答完的，那一轮记成 interrupted，卡片回到可以点的样子。什么都不发。
+    两样都看：写着 sending 的每一轮（卡片可能单独删了）；点过了、连 sending 都没写成的卡片（那一轮的最后一版比点的那一下早）。
+    返回断在半路的有几轮。"""
+    def cut(h: dict, resent: dict) -> None:
+        p = {**h["payload"], "resent": {**resent, "state": "interrupted"}}
+        ledger.append(conn, app.ctx.blobs, GATEWAY, [ledger.record(TURN, h["ext_id"], p, ledger.ms(h["t_event"]), source=GW_SOURCE)],
+                      app.s.max_batch_bytes)
+    halfway = conn.execute(
+        "SELECT * FROM (SELECT DISTINCT ON (ext_id) ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+        " AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC) t WHERE payload->'resent'->>'state' = 'sending'",
+        (GW_SOURCE, TURN, GATEWAY)).fetchall()
+    for h in halfway:
+        cut(h, h["payload"]["resent"])
+    n = len(halfway)
+    for r in questions(conn):
+        q = r["payload"]
+        if q["status"] not in (ONCE, ALWAYS):
+            continue
+        h = ledger.turn_head(conn, q["conversation_id"], q["turn"])
+        if h["payload"]["answered_by"] == "cloud":
+            continue
+        if h["seq"] < r["seq"]:
+            cut(h, {"by": q["status"], "learn_id": r["ext_id"]})
+            n += 1
+        reopen(app, conn, r["ext_id"])
     return n

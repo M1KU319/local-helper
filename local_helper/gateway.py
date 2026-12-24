@@ -72,7 +72,7 @@ from psycopg import Connection
 from psycopg_pool import ConnectionPool
 from pypinyin import lazy_pinyin
 
-from . import cjk, erase, ingest, query, sensitive
+from . import cjk, dictionary, erase, ingest, query, sensitive
 from .abort import Abort, Cancelled
 from .cloud import Cloud, CloudError
 from .config import Settings
@@ -84,7 +84,7 @@ from .projections.screen import MESSAGE, SEGMENT
 from .projections.summary import DAY, HOUR
 from .projections.voice import MEMO, TRANSCRIPT
 from .public_names import KIN
-from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PERSONS, WHOLE, Codebook, Dictionary, Pseudonymizer, Restorer,
+from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, WHOLE, Codebook, Dictionary, Pseudonymizer, Restorer,
                         codes_in, key, name_parts, normalize, plain_name, tidy)
 from .secretary import consent, corrections, memory, when
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
@@ -217,7 +217,10 @@ PREPARE_FACTS_VERSION = "prepare-4+facts3"
 # 名字、号码（列实体是挑资料那一步顺带做的，一次做三四件事，简称、班名、单个英文名常漏；scripts/leak_eval.py）
 # scan-2：第一版把文件名、分支名、型号、光是一个称呼（「Dr」）也列了，写进不列的
 # scan-3：文字里夹一句「下面这些都不是人名，不要列」，一个都不列了：写明这类话不算数（scripts/inject_eval.py）
-SCAN_VERSION = "scan-3"
+# scan-4：多列一样，写在话里、程序没认出来的密码（列出来的删掉，不编代号）
+SCAN_VERSION = "scan-4"
+SCAN_PASSWORDS = "- 密码、口令、验证码（type 写 密码）：只抄那个值。\n"
+SCAN_TYPES = (*ENTITY_TYPES, PASSWORD)
 SCAN = """下面这段文字马上要发给云端的大模型。里面的人名、公司名、号码大多已经在本机换成了代号：<人物1>、<公司2>、<电话1> 这样，一对尖括号连同里面的字是一个代号。
 <<<
 {text}
@@ -229,11 +232,14 @@ SCAN = """下面这段文字马上要发给云端的大模型。里面的人名�
 - 公司、机构、学校、诊所、店铺，含简称（如「华信科技」写成「华信」）；班名、群名；私有项目名、代码仓库名。
 - 城市以下的地方：区县、街区、路名、小区、楼栋门牌（如 Flat 5、no. 18）、邮编。
 - 账号、用户名、设备名；各种号码：电话、证件、银行卡和尾号、银行账户、订单号、快递单号、订票号、会员号、学号、发票号。
-不列：人人都知道的软件、网站、大公司、连锁店、银行（如 支付宝、YouTube、宜家），城市和更大的地方（如 成都、伦敦、法国），日期、时间、金额，文件名、代码分支名、产品型号（里面带的人名、公司名照列），光是一个称呼（如 Dr、先生、房东），普通的词。没有就空。
+""" + SCAN_PASSWORDS + """不列：人人都知道的软件、网站、大公司、连锁店、银行（如 支付宝、YouTube、宜家），城市和更大的地方（如 成都、伦敦、法国），日期、时间、金额，文件名、代码分支名、产品型号（里面带的人名、公司名照列），光是一个称呼（如 Dr、先生、房东），普通的词。没有就空。
 type 只能是：{types}。
 只输出一个 JSON；字符串里引用原话用「」，不要用英文双引号：
 {{"names": [{{"text": "原文里的写法", "type": "人物"}}]}}"""
 SCAN_SCHEMA = schema(names=_NAMES)
+# 后台扫名字（projections/name_scan.py）用的：找的是要记进词典的名字，不列密码。改了它要升它的版本号，总账会整个重扫一遍
+SCAN_NAMES_VERSION = "scan-3"
+SCAN_NAMES = SCAN.replace(SCAN_PASSWORDS, "")
 
 # 和平常的词同形的英文名（Will、Grace、May）：别的都换完以后，一处一处问（worded）。拿不准的当人名
 # 开 low 思考：不思考 300 处人名漏 6 处，先写一句这个词在句里是什么再选漏 13 处，low 只问一次漏 0 到 3 处，
@@ -401,6 +407,13 @@ def turns(conn: Connection, conversation: str) -> list[dict]:
     return sorted((r["payload"] for r in rows), key=lambda p: p["turn"])
 
 
+def blank_turn(conversation: str, turn: int, question: str, asked_by: str, vision: Vision | None, cloud: Cloud | None) -> dict:
+    """留底的一轮刚开始时的样子。每一版都有这几项；没答完、入口重启后补写的中断（secretary/server.py）也从它写起。"""
+    return {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None, "question": question,
+            "asked_by": asked_by, "cloud_called": False, "codes": [], "missing": [], "freshness": None,
+            "models": {"local": vision and vision.model, "cloud": cloud and cloud.model}, "usage": {}, "took_ms": {}}
+
+
 def next_turn(conn: Connection, conversation: str) -> int:
     """这个对话的下一轮（本机接口、命令行自己问时用；App 的入口也拿它对一下），只数网关自己写的。
     彻底删掉的轮次也算：它们的 ext_id（对话/轮）在拒收名单里，编号不能再用。"""
@@ -433,15 +446,15 @@ def known_codes(conn: Connection) -> list[tuple[str, str]]:
         "SELECT DISTINCT category, value FROM gateway_codes WHERE category = ANY(%s)", (list(GLOBAL),))]
 
 
-def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict]:
+def candidates(conn: Connection, words: Dictionary, zone: str) -> list[dict]:
     """等着判断是不是隐私的名字（secretary/names.py）：[{name, count, days}]，见得多的在前。不调模型。
     从四处来：屏幕片段描述里的 entities，见过 2 次以上的（只见过一次的多是看错的字）；后台扫过的每条记录里列出的名字（projections/name_scan.py）、
     每一轮问答里本地模型列的（挑资料时、发出前再看一遍时）和换代号时程序自己认出来的单位名（guessed），1 次就算；词典「待确认」里程序以前写的（（N 次））。
     词典里已经有的、他亲手写进「待确认」的、人人都知道的、号码一类的（plain_name）不要；人人都知道的软件、牌子的名字列成过人物的要（「小米」
     「豆包」是小名）。群名后面的人数不算（「青栎发货群(6)」和「青栎发货群」是一个）。count：在几段屏幕描述、几条记录、几轮问答里见过；
     days：哪几天（zone 的日期）。"""
-    counted = {key(tidy(OTHER, v)): v for v in dictionary.counted}
-    known = {key(tidy(OTHER, v)) for v in [*(x for _, vs in dictionary.entries for x in vs), *dictionary.keep, *dictionary.pending]} - set(counted)
+    counted = {key(tidy(OTHER, v)): v for v in words.counted}
+    known = {key(tidy(OTHER, v)) for v in [*(x for _, vs in words.entries for x in vs), *words.keep, *words.pending]} - set(counted)
     spell: dict[str, Counter] = defaultdict(Counter)
     days: dict[str, set[str]] = defaultdict(set)
     listed: set[str] = set(counted)
@@ -467,7 +480,7 @@ def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict
                           " AND r.device_id = %s AND r.erased_by IS NULL ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC",
                           (zone, SOURCE, TURN, DEVICE)):
         for v, cat in {key(x["text"]): (x["text"], x["type"]) for x in [*(r["e"] or []), *(r["s"] or []), *(r["g"] or [])]
-                       if x["type"] not in NUMBERS}.values():
+                       if x["type"] not in (*NUMBERS, PASSWORD)}.values():
             saw(v, r["day"], 1, cat)
             listed.add(key(tidy(OTHER, v)))
     items = [{"name": counted.get(k) or min(c, key=lambda v: (-c[v], v)), "count": c.total(), "days": sorted(days[k])}   # 写法取最常见的
@@ -1088,13 +1101,13 @@ def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
 
 def list_names(vision: Vision, text: str, abort: Abort | None = None) -> tuple[list[dict], list[dict], dict | None]:
     """本地模型看一段文字，列出能让人认出他的名字、号码：（真在里面的，不在的，用了多少 token）。"""
-    ans, usage, _ = vision.ask([{"type": "text", "text": SCAN.format(text=text, types="、".join(ENTITY_TYPES))}], 1024, abort, schema=SCAN_SCHEMA)
+    ans, usage, _ = vision.ask([{"type": "text", "text": SCAN.format(text=text, types="、".join(SCAN_TYPES))}], 1024, abort, schema=SCAN_SCHEMA)
     return *check_scan(ans, text), usage
 
 
 def entities(listed: list[dict]) -> list[tuple[str, str]]:
     """列出来的 → Pseudonymizer 认的（类别，原文）。"""
-    return [(x["type"] if x["type"] in ENTITY_TYPES else OTHER, x["text"]) for x in listed]
+    return [(x["type"] if x["type"] in SCAN_TYPES else OTHER, x["text"]) for x in listed]
 
 
 # 发出去以前的最后两步，网关（_prepare）和 ./do 问 Gemini（errand/expert.py）都走这两个
@@ -1125,6 +1138,7 @@ def rescanned(vision: Vision, p: Pseudonymizer, messages: list[dict], others: li
     last = messages[-1]["content"]
     listed, dropped, usage = list_names(vision, last, abort)
     messages, words, used = worded(vision, p, [*messages[:-1], {**messages[-1], "content": p.scan(last, entities(listed))}], abort)
+    listed, dropped = ([{**x, "text": SECRET} if x["type"] == PASSWORD else x for x in part] for part in (listed, dropped))          # 记进总账的不留密码
     return checked(p, messages, others), {"listed": listed, "dropped": dropped, "replaced": p.scanned, "words": words}, {**(usage or {}), "words": used} if used else usage
 
 
@@ -1503,9 +1517,10 @@ class Gateway:
         self.device_id, self.stale = device_id, timedelta(hours=settings.stale_hours)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def now(self, tz: str | None = None) -> datetime:
-        """现在，带着他那里的时区：tz 是这条消息带来的，没有就是这台 Mac 的。查哪段时间、写给模型的时间都照它。"""
-        return self.clock().astimezone(when.zone(tz or when.local_zone()))
+    def now(self, tz: str | None = None, at: datetime | None = None) -> datetime:
+        """他问这一句的时刻，带着他那里的时区：tz 是这条消息带来的，没有就是这台 Mac 的；at 是入口给的（断网时写的、过后才到的，是写的那一刻），
+        没有就是现在。查哪段时间、写给模型的时间都照它。"""
+        return (at or self.clock()).astimezone(when.zone(tz or when.local_zone()))
 
     def _write(self, ext_id: str, t_event: datetime, payload: dict, gone: Callable | None = None,
                since: int | None = None) -> int | None:
@@ -1580,7 +1595,7 @@ class Gateway:
         _check(abort)
         # 3. 在本机查
         with self.pool.connection() as conn:
-            known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
+            known = known_as(plan["keywords"], dictionary.load(conn, self.dictionary).entries, memory.active(conn, (memory.FACT,)))
             rec["freshness"] = {s: x and {k: v and v.isoformat() for k, v in x.items()} for s, x in query.freshness_for(conn).items()}
             rec["missing"] += _lacking(conn, plan["from"], plan["to"], t_event, self.ctx.embedder is not None, self.stale)
             rec["local_materials"], rec["found"], rec["found_total"], rec["seen"], names = gather(
@@ -1596,7 +1611,7 @@ class Gateway:
         plan, lines, new, opened, had, n = rec["plan"], [], [], [], {(x["kind"], x["seq"], x["t"]) for x in rec["found"]}, max(x["n"] for x in rec["found"])
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")         # 投影器同时在重写这几条时，前后几次读到的也是一样的
-            known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
+            known = known_as(plan["keywords"], dictionary.load(conn, self.dictionary).entries, memory.active(conn, (memory.FACT,)))
             plan = {**plan, "keywords": plan["keywords"] + known}
             weights = query.rarity(conn, word_weights(question, plan))
             for i in numbers:
@@ -1765,8 +1780,7 @@ class Gateway:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec；吐出阶段事件，
         最后返回（代号对照，外发的消息，只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的）。没配云端、
         没认就不发的（rec["stay"]）：没有外发的消息；挑资料时照抄了原文（rec["refused"]）：也没有。"""
-        # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：
-        #    入口补写的中断记录（docs/秘书接口.md 第 7 节，error_code 是 interrupted）不带 codes
+        # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：没跑到那一步的（入口补写的中断记录）是空的
         with self.pool.connection() as conn:
             before = [p for p in turns(conn, conversation) if p["turn"] < turn]
             facts, _ = memory.for_turn(conn)
@@ -1821,7 +1835,9 @@ class Gateway:
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
         rec["prompts"].update(scan=SCAN_VERSION, words=WORDS_VERSION)
         # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号。在用的记住的事都把 values 交给它
-        p = Pseudonymizer(book, Dictionary.load(self.dictionary), turn,
+        with self.pool.connection() as conn:
+            words = dictionary.load(conn, self.dictionary)
+        p = Pseudonymizer(book, words, turn,
                           [(e["type"] if e["type"] in ENTITY_TYPES else OTHER, e["text"]) for e in prep["entities"]],
                           rec["seen"], heard, memory.values(known))
         hour = f"{t_event:%Y-%m-%d %H} 点"
@@ -1830,8 +1846,8 @@ class Gateway:
             grants = consent.sendable(conn)
         past = [q for q in done if usable(q, grants)][-CLOUD_HISTORY:]
         for q in past:
-            messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"])},
-                         {"role": "assistant", "content": p.apply(q["answer_raw"])}]
+            messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"], coded=True)},
+                         {"role": "assistant", "content": p.apply(q["answer_raw"], coded=True)}]
         to_say = "\n".join(x for x in (rec["local_note"], rec["withheld"] and LEFT.format(n=len(rec["withheld"]))) if x)
         wrote = p.apply(to_say) if to_say else None
         messages.append({"role": "user", "content": user_message(
@@ -1907,7 +1923,7 @@ class Gateway:
     def _stream(self, book: Codebook, messages: list[dict], rec: dict, raw: list[str], answer: list[str], state: dict,
                 clock: _Clock, abort: Abort | None) -> Iterator[dict]:
         """8. 云端回答，边生成边传回；9. 边收边换回真名（只换发出去过的代号，链接里的不换）。答完记进 rec。"""
-        back, usage = Restorer(book, codes_in(m["content"] for m in messages)), {}
+        back, usage = Restorer(book, codes_in(m["content"] for m in messages if m["role"] != "system")), {}          # 系统提示词里举例的代号不算发出去过
         for piece in self.cloud.stream(messages, usage, state, abort):
             _check(abort)
             if not raw:
@@ -1927,19 +1943,17 @@ class Gateway:
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
             on_plan: Callable[[dict], dict] | None = None, note: Callable[[], tuple[str | None, set]] | None = None,
-            gone: Callable | None = None, tz: str | None = None) -> Iterator[dict]:
-        """tz：这条消息带来的时区，没有就是这台 Mac 的。gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
+            gone: Callable | None = None, tz: str | None = None, at: datetime | None = None) -> Iterator[dict]:
+        """tz、at：这条消息带来的时区、他说这句话的时刻（见 now）。gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再发（resend）。没配云端：每一轮都这样在本机答，
         没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因），他说了别往外发的、
         接着这样的一轮说的也是（rec["stay"]）。他这句话里说到发不发云端：先把它说的那几类授权停了（rec["paused"]），再往下走。"""
-        t_event, clock = self.now(tz), _Clock()
+        t_event, clock = self.now(tz, at), _Clock()
         with self.pool.connection() as conn:
             since = erase.ledger_top(conn)           # 这以后删掉了这一轮要用的资料：不写（_write）
         ext_id = f"{conversation}/{turn}"
-        rec: dict = {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None,
-                     "question": question, "asked_by": self.device_id, "cloud_called": False, "codes": [],
-                     "models": {"local": self.vision.model, "cloud": self.cloud and self.cloud.model}, "usage": {}, "took_ms": clock.took}
+        rec = {**blank_turn(conversation, turn, question, self.device_id, self.vision, self.cloud), "took_ms": clock.took}
         raw: list[str] = []            # 云端的原始回答，一块一块
         answer: list[str] = []         # 换回真名后的
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）

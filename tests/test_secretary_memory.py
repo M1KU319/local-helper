@@ -363,6 +363,7 @@ def test_erasing_a_conversation_takes_only_what_came_from_there(lh, env):
     about.write_text(about.read_text().replace("- 妈妈叫王芳 ^f1", "- 妈妈叫王芳，住在曼城 ^f1"))
     say(lh, c, "以后邮件都用英文回", [habit("邮件都用英文回")], a)
     assert heads(env)["f1"]["origin"]["by"] == "edited"
+    lh.wait(lambda: heads(env)["f1"]["values"] is not None)
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, erase.Scope(conversation=a), env.ctx.blobs))
@@ -464,6 +465,7 @@ def test_page_edit_is_the_same_as_editing_the_file(lh, env):
     lh.wait(lambda: heads(env)["f1"]["values"] == [{"value": "赵敏", "type": "人物"}])
     about.write_text(about.read_text().replace("姐姐叫李梅", "姐姐叫赵敏"))
     lh.app.sync_memory()
+    lh.app.fill_memory()
 
     def trail(mid: str) -> tuple[list, dict]:
         with env.pool.connection() as conn:

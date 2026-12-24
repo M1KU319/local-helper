@@ -342,6 +342,8 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     心跳循环带着整个入口退出，launchd 重新拉起来。做完写一条 audit.beat（这一次的结果），返回它。
     时段外也读回记忆的两个文件（memory.sync）：你夜里改的，下一轮就用上。"""
     app.sync_memory()
+    if app.ctx.vision is not None:
+        app.fill_memory()                              # 时段、每天几条照习惯定：刚写的习惯要先认出来
     lim = limits(app)
     if not force and not in_window(lim.window, now):
         return None
@@ -376,7 +378,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         h = out["health"]
         h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure), watching=watching)
         for key, text in events:
-            (h["told"] if app.failed(key, text) else h["known"]).append({"problem": key, "text": text})
+            (h["told"] if app.failed(key, text, since=None) else h["known"]).append({"problem": key, "text": text})
 
     def check_list() -> None:
         wrong: dict[str, datetime] = {}

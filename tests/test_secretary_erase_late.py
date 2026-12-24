@@ -35,7 +35,8 @@ def lh(env, tmp_path):
 def keep(lh, line: str = LINE) -> str:
     """记一条习惯（本地模型的提示词都带着它），返回编号。"""
     e = memory.add(lh.app.memory_files(), HABIT, line, {"by": "app", "device_id": "编的"})
-    memory.sync(lh.app.memory_files(), lh.ctx.vision)
+    memory.sync(lh.app.memory_files())
+    memory.fill(lh.app.memory_files(), lh.ctx.vision)
     return e["id"]
 
 
@@ -282,18 +283,19 @@ def test_the_question_about_a_habit_is_not_asked_once_it_is_gone(lh, env, monkey
     nowhere(lh)
 
 
-def test_a_name_read_before_the_erase_is_not_written_after_it(lh, env):
-    """一批名字先列出来、再一个一个问模型：问第一个的时候第二个的原文删了，第二个不再判、不进词典。"""
+@pytest.mark.parametrize("malformed", [False, True])
+def test_a_name_read_before_the_erase_is_not_written_after_it(lh, env, malformed):
+    """一批名字先列出来、再一个一个问模型：问第一个的时候第二个的原文删了，两个都不写，第二个不再判。模型答得不合格式的（先当隐私记下）也一样。"""
     from test_secretary_names import answers, judged, seen, words
     seen(env, "松果科技", "周五约了松果科技", n=3)
     seen(env, WORD, f"周六约了{WORD}", day=10)
-    unsure = answers({})
+    unsure = (lambda prompt: {"what": "x"}) if malformed else answers({})
     go = once(lambda: erase.execute(env.pool, env.ctx.blobs, erase.Scope(
         datetime.fromisoformat("2026-12-10T07:00:00+00:00"), datetime.fromisoformat("2026-12-10T09:00:00+00:00"),
         source="iphone:notes"), by="测试", screenpipe=None))
     lh.local.answers[JUDGE] = lambda prompt: go() or unsure(prompt)
     lh.judge()
-    assert judged(env, WORD) == [] and WORD not in words(lh).counted
+    assert judged(env, WORD) == judged(env, "松果科技") == [] and not {WORD, "松果科技"} & set(words(lh).counted)
 
 
 # ───────────── 写在问完云端、等完 Apple 以后的 ─────────────

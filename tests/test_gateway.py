@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -270,9 +271,9 @@ def test_ask_end_to_end(env, tmp_path):
     assert "约你明天" not in local.prompts[3] and "约你明天" not in local.prompts[4]
     second = cloud.bodies[1]["messages"]
     assert second[1] == body["messages"][-1]
-    # 历史也再换一遍：云端上一轮写的网址也换成代号
+    # 历史也再换一遍：云端上一轮写的网址也换成代号；它编出来的代号变样（对照表编到 9 的时候，不会当成那个人）
     assert second[2] == {"role": "assistant", "content": "<人物1>约你明天 10 点在<公司 1>开会,号码是<电话1>。<人物2>也去,"
-                                                         "人物3 不去。<人物9>不认识。地图:<网址2><公司1>"}
+                                                         "人物3 不去。〈人物9〉不认识。地图:<网址2><公司1>"}
     assert second[-1]["content"] == "<人物2>后来说了什么?\n\n查到的资料:\n- <人物2>说<人物1> 12 月 8 日 13 点在线。"
 
     # 换一个对话：重新编号。本地模型漏了「赵六」：别的对话的对照表（投影器算的）里有，最后一查拦下
@@ -521,6 +522,26 @@ def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path, monkey
     assert gateway.scrub(out, {1, 3}, {"看牙"}) == out                                              # 再擦一遍：没有要擦的
 
 
+def test_deleting_a_listed_password_keeps_the_lines_of_the_note(env, tmp_path):
+    """再看一遍列出来的密码从每一条消息里删掉（这一轮的、历史里抄着的，跨着两行的也是）：备注的行数不变，彻底删除还对得上是哪一行。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": [], "question": "大门那句是什么", "entities": []}
+    gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x")
+    note = "建了提醒「看牙」\n大门那句 芝麻开门\n后门那句 青梧\n看海 别忘了\n建了提醒「买鸡蛋」"
+    listed = {"names": [{"text": "芝麻开门", "type": "密码"}, {"text": "青梧\n看海", "type": "密码"}]}
+    for turn, scan in ((1, {"names": []}), (2, listed)):
+        local.scan = scan
+        cloud.answers.append(["好的。"])
+        list(gw.ask("c1", turn, "大门那句是什么", note=lambda: (note, set())))
+    rows = [versions(env, f"c1/{n}")[-1] for n in (1, 2)]
+    asked = [m["content"] for m in rows[1]["outgoing"]["messages"] if m["role"] == "user"]
+    left = f"建了提醒「看牙」\n大门那句 {SECRET}\n后门那句 {SECRET}\n{SECRET} 别忘了\n建了提醒「买鸡蛋」"
+    assert rows[1]["outgoing"]["note_lines"] == [0, 5, 0, 5] and all(x.endswith(gateway.normalize(gateway.NOTE) + left) for x in asked), asked
+    assert not any(v in json.dumps(cloud.bodies[1], ensure_ascii=False) for v in ("芝麻", "青梧", "看海"))
+    out = gateway.scrub(rows, {2}, {"看牙"})
+    assert out[1]["outgoing"]["messages"][-1]["content"].endswith(gateway.normalize(gateway.NOTE) + left.split("\n", 1)[1]) and out[1]["outgoing"]["note_lines"][-1] == 4
+
+
 def test_a_summary_is_opened_as_what_happened_then(env, tmp_path):
     env.w.upload([frame("2026-12-02T14:05:00", "Safari", "账单", "十一月的电费单一共八十二镑"), frame("2026-12-02T15:05:00", "Safari", "别的账单", "水费单一共三十镑")])
     env.project()
@@ -676,6 +697,41 @@ def test_scan_before_sending(env, tmp_path):
     events = ask(env, chat(env), "再问一次", "s1")
     assert events[-1]["error"] == "local_model" and "回答不是 JSON" in events[-1]["detail"]
     assert len(cloud.bodies) == 1
+
+
+def test_a_password_listed_in_the_second_look_is_deleted_everywhere(env, tmp_path):
+    """再看一遍列出来的密码：要发的每一条里都删掉（前几轮的也是），不编代号；留底的 scan、代号表、等着判断的名字里都没有它的值。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["12 月 8 日 13 点，聊天里单发了一句 Larch-2580。"], "question": "门口怎么进？", "entities": []}
+    cloud.answers += [["好的。"], ["好的。"]]
+    ask(env, chat(env), "门口怎么进？", "pw")
+    assert "Larch-2580" in cloud.bodies[0]["messages"][-1]["content"]                      # 没写着是密码，规则认不出
+    local.scan = {"names": [{"text": "larch-2580", "type": "密码"}, {"text": "Larch-2580", "type": "密码"}]}
+    events = ask(env, chat(env), "再说一遍", "pw")
+    sent = json.dumps(cloud.bodies[1]["messages"], ensure_ascii=False)
+    assert "2580" not in sent and [m["content"].count(SECRET) for m in cloud.bodies[1]["messages"][1:]] == [1, 0, 1]
+    assert events[-1]["type"] == "done"
+    t = env.r.get("/v1/gateway/turns", conversation="pw")["turns"][0]
+    assert {x["text"] for x in [*t["scan"]["listed"], *t["scan"]["dropped"]]} == {SECRET} and t["scan"]["replaced"] == []
+    assert not any("2580" in c["value"] for c in t["codes"]) and {"type": "密码", "chars": 10} in t["removed"]
+    with env.pool.connection() as conn:
+        assert not [c for c in gateway.candidates(conn, Dictionary(), "Europe/London") if "2580" in c["name"] or c["name"] == SECRET]
+
+
+def test_the_background_scan_does_not_ask_for_passwords():
+    """后台扫名字用的提示词只差密码那一句：它找的是要记进词典的名字。"""
+    assert gateway.SCAN.replace(gateway.SCAN_PASSWORDS, "") == gateway.SCAN_NAMES != gateway.SCAN and "密码" not in gateway.SCAN_NAMES
+
+
+def test_codes_in_the_system_prompt_were_never_sent():
+    """系统提示词里举例的代号不算发出去过：这一轮没发 <公司2>，云端照着例子写了，不换回。"""
+    book = Codebook([{"code": "<人物1>", "category": "人物", "value": "张三", "turn": 1}, {"code": "<公司2>", "category": "公司", "value": "盈科资本", "turn": 1}])
+    assert "<公司2>" in gateway.SYSTEM
+    messages = [{"role": "system", "content": gateway.SYSTEM}, {"role": "user", "content": "<人物1>在哪?"}]
+    here = SimpleNamespace(cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
+    rec, answer = {"usage": {}}, []
+    list(gateway.Gateway._stream(here, book, messages, rec, [], answer, {}, gateway._Clock(), None))
+    assert "".join(answer) == "张三在<公司2>。" and rec["unknown_codes"] == ["<公司2>"]
 
 
 def test_many_places_are_asked_in_parts(env, tmp_path):

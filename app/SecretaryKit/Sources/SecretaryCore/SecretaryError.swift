@@ -6,6 +6,8 @@ public enum SecretaryError: Error, Sendable, Hashable {
     case api(status: Int, code: String, detail: String, turn: Int?)
     /// 还没配对，或者本机的配对信息没了。
     case notPaired
+    /// 存着的配对钥匙现在读不出来。不是没配对：不生成新钥匙，不盖掉旧的。
+    case keysUnreadable(KeysProblem)
     /// 配对请求被外层 401 拒了：Mac 上没有可用的配对码（过期、用过）。
     case noPairCode
     // 外层错误（1.7）谁都能伪造：只提示，不删钥匙、不重新配对、不自动重发。
@@ -45,6 +47,7 @@ public enum SecretaryError: Error, Sendable, Hashable {
         case .api(_, "busy", _, _): "同时在跑的回答太多，等一轮结束再发。"
         case .api(_, _, let detail, _): detail
         case .notPaired: "还没和 Mac 配对。"
+        case .keysUnreadable(let why): "配对的钥匙现在读不出来：\(why.text)。"
         case .noPairCode: "Mac 上没有可用的配对码（过期或用过了）。在 Mac 上重新生成二维码再扫。"
         case .clockSkew: "这台设备的时间不对，请在系统设置里打开“自动设置”。"
         case .needsRepair: "Mac 换了钥匙，需要重新配对。"
@@ -72,8 +75,54 @@ public enum SecretaryError: Error, Sendable, Hashable {
         }
     }
 
+    /// 发一句话时出了这个错：确实没送到，还是说不准。只有根本没送出去的、Mac 自己在加密层里说不收的，才算确实没送到。
+    /// 别的都说不准：外层的回答谁都能伪造；断了、连不上，可能是 Mac 收下以后才断的；Mac 出了错（500），可能已经记下了。
+    public static func undelivered(_ error: any Error) -> Undelivered {
+        switch error {
+        case SecretaryError.api(status: 500, code: _, detail: _, turn: _): .unknown("Mac 那边出错了。")
+        case SecretaryError.api, SecretaryError.notPaired, SecretaryError.keysUnreadable, SecretaryError.badInvite,
+             SecretaryError.offline: .failed(message(error))
+        case SecretaryError.incomplete: .unknown("连接断了。")
+        case SecretaryError.badResponse: .unknown("Mac 的回答解不开。")
+        default: .unknown(message(error))
+        }
+    }
+
     /// 任何错误的中文说法。
     public static func message(_ error: any Error) -> String {
         (error as? SecretaryError)?.message ?? error.localizedDescription
+    }
+}
+
+/// 你说的一句，没等到 Mac 说“收下了”。重发用同一个编号，Mac 认得出是同一句，不会记两遍。
+public enum Undelivered: Sendable, Hashable {
+    /// 确实没送到：原因。
+    case failed(String)
+    /// 不知道送到没有：怎么断的。
+    case unknown(String)
+
+    public var text: String {
+        switch self {
+        case .failed(let why): "没发出去：\(why)"
+        case .unknown(let how): "\(how)不知道送到没有，点重发不会发两遍。"
+        }
+    }
+}
+
+/// 配对的钥匙为什么读不出来。
+public enum KeysProblem: Sendable, Hashable {
+    /// 手机重启以后还没解锁过，系统不让读。
+    case locked
+    /// 读到了，内容解不开。
+    case broken
+    /// 系统不让读，或者读的时候出了错：系统的说法。
+    case refused(String)
+
+    public var text: String {
+        switch self {
+        case .locked: "手机重启以后还没解锁过，解锁一次就能读"
+        case .broken: "存的内容坏了，解不开"
+        case .refused(let why): "系统没让读（\(why)）"
+        }
     }
 }

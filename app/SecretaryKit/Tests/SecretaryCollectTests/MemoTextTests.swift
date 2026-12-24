@@ -8,7 +8,7 @@ struct MemoTextTests {
     let dir = TempDir()
 
     func collector(_ mac: FakeMac) throws -> Collector {
-        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
+        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     func memo(_ c: Collector, _ id: String) async throws {
@@ -94,7 +94,7 @@ struct MemoTextTests {
         await c.upload()
         // 编的：换一台什么都没收到过的 Mac（比如联调库重建过）。
         let other = FakeMac(maxChunkBytes: 100_000)
-        let c2 = try Collector(root: dir.url, sources: .init(), uploader: other, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
+        let c2 = try Collector(root: dir.url, sources: .init(), uploader: other, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
         try await c2.fetchTexts(opening: true)
         let u = await row(c2, "u")
         #expect(u?.text?.status == .unknown && u?.textPreview == nil)
@@ -102,6 +102,25 @@ struct MemoTextTests {
         #expect(await other.memoAsks.count == 1)
         try await c2.fetchTexts(opening: true)
         #expect(await other.memoAsks.count == 2)
+    }
+
+    /// 重新配对以后，Mac 只认新的这台设备送的，以前送的都答不认识：手机上已经有的全文不能丢。真的在 Mac 上彻底删了的照样去掉。
+    @Test func fullTextSurvivesPairingAgain() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        try await memo(c, "a")
+        try await memo(c, "b")
+        await c.upload()
+        await mac.transcribe("a", segments: [.init(start: 0, end: 1, text: "编的一句话")])
+        try await c.fetchTexts(opening: true)
+        await mac.pairAgain()
+        try await c.fetchTexts(opening: true)
+        #expect(await row(c, "a")?.text?.text == "编的一句话")
+        #expect(await row(c, "b")?.text?.status == .unknown)
+        try await c.fetchTexts(opening: true)
+        #expect(await row(c, "a")?.text?.status == .done)
+        try await c.eraseMemos(["a"])           // 同步里的删除通知
+        #expect(await row(c, "a") == nil)
     }
 
     /// 文字和清单存在一起：重开 App 还在；转好了、没人说话的写“录音里没听到说话”。

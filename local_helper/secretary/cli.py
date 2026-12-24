@@ -202,8 +202,9 @@ SENDS = {"on": True, "off": False, "ask": None}
 def sends(pool, s: Settings, topic: str | None, how: str | None) -> None:
     """列出五类发不发云端；给了 topic、how 先改那一类。"""
     if topic:
-        consent.choose(memory.Files(pool, BlobStore(s.blob_dir), s.max_batch_bytes, Path(s.about_me), Path(s.habits)), topic, SENDS[how],
-                       {"by": "cli"}, "你用命令行改的")
+        files = memory.Files(pool, BlobStore(s.blob_dir), s.max_batch_bytes, Path(s.about_me), Path(s.habits),
+                             failed=lambda e: print(f"授权改好了；记住的事那两个文件没写成（{type(e).__name__}），秘书下次读回时再写"))
+        consent.choose(files, topic, SENDS[how], {"by": "cli"}, "你用命令行改的")
     with pool.connection() as conn:
         for x in consent.now(conn).values():
             state = {True: "以后都发", False: "不发", None: "每次先问"}[x["send"]]

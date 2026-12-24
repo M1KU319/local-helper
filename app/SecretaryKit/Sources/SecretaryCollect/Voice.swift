@@ -53,6 +53,14 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     public var attempted = false
     /// 指纹对不上，从头重传过一次。
     public var hashRetried = false
+    /// 他要删，还没删完（`Collector.deleteVoiceMemo` 的第一步就记下）：不再传、不能放，删完这一行才没。
+    public var deleting: Bool?
+
+    /// 删它只删列表里这一行：已经传到 Mac 了（不是删到一半的）。确认框照这个写，删的时候照这个办。
+    public var rowOnly: Bool { state == .uploaded && deleting != true }
+
+    /// 在手机上等着传的。
+    var waiting: Bool { state == .pending && deleting != true }
 
     public init(id: String, startMs: Int, endMs: Int, durationS: Double, tzOffsetMin: Int, sha256: String, size: Int,
                 stop: Stop = .user, continues: String? = nil) {
@@ -65,6 +73,15 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
         self.size = size
         self.stop = stop
         self.continues = continues
+    }
+
+    /// 照它的记录认回来（清单坏过，`Collector.recoverVoice`）。记录里缺东西就认不出来。
+    init?(_ r: CollectRecord, size: Int) {
+        guard let end = r.tEventEndMs, let tz = r.tzOffsetMin, let sha = r.blobs?.first?.sha256,
+              let duration = r.payload["duration_s"]?.number, let stop = r.payload["stop"]?.string.flatMap(Stop.init(rawValue:))
+        else { return nil }
+        self.init(id: r.extID, startMs: r.tEventMs, endMs: end, durationS: duration, tzOffsetMin: tz, sha256: sha, size: size,
+                  stop: stop, continues: r.payload["continues"]?.string)
     }
 
     /// 录音是 ADTS 的 AAC（`.aac`）：一帧一帧自带帧头，录到一半被杀也读得出来（m4a 要停下时才写样本表，没收尾就整段读不了）。
@@ -81,6 +98,7 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
 
     /// 列表里这一行的状态。找回的、接着上一段录的，前面标出来。还没配对（`paired` 为 false）的待传写“配对以后才传”。
     public func statusText(paired: Bool = true) -> String {
+        guard deleting != true else { return "正在删" }
         let state = switch state {
         case .uploaded: "已传到 Mac"
         case .quarantined: "没传上去：\(problem ?? "Mac 不收")"
@@ -104,7 +122,8 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
 
     /// 删除确认框里的话：和删的时候实际做的一致（`Collector.deleteVoiceMemo`）。
     public var deletingText: String {
-        switch state {
+        guard deleting != true else { return "上次没删完，接着删。" }
+        return switch state {
         case .uploaded: "这里删的只是列表里这一行。Mac 上的录音还在，要彻底删在 Mac 上做。"
         case .pending where attempted:
             "删了就不再传。这段的记录可能已经到了 Mac：会告诉 Mac 手机上删了，要彻底删在 Mac 上做。Mac 上传到一半的文件一天后自己清掉。"
@@ -119,15 +138,15 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// 打开 App 时找回的结果：找回的编号、没找回的（文件名和原因）。
+/// 打开 App 时找回的结果：找回的编号、没找回的（文件名和原因）、上次删到一半这次还是没删完的（原因）。
 public struct VoiceRecovery: Sendable, Hashable {
     public var found: [String] = []
     public var failed: [String] = []
+    public var undeleted: [String] = []
 }
 
-/// 录音器正在写的录音（编号）。打开 App 时的找回跳过它们：不把正在录的文件当成上次留下的。
-/// 开始录一段之前登记，这一段存进清单（`addVoiceMemo`）时去掉。
-public final class VoiceWriting: Sendable {
+/// 一组录音的编号，界面和采集两边都能马上看、马上改。
+public final class MemoIDs: Sendable {
     private let ids = Mutex<Set<String>>([])
 
     public func insert(_ id: String) {
@@ -147,8 +166,9 @@ public final class VoiceWriting: Sendable {
 /// 锁屏时也录得下、传得出），在 App 的数据目录里，不进 iCloud 备份。
 public struct VoiceStore: Sendable {
     public let directory: URL
-    /// 录音器正在写的。
-    public let writing = VoiceWriting()
+    /// 录音器正在写的。打开 App 时的找回跳过它们：不把正在录的文件当成上次留下的。
+    /// 开始录一段之前登记，这一段存进清单（`addVoiceMemo`）时去掉。
+    public let writing = MemoIDs()
     var listURL: URL { directory.appending(path: "memos.json") }
     /// 清单里最多留几条已经传到 Mac 的。
     static let keepUploaded = 50
@@ -183,9 +203,8 @@ public struct VoiceStore: Sendable {
         return Double(file.length) / file.fileFormat.sampleRate
     }
 
-    func load() throws -> [VoiceMemo] {
-        try Collector.load([VoiceMemo].self, from: listURL) ?? []
-    }
+    /// 坏了放在一边的那份清单里有转出的文字：删录音时一起扔掉。
+    func dropBroken() throws { try JSONFile.remove([JSONFile.broken(listURL)]) }
 
     func save(_ memos: [VoiceMemo]) throws {
         try JSONEncoder().encode(memos).write(to: listURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

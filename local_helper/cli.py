@@ -92,14 +92,15 @@ def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
 
 
 def _brief(t: dict) -> dict:
-    """留底的一轮，只留要看的：发出去的这一条（历史在前几轮里）、拦下的、回答、用时。"""
-    sent = t.get("outgoing", {}).get("messages", [{}])[-1].get("content")
+    """留底的一轮，只留要看的：发出去的这一条（历史在前几轮里）、拦下的、回答、用时。2026-12-23 以前补写的中断轮次没有
+    took_ms、models；没有要发的消息时 outgoing 没有、是空的。"""
+    sent = next((m["content"] for m in reversed((t.get("outgoing") or {}).get("messages") or [])), None)
     return {k: v for k, v in {
         "t_event": t["t_event"], "seq": t["seq"], "conversation": t["conversation"], "turn": t["turn"],
         "status": t["status"], "error": t["error"], "error_code": t.get("error_code"), "cloud_called": t.get("cloud_called"),
         "question": t["question"], "sent": sent,
         "removed": t.get("removed"), "caught": t.get("caught"), "answer": t.get("answer"),
-        "unknown_codes": t.get("unknown_codes"), "took_ms": t["took_ms"], "models": t["models"]}.items() if v is not None}
+        "unknown_codes": t.get("unknown_codes"), "took_ms": t.get("took_ms"), "models": t.get("models")}.items() if v is not None}
 
 
 def main(argv: list[str] | None = None) -> int:

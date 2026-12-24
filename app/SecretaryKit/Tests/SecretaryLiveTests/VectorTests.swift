@@ -42,9 +42,7 @@ struct VectorTests {
     }
 
     /// 仓库里的 lh1-swift.json 用 lh1-python.json 的网关私钥解得开、验得过。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: pythonVectorsFile.path)
-        && FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "lh1-swift.json").path)))
-    func committedSwiftVectors() throws {
+    @Test func committedSwiftVectors() throws {
         let python = try JSONSerialization.jsonObject(with: Data(contentsOf: pythonVectorsFile)) as! [String: Any]
         let key = Data(hex: (python["gateway"] as! [String: Any])["private_key"] as! String)!
         try check(Data(contentsOf: vectorsDirectory.appending(path: "lh1-swift.json")),
@@ -83,9 +81,8 @@ struct VectorTests {
         #expect((requests[0]["envelope"] as! String).contains("林晓雨"))
     }
 
-    /// Python 那边生成的向量：解请求、验签、解回答、解推送。文件还没有时不跑。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: pythonVectorsFile.path)))
-    func pythonVectors() async throws {
+    /// Python 那边生成的向量：解请求、验签、解回答、解推送。
+    @Test func pythonVectors() async throws {
         let v = try JSONSerialization.jsonObject(with: Data(contentsOf: pythonVectorsFile)) as! [String: Any]
         func hex(_ o: Any?) -> Data { Data(hex: o as! String)! }
         let gw = v["gateway"] as! [String: Any], device = v["device"] as! [String: Any]

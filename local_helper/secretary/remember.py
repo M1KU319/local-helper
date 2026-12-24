@@ -14,7 +14,8 @@
     发不发云端只认你点的，这一句让哪几类停了。
 留底：要摘的那一轮写一条 audit.remember（ext_id 对话/轮次）：为什么摘、建了哪几条（只记编号，不抄原文）、意思一样的、
 换掉的、模型、提示词版本、用时、出错。
-出错：备注写“没能检查”，在“秘书”对话里说一句（job_failed）。
+出错：备注写“没能检查”，在“秘书”对话里说一句（job_failed）。点了停止：问模型的马上断，什么都不记，留底的 error 写 cancelled。记进总账以后文件没写成
+（memory.publish）不算没记：备注照写“记下了”，文件的事另说。
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import time
 from datetime import datetime
 
 from .. import erase, sensitive
+from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, consent, decisions, ledger, memory, rules, when
@@ -106,10 +108,11 @@ def check(ans: dict, known: dict[str, dict]) -> list[dict]:
 
 
 class Hear:
-    def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None):
-        """app：入口（server.Entrance）。message_id：你发的那句（这个对话或这一句被彻底删了就不写）。"""
+    def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None,
+                 abort: Abort | None = None):
+        """app：入口（server.Entrance）。message_id：你发的那句（这个对话或这一句被彻底删了就不写）。abort：点了停止，问模型的马上断。"""
         self.app, self.conv, self.turn, self.text, self.tz, self.t_ms = app, conversation, turn, text, tz, t_ms
-        self.message_id = message_id
+        self.message_id, self.abort = message_id, abort
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么摘：plan、words、errand（办事时说的，每一句都摘）
@@ -138,7 +141,7 @@ class Hear:
                     return self._run()
                 except Stale:                        # 他说的不能跟着别的东西丢了：重新读、重新摘
                     self.lines = []
-        except Erased:                               # 对话（或这一句）刚好被彻底删了：什么都不写
+        except (Erased, Cancelled):                  # 对话（或这一句）刚好被彻底删了，或者点了停止：什么都没记
             self.lines = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
             self.lines = [NOT_CHECKED]
@@ -173,14 +176,17 @@ class Hear:
         try:
             now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
             ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, own_words(self.text), known)}], 2048,
-                                              schema=SCHEMA, think=THINK)
+                                              self.abort, schema=SCHEMA, think=THINK)
+            if self.abort is not None:
+                self.abort.check()                       # 答完了才点的停止：也不记
             app.model_ok()
-            items = [{**x, "hush": memory.hushed(vision, x["line"])} for x in check(ans, by_id)]
+            items = [{**x, "hush": memory.hushed(vision, x["line"], self.abort)} for x in check(ans, by_id)]
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             if self.later and isinstance(e, ModelUnavailable):
                 raise
-            rec["error"], failed = error_text(e), e
+            stopped = self.abort is not None and self.abort.fired      # 断开连接引起的错也算停止
+            rec["error"], failed = ("cancelled", Cancelled("cancelled")) if stopped else (error_text(e), e)
         with memory.locked(files.pool) as conn:
             memory.pull(files, conn)
             with conn.transaction():
@@ -193,7 +199,8 @@ class Hear:
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])
                 if stopped := [k for k, x in consent.now(conn).items() if sends[k]["send"] is True and x["send"] is not True]:
                     self.lines.append(f"- 因为这句话，{sensitive.names(stopped)}先不发给云端了，回到每次先问他。")
-            memory.push(files, conn)
+            memory.publish(files, conn)
+        app.loop.call_soon_threadsafe(app.unfilled.set)          # 刚记下的、刚读回的里面可能有没填的
         if failed is not None:
             self.lines = [NOT_CHECKED]
             raise failed

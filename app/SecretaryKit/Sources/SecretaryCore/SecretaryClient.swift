@@ -59,18 +59,31 @@ public protocol SecretaryClient: Sendable {
     /// `PATCH /v1/learn/{id}`（接口 3.12）：答“以后都这样吗”。答过、答法不一样的抛 `409 answered`。
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn
 
+    /// `GET /v1/consent`（接口 3.13）：五类私事各自发不发云端。
+    func consents() async throws -> [Consent]
+
+    /// `PUT /v1/consent/{topic}`：你亲手改一类。返回它现在的样子。
+    func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent
+
     /// `PUT /v1/push-token`：每次拿到推送令牌都登记一次，新的替掉旧的。只有 iPhone 调。
     func registerPush(token: String, env: String) async throws
 
     /// 在这台设备上忘掉配对：删掉本机的钥匙和配对信息（不发请求；吊销在 Mac 上做）。
     func forget() async throws
+
+    /// 钥匙上次没读出来的，再读一次；读出来过的不再读。返回配对（没配对为 nil）。还是读不出来抛 `keysUnreadable`。
+    func reopenKeys() async throws -> Pairing?
+
+    /// 你自己点了“重新配对”：先再读一次，读出来了就用它、返回配对；真的读不出来才把那份改名放到一边，变成没配对（返回 nil）。
+    func setKeysAside() async throws -> Pairing?
 }
 
 /// 把 iPhone 采到的一批记录送到 Mac（docs/protocol.md 第 3 节的记录，一条一个 JSON 对象）。
 /// 真的走加密层（`LiveSecretaryClient`，内层 `POST /v1/batches`），测试和演示用假的 Mac（SecretaryCollect 的 `FakeMac`）。
 public protocol BatchUploader: Sendable {
     /// 和 Mac 配好对了没有。没配对时不送：录好的留在手机上的发件箱里，配对以后照常送。
-    var paired: Bool { get async }
+    /// 钥匙现在读不出来、不知道配没配的，抛 `keysUnreadable`：这一轮不送，说清楚原因。
+    var paired: Bool { get async throws }
 
     /// 一批最多多少字节：记录的 JSON 原文加起来，再加上一条一个的分隔符。
     var maxBatchBytes: Int { get }
@@ -200,18 +213,21 @@ public enum BatchBody {
     }
 }
 
-/// Mac 收下一批的回执。
+/// Mac 收下一批的回执。每一条都有着落：`records` = `new` + `same` + `refused`。
 public struct BatchReceipt: Codable, Sendable, Hashable {
     /// 这批有几条。
     public var records: Int
-    /// 其中几条是新的（同一条内容没变就不算）。
+    /// 新存的几条。
     public var new: Int
+    /// 内容没变、没存的几条。
+    public var same: Int
     /// 几条被拒收或收下后马上删掉（落在本人在 Mac 上删过的时间窗里）。也算送到了，不用管。
     public var refused: Int
 
-    public init(records: Int, new: Int, refused: Int = 0) {
+    public init(records: Int, new: Int, same: Int = 0, refused: Int = 0) {
         self.records = records
         self.new = new
+        self.same = same
         self.refused = refused
     }
 }

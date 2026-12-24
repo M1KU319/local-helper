@@ -283,9 +283,10 @@ def put_line(lh, line: str, vals: list | None, hush: bool | None) -> str:
 
 @pytest.fixture()
 def later(lh, monkeypatch):
-    """填 values、看有没有别往外说的意思，都在后台慢慢做：一问开始时只读回文件。返回“后台现在做完了”。"""
-    monkeypatch.setattr(lh.app, "sync_memory", lambda: memory.sync(lh.app.memory_files()))
-    return lambda: memory.sync(lh.app.memory_files(), lh.app.ctx.vision)
+    """后台填 values、看有没有别往外说的意思的那一步停着，一问开始时只读回了文件。返回“让它现在做一遍”。"""
+    fill = lh.app.fill_memory
+    monkeypatch.setattr(lh.app, "fill_memory", lambda: None)
+    return fill
 
 
 @pytest.mark.parametrize("vals,hush", [(None, False), ([], None), (None, None)], ids=["名字没填", "意思没看", "都没有"])
@@ -390,7 +391,7 @@ def test_looked_at_in_the_middle_of_a_turn_shows_the_cloud_no_more(lh, env, late
 
 
 @pytest.mark.parametrize("bad", [{"lines": []}, {"lines": "？"}, "{\"lines\": ["], ids=["漏了这一条", "写法不对", "断在半截"])
-def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, bad):
+def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, later, bad):
     """里面的名字一直填不上：头两次开着的不算数；第三次以后不再等，告诉他是哪一条，说一次；这一条自己不发，也不再问模型。别的一条照常填上。
     改了字从头来。"""
     from test_secretary import FILL, fill_none
@@ -401,7 +402,7 @@ def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, bad):
     for i in range(1, memory.TRIES + 1):
         with env.pool.connection() as conn:
             assert consent.sendable(conn)["health"]["wait"] is True
-        lh.app.sync_memory()
+        later()
         assert (line_of(env, mid)["values"], line_of(env, mid)["tries"]) == (None, i)
     assert line_of(env, other)["values"] == []                       # 第一次一起问，跟着坏了；第二次单独问，填上了
     told = [p["text"] for p in proactive(env, "job_failed")]
@@ -411,7 +412,8 @@ def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, bad):
     assert "PDF" not in got_by_cloud(lh) and len(lh.local.asked(FILL)) == n
     lh.local.answers[FILL] = fill_none
     c.rewrite(mid, "体检报告都存成图片")
-    lh.wait(lambda: line_of(env, mid)["values"] == [])
+    later()
+    assert line_of(env, mid)["values"] == []
     assert len(proactive(env, "job_failed")) == 1
 
 
@@ -472,11 +474,11 @@ def test_opened_after_the_line_was_written(lh, env):
     mid = c.remember("habit", QUIET[1])["id"]
     c.set_consent("health", True)
     lh.local.down, lh.local.answers[HUSH] = False, says(QUIET[1])
-    lh.app.sync_memory()
+    lh.app.fill_memory()
     assert line_of(env, mid)["hush"] is True and grants(lh)["health"] is True
 
 
-def test_the_answer_counts_when_the_line_was_filled_meanwhile(lh, env):
+def test_the_answer_counts_when_the_line_was_filled_meanwhile(lh, env, later):
     """问它的这一会儿，另一处给这一条填上了 values：句子没变，问出来的照样算。句子改了的不算，等着重新问。"""
     c = lh.client()
     c.set_consent("health", True)
@@ -1255,12 +1257,13 @@ def test_restarted_while_a_turn_is_being_answered_again(lh, env, tmp_path, monke
     monkeypatch.undo()
     calls = lh.cloud.calls
     lh.app.resending.clear()
-    consent.restarted(lh.app)                                          # 启动时跑的那一步
+    lh.app.recover()                                                   # 启动时跑的那一步
     p = head(env, conv, 1)
     assert (p["resent"]["state"], p["answered_by"], p["answer"], "held" in p) == ("interrupted", "local", "本机答的", True)
     assert learns(env)[0]["status"] == "asked" and "没做成：还没答完后台就重启了" in proactive(env, "cloud")[-1]["text"]
     n = env.scalar("SELECT count(*) FROM records")
-    assert consent.restarted(lh.app) == 0 and env.scalar("SELECT count(*) FROM records") == n      # 再启动一次：没有要改的
+    lh.app.recover()
+    assert env.scalar("SELECT count(*) FROM records") == n             # 再启动一次：没有要改的
     assert lh.cloud.calls == calls
     answered_by_cloud(lh, c, conv, 1, lid, "once", ["吃到下周三。"])
     assert lh.cloud.calls == calls + 1 and head(env, conv, 1)["answer"] == "吃到下周三。"
@@ -1280,7 +1283,86 @@ def test_starting_does_not_touch_what_is_done(lh, env):
     c.learn(b["learn_id"], answer="never")
     lh.wait(lambda: not lh.app.resending)
     n = env.scalar("SELECT count(*) FROM records")
-    assert consent.restarted(lh.app) == 0 and env.scalar("SELECT count(*) FROM records") == n
+    lh.app.recover()
+    assert env.scalar("SELECT count(*) FROM records") == n
+
+
+@pytest.mark.parametrize("card_left", [True, False], ids=["卡片还在", "卡片没了"])
+def test_a_turn_left_sending_is_closed_with_or_without_its_card(lh, env, monkeypatch, card_left):
+    """发出去了还没答完入口就没了，卡片又没了：这一轮照样写上断了，不会一直停在 sending。什么都不发。"""
+    c = lh.client()
+    conv, hold = uid(), threading.Event()
+    chat(lh, c, conv, "我的降压药还剩几天")
+    lh.cloud.answers.append([hold, "吃到"])
+    monkeypatch.setattr(consent, "reopen", lambda *a: None)            # 进程没了：后面的事都没做
+    c.learn(card(lh)["learn_id"], answer="once")
+    lh.wait(lambda: lh.cloud.calls == 1)
+    monkeypatch.undo()
+    lh.app.resending.clear()
+    if not card_left:
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE records SET payload = '{}', erased_by = seq WHERE kind IN ('chat.proactive', 'chat.learn')")
+    assert head(env, conv, 1)["resent"]["state"] == "sending"
+    lh.app.recover()
+    assert (head(env, conv, 1)["resent"]["state"], head(env, conv, 1)["answer"], lh.cloud.calls) == ("interrupted", "本机答的", 1)
+    assert [x["status"] for x in learns(env)] == ["asked"] * card_left
+    hold.set()
+    lh.wait(lambda: not any(x.name.startswith("resend") for x in threading.enumerate()))
+
+
+# ───────────── 记住的事那两个文件写不成 ─────────────
+
+@pytest.mark.parametrize("way", ["卡片", "App", "命令行"])
+def test_opened_even_when_the_memory_files_cannot_be_written(lh, env, monkeypatch, capsys, way):
+    """打开以前先读回文件，读回了要重写。写不成：授权已经记进总账了，照样算打开，另外说一句文件没写成。"""
+    c = lh.client()
+    chat(lh, c, uid(), "我的降压药还剩几天")
+    lid = card(lh)["learn_id"]
+    write(lh, files(lh)[0], lambda old: old + "- 回答都写短一点\n")
+    full = []
+
+    def swap(path, *a):
+        full.append(path)
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(memory.handfile, "swap", swap)
+    if way == "命令行":
+        from local_helper.secretary import cli
+        cli.sends(env.pool, lh.settings, "health", "on")
+        assert "授权改好了" in capsys.readouterr().out
+    else:
+        out = c.learn(lid, answer="always") if way == "卡片" else c.set_consent("health", True)
+        assert (out["status"] if way == "卡片" else out["send"]) in ("always", True)
+        lh.wait(lambda: [p["problem"] for p in proactive(env, "job_failed")] == ["job:memory"])
+    assert full and grants(lh)["health"] is True and [e["line"] for e in memory_lines(env)] == ["回答都写短一点"]
+
+
+@pytest.mark.parametrize("way", ["卡片", "App"])
+def test_nothing_counts_when_the_ledger_cannot_be_written(lh, env, monkeypatch, way):
+    """总账没写成：授权没打开，这一轮不发，卡片还能点。"""
+    c = lh.client()
+    conv = uid()
+    chat(lh, c, conv, "我的降压药还剩几天")
+    lid, real = card(lh)["learn_id"], consent.put
+
+    def broken(*a, **kw):
+        real(*a, **kw)
+        raise RuntimeError("写到一半")
+    monkeypatch.setattr(consent, "put", broken)
+    with pytest.raises(ApiError):
+        c.learn(lid, answer="always") if way == "卡片" else c.set_consent("health", True)
+    assert grants(lh)["health"] is None and learns(env)[0]["status"] == "asked"
+    assert lh.cloud.calls == 0 and "resent" not in head(env, conv, 1) and not lh.app.resending
+
+
+def test_lines_left_unread_are_looked_at_when_it_starts(lh, env, tmp_path):
+    """入口停着的时候记下的（别的程序读回了文件）、还没看过的一条：一起来就看，不等下一问、下一次心跳。"""
+    lh.stop()
+    put_line(lh, QUIET[1], None, None)
+    again = Lh(env, tmp_path)
+    try:
+        lh.wait(lambda: line_of(env, "h900")["hush"] is False and line_of(env, "h900")["values"] == [])
+    finally:
+        again.stop()
 
 
 # ───────────── 云端没好好说完（B11） ─────────────

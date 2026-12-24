@@ -71,6 +71,7 @@ NOT_BY_RECORD = {
     "screen_descriptions": "对不上新片段的去掉（erase._clear_projected）",
     "screen_summaries": "那一小时、那一天的去掉（erase._drop_summaries）",
     "erase_scopes": "对话的标题等晚到的都到了再清（erase.clear_titles）",
+    "memory_exports": "记住的事的两个文件各版里有哪几条：被删的那几条的编号和摘要去掉（memory.forget）",
     # 没有内容：只有编号、时间、指纹、数字
     "chat_turns": "对话、轮次、消息的编号和状态",
     "screen_frame_video": "哪一帧在哪一段的第几帧",
@@ -87,6 +88,7 @@ NOT_BY_RECORD = {
     "erased_blobs": "删除自己的：删掉的文件的指纹",
     "tombstones": "删除自己的：拒收的编号",
     # 不是从记录来的
+    "dictionary_copy": "docs/词典.md 上次完整的那一份：文件是他的，删除不动它；他从文件里删了哪一行，这里一分钟内跟着没有（dictionary.tend）",
     "devices": "设备", "tokens": "令牌的指纹", "pair_codes": "配对码的指纹", "push_tokens": "推送令牌", "seen_requests": "请求的指纹",
     "synonyms": "建表时写好的同义词", "schema_migrations": "升级到哪儿了",
 }

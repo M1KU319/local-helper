@@ -33,6 +33,14 @@ struct RouterTests {
         #expect(router.tab == .voice && Router.tabKey == "tab")
     }
 
+    /// 发不发云端：三样的字，和进得去的那一页。
+    @Test func consentPage() {
+        #expect(Consent.Choice.allCases.map(ConsentView.label) == ["先问我", "可以发", "不发"])
+        let router = Router()
+        router.openConsent()
+        #expect(router.tab == .decisions && router.selection == .consent)
+    }
+
     /// “记住的事”：关于你按节分，“其他”放最后（加的一条记在那里），再是你的习惯；空的那一块只有一节。
     @Test func memoryPageBlocks() {
         func e(_ id: String, _ section: String?, _ kind: MemoryEntry.Kind = .fact) -> MemoryEntry {
@@ -104,9 +112,9 @@ struct RouterTests {
     /// “它替你定的”里点一条：提醒还在就去提醒页；提醒已经办完、或者是跟进问的、看清单说的，去它所在的对话。
     @Test func openADecision() {
         var cache = Cache()
-        let r = Reminder(id: "r", conversationID: "c", text: "交报告", dueMs: 10, tz: "UTC", status: .active, createdMs: 0,
+        var r = Reminder(id: "r", conversationID: "c", text: "交报告", dueMs: 10, tz: "UTC", status: .active, createdMs: 0,
                          origin: "asked", turn: 1)
-        cache.reminders["r"] = r
+        cache.apply(.reminder(seq: 1, r))
         let router = Router()
         router.open(Decision(id: "d", seq: 1, createdMs: 0, point: "time", chose: "", why: "", basis: .said,
                              conversationID: "c", turn: 1, reminderID: "r"), cache: cache)
@@ -114,7 +122,8 @@ struct RouterTests {
         router.open(Decision(id: "d", seq: 2, createdMs: 0, point: "held", chose: "", why: "", basis: .own,
                              conversationID: "c", turn: 1, reminderID: "r"), cache: cache)
         #expect(router.tab == .chats && router.path == ["c"])
-        cache.reminders["r"]!.status = .done
+        r.status = .done
+        cache.apply(.reminder(seq: 2, r))
         router.openDecisions()
         #expect(router.tab == .decisions && router.selection == .decisions)
         router.open(Decision(id: "d", seq: 3, createdMs: 0, point: "followup", chose: "", why: "", basis: .own,
@@ -139,9 +148,18 @@ struct RouterTests {
         let router = Router()
         router.openConversation("gone")
         router.detail = TurnKey(conversationID: "gone", turn: 1)
-        router.closeErased("other")
-        #expect(router.path == ["gone"] && router.detail != nil)
-        router.closeErased("gone")
+        router.why = DecisionQuery(reminderID: "r")
+        var cache = Cache()
+        cache.erase(Erased(conversations: ["other"], reminders: ["other"], turns: [TurnKey(conversationID: "gone", turn: 2)]))
+        router.closeErased(cache)
+        #expect(router.path == ["gone"] && router.detail != nil && router.why != nil)
+        // 只删了开着的这一轮、这条提醒：对话还在。
+        cache.erase(Erased(reminders: ["r"], turns: [TurnKey(conversationID: "gone", turn: 1)]))
+        router.closeErased(cache)
+        #expect(router.path == ["gone"] && router.detail == nil && router.why == nil)
+        router.detail = TurnKey(conversationID: "gone", turn: 3)
+        cache.erase(Erased(conversations: ["gone"]))
+        router.closeErased(cache)
         #expect(router.path.isEmpty && router.selection == nil && router.detail == nil)
     }
 }
