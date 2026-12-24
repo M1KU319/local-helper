@@ -99,7 +99,8 @@ def question(conn: Connection, conversation: str, turn: int) -> dict | None:
 
 
 def by_seq(conn: Connection, seq: int) -> dict:
-    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.seq = %s", (seq,)).fetchone()
+    """编号是 seq 的那一版。彻底删掉了的也给：erased_by 有值，payload 是空的。"""
+    return conn.execute(f"SELECT {_COLS}, r.erased_by FROM records r WHERE r.seq = %s", (seq,)).fetchone()
 
 
 def max_seq(conn: Connection) -> int:

@@ -12,10 +12,11 @@ from pathlib import Path
 
 import pytest
 from conftest import ms, note
+from late import Job, stop
 from test_secretary import ASKED, FOLLOWUP, INFERRED, Lh, uid
 
 from local_helper import erase
-from local_helper.secretary import INBOX, cli
+from local_helper.secretary import INBOX, cli, server
 from local_helper.secretary.client import ApiError, follow
 
 
@@ -164,6 +165,19 @@ def test_erased_before_the_first_write(lh, env):
     assert left(env, conv) == 0 and env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn'"
                                                 " AND erased_by IS NULL") == 0
     assert lh.cloud.calls == 0
+
+
+def test_erased_between_written_and_told(lh, env, monkeypatch):
+    """回答写进了总账，还没读回来告诉 App，对话就被删了：结尾是“已经删了”，不是出错；内存里也不留。"""
+    c, conv = lh.client(), uid()
+    lh.cloud.answers.append(["嗯"])
+    gate = stop(monkeypatch, server.Entrance, "_done")
+    turn = Job(lambda: follow(c.send(conv, uid(), "讲个故事")))
+    gate.reached()
+    erase_conversation(env, conv)
+    gate.go.set()
+    end = turn.done()["end"]
+    assert (end["type"], end["error"]) == ("error", "erased") and (conv, 1) not in lh.app.runs and left(env, conv) == 0
 
 
 def test_erased_later_turns_only(lh, env):
