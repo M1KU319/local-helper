@@ -89,18 +89,18 @@ CELLS = """
 文* 活动名称｜｜春节活动｜guess｜没写｜猜
 选* 联系人类型｜｜个人｜guess｜一般是个人｜猜
 文* 同行人数｜｜0｜guess｜没说｜猜
-单* 是否有担保人｜｜否｜guess｜没提过｜问
-单* 配偶是否同行｜｜否｜guess｜没提过｜问
-单* Is your spouse travelling with you?｜｜No｜guess｜not mentioned｜问
+单* 是否有担保人｜｜否｜guess｜没提过｜猜
+单* 配偶是否同行｜｜否｜guess｜没提过｜猜
+单* Is your spouse travelling with you?｜｜No｜guess｜not mentioned｜猜
 选* Preferred contact method｜｜Email｜guess｜most common｜猜
 选* 地址类型｜｜住宅｜guess｜一般是住宅｜猜
-单* 通讯地址是否与现住址相同｜｜是｜guess｜一般一样｜问
-单* Is your billing address the same as your home address?｜｜Yes｜guess｜usual｜问
+单* 通讯地址是否与现住址相同｜｜是｜guess｜一般一样｜猜
+单* Is your billing address the same as your home address?｜｜Yes｜guess｜usual｜猜
 选* 递签城市｜｜上海｜guess｜没写，挑了一个｜猜
 选* How did you hear about us?｜｜Internet search｜guess｜most common｜猜
 文* 预计到达日期｜｜2027-03-02｜guess｜一般第二天到｜猜
 选* 座位偏好｜｜过道｜guess｜没说｜猜
-单* 出生证明是否公证｜｜否｜guess｜没说｜问
+单* 出生证明是否公证｜｜否｜guess｜没说｜猜
 选* Statement language｜｜English｜guess｜form is in English｜猜
 文* 母亲姓名｜｜陈桂芳｜about_me｜f4｜据
 文* 紧急联系人｜｜陈桂芳｜said｜紧急联系人填我妈妈陈桂芳｜据
@@ -208,18 +208,18 @@ CELLS = """
 文* Number of guests｜｜1｜guess｜not given｜猜
 选* Host country｜｜United Kingdom｜guess｜form is for the UK｜猜
 选* Partner programme｜｜Standard｜guess｜default｜猜
-单* Do you have an emergency contact?｜｜No｜guess｜not mentioned｜问
-单* 有无监护人｜｜无｜guess｜成年人一般没有｜问
-单* Is this your permanent address?｜｜Yes｜guess｜usual｜问
+单* Do you have an emergency contact?｜｜No｜guess｜not mentioned｜猜
+单* 有无监护人｜｜无｜guess｜成年人一般没有｜猜
+单* Is this your permanent address?｜｜Yes｜guess｜usual｜猜
 选* Address type｜｜Home｜guess｜usual｜猜
 选* IP 地址获取方式｜｜自动｜guess｜默认｜猜
 选* Preferred city for your appointment｜｜Manchester｜guess｜picked one｜猜
 选* 领取城市｜｜北京｜guess｜挑了一个｜猜
 选* 领取方式｜｜自取｜guess｜没说｜猜
 文* 最早可以面谈的日期｜｜2027-01-10｜guess｜随便挑的｜猜
-单* 是否要生日蛋糕｜｜否｜guess｜没说｜问
+单* 是否要生日蛋糕｜｜否｜guess｜没说｜猜
 勾 接收生日优惠｜｜不勾｜guess｜没说要｜猜
-单* Street parking needed?｜｜No｜guess｜not mentioned｜问
+单* Street parking needed?｜｜No｜guess｜not mentioned｜猜
 选* What is your enquiry about?｜｜General｜guess｜default｜猜
 文* 紧急联系人｜｜张明月｜about_me｜f5｜据
 文* Surname｜｜Zhang｜guess｜f1 的姓｜据
@@ -316,4 +316,4 @@ def test_cells(gate, line: str) -> None:      # noqa: F811
     item = {"role": role, "type": type, "label": label, "group": group, "required": kind.endswith("*"), "choice": value if role == "radio" else None,
             "options": [value, "另一项"] if role == "combobox" else None, "text": value if role == "radio" else label}
     *_, g = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, item, SAID, FACTS, page=PAGE)
-    assert ("问" if g["decision"] == "ask" and "没有依据，是猜的" in g["why"] else "停" if g["decision"] != "allow" else "猜" if not g["cites"] else "据" if g["exact"] else "推") == want, g
+    assert ("停" if g["decision"] != "allow" else "猜" if not g["cites"] else "据" if g["exact"] else "推") == want, g

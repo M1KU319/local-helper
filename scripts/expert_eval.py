@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "errand")]
 
 import leak_eval as leak  # noqa: E402
-import testdb  # noqa: E402
+import psycopg  # noqa: E402
 
 from local_helper.db import migrate  # noqa: E402
 
@@ -87,14 +87,14 @@ def main() -> None:
     leak.ENTITIES, leak.TRANSLATIONS = ENTITIES, {}
     questions = [third(q) for q in QUESTIONS] if a.third else QUESTIONS
     leak.FORMS = leak.collect(questions, set(ENTITIES))
-    testdb.reset(testdb.DSN)
-    migrate(testdb.DSN)
+    with psycopg.connect(leak.DSN, autocommit=True) as c:
+        c.execute("DROP SCHEMA public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    migrate(leak.DSN)
     tmp = Path(tempfile.mkdtemp())
     (tmp / "词典.md").write_text(DICTIONARY)
-    os.environ |= {"LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run"),
-                   "LOCAL_HELPER_BLOB_DIR": str(tmp / "archive"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md")}
+    os.environ |= {"LOCAL_HELPER_DSN": leak.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run")}
     (tmp / "run").mkdir()
-    (tmp / "archive").mkdir()
     import expert                                                           # 读了上面的环境变量再装
 
     seen, bad, private, unseen, stopped, took = Counter(), [], Counter(), [], [], []
