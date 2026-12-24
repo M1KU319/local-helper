@@ -76,21 +76,6 @@ def test_a_broken_segment_is_refused_by_line(env, kw):
     assert env.w.upload([far])["new"] == 1
 
 
-def test_a_frame_of_a_broken_segment_in_the_ledger_is_refused_by_line(env):
-    """坏的 MP4 早就在总账里（那时用不着换黑），晚到的一帧要它换黑：帧那一行 422，不是 500（500 搬运器整个停下）；别的照收。"""
-    seg = segment(env, [(A, "lime"), (B, "red"), (C, "blue")])
-    seg["blobs"][0]["sha256"] = env.w.put_blob(b"not an mp4", "video/mp4")
-    env.w.upload([*frames(env), seg])
-    env.project()
-    wipe(env, "14:01:50", "14:02:30", app="Safari")
-    before = env.scalar("SELECT count(*) FROM records")
-    with pytest.raises(UploadError) as e:
-        env.w.upload([note("n1", "别的"), another_app(env)])
-    assert e.value.status == 422 and [b["line"] for b in e.value.body["bad"]] == [3] and "换不了黑" in e.value.body["bad"][0]["error"]
-    assert env.scalar("SELECT count(*) FROM records") == before and temporary(env) == []
-    assert env.w.upload([note("n1", "别的")])["new"] == 1
-
-
 def test_a_segment_that_hangs_the_encoder_is_refused(env, monkeypatch):
     """编码一直不返回：两分钟停掉，这一行 422；别的批次照收；以后编得出来了再送，收下、换黑。"""
     env.w.upload(frames(env))

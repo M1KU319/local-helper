@@ -381,7 +381,8 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
     封存的批次里也不留它们的行。MP4 段里有删掉的帧：那几帧换成黑帧再收（erase.black_incoming）。
 
     换黑的 MP4 在拿锁以前编（erase.Encoder）：锁里算出要编哪几份，没编过就退回来、放开锁，编好再从头来。这一批里的 MP4 要换黑、
-    又编不出来（文件坏了、两分钟没编完）：那一行不对，抛 BatchError。总账里早就有的一段编不出来：不对的是要它换黑的帧那几行。
+    又编不出来（文件坏了、两分钟没编完）：那一行不对，抛 BatchError。总账里早就有的一段坏了：再算一遍，那一段整段删，这一批照收；
+    它没坏、这一次没编成：不对的是要它换黑的帧那几行。
 
     这些带出来的文件活（新编的 MP4 放进文件库、扫掉的文件删掉，erase_files）要在提交以后做（erase.finish_files）。
     conn 已经在调用方的事务里（入口、网关为了拿着收件的锁先查对话删没删再写）：这里的事务只是一个保存点，
@@ -411,16 +412,17 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
                 encoder.commit()
                 break
             except erase.NotReady as e:           # 退回来了，锁放开了：编好再从头来
-                try:
-                    encoder.prepare(e.wants)
-                except FileNotFoundError:         # 那一段正好又换过，或者文件真的没了：下一遍在锁里编
-                    encoder.outside = False
-    except erase.Broken as e:
+                encoder.ahead(e.wants)
+            except erase.Broken as e:
+                if mine := [r for r in batch.records if any(blob_key(b["sha256"]) == e.src for b in r["blobs"])]:
+                    raise _refused(mine, e) from e
+                # 总账里早就有的一段：记在 encoder.broken 里了，再算一遍，整段删
+    except erase.Undone as e:
         # 这一批带来的一段；没有，就是总账里早就有的一段，这一批的帧要它换黑
         rows = [r for r in batch.records if any(blob_key(b["sha256"]) == e.src for b in r["blobs"])] or [r for r in batch.records if r["kind"] == erase.FRAME]
         if not rows:
             raise
-        raise BatchError(f"第 {rows[0]['line']} 行：{e}", [{"line": r["line"], "error": str(e)} for r in rows]) from e
+        raise _refused(rows, e) from e
     finally:
         encoder.close()
     if out["refused"]:
@@ -429,6 +431,10 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
         Path(mark).unlink(missing_ok=True)      # 提交了。后台活可能已经看到提交、先删了
         erase.finish_files(conn, blobs, files)
     return {"status": "stored", **out}
+
+
+def _refused(rows: list[dict], e: Exception) -> BatchError:
+    return BatchError(f"第 {rows[0]['line']} 行：{e}", [{"line": r["line"], "error": str(e)} for r in rows])
 
 
 def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, raw: bytes, batch: Batch, now: datetime, max_bytes: int,

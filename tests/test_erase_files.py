@@ -64,7 +64,7 @@ def test_a_file_whose_batch_never_came(env):
     older(env, 2)
     state = background(env, None)
     assert left(env) == {} and registered(env) == 1 and env.ctx.blobs.has(blob_key(kept))
-    assert state["state"]["files_errors"] is None and state["pending"]["files"] == 0
+    assert state["state"]["files_errors"] is None and state["progress"]["pending"]["files"] == 0
 
 
 def test_a_file_of_a_refused_record(env):

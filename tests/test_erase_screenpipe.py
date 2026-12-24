@@ -97,10 +97,10 @@ def test_screenpipe_did_not_answer(env, work, why):
     assert pictures(env) == [["lime", "black", "blue"]]
     for client in (answering(work), None):
         state = background(env, client)
-        assert state["pending"]["screenpipe"] == 1 and (why if client else "SCREENPIPE_TOKEN") in state["state"]["files_errors"][0]["error"]
+        assert state["progress"]["pending"]["screenpipe"] == 1 and (why if client else "SCREENPIPE_TOKEN") in state["state"]["files_errors"][0]["error"]
     asked = []
     state = background(env, answering(lambda: asked.append(1) or 200))
-    assert asked == [1] and state["pending"]["screenpipe"] == 0 and state["state"]["files_errors"] is None
+    assert asked == [1] and state["progress"]["pending"]["screenpipe"] == 0 and state["state"]["files_errors"] is None
     background(env, answering(lambda: asked.append(1) or 200))
     assert asked == [1]
 
@@ -109,7 +109,7 @@ def test_an_answer_that_is_not_understood_is_not_done(env):
     three_frames(env)
     odd = lambda body: httpx.Client(base_url="http://127.0.0.1:3030", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body)))  # noqa: E731
     assert wipe(env, odd(b"<html>"))["pending"]["screenpipe"] == 1
-    assert background(env, odd(b"[]"))["pending"]["screenpipe"] == 1
+    assert background(env, odd(b"[]"))["progress"]["pending"]["screenpipe"] == 1
 
 
 def test_killed_between_the_commit_and_screenpipe(env, monkeypatch):
@@ -122,7 +122,7 @@ def test_killed_between_the_commit_and_screenpipe(env, monkeypatch):
         with pytest.raises(Killed):
             wipe(env, answering(lambda: 200))
     assert env.w.upload([shot(env, D + "14:01:10", "WeChat", "小王", "天王盖地虎 又一帧"), seg])["refused"] == 1
-    assert background(env, answering(lambda: asked.append(1) or 200))["pending"]["screenpipe"] == 0 and asked == [1]
+    assert background(env, answering(lambda: asked.append(1) or 200))["progress"]["pending"]["screenpipe"] == 0 and asked == [1]
     assert pictures(env) == [["lime", "black", "blue"]] and everywhere(env, ["天王盖地虎"], env.ctx.blobs.root) == {}
 
 
@@ -164,7 +164,7 @@ def test_the_title_waits_for_a_frame_that_comes_after_the_items(env, no_jpeg_cop
     cursor = sync(sp.client(), env.w, {})
     env.project()
     rep = erase.execute(env.pool, env.ctx.blobs, Scope(utc(D + "14:00:00"), utc(D + "14:10:00"), app="WeChat", title="小王"), by="测试", screenpipe=None)
-    assert rep["records"] == {"screen.frame": 1} and set(cursor["late"]) == {"frame_id"}
+    assert rep["records"] == {"screen.elements": 2, "screen.frame": 1} and set(cursor["late"]) == {"frame_id"}     # 没搬成的那一帧，它的界面元素认不出是谁的，一起删
     assert not cleared(env)
     sp.broken.clear()
     cursor = sync(sp.client(), env.w, cursor)

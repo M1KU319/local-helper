@@ -65,7 +65,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Container
 
 import httpx
 import zstandard
@@ -220,7 +220,8 @@ class Scope:
 
 @dataclass
 class Video:
-    """一个 MP4 段（当前版本）：这次要换成黑帧的那几帧。whole：换完整段都黑了，或者来源说这一段没了（gone），整段删。"""
+    """一个 MP4 段（当前版本）：这次要换成黑帧的那几帧。whole：换完整段都黑了，或者来源说这一段没了（gone），或者文件坏了、
+    解不开（broken），整段删。"""
     head: dict
     seqs: list[int]            # 这一段的所有版本
     sha: str | None            # 当前版本的文件；gone 的没有
@@ -229,6 +230,7 @@ class Video:
     black: set[int]
     frames: list[dict]         # 新版本的 payload.frames：换黑的记上 erased
     whole: bool
+    broken: bool
 
 
 @dataclass
@@ -814,8 +816,9 @@ def _blackened(frames: list[dict], listing: dict, hit: set) -> list[dict]:
             + [{**listing[x], "erased": True} for x in sorted(hit - {_spot(f) for f in frames}, key=lambda x: x[1])])
 
 
-def _videos(cur: Cursor, frames: dict, segments: set[tuple[str, str]]) -> list[Video]:
-    """这些帧在哪些 MP4 段里，按总账、不等投影器；没删的各版列着的都算（_listing）。segments：另外还要看的段（_strangers 找到的）。"""
+def _videos(cur: Cursor, frames: dict, segments: set[tuple[str, str]], store: BlobStore, broken: Container[str]) -> list[Video]:
+    """这些帧在哪些 MP4 段里，按总账、不等投影器；没删的各版列着的都算（_listing）。segments：另外还要看的段（_strangers 找到的）。
+    broken：试过、解不开的文件（文件库的 key，Encoder.broken）：里面的帧换不了黑，留着就是没删，这一段整段删。"""
     out = []
     for source in {f[0] for f in frames}:
         times = [t for (src, _), t in frames.items() if src == source]
@@ -834,8 +837,9 @@ def _videos(cur: Cursor, frames: dict, segments: set[tuple[str, str]]) -> list[V
             new = _blackened([] if h["gone"] else h["payload"]["frames"], listing, hit)
             b = {"sha256": None, "mime": None, "name": None} if h["gone"] else cur.execute(
                 "SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'", (h["seq"],)).fetchone()
-            out.append(Video(h, [r["seq"] for r in rows], b["sha256"], b["mime"], b["name"], {x[1] for x in hit}, new,
-                             all(f.get("erased") for f in new)))
+            dark = all(f.get("erased") for f in new)
+            bad = not dark and video.source(cur, store, b["sha256"])[0] in broken
+            out.append(Video(h, [r["seq"] for r in rows], b["sha256"], b["mime"], b["name"], {x[1] for x in hit}, new, dark or bad, bad))
     return out
 
 
@@ -880,12 +884,12 @@ def _range(t_from: datetime, t_to: datetime) -> dict:
     return {"start": t_from.astimezone(timezone.utc).isoformat(), "end": (t_to - timedelta(milliseconds=1)).astimezone(timezone.utc).isoformat()}
 
 
-def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
-    """算出会删什么。只读。store：看截短了的记录的全文（_whole）。"""
+def plan(conn: Connection, s: Scope, store: BlobStore, broken: Container[str] = ()) -> Plan:
+    """算出会删什么。只读。store：看截短了的记录的全文（_whole）。broken：真删时试出来解不开的 MP4（_videos）；预演不编码，认不出来。"""
     cur = conn.cursor()
     p = Plan(s, screenpipe=_screenpipe(s))
     if s.rules is not None:
-        return _images(cur, p, store)
+        return _images(cur, p, store, broken)
     if s.memory is not None:
         p.identity, caused = _memory_entry(cur, s.memory)
         p.rows = _merge(_rows(cur, p.identity), caused)
@@ -928,7 +932,7 @@ def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
         p.learned = _learned(cur, [i[2] for i in p.identity if i[0] == CHAT_SOURCE and i[1] == CORRECTION])
     p.scrub = _scrub(cur, p.identity)
     p.rows = _merge(p.rows, _rows(cur, p.scrubbed))
-    return _finish_plan(cur, p)
+    return _finish_plan(cur, p, store, broken)
 
 
 def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
@@ -938,9 +942,9 @@ def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
         " AND payload->'origin'->>'correction_id' = ANY(%s)", (CHAT_SOURCE, HABIT, fixes))}, key=lambda m: int(m[1:]))
 
 
-def _images(cur: Cursor, p: Plan, store: BlobStore) -> Plan:
+def _images(cur: Cursor, p: Plan, store: BlobStore, broken: Container[str]) -> Plan:
     p.frames, segments = _rule_frames(cur, p.scope, store)
-    p.videos = _videos(cur, p.frames, segments)
+    p.videos = _videos(cur, p.frames, segments, store, broken)
     whole = {(v.head["source_id"], VIDEO, v.head["ext_id"]) for v in p.videos if v.whole}
     p.rows = _rows(cur, whole)
     attached = cur.execute(
@@ -954,14 +958,14 @@ def _images(cur: Cursor, p: Plan, store: BlobStore) -> Plan:
     p.frames = {k: t for k, t in p.frames.items() if k in done}
     p.unrecorded["frames"] = len(p.frames.keys() - {(r["source_id"], r["ext_id"]) for r in attached})
     p.image_rows = [r["seq"] for r in attached if (r["source_id"], r["ext_id"]) in done]
-    return _finish_plan(cur, p, videos=False)
+    return _finish_plan(cur, p, store, broken, videos=False)
 
 
 # 去掉哪些文件引用（Plan.unlink，Plan.image_rows）：删掉的行的全去掉；只删图的帧只去掉图，全文文件（role 是 payload）是字，留着
 UNLINKED = "(rb.record_seq = ANY(%s) OR rb.record_seq = ANY(%s) AND rb.role = 'original')"
 
 
-def _finish_plan(cur: Cursor, p: Plan, videos: bool = True) -> Plan:
+def _finish_plan(cur: Cursor, p: Plan, store: BlobStore, broken: Container[str], videos: bool = True) -> Plan:
     """文件、批次、受影响的投影、要换进检索的消息。"""
     s = p.scope
     if videos:
@@ -970,7 +974,7 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True) -> Plan:
             lost, segments = _strangers(cur, s, "SELECT * FROM records WHERE kind = %s AND erased_by IS NULL AND NOT gone AND t_event < %s"
                                         " AND (%s::timestamptz IS NULL OR coalesce(t_event_end, t_event) > %s)",       # 段尾只到毫秒，帧写到微秒
                                         [VIDEO, s.end, s.t_from, s.t_from and s.t_from - timedelta(milliseconds=1)])
-        p.videos = _videos(cur, {**p.frames, **lost}, segments)
+        p.videos = _videos(cur, {**p.frames, **lost}, segments, store, broken)
         black = {(v.head["source_id"], f["ext_id"]) for v in p.videos for f in v.frames if f["offset_index"] in v.black}
         lost = {k: t for k, t in lost.items() if k in black}      # 别的在后来的一版里已经换黑了
         p.frames.update(lost)
@@ -1027,7 +1031,7 @@ def report(p: Plan) -> dict:
         "unrecorded": p.unrecorded,
         "images": p.attached,
         "videos": {"reencoded": sum(not v.whole for v in p.videos), "erased": sum(v.whole for v in p.videos),
-                   "frames_blacked": sum(len(v.black) for v in p.videos)},
+                   "broken": sum(v.broken for v in p.videos), "frames_blacked": sum(len(v.black) for v in p.videos)},
         "files": {"count": len(p.files), "bytes": sum(f["byte_size"] for f in p.files)},
         "batches": len(p.batches),
         "segments": len(p.segments),
@@ -1062,14 +1066,25 @@ class Encoded:
     frames: int
 
 
-class Broken(Exception):
-    """文件库里的 src 这个 MP4 数不出几帧，或者换不了黑。"""
+def _why(e: subprocess.SubprocessError | ValueError) -> str:
+    return (f"{e.cmd[0]} 退出码 {e.returncode}" if isinstance(e, subprocess.CalledProcessError)
+            else f"{e.cmd[0]} {e.timeout:.0f} 秒没做完" if isinstance(e, subprocess.TimeoutExpired) else str(e))
 
-    def __init__(self, src: str, e: subprocess.SubprocessError | ValueError):
-        why = (f"{e.cmd[0]} 退出码 {e.returncode}" if isinstance(e, subprocess.CalledProcessError)
-               else f"{e.cmd[0]} {e.timeout:.0f} 秒没做完" if isinstance(e, subprocess.TimeoutExpired) else str(e))
-        super().__init__(f"MP4 {src} 换不了黑：{why}")
-        self.src, self.why = src, why
+
+class Broken(Exception):
+    """文件库里的 src 这个 MP4 坏了、解不开（video.unreadable），换不了黑。"""
+
+    def __init__(self, src: str, why: str):
+        super().__init__(f"MP4 {src} 坏了、解不开，换不了黑：{why}")
+        self.src = src
+
+
+class Undone(Exception):
+    """文件库里的 src 这个 MP4 这一次没换成黑，看不出是文件坏了：编码器没起来、太忙、没做完。"""
+
+    def __init__(self, src: str, why: str):
+        super().__init__(f"MP4 {src} 这一次没换成黑：{why}。看不出文件有坏，是编码没做成；什么都没动，可以再来一次")
+        self.src = src
 
 
 class NotReady(Exception):
@@ -1084,28 +1099,45 @@ class Encoder:
     """换黑编出来的 MP4。编一段约 1 秒，坏文件能拖两分钟，不能拿着收件的锁做：锁外编好放在这里，锁里照那时的总账算出要哪几份，
     正好编过的才用。锁里要的还没编：outside 是 True 的抛 NotReady，False 的（调用方早就拿着锁，或者只差几段）当场编。
     一份是（从文件库的哪个 key 编，换黑哪几帧）；哪几帧是 None：只数这个文件有几帧。
+    做不成的：文件坏了，记进 broken、抛 Broken（总账里的一段：调用方退回去再算一遍，plan 见到 broken 就整段删）；不是，抛 Undone。
     编出来的先在文件库的 tmp/：commit 以后用上的归 erase_files 管，close 删掉别的。"""
 
     def __init__(self, store: BlobStore, outside: bool):
         self.store, self.outside = store, outside
         self.ready: dict[tuple, Encoded | int] = {}
+        self.broken: dict[str, Broken] = {}
         self.made: list[str] = []
         self.taken: set[str] = set()         # 这一次事务里用上的临时文件
         self.kept: set[str] = set()
 
     def prepare(self, wants: list[tuple[str, set[int] | None]]) -> None:
         for src, black in wants:
+            if src in self.broken:
+                raise self.broken[src]
             key = src, None if black is None else frozenset(black)
             if key not in self.ready:
                 try:
                     self.ready[key] = video.count(self.store.get_bytes(src)) if black is None else _encode(self.store, src, black, self.made)
                 except (subprocess.SubprocessError, ValueError) as e:
-                    raise Broken(src, e) from e
+                    if not video.unreadable(self.store.get_bytes(src)):
+                        raise Undone(src, _why(e)) from e
+                    self.broken[src] = Broken(src, _why(e))
+                    raise self.broken[src] from e
+
+    def ahead(self, wants: list[tuple[str, set[int] | None]]) -> None:
+        """拿锁以前先做。坏了的记进 broken，锁里算的时候见到；文件没了的（另一次删除正好把它换下来、删掉了）留到锁里，照那时的文件编。"""
+        for w in wants:
+            try:
+                self.prepare([w])
+            except Broken:
+                continue
+            except FileNotFoundError:
+                self.outside = False
 
     def take(self, wants: list[tuple[str, set[int] | None]]) -> list:
         """锁里取：换黑的是 Encoded，只数的是几帧。"""
         keys = [(src, None if black is None else frozenset(black)) for src, black in wants]
-        if self.outside and (missing := [w for w, k in zip(wants, keys) if k not in self.ready]):
+        if self.outside and (missing := [w for w, k in zip(wants, keys) if k not in self.ready and w[0] not in self.broken]):
             raise NotReady(missing)
         self.prepare(wants)
         out = [self.ready[k] for k in keys]
@@ -1361,20 +1393,21 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
         # 重新编码慢：放在拿锁以前做；拿了锁再算一遍，对不上的那几段在锁里补做
         with pool.connection() as conn:
             wants = _wants(conn, store, [v for v in p.videos if not v.whole])
-        for w in wants:
+        encoder.ahead(wants)
+        while True:
             try:
-                encoder.prepare([w])
-            except FileNotFoundError:       # 另一次删除正好把它换下来、删掉了：留到锁里照现在的文件编
+                with pool.connection() as conn, conn.transaction():
+                    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+                    t0 = time.monotonic()
+                    _quiet(conn)
+                    p = plan(conn, s, store, encoder.broken)
+                    rep = report(p)
+                    seq, keys = _write(conn, store, p, rep, encoder, by, max_bytes)
+                    held = time.monotonic() - t0
+                encoder.commit()
+                break
+            except Broken:          # 锁里补做的一段才认出是坏的：退回来了，记在 encoder.broken 里，再算一遍，整段删
                 continue
-        with pool.connection() as conn, conn.transaction():
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            t0 = time.monotonic()
-            _quiet(conn)
-            p = plan(conn, s, store)
-            rep = report(p)
-            seq, keys = _write(conn, store, p, rep, encoder, by, max_bytes)
-            held = time.monotonic() - t0
-        encoder.commit()
     finally:
         encoder.close()
     with pool.connection() as conn:
@@ -1517,7 +1550,7 @@ def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, 
         if s.t_from >= s.end:
             continue
         _quiet(conn)
-        p = plan(conn, s, store)
+        p = plan(conn, s, store, encoder.broken)
         if p.empty:
             continue
         p.links = {"runs": sorted({tuple(x) for x in row["links"].get("runs", []) + p.links.get("runs", [])})} \
@@ -1901,7 +1934,7 @@ class RulesJob:
             state.update(ran_at=now.isoformat(), next_at=(now + DAILY).isoformat(), rules=len(rules),
                          erase_seq=rep and rep["seq"], frames=rep and rep["frames"], rules_error=None)
         except Exception as e:  # noqa: BLE001 —— 规则写错、编码失败：记下来，一小时以后再试（不每分钟重做一遍）
-            why = str(e) if isinstance(e, RulesError) else where(e)
+            why = str(e) if isinstance(e, (RulesError, Undone)) else where(e)
             log.error("照删除规则只删图出错，一小时以后再试：%s", where(e))
             state.update(next_at=(now + RETRY).isoformat(), rules_error=why,
                          rules_error_at=now.isoformat())
@@ -1984,6 +2017,8 @@ def text(rep: dict) -> str:
     v = rep["videos"]
     out.append(f"图：{rep['frames']} 帧（MP4 里换成黑帧 {v['frames_blacked']} 帧：重新编码 {v['reencoded']} 段、"
                f"整段删 {v['erased']} 段；帧自带的图 {rep['images']} 张）")
+    if v["broken"]:
+        out.append(f"坏了、解不开的 MP4 {v['broken']} 段：换不了黑，整段删，里面别的帧的图也跟着没了（别的帧的字还在）")
     if any(rep["unrecorded"].values()):
         lost = {"frames": "MP4 段里列着的 {} 帧", ELEMENTS: "界面元素 {} 份", UI_EVENT: "界面事件 {} 个"}
         out.append("总账里没有记录的帧（一直没搬成，或者还没搬到；认不出是哪个 App、哪个对话的）算在里面一起删："
@@ -2055,5 +2090,8 @@ def cli(args, s: Settings, pool: ConnectionPool) -> dict:
         with pool.connection() as conn:
             return report(plan(conn, scope, store))
     by = f"{'删除规则，' if args.what == 'rules' else ''}命令行（{getpass.getuser()}）"
-    return execute(pool, store, scope, by=by, screenpipe=screenpipe_client(s), max_bytes=s.max_batch_bytes, diary=Path(s.diary_dir),
-                   errands=Path(s.errand_dir), memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits)))
+    try:
+        return execute(pool, store, scope, by=by, screenpipe=screenpipe_client(s), max_bytes=s.max_batch_bytes, diary=Path(s.diary_dir),
+                       errands=Path(s.errand_dir), memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits)))
+    except Undone as e:
+        raise SystemExit(f"local-helper erase：{e}") from None

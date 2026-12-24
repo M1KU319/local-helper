@@ -93,7 +93,7 @@ def test_a_listed_frame_without_a_record_goes_black(env, no_jpeg_copies, kw):
     with env.pool.connection() as conn:
         seen = erase.report(erase.plan(conn, Scope(utc(D + "14:00:30"), utc(D + "14:01:30"), **kw), env.ctx.blobs))
     rep = wipe(env, "14:00:30", "14:01:30", **kw)
-    assert rep["frames"] == seen["frames"] == 1 and rep["videos"] == {"reencoded": 1, "erased": 0, "frames_blacked": 1}
+    assert rep["frames"] == seen["frames"] == 1 and rep["videos"] == {"reencoded": 1, "erased": 0, "broken": 0, "frames_blacked": 1}
     assert rep["unrecorded"] == seen["unrecorded"] == {"frames": 1, **({"screen.elements": 1} if "app" in kw else {})}
     assert "1 帧" in (said := next(x for x in erase.text(rep).splitlines() if "总账里没有" in x)) and ("界面元素 1 份" in said) == ("app" in kw)
     assert pictures(env) == [["lime", "black", "blue"]] and everywhere(env, ["宝塔镇河妖"], env.ctx.blobs.root) == {}
@@ -179,7 +179,7 @@ def test_a_frame_only_an_older_version_lists(env, kw):
     assert env.w.upload([without(seg, 1)])["new"] == 1
     env.project()
     rep = wipe(env, "14:00:30", "14:01:30", **kw)
-    assert rep["videos"] == {"reencoded": 1, "erased": 0, "frames_blacked": 1}
+    assert rep["videos"] == {"reencoded": 1, "erased": 0, "broken": 0, "frames_blacked": 1}
     assert pictures(env) == [["lime", "black", "blue"]] and sorted(listed(env, seg)) == [(0, False), (1, True), (2, False)]
     # 少列的、原样的两种再搬来，都还是黑的；再删一次没有要换的
     again(env, without(seg, 1))

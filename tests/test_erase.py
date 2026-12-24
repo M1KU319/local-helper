@@ -200,7 +200,7 @@ def test_erase_a_time_range(env):
         rep = erase.report(erase.plan(conn, scope, env.ctx.blobs))
     assert rep["records"] == {"health.sample": 1, "note": 1, "screen.elements": 1, "screen.frame": 5, "screen.message": 1,
                               "screen.ui_event": 1, "screen.video": 1}
-    assert (rep["frames"], rep["images"], rep["videos"]) == (5, 1, {"reencoded": 1, "erased": 1, "frames_blacked": 4})
+    assert (rep["frames"], rep["images"], rep["videos"]) == (5, 1, {"reencoded": 1, "erased": 1, "broken": 0, "frames_blacked": 4})
     assert rep["files"]["count"] == 4            # f7 的图、元素文件、MP4 A 的旧文件、MP4 B
     assert rep["summaries"] == {"hour": 1, "day": 1}
     assert rep["turns"] == {"referencing": 1, "later": 0, "checks": 0, "erased": False}
@@ -868,8 +868,8 @@ def test_erase_again_before_the_new_mp4_is_in(env, monkeypatch):
     """新编的 MP4 还在 tmp/ 等着放进文件库时，又删到同一段：收件补删、再下一次删除都照常做，从原文件编，黑帧取并集。
     这期间没删的帧一直从原文件读得出（读图接口、看图描述读的 video.read）。"""
     f = {t: shot(env, f"2026-12-08T{t}", app, app, text) for t, app, text in (
-        ("13:00:00", "WeChat", "天王盖地虎"), ("13:02:00", "Finder", "下载 宝塔镇河妖"), ("13:10:00", "Claude", "苹果派"))}
-    late = shot(env, "2026-12-08T13:01:00", "WeChat", "小王", "宝塔镇河妖")                 # 这一帧的记录晚到
+        ("13:00:00", "WeChat", "天王盖地虎"), ("13:01:00", "Safari", "宝塔镇河妖"), ("13:02:00", "Finder", "下载 宝塔镇河妖"), ("13:10:00", "Claude", "苹果派"))}
+    late = shot(env, "2026-12-08T13:01:00", "WeChat", "小王", "宝塔镇河妖")                 # 这一帧又来一版，App 是微信
     env.w.upload(list(f.values()))
     seg = video(env, [("2026-12-08T13:00:00", "red"), ("2026-12-08T13:01:00", "blue"), ("2026-12-08T13:02:00", "yellow"),
                       ("2026-12-08T13:10:00", "lime")])
@@ -1071,7 +1071,7 @@ def test_image_rules(env):
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, Scope(rules=erase.load_rules(env.ctx.erase_rules), now=rules_clock()), env.ctx.blobs))
     assert (rep["mode"], rep["frames"], rep["images"], rep["videos"], rep["files"]["count"], rep["records"]) == (
-        "images", 2, 1, {"reencoded": 1, "erased": 0, "frames_blacked": 1}, 2, {})
+        "images", 2, 1, {"reencoded": 1, "erased": 0, "broken": 0, "frames_blacked": 1}, 2, {})
     rules_clock.set("2026-12-09T14:00:00")
     job.step()
     assert state()["rules_error"] is None
