@@ -42,9 +42,10 @@ python -m pytest -q                 # 应该是 89 passed（测试要用 ffmpeg�
 
 ```bash
 cp .env.example .env
+mkdir -p data/archive      # 文件库：程序不自己建，目录不在就报错
 ```
 
-里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
+`.env` 里写的相对路径按项目目录算，不看在哪个目录里跑命令。里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
 `.env` 不会被提交到 git（已经写在 `.gitignore` 里），密钥可以放这里。
 
 **5. 启动**
