@@ -432,7 +432,7 @@ def test_chat_retime_and_skip_only_this_time(lh, env):
         assert head(env, rid) == was
     # 没认出是哪一次：不动，请云端问
     talk(lh, c, conv, "练琴这两天不用提醒", [{"target": "r1", "action": "cancel", "when": None, "once": True}])
-    assert head(env, rid) == was and found(cloud_user(lh), "他说「练琴」有一次不用提醒，但没认出是哪一次（没说清是哪几天），没动。请问他是哪天的")
+    assert head(env, rid) == was and found(cloud_user(lh), "他说「练琴」有的不用提醒，但没认出是哪几次（没说清是哪一次），没动。请问他是只有哪天的不用，还是以后都不用")
 
 
 def test_a_message_that_mentions_a_reminder_is_looked_at(lh, env):
@@ -516,7 +516,7 @@ def test_two_reminders_that_fit_his_words_equally(text, target, when, more, riva
     shown = {k: {"kind": "chat.reminder", "p": {"text": t}, "here": k in ("r1", "r2")} for k, t in texts.items()}
     ids = {t: k for k, t in texts.items()}
     found_ = [{"target": ids[t], "action": "cancel", "when": when} for t in (target, *more)]
-    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_)] == rival
+    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_, datetime(2026, 12, 9, 14, 20))] == rival
 
 
 def test_the_list_of_reminders_is_capped(lh, env):
@@ -1202,7 +1202,7 @@ def test_correct_prompt_and_checks():
     now = datetime(2026, 12, 9, 14, 20).astimezone()
     p = correct.prompt(now, "那个不用了", {"r1": {"show": "提醒「交房租」"}})
     assert "r1：提醒「交房租」" in p and "{" not in p.split("只输出一个 JSON：", 1)[0].replace("{\"changes\": []}", "")
-    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "reason": " "}
+    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "which": None, "reason": " "}
     assert correct.check({"changes": [one]}) == [{**one, "what": "买牛奶", "reason": None}]
     for bad in ({**one, "action": "delete"}, {**one, "once": None}):
         with pytest.raises(BadAnswer):
