@@ -895,7 +895,8 @@ class Screen:
         self.lines += [f"- 已经有了（上一轮建的），没再建：{again.line(p, now)}。" for p in old]
         if old:
             with app.pool.connection() as conn:
-                self.past |= set().union(*consent.reminded_in(conn, [p["reminder_id"] for p in old]).values()) - {(self.conv, n) for n in turns}      # 那几轮的话就是这一句
+                for p in old:                                             # 建的时候的字，那一轮的留底里有出处（下面）；后来改过它的，那几处也算
+                    self.past |= consent.unpack(p.get("seen")) - consent.unpack(ledger.versions(conn, REMINDER, p["reminder_id"])[0]["payload"].get("seen"))
                 notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_ASKED, f"{self.conv}/{n}")) is not None]
             first = next(n for n in notes if n["made"])                       # 建它们的那一轮的留底：没说清的接着等他补
             rec["pending_out"] = first["pending_out"]
