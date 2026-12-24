@@ -792,6 +792,8 @@ _PW_SAME = re.compile(r"[ ]*(?:(?:也?就是|即|(?:我|后来|现在|刚|刚刚
                       r"|(?i:(?:the[ ])?(?:new|old|other|backup)[ ]one(?:[ ]is|[ ]was|'s|:)[ ][\"'“‘]?)(?=[A-Za-z]+[\"'”’]?[ ]*(?:$|[,;.!?\n])))")
 _PW_NEW = re.compile(r"[ ]*(?:这回|这次|现在)?(?:新|旧|老)(?:的|密码)?[是叫][ ]?[\"“‘「『]?(?=[一-鿿])|[ ]*(?:这回|这次|现在|新的?|旧的?)*(?:是|叫|改成|换成)[ ]?[\"“‘「『](?=[一-鿿])")          # 「新的叫春江花月」「这回是「春江花月」」
 _PW_RENEWED = re.compile(r"(?:就是|即|(?:改|换|设|变)(?:成|为|回)了?|[新旧老](?:的|密码)?[是叫])[ ]?[\"“‘「『]?$")          # 「新的是 08:21」：紧跟着的单独一个时间也是值
+# 配置、JSON 里的另一项（「"port": 8090」「pool_size=20」「host: db-01」）：值有自己的名字，不是密码
+_PW_FIELD = re.compile(r"[ {\[]*(?!(?i:[\"']?(?:new|old|now|backup|second|spare|other)(?![A-Za-z])))(?:([\"'])[\w .-]{1,40}\1[ ]*[:=]|[A-Za-z]{1,20}(?:[_.][A-Za-z]{1,20}){1,4}[ ]?=|(?i:user(?:[ _]?(?:name|id))?|login|name|e-?mail|host(?:name)?|server|port|db|database|schema|url|path|region|role|type|status|version|id)[ ]?[:=])")
 # 名称那个分句里没有别的，后面跟着的只有语气的字：「密码嘛，…」；前面有这些动词的，说的是改密码、找密码这件事
 _PW_MOOD = re.compile(r"[\"'”’」)]?(?:[ .~]|么|嘛|吗|呢|的话|啊|呀|哦|喔|噢|哎|诶|欸|吧|哈|啦|哇|来着|这个|这块|(?i:[ ](?:thing|again|though|btw|u[mh]+|hm+)(?![A-Za-z])))*")
 _PW_MANY = re.compile(r"[ ]?(?:一共|总共|现在|我)?(?:有|分|是|存了?)(?:成|了|为)?[两俩三四几2-4][个串组条段套]?(?:了|呢|的)?")          # 「密码有两个，一个 …，一个 …」
@@ -1116,6 +1118,9 @@ def _pw_after(text: str, i: int, clauses: list[tuple[int, int, int]], owned: lis
                 break
             continue
         if topic and _PW_FILLER.fullmatch(text, a, b):
+            continue
+        if _PW_FIELD.match(text, a, b):
+            far += 1
             continue
         hit = _pw_first(text, a, b, owned, not sure and not far)
         if hit or topic:

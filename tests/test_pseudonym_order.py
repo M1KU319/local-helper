@@ -630,11 +630,19 @@ def test_a_password_in_the_next_clause_is_deleted(form):
 
 @pytest.mark.parametrize("text, private", [
     ("密码是 larch，新的是 moor", "larch moor"), ("密码换过了，新的叫青松翠柏", "青松翠柏"), ("密码换过了，这回是「春江潮水」", "春江潮水"), ("the old password was larch, new one is moor", "larch moor"),
-    ("密码换过了，三零七一", "三零七一"), ("密码换过了，新的是 19:47", "19:47"), ("密码换过了，新的 30 71", "30 71"), ("1Password 里是 larch88，旧的 moor99", "larch88 moor99"), ("密码框里填 larch88，或者 moor99", "larch88 moor99"),
+    ("密码换过了，三零七一", "三零七一"), ("密码换过了，新的是 19:47", "19:47"), ("密码换过了，新的 30 71", "30 71"), ("密码换过了，larch=88", "larch 88"), ("密码是 fen20，moor=3071", "fen20 moor 3071"), ("1Password 里是 larch88，旧的 moor99", "larch88 moor99"), ("密码框里填 larch88，或者 moor99", "larch88 moor99"),
 ])
 def test_other_passwords_in_the_next_clause(text, private):
     out, _ = sent(text)
     assert SECRET in out and not left(re.sub("password", "", out.replace(SECRET, "")), private), out
+
+
+@pytest.mark.parametrize("text", [
+    '{{"password": "{v}", "port": 8090, "host": "db-01"}}', "{{'password': '{v}', 'is_admin': true, 'retry_2': 30}}", "password={v}; retry_count=3; pool_size=20", "password: {v}, port: 8090, host: db-01", 'const password = "{v}", port = 8090;', '{{"port": 8090, "password": "{v}"}}', '{{"id": "A-1002", "password": "{v}", "created_at": "2026-12-01"}}',
+])
+def test_other_fields_next_to_a_password_stay(text):
+    """配置、JSON 里密码旁边的别的项：只删密码的值。"""
+    assert sent(text.format(v="larch88"))[0] == text.format(v=SECRET)
 
 
 @pytest.mark.parametrize("command, value", [
