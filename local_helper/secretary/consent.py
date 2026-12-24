@@ -235,7 +235,7 @@ class Memo:
 
 @dataclass(frozen=True)
 class Check:
-    """检查清单上的一行（heartbeat.Item 的编号，照那几个字算的）。"""
+    """检查清单上的一行（heartbeat.Item 的编号，照那几个字算的）。改了字的是新的一行，留底的 was 里写着它以前的编号（heartbeat.line_ids）。"""
     id: str
 
 
@@ -509,13 +509,13 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
 def _judged(conn: Connection, which: set[Told]) -> dict[Told, bool | None]:
     """办的几件事、几条备忘、清单上的几行里他说没说别往外发：有一句说了是 True，每一句都认过、都没说是 False，别的（有没认过的）是 None。认的结果在各自的
     留底里（stay）：办的事每一句一条（audit.remember），备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认），清单的一行看一次一条
-    （audit.check，认过的照抄）。留底里没有这一项的、还没有留底的，是没认过。"""
+    （audit.check，认过的照抄），它自己写了的、后来改字改成写着的，都是说了。留底里没有这一项的、还没有留底的，是没认过。"""
     ids, memos = [x.id for x in which if isinstance(x, Errand)], [x for x in which if isinstance(x, Memo)]
     out: dict[Told, bool | None] = dict.fromkeys(which)
-    out |= {Check(r["id"]): r["stay"] for r in conn.execute(
-        "SELECT DISTINCT ON (payload->>'item_id') payload->>'item_id' AS id, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-        " AND payload->>'item_id' = ANY(%s) AND erased_by IS NULL AND payload->>'stay' IS NOT NULL ORDER BY payload->>'item_id', seq DESC",
-        (SOURCE, AUDIT_CHECK, SERVER, [x.id for x in which if isinstance(x, Check)]))}
+    out |= {Check(r["id"]): True if r["said"] else False if r["own"] else None for r in conn.execute(
+        "SELECT i AS id, bool_or(payload->'stay' = 'true') AS said, bool_or(payload->>'item_id' = i) AS own FROM records, unnest(%s::text[]) i WHERE source_id = %s"
+        " AND kind = %s AND device_id = %s AND erased_by IS NULL AND payload->>'stay' IS NOT NULL AND (payload->>'item_id' = i OR payload->'was' ? i) GROUP BY i",
+        ([x.id for x in which if isinstance(x, Check)], SOURCE, AUDIT_CHECK, SERVER))}
     out |= {Errand(r["id"]): True if r["said"] else False if r["every"] else None for r in conn.execute(
         "SELECT split_part(s.ext_id, '/', 1) AS id, bool_or(coalesce(a.stay = 'true', false)) AS said, bool_and(coalesce(a.stay = 'false', false)) AS every"
         " FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"

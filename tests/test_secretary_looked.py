@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import random
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -11,10 +13,11 @@ from test_secretary import CHECK, Lh
 from test_secretary_proactive import local
 from test_voice import FakeAsr, memo, sha, worker
 
+from local_helper import erase
 from local_helper.embedder import EmbedderError
 from local_helper.projections import screen, touch
-from local_helper.secretary import AUDIT_CHECK, SERVER, ledger
-from local_helper.secretary.heartbeat import TEMPLATE, load_checklist
+from local_helper.secretary import AUDIT_CHECK, SERVER, ledger, looked
+from local_helper.secretary.heartbeat import TEMPLATE, line_ids, load_checklist
 
 NINE = local(2027, 3, 3, 9)
 
@@ -129,6 +132,18 @@ def test_words_written_later_are_shown_when_they_come(lh, env):
     assert "九点多在回群里的消息" in shown and [x["kind"] for x in a["found"]] == ["screen.hour"] and datetime.fromisoformat(a["since"]) == NINE
     a, _ = look(lh, 270)
     assert a["found"] == []
+
+
+def test_the_database_tidying_up_does_not_hold_it_back(env):
+    """数据库自己收拾表（autovacuum）也开着事务，一开几分钟，它不写一个字：不等它，不然刚给过的又给一遍。别的程序开着的才等。"""
+    with env.pool.connection() as conn:
+        conn.execute("CREATE TABLE public.pg_stat_activity AS SELECT datname, backend_type, xact_start FROM pg_catalog.pg_stat_activity WHERE false")          # 顶替真的那张
+        conn.execute("SET LOCAL search_path = public, pg_catalog")
+        now = conn.execute("INSERT INTO pg_stat_activity VALUES (current_database(), 'autovacuum worker', now() - interval '10 min') RETURNING now()").fetchone()["now"]
+        assert looked.settled(conn) == now
+        conn.execute("INSERT INTO pg_stat_activity VALUES (current_database(), 'client backend', now() - interval '5 min'), ('postgres', 'client backend', now() - interval '9 min')")
+        assert looked.settled(conn) == now - timedelta(minutes=5)
+        conn.rollback()
 
 
 def test_words_being_written_while_it_looks_come_next_time(lh, env):
@@ -259,7 +274,7 @@ def test_without_search_by_meaning_what_it_could_have_found_comes_next_time(lh, 
 
 
 def test_what_did_not_fit_is_not_forgotten_when_search_by_meaning_fails(lh, env, monkeypatch):
-    """上次按意思搜到、没放下的，这次按意思搜没做成：接着留着，不能当看过了。"""
+    """上次按意思搜到、没放下的：这次按意思搜没做成也给，它不靠搜。"""
     n = said(env, "a", "房东：明早能不能去看一下水管", at(20))
     (item,) = load_checklist(lh.tmp / "检查清单.md")
     mark, left = {"seq": env.scalar("SELECT max(seq) FROM records"), "at": env.scalar("SELECT now()").isoformat()}, [{"n": 9, "kind": "note", "seq": n, "t": at(20).isoformat()}]
@@ -272,10 +287,9 @@ def test_what_did_not_fit_is_not_forgotten_when_search_by_meaning_fails(lh, env,
         raise EmbedderError("连不上")
     monkeypatch.setattr(env.embedder, "embed_query", broken)
     a, _ = look(lh, 90)
-    assert a["found"] == [] and [x["seq"] for x in a["left"]] == [n]
+    assert seqs(a) == [n] and a["left"] == []
     monkeypatch.undo()
-    a, _ = look(lh, 150)
-    assert seqs(a) == [n] and a["left"] == [] and look(lh, 210)[0]["found"] == []
+    assert look(lh, 150)[0]["found"] == []
 
 
 def test_the_first_look_without_search_by_meaning(lh, env, monkeypatch):
@@ -303,3 +317,238 @@ def test_the_first_look_without_search_by_meaning_and_nothing_to_look_at(lh, env
     monkeypatch.undo()
     new = said(env, "new", "快递员：放门口了", at(40))
     assert seqs(look(lh, 90)[0]) == [new]
+
+
+# ───────────── 没放下的一直留到给它看 ─────────────
+
+LONG = "这件事说来话长，" * 60
+
+
+def letters(env, n: int, t, word: str = "回我", name: str = "来信") -> None:
+    """n 封长信，第 i 封在 t(i) 那时；一次只装得下二十来封。"""
+    env.w.upload([note(f"{name}{i}", f"第{i:02d}号{name}要{word}。{LONG}", iso(t(i))) for i in range(n)])
+    env.project()
+
+
+def shown(lh, mark: str) -> int:
+    """给模型看的资料里一共出现过几次。"""
+    return sum(mark in t.split("他这次的问题：")[1].split("资料里已经认出")[0] for t in lh.local.asked("从他的个人记录里查到的资料"))
+
+
+@pytest.mark.parametrize("every, line", [(1440, "每天"), (14 * 1440, "每 14 天")])
+def test_what_did_not_fit_waits_however_long_it_takes(lh, env, every, line):
+    """停了十天、每两周才看一次的：没放下的早过了 7 天，还是一封不少、一封一次。"""
+    items(lh, f"- {line}：有没有要我回的消息")
+    look(lh, 0)
+    letters(env, 60, lambda i: at(60 + i * 180))
+    for k in range(5):
+        a, text = look(lh, max(every, 10 * 1440) + k * every)
+        assert len(a["left"]) == 0 or f"还有 {len(a['left'])} 条对得上的这次没放下，下次接着看" in str(lh.local.asked(CHECK)[-1])
+    assert a["left"] == [] and [shown(lh, f"第{i:02d}号来信") for i in range(60)] == [1] * 60
+
+
+def test_what_did_not_fit_does_not_depend_on_the_next_search(lh, env):
+    """下一次模型换了个关键词、又来了几十条更对得上的：没放下的照样先给，新来的也有地方。"""
+    letters(env, 60, lambda i: at(1 + i // 4))
+    first = seqs(look(lh, 30)[0])
+    letters(env, 60, lambda i: at(31 + i // 4), "尽快回复", "新信")
+    lh.local.keywords = ["尽快回复"]
+    a, text = look(lh, 90)
+    assert 5 < text.count("号来信") < 20 < text.count("号来信") + text.count("号新信") and text.count("号新信") > 5
+    assert not {*first} & {*seqs(a)}
+    for k in range(6):
+        a, _ = look(lh, 150 + 60 * k)
+    assert a["left"] == [] and {shown(lh, f"第{i:02d}号{w}") for i in range(60) for w in ("来信", "新信")} == {1}
+
+
+def test_what_did_not_fit_and_is_gone_is_dropped(lh, env):
+    """没放下的几条里，彻底删了的不再留着；改了的给新的那一版。"""
+    letters(env, 60, lambda i: at(1 + i // 4))
+    a, _ = look(lh, 30)
+    left = [env.scalar("SELECT ext_id FROM records WHERE seq = %s", x["seq"]) for x in a["left"]]
+    gone, new = left[0], left[1]
+    t = env.scalar("SELECT t_event FROM records WHERE ext_id = %s", gone)
+    n = env.scalar("SELECT count(*) FROM records WHERE t_event = %s AND kind = 'note'", t)
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(t, t + timedelta(seconds=1), source="iphone:notes", now=at(10**6)), by="测试", screenpipe=None)
+    env.w.upload([note(new, "改过的那一封，要回我", iso(at(20)))])
+    env.project()
+    mark = f"第{int(new.removeprefix('来信')):02d}号来信"
+    for k in range(5):
+        a, _ = look(lh, 90 + 60 * k)
+    assert a["left"] == [] and shown(lh, "改过的那一封") == 1 and shown(lh, mark) == 0
+    assert sum(shown(lh, f"第{i:02d}号来信") for i in range(60)) in range(60 - 1 - n, 60)
+    assert shown(lh, f"第{int(gone.removeprefix('来信')):02d}号来信") == 0
+
+
+def test_what_only_another_way_of_saying_it_matches_is_all_given(lh, env):
+    """只有「别的说法」对得上的（英文邮件），来得多：一样一封不少，放不下的下次接着给。都取来了，不说「每个词只取了……」。"""
+    env.ctx.embedder = lh.ctx.embedder = None
+    lh.local.keywords, lh.local.also = ["回我"], ["overdue"]
+    look(lh, 0)
+    env.w.upload([note(f"f{i}", f"Invoice {i:03d} is overdue, please pay.", iso(at(1 + i))) for i in range(40)] + [note(f"g{i}", f"第 {i} 件，回我", iso(at(1 + i))) for i in range(40)])
+    env.project()
+    a, _ = look(lh, 60)
+    assert len(a["found"]) == 80 and "每个词只取了" not in lh.local.asked(CHECK)[-1]
+
+
+# ───────────── 看到哪儿为止 ─────────────
+
+def test_what_comes_while_the_beat_is_busy_with_something_else(env, tmp_path):
+    """心跳十点开始，先跑别的，10:03 来的一条轮到这一条看时已经在检索里：模型给的止是十点，也要给它看，不然下次算看过了。"""
+    h = Lh(env, tmp_path, proactive_hours="0-24")
+    try:
+        h.client()
+        start = datetime.now().astimezone() - timedelta(minutes=10)
+        h.beat(start - timedelta(hours=2))
+        items(h, "- 每小时：有没有要我回的消息")
+        h.beat(start - timedelta(hours=1))
+        n = said(env, "busy", "房东：明早能不能去看一下水管", start + timedelta(minutes=3))
+        h.local.span = (iso(start - timedelta(hours=1)), iso(start))
+        h.beat(start)
+        env.project()
+        a = env.scalar("SELECT payload FROM records WHERE kind = 'audit.check' ORDER BY seq DESC LIMIT 1")
+        assert seqs(a) == [n]
+    finally:
+        h.stop()
+
+
+def test_a_record_from_a_clock_that_runs_ahead_is_given(lh, env):
+    """手机的钟快了几分钟：那一条的时刻在现在以后，对得上的照样给。"""
+    n = said(env, "ahead", "合同今天要回我", datetime.now().astimezone() + timedelta(days=400))
+    lh.local.span = (iso(at(0)), iso(at(30)))
+    assert n in seqs(look(lh, 30)[0])
+
+
+# ───────────── 改了几个字的那一行 ─────────────
+
+def test_a_line_with_a_few_words_changed_goes_on(lh, env):
+    """改了几个字：从上次看的时候接着看，停的那几个小时里来的不漏，给过的不再给，没放下的接着给。"""
+    items(lh, "- 每小时：有没有要我回的消息")
+    letters(env, 60, lambda i: at(1 + i // 4))
+    a, _ = look(lh, 20)
+    assert a["left"]
+    late = said(env, "late", "合同今天要回我，别忘了", at(40))
+    items(lh, "- 每小时：有没有要我回复的消息，工作的也算")
+    a, _ = look(lh, 5 * 60)
+    assert late in seqs(a) and a["was"]
+    for k in range(5):
+        items(lh, "- 每小时：有没有要我回的消息" + "，家里的也算" * (k % 2))          # 又改，又改回来
+        a, _ = look(lh, 360 + 60 * k)
+    assert a["left"] == [] and shown(lh, "合同今天要回我") == 1 and {shown(lh, f"第{i:02d}号来信") for i in range(60)} == {1}
+
+
+def test_a_new_line_starts_afresh(lh, env):
+    """不像的是新的一行；两行都像一行刚不在了的，只有一行接着看。"""
+    items(lh, "- 每小时：有没有要我回的消息")
+    n = said(env, "n", "合同今天要回我", at(20))
+    assert seqs(look(lh, 30)[0]) == [n]
+    items(lh, "- 每小时：合同签了没有")
+    lh.local.keywords = ["合同"]
+    a, _ = look(lh, 60)
+    assert seqs(a) == [n] and a["was"] == []
+    items(lh, "- 每小时：有没有要我回的消息，工作的", "- 每小时：有没有要我回的消息，家里的")
+    lh.beat(at(90))
+    env.project()
+    with env.pool.connection() as conn:
+        one, two = (r["was"] for r in conn.execute("SELECT payload->'was' AS was FROM records WHERE kind = 'audit.check' ORDER BY seq DESC LIMIT 2"))
+        assert sorted([len(one), len(two)]) == [0, 1]
+        lines = load_checklist(lh.tmp / "检查清单.md")
+        assert sorted(len(line_ids(conn, x, lines)) for x in lines) == [1, 2]                      # 再看也还是这样
+
+
+def test_what_the_list_said_is_known_to_every_line(lh, env):
+    """告诉过他的：改了那一行、换了一行，都知道说过。它自己说的那一句不当新资料。"""
+    items(lh, "- 每小时：有没有要我回的消息")
+    lh.local.answers[CHECK] = {"tell": True, "message": "合同今天要回，回我一声。", "alert": "回合同"}
+    n = said(env, "n", "合同今天要回我，别忘了", at(20))
+    look(lh, 30)
+    lh.local.answers[CHECK] = {"tell": False, "message": "", "alert": ""}
+    items(lh, "- 每小时：合同签了没有")
+    a, text = look(lh, 60)
+    assert seqs(a) == [n] and "回我一声" not in text and "合同今天要回，回我一声。" in lh.local.asked(CHECK)[-1].split("以前发给他的消息")[1]
+
+
+def test_a_long_message_copied_whole_does_not_stop_the_line(lh, env):
+    """只在本机看，什么都不发：模型把一条长短信原样抄进资料，照样看完。"""
+    text = "回我：" + "，".join(f"第{i}样东西下周三上午十点以前带到物业办公室" for i in range(12))
+    n = said(env, "n", text, at(20))
+    lh.local.prepare = {"materials": [text], "question": "有没有要我回的消息", "entities": []}
+    a, _ = look(lh, 30)
+    assert a["error"] is None and seqs(a) == [n] and text in lh.local.asked(CHECK)[-1]
+
+
+# ───────────── 随便来 ─────────────
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_everything_due_is_given_once_whatever_happens(lh, env, monkeypatch, seed):
+    """一条清单看 30 次，中间随便来：早的、晚到的、同一毫秒的、改成新的一版的；停机几天，关键词换了，清单改了几个字，按意思搜断了，模型答坏了，彻底删了一条。
+    该给的（头一次看得到它的时候，对得上那时的关键词）都给过一次，没变过的没给第二次。"""
+    rng, broken, embed = random.Random(seed), False, env.embedder.embed_query
+    words, lines = ["回我", "合同", "电话"], ["有没有要我回的消息", "有没有要我回复的消息", "有没有要我回的消息，工作的也算", "有没有要我回的消息，工作的、家里的都算"]
+
+    def meaning(q):
+        if broken:
+            raise EmbedderError("连不上")
+        return embed(q)
+    monkeypatch.setattr(env.embedder, "embed_query", meaning)
+    lh.local.keywords = words
+    now, last, n, state, seen = 0, 0, 0, {}, {}               # state：记录 → 它现在这一版的记号；seen：记号 → 给过几次
+    due, waiting, dead = set(), {}, set()                      # waiting：还没有一次看成过的记号 → 它的字
+    ok = lh.local.answers[CHECK]
+    look(lh, 0)
+
+    def later(m: int) -> int:
+        """夜里（21 点到 9 点）不看：第二天早上再看。"""
+        return m if m % 1440 < 720 else (m // 1440 + 1) * 1440
+
+    def once(minutes: int) -> dict:
+        lh.local.answers[CHECK] = "写到一半" if (bad := rng.random() < .1) else ok
+        a, text = look(lh, minutes)
+        assert bool(a["error"]) == bad
+        if not bad:
+            for m in set(re.findall(r"记号\d{4}", text)):
+                seen[m] = seen.get(m, 0) + 1
+            due.update(m for m, x in waiting.items() if any(w in x for w in lh.local.keywords))
+            waiting.clear()
+        return a
+    for i in range(30):
+        last, now = now, later(now + (rng.randrange(8, 13) * 1440 if rng.random() < .1 else 60))
+        batch, same = [], rng.randrange(last, now) if last < now else now
+        for _ in range(60 if rng.random() < .15 else rng.randrange(0, 12)):
+            n += 1
+            t = {0: rng.randrange(last - 6 * 1440, last), 1: same}.get(rng.randrange(4), rng.randrange(last, now))
+            ext = rng.choice(sorted(state)) if state and rng.random() < .1 else f"r{n}"
+            mark = f"记号{n:04d}"
+            old = state.get(ext)
+            waiting.pop(old, None)
+            due.discard(old)                                   # 换了一版：旧的那一版给没给过都行
+            state[ext] = mark
+            text = f"{mark} {rng.choice(words + ['散步'])}：{'说来话长，' * rng.choice([0, 5, 60])}"
+            waiting[mark] = text
+            batch.append(note(ext, text, iso(at(t)), t_captured_ms=ledger.ms(at(now)) + n))
+        for b in batch:                                        # 一次请求里同一条的两版，分开送
+            env.w.upload([b])
+        env.project()
+        if state and rng.random() < .2:
+            ext = rng.choice(sorted(state))
+            t = env.scalar("SELECT t_event FROM records WHERE ext_id = %s ORDER BY seq DESC LIMIT 1", ext)
+            hit = {r["ext_id"] for r in env.r.get("/v1/records", kind="note", limit=1000)["records"] if datetime.fromisoformat(r["t_event"].replace("Z", "+00:00")) == t}
+            erase.execute(env.pool, env.ctx.blobs, erase.Scope(t, t + timedelta(milliseconds=1), source="iphone:notes", now=at(10**6)), by="测试", screenpipe=None)
+            for x in hit:
+                waiting.pop(state[x], None)
+                due.discard(state[x])
+                dead.add(state.pop(x))
+            env.project()
+        if rng.random() < .3:
+            lh.local.keywords = rng.sample(words, rng.randrange(1, 4))
+        if rng.random() < .2:
+            items(lh, "- 每小时：" + rng.choice(lines))
+        broken = rng.random() < .2
+        once(now)
+    broken = False
+    for _ in range(30):                                        # 不再来新的：把没放下的给完
+        now = later(now + 60)
+        if not once(now)["left"] and not waiting:
+            break
+    assert len(due) > 60 and sorted(m for m in due if m not in seen) == [], "该给的没给"
+    assert {m: k for m, k in seen.items() if k > 1} == {}, "没变过的又给了"

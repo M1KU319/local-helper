@@ -88,7 +88,7 @@ def do_it(lh: Lh, *, close: bool = True) -> Run:
     folder = Path(lh.settings.errand_dir) / RUN
     folder.mkdir(parents=True)
     run = Run(folder, SAID).facts()
-    at(run, "基本信息")
+    at(run, "基本信息", text=run.state["text"] + "\n第 1 步，共 3 步")
     run.pre("open", {"url": f"https://{SITE}/apply"})
     run.post("mcp__errand__open", {"url": f"https://{SITE}/apply"}, f"t{run.n}")
     run.put("e1", T, "姓").put("e2", T, "职业").put("e3", "button", "下一步", form=POST).put("e4", T, "称谓")

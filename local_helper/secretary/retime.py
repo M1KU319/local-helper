@@ -183,7 +183,7 @@ def _new(said: str, now: datetime) -> tuple[list[Word], list[Word]]:
         raise phrase.puzzled(ws) if ws else Unclear("没说改到什么时候")
     day = ws[:m.end(1)] if m[1] else []
     if m[1] == "S" and (last := phrase.month_end(ws[0].v)):      # 「改到月底」：最后一天
-        day = [Word("D", ws[0].a, ws[0].b, ws[0].said, [last])]
+        day = [Word("D", ws[0].a, ws[0].b, ws[0].said, (last,))]
     return day, ws[m.start(2):]
 
 
@@ -680,7 +680,7 @@ def _since(t: str, now: datetime) -> date | None:
 # 听着像只是这一次、这一阵的字。没有「以后」「每次」一起说的，不当成以后都这样
 FOR_NOW = re.compile("先(?!生)|再|临时|暂时|这么一回|就一[次回]|[几两二三四五六七八九十0-9]{1,5}[次回]|停(?:[几一两二三四五六七0-9]|一?阵)|[吃喝练学背做跑打交洗去写看]过|已经|等会|待会|一会儿|现在|单独|最近|"
                      "节假日|假期|放假|在(?:开会|忙|外面|路上)|有事|没空|出差|生病|感冒")
-FOR_GOOD = re.compile("以后|往后(?![推挪移延])|今后|从此|每[次天周月年回]|一直|固定|永远|再也|长期|彻底")
+FOR_GOOD = re.compile("(?:以后|往后|今后)(?![推挪移延]|的?(?:以后|到时候?)?再[说看讲定议想])|从此|每[次天周月年回]|一直|固定|永远|再也|长期|彻底")
 
 
 def is_once(said: str | None, which: str | None, text: str, flagged: bool, now: datetime, name: str = "") -> bool:

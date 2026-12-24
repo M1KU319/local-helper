@@ -263,7 +263,7 @@ def test_chat_cancel_retime_undo_and_the_undo_button(lh, env):
     assert head(env, rid)["status"] == "active" and len(corrs(env)) == 1
     # 没说清是哪一条：不动，请云端问
     talk(lh, c, conv, "那个不用了", [{"target": None, "action": "cancel", "when": None, "reason": None}])
-    assert head(env, rid)["status"] == "active" and found(cloud_user(lh), "没说清是哪一条，没动。请问他是哪一条")
+    assert head(env, rid)["status"] == "active" and found(cloud_user(lh), "，交房租），没动。请问他是哪一条")
     # 改到下午三点：没说哪天的照那条提醒原来那天
     talk(lh, c, conv, "改成下午三点", [{"target": "r1", "action": "retime", "when": "下午三点", "reason": None}])
     new = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone()
@@ -363,7 +363,7 @@ def test_a_message_that_changes_a_reminder_does_not_build_it_again(lh, env):
     talk(lh, c, conv, "明天提醒我买鸡蛋那条，改成买牛奶，后天再提醒我交水费", [reword("r1", "买牛奶")])
     assert sorted(lh.scalar("SELECT json_agg(text) FROM chat_reminders")) == ["买牛奶", "交水费"]
     assert head(env, rid)["text"] == "买牛奶"
-    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-6+fixed1"
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-7+fixed1"
 
 
 def test_chat_reword_of_a_repeating_reminder_and_of_a_followup(lh, env):
@@ -521,7 +521,7 @@ def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     ("六点的快递不用了", "取快递", None, [], []),                                    # 说了几点的：那条不是六点
     ("快递那两个都取消", "取快递", None, ["寄快递给表弟"], []),                      # 两条都要改
     ("刚才说的快递那个不用了", "取快递", None, [], []),                              # 刚才：这个对话里的
-    ("那个不用了", "取快递", None, [], []),                                          # 没说是什么事：听模型的
+    ("那个不用了", "取快递", None, [], []),                                          # 没说是什么事：这里不比，pointed 判
     ("鸡蛋不用买了", "买鸡蛋", None, [], []),
     ("买鸡蛋那条取消", "买鸡蛋", None, [], []),                                      # 说全了这条，那条没有
     ("鸡蛋那条取消", "买鸡蛋", None, [], ["买鸡蛋和牛奶"]),
@@ -1223,7 +1223,7 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
         assert p.startswith(plain) and "他定下的习惯" not in p and "h1" not in p
     assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1") \
         == followups.INFER_VERSION
-    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-6"
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1") == "asked-7"
     assert found(cloud_user(lh), "他的习惯（他要你照着办的）：", r"\\n- 跟进的事都放在晚上问")
     # 口述备忘
     lh.local.answers[MEMO] = {"reminders": []}
@@ -1257,7 +1257,7 @@ def test_correct_prompt_and_checks():
     now = datetime(2026, 12, 9, 14, 20).astimezone()
     p = correct.prompt(now, "那个不用了", {"r1": {"show": "提醒「交房租」"}})
     assert "r1：提醒「交房租」" in p and "{" not in p.split("只输出一个 JSON：", 1)[0].replace("{\"changes\": []}", "")
-    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "which": None, "reason": " "}
+    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "which": None, "reason": " ", "after": "没有"}
     assert correct.check({"changes": [one]}) == [{**one, "what": "买牛奶", "reason": None}]
     for bad in ({**one, "action": "delete"}, {**one, "once": None}):
         with pytest.raises(BadAnswer):

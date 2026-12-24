@@ -25,7 +25,7 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
 from local_helper.secretary.heartbeat import TEMPLATE
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
@@ -580,9 +580,9 @@ def held_line(lh, env, c, kind: str, line: str) -> None:                 # noqa:
     seen_all(lh, env)
 
 
-def listed(env, text: str, seen: set, status: str = "active") -> None:
-    """清单上的一条跟进。"""
-    rid = inferred(env, text, datetime.now().astimezone() + timedelta(days=3))
+def listed(env, text: str, seen: set, status: str = "active", *conv: str) -> None:
+    """记着的一条跟进（conv：在哪个对话里建的）。"""
+    rid = inferred(env, text, datetime.now().astimezone() + timedelta(days=3), *conv)
     with env.pool.connection() as conn:
         p = ledger.head(conn, REMINDER, rid)["payload"]
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {**p, "status": status, "seen": consent.pack(seen)}, ledger.now_ms())], 1 << 20)
@@ -658,6 +658,23 @@ def test_a_line_on_the_check_list_he_said_to_keep_in(lh, env, tmp_path, line):  
     assert pushed(lh, c, 2) == ["大提琴可以取了" if line == "大提琴修好了没有" else consent.QUIET] * 2
     p = asked(lh, env, c, "大提琴可以")
     goes_out(p, PROACTIVE, "大提琴可以去取了") if line == "大提琴修好了没有" else kept_back(p, PROACTIVE, "大提琴可以")
+
+
+@pytest.mark.parametrize("now, kept", [("大提琴修好了没有，这件事别告诉别人", True), ("大提琴修好了没有呀", False), ("水电费交了没有，这件事别告诉别人", False)])
+def test_a_line_on_the_check_list_he_added_it_to(lh, env, tmp_path, now, kept):         # noqa: F811
+    """清单上的一行说过一句，他后来在那一行里补上别告诉别人：再看到它的时候起，说过的那句也不发。改的是别的字、换成了另一件事的，照发。"""
+    c = lh.client()
+    listing(tmp_path, "- 每小时：大提琴修好了没有")
+    lh.local.answers[CHECK] = {"tell": True, "message": "大提琴可以去取了。", "alert": "大提琴"}
+    t = datetime.now().astimezone().replace(hour=10, minute=0)
+    lh.beat(t)
+    goes_out(asked(lh, env, c, "大提琴可以"), PROACTIVE, "大提琴可以去取了")
+    listing(tmp_path, f"- 每小时：{now}")
+    lh.local.answers[CHECK] = {"tell": False, "message": "", "alert": ""}
+    lh.beat(t + timedelta(hours=1))
+    lh.now = None
+    p = asked(lh, env, c, "大提琴可以")
+    kept_back(p, PROACTIVE, "大提琴可以") if kept else goes_out(p, PROACTIVE, "大提琴可以去取了")
 
 
 def test_a_line_on_the_check_list_he_wrote_wrong(lh, env, tmp_path):     # noqa: F811
@@ -1120,7 +1137,9 @@ def test_a_new_line_that_borrows_from_a_held_one(lh, env, said, line, held):    
 
 @pytest.mark.parametrize("said, change, turns", [
     ("改成去青栎公司", {"action": "reword", "what": "去青栎公司谈跳槽"}, 1), ("加上琴弓", {"action": "reword", "what": "去取大提琴和琴弓"}, 2),
-    ("改到明天下午四点，我得去谈那件事", {"action": "retime", "when": "明天下午四点", "reason": "要去青栎公司谈跳槽"}, 3)], ids=["没改，备注里引着", "照他说的改了", "改了，原因里有"])
+    ("改到明天下午四点，我得去谈那件事", {"action": "retime", "when": "明天下午四点", "reason": "要去青栎公司谈跳槽"}, 3),
+    ("改成后一天", {"action": "retime", "when": "后一天"}, 2), ("琴弓也写上", {"action": "reword", "what": "琴弓"}, 2)],
+    ids=["没改，备注里引着", "照他说的改了", "改了，原因里有", "程序算的几月几日", "原来的留着，往里加"])
 def test_a_reminder_changed_with_words_of_another(lh, env, said, change, turns):      # noqa: F811
     """改一条提醒，模型摘的几样里补进了清单上另一条扣着的提醒的字：这一轮在本机答；改了的，这一条、那处改动也出自那一条。没补的照常发。"""
     c = lh.client()
@@ -1137,6 +1156,56 @@ def test_a_reminder_changed_with_words_of_another(lh, env, said, change, turns):
     p, [r] = head(env, conv, 2), [r for r in reminders(env) if r["conversation_id"] == conv]
     assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
     assert (WORD in p["local_note"], "没动" in p["local_note"]) == (turns == 1, turns == 1) and len(r["seen"]["turns"]) == turns
+
+
+@pytest.mark.parametrize("target", ["r1", "r2", None])
+@pytest.mark.parametrize("held", [True, False])
+def test_the_ones_he_may_have_meant(lh, env, target, held):              # noqa: F811
+    """「那条取消吧」，没说是哪一条：备注里列着刚说到的几条请他说清楚。里面有一条扣着的，不管模型指的是哪条，这一轮在本机答；都能发的照常。"""
+    c = lh.client()
+    chat(lh, c, kept := uid(), SAID)
+    chat(lh, c, free := uid(), "我在学吉他", cloud=["好的。"])
+    chat(lh, c, conv := uid(), "下周事情多", cloud=["好。"])
+    listed(env, "给青栎公司回信", {(kept if held else free, 1)}, "active", conv)
+    listed(env, "取大提琴", {(free, 1)}, "active", conv)
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{"target": target, "action": "cancel", "what": None, "when": None, "which": None, "once": False, "reason": None}]}
+    chat(lh, c, conv, "那条取消吧", cloud=None if held else ["你说的是哪一条？"])
+    lh.local.correct = False
+    p = head(env, conv, 2)
+    assert "给青栎公司回信" in p["local_note"] and "取大提琴" in p["local_note"] and "请问他是哪一条" in p["local_note"]
+    assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
+    assert {r["status"] for r in reminders(env)} == {"active"}
+    lh.local.correct, lh.local.answers[CORRECT]["changes"][0]["target"] = True, "r1"
+    chat(lh, c, conv, "剩下的都删了", cloud=None if held else ["哪几条？"])             # 上一轮列的两条，模型只指了一条
+    lh.local.correct = False
+    p = audit(env, AUDIT_CORRECT, conv, 3)
+    assert "给青栎公司回信" in p["local_note"] and "取大提琴" in p["local_note"] and [kept if held else free, 1] in p["seen"]["turns"]
+    assert {r["status"] for r in reminders(env)} == {"active"}
+
+
+def audit(env, kind: str, conv: str, turn: int) -> dict:
+    with env.pool.connection() as conn:
+        return ledger.head(conn, kind, f"{conv}/{turn}")["payload"]
+
+
+@pytest.mark.parametrize("when, borrowed", [("下午四点", True), ("后天下午四点", False)], ids=["没说哪天", "说了哪天"])
+def test_the_day_of_the_one_before(lh, env, when, borrowed):             # noqa: F811
+    """上一轮说到的一条是扣着的，接着「再加一个，下午四点提醒我去超市」：备注里问他是今天，还是那一条的那天。那天是从它来的，这一轮就也出自它；
+    他自己说了哪天的，不算。"""
+    c = lh.client()
+    chat(lh, c, kept := uid(), SAID)
+    chat(lh, c, conv := uid(), "下周事情多", cloud=["好。"])
+    listed(env, "取大提琴", {(kept, 1)}, "active", conv)
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{"target": None, "action": "cancel", "what": None, "when": None, "which": None, "once": False, "reason": None}]}
+    chat(lh, c, conv, "那条取消吧")
+    lh.local.correct = False
+    remind(lh, ("去超市", when))
+    chat(lh, c, conv, f"再加一个，{when}提醒我去超市")
+    remind(lh)
+    a, day = audit(env, AUDIT_ASKED, conv, 3), datetime.now().astimezone() + timedelta(days=3)
+    assert (f"{day.month} 月 {day.day} 日" in a["local_note"], [kept, 1] in a["seen"]["turns"]) == (borrowed, borrowed), a["local_note"]
 
 
 @pytest.mark.parametrize("said, what, held", [("去谈跳槽那件事", "去青栎公司谈跳槽", True), ("去谈那件事", "去谈那件事", False)])

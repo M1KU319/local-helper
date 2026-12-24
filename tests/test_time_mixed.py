@@ -81,7 +81,7 @@ def check(parts: list[str], join: str, taken: str) -> str | None:
     said = join.join(parts)
     text = said + "提醒我吃药"
     key = "repeat" if "每" in taken or "工作日" in taken else "when"
-    it = {"what": "吃药", "when": None, "repeat": None, "until": None, "deadline": False, key: taken}
+    it = {"what": "吃药", "when": None, "repeat": None, "until": None, "deadline": False, "after": "没有", key: taken}
     ws, why = asked.judge(it, text, NOW)
     if why:
         return None

@@ -230,7 +230,7 @@ def sources(*folders: str) -> Iterator[tuple[str, str]]:
     """这些文件夹里的程序：（相对路径，内容）。"""
     for folder in folders:
         for f in sorted((ROOT / folder).rglob("*")):
-            if f.is_file() and f != Path(__file__) and f != Path(testdb.__file__) and (
+            if f.is_file() and ".build" not in f.parts and f != Path(__file__) and f != Path(testdb.__file__) and (       # .build：swift 编出来的
                     f.suffix in (".py", ".sh", ".mjs", ".js", ".sql", ".swift", ".yml", ".plist") or f.name in ("Makefile", "login")):
                 yield str(f.relative_to(ROOT)), f.read_text()
 
@@ -247,7 +247,7 @@ def test_nothing_else_clears_or_drops_a_database():
     assert found == []
     for name, text in sources("tests", "scripts", "collectors", "errand", "app", "local_helper"):
         for m in re.finditer(r"pg_(?:terminate|cancel)_backend\((.{0,120})", text, re.S):
-            assert m[1].startswith("pid) FROM pg_stat_activity WHERE datname = current_database()"), name
+            assert m[1].startswith(("pid) FROM pg_stat_activity WHERE datname = current_database()", "pg_backend_pid())")), name        # 只断这个库的，或者只断它自己这一条
 
 
 def test_every_script_that_can_reach_a_database_goes_through_testdb_or_only_reads():

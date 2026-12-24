@@ -40,7 +40,7 @@ def later(lh, by: timedelta = HOURS) -> None:
 
 
 def one(what: str, said: str | None, repeat: str | None = None, until: str | None = None) -> dict:
-    return {"what": what, "when": said, "deadline": False, "repeat": repeat, "until": until}
+    return {"what": what, "when": said, "deadline": False, "repeat": repeat, "until": until, "after": "没有"}
 
 
 def settled(text: str, *its: dict, now: datetime = NOON, real: datetime = NOON + HOURS, **kw) -> tuple[list[str], list[dict]]:

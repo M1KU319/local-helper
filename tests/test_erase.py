@@ -1053,7 +1053,7 @@ def test_image_rules(env):
     assert "没有规则，什么都不删" in out and not env.ctx.erase_rules.exists()
     assert job.step() == erase.TICK
     assert erase.load_rules(env.ctx.erase_rules) == [] and "## 只删图" in env.ctx.erase_rules.read_text()
-    assert env.r.get("/v1/records", kind="ledger.erase")["records"] == []
+    assert "ledger.erase" not in {r["kind"] for r in env.r.get("/v1/records", limit=1000)["records"]}
     state = lambda: next(x for x in env.r.status()["projections"] if x["name"] == "erase_rules")["state"]   # noqa: E731
     assert state()["next_at"] == "2026-12-09T12:00:00+00:00"
 

@@ -274,7 +274,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 `errand.step` 的 `payload`：
 
 - `do`：`open`、`fill`、`click`。`state`：`doing`（放行了）、`asking`（停下来问了）→ `done`、`refused`（他没点头，`answer` 是他接着说的那句）、`failed`（`error`）；`done` 带着 `late`（`true`）的，做成没有不知道（网页一直没回话，或者动过网页以后停了、报错了）；填的一格带着 `left`（`true`）的，填完网页自己走了，可能就此交上去了；`denied` 是关卡拦下的，不带填的值。
-- 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`form`（点的是表单里的按钮：`method` 是网页写着怎么交，没写是 `null`；`host` 是交到哪个网站；不在表单里是 `null`）、`cell`（同一格的记号，填过几次都一样）。
+- 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`form`（点的在一张表单里：`method` 是网页写着怎么交，没写、按钮自己不交的是 `null`；`host` 是交到哪个网站；不在表单里是 `null`）、`cell`（同一格的记号，填过几次都一样）。
 - 填的：`value`（填上以后网站上的值）、`typed`（打进去的；网页把它截短了、换成别的了才有，这时 `exact` 是 `false`）、`basis`（`said`、`about_me`、`habit`、`page`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文：`line` 是他说的那一整句、记着的那一整条，他那一句太长的两头截掉；`words` 是模型引的那几个字，引的就是整句的没有）、`exact`（值原样在原文里是 `true`，推出来的是 `false`）、`how`（怎么推的，推出来、翻译过来的才有）、`whose`（依据说的是别人、这一格又没说是问别人的才有：他话里的那个称呼；替别人办的事上说的是他自己，写「你自己」）。`basis` 是关卡认定的：模型写 `guess`、`source` 里却有真编号或者引了他的原话，记成那一种；都没有的，和值里有数、引的那几处里却没有数的，是 `guess`。
 - 问的：`why`（当时给他看的清单；没停下来问是 `null`）、`new_site`（要去他没点过名的哪个网站）。
 - `errand`、`session`、`turn`、`model`、`prompt`（提示词的版本）。
@@ -310,17 +310,19 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | 接口 | 作用 |
 |---|---|
 | `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`）和丢了的（`lost`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、文件库里少了几个文件（`erase_rules` 的 `state.files_check`，第 2 节）、用的哪个向量模型（`embedder`） |
-| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。`keyword`、`vector` 里的 `behind`：收到了、还没整理进检索的有几条（最多数到 10000）；`failed`：整理时出错、搜不到的有几条。不是 0 就可能没查全。全天的日程另有 `start_day`、`end_day` |
+| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。`keyword`、`vector` 里的 `behind`：收到了、还没整理进检索的有几条（最多数到 10000）；`failed`：整理时出错、搜不到的有几条。不是 0 就可能没查全。全天的日程另有 `start_day`、`end_day`。号码（单号、电话：几组字母、数字，中间一个空格或横线，连起来 6 到 24 个字、有数字，字母组最多 4 个字；记录里的要大写）连着写、分开写都搜得到 |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
 | `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）；邮件另有 `text`（标题、发件人、收件人、抄送、日期、附件名、正文，从原文里取）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
-| `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧 |
+| `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧。`behind`、`failed` 同上，说的是片段：还没切成片段的、切的时候出错的有几条 |
+| `GET /v1/summaries?level=hour&from=…&to=…` | 每小时、每天的总结（`level` 是 `hour`、`day`，不写两种都给）。也带 `behind`、`failed` |
 | `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4、图删了、文件库里没有那个文件时 404 |
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件；文件库里没有（登记着、文件没了的也是）：404 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总；最多 `limit` 个（默认 10000），还有没给出来的，`truncated` 是 `true` |
-| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天。邮件里写了几点、没写时区（或者认不出）的：`t_start`、`t_end` 空着，原话在 `data` 里，排在最后，按时间段查不到，按编号查得到；给了 `from`、`to` 时，`undated` 是这样说不准在不在那段里的有几条 |
+| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天。邮件里写了几点、没写时区（或者认不出）的：`t_start`、`t_end` 空着，原话在 `data` 里，排在最后，按时间段查不到，按编号查得到；给了 `from`、`to` 时，`undated` 是这样说不准在不在那段里的有几条。也带 `behind`、`failed`（日历、邮件里的事件两个投影器，照慢的那个算） |
 
 `from`、`to` 写 ISO 时间（不写时区按 UTC）、毫秒时间戳（11 到 13 位数字）或秒时间戳（10 位）；别的写法回 422。
+`from` 不早于 `to`、筛的 `kind`、`source`、`type` 从来没有过（多半是写错了）：也回 422，写着有哪些可用，不给空的。事件还没整理完时（`behind` 不是 0），没见过的 `type` 照样给空的：说不准有没有。
 
 每个读接口的结果里都有 `freshness`：每个相关来源最后一次收到数据的时间（`last_received`），
 和它送来的数据里最新一条发生的时间（`last_event`；收到的时候还没发生的不算：日历里以后的事、日期写错的信）。按来源筛选时只列那个来源；按种类筛选时列记录过这些种类的来源；

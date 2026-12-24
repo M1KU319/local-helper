@@ -94,12 +94,49 @@ def test_which_year_he_means(q, past, year):
 @pytest.mark.parametrize("text, day, days", [
     ("那个旧沙发我要了，14 号傍晚六点过来搬", "2026-12-05", "14 号 12-14"), ("demo is moving to Monday 14th, 10:30", "2026-12-08", "14th 12-14"),
     ("23–26 Dec, 1 room", "2026-12-01", "23–26 Dec 12-23、23–26 Dec 12-24、23–26 Dec 12-25、23–26 Dec 12-26"),
-    ("26 Dec – 28 Dec", "2026-12-09", "26 Dec 12-26、26 Dec 12-27、28 Dec 12-28"), ("12 月 26 日（周六）到 27 日", "2026-12-09", "12 月 26 日（周六）到 27 12-26、12 月 26 日（周六）到 27 12-27"),
+    ("26 Dec – 28 Dec", "2026-12-09", "26 Dec 12-26、26 Dec 12-27、28 Dec 12-28"), ("12 月 26 日（周六）到 27 日", "2026-12-09", "12 月 26 日（周六）到 27 日 12-26、12 月 26 日（周六）到 27 日 12-27"),
     ("Fri 8 January 08:30", "2026-12-01", "8 January 01-08"), ("2 号交房租", "2026-12-05", "2 号 01-02"), ("December 14, 2026 / 14/12/2026", "2026-12-08", "December 14, 2026 12-14、14/12/2026 12-14"),
     ("下周三去博物馆，明天打电话", "2026-12-08", "下周三 12-16、明天 12-09"),
+    *((f"{a}{b}", "2026-12-24", f"{b} {c}") for a, b, c in (                                    # 前面的「到」不是「A 到 B」的
+        ("面试改到 ", "30 号", "12-30"), ("牙医挪到", "29号", "12-29"), ("会议推到 ", "5 号", "01-05"), ("住到 ", "28 号", "12-28"), ("延到 ", "30 日", "12-30"), ("从今天到 ", "30 号", "12-30"))),
+    ("28 号改到 30 号", "2026-12-24", "28 号 12-28、30 号 12-30"), ("29 号机场接人，30 号门诊，28 号线上会", "2026-12-24", "29 号 12-29、30 号 12-30、28 号 12-28"),
+    ("我是 26 号飞，手术排在 28 号，入住 29 号，27 号台风登陆", "2026-12-24", "26 号 12-26、28 号 12-28、29 号 12-29、27 号 12-27"),
+    ("老宋：14 号来搬", "2026-12-08", "14 号 12-14"), ("面试（30 号）", "2026-12-24", "30 号 12-30"),
+    ("二十九号交表，十号开学", "2026-12-24", "二十九号 12-29、十号 01-10"), ("一月五号签合同，十二月三十一日关门", "2026-12-24", "一月五号 01-05、十二月三十一日 12-31"),
+    ("圣诞节那天来我家，平安夜加班", "2026-12-20", "圣诞节 12-25、平安夜 12-24"), ("元旦前交", "2026-12-24", "元旦 01-01"), ("除夕回家，春节的票，中秋去过了", "2026-12-24", "除夕 02-05、春节 02-06、中秋 09-25"),
+    ("今年除夕", "2027-01-10", "今年除夕 02-05"), ("明年国庆，2027 年清明", "2026-12-24", "明年国庆 10-01、2027 年清明 04-05"),
+    ("30/12 parcel, 12/28 交论文, 2026/12/30", "2026-12-24", "30/12 12-30、12/28 12-28、2026/12/30 12-30"), ("5/1, 12/3", "2026-12-24", ""),      # 说不准哪个是月
+    ("下周末去曼城", "2026-12-24", "下周末 01-02、下周末 01-03"), ("周末搬家", "2026-12-24", "周末 12-26、周末 12-27"), ("周末过得真快", "2026-12-27", "周末 12-27"),
+    *((x, "2026-12-24", "") for x in (
+        "住三号楼，文三路 14 号到 20 号，3 号楼到 14 号，走到 14 号，1-14 号，五号电池，14 号线，30 号车厢，第三号，一百二十号", "文三路（14 号），五一路 14 号，国庆路，中山街到 15 号",       # 路名、楼号
+        "门牌 26 号，门牌号：26 号，工号是 26 号，座位 26 号，我住 26 号，我排在 26 号", "我是 26 号，他是 27 号。你是 28 号", "26 号窗口，27 号技师，28 号球衣，26 号文件，27 号公交，26 号台风",
+        "£30/12，第 30/12 页，30/12/45，24/7 open，v30/12，版本 12.30，3-2 赢了，21/15，30/12 cm", "3 到 5 日发货，三日内，一月 3 次，iPhone 29 日元",
+        "周五一起吃饭，十五一个，圣诞树到了，春节快乐，每个周末，周末愉快")),
     ("桐庐县芦茨村 37 号，文三路 14 号，14 号楼，1-14 号，Oral-B 14 people, 14:30, £14, 14.5", "2026-12-08", "")])       # 门牌、钟点、价钱
 def test_the_days_a_record_talks_about(text, day, days):
     assert "、".join(f"{said} {on:%m-%d}" for said, on in sorted(when.named_days(text, date.fromisoformat(day), True), key=lambda x: (text.find(x[0]), x[1]))) == days
+
+
+@pytest.mark.parametrize("text, first, last", [
+    ("23 号到 31 号健身房关门", "2026-12-23", "2026-12-31"), ("23号-26号", "2026-12-23", "2026-12-26"), ("23 到 26 号休息", "2026-12-23", "2026-12-26"), ("二十三号至三十一号", "2026-12-23", "2026-12-31"),
+    ("30 号到 2 号去曼城", "2026-12-30", "2027-01-02"), ("23 号到 1 月 2 号放假", "2026-12-23", "2027-01-02"), ("十二月二十九号到三十一号", "2026-12-29", "2026-12-31"),
+    ("12 月 28 日到 2 日", "2026-12-28", "2027-01-02"), ("Closed Dec 28–2", "2026-12-28", "2027-01-02"), ("28/12 - 30/12", "2026-12-28", "2026-12-30"), ("28 Dec-2 Jan", "2026-12-28", "2027-01-02"),
+    ("1 号到 1 月 5 号", "2027-01-01", "2027-01-05"), ("28–2 Jan", "2027-01-02", "2027-01-02")])          # 前一个数是哪个月的认不出：只认后面那天
+def test_every_day_between_two_days_is_talked_about(text, first, last):
+    a, b = date.fromisoformat(first), date.fromisoformat(last)
+    assert {on for _, on in when.named_days(text, date(2026, 12, 24))} == {a + timedelta(days=i) for i in range((b - a).days + 1)}
+
+
+def test_the_year_of_a_feast_he_named_is_that_year():
+    assert when.named_days("去年圣诞在曼城过的，2025 年国庆", date(2026, 12, 24)) == [("去年圣诞", date(2025, 12, 25)), ("2025 年国庆", date(2025, 10, 1))]
+
+
+@pytest.mark.parametrize("a, b, days", [
+    ("2026-12-09T18:00", "2026-12-10T04:00", ["2026-12-09"]), ("2026-12-09T00:00", "2026-12-10T00:00", ["2026-12-09"]), ("2026-12-10T00:00", "2026-12-10T05:00", ["2026-12-10"]),          # 今晚、今天、明天凌晨
+    ("2026-12-09T18:00", "2026-12-10T12:00", ["2026-12-09", "2026-12-10"]), ("2026-12-08T00:00", "2026-12-09T04:00", [])])
+def test_the_small_hours_belong_to_the_day_before(a, b, days):
+    now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
+    assert [f"{d}" for d in when.days_ahead(*(datetime.fromisoformat(x).replace(tzinfo=now.tzinfo) for x in (a, b)), now, 14)] == days
 
 
 @pytest.mark.parametrize("said, right", [      # 资料里没写这几个日期，也没写星期几：照日期改星期几
@@ -124,7 +161,12 @@ def test_weekdays_in_an_answer_follow_the_calendar(said, right):
     ("12-06（周六）和 12-07（周一）", "12 月 6 号我做了什么；周六", "12-06（周日）和 12-07（周一）"),
     *((x, "周一 11:20；12-04 周五 11:30；周一那天", x) for x in ("不是在周一，是 12 月 4 日（星期五）11:30", "不是周一，是 12 月 4 日", "不是上周一，是 12 月 4 日", "你说的周一，是 12 月 4 日说的",
                                                                 "不是周一是 12 月 4 日", "周一（12 月 4 日，周五才对）")),                 # 说的是两天：不改
-    ("周一是 12 月 8 日", "周一开会", "周一是 12 月 7 日")])
+    ("周一是 12 月 8 日", "周一开会", "周一是 12 月 7 日"),
+    # 日子是记录的，正是周三，错的是「这周」
+    ("这周三（12 月 2 日）开了组会", "[3] 12-02 周三 14:00 消息：组会改到四点", "上周三（12 月 2 日）开了组会"), ("12 月 2 日（这周三）开了组会", "12-02 周三 14:00 说好周三开组会", "12 月 2 日（上周三）开了组会"),
+    ("这周三（12 月 2 日）开了组会", "他问的时间，程序算出来是：「这周三」是 12 月 9 日（星期三）00:00 到 12 月 10 日（星期四）00:00。\n[1] 12-02 周三 14:00 组会", "上周三（12 月 2 日）开了组会"),
+    *((x, f"12-08 周二 10:00 消息：{said}评审（{said}是 12-15）", right) for said in ("下星期二", "Tuesday", "周二") for x, right in (         # 抄成了说这话的那天
+        ("下周二（12 月 8 日）评审", "下周二（12 月 15 日）评审"), ("12-08（下周二）评审", "12-15（下周二）评审")))])
 def test_a_date_worked_out_from_a_weekday_is_put_right(said, source, right):
     assert when.fix_dates(said, datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London")), source) == right
 
@@ -311,7 +353,7 @@ def test_words_dropped_by_the_model_are_put_back(text, said, want):
     """一次性的提醒，模型摘时间时丢了紧挨着的字：照原话接全，how 里记下接成了什么；接不清楚的不建，不拿半句话去建。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
-    ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False}, text, now)
+    ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False, "after": "没有"}, text, now)
     if isinstance(want, str):
         assert ws == [] and want in why
         return
@@ -323,7 +365,7 @@ def test_repeating_reminders_keep_when_they_start():
     """「明天早上8点起每天」摘成 repeat「每天」、when「早上8点」：每天 08:00，从明天起。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 6, 20, tzinfo=SHANGHAI)
-    (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"},
                             "明天早上8点起每天提醒我吃药", now)
     assert why is None and w.repeat["text"] == "每天 08:00" and w.how["whole"] == "明天早上8点起每天"
     assert w.due == datetime(2026, 12, 10, 8, 0, tzinfo=SHANGHAI)         # 今天 8 点还没到，也不从今天起
@@ -378,7 +420,7 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     assert "只有备注里列出的提醒才真的建好了" in system
     # 留底：提醒里有原话、怎么换算的、模型、提示词版本；摘的这一次有 audit.asked；它们都不进同步
     p = reminders(env)[0]
-    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-6"
+    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-7"
     a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
     assert a["made"][0]["what"] == "给张三打电话" and a["local_note"].startswith("- 已建提醒")
     assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])
@@ -1296,7 +1338,7 @@ def test_repeating_deadlines_with_the_lead_habit_and_the_rule():
     assert when.repeating("每周五", "下午三点前", None, now).how["deadline_every"] == "每周五 15:00"
     assert when.repeating("每月", "5号前", None, now).how["deadline_every"] == "每月 5 日"
     assert when.parse("每周五下午三点前", now).how["repeat"] is True         # 整个写进 when 的：judge 交给 repeating
-    (w,), why = asked.judge({"what": "交周报", "when": "每周五下午三点前", "repeat": None, "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "交周报", "when": "每周五下午三点前", "repeat": None, "until": None, "deadline": False, "after": "没有"},
                             "每周五下午三点前交周报，提醒我", now)
     assert why is None and w.repeat["text"] == "每周五 14:00"
 
@@ -1426,11 +1468,11 @@ def test_judge_takes_shorthand_as_verbatim():
     """模型把「每晚」写成「晚上10点」+「每晚」、或把整句写进 when：都按原话算。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
-    (w,), why = asked.judge({"what": "关灯", "when": "晚上10点", "repeat": "每晚", "until": None, "deadline": False}, "每晚10点提醒我关灯", now)
+    (w,), why = asked.judge({"what": "关灯", "when": "晚上10点", "repeat": "每晚", "until": None, "deadline": False, "after": "没有"}, "每晚10点提醒我关灯", now)
     assert why is None and w.repeat["text"] == "每天 22:00"
-    (w,), why = asked.judge({"what": "吃药", "when": "每天早上8点", "repeat": None, "until": None, "deadline": False}, "每天早上8点提醒我吃药", now)
+    (w,), why = asked.judge({"what": "吃药", "when": "每天早上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"}, "每天早上8点提醒我吃药", now)
     assert why is None and w.repeat["text"] == "每天 08:00"
-    (w,), why = asked.judge({"what": "交周报", "when": "下周一上午9点", "repeat": None, "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "交周报", "when": "下周一上午9点", "repeat": None, "until": None, "deadline": False, "after": "没有"},
                             "下周一上午9点提醒我交周报", now)
     assert why is None and w.repeat is None
 
@@ -1453,21 +1495,21 @@ def test_split_times(said, want):
 def test_several_times_are_all_made_or_none():
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
-    made, unclear = asked.settle([{"what": "量血压", "when": "早晚8点", "repeat": "每天", "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "量血压", "when": "早晚8点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"}],
                                  "每天早晚8点提醒我量血压", now)
     assert [(w.repeat["text"], f"{w.due:%m-%d %H:%M}") for _, w in made] == [("每天 08:00", "12-10 08:00"),
                                                                              ("每天 20:00", "12-09 20:00")]
     # 模型分成两件、第二件把日子补上了（「明天晚上8点」）：开头的日子和时刻各自是原话，也算
-    made, unclear = asked.settle([{"what": "打电话", "when": "明天早上8点", "repeat": None, "until": None, "deadline": False},
-                                  {"what": "打电话", "when": "明天晚上8点", "repeat": None, "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "打电话", "when": "明天早上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"},
+                                  {"what": "打电话", "when": "明天晚上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"}],
                                  "明天早上8点和晚上8点都提醒我打电话", now)
     assert [f"{w.due:%m-%d %H:%M}" for _, w in made] == ["12-10 08:00", "12-10 20:00"] and unclear == []
     # 同一件事有一个时刻算不出：一个都不建，不会只留下一个
-    made, unclear = asked.settle([{"what": "吃药", "when": "早上7点", "repeat": "每天", "until": None, "deadline": False},
-                                  {"what": "吃药", "when": "睡前", "repeat": "每天", "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "吃药", "when": "早上7点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"},
+                                  {"what": "吃药", "when": "睡前", "repeat": "每天", "until": None, "deadline": False, "after": "没有"}],
                                  "每天早上7点和睡前提醒我吃药", now)
     assert made == [] and unclear[0]["what"] == "吃药" and unclear[0]["times"] == 2
-    made, unclear = asked.settle([{"what": "吃药", "when": None, "repeat": "一天三次", "until": None, "deadline": False}], "一天三次提醒我吃药", now)
+    made, unclear = asked.settle([{"what": "吃药", "when": None, "repeat": "一天三次", "until": None, "deadline": False, "after": "没有"}], "一天三次提醒我吃药", now)
     assert made == [] and unclear[0]["why"] == "没听懂「三次」"
 
 
