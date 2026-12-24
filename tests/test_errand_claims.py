@@ -71,15 +71,23 @@ def test_what_proves_something_is_not_there(claims, steps: list, pages: list, wa
 
 @pytest.mark.parametrize(("line", "more", "quote", "want"), [
     ("提醒关掉了。", {"changed": False}, "", "第 2 步按「提醒」，按了以后网页没有变化"), ("提醒关掉了。", {"changed": False}, "提醒", "网页没有变化"), ("提醒关掉了。", {"changed": False}, "提醒　关", ""), ("提醒关掉了。", {"changed": True}, "", ""),
-    ("我按了提醒。", {"changed": False}, "", ""), ("旧的删掉了。", {"called_off": "网页弹出框来问，点的是取消"}, "", "点的是取消"), ("我按了删除。", {"called_off": "网页弹出框来问，还没点"}, "", "还没点"), ("没删掉。", {"called_off": "网页弹出框来问，点的是取消"}, "", ""),
+    ("我按了提醒。", {"changed": False}, "", ""), ("网页没有变化。", {"changed": False}, "", ""), ("网页没有变化。", {"changed": True}, "", "引不出哪一处"), ("旧的删掉了。", {"called_off": "网页弹出框来问，点的是取消"}, "", "点的是取消"), ("我按了删除。", {"called_off": "网页弹出框来问，还没点"}, "", "还没点"), ("没删掉。", {"called_off": "网页弹出框来问，点的是取消"}, "", ""),
     ("成绩单传上去了。", {"do": "upload", "note": "网页上没看到这个文件名，不知道传上没有"}, "", "没看到这个文件名")])
 def test_done_but_it_does_not_look_it(claims, check, line: str, more: dict, quote: str, want: str) -> None:
     """工具回了「做了」，网页却没变、弹框没点确定、没显示传的文件：说做成了的，要引得出后来哪一处看得到；那一步自己的网页不算。只说点了的算。"""
     steps = [row(1, "打开设置", do="open"), row(2, "按「提醒」", **more), row(3, "看页面", do="look")]
     pages = {"o1": sheet(1, "提醒　开"), "o2": sheet(2, "提醒　开"), "o3": sheet(3, "别的　关" if quote == "提醒" else "提醒　关")}
-    c = {"s": 1, "claim": line.rstrip("。"), "kind": "did", "step": 2, "evidence": "o2", "quote": quote, "rule": ""}
+    c = {"s": 1, "claim": line.rstrip("。"), "kind": "fact" if line.startswith("网页") else "did", "step": 2, "evidence": "o2", "quote": quote, "rule": ""}
     why = claims.backed(c, line, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), {})[0]
     assert (want in why) if want else why == ""
+
+
+@pytest.mark.parametrize(("off", "want"), [("网页弹出框来问，点的是取消", "没有一步是交上去的"), (None, "")])
+def test_handed_in_needs_a_press_that_counts(claims, check, off: str | None, want: str) -> None:
+    """引的是点框的那一步，交的那一下点了取消：没有交上去。"""
+    steps = [row(1, "按「提交」", kind="submit", called_off=off), row(2, "网页弹的框点「取消」", do="answer")]
+    c = {"s": 1, "claim": "表交上去了", "kind": "did", "step": 2, "evidence": "", "quote": "", "rule": ""}
+    assert claims.backed(c, "表交上去了。", {s["n"]: s for s in steps}, check.evidence(steps, {"o2": sheet(2, "申请表")}, [], {}, [], []), {})[0] == want
 
 
 def test_a_folder_the_system_hides(claims, home: Path, monkeypatch) -> None:
@@ -117,7 +125,7 @@ BACKED = [      # 那一句，模型写的（kind、step、evidence、quote、ru
     ("48 小时以内不能退。", "cannot", 0, "o1", "48 小时以内不能退票", "", ""),
     ("不知道交上没有，网页一直没回话。", "cannot", 0, "", "", "", ""), ("不知道为什么只能重建一把。", "cannot", 0, "", "", "", "没有哪一步的报错"), ("你没说过要写备注。", "fact", 0, "", "", "", ""), ("你说你登录好了。", "fact", 0, "", "", "", ""),
     ("没有撤销的按钮。", "absent", 0, "o1", "", "", "整页没看全"), ("没看到撤销的按钮。", "absent", 0, "o1", "", "", ""), ("还没提交。", "absent", 0, "o1", "", "", ""), ("还没有撤销的按钮。", "absent", 0, "o1", "", "", "整页没看全"), ("没有撤销的按钮。", "absent", 0, "o2", "", "", ""),
-    ("没有撤销的按钮。", "absent", 0, "o1", "密钥", "", "整页没看全"), ("没有 a 这个文件。", "absent", 0, "c5", "", "", ""), ("没有写备注这回事。", "absent", 0, "u1", "没有要写备注", "", ""), ("没有撤销的按钮。", "absent", 0, "u1", "把密钥建好", "", "整页没看全"),
+    ("没有撤销的按钮。", "absent", 0, "o1", "密钥", "", "整页没看全"), ("没有 a 这个文件。", "absent", 0, "c5", "", "", ""), ("没有 a 这个文件。", "absent", 5, "", "", "", ""), ("没有 a 这个文件。", "absent", 0, "c5、o1", "", "", ""), ("没有写备注这回事。", "absent", 0, "u1", "没有要写备注", "", ""), ("没有撤销的按钮。", "absent", 0, "u1", "把密钥建好", "", "整页没看全"),
     ("要我接着办吗？", "plan", 0, "", "", "", ""),
 ]
 

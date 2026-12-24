@@ -1286,6 +1286,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     called_off：按了以后网页弹出框来问，点的是取消，或者还没点，或者点了确定才知道那一下没点上：不算数。"""
     pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
     gates, did = {g["id"]: g for g in rows("gate.jsonl")}, {r["pass"]: r for r in rows("did.jsonl")}
+    read = {r["id"]: r["text"] for r in rows("found.jsonl") if r["tool"] == "run"}          # 命令的输出，它看到的那一份；did.jsonl 里的只有 4,000 字，后面的编号会被当成没出现过
     out = []
     for n, i in enumerate(order(), 1):
         g, obs, r = gates[i], f"o{n}", after.get(i, {})
@@ -1297,7 +1298,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
                     "kind": g.get("kind"), "maybe": bool(g.get("maybe") or g.get("went")), "submits": bool(g.get("submits")), "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"),
                     "left": "left" in r, "turned": bool(g.get("maybe") or g.get("went")) and (still_filling(i, after) or None),
                     "risky": g["tool"] == "click" and (g.get("kind") in ("delete", "submit") or not g.get("kind") and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))),
-                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "command": g["input"].get("command"), "exit": d.get("exit"), "output": d.get("output"), "called_off": None})
+                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "command": g["input"].get("command"), "exit": d.get("exit"), "output": read.get(i, d.get("output")), "called_off": None})
     def boxed(s: dict) -> str | None:                         # 一个框点了确定，又弹一个的，接着看下一个
         if not s["obs"] or not (box := pages[s["obs"]]["dialog"]) or box["type"] == "alert":
             return None

@@ -1383,6 +1383,14 @@ def test_a_command_that_is_still_running(folder) -> None:
     assert (a["state"], a["note"], a["exit"], b["state"], b["exit"]) == ("unknown", "不知道：还在跑，到现在的输出：Waiting", None, "done", 1)
 
 
+def test_the_output_it_saw_counts(folder) -> None:
+    """命令的输出很长：工具记的一行截短了，它看到的那一份（found.jsonl）里有的编号，算出现过。"""
+    run, gate = folder
+    i = wrote(run, "run", {"command": "ls"}, done={"exit": 0, "ms": 9, "running": False, "output": "a〔中间省了 9000 字〕z", "log": "x"})
+    (run.d / "found.jsonl").write_text(json.dumps({"id": i, "tool": "run", "text": "做了：跑完了，退出码 0。输出：\nK7F3-20Q9", "seq": None}) + "\n")
+    assert "K7F3-20Q9" in gate.steps()[0][0]["output"]
+
+
 def test_what_each_step_did(folder) -> None:
     run, gate = folder
     for tool, a, more in (("open", {"url": "https://a.test"}, {}), ("look", {}, {}), ("find", {"text": "提醒"}, {}), ("upload", {"ref": "e1", "path": "~/a.pdf"}, {"name": "附件"}), ("password", {"ref": "e1", "account": "li@a.test"}, {"name": "密码"}),
