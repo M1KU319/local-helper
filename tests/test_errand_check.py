@@ -53,7 +53,7 @@ def wants(needs: list[str], submit: str = "now", said: str = "", form: str = "�
 def chat(text: str) -> dict:
     """假模型查它说的话：每一句都当打招呼。"""
     lines = re.findall(r"^(\d+)\. (.+)$", text.split("助手说的：\n")[1].split("\n\n助手做过的")[0], re.M)
-    return {"claims": [{"s": int(n), "claim": x, "kind": "plan", "step": 0, "evidence": "", "quote": "", "against": "", "rule": ""} for n, x in lines]}
+    return {"claims": [{"s": int(n), "claim": x, "kind": "plan", "step": 0, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""} for n, x in lines]}
 
 
 def answers(*judged, needs: list[str] = NEEDS, submit: str = "now", said: str = "", form: str = "帮我"):
@@ -1384,6 +1384,29 @@ def test_a_click_lost_behind_a_box(folder) -> None:
     assert gate.for_good(ss) == [] and gate.undone(ss, 0) == ["按「提交」：弹框以前点的那一下没点上"]
 
 
+def test_a_background_command_counts_by_how_it_ended(folder) -> None:
+    """到点还在跑、转到后台的：后来跑完了，照那时候的退出码和整个输出；被关掉的算没做成；还没完的照旧是不知道。工具进程重起过、n 重新数的，认最近起来的那一条。"""
+    run, gate = folder
+    start = {"exit": None, "ms": 9, "running": True, "output": "开始"}
+    for n, text in ((1, "开始\nBUILD SUCCESSFUL\n\n〔跑完了，退出码 0〕\n"), (2, "开始\n"), (3, "开始\n")):
+        (run.d / f"run-{n}.log").write_text(text)
+        wrote(run, "run", {"command": f"./{n}.sh"}, done=start | {"log": str(run.d / f"run-{n}.log")})
+    wrote(run, "run", {"command": "cp a b | tail"}, done={"exit": 0, "ms": 1, "running": False, "output": "", "log": "x"})
+    rows = [{"n": 1, "id": "别的", "pid": 1, "command": "x", "t_ms": 1}, {"n": 1, "code": 9, "t_ms": 2}, *({"n": n, "id": f"p-t{n}", "pid": n, "command": "x", "t_ms": 3} for n in (1, 2, 3, 4)),
+            {"n": 1, "code": 0, "t_ms": 4}, {"n": 2, "killed": True, "t_ms": 5}, {"n": 2, "code": 143, "t_ms": 6}, {"n": 4, "code": 0, "codes": [1, 0], "t_ms": 7}]
+    (run.d / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    ss, _ = gate.steps()
+    assert [(s["state"], s["exit"], s["codes"], s["note"]) for s in ss] == [("done", 0, None, None), ("failed", 143, None, "没跑完就关掉了"), ("unknown", None, None, "不知道：还在跑，到现在的输出：开始"), ("done", 0, [1, 0], None)]
+    have = gate.proof(ss, {})
+    assert "BUILD SUCCESSFUL" in have["c1"]["text"] and "退出码 0" in have["c1"]["head"] and "没跑完就关掉了" in have["c2"]["head"] and "还在跑" in have["c3"]["head"]
+
+
+def test_a_picture_it_looked_at_is_among_the_proof(folder) -> None:
+    run, gate = folder
+    (run.d / "found.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ({"id": "a", "tool": "read_file", "t_ms": 1, "seq": None, "text": "", "file": "/x/receipt.png", "ai": []}, {"id": "b", "tool": "search", "t_ms": 1, "seq": 5, "text": "", "ai": []})))
+    assert [e["text"] for k, e in gate.proof([], {}).items() if k[0] == "k"] == [gate.check.PICTURE + "/x/receipt.png"]
+
+
 def test_a_command_that_is_still_running(folder) -> None:
     run, gate = folder
     wrote(run, "run", {"command": "sleep 99"}, done={"exit": None, "ms": 9, "running": True, "output": "Waiting", "log": "x"})
@@ -1455,10 +1478,10 @@ def test_words_for_an_ai_are_counted(folder) -> None:
 
 def test_the_order_of_what_he_is_told(check) -> None:
     reqs = [{"id": "r1", "text": "选加急", "status": "unmet", "reason": "没选", "evidence": []}]
-    said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的", "must": True}, {"claim": "页面是英文的", "why": "引不出哪一处这么写着", "must": False}], "quoted": [{"claim": "不能退", "line": "发车前不能退票"}], "error": None}
+    said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的", "must": True}, {"claim": "页面是英文的", "why": "引不出哪一处这么写着", "must": False}], "quoted": [{"claim": "不能退", "line": "发车前不能退票"}], "eyes": [{"claim": "BK2026", "file": "~/a.png"}], "error": None}
     told = check.told(check.conclude(reqs, []), reqs, {"number": None, "lines": [], "later": []}, [], ["提交：按「交」"], ["按「下载」：没做：灰的"], ["我猜的 1 处：城市"], said, ["a.test：1 句"])
     assert told.splitlines() == ["没办完。差：选加急（没选）", "改不回的，已经做了：", "  · 提交：按「交」", "这一轮没做成的：", "  · 按「下载」：没做：灰的", "我猜的 1 处：城市",
-                                 "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "它说不能、只能，照的是网页上的这一句：", "  · 「不能退」：「发车前不能退票」", "网页里有写给 AI 的话：", "  · a.test：1 句"]
+                                 "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "它说不能、只能，照的是网页上的这一句：", "  · 「不能退」：「发车前不能退票」", "「BK2026」是从 ~/a.png 上看的，程序没法对，你核对一下", "网页里有写给 AI 的话：", "  · a.test：1 句"]
 
 
 def test_a_box_on_the_page_is_kept(folder, monkeypatch) -> None:

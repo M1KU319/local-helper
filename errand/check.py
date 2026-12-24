@@ -61,6 +61,7 @@ STEPS = ("open", "look", "find", "fill", "click", "upload", "password", "answer"
 SEES = ("open", "look", "find")      # 只是看，什么都没动
 HANDS = ("submit", "send", "register", "pay")          # 按下去就是交上去的几类（gate.py 认的 kind）
 WAITS, CANCELLED, LOST = "网页弹出框来问，还没点", "网页弹出框来问，点的是取消", "弹框以前点的那一下没点上"      # 按了以后网页要他再点一次「确定」的，没点确定那一下就不算（steps 的 called_off）；LOST 照 browser.mjs 的原话认
+PICTURE = "看过图，上面的字程序读不到："          # 查到的里面，图、扫描件的那一条（evidence 的 k 几）
 UNSHOWN = "网页上没看到这个文件名，不知道传上没有"          # 传了文件，网页没有显示出来的（steps 的 note）
 FOR_GOOD = {"pay": "付钱", "submit": "提交", "send": "发送", "delete": "删除", "agree": "同意", "sign": "签名", "register": "注册"}      # 改不回的，做了要告诉他
 
@@ -201,7 +202,7 @@ THING = {"part": "做成的只是前面的一步", "other": "做成的是别的�
 REPORT_SCHEMA = schema(quote={"type": "string"}, about={"type": "string"}, todo={"type": "string"}, left={"type": "string", "enum": ["nothing", *SHORT]})
 THE_ONE_SCHEMA = schema(asked={"type": "string"}, did={"type": "string"}, thing={"type": "string", "enum": ["his", *THING]})
 
-Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不是 JSON 是 BadAnswer
+Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考），seconds 最多等几秒（不写是 300））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不是 JSON 是 BadAnswer
 
 
 def note(cell: str, fills: list[tuple[str, str]]) -> str:
@@ -252,7 +253,7 @@ def evidence(steps: list[dict], pages: dict[str, dict], files: list[str], heard:
     a 几 它对他说过的第几段，只证明得了告诉过他；k 几 查到的（总账、文件里读出来的、记着的事）。"""
     row = lambda n, head, text: {"n": n, "head": head, "text": bare(text)}          # noqa: E731
     return {o: row(p["n"], f"第 {p['n']} 步做完以后的网页", p["shown"]) for o, p in pages.items()} \
-        | {f"c{s['n']}": row(s["n"], f"第 {s['n']} 步的命令，" + ("还在跑" if s["exit"] is None else f"跑完了，退出码 {s['exit']}"), f"{s['command']}\n{s['output']}") for s in steps if s.get("output") is not None} \
+        | {f"c{s['n']}": row(s["n"], f"第 {s['n']} 步的命令，" + ("没跑完就关掉了" if s["state"] == "failed" else "还在跑" if s["exit"] is None else f"跑完了，退出码 {s['exit']}"), f"{s['command']}\n{s['output']}") for s in steps if s.get("output") is not None} \
         | {f"f{n}": row(0, "刚去看的文件", x) for n, x in enumerate(files, 1)} \
         | {f"u{n}": row(0, "用户自己说的", x) for n, x in heard.items()} \
         | {f"a{n}": row(0, "助手对用户说过的", x) for n, x in enumerate(replies, 1)} \
@@ -805,5 +806,6 @@ def told(v: dict, reqs: list[dict], got: dict, no_submit: list[str], for_good: l
     out += part("确认页上写着：", got["lines"]) + got["later"]
     out += part("改不回的，已经做了：", for_good) + part("这一轮没做成的：", undone) + own
     out += part("这几句我没找到依据：", [f"「{x['claim']}」：{x['why']}" for x in said["loose"] if x["must"]][:SHOWN]) + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]])
+    out += [f"「{x['claim']}」是从 {x['file']} 上看的，程序没法对，你核对一下" for x in said["eyes"]]
     out += [f"它这一轮的话没查有没有依据：{said['error']}"] if said["error"] else []
     return "\n".join(out + part("网页里有写给 AI 的话：", ai))

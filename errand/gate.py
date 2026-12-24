@@ -1698,6 +1698,17 @@ def still_filling(i: str, after: dict) -> bool:
     return any(after.get(x, {}).keys() & {"inside", "back"} for x in (i, *looks))
 
 
+def runs() -> dict[str, dict]:
+    """每条命令怎么完的（shell.mjs 写的 runs.jsonl）：编号 → 退出码 code、管道每一段的 codes（都是 0 的不写）、被关掉的 killed。还在跑的没有。"""
+    began, out = {}, {}
+    for r in rows("runs.jsonl"):
+        if "command" in r:                                     # 工具进程重起过，n 又从 1 数起：认最近起来的那一条
+            began[r["n"]] = r["id"]
+        else:
+            out[began[r["n"]]] = out.get(began[r["n"]], {}) | r
+    return out
+
+
 def steps() -> tuple[list[dict], dict[str, dict]]:
     """每一步（编号、做了什么、做成没有、做完以后的网页是哪一页），和存下来的每一页（o 几 → 那一页）。
     做成了：存下了网页，或者工具写下了做完的结果（did.jsonl）；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是不知道、命令还在跑。
@@ -1710,19 +1721,23 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     called_off：按了以后网页弹出框来问，点的是取消，或者还没点，或者点了确定才知道那一下没点上：不算数。"""
     pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
     gates, did = {g["id"]: g for g in rows("gate.jsonl")}, {r["pass"]: r for r in rows("did.jsonl")}
+    ends = runs()
     read = {r["id"]: r["text"] for r in rows("found.jsonl") if r["tool"] == "run"}          # 命令的输出，它看到的那一份；did.jsonl 里的只有 4,000 字，后面的编号会被当成没出现过
     out = []
     for n, i in enumerate(order(), 1):
         g, obs, r = gates[i], f"o{n}", after.get(i, {})
         d, said = did.get(g.get("pass"), {}), pages[obs]["shown"] if obs in pages else ""
-        state = ("failed" if "failed" in r or said.startswith("没做：") else "unknown" if said.startswith("不知道：") or "late" in r or d.get("running") else "done" if obs in pages or d else "refused" if r.get("refused")
+        end = ends.get(g.get("pass"), {})
+        if later := bool(end and d.get("running")):            # 到点还在跑、转到后台，后来完了：照完的时候的退出码和整个输出
+            d = d | {"exit": end.get("code"), "output": Path(d["log"]).read_text(errors="replace")[-20_000:]}
+        state = ("failed" if end.get("killed") else "done" if later else "failed" if "failed" in r or said.startswith("没做：") else "unknown" if said.startswith("不知道：") or "late" in r or d.get("running") else "done" if obs in pages or d else "refused" if r.get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" and obs in pages else None, "asked": g["decision"] == "ask",
-                    "note": {"failed": r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output']}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
+                    "note": {"failed": "没跑完就关掉了" if end.get("killed") else r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output']}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
                     "kind": g.get("kind"), "maybe": bool(g.get("maybe") or g.get("went")), "submits": bool(g.get("submits")), "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"),
                     "left": "left" in r, "turned": bool(g.get("maybe") or g.get("went")) and (still_filling(i, after) or None),
                     "risky": g["tool"] == "click" and (g.get("kind") in ("delete", "submit") or not g.get("kind") and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))),
-                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "command": g["input"].get("command"), "exit": d.get("exit"), "output": read.get(i, d.get("output")), "called_off": None})
+                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "command": g["input"].get("command"), "exit": d.get("exit"), "codes": end.get("codes"), "output": d["output"] if later else read.get(i, d.get("output")), "called_off": None})
     def boxed(s: dict) -> str | None:                         # 一个框点了确定，又弹一个的，接着看下一个
         if not s["obs"] or not (box := pages[s["obs"]]["dialog"]) or box["type"] == "alert":
             return None
@@ -1805,12 +1820,12 @@ def proof(ss: list[dict], pages: dict[str, dict], reply: str = "") -> dict[str, 
     named = sorted(named, key=lambda x: x[0]) + [(now(), reply)]
     facts = ["\n".join(f"{k}：{v['line']}" for k, v in r.items()) for r in rows("facts.jsonl") if r]
     return check.evidence(ss, pages, claims.files([x for _, x in named], heard()[0]["t_ms"] / 1000), {n: x for n, r in enumerate(heard(), 1) if not r.get("loose") and (x := PASTE.sub(" ", r["typed"]).strip())},
-                          [claims.kept(r["text"], r["loose"]) for r in spoke], facts + [r["text"] for r in rows("found.jsonl") if r["tool"] != "run"])
+                          [claims.kept(r["text"], r["loose"]) for r in spoke], facts + [r["text"] or f"{check.PICTURE}{claims.home(Path(r['file']))}" for r in rows("found.jsonl") if r["tool"] != "run" and (r["text"] or r.get("file"))])
 
 
 def spoken(d: dict, reply: str) -> dict:
     """它停下来说的这段话有没有依据（claims.py）：loose 没找到依据的几句、quoted 拿网页上的一句说做不到的、error 没查成的原因、redo 要它重说一次（只在头一次）。记总账。"""
-    out, t, n = {"loose": [], "quoted": [], "error": None}, now(), len(rows("replies.jsonl")) + 1
+    out, t, n = {"loose": [], "quoted": [], "eyes": [], "error": None}, now(), len(rows("replies.jsonl")) + 1
     ss, pages = steps()
     try:
         out |= claims.checked(model()[0], reply, ss, pages, {k: x for k, x in proof(ss, pages, reply).items() if k[0] != "a"})
@@ -1847,7 +1862,7 @@ def judged(d: dict | None, ask: bool, said_now: dict | None = None) -> dict | No
         v = _judge(needs, n, missed, ss, pages, have, st, last.get("v") or {}, ask) | {"upto": {"steps": len(ss), "said": len(every)}}
         again = bool(needs.get("error") or (v["judge"] or {}).get("failed") or (v["report"] or {}).get("error"))            # 模型没拆成、没判成、没问成的：下一轮末尾什么都没变也再试
     t = turn(d) if d else None
-    out = v | {"told": check.told(v, v["requirements"], v["got"], needs.get("no_submit", []) if needs.get("form") else [], for_good(ss), undone(ss, t) if d else [], own(ss, st), said_now or {"loose": [], "quoted": [], "error": None}, to_ai(pages)),
+    out = v | {"told": check.told(v, v["requirements"], v["got"], needs.get("no_submit", []) if needs.get("form") else [], for_good(ss), undone(ss, t) if d else [], own(ss, st), said_now or {"loose": [], "quoted": [], "eyes": [], "error": None}, to_ai(pages)),
                "session": d and d.get("session_id"), "turn": t}
     if [out[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
         ledger("errand.verdict", f"{RUN.name}/verdict", now(), {k: x for k, x in out.items() if k != "got"})
