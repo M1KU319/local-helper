@@ -278,8 +278,8 @@ class Fix:
         self.lines: list[str] = []
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
-        self.undone: list[str] = []                  # 撤销的是哪几条记住的事
-        self.kept_in: set[consent.Source] = set()    # 备注里的字还出自哪里：说到的记住的事，_beside
+        self.undone: list[str] = []                  # 他说的是哪几条记住的事（撤销了的、没动问他的）
+        self.kept_in: set[consent.Source] = set()    # 备注里的字还出自哪里（_beside）
         self.since = 0                               # 从哪一刻起读的总账（_run）
         self.because: str | None = None              # 为什么看：plan、words、mention
 
@@ -303,12 +303,13 @@ class Fix:
         return "\n".join(self.lines) or None
 
     def told_in(self) -> set[consent.Source]:
-        """备注里的话出自哪里：改的、问他的那几条提醒的出处，和 kept_in。"""
+        """备注里的话出自哪里：改的、问他的那几条提醒、记住的事，各自的出处；和 kept_in。"""
         with self.app.pool.connection() as conn:
-            return self.kept_in.union(*consent.reminded_in(conn, self.touched).values())
+            return self.kept_in.union(*consent.reminded_in(conn, self.touched).values(),
+                                      *(consent.told_in(e) if (e := memory.head(conn, memory.kind_of(i), i)) else {consent.LOST} for i in self.undone))
 
     def erased(self, conn) -> bool:
-        """这一轮改了的、问他的提醒，撤销的记住的事里有没有这一会儿被彻底删了的（记住的事也有只删几版的）：备注里有它的字，这一轮就不能再写。"""
+        """这一轮改了的、问他的提醒、记住的事里有没有这一会儿被彻底删了的（记住的事也有只删几版的）：备注里有它的字，这一轮就不能再写。"""
         return bool(conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) UNION ALL"
                                  " SELECT 1 FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND erased_by > %s LIMIT 1",
                                  (SOURCE, REMINDER, self.touched, SOURCE, list(memory.KINDS), self.undone, self.since)).fetchone())
@@ -366,7 +367,7 @@ class Fix:
             elif t["kind"] == REMINDER:
                 self._reminder(t, ch, text, shown, now, clocks, rec)
             elif no := doubt(text, ch, shown, rec["found"], now):
-                self.kept_in |= consent.told_in(t["e"])
+                self.undone.append(t["e"]["id"])
                 self._ask(rec, ch, f"说的是「{no}」", f"记下的「{t['e']['line']}」没动：不能确定他是不是要撤销（「{no}」这几个字没弄明白）。请问他一句，不要说已经撤销了。")
             else:
                 self._memory(t["e"], ch, rec)
@@ -391,14 +392,13 @@ class Fix:
         self.made = [corrections.said(p) for p in done]
         self.touched = [p["target"]["id"] for p in done if p["target"]["kind"] == REMINDER]
         self.undone = [p["memory_id"] for p in done if p["memory_id"]]
-        self.kept_in = set().union(*(consent.told_in(memory.head(conn, p["target"]["kind"], p["target"]["id"])) for p in done
-                                     if p["target"]["kind"] in memory.KINDS))
         self.lines = [f"- 刚才已经改了：{x}。" for x in self.made]
         notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_CORRECT, f"{self.conv}/{n}")) is not None]
         # 改的那一轮看完了（有留底）：没说清、没动的几条接着问。备注擦掉了的（里面有一条提醒彻底删了）：同没看完的
         if first := next((n for n in notes if n["made"] and n["local_note"]), None):
             self.lines += [x for x in first["local_note"].splitlines() if not x.startswith("- 改了：")]
             self.touched += first["reminder_ids"]                                   # 那几行里说到的
+            self.undone += first.get("memory_ids", [])             # 总账里有的留底没写这一项
         else:
             self.lines.append("- 这句话里要是还有别的要改，刚才没来得及做，没动。请问他还要改什么。")
         return turns, [{"id": p["correction_id"], "line": corrections.said(p)} for p in done if p["where"]["turn"] == self.turn]
@@ -508,7 +508,6 @@ class Fix:
         line = corrections.said(c)
         rec["made"].append({"id": c["correction_id"], "line": line})
         self.undone.append(e["id"])
-        self.kept_in |= consent.told_in(e)
         self.lines.append(f"- 改了：{line}。")
 
 
