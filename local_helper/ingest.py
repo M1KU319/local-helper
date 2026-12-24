@@ -53,6 +53,7 @@ MAX_EXPAND = 20                # 解压以后最多是压缩上限的几倍
 
 _SOURCE_RE = re.compile(r"[A-Za-z0-9_.:@+\-/]{1,200}")
 _KIND_RE = re.compile(r"[a-z0-9_.\-]{1,100}")
+FIELDS = {"source", "kind", "ext_id", "t_event_ms", "t_event_end_ms", "tz_offset_min", "t_captured_ms", "gone", "payload", "blobs"}      # 一行记录的字段（docs/protocol.md 第 3 节）
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -245,6 +246,8 @@ def _normalize(obj: Any, header: dict, admit: Callable[[str, str], str | None] |
         raise _Bad("必须是一个对象")
     if "local_helper_batch" in obj:
         raise _Bad("这个接口不收批次头")
+    if odd := sorted(set(obj) - FIELDS):         # 写错了一个字母的 payload、gone 不能当成没写
+        raise _Bad("不认得的字段：" + "、".join(k[:40].encode("utf-8", "replace").decode() for k in odd[:3]) + (f" 等 {len(odd)} 个" if len(odd) > 3 else ""))
     source, kind = obj.get("source"), obj.get("kind")
     if not isinstance(source, str) or not _SOURCE_RE.fullmatch(source):
         raise _Bad("source 不合法")

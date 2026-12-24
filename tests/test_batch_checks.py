@@ -161,6 +161,8 @@ BAD = [
     ('{"kind": "screen.video", "payload": {}}', "frames"), ('{"kind": "screen.video", "payload": {"frames": [{"ext_id": "f", "offset_index": 0}]}}', "original"),
     ('{"kind": "screen.video", "payload": {"frames": [{"ext_id": "f"}]}, "blobs": [{"sha256": "%s"}]}' % SHA, "frames"),
     ('{"kind": "screen.video", "gone": true, "payload": {"frames": [{"ext_id": "f", "offset_index": 0}]}, "blobs": [{"sha256": "%s"}]}' % SHA, "不能带文件"),
+    ('{"paylaod": {"text": "丙"}}', "不认得的字段：paylaod"), ('{"Gone": true}', "不认得的字段：Gone"), ('{"\\ud800": 1}', "不认得的字段：?"),
+    ('{"%s": 1}' % ("k" * 5000), "不认得的字段"), ('{"cursors": {"iphone:notes": {}}}', "不认得的字段：cursors"),
     ("[1]", "对象"), ("5", "对象"), ("null", "对象"),
 ]
 
