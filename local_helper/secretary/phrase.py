@@ -16,6 +16,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from typing import Callable
 
 from dateutil.easter import easter
@@ -537,6 +538,11 @@ BUT = [("O", re.compile("(?:都|就)?(?:不用|不算|不要|不叫|别叫|不�
 def words(s: str, base: date, but: bool = False) -> list[Word]:
     """s（norm 过的）从左到右拆成词，每一处取认得的最长的。不认得的字连成一截（后面的「前」「的时候」也接上：「睡觉前」）。
     but：说的是重复的，「周三不用」也认（BUT）。"""
+    return [*_split(s, base, but)]
+
+
+@lru_cache(64)                                               # 同一句话前后要拆二十来遍，两万字的拆一遍要 0.2 秒
+def _split(s: str, base: date, but: bool) -> list[Word]:
     out: list[Word] = []
     i, rules = 0, RULES + BUT if but else RULES
     while i < len(s):
