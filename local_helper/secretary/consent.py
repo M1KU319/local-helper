@@ -756,8 +756,20 @@ def offer(conn: Connection, things: list[dict], said: str | None, since: int, he
     return [things[i] for i in shown], [things[i] for i in shown if i in no]
 
 
+PLACES = {Errand: "办的事", Memo: "口述备忘", Check: "检查清单", Typed: "在 App 和命令行里打的字"}          # Told 的每一种，说给他看的叫法
+
+
+def told(conn: Connection) -> set[Told]:
+    """总账里对话以外他说过话的每一处（没删的）：办的每件事，每条带录音的备忘，清单上看过的每一行，在别处打的每一句。"""
+    return (_memos(conn) | {Typed(r["kind"], r["ext_id"]) for r in conn.execute(f"SELECT kind, ext_id FROM {_TYPED}", _IN)}
+            | {Errand(r["id"]) for r in conn.execute("SELECT DISTINCT split_part(ext_id, '/', 1) AS id FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL",
+                                                     (errand.SOURCE, errand.SAID))}
+            | {Check(r["id"]) for r in conn.execute("SELECT DISTINCT payload->>'item_id' AS id FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL",
+                                                    (SOURCE, AUDIT_CHECK, SERVER))})
+
+
 def ever(conn: Connection, but: str) -> str | None:
-    """总账里他有没有说过别往外说的（没删的）：对话的一轮、办的一件事、一条备忘、记着的一条（每一版：改掉了、去掉了的，照着它写的还在）。
+    """总账里他有没有说过别往外说的（没删的）：对话的一轮、对话以外的每一处（told）、记着的一条（每一版：改掉了、去掉了的，照着它写的还在）。
     有一处还没认过的也算。有：在哪儿，一句。but：正在办的这件事（errand 的编号），它里面说没说由它自己当场认。"""
     said = conn.execute(
         "SELECT payload->'heeded' IS NOT NULL AS heeded FROM (SELECT DISTINCT ON (ext_id) payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
@@ -766,12 +778,9 @@ def ever(conn: Connection, but: str) -> str | None:
         " AND NOT EXISTS (SELECT 1 FROM records t WHERE t.source_id = %s AND t.kind = %s AND t.device_id = %s AND t.erased_by IS NULL"
         " AND t.ext_id = (m.payload->>'conversation_id') || '/' || (m.payload->>'turn')) LIMIT 1",
         (GW_SOURCE, TURN, GATEWAY, SOURCE, MESSAGE, GW_SOURCE, TURN, GATEWAY)).fetchall()
-    things = {Errand(r["id"]) for r in conn.execute("SELECT DISTINCT split_part(ext_id, '/', 1) AS id FROM records WHERE source_id = %s AND kind = %s"
-                                                    " AND erased_by IS NULL", (errand.SOURCE, errand.SAID))} - {Errand(but)}
-    things |= _memos(conn)
-    left = things - _quiet(conn, things)
-    where = [*(["对话"] if said else []), *(["办的事"] if any(isinstance(x, Errand) for x in left) else []),
-             *(["口述备忘"] if any(isinstance(x, Memo) for x in left) else []),
+    things = told(conn) - {Errand(but)}
+    left = {type(x) for x in things - _quiet(conn, things)}
+    where = [*(["对话"] if said else []), *(name for kind, name in PLACES.items() if kind in left),
              *(["记住的事"] if any(s is not False for vs in written(conn).values() for _, _, s in vs) else [])]
     return "、".join(where) or None
 

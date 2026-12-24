@@ -9,6 +9,7 @@ import re
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import httpx
 import pytest
@@ -1516,8 +1517,8 @@ def ever(env, but: str = "2026-12-24-090000") -> str | None:
         return consent.ever(conn, but)
 
 
-def test_where_he_ever_said_it(lh, env, monkeypatch):                    # noqa: F811
-    """对话、办的事、备忘、记住的事，有一处说过、或者有一处还没认过，就说得出在哪儿；彻底删了的不算。"""
+def test_where_he_ever_said_it(lh, env, monkeypatch, tmp_path):          # noqa: F811
+    """对话、办的事、备忘、检查清单、在别处打的、记住的事，有一处说过、或者有一处还没认过，就说得出在哪儿；彻底删了的不算。"""
     c = lh.client()
     chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
     c.remember("fact", "他每周二学吉他")
@@ -1537,10 +1538,23 @@ def test_where_he_ever_said_it(lh, env, monkeypatch):                    # noqa:
     assert ever(env) == "口述备忘"
     go(lh)
     assert ever(env) is None
+    lh.local.down = True
+    cli.remind(env.pool, lh.settings, "周二去上吉他课", within="1d")
+    assert ever(env) == "在 App 和命令行里打的字"
+    lh.local.down = False
+    lh.app.hear_typed()
+    assert ever(env) is None
     mid = c.remember("fact", "他在谈跳槽，这件事别往外说")["id"]
     assert ever(env) == "记住的事"
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory=mid), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     assert ever(env) is None
+    lh.local.answers[CHECK] = {"tell": False, "message": "", "alert": ""}
+    for line, where in (("大提琴修好了没有", None), ("青栎公司给信了没有，别告诉别人", "检查清单")):
+        listing(tmp_path, f"- 每小时：{line}")
+        lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+        lh.now = None
+        assert ever(env) == where
+    assert set(consent.PLACES) == set(get_args(consent.Told))                       # 他说话的每一种地方都数
 
 
 # ───────────── 换代号到发出去之间，词典变了 ─────────────
