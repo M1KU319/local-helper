@@ -74,7 +74,7 @@ const describe = sent(function (el) {
   const pressed = !link && !/^(select|textarea)$/.test(tag) && (tag !== 'input' || /^(submit|image|button|reset)$/.test(type)) && !t.isContentEditable;
   const form = inside && pressed
     ? { method: sends ? (a('formmethod') || inside.getAttribute('method') || '').toLowerCase() || null : null, host: sends ? to(a('formaction') || inside.getAttribute('action')).hostname : win.location.hostname } : null;
-  // 这张表单里（不在表单里的，整页去掉导航和页脚）说到按、继续、最后一步的几句：words.py 的 final 看是不是按下去就交
+  // 这张表单里（不在表单里的，整页去掉导航和页脚）说到按、继续、最后一步，说到提交、说改不了撤不回的几句：words.py 的 final 看是不是按下去就交
   const words = () => {
     const page = inside ?? t.ownerDocument.body, walk = t.ownerDocument.createTreeWalker(page, 5), BREAK = 'br,hr,input,select,textarea,label,legend', KEY = 'button,[role=button]';
     const row = (n) => { let e = n; while (e !== page && !e.matches('label,legend') && /^(inline|contents)/.test(win.getComputedStyle(e).display)) e = e.parentElement; return e; };
@@ -88,7 +88,7 @@ const describe = sent(function (el) {
       lines.at(-1).push([n.data, e.closest(KEY)]); last = at;
     }
     const said = lines.flatMap((l) => (l.some(([x, key]) => x.trim() && !key) ? [l.map(([x]) => x).join('')] : [...new Set(l.map(([, key]) => key))].filter(Boolean).map((key) => l.filter(([, k]) => k === key).map(([x]) => x).join(''))));
-    const told = /[点按击继存选]|下一|最后|click|press|continu|select|proceed|submit|sav|tap|choos|last|final|next|button/i, on = /^(?:此|这|该|本操作|之后|随后|届时|然后|一旦|(?:this|it|that|these|then|after|once|you|we)\b)/i;
+    const told = /[点按击继存选]|下一|最后|click|press|continu|select|proceed|submit|sav|tap|choos|last|final|next|button|提交|递交|撤|反悔|不可逆|概不|不予|不接受|一经|[改退]不了|不[可能得许]|无法|没法|没办法|交上去|irrevers|undo|binding|no (?:changes|longer|way|refund|going)|(?:is|are|be) (?:final|permanent)|not allowed|not (?:be able|possible)|cannot|can not|(?:may|must|could) not|unable|(?:can|won|couldn)[’']t/i, on = /^(?:此|这|该|本操作|之后|随后|届时|然后|一旦|(?:this|it|that|these|then|after|once|you|we)\b)/i;
     return [...new Set(said.flatMap((line) => {
       const says = line.split(/(?<=[。！!；;])|(?<=[.?])\s+/).map(clean);
       return says.map((x, k) => (says[k + 1] && on.test(says[k + 1]) ? `${x} ${says[k + 1]}` : x)).filter((x) => told.test(x));      // 「点击继续。此操作不可撤销。」：后面那句说的就是它，连着

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +12,7 @@ from urllib.parse import parse_qs
 import pytest
 from test_errand import empty, home, inbox  # noqa: F401
 from test_errand_kept import Live
+from test_errand_press import STRANGE
 
 SEND = "fetch('/send',{method:'POST',body:new URLSearchParams(new FormData(f))}).then(()=>{document.body.innerHTML='<h1>已收到</h1>'});"
 CELLS = "<label>姓名 * <input name=who required></label><label>证件号码 * <input name=no required></label>"
@@ -29,7 +31,8 @@ PAGES = {
     "/q1": f"{HEAD}<h1>您的资料</h1><form action=/q2>{CELLS}<button>继续</button></form>",
     "/q2": f"{HEAD}<h1>住在哪里</h1><form action=/q3><p>点击继续填写下一页。填好本页后，请点击「继续」。</p><label>城市 <input name=a></label><button>继续</button></form>",
     "/q3": f"{HEAD}<h1>同行人</h1><form action=/q4><label>人数 <input name=b></label><p>点击继续。此操作不可撤销。</p><button>继续</button></form>",
-    "/q4": f"{HEAD}{NAV}<h1>还有几句</h1><form action=/thanks><label>备注 <input name=c></label><button>继续</button></form>",
+    "/q4": f"{HEAD}{NAV}<h1>还有几句</h1><form action=/q5><label>备注 <input name=c></label><p>提交前可以随时修改。</p><button>继续</button></form>",
+    "/q5": f"{HEAD}{NAV}<h1>行李</h1><form action=/thanks><p>提交后不可修改。</p><p>点击继续填写下一页。</p><label>件数 <input name=d></label><button>继续</button></form>",
     "/thanks": f"{HEAD}{NAV}<h1>感谢您的配合</h1><p>您可以关闭此页面。</p><button>完成</button><label>邮箱 <input></label><button>订阅</button>",
     "/save": f"{FORM}<button>保存</button></form>",
     "/more": f"{FORM}<button>继续</button></form>",
@@ -82,6 +85,16 @@ def start(base: str, home: Path, tmp_path: Path):  # noqa: F811
     for r in runs:
         r.p.stdin.close()
         r.p.wait(20)
+
+
+@pytest.mark.parametrize("part", range(0, len(STRANGE), 50))
+def test_every_sentence_that_must_be_looked_at_is_handed_over(start, part: int) -> None:
+    """按下去会怎样、交了就改不了的话，单独一行写在表单里：browser.mjs 每一句都给关卡。"""
+    said = STRANGE[part:part + 50]
+    PAGES["/said"] = f"{HEAD}<h1>个人信息</h1><form action=/more>{CELLS}{''.join(f'<p>{x}</p>' for x in said)}<button>继续</button></form>"
+    r = start("/said")
+    got = " ".join(json.loads((r.d / "state.json").read_text())["items"][r.ref('button "继续"')]["words"])
+    assert not (gone := [x for x in said if x not in got]), gone
 
 
 ALL = {"who": "郑小满", "no": "ZX90817"}
@@ -169,9 +182,9 @@ def test_only_links_it_has_seen_are_opened_without_asking(start, base: str) -> N
 def test_a_long_form_with_one_question_a_page(start) -> None:
     """「继续」头一次问；以后的几页认得出没事的不问，说了一句认不出的问，写上那一句。到了一页什么都没写的：不当成翻了一页，也不当成交上了。"""
     r, got = start("/q1", "，填完先别交"), []
-    for _ in range(4):
+    for _ in range(5):
         got.append(r.do("click", ref=r.ref('button "继续"')))
-    assert [g[0] for g in got] == ["ask", "allow", "ask", "allow"], got
-    assert "网页上写着「点击继续。 此操作不可撤销。」" in got[2][1] and "感谢您的配合" in got[3][1]
+    assert [g[0] for g in got] == ["ask", "allow", "ask", "allow", "ask"], got
+    assert "网页上写着「点击继续。 此操作不可撤销。」" in got[2][1] and "网页上写着「提交后不可修改。」" in got[4][1]
     after = {x["id"]: x for x in r.rows("after.jsonl")}
-    assert ["inside" in after[f"t{n}"] for n in range(r.n - 3, r.n + 1)] == [True, True, True, False]
+    assert ["inside" in after[f"t{n}"] for n in range(r.n - 4, r.n + 1)] == [True, True, True, True, False]
