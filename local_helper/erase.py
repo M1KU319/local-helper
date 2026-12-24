@@ -17,7 +17,8 @@
     互相抄着填的值和他说的话，删一部分删不干净。由它写出来的决定、更正、留底、检索里的那一篇一起删。它可能还没办完：以后送来的
     每一条都拒收（WHOLE_ERRAND），data/errand/ 里这一次的文件夹提交以后删（errand_folders，drop_errands）。
   · 从被删的东西建出来的提醒，后来在别处的对话里改过、问过的那几轮：算“用到了被删的内容”，带 --turns 跟着删；留着的，
-    本机写的备注、留底里提到这些提醒的字擦掉（_scrub：写一个擦掉以后的新版本，旧版本清空），他说的话和回答不动。
+    本机写的备注、留底里提到这些提醒的字擦掉（_scrub：写一个擦掉以后的新版本，旧版本清空），他说的话和回答不动。带着被删的记住的事
+    发出去过的、留着没发的那几轮也是：全文里那一行擦掉。
 删掉的行：编号、时间、来源、种类、ext_id 留着，内容清空（payload 换成 {}、内容指纹换掉、gone 是 true），erased_by 是删除记录的编号。
 这是“总账只增不改”唯一的例外。各处的“当前版本”都不算删掉的版本。
   · 文件（帧自带的图、界面元素、邮件原文……）没有别的记录在用的，从文件库删掉，指纹记进 erased_blobs：又传回来、没人引用的，
@@ -25,12 +26,14 @@
   · 屏幕帧在 MP4 段里的那一格换成黑帧（video.black_frames），别的帧不动：段写新版本（同一个 ext_id）指向新文件；
     旧文件等新文件确实放进文件库、投影器 screen_video 跟过这条删除记录再删。段里的帧全黑了就整段删。
   · 封存的批次里去掉它们的行。总账里追加一条删除记录（ledger.erase）；投影器看到它就清掉、重算（projections._forget）。
-  · 按时间段删（不限 App、来源不限或是 mac:screen）时，Screenpipe 那边同一段也删（/data/delete-range，local_only）。
+  · 按时间段删（不限 App、来源不限或是 mac:screen）时，Screenpipe 那边同一段也删（/data/delete-range，local_only）：先提交总账这边的，
+    连同窗和“要叫它删哪一段”（screenpipe_ranges），再叫它删（drop_ranges）。断在中间，窗已经记下了，它再送来的收的时候都认得；
+    没删成的那一段还在表里，常驻的投影器每分钟再叫。
 只删图：帧的记录和字都留着，只删图，帧的各版本记下 image_erased_by。
 
 文件：新编出来的 MP4 先放文件库的 tmp/，数据库提交以后才放进去；要删的、要放的记在 erase_files，提交以后做，
 中途断了常驻的投影器下次醒来（一分钟内）接着做（finish_files）。临时文件用不了：从原文件再编一份（_redo）。
-日记要重写的那几天记在 diary_days（summary.mark），提交以后写（summary.write_diaries）。这几样没做完以前，命令和 local-helper status
+日记要重写的那几天记在 diary_days（summary.mark），提交以后写（summary.write_diaries）。这几样、Screenpipe 那边没做完以前，命令和 local-helper status
 都说还剩几样（_pending），不算删干净。
 “秘书”这个固定的对话（INBOX）只清空，不会没有。
 
@@ -47,6 +50,7 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import logging
 import os
@@ -62,7 +66,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Container
 
 import httpx
 import zstandard
@@ -73,6 +77,7 @@ from psycopg_pool import ConnectionPool
 
 from . import ingest, video
 from .blobstore import BlobStore, blob_key, sync
+from .config import Settings
 from .errors import where
 from .ingest import ERASE, LEDGER_LOCK, identity, sha256_hex
 from .projections import Ctx, Projector, errand, load_state, save_state
@@ -97,6 +102,8 @@ VIDEO, ELEMENTS, UI_EVENT, RUN, CONV, LAYOUT = (
     "screen.display_layout")
 NOT_ITEMS = [FRAME, ELEMENTS, UI_EVENT, VIDEO, RUN, LAYOUT]   # 屏幕来源里不是“解析出的条目”（消息、对话、文档）的种类
 ITEMS = [MESSAGE, CONV, "screen.document"]                    # 解析出的条目里常见的几种（清标题时认它们到了没有）
+BY_TITLE = (("frame_id", [FRAME], "screenpipe_frame_id"), ("semantic_run_id", [RUN], "id"),      # 晚到时要靠对话的标题认的三张表：
+            ("semantic_item_id", ITEMS, "id"))        # 搬运器书签里的名字、搬成哪几种记录、payload 里它在 Screenpipe 那边的编号（clear_titles）
 KEEP_SOURCES = [CHAT_SOURCE, GW_SOURCE, SOURCE]   # 按时间窗删不碰：秘书的对话和问答（--turns、--id）、删除记录本身
 SEGMENT_KINDS = ("screen.segment", "screen.description")
 SUMMARY_SPAN = {"screen.hour": ("hour", timedelta(hours=1)), "screen.day": ("day", timedelta(days=1))}
@@ -144,7 +151,6 @@ class Scope:
     seq: int | None = None              # 收件时补删：这个窗是哪一次删除定下的（erase_scopes）
     runs: list[int] = field(default_factory=list)    # 这个窗已有的删除记录（下令那次和补删的）
     links: dict = field(default_factory=dict)        # 屏幕上的对话：认出的解析 {"runs": [[Screenpipe 的编号, 毫秒时间]]}
-    since: datetime | None = None       # 调 Screenpipe 的 delete-range 以前的时刻（_late）
 
     def __post_init__(self) -> None:
         self.chat = self.chat or self.title is not None
@@ -158,8 +164,19 @@ class Scope:
     def end(self) -> datetime:
         return self.t_to or self.now
 
+    def holds(self, source: str, lo: datetime, hi: datetime) -> bool:
+        """这个来源、在 lo 到 hi 之间（两头都算）的，碰不碰得到这个窗。"""
+        return self.source in (None, source) and lo < self.end and (self.t_from is None or hi >= self.t_from)
+
     def check(self) -> None:
-        """参数写错直接报错。"""
+        """参数写错、合在一起说不通的直接报错：用不上的条件不能不作声就丢掉，他以为只删一段，其实整个删了。"""
+        given = [name for name, v in (("--from", self.t_from), ("--to", self.t_to), ("--source", self.source), ("--app", self.app), ("--title", self.title))
+                 if v is not None]
+        for v, name, what in ((self.conversation, "--id", "整个对话"), (self.memory, "记住的事的编号", "这一条的每一版"), (self.errand, "办的事的编号", "整件")):
+            if v is not None and given:
+                raise ValueError(f"{name} 不能和 {'、'.join(given)} 一起给：{what}一起删，不能只删一段")
+        if self.turns and (self.conversation is not None or self.memory is not None):
+            raise ValueError("--turns 只和按时间段、按 App、按屏幕上的对话、按办的事删一起用：删秘书的对话、记住的事不看引用")
         for name, v in (("--source", self.source), ("--app", self.app), ("--title", self.title), ("--id", self.conversation)):
             if v is not None and not v.strip():
                 raise ValueError(f"{name} 是空的")
@@ -204,19 +221,17 @@ class Scope:
 
 @dataclass
 class Video:
-    """一个 MP4 段（当前版本）：这次要换成黑帧的那几帧。whole：换完整段都黑了，整段删。"""
+    """一个 MP4 段（当前版本）：这次要换成黑帧的那几帧。whole：换完整段都黑了，或者来源说这一段没了（gone），或者文件坏了、
+    解不开（broken），整段删。"""
     head: dict
     seqs: list[int]            # 这一段的所有版本
-    sha: str
+    sha: str | None            # 当前版本的文件；gone 的没有
     mime: str | None
     name: str | None
     black: set[int]
     frames: list[dict]         # 新版本的 payload.frames：换黑的记上 erased
     whole: bool
-
-    @property
-    def key(self) -> tuple:
-        return self.head["seq"], frozenset(self.black)
+    broken: bool
 
 
 @dataclass
@@ -225,6 +240,7 @@ class Plan:
     rows: list[dict] = field(default_factory=list)        # 要清空的行
     identity: set = field(default_factory=set)            # 按身份删的（拒收名单）：秘书的对话、问答
     frames: dict = field(default_factory=dict)            # 图要删的帧：（来源，ext_id）→ 时间
+    unrecorded: dict = field(default_factory=lambda: {"frames": 0})     # 认不出是谁的、一起删的：MP4 段里列着、总账里没有的帧，靠这种帧才认得出的界面元素、事件
     image_rows: list[int] = field(default_factory=list)   # 只删图：图删了的帧的各版本
     attached: int = 0                                     # 帧自带的图（JPEG / WebP）有几张
     videos: list[Video] = field(default_factory=list)
@@ -290,8 +306,8 @@ def _whole(cur: Cursor, store: BlobStore, s: Scope) -> str:
     return f"coalesce({Literal(Jsonb(whole)).as_string(cur)}->r.seq::text, r.payload)".replace("%", "%%")
 
 
-def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict]:
-    """窗里、符合条件、还没删的行（只是这几版）；屏幕上的对话另给认出的解析。"""
+def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict, set[int]]:
+    """窗里、符合条件、还没删的行（只是这几版）；屏幕上的对话认出的解析；认不出是哪个 App、哪个对话的，算在里面的那几行。"""
     t, args = _time(s)
     payload = _whole(cur, store, s)
 
@@ -300,6 +316,12 @@ def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict]:
                                               [*args, *a])}
 
     links: dict = {}
+    lost: set[int] = set()
+    if s.app is not None:        # 界面元素不写 App，事件不一定写，都靠那一帧认；那一帧没有记录（一直没搬成、还没搬到）：认不出
+        alone = "NOT EXISTS (SELECT 1 FROM records f WHERE f.source_id = r.source_id AND f.kind = %s AND f.ext_id = {})"
+        lost = (sel("r.kind = %s AND " + alone.format("r.ext_id"), [ELEMENTS, FRAME])
+                | sel("r.kind = %s AND r.payload->>'app_name' IS NULL AND r.payload->>'frame_ext_id' IS NOT NULL AND "
+                      + alone.format("r.payload->>'frame_ext_id'"), [UI_EVENT, FRAME]))
     if s.chat:
         seqs, links = _chat(cur, s, sel, payload)
     elif s.app is not None:
@@ -328,7 +350,7 @@ def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict]:
             "SELECT r.seq FROM records r WHERE r.kind = %s AND r.erased_by IS NULL AND r.t_event >= %s AND r.t_event < %s"
             f" AND (r.source_id, {payload}->>'frame_ext_id') IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
             (UI_EVENT, lo - LINK_NEAR, s.end + LINK_NEAR, src, ext))}
-    return seqs, links
+    return seqs | lost, links, lost - seqs
 
 
 def _chat(cur: Cursor, s: Scope, sel: Callable[[str, list], set[int]], payload: str) -> tuple[set[int], dict]:
@@ -470,9 +492,9 @@ def _heads(cur: Cursor, where: str, args: list) -> list[dict]:
                        " ORDER BY r.source_id, r.kind, r.ext_id, r.t_captured DESC, r.seq DESC", args).fetchall()
 
 
-def _scrub(cur: Cursor, ids: set) -> list[tuple[str, dict]]:
-    """改过、问过被删的提醒、自己留着的那几轮（_touched）：本机写的字里来自这些提醒的擦掉，每条记录写一个擦掉以后的新版本，
-    旧版本清空。返回 [(写它的设备, 新版本)]。
+def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
+    """改过、问过被删的提醒的（_touched）、带着被删的记住的事的（_forgotten），自己留着的那几轮：本机写进去的那几行擦掉，每条记录写一个
+    擦掉以后的新版本，旧版本清空。返回 [(写它的设备, 新版本)]。
       · 秘书网关的那一轮，和同一个对话后面的几轮（发出去的历史里抄着它）：gateway.scrub；
       · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；
       · 这一轮发不发云端的那条决定：认出的是什么事不留。"""
@@ -489,12 +511,17 @@ def _scrub(cur: Cursor, ids: set) -> list[tuple[str, dict]]:
     texts = {r["t"] for r in cur.execute(
         "SELECT DISTINCT payload->>'text' AS t FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND ext_id = ANY(%s)",
         (CHAT_SOURCE, REMINDER, [i[2] for i in ids if i[:2] == (CHAT_SOURCE, REMINDER)]))} if touched else set()
-    for conv in sorted({c for c, _ in touched}):
+    lines = _forgotten(cur, rows)
+    carried = {(r["c"], r["n"]) for r in cur.execute(
+        f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s"
+        " AND (r.payload->'memory'->'facts' ?| %s OR r.payload->'memory'->'habits' ?| %s)", (GW_SOURCE, TURN, [*lines], [*lines]))
+        if (GW_SOURCE, TURN, f"{r['c']}/{r['n']}") not in ids} if lines else set()
+    for conv in sorted({c for c, _ in touched | carried}):
         ns = {n for c, n in touched if c == conv}
         turns = sorted((h for h in _heads(cur, f"r.source_id = %s AND r.kind = %s AND split_part(r.ext_id, '/', 1) = %s AND {_TURN_NO} >= %s",
-                                          [GW_SOURCE, TURN, conv, min(ns)]) if (GW_SOURCE, TURN, h["ext_id"]) not in ids),
+                                          [GW_SOURCE, TURN, conv, min(n for c, n in touched | carried if c == conv)]) if (GW_SOURCE, TURN, h["ext_id"]) not in ids),
                        key=lambda h: h["payload"]["turn"])
-        clean = scrub([h["payload"] for h in turns], ns, texts)
+        clean = scrub([h["payload"] for h in turns], ns, texts, lines)
         for h, q in zip(turns, clean):
             again(h, q)
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
@@ -554,6 +581,26 @@ def _memory_entry(cur: Cursor, mid: str) -> tuple[set, list[dict]]:
     return ids, _rows_where(cur, "JOIN (SELECT seq FROM records WHERE source_id = %s AND kind = ANY(%s) AND erased_by IS NULL"
                                  " AND payload->'cause'->>'entry' = %s AND ext_id <> %s) m ON r.seq = m.seq",
                             [CHAT_SOURCE, [FACT, HABIT], mid, mid])
+
+
+def _forgotten(cur: Cursor, rows: list[dict]) -> dict[str, set[str]]:
+    """要清空的行（rows）里记住的事：{编号: 不再有的那几句}。别的版本里还有同样一句的不算（换掉它的那条删了，它回到以前的样子）。"""
+    seqs, out = [r["seq"] for r in rows if r["source_id"] == CHAT_SOURCE and r["kind"] in (FACT, HABIT)], {}
+    for r in cur.execute("SELECT r.ext_id, r.payload->>'line' AS line FROM records r WHERE r.seq = ANY(%s) AND NOT EXISTS (SELECT 1 FROM records k"
+                         " WHERE k.source_id = r.source_id AND k.kind = r.kind AND k.ext_id = r.ext_id AND k.erased_by IS NULL AND k.seq <> ALL(%s)"
+                         " AND k.payload->>'line' = r.payload->>'line')", (seqs, seqs)).fetchall():
+        out.setdefault(r["ext_id"], set()).add(r["line"])
+    return out
+
+
+def _gave_up(cur: Cursor, rows: list[dict]) -> set:
+    """要清空的行里有记住的事（整条的、只删几版的）：说“里面的名字填不上”的那条主动消息（server.gave_up）引着那一句，连同推送记录一起删。"""
+    lines = [(mid, x) for mid, xs in _forgotten(cur, rows).items() for x in xs]
+    said = _ids(cur.execute("SELECT DISTINCT r.source_id, r.kind, r.ext_id FROM records r JOIN unnest(%s::text[], %s::text[]) m(problem, line)"
+                            " ON r.payload->>'problem' = m.problem AND strpos(r.payload->>'text', m.line) > 0"
+                            " WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s",
+                            ([f"memory:{mid}" for mid, _ in lines], [x for _, x in lines], CHAT_SOURCE, PROACTIVE)))
+    return said | _pushes(cur, [i[2] for i in said])
 
 
 def _merge(*parts: list[dict]) -> list[dict]:
@@ -695,13 +742,13 @@ def touches_erased(conn: Connection | Cursor, found: list[dict] | None, since: i
     只能写的时候自己认。不看带没带 --turns：那是删不删已经写好的几轮；还没写的，写进去就是把删掉的又写回来。"""
     if not found:
         return False
-    erases = conn.execute("SELECT seq, payload->'segment_starts' AS starts FROM records WHERE source_id = %s AND kind = %s"
-                          " AND seq > %s", (SOURCE, ERASE, since)).fetchall()
+    erases = conn.execute("SELECT r.seq, l.segment_starts FROM records r JOIN erase_lists l ON l.erase_seq = r.seq"
+                          " WHERE r.source_id = %s AND r.kind = %s AND r.seq > %s", (SOURCE, ERASE, since)).fetchall()
     if not erases:
         return False
     erased = conn.execute("SELECT seq, source_id, kind, t_event FROM records WHERE erased_by = ANY(%s)",
                           ([e["seq"] for e in erases],)).fetchall()
-    hit = _hit(conn, found, erased, {x for e in erases for x in e["starts"] or []})
+    hit = _hit(conn, found, erased, {x for e in erases for x in e["segment_starts"]})
     return any(hit(e) for e in found)
 
 
@@ -721,43 +768,104 @@ def _rows_where(cur: Cursor, join: str, args: list) -> list[dict]:
         f" FROM records r {join} WHERE r.erased_by IS NULL ORDER BY r.seq", [MESSAGE, *args]).fetchall()
 
 
-def _rule_frames(cur: Cursor, s: Scope, store: BlobStore) -> dict:
-    """只删图的规则挑出的帧：那个 App 的、过了天数的、图还在的（还在某个 MP4 段里没换黑，或者自带着图：role 是 original 的文件）。"""
+# 哪一段（seq）列着哪一帧（x）、那一帧还没换黑：段的当前版本，和来源后来又送过一版（少列了、说没了）的以前那几版。
+# 只删图的规则用：每天跑，不把每一段都翻一遍
+LISTED = f"""(SELECT source_id, frame_ext_id AS x, video_seq AS seq FROM screen_frame_video UNION
+ SELECT v.source_id, f->>'ext_id', v.seq FROM records v CROSS JOIN jsonb_array_elements(v.payload->'frames') f
+ WHERE v.kind = '{VIDEO}' AND v.erased_by IS NULL AND NOT v.gone AND EXISTS (SELECT 1 FROM records n
+   WHERE n.source_id = v.source_id AND n.kind = v.kind AND n.ext_id = v.ext_id AND n.erased_by IS NULL
+   AND n.device_id <> '{DEVICE}' AND (n.t_captured, n.seq) > (v.t_captured, v.seq)))"""
+
+
+def _rule_frames(cur: Cursor, s: Scope, store: BlobStore) -> tuple[dict, set[tuple[str, str]]]:
+    """只删图的规则挑出的帧（来源，ext_id）→ 时间：那个 App 的、过了天数的、图还在的（还在某个 MP4 段里没换黑，或者自带着图：role 是
+    original 的文件）；段里列着、没有记录的，认不出是哪个 App，过了最短的那个天数就算（本来就查不到，换黑不丢东西）。另给这种帧在哪些段里。"""
+    if not s.rules:
+        return {}, set()
     out, payload = {}, _whole(cur, store, s)
-    for rule in s.rules or []:
+    for rule in s.rules:
         args = (FRAME, rule.app, s.now - timedelta(days=rule.days))
         for r in cur.execute(
-                "SELECT r.source_id, r.ext_id, r.t_event FROM screen_frame_video v JOIN records r ON r.source_id = v.source_id"
-                f" AND r.kind = %s AND r.ext_id = v.frame_ext_id WHERE r.erased_by IS NULL AND {payload}->>'app' = %s"
+                f"SELECT r.source_id, r.ext_id, r.t_event FROM {LISTED} v JOIN records r ON r.source_id = v.source_id"
+                f" AND r.kind = %s AND r.ext_id = v.x WHERE r.erased_by IS NULL AND {payload}->>'app' = %s"
                 " AND r.t_event < %s UNION SELECT r.source_id, r.ext_id, r.t_event FROM record_blobs b JOIN records r"
                 " ON r.seq = b.record_seq WHERE b.role = 'original' AND r.kind = %s AND r.erased_by IS NULL"
                 f" AND {payload}->>'app' = %s AND r.t_event < %s",
                 args + args):
             out[(r["source_id"], r["ext_id"])] = r["t_event"]
+    lost, where = _strangers(cur, Scope(t_to=s.now - timedelta(days=min(r.days for r in s.rules))),
+                             f"SELECT * FROM records WHERE seq IN (SELECT v.seq FROM {LISTED} v WHERE NOT EXISTS (SELECT 1 FROM records f"
+                             " WHERE f.source_id = v.source_id AND f.kind = %s AND f.ext_id = v.x))", [FRAME])
+    return {**out, **lost}, where
+
+
+def _unrecorded(cur: Cursor, segments: str, args: list) -> list[dict]:
+    """MP4 段（segments 这个查询：source_id、ext_id、t_event、t_event_end、payload）里列着、总账里从来没有记录的帧：它那一行一直
+    搬不过来（搬运器的 stuck），或者还没搬到。返回一行一帧：key（来源，ext_id）、spot（_spot）、segment、是什么时候的（lo 到 hi：
+    照段里写的 timestamp；没写、认不出，就是这一段的起止之间）、记没记着换黑了。"""
+    out = []
+    for r in cur.execute(
+            f"SELECT v.source_id, v.ext_id, v.t_event AS lo, coalesce(v.t_event_end, v.t_event) AS hi, f FROM ({segments}) v"
+            " CROSS JOIN jsonb_array_elements(v.payload->'frames') f WHERE NOT EXISTS (SELECT 1 FROM records r"
+            " WHERE r.source_id = v.source_id AND r.kind = %s AND r.ext_id = f->>'ext_id')", [*args, FRAME]):
+        f, lo, hi = r["f"], r["lo"], r["hi"]
+        try:
+            t = datetime.fromisoformat(f["timestamp"])
+            lo, hi = (t, t) if t.tzinfo else (lo, hi)
+        except (KeyError, TypeError, ValueError):
+            pass
+        out.append({"key": (r["source_id"], f["ext_id"]), "spot": _spot(f), "segment": (r["source_id"], r["ext_id"]),
+                    "lo": lo, "hi": hi, "erased": bool(f.get("erased"))})
     return out
 
 
-def _videos(cur: Cursor, frames: dict) -> list[Video]:
-    """这些帧在哪些 MP4 段里（按总账里段的当前版本，不等投影器）。"""
+def _strangers(cur: Cursor, s: Scope, segments: str, args: list) -> tuple[dict, set[tuple[str, str]]]:
+    """总账里的这些段列着、没有记录、落在窗里的帧：认不出是哪个 App、哪个对话的，算在要删的里面。
+    返回（来源，ext_id）→ 时间，和它们在哪些段里。"""
+    found = [f for f in _unrecorded(cur, segments, args) if not f["erased"] and s.holds(f["key"][0], f["lo"], f["hi"])]
+    return {f["key"]: f["lo"] for f in found}, {f["segment"] for f in found}
+
+
+def _spot(f: dict) -> tuple[str, int]:
+    """段里列着的一帧：哪一帧、在 MP4 的第几帧（同一帧可以列几遍，每一处都换）。"""
+    return f["ext_id"], f["offset_index"]
+
+
+def _listing(versions: list[dict]) -> dict[tuple[str, int], dict]:
+    """一段的各版（从旧到新）一共列着哪几帧，每一帧照最新列着它的那一版。来源后来的一版可以少列（那边它的行没了），画面还在文件里。"""
+    return {_spot(f): f for r in versions if not r["gone"] for f in r["payload"]["frames"]}
+
+
+def _blackened(frames: list[dict], listing: dict, hit: set) -> list[dict]:
+    """这一段新的 payload.frames：换黑的记上 erased；换黑了、这一版没列的补在后面（不补的话，下次又当成没换过）。"""
+    return ([{**f, "erased": True} if _spot(f) in hit else f for f in frames]
+            + [{**listing[x], "erased": True} for x in sorted(hit - {_spot(f) for f in frames}, key=lambda x: x[1])])
+
+
+def _videos(cur: Cursor, frames: dict, segments: set[tuple[str, str]], store: BlobStore, broken: Container[str]) -> list[Video]:
+    """这些帧在哪些 MP4 段里，按总账、不等投影器；没删的各版列着的都算（_listing）。segments：另外还要看的段（_strangers 找到的）。
+    broken：试过、解不开的文件（文件库的 key，Encoder.broken）：里面的帧换不了黑，留着就是没删，这一段整段删。"""
     out = []
     for source in {f[0] for f in frames}:
         times = [t for (src, _), t in frames.items() if src == source]
-        for h in cur.execute(
-                "SELECT DISTINCT ON (r.ext_id) r.* FROM records r WHERE r.source_id = %s AND r.kind = %s"
-                " AND r.erased_by IS NULL AND r.t_event <= %s AND coalesce(r.t_event_end, r.t_event) >= %s"
-                " ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC", (source, VIDEO, max(times), min(times))).fetchall():
-            if h["gone"]:
-                continue
-            hit = {f["ext_id"] for f in h["payload"]["frames"] if not f.get("erased") and (source, f["ext_id"]) in frames}
+        versions: dict[str, list[dict]] = {}
+        for r in cur.execute(
+                "SELECT r.* FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL AND r.ext_id IN"
+                " (SELECT o.ext_id FROM records o WHERE o.source_id = %s AND o.kind = %s AND o.erased_by IS NULL AND (o.ext_id = ANY(%s)"
+                " OR o.t_event <= %s AND coalesce(o.t_event_end, o.t_event) >= %s)) ORDER BY r.ext_id, r.t_captured, r.seq",
+                (source, VIDEO, source, VIDEO, [x for src, x in segments if src == source], max(times), min(times))).fetchall():
+            versions.setdefault(r["ext_id"], []).append(r)
+        for rows in versions.values():
+            h, listing = rows[-1], _listing(rows)
+            hit = {x for x, f in listing.items() if not f.get("erased") and (source, x[0]) in frames}
             if not hit:
                 continue
-            new = [{**f, "erased": True} if f["ext_id"] in hit else f for f in h["payload"]["frames"]]
-            b = cur.execute("SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'",
-                            (h["seq"],)).fetchone()
-            seqs = [r["seq"] for r in cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s"
-                                                  " AND ext_id = %s AND erased_by IS NULL", (source, VIDEO, h["ext_id"]))]
-            out.append(Video(h, seqs, b["sha256"], b["mime"], b["name"],
-                             {f["offset_index"] for f in new if f["ext_id"] in hit}, new, all(f.get("erased") for f in new)))
+            new = _blackened([] if h["gone"] else h["payload"]["frames"], listing, hit)
+            b = {"sha256": None, "mime": None, "name": None} if h["gone"] else cur.execute(
+                "SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'", (h["seq"],)).fetchone()
+            dark = all(f.get("erased") for f in new)
+            bad = not dark and video.source(cur, store, b["sha256"])[0] in broken
+            out.append(Video(h, [r["seq"] for r in rows], b["sha256"], b["mime"], b["name"], {x[1] for x in hit}, new, dark or bad, bad))
     return out
 
 
@@ -794,18 +902,20 @@ def _screenpipe(s: Scope) -> dict:
                                         "（这期间它再送来的，这边照样补删）"}
     if s.source not in (None, SCREEN):
         return {"action": None, "note": "不是屏幕记录"}
-    # local_only：连同本机的 MP4、截图文件一起删（不加只删库里的行，文件成了以后谁都不清的孤儿）。
-    # 它按 BETWEEN 删（两头都算）：结束减 1 毫秒，和这边的前闭后开一样
-    return {"action": "delete-range", "start": s.t_from.astimezone(timezone.utc).isoformat(),
-            "end": (s.end - timedelta(milliseconds=1)).astimezone(timezone.utc).isoformat()}
+    return {"action": "delete-range", **_range(s.t_from, s.end)}
 
 
-def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
-    """算出会删什么。只读。store：看截短了的记录的全文（_whole）；s.since 有值时数 MP4 段的帧（_late）。"""
+def _range(t_from: datetime, t_to: datetime) -> dict:
+    """delete-range 的起止。它按 BETWEEN 删（两头都算）：结束减 1 毫秒，和这边的前闭后开一样。"""
+    return {"start": t_from.astimezone(timezone.utc).isoformat(), "end": (t_to - timedelta(milliseconds=1)).astimezone(timezone.utc).isoformat()}
+
+
+def plan(conn: Connection, s: Scope, store: BlobStore, broken: Container[str] = ()) -> Plan:
+    """算出会删什么。只读。store：看截短了的记录的全文（_whole）。broken：真删时试出来解不开的 MP4（_videos）；预演不编码，认不出来。"""
     cur = conn.cursor()
     p = Plan(s, screenpipe=_screenpipe(s))
     if s.rules is not None:
-        return _images(cur, p, store)
+        return _images(cur, p, store, broken)
     if s.memory is not None:
         p.identity, caused = _memory_entry(cur, s.memory)
         p.rows = _merge(_rows(cur, p.identity), caused)
@@ -814,8 +924,9 @@ def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
         p.identity = _secretary_conversation(cur, s.conversation)
         p.rows = _merge(_rows(cur, p.identity), _memory_from(cur, s.conversation, 1))
     elif s.errand is None:
-        seqs, p.links = _window(cur, s, store)
+        seqs, p.links, lost = _window(cur, s, store)
         p.rows = _rows_where(cur, "JOIN unnest(%s::bigint[]) w(seq) ON r.seq = w.seq", [list(seqs)])
+        p.unrecorded.update(Counter(r["kind"] for r in p.rows if r["seq"] in lost))
     p.errands = [s.errand] if s.errand else sorted({errand.id_of(r["ext_id"]) for r in p.rows if r["source_id"] == errand.SOURCE})
     if p.errands:                # 整件一起删：不用 --turns
         ids, told = _errand_all(cur, p.errands)
@@ -840,14 +951,17 @@ def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
     if s.seq is None and (names := _names_from(cur, p.rows) - p.identity):    # 看着这些原文判断过的名字：不用 --turns
         p.identity = p.identity | names
         p.rows = _merge(p.rows, _rows(cur, names))
+    if told := _gave_up(cur, p.rows) - p.identity:
+        p.identity = p.identity | told
+        p.rows = _merge(p.rows, _rows(cur, told))
     if more := _followers(cur, p.identity) - p.identity:
         p.identity = p.identity | more
         p.rows = _merge(p.rows, _rows(cur, more))
     if s.conversation is not None:
         p.learned = _learned(cur, [i[2] for i in p.identity if i[0] == CHAT_SOURCE and i[1] == CORRECTION])
-    p.scrub = _scrub(cur, p.identity)
+    p.scrub = _scrub(cur, p.identity, p.rows)
     p.rows = _merge(p.rows, _rows(cur, p.scrubbed))
-    return _finish_plan(cur, p, store=store)
+    return _finish_plan(cur, p, store, broken)
 
 
 def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
@@ -857,9 +971,9 @@ def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
         " AND payload->'origin'->>'correction_id' = ANY(%s)", (CHAT_SOURCE, HABIT, fixes))}, key=lambda m: int(m[1:]))
 
 
-def _images(cur: Cursor, p: Plan, store: BlobStore) -> Plan:
-    p.frames = _rule_frames(cur, p.scope, store)
-    p.videos = _videos(cur, p.frames)
+def _images(cur: Cursor, p: Plan, store: BlobStore, broken: Container[str]) -> Plan:
+    p.frames, segments = _rule_frames(cur, p.scope, store)
+    p.videos = _videos(cur, p.frames, segments, store, broken)
     whole = {(v.head["source_id"], VIDEO, v.head["ext_id"]) for v in p.videos if v.whole}
     p.rows = _rows(cur, whole)
     attached = cur.execute(
@@ -871,46 +985,29 @@ def _images(cur: Cursor, p: Plan, store: BlobStore) -> Plan:
     done = ({(r["source_id"], r["ext_id"]) for r in attached if r["has"]}
             | {(v.head["source_id"], f["ext_id"]) for v in p.videos for f in v.frames if f["offset_index"] in v.black})
     p.frames = {k: t for k, t in p.frames.items() if k in done}
+    p.unrecorded["frames"] = len(p.frames.keys() - {(r["source_id"], r["ext_id"]) for r in attached})
     p.image_rows = [r["seq"] for r in attached if (r["source_id"], r["ext_id"]) in done]
-    return _finish_plan(cur, p, videos=False)
-
-
-def _late(cur: Cursor, store: BlobStore, p: Plan) -> None:
-    """按时间段删、Screenpipe 那边也删了的：调 delete-range 以后、拿到锁以前收进来的 MP4 段（收的时候这个窗还没记下，
-    black_incoming 没认出来），文件里有、payload 里没列的帧也换黑。"""
-    s = p.scope
-    have = {v.head["seq"]: v for v in p.videos}
-    for h in cur.execute(
-            "SELECT r.* FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL AND NOT r.gone"
-            " AND r.t_received >= %s AND r.t_event < %s AND coalesce(r.t_event_end, r.t_event) >= %s AND NOT EXISTS"
-            " (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id"
-            " AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))",
-            (SCREEN, VIDEO, s.since, s.end + MARGIN, s.t_from - MARGIN)).fetchall():
-        b = cur.execute("SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'",
-                        (h["seq"],)).fetchone()
-        unlisted = (set(range(video.count(video.read(cur, store, b["sha256"]))))
-                    - {f["offset_index"] for f in h["payload"]["frames"]})
-        if not unlisted:
-            continue
-        if h["seq"] in have:
-            have[h["seq"]].black |= unlisted
-            continue
-        seqs = [r["seq"] for r in cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s"
-                                              " AND ext_id = %s AND erased_by IS NULL", (SCREEN, VIDEO, h["ext_id"]))]
-        p.videos.append(Video(h, seqs, b["sha256"], b["mime"], b["name"], unlisted, h["payload"]["frames"], False))
+    return _finish_plan(cur, p, store, broken, videos=False)
 
 
 # 去掉哪些文件引用（Plan.unlink，Plan.image_rows）：删掉的行的全去掉；只删图的帧只去掉图，全文文件（role 是 payload）是字，留着
 UNLINKED = "(rb.record_seq = ANY(%s) OR rb.record_seq = ANY(%s) AND rb.role = 'original')"
 
 
-def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | None = None) -> Plan:
+def _finish_plan(cur: Cursor, p: Plan, store: BlobStore, broken: Container[str], videos: bool = True) -> Plan:
     """文件、批次、受影响的投影、要换进检索的消息。"""
     s = p.scope
     if videos:
-        p.videos = _videos(cur, p.frames)
-        if s.since is not None:
-            _late(cur, store, p)
+        lost, segments = {}, set()
+        if s.windowed:
+            lost, segments = _strangers(cur, s, "SELECT * FROM records WHERE kind = %s AND erased_by IS NULL AND NOT gone AND t_event < %s"
+                                        " AND (%s::timestamptz IS NULL OR coalesce(t_event_end, t_event) > %s)",       # 段尾只到毫秒，帧写到微秒
+                                        [VIDEO, s.end, s.t_from, s.t_from and s.t_from - timedelta(milliseconds=1)])
+        p.videos = _videos(cur, {**p.frames, **lost}, segments, store, broken)
+        black = {(v.head["source_id"], f["ext_id"]) for v in p.videos for f in v.frames if f["offset_index"] in v.black}
+        lost = {k: t for k, t in lost.items() if k in black}      # 别的在后来的一版里已经换黑了
+        p.frames.update(lost)
+        p.unrecorded["frames"] = len(lost)
         whole = {(v.head["source_id"], VIDEO, v.head["ext_id"]) for v in p.videos if v.whole}
         if whole:
             p.rows = sorted({r["seq"]: r for r in p.rows + _rows(cur, whole)}.values(), key=lambda r: r["seq"])
@@ -923,11 +1020,11 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | N
         "SELECT b.sha256, b.byte_size FROM blobs b WHERE b.sha256 = ANY(%s) AND NOT EXISTS (SELECT 1 FROM record_blobs rb"
         f" WHERE rb.sha256 = b.sha256 AND NOT {UNLINKED}) ORDER BY b.sha256", (shas, p.unlink, p.image_rows)).fetchall()
     if p.rows:
-        # 封存的批次：被删的行是从哪一批收的；另外，有重复行的批次（同一条记录又送来一遍）里也可能有它们
+        # 封存的批次：被删的行是从哪一批收的；另外，有重复行的批次（同一条记录又送来一遍）里也可能有它们，都看：
+        # 不照时间挑，批次的时刻是开事务的时候，和谁先拿到锁不一定一样，钟也会往回拨
         p.batches = cur.execute(
             "SELECT batch_sha256, object_key, byte_size FROM batches WHERE batch_sha256 = ANY(%s)"
-            " OR (new_records < record_count AND received_at >= %s) ORDER BY received_at",
-            (list({r["batch_sha256"] for r in p.rows}), min(r["t_received"] for r in p.rows))).fetchall()
+            " OR new_records < record_count ORDER BY object_key", (list({r["batch_sha256"] for r in p.rows}),)).fetchall()
     if s.rules is None:
         frame_seqs = [r["seq"] for r in p.rows if r["kind"] == FRAME]
         p.segments = [r["first"] for r in cur.execute("SELECT frame_seqs[1] AS first FROM screen_segments"
@@ -960,9 +1057,10 @@ def report(p: Plan) -> dict:
         "rows": len(p.rows),
         "ledger_bytes": sum(r["size"] for r in p.rows),
         "frames": len(p.frames),
+        "unrecorded": p.unrecorded,
         "images": p.attached,
         "videos": {"reencoded": sum(not v.whole for v in p.videos), "erased": sum(v.whole for v in p.videos),
-                   "frames_blacked": sum(len(v.black) for v in p.videos)},
+                   "broken": sum(v.broken for v in p.videos), "frames_blacked": sum(len(v.black) for v in p.videos)},
         "files": {"count": len(p.files), "bytes": sum(f["byte_size"] for f in p.files)},
         "batches": len(p.batches),
         "segments": len(p.segments),
@@ -970,7 +1068,6 @@ def report(p: Plan) -> dict:
         "summaries": p.summaries,
         "turns": {**p.turns, "erased": bool(p.scope.turns and (p.turns["referencing"] or p.turns["checks"]))},
         "scrubbed": sorted(x for _, kind, x in p.scrubbed if kind == TURN),     # 留着、擦掉了几个字的问答：对话/第几轮
-        "reindex": p.reindex,
         "transcripts": p.transcripts,
         "names": p.names,
         "memory": {k: len(v) for k, v in p.memory.items()},
@@ -996,6 +1093,93 @@ class Encoded:
     src: str
     black: list[int]
     frames: int
+
+
+def _why(e: subprocess.SubprocessError | ValueError) -> str:
+    return (f"{e.cmd[0]} 退出码 {e.returncode}" if isinstance(e, subprocess.CalledProcessError)
+            else f"{e.cmd[0]} {e.timeout:.0f} 秒没做完" if isinstance(e, subprocess.TimeoutExpired) else str(e))
+
+
+class Broken(Exception):
+    """文件库里的 src 这个 MP4 坏了、解不开（video.unreadable），换不了黑。"""
+
+    def __init__(self, src: str, why: str):
+        super().__init__(f"MP4 {src} 坏了、解不开，换不了黑：{why}")
+        self.src = src
+
+
+class Undone(Exception):
+    """文件库里的 src 这个 MP4 这一次没换成黑，看不出是文件坏了：编码器没起来、太忙、没做完。"""
+
+    def __init__(self, src: str, why: str):
+        super().__init__(f"MP4 {src} 这一次没换成黑：{why}。看不出文件有坏，是编码没做成；什么都没动，可以再来一次")
+        self.src = src
+
+
+class NotReady(Exception):
+    """拿着收件的锁才发现还要数、要编这几份（wants）：事务退回去、放开锁，做好（Encoder.prepare）再从头来。"""
+
+    def __init__(self, wants: list[tuple[str, set[int] | None]]):
+        super().__init__("换黑的 MP4 还没编好")
+        self.wants = wants
+
+
+class Encoder:
+    """换黑编出来的 MP4。编一段约 1 秒，坏文件能拖两分钟，不能拿着收件的锁做：锁外编好放在这里，锁里照那时的总账算出要哪几份，
+    正好编过的才用。锁里要的还没编：outside 是 True 的抛 NotReady，False 的（调用方早就拿着锁，或者只差几段）当场编。
+    一份是（从文件库的哪个 key 编，换黑哪几帧）；哪几帧是 None：只数这个文件有几帧。
+    做不成的：文件坏了，记进 broken、抛 Broken（总账里的一段：调用方退回去再算一遍，plan 见到 broken 就整段删）；不是，抛 Undone。
+    编出来的先在文件库的 tmp/：commit 以后用上的归 erase_files 管，close 删掉别的。"""
+
+    def __init__(self, store: BlobStore, outside: bool):
+        self.store, self.outside = store, outside
+        self.ready: dict[tuple, Encoded | int] = {}
+        self.broken: dict[str, Broken] = {}
+        self.made: list[str] = []
+        self.taken: set[str] = set()         # 这一次事务里用上的临时文件
+        self.kept: set[str] = set()
+
+    def prepare(self, wants: list[tuple[str, set[int] | None]]) -> None:
+        for src, black in wants:
+            if src in self.broken:
+                raise self.broken[src]
+            key = src, None if black is None else frozenset(black)
+            if key not in self.ready:
+                try:
+                    self.ready[key] = video.count(self.store.get_bytes(src)) if black is None else _encode(self.store, src, black, self.made)
+                except (subprocess.SubprocessError, ValueError) as e:
+                    if not video.unreadable(self.store.get_bytes(src)):
+                        raise Undone(src, _why(e)) from e
+                    self.broken[src] = Broken(src, _why(e))
+                    raise self.broken[src] from e
+
+    def ahead(self, wants: list[tuple[str, set[int] | None]]) -> None:
+        """拿锁以前先做。坏了的记进 broken，锁里算的时候见到；文件没了的（另一次删除正好把它换下来、删掉了）留到锁里，照那时的文件编。"""
+        for w in wants:
+            try:
+                self.prepare([w])
+            except Broken:
+                continue
+            except FileNotFoundError:
+                self.outside = False
+
+    def take(self, wants: list[tuple[str, set[int] | None]]) -> list:
+        """锁里取：换黑的是 Encoded，只数的是几帧。"""
+        keys = [(src, None if black is None else frozenset(black)) for src, black in wants]
+        if self.outside and (missing := [w for w, k in zip(wants, keys) if k not in self.ready and w[0] not in self.broken]):
+            raise NotReady(missing)
+        self.prepare(wants)
+        out = [self.ready[k] for k in keys]
+        self.taken |= {e.path for e in out if isinstance(e, Encoded)}
+        return out
+
+    def commit(self) -> None:
+        self.kept = self.taken
+
+    def close(self) -> None:
+        for path in self.made:
+            if path not in self.kept:
+                Path(path).unlink(missing_ok=True)
 
 
 def _encode(store: BlobStore, src: str, black: set[int], made: list[str]) -> Encoded:
@@ -1027,9 +1211,9 @@ def _later(cur: Cursor, keys: list[str], seq: int | None, after: int | None = No
 
 
 def drop_files(cur: Cursor, shas: list[str]) -> list[str]:
-    """没有记录在用的文件（调用方在收件的锁里查过）：去掉登记，记下提交以后删。返回 erase_files 里这次的 key。"""
-    cur.execute("DELETE FROM blobs WHERE sha256 = ANY(%s)", (shas,))
-    keys = [blob_key(s) for s in shas]
+    """没有记录在用的文件（调用方在收件的锁里查过）：去掉登记，记下提交以后删。返回 erase_files 里这次的 key。
+    已经没有登记的不管：别处去掉的，文件删过了、或者正等着删，再记一遍就成了“没见过这个文件”。"""
+    keys = [blob_key(r["sha256"]) for r in cur.execute("DELETE FROM blobs WHERE sha256 = ANY(%s) RETURNING sha256", (shas,))]
     _later(cur, keys, None)
     return keys
 
@@ -1058,32 +1242,25 @@ def _version(h: dict, frames: list[dict], sha: str, mime: str | None, name: str 
             "blobs": [{"sha256": sha, "role": "original", "mime": mime, "name": name}]}
 
 
-def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict, by: str, max_bytes: int,
-           made: list[str]) -> tuple[int, list[str], set[str]]:
+def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoder: Encoder, by: str, max_bytes: int) -> tuple[int, list[str]]:
     """一个事务里（调用方拿着 LEDGER_LOCK，锁着 projections：_quiet）：MP4 段的新版本和删除记录写进总账，清空被删的行，去掉文件引用，
-    清掉投影出来的（_clear_projected），记下要放进、要删的文件、要改写的批次、要重写的日记、拒收名单、窗。
-    返回（删除记录的编号，erase_files 里这次的 key，记进去等着放进文件库的临时文件）。"""
+    清掉投影出来的（_clear_projected），记下要放进、要删的文件、要改写的批次、要重写的日记、拒收名单、窗、要叫 Screenpipe 删的那一段。
+    返回（删除记录的编号，erase_files 里这次的 key）。"""
     cur = conn.cursor()
     now = _ms(datetime.now(timezone.utc))
     lines, publish = [], []
-    for v in p.videos:
-        if v.whole:
-            continue
-        src, extra = video.source(cur, store, v.sha)      # 新 MP4 还在 tmp/ 等着放进去时，是编它的原文件；拿着收件的锁，没人删它
-        e = encoded.get(v.key)
-        if e is None or e.src != src or set(e.black) != v.black | set(extra):   # 拿锁以前编的对不上：在锁里重编
-            e = _encode(store, src, v.black | set(extra), made)
+    todo = [v for v in p.videos if not v.whole]
+    for v, e in zip(todo, encoder.take(_wants(cur, store, todo))):
         _register(cur, e, v.mime)
         publish.append(e)
         lines.append(_version(v.head, v.frames, e.sha, v.mime, v.name, now))
     tz = int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
     lines.append({"source": SOURCE, "kind": ERASE, "ext_id": f"{now}-{secrets.token_hex(4)}", "t_event_ms": now,
-                  "t_captured_ms": now, "tz_offset_min": tz,
-                  # segment_starts：重切以前含被删帧的片段的第一帧（touches_erased 认片段用；片段这时已经重切了）
-                  "payload": {"by": by, **rep, "segment_starts": p.segments}})
+                  "t_captured_ms": now, "tz_offset_min": tz, "payload": {"by": by, **rep}})
     for device in sorted({d for d, _ in p.scrub}):
         ingest.append_records(conn, store, device, [x for d, x in p.scrub if d == device], max_bytes)
     seq = ingest.append_records(conn, store, DEVICE, lines, max_bytes)[-1]
+    cur.execute("INSERT INTO erase_lists (erase_seq, segment_starts, reindex) VALUES (%s, %s, %s)", (seq, p.segments, p.reindex))
 
     erased = [r["seq"] for r in p.rows]
     cur.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:' || seq, erased_by = %s"
@@ -1113,8 +1290,19 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     elif s.windowed:
         cur.execute("UPDATE erase_scopes SET runs = array_append(runs, %s), links = %s WHERE erase_seq = %s",
                     (seq, Jsonb(p.links), s.seq))
+    if p.screenpipe["action"] is not None:
+        cur.execute("INSERT INTO screenpipe_ranges (erase_seq, t_from, t_to) VALUES (%s, %s, %s)", (seq, s.t_from, s.end))
     keys = [blob_key(f) for f in files] + [b["object_key"] for b in p.batches] + new
-    return seq, keys, {e.path for e in publish}
+    return seq, keys
+
+
+def _wants(cur: Connection | Cursor, store: BlobStore, videos: list[Video]) -> list[tuple[str, set[int]]]:
+    """这几段要从哪个文件编、换黑哪几帧（Encoder）。新 MP4 还在 tmp/ 等着放进去时，是编它的原文件，那份里换黑了的也算上。"""
+    out = []
+    for v in videos:
+        src, extra = video.source(cur, store, v.sha)
+        out.append((src, v.black | set(extra)))
+    return out
 
 
 # 投影器写的、后台活写的，一行出自一条记录（record_seq）、带着它的内容的表。chat_turns 也有 record_seq，里面只有编号，不用当场清
@@ -1214,6 +1402,11 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
         out = _execute(pool, store, s, by=by, screenpipe=screenpipe, max_bytes=max_bytes, diary=diary, errands=errands)
         if memory_files:
             memory.push(memory_files, conn)
+    if out["seq"] is not None and out["screenpipe"]["action"] is not None:      # 它可能很久才回：这边的都做完了、放开了记忆的锁再叫
+        with pool.connection() as conn:
+            told, errors = drop_ranges(conn, screenpipe)
+            out["screenpipe"].update(result=told.get(out["seq"]), error=dict(errors).get(_theirs(out["seq"])))
+            out.update(errors=out["errors"] + errors, pending=_pending(conn))
     return out
 
 
@@ -1222,45 +1415,33 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
     s.check()
     with pool.connection() as conn:
         p = plan(conn, s, store)
-    sp = p.screenpipe.get("action") == "delete-range"
-    if sp and screenpipe is None:   # 在做任何事以前
+    if p.screenpipe["action"] is not None and screenpipe is None:   # 在做任何事以前
         raise NotConfigured("按时间段删要连同 Screenpipe 那边一起删：在 .env 里设 SCREENPIPE_TOKEN（搬运器用的那个）")
     unsent = s.errand is not None and errands is not None and (errands / s.errand).exists()    # 办的事一条都没送进来：文件夹里有
-    if p.empty and not sp and not s.windowed and not unsent:   # 按时间窗删的没东西也要记下这个窗：删的时候还没搬进来的，以后补删
+    if p.empty and not s.windowed and not unsent:   # 按时间窗删的没东西也要记下这个窗：删的时候还没搬进来的，以后补删
         return {**report(p), "seq": None}
-    result = None
-    if sp:
-        s = replace(s, since=datetime.now(timezone.utc))
-        r = screenpipe.post("/data/delete-range", json={"start": p.screenpipe["start"], "end": p.screenpipe["end"],
-                                                        "local_only": True})
-        r.raise_for_status()
-        result = r.json()
-    made: list[str] = []
+    encoder = Encoder(store, outside=False)
     try:
-        # 重新编码慢（一段约 1 秒）：放在拿锁以前做；拿了锁再算一遍，对不上的那几段在锁里补做
-        todo = [v for v in p.videos if not v.whole]
+        # 重新编码慢：放在拿锁以前做；拿了锁再算一遍，对不上的那几段在锁里补做
         with pool.connection() as conn:
-            srcs = [video.source(conn, store, v.sha) for v in todo]
-        encoded = {}
-        for v, (src, extra) in zip(todo, srcs):
+            wants = _wants(conn, store, [v for v in p.videos if not v.whole])
+        encoder.ahead(wants)
+        while True:
             try:
-                encoded[v.key] = _encode(store, src, v.black | set(extra), made)
-            except FileNotFoundError:       # 另一次删除正好把它换下来、删掉了：留到锁里照现在的文件编
+                with pool.connection() as conn, conn.transaction():
+                    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+                    t0 = time.monotonic()
+                    _quiet(conn)
+                    p = plan(conn, s, store, encoder.broken)
+                    rep = report(p)
+                    seq, keys = _write(conn, store, p, rep, encoder, by, max_bytes)
+                    held = time.monotonic() - t0
+                encoder.commit()
+                break
+            except Broken:          # 锁里补做的一段才认出是坏的：退回来了，记在 encoder.broken 里，再算一遍，整段删
                 continue
-        with pool.connection() as conn, conn.transaction():
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            t0 = time.monotonic()
-            _quiet(conn)
-            p = plan(conn, s, store)
-            rep = report(p)
-            if result is not None:
-                rep["screenpipe"]["result"] = result
-            seq, keys, used = _write(conn, store, p, rep, encoded, by, max_bytes, made)
-            held = time.monotonic() - t0
-        made = [m for m in made if m not in used]    # 已经记进 erase_files 的，提交以后放进文件库；别的删掉
     finally:
-        for m in made:
-            Path(m).unlink(missing_ok=True)
+        encoder.close()
     with pool.connection() as conn:
         errors = finish_files(conn, store, keys) + (summary.write_diaries(conn, diary) if diary is not None else [])
         folders, more = drop_errands(conn, errands) if errands is not None else ([], [])
@@ -1271,73 +1452,126 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
 
 
 def _pending(conn: Connection) -> dict:
-    """提交以后还没做完的：要改写的封存批次、要放进去的新 MP4、要删的文件、要重写的日记、办的事的文件夹没删干净的各几个。"""
+    """提交以后还没做完的：要改写的封存批次、要放进去的新 MP4、要删的文件、要重写的日记、办的事的文件夹没删干净的、
+    要叫 Screenpipe 删的时间段各几个。"""
     return conn.execute(
         "SELECT count(*) FILTER (WHERE starts_with(key, 'inbox/')) AS batches, count(*) FILTER (WHERE frames IS NOT NULL) AS videos,"
         " count(*) FILTER (WHERE starts_with(key, 'blobs/') AND frames IS NULL) AS files, (SELECT count(*) FROM diary_days) AS diary_days,"
-        " (SELECT count(*) FROM errand_folders) AS errand_folders"
+        " (SELECT count(*) FROM errand_folders) AS errand_folders, (SELECT count(*) FROM screenpipe_ranges) AS screenpipe"
         " FROM erase_files WHERE done_at IS NULL").fetchone()
+
+
+def screenpipe_client(s: Settings) -> httpx.Client | None:
+    """Screenpipe 的本机接口；没配 SCREENPIPE_TOKEN 是 None。开着系统代理也不走代理（httpx 连 127.0.0.1 都会走）。"""
+    return httpx.Client(base_url=s.screenpipe_url, timeout=600, headers={"Authorization": f"Bearer {s.screenpipe_token}"},
+                        trust_env=False) if s.screenpipe_token else None
+
+
+def _theirs(seq: int) -> str:
+    return f"Screenpipe 那边（删除记录 {seq}）"
+
+
+def drop_ranges(conn: Connection, screenpipe: httpx.Client | None) -> tuple[dict[int, dict], list[tuple[str, str]]]:
+    """叫 Screenpipe 把它那边的删掉（screenpipe_ranges 里的每一段），它回了删好了才去掉那一行。连不上、超时、回了错、回答认不出的都不算：
+    留着下次再叫；同一段删两遍没有害处。conn 是调用方空着的连接，等它回答的时候不开着事务。
+    local_only：连同本机的 MP4、截图文件一起删（不加只删库里的行，文件成了以后谁都不清的孤儿）。
+    返回（{删除记录的编号: 它回的}，没删成的 [(哪一段, 原因)]）。"""
+    with conn.transaction():
+        todo = conn.execute("SELECT * FROM screenpipe_ranges ORDER BY erase_seq").fetchall()
+    done, errors = {}, []
+    for r in todo:
+        try:
+            if screenpipe is None:
+                raise NotConfigured("没设 SCREENPIPE_TOKEN")
+            answer = screenpipe.post("/data/delete-range", json={**_range(r["t_from"], r["t_to"]), "local_only": True})
+            answer.raise_for_status()
+            if not isinstance(said := answer.json(), dict):
+                raise ValueError("回答认不出")
+        except (httpx.HTTPError, ValueError, NotConfigured) as e:
+            why = f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else f"{type(e).__name__}：{e}"[:300]
+            log.warning("Screenpipe 那边还没删（删除记录 %d）：%s", r["erase_seq"], why)
+            errors.append((_theirs(r["erase_seq"]), why))
+            continue
+        with conn.transaction():
+            conn.execute("DELETE FROM screenpipe_ranges WHERE erase_seq = %s", (r["erase_seq"],))
+        done[r["erase_seq"]] = said
+    return done, errors
 
 
 # ───────────── 收件时 ─────────────
 
-def black_incoming(cur: Cursor, store: BlobStore, recs: list[dict], made: list[str]) -> list[str]:
-    """收进来的 MP4 段里有删掉的帧（彻底删了、没有别的版本，或者图删了）：这几帧换成黑帧，记录改成指向新文件、
-    这几帧记上 erased；全都是删掉的帧：这条不收（从 recs 里拿掉）。传上来的原文件记进 erased_blobs，收完扫掉（sweep）。
+def black_incoming(cur: Cursor, encoder: Encoder, recs: list[dict]) -> list[str]:
+    """收进来的 MP4 段里有删掉的帧：这几帧换成黑帧，记录改成指向新文件、这几帧记上 erased；全都是删掉的帧：这条不收（从 recs 里拿掉）。
+    传上来的原文件记进 erased_blobs，收完扫掉（sweep）。这一段列着的，和总账里它以前那几版列着的（_listing），哪几帧要换：
+      · 彻底删了、没有别的版本，或者图删了；
+      · 总账里没有记录（这一批里刚送来的算有）、落在哪个删过的窗里（和删的时候同一个判断：_unrecorded、Scope.holds），或者以前的版本里已经换黑了。
     另外，这一段的时间碰到按时间段删过的窗（Screenpipe 那边也删了的那种）：文件里有、payload 里没列的帧也换黑。
     那是 Screenpipe 压好这一段、搬运器还没搬的时候，delete-range 删掉了它们的行（文件留着），这些帧的画面就是删掉的。
     返回 erase_files 里这次的 key。"""
     videos = [r for r in recs if r["kind"] == VIDEO and not r["gone"]]
-    frames = [(r["source"], f["ext_id"]) for r in videos for f in r["payload"]["frames"] if not f.get("erased")]
-    if not frames:
+    if not videos:
         return []
+    before: dict[tuple, list[dict]] = {}
+    for r in cur.execute("SELECT r.source_id, r.ext_id, r.gone, r.payload FROM records r JOIN unnest(%s::text[], %s::text[]) v(s, x)"
+                         " ON r.source_id = v.s AND r.ext_id = v.x WHERE r.kind = %s AND r.erased_by IS NULL ORDER BY r.t_captured, r.seq",
+                         ([r["source"] for r in videos], [r["ext_id"] for r in videos], VIDEO)).fetchall():
+        before.setdefault((r["source_id"], r["ext_id"]), []).append(r)
+    listings = [_listing([r, *before.get((r["source"], r["ext_id"]), [])]) for r in videos]
+    frames = [(r["source"], x[0]) for r, listing in zip(videos, listings) for x in listing]
     gone = {(r["s"], r["x"]) for r in cur.execute(
         "SELECT f.s, f.x FROM unnest(%s::text[], %s::text[]) f(s, x) WHERE EXISTS (SELECT 1 FROM records r"
         " WHERE r.source_id = f.s AND r.kind = %s AND r.ext_id = f.x AND (r.erased_by IS NOT NULL OR r.image_erased_by IS NOT NULL))"
         " AND NOT EXISTS (SELECT 1 FROM records r WHERE r.source_id = f.s AND r.kind = %s AND r.ext_id = f.x"
         " AND r.erased_by IS NULL AND r.image_erased_by IS NULL)",
         ([f[0] for f in frames], [f[1] for f in frames], FRAME, FRAME))}
-    keys = []
-    for r in videos:
-        hit = {f["ext_id"] for f in r["payload"]["frames"] if not f.get("erased") and (r["source"], f["ext_id"]) in gone}
-        old = next(b for b in r["blobs"] if b["role"] == "original")
-        black = {f["offset_index"] for f in r["payload"]["frames"] if f["ext_id"] in hit} | _unlisted(cur, store, r, old["sha256"])
+    here = {(r["source"], r["ext_id"]) for r in recs if r["kind"] == FRAME}
+    scopes = [Scope.from_row(r) for r in cur.execute("SELECT * FROM erase_scopes").fetchall()]
+    lost = {(f["segment"], f["spot"]) for f in _unrecorded(
+        cur, "SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[], %s::timestamptz[], %s::jsonb[]) s(source_id, ext_id, t_event, t_event_end, payload)",
+        [[r["source"] for r in videos], [r["ext_id"] for r in videos], [r["t_event"] for r in videos], [r["t_event_end"] for r in videos],
+         [Jsonb({"frames": list(listing.values())}) for listing in listings]])
+        if f["key"] not in here and (f["erased"] or any(s.holds(f["key"][0], f["lo"], f["hi"]) for s in scopes))}
+    files = [next(b for b in r["blobs"] if b["role"] == "original") for r in videos]
+    unlisted = _unlisted(cur, encoder, videos, files)
+    keys, todo = [], []
+    for r, old, listing, extra in zip(videos, files, listings, unlisted):
+        hit = {x for x in listing if (r["source"], x[0]) in gone or ((r["source"], r["ext_id"]), x) in lost}
+        black = {x[1] for x in hit} | extra
         if not black:
             continue
         cur.execute("INSERT INTO erased_blobs (sha256) VALUES (%s) ON CONFLICT DO NOTHING", (old["sha256"],))
-        r["payload"] = {**r["payload"], "frames": [{**f, "erased": True} if f["ext_id"] in hit else f
-                                                   for f in r["payload"]["frames"]]}
+        r["payload"] = {**r["payload"], "frames": _blackened(r["payload"]["frames"], listing, hit)}
         if all(f.get("erased") for f in r["payload"]["frames"]):
             recs.remove(r)
             continue
-        e = _encode(store, blob_key(old["sha256"]), black, made)
+        todo.append((r, old, black))
+    for (r, old, _), e in zip(todo, encoder.take([(blob_key(old["sha256"]), black) for _, old, black in todo])):
         _register(cur, e, old["mime"])
         keys.append(_put_later(cur, e, None))
         r["blobs"] = [{**b, "sha256": e.sha} if b is old else b for b in r["blobs"]]
     return keys
 
 
-def _unlisted(cur: Cursor, store: BlobStore, r: dict, sha: str) -> set[int]:
-    """收进来的 MP4 段：前后 MARGIN 以内有按时间段删过的窗（不限 App、来源不限或是屏幕，Screenpipe 那边也删了）的，
-    文件里有、payload 里没列的帧（按解码顺序从 0 数）。没有这种窗的不数。"""
-    if r["source"] != SCREEN or not cur.execute(
-            "SELECT 1 FROM erase_scopes WHERE (source IS NULL OR source = %s) AND app IS NULL AND NOT chat"
-            " AND t_to > %s AND (t_from IS NULL OR t_from < %s) LIMIT 1",
-            (SCREEN, r["t_event"] - MARGIN, (r["t_event_end"] or r["t_event"]) + MARGIN)).fetchone():
-        return set()
-    return set(range(video.count(store.get_bytes(blob_key(sha))))) - {f["offset_index"] for f in r["payload"]["frames"]}
+def _unlisted(cur: Cursor, encoder: Encoder, videos: list[dict], files: list[dict]) -> list[set[int]]:
+    """收进来的每一段（files 是它们的 MP4）：前后 MARGIN 以内有按时间段删过的窗（不限 App、来源不限或是屏幕，Screenpipe 那边也删了）的，
+    文件里有、payload 里没列的帧（按解码顺序从 0 数）。没有这种窗的不数，是空的。"""
+    near = [r["source"] == SCREEN and cur.execute(
+        "SELECT 1 FROM erase_scopes WHERE (source IS NULL OR source = %s) AND app IS NULL AND NOT chat"
+        " AND t_to > %s AND (t_from IS NULL OR t_from < %s) LIMIT 1",
+        (SCREEN, r["t_event"] - MARGIN, (r["t_event_end"] or r["t_event"]) + MARGIN)).fetchone() is not None for r in videos]
+    counts = iter(encoder.take([(blob_key(f["sha256"]), None) for f, yes in zip(files, near) if yes]))
+    return [set(range(next(counts))) - {f["offset_index"] for f in r["payload"]["frames"]} if yes else set() for r, yes in zip(videos, near)]
 
 
-def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, made: list[str]
-          ) -> tuple[set, list[str]]:
+def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, encoder: Encoder) -> tuple[set[int], list[str]]:
     """收件时（同一个事务、拿着 LEDGER_LOCK）：这一批里有落在某次删除的窗里的，对那个窗再跑一遍同一个删除计划，
-    只看这一批前后 MARGIN 以内。返回（这次删掉的（身份，t_event）、erase_files 里这次的 key）。"""
+    只看这一批前后 MARGIN 以内。返回（这次删掉的是总账里的哪几版（seq）、erase_files 里这次的 key）。"""
     if not recs:
         return set(), []
     lo, hi = min(r["t_event"] for r in recs) - MARGIN, max(r["t_event"] for r in recs) + MARGIN
     screen = any(r["kind"].startswith("screen.") for r in recs)
     sources = {r["source"] for r in recs}
-    gone: set = set()
+    gone: set[int] = set()
     keys: list[str] = []
     for row in conn.execute("SELECT * FROM erase_scopes WHERE t_to > %s AND (t_from IS NULL OR t_from < %s)"
                             " ORDER BY erase_seq", (lo, hi)).fetchall():
@@ -1348,45 +1582,45 @@ def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, 
         if s.t_from >= s.end:
             continue
         _quiet(conn)
-        p = plan(conn, s, store)
+        p = plan(conn, s, store, encoder.broken)
         if p.empty:
             continue
         p.links = {"runs": sorted({tuple(x) for x in row["links"].get("runs", []) + p.links.get("runs", [])})} \
             if row["chat"] else {}
-        _, more, _ = _write(conn, store, p, report(p), {}, BY_INGEST, max_bytes, made)
+        _, more = _write(conn, store, p, report(p), encoder, BY_INGEST, max_bytes)
         keys += more
-        gone |= {((r["source_id"], r["kind"], r["ext_id"]), r["t_event"]) for r in p.rows}
+        gone |= {r["seq"] for r in p.rows}
     return gone, keys
+
+
+UNUSED = "NOT EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = b.sha256)"
 
 
 def sweep(cur: Cursor, shas: list[str]) -> list[str]:
     """这一批引用到的文件里，删掉的（erased_blobs）：又正常用上的，从名单里去掉；又传回来、没有任何记录在用的，删掉。
-    只看这一批的：别的采集端刚传上来、批次还没到的文件不碰（那种传上来以后一直没人用的，sweep_stale 一小时后扫）。
+    只看这一批的：别的采集端刚传上来、批次还没到的文件不碰（那种传上来以后一直没人用的，归 sweep_unused）。
     返回 erase_files 里这次的 key（提交以后删文件）。"""
     cur.execute("DELETE FROM erased_blobs e WHERE e.sha256 = ANY(%s)"
                 " AND EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = e.sha256)", (shas,))
-    return _sweep(cur, "b.sha256 = ANY(%s)", [shas])
-
-
-def sweep_stale(conn: Connection, store: BlobStore) -> list[str]:
-    """删掉的文件又传上来、过了一小时还没有任何记录在用（批次没来，或者那几条被拒收、补删了）：删掉。
-    又传上来、放进了文件库、没来得及登记进程就没了的（blobstore.keep）：没有登记，也没有等着删的，文件却在，也删掉。
-    常驻的投影器每分钟看一次。"""
-    with conn.transaction():
-        gone = conn.execute("SELECT e.sha256 FROM erased_blobs e WHERE NOT EXISTS (SELECT 1 FROM blobs b WHERE b.sha256 = e.sha256)"
-                            " AND NOT EXISTS (SELECT 1 FROM erase_files f WHERE f.done_at IS NULL"
-                            " AND f.key = 'blobs/' || left(e.sha256, 2) || '/' || substr(e.sha256, 3, 2) || '/' || e.sha256)").fetchall()
-    lost = [key for r in gone if store.has(key := blob_key(r["sha256"]))]
-    with conn.transaction():
-        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-        _later(conn.cursor(), lost, None)             # 这一刻又登记上了的，删的时候（_drop）会看出来
-        return lost + _sweep(conn.cursor(), "b.created_at < now() - %s", [timedelta(hours=1)])
-
-
-def _sweep(cur: Cursor, where: str, args: list) -> list[str]:
     return drop_files(cur, [r["sha256"] for r in cur.execute(
-        f"SELECT b.sha256 FROM blobs b JOIN erased_blobs e ON e.sha256 = b.sha256 WHERE {where}"
-        " AND NOT EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = b.sha256)", args).fetchall()])
+        f"SELECT b.sha256 FROM blobs b JOIN erased_blobs e ON e.sha256 = b.sha256 WHERE b.sha256 = ANY(%s) AND {UNUSED}", (shas,)).fetchall()])
+
+
+def sweep_unused(conn: Connection) -> list[str]:
+    """登记着、没有任何记录在用的文件：传上来过了一天（传完文件，那一批没来就断了；那几条被拒收、补删了）就删掉，不管是 8090 还是入口传来的；
+    彻底删过、又传上来的（erased_blobs）一小时。发送端以后又送来用它的记录：收到 409，再传一遍就行。
+    只看登记表，不扫文件夹：库和文件夹配错一次，照文件夹删会把整个文件库当成没登记的删光。
+    先不拿锁挑，有才拿收件的锁、在锁里再看一眼。常驻的投影器每分钟看一次。返回 erase_files 里这次的 key。"""
+    old = ("SELECT b.sha256 FROM blobs b WHERE b.created_at < now() - CASE WHEN EXISTS (SELECT 1 FROM erased_blobs e WHERE e.sha256 = b.sha256)"
+           f" THEN interval '1 hour' ELSE interval '1 day' END AND {UNUSED}")
+    with conn.transaction():
+        found = [r["sha256"] for r in conn.execute(old)]
+    if not found:
+        return []
+    with conn.transaction():
+        cur = conn.cursor()
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        return drop_files(cur, [r["sha256"] for r in cur.execute(old + " AND b.sha256 = ANY(%s)", (found,)).fetchall()])
 
 
 # ───────────── 提交以后的文件 ─────────────
@@ -1515,17 +1749,25 @@ def _drop(conn: Connection, store: BlobStore, key: str) -> None:
 
 
 def _clean_tmp(conn: Connection, store: BlobStore) -> None:
-    """tmp/ 里放了 TMP_AGE 还没人认领的：进程中途没了留下的，里面可能是删掉的东西。等着放进去的新 MP4 不动；
-    封存批次的标记归 ingest.clean_pending，手机传到一半的归 secretary/uploads.gc。"""
+    """tmp/ 里放了 TMP_AGE 还没人认领的：进程中途没了留下的，里面可能是删掉的东西。文件库里正式的位置上也有这个文件、库里却没有登记、
+    也没有等着删的：放进去以后没登记成（blobstore.keep），那一份一起删，先删它、后删 tmp/ 里的。拿着收件的锁看：正在放的这时都登记完了。
+    等着放进去的新 MP4 不动；封存批次的标记归 ingest.clean_pending，手机传到一半的归 secretary/uploads.gc。"""
     pending = {r["tmp"] for r in conn.execute("SELECT tmp FROM erase_files WHERE done_at IS NULL AND tmp IS NOT NULL")}
     for f in Path(store.tmp_dir()).iterdir():
         if f.name.startswith((ingest.PENDING, uploads.PART)) or str(f) in pending:
             continue
         try:
-            old = time.time() - f.stat().st_mtime > TMP_AGE.total_seconds()
+            if time.time() - f.stat().st_mtime < TMP_AGE.total_seconds():
+                continue
+            with open(f, "rb") as b:
+                sha = hashlib.file_digest(b, "sha256").hexdigest()
         except FileNotFoundError:        # 正好放进了文件库
             continue
-        if old:
+        with conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+            if not conn.execute("SELECT 1 FROM blobs WHERE sha256 = %s UNION ALL SELECT 1 FROM erase_files WHERE key = %s AND done_at IS NULL",
+                                (sha, blob_key(sha))).fetchone():
+                store.delete(blob_key(sha))
             f.unlink(missing_ok=True)
 
 
@@ -1635,14 +1877,21 @@ def _without_erased(conn: Connection, raw: bytes) -> bytes:
 
 
 def clear_titles(conn: Connection) -> int:
-    """屏幕上的对话的标题只留到搬运器把窗里的都搬完（晚到的帧只能靠窗口标题认）：搬运器一轮里一张表一张表按编号搬，
-    解析出的条目（消息、对话、文档）在帧、界面元素、解析之后。所以收到了晚于窗尾 5 分钟的条目，窗里的就都到了。
-    解析不算：一轮里解析先搬完、条目还没搬的时候，晚于窗尾的解析已经到了，窗里的条目还没到。
-    之后再送来的，靠以前认出的解析和“同一条再送”认，用不着标题。返回清了几个。"""
+    """屏幕上的对话的标题只留到窗里的都搬来了：晚到的帧、解析、条目要靠它认。搬运器一张表一张表各搬各的，搬不成的一行先记着、以后再试，
+    所以要靠标题认的三张表（BY_TITLE），每一张都要：
+      · 书签的 late 里没有它：书签以前的每一行都有着落，也没有停住（collectors/drain.py）；
+      · 书签过了窗尾：晚于窗尾 5 分钟的已经有一条进了总账，它在 Screenpipe 那边的编号不超过书签。从头再搬的时候书签退回去了，
+        以前送来的那条不算，窗里的又要来一遍。
+    没有书签、书签里没有这张表的：不清。之后再送来的，靠以前认出的解析和“同一条再送”认，用不着标题。返回清了几个。"""
+    arrived = " AND ".join(
+        "EXISTS (SELECT 1 FROM records r WHERE r.source_id = c.source_id AND r.kind = ANY(%s) AND r.t_event > s.t_to + %s"
+        " AND jsonb_typeof(r.payload->%s) = 'number' AND r.payload->%s <= c.cursor->%s)" for _ in BY_TITLE)
     with conn.transaction():
         return conn.execute(
-            "UPDATE erase_scopes s SET title = NULL WHERE title IS NOT NULL AND EXISTS (SELECT 1 FROM records r"
-            " WHERE r.kind = ANY(%s) AND r.t_event > s.t_to + %s)", (ITEMS, timedelta(minutes=5))).rowcount
+            "UPDATE erase_scopes s SET title = NULL FROM sources c WHERE s.title IS NOT NULL AND c.source_id = %s"
+            f" AND NOT coalesce(c.cursor->'late', '{{}}') ?| %s AND {arrived}",
+            [SCREEN, [key for key, *_ in BY_TITLE],
+             *(x for key, kinds, number in BY_TITLE for x in (kinds, timedelta(minutes=5), number, number, key))]).rowcount
 
 
 # ───────────── 只删图的规则 ─────────────
@@ -1695,11 +1944,11 @@ def load_rules(path: Path, create: bool = False) -> list[Rule]:
 
 class RulesJob:
     """后台活（常驻的投影器进程里单开一个线程，挂在投影器 erase_rules 上），每分钟一次：
-    扫掉又传上来、一小时没人用的删掉的文件（sweep_stale），做完删除提交以后没做完的文件（finish_files）、没写的日记（summary.write_diaries）、
-    没删的办的事的文件夹（drop_errands），删掉没提交的批次留下的封存文件（ingest.clean_pending），
-    清掉用不着的对话标题；到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
+    去掉传上来一直没有记录用的文件（sweep_unused），做完删除提交以后没做完的文件（finish_files）、没写的日记（summary.write_diaries）、
+    没删的办的事的文件夹（drop_errands），删掉没提交的批次留下的封存文件（ingest.clean_pending），清掉用不着的对话标题，
+    叫 Screenpipe 删它那边还没删的（drop_ranges；它可能很久才回，放在最后）；到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
     状态（projections.state）：ran_at 上次照规则跑的时间、next_at 下次、rules 几条、erase_seq 和 frames 删除记录的编号和
-    删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件、日记（下一分钟再试）。"""
+    删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件、日记、Screenpipe 那边（下一分钟再试）。"""
 
     def __init__(self, pool: ConnectionPool, ctx: Ctx, projector: Projector,
                  clock: Callable[[], datetime] | None = None):
@@ -1709,10 +1958,11 @@ class RulesJob:
     def step(self) -> float:
         now = self.clock()
         with self.pool.connection() as conn:
-            sweep_stale(conn, self.ctx.blobs)
+            sweep_unused(conn)
             errors = finish_files(conn, self.ctx.blobs) + summary.write_diaries(conn, self.ctx.diary) + drop_errands(conn, self.ctx.errands)[1]
             ingest.clean_pending(conn, self.ctx.blobs)
             clear_titles(conn)
+            errors += drop_ranges(conn, self.ctx.screenpipe)[1]
             state = load_state(conn, self.p.name)
         state["files_errors"] = [{"key": k, "error": e} for k, e in errors[:20]] or None
         if state.get("next_at") and now < datetime.fromisoformat(state["next_at"]):
@@ -1727,7 +1977,7 @@ class RulesJob:
             state.update(ran_at=now.isoformat(), next_at=(now + DAILY).isoformat(), rules=len(rules),
                          erase_seq=rep and rep["seq"], frames=rep and rep["frames"], rules_error=None)
         except Exception as e:  # noqa: BLE001 —— 规则写错、编码失败：记下来，一小时以后再试（不每分钟重做一遍）
-            why = str(e) if isinstance(e, RulesError) else where(e)
+            why = str(e) if isinstance(e, (RulesError, Undone)) else where(e)
             log.error("照删除规则只删图出错，一小时以后再试：%s", where(e))
             state.update(next_at=(now + RETRY).isoformat(), rules_error=why,
                          rules_error_at=now.isoformat())
@@ -1810,6 +2060,12 @@ def text(rep: dict) -> str:
     v = rep["videos"]
     out.append(f"图：{rep['frames']} 帧（MP4 里换成黑帧 {v['frames_blacked']} 帧：重新编码 {v['reencoded']} 段、"
                f"整段删 {v['erased']} 段；帧自带的图 {rep['images']} 张）")
+    if v["broken"]:
+        out.append(f"坏了、解不开的 MP4 {v['broken']} 段：换不了黑，整段删，里面别的帧的图也跟着没了（别的帧的字还在）")
+    if any(rep["unrecorded"].values()):
+        lost = {"frames": "MP4 段里列着的 {} 帧", ELEMENTS: "界面元素 {} 份", UI_EVENT: "界面事件 {} 个"}
+        out.append("总账里没有记录的帧（一直没搬成，或者还没搬到；认不出是哪个 App、哪个对话的）算在里面一起删："
+                   + "、".join(lost[k].format(n) for k, n in rep["unrecorded"].items() if n))
     out.append(f"文件库：删 {rep['files']['count']} 个文件，共 {_mb(rep['files']['bytes'])}；改写封存的批次 {rep['batches']} 个")
     if rep["mode"] == "erase":
         s = rep["summaries"]
@@ -1825,14 +2081,17 @@ def text(rep: dict) -> str:
                        "（删完重写 关于我.md、我的习惯.md）")
         t, kept = rep["turns"], rep["scrubbed"]
         if kept:
-            out.append(f"改过、问过从这里建的提醒的问答：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写的备注、留底里提到这些提醒的字擦掉；"
-                       "你说的话和回答不动，要连它们一起删：" + ("加 --turns" if "turns" in sc else "删那个对话"))
+            which = "带着这一条的问答" if "memory" in sc else "改过、问过从这里建的提醒，或者带着从这里记下的事的问答"
+            out.append(f"{which}：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写进备注、发出去的全文里的那几行擦掉，以后不再当历史发给云端；"
+                       "你说的话、改写过的问题（发出去的那条里也有）、回答不动，里面要是提到了它也不擦，要连它们一起删：" + ("加 --turns" if "turns" in sc else "删那个对话"))
         if "conversation" not in sc:
             out.append(f"引用过这段内容的问答：{t['referencing']} 轮，因此一并删的后面几轮 {t['later']} 轮；"
                        f"引用过的看清单 {t['checks']} 次" + ("（一并删掉）" if t["erased"] else
-                                                     ("（没动；加 --turns 一并删掉）" if t["referencing"] or t["checks"] else "")))
+                                                     ("（没动，以后不再当历史发给云端；加 --turns 一并删掉）" if t["referencing"] or t["checks"] else "")))
     sp = rep["screenpipe"]
-    if sp["action"] == "delete-range":
+    if sp.get("error"):
+        out.append(f"Screenpipe：那边还没删（{sp['start']} 到 {sp['end']}）：{sp['error']}。常驻的投影器每分钟再叫它删，直到删掉")
+    elif sp["action"] == "delete-range":
         out.append(f"Screenpipe：{'删了' if done else '会删'} {sp['start']} 到 {sp['end']} 的记录和本机的 MP4、截图"
                    "（跨过边界的 MP4 段它留着，最多 7 天）"
                    + (f"：{json.dumps(sp['result'], ensure_ascii=False)}" if sp.get("result") else ""))
@@ -1849,12 +2108,13 @@ def text(rep: dict) -> str:
 
 def _left(pending: dict) -> str:
     names = {"batches": "封存的批次 {} 个没改写", "videos": "换过黑帧的 MP4 {} 个没放进文件库", "files": "文件 {} 个没删",
-             "diary_days": "日记 {} 天没重写", "errand_folders": "办的事的文件夹 {} 个没删干净（窗口还开着的，关了才算）"}
+             "diary_days": "日记 {} 天没重写", "errand_folders": "办的事的文件夹 {} 个没删干净（窗口还开着的，关了才算）",
+             "screenpipe": "Screenpipe 那边 {} 段没删"}
     return "、".join(names[k].format(n) for k, n in pending.items() if n)
 
 
-def cli(args, s, pool: ConnectionPool) -> str:
-    """local-helper erase …（cli.py 解析好参数）。参数写错：SystemExit。"""
+def cli(args, s: Settings, pool: ConnectionPool) -> dict:
+    """local-helper erase …（cli.py 解析好参数）。返回 report()，真删的另有 errors：有没做成的，命令的退出码不是 0。参数写错：SystemExit。"""
     if args.what == "rules":
         scope = Scope(rules=load_rules(Path(s.erase_rules)))
     elif args.what == "memory":
@@ -1873,11 +2133,10 @@ def cli(args, s, pool: ConnectionPool) -> str:
     store = BlobStore(s.blob_dir)
     if not args.execute:
         with pool.connection() as conn:
-            return text(report(plan(conn, scope, store)))
-    sp = (httpx.Client(base_url=s.screenpipe_url, timeout=600, headers={"Authorization": f"Bearer {s.screenpipe_token}"},
-                       trust_env=False)        # 本机的接口：系统开着代理时也不走代理（httpx 连 127.0.0.1 都会走）
-          if s.screenpipe_token else None)
+            return report(plan(conn, scope, store))
     by = f"{'删除规则，' if args.what == 'rules' else ''}命令行（{getpass.getuser()}）"
-    out = text(execute(pool, store, scope, by=by, screenpipe=sp, max_bytes=s.max_batch_bytes, diary=Path(s.diary_dir),
-                       errands=Path(s.errand_dir), memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits))))
-    return out
+    try:
+        return execute(pool, store, scope, by=by, screenpipe=screenpipe_client(s), max_bytes=s.max_batch_bytes, diary=Path(s.diary_dir),
+                       errands=Path(s.errand_dir), memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits)))
+    except Undone as e:
+        raise SystemExit(f"local-helper erase：{e}") from None

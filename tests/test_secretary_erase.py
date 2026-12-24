@@ -219,7 +219,7 @@ def test_inbox_is_emptied_not_removed(lh, env):
     assert env.scalar("SELECT count(*) FROM tombstones WHERE kind = 'chat.conversation'") == 0
     assert left(env, INBOX) == 1                                         # 只剩对话本身
     # 之后：主动消息照常进来，往里发消息照常收；同步里没有补出来的对话
-    lh.app.failed("test", "测试的问题出了一次。")
+    lh.app.failed("test", "测试的问题出了一次。", since=None)
     lh.cloud.answers.append(["在"])
     mid = uid()
     assert follow(c.send(INBOX, mid, "你好"))["end"]["type"] == "done"

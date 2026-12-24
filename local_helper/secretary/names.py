@@ -359,7 +359,7 @@ def tend(app) -> bool:
         return False
     outages.settle(app, app.now(), ("dictionary",), {})
     if said:
-        app.failed("dictionary_restored", said)
+        app.failed("dictionary_restored", said, since=None)
     return True
 
 
@@ -544,10 +544,10 @@ def consider(app, out: dict, free=lambda: True) -> None:
 
 def ask(app, conversation: str, turn: int) -> str | None:
     """这一轮答完了：发出去的这一段里换过代号的名字，有拿不准、没问过的，问见得最多的那一个。返回问的编号。
-    读到写之间有记录被彻底删了：抛 Stale，调用方重来。"""
+    读到写之间有记录被彻底删了：抛 Stale，调用方重来；这一轮自己删了：抛 Erased。"""
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-        p = ledger.turn_head(conn, conversation, turn)["payload"]
+        p = ledger.answered(conn, conversation, turn)["payload"]
         if not p.get("outgoing"):                   # 只在本机答的（consent.py）：什么都没发出去
             return None
         value = {c["code"]: c["value"] for c in p["codes"]}

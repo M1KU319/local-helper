@@ -30,7 +30,7 @@ import zstandard
 from psycopg import Connection, Cursor, pq
 from psycopg.types.json import Jsonb
 
-from .blobstore import BlobStore, batch_key
+from .blobstore import BlobStore, batch_key, blob_key
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 GZIP_MAGIC = b"\x1f\x8b"
@@ -53,6 +53,7 @@ MAX_EXPAND = 20                # 解压以后最多是压缩上限的几倍
 
 _SOURCE_RE = re.compile(r"[A-Za-z0-9_.:@+\-/]{1,200}")
 _KIND_RE = re.compile(r"[a-z0-9_.\-]{1,100}")
+FIELDS = {"source", "kind", "ext_id", "t_event_ms", "t_event_end_ms", "tz_offset_min", "t_captured_ms", "gone", "payload", "blobs"}      # 一行记录的字段（docs/protocol.md 第 3 节）
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -136,7 +137,7 @@ class Batch:
     """读好的一批。"""
     header: dict = field(default_factory=dict)
     head: bytes | None = None                             # 批次头那一行原样
-    records: list[dict] = field(default_factory=list)     # raw 是那一行原样
+    records: list[dict] = field(default_factory=list)     # raw 是那一行原样，line 是第几行
     suffix: str = ".jsonl"
 
 
@@ -166,7 +167,7 @@ def parse_batch(raw: bytes, max_bytes: int, admit: Callable[[str, str], str | No
                     raise _Bad("批次头只能出现在第一行")
                 out.header, out.head = _header(obj), line
             else:
-                out.records.append({**_normalize(obj, out.header, admit), "raw": line})
+                out.records.append({**_normalize(obj, out.header, admit), "raw": line, "line": n})
         except _Bad as e:
             count += 1
             if len(bad) < MAX_BAD:
@@ -245,6 +246,8 @@ def _normalize(obj: Any, header: dict, admit: Callable[[str, str], str | None] |
         raise _Bad("必须是一个对象")
     if "local_helper_batch" in obj:
         raise _Bad("这个接口不收批次头")
+    if odd := sorted(set(obj) - FIELDS):         # 写错了一个字母的 payload、gone 不能当成没写
+        raise _Bad("不认得的字段：" + "、".join(k[:40].encode("utf-8", "replace").decode() for k in odd[:3]) + (f" 等 {len(odd)} 个" if len(odd) > 3 else ""))
     source, kind = obj.get("source"), obj.get("kind")
     if not isinstance(source, str) or not _SOURCE_RE.fullmatch(source):
         raise _Bad("source 不合法")
@@ -377,6 +380,10 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
     又符合那次的条件的，收下以后在同一个事务里对那个窗再跑一遍同一个删除计划（erase.rerun）。两样都数进回答的 refused，
     封存的批次里也不留它们的行。MP4 段里有删掉的帧：那几帧换成黑帧再收（erase.black_incoming）。
 
+    换黑的 MP4 在拿锁以前编（erase.Encoder）：锁里算出要编哪几份，没编过就退回来、放开锁，编好再从头来。这一批里的 MP4 要换黑、
+    又编不出来（文件坏了、两分钟没编完）：那一行不对，抛 BatchError。总账里早就有的一段坏了：再算一遍，那一段整段删，这一批照收；
+    它没坏、这一次没编成：不对的是要它换黑的帧那几行。
+
     这些带出来的文件活（新编的 MP4 放进文件库、扫掉的文件删掉，erase_files）要在提交以后做（erase.finish_files）。
     conn 已经在调用方的事务里（入口、网关为了拿着收件的锁先查对话删没删再写）：这里的事务只是一个保存点，
     还没提交，文件活不在这里做，留给常驻的投影器的后台活（一分钟内，erase.RulesJob）；外层回滚了，erase_files 跟着回滚，
@@ -391,41 +398,67 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
     batch = parse_batch(raw, max_bytes, None if local else admit, header)
     now = datetime.now(timezone.utc)
 
-    made: list[str] = []     # 删掉的帧换黑以后的新 MP4（临时文件）：提交以后才放进文件库；没提交就删掉
+    encoder = erase.Encoder(blobs, outside=not nested)     # 删掉的帧换黑以后的新 MP4：提交以后才放进文件库；没提交就删掉
     try:
-        with conn.transaction():
-            cur = conn.cursor()
-            cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            if again := _again(cur, batch_sha, local):
-                return again
-
-            shas = sorted({b["sha256"] for r in batch.records for b in r["blobs"]})
-            recs = _allowed(cur, batch.records)
-            wanted = {b["sha256"] for r in recs for b in r["blobs"]}
-            if wanted:
-                have = {r["sha256"] for r in cur.execute(
-                    "SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (list(wanted),))}
-                if wanted - have:
-                    raise MissingBlobs(sorted(wanted - have))
-            files = erase.black_incoming(cur, blobs, recs, made)
-            key = _append(cur, device_id, batch_sha, len(raw), batch, recs, now, local)
-            gone, more = erase.rerun(conn, blobs, recs, max_bytes, made)
-            files += more + erase.sweep(cur, shas)
-            kept = [r for r in recs if (identity(r), r["t_event"]) not in gone]
-            out = _receipt(cur, batch_sha, batch, kept, local)
-            # 原始字节最后封存：拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
-            mark = _seal(blobs, key, raw if len(kept) == out["records"] else _compress(b"".join(
-                x + b"\n" for x in ([batch.head] if batch.head else []) + [r["raw"] for r in kept]), batch.suffix))
-    except BaseException:
-        for m in made:
-            os.unlink(m)
-        raise
+        while True:
+            encoder.taken = set()
+            try:
+                with conn.transaction():
+                    cur = conn.cursor()
+                    cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+                    if again := _again(cur, batch_sha, local):
+                        return again
+                    out, files, mark = _accept(conn, blobs, device_id, batch_sha, raw, batch, now, max_bytes, local, encoder)
+                encoder.commit()
+                break
+            except erase.NotReady as e:           # 退回来了，锁放开了：编好再从头来
+                encoder.ahead(e.wants)
+            except erase.Broken as e:
+                if mine := [r for r in batch.records if any(blob_key(b["sha256"]) == e.src for b in r["blobs"])]:
+                    raise _refused(mine, e) from e
+                # 总账里早就有的一段：记在 encoder.broken 里了，再算一遍，整段删
+    except erase.Undone as e:
+        # 这一批带来的一段；没有，就是总账里早就有的一段，这一批的帧要它换黑
+        rows = [r for r in batch.records if any(blob_key(b["sha256"]) == e.src for b in r["blobs"])] or [r for r in batch.records if r["kind"] == erase.FRAME]
+        if not rows:
+            raise
+        raise _refused(rows, e) from e
+    finally:
+        encoder.close()
     if out["refused"]:
         log.warning("收件：这一批 %d 条里拒收、补删了 %d 条（本人删掉的，见 docs/删除.md）", out["records"], out["refused"])
     if not nested:
         Path(mark).unlink(missing_ok=True)      # 提交了。后台活可能已经看到提交、先删了
         erase.finish_files(conn, blobs, files)
     return {"status": "stored", **out}
+
+
+def _refused(rows: list[dict], e: Exception) -> BatchError:
+    return BatchError(f"第 {rows[0]['line']} 行：{e}", [{"line": r["line"], "error": str(e)} for r in rows])
+
+
+def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, raw: bytes, batch: Batch, now: datetime, max_bytes: int,
+            local: bool, encoder: erase.Encoder) -> tuple[dict, list[str], str]:
+    """收下这一批，在一个事务里、拿着收件的锁。返回（回答，erase_files 里这次的 key，封存的标记）。"""
+    from . import erase
+
+    cur = conn.cursor()
+    shas = sorted({b["sha256"] for r in batch.records for b in r["blobs"]})
+    recs = _allowed(cur, [dict(r) for r in batch.records])        # 下面会改：可能要从头再来
+    wanted = {b["sha256"] for r in recs for b in r["blobs"]}
+    if wanted:
+        have = {r["sha256"] for r in cur.execute("SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (list(wanted),))}
+        if wanted - have:
+            raise MissingBlobs(sorted(wanted - have))
+    files = erase.black_incoming(cur, encoder, recs)
+    key = _append(cur, device_id, batch_sha, len(raw), batch, recs, now, local)
+    gone, more = erase.rerun(conn, blobs, recs, max_bytes, encoder)
+    files += more + erase.sweep(cur, shas)
+    kept = [r for r in recs if r["seq"] not in gone]
+    out = _receipt(cur, batch_sha, batch, kept, local)
+    # 原始字节最后封存：拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
+    return out, files, _seal(blobs, key, raw if len(kept) == out["records"] else _compress(b"".join(
+        x + b"\n" for x in ([batch.head] if batch.head else []) + [r["raw"] for r in kept]), batch.suffix))
 
 
 def _receipt(cur: Cursor, batch_sha: str, batch: Batch, kept: list[dict], seqs: bool) -> dict:
@@ -475,7 +508,8 @@ def _mark_key(name: str) -> tuple[str, str] | None:
 
 def clean_pending(conn: Connection, blobs: BlobStore) -> int:
     """后台活（erase.RulesJob，每分钟）：tmp/ 里封存批次的标记。拿着 LEDGER_LOCK 看：写标记的事务都拿着这把锁，
-    拿到锁时它们都结束了。这一批在 batches 里（提交了）：删标记；不在（没提交）：封存的文件删掉，再删标记。
+    拿到锁时它们都结束了。batches 里这一批封存的就是这个文件（提交了）：删标记；不是（没提交，或者同一批过了一个月才又送来、
+    封存在新的那个月下面）：这个文件删掉，再删标记。
     只看 tmp/ 里的标记，不扫 inbox/。返回删了几个没提交的封存文件。
     封存文件的 key 从标记的名字算（_mark_key），不看标记的内容；名字对不上（写坏了的、别的东西）只删标记，不删任何文件。"""
     marks = list(Path(blobs.tmp_dir()).glob(PENDING + "*"))
@@ -485,10 +519,10 @@ def clean_pending(conn: Connection, blobs: BlobStore) -> int:
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
         keys = {m: _mark_key(m.name) for m in marks}
-        done = {r["batch_sha256"] for r in conn.execute("SELECT batch_sha256 FROM batches WHERE batch_sha256 = ANY(%s)",
-                                                        ([k[0] for k in keys.values() if k],))}
+        done = {r["object_key"] for r in conn.execute("SELECT object_key FROM batches WHERE batch_sha256 = ANY(%s)",
+                                                      ([k[0] for k in keys.values() if k],))}
         for m, k in keys.items():
-            if k and k[0] not in done:
+            if k and k[1] not in done:
                 blobs.delete(k[1])
                 n += 1
             m.unlink(missing_ok=True)       # 自己开的事务提交以后已经删了的

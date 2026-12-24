@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
 
+import httpx
 import psycopg
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
@@ -82,6 +83,7 @@ class Ctx:
     errands: Path | None = None     # 办的事每一次的文件夹放在这里（data/errand），删掉的由 erase.py 的后台活接着删
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
     dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
+    screenpipe: httpx.Client | None = None    # Screenpipe 的本机接口：删除的后台活叫它把那边还没删的删掉（erase.drop_ranges）
 
     def get_blob(self, sha256: str) -> bytes:
         return self.blobs.get_bytes(blob_key(sha256))
@@ -213,12 +215,12 @@ def note_error(cur: Cursor, name: str, seq: int, error: str) -> None:
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
     """一条删除记录：它清空的每条记录，以前投影出来的（所有版本）清掉，再按现在的当前版本重投（窗外没删的版本还在的话）。
     不看 wants：内容清空了，按内容判断要不要的投影器（时间序列）认不出来了；clear 按完整的身份删自己投影出来的。
-    reindex：同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的）。"""
+    同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的，记在 erase_lists）。"""
     for r in cur.execute("SELECT DISTINCT ON (source_id, kind, ext_id) * FROM records WHERE erased_by = %s"
                          " ORDER BY source_id, kind, ext_id, seq", (erase["seq"],)).fetchall():
         _refresh(ctx, cur, p, r, _versions(cur, r))
-    for seq in erase["payload"].get("reindex", []):
-        rec = cur.execute("SELECT * FROM records WHERE seq = %s", (seq,)).fetchone()
+    for rec in cur.execute("SELECT r.* FROM erase_lists l JOIN records r ON r.seq = ANY(l.reindex) WHERE l.erase_seq = %s ORDER BY r.seq",
+                           (erase["seq"],)).fetchall():
         _apply(ctx, cur, p, rec, True)
     p.erased()
 

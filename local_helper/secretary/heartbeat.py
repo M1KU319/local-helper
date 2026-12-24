@@ -378,7 +378,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         h = out["health"]
         h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure), watching=watching)
         for key, text in events:
-            (h["told"] if app.failed(key, text) else h["known"]).append({"problem": key, "text": text})
+            (h["told"] if app.failed(key, text, since=None) else h["known"]).append({"problem": key, "text": text})
 
     def check_list() -> None:
         wrong: dict[str, datetime] = {}

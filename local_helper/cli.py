@@ -14,7 +14,7 @@
   local-helper preview [-c 对话] 问题       只看不发：走到发出前，打出将要发给云端的全文、认出的他本人的私事和这一轮发不发；
                                           不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
-  local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
+  local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind、consent（docs/秘书后台.md）
   local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条、办的一件事；只删图的规则（docs/删除.md）。默认只预演
 """
 
@@ -45,8 +45,17 @@ STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端�
 
 def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool = False,
         out=sys.stdout, err=sys.stderr) -> int:
-    """问秘书一句：阶段打到 stderr，回答边收边打到 stdout。http：base_url 指向接口、带着 chat 令牌。"""
+    """问秘书一句：阶段打到 stderr，回答边收边打到 stdout。http：base_url 指向接口、带着 chat 令牌。返回 0 是答完了（收到 done）；
+    出错、没等到 done 就断了：说出来，返回 1，打出来的那半截不算回答。"""
     body = {"text": text, **({"conversation": conversation} if conversation else {})}
+    try:
+        return _ask(http, body, outgoing, out, err)
+    except httpx.HTTPError as e:
+        print(f"\n没答完：接口断了（{type(e).__name__} {e}）。上面打出来的不是完整的回答", file=err)
+        return 1
+
+
+def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
     with http.stream("POST", "/v1/gateway/ask", json=body) as r:
         if r.status_code != 200:
             print(f"出错（HTTP {r.status_code}）：{r.read().decode()}", file=err)
@@ -72,10 +81,14 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
                 if ev["caught"]:
                     print(f"（最后一查拦下 {len(ev['caught'])} 处）", file=err)
                 if ev["answered_by"] == "local":
-                    print(f"（{ev['refused'] and ev['refused'] + '：没发云端，在本机答的' or gateway.sensitive_line(ev['sensitive'])}）", file=err)
+                    why = f"{gateway.sensitive.STAY[ev['stay']]}：没发云端，在本机答的" if ev["stay"] else f"{ev['refused']}：没发云端，在本机答的" if ev["refused"] \
+                        else gateway.sensitive_line(ev["sensitive"])
+                    print(f"（{why}）", file=err)
                 print(f"（对话 {ev['conversation']} 第 {ev['turn']} 轮；接着问：local-helper ask -c {ev['conversation']} …）",
                       file=err)
-    return 0
+                return 0
+    print("\n没答完：没等到收尾就断了。上面打出来的不是完整的回答", file=err)
+    return 1
 
 
 def _brief(t: dict) -> dict:
@@ -138,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     q = es.add_parser("conversation", help="删一个对话：屏幕上的（--app 和 --title），或秘书的（--id）")
     q.add_argument("--app")
     q.add_argument("--title", help="对话的标题（聊天窗口的标题）")
-    q.add_argument("--id", help="秘书的对话编号")
+    q.add_argument("--id", help="秘书的对话编号：整个对话一起删，不能和别的条件一起给")
     q.add_argument("--from", dest="t_from")
     q.add_argument("--to", dest="t_to")
     es.add_parser("rules", help="只删图的规则（docs/删除规则.md）现在就跑一遍")
@@ -185,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "project":
             ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       erase_rules=Path(s.erase_rules), errands=Path(s.errand_dir), models=Path(s.models_dir),
-                      dictionary=Path(s.dictionary))
+                      dictionary=Path(s.dictionary), screenpipe=erase.screenpipe_client(s))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -223,7 +236,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"──── {m['role']} ────\n{m['content']}\n")
             print(gateway.sensitive_line(sens))
         elif args.cmd == "erase":
-            print(erase.cli(args, s, pool))
+            rep = erase.cli(args, s, pool)
+            print(erase.text(rep))
+            return 1 if rep.get("errors") else 0
     except auth.NoDevice as e:
         print(e, file=sys.stderr)
         return 1

@@ -175,6 +175,10 @@ class Screen:
         self.thread.join()
         return "\n".join(self.lines) or None
 
+    def told_in(self) -> set[tuple[str, int]]:
+        """备注里的话出自以前哪几轮：接着上一轮没说清的，算上一轮的（上一轮的备注里要是还有更早的，它自己带着）。"""
+        return {(self.conv, self.turn - 1)} if self.lines and self.pending else set()
+
     def start(self, because: str) -> None:
         if self.thread is None:
             self.because = because

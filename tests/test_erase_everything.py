@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,7 +23,7 @@ from test_secretary_learn import remind
 from test_voice import FakeAsr, memo, sha
 from test_voice import worker as voice_worker
 
-from local_helper import erase, ingest
+from local_helper import erase, ingest, secretary
 from local_helper.blobstore import blob_key
 from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import CORRECTION, FACT, HABIT, INBOX, SERVER, cli, memory
@@ -84,6 +85,8 @@ NOT_BY_RECORD = {
     "erase_files": "删除自己的：要动的文件",
     "diary_days": "删除自己的：要重写的日子",
     "errand_folders": "删除自己的：要删的文件夹",
+    "erase_lists": "删除自己的：牵涉到的片段、消息的编号",
+    "screenpipe_ranges": "删除自己的：要叫 Screenpipe 删的时间段",
     "erased_blobs": "删除自己的：删掉的文件的指纹",
     "tombstones": "删除自己的：拒收的编号",
     # 不是从记录来的
@@ -103,6 +106,66 @@ def test_every_table_is_accounted_for(env):
     assert tables <= known, f"没说彻底删除怎么管这几张表：{sorted(tables - known)}"
     assert known <= tables, f"名单里写着、库里没有的表：{sorted(known - tables)}"
     assert not set(erase.BY_RECORD) & set(NOT_BY_RECORD)
+
+
+# 秘书这一层写的每一种记录，彻底删除时怎么管
+BY_KIND = {
+    "chat.conversation": "删对话（“秘书”那个只清空，它自己留着）",
+    "chat.message": "删对话、从某一轮起",
+    "chat.proactive": "删对话；备忘、提醒、看清单、名字引出来的跟着那一样；说一条记住的事名字填不上的跟着那一条（erase._gave_up）",
+    "chat.reminder": "删对话、从某一轮起；从备忘里来的跟着备忘",
+    "push.sent": "跟着那条消息（erase._pushes）",
+    "chat.decision": "跟着对话、轮次、备忘、提醒、记住的事、办的事；发不发云端的那条里是什么事，擦成“已删”（erase._scrub）",
+    "chat.fact": "erase memory；在被删的对话里说的那几版",
+    "chat.habit": "同上",
+    "chat.correction": "跟着它挂的那条决定、那一轮",
+    "chat.learn": "跟着那处改动、那条决定；问发不发云端的跟着那个对话",
+    "chat.consent": "不擦：哪一类、发不发、什么时候定的、谁定的（按钮、App、命令、一句话），出处只有编号；停它的那一句现查现写（consent._why），那一句删了就查不到。"
+                    "删了他说过的话，他定的“不发”不能跟着没了",
+    "audit.asked": "跟着那一轮", "audit.inferred": "跟着那一轮", "audit.remember": "跟着那一轮",
+    "audit.correct": "跟着那一轮；留着的只留编号（erase._scrub）",
+    "audit.followup": "跟着那条提醒", "audit.memo": "跟着备忘", "audit.learn": "跟着那处改动",
+    "audit.check": "用到的资料删了，加 --turns 跟着删；它发的消息删了也跟着",
+    "audit.beat": "不擦：后台哪里坏了、几条，写死的几句", "audit.weekly": "不擦：只有几个数",
+    "voice.memo": "手机传来的，按时间删",
+}
+
+# 一轮问答（gateway.turn）里的每一样，这一轮删了整条清空。这一轮留着的时候：
+SCRUBBED = {"local_note", "outgoing", "held", "memory", "points", "codes", "caught", "guessed", "scan", "sensitive", "entities",
+            "error", "resent"}     # 删的提醒、记住的事，写在里面的那几行擦掉（gateway.scrub）；出错的原因只留类型
+KEPT = {        # 他说的话、资料的原文、两边的回答：不动，预演里说有几轮，加 --turns 或者删对话才跟着删
+    "question", "plan", "local_materials", "seen", "rewritten", "picked", "copied_question", "answer_raw", "answer", "local_answer", "local_raw"}
+NO_WORDS = {    # 编号、类的名字、数字、写死的几句
+    "conversation", "turn", "status", "error_code", "asked_by", "cloud_called", "answered_by", "models", "prompts", "usage", "took_ms", "remind_check",
+    "found", "found_total", "opened", "missing", "freshness", "copied", "unknown_codes", "codes_in_links", "no_cloud", "removed", "refused",
+    "stay", "paused", "quoted", "drawn", "withheld"}
+
+
+def test_every_kind_is_accounted_for():
+    """秘书这一层加了新的一种记录：想清楚里面有没有他的话、跟着什么删，写进上面。"""
+    kinds = {x for v in vars(secretary).values() for x in ([v] if isinstance(v, str) else []) if re.fullmatch(r"(chat|audit|push|voice)\.[a-z_]+", x)}
+    assert kinds == BY_KIND.keys()
+
+
+def test_every_field_of_a_turn_is_accounted_for(lh, env):     # noqa: F811
+    """一轮的留底里加了新的一样：想清楚删了提醒、记住的事、资料以后里面还有没有它的字，写进上面。发了的、扣下的、重答了的、他说了别发的、没配云端的都走一遍。"""
+    from test_secretary_consent import SENSITIVE, chat, mine
+    lh.local.answers[SENSITIVE] = mine
+    c, conv = lh.client(), uid()
+    chat(lh, c, conv, "现在几点", cloud=["三点。"])
+    chat(lh, c, conv, "我的降压药还剩几天")
+    chat(lh, c, conv, "这件事别发给云端：我下午去哪")
+    (q,) = [i["learn"] for i in c.sync("0")["items"] if i["type"] == "learn"]
+    lh.cloud.answers.append(["三天。"])
+    c.learn(q["id"], answer="once")
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND payload->'resent'->>'state' = 'done'"))
+    lh.app.cloud = None
+    chat(lh, c, uid(), "几点了")
+    with env.pool.connection() as conn:
+        got = {k for r in conn.execute("SELECT DISTINCT jsonb_object_keys(payload) AS k FROM records WHERE kind = 'gateway.turn'") for k in [r["k"]]}
+    assert {"held", "outgoing", "resent", "local_answer", "stay", "no_cloud"} <= got
+    assert got <= SCRUBBED | KEPT | NO_WORDS, sorted(got - (SCRUBBED | KEPT | NO_WORDS))
+    assert not SCRUBBED & KEPT and not (SCRUBBED | KEPT) & NO_WORDS
 
 
 def test_nothing_is_left_and_nothing_comes_back(lh, env, tmp_path, monkeypatch, caplog):     # noqa: F811

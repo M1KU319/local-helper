@@ -4,7 +4,7 @@
   keys.py     入口自己的钥匙：data/secretary/ 下的网关钥匙、推送发件钥匙；生成、每天查一次换、删
   ledger.py   App 这层在总账里的记录（chat.*、push.sent）：写、读、同步
   push.py     推送：直连 APNs（HTTP/2、ES256 的 JWT）、加密的固定长度载荷、错误和重试
-  server.py   入口本身：POST /lh 一个路由，外层检查、10 个接口（含手机采集的上传）、流式回答、到点发提醒
+  server.py   入口本身：POST /lh 一个路由，外层检查、21 个接口（含手机采集的上传、发不发云端）、流式回答、到点发提醒
   client.py   Python 写的参考客户端（测试用，也给写 App 的人当对照）
   pairing.py  配对的内容：命令和 pair.sock（同一台 Mac 上的 App 来要的口）共用
   cli.py      local-helper secretary …：配对、设备、吊销、换钥匙、测试推送、建提醒
@@ -17,13 +17,13 @@
   decisions.py  替你定的事：每定一处写一条决定记录（chat.decision）；一轮回答的过程写成给人看的几行
   memory.py   记住的事：关于你（chat.fact）、你的习惯（chat.habit）；两个文件的读回和重写、撤销、提示词里的习惯
   remember.py 一轮里从你说的话里记：定查什么判断要记，另摘一次，写成记忆和决定记录，给云端的本机备注
-  rules.py    程序认得的习惯：没说几点的提醒定在几点、主动消息的时段、每天几条、你本人的私事发不发云端
+  rules.py    程序认得的习惯：没说几点的提醒定在几点、主动消息的时段、每天几条
   corrections.py  你改了它定的东西：更正记录（chat.correction），挂到那条决定上；“改了”的撤销
   correct.py  一轮里认你是不是在改它定的（“刚才那个提醒不用了”）：定查什么判断，另问一次，照着改
   errands.py  办事（./do）记进总账以后：填的每一格、停下来问你的写成决定，照你的话改的记成更正，你说的话里摘要记住的事
   learn.py    改过以后问一句“以后都这样吗”；每周一的那个数
   names.py    哪些名字是你的隐私：本地模型空着就判断、记进词典（../dictionary.py），拿不准的在对话里问一句
-  consent.py  你本人的私事（健康、钱、签证……）发不发云端：没定的先只在本机答，答完问一句，答案记成规矩
+  consent.py  你本人的私事（健康、钱、签证……）发不发云端：一类一条授权，只认你点的；没定的先只在本机答，答完问一句
 
 这里只放几个常量，别处（投影器 projections/chat.py）引用它不会带进别的模块。
 """
@@ -37,6 +37,8 @@ DECISION = "chat.decision"
 FACT, HABIT = "chat.fact", "chat.habit"
 # 你改了它定的东西（corrections.py）、问你“以后都这样吗”（learn.py；point 是 name 的是问一个名字是不是隐私，names.py）：在对话里改的、问你的同步给 App；字段名同上避开
 CORRECTION, LEARN = "chat.correction", "chat.learn"
+# 发不发云端的授权（consent.py）：一类一条，编号就是类；写它的只有 consent.put（你点的）和 consent.pause（停下来）
+CONSENT = "chat.consent"
 # 主动这部分的留底（模型做出、会让你看到东西的决定）：不进同步；字段名避开检索投影器收的那些（text、summary、title……）
 AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT, AUDIT_MEMO, AUDIT_REMEMBER = (
     "audit.asked", "audit.inferred", "audit.followup", "audit.check", "audit.beat", "audit.memo", "audit.remember")

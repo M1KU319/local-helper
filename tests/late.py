@@ -113,7 +113,7 @@ def unpacked(path: Path) -> bytes:
 
 def everywhere(env, words, *folders: Path) -> dict[str, int]:
     """这些字（不分大小写）还在哪儿：这个库里每张表的每一列（以后加的表自动扫到），这些文件夹里每个文件的名字和字节（压缩的解开）。
-    返回 {表.列 或文件: 几处}；哪儿都没有是空的。"""
+    钥匙（.pem）不看：里面是随机的字母，三个字母的词会碰巧撞上。返回 {表.列 或文件: 几处}；哪儿都没有是空的。"""
     words = [w.lower() for w in words]
     holds = lambda s: any(w in s.lower() for w in words)     # noqa: E731
     out: dict[str, int] = {}
@@ -129,6 +129,6 @@ def everywhere(env, words, *folders: Path) -> dict[str, int]:
                         out[f"{t}.{col}"] = out.get(f"{t}.{col}", 0) + 1
     for folder in folders:
         for p in folder.rglob("*"):
-            if p.is_file() and (holds(p.name) or holds(_text(unpacked(p)))):
+            if p.is_file() and p.suffix != ".pem" and (holds(p.name) or holds(_text(unpacked(p)))):
                 out[str(p.relative_to(folder))] = 1
     return out
