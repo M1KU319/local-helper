@@ -288,7 +288,7 @@ def test_a_change_made_with_the_line_in_view(lh, env, how):              # noqa:
 
 # ───────────── 办的事里用过那一条 ─────────────
 
-def errand_with(env, kind: str, at: str, **payload) -> None:
+def errand_with(env, kind: str, at: str, /, **payload) -> None:
     """./do 记下的一步（填的一格、问 Gemini 的一次），关卡写的样子。"""
     now = ledger.now_ms()
     env.w.upload([{"source": errand.SOURCE, "kind": kind, "ext_id": f"2026-12-20-153012/{at}", "t_event_ms": now, "t_captured_ms": now, "tz_offset_min": 0,
@@ -308,6 +308,7 @@ def test_an_errand_that_used_the_line(lh, env, where, which):            # noqa:
         errand_with(env, errand.STEP, "t1", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="在哪儿",
                     cell="c1", value="邻居家", why=None, new_site=None, basis="about_me", source=e["id"], cites=[{"id": e["id"], "line": e["line"]}], exact=True)
     else:
+        errand_with(env, errand.STEP, "t0", do="open", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page=None, group=None, on=None, why=None, new_site=None)
         errand_with(env, errand.CONSULT, "a1", state="done", question="折叠梯借出去了，登记表上这一格怎么填", answer="填邻居家", why=None)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     env.project()
@@ -353,6 +354,25 @@ def test_an_errand_whose_model_copied_the_line(lh, env, where, which):   # noqa:
     p = asked(lh, env, c, "借用登记")
     assert said in p["local_materials"]
     kept_back(p, errand.DOC, "借用登记") if which == "写着" else goes_out(p, errand.DOC, "借用登记")
+
+
+@pytest.mark.parametrize("where", ["做的一步", "它说的话", "一步没做就问 Gemini", "只剩判定"])
+def test_an_errand_that_could_look_up_anything(lh, env, where):         # noqa: F811
+    """办事的模型查得了整本总账、文件、命令的输出以后，查了什么没记下来：它写的字说不清出自哪里，这一篇不发，本机照样看得到。"""
+    c = lh.client()
+    seen_all(lh, env)
+    step(env, "填借用登记那张表")
+    if where == "做的一步":
+        errand_with(env, errand.STEP, "t1", do="click", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="下一步",
+                    why=None, new_site=None, kind=None, note=None, insisted=None, changed=True, download=None)
+    elif where == "它说的话":
+        errand_with(env, errand.REPLY, "a1", session="s", turn=0, reply="借用登记填好了。", unfounded=[], redo=False)
+    elif where == "只剩判定":
+        errand_with(env, errand.VERDICT, "verdict", verdict="没办完", missing=["交上去"], why=[], upto={"steps": 1}, requirements=[])
+    else:
+        errand_with(env, errand.CONSULT, "g1", state="done", question="登记表上这一格怎么填", answer="填邻居家", why=None)
+    lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    kept_back(asked(lh, env, c, "借用登记"), errand.DOC, "借用登记")
 
 
 @pytest.mark.parametrize("when, held", [("办到一半", True), ("办以前", False)])

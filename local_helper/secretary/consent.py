@@ -325,7 +325,7 @@ def at(x: dict) -> tuple[str, int | None, str]:
 def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
     """查到的资料（网关的 found）各出自哪里：
       · 他对秘书说的话：那一轮。提醒、秘书说的话：它的 seen；没写的说不清
-      · 办的事那一篇：那件事，和里面引着的记住的事（_quoted）。备忘和它的转写：那条备忘
+      · 办的事那一篇：那件事，和里面引着的记住的事（_quoted）；执行模型查得了整本总账以后办的，说不清。备忘和它的转写：那条备忘
       · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口的，说不清
       · 秘书自己的窗口（own_window）：说不清，上面有他说过的话，认不出是哪一句
       · 别的（邮件、网页、日历、别的 App）没有出处：里面有没有他的私事，发以前照样认"""
@@ -351,7 +351,9 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
 
 def _quoted(conn: Connection, id: str) -> set[Source]:
     """办的一件事（id）那一篇里引着的记住的事，它们自己和各自的出处。每一格的依据写着编号和那一句：那一句找不到了，是彻底删了（LOST）。
-    执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。"""
+    执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。
+    执行模型后来能查整本总账、读文件、跑命令了（它那时记的每一步带着 kind，每一轮末尾另有 errand.reply），查了什么没记下来：写的字说不清出自哪里。
+    没有步骤、只有问 Gemini 的和判定的（一步没做，或者步骤彻底删了），看不出是哪时候办的，也算说不清。"""
     kinds = [errand.SAID, errand.STEP, errand.CONSULT, errand.VERDICT]
     rows = conn.execute("SELECT seq, kind, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
                         (errand.SOURCE, kinds, id)).fetchall()
@@ -366,7 +368,10 @@ def _quoted(conn: Connection, id: str) -> set[Source]:
         cites, wrote = {(c["id"], c["line"]) for c in r["payload"].get("cites") or [] if "id" in c}, _wrote(r["kind"], r["payload"])
         used = [cited[k] for k in cites & cited.keys()] + [e for e in before if e["seq"] >= first.get(e["id"], 0) and e["status"] == "active" and mentioned(wrote, e["line"])]
         out |= recalled(used, r["seq"]) | ({LOST} if cites - cited.keys() else set())
-    return out
+    free = conn.execute("SELECT bool_or(kind = %s OR kind = %s AND payload ? 'kind') OR bool_or(kind = ANY(%s)) AND NOT bool_or(kind = %s) AS yes FROM records"
+                        " WHERE source_id = %s AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
+                        (errand.REPLY, errand.STEP, [errand.CONSULT, errand.VERDICT], errand.STEP, errand.SOURCE, id)).fetchone()
+    return out | ({UNCLEAR} if free["yes"] else set())
 
 
 def _wrote(kind: str, p: dict) -> str:

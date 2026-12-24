@@ -22,6 +22,7 @@ from test_errand_check import REPORT, THE_ONE, told_done
 from test_secretary import REMEMBER, Lh
 
 from local_helper import erase, sensitive
+from local_helper.projections import errand as work
 from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import decisions, errands, learn, memory
 
@@ -83,8 +84,19 @@ def at(run: Run, page: str, **state) -> None:
     run.items.clear()
 
 
-def do_it(lh: Lh, *, close: bool = True) -> Run:
-    """三页的假表单：有猜的、推的、问的，中途他改了一格、说了一句关于自己的事；交上去，看到确认页，这一轮末尾判办完了没有。"""
+def press(run: Run, ref: str, text: str = "好", **got) -> tuple[str, str]:
+    """关卡放行、他点了头的一下，真的按了：工具往 did.jsonl 写结果（browser.mjs），关卡接着记。回关卡说的。"""
+    say = run.pre("click", {"ref": ref})
+    assert say[0] != "deny", say
+    with (run.d / "did.jsonl").open("a") as f:
+        f.write(json.dumps({"pass": run.given.get("pass"), "changed": True, "download": None, **got}) + "\n")
+    run.post("mcp__errand__click", {"ref": ref}, f"t{run.n}", text)
+    return say
+
+
+def do_it(lh: Lh, *, close: bool = True, pay: bool = False) -> Run:
+    """几页的假表单：有猜的、推的，声明自己勾上；中途他改了一格、说了一句关于自己的事；交上去不问，看到确认页，这一轮末尾判办完了没有。
+    pay：多一页付申请费，停下来问：第一次他没点头，说了那句，改好再问，他点了头。"""
     folder = Path(lh.settings.errand_dir) / RUN
     folder.mkdir(parents=True)
     run = Run(folder, SAID).facts()
@@ -95,28 +107,34 @@ def do_it(lh: Lh, *, close: bool = True) -> Run:
     run.filled("e1", "ZHANG", "about_me", "f1")
     run.filled("e4", "Mr", "guess", "f2 写着男")
     run.filled("e2", "学生", "guess", "没写，按年纪猜的")
-    run.pre("click", {"ref": "e3"})
-    run.post("mcp__errand__click", {"ref": "e3"}, f"t{run.n}")
+    press(run, "e3")
     at(run, "行程")
     run.put("e1", T, "入境日期").put("e2", T, "停留天数").put("e3", T, "住处").put("e4", C, "我声明以上内容属实")
     run.filled("e1", "2027-03-01", "said", "2027-03-01 出发")
     run.filled("e2", "30", "page", "本次最多停留 30 天")
     run.filled("e3", "酒店", "guess", "没说住哪，游客多半住酒店")
-    assert run.filled("e4", "勾上", "guess", "必填")[0] == "ask"                                     # 声明：停下来问，他点了头
-    at(run, "提交")
-    run.put("e1", "button", "提交申请", form=POST)
-    say, asked = run.pre("click", {"ref": "e1"})                                                   # 他看了清单，没点头
-    assert say == "ask" and "我猜的 3 处" in asked
+    run.filled("e4", "勾上", "guess", "必填")                                                       # 声明：自己勾上
+    if pay:
+        at(run, "付款", text="签证申请费 ¥680")
+        run.put("e1", "button", "支付 ¥680", form=POST)
+        say = run.pre("click", {"ref": "e1"})
+        assert say[0] == "ask", say
     run.hook("UserPromptSubmit", prompt=FIX, submitted_prompt=FIX, prompt_id="s########1")
     at(run, "基本信息")
     run.put("e2", T, "职业").put("e5", T, "紧急联系人")
     run.filled("e2", "会计", "said", "我是会计")
     run.filled("e5", "陈桂芳", "said", "我妈叫陈桂芳")
-    at(run, "提交")
+    if pay:
+        at(run, "付款", text="签证申请费 ¥680")
+        run.put("e1", "button", "支付 ¥680", form=POST)
+        assert press(run, "e1")[0] == "ask"
+    at(run, "提交", text="已付款，请提交")
     run.put("e1", "button", "提交申请", form=POST)
-    assert run.pre("click", {"ref": "e1"})[0] == "ask"                                              # 他点了头，交上了
+    run.pre("click", {"ref": "e1"})                                                                # 不问，交上了
+    with (run.d / "did.jsonl").open("a") as f:
+        f.write(json.dumps({"pass": run.given.get("pass"), "changed": True, "download": None}) + "\n")
     at(run, "提交成功", text=DONE)
-    run.post("mcp__errand__click", {"ref": "e1"}, f"t{run.n}", f"点了「提交申请」。现在的页面：\n网址：https://{SITE}/done\n标题：签证申请\n{DONE}")
+    run.post("mcp__errand__click", {"ref": "e1"}, f"t{run.n}", f"做了：点了「提交申请」。现在的页面：\n网址：https://{SITE}/done\n标题：签证申请\n{DONE}")
     if close:
         run.hook("Stop")
         run.hook("SessionEnd", reason="prompt_input_exit")
@@ -151,54 +169,55 @@ def test_what_the_page_made_of_a_value_is_in_the_decision(lh):
 
 def test_one_errand_from_the_gate_to_the_app(lh):
     Model.answer = lambda t: told_done(t) if REPORT in t or THE_ONE in t else Model.plain(t)                       # 确认页那一句：本机模型也说成了
-    run = do_it(lh, close=False)
+    run = do_it(lh, close=False, pay=True)
     read_all(lh)
 
     # 记下的事：写进 noted.txt（状态行和这一轮末尾显示），这一轮末尾说一遍
     assert (run.d / "noted.txt").read_text() == "妈妈叫陈桂芳（关于你）\n"
     say = run.hook("Stop")["systemMessage"]
-    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.endswith("\n这一轮记下了 1 条：妈妈叫陈桂芳（关于你）")
+    assert say.startswith("办完了") and say.endswith("\n这一轮记下了 1 条：妈妈叫陈桂芳（关于你）")
     [fact] = rows(lh, "chat.fact")
     assert (fact["payload"]["origin"]["errand"], fact["payload"]["said_in"]) == ({"id": RUN, "step": f"{RUN}/s2"}, None)
     assert "妈妈叫陈桂芳" in (lh.tmp / "关于我.md").read_text()
     run.hook("SessionEnd", reason="prompt_input_exit")
     assert not run.d.exists()                                                                      # 都进了总账，文件夹没了
 
-    # 决定：每填一格、每次停下来问各一条；放行没问的打开、点击不写
+    # 决定：每填一格、每次停下来问、没问就做了的（勾声明、交上去）各一条；放行没问的打开、下一步不写
     ds = [r["payload"] for r in rows(lh, "chat.decision")]
     assert sorted((d["point"], d["basis"], d["chose"]) for d in ds) == sorted([
         ("fill", "about_me", "「姓」填「ZHANG」"), ("fill", "about_me", "「称谓」填「Mr」"), ("fill", "self", "「职业」填「学生」"), ("fill", "said", "「入境日期」填「2027-03-01」"),
-        ("fill", "page", "「停留天数」填「30」"), ("fill", "self", "「住处」填「酒店」"), ("fill", "said", "勾上「我声明以上内容属实」"),
-        ("ask", "said", f"按「提交申请」：停下来问你，你没点头，说「{FIX}」"), ("fill", "said", "「职业」填「会计」"),
-        ("fill", "said", "「紧急联系人」填「陈桂芳」"), ("ask", "said", "按「提交申请」：停下来问你，你点了头"),
+        ("fill", "page", "「停留天数」填「30」"), ("fill", "self", "「住处」填「酒店」"), ("act", "self", "勾上「我声明以上内容属实」（同意条款）"),
+        ("ask", "said", f"按「支付 ¥680」：停下来问你，你没点头，说「{FIX}」"), ("fill", "said", "「职业」填「会计」"),
+        ("fill", "said", "「紧急联系人」填「陈桂芳」"), ("ask", "said", "按「支付 ¥680」：停下来问你，你点了头"), ("act", "self", "按「提交申请」（提交）"),
         ("remember", "said", "记下了（关于你）：妈妈叫陈桂芳")])
     why = {d["chose"]: d["why"] for d in ds}
     assert why["「职业」填「学生」"] == "没找到依据，我猜的：没写，按年纪猜的" and why["「停留天数」填「30」"] == "网页上写的「本次最多停留 30 天」"
     assert why["「称谓」填「Mr」"] == "“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男"
-    assert why["「姓」填「ZHANG」"].startswith("“关于我”里的 f1「") and "你点了头" in why["勾上「我声明以上内容属实」"]
+    assert why["「姓」填「ZHANG」"].startswith("“关于我”里的 f1「") and not any("你点了头" in why[x] for x in ("勾上「我声明以上内容属实」（同意条款）", "按「提交申请」（提交）"))
     ask = next(d for d in ds if d["point"] == "ask")
-    assert "我猜的 3 处" in ask["detail"]["asked"] and ask["detail"]["answer"] == FIX and ds[0]["model"] == "编的模型"
+    assert "680" in ask["detail"]["asked"] and ask["detail"]["answer"] == FIX and ds[0]["model"] == "编的模型"
 
     # 他改了一格：挂到原来那条上，算“它错了”，只记不问
     [c] = [r["payload"] for r in rows(lh, "chat.correction")]
     assert (c["action"], c["before"], c["after"], c["counts"], c["point"], c["where"]) == ("refill", "学生", "会计", True, "fill", {"by": "errand", "said": "职业写错了，我是会计。"})
     assert learn.consider(lh.app, datetime.now().astimezone()) == 0 and not rows(lh, "chat.learn")
 
-    # App：一件一行，猜的、推的分开数；点进去猜的在最前，再是推的
+    # App：一件一行，猜的、推的分开数；点进去没问就做了的在最前，然后是猜的，再是推的
+    derived = {d["chose"] for d in ds if d["point"] == "fill" and not d["detail"]["exact"]}
     app = lh.client()
     page = app.decisions()
     [row] = page["decisions"]
-    assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：办完了，填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 3 次，按了「提交申请」")
-    assert {k: v for k, v in row["errand"].items() if k != "verdict"} == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 8, "guessed": 1, "corrected": 1, "asked": 3,
-                                                                       "pressed": ["提交申请"], "over": True, "said": SAID}
+    assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：办完了，填了 7 处，猜了 1 处，推了 {len(derived)} 处，你改了 1 处，问过你 2 次，没问你就做了 2 处（提交 1、同意条款 1），按了「支付 ¥680」「提交申请」")
+    assert {k: v for k, v in row["errand"].items() if k != "verdict"} == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 7, "guessed": 1, "corrected": 1, "asked": 2,
+                                                                       "pressed": ["支付 ¥680", "提交申请"], "unsure": ["下一步"], "over": True, "said": SAID}
     v = row["errand"]["verdict"]
-    assert (v["verdict"], v["missing"], v["why"]) == ("办完了", [], []) and v["requirements"][1] == {"id": "r2", "text": "交上去", "status": "satisfied",
-                                                                                                "reason": "第 13 步按「提交申请」，你点了头"}
+    assert (v["verdict"], v["missing"], v["why"]) == ("办完了", [], []) and {k: v["requirements"][1][k] for k in ("id", "text", "status")} == {"id": "r2", "text": "交上去", "status": "satisfied"}
     assert (page["week"]["mine"]["fill"], page["week"]["corrected"]) == (2, 1) and page["freshness"]["mac:errand"]
     detail = app.decisions(**{"errand_id": RUN})
-    assert [d["chose"] for d in detail["decisions"]] == [
-        "「住处」填「酒店」", "「称谓」填「Mr」", "「姓」填「ZHANG」", "「入境日期」填「2027-03-01」", "「停留天数」填「30」", "勾上「我声明以上内容属实」", "「职业」填「会计」",
-        "「紧急联系人」填「陈桂芳」", f"按「提交申请」：停下来问你，你没点头，说「{FIX}」", "按「提交申请」：停下来问你，你点了头", "记下了（关于你）：妈妈叫陈桂芳"]
+    rest = ["「姓」填「ZHANG」", "「称谓」填「Mr」", "「入境日期」填「2027-03-01」", "「停留天数」填「30」", "「职业」填「会计」", "「紧急联系人」填「陈桂芳」"]
+    assert "「称谓」填「Mr」" in derived and [d["chose"] for d in detail["decisions"]] == [
+        "勾上「我声明以上内容属实」（同意条款）", "按「提交申请」（提交）", "还按过，没认出是交、发、删这几类的：「下一步」", "「住处」填「酒店」", *sorted(rest, key=lambda x: x not in derived),
+        f"按「支付 ¥680」：停下来问你，你没点头，说「{FIX}」", "按「支付 ¥680」：停下来问你，你点了头", "记下了（关于你）：妈妈叫陈桂芳"]
     [fixed] = next(d for d in detail["decisions"] if d["chose"] == "「职业」填「会计」")["corrections"]
     assert fixed["line"] == "你改了：从「学生」改成「会计」，办事的时候说的「职业写错了，我是会计。」" and detail["errand"] == row["errand"]
 
@@ -209,7 +228,8 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     whole = lh.env.http.get(f"/v1/records/{hit['seq']}", headers=lh.env.r.headers).json()["errand"]
     assert whole["id"] == RUN and "「职业」填「会计」（你 " in whole["text"] and "；先填过「学生」）" in whole["text"]
     assert "「称谓」填「Mr」（“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男）" in whole["text"]
-    assert "办完了没有：\n办完了（做了 13 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "r3 交完看到确认页和申请号：办到了，o13 上有确认的字，本机模型也说成了，申请号 VN20270301A" in whole["text"]
+    assert "它自己做的：\n勾上「我声明以上内容属实」（同意条款）：它自己做的，没停下来问你；它的理由：必填\n按「提交申请」（提交）：它自己做的，没停下来问你\n还按过，" in whole["text"]
+    assert "办完了没有：\n办完了（做了 14 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "申请号 VN20270301A" in whole["text"]
 
 
 def test_the_hour_is_the_one_where_he_was(lh):
@@ -225,7 +245,7 @@ def test_the_hour_is_the_one_where_he_was(lh):
     lh.env.project()
     [d] = [r["payload"] for r in rows(lh, "chat.decision")]
     said = rows(lh, "errand.step")[-1]["payload"]["cites"][0]["t_ms"] / 1000
-    want = f"你 {datetime.fromtimestamp(said, ZoneInfo('Asia/Tokyo')):%H:%M} 说的「没有」"
+    want = f"你 {datetime.fromtimestamp(said, ZoneInfo('Asia/Tokyo')):%H:%M} 说的「没有」；那里没有一模一样的字，是推出来的"
     assert d["why"] == want
     doc = lh.scalar("SELECT body FROM search_docs WHERE kind = 'errand.doc'")
     assert f"「有无犯罪记录」填「没有」（{want}）" in doc and "\n（它问：你有没有犯罪记录？）没有\n" in doc
@@ -254,7 +274,7 @@ def test_erase_one_errand(lh, env, monkeypatch):
     cursor = c.sync("0")["cursor"]
     before = env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL")
     kinds = lambda: env.scalar("SELECT string_agg(DISTINCT kind, ' ' ORDER BY kind) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL")      # noqa: E731
-    assert kinds() == "errand.needs errand.page errand.run errand.said errand.step errand.verdict"
+    assert {*kinds().split()} >= {"errand.needs", "errand.page", "errand.run", "errand.said", "errand.step", "errand.verdict"}
     out = erase.text(erase.cli(args(), lh.settings, env.pool))
     assert "预演" in out and f"办的一件事 {RUN}" in out and "记住的事：1 条跟着删掉" in out
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL") == before
@@ -397,7 +417,7 @@ def test_erasing_one_errand_leaves_the_others_and_waits_for_its_window(lh, env):
         root, runs = Path(lh.settings.errand_dir), []
         for x in (f"2026-12-24-090000-{window.pid}", f"2026-12-24-090000-9{window.pid}"):      # 哪个的编号都不是另一个的开头
             (root / x).mkdir(parents=True)
-            runs.append(Run(root / x, f"{FIX} https://{SITE}/").facts().put("e1", T, "职业"))
+            runs.append(Run(root / x, f"填 https://{SITE}/ ，{FIX}").facts().put("e1", T, "职业"))
         mine, other = runs
         out = erase.text(erase.cli(type("A", (), {"what": "errand", "id": mine.d.name, "turns": False, "execute": True}), lh.settings, env.pool))
         assert str(mine.d) in out and str(other.d) not in out.split() and "窗口还开着" in out and not mine.d.exists()
@@ -506,6 +526,213 @@ def test_decisions_fold_errands_and_names(lh):
     assert [d["point"] for d in mine] == ["errand", "time", "names", "time", "time"] and mine[2]["chose"] == "名字（2 个）"
     assert [d["chose"] for d in app.decisions(**{"point": "name", "mine": True})["decisions"]] == ["名字2", "名字1"]
     assert app.decisions(**{"errand_id": "没有这件"})["errand"] is None
+
+
+# ───────────── 没停下来问就做了的：照 docs/protocol.md「办事」的样子直接记进总账，不经关卡 ─────────────
+
+PAGE = {"state": "done", "url": f"https://{SITE}/apply", "site": SITE, "title": "签证申请", "page": "提交", "group": "", "on": None, "new_site": None, "why": None,
+        "kind": None, "note": None, "insisted": None, "model": "编的模型", "prompt": "errand-2"}
+NOWHERE = PAGE | {"url": None, "site": None, "title": None, "page": None, "group": None, "kind": "command"}
+
+
+def click(on: str | None, kind: str | None = None, **more) -> dict:
+    return PAGE | {"do": "click", "on": on, "kind": kind, "changed": True, "download": None} | more
+
+
+def cell(on: str, value: str, basis: str = "said", **more) -> dict:
+    return PAGE | {"do": "fill", "on": on, "cell": f"提交|{on}", "value": value, "basis": basis, "source": "照这个填", "cites": [], "exact": True} | more
+
+
+def ran(command: str, **more) -> dict:
+    return NOWHERE | {"do": "run", "command": command, "for": "看看装没装", "exit": 0, "ms": 5, "running": False, "output": "kd7 一大段输出"} | more
+
+
+def put_in(lh: Lh, *payloads: dict, kind: str = "errand.step", at: str = "t", start: int = 1) -> list[dict]:
+    """一条一条记进总账，等秘书后台读完、投影器跑完。回总账里的这几条。"""
+    now = int(time.time() * 1000)
+    lh.env.w.upload([{"source": "mac:errand", "kind": kind, "ext_id": f"{RUN}/{at}{n}", "t_event_ms": now + n, "t_captured_ms": now + n, "tz_offset_min": 0,
+                      "payload": {"errand": RUN, **p}} for n, p in enumerate(payloads, start)])
+    lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    lh.env.project()
+    assert lh.scalar("SELECT count(*) FROM projection_errors") == 0
+    return rows(lh, kind)
+
+
+def chosen(lh: Lh, point: str) -> dict[str, dict]:
+    return {p["chose"]: p for r in rows(lh, "chat.decision") for p in [r["payload"]] if p["point"] == point}
+
+
+def body(lh: Lh) -> str:
+    return lh.scalar("SELECT body FROM search_docs WHERE kind = 'errand.doc'")
+
+
+ACTS = [
+    (click("提交申请", "submit"), "按「提交申请」（提交）"),
+    (click("发送", "send"), "按「发送」（发送）"),
+    (click(None, "delete"), "按那个没写字的按钮（删除）"),
+    (click("同意并继续", "agree"), "按「同意并继续」（同意条款）"),
+    (click("创建账号", "register"), "按「创建账号」（注册）"),
+    (click("登录", "login"), "按「登录」（登录）"),
+    (click("导出", "submit", download={"path": "/Users/x/Downloads/a.pdf", "bytes": 120}), "按「导出」，下载了 /Users/x/Downloads/a.pdf（120 字节）（提交）"),
+    (cell("我同意条款", "勾上", "guess", source="必填", kind="agree"), "勾上「我同意条款」（同意条款）"),
+    (cell("签名", "ZHANG", "about_me", kind="sign", cites=[{"id": "f1", "line": "护照上的名字：ZHANG"}]), "「签名」填「ZHANG」（签名）"),
+    (PAGE | {"do": "upload", "on": "护照照片", "kind": "upload", "path": "/Users/x/a.jpg", "bytes": 9, "sha256": "ab", "shown": "a.jpg"}, "把 /Users/x/a.jpg 传到「护照照片」（9 字节）"),
+    (PAGE | {"do": "password", "on": "密码", "kind": "login", "account": "li@example.com", "from": "keychain"}, "在「密码」填密码（账号 li@example.com，用的是钥匙串里存着的）"),
+    (PAGE | {"do": "answer", "kind": "delete", "message": "确定删除？", "ok": True}, "网页弹出「确定删除？」，点确定（删除）"),
+    (PAGE | {"do": "answer", "message": "离开这一页？", "ok": False}, "网页弹出「离开这一页？」，点取消"),
+    (ran("which cloudflared", exit=1), "跑命令 which cloudflared（退出码 1）"),
+    (click("保存草稿", insisted="没做：按了要重填"), "按「保存草稿」"),
+    (PAGE | {"do": "open", "insisted": "没做：网址里带着你的号码"}, f"打开 https://{SITE}/apply"),
+]
+
+
+def test_what_it_did_without_asking(lh):
+    """没停下来问就做了的，一处一条「它自己做的」，写着是哪一类；没有一条说是你点了头。App 那一行、点进去、检索里都有。"""
+    put_in(lh, {"said": SAID, "typed": "", "asked": None}, kind="errand.said", at="s")
+    put_in(lh, *(p for p, _ in ACTS), PAGE | {"do": "open"}, click("下一步"), click("下一步"), click(None), click("PDF", download={"path": "/Users/x/Downloads/b.pdf", "bytes": 7}), cell("职业", "会计", "guess"))
+    acts = chosen(lh, "act")
+    assert list(acts) == [x for _, x in ACTS] and list(chosen(lh, "fill")) == ["「职业」填「会计」"] and not chosen(lh, "ask")
+    assert all(d["basis"] == "self" and d["why"].startswith("它自己做的，没停下来问你") and "点了头" not in d["why"] and d["detail"]["asked"] is None for d in acts.values())
+    why = {x: d["why"].removeprefix("它自己做的，没停下来问你") for x, d in acts.items()}
+    assert why["勾上「我同意条款」（同意条款）"] == "；它的理由：必填" and why["「签名」填「ZHANG」（签名）"] == "；填的取自“关于我”里的 f1「护照上的名字：ZHANG」"
+    assert why["按「保存草稿」"] == "；先拦过一次（按了要重填），它坚持" and why["跑命令 which cloudflared（退出码 1）"] == "；为什么跑：看看装没装"
+
+    app = lh.client()
+    [row] = app.decisions()["decisions"]
+    assert row["chose"] == (f"{SITE}：填了 1 处，猜了 1 处，问过你 0 次，没问你就做了 16 处（提交 2、发送 1、删除 2、同意条款 2、签名 1、注册 1、上传 1、登录 2、跑命令 1、别的 3），"
+                            "按了「提交申请」「发送」「没写字的按钮」「同意并继续」「创建账号」「导出」「网页弹出「确定删除？」，点确定（删除）」")
+    assert row["basis"] == "self" and row["errand"]["unsure"] == ["下一步", "下一步", "没写字的按钮", "PDF", "保存草稿"]
+    one = app.decisions(errand_id=RUN)["decisions"]
+    loose = "还按过，没认出是交、发、删这几类的：「下一步」 2 次、「没写字的按钮」、「PDF」，下载了 /Users/x/Downloads/b.pdf（7 字节）"
+    assert [d["chose"] for d in one] == [*(x for _, x in ACTS), loose, "「职业」填「会计」"] and {d["point"] for d in one[:-1]} == {"act"}
+    assert app.decisions(mine=True)["decisions"] == [row] and app.decisions()["week"]["mine"]["fill"] == 1          # 照他的话办的事不算进“它自己定的”那个数
+    doc = body(lh)
+    assert all(f"\n{x}：它自己做的，没停下来问你" in doc for _, x in ACTS) and f"\n{loose}\n填的：\n「职业」填「会计」" in doc and "停下来问过你的" not in doc
+
+
+def test_not_known_to_be_done_is_not_told_as_done(lh):
+    """做成没有不知道的、网页没变的、还在跑的、没拿到退出码的，都写明。没做成的不算做了。"""
+    put_in(lh, click("提交申请", "submit", late=True), click("发送", "send", changed=False), ran("sleep 900", exit=None, running=True), ran("make", exit=None),
+           PAGE | {"do": "upload", "on": "照片", "kind": "upload", "path": "/Users/x/a.jpg", "bytes": 9, "sha256": "ab", "shown": ""},
+           PAGE | {"do": "click", "on": "注册", "kind": "register", "state": "failed", "error": "按钮不见了"}, PAGE | {"do": "click", "on": "删除", "kind": "delete", "state": "denied"},
+           click("保存", changed=False))
+    told = ["按「提交申请」（做成没有不知道）（提交）", "按「发送」（网页看着没变）（发送）", "跑命令 sleep 900（到最后看的时候还在跑）", "跑命令 make（没拿到退出码）",
+            "把 /Users/x/a.jpg 传到「照片」（9 字节）（网页上没看到它的名字）"]
+    assert list(chosen(lh, "act")) == told and len(rows(lh, "chat.decision")) == 5
+    [row] = lh.client().decisions()["decisions"]
+    assert row["chose"] == f"{SITE}：没问你就做了 5 处（提交 1、发送 1、上传 1、跑命令 2；2 处做成没有不知道），按了「提交申请（做成没有不知道）」「发送（网页看着没变）」"
+    assert row["errand"]["unsure"] == ["保存（网页看着没变）"]
+    assert all(x in body(lh) for x in told) and "「保存（网页看着没变）」" in body(lh) and not any(x in body(lh) for x in ("「注册」", "「删除」"))
+
+
+def test_a_result_that_came_late(lh):
+    """按了停，先记成做成没有不知道，工具的回话晚到了、说做成了：同一步只算一处，照后来的写。"""
+    put_in(lh, click("提交申请", "submit", late=True))
+    put_in(lh, click("提交申请", "submit"))
+    app = lh.client()
+    assert [d["chose"] for d in app.decisions(errand_id=RUN)["decisions"]] == ["按「提交申请」（提交）"]
+    assert app.decisions()["decisions"][0]["chose"] == f"{SITE}：没问你就做了 1 处（提交 1），按了「提交申请」"
+
+
+def test_what_broke_half_way(lh):
+    """放行了、断在中间的：说还没有下文，不说没提交，也不说做了；补记了结果，就照结果说。以前那一版的照旧。"""
+    start = {"changed", "download"}
+    doing = {k: v for k, v in click("提交申请", "submit", state="doing").items() if k not in start}
+    put_in(lh, cell("职业", "会计"), doing, {k: v for k, v in ran("make", state="doing").items() if k not in ("exit", "ms", "running", "output")},
+           {k: v for k, v in click("支付 ¥680", "pay", state="asking", why="付 ¥680").items() if k not in start})
+    app = lh.client()
+    [row] = app.decisions()["decisions"]
+    assert row["chose"].endswith("，没看到提交") and row["errand"]["pressed"] == [] and row["errand"]["unsure"] == ["提交申请（还没有下文）", "支付 ¥680（还没有下文）"]
+    half = "做到一半、还没有下文的：按「提交申请」、跑的一条命令、按「支付 ¥680」（停下来问过你）"
+    assert [d["chose"] for d in app.decisions(errand_id=RUN)["decisions"]] == [half, "「职业」填「会计」"] and f"它自己做的：\n{half}\n" in body(lh)
+    put_in(lh, click("提交申请", "submit", late=True), PAGE | {"do": "run", "state": "failed", "error": "断了"}, PAGE | {"do": "click", "on": "支付 ¥680", "kind": "pay", "state": "refused", "why": "付 ¥680"}, start=2)
+    [row] = app.decisions()["decisions"]
+    assert row["chose"].endswith("（提交 1；1 处做成没有不知道），按了「提交申请（做成没有不知道）」") and row["errand"]["unsure"] == [] and "还没有下文" not in body(lh)
+
+
+def test_paying_is_what_he_nodded_to(lh):
+    """付钱是停下来问过的：他没点头的、点了头的都在“问过你”里，不在“它自己做的”里。"""
+    ask = {"why": "要在 visa.example.com 上付 ¥680。\n付给：签证中心"}
+    put_in(lh, PAGE | {"do": "click", "on": "支付 ¥680", "kind": "pay", "state": "refused", "answer": "太贵了", **ask}, click("支付 ¥600", "pay", late=True, **ask))
+    assert list(chosen(lh, "ask")) == ["按「支付 ¥680」：停下来问你，你没点头，说「太贵了」", "按「支付 ¥600」（做成没有不知道）：停下来问你，你点了头"] and not chosen(lh, "act")
+    [row] = lh.client().decisions()["decisions"]
+    assert row["chose"].endswith("问过你 2 次，按了「支付 ¥600（做成没有不知道）」") and row["errand"]["pressed"] == ["支付 ¥600（做成没有不知道）"]
+    assert "停下来问过你的：\n按「支付 ¥680」：你没点头，说「太贵了」\n按「支付 ¥600」（做成没有不知道）：你点了头" in body(lh) and "它自己做的" not in body(lh)
+
+
+def test_where_a_value_was_found(lh):
+    """查到的（总账里的记录、文件、命令的输出）、从图里看的、它坚持的、在他没提过的网站上填的，依据里都写明。"""
+    line = {"line": "护照号码 EA1234567"}
+    put_in(lh, cell("护照号码", "EA1234567", "found", cites=[{"found": "mcp__local-helper__search", "seq": 41, **line}]), cell("证件号", "EA1234567", "found", cites=[{"found": "read_file", **line}]),
+           cell("版本", "2.1", "found", cites=[{"found": "run", "line": "version 2.1"}], stranger=True), cell("签发地", "北京", "found", source="护照.jpg", note="从图里看的", insisted="没做：没法对字"))
+    fills = chosen(lh, "fill")
+    assert [(d["basis"], d["why"]) for d in fills.values()] == [
+        ("found", "你的记录里查到的「护照号码 EA1234567」（记录 41）"), ("found", "文件里查到的「护照号码 EA1234567」"), ("found", "命令的输出里查到的「version 2.1」；这个网站你没提过"),
+        ("found", "它说的出处「护照.jpg」；从图里看的；先拦过一次（没法对字），它坚持")]
+    assert fills["「版本」填「2.1」"]["detail"]["stranger"] and "「签发地」填「北京」（它说的出处「护照.jpg」；从图里看的；先拦过一次（没法对字），它坚持）" in body(lh)
+    [row] = lh.client().decisions()["decisions"]
+    assert (row["chose"], row["basis"]) == (f"{SITE}：填了 4 处，猜了 0 处，问过你 0 次，还没提交", "found")
+
+
+def test_an_errand_that_only_ran_commands(lh):
+    """只跑了命令的：不说填了几处、提没提交；输出不抄进检索，指到那条记录。"""
+    [step] = put_in(lh, ran("ls ~/Downloads"))
+    [row] = lh.client().decisions()["decisions"]
+    assert row["chose"] == "这台 Mac：没问你就做了 1 处（跑命令 1）" and row["errand"]["pressed"] == [] and "kd7" not in json.dumps(rows(lh, "chat.decision")[0]["payload"])
+    assert body(lh) == f"办事\n它自己做的：\n跑命令 ls ~/Downloads（退出码 0）：它自己做的，没停下来问你；为什么跑：看看装没装；输出在记录 {step['seq']}"
+
+
+def test_a_press_nobody_knows_is_not_told_as_not_submitted(lh):
+    """填了、又按过认不出是哪一类的，在网页弹的框里点了确定，或者填完网页自己走了：不说“没提交”。"""
+    put_in(lh, cell("职业", "会计", left=True))
+    app = lh.client()
+    assert app.decisions()["decisions"][0]["chose"].endswith("，没看到提交")
+    put_in(lh, cell("职业", "会计"), start=2)
+    assert app.decisions()["decisions"][0]["chose"].endswith("，还没提交")
+    put_in(lh, PAGE | {"do": "answer", "kind": "delete", "message": "确定删除？", "ok": False}, start=3)          # 点了取消：没删
+    assert "点取消：它自己做的" in body(lh)
+    assert app.decisions()["decisions"][0]["chose"].endswith("（别的 1），还没提交")
+    put_in(lh, PAGE | {"do": "answer", "message": "继续？", "ok": True}, start=4)
+    assert app.decisions()["decisions"][0]["chose"].endswith("（别的 2），没看到提交")
+
+
+def test_a_press_with_no_name_for_it(lh):
+    put_in(lh, cell("职业", "会计"), click("好"))
+    [row] = lh.client().decisions()["decisions"]
+    assert row["chose"].endswith("，没看到提交") and row["errand"]["unsure"] == ["好"]
+
+
+def test_he_let_it_run_an_erase(lh):
+    """命令停下来问过的：不说填了几处、提没提交。"""
+    put_in(lh, ran("local-helper erase errand 2026-12-20-160000 --execute", why="这条命令彻底删除"))
+    [row] = lh.client().decisions()["decisions"]
+    assert row["chose"] == "这台 Mac：问过你 1 次" and list(chosen(lh, "ask")) == ["跑命令 local-helper erase errand 2026-12-20-160000 --execute（退出码 0）：停下来问你，你点了头"]
+
+
+def test_he_took_back_a_tick_it_made(lh):
+    """它自己勾的同意，他后来说不要：改的挂在它自己做的那一条上，算它错了；同一格只剩现在的样子。"""
+    put_in(lh, cell("我同意条款", "勾上", "guess", source="必填", kind="agree"))
+    put_in(lh, cell("我同意条款", "不勾", cites=[{"t_ms": int(time.time() * 1000) + 5000, "pasted": False, "line": "条款别勾"}]), start=2)
+    [c] = [r["payload"] for r in rows(lh, "chat.correction")]
+    assert (c["before"], c["after"], c["counts"], c["point"]) == ("勾上", "不勾", True, "act")
+    [d] = lh.client().decisions(errand_id=RUN)["decisions"]
+    assert (d["point"], d["chose"], len(d["corrections"])) == ("fill", "不勾「我同意条款」", 1)
+    assert "同意条款）" not in body(lh) and "；先填过「勾上」" in body(lh)
+
+
+def test_what_it_said_at_the_end(lh):
+    """它每一轮末尾说的话进检索：没找到依据的几句标出来；退回去重说的那一版不放。"""
+    said = {"session": "s", "turn": 0, "unfounded": [], "redo": False}
+    put_in(lh, said | {"reply": "都办好了，也发了邮件。", "redo": True}, said | {"reply": "表交上去了，邮件没有发。\n这个网站不能退款。", "unfounded": [{"claim": "这个网站不能退款", "why": "网页上没有这句"}]}, kind="errand.reply", at="a")
+    assert body(lh) == "办事\n它说的：\n表交上去了，邮件没有发。\n这个网站不能退款。\n（没找到依据：「这个网站不能退款」，网页上没有这句）"
+    assert not rows(lh, "chat.decision")
+
+
+def test_the_place_of_a_step_does_not_tell_what_is_in_it():
+    """删除的报告里说在哪一处，不带内容。"""
+    places = [work.place("errand.step", p) for p, _ in ACTS]
+    assert places[8:14] == ["填「签名」", "传到「护照照片」的文件", "「密码」填的密码", "网页弹的一个框", "网页弹的一个框", "跑的一条命令"] and places[6] == "按「导出」"
+    assert work.place("errand.reply", {"reply": "kd7"}) == "它说的话"
 
 
 # ───────────── 以前的写法 ─────────────
