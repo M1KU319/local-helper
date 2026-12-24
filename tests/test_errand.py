@@ -1536,6 +1536,26 @@ def test_a_crash_is_said_out_loud(run: Run) -> None:
     assert run.pre("click", {"ref": "e1"})[0] == "allow"
 
 
+def test_words_cut_off_while_being_recorded_are_not_heard(run: Run) -> None:
+    """记他的话的钩子到点了，被 Qwen Code 停掉：这一句模型没收到，和没记下来一样，他再说一遍以前什么都不做。"""
+    Inbox.arrived, Inbox.go = threading.Semaphore(0), threading.Event()
+    (run.d / "state.json").write_text(json.dumps(run.state))
+    p = subprocess.Popen([sys.executable, "gate.py"], cwd=ERRAND, env=run.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        p.stdin.write(json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt_id": "s########1", "prompt": "等等", "submitted_prompt": "等等"}))
+        p.stdin.close()
+        assert Inbox.arrived.acquire(timeout=30)
+        p.terminate()
+        p.wait(10)
+    finally:
+        Inbox.go.set()
+        Inbox.go = None
+    say, why = run.pre("open", {"url": f"https://{SITE}/apply"})
+    assert say == "deny" and "没记下来" in why
+    run.hook("UserPromptSubmit", prompt="接着办", submitted_prompt="接着办", prompt_id="s########1")
+    assert run.pre("open", {"url": f"https://{SITE}/apply"})[0] == "allow"
+
+
 def test_words_too_long_for_the_ledger_are_sent_back(run: Run) -> None:
     """他贴了一大段，总账一条放不下：这一段不收，说清楚；后面说的照样记，照样办。"""
     n = len(Inbox.got)

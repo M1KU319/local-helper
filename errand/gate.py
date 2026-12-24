@@ -64,6 +64,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import sys
 import time
 import unicodedata
@@ -1195,6 +1196,10 @@ def noted(since: str) -> list[str]:
     return lines[told:]
 
 
+def ended(*_) -> None:
+    raise RuntimeError("没记完就被停下了")
+
+
 def crashed(d: dict, e: Exception) -> None:
     """钩子自己出错了。他说的那句没记下来：退给他，他再说一遍以前什么都不做（unheard）——那句也许是「停」。一轮末尾没查成：告诉他，模型说办完了不算。
     别的几样照样报错：做以前、做完以后的，Qwen Code 见了就拦下（onFailure）；没做成、退出的，这一步记着是做没做成不知道，文件夹留着，下次 ./do 起来时收尾。"""
@@ -1287,6 +1292,8 @@ if __name__ == "__main__":
                 sys.exit()
             print(e, file=sys.stderr)
             sys.exit(2)                                        # Qwen Code 只认 2 是拦下，别的退出码照样往下走
+        if d["hook_event_name"] == "UserPromptSubmit":         # 到点了（settings.json 的 timeout）、他按了停：Qwen Code 先发 SIGTERM，2 秒后强杀；这一句它不给模型
+            signal.signal(signal.SIGTERM, ended)
         try:
             main(d)
         except Exception as e:
