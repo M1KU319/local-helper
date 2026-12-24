@@ -184,7 +184,7 @@ def test_it_stops_before_the_model_is_asked(lh, env, broken):            # noqa:
 
 @pytest.mark.parametrize("send, why", [(True, "所以开着的都先停了"), (False, "照旧不发"), (None, "照旧每次先问你")], ids=["开着", "定了不发", "没定过"])
 def test_what_he_says_later_counts_whatever_it_was(lh, env, send, why):  # noqa: F811
-    """说到哪一类就写一版：开着的停下来，别的值不变；说明照实写。没说到的不动。"""
+    """说到发不发出去，五类各写一版：开着的停下来，别的值不变；说明照实写。没点名的几类也是。"""
     c = lh.client()
     if send is not None:
         c.set_consent("health", send)
@@ -193,7 +193,8 @@ def test_what_he_says_later_counts_whatever_it_was(lh, env, send, why):  # noqa:
     after = {x["topic"]: x for x in c.consent()}
     assert after["health"]["send"] is (False if send is False else None)
     assert after["health"]["why"] == f"你在对话里说到发不发云端，{why}" and after["health"]["changed_ms"] >= (before["health"]["changed_ms"] or 1)
-    assert {k: x for k, x in after.items() if k != "health"} == {k: x for k, x in before.items() if k != "health"}
+    for k in after.keys() - {"health"}:
+        assert after[k] == {**before[k], "changed_ms": after["health"]["changed_ms"], "why": "你在对话里说到发不发云端，照旧每次先问你"}
 
 
 def test_words_after_the_click_win(lh, env, monkeypatch):                # noqa: F811
