@@ -31,6 +31,7 @@ import httpx
 
 from . import auth, embedcheck, erase, gateway, query
 from .blobstore import BlobStore
+from .client import lines
 from .config import Settings
 from .db import make_pool, migrate
 from .embedder import make_embedder
@@ -61,7 +62,7 @@ def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
             print(f"出错（HTTP {r.status_code}）：{r.read().decode()}", file=err)
             return 1
         said = ""
-        for line in r.iter_lines():
+        for line in lines(r):
             ev = json.loads(line)
             if ev["type"] == "stage":
                 print(f"（{STAGES[ev['stage']]}…）", file=err, flush=True)
