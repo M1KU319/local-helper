@@ -356,7 +356,7 @@ def test_an_errand_whose_model_copied_the_line(lh, env, where, which):   # noqa:
     kept_back(p, errand.DOC, "借用登记") if which == "写着" else goes_out(p, errand.DOC, "借用登记")
 
 
-@pytest.mark.parametrize("where", ["做的一步", "它说的话", "一步没做就问 Gemini"])
+@pytest.mark.parametrize("where", ["做的一步", "它说的话", "一步没做就问 Gemini", "只剩判定"])
 def test_an_errand_that_could_look_up_anything(lh, env, where):         # noqa: F811
     """办事的模型查得了整本总账、文件、命令的输出以后，查了什么没记下来：它写的字说不清出自哪里，这一篇不发，本机照样看得到。"""
     c = lh.client()
@@ -367,6 +367,8 @@ def test_an_errand_that_could_look_up_anything(lh, env, where):         # noqa: 
                     why=None, new_site=None, kind=None, note=None, insisted=None, changed=True, download=None)
     elif where == "它说的话":
         errand_with(env, errand.REPLY, "a1", session="s", turn=0, reply="借用登记填好了。", unfounded=[], redo=False)
+    elif where == "只剩判定":
+        errand_with(env, errand.VERDICT, "verdict", verdict="没办完", missing=["交上去"], why=[], upto={"steps": 1}, requirements=[])
     else:
         errand_with(env, errand.CONSULT, "g1", state="done", question="登记表上这一格怎么填", answer="填邻居家", why=None)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
