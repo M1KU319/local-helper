@@ -555,7 +555,7 @@ def test_a_password_written_before_its_name_is_deleted(form):
 @pytest.mark.parametrize("text, private", [
     ("482 是卡背面的安全码", "482"), ("my cvv: 482", "482"), ("3 0 7 1 是门锁密码", "3 0 7 1"), ("30 71 当密码", "30 71"), ("三零七一是保险柜密码", "三零七一"), ("我用小满3071当密码", "小满3071"), ("3071小满是新密码", "3071小满"),
     ("1990-03-15 就是我的密码", "1990 03 15"), ("把 19:47 设成密码", "19:47"), ("larch.json is the password", "larch"), ("Larch-Moor 是我的密码", "Larch Moor"), ("605418 is your Larchmere code", "605418"), ("3071 as the code", "3071"),
-    ("密码从 larch88 改成了 moor99", "larch88 moor99"), ("上回 larch88 和 moor99 都是密码", "larch88 moor99"), ("Larch-88，这个密码会不会太短", "Larch 88"), ("试了 larch88，密码不对", "larch88"), ("输了 3071，提示密码错误", "3071"), ("the PIN, wu#qing, stopped working", "wu#qing"), ("larch88/password", "larch88"), ("larch88password", "larch88"), ("moor@fen-password", "moor fen"), ("Larch-88，记一下，这是密码", "Larch 88"), ("!!## 是新密码", "##"), ("Larch! 是新密码", "Larch"), ("11/30 就是密码", "11/30"), ("10:00-11:30 是密码", "11:30"), ("Moor2026!! 是新密码", "Moor2026"), ("Moor2026. That's the password", "Moor2026"), ("user: larch88 password: moor99", "larch88 moor99"),
+    ("密码从 larch88 改成了 moor99", "larch88 moor99"), ("上回 larch88 和 moor99 都是密码", "larch88 moor99"), ("Larch-88，这个密码会不会太短", "Larch 88"), ("试了 larch88，密码不对", "larch88"), ("输了 3071，提示密码错误", "3071"), ("the PIN, wu#qing, stopped working", "wu#qing"), ("larch88/password", "larch88"), ("larch88password", "larch88"), ("moor@fen-password", "moor fen"), ("Larch-88，记一下，这是密码", "Larch 88"), ("!!## 是新密码", "##"), ("Larch! 是新密码", "Larch"), ("11/30 就是密码", "11/30"), ("10:00-11:30 是密码", "11:30"), ("Moor2026!! 是新密码", "Moor2026"), ("Moor2026. That's the password", "Moor2026"), ("larch88 password: moor99", "larch88 moor99"),
 ])
 def test_other_ways_of_writing_a_password_before_its_name(text, private):
     out, p = sent(text)
@@ -637,12 +637,89 @@ def test_other_passwords_in_the_next_clause(text, private):
     assert SECRET in out and not left(re.sub("password", "", out.replace(SECRET, "")), private), out
 
 
+# 列成一串的密码：{v}、{w} 都是值，换成 LISTED_VALUES 里的每一对
+LISTED = [
+    # 标题下面一行一个
+    "密码：\n车库：{v}\n阁楼：{w}", "密码\n豆瓣 {v}\n知乎 {w}", "常用密码：\n1、手机 {v}\n2、平板 {w}", "我的密码本\n豆瓣 = {v}\n知乎 = {w}", "【密码】\n- 豆瓣——{v}\n- 知乎——{w}", "这些是各个网站的密码：\n豆瓣，{v}\n知乎，{w}", "密码如下：\n豆瓣 → {v}\n知乎 → {w}",
+    "# 密码\n\n- 笔记本：{v}\n- 平板：{w}", "## Passwords\n\n* laptop: {v}\n\n* bike lock: {w}", "# 密码\n\n## 老家\n豆瓣 {v}\n## 新家\n知乎 {w}", "密码\n====\n豆瓣 {v}\n知乎 {w}", "Door codes:\nMain entrance: {v}\nLoft: {w}", "2FA backup codes:\n{v}\n{w}",
+    "密码：\n{v}\n{w}", "密码\n豆瓣\n{v}\n知乎\n{w}", "passwords:\n  - laptop: {v}\n  - loft: {w}", "passwords:\n  loft:\n    lamp: {v}\n  shed:\n    lamp: {w}", "密码：豆瓣 {v}\n知乎 {w}", "豆瓣密码：{v}\n知乎：{w}", "密码（2023 年整理）：\n豆瓣 {v}\n知乎 {w}",
+    "密码：\n我的豆瓣小号 {v}\n老王家 {w}", "密码：\nli@example.com {v}\nhttps://www.example.com {w}",
+    # 表格
+    "| 名称 | 用户 | 密码 |\n|:--|---|---|\n| 豆瓣 | li | {v} |\n| 知乎 | li | {w} |", "网站 | 密码\n豆瓣 | {v}\n知乎 | {w}", "name,url,username,password\ndouban,https://www.example.com,li,{v}\nzhihu,https://www.example.org,li,{w}", "Site\tUser\tPassword\ndouban\tli\t{v}\nzhihu\tli\t{w}",
+    "网站   用户名   密码\n豆瓣   li   {v}\n知乎   li   {w}", "网站 密码\n豆瓣 {v}\n知乎 {w}", "渠道,负责人,密码\n公众号,小王,{v}\n视频号,小李,{w}", "| 地方 | 旧密码 | 新密码 |\n|---|---|---|\n| 阁楼 | {v} | {w} |", "| 阁楼密码 | {v} |\n| 地下室 | {w} |", "豆瓣密码\t知乎密码\n{v}\t{w}",
+    "网站,密码\n豆瓣,{v}\n知乎,{w},多了一格",
+    # 一句话里列几个
+    "密码：豆瓣 {v}，知乎 {w}", "密码：豆瓣是 {v}；知乎是 {w}。", "密码分别是：豆瓣 {v}、知乎 {w}", "密码有两个，豆瓣 {v}，知乎 {w}", "密码（豆瓣 {v}，知乎 {w}）", "密码 laptop={v} loft={w}", "密码：豆瓣 {v} / 知乎 {w}", "Passwords: laptop {v}, bike lock {w}", "豆瓣密码 {v}，知乎 {w}", "密码：{v} / {w}",
+    # JSON、配置
+    '{{"passwords": {{"laptop": "{v}", "loft": "{w}"}}}}', '{{\n  "密码": {{\n    "老家": "{v}",\n    "公司": "{w}"\n  }}\n}}', '{{"passwords": [{{"site": "豆瓣", "value": "{v}"}}, {{"site": "知乎", "value": "{w}"}}]}}', "PASSWORDS = ['{v}', '{w}']", '{{"password": "{v}", "guest": "{w}"}}',
+    '{{"name": "DB_PASSWORD", "value": "{v}"}}, {{"name": "x", "value": "{w}"}}', "- name: DB_PASSWORD\n  value: {v}\n- name: APP_SECRET\n  value: {w}", "DB_PASSWORD={v}\nDB_ADMIN={w}", "password={v}&guest={w}", "password: {v}\nloft: {w}", "密码换过了，\"laptop\": \"{v}\"，\"loft\": \"{w}\"", 'password = "{v}"\nold = "{w}"', "dbPass: {v}\n\nadminPin = {w}", '{{"passwords": {{\n  "laptop": "{v}",\n\n  "loft": "{w}"\n}}}}',
+    # 同一段里有密码的名称时才算的叫法
+    "密码：{v}\n门锁：{w}", "wifi 密码 {v}\n保险柜 {w}", "密码：{v}\n旧的：{w}", "密码：{v}\n备用的 → {w}", "密码：{v}\n| 路由器 | {w} |", "密码 {v}\n提示问题 {w}", "wifi 密码：{v}，单元门：{w}", "app.password={v}\ncache.auth={w}", "password: {v}\nrecovery: {w}", "return the keys\nwifi password: {v}\ngate: {w}", "wifi 密码：{v}；\n大门：{w}；",
+    # 单独出现也算的叫法
+    "wifi_key: {v}\n\nwpa_key={w}", "network key: {v}\n\nWPA_PSK={w}", '{{"ssid": "Willow", "wifi_key": "{v}"}}, {{"wifiKey": "{w}"}}', "安全问题的答案：{v}\n\n密保答案：{w}", "Security answer: {v}\n\nsecret question answer: {w}",
+    # 整行就是名称和值；名称写在括号里
+    "阁楼密码 {v}\n\n保险箱密码 {w}", "{v}（wifi 密码）\n\n豆瓣 / {w}（密码）",
+]
+LISTED_VALUES = [("6390", "oak-77"), ("sparrow", "elm"), ("山高水长", "流水知音"), ("ab:cd9", "Q=x9"), ("小燕子66", "k9"), ("1999", "MapleLeaf"), ("520", "Oct#2025")]
+
+
+@pytest.mark.parametrize("form", LISTED)
+def test_passwords_in_a_list_are_deleted(form):
+    """密码列成一串的：每一个都删，只有字母、只有汉字的也删。"""
+    for v, w in LISTED_VALUES:
+        out, _ = sent(form.format(v=v, w=w))
+        assert not left(out.replace(SECRET, ""), v) and not left(out.replace(SECRET, ""), w), out
+
+
+def test_a_list_already_cut_by_another_rule_is_read_as_a_whole():
+    """清单、表格中间一个值先被别的规则（gitleaks 的 key）删了，后面的照样按整段的样子看。"""
+    token = "ghp_" + "a1B2c3D4e5F6" * 3
+    for form in ("| 网站 | 密码 |\n|---|---|\n| 代码 | {t} |\n| 豆瓣 | {v} |", "密码：\n- 代码 {t}\n- 豆瓣 {v}", '{{"password": "{t}", "guest": "{v}", "port": 8090}}'):
+        assert sent(form.format(t=token, v="elm"))[0] == normalize(form.format(t=SECRET, v=SECRET))
+
+
+@pytest.mark.parametrize("text, private", [
+    ("密码：\nadmin", "admin"), ("密码：\n路由器 admin\n邮箱 test", "admin test"), ("密码 2025\n门锁 7719", "2025 7719"), ("| 网站 | 密码 | 备注 |\n|---|---|---|\n| 豆瓣 | oak77 | 旧的 elm55 |", "oak77 elm55"), ("| 网站 | 密码 | 上次的 |\n|---|---|---|\n| 豆瓣 | oak | elm55 |", "oak elm55"),
+    ("Birch-ab 是密码：\n豆瓣 oak77", "Birch-ab oak77"), ('{"passwords": {"oak77": "laptop"}}', "oak77"), ("密码: {老家: oak77, 公司: elm", "oak77 elm"), ('{"passwords": {"a": "oak77", "b": "el', "oak77 el"), ("WIFI_PASS=oak77\nGUEST=ab,cd;9", "oak77 ab cd;9"),
+    ('{"password": "oak", "wifi": "elm", "pin": "ash"}', "oak elm ash"), ("密码：!!##", "!!##"), ("微信密码：oak\n邮箱：elm\n豆瓣：ash tree lane", "oak elm ash"), ("password: oak77\nBack gate - 4417", "oak77 4417"), ("备用 oak-9，密码 elm77", "oak-9 elm77"), ("阁楼密码 oak\n大门：先按 # 再按 7719，别太快", "oak 7719"), ("阁楼密码 oak\n大门按 7719 就开", "oak 7719"),
+    ("wifi 密码：oak\n门禁：上半年是 7719，下半年换成 5530 了", "oak 7719 5530"), ("Wifi password: oak\nGarage: press star, then 7719 and hash", "oak 7719"), ("密码：oak\n保险箱：说明书夹着的那张纸上写着 elm-7719", "oak elm 7719"), ("密码：家里oak，公司elm", "oak elm"),
+])
+def test_unclear_items_near_a_password_are_deleted(text, private):
+    """拆不开、认不出是什么的，整个当值；没有配对的括号、多出来的一列也一样。"""
+    out, _ = sent(text)
+    assert not left(out.replace(SECRET, ""), private), out
+
+
 @pytest.mark.parametrize("text", [
     '{{"password": "{v}", "port": 8090, "host": "db-01"}}', "{{'password': '{v}', 'is_admin': true, 'retry_2': 30}}", "password={v}; retry_count=3; pool_size=20", "password: {v}, port: 8090, host: db-01", 'const password = "{v}", port = 8090;', '{{"port": 8090, "password": "{v}"}}', '{{"id": "A-1002", "password": "{v}", "created_at": "2026-12-01"}}',
+    "password={v} port=8090", '{{"password": "{v}", "api_key": "{v}", "refresh_token": "{v}", "wifi_key": "{v}"}}', "password={v}&port=8090&size=2", '{{"password": "{v}", "guest": true, "door": null}}', '{{"passwords": {{"laptop": "{v}", "loft": ["{v}", null]}}, "timeoutMs": 300}}', '{{\n  "密码": {{\n    "老家": "{v}"\n  }},\n  "port": 8090\n}}', "| 网站 | 密码 |\n|---|---|\n| 豆瓣 | {v} |", "密码：\n- 豆瓣：{v}\n- 知乎：{v}",
+    "# 密码\n豆瓣 {v}\n# 待办\n买菜\n浇花", "WiFi 名：BTHub6\n密码：{v}\n水表：厨房水槽下面\n电表：楼道", "wifi: BTHub6, password: {v}", "ssid=BTHub6\npsk={v}", "wifi 密码：{v}\n路由器：在客厅柜子里\n门锁：还没买", "密码：{v}\n登录\n忘记密码？", "[db]\npassword = {v}\ntimeout = 30", "user: moor password: {v}",
 ])
 def test_other_fields_next_to_a_password_stay(text):
-    """配置、JSON 里密码旁边的别的项：只删密码的值。"""
-    assert sent(text.format(v="larch88"))[0] == text.format(v=SECRET)
+    """密码旁边认得出的别的项、名称、表格和 JSON 的样子留着：只删值。"""
+    assert sent(text.format(v="larch88"))[0] == normalize(text.format(v=SECRET))
+
+
+@pytest.mark.parametrize("text", [
+    "欢迎回来\n手机号\n密码\n登录\n忘记密码？\n还没有账号？立即注册", "Sign in\nEmail address\nPassword\nRemember me\nForgot password?", "设置\n网络\n电池\n触控 ID 与密码\n密码\n用户与群组\n互联网账户", "通用\n外观\n密码\nGame Center\n键盘", "修改密码\n当前密码\n新密码\n确认新密码\n至少 8 位，包含大写字母和数字\n取消\n保存",
+    "Change password\nCurrent password\nNew password\nAt least 8 characters\nCancel", "密码\n显示密码\n密码强度：弱\n下一步", "用户名 密码\n登录 注册 忘记密码", "路由器说明\n1. 接上电源\n2. 首次使用请设置管理员密码\n3. 设置无线名称和无线密码\n红灯：没有联网\n绿灯：正常", "水表：厨房\n电表：楼道\n房东：王姐\nwifi 密码在冰箱上贴着",
+    "路由器：还没买\n门锁：要带密码的\n窗帘：灰色", "Guest Wi-Fi: ask at the desk for the password\nGate: closes at dusk\nBreakfast: ground floor", "key points\n- password reuse is common\n- safe defaults matter", "待办\n- 改邮箱密码\n- 交电费\n- 预约牙医", "名称 | 价格 | 平台\n1Password | 每月 3 美元 | 全平台\n密码管理器比较",
+    "| 功能 | 状态 |\n|---|---|\n| 密码登录 | 已上线 |\n| 指纹登录 | 开发中 |", "任务,负责人,截止\n重置密码页面,小王,周五\n首页改版,小李,下周一", "微信密码改了，支付宝还没改", "家里的 wifi 密码没变，公司的换了", "[database]\nhost = localhost\nport = 5432\npassword =\npool_size = 20", '{"port": 8090, "password": null, "enabled": true}',
+    "CREATE TABLE users (\n  id serial PRIMARY KEY,\n  password_hash text NOT NULL,\n  created_at timestamptz DEFAULT now()\n);", "姓名：\n身份证号：\n密码：\n确认密码：", "门禁卡丢了\n大门：左边那扇\n备用：带一件外套", "答案：第三题选 B", "Key: C major\nTempo: 120", "Backup: every Sunday night", "菜单\n首页 | 我的 | 设置 | 修改密码 | 退出",
+    "发件人：客服中心\n主题：您的密码即将过期\n正文：请在周五前修改", "密码：____\n姓名：____",
+    "wifi 密码在冰箱上\n门禁：工作日 8:00-22:00 开，周末 10:00 以后", "wifi 密码问前台\n大门：晚上 11 点锁，之后走东门\n备用：B1 车库 15 号位", "门锁密码忘了\n门锁型号 DZ-1200，2023 年装的", "Lost the password\nSafe: checked on 2026-11-02",
+])
+def test_ordinary_screens_and_notes_with_the_word_password_stay(text):
+    """登录页、设置页、说明书、备忘、表格、代码里写着「密码」，没有值：一个字都不删。"""
+    out, _ = sent(text)
+    assert SECRET not in out, out
+
+
+@pytest.mark.parametrize("piece", ["密码:\nwifi x\n", "wifi: a, ", '"password": {', '{"password": "x", ', "密码\t", "\n密码", "password=a b=c ", "密码:\n\n", "a(密码)", "- ", "门禁", "password\n)->", "| 密码 ", "账号,密码\na,b\n", "隐私政策"])
+def test_a_long_list_of_passwords_is_read_once(piece):
+    began = time.process_time()
+    Pseudonymizer(Codebook(), Dictionary(), 1).apply("密码\n" + piece * (30000 // len(piece)) + "x")
+    assert time.process_time() - began < 20
 
 
 @pytest.mark.parametrize("command, value", [

@@ -46,7 +46,7 @@ import importlib.util
 import re
 import string
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -761,13 +761,15 @@ _SECRET_GROUPS = ("v", "v2", "v3")
 _PW_WEAK = re.compile(r"密[ ]{0,4}码(?:管理(?:器|软件)|(?:输入)?框|强度)|(?i:pass ?words?[ ]managers?(?![A-Za-z])|(?<![A-Za-z0-9])(?:"
                       + "|".join(sorted((re.escape(n) for n in NAMES if re.search("(?i)pass", n)), key=len, reverse=True)) + "))")
 _PW_NAME = (r"密[ ]{0,4}码(?![学子])[锁箱牌本]?|口令|暗号|助记词|[密秘][钥匙]|令牌"
-            r"|(?:授权|验证|动态|校验|门禁|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
+            r"|(?:密保|安全|提示)问题的?答案|密保的?答案|(?:授权|验证|动态|校验|门禁|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
             r"|(?i:pass ?words?|passwd|pwd|pass ?codes?|pass ?phrases?)(?:(?![A-Za-z])|(?=[!-~]*[0-9]))"
-            r"|(?<![A-Za-z0-9])(?i:pin(?:[ -]?(?:码|code|number))?|pw|otp|cvv2?|cvc2?|pass ?key|(?:seed|recovery)[ ]phrase"
-            r"|(?:verification|security|login|sign-in|one-time|access|door|entry|gate|unlock|auth|authentication|alarm|safe|lock|key|activation|invite|backup|recovery|pairing|wi-?fi|sms)[ ]code"
-            r"|(?:wi-?fi|network|encryption|recovery|licen[cs]e|product|activation)[ ]key)(?![A-Za-z])"
+            r"|(?<![A-Za-z0-9])(?i:pin(?:[ -]?(?:码|codes?|numbers?)|s)?|pw|otp|cvv2?|cvc2?|pass ?key|(?:seed|recovery)[ ]phrase"
+            r"|(?:verification|security|login|sign-in|one-time|access|door|entry|gate|unlock|auth|authentication|alarm|safe|lock|key|activation|invite|backup|recovery|pairing|wi-?fi|sms)[ ]codes?"
+            r"|(?:wi-?fi|wlan|wpa[23]?|wep|network|encryption|recovery)[ _-]?key|(?:licen[cs]e|product|activation)[ ]key|(?:wpa[23]?[ _-]?)?psk"
+            r"|(?:(?:secret|security)[ _])(?:question[ _])?answer)(?![A-Za-z])"
             r"|(?i:(?:api|access|private|secret)[_ -]?key|client[_-]?secret)(?![A-Za-z])")
 _PW_LABEL = re.compile(_PW_NAME + r"|(?<![A-Za-z])(?i:pass|(?:your|the|my|our|this|new)[ ]code)(?=[\"']?[ ]?(?:[:=(\"`“‘「]|[-=]>|[→–—])|[ ](?i:is|was|(?:should|will|would|must)[ ]be)[ ]|[ ]?[是为]|'s[ ](?=[!-~]*[\d#$%^&*+=~@\\|_]))|(?<![A-Za-z])(?i:(?:your|the|my|our|this|new)[ ]code)(?=,[ ](?=[!-~]*[\d#$%^&*+=~@\\|_])[!-~]{4})"
+                       r"|(?<=[a-z0-9])(?:Pass|Pin|PIN|Pw|PW|Otp|OTP)(?=[\"']?[ ]?(?:[:=]|->))"          # dbPass、adminPin
                        r"|(?i:secret|token)(?=[\"']?[ ]?(?:[:=(\"“‘「]|[-=]>|[→–—])|[ ](?i:is|was|(?:should|will|must)[ ]be)[ ]|[ ]?[是为]|[ ](?=[!-~]*[0-9])(?=[!-~]*[A-Za-z])[!-~]{6})")
 # 名称后面直接连着的字，再后面就是值：「密码改成了 …」「password was changed to …」
 _PW_IS = re.compile(r"[ ]?(?:(?:我|我们|你|他|她)?(?:记得|觉得|猜)?(?:也|都|就|还|又|一直|现在|目前|仍|仍然|依然|已|已经|统一|好像|应该|可能|大概|写的|填的|原来|之前)*"
@@ -792,8 +794,6 @@ _PW_SAME = re.compile(r"[ ]*(?:(?:也?就是|即|(?:我|后来|现在|刚|刚刚
                       r"|(?i:(?:the[ ])?(?:new|old|other|backup)[ ]one(?:[ ]is|[ ]was|'s|:)[ ][\"'“‘]?)(?=[A-Za-z]+[\"'”’]?[ ]*(?:$|[,;.!?\n])))")
 _PW_NEW = re.compile(r"[ ]*(?:这回|这次|现在)?(?:新|旧|老)(?:的|密码)?[是叫][ ]?[\"“‘「『]?(?=[一-鿿])|[ ]*(?:这回|这次|现在|新的?|旧的?)*(?:是|叫|改成|换成)[ ]?[\"“‘「『](?=[一-鿿])")          # 「新的叫春江花月」「这回是「春江花月」」
 _PW_RENEWED = re.compile(r"(?:就是|即|(?:改|换|设|变)(?:成|为|回)了?|[新旧老](?:的|密码)?[是叫])[ ]?[\"“‘「『]?$")          # 「新的是 08:21」：紧跟着的单独一个时间也是值
-# 配置、JSON 里的另一项（「"port": 8090」「pool_size=20」「host: db-01」）：值有自己的名字，不是密码
-_PW_FIELD = re.compile(r"[ {\[]*(?!(?i:[\"']?(?:new|old|now|backup|second|spare|other)(?![A-Za-z])))(?:([\"'])[\w .-]{1,40}\1[ ]*[:=]|[A-Za-z]{1,20}(?:[_.][A-Za-z]{1,20}){1,4}[ ]?=|(?i:user(?:[ _]?(?:name|id))?|login|name|e-?mail|host(?:name)?|server|port|db|database|schema|url|path|region|role|type|status|version|id)[ ]?[:=])")
 # 名称那个分句里没有别的，后面跟着的只有语气的字：「密码嘛，…」；前面有这些动词的，说的是改密码、找密码这件事
 _PW_MOOD = re.compile(r"[\"'”’」)]?(?:[ .~]|么|嘛|吗|呢|的话|啊|呀|哦|喔|噢|哎|诶|欸|吧|哈|啦|哇|来着|这个|这块|(?i:[ ](?:thing|again|though|btw|u[mh]+|hm+)(?![A-Za-z])))*")
 _PW_MANY = re.compile(r"[ ]?(?:一共|总共|现在|我)?(?:有|分|是|存了?)(?:成|了|为)?[两俩三四几2-4][个串组条段套]?(?:了|呢|的)?")          # 「密码有两个，一个 …，一个 …」
@@ -1119,9 +1119,6 @@ def _pw_after(text: str, i: int, clauses: list[tuple[int, int, int]], owned: lis
             continue
         if topic and _PW_FILLER.fullmatch(text, a, b):
             continue
-        if _PW_FIELD.match(text, a, b):
-            far += 1
-            continue
         hit = _pw_first(text, a, b, owned, not sure and not far)
         if hit or topic:
             rest = _pw_strings(text, hit[-1][1] if hit else a, b, 3, owned)
@@ -1170,7 +1167,7 @@ def _password_spans(text: str, at: int, stop: int, name: str, clauses: list[tupl
         if m := re.compile(r"\.{2,}").match(text, i):
             i = m.end()
             continue
-        if c == "。" or c in ",;" and _pw_edge(text, i) or c in "!?." and (not re.match(r"[!-~]*[0-9A-Za-z]", text[i + 1:]) or _PW_STEP.match(text, i + 1)):
+        if c == "。" or c in ",;" and _pw_edge(text, i) or c in "!?." and not (mark == ":" and _pw_odd(text[i:_pw_run(text, i)])) and (not re.match(r"[!-~]*[0-9A-Za-z]", text[i + 1:]) or _PW_STEP.match(text, i + 1)):
             return out + _pw_after(text, i, clauses, owned, out, _pw_topic(text, name, at, i, clauses)), None
         if c.isspace():
             i += 1
@@ -1243,6 +1240,536 @@ def _pw_near_box(text: str, at: int, stop: int, clauses: list[tuple[int, int, in
     here = _pw_strings(text, at, stop, 4, owned)
     after = [v] if text[stop:stop + 1] == "\n" and not text[at:stop].strip() and (v := _pw_line(text, stop + 1, False)) else _pw_after(text, stop, clauses, owned, here) if text[stop:stop + 1] in tuple(",;!?.。") else []
     return here + [(a, b) for a, b in after if b - a >= 4 and _pw_odd(text[a:b])]
+
+
+# ───────────── 密码列成一串的：标题下面一行一个、表格、一句里几个、JSON 和配置 ─────────────
+# 先看整段文字的样子（_PwLists），给出值在哪几处、名称在哪几处；名称留着，上面的规则也不删它。
+# 留着的只有认得出的：名称（_PW_THINGS、软件名）、界面上的字（_PW_SCREEN）、平常的配置项（_PW_FIELDS）；拆不开、认不出的整个算值
+
+# 清单里写在值前面的名称由这些词拼成（「家里的路由器」「back door」）
+_PW_THINGS = frozenset("""微信 支付宝 淘宝 京东 微博 抖音 银行 银行卡 卡 网银 信用卡 社保 公积金 医保 学信网 教务 邮箱 邮件 企业 企业邮 门户 论坛 游戏 会员 网站 官网 后台 管理 管理员 数据库 服务器 远程 桌面 系统 开机 锁屏 登录 登陆 支付 交易 查询 取款 解压 打开
+路由器 光猫 猫 网关 无线 无线网 宽带 网络 热点 访客 电视 机顶盒 投影 投影仪 打印机 摄像头 监控 音箱 平板 手机 电脑 笔记本 台式机 主机 硬盘 U盘 备份 备份盘 云盘 网盘 相册 门铃
+单元门 入户门 大门 房门 后门 前门 铁门 小区 楼下 楼上 楼道 门禁 门锁 门 车库 车位 车 保险柜 保险箱 柜子 柜 箱子 箱 行李箱 信箱 快递柜 储物柜 抽屉 自行车 锁 闸机 电梯 仓库 机房 阁楼 地下室
+家里 家 公司 单位 学校 办公室 会议室 实验室 宿舍 出租屋 老家 新家 店 店里 爸妈 爸 爸爸 妈 妈妈 老公 老婆 孩子 儿子 女儿 爷爷 奶奶 外公 外婆 哥 哥哥 姐 姐姐 弟 弟弟 妹 妹妹 室友 朋友
+主 副 大 小 旧 新 老 原来 现在 当前 备用 默认 初始 临时 第一 第二 第三 第四 第五 一个 另一个 另一 另个 其他 其它 别的 个人 工作 私人 常用 一般 统一 共用 测试 正式 生产 账号 账户 用户名 用户 名称 名字
+安全问题 密保 提示问题 答案 恢复 前台 客厅 卧室 书房 厨房 阳台 东边 南边 西边 北边 左边 右边 前边 后边 上面 下面 的 里 里的 用 用的 和 与 及 号 楼 层 室 单元 栋
+wi fi wifi wlan ssid router gateway modem network guest main front back side door gate garage garden house home flat room office work school bank card mail e email phone mobile laptop desktop computer pc mac tablet tv
+server nas vpn vps ssh ftp smtp imap db database admin root user account login app site web cloud backup recovery old new spare temp default safe locker suitcase bike car alarm lock printer camera dev test prod staging local remote my the mum dad kid kids family shed loft cellar""".lower().split())
+# 「密码」单独占一行、下一行整个是这些的，是登录页、设置页的字，不是清单
+_PW_SCREEN = frozenset("""登录 登陆 登入 登出 注册 注销 退出 忘记 忘了 找回 重置 修改 更改 变更 设置 设定 确定 确认 取消 完成 保存 提交 继续 返回 下一步 上一步 跳过 关闭 打开 开启 启用 停用 显示 隐藏 查看 编辑 添加 新增 新建 创建 删除 移除 清除 清空 复制 粘贴 分享 导出 导入 搜索 查找 刷新 更多 全部 其他 其它 帮助
+反馈 客服 联系 关于 首页 主页 我的 个人 中心 消息 通知 声音 提醒 通用 外观 显示器 亮度 墙纸 壁纸 键盘 鼠标 触控板 触控 打印机 扫描仪 蓝牙 网络 无线局域网 无线 局域网 蜂窝 蜂窝网络 移动数据 热点 个人热点 飞行模式 勿扰 专注 专注模式 模式 屏幕 使用 时间 锁定 锁屏 桌面 程序坞 控制中心 菜单栏 聚焦 辅助功能 隐私 安全 安全性 用户 群组 家人 共享
+互联网 账户 账号 钱包 支付 电池 电源 节能 存储 空间 软件 系统 更新 升级 备份 还原 日期 语言 地区 输入法 输入 启动磁盘 关于本机 本机 面容 指纹 触控ID 面容ID 手势 通行密钥 钥匙串 密钥 密码 口令 验证码 验证 短信 获取 发送 重新 再次 重复 新 旧 原 当前 老 管理 管理器 强度 弱 中 强 错误 正确 无效 有效 提示 规则 长度 保护 加密 策略 自动 填充 填写 记住 记住我 保持 状态
+免 一周 七天 内 手机 手机号 邮箱 邮件 用户名 昵称 姓名 头像 资料 微信 支付宝 扫码 扫一扫 二维码 第三方 方式 切换 没有 还没有 已有 已经 立即 马上 去 用 以 或 或者 和 与 及 的 请 您 你 不能 不可 为空 为 空 必填 选填 可选 至少 最少 最多 位 字符 字母 数字 大写 小写 大小写 符号 特殊 包含 同意 阅读 协议 用户协议 服务条款 条款 政策 隐私政策 需要 必须 由 组成 不 一致 两次 太 短 长 简单
+所有 项目 分组 类别 收藏 收藏夹 最近 历史 记录 列表 标签 备注 网站 应用 程序 扩展 插件 浏览器 相机 照片 音乐 地图 日历 备忘录 提醒事项 电话 信息 通讯录 健康 天气 时钟 文件 已删除 回收站 废纸篓 开 关 是 否 吗 了 被 已 泄露 建议 监控 服务 功能 高级 基本 设备 在线 离线 连接 断开 成功 失败 重试 登录页 会员 积分 订单 购物车 优惠券 地址 发票 退款 售后 设为 默认
+log in login sign up signin signup out logout register forgot forgotten reset change set setting settings preferences ok okay cancel done save submit continue back next skip close open show hide view edit add new old current delete remove clear copy paste share export import search refresh more all other help support contact us about
+home profile general appearance notifications notification sound sounds display privacy security network bluetooth wi fi wifi vpn keyboard mouse trackpad printer printers scanners user users group groups account accounts wallet battery storage software update updates backup date time language region passkey passkeys password passwords code codes remember me keep signed username name email e mail phone number address create an a your the my
+or and with to for of don't have no not yes is are required optional invalid incorrect wrong strength weak strong must at least contain include characters character letters letter numbers symbols symbol uppercase lowercase confirm enter type repeat again manager google apple facebook github microsoft terms conditions policy agree i on off enable disable generate suggested autofill deleted recent favourites favorites two factor authentication verification verify send resend get
+focus screen wallpaper accessibility siri spotlight touch face id internet sharing energy""".lower().split())
+# 清单的标题里，除了密码的名称还可以有的字
+_PW_HEADING = frozenset("""的 本 表 单 清单 汇总 大全 合集 列表 备忘 备忘录 记录 一览 笔记 各处 各种 各个 各 所有 全部 常用 重要 一些 几个 我 我们 你 你们 他 他们 她 家 家里 家人 家庭 全家 公司 单位 个人 账号 账户 用户名 网站 软件 和 与 及 以及 新 旧 最新 现在 目前 当前 存 存一下 记 记一下 放这 放这儿 在这 在这儿 如下 下面 以下 是 都 了 有 这些 几 个
+么 嘛 吗 呢 啊 呀 哦 吧 哈 嗯 年 月 版 整理 更新 手机 电脑 路由器 wifi 门锁 门禁 备用 保存 用 里 里的 重置 后 a an my our all the list of and for home house family work office various important saved useful account accounts login logins username usernames user users notes note here are is to site sites web old new current master""".split()) - {"重置"}
+# 单独写着平常意思多的，同一段里有密码的名称时才算密码的名称：「门禁：」「备用：」「auth = 」
+_PW_NEARBY = (r"(?:门禁|门锁|大门|单元门|入户门|保险[柜箱]|备用|另一?个|[新旧老]的|安全问题|密保|提示问题|答案|路由器|网关|光猫"
+              r"|(?i:(?<![A-Za-z])(?:wi-?fi|router|gateway|key|auth|door|gate|garage|safe|backup|recovery|answer|spare|alarm|lock|(?:secret|security)[ _]question)(?![A-Za-z])))(?:的?答案|的)?")
+_PW_DOOR = re.compile(r"(?:门禁|门锁|大门|单元门|入户门|保险[柜箱])(?!的?(?:型号|牌子|编号))|(?i:(?<![A-Za-z])(?:door|gate|garage|safe)(?![A-Za-z]))")
+_PW_CUT = r"\n,;:=、|/(){}\[\]\"'<>。!?"
+_PW_NEARBY_IS = re.compile(rf"(?P<l>[^{_PW_CUT}0-9]{{0,12}}?(?P<n>{_PW_NEARBY})(?:[ ]?\([^()\n]{{1,10}}\)|[ ]?[0-9一二三]{{1,2}}|号)?)(?:[ \t]*(?:[:=](?!//)|[-=]+>|→|\||\t)[ \t]*|[ ]?是(?:[ ]?(?=[^\s一-鿿]+[ ]*(?:$|[\n,;。]))|[ ](?=[^\s,;。]+[ ]*(?:$|[\n,;。]))))(?=\S)")
+_PW_NEARBY_ROW = re.compile(rf"(?P<l>[^{_PW_CUT}0-9]{{0,12}}?(?P<n>{_PW_NEARBY}))[ ]+(?P<v>(?!(?i:name|ssid|id|user))(?:[^\s,;。:=]|(?<=[!-~])[:=](?=\S))+(?:[ ][!-~]+){{0,2}})[ \t]*$")
+_PW_SAYING = re.compile(r"[放贴写存记挂装抄印刻]?在|见|找|问|去|告诉|发给|[是的和或与及跟已被忘改换丢]")          # 名称后面的汉字以这些开头的是一句话，不是值：「路由器：在客厅柜子里」「密码 见备注」
+_PW_SPOKEN = re.compile(rf"(?:{_PW_TALK_ZH.pattern}|还)[^\n]*|[^\n]*[一-鿿](?:的|了|吗|呢)|[^\n]*(?<![A-Za-z])(?i:the|an?|at|in|on|to|of|for|by|is|are|every|when|after|before|from|with|and|or|not)(?![A-Za-z])[^\n]*[ ][^\n]*")          # 单独写着平常意思多的名称后面是一句话：「路由器：还没买」「Gate: closes at dusk」
+_PW_VOID = re.compile(rf"(?:{re.escape(SECRET)}|无|没有|没设|未设置|未填|空的?|同上|略|见上|待补|(?i:none|null|nil|n/?a|true|false|yes|no|empty|same)|[\s\-–—_.…•●·*|:=+#/~`\"'])+")          # 不是值：空着的、横线、一排点、已经删掉的
+_PW_BULLET = re.compile(r"[ \t>]*(?:(?:[-*•●○▪◦·+–—✓✔☐☑✅]+(?=[ \t一-鿿])[ \t]*|\[[ xX]?\][ \t]*|\(?[0-9]{1,2}[.、)](?![0-9])[ \t]*|[①-⑳][ \t]*)*)")
+_PW_HARD = re.compile(r"(?<![ \t])[ \t]*(?:[:=](?!//)|(?<![-=])[-=]+>|→|\t+|\|)[ \t]*")          # 前面肯定是名称的分隔
+_PW_SOFT = re.compile(r"(?<![ ])(?:[ ]*(?:[,;、]|[–—]+)[ ]*|[ ]+-[ ]+)")
+_PW_RULE = re.compile(r"(?=[^\n]*[-=+])[ \t|:+=-]{3,}")          # 表头下面的横线
+_PW_HOWTO = re.compile(r"如何|怎|重置|改|找回|忘|设|输|换|验证|确认|(?i:(?<![A-Za-z])(?:how|reset|chang|forg|enter|set|confirm|verify|creat|updat|hash|check))")
+_PW_SECTION = re.compile(r"[ \t]*(?:#{1,6}[ ]|\[[^\[\]\n]+\][ \t]*$)")          # 「## 别的」「[cache]」
+_PW_NOT_LIST = frozenset("地址 电话 联系人 联系方式 待办 待办事项 购物清单 采购清单 购物 备注 说明 注意 注意事项 日程 行程 会议 步骤 账单 菜单 目录 todo to-do notes address addresses shopping steps contacts agenda meeting".split())
+# 表头里密码旁边的几格。表头只用空格隔开的，每一格都是这些才算表
+_PW_COLUMNS = frozenset("""账号 账户 账户名 用户名 用户 登录名 平台 网站 网址 链接 名称 名字 应用 软件 服务 系统 备注 说明 用途 邮箱 手机 手机号 日期 更新时间 时间 类别 类型 分类 序号 编号 项目 地点 位置 哪里 东西 设备 wifi 人 谁 银行 卡号
+no id name site website url link user username account login email phone service app application system platform note notes remark remarks comment comments type category item where what device date updated group title folder owner bank""".split())
+# 「微信密码：…」下面写着「账号：…」「手机：…」的不是密码
+_PW_ABOUT = frozenset("账号 账户 用户 用户名 名称 名字 手机 手机号 日期 时间 user username account login name phone mobile date time".split())
+# 一句话里列着的一个：「微信 larch」「邮箱是 moor」「wifi=春江花月」
+_PW_LISTED = re.compile(r"[ ]*[\"']?(?P<l>[^\s:=,;、|\"'()]{1,12}?|[^:=,;、|\"'()\n]{1,20}?(?=[ ]?[:=]))[\"']?(?P<s>[ ]?(?:[:=](?!//)|[-=]+>|→)[ ]?|[ ]?[是为叫][ ]?|[ ]|(?<=[一-鿿])(?=[!-~]))(?=\S)")
+_PW_OPENING = re.compile(r"[ ]?(?:(?:一共|总共|现在|分别)?(?P<has>有|是|分|如下|包括|存了)[两俩三四几2-9]?[个串条]?[ ]?,?)?[ ]?(?P<mark>[:=]|[-–—]+(?=[ ])|\()?[ ]*")
+_PW_TAGGED = re.compile(rf"(?<![^\s,;:=/|()])(?P<v>[^\s,;:=/|()]{{1,64}})[ ]?\((?P<t>[^()\n:=\"'`]{{1,20}})\)")          # 「admin / larch（wifi 密码）」；「check(password)」是调用
+_PW_ROW = re.compile(rf"(?P<l>[^\n:=,;。!?|]{{0,12}}?(?:{_PW_NAME}))[ \t]+(?P<v>[一-鿿]{{2,16}})[ \t]*$")
+_PW_HOLDER = re.compile(rf"[ ]*(?P<l>[^{_PW_CUT}]{{1,16}}?)(?:{_PW_NAME})")          # 「微信密码 …」：后面「支付宝 …」说的也是密码
+# 键：JSON 里带引号的，配置、环境变量、网址参数里的
+_PW_KEY = re.compile(r"(?P<q>[\"'])(?P<k>[^\"'\n:={}\[\]]{1,40})(?P=q)[ \t]*[:=](?!=)[ \t]*|(?<![\w.$/@%-])(?P<u>[A-Za-z_][\w.-]{0,60})(?:(?P<eq>=)(?![=> \t\n])|[ \t]*[:=](?:[ \t]+(?!=)|(?=\n|$)))")
+_PW_KEY_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+|[一-鿿]+")
+_PW_KEY_SECRET = frozenset("pass passwd password passwords pwd passphrase passcode pin secret secrets token psk otp credential credentials creds 密码 口令 密钥".split())
+# 这一段是程序，不是配置：里面有这样的一行。程序里等号后面多半是变量名，只有引号里的、带数字符号的 4 个字以上的才算值（_PwLists._literal）
+_PW_CODE = re.compile(r"""^[ \t]*(?:[+-][ \t]*)?(?:(?:(?:async|export|private|public|static|final|override|internal|default)[ ])*(?:(?:def|class|func|fn|function|struct|enum|extension|protocol|interface|impl)[ ][A-Za-z_]\w*[^\n]*[({:]|(?:let|var|const|val)[ ][\w\[{(][^\n]*=)
+|(?:if|for|while|with|elif|except)[ ][^\n]*[(=.\[_][^\n]*:[ \t]*$|(?:else|try|finally):[ \t]*$|return[ ][^\n]*(?:\w\(|["'\[=])|raise[ ][A-Z]\w*|(?:from[ ][\w.]+[ ])?import[ ][\w.{*, }]+;?$
+|[A-Za-z_][\w.]*[ ]?[+|-]?=[ ]?(?:await[ ]|try[ ]|new[ ])?[A-Za-z_][\w.]*\(|(?:SELECT|INSERT|UPDATE|CREATE|ALTER|DELETE)[ ][^\n]*|[ -~]*(?:[)\]}"']|[ ]=[ ][^\n]*[^\s;]);[ \t]*$)|[\w)\]>][ ]?\{[ \t]*$|\)[ ]?->""", re.M | re.X)
+_PW_CALL = re.compile(r"(?:await[ ]|new[ ])?[A-Za-z_$][\w.$]*[(\[{]|[{\[(]")          # 值是一个函数、对象
+# 平常的配置项：键的每一个词都在这里面，它的值才留。能装下一段话、一个值的（value、data、text、note）不在里面
+_PW_FIELDS = frozenset("""port ports host hosts hostname user users username usr login name names first last full nick nickname display id ids uid gid uuid guid url uri urls href path paths dir directory folder file files filename src source sources dst dest destination target
+count counts total totals num number size sizes length len width height depth max min maximum minimum limit limits offset page pages per index idx order sort rank level levels priority weight score rate ratio percent
+timeout timeouts interval delay duration ttl ms sec secs seconds minute minutes hour hours day days week month year date time datetime timestamp timezone tz created updated modified deleted expires expired expiry expire expiration at on by from to since until start started end ended finished
+retention retry retries attempts attempt enabled enable disabled disable active is has can should use using used allow allowed required optional visible hidden readonly read write scope scopes status state stage phase version versions ver v rev revision build release
+site sites website region regions zone zones country city language lang locale currency type types kind category categories class classes group groups role roles tag tags email emails mail phone mobile tel log logs logger debug verbose level env environment mode modes profile
+param params parameters method methods action actions event events db database databases schema table tables column columns row rows field fields driver dialect engine adapter pool charset encoding collation format mime extension ssl tls https http proxy protocol scheme domain domains dns ip ipv4 ipv6 mac network ssid
+server servers service services client clients app apps application module package packages plugin plugins image images icon color colour font style theme background border margin padding align position top bottom left right x y z
+for cache queue worker workers thread threads process job jobs task tasks cron schedule memory mem cpu disk storage bucket cluster node nodes replica replicas instance container namespace pod model models device devices os platform arch browser agent vendor product products item items sku price amount quantity qty
+placeholder autocomplete autofocus maxlength minlength pattern onclick onchange onsubmit rel charset viewport stylesheet disabled checked selected tabindex algorithm alg iterations rounds cost bits issued issuer audience grant pretty timeoutms
+spring datasource jdbc redis mysql postgres postgresql sqlite mongodb mongo rabbitmq kafka elastic elasticsearch nginx docker compose django flask rails smtp imap ftp hikari
+用户名 用户 账号 名称 名字 姓名 昵称 网站 网址 地址 端口 主机 邮箱 类型 状态 版本 日期 时间 创建时间 更新时间 语言 地区 平台 应用 大小 数量 路径 编号 序号""".split())
+
+
+def _pw_made(text: str, words: frozenset[str], numbers: bool = False) -> bool:
+    """text 整个由 words 里的词拼成，中间只有空白和标点。numbers：带单位的数量也算（「至少 8 位」）。"""
+    low, at = text.lower(), {0}
+    for i, c in enumerate(low):
+        if i not in at:
+            continue
+        if _han(c):
+            at |= {i + n for n in range(1, 7) if low[i:i + n] in words}
+        elif c.isascii() and c.isalpha():
+            m = re.compile(r"[a-z]+(?:'[a-z]+)?").match(low, i)
+            at |= {m.end()} if m.group() in words else {i + 2} if low[i:i + 2] in words else set()
+        elif not c.isalnum():
+            at.add(i + 1)
+        elif numbers and (m := re.compile(rf"[0-9]{{1,3}}(?:[ ]?[-–~至到][ ]?[0-9]{{1,3}})?[ ]?{_PW_UNIT}").match(text, i)):
+            at.add(m.end())
+    return len(text) in at and bool(re.search(r"\w", text))
+
+
+def _pw_screen(row: str) -> bool:
+    """整行都是界面上的字（「登录」「忘记密码？」「At least 8 characters」）。"""
+    return len(row) <= 60 and _pw_made(row, _PW_SCREEN, True)
+
+
+def _pw_spoken(v: str) -> bool:
+    """「路由器：」「备用：」后面是一句话，不是值。里面写着时间、数量的也是（「大门：晚上 11 点锁」）。"""
+    return len(v) <= 60 and bool(_PW_SPOKEN.fullmatch(v) or re.search(r"[一-鿿]|[A-Za-z][ ]", v) and any(_pw_other(v, m.start()) for m in re.finditer(r"(?<![!-~])[0-9]", v)))
+
+
+def _pw_known(label: str) -> bool:
+    """清单里值前面的这几个字认得出是名称：由有密码的东西拼成的、软件名、网址、邮箱，或者自己就写着密码。"""
+    label = label.strip(" \t*_「」【】\"'`")
+    return 0 < len(label) <= 60 and bool(_pw_made(re.sub(r"(?<![0-9A-Za-z])(?:[0-9]{1,3}(?=[ ]?[号楼层室栋单])|(?:2\.4|5|6)[ ]?[Gg](?![0-9A-Za-z]))", " ", label), _PW_THINGS) or public(label) or label in _PW_APPS or _pw_title(label, _PW_THINGS)
+                                         or _EMAIL.fullmatch(label) or _HOSTNAME.fullmatch(label) or _SCHEME.match(label) and " " not in label)
+
+
+def _pw_title(row: str, words: frozenset[str] = _PW_HEADING, names: bool = False) -> bool:
+    """row 里写着密码的名称，别的字都是 words 里的。names：别的是一个软件名也算（「豆瓣密码」）。"""
+    return len(row) <= 60 and bool(_PW_LABEL.search(row)) and (not re.search(r"\w", rest := re.sub(r"(?i:2fa)|(?<![0-9])20[0-9]{2}(?=[ ]?年)", " ", _PW_LABEL.sub(" ", row))) or _pw_made(rest, words) or names and public(rest.strip()))
+
+
+def _pw_pair(row: str) -> int:
+    """清单里的一条：值从哪里起，前面的是名称。拆不开的整条是值（0）。"""
+    hard = _PW_HARD.search(row)
+    for m in (hard, _PW_SOFT.search(row)):
+        if m and _pw_known(row[:m.start()]):
+            return m.end()
+    words = [w.end() for w in re.finditer(r"\S+", row)]
+    if n := next((n for n in reversed(words[:-1]) if _pw_known(row[:n])), 0):
+        return n
+    if (m := re.match(r"[一-鿿]+(?=[!-~])|[A-Za-z-]+(?=[一-鿿])", row)) and _pw_known(m.group()):
+        return m.end()
+    if m := re.match(r"[^:=|]*[一-鿿][ ]+(?=[!-~]+$)", row):          # 「我的小号 ab:cd9」
+        return m.end()
+    label = row[:hard.start()].strip() if hard else ""
+    named = label and len(label) <= 30 and not _pw_odd(label) and not _pw_known(row[hard.end():]) and (re.search("[一-鿿]", label) or re.search(r"\s", hard.group()))          # 「ab:cd9」整个是值
+    return hard.end() if named else 0
+
+
+def _pw_cells(text: str, a: int, b: int, sep: re.Pattern[str]) -> list[tuple[int, int]]:
+    """一行 text[a:b] 按 sep 分成一格一格，两头的空白、Markdown 两头的竖线不算。"""
+    if sep.pattern == r"\|":
+        a, b = a + re.match(r"[ \t]*\|?", text[a:b]).end(), b - len(re.search(r"(?:\|[ \t]*)?$", text[a:b]).group())
+    cuts = list(sep.finditer(text, a, b))
+    return [(x + len(t) - len(t.lstrip()), max(x + len(t) - len(t.lstrip()), x + len(t.rstrip())))
+            for x, y in zip([a, *(m.end() for m in cuts)], [*(m.start() for m in cuts), b]) for t in (text[x:y],)]
+
+
+_PW_COLUMN = [re.compile(p) for p in (r"\|", r"\t+", r"(?<![ ])[ ]*,[ ]*", r"[ ]{2,}", r"[ ]+")]
+
+
+class _PwLists:
+    """整段文字 text（换成简体的）里列成一串的密码。values：值在哪几处；kept：名称、结构、平常的配置项在哪几处。"""
+
+    def __init__(self, text: str):
+        self.text, self.values, self.kept, self.owned = text, [], [], []
+        if _PW_LABEL.search(text):
+            rows, at = [], 0
+            for m in [*re.finditer("\n", text), None]:
+                rows.append((at, m.start() if m else len(text)))
+                at = m.end() if m else at
+            self.nested = self._nested()
+            i = 0
+            while i < len(rows):
+                end = next((k for k in range(i, len(rows)) if not text[slice(*rows[k])].strip()), len(rows))
+                if end > i and _PW_LABEL.search(text, rows[i][0], rows[end - 1][1]):
+                    end = self._paragraph(rows, i, end)
+                i = end + (end == len(rows) or not text[slice(*rows[end])].strip())
+        self.values, self.kept = self._joined(self.values), self._joined(self.kept)
+
+    @staticmethod
+    def _joined(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        out: list[tuple[int, int]] = []
+        for a, b in sorted(spans):
+            if out and a <= out[-1][1]:
+                out[-1] = out[-1][0], max(b, out[-1][1])
+            elif a < b:
+                out.append((a, b))
+        return out
+
+    def settle(self, text: str, spans: list[tuple[int, int]], base: int) -> list[tuple[int, int]]:
+        """text（在整段里从 base 起的一截）该删的几处：spans 是上面的规则找到的，去掉名称，加上这里的值；挨着的并成一处。"""
+        end, cut = base + len(text), []
+        for a, b in self._joined(spans):
+            left, k = [], max(0, bisect_right(self.kept, a + base, key=lambda x: x[0]) - 1)
+            while k < len(self.kept) and self.kept[k][0] < b + base:
+                x, y = self.kept[k][0] - base, self.kept[k][1] - base
+                if y > a:
+                    left.append((a, x))
+                    a = y
+                k += 1
+            for x, y in (*left, (a, b)):          # 名称旁边剩下的标点不是值
+                t = text[x:y]
+                if not left or re.search(r"\w", t):
+                    cut.append((x + len(t) - len(t.lstrip(" \t\n=:,;&|\"'" if left else None)), x + len(t.rstrip(None if (x, y) == (a, b) else " \t\n,;&|\"'"))))
+        out: list[tuple[int, int]] = []
+        mine = self.values[max(0, bisect_right(self.values, base, key=lambda x: x[0]) - 1):bisect_left(self.values, (end, 0))]
+        for a, b in sorted(cut + [(max(a, base) - base, min(b, end) - base) for a, b in mine if b > base]):
+            if out and (a <= out[-1][1] or re.fullmatch(r"[ ]*[-–—·/.、|&+,]?[ ]*", text[out[-1][1]:a])):
+                out[-1] = out[-1][0], max(b, out[-1][1])
+            elif a < b:
+                out.append((a, b))
+        return out
+
+    def _put(self, a: int, b: int) -> None:
+        """text[a:b] 是一个值，两头的空白、引号不算。"""
+        v = self.text[a:b]
+        a, b = a + len(v) - len(v.lstrip()), a + len(v.rstrip())
+        if b - a > 2 and self.text[a] in "\"'" and self.text[b - 1] == self.text[a]:
+            a, b = a + 1, b - 1
+        if a < b and not _PW_VOID.fullmatch(self.text, a, b):
+            self.values.append((a, b))
+
+    def _keep(self, a: int, b: int) -> None:
+        """text[a:b] 是名称、平常的项：留着。里面又写着密码、后面还有别的字的不算（备注那一格写着「旧密码 …」）。"""
+        if not _PW_LABEL.search(self.text, a, b) or _pw_title(self.text[a:b], _PW_THINGS | _PW_HEADING | _PW_COLUMNS):
+            self.kept.append((a, b))
+
+    def _paragraph(self, rows: list[tuple[int, int]], i: int, end: int) -> int:
+        """一段（rows[i:end]，中间没有空行，写着密码的名称）。看到第几行为止：标题下面隔着空行接着列的也算进来。"""
+        a, last = rows[i][0], rows[end - 1][1]
+        holder, self.code = "", bool(_PW_CODE.search(self.text, a, last))
+        while i < end:
+            x, y = rows[i]
+            k = bisect_right(self.nested, x, key=lambda s: s[0]) - 1
+            if k >= 0 and self.nested[k][0] < x < self.nested[k][1]:
+                i += 1
+            elif n := self._table(rows, i, end) or self._block(rows, i, end):
+                i += n
+            else:
+                holder = self._row(x, y, holder)
+                self._nearby(x, y)
+                i += 1
+        self._config(a, last)
+        return max(i, end)
+
+    def _nested(self) -> list[tuple[int, int]]:
+        """键是密码的名称、值是一个对象或数组的（「"passwords": {…}」）：到配对的括号为止，里面的键和括号留着，值都删。"""
+        text, out, at, unclosed = self.text, [], 0, False
+        opening = re.compile(r"(?:[^\W\d]|[ -]){0,20}[\"']?[ \t]*[:=]\s*(?=[{\[])")
+        token = re.compile(rf"{re.escape(SECRET)}|[{{\[]|[}}\]]|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|[,:=\s]+|[^\s,:={{}}\[\]\"']+|[\"']")
+        for m in _PW_LABEL.finditer(text):
+            if m.start() < at or not (o := opening.match(text, m.end())):
+                continue
+            i, depth, blank = o.end(), 0, None
+            self.kept.append((m.start(), i))
+            while t := token.match(text, i):
+                s, i = t.group(), t.end()
+                key = bool(re.compile(r"\s*[:=]").match(text, i))
+                if s in "{[":
+                    depth += 1
+                elif s in "}]":
+                    depth -= 1
+                if s[0] in "\"'" and len(s) > 1 and (not key or _pw_odd(s[1:-1]) and not _pw_known(s[1:-1])):
+                    self.kept += [(i - len(s), i - len(s) + 1), (i - 1, i)]
+                    self._put(i - len(s) + 1, i - 1)
+                elif key or s == SECRET or not re.search(r"\w", s) and s[0] in "{}[],:=\"' \t\n":
+                    self.kept.append((i - len(s), i))
+                else:
+                    self._put(i - len(s), i)
+                if not depth:
+                    break
+                if s.count("\n") > 1 and not blank:
+                    blank = i, len(self.kept), len(self.values)
+                    if unclosed:
+                        break
+            if depth:          # 没有配对的括号：到空行为止
+                unclosed = True
+                if blank:
+                    i = blank[0]
+                    del self.kept[blank[1]:], self.values[blank[2]:]
+            out.append((m.start(), i))
+            at = i
+        return out
+
+    def _literal(self, a: int, b: int) -> bool:
+        """程序里的 text[a:b] 是写死的值，不是变量名、式子。"""
+        return self.text[a - 1:a] in tuple("\"'`") or b - a >= 4 and bool(re.fullmatch(r"[0-9]+|(?=[^\s()\[\]{}]*[0-9@#$%^&!])[^\s()\[\]{}.\"'`]+", self.text[a:b]))
+
+    def _table(self, rows: list[tuple[int, int]], i: int, end: int) -> int:
+        """rows[i] 是表头、有一格是密码的名称：下面每一行同一列那一格是值；认不出是什么的一列里单独一串带数字、符号的也是；格数对不上的整行是值。用了几行，不是表头 0。
+        看不出是表头还是一行一条的（「微信密码,larch」下面「门禁,moor」）：写着名称的那一列（在头一列的，它右边），认不出的每一格都是值。"""
+        text = self.text
+        if i + 1 >= end or not _PW_LABEL.search(text, *rows[i]) or rows[i][1] - rows[i][0] > 300:
+            return 0
+        for sep in _PW_COLUMN:
+            heads = _pw_cells(text, *rows[i], sep)
+            words = [text[x:y].strip("*_ ") for x, y in heads]
+            cols = {k for k, w in enumerate(words) if _pw_title(w, _PW_THINGS | _PW_HEADING, True)}
+            if len(heads) < 2 or not cols or min(cols) and any(_pw_odd(w) for k, w in enumerate(words) if k not in cols):
+                continue
+            ruled = bool(_PW_RULE.fullmatch(text, *rows[i + 1]))
+            known = all(k in cols or _pw_made(w, _PW_COLUMNS) for k, w in enumerate(words))
+            first = i + 1 + ruled
+            if first >= end or not known and " " in sep.pattern and not ruled and "," not in sep.pattern:
+                continue
+            if not ruled and (len(_pw_cells(text, *rows[first], sep)) != len(heads) or _pw_screen(text[slice(*rows[first])])):
+                continue
+            cols |= {k for k, w in enumerate(words) if re.fullmatch(_PW_NEARBY, w)}
+            sure, odd = ruled or known, {k for k, w in enumerate(words) if not _pw_made(w, _PW_COLUMNS)}
+            if not sure and self.code or not sure and not (re.search(rf"(?:{_PW_NAME})$", words[min(cols)]) and all(_PW_LABEL.search(w) or not re.search("[一-鿿]", w) or not (_PW_SAYING.match(w) or _PW_TALK_ZH.match(w) or _pw_screen(w)) for w in words)):          # 「密码登录 | 已上线」
+                continue
+            at = min(cols)
+            if sure or at:
+                self._keep(*rows[i])
+            for x, y in rows[i + (sure or at > 0):end]:
+                cells = _pw_cells(text, x, y, sep)
+                if _PW_RULE.fullmatch(text, x, y) or len(cells) != len(heads) and _pw_screen(text[x:y]):
+                    self.kept.append((x, y))
+                    continue
+                if len(cells) != len(heads):
+                    self._put(x, y)
+                    continue
+                for k, (p, q) in enumerate(cells):
+                    if (k in cols or k in odd and self._alone((p, q))) if sure else (k > at or k == at > 0) and not _pw_known(text[p:q]) or _pw_odd(text[p:q]):
+                        self._put(p, q)
+                    else:
+                        self._keep(p, q)
+                        self._nearby(p, q)
+            return end - i
+        return 0
+
+    def _block(self, rows: list[tuple[int, int]], i: int, end: int) -> int:
+        """rows[i] 是一份清单的标题：下面到空行、下一个标题为止，一行一条。用了几行，不是标题 0。标题带 #、冒号的，中间可以隔着空行。"""
+        text, (a, b) = self.text, rows[i]
+        row = text[a:b].strip()
+        body, colon, head = _PW_BULLET.sub("", row, count=1).rstrip(":*_ 】]」"), bool(re.search(r":[*_ ]*$", row)), row.startswith("#")
+        if not body or len(row) > 60 or re.search(r"[={}\[]", row.strip("[]")) or not (m := next(reversed(list(_PW_LABEL.finditer(body))), None)):
+            return 0
+        if not _pw_title(body) and not ((colon or head) and m.end() == len(body) and not _PW_HOWTO.search(body) and not re.search(r"[,;。!?0-9]", re.sub("(?i:2fa)", "", body)) and not any(map(_pw_odd, _PW_LABEL.sub(" ", body).split()))):
+            return 0
+        n = i + 1
+        while (colon or head) and n < len(rows) and not text[slice(*rows[n])].strip():
+            n += 1
+        level = len(re.match("#*", row).group())
+        if n >= len(rows) or n >= end and not self._entry(rows[n], level):
+            return 0
+        below = text[slice(*rows[n])]
+        if not (colon or head) and (_pw_screen(below) and not (n + 1 < end and self._alone(rows[n + 1])) or i and _pw_screen(text[slice(*rows[i - 1])]) and not self._entry(rows[n])):
+            return 0
+        if re.fullmatch(r"[a-z_.-]+", body) and (key := _PW_KEY.match(below)) and self._field(key):          # YAML 里空着的「password:」，下面是别的配置项
+            return 0
+        deep = [len(re.match(r"[ \t]*", text[slice(*r)]).group()) for r in (rows[i], rows[n])]
+        self.kept.append((a, b))
+        while n < len(rows):
+            x, y = rows[n]
+            line = text[x:y].strip()
+            if not line:
+                if not (colon or head) or n + 1 >= len(rows) or not self._entry(rows[n + 1], level):
+                    break
+            elif level and re.match(r"#{%d,6}[ ]" % (level + 1), line):
+                self.kept.append((x, y))
+            elif _PW_SECTION.match(text, x, y) or deep[1] > deep[0] >= len(re.match(r"[ \t]*", text[x:y]).group()) or line.endswith(":") and _pw_made(line, _PW_NOT_LIST) or n > i + 1 and _pw_title(line.rstrip(":")) and line.endswith(":"):
+                break
+            elif _PW_RULE.fullmatch(text, x, y) or _pw_screen(line) and not _pw_known(line):
+                self.kept.append((x, y))
+            else:
+                p, q = _PW_BULLET.match(text, x, y).end(), x + len(text[x:y].rstrip(" \t|"))
+                p = min(q, p + len(re.match(r"\|?[ \t]*", text[p:q]).group()))
+                v = q - p if self._name_alone(rows, n, p, q) else _pw_pair(text[p:q])
+                self.kept.append((x, p + v))
+                self._put(p + v, q)
+            n += 1
+        return n - i
+
+    def _name_alone(self, rows: list[tuple[int, int]], n: int, p: int, q: int) -> bool:
+        """清单里的这一行 text[p:q] 只有一个名称，值在下一行（「豆瓣」下面一行「4821」）。下一行也是「名称：值」、没有下一行的，它自己是值（「密码：」下面「admin」）。"""
+        below = self.text[slice(*rows[n + 1])].strip() if n + 1 < len(rows) else ""
+        return _pw_known(self.text[p:q]) and bool(below) and not _PW_HARD.search(below) and not _pw_pair(below) and not _PW_SECTION.match(below)
+
+    def _alone(self, r: tuple[int, int]) -> bool:
+        """这一行单独是一个值：一串带数字、符号的，说不清是别的东西。"""
+        v = self.text[slice(*r)].strip()
+        return bool(v) and " " not in v and _pw_odd(v) and not _pw_other(v, 0)
+
+    @staticmethod
+    def _field(m: re.Match[str]) -> bool:
+        """这个键（_PW_KEY）是平常的配置项：每一个词都在 _PW_FIELDS 里。"""
+        return all(w.lower() in _PW_FIELDS or w.isdigit() for w in _PW_KEY_WORD.findall(m["k"] or m["u"]))
+
+    def _entry(self, r: tuple[int, int], level: int = 0) -> bool:
+        """这一行像清单里的一条：带着 -、1. 的，「名称：值」「名称 值」，单独一个值；level：清单的标题有几个 #，更小的标题也算。"""
+        text, (a, b) = self.text, r
+        if level and re.match(r"#{%d,6}[ ]" % (level + 1), text[a:b]):
+            return True
+        p = _PW_BULLET.match(text, a, b).end()
+        m = _PW_HARD.search(text, p, b)
+        return bool(text[p:b].strip()) and not _PW_SECTION.match(text, a, b) and (bool(text[a:p].strip()) or bool(m and _pw_known(text[p:m.start()])) or _pw_pair(text[p:b].rstrip()) > 0 or self._alone(r))
+
+    def _row(self, a: int, b: int, holder: str) -> str:
+        """一行里写着密码的名称的：后面列着几个（「密码：微信 …，邮箱 …」「微信密码 …，支付宝 …」）；整行就是「名称 空格 值」的，值是汉字也算；「larch（密码）」。
+        holder：上一行是「微信密码：…」的，这一行「支付宝：…」说的也是密码。返回这一行的。"""
+        text = self.text
+        names, here = list(_PW_LABEL.finditer(text, a, b)), ""
+        for m, stop in zip(names, [*(x.start() for x in names[1:]), b]):
+            o = _PW_OPENING.match(text, m.end(), stop)
+            stop = next((k for k in range(o.end(), stop) if text[k] == "。" or o["mark"] == "(" and text[k] == ")"), stop)
+            cuts = list(re.compile(r"[,;、|&][ ]*|[ ]/[ ]|(?<![ ])[ ]+(?=[^\s:=,;、/|&]{1,12}[:=](?!//))").finditer(text, o.end(), stop))
+            pieces = zip(["", *(c.group().strip() for c in cuts)], [o.end(), *(c.end() for c in cuts)], [*(c.start() for c in cuts), stop])
+            parts: list[tuple[int, int, str]] = []
+            for sep, x, y in pieces:
+                if not sep and parts and not re.search("[:=]", text[slice(*parts[-1][:2])]):          # 「豆瓣 ab:cd9」是一个
+                    parts[-1] = parts[-1][0], y, parts[-1][2]
+                elif text[x:y].strip():
+                    parts.append((x, y, sep))
+            first = _PW_LISTED.match(text, *parts[0][:2]) if parts else None
+            begun = bool(o["mark"] or o["has"])
+            if not (first and self._value(first.end(), parts[0][1]) and (_pw_known(first["l"]) or begun and re.fullmatch("[一-鿿]+", first["l"]))):
+                if o["mark"] and len(parts) > 1:          # 「密码：maple77 / oak / 山高水长」
+                    for x, y, sep in parts:
+                        if (sep in tuple("、/|&") or x == o.end()) and self._value(x, y) and not _pw_known(text[x:y]) and not _PW_KEY.match(text, x, y):
+                            self._put(x, y)
+                continue
+            here = first["l"] if o["mark"] else here
+            if len(parts) < 2 or not begun and (not first["s"].strip() or not all((p := _PW_LISTED.match(text, x, y)) and self._value(p.end(), y) for x, y, _ in parts)):
+                continue
+            for x, y, _ in parts:
+                p = _PW_LISTED.match(text, x, y)
+                if p and _pw_known(p["l"]):
+                    self._keep(*p.span("l"))
+                    self._put(p.end(), y)
+                elif p or not _pw_known(text[x:y]):
+                    self._put(x, y)
+        for m in _PW_TAGGED.finditer(text, a, b):
+            if _pw_title(m["t"], _PW_THINGS | _PW_HEADING) and not re.fullmatch(r"[A-Za-z_.]+\([A-Za-z_ ]+\)", m.group()) and self._value(*m.span("v")) and not _pw_known(m["v"]):
+                self._put(*m.span("v"))
+        at = _PW_BULLET.match(text, a, b).end()
+        if (m := _PW_ROW.match(text, at, b)) and not _pw_screen(m["v"]) and not _PW_TALK_ZH.match(m["v"]) and not _PW_SAYING.match(m["v"]) and not _PW_KIND_ZH.fullmatch(m["v"]) and not _PW_DOES.search(m["l"]):
+            self._put(*m.span("v"))
+        mine = _PW_HOLDER.match(text, at, b)
+        mine = mine["l"] if mine and _pw_known(mine["l"]) else here
+        if mine or holder:
+            first, *rest = self._clauses(at, b) if mine else [(at, at), *self._clauses(at, b)]
+            for x, y in rest:
+                p = _PW_LISTED.match(text, x, y)
+                if p and _pw_known(p["l"]) and not _pw_made(p["l"], _PW_ABOUT) and self._value(p.end(), y):
+                    self._put(p.end(), y)
+                    mine = mine or holder
+                    if m := _PW_ROW.fullmatch(text, *first):
+                        self._put(*m.span("v"))
+        return mine
+
+    def _value(self, a: int, b: int) -> bool:
+        """认得出的名称后面的 text[a:b] 像不像一个值：几个字的汉字、几串字母符号，不是一句话、说得清是别的东西的。"""
+        v = self.text[a:b].strip()
+        return bool(re.fullmatch(r"[一-鿿]{2,8}[!-~]*|[!-~]+(?:[ ][!-~]+){0,5}[一-鿿]{0,2}", v)) and v not in _PW_APPS and not (
+            _pw_other(self.text, self.text.index(v, a)) or " " in v and _pw_spoken(v) or _PW_SAYING.match(v) or _PW_TALK_ZH.match(v) or _PW_KIND_ZH.match(v) or _pw_screen(v) or _PW_LABEL.search(v))
+
+    def _clauses(self, a: int, b: int) -> list[tuple[int, int]]:
+        """一行按逗号、分号、顿号、句号分开。"""
+        text = self.text
+        cuts = [k for k in range(a, b) if text[k] in "。、" or text[k] in ",;" and _pw_edge(text, k)]
+        return list(zip([a, *(k + 1 for k in cuts)], [*cuts, b]))
+
+    def _nearby(self, a: int, b: int) -> None:
+        """同一段里有密码的名称时才算的名称（_PW_NEARBY）后面的值。「wifi：…」紧跟着的一项是「密码」的，写的是网络的名字。"""
+        text, at = self.text, re.compile(rf"(?:[ \t]*\|)?{_PW_BULLET.pattern}").match(self.text, a, b).end()
+        if not self.code and (m := _PW_NEARBY_ROW.match(text, at, b)) and not _PW_LABEL.search(m["l"]) and not _PW_LABEL.search(m["v"]) and not _pw_screen(text[at:b]) and not _PW_SAYING.match(m["v"]) and not _pw_spoken(m["v"]) and m["v"] not in _PW_APPS \
+                and (" " not in m["v"] and re.search("[一-鿿]", m["l"] + m["v"]) or any(_pw_odd(w) and not _pw_other(w, 0) for w in m["v"].split())):
+            self._keep(*m.span("n"))
+            self._put(*m.span("v"))
+            return
+        begun = b
+        for x, y in self._clauses(at, b):
+            x += len(text[x:y]) - len(text[x:y].lstrip())
+            m = _PW_NEARBY_IS.match(text, x, y)
+            if not m and (m := _PW_NEARBY_ROW.match(text, x, y)) and (" " in m["v"] or not _pw_odd(m["v"]) or _pw_other(text, m.start("v"))):
+                m = None
+            if not m and not self.code and (door := _PW_DOOR.search(text, x, y)):          # 「大门按 4821」
+                self._strings(door.end(), y)
+            if m and not _PW_LABEL.search(m["l"]):
+                self._strings(begun, x)
+                net = re.search(r"(?i:wi-?fi)$", m["l"].strip()) and re.compile(r"[ \t\n,;、|]*(?i:密码|password|pass|pw|key)(?![A-Za-z])").match(text, y)
+                i = m.start("v") if "v" in m.groupdict() else m.end()
+                v, begun = text[i:y].strip(" \t|"), b if net or self.code else i
+                if not net and not (len(v) > 12 and re.search("[一-鿿]", v)) and not (self.code and not self._literal(i, i + len(v))) and not (_PW_SAYING.match(v) or _pw_spoken(v) or _PW_LABEL.search(v) or _pw_screen(v)):
+                    self._keep(*m.span("n"))
+                    self._put(i, i + len(text[i:y].rstrip(" \t|")))
+        self._strings(begun, b)
+
+    def _strings(self, a: int, b: int) -> None:
+        """text[a:b] 是「门禁：」这样的名称后面的一句话：里面带数字、符号、4 个字以上、说不清是别的东西的每一串是值（「门禁：先按星号再按 4821」）。"""
+        if b - a >= 4:
+            self.owned = self.owned or [(0, 0), *sorted(_pw_owned(self.text))]
+            self.values += _pw_strings(self.text, a, b, 4, self.owned[bisect_left(self.owned, (a, 0)):bisect_left(self.owned, (b, 0))])
+
+    def _config(self, a: int, b: int) -> None:
+        """JSON、配置、环境变量、网址参数：平常的键（_PW_FIELDS）和它的值留着。有一项的键、一项的值是密码的名称的，别的项的键认不出就删它的值；
+        一行话里先说了密码、后面接着写的项也一样（「密码换过了，"backup": "…"」）。值是 true、false、null 的留。"""
+        text = self.text
+        keys = [(m, m["k"] or m["u"], [w.lower() for w in _PW_KEY_WORD.findall(m["k"] or m["u"])]) for m in _PW_KEY.finditer(text, a, b)]
+        if not keys:
+            return
+        items, line, seen, last, before = [], a, a, None, a          # （键，它的值，是不是密码，在不在一行、一项的开头，这一行从哪里起，是不是接在密码的键后面当值的）
+        for (m, k, words), n in zip(keys, [*(m.start() for m, _, _ in keys[1:]), b]):
+            line, seen = max(line, text.rfind("\n", seen, m.start()) + 1), m.start()
+            opens = not re.search(r"[^\s\-*{\[(\"',;]", re.sub(r"\b(?:export|set|let|const|var)[ ]", "", text[max(line, m.start() - 80):m.start()]))
+            joins = opens or text[max(line, m.start() - 4):m.start()].rstrip()[-1:] in tuple(",;{(") or line <= before and not text[before:m.start()].strip()
+            i, end = m.end(), min(x for x in (n, text.find("\n", m.end(), n)) if x >= 0)
+            if text[i:i + 1] in ('"', "'"):
+                v = (i + 1, re.compile(rf"(?:\\.|[^\\\n{text[i]}])*").match(text, i + 1, end).end())
+            else:
+                bare = re.match(r"[^\s&]*" if m["k"] or m["eq"] or not opens else r"(?:(?![ \t]+[#;]|[,;](?:\s|$))[^\n])*", text[i:end]).group().rstrip(",; \t")
+                v = (i, i + len(bare) if len(bare) < 2 else _pw_trim(text, i, i + len(bare)))
+            secret = bool(_PW_LABEL.search(k) or _PW_KEY_SECRET & set(words))
+            items.append((m, v, secret, joins, line, last is not None and last == m.start()))
+            last, before = m.end() if secret else None, v[1] + (text[v[1]:v[1] + 1] in ('"', "'"))
+        spans = self._joined([(m.start(), v[1]) for m, v, *_ in items])
+        free = [m.start() for m in _PW_LABEL.finditer(text, a, b) if not (k := bisect_right(spans, m.start(), key=lambda x: x[0])) or spans[k - 1][1] <= m.start()]
+        sure = any(secret for _, _, secret, *_ in items) or any(_pw_title(text[slice(*v)].strip(), _PW_THINGS) for _, v, *_ in items)
+        for n, (m, v, secret, joins, line, value) in enumerate(items):
+            k = m["k"] or m["u"]
+            if secret or value or _PW_CALL.match(text, m.end(), b) and text[m.end()] not in "\"'":
+                if secret and text[v[0] - 1] not in "\"'" and text[slice(*v)] in ("true", "false", "null", "True", "False", "None"):
+                    self.kept.append(v)
+                if secret and not value and not re.search("[0-9]", k):
+                    self.kept.append(m.span("k" if m["k"] else "u"))
+                continue
+            plain = self._field(m)
+            if self.code and not plain and not self._literal(*v) or _SCHEME.match(text, v[0]) or _EMAIL.fullmatch(text, *v):
+                continue
+            loose = m["u"] and not m["eq"] and not re.search(r"[_.]|[a-z][A-Z]", k)          # 「landlord: wang」：可能只是一句话
+            said = bool(bisect_right(free, m.start()) - bisect_right(free, line - 1))
+            if re.fullmatch(r"(?i:wi-?fi|wlan)", k) and items[n + 1:] and re.fullmatch(r"(?i:password|passwd|pass|pwd?|key|psk|密码)", items[n + 1][0]["k"] or items[n + 1][0]["u"]) and not (n and items[n - 1][2]):
+                plain = True          # 「wifi: …, password: …」：前一项写的是网络的名字
+            if plain and not (loose and not joins and not sure):
+                self._keep(m.start(), v[1])
+            elif not plain and (sure and (not loose or joins and not (k[0].isupper() and not k.isupper()))
+                                or said and (not loose or re.fullmatch(r"[!-~]+", text[slice(*v)]) and not _pw_other(text, v[0]))):
+                if _pw_known(k) or not re.search("[0-9]", k) and (sure or m["k"]):          # 「密码换过了，oak=77」的 oak 说不清是名称
+                    self._keep(*m.span("k" if m["k"] else "u"))
+                self._put(*v)
 
 
 _HAN_TLD = "中国|公司|网络|网址|中文网|在线|集团"
@@ -3324,12 +3851,15 @@ class Pseudonymizer:
                 yield self._drop(kind, m.start(g), m.end(g))
         return find
 
-    def _passwords(self) -> Finder:
-        """写明是密码、口令、验证码、令牌的：删掉值（_password_spans）。前面删过、换过一截的，后一截接着看（「密码 <删掉的 key> 和 4821」）。"""
-        name = None
+    def _passwords(self, whole: str) -> Finder:
+        """写明是密码、口令、验证码、令牌的：删掉值（_password_spans）。前面删过、换过一截的，后一截接着看（「密码 <删掉的 key> 和 4821」）。
+        列成一串的（标题下面一行一个、表格、JSON）按整段文字 whole 的样子看（_PwLists）：每一截在 whole 里找得到自己的位置。"""
+        name, base, lists = None, 0, None
 
         def find(text: str) -> Iterator[tuple[int, int, str]]:
-            nonlocal name
+            nonlocal name, base, lists
+            lists = lists or _PwLists(simplified(whole))
+            base = whole.index(text, base)
             plain, spans = simplified(text), []
             weak = {m.start(): m for m in _PW_WEAK.finditer(plain)}
             covered = {i for m in weak.values() for i in range(*m.span())}
@@ -3351,14 +3881,9 @@ class Pseudonymizer:
                 if weak.get(m.start()) is m:
                     spans += _pw_near_box(plain, m.end(), min([clauses[k][2], *(x.start() for x in names[n + 1:n + 2])]), clauses, owned)
                 low = max(low, ends.get(m.start(), m.end()))
-            whole: list[list[int]] = []
-            for a, b in sorted(spans):
-                if whole and (a <= whole[-1][1] or re.fullmatch(r"[ ]*[-–—·/.、|&+,]?[ ]*", text[whole[-1][1]:a])):
-                    whole[-1][1] = max(b, whole[-1][1])
-                elif a < b:
-                    whole.append([a, b])
-            for a, b in whole:
+            for a, b in lists.settle(text, spans, base):
                 yield self._drop(PASSWORD, a, b)
+            base += len(text)
         return find
 
     def _wipe(self, text: str) -> Iterator[tuple[int, int, str]]:
@@ -4260,7 +4785,7 @@ class Pseudonymizer:
         guess：程序自己认单位名（_orgs）；plain_name 不用它（认出来的单位名要留给 names.py 判断）。"""
         return [*[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[:2]],
                 *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
-                *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]], ("密钥:密码", self._passwords()),
+                *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]], ("密钥:密码", self._passwords(text)),
                 ("网址", self._scheme_urls), ("git 地址", self._regex(_GIT_SSH, "网址")), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
                 ("不带协议的网址", self._bare_urls), ("中文网址", self._han_urls), ("不换", lambda t: self._release(t, self._apply_forms, self._known)), ("列的整段", self._listed), ("标签", self._labelled),
                 *self._shapes(), *([("单位名", self._orgs), ("单位名的简称", self._org_shorts)] if guess else []), *self._name_rules(self._apply_forms, self._known),
