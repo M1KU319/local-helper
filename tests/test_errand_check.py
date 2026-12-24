@@ -1598,6 +1598,7 @@ def test_numbers_are_not_shown_to_him(check) -> None:
 
 
 @pytest.mark.parametrize(("raw", "plain"), [
+    ('- button "他说 \\"好\\" 了" [ref=e3]: 正文', '他说 "好" 了：正文'), ('- cell "C:\\\\下载" [ref=e3]', 'C:\\下载'), ('- button "' + "." * 5000 + "\n", ' "' + "." * 5000 + "\n"), ('- button "' + '\\"' * 5000, ' "' + '\\"' * 5000),
     ("那里写着「- paragraph: 已于 2026-05-18 下载」", "那里写着「已于 2026-05-18 下载」"), ("网页上就有：- button \"Download\" [ref=e3]", "网页上就有：Download"), ("- textbox \"姓名\" [ref=e4]: 王芳", "姓名：王芳"),
     ("「- cell \"KEY 推送\" [ref=e1] [cursor=pointer]」", "「KEY 推送」"), ("- 'button \"a: b\" [ref=e1]'", "a: b"), ("「paragraph [ref=e3]: 好」", "「好」"), ("- text: 甲\n- text: 乙", "甲\n乙"),
     ("按「- 提交」", "按「- 提交」"), ("说了：time: 3", "说了：time: 3"), ("「note: x」", "「note: x」"), ("说「fetch \"x\" 失败」", "说「fetch \"x\" 失败」"), ("「https://x.y/z」", "「https://x.y/z」"), ("「status: ok」", "「status: ok」")])
