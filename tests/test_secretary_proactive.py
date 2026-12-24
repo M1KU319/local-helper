@@ -1408,7 +1408,7 @@ def test_done_never_skips_skip_is_asked_for(lh, env):
     assert (out["status"], out["due_ms"], out["done_ms"]) == ("active", r["due_ms"], None)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.reminder'") == seqs   # 没写新版本
     out = c.reminder(r["reminder_id"], skip="next", due_ms=r["due_ms"])["reminder"]      # 明说跳过下一次：跳到明天
-    assert out["status"] == "active" and out["due_ms"] == r["due_ms"] + 86_400_000 and out["done_ms"]
+    assert (out["status"], out["due_ms"], out["skipped_ms"], out["done_ms"]) == ("active", r["due_ms"] + 86_400_000, r["due_ms"], None)
     once = cli.remind(env.pool, lh.settings, "交房租", within="1h")
     with pytest.raises(ApiError) as e:                                     # 一次性的没有“下一次”
         c.reminder(once["reminder_id"], skip="next", due_ms=once["due_ms"])
