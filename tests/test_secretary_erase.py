@@ -690,7 +690,8 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
 # ───────────── 从被删的东西建的提醒，在别处的对话里改过、问过 ─────────────
 
 def heard(lh, c, what: str) -> tuple[str, datetime]:
-    """一条口述备忘，从里面建了一条提醒（what）。返回（提醒的编号，开始录的时刻）。"""
+    """一条口述备忘，从里面建了一条提醒（what）；认过了，他在里面没说过别往外发。返回（提醒的编号，开始录的时刻）。"""
+    import judged
     from test_secretary import MEMO
     from test_secretary_memos import screened, transcribe_all, upload
     from test_voice import FakeAsr
@@ -701,6 +702,7 @@ def heard(lh, c, what: str) -> tuple[str, datetime]:
     ext, _ = upload(lh, c, [f"明天下午三点{what}"], t)
     transcribe_all(lh)
     screened(lh, ext)
+    judged.memos(lh.env)
     return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", what), t
 
 

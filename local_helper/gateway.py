@@ -363,6 +363,15 @@ def error_text(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:2000]
 
 
+@contextlib.contextmanager
+def unsent() -> Iterator[None]:
+    """备要发的那一份的几步：词典读不了，不知道哪些名字要换，这一轮不发，告诉他好了再发一次。"""
+    try:
+        yield
+    except DictionaryError as e:
+        raise DictionaryError(f"{e}。先不发，好了再发一次") from e
+
+
 def error_code(e: BaseException) -> str:
     """哪一头的错，和 docs/秘书接口.md 第 3.3 节的代号一样。"""
     if isinstance(e, Cancelled):
@@ -2094,9 +2103,11 @@ class Gateway:
         try:
             self._heed(question, rec, clock, partial(self._pause, rec), abort)
             self._catch_up(conversation, turn, abort)
-            local, words = yield from self._prepare(conversation, turn, question, rec, clock, t_event, since, abort, on_plan, note)
-            due = rec.pop("reminders")
-            if "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since):
+            with unsent():
+                local, words = yield from self._prepare(conversation, turn, question, rec, clock, t_event, since, abort, on_plan, note)
+                due = rec.pop("reminders")
+                off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since)
+            if off:
                 clock.mark("write")
                 _check(abort)
                 yield {"type": "stage", "stage": "cloud", "t_ms": _ms()}
