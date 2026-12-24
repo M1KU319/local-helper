@@ -986,11 +986,16 @@ async function hit(tool, args, now) {
 
 // 传一个文件：把内容直接交给网页的上传格子；按钮后面藏着格子的，点它，接住选文件的框
 const MOST = 11 * 2 ** 20;                                          // 扩展一次最多带 16 MB 的话，文件变成字以后大三分之一
+const COMING = /(?<![\d.])\d{1,2}(?:\.\d+)?\s*[%％]|正在(?:上传|处理|读取)|(?:上传|处理|读取)中|uploading|processing/i;      // 还在传。100% 不算
+const REFUSED = /[太过]大|(?<!不|不得|不能)超[过出]|不支持|不符|格式[不错有]|失败|出错|错误|没有?(?:能)?(?:上)?传|未(?:能)?上传|(?:不能|无法)(?:上传|识别|读取|打开|处理|使用)|重试|拒绝|too (?:large|big)|exceed|unsupported|not (?:supported|allowed|accepted|uploaded)|invalid|fail|error|unable|(?:can(?:no|['’])t|couldn['’]t) (?:be )?(?:upload|read|open|process|accept)|try again|reject/i;
+const THERE = /上传成功|上传完成|已上传|传好了|upload(?:ed)? (?:successful|complete)|successfully uploaded/i;
+
 async function upload(args, now) {
   const g = passed('upload', args), { step } = now, file = g.input.path.replace(/^~(?=\/)/, os.homedir()), stat = path.isAbsolute(file) ? fs.statSync(file, { throwIfNoEntry: false }) : null;
   if (!stat?.isFile()) throw new Error(`没做：没有这个文件：${file}${path.isAbsolute(file) ? '' : '（写全路径）'}`);
   if (stat.size > MOST) throw new Error(`没做：这个文件 ${(stat.size / 2 ** 20).toFixed(1)} MB，一次最多传 11 MB。能压小的用 run 压小了再传，不能的告诉用户。`);
   const { i, h, d } = await hold(g, now), before = view, buffer = fs.readFileSync(file), name = path.basename(file), what = { name, buffer };
+  pressing = Date.now();
   if (i.type === 'file') await touch(now, () => h.setInputFiles(what, { timeout: LOAD }));
   else {
     const choosing = pageOf(tab).waitForEvent('filechooser', { timeout: LOAD }).catch(() => null);
@@ -998,12 +1003,20 @@ async function upload(args, now) {
     if (!chooser) throw new Error(`不知道：点了「${brief(i.text || i.label)}」${hit ? '' : '（不知道点上没有）'}，没有弹出选文件的框，文件没有传。先 look 看现在的页面。`);
     await touch(now, () => chooser.setFiles(what, { timeout: LOAD }));
   }
-  await step(sleep(1000));
-  await look(now);
+  let last, shot, more;                                             // 等到多出来的那几行不再变、网站也回完了，最多半分钟：一秒的时候写着的多半是「正在上传 6%」
+  for (const until = pressing + 2 * LOAD; ; last = more.join('\n')) {
+    await step(sleep(1000));
+    shot = await take(now); more = diff(before, shot).more.map((k) => shot.flat[k]);
+    if (Date.now() > until || (last === more.join('\n') && !waiting() && !more.some((l) => COMING.test(l)))) break;
+  }
+  await look(now, shot);
   const held = i.type === 'file' ? await step(h.evaluate((e) => (e.control ?? e).files?.[0]?.name ?? null)).catch(soft(null)) : null, stem = path.parse(name).name;
-  const shown = diff(before, view).more.map((k) => view.shown[k]).find((l) => l?.includes(stem))?.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').trim() ?? held;
+  const lines = diff(before, view).more.map((k) => view.shown[k]?.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').trim()).filter(Boolean), shown = lines.find((l) => l.includes(stem)) ?? held;
+  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = lines.some((l) => l.includes(stem) && THERE.test(l) && !REFUSED.test(l)), bad = !fine && lines.find((l) => REFUSED.test(l)), coming = lines.find((l) => COMING.test(l));
+  if (bad) return `不知道：${to}，网页上写着「${whole(bad, 200)}」，看着没传上，别当成传好了${news(before, g.input.ref)}`;
+  if (coming || waiting()) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
   add('did.jsonl', { pass: g.pass, path: file, bytes: stat.size, sha256: createHash('sha256').update(buffer).digest('hex'), shown: shown && whole(shown, 200) });
-  return `做了：把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」。${shown ? `网页上现在显示：${whole(shown, 200)}` : '网页上没看到这个文件名，别当成传好了'}${news(before, g.input.ref)}`;
+  return `做了：${to}。${shown ? `网页上现在显示：${whole(shown, 200)}` : '网页上没看到这个文件名，别当成传好了'}${news(before, g.input.ref)}`;
 }
 
 async function password(args, now) {

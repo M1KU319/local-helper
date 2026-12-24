@@ -776,6 +776,25 @@ def test_a_file_goes_up(tool: Tool, tmp_path: Path) -> None:
         assert bad and text.startswith("没做：没有这个文件") and tool.marks() == {"t"}, text
 
 
+@pytest.mark.parametrize("script,start,says", [
+    ("n.textContent = f.name + ' 太大，没有上传。最多 2 KB'", "不知道：", "网页上写着「护照.jpg 太大，没有上传。最多 2 KB」，看着没传上"),
+    ("n.textContent = f.name; e.textContent = 'Unsupported file type'", "不知道：", "「Unsupported file type」，看着没传上"),
+    ("let k = 6; const t = setInterval(() => { n.textContent = `${f.name} 正在上传 ${k}%`; k += 30; if (k > 100) { clearInterval(t); n.textContent = f.name + ' 已上传' } }, 900)", "做了：", "网页上现在显示：护照.jpg 已上传"),
+    ("n.textContent = f.name + ' 上传成功'; e.textContent = '传错误的照片会被退回，提交后不能修改'", "做了：", "护照.jpg 上传成功"),
+    ("n.textContent = f.name + ' 6%'", "不知道：", "还在传：网页上写着「护照.jpg 6%」。过一会儿再 look"),
+    ("n.textContent = f.name + ' 100%'; e.textContent = '每个文件不超过 5 MB'", "做了：", "护照.jpg 100%"),
+    ("n.textContent = f.name; fetch('/slow', {method: 'POST'}).then(() => { e.textContent = '上传失败' })", "不知道：", "网页上写着「上传失败」"),
+], ids=["太大", "不支持", "慢慢传完", "成了，另有说明", "停在6%", "传完了", "网站后来才说"])
+def test_an_upload_is_waited_for(tool: Tool, tmp_path: Path, script: str, start: str, says: str) -> None:
+    """上传以后等网页不再变：没收的、还没传完的不算传上了。"""
+    Site.wait["/slow"] = 4
+    visit(tool, f"<h1>材料</h1><label>护照页 <input type=file onchange=\"const f = this.files[0]; {script}\"></label><p id=n></p><p id=e></p>")
+    f = tmp_path / "护照.jpg"
+    f.write_bytes(b"j" * 5000)
+    bad, text = tool.do("upload", {"ref": tool.ref("护照页.*用 upload"), "path": str(f)})
+    assert not bad and text.startswith(start) and says in text and bool(tool.rows("did.jsonl")) == (start == "做了："), text
+
+
 # ───────────── 填 ─────────────
 
 CELLS = {      # 网页怎么写的、打什么、最后格子里是什么（None：填不上）
