@@ -191,7 +191,7 @@ def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic) -> N
 
 
 def test_one_cell_empties_another(live: Live, clinic) -> None:
-    """换了院区，科室被网页清空，没再看一眼就点下一步：不点，再点时拦下，说清是哪一格。"""
+    """换了院区，科室被网页清空：填完重新看了一遍，点下一步时拦下，说清是哪一格。"""
     live.do("open", url=clinic)
     live.put_in('textbox "就诊人', "郑小满", "郑小满")
     live.click("下一步")
@@ -199,10 +199,8 @@ def test_one_cell_empties_another(live: Live, clinic) -> None:
     live.put_in('combobox "时段', "上午", "2027-03-12 上午")
     live.pick("内科")
     assert live.put_in('combobox "院区', "东院", "去东院")[0] == "allow"
-    say, text = live.click("下一步")
-    assert say == "failed" and "「就诊科室」刚才还有值，现在空了" in text and "第二步" in live.do("look")[1]
     say, why = live.click("下一步")
-    assert say == "deny" and "「就诊科室」原来填的「内科」，现在空着" in why
+    assert say == "deny" and "「就诊科室」原来填的「内科」，现在空着" in why and "第二步" in live.do("look")[1]
     live.pick("内科")
     assert live.click("下一步")[0] == "allow" and Clinic.got["dept"] == "内科"
 

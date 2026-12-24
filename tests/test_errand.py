@@ -83,7 +83,7 @@ class Model(BaseHTTPRequestHandler):
 
     @staticmethod
     def plain(text: str) -> dict:
-        return {"submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"quote": "", "about": "", "todo": "", "left": "nothing"} if "- quote：" in text else {"requirements": []}
+        return {"form": "yes", "form_said": re.search(r"^1\. (.+)", text, re.M)[1], "submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"quote": "", "about": "", "todo": "", "left": "nothing"} if "- quote：" in text else {"requirements": []}
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
