@@ -485,19 +485,15 @@ def test_what_he_pasted_is_not_what_he_said(lh):
     assert all("陈桂芳" not in p for p in lh.local.asked(REMEMBER))
 
 
-def test_words_put_in_while_it_works_are_kept_but_not_remembered(lh):
-    """它干活时他插进来的一句：总账里有、检索里有，标明是插进来的；不从里面记事，不问模型；他再正常说一遍才记。"""
+def test_words_put_in_while_it_works_are_his_words(lh):
+    """它干活时他插进来的一句（Qwen Code 不给他亲手打的那一份）：和别的话一样，记进总账、从里面记事。"""
     folder = Path(lh.settings.errand_dir) / RUN
     folder.mkdir(parents=True)
     run = Run(folder, SAID)
     run.hook("UserPromptSubmit", prompt="我妈叫陈桂芳", prompt_id="s########1")
     read_all(lh)
-    assert (rows(lh, "errand.said")[1]["payload"]["said"], rows(lh, "errand.said")[1]["payload"]["loose"]) == ("我妈叫陈桂芳", True)
-    assert not rows(lh, "chat.fact") and all("陈桂芳" not in p for p in lh.local.asked(REMEMBER))
-    lh.env.project()
-    assert f"{SAID}\n我妈叫陈桂芳（它干活时插进来的，没当依据）" in lh.scalar("SELECT body FROM search_docs WHERE kind = 'errand.doc'")
-    run.hook("UserPromptSubmit", prompt="我妈叫陈桂芳", submitted_prompt="我妈叫陈桂芳", prompt_id="s########2")
-    read_all(lh)
+    row = rows(lh, "errand.said")[1]["payload"]
+    assert row["said"] == row["typed"] == "我妈叫陈桂芳" and "loose" not in row
     assert len(rows(lh, "chat.fact")) == 1
 
 
