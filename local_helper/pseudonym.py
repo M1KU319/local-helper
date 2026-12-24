@@ -464,8 +464,8 @@ _ONE_NUMBER = ("银行卡", "银行账户", "尾号", "邮编", "车牌")       
 def identity(category: str, v: str) -> str:
     """两个写法是不是同一个真值：一样才是。比 key 严：两个不同的人、不同的号，永远不许并成一个；拿不准就算两个。
     电话、卡号、证件只看数字和字母；邮箱、账号、单号只去掉大小写和空格，标点留着（zhang.san@ 和 zhangsan@ 是两个人），数字之间的空格也留着；
-    名字、地址只有大小写、繁简、音标、几个空格还是换行算写法，空格和标点都留着（「Li Na」和「Lina」是两个人，「Flat 1, 23」和「Flat 12, 3」是两个地方）；
-    挨着汉字的空格不算。"""
+    名字、地址只有大小写、繁简、音标、用什么隔开（空格、换行、标点）算写法，在哪儿隔开留着（「Li Na」和「Lina」是两个人，「Flat 1, 23」和「Flat 12, 3」
+    是两个地方）；挨着汉字的不算隔开。"""
     v = normalize(v).strip()
     if category in STRUCTURAL:
         return "\0" + v
@@ -481,8 +481,19 @@ def identity(category: str, v: str) -> str:
         return "\1" + bare
     if category in _MARKED:
         return "\2" + re.sub(r"(?<![0-9])[ ]+|[ ]+(?![0-9])", "", re.sub(r"\s+", " ", simplified(flat if category not in ("邮箱", "账号", "路径") else v))).casefold()
-    v = "".join(_fold_char(c) or (c if c == "_" else _flat_char(c)) for c in v.replace("’", "'"))
-    return re.sub(r"(?<=[一-鿿])\s+|\s+(?=[一-鿿])", "", re.sub(r"\s+", " ", v))
+    v = "".join(_fold_char(c) or (" " if c not in "'’" else "") for c in v)
+    return re.sub(r"(?<=[一-鿿]) | (?=[一-鿿])", "", re.sub(" +", " ", v).strip())
+
+
+def _spaced(v: str) -> str:
+    """「LiNa」→「Li Na」：连着写的，大写字母是下一个词的开头。"""
+    return re.sub("(?<=[a-z])(?=[A-Z])", " ", v)
+
+
+def same_name(category: str, a: str, b: str) -> bool:
+    """两个写法是同一个名字：identity 一样，或者有一个是连着写的（「LiNa」）、一个字母一个字母拼出来的（「T-o-m」），隔开、合上以后一样。"""
+    ways = [{identity(category, x) for x in (v, _spaced(v), re.sub(r"(?<![A-Za-z])([A-Za-z])[^\sA-Za-z0-9](?=[A-Za-z](?![A-Za-z]))", r"\1", v))} for v in (a, b)]
+    return bool(ways[0] & ways[1])
 
 
 class Codebook:
@@ -570,7 +581,7 @@ _SECRET_GROUPS = ("v",)
 _PW_NAME = (r"密[ ]{0,4}码(?![学子])[锁箱牌本]?|口令|暗号|助记词|[密秘][钥匙]|令牌"
             r"|(?:授权|验证|动态|校验|门禁|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
             r"|(?i:pass ?words?|passwd|pwd|pass ?codes?|pass ?phrases?)(?:(?![A-Za-z])|(?=[!-~]*[0-9]))"
-            r"|(?<![A-Za-z])(?i:pin(?:[ -]?(?:码|code|number))?|pw|otp|cvv2?|cvc2?|pass ?key|(?:seed|recovery)[ ]phrase"
+            r"|(?<![A-Za-z0-9])(?i:pin(?:[ -]?(?:码|code|number))?|pw|otp|cvv2?|cvc2?|pass ?key|(?:seed|recovery)[ ]phrase"
             r"|(?:verification|security|login|sign-in|one-time|access|door|entry|gate|unlock|auth|authentication|alarm|safe|lock|key|activation|invite|backup|recovery|pairing|wi-?fi|sms)[ ]code"
             r"|(?:wi-?fi|network|encryption|recovery|licen[cs]e|product|activation)[ ]key)(?![A-Za-z])"
             r"|(?i:(?:api|access|private|secret)[_ -]?key|client[_-]?secret)(?![A-Za-z])")
@@ -1636,7 +1647,7 @@ class _Form:
     name: str
     also: tuple[str, ...]
     said: str = ""            # 折叠以前的写法：文里的一处和它是不是同一个真值，照 identity 比（空的：就是 s）
-    exact: tuple[tuple[str, _Form], ...] = ()      # shared 的：照原样写着的几种写法各是谁（identity，那一个的写法）：「Li Na」「Lina」是两个人
+    exact: tuple[tuple[str, _Form], ...] = ()      # shared 的：照原样写着的几种写法各是谁：「Li Na」「Lina」是两个人
     shared: bool = False      # 几个人、几家单位都有的写法（两个人都叫「小张」）：不知道说的是谁，自己一个代号，换回原来的写法（exact 里有的照它）
     digits: bool = False      # 号码：只看数字，两边不能再是数字
     short: bool = False       # 很短的号码：看前后的字，真当号码用的那几处才算（_numbered）
@@ -2736,9 +2747,9 @@ class Pseudonymizer:
     def _owner_of(rows: list[tuple[_Form, bool, bool, str, bool]]) -> _Form:
         """同一个写法有几个目标：只属于一个的归它；属于两个人、两家单位的谁也不归（shared），自己一个代号：不许把两个人并成一个。
         自己写着的（词典里的别名、列出来的写法）压过推出来的（拼音、简称），词典里写着的压过列出来的；真名就是它的压过拿它当别名的。
-        空格、标点不一样的（「Li Na」「Lina」）：照原样写着的那一种是谁，记在 exact。只是列出来、没有别的写法的一个名字（「小远」「Zhang Wei」），
+        在哪儿隔开不一样的（「Li Na」「Lina」）：照原样写着的那一种是谁，记在 exact。只是列出来、没有别的写法的一个名字（「小远」「Zhang Wei」），
         正好是认得的一个人的别名、拼音，就是他。"""
-        who = lambda r: ME if r[0].cat == ME else identity(r[0].cat, r[0].name)          # noqa: E731
+        who = lambda r: ME if r[0].cat == ME else identity(r[0].cat, _spaced(r[0].name))          # noqa: E731
         human = lambda r: r[0].cat in (ME, *PERSONS)          # noqa: E731
         named = lambda rs: [r for r in rs if r[0].cat != ME and key(r[0].name) == r[0].s] or rs          # noqa: E731
 
@@ -2761,8 +2772,8 @@ class Pseudonymizer:
             spelled: dict[str, list] = {}
             for r in best:
                 if r[2]:
-                    spelled.setdefault(identity(r[0].cat, r[0].said or r[0].s), []).append(r)
-            exact = {k: named(rs)[0][0] for k, rs in spelled.items() if len(owners(named(rs))) == 1}
+                    spelled.setdefault(identity(r[0].cat, _spaced(r[0].said or r[0].s)), []).append(r)
+            exact = {(f := named(rs)[0][0]).said or f.s: f for rs in spelled.values() if len(owners(named(rs))) == 1}
             best = best if len(spelled) > 1 else named(best)
         of = owners(best)
         form = next((r[0] for r in best if not r[0].asked and who(r) in of), best[0][0])
@@ -2824,19 +2835,19 @@ class Pseudonymizer:
         return ME if cat == ME else self.book.code(cat, name, self.turn, [v for v in also if key(v) not in self._shared])
 
     def _found(self, form: _Form, v: str, known: _Known) -> str:
-        """找到的一处（v：原文里占的那一段）写成什么。v 和这个写法是同一个真值的（identity），用它的代号；词典里写了的，有没有空格都认
-        （「JackMa」「Jack Ma」）。占得更宽的（名字嵌在用户名里：zhangsan88、zotero_lihua88；larch-api）、标点和空格不一样的
-        （「Lina」对「Li Na」，文件名里的 Emma_Thornton）、几个人都有的写法：自己一个代号，换回来还是原来的写法。"""
+        """找到的一处（v：原文里占的那一段）写成什么。v 和这个写法是同一个名字、同一个号的（same_name），用它的代号；词典里写了的名字，
+        在哪儿隔开都认（「JackMa」「Jack Ma」）。占得更宽的（名字嵌在用户名里：zhangsan88、zotero_lihua88；larch-api）、隔开的地方不一样的
+        （「Lina」对「Li Na」）、几个人都有的写法：自己一个代号，换回来还是原来的写法。"""
         if form.part:
             return self._part(form.name, v, known) if key(v) == form.s else self._whole(v, known)
         if form.shared:
-            f = next((f for k, f in form.exact if k == identity(f.cat, v)), None)
+            f = next((f for k, f in form.exact if same_name(f.cat, k, v)), None)
             return self._target(f.cat, f.name, f.also) if f else self.book.code(form.cat, v, self.turn)
-        same, a, b = key(v) == form.s, identity(form.cat, v), identity(form.cat, form.said or form.s)
+        same = key(v) == form.s
         if not form.said and _han(form.name[0]) and re.fullmatch("[A-Z][a-z]+", v):          # 「Lina」对「李娜」：读音一样，没有词的边界，不当成一个人
             return self.book.code(form.cat if form.cat != ME else "姓名", v, self.turn)
-        if same and (form.digits and form.cat not in _MARKED or a == b
-                     or not re.search("[0-9]", v) and (not form.said or form.s in self._named and a.replace(" ", "") == b.replace(" ", ""))):
+        if same and (form.digits and form.cat not in _MARKED or same_name(form.cat, v, form.said or form.s)
+                     or not re.search("[0-9]", v) and (not form.said or form.s in self._named)):
             return self._target(form.cat, form.name, form.also)
         return self.book.code(form.cat if form.cat not in (ME, *PERSONS) else "姓名" if same else "账号", v, self.turn)
 

@@ -333,7 +333,7 @@ def test_names_written_with_or_without_the_space(entry, text, out):
     assert sent(text, [(out[1:3], [entry])])[0] == out
 
 
-@pytest.mark.parametrize("a, b", [("Li Na", "Lina"), ("Li Na", "Li-Na"), ("Jo Anne", "Joanne"), ("Mary Ann Fell", "Maryann Fell"), ("Ana Bel", "Anabel"), ("Lei Lani", "Leilani"), ("O'Dell", "Odell")])
+@pytest.mark.parametrize("a, b", [("Li Na", "Lina"), ("Jo Anne", "Joanne"), ("Mary Ann Fell", "Maryann Fell"), ("Ana Bel", "Anabel"), ("Lei Lani", "Leilani"), ("De Souza", "Desouza")])
 @pytest.mark.parametrize("how", ["listed", "second", "one", "book"])
 def test_names_with_different_word_boundaries_are_two_people(a, b, how):
     """有没有词的边界不一样，词典里没写是同一个人：各编各的（只列了一个的，另一个是上一轮的，也一样）。"""
@@ -357,13 +357,6 @@ def test_a_name_that_only_sounds_like_hers(entries, listed):
     out, p = sent("李娜和 Lina 都来", [("人物", [v]) for v in entries], listed=[("人物", v) for v in listed])
     assert out == "<人物1>和 <人物2> 都来" and back(p, out) == "李娜和 Lina 都来"
     assert sent("李娜和 Li Na", [("人物", ["李娜"])])[0] == "<人物1>和 <人物1>"
-
-
-@pytest.mark.parametrize("text", ["看 Emma_Thornton.pdf", "看 emma-thornton.pdf", "看 emma.thornton_v2.pdf", "看 合同-Emma_Thornton-终稿.pdf"])
-def test_a_name_inside_a_file_name_comes_back_as_it_was(text):
-    for kw in ({"entries": [("人物", ["Emma Thornton"])]}, {"listed": [("人物", "Emma Thornton")]}):
-        out, p = sent(text, **kw)
-        assert "hornton" not in out and back(p, out) == text, out
 
 
 def test_the_dictionary_spelling_wins_over_a_listed_one():
