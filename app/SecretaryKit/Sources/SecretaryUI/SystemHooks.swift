@@ -104,23 +104,26 @@ public enum SystemHooks {
     #endif
 
     #if os(macOS)
-    /// Mac 版：秘书新发来的（不是他正看着的那个对话里的）弹一条本机通知。内容在本机，不另加密。
+    /// Mac 版：秘书新发来的（不是他正看着的那个对话里的）弹一条本机通知，写什么先问 Mac（`AppModel.banner(for:)`）。
     /// 交给系统以后再看一眼：等的时候彻底删了就撤掉。
-    public static func announce(_ message: Message, conversationTitle: String, _ model: AppModel) {
-        let content = UNMutableNotificationContent()
-        content.title = message.proactive ? "秘书" : conversationTitle
-        content.body = String(ConversationRow.plain(message.text).prefix(200))
-        content.threadIdentifier = message.conversationID
-        content.userInfo = ["conversation_id": message.conversationID, "message_id": message.id]
-        let request = UNNotificationRequest(identifier: message.id, content: content, trigger: nil)
-        Task {
-            do {
-                try await UNUserNotificationCenter.current().add(request)
-            } catch {
-                print("弹不了通知：\(error.localizedDescription)")
-            }
-            await withdrawErased(model)
+    public static func announce(_ message: Message, _ model: AppModel) async {
+        guard model.notifications, let banner = await model.banner(for: message), model.notifications else { return }
+        do {
+            try await UNUserNotificationCenter.current().add(request(banner, message: message.id, in: message.conversationID))
+        } catch {
+            print("弹不了通知：\(error.localizedDescription)")
         }
+        await withdrawErased(model)
+    }
+
+    /// 交给系统的那一条。这里拿不到消息的正文和对话的标题：通知上只有 Mac 给的字。
+    static func request(_ banner: Banner, message id: String, in conversationID: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = banner.title
+        content.body = String(ConversationRow.plain(banner.body).prefix(200))
+        content.threadIdentifier = conversationID
+        content.userInfo = ["conversation_id": conversationID, "message_id": id]
+        return UNNotificationRequest(identifier: id, content: content, trigger: nil)
     }
 
     /// 登录时自动打开（`SMAppService.mainApp`）。

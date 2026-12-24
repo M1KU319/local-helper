@@ -15,7 +15,7 @@
     模型说是、程序没读准的，备注里说一声。
   · 网关发给云端之前调 note()：等摘完，返回本机备注（记下了什么），和别的一样换代号、最后一查。
   · 记下的一句说到“发不发出去”（「健康的事别发给云端」）：照样记，授权只会因此停下来（memory.append），打不开；备注里说清：
-    发不发云端只认你点的，这一句让哪几类停了。
+    发不发云端只认你点的，这一句停了哪几类。
 留底：要摘的那一轮写一条 audit.remember（ext_id 对话/轮次）：为什么摘、建了哪几条（只记编号，不抄原文）、意思一样的、
 换掉的、模型、提示词版本、用时、出错。
 出错：备注写“没能检查”，在“秘书”对话里说一句（job_failed）。点了停止：问模型的马上断，什么都不记，留底的 error 写 cancelled。记进总账以后文件没写成
@@ -323,7 +323,7 @@ class Hear:
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])
                 self.kept_in |= consent.recalled([memory.head(conn, e["kind"], e["id"]) for e in self.made], since)
                 if stopped := [k for k, x in consent.now(conn).items() if sends[k]["send"] is True and x["send"] is not True]:
-                    self.lines.append(f"- 因为这句话，{sensitive.names(stopped)}先不发给云端了，回到每次先问他。")
+                    self.lines.append(f"- 因为这句话，{sensitive.paused(stopped, '他')}。")
             memory.publish(files, conn)
         app.loop.call_soon_threadsafe(app.unfilled.set)          # 刚记下的、刚读回的里面可能有没填的
         if failed is not None:

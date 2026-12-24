@@ -18,7 +18,7 @@
     每建一条另写两条决定记录（为什么有这条、时间怎么定的）；重复的第一次过了点的、没建的各再写一条（decisions.py）。
     建了东西（或有没建、要问你的）就在“秘书”对话里说一句记下了什么（reason memo，推送照旧，不占每天的名额）；
     什么都没筛出来就什么都不说。备忘的全文不进对话、不当成你的消息存、不发云端。
-  · 最先认他有没有说别往外说（consent.heard）：说到发不发云端的，那几类授权停下来（词认得出的不等本地模型），另说一句停了哪几类；认的结果
+  · 最先认他有没有说别往外说（consent.heard）：说到发不发云端的，开着的授权都停下来（词认得出的不等本地模型），另说一句停了哪几类；认的结果
     记进留底（stay），这条备忘和从它来的东西发不发照它算（consent.py「出处」）。
   · 删除：写之前拿着收件的锁确认这一版没删（Entrance.write 的 memo），删除命令也拿这把锁。删掉这一版（erase.py）时，
     从它筛出来的提醒、跟进、那条消息、留底、推送记录、memo_screens 的那一行一起删。
@@ -317,7 +317,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
                 (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没建提醒，要问你" if rec["unclear"] else
                  "口述备忘里说的已经记着了" if lines else "有一条口述备忘没筛成")
                 + ("，有一段没筛成" if lines and lost else ""),
-                since=since, seen={_memo(job)}.union(*(consent.unpack(r.get("seen")) for r in got)), extra={"memo": link(job)}, also=[audit], memo=job)
+                since=since, seen={_memo(job)}.union(*(consent.unpack(r.get(k)) for r in got for k in ("seen", "noted"))), extra={"memo": link(job)}, also=[audit], memo=job)
     else:
         app.write([audit], since=since, memo=job)
     log.info("口述备忘 %s：%d 块，建了 %d 条，没说清 %d 件，没筛成 %d 步，%.1f 秒", job["ext_id"], len(names), len(rec["made"]),
@@ -325,11 +325,11 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
 
 
 def _paused(app, job: dict, start: datetime, stopped: list[str]) -> None:
-    """这条备忘让哪几类授权停了，说一句。它这时彻底删了：抛 Erased，不说。"""
+    """这条备忘停了哪几类授权，说一句。它这时彻底删了：抛 Erased，不说。"""
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         steps.alive(conn, job["record_seq"])
-    app.say(INBOX, "memo", f"你 {day_time(start, app.now())} 录的口述备忘里说到发不发云端：{consent.told(stopped)}。",
+    app.say(INBOX, "memo", f"你 {day_time(start, app.now())} 录的口述备忘里说到发不发云端：{sensitive.paused(stopped)}。",
             f"{sensitive.names(stopped)}先不发给云端了", since=since, seen={_memo(job)}, extra={"memo": link(job)})
 
 
@@ -351,7 +351,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     if mh:
         items = [{**it, "habit": x.get("habit")} for it, x in zip(items, ans["reminders"])]
     out = {"found": items, "made": [], "unclear": [], "lines": [], "prompt": prompt, "usage": usage,
-           "seen": consent.pack({_memo(job)} | consent.recalled(mh, since))}
+           "seen": consent.pack({_memo(job)} | consent.recalled(mh, since)), "noted": consent.pack(set())}
     spoken = [{**it, "spoken": as_heard(it["what"], job["names"])} for it in items]
     by_time: dict[float, list[dict]] = {}
     for it in spoken:
@@ -394,7 +394,8 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
     found = check_inferred(ans, ("habit",) if mh else ())
     known, recs = {when.flat(r["text"]) for r in [*have, *gone]}, []
     fresh = [it for it in found if when.flat(it["what"]) not in known]      # 照抄已经记着的那几条：是别的记录的字，不留底，只记几条
-    out = {"inferred": fresh, "made": [], "lines": [], "prompt": prompt, "usage": usage, "known": len(found) - len(fresh)}
+    out = {"inferred": fresh, "made": [], "lines": [], "prompt": prompt, "usage": usage, "known": len(found) - len(fresh),
+           "noted": consent.pack(set())}
     keep, out["same"], shown = drop_cancelled(app, fresh, gone, text, since)
     with app.pool.connection() as conn:
         out["seen"] = consent.pack({_memo(job)} | consent.given(conn, [*listing, *shown, *mh], since))
@@ -433,7 +434,8 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
     due, due_ms, repeat, late = w.due, ledger.ms(w.due), w.repeat, first <= real_now
     if origin != "inferred":
         with app.pool.connection() as conn:
-            have = again.same_reminder(conn, what, due_ms, repeat)
+            if have := again.same_reminder(conn, what, due_ms, repeat):          # 说给他听的那句里引着它：也出自它的出处
+                out["noted"] = consent.pack(consent.unpack(out["noted"]) | consent.reminded_in(conn, [have["reminder_id"]])[have["reminder_id"]])
         if have or any(m["what"] == what and (m["due"], m["repeat"]) == (due.isoformat(), repeat and repeat["text"]) for m in out["made"]):
             out["lines"] += [f"- 已经有了，没再建：{again.line(have, real_now)}。"] if have else []
             return

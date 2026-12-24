@@ -567,7 +567,7 @@ def ask(app, conversation: str, turn: int) -> str | None:
             extra={"learn_id": lid, "decision_id": d["decision_id"]}, also=[ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": conversation, "turn": turn, "word": name, "line": f"{name}是",
                 "correction_id": None, "decision_id": d["decision_id"], "point": decisions.NAME, "action": None,
-                "status": "asked", "message_id": mid, "habit_id": None, "answered": None, "created_ms": t}, t)])
+                "status": "asked", "message_id": mid, "habit_id": None, "answered": None, "created_ms": t, "seen": consent.pack(seen)}, t)])
     return lid
 
 
@@ -589,10 +589,11 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
             return ledger.learn_obj(r)
         chose = {"yes": f"「{q['word']}」是你的隐私，发出去以前换成代号", "no": f"「{q['word']}」不是你的隐私，以后不换成代号",
                  "edit": line}[how]
-        done = ledger.record(LEARN, lid, {**q, "status": STATUS[how], "line": chose,
-                                          "answered": {"device_id": device_id, "t_ms": t}}, t)
+        mine = consent.Typed(LEARN, lid)
+        done = ledger.record(LEARN, lid, {**q, "status": STATUS[how], "line": chose, "answered": {"device_id": device_id, "t_ms": t},
+                                          "seen": consent.pack(consent.unpack(q.get("seen")) | ({mine} if how == "edit" else set()))}, t)
         if how == "edit":
-            app.write([done], since=since, conv=q["conversation_id"])
+            app.write([done], since=since, conv=q["conversation_id"], typed=(mine, line))
         else:
             _settle(app, q, PRIVATE if how == "yes" else PUBLIC, kind,
                     f"我问你它是不是你身边的，你答了“{'是' if how == 'yes' else '不是'}”", since=since, by=decisions.CODE, also=[done], t=t)

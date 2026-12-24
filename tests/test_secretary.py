@@ -253,7 +253,7 @@ class Lh:
                                       transport=httpx.MockTransport(self.apns.handle)),
                             clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
                             beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
-        for name in ("screen_memos", "read_errands"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
+        for name in ("screen_memos", "read_errands", "hear_typed"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
             setattr(self.app, name, one_at_a_time(getattr(self.app, name)))
         self.now: datetime | None = None
         self.down: set[str] = set()
@@ -654,6 +654,7 @@ def test_message_stream(lh):
     assert done["outgoing"]["model"] == CLOUD_MODEL and done["took_ms"]["total"] >= 0
     assert "".join(e["text"] for e in evs if e["type"] == "delta") == "你好，我很好。"
     # 总账：chat.conversation、chat.message（记在发的设备名下），gateway.turn（秘书网关写的）
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'"))        # 答完以后那几样都跑过了
     assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary'") == [
         "chat.conversation", "chat.message", "audit.inferred"]          # 平常的问答：不摘提醒，答完找一次跟进（没找到）
     assert lh.local.asked(ASKED) == [] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0

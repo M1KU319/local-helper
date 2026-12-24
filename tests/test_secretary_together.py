@@ -215,7 +215,7 @@ def test_erasing_a_memo_halfway_clears_its_steps(lh, env):
     t = datetime.now().astimezone() - timedelta(hours=1)
     upload(lh, c, [f"明天上午九点提醒我接{WORD}"], t)
     transcribe_all(lh)
-    lh.wait(lambda: left(env) == 2)
+    lh.wait(lambda: left(env) == 3)                                          # 认他说没说别往外说、摘提醒，和没做成的找跟进
     assert everywhere(env, [WORD])["job_steps.result"] == 1
     run(env, lh, the_memo(t))
     assert left(env) == 0 and listed(lh) == []
@@ -326,7 +326,8 @@ def test_one_remembered_line_the_model_cannot_answer_does_not_hold_up_the_rest(l
     assert (line_of(env, mid)["hush"], line_of(env, mid)["values"], line_of(env, mid)["tries"]) == (True, None, 3)
     assert (line_of(env, other)["hush"], line_of(env, other)["values"]) == (False, [])
     with env.pool.connection() as conn:
-        assert (consent.sendable(conn, [])["money"]["send"], consent.sendable(conn, [])["money"]["wait"]) == (True, None)
+        now = consent.sendable(conn, [])
+        assert [(now[k]["send"], now[k]["wait"]) for k in ("money", "health")] == [(None, None), (True, None)]          # 写那一条以前开的停了，以后开的不动
     assert lh.app.model_down is None and len([p for p in lh.local.asked(HUSH) if "体检报告" in p]) == 3
 
 

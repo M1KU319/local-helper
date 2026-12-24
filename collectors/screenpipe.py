@@ -49,7 +49,7 @@ from collectors.drain import Mark, Moved, NotNow, drain, said, tell
 from local_helper import video
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
 from local_helper.config import Settings
-from local_helper.secretary import own_window
+from local_helper.secretary import OWN_TITLES, own_window
 
 log = logging.getLogger("collectors.screenpipe")
 SOURCE = "mac:screen"
@@ -59,8 +59,9 @@ TEST_APP = "local-helper-test"
 
 
 def dropped(app: str | None, window: str | None) -> bool:
-    """这个窗口的不搬：测试窗口；秘书自己的窗口（秘书 App、./do 的终端，secretary.own_window），总账里已经有原话。"""
-    return app == TEST_APP or own_window(app, window)
+    """这个窗口的不搬：测试窗口；秘书自己的窗口（秘书 App、开着它自己的文件的窗口，secretary.own_window），总账里已经有原话。
+    ./do 的终端照搬：装着的这一版 ./do 不记他中途插进来的话，屏幕上是唯一的一份。它不发云端（consent._his_words）。"""
+    return app == TEST_APP or own_window(app, window) and not any(t in (window or "") for t in OWN_TITLES)
 
 
 CHUNK = 20          # 一批最多几帧、几次解析

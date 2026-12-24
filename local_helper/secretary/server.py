@@ -97,6 +97,7 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/events", "events"),
     ("POST", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/cancel", "cancel"),
     ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})", "turn"),
+    ("GET", rf"/v1/messages/({UUID}(?:/[1-9][0-9]{{0,8}})?)/banner", "banner"),
     ("PUT", r"/v1/push-token", "push_token"),
     ("PATCH", r"/v1/reminders/([0-9A-Za-z_-]{1,64})", "reminder"),
     ("POST", r"/v1/batches", "batches"),
@@ -307,6 +308,11 @@ def _loop_error(_loop, context: dict) -> None:
     """事件循环里没人接的出错。asyncio 自己的写法带着回调的参数和异常的内容，不用它的。"""
     e = context.get("exception")
     log.error("事件循环里出错：%s", where(e) if e else context["message"])
+
+
+def banner_title(reason: str) -> str:
+    """秘书主动说的一条，横幅上的标题（手机上的推送、Mac 上弹的）。"""
+    return "提醒" if reason == "reminder" else "秘书"
 
 
 def _exit() -> None:
@@ -1130,6 +1136,32 @@ class Entrance:
                                                  c and c["payload"]),
                     "freshness": self._freshness(conn)}
 
+    # 通知上写什么（第 3.14 节）
+
+    async def do_banner(self, caller: Caller, reply: Reply, body: dict, receive, message_id: str) -> None:
+        if body:
+            raise Api(400, "bad_request", "没有参数")
+        await reply.answer(200, await asyncio.to_thread(self._banner, message_id))
+
+    def _banner(self, message_id: str) -> dict:
+        """秘书的一条消息（主动说的，或一轮的回答「对话/第几轮」），此刻弹出来的通知上写什么：Mac 版 App 弹以前问。标题、一句话和推送的一样，
+        也过 consent.banner。它可能要问本机模型，几秒：删没删放在它后面看，这几秒里删了的也不给。"""
+        conv, _, turn = message_id.partition("/")
+        with self.pool.connection() as conn:
+            if turn:
+                h = ledger.turn_head(conn, conv, int(turn))
+                title, text = "秘书", h["payload"]["answer"] if h and h["payload"]["status"] == "done" else None
+            else:
+                h = ledger.head(conn, PROACTIVE, message_id)
+                title, text = (banner_title(h["payload"]["reason"]), h["payload"]["summary"]) if h else (None, None)
+            line = None if text is None else consent.banner(conn, message_id, text)
+            gone = self._gone(conn, conv, turn=int(turn)) if turn else Pusher.erased(conn, message_id)
+            if gone:
+                raise Api(410, "erased", "这一条已经彻底删了（local-helper erase）")
+            if line is None:
+                raise Api(404, "not_found", "没有这一条，或者这一轮还没答完")
+            return {"title": title, "body": line, "freshness": self._freshness(conn)}
+
     # 替你定的事（第 3.9 节）
 
     async def do_decisions(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
@@ -1290,6 +1322,7 @@ class Entrance:
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
             if c:                                    # 更正记录记在入口名下（和别的它写的记录一样）
                 ledger.append(conn, self.ctx.blobs, SERVER, [c], self.s.max_batch_bytes)
+                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, consent.Typed(c["kind"], c["ext_id"]), reason or "")
             row = ledger.by_seq(conn, seq)
         self.catch_up()
         return ledger.reminder_obj(row)
@@ -1476,14 +1509,29 @@ class Entrance:
                     steps.missed(self, job["record_seq"], f"{job['audio_sha256']}/finish", e)
 
     async def errands(self) -> None:
-        """办的事（./do）进了总账的，一条一条读（errands.py）。有新记录就醒；最多 60 秒看一次。"""
+        """办的事（./do）进了总账的，一条一条读（errands.py）；他在 App、命令行里打的，一句一句认（consent.listen）。有新记录就醒；最多 60 秒看一次。"""
         while True:
             changed = self.changed_event()
+            await asyncio.to_thread(self.hear_typed)
             await asyncio.to_thread(self.read_errands)
             try:
                 await asyncio.wait_for(changed.wait(), 60.0)
             except TimeoutError:
                 pass
+
+    def hear_typed(self) -> None:
+        """他打的、词没认出来的，问本机模型说没说别往外说。问不成的留着，出自它的不发。"""
+        while (r := consent.unheard(self)) is not None:
+            try:
+                consent.listen(self, r)
+            except ModelUnavailable as e:
+                self.model_failed(e)
+                return
+            except gateway.Erased:
+                log.info("认他打的一句的时候有记录被彻底删了：什么都没写")
+            except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
+                self.job_error("typed", "认你打的一句", e)
+                return
 
     def read_errands(self) -> None:
         """读到没有等着的为止。哪一条没读成：过几分钟再读它，先读别的（errands.read）。"""
@@ -1564,7 +1612,7 @@ class Entrance:
 
     def write(self, recs: list[dict], *, since: int | None, conv: str | None = None, message_id: str | None = None,
               memo: dict | None = None, step: tuple[str, dict] | None = None, errand: int | None = None,
-              reminder_id: str | None = None) -> list[int]:
+              reminder_id: str | None = None, typed: tuple[consent.Typed, str] | None = None) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         since：写这批以前最早从总账读东西那一刻的最大编号（erase.ledger_top，读以前取）；这以后有记录被彻底删了：不写，抛
         gateway.Stale，重新读了再来。None：这批里没有一个字是从总账读来的、照读来的东西答的。每个调用方都要说。
@@ -1574,6 +1622,7 @@ class Entrance:
         errand：这批是从办事的这一条记录（它的 seq）写出来的（errands.py）：同上，处理过了记在 errand_seen。
         reminder_id：这批是因为这条提醒写的（到点发的消息、跟进的结论和留底）：这条提醒已经彻底删了（拒收名单里有它：
         删了它所在的对话、它出自的备忘、或者 --turns 删了建它的那一轮）一样不写。“秘书”对话本身不会删，只能靠这个认。
+        typed：这批里有他打的一句（哪一条，那一句），写了就认（consent.typed）。
         和写在同一个事务里、拿着收件的锁查：删除命令也拿这把锁，查完到写进去之间删不进来。先查它自己删了没有，再查 since：
         抛的是 Stale 就是它自己还在，值得重来。"""
         with self.pool.connection() as conn, conn.transaction():
@@ -1590,6 +1639,8 @@ class Entrance:
             if since is not None and erase.wiped(conn, since):
                 raise gateway.Stale("读过以后有记录被彻底删了")
             seqs = ledger.append(conn, self.ctx.blobs, SERVER, recs, self.s.max_batch_bytes)
+            if typed is not None:
+                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, *typed)
         self.catch_up()
         return seqs
 
@@ -1626,7 +1677,7 @@ class Entrance:
             extra: dict | None = None, also: list[dict] = (), memo: dict | None = None, errand: int | None = None,
             message_id: str | None = None, push: bool = True, rang: int | None = None) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
-        also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里的摘要；push=False 不推）。
+        also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里、Mac 弹的通知上的摘要；push=False 不推）。
         返回消息编号（message_id：调用方事先定好的，also 里要引用它时给）。since、memo、errand 见 write。
         seen：这句话出自哪里（secretary/consent.py）：写它的时候给模型看过的、抄进去的每一样，和它们自己的出处，记在消息上：发不发得出去
         照它算。空的：里面没有他的话、他的资料。每个调用方都要说。
@@ -1640,10 +1691,9 @@ class Entrance:
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
                 "reminder_id": reminder_id, "seen": consent.pack(seen), **({"rang_ms": rang} if rang else {}), **(extra or {})}, t), *also], since=since,
                 conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id)
-        title = "提醒" if reason == "reminder" else "秘书"
         if push:
             self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send(
-                "proactive", conv, mid, title, summary, (reminder_id, rang) if rang else None)))
+                "proactive", conv, mid, banner_title(reason), summary, (reminder_id, rang) if rang else None)))
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 

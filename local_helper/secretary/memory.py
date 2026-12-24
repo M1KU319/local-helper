@@ -22,7 +22,7 @@
   cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、app（App 那一页，
             带设备）、undo（撤销“记下了”，带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
-一句里说到“发不发出去”：照样记，不发云端；它说的那几类的授权停下来（consent.pause）。先按词认（sensitive.says_out，写进总账时，
+一句里说到“发不发出去”：照样记，不发云端；开着的授权都停下来（consent.pause）。先按词认（sensitive.says_out，写进总账时，
 append）；词没认出来的一条一条问本机模型（对话、办事时说的，写的时候就问；别的由 heed 问）。有一条还没看过、没填好（unseen），
 或者有一个文件没读成（unread）：打开着的授权这会儿都不算数（consent.sendable）。授权打开只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
 
@@ -304,7 +304,7 @@ def writing(conn: Connection) -> Iterator[None]:
 
 def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     """一批写进总账（调用方在 conn.transaction() 里）。写下的一句（新的、改了字的、又说了一遍的）说到“发不发出去”：
-    它说的那几类授权在同一个事务里停下来。填 values、记 hush 的那几版字没变，不算。
+    开着的授权在同一个事务里都停下来。填 values、记 hush 的那几版字没变，不算。
     写的里面有在用的规矩（rule）：程序定的一样只留一条管着（_one_each）。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     seqs = ledger.append(conn, files.blobs, SERVER, _heirs(conn, recs), files.max_bytes) if recs else []
@@ -314,7 +314,7 @@ def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     for r in recs:
         p = r["payload"]
         if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and (p.get("hush") or sensitive.says_out(p["line"])):
-            consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(p["line"]), {"by": "line", "memory_id": r["ext_id"]})
+            consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": r["ext_id"]})
     return seqs
 
 
@@ -753,7 +753,7 @@ def hushed(line: str, ask: Callable[[], bool]) -> bool:
 
 
 def heed(files: Files, vision) -> None:
-    """还没看过的句子，一句一句看（hushed）。现在的一句记在这一条的 hush 上；在用、有的：它说的那几类停下来，写它以后他又亲手改过的不动。
+    """还没看过的句子，一句一句看（hushed）。现在的一句记在这一条的 hush 上；在用、有的：开着的授权都停下来，写它以后他又亲手改过的不动。
     改掉了的、去掉了的也看：照着它写的提醒、答的几轮还在，没看过就一直发不出去（consent.written）。改掉了的记在 heard 上。
     连不上就抛出去（没看过的照旧不发）；别的都问得成、只有问这一句才出错的（asking）当有，不挡着别的。
     问的时候不拿着锁；问完拿着锁再看，还没人记过就写（这一会儿填上了 values 不要紧）。"""
@@ -767,7 +767,7 @@ def heed(files: Files, vision) -> None:
             if now is None or now["line"] == line and now.get("hush") is not None:
                 continue
             if says and (now["line"], now["status"]) == (line, "active"):
-                consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(line), {"by": "line", "memory_id": mid}, _wrote(conn, now))
+                consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, _wrote(conn, now))
             found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
             append(files, conn, [version(now, found, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
 

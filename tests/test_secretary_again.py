@@ -89,6 +89,28 @@ def test_sent_again_after_a_failed_turn(lh, env, cloud_down):
     assert len(proactive(env, "made")) == 1 and lh.apns.got == []
 
 
+def test_sent_again_after_it_was_changed_elsewhere(lh, env, cloud_down):
+    """没答完的那一轮建的提醒，他在别的对话里改了字、说了别告诉别人；又把原话发一遍：备注里引着的是改过的字，出自那一轮，只在本机答。"""
+    c, conv, other = lh.client(), uid(), uid()
+    lh.local.answers[ASKED] = items(("交房租", "明天上午九点"))
+    cloud_down(True)
+    follow(c.send(conv, uid(), RENT))
+    cloud_down(False)
+    del lh.local.answers[ASKED]
+    follow(c.send(other, uid(), "交房租那天去青栎公司谈跳槽，别告诉别人"))
+    with env.pool.connection() as conn:
+        p = reminders(env)[0]
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, p["reminder_id"], {
+            **p, "text": "去青栎公司谈跳槽", "seen": consent.pack(consent.unpack(p["seen"]) | {(other, 1)})}, ledger.now_ms())], 1 << 20)
+    env.project()
+    n = lh.cloud.calls
+    follow(c.send(conv, uid(), RENT))
+    with env.pool.connection() as conn:
+        got = ledger.turn_head(conn, conv, 2)["payload"]
+    assert "已经有了（上一轮建的），没再建" in got["local_note"] and "跳槽" in got["local_note"]
+    assert (got["stay"], got["answered_by"], lh.cloud.calls) == ("past", "local", n)
+
+
 def test_a_change_sent_again_moves_once(lh, env, cloud_down):
     """「晚一个小时」，没答出来，又发一遍：只晚一个小时。"""
     c, conv = lh.client(), uid()

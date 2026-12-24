@@ -934,8 +934,9 @@ def run_again(v: Vision) -> None:
 
 def run_learn(v: Vision) -> None:
     times, right = [], 0
+    where = {"where": {"by": "chat"}}
     for d, c, prev, want in LEARNS:
-        ans, t = ask(v, learn.prompt(d, c, prev, []), 512, learn.SCHEMA, learn.THINK)
+        ans, t = ask(v, learn.prompt(d, c | where, prev and (prev[0], prev[1] | where), []), 512, learn.SCHEMA, learn.THINK)
         times.append(t)
         got = learn.check(ans)
         right += bool(got) == want
@@ -944,7 +945,7 @@ def run_learn(v: Vision) -> None:
     print(f"归纳习惯：{len(LEARNS)} 条，对 {right}；用时 {ms(times)}")
     ok = 0
     for d, c, hours in LEARN_LEAD:
-        ans, t = ask(v, learn.prompt(d, c, None, []), 512, learn.SCHEMA, learn.THINK)
+        ans, t = ask(v, learn.prompt(d, c | where, None, []), 512, learn.SCHEMA, learn.THINK)
         times.append(t)
         line = learn.check(ans)
         rule = None
