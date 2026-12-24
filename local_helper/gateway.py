@@ -1462,7 +1462,7 @@ class Gateway:
     def _stream(self, book: Codebook, messages: list[dict], rec: dict, raw: list[str], answer: list[str], state: dict,
                 clock: _Clock, abort: Abort | None) -> Iterator[dict]:
         """8. 云端回答，边生成边传回；9. 边收边换回真名（只换发出去过的代号，链接里的不换）。答完记进 rec。"""
-        back, usage = Restorer(book, codes_in(m["content"] for m in messages)), {}
+        back, usage = Restorer(book, codes_in(m["content"] for m in messages if m["role"] != "system")), {}          # 系统提示词里举例的代号不算发出去过
         for piece in self.cloud.stream(messages, usage, state, abort):
             _check(abort)
             if not raw:

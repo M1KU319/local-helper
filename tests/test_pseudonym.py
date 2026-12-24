@@ -1090,9 +1090,9 @@ def test_restore_while_streaming():
     steps = [("你好<人", "你好"), ("物1>，", "张三，"), ("<人物 1>和", "张三和"), ("人物1在<公司1", "人物1在"),   # 不带尖括号的不换
              (">。<人物9>不在表里。", "Acme。<人物9>不在表里。"),
              ("前面<不是代号", "前面"), ("的一段很长的文字超过十六个字", "<不是代号的一段很长的文字超过十六个字"),
-             ("完＜人物1＞", "完张三")]
+             ("完＜人物1＞", "完")]                          # 后面还没收到，不知道它是不是网址的开头（「<人物1>.evil.example」）
     assert [r.feed(chunk) for chunk, _ in steps] == [out for _, out in steps]
-    assert r.flush() == "" and r.unknown == ["<人物9>"]
+    assert r.flush() == "张三" and r.unknown == ["<人物9>"]
 
 
 def test_restore_keeps_codes_in_links():

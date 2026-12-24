@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -648,6 +649,17 @@ def test_scan_before_sending(env, tmp_path):
     events = ask(env, chat(env), "再问一次", "s1")
     assert events[-1]["error"] == "local_model" and "回答不是 JSON" in events[-1]["detail"]
     assert len(cloud.bodies) == 1
+
+
+def test_codes_in_the_system_prompt_were_never_sent():
+    """系统提示词里举例的代号不算发出去过：这一轮没发 <公司2>，云端照着例子写了，不换回。"""
+    book = Codebook([{"code": "<人物1>", "category": "人物", "value": "张三", "turn": 1}, {"code": "<公司2>", "category": "公司", "value": "盈科资本", "turn": 1}])
+    assert "<公司2>" in gateway.SYSTEM
+    messages = [{"role": "system", "content": gateway.SYSTEM}, {"role": "user", "content": "<人物1>在哪?"}]
+    here = SimpleNamespace(cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
+    rec, answer = {"usage": {}}, []
+    list(gateway.Gateway._stream(here, book, messages, rec, [], answer, {}, gateway._Clock(), None))
+    assert "".join(answer) == "张三在<公司2>。" and rec["unknown_codes"] == ["<公司2>"]
 
 
 def test_many_places_are_asked_in_parts(env, tmp_path):

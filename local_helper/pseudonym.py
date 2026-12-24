@@ -60,9 +60,9 @@ GLOBAL = ("人物", "公司", "机构", "地址", "电话", "邮箱", "证件", 
           "账号", "设备", "邮编")   # 别的对话的对照表只拿这几类来拦
 PERSONS = ("人物",)        # 这一类也认拼音、只写名、姓加称呼（拼音：词典里 2–4 个汉字的都认，不看节名）
 SECRET = "[已删除的密钥]"
-HOLD = 16                 # 边收边换回：< 后面最多扣住几个字
 
 CODE_RE = re.compile(r"[<＜][ ]?(?P<cat>[一-鿿]{1,6}|IP)[ ]?(?P<n>[0-9]{1,4})[ ]?[>＞]")
+_HALF_CODE = re.compile(r"[<＜][ ]?(?:[一-鿿]{0,6}|I|IP)[ ]?[0-9]{0,4}[ ]?")          # 代号写到一半
 
 
 # ───────────── 规范化和折叠 ─────────────
@@ -3291,25 +3291,28 @@ def plain_name(v: str, person: bool = False) -> bool:
 
 # ───────────── 换回 ─────────────
 
-_LINK_TAIL = re.compile(r"\S*$")
+_HAN_TLD = "中国|公司|网络|网址|中文网|在线|集团"
+# 一串没有空白的字里有这些，就是网址、会被打开的地址（代号记成 \0）。认不清的算
+_LINK_RUN = re.compile(r"//|(?i:www\.)|(?<![A-Za-z])(?i:mailto|tel|sms|facetime|javascript|vbscript|data|file|blob|intent|whatsapp|weixin|alipays|shortcuts):"
+                       r"|\.(?:[A-Za-z][A-Za-z0-9-]+|" + _HAN_TLD + r")(?::[0-9]+)?[/?#]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?[/?#]|[A-Za-z][A-Za-z0-9.-]*:[0-9]{2,5}[/?#]"
+                       r"|[?&][A-Za-z0-9_.%\[\]-]+=")
+_LINK_CHAR = re.compile(r"[A-Za-z0-9_%+.@:-]")
+_FILE_NAME = re.compile(r"[A-Za-z0-9_\0-]*\.(?:pdf|docx?|xlsx?|csv|txt|md|pptx?|pages|numbers|key|jpe?g|png|heic|gif|webp|mov|mp4|mp3|m4a|wav|zip|json|html?|ics|vcf|eml|bib|tex)")
 
 
-def _in_link(before: str) -> str | None:
-    """代号前面的文字说明它在网址、Markdown 链接或图片地址、HTML 属性里：返回所在网址到代号为止的那一段，不在返回 None。"""
-    run = _LINK_TAIL.search(before).group()
-    paren = before.rfind("](")
-    if paren >= 0 and not re.search(r"[)\s]", before[paren + 2:]):
-        return before[paren + 2:]
-    if re.search(r"://|^www\.|(?:src|href)=|[A-Za-z0-9-]+\.[A-Za-z]{2,}[/?#]", run, re.IGNORECASE):
-        return run
-    return None
+def _starts_link(t: str, then: str) -> bool:
+    """代号后面连着的 t（再后面一个字是 then）说明代号自己是网址的一截：「<人物1>.evil.example」「<人物1>@evil.example」「<人物1>:8080/x」。文件名（<人物1>.pdf）不是。"""
+    if "@" in t or re.match(r"[^:]*:[0-9]{2,5}$", t) and then in "/?#" and then:
+        return True
+    return bool(re.search(r"\.[A-Za-z][A-Za-z0-9\0-]*(?::[0-9]*)?[.:]?$", t)) and (then != "" and then in "/?#" or not _FILE_NAME.fullmatch(t.rstrip(".:")))
 
 
 class Restorer:
-    """边收边换回真名。遇到 < 先扣住后面的字，等到 > 再整体换回；扣了 16 个字还没等到 > 就原样放出去。
-    也认 <人物 1>、＜人物1＞。只换这个对话里确实发出去过的代号（sent）；对照表里没有、没发出去过的原样留着，记进 unknown。
-    网址、Markdown 链接和图片地址、HTML 属性里的代号不换回（记进 in_links）：免得云端把真名拼进一个会被打开的地址。
-    例外：留了主机的网址代号（<网址N>），前面正好是原来那个主机，照常换回。"""
+    """边收边换回真名。只换这个对话里确实发出去过的代号（sent）；对照表里没有、没发出去过的原样留着，记进 unknown。也认 <人物 1>、＜人物1＞。
+    链接、网址、HTML 标签里的代号一律不换回（记进 in_links）：免得云端把真名拼进一个会被打开的地址。一个字一个字记着现在在哪里：
+    [字](…) 的括号里（配对的右括号为止）、<…> 里（右尖括号为止）、一串没有空白的字像不像网址（_LINK_RUN）；从开头到结尾都不换，不管多长。
+    认不清算不算网址的，当成在网址里。例外：留了主机的网址代号（<网址N>），前面正好是原来那个主机，照常换回。
+    怎么切块收，换出来的都一样：代号后面连着的字还没收全、看不出是不是网址的，先扣住。"""
 
     def __init__(self, book: Codebook, sent: Iterable[str]):
         self.book = book
@@ -3317,43 +3320,97 @@ class Restorer:
         self.unknown: list[str] = []
         self.in_links: list[str] = []
         self.buf = ""
-        self.tail = ""          # 已经放出去的原文（云端写的）的最后一段：判断代号在不在链接里
+        self.at = ""            # 在哪里：""（正文）、"("（链接的括号里）、"(<"（括号里的尖括号里）、"<"（标签、自动链接里）
+        self.run = ""           # 从这一处的开头（正文：上一个空白）到现在的字，代号记成 \0
+        self.depth = 0          # 链接里还没合上的括号
+        self.quote = ""         # 标签里还没合上的引号
+        self.last = ""          # 上一个字
+        self.blank = False      # 上一个换行以后只有空白
 
     def feed(self, chunk: str) -> str:
         """收一块，返回现在能放出去的（已换回）。"""
         self.buf += chunk
-        cut = len(self.buf)
-        for k in range(max(0, len(self.buf) - HOLD - 1), len(self.buf)):
-            if self.buf[k] in "<＜" and not any(c in ">＞" for c in self.buf[k + 1:]):
-                cut = k
-                break
-        out, self.buf = self.buf[:cut], self.buf[cut:]
-        return self._swap(out)
+        return self._go(False)
 
     def flush(self) -> str:
-        out, self.buf = self.buf, ""
-        return self._swap(out)
+        return self._go(True)
 
-    def _swap(self, text: str) -> str:
-        parts, at = [], 0
-        for m in CODE_RE.finditer(text):
-            parts.append(text[at:m.start()])
-            parts.append(self._one(m, self.tail + text[:m.start()]))
-            at = m.end()
-        parts.append(text[at:])
-        self.tail = (self.tail + text)[-400:]
-        return "".join(parts)
+    def _go(self, end: bool) -> str:
+        out, i, buf = [], 0, self.buf
+        while i < len(buf):
+            if buf[i] in "<＜":
+                if m := CODE_RE.match(buf, i):
+                    if (link := self._in_link(m.end(), end)) is None:
+                        break
+                    out.append(self._one(m, link))
+                    self.run, self.last, self.blank, i = self.run + "\0", "\0", False, m.end()
+                    continue
+                if not end and _HALF_CODE.fullmatch(buf, i):
+                    break
+            self._step(buf[i])
+            out.append(buf[i])
+            i += 1
+        self.buf = buf[i:]
+        return "".join(out)
 
-    def _one(self, m: re.Match, before: str) -> str:
+    def _step(self, c: str) -> None:
+        last, self.last = self.last, "" if self.at.startswith("(") and self.last == "\\" else c          # 「\\)」：反斜杠后面的字不算
+        if c == "\n" and self.blank:                     # 空行：链接、标签到此为止
+            self.at, self.run, self.quote = "", "", ""
+        self.blank = c == "\n" or self.blank and c.isspace()
+        if self.at == "":
+            if last == "]" and c == "(":
+                self.at, self.run, self.depth = "(", "", 1
+            elif last == "<" and (c.isascii() and c.isalpha() or c in "/!"):
+                self.at, self.run, self.quote = "<", c, ""
+            else:
+                self.run = "" if c.isspace() else self.run + c
+            return
+        self.run += c
+        if self.at == "<":
+            if self.quote:
+                self.quote = "" if c == self.quote else self.quote
+            elif c in "\"'" and last == "=":
+                self.quote = c
+            elif c == ">":
+                self.at = self.run = ""
+        elif last == "\\":
+            pass
+        elif self.at == "(<":
+            if c == ">":
+                self.at = "("
+        elif c == "<" and not self.run[:-1].strip():
+            self.at = "(<"
+        elif c in "()":
+            self.depth += 1 if c == "(" else -1
+            if not self.depth:
+                self.at = self.run = ""
+
+    def _in_link(self, at: int, end: bool) -> bool | None:
+        """buf[at:] 前面那个代号在不在链接里；后面的字还没收全、看不出来的是 None。"""
+        if self.at or _LINK_RUN.search(self.run):
+            return True
+        t = ""
+        while at < len(self.buf):
+            if m := CODE_RE.match(self.buf, at):
+                t, at = t + "\0", m.end()
+            elif self.buf[at] in "<＜" and not end and _HALF_CODE.fullmatch(self.buf, at):
+                return None
+            elif _LINK_CHAR.match(self.buf[at]):
+                t, at = t + self.buf[at], at + 1
+            else:
+                return _starts_link(t, self.buf[at])
+            if len(t) > 80:
+                return True
+        return _starts_link(t, "") if end else None
+
+    def _one(self, m: re.Match, link: bool) -> str:
         code = canonical(m)
         c = self.book.get(code)
         if c is None or code not in self.sent:
             self.unknown.append(m.group())
             return m.group()
-        link = _in_link(before)
-        if link is not None:
-            host = re.match(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:www\.)?([^/\s]+)/$", link)
-            if not (c.get("host") and host and host.group(1).lower() == c["host"]):
-                self.in_links.append(m.group())
-                return m.group()
+        if link and not (c.get("host") and re.fullmatch(r"[^A-Za-z0-9@./:\\-]*(?:https?://)?(?:www\.)?" + re.escape(c["host"]) + "/", self.run, re.IGNORECASE)):
+            self.in_links.append(m.group())
+            return m.group()
         return c["value"]
