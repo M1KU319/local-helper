@@ -173,10 +173,10 @@ def facts_wrong(lines: list[str], proof: dict[str, dict], steps: list[dict]) -> 
 
 def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], none: dict[str, int]) -> tuple[str, str]:
     """程序查模型写的一条：（没有依据的原因，有依据的是 ""；要列给他看的网页原句，没有是 ""）。"""
-    s, e, quote = steps.get(c["step"]), proof.get(c["evidence"]), flat(c["quote"]) if len(flat(c["quote"])) > 1 else ""          # 一个字哪儿都找得到，不算引了
+    s, e, quote = steps.get(c["step"]), proof.get(c["evidence"]), c["quote"] if len(flat(c["quote"])) > 1 else ""          # 一个字哪儿都找得到，不算引了
     clause = next((x for x in CLAUSE.split(line) if flat(x) and (flat(x) in flat(c["claim"]) or flat(c["claim"]) in flat(x))), line)          # 这一条在哪一小句
-    there = next((k for k, x in [(c["evidence"], e)] * bool(e) + [*proof.items()] if quote and quote in flat(x["text"])), None)          # 编号写错了、原话真有的，算有
-    noted = next((x for x in steps.values() if quote and quote in flat(check.steps_text([x]))), None)                                 # 引的是哪一步、它没做成的原话
+    there = next((k for k, x in [(c["evidence"], e)] * bool(e) + [*proof.items()] if check.cited(quote, x["text"])), None)          # 编号写错了、原话真有的，算有
+    noted = next((x for x in steps.values() if check.cited(quote, check.steps_text([x]))), None)                                 # 引的是哪一步、它没做成的原话
     ruled = bool(c["rule"] and RULES[c["rule"]][1].search(line))
     match c["kind"]:
         case "plan":
@@ -192,7 +192,7 @@ def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], n
                 return "", ""
             if s["state"] != "done" or s.get("exit"):
                 return f"第 {s['n']} 步{s['what']}" + ("做成没有不知道" if s["state"] == "unknown" else "没做成"), ""
-            after = quote and any(quote in flat(x["text"]) for k, x in proof.items() if x["n"] > s["n"] or k[0] in "cfu")          # 那一步自己的网页没变，证明不了
+            after = any(check.cited(quote, x["text"]) for k, x in proof.items() if x["n"] > s["n"] or k[0] in "cfu")          # 那一步自己的网页没变，证明不了
             if (odd := check.hitch(s)) and not after and not (PRESSED.search(clause) and s["changed"] is False):          # 只说点了，没说成了什么：点了是真的
                 return f"第 {s['n']} 步{s['what']}，{odd}", ""
             if GOT_FILE.search(clause) and s["do"] != "run" and not any(x["download"] for x in steps.values()):
@@ -204,7 +204,8 @@ def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], n
             if noted and noted["state"] != "done" or ruled or UNSURE.search(c["claim"]) and not BARS.search(UNSURE.sub("", c["claim"])):          # 只说了不知道，没说不能
                 return "", ""
             if there:
-                return "", next(x.strip() for x in proof[there]["text"].splitlines() if quote[:12] in flat(x)) if there[0] == "o" else ""
+                first = flat(re.split(r"[\n、]", quote.strip())[0])[:12]
+                return "", next((x.strip() for x in proof[there]["text"].splitlines() if first in flat(x)), quote) if there[0] == "o" else ""          # 引的字跨了两行的，照它引的给他看
             return "没有哪一步的报错、哪条规定、哪一页这么写", ""
         case "absent":
             if UNSEEN.search(clause) or DIDNT.search(clause) or e and c["evidence"][0] in "cf" or there and NONE.search(c["quote"]):

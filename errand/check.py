@@ -689,9 +689,17 @@ def brief(note: str) -> str:
     return note[:200] + "…" * (len(note) > 200)
 
 
+def cited(quote: str, text: str) -> bool:
+    """这几个字真在这一段里。快照每一行前面都有「- listitem:」这样的字，一次抄了几行、几项的，一样一样找。"""
+    whole = flat(text)
+    return bool(flat(quote)) and (flat(quote) in whole or all(flat(x) in whole for x in re.split(r"[\n、]", quote)))
+
+
 def his_word(text: str, quote: str) -> bool:
-    """他这几个字是在说一件已经这样的事：看它所在的那一小句，不是叫它去做、不是问、前面没有「还没」「如果」。"""
+    """他这几个字是在说一件已经这样的事：看它所在的那一小句（要挨着的），不是叫它去做、不是问、前面没有「还没」「如果」。"""
     m = re.search(r"[\W_]*".join(map(re.escape, flat(quote))), unicodedata.normalize("NFKC", text).casefold())          # 和 flat 一样写：全角、大小写都不算不一样
+    if not m:
+        return False
     text = m.string
     before, after = re.split(r"[,。.!?;\n]", text[:m.start()])[-1], re.match(r"[^,。.!?;\n]*[?]?", text[m.end():])[0]
     clause = before + m[0] + after
@@ -729,7 +737,7 @@ def problems(ans: dict, reqs: list[dict], steps: dict[int, dict], proof: dict[st
                 out.append(f"{i} 引的第 {n} 步没做成")
             elif o[0] in "oc" and proof[o]["n"] < n:
                 out.append(f"{i} 引的 {o} 在第 {n} 步之前，证明不了第 {n} 步")
-            elif x.get("status") == SAT and not (flat(quote) and flat(quote) in flat(proof[o]["text"])):
+            elif x.get("status") == SAT and not cited(quote, proof[o]["text"]):
                 out.append(f"{i} 引的「{quote[:60]}」在 {o} 里没有，照抄那里面的字")
             elif x.get("status") == SAT and o[0] == "u" and not his_word(proof[o]["text"], quote):
                 out.append(f"{i} 引的「{quote[:60]}」不是用户在说已经做好了：是叫助手做的，或者在问、说还没有")
