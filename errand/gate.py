@@ -96,7 +96,7 @@ from cells import HOME, NAME, YES_NO, free, notes, personal, piece
 from local_helper import errors
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
 from local_helper.vision import BadAnswer, ModelUnavailable, Vision
-from words import acts, decoded, draft, final, midway, moves, onward, starts, undoable
+from words import acts, decoded, draft, final, midway, moves, onward, starts, strange, undoable
 
 RUN = Path(os.environ["ERRAND_RUN"])
 FREE = ("mcp__errand__look", "mcp__local-helper__about_me", "mcp__local-helper__my_habits")
@@ -976,10 +976,10 @@ def ahead(name: str, host: str) -> bool:
     return any(g["id"] in went and g.get("name") == name and g["at"]["site"] == host for g in rows("gate.jsonl"))
 
 
-def more(st: dict, i: dict) -> bool:
+def more(st: dict, i: dict, odd: str) -> bool:
     """这个「下一步」「继续」「保存」认得出不是最后一步，不用问：写明是存草稿的；一格都还没填，「开始办理」；网页写着第几步共几步、后面还有；
-    或者按过同样字的、去到的是又一页表，这一页也还有要填的格子（和这个按钮在同一张表单里；搜索框、「我同意」「以上无误」的勾不算）。"""
-    return draft(i["text"]) or starts(i["text"]) and not st["filled"] or midway(st["text"]) or ahead(i["text"], i["host"]) and any(
+    或者按过同样字的、去到的是又一页表，这一页也还有要填的格子（和这个按钮在同一张表单里；搜索框、「我同意」「以上无误」的勾不算），说的也都认得出没事（odd：认不出的那一句，words.strange）。"""
+    return draft(i["text"]) or starts(i["text"]) and not st["filled"] or midway(st["text"]) or not odd and ahead(i["text"], i["host"]) and any(
         x["box"] == i["box"] and x["role"] in CELL and not x["readonly"] and not AGREE.search(who := f"{x['label']} {x['group']} {x['text']}") and not re.search(r"核对|无误|检查过|\b(?:checked|correct|accurate)\b", who, re.I) for x in st["items"].values())
 
 
@@ -1023,15 +1023,15 @@ def click(a: dict, st: dict) -> dict:
     said = f"你说过「{stop}」。" if stop else "你说过" + "".join(f"「{x}」" for x in odd) + "。" if (odd := hold.unsure(heard())) else ""
     if not known(go):
         return n | {"decision": "ask", "host": go, "why": listing(f"{what}会去 {go}，这个网站你没点过名。{said}", st)}
-    says = final(st["heads"], i["words"]) if on else ""
+    says, line = (final(st["heads"], i["words"]), strange(st["heads"], i["words"])) if on else ("", "")
     if on:
         n["menu"] = [x["to"] or x["text"] for x in doors(st)]
-    if on and not says and more(st, i):
+    if on and not says and more(st, i, line):
         return n | {"decision": "allow", "went": not draft(text)}
     if says:
         why = f"要在 {go} 上按{what}：网页上写着「{says}」，按下去可能就交了、就算同意了。{said}"
     elif on:
-        why, n["maybe"] = f"{said}要在 {go} 上按{what}：多半是" + ("存下来" if SAVES.search(text) else "去下一页") + "，我认不出是不是最后一步。", True
+        why, n["maybe"] = f"{said}要在 {go} 上按{what}：" + f"网页上写着「{line}」。" * bool(line) + "多半是" + ("存下来" if SAVES.search(text) else "去下一页") + "，我认不出是不是最后一步。", True
     else:
         why = (f"要往 {go} 提交：按{what}" if i["sends"] and form else f"要在 {go} 上按{what}") + "，按了可能改不回。" + (f"它是一个链接，去 {decoded(link)}。" if link else "") + said + "我认不出这个是不是交表。" * bool(stop)
     return n | {"decision": "ask", "why": listing(why, st)}

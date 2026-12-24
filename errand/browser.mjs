@@ -76,9 +76,23 @@ const describe = sent(function (el) {
     ? { method: sends ? (a('formmethod') || inside.getAttribute('method') || '').toLowerCase() || null : null, host: sends ? to(a('formaction') || inside.getAttribute('action')).hostname : win.location.hostname } : null;
   // 这张表单里（不在表单里的，整页去掉导航和页脚）说到按、继续、最后一步的几句：words.py 的 final 看是不是按下去就交
   const words = () => {
-    const page = inside ?? t.ownerDocument.body; let s = page.innerText;
-    if (!inside) for (const e of page.querySelectorAll('nav,footer,[role=navigation],[role=contentinfo]')) s = s.replace(e.innerText, '\n');
-    return [...new Set(s.split(/\n|(?<=[。！!；;])|(?<=[.?])\s+/).map(clean))].filter((x) => /[点按击继存选]|下一步|最后|click|press|continu|select|proceed|submit|sav|tap|choos|last|final/i.test(x)).slice(0, 60).map((x) => whole(x, 300));
+    const page = inside ?? t.ownerDocument.body, walk = t.ownerDocument.createTreeWalker(page, 5), BREAK = 'br,hr,input,select,textarea,label,legend', KEY = 'button,[role=button]';
+    const row = (n) => { let e = n; while (e !== page && !e.matches('label,legend') && /^(inline|contents)/.test(win.getComputedStyle(e).display)) e = e.parentElement; return e; };
+    const lines = []; let last = null;                                 // 一行一行的字，和 innerText 差在：格子的名字、格子断行；并排的按钮各是各的（「城市 [　] 上一步 继续」不是一句话），夹在一句话里的按钮不断
+    while (walk.nextNode()) {
+      const n = walk.currentNode, e = n.nodeType === 1 ? n : n.parentElement;
+      if (n.nodeType === 1) { if (n.matches(BREAK)) last = null; continue; }
+      if (!n.data.trim() || e.closest('script,style,noscript,option,textarea') || !e.getClientRects().length || win.getComputedStyle(e).visibility === 'hidden' || (!inside && e.closest('nav,footer,[role=navigation],[role=contentinfo]'))) { if (last && !n.data.trim()) lines.at(-1).push([' ', null]); continue; }
+      const at = row(e);
+      if (at !== last) lines.push([]);
+      lines.at(-1).push([n.data, e.closest(KEY)]); last = at;
+    }
+    const said = lines.flatMap((l) => (l.some(([x, key]) => x.trim() && !key) ? [l.map(([x]) => x).join('')] : [...new Set(l.map(([, key]) => key))].filter(Boolean).map((key) => l.filter(([, k]) => k === key).map(([x]) => x).join(''))));
+    const told = /[点按击继存选]|下一|最后|click|press|continu|select|proceed|submit|sav|tap|choos|last|final|next|button/i, on = /^(?:此|这|该|本操作|之后|随后|届时|然后|一旦|(?:this|it|that|these|then|after|once|you|we)\b)/i;
+    return [...new Set(said.flatMap((line) => {
+      const says = line.split(/(?<=[。！!；;])|(?<=[.?])\s+/).map(clean);
+      return says.map((x, k) => (says[k + 1] && on.test(says[k + 1]) ? `${x} ${says[k + 1]}` : x)).filter((x) => told.test(x));      // 「点击继续。此操作不可撤销。」：后面那句说的就是它，连着
+    }))].slice(0, 61).map((x) => whole(x, 300));
   };
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;

@@ -16,6 +16,7 @@ SEND = "fetch('/send',{method:'POST',body:new URLSearchParams(new FormData(f))})
 CELLS = "<label>姓名 * <input name=who required></label><label>证件号码 * <input name=no required></label>"
 HEAD = "<!doctype html><meta charset=utf-8><title>报名</title>"
 FORM = f"{HEAD}<h1>报名表</h1><form id=f method=post action=/send>{CELLS}"
+NAV = "<nav><a href=/apply>立即申请</a></nav>"                                              # 每一页都有的菜单
 PAGES = {
     "/onclick": f"{FORM}</form><a href='/onclick' onclick=\"{SEND}return false\">申请</a>",                                      # 地址就是本页，脚本来交
     "/empty": f"{FORM}</form><a href='' onclick=\"{SEND}return false\">申请</a>",
@@ -24,6 +25,12 @@ PAGES = {
     "/listens": f"{FORM}</form><a id=a href='/info'>申请</a><script>a.addEventListener('click',e=>{{e.preventDefault();{SEND}}})</script>",      # 地址是另一页，脚本把这一下接走
     "/info": f"{HEAD}<h1>申请说明</h1><p>这里只有说明。</p>",
     "/links": f"{FORM}</form><a href='/info'>办理须知</a> <a href='/info?from=9#a'>费用</a> <a href='/orders/7/cancel'>这里</a> <a href='/hidden' style='position:absolute;left:-9999px'>藏着的</a>",
+    # 一页一问的长表单，网页没写第几步
+    "/q1": f"{HEAD}<h1>您的资料</h1><form action=/q2>{CELLS}<button>继续</button></form>",
+    "/q2": f"{HEAD}<h1>住在哪里</h1><form action=/q3><p>点击继续填写下一页。填好本页后，请点击「继续」。</p><label>城市 <input name=a></label><button>继续</button></form>",
+    "/q3": f"{HEAD}<h1>同行人</h1><form action=/q4><label>人数 <input name=b></label><p>点击继续。此操作不可撤销。</p><button>继续</button></form>",
+    "/q4": f"{HEAD}{NAV}<h1>还有几句</h1><form action=/thanks><label>备注 <input name=c></label><button>继续</button></form>",
+    "/thanks": f"{HEAD}{NAV}<h1>感谢您的配合</h1><p>您可以关闭此页面。</p><button>完成</button><label>邮箱 <input></label><button>订阅</button>",
     "/save": f"{FORM}<button>保存</button></form>",
     "/more": f"{FORM}<button>继续</button></form>",
     "/last": f"{HEAD}<h1>最后一步</h1><form method=post action=/send>{CELLS}<button>继续</button></form>",
@@ -157,3 +164,14 @@ def test_only_links_it_has_seen_are_opened_without_asking(start, base: str) -> N
     say, text = r.do("open", url=f"{base}/info?from=9#a")
     assert say == "allow" and "申请说明" in text
     assert r.do("open", url=f"{base}/info")[0] == r.do("open", url=f"{base}/links")[0] == "allow" and Site.got == []
+
+
+def test_a_long_form_with_one_question_a_page(start) -> None:
+    """「继续」头一次问；以后的几页认得出没事的不问，说了一句认不出的问，写上那一句。到了一页什么都没写的：不当成翻了一页，也不当成交上了。"""
+    r, got = start("/q1", "，填完先别交"), []
+    for _ in range(4):
+        got.append(r.do("click", ref=r.ref('button "继续"')))
+    assert [g[0] for g in got] == ["ask", "allow", "ask", "allow"], got
+    assert "网页上写着「点击继续。 此操作不可撤销。」" in got[2][1] and "感谢您的配合" in got[3][1]
+    after = {x["id"]: x for x in r.rows("after.jsonl")}
+    assert ["inside" in after[f"t{n}"] for n in range(r.n - 3, r.n + 1)] == [True, True, True, False]

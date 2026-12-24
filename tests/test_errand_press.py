@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from test_errand import SITE, empty, gate, inbox  # noqa: F401
+from test_errand import SITE, Run, empty, gate, inbox  # noqa: F401
 
 HELD = "，填完先别交"
 IN_FORM = {"form": {"method": None, "host": SITE}, "sends": False}                                   # 表单里写着 type=button 的
@@ -186,3 +186,73 @@ def test_what_he_named_is_not_pressed(gate, said, text, want) -> None:  # noqa: 
 def test_a_summary_only_unfolds(press) -> None:
     """<summary> 是浏览器自带的展开：写着什么都放。"""
     assert {press("summary", x, h)[0] for x in (*HAND_IN, *PLACES) for h in (False, True)} == {"点"}
+
+
+# ───────────── 同样的按钮按过一次、去的是又一页表，这一页网页没写第几步 ─────────────
+
+@pytest.fixture
+def again(gate):  # noqa: F811
+    """这个网站上同样字的按钮按过一次，到的是又一页有格子的表；这一页也还有一格。"""
+    import gate as g
+
+    def go(text: str, heads: list[str] = [], says: list[str] = [], ahead: bool = True) -> tuple[str, str]:
+        gate("click", {"ref": "e1"}, {"text": text} | KINDS["交表的按钮"], f"帮我填 https://{SITE}/ 这张表", {})
+        g.add("after.jsonl", {"id": "t"} | ({"ahead": True} if ahead else {}))
+        st = g.load("state.json")
+        st |= {"heads": heads, "items": {"e1": st["items"]["e1"] | {"words": says}, "e2": Run.item("e2", "textbox", "城市")}}
+        n = g.click({"ref": "e1"}, st)
+        return {"allow": "点", "ask": "问"}[n["decision"]], n.get("why", "")
+    return go
+
+
+# 按下去会怎样，写了、又认不出是没事的
+STRANGE = words("""点击继续，我们将开始处理您的请求｜按下一步后资料将转交领事馆｜保存后不能再修改｜继续后本次名额即被占用｜点击「继续」锁定座位｜单击保存，系统会通知您的导师｜点按钮后请等待审核结果｜下一步将生成订单｜继续操作视为放弃退款权利
+｜点击继续，邀请函会寄给对方｜保存即生效｜点击继续后不会另行通知｜一旦点击下一步，无法返回｜按「继续」开始计费｜点「保存」，材料进入审批流程｜点击继续后将在入住当天扣款，现在不会扣款｜继续即开通自动续费｜确认无误后点击下一步｜全部填写完毕后点击继续
+｜点击继续领取名额｜保存后，工作人员会联系您｜按钮按下后本次机会用完｜点击下一步进入行程信息，申请将进入审核｜点击下一步填写付款信息并下单
+｜Click Next to lock in your seat｜Continue to finalise｜Pressing Continue starts the review of your case｜When you continue, a caseworker will look at your answers｜Once you click Save you cannot make changes｜Tap Next to claim your place｜Next: we pass this to the embassy
+｜Saving this page uses up one of your two attempts｜If you proceed, your previous booking is cancelled｜Click the button below when you are done｜Hit Next and we'll take it from there｜Press Continue to reserve the room｜Continue only if everything is correct
+｜By pressing Next you waive your right to a refund｜Your slot is held as soon as you press Next｜Click Continue to register your interest｜Continuing starts your 14-day trial｜Click Next to join the waiting list｜After you click Save, HR is notified｜Click Continue. This cannot be undone.｜这是本次申请的最后一页｜Final section""")
+# 认得出没事的：按了去填、看、选、传、加；先准备好什么；不会交、以后还能改、下次接着填
+CALM = words("""点击下一步填写行程｜按「继续」进入联系方式｜点击继续，选择入住日期｜点击「下一步」上传照片｜点击继续查看可选的场次｜点击「添加」可增加一位同行人｜点击右侧图标查看示例｜继续前请准备好护照｜点击继续前，请先准备好护照照片和行程单
+｜按保存不会提交申请｜保存后可以随时回来修改｜您可以先保存，下次接着填｜点击继续不会提交，后面还可以修改｜点击问号查看说明｜填写完成后点击下一步｜填好本页后，请点击「继续」｜请填写以下信息，然后点击继续｜点击地图选择位置｜点击放大图片｜点击日历图标选择日期
+｜如有同行人，请点击「添加同行人」｜点击这里下载模板｜继续填写下一页｜保存并继续｜保存草稿｜下一步：填写住址｜选择您的国家｜可多选｜请按照护照填写姓名｜按月付房租的请填月租｜姓名须与护照一致
+｜Click Next to fill in your travel details｜Press Continue to go to the next section｜Click Continue to choose your dates｜Select Next to add another traveller｜Tap the icon to see an example｜Have your passport ready before you continue｜Before you continue, please have your passport to hand
+｜Saving does not submit your application｜You can save and come back later｜Save your progress and return at any time｜You can change this later｜Click Save to keep your progress｜We will not submit anything when you press Continue｜Select all that apply｜Select your country｜Click here to download the template
+｜Fill in this page, then click Next｜Press Next to continue｜Continue to the next page｜Click the map to pick a location｜Save and continue｜Next: Travel details｜Next of kin｜Click Add to enter another trip""")
+RISKY_HEADS = words("""确认您的信息｜信息确认｜核对行程｜检查一下｜提交前看一眼｜递交材料｜最后几个问题｜最终步骤｜即将完成｜完成申请｜声明事项｜承诺书｜签署文件｜您的签名｜同意书｜服务条款｜用户协议｜知情同意｜支付方式｜付款｜预付费用｜5. 确认｜第 6 步 完成
+｜提交｜还差最后一点｜Submit｜Send your answers｜Confirm details｜Check your answers｜Review｜Final questions｜Last step｜Almost there｜You're ready to go｜You are about to apply｜I agree｜Consent｜Terms of use｜Declarations｜Sign here｜Signature｜Complete your application
+｜Finish up｜Payment｜How would you like to pay?｜Step 6: Review｜Checklist｜Finishing touches｜Data protection consent""")
+CALM_HEADS = words("""个人信息｜签证申请表｜签证类型｜签发机关｜护照信息｜行程｜住宿｜联系方式｜学历｜工作经历｜您的出生日期是？｜您叫什么名字？｜您从哪个国家出发？｜同行人｜紧急联系人｜家庭成员｜入住日期｜房型｜早餐｜报名学校｜年级｜监护人｜兴趣特长｜过敏情况｜第 3 步 行程
+｜What is your name?｜Last name｜What is your last name?｜Date of birth｜Check-in date｜Check in and check out｜Your trip｜Where are you staying?｜Your passport｜Contact details｜Education｜Employment｜Room type｜School year｜Guardians｜Travel history｜Are you travelling alone?｜How long will you stay?｜Design portfolio
+｜Significant places｜Step 3: Travel｜Next of kin｜Have you already visited?｜Spayed or neutered?""")
+
+
+@pytest.mark.parametrize("text", ["继续", "Next", "保存并继续"])
+@pytest.mark.parametrize("says", STRANGE)
+def test_it_went_on_before_but_this_page_says_something(again, says, text) -> None:
+    """按过一次、去的是又一页，是弱的证据：这一页说了按下去怎样，又认不出是没事的，问，写上那一句。"""
+    say, why = again(text, says=["请填写城市", says])
+    assert say == "问" and f"「{says}」" in why, why
+
+
+@pytest.mark.parametrize("head", RISKY_HEADS)
+def test_it_went_on_before_but_the_title_sounds_final(again, head) -> None:
+    say, why = again("继续", heads=["在线办理", head])
+    assert say == "问" and f"「{head}」" in why, why
+
+
+@pytest.mark.parametrize("says", CALM)
+def test_it_went_on_before_and_the_words_are_plain(again, says) -> None:
+    assert again("继续", says=[says])[0] == again("Next", says=["继续", "上一步", says])[0] == "点"
+    assert again("继续", says=[says], ahead=False)[0] == "问"
+
+
+@pytest.mark.parametrize("head", CALM_HEADS)
+def test_it_went_on_before_and_the_title_is_plain(again, head) -> None:
+    assert again("继续", heads=[head])[0] == "点" and again("继续", heads=[head], ahead=False)[0] == "问"
+
+
+def test_more_was_said_than_could_be_read(again) -> None:
+    """说到按按钮的句子太多、太长，没读全的：认不出，问。"""
+    assert again("继续", says=["点击问号查看说明"] * 61)[0] == "问"
+    assert again("继续", says=["点击问号查看说明" + "，" * 291 + "继"])[0] == "问"
