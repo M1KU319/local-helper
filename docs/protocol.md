@@ -266,7 +266,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 | `errand.said` | `<编号>/s<第几句>` | 他说了一句 | `session`、`turn`、`said`（全文，贴进来的也在内）、`typed`（他自己敲的，贴进来的一大段是一个占位）、`loose`（`true`：它干活时插进来的、翻历史再发的，不知道是不是他亲手打的，`typed` 是空的；别的没有这一项）、`asked`（它停下来时最后说的那段话，他这一句紧接着它；中间按了停、清了对话的没有这一项） |
 | `errand.step` | `<编号>/<这次调用的编号>` | 动手的每一下（打开、填、点、传文件、填密码、点网页弹的框、跑命令），走一步写一版 | 见下 |
 | `errand.page` | `<编号>/o<第几步>` | 打开、看、填、点做完以后，存下当时的网页 | 见下 |
-| `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求；他改过主意的格，提示词里带上改前改后，从 `errand.step` 里看得到）、`said`（用到他的第几句，`loose` 的不用）、`model`、`prompt`、`error`（没拆成的原因） |
+| `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `form`（办的是不是交一张表、一份申请、一个预约、一单；看不出、没拆成是 `null`，以前写的没有）、`form_said`（他说到它的原话）、`submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求；他改过主意的格，提示词里带上改前改后，从 `errand.step` 里看得到）、`said`（用到他的第几句，`loose` 的不用）、`model`、`prompt`、`error`（没拆成的原因） |
 | `errand.verdict` | `<编号>/verdict` | 这一轮末尾判办完了没有，结论变了写新的一版；中途退出的，结束时不叫模型再判一版 | 见下 |
 | `errand.reply` | `<编号>/a<第几次>` | 它每一轮末尾说的话 | `session`、`turn`、`reply`（原话）、`unfounded`（没找到依据的几句，`[{claim, why}]`）、`redo`（`true`：这一版退回去叫它重说了，他看到的是后一版） |
 | `errand.ask` | `<编号>/g<第几次>` | 难题问 Gemini，走一步写一版，发出去以前一定写过一版 | 见下 |
@@ -305,7 +305,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 `errand.verdict` 的 `payload`（`errand/check.py`，照英伟达 NOCA 的做法）：
 
 - `verdict`：`办完了`、`没办完`、`要你看`。`missing`：没办完时是差的那几条，要你看时是看不出的那几条。`why`：要求以外让人拿不准的（本机模型连不上、判了 3 次回答都不能用、有一步做没做成不知道、交上以后又按了改不回的、要求没拆成、最后有一句是中途插进来的、有一句没记下来）。
-- `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`evidence`（`[{step, obs}]`：哪一步做的，哪一页看得到）。
+- `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`evidence`（`[{step, obs}]`：哪一步做的，哪一处看得到：网页、命令的输出、文件、他说的话）。
 - `told`：给他看的那段话，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后第 6 步按「打印回执」，网页弹了一个框（「…」），你看一眼」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
 - `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：3 次都不能用）；没叫是 `null`。`report`：问本机模型那一页是不是说办成了的最后一次（`prompt`、`page`：第几步的网页、`answer`：两问的回答，`short` 是差在哪、`quote`：查得过的那一句，没有是 `null`、`error`）；没问是 `null`。`session`、`turn`：哪一轮末尾判的，结束时补的是 `null`。
 
