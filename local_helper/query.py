@@ -68,8 +68,9 @@ _ENDS = r"([？?]|吗|呢)[？?！!。.…~～\s]*$"
 _TELLS = rf"(^|[{_STOP}])\s*(?![^{_STOP}]*({_ASK}))[^{_STOP}\s]"
 
 
-def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_seqs=(), questions: bool = True, text: str = "body") -> tuple[str, list]:
-    """questions 是 False：他对秘书说的话里整句都在问的不要（看 text 这一列）。"""
+def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_seqs=(), questions: bool = True, text: str = "body",
+             docs: list[tuple[str, str, str]] | None = None) -> tuple[str, list]:
+    """questions 是 False：他对秘书说的话里整句都在问的不要（看 text 这一列）。docs：只要这几篇（来源，种类，ext_id）；None 是不限。"""
     sql, args = _but(but, f"{alias}.t_event", f"{alias}.t_event")
     if not_kinds:
         sql += f" AND {alias}.kind <> ALL(%s)"
@@ -80,6 +81,9 @@ def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_
     if not questions:
         sql += f" AND NOT ({alias}.kind = 'chat.message' AND {alias}.{text} ~ %s AND {alias}.{text} !~ %s)"
         args += [_ENDS, _TELLS]
+    if docs is not None:
+        sql += f" AND ({alias}.source_id, {alias}.kind, {alias}.ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))"
+        args += [[d[i] for d in docs] for i in range(3)]
     if kinds:
         sql += f" AND {alias}.kind = ANY(%s)"
         args.append(storable(list(kinds)))
@@ -168,7 +172,7 @@ def rarity(conn: Connection, terms: dict[str, float]) -> dict[str, float]:
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
            only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None, but=(),
-           not_kinds=(), not_seqs=(), questions: bool = True) -> dict:
+           not_kinds=(), not_seqs=(), questions: bool = True, docs: list[tuple[str, str, str]] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -181,12 +185,12 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     snippet 是关键词前后的一段，大约 width * 2 个字；width 是 None：搜到的那一截全文（最多 4000 字），按意思搜到的另给最像的那一块 chunk（约 800 字）、离得多远 dist。
     only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
     more：对上的不止返回的这些（按意思搜的没有“对上”，不算）。
-    but：这几段时间（起、止，None 是不限）里的不要。not_kinds、not_seqs：这几种、这几条记录不要；questions 是 False：他问秘书的话不要（_filters）。
+    but：这几段时间（起、止，None 是不限）里的不要。not_kinds、not_seqs：这几种、这几条记录不要；questions 是 False：他问秘书的话不要；docs：只在这几篇里找（_filters）。
     不要的都在取前几条以前去掉：先取再去，去掉的多了，该有的就被挤没了。
     weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
     q = storable(q)
-    drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "questions": questions}
+    drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "questions": questions, "docs": docs}
     rows, more = [], False
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -427,8 +431,8 @@ def _evenly(conn: Connection, sql: str, args: list, limit: int) -> list[dict]:
 
 
 def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limit: int = 100,
-                  newest_first: bool = True, but=(), evenly: bool = False) -> list[dict]:
-    """屏幕片段（时间线用）：和 [t_from, t_to) 有重叠的段，不带字，带看图描述（还没写是 null）。but 同 search，evenly 见 _evenly。"""
+                  newest_first: bool = True, but=(), evenly: bool = False, docs: list[tuple[str, str, str]] | None = None) -> list[dict]:
+    """屏幕片段（时间线用）：和 [t_from, t_to) 有重叠的段，不带字，带看图描述（还没写是 null）。but、docs 同 search，evenly 见 _evenly。"""
     sql, args = _but(but, "s.t_start", "s.t_end")
     if source:
         sql += " AND s.source_id = %s"
@@ -439,6 +443,10 @@ def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limi
     if t_to:
         sql += " AND s.t_start < %s"
         args.append(t_to)
+    if docs is not None:
+        mine = [d for d in docs if d[1] == SEGMENT]
+        sql += " AND (s.source_id, s.ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))"
+        args += [[d[0] for d in mine], [d[2] for d in mine]]
     order = "DESC" if newest_first else "ASC"
     sql = (
         "SELECT s.source_id AS source, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window_name AS window, s.url,"
@@ -466,8 +474,9 @@ def _summary(r: dict) -> dict:
 
 
 def list_summaries(conn: Connection, *, level: str | None = None, source=None, t_from=None, t_to=None,
-                   limit: int = 100, newest_first: bool = True, but=(), evenly: bool = False) -> list[dict]:
-    """每小时、每天的总结：和 [t_from, t_to) 有重叠的。but 同 search。evenly 见 _evenly，只算写出来了的。"""
+                   limit: int = 100, newest_first: bool = True, but=(), evenly: bool = False,
+                   docs: list[tuple[str, str, str]] | None = None) -> list[dict]:
+    """每小时、每天的总结：和 [t_from, t_to) 有重叠的。but、docs 同 search。evenly 见 _evenly，只算写出来了的。"""
     sql, args = _but(but, "t_start", "t_end - interval '1 microsecond'")
     if level:
         sql += " AND level = %s"
@@ -481,6 +490,10 @@ def list_summaries(conn: Connection, *, level: str | None = None, source=None, t
     if t_to:
         sql += " AND t_start < %s"
         args.append(t_to)
+    if docs is not None:
+        mine = [d for d in docs if d[1] in SUMMARY_KINDS]
+        sql += " AND (source_id, level, t_start) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[]))"
+        args += [[d[0] for d in mine], ["hour" if d[1] == HOUR else "day" for d in mine], [d[2] for d in mine]]
     if evenly:
         return [{**_summary(r), "total": r["total"]} for r in _evenly(conn, _SUMMARIES + " WHERE summary <> ''" + sql, args, limit)]
     order = "DESC" if newest_first else "ASC"
