@@ -170,10 +170,11 @@ def doubt(text: str, start: int, end: int) -> str | None:
 
 
 def wary(text: str, start: int, end: int) -> bool:
-    """他说到一个网站的这一处，是不是没叫去：说了不去、提防着、转述别人的、在问的。后面说先别交的（HOLD）不算说不去。"""
+    """他说到一个网站的这一处，是不是没叫去：说了不去、提防着、转述别人的、在问的。说先别交的（HOLD）不算说不去。"""
     prev, before, after, nxt = around(text, start, end)
     said = lambda s: bool(NO.search(s) or ASKS.search(s) or WARY.search(s))          # noqa: E731
     after, prev, nxt = (HOLD.sub("", s) for s in (after, prev, nxt))
+    before = re.sub(rf"(?:{HOLD.pattern})(?:\s*(?:it|this|yet|now|just))*[\s:：]*$", "", before, flags=re.I)          # 「先别交 visa.test」；「别提交到 visa.test」是说别去
     return (said(before) or said(after) or bool(NO_NEXT.fullmatch(bare(nxt))) or bool(re.match(r"\W*[那这它]", nxt)) and said(nxt)
             or not flat(before + after) and said(prev))                      # 那一小句只有这个网址：上一小句是说它的（「他说，visa.test」）
 

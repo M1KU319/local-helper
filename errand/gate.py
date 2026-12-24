@@ -98,7 +98,13 @@ OWNER = re.compile(r"支付|付款|缴费|缴税|购买|下单|结算|充值|注
 AGREE = re.compile(r"同意|接受|条款|声明|承诺|授权|协议|隐私|知悉|知晓|知情|已阅读|已读|阅读并|属实|真实|保证|允许|签署|异议|愿意|自愿|服从|遵守|承担|agree|accept|consent|\bterms\b|declar|certif|privacy|"
                    r"\bconfirm|authori[sz]|have read|acknowledge|i understand|undertake|comply|abide|\ballow\b|permission", re.I)
 AGREE_HOW = "同意、声明这一类用 fill 填「勾上」（选项写那一项的字），basis 写 guess，source 写为什么要勾。程序会弹框请用户点头，他点了才勾；不要在对话里另外问他。"
-SIGN = re.compile(r"签名|签字|签署|signature|\bsign\b|initials", re.I)
+SIGN = re.compile(r"签名|签字|签署|signature|\bsign\b(?![ -]?(?:in|up|on|out)\b)|initials", re.I)
+ANSWER = re.compile(rf"{YES_NO.pattern}|是的|不是|有的|没|需要|不需要|不用|y|n|none", re.I)                 # 是、否这类回答：一处出处都没有的，弹框问
+CONSENT = re.compile(r"同意|接受|授权|允许|愿意|自愿|agree|accept|consent|authori[sz]|\ballow\b|permission", re.I)      # 问的是同不同意：没依据就答「否」，不用问
+KNOWS = re.compile(r"明白|了解|知道|清楚|理解|将被|会被|\b(?:understand|aware|(?:will|may) be)\b", re.I)                    # 「我明白信息不实将被拒签」：说的是后果，不是他有没有过
+# 健康、犯罪、拒签、逾期、驱逐：答错就是假的，不许猜
+GRAVE = re.compile(r"健康|身体|疾病|患病|[患生得]过?病|病史|传染|过敏|残疾|怀孕|孕[期妇]|妊娠|手术|精神(?:病|障碍|状况)|犯罪|刑事|案底|前科|判刑|定罪|逮捕|被捕|拘留|违法|处罚|诉讼|拒签|拒绝入境|被拒|逾期|滞留|驱逐|遣返|遣送|吊销|非法|恐怖|吸毒|毒品"
+                   r"|health|medical|disease|illness|disab|pregnan|allerg|crim|convict|arrest|offen[cs]e|refus|\bdenied\b|overstay|deport|removed from|terror|\bdrugs?\b", re.I)
 REFUSED = re.compile(r"(?:我)?(?:否|不|不是|不同意|不接受|不愿意?|不需要|不要|不用|不授权|不允许|不参加|不服从|拒绝|无|没有|无需|暂不同意)|no|none|never|n|disagree|decline|reject|refuse|no,? thank(?:s| you)"
                      r"|i (?:disagree|decline|refuse)|(?:i )?(?:do not|don't) (?:agree|accept|consent|authori[sz]e|allow)", re.I)      # 同意的事上选了这几样，整个就是这几个字的，才算没同意；认不出的当同意，弹框
 AGAINST = re.compile(r"(?:不|未|拒绝|反对)(?:想|愿意?|希望|再)?(?:同意|接受|接收|授权|允许|参加|分享|共享|公开|使用|收到)|(?<!被)拒绝(?!入境|过|签)|反对|\bopt(?:ing)?[ -]?out\b|\b(?:do not|don't|not)\b[^.?!]{0,20}\b(?:agree|accept|consent|allow|share|contact|send|receive|use|want)\b"
@@ -642,6 +648,9 @@ def fill(a: dict, st: dict) -> dict:
     kind, cites, exact = (GUESS, [], True) if agree else basis(a, i, st["text"], check or bool(YES_NO.fullmatch(value.strip())))      # 同意的事不查出处：他点头才算
     if not agree and (why := bidden(i, value, cites, a["source"], st)):
         raise Stop(why)
+    his, answer = [c for c in cites if "id" in c or "t_ms" in c], ANSWER.fullmatch(tidy)
+    if not agree and value != "不勾" and not (check and KNOWS.search(label)) and (GRAVE.search(label) or (pick or answer) and GRAVE.search(i["group"])) and not (his and exact) and not any(GRAVE.search(c["line"]) for c in his):
+        raise Stop(f"「{label}」只有用户知道，不能猜，网页上写的、别的事上推的都不算。空着，把这一页别的都填好，再停下来一次问清；他说了照他的话填。")
     said = by_expert(a["source"]) if a["basis"] == GUESS and not agree else []
     if a["basis"] == GUESS and not (cites and exact) and not agree:
         ask, number = personal(i, value), RUN5.search(CLOCK.sub("年", DATE.sub("年", digits(value))))
@@ -658,7 +667,12 @@ def fill(a: dict, st: dict) -> dict:
         return out | {"decision": "ask", "host": i["host"], "why": f"要往 {i['host']} 上填「{label}」：{value}。这个网站你没点过名。"}
     if agree:
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上" + (f"{'勾上' if value == '勾上' else '不勾'}「{label}」" if check else f"把「{label}」{'选' if pick else '填'}成「{value}」") + "。同意的事要你点头。"}
-    if i["choice"] is None and not i["options"] and not check and SIGN.search(label) and not DATE_FIELD.search(label):
+    name = f"{i['group']} / {label}" if i["group"] else label
+    if value == "勾上" and check and not any(len(flat(label)) > 1 and stated(label, c["line"]) for c in his):
+        return out | {"decision": "ask", "why": f"要在 {i['host']} 上勾上「{name}」。你没说过要勾这一项，要你点头。"}
+    if answer and not his and not (REFUSED.fullmatch(tidy) and CONSENT.search(asked)):
+        return out | {"decision": "ask", "why": f"要在 {i['host']} 上把「{name}」{'选' if pick else '填'}成「{value}」：没有依据，是猜的。对的话你点头。"}
+    if i["choice"] is None and not i["options"] and not check and SIGN.search(f"{label} {i['group']}") and not DATE_FIELD.search(label):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上签名：「{label}」填「{value}」。签名要你点头。"}
     return out
 
