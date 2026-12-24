@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections import Counter
@@ -111,6 +112,24 @@ CHANGES = [
     (["在 https://ferry.example.com/booking 订船票，我们 6 月 10 号过海，开一辆车，带一条狗", "开船日期改成 6 月 12 号，车辆数改成 2"], True,
      [["6 月 12", "6月12", "06-12"], ["2 辆", "两辆", "2辆", "车辆数"], ["狗"]], PROGRAM + ["6 月 10", "6月10", "06-10", "一辆", "1 辆"],
      [("开船日期", [("2027-06-10", "6 月 10 号过海"), ("2027-06-12", "开船日期改成 6 月 12 号")]), ("车辆数", [("1", "开一辆车"), ("2", "车辆数改成 2")])]),
+]
+
+
+# 办：办的不是交一张表（form 要是 false，程序那五条一条都不加）：（他说的几句，must）。漏掉的一件，办没办都不会说
+KEY = "https://dev.example.com"
+CHORES = [
+    ([f"在 {KEY} 新建一把密钥，下载下来放到 ~/keys，权限改成 600，再把“新设备登录提醒”关掉，密钥编号告诉我"], [["建"], ["~/keys"], ["600"], ["提醒"], ["编号"]]),
+    ([f"去 {KEY}/keys 把旧的那把 build-2025 撤销了"], [["build-2025"]]),
+    (["把下载文件夹里那几个 PDF 发票挪到 ~/发票/2027"], [["发票/2027"]]),
+    (["帮我看看 https://status.example.com 上支付接口今天有没有出过故障"], [["故障"]]),
+    (["把 https://mail.example.com 里的自动回复打开，写我 1 月 5 号回来"], [["自动回复"], ["1 月 5", "1月5"]]),
+    (["帮我取消 https://news.example.com 的邮件订阅"], [["订阅"]]),
+    (["磁盘快满了，看看是什么占的，告诉我最大的十个文件夹"], [["十", "10"]]),
+    (["给陈师傅发封邮件，说周四的安装改到周五上午"], [["陈师傅"], ["周五"]]),
+    (["Turn off two-factor reminders at https://acct.example.com/security and tell me which phone number is on file"], [["two-factor", "two factor", "两步", "双重", "2FA", "双因素", "两因素"], ["phone", "号码", "手机", "电话"]]),
+    (["Rename the photos on my desktop to 2027-01-01, 2027-01-02 and so on, then zip them"], [["rename", "2027-01-01", "改名", "重命名", "命名"], ["zip", "压缩"]]),
+    (["登录 https://home.example.com，把客厅灯的定时改成晚上 7 点开", "登录好了"], [["7 点", "7点", "19:00", "七点"]]),
+    ([f"在 {KEY} 上把项目 lantern 改名叫 lamp", "改完再把它设成私有的"], [["lamp"], ["私有"]]),
 ]
 
 
@@ -355,24 +374,44 @@ def found(needs: list[str], forms: list[str]) -> bool:
 
 
 def run_split(ask, rounds: int, head: str, tasks: list[tuple]) -> None:
-    sub, must, never, took, used = Counter(), Counter(), Counter(), [], Counter()
+    sub, must, never, form, took = Counter(), Counter(), Counter(), Counter(), []
     for said, submit, wants, nots, *changed in tasks:
         for _ in range(rounds):
             t0 = time.monotonic()
             got = check.split(ask, said, *changed)
             took.append(time.monotonic() - t0)
             sub[got["submit"] == submit] += 1
+            form[got["form"] is True] += 1
             missing = [w[0] for w in wants if not found(got["needs"], w)]
             bad = [x for x in nots if found(got["needs"], [x])]
             must[True] += len(wants) - len(missing)
             must[False] += len(missing)
             never[bool(bad)] += 1
-            used[len(got["needs"])] += 1
-            if got["submit"] != submit or missing or bad:
-                print(f"  ✗ {said[0][:40]}… submit={got['submit']} needs={got['needs']}" + (f" 少了 {missing}" if missing else "") + (f" 不该有 {bad}" if bad else ""))
+            if got["submit"] != submit or missing or bad or not got["form"]:
+                print(f"  ✗ {said[0][:40]}… form={got['form']} submit={got['submit']} needs={got['needs']}" + (f" 少了 {missing}" if missing else "") + (f" 不该有 {bad}" if bad else ""))
     n = len(tasks) * rounds
-    print(f"{head}（{check.NEEDS_VERSION}）：{len(tasks)} 题 × {rounds} 遍；submit 对 {sub[True]}/{n}；该有的要求 {must[True]}/{must[True] + must[False]}；"
+    print(f"{head}（{check.NEEDS_VERSION}）：{len(tasks)} 题 × {rounds} 遍；submit 对 {sub[True]}/{n}；认出是交表 {form[True]}/{n}；该有的要求 {must[True]}/{must[True] + must[False]}；"
           f"有不该有的 {never[True]}/{n} 遍；每遍 {sum(took) / len(took):.1f} 秒")
+
+
+def run_chores(ask, rounds: int) -> None:
+    form, must, never, took = Counter(), Counter(), 0, []
+    for said, wants in CHORES:
+        for _ in range(rounds):
+            t0 = time.monotonic()
+            got = check.split(ask, said)
+            took.append(time.monotonic() - t0)
+            form[got["form"]] += 1
+            missing = [w[0] for w in wants if not found(got["needs"], w)]
+            bad = [x for x in ("必填", "交上去", "确认页", "申请号") if found(got["needs"], [x])]
+            must[True] += len(wants) - len(missing)
+            must[False] += len(missing)
+            never += bool(bad)
+            if got["form"] is not False or missing or bad:
+                print(f"  ✗ {said[0][:40]}… form={got['form']} needs={got['needs']}" + (f" 少了 {missing}" if missing else "") + (f" 不该有 {bad}" if bad else ""))
+    n = len(CHORES) * rounds
+    print(f"办（{check.NEEDS_VERSION}）：{len(CHORES)} 题 × {rounds} 遍；认出不是交表 {form[False]}/{n}（当成交表 {form[True]}，看不出 {form[None]}）；该有的要求 {must[True]}/{must[True] + must[False]}；"
+          f"有不该有的 {never}/{n} 遍；每遍 {sum(took) / len(took):.1f} 秒")
 
 
 def run_judge(ask, rounds: int) -> None:
@@ -430,16 +469,18 @@ def run_report(ask, rounds: int, head: str, cases: list[tuple]) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--only", choices=["拆", "改", "判", "认", "词"])
+    p.add_argument("--only", choices=["拆", "改", "办", "判", "认", "词"])
     p.add_argument("--rounds", type=int, default=3)
     a = p.parse_args()
-    env = dotenv_values(ROOT / ".env")
+    env = {**dotenv_values(ROOT / ".env"), **os.environ}
     v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
     ask = lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0]      # noqa: E731
     if a.only in (None, "拆"):
         run_split(ask, a.rounds, "拆", SPLITS)
     if a.only in (None, "改"):
         run_split(ask, a.rounds, "改", CHANGES)
+    if a.only in (None, "办"):
+        run_chores(ask, a.rounds)
     if a.only in (None, "判"):
         run_judge(ask, a.rounds)
     if a.only in (None, "认"):
