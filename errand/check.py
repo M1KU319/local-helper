@@ -266,7 +266,7 @@ def requirements(needs: dict, form: bool, shown: bool) -> list[dict]:
 
 
 def bare(text: str) -> str:
-    """给模型看的一段：去掉写给 AI 的句子、快照里的编号。"""
+    """给模型看的一段：去掉快照里的编号。"""
     return re.sub(r"[ \t]*\[(?:ref|cursor)=[^\]\n]*\]", "", text)
 
 
@@ -874,14 +874,12 @@ def told(v: dict, needs: dict) -> str:
     return "\n".join(out + part("确认页上写着：", got["lines"]) + [human(x, got["names"]) for x in got["later"]])
 
 
-HIDDEN, UNREAD = "这一页还有没滚到、没点开的", "整页没看全，也没找过它"                                  # 它说没有，凭什么不算
-THEN = {HIDDEN: "看过了再说", UNREAD: "先 find 找一遍"}                                                     # 该怎么办，只写给模型
+UNREAD = "整页没看全，也没找过它"                                  # 它说没有，凭什么不算；该怎么办只写给模型（back）
 
 
 def doubts(said: dict, shown: str, names: dict[str, str]) -> list[str]:
-    """它说的话查出来的：没找到依据、又要紧的几句（最多 SHOWN 句），说不能、只能照的是网页上哪一句，编号是从图上看的，没查成（shown 里已经写了的不再写）。"""
+    """它说的话查出来的：没找到依据、又要紧的几句（最多 SHOWN 句），编号是从图上看的，没查成（shown 里已经写了的不再写）。"""
     return part("这几句我没找到依据：", [f"「{x['claim']}」：{human(x['why'], names)}" for x in said["loose"] if x["must"]][:SHOWN]) \
-        + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]]) \
         + [f"「{x['claim']}」是从 {x['file']} 上看的，程序没法对，你核对一下" for x in said["eyes"]] \
         + ([f"它这一轮的话没查有没有依据：{why}"] if said["error"] and (why := plain(said["error"])) not in shown else [])
 
@@ -891,7 +889,7 @@ def back(v: dict, said: dict, last: bool) -> str:
     (unmet, unknown), loose, plainly = lacking(v["requirements"]), [x for x in said["loose"] if x["must"]], lambda x: human(x, v["got"]["names"])          # noqa: E731
     out = [{DONE: "查过了：办完了。", UNDONE: "查过了：没办完。", LOOK: "查过了：说不准办完没有。", WAIT: "查过了：填好了，只差交。用户叫你先别交，现在不要交，等他说。"}.get(v["verdict"], "查过了：用户没有要办的事。")]
     out += [f"- {head}：{r['text']}（{plainly(r['reason'])}）" for head, rs in (("没办到", unmet), ("看不出", unknown)) for r in rs] * (v["verdict"] != WAIT) + [f"- {plainly(x)}" for x in v["why"]]
-    out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" + (f"。{THEN[x['why']]}，或者改说「没看到」" if x["why"] in THEN else "") for x in loose]) if loose else []
+    out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" + "。先 find 找一遍，或者改说「没看到」" * (x["why"] == UNREAD) for x in loose]) if loose else []
     out += [f"这段话有没有依据没查成（本机模型{'没回话' if said['error'].startswith(OFF) else '答得不对'}）：没把握的不要说死。"] if said["error"] else []
     if any(e.startswith(OFF) for es in (v["judge"] or {}).get("errors", []) for e in es) or any(x == plain(OFF) for x in v["why"]):
         out.append("本机模型没回话，没查完。不用再来 check：照实告诉用户做了什么、这次没查成，停下来。")

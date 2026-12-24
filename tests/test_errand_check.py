@@ -1617,10 +1617,10 @@ def test_not_sure_it_is_a_form(run: Run) -> None:
 def test_the_order_of_what_he_is_told(check) -> None:
     reqs = asked_for("选加急")
     check.set_(reqs[0], "unmet", "没选")
-    said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的", "must": True}, {"claim": "页面是英文的", "why": "引不出哪一处这么写着", "must": False}], "quoted": [{"claim": "不能退", "line": "发车前不能退票"}], "eyes": [{"claim": "BK2026", "file": "~/a.png"}], "error": None}
+    said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的", "must": True}, {"claim": "页面是英文的", "why": "引不出哪一处这么写着", "must": False}], "eyes": [{"claim": "BK2026", "file": "~/a.png"}], "error": None}
     v = check.conclude(reqs, []) | {"requirements": reqs, "got": {"number": None, "lines": [], "later": [], "names": {}}, "judge": None}
     assert [*check.told(v, {}).splitlines(), *check.doubts(said, "", {})] == [
-        "没办完。差：选加急（没选）", "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "它说不能、只能，照的是网页上的这一句：", "  · 「不能退」：「发车前不能退票」", "「BK2026」是从 ~/a.png 上看的，程序没法对，你核对一下"]
+        "没办完。差：选加急（没选）", "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "「BK2026」是从 ~/a.png 上看的，程序没法对，你核对一下"]
     more = "没做的去做完，再来 check。做了的，说清是哪一步、在哪看得到。已经交过、发过、付过的不要再来一次。只有用户能办的，写清楚要他做什么。都改好了，把那段话说给用户。"
     lines = ["查过了：没办完。", "- 没办到：选加急（没选）", "你打算说的话里，这几句没找到依据：", "- 「都好了」：没有一步是做这件事的"]
     assert check.back(v, said, False).splitlines() == [*lines, more] and check.back(v, said, True).splitlines()[:4] == lines and "不再查" in check.back(v, said, True).splitlines()[4]

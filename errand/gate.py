@@ -1457,7 +1457,7 @@ def keep(g: dict, shown: str) -> None:
         return
     st, n = load("state.json"), order().index(g["id"]) + 1
     box = st.get("dialog")
-    p = {"n": n, "t_ms": now(), "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": box["message"] if box else st.get("text") if WHOLE.search(shown) else None, "dialog": box, "more": st.get("more"), "shown": shown}
+    p = {"n": n, "t_ms": now(), "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": box["message"] if box else st.get("text") if WHOLE.search(shown) else None, "dialog": box, "shown": shown}
     add("pages.jsonl", p)
     ledger("errand.page", f"{RUN.name}/o{n}", p["t_ms"], {k: v for k, v in p.items() if k != "t_ms"})
 
@@ -1697,8 +1697,8 @@ def proof(ss: list[dict], pages: dict[str, dict], reply: str = "", told: bool = 
 
 
 def examined(reply: str, ss: list[dict], pages: dict[str, dict], waits: Waits) -> dict:
-    """这段话有没有依据（claims.py）：loose 没找到依据的几句、quoted 拿网页上的一句说做不到的、eyes 编号是从图上看的、error 没查成的原因。"""
-    out = {"loose": [], "quoted": [], "eyes": [], "error": None}
+    """这段话有没有依据（claims.py）：loose 没找到依据的几句、eyes 编号是从图上看的、error 没查成的原因。"""
+    out = {"loose": [], "eyes": [], "error": None}
     if reply.strip():
         try:
             out |= claims.checked(waits.ask("claims", claims.VERSION, WORDS), reply, ss, pages, {k: x for k, x in proof(ss, pages, reply).items() if k[0] != "a"})
@@ -1772,7 +1772,7 @@ def ending(d: dict, last: str) -> dict:
         return {"decision": "block", "reason": "先叫 check，say 写你打算对用户说的整段话。照它回的改好，再说给用户。"}
     known = {x: claims.repeats(x, claims.sentences(fresh["say"]) if fresh else []) for x in claims.sentences(last)}                      # 最后说的每一句 → 就是查过的哪一句
     again = orders.flat(last + "".join(y for y in known.values() if y))
-    now_ = {"loose": [], "quoted": [], "eyes": [], "error": None} | ({k: [x for x in fresh[k] if orders.flat(x["claim"]) in again] for k in ("loose", "quoted", "eyes")} | {"error": fresh["error"]} if fresh else {})
+    now_ = {"loose": [], "eyes": [], "error": None} | ({k: [x for x in fresh[k] if orders.flat(x["claim"]) in again] for k in ("loose", "eyes")} | {"error": fresh["error"]} if fresh else {})
     at, n, checked, text = now(), len(replies()) + 1, bool(fresh), ""
 
     def record() -> None:
@@ -1785,7 +1785,7 @@ def ending(d: dict, last: str) -> dict:
     if (fresh or not acted) and (new := [x for x, was in known.items() if not was and not claims.vague(x) and (claims.CANT.search(x) or (fresh or news) and claims.MADE.search(x))]):
         record()
         more = examined("\n".join(new), ss, pages, Waits(QUICK))
-        now_, checked = {k: now_[k] + more[k] for k in ("loose", "quoted", "eyes")} | {"error": now_["error"] or more["error"]}, True
+        now_, checked = {k: now_[k] + more[k] for k in ("loose", "eyes")} | {"error": now_["error"] or more["error"]}, True
     out = [v["told"] if fresh and v["turn"] == t else check.UNCHECKED if acted and not fresh else ""]
     if fresh and any(e["obs"] == f"a{n}" for r in v["requirements"] for e in r["evidence"]):          # 照「告诉过他」算办到的：查的时候写了、最后没说的，程序替它说
         out += check.part("它没说给你的：", claims.left_out(fresh["say"], last, [x["claim"] for x in fresh["loose"] if x["must"]]))
