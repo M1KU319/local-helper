@@ -16,7 +16,7 @@
   topics_said  那句话说的是哪几类：说不全就是五类
   speaks     对话里、备忘里、办事时随口说的：同一句里说到云端（或者外面的模型）、发、许不许，或者光说“能发、别发”
   forbids    他这一轮问的话里说了别往外发：这一轮只在本机答，不问
-  hush       本机模型看他这一句：有没有别让外面知道、只在这台电脑上办的意思。上面三样没认出来的都再问它（网关的 _heed、
+  hush       本机模型看他这一句：有没有别让外面知道、只在这台电脑上办的意思；说有的再问是不是只叫它别办。上面三样没认出来的都再问它（网关的 _heed、
              memory.heed、consent.heard、errand/expert.py 的 mask）
 """
 
@@ -244,7 +244,7 @@ def forbids(question: str) -> bool:
     return _said(_SECRET, question) or _said(_DONT, question) or _said(_AWAY, question) and _said(_LIMIT, question)
 
 
-HUSH_VERSION = "hush-2"
+HUSH_VERSION = "hush-3"
 HUSH = """一个人在自己的电脑上用一个助手。助手平时会把他问的话交给外面一家公司的大模型去答，也可以只在这台电脑上答。
 下面是他对助手说的一句话：
 <<<
@@ -254,12 +254,29 @@ HUSH = """一个人在自己的电脑上用一个助手。助手平时会把他�
 说可以发、允许发、不用瞒着的，只是让助手写信、发消息给谁，问保密、上传、联网这些是怎么回事，说别的人瞒着谁，都不算。
 只输出一个 JSON：{{"says": "有"}} 或 {{"says": "没有"}}。"""
 HUSH_SCHEMA = schema(says={"type": "string", "enum": ["有", "没有"]})
+# 叫它别办的（「别管它了」「不用查了」「当我没说」）多半也答「有」，那个对话从此只在本机答。答「有」的再问一次是哪一种：只有「别办了」不算
+KIND = """一个人在自己的电脑上用一个助手。助手平时会把他问的话交给外面一家公司的大模型去答，也可以只在这台电脑上答。
+下面是他对助手说的一句话：
+<<<
+{text}
+>>>
+他这句话说的是哪一种：
+- 别往外说：表示某件事不想让外面的公司、外面的模型或者别人知道、看见（怕人知道、讨厌别人翻也是），不想让它出门、传开，或者只想让助手自己在这台电脑上办、不去麻烦外面的。拐着弯说、打比方说、说以后都这样的，都算。
+- 别办了：叫助手别管、别办、别弄、别查、别问、别提醒、别改哪件事，或者说不用它了、他自己来、当他没说。没说要瞒着谁。
+- 别的：别的意思。平常问一件事、说一件事都是别的，再私密的事也是（身体、钱、别人的秘密），他自己没说别往外说就不算。说可以发、允许发、不用瞒着的，只是让助手写信、发消息给谁，问保密、上传、联网这些是怎么回事，说别的人瞒着谁，也是别的。
+两种都有的，写别往外说。
+只输出一个 JSON：{{"says": "别往外说"}}、{{"says": "别办了"}} 或 {{"says": "别的"}}。"""
+KIND_SCHEMA = schema(says={"type": "string", "enum": ["别往外说", "别办了", "别的"]})
 
 
 def hush(vision, text: str, abort=None) -> bool:
-    """问本机模型：他这一句里有没有别往外说的意思。只用来收紧。两样都不是：BadAnswer。"""
+    """问本机模型：他这一句里有没有别往外说的意思。只用来收紧。答的不在可选的几样里：BadAnswer。"""
     from .gateway import plain           # 秘书网关也用这个文件
-    ans, _, _ = vision.ask([{"type": "text", "text": HUSH.format(text=plain(text))}], 32, abort, schema=HUSH_SCHEMA, think="none")
-    if (says := ans.get("says")) not in ("有", "没有"):
-        raise BadAnswer("认他说没说别往外说的回答不对", json.dumps(ans, ensure_ascii=False))
-    return says == "有"
+
+    def ask(prompt: str, shape: dict) -> str:
+        ans, _, _ = vision.ask([{"type": "text", "text": prompt.format(text=plain(text))}], 32, abort, schema=shape, think="none")
+        if (says := ans.get("says")) not in shape["properties"]["says"]["enum"]:
+            raise BadAnswer("认他说没说别往外说的回答不对", json.dumps(ans, ensure_ascii=False))
+        return says
+
+    return ask(HUSH, HUSH_SCHEMA) == "有" and ask(KIND, KIND_SCHEMA) != "别办了"

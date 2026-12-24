@@ -216,6 +216,8 @@ VISA = {"items": [{"what": "办签证", "topic": "身份和居留", "whose": "�
 def local(names: list[tuple[str, str]] = (), private: dict | None = None, people: str = "", hush: str = "没有"):
     """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事、他说没说别往外说（hush）。"""
     def answer(text: str) -> dict:
+        if "他这句话说的是哪一种" in text:
+            return {"says": "别往外说"}
         if "不想让外面的公司、外面的模型或者别人知道" in text:
             return {"says": hush}
         if "每一处都标了编号" in text:

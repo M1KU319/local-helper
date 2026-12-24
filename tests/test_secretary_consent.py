@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 from late import Job
-from test_secretary import ASKED, CORRECT, CUT, HUSH, REMEMBER, SENSITIVE, Lh, uid
+from test_secretary import ASKED, CORRECT, CUT, HUSH, KIND, REMEMBER, SENSITIVE, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_proactive import proactive
 
@@ -238,12 +238,25 @@ def test_nothing_of_the_sort_goes_on_as_before(lh, env):
     assert grants(lh)["health"] is True and "stay" not in head(env, conv, 2)
 
 
-@pytest.mark.parametrize("ans", [{"says": "不知道"}, {}, "{\"says\": \"没"], ids=["别的词", "空的", "断在半截"])
-def test_an_answer_that_cannot_be_read_sends_nothing(lh, env, ans):
+@pytest.mark.parametrize("kind,out", [("别办了", True), ("别的", False), ("别往外说", False)])
+def test_only_leave_it_be_is_let_go(lh, env, kind, out):
+    """第一问说有的，再问一次是哪一种：只是叫它别办的照常发，授权不动；另外两样都留在本机。只给它看他这一句。"""
+    c = lh.client()
+    conv = uid()
+    c.set_consent("health", True)
+    lh.local.answers |= {HUSH: says("别管它了"), KIND: {"says": kind}}
+    chat(lh, c, conv, "别管它了", cloud=["好。"] if out else None)
+    assert (lh.cloud.calls, grants(lh)["health"], head(env, conv, 1).get("stay")) == ((1, True, None) if out else (0, None, "now"))
+    assert [x.split("<<<\n", 1)[1].split("\n>>>", 1)[0] for x in lh.local.asked(KIND)] == ["别管它了"]
+
+
+@pytest.mark.parametrize("ask,ans", [(HUSH, {"says": "不知道"}), (HUSH, {}), (HUSH, "{\"says\": \"没"), (KIND, {"says": "没有"}), (KIND, {}), (KIND, "{\"says\": \"别")],
+                         ids=["别的词", "空的", "断在半截", "第二问别的词", "第二问空的", "第二问断在半截"])
+def test_an_answer_that_cannot_be_read_sends_nothing(lh, env, ask, ans):
     """对话里问的，回答不成样子：这一轮出错，什么都不发。"""
     c = lh.client()
     conv = uid()
-    lh.local.answers[HUSH] = ans
+    lh.local.answers |= {HUSH: {"says": "有"}, ask: ans}
     end = follow(c.send(conv, uid(), "今天星期几"))["end"]
     assert end["type"] == "error" and lh.cloud.calls == 0 and head(env, conv, 1)["status"] == "failed"
 
