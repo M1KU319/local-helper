@@ -284,6 +284,19 @@ def test_an_icon_in_a_row(visit) -> None:
     assert "inline-block" in t.state["title"] and "cursor" not in t.state["title"]
 
 
+def test_which_row_it_is_in(visit) -> None:
+    """一行一个「删除」：state 里记着它那一行、那一条、那张卡片里别的字，关卡靠它分得出删的是哪一个。没有字的，图标叫什么也记着。快照里不写。"""
+    key = "<button class=btn-del><i class='fa fa-trash'></i></button>"
+    t = visit(drawn("where", f"""<table><tr><th>名字</th><th>哪天</th><th></th></tr><tr><td>见：生产</td><td>2024-01-02</td><td><button>删表</button> <a href=/x>改</a></td></tr><tr><td><label><input type=checkbox> 见：旧测试</label></td><td>2023-03-04</td><td>{key}</td></tr></table>
+<ul><li><b>见：甲</b><div class=menu><ul><li><button>删条</button></li></ul></div><script>1</script><p style="display:none">没画出来</p></li></ul>
+<section><div class="card a"><h3>见：蓝卡</h3><p>建于五月</p><div><button>删卡</button></div></div><div class="card"><h3>见：红卡</h3><div><button>删卡二</button></div></div></section>
+<form><p>见：一大段说明{"，很长很长" * 100}</p><label>名字 <input name=who></label><button>保存</button></form><ul role=listbox><li role=option onclick="1">见：整行都能点</li></ul>"""))
+    row = {i["text"] or i["icon"]: i["row"] for i in t.state["items"].values() if i["role"] in ("button", "checkbox", "option", "link")}
+    assert row == {"删表": "见：生产 2024-01-02 改", "改": "见：生产 2024-01-02 删表", "见：旧测试": "2023-03-04", "fa-trash": "见：旧测试 2023-03-04", "删条": "见：甲", "删卡": "见：蓝卡 建于五月", "删卡二": "见：红卡", "保存": "", "见：整行都能点": ""}, row
+    [bin_] = [i for i in t.state["items"].values() if i["icon"] and i["role"] == "button"]
+    assert (bin_["text"], bin_["icon"], bin_["code"]) == ("", "fa-trash", "") and all(i["icon"] == i["code"] == "" for i in t.state["items"].values() if i["text"] and i["role"] == "button")
+
+
 def test_words_split_over_a_few_lines(visit) -> None:
     """一句话里夹着加粗、链接，表格的几格：快照里是挨着的几行，连起来找得到；隔得远的不算。"""
     t = visit(drawn("split", "<p>签证<b>费用</b>：每人 <a href=/x>60 英镑</a></p><table><tr><td>合计</td><td>（含税）</td><td>1900</td></tr></table>" + "<p>别的</p>" * 12 + "<p>尾款</p>"))
