@@ -356,7 +356,7 @@ def test_a_call_that_is_not_written_out(run: Run, halted: bool) -> None:  # noqa
         say, why = run.pre(tool, args)
         assert say == "deny" and why.startswith("没做：") and lacks in why and "写全了" in why, (tool, why)
     assert not run.rows("gate.jsonl") and len((run.d / "ledger.jsonl").read_text().splitlines()) == n
-    assert "程序出错" not in run.hook("Stop").get("systemMessage", "")
+    assert "程序出错" not in run.finish().get("systemMessage", "")
 
 
 def test_a_password_without_an_account(run: Run) -> None:  # noqa: F811
@@ -364,7 +364,7 @@ def test_a_password_without_an_account(run: Run) -> None:  # noqa: F811
     run.put("e1", T, "密码", secret="密码")
     run.pre("password", {"ref": "e1", "account": ""})
     run.post("mcp__errand__password", run.given, f"t{run.n}", "没做：Chrome 没有存着，他关了框")
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert "在「密码」填密码：" in say and "（账号" not in say, say
 
 
@@ -630,7 +630,7 @@ def test_the_wifi_password_is_not_written_down(run: Run) -> None:  # noqa: F811
         run.post("mcp__errand__run", run.given, f"t{run.n}", f"做了：跑完了，退出码 0。输出：\n{output}")
         assert last(f"t{run.n}")["output"] == "〔从钥匙串里打出来的，不记〕"
     Model.down = True
-    run.hook("Stop", last_assistant_message="是 Lighthouse42，另一个是 Harbour77，第 13 行。", stop_hook_active=True)
+    run.finish("是 Lighthouse42，另一个是 Harbour77，第 13 行。", stop_hook_active=True)
     assert next(r["payload"]["reply"] for r in reversed(Inbox.got) if r["kind"] == "errand.reply") == "是 〔密码〕，另一个是 〔密码〕，第 13 行。" and not [x for x in ("Lighthouse42", "Harbour77") if x in (run.d / "ledger.jsonl").read_text()]
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import pty
@@ -84,11 +86,12 @@ def grounds(text: str, **more) -> dict:
 
 
 class Model(BaseHTTPRequestHandler):
-    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503。
+    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503；slow 是几秒以后才回。
     prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
     prompts: list[str] = []
     formats: list[dict] = []
     down = False
+    slow = 0
     answer = None
     press: dict = {}
     brake: dict = {}
@@ -108,6 +111,8 @@ class Model(BaseHTTPRequestHandler):
             return {"quote": "", "he": "free"} | Model.brake
         if "自己的网站" in text:
             return {"own": "yes"}
+        if "把每一句归类" in text:
+            return {"claims": [{"s": int(n), "claim": x, "kind": "plan", "step": 0, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""} for n, x in re.findall(r"^(\d+)\. (.+)$", text.split("助手说的：\n")[1].split("\n\n助手做过的")[0], re.M)]}
         return {"form": "yes", "form_said": re.search(r"^1\. (.+)", text, re.M)[1], "submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"quote": "", "about": "", "todo": "", "left": "nothing"} if "- quote：" in text else {"requirements": []}
 
     def do_POST(self) -> None:
@@ -116,6 +121,7 @@ class Model(BaseHTTPRequestHandler):
         Model.prompts.append(text)
         Model.formats.append(body["response_format"])
         ans = (Model.answer or Model.plain)(text)
+        time.sleep(Model.slow)
         out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
         self.send_response(503 if Model.down else 200)
         self.send_header("Content-Length", str(len(out)))
@@ -132,7 +138,7 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
-    Model.prompts, Model.formats, Model.down, Model.answer, Model.press, Model.brake = [], [], False, None, {}, {}
+    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake = [], [], False, 0, None, {}, {}
     return server
 
 
@@ -155,7 +161,7 @@ def inbox():
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
     Inbox.got, Inbox.facts, Inbox.down, Inbox.bad, Inbox.erased, Inbox.go = [], [], False, False, False, None
-    Model.prompts, Model.formats, Model.down, Model.answer, Model.press, Model.brake = [], [], False, None, {}, {}
+    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake = [], [], False, 0, None, {}, {}
 
 
 class Run:
@@ -176,8 +182,26 @@ class Run:
         return json.loads(p.stdout) if p.stdout else {}
 
     def gate(self, event: str, **more) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "gate.py"], cwd=ERRAND, env=self.env, text=True, capture_output=True,
-                              input=json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "s########0", **more}))
+        """他说话的那一次替后台拆要求的占着锁（needs.lock）：不另起进程去叫假模型，要求到 check 的时候才拆。量后台的见 test_errand_ending.py。"""
+        with (self.d / "needs.lock").open("a") if event == "UserPromptSubmit" and self.d.exists() else contextlib.nullcontext() as f:
+            if f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+            return subprocess.run([sys.executable, "gate.py"], cwd=ERRAND, env=self.env, text=True, capture_output=True,
+                                  input=json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "s########0", **more}))
+
+    def check(self, say: str = "", **more) -> str:
+        """它叫一次 check（browser.mjs 起的那个进程）：回给模型的话。"""
+        (self.d / "state.json").write_text(json.dumps(self.state))
+        self.n += 1
+        self.hook("PreToolUse", tool_name="mcp__errand__check", tool_input={"say": say}, tool_use_id=f"t{self.n}", **more)
+        p = subprocess.run([sys.executable, "gate.py", "check"], cwd=ERRAND, env=self.env, text=True, capture_output=True, input=say)
+        assert p.returncode == 0, p.stderr
+        return p.stdout.strip()
+
+    def finish(self, say: str = "", **more) -> dict:
+        """它先 check，再把这段话说给他，停下来：一轮末尾他看到的。"""
+        self.check(say, **{k: v for k, v in more.items() if k == "prompt_id"})
+        return self.hook("Stop", **({"last_assistant_message": say} if say else {}), **more)
 
     def facts(self) -> Run:
         row = lambda i, line: {"id": i, "line": line, "created_ms": DAY, "changed_ms": DAY + (86_400_000 * 3 if i == "f9" else 0)}
@@ -1127,20 +1151,20 @@ def test_a_short_answer_is_to_what_it_just_asked(run: Run) -> None:
     row = lambda: Inbox.got[-1]["payload"]                                                                                  # noqa: E731
     none = lambda: run.pre("fill", {"ref": "e1", "value": "没有", "basis": "said", "source": "没有"})[0]                    # noqa: E731
     run.put("e1", T, "有无犯罪记录").put("e2", "button", "立即支付", form=POST)
-    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    run.finish("你有没有犯罪记录？")
     says("先填别的", 1)
     assert row()["asked"] == "你有没有犯罪记录？"
-    run.hook("Stop", last_assistant_message="好。还有别的要求吗？")
+    run.finish("好。还有别的要求吗？")
     says("没有", 2)
     assert row()["asked"] == "好。还有别的要求吗？" and none() == "deny"
     assert run.pre("click", {"ref": "e2"})[0] == "ask"                                                                      # 弹着付钱的框，他按了停：没有 Stop，这一问不算
     says("没有", 3)
     assert "asked" not in row() and none() == "deny"
-    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    run.finish("你有没有犯罪记录？")
     run.hook("SessionEnd", reason="clear")                                                                                  # 屏幕上已经没有那一问了
     says("没有", 4)
     assert none() == "deny"
-    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    run.finish("你有没有犯罪记录？")
     says("没有", 5)
     assert none() == "allow"
 
@@ -1663,11 +1687,11 @@ def test_after_a_no_it_is_not_asked_again_until_he_speaks(run: Run) -> None:
 
 
 def test_noted_is_told_once(run: Run) -> None:
-    first = run.hook("Stop")["systemMessage"]                                                       # 每一轮末尾都说办完了没有
+    first = run.finish()["systemMessage"]                                                       # 每一轮末尾都说办完了没有
     assert first.startswith("没办完。") and "记下了" not in first
     (run.d / "noted.txt").write_text("妈妈叫王芳\n")
-    assert run.hook("Stop")["systemMessage"] == first + "\n这一轮记下了 1 条：妈妈叫王芳"
-    assert run.hook("Stop")["systemMessage"] == first
+    assert run.finish()["systemMessage"] == first + "\n这一轮记下了 1 条：妈妈叫王芳"
+    assert run.finish()["systemMessage"] == first
 
 
 @pytest.mark.parametrize("args", [["-p", "填表"], ["填表", "--yolo"], ["填表"]], ids=["带 -p", "带别的参数", "不在终端里"])
@@ -1789,7 +1813,7 @@ def test_half_letters_and_nul_never_stop_the_ledger(run: Run) -> None:
     assert run.put("e1", T, "递签城市").pre("fill", {"ref": "e1", "value": f"上海{HALF}\0", "basis": "guess", "source": f"没写{HALF}"})[0] == "allow" and run.given["value"] == "上海\ufffd"
     run.pre("look", {})
     run.post("mcp__errand__look", {}, "t2", f"网址：https://{SITE}/apply\n标题：a\n好{HALF}\0的")
-    run.hook("Stop")
+    run.finish()
     assert (last("s2")["said"], last("t1")["value"], last("o2")["shown"][-3:], last("needs")["needs"]) == ("备注写\ufffd明天到", "上海\ufffd", "好\ufffd的", ["备注写\ufffd明天到"])
     assert load(run, "sent.json")["n"] == len(run.rows("ledger.jsonl"))
 
@@ -1810,7 +1834,7 @@ def test_odd_line_breaks_do_not_cut_a_record(tmp_path: Path) -> None:
     assert run.filled("e1", "2027-03-01", "said", "2027-03-01")[0] == "allow"
     run.hook("UserPromptSubmit", prompt=odd, submitted_prompt=odd, prompt_id="s########1")
     (run.d / "noted.txt").write_text(f"他说过「{odd}」\n妈妈叫王芳\n")
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.startswith("没办完。") and f"这一轮记下了 2 条：他说过「{odd}」；妈妈叫王芳" in say
     assert [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"] == [SAID + "。" + odd, odd]
     assert next(r["payload"]["words"] for r in Inbox.got if r["kind"] == "errand.page").endswith(odd)
@@ -1831,11 +1855,11 @@ def one_errand(d: Path, cut: str = "", back: str = "") -> list[dict]:
     (d / "used.jsonl").write_text('{"pass": "旧的", "t": 1}\n')
     (d / "g1.json").write_text(json.dumps({"id": "g1", "t_ms": 1, "session": "s", "turn": 0, "state": "done", "question": "编的"}))
     run.filled("e1", "ZHANG", "about_me", "f1")
-    run.hook("Stop")
+    run.finish()
     old = (d / back).read_text() if back else None
     run.filled("e2", "2027-03-01", "said", "2027-03-01")
     run.hook("UserPromptSubmit", prompt="职业写会计", submitted_prompt="职业写会计", prompt_id="s########1")
-    run.hook("Stop")
+    run.finish()
     if cut in LINES:
         with (d / cut).open("ab") as f:
             f.write('{"t_ms": 1, "text": "写到一'.encode()[:-1])                         # 断在一个字的中间
@@ -1981,7 +2005,7 @@ def test_a_list_too_long_for_the_ledger_is_not_submitted(run: Run) -> None:
     say, why = run.pre("click", {"ref": "e2"})
     assert say == "deny" and "太长" in why and len(why) < 1000
     assert run.pre("fill", {"ref": "e3", "value": "上海", "basis": "guess", "source": "没写"})[0] == "allow" and (last("t1")["state"], last("t2")["state"]) == ("denied", "doing")
-    assert run.hook("Stop")["systemMessage"].startswith(("没办完", "要你看"))
+    assert run.finish()["systemMessage"].startswith(("没办完", "要你看"))
     run.hook("SessionEnd", reason="other")
     assert not run.d.exists()
 
@@ -2144,7 +2168,7 @@ def test_only_one_closes_a_folder(run: Run) -> None:
     os.close(d)
     both = [subprocess.Popen(over, cwd=ERRAND, env=run.env, stderr=subprocess.PIPE, text=True) for _ in range(3)]
     assert [(p.communicate()[1], p.returncode) for p in both] == [("", 0)] * 3 and not run.d.exists()
-    assert [r["kind"] for r in Inbox.got[n:]] == ["errand.verdict", "errand.run"]
+    assert [r["kind"] for r in Inbox.got[n:]] == ["errand.run"]
 
 
 def test_two_hooks_never_send_a_record_twice(run: Run) -> None:
@@ -2265,4 +2289,4 @@ def test_tools_do_nothing_when_the_gate_did_not_run(home: Path, tmp_path: Path) 
     got = {m["id"]: m["result"] for m in (json.loads(p.stdout.readline()) for _ in range(4))}
     p.stdin.close()
     assert p.wait(10) == 0
-    assert all(got[n]["isError"] and "关卡没有跑" in got[n]["content"][0]["text"] for n in (1, 2, 3))
+    assert all("关卡没有跑" in got[n]["content"][0]["text"] for n in (1, 2, 3))

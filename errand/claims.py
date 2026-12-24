@@ -1,4 +1,4 @@
-"""它停下来说的那段话有没有依据。gate.py 在每一轮末尾、判办完没有以前调它；除了 files，这里不读写文件。
+"""它对他说的那段话有没有依据。gate.py 的 check 工具在它说出口以前调；没 check 的一轮，末尾只查说做不到、没有的几句（CANT）。除了 files，这里不读写文件。
 
 用户看到过的三样：没点上，说「按过了」；网页上写着、它没看到，说「没有」；没人说过不行，说「只能」「不支持」。
 主要靠程序，模型只把每一句归类、找出它靠的是哪一步、哪一处：
@@ -13,7 +13,7 @@
       plan    接下来要做的、问他的、打招呼。带着「做成了」的字的重问一次
   · 笼统的话（「办好了」「都查过了」）不算一句声称，不查：办没办完归结论那一行管（vague）。
   · 没有依据的分两种。要紧的（must）：说做不到、没有、只能，拿不出依据；说做了哪一样，没有这一步、这一步没做成（只是看了、查了、又核对了一遍的不算哪一样）；和记录、网页写的相反（against）；编号、文件哪儿都没有。
-    只是没查到出处的（must 是假的）：记下来，不叫它重说、不列给他看——这一关自己也会错拦，叫它重说反而说错。
+    只是没查到出处的（must 是假的）：记下来，不告诉它、不列给他看——这一关自己也会错拦，叫它改反而说错。
 """
 
 from __future__ import annotations
@@ -109,6 +109,7 @@ INTO = re.compile(r"(?:到|进|在|成|为|去|→|->|\b(?:to|into|in|at|as)\b)\
 FILE = re.compile(r"[\w\-]+\.[A-Za-z][A-Za-z0-9]{1,4}(?![A-Za-z0-9])")          # 带后缀的文件名
 MOVES = re.compile(r"(?:^|[\s;&|(/])(?:mv|rm|trash|rename|unlink)\s")
 UNSEEN = re.compile(r"没(?:有)?(?:看|见|瞧|注意|发现|找)到?|(?:did|have|could)(?: not|n['’]t) (?:see|seen|find|found|notice|spot)|还没(?:看|找|查)", re.I)      # 说的是没看到，不是没有
+CANT = re.compile(r"没有|没[找看查]到|找不到|不存在|[不只才]能|只有|必须|做不[到了]|不(?:支持|允许|让|行)|[不无]法|\b(?:can(?:not|['’]t)|only|must|impossible|not possible|no way|unable|(?:does|do)(?:n['’]t| not) (?:have|support|allow)|there(?: is|['’]s| are) no)\b", re.I)          # 说做不到、没有的：一轮末尾有这些字的才查
 MADE = re.compile(r"(?:已经?|刚才?|都)[^，。；]{0,14}(?:了|好|完|成功)|(?:点|按|填|选|勾|传|下载|登录|打开|提交|交|发|删|建|创建|移|挪|搬|改|设|关|开|保存|存|撤销|取消|订|约|报|付|跑|装|写|复制)(?:好|完|到|上|成)?了|成功|搞定|弄好|办好"
                   r"|\bI(?:['’]ve| have)? (?:\w+ed|made|sent|put|set|got|built|wrote|ran)\b|\b(?:has|have|was|were|is|are) (?:now |been |already )*(?:\w+ed|done|sent|set|gone)\b", re.I)          # 说的是做成了的
 VAGUE = re.compile(r"(?:已经?|刚[才刚]?|现在|[都也全两三几一这那我你您给帮替把就是的了过再又下来回后跟说啦呢吧嗯处样件项个条遍步]|\d|全部|事情?|重新|照实|搞定|[办做弄完好成查看]|成功|处理|操作|结束|核对|检查|确认|以后|之后"
@@ -412,7 +413,6 @@ def kept(reply: str, loose: list[str]) -> str:
     return "\n".join(x for x in out if re.search(r"\w", x))
 
 
-def again(loose: list[dict]) -> str:
-    """叫它重说一次的那段话。他在屏幕上也看得到。"""
-    return "这几句没找到依据，改了再说一遍，别的照旧：\n" + "\n".join(f"- 「{x['claim']}」：{x['why']}" for x in loose) + \
-        "\n做得到的现在就去做（再点一次、find 找一遍、跑命令看一眼）；做不到的照实说没做成、不知道。说「不能」「只能」要抄网页的原句或者工具的原话，没看到的说「没看到」。"
+def left_out(say: str, last: str, loose: list[str]) -> list[str]:
+    """查过的那段话里带着编号、数、路径的几句，最后说出来的里面没有的：他看不到就等于没告诉他，由程序写给他。没找到依据的（loose）不写。"""
+    return [x for x in sentences(say) if any(flat(m) not in flat(last) for m in re.findall(r"[\w./:~\-]*\d[\w./:~\-]*", x)) and not any(flat(c) in flat(x) for c in loose)]
