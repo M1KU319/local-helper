@@ -47,8 +47,8 @@ final class StubClient: SecretaryClient {
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder { fatalError() }
     func memory() async throws -> MemoryPage { fatalError() }
     func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry { fatalError() }
-    func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry { fatalError() }
-    func undo(memory id: String) async throws -> MemoryEntry { fatalError() }
+    func rewrite(memory id: String, _ line: String?, seen: String) async throws -> MemoryEntry { fatalError() }
+    func undo(memory id: String, seen: String) async throws -> MemoryEntry { fatalError() }
     func undo(correction id: String) async throws -> Correction { fatalError() }
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { fatalError() }
     func consents() async throws -> [Consent] { fatalError() }
