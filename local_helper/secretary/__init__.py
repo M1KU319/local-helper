@@ -69,7 +69,7 @@ def title_parts(window: str | None) -> list[str]:
 
 def own_window(app: str | None, window: str | None) -> bool:
     """一帧屏幕是不是秘书自己的窗口：秘书 App、./do 的终端、开着它自己的文件的窗口。他对秘书说的话、办的事、写在那几个文件里的，总账里已经有原话；
-    屏幕上那一份认不出他说过别往外说。屏幕记录不搬（collectors/screenpipe.py），以前搬进来的不发云端（consent.found_in）。
+    屏幕上那一份认不出他说过别往外说。屏幕记录不搬（collectors/screenpipe.py；./do 的终端照搬，原因在那里），搬进来的不发云端（consent.found_in）。
     文件名、文件夹名比整段：「欧路词典」不是。日期开头的，Obsidian 里的都算（开着哪个文件夹，标题里写的不一定是上面几个）。"""
     file, *rest = title_parts(window)
     return (app in OWN_APPS or any(t in (window or "") for t in OWN_TITLES) or file in OWN_FILES
