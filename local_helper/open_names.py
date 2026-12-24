@@ -82,6 +82,20 @@ def below() -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(county | {x for _, x in rows if x[-1] not in "县区市旗"}), frozenset(x[:-1] for x in county)
 
 
+def simplest(words) -> set[str]:
+    """去掉由别的几个接起来就是它的词（「大数据」是「大」「数据」）。放在「一个接一个」的式子里，认得的不变，切法少一种：
+    切法一多，后面对不上时每一种都去试，几十个字就算不完。"""
+    words, out = set(words), set()
+    for w in words:
+        ends = {0}
+        for i in range(len(w)):
+            if i in ends:
+                ends |= {j for j in range(i + 1, len(w) + 1) if w[i:j] in words and j - i < len(w)}
+        if len(w) not in ends:
+            out.add(w)
+    return out
+
+
 _any = lambda names: "|".join(sorted(map(re.escape, names), key=len, reverse=True))      # noqa: E731
 _ZH_PLACE = _any({p for p in PLACES if re.fullmatch(r"[一-鿿]+", p)})
 _EN_PLACE = _any({p for p in PLACES if not re.search(r"[一-鿿]", p)} | {"uk", "us", "uae", "eu"})
@@ -89,7 +103,7 @@ _EN_CITY = _any({p for p in PLACES if not re.search(r"[一-鿿]", p) and p not i
 _NATION = ("british|chinese|american|french|german|italian|spanish|portuguese|dutch|belgian|swiss|austrian|swedish|norwegian|danish|finnish|polish|czech|hungarian|romanian|greek|turkish"
            "|russian|ukrainian|irish|indian|pakistani|bangladeshi|japanese|korean|south korean|vietnamese|thai|philippine|malaysian|singapore|indonesian|egyptian|saudi|nigerian|kenyan"
            "|south african|canadian|australian|new zealand|mexican|brazilian")
-_ZH_OFFICE = re.compile(rf"(?P<at>(?:{_ZH_PLACE})+)市?(?:{_any(CN_OFFICES)})|(?:{_ZH_PLACE})?驻(?:{_ZH_PLACE}|[华英美法德日韩俄加澳欧])?(?:大使馆|总领事馆|总领馆|领事馆|使馆)")
+_ZH_OFFICE = re.compile(rf"(?P<at>(?:{_ZH_PLACE}){{1,4}})市?(?:{_any(CN_OFFICES)})|(?:{_ZH_PLACE})?驻(?:{_ZH_PLACE}|[华英美法德日韩俄加澳欧])?(?:大使馆|总领事馆|总领馆|领事馆|使馆)")
 _EN_OFFICE = re.compile(rf"(?:{_EN_CITY}) (?:{_any(map(plain, EN_OFFICES))})|city of (?:{_EN_CITY})(?: (?:council|police))?|government of (?:{_EN_PLACE})"
                         rf"|(?:(?:{_NATION}|{_EN_PLACE}) (?:embassy|high commission|consulate(?: general)?)|(?:embassy|consulate(?: general)?) of (?:the )?(?:{_EN_PLACE}))(?:(?: in)? (?:{_EN_PLACE}))?")
 

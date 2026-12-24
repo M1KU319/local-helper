@@ -1951,6 +1951,8 @@ class Gateway:
             words, told = dictionary.load(conn, self.dictionary), memory.values(conn)
             alike = heard(conn, words, rec["found"])
         p = Pseudonymizer(book, words, turn, named(prep["entities"]), rec["seen"], alike, told)
+        for q in done:                              # 前几轮他说过的密码，这一轮单独再出现也删
+            p.recall(q["question"])
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         with self.pool.connection() as conn:
