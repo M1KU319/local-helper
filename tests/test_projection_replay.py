@@ -8,12 +8,14 @@ import random
 
 import pytest
 from conftest import make_eml, ms
+from test_screen_descriptions import QWEN
 
 from local_helper import ingest, query
 from local_helper.embedder import EmbedderError, FakeEmbedder
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import GATEWAY, SERVER
+from local_helper.vision import Vision
 
 DAY = ms("2026-12-01T08:00:00")
 # 不比的列：自增的编号、写的时间、随机的向量、扫名字的先后（只定先扫哪行）
@@ -196,6 +198,29 @@ def test_an_errand_record_that_is_gone(env):
     same(env)
 
 
+def test_a_broken_record_in_an_errand_costs_only_itself(env):
+    """办的一件事里有一条写不出来：这一篇照别的写，后来的也进得去；错只记在它自己上，改好了就没了。哪一步都和从头重放一样。"""
+    step = {"do": "fill", "state": "done", "cell": "c1", "on": "职业", "value": "工程师", "basis": "guess", "source": "没说", "why": None, "site": "example.com", "title": "签证表"}
+    r = lambda x, t, kind="errand.said", **p: {"source": "mac:errand", "kind": kind, "ext_id": f"run/{x}", "t_event_ms": DAY + t, "t_captured_ms": DAY + t, "payload": p}      # noqa: E731
+    env.ctx.vision = Vision("http://127.0.0.1:1/v1", QWEN)         # 只为让扫名字的投影器跑起来，不发请求
+    body = lambda: env.scalar("SELECT string_agg(body, '') FROM search_docs WHERE kind = 'errand.doc'")      # noqa: E731
+    errors = lambda: env.scalar("SELECT coalesce(json_agg(json_build_array(name, record_seq, error) ORDER BY name, record_seq), '[]') FROM projection_errors")      # noqa: E731
+    env.w.upload([r("a", 1, said="帮我填表")])
+    env.project()
+    env.w.upload([r("b", 2, oops=1), r("s1", 3, "errand.step", **{**step, "on": None, "group": {"x": 1}, "value": {"y": 2}})])
+    env.w.upload([r("s2", 4, "errand.step", **step), r("c", 5, said="填快一点")])
+    env.project()
+    assert "帮我填表" in body() and "工程师" in body() and "填快一点" in body()
+    assert {(n, s) for n, s, _ in errors()} == {(n, s) for n in ("name_scan", "search", "vectors") for s in (2, 3)}
+    assert errors()[0][2] == "KeyError: 'said'"
+    assert "填快一点" in env.r.get("/v1/records/5")["errand"]["text"]
+    same(env)
+    env.w.upload([r("b", 2, said="改好了") | {"t_captured_ms": DAY + 9}])
+    env.project()
+    assert "改好了" in body() and {s for _, s, _ in errors()} == {3}
+    same(env)
+
+
 POISON = {"samples": [{"t_ms": 1e300, "value": 1}]}       # 收得下、投不了
 
 
@@ -245,7 +270,7 @@ def pool(env, rng: random.Random) -> list[tuple[str, list[dict]]]:
         add(None, {"source": "imap:x", "kind": "email", "ext_id": f"mail{i}"}, [{"payload": {}, "blobs": [{"sha256": s}]} for s in mails] + [{"payload": {}}, gone])
         add(None, {"source": "iphone:voice", "kind": "voice.memo", "ext_id": f"vm{i}"},
             [{"payload": {"duration_s": 3}, "blobs": [{"sha256": s}]} for s in audio] + [{"payload": {"duration_s": 3}}, gone])
-        add(None, {"source": "mac:errand", "kind": "errand.said", "ext_id": f"run{i % 2}/{i}"}, [{"payload": {"said": x}} for x in ("填表", "再填一张")] + [gone])
+        add(None, {"source": "mac:errand", "kind": "errand.said", "ext_id": f"run{i % 2}/{i}"}, [{"payload": {"said": x}} for x in ("填表", "再填一张")] + [{"payload": {"oops": i}}, gone])
         turn = lambda s, v: {"conversation": "c", "turn": i + 1, "status": s, "question": "问", "answer": "答", "codes": [  # noqa: E731,B023
             {"code": f"<人物{i}>", "category": "人物", "value": v, "turn": i + 1}]}  # noqa: B023
         add(GATEWAY, {"source": "mac:gateway", "kind": "gateway.turn", "ext_id": f"c/{i + 1}"}, [{"payload": turn(s, v)} for s, v in (("sent", "甲"), ("done", "甲"), ("failed", "乙"))])
@@ -279,6 +304,7 @@ def test_random_ledger(env, seed):
             put(env, recs, who)
         if rng.random() < 0.6:
             run_all(env.pool, env.ctx, rng.sample(REGISTRY, rng.randrange(1, len(REGISTRY))), limit=rng.choice([1, 2, 7, 500]))
+    env.w.upload([{"source": "iphone:notes", "kind": "note", "ext_id": "最后", "t_event_ms": DAY, "payload": {"text": "买咖啡"}}])
     assert env.scalar("SELECT count(*) FROM records") > 120
     same(env)
     full = [t for t in ("ts_points", "events", "search_docs", "chunks", "screen_segments", "screen_frame_video", "voice_transcripts", "gateway_codes",

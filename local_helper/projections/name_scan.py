@@ -127,7 +127,7 @@ class NameScanProjector(Projector):
             seqs = {r["id"]: r["seqs"] for r in cur.execute(
                 "SELECT split_part(ext_id, '/', 1) AS id, array_agg(seq ORDER BY seq) AS seqs FROM records WHERE source_id = %s"
                 " AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL GROUP BY 1", (errand.SOURCE, ids))}
-            for head, title, body in errand.docs(cur, ids):
+            for head, title, body in errand.indexed(cur, self.name, ids):
                 _put(cur, head["source_id"], errand.DOC, head["ext_id"], seqs[head["ext_id"]], head["t_event"], f"{title}\n{body}")
         if self._dropped:
             _orphans(cur, list(self._dropped))

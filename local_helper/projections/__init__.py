@@ -201,8 +201,13 @@ def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> Non
             p.discard()
             not_the_records(err)
         _clear_errors(cur, p, versions)
+    note_error(cur, p.name, head["seq"], f"{type(e).__name__}: {e}")
+
+
+def note_error(cur: Cursor, name: str, seq: int, error: str) -> None:
+    """name 这个投影器投不出 seq 这条记录，原因记下来。"""
     cur.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
-                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], error_text(f"{type(e).__name__}: {e}")))
+                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (name, seq, error_text(error)))
 
 
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:

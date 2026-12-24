@@ -150,7 +150,7 @@ class VectorProjector(Projector):
                 self._add(ctx, *d)
         if ids := self._errands.take():
             cur.execute("DELETE FROM chunks WHERE kind = %s AND ext_id = ANY(%s)", (errand.DOC, ids))
-            for d in errand.docs(cur, ids):
+            for d in errand.indexed(cur, self.name, ids):
                 self._add(ctx, *d)
         said, heads = self._said.take(cur)
         for source_id, key in said:
