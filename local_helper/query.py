@@ -181,7 +181,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
     drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "questions": questions}
-    rows, most = [], LOOK if only else max(limit * 5, 50)            # 关键词这一路取几行
+    rows, more = [], False
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
     tsq = cjk.build_tsquery(q, synonyms)
@@ -200,24 +200,29 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     if weights is not None:
         f_sql, f_args = _filters("d", kinds, source, t_from, t_to, **drop)
         words = [(cjk.build_tsquery(forms(t)), w) for t, w in weights.items()]
-        rows = conn.execute(
+        rows, more = _top(lambda n: conn.execute(
             "SELECT * FROM (SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
             " (SELECT sum(w) FROM unnest(%s::text[], %s::float8[]) x(q, w) WHERE d.tokens @@ x.q::tsquery) AS score, ts_rank_cd(d.tokens, a.q) AS often"
             " FROM search_docs d, (SELECT %s::tsquery AS q) a WHERE d.tokens @@ a.q" + f_sql + ") s ORDER BY score DESC, often DESC, t_event DESC LIMIT %s",
-            [[q for q, _ in words], [w for _, w in words], " | ".join(q for q, _ in words), *f_args, most]).fetchall() if words else []
+            [[q for q, _ in words], [w for _, w in words], " | ".join(q for q, _ in words), *f_args, n]).fetchall(), limit) if words else ([], False)
         for rank, r in enumerate(rows, 1):
             if (r["source_id"], r["kind"], r["ext_id"]) not in hits:
                 add((r["source_id"], r["kind"], r["ext_id"]), r, rank, "keyword", r["body"])
     elif tsq and mode in ("auto", "keyword"):
         f_sql, f_args = _filters("d", kinds, source, t_from, t_to, **drop)
-        rows = conn.execute(
-            "SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
-            " ts_rank_cd(d.tokens, x.q) AS score"
-            " FROM search_docs d, (SELECT %s::tsquery AS q) x"
-            " WHERE d.tokens @@ x.q" + f_sql +
-            f" ORDER BY {'' if only else 'score DESC, '}d.t_event DESC LIMIT %s",
-            [tsq, *f_args, most],
-        ).fetchall()
+        def fetch(n: int) -> list[dict]:
+            return conn.execute(
+                "SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
+                " ts_rank_cd(d.tokens, x.q) AS score"
+                " FROM search_docs d, (SELECT %s::tsquery AS q) x"
+                " WHERE d.tokens @@ x.q" + f_sql +
+                f" ORDER BY {'' if only else 'score DESC, '}d.t_event DESC LIMIT %s", [tsq, *f_args, n]).fetchall()
+
+        if only:
+            rows = fetch(LOOK)
+            more = len(rows) == LOOK
+        else:
+            rows, more = _top(fetch, limit)
         rank = 0
         for r in rows:
             key = (r["source_id"], r["kind"], r["ext_id"])
@@ -228,7 +233,6 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             if only:
                 hits[key]["about"] = about
     matched = len(hits)
-    more = len(rows) == most
 
     if embedder is None:
         vector = {"status": "off", "detail": "没配向量模型，只按关键词找"}
@@ -236,7 +240,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
         vector = {"status": "off", "detail": "这次只按关键词找"}
     else:
         f_sql, f_args = _filters("c", kinds, source, t_from, t_to, **drop, text="text")
-        near, vector = _vector_rows(conn, embedder, q, f_sql, f_args, max(limit * 5, 50))
+        near, vector = _vector_rows(conn, embedder, q, f_sql, f_args, limit)
         seen, rank = set(), 0
         for r in near:
             key = (r["source_id"], r["kind"], r["ext_id"])
@@ -290,9 +294,18 @@ def _chunks_dim(conn: Connection) -> int | None:
     return r["d"] if r and r["d"] > 0 else None
 
 
+def _top(fetch: Callable[[int], list[dict]], limit: int) -> tuple[list[dict], bool]:
+    """fetch(n) 取最前面 n 行，取到够 limit 篇为止：（取到的，后面还有没有）。一篇长的分很多截存，最前面的可能全是它的，
+    别的就被挤没了，这时多取几倍。"""
+    n = max(limit * 5, 50)
+    while len(rows := fetch(n)) == n and len({(r["source_id"], r["kind"], r["ext_id"]) for r in rows}) < limit:
+        n *= 4
+    return rows, len(rows) == n
+
+
 def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_args: list,
-                 n: int) -> tuple[list, dict]:
-    """按意思找。模型连不上、向量库还是按别的模型建的：都不报错，只是这部分跳过，并说明原因。"""
+                 limit: int) -> tuple[list, dict]:
+    """按意思找，最像的 limit 篇以上。模型连不上、向量库还是按别的模型建的：都不报错，只是这部分跳过，并说明原因。"""
     try:
         qvec = embedder.embed_query(q)
         space = embedder.space
@@ -306,14 +319,25 @@ def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_arg
                     "detail": f"向量库是按 {built_for or '（还没建）'} 建的，现在的模型是 {space}；"
                               "向量投影器下次运行时会自动重建，这次只按关键词找"}
     qv = vector_literal(qvec)
-    try:
-        with conn.transaction():
+
+    def fetch(n: int) -> list[dict]:
+        """最像的 n 块。向量索引由近到远地走，边走边筛（时间、种类），走到 hnsw.max_scan_tuples 块还没凑够也会停：没凑够的不用它，
+        把筛剩下的一块一块比一遍，就一块不漏。"""
+        for index in ("on", "off"):
+            conn.execute(f"SET LOCAL enable_indexscan = {index}")
             rows = conn.execute(
                 "SELECT c.source_id, c.kind, c.ext_id, c.record_seq, c.t_event, c.text,"
                 " c.embedding <=> %s::vector AS dist FROM chunks c WHERE c.space = %s" + f_sql +
-                " ORDER BY c.embedding <=> %s::vector LIMIT %s",
-                [qv, space, *f_args, qv, n],
-            ).fetchall()
+                " ORDER BY c.embedding <=> %s::vector LIMIT %s", [qv, space, *f_args, qv, n]).fetchall()
+            if len(rows) == n:
+                break
+        conn.execute("SET LOCAL enable_indexscan = on")             # 外面还有一层事务时，设了的会一直留到那一层完
+        return rows
+
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")         # 筛掉的多，一趟不够就接着往远处走
+            rows, _ = _top(fetch, limit)
     except psycopg.Error as e:  # 比如正好在重建、维度刚改
         return [], {"status": "not_ready", "detail": f"向量库正在变动，这次只按关键词找：{e}"}
     # behind：向量投影器还没看过的日志条数（最多数到 10000）。重建期间它会比较大，按意思找到的结果不全。
