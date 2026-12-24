@@ -612,6 +612,15 @@ def test_failures_leave_nothing_behind(env, monkeypatch):
     with pytest.raises(SystemExit, match="--source 是空的"):
         erase.cli(SimpleNamespace(what="range", t_from="2026-12-08T13:00:00", t_to="2026-12-08T13:05:00", source="",
                                   app=None, turns=False, execute=False), env.http.app.state.settings, env.pool)
+    # 用不上的条件不能不作声就丢掉：整个对话、整条、整件一起删，不能只删一段
+    for whole in ({"conversation": "c1"}, {"memory": "f1"}, {"errand": "2026-12-20-153012"}):
+        for part in ({"t_from": utc("2026-12-08T13:00")}, {"t_to": utc("2026-12-08T13:05")}, {"app": "WeChat"}, {"app": "WeChat", "title": "x"},
+                     {"source": "mac:screen"}, *([{"turns": True}] if "errand" not in whole else [])):
+            with pytest.raises(ValueError, match="一起"):
+                erase.execute(env.pool, env.ctx.blobs, Scope(**whole, **part), by="测试", screenpipe=None)
+    with pytest.raises(SystemExit, match="--id 不能和 --from 一起给：整个对话一起删，不能只删一段"):
+        erase.cli(SimpleNamespace(what="conversation", id="c1", t_from="2026-12-08T13:00:00", t_to=None, app=None, title=None, turns=False, execute=True),
+                  env.http.app.state.settings, env.pool)
     with pytest.raises(NotConfigured):
         erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
     assert snapshot(env) == before

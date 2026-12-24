@@ -137,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     q = es.add_parser("conversation", help="删一个对话：屏幕上的（--app 和 --title），或秘书的（--id）")
     q.add_argument("--app")
     q.add_argument("--title", help="对话的标题（聊天窗口的标题）")
-    q.add_argument("--id", help="秘书的对话编号")
+    q.add_argument("--id", help="秘书的对话编号：整个对话一起删，不能和别的条件一起给")
     q.add_argument("--from", dest="t_from")
     q.add_argument("--to", dest="t_to")
     es.add_parser("rules", help="只删图的规则（docs/删除规则.md）现在就跑一遍")

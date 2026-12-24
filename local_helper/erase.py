@@ -167,7 +167,14 @@ class Scope:
         return self.source in (None, source) and lo < self.end and (self.t_from is None or hi >= self.t_from)
 
     def check(self) -> None:
-        """参数写错直接报错。"""
+        """参数写错、合在一起说不通的直接报错：用不上的条件不能不作声就丢掉，他以为只删一段，其实整个删了。"""
+        given = [name for name, v in (("--from", self.t_from), ("--to", self.t_to), ("--source", self.source), ("--app", self.app), ("--title", self.title))
+                 if v is not None]
+        for v, name, what in ((self.conversation, "--id", "整个对话"), (self.memory, "记住的事的编号", "这一条的每一版"), (self.errand, "办的事的编号", "整件")):
+            if v is not None and given:
+                raise ValueError(f"{name} 不能和 {'、'.join(given)} 一起给：{what}一起删，不能只删一段")
+        if self.turns and (self.conversation is not None or self.memory is not None):
+            raise ValueError("--turns 只和按时间段、按 App、按屏幕上的对话、按办的事删一起用：删秘书的对话、记住的事不看引用")
         for name, v in (("--source", self.source), ("--app", self.app), ("--title", self.title), ("--id", self.conversation)):
             if v is not None and not v.strip():
                 raise ValueError(f"{name} 是空的")
