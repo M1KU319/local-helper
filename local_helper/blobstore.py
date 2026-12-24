@@ -3,6 +3,7 @@
 所有文件都按内容指纹（SHA-256）命名，所以同一个文件只存一份，重传不会重复。
 传上来的文件进文件库都走 known、keep（8090 的 PUT /v1/blobs/…，秘书入口的分块上传 secretary/uploads.py）。
 “放进来并登记”（keep）和“查没有记录在用、再删”（erase.finish_files）拿同一把锁：收件的锁（ingest.LEDGER_LOCK）。
+登记着、一直没有记录用的，erase.sweep_unused 删；放进来了、没登记成的，照 tmp/ 里留着的那一个删（erase._clean_tmp）。从不扫 blobs/ 找没登记的。
 """
 
 from __future__ import annotations
@@ -29,11 +30,11 @@ def known(conn, sha256: str) -> dict | None:
 
 
 def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str | None, actual: str) -> None:
-    """传完的一个文件进文件库。path 是 store.tmp_dir() 里的临时文件，actual 是收的时候算出的指纹。
-    指纹对不上：抛 HashMismatch（临时文件归调用方删）。先放进文件库再登记：顺序反了会出现“有记录、没文件”。
+    """传完的一个文件进文件库。path 是 store.tmp_dir() 里的临时文件，actual 是收的时候算出的指纹；指纹对不上：抛 HashMismatch。
+    先放进文件库再登记：顺序反了会出现“有记录、没文件”。临时文件留着（硬链接，不多占地方），调用方在事务提交以后删：
+    没登记成（出错、断电）的，后台活照留下的它认出来，连放进去的那一份一起删（erase._clean_tmp）。
     落盘慢，在拿锁以前做；锁里只改名、登记：清理的那一头（erase.finish_files）也拿这把锁，看到的要么是放进来以前，要么是登记以后。
-    彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep），
-    一直没有批次用它的，一小时后扫掉（erase.sweep_stale）。"""
+    彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep）。"""
     from .ingest import LEDGER_LOCK, register_blob     # ingest 引着这个模块
 
     if actual != sha256:
@@ -41,7 +42,7 @@ def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str 
     sync(path)
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-        store.put_file(blob_key(sha256), path)
+        store.link_file(blob_key(sha256), path)
         register_blob(conn, sha256, size, mime)
 
 
@@ -77,6 +78,13 @@ class BlobStore:
     def put_file(self, key: str, path: str) -> None:
         """把 tmp/ 里写好、落了盘的一个文件放进来（只改名）。"""
         self._place(key, path)
+
+    def link_file(self, key: str, path: str) -> None:
+        """同上，tmp/ 里的那一个留着：两个名字是同一个文件。那个位置上已经有一份的（没登记成的）换掉。"""
+        twin = path + ".in"
+        Path(twin).unlink(missing_ok=True)       # 上次断在这里留下的
+        os.link(path, twin)
+        self._place(key, twin)
 
     def _place(self, key: str, path: str) -> None:
         dest = self.root / key

@@ -49,6 +49,7 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import logging
 import os
@@ -1087,9 +1088,9 @@ def _later(cur: Cursor, keys: list[str], seq: int | None, after: int | None = No
 
 
 def drop_files(cur: Cursor, shas: list[str]) -> list[str]:
-    """没有记录在用的文件（调用方在收件的锁里查过）：去掉登记，记下提交以后删。返回 erase_files 里这次的 key。"""
-    cur.execute("DELETE FROM blobs WHERE sha256 = ANY(%s)", (shas,))
-    keys = [blob_key(s) for s in shas]
+    """没有记录在用的文件（调用方在收件的锁里查过）：去掉登记，记下提交以后删。返回 erase_files 里这次的 key。
+    已经没有登记的不管：别处去掉的，文件删过了、或者正等着删，再记一遍就成了“没见过这个文件”。"""
+    keys = [blob_key(r["sha256"]) for r in cur.execute("DELETE FROM blobs WHERE sha256 = ANY(%s) RETURNING sha256", (shas,))]
     _later(cur, keys, None)
     return keys
 
@@ -1465,34 +1466,34 @@ def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, 
     return gone, keys
 
 
+UNUSED = "NOT EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = b.sha256)"
+
+
 def sweep(cur: Cursor, shas: list[str]) -> list[str]:
     """这一批引用到的文件里，删掉的（erased_blobs）：又正常用上的，从名单里去掉；又传回来、没有任何记录在用的，删掉。
-    只看这一批的：别的采集端刚传上来、批次还没到的文件不碰（那种传上来以后一直没人用的，sweep_stale 一小时后扫）。
+    只看这一批的：别的采集端刚传上来、批次还没到的文件不碰（那种传上来以后一直没人用的，归 sweep_unused）。
     返回 erase_files 里这次的 key（提交以后删文件）。"""
     cur.execute("DELETE FROM erased_blobs e WHERE e.sha256 = ANY(%s)"
                 " AND EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = e.sha256)", (shas,))
-    return _sweep(cur, "b.sha256 = ANY(%s)", [shas])
-
-
-def sweep_stale(conn: Connection, store: BlobStore) -> list[str]:
-    """删掉的文件又传上来、过了一小时还没有任何记录在用（批次没来，或者那几条被拒收、补删了）：删掉。
-    又传上来、放进了文件库、没来得及登记进程就没了的（blobstore.keep）：没有登记，也没有等着删的，文件却在，也删掉。
-    常驻的投影器每分钟看一次。"""
-    with conn.transaction():
-        gone = conn.execute("SELECT e.sha256 FROM erased_blobs e WHERE NOT EXISTS (SELECT 1 FROM blobs b WHERE b.sha256 = e.sha256)"
-                            " AND NOT EXISTS (SELECT 1 FROM erase_files f WHERE f.done_at IS NULL"
-                            " AND f.key = 'blobs/' || left(e.sha256, 2) || '/' || substr(e.sha256, 3, 2) || '/' || e.sha256)").fetchall()
-    lost = [key for r in gone if store.has(key := blob_key(r["sha256"]))]
-    with conn.transaction():
-        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-        _later(conn.cursor(), lost, None)             # 这一刻又登记上了的，删的时候（_drop）会看出来
-        return lost + _sweep(conn.cursor(), "b.created_at < now() - %s", [timedelta(hours=1)])
-
-
-def _sweep(cur: Cursor, where: str, args: list) -> list[str]:
     return drop_files(cur, [r["sha256"] for r in cur.execute(
-        f"SELECT b.sha256 FROM blobs b JOIN erased_blobs e ON e.sha256 = b.sha256 WHERE {where}"
-        " AND NOT EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = b.sha256)", args).fetchall()])
+        f"SELECT b.sha256 FROM blobs b JOIN erased_blobs e ON e.sha256 = b.sha256 WHERE b.sha256 = ANY(%s) AND {UNUSED}", (shas,)).fetchall()])
+
+
+def sweep_unused(conn: Connection) -> list[str]:
+    """登记着、没有任何记录在用的文件：传上来过了一天（传完文件，那一批没来就断了；那几条被拒收、补删了）就删掉，不管是 8090 还是入口传来的；
+    彻底删过、又传上来的（erased_blobs）一小时。发送端以后又送来用它的记录：收到 409，再传一遍就行。
+    只看登记表，不扫文件夹：库和文件夹配错一次，照文件夹删会把整个文件库当成没登记的删光。
+    先不拿锁挑，有才拿收件的锁、在锁里再看一眼。常驻的投影器每分钟看一次。返回 erase_files 里这次的 key。"""
+    old = ("SELECT b.sha256 FROM blobs b WHERE b.created_at < now() - CASE WHEN EXISTS (SELECT 1 FROM erased_blobs e WHERE e.sha256 = b.sha256)"
+           f" THEN interval '1 hour' ELSE interval '1 day' END AND {UNUSED}")
+    with conn.transaction():
+        found = [r["sha256"] for r in conn.execute(old)]
+    if not found:
+        return []
+    with conn.transaction():
+        cur = conn.cursor()
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        return drop_files(cur, [r["sha256"] for r in cur.execute(old + " AND b.sha256 = ANY(%s)", (found,)).fetchall()])
 
 
 # ───────────── 提交以后的文件 ─────────────
@@ -1610,17 +1611,25 @@ def _drop(conn: Connection, store: BlobStore, key: str) -> None:
 
 
 def _clean_tmp(conn: Connection, store: BlobStore) -> None:
-    """tmp/ 里放了 TMP_AGE 还没人认领的：进程中途没了留下的，里面可能是删掉的东西。等着放进去的新 MP4 不动；
-    封存批次的标记归 ingest.clean_pending，手机传到一半的归 secretary/uploads.gc。"""
+    """tmp/ 里放了 TMP_AGE 还没人认领的：进程中途没了留下的，里面可能是删掉的东西。文件库里正式的位置上也有这个文件、库里却没有登记、
+    也没有等着删的：放进去以后没登记成（blobstore.keep），那一份一起删，先删它、后删 tmp/ 里的。拿着收件的锁看：正在放的这时都登记完了。
+    等着放进去的新 MP4 不动；封存批次的标记归 ingest.clean_pending，手机传到一半的归 secretary/uploads.gc。"""
     pending = {r["tmp"] for r in conn.execute("SELECT tmp FROM erase_files WHERE done_at IS NULL AND tmp IS NOT NULL")}
     for f in Path(store.tmp_dir()).iterdir():
         if f.name.startswith((ingest.PENDING, uploads.PART)) or str(f) in pending:
             continue
         try:
-            old = time.time() - f.stat().st_mtime > TMP_AGE.total_seconds()
+            if time.time() - f.stat().st_mtime < TMP_AGE.total_seconds():
+                continue
+            with open(f, "rb") as b:
+                sha = hashlib.file_digest(b, "sha256").hexdigest()
         except FileNotFoundError:        # 正好放进了文件库
             continue
-        if old:
+        with conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+            if not conn.execute("SELECT 1 FROM blobs WHERE sha256 = %s UNION ALL SELECT 1 FROM erase_files WHERE key = %s AND done_at IS NULL",
+                                (sha, blob_key(sha))).fetchone():
+                store.delete(blob_key(sha))
             f.unlink(missing_ok=True)
 
 
@@ -1797,7 +1806,7 @@ def load_rules(path: Path, create: bool = False) -> list[Rule]:
 
 class RulesJob:
     """后台活（常驻的投影器进程里单开一个线程，挂在投影器 erase_rules 上），每分钟一次：
-    扫掉又传上来、一小时没人用的删掉的文件（sweep_stale），做完删除提交以后没做完的文件（finish_files）、没写的日记（summary.write_diaries）、
+    去掉传上来一直没有记录用的文件（sweep_unused），做完删除提交以后没做完的文件（finish_files）、没写的日记（summary.write_diaries）、
     没删的办的事的文件夹（drop_errands），删掉没提交的批次留下的封存文件（ingest.clean_pending），清掉用不着的对话标题，
     叫 Screenpipe 删它那边还没删的（drop_ranges；它可能很久才回，放在最后）；到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
     状态（projections.state）：ran_at 上次照规则跑的时间、next_at 下次、rules 几条、erase_seq 和 frames 删除记录的编号和
@@ -1811,7 +1820,7 @@ class RulesJob:
     def step(self) -> float:
         now = self.clock()
         with self.pool.connection() as conn:
-            sweep_stale(conn, self.ctx.blobs)
+            sweep_unused(conn)
             errors = finish_files(conn, self.ctx.blobs) + summary.write_diaries(conn, self.ctx.diary) + drop_errands(conn, self.ctx.errands)[1]
             ingest.clean_pending(conn, self.ctx.blobs)
             clear_titles(conn)
