@@ -711,6 +711,18 @@ def test_a_password_listed_in_the_second_look_is_deleted_everywhere(env, tmp_pat
         assert not [c for c in gateway.candidates(conn, Dictionary(), "Europe/London") if "2580" in c["name"] or c["name"] == SECRET]
 
 
+def test_a_password_he_said_in_an_earlier_turn_is_deleted_when_it_stands_alone(env, tmp_path):
+    """前一轮他说了「密码是 …」，这一轮光说那一串：发给云端的全文里没有它，也不编代号。"""
+    local, cloud = fakes(env, tmp_path)
+    cloud.answers += [["好的。"], ["好的。"]]
+    local.prepare = {"materials": [], "question": "阁楼的密码是 x9Kp27，记一下", "entities": []}
+    ask(env, chat(env), "阁楼的密码是 x9Kp27，记一下", "again")
+    local.prepare = {"materials": [], "question": "x9Kp27 连不上", "entities": []}
+    assert ask(env, chat(env), "x9Kp27 连不上", "again")[-1]["type"] == "done"
+    assert all("x9Kp27" not in json.dumps(b["messages"], ensure_ascii=False) for b in cloud.bodies) and f"{SECRET} 连不上" in cloud.bodies[1]["messages"][-1]["content"]
+    assert not any("x9Kp27" in c["value"] for c in env.r.get("/v1/gateway/turns", conversation="again")["turns"][0]["codes"])
+
+
 def test_the_background_scan_does_not_ask_for_passwords():
     """后台扫名字用的提示词只差密码那一句：它找的是要记进词典的名字。"""
     assert gateway.SCAN.replace(gateway.SCAN_PASSWORDS, "") == gateway.SCAN_NAMES != gateway.SCAN and "密码" not in gateway.SCAN_NAMES

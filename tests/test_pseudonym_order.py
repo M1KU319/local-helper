@@ -644,11 +644,20 @@ LISTED = [
     "# 密码\n\n- 笔记本：{v}\n- 平板：{w}", "## Passwords\n\n* laptop: {v}\n\n* bike lock: {w}", "# 密码\n\n## 老家\n豆瓣 {v}\n## 新家\n知乎 {w}", "密码\n====\n豆瓣 {v}\n知乎 {w}", "Door codes:\nMain entrance: {v}\nLoft: {w}", "2FA backup codes:\n{v}\n{w}",
     "密码：\n{v}\n{w}", "密码\n豆瓣\n{v}\n知乎\n{w}", "passwords:\n  - laptop: {v}\n  - loft: {w}", "passwords:\n  loft:\n    lamp: {v}\n  shed:\n    lamp: {w}", "密码：豆瓣 {v}\n知乎 {w}", "豆瓣密码：{v}\n知乎：{w}", "密码（2023 年整理）：\n豆瓣 {v}\n知乎 {w}",
     "密码：\n我的豆瓣小号 {v}\n老王家 {w}", "密码：\nli@example.com {v}\nhttps://www.example.com {w}",
+    # 标题里有认不出的字，下面几行都是「名称 值」；清单下面才写着是密码
+    "剧组的公用密码（别外传）\n豆瓣：{v}\n知乎：{w}", "以下密码只给家里人\n豆瓣 {v}\n知乎 {w}", "Our passwords, keep them safe:\nlaptop: {v}\nloft: {w}", "密码本\n\n豆瓣：{v}\n\n知乎：{w}", "密码备忘\n\n老家\n电脑 {v}\n\n新家\n车库 {w}", "All our passwords\n\nlaptop: {v}\n\nloft: {w}", "我的密码\n\n豆瓣 {v}\n知乎 {w}",
+    "Passwords (new flat)\nlaptop - {v}\nloft - {w}", "豆瓣 {v}\n知乎 {w}\n（以上都是密码）",
+    # 标题说的是谁的；中间隔着一行别的；表头两头没有竖线、写着 PASS；破折号
+    "老人们的密码\n\n外公\n平板 {v}\n\n外婆\n平板 {w}", "站点|用户|密码|说明\n豆瓣|wu|{v}|\n知乎|wu|{w}|", "USER,PASS\nwu,{v}\nqian,{w}", "标签|归谁|密码|怎么回事\n豆瓣|wu|{v}|没事\n知乎|wu|{w}|老样子", "标签,归谁,密码,怎么回事\n豆瓣,wu,{v},没事\n知乎,wu,{w},老样子",
+    "code for the shed: {v}\ncode for the alarm: {w}", "密码——阁楼：{v}，谷仓：{w}",
+    # 混着别的行
+    "Our passwords, keep them safe:\nlaptop {v}\nloft {w}\nSettings", "密码\nPassword\n\t密码\n豆瓣\t{v}\n知乎\t{w}", "密码：\n  豆瓣 {v}\n知乎 {w}", "密码\n豆瓣 {v}\n以上都是密码\n知乎 {w}", "密码\nPIN：\n- 豆瓣 {v}\n把密码从 {v} 改成 {w}",
     # 表格
     "| 名称 | 用户 | 密码 |\n|:--|---|---|\n| 豆瓣 | li | {v} |\n| 知乎 | li | {w} |", "网站 | 密码\n豆瓣 | {v}\n知乎 | {w}", "name,url,username,password\ndouban,https://www.example.com,li,{v}\nzhihu,https://www.example.org,li,{w}", "Site\tUser\tPassword\ndouban\tli\t{v}\nzhihu\tli\t{w}",
     "网站   用户名   密码\n豆瓣   li   {v}\n知乎   li   {w}", "网站 密码\n豆瓣 {v}\n知乎 {w}", "渠道,负责人,密码\n公众号,小王,{v}\n视频号,小李,{w}", "| 地方 | 旧密码 | 新密码 |\n|---|---|---|\n| 阁楼 | {v} | {w} |", "| 阁楼密码 | {v} |\n| 地下室 | {w} |", "豆瓣密码\t知乎密码\n{v}\t{w}",
     "网站,密码\n豆瓣,{v}\n知乎,{w},多了一格",
     # 一句话里列几个
+    "密码换新了记一下：豆瓣 {v}，知乎 {w}", "小满的密码是 {v}，豆瓣的是 {w}", "豆瓣的密码：{v}\n知乎的：{w}", "豆瓣密码 {v} 知乎密码 {w}", "密码：{v}（豆瓣），{w}（知乎）", "密码从 {v} 改成 {w}", "the laptop password is {v}, the loft is {w}", "the laptop password is {v} and the loft is {w}",
     "密码：豆瓣 {v}，知乎 {w}", "密码：豆瓣是 {v}；知乎是 {w}。", "密码分别是：豆瓣 {v}、知乎 {w}", "密码有两个，豆瓣 {v}，知乎 {w}", "密码（豆瓣 {v}，知乎 {w}）", "密码 laptop={v} loft={w}", "密码：豆瓣 {v} / 知乎 {w}", "Passwords: laptop {v}, bike lock {w}", "豆瓣密码 {v}，知乎 {w}", "密码：{v} / {w}",
     # JSON、配置
     '{{"passwords": {{"laptop": "{v}", "loft": "{w}"}}}}', '{{\n  "密码": {{\n    "老家": "{v}",\n    "公司": "{w}"\n  }}\n}}', '{{"passwords": [{{"site": "豆瓣", "value": "{v}"}}, {{"site": "知乎", "value": "{w}"}}]}}', "PASSWORDS = ['{v}', '{w}']", '{{"password": "{v}", "guest": "{w}"}}',
@@ -658,7 +667,7 @@ LISTED = [
     # 单独出现也算的叫法
     "wifi_key: {v}\n\nwpa_key={w}", "network key: {v}\n\nWPA_PSK={w}", '{{"ssid": "Willow", "wifi_key": "{v}"}}, {{"wifiKey": "{w}"}}', "安全问题的答案：{v}\n\n密保答案：{w}", "Security answer: {v}\n\nsecret question answer: {w}",
     # 整行就是名称和值；名称写在括号里
-    "阁楼密码 {v}\n\n保险箱密码 {w}", "{v}（wifi 密码）\n\n豆瓣 / {w}（密码）",
+    "阁楼密码 {v}\n\n保险箱密码 {w}", "密码一 {v}\n密码二 {w}", "阁楼密码（新） {v}\n\n地下室密码 / {w}", "<password>{v}</password>\n<backup>{w}</backup>", "<key>dbPassword</key>\n<string>{v}</string>\n<key>wifi_key</key>\n<string>{w}</string>", "{v}（wifi 密码）\n\n豆瓣 / {w}（密码）",
 ]
 LISTED_VALUES = [("6390", "oak-77"), ("sparrow", "elm"), ("山高水长", "流水知音"), ("ab:cd9", "Q=x9"), ("小燕子66", "k9"), ("1999", "MapleLeaf"), ("520", "Oct#2025")]
 
@@ -669,6 +678,39 @@ def test_passwords_in_a_list_are_deleted(form):
     for v, w in LISTED_VALUES:
         out, _ = sent(form.format(v=v, w=w))
         assert not left(out.replace(SECRET, ""), v) and not left(out.replace(SECRET, ""), w), out
+
+
+@pytest.mark.parametrize("value", ["6390", "oak-77", "elm"])
+def test_a_line_between_two_passwords(value):
+    """中间隔着一行别的，后面那一行带字母、数字、符号的还是值；汉字的多半是一句话，留着。"""
+    out, _ = sent(f"阁楼密码：7115\n地窖同阁楼\n仓库：老王\n谷仓：{value}")
+    assert not left(out.replace(SECRET, ""), value) and "仓库:老王" in out, out
+
+
+@pytest.mark.parametrize("value, again", [("x9Kp27", "x9Kp27"), ("x9Kp27", "X9KP27"), ("wu#qing", "wu#qing"), ("#44*1", "#44*1"), ("春江花月", "春江花月"), ("7719", "7719"), ("48-21-07", "482107"), ("小满2580", "小满 2580"), ("生日0423", "生日0423")])
+def test_a_deleted_password_is_deleted_wherever_it_stands(value, again):
+    """规则删过的一个值，这一次要发的别处再出现也删：同一条里前面、后面，别的几条里，哪一条先看都一样。"""
+    texts = [f"上回说的 {again} 是哪家的", f"阁楼密码：{value}\n| 豆瓣 | {again} |", f"{again} 连不上"]
+    for order in (texts, texts[::-1]):
+        p = Pseudonymizer(Codebook(), Dictionary(), 1)
+        for out in [p.final_check(t) for t in [p.apply(t) for t in order]]:
+            assert not left(out.replace(SECRET, ""), again) and SECRET in out, out
+
+
+@pytest.mark.parametrize("value, text", [("我的生日", "我的生日快到了"), ("老婆生日", "老婆生日送什么"), ("手机号后六位", "手机号后六位是多少"), ("2580", "充值 2580 元，一共 12580 步"), ("08:21", "08:21 出门"), ("oak", "oak 是橡树"), ("wu#qing", "wuqing 来了"), ("2024", "2024 年买的"), ("k9", "k9 是狗"), ("#44*1", "坐 441 路"), ("7719", "走了 7719 步"), ("7719", "还剩 7719 MB，跑了 7719 米")])
+def test_the_same_letters_that_are_plainly_something_else_stay(value, text):
+    """别处写的说得清是钱、时间、数量的，夹在更长的数里的，去掉符号就是平常的词的，像年份、太短的：不跟着删。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    p.apply(f"阁楼密码：{value}")
+    assert p.final_check(p.apply(text)) == normalize(text)
+
+
+def test_passwords_he_said_before_are_remembered():
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    p.recall("阁楼的密码是 x9Kp27")
+    assert not p.removed and p.final_check(p.apply("x9Kp27 连不上")) == f"{SECRET} 连不上"
+    p.recall("密码：[已删除的密钥]\n密码：花了 1200 元")          # 「已删除」、说得清的数不记
+    assert p.final_check(f"{SECRET}，1200 那次") == f"{SECRET},1200 那次"
 
 
 def test_a_list_already_cut_by_another_rule_is_read_as_a_whole():
@@ -707,6 +749,9 @@ def test_other_fields_next_to_a_password_stay(text):
     "| 功能 | 状态 |\n|---|---|\n| 密码登录 | 已上线 |\n| 指纹登录 | 开发中 |", "任务,负责人,截止\n重置密码页面,小王,周五\n首页改版,小李,下周一", "微信密码改了，支付宝还没改", "家里的 wifi 密码没变，公司的换了", "[database]\nhost = localhost\nport = 5432\npassword =\npool_size = 20", '{"port": 8090, "password": null, "enabled": true}',
     "CREATE TABLE users (\n  id serial PRIMARY KEY,\n  password_hash text NOT NULL,\n  created_at timestamptz DEFAULT now()\n);", "姓名：\n身份证号：\n密码：\n确认密码：", "门禁卡丢了\n大门：左边那扇\n备用：带一件外套", "答案：第三题选 B", "Key: C major\nTempo: 120", "Backup: every Sunday night", "菜单\n首页 | 我的 | 设置 | 修改密码 | 退出",
     "发件人：客服中心\n主题：您的密码即将过期\n正文：请在周五前修改", "密码：____\n姓名：____",
+    "密码页面排期\n首页：小王\n登录页：下周一", "家里 wifi 密码换了，记得告诉爸妈\n客厅：灯泡要换\n厨房：水龙头漏水", "各部门注意，本周起统一改密码\n财务：周二\n技术：周四", "密码要求\n长度：至少 12 位\n字符：大小写和数字", "所有密码都改好了\n微信 完成\n淘宝 还没", "以上密码错误", "密码从 6 位改成 8 位了",
+    "Tenancy notes\nwifi password on the router\nmeter: under the sink\nlandlord: Tina", "忘记密码怎么办\n打开 Settings\n点 Reset\n输入邮箱", "支付密码\n未设置\n指纹支付\n已开启",
+    "密码\n\n通用\n键盘 2", "密码本\n\n还没写", "wifi 密码问房东\n路由器：TP-Link AX3000\n门锁：小米 E20\n保险箱：下周二送到", "the password is wrong and the site is down",
     "wifi 密码在冰箱上\n门禁：工作日 8:00-22:00 开，周末 10:00 以后", "wifi 密码问前台\n大门：晚上 11 点锁，之后走东门\n备用：B1 车库 15 号位", "门锁密码忘了\n门锁型号 DZ-1200，2023 年装的", "Lost the password\nSafe: checked on 2026-11-02",
 ])
 def test_ordinary_screens_and_notes_with_the_word_password_stay(text):
@@ -715,7 +760,7 @@ def test_ordinary_screens_and_notes_with_the_word_password_stay(text):
     assert SECRET not in out, out
 
 
-@pytest.mark.parametrize("piece", ["密码:\nwifi x\n", "wifi: a, ", '"password": {', '{"password": "x", ', "密码\t", "\n密码", "password=a b=c ", "密码:\n\n", "a(密码)", "- ", "门禁", "password\n)->", "| 密码 ", "账号,密码\na,b\n", "隐私政策"])
+@pytest.mark.parametrize("piece", ["密码:\nwifi x\n", "wifi: a, ", '"password": {', '{"password": "x", ', "密码\t", "\n密码", "password=a b=c ", "密码:\n\n", "密码从a改", "<password>", "a1b2c3d4，", "a(密码)", "- ", "门禁", "password\n)->", "| 密码 ", "账号,密码\na,b\n", "隐私政策"])
 def test_a_long_list_of_passwords_is_read_once(piece):
     began = time.process_time()
     Pseudonymizer(Codebook(), Dictionary(), 1).apply("密码\n" + piece * (30000 // len(piece)) + "x")

@@ -1671,6 +1671,8 @@ class Gateway:
         p = Pseudonymizer(book, words, turn,
                           [(e["type"] if e["type"] in ENTITY_TYPES else OTHER, e["text"]) for e in prep["entities"]],
                           rec["seen"], prep["heard"], memory.values(facts + habits))
+        for q in done:                              # 前几轮他说过的密码，这一轮单独再出现也删
+            p.recall(q["question"])
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         rec["note_lines"] = [0]                     # 每一条消息的末尾有几行是本机备注（擦的时候按它找，scrub）
