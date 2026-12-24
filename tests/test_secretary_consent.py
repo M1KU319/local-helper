@@ -476,7 +476,8 @@ def test_a_sentence_before_it_leaves_stops_it(lh, env, monkeypatch):
 
 
 def test_the_history_of_a_held_turn_is_filtered_when_it_is_sent(lh, env):
-    """扣下的那一轮里带着的历史，有一轮后来收回了：点了发，重发的时候不带它。"""
+    """扣下的那一轮带着前一轮的历史，改写问题时也看过它；那一类后来收回了。点「钱」的卡片：不发，卡片改成两类一起问。
+    再点就是两类都点了：发，那一轮的历史还是不带。"""
     c = lh.client()
     conv = uid()
     c.set_consent("health", True)
@@ -484,9 +485,15 @@ def test_the_history_of_a_held_turn_is_filtered_when_it_is_sent(lh, env):
     chat(lh, c, conv, "我这个月工资到了没")
     assert head(env, conv, 2)["held"]["history"] == [1] and "降压药" in str(head(env, conv, 2)["held"]["messages"])
     c.set_consent("health", None)
-    answered_by_cloud(lh, c, conv, 2, card(lh)["learn_id"], "once", ["到了。"])
+    lid = card(lh)["learn_id"]
+    assert "你的〈钱〉信息" in proactive(env, "cloud")[-1]["text"]
+    c.learn(lid, answer="once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"])
+    text = proactive(env, "cloud")[-1]["text"]
+    assert lh.cloud.calls == 1 and "你的〈健康〉〈钱〉信息" in text and "里面还有你的〈健康〉，这会儿没开着" in text and "点了以后" not in text
+    answered_by_cloud(lh, c, conv, 2, lid, "once", ["到了。"])
     assert "工资" in str(lh.cloud.bodies[-1]) and "降压药" not in str(lh.cloud.bodies[-1]) and "下周三" not in str(lh.cloud.bodies[-1])
-    assert (head(env, conv, 2)["outgoing"]["history"], head(env, conv, 2)["outgoing"]["topics"]) == ([], ["money"])
+    assert (head(env, conv, 2)["outgoing"]["history"], head(env, conv, 2)["outgoing"]["topics"]) == ([], ["health", "money"])
 
 
 def test_withdrawn_while_the_turn_is_being_prepared(lh, env, monkeypatch):

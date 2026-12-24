@@ -1689,7 +1689,7 @@ class Gateway:
         """这一轮先只在本机答了（held），他点了发：发给云端重答。why：他点的那一下（secretary/consent.py 的 answer：by、learn_id，
         topics 问的哪几类，seq 那一下在总账里的编号），记进 resent。
         先在一个事务里（拿着收件的锁）照这一刻再核一遍：认出的每一类，要么是他这次点的（点了以后那一类的授权没再动过），要么此刻开着。
-          有一类不是：不发，写一版 resent.state withdrawn、为什么
+          有一类不是：不发，写一版 resent.state withdrawn、为什么、是哪几类（back：卡片再问的时候把它们也写上）
           都是：历史照这一刻的授权再筛一遍，真正要发的写进 outgoing，写一版 sending，写完紧接着就发
         答完写一版 done（answered_by cloud，本机的回答留在 local_answer）。出错：写一版 failed（本机的回答照旧，held 留着；请求到了云端的，
         cloud_called、outgoing 也留着：发出去过就要留底），再抛出去。每一版 status 都是 done，App 不当它在跑。
@@ -1710,7 +1710,9 @@ class Gateway:
             clicked = [k for k in why["topics"] if grants[k]["seq"] < why["seq"]]
             back = [k for k in found if k not in clicked and grants[k]["send"] is not True]
             if back:
-                rec = {**old, "resent": {**resent, "state": "withdrawn", "why": f"点了以后{sensitive.names(back)}又改成了不发或者先问"}}
+                asked, more = [k for k in back if k in why["topics"]], [k for k in back if k not in why["topics"]]
+                rec = {**old, "resent": {**resent, "state": "withdrawn", "back": back, "why": "；".join(
+                    [*([f"点了以后{sensitive.names(asked)}又改成了不发或者先问"] if asked else []), *([f"里面还有你的{sensitive.names(more)}，这会儿没开着"] if more else [])])}}
             else:
                 out = cleared(old["held"], found, turns(conn, conversation), grants)
                 rec = {**old, "cloud_called": True, "outgoing": {**out, "model": self.cloud.model}, "resent": {**resent, "state": "sending"},

@@ -313,7 +313,8 @@ def answer(app, lid: str, how: str, device_id: str) -> dict:
 # ───────────── 没发成 ─────────────
 
 def reopen(app, conn: Connection, lid: str) -> None:
-    """点了发、没发成（调用方在事务里、拿着收件的锁）：卡片回到可以点的样子，写明上次没做成。这一轮已经有云端的回答、卡片已经删了：不动。"""
+    """点了发、没发成（调用方在事务里、拿着收件的锁）：卡片回到可以点的样子，写明上次没做成。因为里面还有没开着的
+    别的类才没发的：卡片把那几类也写上一起问，他再点就是连它们一起点的。这一轮已经有云端的回答、卡片已经删了：不动。"""
     rows = questions(conn, lid)
     if not rows or rows[0]["payload"]["status"] not in (ONCE, ALWAYS):
         return
@@ -321,6 +322,8 @@ def reopen(app, conn: Connection, lid: str) -> None:
     p, t = ledger.turn_head(conn, q["conversation_id"], q["turn"])["payload"], ledger.now_ms()
     if p["answered_by"] == "cloud":
         return
+    back = (p.get("resent") or {}).get("back", [])
+    q = {**q, "topics": [k for k in TOPICS if k in q["topics"] or k in back]}
     note = f"\n上次点了“{decisions.CLOUD_ANSWERS[q['status']]}”，没做成：{lost(p.get('resent'))}。这一轮现在是本机的回答，要发再点一次。"
     ledger.append(conn, app.ctx.blobs, SERVER, [*_card(conn, q, note, t), ledger.record(LEARN, lid, {
         **q, "status": "asked", "answered": None, "line": "、".join(TOPICS[k] for k in q["topics"])}, t)], app.s.max_batch_bytes)
