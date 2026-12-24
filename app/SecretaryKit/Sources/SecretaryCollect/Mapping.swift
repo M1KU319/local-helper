@@ -60,8 +60,8 @@ enum Mapping {
     /// 睡眠阶段（`HKCategoryValueSleepAnalysis` 的值）。
     static let sleepStages = ["in_bed", "asleep", "awake", "asleep_core", "asleep_deep", "asleep_rem"]
 
-    /// `routeParts`：每条锻炼路线送过的几段（路线的 uuid → 各段的 `ext_id`）。删掉一条路线时每段各送一条 `gone`。
-    static func records(_ page: HealthPage, type: String, capturedMs: Int, routeParts: [String: [String]]) -> [CollectRecord] {
+    /// `parts`：分成几条送的样本（锻炼路线、特别长的心跳序列）的 uuid → 送过的各条的 `ext_id`。删掉它时每条各送一条 `gone`。
+    static func records(_ page: HealthPage, type: String, capturedMs: Int, parts: [String: [String]]) -> [CollectRecord] {
         var out: [CollectRecord] = []
         for s in page.samples {
             out += records(s, capturedMs: capturedMs)
@@ -69,10 +69,12 @@ enum Mapping {
         for uuid in page.deleted {
             // HealthKit 不说删掉的样本原来是什么时候的：时间写发现删除的时间。
             var payload: [String: JSONValue] = ["type": .string(name(type)), "identifier": .string(type)]
-            var ids = [uuid]
+            var ids = parts[uuid] ?? [uuid]
             if type == route {
                 payload["route"] = .string(uuid)
-                ids = routeParts[uuid] ?? []
+                ids = parts[uuid] ?? []
+            } else if parts[uuid] != nil {
+                payload["series"] = .string(uuid)
             }
             for id in ids {
                 out.append(CollectRecord(.health, kind: healthKind(type), extID: id, tEventMs: capturedMs, tCapturedMs: capturedMs,
@@ -143,6 +145,68 @@ enum Mapping {
         if let a = l["courseAccuracy"], case .number = a { o["course_accuracy"] = a }
         if let f = l["floor"], case .number = f { o["floor"] = f }
         return .object(o)
+    }
+
+    // MARK: 太大的一条
+
+    /// 一条的 `payload` 最多多大（docs/protocol.md 第 3 节）。Mac 量的是不转义的 UTF-8 紧凑 JSON，和这里发出去的写法一样。
+    static let maxPayload = 512 * 1024
+
+    static func payloadBytes(_ r: CollectRecord) throws -> Int { try CollectRecord.encoder().encode(r.payload).count }
+
+    /// 装得下的原样；装不下的，里面是一串点的按大小切成几条：连续定位、锻炼路线（`ext_id` 照各自第一个点的时间，和本来就分开的一样）、
+    /// 心跳序列（`ext_id` 是 uuid + `|` + 从第几下开始，`payload` 里加 `series`、`from`）。别的切不了、切开了也装不下：nil。
+    static func fitted(_ r: CollectRecord) throws -> [CollectRecord]? {
+        guard try payloadBytes(r) > maxPayload else { return [r] }
+        func with(_ list: String, _ part: ArraySlice<JSONValue>, in object: JSONValue?) -> [String: JSONValue] {
+            guard case .object(var o)? = object else { return [:] }
+            o[list] = .array(Array(part))
+            return o
+        }
+        func ms(_ point: JSONValue?) -> Int? { point?["t_ms"]?.number.map { Int($0) } }
+        if case .array(let points)? = r.payload["samples"] {
+            return try cut(points) { _, part in
+                var piece = r
+                piece.payload = .object(with("samples", part, in: r.payload))
+                guard let first = ms(part.first), let last = ms(part.last) else { return piece }
+                if let route = r.payload["route"]?.string {
+                    piece.extID = "\(route)|\(first)"
+                } else {
+                    piece.extID = String(first)
+                    piece.tEventMs = first
+                    piece.tEventEndMs = last == first ? nil : last
+                }
+                return piece
+            }
+        }
+        if case .array(let beats)? = r.payload["harmonized"]?["measurements"] {
+            return try cut(beats) { from, part in
+                var piece = r, payload = with("harmonized", [], in: r.payload)
+                payload["harmonized"] = .object(with("measurements", part, in: r.payload["harmonized"]))
+                payload["series"] = .string(r.extID)
+                payload["from"] = .number(Double(from))
+                piece.payload = .object(payload)
+                piece.extID = "\(r.extID)|\(from)"
+                return piece
+            }
+        }
+        return nil
+    }
+
+    /// 从头往后装，装满一条再装下一条：同样的点总是切成同样的几条，后面多了点也不动前面切好的。
+    private static func cut(_ points: [JSONValue], _ piece: (Int, ArraySlice<JSONValue>) -> CollectRecord) throws -> [CollectRecord]? {
+        let base = try payloadBytes(piece(points.count, []))
+        var out: [CollectRecord] = [], start = 0, bytes = base
+        for (i, p) in points.enumerated() {
+            let n = try CollectRecord.encoder().encode(p).count + 1
+            guard base + n <= maxPayload else { return nil }
+            if i > start, bytes + n > maxPayload {
+                out.append(piece(start, points[start..<i]))
+                (start, bytes) = (i, base)
+            }
+            bytes += n
+        }
+        return out + [piece(start, points[start...])]
     }
 
     // MARK: 位置

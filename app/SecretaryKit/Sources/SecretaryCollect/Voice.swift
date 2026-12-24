@@ -125,9 +125,8 @@ public struct VoiceRecovery: Sendable, Hashable {
     public var failed: [String] = []
 }
 
-/// 录音器正在写的录音（编号）。打开 App 时的找回跳过它们：不把正在录的文件当成上次留下的。
-/// 开始录一段之前登记，这一段存进清单（`addVoiceMemo`）时去掉。
-public final class VoiceWriting: Sendable {
+/// 一组录音的编号，界面和采集两边都能马上看、马上改。
+public final class MemoIDs: Sendable {
     private let ids = Mutex<Set<String>>([])
 
     public func insert(_ id: String) {
@@ -147,8 +146,9 @@ public final class VoiceWriting: Sendable {
 /// 锁屏时也录得下、传得出），在 App 的数据目录里，不进 iCloud 备份。
 public struct VoiceStore: Sendable {
     public let directory: URL
-    /// 录音器正在写的。
-    public let writing = VoiceWriting()
+    /// 录音器正在写的。打开 App 时的找回跳过它们：不把正在录的文件当成上次留下的。
+    /// 开始录一段之前登记，这一段存进清单（`addVoiceMemo`）时去掉。
+    public let writing = MemoIDs()
     var listURL: URL { directory.appending(path: "memos.json") }
     /// 清单里最多留几条已经传到 Mac 的。
     static let keepUploaded = 50

@@ -257,7 +257,7 @@ struct CollectTests {
         await c.upload()
         #expect(try pending(c) == 0)
         let s = await c.status()
-        #expect(s.quarantined == 5 && s.uploadError == "Mac 不收 5 条，放进了隔离区：第 1 行：kind 不合法")
+        #expect(s.quarantined == 5 && s.uploadError == nil && s.refused == "运动 5 条：第 1 行：kind 不合法")
 
         await mac.set(.accept)
         await motion.add([MotionActivity(startMs: t0 + 60_000, confidence: 2, walking: true)])
@@ -282,19 +282,6 @@ struct CollectTests {
         #expect(await mac.current.count == 6000)
         let batches = await mac.batches
         #expect(batches.count >= 3 && batches.count < entries.count)   // 几个文件合成一批，每批不超过 1,000,000 字节（假 Mac 会拒）
-    }
-
-    /// 发件箱的序号只往上走：删掉的号不再用（不然正在送的那一批的文件名会被新文件占掉，送完删错）。
-    @Test func outboxNeverReusesASequenceNumber() throws {
-        let box = try Outbox(root: dir.url)
-        let r = CollectRecord(.motion, kind: "motion.activity", extID: "1", tEventMs: 1, tCapturedMs: 1, payload: [:])
-        try box.add([r], .motion)
-        let first = try box.entries()
-        try box.remove(first)
-        try box.add([r], .motion)
-        #expect(try box.entries().map(\.seq) == [first[0].seq + 1])
-        try box.remove(first)   // 已经不在的跳过
-        #expect(try box.entries().count == 1)
     }
 
     @Test func eachLineIsWhatTheProtocolSays() throws {

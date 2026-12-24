@@ -61,7 +61,7 @@ let package = Package(
         .executableTarget(name: "collect-vectors", dependencies: ["SecretaryCollect"]),
         .testTarget(name: "SecretaryCoreTests", dependencies: ["SecretaryCore"]),
         .testTarget(name: "SecretaryLiveTests", dependencies: ["SecretaryCore", "SecretaryLive"]),
-        .testTarget(name: "SecretaryUITests", dependencies: ["SecretaryCore", "SecretaryUI"]),
+        .testTarget(name: "SecretaryUITests", dependencies: ["SecretaryCore", "SecretaryCollect", "SecretaryUI"]),
         .testTarget(name: "SecretaryCollectTests", dependencies: ["SecretaryCore", "SecretaryLive", "SecretaryCollect"]),
     ]
 )

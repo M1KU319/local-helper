@@ -33,6 +33,8 @@ public final class CollectHub {
     public let recorder: VoiceRecorder
     public let player: VoicePlayer
     @ObservationIgnored private var listening: Task<Void, Never>?
+    /// 找回录音以前先做完的：把删除通知里还没清完的录音清掉，不然会被当成还没传的找回来（`Launch.connect`）。
+    @ObservationIgnored public var beforeRecovery: () async -> Void = {}
     /// 启动时再做的事（iPhone 上：登记后台任务、盯健康库和日历的变化）。
     @ObservationIgnored var onStart: (CollectHub) -> Void = { _ in }
 
@@ -50,6 +52,7 @@ public final class CollectHub {
         onStart(self)
         listen()
         Task {
+            await beforeRecovery()
             do {
                 let recovered = try await collector.recoverVoice()
                 if !recovered.failed.isEmpty {
@@ -78,7 +81,9 @@ public final class CollectHub {
 
     /// `auth: false`：权限不再问一遍（录音页每秒刷新，不用每次问健康库）。
     public func refresh(auth: Bool = true) async {
-        status = await collector.status(knownAuth: auth ? nil : status.categories.mapValues(\.auth))
+        var now = await collector.status(knownAuth: auth ? nil : status.categories.mapValues(\.auth))
+        now.memos.removeAll { collector.gone.contains($0.id) }
+        status = now
     }
 
     // MARK: - 口述备忘
@@ -105,20 +110,26 @@ public final class CollectHub {
         await refresh(auth: false)
     }
 
-    /// 在 Mac 上彻底删了这些备忘（同步里的删除通知）：录音页那一行和缓存的文字删掉。
-    public func eraseMemos(_ ids: [String]) async {
+    /// 在 Mac 上彻底删了这些备忘（同步里的删除通知）：录音页那一行、录音文件和缓存的文字删掉，正在放的停下。
+    /// 没删干净就说一句、抛错：编号由调的人留着，下次再来。
+    public func eraseMemos(_ ids: [String]) async throws {
+        var failure: (any Error)?
         do {
             try await collector.eraseMemos(ids)
         } catch {
-            recorder.report("在 Mac 上删掉的录音，手机上没删干净：\(CollectError.message(error))")
+            recorder.report("在 Mac 上删掉的录音，手机上没删干净，下次接着删：\(CollectError.message(error))")
+            failure = error
         }
+        if let playing = player.playing, ids.contains(playing) { player.stop() }
         await refresh(auth: false)
+        if let failure { throw failure }
     }
 
     /// 能放的录音文件：还没传走的才有；录音器不闲着时不给（放会把录音的会话换掉，正在录的那段就坏了）。
     public func playable(_ id: String) async -> URL? {
         guard recorder.phase == .idle else { return nil }
-        return await collector.voiceFile(id)
+        let url = await collector.voiceFile(id)
+        return collector.gone.contains(id) || recorder.phase != .idle ? nil : url      // 问的时候删了、开始录了
     }
 
     /// 放一条还没传走的录音；再点一次停。

@@ -192,7 +192,7 @@ public enum Launch {
                 collect = try CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
                 collect?.recorder.notify = { VoiceText.notify($0) }
                 collect?.recorder.askNotifications = { await SystemHooks.askNotificationsOnce(model) }
-                model.onErasedMemos = { [weak collect] ids in await collect?.eraseMemos(ids) }
+                connect(model, collect!)
             } catch {
                 collectFailure = "采集打不开：\(CollectError.message(error))"
             }
@@ -235,6 +235,12 @@ public enum Launch {
         #endif
         return Launched(model: model, router: router, notifications: notifications, collect: collect, collectFailure: nil,
                         screen: screen ?? "", fake: fake)
+    }
+
+    /// 删除通知里的录音交给录音页那一层；启动时先把上次没清完的清掉，再找回没收尾的录音。
+    static func connect(_ model: AppModel, _ collect: CollectHub) {
+        model.onErasedMemos = { try await collect.eraseMemos($0) }
+        collect.beforeRecovery = { [weak model] in await model?.clearErasedMemos() }
     }
 
     #if os(iOS)

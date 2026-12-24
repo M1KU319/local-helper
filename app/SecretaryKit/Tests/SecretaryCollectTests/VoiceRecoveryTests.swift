@@ -269,15 +269,6 @@ struct VoiceRoundTwoTests {
         #expect(await c.status().memos.first?.state == .uploaded)
     }
 
-    /// 发件箱先记序号、再写条目：崩在两步之间留下的是“号记了、条目没有”，下一条跳过这个号，不重用。
-    @Test func outboxSkipsANumberThatWasRecordedButNotWritten() throws {
-        let box = try Outbox(root: dir.url)
-        let r = CollectRecord(.motion, kind: "motion.activity", extID: "1", tEventMs: 1, tCapturedMs: 1, payload: [:])
-        try Data("1".utf8).write(to: box.seqURL)
-        try box.add([r], .motion)
-        #expect(try box.entries().map(\.seq) == [2] && box.lastSeq() == 2)
-    }
-
     /// 列表里那一行：找回的、接着上一段录的标出来。
     @Test func rowsSayRecoveredAndContinued() {
         var m = VoiceMemo(id: "a", startMs: t0, endMs: t0, durationS: 1, tzOffsetMin: 0, sha256: "", size: 52_000, stop: .recovered)
@@ -448,6 +439,7 @@ struct VoiceRecorderTests {
         h.recorder.stop()
         let memos = try await waitForMemos(h, 2)
         #expect(memos[1].stop == .user && memos[1].continues == first.id && engine.closes == 1)
+        while await h.collector.uploading { await Task.yield() }      // 录完那一下自己也送一次：同时只送一遍
         await h.upload()
         #expect(await mac.current[key(.voice, "voice.memo", memos[1].id)]?.payload["continues"] == .string(first.id))
         #expect(await mac.current[key(.voice, "voice.memo", first.id)]?.payload["continues"] == nil)

@@ -30,7 +30,8 @@ struct CollectView: View {
                 }
                 LabeledContent("上次送到 Mac") { Text(Self.time(status.uploadedMs)) }
                 if status.quarantined > 0 {
-                    LabeledContent("隔离区（Mac 不收的）", value: "\(status.quarantined) 条")
+                    LabeledContent("隔离区（Mac 收不了的）", value: "\(status.quarantined) 条")
+                    if let refused = status.refused { Text("最近一次：\(refused)").font(.callout).foregroundStyle(.orange) }
                 }
                 if let error = status.uploadError {
                     Text(error).font(.callout).foregroundStyle(.orange)

@@ -2,7 +2,10 @@ import Foundation
 import SecretaryCore
 
 /// 假的 Mac：照 `local_helper/ingest.py` 的规矩收记录（测试和演示用）。
-/// 同一个 `(source, kind, ext_id)`：内容没变什么都不做；变了追加一版（内容不算 `t_captured_ms`）。
+///
+/// 同一条 = 同一个 `(source, kind, ext_id)`。来了一版：同一个 `t_captured_ms`、内容一样的已经有了，是重传，不存；
+/// 读到的时间不晚于它的那些版里最新的一版内容一样，是没变，不存；别的都存。内容是除了 `t_captured_ms` 以外的全部。
+/// 现在的一版是读到的时间最晚的，同一时刻的取后到的：晚到的旧版盖不了新版，删了又出现的活过来。
 public actor FakeMac: BatchUploader {
     public enum Mode: Sendable {
         case accept
@@ -42,6 +45,12 @@ public actor FakeMac: BatchUploader {
     var maxFileBytes = 268_435_456
     /// 带这种记录的一批回 422。
     var rejectKind: String?
+    /// 编号在里面的记录，带着它的一批整批回这个状态（422：收不了；500：Mac 收的时候出错）。
+    var poisoned: [String: Int] = [:]
+    /// 外层正文最多装得下多少字节的记录：超过的回外层 413。
+    var bodyLimit: Int
+    /// 来过几批（收没收下都算）。
+    public private(set) var uploads = 0
     /// 传块回 400（格式不对）。
     var badChunks = false
     /// 传块回 500（Mac 那边出错，下次再试）。
@@ -58,6 +67,7 @@ public actor FakeMac: BatchUploader {
 
     public init(maxBatchBytes: Int = 1_000_000, maxChunkBytes: Int = 524_288, log: URL? = nil) {
         self.maxBatchBytes = maxBatchBytes
+        bodyLimit = maxBatchBytes
         self.maxChunkBytes = maxChunkBytes
         self.log = log
     }
@@ -94,6 +104,16 @@ public actor FakeMac: BatchUploader {
     /// 测试用：带这种记录的一批回 422。
     public func reject(kind: String?) {
         rejectKind = kind
+    }
+
+    /// 测试用：带着这一条的一批整批回这个状态；nil 是好了。
+    public func poison(_ extID: String, status: Int?) {
+        poisoned[extID] = status
+    }
+
+    /// 测试用：外层正文装不下这么多（App 按 `maxBatchBytes` 凑的）。
+    public func limitBody(to bytes: Int) {
+        bodyLimit = bytes
     }
 
     /// 测试用：传块回 400。
@@ -167,6 +187,7 @@ public actor FakeMac: BatchUploader {
     }
 
     public func upload(_ records: [Data]) async throws -> BatchReceipt {
+        uploads += 1
         switch mode {
         case .accept: break
         case .unreachable: throw SecretaryError.macUnreachable
@@ -175,10 +196,18 @@ public actor FakeMac: BatchUploader {
         case .revoked: throw SecretaryError.rejected
         }
         let bytes = records.reduce(records.count - 1) { $0 + $1.count }
-        guard bytes <= maxBatchBytes else { throw SecretaryError.appBug(status: 413) }
+        guard bytes <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
         let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
-        if let rejectKind, decoded.contains(where: { $0.kind == rejectKind }) {
-            throw SecretaryError.api(status: 422, code: "bad_batch", detail: "第 1 行：编的格式不对", turn: nil)
+        for (i, r) in decoded.enumerated() {
+            func refuse(_ why: String) -> SecretaryError { .api(status: 422, code: "bad_batch", detail: "第 \(i + 1) 行：\(why)", turn: nil) }
+            if r.kind == rejectKind || poisoned[r.extID] == 422 { throw refuse("编的格式不对") }
+            // 照 ingest.py：`payload` 不转义的 UTF-8 紧凑 JSON 最多 512 KiB。
+            guard try CollectRecord.encoder().encode(r.payload).count <= 512 * 1024 else {
+                throw refuse("payload 太大；大块内容请作为文件上传，在 blobs 里引用")
+            }
+            if poisoned[r.extID] == 500 {
+                throw SecretaryError.api(status: 500, code: "internal", detail: "编的：Mac 收这一批时出错了", turn: nil)
+            }
         }
         if dropFilesBeforeNextBatch {
             files = [:]
@@ -189,7 +218,7 @@ public actor FakeMac: BatchUploader {
         var new = 0
         for r in decoded {
             let key = Key(source: r.source, kind: r.kind, extID: r.extID)
-            if let last = versions[key]?.last, Self.content(last) == Self.content(r) { continue }
+            guard Self.isNew(r, among: versions[key] ?? []) else { continue }
             versions[key, default: []].append(r)
             new += 1
         }
@@ -243,9 +272,21 @@ public actor FakeMac: BatchUploader {
         }
     }
 
-    /// 现在的版本：每条最后收到的那版。
+    /// 每条现在的一版。
     public var current: [Key: CollectRecord] {
-        versions.compactMapValues(\.last)
+        versions.compactMapValues(Self.latest)
+    }
+
+    /// 读到的时间最晚的；同一时刻的取后到的。
+    static func latest(_ versions: [CollectRecord]) -> CollectRecord? {
+        versions.enumerated().max { ($0.element.tCapturedMs, $0.offset) < ($1.element.tCapturedMs, $1.offset) }?.element
+    }
+
+    /// 来的这一版要不要存。
+    static func isNew(_ r: CollectRecord, among versions: [CollectRecord]) -> Bool {
+        let same = content(r)
+        if versions.contains(where: { $0.tCapturedMs == r.tCapturedMs && content($0) == same }) { return false }
+        return latest(versions.filter { $0.tCapturedMs <= r.tCapturedMs }).map(content) != same
     }
 
     /// 一共几版（重复的不算）。
