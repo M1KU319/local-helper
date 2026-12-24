@@ -137,8 +137,9 @@ def tz_offset_min(ms_: int) -> int:
 
 
 def record(kind: str, ext_id: str, ts: str, payload: dict) -> dict:
-    return {"source": SOURCE, "kind": kind, "ext_id": ext_id, "t_event_ms": ms(ts), "tz_offset_min": tz_offset_min(ms(ts)),
-            "payload": payload}
+    """采集时间写那一行自己的时间，不写现在：总账按它排先后，从头再搬时算出来的还是它，才认得出是同一版，不多出版本。"""
+    return {"source": SOURCE, "kind": kind, "ext_id": ext_id, "t_event_ms": ms(ts), "t_captured_ms": ms(ts),
+            "tz_offset_min": tz_offset_min(ms(ts)), "payload": payload}
 
 
 def ids(rows: list[dict]) -> str:
@@ -217,7 +218,8 @@ def jpegs(sp: httpx.Client, where: str) -> list[dict]:
 
 
 def build_jpegs(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
-    """同一帧再发一版，带上 JPEG：payload 和第一版一样（字、宽高），多一个文件。读图时先用它。"""
+    """同一帧再发一版，带上 JPEG：payload 和第一版一样（字、宽高），多一个文件。读图时先用它。
+    采集时间比第一版晚 JPEG_AFTER，所以它总是当前版；这个数改了，从头再搬会多出一版。"""
     out: dict[int, Moved] = {}
     for row in rows:
         jpeg = None if row["app_name"] == TEST_APP else media(sp, f"/frames/{row['id']}")
@@ -227,6 +229,7 @@ def build_jpegs(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
         rec = frame_record(row, context_text(sp, row["id"]), jpeg_size(jpeg))
         sha = hashlib.sha256(jpeg).hexdigest()
         rec["blobs"] = [{"sha256": sha, "role": "original", "mime": "image/jpeg", "name": os.path.basename(row["snapshot_path"])}]
+        rec["t_captured_ms"] += JPEG_AFTER // timedelta(milliseconds=1)
         out[row["id"]] = [rec], {sha: (jpeg, "image/jpeg")}
     return out
 
@@ -277,7 +280,7 @@ def video_record(chunk: dict, frames: list[dict], mp4: bytes) -> tuple[dict, dic
     sha = hashlib.sha256(mp4).hexdigest()
     rec = {
         "source": SOURCE, "kind": "screen.video", "ext_id": name.removesuffix(".mp4"),
-        "t_event_ms": t_ms(frames[0]), "t_event_end_ms": t_ms(frames[-1]),
+        "t_event_ms": t_ms(frames[0]), "t_event_end_ms": t_ms(frames[-1]), "t_captured_ms": t_ms(frames[0]),
         "payload": {"video_chunk": chunk,
                     "frames": [{"ext_id": frame_ext_id(f), "screenpipe_frame_id": f["id"],
                                 "timestamp": f["timestamp"], "offset_index": f["offset_index"]} for f in frames]},

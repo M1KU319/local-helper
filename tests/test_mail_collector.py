@@ -24,7 +24,9 @@ C = make_eml("周报", "本周完成了三件事。", message_id="<c@example.com
 def test_email_to_record_is_stable():
     rec, blobs = email_to_record(A, "mail:me@example.com")
     again, _ = email_to_record(A, "mail:me@example.com", received_ms=123)
-    assert rec == again                                   # 同一封信，结果完全相同
+    assert again == {**rec, "t_captured_ms": 123}         # 同一封信，内容完全相同；采集时间是那个邮箱收到它的时间
+    assert rec["t_captured_ms"] == rec["t_event_ms"]      # 邮箱没说，就用信的时间
+    assert email_to_record(A, "mail:me@example.com", 123, "file")[0] == rec       # 文件的时间会变，不算
     assert rec["ext_id"] == "<a@example.com>" and rec["kind"] == "email"
     assert rec["payload"]["subject"] == "出票成功通知"
     sha = rec["blobs"][0]["sha256"]
@@ -136,6 +138,26 @@ def test_imap_sync_resumes_from_server_cursor(env):
     assert sync_mailbox(imap, env.w, source, "INBOX", rebuilt) == 0
     assert rebuilt["INBOX"] == {"uidvalidity": 8, "last_uid": 3}
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'email'") == 3
+
+
+@pytest.mark.parametrize("other", ["03-Dec-2026 21:40:00 +0000", "03-Dec-2026 21:20:00 +0000", "03-Dec-2026 21:30:00 +0000"])
+def test_reading_the_folders_again_changes_nothing(env, other):
+    """同一个 Message-ID 在两个文件夹里字节不同（一份多了一行头）：各是一版。文件夹重建了、从头再取两遍，版本不多，当前版不变。"""
+    inbox, archive = FakeImap({1: A, 2: B}), FakeImap({1: b"X-Folder: archive\r\n" + A, 2: B})
+    archive.dates = {1: other, 2: other}
+
+    def look():
+        with env.pool.connection() as conn:
+            return conn.execute("SELECT ext_id, seq, t_captured FROM records WHERE kind = 'email' ORDER BY ext_id, t_captured DESC, seq DESC").fetchall()
+    boxes: dict = {}
+
+    def both(validity: int) -> int:
+        inbox.validity = archive.validity = validity
+        return sum(sync_mailbox(m, env.w, SOURCE, name, boxes) for m, name in ((inbox, "INBOX"), (archive, "Archive")))
+    both(7)
+    before = look()
+    assert [r["ext_id"] for r in before].count("<a@example.com>") == 2
+    assert both(8) == both(9) == 0 and look() == before
 
 
 # ───────────── 书签只走到有着落的地方 ─────────────
@@ -371,6 +393,28 @@ def test_mail_with_a_date_says_nothing_about_where_the_time_is_from():
     assert "time_from" not in rec["payload"]
 
 
+def huge(i: str) -> bytes:
+    return f"Message-ID: <{i}@example.com>\r\nDate: Thu, 03 Dec 2026 21:30:00 +0000\r\nSubject: 群发\r\nTo: ".encode() + b"someone@example.com, " * 40_000 + b"x@example.com\r\n\r\nx"
+
+
+def test_mail_the_real_ledger_refuses(env, monkeypatch):
+    """真的收件接口不收这一封：别的都进去，书签停在它前面，status 里看得见；新增几封数得对。"""
+    monkeypatch.setattr(imap_mail, "MAX_PAYLOAD_BYTES", 10**9)       # 采集器以为放得下
+    imap = FakeImap({1: A, 2: huge("big"), 3: C})
+    assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes := {}) == 2
+    assert boxes == saved(env) and boxes["INBOX"]["last_uid"] == 1 and "payload 太大" in stuck(env)
+    monkeypatch.undo()
+    assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes) == 1
+    assert boxes == saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 3}} and len(subjects(env)) == 3
+
+
+def test_mail_with_a_date_the_ledger_cannot_hold(env):
+    """Date 写的是总账放不下的年份：当成读不懂，用收到的时间，信照收。"""
+    raw = b"Message-ID: <far@example.com>\r\nDate: Fri, 31 Dec 9999 23:59:59 +0000\r\nSubject: x\r\n\r\nx"
+    assert sync_mailbox(FakeImap({1: raw}), env.w, SOURCE, "INBOX", boxes := {}) == 1
+    assert boxes["INBOX"]["last_uid"] == 1 and when(env, "<far@example.com>")[1] == "server"
+
+
 # ───────────── 导入文件夹 ─────────────
 
 def test_import_dir_goes_past_a_bad_file(env, tmp_path):
@@ -382,6 +426,15 @@ def test_import_dir_goes_past_a_bad_file(env, tmp_path):
     assert len(subjects(env)) == 3
     with pytest.raises(SystemExit):
         import_dir(env.w, str(tmp_path / "没有这个文件夹"), SOURCE)
+
+
+def test_import_dir_counts_what_the_ledger_kept(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(imap_mail, "MAX_PAYLOAD_BYTES", 10**9)
+    for i, raw in enumerate((A, huge("big"), C)):
+        (tmp_path / f"{i}.eml").write_bytes(raw)
+    with pytest.raises(SystemExit, match="新增 2 封，1 封没进去：\n.*1.eml.*payload 太大"):
+        import_dir(env.w, str(tmp_path), SOURCE)
+    assert len(subjects(env)) == 2
 
 
 # ───────────── 常驻的循环 ─────────────

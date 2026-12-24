@@ -60,21 +60,23 @@ def _header(headers: Message, name: str) -> str:
 
 
 def _ms(date: str) -> int | None:
-    """邮件头里的一个时间 → 毫秒。没有、读不懂是 None。"""
+    """邮件头里的一个时间 → 毫秒。没有、读不懂、年份太早太晚（换了时区总账就放不下）是 None。"""
     try:
         dt = parsedate_to_datetime(date)
-        return int((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp() * 1000)
+        return int((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp() * 1000) if 2 < dt.year < 9998 else None
     except (TypeError, ValueError, OverflowError):
         return None
 
 
 def email_to_record(raw: bytes, source: str, received_ms: int | None = None,
                     received_from: str = "server") -> tuple[dict, dict]:
-    """一封原始邮件 →（一条记录，它引用的文件）。同一封信从不同文件夹取到、再取一遍，结果完全相同。
+    """一封原始邮件 →（一条记录，它引用的文件）。同一封信从不同文件夹取到、再取一遍，内容完全相同。
 
     时间是它自己的 Date。没有、读不懂：用它自己最上面那个 Received（最后一站收到的时间，跟着信走）；也没有：用
     received_ms（received_from 是 server：邮箱记的收到时间，file：文件的时间）；都没有就是不知道，记成 0。
-    不是照 Date 来的，payload 里的 time_from 写明从哪儿来：received、server、file、unknown。"""
+    不是照 Date 来的，payload 里的 time_from 写明从哪儿来：received、server、file、unknown。
+
+    采集时间是邮箱记的收到时间，没有就用信的时间，不写现在：总账按它排先后，从头再取时还是它，才认得出是同一版，不多出版本。"""
     sha = hashlib.sha256(raw).hexdigest()
     headers = BytesHeaderParser(policy=default_policy).parsebytes(raw)
     payload = {k: v for k, h in
@@ -93,6 +95,7 @@ def email_to_record(raw: bytes, source: str, received_ms: int | None = None,
         payload = {k: v[:LONG] if isinstance(v, str) else v for k, v in payload.items()} | {"headers_cut": True}
     rec = {
         "source": source, "kind": "email", "ext_id": storable(_header(headers, "Message-ID")).strip() or sha, "t_event_ms": t_ms,
+        "t_captured_ms": received_ms if received_ms is not None and received_from == "server" else t_ms,
         "payload": payload,
         "blobs": [{"sha256": sha, "role": "original", "mime": "message/rfc822"}],
     }

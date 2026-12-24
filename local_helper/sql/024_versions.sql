@@ -17,6 +17,13 @@ UPDATE records r SET content_sha256 = record_content(r.payload, r.gone, r.t_even
     SELECT record_seq, jsonb_agg(jsonb_build_object('sha256', sha256, 'role', role, 'name', name, 'mime', mime)) AS blobs
     FROM record_blobs GROUP BY record_seq) b ON b.record_seq = s.seq
   WHERE s.seq = r.seq AND r.erased_by IS NULL;
+-- 搬运器、邮件采集器每一版带自己的采集时间，由那头的那一行算出来（帧、邮件的时间；带 JPEG 的那一版晚 70 分钟，collectors/screenpipe.py 的
+-- JPEG_AFTER），从头再搬时还是它。以前它们不带，记的是收到的时刻（t_received 里还有）。已经在总账里的照同一个算法改过来：不然从头再搬时
+-- 每一条都像更早的一版，全要再存一遍；新发的带 JPEG 的一版也可能排在旧的第一版前面。谁先谁后照旧（按编号）。删除命令写的那几版不动。
+UPDATE records r SET t_captured = n.t FROM (
+  SELECT seq, max(t_event + CASE WHEN kind = 'screen.frame' AND EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = seq AND b.role = 'original')
+                                 THEN interval '70 minutes' ELSE interval '0' END) OVER (PARTITION BY source_id, kind, ext_id ORDER BY seq) AS t
+  FROM records WHERE (source_id = 'mac:screen' OR kind = 'email') AND device_id <> 'dev_erase') n WHERE n.seq = r.seq;
 ALTER TABLE records ADD CONSTRAINT records_version UNIQUE (source_id, kind, ext_id, t_captured, content_sha256);
 
 -- 同一个文件换个名字再附一次，是两个附件
