@@ -47,6 +47,7 @@ VECTORS = Path(__file__).resolve().parent / "vectors"
 ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提醒的事", "你在帮一个人留意以后该回头跟进的事",
                                     "你当时记下，到", "替他定时留意一件事")
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
+CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
@@ -128,7 +129,9 @@ class FakeLocal:
 
 
 class FakeCloud:
-    """云端：按 answers 里的下一组一块一块地给（SSE）。一项是 threading.Event 时先等它（测断线、停止）。"""
+    """云端：按 answers 里的下一组一块一块地给（SSE），好好说完（finish_reason 是 stop，再给 [DONE]）。一项是 threading.Event 时
+    先等它（测断线、停止）；是 {"finish": …} 时照它收尾（length、content_filter、None：没有结束标记）；是 CUT 时流停在这里；
+    是异常时连接断在这里。整组是 httpx.Response：原样回。"""
 
     def __init__(self):
         self.answers: list[list] = []
@@ -139,13 +142,23 @@ class FakeCloud:
         self.calls += 1
         self.bodies.append(json.loads(request.content))
         pieces = self.answers.pop(0)
+        if isinstance(pieces, httpx.Response):
+            return pieces
 
         def sse():
+            finish = "stop"
             for p in pieces:
                 if isinstance(p, threading.Event):
                     assert p.wait(10)
-                    continue
-                yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': p}}]})}\n\n".encode()
+                elif p is CUT:
+                    return
+                elif isinstance(p, Exception):
+                    raise p
+                elif isinstance(p, dict):
+                    finish = p["finish"]
+                else:
+                    yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': p}}]})}\n\n".encode()
+            yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]})}\n\n".encode()
             yield b"data: [DONE]\n\n"
         return httpx.Response(200, content=sse(), headers={"content-type": "text/event-stream"})
 
