@@ -165,9 +165,9 @@ def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
     assert found(json.dumps(lh.cloud.bodies[-1], ensure_ascii=False), "换掉了以前记的「住在", r"<地点\d+>")
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=2)["decisions"] if d["point"] == "remember"]
     assert d["chose"] == "记下了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
-    # 一样的话再说两遍（原话一样；换了说法、模型说是同一条）：都不新建，各加一版，来源是最新那句
+    # 一样的话再说两遍（一字不差；只差空白和标点）：都不新建，各加一版，来源是最新那句
     say(lh, c, "我住在曼城", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
-    say(lh, c, "我现在是曼城人", [fact("现居曼城", "住处和联系方式", ("曼城", "地点"), same="f2")], conv)
+    say(lh, c, "我住在 曼城。", [fact("住在 曼城。", "住处和联系方式", ("曼城", "地点"))], conv)
     assert set(heads(env)) == {"f1", "f2"} and versions(env, "f2") == 3
     assert (heads(env)["f2"]["origin"]["turn"], heads(env)["f2"]["said_in"]["turn"]) == (4, 4)
     assert explain(c, conv, 4)["记住"][1] == "以前就记着（关于你）：住在曼城"
@@ -181,6 +181,32 @@ def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
     say(lh, c, "我搬到利兹了", [fact("住在利兹", "住处和联系方式", ("利兹", "地点"), same="f1", replaces="f1")], conv)
     h = heads(env)
     assert (h["f1"]["status"], h["f1"]["replaced_by"], h["f3"]["line"]) == ("replaced", "f3", "住在利兹")
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("对花生过敏", "对花生过敏。", True), ("妈妈叫王芳,生日 3 月 5 日", "妈妈叫王芳，生日3月5日", True), ("每天 8:30 起床", "每天 8：30 起床！", True),
+    ("对花生过敏", "对花生不过敏", False), ("每天喝 1.5 升水", "每天喝 15 升水", False), ("每天 8:30 起床", "每天 830 起床", False),
+    ("用 C 写", "用 C++ 写", False), ("近视 -3 度", "近视 3 度", False), ("住在曼城", "现居曼城", False)])
+def test_two_lines_are_the_same_only_without_spaces_and_marks(a, b, same):
+    assert memory.alike(a, b) is memory.alike(b, a) is same
+
+
+def test_not_quite_the_same_replaces_what_was_there(lh, env):
+    """模型说和以前那条一样，可两句不是一样的字（「对花生过敏」「对花生不过敏」）：新说的记下来，旧的标成被换掉，备注、决定都说换掉了哪一条。
+    模型说的那一条已经不在用了：照新的记。"""
+    c, about = lh.client(), Path(lh.settings.about_me)
+    conv, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
+    say(lh, c, "我现在对花生不过敏了", [fact("对花生不过敏", "健康", same="f1")], conv)
+    h = heads(env)
+    assert {k: (e["line"], e["status"], e["replaced_by"]) for k, e in h.items()} == {
+        "f1": ("对花生过敏", "replaced", "f2"), "f2": ("对花生不过敏", "active", None)}
+    assert "- 对花生不过敏 ^f2" in about.read_text() and "对花生过敏" not in about.read_text()
+    note = lh.cloud.bodies[-1]["messages"][-1]["content"]
+    assert found(note, "记下了（关于你）：对花生不过敏。换掉了以前记的「对花生过敏」") and "以前就记着" not in note
+    assert explain(c, conv, 2)["记住"][1] == "记下了（关于你）：对花生不过敏，换掉了以前记的「对花生过敏」"
+    say(lh, c, "又过敏了", [fact("对花生又过敏了", "健康", same="f2"), fact("花生一点都不能吃", "健康", same="f2")], conv)       # 两件都指着同一条
+    h = heads(env)
+    assert [(h[k]["status"], h[k]["replaced_by"]) for k in ("f2", "f3", "f4")] == [("replaced", "f3"), ("active", None), ("active", None)]
 
 
 # ───────────── 两个文件 ─────────────

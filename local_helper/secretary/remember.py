@@ -217,9 +217,9 @@ class Hear:
         for it in items:
             kind, label = it["kind"], memory.LABEL[it["kind"]]
             twin = next((e for e in now.values() if e["kind"] == kind and e["status"] == "active"
-                         and e["line"] == it["line"]), None) or (now.get(it["same"]) if it["same"] else None)
+                         and memory.alike(e["line"], it["line"])), None)
             cause = {"by": "said", **said}
-            if twin is not None and twin["status"] == "active":      # 又说了一遍：来源换成这一句（一版，不新建）
+            if twin is not None:                     # 又说了一遍：来源换成这一句（一版，不新建）
                 rec["same"].append(twin["id"])
                 self.kept_in |= consent.told_in(twin)
                 rule = twin["rule"] or it["rule"]            # 上次没读准的，这次单独说清楚了
@@ -228,7 +228,8 @@ class Hear:
                     recs.append(decisions.ruled(twin, rule, model=vision.model, prompt=PROMPT_VERSION, t_ms=t))
                 self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}{managed(twin['line'], {**it, 'rule': rule}, twin.get('hush'))}。没有再记一条。")
                 continue
-            old = now.get(it["replaces"]) if it["replaces"] else None
+            # 模型说和哪一条一样、可两句不是一样的字的：可能差一个「不」，照换掉办，备注里说清换掉了什么
+            old = now.get(it["replaces"] or it["same"])
             old = old if old is not None and old["status"] == "active" else None
             mid = ids(kind)
             r = memory.new(kind, mid, it["line"], it["section"], it["values"], {"by": "said", **said}, said_in, cause, t,

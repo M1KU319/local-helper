@@ -144,6 +144,17 @@ def _num(mid: str) -> int:
     return int(mid[1:]) if mid[1:].isdigit() else 0
 
 
+_MARKS = re.compile(r"[\s，。、；：！？…“”‘’「」『』《》〈〉【】()\[\]\"',.;:!?—·]+")
+
+
+def alike(a: str, b: str) -> bool:
+    """两句是不是同一句：去掉空白、标点以后一个字不差（全角半角算一样）。夹在两个数字中间的不去：1.5 和 15、8:30 和 830 不是一样的。"""
+    def bare(s: str) -> str:
+        s = normalize(s)
+        return _MARKS.sub(lambda m: m[0] if s[:m.start()][-1:].isdigit() and s[m.end():][:1].isdigit() else "", s)
+    return bare(a) == bare(b)
+
+
 def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
     """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out、hush）不发：
     那是对这台电脑说的，云端用不上；还没看过有没有这个意思的也不发。"""
