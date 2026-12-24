@@ -157,6 +157,10 @@ class Scope:
     def end(self) -> datetime:
         return self.t_to or self.now
 
+    def holds(self, source: str, lo: datetime, hi: datetime) -> bool:
+        """这个来源、在 lo 到 hi 之间（两头都算）的，碰不碰得到这个窗。"""
+        return self.source in (None, source) and lo < self.end and (self.t_from is None or hi >= self.t_from)
+
     def check(self) -> None:
         """参数写错直接报错。"""
         for name, v in (("--source", self.source), ("--app", self.app), ("--title", self.title), ("--id", self.conversation)):
@@ -203,10 +207,10 @@ class Scope:
 
 @dataclass
 class Video:
-    """一个 MP4 段（当前版本）：这次要换成黑帧的那几帧。whole：换完整段都黑了，整段删。"""
+    """一个 MP4 段（当前版本）：这次要换成黑帧的那几帧。whole：换完整段都黑了，或者来源说这一段没了（gone），整段删。"""
     head: dict
     seqs: list[int]            # 这一段的所有版本
-    sha: str
+    sha: str | None            # 当前版本的文件；gone 的没有
     mime: str | None
     name: str | None
     black: set[int]
@@ -224,6 +228,7 @@ class Plan:
     rows: list[dict] = field(default_factory=list)        # 要清空的行
     identity: set = field(default_factory=set)            # 按身份删的（拒收名单）：秘书的对话、问答
     frames: dict = field(default_factory=dict)            # 图要删的帧：（来源，ext_id）→ 时间
+    unrecorded: dict = field(default_factory=lambda: {"frames": 0})     # 认不出是谁的、一起删的：MP4 段里列着、总账里没有的帧，靠这种帧才认得出的界面元素、事件
     image_rows: list[int] = field(default_factory=list)   # 只删图：图删了的帧的各版本
     attached: int = 0                                     # 帧自带的图（JPEG / WebP）有几张
     videos: list[Video] = field(default_factory=list)
@@ -289,8 +294,8 @@ def _whole(cur: Cursor, store: BlobStore, s: Scope) -> str:
     return f"coalesce({Literal(Jsonb(whole)).as_string(cur)}->r.seq::text, r.payload)".replace("%", "%%")
 
 
-def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict]:
-    """窗里、符合条件、还没删的行（只是这几版）；屏幕上的对话另给认出的解析。"""
+def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict, set[int]]:
+    """窗里、符合条件、还没删的行（只是这几版）；屏幕上的对话认出的解析；认不出是哪个 App、哪个对话的，算在里面的那几行。"""
     t, args = _time(s)
     payload = _whole(cur, store, s)
 
@@ -299,6 +304,12 @@ def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict]:
                                               [*args, *a])}
 
     links: dict = {}
+    lost: set[int] = set()
+    if s.app is not None:        # 界面元素不写 App，事件不一定写，都靠那一帧认；那一帧没有记录（一直没搬成、还没搬到）：认不出
+        alone = "NOT EXISTS (SELECT 1 FROM records f WHERE f.source_id = r.source_id AND f.kind = %s AND f.ext_id = {})"
+        lost = (sel("r.kind = %s AND " + alone.format("r.ext_id"), [ELEMENTS, FRAME])
+                | sel("r.kind = %s AND r.payload->>'app_name' IS NULL AND r.payload->>'frame_ext_id' IS NOT NULL AND "
+                      + alone.format("r.payload->>'frame_ext_id'"), [UI_EVENT, FRAME]))
     if s.chat:
         seqs, links = _chat(cur, s, sel, payload)
     elif s.app is not None:
@@ -327,7 +338,7 @@ def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict]:
             "SELECT r.seq FROM records r WHERE r.kind = %s AND r.erased_by IS NULL AND r.t_event >= %s AND r.t_event < %s"
             f" AND (r.source_id, {payload}->>'frame_ext_id') IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
             (UI_EVENT, lo - LINK_NEAR, s.end + LINK_NEAR, src, ext))}
-    return seqs, links
+    return seqs | lost, links, lost - seqs
 
 
 def _chat(cur: Cursor, s: Scope, sel: Callable[[str, list], set[int]], payload: str) -> tuple[set[int], dict]:
@@ -720,43 +731,102 @@ def _rows_where(cur: Cursor, join: str, args: list) -> list[dict]:
         f" FROM records r {join} WHERE r.erased_by IS NULL ORDER BY r.seq", [MESSAGE, *args]).fetchall()
 
 
-def _rule_frames(cur: Cursor, s: Scope, store: BlobStore) -> dict:
-    """只删图的规则挑出的帧：那个 App 的、过了天数的、图还在的（还在某个 MP4 段里没换黑，或者自带着图：role 是 original 的文件）。"""
+# 哪一段（seq）列着哪一帧（x）、那一帧还没换黑：段的当前版本，和来源后来又送过一版（少列了、说没了）的以前那几版。
+# 只删图的规则用：每天跑，不把每一段都翻一遍
+LISTED = f"""(SELECT source_id, frame_ext_id AS x, video_seq AS seq FROM screen_frame_video UNION
+ SELECT v.source_id, f->>'ext_id', v.seq FROM records v CROSS JOIN jsonb_array_elements(v.payload->'frames') f
+ WHERE v.kind = '{VIDEO}' AND v.erased_by IS NULL AND NOT v.gone AND EXISTS (SELECT 1 FROM records n
+   WHERE n.source_id = v.source_id AND n.kind = v.kind AND n.ext_id = v.ext_id AND n.erased_by IS NULL
+   AND n.device_id <> '{DEVICE}' AND (n.t_captured, n.seq) > (v.t_captured, v.seq)))"""
+
+
+def _rule_frames(cur: Cursor, s: Scope, store: BlobStore) -> tuple[dict, set[tuple[str, str]]]:
+    """只删图的规则挑出的帧（来源，ext_id）→ 时间：那个 App 的、过了天数的、图还在的（还在某个 MP4 段里没换黑，或者自带着图：role 是
+    original 的文件）；段里列着、没有记录的，认不出是哪个 App，过了最短的那个天数就算（本来就查不到，换黑不丢东西）。另给这种帧在哪些段里。"""
+    if not s.rules:
+        return {}, set()
     out, payload = {}, _whole(cur, store, s)
-    for rule in s.rules or []:
+    for rule in s.rules:
         args = (FRAME, rule.app, s.now - timedelta(days=rule.days))
         for r in cur.execute(
-                "SELECT r.source_id, r.ext_id, r.t_event FROM screen_frame_video v JOIN records r ON r.source_id = v.source_id"
-                f" AND r.kind = %s AND r.ext_id = v.frame_ext_id WHERE r.erased_by IS NULL AND {payload}->>'app' = %s"
+                f"SELECT r.source_id, r.ext_id, r.t_event FROM {LISTED} v JOIN records r ON r.source_id = v.source_id"
+                f" AND r.kind = %s AND r.ext_id = v.x WHERE r.erased_by IS NULL AND {payload}->>'app' = %s"
                 " AND r.t_event < %s UNION SELECT r.source_id, r.ext_id, r.t_event FROM record_blobs b JOIN records r"
                 " ON r.seq = b.record_seq WHERE b.role = 'original' AND r.kind = %s AND r.erased_by IS NULL"
                 f" AND {payload}->>'app' = %s AND r.t_event < %s",
                 args + args):
             out[(r["source_id"], r["ext_id"])] = r["t_event"]
+    lost, where = _strangers(cur, Scope(t_to=s.now - timedelta(days=min(r.days for r in s.rules))),
+                             f"SELECT * FROM records WHERE seq IN (SELECT v.seq FROM {LISTED} v WHERE NOT EXISTS (SELECT 1 FROM records f"
+                             " WHERE f.source_id = v.source_id AND f.kind = %s AND f.ext_id = v.x))", [FRAME])
+    return {**out, **lost}, where
+
+
+def _unrecorded(cur: Cursor, segments: str, args: list) -> list[dict]:
+    """MP4 段（segments 这个查询：source_id、ext_id、t_event、t_event_end、payload）里列着、总账里从来没有记录的帧：它那一行一直
+    搬不过来（搬运器的 stuck），或者还没搬到。返回一行一帧：key（来源，ext_id）、spot（_spot）、segment、是什么时候的（lo 到 hi：
+    照段里写的 timestamp；没写、认不出，就是这一段的起止之间）、记没记着换黑了。"""
+    out = []
+    for r in cur.execute(
+            f"SELECT v.source_id, v.ext_id, v.t_event AS lo, coalesce(v.t_event_end, v.t_event) AS hi, f FROM ({segments}) v"
+            " CROSS JOIN jsonb_array_elements(v.payload->'frames') f WHERE NOT EXISTS (SELECT 1 FROM records r"
+            " WHERE r.source_id = v.source_id AND r.kind = %s AND r.ext_id = f->>'ext_id')", [*args, FRAME]):
+        f, lo, hi = r["f"], r["lo"], r["hi"]
+        try:
+            t = datetime.fromisoformat(f["timestamp"])
+            lo, hi = (t, t) if t.tzinfo else (lo, hi)
+        except (KeyError, TypeError, ValueError):
+            pass
+        out.append({"key": (r["source_id"], f["ext_id"]), "spot": _spot(f), "segment": (r["source_id"], r["ext_id"]),
+                    "lo": lo, "hi": hi, "erased": bool(f.get("erased"))})
     return out
 
 
-def _videos(cur: Cursor, frames: dict) -> list[Video]:
-    """这些帧在哪些 MP4 段里（按总账里段的当前版本，不等投影器）。"""
+def _strangers(cur: Cursor, s: Scope, segments: str, args: list) -> tuple[dict, set[tuple[str, str]]]:
+    """总账里的这些段列着、没有记录、落在窗里的帧：认不出是哪个 App、哪个对话的，算在要删的里面。
+    返回（来源，ext_id）→ 时间，和它们在哪些段里。"""
+    found = [f for f in _unrecorded(cur, segments, args) if not f["erased"] and s.holds(f["key"][0], f["lo"], f["hi"])]
+    return {f["key"]: f["lo"] for f in found}, {f["segment"] for f in found}
+
+
+def _spot(f: dict) -> tuple[str, int]:
+    """段里列着的一帧：哪一帧、在 MP4 的第几帧（同一帧可以列几遍，每一处都换）。"""
+    return f["ext_id"], f["offset_index"]
+
+
+def _listing(versions: list[dict]) -> dict[tuple[str, int], dict]:
+    """一段的各版（从旧到新）一共列着哪几帧，每一帧照最新列着它的那一版。来源后来的一版可以少列（那边它的行没了），画面还在文件里。"""
+    return {_spot(f): f for r in versions if not r["gone"] for f in r["payload"]["frames"]}
+
+
+def _blackened(frames: list[dict], listing: dict, hit: set) -> list[dict]:
+    """这一段新的 payload.frames：换黑的记上 erased；换黑了、这一版没列的补在后面（不补的话，下次又当成没换过）。"""
+    return ([{**f, "erased": True} if _spot(f) in hit else f for f in frames]
+            + [{**listing[x], "erased": True} for x in sorted(hit - {_spot(f) for f in frames}, key=lambda x: x[1])])
+
+
+def _videos(cur: Cursor, frames: dict, segments: set[tuple[str, str]]) -> list[Video]:
+    """这些帧在哪些 MP4 段里，按总账、不等投影器；没删的各版列着的都算（_listing）。segments：另外还要看的段（_strangers 找到的）。"""
     out = []
     for source in {f[0] for f in frames}:
         times = [t for (src, _), t in frames.items() if src == source]
-        for h in cur.execute(
-                "SELECT DISTINCT ON (r.ext_id) r.* FROM records r WHERE r.source_id = %s AND r.kind = %s"
-                " AND r.erased_by IS NULL AND r.t_event <= %s AND coalesce(r.t_event_end, r.t_event) >= %s"
-                " ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC", (source, VIDEO, max(times), min(times))).fetchall():
-            if h["gone"]:
-                continue
-            hit = {f["ext_id"] for f in h["payload"]["frames"] if not f.get("erased") and (source, f["ext_id"]) in frames}
+        versions: dict[str, list[dict]] = {}
+        for r in cur.execute(
+                "SELECT r.* FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL AND r.ext_id IN"
+                " (SELECT o.ext_id FROM records o WHERE o.source_id = %s AND o.kind = %s AND o.erased_by IS NULL AND (o.ext_id = ANY(%s)"
+                " OR o.t_event <= %s AND coalesce(o.t_event_end, o.t_event) >= %s)) ORDER BY r.ext_id, r.t_captured, r.seq",
+                (source, VIDEO, source, VIDEO, [x for src, x in segments if src == source], max(times), min(times))).fetchall():
+            versions.setdefault(r["ext_id"], []).append(r)
+        for rows in versions.values():
+            h, listing = rows[-1], _listing(rows)
+            hit = {x for x, f in listing.items() if not f.get("erased") and (source, x[0]) in frames}
             if not hit:
                 continue
-            new = [{**f, "erased": True} if f["ext_id"] in hit else f for f in h["payload"]["frames"]]
-            b = cur.execute("SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'",
-                            (h["seq"],)).fetchone()
-            seqs = [r["seq"] for r in cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s"
-                                                  " AND ext_id = %s AND erased_by IS NULL", (source, VIDEO, h["ext_id"]))]
-            out.append(Video(h, seqs, b["sha256"], b["mime"], b["name"],
-                             {f["offset_index"] for f in new if f["ext_id"] in hit}, new, all(f.get("erased") for f in new)))
+            new = _blackened([] if h["gone"] else h["payload"]["frames"], listing, hit)
+            b = {"sha256": None, "mime": None, "name": None} if h["gone"] else cur.execute(
+                "SELECT sha256, mime, name FROM record_blobs WHERE record_seq = %s AND role = 'original'", (h["seq"],)).fetchone()
+            out.append(Video(h, [r["seq"] for r in rows], b["sha256"], b["mime"], b["name"], {x[1] for x in hit}, new,
+                             all(f.get("erased") for f in new)))
     return out
 
 
@@ -813,8 +883,9 @@ def plan(conn: Connection, s: Scope, store: BlobStore) -> Plan:
         p.identity = _secretary_conversation(cur, s.conversation)
         p.rows = _merge(_rows(cur, p.identity), _memory_from(cur, s.conversation, 1))
     elif s.errand is None:
-        seqs, p.links = _window(cur, s, store)
+        seqs, p.links, lost = _window(cur, s, store)
         p.rows = _rows_where(cur, "JOIN unnest(%s::bigint[]) w(seq) ON r.seq = w.seq", [list(seqs)])
+        p.unrecorded.update(Counter(r["kind"] for r in p.rows if r["seq"] in lost))
     p.errands = [s.errand] if s.errand else sorted({errand.id_of(r["ext_id"]) for r in p.rows if r["source_id"] == errand.SOURCE})
     if p.errands:                # 整件一起删：不用 --turns
         ids, told = _errand_all(cur, p.errands)
@@ -857,8 +928,8 @@ def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
 
 
 def _images(cur: Cursor, p: Plan, store: BlobStore) -> Plan:
-    p.frames = _rule_frames(cur, p.scope, store)
-    p.videos = _videos(cur, p.frames)
+    p.frames, segments = _rule_frames(cur, p.scope, store)
+    p.videos = _videos(cur, p.frames, segments)
     whole = {(v.head["source_id"], VIDEO, v.head["ext_id"]) for v in p.videos if v.whole}
     p.rows = _rows(cur, whole)
     attached = cur.execute(
@@ -870,6 +941,7 @@ def _images(cur: Cursor, p: Plan, store: BlobStore) -> Plan:
     done = ({(r["source_id"], r["ext_id"]) for r in attached if r["has"]}
             | {(v.head["source_id"], f["ext_id"]) for v in p.videos for f in v.frames if f["offset_index"] in v.black})
     p.frames = {k: t for k, t in p.frames.items() if k in done}
+    p.unrecorded["frames"] = len(p.frames.keys() - {(r["source_id"], r["ext_id"]) for r in attached})
     p.image_rows = [r["seq"] for r in attached if (r["source_id"], r["ext_id"]) in done]
     return _finish_plan(cur, p, videos=False)
 
@@ -907,7 +979,16 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True, store: BlobStore | N
     """文件、批次、受影响的投影、要换进检索的消息。"""
     s = p.scope
     if videos:
-        p.videos = _videos(cur, p.frames)
+        lost, segments = {}, set()
+        if s.windowed:
+            lost, segments = _strangers(cur, s, "SELECT * FROM records WHERE kind = %s AND erased_by IS NULL AND NOT gone AND t_event < %s"
+                                        " AND (%s::timestamptz IS NULL OR coalesce(t_event_end, t_event) > %s)",       # 段尾只到毫秒，帧写到微秒
+                                        [VIDEO, s.end, s.t_from, s.t_from and s.t_from - timedelta(milliseconds=1)])
+        p.videos = _videos(cur, {**p.frames, **lost}, segments)
+        black = {(v.head["source_id"], f["ext_id"]) for v in p.videos for f in v.frames if f["offset_index"] in v.black}
+        lost = {k: t for k, t in lost.items() if k in black}      # 别的在后来的一版里已经换黑了
+        p.frames.update(lost)
+        p.unrecorded["frames"] = len(lost)
         if s.since is not None:
             _late(cur, store, p)
         whole = {(v.head["source_id"], VIDEO, v.head["ext_id"]) for v in p.videos if v.whole}
@@ -959,6 +1040,7 @@ def report(p: Plan) -> dict:
         "rows": len(p.rows),
         "ledger_bytes": sum(r["size"] for r in p.rows),
         "frames": len(p.frames),
+        "unrecorded": p.unrecorded,
         "images": p.attached,
         "videos": {"reencoded": sum(not v.whole for v in p.videos), "erased": sum(v.whole for v in p.videos),
                    "frames_blacked": sum(len(v.black) for v in p.videos)},
@@ -1278,31 +1360,45 @@ def _pending(conn: Connection) -> dict:
 # ───────────── 收件时 ─────────────
 
 def black_incoming(cur: Cursor, store: BlobStore, recs: list[dict], made: list[str]) -> list[str]:
-    """收进来的 MP4 段里有删掉的帧（彻底删了、没有别的版本，或者图删了）：这几帧换成黑帧，记录改成指向新文件、
-    这几帧记上 erased；全都是删掉的帧：这条不收（从 recs 里拿掉）。传上来的原文件记进 erased_blobs，收完扫掉（sweep）。
+    """收进来的 MP4 段里有删掉的帧：这几帧换成黑帧，记录改成指向新文件、这几帧记上 erased；全都是删掉的帧：这条不收（从 recs 里拿掉）。
+    传上来的原文件记进 erased_blobs，收完扫掉（sweep）。这一段列着的，和总账里它以前那几版列着的（_listing），哪几帧要换：
+      · 彻底删了、没有别的版本，或者图删了；
+      · 总账里没有记录（这一批里刚送来的算有）、落在哪个删过的窗里（和删的时候同一个判断：_unrecorded、Scope.holds），或者以前的版本里已经换黑了。
     另外，这一段的时间碰到按时间段删过的窗（Screenpipe 那边也删了的那种）：文件里有、payload 里没列的帧也换黑。
     那是 Screenpipe 压好这一段、搬运器还没搬的时候，delete-range 删掉了它们的行（文件留着），这些帧的画面就是删掉的。
     返回 erase_files 里这次的 key。"""
     videos = [r for r in recs if r["kind"] == VIDEO and not r["gone"]]
-    frames = [(r["source"], f["ext_id"]) for r in videos for f in r["payload"]["frames"] if not f.get("erased")]
-    if not frames:
+    if not videos:
         return []
+    before: dict[tuple, list[dict]] = {}
+    for r in cur.execute("SELECT r.source_id, r.ext_id, r.gone, r.payload FROM records r JOIN unnest(%s::text[], %s::text[]) v(s, x)"
+                         " ON r.source_id = v.s AND r.ext_id = v.x WHERE r.kind = %s AND r.erased_by IS NULL ORDER BY r.t_captured, r.seq",
+                         ([r["source"] for r in videos], [r["ext_id"] for r in videos], VIDEO)).fetchall():
+        before.setdefault((r["source_id"], r["ext_id"]), []).append(r)
+    listings = [_listing([r, *before.get((r["source"], r["ext_id"]), [])]) for r in videos]
+    frames = [(r["source"], x[0]) for r, listing in zip(videos, listings) for x in listing]
     gone = {(r["s"], r["x"]) for r in cur.execute(
         "SELECT f.s, f.x FROM unnest(%s::text[], %s::text[]) f(s, x) WHERE EXISTS (SELECT 1 FROM records r"
         " WHERE r.source_id = f.s AND r.kind = %s AND r.ext_id = f.x AND (r.erased_by IS NOT NULL OR r.image_erased_by IS NOT NULL))"
         " AND NOT EXISTS (SELECT 1 FROM records r WHERE r.source_id = f.s AND r.kind = %s AND r.ext_id = f.x"
         " AND r.erased_by IS NULL AND r.image_erased_by IS NULL)",
         ([f[0] for f in frames], [f[1] for f in frames], FRAME, FRAME))}
+    here = {(r["source"], r["ext_id"]) for r in recs if r["kind"] == FRAME}
+    scopes = [Scope.from_row(r) for r in cur.execute("SELECT * FROM erase_scopes").fetchall()]
+    lost = {(f["segment"], f["spot"]) for f in _unrecorded(
+        cur, "SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[], %s::timestamptz[], %s::jsonb[]) s(source_id, ext_id, t_event, t_event_end, payload)",
+        [[r["source"] for r in videos], [r["ext_id"] for r in videos], [r["t_event"] for r in videos], [r["t_event_end"] for r in videos],
+         [Jsonb({"frames": list(listing.values())}) for listing in listings]])
+        if f["key"] not in here and (f["erased"] or any(s.holds(f["key"][0], f["lo"], f["hi"]) for s in scopes))}
     keys = []
-    for r in videos:
-        hit = {f["ext_id"] for f in r["payload"]["frames"] if not f.get("erased") and (r["source"], f["ext_id"]) in gone}
+    for r, listing in zip(videos, listings):
+        hit = {x for x in listing if (r["source"], x[0]) in gone or ((r["source"], r["ext_id"]), x) in lost}
         old = next(b for b in r["blobs"] if b["role"] == "original")
-        black = {f["offset_index"] for f in r["payload"]["frames"] if f["ext_id"] in hit} | _unlisted(cur, store, r, old["sha256"])
+        black = {x[1] for x in hit} | _unlisted(cur, store, r, old["sha256"])
         if not black:
             continue
         cur.execute("INSERT INTO erased_blobs (sha256) VALUES (%s) ON CONFLICT DO NOTHING", (old["sha256"],))
-        r["payload"] = {**r["payload"], "frames": [{**f, "erased": True} if f["ext_id"] in hit else f
-                                                   for f in r["payload"]["frames"]]}
+        r["payload"] = {**r["payload"], "frames": _blackened(r["payload"]["frames"], listing, hit)}
         if all(f.get("erased") for f in r["payload"]["frames"]):
             recs.remove(r)
             continue
@@ -1795,6 +1891,10 @@ def text(rep: dict) -> str:
     v = rep["videos"]
     out.append(f"图：{rep['frames']} 帧（MP4 里换成黑帧 {v['frames_blacked']} 帧：重新编码 {v['reencoded']} 段、"
                f"整段删 {v['erased']} 段；帧自带的图 {rep['images']} 张）")
+    if any(rep["unrecorded"].values()):
+        lost = {"frames": "MP4 段里列着的 {} 帧", ELEMENTS: "界面元素 {} 份", UI_EVENT: "界面事件 {} 个"}
+        out.append("总账里没有记录的帧（一直没搬成，或者还没搬到；认不出是哪个 App、哪个对话的）算在里面一起删："
+                   + "、".join(lost[k].format(n) for k, n in rep["unrecorded"].items() if n))
     out.append(f"文件库：删 {rep['files']['count']} 个文件，共 {_mb(rep['files']['bytes'])}；改写封存的批次 {rep['batches']} 个")
     if rep["mode"] == "erase":
         s = rep["summaries"]

@@ -124,7 +124,7 @@ Mac 的钟往回拨过也一样，所以按 `seq` 认的（App）和按采集时
 本人删掉的（`local-helper erase`，见 [删除.md](删除.md)）再上传：按身份删的（秘书的对话、问答，整件删掉的办的事的每一条）拒收；落在某次删除的时间窗里、
 符合那次条件的，收下以后马上补删（窗外的版本、窗外的新版本照收）。回答照样成功，`refused` 是这两样一共几条（`new` 里不算），
 封存的批次里不留它们的行。文件照常传：删掉的文件又传上来、没有记录在用，收完就删掉。
-MP4 段（`screen.video`）里有删掉的帧：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是删掉的帧：这一段不收。`gone` 的段不能带文件。
+MP4 段（`screen.video`）里有删掉的帧，或者落在删过的窗里、总账里又没有记录的帧（同一批里送来的算有）：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是这样的帧：这一段不收。`gone` 的段不能带文件。
 
 ### 书签里没收成的
 
@@ -227,7 +227,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 | 数据（Screenpipe 的表） | kind | ext_id | t_event | payload | 文件 |
 |---|---|---|---|---|---|
 | 一帧屏幕（`frames`） | `screen.frame` | 显示器-毫秒时间 | 截图时间 | `app`、`window`、`url`、`text`、`text_source`、`display`、`trigger`、`screenpipe_frame_id`、`width`、`height` | 平时不带（图在 `screen.video` 里）。截下 70 分钟还没压进 MP4 的，再发一版带 JPEG。2026-12-08 22:23 以前的帧带一张 JPEG |
-| 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id` 和它是 MP4 的第几帧 `offset_index`） | MP4（`video/mp4`） |
+| 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id`、它是 MP4 的第几帧 `offset_index`、截图时间 `timestamp`） | MP4（`video/mp4`） |
 | 一帧的界面元素和其余的列（`elements`，`frames` 里 `screen.frame` 没带的列） | `screen.elements` | 同一帧的 ext_id | 截图时间 | `screenpipe_frame_id`、`elements_frame_id`（元素是哪一帧的）、`rows`（几个元素）、`focused`、`document_path`、`semantic_run_id` | 这一帧的元素：`elements` 表的行原样排成 JSON 数组、zstd 压缩（`application/zstd`）。没有元素的帧不带 |
 | 一个界面事件（`ui_events`） | `screen.ui_event` | 事件类型-微秒时间，如 `click-1796763606000001` | 事件时间 | `ui_events` 的一行，另加 `frame_ext_id`（对上的那一帧） | |
 | 一次解析（`semantic_runs`、`semantic_run_items`） | `screen.semantic_run` | `input_fingerprint`；分成几条的，第 2 条起加 `\|2`、`\|3` | 解析时间 | 这一行，另加 `items`（解析出的条目，按顺序：`local_id`、`item`（条目的 ext_id）、`kind`、`parent_local_id`、`sort_order`、`source_node_ids`）、最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`）。一条放不下的分成几条，见下 | |
