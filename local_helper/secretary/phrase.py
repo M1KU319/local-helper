@@ -13,7 +13,7 @@ import contextlib
 import io
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
 from dateutil.easter import easter
@@ -398,8 +398,6 @@ def _every(m: re.Match, base: date) -> Every | None:
     gap, x = m[1] != "每", m[2]
     if x in ("天", "日", "周", "星期", "礼拜", "月", "年", "小时", "钟头", "分钟", "秒", "秒钟"):
         n, gap = 1, gap
-    elif x in ("季度", "季", "个季度"):
-        return None if gap else Every(3, "month")
     else:
         if (length := _length(x)) is None or length.half_month:
             return None
@@ -426,7 +424,7 @@ def _next_days(m: re.Match, base: date) -> Span | None:
 
 
 FEW = re.compile("过几天|[这那前]几天|[这那]两天")          # 说的是几天，没说是哪几天
-_PLACE = "(?!线|楼|店|馆|门|院|机|桌|车|房|内|之内|以内|后|之后|以后)"
+_PLACE = "(?!线|楼|店|馆|门|院|机|桌|车|房|内|之内|以内|后(?!天)|之后|以后)"
 _WEEKS = "(?:(上上|下下|上|下|这|本)一?个?)"
 RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     # 没说准多早多晚、多久的：整个当不认得，不让里面的「一点」当成钟点、「两天」当成两天
@@ -460,14 +458,14 @@ RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     ("Q", "早晚(?!会|要|得|有|能|是|出|被|点)各?", None),
     ("P", f"凌晨|清晨|大清早|一大早|清早|一早|早晨|早上|上午|中午|午后|下午|傍晚|晚上|夜里|夜间|夜晚|半夜|深夜|午夜|[早晚](?=[0-9{CN}])", None),
     ("C", rf"(?P<h>{_HOUR})(?:点钟?|时(?![候间不]))(?:整|(?P<half>半)|(?P<ke>[一二三123])刻|[过零〇]?(?P<min>{_MIN})分(?!钟)|[零〇]?(?P<min2>[0-5][0-9]"
-          rf"|[二三四五]?十[一二三四五六七八九]?)(?![0-9]|分钟)|[零〇](?P<min3>[1-9一二三四五六七八九]))?(?:{_AMPM.replace('([ap])', '(?P<ap>[ap])')})?", _clock),
+          rf"|[二三四五]?十[一二三四五六七八九]?)(?![0-9一二三四五六七八九]|分钟|[号个位楼层栋室])|[零〇](?P<min3>[1-9一二三四五六七八九]))?(?:{_AMPM.replace('([ap])', '(?P<ap>[ap])')})?", _clock),
     ("C", rf"([01]?[0-9]|2[0-4]):([0-5][0-9])(?::([0-5][0-9]))?{_AMPM}?(?![0-9])", _digital),
     ("C", rf"(1[0-2]|0?[1-9]){_AMPM}", lambda m, b: Clock(int(m[1]), half=m[2] + "m")),
     ("C", "正午", lambda m, b: Clock(12, half="pm")),
     ("C", "这个?(?:时候|点儿?|钟点)|同一个?(?:时间|时候|钟点)|同样的?时间", lambda m, b: Clock(0, half="now")),
     # 多久、每隔多久
     ("L", _LEN.pattern, lambda m, b: _length(m[0])), ("L", _ABOUT.pattern, _about), ("I", rf"(?:再过|再等|过|等)(?=半|[0-9{CN}])", None),
-    ("V", rf"(每隔|每|隔)个?(天|日|{W}(?!{WD}(?!次)|末)|月(?![底末])|年|小时|钟头|分钟|秒钟?|季度?|{_LEN.pattern})", _every),
+    ("V", rf"(每隔|每|隔)个?(天|日|{W}(?!{WD}(?!次)|末)|月(?![底末])|年|小时|钟头|分钟|秒钟?|{_LEN.pattern})", _every),
     ("V", rf"每?逢|每个?(?={W}(?:{WD}(?!次)|末)|工作日|平日)", lambda m, b: Every(1)),
     ("V", "每个?(?=月[底末])", lambda m, b: Every(1, "month")), ("V", f"隔(?={W}{WD})", lambda m, b: Every(2, "week")),
     # 连着说的字
@@ -731,9 +729,9 @@ def _follows(part: list[Word], before: list[Word], at: list[Word]) -> bool:
 
 @dataclass
 class Repeat:
-    """重复的说法，拆好了还没换算。weekdays、doms（几号；负的是倒数）、nth（第几个星期几）、dates（几月几号）有一样。
-    times：一天里的几个时刻（时段，钟点）；start、start_at：从哪天、几点起；until：到哪天（那段的最后一天）、几点为止、是不是从
-    现在起算的一段（「接下来三天」）。"""
+    """重复的说法里的一段，拆好了还没换算。weekdays、doms（几号；负的是倒数）、nth（第几个星期几）、date（几月几号）有一样。
+    times：这几天里的几个时刻（时段，钟点）；start、start_at：从哪天、几点起，since：是他说的「从……开始」，每隔几天、几周的从那天
+    数起（「这周每两天」只是不早于这周）；until：到哪天（那段的最后一天）、几点为止、是不是从现在起算的一段（「接下来三天」）。"""
     every: Every
     weekdays: tuple[int, ...] = ()
     doms: tuple[int, ...] = ()
@@ -742,6 +740,7 @@ class Repeat:
     times: tuple = ()
     start: date | None = None
     start_at: tuple | None = None
+    since: bool = False
     until: tuple | None = None
     late: str = ""
     within: bool = False
@@ -777,12 +776,39 @@ _BITS = [(k, re.compile(rx)) for k, rx in (
     ("both", "QC"), ("time", "P{0,2}CT(?=P?C)|P{0,2}C|P"), ("late", "[XB]"), ("in", "W"), ("due", "Z"), ("and", "J"), ("go", "[GA]"))]
 
 
-def repeat(ws: list[Word]) -> Repeat:
-    """重复的一句（去掉了没用的字）→ 拆好的样子。每个词都要放得进一格，放不进、一格里放了两次：Unclear。"""
+@dataclass
+class _Run:
+    """重复的一句里挨着说的几天（days，连同它们的「每」），或挨着说的几个钟点。late：标着「前」「最晚」的几处；n：几处钟点。"""
+    days: bool
+    every: Every | None = None
+    weekdays: list[int] = field(default_factory=list)
+    doms: list[int] = field(default_factory=list)
+    nth: Nth | None = None
+    on: tuple | None = None
+    times: list = field(default_factory=list)
+    n: int = 0
+    late: list[str] = field(default_factory=list)
+
+    def bare(self) -> bool:
+        """只有「每周」「每天」，没说哪几天。"""
+        return self.days and self.every is not None and not (self.weekdays or self.doms or self.nth or self.on)
+
+
+def repeat(ws: list[Word]) -> list[Repeat]:
+    """重复的一句（去掉了没用的字）→ 拆好的几段。每个词都要放得进一格，放不进、一格里放了两次：Unclear。
+    钟点跟着挨着它的那几天（_paired）：「每周六上午10点和周日下午2点」是两段；「每周一三五早上8点和晚上8点」是一段，每天两次。"""
     ks, i = kinds(ws), 0
-    every, weekdays, doms, nth, on, times = None, [], [], None, None, []
+    runs: list[_Run] = []
     skip: list[int] = []
-    out: dict = {"start": None, "start_at": None, "until": None, "late": "", "within": False}
+    ahead: list[str] = []                                     # 「最晚」：说的是后面那一处
+    out: dict = {"start": None, "start_at": None, "since": False, "until": None, "within": False}
+
+    def run(days: bool) -> _Run:
+        if not runs or runs[-1].days != days:
+            runs.append(_Run(days))
+        runs[-1].late += ahead
+        ahead.clear()
+        return runs[-1]
 
     def put(key: str, v) -> None:
         if out[key] not in (None, "", False) and out[key] != v:
@@ -812,12 +838,14 @@ def repeat(ws: list[Word]) -> Repeat:
             day, at = of(1) or of(3), of(2) or of(4) or of(5)
             if day:
                 put("start", _first(day[0]))
+                out["since"] = True
             if any(w.kind == "P" for w in at) and _hm(at) is None:
                 raise puzzled(ws)
             if at:
                 put("start_at", _hm(at))
         elif kind == "within":
             put("start", _first(of(1)[0]))
+            out["since"] = True
             put("until", (_last_of(of(2)[0]), _hm(of(3)), False))
         elif kind == "until":
             day, at = (of(1) or of(3))[0], of(2) or of(4)
@@ -825,15 +853,16 @@ def repeat(ws: list[Word]) -> Repeat:
                 raise puzzled(ws)
             put("until", (_last_of(day), _hm(at), False))
         elif kind == "every":
-            if every is not None:
+            to = run(True)
+            if to.every not in (None, bit[0].v):
                 raise puzzled(ws)
-            every = bit[0].v
+            to.every = bit[0].v
         elif kind == "workdays":
-            weekdays += [0, 1, 2, 3, 4]
+            run(True).weekdays += [0, 1, 2, 3, 4]
         elif kind == "span" and bit[0].said == "周末":
-            weekdays += [5, 6]
-        elif kind == "span" and bit[0].v.end and every and every.unit == "month" and bit[0].said in ("月底", "月末"):
-            doms.append(-1)
+            run(True).weekdays += [5, 6]
+        elif kind == "span" and bit[0].v.end and bit[0].said in ("月底", "月末") and any(r.every and r.every.unit == "month" for r in runs):
+            run(True).doms.append(-1)
         elif kind == "span":                                  # 「这周每天」「月底前每天」：那一段里的
             s = bit[0].v
             if s.end:
@@ -846,48 +875,104 @@ def repeat(ws: list[Word]) -> Repeat:
                     m = re.compile("S[BW]").match(ks, i)
             put("until", (s.b, None, bool(s.window)))
         elif kind == "day":
+            to = run(True)
             for d in bit[0].v:
                 if d.bad and not d.at:
                     raise Unclear(d.bad)
                 if d.lunar:
                     raise Unclear(f"「{bit[0].said}」跟着农历走，每年不一样，还不会每年提醒")
                 if d.bare == "周":
-                    weekdays.append(d.at[0])
+                    to.weekdays.append(d.at[0])
                 elif d.bare == "号":
-                    doms.append(d.at[0])
-                elif d.bare == "年" and on in (None, d.at):
-                    on = d.at
+                    to.doms.append(d.at[0])
+                elif d.bare == "年" and to.on in (None, d.at):
+                    to.on = d.at
                 else:
                     raise Unclear(f"「{bit[0].said}」是一天，和重复的说法合在一起没听懂")
         elif kind == "nth":
-            if nth not in (None, bit[0].v):
+            to = run(True)
+            if to.nth not in (None, bit[0].v):
                 raise puzzled(ws)
-            nth = bit[0].v
+            to.nth = bit[0].v
         elif kind == "last":
-            doms.append(bit[0].v)
+            run(True).doms.append(bit[0].v)
         elif kind == "both":
-            times += [((p,), bit[1].v) for p in ("早上", "晚上")]
+            to = run(False)
+            to.times += [((p,), bit[1].v) for p in ("早上", "晚上")]
+            to.n += 1
         elif kind == "time":
             if bit[-1].kind == "T":
                 end = next((j for j in range(m.end(), len(ws)) if ws[j].kind == "C"), m.end() - 1)
                 raise Unclear(f"「{text_of(ws[i:end + 1])}」是一段时间，没说在哪几个钟点提醒")
             p, c = tuple(w.said for w in bit if w.kind == "P"), next((w.v for w in bit if w.kind == "C"), None)
-            if c and not p and times and times[-1][1] and times[-1][0] and _follows(
-                    [Word("P", 0, 0, x) for x in times[-1][0]], [Word("C", 0, 0, "", times[-1][1])], [bit[-1]]):
-                p = times[-1][0]
-            times.append((p, c))
-        elif kind == "late":
-            put("late", "前" if bit[0].kind == "B" else "最晚")
-        elif kind == "due":
-            put("late", "截止")
+            to = run(False)
+            if c and not p and to.times and to.times[-1][1] and to.times[-1][0] and _follows(
+                    [Word("P", 0, 0, x) for x in to.times[-1][0]], [Word("C", 0, 0, "", to.times[-1][1])], [bit[-1]]):
+                p = to.times[-1][0]
+            to.times.append((p, c))
+            to.n += 1
+        elif kind == "late" and bit[0].kind == "X":
+            ahead.append("最晚")
+        elif kind in ("late", "due"):
+            if not runs:
+                raise puzzled(ws)
+            runs[-1].late.append("前" if kind == "late" else "截止")
         elif kind == "in":
             put("within", True)
         elif kind == "and" and not (0 < i < len(ks) - 1):
             raise puzzled(ws)
         i = m.end()
-    if every is None and not (weekdays and not doms and not on):
+    if ahead:
+        raise puzzled(ws)
+    pairs = _paired(runs, ws)
+    if not any(d.every for d, _ in pairs) and not all(d.weekdays and not d.doms and not d.on for d, _ in pairs):
         raise Unclear("没认出多久重复一次")
-    return _settle(every or Every(1), sorted(set(weekdays)), list(dict.fromkeys(doms)), nth, on, times, sorted(set(skip)), out, ws)
+    if len(pairs) > 1 and out["start_at"]:
+        raise puzzled(ws)
+    if any(d.every for d, _ in pairs) and not pairs[0][0].every:
+        raise puzzled(ws)                                     # 「周一上午九点，每周三下午两点」：前一段没说是不是每周
+    parts: list[Repeat] = []
+    for d, t in pairs:                                        # 「每周六上午10点和周日下午2点」：后一段没说「每」的，和前一段一样是每周
+        every = d.every or (parts[-1].every if parts else Every(1))
+        parts.append(_settle(every, sorted(set(d.weekdays)), list(dict.fromkeys(d.doms)), d.nth, d.on, t.times,
+                             sorted(set(skip)), {**out, "late": _late(d, t, ws)}, ws))
+    if len({bool(p.late) for p in parts}) > 1:
+        raise puzzled(ws)
+    return parts
+
+
+def _paired(runs: list[_Run], ws: list[Word]) -> list[tuple[_Run, _Run]]:
+    """哪几个钟点是哪几天的：天在前、钟点在后（或者反过来）一对一对走，各成一段；只有一处天、一处钟点的，每天都配上每个钟点。
+    落了单的（「每周一上午10点和周三」没说周三几点，「早上8点每周一和晚上8点」）：不猜，Unclear。"""
+    said = [r for r in runs if r.every]
+    if len(said) == 1 and said[0].bare() and len(runs) > 1:   # 「每周，周六10点、周日2点」「周一上午九点，每周」：是整句的「每」
+        i = next(i for i, r in enumerate(runs) if r is said[0])
+        rest = runs[:i] + runs[i + 1:]
+        if 0 < i < len(rest) and rest[i - 1].days == rest[i].days:
+            a, b = rest[i - 1], rest.pop(i)
+            a.times, a.n, a.late = a.times + b.times, a.n + b.n, a.late + b.late
+        first = next((r for r in rest if r.days), None)
+        if first is None:
+            rest.insert(0, said[0])
+        else:
+            first.every = said[0].every
+            first.late += said[0].late
+        runs = rest
+    if not runs:
+        return [(_Run(True), _Run(False))]
+    if len(runs) == 1:
+        return [(runs[0], _Run(False)) if runs[0].days else (_Run(True), runs[0])]
+    if len(runs) % 2:
+        raise Unclear(f"「{text_of(ws)}」里没说清哪几天是几点")
+    return [(a, b) if a.days else (b, a) for a, b in zip(runs[::2], runs[1::2])]
+
+
+def _late(d: _Run, t: _Run, ws: list[Word]) -> str:
+    """这一段说的是不是截止。「每周五前上午9点」「早上8点和晚上8点前」：没说清哪一样是截止。"""
+    marks = {*d.late, *t.late}
+    if len(marks) > 1 or t.n and set(d.late) - {"最晚"} or t.late and len(t.late) < t.n:
+        raise puzzled(ws)
+    return next(iter(marks), "")
 
 
 LAST = "没说清那个钟点是每次的，还是最后一天的"             # 「每周五到1月10号下午3点」
@@ -904,6 +989,8 @@ def _settle(every: Every, weekdays: list[int], doms: list[int], nth: Nth | None,
         if not unit:
             raise Unclear("没认出多久重复一次")
     if unit == "second":
+        if n < 60:
+            raise Unclear(f"「{text_of([w for w in ws if w.kind == 'V'])}」太密了，最短一分钟提醒一次")
         if weekdays or doms or nth or on or times or skip or out["late"] or out["within"]:
             raise puzzled(ws)
         return Repeat(Every(n, unit), **out)
@@ -963,8 +1050,8 @@ def _bridge(w: Word) -> bool:
 
 
 def _odd(w: Word) -> bool:
-    """像在说时间、可是没听懂的：「睡觉前」「下班以后」「有空的时候」「过几天」「每三天两小时」。"""
-    return w.kind == "?" and bool(re.search(f"(?:前|后|之内|以内|的?时候)$|每隔?{NUM}?个?(?:[天日周月年]|星期|礼拜|小时|钟头|分钟)?$", w.said) or FEW.search(w.said))
+    """像在说时间、可是没听懂的：「睡觉前」「下班以后」「有空的时候」「过几天」「每三天两小时」「三四点」。"""
+    return w.kind == "?" and bool(re.search(f"(?:前|后|之内|以内|的?时候)$|每隔?{NUM}?个?(?:[天日周月年]|星期|礼拜|小时|钟头|分钟)?$|{NUM}点$", w.said) or FEW.search(w.said))
 
 
 def _stretch(ws: list[Word], idx: list[int], free) -> tuple[int, int]:

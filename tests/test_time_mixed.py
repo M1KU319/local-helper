@@ -113,6 +113,58 @@ def test_two_or_three_ways_of_saying_when_are_all_used_or_asked_about():
     assert got.count("") > 1500 and got.count(None) > 1500             # 两样都有：不是一概不建
 
 
+CLOCKS = {"早上7点": 7, "上午10点": 10, "中午12点": 12, "下午3点": 15, "晚上8点": 20}
+WEEK = "一二三四五六日"
+
+
+def rings(ws: list[when.When], until: datetime) -> list[datetime]:
+    """建出来的几条到 until 为止一共响哪几次。"""
+    out = []
+    for w in ws:
+        t = w.due
+        while t and t < until:
+            out.append(t)
+            t = when.next_time(w.repeat, "Europe/London", t)
+    return sorted(out)
+
+
+def test_each_clock_goes_with_its_own_days():
+    """几天配几个钟点，随便拼：钟点只响在它自己的那几天。多出一个钟点、几天没说钟点的，一条都不建。"""
+    dice, end = random.Random(1224), NOW + timedelta(days=30)
+    for _ in range(1500):
+        monthly, k = dice.random() < 0.3, dice.randint(1, 3)
+        pool = dice.sample(range(1, 28) if monthly else range(7), 7)
+        parts = [([pool.pop() for _ in range(dice.randint(1, 2))], dice.sample(list(CLOCKS), dice.randint(1, 2))) for _ in range(k)]
+        again, unit, clock_first = dice.random() < 0.4, "每月" if monthly else "每", dice.random() < 0.3
+
+        def days(ds: list[int], i: int) -> str:
+            names = [f"{d}号" if monthly else f"周{WEEK[d]}" for d in ds]
+            return (unit if i == 0 or again or clock_first else "") + dice.choice("和、").join(names)
+        said = [(days(ds, i), dice.choice("和、").join(cs)) for i, (ds, cs) in enumerate(parts)]
+        text = dice.choice(["，", "、", "和"]).join(c + d if clock_first else d + c for d, c in said)
+        want = sorted(t for ds, cs in parts for c in cs for n in range(31) if (
+            t := datetime(2026, 12, 23, CLOCKS[c], tzinfo=LONDON) + timedelta(days=n)) > NOW and t < end and (t.day if monthly else t.weekday()) in ds)
+        ws = when.repeats(text, None, None, NOW)
+        assert ws[0].due and rings(ws, end) == want, (text, [(w.how.get("why"), w.repeat and w.repeat["text"]) for w in ws])
+        odd = f"{text}，上午11点" if clock_first else dice.choice([f"上午11点{text}", f"{text}、" + (f"{pool.pop()}号" if monthly else f"周{WEEK[pool.pop()]}")])
+        assert when.repeats(odd, None, None, NOW)[0].due is None, odd
+
+
+def test_every_few_days_starts_with_the_nearest_one():
+    """每 N 天、每 N 周的：头一次是还没到的最近一次，再往后每次隔 N。"""
+    dice = random.Random(1225)
+    for _ in range(400):
+        now = datetime(2026, 1, 1, tzinfo=LONDON) + timedelta(minutes=dice.randrange(60 * 24 * 365))
+        n, clock, wd = dice.randint(2, 6), dice.choice(list(CLOCKS)), dice.choice([None, *range(7)])
+        near = next(t for d in range(9) if (t := datetime.combine(now.date() + timedelta(days=d), datetime.min.time(), LONDON)
+                                            + timedelta(hours=CLOCKS[clock])) > now and wd in (None, t.weekday()))
+        (w,) = when.repeats(f"每{n}天" if wd is None else f"每{n}周的周{WEEK[wd]}", clock, None, now)
+        got = [w.due]
+        for _ in range(3):
+            got.append(when.next_time(w.repeat, "Europe/London", got[-1]))
+        assert got == [near + timedelta(days=i * n * (1 if wd is None else 7)) for i in range(4)], (now, n, clock, wd, got)
+
+
 if __name__ == "__main__":                                              # 换几个种子多拼一些：python tests/test_time_mixed.py 1 2 3
     import sys
     for seed in map(int, sys.argv[1:]):

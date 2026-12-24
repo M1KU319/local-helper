@@ -462,10 +462,10 @@ def once(said: str, which: str | None, text: str, p: dict, now: datetime, clocks
 
 def _restated(ws: list[Word], r: rrule, slot: datetime, now: datetime, clocks: dict, what: str) -> rrule:
     """整个重说了：「每周一上午十点」；没说几点的照原来几点，没说到什么时候的照原来的。"""
-    got = phrase.repeat(ws)
+    got, *more = phrase.repeat(ws)
     if got.late or got.within or got.start or got.start_at:
         raise phrase.puzzled(ws)
-    if len(got.times) > 1 or len(got.doms) > 1:
+    if more or len(got.times) > 1 or len(got.doms) > 1:
         raise Unclear("说了好几个时刻")
     if got.every.unit != "second":
         parts, c = got.times[0] if got.times else ((), None)

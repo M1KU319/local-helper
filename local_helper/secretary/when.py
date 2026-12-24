@@ -615,8 +615,9 @@ def _rule(r: phrase.Repeat, start: datetime, dom: int | None, on: tuple | None, 
 
 
 def _repeating(r: phrase.Repeat, dom: int | None, at_said: tuple | None, until: datetime | None, now: datetime, clocks: dict | None,
-               deadline: bool, dawn: bool, how: dict) -> When:
-    """重复的一条：拆好的说法（dom：每月的哪一天，at_said：一天里的哪个时刻）→ 第一次的时刻和规则。"""
+               deadline: bool, dawn: bool, how: dict, first_day: date | None = None) -> When:
+    """重复的一条：拆好的说法（dom：每月的哪一天，at_said：一天里的哪个时刻）→ 第一次的时刻和规则。每隔几天、几周、几个月的，没说从
+    哪天起：头一次是还没到的最近一次，从它数起；first_day：同一句里别的钟点、别的日子先到，从那天数起（repeated）。"""
     base = now.replace(tzinfo=None, microsecond=0)
     late, lead, first, habit = r.late or r.within or deadline, (clocks or {}).get("lead"), "", None
     weekdays, on = r.weekdays, r.date
@@ -658,12 +659,14 @@ def _repeating(r: phrase.Repeat, dom: int | None, at_said: tuple | None, until: 
         if until is not None and until != end:
             raise Unclear("到什么时候为止说了两样")
         until = end
-    rr = _rule(r, start, dom, on, weekdays, until)
+    if free := r.every.n > 1 and r.every.unit != "second" and not r.since:
+        start = datetime.combine(first_day or start.date(), start.time())
+    rr = _rule(replace(r, every=phrase.Every(1, r.every.unit)) if free and first_day is None else r, start, dom, on, weekdays, until)
     due = _next(rr, now, now)
     if due is None:
         raise Unclear("截止的时候已经过了")
     if r.every.unit != "second":                      # 规则从第一次响的那天写起
-        rr = rr.replace(dtstart=datetime.combine(due[1].date(), start.time()))
+        rr = _rule(r, datetime.combine(due[1].date(), start.time()), dom, on, weekdays, until)
     how["rule"] = rule + ("；没有这一天的月份在最后一天" if dom in (29, 30, 31) or on == (2, 29) else "")
     _habit(how, habit)
     return When(due[0], how, repeat_obj(rr, now.tzinfo))
@@ -677,21 +680,25 @@ def repeats(repeat_said: str, when_said: str | None, until_said: str | None, now
     text = rep if at in rep else at if rep in at else rep + at
     how: dict = {"said": [repeat_said, when_said, until_said], "parsed_as": text, "parser": PARSER}
     try:
-        r = phrase.repeat(phrase.known(phrase.words(text, now.date())))
+        rs = phrase.repeat(phrase.known(phrase.words(text, now.date())))
         until = _until(until_said, now) if until_said else None
-        if until and not r.times and r.every.unit != "second" and "C" in phrase.kinds(phrase.words(phrase.norm(until_said), now.date())):
+        if until and any(not r.times and r.every.unit != "second" for r in rs) and "C" in phrase.kinds(phrase.words(phrase.norm(until_said), now.date())):
             raise Unclear(phrase.LAST)
         dawn = bool(phrase.DAWN.search(text + about))
-        return repeated([r], now, clocks, until, deadline, dawn, how)
+        return repeated(rs, now, clocks, until, deadline, dawn, how)
     except Unclear as e:
         return [When(None, {**how, "why": str(e)})]
 
 
 def repeated(rs: list[phrase.Repeat], now: datetime, clocks: dict | None = None, until: datetime | None = None, deadline: bool = False,
              dawn: bool = False, how: dict | None = None) -> list[When]:
-    """拆好的重复的说法 → 一个钟点、每月一个几号一条。"""
-    return [_repeating(r, dom, at_said, until, now, clocks, deadline, dawn, dict(how or {})) for r in rs for dom in (r.doms or (None,))
-            for at_said in (r.times or (None,))]
+    """拆好的重复的说法 → 一个钟点、每月一个几号一条。「每两天早上8点和晚上8点」是同样的那几天：都从最先到的那一次数起。"""
+    all_, out, first = [(r, dom, at) for r in rs for dom in (r.doms or (None,)) for at in (r.times or (None,))], [], {}
+    for r, dom, at in all_:
+        out.append(_repeating(r, dom, at, until, now, clocks, deadline, dawn, dict(how or {})))
+        first[r.every] = min(first.get(r.every, date.max), out[-1].due.date())
+    return [_repeating(*x, until, now, clocks, deadline, dawn, dict(how or {}), first[x[0].every]) if len(all_) > 1 and x[0].every.n > 1 else w
+            for x, w in zip(all_, out)]
 
 
 def repeating(repeat_said: str, when_said: str | None, until_said: str | None, now: datetime,
