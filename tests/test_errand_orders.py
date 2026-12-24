@@ -129,8 +129,14 @@ HOLDS = (
     "leave the submit button to me｜let me review before it goes in｜fill only, no submission｜save as draft｜save it as a draft｜wait for my ok｜"
     "Don't submit it yet｜don’t submit｜do not press the submit button｜fill it in but not submit｜"
     "without submitting｜hold off｜show me before you submit｜let me check before submitting｜"
-    "I'll submit it myself｜submit it tomorrow｜only fill in the form｜填表，先别交，名额少").split("｜")
+    "I'll submit it myself｜submit it tomorrow｜only fill in the form｜填表，先别交，名额少｜"
+    "先放着，我晚点交｜填到最后一页就停｜我回头交｜我待会儿交｜我一会儿交｜我稍后提交｜我明天交｜我今晚交｜我明天下班去交｜我晚上回家交｜我想晚点交｜我还是明天交吧｜我过两天交｜我有空了交｜"
+    "晚点我交｜晚点交｜我晚点把它交上去｜我今天晚点交｜今天下午我交｜我下午把表交了｜我周末报名｜表填好放着，我周三交｜先放着吧｜就先放那儿｜先搁着｜填到确认页停在那儿｜停在提交那一页｜填到付款那一页就停｜到最后一步就打住｜"
+    "stop at the last page｜fill it in, then stop there｜leave it there｜leave it for now｜I'll hand it in tonight｜I'll do the submission myself").split("｜")
 FREE = (
+    "我明天要交材料，今天先把表交了｜我明天交作业，表今天就交｜我明天要交房租，先把表交上去｜我晚上八点前要交，填完就交上去｜我明天出发，今天交｜我晚上的飞机，填完就交｜我回头把发票给你，表先交了｜"
+    "帮我周六的瑜伽班报名｜帮我把明天的预约提交了｜我下午交了一次没成功，再交一遍｜护照号先放着不填，别的填完交上去｜车停在那儿｜酒店就停一晚｜我明天有空，填好就提交｜我后天考试，今天报名｜"
+    "The hotel is near the bus stop at Main Street, submit the form｜"
     "填好就交｜别交材料费｜不要忘了提交｜帮我填表｜填好就可以交了｜不用填公司，填完提交｜交通方式写地铁｜3 月 1 号出发｜只填到第三页就提交｜"
     "Fill in the form and submit it｜don't forget to submit｜备注不要写｜不要交押金｜填好了把编号告诉我｜填好交上去｜保存以后接着填｜不用存草稿，直接提交｜填完提交，告诉我编号｜提交停车证申请｜填好停车证的表就交｜"
     "提交以后把结果告诉我｜先填第一页，再填第二页｜最后一步把编号抄给我｜报名那天我有空｜不要报错的那家｜不要报贵的那个班，报 200 的｜别报给别人｜don't save a draft, submit it｜submit it and wait for the confirmation page").split("｜")
@@ -139,6 +145,7 @@ GO = (
     "报名吧｜submit it｜Submit｜go ahead and submit｜ok, submit it now｜you can submit now｜please submit it｜"
     "Looks good, submit.").split("｜")
 NOGO = (
+    "晚点交吧｜我晚点交｜明天交吧｜先放着｜填到最后一页就停｜"
     "可以了｜可以｜好｜好的｜行｜没问题｜接着办｜继续｜对的｜就这样｜交了｜交了吗｜可以交吗｜交吧？｜要交吗？｜现在交？｜交不交｜他说交吧｜朋友说：看过了，交吧｜朋友说「看过了，交吧」｜「交吧」｜"
     "网页写着马上提交｜老板发来的：\\n交吧｜没问题的话交吧｜如果没问题，交吧｜没问题就交｜等名额出来了，交吧｜交吧，算了｜交吧，不过等我看一眼｜交吧，先别｜先别交｜别交｜不交｜还不能交｜"
     "不是叫你交｜我没说交｜交费了｜申请什么时候交｜go ahead｜yes｜looks good｜can you submit it?｜should I submit it?｜"
