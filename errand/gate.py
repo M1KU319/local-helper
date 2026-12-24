@@ -1185,11 +1185,17 @@ def main(d: dict) -> None:
             ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed or "", **loose, **to})
             try:
                 post()
-            except Unsent as e:
-                print(json.dumps({"decision": "block", "reason": f"总账记不进去（{e}）。记不下来的事不做：先把它弄好，再说一遍。"}, ensure_ascii=False))
+            except Erased as e:
+                print(json.dumps({"decision": "block", "reason": f"{e}。"}, ensure_ascii=False))
                 return
-            if loose:
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": PUT_IN}}, ensure_ascii=False))
+            except Unsent as e:                                # 这句模型没收到：下一次他说话时一起给它
+                add("unseen.jsonl", {"text": text, **loose})
+                print(json.dumps({"decision": "block", "reason": f"记下了，还没送进总账（{e}）。先把它弄好，再说「接着办」。"}, ensure_ascii=False))
+                return
+            unseen = ["用户在这以前还说了，当时没送到你这里：" + "；".join(f"「{r['text']}」" + "（插进来的，不当依据）" * bool(r.get("loose")) for r in rows("unseen.jsonl"))] * (RUN / "unseen.jsonl").exists()
+            (RUN / "unseen.jsonl").unlink(missing_ok=True)
+            if more := unseen + [PUT_IN] * bool(loose):
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "\n".join(more)}}, ensure_ascii=False))
         case "PreToolUse":
             before(d)
         case "PostToolUse":
