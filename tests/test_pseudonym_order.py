@@ -604,7 +604,71 @@ def test_quantities_and_hotlines_after_such_a_name_stay(text):
     assert sent(text)[0] == text
 
 
-@pytest.mark.parametrize("piece", ["X9,", "密码框", "4 ", "...", "!a", "密码 4 ", "，这是密码", "KeePass 1.2."])
+# 值不在写着「密码」的那个分句里。{v} 换成 FRONT_VALUES 里的每一种
+NEXT_CLAUSE = [
+    # 后面的分句一开头就是值；前面的分句里已经找到过一个，也照删
+    "密码是小满挑的，{v} 那种", "口令改成了 fen20，后来换成 {v}", "密码 fen20，也就是 {v}", "密码是 fen20，老的 {v} 停用了", "门锁密码 fen20，要不 {v}", "密码是 fen20，不对，{v}", "密码：fen20；备用的：{v}", "密码是 fen20。新的是 {v}",
+    "密码是前台给的，便签上写着 {v}", "密码不是 fen20 吗，怎么又成 {v} 了", "密码以前是 fen20，搬家以后 {v}", "口令改过一回，你听好，{v}", "密码有两个，大门 {v}，车库 fen20", "密码我动过了\n{v}", "密码忘了，上回抄在本子背面的是 {v}", "密码换过了，师傅说先试 {v}",
+    "the password was fen20, now {v}", "my passcode is fen20, or maybe {v}", "password: fen20, new one {v}", "the passwords are fen20, {v} and moor20", "the PIN changed, wait, {v}",
+    # 只有名称和语气的字：后面那个分句里最先的一串，不管在哪里
+    "密码嘛，去年装宽带那会儿写的是 {v}", "WiFi 密码呢，师傅在盒子上贴了 {v}", "门禁密码的话，先按星号再按 {v}", "密码吧，嗯，拿 {v} 试过能进", "密码呀？贴在冰箱上的 {v}", "密码是多少来着？房东微信里说 {v}", "密码呢\n柜台的人说 {v}",
+    "the wifi password, I think the sticker says {v}", "the password though, hmm, {v}",
+    # 名称的分句没有主语：说的是前面
+    "{v}，就是车库那扇门的密码", "{v}，也是我妈手机的锁屏密码", "{v}，为后台的新密码", "{v}，你抄一下，是保险柜密码", "{v}，我说的是密码", "{v}，车库的密码", "{v}, which was the old password", "{v}, is my wifi password",
+    "{v}，fen20，都是以前的密码", "fen20、{v}，全是网银密码", "{v}，还有 fen20，moor20，三个都是密码", "{v} 和 fen20，后一个是密码", "拿 {v} 试试，不行再试 fen20，总有一个是密码", "{v}/fen20，两个密码", "{v}, fen20, both are my passwords", "{v} or fen20, one of them is the password",
+    # 「that's the code」；命令行
+    "{v}, that's the code", "{v}. It's the code for the garage", "the code's {v}", "that's the code, {v}",
+]
+
+
+@pytest.mark.parametrize("form", NEXT_CLAUSE)
+def test_a_password_in_the_next_clause_is_deleted(form):
+    for v in ("3071", "larch88", "Moor2026!", "wu#qing", "qw-8821"):
+        out, p = sent(form.format(v=v))
+        assert SECRET in out and not left(re.sub("password", "", out.replace(SECRET, "")), v) and not left(out, "fen20 moor20") and not p.book.codes, out
+
+
+@pytest.mark.parametrize("text, private", [
+    ("密码是 larch，新的是 moor", "larch moor"), ("密码换过了，新的叫青松翠柏", "青松翠柏"), ("密码换过了，这回是「春江潮水」", "春江潮水"), ("the old password was larch, new one is moor", "larch moor"),
+    ("密码换过了，三零七一", "三零七一"), ("密码换过了，新的是 19:47", "19:47"), ("密码换过了，新的 30 71", "30 71"), ("1Password 里是 larch88，旧的 moor99", "larch88 moor99"), ("密码框里填 larch88，或者 moor99", "larch88 moor99"),
+])
+def test_other_passwords_in_the_next_clause(text, private):
+    out, _ = sent(text)
+    assert SECRET in out and not left(re.sub("password", "", out.replace(SECRET, "")), private), out
+
+
+@pytest.mark.parametrize("command, value", [
+    ("mysql -u root -plarch88 shop", "larch88"), ("sudo mysql -uroot -pmoor -e 'show tables'", "moor"), ("mysqldump -h db -u app -p'Larch 88' shop > a.sql", "Larch 88"), ("mysqladmin -uroot -p\"wu#qing\" status", "wu#qing"), ("`mysql -plarch88`", "larch88"),
+    ("mysql -u root \\\n  -plarch88 shop", "larch88"), ("mysql -plarch88; mysqldump -pmoor99 shop", "larch88 moor99"), ("mariadb -uroot -plarch88", "larch88"), ("7z x -plarch88 a.7z", "larch88"),
+    ("sshpass -p larch88 ssh me@db", "larch88"), ("redis-cli -h db -a larch88 ping", "larch88"), ("unzip -P larch88 a.zip", "larch88"), ("mongosh -u root -p larch88", "larch88"),
+])
+def test_a_password_on_the_command_line_is_deleted(command, value):
+    """跟在命令的选项后面的密码：只删值，命令和别的选项留着。"""
+    out, _ = sent(command)
+    assert SECRET in out and not left(out.replace(SECRET, ""), value) and out.split()[0] == command.split()[0], out
+
+
+@pytest.mark.parametrize("text", [
+    "密码换过了，下午三点开会", "密码忘了，明天 9:30 去柜台", "密码不对，再试 2 次就锁", "密码不能太短，至少 12 位", "密码嘛，我还没想好", "密码的话，你自己定", "密码呢？下周二 14:00 再说", "密码过期了，现在是 14:30",
+    "密码换过了，新的是六位数字", "密码有两种，一种数字的，一种图案的", "密码重置了，等 24 小时", "密码忘了，一二三楼都停电", "两个密码都忘了，头疼", "密码改完，重启一下 Docker", "密码换了，新的手机 iPhone 17 也到了", "密码改了，就是 iCloud 那个",
+    "租金 1850 镑，网银密码锁了", "体温 37.2，密码的事明天再说", "我 2019 年买的，是忘了密码", "第一步是输密码，第二步是刷脸", "都是密码惹的祸，折腾了 2 小时", "买了 2 斤排骨，都忘了密码", "3 楼的打印机，是密码过期了", "Windows 11 装好了，是不是要设密码", "跑了 21 公里，是要改密码",
+    "the password expired, call IT on Monday", "password is wrong, try again in 15 minutes", "£45 for the pass, is the password included?", "at 10:40 they changed the password", "both passwords expired", "that's the code I wrote yesterday, 200 lines", "the code is broken, see line 42", "I read the code, 120 lines of it",
+    "mysql -u root -p shop < a.sql", "mysql -h 127.0.0.1 -P 3306 -u root -p", "mysqldump --port=3306 --protocol=tcp shop", "docker run --name mysql -p 3306:3306 mysql", "docker run --name mongo -p 27017:27017 mongo", "ssh -p 2222 root@db", "mkdir -p data/models", "unzip -o a.zip -d out",
+])
+def test_plain_talk_next_to_a_password_stays(text):
+    out, _ = sent(text)
+    assert SECRET not in out, out
+
+
+@pytest.mark.parametrize("text, value", [
+    ("密码是 larch88，账号是 moor99", "moor99"), ("密码 larch88，订单 605418 明天到", "605418"), ("密码嘛，发到 13800138000 了", "13800138000"), ("订单 605418，是取件码的那个快递", "605418"), ("用户名 moor_99，密码忘了", "moor_99"), ("moor99@example.org，是我的密码找回邮箱", "moor99@example.org"),
+])
+def test_a_number_with_its_own_name_in_the_next_clause_gets_a_code(text, value):
+    out, p = sent(text)
+    assert [c["value"] for c in p.book.codes] == [value] and value not in out, out
+
+
+@pytest.mark.parametrize("piece", ["X9,", "密码框", "4 ", "...", "!a", "密码 4 ", "，这是密码", "KeePass 1.2.", "密码嘛，嗯，", "密码 a1，新的 b2，", "larch88，都是密码，", "mysql -u a ", "密码，就是"])
 def test_a_long_text_of_password_words_is_read_once(piece):
     """很长的一段重复的话，不越看越慢，也不出错。"""
     began = time.process_time()

@@ -46,6 +46,7 @@ import importlib.util
 import re
 import string
 import unicodedata
+from bisect import bisect_right
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -744,12 +745,16 @@ _SECRETS = [(name, re.compile(p)) for name, p in (
     ("Groq key", _L + r"gsk_[A-Za-z0-9]{20,}"),
     ("xAI key", _L + r"xai-[A-Za-z0-9]{20,}"),
     ("Telegram 令牌", _L + r"[0-9]{8,10}:AA[0-9A-Za-z_-]{30,}"),
+    # 命令行里跟在选项后面的密码：mysql -pLarch88
+    ("密码", r"(?<![\w.-])(?:(?:mysql(?:dump|admin|import|check|show|slap|sh)?|mariadb(?:-[a-z]+)?|7z[az]?|rar|unrar)(?:\.exe)?[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-p"
+     r"|(?:sshpass|mongo[a-z]*|docker login|podman login)[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-p[ =]?|redis-cli[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-a[ ]?|(?:un)?zip[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-P[ ]?)"
+     r"(?:\"(?P<v>[^\"\n]+)\"|'(?P<v2>[^'\n]+)'|(?P<v3>(?!-|[0-9]+:[0-9]+(?![0-9A-Za-z]))[^\s\"'`;|&<>)，。；、）]+))"),
     # 拆成两段（换行、空格）的 key：前缀 + 一段，后面跟着带数字的一段
     ("拆开的 key", _L + _PREFIX + r"[A-Za-z0-9_-]{4,}(?:[ \t]*\n?[ \t]*(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,})+"),
     ("Bearer 令牌", r"(?i:bearer)[ \t]*:?[ \t]+(?P<v>[A-Za-z0-9._~+/=-]{12,})"),
     ("Basic 认证", r"(?i:basic)[ \t]+(?P<v>(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/]{12,}={0,2})"),
 )]
-_SECRET_GROUPS = ("v",)
+_SECRET_GROUPS = ("v", "v2", "v3")
 
 # 写明是密码、口令、验证码的（_password_spans）：叫法在下面，在换成简体的文字上找。英文的 pass、token、secret、my code 平常的意思多，后面写着值才算
 # 「密码管理器」「密码框」「密码强度」和管密码的软件（1Password）不是密码的名称，它们旁边带数字、符号的一串还是当密码（_PW_WEAK）
@@ -762,7 +767,7 @@ _PW_NAME = (r"密[ ]{0,4}码(?![学子])[锁箱牌本]?|口令|暗号|助记词|
             r"|(?:verification|security|login|sign-in|one-time|access|door|entry|gate|unlock|auth|authentication|alarm|safe|lock|key|activation|invite|backup|recovery|pairing|wi-?fi|sms)[ ]code"
             r"|(?:wi-?fi|network|encryption|recovery|licen[cs]e|product|activation)[ ]key)(?![A-Za-z])"
             r"|(?i:(?:api|access|private|secret)[_ -]?key|client[_-]?secret)(?![A-Za-z])")
-_PW_LABEL = re.compile(_PW_NAME + r"|(?<![A-Za-z])(?i:pass|(?:your|the|my|our|this|new)[ ]code)(?=[\"']?[ ]?(?:[:=(\"`“‘「]|[-=]>|[→–—])|[ ](?i:is|was|(?:should|will|would|must)[ ]be)[ ]|[ ]?[是为])"
+_PW_LABEL = re.compile(_PW_NAME + r"|(?<![A-Za-z])(?i:pass|(?:your|the|my|our|this|new)[ ]code)(?=[\"']?[ ]?(?:[:=(\"`“‘「]|[-=]>|[→–—])|[ ](?i:is|was|(?:should|will|would|must)[ ]be)[ ]|[ ]?[是为]|'s[ ](?=[!-~]*[\d#$%^&*+=~@\\|_]))|(?<![A-Za-z])(?i:(?:your|the|my|our|this|new)[ ]code)(?=,[ ](?=[!-~]*[\d#$%^&*+=~@\\|_])[!-~]{4})"
                        r"|(?i:secret|token)(?=[\"']?[ ]?(?:[:=(\"“‘「]|[-=]>|[→–—])|[ ](?i:is|was|(?:should|will|must)[ ]be)[ ]|[ ]?[是为]|[ ](?=[!-~]*[0-9])(?=[!-~]*[A-Za-z])[!-~]{6})")
 # 名称后面直接连着的字，再后面就是值：「密码改成了 …」「password was changed to …」
 _PW_IS = re.compile(r"[ ]?(?:(?:我|我们|你|他|她)?(?:记得|觉得|猜)?(?:也|都|就|还|又|一直|现在|目前|仍|仍然|依然|已|已经|统一|好像|应该|可能|大概|写的|填的|原来|之前)*"
@@ -770,7 +775,29 @@ _PW_IS = re.compile(r"[ ]?(?:(?:我|我们|你|他|她)?(?:记得|觉得|猜)?(?
                     r"|(?:[ ](?i:is|was|are|has been|(?:should|will|must|may|might|could)[ ]be|now|still|(?:set|changed|reset|updated)[ ]to)(?![A-Za-z]))+[ ]?")
 _PW_TIE = re.compile(r"是|为|成了?|回|叫|填的?|输入?|(?i:(?<![A-Za-z])(?:is|was|be|to|now)(?![A-Za-z]))")          # 值和它前面的话在这里分开（「改成了小满2580」）
 _PW_TIED = re.compile(f"(?:{_PW_TIE.pattern})$")
-_PW_NEAR = re.compile(r"[,;!?。][ ]?(?:[一-鿿]{0,4}(?:是|为|叫|成|的|按|输|填|用|敲|试)|(?i:(?:[a-z']+[ ]){0,3}(?:it's|is|in|use|try|type|enter|press|dial|with))(?![A-Za-z]))?[ ]?(?=(?P<han>[一-鿿]{0,3})[^\s一-鿿、。]*[\d#$%^&*+=~@\\|_])")          # 「密码？4821」「密码不是老的，是 4821」
+# 后面的分句里的值（_pw_after）。分句的开头是一串，前面最多是这些连着的词：「就是」「新的是」「改成」「or」「new one」
+_PW_JOIN = (r"(?:(?i:(?:(?:or|and|now|new|old|other|one|the|an?|no|nope|not|wait|sorry|actually|maybe|probably|perhaps|possibly|previously|formerly|i\.e\.?|e\.g\.?|aka|meaning|namely|then|also|just|like|say|so|well|ok|okay|oh|u[mh]+|hm+"
+            r"|yes|yeah|ah|second|backup|spare|currently|correction|try|use|type|enter|press|dial|it's|it|its|that's|that|is|was|be|to|changed|set|reset|updated|switched|i|we|think|believe|guess)(?![A-Za-z]),?[ ]?){1,6})"
+            r"|(?:(?:也就|就|即|便|或者?|要不|要么|不然|还有|另外一?个?|另一个|以及|然后|后来|现在|目前|原来|原先|之前|以前|本来|应该|可能|大概|好像|估计|似乎|不对|不|对了?|哦|噢|嗯+|呃|额|啊|诶|喏|才|又|再|已经?|刚刚?|刚才"
+            r"|(?:新|旧|老|备用|第[一二三两]|前一|后一|上一|别)的?(?:那?个)?|真正?的|比如说?|例如|像|完整的?|具体|记住|记得|记着|记一下|注意|等于|我们?|你|他|她|它"
+            r"|改|换|设|变|重置|写|填|输入?|按|敲|试|念|读|叫|说|是|为|成|作)(?:了|过|着|回|一下|的)?[ ]?){0,6})")
+_PW_LEAD = r"[ ]?[:=]?[ ]?[\"'“‘「『(\[]*"
+_PW_AGAIN = re.compile(rf"[ ]*{_PW_JOIN}{_PW_LEAD}(?P<han>[一-鿿]{{0,3}}?)(?=[^\s一-鿿、。])")
+_PW_JOINED = re.compile(rf"[ ]*{_PW_JOIN}{_PW_LEAD}")
+_PW_SAID = re.compile(rf"(?:{_PW_TIE.pattern}|(?:说|写|贴|标|印|刻|记|用|试|按|敲)[着了过的]?|(?i:(?<![A-Za-z])(?:it's|says?|said|try|use|type|enter|press|think|believe)(?![A-Za-z])))[ ]?[:=]?[ ]?[\"'“‘「(]?$")
+# 密码那个分句里没有值的，紧跟着的一个分句前面还可以有两三个别的字：「密码？前台说的 4821」
+_PW_NEAR = re.compile(rf"[ ]?(?:[一-鿿]{{0,4}}(?:是|为|叫|成|的|按|输|填|用|敲|试|说)|(?i:(?:[a-z']+[ ]){{0,3}}(?:it's|is|was|in|use|try|type|enter|press|dial|with))(?![A-Za-z]))?{_PW_LEAD}(?P<han>[一-鿿]{{0,3}})(?=[^\s一-鿿、。])")
+# 换个说法再说一遍、说新的那一个：后面只有字母的一个词也是值（「就是 larch」「新的是 birch」）
+_PW_SAME = re.compile(r"[ ]*(?:(?:也?就是|即|(?:我|后来|现在|刚|刚刚|已经|昨天|今天|又)*(?:改|换|设|变)(?:成|为|回)了?|(?:新|旧|老|原来|以前|之前|现在|备用|另一个)的?(?:那个)?[是叫为]|或者?是?)[ ]?[\"'“‘「]?(?=[A-Za-z])"
+                      r"|(?i:(?:the[ ])?(?:new|old|other|backup)[ ]one(?:[ ]is|[ ]was|'s|:)[ ][\"'“‘]?)(?=[A-Za-z]+[\"'”’]?[ ]*(?:$|[,;.!?\n])))")
+_PW_NEW = re.compile(r"[ ]*(?:这回|这次|现在)?(?:新|旧|老)(?:的|密码)?[是叫][ ]?[\"“‘「『]?(?=[一-鿿])|[ ]*(?:这回|这次|现在|新的?|旧的?)*(?:是|叫|改成|换成)[ ]?[\"“‘「『](?=[一-鿿])")          # 「新的叫春江花月」「这回是「春江花月」」
+_PW_RENEWED = re.compile(r"(?:就是|即|(?:改|换|设|变)(?:成|为|回)了?|[新旧老](?:的|密码)?[是叫])[ ]?[\"“‘「『]?$")          # 「新的是 08:21」：紧跟着的单独一个时间也是值
+# 名称那个分句里没有别的，后面跟着的只有语气的字：「密码嘛，…」；前面有这些动词的，说的是改密码、找密码这件事
+_PW_MOOD = re.compile(r"[\"'”’」)]?(?:[ .~]|么|嘛|吗|呢|的话|啊|呀|哦|喔|噢|哎|诶|欸|吧|哈|啦|哇|来着|这个|这块|(?i:[ ](?:thing|again|though|btw|u[mh]+|hm+)(?![A-Za-z])))*")
+_PW_MANY = re.compile(r"[ ]?(?:一共|总共|现在|我)?(?:有|分|是|存了?)(?:成|了|为)?[两俩三四几2-4][个串组条段套]?(?:了|呢|的)?")          # 「密码有两个，一个 …，一个 …」
+_PW_DOES = re.compile(r"改|换|忘|输|填|设(?!备)|重置|找|问|给|发|记|查|看|试|加(?!密)|要|想|需|没|不|别|存|丢|告诉|更新|创建|生成|猜|请|帮|说|有|怎|什么|啥|哪|为|传|放|弄|搞|带|读|抄|进|泄|分享|共享|同步|备份|管|(?i:(?<![A-Za-z])(?:chang(?:e|ed|ing)|(?:re)?set(?:ting)?|forg[eo]t(?:ten)?|updat(?:e|ed|ing)|enter(?:ed)?|typed?"
+                      r"|sen[dt]|shared?|stored?|saved?|used?|using|needs?|needed|los[et]|remember|check(?:ed)?|ma[dk]e|created?|add(?:ed)?|g[ai]ve|wants?|tr(?:y|ied)|asks?|asked|tell|told|has|have|had|no|not)(?![A-Za-z]))")
+_PW_FILLER = re.compile(r"[ ]*(?:嗯+|呃+|额+|啊+|哦+|噢|诶|那个|这个|等等|等一下|等下|稍等|(?:你?让|容)?我(?:想想|看看|找找|查查|想一下|看一下|找一下|查一下|记得)|(?i:h+m+|u[mh]+|well|so|ok|okay|let me (?:see|think|check)|hang on|one sec(?:ond)?|wait))*[ .~]*")
 _PW_STEP = re.compile(r"[0-9]{1,2}[.、)](?![0-9])")          # 「怎么改密码？1. 打开设置」
 _PW_MARK = re.compile(r"[:=]|[-=]+>|→")          # 后面一整段就是值
 _PW_DASH = re.compile(r"[–—]+|-+(?=[ ])")
@@ -780,7 +807,7 @@ _PW_GAP = "、。「」『』《》【】〈〉“”‘’…·→–—"      
 _PW_HAN_NUMBER = re.compile("[〇零一二三四五六七八九幺两]{3,}(?![〇零一二三四五六七八九幺两年])")
 _PW_FUNCTION = re.compile("[了的着过是在和与就也都还又把被给让吗呢吧啊么这那我你他她它们不错对已没有后前]")
 # 后面这些不是值：带单位的数量、日期、时间、版本号、手机号，整个对得上才算
-_PW_UNIT = (r"(?:位|次|天|秒|分|小时|个|遍|楼|层|页|行|章|节|条|年|月|日|号|周|星期|岁|人|台|张|种|类|组|套|份|步|级|元|块|万|倍|折|届|季|代|款|家|间|户|单元|栋|幢|字符"
+_PW_UNIT = (r"(?:位|次|天|秒|分|小时|个|遍|楼|层|页|行|章|节|条|年|月|日|号|周|星期|岁|人|台|张|种|类|组|套|份|步|级|元|块|英?镑|[美欧日]元|万|倍|折|届|季|代|款|家|间|户|单元|栋|幢|字符"
             r"|-?(?i:px|pt|r?em|digits?|characters?|chars?|letters?|numbers?|symbols?|words?|times|tries|attempts?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|pages?|floors?|users?|devices?|accounts?|people)(?![A-Za-z]))")
 _PW_THEN = r"(?=$|[^\w]|[以之内后前就都的才吧吗了有会可没不要过还也])"          # 三位数以上，单位后面是这些才算（「731 天天用」的不算）
 _PW_NTH = r"[0-9]{1,4}[ ]?[页章节行条次位个步题天周层版期届栏列格张遍关集段封项组排轮名部]"
@@ -792,7 +819,7 @@ _PW_OTHER = [re.compile(p) for p in (
     rf"(?:{_PW_YEAR}[ ]?年[ ]?)?{_PW_MONTH}[ ]?月(?:[ ]?{_PW_DAY}[ ]?[日号])?", rf"{_PW_YEAR}[ ]?[年款届]", r"[0-9]{1,2}[ ]?点(?:[ ]?(?:半|一刻|三刻|[0-5]?[0-9][ ]?分))?",
     rf"(?i:{_PW_DAY}(?:st|nd|rd|th)?[ ]{_MONTH_EN}(?:[ ]{_PW_YEAR})?|{_MONTH_EN}[ ]{_PW_DAY}(?:st|nd|rd|th)?(?:,?[ ]{_PW_YEAR})?|[0-9]{{1,2}}(?::[0-5][0-9])?[ ]?[ap]m)(?![A-Za-z0-9])",
     rf"(?i:v|(?:ios|ipados|macos|android|version|版本)[ ]?){_PW_VERSION}", rf"(?i:ios|ipados|macos|android|windows)[ ]?[0-9]{{1,2}}(?!\.?[0-9A-Za-z])", rf"(?<=版本){_PW_VERSION}", rf"{_PW_VERSION}(?=[ ]?版)",
-    rf"[0-9]{{1,2}}\+?(?:[ ]?(?:[-–~至到]|to|and|or)[ ]?[0-9]{{1,3}})?[ ]?{_PW_UNIT}", rf"[0-9]{{3}}[ ]?{_PW_UNIT}{_PW_THEN}", rf"[0-9]{{4,6}}[ ]?(?:元|块钱|毫秒){_PW_THEN}",
+    rf"[0-9]{{1,2}}\+?(?:[ ]?(?:[-–~至到]|to|and|or)[ ]?[0-9]{{1,3}})?[ ]?{_PW_UNIT}", rf"[0-9]{{3}}[ ]?{_PW_UNIT}{_PW_THEN}", rf"[0-9]{{4,6}}[ ]?(?:元|块钱|英?镑|[美欧日]元|毫秒){_PW_THEN}",
     rf"(?<=第){_PW_NTH}", rf"(?<=第[ ]){_PW_NTH}", r"[0-9]{1,2}(?:st|nd|rd|th)(?![A-Za-z])",
     r"(?:128|192|256|1024|2048|3072|4096)[ -]?(?:位|(?i:bits?)(?![A-Za-z]))", r"[0-9]{4}px(?![0-9A-Za-z])", r"[A-Z]{1,2}[0-9]{1,4}[ ]?(?:次(?!元)|航班)")]
 # 整串是这些的也不是值：算法，格式和协议
@@ -820,18 +847,23 @@ _PW_TOUCH = re.compile(r"(?:(?<![!-~])|(?<=[,;:=/&|?(\[{<\"'`]))(?:[A-Za-z_-]+=(
 _PW_IT_IS = re.compile(r"[ ]?[\"'”’」)]?[ ]?(?:就是|是|为|作为|当|做|作|设|这|那|[:=(–—-]|(?i:is|was|as)(?![A-Za-z]))")
 _PW_TAKE = re.compile(r"(?:[把用拿将]|(?i:(?<![A-Za-z])(?:use|set|is|try|make)[ ]))[ ]?[\"'“‘「(]?$")
 _PW_STOP = re.compile(f"{_PW_TIE.pattern}|{_PW_FUNCTION.pattern}|[用拿以将当改换设写记]")
-# 名称那个分句里没有别的，说的是前面分句里的那一串：「Tiger-99，新密码」「试了 Tiger-99，密码不对」；写着「这、那、this」的，后面还有话也算
-_PW_ONLY = re.compile(r"(?:[ \"'(\[*#>-]|[我你他她它家的新旧老就是为]|咱们?|您|登录|登陆|锁屏|开机|提示|显示|(?i:(?:the|a|an|my|our|your|his|her|new|old|is|as)(?![A-Za-z])))*")
 _PW_THIS = re.compile(r"[这那此]|(?<![A-Za-z])(?i:this|that|these|those|it)(?![A-Za-z])")
-_PW_NOTHING = re.compile(r"[ \"')\]*]*(?:又?错误?|(?:又|还是)?不(?:对|行)|对不?对?|无效|(?i:(?:is|was)[ ])?(?i:wrong|right|incorrect|correct|invalid))?[吗呢吧哦啊了]?[ ]*$")
-_PW_ITS_CODE = re.compile(r"(?<=is |as |be )(?i:the|your|my|our|his|her|a)(?:[ ][A-Za-z0-9-]{1,12}){0,3}[ ](?i:code)(?![A-Za-z])|(?<=as )(?i:code)(?![A-Za-z])")          # 「482913 is your Amazon code」：只看前面
+# 分句一开头就是「是、就是、都是、为」，没有主语：说的是前面。「都」说的是前面的每一串
+_PW_SAYS = re.compile(r"[ ]*(?:(?:[这那]?(?:[两俩三四几2-4][个串组条]?|些)|他们|它们)?(?P<all>(?:也|就|还)*(?:都|全))(?:[是为算]|(?=[ ]?(?:[我你他她它家的]|密码)))|(?P<one>(?:总有|其中|里面有)一?个|第[一二三][个串条]?|[前后上]一?个|[前后]面(?:那|这)?[个串条]?)是)|[ ]*(?:(?:我们?|他|她)?(?:说|指|写|发)的)?(?:也|就|又|还|才|正|其实|应该|好像|大概|可能)*(?:是(?![不否要该想得])(?!因为|说|时候|应该)|为(?![了什何此]))"
+                      r"|(?i:[ ]*(?:(?P<both>(?:both|all|one|either|each|some)[ ]of[ ](?:them|these|those|which)|both|all(?:[ ]three)?|these|those|they|the[ ](?:two|first|second|last|former|latter)(?:[ ]one)?)(?:'re|[ ](?:are|were|is|was|my|our|the|his|her))(?![A-Za-z])|which[ ](?:is|was)[ ]))")
+_PW_SAYS_EN = re.compile(r"(?i:[ ]*(?:is|was|are|were)[ ](?:(?:the|my|our|your|his|her|their|a)[ ])(?:[a-z0-9-]+[ ]){0,3})")          # 「is my wifi password」后面就完了的；还有话的是在问
+_PW_COUNT = re.compile(r"[ ]*[这那]?(?:[两俩三四几2-4][个串组条]?|(?i:(?:two|three|both)(?![A-Za-z])))[^,;。]{0,12}$")          # 「…，两个密码」
+_PW_DONE = re.compile(r"(?:改|换|输入?|重置|忘记?|找回|填|设置?)(?:了|过|一下|个|下)*$")          # 「是忘了密码」
+_PW_BLAME = re.compile(r"[ ]?(?:的(?:问题|事|原因|锅)|闹的|导致|搞的|过期|太|没|被|忘|找回|重置)")          # 「都是密码的问题」
+_PW_NOTHING = re.compile(r"[ \"')\]*]*(?:又?错误?|(?:又|还是)?不(?:对|行)|对不?对?|无效|(?i:(?:is|was)[ ])?(?i:wrong|right|incorrect|correct|invalid)|来的|来着)?[吗呢吧哦啊了]?[ ]*$")
+_PW_ITS_CODE = re.compile(r"(?:(?<=is |as |be |'s |’s )|(?<=was |are ))(?i:the|your|my|our|his|her|a)(?:[ ][A-Za-z0-9-]{1,12}){0,3}[ ](?i:code)(?![A-Za-z])|(?<=as )(?i:code)(?![A-Za-z])")          # 「482913 is your Amazon code」：只看前面
 # 名称后面连着「是」，再后面是这些，说的是密码这件事，不是值（「密码是什么」「password is wrong」）；有冒号、括号、引号的不看这个
-_PW_TALK_ZH = re.compile("什么|多少|哪|几(?![位次])|谁|怎|错|对的|不|没|无|空|必|可|要|需|应|自己|自动|随机|过期|发|通过|用|由|否|在|一样|同一|正确|你|您|我|他|她|它|有|请|区分|至少|最少")
+_PW_TALK_ZH = re.compile("(?:[新旧老]|原来|以前|之前|默认)的(?![一-鿿])|啥|什么|多少|哪|几(?![位次])|谁|怎|错|对的|不|没|无|空|必|可|要|需|应|自己|自动|随机|过期|发|通过|用|由|否|在|一样|同一|正确|你|您|我|他|她|它|有|请|区分|至少|最少")
 # 说的是哪一种密码（「数字加字母的」「六位的」「指纹解锁行不行」）：整句都由这些拼成才算，剩一个认不出的字就是值（「三位一体」「数字人生」）
 _PW_KIND = "[〇零一二两三四五六七八九十百几]{1,3}[ ]?[位次]|[〇零一二三四五六七八九]{4}年|数字|字母|大写|小写|大小写|符号|指纹|面容|人脸"
 _PW_KIND_ZH = re.compile(f"(?=.{{0,12}}?(?:{_PW_KIND}))(?:{_PW_KIND}|的|了|和|加|或|跟|与|都|有|要|混着|混合|组合|开头|结尾|数(?!字)|解锁|登录|识别|支付|那个|这个|行不行|好不好|可以|行吗|吗|呢|吧|还是|比较|怎么[弄改设]|多少钱)+(?![一-鿿])")
 _PW_TALK_EN = frozenset("""wrong not incorrect correct missing required invalid valid expired the a an in on at too very still now always never being set stored saved sent used needed
-optional empty blank ok okay fine safe secure strong weak case your my our what same different shown hidden encrypted reset changed updated written below above here there going is was are be works work worked working
+optional empty blank ok okay fine safe secure strong weak case your my our what same different shown hidden encrypted reset changed updated broken written below above here there going is was are be works work worked working
 about to for it that this only already also longer shorter so just visible hashed unknown gone locked sensitive good bad important and or but if when out up by of from with""".split())
 
 
@@ -945,19 +977,6 @@ def _pw_line(text: str, i: int, marked: bool) -> tuple[int, int] | None:
     return None
 
 
-def _pw_after(text: str, i: int) -> list[tuple[int, int]]:
-    """密码那个分句里没有值，到 text[i] 这个标点完了：下一个分句一开头就是值的（_PW_NEAR），头一组也算。"""
-    m = _PW_NEAR.match(text, i)
-    if not m or _pw_other(text, m.end("han")) or _PW_STEP.match(text, m.end()):
-        return []
-    end = _pw_run(text, m.end("han"))
-    if not _pw_odd(text[m.end("han"):end].rstrip("?")):
-        return []
-    while (g := _PW_NEXT.match(text, end)) and not _pw_other(text, g.end()):
-        end = _pw_run(text, g.end())
-    return [(m.end(), _pw_tail(text, end))]
-
-
 def _pw_clauses(text: str) -> list[tuple[int, int, int]]:
     """text 分成一个一个分句：（往前看从哪里起，从哪里起，到哪里为止）。「Tiger9! 是密码」的 ! 是不是句尾说不清：那一串两边的分句都算。"""
     out: list[tuple[int, int, int]] = []
@@ -1036,19 +1055,99 @@ def _pw_strings(text: str, a: int, b: int, least: int, owned: list[tuple[int, in
     return out
 
 
+def _pw_first(text: str, a: int, b: int, owned: list[tuple[int, int]], near: bool) -> list[tuple[int, int]]:
+    """分句 text[a:b] 一开头就是一串（前面最多是连着的词）的，在哪几处：带数字、符号的，一组一组的数字算一串；「就是」「新的是」后面只有字母的词也算。
+    near：密码那个分句里没有值、这是紧跟着的一个：前面还可以有几个别的字，短的也算。"""
+    if _PW_STEP.match(text, a + (text[a:a + 1] == " ")):
+        return []
+    for rx in (_PW_AGAIN, _PW_NEAR)[:1 + near]:
+        if not (m := rx.match(text, a, b)):
+            continue
+        at, i = m.start("han"), m.end("han")
+        if any(x <= i < y or x == at for x, y in owned) or _pw_other(text, i, "是" if _PW_RENEWED.search(text, a, at) else ""):
+            continue
+        end = min(_pw_run(text, i), b)
+        word = text[i:end].rstrip("!?.,")
+        if not _pw_odd(word or text[i:end]) or _PW_LABEL.match(text, i) or not re.search(r"[\d#$%^&*+=~@\\|_]", word or text[i:end]) and not text[a:at].strip():
+            continue
+        if not near and len(word) < (4 if at < i else 3):
+            continue
+        while (g := _PW_NEXT.match(text, end, b)) and not _pw_other(text, g.end()) and not any(x <= g.end() < y for x, y in owned):
+            end = min(_pw_run(text, g.end()), b)
+        return [(at, min(_pw_tail(text, end), b))]
+    if (m := _PW_HAN_NUMBER.match(text, _PW_JOINED.match(text, a, b).end(), b)) and text[m.end():m.end() + 1] not in tuple("楼层位个月号天班线次"):
+        return [m.span()]
+    if m := _PW_SAME.match(text, a, b):
+        end = min(_pw_run(text, m.end()), b)
+        word = text[m.end():end].rstrip("!?.,")
+        if word.lower() not in _PW_TALK_EN and word not in _PW_APPS and not _PW_LABEL.match(text, m.end()) and not _pw_other(text, m.end()):
+            return [(m.end(), m.end() + len(word))]
+    if (m := _PW_NEW.match(text, a, b)) and not _PW_TALK_ZH.match(text, m.end()) and not _PW_KIND_ZH.match(text, m.end()) and not _pw_quantity(text, m.end()):
+        return [(m.end(), min(_pw_run(text, m.end(), True), b))]
+    return []
+
+
+def _pw_topic(text: str, name: str, at: int, i: int, clauses: list[tuple[int, int, int]]) -> str:
+    """密码的名称（到 at 为止）那个分句到 i 完了，除了它没有别的话：「密码嘛，…」是 "topic"，「密码有两个，…」是 "many"；别的是空的。"""
+    start = clauses[bisect_right(clauses, max(at - 1, 0), key=lambda c: c[1]) - 1][1]
+    head = text[start:max(start, text.rfind(name, start, at))]
+    if not at or _PW_DOES.search(head):
+        return ""
+    return "topic" if _PW_MOOD.fullmatch(text, at, i) else "many" if _PW_MANY.fullmatch(text, at, i) else ""
+
+
+def _pw_after(text: str, i: int, clauses: list[tuple[int, int, int]], owned: list[tuple[int, int]],
+              found: Iterable[tuple[int, int]] = (), topic: str = "") -> list[tuple[int, int]]:
+    """密码那个分句到 text[i] 这个标点完了，后面的分句里的值在哪几处。found：那个分句里已经找到的值，有了后面的也照看：前一个常常是认错的（「密码是前台给的，纸上写着 …」），或者后面是新的那一个。
+    看紧跟着的一个，同一句话里再看两个；是值的后面接着看，那几个分句里别的串也算。topic（_pw_topic）：紧跟着的那个分句里最先的一串不在开头也算；说了别的话的，
+    紧跟着「是、写着、试」这些字的才算（「密码换过了，我记得纸上写的是 …」）。"""
+    out: list[tuple[int, int]] = []
+    sure = any(_pw_odd(text[a:b]) for a, b in found)
+    topic = "many" if sure else "asked" if found or not topic else topic
+    k = bisect_right(clauses, i, key=lambda c: c[1])
+    far = 0
+    for n in range(k, min(k + 8, len(clauses))):
+        _, a, b = clauses[n]
+        cut = clauses[n - 1][2]
+        if far and (far > 2 or text[cut] not in ",;" and not (out and out[-1][1] == cut)):          # 「Tiger9! 和 …」的 ! 不是句尾
+            break
+        if not text[a:b].strip():
+            if text[b:b + 1] == "\n":
+                break
+            continue
+        if topic and _PW_FILLER.fullmatch(text, a, b):
+            continue
+        hit = _pw_first(text, a, b, owned, not sure and not far)
+        if hit or topic:
+            rest = _pw_strings(text, hit[-1][1] if hit else a, b, 3, owned)
+            hit += [(x, y) for x, y in rest if y - x >= 4 and (hit or topic != "asked") or _PW_SAID.search(text, max(a, x - 12), x) and not _pw_other(text, x)][:1 if topic == "topic" and not hit else None]
+        out += hit
+        sure, far, topic = sure or bool(hit), 1 if hit else far + 1, "many" if hit and topic != "topic" or topic == "many" else ""
+    return out
+
+
 def _pw_before(text: str, m: re.Match[str], low: int, clauses: list[tuple[int, int, int]], k: int, owned: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """密码的名称 m 前面的值在哪几处：同一个分句（第 k 个）里的每一串，low 以前的归前一个名称看；这个分句里没有别的话，或者写着「这」，看前面两个分句里最近的那一串。"""
+    """密码的名称 m 前面的值在哪几处：同一个分句（第 k 个）里的每一串，low 以前的归前一个名称看。
+    这个分句说的是前面的（一开头就是「是、就是」，写着「这」，或者除了名称没有别的动作）：前面两个分句里最近的那一串也算；「都是」「两个密码」：前面三个分句里的每一串。"""
     least = 3 if re.search("(?i)cv[vc]|安全码|security", m.group()) else 4          # 卡背面的安全码是三位
     at, (first, start, stop) = m.start(), clauses[k]
     if m.group()[0].isascii() and (part := _PW_TOUCH.search(text, max(start, at - 60), at)):
         at = part.start()
     out = _pw_strings(text, max(first, low), at, least, owned)
-    if start >= low and (_PW_THIS.search(text, start, at) or _PW_ONLY.fullmatch(text, start, at) and _PW_NOTHING.match(text[m.end():stop])):
+    if start < low:
+        return out
+    ends = _PW_NOTHING.match(text[m.end():stop])
+    says = _PW_SAYS.match(text, start, at)
+    if says and (_PW_BLAME.match(text, m.end()) or _PW_DONE.search(text, start, at)):
+        says = None
+    if says and (says["all"] or says["one"] or says["both"]) or ends and _PW_COUNT.match(text, start, at):
+        return out + [x for a, _, b in clauses[max(0, k - 3):k] for x in _pw_strings(text, max(a, low), b, least, owned, "是")]
+    if says or _PW_THIS.search(text, start, at) or ends and (_PW_SAYS_EN.fullmatch(text, start, at) or at - start <= (16 if re.search("[一-鿿]", text[start:at]) else 48) and not _PW_DOES.search(text, start, at)):
         out += next((x[-1:] for a, _, b in reversed(clauses[max(0, k - 2):k]) if (x := _pw_strings(text, max(a, low), b, least, owned, "是"))), [])
     return out
 
 
-def _password_spans(text: str, at: int, stop: int, name: str) -> tuple[list[tuple[int, int]], str | None]:
+def _password_spans(text: str, at: int, stop: int, name: str, clauses: list[tuple[int, int, int]], owned: list[tuple[int, int]]) -> tuple[list[tuple[int, int]], str | None]:
     """text（换成简体的）在 at 前面写着一个密码的名称（name）：同一个分句里它后面的值在哪几处；stop：下一个名称在哪里，后面的归它看。
     说不清是什么的都算值：带数字、符号的每一串，连着它前面的汉字；中文句子里的英文词（人人都知道的软件名除外）；冒号、等号、箭头、括号、引号
     后面的一整段。说得清是别的东西的（_pw_other）不算。返回（几处，到 stop 分句都没完的：name，给后面接着的一段用）。"""
@@ -1060,12 +1159,14 @@ def _password_spans(text: str, at: int, stop: int, name: str) -> tuple[list[tupl
         tight = "名称" if i <= lead else "是" if _PW_TIED.search(text[max(at, i - 12):i].rstrip(" \t\"'“”‘’「」()")) else ""
         if c == "\n":
             blank = not text[max(at, said.end() if said else at):i].strip(" \t:=\"'“”")
-            return out + ([v] if at and (blank or mark == ":") and (v := _pw_line(text, i + 1, blank and mark == ":")) else []), None
+            if at and (blank or mark == ":" or not out) and (v := _pw_line(text, i + 1, blank and mark == ":")) and (blank or mark == ":" or v[1] - v[0] >= 4 and not _pw_other(text, v[0])):
+                return [*out, v], None
+            return out + (_pw_after(text, i, clauses, owned, out, topic) if text[at:i].strip() and (topic := _pw_topic(text, name, at, i, clauses)) else []), None
         if m := re.compile(r"\.{2,}").match(text, i):
             i = m.end()
             continue
         if c == "。" or c in ",;" and _pw_edge(text, i) or c in "!?." and (not re.match(r"[!-~]*[0-9A-Za-z]", text[i + 1:]) or _PW_STEP.match(text, i + 1)):
-            return out or _pw_after(text, i), None
+            return out + _pw_after(text, i, clauses, owned, out, _pw_topic(text, name, at, i, clauses)), None
         if c.isspace():
             i += 1
         elif _pw_opens(text, i) and not (c in "([" and i > at and _ascii_alnum(text[i - 1])):
@@ -1116,7 +1217,7 @@ def _password_spans(text: str, at: int, stop: int, name: str) -> tuple[list[tupl
                 hit = (mark == "-" or bool(said) and i == said.end()) and word.lower() not in _PW_TALK_EN and not re.search("(?i)key|secret|token", name)
             if not hit:
                 if text[end - 1] in "!?":
-                    return out or _pw_after(text, end - 1), None
+                    return out + _pw_after(text, end - 1, clauses, owned, out, _pw_topic(text, name, at, end - 1, clauses)), None
                 i, mark = end, ""
                 continue
             han = i
@@ -1129,13 +1230,14 @@ def _password_spans(text: str, at: int, stop: int, name: str) -> tuple[list[tupl
     return out, name
 
 
-def _pw_near_box(text: str, at: int, stop: int, owned: list[tuple[int, int]]) -> list[tuple[int, int]]:
+def _pw_near_box(text: str, at: int, stop: int, clauses: list[tuple[int, int, int]], owned: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """「密码框」「密码强度」「1Password」后面（到 at 为止是它，分句到 stop 完）的值在哪几处：带数字、符号的每一串；紧跟着冒号、等号、箭头、引号的一整段。"""
     m = re.compile(r"[ ]?(?:(?:[:=]|[-=]+>|→)[ ]*|[ ]?(?=[\"“‘「『]))").match(text, at)
     if m and text[m.end():_pw_run(text, m.end())].rstrip("?") not in _PW_APPS and m.end() < stop:
-        return _password_spans(text, at, stop, "密码")[0]
-    after = [v] if text[stop:stop + 1] == "\n" and not text[at:stop].strip() and (v := _pw_line(text, stop + 1, False)) else _pw_after(text, stop)
-    return _pw_strings(text, at, stop, 4, owned) or [(a, b) for a, b in after if b - a >= 4 and _pw_odd(text[a:b])]
+        return _password_spans(text, at, stop, "密码", clauses, owned)[0]
+    here = _pw_strings(text, at, stop, 4, owned)
+    after = [v] if text[stop:stop + 1] == "\n" and not text[at:stop].strip() and (v := _pw_line(text, stop + 1, False)) else _pw_after(text, stop, clauses, owned, here) if text[stop:stop + 1] in tuple(",;!?.。") else []
+    return here + [(a, b) for a, b in after if b - a >= 4 and _pw_odd(text[a:b])]
 
 
 _HAN_TLD = "中国|公司|网络|网址|中文网|在线|集团"
@@ -3228,21 +3330,21 @@ class Pseudonymizer:
             covered = {i for m in weak.values() for i in range(*m.span())}
             strong = [m for m in _PW_LABEL.finditer(plain) if m.start() not in covered]
             stops = [*(m.start() for m in strong), len(plain)]
+            names = sorted([*strong, *weak.values(), *_PW_ITS_CODE.finditer(plain)], key=lambda m: m.start())
+            clauses, owned = (_pw_clauses(plain), _pw_owned(plain)) if names or name is not None else ([], [])
             if name is not None:
-                spans, name = _password_spans(plain, 0, stops[0], name)
+                spans, name = _password_spans(plain, 0, stops[0], name, clauses, owned)
             ends = {m.start(): m.end() + len(re.match(r"(?:(?:_[A-Za-z]+)+(?![!-~]*[0-9]))?", plain[m.end():m.end() + 60]).group()) for m in strong}          # 代码里的变量名：password_hash
             for m, stop in zip(strong, stops[1:]):
-                more, name = _password_spans(plain, ends[m.start()], stop, m.group())
+                more, name = _password_spans(plain, ends[m.start()], stop, m.group(), clauses, owned)
                 spans += more
-            names = sorted([*strong, *weak.values(), *_PW_ITS_CODE.finditer(plain)], key=lambda m: m.start())
-            clauses, owned = (_pw_clauses(plain), _pw_owned(plain)) if names else ([], [])
             k = low = 0
             for n, m in enumerate(names):
                 while clauses[k][2] < m.start():
                     k += 1
                 spans += _pw_before(plain, m, low, clauses, k, owned)
                 if weak.get(m.start()) is m:
-                    spans += _pw_near_box(plain, m.end(), min([clauses[k][2], *(x.start() for x in names[n + 1:n + 2])]), owned)
+                    spans += _pw_near_box(plain, m.end(), min([clauses[k][2], *(x.start() for x in names[n + 1:n + 2])]), clauses, owned)
                 low = max(low, ends.get(m.start(), m.end()))
             whole: list[list[int]] = []
             for a, b in sorted(spans):
