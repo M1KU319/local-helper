@@ -148,7 +148,7 @@ SURE = re.compile(r"是的?|好的?|行|可以|愿意|确定|yes|y|ok|okay|sure|
 WHOLE = re.compile(r"(?:^|：\n)网址：")                                  # 工具回的是整页（打开、看、点了、在弹出来的列表里选了），不只是「某格现在是什么」
 LATE = re.compile(r"^不知道：")                                           # 动手了，结果不知道（网页一直没回话、命令还在跑）：不存网页
 MISSED = re.compile(r"^没做：")                                          # 一下都没动
-STALE = re.compile(r"\be\d+ 是上一次快照里的编号")          # 它用错了编号，什么都没碰：不写给他
+MISUSED = re.compile(r"\be\d+ 是上一次快照里的编号|用 (?:fill|upload|password|click)(?![\w ]*点开)|先 click 它|value 要?写|没有这个工具|现在没有弹|网址要写全|参数太长|这是程序给这件事记账的")          # 它用错了编号、工具，什么都没碰：不写给他
 HIS = re.compile(r"只有用户知道|不像是问这个的")                                  # 拦下的原因是只有他知道、填错了格子：问 Gemini 没用
 ASK_LAST = "先自己查：about_me、search，用 run 看他的文件；查到了 basis 写 found，source 抄那一处的原文。都没有就空着，把这一页别的都填好，最后停下来一次问清；他说了照他的话填。"
 
@@ -1733,8 +1733,9 @@ def settle(v: dict, **marks) -> dict:
     """这个结论定下来：写给他看的那几行，存着，和上次的不一样才记总账。marks：判的时候手里是什么（judged）。"""
     last = load("verdict.json")
     v |= {"told": check.told(v, load("needs.json"))}
+    plainly = functools.partial(check.human, names=v["got"]["names"])                                  # App 里逐条给他看的，也不写第几步、o 几
     if v["verdict"] and [v[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
-        ledger("errand.verdict", f"{RUN.name}/verdict", now(), {k: x for k, x in v.items() if k != "got"})
+        ledger("errand.verdict", f"{RUN.name}/verdict", now(), {k: x for k, x in v.items() if k != "got"} | {"why": [plainly(x) for x in v["why"]], "requirements": [r | {"reason": plainly(r["reason"])} for r in v["requirements"]]})
     store("verdict.json", json.dumps(last | marks | {"v": v}, ensure_ascii=False))
     return v
 
@@ -1748,7 +1749,7 @@ def checking(say: str) -> str:
         mine, (ss, pages) = [r for r in rows("checked.jsonl") if r["turn"] == g["turn"]], steps()
         state = hashlib.sha256(json.dumps([say, len(heard()), [(s["n"], s["state"]) for s in ss], {k: x for k, x in proof(ss, pages).items() if k[0] != "a"}], ensure_ascii=False).encode()).hexdigest()
         if mine and (mine[-1]["state"] == state or len(mine) >= check.MOST):
-            return mine[-1]["back"]
+            return "这一轮不再查了，直接把话说给用户。\n" * (len(mine) >= check.MOST) + mine[-1]["back"]
         wanted(waits)
         v = judged(waits, say, g["session"], g["turn"])                    # 先判，后查话：查话最慢，它没回来，判的照样算数
         said_now = examined(say, ss, pages, waits)
@@ -1799,7 +1800,7 @@ def ending(d: dict, last: str) -> dict:
     if notes_ := noted("told.json"):
         made = [x.removeprefix("记下了：") for x in notes_ if x.startswith("记下了：")]
         out += [f"这一轮记下了 {len(made)} 条：" + "；".join(made)] * bool(made) + [x for x in notes_ if not x.startswith("记下了：")]          # 他让记却没记的、停了发云端的，各是一整句
-    text = re.sub(rf"{re.escape(str(RUN))}/run-(\d+)\.log", r"第 \1 条命令的输出", covered("\n".join(x for x in out if x), masks()))          # 临时文件夹的路径他用不上
+    text = re.sub(rf"{re.escape(str(RUN))}/run-(\d+)\.log", r"第 \1 条命令的输出", check.onscreen(covered("\n".join(x for x in out if x), masks())))          # 临时文件夹的路径他用不上
     if last.strip():
         record()
     return {"systemMessage": text} if text else {}
@@ -1852,16 +1853,17 @@ def for_good(ss: list[dict], sure: int) -> list[str]:
 
 
 def undone(ss: list[dict], t: int | None, sure: int, told: str) -> list[str]:
-    """这一轮没做成的、不知道做成没有的每一步，照工具的原话；网页弹的框没点确定的、传的文件网页上没显示的、按了改不回的网页没有变化的也算。后来同一件又做成了的不列，试了几次的列最后一次。它说没说都列。
+    """这一轮没做成的、不知道做成没有的每一步，照工具的原话；网页弹的框没点确定的、传的文件网页上没显示的、按了改不回的网页没有变化的也算。后来同一件又做成了的、那一样东西后来填上了的不列，试了几次的列最后一次；用错了工具、编号的（MISUSED）是它自己的事，不列。它说没说都列。
     told：写给他看的结论。里面说过的不再说一遍；办完了的，没做成、被拦下的几步是后来绕过去的，不列。"""
     done = told.startswith(f"{check.DONE}。")
     short = lambda s: s["state"] not in ("done", *(("failed", "denied", "refused") if done else ())) or s["called_off"] or idle(s, sure) or s["state"] == "done" and s["note"]          # noqa: E731
     gates = {g["id"]: g for g in rows("gate.jsonl")}
+    one = lambda s: (orders.flat(gates[s["id"]].get("name") or ""), gates[s["id"]]["at"].get("url"), gates[s["id"]]["at"].get("page"))          # noqa: E731  哪一页上的哪一样
 
     def said(s: dict) -> str:                                  # 提醒过一次就没再做的，写给他看的那半句；关卡拦下的话是写给模型的，只取头一句，后面是叫它怎么改
         g = gates[s["id"]]
         return "；".join(o[-1] for o in g["odd"]) if g.get("once") else check.brief(s["called_off"] or (re.split(r"(?<=。)", s["note"])[0] if s["state"] == "denied" else s["note"])).removeprefix("没做：")
-    out = {s["job"]: s for s in ss if s["turn"] == t and short(s) and s["what"] not in told and not STALE.search(s["note"] or "") and not any(x["job"] == s["job"] and not short(x) and x["n"] > s["n"] for x in ss)}
+    out = {s["job"]: s for s in ss if s["turn"] == t and short(s) and s["what"] not in told and not MISUSED.search(s["note"] or "") and not any(s["do"] in ("click", "press", "fill") and x["n"] > s["n"] and x["state"] == "done" and x["do"] in ("fill", "upload", "password") and one(x)[0] and one(x) == one(s) for x in ss) and not any(x["job"] == s["job"] and not short(x) and x["n"] > s["n"] for x in ss)}
     return [f"{s['what']}：" + (said(s) if s["called_off"] or s["note"] else {"refused": "停下来问你，你没点头", "unknown": "做成没有不知道", "done": "按了以后网页没有变化，做成没有不知道"}.get(s["state"], "没做成")) for s in out.values()]
 
 
@@ -1870,7 +1872,8 @@ def own(ss: list[dict], st: dict) -> list[str]:
     gates, ids = {g["id"]: g for g in rows("gate.jsonl")}, {s["id"] for s in ss}
     now_ = [f for f in (done(st) if st.get("filled") else []) if f["id"] in ids]
     nodded = {i for i, g in gates.items() if g["decision"] == "ask"}                                 # 同意、声明：他点了头的不算猜的
-    guessed = [f["label"] for f in now_ if f["basis"] == GUESS and f["id"] not in nodded]
+    his = lambda g: g["input"]["basis"] == SAID and any(orders.flat(g["input"]["source"]) in orders.flat(r["text"]) for r in heard())          # noqa: E731  照他的原话填的，只是没看准：不是猜的
+    guessed = [f["label"] for f in now_ if f["basis"] == GUESS and f["id"] not in nodded and not gates[f["id"]].get("insisted") and not his(gates[f["id"]])]          # 提醒过的在下面写
     sites: dict[str, list[str]] = {}
     for f in now_:
         if gates[f["id"]].get("stranger"):
