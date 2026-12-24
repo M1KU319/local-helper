@@ -230,7 +230,7 @@ def sources(*folders: str) -> Iterator[tuple[str, str]]:
     """这些文件夹里的程序：（相对路径，内容）。"""
     for folder in folders:
         for f in sorted((ROOT / folder).rglob("*")):
-            if f.is_file() and f != Path(__file__) and f != Path(testdb.__file__) and (
+            if f.is_file() and ".build" not in f.parts and f != Path(__file__) and f != Path(testdb.__file__) and (       # .build：swift 编出来的
                     f.suffix in (".py", ".sh", ".mjs", ".js", ".sql", ".swift", ".yml", ".plist") or f.name in ("Makefile", "login")):
                 yield str(f.relative_to(ROOT)), f.read_text()
 
