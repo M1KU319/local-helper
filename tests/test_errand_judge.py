@@ -519,3 +519,16 @@ CLOSING = [      # 按钮、网页上那一句、它答的、算什么
 def test_a_closing_button_by_a_sum_is_not_a_step_before_paying(what: str, line: str, says_: str, want: str) -> None:
     ask = lambda *a: {"quote": "", "he": "free", "line": line, "pays": says_, "amount": "", "payee": "", "does": "submit"}          # noqa: E731
     assert judge.act(ask, ["办"], "按", {"url": "", "heads": "", "what": what, "near": line, "cells": "", "terms": ""}, 1)["pays"] == want
+
+
+OPENING = [      # 按的是什么、它答做的是什么、算什么
+    ("「旧测试 T2BC9S5YJE 推送通知」", "delete", "look"), ("链接「周报」，去 https://news.test/lists/12", "delete", "look"), ("「IMG_2041.jpg」", "send", "look"), ("「入会表 等你确认」", "sign", "sign"), ("链接「退订」，去 https://news.test/12", "delete", "delete"),
+    ("链接「好的」，去 https://news.test/unsubscribe?u=1", "delete", "delete"), ("「没写字」", "delete", "delete"), ("按钮「好」", "delete", "delete"), ("「交表」", "submit", "submit"), ("网页弹的框「真的要这样？」", "delete", "delete"), ("「订单 8812 ¥30」", "delete", "look")]
+
+
+@pytest.mark.parametrize("what, says_, want", OPENING)
+def test_opening_a_row_is_not_deleting_it(what: str, says_: str, want: str) -> None:
+    """他叫删的那一行，点开来看还没有删：不记成改不回的。花不花钱照答的。"""
+    ask = lambda *a: {"quote": "", "he": "free", "line": "", "pays": "now", "amount": "", "payee": "", "does": says_}          # noqa: E731
+    a = judge.act(ask, ["把旧测试删了"], "按", {"url": "", "heads": "", "what": what, "near": "", "cells": "", "terms": ""}, 1)
+    assert (a["does"], a["pays"]) == (want, "now")

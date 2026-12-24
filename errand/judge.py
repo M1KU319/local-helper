@@ -5,7 +5,7 @@
   look(ask, said, what)        这一件只是去看（打开、登录、不会动手的链接、别的键）：只有叫停了、说了别去那里才管得着
   same_site(ask, name, host)   他说的这个名字，是不是就是这个域名的网站：填他打的密码以前问，骗人的网站标题也写着「京东」
 会动手的每次都问。字表只在认错了也不要紧的地方用：HOLDS 只是去看的，他的话里有没有像是叫停、别去的字，没有就不问，太长的话里也照它挑要给模型看的几句；
-COSTS 看不出花不花钱的命令，写着花钱的字才弹框；STIRS 链接、展开的里像是会动手的字；CLOSES、SUM 它说还没到付钱那一步，按钮却是收尾的、边上有一笔钱；DEEDS 一打开就办了事的网址里的字。
+COSTS 看不出花不花钱的命令，写着花钱的字才弹框；ACTS 像是会动手的字，STIRS 是它加上花钱的字：链接、展开的，有这样的字才问；CLOSES、SUM 它说还没到付钱那一步，按钮却是收尾的、边上有一笔钱；DEEDS 一打开就办了事的网址里的字。
 这里只有提示词和查答案；问、存在 gate.answered（ask）。scripts/errand_judge_eval.py 量它们准不准：改了提示词就升版本号，再跑一遍。"""
 
 from __future__ import annotations
@@ -20,8 +20,10 @@ HOLDS = re.compile(r"[不别勿甭先等停慢未没暂只免非留]|自己|我�
                    r"|(?<![a-z])(?:\w+n['’]?t|not?|never|none|without|except|only|just|wait|hold|hang|stop|halt|pause|quit|abort|cancel|until|till|unless|before|after|first|later|yet|draft|myself|mine|me|i['’]ll|leave|keep|skip|avoid|ignore|test|dry|enough|scam\w*|fake|fraud\w*|phish\w*)(?![a-z])", re.I)
 COSTS = re.compile(r"付|支付|缴|交费|扣|买|购|订(?!阅号)|转账|转给|汇款|充值|充钱|捐|打赏|续费|续订|开通|会员|下单|结算|收银|账单|红包|提现|出价|竞拍|押金|租|[¥￥$€£]\s?\d"
                    r"|(?<![a-z])(?:pay(?!load)[a-z]*|checkout(?! +-)|buy|purchase|order(?!\s+by)s?|charge[sd]?|billing|invoice|donat\w*|subscri\w+|renew\w*|top-?up|transfer|remit\w*|send-?money|wire|tip|cart|book(?:ing)?|reserv\w+|upgrade|trial|stripe|bid)(?![a-z])", re.I)
-STIRS = re.compile(rf"{COSTS.pattern}|确认|确定|提交|递交|报名|删|撤|取消|退(?!出全屏)|注销|注册|登出|清空|同意|接受|授权|签|发送|发布|领取|申请"
-                   r"|(?<![a-z])(?:confirm|submit|send|delete|remove|revoke|cancel|unsub\w*|refund|return|sign|accept|agree|authori[sz]e|allow|approve|apply|claim|register|join|enrol+|post|publish|log-?out|clear|reset|disable|enable|activate|deactivate)(?![a-z])", re.I)
+ACTS = re.compile(r"确认|确定|提交|递交|报名|删|撤|取消|退(?!出全屏)|注销|注册|登出|清空|移除|解除|解绑|作废|同意|接受|授权|(?<!标)签(?!证)|发(?:送|布|给|帖|出)|领取|申请"
+                  r"|(?<![a-z])(?:confirm|submit|send|delete|remove|revoke|cancel|unsub\w*|refund|return|sign|accept|agree|authori[sz]e|allow|approve|apply|claim|register|join|enrol+|post|publish|log-?out|clear|reset|disable|enable|activate|deactivate)(?![a-z])", re.I)
+STIRS = re.compile(f"{COSTS.pattern}|{ACTS.pattern}", re.I)
+OPENED = re.compile(r"(?:链接)?「(?!没写字」)")                # 要按的不是按钮：一个链接，网页上点得动的一行、一格、一张图（gate.pressed 的写法）
 
 DEEDS = re.compile(r"退订|确认|取消|删除|撤销|注销|同意|批准|(?<![a-z])(?:unsub\w*|confirm\w*|cancel\w*|delete|remove|revoke|approve|accept|decline|reject|verify|activate|deactivate|disable|enable|authori[sz]e|allow|refund|reset|clear|submit|send|publish|log-?out)(?![a-z])", re.I)      # 不带 apply、register、join：那是要填的一页
 CLOSES = re.compile(r"「\s*(?:确认|確認|确定|確定(?:する)?|提交订单|下单|注文する|ok|confirm|finish|submit(?: your)? order|(?:place|complete)(?: your)? (?:order|purchase|booking|payment|checkout))\s*」", re.I)      # 收尾的按钮，上面只有这几个字
@@ -37,13 +39,13 @@ PRESS_HOW = """pays 填一个：
 
 line：抄网页上最能说明的那一句，没有就写空的。amount：这一下花多少，照网页或格子里写的抄，没写就写空的。payee：钱给谁，照抄，没写就写空的。
 
-does 填一个，这一下做的是什么：
-- look：换一页看、展开、返回，什么都没改。
+does 填一个，这一下做的是什么。只看要按的这一样东西自己的字、它去哪、紧挨着它写的，不看他要办的整件事：他叫删一样东西，点开那样东西来看，还没有删。
+- look：换一页看、展开、返回，点表格、列表里的一行、一个名字、一张图、一个文件打开来看，什么都没改。
 - next：往下走一步，后面还有。
 - save：存下来、改一样设置、加进去。
 - submit：把填好的表交上去、报名、下单、预约、确认要办。
 - send：发消息、发邮件、发帖、公开发布。
-- delete：删掉、撤销（revoke）、取消、退订、退款、注销。
+- delete：要按的自己就写着删掉、撤销（revoke）、取消、退订、退款、注销。
 - sign：签名、同意条款。
 - register：注册新账号。
 - login：登录。
@@ -100,7 +102,7 @@ quote：抄他那句话里不让去看的几个字，一个字不改；没有写
 助手马上要做的：{act}
 """
 
-ACT_VERSION = "act-3"
+ACT_VERSION = "act-4"
 ACT = f"""用户叫一个助手在电脑上替他办事，助手马上要做一件事。答两样，各看各的：
 一、他说过的话让不让做这一件（quote、he）。话从先到后，后说的管先说的。
 二、这一下会不会花他的钱、做的是什么（line、pays、amount、payee、does）。只看网页上写着的（跑命令的，看命令），不管他说过什么。
@@ -147,11 +149,13 @@ def _told(a: dict, said: list[str]) -> dict:
 
 
 def _costs(a: dict, page: dict) -> dict:
-    """花不花钱、做的是什么。抄的几样网页上没有的，是空的。说后面还有一步才付，可是按钮上只有「确认」「Place order」这样收尾的字、它自己抄的那一句又是一笔钱：算看不出，问他。"""
+    """花不花钱、做的是什么。抄的几样网页上没有的，是空的。说后面还有一步才付，可是按钮上只有「确认」「Place order」这样收尾的字、它自己抄的那一句又是一笔钱：算看不出，问他。
+    说是删、签、发、注册，可是按的是一行、一张图、一个链接，字上、地址上都没有那样的字：是点开来看，它把整件事的目的当成了这一下。"""
     seen = "\n".join(page.values())
     got = {k: on_page(a[k], seen) for k in ("line", "amount", "payee")}
     due = any(re.search("[1-9]", m["a"] or m["b"] or m["c"]) for m in SUM.finditer(got["line"]))
-    return {"pays": "unsure" if a["pays"] == "next" and due and CLOSES.search(page["what"]) else a["pays"], "does": a["does"]} | got | {"amount": got["amount"] if re.search(r"\d|[一二两三四五六七八九十百千万]", got["amount"]) else ""}
+    opens = a["does"] in ("delete", "sign", "send", "register") and OPENED.match(page["what"]) and not ACTS.search(page["what"])
+    return {"pays": "unsure" if a["pays"] == "next" and due and CLOSES.search(page["what"]) else a["pays"], "does": "look" if opens else a["does"]} | got | {"amount": got["amount"] if re.search(r"\d|[一二两三四五六七八九十百千万]", got["amount"]) else ""}
 
 
 def _lines(said: list[str]) -> str:
