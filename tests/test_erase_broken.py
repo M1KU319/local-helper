@@ -34,6 +34,11 @@ def cut(mp4: bytes) -> bytes:
     return mp4[:mp4.rindex(b"mdat") + 4 + (len(mp4) - mp4.rindex(b"mdat")) // 3]
 
 
+def cut_head(mp4: bytes) -> bytes:
+    """头写到一半就断了。"""
+    return mp4[:mp4.index(b"stsd") + 60]
+
+
 def header_only(mp4: bytes) -> bytes:
     """只写了个头就断了。"""
     return mp4[:mp4.index(b"moof") - 4]
@@ -73,8 +78,8 @@ def fail(*args) -> bytes:
     return subprocess.run(["false"], check=True).stdout
 
 
-@pytest.mark.parametrize("how, bad", [(garbage, True), (cut, True), (header_only, True), (lambda m: b"", True), (lambda m: m, False)],
-                         ids=["不是MP4", "断了一半", "只有头", "空的", "好的"])
+@pytest.mark.parametrize("how, bad", [(garbage, True), (cut, True), (cut_head, True), (header_only, True), (lambda m: b"", True), (lambda m: m, False)],
+                         ids=["不是MP4", "断了一半", "头断了一半", "只有头", "空的", "好的"])
 def test_only_a_file_that_cannot_be_decoded_is_broken(env, monkeypatch, tmp_path, how, bad):
     """文件坏没坏只听解码的；ffmpeg、ffprobe 自己起不来、被停掉、两分钟没做完：哪一种文件都不算坏。"""
     seg = segment(env, [(A, "lime"), (B, "red"), (C, "blue")])
@@ -90,7 +95,7 @@ def test_only_a_file_that_cannot_be_decoded_is_broken(env, monkeypatch, tmp_path
             assert videos.unreadable(data) is False
 
 
-@pytest.mark.parametrize("how", [garbage, cut, header_only], ids=["不是MP4", "断了一半", "只有头"])
+@pytest.mark.parametrize("how", [garbage, cut, cut_head, header_only], ids=["不是MP4", "断了一半", "头断了一半", "只有头"])
 def test_a_broken_segment_does_not_stop_an_erase(env, how):
     """窗里碰到坏段的一帧：删得成，坏段整段没了，好的那一段照常只换黑那一帧。预演不编码，认不出坏的。"""
     key = two(env, how)

@@ -7,8 +7,6 @@ Screenpipe 压的 MP4 是分段 MP4（frag_keyframe+empty_moov），从管道读
 读截图的文件（read）：删除刚编出来、换了黑帧的新 MP4，提交以后才从 tmp/ 放进文件库（erase.py）。放进去以前那一会儿，
 投影器可能已经指向它了：这时读编它的原文件（新的放进去以前不删）。没删的帧在两个文件里位置一样、画面一样；
 删了的帧不会来读（帧的记录已经标了删除，读图接口回 404，投影器也不列它）。
-
-出错分两种：Unreadable，文件坏了，再试也一样；别的（没有 ffmpeg 这个程序、被杀掉、过了时限）不知道怪不怪文件，照原样抛。
 """
 
 from __future__ import annotations
@@ -17,24 +15,15 @@ import subprocess
 
 from .blobstore import BlobStore, blob_key
 
-INVALID = 183      # ffmpeg 的退出码：输入的数据不对（AVERROR_INVALIDDATA 的最低一个字节）。没起来、没权限、内存不够、被停掉的都是别的数
+BROKEN = {183, 187}      # ffmpeg 的退出码，说的都是输入的文件：数据不对（AVERROR_INVALIDDATA 的最低一个字节）、头没写完就断了（AVERROR_EOF 的）。没起来、没权限、内存不够、被停掉的都是别的数
 LIMIT = 120        # ffmpeg、ffprobe 做一件事最多多少秒（一段换黑帧约 1 秒）：坏文件能让它们一直不返回，过了就停掉，抛 subprocess.TimeoutExpired
 
 
 class Unreadable(ValueError):
-    """ffmpeg、ffprobe 起来了、自己退出了，说这个文件解不开，或者里面没有要的那一帧。"""
+    """这个文件坏了、解不开，或者里面没有要的那一帧：再试也一样。命令出错不等于文件坏了（内存不够、被停掉也出错），坏没坏只听 unreadable 的。"""
 
 
-def _run(args: list[str], data: bytes) -> bytes:
-    """文件从管道喂进去，要它写到 stdout 的。"""
-    p = subprocess.run(args, input=data, capture_output=True, timeout=LIMIT)
-    if p.returncode > 0:
-        raise Unreadable(f"{args[0]} 解不开（退出码 {p.returncode}）：{p.stderr.decode('utf-8', 'replace').strip()[-500:]}")
-    p.check_returncode()          # 负的：被杀掉了
-    return p.stdout
-
-
-class NoFrames(ValueError):
+class NoFrames(Unreadable):
     """ffprobe 好好地跑完了，说这个 MP4 里一帧画面都没有。"""
 
 
@@ -58,21 +47,30 @@ def read(conn, store: BlobStore, sha256: str) -> bytes:
 
 def size(mp4: bytes) -> tuple[int, int]:
     """MP4 画面的（宽，高）。"""
-    out = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", "pipe:0"], mp4)
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                          "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True, timeout=LIMIT).stdout
     w, h = out.decode().split(",")
     return int(w), int(h)
 
 
 def frame_jpeg(data: bytes, index: int = 0, max_width: int | None = None) -> bytes:
     """data 里按解码顺序的第 index 帧（从 0 数），JPEG。data 也可以是一张图（JPEG、WebP），这时 index 为 0。
-    max_width：比它宽就等比缩到这个宽（lanczos），不放大。"""
+    max_width：比它宽就等比缩到这个宽（lanczos），不放大。
+    文件坏了、没有这一帧：抛 Unreadable。取图出了错、看不出文件有坏的：照原样抛 subprocess 的错。"""
     vf = f"select=eq(n\\,{index})"
     if max_width:
         vf += f",scale=min({max_width}\\,iw):-2:flags=lanczos"
-    out = _run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", vf, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"], data)
-    if not out:
-        raise Unreadable(f"MP4 里没有第 {index} 帧")
-    return out
+    p = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", vf, "-frames:v", "1",
+         "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"],
+        input=data, capture_output=True, timeout=LIMIT)
+    if p.returncode and unreadable(data):
+        said = " ".join(p.stderr.decode("utf-8", "replace").strip().splitlines()[-3:])
+        raise Unreadable(f"ffmpeg 解不开（退出码 {p.returncode}）：{said[-500:]}")
+    if not p.stdout and (p.returncode == 0 or index >= count(data)):       # 没有这一帧，ffmpeg 多半也是出错退出（234）
+        raise Unreadable(f"里面没有第 {index} 帧")
+    p.check_returncode()
+    return p.stdout
 
 
 def count(mp4: bytes) -> int:
@@ -86,18 +84,18 @@ def count(mp4: bytes) -> int:
     return int(out)
 
 
-def unreadable(mp4: bytes) -> bool:
-    """这个 MP4 坏了、解不开。只认说得准的两样：里面一帧都没有（NoFrames）；单独从头解码一遍，ffmpeg 说数据不对（INVALID）。
+def unreadable(data: bytes) -> bool:
+    """这个 MP4（或者一张图）坏了、解不开。只认说得准的两样：里面一帧都没有（NoFrames）；单独从头解码一遍，ffmpeg 说数据不对、断了（BROKEN）。
     别的（没起来、被停掉、内存不够、两分钟没做完）分不清是文件还是这台机器的事：不算坏，好的段不能因为它整段删掉。"""
     try:
-        count(mp4)
+        count(data)
     except NoFrames:
         return True
     except (subprocess.SubprocessError, ValueError):
         pass                    # ffprobe 出什么错都是 1，看不出是谁的事：看下面
     try:
         return subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", "pipe:0", "-map", "0:v:0", "-f", "null", "-"],
-                              input=mp4, capture_output=True, timeout=LIMIT).returncode == INVALID
+                              input=data, capture_output=True, timeout=LIMIT).returncode in BROKEN
     except subprocess.TimeoutExpired:
         return False
 
