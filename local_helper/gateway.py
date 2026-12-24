@@ -70,7 +70,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import partial
 from itertools import islice, zip_longest
 from pathlib import Path
-from typing import Callable, Generator, Iterator
+from typing import Callable, Generator, Iterable, Iterator
 
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
@@ -1233,6 +1233,11 @@ def _history(done: list[dict], answers: bool = False) -> str:
     return "这次对话前面问过的：\n<<<\n" + "\n".join(lines[::-1]) + "\n>>>\n" if lines else ""
 
 
+def heard_here(turns: Iterable[dict]) -> list[str]:
+    """这个对话的几轮里他问的、答他的（本机答的会写着密码；出错、停掉、没发的几轮也算）：里面写明的密码，要发的字里单独再出现也删。"""
+    return [x for q in turns for x in (q["question"], q.get("answer"), q.get("local_answer")) if x]
+
+
 # ───────────── 前几轮哪些能再发 ─────────────
 
 def originals(p: dict) -> list[str]:
@@ -1951,7 +1956,7 @@ class Gateway:
             words, told = dictionary.load(conn, self.dictionary), memory.values(conn)
             alike = heard(conn, words, rec["found"])
         p = Pseudonymizer(book, words, turn, named(prep["entities"]), rec["seen"], alike, told)
-        for said in (question, *(q["question"] for q in before)):          # 他在这个对话里说过的密码（这一轮的原话，出错、停掉、没发的几轮也算），单独再出现也删
+        for said in (question, *heard_here(before), rec["local_materials"], *(e["line"] for e in known)):          # 这个对话里、查到的资料里、记着的事里写明的密码：抄进改写的问题只剩那一串，也删
             p.recall(said)
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]

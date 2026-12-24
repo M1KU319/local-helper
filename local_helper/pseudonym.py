@@ -766,11 +766,12 @@ _SECRET_GROUPS = ("v", "v2", "v3")
 
 # 写明是密码、口令、验证码的（_password_spans）：叫法在下面，在换成简体的文字上找。英文的 pass、token、secret、my code 平常的意思多，后面写着值才算
 # 「密码管理器」「密码框」「密码强度」「密码箱」「口令红包」和管密码的软件（1Password）不是密码的名称，它们旁边带数字、符号的一串还是当密码（_PW_WEAK）
+# 命令行里的「$PWD」是现在这个目录，不是名称；「$PWD = "…"」是赋值，还算
 _PW_WEAK = re.compile(r"密[ ]{0,4}码(?:管理(?:器|软件)|(?:输入)?框|强度|箱|本(?![ ]*[:=]?[ ]*(?:\n|$)))|口令红包|(?i:pass ?words?[ ]managers?(?![A-Za-z])|(?<![A-Za-z0-9])(?:"
                       + "|".join(sorted((re.escape(n) for n in NAMES if re.search("(?i)pass", n)), key=len, reverse=True)) + "))")
 _PW_NAME = (r"密[ ]{0,4}码(?![学子])[锁箱牌本]?|口令|暗号|助记词|[密秘][钥匙]|令牌"
             r"|(?:密保|安全|提示)问题的?答案|密保的?答案|(?:授权|验证|动态|校验|门禁|门锁|柜门|单元门|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
-            r"|(?i:pass ?words?|passwd|pwd|pass ?codes?|pass ?phrases?)(?:(?![A-Za-z])|(?=[!-~]*[0-9]))"
+            r"|(?i:pass ?words?|passwd|(?!(?-i:(?<=\$|\{)PWD(?!\w|[ \t]*=)))pwd|pass ?codes?|pass ?phrases?)(?:(?![A-Za-z])|(?=[!-~]*[0-9]))"
             r"|(?:パスワード|暗[証证]番[号號])(?=(?:[ ]?(?:は|が|[:=]))?[ ]{0,2}[\n「『\"'(]{0,3}[!-~])|비밀번호|(?<![A-Za-z])(?i:(?:pass|kenn)wort|mots?[ ]de[ ]passe|contrase[ñn]as?|senha|wachtwoord)(?![A-Za-z])"
             r"|(?<![A-Za-z0-9])(?i:pin(?:[ -]?(?:码|codes?|numbers?)|s)?|pw|otp|cvv2?|cvc2?|pass ?key|(?:seed|recovery)[ ]phrase"
             r"|(?:verification|security|login|sign-in|one-time|access|door|entry|gate|unlock|auth|authentication|alarm|safe|lock|key|activation|invite|backup|recovery|pairing|wi-?fi|sms)[ ]codes?"
@@ -782,29 +783,42 @@ _PW_LABEL = re.compile(_PW_NAME + r"|(?<![A-Za-z])(?i:pass|(?:your|the|my|our|th
                        r"|(?<=[a-z0-9])(?:Pass|Pin|PIN|Pw|PW|Otp|OTP)(?=[\"']?[ ]?(?:[:=]|->))"          # dbPass、adminPin
                        r"|(?i:secret|token)(?=[\"']?[ ]?(?:[:=(\"“‘「]|[-=]>|[→–—])|[ ](?i:is|was|(?:should|will|must)[ ]be)[ ]|[ ]?[是为]|[ ](?=[!-~]*[0-9])(?=[!-~]*[A-Za-z])[!-~]{6})")
 # 名称后面直接连着的字，再后面就是值：「密码改成了 …」「password was changed to …」
-_PW_IS = re.compile(r"[ ]?(?:(?:我|我们|你|他|她)?(?:记得|觉得|猜)?(?:也|都|就|还|又|一直|现在|目前|仍|仍然|依然|已|已经|统一|好像|应该|可能|大概|写的|填的|原来|之前)*"
-                    r"(?:是|为|叫|(?:改|换|设|变|重置|设置|更新|修改)(?:成(?!功)|为|回(?![来去到答复]))了?)[ ]?)+"
+_PW_PUT = "(?:设置?|用|填|写|定|取)的"          # 「密码设的春江花月夜」「密码用的是 …」：和「密码是」一样
+_PW_CALLED = "叫[做作]?"
+# 「密码设的太简单了」「密码用的软件是 …」「密码填的对吗」：说的是密码怎么样、是哪一种，后面不是值。认不出的（「太阳当空照」「人山人海」）是值
+_PW_HOW = (r"(?![ ]?(?:(?:(?:太|很|真|挺|蛮|最|更|越来?越?|极|超|好|够|过于|过|比较|非常|特别|有[点些]|相当|十分|不?算)[一-鿿]{0,2}?)?(?:久|长|短|难[记输打]?|多|少|简单|复杂|乱|随[便意]|早|晚|好[记输打]?|差|烂|[强弱]|安全|麻烦|不错|熟|顺手?|普通|奇怪|糟|勤|频繁)"
+           r"(?:一?点儿?|一?些)?(?:了|啊|呀|吧|吗|呢|的)*(?![一-鿿])"
+           r"|(?:[那这]个)?(?:人|地方|地儿|时候|时间|次数|频率|方法|方式|办法|规则|位数|长度|字符|字母|数字|符号|字|软件|工具|算法|格式|键盘|场景|场合|设备|网站|系统|服务|东西|邮箱|手机号?)(?:[^一-鿿]|$|太|很|不|多|少|是|有|也|都|比|要|会|能|可以|得|还|越|挺|最|里|上|和|跟)"
+           r"|[那这]个(?![一-鿿])|对(?:不对|吗|的|了|吧)|多(?:少|长|久|复杂)))")
+_PW_IS = re.compile(r"[ ]?(?:(?:我|我们|你|他|她)?(?:记得|觉得|猜)?(?:也|都|就|还|又|一直|现在|目前|仍|仍然|依然|已|已经|统一|好像|应该|可能|大概|原来|之前)*"
+                    r"(?:是|为|" + _PW_CALLED + r"|(?:改|换|设|变|重置|设置|更新|修改)(?:成(?!功)|为|回(?![来去到答复]))了?|" + _PW_PUT + _PW_HOW + r")[ ]?)+"
                     r"|(?:[ ](?i:is|was|are|has been|(?:should|will|must|may|might|could)[ ]be|now|still|(?:set|changed|reset|updated)[ ]to)(?![A-Za-z]))+[ ]?")
-_PW_TIE = re.compile(r"是|为|成了?|回|叫|填的?|输入?|(?i:(?<![A-Za-z])(?:is|was|be|to|now)(?![A-Za-z]))")          # 值和它前面的话在这里分开（「改成了小满2580」）
-_PW_SAID_ZH = re.compile(r"(?:是|为|叫|(?:改|换|设|变|重置|设置|更新|修改)成了?)[ ]?[\"'“‘「『《(【]?$")          # 光是汉字的值前面是这些：是他说出来的
+_PW_TIE = re.compile(r"是|为|成了?|回|" + _PW_CALLED + "|" + _PW_PUT + r"|填|输入?|(?i:(?<![A-Za-z])(?:is|was|be|to|now)(?![A-Za-z]))")          # 值和它前面的话在这里分开（「改成了小满2580」）
+_PW_SAID_ZH = re.compile(r"(?:是|为|" + _PW_CALLED + "|" + _PW_PUT + r"|(?:改|换|设|变|重置|设置|更新|修改)成了?)[ ]?[\"'“‘「『《(【]?$")          # 光是汉字的值前面是这些：是他说出来的
 _PW_TIED = re.compile(f"(?:{_PW_TIE.pattern})$")
+# 当密码删掉的一个英文名字，说的是人、地方（「密码问 Priya 要」「密码是 Priya 设的」「密码写在 Larkfield 的本子上」）：只删那一处，别处再出现不当密码（_note）
+_PW_WHOSE = re.compile(r"(?:[问找跟让请给由帮向]|告诉|(?i:(?<![A-Za-z])(?:ask|tell|from|with|by)))[ ]?$")
+_PW_WHERE = re.compile(r"(?:[在进]|(?<![改换变设])到|(?i:(?<![A-Za-z])(?:in|at|on)))[ ]?$")
+_PW_IN_NAME = re.compile(r"(?i:get|set|is|has|check|verify|hash|confirm|new|old|current|user|reset|update|change|forgot|invalid|wrong|missing|expired)(?:Passw|Pwd|Secret|Token|Credential)|^[\w.$]*[a-z][A-Z][\w$]*\(")          # 「getPassword」「InvalidCredentials」「useState(」是程序里的名字
+_PW_WHO_DID = re.compile(r"[ ]?[一-鿿]{1,5}的(?![一-鿿])")
+_PW_WHO_DOES = re.compile(r"[ ]?(?:的|知道|会|说|要|来|发|改|帮|给|记|管|有|定|设|忘|换)")
 # 后面的分句里的值（_pw_after）。分句的开头是一串，前面最多是这些连着的词：「就是」「新的是」「改成」「or」「new one」
 _PW_JOIN = (r"(?:(?i:(?:(?:or|and|now|new|old|other|one|the|an?|no|nope|not|wait|sorry|actually|maybe|probably|perhaps|possibly|previously|formerly|i\.e\.?|e\.g\.?|aka|meaning|namely|then|also|just|like|say|so|well|ok|okay|oh|u[mh]+|hm+"
             r"|yes|yeah|ah|second|backup|spare|currently|correction|try|use|type|enter|press|dial|it's|it|its|that's|that|is|was|be|to|changed|set|reset|updated|switched|i|we|think|believe|guess)(?![A-Za-z]),?[ ]?){1,6})"
             r"|(?:(?:也就|就|即|便|或者?|要不|要么|不然|还有|另外一?个?|另一个|以及|然后|后来|现在|目前|原来|原先|之前|以前|本来|应该|可能|大概|好像|估计|似乎|不对|不|对了?|哦|噢|嗯++|呃|额|啊|诶|喏|才|又|再|已经?|刚刚?|刚才"
             r"|(?:新|旧|老|备用|第[一二三两]|前一|后一|上一|别)的?(?:那?个)?|真正?的|比如说?|例如|像|完整的?|具体|记住|记得|记着|记一下|注意|等于|我们?|你|他|她|它"
-            r"|改|换|设|变|重置|写|填|输入?|按|敲|试|念|读|叫|说|是|为|成|作)(?:了|过|着|回|一下|的)?[ ]?){0,6})")
+            r"|改|换|设|变|重置|写|填|输入?|按|敲|试|念|读|叫[做作]?|说|是|为|成|作)(?:了|过|着|回|一下|的)?[ ]?){0,6})")
 _PW_LEAD = r"[ ]?[:=]?[ ]?[\"'“‘「『(\[]*"
 _PW_AGAIN = re.compile(rf"[ ]*{_PW_JOIN}{_PW_LEAD}(?P<han>[一-鿿]{{0,3}}?)(?=[^\s一-鿿、。])")
 _PW_JOINED = re.compile(rf"[ ]*{_PW_JOIN}{_PW_LEAD}")
 _PW_SAID = re.compile(rf"(?:{_PW_TIE.pattern}|(?:说|写|贴|标|印|刻|记|用|试|按|敲)[着了过的]?|(?i:(?<![A-Za-z])(?:it's|says?|said|try|use|type|enter|press|think|believe)(?![A-Za-z])))[ ]?[:=]?[ ]?[\"'“‘「(]?$")
 # 密码那个分句里没有值的，紧跟着的一个分句前面还可以有两三个别的字：「密码？前台说的 4821」
-_PW_NEAR = re.compile(rf"[ ]?(?:[一-鿿]{{0,4}}(?:是|为|叫|成|的|按|输|填|用|敲|试|说)|(?i:(?:[a-z']+[ ]){{0,3}}(?:it's|is|was|in|use|try|type|enter|press|dial|with))(?![A-Za-z]))?{_PW_LEAD}(?P<han>[一-鿿]{{0,3}})(?=[^\s一-鿿、。])")
+_PW_NEAR = re.compile(rf"[ ]?(?:[一-鿿]{{0,4}}(?:是|为|{_PW_CALLED}|成|的|按|输|填|用|敲|试|说)|(?i:(?:[a-z']+[ ]){{0,3}}(?:it's|is|was|in|use|try|type|enter|press|dial|with))(?![A-Za-z]))?{_PW_LEAD}(?P<han>[一-鿿]{{0,3}})(?=[^\s一-鿿、。])")
 # 换个说法再说一遍、说新的那一个：后面只有字母的一个词也是值（「就是 larch」「新的是 birch」）
-_PW_SAME = re.compile(r"[ ]*(?:(?:也?就是|即|(?:我|后来|现在|刚|已经|昨天|今天|又)*(?:改|换|设|变)(?:成|为|回)了?|(?:新|旧|老|原来|以前|之前|现在|备用|另一个)的?(?:那个)?[是叫为]|或者?是?)[ ]?[\"'“‘「]?(?=[A-Za-z])"
+_PW_SAME = re.compile(r"[ ]*(?:(?:也?就是|即|(?:我|后来|现在|刚|已经|昨天|今天|又)*(?:改|换|设|变)(?:成|为|回)了?|(?:新|旧|老|原来|以前|之前|现在|备用|另一个)的?(?:那个)?(?:[是为]|叫[做作]?)|或者?是?)[ ]?[\"'“‘「]?(?=[A-Za-z])"
                       r"|(?i:(?:the[ ])?(?:new|old|other|backup)[ ]one(?:[ ]is|[ ]was|'s|:)[ ][\"'“‘]?)(?=[A-Za-z]+[\"'”’]?[ ]*(?:$|[,;.!?\n])))")
-_PW_NEW = re.compile(r"[ ]*(?:这回|这次|现在)?(?:新|旧|老)(?:的|密码)?[是叫][ ]?[\"“‘「『]?(?=[一-鿿])|[ ]*(?:这回|这次|现在|新的?|旧的?)*(?:是|叫|改成|换成)[ ]?[\"“‘「『](?=[一-鿿])")          # 「新的叫春江花月」「这回是「春江花月」」
-_PW_RENEWED = re.compile(r"(?:就是|即|(?:改|换|设|变)(?:成|为|回)了?|[新旧老](?:的|密码)?[是叫])[ ]?[\"“‘「『]?$")          # 「新的是 08:21」：紧跟着的单独一个时间也是值
+_PW_NEW = re.compile(r"[ ]*(?:这回|这次|现在)?(?:新|旧|老)(?:的|密码)?(?:是|叫[做作]?)[ ]?[\"“‘「『]?(?=[一-鿿])|[ ]*(?:这回|这次|现在|新的?|旧的?)*(?:是|叫[做作]?|改成|换成)[ ]?[\"“‘「『](?=[一-鿿])")          # 「新的叫春江花月」「这回是「春江花月」」
+_PW_RENEWED = re.compile(r"(?:就是|即|(?:改|换|设|变)(?:成|为|回)了?|[新旧老](?:的|密码)?(?:是|叫[做作]?))[ ]?[\"“‘「『]?$")          # 「新的是 08:21」：紧跟着的单独一个时间也是值
 # 名称那个分句里没有别的，后面跟着的只有语气的字：「密码嘛，…」；前面有这些动词的，说的是改密码、找密码这件事
 _PW_MOOD = re.compile(r"[\"'”’」)]?(?:[ .~]|么|嘛|吗|呢|的话|啊|呀|哦|喔|噢|哎|诶|欸|吧|哈|啦|哇|来着|这个|这块|(?i:[ ](?:thing|again|though|btw|u[mh]+|hm+)(?![A-Za-z])))*")
 _PW_MANY = re.compile(r"[ ]?(?:一共|总共|现在|我)?(?:有|分|是|存了?)(?:成|了|为)?[两俩三四几2-4][个串组条段套]?(?:了|呢|的)?")          # 「密码有两个，一个 …，一个 …」
@@ -1321,10 +1335,10 @@ no id name site website url link user username account login email phone service
 # 「微信密码：…」下面写着「账号：…」「手机：…」的不是密码
 _PW_ABOUT = frozenset("账号 账户 用户 用户名 名称 名字 手机 手机号 日期 时间 user username account login name phone mobile date time".split())
 # 一句话里列着的一个：「微信 larch」「邮箱是 moor」「wifi=春江花月」
-_PW_LISTED = re.compile(r"[ ]*[\"']?(?P<l>[^:=,;、|\"'()\n]{1,20}?(?=[ ](?i:is|was)[ ])|[^\s:=,;、|\"'()]{1,12}?|[^:=,;、|\"'()\n]{1,20}?(?=[ ]?[:=]))[\"']?(?P<s>[ ]?(?:[:=](?!//)|[-=]+>|→)[ ]?|[ ]?[是为叫][ ]?|[ ](?i:is|was)[ ]|[ ]|(?<=[一-鿿])(?=[!-~]))(?=\S)")
+_PW_LISTED = re.compile(r"[ ]*[\"']?(?P<l>[^:=,;、|\"'()\n]{1,20}?(?=[ ](?i:is|was)[ ])|[^\s:=,;、|\"'()]{1,12}?|[^:=,;、|\"'()\n]{1,20}?(?=[ ]?[:=]))[\"']?(?P<s>[ ]?(?:[:=](?!//)|[-=]+>|→)[ ]?|[ ]?(?:[是为]|叫[做作]?)[ ]?|[ ](?i:is|was)[ ]|[ ]|(?<=[一-鿿])(?=[!-~]))(?=\S)")
 _PW_OPENING = re.compile(r"[ ]?(?:(?:一共|总共|现在|分别)?(?P<has>有|是|分|如下|包括|存了)[两俩三四几2-9]?[个串条]?[ ]?,?)?[ ]?(?P<mark>[:=]|[-–—]+(?=[ ])|[–—]+|\()?[ ]*")
 _PW_FAR = re.compile(r"[^\n,;。:=!?()\"']{1,12}(?P<mark>:)[ ]*")          # 「这几个密码别忘：微信 larch，邮箱 moor」
-_PW_FIRST = re.compile(r"[ ]?(?:[:=是为叫]|[-=]+>|→|(?i:is|was)(?=[ ]))?[ ]?(?P<v>[^\n,;、。]{1,60}?)(?=[ ]and[ ]|[\n,;、。]|$)")
+_PW_FIRST = re.compile(r"[ ]?(?:[:=是为]|叫[做作]?|[-=]+>|→|(?i:is|was)(?=[ ]))?[ ]?(?P<v>[^\n,;、。]{1,60}?)(?=[ ]and[ ]|[\n,;、。]|$)")
 _PW_FROM = re.compile(r"从[ ]?(?P<v>[^\s,;。]{1,20}?)[ ]?[改换变](?:成|为|到|回)了?[ ]?(?P<w>[^\s,;。]{1,20})")          # 「密码从 larch 改成 moor」
 _PW_XML = re.compile(r"<(?P<k>[A-Za-z][\w:.-]{0,39})>(?P<v>[^<>\n]{1,200})</(?P=k)>")
 _PW_PLIST = re.compile(r"<key>(?P<k>[^<>\n]{1,60})</key>\s{0,40}<string>(?P<v>[^<>\n]{1,200})</string>")
@@ -1909,8 +1923,11 @@ class _PwLists:
 _HAN_TLD = "中国|公司|网络|网址|中文网|在线|集团"
 # 网址主机后面那一段：紧跟在 / = ? & 这些后面的汉字也算（「github.com/陈小鱼/日记」），别处的汉字是下一句话
 _URL_REST = r"[/?#](?:[!-~]|(?<=[/=?&_#+-])[一-鿿]+)*"
-_SCHEME_URL = re.compile(r"(?<![A-Za-z0-9@.])(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?:(?P<user>[^\s/?#@<>\"']*)@)?"
-                         r"(?P<host>\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9_一-鿿-]+\.)+(?:[A-Za-z][A-Za-z0-9-]{1,23}|" + _HAN_TLD + r")(?![A-Za-z0-9-])|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)"
+_HOST = r"(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9_一-鿿-]+\.)+(?:[A-Za-z][A-Za-z0-9-]{1,23}|" + _HAN_TLD + r")(?![A-Za-z0-9-])|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)"
+# 「用户:密码@主机」：密码里有 # ? / 的（没有按规矩转写），冒号后面到最后一个 @ 都是密码；冒号后面是端口号的（「nas:8080/a@b」）不是
+_SCHEME_URL = re.compile(r"(?<![A-Za-z0-9@.])(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?:(?P<user>[^\s/?#@<>\"':]*"
+                         r"(?::(?![0-9]{1,5}(?:/|[,;.)\]}>\"'`]*(?![!-~])))(?:[^\s/?#@<>\"']*(?=@" + _HOST + r"(?::[0-9]{1,5})?(?:[/?#,;.)\]}>\"'`]|(?![!-~])))|[^\s<>\"']{0,200}(?=@)))?)@)?"
+                         r"(?P<host>" + _HOST + r")"
                          r"(?P<port>:[0-9]{1,5})?(?P<rest>" + _URL_REST + ")?")
 # 不带协议的网址：有路径的，顶级域在 _TLD 里；只有主机的，要么是 www. 开头，要么顶级域在 _BARE_TLD 里（排除像文件后缀、代码里属性名的）
 _TLD = ("com|net|org|edu|gov|mil|int|io|ai|dev|app|co|me|info|biz|xyz|top|site|online|tech|cloud|page|link|store|shop|blog|"
@@ -4373,8 +4390,9 @@ class Pseudonymizer:
         """网址里写着「用户:密码@」的：照别的网址换（_url），冒号到 @ 的那一段是密码，别处再出现也删。"""
         for m in _SCHEME_URL.finditer(text):
             if ":" in (m["user"] or ""):
-                user, _, word = m["user"].partition(":")
-                for v in {word, unquote(word)} - {user}:          # 和用户名一样的：别处写的是用户名、项目名
+                user, _, word = re.compile(r"[^\s<>\"']*").match(text, m.start("user")).group().partition(":")
+                words = {word[:x.start()] for x in re.finditer("@", word)}          # 密码里也有 @ 的，到哪一个 @ 为止说不清：每一种都记
+                for v in {x for w in words for x in (w, unquote(w))} - {user}:          # 和用户名一样的：别处写的是用户名、项目名
                     self._note(v)
                 yield self._url(text, m, m["scheme"])
 
@@ -4388,22 +4406,26 @@ class Pseudonymizer:
     def _note(self, text: str, a: int = 0, b: int | None = None) -> None:
         """记下规则删掉的一处（text[a:b]），一处里列着几个的一个一个记：带字母又带数字、带符号的 4 个字以上，光是数字的 4 位以上、不像年份；
         光是汉字的 4 个字以上，要原文是用「是」「改成」「叫」说出来的（_PW_SAID_ZH）：冒号、换行后面的多半是说明（「密码：手机验证」）。
-        光是字母的不记：平常的词太多；说密码是什么的话（「我的生日」「手机号后六位」）也不记，别处说的多半就是生日、手机号。程序里的变量名（$DB_PASS）不是值。"""
-        value = text[a:b]
-        said = bool(_PW_SAID_ZH.search(simplified(text[max(0, a - 12):a])))
+        光是字母的（「wu/qing」这样几截的也算）4 个字以上，不是英文常用词（rules/english.txt）、说的不是人和地方（_PW_WHOSE）、不是程序里的名字。说密码是什么的话（「我的生日」「手机号后六位」）不记，别处说的
+        多半就是生日、手机号。程序里的变量名（$DB_PASS）不是值。"""
+        value, before = text[a:b], simplified(text[max(0, a - 12):a])
+        said = bool(_PW_SAID_ZH.search(before))
+        after = "" if b is None else text[b:b + 8]
+        other = _PW_WHERE.search(before) or _PW_IN_NAME.search(value) or value.istitle() and (_PW_WHOSE.search(before) or _PW_WHO_DID.match(after) or not said and _PW_WHO_DOES.match(after))
         parts = [m.group() for m in re.finditer(r"[^\s、,/|&]+", value) if not _pw_other(value[m.start():m.end() + 8], 0)]
         for v in {x.strip(" <>()[]{}\"'`:;,") for x in (value, *parts, *(re.sub("[了啊呀吧哦呢啦]$", "", x) for x in (value, *parts)))}:
-            han, digits = re.fullmatch("[一-鿿]+", v), re.fullmatch("[0-9]+", v)
+            han, digits, letters = re.fullmatch("[一-鿿]+", v), re.fullmatch("[0-9]+", v), re.fullmatch(rf"[{_AZ}]+", v)
+            strange = re.fullmatch(rf"[{_AZ}]+(?:[^\w\s][{_AZ}]+)*", v) and any(len(w) > 2 and not _en_common(w.translate(_BARE)) for w in re.findall(f"[{_AZ}]+", v))
             if (len(v) < 4 or v in SECRET or public(v) or _PW_TOLD.search(v) and not re.search(r"[!-~]{4}", v) or re.fullmatch(r"(?:19|20)[0-9]{2}", v)
-                    or not re.search(r"[^\W_]", v) or re.fullmatch(r"\$(?:\{\w+\}?|[A-Z]+(?:_[A-Z]+)+)", v) or not (said if han else digits or _pw_odd(v))):
+                    or not re.search(r"[^\W_]", v) or re.fullmatch(r"\$(?:\{\w+\}?|[A-Z]+(?:_[A-Z]+)+)", v) or not (said if han else digits or _pw_odd(v) or strange and not other)):
                 continue
             k = key(v)
-            k = v if len(k) < 4 or k.isascii() and k.isalpha() else k          # 「oak!」「wu#qing」去掉符号就是平常的词：照原样找
+            k = v if not letters and (len(k) < 4 or k.isascii() and k.isalpha()) else k          # 「oak!」「wu#qing」去掉符号就是平常的词：照原样找
             self._again.setdefault(k[:4], {}).setdefault(len(k), set()).add(k)
 
     def _repeated(self, text: str) -> Iterator[tuple[int, int, str]]:
         """规则在这一次要发的任何一处删过的值（_again）又出现：也删，不分大小写、全角半角、中间的横线空格。夹在更长的词、更长的数里的不算
-        （6 个字以上、带字母的算）；没有字母汉字的，那一处说得清是钱、时间、数量的（_pw_other）不算。"""
+        （6 个字以上、带字母又带别的算）；光是字母的只认整个的词；没有字母汉字的，那一处说得清是钱、时间、数量的（_pw_other）不算。"""
         if not self._again:
             return
         plain, last = simplified(text), 0
@@ -4415,8 +4437,11 @@ class Pseudonymizer:
                 v = f[i:i + max((n for n in here if f[i:i + n] in here[n]), default=0)]
                 if v:
                     a, b = idx[i], idx[i + len(v) - 1] + 1
-                    words = re.search(r"[^\W\d_]", v)
+                    words, letters = re.search(r"[^\W\d_]", v), re.fullmatch(rf"[{_AZ}]+", v)
                     inside = a and _clash(text[a], text[a - 1]) or b < len(text) and _clash(text[b - 1], text[b])
+                    if letters and (b - a != len(v) or a and re.match(f"[{_AZ}]", text[a - 1]) or re.match(f"[{_AZ}]", text[b:b + 1])):
+                        i += 1
+                        continue
                     if "\n" not in text[a:b] and not (inside and (len(v) < 6 or not words)) and (words or not (_pw_other(plain, a) or _PW_AMOUNT.match(plain, b))):
                         found.append((a, b + len(re.match(r"[!#$%^&*+=?~_-]*", text[b:]).group())))
                         i += len(v) - 1

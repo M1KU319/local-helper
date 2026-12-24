@@ -727,6 +727,77 @@ def test_every_rule_that_deletes_a_password_remembers_it(line, value):
     assert not p.removed and not p.book.codes and p.final_check(p.apply(f"{value} 上周刚换过")) == f"{SECRET} 上周刚换过"
 
 
+@pytest.mark.parametrize("line", ["阁楼的密码改回 {v} 了", "阁楼密码：{v}", "wifi password is {v}", "PIN: {v}", "密码就是 {v}", "mysql -uroot -p{v} 报错", "打开 https://pi:{v}@nas.example.net", '{{"password": "{v}", "port": 8090}}',
+                                  "密码换过了，新的叫做 {v}", "密码用的 {v}", "密码换到 {v} 了", "密码是 4821 和 {v}"])
+@pytest.mark.parametrize("value", ["thornlea", "Qingwu", "böhmen", "MySecretLarch"])
+def test_a_password_of_only_letters_is_remembered(line, value):
+    """光是字母、不是平常的词的：别处单写也删，不分大小写；夹在更长的词里的不算。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    texts = [f"{value} 登不上", line.format(v=value), f"再试 {value.upper()}，{value}ish 是另一个词"]
+    p.notice(texts)
+    out = [p.final_check(t) for t in [p.apply(t) for t in texts]]
+    assert out[0] == f"{SECRET} 登不上" and out[2] == f"再试 {SECRET},{value}ish 是另一个词", out
+
+
+@pytest.mark.parametrize("line, text", [
+    ("密码问 Priya 要", "Priya 周五来"), ("密码是 Priya 设的", "Priya 周五来"), ("密码和 Larkfield 的一样", "Larkfield 说好了"), ("密码 Priya 知道", "问问 Priya"), ("密码写在 Larkfield 的本子上", "Larkfield 说好了"), ("密码存在 keychain 里", "打开 keychain"),
+    ("const password = getPassword()", "getPassword 慢"), ("const [password, setPassword] = useState('')", "const [open, setOpen] = useState(false)"), ("密码校验失败返回 InvalidCredentials", "InvalidCredentials 这个错"), ("密码：summer", "the summer sale"), ("密码：sign-in", "sign-in 页面"), ("密码：and/or", "and/or"), ("密码改成 oak 了", "an oak table")])
+def test_words_beside_a_password_that_are_not_one(line, text):
+    """密码旁边的英文名字说的是人、地方、程序里的名字，值是平常的词的：只删那一处。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    p.notice([line, text])
+    assert p.final_check(p.apply(text)) == normalize(text)
+
+
+@pytest.mark.parametrize("line", ["密码叫做{v}", "密码叫作「{v}」", "密码设的是{v}", "密码设的{v}", "密码用的是{v}", "密码用的{v}", "密码我填的是{v}", "密码填的{v}", "密码写的是{v}", "密码定的是{v}", "密码定的{v}", "密码取的是{v}",
+                                  "密码设置的是{v}", "新密码叫做{v}", "密码换过了，新的叫做{v}"])
+@pytest.mark.parametrize("value", ["春江花月夜", "小满2580", "人山人海", "太阳当空照", "长风破浪"])
+def test_passwords_said_with_other_verbs(line, value):
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    texts = [f"{value} 登不上", line.format(v=value)]
+    p.notice(texts)
+    out = [p.final_check(t) for t in [p.apply(t) for t in texts]]
+    assert out == [f"{SECRET} 登不上", normalize(line.format(v="@")).replace("@", SECRET)]
+
+
+@pytest.mark.parametrize("text", [
+    "密码用的太久了", "密码设的太简单了", "密码设的很长", "密码用的人太多", "密码用的地方不多", "密码用的是指纹", "密码设的比较简单", "密码写的什么", "密码填的不对", "密码定的规则是至少八位", "密码用的是同一个", "密码用的还是老的",
+    "密码取的时候要身份证", "密码用的时间不长", "密码设的长一点", "密码用的好久了", "密码填的对不对", "密码用的那个", "密码设的多长", "密码设的是几位的", "密码叫什么来着"])
+def test_talk_about_a_password_with_other_verbs_stays(text):
+    assert sent(text)[0] == text
+
+
+@pytest.mark.parametrize("link, value", [
+    ("https://pi:{v}@nas.example.net", "wu#qing"), ("https://pi:{v}@nas.example.net/a?b=1", "wu/qi?ng"), ("ssh://pi:{v}@10.0.0.3:22/x", "a1#bc2"), ("https://pi:{v}@localhost:8080/a@b", "wu#qing"), ("redis://:{v}@nas.example.net/0", "wu#qing"),
+    ("https://pi:{v}@github.com/larkhall/x", "wu/qing"), ("https://pi:{v}@nas.example.net", "ab@cd#ef"), ("https://pi:{v}@nas.example.net/x@y", "quince"), ("https://pi:{v}@nas.example.net", "77?ab")])
+def test_a_password_in_a_link_with_signs_in_it(link, value):
+    """网址里的密码带 # ? / @ 的：冒号后面到最后一个 @ 都是，别处再写也删。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    texts = [f"见 {link.format(v=value)}，打不开", f"再试 {value}"]
+    p.notice(texts)
+    out = [p.final_check(t) for t in [p.apply(t) for t in texts]]
+    assert out[1] == f"再试 {SECRET}" and not re.search("quince|wu|qing|bc2|cd|ef|77", out[0]) and "邮箱" not in out[0], out
+
+
+@pytest.mark.parametrize("text", ['sed "s#@DIR@#$PWD#g" larkd/a.plist > b\n再看 larkd 的日志', "cd ${PWD}/larkd，larkd 在哪", "export PYTHONPATH=$PWD LOCAL=1", "docker run -v $PWD:/larkd img"])
+def test_the_current_folder_is_not_a_password(text):
+    """命令行里的 $PWD 是现在这个目录：后面的路径不当密码，也不记。"""
+    assert sent(text)[0] == normalize(text)
+
+
+@pytest.mark.parametrize("text", ["$PWD = \"thornlea\"", "DB_PWD=thornlea", "PWD=thornlea", "pwd: thornlea"])
+def test_a_password_in_a_variable_goes(text):
+    gone(text, "thornlea")
+
+
+@pytest.mark.parametrize("text, out", [
+    ("见 http://nas.example.net:8080/files/a@b.c 那页", "见 <网址1> 那页"), ("见 http://localhost:3000/#/u@x", "见 <网址1>"), ("见http://nas:8080，邮箱li@larkhall.example", "见<网址1>,邮箱<邮箱1>"), ("见 http://nas:8080，问 li@larkhall.example", "见 <网址1>,问 <邮箱1>"),
+    ("https://www.npmjs.com/package/@types/node", "https://www.npmjs.com/<网址1>")])
+def test_a_port_is_not_a_password(text, out):
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.final_check(p.apply(text)) == out and not p.removed
+
+
 def test_a_password_in_a_link_may_be_written_with_escapes():
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     assert p.final_check(p.apply("https://pi:qu%40nce77@nas.example.net/ 打不开，qu@nce77 是对的")) == f"<网址1> 打不开,{SECRET} 是对的"

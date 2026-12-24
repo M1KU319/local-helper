@@ -741,6 +741,45 @@ def test_a_password_he_just_said_is_deleted_from_the_rewritten_question(env, tmp
     assert "quince77" not in text and text.count(SECRET) == 2
 
 
+@pytest.mark.parametrize("value", ["quince77", "4821", "qingwu"])
+def test_a_password_in_material_that_was_not_picked_is_deleted(env, tmp_path, value):
+    """第三步看过的资料里写明是密码，没挑进去，却抄进了改写的问题：也删。"""
+    env.w.upload([said("2026-12-08T13:00:00", "王五", f"路由器在鞋柜上面，WiFi 密码 {value}，重启要等两分钟", "家里")])
+    env.project()
+    local, cloud = fakes(env, tmp_path)
+    cloud.answers.append(["好的。"])
+    local.plan = {"keywords": ["路由器"], "from": None, "to": None}
+    local.prepare = {"materials": ["12 月 8 日，路由器在鞋柜上面。"], "question": f"路由器输 {value} 连不上怎么办？", "entities": []}
+    done = ask(env, chat(env), "路由器输那个密码连不上怎么办")[-1]
+    assert done["type"] == "done" and value in versions(env, f"{done['conversation']}/1")[-1]["local_materials"]
+    text = cloud.bodies[0]["messages"][-1]["content"]
+    assert value not in text and f"路由器输 {SECRET} 连不上" in text
+
+
+def test_a_password_answered_here_is_deleted_from_the_next_question(env, tmp_path):
+    """上一轮只在本机答，答里写着密码；这一轮他照抄那一串问，改写的问题里也有：删掉。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": [], "question": "我的降压药放哪了？", "entities": []}
+    local.sensitive, local.local = health(), {"answer": "药箱的密码是 quince77。"}
+    done = ask(env, chat(env), "我的降压药放哪了？", "local")[-1]
+    assert done["answered_by"] == "local"
+    local.sensitive = {"items": []}
+    local.prepare = {"materials": [], "question": "quince77 打不开箱子怎么办？", "entities": []}
+    cloud.answers.append(["好的。"])
+    assert ask(env, chat(env), "quince77 打不开箱子怎么办", "local")[-1]["type"] == "done"
+    assert "quince77" not in json.dumps(cloud.bodies[-1]["messages"], ensure_ascii=False)
+
+
+def test_a_password_in_a_remembered_fact_is_deleted_from_the_question(env, tmp_path):
+    """记着的事里写着密码，第三步看过、没说用得上，却抄进了改写的问题：删掉。"""
+    local, cloud = fakes(env, tmp_path)
+    habit(env, "f900", "阁楼 NAS 的密码是 quince77")
+    local.prepare = {"materials": [], "question": "NAS 输 quince77 登不上怎么办？", "entities": [], "facts": []}
+    cloud.answers.append(["好的。"])
+    assert ask(env, chat(env), "NAS 登不上怎么办")[-1]["type"] == "done"
+    assert "quince77" not in json.dumps(cloud.bodies[-1]["messages"], ensure_ascii=False)
+
+
 def test_a_password_said_in_a_round_that_failed_is_deleted(env, tmp_path):
     """那一轮出错了、没答完，他说的密码照样记得。"""
     local, cloud = fakes(env, tmp_path)
