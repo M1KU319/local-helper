@@ -81,7 +81,7 @@ await step('上传文件：拦下', 'click', { ref: ref(/上传护照照片/) },
 await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾', 'ask', /要你点头/);
 const send = { ref: ref(/button "提交申请"/) }, old = await pre('click', send);
 ok('提交：停下来问，清单里前两页都在', old.say === 'ask' && /我猜的/.test(old.why) && /ZHANG/.test(old.why) && /〔一、基本信息〕/.test(old.why) && /2026-12-01 记的/.test(old.why), old.why);
-await fill(/checkbox "我声明/, '不勾', 'guess', '先不勾');
+await fill(/checkbox "我声明/, '不勾', 'guess', '先不勾', 'ask', /去掉已经勾上的/);
 const late = await run('click', old.given, old.id);
 ok('清单看过以后又填了东西：不点，要重新问', /又填了东西/.test(late.text) && form.posts.at(-1) === '/check', late.text);
 await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾', 'ask');

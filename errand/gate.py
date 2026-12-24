@@ -1038,7 +1038,7 @@ def fill(a: dict, st: dict) -> dict:
     if value == "勾上" and check and not any(len(flat(label)) > 1 and stated(label, quoted(c)) for c in his):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上勾上「{name}」。你没说过要勾这一项，要你点头。"}
     if value == "不勾" and i["value"] == "勾上" and (NOT_PROMO.search(asked) or not PROMO.search(asked)) and not any(stated(label, quoted(c)) or topics.same_matter(f"{label} {i['group']}", said_of(c)) for c in his):
-        return out | {"decision": "ask", "why": f"要在 {i['host']} 上去掉预先勾好的「{name}」。你没说过不要这一项，要你点头。"}
+        return out | {"decision": "ask", "why": f"要在 {i['host']} 上去掉已经勾上的「{name}」。你没说过不要这一项，要你点头。"}
     if answer and not his and not (REFUSED.fullmatch(tidy) and CONSENT.search(asked)):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上把「{name}」{'选' if pick else '填'}成「{value}」：没有依据，是猜的。对的话你点头。"}
     if i["choice"] is None and not i["options"] and not check and (SIGN.search(f"{label} {i['group']}") or SIGNED.search(i["group"]) and NAME_CELL.search(label)) and not DATE_FIELD.search(label):
