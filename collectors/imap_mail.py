@@ -277,7 +277,9 @@ def run_imap(client: Client, source: str) -> None:
     while True:
         try:
             saved = (client.exchange([source])["sources"][source] or {}).get("cursor") or {}
-            boxes = {k: v for k, v in (saved.get("mailboxes") or {}).items() if k in mailboxes}      # 不收了的文件夹，书签不留
+            before = saved.get("mailboxes") or {}
+            if (boxes := {k: v for k, v in before.items() if k in mailboxes}) != before:
+                client.upload([], {}, cursors={source: {"mailboxes": boxes}})       # 不收了的文件夹（名字写错的）不留：不然 status 一直说它停住了
             imap = Imap(connect)
             try:
                 for box in mailboxes:

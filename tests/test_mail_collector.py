@@ -633,7 +633,6 @@ def test_one_missing_mailbox_does_not_stop_the_others(env, mail_env, monkeypatch
     assert saved(env)["INBOX"]["last_uid"] == 2
     assert "没有的" in caplog.text and "NONEXISTENT" in caplog.text
     assert "没有的 从第 1 个起停住了" in stuck(env) and "NONEXISTENT" in stuck(env)
-    monkeypatch.setenv("IMAP_MAILBOXES", "INBOX")           # 名字改对了：写错的那个不再报
-    server.box.messages[3] = C
+    monkeypatch.setenv("IMAP_MAILBOXES", "INBOX")           # 名字改对了：没有新邮件，写错的那个也不再报
     rounds(env.w)
-    assert saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 3}} and stuck(env) == "[]"
+    assert saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 2}} and stuck(env) == "[]"
