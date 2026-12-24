@@ -335,10 +335,22 @@ def _dress(conn: Connection, results: list[dict]) -> None:
                 h.update(t_end=r["t_end"], summary=_summary(r))
 
 
-def unread(conn: Connection, name: str) -> dict:
-    """投影器 name 还没看过的日志有几条（behind，最多数到 10000；重建期间会比较大），投不出来的有几条（failed）。这些都搜不到。"""
-    return conn.execute("SELECT (SELECT count(*) FROM (SELECT 1 FROM records WHERE seq > COALESCE((SELECT cursor_seq FROM projections WHERE name = %s), 0)"
-                        " LIMIT 10000) x) AS behind, (SELECT count(*) FROM projection_errors WHERE name = %s) AS failed", (name, name)).fetchone()
+def unread(conn: Connection, *names: str) -> dict:
+    """投影器 names 里走得最慢的那个还没看过的日志有几条（behind，最多数到 10000；重建期间会比较大），投不出来的有几条（failed）。这些都查不到。"""
+    return conn.execute("SELECT (SELECT count(*) FROM (SELECT 1 FROM records WHERE seq > (SELECT min(COALESCE(p.cursor_seq, 0)) FROM unnest(%s::text[]) n"
+                        " LEFT JOIN projections p ON p.name = n) LIMIT 10000) x) AS behind,"
+                        " (SELECT count(DISTINCT record_seq) FROM projection_errors WHERE name = ANY(%s)) AS failed", (list(names), list(names))).fetchone()
+
+
+def unknown(conn: Connection, *, kinds=None, source: str | None = None, made=()) -> str | None:
+    """筛的种类、来源里从来没收到过的：说是哪一个、有哪些可用；都收到过的是 None。写错一个字母查出来是空的，看着就像没有这回事。
+    made：不是收进来的、投影器另外写出来的几种，也算有。"""
+    for k in storable(list(kinds or ())):
+        if k not in made and not conn.execute("SELECT 1 FROM records WHERE kind = %s LIMIT 1", (k,)).fetchone():
+            has = {r["kind"] for r in conn.execute("SELECT DISTINCT kind FROM records")}
+            return f"没有 {k} 这一种（kind），有的是：{'、'.join(sorted(has.union(made))) or '还什么都没有'}"
+    has = {r["source_id"] for r in conn.execute("SELECT source_id FROM sources")} if source else set()
+    return f"没有 {source} 这个来源（source），有的是：{'、'.join(sorted(has)) or '还什么都没有'}" if source and storable(source) not in has else None
 
 
 def _chunks_dim(conn: Connection) -> int | None:
@@ -663,6 +675,10 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
     if evenly:
         return _evenly(conn, sql, args, limit)
     return conn.execute(sql + " ORDER BY t_start DESC NULLS LAST LIMIT %s", [*args, limit]).fetchall()
+
+
+def event_types(conn: Connection) -> list[str]:
+    return [r["type"] for r in conn.execute("SELECT DISTINCT type FROM events ORDER BY type")]
 
 
 def undated_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None, t_from=None, t_to=None) -> int:

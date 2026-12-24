@@ -60,9 +60,10 @@ from .config import Settings
 from .db import make_pool
 from .embedder import Embedder, make_embedder
 from .errors import where
-from .projections import Ctx
+from .projections import Ctx, errand
 from .projections.registry import REGISTRY
-from .projections.screen import SEGMENT
+from .projections.screen import MESSAGE, SEGMENT
+from .projections.search import BUCKET_DOCS
 from .projections.summary import HOUR
 from .secretary import CONVERSATION, SOURCE as SECRETARY, ledger, memory
 from .textview import text_of
@@ -223,9 +224,17 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     def times(t_from: str | None, t_to: str | None):
         try:
-            return query.parse_time(t_from), query.parse_time(t_to)
+            f, t = query.parse_time(t_from), query.parse_time(t_to)
         except ValueError:
             raise HTTPException(422, "时间格式不对：用 ISO 格式，或者毫秒、秒时间戳") from None
+        if f and t and f >= t:
+            raise HTTPException(422, "from 要早于 to：现在倒着，或者一样，这样什么都查不到")
+        return f, t
+
+    def known(conn, **asked):
+        """筛的种类、来源没收到过的：422（query.unknown）。"""
+        if what := query.unknown(conn, **asked):
+            raise HTTPException(422, what)
 
     # ───────────── 基础 ─────────────
 
@@ -354,6 +363,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(422, "mode 只能是 auto、keyword、vector")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            known(conn, kinds=kinds, source=source, made=(*BUCKET_DOCS, MESSAGE, errand.DOC))
             late = query.unread(conn, "search")         # 找以前先数：数完才收进来的，多算一条不要紧，不会漏说
             return {**query.search(conn, ctx.embedder, q, kinds=kinds, source=source, t_from=f, t_to=t,
                                    limit=limit, mode=mode, expand=expand), "keyword": late}
@@ -366,6 +376,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                     _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            known(conn, kinds=kinds, source=source)
             recs = query.list_records(conn, kinds=kinds, source=source, t_from=f,
                                       t_to=t, limit=limit, newest_first=order == "desc")
             return {"records": recs,
@@ -380,9 +391,11 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                      _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            known(conn, source=source)
+            late = query.unread(conn, "screen_segments")
             segs = query.list_segments(conn, source=source, t_from=f, t_to=t, limit=limit,
                                        newest_first=order == "desc")
-            return {"segments": segs,
+            return {"segments": segs, **late,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in segs},
                                                      source=source, kinds=[SEGMENT])}
 
@@ -396,9 +409,11 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(422, "level 只能是 hour、day")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            known(conn, source=source)
+            late = query.unread(conn, "screen_segments", "screen_summaries")         # 总结是照片段写的
             sums = query.list_summaries(conn, level=level, source=source, t_from=f, t_to=t, limit=limit,
                                         newest_first=order == "desc")
-            return {"summaries": sums,
+            return {"summaries": sums, **late,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in sums},
                                                      source=source, kinds=[HOUR])}
 
@@ -474,8 +489,11 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                    limit: int = Query(50, ge=1, le=500), _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            late, has = query.unread(conn, "events_calendar", "events_jsonld"), query.event_types(conn)
+            if type and type not in has and not late["behind"]:          # 还没整理完的，说不准有没有这一种
+                raise HTTPException(422, f"没有 {type} 这一种（type），有的是：{'、'.join(has) or '还什么都没有'}")
             evs = query.list_events(conn, type_=type, identifier=id, t_from=f, t_to=t, limit=limit)
-            return {"events": evs,
+            return {"events": evs, **late,
                     "undated": query.undated_events(conn, type_=type, identifier=id, t_from=f, t_to=t) if f or t else 0,
                     "freshness": query.freshness_for(conn, found={e["source"] for e in evs})}
 

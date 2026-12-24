@@ -7,12 +7,16 @@ import json
 
 import psycopg
 import pytest
-from conftest import email_record, make_eml, ms, note
+from conftest import email_record, frame, make_eml, ms, note
 
 from local_helper import auth, cjk, query
 from local_helper.client import UploadError
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.search import SearchProjector
+
+
+CALENDAR = {"source": "iphone:calendar", "kind": "calendar.event", "ext_id": "e", "t_event_ms": ms("2026-12-22T09:00:00"), "t_event_end_ms": ms("2026-12-22T09:30:00"),
+            "payload": {"title": "组会"}}
 
 
 # ───────────── 切词 ─────────────
@@ -396,6 +400,51 @@ def test_search_says_how_much_is_not_searchable_yet(env):
     assert len(r["results"]) >= 2 and r["keyword"] == {"behind": 0, "failed": 1} and (r["vector"]["behind"], r["vector"]["failed"]) == (0, 1)
 
 
+def test_every_list_says_how_much_is_not_in_it_yet(env):
+    """片段、总结、事件也一样：投影器没走到的有几条、出错跳过的有几条，和结果一起给。"""
+    env.w.upload([note("a", "合同放在书房")])
+    env.project()
+    env.w.upload([frame("2026-12-22T10:00:00", "Safari", "菜谱", "红烧肉的做法"), CALENDAR])
+    lists = (("/v1/segments", "segments"), ("/v1/summaries", "summaries"), ("/v1/events", "events"))
+    for path, key in lists:
+        r = env.r.get(path, **{"from": "2026-12-22T00:00:00Z", "to": "2026-12-23T00:00:00Z"})
+        assert (r[key], r["behind"], r["failed"]) == ([], 2, 0), path
+    env.project()
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error) SELECT x, min(seq), 'x' FROM records, unnest(ARRAY['screen_segments', 'events_calendar', 'events_jsonld', 'timeseries']) x GROUP BY x")
+        conn.execute("UPDATE projections SET cursor_seq = cursor_seq - 1 WHERE name = 'events_jsonld'")          # 两个投影器都往事件里写：看慢的那个，同一条只数一次
+    r = {path: env.r.get(path) for path, _ in lists}
+    assert [(len(r[path][key]), r[path]["behind"], r[path]["failed"]) for path, key in lists if key != "summaries"] == [(1, 0, 1), (1, 1, 1)]
+
+
+def test_a_wrong_filter_is_an_error_not_nothing(env):
+    """起止倒着、种类和来源写错一个字母：说清楚，不给空的，空的看着就像没有这回事。"""
+    env.w.upload([note("a", "护照放在蓝色抽屉"), CALENDAR])
+    env.project()
+
+    def get(path: str, **q):
+        r = env.http.get(path, params={k.strip("_"): v for k, v in q.items()}, headers=env.r.headers)
+        return r.status_code, r.json()
+    for path in ("/v1/search", "/v1/records", "/v1/segments", "/v1/summaries", "/v1/events", "/v1/series/x"):
+        for a, b in (("2026-12-23", "2026-12-22"), ("2026-12-22", "2026-12-22")):
+            code, r = get(path, q="护照", from_=a, to=b)
+            assert code == 422 and "from 要早于 to" in str(r), path
+    for path in ("/v1/search", "/v1/records"):
+        code, r = get(path, q="护照", kind="note,notes")
+        assert code == 422 and "没有 notes 这一种" in str(r) and "calendar.event" in str(r) and "、note" in str(r), path
+        assert get(path, q="护照", kind="note", source="iphone:notes")[0] == 200
+    for path in ("/v1/search", "/v1/records", "/v1/segments", "/v1/summaries"):
+        code, r = get(path, q="护照", source="iphone:note")
+        assert code == 422 and "没有 iphone:note 这个来源" in str(r) and "iphone:calendar、iphone:notes" in str(r), path
+    assert get("/v1/search", q="护照", kind="screen.segment,screen.message,voice.transcript,errand.doc")[0] == 200       # 投影器写的几种，还一条都没有也是有这一种
+    assert get("/v1/records", kind="screen.segment")[0] == 422                                       # 总账里没有片段
+    code, r = get("/v1/events", type="calender")
+    assert code == 422 and "没有 calender 这一种" in str(r) and "calendar" in str(r) and get("/v1/events", type="calendar")[0] == 200
+    env.w.upload([note("b", "还没整理")])
+    code, r = get("/v1/events", type="Flight")
+    assert (code, r["events"], r["behind"]) == (200, [], 1)                                     # 还没整理完：说不准有没有这一种
+
+
 # ───────────── 投影器：重放、出错、向量 ─────────────
 
 def test_replay_rebuilds_the_same_stores(env):
@@ -457,7 +506,7 @@ def test_vectors_hybrid_and_cache(env):
 # ───────────── 状态 ─────────────
 
 def test_every_read_answer_says_how_fresh(env):
-    """每个读接口都带“截至某时”，没找到也带；从没送过数据的来源标成 None。"""
+    """每个读接口都带“截至某时”，没找到也带。"""
     env.w.upload([
         note("n1", "你好"),
         {"source": "iphone:health", "kind": "health.sample", "ext_id": "hr1",
@@ -468,17 +517,17 @@ def test_every_read_answer_says_how_fresh(env):
 
     def fresh(path, **params):
         out = env.r.get(path, **params)["freshness"]
-        assert all(v is None or v["last_received"] for v in out.values())
+        assert all(v["last_received"] for v in out.values())
         return out
 
     assert set(fresh("/v1/records", kind="note")) == {"iphone:notes"}
     assert set(fresh("/v1/records", kind="note", **{"from": "2030-01-01"})) == {"iphone:notes"}
-    assert fresh("/v1/records", source="iphone:watch") == {"iphone:watch": None}
+    assert set(fresh("/v1/records", source="iphone:health", **{"from": "2030-01-01"})) == {"iphone:health"}
     assert set(fresh("/v1/records")) == both
     assert set(fresh("/v1/segments")) == both              # 还没有屏幕记录：给全部来源
     assert set(fresh("/v1/series")) == both
     assert set(fresh("/v1/series/health.sample.heart_rate", bucket="1h")) == {"iphone:health"}
-    assert set(fresh("/v1/events", type="FlightReservation")) == both
+    assert set(fresh("/v1/events", id="没有的编号")) == both
     assert set(fresh("/v1/search", q="你好", kind="note", mode="keyword")) == {"iphone:notes"}
     assert set(fresh("/v1/search", q="不存在的词", mode="keyword")) == both
 

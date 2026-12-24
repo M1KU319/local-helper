@@ -1,5 +1,5 @@
-"""读接口的参数（local_helper/query.py）：别人传来什么都不会变成 500。写错了的在碰数据库以前就说清楚（422），
-有没有数据都一样；数据库存不下的字按存的时候那样去掉。"""
+"""读接口的参数（local_helper/query.py）：别人传来什么都不会变成 500。写错了的说清楚错在哪儿（422），不给空的；
+看得出写法不对的在碰数据库以前就说，没见过的种类、来源要查了才知道。数据库存不下的字按存的时候那样去掉。"""
 
 from __future__ import annotations
 
@@ -35,6 +35,13 @@ def code(env, path: str, **params) -> int:
     return env.http.get(path, params=params, headers=env.r.headers).status_code
 
 
+def wrong(env, path: str, **params) -> str:
+    """422 的那句话。"""
+    r = env.http.get(path, params=params, headers=env.r.headers)
+    assert r.status_code == 422, (path, params, r.text[:200])
+    return r.json()["detail"]
+
+
 @pytest.mark.parametrize("bucket", ["0m", "0s", "00h", "0000d", "-5m", "5", "m", "5M", "99999d", "1.5h", "５m", "5m\n", " 5m", "5\x00m"])
 def test_bad_bucket_is_the_callers_mistake(lh, bucket):
     with pytest.raises(UploadError, match="422.*bucket"):
@@ -67,21 +74,26 @@ def test_strange_times(lh, path):
     for a, b in (("0001-01-01", "9999-12-31T23:59:59"), ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"),
                  ("-9999999999999", "9999999999999")):
         assert code(lh, path, **{"from": a, "to": b}, **more) == 200, (a, b)
-    # 倒过来的一段里什么都没有，不是错
-    out = lh.r.get(path, **{"from": "2026-12-02", "to": "2026-12-01"}, **more)
-    assert next(out[k] for k in ("points", "records", "segments", "summaries", "events", "results") if k in out) == []
+    # 倒过来的、一样的，里面什么都没有：说出来，不给空的
+    for a in ("2026-12-02", "2026-12-01"):
+        assert "from 要早于 to" in wrong(lh, path, **{"from": a, "to": "2026-12-01"}, **more)
 
 
 def test_text_the_database_cannot_hold(lh):
     """NUL、落单的代理项：存的时候去掉了，找的时候也一样。"""
     n = 1 if lh.has_data else 0
     assert len(lh.r.get("/v1/search", q="CA\x00938", mode="keyword")["results"]) == n
-    for path, params in (("/v1/search", {"q": "\x00"}), ("/v1/search", {"q": "x", "source": "a\x00", "kind": "b\x00,c"}),
-                         ("/v1/records", {"source": "a\x00", "kind": "b\x00"}), ("/v1/segments", {"source": "a\x00"}),
-                         ("/v1/summaries", {"source": "a\x00"}), ("/v1/events", {"type": "a\x00", "id": "b\x00"}),
+    for path, params in (("/v1/search", {"q": "\x00"}), ("/v1/events", {"id": "b\x00"}),
                          (f"/v1/series/{SERIES}", {"key": "a\x00"}), ("/v1/series/a%00b", {}), ("/v1/series/a%00b", {"bucket": "5m"}),
                          ("/v1/memory/facts", {"q": "a\x00"})):
         assert code(lh, path, **params) == 200, (path, params)
+    for path in ("/v1/search", "/v1/records", "/v1/segments", "/v1/summaries"):
+        assert code(lh, path, q="x", source="mac:screen\x00") == (200 if lh.has_data else 422), path
+        assert "这个来源" in wrong(lh, path, q="x", source="a\x00")
+    for path in ("/v1/search", "/v1/records"):
+        assert code(lh, path, q="x", kind="screen.\x00frame") == (200 if lh.has_data else 422), path
+        assert "这一种" in wrong(lh, path, q="x", kind="b\x00,c")
+    assert "这一种" in wrong(lh, "/v1/events", type="a\x00")
     for bad in ("\x00", "a\x00", "对话"):                                    # 对话的编号只有这几种字符，别的不去查
         assert code(lh, "/v1/gateway/turns", conversation=bad) == 422
     with lh.pool.connection() as conn:
@@ -106,13 +118,15 @@ def test_limits(lh):
 @pytest.mark.parametrize("path", ["/v1/records", "/v1/search"])
 @pytest.mark.parametrize("kind", ["", ",", " , ", ",,,"])
 def test_a_kind_filter_with_no_kind_in_it_does_not_give_everything(lh, path, kind):
-    assert code(lh, path, q="CA938", kind=kind) == 422
-    assert code(lh, path, q="CA938") == code(lh, path, q="CA938", kind="note, email,") == 200
+    assert "kind 里一种都没写" in wrong(lh, path, q="CA938", kind=kind)
+    assert code(lh, path, q="CA938") == 200
 
 
 def test_kinds_are_separated_by_commas_with_or_without_spaces(lh):
-    got = {r["kind"] for r in lh.r.get("/v1/records", kind="screen.frame, calendar.event,")["records"]}
-    assert got == ({"screen.frame", "calendar.event"} if lh.has_data else set())
+    if not lh.has_data:
+        assert "还什么都没有" in wrong(lh, "/v1/records", kind="screen.frame, calendar.event,")
+        return
+    assert {r["kind"] for r in lh.r.get("/v1/records", kind="screen.frame, calendar.event,")["records"]} == {"screen.frame", "calendar.event"}
 
 
 @pytest.mark.parametrize("path,name", [("/v1/search", "source"), ("/v1/records", "source"), ("/v1/segments", "source"), ("/v1/summaries", "source"),
@@ -120,6 +134,9 @@ def test_kinds_are_separated_by_commas_with_or_without_spaces(lh):
 def test_an_empty_filter_does_not_give_everything(lh, path, name):
     for empty in (name, "from", "to"):
         assert code(lh, path, q="CA938", **{empty: ""}) == 422
+    if name in ("source", "type"):                  # 从来没有过的来源、种类：不给空的
+        assert "没有 none 这" in wrong(lh, path, q="CA938", **{name: "none"})
+        return
     out = lh.r.get(path, q="CA938", **{name: "none"})
     assert next(out[k] for k in ("results", "records", "segments", "summaries", "events", "points", "turns") if k in out) == []
 

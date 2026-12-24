@@ -433,6 +433,9 @@ def claude_session(sp: FakeScreenpipe) -> dict:
 
 
 def records(env, kind: str) -> list[dict]:
+    with env.pool.connection() as conn:
+        if not conn.execute("SELECT 1 FROM records WHERE kind = %s LIMIT 1", (kind,)).fetchone():       # 一条都没收到过的种类，接口回 422
+            return []
     return env.r.get("/v1/records", kind=kind, limit=1000, order="asc")["records"]
 
 
