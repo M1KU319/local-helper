@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from late import everywhere
 from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
-from test_errand_check import REPORT, told_done
+from test_errand_check import REPORT, THE_ONE, told_done
 from test_secretary import REMEMBER, Lh
 
 from local_helper import erase, sensitive
@@ -145,7 +145,7 @@ def test_what_the_page_made_of_a_value_is_in_the_decision(lh):
 
 
 def test_one_errand_from_the_gate_to_the_app(lh):
-    Model.answer = lambda t: told_done(t) if REPORT in t else Model.plain(t)                       # 确认页那一句：本机模型也说成了
+    Model.answer = lambda t: told_done(t) if REPORT in t or THE_ONE in t else Model.plain(t)                       # 确认页那一句：本机模型也说成了
     run = do_it(lh, close=False)
     read_all(lh)
 
