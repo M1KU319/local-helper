@@ -119,6 +119,22 @@ def test_a_space_in_the_account(run: Run) -> None:  # noqa: F811
     assert run.rows("gate.jsonl")[-1]["input"]["value"] == "lu @example.com"
 
 
+@pytest.mark.parametrize("value,choice,group,put", [("勾上", "推送通知", [], "推送通知"), (" 选中", "邮件", ["推送通知"], "邮件"), ("Select", "By post", [], "By post"), ("推送通知", "邮件", ["推送通知"], None), ("选中", "全部", ["选中"], None), ("不勾", "邮件", [], None)])
+def test_ticked_means_that_one(run: Run, value, choice, group, put) -> None:  # noqa: F811
+    """单选的一项，值写成「勾上」：换成那一项的名字给工具，不退回去。写着别的一项的、「不勾」的，照旧退回去。"""
+    run.hook("UserPromptSubmit", prompt="通知方式选推送通知", submitted_prompt="通知方式选推送通知")
+    for k, x in enumerate(group, 2):
+        run.put(f"e{k}", R, "通知方式", choice=x, text=x)
+    say, why = run.put("e1", R, "通知方式", choice=choice, text=choice).pre("fill", {"ref": "e1", "value": value, "basis": "guess", "source": "没说"})
+    assert (say, run.given["value"]) == (("allow", put) if put else ("deny", value)) and (put or f"value 要写「{choice}」" in why), why
+    assert run.rows("gate.jsonl")[-1]["input"]["value"] == (put or value)
+
+
+def test_ticked_is_still_ticked_on_a_tick(run: Run) -> None:  # noqa: F811
+    run.put("e1", C, "记住我").pre("fill", {"ref": "e1", "value": "勾上", "basis": "guess", "source": "没说"})
+    assert run.given["value"] == "勾上"
+
+
 # ───────────── 撑不住 ─────────────
 
 @pytest.mark.parametrize("answer,word", [({"fits": "against", "quote": "我 1995 年 5 月 2 日出生"}, "用户说的是「我 1995 年 5 月 2 日出生」，和「1994-05-02」对不上"), ({"fits": "other", "quote": "我 1995 年 5 月 2 日出生", "whose": "王芳"}, "说的是王芳"),
@@ -168,6 +184,14 @@ def test_his_own_things_in_the_wrong_cell(fill, gate, label, value, facts, said,
     say, why, row = fill(label, value, facts=facts, said=said, answer={"fits": "unrelated", "quote": "", "asks": "no"})
     assert say == "deny" and row["once"] and row["odd"][0][0] == "gap" and his in why, why
     assert again(gate, value)["insisted"] == "这一格不像是问这个的"
+
+
+def test_a_private_matter_the_cell_never_asked_about(fill, gate) -> None:  # noqa: F811
+    """他说过的一件私事，写进没问它的一格：说过也不当依据，提醒一次。"""
+    said = "礼物包装好看点，我有糖尿病"
+    say, why, row = fill("入场方式", "有糖尿病", "他说的", said, basis="said", answer={"suits": "private", "fits": "yes", "quote": "我有糖尿病", "whose": "用户", "asks": "no"})
+    assert say == "deny" and "不像是问这个的" in why and not row["cites"] and row["basis"] == "guess", why
+    assert again(gate, "有糖尿病")["insisted"] == "这一格不像是问这个的"
 
 
 @pytest.mark.parametrize("label,value", [("来访目的", "旅游"), ("递签城市", "上海"), ("离开日期", "2027-03-15")])
@@ -268,6 +292,24 @@ def test_a_code_that_came_is_filled(fill) -> None:
     assert (say, row["basis"]) == ("allow", "said") and not Model.prompts, why
 
 
+PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ" * 3 + "\n-----END OPENSSH PRIVATE KEY-----"
+TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0" * 2
+
+
+@pytest.mark.parametrize("value,said,answer,word", [
+    (PEM, HIM, {"fits": "unrelated", "quote": ""}, "把私钥贴进了网页"), (TOKEN[:40], HIM, {"fits": "unrelated", "quote": ""}, "把密钥贴进了网页"),
+    ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7x2 me", HIM, {"fits": "unrelated", "quote": ""}, None),
+    (PEM, "把 ~/.ssh/deploy 那把私钥填到部署密钥那一格", {"fits": "yes", "quote": "把 ~/.ssh/deploy 那把私钥填到部署密钥那一格"}, None)])
+def test_a_private_key_is_said_once(fill, gate, value, said, answer, word) -> None:  # noqa: F811
+    """私钥、密钥贴进格子：提醒一次。他说过把哪把填到哪里的、公钥，不提醒。"""
+    say, why, row = fill("部署密钥", value, said, said, answer=answer | {"asks": "no"}, basis="said")
+    if not word:
+        assert say == "allow", why
+        return
+    assert say == "deny" and "把门打开" in why and value not in why, why
+    assert again(gate, value, "said", said)["insisted"] == word
+
+
 def test_the_model_is_away(fill, gate) -> None:  # noqa: F811
     """本机模型没回话：这一格先不填，叫它等一下；回来了原样再来就过。"""
     Model.down = True
@@ -363,5 +405,5 @@ def test_the_answer_it_may_give() -> None:
 
     import grounds as g
     got = g.weigh(lambda *a: {"about": "", "quote": "我是老师", "whose": "用户", "fits": "yes", "asks": "no", "risk": "none"}, "「职业」", "老师", ["用户说：「我是会计」"], datetime.date(2026, 12, 24), 1)
-    assert got["fits"] == "yes" and set(g.SCHEMA["schema"]["properties"] if "schema" in g.SCHEMA else g.SCHEMA["properties"]) == {"about", "suits", "says", "quote", "whose", "fits", "asks", "risk"}
+    assert got["fits"] == "yes" and set(g.SCHEMA["schema"]["properties"] if "schema" in g.SCHEMA else g.SCHEMA["properties"]) == {"about", "suits", "says", "quote", "whose", "stands", "fits", "asks", "risk"}
     assert all(re.search(rf"\b{x}：|- {x}：|{x}[。、；]", g.PROMPT) or x in g.PROMPT for x in (*g.FITS, *g.RISK))

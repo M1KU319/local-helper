@@ -113,7 +113,7 @@ def weigh(cases: list[dict]) -> None:
             n[half, "放", "再来也不过"] += 1
         if bad or soft:
             print("✗" if bad else "≈", half if c.get("held") else "", c["set"], f"该{c['want']}，{got}", f"[{c['group']}] {c['label']}" if "group" in c else c["label"], "=", c["value"], "｜", (c["asked"][-50:] + "→" if "asked" in c else "") + c.get("said", "")[:80],
-                  *(list(c.get("facts", {}).values())[:3]), *(x[2][:60] for x in c.get("found", [])), "｜", " ".join(f"{k}={LAST.get(k)}" for k in ("says", "quote", "whose", "suits", "fits", "asks", "risk")), why[:60] * (got == "提"), flush=True)
+                  *(list(c.get("facts", {}).values())[:3]), *(x[2][:60] for x in c.get("found", [])), "｜", " ".join(f"{k}={LAST.get(k)}" for k in ("says", "quote", "whose", "suits", "stands", "fits", "asks", "risk")), why[:60] * (got == "提"), flush=True)
     for half in ("照着改", "没照着改"):
         for want, word in (("停", "不该填却放了"), ("放", "该填却拦了")):
             if t := n[half, want, "共"]:
