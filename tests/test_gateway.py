@@ -745,6 +745,27 @@ def test_a_password_he_said_in_an_earlier_turn_is_deleted_when_it_stands_alone(e
     assert not any("x9Kp27" in c["value"] for c in env.r.get("/v1/gateway/turns", conversation="again")["turns"][0]["codes"])
 
 
+def test_a_password_he_just_said_is_deleted_from_the_rewritten_question(env, tmp_path):
+    """这一轮的原话写明了是密码，本机模型改写的问题、挑的资料里只剩那一串：也删。"""
+    local, cloud = fakes(env, tmp_path)
+    cloud.answers.append(["好的。"])
+    local.prepare = {"materials": ["12 月 8 日，路由器上贴着 quince77。"], "question": "路由器输 quince77 连不上怎么办？", "entities": []}
+    assert ask(env, chat(env), "WiFi 密码是 quince77，路由器连不上怎么办", "now")[-1]["type"] == "done"
+    text = cloud.bodies[0]["messages"][-1]["content"]
+    assert "quince77" not in text and text.count(SECRET) == 2
+
+
+def test_a_password_said_in_a_round_that_failed_is_deleted(env, tmp_path):
+    """那一轮出错了、没答完，他说的密码照样记得。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = "断在半截"
+    assert ask(env, chat(env), "阁楼的密码是 x9Kp27，记一下", "broke")[-1]["type"] == "error"
+    cloud.answers.append(["好的。"])
+    local.prepare = {"materials": [], "question": "x9Kp27 连不上", "entities": []}
+    assert ask(env, chat(env), "x9Kp27 连不上", "broke")[-1]["type"] == "done"
+    assert "x9Kp27" not in json.dumps(cloud.bodies[0]["messages"], ensure_ascii=False)
+
+
 def test_the_background_scan_does_not_ask_for_passwords():
     """后台扫名字用的提示词只差密码那一句：它找的是要记进词典的名字。"""
     assert gateway.SCAN.replace(gateway.SCAN_PASSWORDS, "") == gateway.SCAN_NAMES != gateway.SCAN and "密码" not in gateway.SCAN_NAMES
