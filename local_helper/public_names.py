@@ -53,7 +53,7 @@ Android Studio、Firefox、Mozilla、Opera、Brave、Arc、DuckDuckGo、Yahoo、
 Adobe、Photoshop、Illustrator、Premiere Pro、After Effects、Lightroom、Acrobat、Final Cut Pro、Logic Pro、GarageBand、iMovie
 Steam、Epic Games、Nintendo、PlayStation、Sony、索尼、Samsung、三星、Dell、Intel、英特尔、AMD、NVIDIA、英伟达、Qualcomm、高通
 TSMC、台积电、Tesla、特斯拉、SpaceX、Uber、Lyft、Airbnb、Booking.com、Expedia、PayPal、Stripe、Visa、Mastercard、American Express
-Revolut、Monzo、IBM、Oracle、SAP、Salesforce、Shopify、eBay、Alibaba Cloud、Tencent Cloud、Huawei Cloud
+TP-Link、D-Link、AT&T、T-Mobile、Coca-Cola、7-Eleven、Revolut、Monzo、IBM、Oracle、SAP、Salesforce、Shopify、eBay、Alibaba Cloud、Tencent Cloud、Huawei Cloud
 BBC、CNN、Reuters、路透社、Bloomberg、彭博社、The Guardian、New York Times、纽约时报、Financial Times、The Economist
 Wall Street Journal、华尔街日报
 Screenpipe、Qwen Code、Open WebUI、Tailscale、ngrok、cloudflared、OpenCC、pypinyin、Presidio、gitleaks、pgvector、FFmpeg

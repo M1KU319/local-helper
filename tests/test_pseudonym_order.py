@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 import re
+import time
 
 import pytest
 
@@ -532,6 +533,93 @@ def test_what_is_plainly_not_a_password_stays(text):
 def test_a_password_next_to_such_words_is_still_deleted(text, private):
     out, p = sent(text)
     assert SECRET in out and not left(re.sub(r"密码|password", "", out.replace(SECRET, "")), private), out
+
+
+FRONT_VALUES = ["3071", "605418", "larch88", "Larch-88", "Moor2026!", "wu#qing", "moor@fen"]
+FRONT = [
+    "你觉得 {v} 这个口令行吗", "{v} 能不能拿来做开机密码", "我想把 {v} 设为支付密码", "公司门禁码从 {v} 换掉了", "{v} 是老密码了，早不用了", "{v} 好像是我妈那张卡的密码", "这个 {v} 到底是取件码还是验证码", "昨天收到 {v}，是验证码吗", "{v}，新密码", "记住 {v}，这是锁屏密码", "{v}。这是我的 PIN",
+    "{v}\n这是家里的 Wi-Fi 密码", "{v}…就是那个密码", "「{v}」当密码够不够强", "小满用 {v} 开门，这是门禁码，别外传", "{v}（新的登录密码）", "{v} / 密码", "{v} 密码", "{v}密码", "does {v} work as a passphrase",
+    "I changed it from {v} to a new password", "{v} used to be the door code", "please keep {v} as the gate code", "{v}, that's my password", "{v} — new PIN", "{v} = password",
+    "somebody guessed {v}, my old password", "is {v} long enough for a password",
+]
+
+
+@pytest.mark.parametrize("form", FRONT)
+def test_a_password_written_before_its_name_is_deleted(form):
+    """值写在名称前面，中间隔着什么话都一样。"""
+    for v in FRONT_VALUES:
+        out, p = sent(form.format(v=v))
+        assert SECRET in out and not left(out.replace(SECRET, ""), v) and not p.book.codes, out
+
+
+@pytest.mark.parametrize("text, private", [
+    ("482 是卡背面的安全码", "482"), ("my cvv: 482", "482"), ("3 0 7 1 是门锁密码", "3 0 7 1"), ("30 71 当密码", "30 71"), ("三零七一是保险柜密码", "三零七一"), ("我用小满3071当密码", "小满3071"), ("3071小满是新密码", "3071小满"),
+    ("1990-03-15 就是我的密码", "1990 03 15"), ("把 19:47 设成密码", "19:47"), ("larch.json is the password", "larch"), ("Larch-Moor 是我的密码", "Larch Moor"), ("605418 is your Larchmere code", "605418"), ("3071 as the code", "3071"),
+    ("密码从 larch88 改成了 moor99", "larch88 moor99"), ("上回 larch88 和 moor99 都是密码", "larch88 moor99"), ("Larch-88，这个密码会不会太短", "Larch 88"), ("试了 larch88，密码不对", "larch88"), ("输了 3071，提示密码错误", "3071"), ("the PIN, wu#qing, stopped working", "wu#qing"), ("larch88/password", "larch88"), ("larch88password", "larch88"), ("moor@fen-password", "moor fen"), ("Larch-88，记一下，这是密码", "Larch 88"), ("!!## 是新密码", "##"), ("Larch! 是新密码", "Larch"), ("11/30 就是密码", "11/30"), ("10:00-11:30 是密码", "11:30"), ("Moor2026!! 是新密码", "Moor2026"), ("Moor2026. That's the password", "Moor2026"), ("user: larch88 password: moor99", "larch88 moor99"),
+])
+def test_other_ways_of_writing_a_password_before_its_name(text, private):
+    out, p = sent(text)
+    assert SECRET in out and not left(re.sub("password", "", out.replace(SECRET, "")), private), out
+
+
+@pytest.mark.parametrize("name", ["密码框", "密码输入框", "密码强度", "密码管理器", "密码管理软件", "password manager", "1Password", "KeePassXC", "Proton Pass"])
+def test_a_password_near_a_box_or_an_app_is_deleted(name):
+    """密码框、密码强度、管密码的软件不是密码的名称，可它们旁边带数字、符号的一串还是当密码删。"""
+    for form in ("{n}现在填着 {v}", "{n} {v}", "{n} 这回用了 {v} 才过", "{n}：{v}", "{n}？{v}", "{n}\n{v}", "{v} 放进{n}了", "我拿 {v} 去开{n}", "{v}，{n}", "{n} opens with {v}", "try {v} in the {n}"):
+        for v in ("3071", "larch88", "Moor2026!", "wu#qing"):
+            out, _ = sent(form.format(n=name, v=v))
+            assert SECRET in out and not left(out.replace(SECRET, "").replace(name, ""), v), out
+
+
+@pytest.mark.parametrize("text", [
+    "the PIN to clock in 2019", "door code to be let in 1994", "gate code: walk in 1994", "the PIN I punched in 1994", "tap the PIN in 1994", "the access code when you drive in 2019", "PIN in 1994", "the password is in 1994",
+    "密码是三位数学家", "密码是字母表", "密码改成符号人", "密码是指纹锁王", "密码是两次大战", "口令是六位仙女", "密码是大写意", "密码是几位老友",
+    "密码是 larch.sh", "密码 moor.txt", "密码换成 Larch2026.md", "the PIN is fen.json", "密码 100%", "口令是 100%",
+])
+def test_words_that_only_begin_like_something_else_are_deleted(text):
+    out, _ = sent(text)
+    assert SECRET in out and not re.search(r"1994|2019|一|两|几|六|字母|符号|指纹|大写|larch|moor|fen|100", out, re.I), out
+
+
+@pytest.mark.parametrize("text", [
+    "Windows 11 的密码", "我 2019 年那台 Mac 的密码", "iOS 19.2 改锁屏密码", "3 楼那间的门禁码", "第 12 章讲密码", "2026-12-24 改过密码", "上午 9:30 收到验证码", "换了 3 次密码", "Ubuntu 24.04 的 root 密码忘了", "KeePass 2.57.1 和 KeePassXC 哪个好",
+    "TP-Link 路由器的密码在哪儿改", "AT&T 的密码", "12306 的密码忘了", "what's a good password", "a one-time password", "the built-in password manager", "Mum's password expired", "e.g. a password", "iOS/Android 的密码怎么同步", "Hello! what's the password", "**注意** 改密码",
+    "print(self.password)", "os.getenv(\"DB_PASSWORD\")", "<input type=\"password\">", "if user_ok(): check(password)", "mysql --user root --password", "os.path.join(home) 和 password 没关系", "in 2024 the password rules changed", "the best password managers in 2026", "the password still works in 2026", "in config.yaml 写着 password",
+    "密码管理器用哪个，KeePassXC 还是 Dashlane", "密码框的 CSS 怎么写", "密码框宽 320px，圆角 8px", "密码强度怎么算", "密码管理器：Bitwarden 好用吗", "1Password 和 LastPass 哪个好", "密码管理软件要不要花钱", "a password manager for a family of 5", "密码管理器 v2 和 A2 两版",
+    "2023 款 iPad 的锁屏密码", "11/30 改过密码", "周二 10:00-11:30 重置密码", "D3071 次车上的 Wi-Fi 密码", "RFC 8018 讲密码的那一节", "error 1045 是不是密码错了", "localhost:8090 要不要密码", "a user-supplied password", "username,password,role", "SQL 里 user_id 和 password 两列",
+    "密码是几位的", "密码改成指纹解锁行不行", "密码是数字加符号的", "密码换成大写和小写混着的",
+])
+def test_what_stands_before_a_password_and_is_plain_stays(text):
+    assert Pseudonymizer(Codebook(), Dictionary(), 1).apply(text) == normalize(text)
+
+
+@pytest.mark.parametrize("text, value", [("订单 605418 到了", "605418"), ("快递 77231 放在门口", "77231"), ("ticket 30718 is closed", "30718"), ("电话 63521 转 208", "63521"), ("用户名 moor_99 登录不了", "moor_99"), ("账号是 larch88", "larch88")])
+def test_a_number_with_its_own_name_gets_a_code(text, value):
+    out, p = sent(text)
+    assert [c["value"] for c in p.book.codes] == [value] and value not in out and back(p, out) == text
+
+
+@pytest.mark.parametrize("text", ["客服电话 10086", "打电话 95588 问问", "订单 12000 多个", "快递 10000 件", "order 10000 units", "订单 2026", "用户名 admin", "账号 2FA"])
+def test_quantities_and_hotlines_after_such_a_name_stay(text):
+    assert sent(text)[0] == text
+
+
+@pytest.mark.parametrize("piece", ["X9,", "密码框", "4 ", "...", "!a", "密码 4 ", "，这是密码", "KeePass 1.2."])
+def test_a_long_text_of_password_words_is_read_once(piece):
+    """很长的一段重复的话，不越看越慢，也不出错。"""
+    began = time.process_time()
+    Pseudonymizer(Codebook(), Dictionary(), 1).apply(piece * (30000 // len(piece)) + "密码")
+    assert time.process_time() - began < 20
+
+
+@pytest.mark.parametrize("text, value", [
+    ("订单 605418 的取件码", "605418"), ("快递 77231 的取件码是多少", "77231"), ("工单 88213 要我发验证码", "88213"), ("订单号 605418，取件码？", "605418"), ("order #605418, what's the pickup PIN", "605418"), ("电话 63521 的语音信箱密码", "63521"), ("账号 larch88 的密码忘了", "larch88"),
+    ("用户名 moor_99 的密码", "moor_99"), ("手机 13800138000 的锁屏密码", "13800138000"), ("moor99@example.org 的密码", "moor99@example.org"), ("192.168.7.20 的管理密码", "192.168.7.20"), ("QQ 86421357 的密码", "86421357"), ("@larch88 你的密码过期了", "@larch88"), ("尾号 4417 那张卡的密码", "4417"), ("学号 20241117 的初始密码", "20241117"),
+])
+def test_a_number_with_its_own_name_before_a_password_gets_a_code(text, value):
+    """密码前面的一串自己有名字的（订单、电话、账号），换成代号，不删。"""
+    out, p = sent(text)
+    assert SECRET not in out and [c["value"] for c in p.book.codes] == [value] and value not in out and back(p, out) == normalize(text), out
 
 
 @pytest.mark.parametrize("text, number", [("验证码发到 13800138000 了", "13800138000"), ("密码发到 138 0013 8000 了", "138 0013 8000"), ("the passcode was sent to 07700 900123", "07700 900123"), ("验证码会发到 +44 7700 900123", "+44 7700 900123")])
