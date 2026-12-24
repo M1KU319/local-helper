@@ -446,6 +446,12 @@ def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict
 ON_SCREEN = "屏幕上的字："
 
 
+def plain(text: str) -> str:
+    """记录里的字放进提示词以前过一遍：一条只占一行，提示词自己用的记号（围资料的 <<<、>>>，「本机备注」）换个样。网页、别人发来的话里照着写，也造不出提示词的结构。"""
+    text = re.sub(r"\s*[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*", " ", text)
+    return re.sub("[<＜]{3,}", lambda m: "‹" * len(m[0]), re.sub("[>＞]{3,}", lambda m: "›" * len(m[0]), text)).replace("本机备注", "本机的备注")
+
+
 def _segment_line(s: dict, now: datetime, snippet: str | None = None) -> str:
     d = s.get("description") or {}
     end = f"–{s['t_end'].astimezone(now.tzinfo):%H:%M}" if s.get("t_end") else ""
@@ -554,15 +560,16 @@ def _said(x: dict) -> tuple[str, str, str]:
 
 
 def _talk_line(rows: list[tuple[dict, str]], now: datetime) -> str:
-    """同一个对话里的几条，按时间排好的（全文索引里的一行，写多少）→ 一行。几点说的写在那句前面，和上一句同一分钟的不写。"""
+    """同一个对话里的几条，按时间排好的（全文索引里的一行，写多少）→ 一行。几点说的写在那句前面，和上一句同一分钟的不写。
+    标题到第一个「：」为止，「 / 名字：」「 / 几点」起是另一句（chat_lines 照这个拆）：标题里的「：」、一句话里自己写着的这种斜杠，换个写法。"""
     said, apps, clock = [], set(), _hm(rows[0][0]["t_event"], now)
     for x, body in rows:
         who, _, app = _said(x)
         at = _hm(x["t_event"], now)
-        said.append(("" if at == clock else f"{at} " if at[:-5] != clock[:-5] else f"{at[-5:]} ") + (f"{who}：" if who else "") + body)
+        said.append(("" if at == clock else f"{at} " if at[:-5] != clock[:-5] else f"{at[-5:]} ") + (f"{who}：" if who else "") + _NEXT.sub("/", body))
         clock = at
         apps.add(app)
-    return f"{_hm(rows[0][0]['t_event'], now)} 消息｜{'、'.join(sorted(apps - {''}))}｜{rows[0][0]['title'] or ''}：" + " / ".join(said)
+    return f"{_hm(rows[0][0]['t_event'], now)} 消息｜{'、'.join(sorted(apps - {''}))}｜{(rows[0][0]['title'] or '').replace('：', ':')}：" + " / ".join(said)
 
 
 def _near(conn: Connection, source: str, ext_id: str, at: datetime) -> list[dict]:
@@ -913,7 +920,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     room = MATERIALS if after is None else OPEN_CHARS
     longest, took, texts = room // 2, [], []        # longest：一条最多占一半（日历的备注能有几万字）。texts：装进去的每一条的字（_grams）、是哪个窗口
     for k, (at, line, refs, *rest) in items.items():
-        day = at.astimezone(now.tzinfo).date()
+        line, day = plain(line), at.astimezone(now.tzinfo).date()
         head, sep, shown = line.partition(ON_SCREEN)
         grams, window = _grams(shown if sep else line), head.split("：")[0].split(" ", 3)[-1] if sep else ""
         if sep and (same := next((i for i, (g, _) in enumerate(texts) if len(grams & g) >= 0.8 * len(grams)), None)) is not None:
@@ -992,7 +999,7 @@ def check_prepare(ans: dict, facts: set[str] | None = None) -> dict:
     """facts：给它看了的关于你的事的编号（没给是 None：回答里没有 facts）。挑出的只认这几个。"""
     if not ans["question"].strip():
         raise BadAnswer(f"改写的问题是空的：{json.dumps(ans, ensure_ascii=False)[:500]}")
-    return {"materials": [x.strip() for x in ans["materials"] if x.strip()], "question": ans["question"].strip(),
+    return {"materials": [plain(x.strip()) for x in ans["materials"] if x.strip()], "question": ans["question"].strip(),
             "entities": [{"text": x["text"].strip(), "type": x["type"].strip()} for x in ans["entities"] if x["text"].strip()],
             "facts": [x for x in dict.fromkeys(ans["facts"]) if x in facts] if facts is not None else []}
 
@@ -1178,7 +1185,7 @@ def local_prompt(now: datetime, history: str, question: str, materials: str, fac
                  note: str | None, span: str | None = None, reminders: list[str] = (), opened: str | None = None) -> str:
     """只在本机答的提示词：他的原话、原始的资料（真名）、关于他的事、习惯（程序照办的那几条不放，memory.for_model）、
     他的提醒清单（corrections.reminders）、程序从他的话里算出的那段时间（span）。opened：它要打开看的那几条的全文（Gateway.open），给了就是第二次问。"""
-    memory = "".join(f"{title}：\n<<<\n" + "\n".join(f"- {x}" for x in xs) + "\n>>>\n"
+    memory = "".join(f"{title}：\n<<<\n" + "\n".join(f"- {plain(x)}" for x in xs) + "\n>>>\n"
                      for title, xs in (("他的提醒清单（程序列的）", reminders), ("关于他的事（他自己在电脑上记下的，用得上就用）", facts),
                                        ("他的习惯（照着办）", habits)) if xs)
     return LOCAL.format(now=_now(now), calendar=when.calendar(now), history=history, question=question,
@@ -1204,6 +1211,7 @@ def _span(plan: dict, now: datetime) -> str | None:
 _DAY = r"(?:\d{4}-)?\d\d-\d\d 周. "                  # _hm 写的日子：不是今年的带年份
 _CHAT = re.compile(rf"^\[\d+\] {_DAY}(\d\d:\d\d) 消息｜[^｜]*｜([^：]*)：(.*)", re.M)
 _PIECE = re.compile(rf"(?:(?:{_DAY})?(\d\d:\d\d) )?" r"(?:([^：/「」\s]{1,20})：)?(.*)")
+_NEXT = re.compile(rf" / (?=(?:{_DAY})?\d\d:\d\d |[^：/「」\s]{{1,20}}：)")          # 一句话里自己写着的，看着像另一句开头
 _QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(](?:[\d\s月日号周星期一二三四五六天，,-]*[\s日号，,一二三四五六天])?)((?<![\d:])\d{1,2}:\d\d)(?=\s*[）)，,说发]))?")
 _DENIED = re.compile(r"\s*[，,：:]?\s*(?:[?？]|吗|不是|没)")       # 引的话后面跟着这些：在问，或者说不是
 _SAYS = r"(?:说|问|回|答|发|讲|写|提)"
@@ -1453,7 +1461,7 @@ class Gateway:
                         rows[j] = near[j], query.best_part(_said(near[j])[1], weights, room)[1]
                         room -= len(rows[j][1])
                     rows = [rows[j] for j in sorted(rows)]
-                    lines.append(f"[{n}] {_talk_line(rows, t_event)}")
+                    lines.append(f"[{n}] {plain(_talk_line(rows, t_event))}")
                     new += [{"kind": MESSAGE, "seq": y["seq"], "t": y["t_event"].isoformat(), "n": n} for y, _ in rows]
                 else:
                     head = "屏幕" if kind in (SEGMENT, DESCRIPTION) else LABELS.get(kind, kind)
@@ -1517,7 +1525,7 @@ class Gateway:
         # 4. 挑出并压缩资料、改写提问、列出实体（屏幕上认出的专有名词列给它判断）
         ans, rec["usage"]["prepare"], _ = self.vision.ask([{"type": "text", "text": (PREPARE_FACTS if facts else PREPARE).format(
             now=now, history=history, question=question, materials=rec["local_materials"],
-            seen="、".join(rec["seen"][:SEEN]) or "（没有）", types="、".join(ENTITY_TYPES),
+            seen=plain("、".join(rec["seen"][:SEEN])) or "（没有）", types="、".join(ENTITY_TYPES),
             facts="\n".join(f"{e['id']}：{e['line']}" for e in facts or []))}], 4096, abort,
             schema=PREPARE_FACTS_SCHEMA if facts else PREPARE_SCHEMA)
         prep = check_prepare(ans, {e["id"] for e in facts} if facts else None)
