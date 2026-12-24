@@ -9,6 +9,7 @@ import threading
 from datetime import datetime, timedelta
 
 import httpx
+import judged
 import pytest
 from conftest import note
 from late import everywhere
@@ -55,6 +56,7 @@ def nowhere(env, tmp_path, *words: str) -> None:
 def moved(lh, c) -> datetime:                # noqa: F811
     """口述备忘里听出来的提醒「去港口拿包裹」，在“秘书”对话第 1 轮改了时间，发给了云端：备注里写着它。返回备忘的时刻。"""
     _, t = heard(lh, c, "去港口拿包裹")
+    judged.memos(lh.env)
     lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{**retimed("r1", "后天下午四点"), "what": None, "reason": None}]}
     chat(lh, c, INBOX, "那条提醒改到后天下午四点", cloud=["好的。"])
     lh.local.correct = False
@@ -298,8 +300,8 @@ def two_turns(lh, c, conv: str) -> None:     # noqa: F811
 
 
 def test_a_turn_that_used_what_was_erased_is_not_history_any_more(lh, env):       # noqa: F811
-    """不带 --turns 删了那条笔记：用过它的那一轮、带着那一轮发过的后面几轮，都不再放进发给云端的历史；删了以后问的照常带。
-    删的是没用到的一条：照常带。"""
+    """不带 --turns 删了那条笔记：用过它的那一轮、看着那一轮写的后面一轮，都不再放进发给云端的历史，改写问题的那一步也看不见；删了以后问的照常带。
+    删的是没用到的一条：照常带。本机答的时候照旧看得到。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
     something_else(env)
@@ -308,34 +310,50 @@ def test_a_turn_that_used_what_was_erased_is_not_history_any_more(lh, env):     
     assert forget_notes(env, 1)["turns"]["erased"] is False
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
     assert head(env, conv, 4)["outgoing"]["history"] == [] and WORD not in str(lh.cloud.bodies[-1]) and "第二层" not in str(lh.cloud.bodies[-1])
+    assert "问：第几层" not in lh.local.asked("改写")[-1] and "问：第几层" in lh.local.asked("定下怎么查")[-1]
     chat(lh, c, conv, "那几号了", cloud=["二十三号。"])
     assert head(env, conv, 5)["outgoing"]["history"] == [4]
 
 
+def test_a_turn_that_was_not_shown_it_stays_in_the_history(lh, env):               # noqa: F811
+    """用过那条笔记的一轮扣着没发，后面一轮写的时候没给看过它：删了笔记，后面那一轮照常带。"""
+    c, conv = lh.client(), uid()
+    looked_up(lh, c, conv)
+    lh.local.span = ("2026-12-10T00:00", "2026-12-11T00:00")                  # 后面几问查的是另一天
+    chat(lh, c, conv, "现在几点", cloud=["三点。"])
+    p = head(env, conv, 2)
+    assert (p["history"], p["shown"], p["found"]) == ([1], [], [])
+    forget_notes(env, 1)
+    chat(lh, c, conv, "那几号了", cloud=["二十三号。"])
+    assert head(env, conv, 3)["outgoing"]["history"] == [2]
+
+
 def test_erased_while_the_next_turn_is_on_its_way_out(lh, env, monkeypatch):       # noqa: F811
-    """全文拼好了、还没发出去，前面一轮用过的那条笔记删了：发的时候不带那两轮。"""
+    """问题改写完了、还没发出去，前面一轮用过的那条笔记删了：改写的问题里有它的字，停下，什么都不发、不写。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
     first_erase(monkeypatch, gateway.Gateway, "_send_off", lambda: forget_notes(env, 1))
-    chat(lh, c, conv, "左边还是右边", cloud=["左边。"])
-    p = head(env, conv, 3)
-    assert p["outgoing"]["history"] == [] and p["outgoing"]["messages"] == lh.cloud.bodies[-1]["messages"] and WORD not in str(p["outgoing"])
+    lh.local.prepare = {"materials": [], "question": f"{WORD}第二层的柜子是左边还是右边", "entities": []}
+    assert follow(c.send(conv, uid(), "左边还是右边"))["end"]["error"] == "erased"
+    assert lh.cloud.calls == 2 and gone(env, conv, 3)
 
 
 @pytest.mark.parametrize("when", ["点以前", "名字查完、还没发"])
-def test_a_kept_turn_goes_without_the_turns_that_used_what_was_erased(lh, env, monkeypatch, when):   # noqa: F811
-    """留着没发的那一轮自己什么都没查，它带着的前两轮用过那条笔记：删了笔记再点，发，不带那两轮。"""
+def test_a_kept_turn_written_from_one_that_used_what_was_erased(lh, env, monkeypatch, when):   # noqa: F811
+    """留着没发的那一轮自己什么都没查，可改写它的时候看着前一轮，把那条笔记里的字写了进来：删了笔记，再点就不发。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
-    chat(lh, c, conv, "我这个月工资到了没")
-    assert head(env, conv, 3)["held"]["history"] == [1, 2]
+    lh.local.answers["改写"] = {"materials": [], "question": f"我存{WORD}第二层柜子的工资到了没", "entities": []}
+    chat(lh, c, conv, "我的工资到了没")
+    p = head(env, conv, 3)
+    assert (p["shown"], p["held"]["history"]) == ([1, 2], [1, 2]) and WORD in p["held"]["messages"][-1]["content"]
     if when == "点以前":
         forget_notes(env, 1)
     else:
         first_erase(monkeypatch, gateway.Gateway, "_resending", lambda: forget_notes(env, 1))
-    answered_by_cloud(lh, c, conv, 3, card(lh)["learn_id"], "once", ["到了。"])
-    p = head(env, conv, 3)
-    assert p["outgoing"]["history"] == [] and p["outgoing"]["messages"] == lh.cloud.bodies[-1]["messages"] and WORD not in str(p["outgoing"])
+    lid = card(lh)["learn_id"]
+    c.learn(lid, answer="once")
+    refused(lh, c, conv, 3, lid, gateway.GONE, 2)
 
 
 T1 = datetime.fromisoformat("2026-12-01T00:00:00+00:00")
@@ -476,7 +494,7 @@ def test_his_words_cannot_close_the_quotes_around_them(lh, env):         # noqa:
 
 
 def test_the_fields_of_a_turn_that_hold_no_words(lh, env):               # noqa: F811
-    """这几样只有类的名字、编号、写死的几句：删什么都不用擦它们。"""
+    """这几样只有类的名字、编号、文件名、写死的几句：删什么都不用擦它们。"""
     c, conv = lh.client(), uid()
     c.set_consent("health", True)
     chat(lh, c, conv, "健康的事别发给云端，药在港口")
@@ -484,7 +502,8 @@ def test_the_fields_of_a_turn_that_hold_no_words(lh, env):               # noqa:
     assert p["stay"] == "now" and p["paused"] == ["health"]
     lid = looked_up(lh, c, conv := uid())
     p = head(env, conv, 1)
-    assert set(p["quoted"]) | set(p["drawn"]) <= set(sensitive.TOPICS) and all(isinstance(n, int) for n in p["withheld"]) and p["memory"]["left"] == []
+    assert all(isinstance(n, int) for n in [*p["withheld"], *p["shown"], *p["history"]]) and p["memory"]["left"] == [] and p["unread"] == [] and p["heeded"] is True
+    assert p["from"]["turns"] == p["from"]["errands"] == p["from"]["memos"] == [] and {k for x in p["from"]["used"] for k in x} == {"kind", "seq", "t", "since"}
     c.learn(lid, answer="never")
     assert WORD not in json.dumps(c.consent(), ensure_ascii=False)
     assert holding(env, WORD).keys() <= {"gateway.turn", "chat.message", "chat.conversation", "note"}

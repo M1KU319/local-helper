@@ -13,14 +13,16 @@
             亲手改的：在文件里，或在 App「记住的事」那一页）、written（你亲手写的，同样两处）、learned（你答了“以后都
             这样吗”，learn.py，带那次的编号）
   said_in   这一条是在哪一轮说的（App 在那一轮下面显示“记下了”；又说了一遍是最新那一轮）；亲手写的、学来的没有
+  seen      这一条的内容出自哪里（consent.pack）：说过它的每一轮、每一件办的事，它换掉的旧的那条的也算。只加不换，你改了字也还在；
+            亲手新写的是空的。有一处不能发，这一条就不发（consent.carried）
   status    active（在用）、replaced（被 replaced_by 那一条换掉了）、removed（不用了：removed_by 是 undo（你撤销了“记下了”）、
             file（你在文件里删了这一行）或 app（你在 App 那一页点了“不用了”））
   cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、app（App 那一页，
             带设备）、undo（撤销“记下了”，带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
 一句里说到“发不发出去”：照样记，不发云端；它说的那几类的授权停下来（consent.pause）。先按词认（sensitive.says_out，写进总账时，
-append）；词没认出来的一条一条问本机模型（对话、办事时说的，写的时候就问；别的由 heed 问）。有一条还没看过、没填好（unseen）：
-打开着的授权这会儿都不算数（consent.sendable）。授权打开只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
+append）；词没认出来的一条一条问本机模型（对话、办事时说的，写的时候就问；别的由 heed 问）。有一条还没看过、没填好（unseen），
+或者有一个文件没读成（unread）：打开着的授权这会儿都不算数（consent.sendable）。授权打开只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
 Obsidian 的块编号（^f12），文件最末一行是版次（handfile.py，「%% 第 42 版 %%」）。每一版写了哪几条记在表 memory_exports 里
@@ -28,7 +30,8 @@ Obsidian 的块编号（^f12），文件最末一行是版次（handfile.py，�
 edited，少了的标成 removed（file），没编号的新行建一条 written；那一版以后程序才加的，你还没见过，不算你删的。然后重写文件（给新行加上
 编号）。断在哪一步，下次读回的结果都一样。你写的字一个都不丢：认不出的写法也当成一条。改、删的是它记下的（你说的、学来的）：
 另写一条更正记录（corrections.py）；删了又写回来，那条更正不再算数。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件
-以前、App 取「记住的事」那一页时；8090 的问答（/v1/gateway/ask）和两个读接口用以前也读回。
+以前、App 取「记住的事」那一页时；8090 的问答（/v1/gateway/ask）和两个读接口用以前也读回；网关一轮开头、发给云端重答以前、./do 问
+Gemini 以前读回一次（unread），有没读成的就不照打开着的授权发。
 读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改。填 values（fill）另外做，不挡着一轮回答：入口有一个后台任务，
 读回、改了记忆就叫醒它（server.fills），心跳自己填一次；问本地模型时不拿着锁。
 App 那一页改一句、去掉、加一条（edit、add）：等于在文件里改这一行、删这一行、加一行，和读回走同一段（rewritten、dropped、written）。
@@ -56,6 +59,7 @@ from psycopg_pool import ConnectionPool
 
 from .. import handfile, sensitive
 from ..blobstore import BlobStore
+from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import normalize
 from ..vision import BadAnswer, schema
@@ -147,9 +151,10 @@ def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
     return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT]
 
 
-def unseen(conn: Connection) -> bool:
-    """在用的记住的事里有没有还没看过的：没看过有没有别往外说的意思，或者里面的名字还在填（填了 TRIES 次没填上的不等了，它自己照旧不发）。"""
-    return any(e.get("hush") is None or filling(e) for e in active(conn))
+def unseen(conn: Connection, after: int = 0) -> bool:
+    """在用的记住的事里有没有还没看过的：没看过有没有别往外说的意思，或者里面的名字还在填（填了 TRIES 次没填上的不等了，它自己照旧不发）。
+    after：只看总账这一行以后写的。"""
+    return any(e["seq"] > after and (e.get("hush") is None or filling(e)) for e in active(conn))
 
 
 def filling(e: dict) -> bool:
@@ -189,13 +194,25 @@ def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | 
         rule: dict | None = None, hush: bool | None = None) -> dict:
     return ledger.record(kind, mid, {
         "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "hush": hush, "origin": origin,
-        "said_in": said_in, "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
+        "said_in": said_in, "seen": consent.pack(consent.born(origin)), "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
         "model": model, "prompt": prompt}, t)
 
 
 def version(e: dict, changes: dict, cause: dict, t: int) -> dict:
+    """这一条的下一版。又说了一遍的（changes 里换了 origin 的），出处加上这一处，以前的都留着；你改了字的，出处照旧。"""
     p = {k: v for k, v in e.items() if k not in ("id", "kind", "seq", "changed_ms")}
-    return ledger.record(e["kind"], e["id"], {**p, **changes, "cause": cause}, t)
+    more = consent.born(changes["origin"]) if changes.get("origin", {}).get("by") == "said" else set()
+    return ledger.record(e["kind"], e["id"], {**p, **changes, "seen": consent.pack(consent.told_in(e) | more), "cause": cause}, t)
+
+
+def _heirs(recs: list[dict]) -> list[dict]:
+    """一批里新记的一条换掉了旧的一条：它是看着旧的那条写的，旧的出处也是它的。"""
+    old: dict[str, set] = {}
+    for r in recs:
+        if r["kind"] in KINDS and r["payload"]["status"] == "replaced":
+            old.setdefault(r["payload"]["replaced_by"], set()).update(consent.told_in(r["payload"]))
+    return [{**r, "payload": {**r["payload"], "seen": consent.pack(consent.told_in(r["payload"]) | old[r["ext_id"]])}}
+            if r["kind"] in KINDS and r["ext_id"] in old else r for r in recs]
 
 
 def replacing(entries: list[dict], mid: str, rule: dict | None, cause: dict, t: int) -> list[dict]:
@@ -230,7 +247,7 @@ def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     """一批写进总账（调用方在 conn.transaction() 里）。写下的一句（新的、改了字的、又说了一遍的）说到“发不发出去”：
     它说的那几类授权在同一个事务里停下来。填 values、记 hush 的那几版字没变，不算。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-    seqs = ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes) if recs else []
+    seqs = ledger.append(conn, files.blobs, SERVER, _heirs(recs), files.max_bytes) if recs else []
     for r in recs:
         p = r["payload"]
         if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and (p.get("hush") or sensitive.says_out(p["line"])):
@@ -449,7 +466,7 @@ def pull(files: Files, conn: Connection) -> dict[str, str | None]:
     """读回两个文件（拿着锁），返回读到的全文；文件不在：不读，是 None。写总账和记下读到了什么在同一个事务里：后面的事没做成、
     文件没重写，下次也不会把同一处再读一遍。不是文字的那个文件（handfile.Unreadable）：入口不读它，返回里也没有它，push 就不去盖它；
     说给用户听，等他改好（带着原来的版次，照样读得回），另一个文件、App 那一页照常。不能说给他听的（删除命令、8090）：报错，不往下做。"""
-    t, texts = ledger.now_ms(), {}
+    texts = {}
     for kind in KINDS:
         path = files.path(kind)
         try:
@@ -458,11 +475,41 @@ def pull(files: Files, conn: Connection) -> dict[str, str | None]:
             if files.tell is None:
                 raise
             files.tell(f"memory_unreadable:{TYPE[kind]}", f"{e}。里面的改动我读不到，也没去动它：改好再存一次就行")
+    _take(files, conn, texts)
+    return texts
+
+
+def _take(files: Files, conn: Connection, texts: dict[str, str | None]) -> None:
+    """读到的两个文件的全文记进总账（拿着锁）。"""
+    t = ledger.now_ms()
     with writing(conn):
         ids = Ids(conn)
         recs = [r for kind, text in texts.items() if text is not None for r in read_back(conn, kind, text, ids, t)]
         append(files, conn, recs)
-    return texts
+
+
+def unread(files: Files) -> list[str]:
+    """往外发以前读回两个文件，返回没读成的那几个的名字（consent.waiting）：里面可能刚写了别往外发。不管什么原因：不是文字、没有权限、
+    写出去过的文件不在了；读到了却记不进总账的，两个都算。原因写进日志，什么都不抛。"""
+    texts, bad = {}, []
+    try:
+        with locked(files.pool) as conn:
+            with conn.transaction():
+                placed = {r["kind"] for r in conn.execute("SELECT DISTINCT kind FROM memory_exports WHERE placed")}
+            for kind in KINDS:
+                try:
+                    texts[kind] = handfile.read(files.path(kind))
+                except FileNotFoundError:
+                    if kind in placed:
+                        bad.append(kind)
+                except (OSError, handfile.Unreadable) as e:
+                    log.warning("%s 没读成：%s", files.path(kind).name, where(e))
+                    bad.append(kind)
+            _take(files, conn, texts)
+    except Exception as e:  # noqa: BLE001 —— 没读回就不能照开着的授权发，这一轮照常在本机答
+        log.error("读回记忆的两个文件：%s", where(e))
+        bad = KINDS
+    return [files.path(kind).name for kind in bad]
 
 
 def push(files: Files, conn: Connection) -> None:
@@ -540,12 +587,12 @@ def hushed(vision, line: str, abort=None) -> bool:
     try:
         return sensitive.hush(vision, line, abort)
     except BadAnswer as e:
-        log.warning("记住的一条：%s", e)
+        log.warning("记住的一条，认它有没有别往外说的意思：%s", where(e))
         return True
 
 
 def heed(files: Files, vision) -> None:
-    """在用、还没看过的条目，一条一条看（hushed），记在这一条的 hush 上。有：它说的那几类停下来，写它以后他又亲手打开的不动。
+    """在用、还没看过的条目，一条一条看（hushed），记在这一条的 hush 上。有：它说的那几类停下来，写它以后他又亲手改过的不动。
     连不上就抛出去（没看过的照旧不发）。
     问的时候不拿着锁；问完拿着锁再看，还是这一句、还没人记过就写（这一会儿填上了 values 不要紧）。"""
     with files.pool.connection() as conn:
@@ -756,8 +803,16 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
 
 # ───────────── 给 App、给本机的工具 ─────────────
 
-def local_obj(e: dict) -> dict:
-    """本机的只读工具（mcp_server.py）看到的一条：真名，不换代号。"""
+def local_objs(conn: Connection, entries: list[dict]) -> list[dict]:
+    """本机的只读工具（mcp_server.py）看到的几条：真名，不换代号。may_tell_outside：这一条的内容能不能说给外面的人、外面的模型：
+    他自己说过别往外说的、出自他说过别往外说的地方的、出自一轮有没开着的私事的、还没看过的都不能（和一轮发云端用的是同一套，
+    for_turn、consent.carried）。"""
+    ready, grants = {e["id"] for xs in for_turn(conn) for e in xs}, consent.now(conn)
+    held = consent.carried(conn, {e["id"]: consent.told_in(e) for e in entries})
+    return [{**_local_obj(e), "may_tell_outside": e["id"] in ready and not consent.shut(held[e["id"]], grants)} for e in entries]
+
+
+def _local_obj(e: dict) -> dict:
     return {"id": e["id"], "line": e["line"], **({"section": e["section"]} if e["kind"] == FACT else {}),
             **({"rule": rules.managed(e["line"], e.get("rule"), e.get("hush"))} if e["kind"] == HABIT else {}),
             "origin": ORIGINS[e["origin"]["by"]], "values_filled": e["values"] is not None,
