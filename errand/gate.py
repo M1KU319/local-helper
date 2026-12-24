@@ -1757,6 +1757,18 @@ def model() -> tuple[check.Ask, str]:
     return ask, v.model
 
 
+def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: float, think: str = "none") -> dict:
+    """问本机模型一句，同样的不问第二遍：问的是哪一样、提示词的版本、整段提示词都一样，就用 judged.jsonl 里那次的。没答上来的（断了、答得不对）照样抛出去，不记：下次还问。
+    提示词、答案怎么查，各在各的文件里。"""
+    key = {"what": what, "version": version, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+    if had := next((r for r in rows("judged.jsonl") if key.items() <= r.items()), None):
+        return had["answer"]
+    t = time.monotonic()
+    ans = model()[0](text, most, sch, think, seconds)
+    add("judged.jsonl", key | {"secs": round(time.monotonic() - t, 2), "answer": ans})
+    return ans
+
+
 def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
     """他改过主意的格：照他先后几次说的话填过不同的值，格子里现在是照最后那次的。（格，先后的（值，照他的哪句话））。
     同一次说的话里改来改去不算：那是填错了又改对，先填的多半是他说的另一格。别的格还填着旧值的也不算：说它的那条可能是那一格。"""
