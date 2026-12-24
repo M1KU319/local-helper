@@ -55,6 +55,53 @@ def sealed(env) -> list[dict]:
     return out
 
 
+# 不在 erase.BY_RECORD 里的每一张表，彻底删除为什么不照 record_seq 清它
+NOT_BY_RECORD = {
+    # 清，用别的办法
+    "records": "行留着，内容清空（erase._write）",
+    "record_blobs": "照 erase.UNLINKED 去掉：只删图的时候全文文件要留着",
+    "blobs": "没有记录在用的去掉（erase._write、drop_files）",
+    "search_docs": "erase._unindex：连按 10 分钟算的那几种",
+    "chunks": "erase._unindex",
+    "embed_cache": "erase._unindex：别的地方没有同样一段字的才去掉",
+    "name_texts": "name_scan.forget",
+    "name_lines": "name_scan.forget：别的记录里都没有的行",
+    "screen_segments": "被删的帧所在的 10 分钟当场重切（erase._clear_projected）",
+    "screen_descriptions": "对不上新片段的去掉（erase._clear_projected）",
+    "screen_summaries": "那一小时、那一天的去掉（erase._drop_summaries）",
+    "erase_scopes": "对话的标题等晚到的都到了再清（erase.clear_titles）",
+    # 没有内容：只有编号、时间、指纹、数字
+    "chat_turns": "对话、轮次、消息的编号和状态",
+    "screen_frame_video": "哪一帧在哪一段的第几帧",
+    "batches": "封存的文件叫什么、几条；文件本身去掉那几行（erase._strip）",
+    "projections": "跟到哪儿了、错误的类型和行号（projections.where）",
+    "projection_touches": "哪个来源的哪 10 分钟要重算",
+    "sources": "来源的名字、收到哪儿了",
+    "uploads": "传到一半的文件的指纹、多大",
+    "uploaded": "传完的文件的指纹",
+    "erase_files": "删除自己的：要动的文件",
+    "diary_days": "删除自己的：要重写的日子",
+    "errand_folders": "删除自己的：要删的文件夹",
+    "erased_blobs": "删除自己的：删掉的文件的指纹",
+    "tombstones": "删除自己的：拒收的编号",
+    # 不是从记录来的
+    "devices": "设备", "tokens": "令牌的指纹", "pair_codes": "配对码的指纹", "push_tokens": "推送令牌", "seen_requests": "请求的指纹",
+    "synonyms": "建表时写好的同义词", "schema_migrations": "升级到哪儿了",
+}
+
+
+def test_every_table_is_accounted_for(env):
+    """库里的每一张表，要么一行出自一条记录、删除时照 record_seq 清（erase.BY_RECORD），要么在上面写明为什么不用。
+    加了新表：想清楚里面有没有记录的内容，放进其中一边。"""
+    with env.pool.connection() as conn:
+        tables = {r["t"] for r in conn.execute("SELECT c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                                               " WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = 'public'")}
+    known = {*erase.BY_RECORD, *NOT_BY_RECORD}
+    assert tables <= known, f"没说彻底删除怎么管这几张表：{sorted(tables - known)}"
+    assert known <= tables, f"名单里写着、库里没有的表：{sorted(known - tables)}"
+    assert not set(erase.BY_RECORD) & set(NOT_BY_RECORD)
+
+
 def test_nothing_is_left_and_nothing_comes_back(lh, env, tmp_path, monkeypatch, caplog):     # noqa: F811
     left = lambda: everywhere(env, WORDS, tmp_path)      # noqa: E731
     app, c = lh.app, lh.client()
