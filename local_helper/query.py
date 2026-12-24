@@ -513,16 +513,25 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
         f" WHERE {where} ORDER BY t_start DESC NULLS LAST LIMIT %s", [*args, limit]).fetchall()
 
 
+def _stuck(cursor, name: str = "") -> list[str]:
+    """采集器的书签里还没收成的（collectors/drain.py）：是哪个文件夹、哪张表的第几个，为什么。"""
+    if not isinstance(cursor, dict):
+        return []
+    return [line for k, v in cursor.items() for line in (
+        [f"{name} {i}：{why}" for i, why in v.items()] if k == "stuck" and isinstance(v, dict) else _stuck(v, k))]
+
+
 def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
     now = datetime.now(timezone.utc)
     sources = conn.execute(
         "SELECT s.source_id, s.device_id, d.name AS device_name, s.first_received, s.last_received,"
-        " s.last_event, s.record_count FROM sources s LEFT JOIN devices d USING (device_id)"
+        " s.last_event, s.record_count, s.cursor FROM sources s LEFT JOIN devices d USING (device_id)"
         " ORDER BY s.source_id").fetchall()
     for s in sources:
         age = (now - s["last_received"]).total_seconds() / 3600 if s["last_received"] else None
         s["hours_since_last_received"] = round(age, 2) if age is not None else None
         s["stale"] = age is None or age > stale_hours
+        s["stuck"] = _stuck(s.pop("cursor"))        # 那头还有、一直没收成的；空的就是都收了
 
     head = conn.execute("SELECT COALESCE(max(seq), 0) AS head FROM records").fetchone()["head"]
     rows = {r["name"]: r for r in conn.execute("SELECT * FROM projections")}
