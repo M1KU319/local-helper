@@ -1010,7 +1010,7 @@ class Entrance:
 
     def memory_files(self) -> memory.Files:
         return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits),
-                            lambda e: self.job_error("memory", "重写记忆的两个文件", e))
+                            lambda e: self.job_error("memory", "重写记忆的两个文件", e), self.failed)
 
     def sync_memory(self) -> None:
         """读回记忆的两个文件、重写（memory.sync）。出错告诉用户（job_failed），不挡着别的活。"""

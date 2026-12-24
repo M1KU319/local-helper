@@ -443,13 +443,11 @@ class Dictionary:
 
 
 def read_dictionary(path: Path) -> tuple[str, str]:
-    """词典文件的全文：（原样，换行统一成 \\n 的）。不是 UTF-8 的、夹着 \\0 的（存到一半断了电）：读不懂。"""
+    """词典文件的全文：（原样，换行统一成 \\n 的）。"""
     try:
         raw = handfile.read(path)
-    except UnicodeDecodeError:
-        raise DictionaryError(f"词典 {path} 读不懂：不是 UTF-8 的文字") from None
-    if "\0" in raw:
-        raise DictionaryError(f"词典 {path} 读不懂：里面有不是文字的东西")
+    except handfile.Unreadable as e:
+        raise DictionaryError(f"词典 {e}") from None
     return raw, raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
