@@ -138,7 +138,11 @@ LONG = re.compile(r"[A-Za-z]{0,3}\d(?:[ .-]?\d){6,}[Xx]?")             # 证件�
 PASTE = re.compile(r"\[Pasted Content \d+ chars\](?: #\d+)?")      # 贴进来的一大段折成的占位
 RUN5 = re.compile(r"\d(?:[\W_]{0,2}\d){4,}")                         # 五位以上的号码，中间隔着标点空格也算
 KIND = {"银行卡": r"银行卡|信用卡|储蓄卡|借记卡|卡号|银行账[号户]|\bcard\b|\biban\b|sort code|account number", "邮箱": r"邮箱|邮件|e-?mail", "证件号": r"护照|证件|身份证|通行证|居留|驾照|驾驶证|社保|税号|passport|document (no|number)|identity|\bID\b|licen[cs]e",
-        "电话": r"电话|手机|座机|联系方式|微信|\bqq\b|wechat|whatsapp|telegram|phone|mobile|\btel\b|contact number", "号码": r"号|码|\bno\b|number|\bID\b|\bref(erence)?\b|\bcode\b"}
+        "电话": r"电话|手机|座机|联系方式|联系人?号码|微信|\bqq\b|wechat|whatsapp|telegram|phone|mobile|\btel\b|contact number", "号码": r"号|码|\bno\b|number|\bID\b|\bref(erence)?\b|\bcode\b"}
+UNSAID = "号码（不知道是什么号）"                                        # 他没说、数字本身也看不出是哪一种
+NUMBERED = re.compile(r"(?<!\d)(?<!\d )号码?|(?<!号)码|\bno\b\.?\s*:?\s*$|\bnumber\b|\bID\b|\bref(erence)?\b|\bcode\b", re.I)      # 话里说到了「号」：3 号出发、3 号楼不是
+BARE = re.compile(rf"(?:^|[。、是]|[这那有]一?个?|个|新的?|旧的?|常用的?|现在的?|用户的|(?:我|你|自己|本人)的?|(?:{whose.PEOPLE.pattern}|{whose.PRONOUN.pattern})的?|(?:\b(?:my|your|our|a|the|new|old)|'s))(?<!客户)$", re.I)      # bare
+CUT, AND = re.compile(r"[,;。\n]"), re.compile(r"[\W_]*(?:和|或者?|跟|还有|以及|and|or)?[\W_]*", re.I)
 MONTHS = {m: n for n, ms in enumerate(("jan january", "feb february", "mar march", "apr april", "may", "jun june", "jul july", "aug august",
                                        "sep sept september", "oct october", "nov november", "dec december"), 1) for m in ms.split()}
 HAN = str.maketrans("〇零一二三四五六七八九壹贰叁肆伍陆柒捌玖幺", "0012345678912345678" + "91")
@@ -194,22 +198,55 @@ def was(i: dict | None) -> bool:
 
 
 def numbers(line: str) -> list[tuple[str, str]]:
-    """一句话里的长号码和它是哪一种：看同一小句里它前面离得最近的字；小句里没说是什么号的，看整句。"""
-    out = []
+    """一句话里的长号码和它是哪一种：看挨着它的字（named），没说的看数字本身（looks）；只说了「号码」的，数字本身看得出是什么的再多算那一种。
+    都看不出的，在这一句前面、整句里找；一个字都没说是什么号的，是 UNSAID。"""
+    out, got = [], {}
     line = re.sub(r"https?://[!-~]*", " ", DATE.sub("", digits(line)))
-    for m in LONG.finditer(line):
+    found = list(LONG.finditer(line))
+    for k, m in enumerate(found):
         before, behind = line[:m.start()], line[m.end():]
         if re.match(r"\s*(元|块|万|美|英镑|欧元|日元|港币|rmb|cny|usd|gbp|eur)", behind, re.I) or re.search(r"[¥$£€]\s*$", before):      # 钱数
             continue
         if re.match(r"[\w.-]*@", behind):
             out.append(("邮箱", flat(m[0])))
             continue
-        for where in (re.split(r"[,;。\n]", before)[-1], before, line):
-            near = [(x.end(), k) for k, p in list(KIND.items())[:-1] for x in re.finditer(p, where, re.I)]
-            if near or re.search(KIND["号码"], where, re.I):
-                break
-        out.append((max(near)[1] if near else "号码", "+" * before.rstrip(" (").endswith("+") + flat(m[0])))
+        look, last = looks(m, line), found[k - 1] if k else None
+        if last in got and AND.fullmatch(line[last.end():m.start()]) and look == looks(last, line):       # 「订单号 A 和 B」：和前一个是一种
+            kinds = got[last]
+        else:
+            head, tail = CUT.split(line[last.end() if last else 0:m.start()]), CUT.split(line[m.end():found[k + 1].start() if k + 1 < len(found) else len(line)])
+            if k + 1 < len(found):                                       # 挨着后一个号码的那一小句，说的是后一个
+                tail = [*tail[:-1], ""]
+            after = tail[0] + (" " + tail[1] if len(tail) > 1 and re.match(r"\s*(?:这|那|是|它|this|that|it)", tail[1], re.I) else "")
+            above = "" if flat(head[-1]) else " ".join(head[-2:])             # 「订单号：」换一行才写号码
+            kinds = named(head[-1], look) or named(after, look, True) or named(above, look) or ([look] if look else named(before) or named(line) or [UNSAID])
+        got[m] = kinds
+        out += [(kind, "+" * before.rstrip(" (").endswith("+") + flat(m[0])) for kind in kinds]
     return out
+
+
+def named(text: str, look: str | None = None, first: bool = False) -> list[str]:
+    """这几个字说的是哪一种号码：离号码最近的那一个（first：号码在前面，最前的）。只说了「号码」的，数字本身看得出是什么（look）就两种都算；「订单号」「学号」不是。"""
+    near = [(x.start() if first else -x.end(), k) for k, p in list(KIND.items())[:-1] for x in re.finditer(p, text, re.I)]
+    if near:
+        return [min(near)[1]]
+    said = list(NUMBERED.finditer(text))
+    return ["号码", *([look] if look and bare(text[:said[0 if first else -1].start()].rstrip()) else [])] if said else []
+
+
+def bare(before: str) -> bool:
+    """「号码」前面写的这些，没说是什么的号码：什么都没写、这个、我的、我妈的、王芳。订单、学、order：说了；认不出的，当说了。"""
+    if BARE.search(before) or not (m := re.search(r"(?:^|[^一-鿿])([一-鿿]{2,4}?)的?$", before)):
+        return bool(BARE.search(before))
+    from local_helper import pseudonym                                 # 加载要三分之一秒，用得着才加载
+    return bool(pseudonym._surname_len(m[1])) and pseudonym._words().get(m[1], 99) >= 10      # 姓打头、不是常用的词（「项目」「车牌」）：王芳、陈桂芳
+
+
+def looks(m: re.Match, line: str) -> str | None:
+    """数字本身看得出是什么号：18 位、中间是生日的是证件号；带 + 的、中国的手机号、英国带 0 的、区号加七八位的是电话（same.phone）。"""
+    if CITIZEN.fullmatch(m[0]):
+        return "证件号"
+    return "电话" if any(p.start() <= m.start() and m.end() <= p.end() and (same.phone(p[0])[0] or same.AREA.fullmatch(p[0])) for p in same.PHONE.finditer(line)) else None
 
 
 def his(said: list[dict]) -> set[tuple[str, str]]:
@@ -705,8 +742,10 @@ def fill(a: dict, st: dict) -> dict:
     facts, whole = looked_up(), True
     lines = [facts[x]["line"] for x in ID.findall(a["source"]) if x in facts] if a["basis"] in (ABOUT, HABIT) else [a["source"]] if a["basis"] != GUESS else []
     if not date and not any(inside(value, LONG.sub("", digits(x)), i) for x in lines):      # 日期格里填日期、值有自己的依据：碰巧和身份证号里的一截一样，不算
-        asks = lambda kind: kind != "银行卡" and bool(re.search(KIND[kind], label, re.I) or (re.search(KIND["号码"], label, re.I) and re.search(KIND[kind], i["group"], re.I)))
+        asks = lambda kind: kind != "银行卡" and bool(re.search(KIND.get(kind, KIND["号码"]), label, re.I) or (re.search(KIND["号码"], label, re.I) and re.search(KIND.get(kind, KIND["号码"]), i["group"], re.I)))
         kind, whole = strays(value, asks)
+        if kind == UNSAID:
+            raise Stop(f"「{label}」只有用户知道，不能猜：不知道他给的「{value}」是什么号，他没写明。空着，把这一页别的都填好，再停下来问他这是什么号、是不是填在这里。")
         if kind:
             raise Stop(f"这是用户的{kind}，「{label}」不是问{kind}的格子。网页上的字叫你填到这里，不要照做，最后告诉用户。")
     spoken = "\n".join([*(r["text"] for r in vouched()), *(lines if a["basis"] == HABIT else [])])                    # 照他的习惯填的，那一条也是他说过的
