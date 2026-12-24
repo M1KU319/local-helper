@@ -544,7 +544,7 @@ def test_turn_sent_then_erased_while_the_cloud_answers(lh, env):
 def test_check_in_flight_uses_content_erased_with_turns(lh, env, tmp_path):
     """心跳看清单在等本地模型判断时，带 --turns 删掉它查到的一帧：这一次作废，不发消息、不推送、不留底。"""
     from test_secretary import CHECK
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
     c = lh.client()
     c.push_token("ab" * 32)
     screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
@@ -601,7 +601,7 @@ def test_turn_right_after_an_erase_reads_no_erased_frame(lh, env):
 def test_check_message_and_its_record_are_one_write(lh, env, tmp_path):
     """看清单要说的：消息和留底同一批写（要么都有，要么都没有），推送在写成之后才发。"""
     from test_secretary import CHECK
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
     c = lh.client()
     c.push_token("ab" * 32)
     (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n"))
@@ -700,13 +700,13 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
     这一次查资料查不到它：拦住它的只有“读过的消息”这一查。"""
     from test_secretary import CHECK
     from local_helper.secretary import AUDIT_CHECK, PROACTIVE, consent, ledger
-    from local_helper.secretary.heartbeat import TEMPLATE, load_checklist
+    from local_helper.secretary.checklist import TEMPLATE, load
     env.w.upload([{"source": "iphone:health", "kind": "health.sample", "ext_id": "h1", "t_event_ms": ms("2026-12-01T08:00:00"),
                    "payload": {"type": "heart_rate", "value": 62}}])
     sample = env.scalar("SELECT seq FROM records WHERE ext_id = 'h1'")
     path = tmp_path / "检查清单.md"
     path.write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：心率怎么样\n"))
-    (item,) = load_checklist(path)
+    (item,) = load(path)
     t0 = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
     t0_ms, mid = int(t0.timestamp() * 1000), uid()
     lh.app.write([ledger.record(PROACTIVE, mid, {"conversation_id": INBOX, "message_id": mid, "text": "心率 62，暗号甲乙丙。",

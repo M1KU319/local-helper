@@ -65,7 +65,7 @@ from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..vision import BadAnswer, ModelUnavailable, Rejected, asking, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, consent, correct, corrections, decisions, errands,
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, checklist, consent, correct, corrections, decisions, errands,
                followups, heartbeat, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
@@ -373,6 +373,7 @@ class Entrance:
         self.say_lock, self.fail_lock, self.beat_lock = threading.Lock(), threading.Lock(), threading.Lock()
         self.resending: set[tuple[str, int]] = set()          # 正在发给云端重答的那几轮
         self.resend_lock = threading.Lock()
+        self.line_lock = threading.Lock()            # 认检查清单上的一行（consent.line）
         self.health = heartbeat.Health()
         self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起连不上、为什么
         self.warming = False                                  # 向量模型正在热身
@@ -1508,7 +1509,7 @@ class Entrance:
                     steps.missed(self, job["record_seq"], f"{job['audio_sha256']}/finish", e)
 
     async def errands(self) -> None:
-        """办的事（./do）进了总账的，一条一条读（errands.py）；他在 App、命令行里打的，一句一句认（consent.listen）。有新记录就醒；最多 60 秒看一次。"""
+        """办的事（./do）进了总账的，一条一条读（errands.py）；他在 App、命令行里打的，写在检查清单上的，一句一句认（hear_typed）。有新记录就醒；最多 60 秒看一次。"""
         while True:
             changed = self.changed_event()
             await asyncio.to_thread(self.hear_typed)
@@ -1519,18 +1520,18 @@ class Entrance:
                 pass
 
     def hear_typed(self) -> None:
-        """他打的、词没认出来的，问本机模型说没说别往外说。问不成的留着，出自它的不发。"""
-        while (r := consent.unheard(self)) is not None:
-            try:
-                consent.listen(self, r)
-            except ModelUnavailable as e:
-                self.model_failed(e)
-                return
-            except gateway.Erased:
-                log.info("认他打的一句的时候有记录被彻底删了：什么都没写")
-            except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
-                self.job_error("typed", "认你打的一句", e)
-                return
+        """他打的（consent.listen）、写在检查清单上的（checklist.hear），词没认出来的，问本机模型说没说别往外说。问不成的留着，出自它的不发。"""
+        try:
+            while (r := consent.unheard(self)) is not None:
+                try:
+                    consent.listen(self, r)
+                except gateway.Erased:
+                    log.info("认他打的一句的时候有记录被彻底删了：什么都没写")
+            checklist.hear(self)
+        except ModelUnavailable as e:
+            self.model_failed(e)
+        except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
+            self.job_error("typed", "认你打的一句", e)
 
     def read_errands(self) -> None:
         """读到没有等着的为止。哪一条没读成：过几分钟再读它，先读别的（errands.read）。"""

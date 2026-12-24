@@ -25,7 +25,8 @@ from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, ledger, when
 from local_helper.secretary.client import ApiError, follow
-from local_helper.secretary.heartbeat import TEMPLATE, Health
+from local_helper.secretary.checklist import TEMPLATE
+from local_helper.secretary.heartbeat import Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
 
@@ -1204,7 +1205,7 @@ def test_turns_are_capped(lh):
 
 def test_second_entrance_on_the_same_database_exits(lh, env, tmp_path):
     other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary"), dictionary=str(tmp_path / "词典.md"),
-                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md")))
+                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"), checklist=str(tmp_path / "检查清单.md")))
     with pytest.raises(RuntimeError, match="已经有一个入口"):
         asyncio.run(other.startup())
     other.lock.close()
