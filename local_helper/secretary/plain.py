@@ -244,7 +244,7 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
     别人说的、让的、想的不算（「我妈让我把看牙取消」）；others：给模型看过的别的几条的内容；
     repeated：这一条是重复的；also：这一条同时还要改的另一处摘出来的字（「换成买豆浆，放到周五」）。"""
     t, cs = clauses(text)
-    if but := next((c.text for c in cs if _spared(c.text, base)), None):
+    if but := next((c.text for c in cs if _spared(c.text, base, phrase.norm(when or "") if action == "retime" else "")), None):
         return but
     line, others, act = phrase.norm(line), [phrase.norm(o) for o in others], ACT[action]
     about, news = _about(cs, line, others), phrase.norm(what or "")
@@ -302,11 +302,10 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
     return None
 
 
-def _spared(x: str, base: date) -> bool:
-    """这一小句说了除掉什么，除掉的不是日子：「看牙以外的都取消」「除了那两条都取消」，说的正好不是它。「周末除外」由 phrase 去接。"""
-    days = [w for w in phrase.words(x, base) if w.kind in phrase.TIME and w.kind not in "UO"]
-    return any(rest(m["what"], _WORDS, base) if m["what"] else not any(m.end() == w.a if m["but"] else w.b == m.start() for w in days)
-               for m in re.finditer("除[了去开](?P<what>[^,]{1,20}?)[以之]外|(?P<but>除[了去开])|[以之除]外", x))
+def _spared(x: str, base: date, new: str) -> bool:
+    """这一小句说了除掉什么：「看牙以外的都取消」「除了那两条都取消」「周一以外的都取消」，说的正好不是它。new：改时间的，摘出来的时间；
+    除掉的几个字在里面的（重复的改成「每天九点，周末除外」）由 phrase 去接。"""
+    return any(m[0] not in new for m in re.finditer("除[了去开]|[以之除]外|除(?!夕)[^,]{1,8}外", x))
 
 
 def was(x: str, action: str) -> bool:
