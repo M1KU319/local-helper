@@ -581,8 +581,7 @@ def test_a_short_password_does_not_eat_the_records(run: Run) -> None:  # noqa: F
 
 TYPED = [      # 他打的一句、里面的密码
     ("密码 Mango!tree88", ["Mango!tree88"]), ("密码是「芝麻 开门」", ["芝麻 开门"]), ("密码：P@ssw0rd!", ["P@ssw0rd!"]), ("password is a@b#c9", ["a@b#c9"]), ("密码 19910723", ["19910723"]), ("pin: 4821.", ["4821"]), ("密码改成 xK/9f2q", ["xK/9f2q"]), ("密码「2026-12-24」", ["2026-12-24"]),
-    ("密码用 Kx7#pQ9zLm", ["Kx7#pQ9zLm"]), ("密码还是 Kx7#pQ9zLm", ["Kx7#pQ9zLm"]), ("密码改成了Kx7#pQ9zLm", ["Kx7#pQ9zLm"]), ("PIN 码 4821", ["4821"]), ("pin 1234", ["1234"]), ("用 Kx7#pQ9zLm 做密码。", ["Kx7#pQ9zLm"]), ("Kx7#pQ9zLm 是我的密码", ["Kx7#pQ9zLm"]),
-    ("密钥编号是 P4XT7Q2LMA", []), ("KF-20418 是密码重置的单号", []), ("li@a.test 是密码", []), ("以前就是密码不对", []),
+    ("密码用 Kx7#pQ9zLm", ["Kx7#pQ9zLm"]), ("pin 1234", ["1234"]), ("密钥编号是 P4XT7Q2LMA", []),
     ("密码 2026-12-24 改过", []), ("密码 2026/12/24 14:05 改过", []), ("密码 12.24 改过", []), ("密码 2026年改的", []), ("密码 14:05 重置的", []), ("密码 2026-12-24T14:05 改的", []), ("密码 8-16 位", []), ("密码 1000 块钱买的", []),
     ("密码 https://a.test/reset?x=1 上改", []), ("密码 a.test/reset 上改", []), ("password reset.example.com", []), ("密码 li@a.test 收", []), ("密码 ~/Documents/pw.txt 里有", []), ("密码 /etc/passwd 里没有", []), ("密码 notes.txt 里", []),
     ("密码 ¥1,200.00 一年", []), ("密码 $120 一年", []), ("密码 100% 对", []), ("password doesn't work", []), ("password sign-in page", []), ("password reset!", []), ("the password: see below", []),

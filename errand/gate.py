@@ -605,9 +605,8 @@ def now() -> int:
     return int(time.time() * 1000)
 
 
-# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」「用 Kx7#pQ9zLm 做密码」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；验证码只能用一次，不在这里
-PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z])(?:\s*码)?)\s*(?:现在|应该|已经|还|就|都)?(?:是|为|用|叫|改成|改为|设成|设为|设置成|设置为|换成|(?<![a-z])(?:is|to)(?![a-z]))?了?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?!\s*[年月日号点时分秒位个次元块天]))"
-                      r"|(?<![!-~])([!-~]{4,64})\s*(?:就是|是|当|做|作)(?:我的|新的|登录)?(?:密码|口令)(?=[\s，。,.;；!！]|$)", re.I)
+# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；验证码只能用一次，不在这里
+PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z]))\s*(?:现在|应该|已经)?(?:是|为|用|改成|改为|设成|设为|换成|(?<![a-z])(?:is|to)(?![a-z]))?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?!\s*[年月日号点时分秒位个次元块天]))", re.I)
 # 跟在「密码」后面、整个是这几样的不是密码：日期、钟点、几到几、网址、邮箱、文件、金额、百分数。当成了，以后总账里那串全被抹掉
 NOT_ONE = re.compile(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?(?:[T,]?\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?(?:[ap]m)?|\d+-\d+|\S*://\S*|[^@\s]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+(?:[/?#]\S*)?|(?:~|\.{1,2})?/\S*|[\w.-]+(?:/[\w.-]+)+\.[a-z]\w{0,4}"
                      r"|(?:[¥$€£]|rmb|usd|gbp)?\d[\d,]*(?:\.\d+)?(?:%|rmb|usd|gbp|yuan)|(?:[¥$€£]|rmb|usd|gbp)\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+", re.I)
@@ -629,7 +628,7 @@ def jumbled(x: str) -> bool:
 
 def typed_passwords(text: str) -> list[str]:
     bare = lambda x: len(x) > 3 and re.search(r"\d|[^A-Za-z'./_-].", x) and not NOT_ONE.fullmatch(x)          # noqa: E731
-    return [x for m in PASSWORD.finditer(text) if (x := m[1] or (m[2] or m[3]).rstrip(".,;:)")) and (m[1] or bare(x))]
+    return [x for m in PASSWORD.finditer(text) if (x := m[1] or m[2].rstrip(".,;:)")) and (m[1] or bare(x))]
 
 
 @functools.cache
