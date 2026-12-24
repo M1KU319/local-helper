@@ -19,6 +19,7 @@
   told_in()、reminded_in()、found_in()、corrected()、origin()  记住的一条、提醒、查到的资料、一处更正、一轮要发的那一份，各出自哪里
   drawn()、recalled()  给模型看过的几样资料、几条记住的事：它写出来的东西就出自它们，和它们自己的出处
   carried() 几样东西照出处各带着哪几类私事，不能发的是 None；shut() 照这一刻的授权能不能照常发
+  banner()  推送的横幅上写哪一句：出自他说过别往外说的，不写内容
   pack()    出处写进记录里的样子
 网关认出一轮要发的有他的私事，照授权办；有没定过的类，这一轮先只在本机答。答完（入口 work 的收尾）：
   after()   写一条决定记录（point cloud：认出了哪几类、照哪条授权）；有要问的类，在这个对话里发一张卡片（chat.proactive，
@@ -407,11 +408,12 @@ def answered(conn: Connection, rows: list[dict], p: dict) -> set[Source]:
                      *(unpack(q.get("note_from")) for q in here))
 
 
-def rounds(conn: Connection, which: set[Round], here: Round | None = None, clicked: tuple[str, int] | None = None) -> dict[Round, list[str] | None]:
+def rounds(conn: Connection, which: set[Round], here: Round | None = None, clicked: tuple[str, int] | None = None, sure: bool = False) -> dict[Round, list[str] | None]:
     """以前的几轮里他说的话，各带着哪几类私事：那一轮认出的；没配云端的时候说的没有认，是空的，发以前照样认。不能发的是 None：
       · 他在那一轮里说了别往外发的（stay），没认过他说没说的（heeded：出错了、按了停），没走到认私事那一步的，彻底删了的
       · 后来有一轮说了别往外发，它是那一轮的本机模型看得到的（HISTORY）：他指的是前面哪一轮不去猜。后来的一轮还没认过说没说的，当他说了
-    here：正在办的那一轮，不算后来的。clicked：他在哪个对话里点了“这次发”、那一下在总账里的编号：那以前后来的几轮说的，这个对话里不再算（点的在后）。"""
+    here：正在办的那一轮，不算后来的。clicked：他在哪个对话里点了“这次发”、那一下在总账里的编号：那以前后来的几轮说的，这个对话里不再算（点的在后）。
+    sure：不问能不能发，只问他真说了没有（withheld）：没认过的、删了的不当他说了。"""
     from ..gateway import HISTORY
     turns: dict[str, dict[int, dict]] = {c: {} for c, _ in which}
     for r in conn.execute(
@@ -429,37 +431,44 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
     def covers(c: str, m: int, n: int) -> bool:
         """第 m 轮说了（或者没认过说没说）别往外发，第 n 轮算不算在里面。"""
         x = turns[c][m]
-        if m <= n or (c, m) == here or x["heeded"] and x["stay"] != "now" or clicked and c == clicked[0] and x["seq"] < clicked[1]:
+        if m <= n or (c, m) == here or (sure or x["heeded"]) and x["stay"] != "now" or clicked and c == clicked[0] and x["seq"] < clicked[1]:
             return False
         done = [k for k in sorted(turns[c]) if k < m and turns[c][k]["status"] == "done"][-HISTORY:]
         return len(done) < HISTORY or n >= done[0]
 
     def has(c: str, n: int) -> list[str] | None:
         x = turns[c].get(n)
-        if x is None or x["stay"] or not x["heeded"] or any(covers(c, m, n) for m in turns[c]):
+        if x and x["stay"] or any(covers(c, m, n) for m in turns[c]):
             return None
-        return [] if x["no_cloud"] else x["found"]
+        if sure:
+            return []
+        return None if x is None or not x["heeded"] else [] if x["no_cloud"] else x["found"]
     return {(c, n): has(c, n) for c, n in which}
 
 
-def _quiet(conn: Connection, which: set[Errand | Memo]) -> set[Errand | Memo]:
-    """办的哪几件事、哪几条备忘里，他说的都认过、没有一句说了别往外发。认的结果在各自的留底里（stay）：办的事每一句一条（audit.remember），
-    备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认）。留底里没有这一项的、还没有留底的，是没认过。"""
+def _judged(conn: Connection, which: set[Errand | Memo]) -> dict[Errand | Memo, bool | None]:
+    """办的几件事、几条备忘里他说没说别往外发：有一句说了是 True，每一句都认过、都没说是 False，别的（有没认过的）是 None。认的结果在各自的留底里（stay）：
+    办的事每一句一条（audit.remember），备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认）。留底里没有这一项的、还没有留底的，是没认过。"""
     ids, memos = [x.id for x in which if isinstance(x, Errand)], [x for x in which if isinstance(x, Memo)]
-    out: set[Errand | Memo] = {Errand(r["id"]) for r in conn.execute(
-        "SELECT split_part(s.ext_id, '/', 1) AS id FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
+    out: dict[Errand | Memo, bool | None] = dict.fromkeys(which)
+    out |= {Errand(r["id"]): True if r["said"] else False if r["every"] else None for r in conn.execute(
+        "SELECT split_part(s.ext_id, '/', 1) AS id, bool_or(coalesce(a.stay = 'true', false)) AS said, bool_and(coalesce(a.stay = 'false', false)) AS every FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
         " AND split_part(ext_id, '/', 1) = ANY(%s) GROUP BY 1) s LEFT JOIN LATERAL (SELECT payload->'stay' AS stay FROM records a WHERE a.source_id = %s"
         " AND a.kind = %s AND a.device_id = %s AND a.ext_id = s.ext_id AND a.seq > s.seq AND a.erased_by IS NULL ORDER BY a.seq DESC LIMIT 1) a ON true"
-        " GROUP BY 1 HAVING bool_and(coalesce(a.stay = 'false', false))", (errand.SOURCE, errand.SAID, ids, SOURCE, AUDIT_REMEMBER, SERVER))}
+        " GROUP BY 1", (errand.SOURCE, errand.SAID, ids, SOURCE, AUDIT_REMEMBER, SERVER))}
     for x in memos:
         now = conn.execute("SELECT v.audio_sha256 AS audio FROM records r LEFT JOIN voice_transcripts v ON v.record_seq = r.seq WHERE r.source_id = %s AND r.kind = %s"
                            " AND r.ext_id = %s AND r.erased_by IS NULL ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1", (x.source, VOICE_MEMO, x.ext_id)).fetchone()
         said = {r["audio"]: r["stay"] for r in conn.execute(
             "SELECT payload->>'audio' AS audio, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
             " AND starts_with(ext_id, %s) AND erased_by IS NULL ORDER BY records.seq", (SOURCE, AUDIT_MEMO, SERVER, f"{x.source}|{x.ext_id}|"))}
-        if now and now["audio"] and said.get(now["audio"]) is False and True not in said.values():
-            out.add(x)
+        out[x] = True if True in said.values() else False if now and now["audio"] and said.get(now["audio"]) is False else None
     return out
+
+
+def _quiet(conn: Connection, which: set[Errand | Memo]) -> set[Errand | Memo]:
+    """办的哪几件事、哪几条备忘里，他说的都认过、没有一句说了别往外发。"""
+    return {x for x, said in _judged(conn, which).items() if said is False}
 
 
 def _erased(conn: Connection, used: set[Used]) -> set[Used]:
@@ -489,6 +498,24 @@ def carried(conn: Connection, things: dict, here: Round | None = None, clicked: 
         got = [of[s] for s in x - {here} if isinstance(s, tuple)]
         return None if x & bad or None in got else [k for k in TOPICS if any(k in g for g in got)]
     return {k: total(x) for k, x in things.items()}
+
+
+QUIET = "有一件事要跟你说"
+
+
+def banner(conn: Connection, message_id: str, body: str) -> str:
+    """推送的横幅、锁屏上写的那一句（push.py，每次送以前问）：别人看得到。秘书主动说的一句（message_id），出处里有一处他说过别往外说的，只写 QUIET，点开才看得到
+    全文；一轮的回答（「对话/第几轮」），他在那一轮、那个对话里说过的也是。照这一刻算：说完、还没送到的时候他才说的，也算。别的照原样（body）：
+    没说清出自哪里的、测试的那条。"""
+    conv, _, turn = message_id.partition("/")
+    if turn:
+        seen: set[Source] = {(conv, int(turn))}
+    else:
+        h = ledger.head(conn, PROACTIVE, message_id)
+        seen = unpack(h["payload"].get("seen")) if h else set()
+    kept = (None in rounds(conn, {s for s in seen if isinstance(s, tuple)}, sure=True).values()
+            or True in _judged(conn, {s for s in seen if isinstance(s, Errand | Memo)}).values())
+    return QUIET if kept else body
 
 
 def shut(topics: list[str] | None, grants: dict[str, dict]) -> bool:

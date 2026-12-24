@@ -23,7 +23,8 @@ from test_voice import FakeAsr
 
 from local_helper import erase, gateway, sensitive
 from local_helper.projections import errand
-from local_helper.secretary import HABIT, INBOX, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
+from local_helper.projections.gateway_codes import TURN
+from local_helper.secretary import GATEWAY, HABIT, INBOX, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
 from local_helper.secretary.heartbeat import TEMPLATE
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
@@ -837,6 +838,62 @@ def test_what_came_of_a_memo_that_may_go(lh, env):                       # noqa:
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'voice.memo'") == 2 and env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'") == 1
     goes_out(asked(lh, env, c, "大提琴"), "voice.transcript", "把大提琴送去修")
     assert len(lh.local.asked(HUSH)) == n + 1                                  # 只有他刚问的那一句
+
+
+# ───────────── 横幅、锁屏上的那一句 ─────────────
+
+def pushed(lh, c, n: int = 1) -> list[str]:                              # noqa: F811
+    """手机上弹出来的，每一条写着什么。"""
+    lh.wait(lambda: len(lh.apns.got) >= n)
+    return [c.open_push(x["body"])["body"] for x in lh.apns.got]
+
+
+@pytest.mark.parametrize("which", ["能发", "建的时候说了", "建完才说", "没写出处"])
+def test_the_banner_of_a_reminder(lh, env, which):                       # noqa: F811
+    """到点的提醒：出自他说过别往外说的，横幅上只写「有一件事要跟你说」，全文在对话里；送以前那一刻算，建完以后才说的也算。别的照写。"""
+    c, conv = lh.client(), uid()
+    c.push_token("ab" * 32)
+    remind(lh, ("去青栎公司谈跳槽", "明天早上8点"))
+    held = which == "建的时候说了"
+    chat(lh, c, conv, "明天早上8点提醒我去青栎公司谈跳槽" + ("，别告诉别人" if held else ""), cloud=None if held else ["好。"])
+    remind(lh)
+    if which == "建完才说":
+        chat(lh, c, conv, "刚才那件事别告诉别人")
+    [r] = reminders(env)
+    p = {**r, "due_ms": ledger.now_ms() - 1000}
+    if which == "没写出处":
+        del p["seen"]
+    lh.app.write([ledger.record(REMINDER, r["reminder_id"], p, ledger.now_ms())], since=None)
+    lh.app.fire_due()
+    [m] = proactive(env, "reminder")
+    assert "去青栎公司谈跳槽" in m["text"]
+    [body] = pushed(lh, c)
+    assert body == (consent.QUIET if which in ("建的时候说了", "建完才说") else m["summary"]) and (WORD in body) == (which in ("能发", "没写出处"))
+    lh.wait(lambda: env.scalar("SELECT payload->>'alert_body' FROM records WHERE kind = 'push.sent'") == body)
+
+
+def test_the_banner_of_a_memo_and_of_what_it_was_sent_again_as(lh, env):              # noqa: F811
+    """“记下了什么”那句出自那条备忘；第一次没送成、等着再送的时候他说了别往外说，再送的那一次只写「有一件事要跟你说」。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.apns.replies, lh.app.pusher.wait_5xx = [(500, None)], 5.0
+    chat(lh, c, conv := uid(), "青栎公司周五给信", cloud=["好的。"])
+    lh.app.say(INBOX, "heartbeat", "青栎公司给信了", "青栎公司给信了", since=None, seen={(conv, 1)})
+    assert pushed(lh, c) == ["青栎公司给信了"]
+    chat(lh, c, conv, "刚才那件事别告诉别人")
+    assert pushed(lh, c, 2) == ["青栎公司给信了", consent.QUIET]
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "给青栎公司回信", "when": "明天早上八点", "deadline": False, "repeat": None, "until": None}]}
+    recorded(lh, c, "明天早上八点给青栎公司回信，别告诉别人")
+    assert pushed(lh, c, 3)[2] == consent.QUIET
+
+
+@pytest.mark.parametrize("said", [True, False], ids=["说了", "没说"])
+def test_the_banner_of_an_answer(lh, env, said):                         # noqa: F811
+    """他不在看着的时候答完的一轮：说了别往外说的，横幅上不写回答。"""
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, GATEWAY, [ledger.record(TURN, "c1/1", {"conversation": "c1", "turn": 1, "status": "done", "heeded": True, "stay": "now" if said else None},
+                                                                  ledger.now_ms(), source=gateway.SOURCE)], 1 << 20)
+        assert consent.banner(conn, "c1/1", "周五去青栎公司") == (consent.QUIET if said else "周五去青栎公司")
 
 
 # ───────────── 秘书自己的窗口 ─────────────
