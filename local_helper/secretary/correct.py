@@ -39,7 +39,7 @@ from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when
-from .plain import lent, mentions
+from .plain import added, lent, mentions
 from .remember import own_words
 from .when import day_time
 
@@ -280,6 +280,8 @@ class Fix:
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
         self.undone: list[str] = []                  # 他说的是哪几条记住的事（撤销了的、没动问他的）
         self.kept_in: set[consent.Source] = set()    # 备注里的字还出自哪里（_beside，抄上一轮的备注）
+        self.ways: dict[str, set[consent.Source]] = {}      # 给它看过的几样（targets），各自连同出处；held：里面此刻不能发的
+        self.held: set[str] = set()
         self.since = 0                               # 从哪一刻起读的总账（_run）
         self.because: str | None = None              # 为什么看：plan、words、mention
 
@@ -303,10 +305,10 @@ class Fix:
         return "\n".join(self.lines) or None
 
     def told_in(self) -> set[consent.Source]:
-        """备注里的话出自哪里：改的、问他的那几条提醒、记住的事，各自的出处；和 kept_in。"""
+        """备注里的话出自哪里：改的、问他的那几条提醒的出处；改的、问他的那几条记住的事，它们自己和各自的出处；和 kept_in。"""
         with self.app.pool.connection() as conn:
             return self.kept_in.union(*consent.reminded_in(conn, self.touched).values(),
-                                      *(consent.told_in(e) if (e := memory.head(conn, memory.kind_of(i), i)) else {consent.LOST} for i in self.undone))
+                                      *(consent.recalled([e], self.since) if (e := memory.head(conn, memory.kind_of(i), i)) else {consent.LOST} for i in self.undone))
 
     def erased(self, conn) -> bool:
         """这一轮改了的、问他的提醒、记住的事里有没有这一会儿被彻底删了的（记住的事也有只删几版的）：备注里有它的字，这一轮就不能再写。"""
@@ -343,6 +345,9 @@ class Fix:
             turns, mine = self._already(conn, now)
             shown = {} if turns else targets(conn, self.conv, text, self.t_ms, ledger.late(self.t_ms, ledger.ms(self.got)))
             clocks = rules.clocks(memory.habits(conn))
+            self.ways = {k: consent.recalled([x["e"]], self.since) if "e" in x else consent.given(conn, [h], self.since)
+                         if (h := ledger.head(conn, REMINDER, x["p"]["reminder_id"])) else {consent.LOST} for k, x in shown.items()}
+            self.held = consent.held(conn, self.ways, (self.conv, self.turn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
                "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
                "error": None}
@@ -370,7 +375,7 @@ class Fix:
                 self.undone.append(t["e"]["id"])
                 self._ask(rec, ch, f"说的是「{no}」", f"记下的「{t['e']['line']}」没动：不能确定他是不是要撤销（「{no}」这几个字没弄明白）。请问他一句，不要说已经撤销了。")
             else:
-                self._memory(t["e"], ch, rec)
+                self._memory(t, ch, shown, rec)
         if failed is not None:
             self.lines = [NOT_CHECKED]
         rec["took_ms"], rec["reminder_ids"] = round((time.monotonic() - t0) * 1000), list(dict.fromkeys(self.touched))
@@ -419,13 +424,13 @@ class Fix:
                   + (f"（像是{'；'.join(again.line(p, now) for p in like)}）" if like else "") + "，没动。请问他是哪一条。")
 
     def _beside(self, t: dict, ch: dict, shown: dict[str, dict]) -> set[consent.Source]:
-        """模型摘的几样（改成什么、改到什么时候、原因）里，有他没说、给它看过的别的几条里有的字：也出自那几条（plain.lent）。改成了的是，
-        没改、备注里引着请他说清楚的也是。"""
-        wrote, said = " ".join(ch[k] for k in ("what", "when", "which", "reason") if ch[k]), f"{self.text}\n{t['p']['text']}"
-        near = [x for x in shown.values() if x is not t and lent(wrote, said, x["e"]["line"] if "e" in x else x["p"]["text"])]
-        with self.app.pool.connection() as conn:
-            return set().union(*(consent.told_in(x["e"]) for x in near if "e" in x),
-                               *consent.reminded_in(conn, [x["p"]["reminder_id"] for x in near if "p" in x]).values())
+        """模型摘的几样（改成什么、改到什么时候、原因）里，有他没说、给它看过的别的几条里有的字：也出自那几条（plain.lent）。有他没说、
+        要改的那一条里也没有的字（plain.added），给它看过的别的几条里不能发的，看不出抄没抄，都算。改成了的是，没改、备注里引着请他说清楚的也是。"""
+        def line(x: dict) -> str:
+            return x["e"]["line"] if "e" in x else x["p"]["text"]
+        wrote, said = " ".join(ch[k] for k in ("what", "when", "which", "reason") if ch[k]), f"{self.text}\n{line(t)}"
+        new = added(wrote, said)
+        return set().union(*(self.ways[k] for k, x in shown.items() if x is not t and (new and k in self.held or lent(wrote, said, line(x)))))
 
     def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: dict, rec: dict) -> None:
         app, p, near = self.app, t["p"], self._beside(t, ch, shown)
@@ -490,8 +495,8 @@ class Fix:
         at = due.replace(hour=window[0], minute=0, second=0, microsecond=0)
         return f"这个点不主动说话（只在 {rules.window_text(window)}说），{day_time(at if at > due else at + timedelta(days=1), now)} 来问他，请告诉他。"
 
-    def _memory(self, e: dict, ch: dict, rec: dict) -> None:
-        app = self.app
+    def _memory(self, t: dict, ch: dict, shown: dict[str, dict], rec: dict) -> None:
+        app, e, near = self.app, t["e"], self._beside(t, ch, shown)
         said = {"conversation_id": self.conv, "turn": self.turn, "message_id": self.message_id}
 
         def guard(conn) -> None:                     # 写以前（拿着收件的锁）：和 Entrance.write 查的一样
@@ -501,7 +506,7 @@ class Fix:
             if erase.wiped(conn, self.since):
                 raise Stale(self.conv)
         try:
-            _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard)
+            _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard, more=near)
         except memory.Gone:                          # 这一条这一会儿被彻底删了
             return
         if c is None:

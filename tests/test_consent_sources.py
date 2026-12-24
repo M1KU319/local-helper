@@ -25,7 +25,7 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import GATEWAY, HABIT, INBOX, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
+from local_helper.secretary import GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
 from local_helper.secretary.heartbeat import TEMPLATE
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
@@ -78,6 +78,11 @@ def later(monkeypatch, what):
         monkeypatch.setattr(what, "next_waiting", real)
         (lh.app.read_errands if what is errands else lh.app.screen_memos)()
     return go
+
+
+def looked(lh, n: int) -> None:                                          # noqa: F811
+    """前面 n 轮答完以后的找跟进都做完了：后面给假模型换的回答，不会被它们拿去。"""
+    lh.wait(lambda: lh.env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") == n)
 
 
 # ───────────── 没配云端的时候说的 ─────────────
@@ -583,9 +588,10 @@ def listed(env, text: str, seen: set, status: str = "active") -> None:
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {**p, "status": status, "seen": consent.pack(seen)}, ledger.now_ms())], 1 << 20)
 
 
+@pytest.mark.parametrize("about", ["", "，青栎公司介绍的师傅"], ids=["没提到", "提到了"])
 @pytest.mark.parametrize("beside", ["没有别的", "清单上有一条能发的", "清单上有一条扣着的", "取消过一条扣着的", "有一条扣着的习惯"])
-def test_a_followup_comes_from_everything_the_model_was_shown(lh, env, beside):        # noqa: F811
-    """从平常的一句里找出来的跟进：给模型看过的（清单、取消过的、习惯）都能发，它才发。"""
+def test_a_followup_comes_from_everything_the_model_was_shown(lh, env, beside, about):  # noqa: F811
+    """从平常的一句里找出来的跟进：给模型看过的（清单、取消过的、习惯）都能发，它才发。扣着的那一条，他这句话提到了才给看。"""
     c = lh.client()
     chat(lh, c, held := uid(), SAID)
     chat(lh, c, free := uid(), "我在学吉他", cloud=["好的。"])
@@ -594,19 +600,24 @@ def test_a_followup_comes_from_everything_the_model_was_shown(lh, env, beside): 
     elif beside.startswith("取消过"):
         listed(env, "青栎公司给信了没有", {(held, 1)}, "cancelled")
     elif beside.startswith("有一条"):
-        held_line(lh, env, c, "habit", "跟进都问得短一点")
+        held_line(lh, env, c, "habit", "青栎公司的事都问得短一点")
+    looked(lh, 3 if beside.startswith("有一条") else 2)
     lh.local.answers[INFERRED] = {"followups": [{"what": "大提琴修好了没有", "when": "明天上午"}]}
-    chat(lh, c, conv := uid(), "大提琴送去修了", cloud=["好的。"])
+    before = [len(lh.local.asked(x)) for x in (INFERRED, "取消过")]
+    chat(lh, c, conv := uid(), "大提琴送去修了" + about, cloud=["好的。"])
     r = lh.wait(lambda: next((r for r in reminders(env) if "大提琴" in r["text"]), None))
     lh.local.answers[INFERRED] = {"followups": []}
     assert [conv, 1] in r["seen"]["turns"]
     p = asked(lh, env, c, "大提琴修好")
-    kept_back(p, REMINDER, "大提琴修好") if "扣着" in beside else goes_out(p, REMINDER, "大提琴修好了没有")
+    assert "大提琴修好了没有" in p["local_materials"] and ("大提琴修好了没有" in p["sent"]) == (not about or "扣着" not in beside)
+    if "扣着" in beside:
+        now = [x for n, k in zip(before, (INFERRED, "取消过"), strict=True) for x in lh.local.asked(k)[n:]]
+        assert any("青栎公司给信了没有" in x or "问得短一点" in x for x in now) == bool(about)
 
 
-@pytest.mark.parametrize("beside", ["没有别的", "以前说过一句扣着的", "有一条扣着的习惯"])
+@pytest.mark.parametrize("beside", ["没有别的", "以前说过一句扣着的", "有一条扣着的习惯", "有一条扣着的习惯，提到了"])
 def test_what_the_check_list_says_from_what_may_go(lh, env, tmp_path, beside):          # noqa: F811
-    """看清单说的话：查到的都能发，发；它看着自己以前说过的一句、一条习惯写的，那一样扣着，不发。"""
+    """看清单说的话：查到的都能发，发；它以前说过的一句扣着：不给看，发；一条习惯扣着：这一行提到了才给看，那时不发。"""
     c = lh.client()
     env.w.upload([note("n1", "大提琴修好了，周五去取", "2026-12-20T08:00:00")])
     env.project()
@@ -615,13 +626,14 @@ def test_what_the_check_list_says_from_what_may_go(lh, env, tmp_path, beside):  
     if beside.startswith("以前"):
         told(lh, "青栎公司还没给信", {(held, 1)}, check_id=heartbeat.load_checklist(tmp_path / "检查清单.md")[0].id)
     elif beside.startswith("有一条"):
-        held_line(lh, env, c, "habit", "说话都短一点")
+        held_line(lh, env, c, "habit", "大提琴的事说得短一点" if "提到" in beside else "说话都短一点")
     lh.local.keywords = ["大提琴"]
     lh.local.answers[CHECK] = {"tell": True, "message": "大提琴可以去取了。", "alert": "大提琴"}
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
     lh.now = None
     p = asked(lh, env, c, "大提琴可以")
-    kept_back(p, PROACTIVE, "大提琴可以") if "扣着" in beside else goes_out(p, PROACTIVE, "大提琴可以去取了")
+    assert "大提琴可以去取了" in p["local_materials"] and ("大提琴可以去取了" in p["sent"]) == ("提到" not in beside)
+    assert ("还没给信" in lh.local.asked(CHECK)[-1], "短一点" in lh.local.asked(CHECK)[-1]) == (False, "提到" in beside)
 
 
 def listing(tmp_path, *lines: str) -> None:
@@ -658,23 +670,23 @@ def test_a_line_on_the_check_list_he_wrote_wrong(lh, env, tmp_path):     # noqa:
     kept_back(asked(lh, env, c, "青栎公司"), PROACTIVE, "青栎公司")
 
 
-@pytest.mark.parametrize("beside", ["没有别的", "有一条扣着的习惯"])
+@pytest.mark.parametrize("beside", ["没有别的", "有一条扣着的习惯", "有一条扣着的习惯，提到了"])
 def test_a_followup_asked_with_only_what_may_go(lh, env, beside):        # noqa: F811
-    """跟进到点问的那句：它自己、后来的消息、习惯都能发，才发。"""
+    """跟进到点问的那句：它自己、后来的消息、习惯都能发，才发。扣着的习惯，这件事提到了才给看。"""
     c, conv = lh.client(), uid()
     chat(lh, c, conv, "大提琴送去修了", cloud=["好的。"])
     due = datetime.now().astimezone().replace(hour=9, minute=0, second=0) + timedelta(days=1)
     inferred(env, "大提琴修好了没有", due, conv)
     chat(lh, c, conv, "师傅说这周", cloud=["好的。"])
     if beside != "没有别的":
-        held_line(lh, env, c, "habit", "说话都短一点")
+        held_line(lh, env, c, "habit", "大提琴的事说得短一点" if "提到" in beside else "说话都短一点")
     lh.local.answers[FOLLOWUP] = {"done": False, "message": "大提琴取回来了吗？", "alert": "大提琴"}
     lh.beat(due.replace(hour=10))
     lh.now = None
     [m] = proactive(env, "followup")
-    assert [conv, 2] in m["seen"]["turns"] if beside == "没有别的" else len(m["seen"]["turns"]) == 3
+    assert [conv, 2] in m["seen"]["turns"] and len(m["seen"]["turns"]) == (3 if "提到" in beside else 2)
     p = asked(lh, env, c, "大提琴取回")
-    goes_out(p, PROACTIVE, "大提琴取回来了吗") if beside == "没有别的" else kept_back(p, PROACTIVE, "大提琴取回")
+    kept_back(p, PROACTIVE, "大提琴取回") if "提到" in beside else goes_out(p, PROACTIVE, "大提琴取回来了吗")
 
 
 @pytest.mark.parametrize("which", ["能发", "说了别往外说"])
@@ -727,6 +739,28 @@ def test_a_habit_learned_from_what_he_changed(lh, env, where, twice):    # noqa:
     else:
         kept_back(p, PROACTIVE, "乐器的事")
         assert p["memory"]["left"] == [h["id"]]
+
+
+@pytest.mark.parametrize("reason, held", [("乐器的事不用跟进", False), ("乐器的事不用跟进，青栎公司修的也是", True)])
+def test_asking_beside_a_line_he_turned_down(lh, env, reason, held):     # noqa: F811
+    """他对“以后都这样吗”答过“不是”的一句，出自说了别告诉别人的那一轮：别的改动没提到它，不给归纳的模型看，新的一问照常发；提到了的，给看，不发。"""
+    c, t = lh.client(), ledger.now_ms()
+    chat(lh, c, held_turn := uid(), SAID)
+    looked(lh, 1)
+    lh.app.write([ledger.record(LEARN_KIND, "l-1", {
+        "learn_id": "l-1", "conversation_id": INBOX, "line": "青栎公司的事都定在早上 10 点", "correction_id": None, "decision_id": None, "because": "", "point": "time", "action": "retime",
+        "status": "no", "message_id": None, "habit_id": None, "answered": None, "created_ms": t, "model": "m", "prompt": "p", "seen": consent.pack({(held_turn, 1)})}, t)], since=None)
+    lh.local.answers[INFERRED] = {"followups": [{"what": "大提琴修好了没有", "when": "明天上午"}]}
+    chat(lh, c, uid(), "大提琴送去修了", cloud=["好的。"])
+    r = lh.wait(lambda: next((r for r in reminders(env) if "大提琴" in r["text"]), None))
+    lh.local.answers[INFERRED], lh.local.answers[LEARN] = {"followups": []}, {"habit": "乐器的事不用跟进"}
+    c.call("PATCH", f"/v1/reminders/{r['reminder_id']}", {"status": "cancelled", "reason": reason})
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+    [m] = proactive(env, "learn")
+    assert "大提琴" in m["text"] and ("- 青栎公司的事都定在早上 10 点" in lh.local.asked(LEARN)[-1]) == held
+    p = asked(lh, env, c, "大提琴修好")
+    kept_back(p, PROACTIVE, "你取消了") if held else goes_out(p, PROACTIVE, "你取消了")
 
 
 def test_what_it_says_about_itself(lh, env):                             # noqa: F811
@@ -960,6 +994,7 @@ def test_the_banner_of_an_answer_from_something_said_elsewhere(lh, env, what, he
         lh.local.keywords = [WORD]
     else:
         remembered(lh, env, c, line, "fact", SAID if held else line)
+    lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": "青栎公司周五给信"}
     follow(c.send(conv := uid(), uid(), "上次那件事怎么样了"))
     p = head(env, conv, 1)
     assert "voice.transcript" in {x["kind"] for x in p["found"]} if what == "备忘" else len(p["memory"]["facts"]) == 1
@@ -1064,14 +1099,15 @@ def test_a_held_line_he_may_want_taken_back(lh, env):                    # noqa:
     assert line in p["local_note"] and "没动" in p["local_note"] and p["stay"] == "past" and fact(env)["id"] == mid
 
 
-@pytest.mark.parametrize("line, held", [("青栎公司下周三给信", True), ("报名号 20413 下周三要用", True), ("下周三有消息", False)])
-def test_a_new_line_that_borrows_from_a_held_one(lh, env, line, held):   # noqa: F811
-    """扣下的那一轮里记下一条；别的一轮里他说「那件事下周三有消息」，记下的新的一条里补进了那一条的字（名字、号码）：它也出自那一条，那一轮的备注里
-    写着它，在本机答。没补的照常发。"""
+@pytest.mark.parametrize("said, line, held", [("跳槽那件事下周三有消息", "青栎公司下周三给信", True), ("报名号下周三要用", "报名号 20413 下周三要用", True),
+                                              ("跳槽那件事下周三有消息", "下周三有消息", True), ("那件事下周三有消息", "下周三有消息", False)])
+def test_a_new_line_that_borrows_from_a_held_one(lh, env, said, line, held):           # noqa: F811
+    """扣下的那一轮里记下一条；别的一轮里他说到了它，记下的新的一条是看着它写的，补没补进它的字（名字、号码）都算：它也出自那一条，那一轮的备注里
+    写着它，在本机答。没说到它的照常发。"""
     c = lh.client()
     remembered(lh, env, c, "在和青栎公司谈跳槽，报名号 20413", "fact", SAID)
     lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [item("fact", line)]}
-    chat(lh, c, conv := uid(), "那件事下周三有消息，记住", cloud=None if held else ["好的。"])
+    chat(lh, c, conv := uid(), said + "，记住", cloud=None if held else ["好的。"])
     lh.local.remember = False
     p = head(env, conv, 1)
     assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
@@ -1103,13 +1139,13 @@ def test_a_reminder_changed_with_words_of_another(lh, env, said, change, turns):
     assert (WORD in p["local_note"], "没动" in p["local_note"]) == (turns == 1, turns == 1) and len(r["seen"]["turns"]) == turns
 
 
-@pytest.mark.parametrize("what, held", [("去青栎公司谈跳槽", True), ("去谈那件事", False)])
-def test_a_reminder_worded_with_a_habit(lh, env, what, held):           # noqa: F811
-    """他说「去谈那件事」，摘提醒的模型照扣着的一条习惯写成了「去青栎公司谈跳槽」：备注里写着它，这一轮在本机答。照他说的写的，照常发。"""
+@pytest.mark.parametrize("said, what, held", [("去谈跳槽那件事", "去青栎公司谈跳槽", True), ("去谈那件事", "去谈那件事", False)])
+def test_a_reminder_worded_with_a_habit(lh, env, said, what, held):      # noqa: F811
+    """他说「去谈跳槽那件事」，摘提醒的模型照扣着的一条习惯写成了「去青栎公司谈跳槽」：备注里写着它，这一轮在本机答。没说到那一条的，照常发。"""
     c = lh.client()
     remembered(lh, env, c, "去青栎公司谈跳槽以前，先问带没带简历", "habit", SAID)
     remind(lh, (what, "明天早上8点"))
-    chat(lh, c, conv := uid(), "明天早上8点提醒我去谈那件事", cloud=None if held else ["好的。"])
+    chat(lh, c, conv := uid(), "明天早上8点提醒我" + said, cloud=None if held else ["好的。"])
     remind(lh)
     assert [r["text"] for r in reminders(env)] == [what]
     p = head(env, conv, 1)
@@ -1123,7 +1159,7 @@ def test_a_note_copied_from_an_unfinished_turn(lh, env, which, held):    # noqa:
     c, conv = lh.client(), uid()
     if which == "建的":
         remembered(lh, env, c, "去青栎公司谈跳槽以前，先问带没带简历", "habit", SAID)
-        text = "明天早上8点提醒我取大提琴，还要提醒我去谈那件事"
+        text = "明天早上8点提醒我取大提琴，还要提醒我去谈" + ("跳槽" if held else "") + "那件事"
         remind(lh, ("取大提琴", "明天早上8点"), ("去青栎公司谈跳槽" if held else "去谈那件事", None))
     else:
         remind(lh, ("去青栎公司谈跳槽", "后天早上8点"))
@@ -1150,7 +1186,7 @@ def test_the_line_that_took_its_place(lh, env):                          # noqa:
     c = lh.client()
     mid = remembered(lh, env, c, "他在和青栎公司谈跳槽", "fact", SAID)
     lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{**item("fact", "青栎公司的跳槽谈成了"), "replaces": mid}]}
-    chat(lh, c, conv := uid(), "那件事谈成了")
+    chat(lh, c, conv := uid(), "跳槽那件事谈成了")
     lh.local.remember = False
     seen_all(lh, env)
     e = fact(env)

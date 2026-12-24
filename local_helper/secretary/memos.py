@@ -11,7 +11,7 @@
     「原文的写法 → 词典的写法」，由本地模型看上下文定：说的是那个人，提醒就用词典的写法；碰巧同音的普通的话照原样。
     跟进的 said 照旧照抄原文（定出处用）。这一块里没有的，提示词和以前一字不差。不等名字：词典读不了时转写表里
     names 是空的，照样筛（不带名字）。
-    找跟进时把已经记着的提醒、前面几块刚建的都给它看，管着同一件事的不再建。
+    找跟进时把已经记着的提醒、前面几块刚建的给它看，管着同一件事的不再建。不能发云端的那几条、那几条习惯，这一块里提到了才给（consent.offer）。
   · 摘出来的提醒分两种（origin）：模型标成第 1 种（他要你提醒的）、并且说这件事的那一段里有“提醒我”“帮我记”这类字的
     是明说的（asked）；别的都是我听出来的（heard），App 里标“我听出来的”。到点照常发，两种一样。
   · 建出来的提醒、跟进记在“秘书”对话里，带 memo（哪条备忘的哪一版、开始录的时刻、在录音里第几秒说的）。
@@ -43,7 +43,7 @@ from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_MEMO, INBOX, REMINDER, again, consent, decisions, ledger, memory, rules, steps, when
 from .asked import WORDS, check as check_asked, settle
 from .when import day_time
-from .followups import INFER, INFER_VERSION, THINK, active, cancelled, check_found, drop_cancelled, listed, looked_at, version
+from .followups import INFER, INFER_VERSION, THINK, active, cancelled, check_found, drop_cancelled, listed, version
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -331,13 +331,12 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     """一块的第一步：摘提醒（照说这件事的那一刻算时间）。返回（build：查过有没有一样的、给出要写的记录，写之前拿着 reminder_lock 调；
     这一步的留底：摘出的、建的、没说清的、消息里的几行，build 时填全；读总账以前它的最大编号）。
     在用的习惯：程序照办的几样（rule）照它定时间；别的带进提示词（memory.for_model），模型说照着哪条办的，认过了交给决定记录。"""
-    vision, now, tz = app.ctx.vision, app.now(), start.tzinfo.key
+    vision, now, tz, text = app.ctx.vision, app.now(), start.tzinfo.key, "\n".join(s["text"] for s in part)
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         hs = memory.habits(conn)
-    mh = memory.for_model(hs)
+        mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
     given, prompt = memory.offered(mh), version(PROMPT_VERSION, mh)
-    text = "\n".join(s["text"] for s in part)
     at = start + timedelta(seconds=part[0]["start"])
     ans, usage, _ = vision.ask([{"type": "text", "text": ask_prompt(at, text, job["names"], mh)}], 1024,
                                schema=SCHEMA_H if mh else SCHEMA, think=THINK)
@@ -372,27 +371,27 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
 
 def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[[], list[dict]], dict, int]:
     """一块的第二步：找跟进。已经记着的提醒、你最近取消了的跟进不再建。返回的和 _asked 一样。"""
-    vision, now, tz = app.ctx.vision, app.now(), start.tzinfo.key
+    vision, now, tz, text = app.ctx.vision, app.now(), start.tzinfo.key, "\n".join(s["text"] for s in part)
     app.catch_up()
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         have = active(conn)
         hs = memory.habits(conn)
         gone = cancelled(conn, now)
-    mh = memory.for_model(hs)
+        listing, _ = consent.offer(conn, have, text, since)
+        mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
     given, prompt = memory.offered(mh), version(MEMO_INFER_VERSION, mh, gone)
-    text = "\n".join(s["text"] for s in part)
     at = start + timedelta(seconds=part[0]["start"])
-    ans, usage, _ = vision.ask([{"type": "text", "text": infer_prompt(at, text, listed(have, start.tzinfo), job["names"], mh)}], 1024,
+    ans, usage, _ = vision.ask([{"type": "text", "text": infer_prompt(at, text, listed(listing, start.tzinfo), job["names"], mh)}], 1024,
                                schema=MEMO_INFER_SCHEMA_H if mh else MEMO_INFER_SCHEMA, think=THINK)
     app.model_ok()
     found = check_inferred(ans, ("habit",) if mh else ())
     known, recs = {when.flat(r["text"]) for r in [*have, *gone]}, []
     fresh = [it for it in found if when.flat(it["what"]) not in known]      # 照抄已经记着的那几条：是别的记录的字，不留底，只记几条
     out = {"inferred": fresh, "made": [], "lines": [], "prompt": prompt, "usage": usage, "known": len(found) - len(fresh)}
-    keep, out["same"] = drop_cancelled(vision, fresh, gone)
+    keep, out["same"], shown = drop_cancelled(app, fresh, gone, text, since)
     with app.pool.connection() as conn:
-        out["seen"] = consent.pack({_memo(job)} | looked_at(conn, have, gone, out["same"], mh, since))
+        out["seen"] = consent.pack({_memo(job)} | consent.given(conn, [*listing, *shown, *mh], since))
     for it in keep:
         if when.flat(it["what"]) in known:
             continue

@@ -977,7 +977,7 @@ class Entrance:
         def tell() -> None:
             with self.pool.connection() as conn:
                 since = erase.ledger_top(conn)
-                told, seen = again.told(conn, conv, turn)
+                told, seen = again.told(conn, conv, turn, since)
             if told:
                 self.say(conv, "made", told, "这一轮没答完，要办的已经办了", since=since, seen=seen, extra={"turn": turn}, push=False)
         try:
@@ -1228,7 +1228,7 @@ class Entrance:
                 still = any(x["id"] == e["id"] and x["line"] == e["line"] for x in memory.active(conn))
             if still:
                 self.failed(f"memory:{e['id']}", f"记住的「{e['line']}」里面有哪些名字，本机模型看了 {memory.TRIES} 次都没答上来。这一条不发给云端，别的照常。改一下这一句会重新看。",
-                            since=since, seen=consent.told_in(e))
+                            since=since, seen=consent.recalled([e], since))
         gateway.afresh(part)
 
     async def fills(self) -> None:

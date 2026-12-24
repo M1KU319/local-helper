@@ -1185,7 +1185,8 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     (v,) = versions(env, f"{done['conversation']}/1")
     assert (v["status"], v["cloud_called"], v["answered_by"], v["no_cloud"], v["models"]["cloud"]) == ("done", False, "local", True, None)
     assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], {"prompt_tokens": 100, "completion_tokens": 20})
-    assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": []}
+    seq = env.scalar("SELECT max(seq) FROM records WHERE ext_id = 'f1'")
+    assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": [], "read": {"f1": seq}}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)
     assert set(v["took_ms"]) == {"hush", "history", "plan", "also", "search", "note", "first_token", "local", "total"}
     ask(env, headers, "他是谁？", done["conversation"])

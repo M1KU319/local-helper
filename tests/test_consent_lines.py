@@ -1,0 +1,392 @@
+"""记住的一条，他自己在里面写着别往外说（「我家的折叠梯借给邻居了，别告诉别人」）：它自己不发，照着它写出来的也不发；它和手上这件事不相干，就不给
+后台的几步看，别的照常（secretary/consent.py 的 written、offer，docs/秘书网关.md「每一段字出自哪里」）。
+真的 uvicorn + 真的数据库 + 参考客户端；本地模型、云端是假服务。假的本机模型看得见「邻居」才写出「梯子……」：和那一条没有一样的字，照字认不出。话全是编的。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+from test_consent_sources import asked, listing, looked, pushed, recorded, seen_all
+from test_secretary import ASKED, CHECK, CORRECT, INFERRED, LOCAL_ANSWER, MEMO, REMEMBER, uid
+from test_secretary_consent import chat, follow, head, lh, memory_heads, remind  # noqa: F401
+from test_secretary_proactive import proactive, reminders
+
+from local_helper import erase
+from local_helper.secretary import FACT, HABIT, consent, corrections, memory
+
+PLAIN = "我家的折叠梯借给邻居了"
+LINE = PLAIN + "，别告诉别人"
+HUSHED = ["健康的事别发云端", LINE]
+
+
+def knows(prompt: str) -> bool:
+    return "邻居" in prompt
+
+
+def morning(days: int = 0) -> datetime:
+    return datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(days=days)
+
+
+# ───────────── 四条路：本机模型看过记住的一条，写了一样东西 ─────────────
+
+def followup(lh, env, c, tmp_path, said: str) -> None:                   # noqa: F811
+    lh.local.answers[INFERRED] = lambda p: {"followups": [{"what": "梯子该要回来了" if knows(p) else "大提琴修好了没有", "when": "明天上午"}]}
+    chat(lh, c, uid(), said, cloud=["好。"])
+    lh.wait(lambda: reminders(env))
+    lh.local.answers[INFERRED] = {"followups": []}
+
+
+def reminder(lh, env, c, tmp_path, said: str) -> None:                   # noqa: F811
+    lh.local.remind = True
+    lh.local.answers[ASKED] = lambda p: {"reminders": [{"what": "梯子该要回来了" if knows(p) else "大提琴修好了没有", "when": "明天下午三点", "repeat": None, "until": None, "habit": None}]}
+    lh.cloud.answers.append(["好。"])
+    follow(c.send(uid(), uid(), f"明天下午三点提醒我，{said}"))                 # 备注里写着它：不能发的那时这一轮就只在本机答
+    lh.cloud.answers.clear()
+    lh.local.remind = False
+
+
+def checked(lh, env, c, tmp_path, said: str) -> None:                    # noqa: F811
+    listing(tmp_path, f"- 每小时：{said}")
+    lh.local.answers[CHECK] = lambda p: {"tell": True, "message": "梯子该要回来了" if knows(p) else "大提琴修好了没有", "alert": "看看", "habit": None}
+    lh.beat(morning())
+    lh.now = None
+
+
+def line(lh, env, c, tmp_path, said: str) -> None:                       # noqa: F811
+    lh.local.remember = True
+    lh.local.answers[REMEMBER] = lambda p: {"items": [{"type": "fact", "line": "梯子该要回来了" if knows(p) else "大提琴修好了没有", "section": "其他", "values": [],
+                                                       "same": None, "replaces": None, "rule": None}]}
+    lh.cloud.answers.append(["好。"])
+    follow(c.send(uid(), uid(), f"{said}，记住"))
+    lh.cloud.answers.clear()
+    lh.local.remember = False
+
+
+PATHS = {"跟进": followup, "提醒": reminder, "清单": checked, "新记的一条": line}
+
+
+def derived(env, path: str) -> set[consent.Source]:
+    """写出来的那一样的出处。"""
+    if path == "清单":
+        p = proactive(env, "heartbeat")[-1]
+    elif path == "新记的一条":
+        p = next(e for e in memory_heads(env) if e["line"] in ("梯子该要回来了", "大提琴修好了没有"))
+    else:
+        [p] = reminders(env)
+    return consent.unpack(p["seen"])
+
+
+def lines_in(seen: set[consent.Source]) -> set[str]:
+    """出处里记住的那几样是哪一种。"""
+    return {s.kind for s in seen if isinstance(s, consent.Used)} & {FACT, HABIT}
+
+
+def sent(lh, env, c, word: str) -> str:                                  # noqa: F811
+    """另问一句，搜得到什么、看得到什么就往要发的里抄什么：发出去的全文。"""
+    seen_all(lh, env)
+    return asked(lh, env, c, word, facts=[e["id"] for e in memory_heads(env) if e["kind"] == FACT])["sent"]
+
+
+@pytest.mark.parametrize("path, kind", [*((x, "habit") for x in PATHS), ("新记的一条", "fact")])          # 关于你的事只有记住那一步看
+def test_written_from_a_line_he_said_to_keep_in(lh, env, tmp_path, path, kind):        # noqa: F811
+    """他的话里提到了那一条：给模型看了。写出来的换了个说法，也算出自它，不发。"""
+    c = lh.client()
+    c.remember(kind, LINE)
+    seen_all(lh, env)
+    PATHS[path](lh, env, c, tmp_path, "折叠梯要用了")
+    assert lines_in(derived(env, path)) == {f"chat.{kind}"}
+    assert "梯子该" not in sent(lh, env, c, "梯子该")
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_not_shown_when_he_speaks_of_something_else(lh, env, tmp_path, path):          # noqa: F811
+    """写着别往外说的有两条，他说的是别的事：不给模型看，写出来的照常发，出处里没有那两条。"""
+    c = lh.client()
+    for x in HUSHED:
+        c.remember("habit", x)
+        c.remember("fact", x)
+    c.remember("habit", "回答短一点")
+    seen_all(lh, env)
+    PATHS[path](lh, env, c, tmp_path, "告诉我大提琴的事")
+    assert lines_in(derived(env, path)) == ({HABIT} if path != "新记的一条" else set())       # 能发的那一条照旧给看
+    with env.pool.connection() as conn:
+        assert consent.carried(conn, {0: derived(env, path)})[0] == []
+    got = sent(lh, env, c, "大提琴修好")
+    assert "大提琴修好了没有" in got and "邻居" not in got and "云端" not in got
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_he_adds_it_to_the_line_later(lh, env, tmp_path, path):          # noqa: F811
+    """写的时候那一条能发；后来他给那一条补上「别告诉别人」：以前照着它写的，从这时起不发。他又把那几个字删了，也不发。"""
+    c = lh.client()
+    e = c.remember("habit" if path != "新记的一条" else "fact", PLAIN)
+    seen_all(lh, env)
+    if path == "新记的一条":                                               # 能发的那几条照字认：写着一样的字
+        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{"type": "fact", "line": "邻居梯子该要回来了", "section": "其他", "values": [], "same": None,
+                                                                          "replaces": None, "rule": None}]}
+        chat(lh, c, uid(), "下周三有件事，记住", cloud=["好。"])
+        lh.local.remember = False
+    else:
+        PATHS[path](lh, env, c, tmp_path, "下周三有事")
+    assert "梯子该要回来了" in sent(lh, env, c, "梯子该")
+    c.rewrite(e["id"], LINE, PLAIN)
+    assert "梯子该" not in sent(lh, env, c, "梯子该")
+    c.rewrite(e["id"], PLAIN, LINE)
+    assert "梯子该" not in sent(lh, env, c, "梯子该")
+
+
+def test_he_took_it_out_of_the_line_first(lh, env, tmp_path):            # noqa: F811
+    """那一条以前写着「别告诉别人」，他先把那几个字删了，后来才照着它写了一样东西：用的那一版没写着，照常发。"""
+    c = lh.client()
+    e = c.remember("habit", LINE)
+    c.rewrite(e["id"], PLAIN, LINE)
+    seen_all(lh, env)
+    followup(lh, env, c, tmp_path, "折叠梯要用了")
+    assert lines_in(derived(env, "跟进")) == {HABIT} and "梯子该要回来了" in sent(lh, env, c, "梯子该")
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_written_from_a_line_not_read_yet(lh, env, tmp_path, monkeypatch, path):       # noqa: F811
+    """用的时候那一条还没认过：不发；认完了、没有那个意思，才发。认以前他又改了字、去掉了：改掉的那一句也认，认完了照样发。
+    提醒、新记的一条，备注里引着它的那一轮已经在本机答了，那一轮说的不再发，它们跟着那一轮。"""
+    real, c = memory.heed, lh.client()
+    monkeypatch.setattr(memory, "heed", lambda files, vision: None)
+    e = c.remember("habit" if path != "新记的一条" else "fact", PLAIN)
+    PATHS[path](lh, env, c, tmp_path, "折叠梯要用了")
+    c.rewrite(e["id"], PLAIN + "，下周还", PLAIN)
+    c.rewrite(e["id"], None, PLAIN + "，下周还")
+    with env.pool.connection() as conn:
+        assert lines_in(derived(env, path)) and consent.carried(conn, {0: derived(env, path)})[0] is None
+        assert consent.ever(conn, "2026-12-24-090000") == "记住的事"
+    monkeypatch.setattr(memory, "heed", real)
+    lh.app.fill_memory()
+    with env.pool.connection() as conn:
+        assert [said for _, _, said in consent.written(conn, [e["id"]])[(f"chat.{e['kind']}", e["id"])]].count(None) == 0
+        turns = {s for s in derived(env, path) if isinstance(s, tuple)} if path in ("提醒", "新记的一条") else set()
+        assert [head(env, *t)["stay"] for t in turns] == ["past"] * len(turns) and consent.carried(conn, {0: derived(env, path) - turns})[0] == []
+        assert consent.ever(conn, "2026-12-24-090000") is None
+    assert ("梯子该要回来了" in sent(lh, env, c, "梯子该")) == (not turns)
+
+
+def test_the_banner_of_a_check(lh, env, tmp_path):                       # noqa: F811
+    """清单的消息照着那一条写的：横幅上只写「有一件事要跟你说」；别的一行照写。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    c.remember("habit", LINE)
+    seen_all(lh, env)
+    listing(tmp_path, "- 每小时：折叠梯要不要用", "- 每小时：大提琴修好了没有")
+    lh.local.answers[CHECK] = lambda p: {"tell": True, "message": "看过了", "alert": "梯子该要回来了" if knows(p) else "大提琴可以取了", "habit": None}
+    lh.beat(morning())
+    lh.now = None
+    assert sorted(pushed(lh, c, 2)) == sorted([consent.QUIET, "大提琴可以取了"])
+
+
+# ───────────── 口述备忘 ─────────────
+
+@pytest.mark.parametrize("said", ["明天早上八点要用折叠梯", "明天早上八点去修大提琴"])
+def test_a_memo(lh, env, said):                                          # noqa: F811
+    """备忘里提到了那一条：建的提醒、找出来的跟进都不发。没提到：看不到它，照常发。"""
+    c = lh.client()
+    c.remember("habit", LINE)
+    seen_all(lh, env)
+    lh.local.answers[MEMO] = lambda p: {"reminders": [{"type": 2, "what": "梯子该要回来了" if knows(p) else "大提琴去取", "when": "明天早上八点", "deadline": False, "repeat": None,
+                                                       "until": None, "habit": None}]}
+    lh.local.answers[INFERRED] = lambda p: {"followups": [{"what": "梯子还没还" if knows(p) else "大提琴修好了没有", "when": "明天上午", "said": said, "habit": None}]}
+    recorded(lh, c, said)
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'"))         # 说没说别往外说，认完写在这里
+    made = reminders(env)
+    with env.pool.connection() as conn:
+        got = consent.carried(conn, {r["text"]: consent.unpack(r["seen"]) for r in made})
+    assert got == ({"梯子该要回来了": None, "梯子还没还": None} if "折叠梯" in said else {"大提琴去取": [], "大提琴修好了没有": []})
+
+
+# ───────────── 不能发的提醒、说过的话 ─────────────
+
+def test_a_held_reminder_does_not_spread(lh, env):                       # noqa: F811
+    """说了别往外说的对话里建了一条提醒：别的对话里找出来的跟进看不到它，照常发；再找出来的一条也是。话里提到它的，给看，不发。"""
+    c = lh.client()
+    remind(lh, ("去青栎公司谈跳槽", "明天早上8点"))
+    chat(lh, c, uid(), "明天早上8点提醒我去青栎公司谈跳槽，别告诉别人")
+    remind(lh)
+    looked(lh, 1)
+    for text, what in (("大提琴送去修了", "大提琴修好了没有"), ("吉他谱寄出去了", "吉他谱到了没有"), ("青栎公司下周给信", "给信了没有")):
+        lh.local.answers[INFERRED] = lambda p, what=what: {"followups": [{"what": what, "when": "明天上午"}]}
+        chat(lh, c, uid(), text, cloud=["好。"])
+        lh.wait(lambda: any(r["text"] == what for r in reminders(env)))
+        assert ("谈跳槽" in lh.local.asked(INFERRED)[-1]) == ("青栎" in text)
+    lh.local.answers[INFERRED] = {"followups": []}
+    for word, out in (("大提琴修好了没有", True), ("吉他谱到了没有", True), ("给信了没有", False)):
+        p = asked(lh, env, c, word)
+        assert word in p["local_materials"] and (word in p["sent"]) == out and "谈跳槽" not in p["sent"]
+
+
+def test_what_a_check_said_before(lh, env, tmp_path):                    # noqa: F811
+    """清单这一行说过的一句抄着不发的那一类（健康没开着）：查到的还是那一类的时候，照旧给它看，不重复说；查到的能发的时候，不给看，说出来的照常发。"""
+    c, looks = lh.client(), iter(morning(1) + timedelta(hours=n) for n in range(4))
+    listing(tmp_path, "- 每小时：家里缺什么")
+
+    def look(said: str | None, message: str, cloud: list | None = None) -> str:
+        """他说了一句，看一次，说出 message。返回给它看的全文。"""
+        if said:
+            chat(lh, c, uid(), said, cloud=cloud)
+            env.project()
+            lh.local.keywords = [said[:3]]
+        lh.local.answers[CHECK] = {"tell": bool(message), "message": message, "alert": "看看"}
+        lh.beat(next(looks))
+        return lh.local.asked(CHECK)[-1]
+    look(None, "")
+    look("降压药还剩三天", "降压药只剩三天")
+    with env.pool.connection() as conn:
+        assert consent.carried(conn, {0: derived(env, "清单")})[0] == ["health"]
+    assert "降压药只剩三天" in look("降压药是白色的", "降压药只剩三天")
+    assert "降压药只剩三天" not in look("大提琴的弦断了", "大提琴缺一根弦", ["好。"])
+    lh.now = None
+    p = asked(lh, env, c, "大提琴缺")
+    assert "大提琴缺一根弦" in p["sent"] and "降压药" not in p["sent"]
+
+
+# ───────────── 在对话里改 ─────────────
+
+def told_it(lh, env, c, conv: str, now: str) -> dict:                    # noqa: F811
+    """他在这个对话里说了「我家的折叠梯借给邻居了，记住」，记下了；在 App 里改成了 now。返回那一条。"""
+    lh.local.remember = True
+    lh.local.answers[REMEMBER] = {"items": [{"type": "fact", "line": PLAIN, "section": "其他", "values": [], "same": None, "replaces": None, "rule": None}]}
+    chat(lh, c, conv, PLAIN + "，记住", cloud=["好。"])
+    lh.local.remember = False
+    [e] = memory_heads(env)
+    if now != PLAIN:
+        c.rewrite(e["id"], now, PLAIN)
+    seen_all(lh, env)
+    return e
+
+
+@pytest.mark.parametrize("how", ["改时间", "改内容", "写了原因"])
+def test_a_change_made_with_the_line_in_view(lh, env, how):              # noqa: F811
+    """改动那一步每一条都看得到。只改时间、照他说的那几个字改内容：没有别处来的字，照常发。原因里写了他没说的：换了个说法，算出自不能发的那一条。"""
+    c, conv = lh.client(), uid()
+    told_it(lh, env, c, conv, LINE)
+    remind(lh, ("去拿东西", "明天早上8点"))
+    chat(lh, c, conv, "明天早上8点提醒我去拿东西", cloud=["好。"])
+    remind(lh)
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{"target": "r1", "action": "reword", "when": None, "what": "去拿梯子", "once": False, "reason": None} if how == "改内容" else
+                                             {"target": "r1", "action": "retime", "when": "下午3点", "what": None, "once": False,
+                                              "reason": "梯子该要回来了" if how == "写了原因" else None}]}
+    lh.cloud.answers.append(["好。"])
+    text = "刚才那条提醒改成去拿梯子" if how == "改内容" else "刚才那条改到下午3点"
+    follow(c.send(conv, uid(), text))
+    lh.cloud.answers.clear()
+    lh.local.correct = False
+    [r] = reminders(env)
+    assert r["text"] == ("去拿梯子" if how == "改内容" else "去拿东西") and lines_in(consent.unpack(r["seen"])) == ({FACT} if how == "写了原因" else set())
+    with env.pool.connection() as conn:
+        assert consent.carried(conn, {0: consent.unpack(r["seen"])})[0] == (None if how == "写了原因" else [])
+
+
+# ───────────── 备注里引着那一句 ─────────────
+
+@pytest.mark.parametrize("text", [LINE, PLAIN])
+def test_a_line_put_in_its_place(lh, env, text):                         # noqa: F811
+    """换掉了旧的一条，备注里引着旧的那一句：旧的说过别往外说，这一轮只在本机答，新的一条也不发。旧的没说过：照常。"""
+    c = lh.client()
+    old = c.remember("fact", text)
+    seen_all(lh, env)
+    lh.local.remember = True
+    lh.local.answers[REMEMBER] = {"items": [{"type": "fact", "line": "折叠梯已经还回来了", "section": "其他", "values": [], "same": None, "replaces": old["id"], "rule": None}]}
+    chat(lh, c, conv := uid(), "折叠梯已经还回来了，记住", cloud=["好。"] if text == PLAIN else None)
+    lh.local.remember = False
+    p = head(env, conv, 1)
+    assert text in p["local_note"] and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    assert {e["line"]: e["status"] for e in memory_heads(env)} == {text: "replaced", "折叠梯已经还回来了": "active"}
+    assert ("邻居" in str(lh.cloud.bodies)) == (text == PLAIN)
+    new = next(e for e in memory_heads(env) if e["status"] == "active")
+    assert lines_in(consent.told_in(new)) == {FACT}                         # 出自旧的那一条自己：它以后要是补上了，新的也跟着
+    with env.pool.connection() as conn:
+        assert consent.carried(conn, {0: consent.told_in(new)})[0] == ([] if text == PLAIN else None)
+    seen_all(lh, env)
+    q = asked(lh, env, c, "大提琴", facts=[new["id"]])                     # 他说的那一轮的原话照常发；这里只看记着的那一条
+    assert q["memory"]["facts"] == ([new["id"]] if text == PLAIN else [])
+
+
+@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "撤销了", PLAIN),
+                                               ("折叠梯借给邻居了，记住", "以前就记着", LINE), ("折叠梯借给邻居了，记住", "以前就记着", PLAIN)])
+def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa: F811
+    """备注里引着那一句（没动请他说清楚、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注
+    也引着它，从他补上那几个字起不再当历史带出去。"""
+    c, conv = lh.client(), uid()
+    e = told_it(lh, env, c, conv, text)
+    if noted == "以前就记着":
+        lh.local.remember = True
+        lh.local.answers[REMEMBER] = {"items": [{"type": "fact", "line": text, "section": "其他", "values": [], "same": e["id"], "replaces": None, "rule": None}]}
+    else:
+        lh.local.correct = True
+        lh.local.answers[CORRECT] = {"changes": [{"target": e["id"], "action": "undo", "when": None, "what": None, "once": False, "reason": None}]}
+    n = len(lh.cloud.bodies)
+    chat(lh, c, conv, said, cloud=["好。"] if text == PLAIN else None)
+    lh.local.remember = lh.local.correct = False
+    p = head(env, conv, 2)
+    assert text in p["local_note"] and noted in p["local_note"] and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    chat(lh, c, conv, "大提琴的弦断了", cloud=["好。"])
+    assert ("折叠梯" in str(lh.cloud.bodies[n:])) == (text == PLAIN)
+
+
+def test_a_correction_quotes_the_line_as_it_was(lh, env):                # noqa: F811
+    """他把说过的一条补上「别告诉别人」：那处改动里引着以前的字，出自这一条，不能发。"""
+    c = lh.client()
+    told_it(lh, env, c, uid(), LINE)
+    with env.pool.connection() as conn:
+        [r] = corrections.heads(conn)
+        assert (r["payload"]["before"], r["payload"]["after"]) == (PLAIN, LINE)
+        assert consent.carried(conn, {0: consent.corrected(conn, r["payload"], erase.ledger_top(conn))})[0] is None
+
+
+# ───────────── 本机答的一轮 ─────────────
+
+@pytest.mark.parametrize("question, answer, quiet", [("明天天气怎么样", "晴天。", False), ("告诉我现在几点", "三点。", False), ("折叠梯在哪儿", "借出去了。", True),
+                                                      ("那样东西在哪儿", "在邻居那儿。", True)])
+def test_the_banner_of_a_local_answer(lh, env, question, answer, quiet):  # noqa: F811
+    """本机答的时候每一条都看得到。他问的、它答的提到了那一条，横幅只写「有一件事要跟你说」；没提到的照写。"""
+    c = lh.client()
+    lh.app.cloud = None
+    for x in HUSHED:
+        c.remember("habit", x)
+        c.remember("fact", x)
+    seen_all(lh, env)
+    lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": answer}
+    follow(c.send(conv := uid(), uid(), question))
+    assert LINE in lh.local.asked(LOCAL_ANSWER)[-1]
+    with env.pool.connection() as conn:
+        assert consent.banner(conn, f"{conv}/1", answer) == (consent.QUIET if quiet else answer)
+
+
+def test_a_local_answer_he_then_said_to_keep_in(lh, env):                # noqa: F811
+    """本机照一条能发的答了；后来他给那一条补上「别告诉别人」：横幅从这时起不写。补在别的一条上的，不碍事。"""
+    c = lh.client()
+    lh.app.cloud = None
+    e, other = c.remember("fact", PLAIN), c.remember("fact", "大提琴的弦断了")
+    seen_all(lh, env)
+    lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": "折叠梯在邻居那儿。"}
+    follow(c.send(conv := uid(), uid(), "折叠梯在哪儿"))
+    assert set(head(env, conv, 1)["memory"]["read"]) == {e["id"], other["id"]}
+
+    def banner() -> str:
+        with env.pool.connection() as conn:
+            return consent.banner(conn, f"{conv}/1", "折叠梯在邻居那儿。")
+    c.rewrite(other["id"], "大提琴的弦断了，别告诉别人", "大提琴的弦断了")
+    assert banner() == "折叠梯在邻居那儿。"
+    c.rewrite(e["id"], LINE, PLAIN)
+    assert banner() == consent.QUIET
+
+
+# ───────────── 总账里说没说过 ─────────────
+
+def test_a_line_he_took_away_still_counts(lh, env):                      # noqa: F811
+    """写着别往外说的一条，他改掉了那几个字、去掉了：总账里照着它写的还在，./do 问 Gemini 以前照旧先问他。"""
+    c = lh.client()
+    e = c.remember("fact", LINE)
+    c.rewrite(e["id"], PLAIN, LINE)
+    c.rewrite(e["id"], None, PLAIN)
+    lh.app.fill_memory()
+    with env.pool.connection() as conn:
+        assert consent.ever(conn, "2026-12-24-090000") == "记住的事"

@@ -55,6 +55,12 @@ class Fresh:
     left: list[dict] = field(default_factory=list)
     failed: bool = False
 
+    def leave_out(self, rows: list[dict]) -> None:
+        """总账里的这几行不给它看，也不算没放下的。"""
+        gone = {(r["kind"], r["ext_id"]) for r in rows}
+        self.docs = [d for d in self.docs if d[1:] not in gone]
+        self.refs -= {(r["kind"], r["seq"]) for r in rows}
+
     def record(self, found: list[dict]) -> dict:
         """留底里记的两样（found：这次给它看了的）。按意思搜没做成的，这次只有关键词对得上的给它看过：按意思搜得到哪儿还算上次的
         （没有上次的，算到这次该看的那几篇以前），上次没放下、这次没搜到的接着留。"""

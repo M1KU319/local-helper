@@ -176,10 +176,15 @@ def _one(app, vision, r: dict, since: int) -> int:
     elif any(x["status"] in ("pending", "asked") and (x["point"], x["action"]) == (c["point"], c["action"]) for x in learns):
         rec["skipped"] = "同一种改动已经在问了"
     else:
-        declined = [x["line"] for x in learns if x["status"] == "no"]
+        # 他答过“不是”的几条：不能发的，这两处改动提到了才给看（同 consent.offer）
+        about = "\n".join(str(x[k]) for x in [c, *([prev["payload"]] if prev else [])] for k in ("before", "after", "reason") if x[k])
+        no = [x for x in learns if x["status"] == "no"]
+        with app.pool.connection() as conn:
+            held = consent.held(conn, {i: consent.unpack(x.get("seen")) for i, x in enumerate(no)})
+        no = [x for i, x in enumerate(no) if i not in held or consent.mentioned(about, x["line"])]
         rec.update(model=vision.model, prompt=PROMPT_VERSION)
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(
-            d, c, (prev_d, prev["payload"]) if prev and prev_d else None, declined)}], 512, schema=SCHEMA, think=THINK)
+            d, c, (prev_d, prev["payload"]) if prev and prev_d else None, [x["line"] for x in no])}], 512, schema=SCHEMA, think=THINK)
         app.model_ok()
         rec["drafted"] = check(ans)
         known = {when.flat(x) for x in [*(x["line"] for x in learns), *active]}
@@ -191,8 +196,7 @@ def _one(app, vision, r: dict, since: int) -> int:
             lid, t = str(uuid.uuid4()), ledger.now_ms()
             rec["learn_id"], out = lid, 1
             with app.pool.connection() as conn:         # 归纳的那一句出自哪里：给模型看过的两处改动，他答过“不是”的几条
-                seen = set().union(*(consent.corrected(conn, x) for x in [c, *([prev["payload"]] if prev else [])]),
-                                   *(consent.unpack(x.get("seen")) for x in learns if x["status"] == "no"))
+                seen = set().union(*(consent.corrected(conn, x, since) for x in [c, *([prev["payload"]] if prev else [])]), *(consent.unpack(x.get("seen")) for x in no))
             learn = ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": INBOX, "line": rec["drafted"], "correction_id": cid,
                 "decision_id": c["decision_id"], "because": because(c, rec["trigger"]),

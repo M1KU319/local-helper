@@ -290,8 +290,8 @@ class Screen:
         return "\n".join(self.lines) or None
 
     def told_in(self) -> set[consent.Source]:
-        """备注里的话还出自哪里：接着以前没说清的，算说它的那几轮；模型写的事里有他没说、他的哪条习惯里有的字，也出自那一条（plain.lent）。
-        没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
+        """备注里的话还出自哪里：接着以前没说清的，算说它的那几轮；模型写的事里有他没说、他的哪条习惯里有的字，也出自那一条（plain.lent），
+        给它看了的习惯里不能发的几条，看不出抄没抄，都算。没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
         return self.past if self.lines else set()
 
     def start(self, because: str) -> None:
@@ -324,7 +324,8 @@ class Screen:
             old = [p for p in again.built(conn, self.conv, turns) if again.coming(p)]
             before = "\n".join(q["payload"]["text"] for n in sorted({n for p in self.pending for n in p["turns"]})
                                if (q := ledger.question(conn, self.conv, n)) is not None)
-        mh = memory.for_model(hs)
+            said = "\n".join([self.text, *(p["what"] for p in self.pending)])
+            mh, held = consent.offer(conn, memory.for_model(hs), said, self.since, (self.conv, self.turn))
         given, version = memory.offered(mh), "+".join(
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([FIXED_VERSION] if fixed else [])])
         rec = {"conversation": self.conv, "turn": self.turn, "again": turns if old else [], "pending_in": self.pending, "found": None,
@@ -347,8 +348,8 @@ class Screen:
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
         made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed)
-        said = "\n".join([self.text, *(p["what"] for p in self.pending)])
-        self.past |= {s for e in mh for it in [*unclear, *(it for it, _ in made)] if plain.lent(it["what"], said, e["line"]) for s in consent.told_in(e)}
+        wrote = [it["what"] for it in [*unclear, *(it for it, _ in made)]]
+        self.past |= consent.recalled([e for e in mh if wrote and e in held or any(plain.lent(x, said, e["line"]) for x in wrote)], self.since)
         # 建的提醒出自哪里：这一轮说的，接着的那几轮，给模型看过的习惯、这一轮改过的几条
         seen = {(self.conv, self.turn), *self.past, *consent.recalled(mh, self.since), *(self.fix.told_in() if fixed else ())}
         # 上一轮没答完、他把原话又发了一遍，那一轮里建过了（那一轮的几条是一起写进去的，要么都在要么都不在）

@@ -41,12 +41,20 @@ def mentions(text: str, line: str) -> bool:
     return bool(pairs(said) & pairs(mine)) or len("".join(mine)) in (2, 3) and set("".join(mine)) <= set("".join(said))
 
 
+def _bits(x: str) -> set[str]:
+    """一句里的两个字两个字、英文词、一串一串的数。"""
+    return pairs(core(x)) | set(re.findall(r"\d{2,}", phrase.flat(x)))
+
+
+def added(new: str, said: str) -> bool:
+    """本机模型写出来的一句（new）里，有没有他没说（said）的字。没有：它没从别处拿什么来。"""
+    return bool(_bits(new) - _bits(said))
+
+
 def lent(new: str, said: str, other: str) -> bool:
     """本机模型写出来的一句（new）里，有没有他没说（said）、别的一条（other）里有的字：两个字连着一样、一个一样的英文词、一串一样的数。
     给它看着别的几条，它会把那里的字补进来（他说「那件事下周给信」，它写「青栎公司下周给信」）：有就也出自那一条（consent.py「出处」），宁可多算。"""
-    def bits(x: str) -> set[str]:
-        return pairs(core(x)) | set(re.findall(r"\d{2,}", phrase.flat(x)))
-    return bool((bits(new) - bits(said)) & bits(other))
+    return bool((_bits(new) - _bits(said)) & _bits(other))
 
 
 # ───────────── 共用的字 ─────────────

@@ -199,6 +199,11 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
         fresh = looked.fresh(conn, item.id, now, last, item.every, app.ctx.embedder is not None)
+        # 秘书自己说过的几句也在检索里：此刻不能发的不当资料给（它们出自的那几样各在总账里），不然说出来的又不能发，一句传一句
+        own = conn.execute("SELECT seq, kind, ext_id, t_event, payload->>'text' AS text FROM records WHERE seq = ANY(%s)",
+                           ([x[1] for x in fresh.refs if x[0] == PROACTIVE],)).fetchall()
+        shown, _ = consent.offer(conn, own, None, top)
+        fresh.leave_out([r for r in own if r not in shown])
     start = fresh.since
     rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
            "found": None, "upto": None, "left": None, "picked": None, "stay": None, "tell": None, "message_id": None, "model": vision.model,
@@ -211,16 +216,22 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record(look["found"]))
         with app.pool.connection() as conn:
             said = conn.execute(
-                "SELECT seq, kind, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+                "SELECT seq, kind, t_event, payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                 " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
             ).fetchall()
-            hs = memory.for_model(memory.habits(conn))      # 只给模型看的那几条（程序照办的不给）
-            seen = {consent.Check(item.id)} | consent.drawn(conn, [*rec["found"], *map(consent.ref, said)], top) | consent.recalled(hs, top)
+            # 只给模型看的那几条习惯（程序照办的不给；不能发的，这一行提到了才给）
+            hs, _ = consent.offer(conn, memory.for_model(memory.habits(conn)), item.what, top)
+            seen = consent.drawn(conn, rec["found"], top) | consent.given(conn, hs, top)
+            # 这一行说过的几句，给它看只为不重复说：不能发的不给，不然有一句不能发，以后句句不能发。这一次说出来的本来就不能发（这一行自己写着
+            # 别往外说、查到的是不发的那一类）：全给，不然同一件事每次都说一遍
+            if not (rec["stay"] or consent.held(conn, {"now": seen})):
+                said, _ = consent.offer(conn, said, None, top)
+            seen |= {consent.Check(item.id)} | consent.given(conn, said, top)
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": (CHECK_H if hs else CHECK).format(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(start.astimezone()),
             materials="\n".join(f"- {m}" for m in prep["materials"]) or "（没有）",
-            said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['t']}" for r in reversed(said)) or "（没有）",
+            said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['text']}" for r in reversed(said)) or "（没有）",
             habits=memory.block(hs))}], 1024, schema=CHECK_SCHEMA_H if hs else CHECK_SCHEMA)
         app.model_ok()
         tell, msg, alert = ans.get("tell"), ans.get("message"), ans.get("alert")

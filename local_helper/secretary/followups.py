@@ -6,7 +6,8 @@
     找到的存成 chat.reminder，origin 是 inferred，记在说这件事的那个对话里；不发消息、不推送，只出现在 App 的提醒列表里。
     你最近 30 天取消了的跟进（App 里取消的、对话里说“这个别跟进”的）也给它看，标着“他取消了”，同样的不再建；
     程序再按字比一遍。没有取消过的，提示词里就没有这一段。
-    给它看过的都算这条跟进的出处（seen，consent.py「出处」）：你说的这几句、清单上的提醒、取消过的跟进、你的习惯。里面有一处不能发，它就不能发。
+    给它看过的都算这条跟进的出处（seen，consent.py「出处」）：你说的这几句、清单上的提醒、取消过的跟进、你的习惯。里面有一处不能发，它就不能发；
+    所以此刻不能发的那几条提醒、取消过的跟进、习惯，你这句话提到了才给它看（consent.offer）。
   · 到点（心跳处理，只在允许的时段里，和心跳的消息合起来每天最多 3 条）：先让本地模型看这个对话从那以后的消息
     （你说的、秘书主动发的）。已经办了、已经说过了：悄悄标完成；否则它写一条消息发出来（chat.proactive，reason followup，
     带 reminder_id）和一句推送用的摘要，提醒记下 fired_ms。
@@ -129,14 +130,19 @@ def check_same(ans: dict, n: int) -> set[int]:
     return {ids[x] for x in same}
 
 
-def drop_cancelled(vision, found: list[dict], gone: list[dict]) -> tuple[list[dict], dict | None]:
-    """新找出的跟进里，和你取消了的同一件事的去掉。返回（留下的，留底）；没找出、没取消过：不问，留底是 None。"""
+def drop_cancelled(app, found: list[dict], gone: list[dict], text: str, since: int) -> tuple[list[dict], dict | None, list[dict]]:
+    """新找出的跟进里，和你取消了的同一件事的去掉。gone 里此刻不能发的，他的话（text）、新找出的提到了才给看（consent.offer）。
+    返回（留下的，留底，给看过的那几条取消了的）；没找出、没有可看的：不问，留底是 None。"""
+    vision = app.ctx.vision
+    if found and gone:
+        with app.pool.connection() as conn:
+            gone, _ = consent.offer(conn, gone, "\n".join([text, *(it["what"] for it in found)]), since)
     if not (found and gone):
-        return found, None
+        return found, None, []
     ans, usage, _ = vision.ask([{"type": "text", "text": same_prompt(found, [r["text"] for r in gone])}], 256, schema=SAME_SCHEMA)
     same = check_same(ans, len(found))
     return [it for i, it in enumerate(found) if i not in same], {
-        "dropped": [it["what"] for i, it in enumerate(found) if i in same], "usage": usage}
+        "dropped": [it["what"] for i, it in enumerate(found) if i in same], "usage": usage}, gone
 
 
 def cancelled(conn, now: datetime) -> list[dict]:
@@ -183,12 +189,6 @@ def listed(have: list[dict], zone) -> str:
     return "\n".join(f"- {day_time(_local(r['due_ms'], zone))} {r['text']}" for r in have) or "（没有）"
 
 
-def looked_at(conn, have: list[dict], gone: list[dict], same: dict | None, habits: list[dict], since: int) -> set[consent.Source]:
-    """找跟进的时候给模型看过的、不是他这次说的：已经记着的提醒（have），他取消了的跟进（gone：问过是不是同一件事的才算，same 是那一问的留底），
-    习惯。找出来的跟进也算出自它们：是不是抄了哪一条、换了个说法，程序认不出。"""
-    return consent.drawn(conn, [consent.ref(r) for r in [*have, *(gone if same else [])]], since) | consent.recalled(habits, since)
-
-
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
     """一轮答完后（入口那一轮的后台线程里）：找以后该跟进的事，建成 inferred 的提醒。不发消息、不推送。
     这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased；别的记录删了：Stale，调用方重来。"""
@@ -196,7 +196,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     now = _local(t_ms, zone)
     rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [],
            "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
-    recs, failed, keep = [], None, []
+    recs, failed, keep, shown = [], None, [], []
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         before = conn.execute(
@@ -206,21 +206,23 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         have = active(conn)
         hs = memory.habits(conn)
         gone = cancelled(conn, now)
-    mh = memory.for_model(hs)
+        listing, _ = consent.offer(conn, have, text, since)
+        mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
     given = memory.offered(mh)
     rec["prompt"] = version(INFER_VERSION, mh, gone)
     history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {r['t']}" for r in reversed(before)) + "\n>>>\n"
                if before else "")
 
     def found() -> list[dict]:
+        nonlocal shown
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (INFER_H if mh else INFER).format(
             now=day_time(now), history=history, text=text,
-            active=listed(have, zone),
+            active=listed(listing, zone),
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
         rec["found"] = check_found(ans, ("habit",) if mh else ())
-        left, rec["same"] = drop_cancelled(vision, rec["found"], gone)
+        left, rec["same"], shown = drop_cancelled(app, rec["found"], gone, text, since)
         return left
     try:
         keep = app.asking(found)
@@ -230,8 +232,8 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         rec["error"], failed = error_text(e), e
     known = {when.flat(r["text"]) for r in [*have, *gone]}
     if keep:
-        with app.pool.connection() as conn:
-            seen = consent.pack({(conversation, n) for n in [turn, *(r["turn"] for r in before)]} | looked_at(conn, have, gone, rec["same"], mh, since))
+        with app.pool.connection() as conn:          # 出自他说的这几轮，和给模型看过的每一样：抄没抄哪一条、换没换说法，程序认不出
+            seen = consent.pack({(conversation, n) for n in [turn, *(r["turn"] for r in before)]} | consent.given(conn, [*listing, *shown, *mh], since))
     for it in keep:
         if when.flat(it["what"]) in known:
             continue
@@ -300,7 +302,8 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
             q = ledger.question(conn, conv, p["turn"])
             said = q["t_event"] if q else made
             origin, said_at = (q["payload"]["text"], f"{day_time(said.astimezone(zone))} ") if q else (None, "")
-        hs = memory.for_model(memory.habits(conn))          # 只给模型看的那几条（程序照办的不给）
+        # 只给模型看的那几条习惯（程序照办的不给；不能发的，这件事提到了才给）
+        hs, _ = consent.offer(conn, memory.for_model(memory.habits(conn)), f"{p['text']}\n{origin or ''}", since)
         # 他的话：说了那件事以后说的都算，早于建这条的也算（断网攒着的几句一起到、备忘转得晚）。秘书主动发的：建了这条以后的才算。
         # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；没答完的那一轮
         # 建了什么（made）也不是；后台出了什么毛病（job_failed）和他的事无关

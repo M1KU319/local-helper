@@ -698,7 +698,7 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
     出错的留底不写，出的错照样报（在“秘书”对话里说一句看清单出错了）。上一次看清单用的是一条不进检索的记录（心率），
     这一次查资料查不到它：拦住它的只有“读过的消息”这一查。"""
     from test_secretary import CHECK
-    from local_helper.secretary import AUDIT_CHECK, PROACTIVE, ledger
+    from local_helper.secretary import AUDIT_CHECK, PROACTIVE, consent, ledger
     from local_helper.secretary.heartbeat import TEMPLATE, load_checklist
     env.w.upload([{"source": "iphone:health", "kind": "health.sample", "ext_id": "h1", "t_event_ms": ms("2026-12-01T08:00:00"),
                    "payload": {"type": "heart_rate", "value": 62}}])
@@ -710,7 +710,7 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
     t0_ms, mid = int(t0.timestamp() * 1000), uid()
     lh.app.write([ledger.record(PROACTIVE, mid, {"conversation_id": INBOX, "message_id": mid, "text": "心率 62，暗号甲乙丙。",
                                                  "summary": "心率", "reason": "heartbeat", "reminder_id": None,
-                                                 "check_id": item.id}, t0_ms),
+                                                 "check_id": item.id, "seen": consent.pack(set())}, t0_ms),
                   ledger.record(AUDIT_CHECK, f"{item.id}/{t0_ms}", {
                       "item_id": item.id, "tell": True, "message_id": mid, "error": None,
                       "found": [{"kind": "health.sample", "seq": sample, "t": "2026-12-01T08:00:00+00:00"}]}, t0_ms)], since=None)

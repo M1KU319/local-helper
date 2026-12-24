@@ -1967,11 +1967,11 @@ class Gateway:
                 if consent.carried(conn, {"note": noted_in}, here)["note"] is None:      # 备注里引着的话根本不能发：这一轮也只在本机答
                     rec["stay"] = "past"
         his = memory.for_model(his)
-        rec["reminders"] = [ref for _, _, ref in due]
+        rec["reminders"], read = [ref for _, _, ref in due], {e["id"]: e["seq"] for e in [*mine, *his]}
         local = partial(local_prompt, t_event, _history(done, True), question, given(rec), [e["line"] for e in mine],
                         [e["line"] for e in his], rec["local_note"], _span(rec["plan"], t_event), [line for _, line, _ in due])
         if not sends or "refused" in rec or "stay" in rec:
-            rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his]}
+            rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his], "read": read}
             if not self.sends:
                 rec["no_cloud"] = True
             return local, None
@@ -1979,7 +1979,7 @@ class Gateway:
         held_ways = [e for e in habits if consent.shut(ways[e["id"]], grants)]           # 出自扣下的那几处的习惯：不带
         habits = [e for e in habits if e not in held_ways]
         rec["memory"] = {"facts": [e["id"] for e in picked], "habits": [e["id"] for e in habits], "left": prep["left"] + [e["id"] for e in held_ways],
-                         "here": [e["id"] for e in known]}
+                         "read": read}
         rec["from"] = consent.pack({*seen, *noted_in, *consent.recalled([*picked, *habits], since)})
 
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
