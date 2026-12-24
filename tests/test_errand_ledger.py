@@ -237,7 +237,7 @@ def test_what_gemini_was_asked(lh, env):
     """难题问 Gemini：一次一条决定，带发出去的全文和回答；检索里放真名的问话和回答，不放代号的；删这件事时一起删干净。"""
     run = do_it(lh, close=False)
     out = lambda t: {"outgoing": {"model": "gemini-4-neon-xhigh", "text": f"固定的话\n\n{t}"}, "codes": [{"code": "<人物1>", "value": "陈桂芳", "type": "人物"}]}      # noqa: E731
-    private = lambda *items: {"items": (i := sensitive.check({"items": list(items)})), **sensitive.decide(i, {})}      # noqa: E731
+    private = lambda *items: {"items": (i := sensitive.check({"items": list(items)})), **sensitive.decide(i, dict.fromkeys(sensitive.TOPICS, {"send": None, "why": None}))}      # noqa: E731
     none, mine = private(), private({"what": "<人物1>办签证", "topic": "身份和居留", "whose": "他本人"})
     ask_gemini(run, 1, "陈桂芳邀请我，选哪一项？", [{"state": "doing"}, {"state": "doing", **out("<人物1>邀请我,选哪一项?"), "sensitive": none},
                                        {"state": "done", "sent": True, "answer_raw": "<人物1>邀请的选探亲。", "answer": "陈桂芳邀请的选探亲。", "took_ms": 4000}])
