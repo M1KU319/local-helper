@@ -22,6 +22,8 @@ public enum Wire {
     public static let lineBlock = 256
     /// 外层正文的上限。
     public static let maxBody = 1_048_576
+    /// 回答里一块密文的上限：明文最多 16384 字节，加 16 字节的 GCM 标签。
+    public static let maxChunk = 16_384 + 16
     /// `response_nonce` 的长度。
     public static let responseNonceLength = 32
 }
@@ -130,6 +132,7 @@ enum VarInt {
 }
 
 /// 从字节流里读回答正文（1.4）：32 字节 `response_nonce`，然后一块块密文；`00` 开头的是最后一块，到正文结尾。
+/// 块长没有加密，谁都能写：超过上限就当解不开，先看再用，不照它要内存。
 struct ResponseReader<Bytes: AsyncIteratorProtocol> where Bytes.Element == UInt8 {
     private var bytes: Bytes
     private var ended = false
@@ -142,7 +145,7 @@ struct ResponseReader<Bytes: AsyncIteratorProtocol> where Bytes.Element == UInt8
         try await read(Wire.responseNonceLength)
     }
 
-    /// 下一块密文和它是不是最后一块；最后一块读完后返回 nil。正文提前断了抛 `incomplete`。
+    /// 下一块密文和它是不是最后一块；最后一块读完后返回 nil。正文提前断了抛 `incomplete`，太长的抛 `badResponse`。
     mutating func nextChunk() async throws -> (ciphertext: Data, final: Bool)? {
         guard !ended else { return nil }
         let first = try await read(1)
@@ -151,9 +154,13 @@ struct ResponseReader<Bytes: AsyncIteratorProtocol> where Bytes.Element == UInt8
         if length == 0 {
             ended = true
             var rest = Data()
-            while let b = try await bytes.next() { rest.append(b) }
+            while let b = try await bytes.next() {
+                guard rest.count < Wire.maxChunk else { throw SecretaryError.badResponse }
+                rest.append(b)
+            }
             return (rest, true)
         }
+        guard length <= Wire.maxChunk else { throw SecretaryError.badResponse }
         return (try await read(Int(length)), false)
     }
 

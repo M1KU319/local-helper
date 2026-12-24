@@ -1,6 +1,7 @@
 """词典（docs/词典.md）和总账里判过的名字（secretary/names.py 的决定记录）合起来用。
 
 · 判成隐私、拿不准的名字是底线：文件里没有它也照样换代号（load）。放行只有两种：他自己写进「不换」，在卡片上点过“不是”（那是更新的一条决定）。
+· 「不换」里程序自己判成公开写进去的（kept）放行得弱：本地模型把它列成人物时照换。
 · 文件末尾带版次（handfile.py）：总账里哪一条名字的决定以前的都写进去了（那条记录的 seq）。先记总账、再写文件（tend），断在中间、他拿旧的
   一份存了盘，版次就比总账的旧：后来的几条再写一遍。文件里还在「不换」的，是程序以前写的、后来改判了的，不算他放行的。
 · 没有版次的（没存完整）、空的、不在的、读不懂的：load 报错，什么都不发。tend 照上次完整的那一份（表 dictionary_copy）和总账补好它；
@@ -81,6 +82,7 @@ def load(conn: Connection, path: Path) -> Dictionary:
             d.counted.append(name)
     if shut & kept:
         d.keep = [v for v in d.keep if key(v) not in shut]
+    d.kept = [v for v in d.keep if (x := known.get(key(v))) and _written(x) == KEEP and x["basis"] != decisions.SAID]
     return d
 
 
@@ -109,21 +111,21 @@ def tend(conn: Connection, path: Path) -> str | None:
         return said
 
 
+def _written(d: dict) -> str | None:
+    """一条决定写在哪一节：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」。公开的普通词不写（以后有个人也叫这个名字，写了就换不掉了），
+    他答的照写。"""
+    x = d["detail"]
+    if x["verdict"] == PUBLIC:
+        return None if x["kind"] == WORD and d["basis"] != decisions.SAID else KEEP
+    return SECTION[x["kind"]] if x["verdict"] == PRIVATE else PENDING
+
+
 def _settle(book: DictionaryText, d: dict, at: int | None) -> None:
-    """一条决定写进词典：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」。别的节里已经有的是他写的、挪过的，不动。
-    公开的普通词不写进「不换」（以后有个人也叫这个名字，写了就换不掉了），他答的照写。没有版次的文件里没有公开的那几个：可能是他拿走的，不补。"""
-    x, name = d["detail"], d["detail"]["name"]
-    if x["verdict"] == PRIVATE:
-        section = SECTION[x["kind"]]
-    elif x["verdict"] == UNSURE:
-        section = PENDING
-    elif d["basis"] == decisions.SAID:
-        section = KEEP
-    elif at is None:
+    """一条决定写进词典（_written）。别的节里已经有的是他写的、挪过的，不动。没有版次的文件里没有公开的那几个：可能是他拿走的，不补。"""
+    x = d["detail"]
+    if at is None and x["verdict"] == PUBLIC and d["basis"] != decisions.SAID:
         return
-    else:
-        section = None if x["kind"] == WORD else KEEP
-    book.place(name, section, movable=(PENDING,) if x["verdict"] == PUBLIC or _his(d, at) else (PENDING, KEEP),
+    book.place(x["name"], _written(d), movable=(PENDING,) if x["verdict"] == PUBLIC or _his(d, at) else (PENDING, KEEP),
                count=x.get("count", 0) if x["verdict"] == UNSURE else None)
 
 

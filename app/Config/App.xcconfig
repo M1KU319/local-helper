@@ -2,6 +2,16 @@
 // 域名 smarttally.bid 倒过来写，再加 .secretary。
 // 推送的 apns-topic 和共享钥匙串组的名字都跟着它。
 LH_BUNDLE_ID = bid.smarttally.secretary
-// 对着联调入口（tests/e2e_entry.py，里面全是编的）用的那份 Mac 版（LH_BUNDLE_ID=bid.smarttally.secretary.test）叫这个名字：
-// 屏幕记录的搬运器照它丢掉那个窗口（collectors/screenpipe.py 的 TEST_APP）。名字里带上 bundle id，所以只有那一份用得上（project.yml）。
-LH_NAME_bid_smarttally_secretary_test = local-helper-test
+
+// 测试构建（Debug：Mac、模拟器、真机、通知扩展都算）用另一个：钥匙、对话、没送到的话、和后台配对的套接字都跟着 bundle id 走，
+// 和装着用的「秘书」（Release）各是各的。联调的入口（tests/e2e_entry.py）用的也是这个。
+LH_BUNDLE_ID[config=Debug] = bid.smarttally.secretary.test
+
+// 真机上推送用哪个环境：签名里的 aps-environment 和 App 报给 Mac 的（Info.plist 的 LHPushEnvironment）都从这里来。
+// 从 Xcode 装到自己手机上，用的是开发证书，Debug、Release 都是 development；发 TestFlight、App Store 的才是 production。
+LH_APS_ENV = development
+
+// 测试构建叫这个名字：文件名、进程名、显示的名字、主窗口的标题都是。
+// 屏幕记录是照 App 的名字记的，测试时窗口里全是编的数据，不能和装着用的「秘书」（Release，install-mac）同名：
+// 搬运器照这个名字丢掉那个窗口（collectors/screenpipe.py 的 TEST_APP）。
+LH_TEST_NAME = local-helper-test

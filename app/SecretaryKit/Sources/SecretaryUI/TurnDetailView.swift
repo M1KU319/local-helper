@@ -29,6 +29,7 @@ struct TurnDetailView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
         }
+        .onChange(of: model.erasures) { if model.cache.isErased(turn: key) { dismiss() } }
         .task {
             do {
                 detail = try await model.detail(key)

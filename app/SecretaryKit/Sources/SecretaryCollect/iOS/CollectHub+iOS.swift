@@ -13,10 +13,11 @@ extension CollectHub {
                                         calendar: EventKitSource(), microphone: AudioMicrophone())
         let hub = CollectHub(collector: try Collector(root: root, sources: sources, uploader: uploader, chunkPause: chunkPause),
                              recorder: VoiceRecorder(engine: AudioRecorderEngine()), player: VoicePlayer(engine: AudioPlayerEngine()))
-        hub.onStart = { hub in
-            hub.registerBackgroundTasks()
-            hub.observeChanges(health)
+        hub.onStart = {
+            $0.observeHealth(health)
+            $0.observeCalendar()
         }
+        hub.onAsked = { if $1 == .health { $0.observeHealth(health) } }
         return hub
     }
 
@@ -25,20 +26,21 @@ extension CollectHub {
     static var refreshTask: String { Bundle.main.bundleIdentifier! + ".collect" }
     static var uploadTask: String { Bundle.main.bundleIdentifier! + ".upload" }
 
-    func registerBackgroundTasks() {
-        for id in [Self.refreshTask, Self.uploadTask] {
+    /// 要在 App 启动完成前登记，那时采集不一定打得开：叫醒以后做什么（`run`）到时候再看。
+    public static func registerBackgroundTasks(_ run: @escaping @MainActor () async -> Void) {
+        for id in [refreshTask, uploadTask] {
             BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { task in
                 nonisolated(unsafe) let task = task
-                MainActor.assumeIsolated { self.handle(task) }
+                MainActor.assumeIsolated { handle(task, run) }
             }
         }
         scheduleBackgroundTasks()
     }
 
-    func scheduleBackgroundTasks() {
-        let refresh = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
+    private static func scheduleBackgroundTasks() {
+        let refresh = BGAppRefreshTaskRequest(identifier: refreshTask)
         refresh.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
-        let upload = BGProcessingTaskRequest(identifier: Self.uploadTask)
+        let upload = BGProcessingTaskRequest(identifier: uploadTask)
         upload.requiresNetworkConnectivity = true
         upload.requiresExternalPower = true
         for request in [refresh, upload] as [BGTaskRequest] {
@@ -50,9 +52,9 @@ extension CollectHub {
         }
     }
 
-    private func handle(_ task: BGTask) {
+    private static func handle(_ task: BGTask, _ run: @escaping @MainActor () async -> Void) {
         scheduleBackgroundTasks()
-        let work = Task { await self.run() }
+        let work = Task { await run() }
         nonisolated(unsafe) let task = task
         task.expirationHandler = { work.cancel() }
         Task {
@@ -61,8 +63,9 @@ extension CollectHub {
         }
     }
 
-    /// 健康库变了（系统在后台叫醒）、日历变了，就读一遍、送一遍。
-    func observeChanges(_ health: HealthKitSource) {
+    /// 健康库变了（系统在后台叫醒），就读一遍、送一遍。打开 App 时登记一次，点了“允许”以后再登记一次：没有权限时登记的，
+    /// 系统不叫。
+    func observeHealth(_ health: HealthKitSource) {
         do {
             try health.observe { done in
                 Task { @MainActor in
@@ -73,6 +76,10 @@ extension CollectHub {
         } catch {
             print("盯不了健康库：\(error.localizedDescription)")
         }
+    }
+
+    /// 日历变了，就读一遍、送一遍。
+    func observeCalendar() {
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 await self.collector.collect(.calendar)

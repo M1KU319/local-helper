@@ -68,6 +68,9 @@ def test_normalize_and_fold():
     # 证件
     ("身份证11010519491231002X，", "身份证<证件1>,"),
     ("身份证 110105 19491231 002X", "身份证 <证件1>"),
+    ("身份证 1101 0519 4912 3100 2X", "身份证 <证件1>"),                          # 怎么分组都认，不剩零头
+    ("身份证 110 105 1949 1231 002x，别的", "身份证 <证件1>,别的"),
+    ("身份证 11010519491231002 X", "身份证 <证件1>"),
     ("身份证１１０１０５１９４９１２３１００２Ｘ", "身份证<证件1>"),
     ("身份证110105194912310021", "身份证<证件1>"),                               # 校验位不对也换
     ("身份证110105491231002", "身份证<证件1>"),                                  # 15 位
@@ -304,7 +307,7 @@ def test_addresses_and_tails(text, entities, out):
     # 原来认得的还认得
     ("看到张 薇的NI号，张 薇", (("人物", "张薇"),), "看到<人物1>的NI号,<人物1>"),
     ("WeiZhang、Wei  Zhang、wei_zhang、WEI/ZHANG、Wei-Zhang", (("人物", "Wei Zhang"),), "、".join(["<人物1>"] * 5)),
-    ("单号 77 1234 5678、77-1234-5678、7712345678", (("单号", "7712345678"),), "单号 <单号1>、<单号1>、<单号1>"),
+    ("单号 77 1234 5678、77-1234-5678、7712345678", (("单号", "7712345678"),), "单号 <单号1>、<单号2>、<单号3>"),      # 都换；数字中间断开的地方不一样，是几个号
     ("订票号 LNR 8842 KQ7、LNR8842KQ7", (("单号", "LNR-8842-KQ7"),), "订票号 <单号1>、<单号1>"),
     ("青石 科技的文 档，做白 鹭计划", (("公司", "青石科技"), ("项目", "白鹭计划")), "<公司1>的文 档,做<项目1>"),
 ])
@@ -369,7 +372,7 @@ TITLED = Dictionary([("人物", ["Grace Okafor", "Okafor"]), ("人物", ["李雷
     ("Mrs Grace Okafor", "班主任 Mrs Grace Okafor", "班主任 Mrs <人物1>"),
     ("Mrs. Grace Okafor", "班主任 Mrs. Grace Okafor", "班主任 Mrs. <人物1>"),
     ("李雷老师", "问李雷老师", "问<人物1>老师"),
-    ("妈妈王秀兰", "寄给妈妈王秀兰", "寄给妈妈<家人1>"),
+    ("妈妈王秀兰", "寄给妈妈王秀兰", "寄给妈妈<其他1>"),          # 自起的节名不当类别
     ("教练Tom", "教练Tom 请假", "教练<人物1> 请假"),
     # 去掉称呼只剩一个姓的、词典里没有的：整个换
     ("王老师", "问王老师", "问<人物1>"),
@@ -406,9 +409,10 @@ def test_kin_in_the_last_look():
 
 
 def test_field_names_are_not_names():
-    """代码里的字段名（平常的英文词拼成的）不换。"""
-    assert code("订单接口加了 delivery_window、gift_note 两个字段", [("项目", "delivery_window"), ("项目", "gift_note")]) \
-        == "订单接口加了 delivery_window、gift_note 两个字段"
+    """代码里的字段名（平常的英文词拼成的）没人列就不换；列成项目的照换：几个平常的词也可能是他项目的名字。"""
+    text = "订单接口加了 delivery_window、gift_note 两个字段"
+    assert code(text) == text
+    assert code(text, [("项目", "delivery_window"), ("项目", "gift_note")]) == "订单接口加了 <项目1>、<项目2> 两个字段"
 
 
 RIVOLI = [("公司", "Rivoli")]
@@ -800,10 +804,10 @@ def test_longer_name_wins_over_an_earlier_code():
     first = p.final_check(p.apply("Marlo 合唱团周六排练"))
     assert first == "<人物1> 合唱团周六排练"
     p = Pseudonymizer(book, Dictionary(), 2, [("机构", "Marlo 合唱团")])
-    assert p.final_check(p.apply(first)) == "<机构1>周六排练"
+    assert p.final_check(p.apply(first, coded=True)) == "<机构1>周六排练"
     assert book.value("<机构1>") == "Marlo 合唱团"
     p = Pseudonymizer(book, Dictionary(), 3, [("机构", "Marlo 合唱团")])
-    assert p.final_check(p.apply("<人物1> 来了")) == "<人物1> 来了"                 # 只有代号、没有露着的字：不动
+    assert p.final_check(p.apply("<人物1> 来了", coded=True)) == "<人物1> 来了"                 # 只有代号、没有露着的字：不动
 
 
 def test_grade_goes_into_the_code_in_the_last_look():
@@ -813,48 +817,62 @@ def test_grade_goes_into_the_code_in_the_last_look():
 
 
 def test_people_named_like_cities():
-    """和城市同名的人照换（城市名单不放过类型是人物的）；城市、软件列成别的或列成人物的照旧不换。"""
+    """和城市同名的人照换（城市名单不放过类型是人物的）；和本地的镇、区同名的城市（「朝阳」）列成地点也照换，别的城市列成地点不换。"""
     assert code("朝阳说下周来", (("人物", "朝阳"),)) == "<人物1>说下周来"
-    assert code("朝阳说下周来", (("地点", "朝阳"),)) == "朝阳说下周来"
+    assert code("朝阳说下周来", (("地点", "朝阳"),)) == "<地点1>说下周来"
+    assert code("海东说下周来", (("地点", "海东"),)) == "海东说下周来"
     assert code("朝阳今天下雨", (), others=[("人物", "朝阳")]) == "朝阳今天下雨"              # 只在列了他的那个对话里换
     book = Codebook([{"code": "<人物1>", "category": "人物", "value": "朝阳", "turn": 1}])
     assert Pseudonymizer(book, Dictionary(), 2).apply("朝阳哪天来") == "<人物1>哪天来"
-    assert code("在微信上说", (("人物", "微信"),)) == "在微信上说"
+    assert code("在微信上说", (("人物", "微信"),)) == "在<人物1>上说"            # 和软件同名的，列成人物就当是人
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     assert p.scan("朝阳说下周回杭州", [("人物", "朝阳"), ("地点", "杭州")]) == "<人物1>说下周回杭州"
 
 
 def test_public_names_are_left_alone():
-    """人人都知道的名字、城市：本地模型列了、对照表里有、别的对话里有都不换；词典里写了的照换。"""
+    """人人都知道的名字、城市：本地模型列了、别的对话里有都不换；词典里写了的、这个对话里已经有代号的照换。"""
     assert code("在微信上问杭州的天气", entities=[("公司", "微信"), ("地点", "杭州")]) == "在微信上问杭州的天气"
     assert code("在微信上问", entities=(), others=[("公司", "微信")]) == "在微信上问"
     book = Codebook([{"code": "<公司1>", "category": "公司", "value": "微信", "turn": 1}])
     p = Pseudonymizer(book, Dictionary(), 2)
-    assert p.final_check(p.apply("在微信上问")) == "在微信上问"
+    assert p.final_check(p.apply("在微信上问")) == "在<公司1>上问"
     assert code("在微信上问", entities=(), dictionary=Dictionary([("公司", ["微信"])])) == "在<公司1>上问"
-    # 几个公开的名字拼成的也不换；拼进了私人的照换
+    # 地名由几个公开的地名拼成的也不换；单位要整个在名单里
     assert code("寄到浙江省杭州市，Tesco Clubcard 积分", entities=[("地点", "浙江省杭州市"), ("公司", "Tesco Clubcard")]) == \
-        "寄到浙江省杭州市,Tesco Clubcard 积分"
+        "寄到浙江省杭州市,<公司1> 积分"
+    assert code("买了 LEGO City Fire Station", entities=[("单号", "LEGO City Fire Station")]) == "买了 LEGO City Fire Station"          # 没有数字的不是单号
     assert code("在 Kwik Fit Didsbury 修车", entities=[("公司", "Kwik Fit Didsbury")]) == "在 <公司1> 修车"
 
 
 
+@pytest.mark.parametrize("text, entities, out", [
+    ("用招行卡付了，招商银行储蓄卡也行", [("公司", "招行卡"), ("公司", "招商银行储蓄卡")], "用#付了,#也行"),
+    ("在英国签证网站交了表，又上顺丰官网看了", [("机构", "英国签证网站"), ("公司", "顺丰官网")], "在#交了表,又上#看了"),
+    ("住 Premier Inn Edinburgh City Centre", [("地点", "Premier Inn Edinburgh City Centre")], "住 #"),
+    ("女儿的少儿游泳课改到周六", [("项目", "少儿游泳课")], "女儿的#改到周六"),
+    ("填 Standard Visitor visa，改 budget-2027.xlsx", [("项目", "Standard Visitor visa"), ("项目", "budget-2027.xlsx")], "填 #,改 #"),
+    ("Admiral car insurance renewal 到了", [("公司", "Admiral car insurance renewal")], "# 到了"),
+])
+def test_names_built_from_common_words_are_coded(text, entities, out):
+    """列成公司、机构、项目、地点的，几个公开的词、平常的词拼得出来也照换：「英语少儿舞蹈」也可能是一家店。"""
+    assert CODE_RE.sub("#", code(text, entities)) == out
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert CODE_RE.sub("#", p.scan(normalize(text), entities)) == out
+
+
 @pytest.mark.parametrize("text, entities", [
-    ("用招行卡付了，招商银行储蓄卡也行", [("公司", "招行卡"), ("公司", "招商银行储蓄卡")]),
-    ("在英国签证网站交了表，又上顺丰官网和淘宝订单详情页看了", [("机构", "英国签证网站"), ("公司", "顺丰官网"), ("公司", "淘宝订单详情页")]),
-    ("给妈妈买了荣泰按摩椅 A60，用了 £12.50 代金券", [("公司", "荣泰按摩椅"), ("号码", "荣泰按摩椅 A60"), ("号码", "£12.50 代金券")]),
-    ("住 Premier Inn Edinburgh City Centre，从 Waverley 走过去", [("地点", "Premier Inn Edinburgh City Centre"), ("地点", "Waverley")]),
-    ("买了 LEGO City Fire Station，在 Piccadilly 取", [("单号", "LEGO City Fire Station"), ("地点", "Piccadilly")]),
-    ("妈妈在心内科复查，女儿的少儿游泳课改到周六", [("机构", "心内科"), ("项目", "少儿游泳课")]),
-    ("在 visas-immigration.service.gov.uk 填 Standard Visitor visa", [("机构", "visas-immigration.service.gov.uk"), ("项目", "Standard Visitor visa")]),
-    ("Admiral car insurance renewal 到了，team 说 budget-2027.xlsx 改好了", [("公司", "Admiral car insurance renewal"), ("机构", "team"), ("项目", "budget-2027.xlsx")]),
+    ("给妈妈买了荣泰按摩椅 A60，用了 £12.50 代金券", [("号码", "荣泰按摩椅 A60"), ("号码", "£12.50 代金券")]),
+    ("从 Waverley 走过去", [("地点", "Waverley")]),
+    ("在 Piccadilly 取", [("地点", "Piccadilly")]),
+    ("妈妈在心内科复查", [("机构", "心内科")]),
+    ("在 visas-immigration.service.gov.uk 填表", [("机构", "visas-immigration.service.gov.uk")]),
+    ("team 说改好了", [("机构", "team")]),
     ("1 月 20 日曼彻斯特飞上海，MAN→PVG", [("地点", "曼彻斯特飞上海"), ("人物", "曼彻斯特"), ("地点", "MAN→PVG")]),
     ("在你的MacBook-Pro上打开 Your Orders", [("设备", "你的MacBook-Pro"), ("账号", "Your Orders")]),
     ("奥数班周六上课，三年级重点班周日", [("机构", "奥数班"), ("机构", "三年级重点班")]),
-    ("英国政府网站上能查", [("机构", "英国政府网站")]),
 ])
 def test_common_things_are_not_names(text, entities):
-    """公开的名字加普通的词、只有普通的词、公开的地方和商品、公开网站：本地模型列了、再看一遍列了、别的对话里有，都不换。"""
+    """整个是一个普通的词、公开的地方、公开网站；列成号码的商品和金额：本地模型列了、再看一遍列了、别的对话里有，都不换。"""
     assert code(text, entities) == normalize(text) and "<" not in code(text, (), others=entities)
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     assert p.scan(normalize(text), entities) == normalize(text)
@@ -925,7 +943,7 @@ def test_pinyin_place_found_in_hanzi(text, entity, out):
 def test_project_written_short():
     """项目名的缩写、连着横线的写法（列的是 Project Larch）：整个换。"""
     entities = (("项目", "Project Larch"),)
-    assert code("在 proj-larch 仓库里改，larch-api 也要", entities) == "在 <项目1> 仓库里改,<项目1> 也要"
+    assert code("在 proj-larch 仓库里改，larch-api 也要", entities) == "在 <项目1> 仓库里改,<项目2> 也要"          # larch-api 占得更宽，换回来还是 larch-api
     assert code("灰雁的周报", (("项目", "灰雁项目"),)) == "<项目1>的周报"
 
 
@@ -968,10 +986,10 @@ def test_random_strings():
     ("Zhāng Sān 说", "<人物1> 说"),                         # 带声调的拼音
     ("张/三说、张，三", "<人物1>说、<人物1>"),                   # 中间夹标点
     ("Zhang, San 和 San Zhang、ZHANG-SAN", "<人物1> 和 <人物1>、<人物1>"),
-    ("zhangsan88 和 limingzhou_1990", "<人物1> 和 你"),       # 嵌在用户名里：整个词换掉
+    ("zhangsan88 和 limingzhou_1990", "<账号1> 和 <账号2>"),       # 嵌在用户名里：整个词是一个账号，换回来还是它
     ("Nana Ouyang 和 Ouyang Nana", "<人物1> 和 <人物1>"),     # 复姓，两种顺序
     ("Zhang Yue 和 Zhang Le", "<人物1> 和 <人物1>"),          # 名字里的多音字
-    ("妈妈 Li Xiaohong 打电话", "妈妈 <家人1> 打电话"),          # 自起的节也认拼音
+    ("妈妈 Li Xiaohong 打电话", "妈妈 <其他1> 打电话"),          # 自起的节也认拼音
     ("李明的 MacBook Pro", "你的 MacBook Pro"),
     ("平安夜去平安银行，GitHub 上", "平安夜去平安银行,GitHub 上"),  # 「不换」
     ("蓝鲸计划进展", "<其他1>进展"),                           # 「待确认」出现了就换
@@ -1090,9 +1108,9 @@ def test_restore_while_streaming():
     steps = [("你好<人", "你好"), ("物1>，", "张三，"), ("<人物 1>和", "张三和"), ("人物1在<公司1", "人物1在"),   # 不带尖括号的不换
              (">。<人物9>不在表里。", "Acme。<人物9>不在表里。"),
              ("前面<不是代号", "前面"), ("的一段很长的文字超过十六个字", "<不是代号的一段很长的文字超过十六个字"),
-             ("完＜人物1＞", "完张三")]
+             ("完＜人物1＞", "完")]                          # 后面还没收到，不知道它是不是网址的开头（「<人物1>.evil.example」）
     assert [r.feed(chunk) for chunk, _ in steps] == [out for _, out in steps]
-    assert r.flush() == "" and r.unknown == ["<人物9>"]
+    assert r.flush() == "张三" and r.unknown == ["<人物9>"]
 
 
 def test_restore_keeps_codes_in_links():
@@ -1291,7 +1309,7 @@ def test_second_look_replaces_whole_addresses_with_codes_inside(text, item, out)
     ("桌号 12，一共 12 个人，12 点到，12-12 付的", (("号码", "12"),), "桌号 <号码1>,一共 12 个人,12 点到,12-12 付的"),
     ("Booking reference: K7-QPL-9 is confirmed", (("单号", "Booking reference: K7-QPL-9"),), "Booking reference: <单号1> is confirmed"),
     ("病历号：0032-B-17，下次带上", (("号码", "病历号：0032-B-17"),), "病历号:<号码1>,下次带上"),
-    ("储物柜密码牌 B-31 和工单号 GD-88-203", (("单号", "工单号 GD-88-203"),), "储物柜密码牌 B-31 和工单号 <单号1>"),
+    ("储物柜手牌 B-31 和工单号 GD-88-203", (("单号", "工单号 GD-88-203"),), "储物柜手牌 B-31 和工单号 <单号1>"),
     ("青石科技工号 GX-2214", (("号码", "青石科技工号 GX-2214"),), "<号码1>"),
     ("招行卡号 88-0412-Z 挂失", (("号码", "招行卡号 88-0412-Z"),), "招行卡号 <号码1> 挂失"),
     ("车牌沪A·D2K81 违停", (("车牌", "沪A·D2K81"),), "车牌<车牌1> 违停"),
@@ -1310,7 +1328,7 @@ def test_second_look_replaces_whole_addresses_with_codes_inside(text, item, out)
     ("准考证号 1107-22，考场 22，22 日考", (("号码", "准考证号 1107-22"), ("号码", "考场 22")), "准考证号 <号码1>,考场 <号码2>,22 日考"),
     ("宠物医院病历号 PT-0093 复查", (("号码", "病历号 PT-0093"),), "宠物医院病历号 <号码1> 复查"),
     ("Seat 14C, gate 14, boarding at 14:20", (("号码", "Seat 14C"),), "Seat <号码1>, gate 14, boarding at 14:20"),
-    ("快递柜取件码 5-3-8812，8812 步", (("号码", "取件码 5-3-8812"),), "快递柜取件码 <号码1>,8812 步"),
+    ("快递柜编号 5-3-8812，8812 步", (("号码", "编号 5-3-8812"),), "快递柜编号 <号码1>,8812 步"),
     ("水表户号 30-2219-7 抄错了", (("号码", "水表户号 30-2219-7"),), "水表户号 <号码1> 抄错了"),
     ("Claim reference ZK/5521/88 was rejected", (("单号", "Claim reference ZK/5521/88"),), "Claim reference <单号1> was rejected"),
     ("停车位 B2-118 到期了", (("号码", "停车位 B2-118"),), "停车位 <号码1> 到期了"),
@@ -1597,7 +1615,7 @@ KNOWN = Dictionary([("你", ["江知夏", "Jiang Zhixia"]), *(("人物", [x]) fo
     ("和子涵约好了", "和<姓名1>约好了"),
     ("李桂芳是另一个人", "<人物1>是另一个人"),
     ("Sarah Jones is someone else", "<人物1> is someone else"),
-    ("mingzhou88 和 guifang_c", "mingzhou88 和 <人物1>"),
+    ("mingzhou88 和 guifang_c", "mingzhou88 和 <账号1>"),
     ("Whitfield, Sarah", "<人物1>"),
     ("WHITFIELD Sarah J.", "<人物1>"),
     ("whitfield/sarah", "<人物1>"),
@@ -1697,12 +1715,12 @@ def test_remembered_dates_and_dictionary_addresses_stay_whole():
 
 
 def test_second_look_keeps_kept_names():
-    """再看一遍也照「不换」：整个名字留着，不许只换它的一截；它是一个更长的名字、地址的一部分时照换。"""
+    """再看一遍也照「不换」：整个相等的才留着；列出来的名字是它的一截、它是一个更长的名字的一截，都照换。"""
     d = Dictionary(keep=["Harbour Lane Coffee Roasters", "阳光", "青松书店"])
     p = Pseudonymizer(Codebook(), d, 1)
     text = "在 Harbour Lane Coffee Roasters 等你，Harbour Lane Coffee 的券；阳光诊所，阳光很好"
     assert p.scan(text, [("公司", "Harbour Lane Coffee"), ("机构", "阳光诊所"), ("人物", "阳光")]) == \
-        "在 Harbour Lane Coffee Roasters 等你,<公司1> 的券;<机构1>,阳光很好"
+        "在 <公司1> Roasters 等你,<公司1> 的券;<机构1>,阳光很好"
     # 夹着代号的地址：把「不换」里的词整个包在里面的照换，只碰着它一截的不动
     p = Pseudonymizer(Codebook(), d, 1)
     out = p.apply("文三路 90 号青松书店楼上")
@@ -2015,21 +2033,18 @@ def test_a_place_at_the_start_of_a_unit_name(text, entities, entries, out):
     ("Picked up Kimi from school", (), "Picked up <人物1> from school"),
     ("Alexa's party is on Sunday", (), "<人物1>'s party is on Sunday"),
     ("小米说想吃面", [("人物", ["小米"])], "<人物1>说想吃面"),
-    # 指软件、牌子的地方不换
-    ("小米手机降价了", (), "小米手机降价了"),
-    ("打开小米商城看看", (), "打开小米商城看看"),
-    ("小米汽车发布会", (), "小米汽车发布会"),
-    ("小米的股价涨了", (), "小米的股价涨了"),
-    ("问一下 Kimi 这个怎么写", (), "问一下 Kimi 这个怎么写"),
-    ("ask Kimi about it", (), "ask Kimi about it"),
-    ("Kimi app crashed again", (), "Kimi app crashed again"),
-    ("在豆包里问了一下", (), "在豆包里问了一下"),
-    ("豆包APP更新了", (), "豆包APP更新了"),
-    ("Claude Code 跑完了", (), "Claude Code 跑完了"),
-    ("小米手机降价了", [("人物", ["小米"])], "小米手机降价了"),
+    # 说的像是软件、牌子的地方也换：分不清，一律当是他
+    ("小米手机降价了", (), "<人物1>手机降价了"),
+    ("打开小米商城看看", (), "打开<人物1>商城看看"),
+    ("问一下 Kimi 这个怎么写", (), "问一下 <人物1> 这个怎么写"),
+    ("ask Kimi about it", (), "ask <人物1> about it"),
+    ("Kimi app crashed again", (), "<人物1> app crashed again"),
+    ("在豆包里问了一下", (), "在<人物1>里问了一下"),
+    ("Claude Code 跑完了", (), "<人物1> Code 跑完了"),
+    ("小米手机降价了", [("人物", ["小米"])], "<人物1>手机降价了"),
 ])
 def test_a_nickname_that_is_also_a_brand(text, entries, out):
-    """女儿的小名和软件同名（「小米」「豆包」「Kimi」）：本地模型列成人物、或者词典人物里有的，指人的地方换，当牌子用的地方不换。"""
+    """女儿的小名和软件同名（「小米」「豆包」「Kimi」）：本地模型列成人物、或者词典人物里有的，哪儿都换。"""
     ents = [("人物", n) for n in ("小米", "豆包", "Kimi", "Alexa", "Claude")]
     assert swap(text, ents, entries) == out
 
@@ -2271,7 +2286,7 @@ def test_every_place_a_name_may_be_a_word(text, shown):
     ("Grace Okafor 来电", (), "<人物1> 来电"),                                       # 连着写的姓一起换
     ("Will Stone rang", (), "<人物1> rang"),
     ("Will Stone rang", (2,), "<姓名1> Stone rang"),
-    ("看 cv_will_harding2.pdf", (), "看 <人物1>.pdf"),
+    ("看 cv_will_harding2.pdf", (), "看 <账号1>.pdf"),
     ("M. Stone signed", (), "<人物1> signed"),
     ("Rose-Marie Page said", (), "<人物1> said"),
     ("Will Monday work?", (1,), "Will Monday work?"),
@@ -2328,14 +2343,14 @@ def test_a_company_called_by_a_common_word_is_still_replaced_everywhere():
 
 @pytest.mark.parametrize("entries, listed, text, out", [
     # 拼音全名连起来是个英文词（like、huge、wanting）
-    ([("人物", ["李可"])], [], "Li Ke 说周三来，LI KE、Li-Ke、like88 在线", "<人物1> 说周三来,<人物1>、<人物1>、<人物1> 在线"),
+    ([("人物", ["李可"])], [], "Li Ke 说周三来，LI KE、Li-Ke、like88 在线", "<人物1> 说周三来,<人物1>、<人物1>、<账号1> 在线"),
     ([], [("人物", "Tim Ber"), ("人物", "Frank Lin")], "Tim Ber 和 Frank Lin 来", "<人物1> 和 <人物2> 来"),
     # 不是人的：公司、设备、账号、待确认的、「你」那一节的账号
     ([("公司", ["Compass"]), ("公司", ["Work Shop"]), ("设备", ["tiger"])], [], "Compass 的合同，Work Shop 的，tiger 掉线", "<公司1> 的合同,<公司2> 的,<设备1> 掉线"),
     ([("你", ["rusty"])], [], "rusty 登录", "你 登录"),
     ([], [("其他", "Phoenix")], "Phoenix 的进度", "<其他1> 的进度"),
     # 连写的用户名，和别的字母粘着，拆开写
-    ([("人物", ["Will Young"])], [], "willyoung88 在线，the will young people make", "<人物1> 在线,the will young people make"),
+    ([("人物", ["Will Young"])], [], "willyoung88 在线，the will young people make", "<账号1> 在线,the will young people make"),
     ([], [("人物", "Grace"), ("人物", "Will")], "SentGrace GraceReply graceCV.docx O'Will W/i/l/l", "Sent<人物1> <人物1>Reply <人物1>CV.docx O'<人物2> <人物2>"),
 ])
 def test_writings_that_cannot_be_an_ordinary_word_are_replaced_without_asking(entries, listed, text, out):
@@ -2347,7 +2362,7 @@ def test_writings_that_cannot_be_an_ordinary_word_are_replaced_without_asking(en
 @pytest.mark.parametrize("entries, listed, text, out", [
     # 句号后面没有空格，不是网址；公开网站的网址不动
     ([], [("人物", "Grace")], "thanks Grace.In fact, grace.md", "thanks <人物1>.In fact, <人物1>.md"),
-    ([], [("人物", "Grace")], "看 https://grace.gov.uk/", None),
+    ([], [("人物", "Grace")], "看 https://grace.gov.uk/ 和 https://grace.service.gov.uk/", "看 <网址1> 和 https://grace.service.gov.uk/"),
     ([], [("人物", "Ángel"), ("人物", "Rosé")], "Ángel 和 Rosé 来", "<人物1> 和 <人物2> 来"),
     # 复数、少了撇号的所有格
     ([], [("人物", "Will"), ("人物", "Grace"), ("人物", "Tom Baker")], "Wills phone, Graces email, the Bakers came, don't", "<人物1>s phone, <人物2>s email, the <姓名1>s came, don't"),
@@ -2358,7 +2373,7 @@ def test_writings_that_cannot_be_an_ordinary_word_are_replaced_without_asking(en
     # 没列的名字，姓一起换
     ([], [], "Grace He 说好，Will York 来了", "<人物1> 说好,<人物2> 来了"),
     ([], [], "Will McCarthy、Grace O'Connor、Rose MacLeod、Mark D'Angelo", "<人物1>、<人物2>、<人物3>、<人物4>"),
-    ([], [], "Grace Müller、Will Núñez、Grace de Souza、grace okafor、Grace  Bell、Will Stone88", "<人物1>、<人物2>、<人物3>、<人物4>、<人物5>、<人物6>"),
+    ([], [], "Grace Müller、Will Núñez、Grace de Souza、grace okafor、Grace  Bell、Will Stone88", "<人物1>、<人物2>、<人物3>、<人物4>、<人物5>、<账号1>"),
     ([], [], "Grace He said yes", "<姓名1> He said yes"),
 ])
 def test_names_that_are_also_words_in_every_writing(entries, listed, text, out):
@@ -2368,6 +2383,17 @@ def test_names_that_are_also_words_in_every_writing(entries, listed, text, out):
 
 
 # ───────────── 公开的法律、标准、表格、考试、签证身份 ─────────────
+
+# 名单里没有、只是几个平常的词拼成的规定名：列成项目的也可能是他自己的项目，照换
+BUILT_FROM_WORDS = {"Appendix Continuous Residence", "Immigration Rules", "the Immigration Rules", "Consumer Rights Act", "School Admissions Code", "General Conditions", "Railway Byelaws",
+                    "Lawful Development Certificate", "Specific Issue Order", "High Income Child Benefit Charge", "National Minimum Wage", "Animal Health Certificate",
+                    "Emergency Travel Document", "Package Travel Regulations"}
+
+
+@pytest.mark.parametrize("name", sorted(BUILT_FROM_WORDS))
+def test_a_rule_name_listed_as_a_project_is_replaced(name):
+    assert "<项目1>" in code(f"要看 {name} 是怎么规定的", [("项目", name)])
+
 
 @pytest.mark.parametrize("name", [
     "《民法典》第577条", "《劳动合同法》第三十九条", "《工伤保险条例》", "P60", "PA1A", "C88", "CN22", "PSC", "MOT", "ILR", "ATAS", "EPC", "EICR", "UK261", "EU261", "UK GDPR", "GDPR", "ISO 8601",
@@ -2384,9 +2410,9 @@ def test_names_that_are_also_words_in_every_writing(entries, listed, text, out):
     "Renters' Rights Act 2025", "Package Travel Regulations", "Unfair Contract Terms Act 1977",
 ])
 def test_public_rules_and_forms_stay(name):
-    """谁都查得到的：本地模型列成哪一类都不换，再看一遍时列了也不换。"""
+    """谁都查得到的：本地模型列成哪一类都不换，再看一遍时列了也不换。列成项目的，只认名单里有的、写着年份的法律（下一个测试）。"""
     text = f"要看 {name} 是怎么规定的"
-    for cat in ("机构", "项目", "证件", "号码", "单号", "其他"):
+    for cat in ("机构", "证件", "号码", "单号", "其他", *(["项目"] if name not in BUILT_FROM_WORDS else [])):
         assert code(text, [(cat, name)]) == normalize(text), cat
         p = Pseudonymizer(Codebook(), Dictionary(), 1)
         assert p.scan(p.apply(text), [(cat, name)]) == normalize(text), cat

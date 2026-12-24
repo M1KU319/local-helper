@@ -31,6 +31,7 @@ public enum MacShots {
         let size = (defaults.string(forKey: "LHShotSize") ?? "980x680").split(separator: "x").map { Double($0)! }
         let app = Launch.make()
         app.model.setActive(true)
+        app.model.setInView(true)           // 窗口从不显示，画的是正看着时的样子
 
         let window = Window(contentRect: NSRect(x: 0, y: 0, width: size[0], height: size[1]),
                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)

@@ -18,25 +18,25 @@ struct ClientTests {
     let gateway = MockGateway()
     let store = MemoryCredentialStore()
 
-    func client() throws -> LiveSecretaryClient {
+    func client() -> LiveSecretaryClient {
         // 测试里不碰 Secure Enclave。
-        try LiveSecretaryClient(store: store, endpoint: .local, session: MockURLProtocol.session,
-                                newSigningKey: { .software(P256.Signing.PrivateKey()) })
+        LiveSecretaryClient(store: store, endpoint: .local, session: MockURLProtocol.session,
+                            newSigningKey: { .software(P256.Signing.PrivateKey()) })
     }
 
     func paired(_ device: DeviceInfo = mac) async throws -> LiveSecretaryClient {
-        let c = try client()
+        let c = client()
         _ = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: device)
         return c
     }
 
     @Test func pairStoresEverything() async throws {
-        let c = try client()
-        #expect(await c.paired == false)   // 发件箱靠它决定送不送
+        let c = client()
+        #expect(try await c.paired == false)   // 发件箱靠它决定送不送
         await #expect(throws: SecretaryError.notPaired) { try await c.sync(after: "0", limit: 10, wait: 0) }
         let pairing = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: phone)
         #expect(pairing.deviceID.wholeMatch(of: /dev_[0-9a-f]{16}/) != nil)
-        #expect(await c.paired)
+        #expect(try await c.paired)
         let identity = try #require(try store.load())
         #expect(identity.credentials.deviceID == pairing.deviceID)
         #expect(identity.credentials.ohttpKeys == gateway.keyConfigs)
@@ -122,9 +122,12 @@ struct ClientTests {
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "cancelled"])
         let later = try await c.update(reminder: "r1", .due(500))
         #expect(later.dueMs == 500 && later.firedMs == nil)
-        let skipped = try await c.update(reminder: "r1", .skipNext)
-        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["skip": "next"])
+        let skipped = try await c.update(reminder: "r1", .skipNext(dueMs: 100))
+        let sent = gateway.with { $0.envelopes.last!["body"] as? [String: Any] }
+        #expect(sent?["skip"] as? String == "next" && sent?["due_ms"] as? Int == 100 && sent?.count == 2)
         #expect(skipped.repeats?.text == "每天 08:00" && skipped.doneMs != nil && skipped.dueMs == 86_400_100)
+        // 说的那一次已经不是下一次了：什么都不改。
+        #expect(try await c.update(reminder: "r1", .skipNext(dueMs: 99)).dueMs == 100)
 
         let undone = try await c.undo(memory: "f1")
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/memory/f1")
@@ -147,6 +150,18 @@ struct ClientTests {
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/memory")
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["kind": "habit", "line": "回答先说结论"])
         #expect(added.kind == .habit && added.section == nil && added.originText == "你写的" && added.turn == nil)
+
+        #expect(try await c.consents().map(\.choice) == [.send, .stay, .ask])
+        #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/consent")
+        for (choice, sent) in [(Consent.Choice.send, true as Bool?), (.stay, false), (.ask, nil)] {
+            #expect(try await c.choose(choice, consent: "health").choice == choice)
+            #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/consent/health")
+            let body = gateway.with { $0.envelopes.last!["body"] as? [String: Any] }
+            #expect(body?.count == 1 && body?["send"] as? Bool == sent && (sent != nil || body?["send"] is NSNull))    // 先问我要写明 null
+        }
+        await #expect(throws: SecretaryError.api(status: 404, code: "not_found", detail: "没有这一类", turn: nil)) {
+            try await c.choose(.send, consent: "love")
+        }
 
         let unfixed = try await c.undo(correction: "k1")
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/corrections/k1")
@@ -197,8 +212,7 @@ struct ClientTests {
 
     /// 照 tests/vectors/memos-python.json 取文字（接口 3.8）：信封里的 method、path、正文和例子一字不差；回答解出来的每一项都对。
     /// 例子里会变的值写成了占位（`<transcribed_ms>`），换成一个编的数再解。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "memos-python.json").path)))
-    func memosVector() async throws {
+    @Test func memosVector() async throws {
         let c = try await paired()
         let text = try String(contentsOf: vectorsDirectory.appending(path: "memos-python.json"), encoding: .utf8)
             .replacingOccurrences(of: "\"<transcribed_ms>\"", with: "1799748065000")
@@ -225,8 +239,7 @@ struct ClientTests {
     }
 
     /// 照 tests/vectors/upload-python.json 一步一步发：信封里的 method、path、正文和例子里的一样，回答解出来也一样。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "upload-python.json").path)))
-    func uploadVector() async throws {
+    @Test func uploadVector() async throws {
         let c = try await paired()
         let v = try JSONSerialization.jsonObject(with: Data(contentsOf: vectorsDirectory.appending(path: "upload-python.json")))
             as! [String: Any]
@@ -244,7 +257,7 @@ struct ClientTests {
                 case "/v1/batches":
                     let records = try (body["records"] as! [[String: Any]]).map { try JSONSerialization.data(withJSONObject: $0) }
                     let r = try await c.upload(records)
-                    got = ["records": r.records, "new": r.new, "refused": r.refused]
+                    got = ["records": r.records, "new": r.new, "same": r.same, "refused": r.refused]
                 default:
                     let chunk = BlobChunk(offset: body["offset"] as! Int, size: body["size"] as! Int, mime: body["mime"] as? String,
                                           data: Data(base64Encoded: body["data"] as! String)!)
@@ -340,8 +353,8 @@ struct ClientTests {
 
     /// Mac 还没接好隧道时，配对内容里的 url 是空的：iPhone（连 url）给一句清楚的话，不崩。
     @Test func emptyRemoteAddress() async throws {
-        let remote = try LiveSecretaryClient(store: store, endpoint: .remote, session: MockURLProtocol.session,
-                                             newSigningKey: { .software(P256.Signing.PrivateKey()) })
+        let remote = LiveSecretaryClient(store: store, endpoint: .remote, session: MockURLProtocol.session,
+                                         newSigningKey: { .software(P256.Signing.PrivateKey()) })
         var empty = try PairInvite(line: gateway.invite(), nowMs: Clock.nowMs)
         empty.url = ""
         await #expect(throws: SecretaryError.badInvite("Mac 还没有外部地址（Cloudflare 隧道没接好），iPhone 连不上。接好后在 Mac 上重新生成二维码再扫。")) {
@@ -352,7 +365,7 @@ struct ClientTests {
     }
 
     @Test func badInvites() async throws {
-        let c = try client()
+        let c = client()
         let line = gateway.invite(ohttpKeys: Data([1, 2, 3]))
         await #expect(throws: SecretaryError.badInvite("配对内容里 Mac 的钥匙格式不对。")) {
             try await c.pair(PairInvite(line: line, nowMs: Clock.nowMs), as: mac)
@@ -361,7 +374,7 @@ struct ClientTests {
 
     /// App 的界面状态接上真的客户端：配对、同步、问一句、答案落进缓存。
     @Test @MainActor func appModelOnTheLiveClient() async throws {
-        let model = try AppModel(client: client(), device: mac, store: nil, pairing: nil)
+        let model = AppModel(client: client(), device: mac, store: nil, pairing: nil)
         try await model.pair(line: gateway.invite())
         model.setActive(false)
         #expect(model.isPaired)

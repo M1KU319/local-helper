@@ -4,7 +4,7 @@
 <dict>
 	<!-- 只给真机用（要签名的 Team）。模拟器用 iOS-Simulator.entitlements，只带 HealthKit。 -->
 	<key>aps-environment</key>
-	<string>development</string>
+	<string>$(LH_APS_ENV)</string>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)$(LH_BUNDLE_ID)</string>

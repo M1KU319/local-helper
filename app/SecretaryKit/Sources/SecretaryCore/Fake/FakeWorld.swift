@@ -13,7 +13,7 @@ public enum FakeDemo {
     /// 花生过敏：一轮答完，记下了一件关于你的事。
     public static let peanut = "3a5c7e9f-2b4d-4f6a-8c0e-1d3f5a7c9e2b"
     /// “秘书”对话：不属于哪个对话的主动消息（后台出了问题、看检查清单发现的事）发在这里。
-    public static let inbox = "00000000-0000-4000-8000-000000000000"
+    public static let inbox = Conversation.inboxID
     /// 停车罚单：没配云端时的一轮，只在 Mac 上答的（`Options.cloud` 是 false 才有）。
     public static let parking = "7c3e5a1d-9b2f-4e6c-8a0d-1f3b5d7e9c2a"
     /// 办的一件事：填签证表。
@@ -50,6 +50,9 @@ struct FakeWorld: Sendable {
     /// 改动 → 它取消的提醒（撤销时改回来）。
     var correctedReminders: [String: String] = [:]
     var learns: [String: Learn] = [:]
+    /// 五类私事发不发云端（接口 3.13），先后固定。
+    var consents = [Consent(topic: "health", name: "健康"), Consent(topic: "money", name: "钱"), Consent(topic: "status", name: "身份和居留"),
+                    Consent(topic: "legal", name: "官司和案底"), Consent(topic: "belief", name: "宗教、政治、性取向")]
 
     mutating func next() -> Int {
         seq += 1
@@ -59,6 +62,11 @@ struct FakeWorld: Sendable {
     mutating func put(_ c: Conversation) {
         conversations[c.id] = c
         log.append(.conversation(seq: next(), c))
+    }
+
+    mutating func put(_ c: Consent) {
+        consents[consents.firstIndex { $0.topic == c.topic }!] = c
+        log.append(.consent(seq: next()))
     }
 
     @discardableResult
@@ -598,6 +606,10 @@ struct FakeWorld: Sendable {
                       text: "你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。以后都这样吗：工作上的事不用跟进",
                       createdMs: now - 150 * min, deviceID: nil, turn: nil,
                       reason: "learn", learnID: "learn-demo"))
+        // 发不发云端：健康的点过、钱的改过、身份的说到过所以先停了，别的两类没定过。
+        w.put(Consent(topic: "health", name: "健康", choice: .send, changedMs: now - 30 * hour, why: "你点了“这类以后都发”"))
+        w.put(Consent(topic: "money", name: "钱", choice: .stay, changedMs: now - 28 * hour, why: "你在 App 里改的"))
+        w.put(Consent(topic: "status", name: "身份和居留", choice: .ask, changedMs: now - 5 * hour, why: "你在对话里说到发不发云端，所以先停了"))
         // 看检查清单：今天看了 5 次快递，没什么要说（按天合成的一条）。
         w.decide(Decision(id: "", seq: 0, createdMs: now - 30 * min, point: "quiet",
                           chose: "今天看了「有没有新的快递取件码」5 次，没什么要说",

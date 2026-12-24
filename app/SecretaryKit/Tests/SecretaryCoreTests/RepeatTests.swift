@@ -21,7 +21,7 @@ struct RepeatTests {
     @Test func skipNextIsItsOwnPatch() throws {
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
-        #expect(String(decoding: try e.encode(ReminderPatch.skipNext), as: UTF8.self) == #"{"skip":"next"}"#)
+        #expect(String(decoding: try e.encode(ReminderPatch.skipNext(dueMs: 2000)), as: UTF8.self) == #"{"due_ms":2000,"skip":"next"}"#)
         #expect(String(decoding: try e.encode(ReminderPatch.done), as: UTF8.self) == #"{"status":"done"}"#)
     }
 
@@ -67,15 +67,17 @@ struct RepeatTests {
         #expect(!pill.awaitingDone && pill.status == .active && pill.dueMs == due && pill.doneMs != nil)
         let again = try await fake.update(reminder: "rem-pill", .done)
         #expect(again == pill)
-        let skipped = try await fake.update(reminder: "rem-pill", .skipNext)
+        let skipped = try await fake.update(reminder: "rem-pill", .skipNext(dueMs: due))
         #expect(skipped.dueMs == due + 86_400_000 && skipped.status == .active)
+        // 同一下又送了一遍（回答丢了）：说的那一次已经跳过了，不再跳。
+        #expect(try await fake.update(reminder: "rem-pill", .skipNext(dueMs: due)) == skipped)
 
         var words = try #require(await fake.world.reminders["rem-words"])
-        while words.status == .active { words = try await fake.update(reminder: "rem-words", .skipNext) }
+        while words.status == .active { words = try await fake.update(reminder: "rem-words", .skipNext(dueMs: words.dueMs)) }
         #expect(words.status == .done && words.dueMs <= words.repeats!.untilMs!)
 
         await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "只有还在提醒的重复提醒能跳过下一次", turn: nil)) {
-            try await fake.update(reminder: "rem-pdf", .skipNext)
+            try await fake.update(reminder: "rem-pdf", .skipNext(dueMs: 0))
         }
         #expect(try await fake.update(reminder: "rem-bp-am", .cancelled(reason: nil)).status == .cancelled)
     }

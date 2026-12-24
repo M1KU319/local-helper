@@ -8,7 +8,7 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var pace: Duration
         /// 回答的小段之间隔多久。
         public var deltaPace: Duration
-        /// 一轮发到第几个事件（从 0 数）后停住不动，直到被停止。截图用。
+        /// 一轮发到第几个事件（从 0 数）后停住不动，直到被停止、被删。截图、测试用。
         public var holdAfter: Int?
         /// 模拟连不上家里的 Mac：所有请求都失败。
         public var offline: Bool
@@ -20,6 +20,8 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var inviteFor: Duration = .seconds(15 * 60)
         /// “秘书”对话里只有配对以前攒下的 14 条后台毛病（断了 4 次），都好了。
         public var oldOutages = false
+        /// 配对的钥匙读不出来（截图、测试用）。
+        public var keys: KeysProblem?
 
         public init(pace: Duration = .milliseconds(900), deltaPace: Duration = .milliseconds(40),
                     holdAfter: Int? = nil, offline: Bool = false, cloud: Bool = true) {
@@ -50,7 +52,7 @@ public actor FakeSecretaryClient: SecretaryClient {
         }
     }
 
-    let options: Options
+    var options: Options
     var offline: Bool
     var world: FakeWorld
     /// 这台设备在后台的编号；没配对时为 nil。
@@ -112,6 +114,7 @@ public actor FakeSecretaryClient: SecretaryClient {
     #endif
 
     public func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing {
+        if let why = options.keys { throw SecretaryError.keysUnreadable(why) }
         try reachable()
         guard invite.code.wholeMatch(of: /[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}/) != nil else {
             throw SecretaryError.api(status: 403, code: "bad_code", detail: "配对码不对、过期、用过或作废。", turn: nil)
@@ -286,11 +289,11 @@ public actor FakeSecretaryClient: SecretaryClient {
         case .no: (status, line) = (.no, l.line)
         case .edit(let text): (status, line) = (.edited, text)
         case .once: (status, line) = (.once, l.line)
-        case .always: (status, line) = (.always, l.line)
-        case .never: (status, line) = (.never, l.line)
+        case .always: (status, line) = (.always, "\(l.line)的事以后都发给云端（名字换成代号）")
+        case .never: (status, line) = (.never, "\(l.line)的事不发给云端，只在本机答")
         }
         if l.status != .asked {
-            guard l.status == status, l.line == line else {
+            guard l.status == status, l.line == line || l.about == .cloud else {
                 throw SecretaryError.api(status: 409, code: "answered", detail: "这一次已经答过了，答的不一样", turn: nil)
             }
             return l
@@ -301,9 +304,31 @@ public actor FakeSecretaryClient: SecretaryClient {
             world.put(MemoryEntry(id: id, kind: .habit, line: line, origin: "learned", conversationID: nil, turn: nil, createdMs: now))
             l.habitID = id
         }
+        if status == .always || status == .never {
+            for c in world.consents where l.line.components(separatedBy: "、").contains(c.name) {
+                world.put(Consent(topic: c.topic, name: c.name, choice: status == .always ? .send : .stay, changedMs: now,
+                                  why: status == .always ? "你点了“这类以后都发”" : "你点了“这类不发”"))
+            }
+        }
         (l.status, l.line, l.changedMs) = (status, line, now)
         world.put(l)
         return l
+    }
+
+    public func consents() async throws -> [Consent] {
+        try authorized()
+        return world.consents
+    }
+
+    public func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent {
+        try authorized()
+        guard var c = world.consents.first(where: { $0.topic == topic }) else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一类", turn: nil)
+        }
+        guard c.choice != choice else { return c }
+        (c.choice, c.changedMs, c.why) = (choice, Clock.nowMs, "你在 App 里改的")
+        world.put(c)
+        return c
     }
 
     public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
@@ -329,10 +354,11 @@ public actor FakeSecretaryClient: SecretaryClient {
             r.dueMs = ms
             r.status = .active
             r.firedMs = nil
-        case .skipNext:
+        case .skipNext(let dueMs):
             guard r.isRepeating, r.status == .active, let period = world.periods[id] else {
                 throw SecretaryError.api(status: 400, code: "bad_request", detail: "只有还在提醒的重复提醒能跳过下一次", turn: nil)
             }
+            guard dueMs == r.dueMs else { return r }      // 这一次已经跳过了
             r.doneMs = now
             let next = r.dueMs + period
             if let until = r.repeats?.untilMs, next > until { r.status = .done } else { r.dueMs = next }
@@ -348,6 +374,17 @@ public actor FakeSecretaryClient: SecretaryClient {
 
     public func forget() async throws {
         current = nil
+    }
+
+    public func reopenKeys() async throws -> Pairing? {
+        if let why = options.keys { throw SecretaryError.keysUnreadable(why) }
+        return current.map { Pairing(deviceID: $0, url: options.url, local: "http://127.0.0.1:8091/lh", pairedMs: Clock.nowMs) }
+    }
+
+    public func setKeysAside() async throws -> Pairing? {
+        options.keys = nil
+        current = nil
+        return nil
     }
 
     // MARK: - 一轮在后台怎么跑
@@ -428,7 +465,7 @@ public actor FakeSecretaryClient: SecretaryClient {
                 try? await Task.sleep(for: options.pace)
             }
             if let hold = options.holdAfter {
-                while run.events.count > hold, !run.cancelRequested {
+                while run.events.count > hold, !run.cancelRequested, !run.erased {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
             }
@@ -508,6 +545,15 @@ public actor FakeSecretaryClient: SecretaryClient {
         return k
     }
 
+    /// 测试用：这一轮有这几类私事，在“秘书”对话里问一句发不发云端。
+    public func ask(cloud names: [String], id: String) {
+        let now = Clock.nowMs, topics = names.joined(separator: "、")
+        world.put(Learn(id: id, about: .cloud, line: topics, messageID: "msg-\(id)", createdMs: now))
+        world.put(Message(id: "msg-\(id)", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
+                          text: "这个问题要把你的\(topics)信息发给云端的大模型（名字换成代号），它答得更好。发吗？",
+                          createdMs: now, deviceID: nil, turn: nil, reason: "cloud", learnID: id))
+    }
+
     /// 测试用：在 Mac 上彻底删一条口述备忘（删除通知里的 `memos`）。
     public func erase(memo id: String) {
         world.erase(memo: id)
@@ -533,6 +579,11 @@ public actor FakeSecretaryClient: SecretaryClient {
     /// 测试用：连不上 / 又连上了。
     func setOffline(_ value: Bool) {
         offline = value
+    }
+
+    /// 配对的钥匙读不出来 / 读得出来了。
+    func set(keys: KeysProblem?) {
+        options.keys = keys
     }
 
     private func reachable() throws {

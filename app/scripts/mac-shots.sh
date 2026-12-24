@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mac 版每一页画成 PNG，不露窗口、菜单栏上也没有图标（SecretaryUI/MacShots.swift）。数据全是编的。
-# 用法：scripts/mac-shots.sh <Secretary.app（Debug）> <输出目录> [只画这几张的文件名…]
+# 用法：scripts/mac-shots.sh <local-helper-test.app> <输出目录> [只画这几张的文件名…]
 # 每张两份：文件名-light.png、文件名-dark.png。
 set -euo pipefail
 app=$1 out=$(mkdir -p "$2" && cd "$2" && pwd); shift 2
@@ -51,7 +51,10 @@ shoot 36-why-memory      why-memory
 shoot 37-inbox-fixed     inbox-fixed
 shoot 38-inbox-old       inbox-old
 shoot 39-inbox-old-open  inbox-old-open
+shoot 41-consent         consent
+shoot 42-consent-offline consent        -LHOffline YES
+shoot 43-pairing-unreadable pairing-unreadable
 # 窗口拉到最窄
-for page in pairing pairing-down chat reminders decisions memory errand; do
+for page in pairing pairing-down pairing-unreadable chat reminders decisions memory consent errand; do
     shoot "40-narrow-$page" "$page" -LHShotSize 640x480
 done

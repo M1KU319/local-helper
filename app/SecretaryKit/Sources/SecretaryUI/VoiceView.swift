@@ -13,6 +13,7 @@ struct VoiceView: View {
     @Environment(\.scenePhase) private var phase
     @State private var deleting: VoiceMemo?
     @State private var failure: String?
+    @State private var alsoOnMac = false
 
     var body: some View {
         if let hub {
@@ -57,7 +58,7 @@ struct VoiceView: View {
         .navigationDestination(for: String.self) { MemoDetailView(id: $0) }
         .confirmationDialog("删掉这段录音？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { memo in
-            Button(memo.state == .uploaded ? "只删这一行" : "删掉，不再传", role: .destructive) { delete(memo, hub) }
+            Button(memo.rowOnly ? "只删这一行" : "删掉，不再传", role: .destructive) { delete(memo, hub) }
             Button("先不删", role: .cancel) {}
         } message: { memo in
             Text(memo.deletingText)
@@ -78,6 +79,11 @@ struct VoiceView: View {
             }
         }
         .errorAlert($failure)
+        .alert("删掉了", isPresented: $alsoOnMac) {
+            Button("好") {}
+        } message: {
+            Text("这段已经传到 Mac 了，也一起去掉了。")
+        }
     }
 
     private func play(_ memo: VoiceMemo, _ hub: CollectHub) {
@@ -93,15 +99,17 @@ struct VoiceView: View {
     private func delete(_ memo: VoiceMemo, _ hub: CollectHub) {
         Task {
             do {
-                try await hub.deleteMemo(memo.id)
+                alsoOnMac = try await hub.deleteMemo(memo)
             } catch {
-                failure = SecretaryError.message(error)
+                let marked = hub.status.memos.contains { $0.id == memo.id && $0.deleting == true }
+                failure = (marked ? "没删完，下次打开 App 接着删：" : "没删成：") + CollectError.message(error)
             }
         }
     }
 }
 
 /// 大的录音按钮，录音中显示这一段已录的时长和音量；被打断时说一句，按钮还是“停”（不再接着录）。
+/// 下面一直写着上一段是怎么停下的、存下了没有，和没成的事。
 private struct RecordPanel: View {
     let recorder: VoiceRecorder
 
@@ -131,13 +139,13 @@ private struct RecordPanel: View {
                 Text("锁屏、切到别的 App 也接着录。一段最长 4 小时，到了自动停下保存。")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             case .interrupted:
-                Text("被打断了，前面录的已经存成一条。打断 5 分钟以内结束的话，自动接着录（新的一条）；点一下就不接着录了。")
+                Text("被打断了。打断 5 分钟以内结束的话，自动接着录（新的一条）；点一下就不接着录了。")
                     .font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center)
             case .idle, .starting:
                 Text("点一下开始录，再点一下停下").foregroundStyle(.secondary)
-                if let stop = recorder.lastStop, let why = VoiceRecorder.why(stop) {
-                    Text("上一段：\(why)，已录的部分存下了。").font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
-                }
+            }
+            if let text = recorder.lastStop?.text {
+                Text(text).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
             }
             if let failure = recorder.failure {
                 Text(failure).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
@@ -175,7 +183,9 @@ private struct MemoRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if memo.state == .uploaded {
+            if memo.deleting == true {
+                Image(systemName: "trash.circle.fill").font(.title2).foregroundStyle(.secondary)
+            } else if memo.state == .uploaded {
                 Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.green)
             } else {
                 Button(action: play) {
@@ -188,7 +198,7 @@ private struct MemoRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(Fmt.short(memo.startMs)) · \(VoiceText.clock(memo.durationS))")
                 Text(memo.statusText(paired: paired)).font(.caption).foregroundStyle(VoiceText.color(memo))
-                if let preview = memo.textPreview {
+                if memo.deleting != true, let preview = memo.textPreview {
                     Text(preview)
                         .font(.callout)
                         .lineLimit(3)
@@ -196,7 +206,7 @@ private struct MemoRow: View {
                 }
             }
             Spacer()
-            if memo.state != .uploaded {
+            if !memo.rowOnly {
                 Button(action: delete) {
                     Image(systemName: "trash").foregroundStyle(.red)
                 }
