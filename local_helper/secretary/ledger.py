@@ -20,7 +20,7 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from . import (CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
                TRUSTED_SQL, VOICE_MEMO)
-from .rules import managed
+from . import rules
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
@@ -167,8 +167,8 @@ def reminder_obj(r: dict) -> dict:
 
 
 def memory_entry(r: dict) -> dict:
-    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）。"""
-    return {**r["payload"], "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。"""
+    return {**r["payload"], "rule": rules.known(r["payload"].get("rule")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
 def memory_obj(e: dict) -> dict:
@@ -179,7 +179,7 @@ def memory_obj(e: dict) -> dict:
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
+            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
 
 
 def correction_obj(r: dict) -> dict:

@@ -1409,9 +1409,10 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
     with memory.locked(pool) if memory_files else nullcontext() as conn:
         if memory_files:
             memory.push(memory_files, conn)
+            ours = memory.ours(conn)
         out = _execute(pool, store, s, by=by, screenpipe=screenpipe, max_bytes=max_bytes, diary=diary, errands=errands)
         if memory_files:
-            memory.push(memory_files, conn)
+            memory.push(memory_files, conn, ours)
     if out["seq"] is not None and out["screenpipe"]["action"] is not None:      # 它可能很久才回：这边的都做完了、放开了记忆的锁再叫
         with pool.connection() as conn:
             told, errors = drop_ranges(conn, screenpipe)

@@ -129,23 +129,29 @@ struct ClientTests {
         // 说的那一次已经不是下一次了：什么都不改。
         #expect(try await c.update(reminder: "r1", .skipNext(dueMs: 99)).dueMs == 100)
 
-        let undone = try await c.undo(memory: "f1")
+        let undone = try await c.undo(memory: "f1", seen: "妈妈叫王芳")
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/memory/f1")
-        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "removed"])
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "removed", "seen": "妈妈叫王芳"])
         #expect(undone.status == .removed && undone.removedBy == "undo" && undone.turn == 1 && undone.kind == .fact)
         await #expect(throws: SecretaryError.api(status: 404, code: "not_found", detail: "没有这一条", turn: nil)) {
-            try await c.undo(memory: "f404")
+            try await c.undo(memory: "f404", seen: "x")
         }
 
         let kept = try await c.memory().memory
         #expect(gateway.with { $0.envelopes.last!["method"] as? String } == "GET")
         #expect(kept.map(\.line) == ["妈妈叫王芳"] && kept[0].section == "家人和朋友" && kept[0].valuesFilled == true)
-        let edited1 = try await c.rewrite(memory: "f1", "妈妈叫赵敏")
-        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["line": "妈妈叫赵敏"])
+        let edited1 = try await c.rewrite(memory: "f1", "妈妈叫赵敏", seen: "妈妈叫王芳")
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["line": "妈妈叫赵敏", "seen": "妈妈叫王芳"])
         #expect(edited1.line == "妈妈叫赵敏" && edited1.originText == "你改的" && edited1.valuesFilled == false)
-        let dropped = try await c.rewrite(memory: "f1", nil)
+        let dropped = try await c.rewrite(memory: "f1", nil, seen: "妈妈叫王芳")
         #expect(gateway.with { ($0.envelopes.last!["body"] as? [String: Any])?["line"] is NSNull })      // 要写明 null，不是不写
         #expect(dropped.status == .removed && dropped.statusText == "已去掉")
+        do {                                                                                             // 看到的那一句已经不是现在的
+            _ = try await c.rewrite(memory: "f1", "妈妈叫李梅", seen: "妈妈叫王方")
+            Issue.record("该说在别处改过了")
+        } catch SecretaryError.memoryChanged(let now) {
+            #expect(now.id == "f1" && now.line == "妈妈叫王芳")
+        }
         let added = try await c.remember(.habit, "回答先说结论")
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/memory")
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["kind": "habit", "line": "回答先说结论"])

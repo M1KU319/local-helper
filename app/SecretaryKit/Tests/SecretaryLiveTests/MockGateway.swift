@@ -261,6 +261,9 @@ final class MockGateway: @unchecked Sendable {
         case ("PATCH", _) where parts.count == 3 && parts[1] == "memory":
             guard parts[2] != "f404" else { return [["status": 404], ["error": "not_found", "detail": "没有这一条"]] }
             var entry = Self.fact(parts[2], changed: nowMs)
+            guard body["seen"] as? String == "妈妈叫王芳" else {
+                return [["status": 409], ["error": "changed", "detail": "这一条在别处改过了", "memory": entry]]
+            }
             if let line = body["line"] as? String {
                 entry.merge(["line": line, "origin": "edited", "values_filled": false]) { $1 }
             } else {

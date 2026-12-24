@@ -83,7 +83,8 @@ def prompt(now: datetime, text: str, known: list[dict]) -> str:
 
 
 def check(ans: dict, known: dict[str, dict]) -> list[dict]:
-    """摘出的几件。same、replaces 只认给它看的、同一种的编号（别的当没有）；values 照 memory.check_values 查。"""
+    """摘出的几件。same、replaces 只认给它看的、同一种的编号（别的当没有）；values 照 memory.check_values 查，不对的是 None：照样记下，
+    等后台填（memory.fill），填好以前不发云端。"""
     items = ans.get("items")
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and x.get("type") in memory.KIND and isinstance(x.get("line"), str) and x["line"].strip()
@@ -92,16 +93,13 @@ def check(ans: dict, known: dict[str, dict]) -> list[dict]:
     out = []
     for x in items:
         kind, line = memory.KIND[x["type"]], " ".join(x["line"].split())
-        vals = memory.check_values(x.get("values"), line)
-        if vals is None:
-            raise BadAnswer(f"摘要记住的事的 values 不对：{json.dumps(x, ensure_ascii=False)[:500]}")
         same, rep = (x.get(k) if isinstance(x.get(k), str) and known.get(x.get(k), {}).get("kind") == kind else None
                      for k in ("same", "replaces"))
         # 两样指同一条：是换了说法（2026-12-20 真模型上「没说几点的提醒改成早上 7 点」对着记着的 8 点，两样都写了 h1）。
         # 当成重复会把新说法丢掉；一字不差的重复入口另按原句认
         same = None if same == rep else same
         section = x.get("section") if kind == FACT else None
-        out.append({"kind": kind, "line": line, "values": vals, "same": same, "replaces": rep,
+        out.append({"kind": kind, "line": line, "values": memory.check_values(x.get("values"), line), "same": same, "replaces": rep,
                     "section": section if section in memory.SECTIONS else "其他" if kind == FACT else None,
                     "rule": rules.check(x.get("rule"), line) if kind == HABIT else None})
     return out

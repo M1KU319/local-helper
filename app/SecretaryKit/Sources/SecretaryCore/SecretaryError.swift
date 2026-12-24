@@ -41,6 +41,8 @@ public enum SecretaryError: Error, Sendable, Hashable {
     case offsetMismatch(received: Int)
     /// 这一批引用的文件 Mac 还没有（409 missing_blobs）：传了这些再送（接口 3.6）。
     case missingBlobs([String])
+    /// 你改、去掉、撤销的那一条，Mac 上已经不是你看到的那一句（409 changed）：什么都没写，带回现在的那一条（接口 3.10）。
+    case memoryChanged(MemoryEntry)
 
     public var message: String {
         switch self {
@@ -64,6 +66,7 @@ public enum SecretaryError: Error, Sendable, Hashable {
         case .erased(let what): "\(what)已经在 Mac 上彻底删了，这台设备上的也删了。"
         case .offsetMismatch(let received): "Mac 收到第 \(received) 字节，从那里接着传。"
         case .missingBlobs(let missing): "Mac 还没有这一批引用的 \(missing.count) 个文件。"
+        case .memoryChanged(let now): "这一条在别处改过了，现在是「\(now.line)」\(now.statusText.map { "（\($0)）" } ?? "")。刚才的没有写，看一眼再点一次。"
         }
     }
 
