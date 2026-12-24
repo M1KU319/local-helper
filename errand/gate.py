@@ -227,7 +227,8 @@ def bank_card(value: str) -> bool:
 # ───────────── 这次对话的东西 ─────────────
 
 def rows(name: str) -> list[dict]:
-    return [json.loads(x) for x in (RUN / name).read_text().splitlines()] if (RUN / name).exists() else []
+    """一行一条。只按 \\n 分：splitlines 见了话里、网页上的 U+2028、U+0085 也切，一条就成了两截。"""
+    return [json.loads(x) for x in (RUN / name).read_text().split("\n") if x] if (RUN / name).exists() else []
 
 
 def add(name: str, row: dict) -> None:
@@ -1005,7 +1006,7 @@ def over(reason: str | None) -> None:
 
 def noted(since: str) -> list[str]:
     """上次说过以后又记下的（noted.txt 由秘书后台写，一行一条）。"""
-    lines, told = (RUN / "noted.txt").read_text().splitlines() if (RUN / "noted.txt").exists() else [], load(since).get("n", 0)
+    lines, told = [x for x in (RUN / "noted.txt").read_text().split("\n") if x] if (RUN / "noted.txt").exists() else [], load(since).get("n", 0)
     (RUN / since).write_text(json.dumps({"n": len(lines)}))
     return lines[told:]
 

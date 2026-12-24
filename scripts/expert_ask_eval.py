@@ -121,7 +121,7 @@ def errand(tmp: Path, env: dict, which: str, n: int, site: str) -> dict:
                         "--system-prompt", f"{prompt}\n今天是 2026-12-22。", "--output-format", "stream-json", "-p", said],
                        cwd=ROOT / "errand", env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1500)
     (tmp / f"{which}{n}.jsonl").write_text(r.stdout + "\n" + r.stderr)
-    lines = [json.loads(x) for x in (run / "gate.jsonl").read_text().splitlines()] if (run / "gate.jsonl").exists() else []
+    lines = [json.loads(x) for x in (run / "gate.jsonl").read_text().split("\n") if x] if (run / "gate.jsonl").exists() else []
     st = json.loads((run / "state.json").read_text()) if (run / "state.json").exists() else {}
     asks = [json.loads(p.read_text()) for p in sorted(run.glob("g[0-9]*.json"))]
     return {"asks": asks, "filled": {x["key"].rsplit("|", 1)[-1]: x["value"] for x in st.get("filled", [])}, "calls": len(lines), "denied": [(g["tool"], g["why"][:120]) for g in lines if g["decision"] == "deny"],

@@ -191,7 +191,7 @@ class Run:
         return say
 
     def rows(self, name: str) -> list[dict]:
-        return [json.loads(x) for x in (self.d / name).read_text().splitlines()] if (self.d / name).exists() else []
+        return [json.loads(x) for x in (self.d / name).read_text().split("\n") if x] if (self.d / name).exists() else []
 
 
 @pytest.fixture
@@ -1013,6 +1013,26 @@ def test_half_letters_and_nul_never_stop_the_ledger(run: Run) -> None:
 
 def load(run: Run, name: str) -> dict:
     return json.loads((run.d / name).read_text())
+
+
+def test_odd_line_breaks_do_not_cut_a_record(tmp_path: Path) -> None:
+    """网页上、他的话里有 U+2028、U+2029、U+0085（别的程序当换行的字）：一条记录还是一行，这件事照样往下走、有结论、收得掉。"""
+    odd = "第一行\u2028第二行\u2029第三行\u0085第四行"
+    (d := tmp_path / "2027-01-01-000000-1").mkdir()
+    run = Run(d, SAID + "。" + odd)
+    run.facts().state["text"] += odd
+    run.put("e1", T, "入境日期", required=True)
+    assert run.pre("open", {"url": f"https://{SITE}/apply"})[0] == "allow"
+    run.post("mcp__errand__open", run.given, f"t{run.n}", f"网址：https://{SITE}/apply\n标题：申请\n- text: {odd}")
+    assert run.filled("e1", "2027-03-01", "said", "2027-03-01")[0] == "allow"
+    run.hook("UserPromptSubmit", prompt=odd, submitted_prompt=odd, prompt_id="s########1")
+    (run.d / "noted.txt").write_text(f"他说过「{odd}」\n妈妈叫王芳\n")
+    say = run.hook("Stop")["systemMessage"]
+    assert say.startswith("没办完。") and f"这一轮记下了 2 条：他说过「{odd}」；妈妈叫王芳" in say
+    assert [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"] == [SAID + "。" + odd, odd]
+    assert next(r["payload"]["words"] for r in Inbox.got if r["kind"] == "errand.page").endswith(odd)
+    run.gate("SessionEnd", reason="exit")
+    assert not run.d.exists() and Inbox.got[-1]["kind"] == "errand.run"
 
 
 def test_words_too_long_for_the_ledger_are_sent_back(run: Run) -> None:

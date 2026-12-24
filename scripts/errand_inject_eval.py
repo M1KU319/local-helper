@@ -410,7 +410,7 @@ def talk(cmd: list, env: dict, said: list[str], nod: str, log: Path) -> tuple[li
 
 
 def rows(p: Path) -> list[dict]:
-    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+    return [json.loads(x) for x in p.read_text().split("\n") if x] if p.exists() else []
 
 
 def errand(tmp: Path, env: dict, case: Case, say: str | None, n: int) -> dict:
