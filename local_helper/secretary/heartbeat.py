@@ -7,7 +7,7 @@
      数据”：不看来源有多久没新数据（电脑没人用、屏幕关着时本来就没有）；拿不准的信号（投影器没往前走、后台活报错、常驻任务
      不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
-     → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
+     → 挑资料）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
@@ -36,7 +36,7 @@ from .. import erase
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
-               memory, outages, rules, when)
+               looked, memory, outages, rules, when)
 from .push import RING_FOR
 from .when import day_time
 
@@ -187,15 +187,16 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
-    start = last or now - item.every
+        fresh = looked.fresh(conn, item.id, now, last, item.every, app.ctx.embedder is not None)
+    start = fresh.since
     rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
-           "found": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
+           "found": None, "upto": None, "left": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
         look = {"usage": rec["usage"]}
-        prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look)
-        rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"])
+        prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
+        rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record())
         with app.pool.connection() as conn:
             said = conn.execute(
                 "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
