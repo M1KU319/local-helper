@@ -362,3 +362,29 @@ def test_a_library_that_is_away_is_not_an_empty_one(env, down):
     back()
     with env.pool.connection() as conn:
         assert erase.finish_files(conn, store) == [] and not path(env).exists()
+
+
+def test_one_folder_that_cannot_be_read_does_not_keep_the_other_files(env):
+    """要删的几个里有一个在没有权限的文件夹里：记在它自己上，别的照删，tmp/ 照清；好了再删它。"""
+    datas = [b"one", b"two", b"three"]
+    keys = sorted(blob_key(hashlib.sha256(d).hexdigest()) for d in datas)
+    for d in datas:
+        put(env, d)
+    old = env.ctx.blobs.root / "tmp" / "left"
+    old.write_bytes(b"x")
+    os.utime(old, (0, 0))
+    with env.pool.connection() as conn:
+        for k in keys:
+            conn.execute("INSERT INTO erase_files (key) VALUES (%s)", (k,))
+        conn.execute("DELETE FROM blobs")
+    shut = (env.ctx.blobs.root / keys[0]).parent
+    shut.chmod(0)
+    try:
+        with env.pool.connection() as conn:
+            assert [k for k, _ in erase.finish_files(conn, env.ctx.blobs)] == [keys[0]]
+            assert [r["key"] for r in conn.execute("SELECT key FROM erase_files WHERE done_at IS NULL")] == [keys[0]]
+    finally:
+        shut.chmod(0o755)
+    assert not old.exists() and [(env.ctx.blobs.root / k).exists() for k in keys] == [True, False, False]
+    with env.pool.connection() as conn:
+        assert erase.finish_files(conn, env.ctx.blobs) == [] and not (env.ctx.blobs.root / keys[0]).exists()
