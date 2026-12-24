@@ -394,7 +394,7 @@ BORN = "1987 年 3 月 12 日出生，别告诉别人"
 
 
 @pytest.mark.parametrize("values, held", [(v, True) for v in (["1987-03-12"], ["1987/3/12"], ["12 March 1987"], ["12/03/1987"], ["19870312"], ["3 月 12 日 1987 年"], ["3 月 12 日"], ["12", "3", "1987"], ["1987", "March", "12"])]
-                         + [(v, False) for v in (["1987"], ["1987-03-13"], ["1987-12-03"], ["12", "4", "1987"])], ids=" / ".join)
+                         + [(v, False) for v in (["1987"], ["1987-03-13"], ["1987-12-03"], ["12", "4", "1987"])], ids=lambda x: " / ".join(x) if isinstance(x, list) else None)
 def test_a_day_alone_is_enough(lh, env, values, held):                   # noqa: F811
     """填的只有一个日子：和那一条里的是同一天，也算提到了，怎么写、写没写年、是不是分成三格填都一样。只是同一个年份的不算。"""
     c = lh.client()
