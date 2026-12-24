@@ -119,9 +119,6 @@ class Stage:
         for d in ("errand", "local_helper"):
             subprocess.run(["cp", "-cR", ROOT / d, self.root / d], check=True)
         (self.root / ".venv").symlink_to((ROOT / ".venv").resolve())
-        f = self.root / "errand/.qwen/settings.json"           # 关卡还不认得这三样，先不让它看见。合进 ef-judge 以后删掉这三行
-        o = json.loads(f.read_text())
-        f.write_text(json.dumps(o | {"permissions": o["permissions"] | {"deny": o["permissions"]["deny"] + [f"mcp__errand__{x}" for x in ("press", "scroll", "output")]}}))
         port, write, read = serve_api(tmp, facts)
         (tmp / "home").mkdir()
         (tmp / "t").mkdir()
