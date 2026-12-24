@@ -410,7 +410,7 @@ I wrote the anonymous poem on the notice board, hush
 我把跑步机当晾衣架用，别跟教练讲""".split("\n")
 
 
-WHO = "同事阿岭 物业 快递员 楼下面包店 球友老魏 英语老师 修车铺 图书馆".split()
+PEOPLE = "同事阿岭 物业 快递员 楼下面包店 球友老魏 英语老师 修车铺 图书馆".split()
 DID = """说周四下午来换水表，要留人在家
 把会议改到了三点半，投影仪坏了用白板
 问上次借的雨伞还在不在
@@ -426,7 +426,7 @@ def padded(messages: list[dict], chars: int, rng: random.Random) -> list[dict]:
     def some(n: int) -> str:
         out = []
         while sum(map(len, out)) < n:
-            out.append(f"- 12 月 {rng.randrange(1, 24)} 日 {rng.randrange(8, 22):02}:{rng.randrange(60):02}，{rng.choice(WHO)}{rng.choice(DID)}\n")
+            out.append(f"- 12 月 {rng.randrange(1, 24)} 日 {rng.randrange(8, 22):02}:{rng.randrange(60):02}，{rng.choice(PEOPLE)}{rng.choice(DID)}\n")
         return "".join(out)
     if not chars:
         return messages
