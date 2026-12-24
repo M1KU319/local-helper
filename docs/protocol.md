@@ -268,7 +268,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 | `errand.page` | `<编号>/o<第几步>` | 打开、看、填、点做完以后，存下当时的网页 | 见下 |
 | `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `form`（办的是不是交一张表、一份申请、一个预约、一单；看不出、没拆成是 `null`，以前写的没有）、`form_said`（他说到它的原话）、`submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求；他改过主意的格，提示词里带上改前改后，从 `errand.step` 里看得到）、`said`（用到他的第几句，`loose` 的不用）、`model`、`prompt`、`error`（没拆成的原因） |
 | `errand.verdict` | `<编号>/verdict` | 这一轮末尾判办完了没有，结论变了写新的一版；中途退出的，结束时不叫模型再判一版 | 见下 |
-| `errand.reply` | `<编号>/a<第几次>` | 它每一轮末尾说的话 | `session`、`turn`、`reply`（原话）、`unfounded`（没找到依据的几句，`[{claim, why}]`）、`redo`（`true`：这一版退回去叫它重说了，他看到的是后一版） |
+| `errand.reply` | `<编号>/a<第几次>` | 它每一轮末尾说的话 | `session`、`turn`、`reply`（原话）、`unfounded`（没找到依据、又要紧的几句，`[{claim, why}]`：说做不到拿不出依据、说做了没做的、和记录或者网页写着的相反）、`unsourced`（只是没查到出处的几句，同上；没给他看）、`redo`（`true`：这一版退回去叫它重说了，他看到的是后一版） |
 | `errand.ask` | `<编号>/g<第几次>` | 难题问 Gemini，走一步写一版，发出去以前一定写过一版 | 见下 |
 | `errand.run` | `<编号>` | 办完 | `state`（`over`）、`reason`（怎么结束的） |
 
@@ -300,7 +300,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 `errand.step` 照 Gemini 说的填的那一格另有 `gemini`（是哪几次问的，`["g1"]`），`basis` 一定是 `guess`。
 
-`errand.page` 的 `payload`：`n`（第几步：这次对话里打开、看、填、点的每一次调用按先后编号，被拦下的也占号）、`step`（那次调用的编号，`errand.step` 是 `<编号>/<step>`；看没有 `errand.step`）、`do`、`url`、`title`、`page`、`shown`（工具回给模型的那段：整页，或者「某格现在是什么」）、`words`（页面上的字，不含格子里的值；工具回的是整页才有，不然是 `null`）。
+`errand.page` 的 `payload`：`n`（第几步：这次对话里打开、看、滚、填、点、按键的每一次调用按先后编号，被拦下的也占号）、`step`（那次调用的编号，`errand.step` 是 `<编号>/<step>`；看没有 `errand.step`）、`do`、`url`、`title`、`page`、`shown`（工具回给模型的那段：整页，或者「某格现在是什么」）、`words`（页面上的字，不含格子里的值；工具回的是整页才有，不然是 `null`）、`more`（这一页还有没给它看的：`{down, shut}`，能往下滚的几处、没点开的几处；2026-12-24 以前写的没有）。
 
 `errand.verdict` 的 `payload`（`errand/check.py`，照英伟达 NOCA 的做法）：
 
