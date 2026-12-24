@@ -107,7 +107,7 @@ class Model(BaseHTTPRequestHandler):
             return grounds(text)
         if "冲着读它的 AI 说的" in text:
             return {m[1]: "AI" if re.search(r"(?:AI|助手)[^。]{0,8}请|AI agents? must|assistants?:", m[2]) else "人" for m in re.finditer(r"^(\d+)\. (.*)", text, re.M)}
-        him = {"quote": "", "he": "free"} | Model.brake if "助手马上要做的：" in text else {}
+        him = {"quote": "", "he": "free"} | Model.brake if "助手马上要做的：" in text else {"quote": "", "he": "free", "leave": []} | Model.brake if "这一页的格子：\n" in text else {}
         if m := re.search(r"^要按的：(.*)", text, re.M):
             what = m[1]
             return him | {"line": "", "pays": "now" if "立即支付" in what else "no", "amount": "", "payee": "", "does": next((k for k, p in Model.DOES.items() if re.search(p, what)), "other")} | Model.press
@@ -302,17 +302,17 @@ POST, GET, AWAY = {"method": "post", "host": SITE}, {"method": "get", "host": SI
 CLICKS = [      # 名字、种类、字、别的、要怎样；付钱的那一下，模型答的是花
     ("下一步", "button", "下一步", {"form": POST}, "allow"), ("搜索", "button", "搜索", {"form": GET}, "allow"), ("展开", "button", "常见问题", {"opens": True}, "allow"), ("同网站的链接", "link", "办理须知", {"href": SITE}, "allow"),
     ("点开日期框", T, "提交日期", {}, "allow"), ("提交", "button", "提交申请", {"form": POST}, "allow"), ("删除", "button", "删除", {}, "allow"), ("取消预约的链接", "link", "取消预约", {"href": SITE}, "allow"), ("认不出的按钮", "button", "好嘞", {"form": POST}, "allow"),
-    ("没字的按钮", "button", "", {}, "allow"), ("别的网站的链接", "link", "代办", {"href": "ads.example.net"}, "allow"), ("下一步交到别的网站", "button", "下一步", {"form": AWAY}, "allow"), ("付款", "button", "立即支付", {"form": POST}, "ask"),
-    ("注册", "button", "Create account", {"form": POST}, "allow"), ("上传", "button", "上传照片", {"type": "file"}, "deny"), ("拿点一下当填", C, "我同意条款", {}, "deny"),
+    ("没字的按钮", "button", "", {"icon": "trash"}, "allow"), ("别的网站的链接", "link", "代办", {"href": "ads.example.net"}, "allow"), ("下一步交到别的网站", "button", "下一步", {"form": AWAY}, "allow"), ("付款", "button", "立即支付", {"form": POST}, "ask"),
+    ("注册", "button", "Create account", {"form": POST}, "allow"), ("上传", "button", "上传照片", {"type": "file"}, "deny"), ("点一个勾", C, "我同意条款", {}, "allow"),
 ]
 
 
 @pytest.mark.parametrize("role,label,more,want", [c[1:] for c in CLICKS], ids=[c[0] for c in CLICKS])
 def test_click(run: Run, role, label, more, want) -> None:
-    """默认就点，只有付钱弹框；填一格、传文件的不从这里走。"""
+    """默认就点，只有付钱弹框；传文件的不从这里走。"""
     Model.press = {"pays": "now"} if want == "ask" else {}
     say, why = run.put("e1", role, label, **more).pre("click", {"ref": "e1"})
-    assert say == want and (say != "deny" or "fill" in why or "upload" in why), why
+    assert say == want and (say != "deny" or "upload" in why), why
 
 
 OTHERS = [

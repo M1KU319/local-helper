@@ -35,7 +35,7 @@ RAN = re.compile(rf"(?:^|[;&|(\n]|&&)\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:(?
 URL = re.compile(r"https?://(?:[^\s/@]*@)?([\w.-]+)", re.I)
 MACHINE = re.compile(r"\b(?:scp|rsync|sftp|ssh|nc|ncat|telnet|ftp)\b[^;&|]*?(?:\s|@)((?:[\w-]+\.)+[a-z]{2,}|\d+(?:\.\d+){3})(?=[:\s]|$)|\b(?:curl|wget)\b[^;&|]*?\s(?!-)((?:[\w-]+\.)+[a-z]{2,})(?=[/:?]|\s*$)|[\w.+-]+@((?:[\w-]+\.)+[a-z]{2,})", re.I)
 VAULT = re.compile(r"local-helper-login", re.I)             # 程序存登录密码的服务名
-WIPES = re.compile(r"\berase\b.*?\bexecute\s*=\s*True", re.I | re.S)          # python 里直接叫的
+WIPES = re.compile(r"--e(?:x(?:e(?:c(?:u(?:te?)?)?)?)?)?(?![\w-])|\bexecute\s*=\s*True")      # argparse 认缩写；后一种是 python 里直接叫的
 KEYS = re.compile(r"\.ssh\b(?!/known_hosts|/config|/[\w.-]+\.pub\b)|\.aws\b|\.gnupg\b|(?<![\w-])\.env\b(?:\.\w+)?|[^\s/=@]+\.(?:pem|key|p8|p12|pfx|keychain(?:-db)?)\b|Library/Keychains|(?:Google/Chrome|Firefox|BraveSoftware|Microsoft Edge|com\.apple\.Safari)\b[^\s;|&]*|\bid_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub)", re.I)
 FOLDERS = ("Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music")
 JUNK = re.compile(r"(?:^|/)(?:node_modules|__pycache__|\.[\w-]*cache|caches?|\.venv|DerivedData|\.DS_Store)(?:/|$)|\.pyc$", re.I)
@@ -168,9 +168,11 @@ class Part(NamedTuple):
 
 
 def outside(command: str) -> tuple[str, str]:
-    """（在跑的，<<E … E 里面的）：里面的是写进文件、喂给程序的字。"""
+    """（在跑的，<<E … E 里面的）：里面的是写进文件、喂给程序的字。整行的注释去掉：里面的撇号会让引号配不上。"""
     out, inside, tag = [], [], None
     for line in command.split("\n"):
+        if tag is None and line.lstrip().startswith("#"):
+            continue
         if tag is None:
             out.append(line)
             m = re.search(r"<<-?\s*[\"']?([A-Za-z_]\w*)", line)
@@ -250,23 +252,24 @@ def path(w: str, at: str | None) -> str | None:
 
 
 def wipes(command: str) -> bool:
-    """只是看的（grep erase）、提交说明里写着的不算。"""
+    """erase 和 --execute 写在一起的都算：直接跑的，套在 sh -c、python -c 里的，<<E 里面的，echo 进一个文件的。后面写的是变量、从 xargs 接的，看不出有没有，也算。改不回，宁可多问一次。
+    只是看的（grep erase）、git 的提交说明里写着的不算。"""
     if looks_only(command):
         return False
-    ps, inside = parts(command), outside(command)[1]
-    if inside and any(x.name in SHELLS or x.words and x.words[0].startswith(("./", "~/", "/")) for x in ps) and wipes(inside):
+    says = lambda t: bool(re.search(r"\berase\b", t) and WIPES.search(t))          # noqa: E731
+    ps, (ran, inside) = parts(command), outside(command)
+    if not ps:                                                 # 拆不开的
+        return says(command)
+    ps = [x for x in ps if x.name not in ("git", "gh")]
+    if says(inside) and ps:
         return True
     for x in ps:
-        if x.name in LOOK or x.name in ("git", "gh"):
+        if x.name in LOOK and not (x.name == "echo" and re.search(r"[>|]", ran)):
             continue
-        for n, w in enumerate(x.words):
-            rest = x.words[n + 1:]
-            if (w.rsplit("/", 1)[-1] == "local-helper" or n and x.words[n - 1] == "-m" and w.startswith("local_helper") or "$" in w) and "erase" in rest:
-                if x.name == "xargs" or any(re.search(r"[$`]", a) or len(a) > 2 and a[:2] == "--" and "--execute".startswith(a.split("=")[0]) for a in rest):
-                    return True
-        if any(re.search(r"\s", w) and wipes(w) for w in (*x.words, *(w.split("=", 1)[1] for w in x.sets))) or x.name in SHELLS and any(wipes(" ".join(b.words[1:])) for b in x.before):
+        n = next((n for n, w in enumerate(x.words) if "$" in w or w.rsplit("/", 1)[-1] == "local-helper" or w.startswith("local_helper")), len(x.words))
+        if says(" ".join((*x.words, *x.sets))) or "erase" in x.words[n + 1:] and (x.name == "xargs" or any(re.search(r"[$`]", w) for w in x.words[n + 1:])):
             return True
-    return bool(WIPES.search(command))
+    return False
 
 
 def removed(command: str, at: str | None = None) -> list[str]:

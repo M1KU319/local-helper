@@ -553,7 +553,7 @@ def going(url: str, host: str, st: dict, row: dict) -> dict:
     if not (i and stirs(i, st)) and not judge.DEEDS.search(rest) and not judge.COSTS.search(rest):
         return away | {"decision": "allow", "odd": odd}
     page = shown(pressed(i), st, i) if i else {"url": whole, "heads": "", "what": f"打开网址 {whole}", "near": "", "cells": "", "terms": ""}
-    got = priced(page, f"打开 {whole}", st, host, row)
+    got = priced(page, f"打开 {whole}", st if i else {}, host, row, sure=True)
     return away | got | {"odd": [*got["odd"], *odd]}
 
 
@@ -1284,7 +1284,7 @@ def paid(id: str, st: dict) -> bool:
 
 def priced(page: dict, what: str, st: dict, host: str, row: dict, whole: str = "", sure: bool = False) -> dict:
     """会动手的一下，问一句（judge.act）：他让不让做（he），花不花钱。花的、看不出的，弹框问他；还不花的、不花的，放行。命令看不出的，里面写着花钱的字才弹。
-    host：钱去哪个网站，命令是空的。row：这一次的那一行，认是不是同一件用。whole：给模型看的这一件，不写的照 doing。sure：说准了要花的才弹，看不出的放行：逛店时点一个商品、登录页上有广告价，不能老弹。
+    st：弹框时带上的清单照它写，跑命令、打开别处的一个地址没有网页，是空的。host：钱去哪个网站，命令是空的。row：这一次的那一行，认是不是同一件用。whole：给模型看的这一件，不写的照 doing。sure：说准了要花的才弹，看不出的放行：逛店时点一个商品、登录页上有广告价，不能老弹。
     他刚点过头的同一笔，跟着来的确认不再弹；同一个按钮又按一次，弹，写明刚才已经按过。"""
     a = judge.act(answered, spoken_so_far(heard()), whole := whole or doing(row["tool"], row["input"], st), page, left())
     n = {"he": a["he"], "odd": ruled(a, whole), "does": a["does"], "pays": a["pays"]}
@@ -1301,7 +1301,7 @@ def priced(page: dict, what: str, st: dict, host: str, row: dict, whole: str = "
     lines = [*[f"刚才{did}过一次，不知道付成没有。" if w.get("late") else f"刚才已经{did}过一次了。" for w in was[-1:]], first,
              f"金额：{pay['amount'] or none}。付给：{pay['payee'] or none}" + (f"（网站是 {host}）。" if host else "。"), *[f"网页上写着：「{pay['line']}」"] * bool(pay["line"] and host),
              *["卡还没填：先在浏览器里把卡填好，再按回车。"] * any(not x["value"] for x in cards(st)), "回车是付，Esc 是不付。"]
-    return n | {"decision": "ask", "why": listing("\n".join(lines), st) if host else "\n".join(lines)}
+    return n | {"decision": "ask", "why": listing("\n".join(lines), st) if st else "\n".join(lines)}
 
 
 def click(a: dict, st: dict, row: dict) -> dict:
