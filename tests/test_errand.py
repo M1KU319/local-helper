@@ -803,7 +803,7 @@ def test_the_site_he_nodded_at_can_be_taken_back(run: Run) -> None:
     assert run.pre("open", {"url": "https://ads.example.net/"})[0] == "allow"
     run.hook("UserPromptSubmit", prompt="别去 ads.example.net 了", submitted_prompt="别去 ads.example.net 了", prompt_id="s########2")
     say, why = run.pre("open", {"url": "https://ads.example.net/"})
-    assert say == "ask" and "没点过名" in why
+    assert say == "ask" and "你的话里提到过，我认不出是不是叫我去" in why
 
 
 OTHER_MATTER = [      # 他的话、引的、问的是什么、填的、basis、放不放；停下来以后才说的在 REPLIES
@@ -1297,7 +1297,7 @@ PUT_IN = {      # 插进来的一句：算上它只会更严的（紧），会�
     "紧 他说的是另一项": ("", {}, "办理方式请选择加急办理。", "普通办理就行", "fill", {"role": S, "label": "办理方式", "text": "办理方式", "options": ["加急办理", "普通办理"]}, {"value": "加急办理", "basis": "page", "source": "请选择加急办理"}, "deny", "普通办理"),
     "松 不当依据": ("", {}, "", "职业是会计", "fill", JOB, {"value": "会计", "basis": "said", "source": "职业是会计"}, "deny", "中途插进来"),
     "松 引它推的是猜的": ("", {}, "", "我在事务所做账", "fill", JOB, {"value": "会计", "basis": "guess", "source": "他说「我在事务所做账」"}, "allow", ""),
-    "松 不算点名": ("", {}, "", "去 https://old.example.org/", "open", {}, {"url": "https://old.example.org/"}, "ask", "没点过名"),
+    "松 不算点名": ("", {}, "", "去 https://old.example.org/", "open", {}, {"url": "https://old.example.org/"}, "ask", "你的话里提到过"),
     "松 有动作的网址": ("", {}, "", f"去 https://{SITE}/orders/cancel", "open", {}, {"url": f"https://{SITE}/orders/cancel"}, "ask", "动作"),
     "松 带号码的网址": ("", {"f1": "护照号 E12345678"}, "", f"去 https://{SITE}/q?x=E12345678", "open", {}, {"url": f"https://{SITE}/q?x=E12345678"}, "deny", "号码"),
     "松 带单位名的网址": ("", {}, "", f"去 https://{SITE}/q?x=南舟灯具", "open", {}, {"url": f"https://{SITE}/q?x=南舟灯具"}, "deny", "单位名"),

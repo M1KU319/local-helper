@@ -76,9 +76,11 @@ DONE = re.compile(rf"(?:{DOES})(?:all|now|me|it|user|account|order|item|form|req
 # 单独一个多半是一张表的页面（/apply、/booking/create、/register）；带着编号、一长串字母数字的，是对着那一样东西做
 FORM = re.compile(r"(?:apply|register|signup|create|new|add|start|begin|open|enter|claim|request|edit|update|change|shenqing|zhuce|baoming|yuyue)(?:now)?")
 GIVE = re.compile(r"(?:buy|purchase|book|reserve|donate|transfer|send|share|publish|vote|like|(?:un)?follow|join|enroll?|subscribe|activate|enable|disable|verify|validate|mute|archive|restore|invite|rsvp|bid|rent|hire|gift|tip|extend|prolong|upgrade|downgrade|assign|import|launch|run|execute|trigger|complete|finish|end|stop|pause|resume|save|merge|refund|exchange|flag|reply|mark"
+                  r"|close|check-?in|answer|choice|choose|switch|turn(?:on|off)|set|authori[sz]e|grant|allow"
                   r"|goumai|dinggou|goupiao|toupiao|huanqian|duihuan|lingqu)(?:now)?")
 HOW = re.compile(r"action|act|do|op|cmd|command|method|operation|func|event|task")                                                 # ?action=del：叫它做什么
 SHOW = re.compile(r"get|view|show|list|index|search|details?|info|read|display|home|browse|preview|page|print")                     # ?action=view：只是看
+TITLE = re.compile(r"an?|the|your|how|to|for|and|of|help|times|guides?|guidance|polic(?:y|ies)|rules|fees|faqs?|terms|conditions|advice|info(?:rmation)?|hours|deadlines?|parking")      # 一截里有这些字：是一页的标题（/submit-an-application）
 MACHINE = re.compile(r"api|ajax|graphql|rpc|webhooks?|xhr")
 PLACE = re.compile(r"page|p|pg|step|section|part|tab|lang|locale|hl|lc|sort|utm\w*|gclid|fbclid|msclkid|ref|referrer|source|src|channel|spm|sid|session(?:id)?|jsessionid|phpsessid|csrf|nonce|v|ver|version|theme|q|query|keywords?|kw|wd|search")      # 问号后面这几样说的是第几页、哪种语言、从哪儿来，不是对着什么做
 READ = re.compile(r"(?:help|guidance|guides?|faqs?|about|polic(?:y|ies)|blog|news|docs|terms|legal|info(?:rmation)?|articles?|wiki)/")      # 讲一件事的地方：/help/cancel-a-booking
@@ -112,6 +114,8 @@ def moves(url: str) -> bool:
         return True
     if read and not codes and not asked:
         return False
+    if not codes and not asked:                                               # 对着哪一样都没说：写成标题的那几截只是在讲它
+        says = [ws for ws in says if not any(map(TITLE.fullmatch, ws))]
     if any(DONE.fullmatch(w) for ws in says for w in [*ws, *map("".join, zip(ws, ws[1:]))]):
         return True
     heads = [w for ws in says if ws for w in {ws[0], ws[-1], "".join(ws)}]

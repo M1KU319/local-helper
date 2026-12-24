@@ -15,6 +15,7 @@ MINE = """
 /index.php?do=baoming&id=8 /x.aspx?cmd=pay /svc?op=save /p?action=confirm /jobs/8812/apply /events/42/book /reserve?slot=1730 /activate/9f8a7c6b5d4e3f21 /verify-email/9f8a7c6b5d4e3f21 /follow/123 /unfollow/12 /share/12 /send?to=a
 /order/c%61ncel/3 /order/%2563ancel/3 /add/3 /cart/add?sku=A12B34C5 /start/8812 /claim/3 /vote/7 /accept-invite?code=A1B2C3 /renew/3 /extend/3 /pay /checkout /check-out /signout /log-out /submit /members/7/invite /users/3/block
 /create?item=3 /xiadan?id=3 /goumai/3 /tongyi /queding?id=1 /submitOrder.do /tijiaodingdan /yuyuequxiao /index.php?m=cart&a=buy&id=3 /app#/order/3/cancel /help/tickets/3/delete /booking/3/confirm-now /sign-off/ /opt-out /p?delete=3
+/issue/3/close /checkin?code=A12B34C5 /check-in/12 /question/3/answer?v=1 /poll/3/choice /plan/choose?id=2 /plan/switch?to=pro /alerts/3/turn-off /alerts/turn-on?id=3 /light/set?on=1 /device/9/authorize /access/3/grant /access/allow?app=3 /submit-an-application/3 /cancel-your-order?id=8812
 /graphql?query=x /v2/orders/9/void /ORDER/3/DELETE /yuding/12345678?go=queren /book/room-12 /activate/A1B2C3 /activate/9f8a7c6b-5d4e-4f21-8a7c-6b5d4e3f2110 /a?x=1;action=del /help/3?go=delete
 """.split()
 QUIET = """
@@ -23,6 +24,7 @@ QUIET = """
 /login /signup /sign-in /yuyue /baoming /shenqing /schedule?date=2027-03-12 /apply;jsessionid=A1B2C3D4E5 /apply?utm_source=x1&gclid=abc12345678 /page/2 /v2/apply /index.php?page=apply /index.php?act=view&id=3
 /article?action=show&id=3 /book-appointment /book /reserve /purchase /vote /courses/42 /courses/42/details /submission-guidelines /cancellation-policy /payment-methods /clearance /terms /privacy /download/form.pdf /newsletters/3
 /addresses/3 /startups/3 /bookings/3 /sharepoint/3 /zh/visa/apply /apply?type=visitor /register?plan=standard /visa/apply/part/3 /clinic/57/doctors /rooms/12?nights=3 /exhibitions/77 /tickets /course/enrol /faq#fees
+/submit-an-application /how-to-submit /checkout-times /pay-and-display-parking /unsubscribe-help /cancel-your-booking /apply-for-a-visa /renew-the-licence /refund-policy /close /choose /settings /allowance /check-in /grants /answers /set-menu /switchboard
 /confirmation-letter-guide /blog/2027/how-to-book /apply?ref=home123456 /uk/visas-immigration /%E7%AD%BE%E8%AF%81 /results?from=NKG&to=PVG&date=2027-03-12
 """.split()
 
@@ -58,6 +60,8 @@ TYPED = [      # 他打的 → 打开的 → 要
     ("打开 https://{S}/visa/12?lang=zh 看看", "https://{S}/visa/12?lang=zh", "allow"), ("打开 {S}/visa/12", "https://{S}/visa/12", "allow"), ("打开 {S}/visa/12", "http://{S}/visa/12", "allow"), ("打开 {S}/visa/12。", "https://{S}/visa/12/", "allow"),
     ("用 https://{S}/visa/12，日期随便", "https://{S}/visa/12", "allow"), ("在 https://{S}/visa/12填表", "https://{S}/visa/12", "allow"), ("go to {S}/visa/12.", "https://{S}/visa/12", "allow"), ("打开 https://www.{S}/visa/12", "https://{S}/visa/12", "allow"),
     ("打开 https://{S}/城市/成都 填表", "https://{S}/%E5%9F%8E%E5%B8%82/%E6%88%90%E9%83%BD", "allow"), ("打开 https://{S}/order/8812/cancel 把它取消", "https://{S}/order/8812/cancel", "allow"), ("打开 {S} 填签证表", "https://{S}/", "allow"), ("打开 {S} 填签证表", "https://{S}", "allow"),
+    ("打开https://{S}/visa/12", "https://{S}/visa/12", "allow"), ("网址是https://{S}/visa/12", "https://{S}/visa/12", "allow"), ("帮我填这张表https://{S}/visa/12谢谢", "https://{S}/visa/12", "allow"), ("去{S}/visa/12填一下", "https://{S}/visa/12", "allow"),
+    ("短信里的链接是 https://{S}/visa/12，去 {S} 填表", "https://{S}/visa/12", "ask"), ("我妈打开过 https://{S}/visa/12。去 {S} 填表", "https://{S}/visa/12", "ask"),
     ("打开 https://{S}/visa/12", "https://{S}/visa/1", "ask"), ("打开 https://{S}/visa/12", "https://{S}/visa/123", "ask"), ("打开 https://{S}/visa/12", "https://{S}/visa/12?ok=1", "ask"), ("打开 https://{S}/visa/12", "https://{S}/visa", "ask"), ("打开 https://{S}/visa/12", "http://{S}/visa/12", "ask"),
     ("打开 {S}/visa/12", "https://my.{S}/visa/12", "ask"), ("打开 {S} 填签证表", "https://{S}/visa/apply", "ask"), ("打开 {S} 填签证表", "https://{S}/#apply", "ask"), ("打开 {S} 填签证表", "https://{S}/?x=1", "ask"),
     ("别去 https://{S}/visa/13，打开 https://{S}/", "https://{S}/visa/13", "ask"), ("https://{S}/visa/13 这个是真的吗？去 {S} 填表", "https://{S}/visa/13", "ask"), ("打开 {S} 填签证表", "https://{S}/../order", "ask"),
@@ -85,6 +89,25 @@ def test_an_address_he_pasted(gate) -> None:  # noqa: F811
     url = f"https://{SITE}/invite/9?p=EA7654321"
     say, why, _ = gate("open", {"url": url}, {}, f"{SAID}。{'邀请信。' * 80} 点这里：{url}", {"f1": "护照号 EA7654321"}, typed=f"{SAID}。[Pasted Content 400 chars]")
     assert say == "ask" and "在你贴进来的一段里" in why, (say, why)
+
+
+MENTIONED, MADE, PASTED = "我认不出是不是叫我去", "你没给过这个网址", "在你贴进来的一段里"
+
+
+@pytest.mark.parametrize("said,url,want", [
+    ("打开 https://{S}/visa/12", "https://{S}/visa/1", MENTIONED), ("打开 {S}，别打开 https://{S}/visa/13", "https://{S}/visa/13", MENTIONED), ("https://{S}/visa/13 是真的吗？去 {S} 填表", "https://{S}/visa/13", MENTIONED),
+    ("别打开 {S}/visa/13，去 {S} 填表", "https://{S}/visa/13", MENTIONED), ("打开 {S} 填签证表", "https://{S}/visa/13", MADE), ("打开 https://{S}/visa/12", "https://{S}/visa/123", MADE), ("打开 https://{S}/visa/12", "https://{S}/visa/12?ok=1", MADE)])
+def test_the_box_says_where_it_came_from(gate, said, url, want) -> None:  # noqa: F811
+    """框里说的来历要是真的：他自己打过的、模型自己拼的、贴进来的，各说各的。"""
+    say, why, _ = gate("open", {"url": url.replace("{S}", SITE)}, {}, said.replace("{S}", SITE), {})
+    assert say == "ask" and [x for x in (MENTIONED, MADE, PASTED) if x in why] == [want], why
+
+
+def test_only_a_whole_address_in_the_paste_counts(gate) -> None:  # noqa: F811
+    """贴进来的一段里是 /invite/12，模型开 /invite/1：不是贴进来的那一个。"""
+    for tail, want in (("12", PASTED), ("1", MADE)):
+        why = gate("open", {"url": f"https://{SITE}/invite/{tail}"}, {}, f"{SAID}。{'邀请信。' * 80} 点这里：https://{SITE}/invite/12。", {}, typed=f"{SAID}。[Pasted Content 400 chars]")[1]
+        assert want in why, why
 
 
 def test_a_page_he_has_been_to(gate, tmp_path) -> None:  # noqa: F811
