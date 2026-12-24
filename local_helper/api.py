@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
@@ -52,6 +53,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__, auth, gateway, ingest, query, video
 from .blobstore import BlobStore, HashMismatch, blob_key, keep, known, make_blobstore
+from .client import storable
 from .cloud import make_cloud
 from .config import Settings
 from .db import make_pool
@@ -179,6 +181,12 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     app = FastAPI(title="local-helper", version=__version__, lifespan=lifespan)
     app.add_middleware(Quiet)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, e: RequestValidationError):
+        """哪一处不对、为什么；不带回原文：里面有落单的代理项时写不出来。"""
+        return JSONResponse({"detail": [{k: x[k] for k in ("type", "loc", "msg")} for x in e.errors()]}, 422)
+
     app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
     app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
 
@@ -456,6 +464,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.post("/v1/gateway/ask")
     def gateway_ask(body: AskIn, c: Caller = Depends(need("chat"))):
+        if storable(body.text) != body.text:
+            raise HTTPException(422, "text 里有存不下的字：空字符或落单的代理项")
         conversation = body.conversation or gateway.new_conversation()
         with pool.connection() as conn:
             if conn.execute("SELECT 1 FROM chat_conversations WHERE conversation_id = %s", (conversation,)).fetchone():

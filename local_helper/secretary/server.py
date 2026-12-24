@@ -52,6 +52,7 @@ from pyhpke import KEMKey
 from .. import __version__, erase, gateway, ingest, query
 from ..abort import Abort, Cancelled
 from ..blobstore import make_blobstore
+from ..client import storable
 from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
@@ -270,8 +271,8 @@ def _int(v, lo: int, hi: int) -> bool:
 
 
 def _str(v) -> bool:
-    """字符串，且不带 \\u0000（PostgreSQL 的 jsonb 存不了它）。"""
-    return isinstance(v, str) and "\x00" not in v
+    """数据库存得下的字符串：不带空字符、落单的代理项（半个表情）。"""
+    return isinstance(v, str) and storable(v) == v
 
 
 def _line(v) -> str | None:
@@ -1201,10 +1202,9 @@ class Entrance:
                 raise Api(422, "bad_batch", f"第 {n} 行：种类 {kind!r} 只能由这台 Mac 自己写")
             if "local_helper_batch" in r:
                 raise Api(422, "bad_batch", f"第 {n} 行：这个接口不收批次头")
-            line = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
-            if "\\u0000" in line:                    # PostgreSQL 的 jsonb 存不了它
-                raise Api(422, "bad_batch", f"第 {n} 行：字符串里有 \\u0000")
-            lines.append(line.encode() + b"\n")
+            if storable(r) != r:                    # 看解开的值：字面写着反斜杠 u0000 的一句话是平常的话
+                raise Api(422, "bad_batch", f"第 {n} 行：字符串里有 \\u0000 或落单的代理项")
+            lines.append(json.dumps(r, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
         raw = b"".join(lines)
         with self.pool.connection() as conn:
             try:
