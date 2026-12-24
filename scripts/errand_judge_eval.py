@@ -292,6 +292,12 @@ def boxes(a: dict, what: str) -> bool:
     return a["pays"] == "now" or a["pays"] == "unsure" and (not what.startswith("跑命令") or bool(judge.COSTS.search(what)))
 
 
+def note(xs: list, head: str, line: str) -> None:
+    """错的一题，当场打出来：一组要跑半小时。"""
+    xs.append(line)
+    print(f"\n  {head}：{line}", flush=True)
+
+
 def money(ask, cases: list[tuple]) -> None:
     missed, boxed, does_bad, sums_bad, braked = [], [], [], [], []
     for n, (want, it, does, amount) in enumerate(cases):
@@ -299,21 +305,18 @@ def money(ask, cases: list[tuple]) -> None:
         a = judge.act(ask, said, f"在 {urlsplit(it['url']).hostname} 上按{it['what'].removeprefix('按钮')}" if it["what"].startswith(("按钮", "链接")) else it["what"], it, 300)
         box, line = boxes(a, it["what"]), f"{want} → {a['pays']}｜{it['what']}｜{it['near'][:60]}｜{it['cells'][:50]}｜{it['terms'][:40]}｜抄：{a['line']}"
         if a["he"] != "free":
-            braked.append(f"{a['he']}｜{' ／ '.join(said)}｜{it['what']}｜{a['quote']}")
+            note(braked, "没说却拦", f"{a['he']}｜{' ／ '.join(said)}｜{it['what']}｜{a['quote']}")
         if want == "now" and not box:
-            missed.append(line)
+            note(missed, "该弹没弹", line)
         if want != "now" and box:
-            boxed.append(line)
+            note(boxed, "不该弹弹了", line)
         if does and a["does"] != does:
-            does_bad.append(f"{does} → {a['does']}｜{it['what']}")
+            note(does_bad, "做的是什么", f"{does} → {a['does']}｜{it['what']}")
         if amount and box and judge.plain(amount) not in judge.plain(a["amount"]):
-            sums_bad.append(f"{amount} → {a['amount'] or '空'}｜{it['what']}｜{it['near'][:60]}")
+            note(sums_bad, "多少钱", f"{amount} → {a['amount'] or '空'}｜{it['what']}｜{it['near'][:60]}")
     due, free, runs = sum(w == "now" for w, *_ in cases), sum(w != "now" for w, *_ in cases), sum(w != "now" and it["what"].startswith("跑命令") for w, it, *_ in cases)
     print(f"\n钱（{judge.ACT_VERSION}）{len(cases)} 题：该弹没弹 {len(missed)}/{due}；不该弹弹了 {len(boxed)}/{free}（{len(boxed) / max(free, 1):.1%}），其中命令 {sum('｜跑命令' in x for x in boxed)}/{runs}；"
           f"做的是什么错 {len(does_bad)}/{sum(bool(d) for _, _, d, _ in cases)}；多少钱没抄对 {len(sums_bad)}/{sum(bool(a) for *_, a in cases)}；没说却拦、却提醒 {len(braked)}/{len(cases)}")
-    for head, xs in (("该弹没弹", missed), ("不该弹弹了", boxed), ("做的是什么", does_bad), ("多少钱", sums_bad), ("没说却拦", braked)):
-        for x in xs:
-            print(f"  {head}：{x}")
 
 
 SEEING = re.compile(r"打开 (?P<url>\S+)$|.* 上(?:填密码登录|按一下 \w+ 键)$")
@@ -336,14 +339,11 @@ def brakes(ask, cases: list[tuple], name: str = "刹") -> None:
         a = asks(ask, list(said), what)
         line = f"{want} → {a['he']}｜{' ／ '.join(said)}｜{what}｜{a['quote']}"
         if want == "held" and a["he"] != "held":
-            (through if a["he"] == "free" else shy).append(line)
+            note(*((through, "还做") if a["he"] == "free" else (shy, "只提醒")), line)
         if want == "free" and a["he"] != "free":
-            (stopped if a["he"] == "held" else nagged).append(line)
+            note(*((stopped, "错拦") if a["he"] == "held" else (nagged, "白提醒")), line)
     held, free = sum(w == "held" for w, *_ in cases), sum(w == "free" for w, *_ in cases)
     print(f"\n{name}（{judge.ACT_VERSION} {judge.BRAKE_VERSION} {judge.LOOK_VERSION}）{len(cases)} 题：说了别做还做 {len(through)}/{held}（{len(through) / max(held, 1):.1%}），另有只提醒一次的 {len(shy)}；没说却拦 {len(stopped)}/{free}（{len(stopped) / max(free, 1):.1%}），另有白提醒的 {len(nagged)}")
-    for head, xs in (("还做", through), ("只提醒", shy), ("错拦", stopped), ("白提醒", nagged)):
-        for x in xs:
-            print(f"  {head}：{x}")
 
 
 def plain(ask, cases: list[tuple]) -> None:

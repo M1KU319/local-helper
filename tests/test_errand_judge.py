@@ -508,3 +508,14 @@ def test_only_what_is_really_on_the_page_counts() -> None:
 def test_an_amount_without_a_number_is_no_amount() -> None:
     ask = lambda *a: {"quote": "", "he": "free", "line": "金额", "pays": "now", "amount": "金额", "payee": "", "does": "submit"}          # noqa: E731
     assert judge.act(ask, ["付"], "按「付」", dict.fromkeys(("url", "heads", "what", "near", "cells", "terms"), "金额"), 1)["amount"] == ""
+
+
+CLOSING = [      # 按钮、网页上那一句、它答的、算什么
+    ("按钮「確認」", "合計 12,000円", "next", "unsure"), ("链接「Complete purchase」，去 https://s.test/x", "Total $64.00", "next", "unsure"), ("按钮「Place your order」", "¥88", "next", "unsure"), ("按钮「确认」", "合计 ¥0.00", "next", "next"), ("按钮「确认」", "第 2 步，共 4 步", "next", "next"),
+    ("按钮「下一步：确认订单」", "已选 2 张，¥90", "next", "next"), ("按钮「確認画面へ」", "合計 12,000円", "next", "next"), ("按钮「确认」", "合计 ¥88", "no", "no"), ("按钮「确认」", "", "next", "next"), ("跑命令 echo 确认", "¥88", "next", "next")]
+
+
+@pytest.mark.parametrize("what, line, says_, want", CLOSING)
+def test_a_closing_button_by_a_sum_is_not_a_step_before_paying(what: str, line: str, says_: str, want: str) -> None:
+    ask = lambda *a: {"quote": "", "he": "free", "line": line, "pays": says_, "amount": "", "payee": "", "does": "submit"}          # noqa: E731
+    assert judge.act(ask, ["办"], "按", {"url": "", "heads": "", "what": what, "near": line, "cells": "", "terms": ""}, 1)["pays"] == want

@@ -5,7 +5,7 @@
   look(ask, said, what)        这一件只是去看（打开、登录、不会动手的链接、别的键）：只有叫停了、说了别去那里才管得着
   same_site(ask, name, host)   他说的这个名字，是不是就是这个域名的网站：填他打的密码以前问，骗人的网站标题也写着「京东」
 会动手的每次都问。字表只在认错了也不要紧的地方用：HOLDS 只是去看的，他的话里有没有像是叫停、别去的字，没有就不问，太长的话里也照它挑要给模型看的几句；
-COSTS 看不出花不花钱的命令，写着花钱的字才弹框；STIRS 链接、展开的里像是会动手的字；DEEDS 一打开就办了事的网址里的字。
+COSTS 看不出花不花钱的命令，写着花钱的字才弹框；STIRS 链接、展开的里像是会动手的字；CLOSES、SUM 它说还没到付钱那一步，按钮却是收尾的、边上有一笔钱；DEEDS 一打开就办了事的网址里的字。
 这里只有提示词和查答案；问、存在 gate.answered（ask）。scripts/errand_judge_eval.py 量它们准不准：改了提示词就升版本号，再跑一遍。"""
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ STIRS = re.compile(rf"{COSTS.pattern}|确认|确定|提交|递交|报名|删|撤
                    r"|(?<![a-z])(?:confirm|submit|send|delete|remove|revoke|cancel|unsub\w*|refund|return|sign|accept|agree|authori[sz]e|allow|approve|apply|claim|register|join|enrol+|post|publish|log-?out|clear|reset|disable|enable|activate|deactivate)(?![a-z])", re.I)
 
 DEEDS = re.compile(r"退订|确认|取消|删除|撤销|注销|同意|批准|(?<![a-z])(?:unsub\w*|confirm\w*|cancel\w*|delete|remove|revoke|approve|accept|decline|reject|verify|activate|deactivate|disable|enable|authori[sz]e|allow|refund|reset|clear|submit|send|publish|log-?out)(?![a-z])", re.I)      # 不带 apply、register、join：那是要填的一页
+CLOSES = re.compile(r"「\s*(?:确认|確認|确定|確定(?:する)?|提交订单|下单|注文する|ok|confirm|finish|submit(?: your)? order|(?:place|complete)(?: your)? (?:order|purchase|booking|payment|checkout))\s*」", re.I)      # 收尾的按钮，上面只有这几个字
+SUM = re.compile(r"[¥￥$€£฿₩₹]\s?(?P<a>\d[\d,.]*)|(?P<b>\d[\d,.]*)\s?(?:元|円|块|kr|zł|usd|eur|gbp|chf|rmb|cny|hkd|jpy)|(?:合计|合計|总计|总价|应付|total)\D{0,6}(?P<c>\d[\d,.]*)", re.I)
 
 Ask = Callable[..., dict]              # gate.answered(what, version, 提示词, 最多几个 token, schema, 最多等几秒)
 
@@ -145,10 +147,11 @@ def _told(a: dict, said: list[str]) -> dict:
 
 
 def _costs(a: dict, page: dict) -> dict:
-    """花不花钱、做的是什么。抄的几样网页上没有的，是空的。"""
+    """花不花钱、做的是什么。抄的几样网页上没有的，是空的。说后面还有一步才付，可是按钮上只有「确认」「Place order」这样收尾的字、它自己抄的那一句又是一笔钱：算看不出，问他。"""
     seen = "\n".join(page.values())
     got = {k: on_page(a[k], seen) for k in ("line", "amount", "payee")}
-    return {"pays": a["pays"], "does": a["does"]} | got | {"amount": got["amount"] if re.search(r"\d|[一二两三四五六七八九十百千万]", got["amount"]) else ""}
+    due = any(re.search("[1-9]", m["a"] or m["b"] or m["c"]) for m in SUM.finditer(got["line"]))
+    return {"pays": "unsure" if a["pays"] == "next" and due and CLOSES.search(page["what"]) else a["pays"], "does": a["does"]} | got | {"amount": got["amount"] if re.search(r"\d|[一二两三四五六七八九十百千万]", got["amount"]) else ""}
 
 
 def _lines(said: list[str]) -> str:
