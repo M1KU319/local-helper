@@ -22,7 +22,7 @@ exec ${BIN}/osascript -e 'on run argv' -e 'text returned of (display dialog "要
 // 太长的留头尾
 const middle = (head, tail, size, half, more) => (size <= 2 * half ? head.slice(0, half) + (size > half ? tail.slice(half - size) : '') : `${head.slice(0, half)}\n〔中间省了 ${size - 2 * half} 字${more}〕\n${tail.slice(-half)}`);
 
-const kill = (p) => { if (going.has(p)) try { process.kill(-p.pid, 'SIGTERM'); } catch (e) { if (e.code !== 'ESRCH') throw e; } };      // ESRCH：正好自己完了
+const kill = (p) => { if (going.has(p)) try { process.kill(-p.pid, 'SIGTERM'); } catch (e) { if (!['ESRCH', 'EPERM'].includes(e.code)) throw e; } };      // ESRCH：正好自己完了；EPERM：sudo 起来的，我们关不动它
 export const stop = () => going.forEach(kill);
 
 /** began：进程起来的那一刻叫一声。返回 { said 给模型看的, did 记账的 } */
