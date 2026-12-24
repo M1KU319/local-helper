@@ -74,9 +74,10 @@ ITEM_COLUMNS = ("SELECT id, lower(hex(entity_fingerprint)) AS entity_fingerprint
                 " lower(hex(version_fingerprint)) AS version_fingerprint, kind, item_key, identity_quality, title, body,"
                 " actor, occurred_at, timestamp_precision, status, metadata_json, created_at FROM semantic_items")
 LINK_COLUMNS = ("run_id", "local_id", "parent_local_id", "sort_order", "app_id", "parser_id", "app_version", "conversation")
-# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE）；别的（5xx、超时）可能过一会儿就好
-UNREADABLE = (IndexError, ValueError, subprocess.CalledProcessError)
-NO_IMAGE = (*UNREADABLE, httpx.HTTPError, subprocess.TimeoutExpired)
+# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE；video.Unreadable 是 ValueError）；
+# 别的（5xx、超时、ffprobe 被杀掉）可能过一会儿就好
+UNREADABLE = (IndexError, ValueError)
+NO_IMAGE = (*UNREADABLE, httpx.HTTPError, subprocess.SubprocessError)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
