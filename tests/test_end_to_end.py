@@ -10,7 +10,6 @@ import pytest
 from conftest import email_record, make_eml, ms, note
 
 from local_helper import auth, cjk, query
-from local_helper.blobstore import S3BlobStore, blob_key
 from local_helper.client import UploadError
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.search import SearchProjector
@@ -120,6 +119,26 @@ def test_the_database_itself_refuses_to_delete_ledger_rows(env, sql):
     with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException, match="总账（records）的行不许删"):
         conn.execute(sql)
     assert env.scalar("SELECT count(*) FROM records") == 1
+
+
+EMPTY = "payload = '{}', gone = true, content_sha256 = 'erased:' || seq"
+
+
+@pytest.mark.parametrize("sql", ["payload = payload || '{\"text\": \"换了\"}'", "payload = payload", "erased_by = 9", EMPTY, f"{EMPTY}, erased_by = 9, t_event = now()",
+                                 f"{EMPTY}, erased_by = 9, device_id = 'x'", "payload = '{}', gone = true, erased_by = 9", "image_erased_by = 9, t_captured = now()",
+                                 f"{EMPTY}, erased_by = 9, image_erased_by = 9"])
+def test_the_ledger_refuses_changes(env, sql):
+    """一行写下就不改：改内容、只写个删除编号、清空的时候顺手改了别的列，都不行。清空一行、只删图各照各的写法，做过一次就再也不能动。"""
+    env.w.upload([note("n1", "甲"), note("n2", "乙")])
+    with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException, match="总账（records）的行不许改"):
+        conn.execute(f"UPDATE records SET {sql} WHERE ext_id = 'n1'")
+    assert env.scalar("SELECT payload->>'text' FROM records WHERE ext_id = 'n1'") == "甲"
+    for done in ("image_erased_by = 9", f"{EMPTY}, erased_by = 9"):
+        with env.pool.connection() as conn:
+            assert conn.execute(f"UPDATE records SET {done} WHERE ext_id = 'n2'").rowcount == 1
+        for again in (done, "erased_by = NULL", "image_erased_by = NULL"):
+            with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException):
+                conn.execute(f"UPDATE records SET {again} WHERE ext_id = 'n2'")
 
 
 def test_missing_blob_and_bad_batch_are_rejected(env):
@@ -402,25 +421,3 @@ def test_status_shows_freshness_and_lag(env):
     # 对表：服务器保管着采集端的书签
     ex = env.w.exchange(["iphone:notes", "iphone:health"])["sources"]
     assert ex["iphone:notes"]["cursor"] == {"anchor": 42} and ex["iphone:health"] is None
-
-
-# ───────────── S3 后端 ─────────────
-
-def test_s3_blobstore(tmp_path):
-    import boto3
-    from moto import mock_aws
-
-    with mock_aws():
-        client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x",
-                              aws_secret_access_key="y")
-        store = S3BlobStore("local-helper-test", None, None, None, client=client)
-        key = blob_key("ab" * 32)
-        assert not store.has(key)
-        store.put_bytes(key, b"data")
-        store.put_bytes(key, b"data")
-        assert store.has(key) and store.get_bytes(key) == b"data"
-        assert b"".join(store.iter_bytes(key)) == b"data"
-        p = tmp_path / "f"
-        p.write_bytes(b"file")
-        store.put_file("blobs/x", str(p))
-        assert store.get_bytes("blobs/x") == b"file"

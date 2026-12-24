@@ -556,7 +556,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 ### 5. 删除（服务器）
 
-代码在 `local_helper/erase.py`，表 `sql/011_erase.sql`、`sql/013_erase_files.sql`，用法和删不掉的地方见 [删除.md](删除.md)。
+代码在 `local_helper/erase.py`，表 `sql/011_erase.sql`、`sql/013_erase_files.sql`、`sql/025_late_writes.sql`，用法和删不掉的地方见 [删除.md](删除.md)。
 
 - Screenpipe 那边全部只留 7 天（`--retention-days 7 --retention-mode all`，2026-12-09 起）：帧、界面元素、界面事件、解析、图都删。删以前搬运器都已搬进总账（对账见第二节第 1 条）。
 - **彻底删除**（`local-helper erase range | conversation`，默认只预演，加 `--execute` 才删）：一段时间（可再限定来源、App）、屏幕上的一个对话、秘书的一个对话。

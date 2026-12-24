@@ -21,7 +21,7 @@
   · 天：这一天过完了，这一天有记录的小时都总结过了（失败的也算）。
 
 写好一条：全文、向量把它收进去（kind 是 screen.hour、screen.day），
-日记文件（docs/总结/YYYY-MM-DD.md，见 write_diary）重写一遍。
+日记文件（docs/总结/YYYY-MM-DD.md）重写一遍：总结变了的那个事务里记下是哪一天（mark），提交以后写（write_diaries）。
 
 回答不能用（断在半截）：当场再问，一共最多 3 次；还不行，这一条记下 error，往下走。
 `local-helper retry screen_summaries` 把没写成的重做一遍（to_retry）：一小时重做成了，那一天的资料变了，投影器删掉它、后台活重做。
@@ -30,16 +30,22 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
+from typing import Iterable
 
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 
+from ..blobstore import sync
+from ..ingest import LEDGER_LOCK
 from ..vision import STRING, STRINGS, schema
 from . import Ctx, Projector, describe, screen, touch, voice
+
+log = logging.getLogger("local_helper.summary")
 
 HOUR, DAY = "screen.hour", "screen.day"
 ONE_HOUR = timedelta(hours=1)
@@ -425,10 +431,16 @@ _STORE = (f"INSERT INTO screen_summaries ({', '.join(_COLS)}) VALUES ({', '.join
 
 
 def store(conn: Connection, row: dict) -> bool:
-    """存一条总结（或失败的原因）。写的时候资料变了（晚到的帧、描述重写了）：不存，返回 False。"""
+    """存一条总结（或失败的原因），记下这一天的日记要重写。写的时候资料变了（晚到的帧、描述重写了、删了）：不存，返回 False。
+    在调用方的事务里：先拿收件的锁再核对，核对完、写以前不会有删除夹进来（erase.py）。
+    投影器 screen_summaries 也看一遍那 10 分钟：重做成一个没写成的小时，那一天已经有的总结资料就变了，要删掉重做。
+    这个放在动总结、日记以前：它自己也是先拿走这一行、再动总结、日记、别的投影器的，先后一样，不会互相等死。"""
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+    touch(conn, [ScreenSummariesProjector.name], row["source_id"], screen.bucket_of(row["t_start"]))
     if current_basis(conn, row) != row["basis"]:
         return False
     conn.execute(_STORE, {**row, **{k: None if row[k] is None else Jsonb(row[k]) for k in _JSON}})
+    mark(conn, [row["day"]])
     return True
 
 
@@ -483,18 +495,47 @@ def render(day: date, rows: list[dict], memos: list[dict] = ()) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def write_diary(conn: Connection | Cursor, folder: Path, day: date) -> None:
-    """重写这一天的日记文件；这一天一条总结都没有了就删掉。"""
+def mark(cur: Connection | Cursor, days: Iterable[date]) -> None:
+    """这几天的日记要重写：在改了总结的那个事务里记下，提交以后写（write_diaries）。已经记着的那一行也要锁住（DO UPDATE）：
+    正在写它的那一头要么等这个事务提交、写成改完的样子，要么写完了、去掉了，这里重新记一遍。"""
+    for day in sorted(set(days)):
+        cur.execute("INSERT INTO diary_days (day) VALUES (%s) ON CONFLICT (day) DO UPDATE SET day = EXCLUDED.day", (day,))
+
+
+def write_diaries(conn: Connection, folder: Path) -> list[tuple[str, str]]:
+    """把记着要重写的那几天（diary_days）的日记文件写好。日记文件只在这里写。conn 是调用方空着的连接，每一天一个事务：
+    先去掉那一行（锁着它，别的进程同一天的等着），再从已经提交的总结里读这一天现在的样子，换好文件，才提交；断在中间的，那一行还在，下次重写。
+    一天写不成不挡别的：留着，常驻的投影器下一分钟再写（erase.RulesJob）。返回出错的 [(哪一天的, 原因)]。"""
+    with conn.transaction():
+        days = [r["day"] for r in conn.execute("SELECT day FROM diary_days ORDER BY day")]
+    errors = []
+    for day in days:
+        try:
+            with conn.transaction():
+                if conn.execute("DELETE FROM diary_days WHERE day = %s", (day,)).rowcount:
+                    _write_diary(conn, folder, day)
+        except OSError as e:
+            log.warning("日记 %s 没写成：%s", day, type(e).__name__)
+            errors.append((f"日记 {day}", f"{type(e).__name__}: {e}"[:500]))
+    return errors
+
+
+def _write_diary(conn: Connection, folder: Path, day: date) -> None:
+    """这一天的日记文件整个换掉（先写临时文件、落盘，再改名）；这一天一条总结都没有了就删掉。"""
     rows = conn.execute("SELECT * FROM screen_summaries WHERE day = %s ORDER BY level = 'hour', t_start, source_id",
                         (day,)).fetchall()
-    path = folder / f"{day}.md"
-    if not rows:
-        path.unlink(missing_ok=True)
-        return
+    path, tmp = folder / f"{day}.md", folder / f".{day}.md.tmp"
     folder.mkdir(parents=True, exist_ok=True)
-    hours = [r for r in rows if r["level"] == "hour"]     # 按时间
-    memos = conn.execute(_MEMOS_IN, (hours[0]["t_start"], hours[-1]["t_end"])).fetchall() if hours else []
-    path.write_text(render(day, rows, memos), encoding="utf-8")
+    if rows:
+        hours = [r for r in rows if r["level"] == "hour"]     # 按时间
+        memos = conn.execute(_MEMOS_IN, (hours[0]["t_start"], hours[-1]["t_end"])).fetchall() if hours else []
+        tmp.write_text(render(day, rows, memos), encoding="utf-8")
+        sync(tmp)
+        tmp.replace(path)
+    else:
+        tmp.unlink(missing_ok=True)              # 上次写到一半进程没了留下的
+        path.unlink(missing_ok=True)
+    sync(folder)
 
 
 def starts(cur: Cursor, touched: list[tuple[str, datetime]]) -> set[tuple[str, datetime]]:
@@ -530,8 +571,7 @@ class ScreenSummariesProjector(Projector):
         cur.execute("TRUNCATE screen_summaries")
         cur.execute("DELETE FROM search_docs WHERE kind = ANY(%s)", ([HOUR, DAY],))
         cur.execute("DELETE FROM chunks WHERE kind = ANY(%s)", ([HOUR, DAY],))
-        for f in ctx.diary.glob("*.md"):
-            f.unlink()
+        mark(cur, [date.fromisoformat(f.stem) for f in ctx.diary.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md")])
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         self._touched.add_versions(cur, seqs)
@@ -549,7 +589,7 @@ class ScreenSummariesProjector(Projector):
         from .registry import REGISTRY
 
         indexers = [p.name for p in REGISTRY if p.name in INDEXERS and p.enabled(ctx)]
-        days: set[date] = set()
+        gone: list[dict] = []
         for start in sorted({start for _, start in self._touched.take()}):
             for level in ("hour", "day"):
                 for r in cur.execute("SELECT * FROM screen_summaries WHERE level = %s AND t_start < %s AND t_end > %s",
@@ -557,10 +597,13 @@ class ScreenSummariesProjector(Projector):
                     if current_basis(cur, r) != r["basis"]:
                         cur.execute("DELETE FROM screen_summaries WHERE source_id = %s AND level = %s AND t_start = %s",
                                     (r["source_id"], level, r["t_start"]))
-                        touch(cur, indexers, r["source_id"], screen.bucket_of(r["t_start"]))
-                        days.add(r["day"])
-        for day in sorted(days):
-            write_diary(cur, ctx.diary, day)
+                        gone.append(r)
+        mark(cur, [r["day"] for r in gone])        # 先记日记、再 touch：和后台活存总结（worker._summarize）一个先后，不会互相等死
+        for r in gone:
+            touch(cur, indexers, r["source_id"], screen.bucket_of(r["t_start"]))
+
+    def committed(self, conn: Connection, ctx: Ctx) -> None:
+        write_diaries(conn, ctx.diary)
 
     def discard(self) -> None:
         self._touched.clear()

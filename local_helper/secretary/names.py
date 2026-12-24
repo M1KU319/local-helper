@@ -39,7 +39,7 @@ from pathlib import Path
 from psycopg import Connection
 
 from .. import cjk, erase, query
-from ..gateway import Erased, candidates
+from ..gateway import Erased, Stale, candidates
 from ..ingest import LEDGER_LOCK
 from ..open_names import below, office
 from ..projections import summary
@@ -337,14 +337,14 @@ def told(conn: Connection) -> dict[str, tuple[str, str, dict]]:
 
 # ───────────── 写 ─────────────
 
-def _write(app, rec: dict, *, section: str | None, movable: tuple[str, ...] = (PENDING,), count: int | None = None,
-           found: tuple[list[dict], int] | None = None, also: list[dict] = ()) -> None:
-    """一条决定记录（和 also）写进总账，同一个事务里把名字放进词典的 section。found：（看过的原文，开始看以前总账的最大编号）：
-    其中一条在这期间被彻底删了，都不写，抛 Erased。"""
+def _write(app, rec: dict, *, since: int, section: str | None, movable: tuple[str, ...] = (PENDING,), count: int | None = None,
+           also: list[dict] = ()) -> None:
+    """一条决定记录（和 also）写进总账，同一个事务里把名字放进词典的 section。since：列出这个名字以前总账的最大编号；这以后有
+    记录被彻底删了，都不写，抛 Stale：名字就是从那些原文里来的。"""
     with _FILE, app.pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-        if found is not None and erase.touches_erased(conn, *found, always=True):
-            raise Erased("看过的原文")
+        if erase.wiped(conn, since):
+            raise Stale("列出名字以后有记录被彻底删了")
         ledger.append(conn, app.ctx.blobs, SERVER, [rec, *also], app.s.max_batch_bytes)
         place(Path(app.s.dictionary), rec["payload"]["detail"]["name"], section, movable=movable, count=count)
     app.catch_up()
@@ -378,10 +378,9 @@ def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict
                  and (d["kind"] in PLACES or below_city(d["name"]) or _county(d["name"])))]
 
 
-def _judge(app, c: dict) -> str:
-    """判断一个候选（gateway.candidates、stale 的一项），写下来。返回隐私 / 公开 / 拿不准。"""
+def _judge(app, c: dict, since: int) -> str:
+    """判断一个候选（gateway.candidates、stale 的一项），写下来。返回隐私 / 公开 / 拿不准。since 见 _write。"""
     with app.pool.connection() as conn:
-        top = erase.ledger_top(conn)
         lines, found = evidence(conn, c["name"])
         apps = [] if below_city(c["name"]) or _county(c["name"]) else media(conn, c["name"])
     if apps:
@@ -405,21 +404,21 @@ def _judge(app, c: dict) -> str:
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
                 "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], **{k: got[k] for k in ("first", "look", "know", "level")},
                 "rules": RULES, **({"media": apps} if apps else {})}),
-        section=section, movable=(PENDING, KEEP) if c.get("before") == PUBLIC else (PENDING,), count=c["count"] if verdict == UNSURE else None,
-        found=(found, top))
+        since=since, section=section, movable=(PENDING, KEEP) if c.get("before") == PUBLIC else (PENDING,),
+        count=c["count"] if verdict == UNSURE else None)
     return verdict
 
 
-def _remembered(app, name: str, kind: str, e: dict, before: str | None) -> None:
+def _remembered(app, name: str, kind: str, e: dict, before: str | None, since: int) -> None:
     """记着的事里有它：直接是隐私。before：程序以前判成了什么。"""
     _write(app, decisions.record(
         decisions.NAME, _chose(name, PRIVATE, kind), decisions.ABOUT_ME,
         f"{decisions.label(e['kind'])}记着的「{e['line']}」里有它" + (f"；以前判成了{before}，改过来了" if before else ""),
         by=decisions.CODE, conversation_id=None, memory_id=e["id"], refs=[{"kind": e["kind"], "id": e["id"]}],
-        detail={"name": name, "verdict": PRIVATE, "kind": kind, "found": []}), section=SECTION[kind], movable=(PENDING, KEEP))
+        detail={"name": name, "verdict": PRIVATE, "kind": kind, "found": []}), since=since, section=SECTION[kind], movable=(PENDING, KEEP))
 
 
-def _settle(app, q: dict, verdict: str, kind: str, why: str, *, by: str, also: list[dict] = (), t: int | None = None,
+def _settle(app, q: dict, verdict: str, kind: str, why: str, *, since: int, by: str, also: list[dict] = (), t: int | None = None,
             model: str | None = None, prompt: str | None = None) -> None:
     """照你答的归类：隐私写进那一节，公开写进「不换」。"""
     _write(app, decisions.record(
@@ -427,7 +426,7 @@ def _settle(app, q: dict, verdict: str, kind: str, why: str, *, by: str, also: l
         conversation_id=q["conversation_id"], turn=q["turn"], message_id=q["message_id"], t_ms=t, model=model, prompt=prompt,
         refs=[{"kind": LEARN, "id": q["learn_id"]}],
         detail={"name": q["word"], "verdict": verdict, "kind": kind, "found": [], "learn_id": q["learn_id"]}),
-        section=SECTION[kind] if verdict == PRIVATE else KEEP, also=also)
+        since=since, section=SECTION[kind] if verdict == PRIVATE else KEEP, also=also)
 
 
 # ───────────── 一直判 ─────────────
@@ -467,6 +466,7 @@ def consider(app, out: dict, free=lambda: True) -> None:
         path.write_text(TEMPLATE, encoding="utf-8")
     d = Dictionary.load(path)
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         mine, known, asked = told(conn), judged(conn), questions(conn)
         seen = {key(c["name"]): c for c in candidates(conn, d, when.local_zone())}
         todo = [c for k, c in seen.items() if k not in known]
@@ -483,18 +483,21 @@ def consider(app, out: dict, free=lambda: True) -> None:
     out["left"], out["again"] = len(todo), len(again)
     for name, before in [*back, *hits]:
         _, kind, e = mine[key(name)]
-        _remembered(app, name, kind, e, before)
+        try:
+            _remembered(app, name, kind, e, before, since)
+        except Erased:
+            return
         out["judged"] += 1
         out["private"] += 1
 
     def said(q: dict) -> None:
         got = classify(vision, q["word"], q["line"])
         app.model_ok()
-        _settle(app, q, got["verdict"], got["kind"], f"你说「{q['line']}」", by=decisions.MODEL, model=vision.model, prompt=SAID_VERSION)
+        _settle(app, q, got["verdict"], got["kind"], f"你说「{q['line']}」", since=since, by=decisions.MODEL, model=vision.model, prompt=SAID_VERSION)
         out["said"] += 1
 
     def new(c: dict) -> None:
-        out[{PRIVATE: "private", PUBLIC: "public", UNSURE: "unsure"}[_judge(app, c)]] += 1
+        out[{PRIVATE: "private", PUBLIC: "public", UNSURE: "unsure"}[_judge(app, c, since)]] += 1
         out["judged"] += 1
         out["again" if c.get("before") == UNSURE else "left"] -= 1
     edited = [q["payload"] for q in asked if q["payload"]["status"] == STATUS["edit"] and q["ext_id"] not in settled]
@@ -508,7 +511,8 @@ def consider(app, out: dict, free=lambda: True) -> None:
             app.model_failed(e)
             return                                   # 连不上：剩下的留到下次
         except Erased:
-            log.info("判断名字：看过的原文刚被彻底删了，这一个作废")
+            log.info("判断名字：列出来以后有记录被彻底删了，这一个作废，剩下的重新列")
+            return
         except Exception as e:  # noqa: BLE001 —— 这一个出错告诉用户，别的接着判断；它下次再来
             app.job_error("names", "判断哪些名字是隐私", e)
 
@@ -516,8 +520,10 @@ def consider(app, out: dict, free=lambda: True) -> None:
 # ───────────── 顺口问 ─────────────
 
 def ask(app, conversation: str, turn: int) -> str | None:
-    """这一轮答完了：发出去的这一段里换过代号的名字，有拿不准、没问过的，问见得最多的那一个。返回问的编号。"""
+    """这一轮答完了：发出去的这一段里换过代号的名字，有拿不准、没问过的，问见得最多的那一个。返回问的编号。
+    读到写之间有记录被彻底删了：抛 Stale，调用方重来。"""
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         p = ledger.turn_head(conn, conversation, turn)["payload"]
         if not p.get("outgoing"):                   # 只在本机答的（consent.py）：什么都没发出去
             return None
@@ -533,7 +539,7 @@ def ask(app, conversation: str, turn: int) -> str | None:
     d = max(todo, key=lambda d: d["detail"]["count"])            # 一样多：先判断的那个
     name, lid, mid, t = d["detail"]["name"], str(uuid.uuid4()), str(uuid.uuid4()), ledger.now_ms()
     text = QUESTION.format(name=name)
-    app.say(conversation, "name", text, text[:60], message_id=mid, push=False,
+    app.say(conversation, "name", text, text[:60], since=since, message_id=mid, push=False,
             extra={"learn_id": lid, "decision_id": d["decision_id"]}, also=[ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": conversation, "turn": turn, "word": name, "line": f"{name}是",
                 "correction_id": None, "decision_id": d["decision_id"], "point": decisions.NAME, "action": None,
@@ -546,6 +552,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
     with _FILE:
         t = ledger.now_ms()
         with app.pool.connection() as conn:
+            since = erase.ledger_top(conn)
             rows = questions(conn, lid)
             if not rows:
                 raise memory.Gone(lid)
@@ -561,9 +568,9 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
         done = ledger.record(LEARN, lid, {**q, "status": STATUS[how], "line": chose,
                                           "answered": {"device_id": device_id, "t_ms": t}}, t)
         if how == "edit":
-            app.write([done], conv=q["conversation_id"])
+            app.write([done], since=since, conv=q["conversation_id"])
         else:
             _settle(app, q, PRIVATE if how == "yes" else PUBLIC, kind,
-                    f"我问你它是不是你身边的，你答了“{'是' if how == 'yes' else '不是'}”", by=decisions.CODE, also=[done], t=t)
+                    f"我问你它是不是你身边的，你答了“{'是' if how == 'yes' else '不是'}”", since=since, by=decisions.CODE, also=[done], t=t)
         with app.pool.connection() as conn:
             return ledger.learn_obj(questions(conn, lid)[0])

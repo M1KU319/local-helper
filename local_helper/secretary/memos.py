@@ -33,6 +33,7 @@ import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from .. import erase
 from ..gateway import error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_MEMO, INBOX, REMINDER, decisions, ledger, memory, rules, when
@@ -208,13 +209,15 @@ def link(job: dict) -> dict:
 
 def screen(app, job: dict) -> dict:
     """筛一条备忘，写进总账（提醒、跟进、“记下了什么”、留底一批，和 memo_screens 同一个事务）。返回留底。
-    本地模型连不上：抛 ModelUnavailable，什么都不写（过一会儿再筛）。这一版这时已经删了：抛 gateway.Erased，什么都不写。"""
+    本地模型连不上：抛 ModelUnavailable，什么都不写（过一会儿再筛）。这一版、别的记录这时彻底删了：抛 gateway.Erased（Stale），
+    什么都不写，它还在的话循环会再筛一遍（server.screen_memos）。"""
     vision, t0, real_now = app.ctx.vision, time.monotonic(), app.now()
     tz = zone_of(job["tz_offset_min"], job["t_event"])
     zone = when.zone(tz)
     start = job["t_event"].astimezone(zone)
     parts = chunks(job["segments"])
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         have = [(r["text"], r["due_ms"]) for r in active(conn)]
         hs = memory.habits(conn)
         gone = cancelled(conn, real_now)
@@ -238,9 +241,9 @@ def screen(app, job: dict) -> dict:
         late = sum(1 for m in rec["made"] if m["late"])
         app.say(INBOX, "memo", f"从你 {day_time(start)} 录的口述备忘里" + ("记下了：\n" if n else "听到这些：\n") + "\n".join(lines),
                 (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没说清时间") + (f"，{late} 件已经过点了" if late else ""),
-                extra={"memo": link(job)}, also=[*recs, audit], memo=job)
+                since=since, extra={"memo": link(job)}, also=[*recs, audit], memo=job)
     else:
-        app.write([audit], memo=job)
+        app.write([audit], since=since, memo=job)
     log.info("口述备忘 %s：%d 块，建了 %d 条，没说清 %d 件，%.1f 秒", job["ext_id"], len(parts), len(rec["made"]),
              len(rec["unclear"]), rec["took_ms"] / 1000)
     if failed is not None:

@@ -74,6 +74,7 @@ class Ctx:
     vision: Vision | None = None
     diary: Path | None = None       # 每天的总结写成文件放在这里（docs/总结），见 projections/summary.py
     erase_rules: Path | None = None  # 只删图的规则（docs/删除规则.md），后台每天照着做一次，见 erase.py
+    errands: Path | None = None     # 办的事每一次的文件夹放在这里（data/errand），删掉的由 erase.py 的后台活接着删
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
     dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
 
@@ -119,6 +120,9 @@ class Projector:
 
     def discard(self) -> None:
         """丢掉攒着但还没写的行。"""
+
+    def committed(self, conn: Connection, ctx: Ctx) -> None:
+        """一批提交以后调（conn 空着）：数据库以外的东西在这里写（日记文件），不在事务里写。"""
 
     def touch(self, source_id: str, bucket: datetime) -> None:
         """把这个来源从 bucket 起的 10 分钟记下来，flush 时重算（projection_touches 来的）。"""
@@ -237,6 +241,7 @@ def _reset_if_changed(conn: Connection, ctx: Ctx, p: Projector, fp: str) -> None
 
 def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = None) -> int:
     """处理一批记录，返回这次推进了多少条。"""
+    p.discard()             # 上一批失败时攒着没写的不带过来：这之间可能删过东西（erase.py）
     limit = limit or p.batch_size
     fp = p.fingerprint(ctx)  # 可能要问一下外部服务，所以放在事务外面
     _reset_if_changed(conn, ctx, p, fp)
@@ -358,6 +363,7 @@ def run_all(pool: ConnectionPool, ctx: Ctx, projectors: Iterable[Projector] | No
                 done.setdefault(p.name, 0)
                 with pool.connection() as conn:
                     n = run_projector(conn, ctx, p, n_max)
+                    p.committed(conn, ctx)
             except Exception as e:  # noqa: BLE001
                 fine.discard(p.name)
                 _note_error(pool, p, why(e))

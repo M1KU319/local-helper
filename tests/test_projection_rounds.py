@@ -158,13 +158,12 @@ def test_erase_is_not_held_up_by_a_replay(env):
             order.append("search")
             super().clear(cur, rec, seqs)
     with env.pool.connection() as conn, conn.transaction():
-        conn.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:3', erased_by = NULL WHERE seq = 3")
         dev = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
         batch = env.scalar("SELECT batch_sha256 FROM batches LIMIT 1")
         conn.execute("INSERT INTO sources (source_id) VALUES ('local-helper') ON CONFLICT DO NOTHING")
         seq = conn.execute("INSERT INTO records (source_id, kind, ext_id, content_sha256, t_event, t_captured, device_id, batch_sha256, payload)"
                            " VALUES ('local-helper', 'ledger.erase', 'e1', 'x', now(), now(), %s, %s, '{}') RETURNING seq", (dev, batch)).fetchone()["seq"]
-        conn.execute("UPDATE records SET erased_by = %s WHERE seq = 3", (seq,))
+        conn.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:3', erased_by = %s WHERE seq = 3", (seq,))
         request_replay(conn, "slow")
 
     class Slow(Counting):

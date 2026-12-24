@@ -445,7 +445,7 @@ def serve() -> None:
 
 def due(rid: str | None) -> None:
     """一条还没发、还没完成的提醒改成马上到点（照入口改提醒的做法写一个新版本）。不给编号：最新一条秘书记下的跟进。"""
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.secretary import REMINDER, SERVER, ledger
 
     s = Settings.from_env()
@@ -459,7 +459,7 @@ def due(rid: str | None) -> None:
                 print("没有这样的提醒（还没发、还没完成的）：先在 App 里说一句带“面试”的话，秘书会记下一条跟进")
                 sys.exit(1)
             p, t = ledger.head(conn, REMINDER, row["reminder_id"])["payload"], ledger.now_ms()
-            ledger.append(conn, make_blobstore(s), SERVER, [ledger.record(REMINDER, p["reminder_id"], {**p, "due_ms": t}, t)],
+            ledger.append(conn, BlobStore(s.blob_dir), SERVER, [ledger.record(REMINDER, p["reminder_id"], {**p, "due_ms": t}, t)],
                           s.max_batch_bytes)
     finally:
         pool.close()
@@ -487,7 +487,7 @@ def collected() -> None:
     向量用本机的 Ollama（.env 里的两行），不接看图模型。
     口述备忘：等着转的当场用真模型转完（一条一个子进程，和常驻的后台活一样），再跑一遍检索、向量，让转出的文字进去。
     只打条数：App 装在真手机上时送来的是真的日历、健康数据、录音。"""
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.embedder import make_embedder
     from local_helper.projections import Ctx, run_all
     from local_helper.projections.registry import REGISTRY
@@ -496,7 +496,7 @@ def collected() -> None:
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
     try:
-        ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), models=Path(s.models_dir),
+        ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), models=Path(s.models_dir),
                   dictionary=Path(s.dictionary))
         names = ("timeseries", "events_jsonld", "events_calendar", "voice_transcripts", "search", "vectors")
         run_all(pool, ctx, [p for p in REGISTRY if p.name in names])
@@ -560,7 +560,7 @@ def decisions_demo() -> None:
     import uuid
     from datetime import datetime, timedelta
 
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.secretary import INBOX, REMINDER, SERVER, decisions, ledger, when
     from local_helper.secretary.asked import PROMPT_VERSION
     from local_helper.secretary.followups import FOLLOWUP_VERSION, INFER_VERSION
@@ -609,7 +609,7 @@ def decisions_demo() -> None:
     pool = make_pool(s.dsn, max_size=1)
     try:
         with pool.connection() as conn:
-            ledger.append(conn, make_blobstore(s), SERVER, recs, s.max_batch_bytes)
+            ledger.append(conn, BlobStore(s.blob_dir), SERVER, recs, s.max_batch_bytes)
     finally:
         pool.close()
     points = [r["payload"]["point"] for r in recs if r["kind"] == decisions.DECISION]
@@ -623,7 +623,7 @@ def erase_memo(ext_id: str) -> None:
     from datetime import timedelta
 
     from local_helper import erase
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
 
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
@@ -633,7 +633,7 @@ def erase_memo(ext_id: str) -> None:
                                " AND erased_by IS NULL ORDER BY seq DESC LIMIT 1", (ext_id,)).fetchone()
         if row is None:
             sys.exit("没有这条备忘（或已经删过了）")
-        rep = erase.execute(pool, make_blobstore(s), erase.Scope(row["t_event"], row["t_event"] + timedelta(milliseconds=1),
+        rep = erase.execute(pool, BlobStore(s.blob_dir), erase.Scope(row["t_event"], row["t_event"] + timedelta(milliseconds=1),
                                                                  source=row["source_id"]),
                             by="联调（tests/e2e_entry.py erase-memo）", screenpipe=None, max_bytes=s.max_batch_bytes)
     finally:
@@ -645,7 +645,7 @@ def erase_conversation(conv: str | None) -> None:
     """彻底删联调库里的一个秘书对话：真的删除代码（erase.execute），库是联调库（DSN 写死在这个文件里，testdb.py 每次连上都核对）。
     不给编号：列出对话（不打标题：App 在真手机上联调时，对话是人打的字）。"""
     from local_helper import erase
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.secretary import memory
 
     s = Settings.from_env()
@@ -659,7 +659,7 @@ def erase_conversation(conv: str | None) -> None:
                 print(f"{r['conversation_id']}  {r['created_at'].astimezone():%m-%d %H:%M:%S}  {r['turns']} 轮")
             print("（没有对话）" if not rows else "彻底删一个：python tests/e2e_entry.py erase 对话编号")
             return
-        store = make_blobstore(s)
+        store = BlobStore(s.blob_dir)
         rep = erase.execute(pool, store, erase.Scope(conversation=conv), by="联调（tests/e2e_entry.py erase）",
                             screenpipe=None, max_bytes=s.max_batch_bytes,
                             memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits)))

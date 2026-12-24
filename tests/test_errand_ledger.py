@@ -12,10 +12,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from late import everywhere
 from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
 from test_secretary import REMEMBER, Lh
 
 from local_helper import erase, sensitive
+from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import decisions, learn, memory
 
 RUN = "2026-12-20-153012"
@@ -208,6 +210,9 @@ def test_erase_one_errand(lh, env, monkeypatch):
     read_all(lh)
     env.project()
     args = lambda **k: type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": False, **k})      # noqa: E731
+    c = lh.client()
+    assert [d["errand_id"] for d in c.decisions()["decisions"]] == [RUN]
+    cursor = c.sync("0")["cursor"]
     before = env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL")
     kinds = lambda: env.scalar("SELECT string_agg(DISTINCT kind, ' ' ORDER BY kind) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL")      # noqa: E731
     assert kinds() == "errand.needs errand.page errand.run errand.said errand.step errand.verdict"
@@ -223,7 +228,9 @@ def test_erase_one_errand(lh, env, monkeypatch):
     env.project()
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = 'errand.doc'") == 0 and env.scalar("SELECT count(*) FROM errand_seen") == 0
     assert "陈桂芳" not in (lh.tmp / "关于我.md").read_text()
-    assert lh.client().decisions()["decisions"] == []
+    (gone,) = [i["erased"] for i in c.sync(cursor)["items"] if i["type"] == "erased"]                 # App 照着重新取“它替你定的”
+    assert gone["errands"] == [RUN] and gone["memory"] == ["f1"] and gone["conversations"] == []
+    assert c.decisions()["decisions"] == []
 
 
 def ask_gemini(run: Run, n: int, question: str, states: list[dict]) -> None:
@@ -280,13 +287,16 @@ def test_erase_by_time_takes_the_whole_errand(lh, env):
     memory.sync(lh.app.memory_files())
     t = env.scalar("SELECT t_event FROM records WHERE kind = 'errand.step' ORDER BY t_event LIMIT 1")
     s = erase.Scope(t, t + timedelta(milliseconds=1), source="mac:errand")
+    c = lh.client()
+    cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, s))
+        rep = erase.report(erase.plan(conn, s, env.ctx.blobs))
     assert rep["errands"] == 1 and rep["memory"] == {"gone": 0, "kept": 1} and "整件一起删" in erase.text(rep)
     erase.execute(env.pool, env.ctx.blobs, s, by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     assert env.scalar("SELECT count(*) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL") == 0
     assert env.scalar("SELECT count(*) FROM records WHERE kind IN ('chat.decision', 'chat.correction') AND erased_by IS NULL AND payload->'errand'->>'id' IS NOT NULL") == 0
     assert "妈妈叫陈桂芳，住青岛" in path.read_text()
+    assert [i["erased"]["errands"] for i in c.sync(cursor)["items"] if i["type"] == "erased"] == [[RUN]] and c.decisions()["decisions"] == []
 
 
 def test_half_done_errand_folder_goes_too(lh, env):
@@ -294,6 +304,61 @@ def test_half_done_errand_folder_goes_too(lh, env):
     read_all(lh)
     out = erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool)
     assert "这一次的文件夹" in out and not run.d.exists()
+
+
+def test_an_errand_still_running_when_erased_stays_erased(lh, env, ledger):
+    """办到一半时按时间段删了它：那边还没停，接着填的、他接着说的，送来都拒收；这一次的文件夹跟着删，不只是按编号删的时候。"""
+    run = do_it(lh, close=False)
+    read_all(lh)
+    ledger.down = True
+    run.hook("UserPromptSubmit", prompt="护照号写 kd7X", submitted_prompt="护照号写 kd7X", prompt_id="s########2")      # 记在文件夹里，没送出去
+    late = [json.loads(x) for x in (run.d / "ledger.jsonl").read_text().splitlines()][json.loads((run.d / "sent.json").read_text())["n"]:]
+    assert late and "kd7X" in json.dumps(late)
+    ledger.down = False
+    t = env.scalar("SELECT t_event FROM records WHERE kind = 'errand.step' ORDER BY t_event LIMIT 1")
+    rep = erase.execute(env.pool, env.ctx.blobs, erase.Scope(t, t + timedelta(milliseconds=1), source="mac:errand"), by="测试", screenpipe=None,
+                        errands=Path(lh.settings.errand_dir), memory_files=lh.app.memory_files())
+    assert rep["errands"] == 1 and not run.d.exists() and not any(rep["pending"].values())
+    more = [{**late[0], "ext_id": f"{RUN}/t99", "kind": "errand.step", "payload": {**late[0]["payload"], "value": "kd7Y"}}]
+    out = env.w.upload([*late, *more])
+    assert out["refused"] == len(late) + 1 and out["new"] == 0
+    env.project()
+    assert env.scalar("SELECT count(*) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL") == 0
+    assert everywhere(env, ("kd7",), env.ctx.blobs.root, Path(lh.settings.errand_dir)) == {}
+    assert env.w.upload([{**late[0], "ext_id": "2026-12-21-090000/s1", "payload": {**late[0]["payload"], "errand": "2026-12-21-090000"}}])["new"] == 1      # 别的事照收
+
+
+def test_the_folder_is_removed_after_a_crash(lh, env, monkeypatch):
+    """提交以后、删文件夹以前进程没了：记着没做完，常驻的后台活接着删。编号是别人编的（../）时不碰文件夹。"""
+    run = do_it(lh, close=False)
+    read_all(lh)
+    env.w.upload([{"source": "mac:errand", "kind": "errand.run", "ext_id": "../run", "t_event_ms": 1_797_900_000_000, "payload": {"errand": "..", "state": "over"}}])
+    folder = Path(lh.settings.errand_dir)
+    with monkeypatch.context() as m:
+        m.setattr(erase, "drop_errands", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            erase.execute(env.pool, env.ctx.blobs, erase.Scope(source="mac:errand"), by="测试", screenpipe=None,
+                          errands=folder, memory_files=lh.app.memory_files())
+    assert run.d.exists()
+    job = erase.RulesJob(env.pool, env.ctx, next(p for p in REGISTRY if p.name == "erase_rules"))
+    env.ctx.erase_rules, env.ctx.errands = lh.tmp / "删除规则.md", folder
+    with env.pool.connection() as conn:
+        assert erase._pending(conn)["errand_folders"] == 1
+    job.step()
+    assert not run.d.exists() and folder.exists() and lh.tmp.exists()
+    with env.pool.connection() as conn:
+        assert not any(erase._pending(conn).values())
+
+
+def test_erase_an_errand_that_never_reached_the_ledger(lh, env, ledger):
+    """一条都没送进总账的（收件接口停着）：按编号删，文件夹删掉，以后送来也拒收。"""
+    folder = Path(lh.settings.errand_dir) / RUN
+    folder.mkdir(parents=True)
+    (folder / "ledger.jsonl").write_text("kd7")
+    out = erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool)
+    assert "这一次的文件夹" in out and not folder.exists()
+    said = {"source": "mac:errand", "kind": "errand.said", "ext_id": f"{RUN}/s1", "t_event_ms": 1_797_900_000_000, "payload": {"errand": RUN, "said": "kd7"}}
+    assert env.w.upload([said])["refused"] == 1
 
 
 def test_recorded_late_and_the_model_down(lh, env, ledger):
@@ -332,9 +397,9 @@ def test_decisions_fold_errands_and_names(lh):
         return decisions.record(point, chose, basis, "编的", by="code", conversation_id=None, **more)
     app = lh.client()
     for n in range(3):
-        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "found": []})])
-        lh.app.write([decision("time", f"时间{n}")])
-    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "found": []})])
+        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "found": []})], since=None)
+        lh.app.write([decision("time", f"时间{n}")], since=None)
+    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "found": []})], since=None)
     do_it(lh)
     read_all(lh)
     one = app.decisions()["decisions"]

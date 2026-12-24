@@ -328,6 +328,7 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
     assert migrate(DSN) == [int(f.name[:3]) for f in sorted(SQL_DIR.glob("[0-9][0-9][0-9]_*.sql"))][1:]
 
     openai_like = FakeEmbedder("text-embedding-3-small")
+    (tmp_path / "archive").mkdir()
     app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive")), embedder=openai_like)
     with TestClient(app) as http:
         pool = app.state.pool

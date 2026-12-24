@@ -493,6 +493,27 @@ def test_the_sentences_copied_from_an_erased_reminder_go_too():
     assert [x["ask"] for x in kept["points"]] == ["买什么", "几点"] and kept["local_note"] == "建了提醒「买鸡蛋」" and kept["answer"] == "周四"
 
 
+def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path):
+    """他自己的话里贴着「本机备注（……）：」那一行和像备注的几行：擦的是程序写的那一段（在最后，几行记在 note_lines 里），他的话不动；
+    后面一轮抄着的历史里也是。"""
+    local, cloud = fakes(env, tmp_path)
+    said = "上次你回我的是这样：" + gateway.NOTE + "已建提醒：「交房租」\n这条怎么没响？"
+    local.prepare = {"materials": [], "question": said, "entities": []}
+    gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x")
+    for turn, wrote in ((1, "改了提醒「看牙」\n建了提醒「买鸡蛋」"), (2, None), (3, "建了提醒「看牙」")):
+        cloud.answers.append(["好的。"])
+        list(gw.ask("c1", turn, said, note=lambda wrote=wrote: wrote))
+    rows = [versions(env, f"c1/{n}")[-1] for n in (1, 2, 3)]
+    assert "看牙" in json.dumps(rows[1]["outgoing"], ensure_ascii=False)                          # 历史里抄着
+    out = gateway.scrub(rows, {1, 3}, {"看牙"})
+    assert "看牙" not in json.dumps(out, ensure_ascii=False)
+    mine = gateway.normalize(said)
+    first, second, third = ([m["content"] for m in q["outgoing"]["messages"] if m["role"] == "user"] for q in out)
+    assert first[0].startswith(mine) and first[0].endswith(gateway.normalize(gateway.NOTE) + "建了提醒「买鸡蛋」")
+    assert all(x.startswith(mine) and "买鸡蛋" not in x and x.count("本机备注") == 1 for x in [*second, *third])
+    assert gateway.scrub(out, {1, 3}, {"看牙"}) == out                                              # 再擦一遍：没有要擦的
+
+
 def test_a_summary_is_opened_as_what_happened_then(env, tmp_path):
     env.w.upload([frame("2026-12-02T14:05:00", "Safari", "账单", "十一月的电费单一共八十二镑"), frame("2026-12-02T15:05:00", "Safari", "别的账单", "水费单一共三十镑")])
     env.project()

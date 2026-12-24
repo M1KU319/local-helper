@@ -509,7 +509,7 @@ def test_erase_takes_memo_summaries_out_at_once(env):
     scope = erase.Scope(datetime(2026, 12, 8, 3, 10, tzinfo=timezone.utc), datetime(2026, 12, 8, 3, 11, tzinfo=timezone.utc),
                         source=VOICE, turns=True)
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, scope))
+        rep = erase.report(erase.plan(conn, scope, env.ctx.blobs))
     assert rep["summaries"] == {"hour": 1, "day": 1} and rep["turns"]["referencing"] == 1
 
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None, diary=env.ctx.diary)
