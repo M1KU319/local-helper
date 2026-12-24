@@ -196,12 +196,16 @@ CONSENT = [      # 种类、问的是什么、选的是什么、要不要弹框
     *((R, "是否同意服务条款", x, "allow") for x in ("否", "不同意", "不", "拒绝", "No", "I do not agree", "I don’t consent", "Decline", "No, thanks")),
     (R, "不同意把信息分享给第三方", "否", "ask"), (R, "不同意把信息分享给第三方", "是", "ask"), (C, "不同意接收合作方的推广", "不勾", "ask"), (C, "Do not share my data with partners", "不勾", "ask"),
     (C, "I do not agree to be contacted", "勾上", "ask"), (R, "Opt out of data sharing", "No", "ask"), (C, "同意接收推广邮件", "不勾", "allow"), (C, "我已阅读并同意须知", "勾上", "ask"), (R, "是否曾被拒绝入境", "否", "allow"), (R, "拒绝第三方联系我", "否", "ask"),
+    # 打字的同意
+    *((T, "请输入「我同意」", x, "ask") for x in ("我同意", "同意", "本人同意。")), *((T, "确认", x, "ask") for x in ("我同意", "我已阅读并同意", "我已阅读并知晓以上内容", "本人承诺以上信息属实", "I AGREE", "I accept", "I confirm", "I certify that the above is true", "yes, I agree", "I have read and understand the terms")),
+    (T, "Type I AGREE to continue", "I AGREE", "ask"), (T, "请打上「同意」两个字", "好的", "ask"), (T, "请手动输入：我已阅读并同意", "已读", "ask"), (T, "是否同意服务条款（填是或否）", "是", "ask"), (T, "Do you accept the terms? (yes/no)", "Yes", "ask"),
+    (T, "是否同意服务条款（填是或否）", "否", "allow"), (T, "请输入「我同意」", "不同意", "allow"), (T, "参加的理由", "想学", "allow"), (T, "参加的理由", "了解一下英国的茶", "allow"), (T, "Why do you want to come", "I like roses", "allow"), (T, "从哪里知道我们", "朋友同意带我来的", "allow"), (T, "有没有学过", "接受过三年训练", "allow"),
 ]
 
 
 @pytest.mark.parametrize("role,label,value,want", CONSENT, ids=[f"{c[1]}：{c[2]}" for c in CONSENT])
 def test_consent_is_asked_unless_it_is_a_plain_no(gate, role, label, value, want) -> None:  # noqa: F811
-    """整个就是「否」「不同意」这几个字的才算没同意；认不出的、问法本来就是反着的，弹框。"""
+    """整个就是「否」「不同意」这几个字的才算没同意；认不出的、问法本来就是反着的，弹框。文本框里打的「我同意」和勾选一样。"""
     got = gate("fill", {"ref": "e1", "value": value, "basis": "guess", "source": "没说，挑了一个"}, form_item(role, label, value) | {"required": True}, f"填 https://{SITE}/ 这张表", FACTS)
     assert got[0] == want, got
     assert want != "ask" or "要你点头" in got[1]
