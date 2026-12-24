@@ -721,7 +721,7 @@ def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) ->
 
 def _lacking(conn: Connection, f: datetime | None, t: datetime | None, now: datetime, by_meaning: bool, stale: timedelta) -> list[str]:
     """问的那段时间（f、t，None 是不限）的记录里，这会儿查不到的有哪些、为什么，一条一句：收到了还没整理进检索的（投影器卡住了、正在从头重算）、
-    整理的时候出错跳过了的；屏幕记录一条都没有的、断了 stale 以上的。只看屏幕记录：别的来源（邮件、手机）没有新的不等于断了。什么都不缺就是空的。"""
+    整理的时候出错跳过了的；录音还没有文字的；屏幕记录一条都没有的、断了 stale 以上的。断没断只看屏幕记录：别的来源（邮件、手机）没有新的不等于断了。什么都不缺就是空的。"""
     out, late = [], {}
     readers = ["search", "screen_segments", "events_calendar", *(["vectors"] if by_meaning else [])]
     for name in readers:
@@ -745,6 +745,17 @@ def _lacking(conn: Connection, f: datetime | None, t: datetime | None, now: date
         out.append(f"有 {failed['lost']} 条记录没能整理进检索，可能查不到")
     if failed["words_only"]:
         out.append(f"有 {failed['words_only']} 条记录不能按意思搜，只按关键词查了")
+    mute = conn.execute(                        # 录音只有转出来的文字查得到。带录音、投影器还没走到的也算在等
+        "SELECT count(*) AS n, count(v.error) AS bad FROM records r LEFT JOIN voice_transcripts v ON v.record_seq = r.seq"
+        " WHERE r.kind = %s AND r.erased_by IS NULL AND NOT r.gone AND v.text IS NULL AND (v.record_seq IS NOT NULL"
+        "  OR r.seq > COALESCE((SELECT cursor_seq FROM projections WHERE name = 'voice_transcripts'), 0)"
+        "   AND EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original'))"
+        " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
+        "  AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
+        " AND r.t_event >= COALESCE(%s, '-infinity'::timestamptz) AND r.t_event < COALESCE(%s, 'infinity'::timestamptz)", (MEMO, f, t)).fetchone()
+    if mute["n"]:
+        said = [f"{n} 条录音{what}" for n, what in ((mute["n"] - mute["bad"], "还没转成文字"), (mute["bad"], "没能转成文字")) if n]
+        out.append(f"有 {'、'.join(said)}，里面说的可能查不到")
     if f and f >= now:
         return out
 
