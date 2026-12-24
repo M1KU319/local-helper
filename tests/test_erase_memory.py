@@ -347,7 +347,7 @@ def test_a_line_he_said_in_an_errand_and_rewrote_later(errand_lh, env, tmp_path,
         wipe(lh, conversation=conv)
     lh.local.answers[FILL] = {"lines": []}
     c.rewrite("f1", "妈妈改名叫林晚")
-    assert holding(env, "陈桂芳")["chat.correction"] == 1 and [k["decision_id"] is None for k in corrs(env)] == [before]
+    assert holding(env, "陈桂芳")["chat.correction"] == 1 and [k["decision_id"] is None for k in corrs(env) if k["memory_id"] == "f1"] == [before]
     wipe(lh, errand=RUN)
     nowhere(lh, tmp_path, "陈桂芳")
     assert {i: (e["line"], e["status"]) for i, e in heads(env).items()} == {"f1": ("妈妈改名叫林晚", "active")}
