@@ -210,6 +210,9 @@ def test_erase_one_errand(lh, env, monkeypatch):
     read_all(lh)
     env.project()
     args = lambda **k: type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": False, **k})      # noqa: E731
+    c = lh.client()
+    assert [d["errand_id"] for d in c.decisions()["decisions"]] == [RUN]
+    cursor = c.sync("0")["cursor"]
     before = env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL")
     kinds = lambda: env.scalar("SELECT string_agg(DISTINCT kind, ' ' ORDER BY kind) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL")      # noqa: E731
     assert kinds() == "errand.needs errand.page errand.run errand.said errand.step errand.verdict"
@@ -225,7 +228,9 @@ def test_erase_one_errand(lh, env, monkeypatch):
     env.project()
     assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = 'errand.doc'") == 0 and env.scalar("SELECT count(*) FROM errand_seen") == 0
     assert "陈桂芳" not in (lh.tmp / "关于我.md").read_text()
-    assert lh.client().decisions()["decisions"] == []
+    (gone,) = [i["erased"] for i in c.sync(cursor)["items"] if i["type"] == "erased"]                 # App 照着重新取“它替你定的”
+    assert gone["errands"] == [RUN] and gone["memory"] == ["f1"] and gone["conversations"] == []
+    assert c.decisions()["decisions"] == []
 
 
 def ask_gemini(run: Run, n: int, question: str, states: list[dict]) -> None:
@@ -282,6 +287,8 @@ def test_erase_by_time_takes_the_whole_errand(lh, env):
     memory.sync(lh.app.memory_files())
     t = env.scalar("SELECT t_event FROM records WHERE kind = 'errand.step' ORDER BY t_event LIMIT 1")
     s = erase.Scope(t, t + timedelta(milliseconds=1), source="mac:errand")
+    c = lh.client()
+    cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, s, env.ctx.blobs))
     assert rep["errands"] == 1 and rep["memory"] == {"gone": 0, "kept": 1} and "整件一起删" in erase.text(rep)
@@ -289,6 +296,7 @@ def test_erase_by_time_takes_the_whole_errand(lh, env):
     assert env.scalar("SELECT count(*) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL") == 0
     assert env.scalar("SELECT count(*) FROM records WHERE kind IN ('chat.decision', 'chat.correction') AND erased_by IS NULL AND payload->'errand'->>'id' IS NOT NULL") == 0
     assert "妈妈叫陈桂芳，住青岛" in path.read_text()
+    assert [i["erased"]["errands"] for i in c.sync(cursor)["items"] if i["type"] == "erased"] == [[RUN]] and c.decisions()["decisions"] == []
 
 
 def test_half_done_errand_folder_goes_too(lh, env):
