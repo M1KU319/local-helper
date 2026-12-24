@@ -85,7 +85,7 @@ def grounds(text: str, **more) -> dict:
         + [m[0] for x in lines if len(long) == 10 for m in [re.search(r"\+?[\d -]*" + " ?-?".join(long), x)] if m] + [m[0] for x in lines if value == "有" and "过敏" in cell for m in [re.search("对.*过敏", x)] if m]
     at = "" if "备注" in cell and len(long) > 6 or not found else found[0]
     only = re.search("姓名|名字|生日|出生|护照|证件|身份证|电话|手机|邮箱|住址|犯罪|拒签|疾病|病史|过敏|收入|Passport|Email", cell)
-    return {"about": "", "quote": at, "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes"} | more
+    return {"about": "", "quote": at, "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes", "stands": "now" if at else "none"} | more
 
 
 class Model(BaseHTTPRequestHandler):

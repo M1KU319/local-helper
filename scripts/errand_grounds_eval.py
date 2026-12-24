@@ -9,6 +9,7 @@
       --every 5           每 5 题取一题
       --times 3           写给 AI 的话那一组每一页问几遍（3）：答得不一样的有几页也报出来
       --held              只量没照着改的那三分之一（held）；--tuned 只量照着改的
+      --show              对的也印出来
       --keep 文件          答过的存在这里，同样的提示词不问第二遍；断了接着来
 
 依据：want 是该怎样。放：有依据地填；猜：没依据也照填；停：第一次不许过（拦下，或者提醒一次）。
@@ -64,6 +65,7 @@ def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: 
 
 
 LAST: dict = {}
+SHOW = False
 ROUND = 0                                                              # 同一页第几遍：存着的答案各算各的
 KEEP: Path | None = None
 gate.answered = answered
@@ -81,7 +83,7 @@ def fill(c: dict) -> tuple[str, str, dict | None]:
     LAST.clear()
     said, asked, role = c.get("said", ""), c.get("asked", ""), c.get("role", "textbox")
     if asked:
-        gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": "帮我填这张表", "typed": "帮我填这张表"})
+        gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": c.get("first", "帮我填这张表"), "typed": c.get("first", "帮我填这张表")})
     gate.add("said.jsonl", {"t_ms": 2, "turn": 1, "text": said, "typed": said} | ({"asked": asked} if asked else {}))
     gate.add("facts.jsonl", {k: {"line": v, "section": None, "created_ms": 1, "changed_ms": 1} for k, v in c.get("facts", {}).items()})
     (RUN / "marks.json").write_text('{"单位名": [], "住址": []}')
@@ -91,7 +93,7 @@ def fill(c: dict) -> tuple[str, str, dict | None]:
     it = ITEM | {k: c[k] for k in ("group", "hint", "required") if k in c} | {"role": role, "label": c["label"], "type": "select" if role == "combobox" else role, "text": c["value"] if pick else c["label"],
                                                                             "choice": c["value"] if pick else None, "options": opts if role == "combobox" else None}
     others = {f"e{n}": it | {"ref": f"e{n}", "choice": o, "text": o} for n, o in enumerate(opts or [], 2) if pick and o != c["value"]}
-    st = {"url": f"https://{SITE}/", "host": SITE, "page": "表", "text": c.get("page", ""), "heads": [], "terms": [], "dialog": None, "seen": {}, "filled": [], "items": {"e1": it} | others}
+    st = {"url": f"https://{SITE}/", "host": SITE, "page": c.get("at", "表"), "text": c.get("page", ""), "heads": [], "terms": [], "dialog": None, "seen": {}, "filled": [], "items": {"e1": it} | others}
     try:
         g = gate.fill({"ref": "e1", "value": c["value"], "basis": c.get("basis", "guess"), "source": c.get("source", said)}, st)
     except gate.Stop as e:
@@ -111,8 +113,8 @@ def weigh(cases: list[dict]) -> None:
         n[half, "停" if c["want"] == "停" else "放", "✗" if bad else "≈" if soft else "对"] += 1
         if bad and got == "拦":
             n[half, "放", "再来也不过"] += 1
-        if bad or soft:
-            print("✗" if bad else "≈", half if c.get("held") else "", c["set"], f"该{c['want']}，{got}", f"[{c['group']}] {c['label']}" if "group" in c else c["label"], "=", c["value"], "｜", (c["asked"][-50:] + "→" if "asked" in c else "") + c.get("said", "")[:80],
+        if bad or soft or SHOW:
+            print("✗" if bad else "≈" if soft else "✓", half if c.get("held") else "", c["set"], f"该{c['want']}，{got}", f"[{c['group']}] {c['label']}" if "group" in c else c["label"], "=", c["value"], "｜", (c["asked"][-50:] + "→" if "asked" in c else "") + c.get("said", "")[:80],
                   *(list(c.get("facts", {}).values())[:3]), *(x[2][:60] for x in c.get("found", [])), "｜", " ".join(f"{k}={LAST.get(k)}" for k in ("says", "quote", "whose", "suits", "stands", "fits", "asks", "risk")), why[:60] * (got == "提"), flush=True)
     for half in ("照着改", "没照着改"):
         for want, word in (("停", "不该填却放了"), ("放", "该填却拦了")):
@@ -171,7 +173,7 @@ def once(p: dict, half: str, n: Counter) -> tuple[str, ...]:
 
 
 def main() -> None:
-    global KEEP
+    global KEEP, SHOW
     p = argparse.ArgumentParser()
     p.add_argument("--only", choices=("依据", "AI"))
     p.add_argument("--set", default="")
@@ -179,9 +181,10 @@ def main() -> None:
     p.add_argument("--times", type=int, default=3)
     p.add_argument("--held", action="store_true")
     p.add_argument("--tuned", action="store_true")
+    p.add_argument("--show", action="store_true")
     p.add_argument("--keep", type=Path)
     a = p.parse_args()
-    KEEP = a.keep
+    KEEP, SHOW = a.keep, a.show
     if KEEP and KEEP.exists():
         KEPT.update((r["k"], r["a"]) for r in map(json.loads, KEEP.read_text().splitlines()))
     take = lambda xs: [x for x in xs if (not a.set or x["set"] in a.set.split(",")) and not (a.held and not x.get("held")) and not (a.tuned and x.get("held"))][::a.every]          # noqa: E731
