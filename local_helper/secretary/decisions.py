@@ -477,7 +477,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
             turn: int | None = None, errand_id: str | None = None, memory_id: str | None = None, point: str | None = None) -> dict:
     """最近的决定，新的在上（按 seq）。筛法最多一种：这条提醒的；这条主动消息的（它自己的，它连着的提醒的，
     它出自的口述备忘的，它问的那个名字是怎么判断的）；这个对话（这一轮）的；办的这件事的（of_errand，一次全给）；
-    记住的这一条的（什么时候记下的、你后来怎么改的）；point 是 name：每个名字现在判成什么。mine：只要它自己定的（found、self）。
+    记住的这一条的（什么时候记下的、你后来怎么改的；从另一个文件挪来的，连它挪来以前的）；point 是 name：每个名字现在判成什么。mine：只要它自己定的（found、self）。
     不筛的时候几样合成一行，seq 是那一组最后一条的：看清单“没什么要说”的按天、按项一条；办的事一件一条（照 mine 筛时，
     有过猜的才有）；名字一共一条。"""
     if errand_id:
@@ -497,7 +497,8 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
             sql += " AND (r.payload->>'turn')::int = %s"
             args.append(turn)
     elif memory_id:
-        sql, args = " AND r.payload->>'memory_id' = %s", [memory_id]
+        e = ledger.head(conn, FACT_KIND if memory_id.startswith("f") else HABIT_KIND, memory_id)
+        sql, args = " AND r.payload->>'memory_id' = ANY(%s)", [ledger.came_from(conn, ledger.memory_entry(e)) if e else [memory_id]]
     elif point == NAME:
         table = _NAMES
     else:

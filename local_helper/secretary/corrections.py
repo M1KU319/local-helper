@@ -40,13 +40,13 @@ DROPPED = {"file": "在文件里删掉了", "app": "在 App 里去掉了"}      
 
 
 def decision_of(conn: Connection, *, points: tuple[str, ...], reminder_id: str | None = None,
-                memory_id: str | None = None) -> dict | None:
-    """挂到哪条决定：这条提醒（这条记忆）最近的、这几种的那条。"""
-    key, val = ("reminder_id", reminder_id) if reminder_id else ("memory_id", memory_id)
+                memory_ids: list[str] | None = None) -> dict | None:
+    """挂到哪条决定：这条提醒（这条记忆，memory_ids：它自己和它是从哪几条挪来的）最近的、这几种的那条。"""
+    key, vals = ("reminder_id", [reminder_id]) if reminder_id else ("memory_id", memory_ids)
     return conn.execute(
         "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
-        f" AND payload->>'{key}' = %s AND payload->>'point' = ANY(%s) ORDER BY seq DESC LIMIT 1",
-        (SOURCE, DECISION, SERVER, val, list(points))).fetchone()
+        f" AND payload->>'{key}' = ANY(%s) AND payload->>'point' = ANY(%s) ORDER BY seq DESC LIMIT 1",
+        (SOURCE, DECISION, SERVER, vals, list(points))).fetchone()
 
 
 def record(d: dict | None, action: str, target: dict, before: str, after: str, where: dict, reason: str | None,
@@ -139,7 +139,7 @@ def of_memory(conn: Connection, e: dict, action: str, after: str, where: dict, t
     """撤销、改写、删一条它记下的（e：改以前的那一版，来源是你说的、学来的）；你亲手写的、改过的：None。"""
     if e["origin"]["by"] not in ("said", "learned"):
         return None
-    d, said = decision_of(conn, points=POINTS[action], memory_id=e["id"]), e["said_in"] or {}
+    d, said = decision_of(conn, points=POINTS[action], memory_ids=ledger.came_from(conn, e)), e["said_in"] or {}
     return record(d, action, {"kind": e["kind"], "id": e["id"], "line": e["line"]}, e["line"], after, where, reason,
                   restore or {}, {"status": "removed"} if action == UNDO else {}, t, True,
                   {"conversation_id": said.get("conversation_id"), "turn": said.get("turn")})

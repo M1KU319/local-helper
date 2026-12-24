@@ -531,7 +531,8 @@ def test_erasing_a_conversation_takes_only_what_came_from_there(lh, env):
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, erase.Scope(conversation=a), env.ctx.blobs))
     assert rep["memory"] == {"gone": 1, "kept": 1}
-    assert "记住的事：1 条跟着删掉；1 条只删从这里来的版本，你亲手改过的那一版留着" in erase.text(rep)
+    assert "记住的事：1 条跟着删掉" in erase.text(rep) and len(rep["memory_kept"]) == 1
+    assert f"记住的事 1 条（{rep['memory_kept'][0]}）只删从这里来的版本，别的版本（你亲手改过的、在别处说的）留着；要删：local-helper erase memory 编号" in erase.text(rep)
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=a), by="测试", screenpipe=None,
                   memory_files=lh.app.memory_files())
     h = heads(env)

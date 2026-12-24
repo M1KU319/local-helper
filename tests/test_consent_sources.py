@@ -1763,7 +1763,7 @@ def still_held(lh, env, c, line: str = LINE) -> dict:                    # noqa:
 @pytest.mark.parametrize("numbered", [True, False], ids=["带着编号", "去掉编号"])
 @pytest.mark.parametrize("kind", ["fact", "habit"])
 def test_a_line_cut_into_the_other_file(lh, env, kind, numbered):        # noqa: F811
-    """他把一行从一个文件剪到另一个文件：新的一条还出自原来说它的那一轮，和原来那一条自己。"""
+    """他把一行从一个文件剪到另一个文件：新的一条还出自原来说它的那一轮，和原来那一条自己；谁写的、在哪说的也接着它。"""
     c = lh.client()
     mid, line, here, there = in_his_file(lh, env, c, kind)
     old = next(e for e in memory_heads(env) if e["id"] == mid)
@@ -1771,7 +1771,7 @@ def test_a_line_cut_into_the_other_file(lh, env, kind, numbered):        # noqa:
     write(lh, there, lambda t: t + (line if numbered else line.split(" ^")[0]) + "\n")
     c.memory()
     e = still_held(lh, env, c)
-    assert e["id"] != mid and e["origin"] == {"by": "written"} and e["said_in"] is None
+    assert e["id"] != mid and (e["origin"], e["said_in"], [x["id"] for x in e["moved_from"]]) == (old["origin"], old["said_in"], [mid]) and old["origin"]["by"] == "said"
     assert consent.told_in(old) <= consent.told_in(e) and old["seq"] in [x["seq"] for x in e["seen"]["used"]]
 
 
