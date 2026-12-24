@@ -39,10 +39,10 @@ from psycopg.rows import dict_row
 
 import gate
 from gate import RUN
-from local_helper import sensitive
+from local_helper import dictionary, sensitive
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
-from local_helper.pseudonym import CODE_RE, Codebook, Dictionary, Pseudonymizer, Restorer, codes_in
+from local_helper.pseudonym import CODE_RE, Codebook, Pseudonymizer, Restorer, codes_in
 from local_helper.secretary import memory, rules
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
@@ -77,9 +77,10 @@ def mask(a: dict) -> dict:
     with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
         facts, habits = memory.for_turn(conn)
         others, cloud = known_codes(conn), rules.cloud_rules(memory.habits(conn))
+        words = dictionary.load(conn, Path(s.dictionary))
     listed, _, _ = list_names(vision, text)
     book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
-    p = Pseudonymizer(book, Dictionary.load(Path(s.dictionary)), turn, entities(listed), memory=memory.values(facts + habits))
+    p = Pseudonymizer(book, words, turn, entities(listed), memory=memory.values(facts + habits))
     messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     text = messages[-1]["content"]
     if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):

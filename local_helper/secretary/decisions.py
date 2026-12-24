@@ -660,6 +660,8 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
     if kept is None:          # 没另外摘（入口以外问的没有这一步：remind_check 也没有）
         lines = ["没有当成要记住的事：本地模型判断你这句话里没有以后一直用得上的事，话里也没有“记住”“以后都”这类字"
                  ] if r.get("remind_check") is not None else []
+    elif kept["error"] == "cancelled":
+        lines = ["你点了停止：有没有要记住的事没看完，什么都没记"]
     elif kept["error"]:
         lines = [f"看了有没有要记住的事：{BECAUSE_REMEMBER[kept['because']]}", "没能检查（出错了），什么都没记"]
     else:

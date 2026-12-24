@@ -12,7 +12,7 @@
     和跟进、清单的消息一样守时段和每天的条数（heartbeat.left）。
   · 答（answer，PATCH /v1/learn/{id}）：是 → 记一条习惯（origin learned，指到这次问和那条更正）进「我的习惯.md」，
     写一条决定记录（remember）；改一下再记 → 照你改的字记；不是 → 记下你不要，同样的以后不再问。
-    记下的习惯下一次读回时（下一轮、下一次心跳）本地模型填 values，顺带认它管不管得到程序定的那几样（rules.py）。
+    记下的习惯随后由后台的本地模型填 values（memory.fill），顺带认它管不管得到程序定的那几样（rules.py）。
 留底：每看完一条更正写一条 audit.learn（ext_id 是更正的编号）：为什么问、没问，模型的草稿、提示词版本、用时。
 本地模型出错：不写留底，往上抛（心跳告诉你），下次心跳再看这一条。
 每次问写一条 chat.learn（ext_id 是它自己的编号）：pending（还没发）→ asked（发了，带消息编号）→ yes / edited / no。
@@ -254,7 +254,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
                     refs=[{"kind": LEARN, "id": lid}, {"kind": HABIT, "id": hid}], t_ms=t)]
             memory.append(files, conn, [*recs, ledger.record(LEARN, lid, done, t)])
             r = heads(conn, " AND r.ext_id = %s", (lid,))[0]
-        memory.push(files, conn)
+        memory.publish(files, conn)
     return ledger.learn_obj(r)
 
 
