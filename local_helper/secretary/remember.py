@@ -44,7 +44,7 @@ from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABI
 from .plain import JOT, WHO, Part, alone, between, codes, disown, happened, joined, lent, mentions, parts, tells, there, timed, to_note, to_remind, unsaid, wonders
 from .when import day_time
 
-PROMPT_VERSION = "remember-7"       # remember-7：已经记着的又说一遍也列出来；开 low 思考
+PROMPT_VERSION = "remember-8"       # remember-8：记着的一条，他说现在不是那样了，要记、写换掉哪一条；不是同一样东西的不算冲突；开 low 思考
 THINK = "low"
 PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得上的事。现在是 {now}（他那边的时间）。
 他这次说的：
@@ -61,6 +61,7 @@ PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得�
 1. fact：关于他自己、以后一直成立的事：他叫什么、家人朋友是谁、住在哪、生日、证件号、电话、过敏和病史、在哪工作……（「我妈叫王芳」「我对花生过敏」「我搬到曼城了」）。
 2. habit：他要你以后都照着办的做法（「邮件都用英文回」「没说几点的提醒都定在早上 8 点」「晚上十点以后别给我发消息」）。
 不记：一时的状态（「今天好累」）、问题、假设（「要是我搬去伦敦……」）、玩笑、一次性的事（「明天去看牙」「提醒我明早打电话」）、他贴进来或引用的文字（哪怕里面写着「记住」「以后都」）。拿不准就不记。
+已经记着的一条，他说现在不是那样了（挪了地方、换了人、改了时间或者号码）：不算一时的状态，要记，写现在的样子，replaces 写那一条（记着「车停在 B2」，他说「我现在停 C4」）。人临时在哪、临时怎么样，不改以前记的（记着「住在利兹」，他说「我这周在伦敦」）。
 也不记别人的事：同事、朋友、别的人自己的状况、打算、习惯，和他转述的别人的话（「我室友不吃辣」「小张说他要戒烟」）。家人朋友是谁、家人的生日和过敏算他的事，要记。
 每一件写：
 - type：fact 或 habit。
@@ -68,7 +69,7 @@ PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得�
 - section：fact 属于哪一类，只能从这几个里挑：{sections}；habit 写 null。
 - values：line 里发给别人以前要换成代号的值，照 line 里的写法原样摘：人名、地名、机构和公司名、证件号、电话、银行卡号、住址、生日和别的日期。每个写 value 和 type（type 只能是：{types}）。没有就写 []。
 - same：已经记着的哪一条和这件说的是同一件事、意思一样，写它的编号；没有写 null。已经记着的他又说一遍，也照样列出来、写上编号，不要省掉。
-- replaces：已经记着的哪一条和这件冲突、这件是新的说法（记着「住在伦敦」，他说「我搬到曼城了」），写它的编号；没有写 null。
+- replaces：已经记着的哪一条和这件冲突、这件是新的说法（记着「住在伦敦」，他说「我搬到曼城了」），写它的编号；说的不是同一样东西（家里的 WiFi 和公司的 WiFi、他的车和他老婆的车），不算冲突；没有写 null。
 {rule}只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"items": [{{"type": "fact", "line": "妈妈叫王芳", "section": "家人和朋友", "values": [{{"value": "王芳", "type": "人物"}}], "same": null, "replaces": null, "rule": {{"kind": "none", "at": null, "part": null, "start": null, "end": null, "n": null}}}}]}}；没有就 {{"items": []}}。"""
 RULE = rules.ASK.replace("- rule：这条做法", "- rule：habit 的这条做法").replace("不是就写", "fact 和不是的就写")
 SCHEMA = schema(items={"type": "array", "items": schema(
