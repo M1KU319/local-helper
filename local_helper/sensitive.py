@@ -9,6 +9,7 @@
   认出的每一类此刻都开着（或者什么都没认出）  发云端
   有一类他定了“不发”                      这一轮只在本机答，不问
   有没定过的类                            这一轮先在本机答，答完问他发不发
+  开着，可记住的事里有一条还没看过          这一轮在本机答，不问（wait：那一条里说没说别往外发还不知道，consent.sendable）
 
 他写的、说的话里说到“发不发出去”的，只会让授权停下来（回到先问），这里认。先按词认，认出了就算；换个说法词就认不出，再问本机模型：
   says_out   一条记住的事、习惯：说到了发、不发出去；光有云、AI、公司的名字不算。这样的一条也不进发给云端的全文
@@ -40,6 +41,7 @@ NOT_HIS = ("别人", "新闻")       # whose 整个就是这两个词：不是�
 
 # 这一轮只在本机答、也不问（gateway 的 rec["stay"]）→ 为什么
 STAY = {"now": "你这句话里说了别往外发", "past": "这一轮接着的是前面说过的事，说它的那一轮你说了别往外发，或者没认过有没有你的私事"}
+WAIT = "有一条刚记下的还没看完，这次先不发"
 PAST = "前面几轮里说过的"       # 认出的一条的 what：不是模型认的，是要发的里面有以前那几轮的话，那几轮带着这一类
 
 VERSION = "sensitive-3"
@@ -133,15 +135,17 @@ def classify(vision, messages: list[dict], abort=None, *, originals: list[str]) 
 
 
 def decide(items: list[dict], now: dict[str, dict]) -> dict:
-    """items：classify 认出的；now：这一刻的授权（secretary/consent.py 的 now：类 → {send: true 开着 / false 不发 / null 先问, why}）。
-    返回 {found: 认出的类（他本人、家里人的）, rules: {类: {send, why}}（他定过的）, action: cloud | local, ask: 要问的类}。
+    """items：classify 认出的；now：这一刻的授权（secretary/consent.py 的 sendable：类 → {send: true 开着 / false 不发 / null 先问, why,
+    wait: 开着，可这会儿不算数}）。
+    返回 {found: 认出的类（他本人、家里人的）, rules: {类: {send, why}}（他定过的）, action: cloud | local, ask: 要问的类, wait: 等着的类}。
     只有认出的每一类 send 都正好是 true 才发；没见过的值当没定过。"""
     found = list(dict.fromkeys(x["topic"] for x in items if x["his"]))
     send = {k: now[k]["send"] for k in found}
     never = [k for k in found if send[k] is False]
-    ask = [] if never else [k for k in found if send[k] is not True]
+    wait = [k for k in found if now[k]["wait"]]
+    ask = [] if never else [k for k in found if send[k] is not True and k not in wait]
     return {"found": found, "rules": {k: {"send": send[k], "why": now[k]["why"]} for k in found if send[k] in (True, False)},
-            "action": "local" if never or ask else "cloud", "ask": ask}
+            "action": "local" if never or ask or wait else "cloud", "ask": ask, "wait": wait}
 
 
 def names(keys: list[str]) -> str:
@@ -237,14 +241,14 @@ def forbids(question: str) -> bool:
     return _said(_SECRET, question) or _said(_DONT, question) or _said(_AWAY, question) and _said(_LIMIT, question)
 
 
-HUSH_VERSION = "hush-1"
+HUSH_VERSION = "hush-2"
 HUSH = """一个人在自己的电脑上用一个助手。助手平时会把他问的话交给外面一家公司的大模型去答，也可以只在这台电脑上答。
 下面是他对助手说的一句话：
 <<<
 {text}
 >>>
-他这句话里，有没有表示他自己的什么事不想让外面的公司、外面的模型或者别人知道，或者只想在这台电脑上办？换什么说法都算，说以后都这样的也算。
-只是让助手写信、发消息给谁，问保密、上传、联网这些是怎么回事，说别的人瞒着谁，都不算。
+他这句话里，有没有表示某件事不想让外面的公司、外面的模型或者别人知道，不想让它出门、传开，或者只想让助手自己在这台电脑上办、不去麻烦外面的？拐着弯说、打比方说、说以后都这样的，都算有。
+说可以发、允许发、不用瞒着的，只是让助手写信、发消息给谁，问保密、上传、联网这些是怎么回事，说别的人瞒着谁，都不算。
 只输出一个 JSON：{{"says": "有"}} 或 {{"says": "没有"}}。"""
 HUSH_SCHEMA = schema(says={"type": "string", "enum": ["有", "没有"]})
 

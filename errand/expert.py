@@ -74,7 +74,7 @@ class Unasked(Exception):
 def grants() -> dict[str, dict]:
     """这一刻的授权。"""
     with psycopg.connect(Settings.from_env().dsn, row_factory=dict_row) as conn:
-        return consent.now(conn)
+        return consent.sendable(conn)
 
 
 def mask(a: dict) -> dict:
@@ -121,7 +121,8 @@ def ask(a: dict) -> str:
         gate.asked(a, "denied", why="你定了不发：" + "；".join(f"{sensitive.names([k])}{sens['rules'][k]['why']}" for k in no))
         raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names(no)}，他定了这一类不发。换个不带这件事的问法，或者停下来问用户。")
     gate.asked(a, "asking")
-    why = f"里面说到用户的{sensitive.names(sens['ask'])}，这一类他没开着" if sens["ask"] else "他说过别往外发"
+    why = "；".join([*([f"里面说到用户的{sensitive.names(sens['ask'])}，这一类他没开着"] if sens["ask"] else []),
+                     *([f"里面说到用户的{sensitive.names(sens['wait'])}，{sensitive.WAIT}"] if sens["wait"] else []), *(["他说过别往外发"] if a["stay"] else [])])
     return (f"还没有发。{why}。现在再叫一次 ask_expert，question 只写 {a['id']}："
             "程序会弹框给他看要发的全文，他点头了就发。不要在对话里另外问他。")
 
@@ -230,8 +231,9 @@ def send(a: dict, nodded: list[str]) -> str:
         raise Unasked(f"总账记不进去，没有发给 Gemini（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。") from e
     got = grants()
     if back := [k for k in a["sensitive"]["found"] if k not in nodded and got[k]["send"] is not True]:
-        gate.asked(a, "denied", why=f"{sensitive.names(back)}你刚改成了不发或者先问")
-        raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names(back)}，他刚改成了不发或者先问。换个不带这件事的问法，或者停下来问用户。")
+        why = sensitive.WAIT if got[back[0]]["wait"] else "刚改成了不发或者先问"
+        gate.asked(a, "denied", why=f"{sensitive.names(back)}：{why}")
+        raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names(back)}，{why}。换个不带这件事的问法，或者停下来问用户。")
     (RUN / f"{a['id']}.sent").touch(exist_ok=False)
     a, work, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", time.monotonic()
     work.mkdir(mode=0o700)
@@ -267,7 +269,7 @@ def main(what: str, *rest: str) -> None:
     try:
         if (RUN / f"{a['id']}.sent").exists():
             raise Unasked(f"{a['id']} 已经问过了，一份只发一次。")
-        print(ask(a) if what == "ask" else send(a, a["sensitive"]["ask"]))
+        print(ask(a) if what == "ask" else send(a, a["sensitive"]["ask"] + a["sensitive"]["wait"]))
     except Unasked as e:
         sys.exit(str(e))
     finally:

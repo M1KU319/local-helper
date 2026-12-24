@@ -15,7 +15,7 @@ from conftest import note
 from test_mcp_server import call_tools
 from test_secretary import ASKED, FILL, INFERRED, REMEMBER, Lh, uid
 
-from local_helper import erase, gateway
+from local_helper import erase, gateway, sensitive
 from local_helper.pseudonym import normalize
 from local_helper.secretary import asked, decisions, followups, heartbeat, memory, memos, rules
 from local_helper.secretary.client import ApiError, follow
@@ -268,7 +268,7 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND ext_id = %s", f"{conv}/2")
     assert len(rec["memory"]["facts"]) == 5 and len(rec["memory"]["habits"]) == 1
     assert rec["prompts"] == {"plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_FACTS_VERSION,    # 带了记着的事
-                              "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
+                              "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION, "hush": sensitive.HUSH_VERSION}
     assert rec["models"]["local"] == lh.ctx.vision.model
     assert explain(c, conv, 2)["记住"][-1] == "发给云端的：关于你 5 条（只挑和这句话有关的）、你的习惯 1 条"
     unfilled = next(e for e in heads(env).values() if e["line"] == "表妹叫孙悦琪")
@@ -371,7 +371,7 @@ def test_erasing_a_conversation_takes_only_what_came_from_there(lh, env):
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=a), by="测试", screenpipe=None,
                   memory_files=lh.app.memory_files())
     h = heads(env)
-    assert set(h) == {"f1", "f2"} and versions(env, "f1") == 2        # 亲手改的那一版、填 values 的那一版
+    assert set(h) == {"f1", "f2"} and versions(env, "f1") == 3        # 亲手改的、看过有没有别往外说的、填 values 的
     assert (h["f1"]["line"], h["f1"]["origin"]["by"], h["f1"]["status"]) == ("妈妈叫王芳，住在曼城", "edited", "active")
     assert "- 妈妈叫王芳，住在曼城 ^f1" in about.read_text() and "- 对花生过敏 ^f2" in about.read_text()
     assert memory.parse(habits.read_text()) == []
@@ -473,7 +473,7 @@ def test_page_edit_is_the_same_as_editing_the_file(lh, env):
                                                        " AND payload->>'memory_id' = %s", (mid,))]
         return [{k: v for k, v in p.items() if k not in ("memory_id", "line", "values", "created_ms", "cause")} for p in vs], k
     (app, ka), (file, kf) = trail("f1"), trail("f2")
-    assert len(app) == 3 and app == file
+    assert len(app) == 4 and app == file             # 记下的、改的、看过有没有别往外说的、填 values 的
     assert (ka["where"]["by"], kf["where"]) == ("app", {"by": "file"}) and ka["where"]["device_id"] == c.device_id
     assert [(k["action"], k["counts"], k["point"], k["after"]) for k in (ka, kf)] == [
         ("edit", True, "remember", "妈妈叫赵敏"), ("edit", True, "remember", "姐姐叫赵敏")]

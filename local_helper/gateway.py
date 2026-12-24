@@ -1026,7 +1026,7 @@ def originals(p: dict) -> list[str]:
 
 
 def usable(p: dict, grants: dict[str, dict]) -> bool:
-    """这个对话以前的一轮能不能放进发给云端的历史（grants：这一刻的授权，consent.now）：云端好好答完的、当时认过私事的，它发出去的
+    """这个对话以前的一轮能不能放进发给云端的历史（grants：这一刻的授权，consent.sendable）：云端好好答完的、当时认过私事的，它发出去的
     全文（连同它带着的历史：回答里可能说到）里有的每一类此刻都开着。哪一样没记着都不行。"""
     out = p.get("outgoing") or {}
     if not (p["status"] == "done" and p.get("answered_by") == "cloud" and p.get("answer_raw") and p.get("sensitive") and "topics" in out):
@@ -1218,7 +1218,7 @@ def sensitive_line(sens: dict | None) -> str:
     rule = "；".join(f"{sensitive.TOPICS[k]}{'发' if r['send'] else '不发'}（{r['why']}）" for k, r in sens["rules"].items())
     act = ("发给云端" if sens["action"] == "cloud" else
            "只在本机答，答完问他发不发：" + sensitive.names(sens["ask"]) if sens["ask"] else "只在本机答")
-    return "；".join(x for x in (head, rule, f"这一轮：{act}") if x)
+    return "；".join(x for x in (head, rule, f"这一轮：{act}", sens["wait"] and f"{sensitive.names(sens['wait'])}开着，可{sensitive.WAIT}") if x)
 
 
 def _check(abort: Abort | None) -> None:
@@ -1254,7 +1254,6 @@ class Gateway:
         self.pool, self.ctx, self.vision, self.cloud = pool, ctx, ctx.vision, cloud
         self.sends = preview or cloud is not None
         self.dictionary, self.max_batch_bytes = Path(settings.dictionary), settings.max_batch_bytes
-        self.memory = memory.Files(pool, ctx.blobs, settings.max_batch_bytes, Path(settings.about_me), Path(settings.habits))
         self.device_id = device_id
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -1422,7 +1421,7 @@ class Gateway:
         返回第三步的回答，另带 left、quoted，和 drawn：给它看过的带着哪几类，发的那一刻还要开着（_decide）。
         前两步、只在本机答的看全部：它们写的不出本机。"""
         with self.pool.connection() as conn:
-            grants = consent.now(conn)
+            grants = consent.sendable(conn)
             hits = consent.carried(conn, consent.found_in(conn, [x["seq"] for x in rec["found"]]), here)
             said = consent.carried(conn, {e["id"]: consent.told_in(e) for e in facts}, here)
         past = [p for p in done if usable(p, grants)]
@@ -1515,7 +1514,7 @@ class Gateway:
             mine, his = ([e for e in known if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
             due = corrections.reminders(conn, t_event)
             if sends and "refused" not in rec:
-                grants, noted_of = consent.now(conn), consent.carried(conn, {"note": noted_in}, here)["note"]
+                grants, noted_of = consent.sendable(conn), consent.carried(conn, {"note": noted_in}, here)["note"]
                 ways = consent.carried(conn, {e["id"]: consent.told_in(e) for e in habits}, here)
                 if noted_of is None:                # 备注里引着的那一轮根本不能发：这一轮也只在本机答
                     rec["stay"] = "past"
@@ -1544,7 +1543,7 @@ class Gateway:
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         with self.pool.connection() as conn:
-            grants = consent.now(conn)
+            grants = consent.sendable(conn)
         past = [q for q in done if usable(q, grants)][-CLOUD_HISTORY:]
         for q in past:
             messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"])},
@@ -1579,7 +1578,7 @@ class Gateway:
     def _decide(self, conn: Connection, conversation: str, rec: dict, items: list[dict]) -> bool:
         """照这一刻的授权定这一轮发不发（rec["sensitive"]），要发的那一份里的历史也照它筛（rec["outgoing"]）。返回发不发。
         认出的除了模型、程序在这一轮的话里认的，还有出自前面几轮的（what 是 PAST）：引着的那几类；写的时候看过、这一刻没开着的那几类。"""
-        grants = consent.now(conn)
+        grants = consent.sendable(conn)
         his = {x["topic"] for x in items if x["his"]}
         items = items + [{"what": sensitive.PAST, "topic": k, "whose": "他本人", "his": True} for k in sensitive.TOPICS
                          if k not in his and (k in rec["quoted"] or k in rec["drawn"] and consent.shut([k], grants))]
@@ -1658,8 +1657,6 @@ class Gateway:
         answer: list[str] = []         # 换回真名后的
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）
         try:
-            if self.cloud:
-                memory.heed(self.memory, self.vision)       # 记住的事里还没看过的：发以前先看
             if topics := self._heed(question, rec, clock, abort):
                 with self.pool.connection() as conn, conn.transaction():
                     rec["paused"] = consent.pause(conn, self.ctx.blobs, self.max_batch_bytes, topics,
@@ -1721,16 +1718,18 @@ class Gateway:
             row = conn.execute(_turns_sql(True) + " AND r.ext_id = %s", (SOURCE, TURN, DEVICE, ext_id)).fetchone()
             if row is None:                          # 点了以后这一轮彻底删了
                 raise Erased(ext_id)
-            old, grants = row["payload"], consent.now(conn)
+            old, grants = row["payload"], consent.sendable(conn)
             if old["answered_by"] != "local":
                 return
             found, resent = list(dict.fromkeys([*old["sensitive"]["found"], *old["drawn"]])), {**why, "t_ms": _ms()}
             clicked = [k for k in why["topics"] if grants[k]["seq"] < why["seq"]]
             back = [k for k in found if k not in clicked and grants[k]["send"] is not True]
             if back:
-                asked, more = [k for k in back if k in why["topics"]], [k for k in back if k not in why["topics"]]
-                rec = {**old, "resent": {**resent, "state": "withdrawn", "back": back, "why": "；".join(
-                    [*([f"点了以后{sensitive.names(asked)}又改成了不发或者先问"] if asked else []), *([f"里面还有你的{sensitive.names(more)}，这会儿没开着"] if more else [])])}}
+                closed = [k for k in back if not grants[k]["wait"]]
+                asked, more = [k for k in closed if k in why["topics"]], [k for k in closed if k not in why["topics"]]
+                rec = {**old, "resent": {**resent, "state": "withdrawn", "back": closed, "why": "；".join(
+                    [*([f"点了以后{sensitive.names(asked)}又改成了不发或者先问"] if asked else []), *([f"里面还有你的{sensitive.names(more)}，这会儿没开着"] if more else []),
+                     *([sensitive.WAIT] if len(closed) < len(back) else [])])}}
             else:
                 out = cleared(old["held"], found, turns(conn, conversation), grants)
                 rec = {**old, "cloud_called": True, "outgoing": {**out, "model": self.cloud.model}, "resent": {**resent, "state": "sending"},

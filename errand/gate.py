@@ -330,7 +330,8 @@ def expert(a: dict, row: dict) -> dict:
     if not (x := load(f"{q}.json")) or x["state"] not in ("asking", "refused"):
         raise Stop(f"没有等用户点头的 {q}。")
     text, sens = x["outgoing"]["text"].split("\n\n", 1)[1], x["sensitive"]
-    about = f"里面说到你的{sensitive.seen({**sens, 'found': sens['ask']}, x['codes'])}，这一类没有打开“以后都发”" if sens["ask"] else "你说过别往外发"
+    about = "；".join([*(f"里面说到你的{sensitive.seen({**sens, 'found': sens[k]}, x['codes'])}，{why}" for k, why in (("ask", "这一类没有打开“以后都发”"), ("wait", sensitive.WAIT))
+                        if sens[k]), *(["你说过别往外发"] if x["stay"] else [])])
     return {"decision": "ask", "ask": q, "name": None, "why": f"有个难题要问 Gemini，{about}。\n"
             "回车：只这一次发。Esc：不发。想以后都这样，到 App「发不发云端」里打开；说一句话打不开。\n"
             f"要发的全文（名字、号码已经换成代号；前面另有一段固定的话，讲代号是什么）：\n{text}"}

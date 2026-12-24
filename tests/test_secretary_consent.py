@@ -20,7 +20,7 @@ from test_secretary_proactive import proactive
 
 from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
-from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, ledger, memory
+from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory
 from local_helper.secretary.client import ApiError, follow
 
 WORDS = {"降压药": ("降压药", "健康"), "工资": ("工资", "钱"), "签证": ("签证", "身份和居留")}
@@ -271,17 +271,186 @@ def test_a_line_waits_until_it_has_been_asked(lh, env):
     lh.wait(lambda: line_of(env, mid)["hush"] is False)
 
 
-def test_a_line_not_asked_yet_is_asked_before_anything_leaves(lh, env):
-    """刚写进总账、还没人问过的一条（8090 的问答读回文件时不问模型）：这一轮发以前先问它，它说的那一类停下来。"""
+def put_line(lh, line: str, vals: list | None, hush: bool | None) -> str:
+    """直接记一条，看没看过照给的写。"""
+    mid = f"h{900 + len(memory_lines(lh.env))}"
+    with memory.locked(lh.env.pool) as conn:
+        with conn.transaction():
+            memory.append(lh.app.memory_files(), conn, [memory.new(memory.HABIT, mid, line, None, vals, {"by": "written"}, None, {"by": "file"}, ledger.now_ms(), hush=hush)])
+        memory.push(lh.app.memory_files(), conn)
+    return mid
+
+
+@pytest.fixture()
+def later(lh, monkeypatch):
+    """填 values、看有没有别往外说的意思，都在后台慢慢做：一问开始时只读回文件。返回“后台现在做完了”。"""
+    monkeypatch.setattr(lh.app, "sync_memory", lambda: memory.sync(lh.app.memory_files()))
+    return lambda: memory.sync(lh.app.memory_files(), lh.app.ctx.vision)
+
+
+@pytest.mark.parametrize("vals,hush", [(None, False), ([], None), (None, None)], ids=["名字没填", "意思没看", "都没有"])
+def test_a_grant_waits_until_every_line_was_looked_at(lh, env, later, vals, hush):
+    """在用的记住的事里有一条还没看过：打开着的也不算数，这一轮在本机答，不出卡片，写明为什么；授权自己不动。没说到私事的一轮照常发。
+    看过以后照常发。"""
+    c = lh.client()
+    conv = uid()
+    c.set_consent("health", True)
+    put_line(lh, "体检报告都存成 PDF", vals, hush)
+    chat(lh, c, conv, "降压药还剩几天")
+    p = head(env, conv, 1)
+    assert (p["answered_by"], p["sensitive"]["action"], p["sensitive"]["wait"], p["sensitive"]["ask"]) == ("local", "local", ["health"], [])
+    assert grants(lh)["health"] is True and learns(env) == []
+    assert sensitive.WAIT == "有一条刚记下的还没看完，这次先不发" and sensitive.WAIT in decided(env)[-1]["why"] and decided(env)[-1]["basis"] == "self"
+    assert any(sensitive.WAIT in x for s in decisions.explain({**p, "turn": 1}, None, None) for x in s["lines"])
+    chat(lh, c, conv, "今天星期几", cloud=["星期四。"])
+    assert "降压药" not in got_by_cloud(lh)
+    later()
+    chat(lh, c, conv, "降压药还剩几天", cloud=["三天。"])
+
+
+def test_what_he_wrote_a_moment_ago_counts(lh, env, later):
+    """审查里的例子：文件里刚写下一句词认不出的，下一问马上来：不发。后台看完，那一类停下来，再问就是先问他。"""
     c = lh.client()
     c.set_consent("health", True)
     lh.local.answers[HUSH] = says(QUIET[1])
-    with memory.locked(env.pool) as conn, conn.transaction():
-        memory.append(lh.app.memory_files(), conn, [memory.new(memory.HABIT, "h900", QUIET[1], None, [], {"by": "written"}, None, {"by": "file"}, ledger.now_ms())])
-    gw = gateway.Gateway(env.pool, lh.app.ctx, lh.app.cloud, lh.settings, SERVER)
-    lh.local.prepare = {"materials": [], "question": "降压药还剩几天", "entities": []}
-    assert [e["answered_by"] for e in gw.ask("别处问的", 1, "降压药还剩几天") if e["type"] == "done"] == ["local"]
-    assert lh.cloud.calls == 0 and grants(lh)["health"] is None and line_of(env, "h900")["hush"] is True
+    write(lh, files(lh)[0], lambda old: old + f"- {QUIET[1]}\n")
+    chat(lh, c, uid(), "降压药还剩几天")
+    assert lh.cloud.calls == 0
+    later()
+    assert grants(lh)["health"] is None
+    chat(lh, c, uid(), "降压药还剩几天")
+    assert lh.cloud.calls == 0 and len(learns(env)) == 1
+
+
+def test_a_grant_that_is_old_history_waits_too(lh, env, later):
+    """以前照授权发过的一轮，有一条没看过的时候不进历史；看过以后照常带。"""
+    c = lh.client()
+    conv = uid()
+    c.set_consent("health", True)
+    chat(lh, c, conv, "降压药还剩几天", cloud=["三天。"])
+    put_line(lh, "体检报告都存成 PDF", [], None)
+    lh.cloud.bodies.clear()
+    chat(lh, c, conv, "今天星期几", cloud=["星期四。"])
+    assert "降压药" not in got_by_cloud(lh) and "三天" not in got_by_cloud(lh)
+    later()
+    chat(lh, c, conv, "那明天呢", cloud=["星期五。"])
+    assert "降压药" in got_by_cloud(lh)
+
+
+def test_a_click_covers_only_what_it_asked_while_a_line_waits(lh, env, later):
+    """里面有两类：钱没定过、健康开着但有一条没看过。卡片只问钱；点了“这次发”，那一条还没看过：不发，写明为什么，卡片还是只问钱。看过以后再点：发。"""
+    c = lh.client()
+    conv = uid()
+    c.set_consent("health", True)
+    put_line(lh, "体检报告都存成 PDF", [], None)
+    chat(lh, c, conv, "买降压药花了工资的几成")
+    p = head(env, conv, 1)["sensitive"]
+    assert (p["ask"], p["wait"]) == (["money"], ["health"])
+    lid = card(lh)["learn_id"]
+    c.learn(lid, answer="once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"])
+    text = proactive(env, "cloud")[-1]["text"]
+    assert lh.cloud.calls == 0 and sensitive.WAIT in text and "你的〈钱〉信息" in text and "〈健康〉" not in text
+    later()
+    answered_by_cloud(lh, c, conv, 1, lid, "once", ["一成。"])
+
+
+def test_a_line_written_while_the_turn_is_being_prepared(lh, env, later):
+    """认私事的那一会儿文件里又多了一条：发的那一刻还没看过它，不发。"""
+    c = lh.client()
+    c.set_consent("health", True)
+
+    def ans(prompt: str) -> dict:
+        put_line(lh, "体检报告都存成 PDF", None, None)
+        return mine(prompt)
+    lh.local.answers[SENSITIVE] = ans
+    chat(lh, c, uid(), "降压药还剩几天")
+    assert lh.cloud.calls == 0
+
+
+def test_looked_at_in_the_middle_of_a_turn_shows_the_cloud_no_more(lh, env, later):
+    """一轮开始时有一条没看过，认私事的那一会儿看完了：这一轮照开着的发，前面没带的那几轮还是不带。看完是“别往外说”的：不发。"""
+    c = lh.client()
+    conv = uid()
+    c.set_consent("health", True)
+    chat(lh, c, conv, "降压药还剩几天", cloud=["三天。"])
+
+    def ans(prompt: str) -> dict:
+        later()
+        return mine(prompt)
+    lh.local.answers[SENSITIVE] = ans
+    put_line(lh, "体检报告都存成 PDF", [], None)
+    lh.cloud.bodies.clear()
+    chat(lh, c, conv, "买降压药要带什么", cloud=["带医保卡。"])
+    assert "三天" not in got_by_cloud(lh) and head(env, conv, 2)["outgoing"]["history"] == []
+    lh.local.answers[HUSH] = says(QUIET[1])
+    put_line(lh, QUIET[1], [], None)
+    chat(lh, c, conv, "买降压药排队吗")
+    assert grants(lh)["health"] is None
+
+
+@pytest.mark.parametrize("bad", [{"lines": []}, {"lines": "？"}, "{\"lines\": ["], ids=["漏了这一条", "写法不对", "断在半截"])
+def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, bad):
+    """里面的名字一直填不上：头两次开着的不算数；第三次以后不再等，告诉他是哪一条，说一次；这一条自己不发，也不再问模型。别的一条照常填上。
+    改了字从头来。"""
+    from test_secretary import FILL, fill_none
+    c = lh.client()
+    c.set_consent("health", True)
+    lh.local.answers[FILL] = lambda p: bad if "体检报告" in p else fill_none(p)
+    mid, other = put_line(lh, "体检报告都存成 PDF", None, False), put_line(lh, "回答都写短一点", None, False)
+    for i in range(1, memory.TRIES + 1):
+        with env.pool.connection() as conn:
+            assert consent.sendable(conn)["health"]["wait"] is True
+        lh.app.sync_memory()
+        assert (line_of(env, mid)["values"], line_of(env, mid)["tries"]) == (None, i)
+    assert line_of(env, other)["values"] == []                       # 第一次一起问，跟着坏了；第二次单独问，填上了
+    told = [p["text"] for p in proactive(env, "job_failed")]
+    assert len(told) == 1 and "「体检报告都存成 PDF」" in told[0] and "不发给云端" in told[0]
+    n = len(lh.local.asked(FILL))
+    chat(lh, c, uid(), "降压药还剩几天", cloud=["三天。"])
+    assert "PDF" not in got_by_cloud(lh) and len(lh.local.asked(FILL)) == n
+    lh.local.answers[FILL] = fill_none
+    c.rewrite(mid, "体检报告都存成图片")
+    lh.wait(lambda: line_of(env, mid)["values"] == [])
+    assert len(proactive(env, "job_failed")) == 1
+
+
+@pytest.mark.parametrize("path", ["对话里说的（习惯）", "办事时说的"])
+def test_not_remembered_when_the_look_fails(lh, env, path):
+    """记下一条以前看它的那一下连不上：整条不记，不会记了又当没有别往外说的意思。办事时说的过会儿再来。"""
+    c = lh.client()
+    down = [True]
+
+    def ans(prompt: str) -> dict:
+        if "回答都写短一点" in prompt and down[0]:
+            raise httpx.ConnectError("down")
+        return {"says": "没有"}
+    lh.local.answers[HUSH] = ans
+    if path == "办事时说的":
+        from local_helper.projections import errand
+        lh.local.answers[REMEMBER] = {"items": [item("habit", "回答都写短一点")]}
+        lh.env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": "2026-12-20-153012/s1", "t_event_ms": ledger.now_ms(), "t_captured_ms": ledger.now_ms(),
+                          "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": "以后简短些", "typed": "以后简短些"}}])
+        lh.wait(lambda: any("回答都写短一点" in p for p in lh.local.asked(HUSH)))
+    else:
+        tell(lh, c, "以后简短些", [item("habit", "回答都写短一点")])
+    assert memory_lines(env) == []
+    down[0] = False
+    if path == "办事时说的":
+        lh.app.read_errands()
+        lh.wait(lambda: [e["hush"] for e in memory_lines(env)] == [False])
+
+
+def test_what_he_tells_it_to_remember_is_looked_at_as_it_is_written(lh, env, later):
+    """对话里说的、当场记下的一条：写的时候就看过了，不耽误这一轮。它自己有别往外说的意思：写的时候就停。"""
+    c = lh.client()
+    c.set_consent("health", True)
+    lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [item("fact", "降压药一天一片")]}
+    chat(lh, c, uid(), "记住：降压药一天一片", cloud=["记下了。"])
+    assert [(e["line"], e["hush"]) for e in memory_lines(env)] == [("降压药一天一片", False)]
+    lh.local.answers[REMEMBER], lh.local.answers[HUSH] = {"items": [item("habit", QUIET[1])]}, lambda p: {"says": "有" if QUIET[1] in p else "没有"}
+    chat(lh, c, uid(), "记住我刚才说的降压药那句")
+    assert memory_lines(env)[-1]["hush"] is True and grants(lh)["health"] is None
 
 
 def test_a_line_whose_answer_cannot_be_read_counts_as_said(lh, env):

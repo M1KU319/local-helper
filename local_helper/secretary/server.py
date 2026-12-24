@@ -976,9 +976,14 @@ class Entrance:
     def sync_memory(self) -> None:
         """读回记忆的两个文件、填 values、重写（memory.sync）。出错告诉用户（job_failed），不挡着别的活。"""
         try:
-            memory.sync(self.memory_files(), self.ctx.vision)
+            for e in memory.sync(self.memory_files(), self.ctx.vision):
+                self.gave_up(e)
         except Exception as e:  # noqa: BLE001 —— 读回出错：告诉用户（连不上本地模型的交给心跳），别的照常
             self.job_error("memory", "读回记忆的两个文件", e)
+
+    def gave_up(self, e: dict) -> None:
+        """记住的一条，里面的名字填了几次都没填上（memory.fill 返回的）：告诉他是哪一条。"""
+        self.failed(f"memory:{e['id']}", f"记住的「{e['line']}」里面有哪些名字，本机模型看了 {memory.TRIES} 次都没答上来。这一条不发给云端，别的照常。改一下这一句会重新看。")
 
     # 提醒（第 3.4 节）
 

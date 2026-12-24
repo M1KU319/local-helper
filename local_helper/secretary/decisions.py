@@ -329,8 +329,8 @@ def consulted(p: dict, link: dict, seq: int, t_ms: int) -> dict:
     """办事时难题问 Gemini 的一次。依据是凭什么发、不发：你点了头、你开过的授权、没认出你本人的私事。"""
     sens = p.get("sensitive") or {"found": [], "rules": {}, "ask": []}
     seen, ruled = sensitive.seen(sens, p.get("codes", [])) if sens["found"] else "", sens["rules"]
-    if sens["ask"] or p.get("stay"):
-        what = f"里面说到你的{seen}" if sens["ask"] else "你说过别往外发"
+    if sens["ask"] or sens.get("wait") or p.get("stay"):
+        what = f"里面说到你的{seen}" + (f"，{sensitive.WAIT}" if sens.get("wait") else "") if sens["ask"] or sens.get("wait") else "你说过别往外发"
         basis, why = SAID, f"{what}，发以前停下来问你，" + ("你没点头" if p["state"] == "refused" else "你点了头" if p.get("sent") else "没等到你点头")
     elif ruled:
         basis, why = SAID, f"里面说到你的{seen}，照你定的办：" + "；".join(f"{sensitive.names([k])}{'发' if r['send'] else '不发'}（{r['why']}）" for k, r in ruled.items())
@@ -690,6 +690,8 @@ def _sent(r: dict) -> list[str]:
         lines += [f"{sensitive.TOPICS[k]}：{'发' if x['send'] else '不发'}，{x['why']}" for k, x in s["rules"].items()]
         lines.append("发给了云端（名字换成代号）" if s["action"] == "cloud"
                      else f"你还没定{sensitive.names(s['ask'])}发不发给云端：这一轮先只在本机答，答完问你" if s["ask"] else "只在本机答，没发给云端")
+        if s.get("wait"):
+            lines.append(f"{sensitive.names(s['wait'])}开着，可{sensitive.WAIT}")
     else:
         lines.append("这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事")
     if sent:

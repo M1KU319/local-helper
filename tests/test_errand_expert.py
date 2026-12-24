@@ -410,6 +410,34 @@ def test_he_said_it_in_a_way_the_words_miss(his, env, box, hush: str, state: str
     assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() is (state == "done")
 
 
+def test_a_grant_waits_until_every_line_was_looked_at(his, env) -> None:
+    """记住的事里有一条还没看过：开着的那一类也停下来问他，弹框里写明为什么。他点了头，就发这一次。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    grant(env, "status", True)
+    habit(env, "h900", "表格都用英文填", None)
+    _, text = his.ask(HARD)
+    assert text.startswith("还没有发。") and sensitive.WAIT in text and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
+    say, why = his.pre(ASK, {"question": "g1"})
+    assert say == "ask" and sensitive.WAIT in why and "〈身份和居留〉" in why
+    his.tool(("ask_expert", {"question": "g1"}))
+    assert his.asks()[-1]["state"] == "done"
+
+
+def test_a_line_written_just_before_it_leaves(his, env, box, monkeypatch) -> None:
+    """认完、还没发的时候文件里多了一条没看过的：不发。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    put, file = Inbox.do_PUT, his.d / "g1.json"
+    grant(env, "status", True)
+
+    def wrote(self) -> None:
+        if file.exists() and "sensitive" in json.loads(file.read_text()) and not env.scalar("SELECT count(*) FROM records WHERE ext_id = 'h900'"):
+            habit(env, "h900", "表格都用英文填", None)
+        put(self)
+    monkeypatch.setattr(Inbox, "do_PUT", wrote)
+    _, text = his.ask(HARD)
+    assert sensitive.WAIT in text and json.loads(file.read_text())["state"] == "denied" and not (his.d / "g1.sent").exists()
+
+
 def test_withdrawn_just_before_it_leaves(his, env, box, monkeypatch) -> None:
     """认的时候开着，换好代号的那一份记进总账的时候他收回了：不发。"""
     Model.answer = local([(FIRM, "公司")], VISA)

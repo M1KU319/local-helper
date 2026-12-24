@@ -1,7 +1,9 @@
 """发不发云端：授权（docs/秘书后台.md「他本人的私事」）。他本人、家里人的私事分五类（../sensitive.py 的 TOPICS），每一类一条
 授权（chat.consent，编号就是类），值只有三种：true 这类以后都发、false 这类不发、null 先问。没有记录就是 null。
 
-  now()     这一刻的五条授权。网关、重答、./do 问 Gemini 发以前都看它，一轮里看的是发的那一刻的
+  now()     这一刻的五条授权：给他看的、改的时候比的
+  sendable()  这一刻照着能往外发的。网关、重答、./do 问 Gemini 发以前都看它，一轮里看的是发的那一刻的。记住的事里有一条还没看过
+            （memory.unseen），开着的也不算开着：那一条里说没说别往外发还不知道
   put()     他亲手改一类：能写出 true 的只有这一处，只有三个入口调它：
               卡片上的按钮  answer()，PATCH /v1/learn/{id}
               App 的开关    choose()，PUT /v1/consent/{类}
@@ -54,7 +56,7 @@ SPOKEN = {"line": "你写了一句说到发不发出去的话", "talk": "你在�
 # ───────────── 授权 ─────────────
 
 def now(conn: Connection) -> dict[str, dict]:
-    """五类此刻的授权，照 TOPICS 的先后：类 → {topic, name, send, changed_ms, why, seq}。没定过：send、changed_ms、why 是 None，
+    """五类此刻的授权，照 TOPICS 的先后：类 → {topic, name, send, wait, changed_ms, why, seq}。没定过：send、changed_ms、why 是 None，
     seq 是 0。send 不是布尔的一律当没定过。"""
     rows = {r["ext_id"]: r for r in conn.execute(
         "SELECT DISTINCT ON (ext_id) seq, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
@@ -65,9 +67,18 @@ def now(conn: Connection) -> dict[str, dict]:
         p = r["payload"] if r else {}
         send = p.get("send")
         out[k] = {"topic": k, "name": name, "send": send if isinstance(send, bool) else None,
-                  "changed_ms": ledger.ms(r["t_event"]) if p else None, "why": _why(conn, p["by"], p["send"], r["seq"]) if p else None,
+                  "wait": False, "changed_ms": ledger.ms(r["t_event"]) if p else None, "why": _why(conn, p["by"], p["send"], r["seq"]) if p else None,
                   "seq": r["seq"] if r else 0}
     return out
+
+
+def sendable(conn: Connection) -> dict[str, dict]:
+    """往外发以前看的授权。和 now 一样，只是记住的事里有一条还没看过时，开着的都当没开着（send None），标上 wait。"""
+    from . import memory
+    got = now(conn)
+    if memory.unseen(conn):
+        got |= {k: {**x, "send": None, "wait": True} for k, x in got.items() if x["send"] is True}
+    return got
 
 
 def _why(conn: Connection, by: dict, send: bool | None, seq: int) -> str:
@@ -249,13 +260,15 @@ def _decision(p: dict, sens: dict, *, message_id: str | None, t: int) -> dict:
     if sens["action"] == "cloud":
         chose, basis = "发给云端（名字换成代号）", decisions.SAID
     elif not sens["ask"]:
-        chose, basis = "只在本机答，没发给云端", decisions.SAID
+        chose, basis = "只在本机答，没发给云端", decisions.SELF if sens["wait"] else decisions.SAID
     else:
         chose, basis = f"这一轮只在本机答，先问你{sensitive.names(sens['ask'])}发不发", decisions.SELF
         why.append(f"你还没定{sensitive.names(sens['ask'])}发不发给云端：拿不准的先不发")
+    if sens["wait"]:
+        why.append(f"{sensitive.names(sens['wait'])}开着，可{sensitive.WAIT}")
     return decisions.record(decisions.CLOUD, chose, basis, "；".join(why), by=decisions.MODEL, conversation_id=p["conversation"],
                             turn=p["turn"], message_id=message_id, refs=refs,
-                            detail={"found": sens["found"], "ask": sens["ask"], "action": sens["action"]},
+                            detail={"found": sens["found"], "ask": sens["ask"], "wait": sens["wait"], "action": sens["action"]},
                             model=(p.get("models") or {}).get("local"), prompt=sens["prompt"], t_ms=t)
 
 

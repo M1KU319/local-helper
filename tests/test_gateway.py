@@ -243,7 +243,7 @@ def test_ask_end_to_end(env, tmp_path):
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
-    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": []}
+    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": []}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
@@ -955,7 +955,7 @@ def test_what_the_words_miss_is_asked_first(env, tmp_path):
     local.hush = {"says": "有"}
     got = ask(env, chat(env), "体检的结果就咱俩晓得")[-1]
     assert (got["answered_by"], got["stay"], cloud.bodies, local.prompts[1:]) == ("local", "now", [], [])
-    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-1"
+    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-2"
     local.hush = {"says": "没有"}
     local.prepare = {"materials": [], "question": "今天星期几", "entities": []}
     cloud.answers = [["星期四。"]]
@@ -1096,11 +1096,11 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
 
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────
 
-def habit(env, mid: str, line: str) -> None:
-    """记一条习惯（values 填好了，看过没有别往外说的意思；rule 照这一行认，和 memory.fill 一样），f 开头的编号是关于他的事。"""
+def habit(env, mid: str, line: str, hush: bool | None = False) -> None:
+    """记一条习惯（values 填好了，看过没有别往外说的意思，hush=None 是还没看过；rule 照这一行认，和 memory.fill 一样），f 开头的编号是关于他的事。"""
     kind = FACT if mid.startswith("f") else HABIT
     rec = memory.new(kind, mid, line, None, [], {"by": "written"}, None, {"by": "file"}, ms("2026-12-01T09:00:00"),
-                     rule=rules.check(None, line) if kind == HABIT else None, hush=False)
+                     rule=rules.check(None, line) if kind == HABIT else None, hush=hush)
     with env.pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
         ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
@@ -1110,7 +1110,7 @@ def health(whose: str = "他本人", topic: str = "健康") -> dict:
     return {"items": [{"what": "他的降压药", "topic": topic, "whose": whose}]}
 
 
-NOTHING_SET = {k: {"send": None, "why": None} for k in sensitive.TOPICS}
+NOTHING_SET = {k: {"send": None, "why": None, "wait": False} for k in sensitive.TOPICS}
 
 
 @pytest.mark.parametrize("text,what", [

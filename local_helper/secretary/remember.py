@@ -170,7 +170,7 @@ class Hear:
             ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, own_words(self.text), known)}], 2048,
                                               schema=SCHEMA, think=THINK)
             app.model_ok()
-            items = check(ans, by_id)
+            items = [{**x, "hush": memory.hushed(vision, x["line"])} for x in check(ans, by_id)]
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             if self.later and isinstance(e, ModelUnavailable):
@@ -193,7 +193,7 @@ class Hear:
 
     def _records(self, conn, items: list[dict], said: dict, rec: dict) -> list[dict]:
         """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。"""
-        def managed(line: str, rule: dict | None, hush: bool | None = None) -> str:
+        def managed(line: str, rule: dict | None, hush: bool | None) -> str:
             what = rules.managed(line, rule, hush)
             return f"（{what}）" if what else ""
         vision, recs, ids, t = self.app.ctx.vision, [], memory.Ids(conn), ledger.now_ms()
@@ -214,7 +214,7 @@ class Hear:
             old = old if old is not None and old["status"] == "active" else None
             mid = ids(kind)
             r = memory.new(kind, mid, it["line"], it["section"], it["values"], {"by": "said", **said}, said_in, cause, t,
-                           vision.model, PROMPT_VERSION, it["rule"])
+                           vision.model, PROMPT_VERSION, it["rule"], it["hush"])
             recs.append(r)
             e = {**r["payload"], "id": mid, "kind": kind}
             self.made.append(e)
@@ -230,6 +230,6 @@ class Hear:
             recs.append(decisions.remembered(e, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz,
                                              model=vision.model, prompt=PROMPT_VERSION))
             rec["made"].append({"id": mid, "replaced": old and old["id"]})
-            self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it['rule'])}"
+            self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it['rule'], it['hush'])}"
                               + (f"。换掉了以前记的「{old['line']}」" if old else "") + "。")
         return recs
