@@ -72,7 +72,7 @@ def page(run: Run, name: str, words: str, url: str = URL) -> str:
 def row(n: int, what: str, state: str = "done", *, do: str = "click", **more) -> dict:
     """一步（gate.steps 给的样子）。"""
     return {"n": n, "id": f"t{n}", "do": do, "what": what, "state": state, "obs": f"o{n}" if state == "done" and do != "run" else None, "asked": False, "note": None, "turn": 0, "job": (do, what), "kind": None, "maybe": False, "submits": False,
-            "site": None, "left": False, "turned": False, "risky": False, "changed": None, "download": None, "text": None, "command": None, "exit": None, "output": None, "called_off": None} | more
+            "site": None, "left": False, "turned": False, "risky": False, "changed": None, "download": None, "text": None, "to": None, "command": None, "exit": None, "output": None, "called_off": None} | more
 
 
 def sheet(n: int, words: str, **more) -> dict:
@@ -1392,7 +1392,7 @@ def test_a_background_command_counts_by_how_it_ended(folder) -> None:
         (run.d / f"run-{n}.log").write_text(text)
         wrote(run, "run", {"command": f"./{n}.sh"}, done=start | {"log": str(run.d / f"run-{n}.log")})
     wrote(run, "run", {"command": "cp a b | tail"}, done={"exit": 0, "ms": 1, "running": False, "output": "", "log": "x"})
-    rows = [{"n": 1, "id": "别的", "pid": 1, "command": "x", "t_ms": 1}, {"n": 1, "code": 9, "t_ms": 2}, *({"n": n, "id": f"p-t{n}", "pid": n, "command": "x", "t_ms": 3} for n in (1, 2, 3, 4)),
+    rows = [{"n": 1, "id": "别的", "pid": 1, "command": "x", "t_ms": 1}, {"n": 1, "code": 9, "t_ms": 2}, *({"n": n, "id": f"t{n}", "pid": n, "command": "x", "t_ms": 3} for n in (1, 2, 3, 4)),
             {"n": 1, "code": 0, "t_ms": 4}, {"n": 2, "killed": True, "t_ms": 5}, {"n": 2, "code": 143, "t_ms": 6}, {"n": 4, "code": 0, "codes": [1, 0], "t_ms": 7}]
     (run.d / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     ss, _ = gate.steps()
@@ -1409,10 +1409,11 @@ def test_a_picture_it_looked_at_is_among_the_proof(folder) -> None:
 
 def test_a_command_that_is_still_running(folder) -> None:
     run, gate = folder
-    wrote(run, "run", {"command": "sleep 99"}, done={"exit": None, "ms": 9, "running": True, "output": "Waiting", "log": "x"})
+    (run.d / "run-1.log").write_text("Waiting\nstill waiting\n")                    # 后来用 output 看到的也在里面
+    wrote(run, "run", {"command": "sleep 99"}, done={"exit": None, "ms": 9, "running": True, "output": "Waiting", "log": str(run.d / "run-1.log")})
     wrote(run, "run", {"command": "false"}, done={"exit": 1, "ms": 9, "running": False, "output": "", "log": "x"})
     (a, b), _ = gate.steps()
-    assert (a["state"], a["note"], a["exit"], b["state"], b["exit"]) == ("unknown", "不知道：还在跑，到现在的输出：Waiting", None, "done", 1)
+    assert (a["state"], a["note"], a["exit"], b["state"], b["exit"]) == ("unknown", "不知道：还在跑，到现在的输出：Waiting\nstill waiting", None, "done", 1)
 
 
 def test_the_output_it_saw_counts(folder) -> None:
@@ -1446,7 +1447,8 @@ def test_what_was_not_done_is_listed(folder) -> None:
     wrote(run, "upload", {"ref": "e2", "path": "~/c.pdf"}, name="附件", shown="做了：传了", done={"path": "~/c.pdf", "bytes": 9, "sha256": "0", "shown": None}, turn=1)
     wrote(run, "upload", {"ref": "e2", "path": "~/b.pdf"}, name="附件", shown="做了：传了", done={"path": "~/b.pdf", "bytes": 9, "sha256": "0", "shown": "b.pdf"}, turn=1)
     fail("改名", "没做：这个按钮是灰的", turn=1)
-    wrote(run, "run", {"command": "sleep 99"}, done={"exit": None, "ms": 9, "running": True, "output": "Waiting", "log": "x"}, turn=1)
+    (run.d / "run-1.log").write_text("Waiting")
+    wrote(run, "run", {"command": "sleep 99"}, done={"exit": None, "ms": 9, "running": True, "output": "Waiting", "log": str(run.d / "run-1.log")}, turn=1)
     wrote(run, "open", {"url": "https://a.test"}, after=None, turn=1)
     assert gate.undone(gate.steps()[0], 1) == ["按「改名」：没做：这个按钮是灰的", "按「导出」：没做：灰的", "传文件 ~/a.pdf 到「附件」：没做：太大了", "传文件 ~/c.pdf 到「附件」：网页上没看到这个文件名，不知道传上没有", "跑命令 sleep 99：不知道：还在跑，到现在的输出：Waiting", "打开 https://a.test：做成没有不知道"]
 

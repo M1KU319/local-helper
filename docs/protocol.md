@@ -300,7 +300,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 `errand.step` 照 Gemini 说的填的那一格另有 `gemini`（是哪几次问的，`["g1"]`），`basis` 一定是 `guess`。
 
-`errand.page` 的 `payload`：`n`（第几步：这次对话里打开、看、填、点的每一次调用按先后编号，被拦下的也占号）、`step`（那次调用的编号，`errand.step` 是 `<编号>/<step>`；看没有 `errand.step`）、`do`、`url`、`title`、`page`、`shown`（工具回给模型的那段：整页，或者「某格现在是什么」）、`words`（页面上的字，不含格子里的值；工具回的是整页才有，不然是 `null`）。
+`errand.page` 的 `payload`：`n`（第几步：这次对话里打开、看、滚、填、点、按键的每一次调用按先后编号，被拦下的也占号）、`step`（那次调用的编号，`errand.step` 是 `<编号>/<step>`；看没有 `errand.step`）、`do`、`url`、`title`、`page`、`shown`（工具回给模型的那段：整页，或者「某格现在是什么」）、`words`（页面上的字，不含格子里的值；工具回的是整页才有，不然是 `null`）、`more`（这一页还有没给它看的：`{down, shut}`，能往下滚的几处、没点开的几处；2026-12-24 以前写的没有）。
 
 `errand.verdict` 的 `payload`（`errand/check.py`，照英伟达 NOCA 的做法）：
 
