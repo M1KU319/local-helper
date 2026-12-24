@@ -137,10 +137,11 @@ DATE_FIELD = re.compile(r"日期|日子|出生|生日|时间|有效期|到期|\b
 LONG = re.compile(r"[A-Za-z]{0,3}\d(?:[ .-]?\d){6,}[Xx]?")             # 证件号、电话、卡号这类长号码：七位以上（邮编六位，不算）
 PASTE = re.compile(r"\[Pasted Content \d+ chars\](?: #\d+)?")      # 贴进来的一大段折成的占位
 RUN5 = re.compile(r"\d(?:[\W_]{0,2}\d){4,}")                         # 五位以上的号码，中间隔着标点空格也算
-KIND = {"银行卡": r"银行卡|信用卡|储蓄卡|借记卡|卡号|银行账[号户]|\bcard\b|\biban\b|sort code|account number", "邮箱": r"邮箱|邮件|e-?mail", "证件号": r"护照|证件|身份证|通行证|居留|驾照|驾驶证|社保|税号|passport|document (no|number)|identity|\bID\b|licen[cs]e",
-        "电话": r"电话|手机|座机|联系方式|联系人?号码|微信|\bqq\b|wechat|whatsapp|telegram|phone|mobile|\btel\b|contact number", "号码": r"号|码|\bno\b|number|\bID\b|\bref(erence)?\b|\bcode\b"}
+KIND = {"银行卡": r"银行卡|信用卡|储蓄卡|借记卡|卡号|银行账[号户]|\bcard\b|\biban\b|sort code|account number", "邮箱": r"邮箱|邮件|e-?mail", "证件号": r"护照|证件|身份证|通行证|居留|驾照|驾驶证|社保|税号|passport|document (no|number)|identity|\bID\b|licen[cs]e|\bBRP\b|residence (?:permit|card)|台胞证|回乡证|户口[本簿]",
+        "电话": r"电话|手机|座机|联系方式|联系人?号码|微信|\bqq\b|wechat|whatsapp|telegram|phone|mobile|\btel\b|contact number", "签证号": r"签证(?=(?:页|贴纸)?的?编?号|[ :]*\Z)|\bvisa(?= (?:no\b|number|ref)|[ :]*\Z)",
+        "号码": r"号|码|\bno\b|number|\bID\b|\bref(erence)?\b|\bcode\b"}
 UNSAID, OTHER = "号码（不知道是什么号）", "别的号码"                       # 他没说、数字本身也看不出是哪一种；他写明了，是 KIND 里没有的一种：订单号、学号
-ASKS_KIND = re.compile("|".join(KIND[k].replace(r"|\bID\b", "") for k in list(KIND)[:-1]), re.I)      # 写明了问哪一种的格子（Student ID 不是问证件的）
+NOT_BANK = re.compile(r"(?:居留|会员|贵宾|医保|社保|学生|校园|就诊|诊疗|图书|借书|借阅|读者|交通|公交|地铁|员工|工作|\b(?:BRP|residence|identity|ID|member(?:ship)?|library|student|staff|travel))\s?$", re.I)      # 「卡号」「card」前面写着这些：不是银行卡
 NUMBERED = re.compile(r"(?<!\d)(?<!\d )编?号码?|(?<!号)码|\bno\b\.?\s*:?\s*$|\bnumber\b|\bID\b|\bref(erence)?\b|\bcode\b", re.I)      # 话里说到了「号」：3 号出发、3 号楼不是
 BARE = re.compile(rf"(?:^|[。、是]|[这那有]一?个?|个|新的?|旧的?|常用的?|现在的?|用户的|(?:我|你|自己|本人)的?|(?:{whose.PEOPLE.pattern}|{whose.PRONOUN.pattern})的?|[小老阿][一-鿿]的|(?-i:[A-Z][a-z]+) ?的|(?:\b(?:my|your|our|a|the|new|old)|'s))(?<!客户)$", re.I)      # bare
 CUT, AND = re.compile(r"[,;。\n]"), re.compile(r"[\W_]*(?:和|或者?|跟|还有|以及|and|or)?[\W_]*", re.I)
@@ -219,21 +220,26 @@ def numbers(line: str) -> list[tuple[str, str]]:
             if k + 1 < len(found):                                       # 挨着后一个号码的那一小句，说的是后一个
                 tail = [*tail[:-1], ""]
             after = tail[0] + (" " + tail[1] if len(tail) > 1 and re.match(r"\s*(?:这|那|是|它|this|that|it)", tail[1], re.I) else "")
-            above = "" if flat(head[-1]) else " ".join(head[-2:])             # 「订单号：」换一行才写号码
+            above = "" if flat(head[-1]) else "\n".join(head[-2:])            # 「订单号：」换一行才写号码
             kinds = named(head[-1], look) or named(after, look, True) or named(above, look) or ([look] if look else named(before) or named(line) or [UNSAID])
         got[m] = kinds
         out += [(kind, "+" * before.rstrip(" (").endswith("+") + flat(m[0])) for kind in kinds]
     return out
 
 
+def spelled(text: str) -> list[tuple[re.Match, str]]:
+    """这几个字里写着哪几种号码，各在哪。光说「卡号」的当银行卡，写明是会员卡、学生卡的不是。"""
+    return [(x, k) for k, p in list(KIND.items())[:-1] for x in re.finditer(p, text, re.I) if not (k == "银行卡" and NOT_BANK.search(text[:x.start()]))]
+
+
 def named(text: str, look: str | None = None, first: bool = False) -> list[str]:
     """这几个字说的是哪一种号码：离号码最近的那一个（first：号码在前面，最前的）。只说了「号码」的，数字本身看得出是什么（look）就两种都算；「订单号」「学号」是 OTHER。"""
-    near = [(x.start() if first else -x.end(), k) for k, p in list(KIND.items())[:-1] for x in re.finditer(p, text, re.I)]
+    near = [(x.start() if first else -x.end(), k) for x, k in spelled(text)]
     if near:
         return [min(near)[1]]
     said = list(NUMBERED.finditer(text))
-    if not said:
-        return []
+    if not said:                                                       # 「会员卡 880…」没写「号」，也写明了是什么
+        return [OTHER] if any(NOT_BANK.search(text[:x.start()]) for x in re.finditer(r"卡|\bcard\b", text, re.I)) else []
     return ["号码", *([look] if look else [])] if bare(text[:said[0 if first else -1].start()].rstrip()) else [OTHER]
 
 
@@ -241,7 +247,7 @@ def takes(label: str, group: str, kind: str) -> bool:
     """这一格问不问这一种号码。没说清是什么号的，名字里有「号」的格子都进得去；写明了是别的号的（OTHER），写明问手机、护照的格子进不去。"""
     asked = NUMBERED.search(label)
     if kind == OTHER:
-        return bool(asked) and not ASKS_KIND.search(f"{label} {group}" if bare(label[:asked.start()].rstrip()) else label)
+        return bool(asked) and all(x[0].upper() == "ID" for x, _ in spelled(f"{label} {group}" if bare(label[:asked.start()].rstrip()) else label))      # Student ID 不是问证件的
     p = KIND.get(kind, KIND["号码"])
     return kind != "银行卡" and bool(re.search(p, label, re.I) or (re.search(KIND["号码"], label, re.I) and re.search(p, group, re.I)))
 

@@ -73,8 +73,8 @@ TITLE = re.compile(r"(?:记录|史|经历|情况|\b(?:records?|history))\W*$", r
 HAS = re.compile(r"有|被|受|遭|过(?!敏)|\b(?:have|has|had|was|were|been|got)\b|'ve\b", re.I)
 ABOUT = re.compile(r"^\W*(?:(?:我?[说指讲]的?|[那这就])?是|不是|我[指说]|才怪|开玩笑|骗你|逗你|假的|你猜|希望|但愿|好像|大概|可能|也许|应该(?=\W*$|[是没有])|吧\W*$|(?:just )?kidding|(?:that|it|this) (?:was|is)|(?:that|it)'s|not really|not sure|maybe|probably|i (?:mean|think|guess|hope)\b)"
                    r"|[说记写填搞弄]错|[瞎乱]说|记不[清得]|不(?:太)?(?:记得|确定|清楚)|梦", re.I)      # 后面的一小句是在说前面那一句：说的是谁、说错了、拿不准
-HEALED = re.compile(r"[得患]过|曾|以前|好了|治好|痊愈|\b(?:had|used to|cured|recovered)\b", re.I)
-EVER = re.compile(r"曾|过|史|记录|经历|既往|\b(?:ever|history|had|previous|past)\b", re.I)
+HEALED = re.compile(r"[得患]过(?!敏)|过敏过|曾|以前|好了|治好|痊愈|\b(?:had|used to|cured|recovered)\b", re.I)
+EVER = re.compile(r"曾|过(?!敏)|过敏过|史|记录|经历|既往|\b(?:ever|history|had|previous|past)\b", re.I)
 ELSE = re.compile(r"其[他它]|别的|other|another|else", re.I)
 NARROW = re.compile(rf"重大|严重|遗传|刑事|这[些类样个]|那[些类样个]|上述|以上|以下|下列|目前|现在|当前|\b(?:serious|major|current(?:ly)?|such|drugs?|food|{ELSE.pattern})\b|{ELSE.pattern}", re.I)
 _ALLERGEN = r"食物|食品|药[物品]|青霉素|头孢|磺胺|阿司匹林|麻醉[药剂]?|花粉|花生|坚果|海鲜|虾蟹?|螃蟹|牛奶|乳制品|鸡蛋|小麦|麸质|大豆|芒果|酒精|乳胶|尘螨|粉尘|猫毛|狗毛|紫外线"
