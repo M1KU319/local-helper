@@ -292,6 +292,13 @@ def test_a_code_that_came_is_filled(fill) -> None:
     assert (say, row["basis"]) == ("allow", "said") and not Model.prompts, why
 
 
+@pytest.mark.parametrize("label,value,want", [("Day", "2", "allow"), ("Day", "11", "deny"), ("Month", "11", "allow"), ("Month", "November", "allow"), ("Month", "2", "deny"), ("Year", "1988", "allow")])
+def test_one_part_of_a_birthday(fill, label, value, want) -> None:
+    """生日拆成三格，模型把月看成了日：程序照那一句里的日期再对一次。"""
+    say, why, _ = fill(label, value, "born 2 November 1988", "born 2 November 1988", basis="said", answer={"fits": "yes", "quote": "born 2 November 1988", "asks": "yes"}, more={"group": "Date of birth"})
+    assert say == want and (want == "allow" or "对不上" in why), why
+
+
 PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ" * 3 + "\n-----END OPENSSH PRIVATE KEY-----"
 TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0" * 2
 

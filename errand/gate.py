@@ -1060,6 +1060,8 @@ def fill(a: dict, st: dict) -> dict:
         fits = "unrelated"
     if fits == "yes" and not code and ("@" in value or RUN5.search(CLOCK.sub("年", DATE.sub("年", digits(value)))) and NUMBERS.search(asks_)) and not any(literal(value, b.text, i) for b in bits):
         fits = "against"                                                      # 号码、邮箱差一个字，模型看不出来
+    if fits == "yes" and only and from_ and (which := piece(i, value)) and all(same.pieces(dashed(quoted(from_)))[k] for k in which) and not literal(value, quoted(from_), i):
+        fits = "against"                                                      # 生日拆成几格的：月和日模型会看串
     said, who = by_expert(a["source"]), g["whose"] or "别人"
     of = ("" if not from_ else "用户说的是" if "t_ms" in from_ else f"{from_['id']} 记着的是" if "id" in from_ else "查到的是" if "found" in from_ else "网页上写的是") + (f"「{quoted(from_)}」" if from_ else "")
     if fits != "yes" and ai_wants(label if check and not off else value):
