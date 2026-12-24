@@ -54,7 +54,7 @@ from psycopg import Connection
 from .. import sensitive
 from ..projections import errand as work
 from ..projections.gateway_codes import TURN
-from . import AUDIT_CHECK, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
+from . import AUDIT_CHECK, CHECKLIST, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
     VOICE_MEMO, corrections, ledger, phrase, when
 from .rules import describe, window_text
 from .when import day_time
@@ -714,7 +714,7 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
     return lines
 
 
-_PLACES = {TURN: "对话", work.SAID: "办的事", VOICE_MEMO: "口述备忘", FACT_KIND: "记住的事", HABIT_KIND: "记住的事", AUDIT_CHECK: "检查清单"}
+_PLACES = {TURN: "对话", work.SAID: "办的事", VOICE_MEMO: "口述备忘", FACT_KIND: "记住的事", HABIT_KIND: "记住的事", CHECKLIST: "检查清单"}
 _ELSEWHERE = "在 App 和命令行里打的字"
 
 

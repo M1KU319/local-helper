@@ -691,7 +691,7 @@ def test_said_once_written_once(lh, env, quiet):
 
 def listed_line(lh, c, line: str) -> None:
     """检查清单上添一行，心跳看一遍。"""
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
     Path(lh.settings.checklist).write_text(TEMPLATE.replace("## 清单\n", f"## 清单\n\n- 每小时：{line}\n"))
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
     lh.now = None

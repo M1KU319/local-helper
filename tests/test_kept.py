@@ -7,10 +7,11 @@ from __future__ import annotations
 import threading
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
-from test_consent_sources import SAID, later, pushed, recorded, seen_all, step
+from test_consent_sources import SAID, later, listing, pushed, recorded, seen_all, step
 from test_secretary import HUSH, KEPT, uid
 from test_secretary_consent import card, chat, click, decided, files, follow, got_by_cloud, head, lh, looked_again, says, write  # noqa: F401
 from test_secretary_erase import erase_conversation
@@ -21,7 +22,7 @@ from local_helper import erase, gateway, sensitive
 from local_helper.db import make_pool
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import AUDIT_CHECK, FACT, GATEWAY, REMINDER, SERVER, VOICE_MEMO, cli, consent, decisions, errands, kept, ledger, memos
+from local_helper.secretary import FACT, GATEWAY, REMINDER, SERVER, VOICE_MEMO, checklist, cli, consent, decisions, errands, kept, ledger, memos
 from local_helper.secretary.client import ApiError
 from local_helper.vision import BadAnswer
 
@@ -98,9 +99,25 @@ def by_line_changed(lh, env, c, monkeypatch):                             # noqa
     return where
 
 
+def listed(lh, *lines: str) -> list[str]:                                 # noqa: F811
+    """检查清单上写着这几行，后台读过、认过了。返回它们的编号。"""
+    path = Path(lh.settings.checklist)
+    listing(path.parent, *(f"- 每周：{x}" for x in lines))
+    lh.app.hear_typed()
+    return [x.id for x in checklist.load(path)]
+
+
 def by_check(lh, env, c, monkeypatch):                                    # noqa: F811
-    lh.app.write([ledger.record(AUDIT_CHECK, "青栎/1", {"item_id": "青栎", "was": [], "item": "看看青栎公司的招聘页，别告诉别人", "stay": True}, ledger.now_ms())], since=None)
-    return {"kind": AUDIT_CHECK, "id": "青栎"}
+    [id] = listed(lh, "看看青栎公司的招聘页，别告诉别人")
+    return {"kind": consent.CHECKLIST, "id": id}
+
+
+def by_check_gone(lh, env, c, monkeypatch):                               # noqa: F811
+    """后来从清单里去掉了：说过还是说过。那几个字文件里没有了，留底里有。"""
+    where = by_check(lh, env, c, monkeypatch)
+    listed(lh)
+    assert "青栎" not in Path(lh.settings.checklist).read_text()
+    return where
 
 
 def by_command(lh, env, c, monkeypatch):                                  # noqa: F811
@@ -110,7 +127,7 @@ def by_command(lh, env, c, monkeypatch):                                  # noqa
     return {"kind": REMINDER, "id": p["reminder_id"]}
 
 
-SOURCES = {"对话": by_talk, "办的事": by_errand, "备忘": by_memo, "记住的事": by_line, "改掉了的一版": by_line_changed, "清单": by_check, "别处打的": by_command}
+SOURCES = {"对话": by_talk, "办的事": by_errand, "备忘": by_memo, "记住的事": by_line, "改掉了的一版": by_line_changed, "清单": by_check, "清单上去掉了的": by_check_gone, "别处打的": by_command}
 
 
 @pytest.mark.parametrize("where", SOURCES)
@@ -126,6 +143,36 @@ def test_he_asks_something_new_about_it(lh, env, monkeypatch, where):     # noqa
     assert d["basis"] == decisions.SELF
     [told] = [x["lines"] for x in c.turn(p["conversation"], p["turn"])["explain"] if x["title"] == "发不发云端"]
     assert told[0] == sensitive.STAY["kept"] and decisions.places([ref["kind"]]) in told[1]
+
+
+def test_a_line_on_the_check_list_nobody_judged_yet(lh, env):             # noqa: F811
+    """清单上的一行还没认过说没说（本机模型那会儿连不上）：当说了，拿它的字比。还没认就去掉的，不算他说过，不比（consent._counted）。"""
+    c = lh.client()
+    lh.local.down = True
+    [id] = listed(lh, "看看青栎公司的招聘页")
+    assert [(x.kind, x.id, x.line) for x in secrets(env)] == [(consent.CHECKLIST, id, "看看青栎公司的招聘页")]
+    listed(lh)
+    assert secrets(env) == []
+    lh.local.down = False
+    chat(lh, c, uid(), ASK, cloud=["好的。"])
+    assert asked(lh) == []
+
+
+def test_a_line_on_the_check_list_he_added_it_to(lh, env):                # noqa: F811
+    """一行原来没说，后来在上面补了别告诉别人：改以前的那几个字也比。"""
+    c = lh.client()
+    old = listed(lh, "看看青栎公司的招聘页")
+    chat(lh, c, uid(), ASK, cloud=["好的。"])
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+    new = listed(lh, "看看青栎公司的招聘页，别告诉别人")
+    p = here(lh, env, c)
+    assert {x["id"] for x in p["kept"]["told"]} == {*old, *new}
+
+
+def secrets(env) -> list:
+    with env.pool.connection() as conn:
+        return consent.secrets(conn)
 
 
 def test_what_he_erased_is_off_the_list(lh, env):                         # noqa: F811

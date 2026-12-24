@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import get_args
 
 import httpx
 import pytest
@@ -27,9 +27,9 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, kept, ledger, memory, memos, steps
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, steps
+from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.client import ApiError
-from local_helper.secretary.heartbeat import TEMPLATE
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
 QUIETLY = "我在和青栎公司谈跳槽，这事只有天知地知"          # 三道词都认不出，要问本机模型
@@ -422,15 +422,16 @@ def test_what_he_just_wrote_is_read_before_it_is_sent_again(lh, env):    # noqa:
 
 
 @pytest.mark.parametrize("bad", ["存成了 GB18030", "没有权限读"])
-@pytest.mark.parametrize("which", ["我的习惯", "关于我"])
-def test_a_file_that_cannot_be_read_closes_what_is_open(lh, env, bad, which):          # noqa: F811
+@pytest.mark.parametrize("which", ["我的习惯", "关于我", "检查清单"])
+def test_a_file_that_cannot_be_read_closes_what_is_open(lh, env, tmp_path, bad, which):          # noqa: F811
     """健康开着。文件读不了：里面可能刚写了别发。这一轮、重答都不照开着的办，说清是哪个文件；没有私事的照常发。下一次读成了就恢复，不用他重新点。"""
     c = lh.client()
     c.set_consent("health", True)
     c.remember("habit", "回答短一点")
     c.remember("fact", "他每周二学吉他")
+    listing(tmp_path)
     seen_all(lh, env)
-    path = files(lh)[which == "关于我"]
+    path = {"我的习惯": files(lh)[0], "关于我": files(lh)[1], "检查清单": tmp_path / "检查清单.md"}[which]
     good = path.read_text()
     with memory.locked(env.pool):
         if bad == "没有权限读":
@@ -526,6 +527,21 @@ def test_a_message_goes_by_what_it_was_written_from(lh, env):            # noqa:
     for i, seen in enumerate(({(free, 1), (held, 1)}, {consent.UNCLEAR}, None)):
         told(lh, f"第{i}次说大提琴的事", seen)
         kept_back(asked(lh, env, c, f"第{i}次说大提琴"), "chat.proactive", "大提琴")
+
+
+def test_a_message_that_names_a_source_nobody_knows(lh, env):            # noqa: F811
+    """出处里有一串这一版不认识：空的不碍事，照发；写着东西的说不清，不发。"""
+    c = lh.client()
+
+    def said(text: str, more: list) -> None:
+        told(lh, text, set())
+        with env.pool.connection() as conn:
+            [m] = [m for m in proactive(env, "heartbeat") if m["text"] == text]
+            ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(PROACTIVE, m["message_id"], {**m, "seen": {**m["seen"], "elsewhere": more}}, ledger.now_ms())], 1 << 20)
+    said("周二的吉他课别忘了", [])
+    goes_out(asked(lh, env, c, "吉他课"), PROACTIVE, "吉他课")
+    said("青栎公司那边该回信了", ["a1"])
+    kept_back(asked(lh, env, c, "青栎公司"), PROACTIVE, "该回信了")
 
 
 def goes_out(p: dict, kind: str, word: str) -> None:
@@ -727,7 +743,7 @@ def test_what_the_check_list_says_from_what_may_go(lh, env, tmp_path, beside):  
     chat(lh, c, held := uid(), SAID)
     listing(tmp_path, "- 每小时：大提琴修好了没有")
     if beside.startswith("以前"):
-        told(lh, "青栎公司还没给信", {(held, 1)}, check_id=heartbeat.load_checklist(tmp_path / "检查清单.md")[0].id)
+        told(lh, "青栎公司还没给信", {(held, 1)}, check_id=checklist.load(tmp_path / "检查清单.md")[0].id)
     elif beside.startswith("有一条"):
         held_line(lh, env, c, "habit", "大提琴的事说得短一点" if "提到" in beside else "说话都短一点")
     lh.local.keywords = ["大提琴"]
@@ -765,7 +781,7 @@ def test_a_line_on_the_check_list_he_said_to_keep_in(lh, env, tmp_path, line):  
 
 @pytest.mark.parametrize("now, kept", [("大提琴修好了没有，这件事别告诉别人", True), ("大提琴修好了没有呀", False), ("水电费交了没有，这件事别告诉别人", False)])
 def test_a_line_on_the_check_list_he_added_it_to(lh, env, tmp_path, now, kept):         # noqa: F811
-    """清单上的一行说过一句，他后来在那一行里补上别告诉别人：再看到它的时候起，说过的那句也不发。改的是别的字、换成了另一件事的，照发。"""
+    """清单上的一行说过一句，他后来在那一行里补上别告诉别人：写下起，不等再看到它，说过的那句也不发。改的是别的字、换成了另一件事的，照发。"""
     c = lh.client()
     listing(tmp_path, "- 每小时：大提琴修好了没有")
     lh.local.answers[CHECK] = {"tell": True, "message": "大提琴可以去取了。", "alert": "大提琴"}
@@ -773,17 +789,146 @@ def test_a_line_on_the_check_list_he_added_it_to(lh, env, tmp_path, now, kept): 
     lh.beat(t)
     goes_out(asked(lh, env, c, "大提琴可以"), PROACTIVE, "大提琴可以去取了")
     listing(tmp_path, f"- 每小时：{now}")
-    lh.local.answers[CHECK] = {"tell": False, "message": "", "alert": ""}
-    lh.beat(t + timedelta(hours=1))
     lh.now = None
     p = asked(lh, env, c, "大提琴可以")
-    kept_back(p, PROACTIVE, "大提琴可以") if kept else goes_out(p, PROACTIVE, "大提琴可以去取了")
+    lh.app.hear_typed()
+    for p in (p, asked(lh, env, c, "大提琴可以")) if kept else (asked(lh, env, c, "大提琴可以"),):       # 词认不出的，后台认完以前也当没认过
+        kept_back(p, PROACTIVE, "大提琴可以") if kept else goes_out(p, PROACTIVE, "大提琴可以去取了")
+
+
+@pytest.mark.parametrize("line, words", [("大提琴修好了没有，别告诉别人", True), ("以后健康的事别发云端", True), ("大提琴修好了没有，只有天知地知", False), ("大提琴修好了没有", None)])
+def test_a_line_he_just_wrote_on_the_check_list(lh, env, tmp_path, monkeypatch, line, words):        # noqa: F811
+    """半夜在清单上写了一行，心跳没看过，马上在 App 里问：词认得出别往外说的，开着的授权当场停；认不出的，后台问过本机模型以前开着的都不算数，说清为什么，问过了照它说的。
+    这时候问“他有没有说过别往外说的”，数得到清单。没有私事的照常发。"""
+    c = lh.client()
+    c.set_consent("health", True)
+    lh.local.answers[HUSH] = says("天知地知")
+    lh.now = datetime.now().astimezone().replace(hour=22, minute=30)
+    hear, go = checklist.hear, threading.Event()
+    monkeypatch.setattr(checklist, "hear", lambda app: go.is_set() and hear(app))             # 后台慢一步
+    seen_all(lh, env)
+    assert ever(env) is None
+    listing(tmp_path, f"- 每周：{line}")
+    chat(lh, c, conv := uid(), "我的降压药还剩几天")
+    p = head(env, conv, 1)
+    if words:
+        assert set(grants(lh).values()) == {None} and "你在检查清单里写到发不发云端" in next(x["why"] for x in c.consent() if x["topic"] == "health")
+    else:
+        assert grants(lh)["health"] is True and "检查清单上有一行还没看完" in p["sensitive"]["wait_why"]
+    assert "检查清单" in ever(env)
+    chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
+    go.set()
+    seen_all(lh, env)
+    lh.app.hear_typed()
+    assert ever(env) == (None if words is None else "检查清单") and proactive(env, "heartbeat") == []
+    if words is None:
+        chat(lh, c, uid(), "我的降压药还剩几天", cloud=["三天。"])
+    else:
+        assert grants(lh)["health"] is None
+
+
+def test_a_line_on_the_check_list_written_before_he_opened_it(lh, env, tmp_path, monkeypatch):      # noqa: F811
+    """先在清单上写了别发云端，还没读到，他又亲手点开了健康：后点的算数，开着，照发。那一行照样算他说过。"""
+    c = lh.client()
+    monkeypatch.setattr(checklist, "hear", lambda app: None)
+    listing(tmp_path, "- 每周：以后健康的事别发云端")
+    time.sleep(0.01)
+    c.set_consent("health", True)
+    chat(lh, c, uid(), "我的降压药还剩几天", cloud=["三天。"])
+    assert grants(lh)["health"] is True and ever(env) == "检查清单"
+
+
+def test_a_line_on_the_check_list_with_the_model_down(lh, env, tmp_path):             # noqa: F811
+    """本机模型连不上：清单上词认不出的一行一直算没认过，开着的都不算数；看清单也不看它。连上了，后台补认。"""
+    c = lh.client()
+    c.set_consent("health", True)
+    lh.local.answers[CHECK] = {"tell": True, "message": "大提琴可以去取了。", "alert": "大提琴"}
+    lh.local.down = True
+    listing(tmp_path, "- 每小时：大提琴修好了没有")
+    lh.app.hear_typed()
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+    files_read = checklist.unread(lh.app.memory_files(), tmp_path / "检查清单.md")
+    with env.pool.connection() as conn:
+        assert (files_read, consent.sendable(conn, [])["health"]["send"], consent.now(conn)["health"]["send"]) == ([], None, True)
+    assert ever(env) == "检查清单" and proactive(env, "heartbeat") == []
+    lh.local.down = False
+    lh.app.hear_typed()
+    with env.pool.connection() as conn:
+        assert consent.sendable(conn, [])["health"]["send"] is True
+    assert ever(env) is None
+
+
+def test_a_line_on_the_check_list_changed_or_taken_away(lh, env, tmp_path):           # noqa: F811
+    """同样的几个字认一次，改了别的字再认一次。还没认就去掉了的不用认，写回来再认；认过说了的，去掉了也算。"""
+    c, path = lh.client(), tmp_path / "检查清单.md"
+    c.set_consent("health", True)
+    lh.local.answers[HUSH] = says("天知地知")
+
+    def waits() -> bool:
+        assert checklist.unread(lh.app.memory_files(), path) == []
+        with env.pool.connection() as conn:
+            return consent.sendable(conn, [])["health"]["wait"] is not None
+    listing(tmp_path, "- 每小时：大提琴修好了没有")
+    lh.app.hear_typed()
+    n = len(lh.local.asked(HUSH))
+    listing(tmp_path, "- 每天：大提琴修好了没有", "- 每天：大提琴修好了没有")
+    lh.app.hear_typed()
+    assert n == 1 == len(lh.local.asked(HUSH)) and not waits()
+    lh.local.down = True                                                          # 后台认不成：看得到没认完的样子
+    listing(tmp_path, "- 每天：大提琴修好了没有，只有天知地知")
+    assert waits() and waits()
+    listing(tmp_path)
+    assert not waits() and ever(env) is None
+    listing(tmp_path, "- 每天：大提琴修好了没有，只有天知地知")
+    assert waits()
+    lh.local.down = False
+    lh.app.hear_typed()
+    assert len(lh.local.asked(HUSH)) == n + 1 and grants(lh)["health"] is None
+    path.unlink()
+    assert not waits() and ever(env) == "检查清单"
+
+
+@pytest.mark.parametrize("line, asks", [("以后健康的事别发云端", 0), ("大提琴修好了没有，只有天知地知", 1)])
+def test_a_line_on_the_check_list_written_again(lh, env, tmp_path, line, asks):      # noqa: F811
+    """清单上说了别往外发的一行，他后来点开了健康，去掉那一行又写回来：是又说了一遍，再停一次，不用再问本机模型。只是去掉，点开的不动，说过还是说过。"""
+    c = lh.client()
+    lh.local.answers[HUSH] = says("天知地知")
+
+    def on(*lines: str) -> bool | None:
+        listing(tmp_path, *lines)
+        lh.app.hear_typed()
+        return grants(lh)["health"]
+    c.set_consent("health", True)
+    assert on(f"- 每周：{line}") is None
+    c.set_consent("health", True)
+    assert on(f"- 每天：{line}") is True                                            # 只改了多久看一次
+    assert on() is True and ever(env) == "检查清单"
+    assert on(f"- 每周：{line}") is None and len(lh.local.asked(HUSH)) == asks
+
+
+@pytest.mark.parametrize("above", ["这里的事都别发到云端", "- 每天：大提琴修好了没有"])
+def test_a_line_above_the_check_list(lh, env, tmp_path, above):          # noqa: F811
+    """他写在「## 清单」上面的一行：不看它，也不当没看见。告诉他第几行，改好以前开着的授权都不算数。空行、整行用 %% 关掉的不碍事。"""
+    c, path = lh.client(), tmp_path / "检查清单.md"
+    c.set_consent("health", True)
+    path.write_text(f"\n%% 随手记的 %%\n{above}\n{TEMPLATE}")
+    chat(lh, c, conv := uid(), "我的降压药还剩几天")
+    assert "检查清单.md 没读成" in head(env, conv, 1)["sensitive"]["wait_why"] and grants(lh)["health"] is True
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+    assert "第 3 行写在「## 清单」上面，我不看，要看的写到下面去" in proactive(env, "job_failed")[0]["text"]
+    path.write_text(f"\n%% 随手记的 %%\n{TEMPLATE}")
+    chat(lh, c, uid(), "我的降压药还剩几天", cloud=["三天。"])
 
 
 def test_a_line_on_the_check_list_he_wrote_wrong(lh, env, tmp_path):     # noqa: F811
-    """清单里有一行写错了，说的那一句抄着那一行：不发。"""
+    """清单里有一行写错了：里面说没说别往外发认不了，开着的授权都不算数；心跳说的那一句抄着那一行：不发。"""
     c = lh.client()
+    c.set_consent("health", True)
     listing(tmp_path, "青栎公司给信了没有")
+    chat(lh, c, conv := uid(), "我的降压药还剩几天")
+    assert "检查清单.md 没读成" in head(env, conv, 1)["sensitive"]["wait_why"] and grants(lh)["health"] is True
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
     lh.now = None
     assert "「青栎公司给信了没有」看不懂" in proactive(env, "job_failed")[0]["text"]

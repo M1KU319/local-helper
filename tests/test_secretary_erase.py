@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 from conftest import ms, note
-from late import Job, stop
+from late import Job, everywhere, stop
+from test_erase import fake_screenpipe
 from test_secretary import ASKED, FOLLOWUP, INFERRED, Lh, uid
 
 from local_helper import erase
@@ -544,7 +545,7 @@ def test_turn_sent_then_erased_while_the_cloud_answers(lh, env):
 def test_check_in_flight_uses_content_erased_with_turns(lh, env, tmp_path):
     """心跳看清单在等本地模型判断时，带 --turns 删掉它查到的一帧：这一次作废，不发消息、不推送、不留底。"""
     from test_secretary import CHECK
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
     c = lh.client()
     c.push_token("ab" * 32)
     screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
@@ -601,7 +602,7 @@ def test_turn_right_after_an_erase_reads_no_erased_frame(lh, env):
 def test_check_message_and_its_record_are_one_write(lh, env, tmp_path):
     """看清单要说的：消息和留底同一批写（要么都有，要么都没有），推送在写成之后才发。"""
     from test_secretary import CHECK
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
     c = lh.client()
     c.push_token("ab" * 32)
     (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n"))
@@ -700,13 +701,13 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
     这一次查资料查不到它：拦住它的只有“读过的消息”这一查。"""
     from test_secretary import CHECK
     from local_helper.secretary import AUDIT_CHECK, PROACTIVE, consent, ledger
-    from local_helper.secretary.heartbeat import TEMPLATE, load_checklist
+    from local_helper.secretary.checklist import TEMPLATE, load
     env.w.upload([{"source": "iphone:health", "kind": "health.sample", "ext_id": "h1", "t_event_ms": ms("2026-12-01T08:00:00"),
                    "payload": {"type": "heart_rate", "value": 62}}])
     sample = env.scalar("SELECT seq FROM records WHERE ext_id = 'h1'")
     path = tmp_path / "检查清单.md"
     path.write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：心率怎么样\n"))
-    (item,) = load_checklist(path)
+    (item,) = load(path)
     t0 = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
     t0_ms, mid = int(t0.timestamp() * 1000), uid()
     lh.app.write([ledger.record(PROACTIVE, mid, {"conversation_id": INBOX, "message_id": mid, "text": "心率 62，暗号甲乙丙。",
@@ -724,6 +725,72 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND payload::text LIKE %s", "%暗号甲乙丙%") == 0
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL"
                       " AND payload->>'problem' = 'job:check'") == 1
+
+
+# ───────────── 检查清单上的一行：那几个字记在 audit.typed 里 ─────────────
+
+def on_the_list(tmp_path, *lines: str) -> None:
+    from local_helper.secretary.checklist import TEMPLATE
+    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n" + "".join(f"- 每小时：{x}\n" for x in lines)))
+
+
+def test_a_line_on_the_check_list_is_erased_with_everything_said_from_it(lh, env, tmp_path):
+    """他在清单上写过一行，看过、说过话，后来去掉了。按时间段删碰到它的随便哪一版：每一版、看它的留底、说的话都没了，哪儿都找不到那几个字。
+    别的一行、只删屏幕记录的窗，不动它。"""
+    from test_secretary import CHECK
+    from local_helper.secretary import consent
+    lh.local.answers[CHECK] = {"tell": True, "message": "青栎公司还没回信。", "alert": "青栎公司"}
+    on_the_list(tmp_path, "青栎公司给信了没有，别告诉别人")
+    lh.beat(datetime.now().astimezone().replace(hour=12))
+    on_the_list(tmp_path, "快递到了没有")
+    lh.app.hear_typed()
+    assert set(everywhere(env, ["青栎"], tmp_path)) >= {"records.payload"}
+    now = datetime.now(timezone.utc)
+    assert preview(env, erase.Scope(now - timedelta(hours=1), source="mac:screen"))["lines"] == {"erased": 0, "listed": 0}
+    first = env.scalar("SELECT min(t_event) FROM records WHERE kind = 'audit.typed' AND payload->>'line' LIKE '青栎%%'")
+    scope = erase.Scope(first, first + timedelta(milliseconds=1))                            # 只碰到头一版
+    rep = preview(env, scope)
+    assert rep["lines"] == {"erased": 1, "listed": 0} and "检查清单上的：1 行" in erase.text(rep) and "还写在" not in erase.text(rep)
+    lh.wait(lambda: not lh.app.pusher.tasks)
+    erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe([]))
+    env.project()
+    assert everywhere(env, ["青栎"], tmp_path) == {}
+    lh.app.hear_typed()
+    with env.pool.connection() as conn:
+        assert [p["line"] for p in consent._lines(conn).values()] == ["快递到了没有"] and consent.ever(conn, "") is None
+    assert everywhere(env, ["青栎"], tmp_path) == {}
+
+
+def test_a_line_still_on_the_check_list_is_read_again(lh, env, tmp_path):
+    """还写在清单上的一行，按时间段删：预演说清文件不动、又会记下来。删完再读到，照样记下、照样算他说过，不报错。"""
+    from local_helper.secretary import consent
+    on_the_list(tmp_path, "青栎公司给信了没有，别告诉别人")
+    lh.app.hear_typed()
+    scope = erase.Scope(datetime.now(timezone.utc) - timedelta(hours=1), source="secretary")
+    assert "其中 1 行还写在 检查清单.md 里" in erase.text(preview(env, scope))
+    seq = run(env, lh, scope)["seq"]
+    lh.app.hear_typed()
+    assert env.scalar("SELECT min(seq) FROM records WHERE erased_by IS NULL AND payload::text LIKE '%%青栎%%'") > seq
+    with env.pool.connection() as conn:
+        assert consent.ever(conn, "") == "检查清单"
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND payload->>'reason' = 'job_failed'") == 0
+
+
+def test_a_line_erased_while_the_model_reads_it(lh, env, tmp_path):
+    """后台正在问本机模型那一行说没说别往外说，这几秒里它被删了：答案不写，那几个字没有跟着写回来。"""
+    from test_secretary import HUSH
+    on_the_list(tmp_path, "青栎公司给信了没有，只有天知地知")
+    path = tmp_path / "检查清单.md"
+
+    def erased(prompt: str) -> dict:
+        path.unlink()
+        erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime.now(timezone.utc) - timedelta(hours=1), source="secretary"), by="测试", screenpipe=None)
+        return {"says": "没有"}
+    lh.local.answers[HUSH] = erased
+    lh.app.hear_typed()
+    lh.app.hear_typed()
+    assert lh.local.asked(HUSH) and everywhere(env, ["青栎"], tmp_path) == {}
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND payload->>'reason' = 'job_failed'") == 0
 
 
 # ───────────── 从被删的东西建的提醒，在别处的对话里改过、问过 ─────────────
