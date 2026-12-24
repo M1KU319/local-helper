@@ -13,7 +13,7 @@
 //
 // 什么时候才动网页：
 //   · 关卡放行一次就给一个号（pass，钩子加进这一次调用的参数里，模型看不见）。open、fill、click、ask_expert 动手以前拿号去 gate.jsonl 里找那一行：
-//     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做。
+//     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做；真要动网页了再记一行（hand），没点上的再记一行（missed）。
 //   · 那一行里记着关卡看的是哪一页、哪个东西（saw）。动手以前在网页上再看一眼，不是那一页、那个东西了就不动；停下来问过他的，
 //     整张清单、焦点、弹出来的框也要和他看的时候一样。
 //   · 动网页的一个一个来。他按了停，或者点一下到了 LOAD 毫秒，这一次就作废（alive 变成 false）：它后面的每一步先看自己作废没有，
@@ -192,15 +192,17 @@ const inTurn = (run) => (args, { signal }) => {
     const over = () => { if (alive()) turn++; };
     const stopped = new Promise((_, no) => signal.addEventListener('abort', () => { over(); no(new Error('停下了。做到哪一步不知道，先 look。')); }, { once: true }));
     stopped.catch(() => {});
-    try { return await Promise.race([run(args, { alive, step, over }), stopped]); } finally { over(); }
+    const note = (what) => fs.appendFileSync(RUN + '/used.jsonl', JSON.stringify({ pass: args.pass, [what]: Date.now() }) + '\n');
+    try { return await Promise.race([run(args, { alive, step, over, note }), stopped]); } finally { over(); }
   });
   line = go.catch(() => {});
   return go;
 };
 
 // 在网页上动一下：没作废才动。landed：真动了的那一刻记一笔，这时候已经作废了也记（只记不碰网页）
-function touch({ alive, step }, act, landed = () => {}) {
+function touch({ alive, step, note }, act, landed = () => {}) {
   if (!alive()) throw new Gone('停下了。');
+  note('hand');
   hand = act().then(landed);
   return step(hand);
 }
@@ -288,7 +290,7 @@ async function press(ref, now, landed) {
   try { await touch(now, () => at(ref).click({ timeoutMs: PRESS }), landed); return true; } catch (e) {
     const said = String(e?.message ?? e);
     if (e instanceof Gone) throw e;
-    if (said.includes('Call log') && !said.includes('performing click action') && said.length < 4000) throw new Error(`没点上（${whole(said.split('\n')[0], 200)}）。先 look 看现在的页面。`);
+    if (said.includes('Call log') && !said.includes('performing click action') && said.length < 4000) { now.note('missed'); throw new Error(`没点上（${whole(said.split('\n')[0], 200)}）。先 look 看现在的页面。`); }
     return false;
   }
 }
@@ -309,7 +311,7 @@ async function fill(args, now) {
   const got = pick ? value : item(i.role, i.role === 'radio' ? i.choice : '', await step(seeing(loc))).value;
   if (!pick) {
     state.front = await step(front(tab));
-    if (!got && value !== '不勾') { state.filled.pop(); throw new Error(`没填进去：「${called}」还是空的。`); }
+    if (!got && value !== '不勾') { state.filled.pop(); save(); throw new Error(`没填进去：「${called}」还是空的。`); }
     Object.assign(f, { value: got || value, read: got });
     i.value = got;
     if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';

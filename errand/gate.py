@@ -1085,12 +1085,15 @@ def waiting() -> list[dict]:
 
 
 def begun(g: dict) -> bool:
-    """这一次放行，浏览器工具已经用掉、动手了（used.jsonl）。"""
+    """这一次放行，浏览器工具已经拿去做了（used.jsonl）。"""
     return "pass" in g and any(x["pass"] == g["pass"] for x in rows("used.jsonl"))
 
 
 def half(g: dict) -> dict | None:
-    """动手以后断了的一次：做成没有不知道的，总账那一条要添的几样（late）；要填的格子里还没有落下字的是没做成，None。"""
+    """没做完的一次：动过网页、做成没有不知道的，总账那一条要添的几样（late）。None 是没做成：还没动网页就停了、报错了，点的那一下没点上，要填的格子里没有落下字。"""
+    marks = {k for x in rows("used.jsonl") if x["pass"] == g.get("pass") for k in x}
+    if "hand" not in marks or "missed" in marks:
+        return None
     if g["tool"] != "fill":
         return {"late": True}
     f = next((x for x in load("state.json").get("filled", []) if x["id"] == g["id"]), None)
@@ -1098,11 +1101,11 @@ def half(g: dict) -> dict | None:
 
 
 def refused(answer: str | None = None) -> None:
-    """他说下一句（answer）、或者结束时，还没做的：问了没点头的，记他没点头，这一件从此可以再问；动手以后断了的见 half。"""
+    """他说下一句（answer）、或者结束时，还没做的：问了没点头的，记他没点头，这一件从此可以再问；拿去做了、断了的见 half。"""
     did = {r["id"] for r in rows("after.jsonl")}
     for g in [g for g in rows("gate.jsonl") if g["id"] not in did and (g["decision"] == "ask" or begun(g))]:
         cut = begun(g)
-        late, error = cut and half(g), "做到一半断了"
+        late, error = half(g), "做到一半断了"
         add("after.jsonl", {"id": g["id"]} | ({} if late else {"failed": error} if cut else {"refused": True}))
         if g["tool"] != "ask_expert":
             step(g, "done", **late) if late else step(g, "failed", error=error) if cut else step(g, "refused", answer=answer)
@@ -1215,7 +1218,7 @@ def main(d: dict) -> None:
             after(d)
         case "PostToolUseFailure":                             # 放行了、没做成；不算他没点头
             g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None)
-            late = g and d.get("is_interrupt") and begun(g) and half(g)                          # 动手以后他按了停
+            late = g and half(g)                               # 他按了停、报错了，可是已经动过网页
             add("after.jsonl", {"id": d["tool_use_id"]} | ({} if late else {"failed": d["error"]}))
             if g:
                 step(g, "done", **late) if late else step(g, "failed", error=d["error"])

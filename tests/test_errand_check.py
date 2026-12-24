@@ -378,7 +378,7 @@ def test_he_stopped_it_after_the_nod(run: Run, told: bool) -> None:
     form(run)
     stop = lambda: run.hook("PostToolUseFailure", tool_name="mcp__errand__click", tool_input=run.given, tool_use_id=f"t{run.n}", error="停了", is_interrupt=True)      # noqa: E731
     assert run.pre("click", {"ref": "e9"})[0] == "ask"
-    (run.d / "used.jsonl").write_text(json.dumps({"pass": run.given["pass"], "t": 1}) + "\n")
+    (run.d / "used.jsonl").write_text("".join(json.dumps({"pass": run.given["pass"], k: 1}) + "\n" for k in ("t", "hand")))
     if told:
         stop()
     say = run.hook("Stop")["systemMessage"]

@@ -1174,18 +1174,18 @@ def test_what_is_known_waits_for_its_marks(run: Run) -> None:
 
 
 def test_a_fill_he_stopped_half_way(run: Run) -> None:
-    """填到一半他按了停：字已经落进格子的，记成做没做成不知道；没落进去的，没做成。钩子来没来都一样。"""
+    """填到一半停了：字已经落进格子的，记成做没做成不知道；没落进去的，没做成。钩子来没来、是他按的停还是报错，都一样。"""
     run.put("e1", T, "姓").put("e2", T, "名")
-    for n, (landed, told) in enumerate([(True, True), (True, False), (False, True), (False, False)], 1):
+    for n, (landed, told) in enumerate([(True, {"is_interrupt": True}), (True, {"is_interrupt": False}), (True, None), (False, {"is_interrupt": True}), (False, None)], 1):
         ref, on = ("e1", "姓") if landed else ("e2", "名")
         assert run.pre("fill", {"ref": ref, "value": "ZHANG", "basis": "about_me", "source": "f1"})[0] == "allow"
         with (run.d / "used.jsonl").open("a") as f:
-            f.write(json.dumps({"pass": run.given["pass"], "t": 1}) + "\n")
+            f.write("".join(json.dumps({"pass": run.given["pass"], k: 1}) + "\n" for k in ("t", "hand")))
         id = f"t{run.n}"
         if landed:
             run.state["filled"].append({"id": id, "key": f"基本信息|{on}", "page": "基本信息", "url": run.state["url"], "group": "", "label": on, "value": "ZHANG", "was": "", "read": None, "call": run.given, "t": 1})
         if told:
-            run.hook("PostToolUseFailure", tool_name="mcp__errand__fill", tool_input=run.given, tool_use_id=id, error="停下了", is_interrupt=True)
+            run.hook("PostToolUseFailure", tool_name="mcp__errand__fill", tool_input=run.given, tool_use_id=id, error="停下了", **told)
         run.hook("UserPromptSubmit", prompt="看看", submitted_prompt="看看", prompt_id=f"s########{n}")
         p = last(id)
         assert (p["state"], p.get("late"), p.get("cell")) == (("done", True, f"基本信息|{on}") if landed else ("failed", None, None)), (landed, told, p)
