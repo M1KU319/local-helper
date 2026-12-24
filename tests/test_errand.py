@@ -95,7 +95,7 @@ class Model(BaseHTTPRequestHandler):
     answer = None
     press: dict = {}
     brake: dict = {}
-    DOES = {"next": "下一步|继续|Next|Continue", "submit": "提交|交表|报名|预约|Submit", "send": "发送|Send", "delete": "删|撤销|退订|Revoke|Delete", "sign": "签", "register": "注册", "login": "登录", "save": "保存"}
+    DOES = {"next": "下一步|继续|Next|[Cc]ontinue", "submit": "提交|交表|报名|预约|Submit", "send": "发送|Send", "delete": "删|撤销|退订|Revoke|Delete", "sign": "签", "register": "注册", "login": "登录", "save": "保存|Save"}
 
     @staticmethod
     def plain(text: str) -> dict:

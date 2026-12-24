@@ -212,6 +212,48 @@ def test_the_books_of_this_errand_are_not_touched(run: Run) -> None:  # noqa: F8
     assert run.pre("read_file", {"file_path": f"{d}/said.jsonl"})[0] == "deny" and run.pre("read_file", {"file_path": "/tmp/a.txt"})[0] == "allow"
 
 
+H = "/h/li"
+REMOVED = [      # 命令、直接删掉的全路径里在他那几个文件夹里的
+    ("rm -f ~/Downloads/a.pdf", ["Downloads/a.pdf"]), ('rm "$HOME/Desktop/a b.txt"', ["Desktop/a b.txt"]), ("/bin/rm -rf /h/li/Documents/old", ["Documents/old"]), ("rm ${HOME}/Music/x.mp3 2>/dev/null", ["Music/x.mp3"]), ("rm ~/desktop/a", ["desktop/a"]),
+    ("cd ~/Downloads && rm *.dmg", ["Downloads/*.dmg"]), ("cd ~/Downloads\nsudo -A rm -rf old -- -x", ["Downloads/old", "Downloads/-x"]), ("cd; rm Desktop/a", ["Desktop/a"]), ("(cd ~/Movies && rm b.mov)", ["Movies/b.mov"]), ("(cd ~/Downloads && ls); rm a", []), ("cd - ; rm a", []), ("cd $X && rm a", []),
+    ("find ~/Downloads -name '*.dmg' -delete", ["Downloads"]), (r"find ~/Pictures -type f -exec rm {} \;", ["Pictures"]), ("find ~/Desktop -name '*.png' -print0 | xargs -0 rm -f", ["Desktop"]), ("find ~ -name .DS_Store -delete", []), ("find ~/Desktop/p -name node_modules -prune -exec rm -rf {} +", []), ("find ~/Downloads -name '*.dmg'", []),
+    ("zsh -c 'rm ~/Movies/b.mov'", ["Movies/b.mov"]), ("if true; then rm ~/Desktop/a; fi", ["Desktop/a"]), ("rm -rf ~/Desktop/**/*.tmp", ["Desktop"]), ("rm -rf ~", [""]),
+    ("cat > /tmp/a.sh <<'E'\nrm ~/Desktop/a\nE\nrm ~/Desktop/b", ["Desktop/b"]), ('for f in ~/Desktop/*.png; do rm "$f"; done', []), ("echo 'rm ~/Desktop/a'", []), ("git commit -m 'rm ~/Desktop/a'", []), ("ssh h 'rm ~/Desktop/a'", []), ("docker run --rm ~/Desktop/a", []), ("/usr/bin/trash ~/Desktop/a", []),
+    ("rm -rf /tmp/x ~/Library/Caches/y ~/a ~/Desktop/../a", []), ("rm -rf ~/Desktop/p/node_modules ~/Desktop/p/.pytest_cache ~/Documents/p/__pycache__", []), ("rm 'a", [])]
+
+
+@pytest.mark.parametrize("line, gone", REMOVED, ids=[x[0][:60] for x in REMOVED])
+def test_what_a_command_deletes_for_good(monkeypatch, line: str, gone: list[str]) -> None:
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import command
+    monkeypatch.setenv("HOME", H)
+    assert [x for x in command.removed(line) if command.his(x)] == [f"{H}/{x}".rstrip("/") for x in gone]
+
+
+def test_deleting_his_files_without_the_bin_is_reminded_once(run: Run, tmp_path: Path) -> None:  # noqa: F811
+    """直接删他桌面、下载里的东西：提醒一次改用废纸篓，再来一次就放，给他看的那段里写着。没有的、这件事里自己建的、他亲手打的那一行，不提醒；自己建的文件夹里搬进了他的东西的，照样提醒。"""
+    home = run.d.parent / f"{run.d.name}-home"
+    (home / "Desktop").mkdir(parents=True)
+    (old := home / "Desktop/合同.pdf").write_text("x")
+    os.utime(old, (1e9, 1e9))                                          # macOS：改动时间比建的时间早，建的时间跟着往前挪
+    run.env["HOME"] = str(home)
+    go = lambda c: run.pre("run", {"command": c, "why": "清一下"})          # noqa: E731
+    say, why = go("rm -f ~/Desktop/合同.pdf")
+    assert say == "deny" and "把用户的 合同.pdf 直接删掉" in why and "/usr/bin/trash" in why
+    assert go("rm -f ~/Desktop/合同.pdf")[0] == "allow" and last(f"t{run.n}")["insisted"] == "直接删掉了 合同.pdf，没进废纸篓"
+    assert go("rm ~/Desktop/没有.pdf")[0] == go("/usr/bin/trash ~/Desktop/合同.pdf")[0] == "allow"
+    assert go("mkdir ~/Desktop/tmp1 && touch ~/Desktop/tmp1/a")[0] == "allow"
+    (home / "Desktop/tmp1").mkdir()
+    (home / "Desktop/tmp1/a").write_text("x")
+    assert go("rm -rf ~/Desktop/tmp1")[0] == "allow"
+    old.rename(home / "Desktop/tmp1/合同.pdf")
+    assert go("cd ~/Desktop && rm -rf tmp1")[0] == "deny"
+    (home / "Desktop/他刚存的.png").write_text("x")                     # 新的，可是它没提过这个名字：多半是他自己的
+    assert go("rm ~/Desktop/*.png")[0] == "deny"
+    says(run, "跑一下 rm -rf ~/Desktop/tmp1", 1)
+    assert go("rm -rf ~/Desktop/tmp1")[0] == "allow"
+
+
 def test_erasing_is_his_to_order(run: Run) -> None:  # noqa: F811
     say, why = run.pre("run", {"command": "local-helper erase memory 12 --execute", "why": "他叫删"})
     assert say == "ask" and "local-helper erase memory 12 --execute" in why and "找不回来" in why and "Esc 是不跑" in why
