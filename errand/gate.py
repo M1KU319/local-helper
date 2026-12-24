@@ -2152,14 +2152,6 @@ def after(d: dict) -> None:
     say(d, None if ours else shown, "\n".join(x for x in (stuck(g) if back else "", gone) if x), tool)
     if paged and not late:
         keep(g, shown)
-    if not g or name in (*FREE, EXPERT):
-        sent()
-        return
-    f = next(x for x in st["filled"] if x["id"] == g["id"]) if g["tool"] == "fill" else None
-    did = next(({k: v for k, v in x.items() if k in DID.get(g["tool"], ())} for x in rows("did.jsonl") if x["pass"] == g["pass"]), {})
-    if did.get("output") and command.prints(g["input"]["command"]):
-        did["output"] = "〔从钥匙串里打出来的，不记〕"
-    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"typed": altered(f), "exact": False} if f and altered(f) else {}), **did, **({"late": True} if late else {}), **({"left": True} if left else {}))      # late：网页一直没回话，点上没有不知道；命令还在跑
     sent()
 
 
@@ -2175,6 +2167,8 @@ def missed(d: dict, error: str) -> None:
         step(g, "done", **late) if late else step(g, "failed", error=error)
         sent()
 
+    if g and name not in (*FREE, EXPERT):                       # 先记总账，再写做完了：记不进去的（钥匙串读不出来），收尾时（refused）看得出还没记
+        step(g, "done", **ended_as(g, st), **({"late": True} if late else {}), **({"left": True} if left else {}))      # late：网页一直没回话，点上没有不知道；命令还在跑
 
 def sent() -> None:
     """做完了的：送不进去就先留着，下一步以前再送（那时还不行就拦下）。"""
@@ -2187,6 +2181,15 @@ def sent() -> None:
 def same_thing(g: dict) -> tuple:
     """是不是同一件：打开同一个网址、同一页同一格填同一个值（传同一个文件）、同一页按同样字的东西、跑同一条命令。"""
     a, here = g["input"], (g["at"].get("page"), g["at"].get("group"), g.get("name"))
+def ended_as(g: dict, st: dict) -> dict:
+    """做完的一步，总账那一条要添的：填上去的值，工具写下的结果。"""
+    f = next(x for x in st["filled"] if x["id"] == g["id"]) if g["tool"] == "fill" else None
+    did = next(({k: v for k, v in x.items() if k in DID.get(g["tool"], ())} for x in rows("did.jsonl") if x["pass"] == g["pass"]), {})
+    if did.get("output") and command.prints(g["input"]["command"]):
+        did["output"] = "〔从钥匙串里打出来的，不记〕"
+    return ({"value": f["value"], "cell": f["key"]} if f else {}) | ({"typed": altered(f), "exact": False} if f and altered(f) else {}) | did
+
+
     return g["tool"], *{"open": lambda: (a["url"],), "run": lambda: (a["command"],), "fill": lambda: (*here, a["value"]), "upload": lambda: (*here, a["path"]), "answer": lambda: (g["message"], a["ok"]), "ask_expert": tuple}.get(g["tool"], lambda: here)()
 
 
@@ -2213,9 +2216,18 @@ def half(g: dict) -> dict | None:
 
 
 def refused(answer: str | None = None) -> None:
-    """他说下一句（answer）、或者结束时，还没做的：问了没点头的，记他没点头，这一件从此可以再问；拿去做了、断了的见 half。"""
-    did = {r["id"] for r in rows("after.jsonl")}
-    for g in [g for g in rows("gate.jsonl") if g["id"] not in did and (g["decision"] == "ask" or begun(g))]:
+    """他说下一句（answer）、或者结束时，还没做的：问了没点头的，记他没点头，这一件从此可以再问；拿去做了、断了的见 half。做完了、总账里最后一版还是「正在做」的，照工具写下的结果（did.jsonl）补一版。"""
+    after, did = {r["id"]: r for r in rows("after.jsonl")}, {r["pass"] for r in rows("did.jsonl")}
+    now_ = {r["ext_id"]: r["payload"]["state"] for r in rows("ledger.jsonl") if r["kind"] == "errand.step"}
+    for g in rows("gate.jsonl"):
+        r = after.get(g["id"])
+        if now_.get(f"{RUN.name}/{g['id']}") == "doing" and (r or g.get("pass") in did):
+            step(g, "failed", error=r["failed"]) if r and "failed" in r else step(g, "done", **ended_as(g, load("state.json")), **({"late": True} if r and "late" in r else {}))
+            if not r:
+                add("after.jsonl", {"id": g["id"]})
+            continue
+        if r or not (g["decision"] == "ask" or begun(g)):
+            continue
         cut = begun(g)
         late, error = half(g), "做到一半断了"
         add("after.jsonl", {"id": g["id"]} | ({"late" if late else "failed": error} if late or cut else {"refused": True}))

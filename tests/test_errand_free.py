@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 import pytest
 from test_errand import ABOUT, ERRAND, POST, S, SITE, T, Inbox, Model, Run, empty, form_item, gate, inbox, last, run, says  # noqa: F401
+from test_errand_password import Fakes, fakes  # noqa: F401
 
 SAID = f"帮我在 https://{SITE}/ 办好这件事"
 OTHER = "ads.example.net"
@@ -599,3 +600,25 @@ def test_the_password_he_said_is_gone_everywhere(run: Run, typed: str, said: str
 def test_keys_are_scrubbed_too(run: Run) -> None:  # noqa: F811
     run.pre("run", {"command": "curl -H 'Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789' https://api.example/x", "why": "查"})
     assert "ghp_abcdef" not in (run.d / "ledger.jsonl").read_text() and "https://api.example/x" in last("t1")["command"]
+
+
+@pytest.mark.parametrize("again", ["说了下一句", "退出"])
+def test_the_vault_cannot_be_read_for_a_while(run, fakes, again: str) -> None:  # noqa: F811
+    """secrets-15：一步做完的时候钥匙串正好读不出来，「做完了」没记进总账：读得出来以后补上，不会一直停在「正在做」。"""
+    run.env["ERRAND_BIN"] = str(fakes.bin)
+    fakes.keep(f"https://{SITE}|lu@example.com", "Right-pass-1")
+    did = lambda r: (run.d / "did.jsonl").open("a").write(json.dumps(r) + "\n")          # noqa: E731
+    did({"pass": "zz", "from": "keychain", "origin": f"https://{SITE}", "account": "lu@example.com"})
+    assert run.pre("open", {"url": f"https://{SITE}/x"})[0] == "allow"
+    did({"pass": run.given["pass"]})
+    fakes.broken()
+    assert run.gate("PostToolUse", tool_name="mcp__errand__open", tool_input=run.given, tool_use_id=f"t{run.n}", tool_response={"llmContent": [{"text": "做了：打开了"}]}).returncode
+    state = lambda: [r["payload"]["state"] for r in run.rows("ledger.jsonl") if r["kind"] == "errand.step"][-1]          # noqa: E731
+    assert state() == "doing" and f"t{run.n}" not in [r["id"] for r in run.rows("after.jsonl")]
+    (fakes.d / "broken").unlink()
+    if again == "退出":
+        run.hook("SessionEnd", reason="prompt_input_exit")
+        assert [r["payload"]["state"] for r in Inbox.got if r["kind"] == "errand.step"][-1] == "done"
+    else:
+        run.hook("UserPromptSubmit", prompt="接着", submitted_prompt="接着", prompt_id="s########1")
+        assert state() == "done"
