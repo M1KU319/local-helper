@@ -209,11 +209,11 @@ def _time(p: dict, cause: dict, lines: dict[str, str]) -> dict:
                       refs=[cause], detail=detail, **_on(p))
     if p["repeat"]:
         rep, at, until = (how.get("said") or [None, None, None])[:3]
-        said = how.get("whole") or (rep or "") + (at or "")       # whole：照原话接全了的（模型少摘了几个字，asked.judge）
+        said = at if how.get("day") else how.get("whole") or (rep or "") + (at or "")       # whole：照原话接全了的（模型少摘了几个字，asked.judge）
         chose = f"定成{p['repeat']['text']}，下一次 {day_time(due, made)}"
     else:
         said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due, made)}"
-    quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "") + (f"，“{how['ahead']}”提醒" if how.get("ahead") else "")
+    quoted = f"你说“{said}”" + (f"，日子接着前面说的“{how['day']}”" if how.get("day") else "") + (f"，到“{until}”为止" if until else "") + (f"，“{how['ahead']}”提醒" if how.get("ahead") else "")
     note = "".join(text for key, text in CUT if key in rule)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
         c = datetime.fromisoformat(cut)

@@ -448,9 +448,9 @@ def heard(after: str) -> Doubt | None:
     return None if after == NOTHING else Doubt(AGAIN[after])
 
 
-def order(text: str, what: str, base: date, times: list[str], others: list[str] = ()) -> str | None:
+def order(text: str, what: str, base: date, times: list[str], others: list[str] = (), elsewhen: list[str] = ()) -> str | None:
     """他是不是在干脆地要你到时候提醒他这一件（_wanted）。是：None；不是、说不准：为什么（Doubt）。"""
-    lost = _wanted(text, what, base, times, others)
+    lost = _wanted(text, what, base, times, others, elsewhen)
     if lost is None:
         return None
     if phrase.ODD.search(lost) or phrase.TIMES.fullmatch(lost) or lost in ("经常", "时常", "常常", "时不时", "偶尔", "定期"):      # 「考试那天」「周5」「三次」：口气没问题，是不知道说的哪天、几点
@@ -458,9 +458,9 @@ def order(text: str, what: str, base: date, times: list[str], others: list[str] 
     return Doubt("他说的像是不用提醒" if _TURNED.search(lost) or _FREED.search(lost) else f"「{lost}」这几个字没弄明白，不能确定他是不是要提醒")
 
 
-def _wanted(text: str, what: str, base: date, times: list[str], others: list[str]) -> str | None:
+def _wanted(text: str, what: str, base: date, times: list[str], others: list[str], elsewhen: list[str]) -> str | None:
     """要是干脆的：None；不是、说不准：哪几个字没弄明白。times：摘出的说时间的几个字；others：同一段话里
-    别的几件。话里没有「提醒我」这类字的（口述备忘里听出来的、答上一轮问的）：只看有没有假设、说不用了的。"""
+    别的几件，elsewhen：它们说时间的那几个字：说着它们的那几小句由它们自己去看。话里没有「提醒我」这类字的（口述备忘里听出来的、答上一轮问的）：只看有没有假设、说不用了的。"""
     t, cs = clauses(text)
     what, others = phrase.norm(what), [phrase.norm(o) for o in others]
     marks = {w.said for s in times if s for w in phrase.words(phrase.norm(s), base) if w.kind in "CPLDSNVHM"}
@@ -475,8 +475,11 @@ def _wanted(text: str, what: str, base: date, times: list[str], others: list[str
 
     def verbs(c: Clause) -> list[re.Match]:
         return [m for m in REMIND.finditer(c.text) if not any(a <= m.start() and m.end() <= b and b - a > len(m[0]) for a, b in named[c.a])]
-    said = [c for c in here if verbs(c)]
-    mine = [c for c in said if not any(mentions(c.text, o) and not mentions(c.text, what) for o in others)] or said
+    said, own, elsewhen = [c for c in here if verbs(c)], [phrase.norm(s) for s in times if s], [phrase.norm(s) for s in elsewhen]
+
+    def theirs(c: Clause) -> bool:
+        return not mentions(c.text, what) and (any(mentions(c.text, o) for o in others) or any(s in c.text for s in elsewhen) and not any(s in c.text for s in own))
+    mine = [c for c in said if not theirs(c)] or said
     for c in mine:                                             # 「明天早上别叫我，后天早上8点叫我」：说着别的日子的不算
         if c.a not in homes and any(w.kind in "DSNHVPC" for w in phrase.words(c.text, base)):
             continue
@@ -491,7 +494,7 @@ def _wanted(text: str, what: str, base: date, times: list[str], others: list[str
     if lost := _asks(first, verbs(first)[0], what, others, base):
         return lost
     for i, c in enumerate(here):
-        if c is first or any(mentions(c.text, o) for o in others) and not mentions(c.text, what):
+        if c is first or theirs(c):
             continue
         x = c.text
         if x.startswith(("你", "您")) and rest(_FORGOT.sub("请", x), _LEAD, base, (what, *others)) and not verbs(c):

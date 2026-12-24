@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import threading
@@ -318,10 +319,50 @@ def part(text: str, p: dict, ch: dict, found: list[dict]) -> str:
                     or any(ch[k] and ch[k] in x for k in ("when", "which"))) or text
 
 
+def _dated(w: phrase.Word) -> bool:
+    return w.kind in "DN" or w.kind == "L" and w.v.dated
+
+
+def _that_day(text: str, p: dict, ch: dict, now: datetime, clocks: dict, found: list[dict], real: datetime | None) -> dict:
+    """「看牙改到明天九点，开会改到十一点」：开会只说了几点。同一句里前面另一条改到的那天（或者「明天九点提醒我交表」说的那天），就是它本来的
+    那天，或者他说了是哪天的开会：改这一天的；不是同一天的，不知道他说的是哪天：Unclear，两种都说出来。返回 when 只剩原话里那几个字的 ch
+    （模型会自己把「明天」补上）。"""
+    x = phrase.Talk(text, now.date())
+    given, bare = x.bare(ch["when"])
+    ws = phrase.words(bare, x.base)
+    if p.get("repeat") or not any(w.kind in "PC" for w in ws) or any(w.kind in "DSLNMVH" for w in ws) or not (at := x.places(bare)):
+        return ch
+    a = at[-1][0]
+    sentence = x.parts[x.part(a)][2]
+    asked = [[x.ws[k] for k in x.inside(pa, pb) if x.ws[k].kind in "DNLPQC"] for pa, pb, n in x.parts
+             if n == sentence and pb <= a and plain.REMIND.search(x.t, pa, pb)]
+    before = [(told[-1].b, phrase.text_of(told)) for told in asked if any(map(_dated, told))]
+    for c in found:
+        s = phrase.norm(c["when"] or "")
+        if c["target"] != ch["target"] and c["action"] == "retime" and any(map(_dated, phrase.words(s, x.base))):
+            before += [(j, s) for i, j in x.places(s) if j <= a and x.parts[x.part(i)][2] == sentence]
+    if not before:
+        return ch
+    end, said = max(before)
+    ch = {**ch, "when": bare}
+    if any(_dated(x.ws[k]) for k in x.inside(end, a)):
+        return ch
+    ways = [retime.one(bare, part(text, p, ch, found), p, now, clocks, real)["due_ms"]]
+    with contextlib.suppress(retime.Unclear):
+        that = phrase.carry(said, bare, x.base)
+        ways.append(retime.one(that, that, p, now, clocks, real)["due_ms"])
+    if len(ways) < 2 or ways[0] != ways[1]:
+        raise retime.Unclear(f"「{bare}」没说清是哪天的：是 {'，还是 '.join(day_time(datetime.fromtimestamp(t / 1000, now.tzinfo), now) for t in ways)}")
+    return ch
+
+
 def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: dict, then: dict | None = None, real: datetime | None = None,
               found: list[dict] = (), others: list[str] = ()) -> tuple[dict, str | None, str | None]:
     """他要的一处改动 → 这条提醒要改的几项；重复的改时间：只这一次还是以后每一次（scope），这一次改到什么时候、跳过了哪几次
-    （corrections.of_reminder）。没说清：retime.Unclear。found：这一轮的几处改动；others：别的几条提醒的内容。"""
+    （corrections.of_reminder）。没说清：retime.Unclear。text：他的整句话；found：这一轮的几处改动；others：别的几条提醒的内容。"""
+    if ch["action"] == "retime" and ch["when"]:
+        ch = _that_day(text, p, ch, now, clocks, found, real)
+    text = part(text, p, ch, found)
     if ch["action"] == "retime" and ch["when"] and retime.shift(ch["when"], text, now) is None:
         # 模型少摘了紧挨着的字（「下周三下午三点」只摘了「下午三点」）：接回来。「提前半小时」说的是挪多少，前后的日子不是它的
         t = phrase.norm(text)
@@ -539,7 +580,7 @@ class Fix:
             self._ask(rec, ch, no, f"「{p['text']}」没动：不能确定他是不是要{do}（{no}）。请问他一句，不要说已经{do}了。")
             return
         try:
-            change, scope, after = change_of(p, ch, part(text, p, ch, rec["found"]), now, clocks, t["then"], self.got.astimezone(now.tzinfo),
+            change, scope, after = change_of(p, ch, text, now, clocks, t["then"], self.got.astimezone(now.tzinfo),
                                              rec["found"], beside(t, shown))
         except retime.Past as e:
             self._ask(rec, ch, str(e), f"「{p['text']}」没动：他这句话是 {day_time(now)} 说的，{e}。请告诉他，问他还要不要改。")
