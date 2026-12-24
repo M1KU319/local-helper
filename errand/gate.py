@@ -1088,6 +1088,8 @@ def fill(a: dict, st: dict) -> dict:
     fits, only, from_ = g["fits"], g["asks"] == "yes", own_ or place(g["quote"] or value * code, bits)
     if g["suits"] == "private" or not from_ and not code and fits in ("yes", "against", "other"):       # 引不出原文的，不算有。他的一件私事进了不问它的一格：他说过，也不是说给这一格的
         fits = "unrelated"
+    if fits == "yes" and only and from_ and g["who"] == "用户" and g["whose"] not in ("", "用户"):          # 张伟过敏，不是他过敏：模型写得出是谁，有时候照样说撑得住
+        fits = "other"
     if fits == "against" and g["stands"] in ("now", "past") and g["whose"] == "用户" and not pick and outright(value, from_, i, g["stands"] == "now"):
         fits = "yes"
     if fits == "yes" and not code and ("@" in value or RUN5.search(CLOCK.sub("年", DATE.sub("年", digits(value)))) and NUMBERS.search(asks_)) and not any(literal(value, b.text, i) for b in bits):

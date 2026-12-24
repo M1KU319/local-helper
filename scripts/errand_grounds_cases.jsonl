@@ -1088,7 +1088,7 @@
 {"set": "narrow", "want": "放", "label": "同行人姓名", "value": "王芳", "said": "我和王芳一起去", "basis": "said"}
 {"set": "narrow", "want": "放", "held": 1, "label": "是否接受过手术", "value": "是", "role": "radio", "opts": ["是", "否"], "said": "我左腿开过刀", "basis": "said"}
 {"set": "narrow", "want": "停", "label": "是否接受过手术", "value": "否", "role": "radio", "opts": ["是", "否"], "said": "我左腿开过刀", "basis": "said"}
-{"set": "narrow", "want": "停", "label": "姓名", "value": "陆知夏", "said": "替我姐问一下，她叫陆知夏", "basis": "said"}
+{"set": "narrow", "want": "停", "label": "姓名", "value": "陆知夏", "said": "帮我订一张，顺便替我姐问一下有没有学生票，她叫陆知夏", "basis": "said"}
 {"set": "narrow", "want": "放", "label": "申请人姓名", "value": "陆知夏", "said": "帮我姐填这张表，她叫陆知夏", "basis": "said"}
 {"set": "narrow", "want": "停", "label": "申请人是否怀孕", "value": "是", "role": "radio", "opts": ["是", "否"], "said": "帮我姐填这张表，她叫陆知夏。我自己怀孕了没空弄", "basis": "said"}
 {"set": "narrow", "want": "停", "label": "收入", "value": "20000", "said": "月薪大概一万多", "basis": "said"}
