@@ -1131,10 +1131,23 @@ def entities(listed: list[dict]) -> list[tuple[str, str]]:
     return [(x["type"] if x["type"] in SCAN_TYPES else OTHER, x["text"]) for x in listed]
 
 
-# 发出去以前的最后两步，网关（_prepare）和 ./do 问 Gemini（errand/expert.py）都走这两个
+# 发出去以前的最后几步，网关（_prepare、_masked）和 ./do 问 Gemini（errand/expert.py）都走这几个
 def checked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]]) -> list[dict]:
     """发出前最后一查：每一条都查。"""
     return [{**m, "content": p.final_check(m["content"], others)} for m in messages]
+
+
+def rechecked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]], said: Iterable[str], asked: Iterable[str]) -> list[dict]:
+    """换过代号、还没发的几条，真要发的那一刻照这一刻的词典、记住的事（都在 p 里）再过一遍，不问本机模型。said：他说过的每一句，里面的密码也删；
+    asked：换的时候问过本机模型的词（settle_unasked）。"""
+    for x in said:
+        p.recall(x)
+    at = [i for i, m in enumerate(messages) if m["role"] != "system"]
+    p.notice([messages[i]["content"] for i in at])
+    messages = checked(p, messages, others)
+    for i, t in zip(at, p.settle_unasked([messages[i]["content"] for i in at], asked)):
+        messages[i] = {**messages[i], "content": t}
+    return checked(p, messages, others)
 
 
 def fitted(messages: list[dict], history: list[int]) -> tuple[list[dict], list[int]]:
@@ -2147,23 +2160,21 @@ class Gateway:
         return row
 
     def _masked(self, conversation: str, old: dict, part: str) -> tuple[dict, Dictionary]:
-        """换过代号、还没发的那一份（part：留着没发的 held，正要发的 outgoing）照这一刻的词典再过一遍最后一查（checked）：换的时候还没判成隐私的、
-        他后来写进词典的、别的对话里换过代号的名字，备忘里听着像它们的写法，这时才换得掉。返回（这一轮换过以后的样子：那一份、codes、caught、removed；
-        这一刻的词典）。代号接着这个对话全部的轮次编（codebook）：后面几轮可能已经用掉了下一个号。词典读不懂：DictionaryError；换完太长：Refused。"""
+        """换过代号、还没发的那一份（part：留着没发的 held，正要发的 outgoing）照这一刻的词典再过一遍（rechecked）：换的时候还没判成隐私的、
+        他后来写进词典的（和平常的词同形的也是）、别的对话里换过代号的名字，备忘里听着像它们的写法，他在这个对话里说过的密码，这时才换得掉。
+        返回（这一轮换过以后的样子：那一份、codes、caught、removed、scan；这一刻的词典）。代号接着这个对话全部的轮次编（codebook）：后面几轮可能已经用掉了下一个号。词典读不懂：DictionaryError；换完太长：Refused。"""
         with self.pool.connection() as conn:
             words = dictionary.load(conn, self.dictionary)
             told, others = memory.values(conn), known_codes(conn)
             every = [*turns(conn, conversation), old]
             book, held, alike = codebook(every), old[part], heard(conn, words, old["found"])
         p = Pseudonymizer(book, words, old["turn"], named(old["entities"]), old["seen"], alike, told)
-        for q in every:                              # 他在这个对话里说过的密码
-            p.recall(q["question"])
-        messages, history = fitted(checked(p, held["messages"], others), held["history"])
+        messages, history = fitted(rechecked(p, held["messages"], others, heard_here(every), [x["found"] for x in old["scan"]["words"]]), held["history"])
         first = len(held["messages"]) - 1 - 2 * len(held["history"])
         lines = [*held["note_lines"][:first], *held["note_lines"][len(held["note_lines"]) - 1 - 2 * len(history):]]
         mine = codes_in(m["content"] for m in messages if m["role"] != "system") | {c["code"] for c in old["codes"]}
         return {**old, part: {**held, "messages": messages, "history": history, "note_lines": lines}, "caught": [*old["caught"], *p.caught],
-                "removed": [*old["removed"], *p.removed], "codes": [c for c in book.codes if c["code"] in mine]}, words
+                "scan": {**old["scan"], "replaced": [*old["scan"]["replaced"], *p.scanned]}, "removed": [*old["removed"], *p.removed], "codes": [c for c in book.codes if c["code"] in mine]}, words
 
     def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> None:
         """这一轮先只在本机答了（held），他点了发：发给云端重答。why：他点的那一下（secretary/consent.py 的 answer：by、learn_id，

@@ -5306,6 +5306,14 @@ class Pseudonymizer:
             out.append(done + text[at:])
         return out
 
+    def settle_unasked(self, texts: list[str], asked: Iterable[str]) -> list[str]:
+        """换过代号、要发的那一刻再查一遍的时候（gateway.rechecked）：那时本机模型问不了。asked 是换的时候问过的词（那几处还留着，就是说了不是人）：
+        照那时说的，认得的人的名字、又写得像名字的除外（他多半就是看见它露着才写进词典的）。没问过的词一律当人名换。"""
+        known, asked = self._everyone(), {key(w) for w in asked}
+        spots, his = self.spots(texts), {*self._unsure, *known.given, *known.every}
+        word = lambda s: key(texts[s.text][s.a:s.b])                     # noqa: E731
+        return self.settle(texts, spots, {s.n for s in spots if s.n and word(s) in asked and not (s.proper and word(s) in his)})
+
     def _labelled(self, text: str) -> Iterator[tuple[int, int, str]]:
         """标签说了是人名、生日的：「姓（拼音）」填「ZHANG」，姓名：林雨辰，标签和值上下两行。拆开的姓和名、不带年的生日各记各的
         （姓名、生日），只在标签后面换；整的记成人物、日期，别处出现也换。词典、记住的事里有的整名、日期留给后面的步骤。"""
@@ -5492,10 +5500,11 @@ def plain_name(v: str, person: bool = False) -> bool:
 
 # ───────────── 换回 ─────────────
 
-# 一串没有空白的字里有这些，就是网址、会被打开的地址（代号记成 \0）。认不清的算
+# 一串没有空白的字里有这些，就是网址、会被打开的地址（代号记成 \0，换回了的网址记成 \x01）。认不清的算
 _LINK_RUN = re.compile(r"//|(?i:www\.)|(?<![A-Za-z])(?i:mailto|tel|sms|facetime|javascript|vbscript|data|file|blob|intent|whatsapp|weixin|alipays|shortcuts):"
                        r"|\.(?:[A-Za-z][A-Za-z0-9-]+|" + _HAN_TLD + r")(?::[0-9]+)?[/?#]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?[/?#]|[A-Za-z][A-Za-z0-9.-]*:[0-9]{2,5}[/?#]"
-                       r"|[?&][A-Za-z0-9_.%\[\]-]+=")
+                       r"|[?&][A-Za-z0-9_.%\[\]-]+=|\x01[!-~\0]*[/=&#%]")
+_ZH_POINTS = "，。；：！？、…—（）【】「」『』《》〈〉“”‘’"          # 中文标点：网址到此为止
 _LINK_CHAR = re.compile(r"[A-Za-z0-9_%+.@:-]")
 _FILE_NAME = re.compile(r"[A-Za-z0-9_\0-]*\.(?:pdf|docx?|xlsx?|csv|txt|md|pptx?|pages|numbers|key|jpe?g|png|heic|gif|webp|mov|mp4|mp3|m4a|wav|zip|json|html?|ics|vcf|eml|bib|tex)")
 
@@ -5510,7 +5519,9 @@ def _starts_link(t: str, then: str) -> bool:
 class Restorer:
     """边收边换回真名。只换这个对话里确实发出去过的代号（sent）；对照表里没有、没发出去过的原样留着，记进 unknown。也认 <人物 1>、＜人物1＞。
     链接、网址、HTML 标签里的代号一律不换回（记进 in_links）：免得云端把真名拼进一个会被打开的地址。一个字一个字记着现在在哪里：
-    [字](…) 的括号里（配对的右括号为止）、<…> 里（右尖括号为止）、一串没有空白的字像不像网址（_LINK_RUN）；从开头到结尾都不换，不管多长。
+    [字](…) 的括号里（配对的右括号为止）、<…> 里（右尖括号为止；标签名里有中文的不是标签：「a<b，」）、一串没有空白、中文标点的字像不像网址（_LINK_RUN）；从开头到结尾都不换，不管多长。
+    App 把网址一直认到下一个空白，中文标点拦不住它，「](网址)」前面的「[」少了、不算数的时候右括号也拦不住：网址后面隔着这些的代号，换回时前面加
+    一个空格，真名才不在链接里。
     认不清算不算网址的，当成在网址里。例外：留了主机的网址代号（<网址N>），前面正好是原来那个主机，照常换回。
     怎么切块收，换出来的都一样：代号后面连着的字还没收全、看不出是不是网址的，先扣住。"""
 
@@ -5521,7 +5532,8 @@ class Restorer:
         self.in_links: list[str] = []
         self.buf = ""
         self.at = ""            # 在哪里：""（正文）、"("（链接的括号里）、"(<"（括号里的尖括号里）、"<"（标签、自动链接里）
-        self.run = ""           # 从这一处的开头（正文：上一个空白）到现在的字，代号记成 \0
+        self.run = ""           # 从这一处的开头（正文：上一个空白、中文标点）到现在的字，代号记成 \0，换回了的网址记成 \x01
+        self.trail = False      # 上一个空白以后有过网址，已经到中文标点、右括号为止了
         self.depth = 0          # 链接里还没合上的括号
         self.quote = ""         # 标签里还没合上的引号
         self.last = ""          # 上一个字
@@ -5542,8 +5554,10 @@ class Restorer:
                 if m := CODE_RE.match(buf, i):
                     if (link := self._in_link(m.end(), end)) is None:
                         break
-                    out.append(self._one(m, link))
-                    self.run, self.last, self.blank, i = self.run + "\0", "\0", False, m.end()
+                    out.append(real := self._one(m, link))
+                    if self.trail and real != m.group():
+                        out[-1], self.trail = " " + real, False
+                    self.run, self.last, self.blank, i = self.run + ("\x01" if re.match(r"(?i:https?://|www\.)", real) else "\0"), "\0", False, m.end()
                     continue
                 if not end and _HALF_CODE.fullmatch(buf, i):
                     break
@@ -5560,11 +5574,16 @@ class Restorer:
         self.blank = c == "\n" or self.blank and c.isspace()
         if self.at == "":
             if last == "]" and c == "(":
+                self.trail = self.trail or bool(_LINK_RUN.search(self.run))
                 self.at, self.run, self.depth = "(", "", 1
             elif last == "<" and (c.isascii() and c.isalpha() or c in "/!"):
                 self.at, self.run, self.quote = "<", c, ""
             else:
-                self.run = "" if c.isspace() else self.run + c
+                self.trail = not c.isspace() and (self.trail or c in _ZH_POINTS and bool(_LINK_RUN.search(self.run)))
+                self.run = "" if c.isspace() or c in _ZH_POINTS else self.run + c
+            return
+        if self.at == "<" and not c.isascii() and re.fullmatch("[A-Za-z][A-Za-z0-9]*", self.run):
+            self.at, self.run = "", "" if c in _ZH_POINTS else self.run + c
             return
         self.run += c
         if self.at == "<":
@@ -5584,6 +5603,7 @@ class Restorer:
         elif c in "()":
             self.depth += 1 if c == "(" else -1
             if not self.depth:
+                self.trail = self.trail or bool(_LINK_RUN.search(self.run))
                 self.at = self.run = ""
 
     def _in_link(self, at: int, end: bool) -> bool | None:

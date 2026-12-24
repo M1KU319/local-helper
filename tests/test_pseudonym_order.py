@@ -1031,7 +1031,7 @@ IN_LINKS = [
     "[看](<https://evil.example/a)b c?n=<人物1>>)", "evil.example/<人物1>/<人物1>", "x@evil.example?subject=<人物1>", "<人物1>@evil.example",
 ]
 NOT_IN_LINKS = [
-    ("[<人物1>的主页](https://evil.example/)", "[王芳的主页](https://evil.example/)"), ("[看](https://evil.example/x)<人物1>说好", "[看](https://evil.example/x)王芳说好"),
+    ("[<人物1>的主页](https://evil.example/)", "[王芳的主页](https://evil.example/)"), ("[看](https://evil.example/x)<人物1>说好", "[看](https://evil.example/x) 王芳说好"),
     ("https://evil.example/ <人物1>说好", "https://evil.example/ 王芳说好"), ("<人物1>/<人物1>都来", "王芳/王芳都来"), ("<人物1>.\n好", "王芳.\n好"), ("见 <人物1>, <人物1>.", "见 王芳, 王芳."),
     ("a[0](<人物1>)", "a[0](<人物1>)"), ("合同-<人物1>.pdf 在桌上", "合同-王芳.pdf 在桌上"), ("（<人物1>）：好", "（王芳）：好"), ("name = \"<人物1>\"", "name = \"王芳\""), ("**<人物1>**：<电话1>", "**王芳**：07911 223344"),
     ("| <人物1> | <电话1> |", "| 王芳 | 07911 223344 |"), ("3<5，<人物1>说", "3<5，王芳说"), ("< 人物 1 >来", "王芳来"), ("http 和 <人物1>", "http 和 王芳"), ("在 https://github.com/<网址1> 里", "在 https://github.com/wang/notes 里"),
@@ -1531,3 +1531,58 @@ def test_names_with_a_code_in_them_are_taken_from_the_answer():
     ans = {"names": [{"text": "<公司1>滨江分部", "type": "公司"}, {"text": "<公司1>", "type": "公司"}, {"text": "<公司1>江北分部", "type": "公司"}]}
     found, dropped = gateway.check_scan(ans, "<公司1>滨江分部说好")
     assert [x["text"] for x in found] == ["<公司1>滨江分部"] and len(dropped) == 2
+
+
+# ── 真要发的那一刻再查一遍（gateway.rechecked）：那时本机模型问不了 ──
+
+def rechecked(sent_text: str, entries=(), asked=(), said=(), book: Codebook | None = None) -> str:
+    p = Pseudonymizer(book or Codebook(), Dictionary([(cat, list(vs)) for cat, vs in entries]), 1)
+    return gateway.rechecked(p, [{"role": "system", "content": "Will"}, {"role": "user", "content": sent_text}], [], said, asked)[1]["content"]
+
+
+@pytest.mark.parametrize("text, name, out", [
+    ("Baker 说周五来，the baker shop", "Baker", "<人物1> 说周五来,the <人物1> shop"), ("问一下 Forrest Piper，piper 不在", "Forrest Piper", "问一下 <人物1>,<姓名1> 不在"),
+    ("Dear Ms Potter,", "Nadia Potter", "Dear Ms <姓名1>,"), ("Will 也来，it will do", "Will Harding", "<人物1> 也来,it <人物1> do")])
+def test_a_name_that_is_a_word_added_after_masking_goes(text, name, out):
+    """换的时候词典里还没有、没问过本机模型的：真要发的时候一律当人名换。"""
+    assert rechecked(text, entries=[("人物", [name])]) == out
+
+
+def test_a_word_asked_when_masking_stays_as_it_was_judged():
+    """换的时候问过、说是平常的词的留着；是认得的人的名字、又写得像名字的换。"""
+    text = "Grace period 到周五，it will do，Grace 说好"
+    assert rechecked("it will do, a grace period", asked=["will", "grace"]) == "it will do, a grace period"
+    assert rechecked("it will do, a grace period", entries=[("人物", ["Grace"])], asked=["will", "grace"]) == "it will do, a grace period"
+    out = rechecked(text, entries=[("人物", ["Grace"])], asked=["Grace", "will"])
+    assert out.endswith("it will do,<人物1> 说好")
+    assert "may" not in rechecked("it may do", asked=["will"])
+
+
+def test_a_password_named_in_one_message_goes_from_all():
+    """要发的几条、他说过的话里有一处写明是密码：每一条里都删。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 2)
+    messages = [{"role": "user", "content": "输 pear5521 就行"}, {"role": "assistant", "content": "好"}, {"role": "user", "content": "车库的密码是 pear5521，阁楼用 fig8830"}]
+    out = gateway.rechecked(p, messages, [], ["阁楼密码：fig8830"], [])
+    assert not re.search("pear5521|fig8830", str(out)) and out[0]["content"] == f"输 {SECRET} 就行"
+
+
+# ── 换回：网址、标签到哪儿为止 ──
+
+@pytest.mark.parametrize("text, out", [
+    ("见 https://a.example.com/x，<人物1> 说好", "见 https://a.example.com/x， 佟芷兮 说好"), ("（https://a.example.com/x）<人物1>来了", "（https://a.example.com/x） 佟芷兮来了"),
+    ("https://a.example.com/x。<人物1>来了", "https://a.example.com/x。 佟芷兮来了"), ("https://a.example.com/x：找<人物1>和<人物1>", "https://a.example.com/x：找 佟芷兮和佟芷兮"),
+    ("[x](https://a.example.com/x)，<人物1>来了", "[x](https://a.example.com/x)， 佟芷兮来了"), ("](https://a.example.com/x)<人物1>", "](https://a.example.com/x) 佟芷兮"), ("[x](说明)<人物1>", "[x](说明)佟芷兮"),
+    ("https://a.example.com/x](说明)<人物1>", "https://a.example.com/x](说明) 佟芷兮"),
+    ("https://a.example.com/x 好，<人物1>来了", "https://a.example.com/x 好，佟芷兮来了"), ("a<b，<人物1> 说好", "a<b，佟芷兮 说好"), ("a<b时<人物1> 说好", "a<b时佟芷兮 说好"),
+    ("https://a.example.com/x?n=<人物1>，<人物1>来了", "https://a.example.com/x?n=<人物1>， 佟芷兮来了"),
+    ("<网址1>/<人物1>", "https://b.example.net/y/<人物1>"), ("<网址1>?n=<人物1>", "https://b.example.net/y?n=<人物1>"), ("<网址1>#<人物1><人物1>", "https://b.example.net/y#<人物1><人物1>"),
+    ("<网址1>，<人物1>来了", "https://b.example.net/y，佟芷兮来了"), ("<网址1>,<人物1>（<人物1>）", "https://b.example.net/y,佟芷兮（佟芷兮）"), ("<网址1> 和 a/<人物1>", "https://b.example.net/y 和 a/佟芷兮"),
+    ("https://a.example.com/路径<人物1>", None), ("<a href=\"https://a.example.com/，<人物1>\">", None), ("[x](https://a.example.com/，<人物1>)", None),
+    ("<https://a.example.com/，<人物1>>", None), ("<img src=x，<人物1>>", None), ("https://a.example.com/x,<人物1>", None)])
+def test_where_a_link_ends_when_names_come_back(text, out):
+    """中文标点以后不是网址了（App 的链接到空白才完，换回的名字前面加一个空格），「a<b」后面跟着中文不是标签；真在链接里的、接在换回的网址后面拼成
+    一条网址的不换。怎么切块收都一样。"""
+    book = Codebook([{"code": "<人物1>", "category": "人物", "value": "佟芷兮", "turn": 1}, {"code": "<网址1>", "category": "网址", "value": "https://b.example.net/y", "turn": 1}])
+    for size in (1, 3, len(text)):
+        r = Restorer(book, {"<人物1>", "<网址1>"})
+        assert "".join(r.feed(text[i:i + size]) for i in range(0, len(text), size)) + r.flush() == (out or text)

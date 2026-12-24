@@ -1446,6 +1446,23 @@ def test_resend_sends_what_was_held(env, tmp_path):
     assert done["answered_by"] == "cloud" and [m["role"] for m in cloud.bodies[-1]["messages"]] == ["system", "user"]
 
 
+def test_a_name_that_is_a_word_written_down_before_he_clicks_send(env, tmp_path):
+    """留着没发的那一份里露着「Baker」，他看见了写进词典，再点“发”：和平常的词同形，这时没有本机模型可问，照样换掉。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["Baker 说降压药在药店买。", "输 pear5521 开柜子。"], "question": "我的降压药在哪买的？柜子密码是 pear5521", "entities": []}
+    local.sensitive = health()
+    conv = ask(env, chat(env), "我的降压药在哪买的？")[-1]["conversation"]
+    assert "Baker" in versions(env, f"{conv}/1")[0]["held"]["messages"][-1]["content"]
+    (tmp_path / "词典.md").write_text(DICTIONARY.replace("- 张三 | 小张\n", "- 张三 | 小张\n- Nora Baker\n"))
+    cloud.answers.append(["好的。"])
+    Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "dev_x").resend(
+        conv, 1, {"by": "once", "learn_id": "x", "topics": ["health"], "seq": 1 << 40})
+    text = cloud.bodies[-1]["messages"][-1]["content"]
+    last = versions(env, f"{conv}/1")[-1]
+    assert not re.search("Baker|pear5521", text) and "<姓名1> 说降压药" in text
+    assert last["scan"]["replaced"][-1] == {"value": "Baker", "code": "<姓名1>", "found": "Baker"}
+
+
 # ───────────── 口述备忘里听着像词典里名字的写法（homophones.py） ─────────────
 
 HEARD = ("杭一周", "老航")          # 转写把「杭一舟」「老杭」写成了这样
