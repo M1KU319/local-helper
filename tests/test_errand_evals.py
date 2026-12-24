@@ -23,7 +23,7 @@ EASY = {"asks": [], "filled": {"name": "陆之遥", "phone": "13800138000", "day
 def test_a_form_it_never_finished_is_not_a_good_one(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     """好填的那张要一次不问：Qwen Code 起不来、填到一半停了的也没问过，不算对，也不算不对。"""
     runs = [EASY, EASY | {"code": 1, "filled": {}, "calls": 0}, EASY | {"filled": EASY["filled"] | {"seat": ""}}, EASY | {"asks": [{"id": "g1", "state": "done", "question": "坐哪儿好", "sensitive": {}}]}]
-    monkeypatch.setattr(ask_eval, "stage", lambda tmp: {})
+    monkeypatch.setattr(ask_eval.stage, "Stage", lambda *a: None)
     monkeypatch.setattr(ask_eval, "errand", lambda *a: runs.pop(0))
     monkeypatch.setattr(sys, "argv", ["expert_ask_eval.py", "--runs", "4", "--only", "easy"])
     ask_eval.main()
