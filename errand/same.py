@@ -3,6 +3,8 @@
   same(a, b)   True 一样，False 不一样，None 看不出
   found(x)     一段字里的每个日期：在哪儿，有哪几种读法；dates(x) 只要读法
   one_day(a, b)  dates 认出的两个日期是不是同一天，也是三种答案
+  day_in(value, line, asked)  填的整个是一个日期：依据那一句里有没有这一天
+  pieces(line)   一句里说到的月、日各是哪几个：年月日拆成几格填的时候用
   same_phone(a, b)  两个电话是不是同一个号，也是三种答案
 
 一样：去掉全半角、大小写、空白、分隔标点的差别以后逐字相等；或者只差在证明得了的写法上：
@@ -86,6 +88,31 @@ def one_day(a: set, b: set) -> bool | None:
     if not any(all(x is None or y is None or x == y for x, y in zip(p, q)) for p in a for q in b):
         return False
     return True if a == b and len(a) == 1 and all((y, d) != (None, None) for y, _, d in a) and all(y is not None for y, _, _ in a) else None
+
+
+DAY_FIRST = re.compile(r"\bd{1,2}\s?[-/. ]\s?m{1,2}\s?[-/. ]\s?y{2,4}\b|日\s?[-/]\s?月\s?[-/]\s?年", re.I)       # 格子上写着日在前、月在前
+MONTH_FIRST = re.compile(r"\bm{1,2}\s?[-/. ]\s?d{1,2}\s?[-/. ]\s?y{2,4}\b|月\s?[-/]\s?日\s?[-/]\s?年", re.I)
+
+
+def day_in(value: str, line: str, asked: str = "") -> bool | None:
+    """value 整个是一个日期：它写出来的几截（年、月、日），这一句里有没有哪个日期一截不差都有。value 不是一个日期：None。
+    01/03/2027 有两种读法，格子上写着哪个在前（asked）的照它读；没写的，那一句里也得是这样写的才算。那一句里没写年、有几种读法的，看不出，不算。"""
+    got = found(value)
+    if len(got) != 1 or got[0][0][0].strip() != value.strip():
+        return None
+    m, mine = got[0]
+    if m["y5"] and (first := DAY_FIRST.search(asked) and (m["b5"], m["a5"]) or MONTH_FIRST.search(asked) and (m["a5"], m["b5"])):
+        mine = {r for r in mine if (r[1], r[2]) == (int(first[0]), int(first[1]))}
+    numbers = lambda x: [int(n) for n in re.findall(r"\d+", x[0])]          # noqa: E731
+    return any(mine == r and numbers(m) == numbers(x) if len(mine) != 1 else len(r) == 1 and all(p is None or p == q for p, q in zip(*mine, *r)) for x, r in found(line))
+
+
+def pieces(line: str) -> dict[str, set[int]]:
+    """一句里说到的月（m）、日（d）各是哪几个。有几种读法的日期（01/03/2027）分不出，两样都不算。"""
+    got = dates(line)
+    sure = lambda k: {x for r in got if len(v := {p[k] for p in r}) == 1 for x in v if x}          # noqa: E731
+    return {"m": sure(1) | {int(x) for x in re.findall(r"(?<!\d)(\d{1,2})\s*月", line)} | {MONTHS[x[:3].casefold()] for x in re.findall(rf"\b(?:{MON})\b", line, re.I) if x != "may"},
+            "d": sure(2) | {int(x) for x in re.findall(r"(?<!\d)(\d{1,2})\s*[日号](?![楼院馆线门桌房游内间元圆])", line)}}
 
 
 def clock(m: re.Match) -> set[tuple[int, int, int]]:
