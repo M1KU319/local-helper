@@ -1855,7 +1855,7 @@ def wanted(waits: Waits) -> dict:
     if not said or needs.get("said") == len(said) and needs["changed"] == was and not needs["error"]:
         return needs
     try:
-        got, error = check.split(waits.ask("needs", check.NEEDS_VERSION), [r["text"] for r in said], was), None
+        got, error = check.split(waits.ask("needs", check.NEEDS_VERSION), [r["text"] for r in said], was, [r.get("asked") or "" for r in said]), None
     except (ModelUnavailable, BadAnswer) as e:
         got, error = {"form": None, "form_said": "", "submit": None, "hold": [], "no_submit": [], "needs": []}, trouble(e)
     needs = {**got, "said": len(said), "model": settings()["LOCAL_HELPER_VISION_MODEL"], "prompt": check.NEEDS_VERSION, "error": error}
@@ -1968,7 +1968,7 @@ def ending(d: dict, last: str) -> dict:
         ledger("errand.reply", f"{RUN.name}/a{n}", at, {"session": d["session_id"], "turn": t, "reply": last, "told": text, "unfounded": bad, "unsourced": rest, "prompt": claims.VERSION if checked else None, "error": now_["error"]})
     v = load("verdict.json").get("v", {})
     known, settled = {orders.flat(x) for x in claims.sentences(fresh["say"])} if fresh else set(), {r["text"] for r in v.get("requirements", [])}
-    news = not fresh and any(x not in settled for x in load("needs.json").get("needs", []))
+    news = not fresh and any(x["text"] not in settled for x in load("needs.json").get("needs", []))
     if (fresh or not acted) and (new := [x for x in claims.sentences(last) if orders.flat(x) not in known and not claims.vague(x) and (claims.CANT.search(x) or (fresh or news) and claims.MADE.search(x))]):
         record()
         more = examined("\n".join(new), ss, pages, Waits(QUICK))
@@ -2001,9 +2001,9 @@ def _judge(needs: dict, n: int, ss: list[dict], pages: dict[str, dict], have: di
     if theirs and not waits:
         check.skip(theirs, f"没判（{unasked}）")
     elif theirs:
-        name = settings()["LOCAL_HELPER_VISION_MODEL"]
+        name, at = settings()["LOCAL_HELPER_VISION_MODEL"], {g["id"]: g["t_ms"] for g in rows("gate.jsonl")}
         try:
-            judge = check.judge(waits.ask("judge", check.JUDGE_VERSION), theirs, ss, have) | {"model": name}
+            judge = check.judge(waits.ask("judge", check.JUDGE_VERSION), theirs, ss, have, [sum(at[s["id"]] < r["t_ms"] for s in ss) for r in vouched()]) | {"model": name}
         except ModelUnavailable as e:
             check.skip(theirs, "没查成")
             judge = {"model": name, "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [[trouble(e)]], "failed": True}

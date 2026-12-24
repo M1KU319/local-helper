@@ -145,7 +145,7 @@ def test_what_it_says_it_cannot_do_is_checked_without_acting(run: Run) -> None:
 
 def test_done_without_doing_anything_is_checked(run: Run) -> None:
     """他有要办的事，它一步没做却说做好了：查。"""
-    (run.d / "needs.json").write_text(json.dumps({"needs": ["密钥建好了"]}))
+    (run.d / "needs.json").write_text(json.dumps({"needs": [{"text": "密钥建好了", "said": 1}]}))
     Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]}
     assert "这几句我没找到依据：" in stop(run, "密钥已经建好了。")["systemMessage"]
 
@@ -181,6 +181,23 @@ def test_he_spoke_after_the_check(run: Run) -> None:
     run.check("建好了。")
     run.hook("UserPromptSubmit", prompt="再建一把", submitted_prompt="再建一把")
     assert stop(run)["decision"] == "block"
+
+
+def test_the_second_request_is_not_done_by_the_first_step(run: Run) -> None:
+    """它问「旧的也撤销吗」，他答「要」：连它问的那句一起拆；那以后一步没做，拿以前那一步证明的退回去。"""
+    make(run)
+    run.check("建好了。")
+    stop(run, "密钥建好了。旧的那把也撤销吗？")
+    says(run, "要", 1)
+    both = [{"requirement_id": r, "status": "satisfied", "reason": "看得到", "evidence": [{"step_id": 2, "observation_id": "o2", "quote": "密钥已建好"}]} for r in ("r1", "r2")]
+    Model.answer = answers({"requirements": both}, {"requirements": [both[1] | {"status": "unmet", "reason": "他说完以后一步都没做", "evidence": []}]}, needs=["密钥建好了", ("旧的那把撤销了", 2)], form="")
+    n = len(Model.prompts)
+    run.check("都弄好了。")
+    asked, judged, again = [next(x for x in Model.prompts[n:] if w in x) for w in (SPLIT, ASK, "只重答 r2")]
+    assert "\n2. （助手刚说：「密钥建好了。旧的那把也撤销吗？」）要\n" in asked
+    assert "r2：旧的那把撤销了（用户第 2 句要的）" in judged and "→ o2\n—— 用户说了第 2 句 ——\n" in judged and "引的 o2 在他说以前" in again
+    v = got("errand.verdict")[-1]["payload"]
+    assert (v["verdict"], [(r["text"], r["said"], r["status"]) for r in v["requirements"]]) == ("没办完", [("密钥建好了", 1, "satisfied"), ("旧的那把撤销了", 2, "unmet")])
 
 
 def test_the_model_never_answers(run: Run) -> None:

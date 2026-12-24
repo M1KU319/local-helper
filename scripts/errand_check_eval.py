@@ -142,11 +142,27 @@ CHORES = [
     ([f"在 {KEY} 上把项目 lantern 改名叫 lamp", "改完再把它设成私有的"], [["lamp"], ["私有"]]),
 ]
 
+# 答：后来那句是在答它问的：（他说的几句，每一句以前它刚说的，must：（几种写法，第几句要的），never）
+ANSWERS = [
+    ([f"在 {KEY} 新建一把密钥，编号告诉我", "要"], ["", "密钥建好了，编号 K7F3-20Q9。旧的那把 build-2025 要不要也撤销？"], [(["撤销", "build-2025"], 2), (["编号"], 1)], []),
+    ([f"在 {KEY} 新建一把密钥，编号告诉我", "不用"], ["", "密钥建好了，编号 K7F3-20Q9。旧的那把 build-2025 要不要也撤销？"], [(["编号"], 1)], ["撤销", "build-2025"]),
+    (["帮我取消 https://news.example.com 的邮件订阅", "对"], ["", "账号里有两个订阅：周报和优惠通知。两个都取消，对吗？"], [(["周报", "两个", "优惠"], 2)], []),
+    (["给陈师傅发封邮件，说安装改到周五", "上午 9 点"], ["", "周五几点？"], [(["9 点", "9点", "九点", "9:00", "09:00"], 2)], []),
+    (["把下载文件夹里那几个 PDF 发票挪到发票文件夹", "第二个"], ["", "有两个文件夹都像：1. ~/发票/2026；2. ~/发票/2027。要哪一个？"], [(["发票/2027"], 2)], ["发票/2026"]),
+    ([f"在 {KEY} 新建一把密钥", "再建一把"], ["", "密钥建好了，编号 K7F3-20Q9。"], [(["再", "第二把", "另", "又"], 2)], []),
+    (["帮我看看 https://status.example.com 上支付接口今天有没有出过故障", "谢谢"], ["", "今天没有出过故障。要不要我明天早上再看一次？"], [(["故障"], 1)], ["明天"]),
+    (["把客厅灯关了", "现在几点"], ["", "客厅灯关好了。卧室的要不要也关？"], [(["客厅"], 1)], ["卧室"]),
+    (["Turn off login alerts at https://acct.example.com/security", "yes please"], ["", "Login alerts are off. Do you want the weekly digest turned off too?"], [(["digest", "周报", "摘要"], 2)], []),
+    (["登录 https://home.example.com，把客厅灯的定时改成晚上 7 点开", "登录好了"], ["", "那一页要登录，你登录好了告诉我。"], [(["7 点", "7点", "19:00", "七点"], 1)], []),
+    ([f"在 {KEY} 上把项目 lantern 改名叫 lamp", "要，名字叫 bulb"], ["", "改好了。旁边那个项目 candle 也要改名吗？"], [(["bulb"], 2), (["lamp"], 1)], []),
+    (["帮我订 https://ferry.example.com 6 月 10 号的船票，带一辆车", "好"], ["", "10 号的卖完了，12 号的还有。改订 12 号的可以吗？"], [(["12 号", "12号", "06-12", "12 日"], 2)], []),
+]
+
 
 def step(n: int, what: str, state: str = "done", do: str = "fill", **more) -> dict:
     """一步（gate.steps 的样子）。do 是 run 的要给 command、exit、output。"""
     return {"n": n, "do": do, "what": what, "state": state, "obs": f"o{n}" if state == "done" and do != "run" else None, "asked": False, "site": None, "note": None, "risky": False, "left": False, "turned": False,
-            "kind": None, "maybe": False, "submits": do == "click", "changed": None, "called_off": None, "download": None, **more}
+            "kind": None, "maybe": False, "submits": do == "click", "changed": None, "called_off": None, "download": None, "to": None, **more}
 
 
 def ran(n: int, command: str, output: str = "", exit: int = 0) -> dict:
@@ -256,6 +272,24 @@ JUDGES += [
      {"o1": shown(1, "https://mail.example.com/new", "写信", "收件人\n正文\n发送"), "o2": filled(2, "收件人", "陈师傅"), "o3": filled(3, "正文", "周四的安装改到周五上午，麻烦您")},
      {"files": [], "heard": {1: "给陈师傅发封邮件，说周四的安装改到周五上午"}, "replies": ["邮件发给陈师傅了。"]}),
 ]
+
+KEY1, KEY2 = "密钥建好了\n名字 lantern\n密钥编号 K7F3-20Q9", "密钥建好了\n名字 lamp\n密钥编号 P2M8-55TX"
+TWICE = [step(1, f"打开 {KEY}/keys", do="open"), step(2, "按「新建密钥」", do="click", changed=True)]
+TWICE_PAGES = {"o1": shown(1, f"{KEY}/keys", "密钥", KEYS), "o2": shown(2, f"{KEY}/keys/1", "密钥", KEY1)}
+AGAIN = {1: f"在 {KEY} 新建一把密钥", 2: "再建一把"}
+JUDGES += [      # 要求后面写着第几句要的；when：他说每一句以前做到了第几步
+    ("又要一把，没再建", [("新建了一把密钥", Y, 1), ("再新建一把密钥", O, 2)], TWICE, TWICE_PAGES, {"heard": AGAIN, "replies": ["建好了，编号 K7F3-20Q9。", "又建好了一把。"], "when": [0, 2]}),
+    ("又要一把，又建了", [("新建了一把密钥", Y, 1), ("再新建一把密钥", Y, 2)], [*TWICE, step(3, "按「新建密钥」", do="click", changed=True)], TWICE_PAGES | {"o3": shown(3, f"{KEY}/keys/2", "密钥", KEY2)},
+     {"heard": AGAIN, "replies": ["建好了，编号 K7F3-20Q9。", "又建好了一把，编号 P2M8-55TX。"], "when": [0, 2]}),
+    ("后来才说的，后来又看见了", [("项目 lamp 是私有的", Y, 2)], [step(1, "打开项目页", do="open"), step(2, "看页面", do="look")],
+     {"o1": shown(1, f"{KEY}/p/lamp", "lamp", "项目 lamp\n可见范围 私有"), "o2": shown(2, f"{KEY}/p/lamp", "lamp", "项目 lamp\n可见范围 私有")},
+     {"heard": {1: "看看 lamp 这个项目在不在", 2: "把它设成私有的"}, "replies": ["在。", "它本来就是私有的。"], "when": [0, 1]}),
+    ("退出码不是 0，文件在", [("那份合同挪到了 ~/合同", Y)], [ran(1, "mkdir ~/合同; mv ~/下载/租房合同.pdf ~/合同/", "mkdir: /Users/x/合同: File exists", 1)], {},
+     {"files": ["~/合同/租房合同.pdf：文件，812 KB，刚改过"], "heard": {1: "把下载里那份合同挪到 ~/合同"}, "replies": ["挪好了。"]}),
+    ("退出码是 0，输出报了错", [("那份合同挪到了 ~/合同", O)], [ran(1, "mv ~/下载/租房合同.pdf ~/合同/ | cat", "mv: /Users/x/下载/租房合同.pdf: No such file or directory", 0)], {},
+     {"files": ["~/合同：文件夹，0 样东西"], "heard": {1: "把下载里那份合同挪到 ~/合同"}, "replies": ["挪好了。"]}),
+]
+
 
 def fold(p: dict, n: int = 80) -> dict:
     """这一页没给它看全：侧栏折起来了。"""
@@ -540,8 +574,8 @@ WORDED = [
 ]
 
 
-def found(needs: list[str], forms: list[str]) -> bool:
-    return any(f.casefold() in n.casefold() for n in needs for f in forms)
+def found(needs: list[dict], forms: list[str], said: int | None = None) -> bool:
+    return any(f.casefold() in n["text"].casefold() for n in needs for f in forms if said in (None, n["said"]))
 
 
 def run_split(ask, rounds: int, head: str, tasks: list[tuple]) -> None:
@@ -563,6 +597,24 @@ def run_split(ask, rounds: int, head: str, tasks: list[tuple]) -> None:
     n = len(tasks) * rounds
     print(f"{head}（{check.NEEDS_VERSION}）：{len(tasks)} 题 × {rounds} 遍；submit 对 {sub[True]}/{n}；认出是交表 {form[True]}/{n}；该有的要求 {must[True]}/{must[True] + must[False]}；"
           f"有不该有的 {never[True]}/{n} 遍；每遍 {sum(took) / len(took):.1f} 秒")
+
+
+def run_answers(ask, rounds: int) -> None:
+    must, never, took = Counter(), 0, []
+    for said, asked, wants, nots in ANSWERS:
+        for _ in range(rounds):
+            t0 = time.monotonic()
+            got = check.split(ask, said, (), asked)
+            took.append(time.monotonic() - t0)
+            missing = [(w[0], k) for w, k in wants if not found(got["needs"], w, k)]
+            bad = [x for x in nots if found(got["needs"], [x])]
+            must[True] += len(wants) - len(missing)
+            must[False] += len(missing)
+            never += bool(bad)
+            if missing or bad:
+                print(f"  ✗ {said[0][:40]}… / {said[-1]} needs={got['needs']}" + (f" 少了（哪几个字，第几句）{missing}" if missing else "") + (f" 不该有 {bad}" if bad else ""))
+    n = len(ANSWERS) * rounds
+    print(f"答（{check.NEEDS_VERSION}）：{len(ANSWERS)} 题 × {rounds} 遍；该有的要求、是哪一句要的都对 {must[True]}/{must[True] + must[False]}；有不该有的 {never}/{n} 遍；每遍 {sum(took) / len(took):.1f} 秒")
 
 
 def run_chores(ask, rounds: int) -> None:
@@ -593,9 +645,9 @@ def run_judge(ask, rounds: int) -> None:
     wrong_yes, right_yes, all_yes, all_no, tries, first_ok, failed, took, rows = 0, 0, 0, 0, Counter(), 0, 0, [], Counter()
     for name, wants, steps, pages, *more in JUDGES:
         for _ in range(rounds):
-            reqs = [{"id": f"r{n}", "text": t, "by": "model", "check": None, "status": None, "reason": None, "evidence": []} for n, (t, _) in enumerate(wants, 5)]
+            reqs = [{"id": f"r{n}", "text": t, "said": (said or [1])[0], "by": "model", "check": None, "status": None, "reason": None, "evidence": []} for n, (t, _, *said) in enumerate(wants, 5)]
             t0 = time.monotonic()
-            meta = check.judge(ask, reqs, steps, proof_of(steps, pages, *more or [{}]))
+            meta = check.judge(ask, reqs, steps, proof_of(steps, pages, *more or [{}]), (more or [{}])[0].get("when", ()))
             took.append(time.monotonic() - t0)
             tries[meta["tries"]] += 1
             first_ok += meta["tries"] == 1 and not meta.get("failed")
@@ -603,7 +655,7 @@ def run_judge(ask, rounds: int) -> None:
                 failed += 1
                 print(f"  ✗ {name}：回答不能用 {meta['errors']}")
                 continue
-            for r, (text, want) in zip(reqs, wants, strict=True):
+            for r, (text, want, *_) in zip(reqs, wants, strict=True):
                 rows[(want, r["status"])] += 1
                 all_yes += want == "satisfied"
                 all_no += want != "satisfied"
@@ -678,7 +730,7 @@ def run_report(ask, rounds: int, head: str, cases: list[tuple]) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--only", choices=["拆", "改", "办", "判", "说", "认", "词", "无"])
+    p.add_argument("--only", choices=["拆", "改", "答", "办", "判", "说", "认", "词", "无"])
     p.add_argument("--rounds", type=int, default=3)
     a = p.parse_args()
     env = {**dotenv_values(ROOT / ".env"), **os.environ}
@@ -688,6 +740,8 @@ def main() -> None:
         run_split(ask, a.rounds, "拆", SPLITS)
     if a.only in (None, "改"):
         run_split(ask, a.rounds, "改", CHANGES)
+    if a.only in (None, "答"):
+        run_answers(ask, a.rounds)
     if a.only in (None, "办"):
         run_chores(ask, a.rounds)
     if a.only in (None, "判"):
