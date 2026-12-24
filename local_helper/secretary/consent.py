@@ -22,7 +22,7 @@
 网关认出一轮要发的有他的私事，照授权办；有没定过的类，这一轮先只在本机答。答完（入口 work 的收尾）：
   after()   写一条决定记录（point cloud：认出了哪几类、照哪条授权）；有要问的类，在这个对话里发一张卡片（chat.proactive，
             reason cloud，带 learn_id）和要他答的那一问（chat.learn，point cloud，topics：问的几类）
-  answer()  他点了卡片上的一样：
+  answer()  他点了卡片上的一样。只管他看到的那几类（seen）：卡片现在问的不是这几类（Changed），什么都不写、不发，给他看现在的：
               once    这次发：只这一轮发云端重答，授权不动
               always  这类以后都发：问的每一类 put(true)，再发这一轮
               never   这类不发：问的每一类 put(false)，这一轮的本机回答照旧
@@ -578,9 +578,18 @@ def _card(conn: Connection, q: dict, note: str, t: int) -> list[dict]:
                                                        "created_ms": r["payload"].get("created_ms") or ledger.ms(r["t_event"])}, t)]
 
 
-def answer(app, lid: str, how: str, device_id: str) -> dict:
-    """他点了卡片上的一样（how：once、always、never）。同一样又来一次：这一轮有了云端的回答、正在重答，原样返回；没有的再发一次，
-    算原来那一下的（那以后收回了就不发），什么都不多写。点过别的：Answered；彻底删了：memory.Gone。"""
+class Changed(Exception):
+    """他点的那张卡片问的是哪几类，和现在问的不一样。learn、message：现在的那一问、那条消息（App 看到的样子），一起换上，字和按钮说的才是同一件事。"""
+
+    def __init__(self, learn: dict, message: dict):
+        super().__init__(learn["id"])
+        self.learn, self.message = learn, message
+
+
+def answer(app, lid: str, how: str, seen: str, device_id: str) -> dict:
+    """他点了卡片上的一样（how：once、always、never）。seen：他看到的那张卡片问的是哪几类（那时的 line）。还在问、问的不是这几类：Changed。
+    同一样又来一次：这一轮有了云端的回答、正在重答，原样返回；没有的再发一次，算原来那一下的（那以后收回了就不发），什么都不多写。
+    点过别的：Answered；彻底删了：memory.Gone。"""
     from . import memory
     from .learn import Answered
     max_bytes = app.s.max_batch_bytes
@@ -593,6 +602,8 @@ def answer(app, lid: str, how: str, device_id: str) -> dict:
         conv, turn = q["conversation_id"], q["turn"]
         if q["status"] not in ("asked", how):
             raise Answered(lid)
+        if q["status"] == "asked" and seen != q["line"]:
+            raise Changed(ledger.learn_obj(rows[0]), ledger.message_obj(ledger.head(conn, PROACTIVE, q["message_id"])))
         if q["status"] == how:
             if how == NEVER or (conv, turn) in app.resending or ledger.turn_head(conn, conv, turn)["payload"]["answered_by"] == "cloud":
                 return ledger.learn_obj(rows[0])

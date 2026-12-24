@@ -52,13 +52,15 @@ struct DecodingTests {
         let learn = try JSONDecoder().decode(Learn.self, from: Data(#"""
             {"id":"l1","about":"cloud","line":"健康","status":"asked","habit_id":null,"message_id":"m1","created_ms":1,"changed_ms":1}
             """#.utf8))
-        #expect(learn.about == .cloud && learn.answerText == nil)
-        for (a, raw) in [(LearnAnswer.once, "once"), (.always, "always"), (.never, "never")] {
-            #expect(String(decoding: try JSONEncoder().encode(a), as: UTF8.self) == #"{"answer":"\#(raw)"}"#)
+        #expect(learn.about == .cloud && learn.answerText == nil && learn.asks == "这次问的是：健康")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for (a, raw) in [(LearnAnswer.once(seen: "健康"), "once"), (.always(seen: "健康"), "always"), (.never(seen: "健康"), "never")] {
+            #expect(String(decoding: try encoder.encode(a), as: UTF8.self) == #"{"answer":"\#(raw)","seen":"健康"}"#)
         }
         var once = learn
         once.status = .once
-        #expect(once.answerText == "这次发了：云端重答，回答换成云端的")
+        #expect(once.answerText == "这次发了：云端重答，回答换成云端的" && once.asks == nil)
         var never = learn
         (never.status, never.line) = (.never, "健康的事不发给云端，只在本机答")
         #expect(never.answerText == "定下了：健康的事不发给云端，只在本机答。在“发不发云端”里能改")

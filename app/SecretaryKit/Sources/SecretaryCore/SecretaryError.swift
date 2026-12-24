@@ -43,6 +43,9 @@ public enum SecretaryError: Error, Sendable, Hashable {
     case missingBlobs([String])
     /// 你改、去掉、撤销的那一条，Mac 上已经不是你看到的那一句（409 changed）：什么都没写，带回现在的那一条（接口 3.10）。
     case memoryChanged(MemoryEntry)
+    /// 你点的那张问发不发云端的卡片，Mac 上现在问的已经不是你看到的那几类（409 changed）：什么都没写、没发，带回现在的
+    /// 那一问和那条消息（接口 3.12）。
+    case cardChanged(Learn, Message)
 
     public var message: String {
         switch self {
@@ -67,6 +70,7 @@ public enum SecretaryError: Error, Sendable, Hashable {
         case .offsetMismatch(let received): "Mac 收到第 \(received) 字节，从那里接着传。"
         case .missingBlobs(let missing): "Mac 还没有这一批引用的 \(missing.count) 个文件。"
         case .memoryChanged(let now): "这一条在别处改过了，现在是「\(now.line)」\(now.statusText.map { "（\($0)）" } ?? "")。刚才的没有写，看一眼再点一次。"
+        case .cardChanged(let now, _): "这张卡片刚换过：现在问的是\(now.line)。看一眼再点。"
         }
     }
 

@@ -38,6 +38,8 @@ final class HeldClient: SecretaryClient {
         var pages: [MemoryPage] = []
         var correction: Correction?
         var learn: Learn?
+        /// 给了它，`learn` 就是现在的那一问：你点的那张换过了。
+        var card: Message?
         var detail: TurnDetail?
         var decisions: DecisionPage?
         /// “发不发云端”那一页：一次取一份，按请求到的先后。
@@ -120,7 +122,11 @@ final class HeldClient: SecretaryClient {
     }
     func undo(memory id: String, seen: String) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
     func undo(correction id: String) async throws -> Correction { await gate.pass(); return answers.correction! }
-    func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { await gate.pass(); return answers.learn! }
+    func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn {
+        await gate.pass()
+        if let card = answers.card { throw SecretaryError.cardChanged(answers.learn!, card) }
+        return answers.learn!
+    }
 
     func consents() async throws -> [Consent] {
         let i = asked.withLock { $0 += 1; return $0 - 1 }

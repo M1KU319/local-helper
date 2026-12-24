@@ -1290,17 +1290,20 @@ class Entrance:
             raise Api(409, "changed", "改完以后这一条又被改过了，没有撤销") from None
 
     async def do_learn(self, caller: Caller, reply: Reply, body: dict, receive, lid: str) -> None:
-        how, line = body.get("answer"), body.get("line")
-        if not (how in ("yes", "no", *consent.ANSWERS) and set(body) == {"answer"}
+        how, line, seen = body.get("answer"), body.get("line"), body.get("seen")
+        if not (how in ("yes", "no") and set(body) == {"answer"}
+                or how in consent.ANSWERS and set(body) == {"answer", "seen"} and _str(seen)
                 or how == "edit" and set(body) == {"answer", "line"} and _str(line) and 0 < len(line.strip()) <= learn.MAX_LINE
                 and "\n" not in line):
             raise Api(400, "bad_request", f'三选一：{{"answer":"yes"}}、{{"answer":"no"}}、{{"answer":"edit","line":"改过的一句"}}'
-                      f'（一行，最多 {learn.MAX_LINE} 字）；问发不发云端的：once、always、never')
-        out = await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())
-        self.unfilled.set()                           # 学来的一条、读回文件时带进来的：补上里面的名字，看有没有别往外说的意思
+                      f'（一行，最多 {learn.MAX_LINE} 字）；问发不发云端的：{{"answer":"once"、"always"或"never","seen":"你看到的那张问的是哪几类"}}')
+        try:
+            out = await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip(), seen)
+        finally:
+            self.unfilled.set()                       # 学来的一条、读回文件时带进来的（没答成的也先读回了）：补上里面的名字，看有没有别往外说的意思
         await reply.answer(200, {"learn": out})
 
-    def _learn(self, device_id: str, lid: str, how: str, line: str | None) -> dict:
+    def _learn(self, device_id: str, lid: str, how: str, line: str | None, seen: str | None) -> dict:
         """答一次“以后都这样吗”（learn.py）、一个名字是不是隐私（names.py）、发不发云端（consent.py）：问的都是 chat.learn。"""
         with self.pool.connection() as conn:
             about = (consent if consent.questions(conn, lid) else names if names.questions(conn, lid)
@@ -1314,7 +1317,7 @@ class Entrance:
             raise Api(400, "bad_request", "问发不发云端的答 once、always、never；别的问答 yes、no、edit")
         try:
             if about is consent:
-                return consent.answer(self, lid, how, device_id)
+                return consent.answer(self, lid, how, seen, device_id)
             return gateway.afresh(lambda: about.answer(self, lid, how, line, device_id))
         except memory.Gone:
             raise Api(410, "erased", "这一次问已经彻底删了（local-helper erase）") from None
@@ -1322,6 +1325,8 @@ class Entrance:
             raise Api(404, "not_found", "没有这一次问") from None
         except learn.Answered:
             raise Api(409, "answered", "这一次已经答过了，答的不一样") from None
+        except consent.Changed as e:
+            raise Api(409, "changed", "这张卡片换过了，问的不是你看到的那几类：没有照你点的办", learn=e.learn, message=e.message) from None
 
     # 发不发云端（第 3.13 节）：五类此刻的授权，他在 App 里开、关
 

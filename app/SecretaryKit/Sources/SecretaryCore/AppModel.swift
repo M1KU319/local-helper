@@ -861,11 +861,27 @@ public final class AppModel {
     }
 
     /// 答“以后都这样吗”。记下的习惯在“记住的事”那一页和 Mac 的“我的习惯”文件里（不在哪个对话里说过，不进同步）。
+    /// 问发不发云端的卡片已经不是你看到的那张：换上现在的（那一问和那条消息一起换，屏幕上的字和按钮说的才是同一件事），
+    /// 抛 `cardChanged`，不替你再点。
     public func answer(_ learn: Learn, _ answer: LearnAnswer) async throws {
         let version = cache.versions["learn:\(learn.id)"]
-        try await ask("这一次问", Erased(learns: [learn.id])) {
-            try await client.answer(learn: learn.id, answer)
-        } write: { $0.put($1, asOf: version) }
+        var changed: (learn: Learn, card: Message)?
+        try await ask("这一次问", Erased(learns: [learn.id])) { () -> (Learn, Message?) in
+            do {
+                return (try await client.answer(learn: learn.id, answer), nil)
+            } catch SecretaryError.cardChanged(let now, let card) {
+                return (now, card)
+            }
+        } write: { cache, now in
+            cache.put(now.0, asOf: version)
+            if let card = now.1 {
+                cache.merge(card)
+                changed = (now.0, card)
+            }
+        }
+        if let changed {
+            throw cache.isErased(changed.learn) ? SecretaryError.erased("这一次问") : SecretaryError.cardChanged(changed.learn, changed.card)
+        }
     }
 
     private func patch(_ reminder: Reminder, _ patch: ReminderPatch) async throws {

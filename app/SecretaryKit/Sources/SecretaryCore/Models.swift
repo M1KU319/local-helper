@@ -993,16 +993,31 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case .once: "这次发了：云端重答，回答换成云端的"
         }
     }
+
+    /// 问发不发云端的，按钮上面那一句：这次问的是哪几类。按钮送出去的 `seen` 和它是同一个 `line`，点的就是看到的这几类。
+    public var asks: String? {
+        about == .cloud && status == .asked ? "这次问的是：\(line)" : nil
+    }
 }
 
-/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。问发不发云端的：once、always、never。
+/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。
+/// 问发不发云端的：这次发、这类以后都发、这类不发，都带着 `seen`：你看到的那张卡片问的是哪几类（`Learn.line`）。
+/// Mac 上现在问的不是这几类就不算，抛 `cardChanged`。
 public enum LearnAnswer: Encodable, Sendable, Hashable {
     case yes
     case no
     case edit(String)
-    case once, always, never
+    case once(seen: String), always(seen: String), never(seen: String)
 
-    enum CodingKeys: String, CodingKey { case answer, line }
+    enum CodingKeys: String, CodingKey { case answer, line, seen }
+
+    /// 问发不发云端的才有：你看到的那张卡片问的是哪几类。
+    public var seen: String? {
+        switch self {
+        case .once(let seen), .always(let seen), .never(let seen): seen
+        case .yes, .no, .edit: nil
+        }
+    }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1016,6 +1031,7 @@ public enum LearnAnswer: Encodable, Sendable, Hashable {
         case .always: try c.encode("always", forKey: .answer)
         case .never: try c.encode("never", forKey: .answer)
         }
+        try c.encodeIfPresent(seen, forKey: .seen)
     }
 }
 
