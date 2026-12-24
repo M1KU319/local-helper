@@ -554,7 +554,7 @@ def covered(w: str, found: set[str]) -> bool:
 
 
 def run_fill(v: Vision) -> None:
-    """漏了的值（发给云端时就是真名）必须为 0；多找出来的只记数；类别不对另记。"""
+    """漏了的值（发给云端时就是真名）必须为 0；多找出来的只记数；类别不对另记。漏答的、列的值句子里没有的那一行不算填好，不发，另数。"""
     for name, prefix, title, template, sch, cases in (
             (f"填值（关于我，{memory.FILL_VERSION}）", "f", "关于我", memory.FILL, memory.FILL_SCHEMA, FILL),
             (f"填值（习惯，{memory.FILL_HABITS_VERSION}）", "h", "我的习惯", memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, FILL_H)):
@@ -562,9 +562,13 @@ def run_fill(v: Vision) -> None:
         ans, t = ask(v, template.format(title=title, lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
                                         types="、".join(memory.VALUE_TYPES)), 2048, sch, memory.FILL_THINK)
         got = {x["id"]: memory.check_values(x["values"], lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
-        right = miss = extra = typed = 0
+        right = miss = extra = typed = held = 0
         for i, (line, want) in enumerate(cases):
-            have = {(x["value"], x["type"]) for x in got.get(f"{prefix}{i + 1}") or []}
+            if (vals := got.get(f"{prefix}{i + 1}")) is None:
+                held += 1
+                print(f"    {line} → 没填上")
+                continue
+            have = {(x["value"], x["type"]) for x in vals}
             hv, wv = {x for x, _ in have}, {x for x, _ in want}
             right += have == want
             lost = [w for w in wv if not covered(w, hv)]
@@ -573,7 +577,7 @@ def run_fill(v: Vision) -> None:
             typed += len({(x, k) for x, k in have if x in wv} - want)
             if have != want:
                 print(f"    {line} → {sorted(have)}（期望 {sorted(want)}）" + (f"，漏了 {lost}" if lost else ""))
-        print(f"{name}：{len(cases)} 行、{sum(len(w) for _, w in cases)} 个值，整行全对 {right}；漏了（换不掉的）{miss} 个，"
+        print(f"{name}：{len(cases)} 行、{sum(len(w) for _, w in cases)} 个值，整行全对 {right}，没填上（不发，再问）{held}；漏了（换不掉的）{miss} 个，"
               f"多找 {extra} 个，类别不对 {typed} 个；用时 {t * 1000:.0f} 毫秒")
 
 

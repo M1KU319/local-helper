@@ -83,12 +83,12 @@ def mask(a: dict) -> dict:
     s = Settings.from_env()
     vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
     with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
-        known = memory.active(conn)
+        told = memory.values(conn)
         others = known_codes(conn)
         words = dictionary.load(conn, Path(s.dictionary))
     listed, _, _ = list_names(vision, text)
     book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
-    p = Pseudonymizer(book, words, turn, entities(listed), memory=memory.values(known))
+    p = Pseudonymizer(book, words, turn, entities(listed), memory=told)
     messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     fitted(messages, [])
     text = messages[-1]["content"]
