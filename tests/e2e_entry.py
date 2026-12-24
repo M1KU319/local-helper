@@ -110,13 +110,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import psycopg
+DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
+os.environ["LOCAL_HELPER_TEST_DSN"] = DSN       # 联调只用这一个库，不看终端里设的
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+import testdb  # noqa: E402
 
 ENTRY, CLOUD, LOCAL = 8092, 8094, 8095
-DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
 TMP = Path(tempfile.gettempdir()) / "local-helper-e2e"
 URL = f"http://127.0.0.1:{ENTRY}/lh"
 PAIR_SOCKET = Path.home() / "Library" / "Application Support" / "bid.smarttally.secretary.test" / "pair.sock"
@@ -142,7 +141,7 @@ NAMES = [("林晓雨", "人物"), ("Lin Xiaoyu", "人物"), ("周明", "人物")
 def embed_settings() -> dict[str, str]:
     """.env 里只读向量模型的两行。"""
     out = {}
-    for line in (ROOT / ".env").read_text().splitlines():
+    for line in (testdb.home() / ".env").read_text().splitlines():
         key, _, value = line.partition("=")
         if key.strip() in ("LOCAL_HELPER_EMBED_URL", "LOCAL_HELPER_EMBED_MODEL"):
             out[key.strip()] = value.strip().strip('"').strip("'")
@@ -161,6 +160,9 @@ def env() -> dict[str, str]:
         "LOCAL_HELPER_ABOUT_ME": str(TMP / "关于我.md"),
         "LOCAL_HELPER_HABITS": str(TMP / "我的习惯.md"),
         "LOCAL_HELPER_SECRETARY_DIR": str(TMP / "secretary"),
+        "LOCAL_HELPER_ERRAND_DIR": str(TMP / "errand"),
+        "LOCAL_HELPER_ERASE_RULES": str(TMP / "删除规则.md"),
+        "LOCAL_HELPER_MODELS_DIR": str(testdb.ROOT / "data" / "models"),
         "LOCAL_HELPER_SECRETARY_URL": URL,
         "LOCAL_HELPER_SECRETARY_LOCAL_URL": URL,
         "LOCAL_HELPER_PAIR_SOCKET": str(PAIR_SOCKET),
@@ -172,6 +174,7 @@ def env() -> dict[str, str]:
     }
 
 
+testdb.forget_env()             # 这个终端里要是读进过 .env：正式的推送钥匙、文件库那些都不带进来
 os.environ.update(env())
 if sys.argv[1:] == ["--no-cloud"]:
     del os.environ["LOCAL_HELPER_CLOUD_KEY"]
@@ -185,12 +188,8 @@ from local_helper.secretary.keys import Keys  # noqa: E402
 # ───────────── 库和临时目录 ─────────────
 
 def reset() -> None:
-    with psycopg.connect("postgresql://local_helper:local_helper@127.0.0.1:5432/postgres", autocommit=True) as c:
-        if not c.execute("SELECT 1 FROM pg_database WHERE datname = 'local_helper_e2e'").fetchone():
-            c.execute("CREATE DATABASE local_helper_e2e OWNER local_helper")
-    with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
+    testdb.create(DSN)
+    testdb.reset(DSN)
     migrate(DSN)
     shutil.rmtree(TMP, ignore_errors=True)
     for d in ("archive", "总结"):
@@ -421,6 +420,7 @@ class Cloud(BaseHTTPRequestHandler):
 def serve() -> None:
     import logging
 
+    import plists
     import uvicorn
 
     from local_helper.secretary.server import Entrance
@@ -432,7 +432,7 @@ def serve() -> None:
         server = ThreadingHTTPServer(("127.0.0.1", port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     app = Entrance(Settings.from_env())
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=ENTRY, lifespan="on", log_level="warning"))
+    server = uvicorn.Server(plists.config("secretary", app, port=ENTRY, log_level="warning"))
 
     def announce() -> None:
         while not server.started:
@@ -446,7 +446,7 @@ def serve() -> None:
 
 def due(rid: str | None) -> None:
     """一条还没发、还没完成的提醒改成马上到点（照入口改提醒的做法写一个新版本）。不给编号：最新一条秘书记下的跟进。"""
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.secretary import REMINDER, SERVER, ledger
 
     s = Settings.from_env()
@@ -460,7 +460,7 @@ def due(rid: str | None) -> None:
                 print("没有这样的提醒（还没发、还没完成的）：先在 App 里说一句带“面试”的话，秘书会记下一条跟进")
                 sys.exit(1)
             p, t = ledger.head(conn, REMINDER, row["reminder_id"])["payload"], ledger.now_ms()
-            ledger.append(conn, make_blobstore(s), SERVER, [ledger.record(REMINDER, p["reminder_id"], {**p, "due_ms": t}, t)],
+            ledger.append(conn, BlobStore(s.blob_dir), SERVER, [ledger.record(REMINDER, p["reminder_id"], {**p, "due_ms": t}, t)],
                           s.max_batch_bytes)
     finally:
         pool.close()
@@ -488,7 +488,7 @@ def collected() -> None:
     向量用本机的 Ollama（.env 里的两行），不接看图模型。
     口述备忘：等着转的当场用真模型转完（一条一个子进程，和常驻的后台活一样），再跑一遍检索、向量，让转出的文字进去。
     只打条数：App 装在真手机上时送来的是真的日历、健康数据、录音。"""
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.embedder import make_embedder
     from local_helper.projections import Ctx, run_all
     from local_helper.projections.registry import REGISTRY
@@ -497,7 +497,7 @@ def collected() -> None:
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
     try:
-        ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), models=Path(s.models_dir),
+        ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), models=Path(s.models_dir),
                   dictionary=Path(s.dictionary))
         names = ("timeseries", "events_jsonld", "events_calendar", "voice_transcripts", "search", "vectors")
         run_all(pool, ctx, [p for p in REGISTRY if p.name in names])
@@ -561,15 +561,13 @@ def decisions_demo() -> None:
     import uuid
     from datetime import datetime, timedelta
 
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.secretary import INBOX, REMINDER, SERVER, decisions, ledger, when
     from local_helper.secretary.asked import PROMPT_VERSION
     from local_helper.secretary.followups import FOLLOWUP_VERSION, INFER_VERSION
     from local_helper.secretary.memos import PROMPT_VERSION as MEMO_VERSION
 
     s = Settings.from_env()
-    if s.dsn != DSN:
-        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
     tz = when.local_zone()
     t = ledger.now_ms()
     now = datetime.fromtimestamp(t / 1000, when.zone(tz))
@@ -612,7 +610,7 @@ def decisions_demo() -> None:
     pool = make_pool(s.dsn, max_size=1)
     try:
         with pool.connection() as conn:
-            ledger.append(conn, make_blobstore(s), SERVER, recs, s.max_batch_bytes)
+            ledger.append(conn, BlobStore(s.blob_dir), SERVER, recs, s.max_batch_bytes)
     finally:
         pool.close()
     points = [r["payload"]["point"] for r in recs if r["kind"] == decisions.DECISION]
@@ -626,11 +624,9 @@ def erase_memo(ext_id: str) -> None:
     from datetime import timedelta
 
     from local_helper import erase
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
 
     s = Settings.from_env()
-    if s.dsn != DSN:
-        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
     pool = make_pool(s.dsn, max_size=2)
     try:
         with pool.connection() as conn:
@@ -638,7 +634,7 @@ def erase_memo(ext_id: str) -> None:
                                " AND erased_by IS NULL ORDER BY seq DESC LIMIT 1", (ext_id,)).fetchone()
         if row is None:
             sys.exit("没有这条备忘（或已经删过了）")
-        rep = erase.execute(pool, make_blobstore(s), erase.Scope(row["t_event"], row["t_event"] + timedelta(milliseconds=1),
+        rep = erase.execute(pool, BlobStore(s.blob_dir), erase.Scope(row["t_event"], row["t_event"] + timedelta(milliseconds=1),
                                                                  source=row["source_id"]),
                             by="联调（tests/e2e_entry.py erase-memo）", screenpipe=None, max_bytes=s.max_batch_bytes)
     finally:
@@ -647,15 +643,13 @@ def erase_memo(ext_id: str) -> None:
 
 
 def erase_conversation(conv: str | None) -> None:
-    """彻底删联调库里的一个秘书对话：真的删除代码（erase.execute），库是联调库（DSN 写死在这个文件里）。
+    """彻底删联调库里的一个秘书对话：真的删除代码（erase.execute），库是联调库（DSN 写死在这个文件里，testdb.py 每次连上都核对）。
     不给编号：列出对话（不打标题：App 在真手机上联调时，对话是人打的字）。"""
     from local_helper import erase
-    from local_helper.blobstore import make_blobstore
+    from local_helper.blobstore import BlobStore
     from local_helper.secretary import memory
 
     s = Settings.from_env()
-    if s.dsn != DSN:
-        sys.exit(f"只对联调库：现在的库是 {s.dsn}")
     pool = make_pool(s.dsn, max_size=2)
     try:
         if conv is None:
@@ -666,7 +660,7 @@ def erase_conversation(conv: str | None) -> None:
                 print(f"{r['conversation_id']}  {r['created_at'].astimezone():%m-%d %H:%M:%S}  {r['turns']} 轮")
             print("（没有对话）" if not rows else "彻底删一个：python tests/e2e_entry.py erase 对话编号")
             return
-        store = make_blobstore(s)
+        store = BlobStore(s.blob_dir)
         rep = erase.execute(pool, store, erase.Scope(conversation=conv), by="联调（tests/e2e_entry.py erase）",
                             screenpipe=None, max_bytes=s.max_batch_bytes,
                             memory_files=memory.Files(pool, store, s.max_batch_bytes, Path(s.about_me), Path(s.habits)))
@@ -679,6 +673,8 @@ def erase_conversation(conv: str | None) -> None:
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args not in ([], ["--no-cloud"]):
+        testdb.verify(DSN)
     if args in ([], ["--no-cloud"]):
         serve()
     elif args == ["pair"]:

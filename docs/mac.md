@@ -25,7 +25,6 @@ Homebrew 装的 PostgreSQL，默认用你的 Mac 用户名就能登录：
 ```bash
 psql postgres -c "CREATE ROLE local_helper LOGIN SUPERUSER PASSWORD 'local_helper';"
 createdb -O local_helper local_helper         # 正式用的库
-createdb -O local_helper local_helper_test    # 跑测试用的库（测试会清空它）
 ```
 
 **3. 装项目，跑测试**
@@ -35,16 +34,34 @@ cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
-python -m pytest -q                 # 应该是 89 passed（测试要用 ffmpeg，第 7 步装）
+python tests/testdb.py create local_helper_test      # 跑测试用的库（测试会清空它）
+python -m pytest -q                 # 全部通过才算装好（测试要用 ffmpeg，第 7 步装）
+```
+
+跑测试用的库：正式库和测试库在同一个 PostgreSQL 里，测试和会写库的评测脚本每次都清空自己那个库，所以都从 `tests/testdb.py` 进。
+它一连上就核对实际连到的那个库，三样都对才往下走，不对就报错退出，什么都不动：
+
+- 库名是 `local_helper_test……` 或 `local_helper_e2e`；
+- 不是 `.env` 里 `LOCAL_HELPER_DSN` 用的那个库；
+- 库上有测试标记。正式库永远不打。
+
+用哪个库只看 `LOCAL_HELPER_TEST_DSN`，没设就报错退出，没有默认的。一个库同一时间只归一个程序：第一次清库时占下，占到它结束（被杀也会放掉）；
+别人正占着就报错，写出是哪个进程，什么都不动。几个人同时跑，各用各的库。
+
+`testdb.py create 库名` 建库、打标记一步做完。已经有的库它不动；确定里面没有要留的东西，才手工打：
+
+```bash
+psql postgres -c "COMMENT ON DATABASE local_helper_test IS 'local-helper test database';"
 ```
 
 **4. 写设置文件**
 
 ```bash
 cp .env.example .env
+mkdir -p data/archive      # 文件库：程序不自己建，目录不在就报错
 ```
 
-里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
+`.env` 里写的相对路径按项目目录算，不看在哪个目录里跑命令。里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
 `.env` 不会被提交到 git（已经写在 `.gitignore` 里），密钥可以放这里。
 
 **5. 启动**
@@ -224,6 +241,11 @@ Mac 睡眠时，服务器也跟着停。
 - 升级 Python、重建 `.venv`、编译秘书 App 都不影响它。Windows 那台换了地址：改这个文件，`bootout` 再 `bootstrap`。
 - Windows 那台不在时，程序里还是报“连不上模型”，后台的活照旧等着重试。
 - 12-09 在本机用假接口试过（只连 127.0.0.1）：一个连接上连发 3 个请求只起一个 nc；流式回复逐条到；3 路同时流式各起一个 nc，互不等；8 MB 的请求体完整；客户端关掉连接 nc 就退出；对面不在时客户端直接报错。
+
+### 不走代理
+
+系统开着代理（VPN、Clash）时，连本机和局域网的客户端照样直连：模型、向量模型、8090、8091、Screenpipe，代码里都写着 `trust_env=False`。不写，httpx 连 `127.0.0.1` 也会走代理，真名和截图就明文交给了那个程序。
+走系统代理的只有两处：云端模型（必须是 `https`）和 Apple 的推送，代理只看到连的是哪台。`tests/test_direct.py` 查每一处，新加的没写就不过。
 
 ### 为什么不直连
 

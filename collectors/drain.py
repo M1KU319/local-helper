@@ -15,7 +15,10 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable
 
-from local_helper.client import storable
+import httpx
+
+from local_helper.client import UploadError, storable
+from local_helper.errors import where
 
 log = logging.getLogger("collectors.drain")
 AGAIN = 20      # 没搬成的一次再试几个
@@ -25,7 +28,7 @@ Moved = tuple[list[dict], dict]      # 一行搬成的样子：（几条记录�
 
 
 class NotNow(Exception):
-    """这张表（这个邮箱文件夹）这一轮搬不动，书签没动，下一轮再来。别的表照搬。"""
+    """这张表（这个邮箱文件夹）这一轮搬不动，书签没动，下一轮再来，别的表照搬；或者这一个搬不了。原因是我们自己写的话，不抄原文。"""
 
 
 @dataclass(frozen=True)
@@ -63,9 +66,12 @@ def each(rows: dict[int, Any], do: Callable[[dict[int, Any]], dict], alive: Call
     return {i: got for i, row in rows.items() for got in each({i: row}, do, alive).values()}
 
 
-def reason(e: Exception) -> str:
-    said = (storable(str(e)).splitlines() or [""])[0]
-    return f"{type(e).__name__}：{said[:200]}（{date.today()} 起）"
+def said(e: Exception) -> str:
+    """为什么没成，写进书签（status 里看得到）和日志。连不上、总账不收、我们自己写的话：照写。别的只写类型和在哪一行：
+    里面可能抄着信和屏幕上的字（imaplib 会把看不懂的那一行整个写进去），写在这两处，彻底删除清不到。"""
+    if not isinstance(e, (NotNow, UploadError, httpx.HTTPError, OSError)):
+        return where(e)
+    return f"{type(e).__name__}：{(storable(str(e)).splitlines() or [''])[0][:200]}"
 
 
 def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], again: Callable[[list[int]], dict[int, Any]],
@@ -85,7 +91,7 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
         """搬这几行。then(没成的) → 搬完以后的书签，None 是不动。返回没成的。"""
         nonlocal new, mark
         got = each(rows, take, alive)
-        bad = {i: reason(r) for i, r in got.items() if isinstance(r, Exception)}
+        bad = {i: f"{said(r)}（{date.today()} 起）" for i, r in got.items() if isinstance(r, Exception)}
         good = {i: r for i, r in got.items() if i not in bad and r[0]}
         if good:
             to = then(bad)
@@ -101,7 +107,7 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
                     new += upload(recs, blobs, None)
                 except Exception as e:  # noqa: BLE001
                     server_alive()
-                    bad[i] = reason(e)
+                    bad[i] = f"{said(e)}（{date.today()} 起）"
         if (to := then(bad)) is not None:
             upload([], {}, to)
             mark = to

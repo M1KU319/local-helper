@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "errand")]
 
 import leak_eval as leak  # noqa: E402
-import psycopg  # noqa: E402
+import testdb  # noqa: E402
 
 from local_helper.db import migrate  # noqa: E402
 
@@ -87,13 +87,11 @@ def main() -> None:
     leak.ENTITIES, leak.TRANSLATIONS = ENTITIES, {}
     questions = [third(q) for q in QUESTIONS] if a.third else QUESTIONS
     leak.FORMS = leak.collect(questions, set(ENTITIES))
-    with psycopg.connect(leak.DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
-    migrate(leak.DSN)
+    testdb.reset(testdb.DSN)
+    migrate(testdb.DSN)
     tmp = Path(tempfile.mkdtemp())
     (tmp / "词典.md").write_text(DICTIONARY)
-    os.environ |= {"LOCAL_HELPER_DSN": leak.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run")}
+    os.environ |= {"LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run")}
     (tmp / "run").mkdir()
     import expert                                                           # 读了上面的环境变量再装
 

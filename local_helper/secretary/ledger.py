@@ -16,6 +16,7 @@ from psycopg import Connection
 from .. import ingest
 from ..blobstore import BlobStore
 from ..ingest import ERASE
+from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from . import (CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL,
                VOICE_MEMO)
@@ -197,9 +198,13 @@ def erased_items(conn: Connection, r: dict) -> list[dict]:
     口述备忘（voice.memo）一个版本都不剩的列进 memos（手机删掉缓存的文字和那一行）。
     记住的事按版本删（删对话时只删从那里来的版本，你亲手改的留着）：一版不剩的列进 memory；还剩的、说它的那一轮也还在的
     另给一条 memory 条目（现在的样子，可能回到了以前的版本；那一轮删了的 App 跟着对话、轮次一起删掉）。
+    办的事总是整件删（erase._errand_all）：删到了哪件的记录，列出哪件的编号（errands），App 重新取“它替你定的”。
     一条都不涉及 App 的删除：没有条目。"""
     gone: dict[str, list] = {"conversations": [], "messages": [], "reminders": [], "turns": [], "memos": [], "memory": [],
-                             "corrections": [], "learns": []}
+                             "corrections": [], "learns": [], "errands": []}
+    gone["errands"] = [x["id"] for x in conn.execute(
+        "SELECT DISTINCT split_part(ext_id, '/', 1) AS id FROM records WHERE erased_by = %s AND source_id = %s ORDER BY 1",
+        (r["seq"], errand.SOURCE))]
     for key, kind in (("corrections", CORRECTION), ("learns", LEARN)):       # 更正、问“以后都这样吗”：只按身份删
         gone[key] = [x["ext_id"] for x in conn.execute(
             "SELECT DISTINCT ext_id FROM records WHERE erased_by = %s AND source_id = %s AND kind = %s ORDER BY 1",
