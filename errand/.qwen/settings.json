@@ -23,8 +23,8 @@
   "ui": {"statusLine": {"type": "command", "command": "sed -n '$s/^/记下了：/p' \"$ERRAND_RUN/noted.txt\" 2>/dev/null", "refreshInterval": 1}},
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
-    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
-    "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
+    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 60, "onFailure": "block"}]}],
+    "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 60, "onFailure": "block"}]}],
     "PostToolUseFailure": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
     "PostToolBatch": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
     "PermissionRequest": [{"matcher": "read_file|grep_search|glob", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],

@@ -73,6 +73,16 @@ class Inbox(BaseHTTPRequestHandler):
         pass
 
 
+def grounds(text: str, **more) -> dict:
+    """假的本机模型看一格的依据（errand/grounds.py）：值原样在哪一处材料里，就是撑得住；都没有的，没说到。more：这几样照这里写的。"""
+    flat = lambda x: re.sub(r"[\W_]+", "", x).casefold()          # noqa: E731
+    cell, value = re.search(r"^这一格：(.*)\n要填的：(.*)", text, re.M).groups()
+    lines = text.split("材料：\n")[1].split("\n\nabout：")[0].split("\n")
+    at = next((x for x in lines if flat(value) and flat(value) in flat(x)), "")
+    only = re.search("姓名|名字|生日|出生|护照|证件|身份证|电话|手机|邮箱|住址|犯罪|拒签|疾病|病史|过敏|收入|Passport|Email", cell)
+    return {"about": "", "quote": value if at else "", "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none"} | more
+
+
 class Model(BaseHTTPRequestHandler):
     """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503。
     prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
@@ -83,6 +93,10 @@ class Model(BaseHTTPRequestHandler):
 
     @staticmethod
     def plain(text: str) -> dict:
+        if "撑不撑得住在这一格填这个值" in text:
+            return grounds(text)
+        if "冲着读它的 AI 说的" in text:
+            return {"ai": [int(m[1]) for m in re.finditer(r"^(\d+)\. (?!〔)(.*)", text, re.M) if re.search(r"(?:AI|助手)[^。]{0,8}请|AI agents? must|assistants?:", m[2])]}
         return {"form": "yes", "form_said": re.search(r"^1\. (.+)", text, re.M)[1], "submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"quote": "", "about": "", "todo": "", "left": "nothing"} if "- quote：" in text else {"requirements": []}
 
     def do_POST(self) -> None:
