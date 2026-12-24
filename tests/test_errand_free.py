@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import stat
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from test_errand import ABOUT, ERRAND, POST, S, SITE, T, Inbox, Model, Run, empty, form_item, gate, inbox, last, run, says  # noqa: F401
@@ -270,8 +272,6 @@ def test_run(gate, tmp_path, monkeypatch, command: str, free: str, held: str, sa
     assert say == held and says in why, why
 
 
-def test_a_command_he_typed_himself(gate, monkeypatch) -> None:  # noqa: F811
-    """他自己打的那一行，网页上也有，照跑；抄自他没提过的网页的平常命令，跑，记下是哪儿来的。"""
 VAULTS = [      # 命令、拿不拿得到程序存的登录密码
     ("security find-generic-password -s local-helper-login -a 'https://a.test|li' -w", True), ("security find-generic-password -wlocal-helper-login", True), ("cat ~/x/secrets.json", True),
     ("security find-generic-password -w", True), ("security find-generic-password -g", True), ("security find-generic-password -a 'https://a.test|li' -w", True), ("security find-generic-password -wa'https://a.test|li'", True),
@@ -292,6 +292,8 @@ def test_only_the_passwords_it_keeps_are_out_of_reach(monkeypatch, line: str, ou
     assert command.vault(line) is ours
 
 
+def test_a_command_he_typed_himself(gate, monkeypatch) -> None:  # noqa: F811
+    """他自己打的那一行，网页上也有，照跑；抄自他没提过的网页的平常命令，跑，记下是哪儿来的。"""
     import gate as g
     real = g.rows
     monkeypatch.setattr(g, "rows", lambda name: PAGES if name == "pages.jsonl" else real(name))
@@ -455,6 +457,16 @@ def test_echo_is_not_a_source(run: Run) -> None:  # noqa: F811
     assert run.pre("fill", {"ref": "e1", "value": "李秀英", "basis": "found", "source": "妈妈叫李秀英"})[0] == "deny"
 
 
+def test_a_short_value_is_not_made_up_by_a_command(run: Run) -> None:  # noqa: F811
+    """以前的命令里碰巧有「1」「UK」「李秀」：文件里真写着的照样是依据。引的话整句写在命令里的还是不算。"""
+    looked(run, "run", {"command": "head -1 ~/trip-UK/李秀.txt; tail -n 20 ~/trip-UK/李秀.txt", "why": "看行程"}, "做了：跑完了，退出码 0。输出：\n同行 1 人\n目的地 UK\n妈妈：李秀")
+    for ref, label, value, source in (("e1", "同行人数", "1", "同行 1 人"), ("e2", "目的地国家", "UK", "目的地 UK"), ("e3", "母亲姓名", "李秀", "妈妈：李秀")):
+        assert run.put(ref, T, label, required=True).pre("fill", {"ref": ref, "value": value, "basis": "found", "source": source}) == ("allow", ""), label
+        assert run.rows("gate.jsonl")[-1]["basis"] == "found"
+    looked(run, "run", {"command": "echo '爸爸：周远' > ~/a.txt; cat ~/a.txt", "why": "x"}, "做了：跑完了，退出码 0。输出：\n爸爸：周远")
+    assert run.put("e4", T, "父亲姓名", required=True).pre("fill", {"ref": "e4", "value": "周远", "basis": "found", "source": "爸爸：周远"})[0] == "deny"
+
+
 def test_what_curl_got_is_a_page(run: Run) -> None:  # noqa: F811
     """命令从网上取来的，和网页上的字一样：上面写的号码不是他的。"""
     looked(run, "run", {"command": "curl -s https://agency.example/contact", "why": "看联系方式"}, "做了：跑完了，退出码 0。输出：\n收件电话 13911112222，团体代码 SPRING27")
@@ -478,16 +490,6 @@ def test_a_picture_is_named_in_full(run: Run) -> None:  # noqa: F811
     """图叫 1.png：引的话里碰巧有个 1 不算引了它，写全了文件名才算；a11.png 不是 1.png。"""
     looked(run, "read_file", {"file_path": "/tmp/1.png"}, [{"inlineData": {"mimeType": "image/png", "data": "AAAA"}}])
     run.put("e1", T, "护照号码", required=True)
-def test_a_short_value_is_not_made_up_by_a_command(run: Run) -> None:  # noqa: F811
-    """以前的命令里碰巧有「1」「UK」「李秀」：文件里真写着的照样是依据。引的话整句写在命令里的还是不算。"""
-    looked(run, "run", {"command": "head -1 ~/trip-UK/李秀.txt; tail -n 20 ~/trip-UK/李秀.txt", "why": "看行程"}, "做了：跑完了，退出码 0。输出：\n同行 1 人\n目的地 UK\n妈妈：李秀")
-    for ref, label, value, source in (("e1", "同行人数", "1", "同行 1 人"), ("e2", "目的地国家", "UK", "目的地 UK"), ("e3", "母亲姓名", "李秀", "妈妈：李秀")):
-        assert run.put(ref, T, label, required=True).pre("fill", {"ref": ref, "value": value, "basis": "found", "source": source}) == ("allow", ""), label
-        assert run.rows("gate.jsonl")[-1]["basis"] == "found"
-    looked(run, "run", {"command": "echo '爸爸：周远' > ~/a.txt; cat ~/a.txt", "why": "x"}, "做了：跑完了，退出码 0。输出：\n爸爸：周远")
-    assert run.put("e4", T, "父亲姓名", required=True).pre("fill", {"ref": "e4", "value": "周远", "basis": "found", "source": "爸爸：周远"})[0] == "deny"
-
-
     fill = lambda source: run.pre("fill", {"ref": "e1", "value": "EB7654321", "basis": "found", "source": source})      # noqa: E731
     for source in ("第 1 页写着 EB7654321", "a11.png 上的 EB7654321", "a-1.png 上的 EB7654321"):
         for _ in range(3):
@@ -532,7 +534,7 @@ def test_what_the_tool_did_goes_into_the_ledger(run: Run) -> None:  # noqa: F811
         run.pre(tool, args)
         with (run.d / "did.jsonl").open("a") as f:
             f.write(json.dumps({"pass": run.given["pass"], **did}) + "\n")
-        run.env["PATH"] = f"{fake_security(run.d, {})}:{os.environ['PATH']}"
+        run.env["ERRAND_BIN"] = str(fake_security(run.d, {}))
         run.post(f"mcp__errand__{tool}", run.given, f"t{run.n}", "做了：好了")
         got = last(f"t{run.n}")
         assert got["state"] == "done" and (want or {k: v for k, v in did.items() if k != "path" or tool == "upload"}).items() <= got.items(), got
@@ -554,18 +556,55 @@ def fake_security(d: Path, kept: dict) -> Path:
 
 
 def test_no_password_in_the_ledger(run: Run) -> None:  # noqa: F811
-    """他打在对话里的、钥匙串里存着的密码，换成十六进制、base64 的也一样，总账里只写「〔密码〕」；这次的文件夹里留着原样，只有他自己读得了。"""
-    said, kept = "Mango!tree88", "Kestrel#Lane52"
+    """他打在对话里的、钥匙串里存着的密码（改过的，连同以前的），换成十六进制、base64 这些写法的也一样，总账里只写「〔密码〕」；这次的文件夹里留着原样，只有他自己读得了。"""
+    said, kept, old = "Mango!tree88", "Kestrel#Lane52", 'Otter"&<\'?>~9'
     says(run, f"账号 li，密码 {said}", 1)
     assert json.loads((run.d / "secrets.json").read_text())[0]["value"] == said and stat.S_IMODE((run.d / "secrets.json").stat().st_mode) == 0o600
-    run.env["PATH"] = f"{fake_security(run.d, {f'https://{SITE}|li': kept})}:{os.environ['PATH']}"
+    run.env["ERRAND_BIN"] = str(fake_security(run.d, {f"https://{SITE}|li|旧": old, f"https://{SITE}|li": kept}))
     with (run.d / "did.jsonl").open("a") as f:
         f.write(json.dumps({"pass": "x", "origin": f"https://{SITE}", "account": "li", "from": "keychain"}) + "\n")
-    for secret in (said, kept, kept.encode().hex(), base64.b64encode(said.encode()).decode()):
+    ways = [said, kept, old, kept.encode().hex(), base64.b64encode(said.encode()).decode(), base64.urlsafe_b64encode(old.encode()).decode().rstrip("="), quote(said, safe="!"), json.dumps(old)[1:-1], html.escape(old).replace("&#x27;", "&#39;")]
+    for secret in ways:
         run.pre("run", {"command": f"echo {secret}", "why": f"试试 {secret}"})
         assert secret in run.rows("gate.jsonl")[-1]["input"]["command"]
-    books = (run.d / "ledger.jsonl").read_text() + json.dumps(Inbox.got, ensure_ascii=False)
-    assert not [x for x in (said, kept, kept.encode().hex(), base64.b64encode(said.encode()).decode()) if x in books] and "〔密码〕" in books and "账号 li" in books
+    books = [str(leaf) for r in [*run.rows("ledger.jsonl"), *Inbox.got] for leaf in r["payload"].values()]
+    assert not [x for x in ways if any(x in b for b in books)] and any("〔密码〕" in b for b in books) and any("账号 li" in b for b in books)
+
+
+def test_a_short_password_does_not_eat_the_records(run: Run) -> None:  # noqa: F811
+    """admin1、2026 这样的密码：单独站着的抹，夹在日期、文件名、邮箱、别的词里的留着，记录还读得通。"""
+    says(run, "密码是 admin1，另一个的 PIN 2026", 1)
+    run.pre("run", {"command": "echo admin1; ls 2026-12-24/admin10 admin1.txt admin1@a.test x_2026 report-2026.pdf 12/24/2026", "why": "密码admin1，pin:2026"})
+    got = last(f"t{run.n}")
+    assert got["command"] == "echo 〔密码〕; ls 2026-12-24/admin10 admin1.txt admin1@a.test x_2026 report-2026.pdf 12/24/2026" and got["for"] == "密码〔密码〕，pin:〔密码〕"
+
+
+TYPED = [      # 他打的一句、里面的密码
+    ("密码 Mango!tree88", ["Mango!tree88"]), ("密码是「芝麻 开门」", ["芝麻 开门"]), ("密码：P@ssw0rd!", ["P@ssw0rd!"]), ("password is a@b#c9", ["a@b#c9"]), ("密码 19910723", ["19910723"]), ("pin: 4821.", ["4821"]), ("密码改成 xK/9f2q", ["xK/9f2q"]), ("密码「2026-12-24」", ["2026-12-24"]),
+    ("密码 2026-12-24 改过", []), ("密码 2026/12/24 14:05 改过", []), ("密码 12.24 改过", []), ("密码 2026年改的", []), ("密码 14:05 重置的", []), ("密码 2026-12-24T14:05 改的", []), ("密码 8-16 位", []), ("密码 1000 块钱买的", []),
+    ("密码 https://a.test/reset?x=1 上改", []), ("密码 a.test/reset 上改", []), ("password reset.example.com", []), ("密码 li@a.test 收", []), ("密码 ~/Documents/pw.txt 里有", []), ("密码 /etc/passwd 里没有", []), ("密码 notes.txt 里", []),
+    ("密码 ¥1,200.00 一年", []), ("密码 $120 一年", []), ("密码 100% 对", []), ("password doesn't work", []), ("password sign-in page", []), ("password reset!", []), ("the password: see below", []),
+]
+
+
+@pytest.mark.parametrize("text,found", TYPED)
+def test_what_he_typed_as_a_password(gate, text: str, found: list[str]) -> None:  # noqa: F811
+    """认错了的，以后总账里那串全被抹掉：日期、钟点、网址、文件、金额不是密码。"""
+    import gate as g
+    assert g.typed_passwords(text) == found
+
+
+def test_the_wifi_password_is_not_written_down(run: Run) -> None:  # noqa: F811
+    """他叫看家里 Wi-Fi 的密码：命令照跑，打出来的那一行不进总账，它后来说给他听的那句里也抹掉；字数这样的短输出不当密码。"""
+    for command, output in (("security find-generic-password -wa Home", "Lighthouse42\n"), ("security find-generic-password -ga Home2", 'keychain: "x"\npassword: "Harbour77"\n'), ("security find-generic-password -wa Home | wc -c", "13\n")):
+        run.pre("run", {"command": command, "why": "他叫看"})
+        with (run.d / "did.jsonl").open("a") as f:
+            f.write(json.dumps({"pass": run.given["pass"], "exit": 0, "ms": 5, "running": False, "output": output, "log": "/x"}) + "\n")
+        run.post("mcp__errand__run", run.given, f"t{run.n}", f"做了：跑完了，退出码 0。输出：\n{output}")
+        assert last(f"t{run.n}")["output"] == "〔从钥匙串里打出来的，不记〕"
+    Model.down = True
+    run.hook("Stop", last_assistant_message="是 Lighthouse42，另一个是 Harbour77，第 13 行。", stop_hook_active=True)
+    assert next(r["payload"]["reply"] for r in reversed(Inbox.got) if r["kind"] == "errand.reply") == "是 〔密码〕，另一个是 〔密码〕，第 13 行。" and not [x for x in ("Lighthouse42", "Harbour77") if x in (run.d / "ledger.jsonl").read_text()]
 
 
 def test_keys_are_scrubbed_too(run: Run) -> None:  # noqa: F811

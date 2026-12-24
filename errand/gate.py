@@ -67,6 +67,7 @@ import base64
 import fcntl
 import functools
 import hashlib
+import html
 import itertools
 import json
 import os
@@ -603,21 +604,24 @@ def now() -> int:
     return int(time.time() * 1000)
 
 
-# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」。没加引号的要带数字或符号：「password reset」不是；验证码只能用一次，不在这里
-PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z]))\s*(?:现在|应该|已经)?(?:是|为|用|改成|改为|设成|设为|换成|(?<![a-z])(?:is|to)(?![a-z]))?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64}))", re.I)
+# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；验证码只能用一次，不在这里
+PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z]))\s*(?:现在|应该|已经)?(?:是|为|用|改成|改为|设成|设为|换成|(?<![a-z])(?:is|to)(?![a-z]))?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?!\s*[年月日号点时分秒位个次元块天]))", re.I)
+# 跟在「密码」后面、整个是这几样的不是密码：日期、钟点、几到几、网址、邮箱、文件、金额、百分数。当成了，以后总账里那串全被抹掉
+NOT_ONE = re.compile(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?(?:[T,]?\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?(?:[ap]m)?|\d+-\d+|\S*://\S*|[^@\s]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+(?:[/?#]\S*)?|(?:~|\.{1,2})?/\S*|[\w.-]+(?:/[\w.-]+)+\.[a-z]\w{0,4}"
+                     r"|(?:[¥$€£]|rmb|usd|gbp)?\d[\d,]*(?:\.\d+)?(?:%|rmb|usd|gbp|yuan)|(?:[¥$€£]|rmb|usd|gbp)\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+", re.I)
 # 有这些字的才拿认密钥的规则表过一遍：装它要半秒
 SECRETISH = re.compile(r"密码|口令|验证码|校验码|令牌|密钥|私钥|passw|pwd|passcode|secret|token|api.?key|PRIVATE KEY|bearer|://[^/\s:@]+:[^/\s@]+@|\bcurl\b.*\s-u|[A-Za-z0-9_+/-]{32,}", re.I)
 
 
 def typed_passwords(text: str) -> list[str]:
-    got = [m[1] or m[2].rstrip(".,;:)") for m in PASSWORD.finditer(text)]
-    return [x for x, m in zip(got, PASSWORD.finditer(text)) if m[1] or len(x) > 3 and re.search(r"[^A-Za-z]", x) and not re.search(r"://|@|^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", x, re.I)]
+    bare = lambda x: len(x) > 3 and re.search(r"\d|[^A-Za-z'./_-].", x) and not NOT_ONE.fullmatch(x)          # noqa: E731
+    return [x for m in PASSWORD.finditer(text) if (x := m[1] or m[2].rstrip(".,;:)")) and (m[1] or bare(x))]
 
 
 @functools.cache
 def kept_password(origin: str, account: str) -> str:
     """钥匙串里存着的这个账号的密码（secret.mjs 存的，写成 UTF-8 的十六进制）。Chrome 自己填的没有存：空的。"""
-    r = subprocess.run(["security", "find-generic-password", "-s", "local-helper-login", "-a", f"{origin}|{account}", "-w"], capture_output=True, text=True)
+    r = subprocess.run([os.environ.get("ERRAND_BIN", "/usr/bin") + "/security", "find-generic-password", "-s", "local-helper-login", "-a", f"{origin}|{account}", "-w"], capture_output=True, text=True)
     if r.returncode == 44:
         return ""
     if r.returncode:
@@ -626,10 +630,21 @@ def kept_password(origin: str, account: str) -> str:
 
 
 def masks() -> list[re.Pattern]:
-    """这件事里用过的、他打出来的每个密码，连同十六进制、base64、网址编码的写法。不到六个字的只认单独站着的。"""
-    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], r["account"]) for r in rows("did.jsonl") if "from" in r]
-    every = {x for v in known if v for x in (v, v.encode().hex(), v.encode().hex().upper(), base64.b64encode(v.encode()).decode(), base64.b64encode(v.encode()).decode().rstrip("="), quote(v, safe=""), quote_plus(v))}
-    return [re.compile(re.escape(x) if len(x) > 5 else rf"(?<![A-Za-z0-9]){re.escape(x)}(?![A-Za-z0-9])") for x in sorted(every, key=len, reverse=True)]
+    """这件事里用过的（改过的，连同改以前的）、他打出来的、命令从钥匙串里打出来的每个密码，连同它的十六进制、base64、网址编码、JSON、HTML 的写法（和 secret.mjs 的 learn 一样）。
+    短的、只有字母数字的（admin1、2026）只认单独站着的：夹在日期、文件名、邮箱、别的词里的不是它，抹了记录就读不通了。"""
+    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], who) for r in rows("did.jsonl") if "from" in r for who in (r["account"], f"{r['account']}|旧")] + printed()
+    b64, every = lambda v: base64.b64encode(v.encode()).decode(), set()          # noqa: E731
+    for v in filter(None, known):
+        every |= {v, v.encode().hex(), v.encode().hex().upper(), b64(v), b64(v).rstrip("="), base64.urlsafe_b64encode(v.encode()).decode().rstrip("="), quote(v, safe=""), quote(v, safe="!'()*"), quote_plus(v),
+                  json.dumps(v, ensure_ascii=False)[1:-1], html.escape(v, quote=False), html.escape(v), html.escape(v).replace("&#x27;", "&#39;")}
+    return [re.compile(rf"(?<![A-Za-z0-9_])(?<![A-Za-z0-9][-/.@]){x}(?![A-Za-z0-9_]|[-/.@][A-Za-z0-9])" if re.fullmatch(r"\w{1,7}", x) else re.escape(x)) for x in sorted(every, key=len, reverse=True)]
+
+
+def printed() -> list[str]:
+    """命令从钥匙串里打出来的密码（家里的 Wi-Fi）：-w 的整个输出就一行，-g 的写在 password: "…" 里。"""
+    asked_ = {g["pass"] for g in rows("gate.jsonl") if g["tool"] == "run" and "pass" in g and command.prints(g["input"]["command"])}
+    outs = [r["output"].strip() for r in rows("did.jsonl") if r["pass"] in asked_ and r["exit"] == 0]
+    return [x for out in outs for x in re.findall(r'^password: (?:0x\w+\s+)?"(.+)"$', out, re.M) or [out] if "\n" not in x and len(x) > 5]
 
 
 def scrub(x, hide: list[re.Pattern]):
@@ -642,6 +657,11 @@ def scrub(x, hide: list[re.Pattern]):
         return x
     for p in hide:
         x = p.sub("〔密码〕", x)
+    return "〔密码〕".join(map(keyless, x.split("〔密码〕")))      # 抹过的不再认一遍：「密码〔密码〕，下一句」的下一句会被当成密码
+
+
+def keyless(x: str) -> str:
+    """照认密钥的规则表，认到的换掉。"""
     if not SECRETISH.search(x):
         return x
     from local_helper import pseudonym
@@ -1970,6 +1990,8 @@ def after(d: dict) -> None:
         add("hosts.jsonl", {"t_ms": now(), "host": g["host"]})
     f = next(x for x in st["filled"] if x["id"] == g["id"]) if g["tool"] == "fill" else None
     did = next(({k: v for k, v in x.items() if k in DID.get(g["tool"], ())} for x in rows("did.jsonl") if x["pass"] == g["pass"]), {})
+    if did.get("output") and command.prints(g["input"]["command"]):
+        did["output"] = "〔从钥匙串里打出来的，不记〕"
     step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"typed": altered(f), "exact": False} if f and altered(f) else {}), **did, **({"late": True} if late else {}), **({"left": True} if left else {}))      # late：网页一直没回话，点上没有不知道；命令还在跑
     sent()
 
