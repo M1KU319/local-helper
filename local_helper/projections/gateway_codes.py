@@ -16,11 +16,14 @@ SOURCE, TURN, DEVICE = "mac:gateway", "gateway.turn", "dev_gateway"
 
 class GatewayCodesProjector(Projector):
     name = "gateway_codes"
-    version = 2
+    version = 3              # 3：别的设备写的一版不算，也不清掉网关记的
     tables = ("gateway_codes",)
 
     def wants(self, rec: dict) -> bool:
-        return rec["kind"] == TURN and rec["device_id"] == DEVICE
+        return rec["kind"] == TURN
+
+    def keep(self, cur: Cursor, rec: dict) -> bool:
+        return rec["device_id"] == DEVICE
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         if rec["kind"] == TURN:     # 删除时各投影器都会被叫来清（projections._forget）：只清自己的种类

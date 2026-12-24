@@ -61,7 +61,7 @@ struct DecodingTests {
         #expect(once.answerText == "这次发了：云端重答，回答换成云端的")
         var never = learn
         (never.status, never.line) = (.never, "健康的事不发给云端，只在本机答")
-        #expect(never.answerText == "记下了（你的习惯）：健康的事不发给云端，只在本机答")
+        #expect(never.answerText == "定下了：健康的事不发给云端，只在本机答。在“发不发云端”里能改")
     }
 
     @Test func unknownEventsAreSkipped() throws {
@@ -198,10 +198,10 @@ struct DecodingTests {
         #expect(try json(ReminderPatch.due(123)) == #"{"due_ms":123}"#)
         #expect(try json(ReminderPatch.done) == #"{"status":"done"}"#)
         #expect(try json(ReminderPatch.cancelled(reason: nil)) == #"{"status":"cancelled"}"#)
-        #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t"))
-            == #"{"conversation_id":"c","message_id":"m","text":"t"}"#)
-        #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t", tz: "Europe/London"))
-            == #"{"conversation_id":"c","message_id":"m","text":"t","tz":"Europe/London"}"#)
+        #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t", writtenMs: 7))
+            == #"{"conversation_id":"c","message_id":"m","text":"t","written_ms":7}"#)
+        #expect(try json(SendRequest(conversationID: "c", messageID: "m", text: "t", tz: "Europe/London", writtenMs: 7))
+            == #"{"conversation_id":"c","message_id":"m","text":"t","tz":"Europe/London","written_ms":7}"#)
     }
 
     @Test func pairInvite() throws {

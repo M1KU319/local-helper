@@ -13,6 +13,8 @@ public enum CollectAuth: String, Codable, Sendable, Hashable {
     case asked
     /// 这台设备没有（比如模拟器没有运动数据）。
     case unavailable
+    /// 查的时候出错了，不知道问没问过。
+    case unknown
 
     public var text: String {
         switch self {
@@ -22,6 +24,7 @@ public enum CollectAuth: String, Codable, Sendable, Hashable {
         case .whileUsing: "只在用 App 时"
         case .asked: "问过了"
         case .unavailable: "这台设备没有"
+        case .unknown: "查不出来"
         }
     }
 }
@@ -32,7 +35,10 @@ public enum CollectAuth: String, Codable, Sendable, Hashable {
 public protocol HealthSource: Sendable {
     /// 要读的全部类型（HealthKit 的类型编号，比如 `HKQuantityTypeIdentifierHeartRate`）。
     var types: [String] { get }
-    func authorization() async -> CollectAuth
+    /// 这台设备有健康库。
+    var available: Bool { get }
+    /// 这几种类型是不是都问过权限了。iOS 只说这个，不说给没给；查不出来就抛错，不当成没问过。
+    func asked(_ types: [String]) async throws -> Bool
     func requestAuthorization() async throws
     /// 从书签往后读一页：新增的样本、删掉的样本、新书签。`anchor` 为 nil 从头读（全部历史）。
     func read(_ type: String, after anchor: Data?, limit: Int) async throws -> HealthPage
@@ -46,6 +52,8 @@ public struct HealthSample: Sendable, Hashable {
     public var startMs: Int
     public var endMs: Int
     public var fields: JSONValue
+    /// 里面的点（路线、心跳、心电图的电压）没查到：先送没有点的，记录里写明 `details_missing`。
+    public var detailsMissing = false
 
     public init(uuid: String, type: String, startMs: Int, endMs: Int, fields: JSONValue) {
         self.uuid = uuid
@@ -63,12 +71,29 @@ public struct HealthPage: Sendable {
     public var anchor: Data
     /// 读完了（这一页没装满）。
     public var done: Bool
+    /// 这一页里转不了的样本：进隔离区，书签照样往后挪，不挡着别的。
+    public var bad: [Bad]
 
-    public init(samples: [HealthSample], deleted: [String], anchor: Data, done: Bool) {
+    /// 转不了的一个样本：只有编号、类型和原因，不带里面的数值。
+    public struct Bad: Sendable, Hashable {
+        public var uuid: String
+        /// HealthKit 的类型编号。
+        public var type: String
+        public var reason: String
+
+        public init(uuid: String, type: String, reason: String) {
+            self.uuid = uuid
+            self.type = type
+            self.reason = reason
+        }
+    }
+
+    public init(samples: [HealthSample], deleted: [String], anchor: Data, done: Bool, bad: [Bad] = []) {
         self.samples = samples
         self.deleted = deleted
         self.anchor = anchor
         self.done = done
+        self.bad = bad
     }
 }
 
@@ -86,9 +111,22 @@ public protocol LocationSource: Sendable {
 public enum LocationEvent: Sendable, Hashable {
     case points([LocationPoint])
     case visit(Visit)
+    /// 连续定位停下了（自己会重新起，`followLive`）。
+    case liveStopped(LiveStop)
 }
 
-/// 一个定位点。系统标成无效的（精度是负数）不写。
+/// 连续定位停下的一次：什么时候、为什么。
+public struct LiveStop: Codable, Sendable, Hashable {
+    public var atMs: Int
+    public var why: String
+
+    public init(atMs: Int, why: String) {
+        self.atMs = atMs
+        self.why = why
+    }
+}
+
+/// 一个定位点。系统标成无效的不写（`init(system:…)`）。
 public struct LocationPoint: Codable, Sendable, Hashable {
     public var tMs: Int
     public var lat: Double
@@ -121,6 +159,20 @@ public struct LocationPoint: Codable, Sendable, Hashable {
         self.simulated = simulated
     }
 
+    /// 系统给的原始数字 → 点。系统拿负数当“无效”：水平精度是负的，这个点就不在那儿，整个不要（nil）；
+    /// 高度看垂直精度；速度、方向看自己和自己的精度，有一个是负的就不写。连续定位和锻炼路线都走这里。
+    init?(system tMs: Int, lat: Double, lon: Double, accuracyM: Double, altitude: Double, verticalAccuracyM: Double,
+          speed: Double, speedAccuracy: Double?, course: Double, courseAccuracy: Double?, floor: Int?, simulated: Bool = false) {
+        guard accuracyM >= 0 else { return nil }
+        let hasAltitude = verticalAccuracyM >= 0
+        let hasSpeed = speed >= 0 && speedAccuracy ?? 0 >= 0, hasCourse = course >= 0 && courseAccuracy ?? 0 >= 0
+        self.init(tMs: tMs, lat: lat, lon: lon, accuracyM: accuracyM,
+                  altitude: hasAltitude ? altitude : nil, verticalAccuracyM: hasAltitude ? verticalAccuracyM : nil,
+                  speed: hasSpeed ? speed : nil, speedAccuracy: hasSpeed ? speedAccuracy : nil,
+                  course: hasCourse ? course : nil, courseAccuracy: hasCourse ? courseAccuracy : nil,
+                  floor: floor, simulated: simulated ? true : nil)
+    }
+
     enum CodingKeys: String, CodingKey {
         case lat, lon, altitude, speed, course, floor, simulated
         case tMs = "t_ms"
@@ -131,7 +183,7 @@ public struct LocationPoint: Codable, Sendable, Hashable {
     }
 }
 
-/// 一次到访。刚到时只有到达时间，走了以后系统再报一次，带上离开时间。
+/// 一次到访。刚到时只有到达时间，走了以后系统再报一次，带上离开时间。两个时间系统都没给的不记。
 public struct Visit: Sendable, Hashable {
     public var arrivalMs: Int?
     public var departureMs: Int?
@@ -183,7 +235,8 @@ public struct MotionActivity: Sendable, Hashable {
 public protocol CalendarSource: Sendable {
     func authorization() async -> CollectAuth
     func requestAuthorization() async throws
-    /// 这段时间里的全部日程（重复的日程每次一条）。
+    /// 这段时间里的全部日程（重复的日程每次一条）。系统一个日历都没给就抛 `.noCalendars`：账户正在重新登录、数据库还没准备好
+    /// 时会这样，不能当成日程全删了。
     func events(fromMs: Int, toMs: Int) async throws -> [CalendarItem]
 }
 

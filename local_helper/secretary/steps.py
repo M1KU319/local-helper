@@ -11,7 +11,8 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from .. import ingest
-from ..gateway import Erased, error_text
+from ..errors import where
+from ..gateway import Erased
 
 TRIES = 3
 AGAIN = 300.0
@@ -33,14 +34,15 @@ def did(conn: Connection, seq: int, step: str, result: dict) -> None:
 
 
 def missed(app, seq: int, step: str, e: BaseException) -> dict:
-    """这一步没做成：记一次。返回那一行（done、tries、result）。"""
+    """这一步没做成：记一次。返回那一行（done、tries、result）。出的错只记哪一种、在哪一行：原文里可能抄着模型的回答，
+    这一行留着的时候，回答里提到的别的记录可能已经彻底删了。"""
     with app.pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
         alive(conn, seq)
         return conn.execute(
             "INSERT INTO job_steps AS j (record_seq, step, done, tries, result) VALUES (%s, %s, false, 1, %s)"
             " ON CONFLICT (record_seq, step) DO UPDATE SET tries = j.tries + 1, tried_at = now(), result = excluded.result"
-            " RETURNING done, tries, result", (seq, step, Jsonb({"error": error_text(e), "why": app.gist(e)}))).fetchone()
+            " RETURNING done, tries, result", (seq, step, Jsonb({"error": where(e), "why": app.gist(e)}))).fetchone()
 
 
 def over(row: dict | None) -> bool:

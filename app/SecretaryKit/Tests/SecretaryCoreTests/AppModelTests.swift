@@ -11,8 +11,17 @@ func eventually(_ condition: () -> Bool) async {
     }
 }
 
-func tempStore() throws -> FileStore {
-    try FileStore(directory: FileManager.default.temporaryDirectory.appending(path: "lh-test-\(UUID().uuidString)"))
+func tempStore() -> FileStore {
+    FileStore(directory: FileManager.default.temporaryDirectory.appending(path: "lh-test-\(UUID().uuidString)"))
+}
+
+/// 弹了哪些：每条的文字。
+@MainActor
+func arrivals(_ m: AppModel) -> @MainActor () -> [String] {
+    final class Box { var texts: [String] = [] }
+    let box = Box()
+    m.onArrival = { message, _ in box.texts.append(message.text) }
+    return { box.texts }
 }
 
 /// 只按给定的事件吐流、按给定的几页同步的客户端：测 App 怎么对付流（断线、`done` 换掉拼出来的字）和同步。
@@ -42,8 +51,12 @@ final class StubClient: SecretaryClient {
     func undo(memory id: String) async throws -> MemoryEntry { fatalError() }
     func undo(correction id: String) async throws -> Correction { fatalError() }
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { fatalError() }
+    func consents() async throws -> [Consent] { fatalError() }
+    func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent { fatalError() }
     func registerPush(token: String, env: String) async throws { fatalError() }
     func forget() async throws { fatalError() }
+    func reopenKeys() async throws -> Pairing? { fatalError() }
+    func setKeysAside() async throws -> Pairing? { fatalError() }
 
     static func events(_ kinds: [TurnEvent.Kind], thenThrow error: (any Error)? = nil) -> StubClient {
         numbered(kinds.enumerated().map { TurnEvent(n: $0.offset, kind: $0.element) }, thenThrow: error)
@@ -65,7 +78,7 @@ struct AppModelTests {
                            createdMs: 1, deviceID: nil, turn: 1)
 
     @Test func firstSyncLoadsEverythingAsRead() async throws {
-        let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
+        let m = AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
         #expect(m.connection == .online)
         #expect(m.cache.cursor != "0" && m.cache.syncedMs != nil)
@@ -85,7 +98,7 @@ struct AppModelTests {
 
     /// hello 通了就显示“已连上”，不等 50 秒的长轮询回来。
     @Test func onlineWhileLongPolling() async throws {
-        let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: Pairing(deviceID: "dev_test0000000000",
+        let m = AppModel(client: demoFake(), device: me, store: nil, pairing: Pairing(deviceID: "dev_test0000000000",
                                                                                         url: "u", local: "l", pairedMs: 1))
         m.setActive(true)
         await eventually { m.cache.syncedMs != nil }
@@ -95,8 +108,9 @@ struct AppModelTests {
     }
 
     @Test func sendStreamsAndLandsTheAnswer() async throws {
-        let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
+        let m = AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
+        m.setInView(true)
         m.open("c-new")
         m.send("  林晓雨要的预算表我改到哪了？ ", in: "c-new")
         #expect(m.live["c-new"] != nil)
@@ -126,7 +140,7 @@ struct AppModelTests {
             message: Message(id: "c/1", conversationID: "c", seq: 11, role: .assistant, proactive: false,
                              text: "完整的回答", createdMs: 2, deviceID: nil, turn: 1),
             outgoing: Outgoing(model: "m", messages: []), tookMs: [:])
-        let m = try AppModel(client: StubClient.events([
+        let m = AppModel(client: StubClient.events([
             .accepted(turn: 1, message: question, conversation: nil), .stage(.cloud, tMs: 1), .delta("拼出来的半"),
             .done(done),
         ]), device: me, store: nil, pairing: nil)
@@ -137,7 +151,7 @@ struct AppModelTests {
     }
 
     @Test func repeatedDeltasAreDroppedByN() async throws {
-        let m = try AppModel(client: StubClient.numbered([
+        let m = AppModel(client: StubClient.numbered([
             TurnEvent(n: 0, kind: .accepted(turn: 1, message: question, conversation: nil)),
             TurnEvent(n: 1, kind: .delta("甲")), TurnEvent(n: 2, kind: .delta("乙")),
             TurnEvent(n: nil, kind: .ping),
@@ -150,7 +164,7 @@ struct AppModelTests {
     }
 
     @Test func droppedStreamKeepsWhatArrived() async throws {
-        let m = try AppModel(client: StubClient.events([
+        let m = AppModel(client: StubClient.events([
             .accepted(turn: 1, message: question, conversation: nil), .stage(.cloud, tMs: 1), .delta("一半"),
         ], thenThrow: SecretaryError.macUnreachable), device: me, store: nil, pairing: nil)
         m.send("问", in: "c")
@@ -161,17 +175,17 @@ struct AppModelTests {
     }
 
     @Test func rejectedBeforeAcceptedIsUnsent() async throws {
-        let m = try AppModel(client: StubClient.events(
+        let m = AppModel(client: StubClient.events(
             [], thenThrow: SecretaryError.api(status: 409, code: "turn_running", detail: "这个对话正在回答。", turn: 1)),
             device: me, store: nil, pairing: nil)
         m.send("问", in: "c")
         await eventually { m.live["c"] == nil }
         let id = m.messages(in: "c").first!.id
-        #expect(m.cache.unsent[id] == "这个对话正在回答。")
+        #expect(m.cache.unsent[id] == .failed("这个对话正在回答。"))
     }
 
     @Test func failureKeepsTheReason() async throws {
-        let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
+        let m = AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
         m.send("这次会失败吗", in: "c")
         await eventually { m.live["c"] == nil }
         let turn = m.cache.turn(TurnKey(conversationID: "c", turn: 1))
@@ -180,7 +194,7 @@ struct AppModelTests {
     }
 
     @Test func stopMidway() async throws {
-        let m = try AppModel(client: demoFake(.init(pace: .zero, deltaPace: .zero, holdAfter: 3)), device: me, store: nil, pairing: nil)
+        let m = AppModel(client: demoFake(.init(pace: .zero, deltaPace: .zero, holdAfter: 3)), device: me, store: nil, pairing: nil)
         m.send("问一句", in: "c")
         await eventually { m.live["c"]?.lastN == 3 }
         #expect(m.live["c"]?.stage == .cloud)
@@ -191,7 +205,7 @@ struct AppModelTests {
 
     @Test func resumeAfterTheConnectionDrops() async throws {
         let f = demoFake(.init(pace: .zero, deltaPace: .zero, holdAfter: 6))
-        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         m.open("c")
         m.send("问一句", in: "c")
         await eventually { m.live["c"]?.lastN == 6 }
@@ -212,7 +226,7 @@ struct AppModelTests {
 
     @Test func openingFollowsATurnStartedElsewhere() async throws {
         let f = demoFake(.init(pace: .milliseconds(30), deltaPace: .milliseconds(2)))
-        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
         // 另一台设备问的（这里直接调假后台，不经过这个 App）。
         _ = f.send(SendRequest(conversationID: FakeDemo.review, messageID: "elsewhere", text: "周五几点？"))
@@ -224,14 +238,16 @@ struct AppModelTests {
         #expect(m.messages(in: FakeDemo.review).last?.id == "\(FakeDemo.review)/3")
     }
 
-    @Test func proactiveMessagesCountAsUnreadUnlessOpen() async throws {
+    /// 停在这个对话、App 又在他眼前，新来的才直接算看过。
+    @Test func proactiveMessagesCountAsUnreadUnlessSeen() async throws {
         let f = demoFake()
-        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
         await f.postProactive(in: FakeDemo.trip, text: "周明回邮件了")
         try await m.syncOnce(wait: 0)
         #expect(m.cache.unread(in: FakeDemo.trip) == 1)
         #expect(m.cache.lastMessage(in: FakeDemo.trip)?.text == "周明回邮件了")
+        m.setInView(true)
         m.open(FakeDemo.trip)
         #expect(m.cache.unread(in: FakeDemo.trip) == 0)
         await f.postProactive(in: FakeDemo.trip, text: "又一条")
@@ -240,23 +256,23 @@ struct AppModelTests {
     }
 
     @Test func cursorResetRebuildsFromZero() async throws {
-        let store = try tempStore()
+        let store = tempStore()
         var stale = Cache()
-        stale.cursor = "999999"
-        stale.conversations["gone"] = Conversation(id: "gone", title: "旧库里的", createdMs: 1)
+        _ = stale.apply(SyncPage(items: [.conversation(seq: 1, Conversation(id: "gone", title: "旧库里的", createdMs: 1))], cursor: "999999",
+                                 more: false, freshness: [:]))
         try store.save(stale)
-        let m = try AppModel(client: demoFake(), device: me, store: store, pairing: nil)
+        let m = AppModel(client: demoFake(), device: me, store: store, pairing: nil)
         try await m.syncOnce(wait: 0)
         #expect(m.cache.conversations["gone"] == nil)
         #expect(m.conversations.count == 6)
     }
 
     @Test func offlineStillShowsWhatWasSynced() async throws {
-        let store = try tempStore()
-        let online = try AppModel(client: demoFake(), device: me, store: store, pairing: nil)
+        let store = tempStore()
+        let online = AppModel(client: demoFake(), device: me, store: store, pairing: nil)
         try await online.syncOnce(wait: 0)
 
-        let offline = try AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: nil)
+        let offline = AppModel(client: demoFake(.init(offline: true)), device: me, store: store, pairing: nil)
         #expect(offline.conversations.count == 6)
         #expect(offline.messages(in: FakeDemo.review).count == 5)
         await #expect(throws: SecretaryError.macUnreachable) { try await offline.syncOnce(wait: 0) }
@@ -264,12 +280,12 @@ struct AppModelTests {
 
     @Test func resendUsesTheSameMessageID() async throws {
         let f = demoFake()
-        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         await f.setOffline(true)
         m.send("问一句", in: "c")
         await eventually { m.live["c"] == nil }
         let id = m.messages(in: "c").first!.id
-        #expect(m.cache.unsent[id] == SecretaryError.macUnreachable.message)
+        #expect(m.cache.unsent[id] == .unknown(SecretaryError.macUnreachable.message))
 
         await f.setOffline(false)
         m.resend(id, in: "c")
@@ -281,7 +297,7 @@ struct AppModelTests {
     /// 明说的提醒在回答出来之前就到；秘书自己记下的在答完以后到。都挂在建它的那一轮上。
     @Test func remindersOfATurn() async throws {
         let f = demoFake()
-        let m = try AppModel(client: f, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         m.send("明天上午 9 点提醒我给周明回电话", in: "c")
         await eventually { m.live["c"] == nil }
         try await m.syncOnce(wait: 0)
@@ -300,7 +316,7 @@ struct AppModelTests {
     }
 
     @Test func reminderActions() async throws {
-        let m = try AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
+        let m = AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
         let now = Clock.nowMs
         let due = try #require(m.reminders(now: now).due.first { !$0.isRepeating })
@@ -335,20 +351,20 @@ struct AppModelTests {
     /// 没配对时拿到的推送令牌（没配对也能录音，第一次点开始录时就问了通知）：先留着，配对以后马上送到 Mac。
     @Test func pushTokenBeforePairingIsSentAfterPairing() async throws {
         let fake = demoFake(paired: false)
-        let m = try AppModel(client: fake, device: me, store: try tempStore(), pairing: nil)
-        try await m.registerPush(token: Data([0xab, 0xcd]), env: "sandbox")
+        let m = AppModel(client: fake, device: me, store: tempStore(), pairing: nil)
+        await m.registerPush(token: Data([0xab, 0xcd]), env: "sandbox")
         #expect(await fake.pushToken == nil && m.unsentPush?.token == "abcd")
         try await m.pair(line: FakeSecretaryClient.sampleInvite(nowMs: Clock.nowMs))
         #expect(await fake.pushToken == "abcd" && m.unsentPush == nil)
         m.setActive(false)
         // 配好对以后再来的令牌直接送。
-        try await m.registerPush(token: Data([0x01, 0x02]), env: "sandbox")
+        await m.registerPush(token: Data([0x01, 0x02]), env: "sandbox")
         #expect(await fake.pushToken == "0102")
     }
 
     @Test func pairing() async throws {
-        let store = try tempStore()
-        let m = try AppModel(client: demoFake(paired: false), device: me, store: store, pairing: nil)
+        let store = tempStore()
+        let m = AppModel(client: demoFake(paired: false), device: me, store: store, pairing: nil)
         #expect(!m.isPaired)
         await #expect(throws: SecretaryError.rejected) { try await m.syncOnce(wait: 0) }
 
@@ -370,14 +386,14 @@ struct AppModelTests {
 
     /// Mac 版点“配对”：跟后台要一份内容，马上配上。后台没在跑：说清楚，还是没配对。
     @Test func pairingHere() async throws {
-        let m = try AppModel(client: demoFake(paired: false), device: me, store: try tempStore(), pairing: nil)
+        let m = AppModel(client: demoFake(paired: false), device: me, store: tempStore(), pairing: nil)
         try await m.pairHere()
         #expect(m.isPaired)
         m.setActive(false)
 
         var options = FakeSecretaryClient.Options.instant
         options.offline = true
-        let down = try AppModel(client: demoFake(options, paired: false), device: me, store: try tempStore(), pairing: nil)
+        let down = AppModel(client: demoFake(options, paired: false), device: me, store: tempStore(), pairing: nil)
         await #expect(throws: SecretaryError.backendDown) { try await down.pairHere() }
         #expect(!down.isPaired)
     }
@@ -385,7 +401,7 @@ struct AppModelTests {
     /// Mac 上没配云端：hello 里说了，每一轮只在 Mac 上答，没有发给云端的原文；答的过程里写明是没配云端。
     @Test func noCloud() async throws {
         let f = demoFake(.init(pace: .zero, deltaPace: .zero, cloud: false))
-        let m = try AppModel(client: f, device: me, store: nil,
+        let m = AppModel(client: f, device: me, store: nil,
                              pairing: Pairing(deviceID: "dev_test0000000000", url: "u", local: "l", pairedMs: 1))
         m.setActive(true)
         await eventually { m.cache.syncedMs != nil }

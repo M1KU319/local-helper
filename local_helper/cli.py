@@ -14,7 +14,7 @@
   local-helper preview [-c 对话] 问题       只看不发：走到发出前，打出将要发给云端的全文、认出的他本人的私事和这一轮发不发；
                                           不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
-  local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind（docs/秘书后台.md）
+  local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind、consent（docs/秘书后台.md）
   local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条、办的一件事；只删图的规则（docs/删除.md）。默认只预演
 """
 
@@ -30,7 +30,8 @@ from pathlib import Path
 import httpx
 
 from . import auth, embedcheck, erase, gateway, query
-from .blobstore import make_blobstore
+from .blobstore import BlobStore
+from .client import lines
 from .config import Settings
 from .db import make_pool, migrate
 from .embedder import make_embedder
@@ -45,14 +46,23 @@ STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端�
 
 def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool = False,
         out=sys.stdout, err=sys.stderr) -> int:
-    """问秘书一句：阶段打到 stderr，回答边收边打到 stdout。http：base_url 指向接口、带着 chat 令牌。"""
+    """问秘书一句：阶段打到 stderr，回答边收边打到 stdout。http：base_url 指向接口、带着 chat 令牌。返回 0 是答完了（收到 done）；
+    出错、没等到 done 就断了：说出来，返回 1，打出来的那半截不算回答。"""
     body = {"text": text, **({"conversation": conversation} if conversation else {})}
+    try:
+        return _ask(http, body, outgoing, out, err)
+    except httpx.HTTPError as e:
+        print(f"\n没答完：接口断了（{type(e).__name__} {e}）。上面打出来的不是完整的回答", file=err)
+        return 1
+
+
+def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
     with http.stream("POST", "/v1/gateway/ask", json=body) as r:
         if r.status_code != 200:
             print(f"出错（HTTP {r.status_code}）：{r.read().decode()}", file=err)
             return 1
         said = ""
-        for line in r.iter_lines():
+        for line in lines(r):
             ev = json.loads(line)
             if ev["type"] == "stage":
                 print(f"（{STAGES[ev['stage']]}…）", file=err, flush=True)
@@ -60,8 +70,8 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
                 said += ev["text"]
                 print(ev["text"], end="", file=out, flush=True)
             elif ev["type"] == "error":
-                print(f"\n出错（{ev['error']}）：{ev['detail']}（对话 {ev['conversation']} 第 {ev['turn']} 轮，已记进留底）",
-                      file=err)
+                at = f"对话 {ev['conversation']} 第 {ev['turn']} 轮" if ev["turn"] else "还没开始答，没有留底"
+                print(f"\n出错（{ev['error']}）：{ev['detail']}（{at}）", file=err)
                 return 1
             else:
                 print(file=out)
@@ -72,21 +82,26 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
                 if ev["caught"]:
                     print(f"（最后一查拦下 {len(ev['caught'])} 处）", file=err)
                 if ev["answered_by"] == "local":
-                    print(f"（{ev['refused'] and ev['refused'] + '：没发云端，在本机答的' or gateway.sensitive_line(ev['sensitive'])}）", file=err)
+                    why = f"{gateway.sensitive.STAY[ev['stay']]}：没发云端，在本机答的" if ev["stay"] else f"{ev['refused']}：没发云端，在本机答的" if ev["refused"] \
+                        else gateway.sensitive_line(ev["sensitive"])
+                    print(f"（{why}）", file=err)
                 print(f"（对话 {ev['conversation']} 第 {ev['turn']} 轮；接着问：local-helper ask -c {ev['conversation']} …）",
                       file=err)
-    return 0
+                return 0
+    print("\n没答完：没等到收尾就断了。上面打出来的不是完整的回答", file=err)
+    return 1
 
 
 def _brief(t: dict) -> dict:
-    """留底的一轮，只留要看的：发出去的这一条（历史在前几轮里）、拦下的、回答、用时。"""
-    sent = t.get("outgoing", {}).get("messages", [{}])[-1].get("content")
+    """留底的一轮，只留要看的：发出去的这一条（历史在前几轮里）、拦下的、回答、用时。2026-12-23 以前补写的中断轮次没有
+    took_ms、models；没有要发的消息时 outgoing 没有、是空的。"""
+    sent = next((m["content"] for m in reversed((t.get("outgoing") or {}).get("messages") or [])), None)
     return {k: v for k, v in {
         "t_event": t["t_event"], "seq": t["seq"], "conversation": t["conversation"], "turn": t["turn"],
         "status": t["status"], "error": t["error"], "error_code": t.get("error_code"), "cloud_called": t.get("cloud_called"),
         "question": t["question"], "sent": sent,
         "removed": t.get("removed"), "caught": t.get("caught"), "answer": t.get("answer"),
-        "unknown_codes": t.get("unknown_codes"), "took_ms": t["took_ms"], "models": t["models"]}.items() if v is not None}
+        "unknown_codes": t.get("unknown_codes"), "took_ms": t.get("took_ms"), "models": t.get("models")}.items() if v is not None}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -137,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     q = es.add_parser("conversation", help="删一个对话：屏幕上的（--app 和 --title），或秘书的（--id）")
     q.add_argument("--app")
     q.add_argument("--title", help="对话的标题（聊天窗口的标题）")
-    q.add_argument("--id", help="秘书的对话编号")
+    q.add_argument("--id", help="秘书的对话编号：整个对话一起删，不能和别的条件一起给")
     q.add_argument("--from", dest="t_from")
     q.add_argument("--to", dest="t_to")
     es.add_parser("rules", help="只删图的规则（docs/删除规则.md）现在就跑一遍")
@@ -163,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "ask":
-        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0),
+        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0), trust_env=False,
                             headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_CHAT_TOKEN']}"})
         return ask(http, " ".join(args.text), args.conversation, args.outgoing)
 
@@ -182,9 +197,9 @@ def main(argv: list[str] | None = None) -> int:
                 token = auth.create_token(conn, device_id, args.scopes.split(","))
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
         elif args.cmd == "project":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
-                      erase_rules=Path(s.erase_rules), models=Path(s.models_dir),
-                      dictionary=Path(s.dictionary))
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
+                      erase_rules=Path(s.erase_rules), errands=Path(s.errand_dir), models=Path(s.models_dir),
+                      dictionary=Path(s.dictionary), screenpipe=erase.screenpipe_client(s))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -194,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
                 request_replay(conn, args.name)
             print(f"{args.name} 将在投影器下次运行时清空并从头重放")
         elif args.cmd == "retry":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       models=Path(s.models_dir), dictionary=Path(s.dictionary))
             if args.name == "voice_transcripts":
                 out = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == args.name)).retry()
@@ -203,27 +218,31 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.name}：重做 {out['retried']} 条，做成 {out['done']} 条，还是不行 {out['failed']} 条"
                   + (f"；过时的错删掉 {out['stale']} 行" if "stale" in out else ""))
         elif args.cmd == "status":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
             with pool.connection() as conn:
                 out = query.status(conn, s.stale_hours, REGISTRY, ctx)
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
         elif args.cmd == "revoke":
             with pool.connection() as conn:
-                auth.revoke_device(conn, args.device_id)
-            print("已作废")
+                print(auth.revoke_device(conn, args.device_id))
         elif args.cmd == "turns":
             with pool.connection() as conn:
                 out = gateway.list_turns(conn, conversation=args.conversation, limit=args.limit)
             print(json.dumps(out if args.full else [_brief(t) for t in out], ensure_ascii=False, indent=2, default=str))
         elif args.cmd == "preview":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
             gw = gateway.Gateway(pool, ctx, None, s, "preview", preview=True)
             messages, sens = gw.preview(args.conversation, " ".join(args.text))
             for m in messages:
                 print(f"──── {m['role']} ────\n{m['content']}\n")
             print(gateway.sensitive_line(sens))
         elif args.cmd == "erase":
-            print(erase.cli(args, s, pool))
+            rep = erase.cli(args, s, pool)
+            print(erase.text(rep))
+            return 1 if rep.get("errors") else 0
+    except auth.NoDevice as e:
+        print(e, file=sys.stderr)
+        return 1
     finally:
         pool.close()
     return 0

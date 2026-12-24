@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from .. import erase
+from ..gateway import Stale
 from . import INBOX, PROACTIVE, SERVER, SOURCE, ledger
 
 # 种类 → 谁、怎么了、断着的时候还要说的。编号写成 种类 或 种类:名字，{0} 是名字（检查清单的是哪一行怎么不对）
@@ -23,6 +25,7 @@ KINDS = {
     "worker": ("投影器 {0} 的后台活", "一直出错",
                "看图描述、总结跟着停了。原因用 local-helper status 看，日志在 projector.log。"),
     "service": ("常驻任务 {0} ", "没在跑", "用 launchctl print gui/$(id -u)/{0} 看它的状态，日志在 data/logs/ 下。"),
+    "dictionary": ("词典", "读不懂", "它读不出来就分不清哪些名字要换成代号，所以每一问都先不发、也不答。{0}。改好就行，我不动这个文件。"),
     "checklist": ("检查清单", "有一行写错", "整份没看：{0}。改好这一行就行。"),
 }
 
@@ -57,6 +60,7 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
 
     with app.fail_lock:
         with app.pool.connection() as conn:
+            top = erase.ledger_top(conn)
             for m in _messages(conn, kinds):
                 p, key = m["payload"], m["payload"]["problem"]
                 said = _time(p["created_ms"]) if "created_ms" in p else m["t_event"].astimezone()
@@ -79,11 +83,14 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
             if key in today:
                 rewrite(today[key], new)
             else:
-                app.say(INBOX, "job_failed", new["text"], new["summary"],
+                app.say(INBOX, "job_failed", new["text"], new["summary"], since=None,
                         extra={"problem": key, "since_ms": new["since_ms"], "fixed_ms": None})
             out["told"].append({"problem": key, "text": new["text"]})
         if recs:
-            app.write(recs)
+            try:
+                app.write(recs, since=top)
+            except Stale:                            # 这一刻有记录被彻底删了，要改的那几条可能在里面：下次心跳照新的改
+                pass
     return out
 
 

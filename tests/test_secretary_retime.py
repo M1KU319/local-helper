@@ -226,6 +226,7 @@ def test_this_time_is_the_next_one_only_when_the_days_agree():
 THU = datetime(2026, 12, 10, 10, 0, tzinfo=ZONE)              # 星期四上午，例会是今天下午 2 点
 MON, SUN, TWO = series("跑步", "每周一", "早上7点"), series("洗车", "每周日", "上午10点"), series("值日", "每两周的周一", "早上7点")
 LOAN, NOON = series("还款", "每月1号", "上午9点"), series("吃药", "每天", "中午12点")
+SAT, TWELFTH = series("交水费", "每周六", "上午9点"), series("交水费", "每月12号", "上午9点")
 
 
 @pytest.mark.parametrize("p, now, said, which, text, next2", [
@@ -248,6 +249,12 @@ LOAN, NOON = series("还款", "每月1号", "上午9点"), series("吃药", "每
     (PILL, NOW, "九点", "明天", "上次提前了，明天的药推迟到九点", "12-10 09:00、12-11 08:00"),              # 紧挨着新时间的那个说了算
     (PILL, NOW, "九点", "明天", "刚才提到的药，明天改到九点", "12-10 09:00、12-11 08:00"),                # 「提到」不是提前到
     (MON, NOW, "半小时", "周一", "周一的跑步提前半小时", "12-14 06:30、12-21 07:00"),
+    (SAT, NOW, "周五上午十点", None, "这次的交水费推到周五上午十点", None),                          # 这周五还没到，比原来早：是它还是下周五
+    (TWELFTH, NOW, "10号", None, "这次的交水费推到10号", None),
+    (SAT, NOW, "周二", None, "这次的交水费推到周二", "12-15 09:00、12-19 09:00"),                    # 这周二过了：下周二
+    (TWELFTH, NOW, "8号", None, "这次的交水费推到8号", "01-08 09:00、01-12 09:00"),
+    (MON, NOW, "周五", "周一", "周一的跑步推到周五", "12-18 07:00、12-21 07:00"),                    # 那一周的周五本来就在后面
+    (SAT, NOW, "周五", None, "这次的交水费改到周五", "12-11 09:00、12-19 09:00"),                    # 没说往哪头
 ])
 def test_this_one_moves_the_way_he_said(p, now, said, which, text, next2):
     """他说了提前还是推迟：反了、原地不动的都不改；只说周几、几号的，取往那头数最近的，过了的问他。"""
@@ -260,7 +267,14 @@ def test_this_one_moves_the_way_he_said(p, now, said, which, text, next2):
 
 @pytest.mark.parametrize("p, said, text, rule, next2", [
     (MEET, "周三", "例会以后提前到周三", "每周三 14:00", "12-10 14:00、12-16 14:00"),                    # 今天的钟点过了：这次照旧
-    (MEET, "周三", "例会以后推迟到周三", "每周三 14:00", "12-16 14:00、12-23 14:00"),
+    (MEET, "周三", "例会以后推迟到周三", None, None),                                             # 今天就是周三：从今天起还是从下周三起
+    (SAT, "周五", "交水费以后推迟到周五", None, None),
+    (SAT, "每周五", "交水费以后都推迟到每周五", None, None),
+    (TWELFTH, "10号", "交水费以后推迟到10号", None, None),
+    (TWELFTH, "每月10号", "交水费以后都推迟到每月10号", None, None),
+    (SAT, "周二", "交水费以后推迟到周二", "每周二 09:00", "12-15 09:00、12-22 09:00"),
+    (TWELFTH, "8号", "交水费以后推迟到8号", "每月 8 日 09:00", "01-08 09:00、02-08 09:00"),
+    (SAT, "周五", "交水费从下周开始都推迟到周五", "每周五 09:00", "12-12 09:00、12-18 09:00"),             # 说了从哪起：这周的照旧
     (MON, "周日", "跑步以后提前到周日", "每周日 07:00", "12-13 07:00、12-20 07:00"),
     (MON, "每周日", "跑步以后都提前到每周日", "每周日 07:00", "12-13 07:00、12-20 07:00"),
     (SUN, "周一", "洗车以后推迟到周一", "每周一 10:00", "12-14 10:00、12-21 10:00"),
@@ -276,7 +290,7 @@ def test_this_one_moves_the_way_he_said(p, now, said, which, text, next2):
 ])
 def test_every_one_moves_the_way_he_said(p, said, text, rule, next2):
     if rule is None:
-        with pytest.raises(retime.Unclear, match="他说的是往"):
+        with pytest.raises(retime.Unclear, match="他说的是往|比原来早"):
             retime.every(said, text, p, NOW, {})
         return
     q = {**p, **retime.every(said, text, p, NOW, {})}
@@ -286,10 +300,17 @@ def test_every_one_moves_the_way_he_said(p, said, text, rule, next2):
 @pytest.mark.parametrize("said, text, old, new", [
     ("周三", "体检提前到周三", (17, 9, 0), "12-16 09:00"),                # 下周四的，不是今天
     ("周三", "体检提前到周三", (10, 9, 0), None),                       # 今天 9 点过了
-    ("周三", "体检推迟到周三", (17, 9, 0), "12-23 09:00"),
+    ("周三", "体检推迟到周三", (17, 9, 0), None),                       # 下周三还没到，比原来早：是它还是再下一周的
+    ("周五上午十点", "体检推到周五上午十点", (12, 9, 0), None),
+    ("10号", "体检推到10号", (12, 9, 0), None),
+    ("周二", "体检推到周二", (11, 9, 0), "12-15 09:00"),                # 这周二过了：下周二
+    ("8号", "体检推到8号", (12, 9, 0), "01-08 09:00"),
+    ("周五", "体检推到周五", (14, 9, 0), "12-18 09:00"),                # 那一周的周五本来就在后面
+    ("周日", "体检提前到周日", (14, 9, 0), "12-13 09:00"),
+    ("周五", "体检改到周五", (12, 9, 0), "12-11 09:00"),
     ("周三", "体检改到周三", (17, 9, 0), "12-16 09:00"),                # 没说往哪头：离现在最近的，和以前一样
     ("28号", "体检提前到28号", (31, 9, 0), "12-28 09:00"),
-    ("28号", "体检延后到28号", (31, 9, 0), "01-28 09:00"),
+    ("28号", "体检延后到28号", (31, 9, 0), None),                      # 这个月 28 号还没到
     ("十点", "体检提前到十点", (17, 9, 0), None),
     ("明天", "体检推后到明天", (17, 9, 0), None),
     ("九点", "体检推迟到九点", (17, 9, 0), None),                       # 就是原来那一刻
@@ -305,6 +326,20 @@ def test_a_one_time_reminder_moves_the_way_he_said(said, text, old, new):
         assert str(e.value) != retime.SAME                    # 不说「本来就是这样」：他要的是挪
     else:
         assert f"{datetime.fromtimestamp(retime.one(said, text, p, NOW, {})['due_ms'] / 1000, ZONE):%m-%d %H:%M}" == new
+
+
+@pytest.mark.parametrize("p, said, text, near, far", [
+    (SAT, "周五上午十点", "交水费推到周五上午十点", "12 月 11 日（星期五）", "12 月 18 日（星期五）"),
+    (TWELFTH, "10号", "交水费推到10号", "12 月 10 日（星期四）", "1 月 10 日（星期日）"),
+])
+def test_the_question_names_both_days(p, said, text, near, far):
+    """往后挪，说的那天却比原来早、又还没过：问他是哪一天，两个日子都说出来。一次性的、只挪这一次的、以后都改的一样。"""
+    alone = {**p, "repeat": None}
+    for f in (lambda: retime.one(said, text, alone, NOW, {}), lambda: retime.once(said, None, "这次的" + text, p, NOW, {}),
+              lambda: retime.every(said, text, p, NOW, {})):
+        with pytest.raises(retime.Unclear) as e:
+            f()
+        assert near in str(e.value) and far in str(e.value) and "比原来早" in str(e.value)
 
 
 def test_the_way_in_a_name_or_in_the_other_change_does_not_count():

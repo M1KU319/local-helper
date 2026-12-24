@@ -12,7 +12,7 @@
   时间  另外不管哪一题，回答里日期和星期对不上、「昨天」「明天」和写的日期对不上的都算
 开跑前先验判分：每题的标准答案喂进去要全对，故意答错的喂进去要判错，不然不跑。
 
-  set -a && . ./.env && set +a
+  set -a && . ./.env && set +a && export LOCAL_HELPER_TEST_DSN=…/local_helper_test
   python scripts/local_answer_eval.py                    建库，107 题各跑 2 遍
   python scripts/local_answer_eval.py --keep             库已经建好，不重建（改了投影器、改了记录就要重建）
   python scripts/local_answer_eval.py --only 时段,接着问  只跑几类；--ask 3c,4b 只跑几题；--runs 1 跑几遍
@@ -389,7 +389,7 @@ def build() -> None:
     _, _, pool, ctx, settings = L.build(TMP)
     t = L.ms(NOW)
     recs = [memory.new(HABIT if m.startswith("h") else FACT, m, L.plain(line), section, [{"value": L.plain(v), "type": k} for v, k in vals],
-                       {"by": "written"}, None, {"type": "file"}, t)
+                       {"by": "written"}, None, {"type": "file"}, t, hush=False)
             for m, line, section, vals in [*L.FACTS, *FACTS, *((m, line, None, []) for m, line in HABITS)]]
     recs.append(ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": "秘书"}, t))
     for rid, text, due, status, fired, origin, repeat in REMINDERS:

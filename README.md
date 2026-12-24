@@ -3,7 +3,7 @@
 一个入口，一条只增不改的日志，多种专用存储。
 
 ```
-iPhone App ─┐                           ┌─ 对象存储       原始文件；每批上传的原样封存
+iPhone App ─┐                           ┌─ 文件库         原始文件；每批上传的原样封存
 邮件采集器 ─┼─► 收件接口 ─► 日志 ───────┤
 Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺序喂数据，可随时从头重放
 其他采集端 ─┘                           ├─► 时间序列存储  每个采样点一行
@@ -16,15 +16,15 @@ Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺
 
 | 存储 | 放什么 | 用什么实现 |
 |---|---|---|
-| 对象存储 | 邮件原文、照片、截图（Mac 屏幕存 MP4 段）、录音；每批上传的原始字节 | 本地目录，或任何兼容 S3 的服务（两种后端可切换） |
+| 文件库 | 邮件原文、照片、截图（Mac 屏幕存 MP4 段）、录音；每批上传的原始字节 | 这台 Mac 上的一个目录，文件按内容指纹命名 |
 | 日志（账本） | 每条记录的每个版本，带三个时间、来源、设备、内容指纹 | PostgreSQL |
 | 时间序列 | 心率、步数、定位点、每小时每个 App 的使用时长 | PostgreSQL + TimescaleDB（按周分块，30 天后压缩） |
 | 全文检索 | 所有带文字的记录，屏幕片段的看图描述，每小时、每天的总结，口述备忘转出的文字 | PostgreSQL 的 GIN 索引，词由程序切好 |
 | 向量 | 文字切成小段后的向量 | PostgreSQL + pgvector（HNSW 索引）；向量由这台 Mac 上的 Ollama（`qwen3-embedding:0.6b`）算 |
 | 事件 | 字段固定的结构化记录 | PostgreSQL |
 
-日志和对象存储是唯一的事实来源。其余四种都是从日志“投影”出来的，可以随时清空重建。
-日志只增不改；唯一的例外是本人下令彻底删除（`local-helper erase`，见 [docs/删除.md](docs/删除.md)）。
+日志和文件库是唯一的事实来源。其余四种都是从日志“投影”出来的，可以随时清空重建。
+日志只增不改；唯一的例外是本人下令彻底删除（`local-helper erase`，见 [docs/删除.md](docs/删除.md)），那也只是清空内容，行还在：别的改法、删行、清表，数据库自己就拒绝。
 
 ## 为什么这样能一直加东西
 
@@ -43,6 +43,7 @@ Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺
 ```bash
 . .venv/bin/activate
 set -a; . ./.env; set +a
+mkdir -p data/archive       # 文件库，只在第一次
 local-helper migrate
 local-helper pair-code      # 生成配对码，给 iPhone App 用
 local-helper status
@@ -51,7 +52,6 @@ local-helper status
 可选部分：
 
 - 邮件采集器：在 `.env` 里填邮箱和令牌，运行 `python -m collectors.imap_mail imap`。
-- 对象存储：在 `.env` 里把文件存储切到 `s3`，填任何兼容 S3 的服务（比如 SeaweedFS）的地址和密钥。
 
 ### 按意思找：接一个向量模型
 
@@ -90,7 +90,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 | `python scripts/names_stats.py` | 在真数据上量“像词典里名字”的误认：读词典和检索里屏幕片段、看图描述的正文，只打数字（[docs/语音转文字.md](docs/语音转文字.md)） |
 | `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
 | `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
-| `local-helper revoke 设备编号` | 作废一台设备的全部令牌 |
+| `local-helper revoke 设备编号` | 吊销一台设备（采集端、秘书 App 都行）；编号不对就报错，列出现有的 |
 | `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来；没配云端的 key 就只在本机答（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
 | `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
 | `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
@@ -158,7 +158,6 @@ python -m pytest -q
 - 建表脚本里把时间序列表交给 TimescaleDB 分块和压缩的那一段（那里装不了 TimescaleDB；函数签名对照过 2.32.1 的源码）。没有 TimescaleDB 时它是一张普通表，上面的数字就是普通表的成绩。
 - 连接真实邮箱的 IMAP 取信（用一个假邮箱对象测过取信和续传的逻辑）。
 - OpenAI 的向量接口。
-- SeaweedFS（S3 后端用 moto 模拟的 S3 测过）。
 
 ## 接下来
 

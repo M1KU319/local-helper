@@ -51,7 +51,7 @@ def put(lh, env, text: str = "吃药", hours: int = 3, repeat: str | None = "每
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
             "reminder_id": rid, "conversation_id": conv or uid(), "text": text, "due_ms": ledger.ms(w.due), "tz": "Europe/London", "status": "active",
-            "fired_ms": None, "turn": 1, "created_ms": t, "origin": "asked", "when": "x", "how": w.how, "repeat": w.repeat, "model": "m",
+            "fired_ms": None, "turn": 1 if conv else None, "created_ms": t, "origin": "asked", "when": "x", "how": w.how, "repeat": w.repeat, "model": "m",
             "prompt": "p"}, t)], 1 << 20)
     lh.app.catch_up()
     return rid, w.due

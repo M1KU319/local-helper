@@ -9,7 +9,8 @@
     一次性的、说了是哪天的，照字面（「后天八点」是早上 8 点），原来在 18 点以后的才取最近的。
   · 「提前半小时」「晚一个小时」「往后挪一天」从原来的时刻算。
   · 他说了往前还是往后挪的（「提前到周三」「推迟到周五」，模型多半只摘「周三」「周五」，_way 看原话），算出来的要合得上：反了、
-    还是原来那一刻（_agree），不动，问他。只说了周几、几号的，取往那头数最近的（「周一的提前到周日」是前一天），已经过了的问他。
+    还是原来那一刻（_agree），不动，问他。只说了周几、几号的，取往那头数最近的（「周一的提前到周日」是前一天），已经过了的问他；
+    往后挪，那一周（那个月）的那天却比原来早、又还没过的（星期三说「推到周五」，原来是这周六），也问他：是它，还是下一个（_sure）。
 
 只挪这一次、跳过某几次：是哪几天只照模型摘出的那几个字（which）算，话里别处的日子不算（「后天有客人，明天的练琴改到九点」）。没说是
 哪一次的是下一次。那天根本没有这一次、说的是好几次却只给了一个新时间：不动，问他。规则不动，后面加两行：EXDATE（那一次不响）、
@@ -210,7 +211,8 @@ def _moved(said: str, text: str, p: dict, now: datetime, clocks: dict, way: int,
         if day and day[0].kind == "D" and len(day[0].v) > 1:
             raise Unclear(f"「{day[0].said}」说的是好几天")
         days = [(base + length.calendar()).date()] if length else [max(old.date(), base.date())] if not day else (
-            [_bare(day[0].v[0], old.date(), pick)] if pick and day[0].v[0].bare in ("周", "号") and old > base else list(day[0].v[0].options))
+            [_bare(day[0].v[0], old.date(), pick, base.date())] if pick and day[0].v[0].bare in ("周", "号") and old > base
+            else list(day[0].v[0].options))
         if day and not days:
             raise Unclear(day[0].v[0].bad)
         found = _clocks(at, old, now, clocks, p["text"], literal=bool(day))
@@ -224,21 +226,36 @@ def _moved(said: str, text: str, p: dict, now: datetime, clocks: dict, way: int,
     return _ms(due, now)
 
 
-def _weekday(wd: int, old: date, way: int) -> date:
-    """那一周的周几；在他说的另一头的，往他说的那头挪一周。"""
+def _sure(near: date, far: date, way: int, today: date) -> None:
+    """他说的那天在他说的另一头（near），要取往他说的那头的下一个（far）。往后挪、near 却还没过（today：他说话那天）的：是他记错了
+    原来是哪天，还是说下一个，两种都说得通，不替他选。"""
+    if way > 0 and near >= today:
+        a, b = (day_time(datetime.combine(x, time())).removesuffix("00:00") for x in (near, far))
+        raise Unclear(f"{a}比原来早，不知道是它，还是 {b}")
+
+
+def _weekday(wd: int, old: date, way: int, today: date) -> date:
+    """那一周的周几；在他说的另一头的，往他说的那头挪一周（_sure）。"""
     near = old + timedelta(days=wd - old.weekday())
-    return near + timedelta(days=7 * way) if (near - old).days * way < 0 else near
+    if (near - old).days * way >= 0:
+        return near
+    far = near + timedelta(days=7 * way)
+    _sure(near, far, way, today)
+    return far
 
 
-def _bare(d: phrase.Day, old: date, way: int) -> date:
-    """只说了周几、几号：原来那一次的那一周、那个月里的那天；他说了往哪头挪、那天却在另一头的，取往他说的那头数最近的。"""
+def _bare(d: phrase.Day, old: date, way: int, today: date) -> date:
+    """只说了周几、几号：原来那一次的那一周、那个月里的那天；他说了往哪头挪、那天却在另一头的，取往他说的那头数最近的（_sure）。"""
+    n = d.at[0]
     if d.bare == "周":
-        return _weekday(d.at[0], old, way)
-    month = old.replace(day=1) + relativedelta(months=way if (d.at[0] - old.day) * way < 0 else 0)
-    near = month + relativedelta(day=d.at[0])
-    if near.day != d.at[0]:
-        raise Unclear(f"{near.month} 月没有 {d.at[0]} 号")
-    return near
+        return _weekday(n, old, way, today)
+    first, other = old.replace(day=1), (n - old.day) * way < 0
+    got = first + relativedelta(months=way if other else 0, day=n)
+    if got.day != n:
+        raise Unclear(f"{got.month} 月没有 {n} 号")
+    if other:
+        _sure(first + relativedelta(day=n), got, way, today)
+    return got
 
 
 # ───────────── 重复的 ─────────────
@@ -468,7 +485,7 @@ def _target(day: list[Word], old: datetime | None, base: datetime, way: int) -> 
         raise Unclear(f"「{w.said}」说的是好几天")
     d = w.v[0]
     if old is not None and d.bare in ("周", "号"):
-        near = _bare(d, old.date(), way)
+        near = _bare(d, old.date(), way, base.date())
         if near >= base.date() or way:
             return near
     if not d.options:
@@ -515,7 +532,7 @@ def once(said: str, which: str | None, text: str, p: dict, now: datetime, clocks
     return today.saved(), new
 
 
-def _restated(ws: list[Word], r: rrule, slot: datetime, now: datetime, clocks: dict, what: str, way: int) -> rrule:
+def _restated(ws: list[Word], r: rrule, slot: datetime, now: datetime, clocks: dict, what: str, way: int, today: date) -> rrule:
     """整个重说了：「每周一上午十点」；没说几点的照原来几点，没说到什么时候的照原来的。"""
     got, *more = phrase.repeat(ws)
     if got.late or got.within or got.start or got.start_at:
@@ -537,22 +554,26 @@ def _restated(ws: list[Word], r: rrule, slot: datetime, now: datetime, clocks: d
     if new._freq != r._freq or new._freq not in (DAILY, WEEKLY, MONTHLY) or r._byweekday and new._freq == DAILY != bool(new._byweekday):
         return new
     if new._freq == MONTHLY:                                  # 从原来下一次的那个月起
-        return _from_month(new, slot, new._dtstart.time(), way)
-    day = _weekday(min(new._byweekday), slot.date(), way if len(new._byweekday) == 1 else 0) if new._freq == WEEKLY else slot.date()
+        return _from_month(new, slot, new._dtstart.time(), way, today)
+    day = _weekday(min(new._byweekday), slot.date(), way if len(new._byweekday) == 1 else 0, today) if new._freq == WEEKLY else slot.date()
     return new.replace(dtstart=datetime.combine(day, new._dtstart.time()))
 
 
-def _from_month(r: rrule, slot: datetime, at: time, way: int) -> rrule:
-    """每月的规则从原来下一次（slot）的那个月写起；他说了往哪头挪、那个月的却在另一头的，从往那头的下一个月写起。"""
+def _from_month(r: rrule, slot: datetime, at: time, way: int, today: date) -> rrule:
+    """每月的规则从原来下一次（slot）的那个月写起；他说了往哪头挪、那个月的却在另一头的，从往那头的下一个月写起（_sure）。"""
     def first(k: int) -> datetime:
         month = datetime.combine(slot.date().replace(day=1) + relativedelta(months=k), at)
         return r.replace(dtstart=month, until=None).after(month, inc=True)
     start = first(0)
-    return r.replace(dtstart=first(way) if (start.date() - slot.date()).days * way < 0 else start)
+    if (start.date() - slot.date()).days * way < 0:
+        near, start = start, first(way)
+        _sure(near.date(), start.date(), way, today)
+    return r.replace(dtstart=start)
 
 
-def _new_rule(said: str, text: str, r: rrule, slot: datetime, now: datetime, clocks: dict, what: str, way: int) -> rrule:
-    """以后每次都改：said 是他说的新时间，r 是原来的规则，slot 是原来规则上的下一次 → 新的规则，从 slot 那天（那周、那个月）起。"""
+def _new_rule(said: str, text: str, r: rrule, slot: datetime, now: datetime, clocks: dict, what: str, way: int, today: date) -> rrule:
+    """以后每次都改：said 是他说的新时间，r 是原来的规则，slot 是原来规则上的下一次 → 新的规则，从 slot 那天（那周、那个月）起。
+    today：他说话那天；说了从什么时候起的，是那一天（那以前的照旧，不用问是哪一个）。"""
     fixed = r._freq not in (HOURLY, MINUTELY, SECONDLY)
     if (by := _shift(said, text, now)) is not None:           # 「都提前半小时」「都晚一天」
         if not fixed:
@@ -570,7 +591,7 @@ def _new_rule(said: str, text: str, r: rrule, slot: datetime, now: datetime, clo
     if sum(w.kind == "C" for w in ws) > 1:
         raise Unclear("说了好几个时刻")
     if any(w.kind in "VH" or w.said == "周末" for w in ws):
-        return _restated(ws, r, slot, now, clocks, what, way)
+        return _restated(ws, r, slot, now, clocks, what, way, today)
     if not fixed:
         raise Unclear("它不是在固定的钟点提醒的")
     m = re.fullmatch("((?:D(?:J?D)*)|S|M)?(P{0,2}C?)", phrase.kinds(ws))
@@ -586,7 +607,7 @@ def _new_rule(said: str, text: str, r: rrule, slot: datetime, now: datetime, clo
         if r._freq != WEEKLY or len(r._byweekday) > 1:
             raise Unclear("它不是一周一次的，没说清改哪一天" if r._freq == WEEKLY else "它不是每周提醒的")
         want = sorted({d.at[0] for d in days})
-        first = _weekday(want[0], slot.date(), way if len(want) == 1 else 0)
+        first = _weekday(want[0], slot.date(), way if len(want) == 1 else 0, today)
         return r.replace(dtstart=datetime.combine(first, time()) + at, byweekday=tuple(want))
     dom = days[0].at[0] if len(days) == 1 and days[0].bare == "号" and days[0].at else day[0].v if day[0].kind == "M" else (
         -1 if day[0].kind == "S" and day[0].said in ("月底", "月末") else None)
@@ -595,7 +616,7 @@ def _new_rule(said: str, text: str, r: rrule, slot: datetime, now: datetime, clo
     if r._freq != MONTHLY:
         raise Unclear("它不是每月提醒的")
     first = datetime.combine(slot.date().replace(day=1), time()) + at
-    return _from_month(when.month_rule(r._interval, first, dom).replace(until=r._until), slot, first.time(), way)
+    return _from_month(when.month_rule(r._interval, first, dom).replace(until=r._until), slot, first.time(), way, today)
 
 
 def _shape(r: rrule) -> tuple:
@@ -611,9 +632,9 @@ def every(said: str, text: str, p: dict, now: datetime, clocks: dict, real: date
     around = [x for x in (s.r.before(s.cur, inc=True), s.r.after(s.cur)) if x]
     slot = min(around, key=lambda x: (_period(s.r, x) != _period(s.r, s.cur), abs(x - s.cur)))      # 规则上的那一次
     way, pick = _way(said, text, p["text"], now)
-    r = _new_rule(said, text, s.r, slot, now, clocks, p["text"], pick)
-    _agree(way, r._dtstart, slot)
     since = _since(phrase.lined(text), now)
+    r = _new_rule(said, text, s.r, slot, now, clocks, p["text"], pick, max(now.date(), since or now.date()))
+    _agree(way, r._dtstart, slot)
     if (_shape(r), r._dtstart, r._until) == (_shape(s.r), slot, s.r._until):
         raise Unclear(SAME)
     clock_only = (_shape(r), r._dtstart.date()) == (_shape(s.r), slot.date())

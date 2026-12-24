@@ -15,6 +15,7 @@ public struct SettingsView: View {
     #if os(macOS)
     @Environment(Router.self) private var router
     @State private var launchAtLogin = SystemHooks.LoginItem.isOn
+    @State private var showConsent = false
     #endif
 
     public init() {}
@@ -62,15 +63,27 @@ public struct SettingsView: View {
                 Section {
                     NavigationLink(value: Router.SettingsPage.collect) {
                         LabeledContent("采集") {
-                            Text(collect.status.pending == 0 ? "都送到 Mac 了" : "发件箱 \(collect.status.pending) 条")
+                            Text(collect.status.summary)
                         }
                     }
                 } footer: {
-                    Text("健康、位置、运动、日历，只送到你自己的 Mac。")
+                    Text("健康、位置、运动、日历，先送到你自己的 Mac。")
                 }
                 .task { await collect.refresh() }
             }
             #endif
+
+            if model.isPaired {
+                Section {
+                    #if os(iOS)
+                    NavigationLink("发不发云端", value: Router.SettingsPage.consent)
+                    #else
+                    Button("发不发云端…") { showConsent = true }
+                    #endif
+                } footer: {
+                    Text("你本人和家里人的健康、钱、身份这几类事，哪些可以发给云端的大模型。")
+                }
+            }
 
             Section {
                 Toggle("通知", isOn: Binding(get: { model.notifications }, set: { setNotifications($0) }))
@@ -95,6 +108,9 @@ public struct SettingsView: View {
 
             Section {
                 LabeledContent("名字", value: model.device.name)
+                if let problem = model.keysProblem {
+                    Text(SecretaryError.keysUnreadable(problem).message).foregroundStyle(.orange)
+                }
                 if let p = model.pairing {
                     LabeledContent("设备编号") { Text(verbatim: p.deviceID).monospaced().textSelection(.enabled) }
                     LabeledContent("连的地址") {
@@ -119,11 +135,14 @@ public struct SettingsView: View {
         .navigationTitle("设置")
         #if os(macOS)
         .sheet(isPresented: Binding(get: { router.addingPhone }, set: { router.addingPhone = $0 })) { AddPhoneView() }
+        .sheet(isPresented: $showConsent) { ConsentSheet() }
         #endif
         .confirmationDialog("忘掉这次配对？", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("忘掉配对，重新配对", role: .destructive) { run { try await model.forgetPairing() } }
         } message: {
-            Text("本机的钥匙和存的对话会删掉，配好以后从 Mac 重新同步。Mac 上的对话不受影响。")
+            let waiting = model.cache.undelivered.count
+            Text("本机的钥匙和存的对话会删掉，配好以后从 Mac 重新同步。Mac 上的对话不受影响。"
+                 + (waiting > 0 ? "还有 \(waiting) 句话没送到 Mac，会跟着删掉、找不回来。" : ""))
         }
         .errorAlert($failure)
     }

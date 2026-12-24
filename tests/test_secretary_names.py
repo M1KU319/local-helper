@@ -13,7 +13,7 @@ from test_secretary_learn import learns
 from test_secretary_memory import fact, say as tell
 from test_secretary_proactive import proactive
 
-from local_helper import erase
+from local_helper import dictionary, erase, handfile
 from local_helper.pseudonym import Dictionary
 from local_helper.secretary import LEARN, decisions, names
 from local_helper.secretary.client import ApiError, follow
@@ -192,10 +192,11 @@ def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
     lh.app.write([decisions.record(decisions.NAME, f"「{n}」谁都知道（{k}），不换成代号", decisions.FOUND, "以前的理由", by=decisions.MODEL,
                                    conversation_id=None, model="m", prompt="name-2+name-look-2",
                                    detail={"name": n, "verdict": "公开", "kind": k, "count": 3, "days": ["2026-12-08"], "found": [], "first": "公开",
-                                           "look": {"what": "有名", "open": True, "tied": False}}) for n, k in old.items()])
+                                           "look": {"what": "有名", "open": True, "tied": False}}) for n, k in old.items()], since=None)
     path = Path(lh.settings.dictionary)
-    keep = "".join(f"- {n}\n" for n in old if n not in ("余姚", "Didsbury"))              # 余姚他删了，Didsbury 他挪到了人物
-    path.write_text(path.read_text().replace("- Croydon\n", f"- Croydon\n{keep}").replace("- 张三\n", "- 张三\n- Didsbury\n"))
+    assert names.tend(lh.app) and len(words(lh).keep) == 8
+    path.write_text(path.read_text().replace("- 余姚\n", "").replace("- Didsbury\n", "")                    # 余姚他删了，Didsbury 他挪到了人物
+                    .replace("- 张三\n", "- 张三\n- Didsbury\n"))
     assert len(words(lh).keep) == 6
     lh.local.answers[JUDGE] = answers({n: {"what": "一个地方", "kind": "地点", "verdict": "公开"} for n in old})
     lh.local.answers[LOOK] = {"what": "很有名", "open": "知道", "tied": False}
@@ -331,7 +332,8 @@ def test_user_rows_always_win(lh, env):
                                        "灰雁": {"what": "他公司的项目", "kind": "项目", "verdict": "隐私"}})
     lh.judge()
     assert words(lh).entries[-1] == ("公司", ["青石科技"]) and words(lh).counted == ["白鹭"]
-    path.write_text("# 词典\n\n## 人物\n\n- 张三\n- 白鹭 | 小白\n\n## 待确认\n\n- 蓝鲸计划\n- 灰雁（7 次）\n")   # 挪了白鹭、删了青石科技
+    path.write_text("# 词典\n\n## 人物\n\n- 张三\n- 白鹭 | 小白\n\n## 待确认\n\n- 蓝鲸计划\n- 灰雁（7 次）\n\n"   # 挪了白鹭、删了青石科技
+                    + handfile.mark(*handfile.versions(path.read_text())) + "\n")
     seen(env, "蓝鲸计划", "蓝鲸计划延期了", day=12)
     lh.judge()
     d = words(lh)
@@ -341,8 +343,8 @@ def test_user_rows_always_win(lh, env):
 
 
 def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monkeypatch):
-    """模型空着才判（别人的请求在跑：一个也不问，等它空下来）；一次最多 PER_PASS 个，剩下的接着判；回答不合格式：告诉他，别的接着判断，
-    那个下次再来；连不上：停下，不说话。"""
+    """模型空着才判（别人的请求在跑：一个也不问，等它空下来）；一次最多 PER_PASS 个，剩下的接着判；回答不合格式：告诉他，先写进「待确认」，
+    别的判完再来；连不上：停下，不说话。"""
     monkeypatch.setattr(names, "PER_PASS", 2)
     for i, n in enumerate(["甲木科技", "乙火科技", "丙土科技"]):
         seen(env, n, f"{n}的合同", n=5 - i)
@@ -352,7 +354,8 @@ def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monke
     assert lh.local.asked(JUDGE) == []
     lh.local.in_flight = 0
     out, wait = names.step(lh.app)
-    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"]] and (out["judged"], out["left"], wait) == (1, 2, 0)
+    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"]] and (out["judged"], out["unsure"], out["left"], wait) == (2, 1, 1, 0)
+    assert words(lh).counted == ["甲木科技"]
     def failed():
         return [m["text"] for m in proactive(env, "job_failed") if m["problem"] == "job:names"]
     (m,) = failed()
@@ -362,8 +365,45 @@ def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monke
     lh.local.down = False
     lh.local.answers[JUDGE] = {"what": "客户", "kind": "公司", "verdict": "隐私"}
     out, wait = names.step(lh.app)
-    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"], ["甲木科技"], ["丙土科技"]]
-    assert (out["left"], wait) == (0, names.IDLE)
+    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"], ["丙土科技"], ["甲木科技"]] and words(lh).pending == []
+    assert (out["left"], out["again"], wait) == (0, 0, names.IDLE)
+
+
+def test_names_the_model_cannot_answer_for_go_to_the_end_of_the_queue(lh, env, monkeypatch):
+    """回答一直不合格式的：不挡后面的名字，先当隐私写进「待确认」，记下失败几次；满 FAILS 次不再问模型。"""
+    monkeypatch.setattr(names, "PER_PASS", 2)
+    for i, n in enumerate(["甲木科技", "乙火科技", "丙土科技"]):
+        seen(env, n, f"{n}的合同", n=5 - i)
+    lh.local.answers[JUDGE] = answers({"甲木科技": {"what": "x"}, "乙火科技": {"what": "x"}, "丙土科技": {"what": "客户", "kind": "公司", "verdict": "隐私"}})
+    outs = [names.step(lh.app)[0] for _ in range(6)]
+    assert [v for _, v in words(lh).entries] == [["张三"], ["丙土科技"]] and words(lh).counted == ["甲木科技", "乙火科技"]
+    asked = [n for p in lh.local.asked(JUDGE) for n in ("甲木科技", "乙火科技", "丙土科技") if f"「{n}」" in p.split("\n", 1)[0]]
+    assert asked[:3] == ["甲木科技", "乙火科技", "丙土科技"]
+    assert asked.count("甲木科技") == asked.count("乙火科技") == names.FAILS and outs[-1]["judged"] == 0
+    assert [x["detail"].get("failed") for x in judged(env, "甲木科技")] == [1, 2, 3]
+    monkeypatch.setattr(names, "RULES", names.RULES + 1)                    # 规矩（提示词）改了：从头再问
+    lh.local.answers[JUDGE] = {"what": "客户", "kind": "公司", "verdict": "隐私"}
+    names.step(lh.app)
+    assert words(lh).pending == [] and judged(env, "甲木科技")[-1]["detail"]["verdict"] == "隐私"
+
+
+def test_names_the_program_kept_are_told_from_his(lh, env):
+    """程序自己判成公开、写进「不换」的，和他自己写的分得开（照总账）：它写的压不过「列成人物」，他写的、他答过“不是”的压得过。"""
+    c, path = lh.client(), Path(lh.settings.dictionary)
+    seen(env, "Raycast", "用 Raycast 打开访达")
+    lh.local.answers[JUDGE] = {"what": "启动器", "kind": "软件", "verdict": "公开"}
+    lh.local.answers[LOOK] = {"what": "启动器", "open": "知道", "tied": False}
+    lh.judge()
+    seen(env, "冷启动", "下午三点冷启动")
+    lh.local.answers[JUDGE] = {"what": "一种启动的办法", "kind": "普通词", "verdict": "公开"}
+    lh.judge()
+    path.write_text(path.read_text() + "\n## 不换\n\n- Larkfield\n- 冷启动\n")               # 判成普通词的程序不往里写：这一行是他写的
+    unsure(lh, env, "松针", "项目")
+    chat(lh, c, uid(), "松针怎么样了")
+    c.learn(lh.wait(lambda: learns(env))[0]["learn_id"], answer="no")
+    with env.pool.connection() as conn:
+        d = dictionary.load(conn, path)
+    assert sorted(d.keep) == ["Larkfield", "Raycast", "冷启动", "松针"] and d.kept == ["Raycast"]
 
 
 def test_names_he_told_are_private_without_asking_the_model(lh, env):
@@ -468,9 +508,9 @@ def test_answers_no_and_edit(lh, env):
     ln = lh.wait(lambda: [x for x in learns(env) if x["word"] == "松针"])[0]
     path = Path(lh.settings.dictionary)
     path.write_text(path.read_text().replace("- 松针（2 次）\n", "").replace("- 张三\n", "- 张三\n- 松针\n"))
-    before = path.read_text()
+    before = handfile.bare(path.read_text())
     c.learn(ln["learn_id"], answer="no")
-    assert path.read_text() == before
+    assert handfile.bare(path.read_text()) == before
 
 
 def test_name_questions_do_not_reach_the_habit_learner(lh, env):
@@ -512,7 +552,7 @@ def test_erase(lh, env):
     t = datetime.fromtimestamp(ms("2026-12-08T08:00:00") / 1000, timezone.utc)
     scope = erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes")
     with env.pool.connection() as conn:
-        assert erase.report(erase.plan(conn, scope))["records"]["chat.decision"] == 1
+        assert erase.report(erase.plan(conn, scope, env.ctx.blobs))["records"]["chat.decision"] == 1
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
     assert judged(env) == [] and ("机构", ["蓝湖诊所"]) in words(lh).entries
     assert env.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", LEARN) == 0

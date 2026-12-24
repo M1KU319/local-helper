@@ -5,25 +5,18 @@ import SecretaryCore
 struct TurnCorrections: View {
     @Environment(AppModel.self) private var model
     let key: TurnKey
-    @State private var failure: String?
+    @State private var sending = Sending()
 
     var body: some View {
         let corrections = model.cache.corrections(of: key)
         if !corrections.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(corrections) { CorrectionNote(correction: $0, undo: undo) }
+                ForEach(corrections) { c in
+                    CorrectionNote(correction: c) { c in sending.run(c.id) { try await model.undo(c) } }
+                        .disabled(sending.ids.contains(c.id))
+                }
             }
-            .errorAlert($failure)
-        }
-    }
-
-    private func undo(_ correction: Correction) {
-        Task {
-            do {
-                try await model.undo(correction)
-            } catch {
-                failure = SecretaryError.message(error)
-            }
+            .errorAlert($sending.failure)
         }
     }
 }
@@ -61,13 +54,13 @@ struct CorrectionNote: View {
 }
 
 /// “以后都这样吗”下面的三个答法：是、不是、改一下再记（改一行再记）。问发不发云端的：这次发、这类以后都发、这类不发。
-/// 答过的写答了什么。
+/// 答过的写答了什么。点了一个、还在路上时，几个按钮都点不了：先点“这次发”又点“这类不发”，不会两个都送出去。
 struct LearnAnswerView: View {
     @Environment(AppModel.self) private var model
     let learn: Learn
     @State private var editing = false
     @State private var line = ""
-    @State private var failure: String?
+    @State private var sending = Sending()
 
     var body: some View {
         Group {
@@ -107,7 +100,8 @@ struct LearnAnswerView: View {
                 .controlSize(.small)
             }
         }
-        .errorAlert($failure)
+        .disabled(!sending.ids.isEmpty)
+        .errorAlert($sending.failure)
     }
 
     @ViewBuilder private var cloudButtons: some View {
@@ -117,35 +111,39 @@ struct LearnAnswerView: View {
     }
 
     private func send(_ answer: LearnAnswer) {
-        Task {
-            do {
-                try await model.answer(learn, answer)
-                editing = false
-            } catch {
-                failure = SecretaryError.message(error)
-            }
+        sending.run(learn.id) {
+            try await model.answer(learn, answer)
+            editing = false
         }
     }
 }
 
-/// 取消一条提醒前问一句，可以写原因（不写也行）。重复的提醒说清是以后都不来。
+/// 取消一条提醒前问一句，可以写原因（不写也行）。重复的提醒说清是以后都不来。没取消成的，写的原因留着，再点取消还在。
 struct CancelReason: ViewModifier {
+    @Environment(AppModel.self) private var model
     @Binding var reminder: Reminder?
-    let cancel: (Reminder, String) -> Void
-    @State private var reason = ""
+    let sending: Sending
+    /// 写了、还没用上的原因，按提醒分。
+    @State private var reasons: [String: String] = [:]
 
     func body(content: Content) -> some View {
         content.alert(title, isPresented: Binding(get: { reminder != nil }, set: { if !$0 { reminder = nil } }),
                       presenting: reminder) { r in
-            TextField("原因（可以不写）", text: $reason)
+            TextField("原因（可以不写）", text: Binding(get: { reasons[r.id] ?? "" }, set: { reasons[r.id] = $0 }))
             Button(r.isRepeating ? "以后都不提醒" : "取消提醒", role: .destructive) {
-                cancel(r, reason)
-                reason = ""
+                sending.run(r.id) {
+                    try await model.cancel(r, reason: reasons[r.id])
+                    reasons[r.id] = nil
+                }
             }
-            Button("先不取消", role: .cancel) { reason = "" }
+            Button("先不取消", role: .cancel) { reasons[r.id] = nil }
         } message: { r in
             Text(r.isRepeating ? "这是重复的提醒（\(r.repeats?.text ?? "")），取消后以后都不再来。只想跳过一次，用“跳过下一次”。"
                  : "写了原因，秘书会记着，下次少这样定。")
+        }
+        .onChange(of: model.erasures) {
+            if let r = reminder, model.cache.isErased(r) { reminder = nil }      // 问到一半，它在 Mac 上彻底删了
+            reasons = reasons.filter { model.cache.reminders[$0.key] != nil }
         }
     }
 
@@ -156,9 +154,9 @@ struct CancelReason: ViewModifier {
 }
 
 extension View {
-    /// 取消提醒前问一句（可以写原因）。
-    func cancelReason(_ reminder: Binding<Reminder?>, cancel: @escaping (Reminder, String) -> Void) -> some View {
-        modifier(CancelReason(reminder: reminder, cancel: cancel))
+    /// 取消提醒前问一句（可以写原因），点了就取消。没取消成的原因写在 `sending.failure`。
+    func cancelReason(_ reminder: Binding<Reminder?>, _ sending: Sending) -> some View {
+        modifier(CancelReason(reminder: reminder, sending: sending))
     }
 }
 

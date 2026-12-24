@@ -24,6 +24,7 @@ device: project
 	xcodebuild -project Secretary.xcodeproj -scheme Secretary-iOS -destination 'generic/platform=iOS' \
 		-derivedDataPath $(DD) CODE_SIGNING_ALLOWED=NO build
 
+# 测试构建：叫 local-helper-test，不叫「秘书」（Config/App.xcconfig）。
 mac: project
 	xcodebuild -project Secretary.xcodeproj -scheme Secretary-macOS -destination 'platform=macOS' \
 		-derivedDataPath $(DD) build
@@ -54,8 +55,8 @@ collect-vectors:
 shots: ios
 	scripts/shots.sh "$(SIM)" "$(DD)/Build/Products/Debug-iphonesimulator/Secretary.app" "$(SHOTS)"
 
-# Mac 版每一页画成 PNG（浅色、深色），不露窗口；数据是编的。用另一个 bundle id，不碰装好的那个。
+# Mac 版每一页画成 PNG（浅色、深色），不露窗口；数据是编的。用另一个 bundle id、另一个名字，不碰装好的那个。
 mac-shots: project
 	xcodebuild -project Secretary.xcodeproj -scheme Secretary-macOS -destination 'platform=macOS' \
 		-derivedDataPath $(DD) LH_BUNDLE_ID=bid.smarttally.secretary.shots build
-	scripts/mac-shots.sh "$(DD)/Build/Products/Debug/Secretary.app" "$(SHOTS)-mac"
+	scripts/mac-shots.sh "$(DD)/Build/Products/Debug/local-helper-test.app" "$(SHOTS)-mac"

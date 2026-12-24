@@ -11,17 +11,28 @@ VAD 的参数照官方文档里这个模型转长文件的写法：阈值 0.2、
 原生库出毛病只坏这一条。子进程一段一行 JSON（start、end 秒，text）写到 stdout，最后一行是
 {"audio_s", "load_s", "took_s"}（音频几秒、加载用时、转写用时）。
 父进程（投影器 voice_transcripts 的后台活）用 run() 起它。
+
+没转成分两种：
+  · 录音坏了（Failed）：ffmpeg 起来了、自己退出了，说解不开。子进程用约好的退出码 BAD 说这件事。再转也一样，记在这一条上。
+  · 别的（Stopped）：子进程没起好、被杀掉、别的退出码，ffmpeg 一分钟没动静，整个子进程过了 LIMIT（都杀掉）。
+    多半是这台 Mac 的毛病，不记在这一条上：它照样等着，先转别的，过后再转它（projections/voice.py）。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
+import select
 import subprocess
 import sys
 import time
+from itertools import chain
 from pathlib import Path
 from typing import Iterator
+
+from .client import storable
 
 MODEL = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
 VAD_MODEL = "silero_vad.onnx"
@@ -31,12 +42,19 @@ MAX_TOTAL_LEN = 1024      # 提示词 + 音频 token + 转出的字，最多这�
 MAX_NEW_TOKENS = 512      # 一段最多转出这么多 token
 VAD = {"threshold": 0.2, "min_speech_duration": 0.2, "min_silence_duration": 0.5, "max_speech_duration": 20}
 READ = RATE * 10          # 一次从 ffmpeg 读多少个采样
+QUIET = 60                # ffmpeg 这么多秒一个字节都不给，就是卡住了
+LIMIT = 2 * 3600          # 转一条最多几秒。实测 4 小时的录音约 28 分钟，这么久够转 16 小时的
+BAD = 3                   # 子进程的退出码：录音坏了
 # 模型和切段的做法：一变，投影器 voice_transcripts 的指纹就变，清空重转
 VERSION = f"{MODEL}|vad={json.dumps(VAD, sort_keys=True)}|len={MAX_TOTAL_LEN}/{MAX_NEW_TOKENS}"
 
 
 class Failed(Exception):
-    """子进程没转成：退出码和它 stderr 的最后一段。"""
+    """录音坏了：ffmpeg 说解不开。里面是它最后说的话。"""
+
+
+class Stopped(Exception):
+    """没转完，不知道怪不怪录音。里面只有我们自己写的话：退出码、出错的类型，没有录音里的字。"""
 
 
 def paths(models: Path) -> dict[str, Path]:
@@ -48,6 +66,39 @@ def paths(models: Path) -> dict[str, Path]:
     if missing:
         raise FileNotFoundError(f"语音转文字的模型没装（装法见 docs/语音转文字.md）：{'、'.join(missing)}")
     return out
+
+
+def pcm(audio: Path) -> Iterator[bytes]:
+    """ffmpeg 解出来的声音（16 kHz 单声道 16 位），一次 READ 个采样。声音和报错一起收：只收一头的话，坏录音的报错
+    写满管道，两边就互相等死。报错只留最后 500 字节。不管怎么结束，ffmpeg 都收掉。"""
+    sound, err = bytearray(), b""
+    with subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio), "-f", "s16le", "-acodec", "pcm_s16le",
+                           "-ac", "1", "-ar", str(RATE), "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as ffmpeg:
+        try:
+            pipes = [ffmpeg.stdout, ffmpeg.stderr]
+            while pipes:
+                ready = select.select(pipes, [], [], QUIET)[0]
+                if not ready:
+                    raise RuntimeError(f"ffmpeg 解这个文件，{QUIET} 秒没动静：{err.decode('utf-8', 'replace')}")
+                for pipe in ready:
+                    data = os.read(pipe.fileno(), 1 << 16)
+                    if not data:
+                        pipes.remove(pipe)
+                    elif pipe is ffmpeg.stderr:
+                        err = (err + data)[-500:]
+                    else:
+                        sound += data
+                while len(sound) >= READ * 2:           # 16 位：一个采样 2 字节
+                    yield bytes(sound[:READ * 2])
+                    del sound[:READ * 2]
+            if (code := ffmpeg.wait(QUIET)) > 0:
+                raise Failed(f"ffmpeg 解不开这个文件（退出码 {code}）：{err.decode('utf-8', 'replace').strip()}")
+            if code < 0:
+                raise RuntimeError(f"ffmpeg 被杀掉了（信号 {-code}）")
+            if sound:
+                yield bytes(sound)
+        finally:
+            ffmpeg.kill()
 
 
 class Transcriber:
@@ -75,15 +126,10 @@ class Transcriber:
 
         vad = self.sherpa.VoiceActivityDetector(self.vad, buffer_size_in_seconds=100)
         window = self.vad.silero_vad.window_size
-        ffmpeg = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio), "-f", "s16le", "-acodec",
-                                   "pcm_s16le", "-ac", "1", "-ar", str(RATE), "-"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        buffer, total, eof = np.zeros(0, dtype=np.float32), 0, False
-        while not eof:
-            data = ffmpeg.stdout.read(READ * 2)          # 16 位：一个采样 2 字节
+        buffer, total = np.zeros(0, dtype=np.float32), 0
+        for data in chain(pcm(audio), [b""]):       # 最后那个空的：放完了
             if not data:
                 vad.flush()
-                eof = True
             else:
                 samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768
                 total += len(samples)
@@ -101,21 +147,26 @@ class Transcriber:
                 text = stream.result.text.strip()
                 if text:
                     yield {"start": round(start / RATE, 2), "end": round((start + len(samples)) / RATE, 2), "text": text}
-        err = ffmpeg.stderr.read().decode("utf-8", "replace")
-        if ffmpeg.wait() != 0:
-            raise RuntimeError(f"ffmpeg 解不开这个文件（退出码 {ffmpeg.returncode}）：{err[-500:]}")
         self.audio_s = round(total / RATE, 2)
 
 
 def run(models: Path, audio: Path, threads: int = THREADS) -> dict:
     """起子进程转一个文件。返回 {"segments": [{start, end, text}], "text": 全文（一段一行）, "audio_s", "load_s"}。
-    模型没装：直接报错（FileNotFoundError），不起子进程。子进程失败：抛 Failed。"""
+    模型没装、没有这个录音文件：直接报错（FileNotFoundError），不起子进程。没转成：抛 Failed 或 Stopped（见文件开头）。"""
     paths(models)
-    p = subprocess.run([sys.executable, "-I", "-m", "local_helper.transcribe", str(models), str(audio),
-                        "--threads", str(threads)], capture_output=True)
+    audio.stat()
+    try:
+        p = subprocess.run([sys.executable, "-I", "-m", "local_helper.transcribe", str(models), str(audio),
+                            "--threads", str(threads)], capture_output=True, timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        raise Stopped(f"转写过了时限：{LIMIT} 秒还没转完，杀掉了") from None
+    err = p.stderr.decode("utf-8", "replace")
+    if p.returncode == BAD:
+        raise Failed(storable(err[-1500:].strip()))
     if p.returncode != 0:
-        raise Failed(f"转写的子进程退出码 {p.returncode}：{p.stderr.decode('utf-8', 'replace')[-1500:]}")
-    *segs, end = [json.loads(x) for x in p.stdout.decode().splitlines()]
+        kind = re.findall(r"^(?:\w+\.)*(\w+(?:Error|Exception|Expired))\b", err, re.M)[-1:]
+        raise Stopped(f"转写的子进程没转完：{'，'.join([f'退出码 {p.returncode}', *kind])}")
+    *segs, end = storable([json.loads(x) for x in p.stdout.decode().split("\n") if x])      # 只按换行分：转出的字里可以有别的分行符（U+2028）
     return {"segments": segs, "text": "\n".join(s["text"] for s in segs), "audio_s": end["audio_s"],
             "load_s": end["load_s"]}
 
@@ -129,8 +180,12 @@ def main(argv: list[str] | None = None) -> None:
     t0 = time.monotonic()
     t = Transcriber(args.models, args.threads)
     t1 = time.monotonic()
-    for s in t.segments(args.audio):
-        print(json.dumps(s, ensure_ascii=False), flush=True)
+    try:
+        for s in t.segments(args.audio):
+            print(json.dumps(s, ensure_ascii=False), flush=True)
+    except Failed as e:
+        print(e, file=sys.stderr)
+        sys.exit(BAD)
     print(json.dumps({"audio_s": t.audio_s, "load_s": round(t1 - t0, 2), "took_s": round(time.monotonic() - t1, 2)}))
 
 

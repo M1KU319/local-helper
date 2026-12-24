@@ -268,7 +268,7 @@ def test_a_ring_is_pushed_until_it_gets_through(lh, env, quick):
     lh.wait(lambda: [x["status"] for x in sent(env)][-1:] == [200])
     # 别的主动消息：连不上就算了
     tries.clear()
-    lh.app.failed("编的", "编的毛病")
+    lh.app.failed("编的", "编的毛病", since=None)
     lh.wait(lambda: tries)
     time.sleep(0.6)
     assert tries == [None]
@@ -295,7 +295,7 @@ def test_pushing_stops_when_he_has_dealt_with_it(lh, env, quick, how):
 
 def test_pushing_ends_after_half_an_hour(lh, env, monkeypatch):
     monkeypatch.setattr(push, "RING_WAITS", (0.1,))
-    monkeypatch.setattr(push, "RING_FOR", 0.6)
+    monkeypatch.setattr(push, "RING_FOR", 2.0)          # 机器忙的时候也来得及再送几次
     c = lh.client()
     c.push_token("ab" * 32)
     tries = []
@@ -306,12 +306,12 @@ def test_pushing_ends_after_half_an_hour(lh, env, monkeypatch):
     lh.app.apns._http["sandbox"]._transport.handler = down
     make(env, "吃药", datetime.now().astimezone())
     lh.wait(lambda: tries)
-    time.sleep(1.2)
+    time.sleep(3)
     n = len(tries)
-    time.sleep(0.4)
+    time.sleep(0.6)
     assert 2 <= len(tries) == n
     assert {x["status"] for x in sent(env)} == {None}
-    monkeypatch.setattr("local_helper.secretary.heartbeat.RING_FOR", 0.6)
+    monkeypatch.setattr("local_helper.secretary.heartbeat.RING_FOR", 2.0)
     heartbeat.beat(lh.app, datetime.now().astimezone() + timedelta(minutes=1), force=True)
     assert any("没发到手机" in m["text"] for m in proactive(env, "job_failed"))
 

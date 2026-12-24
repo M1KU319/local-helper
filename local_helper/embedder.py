@@ -27,6 +27,8 @@ CONNECT_TIMEOUT = 5.0        # 放模型的电脑关机时，连接可能一直�
 QUERY_TIMEOUT = 15.0         # 检索时算一个问题的向量，最多等 15 秒
 QUERY_PAUSE = 30.0           # 检索时模型连不上：30 秒内不再试，后面的检索直接只按关键词找
 
+PROBE = "维度探测 dimension probe"      # 一段算得出来的短话：问几维、分是字的事还是服务的事都用它
+
 _TASK = "Given a web search query, retrieve relevant passages that answer the query"
 
 # 模型名里含有这些字（不分大小写）时，默认用这些前缀：(查询前缀, 文档前缀)。
@@ -54,18 +56,22 @@ class EmbedderError(Exception):
 
     per_input=False：整个接口用不了（连不上、超时、模型名不对、维度配置不对）。
                      向量投影器原地等着，检索退回关键词。
-    per_input=True： 只是这批文字被拒（比如太长）。这条记录记进 projection_errors，别的照常。
+    per_input=True： 这批文字被拒了（400、413、422，比如太长）。
+    unsure=True：    服务说自己出错了（500）。
+                     这两种都可能是这批文字的事，也可能是服务的事（坏了、换了参数，什么都不收），再送一段固定的短话才分得出（embed_each）。
+    话里不抄服务回的正文：里面可能有送去的字，写进状态、日志以后删不到。
     """
 
-    def __init__(self, message: str, *, per_input: bool = False):
+    def __init__(self, message: str, *, per_input: bool = False, unsure: bool = False):
         super().__init__(message)
-        self.per_input = per_input
+        self.per_input, self.unsure = per_input, unsure
 
 
 class BaseEmbedder:
     """子类只需要实现 _raw_embed：把一批文字原样送给模型，拿回向量。"""
 
     url: str | None = None
+    batch = 64          # 一次最多送几段
 
     def __init__(self, model: str, *, dim: int | None = None, query_prefix: str | None = None,
                  doc_prefix: str | None = None, chunk_chars: int = 800, chunk_overlap: int = 100):
@@ -93,7 +99,7 @@ class BaseEmbedder:
     def native_dim(self) -> int:
         """模型原本输出几个数。第一次用时问一下模型。"""
         if self._native_dim is None:
-            vecs = self._raw_embed([self.doc_prefix + "维度探测 dimension probe"])
+            vecs = self._raw_embed([self.doc_prefix + PROBE])
             if not vecs or not vecs[0]:
                 raise EmbedderError("向量接口返回了空向量")
             self._native_dim = len(vecs[0])
@@ -138,6 +144,28 @@ class BaseEmbedder:
             return []
         return self._shape(self._raw_embed([self.doc_prefix + t for t in texts]))
 
+    def embed_each(self, texts: list[str]) -> list[list[float] | EmbedderError]:
+        """一段一段地算账：每段字的向量，算不出来的那一段是它的错。整个接口用不了：抛 EmbedderError，不算在哪一段上。"""
+        return [v for i in range(0, len(texts), self.batch) for v in self._each(texts[i : i + self.batch])]
+
+    def _each(self, texts: list[str], again: bool = True) -> list[list[float] | EmbedderError]:
+        """一批里有一段不行，整批都没有向量：对半分开再送，直到剩它自己。每次都先送那段固定的短话：它也不行，是服务的事。"""
+        try:
+            return self.embed_documents(texts)
+        except EmbedderError as e:
+            if not (e.per_input or e.unsure):
+                raise
+            try:
+                self.embed_documents([PROBE])
+            except EmbedderError as down:
+                raise EmbedderError(f"送一段固定的短话也不行：{down}") from down
+            if len(texts) > 1:
+                half = len(texts) // 2
+                return self._each(texts[:half]) + self._each(texts[half:])
+            if again:                               # 也可能是服务刚才没了、又起来了：再送一次
+                return self._each(texts, False)
+            return [e]
+
     def embed_query(self, text: str) -> list[float]:
         """算一个问题的向量。模型刚连不上的话，QUERY_PAUSE 秒内直接报错，不让每次检索都干等。"""
         wait = self._query_pause_until - time.monotonic()
@@ -172,7 +200,7 @@ Embedder = BaseEmbedder
 
 
 class OpenAICompatEmbedder(BaseEmbedder):
-    """接兼容 OpenAI /v1/embeddings 的服务。没有密钥时不带 Authorization 头。"""
+    """接兼容 OpenAI /v1/embeddings 的服务。没有密钥时不带 Authorization 头。送的是原文：直连，不看系统的代理（trust_env=False）。"""
 
     def __init__(self, url: str, model: str, *, api_key: str | None = None, batch: int = 64,
                  timeout: float = 120.0, transport: httpx.BaseTransport | None = None, **kw):
@@ -180,7 +208,7 @@ class OpenAICompatEmbedder(BaseEmbedder):
         self.url = url.rstrip("/")
         self.batch = max(1, batch)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        self._http = httpx.Client(base_url=self.url, headers=headers, transport=transport,
+        self._http = httpx.Client(base_url=self.url, headers=headers, transport=transport, trust_env=False,
                                   timeout=httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT, timeout)))
         self._query_timeout = httpx.Timeout(min(QUERY_TIMEOUT, timeout), connect=min(CONNECT_TIMEOUT, timeout))
 
@@ -205,15 +233,14 @@ class OpenAICompatEmbedder(BaseEmbedder):
             except httpx.HTTPError as e:  # 连接被拒、断开……
                 raise EmbedderError(f"连不上向量接口 {self.url}：{type(e).__name__} {e}") from e
             if r.status_code in (400, 413, 422):
-                raise EmbedderError(f"向量接口拒收了这批文字（{r.status_code}）：{r.text[:300]}",
-                                    per_input=True)
+                raise EmbedderError(f"向量接口拒收了这段文字（{r.status_code}）", per_input=True)
             if r.status_code >= 400:
-                raise EmbedderError(f"向量接口返回 {r.status_code}：{r.text[:300]}")
+                raise EmbedderError(f"向量接口返回 {r.status_code}（型号 {self.model}）", unsure=r.status_code == 500)
             try:
                 data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
                 vecs = [d["embedding"] for d in data]
             except (ValueError, KeyError, TypeError, AttributeError) as e:
-                raise EmbedderError(f"向量接口返回的内容看不懂：{r.text[:200]}") from e
+                raise EmbedderError("向量接口返回的内容看不懂") from e
             if len(vecs) != len(part):
                 raise EmbedderError(f"送了 {len(part)} 段，向量接口只返回了 {len(vecs)} 个向量")
             out.extend(vecs)

@@ -112,25 +112,20 @@ struct CacheTests {
     }
 
     @Test func fileStoreRoundTrip() throws {
-        let dir = FileManager.default.temporaryDirectory.appending(path: "lh-store-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try FileStore(directory: dir)
-        #expect(try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
-        #expect(store.loadCache() == Cache())
+        let store = tempStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        #expect(try store.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        #expect(try store.load().cache == Cache())
 
         var c = Cache()
         c.apply(.conversation(seq: 1, Conversation(id: "c1", title: "周五", createdMs: 1)))
         c.merge(msg("m", seq: 2))
         try store.save(c)
-        #expect(store.loadCache() == c)
+        #expect(try store.load().cache == c)
 
-        #expect(try store.loadDevice().notifications == false)
+        #expect(try store.load().device.notifications == false)
         let state = DeviceState(notifications: true)
         try store.save(state)
-        #expect(try store.loadDevice() == state)
-
-        // 缓存读不出（格式改了）就从空的开始。
-        try Data("{".utf8).write(to: store.cacheURL)
-        #expect(store.loadCache() == Cache())
+        #expect(try store.load().device == state)
     }
 }

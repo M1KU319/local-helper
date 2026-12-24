@@ -3,8 +3,9 @@
 标题是哪个网站、那张表叫什么；正文是他说的话、办完了没有（最后一次判的结论和逐条的判定，errand/check.py）、每一格填了什么和依据
 （填过几次的写最后一次，带上以前填的）、停下来问他的和他的回答、难题问 Gemini 的问话和回答（真名的；换了代号的那两份不放）。
 存下来的网页（errand.page）不进这一篇。
-种类写 errand.doc，ext_id 是这件事的编号，seq 是它最后一条记录（get_record 按它取回整篇）。全文、向量两个投影器碰到它的
+种类写 errand.doc，ext_id 是这件事的编号，seq 是它最后一条记录（get_record 按它取回整篇）。全文、向量、扫名字三个投影器碰到它的
 任何一条记录就把这一篇重做一遍。
+有一条记录写不出来（缺一样、类型不对）：这一篇里没有它，别的照写；错记在它自己上（indexed）。
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import re
 from datetime import datetime
 
 from psycopg import Connection, Cursor
+
+from . import note_error
 
 SOURCE, SAID, STEP, RUN, DOC = "mac:errand", "errand.said", "errand.step", "errand.run", "errand.doc"
 PAGE, NEEDS, VERDICT, CONSULT = "errand.page", "errand.needs", "errand.verdict", "errand.ask"
@@ -81,15 +84,34 @@ def gist(v: dict) -> str:
 
 
 def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]]:
-    """这几件事各写成一篇：（像一条记录的头，标题，正文）。记录全删了的没有。"""
+    """这几件事各写成一篇：（像一条记录的头，标题，正文）。记录全删了的没有；来源说删了的（gone）、写不出来的不写进去。"""
+    return _docs(cur, ids)[0]
+
+
+def indexed(cur: Cursor, projector: str, ids: list[str]) -> list[tuple[dict, str, str]]:
+    """给投影器用的 docs：写不出来的那几条，错记在它们自己上。"""
+    out, bad = _docs(cur, ids)
+    for seq, why in bad:
+        note_error(cur, projector, seq, why)
+    return out
+
+
+def _docs(cur: Cursor | Connection, ids: list[str]) -> tuple[list[tuple[dict, str, str]], list[tuple[int, str]]]:
+    """（各篇，写不出来的记录：（编号，原因））。一条写不写得出来，单拿它写一篇试。"""
     by: dict[str, list[dict]] = {}
+    bad: list[tuple[int, str]] = []
     for r in cur.execute(
-            "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s"
+            "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, gone, payload FROM records WHERE source_id = %s"
             " AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY kind, ext_id, t_captured DESC, seq DESC) r"
-            " ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT], sorted(ids))):
-        by.setdefault(id_of(r["ext_id"]), []).append(r)
+            " WHERE NOT gone ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT], sorted(ids))):
+        try:
+            _write([r])
+        except Exception as e:  # noqa: BLE001 —— 只算字，不碰别的：出什么错都是这条的内容不对
+            bad.append((r["seq"], f"{type(e).__name__}: {e}"))
+        else:
+            by.setdefault(id_of(r["ext_id"]), []).append(r)
     return [({"source_id": SOURCE, "kind": DOC, "ext_id": i, "seq": max(r["seq"] for r in rs), "t_event": rs[0]["t_event"]}, *_write(rs))
-            for i, rs in sorted(by.items())]
+            for i, rs in sorted(by.items())], bad
 
 
 def _write(rs: list[dict]) -> tuple[str, str]:

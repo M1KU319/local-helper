@@ -5,16 +5,22 @@
   2. 把没有的文件按指纹传上去（PUT /v1/blobs/sha256:…）
   3. 把记录写成 JSONL、压缩、算指纹，按指纹上传（PUT /v1/batches/sha256:…）
 每一步都可以原样重发，结果不变。
+接口在本机，送的是原文：直连，不看系统的代理（trust_env=False）。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
+from typing import Any, Iterator
 
 import httpx
 import zstandard
+
+MAX_PAYLOAD_BYTES = 512 * 1024      # 一条记录的 payload 最大多少（docs/protocol.md）
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 class UploadError(Exception):
@@ -28,9 +34,43 @@ class UploadError(Exception):
         return self.status >= 500 or self.status in (408, 429)
 
 
+def temporary(e: Exception) -> bool:
+    """等一会儿、从原来的书签再来就好的：连不上、断在半路、超时，那头 5xx、太忙。
+    令牌不对、地址写错不是：等多久都一样，要人来改。"""
+    if isinstance(e, UploadError):
+        return e.retryable
+    if isinstance(e, httpx.HTTPStatusError):
+        return UploadError(e.response.status_code, None).retryable
+    return isinstance(e, httpx.TransportError) and not isinstance(e, (httpx.UnsupportedProtocol, httpx.LocalProtocolError))
+
+
+def storable(v: Any) -> Any:
+    """总账存得下的样子：PostgreSQL 的 jsonb 不收 NUL（去掉），UTF-8 写不出落单的代理项（换成 �）。
+    识别出的字、邮件头里真会有。原样的那一份在文件里。"""
+    if isinstance(v, str):
+        return _SURROGATE.sub("\ufffd", v.replace("\x00", ""))
+    if isinstance(v, dict):
+        return {storable(k): storable(x) for k, x in v.items()}
+    return [storable(x) for x in v] if isinstance(v, list) else v
+
+
+def lines(r: httpx.Response) -> Iterator[str]:
+    """正在收的回答，一行一行，只按 \\n 分。httpx 的 iter_lines 见了 U+2028、U+0085 这些也分：字里有它们，一行 JSON 就断成两截。"""
+    rest = b""
+    for part in r.iter_bytes():
+        *whole, rest = (rest + part).split(b"\n")
+        yield from (x.decode("utf-8", "replace").removesuffix("\r") for x in whole)
+    if rest:
+        yield rest.decode("utf-8", "replace")
+
+
+def payload_bytes(payload: dict) -> int:
+    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
 class Client:
     def __init__(self, base_url: str = "", token: str = "", http: httpx.Client | None = None):
-        self.http = http or httpx.Client(base_url=base_url, timeout=120)
+        self.http = http or httpx.Client(base_url=base_url, timeout=120, trust_env=False)
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def _check(self, r: httpx.Response) -> dict:
@@ -45,7 +85,7 @@ class Client:
     @classmethod
     def pair(cls, base_url: str, code: str, name: str, platform: str,
              http: httpx.Client | None = None) -> tuple["Client", dict]:
-        http = http or httpx.Client(base_url=base_url, timeout=120)
+        http = http or httpx.Client(base_url=base_url, timeout=120, trust_env=False)
         r = http.post("/v1/pair", json={"code": code, "name": name, "platform": platform})
         if r.status_code >= 400:
             raise UploadError(r.status_code, r.text)

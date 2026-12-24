@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 
+import psycopg
 import pytest
 from conftest import email_record, make_eml, ms, note
 
 from local_helper import auth, cjk, query
-from local_helper.blobstore import S3BlobStore, blob_key
 from local_helper.client import UploadError
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.search import SearchProjector
@@ -71,13 +71,13 @@ def test_same_batch_twice_changes_nothing(env):
     jsonl = ("\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n").encode()
 
     first = env.w.put_batch(jsonl)
-    assert first == {"status": "stored", "records": 2, "new": 2, "refused": 0}
-    assert env.w.put_batch(jsonl)["status"] == "duplicate"
+    assert first == {"status": "stored", "records": 2, "new": 2, "same": 0, "refused": 0}
+    assert env.w.put_batch(jsonl) == {**first, "status": "duplicate"}       # 第一次的回答可能没送到：照样再答一遍
     assert env.scalar("SELECT count(*) FROM records") == 2
 
     # 同样的记录装在另一批里再送来：批是新的，记录一条不多
     third = env.w.upload(recs)
-    assert third["status"] == "stored" and third["new"] == 0
+    assert third["status"] == "stored" and (third["new"], third["same"]) == (0, 2)
     assert env.scalar("SELECT count(*) FROM records") == 2
     assert env.scalar("SELECT count(*) FROM batches") == 2
 
@@ -110,6 +110,35 @@ def test_versions_append_and_latest_capture_wins(env):
     assert env.r.get("/v1/records", kind="calendar.event")["records"] == []
     assert env.r.get("/v1/search", q="下午三点", mode="keyword")["results"] == []
     assert env.scalar("SELECT count(*) FROM records") == 4
+
+
+@pytest.mark.parametrize("sql", ["DELETE FROM records", "DELETE FROM records WHERE ext_id = 'n1'", "TRUNCATE records CASCADE",
+                                 "WITH d AS (DELETE FROM records RETURNING seq) SELECT count(*) FROM d"])
+def test_the_database_itself_refuses_to_delete_ledger_rows(env, sql):
+    env.w.upload([note("n1", "买牛奶")])
+    with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException, match="总账（records）的行不许删"):
+        conn.execute(sql)
+    assert env.scalar("SELECT count(*) FROM records") == 1
+
+
+EMPTY = "payload = '{}', gone = true, content_sha256 = 'erased:' || seq"
+
+
+@pytest.mark.parametrize("sql", ["payload = payload || '{\"text\": \"换了\"}'", "payload = payload", "erased_by = 9", EMPTY, f"{EMPTY}, erased_by = 9, t_event = now()",
+                                 f"{EMPTY}, erased_by = 9, device_id = 'x'", "payload = '{}', gone = true, erased_by = 9", "image_erased_by = 9, t_captured = now()",
+                                 f"{EMPTY}, erased_by = 9, image_erased_by = 9"])
+def test_the_ledger_refuses_changes(env, sql):
+    """一行写下就不改：改内容、只写个删除编号、清空的时候顺手改了别的列，都不行。清空一行、只删图各照各的写法，做过一次就再也不能动。"""
+    env.w.upload([note("n1", "甲"), note("n2", "乙")])
+    with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException, match="总账（records）的行不许改"):
+        conn.execute(f"UPDATE records SET {sql} WHERE ext_id = 'n1'")
+    assert env.scalar("SELECT payload->>'text' FROM records WHERE ext_id = 'n1'") == "甲"
+    for done in ("image_erased_by = 9", f"{EMPTY}, erased_by = 9"):
+        with env.pool.connection() as conn:
+            assert conn.execute(f"UPDATE records SET {done} WHERE ext_id = 'n2'").rowcount == 1
+        for again in (done, "erased_by = NULL", "image_erased_by = NULL"):
+            with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException):
+                conn.execute(f"UPDATE records SET {again} WHERE ext_id = 'n2'")
 
 
 def test_missing_blob_and_bad_batch_are_rejected(env):
@@ -286,6 +315,33 @@ def test_structured_event_from_email_markup(env):
     assert env.r.get(f"/v1/records/{e['record_seq']}")["kind"] == "email"
 
 
+@pytest.mark.parametrize("departs, lands, t_start, t_end", [
+    ("2026-12-26T13:00:00", "2026-12-26T17:30:00", None, None),                                # 机票上印的是机场当地几点，没写时区
+    ("26 Dec 2026 13:00", "2026-12-26T17:30:00Z", None, "2026-12-26T17:30:00+00:00"),            # 认不出
+    ("2026-12-26", None, None, None),                                                          # 只有哪一天
+    (1798290000, "2026-12-26T17:30:00+00:00", None, "2026-12-26T17:30:00+00:00"),                # 不是字
+    ("2026-12-26T13:00:00+08:00", "0001-01-01T00:00:00Z", "2026-12-26T05:00:00+00:00", None),    # 没填的
+    ({"@type": "DateTime", "@value": "2026-12-26T13:00:00+08:00"}, None, "2026-12-26T05:00:00+00:00", None),
+    (None, None, "2026-12-03T21:30:00+00:00", None),                                           # 根本没写：用这封信的时间
+])
+def test_a_time_without_a_zone_is_not_guessed(env, departs, lands, t_start, t_end):
+    """信里写了几点、没写时区：t_start、t_end 空着，原话在 data 里；读得出来，按编号查得到，排在有时间的后面。"""
+    def booked(number: str, dep, arr) -> None:
+        ld = {"@type": "FlightReservation", "reservationNumber": number, "reservationFor": {
+            "@type": "Flight", "flightNumber": "938", "airline": {"iataCode": "CA"}, "departureTime": dep, "arrivalTime": arr}}
+        rec, blobs = email_record(env.w, make_eml(f"出票 {number}", "x", message_id=f"<{number}@example.com>",
+                                                  html=f'<script type="application/ld+json">{json.dumps(ld)}</script>'))
+        env.w.upload([rec], blobs)
+    booked("ABC123", departs, lands)
+    booked("OLD456", "2020-01-01T00:00:00Z", None)
+    env.project()
+    e = env.r.get("/v1/events", id="ABC123")["events"][0]
+    assert (e["t_start"], e["t_end"]) == (t_start, t_end) and e["data"]["reservationFor"]["departureTime"] == departs
+    assert [x["identifiers"][0] for x in env.r.get("/v1/events")["events"]] == (["ABC123", "OLD456"] if t_start else ["OLD456", "ABC123"])
+    in_2026 = env.r.get("/v1/events", **{"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"})["events"]
+    assert len(in_2026) == (1 if t_start else 0)
+
+
 # ───────────── 投影器：重放、出错、向量 ─────────────
 
 def test_replay_rebuilds_the_same_stores(env):
@@ -392,25 +448,3 @@ def test_status_shows_freshness_and_lag(env):
     # 对表：服务器保管着采集端的书签
     ex = env.w.exchange(["iphone:notes", "iphone:health"])["sources"]
     assert ex["iphone:notes"]["cursor"] == {"anchor": 42} and ex["iphone:health"] is None
-
-
-# ───────────── S3 后端 ─────────────
-
-def test_s3_blobstore(tmp_path):
-    import boto3
-    from moto import mock_aws
-
-    with mock_aws():
-        client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x",
-                              aws_secret_access_key="y")
-        store = S3BlobStore("local-helper-test", None, None, None, client=client)
-        key = blob_key("ab" * 32)
-        assert not store.has(key)
-        store.put_bytes(key, b"data")
-        store.put_bytes(key, b"data")
-        assert store.has(key) and store.get_bytes(key) == b"data"
-        assert b"".join(store.iter_bytes(key)) == b"data"
-        p = tmp_path / "f"
-        p.write_bytes(b"file")
-        store.put_file("blobs/x", str(p))
-        assert store.get_bytes("blobs/x") == b"file"

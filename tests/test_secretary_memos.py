@@ -267,7 +267,7 @@ def test_erasing_a_memo_takes_what_came_from_it(lh, env):
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
         preview = erase.report(erase.plan(conn, erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1),
-                                                            source=SOURCE)))
+                                                            source=SOURCE), env.ctx.blobs))
     assert preview["transcripts"] == 1 and "口述备忘的文字：1 条" in erase.text(preview)
     rep = erase.execute(env.pool, env.ctx.blobs, erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1),
                                                              source=SOURCE), by="测试", screenpipe=None)

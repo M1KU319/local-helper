@@ -1,4 +1,5 @@
 import Foundation
+import SecretaryCore
 
 /// 时间的说法。界面全是中文，日期也固定用中文写。
 enum Fmt {
@@ -32,6 +33,11 @@ enum Fmt {
             }
         }
         return d.formatted(.dateTime.month().day().weekday(.abbreviated).locale(locale)) + " " + time
+    }
+
+    /// 这条提醒的时间。时间都照这台设备的时区写；它自己的时区名系统认不出时，旁边写上那个名字。
+    static func due(_ r: Reminder, now: Date = .now) -> String {
+        due(r.dueMs, now: now) + (TimeZone(identifier: r.tz) == nil ? "（原来的时区：\(r.tz)）" : "")
     }
 
     /// “30 分钟前”“2 天后”；一分钟以内：过去的说“刚才”，将来的说“马上”。

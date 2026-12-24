@@ -11,7 +11,8 @@
   · 结束：同一块屏上后面已经有别的段，或者最后一帧已过去 2 分钟（片段隔 60 秒断开，搬运器 30 秒一搬）。
   · 图：每一帧要么有图（自带的 JPEG / WebP，或已压进 MP4 段），要么永远没有图：Screenpipe 扣下截图的帧（宽高为空）、
     图删了的帧（erase.py，image_erased_by）。
-    新帧截下后 10–60 分钟才压进 MP4，锁屏时不压。
+    新帧截下后 10–60 分钟才压进 MP4，锁屏时不压。最多等到截下以后 8 天（IMAGE_WAIT）：Screenpipe 那边只留 7 天，过了就再也不会来，
+    当没有图，用字描述。
 
 每段喂给模型：
   · 最多 3 张图：有图的帧里第一张、新字最多的一张、最后一张，各缩到 1920 宽。
@@ -35,6 +36,7 @@ from psycopg import Connection, Cursor
 from psycopg_pool import ConnectionPool
 
 from .. import video
+from ..ingest import LEDGER_LOCK
 from ..vision import STRING, STRINGS, schema
 from . import Ctx, Projector, screen
 
@@ -43,6 +45,7 @@ WIDTH = 1920                                  # 图缩到这个宽（实测 1920
 IMAGES = 3
 CONTEXT = timedelta(minutes=60)               # 字只给同一窗口前 60 分钟内没出现过的行
 SETTLE = screen.GAP + timedelta(seconds=60)   # 最后一帧过去这么久还没有下一帧，这段就结束了
+IMAGE_WAIT = timedelta(days=8)                # 一帧的图最多等这么久（Screenpipe 那边 7 天就删）
 INDEXERS = ("search", "vectors", "screen_summaries")   # 写好一条描述后，要重算这个 10 分钟的投影器
 
 PROMPT = """你在给一个人的电脑屏幕记录写日志。下面是一段记录。
@@ -87,12 +90,12 @@ def _local(t: datetime) -> datetime:
 MATCH = "d.source_id = s.source_id AND d.ext_id = s.ext_id AND d.frame_seqs = s.frame_seqs"
 
 # 还没描述过的段（描述过但失败的也算描述过），带两样判断能不能描述的东西：
-# followed：同一块屏上后面已经有别的段；no_image：还在等图的帧数（扣下截图的、图删了的帧不算）
+# followed：同一块屏上后面已经有别的段；no_image：没有图的帧里最晚的一帧是什么时候截的（扣下截图的、图删了的帧不算），都有图是空
 _UNDESCRIBED = (
     "SELECT s.source_id, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window_name, s.url, s.frame_seqs,"
     " EXISTS (SELECT 1 FROM screen_segments n WHERE n.source_id = s.source_id"
     "   AND n.display IS NOT DISTINCT FROM s.display AND n.t_start > s.t_end) AS followed,"
-    " (SELECT count(*) FROM unnest(s.frame_seqs) f(seq) JOIN records r ON r.seq = f.seq"
+    " (SELECT max(r.t_event) FROM unnest(s.frame_seqs) f(seq) JOIN records r ON r.seq = f.seq"
     "   WHERE r.payload->>'width' IS NOT NULL AND r.image_erased_by IS NULL"
     "   AND NOT EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original')"
     "   AND NOT EXISTS (SELECT 1 FROM screen_frame_video v WHERE v.source_id = r.source_id"
@@ -102,7 +105,8 @@ _UNDESCRIBED = (
 
 
 def _ready(row: dict, now: datetime) -> bool:
-    return row["no_image"] == 0 and (row["followed"] or now - row["t_end"] > SETTLE)
+    waiting = row["no_image"] is not None and now - row["no_image"] <= IMAGE_WAIT
+    return not waiting and (row["followed"] or now - row["t_end"] > SETTLE)
 
 
 def todo(conn: Connection, now: datetime) -> list[dict]:
@@ -150,8 +154,9 @@ class Job:
 _FRAMES = (
     "SELECT r.seq, r.t_event, r.payload, b.sha256 AS blob, v.sha256 AS mp4, v.offset_index"
     " FROM unnest(%s::bigint[]) WITH ORDINALITY f(seq, i) JOIN records r ON r.seq = f.seq"
-    " LEFT JOIN record_blobs b ON b.record_seq = r.seq AND b.role = 'original'"
-    " LEFT JOIN screen_frame_video v ON v.source_id = r.source_id AND v.frame_ext_id = r.ext_id"
+    " LEFT JOIN LATERAL (SELECT sha256 FROM record_blobs WHERE record_seq = r.seq AND role = 'original' ORDER BY sha256 LIMIT 1) b ON true"
+    " LEFT JOIN LATERAL (SELECT sha256, offset_index FROM screen_frame_video WHERE source_id = r.source_id AND frame_ext_id = r.ext_id"
+    "   ORDER BY video_seq DESC LIMIT 1) v ON true"
     " ORDER BY f.i")
 
 # 同一窗口前 60 分钟里各帧（当前版本、没删的）的字
@@ -230,7 +235,9 @@ _STORE = (
 
 
 def store(conn: Connection, row: dict) -> bool:
-    """存一条描述（或失败的原因）。这段在描述的时候变了：不存，返回 False。"""
+    """存一条描述（或失败的原因）。这段在描述的时候变了（晚到的帧、删了）：不存，返回 False。
+    在调用方的事务里：先拿收件的锁再核对，核对完、写以前不会有删除夹进来（erase.py）。"""
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     return conn.execute(_STORE, row).rowcount > 0
 
 
@@ -262,6 +269,7 @@ class ScreenDescriptionsProjector(Projector):
     name = "screen_descriptions"
     version = 1
     tables = ("screen_descriptions",)
+    own_errors = False
 
     def __init__(self) -> None:
         self._touched = screen.Touched()

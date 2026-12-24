@@ -234,7 +234,7 @@ def test_an_occurrence_that_has_passed_is_not_changed_nor_is_the_next_one(lh, en
     if hours < 3:                                            # 他说完两小时后响过了
         p = head(env, rid)
         rung = {**p, "fired_ms": p["due_ms"], "due_ms": ledger.ms(when.next_time(p["repeat"], "Europe/London", due))}
-        lh.app.write([ledger.record(REMINDER, rid, rung, p["due_ms"])])
+        lh.app.write([ledger.record(REMINDER, rid, rung, p["due_ms"])], since=None)
     was = head(env, rid)
     note = fix(lh, text, ch)
     assert head(env, rid) == was and why in note and "没动" in note and "- 改了" not in note
@@ -259,7 +259,7 @@ def test_ringing_while_the_message_is_being_read(lh, env, monkeypatch, repeat, c
 
     def rings(conn, *a):
         nxt = ledger.ms(when.next_time(repeat and p["repeat"], "Europe/London", due)) if repeat else p["due_ms"]
-        lh.app.write([ledger.record(REMINDER, rid, {**p, "due_ms": nxt, "fired_ms": ledger.ms(due)}, ledger.now_ms())])
+        lh.app.write([ledger.record(REMINDER, rid, {**p, "due_ms": nxt, "fired_ms": ledger.ms(due)}, ledger.now_ms())], since=None)
         lh.app.catch_up()
         return real(conn, *a)
     monkeypatch.setattr(correct, "targets", rings)

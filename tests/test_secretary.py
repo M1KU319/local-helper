@@ -21,12 +21,14 @@ from pathlib import Path
 
 import httpx
 import jwt
+import plists
 import pytest
 import uvicorn
 from conftest import DSN, VISION_MODEL, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
+from local_helper import auth
 from local_helper.cloud import Cloud
 from local_helper.config import Settings
 from local_helper.projections import Ctx
@@ -34,7 +36,7 @@ from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_S
 from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
-from local_helper.secretary.server import ROUTES, Entrance, Reply
+from local_helper.secretary.server import ROUTES, Entrance, Listener, Reply
 from local_helper.vision import THINK_TOKENS, Vision
 
 CLOUD_MODEL, CLOUD_KEY = "gemini-4-carbon", "test-key-not-real"
@@ -47,12 +49,14 @@ VECTORS = Path(__file__).resolve().parent / "vectors"
 ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提醒的事", "你在帮一个人留意以后该回头跟进的事",
                                     "你当时记下，到", "替他定时留意一件事")
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
+CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
+HUSH = "不想让外面的公司、外面的模型或者别人知道"
 JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
     "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
     "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
@@ -71,18 +75,18 @@ def plain_words(prompt: str) -> dict:
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
     没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
-    归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、只在本机答回 self.answers
+    归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
     里的回答是 httpx.Response 的：原样回（这一个请求不收、出错）。
-    down：/v1/status 和聊天都回 503（连不上）；broken：/v1/status 是好的，一问就回 500；in_flight：/v1/status 说别人有几个请求在跑。"""
+    down：/v1/status 和聊天都回 503（连不上）；broken：/v1/status 是好的，一问就回 500；refusing：一问就回 400（换了参数，什么都不收）；in_flight：/v1/status 说别人有几个请求在跑。"""
 
     def __init__(self):
-        self.remind, self.remember, self.correct, self.down, self.broken, self.prompts = False, False, False, False, False, []
+        self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
                         USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
@@ -103,7 +107,9 @@ class FakeLocal:
         body = json.loads(request.content)
         if self.broken:
             return httpx.Response(500, text="broken")
-        if "response_format" not in body:                    # ping
+        if self.refusing:
+            return httpx.Response(400, text="unknown parameter")
+        if body["max_tokens"] == 1:                          # ping
             return httpx.Response(200, json={})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
@@ -135,7 +141,9 @@ class FakeLocal:
 
 
 class FakeCloud:
-    """云端：按 answers 里的下一组一块一块地给（SSE）。一项是 threading.Event 时先等它（测断线、停止）。"""
+    """云端：按 answers 里的下一组一块一块地给（SSE），好好说完（finish_reason 是 stop，再给 [DONE]）。一项是 threading.Event 时
+    先等它（测断线、停止）；是 {"finish": …} 时照它收尾（length、content_filter、None：没有结束标记）；是 CUT 时流停在这里；
+    是异常时连接断在这里。整组是 httpx.Response：原样回。"""
 
     def __init__(self):
         self.answers: list[list] = []
@@ -146,13 +154,23 @@ class FakeCloud:
         self.calls += 1
         self.bodies.append(json.loads(request.content))
         pieces = self.answers.pop(0)
+        if isinstance(pieces, httpx.Response):
+            return pieces
 
         def sse():
+            finish = "stop"
             for p in pieces:
                 if isinstance(p, threading.Event):
                     assert p.wait(10)
-                    continue
-                yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': p}}]})}\n\n".encode()
+                elif p is CUT:
+                    return
+                elif isinstance(p, Exception):
+                    raise p
+                elif isinstance(p, dict):
+                    finish = p["finish"]
+                else:
+                    yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': p}}]})}\n\n".encode()
+            yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]})}\n\n".encode()
             yield b"data: [DONE]\n\n"
         return httpx.Response(200, content=sse(), headers={"content-type": "text/event-stream"})
 
@@ -175,6 +193,15 @@ class FakeApns:
 
 # ───────────── 入口 ─────────────
 
+def one_at_a_time(fn):
+    lock = threading.Lock()
+
+    def run():
+        with lock:
+            return fn()
+    return run
+
+
 class Lh:
     """入口。now：主动这部分的钟（测试里可以拨），默认真的现在；心跳、判断名字不自己跑（测试调 beat()、judge()）；常驻任务都当在跑
     （down 里的除外）；后台循环坏了不退出进程，只记下（died）。"""
@@ -190,6 +217,7 @@ class Lh:
         self.short = Path(tempfile.mkdtemp(prefix="lh-", dir="/tmp"))      # 套接字的路径最长 104 个字节，tmp_path 太长
         self.settings = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"),
                                  diary_dir=str(tmp_path / "总结"), secretary_dir=str(keys_dir or tmp_path / "secretary"),
+                                 errand_dir=str(tmp_path / "errand"),
                                  apns_team_id=TEAM, apns_topic=TOPIC, apns_key_id_sandbox=KEY_ID,
                                  apns_key_file_sandbox=str(tmp_path / "AuthKey_TEST.p8"),
                                  checklist=str(tmp_path / "检查清单.md"), about_me=str(tmp_path / "关于我.md"),
@@ -207,14 +235,15 @@ class Lh:
                                       transport=httpx.MockTransport(self.apns.handle)),
                             clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
                             beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
+        for name in ("screen_memos", "read_errands"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
+            setattr(self.app, name, one_at_a_time(getattr(self.app, name)))
         self.now: datetime | None = None
         self.down: set[str] = set()
         self.died: list[int] = []
         self.start()
 
     def start(self):
-        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=0, lifespan="on",
-                                                    log_level="warning"))
+        self.server = uvicorn.Server(plists.config("secretary", self.app, port=0, log_level="warning"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()
         for _ in range(1000):
@@ -274,6 +303,12 @@ def lh(env, tmp_path):
 
 def uid() -> str:
     return str(uuid.uuid4())
+
+
+def revoke(env, device_id: str) -> None:
+    """命令行的吊销（两条命令都是它）。"""
+    with env.pool.connection() as conn:
+        auth.revoke_device(conn, device_id)
 
 
 def raw_post(lh: Lh, body: bytes, headers: dict) -> httpx.Response:
@@ -415,9 +450,9 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
     keys = Keys(keys_dir)
     assert keys.ohttp_keys().hex() == gateway["key_config"]
     clock = {"t": 0.0}
-    app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"),
+    app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"), dictionary=str(keys_dir / "词典.md"),
                             habits=str(keys_dir / "我的习惯.md")), clock=lambda: clock["t"])
-    app.pool = env.pool
+    app.quick_pool = env.pool
     for req in requests:
         headers = req["headers"]
         keyid = wire.INPUT_RE.fullmatch(headers["signature-input"])[2]
@@ -432,7 +467,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
 
         async def receive():
             return sent.pop(0)
-        caller, plaintext, hctx, enc = asyncio.run(app.outer(scope, receive))
+        caller, plaintext, hctx, enc = asyncio.run(app.outer(scope, receive, Listener()))
         assert caller.keyid == keyid and plaintext == bytes.fromhex(req["plaintext"])
         assert json.loads(plaintext) == json.loads(req["envelope"])
         if "export_secret" in req:
@@ -487,9 +522,10 @@ def test_pair_socket_is_removed_on_exit_and_replaced_when_left_over(lh):
     assert json.loads(from_socket(str(path)))["lh_pair"] == 1
 
 
-def test_an_entrance_without_a_pair_socket_path_does_not_start(env, tmp_path):
+def test_an_entrance_without_a_pair_socket_path_does_not_start(env, tmp_path, monkeypatch):
     """正式的路径只从 .env 那条路来：测试忘了给，入口起不来，不会占掉正式的那个。"""
     assert Settings().pair_socket is None
+    monkeypatch.delenv("LOCAL_HELPER_PAIR_SOCKET")
     assert Settings.from_env().pair_socket.endswith("/Library/Application Support/bid.smarttally.secretary/pair.sock")
     with pytest.raises(TypeError):
         asyncio.run(pairing.listen(env.pool, Settings(dsn=DSN), Keys(tmp_path)))
@@ -865,7 +901,7 @@ def test_revoke_cuts_requests_connections_and_pushes(lh, env):
     t.start()
     time.sleep(0.5)
     t0 = time.monotonic()
-    assert cli.revoke(env.pool, c.device_id)
+    revoke(env, c.device_id)
     t.join(10)
     assert result["poll"] == 401 and time.monotonic() - t0 < 5        # 长轮询马上断
     with pytest.raises(Exception):                                     # 流式回答马上断：没有最后一块
@@ -947,7 +983,8 @@ def test_push_payload_and_apns_answers(lh, env):
 
 
 def test_apns_jwt_is_reused_and_renewed(tmp_path):
-    """JWT 用之前看 iat：超过 50 分钟换新的；Apple 回 403 要求换时，马上换一个新的。"""
+    """JWT 用之前看 iat：超过 50 分钟换新的；Apple 回 403 要求换时换一个新的，离上次换不到 20 分钟就还用原来的
+    （换得太勤，Apple 回 429 TooManyProviderTokenUpdates，一条都推不出去）。"""
     p8 = ec.generate_private_key(ec.SECP256R1())
     (tmp_path / "k.p8").write_bytes(p8.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     now = {"t": 1_800_000_000.0}
@@ -957,8 +994,10 @@ def test_apns_jwt_is_reused_and_renewed(tmp_path):
         "iss": TEAM, "iat": 1_800_000_000}
     now["t"] += 10 * 60
     assert a.token("sandbox") == first
+    assert {a.token("sandbox", renew=True) for _ in range(3)} == {first}
+    now["t"] += 10 * 60
     second = a.token("sandbox", renew=True)
-    assert second != first and a.token("sandbox") == second
+    assert second != first and a.token("sandbox") == second == a.token("sandbox", renew=True)
     now["t"] += 49 * 60
     assert a.token("sandbox") == second
     now["t"] += 2 * 60
@@ -1027,6 +1066,42 @@ def test_keys_dir_is_private_and_excluded_from_time_machine(tmp_path):
     out = subprocess.run(["tmutil", "isexcluded", str(root)], capture_output=True, text=True, check=True).stdout
     assert out.startswith("[Excluded]")
     assert Keys(root).rotate() is False                                # 再起一次：钥匙还是那两把
+
+
+@pytest.mark.parametrize("step", ["write", "replace"])
+def test_a_power_cut_while_a_key_is_written(tmp_path, monkeypatch, step):
+    """写到一半、还没改名就断电：目录里没有半把钥匙，下次启动照常，旧的那几把还在。"""
+    keys, now = Keys(tmp_path / "secretary"), datetime.now(timezone.utc)
+    keys.rotate(now)
+    before = {p.name: p.read_bytes() for p in keys.root.glob("*.pem")}
+
+    class PowerCut(Exception):
+        pass
+
+    def cut(*_a, **_k):
+        raise PowerCut
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync" if step == "write" else "replace", cut)
+        with pytest.raises(PowerCut):
+            keys.rotate(now + timedelta(days=31))
+    assert {p.name: p.read_bytes() for p in keys.root.glob("*.pem")} == before
+    again = Keys(keys.root)
+    assert again.rotate(now + timedelta(days=31)) is True and [k.id for k in again.ohttp] == [2, 1]
+    assert {p.suffix for p in keys.root.iterdir()} == {".pem"}              # 上次剩的半个也没留下
+    assert all(oct(p.stat().st_mode & 0o777) == "0o600" for p in keys.root.iterdir())
+
+
+def test_a_key_is_on_disk_before_it_has_its_name(tmp_path, monkeypatch):
+    """次序：文件落盘 → 改名 → 目录落盘。换掉全部时新的先写好，旧的才删，删完目录再落盘。"""
+    keys, did = Keys(tmp_path / "secretary"), []
+    keys.rotate()
+    fsync, replace, unlink = os.fsync, os.replace, Path.unlink
+    monkeypatch.setattr(os, "fsync", lambda fd: (did.append("dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"), fsync(fd))[1])
+    monkeypatch.setattr(os, "replace", lambda a, b: (did.append("name"), replace(a, b))[1])
+    monkeypatch.setattr(Path, "unlink", lambda p, **k: (did.append("unlink"), unlink(p, **k))[1])
+    keys.reset()
+    assert did == ["file", "name", "dir", "unlink", "dir"] * 2
+    assert [k.id for k in keys.ohttp] == [2] and [k.id for k in keys.push] == [2]
 
 
 def test_key_rotation(lh, env, tmp_path):

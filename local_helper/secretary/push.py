@@ -4,7 +4,8 @@
     Apple 只看到 1040 字节的密文和占位字“有新消息”。
   · APNs：每个环境（sandbox / production）一条 HTTP/2 连接一直复用；JWT 用 ES256 签（.p8 钥匙），
     用之前看 iat：超过 50 分钟换新的。Apple 回 403 ExpiredProviderToken / InvalidProviderToken：换一个新的再试一次。
-  · 每发一次（包括重试）记一版 push.sent（ext_id 是 apns-id），发之前（包括重试）再查一次设备和令牌都没吊销。
+  · 每发一次（包括重试）记一版 push.sent（ext_id 是 apns-id），发之前（包括重试）再查一次设备和令牌都没吊销、这条消息没被彻底删。
+    等 Apple 回的这一会儿删了的：回执照记（发到哪台、回了什么），不带标题、摘要和消息的编号。
     标题和摘要记成 alert_title、alert_body：叫 title、body 会被检索投影器收进去，和主动消息重复。
   · Apple 回的错按第 4.4 节的表处理：令牌作废、换 JWT 重试一次、429 过 60 秒再试、5xx 过 15 分钟再试且间隔翻倍、
     过了 apns-expiration 不再试；其他（包括连不上）不重试，记下原因。
@@ -28,6 +29,7 @@ from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore
 from ..config import Settings
+from ..ingest import LEDGER_LOCK
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from . import PROACTIVE, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
 from .keys import Keys
@@ -54,9 +56,10 @@ class Apns:
         self._jwt: dict[str, tuple[str, float]] = {}
 
     def token(self, env: str, *, renew: bool = False) -> str:
+        """满 50 分钟换新的。renew（Apple 说这个不行）：满 20 分钟就换，不到的还用原来的——换得太勤 Apple 也拒收。"""
         now = self.clock()
         have = self._jwt.get(env)
-        if have and now - have[1] < 50 * 60 and not renew:
+        if have and now - have[1] < (20 if renew else 50) * 60:
             return have[0]
         kid, pem = self.keys[env]
         tok = jwt.encode({"iss": self.team_id, "iat": int(now)}, pem, algorithm="ES256", headers={"kid": kid})
@@ -159,18 +162,27 @@ class Pusher:
                 "SELECT 1 FROM devices d JOIN push_tokens t ON t.device_id = d.device_id WHERE t.id = %s"
                 " AND t.invalid_at IS NULL AND d.revoked_at IS NULL", (t["token_id"],)).fetchone())
 
-    def _erased(self, message_id: str) -> bool:
+    @staticmethod
+    def _erased(conn, message_id: str) -> bool:
         """这条消息（主动消息，或一轮的回答「对话/轮」）进了拒收名单：彻底删了。"""
+        return bool(conn.execute(
+            "SELECT 1 FROM tombstones WHERE ext_id = %s AND ((source_id = %s AND kind = %s) OR (source_id = %s AND kind = %s))",
+            (message_id, SOURCE, PROACTIVE, GW_SOURCE, TURN)).fetchone())
+
+    def _wanted(self, message_id: str) -> bool:
         with self.pool.connection() as conn:
-            return bool(conn.execute(
-                "SELECT 1 FROM tombstones WHERE ext_id = %s AND ((source_id = %s AND kind = %s) OR (source_id = %s AND kind = %s))",
-                (message_id, SOURCE, PROACTIVE, GW_SOURCE, TURN)).fetchone())
+            return not self._erased(conn, message_id)
 
     def _record(self, apns_id: str, t: dict, k: int, message_id: str, title: str, body: str,
                 status: int | None, reason: str | None) -> None:
-        payload = {"device_id": t["device_id"], "env": t["env"], "k": k, "message_id": message_id, "alert_title": title,
-                   "alert_body": body, "status": status, "reason": reason}
-        with self.pool.connection() as conn:
+        """记回执。拿着收件的锁查这条消息删了没有：删除命令也拿这把锁，查完到写进去之间删不进来。"""
+        payload = {"device_id": t["device_id"], "env": t["env"], "k": k, "status": status, "reason": reason}
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+            if self._erased(conn, message_id):
+                payload["erased"] = True
+            else:
+                payload.update(message_id=message_id, alert_title=title, alert_body=body)
             ledger.append(conn, self.blobs, SERVER, [ledger.record(PUSH_SENT, apns_id, payload, ledger.now_ms())],
                           self.max_bytes)
 
@@ -198,7 +210,7 @@ class Pusher:
             if not await asyncio.to_thread(self._alive, t):
                 log.info("推送 %s：设备或令牌已作废，不再发", apns_id)
                 return
-            if await asyncio.to_thread(self._erased, message_id):       # 重试的这一阵里，这条消息被彻底删了（erase.py）
+            if not await asyncio.to_thread(self._wanted, message_id):   # 排着队、等着重试的这一阵里，这条消息被彻底删了（erase.py）
                 log.info("推送 %s：这条消息已经彻底删了，不再发", apns_id)
                 return
             if ring and not await asyncio.to_thread(self.ringing, *ring):

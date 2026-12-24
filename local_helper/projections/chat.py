@@ -17,7 +17,7 @@ from .gateway_codes import SOURCE as GW_SOURCE, TURN
 
 class ChatProjector(Projector):
     name = "chat"
-    version = 2
+    version = 3              # 3：消息又写了一版，这一轮的状态还在
     tables = ("chat_conversations", "chat_turns", "chat_reminders")
 
     def wants(self, rec: dict) -> bool:
@@ -55,8 +55,12 @@ class ChatProjector(Projector):
             cur.execute("INSERT INTO chat_conversations (conversation_id, title, created_at, record_seq)"
                         " VALUES (%s, %s, %s, %s)", (head["ext_id"], p["title"], head["t_event"], head["seq"]))
         elif kind == MESSAGE:
-            cur.execute("INSERT INTO chat_turns (conversation_id, turn, message_id, record_seq) VALUES (%s, %s, %s, %s)",
-                        (p["conversation_id"], p["turn"], head["ext_id"], head["seq"]))
+            # 这一轮的状态照网关那条记录现在的版本写：消息可能写在它后面（又写了一版）
+            cur.execute("INSERT INTO chat_turns (conversation_id, turn, message_id, record_seq, status) VALUES (%s, %s, %s, %s,"
+                        " (SELECT CASE WHEN NOT gone THEN payload->>'status' END FROM records WHERE source_id = %s AND kind = %s"
+                        " AND ext_id = %s AND device_id = %s AND erased_by IS NULL ORDER BY t_captured DESC, seq DESC LIMIT 1))",
+                        (p["conversation_id"], p["turn"], head["ext_id"], head["seq"],
+                         GW_SOURCE, TURN, f"{p['conversation_id']}/{p['turn']}", GATEWAY))
         else:
             cur.execute("INSERT INTO chat_reminders (reminder_id, conversation_id, text, due_ms, tz, status, fired_ms,"
                         " origin, record_seq) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",

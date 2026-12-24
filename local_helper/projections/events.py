@@ -3,6 +3,8 @@
 很多订票、订酒店、下单的确认信在 HTML 里内嵌了一段机器可读的 JSON，
 写明这是一次 FlightReservation / LodgingReservation / Order……
 这个投影器不调用任何模型，只把这段数据读出来，写成字段固定的事件。
+信里写了几点、没写是哪个时区的（只写日期的也是），或者写法认不出：不猜，t_start、t_end 空着，原话在 data 里。
+信里根本没写什么时候开始的，t_start 用这封信的时间。
 
 以后的提取器（kitinerary、模型）各写各的投影器，往同一张 events 表里写，
 用 extractor 一栏区分。
@@ -53,14 +55,20 @@ def _types(obj: dict) -> list[str]:
     return [str(x).rsplit("/", 1)[-1] for x in types if x]
 
 
-def _parse_dt(v) -> datetime | None:
-    if not isinstance(v, str) or not v.strip():
-        return None
+def _instant(v) -> datetime | None:
+    """信里写的时间是哪一刻（UTC）。没写时区、认不出、年份在头尾上（0001-01-01T00:00:00Z：没填的意思；换个时区就出了 datetime 的范围，
+    整个事件表都读不出来）：None。"""
     try:
-        dt = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
-    except ValueError:
+        dt = datetime.fromisoformat(v.strip()) if isinstance(v, str) else None
+        dt = dt.astimezone(timezone.utc) if dt and dt.tzinfo else None
+    except (ValueError, OverflowError):
         return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return dt if dt and 1 < dt.year < 9999 else None
+
+
+def _said(obj: dict, paths: tuple[str, ...]):
+    """信里写着的时间，原话：这几处里头一个写了的。都没写是 None。"""
+    return next((v for v in (_dig(obj, p) for p in paths) if v not in (None, "")), None)
 
 
 def _flight_no(obj: dict) -> str | None:
@@ -83,7 +91,8 @@ def _title(obj: dict, type_: str) -> str:
     return f"{type_}: {name}" if isinstance(name, str) and name else type_
 
 
-def event_of(obj: dict) -> dict | None:
+def event_of(obj: dict, sent: datetime) -> dict | None:
+    """一段数据 → 一个事件；不是要的那几种：None。sent：这封信的时间。"""
     types = _types(obj)
     type_ = next((t for t in types if t.endswith("Reservation") or t in _WANTED_EXACT), None)
     if not type_:
@@ -94,8 +103,8 @@ def event_of(obj: dict) -> dict | None:
         ids.append(flight)
     return {
         "type": type_,
-        "t_start": next((d for d in (_parse_dt(_dig(obj, p)) for p in _START_PATHS) if d), None),
-        "t_end": next((d for d in (_parse_dt(_dig(obj, p)) for p in _END_PATHS) if d), None),
+        "t_start": _instant(start) if (start := _said(obj, _START_PATHS)) is not None else sent,
+        "t_end": _instant(_said(obj, _END_PATHS)),
         "title": _title(obj, type_),
         "identifiers": list(dict.fromkeys(ids)),
         "data": obj,
@@ -104,7 +113,7 @@ def event_of(obj: dict) -> dict | None:
 
 class JsonLdEventsProjector(Projector):
     name = "events_jsonld"
-    version = 1
+    version = 3              # 2：改回旧值、删了又恢复的也收得到（总账的版本规则）；3：没写时区的时间不猜
 
     def wants(self, rec: dict) -> bool:
         return rec["kind"] == "email"
@@ -123,14 +132,14 @@ class JsonLdEventsProjector(Projector):
             return
         _body, htmls, _names = email_parts(parse_email(ctx.get_blob(raw_sha)))
         for obj in jsonld_objects(htmls):
-            ev = event_of(obj)
+            ev = event_of(obj, head["t_event"])
             if not ev:
                 continue
             cur.execute(
                 "INSERT INTO events (type, t_start, t_end, title, identifiers, data, source_id, kind,"
                 " ext_id, record_seq, extractor, extractor_version)"
                 " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (ev["type"], ev["t_start"] or head["t_event"], ev["t_end"], ev["title"],
+                (ev["type"], ev["t_start"], ev["t_end"], ev["title"],
                  ev["identifiers"], Jsonb(ev["data"]), head["source_id"], head["kind"],
                  head["ext_id"], head["seq"], self.name, self.version),
             )
@@ -142,7 +151,7 @@ class CalendarEventsProjector(Projector):
     和记录的 ext_id；data 是 App 送来的 payload 原样（地点、备注、参与人、组织者、全天、状态、重复规则、提醒……）。
     改了的换掉，删掉的（gone）清掉。锻炼、到访不进 events（它们在时间序列里）。"""
     name = "events_calendar"
-    version = 1
+    version = 2              # 2：同上
 
     def wants(self, rec: dict) -> bool:
         return rec["kind"] == "calendar.event" and rec["source_id"].startswith("iphone:")

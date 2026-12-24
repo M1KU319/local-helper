@@ -254,11 +254,13 @@ def test_what_was_left_after_an_answer_is_done_on_restart(lh, env, tmp_path, mon
     c = lh.client()
     lh.cloud.answers += [["好"], ["好"]]
     conv = uid()
-    follow(c.send(conv, uid(), "后天下午面试"))
+    cut = []
+    with monkeypatch.context() as m:
+        m.setattr(lh.app, "after", lambda *a, **kw: cut.append(1) or True)       # 第一轮答完就断了：收尾一步没做
+        follow(c.send(conv, uid(), "后天下午面试"))
+        lh.wait(lambda: cut)
     follow(c.send(conv, uid(), "随便问一句"))
-    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 2)
-    with env.pool.connection() as conn:                      # 第一轮的那一步没做成
-        conn.execute("DELETE FROM records WHERE kind = %s AND ext_id = %s", (AUDIT_INFERRED, f"{conv}/1"))
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 1)
     lh.stop()
     again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
     try:
@@ -311,8 +313,9 @@ def test_only_this_turns_follow_up_cannot_be_asked(lh, env, monkeypatch, status)
     assert len(lh.local.asked(INFERRED)) == 1 and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 1
 
 
-def test_an_interrupted_turn_says_what_it_had_done(lh, env, tmp_path):
-    """提醒建好了，云端还没答完入口就停了：再起来告诉他建了什么，只说一次。"""
+@pytest.mark.parametrize("status, code", [("sent", None), ("failed", "cancelled"), ("failed", "bad_gateway")])
+def test_a_turn_cut_short_by_a_restart_says_what_it_had_done(lh, env, tmp_path, status, code):
+    """提醒建好了，云端还没答完入口就停了；或者记成没答完了、还没告诉他就停了：再起来告诉他建了什么，只说一次。补写的那一版只有一版。"""
     c, conv, mid, rid, t = lh.client(), uid(), uid(), uid(), ledger.now_ms()
     due = at(datetime.now().astimezone(), 1, 9)
     with env.pool.connection() as conn:
@@ -324,7 +327,7 @@ def test_an_interrupted_turn_says_what_it_had_done(lh, env, tmp_path):
             "reminder_id": rid, "conversation_id": conv, "text": "交房租", "due_ms": ledger.ms(due), "tz": "Europe/London", "status": "active",
             "fired_ms": None, "turn": 1, "created_ms": t, "origin": "asked", "repeat": None}, t)], 1 << 20)
         ledger.append(conn, env.ctx.blobs, GATEWAY, [ledger.record("gateway.turn", f"{conv}/1", {
-            "conversation": conv, "turn": 1, "status": "sent", "error": None, "error_code": None, "cloud_called": True, "question": "x",
+            "conversation": conv, "turn": 1, "status": status, "error": code, "error_code": code, "cloud_called": True, "question": "x",
             "codes": [], "outgoing": {"model": "m", "messages": []}}, t, source="mac:gateway")], 1 << 20)
     lh.stop()
     for _ in range(2):
@@ -334,8 +337,30 @@ def test_an_interrupted_turn_says_what_it_had_done(lh, env, tmp_path):
             time.sleep(0.4)
             (m,) = proactive(env, "made")
             assert m["conversation_id"] == conv and "交房租" in m["text"] and "已经办了" in m["text"]
+            assert env.scalar("SELECT json_agg(payload->>'error_code' ORDER BY seq) FROM records WHERE kind = 'gateway.turn'") == (
+                [None, "interrupted"] if status == "sent" else [code])
         finally:
             again.stop()
+
+
+def test_a_cancelled_reminder_is_not_announced_after_a_restart(lh, env, tmp_path):
+    """没答完的那一轮建的提醒，他已经自己取消了：再起来不说“已经办了”。"""
+    c, conv, rid = lh.client(), uid(), uid()
+    due = at(datetime.now().astimezone(), 1, 9)
+    lh.app.cloud._http._transport.handler = lambda r: httpx.Response(500, text="boom")
+    follow(c.send(conv, uid(), "随便说一句"))
+    with env.pool.connection() as conn:
+        t = ledger.now_ms()
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
+            "reminder_id": rid, "conversation_id": conv, "text": "交房租", "due_ms": ledger.ms(due), "tz": "Europe/London", "status": "cancelled",
+            "fired_ms": None, "turn": 1, "created_ms": t, "origin": "asked", "repeat": None}, t)], 1 << 20)
+    lh.stop()
+    again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
+    try:
+        time.sleep(0.6)
+        assert proactive(env, "made") == []
+    finally:
+        again.stop()
 
 
 # ───────────── 跟进查重复 ─────────────

@@ -1,18 +1,17 @@
-"""文件存储。两种后端，接口相同：本地目录（fs）和兼容 S3 的对象存储（s3）。
+"""文件库：本机的一个目录（LOCAL_HELPER_BLOB_DIR）。blobs/ 是文件，inbox/ 是封存的批次，tmp/ 是还没放进来的。
 
 所有文件都按内容指纹（SHA-256）命名，所以同一个文件只存一份，重传不会重复。
 传上来的文件进文件库都走 known、keep（8090 的 PUT /v1/blobs/…，秘书入口的分块上传 secretary/uploads.py）。
+“放进来并登记”（keep）和“查没有记录在用、再删”（erase.finish_files）拿同一把锁：收件的锁（ingest.LEDGER_LOCK）。
+登记着、一直没有记录用的，erase.sweep_unused 删；放进来了、没登记成的，照 tmp/ 里留着的那一个删（erase._clean_tmp）。从不扫 blobs/ 找没登记的。
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import tempfile
 from pathlib import Path
-from typing import BinaryIO, Iterator, Protocol
-
-from .config import Settings
+from typing import Iterator
 
 
 def blob_key(sha256: str) -> str:
@@ -31,171 +30,88 @@ def known(conn, sha256: str) -> dict | None:
 
 
 def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str | None, actual: str) -> None:
-    """传完的一个文件进文件库。path 是 store.tmp_dir() 里的临时文件，actual 是收的时候算出的指纹。
-    指纹对不上：抛 HashMismatch（临时文件归调用方删）。先放进文件库再登记：顺序反了会出现“有记录、没文件”。
-    彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep），
-    一直没有批次用它的，一小时后扫掉（erase.sweep_stale）。"""
-    from .ingest import register_blob     # ingest 引着这个模块
+    """传完的一个文件进文件库。path 是 store.tmp_dir() 里的临时文件，actual 是收的时候算出的指纹；指纹对不上：抛 HashMismatch。
+    先放进文件库再登记：顺序反了会出现“有记录、没文件”。临时文件留着（硬链接，不多占地方），调用方在事务提交以后删：
+    没登记成（出错、断电）的，后台活照留下的它认出来，连放进去的那一份一起删（erase._clean_tmp）。
+    落盘慢，在拿锁以前做；锁里只改名、登记：清理的那一头（erase.finish_files）也拿这把锁，看到的要么是放进来以前，要么是登记以后。
+    彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep）。"""
+    from .ingest import LEDGER_LOCK, register_blob     # ingest 引着这个模块
 
     if actual != sha256:
         raise HashMismatch(sha256, actual)
-    store.put_file(blob_key(sha256), path)
-    register_blob(conn, sha256, size, mime)
+    sync(path)
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        store.link_file(blob_key(sha256), path)
+        register_blob(conn, sha256, size, mime)
 
 
 def batch_key(sha256: str, year: int, month: int, suffix: str) -> str:
     return f"inbox/{year:04d}/{month:02d}/{sha256}{suffix}"
 
 
-class BlobStore(Protocol):
-    def has(self, key: str) -> bool: ...
-    def put_file(self, key: str, path: str) -> None: ...
-    def put_bytes(self, key: str, data: bytes) -> None: ...
-    def get_bytes(self, key: str) -> bytes: ...
-    def iter_bytes(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]: ...
-    def tmp_dir(self) -> str: ...
-    def replace_bytes(self, key: str, data: bytes) -> None: ...   # 只给彻底删除用：改写封存的批次
-    def delete(self, key: str) -> None: ...                       # 只给彻底删除用；已经没了不报错（中途断了重做）
+def sync(path: str | Path) -> None:
+    """一个文件（或目录：里面的改名、删除）落盘。"""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
-class FSBlobStore:
-    """本地目录后端。写入是“先写临时文件并落盘，再改名”，断电不会留下半个文件。"""
+class BlobStore:
+    """写入是“先写临时文件并落盘，再改名”，断电不会留下半个文件。
+    目录要先建好（docs/mac.md）。不在就报错，不建一个空的：路径写错了、盘没挂上时，空的文件库会让收件写到别处、让删除以为没东西可删。"""
 
     def __init__(self, root: str):
         self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
+        if not self.root.is_dir():
+            raise FileNotFoundError(f"没有文件库这个目录：{root}（LOCAL_HELPER_BLOB_DIR）")
         (self.root / "tmp").mkdir(exist_ok=True)
-
-    def _path(self, key: str) -> Path:
-        return self.root / key
 
     def tmp_dir(self) -> str:
         return str(self.root / "tmp")
 
     def has(self, key: str) -> bool:
-        return self._path(key).is_file()
-
-    def _publish(self, tmp_path: str, key: str, replace: bool = False) -> None:
-        dest = self._path(key)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and not replace:
-            os.unlink(tmp_path)
-            return
-        with open(tmp_path, "rb") as f:
-            os.fsync(f.fileno())
-        os.replace(tmp_path, dest)
-        self._sync_dir(dest.parent)
-
-    @staticmethod
-    def _sync_dir(path: Path) -> None:
-        dir_fd = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        return (self.root / key).is_file()
 
     def put_file(self, key: str, path: str) -> None:
-        if os.path.dirname(os.path.abspath(path)) != os.path.abspath(self.tmp_dir()):
-            fd, tmp = tempfile.mkstemp(dir=self.tmp_dir())
-            os.close(fd)
-            shutil.copyfile(path, tmp)
-            path = tmp
-        self._publish(path, key)
+        """把 tmp/ 里写好、落了盘的一个文件放进来（只改名）。"""
+        self._place(key, path)
 
-    def put_bytes(self, key: str, data: bytes, replace: bool = False) -> None:
+    def link_file(self, key: str, path: str) -> None:
+        """同上，tmp/ 里的那一个留着：两个名字是同一个文件。那个位置上已经有一份的（没登记成的）换掉。"""
+        twin = path + ".in"
+        Path(twin).unlink(missing_ok=True)       # 上次断在这里留下的
+        os.link(path, twin)
+        self._place(key, twin)
+
+    def _place(self, key: str, path: str) -> None:
+        dest = self.root / key
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(path, dest)
+        sync(dest.parent)
+
+    def put_bytes(self, key: str, data: bytes) -> None:
+        """写一个文件；已经有这个 key 就整个换掉。"""
         fd, tmp = tempfile.mkstemp(dir=self.tmp_dir())
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        self._publish(tmp, key, replace)
-
-    def replace_bytes(self, key: str, data: bytes) -> None:
-        """整个换掉（先写临时文件再改名，不会留下半个文件）。"""
-        self.put_bytes(key, data, replace=True)
+        self._place(key, tmp)
 
     def delete(self, key: str) -> None:
-        path = self._path(key)
+        """只给彻底删除、清没提交的批次用；已经没了不报错（中途断了重做）。"""
+        path = self.root / key
         if path.exists():
             path.unlink()
-            self._sync_dir(path.parent)
+            sync(path.parent)
 
     def get_bytes(self, key: str) -> bytes:
-        return self._path(key).read_bytes()
-
-    def open(self, key: str) -> BinaryIO:
-        return open(self._path(key), "rb")
+        return (self.root / key).read_bytes()
 
     def iter_bytes(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]:
-        with self.open(key) as f:
+        with open(self.root / key, "rb") as f:
             while chunk := f.read(chunk_size):
                 yield chunk
-
-
-class S3BlobStore:
-    """S3 后端：SeaweedFS、Garage、AWS S3 等都可以。"""
-
-    def __init__(self, bucket: str, endpoint: str | None, access_key: str | None,
-                 secret_key: str | None, region: str = "us-east-1", client=None):
-        import boto3
-        from botocore.config import Config
-
-        self.bucket = bucket
-        self.client = client or boto3.client(
-            "s3",
-            endpoint_url=endpoint,
-            aws_access_key_id=access_key,
-            aws_secret_access_key=secret_key,
-            region_name=region,
-            config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 5}),
-        )
-        self._tmp = tempfile.mkdtemp(prefix="local-helper-s3-")
-        try:
-            self.client.head_bucket(Bucket=bucket)
-        except Exception:
-            self.client.create_bucket(Bucket=bucket)
-
-    def tmp_dir(self) -> str:
-        return self._tmp
-
-    def has(self, key: str) -> bool:
-        from botocore.exceptions import ClientError
-
-        try:
-            self.client.head_object(Bucket=self.bucket, Key=key)
-            return True
-        except ClientError as e:
-            if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
-                return False
-            raise
-
-    def put_file(self, key: str, path: str) -> None:
-        if not self.has(key):
-            self.client.upload_file(path, self.bucket, key)
-        if os.path.dirname(os.path.abspath(path)) == os.path.abspath(self._tmp):
-            os.unlink(path)
-
-    def put_bytes(self, key: str, data: bytes) -> None:
-        if not self.has(key):
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=data)
-
-    def replace_bytes(self, key: str, data: bytes) -> None:
-        self.client.put_object(Bucket=self.bucket, Key=key, Body=data)
-
-    def delete(self, key: str) -> None:
-        self.client.delete_object(Bucket=self.bucket, Key=key)
-
-    def get_bytes(self, key: str) -> bytes:
-        return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
-
-    def iter_bytes(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]:
-        body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
-        yield from body.iter_chunks(chunk_size)
-
-
-def make_blobstore(s: Settings) -> BlobStore:
-    if s.blob_backend == "fs":
-        return FSBlobStore(s.blob_dir)
-    if s.blob_backend == "s3":
-        return S3BlobStore(s.s3_bucket, s.s3_endpoint, s.s3_access_key, s.s3_secret_key, s.s3_region)
-    raise ValueError(f"未知的文件存储后端：{s.blob_backend}")

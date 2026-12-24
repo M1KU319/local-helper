@@ -21,6 +21,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from .. import erase
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, decisions, ledger, memory,
@@ -183,13 +184,14 @@ def listed(have: list[dict], zone) -> str:
 
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
     """一轮答完后（入口那一轮的后台线程里）：找以后该跟进的事，建成 inferred 的提醒。不发消息、不推送。
-    这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased。"""
+    这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased；别的记录删了：Stale，调用方重来。"""
     vision, t0, zone = app.ctx.vision, time.monotonic(), when.zone(tz)
     now = _local(t_ms, zone)
     rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [],
            "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
     recs, failed, keep = [], None, []
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         before = conn.execute(
             f"SELECT r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
             f" AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int < %s AND {TRUSTED_SQL}"
@@ -236,7 +238,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             recs.append(decisions.late(p, w.due, real, message_id=message_id, said_ms=t_ms))
         rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat()})
     rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-    app.write([*recs, ledger.record(AUDIT_INFERRED, f"{conversation}/{turn}", rec, ledger.now_ms())],
+    app.write([*recs, ledger.record(AUDIT_INFERRED, f"{conversation}/{turn}", rec, ledger.now_ms())], since=since,
               conv=conversation, message_id=message_id)
     if failed is not None:
         raise failed
@@ -254,23 +256,25 @@ def due(app, now: datetime) -> list[str]:
 def hold(app, rid: str, now: datetime, daily: int, habit: dict | None = None) -> None:
     """到点的跟进今天说满了（心跳不处理它）：写一条决定记录（held），一条跟进只写一次。habit：条数是这条习惯定的。"""
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         h = ledger.head(conn, REMINDER, rid)
         if h is None or decisions.has_held(conn, rid):
             return
     p = h["payload"]
     try:
-        app.write([decisions.held(p, "quota", now, daily, habit=habit)], conv=p["conversation_id"], reminder_id=rid)
-    except Erased:
+        app.write([decisions.held(p, "quota", now, daily, habit=habit)], since=since, conv=p["conversation_id"], reminder_id=rid)
+    except Erased:                                    # 这一刻有记录被彻底删了：下一次心跳再写
         pass
 
 
 def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habit: dict | None = None) -> str:
     """处理一条到点的跟进：已经办了就悄悄标完成，否则发一条。返回 done / sent / skipped（期间被改了、被彻底删了）。
-    问模型的那一会儿里你改了它（换了内容、改了时间、取消了）：什么都不写，下一次心跳照新的来。
+    问模型的那一会儿里你改了它（换了内容、改了时间、取消了）、有记录被彻底删了：什么都不写，下一次心跳照新的来。
     window：允许说的时段（几点到几点；window_habit：是这条习惯定的）。到点以后第一次心跳不在这个时段里、这时在：消息是等到时段
     开始才发的，另写一条决定记录。"""
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         h = ledger.head(conn, REMINDER, rid)
         if h is None:                                 # 刚好被彻底删了（erase.py）
             return "skipped"
@@ -299,7 +303,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         ).fetchall()
     lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"
              for r in reversed(later)]
-    read = [(r["kind"], r["ext_id"]) for r in later]       # 问模型的这一会儿其中一条被 --turns 删了：什么都不写
+    read = [(r["kind"], r["ext_id"]) for r in later]       # 记在决定里：看了哪几条
     rec = {"reminder_id": rid, "conversation": conv, "later": len(lines), "decision": None, "message_id": None,
            "model": vision.model, "prompt": version(FOLLOWUP_VERSION, hs), "usage": None, "took_ms": None, "error": None}
     try:
@@ -312,15 +316,14 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         habit = memory.pick(ans.get("habit"), memory.offered(hs))
     except Exception as e:
         rec.update(error=error_text(e), took_ms=round((time.monotonic() - t0) * 1000))
-        try:             # 出错原因里可能抄着模型复述的读过的话：读过的那几条这期间被删了，留底不写；出的错照样报
-            app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
-                      reminder_id=rid, read=read)
+        try:             # 出错原因里可能抄着模型复述的读过的话：这期间有记录被彻底删了，留底不写；出的错照样报
+            app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], since=since, conv=conv,
+                      reminder_id=rid)
         except Erased:
             pass
         raise
     t = int(now.timestamp() * 1000)
-    try:                  # 问模型的这一会儿它的对话或这条提醒被彻底删了（删了它出自的备忘、--turns），或者读给模型的
-                          # 后来那几条被 --turns 删了：什么都不写（Entrance.write）
+    try:                  # 问模型的这一会儿它自己、别的记录被彻底删了：什么都不写（Entrance.write）
         with app.reminder_lock:
             with app.pool.connection() as conn:
                 cur = ledger.head(conn, REMINDER, rid)
@@ -330,19 +333,20 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
                 rec["decision"] = "done"
                 app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t),
                            decisions.follow(decisions.closed(p, read, vision.model, rec["prompt"], t), habit)],
-                          conv=conv, reminder_id=rid, read=read)
+                          since=since, conv=conv, reminder_id=rid)
             else:
                 rec["decision"] = "sent"
                 mid = str(uuid.uuid4())
                 slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
                 waited = not rules.within(window, slot.hour) and rules.within(window, now.hour)
                 held = [decisions.held(p, "window", now, window, message_id=mid, habit=window_habit)] if waited else []
-                rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], reminder_id=rid,
-                                            message_id=mid, read=read,
+                rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], since=since, reminder_id=rid,
+                                            message_id=mid,
                                             also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t), *held])
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], conv=conv,
-                  reminder_id=rid, read=read)
+        app.write([ledger.record(AUDIT_FOLLOWUP, f"{rid}/{ledger.now_ms()}", rec, ledger.now_ms())], since=since, conv=conv,
+                  reminder_id=rid)
     except Erased:
-        return "skipped"
+        if rec["took_ms"] is None:                    # 有值：结论已经写进去了，只是这份留底没写
+            return "skipped"
     return "skipped" if rec["decision"] == "changed" else rec["decision"]

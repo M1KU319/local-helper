@@ -5,7 +5,7 @@
   · 难题问 Gemini 的一次有了下文（答了、没问到、没让发、他没点头）：写一条（decisions.consulted），带发出去的全文和回答。
   · 同一格以前填过别的值，这次照他后来说的话换了：再写一条更正，挂到原来那条决定上（corrections.of_errand）。
   · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的。记下了什么，写一行进这一次的
-    noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
+    noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。说到发不发云端的，那几类授权停下来（consent.heard），也写一行。
 处理过的是哪一版记在 errand_seen，和写出来的同一个事务；这一版已经彻底删了就不写。
 没做成的过几分钟再读，先读别的；试了 3 次还不行就记成处理过了，在“秘书”对话里说是什么时候的哪一处（steps.py）。
 """
@@ -16,10 +16,11 @@ from pathlib import Path
 
 from psycopg import Connection
 
+from .. import erase
 from ..gateway import Erased
 from ..projections import errand as work
 from ..vision import ModelUnavailable
-from . import DECISION, INBOX, SERVER, SOURCE, corrections, decisions, ledger, memory, remember, steps, when
+from . import DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, remember, steps, when
 from .memos import zone_of
 
 # 还没处理的，先后照总账；先写填的和问的（不用模型），再摘他说的话
@@ -34,9 +35,12 @@ WAITING = ("SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, 
 
 
 def next_waiting(app) -> dict | None:
+    """下一条没处理的，带上读它以前总账的最大编号（since，写的时候用）。"""
     with app.pool.connection() as conn:
-        return conn.execute(WAITING, (work.SOURCE, [work.SAID, work.STEP, work.CONSULT], steps.AGAIN, work.SAID, work.CONSULT,
-                                      work.SAID)).fetchone()
+        since = erase.ledger_top(conn)
+        r = conn.execute(WAITING, (work.SOURCE, [work.SAID, work.STEP, work.CONSULT], steps.AGAIN, work.SAID, work.CONSULT,
+                                   work.SAID)).fetchone()
+    return r and {**r, "since": since}
 
 
 def claim(conn: Connection, seq: int) -> None:
@@ -47,7 +51,8 @@ def claim(conn: Connection, seq: int) -> None:
 
 
 def read(app, r: dict) -> None:
-    """读一条。本地模型连不上：抛 ModelUnavailable。这一版这时已经删了：抛 gateway.Erased，什么都没写。"""
+    """读一条。本地模型连不上：抛 ModelUnavailable。这一版、别的记录这时彻底删了：抛 gateway.Erased（Stale），什么都没写，
+    它还在的话循环会再来。"""
     try:
         app.asking(lambda: handle(app, r))
     except (Erased, ModelUnavailable):
@@ -61,7 +66,7 @@ def read(app, r: dict) -> None:
                       ("问 Gemini 的一次", "“它替你定的”里没有这一处") if r["kind"] == work.CONSULT else
                       ("填的一格" if p["do"] == "fill" and p["state"] == "done" else "停下来问你的一处", "“它替你定的”里没有这一处"))
         app.say(INBOX, "job_failed", f"{at} 办事时{what}，我试了 {steps.TRIES} 次都没能读（{row['result']['why']}）：{then}。",
-                f"办事时{what}没能读", extra={"problem": f"errand:{r['seq']}"}, errand=r["seq"])
+                f"办事时{what}没能读", since=None, extra={"problem": f"errand:{r['seq']}"}, errand=r["seq"])   # 说的只有它自己的时刻：它删了 claim 会拦
 
 
 def handle(app, r: dict) -> None:
@@ -71,10 +76,10 @@ def handle(app, r: dict) -> None:
     p, t = r["payload"], ledger.ms(r["t_event"])
     link = {"id": work.id_of(r["ext_id"]), "step": r["ext_id"]}
     if r["kind"] == work.CONSULT:
-        app.write([decisions.consulted(p, link, r["seq"], t)], errand=r["seq"])
+        app.write([decisions.consulted(p, link, r["seq"], t)], since=r["since"], errand=r["seq"])
         return
     if p["do"] != "fill" or p["state"] != "done":
-        app.write([decisions.stopped(p, link, r["seq"], t)], errand=r["seq"])
+        app.write([decisions.stopped(p, link, r["seq"], t)], since=r["since"], errand=r["seq"])
         return
     with app.pool.connection() as conn:
         old = conn.execute(
@@ -85,7 +90,7 @@ def handle(app, r: dict) -> None:
     if (old and p["basis"] == "said" and old["payload"]["detail"]["value"] != p["value"]
             and p["cites"][0]["t_ms"] > ledger.ms(old["t_event"])):
         recs.append(corrections.of_errand(old, p, link, t))
-    app.write(recs, errand=r["seq"])
+    app.write(recs, since=r["since"], errand=r["seq"])
 
 
 class Told(remember.Hear):
@@ -109,8 +114,14 @@ class Told(remember.Hear):
         claim(conn, self.r["seq"])
 
     def _run(self) -> None:
+        id = work.id_of(self.r["ext_id"])
+        for stopped in consent.heard(self.app, [(self.text, self.t_ms)], {"by": "errand", "id": id}):
+            self._noted([consent.told(stopped)])
         super()._run()
+        self._noted([f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made])
+
+    def _noted(self, lines: list[str]) -> None:
         folder = Path(self.app.s.errand_dir) / work.id_of(self.r["ext_id"])
-        if self.made and folder.exists():                    # 办完了的没有了
+        if lines and folder.exists():                        # 办完了的没有了
             with (folder / "noted.txt").open("a") as f:
-                f.writelines(f"{e['line']}（{memory.LABEL[e['kind']]}）\n" for e in self.made)
+                f.writelines(f"{x}\n" for x in lines)

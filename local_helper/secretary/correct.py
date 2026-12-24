@@ -33,10 +33,11 @@ import time
 from datetime import datetime
 from typing import Callable
 
+from .. import erase
 from ..abort import Abort, Cancelled
-from ..gateway import Erased, error_text
+from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, corrections, ledger, memory, phrase, retime, rules, when
+from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, ledger, memory, phrase, retime, rules, when
 from .remember import own_words
 from .when import day_time
 
@@ -77,7 +78,6 @@ NOT_CHECKED = "- 本机没能检查他是不是在改之前定的东西（出错
 # 定查什么漏判时兜一下：话里有这些字也看一次（提示词很严，不是在改的什么都认不出来，只多花一次调用）
 WORDS = re.compile(r"不用了|不要了|取消|别跟进|不用跟进|别提醒|不用提醒|别问了|改成|改为|改问|换成|改到|推到|挪到|再加|加上|去掉|不是这个意思|记错了|别记|不用记|撤销")
 HERE, MAX = 12, 20   # 最多给它看几条提醒：这个对话里建的、一共
-GAP = 60_000         # 说完这么久才收到，才算晚到的话。几台设备的钟会差几秒，刚说的不拿它分先后
 # 指着说的：「刚才那个」「那条提醒」。有还能改的提醒就去认一次
 POINT = re.compile("(?:刚才|刚刚|上面)(?:的|[那这])|[那这](?:个|条)?(?:不用?|别|先)?(?:提醒|跟进|闹钟)")
 # 比提到没提到以前先去掉的：谁都会说的词、虚字。剩下的一截一截，比两个字两个字一样不一样
@@ -301,6 +301,7 @@ class Fix:
         self.lines: list[str] = []
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
+        self.kept_in: set[tuple[str, int]] = set()   # 撤销的那几条记住的事出自哪几轮
         self.because: str | None = None              # 为什么看：plan、words、mention
 
     def planned(self, plan: dict) -> None:
@@ -322,6 +323,11 @@ class Fix:
         self.thread.join()
         return "\n".join(self.lines) or None
 
+    def told_in(self) -> set[tuple[str, int]]:
+        """备注里的话出自以前哪几轮：改的、问他的那几条提醒，撤销的那几条记住的事，内容是在哪几轮里说的。"""
+        with self.app.pool.connection() as conn:
+            return self.kept_in.union(*consent.reminded_in(conn, self.touched).values())
+
     def erased(self, conn) -> bool:
         """这一轮改了的、问他的提醒里有没有这一会儿被彻底删了的：备注里有它的字，这一轮就不能再写。"""
         return bool(conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) LIMIT 1",
@@ -336,9 +342,13 @@ class Fix:
 
     def run(self) -> None:
         try:
-            self._run()
-        except (Erased, Cancelled):                  # 对话（或这一句）刚好被彻底删了、点了停止：不再写
-            self.lines = []
+            while True:
+                try:
+                    return self._run()
+                except Stale:                        # 他要改的不能跟着别的东西丢了：重新读、重新认。已经改了几处的不会再改（_already）
+                    self.lines, self.made, self.touched, self.kept_in = [], [], [], set()
+        except (Erased, Cancelled):                  # 对话（或这一句、他要改的那条）刚好被彻底删了、点了停止：不再写
+            self.lines = self.made = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
             self.lines = [NOT_CHECKED]
             self.app.job_error("correct", "认你改了什么", e)
@@ -348,11 +358,12 @@ class Fix:
         now, text = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)), own_words(self.text)
         app.catch_up()
         with app.pool.connection() as conn:
-            old = self._already(conn)
-            shown = {} if old else targets(conn, self.conv, text, self.t_ms, ledger.ms(self.got) - self.t_ms > GAP)
+            self.since = erase.ledger_top(conn)
+            turns, mine = self._already(conn)
+            shown = {} if turns else targets(conn, self.conv, text, self.t_ms, ledger.late(self.t_ms, ledger.ms(self.got)))
             clocks = rules.clocks(memory.habits(conn))
-        rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": old, "targets": len(shown), "found": None,
-               "made": [], "unclear": [], "reminder_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
+        rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
+               "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
                "error": None}
         failed = None
         if shown:
@@ -382,28 +393,31 @@ class Fix:
         rec["took_ms"], rec["reminder_ids"] = round((time.monotonic() - t0) * 1000), list(dict.fromkeys(self.touched))
         rec["local_note"] = "\n".join(self.lines) or None
         self.abort.check()
-        app.write([ledger.record(AUDIT_CORRECT, f"{self.conv}/{self.turn}", rec, ledger.now_ms())],
-                  conv=self.conv, message_id=self.message_id, read=[(REMINDER, x) for x in self.touched])
+        app.write([ledger.record(AUDIT_CORRECT, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,
+                  conv=self.conv, message_id=self.message_id)
         if failed is not None:
             raise failed
 
-    def _already(self, conn) -> list[int]:
-        """上一轮没答完、这一轮原话一样，那一轮里改过了：不再改一遍，备注里写改了什么、那时没动的照旧请云端问他。
-        返回是哪几轮；没有这回事是空的。"""
-        turns = again.before(conn, self.conv, self.turn, self.text)
+    def _already(self, conn) -> tuple[list[int], list[dict]]:
+        """上一轮没答完、这一轮原话一样，那一轮里改过了：不再改一遍，备注里写改了什么、那时没动的照旧请云端问他。这一轮自己改了
+        几处、又从头来的（run：别的记录这时彻底删了）也一样。返回（哪几轮，这一轮自己改了的几处）；没有这回事都是空的。"""
+        turns = [self.turn, *again.before(conn, self.conv, self.turn, self.text)]
         done = again.changes(conn, self.conv, turns)
         if not done:
-            return []
+            return [], []
         self.made = [corrections.said(p) for p in done]
         self.touched = [p["target"]["id"] for p in done if p["target"]["kind"] == REMINDER]
+        self.kept_in = set().union(*(consent.told_in(memory.head(conn, p["target"]["kind"], p["target"]["id"])) for p in done
+                                     if p["target"]["kind"] in memory.KINDS))
         self.lines = [f"- 刚才已经改了：{x}。" for x in self.made]
         notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_CORRECT, f"{self.conv}/{n}")) is not None]
         # 改的那一轮看完了（有留底）：没说清、没动的几条接着问。备注擦掉了的（里面有一条提醒彻底删了）：同没看完的
         if first := next((n for n in notes if n["made"] and n["local_note"]), None):
             self.lines += [x for x in first["local_note"].splitlines() if not x.startswith("- 改了：")]
+            self.touched += first["reminder_ids"]                                   # 那几行里说到的提醒
         else:
             self.lines.append("- 这句话里要是还有别的要改，刚才没来得及做，没动。请问他还要改什么。")
-        return turns
+        return turns, [{"id": p["correction_id"], "line": corrections.said(p)} for p in done if p["where"]["turn"] == self.turn]
 
     def where(self) -> dict:
         return {"by": "chat", "conversation_id": self.conv, "turn": self.turn, "message_id": self.message_id}
@@ -458,7 +472,7 @@ class Fix:
                                      if stale else (AS_IS, f"「{p['text']}」本来就是这样，没动。")))
                 return
             self.abort.check()
-            app.write([ledger.record(REMINDER, p["reminder_id"], {**cur, **change}, c["t_event_ms"]), c],
+            app.write([ledger.record(REMINDER, p["reminder_id"], {**cur, **change}, c["t_event_ms"]), c], since=self.since,
                       conv=self.conv, message_id=self.message_id, reminder_id=p["reminder_id"])
             t["p"] = t["then"] = {**cur, **change}   # 同一条还有一处要改的，接着改完的样子算
         line = corrections.said(c["payload"])
@@ -471,10 +485,12 @@ class Fix:
         app = self.app
         said = {"conversation_id": self.conv, "turn": self.turn, "message_id": self.message_id}
 
-        def guard(conn) -> None:                     # 写以前（拿着收件的锁）：这个对话、这一句刚被删了就什么都不写
+        def guard(conn) -> None:                     # 写以前（拿着收件的锁）：和 Entrance.write 查的一样
             if app._gone(conn, self.conv, self.message_id):
                 raise Erased(self.conv)
             self.abort.check()
+            if erase.wiped(conn, self.since):
+                raise Stale(self.conv)
         try:
             _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard)
         except memory.Gone:                          # 这一条这一会儿被彻底删了
@@ -483,6 +499,7 @@ class Fix:
             return
         line = corrections.said(c)
         rec["made"].append({"id": c["correction_id"], "line": line})
+        self.kept_in |= consent.told_in(e)
         self.lines.append(f"- 改了：{line}。")
 
 
@@ -490,8 +507,9 @@ class Fix:
 
 def undo(app, cid: str, device_id: str) -> dict:
     """照更正记录里的 restore 改回去，这条记一版 undone（不再算数）。已经撤销过：原样返回。
-    彻底删了：memory.Gone；没有：memory.NotFound；那条提醒（记下的事）后来又改过：Changed。"""
+    彻底删了：memory.Gone；没有：memory.NotFound；那条提醒（记下的事）后来又改过：Changed；读到写之间有记录被彻底删了：Stale。"""
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         h = corrections.head(conn, cid)
         if h is None:
             gone = conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s LIMIT 1",
@@ -516,13 +534,16 @@ def undo(app, cid: str, device_id: str) -> dict:
             if back is None:
                 raise Changed(cid)
             app.write([ledger.record(REMINDER, target["id"], {**cur, **back}, t),
-                       ledger.record(CORRECTION, cid, undone, t)], reminder_id=target["id"])
+                       ledger.record(CORRECTION, cid, undone, t)], since=since, reminder_id=target["id"])
     else:
         files, kind = app.memory_files(), target["kind"]
         cause = {"by": "restore", "correction_id": cid, "device_id": device_id}
         with memory.locked(files.pool) as conn:
             memory.pull(files, conn)
             with conn.transaction():
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (memory.LEDGER_LOCK,))
+                if erase.wiped(conn, since):
+                    raise Stale(cid)
                 e = memory.head(conn, kind, target["id"])
                 if e is None:
                     raise memory.Gone(cid)
@@ -534,7 +555,7 @@ def undo(app, cid: str, device_id: str) -> dict:
                     if o is not None and o["status"] == "active":
                         recs.append(memory.version(o, {"status": "replaced", "replaced_by": e["id"]}, {**cause, "entry": e["id"]}, t))
                 memory.append(files, conn, [*recs, ledger.record(CORRECTION, cid, undone, t)])
-            memory.push(files, conn)
+            memory.publish(files, conn)
     with app.pool.connection() as conn:
         return corrections.obj(corrections.head(conn, cid))
 
