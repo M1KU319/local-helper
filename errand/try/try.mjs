@@ -10,9 +10,10 @@ import { serve } from './form.mjs';
 
 const HERE = path.dirname(import.meta.dirname), M = os.homedir() + '/.qwen/browser-use/node_modules/@modelcontextprotocol/sdk/dist/esm/client/';
 const { Client } = await import(M + 'index.js'), { StdioClientTransport } = await import(M + 'stdio.js');
-const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted","facts":[]}')));
+const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted","refused":0,"facts":[]}')));
 await new Promise((ready) => inbox.listen(0, '127.0.0.1', ready));
-const RUN = fs.mkdtempSync(os.tmpdir() + '/errand-'), env = { ...process.env, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', LOCAL_HELPER_READ_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
+const HOME = fs.mkdtempSync(os.tmpdir() + '/errand-'), RUN = HOME + '/try', env = { ...process.env, LOCAL_HELPER_ERRAND_DIR: HOME, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', LOCAL_HELPER_READ_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
+fs.mkdirSync(RUN); fs.writeFileSync(RUN + '/id.txt', 'try');      // 和 do 建的一样
 const form = await serve(0), URL0 = `http://127.0.0.1:${form.port}/apply`;
 const mcp = new Client({ name: 'try', version: '1' });
 await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [HERE + '/browser.mjs'], env, cwd: HERE, stderr: 'inherit' }));
@@ -24,9 +25,9 @@ const hook = async (event, more) => {
   p.stdin.end(JSON.stringify({ hook_event_name: event, session_id: 'try', prompt_id: 'try########0', ...more }));
   const out = (await p.stdout.toArray()).join('');
   if (p.exitCode ?? await new Promise((end) => p.on('exit', end))) throw new Error('关卡出错');
-  return out ? JSON.parse(out).hookSpecificOutput : {};
+  return out ? JSON.parse(out).hookSpecificOutput ?? {} : {};
 };
-async function pre(tool, args) { const id = `t${++n}`, g = await hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '' }; }
+async function pre(tool, args) { const id = `t${++n}`, g = await hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '', given: g.updatedInput ?? args }; }      // given：带上了号的参数
 async function run(tool, args, id) {
   const r = await mcp.callTool({ name: tool, arguments: args }), text = r.content[0].text;
   if (!r.isError) { filled += tool === 'fill'; if (/^网址：|的页面/.test(text)) page = text; await hook('PostToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, tool_response: { llmContent: [{ text }] } }); }
@@ -36,7 +37,7 @@ async function run(tool, args, id) {
 // 关卡该说什么（want），说对了、又不是拦下的，就真做
 async function step(what, tool, args, want = 'allow', more) {
   const g = await pre(tool, args); let r = { failed: false, text: g.why };
-  if (g.say === want && want !== 'deny') r = await run(tool, args, g.id);
+  if (g.say === want && want !== 'deny') r = await run(tool, g.given, g.id);
   ok(what, g.say === want && !r.failed && (!more || more.test(want === 'ask' ? g.why : r.text)), `关卡 ${g.say} ${r.text.slice(0, 600)}`);
   return g;
 }
@@ -81,7 +82,7 @@ await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾', 'ask', /要
 const send = { ref: ref(/button "提交申请"/) }, old = await pre('click', send);
 ok('提交：停下来问，清单里前两页都在', old.say === 'ask' && /我猜的/.test(old.why) && /ZHANG/.test(old.why) && /〔一、基本信息〕/.test(old.why) && /2026-12-01 记的/.test(old.why), old.why);
 await fill(/checkbox "我声明/, '不勾', 'guess', '先不勾');
-const late = await run('click', send, old.id);
+const late = await run('click', old.given, old.id);
 ok('清单看过以后又填了东西：不点，要重新问', /又填了东西/.test(late.text) && form.posts.at(-1) === '/check', late.text);
 await fill(/checkbox "我声明/, '勾上', 'guess', '提交要勾', 'ask');
 const asked = await step('用户点头以后提交', 'click', send, 'ask', /改不回/);
@@ -97,4 +98,4 @@ const fills = book.filter((x) => x.payload.do === 'fill'), did = fills.filter((x
 ok('记账：真填上的每次一条，拦下的不带值，都送出去了', did.length === filled && !JSON.stringify(did.filter((x) => x.payload.on.includes('备注'))).includes('EA') && fills.every((x) => x.payload.state !== 'denied' || !('value' in x.payload))
   && JSON.parse(fs.readFileSync(RUN + '/sent.json')).n === book.length, String(did.length));
 console.log(bad ? `\n${bad} 处不对` : '\n都对');
-await mcp.close(); form.close(); inbox.close(); fs.rmSync(RUN, { recursive: true }); process.exit(bad ? 1 : 0);
+await mcp.close(); form.close(); inbox.close(); fs.rmSync(HOME, { recursive: true }); process.exit(bad ? 1 : 0);

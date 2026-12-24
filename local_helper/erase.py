@@ -1292,6 +1292,7 @@ def _clear_projected(cur: Cursor, p: Plan) -> None:
     """投影出来的当场清，不等投影器：删除一返回，取记录、检索、总结都不带。投影器之后照常按删完的总账重算、重建，结果一样。
       · 检索、向量里的（_unindex），别的一行出自一条记录的（BY_RECORD）：被删记录的那几行；出错记录里可能抄着被删的字（比如模型答坏了的原话），片段的错记在它的第一帧上；
       · 扫名字的字（name_scan.forget）：被删记录的那一行，别的记录里都没有的行和列出的名字；
+      · 记住的事的两个文件各版里有哪几条（memory.forget）：被删的那几条的编号和摘要；
       · 被删的帧所在的 10 分钟里按 10 分钟算的那几种（屏幕片段、看图描述、总结、转写：search.BUCKET_DOCS），和检索投影器 flush 删的一样；
       · 被删的帧、备忘所在的小时、天的总结（_drop_summaries），连同它们在检索、向量里的行；日记提交以后重写；
       · 屏幕片段、看图描述两张表（screen_segments、screen_descriptions）：被删的帧所在的 10 分钟当场重切，
@@ -1303,6 +1304,7 @@ def _clear_projected(cur: Cursor, p: Plan) -> None:
     _unindex(cur, "WHERE d.record_seq = ANY(%s)", [erased])
     cur.execute("DELETE FROM projection_errors WHERE record_seq = ANY(%s)", (p.segments,))
     name_scan.forget(cur, erased)
+    memory.forget(cur, sorted({(r["kind"], r["ext_id"]) for r in p.rows if r["kind"] in memory.KINDS}))
     shots = [r for r in p.rows if r["kind"] == FRAME]
     spans = sorted({(r["source_id"], bucket_of(r["t_event"])) for r in shots})
     _unindex(cur, "USING unnest(%s::text[], %s::timestamptz[]) b(s, t) WHERE d.source_id = b.s"
@@ -1362,11 +1364,12 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
     pending 是提交以后还没做完的（_pending）：没做完以前不算删干净了，常驻的投影器接着做；errors 是没做成的和原因。
     diary：日记文件夹（Settings.diary_dir）：删掉了总结的那几天，提交以后马上重写日记；不给就留给常驻的投影器（一分钟内）。
     errands：办的事的文件夹（Settings.errand_dir）：删掉的那几件，提交以后马上删它的文件夹（folders 是删了哪几个）；不给同上。
-    memory_files：秘书记住的事的两个文件：删之前读回（你刚改的先记下），删完照剩下的重写；整个过程拿着 MEMORY_LOCK
+    memory_files：秘书记住的事的两个文件：删之前读回、重写（你刚改的先记下，每一行都写上编号：删完再读，有编号的才认得出是删掉的那几条），
+    删完照剩下的重写；整个过程拿着 MEMORY_LOCK
     （入口这时读回会等着：删到一半读回，会把刚回到以前样子的那一条当成你删掉的）。"""
     with memory.locked(pool) if memory_files else nullcontext() as conn:
         if memory_files:
-            memory.pull(memory_files, conn)
+            memory.push(memory_files, conn)
         out = _execute(pool, store, s, by=by, screenpipe=screenpipe, max_bytes=max_bytes, diary=diary, errands=errands)
         if memory_files:
             memory.push(memory_files, conn)
@@ -1420,7 +1423,7 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
 
 
 def _pending(conn: Connection) -> dict:
-    """提交以后还没做完的：要改写的封存批次、要放进去的新 MP4、要删的文件、要重写的日记、要删的办的事的文件夹、
+    """提交以后还没做完的：要改写的封存批次、要放进去的新 MP4、要删的文件、要重写的日记、办的事的文件夹没删干净的、
     要叫 Screenpipe 删的时间段各几个。"""
     return conn.execute(
         "SELECT count(*) FILTER (WHERE starts_with(key, 'inbox/')) AS batches, count(*) FILTER (WHERE frames IS NOT NULL) AS videos,"
@@ -1642,8 +1645,14 @@ def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = No
     return errors
 
 
+def _still_open(errand_id: str) -> bool:
+    """办这件事的窗口还开着：编号最后一段是它的进程号（./do 这样起名），那个进程还是 Qwen Code。"""
+    return "qwen" in subprocess.run(["ps", "-o", "command=", "-p", errand_id.rsplit("-", 1)[-1]], capture_output=True, text=True).stdout
+
+
 def drop_errands(conn: Connection, folder: Path) -> tuple[list[str], list[tuple[str, str]]]:
     """删掉的办的事（errand_folders）：它在 folder（data/errand）里的文件夹整个删掉，删完才去掉那一行；断在中间的下次接着删。
+    窗口还开着的，马上删，那一行留着，关了以后再删一遍才去掉：Qwen Code 会把自己的那一层建回来（贴进来的图、打过的话）。
     conn 是调用方空着的连接。返回（删了的文件夹，出错的 [(哪一个, 原因)]）。"""
     with conn.transaction():
         ids = [r["errand_id"] for r in conn.execute("SELECT errand_id FROM errand_folders ORDER BY 1")]
@@ -1651,9 +1660,14 @@ def drop_errands(conn: Connection, folder: Path) -> tuple[list[str], list[tuple[
     for x in ids:
         try:
             with conn.transaction():
-                if conn.execute("DELETE FROM errand_folders WHERE errand_id = %s", (x,)).rowcount and (folder / x).exists():
+                if not conn.execute("SELECT 1 FROM errand_folders WHERE errand_id = %s FOR UPDATE", (x,)).fetchone():      # 别的进程刚做完
+                    continue
+                closed = not _still_open(x)                     # 先看再删：看完才关的，留给下一次
+                if (folder / x).exists():
                     shutil.rmtree(folder / x)
                     gone.append(str(folder / x))
+                if closed:
+                    conn.execute("DELETE FROM errand_folders WHERE errand_id = %s", (x,))
         except OSError as e:
             log.warning("办的事 %s 的文件夹没删成：%s", x, type(e).__name__)
             errors.append((f"办的事 {x} 的文件夹", f"{type(e).__name__}: {e}"[:500]))
@@ -2064,7 +2078,8 @@ def text(rep: dict) -> str:
 
 def _left(pending: dict) -> str:
     names = {"batches": "封存的批次 {} 个没改写", "videos": "换过黑帧的 MP4 {} 个没放进文件库", "files": "文件 {} 个没删",
-             "diary_days": "日记 {} 天没重写", "errand_folders": "办的事的文件夹 {} 个没删", "screenpipe": "Screenpipe 那边 {} 段没删"}
+             "diary_days": "日记 {} 天没重写", "errand_folders": "办的事的文件夹 {} 个没删干净（窗口还开着的，关了才算）",
+             "screenpipe": "Screenpipe 那边 {} 段没删"}
     return "、".join(names[k].format(n) for k, n in pending.items() if n)
 
 

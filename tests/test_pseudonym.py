@@ -8,8 +8,8 @@ from collections import Counter, defaultdict
 import pytest
 
 from local_helper.gateway import COPY_CHARS, copied
-from local_helper.pseudonym import (CODE_RE, KEEP, PENDING, SECRET, TEMPLATE, Codebook, Dictionary, DictionaryError, Pseudonymizer,
-                                    Restorer, codes_in, fold, is_random, key, normalize, open_name, pinyin_forms, place, plain_name)
+from local_helper.pseudonym import (CODE_RE, KEEP, PENDING, SECRET, TEMPLATE, Codebook, Dictionary, DictionaryError, DictionaryText, Pseudonymizer,
+                                    Restorer, codes_in, fold, is_random, key, normalize, open_name, pinyin_forms, plain_name)
 
 D = Dictionary([("你", ["李明", "limingzhou"]), ("人物", ["张三", "小张"]), ("公司", ["盈科资本"]),
                 ("家人", ["李小红"]), ("人物", ["欧阳娜娜"]), ("人物", ["张乐"]), ("电话", ["07700 900123"])],
@@ -1117,31 +1117,36 @@ def test_restore_only_codes_that_were_sent():
 # ───────────── 词典 ─────────────
 
 def test_dictionary_file(tmp_path):
-    """程序往词典里记名字（place）：别的节里有的一律不动（用户写的、挪过的），「待确认」里的整行连别名挪走。"""
+    """程序往词典里记名字（DictionaryText.place）：别的节里有的一律不动（用户写的、挪过的），「待确认」里的整行连别名挪走。"""
     path = tmp_path / "词典.md"
-    path.write_text(TEMPLATE)
-    assert place(path, "张三", "人物") and place(path, "Acme", PENDING, count=3) and place(path, "Raycast", KEEP)
-    assert place(path, "蓝湖|诊所", "机构")                      # 写法里的「|」换成「/」；没有这一节就在最后新建
-    text = path.read_text()
+
+    def place(text: str, *a, **k) -> str:
+        book = DictionaryText(text)
+        book.place(*a, **k)
+        return book.text()
+
+    def load(text: str) -> Dictionary:
+        path.write_text(text)
+        return Dictionary.load(path)
+    text = place(place(place(TEMPLATE, "张三", "人物"), "Acme", PENDING, count=3), "Raycast", KEEP)
+    text = place(text, "蓝湖|诊所", "机构")                      # 写法里的「|」换成「/」；没有这一节就在最后新建
     assert "## 人物\n\n- 张三\n\n## 公司\n" in text and "## 不换\n\n- Raycast\n" in text
     assert text.endswith("## 待确认\n\n- Acme（3 次）\n\n## 机构\n\n- 蓝湖/诊所\n")
-    d = Dictionary.load(path)
+    d = load(text)
     assert (d.entries, d.keep, d.pending, d.counted) == (
         [("人物", ["张三"]), ("机构", ["蓝湖/诊所"])], ["Raycast"], ["Acme"], ["Acme"])
     # 用户把张三挪到自己加的一节、加上别名（用了 * 和编号列表）；在「待确认」里亲手加了一行、给 Acme 加了别名
-    path.write_text(text.replace("- 张三\n\n", "").replace("- Acme（3 次）\n", "- Acme（3 次） | Acme 公司\n* 蓝鲸计划\n")
-                    + "\n## 家人\n\n1. 张三（12 次） | 小张 ｜ Zhang San\n")
-    d = Dictionary.load(path)
-    assert d.entries[-1] == ("家人", ["张三", "小张", "Zhang San"])
+    before = (text.replace("- 张三\n\n", "").replace("- Acme（3 次）\n", "- Acme（3 次） | Acme 公司\n* 蓝鲸计划\n")
+              + "\n## 家人\n\n1. 张三（12 次） | 小张 ｜ Zhang San\n")
+    d = load(before)
+    assert d.entries[-1] == ("其他", ["张三", "小张", "Zhang San"])                    # 自己起的节名：都算「其他」
     assert d.pending == ["Acme", "Acme 公司", "蓝鲸计划"] and d.counted == ["Acme", "Acme 公司"]      # 亲手加的没有（N 次）
-    before = path.read_text()
-    assert not place(path, "zhang san", KEEP) and not place(path, "Raycast", "公司") and path.read_text() == before
-    assert place(path, "ACME", PENDING, count=9) and path.read_text() == before       # 已经在那一节：不动
-    assert place(path, "Acme", "公司") and place(path, "Raycast", "公司", movable=(KEEP,))
-    again = path.read_text()
+    assert place(before, "zhang san", KEEP) == place(before, "Raycast", "公司") == before
+    assert place(before, "ACME", PENDING, count=9) == before                         # 已经在那一节：不动
+    again = place(place(before, "Acme", "公司"), "Raycast", "公司", movable=(KEEP,))
     assert "## 公司\n\n- Acme | Acme 公司\n- Raycast\n" in again and "## 待确认\n\n* 蓝鲸计划\n" in again
-    assert place(path, "蓝鲸计划", None) and Dictionary.load(path).pending == []      # None：只拿掉
-    assert Dictionary.load(path).keep == []
+    d = load(place(again, "蓝鲸计划", None))                                          # None：只拿掉
+    assert d.pending == [] and d.keep == []
 
 
 def test_plain_name():

@@ -88,8 +88,8 @@ class Live(Run):
         say, why = self.pre(tool, args)
         if say == "deny":
             return say, why
-        r = self.rpc("tools/call", {"name": tool, "arguments": args})
-        text, more = r["content"][0]["text"], dict(tool_name=f"mcp__errand__{tool}", tool_input=args, tool_use_id=f"t{self.n}")
+        r = self.rpc("tools/call", {"name": tool, "arguments": self.given})
+        text, more = r["content"][0]["text"], dict(tool_name=f"mcp__errand__{tool}", tool_input=self.given, tool_use_id=f"t{self.n}")
         if r.get("isError"):
             self.hook("PostToolUseFailure", **more, error=text)
             return "failed", text
@@ -245,7 +245,9 @@ CASES = [      # 名字、种类、填的、填以前、现在、后来他说的
     ("清空了", T, "三点以后到", "", "", None, True, False),
     ("变回原来的默认值", S, "英国", "中国", "中国", None, True, False),
     ("改成了别的", S, "英国", "中国", "法国", None, False, True),
-    ("只是多写了几个字", S, "上海", "", "上海（浦东）", None, False, False),
+    ("多写了几个字：看不出还是不是", S, "上海", "", "上海（浦东）", None, False, True),
+    ("加了称呼", T, "张三", "", "张三（先生）", None, False, False),
+    ("编号差一位", T, "A1234567", "", "A1234568", None, False, True),
     ("日期换了写法", T, "2027-03-01", "", "2027年3月1日", None, False, False),
     ("数不一样", T, "2", "", "12", None, False, True),
     ("电话前面加了国家码", T, "13800138000", "", "+86 138 0013 8000", None, False, False),
@@ -256,6 +258,8 @@ CASES = [      # 名字、种类、填的、填以前、现在、后来他说的
     ("他说不填了", T, "三点以后到", "", "", "到店说明不填了，别的照旧", False, False),
     ("他叫清空的是别的", T, "三点以后到", "", "", "把发票抬头清空", True, False),
     ("他在问怎么空着", T, "三点以后到", "", "", "到店说明怎么空着？", True, False),
+    ("他叫别清空", T, "三点以后到", "", "", "到店说明不要清空", True, False),
+    ("他问是不是被清空了", T, "三点以后到", "", "", "到店说明被清空了吗", True, False),
 ]
 
 
