@@ -144,10 +144,28 @@ const describe = sent(function (el) {
   const says = (all) => whole([...new Set(all.filter(Boolean).map((x) => clean(x).replace(/^#|\.\w+$/g, '')).filter((x) => /[^\W\d_]{2}|[\u4e00-\u9fff]/.test(x) && x.length <= 40 && !x.includes('/')))].join(' '), 80);
   const icon = says(parts.flatMap((e) => [e.getAttribute('data-icon'), e.getAttribute('data-testid'), e.id, e.localName === 'use' && (e.getAttribute('href') ?? e.getAttribute('xlink:href')), e.localName === 'img' && (e.getAttribute('src') ?? '').split(/[?#]/)[0].split('/').at(-1), ...[...e.classList].filter((c) => ICON.test(c))]));
   const code = !bald || icon ? '' : says(parts.flatMap((e) => [...[...e.attributes].filter((x) => x.name.startsWith('data-') && x.name !== 'data-errand').map((x) => x.value), ...[...e.classList].filter((c) => !STYLE.test(c)), /^\s*(?:return\s+)?(?:\w+\.)*(\w+)\s*\(/.exec(e.getAttribute('onclick') ?? '')?.[1]]));
+  // 它在哪一行、哪一条、哪一张卡片里：那里面除了它自己还写着什么。一行一个「删除」，靠这个分得出删的是哪一个。卡片在代码里没有记号：和挨着的那一块是同一种、里面也有能按的、三百字以内的，算一张
+  const mine = new Set([t, ...(t.labels ?? [])]), operable = (e) => { for (const n of nodesOf(e)) if (n.nodeType === 1 && n.matches(CONTROL)) return true; return false; };
+  const besides = (e) => {
+    let s = '';
+    for (const n of nodesOf(e)) {
+      if (n.nodeType !== 3 || !n.data.trim()) continue;
+      let x = outer(n); while (x !== e && !mine.has(x) && !x.matches('script,style,noscript,option,textarea')) x = outer(x);
+      if (x === e && drawn(n) && (s = clean(`${s} ${n.data}`)).length > 300) break;
+    }
+    return s;
+  };
+  let row = '';
+  for (let e = outer(t); e && e !== t.ownerDocument.body && !row; e = outer(e)) {
+    const line = e.matches('tr,[role=row],li,[role=listitem],[role=option],article,[role=article]');
+    if (!line && (e.matches('td,th,[role=cell],[role=gridcell]') || ![e.previousElementSibling, e.nextElementSibling].some((x) => x?.localName === e.localName && x.classList[0] === e.classList[0] && operable(x)))) continue;
+    const said = besides(e);
+    if (line || said.length <= 300) row = whole(said, 120);
+  }
   const unseen = small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0, veiled = typed && unseen;
   return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
     hint: clean(a('placeholder')), icon, code,
-    row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
+    row, cell: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: whole([...new Set([words, tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
     veiled, unseen, plain, spot, pressed, autofilled: t.matches(':autofill'), doc: win.__errandDoc ??= Math.random(), required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
@@ -337,11 +355,11 @@ const each = async (ref, fn) => { const [h] = await at(ref).elementHandles(); if
 // 一行快照里的东西 → 关卡要看的样子。words 是 nearby 的几句；hid：这一格原来是密码格，网页上点了「显示密码」才变成平常的格子，也还当密码
 function item(role, name, d, words = [], hid = false) {
   const pick = role === 'radio' || CHOICE.includes(role), fills = INPUT.includes(role), plain = !fills && !pick && !CLICK.includes(role);
-  const label = bare(role === 'radio' ? d.group || d.row || d.name : CHOICE.includes(role) ? state.opened?.label ?? '' : plain ? whole(name || d.own, 200) : name || d.label || d.name);
+  const label = bare(role === 'radio' ? d.group || d.cell || d.name : CHOICE.includes(role) ? state.opened?.label ?? '' : plain ? whole(name || d.own, 200) : name || d.label || d.name);
   const near = d.to && d.to.length <= ADDRESS;                      // 地址太长的，不当真链接
   const i = { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: hid ? 'password' : d.type, group: bare(d.group) === label ? '' : bare(d.group), name: role === 'radio' ? d.set : d.name, hint: d.hint, host: d.host, secret: null,
-    value: role === 'radio' && d.value ? bare(name || d.own || d.text) : d.value || (fills && d.autofilled ? '（Chrome 填好的）' : ''), required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
-    sig: JSON.stringify(hidden(mark(d, fills, words))), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([plain ? whole(name, 200) : name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: near ? d.href : null, to: near ? d.to : null, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words, box: d.box, autofilled: d.autofilled, ...(plain && { plain }) };
+    value: role === 'radio' && d.value ? bare(name || d.own || d.text) : d.value || (fills && d.autofilled ? '（Chrome 填好的）' : ''), required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.cell : ''),
+    sig: JSON.stringify(hidden(mark(d, fills, words))), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([plain ? whole(name, 200) : name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), row: d.row, icon: d.icon, code: d.code, form: d.form, href: near ? d.href : null, to: near ? d.to : null, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words, box: d.box, autofilled: d.autofilled, ...(plain && { plain }) };
   i.secret = i.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
     : fills && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test([label, d.group, d.name, name].join(' ')))?.[0] ?? null : null;
   if (i.secret) i.value = i.value && '（已填）';
