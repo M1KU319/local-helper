@@ -88,6 +88,8 @@ ALREADY = re.compile(r"已经?[^，。,.;；\s]{0,4}?(?:提交|递交|申请|报
                      r"|\b(?:application|submission|booking|appointment|registration|reservation|request)\b[^.,;]{0,20}\balready exists?\b", re.I)      # 网页说以前就交过一份
 TWICE = re.compile(r"重复(?:提交|递交|申请|报名|预约|登记)|\bduplicate", re.I)      # 多半也是这个意思；也可能只是提醒一句，所以只管这一次按完以后的几页
 SAMPLE = re.compile(r"例如|比如|示例|样例|格式|上次|上一次|以前|之前的|\be\.g\.|\b(example|sample|format|previous|last time)\b", re.I)      # 这一句里的编号是举例的、上一次的
+OPINION = re.compile(r"(?:您|你)的(?:宝贵)?(?:意见|建议|反馈|评价)|(?:感谢|谢谢)[^，。]{0,6}(?:反馈|评价|建议|意见)|问卷|\b(?:your|every|all) (?:feedback|comments?|suggestions?)\b|\bsurvey\b", re.I)      # 紧挨着确认的那一句说的是这些：交上去的是意见，不是他叫办的
+SAYS_SO = re.compile(r"意见|建议|反馈|评价|打分|调查|问卷|投诉|feedback|comment|suggest|survey|review|\brat(?:e|ing)\b", re.I)      # 他叫办的本来就是提意见、填问卷
 STAMP = re.compile(r"(?:(?:提交|申请|受理|收到)(?:时间|日期|于)|\b(?:submitted|received|applied|submission date|date submitted|application date)\b)\s*(?:on|at|于|是|[:：])?\s*", re.I)      # 后面跟着什么时候交的
 NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美元|欧元)|[￥¥£$€]|\b(GBP|USD|EUR|RMB|CNY)\b|\d\s*[月日号点时]|预约|面谈|面试|到场|携带|带上|下一步|请于|请在|之前|以前|须|需要|\b(fee|amount|pay|cost|price|appointment|interview|bring|next step|"
                   r"please|within|before|deadline)\b|\d{1,2}:\d{2}|\d{4}[-/年]\d{1,2}", re.I)
@@ -371,6 +373,9 @@ def reported(ask: Ask, said: list[str], what: str, page: dict, new: str) -> tupl
     quote, todo, about = ans["quote"].strip("「」 "), ans["todo"].strip("「」 "), ans["about"].strip("「」 ")
     line = next((x for x in SENTENCES.split(quiet(new)) if quote and quote in x and (quote in NUMBER.sub("", x) or said_in(quote))), None)
     sure = line and not DOUBT.search(line) and not LATER.search(line) and (said_in(line) or not CONFIRMED.search(line) and not ASKING.search(line))
+    lines = [x for x in SENTENCES.split(quiet(new)) if x.strip()]
+    if sure and OPINION.search(line + next(iter(lines[lines.index(line) + 1:]), "")) and not SAYS_SO.search("\n".join(said)):          # 只写「提交了」、又没有编号的，模型会当成他那件
+        return ans | {"short": "说的像是提了意见，不是你叫办的那件"}, None
     if ans["left"] != "nothing" or todo:
         return ans | {"short": SHORT.get(ans["left"], SHORT["more"]) + (f"：「{todo[:80]}」" if todo else "")}, None
     if not sure or not about:
