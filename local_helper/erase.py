@@ -990,11 +990,11 @@ def _finish_plan(cur: Cursor, p: Plan, videos: bool = True) -> Plan:
         "SELECT b.sha256, b.byte_size FROM blobs b WHERE b.sha256 = ANY(%s) AND NOT EXISTS (SELECT 1 FROM record_blobs rb"
         f" WHERE rb.sha256 = b.sha256 AND NOT {UNLINKED}) ORDER BY b.sha256", (shas, p.unlink, p.image_rows)).fetchall()
     if p.rows:
-        # 封存的批次：被删的行是从哪一批收的；另外，有重复行的批次（同一条记录又送来一遍）里也可能有它们
+        # 封存的批次：被删的行是从哪一批收的；另外，有重复行的批次（同一条记录又送来一遍）里也可能有它们，都看：
+        # 不照时间挑，批次的时刻是开事务的时候，和谁先拿到锁不一定一样，钟也会往回拨
         p.batches = cur.execute(
             "SELECT batch_sha256, object_key, byte_size FROM batches WHERE batch_sha256 = ANY(%s)"
-            " OR (new_records < record_count AND received_at >= %s) ORDER BY received_at",
-            (list({r["batch_sha256"] for r in p.rows}), min(r["t_received"] for r in p.rows))).fetchall()
+            " OR new_records < record_count ORDER BY object_key", (list({r["batch_sha256"] for r in p.rows}),)).fetchall()
     if s.rules is None:
         frame_seqs = [r["seq"] for r in p.rows if r["kind"] == FRAME]
         p.segments = [r["first"] for r in cur.execute("SELECT frame_seqs[1] AS first FROM screen_segments"

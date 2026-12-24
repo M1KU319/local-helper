@@ -68,3 +68,34 @@ def test_the_same_batch_sealed_again_in_another_month(env, monkeypatch):
     assert inbox() == [now]
     wipe(env, "2026-11-30T00:00:00", "2026-12-01T00:00:00", source="iphone:notes")
     assert left(env) == {}
+
+
+def test_a_batch_that_began_before_the_first_copy(env, monkeypatch):
+    """乙先开事务、后拿到锁：它那一批的时刻比甲早，里面有同一条的重复行。删的时候两份封存的都要去掉这一行。"""
+    one, two = lines(note("n1", "kd7")), lines(note("n1", "kd7"), note("n2", "别的"))
+    gate = stop(monkeypatch, ingest, "parse_batch", when=lambda raw, *a, **kw: raw == two)
+    second = Job(late_transaction, env, two)
+    gate.reached()
+    put(env, one)
+    gate.go.set()
+    second.done()
+    wipe(env, D + "00:00:00", "2026-12-02T00:00:00", source="iphone:notes")
+    assert left(env) == {} and env.scalar("SELECT count(*) FROM batches WHERE new_records < record_count") == 1
+
+
+def late_transaction(env, raw: bytes) -> None:
+    """外面的事务早就开了（入口、网关那样），批次的时刻（received_at，默认 now()）是那时候的。"""
+    dev = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    with env.pool.connection() as conn, conn.transaction():
+        conn.execute("SELECT now()")
+        ingest.append_batch(conn, env.ctx.blobs, dev, ingest.sha256_hex(raw), raw, 1 << 20)
+
+
+def test_the_clock_went_back(env):
+    """第二批到的时候这台 Mac 的钟往回拨过：它里面的重复行一样去掉。"""
+    env.w.upload([note("n1", "kd7")])
+    env.w.upload([note("n1", "kd7"), note("n2", "别的", "2026-12-05T08:00:00")])
+    with env.pool.connection() as conn:
+        conn.execute("UPDATE batches SET received_at = received_at - interval '1 minute' WHERE record_count = 2")
+    wipe(env, D + "00:00:00", "2026-12-02T00:00:00", source="iphone:notes")
+    assert left(env) == {} and env.scalar("SELECT count(*) FROM records WHERE ext_id = 'n2' AND erased_by IS NULL") == 1
