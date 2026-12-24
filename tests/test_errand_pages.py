@@ -1,21 +1,23 @@
-"""./do 在几种少见的网页上：表单没写怎么交、两格一样的名字、网页改了填的值、交到别的域名、一选就交。
-关卡、浏览器工具都是真的，浏览器是不露面的 WKWebView；网页是编的，网站收到什么记在 Site.got 里。不用模型，不碰数据库，不碰 Chrome。"""
+"""./do 的浏览器工具在几种少见的网页上：表单没写怎么交、两格一样的名字、网页改了填的值、一选就交、付款框嵌在别的网页里、很大的网页。
+浏览器工具是真的，浏览器是不露面的 WKWebView，关卡写的那一行由测试照约定写（test_errand_browser.Tool）；网页是编的，网站收到什么记在 Site.got 里。不用模型，不碰数据库，不碰 Chrome。"""
 
 from __future__ import annotations
 
+import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from test_errand import Inbox, empty, home, inbox  # noqa: F401
-from test_errand_kept import Live
+from test_errand import home  # noqa: F401
+from test_errand_browser import Tool
 
 HEAD = "<!doctype html><meta charset=utf-8>"
 PAGES = {
-    "/spa": HEAD + """<title>报名</title><h1>报名表</h1><form id=f><label>姓名 * <input name=who required></label><label>证件号码 * <input name=no required></label><button>%s</button></form>
+    "/spa": HEAD + """<title>报名</title><h1>报名表</h1><form id=f><label>姓名 * <input name=who required></label><label>证件号码 * <input name=no required></label><button>申请</button></form>
 <script>f.onsubmit = async (e) => { e.preventDefault(); await fetch('/send', {method: 'POST', body: new URLSearchParams(new FormData(f))}); document.body.innerHTML = '<h1>收到了</h1>' }</script>""",
     "/cut": HEAD + """<title>报名</title><h1>报名表</h1><form method=post action=/send><label>护照号码 * <input name=no required oninput="value = value.slice(0, 8)"></label><label>手机号码 <input name=tel oninput="value = value.replace(/(...)(....)(....)/, '$1 $2 $3')"></label>
 <label>姓名 <input name=who></label><button>提交</button></form>""",
@@ -29,6 +31,8 @@ PAGES = {
     "/tap": HEAD + """<title>预约</title><h1>选时间</h1><form method=post action=/send><fieldset><legend>时间</legend><label><input type=radio name=at value=am onchange="this.form.submit()">上午</label><label><input type=radio name=at value=pm>下午</label></fieldset></form>""",
     "/quiet": HEAD + """<title>预约</title><h1>选时间</h1><label>时间 <select id=at onchange="fetch('/send', {method: 'POST', body: 'at=1'}).then(() => { document.body.innerHTML = '<h1>已收到</h1>' })"><option value="">请选择</option><option>上午</option></select></label>""",
     "/blank": HEAD + """<title>预约</title><h1>选时间</h1><form action=/blank><label>时间 <select name=at onchange="this.form.submit()"><option value="">请选择</option><option>上午</option></select></label></form>""",
+    "/reset": HEAD + """<title>预约</title><h1>选时间</h1><form action=/reset><label>国家 <select name=c onchange="this.form.submit()"><option>中国</option><option>法国</option></select></label></form>""",
+    "/list": HEAD + "<title>设置</title><nav><ul>" + "".join(f"<li><a href=/m{k}>第 {k} 项</a></li>" for k in range(300)) + "</ul></nav><main><h1>记录</h1><table>" + "".join(f"<tr onclick='1'><td>记录 {k}</td><td>提交以后不能修改第 {k} 条</td><td><button>改</button></td></tr>" for k in range(300)) + "</table></main>",
     "/again": HEAD + """<title>预约</title><h1>选时间</h1><form action=/again><label>国家 <select name=c onchange="this.form.submit()"><option value="">请选择</option><option>法国</option></select></label><label>城市 <input name=city></label></form>
 <script>document.querySelector('select').value = new URLSearchParams(location.search).get('c') ?? ''</script>""",
 }
@@ -37,11 +41,10 @@ PAGES = {
 class Site(BaseHTTPRequestHandler):
     got: list[dict] = []
     seen: list[str] = []                                # 来要过的每一页
-    word = "申请"                                       # /spa 那个按钮上的字
 
     def do_GET(self) -> None:
         Site.seen.append(self.path)
-        self.reply(PAGES[self.path.split("?")[0]].replace("%s", Site.word))
+        self.reply(PAGES[self.path.split("?")[0]])
 
     def do_POST(self) -> None:
         Site.got.append(parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True))
@@ -58,123 +61,119 @@ class Site(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def visit(home: Path, tmp_path: Path):  # noqa: F811
-    """visit(哪一页, 他说的话)：说了这句，打开这一页。话里的 {url} 换成这一页的网址。"""
-    server, runs = ThreadingHTTPServer(("127.0.0.1", 0), Site), []
+def visit(home: Path, tmp_path: Path, monkeypatch):  # noqa: F811
+    """visit(哪一页)：打开这一页。"""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    Site.got, Site.seen, Site.word = [], [], "申请"
+    monkeypatch.delenv("ERRAND_STUB", raising=False)
+    Site.got, Site.seen = [], []
+    (tmp_path / "run").mkdir()
+    t = Tool(tmp_path / "run", home)
 
-    def go(path: str, said: str) -> Live:
-        url = f"http://127.0.0.1:{server.server_port}{path}"
-        runs.append(Live(tmp_path, home, said.replace("{url}", url)))
-        assert runs[-1].do("open", url=url)[0] == "allow"
-        return runs[-1]
+    def go(path: str) -> Tool:
+        bad, text = t.do("open", {"url": f"http://127.0.0.1:{server.server_port}{path}"})
+        assert not bad, text
+        return t
     yield go
-    for r in runs:
-        r.p.stdin.close()
-        r.p.wait(20)
+    t.close()
     server.shutdown()
 
 
 def test_the_browser_goes_only_where_the_gate_looked(visit) -> None:
-    """浏览器把网址读成了另一个网站（127.1 就是 127.0.0.1）：他点了头也不去。"""
-    r = visit("/spa", "看看 {url}")
-    n, url = len(Site.seen), r.state["url"].replace("127.0.0.1", "127.1")
-    say, text = r.do("open", url=url)
-    assert say == "failed" and "127.0.0.1" in text and "127.1" in text and len(Site.seen) == n, (say, text)
+    """浏览器把网址读成了另一个网站（127.1 就是 127.0.0.1）：不是关卡看的那个，不去。"""
+    t = visit("/spa")
+    n, url = len(Site.seen), t.state["url"].replace("127.0.0.1", "127.1")
+    bad, text = t.do("open", {"url": url})
+    assert bad and text.startswith("没做：") and "127.0.0.1" in text and "127.1" in text and len(Site.seen) == n and t.marks() == {"t"}, text
 
 
-@pytest.mark.parametrize("word", ["申请", "OK", "登记"])
-def test_a_form_that_does_not_say_how_it_is_sent(visit, word: str) -> None:
-    """很多网页的表单不写 method，交的动作在脚本里：说过先别交的，按不下去；没说过的，停下来问，他点了头才交。"""
-    Site.word = word
-    said = "帮我把 {url} 填好，姓名郑小满，证件号码写 ZX90817"
-    r = visit("/spa", said + "，填完先别交，我看看")
-    assert r.put_in('textbox "姓名', "郑小满", "姓名郑小满")[0] == "allow" and r.put_in('textbox "证件号码', "ZX90817", "证件号码写 ZX90817")[0] == "allow"
-    say, why = r.click(word)
-    assert say == "deny" and "先别交" in why and Site.got == [], (say, why, Site.got)
-    r.hook("UserPromptSubmit", prompt="交吧", submitted_prompt="交吧", prompt_id="s########1")
-    say, why = r.click(word)
-    assert say == "ask" and "郑小满" in why and "ZX90817" in why and Site.got == [{"who": ["郑小满"], "no": ["ZX90817"]}]
-    assert [x["payload"]["form"] for x in r.rows("ledger.jsonl") if x["kind"] == "errand.step" and x["payload"]["do"] == "click"][-1] == {"method": None, "host": "127.0.0.1"}
+def test_a_form_that_does_not_say_how_it_is_sent(visit) -> None:
+    """很多网页的表单不写 method，交的动作在脚本里：告诉关卡这个按钮交这张表、没写怎么交、交到哪个网站。"""
+    t = visit("/spa")
+    button = next(i for i in t.state["items"].values() if i["role"] == "button")
+    assert button["sends"] is True and button["form"] == {"method": None, "host": "127.0.0.1"} and Site.got == []
+    assert not t.fill('textbox "姓名', "郑小满")[0] and not t.fill('textbox "证件号码', "ZX90817")[0]
+    bad, text = t.click('button "申请"')
+    assert not bad and "收到了" in text and Site.got == [{"who": ["郑小满"], "no": ["ZX90817"]}], text
 
 
 def test_two_cells_with_one_name(visit) -> None:
-    """两位旅客两个「姓名」，网页上的名字、标签都一样：各是各的一格，空着一格说得出是第几个，两格都在清单里；加一行、删一行以后也不串。"""
-    r = visit("/two", "帮我把 {url} 填好交了，两个人：郑小满和何大川，再加上江一帆")
-    cells = lambda: re.findall(r'textbox "姓名[^\n]*?\[ref=(\w+)\]', r.shown)          # noqa: E731
-    put = lambda n, name: r.do("fill", ref=cells()[n], value=name, basis="said", source=name)          # noqa: E731
-    assert "同名的第 2 个" in r.shown and "姓名（第 2 个）" in put(1, "何大川")[1]
-    say, why = r.click("提交订单")
-    assert say == "deny" and "「姓名（第 1 个）」必填，还空着" in why and "第 2 个" not in why, why
-    assert put(0, "郑小满")[0] == "allow"
-    assert [x["value"] for x in r.state["seen"].values()] == ["郑小满", "何大川"]
-    r.click("加一位")
-    say, why = r.click("提交订单")
-    assert say == "deny" and "「姓名（第 3 个）」必填，还空着" in why, why
-    assert put(2, "江一帆")[0] == "allow"
-    r.click("删第一位")
-    assert [x["value"] for x in r.state["seen"].values()] == ["何大川", "江一帆"]
-    say, why = r.click("提交订单")
-    assert say == "ask" and "姓名（第 1 个）：现在是「何大川」，填的是「郑小满」" in why and "姓名（第 2 个）：现在是「江一帆」，填的是「何大川」" in why and "第 3 个" not in why, why
+    """两位旅客两个「姓名」，网页上的名字、标签都一样：各是各的一格，说得出是第几个；加一行、删一行以后也不串。"""
+    t = visit("/two")
+    put = lambda n, name: t.do("fill", {"ref": re.findall(r'textbox "姓名[^\n]*?\[ref=(\w+)\]', t.shown)[n], "value": name, "basis": "said", "source": name})          # noqa: E731
+    seen = lambda: [(x["nth"], x["value"]) for x in t.state["seen"].values()]          # noqa: E731
+    assert "同名的第 2 个" in t.shown and "姓名（第 2 个）" in put(1, "何大川")[1] and seen() == [("（第 1 个）", ""), ("（第 2 个）", "何大川")]
+    t.do("look")
+    assert "姓名（第 1 个）" in put(0, "郑小满")[1] and seen() == [("（第 1 个）", "郑小满"), ("（第 2 个）", "何大川")]
+    assert "网页变了" in t.click("加一位")[1] and seen()[2] == ("（第 3 个）", "")
+    assert not put(2, "江一帆")[0]
+    t.do("look")
+    t.click("删第一位")
+    assert seen() == [("（第 1 个）", "何大川"), ("（第 2 个）", "江一帆")]
+    t.click("提交订单")
     assert Site.got == [{"name[]": ["何大川", "江一帆"]}]
 
 
 @pytest.mark.parametrize("path", ["/sexes", "/drawn"])
 def test_two_groups_of_choices_with_one_name(visit, path: str) -> None:
     """两组单选都叫「性别」：网页给了 name 的照它分开，没给的照第几组分开。"""
-    r = visit(path, "帮我填 {url}，第一位是男，第二位是女")
-    a, _, _, b = re.findall(r'radio "(?:男|女)[^\n]*?\[ref=(\w+)\]', r.shown)
-    first, second = r.do("fill", ref=a, value="男", basis="said", source="第一位是男"), r.do("fill", ref=b, value="女", basis="said", source="第二位是女")
-    assert first[0] == second[0] == "allow" and "性别（第 2 个）" in second[1], (first, second)
-    r.do("look")
-    assert [(x["label"], x["value"]) for x in r.state["seen"].values()] == [("性别", "男"), ("性别", "女")]
+    t = visit(path)
+    a, _, _, b = re.findall(r'radio "(?:男|女)[^\n]*?\[ref=(\w+)\]', t.shown)
+    first, second = t.do("fill", {"ref": a, "value": "男", "basis": "said", "source": "第一位是男"}), t.do("fill", {"ref": b, "value": "女", "basis": "said", "source": "第二位是女"})
+    assert not first[0] and not second[0] and "性别（第 2 个）" in second[1], (first, second)
+    t.do("look")
+    assert [(x["label"], x["value"]) for x in t.state["seen"].values()] == [("性别", "男"), ("性别", "女")]
 
 
-@pytest.mark.parametrize("held", [False, True])
 @pytest.mark.parametrize("path,cell", [("/jump", 'combobox "时间'), ("/tap", 'radio "上午'), ("/quiet", 'combobox "时间')])
-def test_a_choice_that_submits_by_itself(visit, path: str, cell: str, held: bool) -> None:
-    """一选就自己交的下拉、单选：填完说得出网页自己走了，总账里记着，结论不是“还没交”；他说过先别交的，什么都不再做，先停下来告诉他。"""
-    r = visit(path, "帮我把 {url} 填好，时间选上午" + "，填完先别交" * held)
-    say, text = r.put_in(cell, "上午", "时间选上午")
-    assert say == "allow" and "网页自己走了" in text and "已收到" in text and len(Site.got) == 1, (say, text)
-    step = [x["payload"] for x in Inbox.got if x["kind"] == "errand.step" and x["payload"]["do"] == "fill"][-1]
-    assert (step["state"], step["left"], step["value"]) == ("done", True, "上午")
-    say, why = r.pre("open", {"url": r.state["url"]})
-    assert (say, "告诉他" in why) == (("deny", True) if held else ("allow", False)), why
-    told = r.hook("Stop")["systemMessage"]
-    assert told.startswith("要你看") and "网页自己走了" in told and "还没交" not in told, told
-    r.hook("UserPromptSubmit", prompt="好，知道了", submitted_prompt="好，知道了", prompt_id="s########1")
-    again = r.hook("PreToolUse", tool_name="mcp__errand__open", tool_input={"url": r.state["url"]}, tool_use_id="t9", prompt_id="s########1")
-    assert "permissionDecision" not in again["hookSpecificOutput"] and "pass" in again["hookSpecificOutput"]["updatedInput"], again
+def test_a_choice_that_submits_by_itself(visit, path: str, cell: str) -> None:
+    """一选就自己交的下拉、单选：填完说得出网页自己走了、没有按按钮，留给关卡的那一笔写着 left。"""
+    t = visit(path)
+    bad, text = t.fill(cell, "上午")
+    assert not bad and text.startswith("做了：") and "网页自己走了" in text and "已收到" in text and len(Site.got) == 1, text
+    assert [(f["value"], f["left"]) for f in t.state["filled"]] == [("上午", True)]
 
 
 def test_a_choice_that_comes_back_empty(visit) -> None:
     """一选网页就重新装了一遍，这一格又空了：没填进去，还是交上去以后换了张新的，看不出，不说没填上，也不说还没交。"""
-    r = visit("/blank", "帮我把 {url} 填好，时间选上午，填好就交")
-    say, text = r.put_in('combobox "时间', "上午", "时间选上午")
-    assert say == "allow" and "网页自己走了" in text and "又是空的" in text and "可能已经交上去了" in text, (say, text)
-    told = r.hook("Stop")["systemMessage"]
-    assert "网页自己走了" in told and "还没交" not in told and "还没按交表的按钮" not in told, told
+    t = visit("/blank")
+    bad, text = t.fill('combobox "时间', "上午")
+    assert not bad and "网页自己走了" in text and "又是空的" in text and "可能已经交上去了" in text and t.state["filled"][0]["left"] is True, text
+
+
+def test_a_choice_that_comes_back_as_something_else(visit) -> None:
+    """一选网页就重新装了一遍，这一格又变回了原来的：不说选上了，说现在是什么。"""
+    t = visit("/reset")
+    bad, text = t.fill('combobox "国家', "法国")
+    assert not bad and "网页自己走了" in text and "现在这一格是「中国」" in text and "现在是「法国」" not in text and t.state["filled"][0]["left"] is True, text
 
 
 def test_a_choice_that_loads_the_same_page_again(visit) -> None:
     """一选就把这一页重新装一遍的（选了国家才出城市）：不是走了，照样算填上了。"""
-    r = visit("/again", "帮我把 {url} 填好，国家选法国，城市里昂")
-    say, text = r.put_in('combobox "国家', "法国", "国家选法国")
-    assert say == "allow" and "还是这一页" in text and "自己走了" not in text, (say, text)
-    assert "left" not in [x["payload"] for x in Inbox.got if x["kind"] == "errand.step" and x["payload"]["do"] == "fill"][-1]
-    assert r.put_in('textbox "城市', "里昂", "城市里昂")[0] == "allow" and [x["value"] for x in r.state["seen"].values()] == ["法国", "里昂"]
+    t = visit("/again")
+    bad, text = t.fill('combobox "国家', "法国")
+    assert not bad and text.startswith("做了：「国家」现在是「法国」") and "还是这一页" in text and "自己走了" not in text and "left" not in t.state["filled"][0], text
+    assert not t.fill('textbox "城市', "里昂")[0] and [x["value"] for x in t.state["seen"].values()] == ["法国", "里昂"]
 
 
 def test_what_the_page_made_of_a_value(visit) -> None:
-    """格子只收 8 位，护照号被截短了：清单最前面写着填的是什么、网页留下的是什么，不算按他说的填的；总账里写网站上现在的，另记打进去的。只是隔开了、写法换了的不算改。"""
-    r = visit("/cut", "帮我填 {url}，护照号码 EA1234567，手机号码 13800138000，姓名郑小满")
-    n = len(Inbox.got)
-    for cell, value in (("护照号码", "EA1234567"), ("手机号码", "13800138000"), ("姓名", "郑小满")):
-        assert r.put_in(f'textbox "{cell}', value, value)[0] == "allow"
-    done = [x["payload"] for x in Inbox.got[n:] if x["kind"] == "errand.step" and x["payload"]["state"] == "done"]
-    assert [(p["value"], p.get("typed"), p["exact"]) for p in done] == [("EA123456", "EA1234567", False), ("138 0013 8000", None, True), ("郑小满", None, True)]
-    say, why = r.click("提交")
-    assert say == "ask" and why.split("\n")[1:3] == ["网页改了我填的 1 处：", why.split("\n")[2]] and "护照号码：填的是「EA1234567」，网页留下的是「EA123456」" in why.split("\n")[2], why
-    assert "按你说的、记着的填的 2 处：" in why and "· 护照号码" not in why.split("按你说的")[1], why
+    """格子只收 8 位，护照号被截短了：报错，说格子里现在是什么，不算填上了。只是隔开了、写法换了的算填上了。"""
+    t = visit("/cut")
+    bad, text = t.fill('textbox "护照号码', "EA1234567")
+    assert bad and text.startswith("没做：「护照号码」要填的是「EA1234567」，格子里现在是「EA123456」") and t.state["filled"] == [], text
+    t.do("look")
+    assert "现在是「138 0013 8000」（网页把「13800138000」改成了这样）" in t.fill('textbox "手机号码', "13800138000")[1] and not t.fill('textbox "姓名', "郑小满")[0]
+    assert [(f["label"], f["value"], f["read"]) for f in t.state["filled"]] == [("手机号码", "138 0013 8000", "138 0013 8000"), ("姓名", "郑小满", "郑小满")]
+
+
+def test_a_big_page(visit) -> None:
+    """两千多样东西的一页：每一样都认得，几秒钟看完，留给关卡的那一份不超过 5 MB。"""
+    t = visit("/list")
+    at = time.monotonic()
+    bad, text = t.do("look")
+    took, size = time.monotonic() - at, (t.d / "state.json").stat().st_size
+    print(f"{len(t.state['items'])} 样，{took:.1f} 秒，state.json {size} 字节")
+    assert not bad and len(t.state["items"]) > 2000 and took < 15 and size < 5_000_000
+    bad, text = t.do("find", {"text": "记录 299"})
+    assert not bad and "不能修改第 299 条" in text
+    json.dumps(t.state, ensure_ascii=False).encode()
