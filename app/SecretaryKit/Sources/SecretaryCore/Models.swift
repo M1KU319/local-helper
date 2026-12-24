@@ -126,6 +126,18 @@ public struct Turn: Codable, Sendable, Hashable {
     }
 }
 
+/// 发没发给云端，只看 `cloudCalled`，不看谁答的：先只在 Mac 上答、你点了发、没答成的，回答还是 Mac 上的，话已经发出去了。
+extension Turn {
+    /// 这一轮什么都没发给云端。
+    public var stayedOnMac: Bool { cloudCalled == false }
+
+    /// 回答下面那个入口写什么。
+    public var answerLabel: String {
+        guard answeredBy == "local" else { return "发给云端的原文" }
+        return stayedOnMac ? "只在 Mac 上答的，没发给云端" : "发给过云端；这是 Mac 上的回答"
+    }
+}
+
 /// 对话里的一轮：对话编号 + 第几轮。也是回答消息的编号 `<conversation_id>/<轮次>`。
 public struct TurnKey: Codable, Sendable, Hashable, Identifiable {
     public var conversationID: String
@@ -272,6 +284,31 @@ public struct TurnDetail: Codable, Sendable, Hashable {
     public var record: TurnRecord
     /// 答的过程，入口写好的几节（查资料、整理、换代号、提醒），原样显示。
     public var explain: [ExplainSection]
+
+    public var title: String { turn.stayedOnMac ? "这一轮的留底" : "发给云端的原文" }
+
+    /// 这一页开头的那段说明。
+    public var about: String {
+        turn.stayedOnMac ? "下面是答的过程。都在你的 Mac 上做的，这一轮什么都没发给云端。"
+            : "下面先是答的过程，再是这一轮发给云端的全部内容，一字不差。名字、号码在发出前已换成代号；代号对照只在你的 Mac 和这台设备上。"
+    }
+
+    /// 谁答的；云端答的、没答出来的是 nil。你点了发以后走到了哪一步，这里只说一句，为什么写在「答的过程 · 发不发云端」里。
+    public var whoAnswered: String? {
+        guard record.answeredBy == "local" else { return nil }
+        if turn.stayedOnMac {
+            return record.resent == nil ? "只在 Mac 上答（没发给云端）" : "只在 Mac 上答（你点过发，没有发出去）"
+        }
+        let went = switch (record.resent?.state, record.resent?.errorCode) {
+        case ("sending"?, _): "正在发给云端重答"
+        case ("withdrawn"?, _), ("failed"?, "dictionary"?): "以前发给过云端，没答成；这次没有发"
+        case ("failed"?, _): "发给云端重答，没答成"
+        case ("interrupted"?, _): "发给云端重答，没答完 Mac 上的入口就重启了"
+        case ("gone"?, _): "发给过云端；用到的东西后来彻底删了，没有云端的回答"
+        default: "发给过云端"
+        }
+        return "Mac 上的回答（\(went)）"
+    }
 }
 
 /// 答的过程里的一节：标题和几行中文。
@@ -594,6 +631,19 @@ public struct TurnRecord: Codable, Sendable, Hashable {
         public var found: String
     }
 
+    /// 先只在 Mac 上答、后来你点了发：重答走到了哪一步（`gateway.resend`）。
+    public struct Resent: Codable, Sendable, Hashable {
+        /// `sending` / `done` / `failed` / `interrupted` / `withdrawn`（没有发）/ `gone`（用到的东西彻底删了）。
+        public var state: String
+        /// `failed` 时哪一头出的错；`dictionary`：词典读不了，没有发。
+        public var errorCode: String?
+
+        enum CodingKeys: String, CodingKey {
+            case state
+            case errorCode = "error_code"
+        }
+    }
+
     public var status: String?
     public var question: String?
     public var answer: String?
@@ -611,9 +661,11 @@ public struct TurnRecord: Codable, Sendable, Hashable {
     public var answeredBy: String?
     /// 先只在本机答、后来你点了发的：本机那一版回答。
     public var localAnswer: String?
+    /// 没点过发的没有。
+    public var resent: Resent?
 
     enum CodingKeys: String, CodingKey {
-        case status, question, answer, outgoing, codes, caught, usage, error
+        case status, question, answer, outgoing, codes, caught, usage, error, resent
         case answerRaw = "answer_raw"
         case tookMs = "took_ms"
         case errorCode = "error_code"

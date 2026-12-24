@@ -660,6 +660,8 @@ def lost(resent: dict | None) -> str:
         return "词典文件读不了，不知道哪些名字要换成代号，没有发"
     if state == "failed":
         return "出错了（" + ("云端没答，或者没好好答完" if resent["error_code"] == "cloud" else "是这边的程序") + "）"
+    if state == "sending":              # 写了正在发，后面的没写成
+        return "出错了（是这边的程序）"
     return "还没答完后台就重启了" if state == "interrupted" else "出错了，没发出去"
 
 

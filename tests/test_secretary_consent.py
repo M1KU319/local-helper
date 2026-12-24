@@ -1413,6 +1413,29 @@ def test_a_click_on_a_card_that_has_changed_counts_for_nothing(lh, env, how):
         assert grants(lh)["health"] is (how == "always") and lh.cloud.calls == 2
 
 
+def test_a_resend_that_broke_off_is_not_called_unsent(lh, env):
+    """点了“这次发”，发出去了，云端断在半截：回答还是本机的，可话已经发出去了。App 拿到的 cloud_called 是 true，答的过程、卡片都不说没发。"""
+    from test_secretary_erase_late import keep
+    c, conv = lh.client(), uid()
+    keep(lh)
+    chat(lh, c, conv, "我的降压药还剩几天")
+    before = {s["title"]: s["lines"] for s in c.turn(conv, 1)["explain"]}
+    assert any(x.startswith("留着没发的：") for x in before["记住"]) and c.turn(conv, 1)["turn"]["cloud_called"] is False
+    lh.cloud.answers.append(["吃到", CUT])
+    click(lh, c, card(lh)["learn_id"], "once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
+    d = c.turn(conv, 1)
+    assert (d["turn"]["cloud_called"], d["turn"]["answered_by"], d["record"]["resent"]["state"]) == (True, "local", "failed")
+    after = {s["title"]: s["lines"] for s in d["explain"]}
+    assert any(x.startswith("发给云端的：") for x in after["记住"]) and "没发" not in str([after, proactive(env, "cloud")[-1]["text"]])
+
+
+def test_it_broke_after_it_was_going_out():
+    """写了正在发、后面的没写成（数据库断了）：卡片上不说没发出去。连正在发都没写成的，才是没发出去。"""
+    assert consent.lost({"state": "sending"}) == "出错了（是这边的程序）"
+    assert consent.lost(None) == "出错了，没发出去"
+
+
 def places(items: list[dict], conv: str) -> dict[str, int]:
     """同步的一页里这个对话每条消息的 {编号: place}；同一条的几版都一样。"""
     got: dict[str, set] = {}

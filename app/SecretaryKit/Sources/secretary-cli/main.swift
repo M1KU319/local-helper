@@ -185,13 +185,9 @@ do {
     case "turn":
         guard args.count == 2, let turn = Int(args[1]) else { fail(usage) }
         let d = try await client.detail(in: args[0], turn: turn)
-        print("第 \(d.turn.turn) 轮，\(d.turn.status.rawValue)，发到云端：\(d.record.cloudCalled.map { $0 ? "是" : "否" } ?? "—")")
+        print("第 \(d.turn.turn) 轮，\(d.turn.status.rawValue)，发到云端：\(d.turn.stayedOnMac ? "否" : "是")\(d.whoAnswered.map { "，谁答的：\($0)" } ?? "")")
         for s in d.explain { print("【\(s.title)】\n" + s.lines.joined(separator: "\n")) }
-        if let o = d.record.outgoing {
-            for line in o.messages { print("--- \(line.role) ---\n\(line.content)") }
-        } else {
-            print("没有发到云端")
-        }
+        for line in d.turn.stayedOnMac ? [] : d.record.outgoing?.messages ?? [] { print("--- \(line.role) ---\n\(line.content)") }
         for c in d.record.codes ?? [] { print("\(c.code) = \(c.value)（\(c.category)）") }
     case "decisions":
         let query = DecisionQuery(limit: option("--limit").map { Int($0)! }, before: option("--before").map { Int($0)! },
