@@ -1734,7 +1734,7 @@ HUGE = "字" * 200_000                                                # 600 KB�
 def test_half_letters_and_nul_never_stop_the_ledger(run: Run) -> None:
     """他的话、模型的参数、工具的回话、本机模型的回答里有半个字、\\0：换掉、去掉了再记，后面的照样记得进去。"""
     said = f"备注写{HALF}明天\0到"
-    Model.answer = lambda t: {"submit": "now", "submit_said": "", "needs": [f"备注写{HALF}明天\0到"]} if "拆成几条要求" in t else Model.plain(t)
+    Model.answer = lambda t: {"form": "no", "form_said": "", "submit": "now", "submit_said": "", "needs": [f"备注写{HALF}明天\0到"]} if "拆成几条要求" in t else Model.plain(t)
     run.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
     assert run.put("e1", T, "递签城市").pre("fill", {"ref": "e1", "value": f"上海{HALF}\0", "basis": "guess", "source": f"没写{HALF}"})[0] == "allow" and run.given["value"] == "上海\ufffd"
     run.pre("look", {})
