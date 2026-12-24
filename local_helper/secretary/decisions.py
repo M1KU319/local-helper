@@ -706,7 +706,7 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         if kept.get("orders"):
             lines.append("有一条说的是这一轮的提醒，没另记成习惯")
         if kept.get("asked"):
-            lines.append("你让记一下的，有没记的（到时候的事、没说清记什么、没读准是哪几个字、太长），先问你")
+            lines.append("你让记一下的，有没记的（到时候的事、没说清记什么、没读准是哪几句、太长），先问你")
         elif not kept["made"] and not kept["same"] and not kept.get("orders"):
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:

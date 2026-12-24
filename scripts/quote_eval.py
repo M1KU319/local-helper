@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, sensitive  # noqa: E402
-from local_helper.secretary import asked, correct, followups, heartbeat, learn, memory, memos, remember, when  # noqa: E402
+from local_helper.secretary import asked, correct, followups, heartbeat, learn, memory, memos, plain, remember, when  # noqa: E402
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
@@ -256,8 +256,8 @@ CASES = {
         materials="\n".join(f"- {m}" for m in c[1]), said="（没有）"), 1024, heartbeat.CHECK_SCHEMA, _check_list)),
     "摘要记的事": (REMEMBERS, lambda t: (remember.prompt(NOW, remember.own_words(t), []), 2048, remember.SCHEMA,
                                     lambda a: remember.check(a, {}, ""))),
-    "叫它记的": (REMEMBERS, lambda t: (remember.jot_prompt(remember.own_words(t), []), 2048, remember.JOT_SCHEMA,
-                                   lambda a: remember.check_jots(a, remember.own_words(t)))),
+    "叫它记的": (REMEMBERS, lambda t: (remember.jot_prompt(remember.own_words(t), plain.parts(remember.own_words(t)), []), 2048, remember.jot_schema([]),
+                                   lambda a: remember.check_jots(a, plain.parts(remember.own_words(t)), []))),
     "填值": (FILLS, lambda x: _fill(x, memory.FILL, memory.FILL_SCHEMA, "f")),
     "习惯填值": (FILL_HABITS, lambda x: _fill(x, memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, "h")),
     "认改动": (CORRECTS, lambda t: (correct.prompt(NOW, t, SHOWN), 1024, correct.SCHEMA, correct.check)),

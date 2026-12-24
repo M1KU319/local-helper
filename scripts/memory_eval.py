@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway  # noqa: E402
 from local_helper.pseudonym import normalize  # noqa: E402
-from local_helper.secretary import (asked, correct, corrections, followups, heartbeat, learn, memory, memos, remember, retime,  # noqa: E402
+from local_helper.secretary import (asked, correct, corrections, followups, heartbeat, learn, memory, memos, plain, remember, retime,  # noqa: E402
                                     rules, when)
 from local_helper.secretary import REMINDER  # noqa: E402
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
@@ -555,40 +555,47 @@ def run_remember(v: Vision) -> None:
         print("   ", b)
 
 
-def jotted() -> list[tuple[str, str, list[str], list[tuple[str, str]]]]:
+def jotted() -> list[tuple[str, str, list[remember.Had], list[tuple[str, str]]]]:
     """tests/remembered.txt 里「记一下」那几张表：（哪张，他说的，已经有了的，该列出来的）。"""
     out, name = [], ""
     for line in (Path(__file__).parent.parent / "tests/remembered.txt").read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
             name = line[3:].split("：")[0]
-        elif line and not line.startswith("#"):
-            text, *more = [x.strip() for x in line.split("｜")]
-            if name == "记一下":
-                out.append((name, text, [], [(remember.KEEP, more[0])]))
-            elif name == "到时候的事":
-                out.append((name, text, [], [(remember.LATER, more[0])]))
-            elif name == "没说清记什么":
-                out.append((name, text, [], [(remember.UNCLEAR, more[0] if more else "")]))
-            elif name == "还剩一件":
-                out.append((name, text, more[0].split("；"), [(remember.KEEP, x) for x in more[1:]]))
-            elif name == "不是叫它记" and re.search(remember.JOT, text):
-                out.append((name, text, [], []))
+            continue
+        text, *more = [x.strip() for x in line.split("｜")]
+        if not line or line.startswith("#"):
+            continue
+        done = [remember.Had(m[1], [m[2]], m[2]) if (m := re.fullmatch("提醒：(.+)（(.+)）", x)) else remember.Had(x)
+                for x in more[0].split("；")] if name in ("还剩一件", "已经有了一半") else []
+        if name == "记一下":
+            out.append((name, text, [], [(remember.KEEP, more[0])]))
+        elif name == "到时候的事":
+            out.append((name, text, [], [(remember.LATER, more[0])]))
+        elif name in ("没说清记什么", "没说内容、问着说的"):
+            out.append((name, text, [], [(remember.UNCLEAR, "")]))
+        elif name == "还剩一件":
+            out.append((name, text, done, [(remember.KEEP, x) for x in more[1:]]))
+        elif name == "已经有了一半" and (more[2] or not more[3]) and (name, text) not in [x[:2] for x in out]:           # 模型漏说已经有了的那几行，是给程序那一道的
+            out.append((name, text, done, [(remember.LATER, more[3][2:]) if more[3].startswith("问：") else (remember.KEEP, more[3])] if more[3] else []))
+        elif name == "不是叫它记" and plain.to_note(text):
+            out.append((name, text, [], []))
     return out
 
 
 def run_jots(v: Vision) -> None:
-    """照入口的做法（remember.Hear._jotted）：摘的那一步什么都没摘出来，只问这一次。没说清的，指着说的是哪几个字不算对错。"""
+    """照入口的做法（remember.Hear._jotted）：切成几段、编上号问，程序照编号拼、对一遍已经有了的。没说清的，指着说的是哪几个字不算对错。"""
     bare = lambda s: re.sub(r"[\W_]", "", s)                                          # noqa: E731
     n, right, bad, times = {}, {}, [], []
     for name, text, done, want in jotted():
-        ans, t = ask(v, remember.jot_prompt(text, done), 2048, remember.JOT_SCHEMA)
+        some = plain.parts(text)
+        ans, t = ask(v, remember.jot_prompt(text, some, done), 2048, remember.jot_schema(done))
         times.append(t)
-        got = remember.check_jots(ans, text)
+        got, _ = remember.jots(ans, text, some, done, NOW.date())
         same = [(k, k == remember.UNCLEAR or bare(w)) for k, w in got] == [(k, k == remember.UNCLEAR or bare(w)) for k, w in want]
         n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + same
         if not same:
-            how = "没叫却列了" if not want else "漏了" if not got else "没读准是哪几个字" if any(k != remember.UNCLEAR and not w for k, w in got) else "分错、字不对"
-            bad.append(f"{how}｜{text}{'｜已经有：' + '；'.join(done) if done else ''} → {got}（模型给的：{[x['what'] for x in ans['items']]}）")
+            how = "没叫却列了" if not want else "漏了" if not got else "没读准是哪几段" if any(k != remember.UNCLEAR and not w for k, w in got) else "分错、指错"
+            bad.append(f"{how}｜{text}{'｜已经有：' + '；'.join(map(str, done)) if done else ''} → {got}（模型给的：{ans['items']}）")
     print(f"记一下（{remember.JOT_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + f"；没叫却列了 {sum(b.startswith('没叫') for b in bad)}")
     print(f"  用时 {ms(times)}")
     for b in bad:
