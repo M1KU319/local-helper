@@ -371,7 +371,7 @@ def spoken_so_far(said: list[dict]) -> list[str]:
     def short(x: str) -> str:
         if len(x) < 1500:
             return x
-        return " …… ".join([x[:500], *([mid[:1200]] if (mid := " …… ".join(s for s in orders.SENTENCE.split(x[500:-300]) if judge.HOLDS.search(s))) else []), x[-300:]])
+        return " …… ".join([x[:500], *([mid[:1200]] if (mid := " …… ".join(s for s in aimed.SENTENCE.split(x[500:-300]) if judge.HOLDS.search(s))) else []), x[-300:]])
     def marked(r: dict) -> str:
         his = PASTE.split(r["typed"])
         if not (m := re.fullmatch("(.*?)".join(re.escape(x) for x in his), r["text"], re.S)) or len(his) == 1:
