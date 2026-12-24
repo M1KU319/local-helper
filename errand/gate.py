@@ -45,11 +45,13 @@
 程序看不出来的靠清单，每一处都写着取自哪一条、什么时候记的：猜得、推得合不合理；用了过期的那一条；值对但填错了格子；
 把号码编成 base64、拆到好几格、用英文单词拼出来这类更绕的；words.py 里没列进来的动作链接（同一个网站的链接默认放行）。
 
-这次对话的东西放在 $ERRAND_RUN（do 建的 data/errand/<日期-时刻>/）。
+这次对话的东西放在 $ERRAND_RUN（do 建的 data/errand/<日期-时刻-进程号>/，里面的 id.txt 写着它自己的名字）。办完了整个删掉，所以每次起来先核对
+它是不是 do 建的那一种（ours），指错了什么都不做。
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -231,10 +233,10 @@ def load(name: str) -> dict:
     return json.loads((RUN / name).read_text()) if (RUN / name).exists() else {}
 
 
-def mark() -> None:
+def mark() -> None:      # trust_env=False：系统开了代理时，连本机也会走代理，他的原话就交给代理程序了
     """他的单位名、住处的区县、路名、小区（orders.marks）：照收件接口给的每条里的名字和类型认，存下来。工具回给模型的那份不带这些。"""
     env = settings()
-    r = httpx.get(env["LOCAL_HELPER_URL"] + "/v1/memory/facts", params={"values": True}, headers={"Authorization": f"Bearer {env['LOCAL_HELPER_READ_TOKEN']}"}, timeout=10)
+    r = httpx.get(env["LOCAL_HELPER_URL"] + "/v1/memory/facts", params={"values": True}, headers={"Authorization": f"Bearer {env['LOCAL_HELPER_READ_TOKEN']}"}, timeout=10, trust_env=False)
     (RUN / "marks.json").write_text(json.dumps(orders.marks(r.raise_for_status().json()["facts"]), ensure_ascii=False))
 
 
@@ -277,18 +279,21 @@ def settings() -> dict:
 
 
 def post() -> None:
-    """还没送的按先后送进总账。"""
-    recs, n = rows("ledger.jsonl"), load("sent.json").get("n", 0)
-    if not recs[n:]:
+    """还没送的按先后送进总账。两个工具一起收尾时一个一个来（锁着 ledger.jsonl），一条不送两遍。"""
+    if not (RUN / "ledger.jsonl").exists():
         return
-    env = settings()
-    try:
-        Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10)).upload(recs[n:])
-    except httpx.TransportError as e:
-        raise Unsent(f"{env['LOCAL_HELPER_URL']} 连不上：{type(e).__name__}") from e
-    except UploadError as e:
-        raise Unsent(str(e)) from e
-    (RUN / "sent.json").write_text(json.dumps({"n": len(recs)}))
+    with (RUN / "ledger.jsonl").open() as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        recs, n, env = rows("ledger.jsonl"), load("sent.json").get("n", 0), settings()
+        if not recs[n:]:
+            return
+        try:
+            Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10, trust_env=False)).upload(recs[n:])
+        except httpx.TransportError as e:
+            raise Unsent(f"{env['LOCAL_HELPER_URL']} 连不上：{type(e).__name__}") from e
+        except UploadError as e:
+            raise Unsent(str(e)) from e
+        (RUN / "sent.json").write_text(json.dumps({"n": len(recs)}))
 
 
 def step(g: dict, state: str, **more) -> None:
@@ -912,8 +917,30 @@ def pasted(typed: str, prompt: str) -> str:
     return PASTE.sub(lambda m: blocks.pop(0) if blocks else m[0], typed)
 
 
+class NotOurs(Exception):
+    """$ERRAND_RUN 指的不是 ./do 建的文件夹。"""
+
+
+def ours() -> None:
+    """$ERRAND_RUN 要是 do 建的那种文件夹：就在 data/errand（LOCAL_HELPER_ERRAND_DIR）下面一层、不是符号链接、里面的 id.txt 写着它自己的名字。少一样就报错。"""
+    home, name = Path(settings().get("LOCAL_HELPER_ERRAND_DIR") or Path(__file__).resolve().parent.parent / "data/errand"), RUN / "id.txt"
+    why = ("是符号链接" if RUN.is_symlink() else f"不在 {home} 下面一层" if RUN.resolve().parent != home.resolve() else "里面没有 id.txt" if not name.is_file()
+           else "" if name.read_text() == RUN.resolve().name else "里面的 id.txt 写的不是它的名字")
+    if why:
+        raise NotOurs(f"{RUN} 不是 ./do 建的文件夹（{why}）。什么都没做，也没删。")
+
+
 def over(reason: str | None) -> None:
-    """这件事办完了：都进了总账就删掉这次的文件夹，没进去的留着，下次 ./do 起来时再来一遍。"""
+    """这件事办完了：都进了总账就删掉这次的文件夹，没进去的留着，下次 ./do 起来时再来一遍。
+    两个 ./do 一起起来会收同一个：锁着这个文件夹，只有先拿到的那个收，别的什么都不做。"""
+    try:
+        d = os.open(RUN, os.O_RDONLY)
+        fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)          # 进程结束时放开
+    except (FileNotFoundError, BlockingIOError):               # 已经收掉了；别人正在收
+        return
+    if not RUN.exists():                                       # 打开以后、锁上以前收掉的
+        return
+    ours()
     if rows("ledger.jsonl") and not (RUN / "over.json").exists():
         refused()
         judged(None, ask=False)                                # 最后一轮没判完的（中途退出）补一版，不叫模型
@@ -972,5 +999,12 @@ if __name__ == "__main__":
             over("没正常退出")
         except Unsent as e:
             sys.exit(f"上次办的事（{RUN.name}）还没记进总账：{e}")
+        except NotOurs as e:
+            sys.exit(str(e))
     else:
+        try:
+            ours()
+        except NotOurs as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)                                        # Qwen Code 只认 2 是拦下，别的退出码照样往下走
         main()
