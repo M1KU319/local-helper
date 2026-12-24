@@ -111,6 +111,7 @@ DAY, HALF_DAY, SECOND = timedelta(days=1), timedelta(hours=12), timedelta(second
 RANGE = re.compile(r"从?(.+?)(?:到|(?<![冬夏])至(?!今)|[~—–]+)(.+)")                 # 「A 到 B」
 DASH = re.compile("从?([^-]+)-([^-]+)")                                          # 「12 月 1-10 号」；「2026-12-01」有两道，不是
 _NO = r"(?:\d{1,2}|[一二两三四五六七八九十]{1,3})"
+DATED = re.compile(f"{_NO}[号日]")
 FEAST = "|".join(sorted({*phrase.FIXED, *phrase.MOVING}, key=len, reverse=True))
 
 
@@ -135,7 +136,7 @@ def _read(x: str, base: datetime) -> tuple[datetime, datetime] | None:
     （「2 月 30 号」）、认不出的：None。"""
     try:
         start, end = jionlp.parse_time(x.replace("的", ""), time_base=base, strict=True)["time"]
-    except ValueError:
+    except (ValueError, TypeError):                 # 「31 周以前至 30/12 点」：它自己拿 '-inf' 和数比
         return None
     if "inf" in (start, end) or "-inf" in (start, end):
         return None
@@ -156,10 +157,12 @@ def _read(x: str, base: datetime) -> tuple[datetime, datetime] | None:
     return a, b
 
 
-def _ends(x: str, base: datetime, a: datetime, b: datetime) -> datetime | None:
-    """「A 到 B」到什么时候为止：A 是 a 到 b，x 是 B 的说法。B 说全了是哪天的照它说的；只说周几、几号、几点的，是 A 往后最近的那一个：
-    「上周三到周五」的周五是上周五，「30 号到 2 号」的 2 号是下个月的，「昨晚十点到两点」的两点是今天凌晨。"""
+def _ends(x: str, base: datetime, head: str, a: datetime, b: datetime) -> datetime | None:
+    """「A 到 B」到什么时候为止：A 的说法是 head，是 a 到 b；x 是 B 的说法。B 说全了是哪天的照它说的；只说周几、几号、几点的，是 A 往后最近的那一个：
+    「上周三到周五」的周五是上周五，「30 号到 2 号」的 2 号是下个月的，「昨晚十点到两点」的两点是今天凌晨。两头是同一个周几、同一个号数的
+    （「上周三到周三」），B 是下一个。"""
     cycle, whole = _cycle(x), b - a >= DAY
+    again = b - a == DAY and any(rx.search(head) and rx.search(x) for rx in (THIS_WEEK, DATED))
     if whole and cycle == DAY:                      # 「上周到三点」：不知道是哪天的三点
         return None
     seen = b - SECOND if whole else a
@@ -170,7 +173,7 @@ def _ends(x: str, base: datetime, a: datetime, b: datetime) -> datetime | None:
         end = got[0] if CLOCK.search(x) and got[1] - got[0] > timedelta(minutes=1) else got[1]        # 「到四点」是到四点整
         unsure = cycle == DAY and CLOCK.search(x) and not PART.search(x) and not IN_24.search(x)
         for e in (end, end + HALF_DAY) if unsure else (end,):
-            if cycle is None or (e >= b if whole else e > a):
+            if cycle is None or (e > b if again else e >= b if whole else e > a):
                 return e
     return None
 
@@ -214,13 +217,17 @@ def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, date
     def span(k: int) -> tuple[datetime, datetime] | None:
         """往后数第 k 个 cycle 的那一段。"""
         got = _read(head, base + cycle * k if k else base)
-        b = got and (_ends(tail, base, *got) if tail else got[1])
+        b = got and (_ends(tail, base, head, *got) if tail else got[1])
         return (got[0], b) if b and got[0] < b else None
     if cycle == relativedelta(years=1) and past and not DONE.search(question) and (got := span(0)) and got[1] < base - timedelta(days=270):
         past = False
+    today, later = datetime.combine(base, datetime.min.time()), HALF_DAY if unsure else timedelta()
+
+    def his(a: datetime, b: datetime) -> bool:
+        """问过去的，取开始了的：「周四到周六」「24 号到 26 号」从今天起、后面几天还没到的不是，是上一个。"""
+        return a <= base and not (tail and a >= today and b > today + DAY) if past else b + later > base
     order = (0,) if cycle is None else (0, -1, -2) if past else (-1, 0, 1, 2) if head in phrase.MOVING and not tail else (0, 1, 2)       # 一月里说「大年三十」，它给的是明年的
-    later = HALF_DAY if unsure else timedelta()
-    a, b = next((x for k in order if (x := span(k)) and (cycle is None or (x[0] <= base if past else x[1] + later > base))), (None, None))
+    a, b = next((x for k in order if (x := span(k)) and (cycle is None or his(*x))), (None, None))
     if a is None:
         return None
     unsure = unsure and 1 <= a.hour <= 12
