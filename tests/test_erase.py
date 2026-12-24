@@ -195,7 +195,7 @@ def test_erase_a_time_range(env):
     scope = Scope(utc("2026-12-08T13:00:00"), utc("2026-12-08T13:05:00"))
     before = snapshot(env)
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, scope))
+        rep = erase.report(erase.plan(conn, scope, env.ctx.blobs))
     assert rep["records"] == {"health.sample": 1, "note": 1, "screen.elements": 1, "screen.frame": 5, "screen.message": 1,
                               "screen.ui_event": 1, "screen.video": 1}
     assert (rep["frames"], rep["images"], rep["videos"]) == (5, 1, {"reencoded": 1, "erased": 1, "frames_blacked": 4})
@@ -430,7 +430,7 @@ def test_erase_by_app_source_and_conversation(env, no_jpeg_copies):
                             ms("2026-12-09T00:30:00")))
     env.project()
     with env.pool.connection() as conn:
-        assert erase.report(erase.plan(conn, Scope(app="Claude", title="秘密计划")))["turns"] == {
+        assert erase.report(erase.plan(conn, Scope(app="Claude", title="秘密计划"), env.ctx.blobs))["turns"] == {
             "referencing": 1, "later": 0, "checks": 0, "erased": False}
     rep = erase.execute(env.pool, env.ctx.blobs, Scope(app="Claude", title="秘密计划", turns=True), by="测试", screenpipe=None)
     # 第 1 轮就引用了：整个对话（标题就是第一句话）一起删
@@ -581,7 +581,7 @@ def test_secretary_conversation_and_turns(env):
     env.project()
     scope = Scope(utc("2026-12-08T13:00"), utc("2026-12-08T13:05"), source="iphone:notes", turns=True)
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, scope))
+        rep = erase.report(erase.plan(conn, scope, env.ctx.blobs))
     assert rep["turns"] == {"referencing": 2, "later": 1, "checks": 1, "erased": True}
     rep = erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
     assert rep["records"] == {"audit.asked": 1, "audit.check": 1, "chat.message": 3, "chat.proactive": 1, "chat.reminder": 1,
@@ -624,14 +624,19 @@ def test_failures_leave_nothing_behind(env, monkeypatch):
     monkeypatch.undo()
     assert snapshot(env)[0] == before[0] and snapshot(env)[1] == before[1]
 
-    # 提交以后要动的文件：已经不在的算做完；批次按行原样筛
+    # 提交以后要动的文件：本来就不在的不算做完，报出来；上一次删到一半、已经删掉了的（dropping_at 有值）算
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls))
-    with env.pool.connection() as conn, conn.transaction():
-        conn.execute("INSERT INTO erase_files (key) VALUES ('blobs/00/00/' || repeat('0', 64)), ('inbox/2026/12/gone.jsonl')")
     env.project()
     finish(env)
     assert env.scalar("SELECT count(*) FROM erase_files WHERE done_at IS NULL") == 0
     assert not has_secret(stored(env))
+    with env.pool.connection() as conn, conn.transaction():
+        conn.execute("INSERT INTO erase_files (key, dropping_at) VALUES ('blobs/00/00/' || repeat('0', 64), NULL),"
+                     " ('blobs/11/11/' || repeat('1', 64), now()), ('inbox/2026/12/gone.jsonl', NULL)")
+    with env.pool.connection() as conn:
+        errors = dict(erase.finish_files(conn, env.ctx.blobs))
+        assert set(errors) == {"blobs/00/00/" + "0" * 64, "inbox/2026/12/gone.jsonl"} and all("没见过" in e for e in errors.values())
+        assert erase._pending(conn) == {"batches": 1, "videos": 0, "files": 1, "diary_days": 0, "errand_folders": 0}
 
 
 def test_projector_stops_on_an_erase_it_cannot_clear(env, monkeypatch):
@@ -1052,7 +1057,7 @@ def test_image_rules(env):
     # 微信的截图过 30 天删图：MP4 里那一格换成黑帧、自带的图删掉；字、描述都留着，同一段里 Claude 的帧还在
     env.ctx.erase_rules.write_text(RULE_FILE)
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, Scope(rules=erase.load_rules(env.ctx.erase_rules), now=rules_clock())))
+        rep = erase.report(erase.plan(conn, Scope(rules=erase.load_rules(env.ctx.erase_rules), now=rules_clock()), env.ctx.blobs))
     assert (rep["mode"], rep["frames"], rep["images"], rep["videos"], rep["files"]["count"], rep["records"]) == (
         "images", 2, 1, {"reencoded": 1, "erased": 0, "frames_blacked": 1}, 2, {})
     rules_clock.set("2026-12-09T14:00:00")
@@ -1092,6 +1097,33 @@ def test_image_rules(env):
     assert len(logs) == 2 and logs[1]["payload"]["records"] == {"screen.video": 1}    # 那一段只有这一帧：整段删
 
 
+def test_an_image_that_comes_back_is_deleted_again(env):
+    """照规则删过图的帧，改了字又带着图送来一次：图再删一次。以前那一版记着的还是那一次，总账的行只许写上一回。"""
+    rules, runs = Scope(rules=[erase.Rule("WeChat", 30)], now=utc("2026-12-09T12:00")), []
+    for text, color in (("旧的字", "blue"), ("改过的字", "red")):
+        env.w.upload([shot(env, "2026-11-01T10:05:00", "WeChat", "小王", text, color)])
+        env.project()
+        runs.append(erase.execute(env.pool, env.ctx.blobs, rules, by="测试", screenpipe=None)["seq"])
+    with env.pool.connection() as conn:
+        rows = conn.execute("SELECT payload->>'text' AS text, image_erased_by FROM records WHERE kind = 'screen.frame' ORDER BY seq").fetchall()
+    assert [(r["text"], r["image_erased_by"]) for r in rows] == [("旧的字", runs[0]), ("改过的字", runs[1])]
+    assert env.scalar("SELECT count(*) FROM record_blobs") == 0 and env.scalar("SELECT count(*) FROM blobs") == 0
+
+
+def test_a_segment_moved_twice_is_blackened_into_the_same_file(env):
+    """段里有删掉的帧，这一段又搬来两遍（书签退回去、重建过）：换了黑帧的文件每次都一模一样，只有一版。"""
+    old, kept = "2026-12-08T10:00:00", "2026-12-08T10:00:30"
+    env.w.upload([shot(env, old, "WeChat", "小王", "删掉的"), shot(env, kept, "Claude", "Claude", "留着的")])
+    env.project()
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc(old), utc("2026-12-08T10:00:10"), app="WeChat"), by="测试", screenpipe=None)
+    got = [env.w.upload([video(env, [(old, "red"), (kept, "lime")])]) for _ in range(2)]
+    assert [(r["new"], r["same"]) for r in got] == [(1, 0), (0, 1)]
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.video'") == 1
+    seq = seqs_by_ext(env, "screen.frame")[f"monitor_3-{ms(kept)}"]
+    env.project()
+    assert near(colors(image(env, seq).content)[0], LIME)
+
+
 def test_turns_only_the_segments_that_held_erased_frames(env):
     """带 --turns 按 App 删：只认真用过被删帧所在片段的问答。紧挨在前面、60 秒内结束的别的片段（Chrome 之后接着 WeChat）
     不算，引用它的问答不删。正在跑的一轮（touches_erased，片段这时已经重切了）也一样：用 Chrome 那段的照写。"""
@@ -1106,7 +1138,7 @@ def test_turns_only_the_segments_that_held_erased_frames(env):
     env.project()
     scope = Scope(utc("2026-12-08T10:00"), utc("2026-12-08T10:05"), app="WeChat", turns=True)
     with env.pool.connection() as conn:
-        assert erase.report(erase.plan(conn, scope))["turns"]["referencing"] == 1
+        assert erase.report(erase.plan(conn, scope, env.ctx.blobs))["turns"]["referencing"] == 1
     with env.pool.connection() as conn:
         since = erase.ledger_top(conn)
     rep = erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)

@@ -6,13 +6,14 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from test_secretary import JUDGE, Lh, uid
 from test_secretary_names import answers, judged, on_screen, seen
 
-from local_helper import dictionary, handfile
+from local_helper import dictionary, erase, handfile
 from local_helper.pseudonym import TEMPLATE, Codebook, Dictionary, DictionaryError, DictionaryText, Pseudonymizer, key, mark_short
 from local_helper.secretary import DECISION, SERVER, decisions, ledger
 from local_helper.secretary.client import follow
@@ -429,3 +430,24 @@ def test_strict_load_reports_bad_bytes(tmp_path):
         path.write_bytes(raw)
         with pytest.raises(DictionaryError):
             Dictionary.load(path)
+
+
+# ───────────── 彻底删除 ─────────────
+
+def test_an_erase_leaves_the_dictionary_to_him(lh, env):
+    """判断时看过的原文彻底删了：那条决定跟着删，词典里那一行和库里留着的那一份不动（文件是他的），这个名字照样换代号。他自己从文件里删了那一行：
+    库里那一份也跟着没有，不会再补回来。"""
+    path = judge(lh, env, "岑晚舟")
+    t = env.scalar("SELECT t_event FROM records WHERE source_id = 'iphone:notes'")
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes"), by="测试", screenpipe=None)
+    with env.pool.connection() as conn:                      # 屏幕描述是直接写进表里的，跟着那条笔记一起当成删了
+        conn.execute("DELETE FROM screen_descriptions")
+    assert judged(env) == []
+    lh.judge()
+    copy = lambda: env.scalar("SELECT text FROM dictionary_copy")      # noqa: E731
+    assert "- 岑晚舟\n" in path.read_text() and copy() == path.read_text()
+    assert "岑晚舟" not in said(lh, "岑晚舟在吗")[1]
+    path.write_text(path.read_text().replace("- 岑晚舟\n", ""))
+    for _ in range(2):
+        lh.judge()
+        assert "岑晚舟" not in path.read_text() and "岑晚舟" not in copy()

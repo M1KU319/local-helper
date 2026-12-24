@@ -294,7 +294,7 @@ Screenpipe 的每一帧发成一条 `screen.frame`，不带图：
   用它可以回 Screenpipe 取更多东西（比如 `/frames/{编号}/text`：每个词和它在屏幕上的位置）。
 - `trigger`：Screenpipe 为什么截这一张（`visual_change` 画面变了、`idle` 定时补一张、`click`、`key_press`、`manual` 等）。
 - `width`、`height`：截图的像素尺寸。截图还是 JPEG 时读 JPEG 文件头；搬的时候已经压进 MP4（搬运器停过 10 分钟以上）时读 MP4 的。
-- Screenpipe 扣下了截图的帧（见下面“隐私”）只记字：`width`、`height` 为 `null`，也不在任何 MP4 段里。
+- Screenpipe 扣下了截图的帧（见下面“隐私”）只记字：`width`、`height` 为 `null`，也不在任何 MP4 段里。图坏了、读不出来的也是 `null`。
 - 2026-12-08 22:23 以前搬的帧自己带着图（`blobs` 里一张 JPEG；20:14–20:22 试跑的 94 帧是 WebP）。
 - 截下 70 分钟还没压进 MP4 的帧（锁屏、睡眠时 Screenpipe 不压，或者压失败），搬运器再发一版，payload 不变，`blobs` 里一张 JPEG。
 - Screenpipe 不记 bundle id，记录里就没有。
@@ -325,7 +325,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - `video_chunk`：Screenpipe `video_chunks` 表里这一段的全部字段，原样。
 - `frames`：段里每一帧：`ext_id`（对上 `screen.frame`）、Screenpipe 的帧编号和时间、`offset_index`（在 MP4 里按解码顺序是第几帧，从 0 数）。
   某一帧带 `"erased": true`：这一帧在 MP4 里换成了黑帧（删除，见 [删除.md](删除.md)），MP4 是重新编码过的。
-- 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。
+- 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。一帧列在几段里的（同一批截图又压了一次），每段记一行，读图认编号最大的那段。
 - 改版时把 Screenpipe 里已有的 6 段都搬了，其中的帧文件库里 JPEG 和 MP4 各有一份。
 
 ### 1. 屏幕记录：Screenpipe + 搬运器
@@ -345,13 +345,22 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 - 新帧（`frames` 表里编号更大的）：取文字（`/frames/{编号}/context`），截图还是 JPEG 时取来（`/frames/{编号}`）只读宽高，发 `screen.frame`。
 - 写完的 MP4 段（`video_chunks` 表里编号更大、有帧指向的）：取 MP4（`/frames/preview-media/{段编号}`）和段里每一帧是第几帧，发 `screen.video`。
-  没帧指向、后面又有写完的段，是 Screenpipe 压失败留下的，跳过并在日志里记一句。
+  没帧指向、后面又有写完的段，是 Screenpipe 压失败留下的，跳过；对账里列出来。
 - 截下 70 分钟还是 JPEG 的帧：取 JPEG，同一帧再发一版 `screen.frame`。
 - 截下 2 分钟的帧：取它的界面元素（自己的，或者它指向的那一帧的），发 `screen.elements`。
 - 界面事件（截下 2 分钟后）、解析、解析出的条目、显示器排布：按编号一批一批发。
+- 一次解析的条目一页一页取完（`/raw_sql` 一次最多给 10,000 行），条数和表里对得上才算；一条记录放不下（512 KB）的，分成几条
+  `screen.semantic_run`，合起来是全部条目。别的记录放不下时，全文存成一个文件，记录里的长字截短、`cut` 是 `true`。
 - 书签（每张表搬到 Screenpipe 的第几行：`frame_id`、`video_chunk_id`、`jpeg_frame_id`、`elements_frame_id`、`ui_event_id`、
   `semantic_run_id`、`semantic_item_id`、`display_layout_id`）存在服务器上，和记录同时生效；Screenpipe 或服务器不在时等下一轮再搬。
   新加一项从 0 开始，第一次运行时把 Screenpipe 里还有的旧行全部补搬。只往后读，不碰 7 天以前的行。
+- 书签以前的每一行都有着落。取不出来、总账不收的那一行，书签停在它前面，后面的照搬，每一轮再试它：搬成了、或者 Screenpipe 那边没有了才划掉。
+  是哪一行、为什么，在 `local-helper status` 里 `mac:screen` 的 `stuck`。一张表整个搬不动，别的表照搬，日志里有一句。
+- 图读不出来不挡着字：宽高是 `null`，字照搬。
+- Screenpipe 的库重建过（编号从 1 重新数）：每张表从头搬。采集时间由那一行自己的时间算出来（带 JPEG 的那一版晚 70 分钟），总账认得出是同一版，不会多出来。
+- App 名是 `local-helper-test` 的不搬：秘书办事的考卷、测试用的窗口，里面全是编的。帧、元素、事件、解析都丢掉；和别的帧压在同一段 MP4 里的，那几帧换成黑帧。
+  它露在别的 App 的整屏截图里，搬运器认不出来，靠下面“隐私”里的 `--ignored-windows` 不录。
+- 连 Screenpipe 不走代理：电脑上开了代理，屏幕上的字也不经过它。
 - 编号和时间偶尔不同序：等 2 分钟、70 分钟的那几张表，碰到一行还没到时候就停在它前面，不跳过。
 - 已经压进 MP4 的帧不向 Screenpipe 要图：它从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数。
 
@@ -366,7 +375,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 | 开关 | 作用 | 现在 |
 |---|---|---|
-| `--ignored-windows` / `--included-windows` | 不录 / 只录某些 App 或窗口，写法 `App` 或 `App::标题` | 不录“密码”App（`Passwords::`）和“钥匙串访问”（`Keychain::`） |
+| `--ignored-windows` / `--included-windows` | 不录 / 只录某些 App 或窗口，写法 `App` 或 `App::标题` | 不录“密码”App（`Passwords::`）、“钥匙串访问”（`Keychain::`）和测试窗口（`local-helper-test::`） |
 | `--url-block` / `--url-allow` | 不录 / 只录某些网站 | 没设 |
 | `--ignore-incognito-windows` | 不录浏览器无痕窗口 | 开 |
 | `--use-pii-removal` | 去掉文字里的个人信息（具体去哪些没核实） | 开 |
@@ -547,7 +556,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 ### 5. 删除（服务器）
 
-代码在 `local_helper/erase.py`，表 `sql/011_erase.sql`、`sql/013_erase_files.sql`，用法和删不掉的地方见 [删除.md](删除.md)。
+代码在 `local_helper/erase.py`，表 `sql/011_erase.sql`、`sql/013_erase_files.sql`、`sql/025_late_writes.sql`，用法和删不掉的地方见 [删除.md](删除.md)。
 
 - Screenpipe 那边全部只留 7 天（`--retention-days 7 --retention-mode all`，2026-12-09 起）：帧、界面元素、界面事件、解析、图都删。删以前搬运器都已搬进总账（对账见第二节第 1 条）。
 - **彻底删除**（`local-helper erase range | conversation`，默认只预演，加 `--execute` 才删）：一段时间（可再限定来源、App）、屏幕上的一个对话、秘书的一个对话。

@@ -202,6 +202,14 @@ class Ids:
         return f"{PREFIX[kind]}{n}"
 
 
+@contextmanager
+def writing(conn: Connection) -> Iterator[None]:
+    """读了总账再写的一个事务：一开头就拿收件的锁，读和写之间没有哪一条被彻底删了（收件时补删的不拿 MEMORY_LOCK，erase.rerun）。"""
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        yield
+
+
 def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     """一批写进总账（调用方在 conn.transaction() 里）。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
@@ -430,7 +438,7 @@ def pull(files: Files, conn: Connection) -> dict[str, str | None]:
             if files.tell is None:
                 raise
             files.tell(f"memory_unreadable:{TYPE[kind]}", f"{e}。里面的改动我读不到，也没去动它：改好再存一次就行")
-    with conn.transaction():
+    with writing(conn):
         ids = Ids(conn)
         recs = [r for kind, text in texts.items() if text is not None for r in read_back(conn, kind, text, ids, t)]
         append(files, conn, recs)
@@ -567,7 +575,7 @@ def fill(files: Files, vision) -> None:
             with locked(files.pool) as conn:
                 pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
                 t = ledger.now_ms()
-                with conn.transaction():
+                with writing(conn):
                     for x in got:
                         e = mine.pop(x.get("id"), None) if isinstance(x, dict) else None
                         if e is None:
@@ -642,7 +650,7 @@ def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dic
     """先读回文件，再写 recs(conn, t) 给的（编号，要写的），再重写文件。返回那一条现在的样子。"""
     with locked(files.pool) as conn:
         pull(files, conn)
-        with conn.transaction():
+        with writing(conn):
             mid, out = recs(conn, ledger.now_ms())
             append(files, conn, out)
             e = head(conn, kind_of(mid), mid)
@@ -661,7 +669,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
     kind = kind_of(mid)
     with locked(files.pool) as conn:
         pull(files, conn)
-        with conn.transaction():
+        with writing(conn):
             e = find(conn, mid)
             if e["status"] != "active":
                 return e, None
@@ -671,7 +679,6 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
             recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t) for o in back]
             c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in back]},
                                       reason)
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
             if check is not None:
                 check(conn)
             append(files, conn, recs + ([c] if c else []))

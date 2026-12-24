@@ -525,6 +525,36 @@ def test_a_line_with_odd_line_breaks_stays_one(memo):
 
 # ───────────── 删除 ─────────────
 
+@pytest.mark.parametrize("who", ["读回", "App 里改", "App 里去掉", "撤销"])
+def test_an_erase_waits_for_a_write_that_has_read(memo, monkeypatch, who):
+    """收件时补删不拿记忆的锁：总账已经读了、还没写的时候它来了，等写完再删，删掉的那句不会又写回去一版。"""
+    memo.say("妈妈叫王芳")
+    memo.say("住在曼城")
+    real, jobs = memory.append, []
+
+    def slow(files, conn, recs):
+        if recs and not jobs:                        # 删的是他在那个对话里说的那几版，编号不进拒收名单
+            jobs.append(threading.Thread(target=erase.execute, args=(memo.env.pool, memo.env.ctx.blobs, erase.Scope(conversation="c1")),
+                                         kwargs={"by": "测试", "screenpipe": None}))
+            jobs[0].start()
+            jobs[0].join(1)
+        return real(files, conn, recs)
+    monkeypatch.setattr(memory, "append", slow)
+    if who == "读回":
+        memo.save(re.sub(r"(?m)^- 妈妈叫王芳 .*\n", "", memo.about.read_text()))
+        memo.sync()
+    elif who == "撤销":
+        memory.undo(memo.files, "f1", {"by": "undo", "device_id": "dev_test"}, {"by": "app", "device_id": "dev_test"})
+    else:
+        memory.edit(memo.files, "f1", "妈妈叫王芳，生日是 3 月 5 日" if who == "App 里改" else None, APP)
+    jobs[0].join(20)
+    his = ["妈妈叫王芳，生日是 3 月 5 日"] if who == "App 里改" else []              # 他亲手写的那一版是他的，留着
+    left = memo.env.scalar("SELECT coalesce(json_agg(payload->>'line'), '[]') FROM records WHERE kind IN ('chat.fact', 'chat.habit') AND erased_by IS NULL")
+    assert not jobs[0].is_alive() and left == his
+    memo.sync()
+    assert list(memo.in_file().values()) == his
+
+
 def test_erase_clears_the_table(memo):
     """彻底删一条：表里它的编号和摘要也没了；开着的旧的一份再存盘，删掉的不回来，别的照常。"""
     for x in ("妈妈叫王芳", "住在曼城"):

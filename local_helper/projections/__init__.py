@@ -4,7 +4,9 @@
   · 平时：只处理新增的记录；写目标存储和推进位置在同一个事务里，不重不漏。
   · 版本号变了、指纹变了（比如换了向量模型），或执行 `local-helper replay 名字`：清空自己的存储，从日志开头重放。
   · 新增一种存储：写一个新的投影器并登记进 REGISTRY，它会自动从头补齐。
-  · 外部服务暂时用不了（比如向量模型的机器关了）：位置不动，原因记在 projections.last_error，稍后重试。
+  · 各投影器轮着来，一次一批：一个落后很多、出了错，别的照常（run_all）。
+  · 外部服务暂时用不了（比如向量模型的机器关了），或者整批出错：它的位置不动，原因记在 projections.last_error，稍后重试。
+  · 有一条投不出来：记进 projection_errors，往下走；它以前的版本投影出来的清掉（_failed）。
   · 总账以外的输入变了（比如新写好一条看图描述、一条总结）：往 projection_touches 里写“某个投影器重算某个 10 分钟”
     （touch），那个投影器下一轮和新记录一起处理。
   · 慢的后台活（比如调看图模型）：投影器给一个 worker，常驻运行时单开一个线程跑，不挡别的投影器；
@@ -13,6 +15,8 @@
     清不掉就停在这条上报错（last_error），不跳过。删掉的版本不算当前版本。
 
 投影的对象永远是一条记录的“当前版本”（采集时间最新的那版）；投影器可以只认某些版本（keep），不认的不算。
+边收边投影和从空的重放，结果要一样（tests/test_projection_replay.py 拿随机的一串记录对）：所以投影出来的东西只由总账现在的样子定，
+不由记录来的先后、分批定；几条记录抢同一个位置的，由编号定谁占。
 """
 
 from __future__ import annotations
@@ -32,14 +36,28 @@ from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore, blob_key
 from ..embedder import Embedder
+from ..errors import where
 from ..ingest import ERASE
 from ..vision import Vision
 
 log = logging.getLogger("local_helper.projections")
 
 
+_BLOB = "sha256, role, name, mime"       # 一条记录引用的文件，取的时候也按它排：几个里挑头一个时，每次挑的是同一个
+
+
 class RetryLater(Exception):
     """暂时性失败（比如外部接口不通）：这一批整体回滚，位置不动，稍后重试。"""
+
+
+def why(e: BaseException) -> str:
+    """为什么停下，写进 last_error、state.error 和日志：RetryLater 是我们自己写的话，照写；别的只写 where。"""
+    return _text(str(e)) if isinstance(e, RetryLater) and str(e) else where(e)
+
+
+def _text(s: str) -> str:
+    """异常的文字里可能有数据库存不了的字（空字符、半个字）。"""
+    return s.replace("\0", "").encode("utf-8", "replace").decode()[:2000]
 
 
 @dataclass
@@ -49,6 +67,7 @@ class Ctx:
     vision: Vision | None = None
     diary: Path | None = None       # 每天的总结写成文件放在这里（docs/总结），见 projections/summary.py
     erase_rules: Path | None = None  # 只删图的规则（docs/删除规则.md），后台每天照着做一次，见 erase.py
+    errands: Path | None = None     # 办的事每一次的文件夹放在这里（data/errand），删掉的由 erase.py 的后台活接着删
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
     dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
 
@@ -61,6 +80,7 @@ class Projector:
     version: int = 1
     tables: tuple[str, ...] = ()
     batch_size: int = 500        # 一个事务处理多少条日志
+    own_errors: bool = True      # projection_errors 里它名下的只有投影时记的。看图描述、总结的由后台活按段记，投影时不动它们
 
     def enabled(self, ctx: Ctx) -> bool:
         return True
@@ -94,6 +114,9 @@ class Projector:
     def discard(self) -> None:
         """丢掉攒着但还没写的行。"""
 
+    def committed(self, conn: Connection, ctx: Ctx) -> None:
+        """一批提交以后调（conn 空着）：数据库以外的东西在这里写（日记文件），不在事务里写。"""
+
     def touch(self, source_id: str, bucket: datetime) -> None:
         """把这个来源从 bucket 起的 10 分钟记下来，flush 时重算（projection_touches 来的）。"""
         raise NotImplementedError
@@ -111,29 +134,57 @@ class Projector:
 
 
 def _apply(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, multi: bool) -> None:
-    if not p.wants(rec) or not p.keep(cur, rec):
-        return
+    """只有一个版本的直接投。有几个版本的，只要有一版是它要的，就先清掉这条以前投影出来的，再看现在的当前版本要不要：
+    新的一版可能没有数值了、删了、换了种形状，光看新的一版要不要，以前的就留在那里冒充现在的。"""
     if not multi:
-        if not rec["gone"]:
+        if not rec["gone"] and p.wants(rec) and p.keep(cur, rec):
             p.project(ctx, cur, rec)
         return
-    _refresh(ctx, cur, p, rec)
+    versions = _versions(cur, rec)
+    if any(p.wants(v) for v in versions):
+        _refresh(ctx, cur, p, rec, versions)
 
 
-def _refresh(ctx: Ctx, cur: Cursor, p: Projector, rec: dict) -> None:
-    """这条记录（所有版本）以前投影出来的清掉，再投它现在的当前版本：没删的（erase.py）版本里采集时间最新的那版。"""
-    versions = [v for v in cur.execute(
-        "SELECT * FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
-        " ORDER BY t_captured DESC, seq DESC",
-        (rec["source_id"], rec["kind"], rec["ext_id"]),
-    ).fetchall() if p.keep(cur, v)]
+def _versions(cur: Cursor, rec: dict) -> list[dict]:
+    """这条记录的所有版本，采集时间最新的在前。"""
+    return cur.execute("SELECT * FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
+                       " ORDER BY t_captured DESC, seq DESC", (rec["source_id"], rec["kind"], rec["ext_id"])).fetchall()
+
+
+def _refresh(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, versions: list[dict]) -> None:
+    """这条记录（所有版本）以前投影出来的清掉，再投它现在的当前版本：没删的（erase.py）版本里采集时间最新的那版。
+    做成了，以前投不出来记下的错也清掉。"""
+    versions = [v for v in versions if p.keep(cur, v)]
     head = next((v for v in versions if v["erased_by"] is None), None)
     p.clear(cur, head or rec, [v["seq"] for v in versions])
+    _clear_errors(cur, p, versions)
     if head and not head["gone"] and p.wants(head):
-        head["blobs"] = cur.execute(
-            "SELECT sha256, role, name, mime FROM record_blobs WHERE record_seq = %s", (head["seq"],)
-        ).fetchall()
+        head["blobs"] = cur.execute(f"SELECT {_BLOB} FROM record_blobs WHERE record_seq = %s ORDER BY {_BLOB}", (head["seq"],)).fetchall()
         p.project(ctx, cur, head)
+
+
+def _clear_errors(cur: Cursor, p: Projector, versions: list[dict]) -> None:
+    if p.own_errors:
+        cur.execute("DELETE FROM projection_errors WHERE name = %s AND record_seq = ANY(%s)", (p.name, [v["seq"] for v in versions]))
+
+
+def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> None:
+    """这条投不出来：记在它的当前版本上。以前的版本投影出来的清掉，不留着冒充现在的（从头重放也是没有）。"""
+    versions = [v for v in _versions(cur, rec) if p.keep(cur, v)]
+    head = next((v for v in versions if v["erased_by"] is None), rec)
+    if len(versions) > 1:
+        try:
+            with cur.connection.transaction():
+                p.clear(cur, head, [v["seq"] for v in versions])
+                p.flush(cur, ctx)
+        except RetryLater:
+            p.discard()
+            raise
+        except Exception:  # noqa: BLE001  清的时候要重算的那一片也算不出来：留着，错已经记下
+            p.discard()
+        _clear_errors(cur, p, versions)
+    cur.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
+                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], _text(f"{type(e).__name__}: {e}")))
 
 
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
@@ -142,7 +193,7 @@ def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
     reindex：同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的）。"""
     for r in cur.execute("SELECT DISTINCT ON (source_id, kind, ext_id) * FROM records WHERE erased_by = %s"
                          " ORDER BY source_id, kind, ext_id, seq", (erase["seq"],)).fetchall():
-        _refresh(ctx, cur, p, r)
+        _refresh(ctx, cur, p, r, _versions(cur, r))
     for seq in erase["payload"].get("reindex", []):
         rec = cur.execute("SELECT * FROM records WHERE seq = %s", (seq,)).fetchone()
         _apply(ctx, cur, p, rec, True)
@@ -183,6 +234,7 @@ def _reset_if_changed(conn: Connection, ctx: Ctx, p: Projector, fp: str) -> None
 
 def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = None) -> int:
     """处理一批记录，返回这次推进了多少条。"""
+    p.discard()             # 上一批失败时攒着没写的不带过来：这之间可能删过东西（erase.py）
     limit = limit or p.batch_size
     fp = p.fingerprint(ctx)  # 可能要问一下外部服务，所以放在事务外面
     _reset_if_changed(conn, ctx, p, fp)
@@ -207,7 +259,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
 
         by_seq: dict[int, list] = {}
         for b in cur.execute(
-            "SELECT record_seq, sha256, role, name, mime FROM record_blobs WHERE record_seq = ANY(%s)",
+            f"SELECT record_seq, {_BLOB} FROM record_blobs WHERE record_seq = ANY(%s) ORDER BY {_BLOB}",
             (seqs,),
         ):
             by_seq.setdefault(b["record_seq"], []).append(b)
@@ -239,6 +291,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                     for t in touches:
                         p.touch(t["source_id"], t["bucket"])
                     p.flush(cur, ctx)
+            failed: dict[str, int] = {}      # 出错的地方 → 这一批里几条
             for r in recs:
                 try:
                     with conn.transaction():
@@ -250,13 +303,11 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                 except Exception as e:  # noqa: BLE001
                     p.discard()
                     if r["kind"] == ERASE:     # 删掉的内容不能留在投影里：停在这条删除记录上，直到清掉
-                        raise RetryLater(f"清不掉删除记录 {r['seq']}：{type(e).__name__}: {e}") from e
-                    log.exception("投影器 %s 处理记录 %s 失败", p.name, r["seq"])
-                    cur.execute(
-                        "INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
-                        " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()",
-                        (p.name, r["seq"], f"{type(e).__name__}: {e}"[:2000]),
-                    )
+                        raise RetryLater(f"清不掉删除记录 {r['seq']}：{where(e)}") from e
+                    failed[where(e)] = failed.get(where(e), 0) + 1
+                    _failed(ctx, cur, p, r, e)
+            for at, n in failed.items():
+                log.error("投影器 %s：%d 条投不出来，记进 projection_errors：%s", p.name, n, at)
         if recs:
             cur.execute("UPDATE projections SET cursor_seq = %s, updated_at = now() WHERE name = %s",
                         (seqs[-1], p.name))
@@ -270,7 +321,7 @@ def _note_error(pool: ConnectionPool, p: Projector, error: str | None) -> None:
             conn.execute(
                 "INSERT INTO projections (name, version, last_error, last_error_at) VALUES (%s, %s, %s, now())"
                 " ON CONFLICT (name) DO UPDATE SET last_error = EXCLUDED.last_error, last_error_at = now()",
-                (p.name, p.version, error[:2000]))
+                (p.name, p.version, error))
         else:
             conn.execute("UPDATE projections SET last_error = NULL, last_error_at = NULL"
                          " WHERE name = %s AND last_error IS NOT NULL", (p.name,))
@@ -280,42 +331,70 @@ def run_all(pool: ConnectionPool, ctx: Ctx, projectors: Iterable[Projector] | No
             limit: int | None = None, backoff: dict | None = None) -> dict[str, int]:
     """把所有启用的投影器追到日志末尾。返回每个投影器这次处理的条数。
 
-    backoff：常驻运行时传一个字典进来。某个投影器暂时失败后，隔 5 秒、10 秒……最多 5 分钟再试，
-    不让日志刷屏，也不一直敲一台关着的机器。
+    一轮里每个投影器各做一批，轮着来，直到谁都没有做满一批：一个落后很多（重放、补齐），别的照样跟得上新来的记录。
+    一个出了错（不管什么错）：原因记进 last_error，只停它自己。
+    backoff：常驻运行时传一个字典进来。出错的隔 5 秒、10 秒……最多 5 分钟再试，不让日志刷屏，也不一直敲一台关着的机器；
+    到了时候，别的还没追完也试。不传（一次跑完的命令、入口、测试）：出错的这次不再试，别的都追完以后，不是暂时的错照样抛出来。
     """
     from .registry import REGISTRY
 
+    projectors = list(projectors or REGISTRY)
     done: dict[str, int] = {}
-    for p in projectors or REGISTRY:
-        if not p.enabled(ctx):
-            continue
-        if backoff is not None and backoff.get(p.name, (0.0, 0.0))[0] > time.monotonic():
-            continue
-        n_max = limit or p.batch_size
-        total, error = 0, None
-        while True:
+    stopped: set[str] = set()
+    fine: set[str] = set()
+    first: Exception | None = None
+    more = True
+    while more:
+        more = False
+        for p in projectors:
+            if p.name in stopped or (backoff is not None and p.name in backoff and backoff[p.name].due > time.monotonic()):
+                continue
+            n_max = limit or p.batch_size
             try:
+                if not p.enabled(ctx):
+                    continue
+                done.setdefault(p.name, 0)
                 with pool.connection() as conn:
                     n = run_projector(conn, ctx, p, n_max)
-            except RetryLater as e:
-                error = str(e) or type(e).__name__
-                break
-            total += n
-            if n < n_max:
-                break
-        _note_error(pool, p, error)
-        if error is None:
-            if backoff is not None:
-                backoff.pop(p.name, None)
-        else:
-            wait = 0.0
-            if backoff is not None:
-                wait = min(max(backoff.get(p.name, (0.0, 0.0))[1] * 2, 5.0), 300.0)
-                backoff[p.name] = (time.monotonic() + wait, wait)
-            log.warning("投影器 %s 暂时停下%s：%s", p.name,
-                        f"，{wait:.0f} 秒后再试" if wait else "", error)
-        done[p.name] = total
+                    p.committed(conn, ctx)
+            except Exception as e:  # noqa: BLE001
+                fine.discard(p.name)
+                _note_error(pool, p, why(e))
+                if backoff is None:
+                    stopped.add(p.name)
+                    first = first or (None if isinstance(e, RetryLater) else e)
+                _stop(p, e, backoff)
+                continue
+            if p.name not in fine:
+                fine.add(p.name)
+                _note_error(pool, p, None)
+                if backoff is not None:
+                    backoff.pop(p.name, None)
+            done[p.name] += n
+            more = more or n >= n_max
+    if first:
+        raise first
     return done
+
+
+@dataclass
+class Backoff:
+    due: float       # 什么时候再试（time.monotonic）
+    wait: float
+    error: str       # 上次为什么停下
+
+
+def _stop(p: Projector, e: Exception, backoff: dict | None) -> None:
+    """定下隔多久再试，写日志。不是暂时的错，同一个只写一次。"""
+    was, wait = (backoff or {}).get(p.name), 0.0
+    if backoff is not None:
+        wait = min(max(was.wait * 2 if was else 0.0, 5.0), 300.0)
+        backoff[p.name] = Backoff(time.monotonic() + wait, wait, why(e))
+    after = f"，{wait:.0f} 秒后再试" if wait else ""
+    if isinstance(e, RetryLater):
+        log.warning("投影器 %s 暂时停下%s：%s", p.name, after, why(e))
+    elif was is None or was.error != why(e):
+        log.error("投影器 %s 出错停下%s：%s", p.name, after, why(e))
 
 
 def touch(cur: Connection | Cursor, names: Iterable[str], source_id: str, bucket: datetime) -> None:
@@ -343,23 +422,33 @@ def save_state(conn: Connection, p: Projector, state: dict) -> None:
 
 
 def _work(pool: ConnectionPool, p: Projector, step: Callable[[], float]) -> None:
-    """后台活的线程：一直调 step()。出错记进 state.error，隔 5 秒、10 秒……最多 5 分钟再试。"""
-    wait_err = 0.0
+    """后台活的线程：一直调 step()。出错记进 state.error，隔 5 秒、10 秒……最多 5 分钟再试；同一个错只写一次日志。
+    错记不进去（比如数据库断了）也接着试：这个线程停了，没有别的东西再把它拉起来。"""
+    wait_err, said, noted = 0.0, None, True          # noted：state 里可能还留着错（上次运行留下的也算），做成一次就清掉
     while True:
         try:
             wait = step()
-            if wait_err:
-                with pool.connection() as conn:
-                    save_state(conn, p, {**load_state(conn, p.name), "error": None, "error_at": None})
-            wait_err = 0.0
+            if noted:
+                _note_work(pool, p, None)
+            wait_err, said, noted = 0.0, None, False
         except Exception as e:  # noqa: BLE001
             wait_err = min(max(wait_err * 2, 5.0), 300.0)
-            wait = wait_err
-            log.exception("投影器 %s 的后台活出错，%.0f 秒后再试", p.name, wait)
-            with pool.connection() as conn:
-                save_state(conn, p, {**load_state(conn, p.name), "error": f"{type(e).__name__}: {e}"[:2000],
-                                     "error_at": datetime.now().astimezone().isoformat()})
+            wait, noted = wait_err, True
+            if why(e) != said:
+                said = why(e)
+                log.error("投影器 %s 的后台活出错，%.0f 秒后再试：%s", p.name, wait, said)
+            try:
+                _note_work(pool, p, said)
+            except Exception as err:  # noqa: BLE001
+                log.error("投影器 %s 的后台活出的错记不进库：%s", p.name, where(err))
         time.sleep(wait)
+
+
+def _note_work(pool: ConnectionPool, p: Projector, error: str | None) -> None:
+    with pool.connection() as conn:
+        state = load_state(conn, p.name)
+        if error or state.get("error"):
+            save_state(conn, p, {**state, "error": error, "error_at": datetime.now().astimezone().isoformat() if error else None})
 
 
 def watch(pool: ConnectionPool, ctx: Ctx, dsn: str, poll_seconds: float = 5.0) -> None:
@@ -375,11 +464,15 @@ def watch(pool: ConnectionPool, ctx: Ctx, dsn: str, poll_seconds: float = 5.0) -
             threading.Thread(target=_work, args=(pool, p, step), name=p.name, daemon=True).start()
             log.info("投影器 %s 的后台活开始运行", p.name)
     backoff: dict = {}
+    said = None
     while True:
         try:
             run_all(pool, ctx, backoff=backoff)
-        except Exception:  # noqa: BLE001
-            log.exception("投影器这一轮出错")
+            said = None
+        except Exception as e:  # noqa: BLE001  单个投影器的错 run_all 自己记；走到这里的是连记都记不进去（数据库断了）
+            if why(e) != said:
+                said = why(e)
+                log.error("投影器这一轮出错：%s", said)
             time.sleep(poll_seconds)
         for _ in listen.notifies(timeout=poll_seconds, stop_after=1):
             pass

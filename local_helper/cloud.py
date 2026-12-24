@@ -3,6 +3,7 @@
 换一家只改 .env 里的三项：LOCAL_HELPER_CLOUD_URL（OpenAI 格式的根，…/chat/completions 的上一级）、
 LOCAL_HELPER_CLOUD_MODEL、LOCAL_HELPER_CLOUD_KEY。出错原样报出来，不重试、不换别家。
 点停止（abort.py）：马上断开连接；每个请求都新建连接（Connection: close），断得到。
+地址必须是 https：系统开着代理时照它走，代理只看到连的是哪台。只有 http://127.0.0.1（联调、测试的假云端）例外，直连。
 """
 
 from __future__ import annotations
@@ -23,8 +24,11 @@ class CloudError(Exception):
 class Cloud:
     def __init__(self, url: str, model: str, key: str, *, transport: httpx.BaseTransport | None = None):
         self.url, self.model = url.rstrip("/"), model
+        u = httpx.URL(url)
+        if u.scheme != "https" and (u.scheme, u.host) != ("http", "127.0.0.1"):
+            raise ValueError(f"云端的地址要是 https：{url}（.env 的 LOCAL_HELPER_CLOUD_URL）")
         self._http = httpx.Client(headers={"Authorization": f"Bearer {key}", "Connection": "close"}, transport=transport,
-                                  timeout=httpx.Timeout(120.0, connect=10.0))
+                                  timeout=httpx.Timeout(120.0, connect=10.0), trust_env=u.scheme == "https")
 
     def stream(self, messages: list[dict], usage: dict, state: dict, abort: Abort | None = None) -> Iterator[str]:
         """一块一块吐出回答的文字；云端报的 token 数写进 usage。

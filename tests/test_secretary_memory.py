@@ -366,7 +366,7 @@ def test_erasing_a_conversation_takes_only_what_came_from_there(lh, env):
     lh.wait(lambda: heads(env)["f1"]["values"] is not None)
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, erase.Scope(conversation=a)))
+        rep = erase.report(erase.plan(conn, erase.Scope(conversation=a), env.ctx.blobs))
     assert rep["memory"] == {"gone": 1, "kept": 1}
     assert "记住的事：1 条跟着删掉；1 条只删从这里来的版本，你亲手改过的那一版留着" in erase.text(rep)
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=a), by="测试", screenpipe=None,
@@ -398,7 +398,7 @@ def test_erase_one_entry_by_id(lh, env):
     say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, erase.Scope(memory="f2")))
+        rep = erase.report(erase.plan(conn, erase.Scope(memory="f2"), env.ctx.blobs))
     assert rep["memory"] == {"gone": 1, "kept": 1} and "范围：秘书记住的一条 f2" in erase.text(rep)
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="f2"), by="测试", screenpipe=None,
                   memory_files=lh.app.memory_files())

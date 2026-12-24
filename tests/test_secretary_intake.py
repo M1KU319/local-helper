@@ -137,7 +137,7 @@ def test_slots_come_back(lh, monkeypatch):
         async def receive():
             await asyncio.sleep(60)
         body = {"conversation_id": conv, "message_id": mid, "text": "半路断了"}
-        t = asyncio.ensure_future(lh.app.do_messages(server.Caller(c.device_id, "ios", "", b""), None, body, receive))
+        t = asyncio.ensure_future(lh.app.do_messages(server.Caller(c.device_id, "ios", "", b"", server.Listener()), None, body, receive))
         await asyncio.to_thread(came.wait, 10)
         t.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -256,6 +256,20 @@ def test_a_message_written_offline_counts_from_when_he_wrote_it(lh):
     assert post(c, conv, mid, "明天上午九点提醒我交报告", written_ms=wrote)[1]["type"] == "done" and messages(lh) == 1
 
 
+def test_a_question_written_offline_is_looked_up_from_when_he_wrote_it(lh):
+    """断着网问的“昨天”，过了两天才到：查的是他问的那天的昨天，写给模型的“现在”也是那时，这一轮的时刻也是。"""
+    lh.cloud.answers.append(["没做什么。"])
+    c, conv, wrote = lh.client(), uid(), ledger.now_ms() - 50 * HOUR
+    then = datetime.fromtimestamp(wrote / 1000, when.zone("Asia/Tokyo"))
+    day = datetime.combine(then.date() - timedelta(days=1), clock(0), then.tzinfo)
+    lh.local.span = [f"{x:%Y-%m-%dT%H:%M}" for x in (day, day + timedelta(days=1))]
+    assert post(c, conv, uid(), "我昨天做了什么", tz="Asia/Tokyo", written_ms=wrote)[1]["type"] == "done"
+    r = lh.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND payload->>'status' = 'done'")
+    assert (datetime.fromisoformat(r["plan"]["from"]), datetime.fromisoformat(r["plan"]["to"])) == (day, day + timedelta(days=1))
+    assert f"{then:%Y-%m-%d %H} 点" in lh.cloud.bodies[0]["messages"][0]["content"]
+    assert lh.scalar("SELECT round(extract(epoch FROM t_event) * 1000) FROM records WHERE kind = 'gateway.turn' LIMIT 1") == wrote
+
+
 @pytest.mark.parametrize("early, used", [(None, False), (59_000, False), (-5 * HOUR, False), (61_000, True), (400 * 24 * HOUR, True)])
 def test_when_the_written_time_is_used(lh, early, used):
     """早一分钟以上才算断网攒着的；差得不多、比现在还晚（手机的钟快了）、没带：算收到的时刻。"""
@@ -360,7 +374,8 @@ def test_recovery_cli(lh, env, tmp_path, capsys, monkeypatch, step):
         assert env.scalar("SELECT count(*) FROM chat_turns WHERE status IS NULL OR status NOT IN ('done', 'failed')") == 0
         with env.pool.connection() as conn:
             (r,) = gateway.list_turns(conn, conversation=conv)
-        want = {"conversation", "turn", "status", "error", "error_code", "question", "asked_by", "cloud_called", "codes", "models", "usage", "took_ms"}
+        want = {"conversation", "turn", "status", "error", "error_code", "question", "asked_by", "cloud_called", "codes", "models", "usage", "took_ms",
+                "missing", "freshness", "note_lines"}
         assert want <= r.keys() and cli._brief(r)["error"] == "interrupted" and r["models"].keys() == {"local", "cloud"}
         monkeypatch.setenv("LOCAL_HELPER_DSN", again.settings.dsn)
         assert cli.main(["turns", "-c", conv]) in (0, None)
