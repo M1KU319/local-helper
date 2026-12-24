@@ -15,7 +15,7 @@ from test_errand_ledger import RUN, do_it, ledger, read_all  # noqa: F401 ——
 from test_errand_ledger import lh as errand_lh  # noqa: F401 —— fixture
 from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, uid
 from test_secretary_erase import holding, turn, unanswered
-from test_secretary_learn import corrs, fill_rules, head, learns, lh, read, remind, talk  # noqa: F401 —— fixture
+from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, talk  # noqa: F401 —— fixture
 from test_secretary_memory import ask, explain, fact, found, habit, heads, say
 from test_secretary_names import judged, seen
 from test_secretary_proactive import inferred, proactive
@@ -91,9 +91,14 @@ def test_the_turn_where_he_said_it_again_forgets_it_too(lh, env, tmp_path):     
     assert "不吃辣" in turn(env, b, 1)["local_note"] and "以前就记着" not in turn(env, b, 1)["local_note"]
 
 
-def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path):           # noqa: F811
-    """在对话里撤销过，再彻底删：认改动的留底、备注、发出去的全文、后面一轮抄着的历史里都没有它；那一轮他说的话、回答不动。"""
-    c = lh.client()
+@pytest.mark.parametrize("older", [False, True])
+def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path, monkeypatch, older):         # noqa: F811
+    """在对话里撤销过，再彻底删：认改动的留底、备注、发出去的全文、后面一轮抄着的历史里都没有它；那一轮他说的话、回答不动。
+    older：总账里有的留底没写撤销的是哪几条，照更正记录找到那一轮。"""
+    c, write = lh.client(), lh.app.write
+    if older:
+        monkeypatch.setattr(lh.app, "write", lambda recs, **kw: write(
+            [{**r, "payload": {k: v for k, v in r["payload"].items() if k != "memory_ids"}} for r in recs], **kw))
     conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
     talk(lh, c, conv, "刚才那条记错了，撤掉", UNDO)
     ask(lh, c, "今天天气怎么样", conv)
@@ -106,7 +111,7 @@ def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path):          
     two = turn(env, conv, 2)
     assert (two["question"], two["answer"], two["status"], two["local_note"]) == (was["question"], was["answer"], "done", None)
     kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND erased_by IS NULL ORDER BY seq DESC LIMIT 1")
-    assert kept["memory_ids"] == ["f1"] and [set(x) for x in kept["made"]] == [{"id"}] and kept["erased"]
+    assert kept.get("memory_ids") == (None if older else ["f1"]) and [set(x) for x in kept["made"]] == [{"id"}] and kept["erased"]
 
 
 def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path):                  # noqa: F811
@@ -196,6 +201,20 @@ def test_a_choice_the_model_made_by_a_habit_goes_with_it(lh, env, tmp_path):    
     assert head(env, rid)["status"] == "active"
 
 
+def test_a_choice_made_by_the_line_he_rewrote_stays(lh, env, tmp_path):          # noqa: F811
+    """说过一条习惯，后来他在 App 里改了一句，照改后的定过一处：删说它的那个对话，只有原来那一句没了；引着改后那一句的决定不动。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "记住我的一个习惯", [habit(f"去{WORD}以前问我一声")])
+    line = "面试完都要问我一声结果"
+    c.rewrite("h1", line)
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "habit": "h1"}]}
+    ask(lh, c, "明天面试")
+    rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
+    wipe(lh, conversation=conv)
+    nowhere(lh, tmp_path)
+    assert heads(env)["h1"]["line"] == line and sum(line in d["why"] for d in c.decisions(reminder_id=rid)["decisions"]) == 2
+
+
 @pytest.mark.parametrize("scope", ["memory", "conversation"])
 def test_a_name_judged_by_it_goes_with_it(lh, env, tmp_path, scope):             # noqa: F811
     """看着「关于我」里那一句认定是隐私的名字：那条决定引着那一句，删这一条、删说它的那个对话都跟着删。"""
@@ -227,6 +246,23 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
     wipe(lh, memory="h1")
     nowhere(lh, tmp_path, line)
     assert len(corrs(env)) == 2
+
+
+@pytest.mark.parametrize("answer", [None, "no"])
+def test_a_question_with_the_same_words_goes_with_it(lh, env, tmp_path, answer):         # noqa: F811
+    """问过「以后都这样吗」，没答、答了不是，他自己写下了一字不差的一句：彻底删它，问过的那一句也跟着删。问的是别的话：不动。"""
+    c, line, other = lh.client(), "面试的事不用跟进", "合同的事不用跟进"
+    day = datetime.now().astimezone().replace(hour=10, minute=0)
+    for i, x, said in ((1, other, "no"), (2, line, answer)):
+        cancelled(lh, c, uid(), f"第 {i} 件怎么样了", "我自己有数")
+        lh.local.answers[LEARN] = {"habit": x}
+        lh.beat(day + timedelta(days=i))
+        if said:
+            c.learn(next(q["learn_id"] for q in learns(env) if q["line"] == x), answer=said)
+    c.remember("habit", line)
+    wipe(lh, memory="h1")
+    nowhere(lh, tmp_path, line)
+    assert [q["line"] for q in learns(env)] == [other] and len(corrs(env)) == 2
 
 
 def test_an_older_decision_that_quotes_it_goes_with_it(lh, env, tmp_path):       # noqa: F811
@@ -273,6 +309,10 @@ def test_an_errand_that_cites_it_stays_and_is_named(errand_lh, env, tmp_path):  
         assert env.scalar("SELECT payload->'cited' FROM records WHERE kind = 'ledger.erase' ORDER BY seq DESC LIMIT 1") == [{"errand": RUN, "at": len(x["at"])}]
         assert holding(env, word)["errand.step"] and holding(env, word)[DECISION]
     assert preview(lh, memory="f3")["cited"] == [] and "引着" not in erase.text(preview(lh, memory="f3")).replace("引着它那一句", "")
+    step = env.scalar("SELECT payload FROM records WHERE kind = 'errand.step' AND payload->>'do' = 'fill' ORDER BY seq LIMIT 1")
+    env.w.upload([{"source": "mac:errand", "kind": "errand.step", "ext_id": f"{RUN}/x", "t_event_ms": book.now_ms(),
+                   "payload": {**step, "cites": [{"id": "f3", "line": "口味清淡"}]}}])         # 只有编号对得上（那一句写得不一样）：也报
+    assert [x["errand"] for x in preview(lh, memory="f3")["cited"]] == [RUN]
     wipe(lh, errand=RUN)
     nowhere(lh, tmp_path, "MINGYUAN", "2027-03-01 出发")
 
@@ -289,3 +329,17 @@ def test_a_line_he_said_in_an_errand_and_replaced_later(errand_lh, env, tmp_path
     wipe(lh, errand=RUN)
     nowhere(lh, tmp_path, "陈桂芳")
     assert heads(env)["f2"]["status"] == "active"
+
+
+def test_a_line_he_said_in_an_errand_and_rewrote_later(errand_lh, env, tmp_path):        # noqa: F811
+    """办事时说的一件事，后来在 App 里改了一句：删那件事，写着原来那一句的更正也删；他改成的那一句是他自己写的，留着。"""
+    lh, c = errand_lh, errand_lh.client()                                        # noqa: F811
+    do_it(lh)
+    read_all(lh)
+    lh.wait(lambda: "f1" in heads(env))
+    lh.local.answers[FILL] = {"lines": []}
+    c.rewrite("f1", "妈妈改名叫林晚")
+    assert holding(env, "陈桂芳")["chat.correction"] == 1
+    wipe(lh, errand=RUN)
+    nowhere(lh, tmp_path, "陈桂芳")
+    assert {i: (e["line"], e["status"]) for i, e in heads(env).items()} == {"f1": ("妈妈改名叫林晚", "active")}
