@@ -361,7 +361,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - App 名是 `local-helper-test` 的不搬：秘书办事的考卷、测试用的窗口，里面全是编的。帧、元素、事件、解析都丢掉；和别的帧压在同一段 MP4 里的，那几帧换成黑帧。
   它露在别的 App 的整屏截图里，搬运器认不出来，靠下面“隐私”里的 `--ignored-windows` 不录。
 - 连 Screenpipe 不走代理：电脑上开了代理，屏幕上的字也不经过它。
-- 编号和时间偶尔不同序：等 2 分钟、70 分钟的那几张表，碰到一行还没到时候就停在它前面，不跳过。
+- 编号和时间偶尔不同序：等 2 分钟、70 分钟的那几张表，碰到一行还没到时候就停在它前面，不跳过。时间在将来的一行（钟走快过）算早就到了，照搬。
 - 已经压进 MP4 的帧不向 Screenpipe 要图：它从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数。
 
 **对账**：`.venv/bin/python -m dotenv -f .env run -- .venv/bin/python -m collectors.screenpipe check`。逐表比较 Screenpipe 库里到了该搬的时候的行

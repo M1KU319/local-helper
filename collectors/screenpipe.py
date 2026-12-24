@@ -147,9 +147,10 @@ def ids(rows: list[dict]) -> str:
 
 
 def settled(rows: list[dict], age: timedelta) -> list[dict]:
-    """按编号排好的行里，开头那些已经过去 age 的。编号和时间偶尔不同序：碰到一行还太新就停，不跳过它。"""
-    cutoff = datetime.now(timezone.utc) - age
-    return list(takewhile(lambda r: datetime.fromisoformat(r["timestamp"]) <= cutoff, rows))
+    """按编号排好的行里，开头那些已经过去 age 的。编号和时间偶尔不同序：碰到一行还太新就停，不跳过它。
+    时间在将来的：钟走快过，早就写完了，算过去了。只晚一点点（不到 age）的照等：也可能是刚写的，钟正好往回拨了几秒。"""
+    now = datetime.now(timezone.utc)
+    return list(takewhile(lambda r: abs(now - datetime.fromisoformat(r["timestamp"])) >= age, rows))
 
 
 # ───────────── 帧 ─────────────
@@ -325,13 +326,16 @@ def ui_events(sp: httpx.Client, where: str) -> list[dict]:
                        f" WHERE e.{where} ORDER BY e.id LIMIT {ROWS}")
 
 
+def ui_event_id(row: dict) -> str:
+    """一个界面事件的 ext_id：事件类型-微秒时间。"""
+    return f"{row['event_type']}-{(datetime.fromisoformat(row['timestamp']) - _EPOCH) // timedelta(microseconds=1)}"
+
+
 def ui_event_record(row: dict) -> dict:
-    """一个界面事件 → 一条 screen.ui_event。payload 是 ui_events 表的一行，原样；另加 frame_ext_id（对上的那一帧）。
-    ext_id 是“事件类型-微秒时间”。"""
+    """一个界面事件 → 一条 screen.ui_event。payload 是 ui_events 表的一行，原样；另加 frame_ext_id（对上的那一帧）。"""
     row = {k: v for k, v in row.items() if k != "frame_app_name"}
     device, frame_ts = row.pop("frame_device_name"), row.pop("frame_timestamp")
-    us = (datetime.fromisoformat(row["timestamp"]) - _EPOCH) // timedelta(microseconds=1)
-    return record("screen.ui_event", f"{row['event_type']}-{us}", row["timestamp"],
+    return record("screen.ui_event", ui_event_id(row), row["timestamp"],
                   {**row, "frame_ext_id": f"{device}-{ms(frame_ts)}" if frame_ts else None})
 
 
@@ -620,11 +624,13 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                 "missing": [r[key] for r in missing[:20]], "missing_count": len(missing),
                 "pending": sum(weight(r) for r in rows) - n, "note": note}
 
-    def at(r):
-        return datetime.fromisoformat(r["timestamp"])
+    def at(r, wait=timedelta()):
+        """这一行该在总账里的时刻。时间在将来的早就该在了（见 settled）。"""
+        t = datetime.fromisoformat(r["timestamp"])
+        return due if t >= datetime.now(timezone.utc) + SETTLE else t + wait
 
     def settle(r):
-        return at(r) + SETTLE
+        return at(r, SETTLE)
 
     def always(r):
         return due
@@ -673,15 +679,12 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                     lambda c: chunk_id(c) in got, always,
                     note=f"没帧指向的段（压失败留下的，不搬）：{failed}" if failed else ""))
 
-    def event_id(r):
-        return f"{r['event_type']}-{(at(r) - _EPOCH) // timedelta(microseconds=1)}"
-
     events = [e for e in all_rows(sp, "SELECT id, timestamp, event_type, coalesce(nullif(app_name, ''),"
                                       " (SELECT f.app_name FROM frames f WHERE f.id = frame_id)) AS app"
                                       " FROM ui_events WHERE {after}") if e["app"] != TEST_APP]
     got = ledger("screen.ui_event")
-    out.append(line("ui_events", "screen.ui_event", kept(events, "screen.ui_event", event_id),
-                    lambda r: event_id(r) in got, settle))
+    out.append(line("ui_events", "screen.ui_event", kept(events, "screen.ui_event", ui_event_id),
+                    lambda r: ui_event_id(r) in got, settle))
 
     runs = {r["id"]: r for r in all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp"
                                               " FROM semantic_runs WHERE {after}") if r["id"] not in test_runs}

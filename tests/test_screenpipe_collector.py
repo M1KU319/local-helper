@@ -645,6 +645,28 @@ def test_elements_and_events_wait_until_written(env, no_jpeg_copies, monkeypatch
     assert len(records(env, "screen.elements")) == 2 and len(records(env, "screen.ui_event")) == 1
 
 
+def test_rows_from_when_the_clock_was_ahead_hold_nothing(env):
+    """Mac 的钟有一会儿快了 30 天：那时候的一行时间在将来，早就写完了，照搬，后面的不等它。钟只往回拨了几秒的：可能是刚写的，照等。"""
+    sp = FakeScreenpipe()
+    now = datetime.now(timezone.utc)
+    old = [now - timedelta(minutes=120 - i) for i in range(10)]
+    times = [*old[:1], now + timedelta(days=30), *old[1:], now + timedelta(seconds=20), now - timedelta(seconds=5)]
+    for i, t in enumerate(times, 1):
+        sp.add(i, t.isoformat(), "Code", "a.py", f"第 {i} 帧")
+        sp.add_event(t.isoformat(), "click")
+    want = dict(frame_id=13, elements_frame_id=11, ui_event_id=11, jpeg_frame_id=11)
+    assert at(sync(sp.client(), env.w, {}), **want) and stuck(env) == []
+    assert len(records(env, "screen.elements")) == len(records(env, "screen.ui_event")) == 11
+
+    # 对账也这样算：搬了的那一行不算“还没到时候”，没搬的算缺
+    def ui_events() -> dict:
+        with env.pool.connection() as conn:
+            return next(i for i in check(sp.client(), conn) if i["table"] == "ui_events")
+    assert (ui_events()["screenpipe"], ui_events()["missing_count"], ui_events()["pending"]) == (11, 0, 2)
+    ahead = sp.add_event((now + timedelta(days=30, seconds=1)).isoformat(), "scroll")
+    assert ui_events()["missing"] == [ahead]
+
+
 def test_leftover_jpegs_come_in_before_screenpipe_drops_them(env):
     """截下 70 分钟还是 JPEG 的帧（锁屏时 Screenpipe 不压）：同一帧再发一版带上 JPEG，读图给它；刚截的不动。"""
     sp = FakeScreenpipe()
