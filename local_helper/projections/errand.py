@@ -41,12 +41,12 @@ def did(p: dict) -> str:
 
 
 def basis(p: dict, offset_min: int) -> str:
-    """这一格的值取自哪里，推的写上怎么推的，网页改过的写上填的是什么。offset_min：这条记录的 tz_offset_min，“几点”照它写。"""
+    """这一格的值取自哪里，说的是别人的写上是谁，推的写上怎么推的，网页改过的写上填的是什么。offset_min：这条记录的 tz_offset_min，“几点”照它写。"""
     cut = f"；填的是「{p['typed']}」，网页改成了这样" if p.get("typed") else ""
     if p["basis"] == "guess":
         return ("照 Gemini 的说法：" if p.get("gemini") else "没找到依据，我猜的：") + p["source"] + cut
     how = f"；推出来的：{p['how']}" if p.get("how") else "" if p["exact"] or cut else "；那里没有一模一样的字，是推出来的"
-    return "、".join(dict.fromkeys(cited(c, offset_min) for c in p["cites"])) + how + cut
+    return "、".join(dict.fromkeys(cited(c, offset_min) for c in p["cites"])) + (f"；说的是{p['whose']}" if p.get("whose") else "") + how + cut
 
 
 def cited(c: dict, offset_min: int) -> str:

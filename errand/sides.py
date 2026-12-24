@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import re
 
-from orders import CLAUSE, KIN, evened, flat
+import whose
+from orders import CLAUSE, evened, flat
 
 GRAVE = {k: re.compile(p, re.I) for k, p in {
     "健康": r"健康|身体|疾病|患病|[患生得]过?病|病史|传染病?|不?过敏|残疾人?|怀孕|孕[期妇]|妊娠|手术|精神(?:疾?病|障碍|状况)|慢性病|高血压|糖尿病|心脏病|肺?结核|肝炎|艾滋病?|癌症?|肿瘤|哮喘|癫痫|抑郁症"
@@ -64,9 +65,7 @@ ASK = (rf"次数|您|你|申请人|请问?|选择|说明|如有|若有|入境|�
 LIMITS = re.compile(r"(?:过去|最近|近|前)\s*[\d一二两三四五六七八九十几]+\s*个?[年月]|[\d一二两三四五六七八九十]+\s*个?[年月](?:以|之)?[内来]|\b(?:last|past|within)\b[^,.;]{0,16}\b(?:years?|months?)\b|\bsince\b|严重|重大|目前|现在|当前|\b(?:serious|major|current(?:ly)?)\b", re.I)
 ANYWHERE = re.compile(r"任何|其[他它]国|包括|\b(?:any (?:other )?country|anywhere|including|other countr)", re.I)
 ME = re.compile(r"我|本人|\b(?:i|my)\b", re.I)
-HIM = re.compile(rf"^\W*(?:用户|[他她])(?!们|的|{KIN}|[爸妈爷奶哥姐弟妹儿女夫妻]|前|朋友|同)", re.I)
-OTHER = re.compile(rf"{KIN}|我(?:们|[爸妈爷奶哥姐弟妹])|前[妻夫任]|亲戚|亲属|家人|家属|朋友|同事|同学|同乡|室友|邻居|老板|领导|客户|房东|同行|同伴|旅伴|一起去|替(?!我)|代(?:[填办理]|为)|中介|监护人|客人|的人|(?<!其)[他她]"
-                   r"|(?-i:(?<!am )(?<!is )(?<!'m )\b(?!United|New|South|Hong)[A-Z][a-z]+ [A-Z][a-z]+\b)|\b(?:he|she|they|we|his|her|their|friends?|colleagues?|partner|spouse|parents?|family|relatives?|companions?|roommate|boss|guardian|agent|on behalf|mum|mom|dad|mother|father|wife|husband|sons?|daughters?|brothers?|sisters?)\b", re.I)      # 别人
+WE = re.compile(r"我们|同行|一起去|替(?!我)|代(?:[填办理]|为)|的人|(?-i:(?<!am )(?<!is )(?<!'m )\b(?!United|New|South|Hong)[A-Z][a-z]+ [A-Z][a-z]+\b)|\b(?:we|on behalf)\b", re.I)      # whose.anyone 之外，也说不准是他一个人的
 NAMED = re.compile(r"(?:^|[\W叫是给帮替和跟陪])(?<!我叫)(?<!我是)(?![叫是给帮替和跟陪]|马上)((?:(?![我你他她它这那])[一-鿿]){2,4}?)(?=\W|\d|$|[是住今说有没要也在的填办申买订写])")                # 像是点了名的人，姓由 pseudonym 认
 MINE = re.compile(r"\W*(?:我自己|我|本人)(?:叫|姓|是|住|出生|今年|去年|前年|以前|之前|曾|从|\d|申请|去过|工作|上班|毕业|打算|准备|要去|想去)|\W*(?:my name is|i(?: am|'m| was| live| lived| work| worked| applied| apply| went| visited| study| studied| travelled| plan))\b", re.I)      # 以他本人为主语开头的一小句
 LEAD = re.compile(r"\W*(?:另外|还有|对了|补充一下|also|by the way)\W*", re.I)
@@ -129,7 +128,7 @@ def known(x: str) -> bool:
 def others(x: str) -> bool:
     """说到了别人：亲属、朋友、同行的人、他、她，点了名的人。"""
     from local_helper import pseudonym                             # 加载要三分之一秒，前面还有别的话时才用得着
-    return bool(OTHER.search(x)) or any(pseudonym._surname_len(m[1]) for m in NAMED.finditer(x))
+    return bool(whose.anyone(x) or WE.search(x)) or any(pseudonym._surname_len(m[1]) for m in NAMED.finditer(x))
 
 
 def himself(before: list[str], front: list[str], x: str) -> bool:
@@ -142,14 +141,14 @@ def himself(before: list[str], front: list[str], x: str) -> bool:
 
 def about(after: str) -> bool:
     """紧跟的一小句是在说前面那一句；或者只剩一个人（「被拒签过，我妈」）。"""
-    return bool(ABOUT.search(after)) or bool(OTHER.search(after)) and not flat(re.sub(rf"{OTHER.pattern}|[我的啊呢]|\b(?:my|the)\b", "", after, flags=re.I))
+    return bool(ABOUT.search(after)) or bool(whose.PEOPLE.search(after)) and not flat(re.sub(rf"{whose.PEOPLE.pattern}|[我的啊呢]", "", after, flags=re.I))
 
 
 def side(text: str, kinds: set[str], kept: bool = False) -> bool | None:
     """说到这几样的每一小句都在同一边、说的都是他本人才算。前后挨着的一小句会改它意思的看不出：说没有的，跟着例外（「没被拒签过，就一次」）；说有的，旁边有否定、又不是另起一头（「被拒签过？从来没有」）；
     后面那一小句是在说这一句的（「被拒签过，是我妈」「……，开玩笑的」）。只提了名目的（「犯罪记录」）不是有。kept：记着的一条，开头的「他」就是他本人。"""
     if kept:
-        text = HIM.sub("我", evened(text))
+        text = whose.HIM.sub("我", evened(text))
     parts, out, told = clauses(text), [], []
     every = [x for s in parts for x in s]
     for s in parts:
