@@ -97,24 +97,27 @@ class Changed(Exception):
 @dataclass(frozen=True)
 class Near:
     """他没说是哪一条的时候，他指的只能是哪几条：照这个对话里刚发生的事算（near）。都是还能改的。"""
-    just: list[dict]     # 刚说到的：上一轮里建的、改的、问过他的，从他上一句话到这一句之间响了的、从备忘里建在这个对话里的
+    just: list[dict]     # 刚说到的：上一轮里建的、改的、问过他的，回答里说到的，从他上一句话到这一句之间响了的（最多一天）、从备忘里建在这个对话里的
     over: bool           # 上一轮说到过的都取消了、标完成了：just 是空的，说的也不是别的那几条
     here: list[dict]     # 这个对话里的全部
 
 
 # 「刚才那条」「上面说的那个」：只能是刚说到的
 JUST = re.compile("(?:刚才|刚刚|上面)(?:[^,]{0,4}的|[那这])")
+RANG = 86_400_000    # 响过这么久的，不算刚响
 
 
-def near(conn, conversation: str, turn: int, skip: list[int], shown: dict[str, dict], said_ms: int, now_ms: int,
-         late: bool) -> Near:
+def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_ms: int, late: bool) -> Near:
     """skip：他把原话又发了一遍，前面没答完的那几轮，不算上一轮。said_ms：他说这句话的时刻。late：话晚到了，上一句、响没响过照他说话的时刻算。"""
     until = said_ms if late else now_ms
     last = next((q for n in range(turn - 1, 0, -1) if n not in skip and (q := ledger.question(conn, conversation, n))
                  and (not late or ledger.ms(q["t_event"]) <= said_ms)), None)
     since, n = (ledger.ms(last["t_event"]), last["payload"]["turn"]) if last else (0, None)
     ids: set[str] = set()
+    answer = ""
     if last:
+        if (h := ledger.turn_head(conn, conversation, n)) and h["payload"]["status"] == "done":
+            answer = when.flat(h["payload"]["answer"])
         ids = {c["payload"]["target"]["id"] for c in corrections.heads(
             conn, " AND r.payload->'where'->>'conversation_id' = %s AND (r.payload->'where'->>'turn')::int = %s", (conversation, n))
             if c["payload"]["target"]["kind"] == REMINDER}
@@ -122,13 +125,14 @@ def near(conn, conversation: str, turn: int, skip: list[int], shown: dict[str, d
             ids |= set(h["payload"]["reminder_ids"])
     rows = [r["payload"] for r in conn.execute(
         "SELECT r.payload FROM chat_reminders c JOIN records r ON r.seq = c.record_seq WHERE c.status = 'active'"
-        " AND (c.conversation_id = %s OR c.reminder_id = ANY(%s) OR c.fired_ms > %s) ORDER BY c.record_seq DESC", (conversation, list(ids), since))]
-    then = {t["p"]["reminder_id"]: t["then"] for t in shown.values() if t["kind"] == REMINDER and t["then"]}
+        " ORDER BY c.record_seq DESC")]
+
+    def rang(p: dict) -> int:
+        return ((as_of(conn, p, said_ms) or {}).get("fired_ms") if late and p["fired_ms"] else p["fired_ms"]) or 0
 
     def talked(p: dict) -> bool:
-        here, rang = p["conversation_id"] == conversation, then.get(p["reminder_id"], p)["fired_ms"] or 0
-        return (p["reminder_id"] in ids or since < rang <= until
-                or here and (p["turn"] == n if p.get("turn") else since < p["created_ms"] <= until))
+        return (p["reminder_id"] in ids or max(since, until - RANG) < rang(p) <= until or when.flat(p["text"]) in answer
+                or p["conversation_id"] == conversation and (p["turn"] == n if p.get("turn") else since < p["created_ms"] <= until))
     just = [p for p in rows if talked(p)]
     return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation])
 
@@ -137,6 +141,7 @@ def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: 
     """他没说是哪一条（「那条取消吧」「推迟一个小时」「都取消」：没说到内容，没说它的日子钟点）：模型指的是猜的，程序自己算他指的只能是
     哪几条，和模型指的一样才算。一样、他说了是哪一条：None；不一样：像的那几条，问他（可能一条都没有）。
     刚说到的（by.just）有，就是它们；没有，是这个对话里的全部。只有一条，就是它；不止一条，要他说了「都、全部」，或者说的条数正好。
+    刚说到的只有一条，他说「全部取消」：连这个对话里别的几条一起说的。
     说了几条、刚说到的不是这么多，这个对话里正好是这么多：就是这个对话里的（两条是先后两句话建的，「那两条都取消」）。"""
     t, base = shown[ch["target"]], now.date()
     others = beside(t, shown)
@@ -147,9 +152,12 @@ def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: 
     here = [] if by.over or JUST.search(phrase.norm(text)) else by.here
     pool = by.just or here
     many = {n for _, n in plain.counted(text, ch["action"], [t["p"]["text"], *others, ch["what"] or ""], base)}
+    every = plain.everything(text, ch["action"], ch["when"], [t["p"]["text"], *others])
     if many and len(by.just) not in many and len(here) in many:
         pool = here
-    ok = len(pool) in many if many else len(pool) == 1 or plain.everything(text, ch["action"], ch["when"], [t["p"]["text"], *others])
+    elif every and not many and len(by.just) == 1:
+        pool = [*by.just, *(p for p in here if p["reminder_id"] != by.just[0]["reminder_id"])]
+    ok = len(pool) in many if many else len(pool) == 1 or every
     if ok and {p["reminder_id"] for p in pool} in [{shown[k]["p"]["reminder_id"] for k in ks} for ks in (same, loose)]:
         return None
     return pool
@@ -191,15 +199,16 @@ def gate(plan: bool, text: str, lines: Callable[[], list[str]]) -> str | None:
 WAITING = "status = 'active' AND (conversation_id = %s OR fired_ms IS NULL OR fired_ms < due_ms)"
 
 
-def waiting(conn, conversation: str, text: str) -> list[tuple[dict, bool]]:
+def waiting(conn, conversation: str, text: str, just: list[str] = ()) -> list[tuple[dict, bool]]:
     """还能改的提醒：（提醒，是不是这个对话里建的）。这个对话里的后建的在前；别的对话里的接在后面，快到点的在前。
-    多了只留 HERE、MAX 条，话里提到的先留。"""
+    多了只留 HERE、MAX 条，刚说到的（just：编号，near；在别的对话里响过了的也在里面）、话里提到的先留。"""
     rows = conn.execute("SELECT reminder_id, text, conversation_id = %s AS here FROM chat_reminders WHERE " + WAITING +
-                        " ORDER BY here DESC, CASE WHEN conversation_id = %s THEN -record_seq ELSE due_ms END", (conversation,) * 3).fetchall()
+                        " OR reminder_id = ANY(%s) ORDER BY here DESC, CASE WHEN conversation_id = %s THEN -record_seq ELSE due_ms END",
+                        (conversation, conversation, list(just), conversation)).fetchall()
     here, other = ([r for r in rows if r["here"] is x] for x in (True, False))
 
     def first(rs: list[dict], n: int) -> list[dict]:
-        keep = {r["reminder_id"] for r in sorted(rs, key=lambda r: not mentions(text, r["text"]))[:n]}
+        keep = {r["reminder_id"] for r in sorted(rs, key=lambda r: (r["reminder_id"] not in just, not mentions(text, r["text"])))[:n]}
         return [r for r in rs if r["reminder_id"] in keep]
     here = first(here, HERE)
     heads = [(ledger.head(conn, REMINDER, r["reminder_id"]), r["here"]) for r in here + first(other, MAX - len(here))]
@@ -235,12 +244,12 @@ def as_of(conn, p: dict, said_ms: int) -> dict | None:
     return {**p, "fired_ms": fired, "due_ms": ledger.ms(nxt) if nxt else p["due_ms"]}
 
 
-def targets(conn, conversation: str, text: str, said_ms: int, late: bool = False) -> dict[str, dict]:
-    """给它看的：还能改的提醒（r1、r2……，waiting 的顺序）、在这个对话里记下、还在用的事（用它们自己的编号）。
+def targets(conn, conversation: str, text: str, said_ms: int, late: bool = False, just: list[str] = ()) -> dict[str, dict]:
+    """给它看的：还能改的提醒（r1、r2……，waiting 的顺序）、在这个对话里记下、还在用的事（用它们自己的编号）。just：刚说到的几条的编号。
     then：他说这话的那一刻（said_ms）它的样子（as_of）：说完到这时候响了一次的，「这次」还是响了的那一次。那以后才建的、改过的：
     话晚到了（late）是 None，刚说的照现在的样子。"""
     out: dict[str, dict] = {}
-    for i, (p, here) in enumerate(waiting(conn, conversation, text), 1):
+    for i, (p, here) in enumerate(waiting(conn, conversation, text, just), 1):
         then = as_of(conn, p, said_ms) or (None if late else p)
         out[f"r{i}"] = {"kind": REMINDER, "p": p, "then": then, "here": here, "show": show(then or p, here)}
     for e in memory.active(conn):
@@ -373,7 +382,11 @@ class Fix:
     def _lines(self) -> list[str]:
         self.app.catch_up()
         with self.app.pool.connection() as conn:
-            return [r["text"] for r in conn.execute("SELECT text FROM chat_reminders WHERE " + WAITING, (self.conv,))]
+            return [*(r["text"] for r in conn.execute("SELECT text FROM chat_reminders WHERE " + WAITING, (self.conv,))), *(p["text"] for p in self._near(conn).just)]
+
+    def _near(self, conn) -> Near:
+        now, got = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)), ledger.ms(self.got)
+        return near(conn, self.conv, self.turn, again.before(conn, self.conv, self.turn, self.text, now, self.got), self.t_ms, got, ledger.late(self.t_ms, got))
 
     def note(self) -> str | None:
         if self.thread is None:
@@ -420,9 +433,8 @@ class Fix:
             self.since = erase.ledger_top(conn)
             turns, mine = self._already(conn, now)
             late = ledger.late(self.t_ms, ledger.ms(self.got))
-            shown = {} if turns else targets(conn, self.conv, text, self.t_ms, late)
-            by = near(conn, self.conv, self.turn, again.before(conn, self.conv, self.turn, self.text, now, self.got), shown, self.t_ms,
-                      ledger.ms(self.got), late)
+            by = self._near(conn)
+            shown = {} if turns else targets(conn, self.conv, text, self.t_ms, late, [p["reminder_id"] for p in by.just])
             clocks = rules.clocks(memory.habits(conn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
                "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
@@ -451,7 +463,7 @@ class Fix:
             elif t["kind"] == REMINDER and (others := rivals(text, ch, shown, rec["found"], now)):
                 self._which(rec, ch, [t["p"], *others], now)
             elif t["kind"] == REMINDER:
-                self._reminder(t, ch, text, shown, now, clocks, rec)
+                self._reminder(t, ch, text, shown, now, clocks, rec, by)
             elif no := doubt(text, ch, shown, rec["found"], now):
                 self._ask(rec, ch, no, f"记下的「{t['e']['line']}」没动：不能确定他是不是要撤销（{no}）。请问他一句，不要说已经撤销了。")
             else:
@@ -512,9 +524,9 @@ class Fix:
         self._ask(rec, ch, "没说清是不是别的对话里建的那一条",
                   f"他要改的像是在别的对话里建的提醒「{p['text']}」，但他没说到它，没动。请问他是不是这一条。")
 
-    def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: dict, rec: dict) -> None:
+    def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: dict, rec: dict, by: Near) -> None:
         app, p = self.app, t["p"]
-        if not (t["here"] or mentions(text, p["text"])):
+        if not (t["here"] or mentions(text, p["text"]) or p["reminder_id"] in [x["reminder_id"] for x in by.just]):
             self._elsewhere(rec, ch, p)
             return
         self.touched.append(p["reminder_id"])

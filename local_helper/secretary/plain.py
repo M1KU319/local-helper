@@ -212,10 +212,10 @@ def named(text: str, line: str, action: str, base: date) -> bool:
 
 
 def everything(text: str, action: str, when: str | None, names: list[str]) -> bool:
-    """动手的那一小句里说了「都、全部、所有」：说的不止一条。"""
+    """动手的那一小句里说了「都、全部、所有」：说的不止一条。「都八点半了」是已经。"""
     held, new = [phrase.norm(n) for n in names], phrase.norm(when or "")
     return any((STRONG[action].search(c.text) or new and new in c.text) and any(
-        not any(a <= m.start() < b for n in held for a, b in phrase.commons(c.text, n)) for m in re.finditer("都|(?<![完安])全|所有|统统|通通|一律", c.text))
+        not any(a <= m.start() < b for n in held for a, b in phrase.commons(c.text, n)) for m in re.finditer("都(?![0-9一二两三四五六七八九十])|(?<![完安])全|所有|统统|通通|一律", c.text))
         for c in clauses(text)[1])
 
 
