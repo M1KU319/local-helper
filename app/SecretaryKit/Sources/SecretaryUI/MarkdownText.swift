@@ -57,14 +57,16 @@ struct LinkSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("打开这个链接？").font(.headline)
+            // 真正的域名在主机名的尾巴上：再长也换行写全，不截。
             Text(verbatim: link.target).font(.title3.weight(.semibold)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 Text(verbatim: link.full)
                     .font(.callout.monospaced())
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(minHeight: 60)
+            .frame(minHeight: 60, maxHeight: 240)
             Text("回答是云端写的。网址里要是带着你的东西，一打开就送到那个网站去了。").font(.footnote).foregroundStyle(.secondary)
             HStack {
                 Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -82,7 +84,8 @@ struct LinkSheet: View {
         }
         .padding(20)
         #if os(macOS)
-        .frame(width: 460, height: 260)
+        .frame(width: 460)
+        .frame(minHeight: 260)
         #else
         .presentationDetents([.medium, .large])
         #endif

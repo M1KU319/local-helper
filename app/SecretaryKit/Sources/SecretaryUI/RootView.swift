@@ -27,7 +27,12 @@ public struct RootView: View {
             }
             #endif
         }
-        .safeAreaInset(edge: .top, spacing: 0) { StorageProblem() }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                StorageProblem()
+                SetupProblem()
+            }
+        }
         .environment(\.locale, Fmt.locale)
         // 在 Mac 上彻底删了：开着的是它就关掉、退回列表；正开着那个对话时说一句（不是普通的出错，不用重试）。
         .onChange(of: model.erasures) { router.closeErased(model.cache) }

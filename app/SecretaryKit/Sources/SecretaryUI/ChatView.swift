@@ -348,7 +348,7 @@ struct FixedGroup: View {
 struct TurnReminders: View {
     @Environment(AppModel.self) private var model
     let key: TurnKey
-    @State private var failure: String?
+    @State private var sending = Sending()
     @State private var why: DecisionQuery?
     @State private var cancelling: Reminder?
 
@@ -361,18 +361,8 @@ struct TurnReminders: View {
                 }
             }
             .sheet(item: $why) { WhySheet(query: $0) }
-            .cancelReason($cancelling, cancel: cancel)
-            .errorAlert($failure)
-        }
-    }
-
-    private func cancel(_ reminder: Reminder, _ reason: String) {
-        Task {
-            do {
-                try await model.cancel(reminder, reason: reason)
-            } catch {
-                failure = SecretaryError.message(error)
-            }
+            .cancelReason($cancelling, sending)
+            .errorAlert($sending.failure)
         }
     }
 }
