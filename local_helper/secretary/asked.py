@@ -98,16 +98,15 @@ SCHEMA_H = schema(reminders={"type": "array", "items": schema(
 WORDS = re.compile(r"提醒我|叫我|喊我|叫醒我|通知我|跟我说一声|告诉我一声|别让我忘|remind me", re.I)
 
 
-def check(ans: dict, after: bool = True) -> list[dict]:
-    """after：这个提示词问没问他接着又说了什么（口述备忘的没问，当「没有」）。"""
+def check(ans: dict) -> list[dict]:
     items = ans.get("reminders")
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip()
             and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("when", "repeat", "until"))
-            and x.get("deadline") in (None, True, False) and (not after or x.get("after") in AFTER["enum"]) for x in items)):
+            and x.get("deadline") in (None, True, False) and x.get("after") in AFTER["enum"] for x in items)):
         raise BadAnswer("摘提醒的回答不对", json.dumps(ans, ensure_ascii=False))
     return [{"what": x["what"].strip(), **{k: (x.get(k) or "").strip() or None for k in ("when", "repeat", "until")},
-             "deadline": x.get("deadline") is True, "after": x["after"] if after else plain.NOTHING} for x in items]
+             "deadline": x.get("deadline") is True, "after": x["after"]} for x in items]
 
 
 TIMES = ("when", "repeat", "until")

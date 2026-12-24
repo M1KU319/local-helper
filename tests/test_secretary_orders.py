@@ -16,7 +16,7 @@ from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import asked, consent, correct, ledger, server, when
+from local_helper.secretary import asked, consent, correct, ledger, memos, server, when
 from local_helper.secretary.client import follow
 from local_helper.vision import BadAnswer
 
@@ -110,6 +110,8 @@ def test_an_answer_that_does_not_say_what_came_after_is_not_used(after):
     with pytest.raises(BadAnswer):
         asked.check({"reminders": [{**items(("开会", "明天下午3点"))["reminders"][0], **more}]})
     with pytest.raises(BadAnswer):
+        memos.check({"reminders": [{**items(("开会", "明天下午3点"))["reminders"][0], "type": 2, **more}]})
+    with pytest.raises(BadAnswer):
         correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], **more}]})
     with pytest.raises(BadAnswer):                    # 改动没有「不办了」这一个
         correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], "after": "不办了"}]})
@@ -192,6 +194,19 @@ def test_a_memo_and_a_chat_do_not_build_the_same_one_twice(lh, env):
         put(lh, env, "交房租", int((tomorrow - now).total_seconds() // 3600) + 1, None)
     screened(lh, ext_id)
     assert [r["due_ms"] for r in reminders(env)] == [ledger.ms(tomorrow)]
+
+
+def test_the_model_says_a_memo_went_on_to_take_it_back(lh, env):
+    """备忘里说完一件又说不办了的：模型写了「不办了」，不建，在「秘书」对话里说清；同一条备忘里别的照建。"""
+    c, now = lh.client(), datetime.now(when.zone("Europe/London"))
+    (a, b) = items(("去看牙", "明天下午三点"), ("交水电费", "明天上午十点"))["reminders"]
+    lh.local.answers[MEMO] = {"reminders": [{**a, "type": 2, "after": "不办了"}, {**b, "type": 2}]}
+    ext_id, _ = upload(lh, c, ["明天下午三点去看牙，诊所那边又变卦了", "明天上午十点交水电费"], now - timedelta(minutes=5))
+    transcribe_all(lh)
+    screened(lh, ext_id)
+    assert [r["text"] for r in reminders(env)] == ["交水电费"]
+    (m,) = [p for p in proactive(env, "memo")]
+    assert "「去看牙」没建：说完又像是这件事不办了" in m["text"] and "交水电费" in m["text"]
 
 
 def test_after_a_restart_the_turns_that_need_no_model_come_first():
