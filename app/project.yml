@@ -41,6 +41,7 @@ targets:
       base:
         PRODUCT_NAME: Secretary
         PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID)
+        "INFOPLIST_KEY_CFBundleDisplayName[sdk=iphonesimulator*]": $(LH_TEST_NAME)
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -75,6 +76,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: Config/NotificationService.plist
         INFOPLIST_KEY_CFBundleDisplayName: 秘书通知
+        "INFOPLIST_KEY_CFBundleDisplayName[sdk=iphonesimulator*]": $(LH_TEST_NAME)
         SKIP_INSTALL: YES
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Config/NotificationService.entitlements
   Secretary-macOS:
@@ -95,6 +97,9 @@ targets:
         INFOPLIST_FILE: Config/macOS.plist
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
       configs:
+        Debug:
+          PRODUCT_NAME: $(LH_TEST_NAME)
+          INFOPLIST_KEY_CFBundleDisplayName: $(LH_TEST_NAME)
         Release:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO        # 装着用的那版不许别的程序挂调试器（get-task-allow）
     scheme: {}

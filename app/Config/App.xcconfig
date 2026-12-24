@@ -2,3 +2,7 @@
 // 域名 smarttally.bid 倒过来写，再加 .secretary。
 // 推送的 apns-topic 和共享钥匙串组的名字都跟着它。
 LH_BUNDLE_ID = bid.smarttally.secretary
+
+// 测试构建（Mac 版的 Debug、模拟器里的）叫这个名字：文件名、进程名、显示的名字、主窗口的标题都是。
+// 屏幕记录是照 App 的名字记的，测试时窗口里全是编的数据，不能和装着用的「秘书」（Release，install-mac）同名。
+LH_TEST_NAME = local-helper-test

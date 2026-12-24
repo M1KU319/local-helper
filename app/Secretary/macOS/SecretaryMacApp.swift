@@ -23,7 +23,8 @@ struct SecretaryMacApp: App {
     }
 
     var body: some Scene {
-        Window("秘书", id: "main") {
+        // 装着用的叫「秘书」，测试构建叫 local-helper-test（Config/App.xcconfig）。
+        Window(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as! String, id: "main") {
             RootView()
                 .environment(app.model)
                 .environment(app.router)
