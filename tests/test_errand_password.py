@@ -524,7 +524,7 @@ def test_a_pad_that_sends_itself(login: Tool, fakes: Fakes) -> None:
     fakes.answers("654321")
     for n in (1, 2):
         bad, text = put(login, "口令")
-        assert bad and text.startswith("不知道：密码填了，格子马上又空了") and login.marks() == {"t", "hand"} and "x" * n in login.do("look")[1], text
+        assert text.startswith("不知道：密码填了，格子马上又空了") and login.marks() == {"t", "hand"} and "x" * n in login.do("look")[1], text
     assert "连着填了两回" in put(login, "口令")[1] and len(fakes.boxes()) == 1
     bad, text = put(login, "口令", account="新的", make=True)          # 只收 6 位的：不生成
     assert bad and "最多收 6 位" in text and f"{login.origin}|新的" not in fakes.keys(), text

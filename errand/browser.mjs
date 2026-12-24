@@ -1,8 +1,9 @@
-// ./do 用的工具（MCP，标准输入输出）：open、look、find、fill、click、upload、password、answer，直接用装好的 @qwen-code/browser-use 连用户的 Chrome；run 在这台 Mac 上跑命令（shell.mjs）。
+// ./do 用的工具（MCP，标准输入输出）：open、look、scroll、find、fill、click、press、upload、password、answer，直接用装好的 @qwen-code/browser-use 连用户的 Chrome；run 在这台 Mac 上跑命令，output 看它后来打了什么（shell.mjs）。
 // 配了 LOCAL_HELPER_AGY 的再加一样 ask_expert：难题问 Gemini，事都在 expert.py 里做，这里只把关卡给的编号交给它。
 // 不带原来的 js 工具：它能跑任意代码，关卡看不住（gate.py 只看得见这里的参数）。
 //
 // 回话的头一个词（关卡、验收照着认）：「做了：」真的做了；「不知道：」动手了，结果不知道；「没做：」一下都没动，或者没落下。看网页的几样以「网址：」起头。
+// 「没做：」「不知道：」也是平常的回话，不标成报错的（isError）：关卡要看得到、改得了里面抄的网页上的字。
 //
 // 每次看页面都把关卡要用的写进 $ERRAND_RUN/state.json：
 //   items   这一页每个有 ref 的东西（ref → 名字、种类、值、在哪个网站；按的东西再加：在不在表单里、是不是真链接和它的地址、那张表单里说按下去会怎样的几句）。plain：不是控件（表格行、单元格、图片、一段字），也能点
@@ -11,6 +12,7 @@
 //           名字一样的几格（两位旅客两个「姓名」）各是各的，nth 是写给人看的「（第 2 个）」，照页上的先后；删掉一行，后面的往前顶
 //   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）；gone：那一行后来被网页删掉了
 //   terms   这一页上说钱的句子：带钱数的、不退不改、会扣款、自动续费的（倒计时的数字换成「…」）
+//   more    还没看到的：down 能往下滚的几处，shut 没点开的几处
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
 //   dialog  网页弹着的框（alert、confirm、prompt、要离开这一页），没有是 null
 // 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
@@ -19,7 +21,7 @@
 // 整页的快照留在内存里（view）：正文在前，导航、侧栏、页眉页脚折成一行；一次给不完的写明从哪儿接着看（look 的 from），也能在里面找字（find）。
 //
 // 什么时候才动手：
-//   · 关卡放行一次就给一个号（pass，钩子加进这一次调用的参数里，模型看不见）。除了 look、find，动手以前都拿号去 gate.jsonl 里找那一行：
+//   · 关卡放行一次就给一个号（pass，钩子加进这一次调用的参数里，模型看不见）。除了只是看的（look、scroll、find、output），动手以前都拿号去 gate.jsonl 里找那一行：
 //     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做；真要动了再记一行（hand），没点上的再记一行（missed）。
 //   · 那一行里记着关卡看的是哪一页、哪个东西（saw）。一条消息里的几个调用，关卡是先全看完才一个一个做的：动手以前在网页上再看一眼，不是那个东西了就不动；
 //     停下来问过他的，说钱的句子、清单也要和他看的时候一样；关卡因为「这一页没写钱」才没问的（watch），这时候写着钱了也不按。
@@ -34,7 +36,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BIN, hide, password as fillPassword, pressed, saw } from './secret.mjs';
-import { run as shell, stop as stopCommands } from './shell.mjs';
+import { output as outputOf, run as shell, stop as stopCommands } from './shell.mjs';
 
 const M = os.homedir() + '/.qwen/browser-use/node_modules/';
 const { setupBrowserRuntime, closeBrowserRuntime } = await import(M + '@qwen-code/browser-use/dist/index.js');
@@ -75,13 +77,26 @@ const steady = (x) => TICKS.reduce((s, t) => s.replace(t, '…'), x);     // 时
 const calm = (x) => steady(x).replace(/[(（]\s*\d{1,3}\s*[)）]/g, '…');   // 「重新发送 (59)」这种只有一个数的也换
 const costs = (s) => Boolean(s.match(SUM) || s.match(PRICE) || DEAL.test(s));
 
+// 网页组件（影子 DOM）里的东西，querySelector、closest、TreeWalker 都走不进去也走不出来，这几个走得过去。照排出来的样子走：插进组件里的，算在插的那个位置上
+const outer = (n) => n.assignedSlot ?? n.parentElement ?? n.getRootNode().host ?? null;      // 往外一层
+const around = (e, what) => { while (e && !e.matches(what)) e = outer(e); return e; };       // 组件里外都算的 closest
+const nodesOf = function* (top) {                                    // 它和它里面的每一个东西、每一段字，按先后，要一个找一个
+  const todo = [top];
+  while (todo.length) {
+    const n = todo.pop(), put = n.localName === 'slot' ? n.assignedNodes() : [];
+    yield n;
+    for (const k of [...(put.length ? put : (n.shadowRoot ?? n).childNodes)].reverse()) todo.push(k);
+  }
+};
+const drawn = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getClientRects().length > 0 && getComputedStyle(n.parentElement ?? n.getRootNode().host).visibility !== 'hidden'; };      // 这一段字排出来了没有
+
 // 送进网页里跑的函数，整段会变成字符串，用不了外面的变量：用得到的写进它里面
-const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole}, SUM = ${SUM}, PRICE = ${PRICE}, DEAL = ${DEAL}, FIRST = ${FIRST}, TICKS = [${TICKS}], steady = ${steady}, costs = ${costs}, CONTROL = '${CONTROL}';`)})`);
+const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole}, outer = ${outer}, around = ${around}, nodesOf = ${nodesOf}, drawn = ${drawn}, SUM = ${SUM}, PRICE = ${PRICE}, DEAL = ${DEAL}, FIRST = ${FIRST}, TICKS = [${TICKS}], steady = ${steady}, costs = ${costs}, CONTROL = '${CONTROL}';`)})`);
 
 // 在网页里跑：一个东西是什么
 const describe = sent(function (el) {
   const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
-  const t = el.matches(CONTROL) ? el : el.closest(CONTROL) ?? el.closest('label')?.control ?? el, plain = !t.matches(CONTROL);
+  const t = around(el, CONTROL) ?? el.closest('label')?.control ?? el, plain = !t.matches(CONTROL);
   const a = (n) => t.getAttribute(n), root = t.getRootNode(), win = t.ownerDocument.defaultView;
   const named = (ids) => clean((ids ?? '').split(/\s+/).map((i) => (i ? root.getElementById(i)?.innerText : '')).join(' '));
   const tag = t.tagName.toLowerCase(), type = tag === 'input' || tag === 'button' ? t.type : tag;
@@ -101,46 +116,51 @@ const describe = sent(function (el) {
   // 真链接：去的是另一个地址（# 后面的不算），自己身上没有 onclick，也不是下载。关卡放行的，直接去那个地址，不在网页上按它
   const link = tag === 'a' && /^https?:$/.test(t.protocol) && t.href.split('#')[0] !== win.location.href.split('#')[0] && a('onclick') === null && !t.onclick && a('download') === null;
   // 按的东西在不在表单里：写着交（submit）的，交到哪；type=button 的、不是真链接的 <a>，交的动作多半在脚本里，也算在表单里
-  const inside = t.form ?? t.closest('form'), sends = type === 'submit' || type === 'image';
+  const inside = t.form ?? around(t, 'form'), sends = type === 'submit' || type === 'image', forms = win.__errandForms ??= new Map();
+  if (inside && !forms.has(inside)) forms.set(inside, forms.size);
   const pressed = !link && !/^(select|textarea)$/.test(tag) && (tag !== 'input' || /^(submit|image|button|reset)$/.test(type)) && !t.isContentEditable;
   const form = inside && pressed
     ? { method: sends ? (a('formmethod') || inside.getAttribute('method') || '').toLowerCase() || null : null, host: sends ? to(a('formaction') || inside.getAttribute('action')).hostname : win.location.hostname } : null;
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;
-  for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
+  for (let e = t; e; e = outer(e)) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
   // 一块地方（表格行、一段字）：上面写的头 200 个字，和第一处不在按钮、链接里的字在哪儿——点就点在那几个字上，正中间可能是空的，也可能正好是别的按钮
   let brief = '', spot = null;
-  if (plain) for (const walk = t.ownerDocument.createTreeWalker(t, 4); brief.length < 200 && walk.nextNode();) {
-    const n = walk.currentNode, range = n.data.trim() && !n.parentElement.closest('script,style,noscript') && t.ownerDocument.createRange();
-    if (!range) continue;
-    range.selectNodeContents(n); const [q] = range.getClientRects();
-    if (!q?.width || !q.height || w.getComputedStyle(n.parentElement).visibility === 'hidden') continue;
+  if (plain) for (const n of nodesOf(t)) {
+    if (n.nodeType !== 3 || !n.data.trim() || around(outer(n), 'script,style,noscript') || !drawn(n)) continue;
+    const range = t.ownerDocument.createRange(); range.selectNodeContents(n); const [q] = range.getClientRects();
+    if (!q.width || !q.height) continue;
     brief += ` ${n.data}`;
-    if (!n.parentElement.closest(CONTROL)) spot ??= { x: q.left + q.width / 2 - r.left - t.clientLeft, y: q.top + q.height / 2 - r.top - t.clientTop };
+    if (!around(outer(n), CONTROL)) spot ??= { x: q.left + q.width / 2 - r.left - t.clientLeft, y: q.top + q.height / 2 - r.top - t.clientTop };
+    if (brief.length >= 200) break;
   }
+  const words = clean(plain ? brief : t.innerText || [...nodesOf(t)].filter((n) => n.nodeType === 3 && drawn(n)).map((n) => n.data).join(' '));      // innerText 不算插进组件里的字
+  // 只有图标、没写字的：图标在代码里叫什么（trash、fa-download），人看图标，它看这个
+  const ICON = /icon|glyph|^(fa|bi|mdi|ri|ti|lucide)-/i, icon = words || own ? '' : whole([...new Set([...t.querySelectorAll('svg,use,i,span,img')].slice(0, 10).concat(t).flatMap((e) => [e.getAttribute('data-icon'), e.getAttribute('data-testid'), e.id, e.localName === 'use' && (e.getAttribute('href') ?? e.getAttribute('xlink:href')), e.localName === 'img' && (e.getAttribute('src') ?? '').split(/[?#]/)[0].split('/').at(-1), ...[...e.classList].filter((c) => ICON.test(c))]).filter(Boolean).map((x) => x.replace(/^#|\.\w+$/g, '')).filter((x) => /^[\w-]{2,40}$/.test(x)))].join(' '), 80);
   const unseen = small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0, veiled = typed && unseen;
   return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
-    hint: clean(a('placeholder')),
+    hint: clean(a('placeholder')), icon,
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
-    text: whole([...new Set([clean(plain ? brief : t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
+    text: whole([...new Set([words, tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
     veiled, unseen, plain, spot, pressed, autofilled: t.matches(':autofill'), doc: win.__errandDoc ??= Math.random(), required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, href: link ? t.hostname : null, to: link ? t.href : null, blank: link && !/^(|_self|_top|_parent)$/i.test(t.target), summary: tag === 'summary' && a('onclick') === null && !t.onclick,
-    sends: !!inside && sends, list: a('aria-haspopup') === 'listbox' && !sends, opens: a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', box: inside ? [...t.ownerDocument.forms].indexOf(inside) : -1, host: win.location.hostname };
+    sends: !!inside && sends, list: a('aria-haspopup') === 'listbox' && !sends, opens: a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', box: inside ? forms.get(inside) : -1, host: win.location.hostname };
 });
 
 // 在网页里跑：这张表单里（不在表单里的，整页去掉导航和页脚），说到按、继续、最后一步，说到提交、说改不了撤不回的几句：words.py 的 final 看是不是按下去就交。同一张表单里的东西都是这几句，只算一次
 const nearby = sent(function (el) {
-  const t = el.matches(CONTROL) ? el : el.closest(CONTROL) ?? el, win = t.ownerDocument.defaultView, inside = t.form ?? t.closest('form'), page = inside ?? t.ownerDocument.body, clean = (s) => s.replace(/\s+/g, ' ').trim(), walk = t.ownerDocument.createTreeWalker(page, 5), BREAK = 'br,hr,input,select,textarea,label,legend', KEY = 'button,[role=button]';
-  const row = (n) => { let e = n; while (e !== page && !e.matches('label,legend') && /^(inline|contents)/.test(win.getComputedStyle(e).display)) e = e.parentElement; return e; };
+  const t = around(el, CONTROL) ?? el, inside = t.form ?? around(t, 'form'), page = inside ?? document.body, clean = (s) => s.replace(/\s+/g, ' ').trim(), BREAK = 'br,hr,input,select,textarea,label,legend', KEY = 'button,[role=button]';
+  const row = (n) => { let e = outer(n); while (e !== page && !e.matches('label,legend') && /^(inline|contents)/.test(getComputedStyle(e).display)) e = outer(e); return e; };
   const lines = []; let last = null;                                 // 一行一行的字，和 innerText 差在：格子的名字、格子断行；并排的按钮各是各的（「城市 [　] 上一步 继续」不是一句话），夹在一句话里的按钮不断
-  while (walk.nextNode()) {
-    const n = walk.currentNode, e = n.nodeType === 1 ? n : n.parentElement;
-    if (n.nodeType === 1) { if (n.matches(BREAK)) last = null; continue; }
-    if (!n.data.trim() || e.closest('script,style,noscript,option,textarea') || !e.getClientRects().length || win.getComputedStyle(e).visibility === 'hidden' || (!inside && e.closest('nav,footer,[role=navigation],[role=contentinfo]'))) { if (last && !n.data.trim()) lines.at(-1).push([' ', null]); continue; }
-    const at = row(e);
+  for (const n of nodesOf(page)) {
+    if (n.nodeType === 1) { if (n !== page && n.matches(BREAK)) last = null; continue; }
+    if (n.nodeType !== 3) continue;
+    const e = outer(n);
+    if (!n.data.trim() || around(e, 'script,style,noscript,option,textarea') || !drawn(n) || (!inside && around(e, 'nav,footer,[role=navigation],[role=contentinfo]'))) { if (last && !n.data.trim()) lines.at(-1).push([' ', null]); continue; }
+    const at = row(n);
     if (at !== last) lines.push([]);
-    lines.at(-1).push([n.data, e.closest(KEY)]); last = at;
+    lines.at(-1).push([n.data, around(e, KEY)]); last = at;
   }
   const said = lines.flatMap((l) => (l.some(([x, key]) => x.trim() && !key) ? [l.map(([x]) => x).join('')] : [...new Set(l.map(([, key]) => key))].filter(Boolean).map((key) => l.filter(([, k]) => k === key).map(([x]) => x).join(''))));
   const told = /[点按击继存选改退换补锁撤扣费钱款给将会限]|不[可能得许准予再允支受接]|下一|最后|最终|提交|递交|交上去|反悔|不可逆|概不|一[经次]|无法|没法|没办法|即[止时将生]|回不了|视为|机会|卡[里中上]|永久|禁止|严禁|没有|更正|编辑|冻结|注销|作废|失效|公[示开]|下单|放弃|通知|代[您你为]|自动|立即|马上|归|客服|click|press|continu|select|proceed|submi|sav|tap|choos|last|final|next|button|irrevers|undo|binding|\bno\b|\bnot\b|n[’']t\b|cannot|unable|will|shall|[’']ll\b|only|once|permanent|lock|charge|commit|chance|attempt|try|disabled|refund|possible|lose|lost|share|cost|fee|clos|waiv|forfeit|bill|money|pay|deduct|straight|stay|use up|expir|automatic|immediate|instant|accept|agree|notif|leaving|go(?:es|ing) (?:to|on|live)|就|默认|回头|影响|生效|becom|effect|counts?|giv(?:e|ing) up|gets?\b|pass|nobody|kept|ends?\b|shot|stands/i, on = /^(?:此|这|该|本操作|之后|随后|届时|然后|一旦|(?:this|it|that|these|then|after|once|you|we)\b)/i;
@@ -151,69 +171,91 @@ const nearby = sent(function (el) {
 });
 
 // 在网页里跑：项数多过 long 的下拉，选项先从快照里藏起来；long 是 0：放回来
-function hush(long) {
-  if (!long) return document.querySelectorAll('option[data-errand]').forEach((o) => { o.removeAttribute('aria-hidden'); o.removeAttribute('data-errand'); });
-  for (const s of document.querySelectorAll('select')) if (s.options.length > long) for (const o of s.options) { o.setAttribute('aria-hidden', 'true'); o.setAttribute('data-errand', ''); }
-}
+const hush = sent(function (long) {
+  const all = [...nodesOf(document)].filter((e) => e.localName === 'select');
+  if (!long) { for (const s of all) for (const o of s.querySelectorAll('option[data-errand]')) { o.removeAttribute('aria-hidden'); o.removeAttribute('data-errand'); } return; }
+  for (const s of all) if (s.options.length > long) for (const o of s.options) { o.setAttribute('aria-hidden', 'true'); o.setAttribute('data-errand', ''); }
+});
 
 // 在网页里跑：人看不见的字先从快照里拿掉，on 是 false 放回来。格子的标签、按钮、链接上的不动（给读屏软件的名字，别处看不到）。
-// 看不见：字号不到 4，透明，移出屏幕，外面的框小到看不见，字和底一个颜色（字压在图上、别的有颜色的东西上的不算）；写在一块地方的 aria-label 里的（不是格子、按钮、一组格子的名字）
-function veil(on) {
-  for (const [n, was] of window.__errandVeil ?? []) if (n.data === '') n.data = was;
-  for (const [e, was] of window.__errandNames ?? []) e.setAttribute('aria-label', was);
-  for (const n of window.__errandSpots ?? []) n.remove();
-  window.__errandVeil = window.__errandNames = window.__errandSpots = null;
+// 看不见：字号不到 4，移出屏幕，外面的框小到看不见，透明，字和底一个颜色；写在一块地方的 aria-label 里的（不是格子、按钮、一组格子的名字）。
+// 颜色由浏览器算（什么写法都行）。有把握才拿：底是图、渐变、半透明的，压在别的有颜色的东西上的，颜色算不出来的，都当看得见；照颜色判，一半以上的字都看不见的，是认错了，一段都不拿
+const veil = sent(function veil(on, view = window) {
+  const { document } = view, all = [...nodesOf(document)], here = all.filter((n) => n.nodeType === 1);
+  for (const f of here) if (/^i?frame$/.test(f.localName) && f.contentDocument) veil(on, f.contentWindow);      // 嵌进来的、同一个网站的
+  for (const [n, was] of view.__errandVeil ?? []) if (n.data === '') n.data = was;
+  for (const [e, name, was] of view.__errandNames ?? []) e.setAttribute(name, was);
+  for (const n of view.__errandSpots ?? []) n.remove();
+  view.__errandVeil = view.__errandNames = view.__errandSpots = null;
   if (!on) return;
-  // 行内的一段字（<span>详情</span>），快照只当它是字、不给 ref：点得动的（鼠标移上去变成手、有 onclick、能用 Tab 走到），多放一个空的进去，快照就当它是一样东西
-  const hot = (e) => e.matches('[onclick],[tabindex]') || e.onclick || (getComputedStyle(e).cursor === 'pointer' && getComputedStyle(e.parentElement).cursor !== 'pointer');
-  window.__errandSpots = [...document.querySelectorAll('body span,body b,body i,body em,body strong,body u,body small,body a:not([href]),body font')].filter((e) => e.childNodes.length === 1 && e.firstChild.nodeType === 3 && e.firstChild.data.trim() && hot(e)).map((e) => e.appendChild(document.createTextNode('')));
-  const rgb = (c) => { const m = c.match(/[\d.]+/g).map(Number); return [m[0], m[1], m[2], m[3] ?? 1]; }, near = (a, b) => [0, 1, 2].every((k) => Math.abs(a[k] - b[k]) < 12);
-  const paint = (e) => { const c = getComputedStyle(e), b = rgb(c.backgroundColor); return c.backgroundImage !== 'none' || /^(img|video|canvas|svg|picture)$/i.test(e.tagName) ? 'image' : b[3] > 0.95 ? b : b[3] > 0.05 ? 'image' : null; };      // 半透明的看不准，当成看得见
-  let laid; const over = (n, r) => (laid ??= [...document.querySelectorAll('body *')].map((e) => [e, paint(e), e.getBoundingClientRect()]).filter(([, p]) => p))
-    .filter(([e, , b]) => !e.contains(n) && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top);
-  const dark = (n) => {
+  const css = new Map(), styled = (e) => css.get(e) ?? css.set(e, getComputedStyle(e)).get(e);
+  // 点得动的（有 onclick、能用 Tab 走到、鼠标移上去变成手），快照可能只当它是字、不给 ref：行内的一段字（<span>详情</span>），多放一个空的进去；写着 role=presentation 的，那几个字先拿掉
+  const hot = (e) => e.matches('[onclick],[tabindex]') || e.onclick || (styled(e).cursor === 'pointer' && outer(e) && styled(outer(e)).cursor !== 'pointer');
+  const INLINE = 'span,b,i,em,strong,u,small,a:not([href]),font', NONE = '[role=none],[role=presentation]';
+  view.__errandSpots = here.filter((e) => e.matches(INLINE) && e.childNodes.length === 1 && e.firstChild.nodeType === 3 && e.firstChild.data.trim() && hot(e)).map((e) => e.appendChild(document.createTextNode('')));
+  const names = here.filter((e) => e.matches('[aria-label]') && e.matches('section,article,aside,nav,main,header,footer,form,div,p,span,ul,ol') && /^(region|navigation|main|complementary|note|article|)$/.test(e.getAttribute('role') ?? '') && !e.isContentEditable).map((e) => [e, 'aria-label']);
+  view.__errandNames = [...names, ...here.filter((e) => e.matches(NONE) && hot(e)).map((e) => [e, 'role'])].map(([e, name]) => [e, name, e.getAttribute(name)]);
+  const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true }), known = new Map();
+  const rgb = (c) => known.get(c) ?? known.set(c, (() => {            // [红, 绿, 蓝, 透明度]；浏览器不认得的写法 null
+    pen.fillStyle = '#010203'; pen.fillStyle = c; const one = pen.fillStyle; pen.fillStyle = '#030201'; pen.fillStyle = c;
+    if (one !== pen.fillStyle) return null;
+    pen.clearRect(0, 0, 1, 1); pen.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data; return [r, g, b, a / 255];
+  })()).get(c);
+  const near = (a, b) => [0, 1, 2].every((k) => Math.abs(a[k] - b[k]) < 12);
+  // 它自己的底：颜色；'?' 认不出（图、渐变、半透明、算不出来的）；null 没有底，看外面一层
+  const paint = (e) => { const c = styled(e), b = rgb(c.backgroundColor); return c.backgroundImage !== 'none' || /^(img|video|canvas|svg|picture|iframe|object|embed)$/i.test(e.tagName) || !b ? '?' : b[3] > 0.95 ? b : b[3] > 0.05 ? '?' : null; };
+  const probe = document.documentElement.appendChild(document.createElement('i')); probe.style.cssText = 'background: Canvas';      // 一层底都没写的，是浏览器给的：平时白，color-scheme: dark 的是深的
+  const base = view === top ? rgb(getComputedStyle(probe).backgroundColor) ?? '?' : '?'; probe.remove();
+  let laid; const over = (n, ups, r) => (laid ??= here.map((e) => [e, paint(e), e.getBoundingClientRect()]).filter(([, p]) => p)).filter(([e, , b]) => !ups.has(e) && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top);
+  // 一段字：'gone' 照位置、大小看不见；'pale' 照颜色看不见；null 看得见
+  const lost = (n) => {
     const range = document.createRange(); range.selectNodeContents(n);
-    const r = range.getBoundingClientRect(), css = getComputedStyle(n.parentElement), ink = rgb(css.color);
-    if (!r.width || !r.height) return false;                         // 没排出来的（display: none），快照里本来就没有
-    let clear = ink[3], small = false, ground = null;
-    for (let e = n.parentElement; e; e = e.parentElement) {
-      const c = getComputedStyle(e), b = e.getBoundingClientRect();
-      clear *= c.opacity; ground ??= paint(e);
-      small ||= (c.overflow !== 'visible' && (b.width < 3 || b.height < 3)) || /^rect\((0|1)px,? (0|1)px,? (0|1)px,? (0|1)px\)$/.test(c.clip) || /^inset\((50|100)%/.test(c.clipPath);
+    const r = range.getBoundingClientRect(), own = styled(n.parentElement ?? n.getRootNode().host), ink = rgb(own.webkitTextFillColor || own.color), ups = new Set();
+    let clear = 1, small = false, ground = null, cut = false;         // cut：底只画在字上的（渐变的大字），字写成透明也看得见
+    for (let e = outer(n); e; e = outer(e)) {
+      const c = styled(e), b = e.getBoundingClientRect();
+      ups.add(e); clear *= c.opacity; ground ??= paint(e); cut ||= /text/.test(`${c.webkitBackgroundClip} ${c.backgroundClip}`);
+      small ||= (c.overflow !== 'visible' && c.display !== 'contents' && (b.width < 3 || b.height < 3)) || /^rect\((0|1)px,? (0|1)px,? (0|1)px,? (0|1)px\)$/.test(c.clip) || /^inset\((50|100)%/.test(c.clipPath);
     }
-    if (small || clear < 0.05 || parseFloat(css.fontSize) < 4 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0) return true;
-    return ground !== 'image' && near(ink, ground ?? [255, 255, 255]) && over(n, r).every(([, p]) => p !== 'image' && near(ink, p));
+    if (small || parseFloat(own.fontSize) < 4 || r.right + view.scrollX <= 0 || r.bottom + view.scrollY <= 0) return 'gone';
+    if (clear < 0.05) return 'pale';
+    if (!ink || cut) return null;
+    if (ink[3] < 0.05) return 'pale';
+    ground ??= base;
+    return ground !== '?' && near(ink, ground) && over(n, ups, r).every(([, p]) => p !== '?' && near(ink, p)) ? 'pale' : null;
   };
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), all = [];
-  while (walk.nextNode()) if (walk.currentNode.data.trim() && !walk.currentNode.parentElement.closest('label,button,a,legend,caption,th,option,select,textarea,script,style,noscript,[role=button],[role=link]')) all.push(walk.currentNode);
-  window.__errandVeil = all.filter(dark).map((n) => [n, n.data]);
-  for (const [n] of window.__errandVeil) n.data = '';
-  window.__errandNames = [...document.querySelectorAll('[aria-label]')].filter((e) => e.matches('section,article,aside,nav,main,header,footer,form,div,p,span,ul,ol') && /^(region|navigation|main|complementary|note|article|)$/.test(e.getAttribute('role') ?? '') && !e.isContentEditable).map((e) => [e, e.getAttribute('aria-label')]);
-  for (const [e] of window.__errandNames) e.removeAttribute('aria-label');
-}
+  const words = all.filter((n) => n.nodeType === 3 && n.data.trim() && !around(outer(n), 'script,style,noscript') && drawn(n)), how = new Map(words.map((n) => [n, lost(n)]));
+  const wrong = 2 * words.filter((n) => how.get(n) === 'pale').length > words.length;
+  view.__errandVeil = words.filter((n) => (how.get(n) === 'gone' || (how.get(n) === 'pale' && !wrong)) && !around(outer(n), 'label,button,a,legend,caption,th,option,select,textarea,[role=button],[role=link]')).map((n) => [n, n.data]);
+  for (const [n] of view.__errandVeil) n.data = '';
+  for (const [e, name] of view.__errandNames) e.removeAttribute(name);
+});
 
 // 在网页里跑：焦点在哪一格，露着的弹框是哪几个
 const facing = sent(function () {
-  const a = document.activeElement, clean = (s) => whole((s ?? '').replace(/\s+/g, ' ').trim(), 80);
-  const boxes = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]')].filter((e) => e.getClientRects().length);
+  let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+  const clean = (s) => whole((s ?? '').replace(/\s+/g, ' ').trim(), 80);
+  const boxes = [...nodesOf(document.body)].filter((e) => e.nodeType === 1 && e.matches('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]') && e.getClientRects().length);
   return [a && a !== document.body ? [a.tagName, a.type, a.getAttribute('name'), a.id, a.getAttribute('aria-label')] : null, boxes.map((e) => clean(e.getAttribute('aria-label') || e.innerText))];
 });
 
 // 在网页里跑：这一页的大标题
 const heads = sent(function () {
-  return [...document.querySelectorAll('h1,h2,[role=heading][aria-level="1"],[role=heading][aria-level="2"]')].filter((e) => e.getClientRects().length).map((e) => whole((e.innerText ?? '').replace(/\s+/g, ' ').trim(), 200)).filter(Boolean);
+  return [...nodesOf(document)].filter((e) => e.nodeType === 1 && e.matches('h1,h2,[role=heading][aria-level="1"],[role=heading][aria-level="2"]') && e.getClientRects().length).map((e) => whole((e.innerText ?? '').replace(/\s+/g, ' ').trim(), 200)).filter(Boolean);
 });
 
 // 在网页里跑（看不见的字已经拿掉的时候）：这一页上写着钱数的、说不退不改、会扣款、自动续费的句子，说总数、扣款、不退的在前。只在这里认，关卡照抄。
 // 倒计时、时钟换成「…」。按钮上的不算：按的那个东西自己变没变另外比
 const terms = sent(function () {
   const clean = (s) => s.replace(/\s+/g, ' ').trim();
-  const row = (e) => { while (e !== document.body && /^(inline|contents)/.test(getComputedStyle(e).display)) e = e.parentElement; return e.closest('tr,[role=row]') ?? e; };
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), lines = []; let last = null;
-  while (walk.nextNode()) {
-    const n = walk.currentNode, e = n.parentElement;
-    if (!n.data.trim() || e.closest('script,style,noscript,option,textarea,button,[role=button]') || !e.getClientRects().length || getComputedStyle(e).visibility === 'hidden') continue;
-    const at = row(e), cell = e.closest('td,th,[role=cell]');
+  const row = (e) => { while (e !== document.body && /^(inline|contents)/.test(getComputedStyle(e).display)) e = outer(e); return around(e, 'tr,[role=row]') ?? e; };
+  const lines = []; let last = null;
+  for (const n of nodesOf(document.body)) {
+    if (n.nodeType !== 3) continue;
+    if (!n.data.trim()) { if (last) lines[lines.length - 1] += ' '; continue; }      // 「Pay」空格「GBP 45」：不留着空格就连成 PayGBP，认不出是钱
+    if (around(outer(n), 'script,style,noscript,option,textarea,button,[role=button]') || !drawn(n)) continue;
+    const at = row(outer(n)), cell = around(outer(n), 'td,th,[role=cell]');
     if (at !== last?.at) lines.push(''); else if (cell !== last.cell) lines[lines.length - 1] += ' ';
     lines[lines.length - 1] += n.data; last = { at, cell };
   }
@@ -232,7 +274,7 @@ const address = (u) => whole(u, ADDRESS), brief = (s) => whole(s, 60);
 const LOAD = 15000, PRESS = 5000, SETTLE = 500;                     // 从开始点算，最多等网页多久；在网页上动的那一下自己最多多久；填完以后，给网页多久自己动
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 let agent, browser, tab, view = null;                               // view：上一眼的整页，见 look
-const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], items: {}, seen: {}, filled: [], opened: null, dialog: null };
+const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], more: { down: 0, shut: 0 }, items: {}, seen: {}, filled: [], opened: null, dialog: null };
 const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(hidden(state))); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
 // 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl、did.jsonl 只有这里写
 function add(name, row) {
@@ -245,16 +287,20 @@ const links = new Set(rows('links.jsonl').flatMap((r) => r.links));       // 这
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
 // 真的 Playwright Page。看、点、填都直接用它：browser-use 自己的快照只给两万字，点的那一下也不等「有没有被别的东西挡住」的结果
+const paged = (t) => t?.context?.backend?.session?.tabs?.get(t.id);
 function pageOf(t) {
-  const p = t.context?.backend?.session?.tabs?.get(t.id)?.page;
-  if (!p) throw new Error('没做：拿不到浏览器工具里的 Page，多半是 browser-use 升级了，browser.mjs 的 pageOf 要跟着改。告诉用户。');
+  const p = paged(t)?.page;
+  if (!p && t.context?.backend?.session?.tabs && !paged(t)) throw new Error(shut());
+  if (!p) throw new Error('拿不到浏览器工具里的 Page，多半是 browser-use 升级了，browser.mjs 的 pageOf 要跟着改。告诉用户。');
   if (!heard.has(p)) {
     heard.add(p);
-    p.on('dialog', (d) => { if (tab && pageOf(tab) === p) { boxed(d.type(), d.message()); ring?.(); } });
-    p.on('download', (d) => fell.push({ d, t: Date.now() }));
+    p.on('dialog', (d) => { if (paged(tab)?.page === p) { boxed(d.type(), d.message()); ring?.(); } });
+    const c = p.context();                                           // 下载听整个浏览器的：在新标签页里开始的，那一页一闪就关了
+    if (!heard.has(c)) { heard.add(c); c.on('download', (d) => fell.push({ d, t: Date.now() })); }
   }
   return p;
 }
+const shut = () => `那一页已经关了（可能是用户关的）：${whole(state.title, 60)} ${state.url}。还要用的话，用 open 重新打开。`;      // 前面的「没做：」「不知道：」由 inTurn 照动没动过手加
 const heard = new WeakSet(), fell = [], guarded = new Set();        // 已经听着的 Page；开始了的下载；见过是密码格的（哪一张网页|ref）
 const at = (ref) => pageOf(tab).locator(`aria-ref=${ref}`);
 // 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限没法定。编号只在 Playwright 自己的那一层里认得（evaluateAll 在网页那一层找，找不到），先拿到东西再问
@@ -349,9 +395,16 @@ function touch({ alive, step, note }, act, landed = () => {}) {
 
 // 网页弹了框，记下来给关卡看
 function boxed(type, message) { box = Date.now(); state.dialog = { type, message: whole(message, 2000) }; saw(tab.id, [message]); save(); }
+// 现在弹着的框。那一页已经关了的，照实说
+async function asking({ step }) {
+  try { return await tab.getJsDialog(); } catch (e) {
+    if ((await step(browser.tabs.list())).some((t) => t.id === tab.id)) throw e;
+    throw new Error(shut());
+  }
+}
 // 弹着框的时候什么都做不了：先 answer。他自己在浏览器里点掉了的，当没有
 async function free(now) {
-  const asks = await now.step(tab.getJsDialog());
+  const asks = await now.step(asking(now));
   if (asks) { if (state.dialog?.type !== asks.type || state.dialog.message !== whole(asks.message, 2000)) boxed(asks.type, asks.message); throw new Boxed(); }
   if (state.dialog) { state.dialog = null; save(); }
   if (stuck) { await now.step(Promise.allSettled([stuck])); stuck = null; }
@@ -376,9 +429,9 @@ async function take(now) {
     dark = p;
     await step(p.evaluate(hush, LONG));
     await step(p.evaluate(veil, true));
-    const lines = whole(await step(p.ariaSnapshot({ mode: 'ai', timeout: LOAD }))).split('\n'), money = await step(p.evaluate(terms));
+    const lines = whole(await step(p.ariaSnapshot({ mode: 'ai', timeout: LOAD }))).split('\n'), money = await step(p.evaluate(terms)), big = clean(await step(p.evaluate(heads))), rest = clean(await step(p.evaluate(unread)));
     // flat 拿来比前后两眼：ref 的编号、焦点在哪儿不算；表格一行、一格的名字是拿里面的字拼的，里面变没变另有几行说
-    return { lines, money, flat: lines.map((l) => l.replace(/ ?\[(?:ref=\w+|active|cursor=pointer)\]/g, '').replace(/^(\s*- '?(?:row|cell|gridcell)) "(?:[^"\\]|\\.)*"(?=.*:$)/, '$1').trim()), title: whole((await step(tab.title())) ?? '', TITLE), url: address(await step(tab.url())), t: Date.now() };
+    return { lines, money, big, rest, flat: lines.map((l) => l.replace(/ ?\[(?:ref=\w+|active|cursor=pointer)\]/g, '').replace(/^(\s*- '?(?:row|cell|gridcell)) "(?:[^"\\]|\\.)*"(?=.*:$)/, '$1').trim()), title: whole((await step(tab.title())) ?? '', TITLE), url: address(await step(tab.url())), t: Date.now() };
   } finally { if (alive()) await unveil(step); }
 }
 
@@ -390,6 +443,33 @@ function diff(was, now, moving = new Set()) {
   const real = was.url !== now.url || calm(was.title) !== calm(now.title) || left(x, y).length + left(y, x).length > 0 || (!more.length && a.join('\n') !== b.join('\n'));
   return { more, real, ticks: more.filter((k) => !moving.has(dig(b[k]))), dug: new Set(x) };
 }
+
+// 在网页里跑：人看得到、快照里却没有的，says 一样一句；down 还能往下滚的有几处；shut 没点开的（收着的菜单、没选的标签页、折起来的一段）上面的字。能滚的长块（长表、聊天记录、整页）只画出了一部分的：上面、下面空着两屏以上；字画在图上的；整页是一个 PDF 的
+const unread = sent(function () {
+  if (document.contentType === 'application/pdf') return { says: ['这一页是一个 PDF，里面的字这里读不到：用 run 把它下载下来再读。'], down: 0, shut: [] };
+  const all = [...nodesOf(document.body)], page = document.scrollingElement, out = [], clean = (s) => whole((s ?? '').replace(/\s+/g, ' ').trim(), 20);
+  const shut = all.filter((e) => e.nodeType === 1 && (e.matches('[aria-expanded=false],[role=tab][aria-selected=false],[aria-haspopup]:not([aria-haspopup=false],[aria-expanded])') || (e.localName === 'summary' && !e.parentElement?.open)) && e.getClientRects().length).map((e) => clean(e.getAttribute('aria-label') || e.innerText || e.getAttribute('title')) || '没写字的');
+  const drawings = all.filter((e) => e.nodeType === 1 && /^(img|canvas|embed|object)$/.test(e.localName) && !e.getAttribute('alt') && !e.getAttribute('aria-label') && !e.getAttribute('title') && !(e.localName === 'canvas' && e.innerText?.trim())).map((e) => e.getBoundingClientRect()).filter((r) => r.width >= 200 && r.height >= 100);
+  if (drawings.length) out.push(`有 ${drawings.length} 张大图（最大的 ${drawings.map((r) => [r.width * r.height, `${Math.round(r.width)}×${Math.round(r.height)}`]).sort((a, b) => b[0] - a[0])[0][1]}）没写说明，图上写着什么这里读不到。`);
+  const boxes = [page, ...all.filter((e) => e.nodeType === 1 && e !== page && e.scrollHeight > e.clientHeight + 2 && e.clientHeight > 50 && /auto|scroll/.test(getComputedStyle(e).overflowY))];
+  for (const e of boxes) {
+    if (e.scrollHeight <= 3 * e.clientHeight) continue;
+    const from = e === page ? 0 : e.getBoundingClientRect().top; let first = null, last = null;
+    for (const n of nodesOf(e)) {
+      const media = n.nodeType === 1 && /^(img|video|canvas|svg|iframe|input|textarea|select)$/.test(n.localName);
+      if (!media && (n.nodeType !== 3 || !n.data.trim() || !drawn(n))) continue;
+      const range = document.createRange(); if (!media) range.selectNodeContents(n);
+      const r = (media ? n : range).getBoundingClientRect(), up = r.top - from + e.scrollTop, down = r.bottom - from + e.scrollTop;
+      if (!r.height || down < 0) continue;
+      if (!first || up < first[0]) first = [up, n]; if (!last || down > last[0]) last = [down, n];
+    }
+    if (!first) continue;
+    const say = ([, n], way) => out.push(`「${whole((n.data ?? n.alt ?? '').replace(/\s+/g, ' ').trim(), 40)}」${way}还有，网页没画出来：用 scroll(to: ${way === '往下' ? 'down' : 'up'}, ref: 那一行的 ref) 滚着看，没看完不要说没有。`);
+    if (e.scrollHeight - last[0] > 2 * e.clientHeight) say(last, '往下');
+    if (first[0] > 2 * e.clientHeight) say(first, '往上');
+  }
+  return { says: out, down: boxes.filter((e) => e.scrollTop + e.clientHeight < e.scrollHeight - 2).length, shut };
+});
 
 // 看一眼：要等的都等到了，没作废，才一口气改 state。shot：刚取的那一份，不再取
 async function look(now, shot) {
@@ -411,8 +491,8 @@ async function look(now, shot) {
   for (const [k, said] of forms) forms.set(k, await step(said));
   const inner = new Map(own.filter((f) => f.ref.startsWith('f') && (f.role === 'button' || INPUT.includes(f.role))).map((f) => [/^f\d+/.exec(f.ref)[0], f.ref]));      // 里面有格子、按钮的 iframe（嵌进来的付款框）：它写着的钱也算
   const money = [...new Set([...shot.money, ...(await step(Promise.all([...inner.values()].map((r) => each(r, terms).then((x) => clean(x ?? [])).catch(soft([])))))).flat()])];
-  const face = await step(front()), big = clean(await step(p.evaluate(heads)));
-  Object.assign(state, { url: shot.url, host: new URL(shot.url).hostname, tab: t.id, title: shot.title, page: nameOf(shot), heads: big, front: face, terms: money, look: (state.look ?? 0) + 1, at: Date.now() });
+  const face = await step(front());
+  Object.assign(state, { url: shot.url, host: new URL(shot.url).hostname, tab: t.id, title: shot.title, page: nameOf(shot), heads: shot.big, front: face, terms: money, more: { down: shot.rest.down, shut: shot.rest.shut.length }, look: (state.look ?? 0) + 1, at: Date.now() });
   for (const f of own) if (f.d?.type === 'password') guarded.add(`${f.d.doc}|${f.ref}`);
   // 一段字、一格，鼠标移上去又不变成手的，边上的话只留说钱的：一页几千样，每样都抄两百句，关卡读不动
   const near = (f) => { const { d } = f.in ?? f, all = d.pressed ? forms.get(of(f.in ?? f)) : []; return f.quiet || f.in || f.hand || f.up.some((u) => u.hand) ? all : all.filter(costs); };
@@ -427,13 +507,14 @@ async function look(now, shot) {
     const f = found[n], { i } = f; l = f.bare ? l.replace(named, '') : l;
     if (under && f.indent > under.indent) { shown.push(under.secret ? null : l); return; }
     under = null;
+    const bald = f.d && !f.name && !f.d.text && (CLICK.includes(f.role) || f.hand) && `没有字${f.d.icon && `，图标在代码里叫 ${f.d.icon}`}`;
     if (!i || !f.quiet) {                                          // 一行的名字可能是拿格子里的值拼出来的（表格的一行）：下面还有东西的只留标题的
-      shown.push(l); if (f.role !== 'option') plain.push(/:$/.test(l) && f.role !== 'heading' ? l.replace(named, '') : l);
+      shown.push(bald ? l.replace(/(\[ref=\w+\])/, `$1[${bald}]`) : l); if (f.role !== 'option') plain.push(/:$/.test(l) && f.role !== 'heading' ? l.replace(named, '') : l);
       return;
     }
     under = INPUT.includes(f.role) ? { indent: f.indent, secret: i.secret } : null;
     const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.nth && `同名的${i.nth.slice(1, -1)}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，用 upload',
-      i.secret && `${{ 密码: '密码，用 password 填', 验证码: '验证码', 银行卡: '银行卡，不归你填：按付款的时候程序请用户填' }[i.secret]}${i.value ? '，已填' : ''}`, i.autofilled && 'Chrome 填好的'].filter(Boolean);
+      i.secret && `${{ 密码: '密码，用 password 填', 验证码: '验证码', 银行卡: '银行卡，不归你填：按付款的时候程序请用户填' }[i.secret]}${i.value ? '，已填' : ''}`, i.autofilled && 'Chrome 填好的', bald].filter(Boolean);
     const line = i.secret ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
     shown.push(line.replace(/(\[ref=\w+\])/, (r) => r + notes.map((x) => `[${x}]`).join('')));
   });
@@ -476,11 +557,44 @@ function arrange(found, shown) {
 
 // 从第几行起给一段，放不下的写明还剩多少
 function show(from = 1) {
-  const { page, open } = view, end = from <= open ? open : page.length, top = `网址：${view.url}\n标题：${view.title}\n${from > 1 ? `〔接着上一次看到的，从第 ${from} 行起〕\n` : ''}`, out = [];
+  const { page, open, rest } = view, end = from <= open ? open : page.length, top = `网址：${view.url}\n标题：${view.title}\n${from > 1 ? `〔接着上一次看到的，从第 ${from} 行起〕\n` : ''}${rest.says.length ? `〔${rest.says.join('')}〕\n` : ''}`, out = [];
   let k = from - 1, left = ROOM - top.length - 100;
   while (k < end && (left -= page[k].length + 1) >= 0) out.push(page[k++]);
   return top + out.join('\n') + (k < end ? `\n〔还剩 ${end - k} 行没给，用 look(from: ${k + 1}) 接着看，或者用 find 找字〕` : '');
 }
+
+// 在网页里跑：滚 el 在的那一块；没给 el 的滚整页，整页滚不动的滚最大的那一块。way 是 null：只看滚到哪了。返回 moved 动了没有、top bottom 到头了没有
+const roll = sent(function (a, b) {
+  const [el, way] = typeof a === 'string' || a === null ? [null, a] : [a, b], page = document.scrollingElement, room = (e) => e.scrollHeight - e.clientHeight > 2 && (e === page || /auto|scroll/.test(getComputedStyle(e).overflowY));
+  let e = el; while (e && !room(e)) e = outer(e);
+  if (way === null) e = window.__errandRolled ?? page;
+  else e ??= room(page) ? page : [...nodesOf(document.body)].filter((x) => x.nodeType === 1 && room(x) && x.getClientRects().length).sort((x, y) => y.clientHeight * y.clientWidth - x.clientHeight * x.clientWidth)[0] ?? page;
+  window.__errandRolled = e;
+  const was = e.scrollTop, screen = e.clientHeight * 0.9;
+  if (way) e.scrollTo({ top: { down: was + screen, up: was - screen, top: 0, bottom: e.scrollHeight }[way], behavior: 'instant' });
+  return { moved: Math.abs(e.scrollTop - was) > 2, top: e.scrollTop <= 1, bottom: e.scrollTop + e.clientHeight >= e.scrollHeight - 2 };
+});
+const WAYS = { down: '往下滚了一屏', up: '往上滚了一屏', top: '滚到了最上面', bottom: '滚到了最下面' };
+// 滚一下，等网页画完、加载完，只给多出来的那几行。长表只画露着的几行，滚走的那几行就没有了
+async function scroll({ to, ref }, now) {
+  if (!tab) throw new Error(LAST);
+  await free(now);
+  if (!view || state.tab !== tab.id) await look(now);
+  const { step } = now, p = pageOf(tab), h = ref === undefined ? null : state.items[ref] && (await step(at(ref).elementHandles()))[0], was = view, go = (way) => step(h ? h.evaluate(roll, way) : p.evaluate(roll, way));
+  if (ref !== undefined && !h) throw new Error(`没做：${ref} 是上一次快照里的编号，现在认不出了。先 look 再来。`);
+  const { moved } = await go(to); let shot, last;
+  for (let n = 0; n < 6; n++) { await step(sleep(600)); last = shot; shot = await take(now); if (last && !diff(last, shot).real) break; }      // 接着加载的，等到不再多出来，最多四秒
+  const { top, bottom } = await go(null);
+  await look(now, shot);
+  const { more } = diff(was, view), fresh = more.filter((k) => view.shown[k]), ends = bottom && top ? '这一块没有能滚的了' : bottom ? '到底了' : top ? '到顶了' : '上面下面都还有', out = [];
+  let left = ROOM - 1000 - view.url.length - view.rest.says.join('').length;
+  for (const k of fresh) { if ((left -= view.shown[k].length + 1) < 0) break; out.push(view.shown[k]); }
+  const next = out.length < fresh.length ? view.page.indexOf(view.shown[fresh[out.length]].slice(0, WIDE)) + 1 : 0;
+  return `网址：${view.url}\n标题：${view.title}\n〔${moved ? WAYS[to] : '滚不动'}，${ends}。${fresh.length ? `多出来 ${fresh.length} 行，只写这几行` : '没有多出来的'}〕\n${view.rest.says.length ? `〔${view.rest.says.join('')}〕\n` : ''}${out.join('\n')}${next ? `\n〔还有 ${fresh.length - out.length} 行没给，用 look(from: ${next}) 接着看〕` : ''}`;
+}
+
+// 这一页还有哪儿没看到
+const blind = () => { const { down, shut } = view.rest, some = [...new Set(shut)].slice(0, 6).map((x) => `「${x}」`).join(''); return down || shut.length ? `这一页还有能往下滚的 ${down} 处、没点开的 ${shut.length} 处${some && `（${some}${shut.length > 6 ? '……' : ''}）`}，那里面的没算在内：用 scroll 滚着看，用 click 点开看。` : ''; };
 
 const LAST = '没做：还没看过网页，先 open。';
 async function again({ from }, now) {
@@ -494,14 +608,21 @@ async function again({ from }, now) {
 // 在上一眼的全文里找字：一行里几个词都有才算，不分大小写。给那几行和前后三行
 function find({ text }) {
   if (!view) throw new Error(LAST);
-  const flat = (s) => s.normalize('NFKC').toLowerCase(), words = flat(text).split(/\s+/).filter(Boolean), { page } = view, top = `网址：${view.url}\n标题：${view.title}\n`;
-  const hits = page.map((l) => flat(l.replace(/\[ref=\w+\]/g, ''))).flatMap((l, k) => (words.every((w) => l.includes(w)) ? [k] : []));
-  if (!hits.length || !words.length) return `${top}没找到：上一次看到的一共 ${page.length} 行，里面没有「${text}」。网页后来变过的话，先 look 再找。`;
+  const flat = (s) => s.normalize('NFKC').toLowerCase(), words = flat(text).split(/\s+/).filter(Boolean), { page } = view, top = `网址：${view.url}\n标题：${view.title}\n`, all = (s) => words.every((w) => s.includes(w));
+  let hits = page.map((l) => flat(l.replace(/\[ref=\w+\]/g, ''))).flatMap((l, k) => (all(l) ? [[k, k]] : [])), split = '';
+  if (!hits.length && /[^\s"':]/.test(words.join(''))) {           // 一句话里夹着加粗、链接的，表格的几格，快照里是挨着的几行：最多八行连起来看，空格不算
+    const said = page.map((l) => flat(l.replace(/\[[^\]]*\]/g, '').replace(/^\s*- '?\/?[a-z]+/, '')).replace(/[\s"':]+/g, '')), want = words.map((w) => w.replace(/["':]+/g, '')), run = (a, b) => { const s = said.slice(a, b).join(''); return want.every((w) => s.includes(w)); };
+    hits = said.flatMap((_, k) => { if (!run(k, k + 8) || run(k + 1, k + 8)) return []; let e = k + 1; while (!run(k, e)) e++; return [[k, e - 1]]; });
+    split = '，分在挨着的几行里';
+  }
+  const inside = Object.entries(state.items).filter(([, i]) => i.options?.length > LONG).map(([r, i]) => [r, i, i.options.filter((o) => all(flat(o)))]).filter(([, , got]) => words.length && got.length).map(([r, i, got]) => `「${i.label}」[ref=${r}] 这个下拉里有：${whole(got.slice(0, 30).join('、'), 2000)}${got.length > 30 ? `……共 ${got.length} 项` : ''}\n`).join('');
+  if (!hits.length && inside) return top + inside;
+  if (!hits.length) return `${top}没找到：上一次看到的一共 ${page.length} 行，里面没有「${text}」。${view.rest.says.join('')}${blind()}网页后来变过的话，先 look 再找。`;
   const spans = [], out = []; let size = 0;
-  for (const k of hits) { const a = Math.max(0, k - 3), b = Math.min(page.length, k + 4), last = spans.at(-1); if (last && a <= last[1]) { last[1] = b; last[2]++; } else spans.push([a, b, 1]); }
+  for (const [k, e] of hits) { const a = Math.max(0, k - 3), b = Math.min(page.length, e + 4), last = spans.at(-1); if (last && a <= last[1]) { last[1] = Math.max(last[1], b); last[2]++; } else spans.push([a, b, 1]); }
   let given = 0;
   for (const [a, b, n] of spans) { const s = `〔第 ${a + 1}–${b} 行〕\n${page.slice(a, b).join('\n')}`; if ((size += s.length) > ROOM - top.length - 300 && out.length) break; out.push(whole(s, ROOM - top.length - 300)); given += n; }
-  return `${top}找到 ${hits.length} 处「${text}」：\n${out.join('\n')}${given < hits.length ? `\n〔还有 ${hits.length - given} 处没列，多写几个字再找〕` : ''}`;
+  return `${top}${inside}找到 ${hits.length} 处「${text}」${split}：\n${out.join('\n')}${given < hits.length ? `\n〔还有 ${hits.length - given} 处没列，多写几个字再找〕` : ''}`;
 }
 
 // ───────────── 关卡放行的那一次 ─────────────
@@ -537,7 +658,7 @@ async function hold(g, now) {
   await free(now);
   const { step } = now, was = g.saw, { ref } = g.input, i = state.items[ref];
   if (tab.id !== was.tab || state.tab !== was.tab) await refuse('页面变了：换了一个标签页。', now);
-  if (g.tool === 'click') for (const [a, b, what] of [[was.url, address(await step(tab.url())), '网址'], [was.page, state.page, '这一页的名字']]) if (calm(a) !== calm(hide(b))) await refuse(`页面变了：${what}原来是「${whole(a, 200)}」，现在是「${whole(b, 200)}」。`, now);
+  if (['click', 'press'].includes(g.tool)) for (const [a, b, what] of [[was.url, address(await step(tab.url())), '网址'], [was.page, state.page, '这一页的名字']]) if (calm(a) !== calm(hide(b))) await refuse(`页面变了：${what}原来是「${whole(a, 200)}」，现在是「${whole(b, 200)}」。`, now);
   if (!i || (await step(at(ref).count())) !== 1) await refuse(`页面变了：${ref} 是上一次快照里的编号，现在认不出了。`, now);
   const h = await step(at(ref).elementHandle({ timeout: 2000 }));
   return { i, h, d: await same(g, h, now) };
@@ -545,7 +666,7 @@ async function hold(g, now) {
 
 // 点一下。true：点下去了；false：不知道点下去没有；没点上的报错。看 Playwright 自己的记录：「click action done」是点上了、也没被别的东西挡住；
 // 一次都没有「performing click action」，或者最后一次点的时候被挡住了，就是没点上
-async function press(h, spot, now, landed = () => {}) {
+async function strike(h, spot, now, landed = () => {}) {
   try { await touch(now, () => h.click({ timeout: PRESS, ...(spot && { position: spot }) }), landed); return true; } catch (e) {
     if (e.stop) throw e;
     const said = String(e?.message ?? e), [, over] = OVER.exec(said.split(TRY).at(-1)) ?? [];
@@ -564,7 +685,7 @@ function stay() {
 }
 
 // 在网页里跑：露着的、浮在上面的有几块（弹出来的建议列表、日历）
-const floats = () => [...document.querySelectorAll('body *')].filter((e) => (/^(absolute|fixed)$/.test(getComputedStyle(e).position) || e.matches('[role=listbox],[role=option],[role=menu]')) && e.getClientRects().length).length;
+const floats = sent(function () { return [...nodesOf(document.body)].filter((e) => e.nodeType === 1 && (/^(absolute|fixed)$/.test(getComputedStyle(e).position) || e.matches('[role=listbox],[role=option],[role=menu]')) && e.getClientRects().length).length; });
 
 // 填完网页自己走了没有（一选就交、一选就换一页的下拉、单选）：没走 null；走了，等新的一页出来看一眼，page 是那一页，等不到是 ''。看的时候网页正好在换，也是走了。
 // 网页还是那一张、只是这一格给换掉了的（here），也看一眼
@@ -605,7 +726,7 @@ async function fill(args, now) {
   const tick = ['checkbox', 'switch'].includes(i.role), typed = !pick && !i.options && !tick && i.role !== 'radio';
   const good = (got) => (pick ? true : typed ? right(got, value, d.value) : tick ? got === (value === '勾上' ? '勾上' : '') : got === (i.options ? value.trim() : i.choice));      // 格子里现在是 got：是不是要填的
   if (pick) {
-    const hit = await press(h, d.spot, now, landed);
+    const hit = await strike(h, d.spot, now, landed);
     if (!hit) { landed(); throw new Error(`不知道：「${i.label}」选「${value}」，不知道点上没有。先 look 看现在是什么。`); }
   }
   const T = { timeout: PRESS }, high = typed ? await step(p.evaluate(floats)) : 0;
@@ -680,6 +801,7 @@ const front = async () => JSON.stringify(clean(await pageOf(tab).evaluate(facing
 // 点开了新标签页：跟过去；这一页自己关了：回到还开着的。before：动手以前开着的那几个。返回怎么了，没换是 ''
 async function follow(before, now) {
   const { step } = now, tabs = await step(browser.tabs.list()), next = tabs.find((t) => !before.some((b) => b.id === t.id)), gone = !tabs.some((t) => t.id === tab.id);
+  if (gone && !tabs.length) throw new Error('这一页自己关了，没有别的开着的页');
   if (next || gone) tab = await step(browser.tabs.get((next ?? tabs.at(-1)).id));
   return next ? '打开了一个新标签页' : gone ? '这一页自己关了，回到了还开着的一页' : '';
 }
@@ -717,10 +839,21 @@ async function fallen(since, now, busy = () => {}) {
   return { said: `开始下载「${name}」，5 分钟还没下完。过一会儿用 run 看 ${dir}。`, file: null };
 }
 
-async function click(args, now) {
-  const g = passed('click', args), { step, over } = now, { i, h } = await hold(g, now);
+// 按一下键。true：按下去了；false：不知道
+async function type(h, key, now) {
+  try { await touch(now, () => h.press(key, { timeout: PRESS })); return true; } catch (e) {
+    if (e.stop) throw e;
+    if (!/not attached/.test(e.message)) return false;
+    now.note('missed'); throw new Error('没做：没按上，这一样东西已经不在网页上了。先 look 看现在的页面。');
+  }
+}
+
+const click = (args, now) => hit('click', args, now), press = (args, now) => hit('press', args, now);
+// 点一下，或者在一样东西上按一下键：动手以前再看一眼，动完等网页变
+async function hit(tool, args, now) {
+  const g = passed(tool, args), { step, over } = now, { i, h } = await hold(g, now), { key } = g.input;
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');      // 点了会在他屏幕上弹出选文件的框
-  const name = brief(i.text || i.label || i.role), last = view, asked = g.decision === 'ask' || g.leaves;
+  const name = brief((key && i.label) || i.text || i.label || i.role), did = key ? `在「${name}」里按了 ${key}` : `点了「${name}」`, last = view, asked = g.decision === 'ask' || g.leaves;
   if (asked) await unchanged(g, i, h, now);
   const before = asked ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
   if (calm(hide(page)) !== calm(g.saw.page)) await refuse(`页面变了：这一页的名字原来是「${g.saw.page}」，现在是「${page}」。`, now, before);
@@ -733,7 +866,7 @@ async function click(args, now) {
   const tabs = await step(browser.tabs.list()), d = await same(g, h, now, before);      // 动手以前最后一眼
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
   const wants = /下载|导出|download|export/i.test(name);
-  let hit = null, bell;                                             // null 还没点；true 点下去了；false 不知道
+  let landed = null, bell;                                          // null 还没点；true 点下去了；false 不知道
   const LATER = '过一会儿用 look 看现在的页面，不要直接再点一次。', since = Date.now(), busy = () => clearTimeout(bell);
   const done = (changed, download, said) => { add('did.jsonl', { pass: g.pass, changed, download }); return said; };
   const flow = async () => {                                        // 点下去、跟到新标签页、等网页变、看一眼
@@ -741,15 +874,15 @@ async function click(args, now) {
     if (g.to) {                                                     // 真链接、关卡直接放行的：去那个地址，网页的脚本接不到这一下。写着在别处开的，开一个新标签页，这一页留着
       if (i.blank) tab = await step(browser.tabs.new());
       try { to = await go(g.to, now, busy); } catch (e) { if (e.message.startsWith('没做：')) tab = here; throw e; }
-      hit = true;
+      landed = true;
       if (to) tab = here;                                           // 新开的那一页是空的
     } else {
-      try { hit = await press(h, d.spot, now); pressed(here.id); } catch (e) {
+      try { landed = await (key ? type(h, key, now) : strike(h, d.spot, now)); pressed(here.id); } catch (e) {
         if (!(e instanceof Boxed)) throw e;
         pressed(here.id);
-        return done(true, null, `做了：点了「${name}」，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
+        return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
       }
-      if (!hit) return `不知道：点了「${name}」，不知道点上没有。${LATER}`;
+      if (!landed) return `不知道：${did}，不知道${key ? '按' : '点'}上没有。${LATER}`;
     }
     try {
       let shot, fresh = '', gap;
@@ -764,13 +897,13 @@ async function click(args, now) {
       const seen = await look(now, shot), changed = Boolean(fresh) || gap.real || gap.ticks.length > 0;
       const said = fresh || (to?.file && !changed ? '网页没有动' : gap.real ? '网页变了' : changed ? `网页上只有这几处数字变了：${gap.ticks.slice(0, 5).map((k) => view.shown[k]).filter(Boolean).map((l) => `「${whole(l.trim(), 100)}」`).join('')}` : '网页看着没有变化，别当成办成了');
       const file = to ? `。${to.said}` : wants ? '。没看到下载开始。' : '。';
-      return done(changed, to?.file ?? null, `做了：${g.to ? `去了「${name}」指的网址` : `点了「${name}」`}，${said}${file}现在的页面：\n${seen}`);
+      return done(changed, to?.file ?? null, `做了：${g.to ? `去了「${name}」指的网址` : did}，${said}${file}现在的页面：\n${seen}`);
     } catch (e) {
-      if (e instanceof Boxed) return done(true, null, `做了：点了「${name}」，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
-      return `不知道：点了「${name}」，点上了，现在的页面没看成（${whole(String(e?.message ?? e).split('\n')[0], 200)}）。${LATER}`;
+      if (e instanceof Boxed) return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
+      return `不知道：${did}，${key ? '按' : '点'}上了，现在的页面没看成（${whole(String(e?.message ?? e).split('\n')[0], 200)}）。${LATER}`;
     }
   };
-  const late = new Promise((ok) => { bell = setTimeout(() => { over(); ok(`不知道：点了「${name}」，${hit ? '点上了，' : '不知道点上没有，'}过了 ${LOAD / 1000} 秒网页还没加载完。${LATER}`); }, LOAD); });
+  const late = new Promise((ok) => { bell = setTimeout(() => { over(); ok(`不知道：${did}，${landed ? `${key ? '按' : '点'}上了，` : `不知道${key ? '按' : '点'}上没有，`}过了 ${LOAD / 1000} 秒网页还没加载完。${LATER}`); }, LOAD); });
   try { return await Promise.race([flow(), late]); } finally { clearTimeout(bell); }
 }
 
@@ -783,8 +916,8 @@ async function upload(args, now) {
   const { i, h, d } = await hold(g, now), before = view, buffer = fs.readFileSync(file), name = path.basename(file), what = { name, buffer };
   if (i.type === 'file') await touch(now, () => h.setInputFiles(what, { timeout: LOAD }));
   else {
-    const choosing = pageOf(tab).waitForEvent('filechooser', { timeout: PRESS }).catch(() => null);
-    const hit = await press(h, d.spot, now), chooser = await step(choosing);
+    const choosing = pageOf(tab).waitForEvent('filechooser', { timeout: LOAD }).catch(() => null);
+    const hit = await strike(h, d.spot, now), chooser = await step(choosing);
     if (!chooser) throw new Error(`不知道：点了「${brief(i.text || i.label)}」${hit ? '' : '（不知道点上没有）'}，没有弹出选文件的框，文件没有传。先 look 看现在的页面。`);
     await touch(now, () => chooser.setFiles(what, { timeout: LOAD }));
   }
@@ -807,7 +940,7 @@ async function password(args, now) {
 
 // 点网页弹的框。关卡看过以后又换了一个框的（几个连着弹），先给它看新的那一个
 async function answer(args, now) {
-  const g = passed('answer', args), { step } = now, { ok, text } = g.input, asks = tab && await step(tab.getJsDialog());
+  const g = passed('answer', args), { step } = now, { ok, text } = g.input, asks = tab && await step(asking(now));
   if (!asks) { state.dialog = null; save(); throw new Error('没做：网页上现在没有弹着的框（可能用户自己点了）。先 look。'); }
   const is = { type: asks.type, message: whole(asks.message, 2000) };
   if (box > g.t_ms || JSON.stringify(is) !== JSON.stringify(state.dialog)) { state.dialog = is; save(); throw new Error(`没做：弹着的已经不是刚才那个框了，现在是（${is.type}）「${is.message}」。再 answer 一次。`); }
@@ -827,10 +960,11 @@ async function answer(args, now) {
 }
 
 async function run(args, now) {
-  const g = passed('run', args), { did, said } = await shell(g.input, { signal: now.signal, began: () => now.note('hand') });
+  const g = passed('run', args), { did, said } = await shell(g.input, { id: g.id, signal: now.signal, began: () => now.note('hand') });
   add('did.jsonl', { pass: g.pass, ...did });
   return said;
 }
+const output = ({ n, wait }, { signal }) => outputOf({ n: Number(n), wait }, { signal });      // 不动网页，不排队
 
 // 难题问 Gemini：只交编号，问话由 expert.py 照关卡记下的那份换代号、查过再发。他按了停（signal）就把它停掉
 function ask(args, { signal }) {                                     // 不动网页，不排队
@@ -867,11 +1001,17 @@ async function open(args, now) {
 const server = new McpServer({ name: 'errand', version: '1' });
 // 参数用 passthrough：钩子加的 pass 不在说明里，模型不知道有它，这里收得到
 const tool = (name, description, shape, run) => server.registerTool(name, { description, inputSchema: z.object(shape).passthrough() }, async (args, extra) => {
-  try { return { content: [{ type: 'text', text: hide(whole(await run(args, extra))) }] }; } catch (e) { throw new Error(whole(hide(String(e?.message ?? e)), ERROR)); }      // Playwright 的报错里抄着网页上的字，也会切成半个
+  const say = (s) => ({ content: [{ type: 'text', text: s }] });
+  try { return say(hide(whole(await run(args, extra)))); } catch (e) {
+    const s = whole(hide(String(e?.message ?? e)), ERROR);          // Playwright 的报错里抄着网页上的字，也会切成半个
+    if (/^(没做|不知道)：/.test(s)) return say(s);                  // 说得清的失败，当平常的回话：标成报错的，关卡改不了里面抄的网页上的字
+    throw new Error(s);
+  }
 });
 const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
 tool('open', '打开一个网址，返回页面上的字和每个东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, inTurn(open));
 tool('look', '再看一遍现在的页面：上面的字、每个东西的 ref、每一格现在的值。正文在前；页面长的一次给不完，写着「还剩 N 行」「用 look(from: N) 看」的，填上 from 接着看，没看完不要说没有。', { from: z.union([z.number(), z.string()]).optional().describe('从第几行接着看；不填就重新看一遍现在的页面') }, inTurn(again));
+tool('scroll', '滚一屏再看，只给多出来的那几行：往下滚才画出来、才加载的长列表用它，一屏一屏看到底。', { to: z.enum(['down', 'up', 'top', 'bottom']).describe('往下一屏、往上一屏、最上面、最下面'), ref: ref.optional().describe('要滚的那一块里随便一样东西的 ref；不填滚整页') }, inTurn(scroll));
 tool('find', '在刚才那一页的全文里找几个字（折起来的侧栏、没给完的也在里面），给出那几行和前后几行，里面的 ref 都能用。', { text: z.string().min(1).describe('要找的字；几个词用空格隔开，同一行里都有才算') }, inTurn(find));
 tool('fill', '填一格：打字、在下拉框里选、选中一个单选、勾上或去掉一个勾、在弹出的列表或日历里挑一项。每一格都要说清依据。密码用 password，文件用 upload。', {
   ref: ref.describe('要填的那一格；单选、弹出的列表里是要选的那一项'),
@@ -883,9 +1023,11 @@ tool('click', '点一下网页上的任何东西：按钮、链接、下拉框�
 tool('upload', '把这台 Mac 上的一个文件传给网页：点名上传的格子，或者「上传」「选择文件」的按钮。', { ref: ref.describe('上传的格子，或者点了会弹出选文件的框的按钮'), path: z.string().min(1).describe('文件的全路径，~/ 开头也行') }, inTurn(upload));
 tool('password', '填密码格。密码你看不到，也不用问用户：Chrome 存着的、程序存着的直接填，都没有的程序弹框请他输一次。先把账号那一格填好，再用它。', {
   ref: ref.describe('密码那一格'), account: z.string().describe('登录的账号：邮箱、手机号或者用户名；网页上没有账号的写空的'), make: z.boolean().optional().describe('注册新账号、改密码时，设新密码的那一格写 true：用户说了用哪个的用他说的，没说的程序生成一个强的，存好再填。「再输一遍」的那一格也这样叫') }, inTurn(password));
+tool('press', '按一下键：没有按钮的搜索框、聊天框，填好以后在那一格里按 Enter；Escape 关掉弹出来的一层，方向键在列表里挪。', { ref: ref.describe('在哪一样东西上按：刚填的那一格、弹出来的那一层'), key: z.enum(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) }, inTurn(press));
 tool('answer', '点网页弹出来的框（alert、confirm、prompt、要离开这一页）：确定或取消。框开着的时候网页看不了也动不了。', { ok: z.boolean().describe('true 点确定，false 点取消'), text: z.string().optional().describe('prompt 要填的字') }, inTurn(answer));
 tool('run', '在这台 Mac 上跑一条命令（zsh，在用户的主目录里）：看文件、找东西、改文件、装软件都行。没有终端，问不了话：要确认的加 -y，要管理员权限的写 sudo -A。删文件用 /usr/bin/trash。', {
-  command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).max(600).optional().describe('最多等几秒，不填是 60。到点没跑完的接着跑，输出写在回话里说的那个文件里') }, inTurn(run));
+  command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).max(600).optional().describe('最多等几秒，不填是 60。到点没跑完的接着跑，后来用 output 看') }, inTurn(run));
+tool('output', '看一条命令从上次以后又打了什么、跑完了没有、退出码是多少。命令没跑完的，过一会儿用它看，不用 run 去 tail。', { n: z.union([z.number(), z.string()]).describe('第几条命令，run 的回话里写着'), wait: z.number().int().min(0).max(600).optional().describe('最多等几秒，跑完了就不等；不填是 10') }, output);
 if (process.env.LOCAL_HELPER_AGY) tool('ask_expert', '遇到难题问 Gemini：官方规定怎么理解、该选哪一类、网页报的错是什么意思、要写一段长的正式的话。名字号码由程序换成代号再发，回答里换回来。要等几分钟。', {
   question: z.string().min(1).describe('问话。Gemini 看不见网页，也不知道前面说过什么：把网页上的原话、有哪几个选项、你拿不准什么都写进去。背景只写用户说过的、资料里查到的，照原来的说法写，不推断、不补细节；答这个问题要用到、用户却没说过的，写「没说过，不知道」。程序叫你只写编号时，写 g1 这样的编号'),
 }, ask);
