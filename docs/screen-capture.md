@@ -325,7 +325,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - `video_chunk`：Screenpipe `video_chunks` 表里这一段的全部字段，原样。
 - `frames`：段里每一帧：`ext_id`（对上 `screen.frame`）、Screenpipe 的帧编号和时间、`offset_index`（在 MP4 里按解码顺序是第几帧，从 0 数）。
   某一帧带 `"erased": true`：这一帧在 MP4 里换成了黑帧（删除，见 [删除.md](删除.md)），MP4 是重新编码过的。
-- 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。
+- 投影器 `screen_video` 把它展开成表 `screen_frame_video`（每一帧 → 哪一段、第几帧），读图时用。一帧列在几段里的（同一批截图又压了一次），每段记一行，读图认编号最大的那段。
 - 改版时把 Screenpipe 里已有的 6 段都搬了，其中的帧文件库里 JPEG 和 MP4 各有一份。
 
 ### 1. 屏幕记录：Screenpipe + 搬运器

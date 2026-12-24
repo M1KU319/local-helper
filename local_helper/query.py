@@ -430,7 +430,7 @@ def frame_video(conn: Connection, source: str, ext_id: str) -> dict | None:
     """这一帧的图在哪个 MP4 段的第几帧（screen_video 投影）。还没压进 MP4、或者 Screenpipe 扣下了截图：None。"""
     return conn.execute(
         "SELECT video_seq AS seq, video_ext_id AS ext_id, offset_index, sha256 FROM screen_frame_video"
-        " WHERE source_id = %s AND frame_ext_id = %s", (source, ext_id)).fetchone()
+        " WHERE source_id = %s AND frame_ext_id = %s ORDER BY video_seq DESC LIMIT 1", (source, ext_id)).fetchone()
 
 
 def frame_image(conn: Connection, seq: int) -> dict | None:
