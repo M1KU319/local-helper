@@ -503,7 +503,8 @@ def _wanted(text: str, what: str, base: date, times: list[str], others: list[str
             return m[0]
         if c.end in (":", "：") and here[i + 1:i + 2] == [first] and not _NOTE.fullmatch(x):
             return x                                          # 「帮我翻译：明天9点提醒我开会」：后面是引的
-        if i + 1 < len(here) and here[i + 1] is first and _SAYS.search(x) and not _MINE.search(x):
+        if i + 1 < len(here) and here[i + 1] is first and _SAYS.search(x) and not _MINE.search(x) and not (
+                verbs(c) and _asks(c, verbs(c)[0], what, others, base) is None):        # 「提前三小时叫我」是另一件的吩咐
             return x
         if c.a > first.a and re.match("(?:这|那|你|我)?(?:有没有|是不是|会不会|行不行|对不对)", x) and not _TAG.fullmatch(x):
             return x

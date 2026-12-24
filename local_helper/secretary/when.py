@@ -551,7 +551,7 @@ def several(said: str, now: datetime, clocks: dict | None = None, deadline: bool
         if PAST.fullmatch(text):
             raise Unclear("说的是过去的时刻")
         ws = phrase.known(phrase.words(text, now.date()))
-        if any(w.kind == "V" for w in ws):
+        if any(w.kind in "VH" for w in ws):
             return [When(w.due, {**w.how, "repeat": True}, w.repeat) for w in repeats(said, None, None, now, clocks, deadline, about, ahead)]
         out, ones = [], phrase.split(ws)
         if ahead and len(ones) > 1:

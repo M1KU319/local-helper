@@ -74,11 +74,40 @@ def test_the_second_thing_takes_the_day_of_the_first(lh, env):
     whys = lh.scalar("SELECT json_agg(payload->>'why') FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'time'")
     assert "你说“十一点”，日子接着前面说的“明天”" in whys
     note = say(lh, c, conv, "后天九点提醒我抽血。早上七点提醒我关暖气", items(("抽血", "后天九点"), ("关暖气", "早上七点")))
-    assert note.count("07：00") == 2 and "没说清是哪天的" in note and len(reminders(env)) == 3
+    assert note.count("07：00") == 2 and "没说清是哪个时候" in note and len(reminders(env)) == 3
     assert "没说是哪天的" in say(lh, c, conv, "早上八点", items(("关暖气", "早上八点"))) and len(reminders(env)) == 3
     say(lh, c, conv, "后天", items(("关暖气", "后天")))
     (r,) = [r for r in reminders(env) if r["text"] == "关暖气"]
     assert local(r["due_ms"]).replace(tzinfo=None) == datetime.combine(tomorrow + timedelta(days=1), dtime(8))
+
+
+def test_morning_or_evening_when_it_comes_out_earlier_than_the_one_before(lh, env):
+    """「明天九点交表，六点接孩子」：早上六点还是晚上六点，问；他说「下午六点」，还是明天的。"""
+    c, conv, tomorrow = lh.client(), uid(), datetime.now(when.zone("Europe/London")).date() + timedelta(days=1)
+    note = say(lh, c, conv, "明天九点提醒我交表，六点提醒我接孩子", items(("交表", "明天九点"), ("接孩子", "六点")))
+    assert [r["text"] for r in reminders(env)] == ["交表"] and "06：00" in note and "18：00" in note
+    say(lh, c, conv, "下午六点", items(("接孩子", "下午六点")))
+    (r,) = [r for r in reminders(env) if r["text"] == "接孩子"]
+    assert local(r["due_ms"]).replace(tzinfo=None) == datetime.combine(tomorrow, dtime(18))
+
+
+@pytest.mark.parametrize("said, found, built, asks", [
+    ("明天九点交表，六点接孩子", [("交表", "明天九点"), ("接孩子", "六点")], {"交表": "09:00"}, ["06:00", "18:00"]),
+    ("每周三下午五点倒垃圾，六点做饭", [("倒垃圾", "下午五点", "每周三"), ("做饭", "六点", "每周三")], {"倒垃圾": "17:00"}, ["每周三 06:00", "每周三 18:00"]),
+    ("周一到周五每天八点吃药，周六十点洗车", [("吃药", "八点", "周一到周五每天"), ("洗车", "十点", "周六")], {"吃药": "08:00"}, ["10:00", "每周六 10:00"]),
+    ("明天九点交表，提前十分钟提醒我十一点的会", [("交表", "明天九点"), ("开会", "十一点")], {"交表": "09:00", "开会": "10:50"}, []),
+    ("下周一九点交表，周日十点开会", [("交表", "下周一九点"), ("开会", "周日十点")], {"交表": "09:00"}, ["10:00，还是 "]),
+    ("明天九点交表，再过两小时开会", [("交表", "明天九点"), ("开会", "再过两小时")], {"交表": "09:00"}, ["11:00"])])
+def test_a_memo_asks_when_it_can_be_read_two_ways(lh, env, said, found, built, asks):
+    """口述备忘走的是同一段代码：定得下来的建，两种读法的都说出来、不建。"""
+    c = lh.client()
+    lh.local.answers[MEMO] = {"reminders": [{**x, "type": 1, "after": "没有"} for x in items(*found)["reminders"]]}
+    ext, _ = upload(lh, c, [said], datetime.now().astimezone() - timedelta(minutes=5))
+    transcribe_all(lh)
+    screened(lh, ext)
+    assert {r["text"]: f"{local(r['due_ms']):%H:%M}" for r in reminders(env)} == built
+    (m,) = proactive(env, "memo")
+    assert all(a in m["text"] for a in asks)
 
 
 def test_a_memo_with_two_things_and_one_day(lh, env):
@@ -94,7 +123,7 @@ def test_a_memo_with_two_things_and_one_day(lh, env):
     assert {r["text"]: local(r["due_ms"]).replace(tzinfo=None) for r in reminders(env)} == {
         "交水费": datetime.combine(day, dtime(10)), "取快递": datetime.combine(day, dtime(15))}
     (m,) = proactive(env, "memo")
-    assert "「关暖气」没说清什么时候（「早上七点」没说清是哪天的：是 " in m["text"]
+    assert "「关暖气」没说清什么时候（「早上七点」没说清是哪个时候：是 " in m["text"]
 
 
 def test_a_day_left_out_of_a_repeating_one(lh, env):
