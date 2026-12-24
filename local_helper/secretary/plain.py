@@ -1057,40 +1057,17 @@ def alone(line: str) -> bool:
     return _LEANS.match(line) is None
 
 
-# ───────────── 一条习惯，说的是不是这一轮刚办了的那条提醒（remember.py）─────────────
+# ───────────── 一条习惯，说的是不是到几点提醒他什么（remember.py）─────────────
 
-_REMINDING = re.compile(_any("提醒|叫|喊|通知|催|闹钟|跟进|都|也|就|还是|一律|统一|全部|全|定在|定到|定成|定|设在|设到|设成|设|放在|放到|改在|改到|改成|改|换在|换到|换成|换|调到|调成|调|挪到|移到|推到|延到|提到|"
-                             "以后|往后|今后|今天起|从|开始|起|每次|每回|每|到点|到时候|准时|按时|时间|时候|时|我|你|他|用户|给|把|在|是|要|会|的话|的|了|吧|那条|这条|那个|这个|条|个"))
-_STOP_IT = re.compile("(?:别|不用|不要|不必)再?(?=提醒|叫我|喊我|催|通知)")
-
-
-def reminds(line: str, reminders: list[str], base: date) -> str:
-    """记下的一句（line）说的是不是这几条提醒（reminders，每条是什么事）：
-      same  去掉时间、「提醒、都、定在、改成、以后」这些，剩下的字那条提醒里都有（「每天晚上十点提醒吃降压药」）
-      bare  去掉这些，什么都不剩（「提醒都定在九点半」）
-      near  和一条提醒有一样的实词，又说了提醒，或者说了时间、不是说别做什么（「降压药每晚十点服用」）
-      空的  别的事（「周末别排事」「早上别打电话」「没说几点的提醒都定在早上 8 点」）；一条提醒都没有"""
-    if not reminders:
-        return ""
-    t = phrase.norm(line)
-    bare = _blank(t, base)
-    stop = _STOP_IT.sub(" ", bare)
-    left, whole = _signs(_REMINDING.sub(" ", stop)), [_signs(phrase.norm(x)) for x in reminders]
-    if not left:                                        # 「晚上十点以后别提醒」：没说哪一条，是规矩
-        return "" if stop != bare else "bare"
-    if any(left <= x for x in whole):
-        return "same"
-    return "near" if any(mentions(line, x) for x in reminders) and ("提醒" in t or bare != t and not re.search("[别不]", t)) else ""
-
-
-def _signs(x: str) -> set[str]:
-    return set(re.findall(r"[\u4e00-\u9fff]|[a-z]+|\d+", x))
-
-
-_EVERY_ONE = re.compile("没说|没讲|没写|提醒(?:我|他)?的?(?:时间|事|话)?[都一全]|(?:所有|每条|每个|全部)的?提醒|提前|最多|至多|(?:别|不要|不用|不必)再?提醒")
+_A_WHILE = "(?=到|半|一?刻|几|[0-9一二两三四五六七八九十])"
+_HOW_TO = re.compile("没说|没讲|没写|的提醒|提醒(?:我|他)?的?(?:时间|事|话)?[都一全]|(?:所有|每条|每个|全部)的?提醒|最多|至多|(?:别|不要|不用|不必)再?提醒|"
+                     f"提前(?:{_A_WHILE}|(?=提醒|叫|说))|提醒(?:推迟|提早|延后|延迟|晚|早){_A_WHILE}|提醒用(?=语音|短信|邮件|中文|英文|文字|铃声|震动|声音)|"
+                     "提醒发到(?=我?的?(?:手机|手表|电脑|邮箱|微信))")
+_BETWEEN = re.compile("提醒(?:只|要|得)?在 +(?:之间|以内|内|这段|发|响|[，,。]|$)")
 
 
 def to_remind(line: str, base: date) -> bool:
-    """这一句说的是几点提醒他什么（「每天早上八点提醒看新闻」）；说提醒该怎么做的（「没说几点的提醒都定在早上 8 点」）不是。"""
+    """这一句说的是几点提醒他什么（「每天早上八点提醒看新闻」）；说提醒该怎么做的（「没说几点的提醒都定在早上 8 点」「周末的提醒推迟到十点」）不是。"""
     t = phrase.norm(line)
-    return "提醒" in t and _blank(t, base) != t and not _EVERY_ONE.search(t)
+    bare = _blank(t, base)
+    return "提醒" in t and bare != t and not _HOW_TO.search(t) and not _BETWEEN.search(bare)

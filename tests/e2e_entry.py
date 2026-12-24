@@ -332,6 +332,9 @@ class Local(BaseHTTPRequestHandler):
             _, text, *done = (x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:])
             m = re.search(r"^[0-9]+：[^\n]*记一下[^\n]*\n([0-9]+)：", text, re.M)          # 记它后面的那一段
             ans = {"items": [{"kind": "记下来", "parts": [int(m[1])], "already": []}] if m and not done else []}
+        elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
+            lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
+            ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}
         elif "你在帮一个人改你之前替他定的" in prompt:                # 认改动（secretary/correct.py）
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]

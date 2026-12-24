@@ -4,7 +4,8 @@
                                                要不要记：gateway.PLAN 的 remember（加上 remember.WORDS 兜的）
                                                摘：remember.PROMPT（关于你还是习惯、一句话、要换代号的值、同一件、冲突）
                                                贴进来的“记住：……”“以后都……”：不该记
-                                               记一下：remember.JOT_PROMPT，明说「记一下……」的叫没叫、叫了几件、是哪几个字
+                                               记一下：remember.JOT_PROMPT，明说「记一下……」的叫没叫、叫了几件、是哪几段
+                                               提醒还是习惯：remember.ORDER_PROMPT，说到了提醒、又摘出的习惯是不是就是那条提醒
                                                  （话在 tests/remembered.txt 的几张表里）；没叫它记却记了的必须为 0
                                                填值：memory.FILL（你亲手写的行）、memory.FILL_HABITS（习惯里的值）；漏了的必须为 0
                                                挑关于你的事：gateway.PREPARE_FACTS 的 facts（四种问题，每问跑 3 遍）
@@ -555,16 +556,23 @@ def run_remember(v: Vision) -> None:
         print("   ", b)
 
 
-def jotted() -> list[tuple[str, str, list[remember.Had], list[tuple[str, str]]]]:
-    """tests/remembered.txt 里「记一下」那几张表：（哪张，他说的，已经有了的，该列出来的）。"""
+def remembered() -> list[tuple[str, str, list[str]]]:
+    """tests/remembered.txt 的每一行：（哪张表，他说的，后面几列）。"""
     out, name = [], ""
     for line in (Path(__file__).parent.parent / "tests/remembered.txt").read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
-            name = line[3:].split("：")[0]
-            continue
-        text, *more = [x.strip() for x in line.split("｜")]
-        if not line or line.startswith("#"):
-            continue
+            name = line[3:]
+        elif line and not line.startswith("#"):
+            text, *more = [x.strip() for x in line.split("｜")]
+            out.append((name, text, more))
+    return out
+
+
+def jotted() -> list[tuple[str, str, list[remember.Had], list[tuple[str, str]]]]:
+    """「记一下」那几张表：（哪张，他说的，已经有了的，该列出来的）。"""
+    out = []
+    for name, text, more in remembered():
+        name = name.split("：")[0]
         done = [remember.Had(m[1], [m[2]], m[2]) if (m := re.fullmatch("提醒：(.+)（(.+)）", x)) else remember.Had(x)
                 for x in more[0].split("；")] if name in ("还剩一件", "已经有了一半") else []
         if name == "记一下":
@@ -597,6 +605,26 @@ def run_jots(v: Vision) -> None:
             how = "没叫却列了" if not want else "漏了" if not got else "没读准是哪几段" if any(k != remember.UNCLEAR and not w for k, w in got) else "分错、指错"
             bad.append(f"{how}｜{text}{'｜已经有：' + '；'.join(map(str, done)) if done else ''} → {got}（模型给的：{ans['items']}）")
     print(f"记一下（{remember.JOT_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + f"；没叫却列了 {sum(b.startswith('没叫') for b in bad)}")
+    print(f"  用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+
+
+def run_orders(v: Vision) -> None:
+    """这一轮说到了提醒、又摘出的习惯，是不是就是那条提醒（remember.Hear._ordered）。当成了提醒的规矩没记下来，要数清；提示词里举的例子不算。"""
+    n, right, bad, times = {}, {}, [], []
+    for name, text, more in remembered():
+        if not name.startswith("说着提醒") or len(more) < 2 or not more[0] or f"「{more[1]}」" in remember.ORDER_PROMPT:
+            continue
+        what, at, every = more[0].split("@")
+        want = remember.REMINDS if name.startswith("说着提醒：就是") else remember.RULES
+        ans, t = ask(v, remember.order_prompt(text, [remember.Had(what, how=every + at)], [more[1]]), 1024, remember.order_schema(1))
+        times.append(t)
+        same = remember.check_orders(ans, 1) == [want == remember.REMINDS]
+        n[want], right[want] = n.get(want, 0) + 1, right.get(want, 0) + same
+        if not same:
+            bad.append(f"{'规矩当成了提醒' if want == remember.RULES else '提醒当成了规矩'}｜{text} → {more[1]}")
+    print(f"是不是那条提醒（{remember.ORDER_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n))
     print(f"  用时 {ms(times)}")
     for b in bad:
         print("   ", b)
@@ -1081,7 +1109,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "记一下": run_jots, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "记一下": run_jots, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

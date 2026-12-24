@@ -258,6 +258,8 @@ CASES = {
                                     lambda a: remember.check(a, {}, ""))),
     "叫它记的": (REMEMBERS, lambda t: (remember.jot_prompt(remember.own_words(t), plain.parts(remember.own_words(t)), []), 2048, remember.jot_schema([]),
                                    lambda a: remember.check_jots(a, plain.parts(remember.own_words(t)), []))),
+    "是不是提醒": (REMEMBERS, lambda t: (remember.order_prompt(remember.own_words(t), [remember.Had(t, how="每天早上八点")], [t]), 1024, remember.order_schema(1),
+                                    lambda a: remember.check_orders(a, 1))),
     "填值": (FILLS, lambda x: _fill(x, memory.FILL, memory.FILL_SCHEMA, "f")),
     "习惯填值": (FILL_HABITS, lambda x: _fill(x, memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, "h")),
     "认改动": (CORRECTS, lambda t: (correct.prompt(NOW, t, SHOWN), 1024, correct.SCHEMA, correct.check)),
@@ -271,7 +273,7 @@ VERSIONS = {"定查什么": "plan", "挑资料": gateway.PREPARE_VERSION, "挑�
             "再看一遍": gateway.SCAN_VERSION, "认私事": sensitive.VERSION, "本机回答": gateway.LOCAL_VERSION, "换个说法": gateway.ALSO_VERSION, "本机打开看以后": gateway.LOCAL_VERSION,
             "摘提醒": asked.PROMPT_VERSION, "口述备忘摘提醒": memos.PROMPT_VERSION, "找跟进": followups.INFER_VERSION,
             "口述备忘找跟进": memos.MEMO_INFER_VERSION, "到点的跟进": followups.FOLLOWUP_VERSION, "看清单": heartbeat.CHECK_VERSION,
-            "摘要记的事": remember.PROMPT_VERSION, "叫它记的": remember.JOT_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,
+            "摘要记的事": remember.PROMPT_VERSION, "叫它记的": remember.JOT_VERSION, "是不是提醒": remember.ORDER_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,
             "认改动": correct.PROMPT_VERSION, "起草习惯": learn.PROMPT_VERSION, "认取消过的": followups.CANCELLED_VERSION}
 THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "本机打开看以后": gateway.LOCAL_THINK, "口述备忘摘提醒": memos.THINK, "找跟进": followups.THINK, "口述备忘找跟进": followups.THINK, "到点的跟进": followups.THINK,
           "摘要记的事": remember.THINK, "填值": memory.FILL_THINK, "习惯填值": memory.FILL_THINK, "认改动": correct.THINK,
