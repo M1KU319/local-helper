@@ -99,3 +99,15 @@ def test_the_clock_went_back(env):
         conn.execute("UPDATE batches SET received_at = received_at - interval '1 minute' WHERE record_count = 2")
     wipe(env, D + "00:00:00", "2026-12-02T00:00:00", source="iphone:notes")
     assert left(env) == {} and env.scalar("SELECT count(*) FROM records WHERE ext_id = 'n2' AND erased_by IS NULL") == 1
+
+
+def test_only_one_of_two_versions_is_refused(env):
+    """一批里同一帧有两版（同一个时刻发生，后来 App 名认得不一样了）：一版落在按 App 删过的窗里，一版没有。
+    回答里拒收一条、收下一条，和总账对得上。"""
+    wipe(env, D + "10:00:00", D + "10:10:00", app="WeChat")
+    a = {**shot(env, D + "10:01:00", "WeChat", "小王", "kd7"), "t_captured_ms": ms(D + "10:01:00")}
+    b = {**shot(env, D + "10:01:00", "Claude", "Claude", "公开"), "t_captured_ms": ms(D + "10:02:00")}
+    out = env.w.upload([a, b])
+    assert (out["records"], out["new"], out["refused"]) == (2, 1, 1)
+    assert env.scalar("SELECT string_agg(payload->>'app', ',') FROM records WHERE kind = 'screen.frame' AND erased_by IS NULL") == "Claude"
+    assert left(env) == {}

@@ -411,7 +411,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
             key = _append(cur, device_id, batch_sha, len(raw), batch, recs, now, local)
             gone, more = erase.rerun(conn, blobs, recs, max_bytes, made)
             files += more + erase.sweep(cur, shas)
-            kept = [r for r in recs if (identity(r), r["t_event"]) not in gone]
+            kept = [r for r in recs if r["seq"] not in gone]
             out = _receipt(cur, batch_sha, batch, kept, local)
             # 原始字节最后封存：拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
             mark = _seal(blobs, key, raw if len(kept) == out["records"] else _compress(b"".join(

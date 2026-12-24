@@ -1441,15 +1441,15 @@ def _unlisted(cur: Cursor, store: BlobStore, r: dict, sha: str) -> set[int]:
 
 
 def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, made: list[str]
-          ) -> tuple[set, list[str]]:
+          ) -> tuple[set[int], list[str]]:
     """收件时（同一个事务、拿着 LEDGER_LOCK）：这一批里有落在某次删除的窗里的，对那个窗再跑一遍同一个删除计划，
-    只看这一批前后 MARGIN 以内。返回（这次删掉的（身份，t_event）、erase_files 里这次的 key）。"""
+    只看这一批前后 MARGIN 以内。返回（这次删掉的是总账里的哪几版（seq）、erase_files 里这次的 key）。"""
     if not recs:
         return set(), []
     lo, hi = min(r["t_event"] for r in recs) - MARGIN, max(r["t_event"] for r in recs) + MARGIN
     screen = any(r["kind"].startswith("screen.") for r in recs)
     sources = {r["source"] for r in recs}
-    gone: set = set()
+    gone: set[int] = set()
     keys: list[str] = []
     for row in conn.execute("SELECT * FROM erase_scopes WHERE t_to > %s AND (t_from IS NULL OR t_from < %s)"
                             " ORDER BY erase_seq", (lo, hi)).fetchall():
@@ -1467,7 +1467,7 @@ def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, 
             if row["chat"] else {}
         _, more, _ = _write(conn, store, p, report(p), {}, BY_INGEST, max_bytes, made)
         keys += more
-        gone |= {((r["source_id"], r["kind"], r["ext_id"]), r["t_event"]) for r in p.rows}
+        gone |= {r["seq"] for r in p.rows}
     return gone, keys
 
 
