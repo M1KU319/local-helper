@@ -599,18 +599,18 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "", heads: list[str] = []) -> tuple[str, str, dict]:
-        """loose：他后来在它干活时插进来的一句，停下来以后他说了「接着办」。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。"""
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None) -> tuple[str, str, dict]:
+        """loose：他后来在它干活时插进来的一句，停下来以后他说了「接着办」。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。typed：said 里他亲手打的那些，别的是贴进来的。"""
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
-        gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
+        gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said if typed is None else typed})
         if then:
             gate.add("said.jsonl", {"t_ms": 2, "turn": 1, "text": then, "typed": then, **({"asked": asked} if asked else {})})
         if loose:
             gate.add("said.jsonl", {"t_ms": 2, "turn": 0, "text": loose, "typed": "", "loose": True})
             gate.add("said.jsonl", {"t_ms": 3, "turn": 2, "text": "接着办", "typed": "接着办"})
         (tmp_path / "sent.json").unlink(missing_ok=True)
-        gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
+        gate.add("facts.jsonl", {k: {"line": v, "section": None, "created_ms": DAY, "changed_ms": DAY} if isinstance(v, str) else {"line": v[0], "section": v[1], "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         if not (tmp_path / "marks.json").exists():
             (tmp_path / "marks.json").write_text(json.dumps({"单位名": [], "住址": []}))
         (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": page, "heads": heads, "items": {"e1": Run.item(**{"ref": "e1", "role": "button", "label": ""} | item)}, "seen": {}, "filled": [], "look": 1, "at": 1}))
@@ -1136,12 +1136,12 @@ def test_a_number_from_an_unrelated_quote_is_a_guess(gate) -> None:
     for label, value, source, kind in (
             ("停留天数", "10", "用户说「接着办，办到提交为止」，没给天数；按常见旅游行程选 10 天，不超过页面写的「本次最多停留 30 天」", "guess"),
             ("停留天数", "10", "你说「这张旅游签证表填好」，一般玩十天", "guess"),
-            ("停留天数", "10", "f2 写着男，按常见的", "about_me"),                        # 那一处里有数：认成推的，靠清单看
+            ("停留天数", "10", "f2 写着男，按常见的", "about_me"),                        # 那一处里有数：认成推的；是他的生日，这一格不问生日，停下来问
             ("停留天数", "14", "你说「2027-03-01 出发，2027-03-15 回来」，相差 14 天", "said"),
             ("时间段", "上午 9:00–12:00", "你说「时间段改成上午」", "said"),
             ("称谓", "Mr", "f2 写着男", "about_me")):
         _, _, g = gate("fill", {"ref": "e1", "value": value, "basis": "guess", "source": source}, form_item(T, label, value), said, facts)
-        assert (g["decision"], g["basis"], g["how"] is not None) == ("allow", kind, kind != "guess"), (value, source, g)
+        assert (g["decision"], g["basis"], g["how"] is not None) == ("ask" if "按常见的" in source else "allow", kind, kind != "guess"), (value, source, g)
 
 
 def test_half_a_number_is_listed_as_derived(run: Run) -> None:
@@ -1297,8 +1297,8 @@ PUT_IN = {      # 插进来的一句：算上它只会更严的（紧），会�
     "松 带号码的网址": ("", {"f1": "护照号 E12345678"}, "", f"去 https://{SITE}/q?x=E12345678", "open", {}, {"url": f"https://{SITE}/q?x=E12345678"}, "deny", "号码"),
     "松 带单位名的网址": ("", {}, "", f"去 https://{SITE}/q?x=南舟灯具", "open", {}, {"url": f"https://{SITE}/q?x=南舟灯具"}, "deny", "单位名"),
     "松 写进备注": ("", {}, "", "备注里写靠窗的位子", "fill", NOTE, {"value": "靠窗的位子", "basis": "guess", "source": "他说「备注里写靠窗的位子」"}, "deny", "选填"),
-    "松 家里人的名字": ("", {"f1": "妈妈叫王芳"}, "", "我妈叫王芳", "fill", {"role": T, "label": "推荐码", "text": "推荐码"}, {"value": "王芳", "basis": "about_me", "source": "f1"}, "deny", "家里人的名字"),
-    "松 单位名": ("", {"f1": "在南舟灯具上班"}, "", "我在南舟灯具上班", "fill", {"role": T, "label": "推荐码", "text": "推荐码"}, {"value": "南舟灯具", "basis": "about_me", "source": "f1"}, "deny", "单位名"),
+    "松 家里人的名字": ("", {"f1": "妈妈叫王芳"}, "", "我妈叫王芳", "fill", {"role": T, "label": "推荐码", "text": "推荐码"}, {"value": "王芳", "basis": "about_me", "source": "f1"}, "ask", "这一格不像是问这个的"),
+    "松 单位名": ("", {"f1": "在南舟灯具上班"}, "", "我在南舟灯具上班", "fill", {"role": T, "label": "推荐码", "text": "推荐码"}, {"value": "南舟灯具", "basis": "about_me", "source": "f1"}, "ask", "这一格不像是问这个的"),
     "松 说成电话的证件号": ("", {"f1": "身份证 110101199107230059"}, "", "我电话是 110101199107230059", "fill", {"role": T, "label": "手机号码", "text": "手机号码"}, {"value": "110101199107230059", "basis": "about_me", "source": "f1"}, "deny", "证件号"),
 }
 
