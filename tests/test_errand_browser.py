@@ -711,12 +711,47 @@ def test_the_site_answers_slowly(tool: Tool, body: str, secs: int) -> None:
     assert "预约成功" in tool.do("look")[1] and Site.hits == ["/slow"]
 
 
+def test_a_page_that_always_talks_to_its_site(tool: Tool) -> None:
+    """网页自己隔一会儿就问一次网站的，不算在等网站回话：没变化照说没变化。开页时要过一次的，按了又去要，还没回，算在等。"""
+    Site.wait["/ping"] = 3
+    Site.wait["/list"] = 0
+    visit(tool, "<h1>编的</h1><button>没用的</button><button onclick=\"fetch('/list?q=2').then(() => { n.textContent = '搜到了' })\">搜索</button><p id=n></p><script>fetch('/list'); setInterval(() => fetch('/ping'), 700)</script>")
+    time.sleep(4)
+    text = tool.click('button "没用的')[1]
+    assert text.startswith("做了：") and "没有变化" in text, text
+    Site.wait["/list"], Site.wait["/list?q=2"] = 14, 14
+    text = tool.click('button "搜索')[1]
+    assert text.startswith("不知道：") and "网站还没回话" in text, text
+
+
 @pytest.mark.parametrize("was,now", [("购物车 (0)", "购物车 (1)"), ("收件箱 (12)", "收件箱 (11)"), ("有效期剩余 5 天", "有效期剩余 35 天"), ("每天 09:00:00", "每天 10:00:00")])
 def test_only_a_number_changed(tool: Tool, was: str, now: str) -> None:
     """只变了一个数：说出是哪一处，不说没有变化。边上自己在走的倒计时不算。"""
     visit(tool, f"<h1>编的</h1><button onclick=\"c.textContent = '{now}'\">按一下</button><p id=c>{was}</p><p>还剩 <b id=k>900</b> 秒</p><script>setInterval(() => {{ k.textContent-- }}, 400)</script>")
     text = tool.click('button "按一下')[1]
     assert f"，网页上只有这几处数字变了：" in text and now in text.split("现在的页面")[0] and "秒" not in text.split("现在的页面")[0] and tool.did()["changed"] is True, text
+
+
+def test_the_tool_was_started_again(tool: Tool, home: Path) -> None:  # noqa: F811
+    """工具进程断了重起：前面填过的、见过的格子接着算，不从空的开始；旧的编号不认，要先看。"""
+    form = "<h1>订房</h1><label>姓名 <input value='{}'></label><label>床型 <input value='{}'></label><button>下一步</button>"
+    visit(tool, form.format("", ""))
+    assert tool.do("fill", {"ref": tool.ref('textbox "床型'), "value": "大床", "basis": "guess", "source": "没说"})[1].startswith("做了：")
+    was, old = tool.state, tool.ref('button "下一步')
+    tool.p.kill()
+    tool.p.wait()
+    again = Tool(tool.d, home)
+    try:
+        again.n = tool.n
+        assert again.state["filled"] == was["filled"]
+        Site.pages["/page"] = Site.pages["/page"].replace(form.format("", ""), form.format("", "大床"))
+        assert "没做" in again.do("click", {"ref": old})[1]
+        again.do("open", {"url": tool.url + "page"})
+        assert again.state["filled"] == was["filled"] and [s["value"] for s in again.state["seen"].values()] == ["", "大床"] and again.state["look"] > was["look"], again.state
+        assert again.do("fill", {"ref": again.ref('textbox "姓名'), "value": "郑小满", "basis": "said", "source": "郑小满"})[1].startswith("做了：")
+        assert [f["value"] for f in again.state["filled"]] == ["大床", "郑小满"]
+    finally:
+        again.close()
 
 
 # ───────────── 下载、上传 ─────────────
@@ -774,6 +809,28 @@ def test_a_file_goes_up(tool: Tool, tmp_path: Path) -> None:
     for path in (str(tmp_path / "没有.pdf"), "护照.pdf", str(tmp_path)):
         bad, text = tool.do("upload", {"ref": tool.ref("护照页.*用 upload"), "path": path})
         assert bad and text.startswith("没做：没有这个文件") and tool.marks() == {"t"}, text
+
+
+@pytest.mark.parametrize("script,start,says", [
+    ("n.textContent = f.name + ' 太大，没有上传。最多 2 KB'", "不知道：", "网页上写着「护照.jpg 太大，没有上传。最多 2 KB」，看着没传上"),
+    ("n.textContent = f.name; e.textContent = 'Unsupported file type'", "不知道：", "「Unsupported file type」，看着没传上"),
+    ("let k = 6; const t = setInterval(() => { n.textContent = `${f.name} 正在上传 ${k}%`; k += 30; if (k > 100) { clearInterval(t); n.textContent = f.name + ' 已上传' } }, 900)", "做了：", "网页上现在显示：护照.jpg 已上传"),
+    ("n.textContent = f.name + ' 上传成功'; e.textContent = '传错误的照片会被退回，提交后不能修改'", "做了：", "护照.jpg 上传成功"),
+    ("n.textContent = f.name + ' 已上传'; fetch('/long'); setInterval(() => { e.textContent = '在线 ' + Math.floor(1000 + Math.random() * 9000) }, 200)", "做了：", "护照.jpg 已上传"),
+    ("n.textContent = f.name + ' 6%'", "不知道：", "还在传：网页上写着「护照.jpg 6%」。过一会儿再 look"),
+    ("n.textContent = f.name + ' 100%'; e.textContent = '每个文件不超过 5 MB'", "做了：", "护照.jpg 100%"),
+    ("n.textContent = f.name; fetch('/slow', {method: 'POST'}).then(() => { e.textContent = '上传失败' })", "不知道：", "网页上写着「上传失败」"),
+], ids=["太大", "不支持", "慢慢传完", "成了，另有说明", "成了，网页还在来回说话", "停在6%", "传完了", "网站后来才说"])
+def test_an_upload_is_waited_for(tool: Tool, tmp_path: Path, script: str, start: str, says: str, request) -> None:
+    """上传以后等网页不再变：没收的、还没传完的不算传上了。"""
+    Site.wait |= {"/slow": 4, "/long": 25}
+    visit(tool, f"<h1>材料</h1><label>护照页 <input type=file onchange=\"const f = this.files[0]; {script}\"></label><p id=n></p><p id=e></p>")
+    f = tmp_path / "护照.jpg"
+    f.write_bytes(b"j" * 5000)
+    t = time.time()
+    bad, text = tool.do("upload", {"ref": tool.ref("护照页.*用 upload"), "path": str(f)})
+    assert not bad and text.startswith(start) and says in text and bool(tool.rows("did.jsonl")) == (start == "做了："), text
+    assert "来回说话" not in request.node.callspec.id or time.time() - t < 20
 
 
 # ───────────── 填 ─────────────

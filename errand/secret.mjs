@@ -193,14 +193,20 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
       return done('chrome');
     }
   }
-  let value = form ? form.had : await step(stored(key)), from = 'keychain';
-  if (value === null || lost.some((x) => x.value === value)) { value = told; from = 'typed'; }
+  const kept = await step(stored(key));
+  let value = form ? form.had : kept, from = 'keychain';
+  const unsure = !form && told !== null && all.some((x) => x.make && x.value === value && x.end !== 'in');      // 程序生成的、没看到注册成了：他后来说的那个才是真的
+  if (value === null || unsure || lost.some((x) => x.value === value)) { value = told; from = 'typed'; }
   if (value === null) {
     const shut = new AbortController();                             // 网页这时候弹了框、断了：输密码的框一起收掉，不让他输给没人接的
     try { value = await step(ask(`${!lost.length ? '' : lost[0].line ? `刚才填的密码没登上，${why}。再输一次。\n\n` : `刚才填过一次密码，${why}，多半不对。再输一次。\n\n`}登录 ${origin}\n账号：${who.slice(0, 100)}\n\n只存进这台 Mac 的钥匙串，下次程序自己填。`, AbortSignal.any([signal, shut.signal]))); } finally { shut.abort(); }
     from = 'asked';
   }
   if (from === 'typed') spent.add(value);
-  if (from !== 'keychain') { if (form) form.had = value; await store(form ? `${key}|旧` : key, value); }      // 正在改密码：存着的已经是新的了
+  if (from !== 'keychain') {
+    if (form) form.had = value;                                     // 正在改密码：存着的已经是新的了
+    else if (kept !== null && kept !== value && !all.some((x) => x.value === kept && /asked|typed/.test(x.from)) && await stored(`${key}|旧`) === null) await store(`${key}|旧`, kept);      // 换掉的也许是程序生成的、只有这儿有：留着。这一次他自己输错的不留
+    await store(form ? `${key}|旧` : key, value);
+  }
   return put(from, value);
 }
