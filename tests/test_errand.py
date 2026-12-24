@@ -1850,6 +1850,49 @@ def test_a_file_is_replaced_whole(gate, tmp_path: Path, monkeypatch) -> None:
     assert re.findall(r'RUN / [^)]*?json"\)\.write_text', text) == ['RUN / "over.json").write_text']      # over.json 只看有没有
 
 
+@pytest.mark.parametrize("half", [False, True], ids=["一个字没回", "回了半截"])
+def test_the_model_is_given_only_so_long(gate, monkeypatch, half: bool) -> None:
+    """钩子有自己的时限：到点就断开，算连不上，不是答得不对。"""
+    import gate as g
+    held = threading.Event()
+
+    class Slow(Model):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if half:                                                 # 没写多长：断了线看着和写完了一样
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"choices": [{"mess')
+                self.wfile.flush()
+            held.wait(20)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    t = time.monotonic()
+    with pytest.raises(g.ModelUnavailable, match="等了 0.5 秒"):
+        g.model()[0]("问", 9, {}, seconds=0.5)
+    assert time.monotonic() - t < 3
+    held.set()
+    server.shutdown()
+
+
+def test_the_same_question_is_asked_once(gate) -> None:
+    """同样的问题不问第二遍；提示词差一个字、版本变了，再问；没答上来的不记，下次还问。"""
+    import gate as g
+    ask = lambda text="问", version="v-1", what="press": g.answered(what, version, text, 9, {}, 5)          # noqa: E731
+    Model.down = True
+    with pytest.raises(g.ModelUnavailable):
+        ask()
+    Model.down, Model.answer = False, lambda text: "不是 JSON"
+    with pytest.raises(g.BadAnswer):
+        ask()
+    assert g.rows("judged.jsonl") == []
+    Model.answer = lambda text: {"n": len(Model.prompts)}
+    assert ask() == ask() == {"n": 3} and len(Model.prompts) == 3
+    assert [ask("问？"), ask(version="v-2"), ask(what="brake"), ask()] == [{"n": 4}, {"n": 5}, {"n": 6}, {"n": 3}]
+    assert [sorted(r) for r in g.rows("judged.jsonl")] == [["answer", "secs", "sha256", "version", "what"]] * 4
+
+
 def test_a_crash_is_said_out_loud(run: Run) -> None:
     """钩子自己崩了：他说的那句告诉他没收到，他再说一遍以前什么都不做；一轮末尾告诉他没查成，不拿模型的话当结论。"""
     whole = (run.d / "ledger.jsonl").read_text()
