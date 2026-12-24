@@ -307,6 +307,25 @@ def test_the_diary_written_late_does_not_bring_it_back(env, monkeypatch):
     assert left(env) == {}
 
 
+def test_the_summary_goes_at_once_even_if_the_clock_went_back(env):
+    """这台 Mac 的钟往回拨过：总账里的记录收到的时刻比现在晚。那一小时的总结照样当场删；只有这一批刚收进来就补删的，不动已经写好的总结。"""
+    received = "ALTER TABLE records ALTER t_received SET DEFAULT now()"
+    with env.pool.connection() as conn:
+        conn.execute(f"{received} + interval '1 day'")
+    try:
+        diary_model(env)
+    finally:
+        with env.pool.connection() as conn:
+            conn.execute(received)
+    written = lambda: env.scalar("SELECT count(*) FROM screen_summaries WHERE level = 'hour'")      # noqa: E731
+    assert written() == 1
+    wipe(env, "13:20", "13:30", "mac:screen")
+    assert env.w.upload([shot(env, D + "13:21:00", "Claude", "Claude", "晚到的")])["refused"] == 1 and written() == 1
+    assert env.scalar("SELECT min(t_received) > now() FROM records WHERE kind = 'screen.frame' AND erased_by IS NULL")
+    wipe(env, "13:00", "13:10", "mac:screen")
+    assert written() == 0 and not env.ctx.diary.joinpath("2026-12-08.md").exists()
+
+
 # ───────────── 投影器读好了，还没写 ─────────────
 
 def everything(env) -> None:

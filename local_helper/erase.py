@@ -263,6 +263,7 @@ class Plan:
     learned: list = field(default_factory=list)           # 删对话：从这里的改动学来的习惯的编号（不跟着删）
     links: dict = field(default_factory=dict)             # 屏幕上的对话：这次认出的解析（存进 erase_scopes）
     screenpipe: dict = field(default_factory=dict)
+    fresh: set[int] = field(default_factory=set)          # 收件时补删：这一批刚存的几版
 
     @property
     def empty(self) -> bool:
@@ -775,7 +776,7 @@ def _rows(cur: Cursor, ids: set) -> list[dict]:
 
 def _rows_where(cur: Cursor, join: str, args: list) -> list[dict]:
     return cur.execute(
-        "SELECT r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.t_received, r.batch_sha256,"
+        "SELECT r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.batch_sha256,"
         " octet_length(r.payload::text) AS size, CASE WHEN r.kind = %s THEN r.payload END AS message"
         f" FROM records r {join} WHERE r.erased_by IS NULL ORDER BY r.seq", [MESSAGE, *args]).fetchall()
 
@@ -1356,7 +1357,7 @@ def _clear_projected(cur: Cursor, p: Plan) -> None:
     _unindex(cur, "USING unnest(%s::text[], %s::timestamptz[]) b(s, t) WHERE d.source_id = b.s"
                   " AND d.kind = ANY(%s) AND d.t_event >= b.t AND d.t_event < b.t + %s",
              [[x[0] for x in spans], [x[1] for x in spans], BUCKET_DOCS, BUCKET])
-    summary.mark(cur, _drop_summaries(cur, p.rows))
+    summary.mark(cur, _drop_summaries(cur, [r for r in p.rows if r["seq"] not in p.fresh]))      # 刚收进来的从没进过总结
     if shots:
         for proj in (ScreenSegmentsProjector(), ScreenDescriptionsProjector()):
             proj.clear(cur, {}, [r["seq"] for r in shots])
@@ -1391,11 +1392,9 @@ def _buckets(rows: list[dict]) -> list[datetime]:
 
 def _drop_summaries(cur: Cursor, rows: list[dict]) -> list:
     """被删的帧、备忘所在的小时、天的总结删掉，连同它们在检索、向量里的行。删哪些和投影器 screen_summaries 一样：
-    碰到这些记录所在的 10 分钟的小时、天（它在资料变了时删、重做；这些记录删了，资料就变了）。
-    这一个事务里才收进来的（收件时补删的）从没进过总结，不算。返回日记要重写的那几天。"""
-    now = cur.execute("SELECT now() AS t").fetchone()["t"]
+    碰到这些记录所在的 10 分钟的小时、天（它在资料变了时删、重做；这些记录删了，资料就变了）。返回日记要重写的那几天。"""
     gone = cur.execute(f"DELETE FROM screen_summaries s WHERE {_AT_BUCKETS} RETURNING s.source_id, s.level, s.t_start, s.day",
-                       (_buckets([r for r in _in_summaries(rows) if r["t_received"] < now]), BUCKET)).fetchall()
+                       (_buckets(_in_summaries(rows)), BUCKET)).fetchall()
     ids = [[g["source_id"] for g in gone], [summary.HOUR if g["level"] == "hour" else summary.DAY for g in gone],
            [summary.ext_id(g["t_start"]) for g in gone]]
     _unindex(cur, "USING unnest(%s::text[], %s::text[], %s::text[]) g(s, k, x)"
@@ -1602,7 +1601,7 @@ def _unlisted(cur: Cursor, encoder: Encoder, videos: list[dict], files: list[dic
 
 
 def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, encoder: Encoder) -> tuple[set[int], list[str]]:
-    """收件时（同一个事务、拿着 LEDGER_LOCK）：这一批里有落在某次删除的窗里的，对那个窗再跑一遍同一个删除计划，
+    """收件时（同一个事务、拿着 LEDGER_LOCK，这一批已经写进总账）：这一批里有落在某次删除的窗里的，对那个窗再跑一遍同一个删除计划，
     只看这一批前后 MARGIN 以内。返回（这次删掉的是总账里的哪几版（seq）、erase_files 里这次的 key）。"""
     if not recs:
         return set(), []
@@ -1623,6 +1622,7 @@ def rerun(conn: Connection, store: BlobStore, recs: list[dict], max_bytes: int, 
         p = plan(conn, s, store, encoder.broken)
         if p.empty:
             continue
+        p.fresh = {r["seq"] for r in recs if r["new"]}
         p.links = {"runs": sorted({tuple(x) for x in row["links"].get("runs", []) + p.links.get("runs", [])})} \
             if row["chat"] else {}
         _, more = _write(conn, store, p, report(p), encoder, BY_INGEST, max_bytes)
