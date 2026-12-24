@@ -125,12 +125,15 @@ def test_not_yet_means_not_yet(gate, said, want) -> None:  # noqa: F811
 HOLDS = (
     "先别交｜先不交｜别急着交｜不要提交｜不要直接提交｜先不要点提交｜别点那个提交按钮｜暂不提交｜暂缓提交｜先别报名｜填好给我看，不要提交｜等我看过再交｜明天再交｜看完再提交｜等我说交你再交｜"
     "我说了才能交｜交之前先给我看一眼｜提交之前，先让我看看｜提交前问我一下｜我自己交｜最后我来点提交｜只要帮我填｜填好就行｜填完就停｜等一下｜停一下｜我再想想｜缓一缓再交｜不用交｜无需提交｜"
+    "提交那一步留给我｜最后一步我来｜最后那一步留给我｜提交按钮别碰｜填完停下来让我看看｜填好了先停一下，我看看｜到提交那一步停住｜先存草稿｜存个草稿就行｜存成草稿吧｜先填着｜填完了喊我，我来点｜填好叫我｜别急着报｜先别报｜"
+    "leave the submit button to me｜let me review before it goes in｜fill only, no submission｜save as draft｜save it as a draft｜wait for my ok｜"
     "Don't submit it yet｜don’t submit｜do not press the submit button｜fill it in but not submit｜"
     "without submitting｜hold off｜show me before you submit｜let me check before submitting｜"
     "I'll submit it myself｜submit it tomorrow｜only fill in the form｜填表，先别交，名额少").split("｜")
 FREE = (
     "填好就交｜别交材料费｜不要忘了提交｜帮我填表｜填好就可以交了｜不用填公司，填完提交｜交通方式写地铁｜3 月 1 号出发｜只填到第三页就提交｜"
-    "Fill in the form and submit it｜don't forget to submit｜备注不要写｜不要交押金").split("｜")
+    "Fill in the form and submit it｜don't forget to submit｜备注不要写｜不要交押金｜填好了把编号告诉我｜填好交上去｜保存以后接着填｜不用存草稿，直接提交｜填完提交，告诉我编号｜提交停车证申请｜填好停车证的表就交｜"
+    "提交以后把结果告诉我｜先填第一页，再填第二页｜最后一步把编号抄给我｜报名那天我有空｜不要报错的那家｜不要报贵的那个班，报 200 的｜别报给别人｜don't save a draft, submit it｜submit it and wait for the confirmation page").split("｜")
 GO = (
     "交吧｜提交吧｜交｜提交｜可以交了｜现在交｜现在交吧｜那就交了吧｜好，交吧｜好的交吧｜行，那就提交吧｜没问题，提交｜看过了，交吧｜没问题提交吧｜把表交了吧｜帮我交上去｜把申请提交了吧｜直接提交｜"
     "报名吧｜submit it｜Submit｜go ahead and submit｜ok, submit it now｜you can submit now｜please submit it｜"
