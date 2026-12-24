@@ -189,8 +189,10 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var turn: Int?
     /// 重复的提醒怎么重复；一次性的为 nil。重复的 `due_ms` 永远是下一次。
     public var repeats: Repeat?
-    /// 重复的提醒最近一次标完成（或跳过下一次）的时刻；一次性的一直是 nil（看 `status`）。
+    /// 重复的提醒最近一次标完成的时刻；一次性的一直是 nil（看 `status`）。
     public var doneMs: Int?
+    /// 重复的提醒最近一次跳过的是哪一次（那一次原来的 `due_ms`）。没跳过为 nil。
+    public var skippedMs: Int? = nil
     /// 从口述备忘筛出来的：哪条备忘、什么时候录的、第几秒说的。别的为 nil。
     public var memo: MemoOrigin?
     /// 说时间的原话（“下周三下午”）；推断的跟进是挑的那一档（“明天上午”）。命令行建的为 nil。
@@ -263,6 +265,7 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
         case firedMs = "fired_ms"
         case repeats = "repeat"
         case doneMs = "done_ms"
+        case skippedMs = "skipped_ms"
     }
 }
 

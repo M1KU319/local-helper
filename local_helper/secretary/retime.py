@@ -864,8 +864,8 @@ def pressed(p: dict, want: dict, now: datetime) -> dict:
     """在 App 里点的（want：server.do_reminder 认过的那几种写法）→ 提醒要改的几项。同一个请求来两遍、两台设备各点一次，和点一次一样：
     已经是那个样子的、那一次已经不是下一次的，返回空的。整条取消了的重复提醒不会因为推迟又回来。"""
     active = p["status"] == "active"
-    if "skip" in want:
-        return {**skip_next(p, now), "done_ms": ledger.ms(now)} if active and p["due_ms"] == want["due_ms"] else {}
+    if "skip" in want:                               # 响过、还没标完成的那一次不是它：不替他标
+        return {**skip_next(p, now), "skipped_ms": p["due_ms"]} if active and p["due_ms"] == want["due_ms"] else {}
     if want == {"status": "done"} and p.get("repeat") and (active or p.get("done_by") == "repeat_end"):      # 最后一次响完就是 done 了
         return {"done_ms": ledger.ms(now)} if waiting(p) else {}
     if "due_ms" not in want:

@@ -229,7 +229,7 @@ def test_a_due_followup_waits_for_the_next_beat(lh, env):
 
 
 def test_a_checklist_item_waits_for_the_next_beat(lh, env, tmp_path):
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
     (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：快递到了没有\n"))
     h = keep(lh)
     fine = {"tell": True, "message": "快递到驿站了。", "alert": "快递到了", "habit": None}

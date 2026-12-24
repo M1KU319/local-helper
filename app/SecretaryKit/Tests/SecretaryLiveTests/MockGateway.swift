@@ -255,7 +255,7 @@ final class MockGateway: @unchecked Sendable {
             if body["skip"] as? String == "next", body["due_ms"] as? Int == 100 {
                 reminder["repeat"] = ["text": "每天 08:00", "rule": "DTSTART:20261209T080000\nRRULE:FREQ=DAILY", "until_ms": NSNull()]
                 reminder["due_ms"] = 86_400_100
-                reminder["done_ms"] = nowMs
+                reminder["skipped_ms"] = 100
             }
             return [["status": 200], ["reminder": reminder]]
         case ("PATCH", _) where parts.count == 3 && parts[1] == "memory":

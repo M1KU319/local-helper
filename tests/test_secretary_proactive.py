@@ -25,7 +25,8 @@ from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, ledger, when
 from local_helper.secretary.client import ApiError, follow
-from local_helper.secretary.heartbeat import TEMPLATE, Health
+from local_helper.secretary.checklist import TEMPLATE
+from local_helper.secretary.heartbeat import Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
 
@@ -1204,7 +1205,7 @@ def test_turns_are_capped(lh):
 
 def test_second_entrance_on_the_same_database_exits(lh, env, tmp_path):
     other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary"), dictionary=str(tmp_path / "词典.md"),
-                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md")))
+                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"), checklist=str(tmp_path / "检查清单.md")))
     with pytest.raises(RuntimeError, match="已经有一个入口"):
         asyncio.run(other.startup())
     other.lock.close()
@@ -1407,7 +1408,7 @@ def test_done_never_skips_skip_is_asked_for(lh, env):
     assert (out["status"], out["due_ms"], out["done_ms"]) == ("active", r["due_ms"], None)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.reminder'") == seqs   # 没写新版本
     out = c.reminder(r["reminder_id"], skip="next", due_ms=r["due_ms"])["reminder"]      # 明说跳过下一次：跳到明天
-    assert out["status"] == "active" and out["due_ms"] == r["due_ms"] + 86_400_000 and out["done_ms"]
+    assert (out["status"], out["due_ms"], out["skipped_ms"], out["done_ms"]) == ("active", r["due_ms"] + 86_400_000, r["due_ms"], None)
     once = cli.remind(env.pool, lh.settings, "交房租", within="1h")
     with pytest.raises(ApiError) as e:                                     # 一次性的没有“下一次”
         c.reminder(once["reminder_id"], skip="next", due_ms=once["due_ms"])

@@ -111,7 +111,7 @@ def _keep(conn: Connection, rest: list[dict], reached: int) -> tuple[list[dict],
 
 
 def fresh(conn: Connection, ids: list[str], now: datetime, last: datetime | None, every: timedelta, by_meaning: bool) -> Fresh:
-    """清单里的一条这次看什么。ids：它的编号，和它改字以前的编号（heartbeat.line_ids）。last：上次看的时刻（heartbeat.last_checked）。
+    """清单里的一条这次看什么。ids：它的编号，和它改字以前的编号（checklist.line_ids）。last：上次看的时刻（heartbeat.last_checked）。
     没看过的、留底里没有 upto 的，照时间：从 last、一个周期以前看起。"""
     # 先看做到哪儿、再列有哪些：中间来的，这次、下次都算没看过，不会两次都漏
     upto = {**_reach(conn, ["search", "screen_segments", "events_calendar"]), "meaning": _reach(conn, ["vectors"]) if by_meaning else None}

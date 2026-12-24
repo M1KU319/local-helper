@@ -3816,14 +3816,14 @@ _WHO_EN = (r"emergency contact|next of kin|card ?holder|account holder|policy ?h
             r"|guarantor|referee|witness|sponsor|interpreter|translator|solicitor|lawyer|director|trustee|executor|signatory|representative|claimant|candidate"
             r"|employee|supervisor|line manager|tenant|landlord|landlady|lodger|occupant|occupier|attendee|travell?er|visitor|driver|carer"
             r"|mother|father|parent|spouse|partner|husband|wife|son|daughter|child|brother|sister")
-_WHO_ZH = (r"(?:紧急联系|联系|收件|收货|寄件|发件|申请|投保|被?保险|受益|监护|持卡|开户|乘机|乘车|入住|同行|预订|预约|承租|负责|经办|签收|就诊|担保|推荐|介绍|代理"
+_PERSON_ZH = (r"(?:紧急联系|联系|收件|收货|寄件|发件|申请|投保|被?保险|受益|监护|持卡|开户|乘机|乘车|入住|同行|预订|预约|承租|负责|经办|签收|就诊|担保|推荐|介绍|代理"
                   r"|见?证|赞助|资助|翻译|签字|委托|法定代表|法)人|乘客|旅客|租客|患者|病人|户主|车主|房东|员工|母亲|父亲|家长|配偶|丈夫|妻子|儿子|女儿")
 _WHOSE = r"(?:" + _WHO_EN + r"|customer|guest|student|pupil|contact|sender|your|his|her)(?:['’]s)?(?:[ ]?[0-9]{1,2})?"
 _PART_LABEL = (r"(?<![A-Za-z])(?i:(?:" + _WHOSE + r"[ _])?(?:first|last|given|family|middle|maiden|previous|former)[ _]?names?(?:\(s\))?|surnames?|forenames?)(?![A-Za-z])"
                r"|姓氏|(?<![一-鿿])[姓名]|(?<=的)姓|姓(?=先?填|写|[ ]?[A-Z])")
 _NAME_LABEL = (r"(?<![A-Za-z])(?i:(?:" + _WHOSE + r"[ _]){0,2}(?:full|preferred|legal|real|chinese|english)[ _]name|" + _WHOSE + r"[ _](?:full[ _])?name)(?![A-Za-z])"
                r"|(?P<whose>[一-鿿]{0,8}?)(?:姓名|名字|全名|曾用名|中文名|英文名|户名)")
-_ROLE_LABEL = (r"(?<![A-Za-z])(?i:(?<![A-Za-z][ _-])name|contact person|(?:signed|witnessed) by|" + _WHO_EN + r")(?![A-Za-z])|" + _WHO_ZH)
+_ROLE_LABEL = (r"(?<![A-Za-z])(?i:(?<![A-Za-z][ _-])name|contact person|(?:signed|witnessed) by|" + _WHO_EN + r")(?![A-Za-z])|" + _PERSON_ZH)
 _LABEL_END = r"(?:[ ]?[0-9]{1,2}(?![0-9]))?(?:拼音|汉字|[及和、/](?:联系)?电话)?(?:[ ](?i:of)[ ][A-Za-z' ]{3,30}?)?(?:[ ]?\([^()\n]{0,40}\))?"
 _NAME_LABELS = rf"(?:(?P<part>{_PART_LABEL})|(?P<full>{_NAME_LABEL})|(?P<role>{_ROLE_LABEL})){_LABEL_END}"
 _WORD_EN = r"(?:[A-Za-z]\.|[A-Za-z][A-Za-z'’-]*)"
