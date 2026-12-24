@@ -634,7 +634,7 @@ def word_weights(question: str, plan: dict) -> dict[str, float]:
             out |= {run[i:i + 2]: 0.3 for i in range(len(run) - 1) if run[i:i + 2] not in _PLAIN}
     for w in plan.get("also", ()):              # 「pass rate」拆开：记录里是「412 passed」
         out |= {x: max(out.get(x, 0), 1 / len(w.split())) for x in w.split()}
-    return out | {w: 2.0 for k in plan["keywords"] for w in k.split()}
+    return out | {w: 2.0 for k in plan["keywords"] for w in [*k.split(), *cjk.numbers(k)]}
 
 
 def _said(x: dict) -> tuple[str, str, str]:
@@ -1143,8 +1143,9 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         if refs[0]["kind"] != MESSAGE:                                  # 聊天的原话不动
             line = _that_day(line, day, now.date())
         notes = [when.said_weekdays(line, day)]
-        if k in named and named[k] not in notes[0]:                     # 「14 号」「明天」「the 23rd」是哪一天
-            notes += [f"{x}是 {on:%m-%d}" for x, on in when.named_days(named[k], day, True) if on in days][:1]
+        if k in named and named[k] not in notes[0]:                     # 「14 号」「明天」「the 23rd」是哪一天，「23 号到 31 号」是哪几天
+            on = sorted(x for _, x in when.named_days(named[k], day, True))
+            notes += [f"{named[k]}是 {on[0]:%m-%d}" + (f" 到 {on[-1]:%m-%d}" if on[-1] > on[0] else "")] if set(on) & set(days) else []
         if any(notes):
             line += f"（{'、'.join(x for x in notes if x)}）"
         if len(line) > longest:
@@ -1549,7 +1550,8 @@ _CHAT = re.compile(rf"^\[\d+\] {_DAY}(\d\d:\d\d) 消息｜[^｜]*｜([^：]*)：
 _PIECE = re.compile(rf"(?:(?:{_DAY})?(\d\d:\d\d) )?" r"(?:([^：/「」\s]{1,20})：)?(.*)")
 _NEXT = re.compile(rf" / (?=(?:{_DAY})?\d\d:\d\d |[^：/「」\s]{{1,20}}：)")          # 一句话里自己写着的，看着像另一句开头
 _QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(](?:[\d\s月日号周星期一二三四五六天，,-]*[\s日号，,一二三四五六天])?)((?<![\d:])\d{1,2}:\d\d)(?=\s*[）)，,说发]))?")
-_DENIED = re.compile(r"(?:[，,：:]\s*)?(?:[?？]|吗|不是|没)")       # 引的话后面跟着这些（空白先去掉）：在问，或者说不是
+_DENIED = re.compile(r"(?:[，,：:]\s*)?(?:[?？]|吗|不是|没|(?:这[句件]?[话事]?)?(?:就|也|都|其实|原来)?是[^，。；;\n「」?？]{1,12}的)")       # 引的话后面跟着这些（空白先去掉）：在问，说不是，「是李雷定的」（前面那个是转述的人）
+_NOT_SAID = re.compile("[不没]|并非|从未|如果|要是|假如|可以|应该|建议|最好|打算")       # 引的话前面有这些：说没说过，或者还没说、在出主意
 _SAYS = r"(?:说|问|回|答|发|讲|写|提)"
 _TALKER = re.compile(rf"(?:\d|[：:（(在跟对给和向告当后又也就先还刚都才再]|{_SAYS}|[上下]午|[早晚]上)")      # 说话的人后面跟着的（空白先去掉）；「你妈说」「在 Claude 里说」不是
 _SAID_AT = re.compile(rf"(?<![\d:])(\d{{1,2}}:\d\d)(?![\d:])((?:(?!\d{{1,2}}:\d\d|那[^条句次段])[^，。；;、\n「」—–]){{0,24}}{_SAYS}[^，。；;\n「」\d]{{0,8}}[，：:,]?\s*)$")
@@ -1575,21 +1577,29 @@ def chat_lines(source: str) -> list[tuple[str, str, str, bool]]:
 def fix_said(text: str, source: str) -> str:
     """回答里用「」引了一句聊天的，紧挨着写的几点、谁说的，照资料里那一句改对：模型从一长行里抄，会抄成旁边那一句的。source 是查到的资料
     （不是整个提示词：他问的话里也会引这一句）。只改认得准的：引的话在资料里只有一个人说过，聊天以外的资料（邮件、屏幕）里也没有，不然说不准它引的是哪一处；
-    这句话前面没有「不」「没」、后面不是在问（「王芳没说「…」」「不是王芳说的」本来就对）；改几点的，还要只在一个时间说过；几点后面跟着「说、问、回」再到引号，或者写在引号后面的括号里；引号前的那半句里没有「他」「对方」，说话的人只写了一个。
+    这句话前面没有「不」「没」「如果」「可以」（_NOT_SAID）、后面不是在问、没说是谁定的（「王芳没说「…」」「不是王芳说的」「据赵敏说「…」是李雷定的」本来就对）；
+    改几点的，还要只在一个时间说过，几点的前面、后面写的是同一个人（「王芳 18:30 回：同意李雷说的「…」」的 18:30 是王芳的）；几点后面跟着「说、问、回」再到引号，或者写在引号后面的括号里；引号前的那半句里没有「他」「对方」，说话的人只写了一个。
     这个对话里认不出哪个是他本人的，「你」不动；写的钟点是资料里另一句话的才改，
     引的话里自己就有的（「赶早上 9:30 那班船」）、哪一句都不是的（括号里写「即 15:30」、火车 08:15 开）不是几点说的。"""
     lines = chat_lines(source)
     elsewhere = when.flat("\n".join(x for x in source.split("\n") if not _CHAT.match(x)))
     names = re.compile("|".join(map(re.escape, sorted({w for _, w, *_ in lines if w}, key=len, reverse=True))) or "(?!)")
 
+    def told(half: str) -> tuple[list[re.Match], list[re.Match]]:
+        """半句里写着的人：（说给谁听的，别的）。"""
+        named = list(names.finditer(half))
+        to = [x for x in named if half[:x.start()].rstrip().endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]
+        return to, [x for x in named if x not in to]
+
+    def half_from(before: str) -> int:
+        return max(before.rfind(c) for c in "，。；;\n」") + 1
+
     def speaker(before: str, who: str, known: bool) -> str:
-        at = max(before.rfind(c) for c in "，。；;\n」") + 1
+        at = half_from(before)
         half = before[at:]
         if not re.search(rf"{_SAYS}[^，。；;\n「」]{{0,8}}[，：:,]?\s*$", half) or re.search("[他她]|对方", half):
             return before
-        named = list(names.finditer(half))
-        to = [x for x in named if half[:x.start()].rstrip().endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]        # 说给谁听的
-        by = [x for x in named if x not in to]
+        to, by = told(half)
         if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or not _TALKER.match(half[by[0].end():].lstrip()):
             return before
         new = {by[0].start(): who} | ({to[0].start(): by[0][0]} if to and to[0][0] == who else {})                       # 说反了的，两个人对调
@@ -1601,10 +1611,10 @@ def fix_said(text: str, source: str) -> str:
         words, sentence = when.flat(m[1]).strip("。，！？…,.!?"), re.split(r"[。！!？?；;\n]", re.sub("「[^「」]*」", "", text[:m.start()]))[-1]
         said = [x for x in lines if words in when.flat(x[2])]
         clocks, whose, known = {x[0] for x in said}, {x[1] for x in said}, any(x[3] for x in said)
-        if len(whose) != 1 or words in elsewhere or re.search("[不没]|并非|从未", sentence) or _DENIED.match(text[end:].lstrip()):
+        if len(whose) != 1 or words in elsewhere or _NOT_SAID.search(sentence) or _DENIED.match(text[end:].lstrip()):
             out += before + quote
             continue
-        if len(clocks) == 1:
+        if len(clocks) == 1 and len({x[0] for x in told(before[half_from(before):])[1]}) < 2:
             clock = min(clocks)
             others = {x[0] for x in lines if x[0].lstrip("0") not in m[1]} - {clock}
             before = _SAID_AT.sub(lambda x: (clock if x[1].zfill(5) in others else x[1]) + x[2], before)

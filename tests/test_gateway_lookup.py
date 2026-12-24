@@ -281,6 +281,31 @@ def test_the_days_he_asks_about_are_the_ones_looked_up(env, tmp_path):
     assert "里斯本机票" in prompt and "红烧肉" not in prompt
 
 
+def test_however_the_day_was_written_the_record_is_found(env, tmp_path):
+    """问 12 月 26 日：以前的记录里怎么写那一天的都找得到，旁边注着是几号；别的日子的不要。"""
+    say = ["健身房 23 号到 31 号关门", "沙发改到 26 号来搬", "二十六号交表", "十二月二十六号还书", "26/12 parcel pickup", "12/26 取蛋糕", "周末去爬山", "23 到 26 号停水", "26号门诊复查"]
+    env.w.upload([said(f"2026-12-22T10:{i:02}:00", f"{i} 楼老宋", x, f"群{i}") for i, x in enumerate([*say, "改到 27 号的是保洁", "下周末看电影", "25/12 family", "26 号楼换锁"])]
+                 + [said("2026-12-16T10:00:00", "乙", "下周末聚餐", "群乙")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-24T15:20:00", "12 月 26 号有什么安排", {"from": "2026-12-26T00:00", "to": "2026-12-27T00:00"})
+    about = prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+    assert not [x for x in [*say, "下周末聚餐"] if x not in about]
+    assert "23 号到 31 号关门（23 号到 31 号是 12-23 到 12-31）" in about and "改到 26 号来搬（26 号是 12-26）" in about and "周末去爬山（周末是 12-26 到 12-27）" in about
+    assert not any(x in about for x in ("27 号", "看电影", "family", "换锁"))
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "12 月 27 号有什么安排", {"from": "2026-12-27T00:00", "to": "2026-12-28T00:00"}, turn=2)      # 夹在中间、没写出来的一天
+    assert "健身房 23 号到 31 号关门" in prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+
+
+def test_a_feast_is_the_day_it_falls_on(env, tmp_path):
+    env.w.upload([said("2026-12-18T10:00:00", "老宋", "圣诞节那天来我家吃饭", "老宋"), said("2026-12-18T11:00:00", "妈", "除夕早点回来", "妈"), said("2026-12-18T12:00:00", "快递", "圣诞树到了", "快递")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "12 月 25 号有什么安排", {"from": "2026-12-25T00:00", "to": "2026-12-26T00:00"})
+    about = prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+    assert "圣诞节那天来我家吃饭（圣诞节是 12-25）" in about and "除夕" not in about and "圣诞树" not in about
+
+
 def test_after_midnight_the_last_ten_o_clock_is_yesterdays():
     a, b, *_ = when.asked_span("十点我在看什么", datetime(2026, 12, 23, 0, 30, tzinfo=LONDON), True)
     assert (f"{a:%m-%d %H:%M}", f"{b:%m-%d %H:%M}") == ("12-22 10:00", "12-22 23:00")
@@ -546,6 +571,18 @@ def test_one_cannot_speak_for_another_inside_a_message(env, tmp_path):
     assert [(at, x) for at, who, x, _ in said_ if who == "你"] == [("11:01", "尾款月底给")]
 
 
+def test_a_number_he_types_in_one_go_is_found_in_groups(env, tmp_path):
+    """记录里单号分几组写，他连着写着问（反过来也一样）：找得到，给模型看的是写着它的那一段。"""
+    pad = "".join(f"第 {i} 行说的是别的事。" for i in range(120))
+    env.w.upload([frame("2026-12-20T10:00:00", "Safari", "快递", f"{pad}单号 JD 0123 4567 8901 已到站{pad}"), frame("2026-12-20T11:00:00", "Safari", "机票", f"{pad}订座编号 QH7TRK 已出票{pad}")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "JD012345678901 到哪了", {"keywords": ["JD012345678901"]})
+    assert "单号 JD 0123 4567 8901 已到站" in prompt
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "QH7 TRK 出票了吗", {"keywords": ["QH7 TRK"]}, turn=2)
+    assert "订座编号 QH7TRK 已出票" in prompt
+
+
 # ───────────── 引的话是谁说的 ─────────────
 
 _TALK = "[1] 12-05 周六 18:12 消息｜WeChat｜项目群：李雷：旧表先留十四天再删 / 18:30 王芳：好，就这么办"
@@ -567,6 +604,20 @@ def test_a_quote_that_is_also_somewhere_else_is_left_alone(answer, more):
 def test_only_a_plain_wrong_name_is_put_right(answer, right):
     """只有一个人说过、回答写成了另一个人的才改；说「没说」「不是谁说的」的本来就对。"""
     assert gateway.fix_said(answer, _TALK) == right
+
+
+@pytest.mark.parametrize("answer", [
+    "王芳 18:30 回：同意李雷说的「旧表先留十四天再删」", "18:30 王芳同意李雷说的「旧表先留十四天再删」", "王芳说「旧表先留十四天再删」是李雷定的", "王芳 18:30 说「旧表先留十四天再删」，这句是李雷写的",
+    "如果王芳说「旧表先留十四天再删」就好了", "你可以 18:12 说「好，就这么办」", "建议王芳 18:30 说「旧表先留十四天再删」"])
+def test_somebody_telling_what_another_said_is_not_put_right(answer):
+    """钟点是转述的人的、后面写着是谁定的、还没说（出主意）：本来就对，一个字不动。"""
+    assert gateway.fix_said(answer, _TALK) == answer
+
+
+def test_the_time_is_put_right_when_only_one_is_named():
+    for wrong, right in (("18:30 李雷说「旧表先留十四天再删」", "18:12 李雷说「旧表先留十四天再删」"), ("李雷 18:30 跟王芳说「旧表先留十四天再删」", "李雷 18:12 跟王芳说「旧表先留十四天再删」"),
+                         ("王芳 18:12 说「好，就这么办」，李雷 18:30 说「旧表先留十四天再删」", "王芳 18:30 说「好，就这么办」，李雷 18:12 说「旧表先留十四天再删」")):
+        assert gateway.fix_said(wrong, _TALK) == right
 
 
 @pytest.mark.parametrize("answer, source, right", [
