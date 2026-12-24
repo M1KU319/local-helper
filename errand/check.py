@@ -568,7 +568,7 @@ def steps_text(steps: list[dict], pages: dict[str, dict]) -> tuple[str, str]:
     lines = []
     for s in steps:
         p = pages.get(s["obs"]) if s["obs"] else None
-        tail = (f" → {s['obs']}" + ("" if p["words"] is not None else f"：{p['shown']}")) if p else end[s["state"]].format(note=s.get("note") or "")
+        tail = (f" → {s['obs']}" + ("" if p["words"] is not None else f"：{quiet(p['shown'])}")) if p else end[s["state"]].format(note=s.get("note") or "")
         lines.append(f"{s['n']}. {s['what']}{tail}")
     whole, used = [], 0
     for p in sorted((p for p in pages.values() if p["words"] is not None), key=lambda p: -p["n"]):
