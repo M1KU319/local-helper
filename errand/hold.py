@@ -4,6 +4,7 @@
   holds(clause)   一小句是叫先别交、等一等的
   held(said)      他说了先别交、后来没有明说交的：是哪一小句；没有是空的
   barred(said)    他点名先别做的那一样：存（先别保存）、走（别点下一步）→ 他的那一小句
+  answering(r)    它刚问了一句，他回的「不要」「算了」「no」是在答那一问，不是叫停、叫先别交；问的就是交不交、接不接着办的（GOES_ON），才是
   unsure(said)    带着不、等这样的字，又没认成先别交的几句：问他的框里原样写上
 
 按着的宽：不、别、等、我来这样的字（STAY），和交、存、点、往下走这样的动作（ACT）在一小句里，就算。动作后面明白接着另一样东西的（不订酒店）不算。
@@ -107,6 +108,7 @@ _LEAD_ZH = r"(?:(?:好的?|行|嗯|对|没问题|可以|看过了|看好了|那�
 _IT_ZH = r"(?:上去|掉|出去)?(?:它|这张表|表格?|申请表?|申请)?"
 GO = re.compile(rf"^(?:{_LEAD_ZH}(?:(?:点|按)?(?:提交|递交|交|报名|发送){_IT_ZH}[吧啊呀啦哈]?|(?:可以|能)(?:提交|递交|交|报名|发送){_IT_ZH}[吧了啦]*|(?:提交|递交|交)(?:了|上去|掉)吧)(?:谢谢|谢啦)?"
                 r"|(?:(?:ok|okay|yes|yep|sure|great|good|fine|alright|please|now|then|you can|you may|and|it's fine to|looks good|all good|go ahead and|just)\s+)*(?:submit|send|lodge)(?: (?:it|this|them|the (?:form|application)))?(?: (?:now|please|then|for me|thanks|thank you))*)", re.I)
+NAMES_IT = re.compile(r"(?:帮我|去|点|按|请)*(?:报名|发送)|send", re.I)                                       # 也可能是一个选项的名字
 IF = re.compile(r"如果|要是|假如|若|只要|等|的话|时候|之后|以后|\b(?:if|once|when|after|until|unless)\b", re.I)      # 这一句里有这些：有条件，不是现在就交
 QUOTED = re.compile(r"[「『“\"‘].*?(?:[」』”\"’]|$)", re.S)                                                    # 引号里的不是他叫的；没收尾的一直算到最后
 OTHERS = re.compile(r"(?<!我)(?:说|写|问(?!题)|叫|让|催|提示|告诉|建议|要求|回复|通知|表示|显示|发来|转发)|[:：]|\b(?:sa(?:id|ys)|tells?|told|asks?|asked|wrote|writes)\b", re.I)      # 转述别人的、网页的话
@@ -120,10 +122,41 @@ DO = {"存": re.compile(r"^(?:(?:好的?|行|那|就|可以|能|现在|先|你|�
       "走": re.compile(r"^(?:(?:好的?|行|那|就|可以|能|现在|你|点|按|\s)*(?:下一[步页]|继续|往[下前](?:走|填|办|做)?|接着(?:办|填|做|走))(?:办|填|走|做)?[吧了啦]*|(?:ok|okay|yes|please|now|\s)*(?:continue|go on|carry on|next|proceed)(?: now| please)?)", re.I)}
 
 
+QUESTION = re.compile(r"[^。！!？?\n]*(?:[?？]|吗|呢|要不要|是不是|有没有|是否|还是)[^。！!？?\n]*")
+SHORT_NO = re.compile(r"(?:(?:先|暂时|现在|还)?不(?:要|用|需要|必|行)?|算了|取消|没有?|无|否|no|nope|nah|not (?:now|yet)|cancel|don't|never ?mind|not needed)(?:了|吧|啊|的|谢谢|多谢|，|,|\s|please|thanks?|thank you)*", re.I)
+# 它问的是要不要接着办、要不要交：回「不要」就是叫停、先别交
+ONWARD = re.compile(r"继续|接着|往下|办下去|(?<![a-z])(?:proceed|continue|go (?:on|ahead)|carry on)(?![a-z])", re.I)
+GOES_ON = re.compile(rf"{ONWARD.pattern}|(?<![社外成])交(?![通流易际友叉费])|提交|(?<![a-z])(?:submit|hand (?:it )?in)(?![a-z])", re.I)
+HANDS = re.compile(r"(?<![社外成])交(?![通流易际友叉费])|提交|要(?:不要)?(?:现在|这就|马上|直接)?(?:报名|发送)|(?:现在|这就|马上|确认)(?:就)?(?:报名|发送)|(?<![a-z])(?:submit|hand (?:it )?in|send (?:it|this|the (?:form|application)))(?![a-z])", re.I)
+
+
+def asked(r: dict) -> str:
+    """他这一句以前，它停下来问的那几句。"""
+    return "\n".join(m[0] for m in QUESTION.finditer(r.get("asked", "")))
+
+
+def refused(r: dict) -> str:
+    """它停下来问了一句，他整句只回了个「不」：它问的那几句。"""
+    return asked(r) if SHORT_NO.fullmatch(plain(r["text"]).strip(" 。.!！~")) else ""
+
+
+def declined(r: dict, what: re.Pattern) -> bool:
+    """它问的里面有要不要接着办（ONWARD）、交不交的（GOES_ON），他回「不」「no」。「没有」「无」答的是「有没有……」，不算。"""
+    return bool(what.search(refused(r))) and not re.match(r"没|无", plain(r["text"]).strip())
+
+
+def answering(r: dict) -> bool:
+    """「停」「住手」不管问的什么都是叫停，不在这里。"""
+    return bool((q := refused(r)) and not GOES_ON.search(q))
+
+
 def turns(said: list[dict]) -> Iterator[tuple[str, bool, bool]]:
     """他先后说的一小句一小句：（那一小句，能不能放开，是不是叫交的）。能放开的只有他亲手打的、没有条件、不是问句、不在引号里、不是转述别人的。
-    它干活时插进来的（loose，typed 是空的）和贴进来的，只能按住。"""
+    它干活时插进来的（loose，typed 是空的）和贴进来的，只能按住。答它的问话的「报名」「发送」是在说填什么，它问的就是交不交的除外。"""
     for r in said:
+        if answering(r):
+            continue
+        other = bool(q := asked(r)) and not HANDS.search(q)
         text, typed = (unicodedata.normalize("NFKC", r[k]).replace("’", "'") for k in ("text", "typed"))
         if typed == text and QUOTED.search(text):                                          # 引号里写着的「先别交」「下一步」只能按住：先看，后面他叫交的还算
             for c in PARTS.split(re.sub(r"[「」『』“”\"‘]", "", text)):
@@ -135,7 +168,7 @@ def turns(said: list[dict]) -> Iterator[tuple[str, bool, bool]]:
             colon = bool(re.search(r"[:：]\s*$", s)) or colon and not s.strip()
         first = max((n for n, (c, _) in enumerate(his) if FIRST.search(c)), default=-1)
         for n, (c, may) in enumerate(his):
-            yield c, may, bool(may and GO.fullmatch(c) and first < n)
+            yield c, may, bool(may and GO.fullmatch(c) and first < n and not (other and NAMES_IT.fullmatch(c)))
         for c in PARTS.split(text) if typed != text else []:
             yield c.strip(), False, False
 
@@ -145,8 +178,11 @@ def held(said: list[dict]) -> str:
     说过先别交就一直按着，只有一样能放开：后来他亲手打的话里，有一小句整个就是叫交的（GO：「交吧」「可以交了」「submit it」），也没说还要先做什么。
     「可以了」「接着办」「交了」、有条件的（「没问题的话交吧」）、问句（「交吧？」）、引号里的、转述的（「他说交吧」）、贴进来的都放不开。"""
     on = ""
-    for c, _, go in turns(said):
-        on = on or c if holds(c) or BEFORE.search(c) else "" if go else on
+    for r in said:
+        if declined(r, GOES_ON):                                                           # 「现在交吗？」「no」
+            on = on or r["text"].strip()
+        for c, _, go in turns([r]):
+            on = on or c if holds(c) or BEFORE.search(c) else "" if go else on
     return on
 
 
@@ -167,8 +203,8 @@ def unsure(said: list[dict]) -> list[str]:
 # ───────────── 叫停 ─────────────
 
 _STOP = (r"(?:行了?|好了?|你|快|先|都|全|请|赶紧|马上|立刻|给我|那|就|哎|诶|唉|喂|不对(?!\s*不对)|错了|这件事|这事儿?|整件事|整个|全部|今天|please|just|ok|okay|oh|no(?! no| need)|hey|now|let's|\s)*+"
-         r"(?:停在[这那](?:里|儿)?|停(?:一?停|一?下来?|下|住|手|止|掉)?|暂停(?:一下)?|住手|打住|(?:别|不要|不用|甭)(?:再)?(?:动|弄|办|填|继续|点|按|做|搞|操作|往下|碰|走)(?:它|下去|往下)?|不(?:办|弄|填|做|搞|继续)|作废|不要|(?:取消|撤|停)(?:掉)?(?:这件事|这事|整件事|全部|它)?|撤|算|到(?:此|这)(?:里|儿)?(?:为止|就行)?|等(?:一?等|一?下|一?会儿?|我(?:一下)?)?|慢着|且慢|慢点|不对\s*不对"
-         r"|stop(?: (?:it|that|now|here|there|everything|right there|filling))?|halt|abort(?: (?:it|that|this))?|pause(?: (?:it|there|here))?|cancel(?: (?:it|that|this|everything|the whole thing))?|(?:hold (?:on|it|up)|hang on)(?: (?:a (?:sec(?:ond)?|minute|moment|bit)))?|wait(?: (?:a (?:sec(?:ond)?|minute|moment|bit)|up))?|never ?mind|forget (?:it|that|about it)|(?:no need to|don't) (?:go on|go any further|continue|carry on|proceed)|don't|no(?: no)+|quit(?: it)?|enough|scrap (?:it|that)|leave it(?: (?:there|here|at that))?|(?:drop|scrap) (?:it|this|that|the whole thing)|call (?:it|this|everything|the whole thing) off|that's (?:it|all|enough) for (?:now|today)|that's enough|call it a day|we're done(?: here)?|that'll do(?: for (?:now|today))?)"
+         r"(?:停在[这那](?:里|儿)?|停(?:一?停|一?下来?|下|住|手|止|掉)?|暂停(?:一下)?|住手|打住|(?:别|不要|不用|甭)(?:再)?(?:动|弄|办|填|继续|点|按|做|搞|操作|往下|碰|走)(?:它|下去|往下)?|不(?:办|弄|填|做|搞|继续)|作废|不要(?!\s*停)|(?:取消|撤|停)(?:掉)?(?:这件事|这事|整件事|全部|它)?|撤|算|到(?:此|这)(?:里|儿)?(?:为止|就行)?|等(?:一?等|一?下|一?会儿?|我(?:一下)?)?|慢着|且慢|慢点|不对\s*不对"
+         r"|stop(?: (?:it|that|now|here|there|everything|right there|filling))?|halt|abort(?: (?:it|that|this))?|pause(?: (?:it|there|here))?|cancel(?: (?:it|that|this|everything|the whole thing))?|(?:hold (?:on|it|up)|hang on)(?: (?:a (?:sec(?:ond)?|minute|moment|bit)))?|wait(?: (?:a (?:sec(?:ond)?|minute|moment|bit)|up))?|never ?mind|forget (?:it|that|about it)|(?:no need to|don't) (?:go on|go any further|continue|carry on|proceed)|don't(?! (?:stop|pause|wait))|no(?: no)+|quit(?: it)?|enough|scrap (?:it|that)|leave it(?: (?:there|here|at that))?|(?:drop|scrap) (?:it|this|that|the whole thing)|call (?:it|this|everything|the whole thing) off|that's (?:it|all|enough) for (?:now|today)|that's enough|call it a day|we're done(?: here)?|that'll do(?: for (?:now|today))?)"
          r"(?:了|吧|啊|呀|呢|哈|先|我|please|now|for now|\s)*+")
 STOP = re.compile(rf"^(?:{_STOP})++", re.I)
 OH = re.compile(r"(?:行了?|好了?|那?就这样|不对|错了|不是|哎呀?|喂|诶|唉|no|oh|hey|ok|okay|sorry)+", re.I)

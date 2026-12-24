@@ -45,13 +45,14 @@ def turned(ours: list[dict], seen: dict[str, dict], said: list[dict]) -> tuple[d
 
 
 def holes(ours: list[dict], st: dict, said: list[dict]) -> dict[str, dict | None]:
-    """密码、验证码这类要他自己填的：上次看过以后他说过话，多半是填好了，不算空着。"""
+    """密码、验证码：上次看过以后他说过话，多半是他自己填好了，不算空着。银行卡的格子不归它填：付钱的框叫他填。"""
     spoke = any(r["t_ms"] > st["at"] for r in said)
-    here, lost = {k: s for k, s in st["seen"].items() if s["look"] == st["look"] and not (s["secret"] and spoke)}, turned(ours, st["seen"], said)[0]
+    here, lost = {k: s for k, s in st["seen"].items() if s["look"] == st["look"] and s["secret"] != "银行卡" and not (s["secret"] and spoke)}, turned(ours, st["seen"], said)[0]
     return {k: lost.get(k) for k in here if k in lost or k in check.blank(here)}
 
 
 def tell(seen: dict[str, dict], gaps: dict[str, dict | None]) -> str:
     name = lambda s: "「" + (f"{s['group']} / " if s["group"] else "") + s["label"] + s.get("nth", "") + "」"      # noqa: E731
+    how = {"密码": "，用 password 填", "验证码": "，他说过的、查得到的就填，没有就请他填"}
     now = lambda s: f"现在是「{s['value']}」" if s["value"].strip() else "现在空着"          # noqa: E731
-    return "；".join(f"{name(seen[k])}原来填的「{f['value']}」，{now(seen[k])}" if f else f"{name(seen[k])}必填，还空着" + "，要用户自己填" * bool(seen[k]["secret"]) for k, f in gaps.items())
+    return "；".join(f"{name(seen[k])}原来填的「{f['value']}」，{now(seen[k])}" if f else f"{name(seen[k])}必填，还空着" + how.get(seen[k]["secret"], "") for k, f in gaps.items())

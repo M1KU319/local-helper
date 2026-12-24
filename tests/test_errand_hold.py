@@ -120,7 +120,7 @@ NOT_STOP = (
 NOT_STOP += (
     "到这里要多久｜取消这件衣服的订单｜这件事很急｜到这儿的车票｜取消早餐｜整件行李｜不用办卡｜that's it, submit it｜drop-off at 5pm｜call the hotel｜enough room for two｜"
     "到这里来的签证｜这件事别忘了｜停车位要一个｜取消订单 8812｜算一下多少钱｜今天到这里的航班｜不用继续教育证明｜that's enough time｜call it in｜drop me a line｜I'm done with school in July｜"
-    "leave it blank").split("｜")
+    "leave it blank｜不要停｜不要停，接着办｜千万不要停｜don't stop｜please don't stop").split("｜")
 
 ASK = f"帮我把 https://{SITE}/apply 这张表填好"
 

@@ -9,9 +9,14 @@
                   讲一件事的名词不算：“提交记录”“退票规则”“Cancellation policy”“How to cancel”。
   moves(url)      打开这个网址就把一件事做了（/order/3/cancel、?action=del、/tijiao、/buy/3、/activate?token=…）；decoded(url) 解开的网址，给他看的。
   final(heads, words) 网页写着按下去就是交、就算同意、会扣钱的那一句（「点击继续即表示提交」「By continuing you agree」「核对并提交」）。
-  midway(text)    网页写着第几步共几步、后面还有。
+  steps_left(text) 网页写着第几步共几步：后面还有几步。
   strange(heads, words, plain) 这一页说的里面，认不出没事的那一句：没写第几步、只是同样的按钮按过一次去了又一页表，才看它。标题认不认得出，另看 topics.titled。
   to_come(says)   一句话说了会怎样、不能怎样、要花钱，又认不出是在教他怎么填。
+  pays(text)      字里有付钱的动作（支付、下单、续费、Subscribe、PayPal）；讲这件事的（付款记录、支付方式）、取消的（取消付款）不算。
+  aside(text)     整句认得出和付钱不相干：看、返回、取消、去掉、选一项、加购物车、搜索、登录、收藏……认不出的不算，关卡照网页上有没有钱定。
+  sums(text)      写着的钱数，免费的 0 元不算；charges(says) 网页上说按下去会扣钱的一句；paying(url) 地址是付款、订单、购物车那一类的页。
+  costly(label, value) 这一项选上就要花钱、以后自动扣钱、放弃权利、公开出去。
+  kind(text)      按下去是哪一类（交、发、删、同意、签名、注册、登录、付钱），看不出的 None。只用来记账、最后告诉他。
 """
 
 from __future__ import annotations
@@ -79,7 +84,8 @@ DONE = re.compile(rf"(?:{DOES})(?:all|now|me|it|user|account|order|item|form|req
 FORM = re.compile(r"(?:apply|register|signup|create|new|add|start|begin|open|enter|claim|request|edit|update|change|shenqing|zhuce|baoming|yuyue)(?:now)?")
 GIVE = re.compile(r"(?:buy|purchase|book|reserve|donate|transfer|send|share|publish|vote|like|(?:un)?follow|join|enroll?|subscribe|activate|enable|disable|verify|validate|mute|archive|restore|invite|rsvp|bid|rent|hire|gift|tip|extend|prolong|upgrade|downgrade|assign|import|launch|run|execute|trigger|complete|finish|end|stop|pause|resume|save|merge|refund|exchange|flag|reply|mark"
                   r"|close|check-?in|answer|choice|choose|switch|turn(?:on|off)|set|authori[sz]e|grant|allow"
-                  r"|goumai|dinggou|goupiao|toupiao|huanqian|duihuan|lingqu)(?:now)?")
+                  r"|lodge|sign|commit|settle|finali[sz]e|place|goumai|dinggou|goupiao|toupiao|huanqian|duihuan|lingqu)(?:now)?")
+LAST = re.compile(r"(?:place|complete|finish|finali[sz]e|join|claim|commit|settle|lodge|yes)(?:now)?")      # 最后一截是这些、前面还有一截的（/order/place、/rsvp/yes），没有编号也算
 # 开、关、升、降：网址里还写着是哪一样（/turn-off/alerts、/upgrade/pro、/disable-notifications），没有编号也算
 SWITCH = re.compile(r"(?:up|down)grade|enable|disable|(?:de)?activate|(?:turn|switch)(?:on|off)|(?:un)?mute|unfollow")
 REF = re.compile(r"ref|reference|source|src", re.I)      # 多半是从哪儿来的（?ref=home123456）；也有拿它放预订号的（/check-in?ref=ABC123）
@@ -124,6 +130,8 @@ def moves(url: str) -> bool:
     if any(DONE.fullmatch(w) for ws in says for w in [*ws, *map("".join, zip(ws, ws[1:]))]):
         return True
     if any(SWITCH.fullmatch("".join(ws[:n])) and (len(ws) > n or len(says) > 1) for ws in says for n in (1, 2)):
+        return True
+    if len(says) > 1 and any(LAST.fullmatch(w) for w in says[-1]) or "placeorder" in ("".join(ws) for ws in says):
         return True
     heads = [w for ws in says if ws for w in {ws[0], ws[-1], "".join(ws)}]
     booked = [v for k, v in parse_qsl(u.query) if REF.fullmatch(k) and code(v)]
@@ -240,18 +248,20 @@ def final(heads: list[str], words: list[str]) -> str:
                  if FINAL.search(s) or PRESSED.search(s) and THEN.search(s) and not NOT_THEN.search(s)), "")
 
 
-STEP = re.compile(r"(?:步骤?|页|题|部分|环节|阶段|进度|\bsteps?|\bpages?|\bquestions?|\bsections?|\bparts?|\bstages?)\W{0,3}(?:第\s*)?(\d{1,3})\s*(?:/|of|out of|共|之)\s*(\d{1,3})(?!\s*/|\d)"
-                  r"|第\s*(\d{1,3})\s*(?:步|页|题|部分|环节|阶段)[^\n\d]{0,4}?[/,，(（、]?\s*(?:共|总共|一共)\s*(?:有\s*)?(\d{1,3})\s*(?:步|页|题|部分|环节|阶段)"
-                  r"|(?:共|总共|一共)\s*(\d{1,3})\s*(?:步|页|题|部分|环节|阶段)[^\n\d]{0,6}第\s*(\d{1,3})\s*(?:步|页|题|部分|环节|阶段)|(?<![\d/])(\d{1,3})\s*/\s*(\d{1,3})\s*(?:步|页|题|部分)(?!\d)", re.I)
+# 「第 1 页 / 共 6 页」不算：评价、条款下面的翻页也这么写
+STEP = re.compile(r"(?:步骤?|题|部分|环节|阶段|进度|\bsteps?|\bquestions?|\bsections?|\bparts?|\bstages?)\W{0,3}(?:第\s*)?(\d{1,3})\s*(?:/|of|out of|共|之)\s*(\d{1,3})(?!\s*/|\d)"
+                  r"|第\s*(\d{1,3})\s*(?:步|题|部分|环节|阶段)[^\n\d]{0,4}?[/,，(（、]?\s*(?:共|总共|一共)\s*(?:有\s*)?(\d{1,3})\s*(?:步|题|部分|环节|阶段)"
+                  r"|(?:共|总共|一共)\s*(\d{1,3})\s*(?:步|题|部分|环节|阶段)[^\n\d]{0,6}第\s*(\d{1,3})\s*(?:步|题|部分|环节|阶段)|(?<![\d/])(\d{1,3})\s*/\s*(\d{1,3})\s*(?:步|题|部分)(?!\d)", re.I)
 
 
-def midway(text: str) -> bool:
-    """写着的每一处都是后面还有；有一处到头了、一处都没写，就不算。"""
+def steps_left(text: str) -> int:
+    """后面还有几步：写了几处的，看最少的那一处；到头了的、没写的是 0。"""
     at = []
     for m in STEP.finditer(unicodedata.normalize("NFKC", text)):
         n, of = (m[6], m[5]) if m[5] else next((m[k], m[k + 1]) for k in (1, 3, 7) if m[k])
-        at.append((int(n), int(of)))
-    return bool(at) and all(0 < n < of for n, of in at)
+        at.append(int(of) - int(n) if int(n) else 0)
+    return max(min(at, default=0), 0)
+
 
 # ───────────── 按过一次、去的是又一页表的：这一页说的，认不认得出没事 ─────────────
 
@@ -341,3 +351,127 @@ def strange(heads: list[str], words: list[str], plain: Callable[[str], bool]) ->
 def to_come(says: str) -> bool:
     """一句话说了会怎样、不能怎样，又认不出是在教他怎么填。问他的一句（「您会说哪些语言？」）不算。"""
     return not says.rstrip().endswith(("?", "？")) and bool(AHEAD.search(USUAL.sub(" ", NOT_SENT.sub(" ", says))))
+
+
+# ───────────── 付钱 ─────────────
+
+_COIN = r"rmb|cny|usd|gbp|eur|hkd|jpy|aud|cad|sgd|chf"
+SUM = re.compile(rf"[¥￥$£€₩₹]\s*\d[\d,.]*\d|[¥￥$£€₩₹]\s*\d|(?<![\d.,])\d(?:[\d,.]*\d)?\s*[万千百]?\s*(?:元|块钱?|人民币|港币|美[元金]|英镑|欧元|日元|澳元|加元|新币|(?:{_COIN}|pounds?|dollars?|euros?)(?![a-z]))|\b(?:{_COIN})\s*\d[\d,.]*", re.I)
+BARE_SUM = re.compile(r"(?:总[价计额]|合计|共计|应付|实付|小计|每[晚天月年人]|\b(?:total|amount due|subtotal|balance due))[^\d\n，。]{0,8}?(\d[\d,.]*\d|\d)(?![\d%])", re.I)      # 没写币种的：「总价 1900」
+TOTAL = re.compile(r"总[价计额]|合计|共计|应付|实付|\b(?:total|amount due|balance due)\b", re.I)
+# 付钱的动作，写在哪儿都算
+PAY = re.compile(r"支付(?!宝(?!支付|付))|付款|付[钱费清]|(?<![预对应支])付 ?\d|代付|预付|垫付|缴|交(?:费(?!用)|钱|押金|定金|订金|保证金|学费|房租|罚款|水电)|购买|购票|购[课卡]|买[单票下它断]|^买$|(?:立即|马上|现在|我要|去|直接|一键)买|抢[购票]|秒杀|拍下|成交|拼单|拼团|订购|下单|提交订单|确认订单|充值|充 ?\d"
+                 r"|扣[款费]|转账|汇款|打款|放款|还款|还清|结清|赎回|捐(?!赠说明)|打赏|赞赏|发(?:送|出|个)?红包|塞钱|送出?礼物|众筹|认购|申购|投保|续[费订租期](?!说明)|兑换|提现|出价|竞[价拍]|开通(?!通知|提醒|权限)|订阅|升级(?!说明|日志|公告|提示)|(?:成为|加入)会员|入会|确认收货|微信支付|支付宝|云闪付|(?:免费)?试用"
+                 r"|\bpay(?:ment|ments|ing)?\b|\bbuy(?:ing)?\b|\bpurchas\w*|\b(?:place|submit|complete|confirm|finish)(?: (?:my|your|the|this|an?))? orders?\b|\border (?:now|it|today)\b|^order$|\bdonat\w*|\btransfer\b|\bsend money\b|\b(?:top[ -]?up|recharge|reload|refill)\b|\bsubscri(?:be|ption)\b|\btrial\b|\brenew\w*|\bupgrade\b"
+                 r"|\b(?:paypal|alipay|klarna|afterpay|venmo|wechat pay|(?:apple|google|shop|amazon|samsung) ?pay|gpay)\b|\b(?:place )?(?:a )?bid\b|\bswap\b|\b(?:withdraw|add|deposit) (?:funds|money|cash)\b|\bdeposit\b|\bredeem\b|\bcheck ?out\b|\bbecome a (?:\w+ )?member\b|\bstart (?:my |your |the |a )?(?:paid )?(?:membership|subscription)\b|\bjoin (?:premium|pro|plus)\b|\b(?:get|go) (?:premium|pro|plus)\b|\bpledge\b|\b(?:leave|send|add|give) (?:a )?tip\b|^tip$|\bsend (?:a |the |this )?gifts?\b(?! (?:message|note|receipt))|\brent (?:now|it|this)\b|\binvest\b|\bdirect debit\b", re.I)
+_MONEY_ZH = r"付款|支付|缴费|交费|购买|购票|充值|捐[赠款]|订单|消费|交易|转账|汇款|续[费订]|订阅|会员|套餐|账单|发票|提现|兑换|升级|还款|结算|报价|费用|优惠"
+_MONEY_EN = r"payments?|purchases?|orders?|billing|transfers?|subscriptions?|donations?|transactions?|invoices?|membership|plans?|pricing|renewals?|upgrades?|refunds?|deposits?|trial"
+_OFF = r"(?:取消|撤[销回]|关闭|停止|暂停|去掉|删除|移除|退出|拒绝|不要|放弃|跳过|清空|关掉|解除)"
+# 整句是讲钱的事、管着它的，不是付
+ABOUT_PAY = _any(
+    rf"(?:查看|查询|管理|修改|更改|选择|切换|添加|新增|编辑|我的|全部|历史|下载|打印|导出|看)+(?:{_MONEY_ZH})", rf"(?:查看|查询|管理|修改|更改|选择|切换|添加|新增|编辑|我的|全部|历史|下载|打印|导出|去|看)*(?:{_MONEY_ZH})(?:的)?(?:记录|方式|方法|说明|须知|指南|历史|明细|详情|状态|流程|结果|凭证|条款|条件|政策|帮助|问题|常见问题|管理|设置|信息|资料|教程|攻略|规则|协议|列表|中心|渠道|标准|时间|期限|提醒|通知|权益|介绍|对比|账[户号]|截图|助手)+",
+    r"(?:待|已|未|部分)(?:付款|支付|缴费?|下单|购买|兑换|充值|续费|开通|订阅|退款|发货|收货)", r"(?:免费|不|无需|不用|先不|暂不|以后再|稍后|下次再?)(?:付款|支付|缴费|购买|下单|充值|续[费订]|开通|订阅|升级|兑换|捐款?|打赏)(?:了|吧)?", r"(?:先不|暂不|不用|以后再|稍后|下次再?)试用",
+    rf"{_OFF}(?:此|这个|该|本次|当前|我的)?(?:笔|次|张)?(?:的)?(?:自动)?(?:{_MONEY_ZH}|付款方式|支付方式|自动扣款|扣款|出价|代扣|试用)(?:方式|计划|功能|提醒|项)?", r"退订|退款|(?:申请|发起)退款",
+    rf"(?:(?:view|see|manage|edit|change|update|add|save|remove|delete|choose|select|your|my|all|the|a|an|new|past|recent|compare|download|print|show|hide|about) )*(?:{_MONEY_EN})(?: (?:an?|the|your|my))?(?: (?:details?|history|methods?|options?|information|info|status|polic(?:y|ies)|terms|settings|guides?|guidance|help|faqs?|records?|summary|plans?|receipts?|address|preferences|reminders?|confirmation|schedule|dates?|types?|centre|center))+",
+    rf"(?:cancel|remove|delete|stop|pause|decline|skip|don't|do not|no)(?: (?:my|your|the|this|a|an|auto|automatic|recurring))*(?: (?:{_MONEY_EN}|pay|buy|purchase|donate|bid|upgrade|subscribe|renew|check ?out|bids?|autopay))(?: (?:methods?|requests?|now|later|for now))?", r"unsubscribe",
+    r"check(?: |-)?out as (?:a )?guest|check out (?:our|the|this|your|these|more|other|what|how) .{1,40}", r"(?:no thanks|maybe later|not now|remind me later)",
+    r"(?:manage|view|compare|see|explore)(?: (?:my|your|our|all|the|other))* (?:subscriptions?|plans?|orders?|payments?|membership|purchases?|pricing|upgrades?|trials?)", r"(?:pay|buy|upgrade|renew|subscribe|donate) later|buy(?:ing|er'?s?) guides?|how to (?:pay|buy|order|renew|upgrade|donate).*")
+# 结算、去结账：还只是到付款那一页去。写着去、到的才算，光一个「结算」认不出
+TO_PAY_PAGE = _any(r"(?:去|前往|进入|到)(?:购物车)?(?:结算|结账|收银台|付款页面?)", r"(?:go to|proceed to|continue to|view|back to|return to) (?:the |your )?(?:check ?out|cart|basket|bag|payment page)")
+# 整句认得出、和付钱不相干的动作：做了也不花钱
+IDLE = _any(
+    r"(?:立即|马上|一键)?(?:加入?|放入|添加到?|移入|存入)(?:到)?(?:购物[车袋篮]|收藏夹?|心愿单|清单|愿望单|对比|比较)", r"加购", r"(?:添加?|加)到?(?:收藏|购物车)",
+    r"(?:add|move|save)(?: (?:it|this|item|items|all|one))?(?: (?:to|in|for))?(?: (?:my|your|the))? ?(?:cart|basket|bag|trolley|wish ?list|favou?rites|list|compare|later)",
+    r"(?:用?.{0,6}(?:账号|微信|手机号?|短信|验证码|密码|扫码|google|apple|qq|微博))?(?:一键|快捷|快速)?(?:登录|登陆|登入|注册|登出|退出登录)(?:账[号户]|注册)?|(?:注册|登录)(?:/| )?(?:登录|注册)?|(?:创建|新建|注册)(?:一个|新)?(?:的)?[账帐][号户]|免费注册",
+    r"(?:sign|log)[ -]?(?:in|on|up|out|off)(?: (?:with|using|to|for|via) .{1,30})?|(?:continue|sign up|log in) with (?:google|apple|facebook|email|microsoft|github|phone|wechat|qq)|(?:create|register|open)(?: (?:my|your|an?|the|new|free))*(?: account)?|register for (?:the |this |an? )?(?:event|course|class|workshop|webinar|talk)",
+    r"(?:获取|发送|重发|重新发送|重新获取)(?:短信|语音|邮箱|手机)?(?:验证码|校验码)", r"(?:get|send|resend)(?: (?:a|the|me|new))* (?:code|verification code|link)",
+    r"(?:取消)?(?:收藏|关注|点赞|分享|转发|评论|回复|举报|置顶|喜欢|订阅提醒)(?:一下|商品|店铺|本店|本页)?|(?:like|share|follow|unfollow|comment|reply|report|save|favou?rite|pin)(?: (?:this|it|item|post|page|seller|shop))?",
+    r"(?:立即|马上|去|点击|一键)?(?:领取?|使用|应用|兑?换?用?)(?:此|该|这张|全部)?(?:优惠[券码]|折扣码|券|红包|积分抵扣|促销码)|(?:apply|use|enter|add|remove)(?: (?:the|a|my|this))?(?: (?:promo|discount|coupon|voucher|gift))?(?: ?(?:code|coupon|voucher))",
+    r"(?:增加|减少|加|减)(?:数量|一?件|一?个|一?位|一?人)?|(?:increase|decrease|increment|decrement|plus|minus)(?: (?:quantity|qty|item|guests?|adults?|children|by one))*|\d{1,2}",
+    r"(?:修改|更改|选择|切换|新增|添加|编辑|使用|管理)(?:此|新|其[他它]|收货|配送|默认|寄送)*(?:的)?(?:地址|规格|尺[码寸]|颜色|数量|日期|时间|城市|地区|配送方式|送货方式|语言|币种|房型|座位|联系人|乘客)",
+    r"(?:change|edit|select|choose|update|use|add)(?: (?:a|the|my|your|this|new|different|delivery|shipping|another))*(?: (?:address|size|colou?r|quantity|dates?|time|city|region|language|currency|room|seats?|delivery|shipping|contact|passenger))(?: method| option)?",
+    r"(?:上传|选择|添加|更换)(?:本地)?(?:文件|图片|照片|附件|头像|视频|证明材料|材料)|(?:upload|attach|choose|select|browse|add)(?: (?:a|the|your|files?|photos?|images?|documents?|attachments?))+|browse|upload",
+    r"(?:删除|移除|清空|移出|去掉)(?:购物车|此项|该项|这一?项|商品|全部|所有|选中|失效商品|地址|照片|图片|文件|附件|记录)?|(?:remove|delete|clear|empty)(?: (?:this|the|all|my|your|item|items|from|cart|basket|bag|address|photo|file|attachment|selected))*",
+    r"取消|(?:取消|撤[销回])(?:预[订约定]|申请|报名|操作|编辑|关注|收藏|选择|勾选)?|cancel|(?:cancel|withdraw)(?: (?:my|your|the|this))?(?: (?:booking|reservation|appointment|application|request|changes|edit|selection))?",
+    r"(?:联系|咨询|呼叫|在线)?(?:客服|卖家|商家|店家|房东|酒店)|(?:在线|立即)?(?:咨询|沟通|聊天|提问)|(?:contact|chat|message|ask|call)(?: (?:us|with|now|the|a|support|seller|host|hotel|agent|question))*|live chat",
+    r"(?:复制|打印|下载|导出|刷新|播放|暂停|全屏|静音|翻译|换一[批张换组]|放大|缩小|旋转|截图)(?:.{0,8})?|(?:copy|print|download|export|refresh|play|pause|mute|translate|zoom|rotate|shuffle)(?: .{0,20})?",
+    r"(?:接受|同意|允许|拒绝|管理|设置|仅)(?:全部|所有|必要的?|非必要的?)*(?:的)?(?:cookies?|隐私设置)(?:设置|偏好)?|(?:accept|allow|reject|decline|manage|agree to|only)(?: (?:all|only|necessary|essential|optional|our|the|use of|non-essential))*(?: cookies?| preferences)?(?: only)?|cookie (?:settings|preferences)",
+    r"免费|free", r"(?:下|上|前|后)一?页|(?:next|previous) page", r"(?:今|明|后|昨)天|(?:周|星期)[一二三四五六日天]|(?:上|下)[午周月]|(?:\d{1,2}:\d{2})|(?:关于|客服|导航|分类|首页|我的|消息|设置|通知|语言|登录|菜单|购物车|购物袋|心愿单|收藏夹)(?:\(?\d*\)?)?|(?:home|menu|settings|account|my account|profile|notifications?|messages|language|cart|basket|bag|search|about|contact|support)(?: ?\(?\d+\)?)?",
+    r"(?:删除|注销)(?:我的)?(?:账[号户]|评论|消息|邮件|文件夹?|帖子|动态)|(?:delete|deactivate|close)(?: (?:my|your|the|this))?(?: (?:account|message|email|comment|post|file|folder|review))", r"(?:写|发表|发布|提交)(?:评[价论]|点评|反馈|意见)|(?:write|leave|post|submit)(?: (?:a|your|my))? (?:review|comment|feedback)")
+# 选一项：后面写着多少钱都只是挑它
+PICKS = re.compile(r"(?:选择?|选定|选中|挑选|就选|查看|预览|对比)(?!.*(?:并|后|然后)).+|(?:select|choose|pick|view|see|compare)\b(?!.*\b(?:and|then)\b).+")
+_ON_PRESS = re.compile(PRESSED.pattern + r"|(?:提交|递交|确认|预[订定约]|报名|同意)(?:后|即|之后|以后|时|成功)|\b(?:when|once|after|by|upon|on) (?:you )?(?:submi\w+|confirm\w*|book\w*|sign\w*)\b")
+_FROM = re.compile(r"账户|余额|钱包|(?:银行|信用|您的|你的)卡|\b(?:card|account|balance)\b")
+_NOT_NOW = re.compile(r"\b(?:free|later|no charge|at the (?:hotel|property|venue|desk)|on arrival|in person)\b|免费|稍后|不收|不扣|以后再|到店|现场|线下|货到|请[^，。]{0,12}[付缴]|[内前][^，。]{0,4}[付缴]")
+_CHARGE = re.compile(r"扣(?:款|费|除.{0,8}(?:元|余额|账户|[¥￥$£€]))|从.{0,12}(?:账户|余额|卡|钱包)[^，,。；;]{0,6}(?:扣|支付|划)|(?:支付|付款|收取|收费|划扣|代扣|缴纳|计费)|\b(?:charg(?:e|ed|es|ing)|debit(?:ed)?|bill(?:ed)?|pay(?:ment)?|deduct(?:ed)?|purchas\w*|buying|subscri\w*)\b")
+PAY_PAGE = re.compile(r"(?:pay(?:ments?)?|check-?out|orders?|carts?|basket|billing|cashier|zhifu|jiesuan|shouyin|gouwuche|dingdan|purchase)", re.I)
+
+
+def sums(text: str) -> list[str]:
+    """字里写着的钱数，大于 0 的，照原样。没写币种的，只认「总价」「合计」后面跟着的。"""
+    s = unicodedata.normalize("NFKC", text)
+    got = [m[0].strip() for m in SUM.finditer(s)] + [m[0].strip() for m in BARE_SUM.finditer(s) if not SUM.search(m[0]) and not SUM.match(s, m.start(1))]
+    return [x for x in dict.fromkeys(got) if re.search(r"[1-9]", x)]
+
+
+def _each(text: str, *known: Callable[[str], object]) -> bool:
+    """去掉括号里的，一小句一小句都认得出。"""
+    parts = _parts(SUM.sub(" ", text)) or _parts(text)
+    return bool(parts) and all(any(k(p) for k in known) for p in parts)
+
+
+def pays(text: str) -> bool:
+    return bool(PAY.search(plain(NEWS.sub("", text)))) and not _each(text, ABOUT_PAY.fullmatch, TO_PAY_PAGE.fullmatch)
+
+
+def aside(text: str) -> bool:
+    s = plain(text)
+    if not s and re.fullmatch(r"\s*[+＋\-－−×xX✕✖<>‹›«»←→↑↓♡♥❤☆★⋯…⋮≡☰?？]+\s*", text):      # 加、减、关掉、翻页、收藏的符号
+        return True
+    if PICKS.fullmatch(s) and not PAY.search(s):
+        return True
+    if sums(text):                                                         # 「取消（手续费 ¥50）」
+        return False
+    return _each(text, ABOUT_PAY.fullmatch, TO_PAY_PAGE.fullmatch, IDLE.fullmatch, lambda p: undoable(p) and not onward(p)) or draft(text)
+
+
+def charges(says: str) -> bool:
+    """网页上的一句：按下去就扣钱（「点击确认后将从您的账户扣款」「We'll charge your card today」）。"""
+    return any((_ON_PRESS.search(s) or _FROM.search(s)) and _CHARGE.search(s) and not NOT_THEN.search(s) and not _NOT_NOW.search(s) and not ABOUT_PAY.fullmatch(plain(s))
+               for s in re.split(r"[。；;！!？?\n]|(?<=[a-z0-9)])[.](?=\s|$)", unicodedata.normalize("NFKC", says).casefold().replace("’", "'")))
+
+
+# 选上就要花钱的、以后自动扣钱的、放弃权利的、公开出去的：选项自己写着；或者那一格问的是这个，选的是「开启」「是」
+_COSTS = re.compile(r"购买|加购|投保|付费|收费|自动续|续[费订]|年付|月付|包[年月]|订阅|升级|放弃|公开(?!课|日|信息$)|\b(?:buy|purchase|add (?:\w+ ){0,2}(?:insurance|cover|protection)|paid|premium|auto-?(?:matically )?renew\w*|subscribe|upgrade|waive\w*|give up|(?:make|be|is)\b.{0,12}\bpublic)\b|^public$", re.I)
+_COSTS_ASKED = re.compile(r"(?:购买|加购|投保|增加|添加).{0,8}险|自动(?:续|扣)|续[费订]|增值|付费|公开|放弃|\b(?:(?:add|buy|purchase|include)\b.{0,20}\b(?:insurance|cover|protection)|auto-?(?:matic )?renew\w*|paid|waive\w*|public)\b", re.I)
+_ON = re.compile(r"开启|打开|开通|是的?|要|需要|勾上|好|同意|yes|on|enabled?|true|agree|ok", re.I)
+
+
+NEWS = re.compile(r"订阅[^，。；]{0,10}(?:邮件|简报|资讯|周报|日报|月报|通讯|推送|消息|新闻|动态|通知)|\bsubscribe\b[^.;]{0,40}\b(?:newsletters?|news|e-?mails?|updates|mailing list|alerts)\b", re.I)      # 收邮件的订阅，不花钱
+
+
+def costly(label: str, value: str) -> bool:
+    label, s = NEWS.sub("", label), NEWS.sub("", unicodedata.normalize("NFKC", value)).strip()
+    return not re.match(r"不|无|否|暂不|没|no\b|none|don't|without", s, re.I) and (bool(sums(s)) or bool(_COSTS.search(label if s == "勾上" else s)) or bool(_ON.fullmatch(s) and _COSTS_ASKED.search(unicodedata.normalize("NFKC", label))))
+
+
+def paying(url: str) -> bool:
+    u = urlsplit(url)
+    return any(PAY_PAGE.fullmatch(w) for w in re.split(r"[^A-Za-z-]+|(?<=[a-z])(?=[A-Z])", f"{u.hostname or ''}/{decoded(u.path)}/{u.query}/{u.fragment}"))
+
+
+# ───────────── 是哪一类 ─────────────
+
+KINDS = {
+    "register": re.compile(r"注册|开户|(?:创建|新建|建立|申请|开通)(?:一个|新)?[账帐][号户]|\bsign ?up\b|\bregister$|\bregister (?:an? )?(?:account|now)|\b(?:create|open)(?: (?:my|your|an?|the|new|free))* account\b", re.I),
+    "login": re.compile(r"(?<!退出)登[录陆入](?!记)|\b(?:log|sign)[ -]?(?:in|on)\b", re.I),
+    "delete": re.compile(r"删除|删掉|移除|清空|注销|销户|撤[销回]|(?:取消|撤)(?:预[订约定]|订单|申请|报名|行程|会员|订阅)|退订|作废|\b(?:delete|remove|erase|unsubscribe|withdraw|deactivate)\b|\bcancel (?:my |your |the |this )?(?:booking|order|application|appointment|reservation|subscription|account|membership|request)", re.I),
+    "sign": re.compile(r"签名|签字|签署|\bsign\b(?![ -]?(?:in|up|on|out)\b)|\bsignature\b", re.I),
+    "send": re.compile(r"发[送出布表]|^发$|寄出|回复|转发|评论|\b(?:send|post|publish|reply|tweet|share)\b", re.I),
+    "submit": re.compile(r"(?<![社外成])交(?![通流易际友叉])|递|呈|上报|报[名送考备]|申报|申请|申领|预[约订定]|登记|办理|订(?!单|阅)|投[递稿票标]|确[认定]|完成|\b(?:submit|apply|book|reserve|confirm|finish|complete|lodge|file|enrol+|request|(?:hand|turn)(?: (?:it|this))? in)\b", re.I),
+    "agree": re.compile(r"同意|接受|\b(?:agree|accept|consent)\b", re.I)}
+
+
+def kind(text: str) -> str | None:
+    s = plain(text)
+    return None if undoable(text) or re.search(r"验证码|校验码|\bcode\b", s) or about(s) or ABOUT_EN.search(s) or ABOUT_PAY.fullmatch(s) and not KINDS["delete"].search(s) else next((k for k, p in KINDS.items() if p.search(s)), None)

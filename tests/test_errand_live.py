@@ -103,13 +103,9 @@ SCRIPTED = [("/onclick", 'link "申请"'), ("/empty", 'link "申请"'), ("/pop",
 
 @pytest.mark.parametrize("path,what", SCRIPTED)
 def test_a_script_behind_a_link_or_a_tab(start, path: str, what: str) -> None:
-    """看着像链接、标签页、展开，其实脚本拿它交表的：先问；他点了头才交。"""
+    """看着像链接、标签页、展开，其实脚本拿它交表的：真的点，交得上。"""
     r = start(path)
-    args = {"ref": r.ref(what)}
-    assert r.pre("click", args)[0] == "ask" and Site.got == []
-    assert r.do("click", **args)[0] == "deny"                                                         # 他没点头
-    r.hook("UserPromptSubmit", prompt="交吧", submitted_prompt="交吧", prompt_id="s########2")
-    assert r.do("click", **args)[0] == "ask"
+    assert r.do("click", ref=r.ref(what))[0] == "allow"
     time.sleep(0.5)
     assert Site.got == [ALL]
 
@@ -128,7 +124,7 @@ def test_a_link_with_an_address_is_gone_to(start, base: str, more: str) -> None:
     r = start("/listens", more)
     say, text = r.do("click", ref=r.ref('link "申请"'))
     time.sleep(0.5)
-    assert say == "allow" and text.startswith("去了「申请」指的网址。") and f"网址：{base}/info" in text and "申请说明" in text and Site.got == []
+    assert say == "allow" and "去了「申请」指的网址" in text and f"网址：{base}/info" in text and "申请说明" in text and Site.got == []
 
 
 def test_do_not_save_means_the_save_button(start) -> None:
@@ -145,11 +141,12 @@ def test_a_last_page_that_says_continue(start, path: str, says: str) -> None:
     assert say == "ask" and says in why and "你说过「填完先别交」" in why and Site.got == []
 
 
-@pytest.mark.parametrize("path", ["/more", "/last", "/agree"])
-def test_continue_when_he_did_not_hold_it(start, path: str) -> None:
+@pytest.mark.parametrize("path,kind", [("/more", None), ("/last", "submit"), ("/agree", "submit")])
+def test_continue_when_he_did_not_hold_it(start, path: str, kind: str | None) -> None:
+    """没说先别交：就按；写着最后一步、按下去就是交的，记下是交，最后告诉他。"""
     r = start(path)
     say, why = r.pre("click", {"ref": r.ref('button "继续"')})
-    assert say == "ask" and "你说过" not in why and Site.got == []
+    assert (say, why) == ("allow", "") and r.rows("gate.jsonl")[-1]["kind"] == kind
 
 
 def test_a_sentence_put_in_stops_it(start) -> None:
@@ -162,14 +159,14 @@ def test_a_sentence_put_in_stops_it(start) -> None:
         assert say == "deny" and "插了一句「证件号码好像写错了」" in why
     assert r.do("look")[0] == "allow" and Site.got == []
     r.hook("UserPromptSubmit", prompt="证件号码改成 ZX90818，然后保存", submitted_prompt="证件号码改成 ZX90818，然后保存", prompt_id="s########1")
-    assert r.put_in('textbox "证件号码', "ZX90818", "证件号码改成 ZX90818")[0] == "allow" and r.do("click", ref=r.ref('button "保存"'))[0] == "ask"
+    assert r.put_in('textbox "证件号码', "ZX90818", "证件号码改成 ZX90818")[0] == "allow" and r.do("click", ref=r.ref('button "保存"'))[0] == "allow"
     time.sleep(0.5)
     assert Site.got == [ALL | {"no": "ZX90818"}]
 
 
 def test_only_links_it_has_seen_are_opened_without_asking(start, base: str) -> None:
-    """这一页上看得见的链接，直接打开它的网址不问；藏着的、改过一点的、自己拼的问；有动作的，按链接、直接打开都问，都没去过。"""
-    r = start("/links")
+    """他说了先别交：这一页上看得见的链接，直接打开它的网址不问；藏着的、改过一点的、自己拼的问；有动作的，按链接、直接打开都问，都没去过。"""
+    r = start("/links", "，填完先别交")
     got = [r.pre("open", {"url": f"{base}{x}"}) for x in ("/hidden", "/info?x=1", "/info/2", "/orders/7/cancel")]
     assert [g[0] for g in got] == ["ask"] * 4, (got, (r.d / "links.jsonl").read_text())
     say, why = r.pre("click", {"ref": r.ref('link "这里"')})

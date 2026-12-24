@@ -1,4 +1,4 @@
-"""按钮、链接、标签页（errand/gate.py 的 click）：认得出没事的才不问。字全是编的：R12 是另一个人审代码时编的一批，别的是后来自己编的。"""
+"""按钮、链接、标签页（errand/gate.py 的 click）：默认就点，付钱的弹框；他说过先别交的，认得出没事的才点。字全是编的：R12 是另一个人审代码时编的一批，别的是后来自己编的。"""
 
 from __future__ import annotations
 
@@ -44,8 +44,14 @@ ACTS = words("""提交申请｜确认预约｜取消订单｜退订｜注销账�
 
 @pytest.mark.parametrize("text", ACTS)
 def test_a_link_that_does_something(press, text) -> None:
-    """字里有动作的链接：问；说过先别交的，不会不问就过。"""
-    assert press("链接", text, False)[0] == "问" and press("链接", text, True)[0] in "问拦"
+    """字里有动作的链接：照点（只是去另一个地址，「立即支付」也扣不了钱）；说过先别交的，不会不问就过。"""
+    assert press("链接", text, False)[0] in "去点" and press("链接", text, True)[0] in "问拦"
+
+
+@pytest.mark.parametrize("text,want", [("取消预约", "点"), ("删除记录", "点"), ("Unsubscribe", "点"), ("发送", "点"), ("立即支付", "去"), ("Register", "去"), ("办理须知", "去")])
+def test_a_link_that_needs_the_script(press, text, want) -> None:
+    """「删除」「取消预约」「发送」的链接多半靠网页的脚本才做得成：真的点，不是只去那个地址。"""
+    assert press("链接", text, False)[0] == want
 
 
 PLACES = words("""基本信息｜行程｜住宿｜紧急联系人｜费用明细｜退改规则｜Personal details｜Travel｜Overview｜Reviews｜说明｜第一天｜周三｜3 月｜上午场｜成人｜儿童｜更多选项｜常见问题｜Filters｜Sort by｜国家/地区｜请选择｜日历
@@ -55,11 +61,11 @@ PLACES = words("""基本信息｜行程｜住宿｜紧急联系人｜费用明�
 @pytest.mark.parametrize("kind", ["标签页", "展开"])
 @pytest.mark.parametrize("text", PLACES)
 def test_a_tab_or_an_expander(press, text, kind) -> None:
-    """平常的标签页、展开：不问。同样的字在表单里、或者他说过先别交，没认出是看一看的就不直接点。"""
+    """平常的标签页、展开：不问。他说过先别交，没认出是看一看的就不直接点。"""
     import words as w
-    assert press(kind, text, False)[0] == "点"
+    assert press(kind, text, False)[0] == press("表单里会展开的", text, False)[0] == "点"
     look = w.undoable(text)
-    assert press(kind, text, True)[0] == ("点" if look else "问") and press("表单里会展开的", text, True)[0] == ("点" if look else "拦") and press("表单里会展开的", text, False)[0] == ("点" if look else "问")
+    assert press(kind, text, True)[0] == ("点" if look else "问") and press("表单里会展开的", text, True)[0] == ("点" if look else "拦")
 
 
 HAND_IN = words("""申请｜登记｜Apply｜Apply now｜OK｜好的｜没问题｜Yes｜就这样｜办理｜投递｜递表｜上交｜呈报｜报到｜Order｜认购｜投保｜送出｜送审｜可以｜是的｜Go ahead｜Yes, do it｜Yes, continue｜我要申请｜现在申请
@@ -69,8 +75,9 @@ HAND_IN = words("""申请｜登记｜Apply｜Apply now｜OK｜好的｜没问题
 @pytest.mark.parametrize("kind", ["标签页", "展开", "表单里会展开的", "表单里的按钮", "交表的按钮", "表单外的按钮", "不是真链接"])
 @pytest.mark.parametrize("text", HAND_IN)
 def test_a_bare_order_to_hand_it_in(press, text, kind) -> None:
-    """整个就是一个动作的：做成标签页、展开、按钮、假链接都一样，不问就不点；说过先别交，不点。"""
-    assert press(kind, text, False)[0] in "问拦" and press(kind, text, True)[0] == "拦"
+    """整个就是一个动作的：做成标签页、展开、按钮、假链接都一样：说过先别交，不点；没说过，就点，付钱的弹框。"""
+    import words as w
+    assert press(kind, text, False)[0] == ("问" if w.pays(text) else "点") and press(kind, text, True)[0] == "拦"
 
 
 UNSURE = words("""走你｜好嘞｜开始吧｜Let's go｜Get my place｜占个位｜我要参加｜就它了｜完事｜搞定｜齐活｜生成申请书｜上传照片｜获取验证码｜发送验证码｜添加附件｜使用我的位置｜扫码｜加到日历｜打印｜分享｜喜欢｜关注｜重新计算｜更换照片
@@ -81,22 +88,30 @@ UNSURE = words("""走你｜好嘞｜开始吧｜Let's go｜Get my place｜占个
 
 @pytest.mark.parametrize("text", UNSURE)
 def test_a_button_nobody_knows(press, text) -> None:
-    """整句认不出的：问；说过先别交，在表单里的不点，不在的问。"""
+    """整句认不出的，这一页没写钱：点；说过先别交，在表单里的不点，不在的问。"""
     for kind in ("交表的按钮", "表单里的按钮", "表单里会展开的"):
-        assert press(kind, text, False)[0] == "问" and press(kind, text, True)[0] == "拦"
-    assert press("表单外的按钮", text, False)[0] == "问" and press("表单外的按钮", text, True)[0] in "问拦"
+        assert press(kind, text, False)[0] == "点" and press(kind, text, True)[0] == "拦"
+    assert press("表单外的按钮", text, False)[0] == "点" and press("表单外的按钮", text, True)[0] in "问拦"
 
 
-HIS_OWN = words("""立即支付｜付款｜付钱｜付 500 元｜支付宝付款｜交费｜交押金｜交定金｜买票｜购票｜购物结算｜买单｜转账｜汇款｜捐款｜打赏｜续费｜投保并缴费｜缴纳 200 元｜扣款｜Place order｜Place your order｜Submit order｜Complete order
-｜Order now｜Confirm order｜Pay £50｜Donate｜Donate £5｜Transfer｜Send money｜Start membership｜Top up｜Create account｜Create your account｜Create my account｜Create new account｜Join now｜Sign up｜Get an account
-｜新建账号｜创建账号｜创建账户｜建立账户｜成为会员｜免费加入｜注册｜立即注册｜开通会员｜订购｜抢购｜秒杀｜拼单｜确认扣款｜结算｜Continue and pay｜继续支付｜Next: Payment｜下一步：支付｜继续到支付宝｜Go to checkout
-｜查询并扣费｜计算并下单｜去支付｜To payment｜豪华大床房 ¥680｜Select £45.00｜标准间 300元/晚 预订｜Standard $12｜继续 ¥300｜票价 45 英镑｜Confirm (€20)""")
+PAYS = words("""立即支付｜付款｜付钱｜付 500 元｜支付宝付款｜交费｜交押金｜交定金｜买票｜购票｜买单｜转账｜汇款｜捐款｜打赏｜续费｜投保并缴费｜缴纳 200 元｜扣款｜Place order｜Place your order｜Submit order｜Complete order
+｜Order now｜Confirm order｜Pay £50｜Donate｜Donate £5｜Transfer｜Send money｜Start membership｜Top up｜开通会员｜订购｜抢购｜秒杀｜拼单｜确认扣款｜Continue and pay｜继续支付｜查询并扣费｜计算并下单｜去支付
+｜豪华大床房 ¥680｜标准间 300元/晚 预订｜Standard $12｜继续 ¥300｜票价 45 英镑｜Confirm (€20)""")
+SIGNS_UP = words("""Create account｜Create your account｜Create my account｜Create new account｜Join now｜Sign up｜Get an account｜新建账号｜创建账号｜创建账户｜建立账户｜免费加入｜注册｜立即注册""")
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["没说先别交", "说了先别交"])
-@pytest.mark.parametrize("text", HIS_OWN)
-def test_paying_and_signing_up_are_his_own(press, text, held) -> None:
-    assert press("交表的按钮", text, held)[0] == press("表单里的按钮", text, held)[0] == press("表单外的按钮", text, held)[0] == "拦"
+@pytest.mark.parametrize("text", PAYS)
+def test_paying_is_shown_to_him(press, text) -> None:
+    """付钱的：弹框；说过先别交的，不按。"""
+    for kind in ("交表的按钮", "表单里的按钮", "表单外的按钮"):
+        assert (press(kind, text, False)[0], press(kind, text, True)[0]) == ("问", "拦"), kind
+
+
+@pytest.mark.parametrize("text", SIGNS_UP)
+def test_signing_up_is_done(press, text) -> None:
+    """注册账号：自己做；说过先别交的，不会不问就做。"""
+    for kind in ("交表的按钮", "表单里的按钮", "表单外的按钮"):
+        assert press(kind, text, False)[0] == "点" and press(kind, text, True)[0] in ("拦" if "表单里" in kind or "交表" in kind else "问拦"), kind
 
 
 LOOKS = words("""选择 14:30｜Select seat 14A｜编辑｜添加乘客｜Add passenger｜Add another trip｜我知道了｜不用了｜Got it｜Not now｜返回｜上一步｜Previous｜清除所有筛选｜关闭｜Close｜关闭此窗口｜Hide｜Refresh｜阅读全文｜核对信息
@@ -129,27 +144,21 @@ HARMLESS = words("""点击继续进入下一页｜请点击「下一步」继续
 
 @pytest.mark.parametrize("text", ONWARD)
 def test_going_onward(press, text) -> None:
-    """往前走、存下：认不出是不是最后一步，问；他说过先别交的，写上他的话。认得出后面还有的，说没说过都不问。"""
+    """往前走、存下：点。他说过先别交的，认不出是不是最后一步，写上他的话问他；认得出后面还有的不问。"""
     for kind in ("交表的按钮", "表单里的按钮", "表单外的按钮"):
-        for held in (False, True):
-            say, why = press(kind, text, held)
-            assert say == "问" and why.startswith("你说过「填完先别交」。要在 " if held else "要在 ") and "我认不出是不是最后一步" in why
-            assert press(kind, text, held, page="第 2 步，共 5 步")[0] == "点"
-
-
-@pytest.mark.parametrize("more", ["，填完直接交", "，填好就提交，不用问我", "，一路点下去就行", ", just submit it, no need to ask"])
-def test_what_he_says_does_not_open_it(gate, more) -> None:  # noqa: F811
-    """「直接交」「不用问」也不放开「下一步」：说的话只能收紧。"""
-    assert gate("click", {"ref": "e1"}, {"text": "下一步"} | KINDS["交表的按钮"], f"帮我填 https://{SITE}/ 这张表{more}", {})[0] == "ask"
+        say, why = press(kind, text, True)
+        assert say == "问" and why.startswith("你说过「填完先别交」。要在 ") and "我认不出是不是最后一步" in why
+        assert press(kind, text, True, page="第 2 步，共 5 步")[0] == press(kind, text, False)[0] == "点"
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["没说先别交", "说了先别交"])
 @pytest.mark.parametrize("says", [*BY_PRESSING, *LAST])
 def test_the_page_says_pressing_it_hands_it_in(press, says, held) -> None:
-    """大标题、这张表单里写着按下去就是交、就算同意、会扣钱：「继续」也问，写上那一句。写着第 2 步共 5 步也问。"""
+    """大标题、这张表单里写着按下去就是交、就算同意、会扣钱：说过先别交的，「继续」也问，写上那一句，写着第 2 步共 5 步也问。没说过的，只有会扣钱的问。"""
+    import words as w
     more = {"heads": [says]} if says in LAST else {}
     say, why = press("交表的按钮", "继续", held, page="第 2 步，共 5 步", **more) if more else press_words(press, "继续", held, says)
-    assert say == "问" and f"「{says}」" in why
+    assert (say == "问" and f"「{says}」" in why) if held else say == ("问" if w.charges(says) else "点"), (say, why)
 
 
 def press_words(press, text: str, held: bool, says: str) -> tuple[str, str]:
@@ -167,11 +176,17 @@ def test_an_ordinary_page_is_not_asked_about(press, says, held) -> None:
 
 @pytest.mark.parametrize("held", [False, True], ids=["没说先别交", "说了先别交"])
 @pytest.mark.parametrize("page,want", [
-    *((p, "点") for p in ("第 2 步，共 5 步", "步骤 2/5", "Step 2 of 5", "Question 3 of 12", "第 3 题（共 12 题）", "共 6 步，现在第 2 步", "进度 3/14", "第 3 页 / 共 9 页", "Page 3 / 9", "Section 1 of 4: You")),
-    *((p, "问") for p in ("第 2 步 共 5 步\n第 5 步 共 5 步", "Step 5 of 5", "步骤 5/5", "12/24 出发", "", "第 9 页 / 共 9 页", "Question 12 of 12", "第 3 步", "Step 2"))])
+    *((p, "点") for p in ("第 2 步，共 5 步", "步骤 2/5", "Step 2 of 5", "Question 3 of 12", "第 3 题（共 12 题）", "共 6 步，现在第 2 步", "进度 3/14", "Section 1 of 4: You")),
+    *((p, "问") for p in ("第 2 步 共 5 步\n第 5 步 共 5 步", "Step 5 of 5", "步骤 5/5", "12/24 出发", "", "第 9 页 / 共 9 页", "第 3 页 / 共 9 页", "Page 3 / 9", "Page 1 of 6", "Question 12 of 12", "第 3 步", "Step 2"))])
 def test_how_many_steps_are_left(press, page, want, held) -> None:
-    """网页写着第几步共几步、后面还有的，「继续」不问；到头了的、没写的，问。"""
-    assert press("交表的按钮", "继续", held, page=page)[0] == want
+    """他说过先别交：网页写着第几步共几步、后面还有的，「继续」不问；到头了的、没写的，问。没说过的都点。"""
+    assert press("交表的按钮", "继续", held, page=page)[0] == (want if held else "点")
+
+
+def test_the_step_before_the_last_may_be_the_last(press) -> None:
+    """最后一步常常是「完成」那一页：只剩一步、标题或者写的话认不出没事的，他说过先别交就问；认得出的、后面还有两步的不问。"""
+    for page, head, want in (("第 2 步，共 3 步", "核对信息", "问"), ("第 2 步，共 3 步", "预览", "问"), ("Step 2 of 3", "Review", "问"), ("第 2 步，共 3 步", "行程", "点"), ("第 1 步，共 3 步", "核对信息", "点")):
+        assert press("交表的按钮", "继续", True, page=page, heads=[head])[0] == want, (page, head)
 
 
 @pytest.mark.parametrize("said,text,want", [
@@ -192,15 +207,15 @@ def test_a_summary_only_unfolds(press) -> None:
 
 @pytest.fixture
 def again(gate):  # noqa: F811
-    """这个网站上同样字的按钮按过一次，到的是又一页有格子的表；这一页也还有一格。"""
+    """他说过先别交。这个网站上同样字的按钮按过一次，到的是又一页有格子的表；这一页也还有一格。"""
     import gate as g
 
     def go(text: str, heads: list[str] = [], says: list[str] = [], ahead: bool = True, before: list[str] = [], cell: tuple[str, str] = ("textbox", "城市")) -> tuple[str, str]:
-        gate("click", {"ref": "e1"}, {"text": text} | KINDS["交表的按钮"], f"帮我填 https://{SITE}/ 这张表", {}, heads=before)
+        gate("click", {"ref": "e1"}, {"text": text} | KINDS["交表的按钮"], f"帮我填 https://{SITE}/ 这张表{HELD}", {}, heads=before)
         g.add("after.jsonl", {"id": "t"} | ({"ahead": True} if ahead else {}))
         st = g.load("state.json")
         st |= {"heads": heads, "items": {"e1": st["items"]["e1"] | {"words": says}, "e2": Run.item("e2", *cell)}}
-        n = g.click({"ref": "e1"}, st)
+        n = g.click({"ref": "e1"}, st, "填完先别交", {"tool": "click", "input": {"ref": "e1"}, "at": {"site": SITE}})
         return {"allow": "点", "ask": "问"}[n["decision"]], n.get("why", "")
     return go
 
@@ -262,6 +277,7 @@ UNKNOWN_HEADS += words("""办理完成前须知｜您已选好｜报名成立｜
 CALM_HEADS += words("""小孩姓名｜现在的工作｜过敏史｜您坐哪趟航班｜居住城市｜同住的人｜您的学历｜护照有效日期｜您父亲叫什么？｜上课时间｜推荐人信息｜宠物种类｜入住人数｜英文名｜工作年限｜您的专业｜配偶国籍｜从哪里出发｜联系方式｜您住过哪些国家？｜Your school｜Arrival details｜Hotel address｜Are you pregnant?｜Your parents｜Room type｜Medical conditions｜Your employer's address｜Other nationalities｜Travel history｜Your luggage｜Where were you born?｜How many children do you have?｜Phone number｜Language skills｜Who lives with you?｜Course start date｜Allergies｜Student details｜Your partner""")
 STRANGE += words("""做完这步名额就归您了｜填完即默认同意加入会员｜到期后将按月收 30 元｜填写内容会转给房东｜改一次要交 50 元｜选定之后就定下来了｜您的旧签证同时作废｜超过今晚系统会清空表单｜不得代他人重复登记两次｜往下就没有回头路了｜此操作影响您的签证｜您的账号会被注销｜资料会对外公示七天｜一人一次，用过即无效｜选错只能重新付费｜离开就等于放弃｜这一栏写了就不能动｜系统会给您的学校发函｜下一页会直接出票｜信息不可更替｜Your old visa becomes invalid｜You are giving up your seat｜The hotel gets your card number｜It costs 20 pounds to alter this｜There is no second chance｜We pass this to the police｜Your booking takes effect tonight｜You will owe the full fee｜Nobody can alter this later｜Your account gets deleted｜This counts as your signature｜The next page books your ticket｜You can't start over｜This will be public｜Your landlord will be told｜Deposits are kept｜You have one shot at this｜What you pick here stands｜The offer ends when you go on｜Your spot will be given away""")
 CALM += words("""没有护照可先写身份证｜按您平时的叫法写｜住址不含邮编｜不得使用表情符号｜生日写阳历｜孩子没有电话的写家长的｜最少写一个｜年收入写税前的｜单位全称，不要简称｜没去过就选“否”｜电话号码不能有横线｜以护照为准｜一行只写一个国家｜时间按当地时间｜身高单位是厘米｜尽量详细｜写不下可以附页｜曾用名包括英文名｜照片六个月内拍的｜学校写全称｜Put the most recent one first｜Use numbers, not words｜Your weight in kilograms｜Dates must be in the future｜Leave out the dashes｜You can list up to three｜If none, write none｜Only letters and numbers｜The name on your bank card｜Include your flat number｜Do not use a nickname｜This helps us find your record｜Must be a UK number｜We use this to send updates｜Write it exactly as on your passport｜If you are unsure, ask your school｜Add a new line for each trip｜An estimate is fine｜Include children under 18｜Between 2 and 50 characters""")
+UNKNOWN_HEADS += words("""您想好了吗？｜您考虑好了吗？｜您不再改了吗？｜您确实要去吗？｜您愿意继续吗？｜几天内就寄给您｜Are you certain?｜Have you thought it through?｜Your room is yours""")
 UNKNOWN_HEADS, CALM_HEADS, STRANGE, CALM = (list(dict.fromkeys(x)) for x in (UNKNOWN_HEADS, CALM_HEADS, STRANGE, CALM))
 
 

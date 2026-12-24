@@ -556,16 +556,16 @@ def test_yes_or_no_on_that_matter(gate, said, label, value) -> None:
 @pytest.mark.parametrize("said,label,value,source", table(R12_YES))
 def test_the_wrong_yes_is_never_his_word(gate, said, label, value, source) -> None:
     say, _, row = put(gate, label, value, said, source, pick=True)
-    assert say != "allow" or not row["exact"]
+    assert say != "allow" or not row["exact"] or row["basis"] == "guess"                  # 引的那一处不沾边：排在猜的那一组
 
 
 @pytest.mark.parametrize("label", ASKED)
 def test_yes_or_no_on_another_matter(gate, label) -> None:
-    """引一句不沾边的话、写一个不沾边的编号：没有依据，问。"""
+    """引一句不沾边的话、写一个不沾边的编号：没有依据，是猜的，记下来告诉他。"""
     yes = "Yes" if label.isascii() else "是"
     for said, source, facts in (("姓名郑小满", "「姓名郑小满」他说的", {}), ("随便选一个就行", "「随便选一个就行」", {}), ("", "「帮我把」他让我办的", {}), ("", "照 f2", {"f2": "生日 1991 年 7 月 23 日"}), ("I am thirty", "I am thirty", {})):
-        say, why, _ = put(gate, label, yes, said, source, pick=True, facts=facts, basis="guess")
-        assert say == "ask" and "没有依据，是猜的" in why, (source, say, why)
+        say, why, row = put(gate, label, yes, said, source, pick=True, facts=facts, basis="guess")
+        assert say == "allow" and row["note"] == "没有依据，是猜的", (source, say, why, row)
 
 
 @pytest.mark.parametrize("asked,said,label,value,source,want", table(GRAVE))
