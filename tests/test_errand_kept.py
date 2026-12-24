@@ -290,6 +290,15 @@ def test_what_counts_as_gone(monkeypatch, tmp_path, role, value, was, now, said,
     assert kept.turned([f], {"k": s | {"blind": True}}, []) == ({}, {})
 
 
+def test_a_unit_the_page_added(monkeypatch) -> None:
+    """网页给填的数加了单位：格子名里写着同一个的没变，写着另一个的、没写的列出来给他看。"""
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import kept
+    f = {"key": "k", "label": "", "value": "50", "was": "", "read": "50", "t": 10}
+    for label, group, changed in (("预算（美元）", "", False), ("预算", "费用（美元）", False), ("预算（英镑）", "", True), ("预算", "", True)):
+        assert (kept.turned([f | {"label": label}], {"k": {"group": group, "label": label, "value": "50 美元", "secret": None}}, []) == ({}, {})) is not changed, label
+
+
 def test_the_list_shows_the_page_as_it_is(run: Run) -> None:
     run.put("e1", T, "到店说明").put("e2", T, "递签城市").put("e3", T, "停留天数").put("e4", T, "入境日期").put("e5", T, "称谓")
     run.filled("e2", "上海", "guess", "没写")

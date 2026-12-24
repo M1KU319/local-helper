@@ -38,7 +38,8 @@ def turned(ours: list[dict], seen: dict[str, dict], said: list[dict]) -> tuple[d
         if not s or s.get("blind") or f["key"] in told:
             continue
         want, now = "" if f["value"] == "不勾" else f["value"].strip(), s["value"].strip()
-        if now != want and not (now and any(x and same(now, x) for x in (want, f["read"]))):      # 看不出是不是一回事的，也列出来给他看
+        name = f"{s['group']} {s['label']}"
+        if now != want and not (now and any(x and same(now, x, name, name) for x in (want, f["read"]))):      # 看不出是不是一回事的，也列出来给他看
             (lost if not now or flat(now) == flat(f["was"]) else other)[f["key"]] = f
     return lost, other
 

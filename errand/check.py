@@ -379,11 +379,11 @@ def pairs(words: str, names: list[str]) -> list[tuple[str, str]]:
     return [(k, v) for k, v in out if v]
 
 
-def fits(c: dict, v: str) -> bool | None:
-    """页上写的 v 和这一格对不对得上：True 一样，False 不一样，None 看不出（same.py 的看不出、勾选的写的不是是或否、一组勾选里有一项认不出）。"""
+def fits(c: dict, v: str, k: str) -> bool | None:
+    """页上写的 v（页上叫它 k）和这一格对不对得上：True 一样，False 不一样，None 看不出（same.py 的看不出、勾选的写的不是是或否、一组勾选里有一项认不出）。"""
     s = re.sub(r"\s+", " ", v).strip().casefold()
     if c["kind"] == "text":
-        return same(c["value"], v)
+        return same(c["value"], v, " ".join(c["names"]), k)
     if c["kind"] == "tick":
         return c["on"] if YES.fullmatch(s) else not c["on"] if NO.fullmatch(s) else None
     shown = [] if NO.fullmatch(s) else [t for t in re.split(r"\s*(?:[、,，;；/|]|\band\b)\s*", v) if t.strip()]
@@ -405,7 +405,7 @@ def review(pages: dict[str, dict], seen: dict[str, dict], filled: list[dict]) ->
     for c in todo:
         last = max((p["n"] for p in order if p["page"] == c["page"]), default=None)
         others = [d for d in todo if d is not c]
-        theirs = lambda k, v: any(fits(d, v) and any(alike(k, n) == 2 for n in d["names"]) for d in others)          # noqa: E731
+        theirs = lambda k, v: any(fits(d, v, k) and any(alike(k, n) == 2 for n in d["names"]) for d in others)          # noqa: E731
         for p in reversed(order if last is not None else []):
             if p["n"] <= last:
                 break
@@ -414,7 +414,7 @@ def review(pages: dict[str, dict], seen: dict[str, dict], filled: list[dict]) ->
             ps = parsed.setdefault(p["n"], pairs(p["words"], names))
             exact = next((x for n in c["names"] if (x := [(k, v) for k, v in ps if alike(k, n) == 2 and not theirs(k, v)])), None)
             mine = exact or [(k, v) for k, v in ps if any(alike(k, n) for n in c["names"]) and not any(alike(k, n) == 2 for d in others for n in d["names"])]
-            hits = [(k, v, fits(c, v)) for k, v in mine]
+            hits = [(k, v, fits(c, v, k)) for k, v in mine]
             if hits := [h for h in hits if exact or c["kind"] == "text" or h[2] is not None]:       # 勾选的，名字又不全一样、写的又认不出：多半说的是别的
                 k, v, ok = next((h for h in hits if not h[2]), hits[0])
                 out.append({"label": c["label"], "as": k, "filled": c["value"], "shown": v, "page": p, "ok": ok if len({h[2] for h in hits}) == 1 else None})

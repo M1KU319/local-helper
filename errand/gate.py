@@ -780,7 +780,8 @@ def done(st: dict) -> list[dict]:
 
 def altered(f: dict) -> str | None:
     """网页把打进去的改成了别的样子（截短了、换了）：打进去的是什么。只是隔开、换了写法、证明得了是一回事的不算（same.py），看不出的算。"""
-    return None if same.same(f["value"], f["call"]["value"]) else f["call"]["value"]
+    name = f"{f['group']} {f['label']}"
+    return None if same.same(f["value"], f["call"]["value"], name, name) else f["call"]["value"]
 
 
 def listing(first: str, st: dict) -> str:

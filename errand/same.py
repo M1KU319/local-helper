@@ -1,6 +1,6 @@
 """填的和网页上写的是不是一回事。check.py（核对页上的和填的一不一样）、kept.py（填过的格子变没变）都用它。只认字，不叫模型。
 
-  same(a, b)   True 一样，False 不一样，None 看不出
+  same(a, b, name_a, name_b)   True 一样，False 不一样，None 看不出。name 是那一边的格子叫什么，只用来认没写出来的单位
   found(x)     一段字里的每个日期：在哪儿，有哪几种读法；dates(x) 只要读法
   one_day(a, b)  dates 认出的两个日期是不是同一天，也是三种答案
   day_in(value, line, asked)  填的整个是一个日期：依据那一句里有没有这一天
@@ -9,10 +9,11 @@
 
 一样：去掉全半角、大小写、空白、分隔标点的差别以后逐字相等；或者只差在证明得了的写法上：
   日期、时刻   两边都只有一种读法，读出来是同一天、同一刻（2027-02-06 和 6 Feb 2027，14:30 和 下午 2:30）
-  数和钱       按十进制比（1200 和 1,200.00 元），币种不能对不上；$ 当美元、元和 ¥ 当人民币
+  数和钱       按十进制比（1200 元和 ¥1,200.00），币种不能对不上；$ 当美元、元和 ¥ 当人民币。只有一边写了是哪种钱、多长时间（50 美元和 50，12 个月和 12）：
+               没写的那一边，格子名里写着同一个单位才算一样，写着另一个的不一样，没写的看不出
   电话         国家码和后面那段都一样；没写国家码的那一边，写法看得出是哪国的才算（HOME）
   证件号、编号  去掉空格、连字符以后逐字一样；字母、开头的 0、末尾的 + 和 - 都算数（血型 A-、成绩 B+）
-  多出来的     只能是 TITLES、COUNTRY、MONEY、UNIT 这几张表里的：称呼、国家名、币种、单位；两边都写了的要是同一个
+  多出来的     只能是 TITLES、COUNTRY、UNIT 这几张表里的：称呼、国家名、数个数的单位（2 和 2 人）；两边都写了的要是同一个
 不一样：两边写的对不上（数、顺序、字母、名字不同）。
 看不出：一个含着另一个（502 和 3 号楼 502，张三 和 张三丰）；一边有几种读法（03/04/2026，没写年的 2月6日）；一边打了星号；
   $ 和港币、元和日元这样可能是同一种钱的；一边没写国家码、看不出是哪国的电话；称呼不是同一个（Dr Li 和 Mr Li）；
@@ -208,8 +209,38 @@ def amount(x: str) -> tuple[set[Decimal], tuple[set[str], str | None] | None, st
     return {v * TIMES[m["k"]] for v in values}, kind and (kind, usual.pop() if len(usual) == 1 else None), next(k for p, k in UNIT if re.fullmatch(p, m["u"])) if m["u"] else None, n
 
 
-def same_amount(a: tuple, b: tuple) -> bool | None:
+LONG = {"天": "天", "晚": "晚", "周": "周", "个月": "月", "月": "月", "年": "年", "小时": "小时", "分钟": "分钟"}                  # 说多长时间的
+_W = re.compile("|".join(f"(?P<u{n}>(?<![a-z])(?:{p})(?![a-z]))" for n, (p, _) in enumerate(UNIT)))
+NOT_UNIT = re.compile(r"日期|日本|年龄|年级|周末|单元|元旦")                                                    # 格子名里有这几个字，说的不是单位
+
+
+def named(name: str) -> tuple[list[tuple[set[str], str | None]], set[str]]:
+    """格子名里写着的：哪几种钱，多长时间的单位。"""
+    x = NOT_UNIT.sub(" ", tidy(name))
+    money = [next((k, usual) for p, k, usual in MONEY if re.fullmatch(p, m[0])) for m in re.finditer(rf"(?<![a-z])(?:{_M})(?![a-z])", x)]
+    return money, {LONG[u] for m in _W.finditer(x) if (u := UNIT[int(m.lastgroup[1:])][1]) in LONG}
+
+
+def filled_in(a: tuple, name_b: str) -> tuple | bool | None:
+    """a 写了是哪种钱、多长时间，另一边没写：照另一边的格子名补上（钱，单位）。没写、写着几个的 None，写着另一个的 False。"""
+    _, money, unit, _ = a
+    moneys, units = named(name_b)
+    if money:
+        if not moneys or any(k != moneys[0] for k in moneys):
+            return None
+        return moneys[0] if moneys[0][0] & money[0] else False
+    return None if len(units) != 1 else units == {LONG[unit]}
+
+
+def same_amount(a: tuple, b: tuple, name_a: str, name_b: str) -> bool | None:
     (va, ma, ua, na), (vb, mb, ub, nb) = a, b
+    if bool(ma) != bool(mb) and not (ub if ma else ua) or not (ma or mb) and bool(ua) != bool(ub) and (ua or ub) in LONG:      # 钱、时长，只有一边写了单位
+        on_a = bool(ma or ua)
+        got = filled_in(a, name_b) if on_a else filled_in(b, name_a)
+        if not got:
+            return None if got is None and va & vb else False
+        if ma or mb:
+            ma, mb = (ma, got) if on_a else (got, mb)
     if ma and mb and not ma[0] & mb[0]:
         return False
     if ua and ub and ua != ub or bool(ua) != bool(ub) and (ma or mb):      # 14 天和 2 周：单位不同，不换算；1200 元和 1200 张：一边是钱
@@ -372,8 +403,8 @@ def nation(x: str) -> str | None:
     return next((k for k, p in COUNTRY.items() if re.fullmatch(p, x)), None)
 
 
-def same(a: str, b: str) -> bool | None:
-    """a 和 b 是不是一回事：True 一样，False 不一样，None 看不出。谁在前都一样。"""
+def same(a: str, b: str, name_a: str = "", name_b: str = "") -> bool | None:
+    """a 和 b 是不是一回事：True 一样，False 不一样，None 看不出。谁在前都一样。name_a、name_b：各是哪一格（格子名、组名）。"""
     a, b = tidy(a), tidy(b)
     if a == b:
         return True
@@ -400,14 +431,14 @@ def same(a: str, b: str) -> bool | None:
     if (xa, xb) != (a, b):
         if len({sex for _, sex in ta | tb} - {""}) > 1 or na and nb and na != nb:
             return False
-        return every([True if ta == tb or not ta or not tb else None, same(xa, xb)])      # Dr Li 和 Mr Li：称呼不是同一个
+        return every([True if ta == tb or not ta or not tb else None, same(xa, xb, name_a, name_b)])      # Dr Li 和 Mr Li：称呼不是同一个
     for how in (same_date, same_time):
         try:
             return how(a, b)
         except LookupError:
             pass
     if (ma := amount(a)) and (mb := amount(b)):
-        return same_amount(ma, mb)
+        return same_amount(ma, mb, name_a, name_b)
     return compare(a, b, ca, cb)
 
 
