@@ -701,7 +701,8 @@ def _sent(r: dict) -> list[str]:
     if sent:
         lines.append(f"你点了“{CLOUD_ANSWERS[sent['by']]}”：" + {
             "sending": "正在发给云端重答", "done": "发给云端重答了，现在的回答是云端的",
-            "failed": f"发给云端时出错了（{sent.get('error')}），回答还是本机的", "withdrawn": f"没有发，{sent.get('why')}，回答还是本机的",
+            "failed": f"{'没有发' if sent.get('error_code') == 'dictionary' else '发给云端时出错了'}（{sent.get('error')}），回答还是本机的",
+            "withdrawn": f"没有发，{sent.get('why')}，回答还是本机的",
             "gone": f"没有重答，{sent.get('why')}。回答还是本机的",
             "interrupted": "还没答完后台就重启了，没再发，回答还是本机的"}[sent["state"]])
     if r.get("withheld"):

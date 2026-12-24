@@ -127,7 +127,8 @@ def test_the_line_about_what_was_left_out_stays():
 
 def test_an_erased_line_he_wrote_leaves_every_copy(lh, env, tmp_path):   # noqa: F811
     """每一轮都带着他的习惯，用得上的还带着关于他的事，模型还把里面的名字列进了实体。按编号删一条、又删一条：发出去过的、留着没发的、后面几轮
-    抄着的历史里都没有它，只在那一行里用过的代号、列的名字也没有；别的几条、他说的话都在。接着问，云端看不到它。留着的那一轮再点：不发。"""
+    抄着的历史里都没有它，只在那一行里用过的代号、列的名字也没有；别的几条、他说的话都在。接着问，带过它的那几轮不再当历史发出去
+    （回答里可能说到它）。留着的那一轮再点：不发。"""
     c, conv = lh.client(), uid()
     lh.local.answers[FILL] = lambda prompt: {"lines": [{**x, "values": [{"value": "许琴", "type": "人物"}] if f"{x['id']}：许琴" in prompt else []} for x in fill_none(prompt)["lines"]]}
     ids = [c.remember(kind, line)["id"] for kind, line in (("habit", "回答都写短一点"), ("habit", "港口的事都提前一天说"), ("fact", "许琴管港口的仓库"), ("fact", "车停在地下二层"))]
@@ -141,7 +142,8 @@ def test_an_erased_line_he_wrote_leaves_every_copy(lh, env, tmp_path):   # noqa:
     p = head(env, conv, 3)
     assert str(p["held"]["messages"]).count(WORD) == 6 and p["memory"]["habits"] == ids[:2] and p["memory"]["facts"] == ids[2:]
     assert [x["value"] for x in p["codes"]] == ["许琴"] and p["entities"] == [{"text": "许琴", "type": "人物"}]
-    assert forget(lh, ids[1])["scrubbed"] == [f"{conv}/{n}" for n in (1, 2, 3)]
+    rep = forget(lh, ids[1])
+    assert rep["scrubbed"] == [f"{conv}/{n}" for n in (1, 2, 3)] and "你说的话、改写过的问题（发出去的那条里也有）、回答不动，里面要是提到了它也不擦" in erase.text(rep)
     assert str(head(env, conv, 3)["held"]["messages"]).count(WORD) == 3 and head(env, conv, 3)["memory"]["habits"] == ids[:1]
     forget(lh, ids[2])
     nowhere(env, tmp_path, WORD, "许琴")
@@ -153,9 +155,11 @@ def test_an_erased_line_he_wrote_leaves_every_copy(lh, env, tmp_path):   # noqa:
     assert [m["content"].split("\n")[0] for m in p["held"]["messages"] if m["role"] == "user"] == ["现在几点", "那几号了", "我这个月工资到了没"]
     lh.local.answers["改写"] = lambda prompt: {**lh.local.prepare, "facts": []}
     chat(lh, c, conv, "明天呢", cloud=["二十四号。"])
-    assert head(env, conv, 4)["outgoing"]["history"] == [1, 2] and WORD not in str(lh.cloud.bodies[-1])
+    assert head(env, conv, 4)["outgoing"]["history"] == [] and WORD not in str(lh.cloud.bodies[-1])
+    chat(lh, c, conv, "后天呢", cloud=["二十五号。"])
+    assert head(env, conv, 5)["outgoing"]["history"] == [4]
     c.learn(lid, answer="once")
-    refused(lh, c, conv, 3, lid, gateway.GONE, 3)
+    refused(lh, c, conv, 3, lid, gateway.GONE, 4)
 
 
 def test_a_name_he_said_himself_stays():
@@ -223,6 +227,27 @@ def test_giving_up_is_told_when_something_else_was_erased(lh, env, monkeypatch):
     assert len(proactive(env, "job_failed")) == 1
 
 
+def test_the_reason_it_failed_keeps_only_its_kind():
+    """出错的那一句后面抄着模型回答的前几百字：擦这一轮的时候，只留出错的类型，这一轮和重答的都是。后面几轮的也是；程序自己写的几句照旧。"""
+    bad = "BadAnswer: 回答不是 JSON：{\"question\": \"去港口拿什么"
+    turns = [{"turn": 1, "local_note": "改了提醒「去港口拿包裹」", "error": bad, "resent": {"state": "failed", "error": bad, "error_code": "local_model"}},
+             {"turn": 2, "error": bad}, {"turn": 3, "error": "cancelled"}, {"turn": 4, "error": None, "resent": {"state": "done"}}]
+    one, two, three, four = gateway.scrub(turns, {1}, {"去港口拿包裹"})
+    assert (one["error"], one["resent"]) == ("BadAnswer", {"state": "failed", "error": "BadAnswer", "error_code": "local_model"})
+    assert (two["error"], three["error"], four["error"], four["resent"]) == ("BadAnswer", "cancelled", None, {"state": "done"})
+
+
+@pytest.mark.parametrize("rows", ["几号\n<人物1>管港口的仓库\n车停在地下二层", "几号"], ids=["前面不是那一段的标题", "少了几行"])
+def test_a_message_that_cannot_be_counted_is_wiped_whole(rows):
+    """带着两条关于他的事，从后往前数过去，前面不是「关于他的事」那个标题：分不清哪一行是删了的那条，整条去掉，不猜。只在里面用过的代号也去掉。"""
+    turn = {"turn": 1, "memory": {"facts": ["f1", "f2"], "habits": []}, "question": "几号", "answer": "五号",
+            "codes": [{"code": "<人物1>", "category": "人物", "value": "许琴", "turn": 1}],
+            "outgoing": {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": rows}], "history": [], "note_lines": [0, 0]}}
+    (got,) = gateway.scrub([turn], set(), set(), {"f1": {"许琴管港口的仓库"}})
+    assert got["outgoing"]["messages"] == [{"role": "system", "content": "s"}, {"role": "user", "content": ""}] and got["outgoing"]["note_lines"] == [0, 0]
+    assert got["memory"] == {"facts": ["f2"], "habits": []} and got["codes"] == ([] if "<" in rows else turn["codes"])
+
+
 # ───────────── 删了一条资料：点了不发，正在答的不要 ─────────────
 
 def ask_where(lh, c, conv: str) -> None:     # noqa: F811
@@ -255,6 +280,63 @@ def test_a_turn_whose_record_was_erased_is_not_sent(lh, env, tmp_path, how):    
     assert grants(lh)["health"] is (True if how == "always" else None)
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
     assert WORD not in got_by_cloud(lh)
+
+
+def two_turns(lh, c, conv: str) -> None:     # noqa: F811
+    """开着，两轮都由云端答：第 1 轮查到了那条笔记，第 2 轮什么都没查到，带着第 1 轮。"""
+    c.set_consent("health", True)
+    lh.cloud.answers.append(["在港口的蓝色柜子里。"])
+    lh.env.w.upload([note("n1", "药箱在港口的蓝色柜子里", "2026-12-01T08:00:00")])
+    lh.env.project()
+    lh.local.keywords = ["蓝色柜子"]
+    lh.local.answers["改写"] = {"materials": ["药箱在港口的蓝色柜子里"], "question": "降压药放哪了", "entities": []}
+    assert follow(c.send(conv, uid(), "降压药放哪了"))["end"]["type"] == "done"
+    del lh.local.answers["改写"]
+    lh.local.keywords, lh.local.span = [], ("2026-12-10T00:00", "2026-12-11T00:00")          # 后面几问查的是另一天：查不到那条笔记
+    chat(lh, c, conv, "第几层", cloud=["第二层。"])
+    assert head(lh.env, conv, 2)["outgoing"]["history"] == [1] and head(lh.env, conv, 2)["found"] == [] and WORD in str(lh.cloud.bodies[-1])
+
+
+def test_a_turn_that_used_what_was_erased_is_not_history_any_more(lh, env):       # noqa: F811
+    """不带 --turns 删了那条笔记：用过它的那一轮、看着那一轮写的后面一轮，都不再放进发给云端的历史，改写问题的那一步也看不见；删了以后问的照常带。
+    删的是没用到的一条：照常带。本机答的时候照旧看得到。"""
+    c, conv = lh.client(), uid()
+    two_turns(lh, c, conv)
+    something_else(env)
+    chat(lh, c, conv, "左边还是右边", cloud=["左边。"])
+    assert head(env, conv, 3)["outgoing"]["history"] == [1, 2]
+    assert forget_notes(env, 1)["turns"]["erased"] is False
+    chat(lh, c, conv, "现在几点", cloud=["三点。"])
+    assert head(env, conv, 4)["outgoing"]["history"] == [] and WORD not in str(lh.cloud.bodies[-1]) and "第二层" not in str(lh.cloud.bodies[-1])
+    assert WORD not in lh.local.asked("改写")[-1] and WORD in lh.local.asked("定下怎么查")[-1]
+    chat(lh, c, conv, "那几号了", cloud=["二十三号。"])
+    assert head(env, conv, 5)["outgoing"]["history"] == [4]
+
+
+def test_erased_while_the_next_turn_is_on_its_way_out(lh, env, monkeypatch):       # noqa: F811
+    """问题改写完了、还没发出去，前面一轮用过的那条笔记删了：改写的问题里可能有它，停下，什么都不发、不写。"""
+    c, conv = lh.client(), uid()
+    two_turns(lh, c, conv)
+    first_erase(monkeypatch, gateway.Gateway, "_send_off", lambda: forget_notes(env, 1))
+    lh.local.prepare = {"materials": [], "question": "港口的柜子左边还是右边", "entities": []}
+    assert follow(c.send(conv, uid(), "左边还是右边"))["end"]["error"] == "erased"
+    assert lh.cloud.calls == 2 and gone(env, conv, 3)
+
+
+@pytest.mark.parametrize("when", ["点以前", "名字查完、还没发"])
+def test_a_kept_turn_written_from_one_that_used_what_was_erased(lh, env, monkeypatch, when):   # noqa: F811
+    """留着没发的那一轮自己什么都没查，可它带着的前一轮用过那条笔记：删了笔记，再点就不发。"""
+    c, conv = lh.client(), uid()
+    two_turns(lh, c, conv)
+    chat(lh, c, conv, "我这个月工资到了没")
+    assert head(env, conv, 3)["held"]["history"] == [1, 2]
+    if when == "点以前":
+        forget_notes(env, 1)
+    else:
+        first_erase(monkeypatch, gateway.Gateway, "_resending", lambda: forget_notes(env, 1))
+    lid = card(lh)["learn_id"]
+    c.learn(lid, answer="once")
+    refused(lh, c, conv, 3, lid, gateway.GONE, 2)
 
 
 T1 = datetime.fromisoformat("2026-12-01T00:00:00+00:00")

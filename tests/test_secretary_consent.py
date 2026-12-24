@@ -20,7 +20,7 @@ from test_secretary_proactive import proactive
 
 from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
-from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory
+from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names
 from local_helper.secretary.client import ApiError, follow
 
 WORDS = {"降压药": ("降压药", "健康"), "工资": ("工资", "钱"), "签证": ("签证", "身份和居留")}
@@ -1170,6 +1170,156 @@ def test_he_asks_again_while_a_turn_is_being_answered_again(lh, env):
     lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud")
     assert head(env, conv, 1)["answer"] == "吃到下周三。"
     chat(lh, c, conv, "那几号了", cloud=["二十三号。"])
+
+
+# ───────────── 重答以前，照这一刻的词典再查一遍 ─────────────
+
+def told_by_name(lh, c, conv: str) -> str:
+    """问的话里有一个谁都不认得的名字，只在本机答，全文照原样留着。返回卡片的编号。"""
+    chat(lh, c, conv, "林小满说我的降压药还剩几天")
+    p = head(lh.env, conv, 1)
+    assert "林小满" in p["held"]["messages"][-1]["content"] and p["codes"] == []
+    return card(lh)["learn_id"]
+
+
+def name_him(lh) -> None:
+    """他把这个名字写进词典。"""
+    path = Path(lh.settings.dictionary)
+    path.write_text(path.read_text().replace("- 张三\n", "- 张三\n- 林小满\n"))
+
+
+def codes_of(env, conv: str) -> set[tuple]:
+    """对照表（投影器写的）里这个对话的代号：（代号，真值，第几轮起用的）。"""
+    env.project()
+    with env.pool.connection() as conn:
+        return {(r["code"], r["value"], r["turn"]) for r in conn.execute("SELECT code, value, turn FROM gateway_codes WHERE conversation = %s", (conv,))}
+
+
+def looked_again(monkeypatch, doing) -> None:
+    """重答的时候，照这一刻的词典查完了、还没拿到锁：做一次 doing。"""
+    real, left = gateway.Gateway._masked, [doing]
+
+    def masked(self, *a):
+        out = real(self, *a)
+        if left:
+            left.pop()()
+        return out
+    monkeypatch.setattr(gateway.Gateway, "_masked", masked)
+
+
+@pytest.mark.parametrize("how", ["他写进了词典", "程序判成了隐私", "别的对话里换成过代号"])
+def test_a_name_learned_since_is_replaced_when_it_is_sent(lh, env, how):
+    """留着的全文里有一个名字，当时谁都不认得，后来才认得：点了发，发出去的是代号。下一个号这个对话后面一轮已经用掉了，不会两个人是同一个代号。
+    留底里记的就是真正发出去的那一份，回答换回真名。"""
+    c, conv = lh.client(), uid()
+    lid = told_by_name(lh, c, conv)
+    chat(lh, c, conv, "张三来了吗", cloud=["<人物1>没来。"])
+    if how == "他写进了词典":
+        name_him(lh)
+    elif how == "程序判成了隐私":                        # 记进总账了，还没写进文件
+        names.tend(lh.app)
+        lh.app.write([decisions.record(decisions.NAME, "「林小满」当成你的隐私（人物），发出去以前换成代号", decisions.FOUND, "一个人", by=decisions.MODEL, conversation_id=None,
+                                       detail={"name": "林小满", "verdict": "隐私", "kind": "人物", "count": 2, "days": [], "found": []})], since=None)
+        assert "林小满" not in Path(lh.settings.dictionary).read_text()
+    else:
+        lh.local.answers["改写"] = {"materials": [], "question": "林小满走了吗", "entities": [{"text": "林小满", "type": "人物"}]}
+        lh.cloud.answers.append(["走了。"])
+        assert follow(c.send(uid(), uid(), "林小满走了吗"))["end"]["type"] == "done" and "林小满" not in got_by_cloud(lh)
+        env.project()
+    answered_by_cloud(lh, c, conv, 1, lid, "once", ["<人物2>说还剩三天，<人物1>不知道。"])
+    assert "林小满" not in got_by_cloud(lh) and "<人物2>说我的降压药" in lh.cloud.bodies[-1]["messages"][-1]["content"]
+    p = head(env, conv, 1)
+    assert p["outgoing"]["messages"] == lh.cloud.bodies[-1]["messages"] and "held" not in p
+    assert p["codes"] == [{"code": "<人物2>", "category": "人物", "value": "林小满", "turn": 1}] and [x["code"] for x in p["caught"]] == ["<人物2>"]
+    assert p["answer"] == "林小满说还剩三天，<人物1>不知道。" and p["unknown_codes"] == ["<人物1>"]              # 张三不在发出去的里面：不替它换
+    assert codes_of(env, conv) == {("<人物1>", "张三", 2), ("<人物2>", "林小满", 1)}
+
+
+@pytest.mark.parametrize("bad", ["读不懂", "不在了"])
+def test_nothing_is_sent_again_while_the_dictionary_cannot_be_read(lh, env, monkeypatch, bad):
+    """词典读不了：不知道哪些名字要换，一个字都不发，卡片上写明为什么、能再点。词典好了再点：换成代号发。"""
+    monkeypatch.setattr(names, "tend", lambda app: False)                               # 后台一分钟内会补好文件：这里等到看完才补
+    c, conv = lh.client(), uid()
+    lid = told_by_name(lh, c, conv)
+    name_him(lh)
+    path = Path(lh.settings.dictionary)
+    good = path.read_text()
+    path.unlink() if bad == "不在了" else path.write_text("## 人物\n林小满\n")
+    c.learn(lid, answer="once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
+    p = head(env, conv, 1)
+    assert lh.cloud.calls == 0 and "没做成：词典文件读不了，不知道哪些名字要换成代号，没有发。" in proactive(env, "cloud")[-1]["text"]
+    assert (p["resent"]["state"], p["resent"]["error_code"], p["answered_by"], p["cloud_called"], "held" in p, "outgoing" in p) == ("failed", "dictionary", "local", False, True, False)
+    assert any("没有发（DictionaryError" in x for s in c.turn(conv, 1)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
+    assert learns(env)[0]["status"] == "asked"
+    path.write_text(good)
+    answered_by_cloud(lh, c, conv, 1, lid, "once", ["还剩三天。"])
+    assert "林小满" not in got_by_cloud(lh)
+
+
+@pytest.mark.parametrize("reached", [True, False], ids=["断在半截", "连不上"])
+def test_a_failed_second_answer_keeps_what_was_sent(lh, env, monkeypatch, reached):
+    """换成了代号，云端没答完、或者根本没连上：代号留着，发出去过的那一份也留着，没发出去的不写成发过。再点一次，还是那个代号。"""
+    c, conv = lh.client(), uid()
+    lid = told_by_name(lh, c, conv)
+    name_him(lh)
+    if reached:
+        lh.cloud.answers.append(["<人物1>说", CUT])
+    else:
+        def refuse(*a):
+            raise httpx.ConnectError("refused")
+        monkeypatch.setattr(lh.app.cloud, "stream", refuse)
+    c.learn(lid, answer="once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
+    monkeypatch.undo()
+    p = head(env, conv, 1)
+    assert (p["resent"]["state"], p["cloud_called"], "outgoing" in p) == ("failed", reached, reached) and [x["value"] for x in p["codes"]] == ["林小满"]
+    assert "林小满" not in str(p["held"]) and (not reached or p["outgoing"]["messages"] == lh.cloud.bodies[0]["messages"])
+    answered_by_cloud(lh, c, conv, 1, lid, "once", ["<人物1>说还剩三天。"])
+    assert "林小满" not in got_by_cloud(lh) and head(env, conv, 1)["answer"] == "林小满说还剩三天。" and codes_of(env, conv) == {("<人物1>", "林小满", 1)}
+
+
+@pytest.mark.parametrize("who", ["张三", "林小满"])
+def test_two_turns_at_once_never_share_a_code(lh, env, monkeypatch, who):
+    """重答的那一轮照词典查完了、还没发，他又问了一句，两边各自用了下一个号：先写进总账的留着，后写的换一个号；说的是同一个人，就是同一个号。"""
+    c, conv = lh.client(), uid()
+    lid = told_by_name(lh, c, conv)
+    name_him(lh)
+    looked_again(monkeypatch, lambda: (chat(lh, c, conv, f"{who}来了吗", cloud=["<人物1>没来。"]), lh.cloud.answers.append([f"<人物{n}>说还剩三天。"])))
+    n = 2 if who == "张三" else 1
+    c.learn(lid, answer="once")
+    lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud")
+    assert "<人物1>来了吗" in lh.cloud.bodies[0]["messages"][-1]["content"] and f"<人物{n}>说我的降压药" in lh.cloud.bodies[1]["messages"][-1]["content"]
+    p = head(env, conv, 1)
+    assert "林小满" not in got_by_cloud(lh) and p["outgoing"]["messages"] == lh.cloud.bodies[1]["messages"] and p["answer"] == "林小满说还剩三天。"
+    assert (head(env, conv, 2)["answer"], codes_of(env, conv)) == (f"{who}没来。", {("<人物1>", "张三", 2), ("<人物2>", "林小满", 1)} if n == 2 else {("<人物1>", "林小满", 2)})
+
+
+def test_the_turn_changed_before_it_was_sent(lh, env, monkeypatch):
+    """照这一刻的词典查完、还没拿到锁，这一轮写了新的一版：重新查，发的是新的那一版。"""
+    c, conv = lh.client(), uid()
+    lid = told_by_name(lh, c, conv)
+    name_him(lh)
+
+    def newer() -> None:
+        with env.pool.connection() as conn, conn.transaction():
+            h = ledger.turn_head(conn, conv, 1)
+            h["payload"]["held"]["messages"][-1]["content"] = "林小满说的那几天"
+            ledger.append(conn, env.ctx.blobs, gateway.DEVICE, [ledger.record(gateway.TURN, f"{conv}/1", h["payload"], ledger.ms(h["t_event"]), source=gateway.SOURCE)],
+                          lh.settings.max_batch_bytes)
+    looked_again(monkeypatch, newer)
+    answered_by_cloud(lh, c, conv, 1, lid, "once", ["三天。"])
+    assert lh.cloud.calls == 1 and lh.cloud.bodies[0]["messages"][-1]["content"] == "<人物1>说的那几天"
+
+
+def test_withdrawn_after_the_names_were_looked_at_again(lh, env, monkeypatch):
+    """名字查完、还没发的那一刻收回了：不发。授权是最后一道。"""
+    c, conv = lh.client(), uid()
+    lid = told_by_name(lh, c, conv)
+    looked_again(monkeypatch, lambda: c.set_consent("health", False))
+    c.learn(lid, answer="always")
+    lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
+    assert lh.cloud.calls == 0
 
 
 @pytest.mark.parametrize("broken", [httpx.Response(503, text="busy"), ["吃到", CUT], ["吃到", httpx.ReadError("reset")], ["吃到", {"finish": "length"}], ["吃到", {"finish": "content_filter"}],

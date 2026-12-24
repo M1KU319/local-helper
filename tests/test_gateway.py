@@ -725,12 +725,12 @@ def test_the_background_scan_does_not_ask_for_passwords():
 
 def test_codes_in_the_system_prompt_were_never_sent():
     """系统提示词里举例的代号不算发出去过：这一轮没发 <公司2>，云端照着例子写了，不换回。"""
-    book = Codebook([{"code": "<人物1>", "category": "人物", "value": "张三", "turn": 1}, {"code": "<公司2>", "category": "公司", "value": "盈科资本", "turn": 1}])
+    codes = [{"code": "<人物1>", "category": "人物", "value": "张三", "turn": 1}, {"code": "<公司2>", "category": "公司", "value": "盈科资本", "turn": 1}]
     assert "<公司2>" in gateway.SYSTEM
     messages = [{"role": "system", "content": gateway.SYSTEM}, {"role": "user", "content": "<人物1>在哪?"}]
     here = SimpleNamespace(cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
-    rec, answer = {"usage": {}}, []
-    list(gateway.Gateway._stream(here, book, messages, rec, [], answer, {}, gateway._Clock(), None))
+    rec, answer = {"usage": {}, "codes": codes, "outgoing": {"messages": messages}}, []
+    list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None))
     assert "".join(answer) == "张三在<公司2>。" and rec["unknown_codes"] == ["<公司2>"]
 
 

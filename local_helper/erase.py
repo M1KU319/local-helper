@@ -1855,12 +1855,12 @@ def text(rep: dict) -> str:
         t, kept = rep["turns"], rep["scrubbed"]
         if kept:
             which = "带着这一条的问答" if "memory" in sc else "改过、问过从这里建的提醒，或者带着从这里记下的事的问答"
-            out.append(f"{which}：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写进备注、发出去的全文里的那几行擦掉；"
-                       "你说的话和回答不动，要连它们一起删：" + ("加 --turns" if "turns" in sc else "删那个对话"))
+            out.append(f"{which}：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写进备注、发出去的全文里的那几行擦掉，以后不再当历史发给云端；"
+                       "你说的话、改写过的问题（发出去的那条里也有）、回答不动，里面要是提到了它也不擦，要连它们一起删：" + ("加 --turns" if "turns" in sc else "删那个对话"))
         if "conversation" not in sc:
             out.append(f"引用过这段内容的问答：{t['referencing']} 轮，因此一并删的后面几轮 {t['later']} 轮；"
                        f"引用过的看清单 {t['checks']} 次" + ("（一并删掉）" if t["erased"] else
-                                                     ("（没动；加 --turns 一并删掉）" if t["referencing"] or t["checks"] else "")))
+                                                     ("（没动，以后不再当历史发给云端；加 --turns 一并删掉）" if t["referencing"] or t["checks"] else "")))
     sp = rep["screenpipe"]
     if sp["action"] == "delete-range":
         out.append(f"Screenpipe：{'删了' if done else '会删'} {sp['start']} 到 {sp['end']} 的记录和本机的 MP4、截图"
