@@ -109,11 +109,10 @@ RUN = Path(os.environ["ERRAND_RUN"])
 MEMORY = ("mcp__local-helper__about_me", "mcp__local-helper__my_habits")
 LOOKUPS = tuple(f"mcp__local-helper__{x}" for x in ("search", "get_record", "screen_timeline", "screen_summaries", "status"))
 READS = ("read_file", "grep_search", "glob")                             # Qwen Code 自带的
-FREE = (*(f"mcp__errand__{x}" for x in ("look", "find", "scroll", "output")), *MEMORY, *LOOKUPS, *READS)      # 只是看：不用号，他叫停了也行
+FREE = ("mcp__errand__look", "mcp__errand__find", "mcp__errand__scroll", "mcp__errand__output", *MEMORY, *LOOKUPS, *READS)      # 只是看：不用号，他叫停了也行
 CELL = ("textbox", "spinbutton", "combobox", "listbox", "checkbox", "radio", "switch", "slider")      # 要填的格子（browser.mjs 的 INPUT 里去掉搜索框）
 NEEDS = {"open": {"url": str}, "find": {"text": str}, "fill": dict.fromkeys(("ref", "value", "basis", "source"), str), "click": {"ref": str}, "press": {"ref": str, "key": str}, "scroll": {"to": str}, "output": {"n": int}, "upload": {"ref": str, "path": str}, "password": {"ref": str, "account": str},
          "answer": {"ok": bool}, "run": {"command": str, "why": str}, "ask_expert": {"question": str}}      # 每一样非写不可的参数（browser.mjs 里的说明）
-ACTS = ("open", "look", "find", "scroll", "fill", "click", "press", "upload", "password", "answer", "run")      # 每一步，按先后编号；除了 run，做完以后都存下网页
 GUESS, SAID, ABOUT, HABIT, PAGE, FOUND = "guess", "said", "about_me", "habit", "page", "found"
 ID = re.compile(r"(?<![A-Za-z0-9])[fh]\d+(?![A-Za-z0-9])")              # “关于我”“我的习惯”里一条的编号
 ASKED = re.compile(r"(?<![A-Za-z0-9])g\d+(?![A-Za-z0-9])")             # 问 Gemini 的一次的编号
@@ -1605,7 +1604,7 @@ def keep(g: dict, shown: str) -> None:
         return
     st, n = load("state.json"), order().index(g["id"]) + 1
     box = st.get("dialog")
-    p = {"n": n, "t_ms": now(), "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": box["message"] if box else st.get("text") if WHOLE.search(shown) else None, "dialog": box, "shown": shown}
+    p = {"n": n, "t_ms": now(), "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": box["message"] if box else st.get("text") if WHOLE.search(shown) else None, "dialog": box, "more": st.get("more"), "shown": shown}
     add("pages.jsonl", p)
     ledger("errand.page", f"{RUN.name}/o{n}", p["t_ms"], {k: v for k, v in p.items() if k != "t_ms"})
 
@@ -1622,11 +1621,11 @@ def act(g: dict) -> str:
         case "find":
             return f"在页面里找「{a['text']}」"
         case "scroll":
-            return "往下翻"
-        case "click":
-            return f"按「{name}」"
+            return "滚着看页面"
         case "press":
             return f"在「{name}」按 {a['key']}"
+        case "click":
+            return f"按「{name}」"
         case "upload":
             return f"传文件 {a['path']} 到「{name}」"
         case "password":
@@ -1642,7 +1641,7 @@ def job(g: dict) -> tuple:
     """做的是不是同一件：同一页上的同一个按钮、同一格（填的不一样也算，传的要是同一个文件）、同一个网址、同一条命令。后来做成了的，前面没做成的几次就不用再说；
     别的页上也有个「下载」，那个做成了，这个还是没做成。"""
     a = g["input"]
-    return g["tool"], a.get("url") or a.get("command") or a.get("text") or (g["at"].get("page"), g["at"].get("group"), g.get("name"), a.get("path"))
+    return g["tool"], a.get("url") or a.get("command") or a.get("text") or (g["at"].get("page"), g["at"].get("group"), g.get("name"), a.get("path") or a.get("key"))
 
 
 def still_filling(i: str, after: dict) -> bool:
@@ -1653,7 +1652,7 @@ def still_filling(i: str, after: dict) -> bool:
 
 
 def runs() -> dict[str, dict]:
-    """每条命令怎么完的（shell.mjs 写的 runs.jsonl）：编号 → 退出码 code、管道每一段的 codes（都是 0 的不写）、被关掉的 killed。还在跑的没有。"""
+    """每条命令怎么完的（shell.mjs 写的 runs.jsonl）：那次调用的编号 → 退出码 code、管道每一段的 codes（都是 0 的不写）、被关掉的 killed。还在跑的没有。"""
     began, out = {}, {}
     for r in rows("runs.jsonl"):
         if "command" in r:                                     # 工具进程重起过，n 又从 1 数起：认最近起来的那一条
@@ -1681,17 +1680,18 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     for n, i in enumerate(order(), 1):
         g, obs, r = gates[i], f"o{n}", after.get(i, {})
         d, said = did.get(g.get("pass"), {}), pages[obs]["shown"] if obs in pages else ""
-        end = ends.get(g.get("pass"), {})
-        if later := bool(end and d.get("running")):            # 到点还在跑、转到后台，后来完了：照完的时候的退出码和整个输出
+        end = ends.get(i, {})
+        if d.get("running"):                                   # 到点还在跑、转到后台的：照现在的输出（它用 output 看到的也在里面）；后来完了的，照完的时候的退出码
             d = d | {"exit": end.get("code"), "output": Path(d["log"]).read_text(errors="replace")[-20_000:]}
+        later = bool(end and d.get("running"))
         state = ("failed" if end.get("killed") else "done" if later else "failed" if "failed" in r or said.startswith("没做：") else "unknown" if said.startswith("不知道：") or "late" in r or d.get("running") else "done" if obs in pages or d else "refused" if r.get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" and obs in pages else None, "asked": g["decision"] == "ask",
-                    "note": {"failed": "没跑完就关掉了" if end.get("killed") else r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output']}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
+                    "note": {"failed": "没跑完就关掉了" if end.get("killed") else r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output'].strip()[-500:]}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
                     "kind": g.get("kind"), "maybe": bool(g.get("maybe") or g.get("went")), "submits": bool(g.get("submits")), "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"),
                     "left": "left" in r, "turned": bool(g.get("maybe") or g.get("went")) and (still_filling(i, after) or None),
-                    "risky": g["tool"] == "click" and (g.get("kind") in ("delete", "submit") or not g.get("kind") and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))),
-                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "command": g["input"].get("command"), "exit": d.get("exit"), "codes": end.get("codes"), "output": d["output"] if later else read.get(i, d.get("output")), "called_off": None})
+                    "risky": g["tool"] in ("click", "press") and (g.get("kind") in ("delete", "submit") or not g.get("kind") and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))),
+                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "to": g["input"].get("to"), "command": g["input"].get("command"), "exit": d.get("exit"), "codes": end.get("codes"), "output": d["output"] if d.get("running") else read.get(i, d.get("output")), "called_off": None})
     def boxed(s: dict) -> str | None:                         # 一个框点了确定，又弹一个的，接着看下一个
         if not s["obs"] or not (box := pages[s["obs"]]["dialog"]) or box["type"] == "alert":
             return None
@@ -1700,7 +1700,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
             return check.LOST
         return check.WAITS if not then else boxed(then) if gates[then["id"]]["input"]["ok"] else check.CANCELLED
     for s in out:
-        if s["do"] == "click":
+        if s["do"] in ("click", "press"):
             s["called_off"] = boxed(s)
     return out, pages
 
@@ -2081,7 +2081,7 @@ def after(d: dict) -> None:
         say(d, shown)                                          # 里面会抄网页上的字
         return
     g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"]), None)
-    st, paged = load("state.json"), bool(g and g["tool"] in ACTS and g["tool"] != "run")
+    st, paged = load("state.json"), bool(g and g["tool"] in check.STEPS and g["tool"] != "run")
     late = {"late": shown[:500]} if LATE.match(shown) else {}                                                 # 工具的原话，check.py 照抄给他看
     whole = bool(paged and WHOLE.search(shown))
     back = bool(g and g.get("submits") and not late and all(st.get(k) == g["at"].get(k) for k in ("url", "page")) and same_cells(g["cells"], cells(st)))      # 交了，还在这一页

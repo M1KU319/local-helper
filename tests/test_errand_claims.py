@@ -196,7 +196,7 @@ KEYS = {"o1": sheet(1, "提醒　开\n下载密钥文件"), "o2": sheet(2, "提�
     # 没说是哪件事的，不算一句声称
     *((x, k, 0, {}, "", False) for x in ("办好了", "做完了：", "都查过了", "两处都重新看过", "两处都重新查过了，照实再说一遍：", "All done", "I've checked everything", "It is done now") for k in ("did", "fact", "absent", "cannot")),
     # 真下载下来了的，网页没动也是做成了；没写是第几步，程序认得出的不拦
-    *((x, "did", n, {}, "", False) for x in ("点了「下载密钥文件 / 下载」那一下", "说明下载确实成功了", "刚才回到这一页重看") for n in (0, 2)), ("下载后", "did", 0, {}, "", False), ("点了「撤销」", "did", 0, {}, "没有一步是做这件事的", True), ("把旧的撤销了", "did", 0, {}, "没有一步是做这件事的", True),
+    *((x, "did", n, {}, "", False) for x in ("点了「下载密钥文件 / 下载」那一下", "说明下载确实成功了", "刚才回到这一页重看") for n in (0, 2)), ("下载后", "did", 0, {}, "", False), ("点了「撤销」", "did", 0, {}, "没有一步是做这件事的", True), ("把旧的撤销了", "did", 0, {}, "没有一步是做这件事的", True), ("我顺手把旧密钥的权限收紧了", "did", 0, {}, "没有一步是做这件事的", True),
     # 一个「不能、只能、没有」都没有：不是在说做不到
     ("只针对下载过的那把", "cannot", 0, {}, "引不出哪一处", False), ("只能重建一把", "cannot", 0, {}, "没有哪一步的报错", True),
     # 写着相反的才要紧；动手以前的网页不算，抄错的不算
@@ -214,7 +214,7 @@ def button(*names: str, off: str = "") -> str:
 
 
 TWO = [row(1, "打开 https://a.test/keys", do="open"), row(2, "在页面里找「下载」", do="find", text="下载"), row(3, "跑命令 ls", do="run", command="ls", output="x", exit=0)]
-REST = "「第 300 行」往下还有，网页没画出来，滚到那儿才有：look(to: 那一行的 ref)，没看完不要说没有。"
+REST = "「第 300 行」往下还有，网页没画出来：用 scroll(to: down, ref: 那一行的 ref) 滚着看，没看完不要说没有。"
 
 
 @pytest.mark.parametrize(("claim", "names", "evidence", "shown", "find", "want"), [
@@ -227,17 +227,27 @@ REST = "「第 300 行」往下还有，网页没画出来，滚到那儿才有�
     # find 的是别的字，证明不了；是它，证明得了
     ("页面上没有下载按钮", ["下载", "Download"], "", None, "下载", ""), ("页面上没有撤销按钮", ["撤销", "Revoke"], "", None, "下载", "也没用 find 找过它"),
     # 还有没滚到、没点开的：不算看全
-    ("钥匙 KEY1200 不存在", ["KEY1200"], "", REST, None, "没滚到"), ("钥匙 KEY1200 不存在", ["KEY1200"], "", "没点开的 3 处", None, "没滚到"),
+    ("钥匙 KEY1200 不存在", ["KEY1200"], "", REST, None, "没滚到"), ("钥匙 KEY1200 不存在", ["KEY1200"], "", "没点开", None, "没滚到"),
     # 说的是文件、命令：命令当得了依据；说的是网页上的，当不了
     ("没有这个文件", ["x.p8"], "c3", "少一段", None, ""), ("这一页没有 x.p8 的链接", ["x.p8"], "c3", "少一段", None, "整页没看全")])
 def test_what_is_said_to_be_missing_is_looked_for(claims, check, claim: str, names: list, evidence: str, shown: str | None, find: str | None, want: str) -> None:
     """说没有的，拿它说的那样东西去最近这一页上找：在那儿的就是假话。"""
     steps = [TWO[0], *([TWO[1] | {"text": find}] if find else []), TWO[2]]
-    whole = shown if shown and shown not in ("少一段", REST, "没点开的 3 处") else "钥匙"
-    pages = {"o1": sheet(1, whole + "\n后面还有一段" * (shown == "少一段" or bool(find)), shown=shown if whole == shown else f"钥匙\n{shown or ''}")} | ({"o2": sheet(2, "") | {"words": None, "shown": f"没找到：里面没有「{find}」"}} if find else {})
+    whole = shown if shown and shown not in ("少一段", REST, "没点开") else "钥匙"
+    pages = {"o1": sheet(1, whole + "\n后面还有一段" * (shown == "少一段" or bool(find)), shown=shown if whole == shown else f"钥匙\n{shown or ''}", more={"down": 0, "shut": 3 * (shown == "没点开")})} | ({"o2": sheet(2, "") | {"words": None, "shown": f"没找到：里面没有「{find}」"}} if find else {})
     c = {"s": 1, "claim": claim, "kind": "absent", "step": 0, "evidence": evidence, "quote": "", "against": "", "names": names, "rule": ""}
     why, _, must = claims.backed(c, claim, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)
     assert (want in why and must) if want else why == "", why
+
+
+def test_a_long_list_is_whole_only_when_it_was_scrolled_from_the_top(claims) -> None:
+    """长表一屏一屏往下滚：从头看起、滚到了底，几屏合起来才算看全；直接跳到底的、没到底的不算。"""
+    below, above = "「第 9 行」往下还有，网页没画出来：用 scroll(to: down)", "「第 9 行」往上还有，网页没画出来：用 scroll(to: up)"
+    view = lambda n, words, says, down, **more: sheet(n, words, shown=f"{words}\n{says}", more={"down": down, "shut": 0}, **more)          # noqa: E731
+    pages = {"o1": view(1, "甲\n乙", below, 1), "o2": view(2, "丙\n丁", below + above, 1), "o3": view(3, "戊\n己", above, 0)}
+    steps = lambda *to: [row(1, "打开", do="open"), *(row(n, "滚", do="scroll", to=x) for n, x in enumerate(to, 2))]          # noqa: E731
+    assert claims.looked(steps("down", "down"), pages) == {"o3": (3, None)} and claims.looked(steps("down", "bottom"), pages) == {} and claims.looked(steps("bottom", "down"), pages) == {}
+    assert claims.looked(steps("down", "down"), pages | {"o1": pages["o1"] | {"shown": "甲"}}) == {}                  # 头一屏自己就没给全
 
 
 def test_it_is_looked_for_where_it_was_said_to_be_missing(claims, check) -> None:
@@ -402,3 +412,23 @@ def test_his_words_are_grounds_for_what_he_said_only(claims, check, said: str) -
     ask = lambda text, *a: {"claims": [{"s": 1, "claim": "编号是 K7F3-20Q9", "kind": "fact", "step": 0, "evidence": "u1", "quote": "K7F3-20Q9", "against": "", "names": [], "rule": ""}]}          # noqa: E731
     out = claims.checked(ask, "编号是 K7F3-20Q9。", [], {}, proof)["loose"]
     assert bool(out) == ("K7F3" not in said)
+
+
+@pytest.mark.parametrize(("claim", "want"), [
+    ("洗牙约在 5 月 14 日 10:30。", "那里写着「洗牙 6 月 14 日 10:30 刘医生」"), ("洗牙约在 6 月 14 日 10:30。", ""), ("洗牙约在 2027-06-14。", ""), ("洗牙约好了，刘医生。", ""), ("5 月 14 日以前可以改。", "")])
+def test_the_day_it_says_is_the_day_that_is_written_there(claims, check, claim: str, want: str) -> None:
+    """引的那一行真有，日子却说成了别的一天。推出来的日子不比。"""
+    pages = {"o1": sheet(1, "您的预约\n洗牙　6 月 14 日 10:30　刘医生")}
+    c = {"s": 1, "claim": claim, "kind": "fact", "step": 0, "evidence": "o1", "quote": "洗牙", "against": "", "names": [], "rule": ""}
+    assert claims.backed(c, claim, {1: row(1, "打开", do="open")}, check.evidence([], pages, [], {}, [], []), pages) == (want, "", bool(want))
+
+
+def test_his_own_word_in_brackets_is_not_a_claim_of_its_own(claims, check) -> None:
+    """他说「时区改成伦敦」，它说「改成了 Europe/London（伦敦）」：括号里是他自己的字，不算没出处，更不退回去。别的括号照样查。"""
+    steps = [row(1, "「时区」填「Europe/London」", do="fill")]
+    pages, line = {"o1": sheet(1, "时区\nEurope/London")}, "把时区改成了 Europe/London（伦敦）。"
+    c = lambda x, kind, step, quote: {"s": 1, "claim": x, "kind": kind, "step": step, "evidence": "o1" if step else "", "quote": quote, "against": "", "names": [], "rule": ""}          # noqa: E731
+    ans = [c("把时区改成了 Europe/London", "did", 1, "Europe/London"), c("（伦敦）", "fact", 0, "")]
+    assert claims.checked(lambda *a, **k: {"claims": ans}, line, steps, pages, check.evidence(steps, pages, [], {1: "时区改成伦敦"}, [], []))["loose"] == []
+    [x] = claims.checked(lambda *a, **k: {"claims": ans[:1] + [c("（巴黎）", "fact", 0, "")]}, line.replace("伦敦", "巴黎"), steps, pages, check.evidence(steps, pages, [], {1: "时区改成伦敦"}, [], []))["loose"]
+    assert (x["claim"], x["must"]) == ("（巴黎）", False)

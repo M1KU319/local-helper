@@ -708,7 +708,7 @@ def test_filling_by_what_gemini_said(his) -> None:
     fill = lambda ref, value, source: his.pre("fill", {"ref": ref, "value": value, "basis": "guess", "source": source})      # noqa: E731
     say, why = fill("e2", "李秀英", "g1 这么说的")
     assert say == "deny" and "只有用户知道" in why and "Gemini 说的也不算" in why
-    assert fill("e3", "谢谢", "g1 说写上")[0] == "deny" and fill("e1", "Standard Visitor", "g2 说的")[1].startswith("没做：没有 g2 这次回答。（只提醒这一次")
+    assert fill("e3", "谢谢", "g1 说写上")[0] == "deny" and fill("e1", "Standard Visitor", "g2 说的")[1].startswith("没做：没有 g2 这次回答。")
     say, asked = his.pre("click", {"ref": "e9"})
     assert say == "ask" and "我猜的 2 处：\n  · Visit type：Standard Visitor（照 Gemini 的说法：g1：探亲、别人付机票都选 Standard Visitor）\n  · 称谓：Mr（照 Gemini 的说法：f2 写着男，g1 说称谓写 Mr）" in asked
     step = next(r["payload"] for r in Inbox.got if r["kind"] == "errand.step" and r["payload"].get("value") == "Standard Visitor")

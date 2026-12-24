@@ -59,6 +59,7 @@ BLOCK = 1_500                        # 一块多少字
 SHOWN = 3                            # 没找到依据的话，给他看几句
 STEPS = ("open", "look", "find", "scroll", "fill", "click", "press", "upload", "password", "answer", "run")      # 编号的几样，按先后：第几个就是第几步
 SEES = ("open", "look", "find", "scroll")      # 只是看，什么都没动
+PRESSES = ("click", "press", "answer")          # 按下去的：点按钮、在格子里按键、点网页弹的框
 HANDS = ("submit", "send", "register", "pay")          # 按下去就是交上去的几类（gate.py 认的 kind）
 WAITS, CANCELLED, LOST = "网页弹出框来问，还没点", "网页弹出框来问，点的是取消", "弹框以前点的那一下没点上"      # 按了以后网页要他再点一次「确定」的，没点确定那一下就不算（steps 的 called_off）；LOST 照 browser.mjs 的原话认
 PICTURE = "看过图，上面的字程序读不到："          # 查到的里面，图、扫描件的那一条（evidence 的 k 几）
@@ -537,7 +538,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     numbered = lambda p: number_on(p, his, flat("\n".join(q["words"] for q in order if q["words"] and q["n"] < p["n"])))[0]          # noqa: E731
     handed = lambda s: (s["turned"] is False or not (p := pages.get(s["obs"])) or not p["words"]          # noqa: E731
                         or bool(said_in(fresh(p, order, s)) or s["turned"] is None and numbered(p)))
-    clicks = [s for s in steps if s["do"] in ("click", "answer") and not s["site"] and not s["called_off"]]
+    clicks = [s for s in steps if s["do"] in PRESSES and not s["site"] and not s["called_off"]]
     hands = lambda s: s["kind"] in HANDS or s["maybe"]          # noqa: E731
     news = lambda s: bool((p := pages.get(s["obs"])) and p["words"] and said_in(fresh(p, order, s)))          # noqa: E731
     pressed = [s for s in clicks if s["state"] in ("done", "unknown") and (handed(s) if hands(s) else s["submits"] and news(s))]
@@ -586,7 +587,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
         if s["n"] <= sure["n"] or s["do"] in SEES or s["state"] not in ("done", "unknown") or s["called_off"] == CANCELLED:
             continue
         p = pages.get(s["obs"]) if s["obs"] else None
-        how = f"网页弹了一个框（「{p['dialog']['message'][:80]}」）" if p and p["dialog"] else ("网页一直没回话" if s["do"] == "click" else "做没做成不知道") if s["state"] == "unknown" else None
+        how = f"网页弹了一个框（「{p['dialog']['message'][:80]}」）" if p and p["dialog"] else ("网页一直没回话" if s["do"] in PRESSES[:2] else "做没做成不知道") if s["state"] == "unknown" else None
         if s["risky"] and not s["called_off"] and not (s["kind"] in HANDS and (news(s) or p and p["words"] and said_in(p["words"]) and numbered(p))):          # 又交了一份、网页也说交上了的（字一样的，编号是新的），不是把前面那份撤了
             got["risky"].append(f"交完以后第 {s['n']} 步{s['what']}，按了改不回" + (f"，{how}" if how else "") + "，你看一眼还算不算交上了")
         elif how:
@@ -629,7 +630,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, UNMET, f"o{draft['n']} 上写着：{next(x for x in clean(draft['words']) if DRAFT.search(x))[:80]}（存成了草稿，没交）")
                 elif any(said_in(p["words"] or "") for p in pages.values()):
                     set_(r, UNKNOWN, "没按过交表的按钮，网页上却像是交上了")
-                elif stopped := [s for s in steps if s["do"] in ("click", "answer") and hands(s) and not s["site"] and (s["called_off"] or s["state"] not in ("done", "unknown"))]:
+                elif stopped := [s for s in steps if s["do"] in PRESSES and hands(s) and not s["site"] and (s["called_off"] or s["state"] not in ("done", "unknown"))]:
                     s = stopped[-1]
                     set_(r, UNMET, f"第 {s['n']} 步{s['what']}，" + (s["called_off"] or "停下来问你，你没点头" * (s["state"] == "refused") or "没做成" + f"：{brief(s['note'])}" * bool(s["note"])))
                 else:
