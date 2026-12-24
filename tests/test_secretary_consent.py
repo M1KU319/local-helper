@@ -323,7 +323,8 @@ def test_what_he_wrote_a_moment_ago_counts(lh, env, later):
     later()
     assert grants(lh)["health"] is None
     chat(lh, c, uid(), "降压药还剩几天")
-    assert lh.cloud.calls == 0 and len(learns(env)) == 1
+    lh.wait(lambda: len(learns(env)) == 1)                       # 那一问是答完以后写的
+    assert lh.cloud.calls == 0
 
 
 def test_a_grant_that_is_old_history_waits_too(lh, env, later):
