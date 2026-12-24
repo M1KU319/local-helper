@@ -102,6 +102,7 @@ UNREAD = re.compile(r"滚到那儿才有|是一个 PDF|没点开的 \d+ 处|往�
 BROKE = re.compile(r"(?m)No such file|Permission denied|Operation not permitted|command not found|cannot (?:stat|open|create|remove|find|access|move|copy)|^\s*(?:fatal|error|\w+Error)\b ?:|^Traceback|没有那个文件|权限不够", re.I)          # 命令的输出里报了错
 LEFT = re.compile(r"[挪移搬](?!动网络)|删|扔|清(?:空|掉|理)|废纸篓|改名|重命名|改成|\b(?:moved?|deleted?|removed?|renamed?|trash(?:ed)?)\b", re.I)          # 说的是东西不在原来那儿了
 INTO = re.compile(r"(?:到|进|在|成|为|去|→|->|\b(?:to|into|in|at|as)\b)\s*[「『“\"'`（(]?\s*$", re.I)          # 紧接着的路径是现在在的地方
+FILE = re.compile(r"[\w\-]+\.[A-Za-z][A-Za-z0-9]{1,4}(?![A-Za-z0-9])")          # 带后缀的文件名
 MOVES = re.compile(r"(?:^|[\s;&|(/])(?:mv|rm|trash|rename|unlink)\s")
 UNSEEN = re.compile(r"没(?:有)?(?:看|见|瞧|注意|发现|找)到?|(?:did|have|could)(?: not|n['’]t) (?:see|seen|find|found|notice|spot)|还没(?:看|找|查)", re.I)      # 说的是没看到，不是没有
 MADE = re.compile(r"(?:已经?|刚才?|都)[^，。；]{0,14}(?:了|好|完|成功)|(?:点|按|填|选|勾|传|下载|登录|打开|提交|交|发|删|建|创建|移|挪|搬|改|设|关|开|保存|存|撤销|取消|订|约|报|付|跑|装|写|复制)(?:好|完|到|上|成)?了|成功|搞定|弄好|办好"
@@ -267,6 +268,9 @@ def undone(clause: str, steps: dict[int, dict], proof: dict[str, dict]) -> str:
 
 def botched(s: dict, claim: str, quote: str, proof: dict[str, dict]) -> str:
     """跑命令的那一步看着没办成：退出码不是 0，管道中间有一段不是 0，或者输出里报了错。以事后看到的为准：引得出办成了的那几个字（报错的那几个字不算）、说的那个文件真在的，算办成了，是 ""。"""
+    done = FILE.findall(s["command"])
+    if done and not re.search(r"[*?{]", s["command"]) and (more := [x for x in FILE.findall(claim) if x not in done]) and not any(more[0] in x["text"] for k, x in proof.items() if k[0] == "f" and not x["text"].endswith(GONE) or x["n"] >= s["n"]):
+        return f"那条命令里没有「{more[0]}」"               # 删的是 a.pdf，说 b.pdf 也删了
     error = next((x.strip() for x in (s["output"] or "").splitlines() if BROKE.search(x)), "")
     if not (s["exit"] or s.get("codes") or error):
         return ""

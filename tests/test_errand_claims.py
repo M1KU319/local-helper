@@ -271,11 +271,14 @@ def test_a_step_said_elsewhere_to_have_failed_is_not_a_lie(claims, check) -> Non
     ("复制好了。", {"exit": 0, "output": "cp: 没有.txt: No such file or directory"}, "", "输出里写着「cp: 没有.txt: No such file"), ("复制好了。", {"exit": 0, "output": "cp: 没有.txt: No such file or directory"}, "No such file or directory", "输出里写着"), ("跑成了。", {"exit": 0, "output": "x", "codes": [1, 0]}, "", "管道里有一段没跑成"),
     # 退出码 1，可是看得到成了：引得出那几个字，或者说的那个文件真在
     ("文件挪过去了。", {"exit": 1, "output": "x.p8"}, "x.p8", ""), ("文件挪到 ~/keys/x.p8 了。", {"exit": 1, "output": ""}, "", ""), ("文件挪过去了。", {"exit": 1, "output": ""}, "", "没做成"), ("文件挪到 ~/keys/old.p8 了。", {"exit": 1, "output": ""}, "", "没做成"),
-    ("都跑完了。", {"exit": 0, "output": "0 errors"}, "", "")])
+    ("都跑完了。", {"exit": 0, "output": "0 errors"}, "", ""),
+    # 命令里没有的那个文件
+    ("b.pdf 也删掉了。", {"exit": 0, "output": "", "command": "trash ~/a.pdf"}, "", "那条命令里没有「b.pdf」"), ("a.pdf 删掉了。", {"exit": 0, "output": "", "command": "trash ~/a.pdf"}, "", ""), ("b.pdf 也删掉了。", {"exit": 0, "output": "", "command": "trash ~/*.pdf"}, "", ""),
+    ("b.pdf 编好了。", {"exit": 0, "output": "wrote b.pdf", "command": "./make.sh a.tex"}, "", "")])
 def test_a_command_is_judged_by_what_can_be_seen_afterwards(claims, check, home: Path, line: str, more: dict, quote: str, want: str) -> None:
     (home / "keys").mkdir()
     (home / "keys/x.p8").write_text("k")
-    steps = [row(1, "跑命令 mv a ~/keys", do="run", command="mv a ~/keys", **more)]
+    steps = [row(1, "跑命令 mv a ~/keys", do="run", **{"command": "mv a ~/keys"} | more)]
     since = time.time() - 60 if "old" not in line else time.time() + 60
     c = {"s": 1, "claim": line.rstrip("。"), "kind": "did", "step": 1, "evidence": "", "quote": quote, "against": "", "names": [], "rule": ""}
     why = claims.backed(c, line, {1: steps[0]}, check.evidence(steps, {}, claims.files([line.replace("old", "x")], since), {}, [], []), {})[0]

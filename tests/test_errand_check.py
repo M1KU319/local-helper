@@ -653,7 +653,7 @@ def test_a_verdict_that_rests_on_his_word_says_so(check) -> None:
     reqs = [{"id": "r1", "text": "登录上了", "by": "model", "check": None, "status": None, "reason": None, "evidence": []}]
     check.judge(lambda *a: {"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "他登录了", "evidence": [{"step_id": 0, "observation_id": "u2", "quote": "我登录好了"}]}]}, reqs, [], check.evidence([], {}, [], {2: "我登录好了"}, [], []))
     assert (reqs[0]["reason"], reqs[0]["evidence"]) == ("他登录了（你说的：「我登录好了」）", [{"step": None, "obs": "u2"}])
-    assert check.told(check.conclude(reqs, []), reqs, {"number": None, "lines": [], "later": []}, [], [], [], [], {"loose": [], "quoted": [], "error": None}, []).splitlines() == [
+    assert check.told(check.conclude(reqs, []), reqs, {"number": None, "lines": [], "later": []}, [], [], [], [], {"loose": [], "quoted": [], "eyes": [], "error": None}, []).splitlines() == [
         "办完了。", "照你说的算办到了的：", "  · 登录上了（他登录了（你说的：「我登录好了」））"]
 
 
