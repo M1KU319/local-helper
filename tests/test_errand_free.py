@@ -517,12 +517,12 @@ def test_the_wifi_password_is_not_written_down(run: Run) -> None:  # noqa: F811
 # 编的密钥拆开写：连着写的，git 的检查会当成真的
 KEYS = ["sk_" + "live_4eC39HqLyjWDarjtT1zdp7dc", "ghp_" + "k7Qm2Xv9Lr4Tz8Wb1Nc6Yd3Hf5Jg0PsAeUoI", "sk-" + "a81f0c7d5e3b42968f7a1c0d2e4b6f83", "lh_" + "Qm2Xv9Lr4Tz8Wb1Nc6Yd3Hf5",
         "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQEFAASC"]
-NAMED = [("postgres://u:p@h/db", "postgres://u:〔密码〕@h/db"), ("redis://:ab@cd@h", "redis://:〔密码〕@h"), ("https://a.test/?password=Kx7#pQ9zLm&next=/home", "https://a.test/?password=〔密码〕&next=/home"),
+NAMED = [("postgres://u:p@h/db", "postgres://u:〔密码〕@h/db"), ("redis://:ab@cd@h", "redis://:〔密码〕@h"), ("https://lu:Mango!tree88@git.test/x", "https://lu:〔密码〕@git.test/x"), ("https://a.test/?password=Kx7#pQ9zLm&next=/home", "https://a.test/?password=〔密码〕&next=/home"),
          ('{"password": "Kx7#pQ9zLm", "n": 3}', '{"password": "〔密码〕", "n": 3}'), ('{\\"api_key\\": \\"a8f3k2m9x7q1w5e4\\"}', '{\\"api_key\\": \\"〔密码〕\\"}'), ("x --password Kx7#pQ9zLm --port 5432", "x --password 〔密码〕 --port 5432"),
          ("Authorization: Bearer a8f3k2m9x7q1w5e4r6", "Authorization: Bearer 〔密码〕"), ("密钥是 a8f3k2m9x7q1w5e4，别丢", "密钥是 〔密码〕，别丢"), ("curl -u li:Kx7pQ9z https://a.test/", "curl -u 〔密码〕 https://a.test/")]
 PLAIN = ["密钥编号 P4XT7Q2LMA", "密钥编号：P4XT7Q2LMA", "密钥编号是 P4XT7Q2LMA", "密钥 · Cobalt 开发者平台", '- button "撤销此密钥" [ref=e5]', '- textbox "密码" [ref=e12][必填]', "password: [ref=e12]", "API key ID: AKQ83JF72LQP0XW4", '"token_id": "8f14e45fceea167a5a36dedd4bea2543"',
          "密码：请输入密码", "密码: 手机验证", "password: required", "Password reset link sent", "token=2026-12-24T14:05", "max_tokens: 4096", "密钥 创建于 2026-12-24，最近使用 3 天前", "验证码 482913", "提交 9df5fc5d1c0a895d4377a07303d8d2d58e38b19", "basic plan2026 for all teams",
-         "https://a.test:8080/x@y", "单号 KF-20418-2026-1224"]
+         "http://dev.localhost:58359（zhiyao.lu@example.com）", "http://dev.localhost:58359(zhiyao.lu@example.com)", "http://dev.localhost:58359，zhiyao.lu@example.com", "http://dev.localhost:58359,zhiyao.lu@example.com", "http://dev.localhost:58359 zhiyao.lu@example.com", "https://a.test:8080/x@y", "单号 KF-20418-2026-1224"]
 
 
 def test_only_what_looks_like_a_key_is_masked(gate) -> None:  # noqa: F811
