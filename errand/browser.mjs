@@ -12,7 +12,6 @@
 //           名字一样的几格（两位旅客两个「姓名」）各是各的，nth 是写给人看的「（第 2 个）」，照页上的先后；删掉一行，后面的往前顶
 //   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）；gone：那一行后来被网页删掉了
 //   terms   这一页上说钱的句子，最多 40 句：带钱数的、合计金额、不退不改、会扣款、自动续费的（倒计时的数字换成「…」）；说总数、扣款、不退的在前，再照离按钮远近
-//   more    还没看到的：down 能往下滚的几处，shut 没点开的几处
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
 //   dialog  网页弹着的框（alert、confirm、prompt、要离开这一页），没有是 null
 // 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
@@ -290,7 +289,7 @@ const address = (u) => whole(u, ADDRESS), brief = (s) => whole(s, 60);
 const LOAD = 15000, PRESS = 5000, SETTLE = 500;                     // 从开始点算，最多等网页多久；在网页上动的那一下自己最多多久；填完以后，给网页多久自己动
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 let agent, browser, tab, view = null, views = [];                   // view：上一眼的整页，见 look；views：最近五眼，新的在前
-const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], more: { down: 0, shut: 0 }, items: {}, seen: {}, filled: [], opened: null, dialog: null };
+const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], items: {}, seen: {}, filled: [], opened: null, dialog: null };
 if (fs.existsSync(RUN + '/state.json')) Object.assign(state, JSON.parse(fs.readFileSync(RUN + '/state.json', 'utf8')), { tab: null, items: {}, opened: null, dialog: null });      // 进程断了重起的：前面填过的、猜过的、见过的格子接着算；编号、标签页是上一个进程的，不要
 const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(hidden(state))); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
 // 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl、did.jsonl 只有这里写
@@ -379,7 +378,7 @@ function remember(i) {        // 把这一格现在的样子记进 seen；单选
   const k = keyOf(i), old = state.seen[k], f = mine(k);
   const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
   if (f?.read === null && value && (value !== f.was || value === f.value)) f.read = value;
-  state.seen[k] = { page: state.page, group: i.group, label: i.label, nth: i.nth, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
+  state.seen[k] = { page: state.page, group: i.group, label: i.label, nth: i.nth, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, box: i.box, look: state.look,
     since: old && old.look >= state.look - 1 ? old.since : state.look, ...(f?.read === null && { blind: true }) };
 }
 
@@ -474,7 +473,7 @@ function diff(was, now, moving = new Set()) {
   return { more, real, ticks: raw.filter((k) => !moving.has(dig(b[k]))), dug: new Set(raw.map((k) => dig(b[k]))) };
 }
 
-// 在网页里跑：人看得到、快照里却没有的，says 一样一句；down 还能往下滚的有几处；shut 没点开的（收着的菜单、没选的标签页、折起来的一段）上面的字。能滚的长块（长表、聊天记录、整页）只画出了一部分的：上面、下面空着两屏以上；字画在图上的；整页是一个 PDF 的
+// 在网页里跑：人看得到、快照里却没有的，says 一样一句；down 页里面能滚的长块、还能往下滚的有几处（整页的不算：快照里有）；shut 没点开的（收着的菜单、没选的标签页、折起来的一段）上面的字。能滚的长块（长表、聊天记录、整页）只画出了一部分的：上面、下面空着两屏以上；字画在图上的；整页是一个 PDF 的
 const unread = sent(function () {
   if (document.contentType === 'application/pdf') return { says: ['这一页是一个 PDF，里面的字这里读不到：用 run 把它下载下来再读。'], down: 0, shut: [] };
   const all = [...nodesOf(document.body)], page = document.scrollingElement, out = [], clean = (s) => whole((s ?? '').replace(/\s+/g, ' ').trim(), 20);
@@ -498,7 +497,7 @@ const unread = sent(function () {
     if (e.scrollHeight - last[0] > 2 * e.clientHeight) say(last, '往下');
     if (first[0] > 2 * e.clientHeight) say(first, '往上');
   }
-  return { says: out, down: boxes.filter((e) => e.scrollTop + e.clientHeight < e.scrollHeight - 2).length, shut };
+  return { says: out, down: boxes.slice(1).filter((e) => e.scrollTop + e.clientHeight < e.scrollHeight - 2).length, shut };
 });
 
 // 看一眼：要等的都等到了，没作废，才一口气改 state。shot：刚取的那一份，不再取
@@ -522,7 +521,7 @@ async function look(now, shot) {
   const inner = new Map(own.filter((f) => f.ref.startsWith('f') && (f.role === 'button' || INPUT.includes(f.role))).map((f) => [/^f\d+/.exec(f.ref)[0], f.ref]));      // 里面有格子、按钮的 iframe（嵌进来的付款框）：它写着的钱也算
   const money = [...new Set([...shot.money, ...(await step(Promise.all([...inner.values()].map((r) => each(r, terms).then((x) => clean(x ?? [])).catch(soft([])))))).flat()])];
   const face = await step(front());
-  Object.assign(state, { url: shot.url, host: new URL(shot.url).hostname, tab: t.id, title: shot.title, page: nameOf(shot), heads: shot.big, front: face, terms: money.slice(0, 40), more: { down: shot.rest.down, shut: shot.rest.shut.length }, look: (state.look ?? 0) + 1, at: Date.now() });
+  Object.assign(state, { url: shot.url, host: new URL(shot.url).hostname, tab: t.id, title: shot.title, page: nameOf(shot), heads: shot.big, front: face, terms: money.slice(0, 40), look: (state.look ?? 0) + 1, at: Date.now() });
   for (const f of own) if (f.d?.type === 'password') guarded.add(`${f.d.doc}|${f.ref}`);
   // 一段字、一格，鼠标移上去又不变成手的，边上的话只留说钱的：一页几千样，每样都抄两百句，关卡读不动
   const near = (f) => { const { d } = f.in ?? f, all = d.pressed ? forms.get(of(f.in ?? f)) : []; return f.quiet || f.in || f.hand || f.up.some((u) => u.hand) ? all : all.filter(costs); };
@@ -635,7 +634,7 @@ async function scroll({ to, ref }, now) {
 }
 
 // 这一页还有哪儿没看到
-const blind = () => { const { down, shut } = view.rest, some = [...new Set(shut)].slice(0, 6).map((x) => `「${x}」`).join(''); return down || shut.length ? `这一页还有能往下滚的 ${down} 处、没点开的 ${shut.length} 处${some && `（${some}${shut.length > 6 ? '……' : ''}）`}，那里面的没算在内：用 scroll 滚着看，用 click 点开看。` : ''; };
+const blind = () => { const { down, shut } = view.rest, some = [...new Set(shut)].slice(0, 6).map((x) => `「${x}」`).join(''); return down || shut.length ? `这一页里还有${[down && `能往下滚的长块 ${down} 处`, shut.length && `没点开的 ${shut.length} 处`].filter(Boolean).join('、')}${some && `（${some}${shut.length > 6 ? '……' : ''}）`}，那里面的没算在内：用 scroll 滚着看，用 click 点开看。` : ''; };
 
 const LAST = '没做：还没看过网页，先 open。';
 async function again({ from }, now) {

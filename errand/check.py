@@ -41,7 +41,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
@@ -266,7 +266,7 @@ def requirements(needs: dict, form: bool, shown: bool) -> list[dict]:
 
 
 def bare(text: str) -> str:
-    """给模型看的一段：去掉写给 AI 的句子、快照里的编号。"""
+    """给模型看的一段：去掉快照里的编号。"""
     return re.sub(r"[ \t]*\[(?:ref|cursor)=[^\]\n]*\]", "", text)
 
 
@@ -456,10 +456,12 @@ def blank(seen: dict[str, dict]) -> dict[str, dict]:
     return {k: s for k, s in seen.items() if s["required"] and not s["value"].strip() and not s.get("blind")}
 
 
-def due(seen: dict[str, dict], filled: list[dict]) -> dict[str, dict]:
-    """要交的那张表的格：最后看的那一页上的，和以前填过东西的几页上的。以前路过、一格没填的不算（他自己登录的那一页，我们看着一直是空的）；以前那几页上的密码、验证码也不算：过得去，就是他自己填过了。"""
+def due(seen: dict[str, dict], filled: list[dict], aside: Collection[int] = ()) -> dict[str, dict]:
+    """要交的那张表的格：最后看的那一页上的，和以前填过东西的几页上的。以前路过、一格没填的不算（他自己登录的那一页，我们看着一直是空的）；以前那几页上的密码、验证码也不算：过得去，就是他自己填过了。
+    一页上有几张表的（box）：以前那几页只算填过东西的那张，网页放它过去了；最后那一页不算页脚的订阅、搜索（aside，gate.sides），除非填的就是它。"""
     last, mine = max(seen.values(), key=lambda s: s["look"])["page"] if seen else None, {f["page"] for f in filled}
-    return {k: s for k, s in seen.items() if s["page"] == last or s["page"] in mine and not s["secret"]}
+    boxes = {(s["page"], s.get("box")) for f in filled if (s := seen.get(f["key"]))}
+    return {k: s for k, s in seen.items() if (at := (s["page"], s.get("box"))) in boxes and not (s["secret"] and s["page"] != last) or s["page"] == last and at[1] not in aside}
 
 
 def cells(seen: dict[str, dict], filled: list[dict]) -> list[dict]:
@@ -673,7 +675,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 elif not press:
                     set_(r, UNMET, "还没交")
                 elif sure and not which:
-                    set_(r, SAT, f"o{sure['n']} 上" + ("有确认的字，本机模型也说成了" if sure in claims else f"写着「{report['quote']}」（本机模型认的）") + (f"，申请号 {number}" if number else "，网页没写编号"), at(sure))
+                    set_(r, SAT, f"o{sure['n']} 上" + ("有确认的字，本机模型也说成了" if sure in claims else f"写着「{report['quote']}」（本机模型认的）") + (f"，编号 {number}" if number else "，网页没写编号"), at(sure))
                 elif sure:
                     set_(r, UNKNOWN, f"o{sure['n']} 上有确认的字，{which}")
                 elif old:
@@ -840,12 +842,24 @@ def named(steps: list[dict], pages: dict[str, dict], proof: dict[str, dict]) -> 
     return {f"第 {s['n']} 步": s["what"] for s in steps} | {k: page(pages[k]) if k in pages else x["text"].split("：")[0] if k[0] == "f" else kinds[k[0]] for k, x in proof.items()}
 
 
+SHOT = re.compile(r"""(^|[「：
+])\s*(?:- '?/?[a-z]+|'?(?:button|link|cell|row|heading|textbox|checkbox|radio|switch|combobox|option|tab|menuitem|img|columnheader|rowheader|listitem|paragraph|group|dialog|alert|status)(?= "| \[ref=))(?: "((?:[^"\
+]|\.)*)")?(?: \[[^\]
+]*\])*'?(: ?)?""")          # 快照里一行的开头：「- button "提交" [ref=e3]」「- paragraph [ref=e2]: 」
+REFS = re.compile(r"\s*\[(?:ref|cursor|level)=[^\]]*\]")
+
+
+def onscreen(text: str) -> str:
+    """抄的网页给他看：去掉快照的写法（- paragraph:、- button "提交"、[ref=e3]），只剩字。"""
+    return REFS.sub("", SHOT.sub(lambda m: m[1] + (m[2] or "") + "：" * bool(m[2] and m[3]), text))
+
+
 def human(text: str, names: dict[str, str]) -> str:
     """给他看的：「第 3 步按「提交」」只写「按「提交」」，「o4 上写着」写成哪一页上写着。引着的原话不动：网页上自己也写「第 2 步」。"""
     def one(m: re.Match) -> str:
         what = names.get(k := m[0].rstrip(" "))
         return m[0] if not what else what + " " * (m[0] != k and what[-1].isascii()) if k[0] != "第" else "" if text.startswith(what, m.end()) else f"{what}那一步"
-    return re.sub(r"「[^」]*」|第 \d+ 步|(?<![A-Za-z0-9])[ocfkua]\d+(?![A-Za-z0-9])(?: (?=[\u4e00-\u9fff]))?", one, text)
+    return re.sub(r"「[^」]*」|第 \d+ 步|(?<![A-Za-z0-9])[ocfkua]\d+(?![A-Za-z0-9])(?: (?=[\u4e00-\u9fff]))?", one, onscreen(text))
 
 
 def part(head: str, xs: Sequence[str]) -> list[str]:
@@ -860,7 +874,7 @@ def told(v: dict, needs: dict) -> str:
     if not v["verdict"]:
         return ""
     if v["verdict"] == DONE:
-        out = ["办完了。" + (f"申请号 {got['number']}。" if got["number"] else "")]
+        out = ["办完了。" + (f"编号 {got['number']}。" if got["number"] else "")]
     elif v["verdict"] == UNDONE:
         out = ["没办完。差：" + "；".join(map(line, unmet))] + (["还看不出的：" + "；".join(map(line, unknown))] if unknown else []) + (["另外：" + "；".join(why)] if why else [])
     elif v["verdict"] == WAIT:
@@ -872,14 +886,12 @@ def told(v: dict, needs: dict) -> str:
     return "\n".join(out + part("确认页上写着：", got["lines"]) + [human(x, got["names"]) for x in got["later"]])
 
 
-HIDDEN, UNREAD = "这一页还有没滚到、没点开的", "整页没看全，也没找过它"                                  # 它说没有，凭什么不算
-THEN = {HIDDEN: "看过了再说", UNREAD: "先 find 找一遍"}                                                     # 该怎么办，只写给模型
+UNREAD = "整页没看全，也没找过它"                                  # 它说没有，凭什么不算；该怎么办只写给模型（back）
 
 
 def doubts(said: dict, shown: str, names: dict[str, str]) -> list[str]:
-    """它说的话查出来的：没找到依据、又要紧的几句（最多 SHOWN 句），说不能、只能照的是网页上哪一句，编号是从图上看的，没查成（shown 里已经写了的不再写）。"""
+    """它说的话查出来的：没找到依据、又要紧的几句（最多 SHOWN 句），编号是从图上看的，没查成（shown 里已经写了的不再写）。"""
     return part("这几句我没找到依据：", [f"「{x['claim']}」：{human(x['why'], names)}" for x in said["loose"] if x["must"]][:SHOWN]) \
-        + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]]) \
         + [f"「{x['claim']}」是从 {x['file']} 上看的，程序没法对，你核对一下" for x in said["eyes"]] \
         + ([f"它这一轮的话没查有没有依据：{why}"] if said["error"] and (why := plain(said["error"])) not in shown else [])
 
@@ -889,7 +901,7 @@ def back(v: dict, said: dict, last: bool) -> str:
     (unmet, unknown), loose, plainly = lacking(v["requirements"]), [x for x in said["loose"] if x["must"]], lambda x: human(x, v["got"]["names"])          # noqa: E731
     out = [{DONE: "查过了：办完了。", UNDONE: "查过了：没办完。", LOOK: "查过了：说不准办完没有。", WAIT: "查过了：填好了，只差交。用户叫你先别交，现在不要交，等他说。"}.get(v["verdict"], "查过了：用户没有要办的事。")]
     out += [f"- {head}：{r['text']}（{plainly(r['reason'])}）" for head, rs in (("没办到", unmet), ("看不出", unknown)) for r in rs] * (v["verdict"] != WAIT) + [f"- {plainly(x)}" for x in v["why"]]
-    out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" + (f"。{THEN[x['why']]}，或者改说「没看到」" if x["why"] in THEN else "") for x in loose]) if loose else []
+    out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" + "。先 find 找一遍，或者改说「没看到」" * (x["why"] == UNREAD) for x in loose]) if loose else []
     out += [f"这段话有没有依据没查成（本机模型{'没回话' if said['error'].startswith(OFF) else '答得不对'}）：没把握的不要说死。"] if said["error"] else []
     if any(e.startswith(OFF) for es in (v["judge"] or {}).get("errors", []) for e in es) or any(x == plain(OFF) for x in v["why"]):
         out.append("本机模型没回话，没查完。不用再来 check：照实告诉用户做了什么、这次没查成，停下来。")
