@@ -309,7 +309,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | 接口 | 作用 |
 |---|---|
 | `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`）和丢了的（`lost`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、文件库里少了几个文件（`erase_rules` 的 `state.files_check`，第 2 节）、用的哪个向量模型（`embedder`） |
-| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。全天的日程另有 `start_day`、`end_day` |
+| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。`keyword`、`vector` 里的 `behind`：收到了、还没整理进检索的有几条（最多数到 10000）；`failed`：整理时出错、搜不到的有几条。不是 0 就可能没查全。全天的日程另有 `start_day`、`end_day` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
 | `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）；邮件另有 `text`（标题、发件人、收件人、抄送、日期、附件名、正文，从原文里取）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
 | `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧 |
@@ -317,7 +317,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件；文件库里没有（登记着、文件没了的也是）：404 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总；最多 `limit` 个（默认 10000），还有没给出来的，`truncated` 是 `true` |
-| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天。邮件里写了几点、没写时区（或者认不出）的：`t_start`、`t_end` 空着，原话在 `data` 里，排在最后，按时间段查不到，按编号查得到 |
+| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天。邮件里写了几点、没写时区（或者认不出）的：`t_start`、`t_end` 空着，原话在 `data` 里，排在最后，按时间段查不到，按编号查得到；给了 `from`、`to` 时，`undated` 是这样说不准在不在那段里的有几条 |
 
 `from`、`to` 写 ISO 时间（不写时区按 UTC）、毫秒时间戳（11 到 13 位数字）或秒时间戳（10 位）；别的写法回 422。
 
