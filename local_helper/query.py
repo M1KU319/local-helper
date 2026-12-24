@@ -280,6 +280,32 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
         h["score"] = round(h["score"], 6)
         if width:
             h["snippet"] = _snippet(h["snippet"], [h["about"]] if "about" in h else terms, width)
+    _dress(conn, results)
+    return {
+        "query": q,
+        "expanded_terms": terms,
+        "results": results,
+        "vector": vector,
+        "more": more or matched > sum("keyword" in h["matched"] for h in results),
+        "freshness": freshness_for(conn, found={h["source"] for h in results}, source=source, kinds=kinds),
+    }
+
+
+def by_id(conn: Connection, docs: list[tuple[str, str, str]]) -> list[list[dict]]:
+    """不搜，照 docs（来源，种类，ext_id）的次序取检索里的这几篇，一篇一组（长的分几截存），写法和 search 的 results 一样，snippet 是那一截全文。没有的跳过。"""
+    out: dict[tuple, list[dict]] = {d: [] for d in docs}
+    for r in conn.execute("SELECT source_id, kind, ext_id, record_seq, t_event, title, body FROM search_docs"
+                          " WHERE (source_id, kind, ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[])) ORDER BY seg",
+                          [[d[i] for d in docs] for i in range(3)]):
+        out[r["source_id"], r["kind"], r["ext_id"]].append({
+            "seq": r["record_seq"], "source": r["source_id"], "kind": r["kind"], "ext_id": r["ext_id"], "t_event": r["t_event"], "title": r["title"],
+            "snippet": r["body"], "score": 0.0, "matched": []})
+    _dress(conn, [h for g in out.values() for h in g])
+    return [g for g in out.values() if g]
+
+
+def _dress(conn: Connection, results: list[dict]) -> None:
+    """搜到的几条里：屏幕片段、全天的日程、总结各补上它们另带的那几样（search 的说明）。"""
     segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(
@@ -305,14 +331,6 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             r = info.get((h["source"], "hour" if h["kind"] == HOUR else "day", h["t_event"]))
             if r:   # 正好在重写这一条时，先不带
                 h.update(t_end=r["t_end"], summary=_summary(r))
-    return {
-        "query": q,
-        "expanded_terms": terms,
-        "results": results,
-        "vector": vector,
-        "more": more or matched > sum("keyword" in h["matched"] for h in results),
-        "freshness": freshness_for(conn, found={h["source"] for h in results}, source=source, kinds=kinds),
-    }
 
 
 def unread(conn: Connection, name: str) -> dict:
