@@ -242,7 +242,7 @@ def test_the_parts_a_page_is_made_of(visit) -> None:
     """网页组件里的：写着的钱、不退款、大标题、付款按钮边上的几句都看得见；藏着的字拿掉，看完放回去；长的下拉收起来；组件里的按钮知道自己在外面哪张表单里。"""
     t = visit(drawn("parts", PARTS))
     st, key = t.state, {i["text"]: i for i in t.state["items"].values() if i["role"] == "button"}
-    assert st["terms"] == ["见：合计 ¥1,900", "见：付款以后不退款。"] and "见：结账" in st["heads"]
+    assert st["terms"] == ["见：付款以后不退款。", "见：合计 ¥1,900"] and "见：结账" in st["heads"]
     assert "见：付款以后不退款。" in key["见：确认付款"]["words"] and "提交订单" in json.loads(key["提交订单"]["sig"])["text"] and key["提交订单"]["form"] and key["提交订单"]["box"] != key["见：确认付款"]["box"]
     assert "藏：" not in t.shown and "共 51 项" in t.shown and 'option "一项' not in t.shown, t.shown
     left = "document.querySelector('shop-pay').shadowRoot"
@@ -265,9 +265,23 @@ def test_buttons_without_words(visit) -> None:
     t = visit(drawn("icons", """<button onclick="document.title = '删了'"><svg class="h-4 lucide lucide-trash-2" width=9 height=9></svg></button><button><svg width=9 height=9><use href="#i-send"/></svg></button><button><i class="fa fa-download"></i></button>
 <button aria-label=关闭><i class="fa fa-times"></i></button><button><svg width=9 height=9></svg></button><button><img src="/img/print-order.png?v=2"></button><div role=presentation onclick="document.title = '展开了'">见：展开</div>"""))
     notes = re.findall(r"button .*?\[(没有字.*?)\]", t.shown)
-    assert [x.removeprefix("没有字，图标在代码里叫 ") for x in notes] == ["lucide-trash-2", "i-send", "fa-download", "没有字", "print-order"] and "没有字" not in t.state["text"], t.shown
+    assert [x.removeprefix("没有字，图标在代码里叫 ").split("；")[0] for x in notes] == ["lucide-trash-2", "i-send", "fa-download", "没有字", "print-order"] and "没有字" not in t.state["text"], t.shown
     assert "网页变了" in t.click("lucide-trash-2")[1] and t.state["title"] == "删了"
-    assert "网页变了" in t.click("见：展开")[1] and t.state["title"] == "展开了"
+    assert "网页变了" in t.click("generic .*: 见：展开")[1] and t.state["title"] == "展开了"
+
+
+def test_an_icon_in_a_row(visit) -> None:
+    """一张表每一行一个图标，没写名字：样式名、data-、onclick 里写着什么，和那一行的字都写在边上。写了 onclick、鼠标移上去不变成手的也有编号，看完样子放回去。"""
+    icon = "display:inline-block;width:20px;height:20px;background:#09f"
+    rows = "".join(f"<tr><td>{who}</td><td>{day}</td><td><i class='h-4 btn-del' style='{icon}' onclick='gone(this)'></i> <span class='flex css-1a2b' data-id=8812 data-tip=改名 style='{icon};cursor:pointer'></span></td></tr>" for who, day in (("见：陆小满", "见：周一"), ("见：周野", "见：周二")))
+    t = visit(drawn("rows", f"<table>{rows}</table><div style='{icon}' onclick='app.share(1)'></div><input type=password value=Kx7pQ9z><i style='{icon}' id=x onclick='document.title = x.getAttribute(\"style\")'></i><script>function gone(e) {{ e.closest('tr').remove() }}</script>"))
+    notes = re.findall(r"\[(没有字.*?)\]", t.shown)
+    assert notes[:4] == ["没有字，代码里写着 btn-del gone；旁边写着「见：陆小满 见：周一」", "没有字，代码里写着 改名；旁边写着「见：陆小满 见：周一」", "没有字，代码里写着 btn-del gone；旁边写着「见：周野 见：周二」", "没有字，代码里写着 改名；旁边写着「见：周野 见：周二」"], t.shown
+    assert notes[4].startswith("没有字，代码里写着 share") and "Kx7pQ9z" not in t.shown, t.shown
+    text = t.click("btn-del gone；旁边写着「见：周野")[1]
+    assert "网页变了" in text and "周野" not in text and "见：陆小满" in text
+    t.click(r"\[ref=\w+\]\[没有字(?!.*(?:btn-del|改名|share))")
+    assert "inline-block" in t.state["title"] and "cursor" not in t.state["title"]
 
 
 def test_words_split_over_a_few_lines(visit) -> None:
@@ -381,3 +395,54 @@ def test_the_tab_goes_away_after_it_was_filled(visit, tmp_path: Path) -> None:
     (tmp_path / "shut").touch()
     said = t.got()[2]
     assert said.startswith("不知道：那一页已经关了") and "missed" not in t.marks(), said
+
+
+NOTE = "onclick=\"note.textContent = '点到了 ' + (this.closest('li')?.firstChild.data ?? '')\""
+JUMPY = {                                                            # 一直在变的网页：正文、要点的、试几次以内点得到
+    "大标题里的人数": (f"<h2>在线</h2><script>document.querySelector('h1').innerHTML = '在线 <span id=k>998</span> 人'; setInterval(() => {{ k.textContent = (+k.textContent.replace(',', '') + 1).toLocaleString('en') }}, 300)</script><button {NOTE}>下载</button>", 'button "下载', 1),
+    "大标题是倒计时": (f"<script>let s = 1800; const go = () => {{ s--; document.querySelector('h1').textContent = (s / 60 | 0) + ':' + String(s % 60).padStart(2, '0') }}; go(); setInterval(go, 300)</script><button {NOTE}>下载</button>", 'button "下载', 1),
+    "窗口标题在闪": (f"<script>document.querySelector('h1').remove(); let f = 0; setInterval(() => {{ document.title = (f ^= 1) ? '【新消息】客服' : '客服' }}, 400)</script><button {NOTE}>下载</button>", 'button "下载', 2),
+    "按钮上的数在跳": (f"<button id=b {NOTE}>赞 1024</button><script>let f = 1024; setInterval(() => {{ b.textContent = `赞 ${{++f}}` }}, 300)</script>", 'button "赞', 1),
+    "网址里有时间": (f"<button {NOTE}>下载</button><script>const go = () => history.replaceState(null, '', '?t=' + Date.now()); go(); setInterval(go, 400)</script>", 'button "下载', 1),
+    "列表一直重画": (f"<div id=l></div><script>const d = () => {{ l.innerHTML = `<ul><li>订单甲 <button>下载</button></li><li>订单乙 <button>下载</button></li></ul>` }}; d(); setInterval(d, 700); l.onclick = (e) => {{ note.textContent = '点到了 ' + e.target.closest('li').firstChild.data }}</script>", 'button "下载', 1),
+}
+
+
+@pytest.mark.parametrize("name", JUMPY)
+def test_a_page_that_never_holds_still(visit, name: str) -> None:
+    """数一直在跳、标题在闪、列表每秒重画：还是那个按钮，点得到；别的字变了的最多提醒一次。"""
+    body, what, most = JUMPY[name]
+    t = visit(drawn("jumpy", body + "<p id=note>没点</p>"))
+    for n in range(1, 5):
+        args = t.gate("click", {"ref": t.ref(what)})
+        time.sleep(1.2)                                               # 模型想一下、关卡跑一下
+        bad, text = t.call("click", args)
+        if not bad:
+            break
+        t.do("look")
+    assert not bad and n <= most and "点到了" in t.do("look")[1] and ("重画" not in name or "点到了 订单甲" in t.shown), (n, text)
+
+
+LATER = "<div id=l></div><p id=note>没点</p><script>const d = (...all) => {{ l.innerHTML = '<ul>' + all.map((n) => `<li>订单 ${{n}} <button>取消</button></li>`).join('') + '</ul>' }}; d({0}); l.onclick = (e) => {{ note.textContent = '点到了 ' + e.target.closest('li').firstChild.data }}; setTimeout(() => d({1}), 2500)</script>"
+
+
+@pytest.mark.parametrize("now,lands", [("1003, 1001, 1002", True), ("1002, 1003", False)], ids=["上面多了一行", "那一行没有了"])
+def test_the_list_was_drawn_again(visit, now: str, lands: bool) -> None:
+    """模型看过以后列表重画了：几行里都有「取消」，照那一行的字认，点的还是订单 1001；那一行没有了的，不点到别的订单上。"""
+    t = visit(drawn("again", LATER.format("1001, 1002", now)))
+    args = t.gate("click", {"ref": t.ref('button "取消')}, kind="delete")
+    time.sleep(3)
+    bad, text = t.call("click", args)
+    assert bad is not lands and ("点到了 订单 1001" in t.do("look")[1]) is lands and (lands or "点到了" not in t.shown), text
+
+
+def test_another_order_with_the_same_button(visit) -> None:
+    """同一个按钮，页名从「订单 7」变成「订单 8」：要删的先提醒一次，看过了再来就按；只是看的不拦。"""
+    for kind, tries in (("delete", 2), (None, 1)):
+        t = visit(drawn("order", f"<script>const h = document.querySelector('h1'); h.textContent = '订单 7'; setTimeout(() => {{ h.textContent = '订单 8' }}, 2500)</script><button {NOTE}>删除</button><p id=note>没点</p>"))
+        args = t.gate("click", {"ref": t.ref('button "删除')}, kind=kind)
+        time.sleep(3)
+        bad, text = t.call("click", args)
+        assert bad is (tries == 2) and (not bad or "这一页的名字原来是「订单 7」，现在是「订单 8」" in text), text
+        assert not bad or t.do("click", {"ref": t.ref('button "删除')}, kind=kind)[0] is False
+        assert "点到了" in t.do("look")[1]

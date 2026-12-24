@@ -26,7 +26,7 @@ from pathlib import Path
 
 import check
 from local_helper.vision import BadAnswer, schema
-from orders import flat, quiet
+from orders import flat
 from same import dates, one_day
 
 VERSION = "claims-4"
@@ -201,7 +201,7 @@ def looked(steps: list[dict], pages: dict[str, dict]) -> dict[str, tuple[int, st
                     break
                 views.append(q)
             seen = flat("\n".join(q["shown"] for q in views))
-            if all(flat(x) in seen for q in views for x in quiet(q["words"] or "").splitlines()):
+            if all(flat(x) in seen for q in views for x in (q["words"] or "").splitlines()):
                 out[f"o{p['n']}"] = p["n"], None
     return out
 
@@ -358,7 +358,7 @@ def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], p
             about = lambda text: not names or any(flat(text) in n or n in flat(text) for n in names) or flat(text) in flat(line)          # noqa: E731  find 的是别的字，证明不了
             if seen and any(n >= seen[0]["n"] and (text is None or about(text)) for n, text in looked([*steps.values()], pages).values()):
                 return "", "", False
-            return "这一页还有没滚到、没点开的：看过了再说，或者改说「没看到」" if any(map(hides, seen)) else "整页没看全，也没用 find 找过它：先 find 找一遍，或者改说「没看到」", "", True
+            return check.HIDDEN if any(map(hides, seen)) else check.UNREAD, "", True
         case _:
             if opposite := opposite or there and other_day(c["claim"], quote, proof[there]["text"]):
                 return f"那里写着「{opposite}」", "", True

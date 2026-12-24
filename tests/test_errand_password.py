@@ -465,6 +465,18 @@ def test_the_new_one_first_and_no_old_one(login: Tool, fakes: Fakes) -> None:
     assert Site.got[0]["old"] == "旧的-1" and Site.got[0]["new"] == Site.got[0]["again"] == fakes.keys()[f"{login.origin}|{KEY}"] and "没登上" not in fakes.boxes()[0]
 
 
+def test_he_says_it_after_a_sign_up_that_failed(login: Tool, fakes: Fakes) -> None:
+    """注册没成（早就注册过了），生成的那个留在钥匙串里；他接着说了真的：填他说的，不填没生效的。换掉的那个留着一份。"""
+    key = f"{login.origin}|lu@example.com"
+    put(login, make=True)
+    login.click('button "登录')
+    made = fakes.keys()[key]
+    (login.d / "secrets.json").write_text(json.dumps([{"value": "Pasted-one-99", "t_ms": 6, "hide": True}, {"value": "He-said-88", "t_ms": 5}]))
+    assert put(login, named=True)[1].startswith("做了：用户在对话里说的密码")
+    login.click('button "登录')
+    assert Site.got[-1]["pw"] == "He-said-88" and fakes.keys() == {key: "He-said-88", f"{key}|旧": made}
+
+
 def test_the_new_password_he_wants(login: Tool, fakes: Fakes) -> None:
     """他说了改成哪个：设新密码的那一格用他说的，不生成；旧的那一格不拿他说的去填。改成以后同一页上别处再要，是新的。"""
     fakes.keep(key := f"{login.origin}|{KEY}", "旧密码-000")
