@@ -71,6 +71,7 @@ class FakeImap:
 
     def select(self, mailbox, readonly=False):
         assert readonly is True
+        mailbox.encode("ascii")                   # imaplib 只收 ASCII
         return "OK", [str(len(self.messages)).encode()]
 
     def response(self, code):
@@ -500,7 +501,7 @@ class Mailbox:
 
     def select(self, mailbox, readonly=False):
         self.trip(f"select {mailbox}")
-        if mailbox == '"没有的"':
+        if mailbox == '"&bKFnCXaE-"':                       # 「没有的」
             return "NO", [b"[NONEXISTENT] Unknown Mailbox"]
         return self.box.select(mailbox, readonly)
 
@@ -580,6 +581,26 @@ def test_wrong_password_says_so_and_stops(env, mail_env):
         run_imap(env.w, SOURCE)
     with pytest.raises(UploadError, match="401"):          # local-helper 的令牌不对：也不是等得好的
         run_imap(Client(token="lh_wrong", http=env.http), SOURCE)
+
+
+@pytest.mark.parametrize("name, sent", [
+    ("INBOX", "INBOX"), ("[Gmail]/All Mail", "[Gmail]/All Mail"), ("已发送", "&XfJT0ZAB-"), ("R&D", "R&-D"),
+    ("~peter/mail/台北/日本語", "~peter/mail/&U,BTFw-/&ZeVnLIqe-"),        # RFC 3501 5.1.3 里的例子
+    ("工作 & 2026 📎", "&XeVPXA- &- 2026 &2D3czg-"), ('a "b" \\c', 'a \\"b\\" \\\\c')])
+def test_mailbox_names_are_sent_the_way_imap_writes_them(name, sent):
+    assert imap_mail.mailbox_name(name) == f'"{sent}"'
+
+
+def test_mailbox_with_a_chinese_name(env, mail_env, monkeypatch):
+    """文件夹名是中文的照收，书签里还用原来的名字，别的文件夹不受影响。"""
+    server, rounds = mail_env
+    server.fail = {}
+    asked, select = [], server.select
+    monkeypatch.setattr(server, "select", lambda box, readonly=False: (asked.append(box), select(box, readonly))[1])
+    monkeypatch.setenv("IMAP_MAILBOXES", "已发送,INBOX")
+    rounds(env.w)
+    assert asked == ['"&XfJT0ZAB-"', '"INBOX"'] and set(saved(env)) == {"已发送", "INBOX"}
+    assert len(subjects(env)) == 2
 
 
 def test_one_missing_mailbox_does_not_stop_the_others(env, mail_env, monkeypatch, caplog):

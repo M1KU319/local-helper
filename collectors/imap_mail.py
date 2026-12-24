@@ -6,7 +6,7 @@
 环境变量：
   LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN        服务器地址和一个有 write 权限的令牌
   IMAP_HOST、IMAP_PORT（默认 993）、IMAP_USER、IMAP_PASSWORD
-  IMAP_MAILBOXES（默认 INBOX，多个用逗号分隔）、IMAP_POLL_SECONDS（默认 300）
+  IMAP_MAILBOXES（默认 INBOX，多个用逗号分隔，中文名照写）、IMAP_POLL_SECONDS（默认 300）
   MAIL_SOURCE（默认 mail:<IMAP_USER>）
 
 采集器只做一件事：整封邮件的原始字节作为文件上传，另写一条 kind=email 的记录指向它。
@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import imaplib
@@ -147,6 +148,16 @@ def parse_fetch(data: list) -> Iterator[tuple[int, int | None, bytes]]:
         yield int(m.group(1)), received_ms, item[1]
 
 
+def mailbox_name(name: str) -> str:
+    """文件夹名写成 IMAP 要的样子（RFC 3501 5.1.3）：带引号；ASCII 照写，& 写成 &-，别的字是夹在 & 和 - 中间的
+    base64（UTF-16，/ 写成逗号，不补等号）。「已发送」→ "&XfJT0ZAB-"。"""
+    def coded(m: re.Match) -> str:
+        return "&" + base64.b64encode(m[0].encode("utf-16-be")).decode().rstrip("=").replace("/", ",") + "-"
+
+    name = re.sub(r"[^\x20-\x7e]+", coded, name.replace("&", "&-"))
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 class Imap:
     """一条登录好的邮箱连接，断了能再连一条。connect() → 登录好的 imaplib 连接。"""
 
@@ -173,7 +184,7 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
     {文件夹: {uidvalidity, last_uid}}，有没收成的再加 ahead、stuck（见 drain.py 的 Mark）。"""
 
     def select() -> int:
-        typ, data = imap.select(f'"{mailbox}"', readonly=True)
+        typ, data = imap.select(mailbox_name(mailbox), readonly=True)
         if typ != "OK":
             raise NotNow(f"打不开这个文件夹：{data!r}")
         _typ, resp = imap.response("UIDVALIDITY")
