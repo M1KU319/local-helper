@@ -205,9 +205,10 @@ def test_changed_elsewhere_while_it_is_being_worked_out(lh, env):
     c, gate = lh.client(), threading.Event()
     rid, due = put(lh, env)
     lh.local.remind, lh.local.correct, lh.local.hold = False, True, (CORRECT, gate)
-    lh.local.answers[CORRECT] = changes({"when": "上午10点"})
+    to = "上午10点" if due.hour != 10 else "上午11点"                  # 和现在的时刻一样就不是改了
+    lh.local.answers[CORRECT] = changes({"when": to})
     lh.cloud.answers.append(["好"])
-    th = threading.Thread(target=lambda: follow(c.send(uid(), uid(), "吃药以后都改到上午10点")))
+    th = threading.Thread(target=lambda: follow(c.send(uid(), uid(), f"吃药以后都改到{to}")))
     th.start()
     lh.wait(lambda: lh.local.asked(CORRECT))
     lh.client("macos", "另一台").reminder(rid, skip="next", due_ms=ledger.ms(due))

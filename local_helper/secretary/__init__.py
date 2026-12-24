@@ -28,7 +28,7 @@
   names.py    哪些名字是你的隐私：本地模型空着就判断、记进词典（../dictionary.py），拿不准的在对话里问一句
   consent.py  你本人的私事（健康、钱、签证……）发不发云端：一类一条授权，只认你点的；没定的先只在本机答，答完问一句
 
-这里只放几个常量，别处（投影器 projections/chat.py）引用它不会带进别的模块。
+这里只放几个常量和一处认窗口的，别处（投影器 projections/chat.py）引用它不会带进别的模块。
 """
 
 SOURCE = "secretary"                 # App 这层在总账里的来源
@@ -51,6 +51,15 @@ SERVER = "dev_secretary"             # 入口自己写的记录记在它名下�
 GATEWAY = "dev_gateway"              # 秘书网关写 gateway.turn 用的设备（gateway.DEVICE，sql/008 建）
 INBOX = "00000000-0000-4000-8000-000000000000"   # 不属于哪个对话的主动消息发在这里，标题“秘书”
 INBOX_TITLE = "秘书"
+# 秘书自己的窗口：秘书 App（中文、英文系统里的名字），./do 的终端（do 里定的窗口标题；没定的是 Qwen Code 默认的「Qwen - 文件夹名」）
+OWN_APPS, OWN_TITLES = ("秘书", "Secretary"), ("local-helper-do", "Qwen - errand")
+
+
+def own_window(app: str | None, window: str | None) -> bool:
+    """一帧屏幕是不是秘书自己的窗口。他对秘书说的话、办的事，总账里已经有原话；屏幕上那一份认不出他说过别往外说。
+    屏幕记录不搬（collectors/screenpipe.py），以前搬进来的不发云端（consent.found_in）。"""
+    return app in OWN_APPS or any(t in (window or "") for t in OWN_TITLES)
+
 
 # 认哪些设备写的 App 记录：入口自己，和配对过的 App（吊销前写的照样算）。这个来源只有本机进程写得进去
 # （8090 的收件接口和手机的上传都不收，ingest.LOCAL_SOURCES）：入口自己写的记在 dev_secretary 名下，替 App 写的

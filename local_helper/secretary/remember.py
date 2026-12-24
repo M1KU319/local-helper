@@ -118,7 +118,7 @@ class Hear:
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么摘：plan、words、errand（办事时说的，每一句都摘）
         self.made: list[dict] = []                   # 新记下的几条
-        self.kept_in: set[tuple[str, int]] = set()   # 备注里引着的、以前记的那几条出自哪几轮
+        self.kept_in: set[consent.Source] = set()    # 备注里引着的、以前记的那几条出自哪里
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断要记，或话里有“记住”这类字，就另起一个线程摘。"""

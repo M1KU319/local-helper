@@ -166,9 +166,9 @@ WEEKS = {"上": -1, "这": 0, "本": 0, "下": 1}
 _DOW = r"([上这本下]?)((?:星期|周|礼拜))([一二三四五六日天])(?![一二三四五六日天0-9])"
 # 「不是周一，是 12 月 4 日」说的是两天；日期后面自己写着星期几的，照它自己的改。
 # 日期在前：「12 月 8 日（星期二）」「2026-12-08 周二」「12-08（昨天，周二）」「12 月 16 日（下周三）」；星期几在前：「周二（12 月 8 日）」「周二，也就是 12 月 8 日」
-DATE_DOW = re.compile(r"(?<!\d)" + _DATE + r"(\s*[日号]?\s*[（(，,]?\s*(?:(?:今|昨|前|明|后)天[，,、]?\s*)?)" + _DOW)
+DATE_DOW = re.compile(r"(?<!\d)" + _DATE + r"(\s*+[日号]?+\s*+[（(，,]?+\s*+(?:(?:今|昨|前|明|后)天[，,、]?+\s*+)?+)" + _DOW)
 DOW_DATE = re.compile(r"(?<!不是)(?<!不在)(?<!不是在)(?<![上这本下])" + _DOW + r"(?:\s*[（(]\s*|[，,]?\s*(?:也就是|就是|即)\s*|\s*是\s*)" + _DATE
-                      + r"(?!\s*[日号]?\s*[（(，,]?\s*(?:[今昨前明后]天[，,、]?\s*)?(?:星期|周|礼拜))")
+                      + r"(?!\s*+[日号]?+\s*+[（(，,]?+\s*+(?:[今昨前明后]天[，,、]?+\s*+)?+(?:星期|周|礼拜))")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -238,7 +238,7 @@ def named_days(text: str, day: date, spoken: bool = False) -> list[tuple[str, da
     got.sort(key=lambda x: x[:2])
     out = [(said, on) for _, _, said, on in got]
     for (_, end, said, a), (start, _, _, b) in zip(got, got[1:]):
-        if 1 < (b - a).days <= 31 and re.fullmatch(r"\s*[日号]?\s*(?:[（(][^）)]{0,4}[）)])?\s*(?:[–—~～-]|至|到|to)\s*(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\s*)?", text[end:start], re.I):
+        if 1 < (b - a).days <= 31 and re.fullmatch(r"\s*+[日号]?+\s*+(?:[（(][^）)]{0,4}[）)])?+\s*+(?:[–—~～-]|至|到|to)\s*+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*+\s*+)?+", text[end:start], re.I):
             out += [(said, a + timedelta(days=i)) for i in range(1, (b - a).days)]
     out += _weekdays(text, day).items()
     return out + [(m[0], day + timedelta(days=_AWAY[m[0].lower()])) for m in AWAY.finditer(text) if spoken]

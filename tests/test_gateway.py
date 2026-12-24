@@ -13,12 +13,13 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
+import judged
 import pytest
 from conftest import VISION_MODEL, frame, ms, note, reply
 from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
-from local_helper import auth, erase, gateway, ingest, sensitive
+from local_helper import auth, erase, gateway, homophones, ingest, sensitive
 from local_helper.secretary import FACT, HABIT, INBOX, MESSAGE, REMINDER, SERVER, consent, decisions, ledger, memory, rules
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
@@ -244,7 +245,7 @@ def test_ask_end_to_end(env, tmp_path):
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
-    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": []}
+    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": [], "wait_why": None}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
@@ -342,7 +343,7 @@ def test_names_seen_on_a_screen_stay_when_it_joins_the_talk(env, first):
         x = conn.execute("SELECT ext_id, frame_seqs, t_start, t_end FROM screen_segments").fetchone()
         conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, what, details, entities, model, prompt, image_width, image_seqs, took_ms)"
                      " VALUES ('mac:screen', %s, %s, %s, %s, '在微信群里看消息', '{}', '{Kestrel}', 'm', 'p', 1920, '{}', 0)", (x["ext_id"], x["frame_seqs"], x["t_start"], x["t_end"]))
-        text, used, _, seen, _ = gateway.gather(conn, env.embedder, "稿子什么时候给人看？", plan, utc("2026-12-09T14:20:00"))
+        text, used, _, seen = gateway.gather(conn, env.embedder, "稿子什么时候给人看？", plan, utc("2026-12-09T14:20:00"))
     assert text.count("首页的稿子周五给") == 1 and "看消息" not in text and "[2]" not in text and "Kestrel" in seen
     assert {u["kind"] for u in used} == {gateway.MESSAGE, gateway.SEGMENT}
 
@@ -382,7 +383,7 @@ def test_materials_fit_by_priority(env, monkeypatch):
     monkeypatch.setattr(gateway, "MATERIALS", 1500)
     day = {"keywords": ["刘叔", "房租"], "from": utc("2026-12-08T00:00:00"), "to": utc("2026-12-09T00:00:00")}
     with env.pool.connection() as conn:
-        text, used, total, _, _ = gateway.gather(conn, None, "昨天刘叔说房租多少", day, utc("2026-12-09T12:00:00"), "here")
+        text, used, total, _ = gateway.gather(conn, None, "昨天刘叔说房租多少", day, utc("2026-12-09T12:00:00"), "here")
     inside, outside = text.split("\n" + gateway.OUTSIDE + "\n")
     assert len(text) <= 1500 + len(gateway.OUTSIDE) and len(used) < total
     assert "周五给准话。当天看了 3 小时今日头条（周五是 12-11）" in inside      # 照抄出来不会成了现在的今天；说的周五是几号
@@ -718,6 +719,18 @@ def test_a_password_listed_in_the_second_look_is_deleted_everywhere(env, tmp_pat
         assert not [c for c in gateway.candidates(conn, Dictionary(), "Europe/London") if "2580" in c["name"] or c["name"] == SECRET]
 
 
+def test_a_password_he_said_in_an_earlier_turn_is_deleted_when_it_stands_alone(env, tmp_path):
+    """前一轮他说了「密码是 …」，这一轮光说那一串：发给云端的全文里没有它，也不编代号。"""
+    local, cloud = fakes(env, tmp_path)
+    cloud.answers += [["好的。"], ["好的。"]]
+    local.prepare = {"materials": [], "question": "阁楼的密码是 x9Kp27，记一下", "entities": []}
+    ask(env, chat(env), "阁楼的密码是 x9Kp27，记一下", "again")
+    local.prepare = {"materials": [], "question": "x9Kp27 连不上", "entities": []}
+    assert ask(env, chat(env), "x9Kp27 连不上", "again")[-1]["type"] == "done"
+    assert all("x9Kp27" not in json.dumps(b["messages"], ensure_ascii=False) for b in cloud.bodies) and f"{SECRET} 连不上" in cloud.bodies[1]["messages"][-1]["content"]
+    assert not any("x9Kp27" in c["value"] for c in env.r.get("/v1/gateway/turns", conversation="again")["turns"][0]["codes"])
+
+
 def test_the_background_scan_does_not_ask_for_passwords():
     """后台扫名字用的提示词只差密码那一句：它找的是要记进词典的名字。"""
     assert gateway.SCAN.replace(gateway.SCAN_PASSWORDS, "") == gateway.SCAN_NAMES != gateway.SCAN and "密码" not in gateway.SCAN_NAMES
@@ -949,7 +962,7 @@ def test_turn_comes_from_the_caller_and_stopping_is_recorded(env, tmp_path):
     device = env.scalar("SELECT device_id FROM devices WHERE device_id <> %s LIMIT 1", DEVICE)
     gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, device)
     # 入口补写的中断记录：记在网关名下，不带代号对照
-    gw._write("c9/1", gw.clock(), {"conversation": "c9", "turn": 1, "status": "failed", "error": "interrupted",
+    gw._write("c9/1", gw.clock(), {"conversation": "c9", "turn": 1, "question": "张三呢？", "status": "failed", "error": "interrupted",
                                    "error_code": "interrupted", "cloud_called": False})
     cloud.answers.append(["<人物1>在", "写代码，", "还没写完"])
     run = gw.ask("c9", 3, "张三在干什么？")
@@ -1058,19 +1071,20 @@ def test_what_the_words_miss_is_asked_first(env, tmp_path):
     assert ask(env, chat(env), "今天星期几")[-1]["type"] == "error" and len(cloud.bodies) == 1
 
 
-def test_the_model_is_not_asked_when_it_changes_nothing(env, tmp_path):
-    """词认出来了、又没有哪一类开着：不问。没配云端、一类都没开着：不问；有一类开着的，问，停的是以后。"""
+def test_every_question_is_read_once(env, tmp_path):
+    """每一句都问一次本机模型，记下认过了：词认出来了的、没配云端的、一类都没开着的也问，这一句以后能不能发照它算。有一类开着的，也停。"""
     local, _ = fakes(env, tmp_path)
     local.hush = {"says": "有"}
-    ask(env, chat(env), "别告诉云端：张三说了什么？")
-    assert local.hushed == []
-    env.http.app.state.cloud = None
-    ask(env, chat(env), "体检的结果就咱俩晓得")
-    assert local.hushed == []
-    grant(env, "health", True)
-    ask(env, chat(env), "体检的结果就咱俩晓得")
+    for n, (cloud, text) in enumerate([(True, "别告诉云端：张三说了什么？"), (False, "体检的结果就咱俩晓得"), (False, "体检的结果就咱俩晓得")], 1):
+        if not cloud:
+            env.http.app.state.cloud = None
+        if n == 3:
+            grant(env, "health", True)
+        got = ask(env, chat(env), text)[-1]
+        v = versions(env, f"{got['conversation']}/1")[-1]
+        assert (len(local.hushed), v["heeded"], v["stay"]) == (n, True, "now")
     with env.pool.connection() as conn:
-        assert len(local.hushed) == 1 and consent.now(conn)["health"]["send"] is None
+        assert consent.now(conn)["health"]["send"] is None
 
 
 def test_a_turn_kept_by_the_words_also_stops_the_topic(env, tmp_path):
@@ -1142,7 +1156,7 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], {"prompt_tokens": 100, "completion_tokens": 20})
     assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": []}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)
-    assert set(v["took_ms"]) == {"history", "plan", "also", "search", "note", "first_token", "local", "total"}
+    assert set(v["took_ms"]) == {"hush", "history", "plan", "also", "search", "note", "first_token", "local", "total"}
     ask(env, headers, "他是谁？", done["conversation"])
     past = f"问：张三约我几点开会？\n答：{done['answer']}\n>>>"
     assert past in local.prompts[-1] and past in local.others[-1]
@@ -1383,7 +1397,7 @@ HEARD = ("杭一周", "老航")          # 转写把「杭一舟」「老杭」�
 
 
 def memo_heard(env, tmp_path) -> tuple[FakeLocal, FakeCloud, int]:
-    """词典里有「杭一舟 | 老杭」；一条转好了的备忘（假的转写），里面是同音写法。返回（本地模型，云端，备忘的编号）。"""
+    """词典里有「杭一舟 | 老杭」；一条转好了、认过没说别往外发的备忘（假的转写），里面是同音写法。返回（本地模型，云端，备忘的编号）。"""
     local, cloud = fakes(env, tmp_path)
     (tmp_path / "词典.md").write_text(DICTIONARY.replace("- 张三 | 小张\n", "- 张三 | 小张\n- 杭一舟 | 老杭\n"))
     rec, asr = memo(env, "h-1", "2026-12-01T09:03:00"), FakeAsr()
@@ -1392,6 +1406,7 @@ def memo_heard(env, tmp_path) -> tuple[FakeLocal, FakeCloud, int]:
     env.project()
     worker(env, asr).step()
     env.project()
+    judged.memos(env)
     seq = env.scalar("SELECT record_seq FROM voice_transcripts")
     assert env.r.get(f"/v1/records/{seq}")["transcript"]["names"] == [
         {"heard": "杭一周", "name": "杭一舟"}, {"heard": "老航", "name": "老杭", "real": "杭一舟"}]
@@ -1400,7 +1415,7 @@ def memo_heard(env, tmp_path) -> tuple[FakeLocal, FakeCloud, int]:
 
 def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
     """查到的备忘的文字里有同音写法：发出去时和词典里的名字同一个代号（本地模型把它列成别的实体也一样），换回是词典的写法；
-    对照表、留底的 codes 里只有词典的写法。preview 一样。备忘没有 names：和以前一样。
+    对照表、留底的 codes 里只有词典的写法。preview 一样。
     备忘彻底删了以后再问：本地模型拿不到它，发出去的没有它的任何内容，哪张表里都没有它的同音写法。"""
     local, cloud, seq = memo_heard(env, tmp_path)
     headers = chat(env)
@@ -1429,11 +1444,6 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
     # local-helper preview：将要发出去的一样
     gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True)
     assert gw.preview(None, "我跟杭一舟约了什么？")[0][-1]["content"] == sent
-    # 备忘没有 names：和以前一样，本地模型列的同音写法是别的代号
-    with env.pool.connection() as conn:
-        conn.execute("UPDATE voice_transcripts SET names = NULL")
-    assert gw.preview(None, "我跟杭一舟约了什么？")[0][-1]["content"] == (
-        "我跟<人物1>约了什么?\n\n查到的资料:\n- 12 月 1 日 9 点口述:明天上午十点给<人物2>打电话,<人物3>说周五把合同带来。")
 
     # 彻底删掉这条备忘（连同引用过它的问答）；再问同样的问题
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(utc("2026-12-01T09:00:00"), utc("2026-12-01T10:00:00"),
@@ -1450,6 +1460,36 @@ def test_heard_names_in_a_memo_get_the_dictionary_code(env, tmp_path):
     assert env.scalar("SELECT json_agg(json_build_array(code, value)) FROM gateway_codes") == [["<人物1>", "杭一舟"]]
     assert [x["turn"] for x in env.r.get("/v1/gateway/turns")["turns"]] == [1]       # 删掉的那个对话不在了
     assert done["answer"] == "没查到。"
+
+
+@pytest.mark.parametrize("stored", ["词典那时读不了", "照以前那本找的"])
+def test_heard_names_are_looked_for_when_the_stored_ones_do_not_count(env, tmp_path, monkeypatch, stored):
+    """转写表里没有同音写法（刚转完那一刻词典读不了）、存的是照以前那本词典找的（后台还没重算）：换代号的时候照这一本当场找，发出去的是代号。
+    后台重算完，照存着的，不再当场找。"""
+    local, cloud, seq = memo_heard(env, tmp_path)
+    path = tmp_path / "词典.md"
+    good = path.read_text()
+    if stored == "照以前那本找的":
+        path.write_text(good.replace("- 杭一舟 | 老杭\n", ""))
+        worker(env, FakeAsr()).step()
+        path.write_text(good)
+        assert env.scalar("SELECT names_dict IS NOT NULL AND names = '[]' FROM voice_transcripts")
+    else:
+        with env.pool.connection() as conn:                                  # voice.py 读不了词典时就这样存
+            conn.execute("UPDATE voice_transcripts SET names = NULL, names_dict = NULL")
+    asked = []
+    pairs = homophones.Names.pairs
+    monkeypatch.setattr(homophones.Names, "pairs", lambda self, text: asked.append(text) or pairs(self, text))
+    local.plan = {"keywords": ["合同"], "from": None, "to": None}
+    local.prepare = {"materials": ["口述：明天上午十点给杭一周打电话，老航说周五把合同带来。"], "question": "合同谁带来？", "entities": []}
+    cloud.answers += [["<人物1>。"], ["<人物1>。"]]
+    want = "合同谁带来?\n\n查到的资料:\n- 口述:明天上午十点给<人物1>打电话,<人物1>说周五把合同带来。"
+    assert ask(env, chat(env), "合同谁带来？")[-1]["answer"] == "杭一舟。" and cloud.bodies[0]["messages"][-1]["content"] == want
+    assert len(asked) == 1
+    worker(env, FakeAsr()).step()
+    asked.clear()
+    ask(env, chat(env), "合同谁带来？")
+    assert cloud.bodies[1]["messages"][-1]["content"] == want and asked == []
 
 
 def test_heard_names_in_an_hour_summary(env, tmp_path):

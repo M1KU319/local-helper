@@ -40,8 +40,10 @@ WORDS = {"health": re.compile(r"健康|病|药|医|体检|心理"),
 NOT_HIS = ("别人", "新闻")       # whose 整个就是这两个词：不是他的；别的写法（「他本人和同事」、空的、说不清的）都当他的
 
 # 这一轮只在本机答、也不问（gateway 的 rec["stay"]）→ 为什么
-STAY = {"now": "你这句话里说了别往外发", "past": "这一轮接着的是前面说过的事，说它的那一轮你说了别往外发，或者没认过有没有你的私事"}
-WAIT = "有一条刚记下的还没看完，这次先不发"
+STAY = {"now": "你这句话里说了别往外发", "here": "这个对话里你说过别往外发，后面的也都只在本机答；要发云端，另开一个对话",
+        "past": "这一轮要用到的，有的出自你说过别往外发的地方，或者还没认过说没说"}
+WAIT = "记住的事里有一条还没看完，里面说没说别往外发还不知道，这次先不发"
+UNREAD = "{files} 没读成，里面说没说别往外发还不知道，这次先不发"
 PAST = "前面几轮里说过的"       # 认出的一条的 what：不是模型认的，是要发的里面有以前那几轮的话，那几轮带着这一类
 
 VERSION = "sensitive-3"
@@ -82,7 +84,7 @@ _VISA_WORD = re.compile(r"(?<![A-Za-z])(?:CoS|COS(?=[ ]?(?:号|编号|[Nn]umber|
 _NUMBER_CODE = re.compile(rf"[<＜][ ]?(?:{'|'.join((*NUMBERS, '编号', '账号', '电话', '尾号'))})[ ]?[0-9]{{1,4}}[ ]?[>＞]")
 # 没换代号的号码：字母数字几段连着（「W12 345 678」「3434-5678-9012-3456」「ZU1234567」），够 6 位、有 4 个数字；日期、钟点先拿掉。
 # 分享码是 9 位，数字可以只有一个（「SVY 3BF 7QX」）
-_NUMBER = re.compile(r"(?<![0-9A-Za-z])(?:[A-Z]{1,4}[ -]?)?[0-9A-Za-z]*[0-9][0-9A-Za-z]*(?:[ -](?:[0-9A-Za-z]*[0-9][0-9A-Za-z]*|[A-Z]{1,4}(?![A-Za-z])))*")
+_NUMBER = re.compile(r"(?<![0-9A-Za-z])(?:[A-Z]{1,4}[ -]?)?[A-Za-z]*+[0-9][0-9A-Za-z]*+(?:[ -](?:[A-Za-z]*+[0-9][0-9A-Za-z]*+|[A-Z]{1,4}(?![A-Za-z])))*")
 _SHARE = re.compile(r"(?<![0-9A-Za-z])(?=[A-Z0-9 -]{0,10}[0-9])[A-Z0-9]{3}[ -]?[A-Z0-9]{3}[ -]?[A-Z0-9]{3}(?![0-9A-Za-z])")
 _WHEN = re.compile(r"(?<![0-9])(?:[0-9]{1,4}[-/.][0-9]{1,2}(?:[-/.][0-9]{1,4})?|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)(?![0-9])")
 _NEAR = 60          # 隔几个字还算（「GWF number does not match our records。我填的是 <编号1>」隔着一句）；号码写在词前面的只看紧挨着的 20 个字
@@ -136,8 +138,9 @@ def classify(vision, messages: list[dict], abort=None, *, originals: list[str]) 
 
 def decide(items: list[dict], now: dict[str, dict]) -> dict:
     """items：classify 认出的；now：这一刻的授权（secretary/consent.py 的 sendable：类 → {send: true 开着 / false 不发 / null 先问, why,
-    wait: 开着，可这会儿不算数}）。
-    返回 {found: 认出的类（他本人、家里人的）, rules: {类: {send, why}}（他定过的）, action: cloud | local, ask: 要问的类, wait: 等着的类}。
+    wait: 开着，可这会儿不算数，为什么}）。
+    返回 {found: 认出的类（他本人、家里人的）, rules: {类: {send, why}}（他定过的）, action: cloud | local, ask: 要问的类, wait: 等着的类,
+    wait_why: 等什么}。
     只有认出的每一类 send 都正好是 true 才发；没见过的值当没定过。"""
     found = list(dict.fromkeys(x["topic"] for x in items if x["his"]))
     send = {k: now[k]["send"] for k in found}
@@ -145,7 +148,7 @@ def decide(items: list[dict], now: dict[str, dict]) -> dict:
     wait = [k for k in found if now[k]["wait"]]
     ask = [] if never else [k for k in found if send[k] is not True and k not in wait]
     return {"found": found, "rules": {k: {"send": send[k], "why": now[k]["why"]} for k in found if send[k] in (True, False)},
-            "action": "local" if never or ask or wait else "cloud", "ask": ask, "wait": wait}
+            "action": "local" if never or ask or wait else "cloud", "ask": ask, "wait": wait, "wait_why": next((now[k]["wait"] for k in wait), None)}
 
 
 def names(keys: list[str]) -> str:

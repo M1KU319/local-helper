@@ -314,7 +314,7 @@ def test_one_remembered_line_the_model_cannot_answer_does_not_hold_up_the_rest(l
     assert (line_of(env, mid)["hush"], line_of(env, mid)["values"], line_of(env, mid)["tries"]) == (True, None, 3)
     assert (line_of(env, other)["hush"], line_of(env, other)["values"]) == (False, [])
     with env.pool.connection() as conn:
-        assert (consent.sendable(conn)["money"]["send"], consent.sendable(conn)["money"]["wait"]) == (True, False)
+        assert (consent.sendable(conn, [])["money"]["send"], consent.sendable(conn, [])["money"]["wait"]) == (True, None)
     assert lh.app.model_down is None and len([p for p in lh.local.asked(HUSH) if "体检报告" in p]) == 3
 
 

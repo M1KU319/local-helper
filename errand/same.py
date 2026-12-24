@@ -1,16 +1,19 @@
 """填的和网页上写的是不是一回事。check.py（核对页上的和填的一不一样）、kept.py（填过的格子变没变）都用它。只认字，不叫模型。
 
-  same(a, b)   True 一样，False 不一样，None 看不出
+  same(a, b, name_a, name_b)   True 一样，False 不一样，None 看不出。name 是那一边的格子叫什么，只用来认没写出来的单位
   found(x)     一段字里的每个日期：在哪儿，有哪几种读法；dates(x) 只要读法
   one_day(a, b)  dates 认出的两个日期是不是同一天，也是三种答案
+  day_in(value, line, asked)  填的整个是一个日期：依据那一句里有没有这一天
+  pieces(line)   一句里说到的月、日各是哪几个：年月日拆成几格填的时候用
   same_phone(a, b)  两个电话是不是同一个号，也是三种答案
 
 一样：去掉全半角、大小写、空白、分隔标点的差别以后逐字相等；或者只差在证明得了的写法上：
   日期、时刻   两边都只有一种读法，读出来是同一天、同一刻（2027-02-06 和 6 Feb 2027，14:30 和 下午 2:30）
-  数和钱       按十进制比（1200 和 1,200.00 元），币种不能对不上；$ 当美元、元和 ¥ 当人民币
+  数和钱       按十进制比（1200 元和 ¥1,200.00），币种不能对不上；$ 当美元、元和 ¥ 当人民币。只有一边写了是哪种钱、多长时间（50 美元和 50，12 个月和 12）：
+               没写的那一边，格子名里写着同一个单位才算一样，写着另一个的不一样，没写的看不出
   电话         国家码和后面那段都一样；没写国家码的那一边，写法看得出是哪国的才算（HOME）
   证件号、编号  去掉空格、连字符以后逐字一样；字母、开头的 0、末尾的 + 和 - 都算数（血型 A-、成绩 B+）
-  多出来的     只能是 TITLES、COUNTRY、MONEY、UNIT 这几张表里的：称呼、国家名、币种、单位；两边都写了的要是同一个
+  多出来的     只能是 TITLES、COUNTRY、UNIT 这几张表里的：称呼、国家名、数个数的单位（2 和 2 人）；两边都写了的要是同一个
 不一样：两边写的对不上（数、顺序、字母、名字不同）。
 看不出：一个含着另一个（502 和 3 号楼 502，张三 和 张三丰）；一边有几种读法（03/04/2026，没写年的 2月6日）；一边打了星号；
   $ 和港币、元和日元这样可能是同一种钱的；一边没写国家码、看不出是哪国的电话；称呼不是同一个（Dr Li 和 Mr Li）；
@@ -88,6 +91,31 @@ def one_day(a: set, b: set) -> bool | None:
     return True if a == b and len(a) == 1 and all((y, d) != (None, None) for y, _, d in a) and all(y is not None for y, _, _ in a) else None
 
 
+DAY_FIRST = re.compile(r"\bd{1,2}\s?[-/. ]\s?m{1,2}\s?[-/. ]\s?y{2,4}\b|日\s?[-/]\s?月\s?[-/]\s?年", re.I)       # 格子上写着日在前、月在前
+MONTH_FIRST = re.compile(r"\bm{1,2}\s?[-/. ]\s?d{1,2}\s?[-/. ]\s?y{2,4}\b|月\s?[-/]\s?日\s?[-/]\s?年", re.I)
+
+
+def day_in(value: str, line: str, asked: str = "") -> bool | None:
+    """value 整个是一个日期：它写出来的几截（年、月、日），这一句里有没有哪个日期一截不差都有。value 不是一个日期：None。
+    01/03/2027 有两种读法，格子上写着哪个在前（asked）的照它读；没写的，那一句里也得是这样写的才算。那一句里没写年、有几种读法的，看不出，不算。"""
+    got = found(value)
+    if len(got) != 1 or got[0][0][0].strip() != value.strip():
+        return None
+    m, mine = got[0]
+    if m["y5"] and (first := DAY_FIRST.search(asked) and (m["b5"], m["a5"]) or MONTH_FIRST.search(asked) and (m["a5"], m["b5"])):
+        mine = {r for r in mine if (r[1], r[2]) == (int(first[0]), int(first[1]))}
+    numbers = lambda x: [int(n) for n in re.findall(r"\d+", x[0])]          # noqa: E731
+    return any(mine == r and numbers(m) == numbers(x) if len(mine) != 1 else len(r) == 1 and all(p is None or p == q for p, q in zip(*mine, *r)) for x, r in found(line))
+
+
+def pieces(line: str) -> dict[str, set[int]]:
+    """一句里说到的月（m）、日（d）各是哪几个。有几种读法的日期（01/03/2027）分不出，两样都不算。"""
+    got = dates(line)
+    sure = lambda k: {x for r in got if len(v := {p[k] for p in r}) == 1 for x in v if x}          # noqa: E731
+    return {"m": sure(1) | {int(x) for x in re.findall(r"(?<!\d)(\d{1,2})\s*月", line)} | {MONTHS[x[:3].casefold()] for x in re.findall(rf"\b(?:{MON})\b", line, re.I) if x != "may"},
+            "d": sure(2) | {int(x) for x in re.findall(r"(?<!\d)(\d{1,2})\s*[日号](?![楼院馆线门桌房游内间元圆])", line)}}
+
+
 def clock(m: re.Match) -> set[tuple[int, int, int]]:
     """一处时刻的几种读法（时, 分, 秒）。没写上午下午的 2:30 有两种；写成 02:30、14:30 的只有一种。"""
     g = m.groupdict()
@@ -161,7 +189,7 @@ UNIT = [(r"天|日(?![元圆])|days?", "天"), (r"晚|nights?", "晚"), (r"个�
         (r"人|位|名|people|persons?", "人"), (r"次|times?", "次"), (r"个", "个"), (r"件|份|张|间|本|只", "件"), (r"号", "号"), (r"公斤|千克|kgs?", "kg"), (r"厘米|cm", "cm"), (r"公里|千米|km", "km"), (r"米|met(?:er|re)s?", "米")]
 TIMES = {None: 1, "百": 100, "千": 1000, "万": 10_000, "亿": 100_000_000}
 _M, _U = "|".join(p for p, *_ in MONEY), "|".join(p for p, _ in UNIT)
-AMOUNT = re.compile(rf"(?P<c1>{_M})?\s*(?P<c2>{_M})?\s*(?P<n>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d{{1,3}}(?:\.\d{{3}})+,\d+|\d+(?:\.\d+)?)\s*(?P<k>[百千万亿])?\s*(?P<u>{_U})?\s*(?P<c3>{_M})?整?\s*\(?(?P<c4>{_M})?\)?")
+AMOUNT = re.compile(rf"(?P<c1>{_M})?\s*+(?P<c2>{_M})?\s*+(?P<n>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d{{1,3}}(?:\.\d{{3}})+,\d+|\d+(?:\.\d+)?)\s*+(?P<k>[百千万亿])?\s*+(?P<u>{_U})?\s*+(?P<c3>{_M})?整?\s*+\(?(?P<c4>{_M})?\)?")
 
 
 def amount(x: str) -> tuple[set[Decimal], tuple[set[str], str | None] | None, str | None, str] | None:
@@ -181,8 +209,38 @@ def amount(x: str) -> tuple[set[Decimal], tuple[set[str], str | None] | None, st
     return {v * TIMES[m["k"]] for v in values}, kind and (kind, usual.pop() if len(usual) == 1 else None), next(k for p, k in UNIT if re.fullmatch(p, m["u"])) if m["u"] else None, n
 
 
-def same_amount(a: tuple, b: tuple) -> bool | None:
+LONG = {"天": "天", "晚": "晚", "周": "周", "个月": "月", "月": "月", "年": "年", "小时": "小时", "分钟": "分钟"}                  # 说多长时间的
+_W = re.compile("|".join(f"(?P<u{n}>(?<![a-z])(?:{p})(?![a-z]))" for n, (p, _) in enumerate(UNIT)))
+NOT_UNIT = re.compile(r"日期|日本|年龄|年级|周末|单元|元旦")                                                    # 格子名里有这几个字，说的不是单位
+
+
+def named(name: str) -> tuple[list[tuple[set[str], str | None]], set[str]]:
+    """格子名里写着的：哪几种钱，多长时间的单位。"""
+    x = NOT_UNIT.sub(" ", tidy(name))
+    money = [next((k, usual) for p, k, usual in MONEY if re.fullmatch(p, m[0])) for m in re.finditer(rf"(?<![a-z])(?:{_M})(?![a-z])", x)]
+    return money, {LONG[u] for m in _W.finditer(x) if (u := UNIT[int(m.lastgroup[1:])][1]) in LONG}
+
+
+def filled_in(a: tuple, name_b: str) -> tuple | bool | None:
+    """a 写了是哪种钱、多长时间，另一边没写：照另一边的格子名补上（钱，单位）。没写、写着几个的 None，写着另一个的 False。"""
+    _, money, unit, _ = a
+    moneys, units = named(name_b)
+    if money:
+        if not moneys or any(k != moneys[0] for k in moneys):
+            return None
+        return moneys[0] if moneys[0][0] & money[0] else False
+    return None if len(units) != 1 else units == {LONG[unit]}
+
+
+def same_amount(a: tuple, b: tuple, name_a: str, name_b: str) -> bool | None:
     (va, ma, ua, na), (vb, mb, ub, nb) = a, b
+    if bool(ma) != bool(mb) and not (ub if ma else ua) or not (ma or mb) and bool(ua) != bool(ub) and (ua or ub) in LONG:      # 钱、时长，只有一边写了单位
+        on_a = bool(ma or ua)
+        got = filled_in(a, name_b) if on_a else filled_in(b, name_a)
+        if not got:
+            return None if got is None and va & vb else False
+        if ma or mb:
+            ma, mb = (ma, got) if on_a else (got, mb)
     if ma and mb and not ma[0] & mb[0]:
         return False
     if ua and ub and ua != ub or bool(ua) != bool(ub) and (ma or mb):      # 14 天和 2 周：单位不同，不换算；1200 元和 1200 张：一边是钱
@@ -200,7 +258,7 @@ def same_amount(a: tuple, b: tuple) -> bool | None:
 
 # ───────────── 逐字比 ─────────────
 
-GAP = re.compile(r"(?:[\s、;。()\[\]{}<>《》【】「」『』“”\"|·•*]|(?<!\d),|,(?!\d)|(?<!\d):|:(?!\d)|(?!^)-(?!\s*(?:$|[,;、。()]|型|级))|(?<=[一-鿿])-|(?<=[一-鿿]\s)-|\.(?=\s|$))+")      # 分开用的：时刻里的冒号、数里的逗号和点、开头的负号、字母和数字末尾的 -（A-、B- 型）不算
+GAP = re.compile(r"(?:[\s、;。()\[\]{}<>《》【】「」『』“”\"|·•*]|(?<!\d),|,(?!\d)|(?<!\d):|:(?!\d)|(?!^)-(?!\s*(?:$|[,;、。()]|型|级))|(?<=[一-鿿])-|(?<=[一-鿿]\s)-|\.(?=\s|$))++")      # 分开用的：时刻里的冒号、数里的逗号和点、开头的负号、字母和数字末尾的 -（A-、B- 型）不算
 MASK = re.compile(rf"(?<=[a-z0-9{HAN}])[*•●]+(?=[a-z0-9{HAN}])|[*•●]{{2,}}|(?<=\d)x{{3,}}|x{{3,}}(?=\d)")
 NUMERAL = re.compile(r"[〇零一二三四五六七八九十两半百千万]")
 ROOM = re.compile(r"flat|apt|unit|room|rm|no|floor|fl|bldg|blk|suite|ste|box|lot|house")                  # 后面跟的是第几号，断在哪里要紧
@@ -345,8 +403,8 @@ def nation(x: str) -> str | None:
     return next((k for k, p in COUNTRY.items() if re.fullmatch(p, x)), None)
 
 
-def same(a: str, b: str) -> bool | None:
-    """a 和 b 是不是一回事：True 一样，False 不一样，None 看不出。谁在前都一样。"""
+def same(a: str, b: str, name_a: str = "", name_b: str = "") -> bool | None:
+    """a 和 b 是不是一回事：True 一样，False 不一样，None 看不出。谁在前都一样。name_a、name_b：各是哪一格（格子名、组名）。"""
     a, b = tidy(a), tidy(b)
     if a == b:
         return True
@@ -373,14 +431,14 @@ def same(a: str, b: str) -> bool | None:
     if (xa, xb) != (a, b):
         if len({sex for _, sex in ta | tb} - {""}) > 1 or na and nb and na != nb:
             return False
-        return every([True if ta == tb or not ta or not tb else None, same(xa, xb)])      # Dr Li 和 Mr Li：称呼不是同一个
+        return every([True if ta == tb or not ta or not tb else None, same(xa, xb, name_a, name_b)])      # Dr Li 和 Mr Li：称呼不是同一个
     for how in (same_date, same_time):
         try:
             return how(a, b)
         except LookupError:
             pass
     if (ma := amount(a)) and (mb := amount(b)):
-        return same_amount(ma, mb)
+        return same_amount(ma, mb, name_a, name_b)
     return compare(a, b, ca, cb)
 
 

@@ -20,8 +20,9 @@ from conftest import DSN
 from test_gateway import habit
 from test_errand import ERRAND, NODE, ROOT, SITE, Inbox, Model, Run, T, home, inbox      # noqa: F401  home、inbox 是夹具
 
-from local_helper import sensitive
-from local_helper.secretary import consent
+from local_helper import gateway, sensitive
+from local_helper.projections import errand
+from local_helper.secretary import SERVER, consent, ledger
 
 pytestmark = pytest.mark.usefixtures("inbox")
 
@@ -271,8 +272,9 @@ class Asker(Run):
 
 @pytest.fixture
 def his(env, box, tmp_path, home, monkeypatch) -> Asker:
-    for k, v in {"DSN": DSN, "DICTIONARY": tmp_path / "词典.md", "ABOUT_ME": tmp_path / "关于我.md", "HABITS": tmp_path / "我的习惯.md"}.items():
+    for k, v in {"DSN": DSN, "DICTIONARY": tmp_path / "词典.md", "ABOUT_ME": tmp_path / "关于我.md", "HABITS": tmp_path / "我的习惯.md", "BLOB_DIR": tmp_path / "blobs"}.items():
         monkeypatch.setenv(f"LOCAL_HELPER_{k}", str(v))
+    (tmp_path / "blobs").mkdir()
     Model.answer = local([(FIRM, "公司")])
     (box / "do.json").write_text(json.dumps({"response": "选 Standard Visitor。<人物1>邀请你、<公司1>付机票都不算工作。"}))
     return Asker(tmp_path, home)
@@ -388,15 +390,16 @@ def test_a_nod_is_for_this_question_only(his, env, box) -> None:
         assert consent.now(conn)["status"]["send"] is None
 
 
+@pytest.mark.parametrize("put_in", [False, True], ids=["停下来以后说的", "它干活时插进来的"])
 @pytest.mark.parametrize("said", ["别告诉 Gemini 我的事", "签证的事不要发给云端", "这些别往外发"])
-def test_he_said_not_to_send(his, env, said: str) -> None:
+def test_he_said_not_to_send(his, env, said: str, put_in: bool) -> None:
     """这件事里他说过别往外发：开着的那一类也停下来问，不自己发。"""
     Model.answer = local([(FIRM, "公司")], VISA)
     grant(env, "status", True)
-    his.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
+    his.hook("UserPromptSubmit", prompt=said, prompt_id="s########1", **({} if put_in else {"submitted_prompt": said}))
     _, text = his.ask(HARD)
-    assert text.startswith("还没有发。他说过别往外发") and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
-    assert "你说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
+    assert text.startswith("还没有发。他说过有的事别往外说") and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
+    assert "你在这件事里说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
 
 
 @pytest.mark.parametrize("hush,state", [("有", "asking"), ("没有", "done"), ("说不好", "failed")])
@@ -409,6 +412,65 @@ def test_he_said_it_in_a_way_the_words_miss(his, env, box, hush: str, state: str
     his.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
     his.ask(HARD)
     assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() is (state == "done")
+
+
+def test_he_said_it_in_what_he_pasted(his) -> None:
+    """贴进来的一大段里说的也算：他打的那句里只剩一个占位。"""
+    his.hook("UserPromptSubmit", submitted_prompt="照这个填：[Pasted Content 1301 chars]", prompt_id="s########1",
+             prompt="照这个填：\n<clipboard-paste>\n单位先空着，跳槽的事别告诉别人\n</clipboard-paste>\nEach block delimited by <clipboard-paste> markers …")
+    his.ask(HARD)
+    assert his.asks()[-1]["state"] == "asking" and "你在这件事里说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
+
+
+def said_elsewhere(env, where: str) -> None:
+    """他在别处说过一次别往外说；办的另一件事是还没认过说没说。"""
+    t = ledger.now_ms()
+    if where == "记住的事":
+        habit(env, "f1", f"他在和{FIRM}谈跳槽，这件事别往外说", True)
+    with env.pool.connection() as conn:
+        if where == "对话":
+            ledger.append(conn, env.ctx.blobs, gateway.DEVICE, [ledger.record(gateway.TURN, "c/1", {
+                "conversation": "c", "turn": 1, "question": "我在谈跳槽，别告诉别人", "status": "done", "heeded": True, "stay": "now"}, t, source=gateway.SOURCE)], 1 << 20)
+        if where == "办的事":
+            ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(errand.SAID, "2026-12-20-153012/s1", {"said": "填那张表", "typed": "填那张表"}, t, source=errand.SOURCE)], 1 << 20)
+
+
+@pytest.mark.parametrize("where", ["记住的事", "对话", "办的事"])
+def test_he_said_somewhere_that_something_stays_here(his, env, where: str) -> None:
+    """他说过一次有的事别往外说，不管在哪儿：问话里认不出私事也不自己发，弹框给他看全文、写明为什么。他点了头，只发这一次。"""
+    said_elsewhere(env, where)
+    q = f"表上问 Reason for leaving current job，他在和{FIRM}谈跳槽，还没定，该选 Career change 还是 Other？"
+    _, text = his.ask(q)
+    a = his.asks()[-1]
+    assert text.startswith("还没有发。他说过有的事别往外说") and a["state"] == "asking" and a["sensitive"]["found"] == [] and not (his.d / "g1.sent").exists()
+    say, text = his.ask("g1")
+    assert say == "ask" and f"（在{where}里），这句问话里有没有它，程序不猜" in his.box and "在和<公司1>谈跳槽" in his.box and "选 Standard Visitor" in text
+    his.ask(q + "急")
+    assert his.asks()[-1]["state"] == "asking"
+
+
+def test_a_file_that_cannot_be_read(his, env, tmp_path) -> None:
+    """签证开着。我的习惯.md 存成了读不懂的编码（里面可能刚写了别发）：停下来问他，写明是哪个文件。改好了，开着的照旧算数。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    grant(env, "status", True)
+    path = tmp_path / "我的习惯.md"
+    path.write_bytes("签证的事别再发给云端\n".encode("gb18030"))
+    _, text = his.ask(HARD)
+    assert f"{path.name} 没读成" in text and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
+    assert f"{path.name} 没读成" in his.pre(ASK, {"question": "g1"})[1]
+    path.unlink()
+    his.ask(HARD + "急")
+    assert his.asks()[-1]["state"] == "done"
+
+
+def test_what_he_just_wrote_is_read_before_it_leaves(his, env, tmp_path) -> None:
+    """签证开着，他刚在我的习惯.md 里写了一句别发、还没人读回：问以前先读回，那一类停了，不发。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    grant(env, "status", True)
+    (tmp_path / "我的习惯.md").write_text("# 我的习惯\n\n- 签证的事别发给云端\n")
+    his.ask(HARD)
+    a = his.asks()[-1]
+    assert a["state"] == "asking" and (a["sensitive"]["ask"], a["sensitive"]["wait"]) == (["status"], [])
 
 
 def test_a_grant_waits_until_every_line_was_looked_at(his, env) -> None:
@@ -453,6 +515,26 @@ def test_withdrawn_just_before_it_leaves(his, env, box, monkeypatch) -> None:
     his.ask(HARD)
     a = json.loads((his.d / "g1.json").read_text())
     assert a["state"] == "denied" and "刚改成了不发或者先问" in a["why"] and not (his.d / "g1.sent").exists()
+
+
+def test_he_said_it_elsewhere_just_before_it_leaves(his, env, box, monkeypatch) -> None:
+    """签证开着，没有要他点头的。认完、记进总账的时候，他在手机上说了别往外说：不发，说清在哪儿说的。再问一次弹框，他点了头的发。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    grant(env, "status", True)
+    put, file, left = Inbox.do_PUT, his.d / "g1.json", [1]
+
+    def said(self) -> None:
+        if left and file.exists() and "sensitive" in json.loads(file.read_text()):
+            left.pop()
+            said_elsewhere(env, "对话")
+        put(self)
+    monkeypatch.setattr(Inbox, "do_PUT", said)
+    _, text = his.ask(HARD)
+    a = json.loads(file.read_text())
+    assert a["state"] == "denied" and "（在对话里）" in a["why"] and a["why"] in text and not (his.d / "g1.sent").exists()
+    assert his.ask(HARD)[1].startswith("还没有发。他说过有的事别往外说")
+    say, _ = his.ask("g2")
+    assert say == "ask" and (his.d / "g2.sent").exists()
 
 
 def test_a_visa_number_in_the_question(his) -> None:
@@ -516,6 +598,17 @@ def test_stopped_halfway(his, box) -> None:
     assert not (his.d / "g1.work").exists()                                # 登录的拷贝、它记下的问话也删了
     his.hook("UserPromptSubmit", prompt="算了", submitted_prompt="算了", prompt_id="s########1")
     assert (his.asks()[-1]["state"], his.asks()[-1]["sent"], his.asks()[-1]["error"]) == ("failed", True, "发出去了，没等到回答就停了")
+
+
+def test_it_waits_only_so_long(his, box) -> None:
+    """到点还没回答：agy 停掉，它的目录删掉，算没问到。Qwen Code 等这个工具的时间比它长，不会先放手。"""
+    (box / "do.json").write_text(json.dumps({"sleep": 60, "response": "x"}))
+    assert his.pre(ASK, {"question": HARD})[0] == "allow"
+    p = subprocess.run([sys.executable, "-c", "import expert, sys; print(expert.LIMIT); expert.LIMIT = 2; expert.main('ask', 'g1')"], cwd=ERRAND, env=his.env, capture_output=True, text=True, timeout=50)
+    assert p.returncode == 1 and p.stderr.startswith("没问到 Gemini：") and "没有回答，停掉了" in p.stderr
+    assert (his.asks()[-1]["state"], his.asks()[-1]["sent"]) == ("failed", True) and "没有回答，停掉了" in his.asks()[-1]["error"]
+    assert subprocess.run(["pgrep", "-f", f"^{os.environ['LOCAL_HELPER_AGY']}"], capture_output=True).returncode == 1 and not (his.d / "g1.work").exists()
+    assert p.stdout.split()[0] == "600" and json.loads((ERRAND / "mcp.json").read_text())["mcpServers"]["errand"]["timeout"] >= 1000 * (600 + 240)
 
 
 def test_agy_leaves_nothing_behind(his, box) -> None:
