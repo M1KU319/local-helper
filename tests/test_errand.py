@@ -776,6 +776,21 @@ def test_two_lookups_finish_at_once(tmp_path: Path) -> None:
         assert run.pre("fill", {"ref": "e2", "value": "+8613800138000", "basis": "about_me", "source": "f7、h1"}) == ("allow", "")
 
 
+@pytest.mark.parametrize("url", [r"https://evil.net\.visa.example.com/", r"https://evil.net\@visa.example.com/", "https://evil.net\u2028.visa.example.com/", " https://visa.example.com/", "https://visa.example.com/a b",
+                                 "https://visa.example.com/\t", "https://visa.example.com@evil.net/", "https://evil.net@visa.example.com/", "https://u:p@visa.example.com/", "https://evil.net%2F.visa.example.com/", "https://evil.net%23.visa.example.com/",
+                                 "https://evil.net\uff0f.visa.example.com/", "https://[visa.example.com/"])
+def test_an_address_that_can_be_read_two_ways(gate, url: str) -> None:
+    """程序和浏览器会读成两个网站的网址：反斜杠、空白、@ 前面带东西、网站名里有不该有的字，一律不去，他自己写的也一样。"""
+    say, why, _ = gate("open", {"url": url}, {}, f"打开 https://{SITE}/ ，再打开 {url}", {})
+    assert say == "deny" and "网址" in why, (say, why)
+
+
+def test_the_real_name_of_the_site_is_shown(gate) -> None:
+    """网站名里有别的文字的（а 是俄文字母）：问他的时候写出它真的名字，记下的也是。"""
+    say, why, row = gate("open", {"url": "https://vis\u0430.example.com/"}, {}, f"打开 https://{SITE}/", {})
+    assert say == "ask" and "xn--vis-8cd.example.com" in why and row["at"]["site"] == row["host"] == "xn--vis-8cd.example.com"
+
+
 def test_the_words_after_do_are_his(tmp_path: Path) -> None:
     run = Run(tmp_path)
     (tmp_path / "said.jsonl").unlink()

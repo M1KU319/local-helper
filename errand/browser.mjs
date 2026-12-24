@@ -347,7 +347,8 @@ function ask(args, { signal }) {                                     // 不动�
 }
 
 async function open(args, now) {
-  const { url } = passed('open', args).input, { step } = now;
+  const g = passed('open', args), { url } = g.input, { step } = now, host = new URL(url).hostname;
+  if (host !== g.at.site) throw new Error(`浏览器会把这个网址读成 ${host}，关卡看的是 ${g.at.site}：不去。告诉用户。`);
   agent ??= await step(setupBrowserRuntime()); browser ??= await step(agent.browsers.get('chrome'));
   tab ??= await step(browser.tabs.new());
   const there = (await step(browser.tabs.list())).find((t) => t.id !== tab.id && t.url === url);

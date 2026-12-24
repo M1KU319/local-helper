@@ -21,9 +21,11 @@ PAGES = {
 
 class Site(BaseHTTPRequestHandler):
     got: list[dict] = []
+    seen: list[str] = []                                # 来要过的每一页
     word = "申请"                                       # /spa 那个按钮上的字
 
     def do_GET(self) -> None:
+        Site.seen.append(self.path)
         self.reply(PAGES[self.path].replace("%s", Site.word))
 
     def do_POST(self) -> None:
@@ -45,7 +47,7 @@ def visit(home: Path, tmp_path: Path):  # noqa: F811
     """visit(哪一页, 他说的话)：说了这句，打开这一页。话里的 {url} 换成这一页的网址。"""
     server, runs = ThreadingHTTPServer(("127.0.0.1", 0), Site), []
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    Site.got, Site.word = [], "申请"
+    Site.got, Site.seen, Site.word = [], [], "申请"
 
     def go(path: str, said: str) -> Live:
         url = f"http://127.0.0.1:{server.server_port}{path}"
@@ -57,6 +59,14 @@ def visit(home: Path, tmp_path: Path):  # noqa: F811
         r.p.stdin.close()
         r.p.wait(20)
     server.shutdown()
+
+
+def test_the_browser_goes_only_where_the_gate_looked(visit) -> None:
+    """浏览器把网址读成了另一个网站（127.1 就是 127.0.0.1）：他点了头也不去。"""
+    r = visit("/spa", "看看 {url}")
+    n, url = len(Site.seen), r.state["url"].replace("127.0.0.1", "127.1")
+    say, text = r.do("open", url=url)
+    assert say == "failed" and "127.0.0.1" in text and "127.1" in text and len(Site.seen) == n, (say, text)
 
 
 @pytest.mark.parametrize("word", ["申请", "OK", "登记"])
