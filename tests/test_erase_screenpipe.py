@@ -5,13 +5,12 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import httpx
 import pytest
 from conftest import ms, note
 from late import everywhere
-from test_erase import fake_screenpipe, live, utc
+from test_erase import live, utc
 from test_erase_unrecorded import A, B, C, D, pictures, segment, without
 from test_screen_descriptions import shot
 from test_screenpipe_collector import FakeScreenpipe, no_jpeg_copies, sync  # noqa: F401（fixture）
