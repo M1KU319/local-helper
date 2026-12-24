@@ -6,6 +6,11 @@
 换了模型、维度、文档前缀或切段长度，这个投影器的指纹就变了：它会清空 chunks，
 把向量列改成新的维度，重建索引，再从头补齐。
 算过的向量按“文字指纹 + 向量空间”缓存在 embed_cache：重放、换回用过的模型时不用重算。
+问模型在事务外面（fetch）：事务里只查缓存，差向量就整批回滚、问来再做（projections.run_projector）。问来的先放在内存里，和用到它的那几行
+在同一个事务里写进缓存：问的时候字被删了、变了，重做的那一遍就用不到它，不会留在缓存里。
+有一段字模型算不出来（太长、算它就出错）：只有这一段没有向量，chunks 里照样有它一行（refused 是原因，embedding 为空），
+同一批、同一个 10 分钟、同一篇的别的段照样有；错记在它那条记录上（projection_errors，照 chunks 里的 refused 算）。
+要再试：`local-helper replay vectors`，算过的都在缓存里。
 每次删除（erase.py 的删除记录）以后，缓存里没有任何片段在用的向量（各个向量空间的）全部删掉：向量也带着字的意思，
 删掉的字不能留在缓存里；以前重切留下的旧片段的向量也就一起清了。
 一批记录的所有小段攒在一起送给模型，本地显卡一次多算一些更快。
@@ -21,7 +26,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from psycopg import Cursor
+from psycopg import Connection, Cursor
 
 from ..embedder import EmbedderError, vector_literal
 from ..ingest import sha256_hex
@@ -31,6 +36,7 @@ from .search import BUCKET_DOCS
 
 MAX_CHUNKS_PER_RECORD = 200
 CHUNKER = "v2"  # 切段的写法改了就改这个，让指纹变化、自动重建
+REFUSED = "算不出向量："   # projection_errors 里这样开头的，照 chunks.refused 算（_note_refused）
 
 
 def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
@@ -58,6 +64,8 @@ class VectorProjector(Projector):
         self._errands = errand.Touched()     # 要重做的那几件事（同上）
         self._said = screen.Said()           # 要重新挑由哪条占着的那几句消息（同上）
         self._purge = False                  # 这一批里有删除记录：flush 最后清掉没人用的缓存
+        self._lacking: dict[str, str] = {}   # 缓存里没有、还没问的：文字指纹 → 字
+        self._got: dict[tuple[str, str], str | EmbedderError] = {}   # 问来还没写进库的：（向量空间，文字指纹）→ 向量，或算不出来的原因
 
     def enabled(self, ctx: Ctx) -> bool:
         return ctx.embedder is not None
@@ -150,17 +158,42 @@ class VectorProjector(Projector):
             cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = %s AND ext_id = %s", (source_id, screen.MESSAGE, key))
         for h in heads:
             self._add(ctx, *screen.message_doc(h))
-        self._embed(cur, ctx)
+        self._write(cur, ctx)
         if self._purge:
             cur.execute("DELETE FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_sha256 = e.text_sha256)")
             self._purge = False
+        self._note_refused(cur)
 
-    def _embed(self, cur: Cursor, ctx: Ctx) -> None:
+    def lacking(self) -> dict:
+        out, self._lacking = self._lacking, {}
+        return out
+
+    def fetch(self, ctx: Ctx, lacking: dict) -> None:
+        assert ctx.embedder is not None
+        try:
+            for s, v in zip(lacking, ctx.embedder.embed_each(list(lacking.values()))):
+                self._got[ctx.embedder.space, s] = v if isinstance(v, EmbedderError) else vector_literal(v)
+        except EmbedderError as err:
+            raise RetryLater(str(err)) from err
+
+    def committed(self, conn: Connection, ctx: Ctx) -> None:
+        self._got = {}
+
+    def _note_refused(self, cur: Cursor) -> None:
+        """projection_errors 里算不出向量的那些，照 chunks 里现在的 refused 对齐：段没了、算出来了，错跟着没；几篇同在一条记录上的，还有一篇有就留着。"""
+        cur.execute("DELETE FROM projection_errors e WHERE e.name = %s AND starts_with(e.error, %s)"
+                    " AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.record_seq = e.record_seq AND c.refused IS NOT NULL)", (self.name, REFUSED))
+        cur.execute("INSERT INTO projection_errors AS e (name, record_seq, error)"
+                    " SELECT %s, record_seq, %s || min(refused) FROM chunks WHERE refused IS NOT NULL GROUP BY record_seq"
+                    " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now() WHERE e.error <> EXCLUDED.error",
+                    (self.name, REFUSED))
+
+    def _write(self, cur: Cursor, ctx: Ctx) -> None:
         if not self._pending:
             return
         assert ctx.embedder is not None
-        e, items, self._pending = ctx.embedder, list(self._pending.values()), {}
-        space = e.space
+        items, self._pending = list(self._pending.values()), {}
+        space = ctx.embedder.space
 
         by_sha: dict[str, str] = {}
         for _, texts in items:
@@ -169,29 +202,25 @@ class VectorProjector(Projector):
         cached = {r["text_sha256"]: r["v"] for r in cur.execute(
             "SELECT text_sha256, embedding::text AS v FROM embed_cache"
             " WHERE space = %s AND text_sha256 = ANY(%s)", (space, list(by_sha)))}
-        todo = [(s, t) for s, t in by_sha.items() if s not in cached]
-        if todo:
-            try:
-                vecs = e.embed_documents([t for _, t in todo])
-            except EmbedderError as err:
-                if err.per_input:
-                    raise  # 文字本身的问题：逐条重试，坏的那条记进 projection_errors
-                raise RetryLater(str(err)) from err
-            for (s, _), v in zip(todo, vecs):
-                cached[s] = vector_literal(v)
-            cur.executemany(
-                "INSERT INTO embed_cache (text_sha256, space, embedding) VALUES (%s, %s, %s::vector)"
-                " ON CONFLICT DO NOTHING", [(s, space, cached[s]) for s, _ in todo])
+        got = {s: self._got[space, s] for s in by_sha if s not in cached and (space, s) in self._got}
+        lacking = {s: t for s, t in by_sha.items() if s not in cached and s not in got}
+        if lacking:
+            self._lacking.update(lacking)
+            return           # 这一批不算了，问来再做
+        refused = {s: str(v) for s, v in got.items() if isinstance(v, EmbedderError)}
+        cached.update((s, v) for s, v in got.items() if s not in refused)
+        cur.executemany("INSERT INTO embed_cache (text_sha256, space, embedding) VALUES (%s, %s, %s::vector)",
+                        [(s, space, cached[s]) for s in got if s not in refused])
 
         rows = []
         for head, texts in items:
             for i, t in enumerate(texts):
                 s = sha256_hex(t.encode("utf-8"))
                 rows.append((head["source_id"], head["kind"], head["ext_id"], head["seq"], i,
-                             head["t_event"], t, s, space, cached[s]))
+                             head["t_event"], t, s, space, cached.get(s), refused.get(s)))
         cur.executemany(
             "INSERT INTO chunks (source_id, kind, ext_id, record_seq, ordinal, t_event, text,"
-            " text_sha256, space, embedding) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)", rows)
+            " text_sha256, space, embedding, refused) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s)", rows)
 
     def discard(self) -> None:
         self._pending = {}

@@ -10,6 +10,7 @@ import pytest
 from conftest import make_eml, ms
 
 from local_helper import ingest, query
+from local_helper.embedder import EmbedderError, FakeEmbedder
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import GATEWAY, SERVER
@@ -17,6 +18,16 @@ from local_helper.secretary import GATEWAY, SERVER
 DAY = ms("2026-12-01T08:00:00")
 # 不比的列：自增的编号、写的时间、随机的向量、扫名字的先后（只定先扫哪行）
 SKIP = {"id", "chunk_id", "event_id", "at", "embedding", "first_seq", "pos", "created_at"}
+
+
+class Picky(FakeEmbedder):
+    """有几句话算不出向量。"""
+
+    def _raw_embed(self, texts):
+        for word, error in (("咖啡", {"per_input": True}), ("聊天", {"unsure": True}), ("再填", {"unsure": True}), ("周六", {"per_input": True})):
+            if any(word in t for t in texts):
+                raise EmbedderError(f"算不了（{word}）", **error)
+        return super()._raw_embed(texts)
 
 
 def tables(env) -> dict[str, list[str]]:
@@ -252,6 +263,7 @@ def pool(env, rng: random.Random) -> list[tuple[str, list[dict]]]:
 def test_random_ledger(env, seed):
     rng = random.Random(seed)
     stranger = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    env.ctx.embedder = Picky()
     things = pool(env, rng)
     sent: list[dict] = []
     for _ in range(60):
@@ -272,3 +284,4 @@ def test_random_ledger(env, seed):
     full = [t for t in ("ts_points", "events", "search_docs", "chunks", "screen_segments", "screen_frame_video", "voice_transcripts", "gateway_codes",
                         "chat_turns", "name_texts") if env.scalar(f"SELECT count(*) FROM {t}")]
     assert len(full) >= 8           # 不是拿空表对空表
+    assert env.scalar("SELECT count(*) FROM chunks WHERE refused IS NOT NULL")

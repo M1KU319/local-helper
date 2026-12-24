@@ -112,6 +112,14 @@ class Projector:
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         """把攒着的行写出去（批量写入的投影器用）。"""
 
+    def lacking(self) -> dict:
+        """这一批照现在的样子做下来，还差哪些要问外部服务才有的东西（向量）；拿走就清掉。有差的，这一批整个不算（run_projector）。"""
+        return {}
+
+    def fetch(self, ctx: Ctx, lacking: dict) -> None:
+        """在事务外面把差的问来，留着给重做的那一遍用。服务暂时用不了就抛 RetryLater。"""
+        raise NotImplementedError
+
     def discard(self) -> None:
         """丢掉攒着但还没写的行。"""
 
@@ -234,19 +242,32 @@ def _reset_if_changed(conn: Connection, ctx: Ctx, p: Projector, fp: str) -> None
 
 
 def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = None) -> int:
-    """处理一批记录，返回这次推进了多少条。"""
-    p.discard()             # 上一批失败时攒着没写的不带过来：这之间可能删过东西（erase.py）
+    """处理一批记录，返回这次推进了多少条。
+
+    问外部服务（算向量）不在事务里：事务开着就锁着 projections 里它那一行，删除（erase._quiet）要等它，收件和别的后台活又等着删除。
+    所以这一批差向量的话整个回滚，在事务外面问来，再从头做一遍：这之间删了的、变了的，照新的样子，还差就再问。"""
     limit = limit or p.batch_size
     fp = p.fingerprint(ctx)  # 可能要问一下外部服务，所以放在事务外面
     _reset_if_changed(conn, ctx, p, fp)
+    while True:
+        n, lacking = _batch(conn, ctx, p, fp, limit)
+        if not lacking:
+            return n
+        p.fetch(ctx, lacking)
 
+
+def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tuple[int, dict]:
+    """一个事务做一批：（推进了多少条，还差的）。有差的就整个回滚。"""
+    p.discard()             # 上一批失败时攒着没写的不带过来：这之间可能删过东西（erase.py）
+    p.lacking()
+    lacking: dict = {}
     with conn.transaction():
         cur = conn.cursor()
         row = cur.execute(
             "SELECT version, fingerprint, cursor_seq FROM projections WHERE name = %s FOR UPDATE", (p.name,)
         ).fetchone()
         if row["version"] != p.version or row["fingerprint"] != fp:
-            return 0  # 两步之间别的进程改了它；下一轮再来
+            return 0, {}  # 两步之间别的进程改了它；下一轮再来
         cursor_seq = row["cursor_seq"]
 
         touches = cur.execute("DELETE FROM projection_touches WHERE name = %s RETURNING source_id, bucket",
@@ -255,7 +276,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
             "SELECT * FROM records WHERE seq > %s ORDER BY seq LIMIT %s", (cursor_seq, limit)
         ).fetchall()
         if not recs and not touches:
-            return 0
+            return 0, {}
         seqs = [r["seq"] for r in recs]
 
         by_seq: dict[int, list] = {}
@@ -273,6 +294,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
             " SELECT 1 FROM records o WHERE o.source_id = r.source_id AND o.kind = r.kind"
             " AND o.ext_id = r.ext_id AND o.seq <> r.seq)", (seqs,))}
 
+        failed: dict[str, int] = {}      # 出错的地方 → 这一批里几条
         try:
             with conn.transaction():
                 for t in touches:
@@ -292,7 +314,6 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                     for t in touches:
                         p.touch(t["source_id"], t["bucket"])
                     p.flush(cur, ctx)
-            failed: dict[str, int] = {}      # 出错的地方 → 这一批里几条
             for r in recs:
                 try:
                     with conn.transaction():
@@ -307,12 +328,15 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                         raise RetryLater(f"清不掉删除记录 {r['seq']}：{where(e)}") from e
                     failed[where(e)] = failed.get(where(e), 0) + 1
                     _failed(ctx, cur, p, r, e)
-            for at, n in failed.items():
-                log.error("投影器 %s：%d 条投不出来，记进 projection_errors：%s", p.name, n, at)
+        if lacking := p.lacking():
+            raise psycopg.Rollback
+        for at, n in failed.items():
+            log.error("投影器 %s：%d 条投不出来，记进 projection_errors：%s", p.name, n, at)
         if recs:
             cur.execute("UPDATE projections SET cursor_seq = %s, updated_at = now() WHERE name = %s",
                         (seqs[-1], p.name))
-        return len(recs)
+        return len(recs), {}
+    return 0, lacking
 
 
 def _note_error(pool: ConnectionPool, p: Projector, error: str | None) -> None:
