@@ -53,7 +53,7 @@ from psycopg import Connection
 from psycopg_pool import ConnectionPool
 from pypinyin import lazy_pinyin
 
-from . import cjk, erase, ingest, query, sensitive
+from . import cjk, dictionary, erase, ingest, query, sensitive
 from .abort import Abort, Cancelled
 from .cloud import Cloud, CloudError
 from .config import Settings
@@ -409,15 +409,15 @@ def known_codes(conn: Connection) -> list[tuple[str, str]]:
         "SELECT DISTINCT category, value FROM gateway_codes WHERE category = ANY(%s)", (list(GLOBAL),))]
 
 
-def candidates(conn: Connection, dictionary: Dictionary, zone: str) -> list[dict]:
+def candidates(conn: Connection, words: Dictionary, zone: str) -> list[dict]:
     """等着判断是不是隐私的名字（secretary/names.py）：[{name, count, days}]，见得多的在前。不调模型。
     从四处来：屏幕片段描述里的 entities，见过 2 次以上的（只见过一次的多是看错的字）；后台扫过的每条记录里列出的名字（projections/name_scan.py）、
     每一轮问答里本地模型列的（挑资料时、发出前再看一遍时）和换代号时程序自己认出来的单位名（guessed），1 次就算；词典「待确认」里程序以前写的（（N 次））。
     词典里已经有的、他亲手写进「待确认」的、人人都知道的、号码一类的（plain_name）不要；人人都知道的软件、牌子的名字列成过人物的要（「小米」
     「豆包」是小名）。群名后面的人数不算（「青栎发货群(6)」和「青栎发货群」是一个）。count：在几段屏幕描述、几条记录、几轮问答里见过；
     days：哪几天（zone 的日期）。"""
-    counted = {key(tidy(OTHER, v)): v for v in dictionary.counted}
-    known = {key(tidy(OTHER, v)) for v in [*(x for _, vs in dictionary.entries for x in vs), *dictionary.keep, *dictionary.pending]} - set(counted)
+    counted = {key(tidy(OTHER, v)): v for v in words.counted}
+    known = {key(tidy(OTHER, v)) for v in [*(x for _, vs in words.entries for x in vs), *words.keep, *words.pending]} - set(counted)
     spell: dict[str, Counter] = defaultdict(Counter)
     days: dict[str, set[str]] = defaultdict(set)
     listed: set[str] = set(counted)
@@ -1259,7 +1259,7 @@ class Gateway:
         _check(abort)
         # 3. 在本机查
         with self.pool.connection() as conn:
-            known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
+            known = known_as(plan["keywords"], dictionary.load(conn, self.dictionary).entries, memory.active(conn, (memory.FACT,)))
             rec["local_materials"], rec["found"], rec["found_total"], rec["seen"], names = gather(
                 conn, self.ctx.embedder, question, {**plan, "keywords": plan["keywords"] + known, "days": days}, t_event, conversation)
         clock.mark("search")
@@ -1271,7 +1271,7 @@ class Gateway:
         一小时、一天的总结是那段时间里和问题最对得上的那些。用到的记录记进 rec["found"]，编号记进 rec["opened"]。"""
         plan, lines, new, had, n = rec["plan"], [], [], {(x["kind"], x["seq"], x["t"]) for x in rec["found"]}, max(x["n"] for x in rec["found"])
         with self.pool.connection() as conn:
-            known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
+            known = known_as(plan["keywords"], dictionary.load(conn, self.dictionary).entries, memory.active(conn, (memory.FACT,)))
             plan = {**plan, "keywords": plan["keywords"] + known}
             weights = query.rarity(conn, word_weights(question, plan))
             for i in numbers:
@@ -1423,7 +1423,9 @@ class Gateway:
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
         rec["prompts"].update(scan=SCAN_VERSION, words=WORDS_VERSION)
         # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号。在用的记住的事都把 values 交给它
-        p = Pseudonymizer(book, Dictionary.load(self.dictionary), turn,
+        with self.pool.connection() as conn:
+            words = dictionary.load(conn, self.dictionary)
+        p = Pseudonymizer(book, words, turn,
                           [(e["type"] if e["type"] in ENTITY_TYPES else OTHER, e["text"]) for e in prep["entities"]],
                           rec["seen"], prep["heard"], memory.values(facts + habits))
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
