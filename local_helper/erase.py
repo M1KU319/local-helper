@@ -1950,7 +1950,7 @@ RULES_TEMPLATE = """# 删除规则
 %% - WeChat：过 30 天删图 %%
 """
 
-_RULE = re.compile(r"[-*+]\s+(?P<app>\S.*?)\s*[：:]\s*过\s*(?P<days>\d+)\s*天删图")
+_RULE = re.compile(r"\A[-*+]\s++(?P<app>\S.*?)(?<!\s)\s*+[：:]\s*+过\s*+(?P<days>\d++)\s*+天删图")
 
 
 def load_rules(path: Path, create: bool = False) -> list[Rule]:
