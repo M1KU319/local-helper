@@ -17,7 +17,7 @@ import pytest
 import testdb
 import zstandard
 
-from collectors import screenpipe
+from collectors import drain, screenpipe
 from collectors.screenpipe import CURSOR, SOURCE, check, print_check, sync
 from local_helper import ingest
 from local_helper.client import Client, UploadError
@@ -263,6 +263,11 @@ def saved_cursor(env) -> dict:
 def at(cursor: dict, **want) -> bool:
     """书签里这几项是这些值，其余各项是 0；记着是哪个库；没有没搬成的。"""
     return bool(cursor.get("library")) and cursor == {k: want.get(k, 0) for k in CURSOR} | {"library": cursor["library"]}
+
+
+def bare(cursor: dict) -> dict:
+    """书签去掉没搬成的、丢了的。"""
+    return {k: v for k, v in cursor.items() if k not in ("late", "lost")}
 
 
 @pytest.fixture()
@@ -626,7 +631,9 @@ def test_a_record_the_ledger_refuses_blocks_nobody(env, no_jpeg_copies, monkeypa
         assert (cursor["frame_id"], cursor["elements_frame_id"]) == (1, 5) and set(frame_seqs(env)) == {1, 3, 4, 5}
         assert len(stuck(env)) == 1 and "frame_id 2" in stuck(env)[0] and "payload 太大" in stuck(env)[0]
         assert saved_cursor(env) == cursor
+        batches = env.scalar("SELECT count(*) FROM batches")
         assert sync(sp.client(), env.w, cursor) == cursor
+        assert env.scalar("SELECT count(*) FROM batches") == batches       # 每一轮再试，都不往总账写空的一批
     assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=5, elements_frame_id=5) and stuck(env) == []
     assert set(frame_seqs(env)) == {1, 2, 3, 4, 5} and env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.frame'") == 5
 
@@ -738,8 +745,23 @@ def test_check_lists_what_is_missing(env, capsys):
 
 # ───────────── 书签只走到有着落的地方 ─────────────
 
-def stuck(env) -> list[str]:
-    return next(s for s in env.r.status()["sources"] if s["source_id"] == SOURCE)["stuck"]
+def stuck(env, what: str = "stuck") -> list[str]:
+    return next(s for s in env.r.status()["sources"] if s["source_id"] == SOURCE)[what]
+
+
+def lost(env) -> list[str]:
+    return stuck(env, "lost")
+
+
+def many(sp: FakeScreenpipe, first: int, last: int) -> None:
+    """第 first 到第 last 帧，都没有截图（省时间）。"""
+    for i in range(first, last + 1):
+        t = datetime(2026, 12, 8, 20, tzinfo=timezone.utc) + timedelta(seconds=30 * i)
+        sp.add(i, t.isoformat(), "Code", "a.py", f"第 {i} 帧", color=None)
+
+
+def contexts(*frames) -> set[str]:
+    return {f"/frames/{i}/context" for i in frames}
 
 
 def big_run(sp: FakeScreenpipe, n: int, item_count: int | None = None) -> int:
@@ -823,14 +845,142 @@ def test_one_bad_frame_blocks_nobody_and_is_not_lost(env, no_jpeg_copies):
     assert set(frame_seqs(env)) == set(range(1, 25)) and stuck(env) == []
 
 
-def test_bad_frame_that_screenpipe_dropped_leaves_the_list(env, no_jpeg_copies):
+def test_bad_frame_that_screenpipe_dropped_is_said_to_be_lost(env, no_jpeg_copies, caplog):
+    """一直没搬成、Screenpipe 又删掉了的一行：和搬成了不是一回事，说一声，记着丢了几个。书签可以往前走了。"""
     sp = FakeScreenpipe()
     for i in (1, 2, 3):
         sp.add(i, f"2026-12-08T20:{i:02d}:00+00:00", "Code", "a.py", f"第 {i} 帧")
     sp.broken = {"/frames/2/context"}
     sync(sp.client(), env.w, {})
+    assert lost(env) == []
     sp.db.execute("DELETE FROM frames WHERE id = 2")
-    assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=3, elements_frame_id=3) and stuck(env) == []
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert at(bare(cursor), frame_id=3, elements_frame_id=3) and "late" not in cursor and stuck(env) == []
+    assert (cursor["lost"]["frame_id"]["n"], cursor["lost"]["frame_id"]["last"]) == (1, 2) and cursor == saved_cursor(env)
+    assert "第 2 个丢了" in caplog.text and "搬成了" not in caplog.text
+    assert len(lost(env)) == 1 and "frame_id 丢了 1 个" in lost(env)[0] and "500" in lost(env)[0]
+
+    for i in (4, 5, 6):                                  # 又丢一个：接着数；搬成了的不算
+        sp.add(i, f"2026-12-08T20:{i:02d}:00+00:00", "Code", "a.py", f"第 {i} 帧")
+    sp.broken = contexts(4, 5)
+    sync(sp.client(), env.w, saved_cursor(env))
+    sp.db.execute("DELETE FROM frames WHERE id = 4")
+    sp.broken = set()
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert (cursor["lost"]["frame_id"]["n"], cursor["lost"]["frame_id"]["last"]) == (2, 4) and "late" not in cursor
+    assert set(frame_seqs(env)) == {1, 3, 5, 6}
+
+
+@pytest.mark.parametrize("bad", [100, 230])
+def test_a_long_stretch_of_bad_frames_holds_nobody(env, no_jpeg_copies, bad):
+    """连着很多帧都取不出来，再后面的取得出来：坏的是它们自己，一帧一帧记着，后面的照搬。"""
+    sp = FakeScreenpipe()
+    many(sp, 1, bad + 11)
+    sp.broken = contexts(*range(1, bad + 1))
+    cursor = sync(sp.client(), env.w, {})
+    assert set(frame_seqs(env)) == set(range(bad + 1, bad + 12)) and cursor == saved_cursor(env)
+    assert (cursor["frame_id"], cursor["late"]["frame_id"]["ahead"], len(stuck(env))) == (0, bad + 11, bad)
+    assert "down" not in cursor["late"]["frame_id"]
+    sp.broken = set()
+    assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=bad + 11, elements_frame_id=bad + 11)
+    assert set(frame_seqs(env)) == set(range(1, bad + 12))
+
+
+def test_a_table_that_stands_still_says_so(env, no_jpeg_copies, monkeypatch):
+    """一帧都搬不动，后面也没有搬得动的：书签不动，status 里写着从第几个起、为什么、哪天开始的；没有新情况就不写总账。"""
+    sp = FakeScreenpipe()
+    many(sp, 1, 130)
+    sync(sp.client(), env.w, {})
+    many(sp, 131, 135)
+    sp.broken = contexts(*range(1, 200))
+    day = ["2026-12-20"]
+    monkeypatch.setattr(drain, "date", type("D", (), {"today": staticmethod(lambda: day[0])}))
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert cursor == saved_cursor(env) and at(bare(cursor), frame_id=130, elements_frame_id=135)
+    down = cursor["late"]["frame_id"]["down"]
+    assert (down["from"], down["day"], down["ids"]) == (131, "2026-12-20", [131, 132, 133, 134, 135]) and "500" in down["why"]
+    (line,) = stuck(env)
+    assert "frame_id 从第 131 个起停住了（2026-12-20 起）" in line and "500" in line
+
+    day[0] = "2026-12-21"
+    batches = env.scalar("SELECT count(*) FROM batches")
+    assert sync(sp.client(), env.w, saved_cursor(env)) == cursor and env.scalar("SELECT count(*) FROM batches") == batches
+
+    many(sp, 136, 199)                                   # 又来了很多，连最后一页也不成
+    sp.asked.clear()
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert (cursor["frame_id"], cursor["late"]["frame_id"]["down"]["day"], len(stuck(env))) == (130, "2026-12-20", 1)
+    many(sp, 200, 400)
+    sp.broken = contexts(*range(1, 401))
+    sp.asked.clear()
+    sync(sp.client(), env.w, saved_cursor(env))
+    assert contexts(400) <= set(sp.asked) and not contexts(300) & set(sp.asked)      # 看了最后一页，没有一页一页敲到底
+
+    sp.broken = contexts(*range(1, 399))                  # 最后两帧成了：前面的是它们自己坏了，不再算停住
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert "down" not in cursor["late"]["frame_id"] and len(cursor["late"]["frame_id"]["stuck"]) == 268 == len(stuck(env))
+    assert {399, 400} <= set(frame_seqs(env)) and cursor["late"]["frame_id"]["ahead"] == 400 and cursor["frame_id"] == 130
+    sp.broken = set()
+    assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=400, elements_frame_id=400) and stuck(env) == []
+
+
+def test_rows_dropped_while_the_table_stands_still(env, no_jpeg_copies, caplog):
+    """停住的时候，试过的那几帧 Screenpipe 到时候删了：算丢了；全删光了，就不再是停住。"""
+    sp = FakeScreenpipe()
+    many(sp, 1, 6)
+    sp.broken = contexts(*range(1, 7))
+    sync(sp.client(), env.w, {})
+    sp.db.execute("DELETE FROM frames WHERE id <= 2")
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert cursor["lost"]["frame_id"]["n"] == 2 and cursor["late"]["frame_id"]["down"]["ids"] == [3, 4, 5, 6]
+    assert sync(sp.client(), env.w, saved_cursor(env)) == cursor               # 不重复数
+    sp.db.execute("DELETE FROM frames")
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert cursor["lost"]["frame_id"]["n"] == 6 and "late" not in cursor and stuck(env) == []
+    assert "第 6 个丢了" in caplog.text and "丢了 6 个" in lost(env)[0]
+
+
+def test_bad_frames_are_tried_again_within_a_time_limit(env, no_jpeg_copies, monkeypatch):
+    """没搬成的有很多、每一帧都要等很久：一轮只花那么久再试，新来的照搬；几轮下来每一帧都轮得到。"""
+    sp = FakeScreenpipe()
+    many(sp, 1, 61)
+    sp.broken = contexts(*range(1, 61))
+    sync(sp.client(), env.w, {})
+    assert len(stuck(env)) == 60
+    clock = [0.0]
+    monkeypatch.setattr(drain, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0])}))
+    monkeypatch.setattr(sp, "handle", lambda request, real=sp.handle: (
+        clock.__setitem__(0, clock[0] + (4 if request.url.path in sp.broken else 0)), real(request))[1])
+    tried: set[str] = set()
+    for n in range(62, 162):
+        many(sp, n, n)
+        sp.asked.clear()
+        sync(sp.client(), env.w, saved_cursor(env))
+        again = sp.broken & set(sp.asked)
+        assert 1 <= len(again) <= 6 and n in frame_seqs(env)
+        tried |= again
+        if tried == sp.broken:
+            break
+    assert tried == sp.broken
+
+
+def test_leftover_jpeg_compacted_after_it_failed_is_not_lost(env):
+    """补发 JPEG 没搬成，后来压进了 MP4：图随那一段进来，不算丢；文件真没了的才算。"""
+    sp = FakeScreenpipe()
+    for i in (1, 2, 3, 4):
+        sp.add(i, f"2026-12-08T20:{i:02d}:00+00:00", "Code", "a.py", f"第 {i} 帧")
+    env.w.upload([], {}, cursors={SOURCE: {"frame_id": 4, "elements_frame_id": 4}})      # 只看补发 JPEG 这一张表
+    sp.broken = {"/frames/2", "/frames/3"}
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert set(cursor["late"]["jpeg_frame_id"]["stuck"]) == {"2", "3"}
+    sp.compact([2])
+    (path,) = sp.db.execute("SELECT snapshot_path FROM frames WHERE id = 3").fetchone()
+    del sp.files[path]
+    sp.broken = set()
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert "late" not in cursor and cursor["jpeg_frame_id"] == 4
+    assert (cursor["lost"]["jpeg_frame_id"]["n"], cursor["lost"]["jpeg_frame_id"]["last"]) == (1, 3)
+    assert set(frame_seqs(env)) == {1, 4} and len(records(env, "screen.video")) == 1
 
 
 def test_one_table_that_fails_does_not_stop_the_others(env, no_jpeg_copies, caplog):
@@ -840,8 +990,11 @@ def test_one_table_that_fails_does_not_stop_the_others(env, no_jpeg_copies, capl
     sp.broken = {f"/frames/{i}/context" for i in (1, 2, 3)}
     sp.db.execute("ALTER TABLE ui_events RENAME TO ui_events_moved")
     want = dict(elements_frame_id=3, semantic_run_id=2, semantic_item_id=8, display_layout_id=1)
-    assert at(sync(sp.client(), env.w, {}), **want) and at(saved_cursor(env), **want)
+    cursor = sync(sp.client(), env.w, {})
+    assert at(bare(cursor), **want) and cursor == saved_cursor(env)
     assert "帧" in caplog.text and "界面事件" in caplog.text
+    assert {k: v["down"]["from"] for k, v in cursor["late"].items()} == {"frame_id": 1, "ui_event_id": 1}      # 整张表查不了的也算停住
+    assert len(stuck(env)) == 2 and "400" in " ".join(stuck(env))
     sp.broken = set()
     sp.db.execute("ALTER TABLE ui_events_moved RENAME TO ui_events")
     assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=3, ui_event_id=2, **want)
@@ -899,6 +1052,7 @@ def test_images_that_cannot_be_read(env):
     cursor = sync(sp.client(), env.w, {})
     assert set(frame_seqs(env)) == {1, 2, 3}
     assert (cursor["frame_id"], cursor["jpeg_frame_id"]) == (3, 1) and "jpeg_frame_id 2" in stuck(env)[0]
+    assert "jpeg_frame_id 丢了 1 个，最后一个是第 1 个" in lost(env)[0]
     assert [r["payload"]["width"] for r in records(env, "screen.frame")] == [None, None, 64]
 
 
@@ -928,8 +1082,10 @@ def test_new_library_that_has_caught_up_with_the_bookmark(env, no_jpeg_copies, c
     for i in range(1, 9):
         new.add(i, f"2026-12-09T20:{i:02d}:00+00:00", "Code", "a.py", f"新库第 {i} 帧")
         new.add_event(f"2026-12-09T20:{i:02d}:00+00:00", "click")
-    assert at(new_library(env, old, new), frame_id=8, elements_frame_id=8, ui_event_id=8)
-    assert at(saved_cursor(env), frame_id=8, elements_frame_id=8, ui_event_id=8) and saved_cursor(env)["library"] == new.born
+    cursor = new_library(env, old, new)
+    assert at(bare(cursor), frame_id=8, elements_frame_id=8, ui_event_id=8) and cursor == saved_cursor(env)
+    assert cursor["library"] == new.born and "late" not in cursor
+    assert (cursor["lost"]["frame_id"]["n"], cursor["lost"]["frame_id"]["last"]) == (1, 2)      # 旧库里还没搬成的那一帧，再也搬不成了
     texts = [r["payload"]["text"] for r in records(env, "screen.frame")]
     assert [t for t in texts if "新库" in t] == [f"新库第 {i} 帧" for i in range(1, 9)]
     assert len(records(env, "screen.ui_event")) == 9 and stuck(env) == [] and "换了" in caplog.text
@@ -1006,6 +1162,7 @@ def test_library_that_cannot_be_told_moves_nothing(env, no_jpeg_copies, monkeypa
 
     def back():
         assert set(frame_seqs(env)) == {1} and "哪天建的" in caplog.text
+        assert len(stuck(env)) == len(CURSOR) and "frame_id 从第 2 个起停住了" in " ".join(stuck(env))     # 每张表都停住了
         sp.db.execute("CREATE TABLE IF NOT EXISTS _sqlx_migrations (version INTEGER PRIMARY KEY, installed_on TIMESTAMP)")
         sp.db.execute("INSERT INTO _sqlx_migrations VALUES (1, ?)", (sp.born,))
     loop(monkeypatch, sp.client(), env.w, lambda: None, back)

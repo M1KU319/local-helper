@@ -45,7 +45,7 @@ import psycopg
 import zstandard
 from psycopg.rows import dict_row
 
-from collectors.drain import Mark, Moved, NotNow, drain, said
+from collectors.drain import Mark, Moved, NotNow, drain, said, tell
 from local_helper import video
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
 from local_helper.config import Settings
@@ -103,7 +103,6 @@ def media(sp: httpx.Client, path: str) -> bytes | None:
     """一张 JPEG、一个 MP4 段。Screenpipe 说没有（404，它自己把文件删了）：None。"""
     r = sp.get(path)
     if r.status_code == 404:
-        log.warning("%s：Screenpipe 那边已经没有这个文件", path)
         return None
     r.raise_for_status()
     return r.content
@@ -156,7 +155,7 @@ def settled(rows: list[dict], age: timedelta) -> list[dict]:
 # ───────────── 帧 ─────────────
 
 # 每张表两步：…s(sp, where) 列出一页行，where 是“id > 5”或者“id = 3”；build_…(sp, 行) → {编号: 搬成的样子}，
-# 一行一个，不用搬的（测试窗口的）没有记录。
+# 一行一个，不用搬的（测试窗口的）没有记录，文件已经没有了的是 None（drain.py 的 Moved）。
 
 def frames(sp: httpx.Client, where: str) -> list[dict]:
     return raw_sql(sp, FRAME_COLUMNS + f" WHERE {where} ORDER BY id LIMIT {CHUNK}")
@@ -223,9 +222,11 @@ def build_jpegs(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
     采集时间比第一版晚 JPEG_AFTER，所以它总是当前版；这个数改了，从头再搬会多出一版。"""
     out: dict[int, Moved] = {}
     for row in rows:
-        jpeg = None if row["app_name"] == TEST_APP else media(sp, f"/frames/{row['id']}")
-        if jpeg is None:
+        if row["app_name"] == TEST_APP or not row["snapshot_path"]:      # 再试的时候已经压进 MP4 了：图随那一段进来
             out[row["id"]] = [], {}
+            continue
+        if (jpeg := media(sp, f"/frames/{row['id']}")) is None:
+            out[row["id"]] = None
             continue
         rec = frame_record(row, context_text(sp, row["id"]), jpeg_size(jpeg))
         sha = hashlib.sha256(jpeg).hexdigest()
@@ -257,9 +258,11 @@ def build_videos(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
                         key=lambda f: (f["offset_index"], f["id"]))
         tests = {f["offset_index"] for f in inside if f["app_name"] == TEST_APP}
         his = [f for f in inside if f["app_name"] != TEST_APP]
-        mp4 = media(sp, f"/frames/preview-media/{chunk['id']}") if his else None
-        if mp4 is None:
+        if not his:
             out[chunk["id"]] = [], {}
+            continue
+        if (mp4 := media(sp, f"/frames/preview-media/{chunk['id']}")) is None:
+            out[chunk["id"]] = None
             continue
         rec, blobs = video_record(chunk, his, video.black_frames(mp4, tests) if tests else mp4)
         out[chunk["id"]] = [rec], blobs
@@ -474,13 +477,15 @@ def build_layouts(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
 
 @dataclass(frozen=True)
 class Table:
-    """一张要搬的表。key：它在书签里的名字；wait：截下多久以后再搬，None 是马上搬；page、build 见“帧”那一节开头。"""
+    """一张要搬的表。key：它在书签里的名字；page、build 见“帧”那一节开头；wait：截下多久以后再搬，None 是马上搬；
+    one：再试一行时用哪个列法（page 只列还没压进 MP4 的：不在里面不等于那头删了）。"""
 
     key: str
     what: str
     page: Callable[[httpx.Client, str], list[dict]]
     build: Callable[[httpx.Client, list[dict]], dict[int, Moved]]
     wait: Callable[[], timedelta] | None = None
+    one: Callable[[httpx.Client, str], list[dict]] | None = None
 
 
 TABLES = (
@@ -491,7 +496,7 @@ TABLES = (
     Table("semantic_run_id", "解析", semantic_runs, build_runs),
     Table("semantic_item_id", "解析出的条目", semantic_items, build_items),
     Table("display_layout_id", "显示器排布", display_layouts, build_layouts),
-    Table("jpeg_frame_id", "没压进 MP4 的帧的 JPEG", jpegs, build_jpegs, lambda: JPEG_AFTER),
+    Table("jpeg_frame_id", "没压进 MP4 的帧的 JPEG", jpegs, build_jpegs, lambda: JPEG_AFTER, frames),
 )
 
 
@@ -506,6 +511,8 @@ def shorter(v: Any, n: int) -> Any:
 
 def fit(moved: Moved) -> Moved:
     """总账收得下的样子：存不下的字去掉；payload 太大的，全文存成一个文件，payload 里的长字截短到放得下。"""
+    if moved is None:
+        return None
     recs, blobs = [], dict(moved[1])
     for rec in storable(moved[0]):
         whole = rec["payload"]
@@ -542,17 +549,52 @@ def library(sp: httpx.Client) -> str:
     return born
 
 
+def mark_of(cursor: dict, key: str) -> Mark:
+    return Mark.load(cursor.get(key, 0), cursor.get("late", {}).get(key, {}), cursor.get("lost", {}).get(key, {}))
+
+
+def with_mark(cursor: dict, key: str, mark: Mark) -> dict:
+    """书签里这一张表换成 mark，别的不动。"""
+    out = {**cursor, key: mark.done}
+    for name, value in (("late", mark.more()), ("lost", mark.lost)):
+        out[name] = {k: v for k, v in {**cursor.get(name, {}), key: value}.items() if v}
+        if not out[name]:
+            del out[name]
+    return out
+
+
 def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
-    """把每张表书签之后的行全部搬完，返回新书签：每张表搬到 Screenpipe 的第几行（CURSOR）；library 是哪个库的第几行；
-    有没搬成的行，另有 late：{表的 key: {ahead, stuck}}（drain.py 的 Mark）。一张表搬不动，别的照搬。"""
-    born = library(sp)
+    """把每张表书签之后的行全部搬完，返回新书签。一张表搬不动，别的照搬。书签里是：
+      每张表搬到 Screenpipe 的第几行（CURSOR）；library：是哪个库的第几行；
+      late：{表的 key: {ahead, stuck, down}}（drain.py 的 Mark），里面没有这张表，就是书签以前的每一行都有着落、也没有停住；
+      lost：{表的 key: {n, last, why, day}}，一直没搬成、Screenpipe 又删掉了的。"""
+    def save(to: dict, recs: list[dict] = [], blobs: dict = {}) -> int:
+        nonlocal cursor
+        new = client.upload(recs, blobs, cursors={SOURCE: to})["new"]
+        cursor = to
+        return new
+
+    marks = {t.key: mark_of(cursor, t.key) for t in TABLES}
+    try:
+        born = library(sp)
+    except NotNow as e:
+        halted = cursor
+        for key, m in marks.items():
+            halted = with_mark(halted, key, m.halt(m.ahead + 1, said(e)))
+        if halted != cursor:
+            save(halted)
+        raise
     if cursor.get("library") != born:
+        to = {**cursor, "library": born}
         if "library" in cursor:
             log.warning("Screenpipe 换了一个库（%s 建的，以前那个是 %s）：每张表从头搬", born, cursor["library"])
-            cursor = {}
             mp4_size.cache_clear()              # 段的编号也从头数
-        cursor = {**cursor, "library": born}
-        client.upload([], {}, cursors={SOURCE: cursor})
+            to = {"library": born}
+            for t in TABLES:                    # 旧库里还没搬成的，再也搬不成了
+                gone = {**dict.fromkeys(marks[t.key].down.get("ids", []), marks[t.key].down.get("why")), **marks[t.key].stuck}
+                to = with_mark(to, t.key, Mark(lost=marks[t.key].lose(gone).lost))
+                tell(t.key, {}, gone)
+        save(to)
     cursor = {k: 0 for k in CURSOR} | cursor
 
     def move(t: Table) -> None:
@@ -560,35 +602,24 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
             rows = t.page(sp, f"id > {int(n)}")
             return {r["id"]: r for r in (settled(rows, t.wait()) if t.wait else rows)}
 
-        def again(some: list[int]) -> dict[int, dict]:
-            """这几行里还在 Screenpipe 那边的。一个一个问：没列出来的当成已经没有了，一页列不下就错了。"""
-            return {r["id"]: r for i in some for r in t.page(sp, f"id = {int(i)}")}
-
         def upload(recs: list[dict], blobs: dict, mark: Mark | None) -> int:
-            nonlocal cursor
             if mark is None:
                 return client.upload(recs, blobs)["new"]
-            late = {**cursor.get("late", {}), t.key: mark.more()}
-            to = {**cursor, t.key: mark.done, "late": {k: v for k, v in late.items() if v}}
-            if not to["late"]:
-                del to["late"]
-            new = client.upload(recs, blobs, cursors={SOURCE: to})["new"]
-            cursor = to
+            new = save(with_mark(cursor, t.key, mark), recs, blobs)
             if recs:
                 log.info("搬了 %d 条%s，到第 %d 行", len(recs), t.what, mark.ahead)
             return new
 
-        drain(Mark.load(cursor[t.key], cursor.get("late", {}).get(t.key, {})), what=t.key, after=after, again=again,
+        drain(mark_of(cursor, t.key), what=t.key, after=after,
+              again=lambda i: {r["id"]: r for r in (t.one or t.page)(sp, f"id = {int(i)}")},
               take=lambda rows: {i: fit(m) for i, m in t.build(sp, list(rows.values())).items()}, upload=upload,
-              alive=lambda: alive(sp))
+              alive=lambda: alive(sp), ledger=lambda: client.exchange([SOURCE]))
 
     for t in TABLES:
         try:
             move(t)
-        except Exception as e:  # noqa: BLE001
-            alive(sp)                       # 哪一头断了、令牌不对：由这两句抛出去，这一轮到此为止
-            client.exchange([SOURCE])
-            log.warning("%s 这一轮没搬完，书签没动，下一轮再来：%s", t.what, said(e))
+        except NotNow as e:
+            log.warning("%s 这一轮没搬完，下一轮再来：%s", t.what, e)
     return cursor
 
 

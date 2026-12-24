@@ -181,7 +181,7 @@ class Imap:
 
 def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -> int:
     """取一个文件夹里的新邮件，返回新增几封。boxes 是各文件夹的书签，会被原地更新：
-    {文件夹: {uidvalidity, last_uid}}，有没收成的再加 ahead、stuck（见 drain.py 的 Mark）。"""
+    {文件夹: {uidvalidity, last_uid}}，有没收成的再加 ahead、stuck，停住了加 down，丢过的加 lost（见 drain.py 的 Mark）。"""
 
     def select() -> int:
         typ, data = imap.select(mailbox_name(mailbox), readonly=True)
@@ -228,23 +228,30 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
         if mark is None:
             return client.upload(recs, blobs)["new"]
         # 书签和这批记录在服务器上同时生效：要么都记下，要么都没记
-        box = {"uidvalidity": validity, "last_uid": mark.done, **mark.more()}
+        box = {"uidvalidity": validity, "last_uid": mark.done, **mark.more(), **({"lost": mark.lost} if mark.lost else {})}
         new = client.upload(recs, blobs, cursors={source: {"mailboxes": {**boxes, mailbox: box}}})["new"]
         boxes[mailbox] = box
         return new
 
-    validity = select()
-    st = boxes.get(mailbox) or {}
-    # UIDVALIDITY 变了：文件夹被重建过，以前的 UID 全部作废，从头取（取过的内容一样，不会多出来）
-    mark = Mark.load(st["last_uid"], st) if st.get("uidvalidity") == validity else Mark()
-    found = search(f"{mark.ahead + 1}:*")           # “n:*” 至少会给最后一封，哪怕它不到 n
+    st = boxes.get(mailbox) or {"uidvalidity": 0, "last_uid": 0}
+    mark, validity = Mark.load(st["last_uid"], st, st.get("lost", {})), st["uidvalidity"]
+    try:
+        if (now := select()) != validity:
+            # 文件夹被重建过，以前的 UID 全部作废，从头取（取过的内容一样，不会多出来）
+            mark, validity = Mark(lost=mark.lost), now
+        found = search(f"{mark.ahead + 1}:*")       # “n:*” 至少会给最后一封，哪怕它不到 n
+    except (NotNow, imaplib.IMAP4.error) as e:
+        halted = mark.halt(mark.ahead + 1, said(e))
+        if not isinstance(e, imaplib.IMAP4.abort) and halted != mark:       # abort 是连接断了，不是这个文件夹的事
+            upload([], {}, halted)
+        raise
 
     def after(uid: int) -> dict[int, int]:
         i = bisect_right(found, uid)
         return {u: u for u in found[i:i + CHUNK]}
 
-    return drain(mark, what=mailbox, after=after, again=lambda uids: {u: u for u in search(",".join(map(str, uids)))},
-                 take=take, upload=upload, alive=alive)
+    return drain(mark, what=mailbox, after=after, again=lambda uid: {u: u for u in search(str(uid))},
+                 take=take, upload=upload, alive=alive, ledger=lambda: client.exchange([source]))
 
 
 def run_imap(client: Client, source: str) -> None:
@@ -270,7 +277,7 @@ def run_imap(client: Client, source: str) -> None:
     while True:
         try:
             saved = (client.exchange([source])["sources"][source] or {}).get("cursor") or {}
-            boxes = dict(saved.get("mailboxes") or {})
+            boxes = {k: v for k, v in (saved.get("mailboxes") or {}).items() if k in mailboxes}      # 不收了的文件夹，书签不留
             imap = Imap(connect)
             try:
                 for box in mailboxes:

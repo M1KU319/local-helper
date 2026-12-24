@@ -354,8 +354,10 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 - 书签（每张表搬到 Screenpipe 的第几行：`frame_id`、`video_chunk_id`、`jpeg_frame_id`、`elements_frame_id`、`ui_event_id`、
   `semantic_run_id`、`semantic_item_id`、`display_layout_id`）存在服务器上，和记录同时生效；Screenpipe 或服务器不在时等下一轮再搬。
   新加一项从 0 开始，第一次运行时把 Screenpipe 里还有的旧行全部补搬。只往后读，不碰 7 天以前的行。
-- 书签以前的每一行都有着落。取不出来、总账不收的那一行，书签停在它前面，后面的照搬，每一轮再试它：搬成了、或者 Screenpipe 那边没有了才划掉。
-  是哪一行、为什么，在 `local-helper status` 里 `mac:screen` 的 `stuck`。一张表整个搬不动，别的表照搬，日志里有一句。
+- 书签以前的每一行都有着落。取不出来、总账不收的那一行，书签停在它前面，后面的照搬，每一轮再试它（一张表一轮最多花 20 秒，次序随机）。
+  连着五页一行都不成，看这张表现在最后的一页：有成的，前面那些是自己坏了，记下来接着往后搬；还是没有，就是停住了，书签不动，别的表照搬。
+  哪一行、从哪一行起停住了、为什么，在 `local-helper status` 里 `mac:screen` 的 `stuck`。
+- 一直没搬成、Screenpipe 又把它删了的一行（只留 7 天）：丢了。日志里一句警告，`local-helper status` 的 `lost` 里记着丢了几行、最后是哪一行、为什么没搬成。
 - 图读不出来不挡着字：宽高是 `null`，字照搬。
 - 书签里的 `library` 是这个库哪天建的（Screenpipe 的升级记录 `_sqlx_migrations` 里最早那次），每一轮先对一遍。不一样就是换了库，编号从 1 重新数：
   每张表从头搬。问不出来这一轮就不搬，下一轮再问。采集时间由那一行自己的时间算出来（带 JPEG 的那一版晚 70 分钟），总账认得出是同一版，不会多出来。

@@ -187,9 +187,9 @@ def saved(env) -> dict:
     return env.w.exchange([SOURCE])["sources"][SOURCE]["cursor"]["mailboxes"]
 
 
-def stuck(env) -> str:
-    """local-helper status 里这个来源没取成的。"""
-    return json.dumps(next(s for s in env.r.status()["sources"] if s["source_id"] == SOURCE)["stuck"], ensure_ascii=False)
+def stuck(env, what: str = "stuck") -> str:
+    """local-helper status 里这个来源没取成的（stuck）、丢了的（lost）。"""
+    return json.dumps(next(s for s in env.r.status()["sources"] if s["source_id"] == SOURCE)[what], ensure_ascii=False)
 
 
 def test_answer_without_a_uid_is_asked_again(env):
@@ -280,9 +280,16 @@ def test_unfetchable_mail_that_is_deleted_or_renumbered_leaves_the_list(env):
     imap.unreadable = {3}
     sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes)
     assert boxes["INBOX"]["last_uid"] == 2
-    del imap.messages[3]                                  # 他自己删了
+    del imap.messages[3]                                  # 他自己删了：没收成，说一声
     assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes) == 0
-    assert boxes == saved(env) == {"INBOX": {"uidvalidity": 8, "last_uid": 4}} and stuck(env) == "[]"
+    lost = boxes["INBOX"].pop("lost")
+    assert boxes == {"INBOX": {"uidvalidity": 8, "last_uid": 4}} and stuck(env) == "[]"
+    assert (lost["n"], lost["last"]) == (1, 3) and "INBOX 丢了 1 个，最后一个是第 3 个" in stuck(env, "lost")
+    # 文件夹再重建，丢过的还记着
+    imap.validity = 9
+    boxes = saved(env)
+    sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes)
+    assert boxes["INBOX"]["uidvalidity"] == 9 and boxes["INBOX"]["lost"] == lost
 
 
 def test_one_refused_mail_in_a_group(env):
@@ -301,8 +308,11 @@ def test_server_that_refuses_everything_moves_no_bookmark(env):
     imap.refused = set(imap.messages)
     with pytest.raises(Exception, match="OVERQUOTA"):
         sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes)
-    assert boxes == saved(env) == before
-    assert max(u for what, uids in imap.asked if what == "fetch" for u in uids) == 101      # 不把几万封都敲一遍
+    down = boxes["INBOX"]["down"]
+    assert boxes == saved(env) == {"INBOX": {**before["INBOX"], "down": down}} and down["from"] == 2
+    assert "INBOX 从第 2 个起停住了" in stuck(env) and "OVERQUOTA" in stuck(env)
+    asked = {u for what, uids in imap.asked if what == "fetch" for u in uids}
+    assert asked == {*range(2, 102), *range(184, 200)}      # 五页，再看最后一页：不把几万封都敲一遍
     imap.refused = set()
     assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes) == 198
     assert boxes == saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 199}}
@@ -317,6 +327,15 @@ def test_many_bad_mails_in_a_row_are_passed_once_a_later_one_works(env):
     assert set(boxes["INBOX"]["stuck"]) == {str(u) for u in range(1, 31)}
 
 
+def test_a_long_stretch_of_bad_mails_holds_nobody(env):
+    """坏的比五页还多：看过最后一页，后面的取得出来，照样一封一封记下来，接着往后收。"""
+    imap = FakeImap({u: make_eml(f"第 {u} 封", "x", message_id=f"<{u}@example.com>") for u in range(1, 151)})
+    imap.unreadable = set(range(1, 131))
+    assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes := {}) == 20
+    assert boxes == saved(env) and (boxes["INBOX"]["last_uid"], boxes["INBOX"]["ahead"]) == (0, 150)
+    assert set(boxes["INBOX"]["stuck"]) == {str(u) for u in range(1, 131)} and "down" not in boxes["INBOX"]
+
+
 def test_mail_that_makes_the_server_hang_up(env):
     """服务器一读到坏了的那封就断开：再连一条，跳过它取别的。"""
     imap = FakeImap({1: A, 2: B, 3: C})
@@ -329,8 +348,12 @@ def test_search_refused_is_not_an_empty_mailbox(env):
     imap = FakeImap({1: A})
     imap.search_no = True
     with pytest.raises(Exception, match="SERVERBUG"):
-        sync_mailbox(imap, env.w, SOURCE, "INBOX", {})
-    assert env.w.exchange([SOURCE])["sources"][SOURCE] is None
+        sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes := {})
+    assert boxes == saved(env) and boxes["INBOX"]["last_uid"] == 0
+    assert "INBOX 从第 1 个起停住了" in stuck(env) and "SERVERBUG" in stuck(env)
+    imap.search_no = False
+    assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes) == 1
+    assert boxes == saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 1}} and stuck(env) == "[]"
 
 
 def test_search_answer_in_several_lines(env):
@@ -609,3 +632,8 @@ def test_one_missing_mailbox_does_not_stop_the_others(env, mail_env, monkeypatch
     rounds(env.w)
     assert saved(env)["INBOX"]["last_uid"] == 2
     assert "没有的" in caplog.text and "NONEXISTENT" in caplog.text
+    assert "没有的 从第 1 个起停住了" in stuck(env) and "NONEXISTENT" in stuck(env)
+    monkeypatch.setenv("IMAP_MAILBOXES", "INBOX")           # 名字改对了：写错的那个不再报
+    server.box.messages[3] = C
+    rounds(env.w)
+    assert saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 3}} and stuck(env) == "[]"
