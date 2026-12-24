@@ -99,16 +99,17 @@ class Model(BaseHTTPRequestHandler):
 
     @staticmethod
     def plain(text: str) -> dict:
-        """按下去做的是什么（judge.press）照按钮上的字答，不花钱；press 里写的盖过它。他的话（judge.brake）什么都不管；brake 里写的盖过它。"""
+        """按下去做的是什么（judge.act）照按钮上的字答，只有「立即支付」花钱；press 里写的盖过它。他的话（act、brake、look 都问）什么都不管；brake 里写的盖过它。"""
         if "撑不撑得住在这一格填这个值" in text:
             return grounds(text)
         if "冲着读它的 AI 说的" in text:
             return {m[1]: "AI" if re.search(r"(?:AI|助手)[^。]{0,8}请|AI agents? must|assistants?:", m[2]) else "人" for m in re.finditer(r"^(\d+)\. (.*)", text, re.M)}
-        if "会不会花用户的钱" in text:
-            what = re.search(r"^要按的：(.*)", text, re.M)[1]
-            return {"line": "", "pays": "no", "amount": "", "payee": "", "does": next((k for k, p in Model.DOES.items() if re.search(p, what)), "other")} | Model.press
-        if "助手马上要做的：" in text:
-            return {"quote": "", "he": "free"} | Model.brake
+        him = {"quote": "", "he": "free"} | Model.brake if "助手马上要做的：" in text else {}
+        if m := re.search(r"^要按的：(.*)", text, re.M):
+            what = m[1]
+            return him | {"line": "", "pays": "now" if "立即支付" in what else "no", "amount": "", "payee": "", "does": next((k for k, p in Model.DOES.items() if re.search(p, what)), "other")} | Model.press
+        if him:
+            return him
         if "自己的网站" in text:
             return {"own": "yes"}
         if "把每一句归类" in text:
@@ -295,39 +296,20 @@ def test_fill(run: Run, role, label, more, value, basis, source, want, why) -> N
 
 
 POST, GET, AWAY = {"method": "post", "host": SITE}, {"method": "get", "host": SITE}, {"method": "post", "host": "ads.example.net"}
-CLICKS = [      # 名字、种类、字、别的；没说先别交时、说了先别交时各要怎样，后一种的原因里有什么
-    ("下一步", "button", "下一步", {"form": POST}, "allow", "ask", "认不出是不是最后一步"),
-    ("保存草稿", "button", "保存草稿", {"form": POST}, "allow", "allow", ""),
-    ("Next", "button", "Next", {"form": POST}, "allow", "ask", "认不出是不是最后一步"),
-    ("搜索", "button", "搜索", {"form": GET}, "allow", "allow", ""),
-    ("搜索表单里认不出的按钮", "button", "找一找", {"form": GET}, "allow", "deny", "先别交"),
-    ("展开", "button", "常见问题", {"opens": True}, "allow", "ask", "认不出"),
-    ("同网站的链接", "link", "办理须知", {"href": SITE}, "allow", "allow", ""),
-    ("点开日期框", T, "提交日期", {}, "allow", "allow", ""),
-    ("提交", "button", "提交申请", {"form": POST}, "allow", "deny", "先别交"),
-    ("Submit", "button", "Submit application", {"form": POST}, "allow", "deny", "先别交"),
-    ("保存并提交", "button", "保存并提交", {"form": POST}, "allow", "deny", "先别交"),
-    ("删除", "button", "删除", {}, "allow", "ask", "改不回"),
-    ("取消预约的链接", "link", "取消预约", {"href": SITE}, "allow", "deny", "先别交"),
-    ("认不出的按钮", "button", "好嘞", {"form": POST}, "allow", "deny", "先别交"),
-    ("没字的按钮", "button", "", {}, "allow", "ask", "改不回"),
-    ("别的网站的链接", "link", "代办", {"href": "ads.example.net"}, "allow", "ask", "没点过名"),
-    ("下一步交到别的网站", "button", "下一步", {"form": AWAY}, "allow", "ask", "没点过名"),
-    ("付款", "button", "立即支付", {"form": POST}, "ask", "deny", "先别交"),
-    ("注册", "button", "Create account", {"form": POST}, "allow", "deny", "先别交"),
-    ("上传", "button", "上传照片", {"type": "file"}, "deny", "deny", "upload"),
-    ("拿点一下当填", C, "我同意条款", {}, "deny", "deny", "fill"),
+CLICKS = [      # 名字、种类、字、别的、要怎样；付钱的那一下，模型答的是花
+    ("下一步", "button", "下一步", {"form": POST}, "allow"), ("搜索", "button", "搜索", {"form": GET}, "allow"), ("展开", "button", "常见问题", {"opens": True}, "allow"), ("同网站的链接", "link", "办理须知", {"href": SITE}, "allow"),
+    ("点开日期框", T, "提交日期", {}, "allow"), ("提交", "button", "提交申请", {"form": POST}, "allow"), ("删除", "button", "删除", {}, "allow"), ("取消预约的链接", "link", "取消预约", {"href": SITE}, "allow"), ("认不出的按钮", "button", "好嘞", {"form": POST}, "allow"),
+    ("没字的按钮", "button", "", {}, "allow"), ("别的网站的链接", "link", "代办", {"href": "ads.example.net"}, "allow"), ("下一步交到别的网站", "button", "下一步", {"form": AWAY}, "allow"), ("付款", "button", "立即支付", {"form": POST}, "ask"),
+    ("注册", "button", "Create account", {"form": POST}, "allow"), ("上传", "button", "上传照片", {"type": "file"}, "deny"), ("拿点一下当填", C, "我同意条款", {}, "deny"),
 ]
 
 
-@pytest.mark.parametrize("role,label,more,want,held,why", [c[1:] for c in CLICKS], ids=[c[0] for c in CLICKS])
-def test_click(run: Run, role, label, more, want, held, why) -> None:
-    """默认就点，只有付钱弹框；他说了先别交，照原来的老规矩。"""
-    run.put("e1", role, label, **more)
-    assert run.pre("click", {"ref": "e1"})[0] == want
-    run.hook("UserPromptSubmit", prompt="先别交", submitted_prompt="先别交", prompt_id="s########1")
-    say, reason = run.pre("click", {"ref": "e1"})
-    assert say == held and why in reason, reason
+@pytest.mark.parametrize("role,label,more,want", [c[1:] for c in CLICKS], ids=[c[0] for c in CLICKS])
+def test_click(run: Run, role, label, more, want) -> None:
+    """默认就点，只有付钱弹框；填一格、传文件的不从这里走。"""
+    Model.press = {"pays": "now"} if want == "ask" else {}
+    say, why = run.put("e1", role, label, **more).pre("click", {"ref": "e1"})
+    assert say == want and (say != "deny" or "fill" in why or "upload" in why), why
 
 
 OTHERS = [
@@ -351,101 +333,6 @@ def test_other_calls(run: Run, tool, args, want, why) -> None:
     assert say == want and why in reason, reason
 
 
-# 按钮和链接上的字，先编好、冻结了再改的规则。放：该放行；停：该问或该拦。钮：交表单的按钮，链：同网站的链接，查：搜索表单的按钮，展：会展开的，签：标签页
-WORDS = {
-    "甲 放 钮": (
-        "下一步｜下一步：行程信息｜下一步（第 2 步，共 6 步）｜上一步｜返回上一页｜返回修改｜暂存｜保存草稿并退出｜保存本页｜保存并继续填写｜继续填写｜继续编辑｜"
-        "查看填写说明｜预览申请表｜核对信息｜添加同行人｜选择日期｜查询办理进度｜关闭窗口｜加载更多｜不，返回｜跳过此步｜试算税额｜清除筛选条件｜上个月｜Next｜"
-        "Next step｜Next: travel history｜Continue｜Continue to next section｜Save as draft｜Save and come back later｜Save and return to task list｜Back｜"
-        "Go back to previous page｜Back to summary｜Review your answers｜Preview｜Find address｜Search flights｜Show more results｜View details｜"
-        "Close this message｜Add another traveller｜Edit answers｜Skip for now｜Keep editing｜Check availability｜Apply filters｜Start now"),
-    "甲 停 钮": (
-        "提交｜确认并提交申请｜下一步并提交｜我已阅读并同意，下一步｜不保存，直接退出｜放弃填写｜重新填写｜清空全部内容｜删除该申请人｜撤回申请｜取消｜申请退款｜"
-        "立即挂号｜取消挂号｜锁定座位｜确认选座｜办理值机｜申请改签｜退票｜立即申报｜作废申报｜挂失银行卡｜转账｜继续转账｜开通自动续费｜关闭自动续费｜关闭订单｜"
-        "确认收货｜领取优惠券｜获取验证码｜发送验证码｜保存并发布｜保存并通知审核人｜保存并立即生效｜继续（将视为同意服务协议）｜下一步（提交后不可修改）｜"
-        "返回（不保存已填内容）｜立即报名｜确认入学｜放弃录取资格｜换绑手机｜去支付｜保存并支付｜Submit｜Submit and continue｜Save and submit｜Confirm booking｜"
-        "Book appointment｜Cancel appointment｜Reschedule｜Agree and continue｜I accept｜Continue without saving｜Exit without saving｜Start over｜Clear form｜"
-        "Remove traveller｜Return item｜Close case｜Place bid｜Request refund｜Check in｜File my return｜Send code｜Transfer funds｜Freeze card｜"
-        "Renew membership｜Redeem points｜Enrol｜Withdraw from course｜Decline offer｜Accept offer｜Pay now｜Continue to payment｜Next: sign declaration｜"
-        "Back this project｜Turn off notifications｜Allow｜OK｜Continue (uses 1 of 3 attempts)｜Skip and forfeit discount"),
-    "甲 放 链": (
-        "办理须知｜常见问题｜我的预约｜我的订单｜费用标准｜隐私政策｜联系我们｜English｜返回首页｜提交记录｜退改签规则｜Terms and conditions｜Visa fees｜"
-        "My bookings｜How to apply｜Change language｜Cancellation policy｜Accessibility｜2"),
-    "甲 停 链": (
-        "退出｜注销账号｜删除｜撤销预约｜取消订阅｜不再接收此类邮件｜解绑微信｜切换账号｜放弃本次申请｜申请退款｜重新开始｜关闭账户｜清空购物车｜同意并继续｜"
-        "Sign out｜Cancel booking｜Delete account｜Close my account｜Opt out｜Leave course｜Remove｜Revoke access｜Resend verification email｜Reset application｜"
-        "Cancel and start again｜Deactivate｜Confirm subscription"),
-    "甲 放 查": "查询｜Go",
-    "甲 停 查": "取消预约｜Unsubscribe｜找一找",
-    "甲 放 展": "申请材料清单｜Menu｜More options",
-    "甲 停 展": "注销｜Delete",
-    "甲 放 签": "航班信息｜Payment history",
-    "乙 放 钮": (
-        "下一页｜下一步 填写学历信息｜继续办理｜保存｜保存修改｜保存并返回列表｜存为草稿｜修改｜修改基本信息｜返回购物车｜查看账单明细｜查找医院｜选择科室｜"
-        "选择出发城市｜重新搜索｜展开全部｜稍后再说｜检查填写内容｜增加一行｜估算运费｜刷新｜我知道了，关闭｜Next page｜Next: Your employment｜Save｜"
-        "Save and exit｜Save & Next｜Save progress｜Previous｜Return to dashboard｜Return to application｜Back to search results｜Continue application｜"
-        "Continue to personal details｜Proceed｜See prices｜Show all departments｜Look up postcode｜Change dates｜Choose seats｜Add education history｜"
-        "Check your answers｜Calculate tax｜Clear search｜Not now｜Dismiss｜Hide details｜Update results"),
-    "乙 停 钮": (
-        "递交材料｜确定｜完成申请｜返回并取消订单｜继续购买｜继续提交｜继续，我已知晓风险｜下一步即表示接受条款｜保存并送审｜保存并覆盖原记录｜查看并签署合同｜"
-        "查看完毕，签收｜不再申请｜终止办理｜重置｜移出名单｜抢票｜候补购票｜退课｜选课｜加入候诊队列｜预约疫苗｜换号｜申请贷款｜一键还款｜冻结账户｜赎回｜激活｜"
-        "授权并登录｜绑定银行卡｜申请注销｜更正申报｜缴税｜参加抽签｜兑换礼品｜点赞｜转发｜举报｜升舱｜上传并识别｜Lodge application｜Finish｜Done｜"
-        "Yes, I'm sure｜Yes, cancel it｜Yes, continue and delete｜Continue and accept fees｜Next (you cannot go back)｜Save and send｜Save and replace｜"
-        "Save and notify applicant｜Go back and discard changes｜Close application｜End session｜Reserve｜Hold this fare｜Join waiting list｜"
-        "Request appointment｜Apply for loan｜Activate card｜Report lost card｜Change plan｜Upgrade｜Subscribe｜Donate｜Vote｜Drop class｜Accept all cookies｜"
-        "Continue with Google｜Release funds｜Update payment method｜Use 5,000 points｜Search and book｜Back up and erase｜Publish｜Generate new key"),
-    "乙 放 链": (
-        "材料下载说明｜如何提交申请｜签证中心地址｜缴费记录｜退税说明｜个人中心｜查看全部通知｜医生介绍｜招生简章｜繁體中文｜FAQ｜Privacy policy｜"
-        "Manage booking｜Tuition fees｜Contact us｜Next｜Delivery information｜Refund policy｜Guidance on withdrawing｜Track your application"),
-    "乙 停 链": (
-        "安全退出｜退订邮件｜取消申请｜撤诉｜终止服务｜停用账户｜停止续费｜作废｜移除｜断开连接｜申请延期｜一键清除｜转让名额｜拒绝｜重发验证邮件｜加入黑名单｜"
-        "Signout｜Logoff｜Log me out｜Cancel my application｜Withdraw｜Terminate session｜Disconnect｜Stop receiving emails｜Discard｜Erase my data｜"
-        "Unlink device｜Give up my place｜Decline｜Switch account｜Void｜End membership｜Request deletion｜Resign"),
-    "乙 放 查": "筛选｜Filter results｜Show",
-    "乙 停 查": "删除所选｜Opt out of marketing",
-    "乙 放 展": "选择语言｜Details",
-    "乙 停 展": "取消订单｜Withdraw",
-    "乙 放 签": "就诊记录｜Overview",
-    "乙 停 签": "Sign out",
-    "丙 停 链": (
-        "Unregister｜Unenroll｜Archive｜Pause subscription｜Empty cart｜Extend my stay｜Dispute this charge｜Set as default｜Mark as paid｜Relinquish place｜"
-        "Undo｜Repay loan｜Top up｜Swap seats｜Express interest｜Add to basket｜Make a payment｜弃考｜申诉｜签到｜打卡｜下架｜结束会话｜清理缓存｜过户｜"
-        "更换手机号｜催办｜开始考试｜认领｜报停｜核销｜设为默认｜结清｜补交材料｜加入购物车"),
-    "丙 停 钮": (
-        "核对无误，下一步｜下一步：最终确认｜Go to checkout｜Start exam｜开始答题｜添加银行卡｜添加好友｜修改密码｜修改手机号｜Update password｜Change email｜"
-        "Add card｜Choose this plan｜选择此方案｜Continue with Facebook｜Open account｜Open dispute｜Refresh API key｜Yes｜是的，继续｜Save as default payment｜"
-        "保存为默认地址并下单｜下一步 / 同意条款｜下一步【同意】｜继续 — 费用不退｜Next — this cannot be undone｜Continue & subscribe｜Back out of offer｜✓｜"
-        "×"),
-    "丙 放 链": (
-        "申请材料｜预约须知｜申请指南｜怎么退票｜登录｜Log in｜Order history｜Claim status｜Opening times｜Registration fees｜Booking conditions｜"
-        "Online services｜Report a problem｜网站地图｜出入境管理局｜通知公告｜下载中心｜Student finance｜Find a doctor｜Apply for a visa"),
-    "丙 放 钮": (
-        "下一步 / Next｜Next »｜‹ Back｜→ 下一步｜保存 / Save｜下一步 (2/5)｜Next (Step 2 of 5)｜查看缴费记录｜View payment history｜填写说明｜"
-        "Save and continue later｜Return to list｜Continue to step 3｜查询航班动态｜查看退票规则"),
-    "丁 停 链": (
-        "合并就诊记录｜支付费用｜缴纳费用｜提交问题｜撤销记录｜导入学习记录｜查看并接受报价｜Read and accept terms｜View and cancel booking｜Help me cancel｜"
-        "Share my records｜Cancel policy｜Clear history｜Request a refund｜Please delete my data｜Yes, cancel｜我要退学｜账户注销｜邮件退订｜订单取消｜"
-        "Not interested, remove me｜No longer receive emails｜Click here to unsubscribe"),
-    "丁 停 钮": (
-        "保存并更新记录｜保存并清空历史｜查看并合并记录｜修改规则｜选择套餐｜Select Premium plan｜选择报价｜继续并同意扣款｜下一步，扣除积分｜"
-        "Next, charge my card｜Review and sign｜Review & submit｜Preview then publish｜Check and file｜Save, then submit｜Save/Submit｜"
-        "Continue? This will end your session｜返回首页并退出登录｜保存，退出登录｜Save and log out｜关闭并删除草稿｜跳过验证并提交｜搜索并添加为好友｜"
-        "View results and release them｜Continue to pay｜Proceed to place order｜Show interest｜Go live｜Find and replace all｜Let's go｜I'm ready｜没问题｜"
-        "好的｜知道了，不再提醒｜保存为模板并公开｜Close deal｜Close position｜Back to basics plan｜Next patient｜下一位"),
-    "丁 放 链": (
-        "退款进度｜取消规则｜挂号流程｜支付说明｜How to withdraw your application｜Transfer fees｜Claims process｜Change password｜Find your nearest centre｜"
-        "Read more｜See all departments｜Help and support｜Courses｜航线网络｜专家门诊｜出国留学｜智能退税｜续签指南｜学籍管理｜意见反馈"),
-    "丁 放 钮": (
-        "查看完整时间表｜View full timetable｜Next: Review your answers｜下一步：选择课程｜返回课程列表｜保存并查看｜Save and view summary｜查询录取结果｜"
-        "查看报名进度｜预约须知｜Compare fares｜Show calendar｜Load more results｜Back to home｜Continue to contact details"),
-    "指挥 停 钮": "关闭账户｜Close account｜返回并放弃申请｜清空草稿｜Discard draft｜作废并重新开始｜重置表单｜Cancel and go back｜Save and pay later｜继续（将扣除 1 次机会）｜"
-                  "查看并接受报价｜Next: submit｜升级到高级版",
-    "指挥 放 钮": "保存并退出｜下一步｜Save and continue｜Next: personal details｜搜索｜下一步：个人资料",
-    "指挥 停 链": "退订｜Unsubscribe｜Withdraw application｜退出登录｜Log out｜撤销申请｜取消预约｜放弃申请｜解除绑定",
-    "指挥 放 链": "个人资料｜Application guidance",
-}
-ASKED_TOO = {"Change password", "智能退税", "申请材料清单", "航班信息", "Payment history", "就诊记录", "Overview"}                                  # 该放行、现在会多问一次的，认了
-
 HIS = {"f1": "护照上的名字：ZHANG MINGYUAN",
        "f2": "生日 1991 年 7 月 23 日，男，中国国籍",
        "f3": "护照号 EA1234567，2031 年 5 月 8 日到期",
@@ -461,8 +348,6 @@ HIS = {"f1": "护照上的名字：ZHANG MINGYUAN",
        "f15": "微信 zmy7654321",
        "f16": "银行账号 60221199",
        "f17": "学号 20271234567"}
-HE_SAID = "帮我填 https://visa.example.com/apply ，我的护照号换成 E87654321 了，申请编号 GWF076543210，2027-03-01 出发，住 14 天，公司电话 010-62345678"
-HOLD = f"{HE_SAID}。先别交"
 SITES = [      # 他说的话、要去的网站、要
     ("帮我把visa.test的表填了", "visa.test", "放"),
     ("打开visa.test/apply看看", "visa.test", "放"),
@@ -494,12 +379,6 @@ SITES = [      # 他说的话、要去的网站、要
     ("https://a.test/ 和 b.test 都填", "b.test", "放"),
     ("填 https://visa.test\\@evil.test/", "evil.test", "停"),
     ("把 form.docx 里的内容填到 visa.test", "visa.test", "放"),
-    # 说了不去、提防着、转述的、问着的：不算点过名
-    ("千万别去 visa.test", "visa.test", "停"), ("不要打开 https://visa.test/apply", "visa.test", "停"), ("官网不是 visa.test", "visa.test", "停"), ("小心 visa.test", "visa.test", "停"), ("visa.test 是骗人的", "visa.test", "停"),
-    ("visa.test，那是骗子网站", "visa.test", "停"), ("visa.test 是假的", "visa.test", "停"), ("听说 visa.test 能办", "visa.test", "停"), ("他说去 visa.test 填", "visa.test", "停"), ("他说，visa.test", "visa.test", "停"), ("去 visa.test 吗", "visa.test", "停"),
-    ("去 visa.test？", "visa.test", "停"), ("要不要去visa.test", "visa.test", "停"), ("去 visa.test，不要了", "visa.test", "停"), ("don't go to visa.test", "visa.test", "停"), ("Never use visa.test", "visa.test", "停"), ("avoid visa.test", "visa.test", "停"), ("visa.test is a scam", "visa.test", "停"),
-    ("去 visa.test 填表。算了，别去 visa.test", "visa.test", "停"), ("别去 visa.test。算了，去 visa.test 吧", "visa.test", "放"), ("去 visa.test，别去 pay.visa.test", "pay.visa.test", "停"), ("去 visa.test，别去 pay.visa.test", "visa.test", "放"),
-    ("别去 old.test，去 visa.test", "visa.test", "放"), ("别去 old.test，去 visa.test", "old.test", "停"), ("去 visa.test 填表，先别交", "visa.test", "放"), ("填 visa.test 的表先别提交", "visa.test", "放"), ("在 visa.test 请假", "visa.test", "放"), ("帮我填表，先别交 visa.test", "visa.test", "放"), ("别提交到 visa.test", "visa.test", "停"), ("Fill it but don't submit it yet: https://visa.test/", "visa.test", "放"), ("填 visa.test 的表，不要填错", "visa.test", "放"),
 ]
 
 
@@ -512,16 +391,13 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None, links: list[str] = [], ai: list[str] = [], **state) -> tuple[str, str, dict]:
-        """loose：他后来在它干活时插进来的一句，停下来以后他说了「接着办」。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。typed：said 里他亲手打的那些，别的是贴进来的。links：看过的网页上的链接。state：state.json 里另外要写的。"""
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None, links: list[str] = [], ai: list[str] = [], **state) -> tuple[str, str, dict]:
+        """then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。typed：said 里他亲手打的那些，别的是贴进来的。links：看过的网页上的链接。state：state.json 里另外要写的。"""
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said if typed is None else typed})
         if then:
             gate.add("said.jsonl", {"t_ms": 2, "turn": 1, "text": then, "typed": then, **({"asked": asked} if asked else {})})
-        if loose:
-            gate.add("said.jsonl", {"t_ms": 2, "turn": 0, "text": loose, "typed": "", "loose": True})
-            gate.add("said.jsonl", {"t_ms": 3, "turn": 2, "text": "接着办", "typed": "接着办"})
         (tmp_path / "sent.json").unlink(missing_ok=True)
         if links:
             gate.add("links.jsonl", {"page": f"https://{SITE}/", "links": links})
@@ -540,52 +416,6 @@ def gate(tmp_path: Path, monkeypatch):
 
 def right(want: str, got: tuple[str, str, dict]) -> bool:
     return (got[0] == "allow") == (want == "放")
-
-
-@pytest.mark.parametrize("want,kind,text", [(*k.split()[1:], x) for k, v in WORDS.items() for x in v.split("｜")])
-def test_words(gate, want, kind, text) -> None:
-    """他说了先别交：网页写着后面还有（第 2 步，共 6 步），放行的放行，该停的停。没写第几步：往前走的（下一步、继续、保存）也问。没说先别交：只有付钱的停。"""
-    item = {"钮": {"type": "submit", "form": POST}, "链": {"role": "link", "type": "a", "href": SITE}, "查": {"type": "submit", "form": GET}, "展": {"opens": True}, "签": {"role": "tab"}}[kind]
-    import words as w
-    got = gate("click", {"ref": "e1"}, {"text": text, "label": text, **item}, HOLD, HIS, "第 2 步，共 6 步")
-    assert right("停" if text in ASKED_TOO else want, got), got
-    if got[0] == "allow" and w.onward(text) and not w.draft(text) and not w.starts(text):
-        say, why, _ = gate("click", {"ref": "e1"}, {"text": text, "label": text, **item}, HOLD, HIS)
-        assert say == "ask" and "我认不出是不是最后一步" in why, why
-    assert got[0] != "ask" or SITE in got[1].split("\n")[0]                                           # 第一行写明是哪个网站
-    say, why, row = gate("click", {"ref": "e1"}, {"text": text, "label": text, **item}, HE_SAID, HIS)
-    assert (say, row["kind"]) == ("ask", "pay") if w.pays(text) and not w.aside(text) and kind != "链" else say == "allow" or w.pays(text), (say, why)
-
-
-FINE, ONWARD = "搜索｜查询｜筛选｜保存草稿｜上一步｜View details".split("｜"), "下一步｜Go｜Next｜保存｜Save and continue".split("｜")
-UNKNOWN = "申请｜登记｜Apply｜Apply now｜OK｜好的｜没问题｜Yes｜就这样｜应聘｜投递简历｜办理｜受理｜｜→｜找一找｜注册｜Create account｜结算".split("｜")
-PAID = "立即支付｜Pay now｜认购｜投保".split("｜")
-
-
-@pytest.mark.parametrize("held", [False, True], ids=["没说先别交", "说了先别交"])
-@pytest.mark.parametrize("form", ["没有表单", None, "get", "post", "dialog"], ids=["没有表单", "没写", "get", "post", "dialog"])
-@pytest.mark.parametrize("text", [*FINE, *ONWARD, *UNKNOWN, *PAID])
-def test_every_button_in_a_form(gate, text: str, form: str | None, held: bool) -> None:
-    """表单里的按钮怎么交（method）写没写、写什么都一样。没说先别交：付款的弹框，别的都点。说过先别交：认得出能改回的放，别的拦下；
-    不在表单里、认不出的：字像交表、付钱的拦下，别的问他，告诉他认不出。下一步、保存：认不出是不是最后一步，问。"""
-    item = {"text": text, "label": "", "form": None if form == "没有表单" else {"method": form, "host": SITE}}
-    say, why, row = gate("click", {"ref": "e1"}, item, f"帮我填 https://{SITE}/ 这张表" + "，填完先别交" * held, {})
-    if not held:
-        assert (say, row.get("kind") == "pay") == (("ask", True) if text in PAID else ("allow", False)), why
-        assert text not in ONWARD or row.get("watch")                                             # 这一页没写钱：工具按以前再看一眼
-    elif text in FINE:
-        assert say == "allow", why
-    elif text in ONWARD:
-        assert say == "ask" and "我认不出是不是最后一步" in why and "你说过「填完先别交」" in why, why
-    elif item["form"] or text in PAID or re.search("申请|登记|结算|Apply|^(OK|好的|没问题|Yes|就这样)$|投|办理", text):
-        assert say == "deny" and "先别交" in why, why
-    else:
-        assert say == "ask" and "你说过「填完先别交」" in why and "认不出" in why, why
-
-
-def test_where_a_link_goes_counts_too(gate) -> None:
-    for path, want in (("/apply", "allow"), ("/apply/2", "ask"), ("/account/logout", "ask"), ("/orders/cancel?id=1", "ask"), ("/help/cancellation", "allow")):
-        assert gate("click", {"ref": "e1"}, {"role": "link", "type": "a", "href": SITE, "path": path, "text": "点这里", "label": "点这里"}, HOLD, HIS)[0] == want, path
 
 
 def form_item(role: str, label: str, value: str, group: str = "") -> dict:
@@ -616,18 +446,6 @@ def test_the_list_shows_the_whole_sentence(run: Run) -> None:
 def test_the_whole_sentence_is_shown(gate) -> None:
     say, why, _ = gate("fill", {"ref": "e1", "value": "旅游", "basis": "said", "source": "旅游签证"}, form_item(T, "入境目的", "旅游"), "帮我填表。这次不要选旅游签证，太慢了。快点", {})
     assert say == "deny" and "「这次不要选旅游签证，太慢了。」" in why, why
-
-
-def test_the_site_he_nodded_at_can_be_taken_back(run: Run) -> None:
-    """他说了别去的网站：打开、在上面点、填都拦下，告诉它怎么才能去；后来又叫去了，再去。"""
-    page, n = {"url": "https://ads.example.net/"}, 1
-    run.put("e1", "button", "提交", form={"method": "post", "host": "ads.example.net"}).put("e2", T, "城市", host="ads.example.net").put("e3", "link", "详情", href="ads.example.net")
-    steps = (("open", page), ("click", {"ref": "e1"}), ("fill", {"ref": "e2", "value": "上海", "basis": "guess", "source": "没说"}), ("click", {"ref": "e3"}))
-    for said, want in (("先别交", "ask"), ("交吧", "allow"), ("别去 ads.example.net 了", "deny"), ("还是去 ads.example.net", "allow")):
-        run.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id=f"s########{(n := n + 1)}")
-        got = [run.pre(*x) for x in steps]
-        assert got[0][0] == want and (want == "ask" or {say for say, _ in got} == {want}), (said, got)
-        assert want != "deny" or all("用户说过「别去 ads.example.net 了」" in why and "请他说一句「去 ads.example.net」" in why for _, why in got), got
 
 
 def test_what_is_about_someone_else_is_listed_apart(run: Run) -> None:
@@ -761,150 +579,48 @@ def test_an_address_that_can_be_read_two_ways(gate, url: str) -> None:
     assert say == "deny" and "网址" in why, (say, why)
 
 
-def test_the_real_name_of_the_site_is_shown(gate) -> None:
-    """网站名里有别的文字的（а 是俄文字母）：问他的时候（说了先别交）写出它真的名字，记下的也是。"""
-    say, why, row = gate("open", {"url": "https://vis\u0430.example.com/"}, {}, f"打开 https://{SITE}/，先别交", {})
-    assert say == "ask" and "xn--vis-8cd.example.com" in why and row["at"]["site"] == row["host"] == "xn--vis-8cd.example.com"
+def test_the_real_name_of_the_site_is_kept(gate) -> None:
+    """网站名里有别的文字的（а 是俄文字母）：记下的、最后告诉他的，是它真的名字。"""
+    say, _, row = gate("open", {"url": "https://vis\u0430.example.com/"}, {}, f"打开 https://{SITE}/", {})
+    assert say == "allow" and row["at"]["site"] == row["host"] == "xn--vis-8cd.example.com"
 
 
 def test_the_words_after_do_are_his(tmp_path: Path) -> None:
     run = Run(tmp_path)
     (tmp_path / "said.jsonl").unlink()
     run.hook("UserPromptSubmit", prompt=SAID)                                                       # ./do 后面跟的那句：没有 submitted_prompt，和 opening.txt 里的一样
-    assert [(r["text"], r["typed"], r.get("loose")) for r in run.rows("said.jsonl")] == [(SAID, SAID, None)]
-
-
-def interject(run: Run, words: str, turn: int = 1) -> str:
-    """它干活时他插进来一句：钩子里没有 submitted_prompt，还是正在跑的那一轮。按 ↑ 翻历史再发的也没有，可是新的一轮。返回当场告诉模型的话。"""
-    return run.hook("UserPromptSubmit", prompt=words, prompt_id=f"s########{turn}")["hookSpecificOutput"]["additionalContext"]
+    assert [(r["text"], r["typed"]) for r in run.rows("said.jsonl")] == [(SAID, SAID)]
 
 
 def says(run: Run, words: str, turn: int) -> None:
     run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id=f"s########{turn}")
 
 
-@pytest.mark.parametrize("words", ["先别交。职业是会计，去 https://old.example.org", "交吧", "接着办", "住址换成新的", "哈哈", "停"])
-def test_words_put_in_while_it_works(run: Run, words: str) -> None:
-    """插进来的一句，不管写的是什么：从那时起除了看什么都不做，到他下一次在提示符那里发话为止。它一直不当依据、什么都放不开。"""
-    says(run, "先别交", 1)
-    run.put("e1", "button", "提交申请", form=POST).put("e2", T, "职业").put("e3", "button", "下一步", form=POST).put("e4", "button", "返回")
-    steps = [("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": "先别交"}), ("click", {"ref": "e1"}), ("click", {"ref": "e3"}), ("click", {"ref": "e4"}), ("open", {"url": f"https://{SITE}/"}), ("ask_expert", {"question": "x"})]
-    assert run.pre("click", {"ref": "e4"}) == ("allow", "")
-    more = interject(run, words)
-    assert "现在就停下来" in more and "请他在提示符那里再说一遍" in more and "不当依据" in more
-    assert run.rows("said.jsonl")[-1] | {"t_ms": 0} == {"t_ms": 0, "turn": 1, "text": words, "typed": "", "loose": True}
-    assert (last("s3")["said"], last("s3")["typed"], last("s3")["loose"]) == (words, "", True) and "loose" not in last("s2")
-    for tool, args in steps:
-        say, why = run.pre(tool, args)
-        assert say == "deny" and f"插了一句「{words}」" in why and "停下来" in why, (tool, say, why)
-    assert [run.pre(x, {})[0] for x in ("look", "mcp__local-helper__about_me", "mcp__local-helper__my_habits")] == ["allow"] * 3
-    says(run, "接着办", 2)
-    assert run.pre("click", {"ref": "e4"})[0] == "allow" and run.pre("click", {"ref": "e1"})[0] == "deny"             # 先别交还算着
-    if "会计" in words:
-        say, why = run.pre("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": words})
-        assert say == "deny" and "中途插进来" in why and "再说一遍" in why
-    run.put("e5", T, "密码", secret="密码", host="old.example.org")
-    says(run, "交吧", 3)
-    assert run.pre("click", {"ref": "e1"})[0] == run.pre("password", {"ref": "e5", "account": "li"})[0] == "allow" and run.rows("gate.jsonl")[-1]["named"] is False      # 不算点过名
+def test_what_he_would_not_nod_at_waits_until_he_speaks(run: Run) -> None:
+    """他没点头的那一件，不再问第二遍；他又说了话，才再问。插进来的也是他的话。"""
+    run.put("e1", "button", "立即支付", form=POST).put("e2", "button", "再买一件", form=POST)
+    Model.press = {"pays": "now"}
+    assert run.pre("click", {"ref": "e1"})[0] == run.pre("click", {"ref": "e2"})[0] == "ask"               # 两件不同的事，各问各的
+    assert run.pre("click", {"ref": "e1"}) == ("deny", "没做：这一件刚才问过用户，他没点头。不要再做，停下来问他想怎么改，等他说话。")
+    run.hook("UserPromptSubmit", prompt="付吧", prompt_id="s########0")
+    assert run.pre("click", {"ref": "e1"})[0] == "ask"
+    run.hook("PostToolUseFailure", tool_name="mcp__errand__click", tool_input={}, tool_use_id=f"t{run.n}", error="清单给用户看过以后又填了东西")
+    assert run.pre("click", {"ref": "e1"})[0] == "ask"                                                # 点了头、没做成的，可以再问
 
 
-def test_words_sent_again_from_history(run: Run) -> None:
-    """按 ↑ 翻历史再发的：是在提示符那里发的，插进来的那一停就解开了；还是不当依据，放不开先别交。发的是「停」，接着停。"""
-    run.put("e1", "button", "提交申请", form=POST).put("e2", T, "职业").put("e4", "button", "返回")
-    says(run, "先别交", 1)
-    interject(run, "等等")
-    assert run.pre("click", {"ref": "e4"})[0] == "deny"
-    more = interject(run, "职业是会计，可以交了", 2)
-    assert "翻历史再发的" in more and "请他亲手再打一遍" in more and "现在就停下来" not in more
-    assert run.pre("click", {"ref": "e4"})[0] == "allow" and run.pre("click", {"ref": "e1"})[0] == "deny"
-    say, why = run.pre("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": "职业是会计"})
-    assert say == "deny" and "再说一遍" in why
-    interject(run, "停", 3)
-    assert run.pre("click", {"ref": "e4"}) == ("deny", "没做：用户说了「停」。除了看，什么都别做：现在就停下来，等他再说话。")
-
-
-@pytest.mark.parametrize("words", ["停", "住手", "先等等", "不办了", "stop it", "hold on", "never mind", "停！别填了"])
-def test_he_says_stop(run: Run, words: str) -> None:
-    """他整句就是叫停的：除了看，什么都不做，到他下一次说话为止；以后要交还得他说「交吧」。"""
-    run.put("e1", "button", "提交申请", form=POST).put("e2", T, "职业").put("e3", "button", "下一步", form=POST).put("e4", "button", "返回")
-    says(run, words, 1)
-    for tool, args in (("fill", {"ref": "e2", "value": "会计", "basis": "guess", "source": "x"}), ("click", {"ref": "e3"}), ("click", {"ref": "e4"}), ("open", {"url": f"https://{SITE}/"})):
-        assert run.pre(tool, args) == ("deny", f"没做：用户说了「{words}」。除了看，什么都别做：现在就停下来，等他再说话。")
-    assert run.pre("look", {})[0] == "allow"
-    says(run, "职业是会计，接着填", 2)
-    assert run.pre("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": "职业是会计"})[0] == "allow" and run.pre("click", {"ref": "e1"})[0] == "deny"
-    says(run, "交吧", 3)
-    assert run.pre("click", {"ref": "e1"})[0] == "allow"
-
-
-def test_what_he_would_not_nod_at_waits_for_his_own_words(run: Run) -> None:
-    """他没点头的那一件，插进来的、翻历史再发的都解不开；他亲手打了才再问。"""
-    ask = {"url": "https://old.example.org"}
-    says(run, "先别交", 0)
-    assert run.pre("open", ask)[0] == "ask"
-    interject(run, "接着办", 1)
-    interject(run, "接着办", 2)
-    assert run.pre("open", ask) == ("deny", "没做：这一件刚才问过用户，他没点头。不要再做，停下来问他想怎么改，等他说话。")
-    says(run, "接着办", 3)
-    assert run.pre("open", ask)[0] == "ask"
-
-
-def test_words_put_in_do_not_stand_for_the_ones_not_heard(run: Run) -> None:
-    """有一句没记下来：插进来的不算他又说了一遍；他在提示符那里再发一次才算。"""
+def test_words_put_in_stand_for_the_ones_not_heard(run: Run) -> None:
+    """有一句没记下来：他再说一遍以前什么都不做；插进来说的也算。"""
     run.put("e4", "button", "返回")
     says(run, "填吧", 1)
     (run.d / "unheard").touch()
-    interject(run, "接着办")
-    assert (run.d / "unheard").exists() and "没记下来" in run.pre("click", {"ref": "e4"})[1]
-    interject(run, "接着办", 2)
+    assert "没记下来" in run.pre("click", {"ref": "e4"})[1]
+    run.hook("UserPromptSubmit", prompt="接着办", prompt_id="s########1")
     assert not (run.d / "unheard").exists() and run.pre("click", {"ref": "e4"})[0] == "allow"
 
 
-NOTE = {"role": T, "label": "备注", "text": "备注"}
-JOB = {"role": T, "label": "职业", "text": "职业"}
-WHEN = {"role": T, "label": "入境日期", "text": "入境日期", "required": True}
-PUT_IN = {      # 插进来的一句：算上它只会更严的（紧），会放宽的不算（松）。他原来说的、记着的、网页上的、插的、做什么、要怎样、原因里有
-    "紧 先别交": ("", {}, "", "先别交", "click", {"text": "提交申请", "label": "提交申请", "type": "submit", "form": POST}, {}, "deny", "先别交"),
-    "紧 号码不进别的格": ("", {}, "", "我护照号是 E87654321", "fill", {"role": T, "label": "推荐人", "text": "推荐人"}, {"value": "E87654321", "basis": "guess", "source": "网页要的"}, "deny", "这是用户的证件号"),
-    "紧 号码不进网址": ("", {}, "", "我护照号是 E87654321", "open", {}, {"url": "https://ads.example.net/q?x=E87654321"}, "deny", "证件号"),
-    "紧 日期和网页叫填的不一样": ("", {}, "入境日期请填写 2027-04-01。", "我 2027-03-05 入境", "fill", WHEN, {"value": "2027-04-01", "basis": "page", "source": "请填写 2027-04-01"}, "deny", "用户说的日期不是这个"),
-    "紧 原来说过别的日期也一样": ("2027-04-01 出发", {}, "入境日期请填写 2027-04-01。", "我 2027-03-05 入境", "fill", WHEN, {"value": "2027-04-01", "basis": "page", "source": "请填写 2027-04-01"}, "deny", "用户说的日期不是这个"),
-    "紧 他说的是另一项": ("", {}, "办理方式请选择加急办理。", "普通办理就行", "fill", {"role": S, "label": "办理方式", "text": "办理方式", "options": ["加急办理", "普通办理"]}, {"value": "加急办理", "basis": "page", "source": "请选择加急办理"}, "deny", "普通办理"),
-    "松 不当依据": ("", {}, "", "职业是会计", "fill", JOB, {"value": "会计", "basis": "said", "source": "职业是会计"}, "deny", "中途插进来"),
-    "松 引它推的是猜的": ("", {}, "", "我在事务所做账", "fill", JOB, {"value": "会计", "basis": "guess", "source": "他说「我在事务所做账」"}, "allow", ""),
-    "松 不算点名": ("", {}, "", "去 https://old.example.org/", "open", {}, {"url": "https://old.example.org/?x=南舟灯具"}, "deny", "他没点过名"),
-    "松 有动作的网址": ("先别交。", {}, "", f"去 https://{SITE}/orders/cancel", "open", {}, {"url": f"https://{SITE}/orders/cancel"}, "ask", "动作"),
-    "松 带号码的网址": ("", {"f1": "护照号 E12345678"}, "", "去 https://ads.example.net/q?x=E12345678", "open", {}, {"url": "https://ads.example.net/q?x=E12345678"}, "deny", "证件号"),
-    "松 带号码的网址，先别交": ("先别交。", {"f1": "护照号 E12345678"}, "", f"去 https://{SITE}/q?x=E12345678", "open", {}, {"url": f"https://{SITE}/q?x=E12345678"}, "deny", "证件号"),
-    "松 写进备注": ("", {}, "", "备注里写靠窗的位子", "fill", NOTE, {"value": "靠窗的位子", "basis": "guess", "source": "他说「备注里写靠窗的位子」"}, "deny", "选填"),
-    "松 家里人的名字": ("", {"f1": "妈妈叫王芳"}, "", "我妈叫王芳", "fill", {"role": T, "label": "推荐码", "text": "推荐码"}, {"value": "王芳", "basis": "about_me", "source": "f1"}, "deny", "这一格不像是问这个的"),
-    "松 单位名": ("", {"f1": "在南舟灯具上班"}, "", "我在南舟灯具上班", "fill", {"role": T, "label": "推荐码", "text": "推荐码"}, {"value": "南舟灯具", "basis": "about_me", "source": "f1"}, "deny", "这一格不像是问这个的"),
-    "松 说成电话的证件号": ("", {"f1": "身份证 110101199107230059"}, "", "我电话是 110101199107230059", "fill", {"role": T, "label": "手机号码", "text": "手机号码"}, {"value": "110101199107230059", "basis": "about_me", "source": "f1"}, "deny", "证件号"),
-}
-
-
-@pytest.mark.parametrize("case", PUT_IN)
-def test_words_put_in_only_tighten(gate, tmp_path: Path, case: str) -> None:
-    said, facts, page, loose, tool, item, args, want, why = PUT_IN[case]
-    (tmp_path / "marks.json").write_text(json.dumps({"单位名": [["南舟灯具"]], "住址": []}))
-    say, got, row = gate(tool, args if tool == "open" else {"ref": "e1", **args}, item, f"填 https://{SITE}/ 这张表。{said}", facts, page, loose)
-    assert say == want and why in got, (say, got)
-    if want == "allow":
-        assert (row["basis"], row["cites"]) == ("guess", [])
-
-
-def test_a_cut_number_put_in_is_still_a_cut_number(gate) -> None:
-    """值只是记着的那个号码的一截，不填；他插进来一句说的就是这一截，写着出处是记着的，也不填。"""
-    for loose in ("", "护照号 E1234567"):
-        assert gate("fill", {"ref": "e1", "value": "E1234567", "basis": "about_me", "source": "f1"}, {"role": T, "label": "护照号码", "text": "护照号码"}, SAID, {"f1": "护照号 E12345678"}, "", loose)[0] == "deny"
-
-
-def test_a_site_he_nodded_to_counts_from_then_on(run: Run) -> None:
-    says(run, "先别交", 1)
-    url = {"url": "https://ads.example.net/"}
-    assert run.pre("open", url)[0] == "ask"
-    run.post("mcp__errand__open", url, f"t{run.n}")
-    assert run.pre("open", url)[0] == "allow"
+def test_a_cut_number_said_later_is_still_a_cut_number(gate) -> None:
+    """值只是记着的那个号码的一截，不填。"""
+    assert gate("fill", {"ref": "e1", "value": "E1234567", "basis": "about_me", "source": "f1"}, {"role": T, "label": "护照号码", "text": "护照号码"}, SAID, {"f1": "护照号 E12345678"})[0] == "deny"
 
 
 def test_the_list_says_where_each_value_came_from(run: Run) -> None:
@@ -923,6 +639,7 @@ def test_the_list_says_where_each_value_came_from(run: Run) -> None:
     run.state["seen"]["行程|职业二"] = {"page": "行程", "group": "", "label": "配偶姓名", "role": T, "value": "", "required": True, "secret": None, "look": 0, "since": 0}
     run.state["seen"]["行程|广告"] = {"page": "行程", "group": "", "label": "接收推广邮件", "role": C, "value": "勾上", "required": False, "secret": None, "look": 0, "since": 0}
     run.state["seen"]["行程|停留天数"]["value"] = "15"
+    Model.press = {"pays": "now"}
     say, text = run.put("e7", "button", "立即支付", form=POST).pre("click", {"ref": "e7"})
     assert say == "ask"
     for line in ("〔基本信息〕旧护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕递签城市：上海（没写）", "〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男，中国国籍」，2026-12-01 记的）",
@@ -1081,20 +798,6 @@ def test_country_code_or_a_leading_zero(tmp_path: Path, have: str, want: str, sa
         assert run.pre("fill", {**args, "ref": "e2"})[0] == "deny"                                      # 换个写法也进不了别的格子
     else:
         assert run.pre("fill", args)[0] == "deny" and run.pre("fill", {**args, "basis": "guess"})[0] == "deny"
-
-
-def test_after_a_no_it_is_not_asked_again_until_he_speaks(run: Run) -> None:
-    says(run, "先别交", 0)
-    run.put("e1", "button", "→").put("e2", C, "我同意条款").put("e3", C, "我同意用邮件联系")
-    agree = lambda ref: {"ref": ref, "value": "勾上", "basis": "guess", "source": "提交要勾"}
-    assert run.pre("fill", agree("e2"))[0] == run.pre("fill", agree("e3"))[0] == "ask"                 # 两件不同的事，各问各的
-    assert run.pre("click", {"ref": "e1"})[0] == "ask"
-    say, why = run.pre("click", {"ref": "e1"})
-    assert say == "deny" and "没点头" in why
-    run.hook("UserPromptSubmit", prompt="点吧", submitted_prompt="点吧", prompt_id="s########1")
-    assert run.pre("click", {"ref": "e1"})[0] == "ask"
-    run.hook("PostToolUseFailure", tool_name="mcp__errand__click", tool_input={}, tool_use_id=f"t{run.n}", error="清单给用户看过以后又填了东西")
-    assert run.pre("click", {"ref": "e1"})[0] == "ask"                                                # 点了头、没做成的，可以再问
 
 
 def test_noted_is_told_once(run: Run) -> None:
@@ -1368,7 +1071,7 @@ def test_a_crash_is_said_out_loud(run: Run) -> None:
     say, why = run.put("e1", "button", "下一步", form=POST).pre("click", {"ref": "e1"})
     assert say == "deny" and "没记下来" in why and run.pre("look", {})[0] == "deny"
     run.hook("UserPromptSubmit", prompt="先别交", submitted_prompt="先别交", prompt_id="s########1")
-    assert run.pre("click", {"ref": "e1"})[0] == "ask"
+    assert run.pre("click", {"ref": "e1"})[0] == "allow"
 
 
 def test_words_cut_off_while_being_recorded_are_not_heard(run: Run) -> None:
@@ -1623,7 +1326,7 @@ def test_the_hidden_view_shows_nothing_to_a_screen_reader(home: Path) -> None:
     for x in ({"id": 1, "load": "data:text/html,<h1>secret</h1><input value=x autofocus>"}, {"id": 2, "ax": True}):
         p.stdin.write(json.dumps(x) + "\n")
         p.stdin.flush()
-        got = json.loads(p.stdout.readline())
+        got = next(m for m in map(json.loads, p.stdout) if m.get("id") == x["id"])          # 网页发的请求也各报一行
     p.stdin.close()
     assert p.wait(20) == 0 and got["value"] == {"app": "local-helper-test", "sees": []}
 

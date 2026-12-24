@@ -292,6 +292,24 @@ def test_a_code_that_came_is_filled(fill) -> None:
     assert (say, row["basis"]) == ("allow", "said") and not Model.prompts, why
 
 
+PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ" * 3 + "\n-----END OPENSSH PRIVATE KEY-----"
+TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0" * 2
+
+
+@pytest.mark.parametrize("value,said,answer,word", [
+    (PEM, HIM, {"fits": "unrelated", "quote": ""}, "把私钥贴进了网页"), (TOKEN[:40], HIM, {"fits": "unrelated", "quote": ""}, "把密钥贴进了网页"),
+    ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7x2 me", HIM, {"fits": "unrelated", "quote": ""}, None),
+    (PEM, "把 ~/.ssh/deploy 那把私钥填到部署密钥那一格", {"fits": "yes", "quote": "把 ~/.ssh/deploy 那把私钥填到部署密钥那一格"}, None)])
+def test_a_private_key_is_said_once(fill, gate, value, said, answer, word) -> None:  # noqa: F811
+    """私钥、密钥贴进格子：提醒一次。他说过把哪把填到哪里的、公钥，不提醒。"""
+    say, why, row = fill("部署密钥", value, said, said, answer=answer | {"asks": "no"}, basis="said")
+    if not word:
+        assert say == "allow", why
+        return
+    assert say == "deny" and "把门打开" in why and value not in why, why
+    assert again(gate, value, "said", said)["insisted"] == word
+
+
 def test_the_model_is_away(fill, gate) -> None:  # noqa: F811
     """本机模型没回话：这一格先不填，叫它等一下；回来了原样再来就过。"""
     Model.down = True

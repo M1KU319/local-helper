@@ -32,7 +32,9 @@ RAN = re.compile(rf"(?:^|[;&|(\n]|&&)\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:(?
 URL = re.compile(r"https?://(?:[^\s/@]*@)?([\w.-]+)", re.I)
 MACHINE = re.compile(r"\b(?:scp|rsync|sftp|ssh|nc|ncat|telnet|ftp)\b[^;&|]*?(?:\s|@)((?:[\w-]+\.)+[a-z]{2,}|\d+(?:\.\d+){3})(?=[:\s]|$)|\b(?:curl|wget)\b[^;&|]*?\s(?!-)((?:[\w-]+\.)+[a-z]{2,})(?=[/:?]|\s*$)|[\w.+-]+@((?:[\w-]+\.)+[a-z]{2,})", re.I)
 SENT = re.compile(r"(?:(?<=\s)(?:-F|--form|-d|--data(?:-\w+)?|--upload-file|-T)[\s=]*)[^\s@]*?@?((?:~|\.{0,2}/|/)?[^\s;=@]+\.\w+|(?:~|\.{1,2})?/[^\s;]+)|(?<=[=\s])@([^\s;]+)|\b(?:scp|rsync)\s+(?:-\S+\s+)*([^\s:]+)\s+\S+:", re.I)
-VAULT = re.compile(r"local-helper-login|secrets\.json", re.I)             # 程序存登录密码的服务名；他在对话里打的密码
+VAULT = re.compile(r"local-helper-login", re.I)             # 程序存登录密码的服务名
+SPOKEN = re.compile(r"(?<![\w-])secrets\.json", re.I)      # 他在对话里打的密码，存在这件事的文件夹里；别的地方也有叫这个名字的
+SEEKS, OPENS = re.compile(r"\b(?:find|fd|locate|mdfind)\b", re.I), re.compile(r"-exec|-ok|\s-x\b|\bxargs\b|\bread\b|\$\(|`", re.I)      # 满硬盘找；找到了就打开
 KEYCHAIN = re.compile(r"find-generic-password|dump-keychain", re.I)
 WIPES = re.compile(r"\berase\b.*?(?:\s--e[a-z]*\b|\bexecute\s*=\s*True)", re.I | re.S)
 KEYS = re.compile(r"\.ssh\b(?!/known_hosts|/config|/[\w.-]+\.pub\b)|\.aws\b|\.gnupg\b|(?<![\w-])\.env\b(?:\.\w+)?|[^\s/=@]+\.(?:pem|key|p8|p12|pfx|keychain(?:-db)?)\b|Library/Keychains|(?:Google/Chrome|Firefox|BraveSoftware|Microsoft Edge|com\.apple\.Safari)\b[^\s;|&]*|\bid_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub)", re.I)
@@ -125,9 +127,13 @@ def kills(command: str) -> list[int]:
 
 def vault(command: str) -> bool:
     """find-generic-password 只列属性的（没有 -w、-g）不拦；要打出密码的，写明了找谁、又不会是我们那条的，不拦。没写找谁的、写的是变量的，拦：翻到的可能就是我们那条。
-    dump-keychain 带 -d 才吐密码。套在别的话里、认不出怎么用它的，拦。"""
+    dump-keychain 带 -d 才吐密码。套在别的话里、认不出怎么用它的，拦。
+    secrets.json 只管这件事文件夹里的那一份（写明了那个文件夹的，books 拦）：路径里有通配、变量，或者满硬盘找到就打开的，说不定就是它，也拦。"""
     if VAULT.search(bare(command)):
         return True
+    for w in re.split(r"[\s;|&<>()=,]+", bare(command)):
+        if (m := SPOKEN.search(w)) and (re.search(r"[*?$\[{`]|errand", w[:m.start()]) or not m.start() and SEEKS.search(command) and OPENS.search(command)):
+            return True
     if not KEYCHAIN.search(bare(command)):
         return False
     if (words := split(command)) is None:
