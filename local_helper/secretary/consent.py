@@ -409,6 +409,7 @@ def _quoted(conn: Connection, id: str) -> set[Source]:
     """办的一件事（id）那一篇里引着的记住的事，它们自己和各自的出处。每一格的依据写着编号和那一句：那一句找不到了，是彻底删了（LOST）。
     执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。
     执行模型后来能查整本总账、读文件、跑命令了（它那时记的每一步带着 kind，每一轮末尾另有 errand.reply），查了什么没记下来：写的字说不清出自哪里。
+    他的一句带着它停下来问的话（asked），也算：那一轮的 errand.reply 可能还没记、记到一半断了。
     没有步骤、只有问 Gemini 的和判定的（一步没做，或者步骤彻底删了），看不出是哪时候办的，也算说不清。
     出生日期常分成年、月、日三格填，电话也有分两格的：一格和它前面填的两格连起来再看一次。"""
     kinds = [errand.SAID, errand.STEP, errand.CONSULT, errand.VERDICT]
@@ -428,9 +429,9 @@ def _quoted(conn: Connection, id: str) -> set[Source]:
             wrote += "\n" + ",".join(cells[-3:])
         used = [cited[k] for k in cites & cited.keys()] + [e for e in before if e["seq"] >= first.get(e["id"], 0) and e["status"] == "active" and mentioned(wrote, e["line"])]
         out |= recalled(used, r["seq"]) | ({LOST} if cites - cited.keys() else set())
-    free = conn.execute("SELECT bool_or(kind = %s OR kind = %s AND payload ? 'kind') OR bool_or(kind = ANY(%s)) AND NOT bool_or(kind = %s) AS yes FROM records"
+    free = conn.execute("SELECT bool_or(kind = %s OR kind = %s AND payload ? 'kind' OR kind = %s AND payload ? 'asked') OR bool_or(kind = ANY(%s)) AND NOT bool_or(kind = %s) AS yes FROM records"
                         " WHERE source_id = %s AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
-                        (errand.REPLY, errand.STEP, [errand.CONSULT, errand.VERDICT], errand.STEP, errand.SOURCE, id)).fetchone()
+                        (errand.REPLY, errand.STEP, errand.SAID, [errand.CONSULT, errand.VERDICT], errand.STEP, errand.SOURCE, id)).fetchone()
     return out | ({UNCLEAR} if free["yes"] else set())
 
 
