@@ -69,11 +69,26 @@ def test_a_broken_segment_is_refused_by_line(env, kw):
     with pytest.raises(UploadError) as e:
         env.w.upload([note("n1", "别的"), seg])
     (bad,) = e.value.body["bad"]
-    assert (e.value.status, bad["line"]) == (422, 2) and "ffprobe 退出码" in bad["error"]
+    assert (e.value.status, bad["line"]) == (422, 3) and "ffprobe 退出码" in bad["error"]
     assert env.scalar("SELECT count(*) FROM records WHERE kind IN ('note', 'screen.video')") == 0 and temporary(env) == []
     far = segment(env, [("2026-12-08T20:00:00", "lime"), ("2026-12-08T20:01:00", "red")])
     far["blobs"][0]["sha256"] = seg["blobs"][0]["sha256"]
     assert env.w.upload([far])["new"] == 1
+
+
+def test_a_frame_of_a_broken_segment_in_the_ledger_is_refused_by_line(env):
+    """坏的 MP4 早就在总账里（那时用不着换黑），晚到的一帧要它换黑：帧那一行 422，不是 500（500 搬运器整个停下）；别的照收。"""
+    seg = segment(env, [(A, "lime"), (B, "red"), (C, "blue")])
+    seg["blobs"][0]["sha256"] = env.w.put_blob(b"not an mp4", "video/mp4")
+    env.w.upload([*frames(env), seg])
+    env.project()
+    wipe(env, "14:01:50", "14:02:30", app="Safari")
+    before = env.scalar("SELECT count(*) FROM records")
+    with pytest.raises(UploadError) as e:
+        env.w.upload([note("n1", "别的"), another_app(env)])
+    assert e.value.status == 422 and [b["line"] for b in e.value.body["bad"]] == [3] and "换不了黑" in e.value.body["bad"][0]["error"]
+    assert env.scalar("SELECT count(*) FROM records") == before and temporary(env) == []
+    assert env.w.upload([note("n1", "别的")])["new"] == 1
 
 
 def test_a_segment_that_hangs_the_encoder_is_refused(env, monkeypatch):
