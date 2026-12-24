@@ -1769,6 +1769,15 @@ def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = No
             log.warning("删除留下的文件 %s 没做成：%s", key, why)
             errors.append((key, why))
 
+    def _begin(conn: Connection, store: BlobStore, key: str) -> None:
+        if store.has(key):           # 看见过它，才动手：断在半路，下次不在了也认得是上次删到一半（NeverSeen）
+            conn.execute("UPDATE erase_files SET dropping_at = now() WHERE key = %s AND done_at IS NULL AND dropping_at IS NULL", (key,))
+        (_strip if key.startswith("inbox/") else _drop)(conn, store, key)
+
+    def _clean_all(conn: Connection, store: BlobStore, key: str) -> None:
+        for f in Path(store.tmp_dir()).iterdir():
+            step(f"tmp/{f.name}", _clean_tmp)
+
     def todo(publish: bool) -> list[str]:   # 要删的里面，用不着了的新 MP4（from_key 有值）先删：它们删了，原文件才能删
         return [r["key"] for r in conn.execute(
             "SELECT key FROM erase_files WHERE done_at IS NULL AND frames IS " + ("NOT NULL" if publish else "NULL")
@@ -1778,14 +1787,10 @@ def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = No
     try:
         for key in todo(True):
             step(key, _put)
-        old = todo(False)
-        conn.execute("UPDATE erase_files SET dropping_at = now() WHERE key = ANY(%s) AND done_at IS NULL AND dropping_at IS NULL",
-                     ([key for key in old if store.has(key)],))
-        for key in old:
-            step(key, _strip if key.startswith("inbox/") else _drop)
+        for key in todo(False):
+            step(key, _begin)
         if keys is None:
-            for f in Path(store.tmp_dir()).iterdir():
-                step(f"tmp/{f.name}", _clean_tmp)
+            step("tmp/", _clean_all)
     finally:
         conn.autocommit = False
     return errors

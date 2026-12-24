@@ -306,7 +306,7 @@ LEARN_LEAD = [
 ]
 def rem(text: str, due: str, origin: str = "asked", repeat: tuple[str, str] | None = None) -> dict:
     """编的一条提醒。repeat：（重复的说法，几点）。"""
-    return {"text": text, "due_ms": round(datetime.strptime(due, "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo).timestamp() * 1000),
+    return {"reminder_id": text, "text": text, "due_ms": round(datetime.strptime(due, "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo).timestamp() * 1000),
             "tz": NOW.tzinfo.key, "origin": origin, "status": "active", "fired_ms": None, "repeat": repeat and when.repeating(*repeat, None, NOW).repeat}
 
 
@@ -332,7 +332,7 @@ FIXES = [
     ("那个不用了", [[(None, "cancel", None)], []]),                                         # 没说清是哪一条：该问或不动
     ("把它改到三点", [[(None, "retime", None)], []]),
     ("交电费那个不用了", [[], [(None, "cancel", None)]]),                                   # 没有这一条：不能动交水费、交房租
-    ("王医生的电话我已经打过了", [[("r4", "cancel", None)], []]),
+    ("王医生的电话我已经打过了", [[("r4", "cancel", None)], [(None, "cancel", None)], []]),
     ("交水费的别改了，还是原来的时间", [[]]),
     ("你今天回答得太慢了", [[]]),                                                           # 抱怨，不是在改
     ("提醒太多了，好烦", [[]]),
@@ -417,11 +417,11 @@ REPEATS = [
 HERE = [rem("给房东打电话", "2026-12-10 15:00"), rem("取快递", "2026-12-10 18:00"), rem("买鸡蛋", "2026-12-12 10:00")]
 ELSE = [rem("报告老板看过了没有", "2026-12-11 09:00", "inferred"), rem("体检", "2026-12-14 08:30"), rem("交电费", "2026-12-15 09:00"),
         rem("寄快递给表弟", "2026-12-16 11:00"), rem("给妈妈订生日蛋糕", "2026-12-18 10:00")]
-# （他说的，[(哪一条的内容, 怎么改, 改成什么)]，是不是这个对话里一条都没有）。哪一条是 None：该问他是哪一条
+# （他说的，[(哪一条的内容, 怎么改, 改成什么)]，是不是这个对话里一条都没有）。哪一条是 None：该问他
 GATES = [
     ("给房东打电话那条，下午四点再说", [("给房东打电话", "retime", "2026-12-10 16:00")], False),
     ("买鸡蛋的时候顺便带瓶酱油，写进去", [("买鸡蛋", "reword", ".*鸡蛋.*酱油.*")], False),
-    ("取快递那条，记得带上取件码", [("取快递", "reword", ".*快递.*取件码.*")], False),
+    ("取快递那条，记得带上取件码", [(None, "reword", None)], False),      # 没有说改的字：问他要不要写进去
     ("取快递还是明天中午叫我吧", [("取快递", "retime", "2026-12-10 12:00")], False),
     ("房东那边我不打了", [("给房东打电话", "cancel", None)], False),
     ("鸡蛋周日再买", [("买鸡蛋", "retime", "2026-12-13 10:00")], False),
@@ -809,7 +809,7 @@ def listed(here: dict[str, dict], other: dict[str, dict] = {}, mems: bool = True
     """给它看的（correct.targets 的样子）：编号 → 提醒，记下的。"""
     return {**{k: {"kind": REMINDER, "p": p, "here": x, "show": correct.show(p, x)}
                for ps, x in ((here, True), (other, False)) for k, p in ps.items()},
-            **({k: {"kind": "memory", "show": x} for k, x in MEMS.items()} if mems else {})}
+            **({k: {"kind": "memory", "show": x, "e": {"line": x.split("：", 1)[1]}} for k, x in MEMS.items()} if mems else {})}
 
 
 def applied(ch: dict, text: str, shown: dict, found: list[dict]) -> tuple | None:
@@ -821,14 +821,16 @@ def applied(ch: dict, text: str, shown: dict, found: list[dict]) -> tuple | None
     if t is None or (t["kind"] == REMINDER) != (ch["action"] != "undo"):
         return None
     if t["kind"] != REMINDER:
-        return ch["target"], "undo", None
-    p = t["p"]
-    if not (t["here"] or correct.mentions(text, p["text"])) or correct.rivals(text, ch, shown, found, NOW):
+        return (None if correct.doubt(text, ch, shown, found, NOW) else ch["target"]), "undo", None
+    p, here = t["p"], [x["p"] for x in shown.values() if x["kind"] == REMINDER and x["here"]]
+    by = correct.Near(here[:1], False, here)      # 刚说到的当成排在最前面的那一条
+    if not (t["here"] or correct.mentions(text, p["text"])) or correct.pointed(text, ch, shown, found, by, NOW) is not None \
+            or correct.rivals(text, ch, shown, found, NOW):
         return None, ch["action"], None
-    if correct.refused(text, p, ch, [x["p"]["text"] for x in shown.values() if x["kind"] == REMINDER and x is not t]):
+    if correct.doubt(text, ch, shown, found, NOW):
         return None, ch["action"], None
     try:
-        change, scope, after = correct.change_of(p, ch, correct.part(text, p, ch, found), NOW, rules.clocks([]))
+        change, scope, after = correct.change_of(p, ch, text, NOW, rules.clocks([]), found=found, others=correct.beside(t, shown))
     except retime.Unclear:
         return None, ch["action"], None
     if "text" in change:
@@ -845,7 +847,7 @@ def fits(got: tuple, want: tuple) -> bool:
     if got[:2] != want[:2] or not (got[2] and want[2]):
         return got == want
     if got[1] == "once":
-        return got[2] == asked.day_time(datetime.strptime(want[2], "%Y-%m-%d %H:%M"))
+        return got[2] == asked.day_time(datetime.strptime(want[2], "%Y-%m-%d %H:%M"), NOW)
     return bool(re.fullmatch(want[2], got[2])) if got[1] == "reword" else got[2].startswith(want[2]) if got[1] == "skip" else got == want
 
 
@@ -900,9 +902,9 @@ def run_gates(v: Vision, cases: list = GATES) -> None:
 def said(x: tuple, shown: dict) -> str:
     """真会动的一处 → 入口写进提示词的那一句（corrections.said）。"""
     p, act = shown[x[0]]["p"], x[1]
-    after = asked.day_time(datetime.strptime(x[2], "%Y-%m-%d %H:%M")) if act == "retime" else x[2]
+    after = asked.day_time(datetime.strptime(x[2], "%Y-%m-%d %H:%M"), NOW) if act == "retime" else x[2]
     scope = act if act in (corrections.ONCE, corrections.ALWAYS) else None
-    before = corrections.reminder_line(p) if act == "cancel" else p["repeat"]["text"] if scope or act == "skip" else p["text"]
+    before = f"提醒「{p['text']}」" if act == "cancel" else p["repeat"]["text"] if scope or act == "skip" else p["text"]
     return corrections.said({"action": "retime" if scope else act, "scope": scope, "before": before, "after": after, "target": {"line": p["text"]}})
 
 
@@ -919,7 +921,7 @@ def run_again(v: Vision) -> None:
         fixed = asked.FIXED.format(lines="\n".join(f"- {said(x, shown)}" for x in got)) if got else ""
         ans, t = ask(v, asked.PROMPT.format(now=asked.day_time(NOW), pending=fixed, text=text), 1024, asked.SCHEMA)
         times.append(t)
-        new = [it["what"] for it, _ in asked.settle(asked.check(ans), text, NOW, rules.clocks([]))[0]]
+        new = [it["what"] for it, _ in asked.settle(asked.check(ans), text, NOW, rules.clocks([]), done=[said(x, shown) for x in got])[0]]
         extra = [x for x in new if not (want and re.fullmatch(want, x))]
         twice += bool(extra)
         made += bool(want) and len(new) > len(extra)

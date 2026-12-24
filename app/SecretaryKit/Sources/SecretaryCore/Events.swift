@@ -119,6 +119,7 @@ public enum TurnErrorText {
         case "interrupted": "Mac 上的入口中途重启了"
         case "internal": "Mac 上的入口出错"
         case "erased": "已在 Mac 上彻底删了"
+        case "material_erased": "用到的资料刚在 Mac 上彻底删了"
         default: code
         }
     }
@@ -128,6 +129,7 @@ public enum TurnErrorText {
         switch (turn.errorCode, turn.error) {
         case (_, "cancelled"?), ("cancelled"?, _): "已停止"
         case (_, "interrupted"?), ("interrupted"?, _): "Mac 上的入口中途重启了，这一轮没答完"
+        case let ("material_erased"?, error?): error        // 这一句本来就是写给你看的
         case let (code?, error?): "\(label(code))：\(error)"
         case let (nil, error?): error
         case let (code?, nil): label(code)

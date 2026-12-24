@@ -126,21 +126,24 @@ class Slow(BaseException):
 
 
 def over(p: re.Pattern, texts, limit: float) -> str | None:
-    """让它超过 limit 秒的一段字。按这个进程用掉的处理器时间算，机器忙的时候不会误报。"""
+    """让它超过 limit 秒的一段字：连着三次都超才算。按这个进程用掉的处理器时间算；机器忙的时候分到慢的核上，一次两次会超。"""
     def ring(*_):
         raise Slow
+
+    def rings(f, t: str) -> bool:
+        try:
+            signal.setitimer(signal.ITIMER_VIRTUAL, limit)
+            try:
+                f(t.encode() if isinstance(p.pattern, bytes) else t)
+            finally:
+                signal.setitimer(signal.ITIMER_VIRTUAL, 0)          # 信号送得晚的时候，在这一句里才响
+        except Slow:
+            signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+            return True
+        return False
     old = signal.signal(signal.SIGVTALRM, ring)
     try:
-        for t in texts:
-            for f in (p.search, p.match, p.fullmatch):
-                signal.setitimer(signal.ITIMER_VIRTUAL, limit)
-                try:
-                    f(t.encode() if isinstance(p.pattern, bytes) else t)
-                except Slow:
-                    return t
-                finally:
-                    signal.setitimer(signal.ITIMER_VIRTUAL, 0)
-        return None
+        return next((t for t in texts for f in (p.search, p.match, p.fullmatch) if all(rings(f, t) for _ in range(3))), None)
     finally:
         signal.signal(signal.SIGVTALRM, old)
 

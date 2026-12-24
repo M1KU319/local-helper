@@ -3,12 +3,12 @@
   a. 到点的推断跟进（followups.handle）。
   b. 检查系统是不是好的（health）：投影器停着、后台活一直出错、常驻任务没在跑、本地模型连不上超过 30 分钟，在“秘书”对话里
      发一条 job_failed，写清什么坏了、从什么时候起、去哪看；断一次说一条，好了把那一条改成好了的（outages.py）。
-     有记录没处理成、推送被 Apple 拒了：没有“好了”这一说，同一个问题一天说一次（server.failed）。分清“坏了”和“本来就没有
+     有记录没处理成、推送没送到：没有“好了”这一说，同一个问题一天说一次（server.failed），说过以后又出的第二天一起说。分清“坏了”和“本来就没有
      数据”：不看来源有多久没新数据（电脑没人用、屏幕关着时本来就没有）；拿不准的信号（投影器没往前走、后台活报错、常驻任务
      不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
-     → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
-     这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
+     → 挑资料；什么都不发）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
+     清单最近说过的几条（不分是哪一行说的），说过的不重复。改了几个字的那一行接着看（line_ids）。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
@@ -30,13 +30,14 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .. import erase
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
-               memory, outages, rules, when)
+               looked, memory, outages, rules, when)
 from .push import RING_FOR
 from .when import day_time
 
@@ -48,8 +49,10 @@ SERVICES = ("local-helper.api", "local-helper.projector", "local-helper.screenpi
 MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
+UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
 HEALTH = ("model", "projector", "worker", "service")          # 系统检查看的几种毛病（outages.KINDS）
-SAID = 5               # 判断清单的一条时，带上它以前发过的几条消息
+SAID = 5               # 判断清单的一条时，带上清单最近说过的几条
+LIKE = 0.8             # 清单里新出现的一行，短的那一句里和一行刚不在了的一样的字超过这么多，就是改了几个字的那一行
 
 # check-4：资料里带引号、代码时回答常不成 JSON，输出前另起一行写引原话用「」、不照抄 ``` 和换行。写进“只输出一个 JSON”那句里的两版
 # （check-2、check-3）说不说变了：要回的邮件 4/8 没说、35 元的正常消费 8/8 说了（docs/模型接口.md「话里带引号」）
@@ -174,32 +177,57 @@ def load_checklist(path: Path) -> list[Item]:
     return items
 
 
-def last_checked(conn, item: Item) -> datetime | None:
+def _likeness(a: str, b: str) -> float:
+    """两行说的有多像：短的那一句里，几成的字照着次序也在另一句里。标点、空白不算。"""
+    a, b = (re.sub(r"[\W_]+", "", when.flat(x)) for x in (a, b))
+    same = sum(m.size for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    return same / max(1, min(len(a), len(b)))
+
+
+def line_ids(conn, item: Item, items: list[Item]) -> list[str]:
+    """这一行的编号，和它改字以前的编号（看到哪儿了、给过什么、没放下什么都接着用）。items：清单现在的几行。
+    编号是照字算的，改一个字就换一个。它最近一次看过以后（没看过的不论），有一行看过、现在不在清单里了、又像它（LIKE）的，就是它改以前的；
+    只往回认到清单最近一次有人看以前 looked.BACK（隔得更久才看一次的，那么久）。一行只接一次：后来已经有别的行接着看的不算。"""
+    rows = conn.execute("SELECT DISTINCT ON (payload->>'item_id') payload->>'item_id' AS id, payload->>'item' AS what, payload->'was' AS was, t_event AS t, seq,"
+                        " max(t_event) OVER () AS latest FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+                        " AND payload->>'error' IS NULL ORDER BY payload->>'item_id', t_event DESC, seq DESC", (SOURCE, AUDIT_CHECK, SERVER)).fetchall()
+    here, at = {i.id for i in items}, {r["id"]: (r["t"], r["seq"]) for r in rows}
+    mine = next((r for r in rows if r["id"] == item.id), None)
+    taken = {i for r in rows for i in r["was"] or [] if at.get(i, at[r["id"]]) < at[r["id"]]}
+    gone = [(_likeness(r["what"], item.what), *at[r["id"]], r) for r in rows
+            if r["id"] not in here | taken and (mine is None or at[r["id"]] > at[item.id]) and r["t"] >= r["latest"] - max(looked.BACK, item.every)]
+    like, *_, old = max((x for x in gone if x[0] > LIKE), default=(0, None))
+    return list(dict.fromkeys([item.id, *([old["id"], *(old["was"] or [])] if like else (mine and mine["was"]) or [])]))
+
+
+def last_checked(conn, ids: list[str]) -> datetime | None:
+    """清单里编号是 ids 的那一条（line_ids）上次看的时刻。"""
     return conn.execute("SELECT max(t_event) AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-                        " AND erased_by IS NULL AND payload->>'item_id' = %s AND payload->>'error' IS NULL",
-                        (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()["t"]
+                        " AND erased_by IS NULL AND payload->>'item_id' = ANY(%s) AND payload->>'error' IS NULL",
+                        (SOURCE, AUDIT_CHECK, SERVER, ids)).fetchone()["t"]
 
 
-def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
-    """看一条：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
+def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None) -> bool:
+    """看一条（ids：line_ids，last：last_checked）：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
     返回 False，下一次心跳再看。"""
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
-    start = last or now - item.every
-    rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
-           "found": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
+        fresh = looked.fresh(conn, ids, now, last, item.every, app.ctx.embedder is not None)
+    start = fresh.since
+    rec = {"item_id": item.id, "was": ids[1:], "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
+           "found": None, "upto": None, "left": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
-        gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
+        gw = Gateway(app.pool, app.ctx, None, app.s, SERVER)            # 什么都不发
         look = {"usage": rec["usage"]}
-        prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look)
-        rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"])
+        prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
+        rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record(look["found"]))
         with app.pool.connection() as conn:
             said = conn.execute(
                 "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-                " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
+                " AND erased_by IS NULL AND payload->>'check_id' IS NOT NULL ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, SAID)
             ).fetchall()
             hs = memory.for_model(memory.habits(conn))      # 只给模型看的那几条（程序照办的不给）
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
@@ -250,12 +278,13 @@ def checklist(app, now: datetime, out: dict, daily: int) -> None:
         if left(app, now, daily) <= 0:
             return
         with app.pool.connection() as conn:
-            last = last_checked(conn, item)
+            ids = line_ids(conn, item, items)
+            last = last_checked(conn, ids)
         if last is not None and now - last < item.every - timedelta(seconds=BEAT / 2):
             continue
         out["checked"] += 1
         try:
-            out["told"] += app.asking(lambda: check(app, item, now, last))
+            out["told"] += app.asking(lambda: check(app, item, ids, now, last))
         except ModelUnavailable as e:
             app.model_failed(e)
             return                                   # 连不上：这次的都不看了，留到下次
@@ -272,20 +301,20 @@ def launchd_running(label: str) -> bool:
 
 
 class Health:
-    """系统检查的记性（在入口的内存里）：上次看到的毛病各从什么时候起、各投影器停在哪儿和从什么时候起、上次看到哪儿。
+    """系统检查的记性（在入口的内存里）：上次看到的毛病各从什么时候起、各投影器停在哪儿和从什么时候起。
+    出过的事说到哪儿了不在这里：说出去的那一次记在 audit.beat 的 told 里（until、pushes），重启了接着算。
     拿不准的问题连着 25 分钟以上都在才说（定时的心跳就是连着两次；中间手工跑的心跳不会让它提前说）。"""
 
     def __init__(self) -> None:
         self.first: dict[str, datetime] = {}
         self.cursors: dict[str, tuple[int, datetime]] = {}
-        self.since: datetime | None = None
 
-    def run(self, app, now: datetime) -> tuple[dict[str, datetime], list[str], list[str], list[tuple[str, str]]]:
-        """返回（断着的 {编号: 从什么时候起}，看到了、还要再看看的编号，看一眼说不准的编号，出过的事 [(编号, 一句话)]）。"""
+    def run(self, app, now: datetime) -> tuple[dict[str, datetime], list[str], list[str], list[tuple[str, str, dict]]]:
+        """返回（断着的 {编号: 从什么时候起}，看到了、还要再看看的编号，看一眼说不准的编号，
+        出过的事、还没说过的 [(编号, 一句话, 说了的话在留底里记说到哪儿了)]）。"""
         seen: dict[str, datetime] = {}                   # 现在有的毛病 → 从什么时候起
         unsure: list[str] = []                           # 入口起来后第一眼就落后的投影器：正在处理还是停着，下一次才知道
-        events: dict[str, str] = {}
-        since = self.since or now - timedelta(days=1)
+        events: list[tuple[str, str, dict]] = []
         app.catch_up()                                   # 投影器 chat 入口自己也跑：先追上，不算它停着
         with app.pool.connection() as conn:
             head = conn.execute("SELECT coalesce(max(seq), 0) AS m FROM records").fetchone()["m"]
@@ -304,27 +333,39 @@ class Health:
                 if st.get("error") and not st["error"].startswith("ModelUnavailable") and err_at \
                         and now - err_at < timedelta(minutes=15):
                     seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
+            told = conn.execute("SELECT t->>'problem' AS key, t->>'until' AS until, t->'pushes' AS pushes FROM records r,"
+                                " jsonb_array_elements(r.payload->'health'->'told') t WHERE r.source_id = %s AND r.kind = %s AND r.t_event >= %s ORDER BY r.seq",
+                                (SOURCE, AUDIT_BEAT, now - UNSAID)).fetchall()
+            until = {t["key"].removeprefix("records:"): t["until"] for t in told if t["until"]}
+            upto = min(now, looked.settled(conn))        # 先看这个再数：正在记的那几条，下次还数得到
             for r in conn.execute(
-                    "SELECT name, count(*) AS n FROM projection_errors WHERE at >= %s AND name <> 'screen_descriptions'"
-                    " GROUP BY name", (since,)):
-                events[f"records:{r['name']}"] = (f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
-                                                  "看 errors，日志在 projector.log。")
-            for r in conn.execute(
-                    "SELECT DISTINCT ON (coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id') s.payload, s.t_event,"
+                    "SELECT name, count(*) AS n FROM projection_errors LEFT JOIN unnest(%s::text[], %s::timestamptz[]) u(name, until) USING (name)"
+                    " WHERE at >= COALESCE(until, %s) AND name <> 'screen_descriptions' GROUP BY name",
+                    (list(until), list(until.values()), now - UNSAID)):
+                events.append((f"records:{r['name']}", f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
+                               "看 errors，日志在 projector.log。", {"until": upto.isoformat()}))
+            busy, said, lost = set(app.pusher.tasks.values()), {x for t in told for x in t["pushes"] or []}, []
+            rows = conn.execute(
+                    "SELECT DISTINCT ON (coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id') s.ext_id, s.payload, s.t_event,"
                     " (m.payload->>'rang_ms')::bigint AS rang FROM records s LEFT JOIN records m ON m.source_id = s.source_id"
                     "  AND m.kind = %s AND m.ext_id = s.payload->>'message_id' AND m.erased_by IS NULL"
                     " WHERE s.source_id = %s AND s.kind = %s AND s.t_event >= %s AND s.erased_by IS NULL"      # 删掉的版本内容是空的
+                    # 他删了的消息、解除了配对的手机，没送到不用说
+                    "  AND NOT s.payload ? 'erased' AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = s.payload->>'device_id' AND d.revoked_at IS NOT NULL)"
                     " ORDER BY coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id', s.seq DESC",
-                    (PROACTIVE, SOURCE, PUSH_SENT, since - timedelta(seconds=RING_FOR))):
-                # 到点的提醒没送成的半小时里一直在再送：满了半小时才算没送到
+                    (PROACTIVE, SOURCE, PUSH_SENT, now - UNSAID)).fetchall()
+            busy |= set(app.pusher.tasks.values())       # 查的这一会儿刚开始送、刚送完的，也算在送
+            for r in rows:
+                # 到点的提醒没送成的半小时里一直在再送：满了半小时才算没送到。别的，没有任务在等着再送就是没送到（等着的时候入口重启了，也是）
                 ended = datetime.fromtimestamp(r["rang"] / 1000 + RING_FOR, now.tzinfo) if r["rang"] else r["t_event"]
-                if not since <= ended <= now:
-                    continue
-                p, st = r["payload"], r["payload"]["status"]
-                if st is None or 400 <= st < 500 and st != 429 or r["rang"] and st != 200:
-                    why = f"Apple 回 {st} {p['reason'] or ''}".strip() if st else "连不上 Apple 的推送服务"
-                    events["push"] = (f"有一条推送没发到手机（{why}，设备 {p['device_id']}）。用 local-helper secretary "
-                                      "devices 看看这台设备，日志在 secretary.log。")
+                p = r["payload"]
+                if p["status"] != 200 and ended <= now and r["ext_id"] not in said and (r["rang"] or (p["message_id"], p["device_id"]) not in busy):
+                    lost.append(r)
+            if lost:
+                p = max(lost, key=lambda r: r["t_event"])["payload"]
+                why = f"Apple 回 {p['status']} {p['reason'] or ''}".strip() if p["status"] else "连不上 Apple 的推送服务"
+                events.append(("push", f"有{'一' if len(lost) == 1 else f' {len(lost)} '}条推送没发到手机（{'' if len(lost) == 1 else '最近一条：'}{why}，设备 {p['device_id']}）。"
+                               "用 local-helper secretary devices 看看这台设备，日志在 secretary.log。", {"pushes": [r["ext_id"] for r in lost]}))
         for label in SERVICES:
             if not app.launchd(label):
                 seen[f"service:{label}"] = self.first.get(f"service:{label}", now)
@@ -342,8 +383,8 @@ class Health:
             seen["model"] = app.model_down[0]
             if now - max(seen["model"], app.started + MODEL_GRACE) >= MODEL_DOWN:
                 broken["model"] = seen["model"]
-        self.first, self.since = seen, now
-        return broken, [k for k in seen if k not in broken], unsure, list(events.items())
+        self.first = seen
+        return broken, [k for k in seen if k not in broken], unsure, events
 
 
 # ───────────── 一次心跳 ─────────────
@@ -389,8 +430,11 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         broken, watching, unsure, events = app.health.run(app, now)
         h = out["health"]
         h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure), watching=watching)
-        for key, text in events:
-            (h["told"] if app.failed(key, text, since=None) else h["known"]).append({"problem": key, "text": text})
+        for key, text, upto in events:                    # 今天说过的（known）先不说，也不算说到了：明天连着后来的一起说
+            if app.failed(key, text, since=None):
+                h["told"].append({"problem": key, "text": text, **upto})
+            else:
+                h["known"].append({"problem": key, "text": text})
 
     def check_list() -> None:
         wrong: dict[str, datetime] = {}

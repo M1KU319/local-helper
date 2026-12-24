@@ -101,22 +101,47 @@ struct LinkSheet: View {
     }
 }
 
-/// Foundation 的 Markdown 解析（经 Textual），再把图片全部换成文字。
+/// Foundation 的 Markdown 解析（经 Textual），再把图片全部换成文字，把直接写着的网址截到该停的地方。
 struct OfflineMarkdownParser: MarkupParser {
     func attributedString(for input: String) throws -> AttributedString {
         let parsed = try AttributedStringMarkdownParser.markdown().attributedString(for: input)
         var out = AttributedString()
         for run in parsed.runs {
+            var attributes = run.attributes
             guard run.imageURL != nil else {
-                out.append(parsed[run.range])
+                let text = String(parsed[run.range].characters)
+                guard run.link != nil, let bare = Self.bare(text), bare.count < text.count else {
+                    out.append(parsed[run.range])
+                    continue
+                }
+                attributes.link = Self.address(bare)
+                out.append(AttributedString(bare, attributes: attributes))
+                attributes.link = nil
+                out.append(AttributedString(String(text.dropFirst(bare.count)), attributes: attributes))
                 continue
             }
-            var attributes = run.attributes
             attributes.imageURL = nil
             // 没写说明的图片，Foundation 给的文字是一个占位符 U+FFFC。
             let alt = String(parsed[run.range].characters).replacingOccurrences(of: "\u{FFFC}", with: "")
             out.append(AttributedString(alt.isEmpty ? "［图片］" : "［图片：\(alt)］", attributes: attributes))
         }
         return out
+    }
+
+    /// 直接写着的网址（没有另写说明的）是哪一段：到第一个不是 ASCII 的字为止，末尾的标点不算。Foundation 认到下一个空白，
+    /// 「https://example.com/x，王芳」会整个当成网址，一打开就把名字送给那个网站了。不是网址：nil。
+    static func bare(_ text: String) -> Substring? {
+        guard text.range(of: "^(https?://|www\\.)", options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        var head = text.prefix { $0.isASCII }
+        while let last = head.last, "?!.,:;*_~'\"".contains(last) || last == ")" && head.count(where: { $0 == ")" }) > head.count(where: { $0 == "(" }) {
+            head = head.dropLast()
+        }
+        return head
+    }
+
+    /// 这一段打开的是哪个网址；没有主机名的（「https://例子」只剩 https://）不是链接。
+    static func address(_ bare: Substring) -> URL? {
+        let url = URL(string: bare.lowercased().hasPrefix("http") ? String(bare) : "http://\(bare)")
+        return url?.host()?.isEmpty == false ? url : nil
     }
 }

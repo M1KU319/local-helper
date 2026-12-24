@@ -42,6 +42,20 @@ struct MarkdownTests {
         #expect(!out.runs.contains { $0.link?.host() == "t.example.com" })
     }
 
+    /// 直接写着的网址到第一个中文字、中文标点为止：后面的人名不进链接。字一个不少。
+    @Test(arguments: [
+        ("在 https://example.com/x，王芳说的", "https://example.com/x"), ("在 https://example.com/x,王芳说的", "https://example.com/x"),
+        ("https://example.com/x王芳", "https://example.com/x"), ("（见https://example.com/a_(b)）。王芳", "https://example.com/a_(b)"),
+        ("(https://example.com/x)，王芳", "https://example.com/x"), ("https://example.com/x?a=1&b=2#c。", "https://example.com/x?a=1&b=2#c"),
+        ("www.example.com、王芳", "http://www.example.com"), ("**https://example.com/x，王芳**", "https://example.com/x"),
+        ("https://example.com/x 王芳", "https://example.com/x"), ("https://例子.com/王芳", nil), ("[王芳的](https://example.com/x)", "https://example.com/x"),
+    ] as [(String, String?)]) func aBareAddressEndsWhereChineseBegins(_ answer: String, _ url: String?) throws {
+        let out = try OfflineMarkdownParser().attributedString(for: answer)
+        #expect(out.runs.compactMap(\.link).map(\.absoluteString) == (url.map { [$0] } ?? []))
+        let same = answer.hasPrefix("[") ? "王芳的" : answer.replacingOccurrences(of: "*", with: "")
+        #expect(String(out.characters) == same)
+    }
+
     /// 点链接先问一句：完整的网址原样写出来，网站写真的主机名。
     @Test func linkQuestion() throws {
         func ask(_ s: String) throws -> AskedLink { AskedLink(url: try #require(URL(string: s))) }

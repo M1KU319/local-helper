@@ -183,6 +183,14 @@ struct ClientTests {
         let edited = try await c.answer(learn: "l1", .edit("工作邮件都用英文回"))
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["answer": "edit", "line": "工作邮件都用英文回"])
         #expect(edited.status == .edited && edited.line == "工作邮件都用英文回")
+        #expect(try await c.answer(learn: "l2", .always(seen: "健康、钱")).status == .always)
+        #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["answer": "always", "seen": "健康、钱"])
+        do {                                                                                             // 问的已经不是看到的那几类
+            _ = try await c.answer(learn: "l2", .always(seen: "钱"))
+            Issue.record("该说这张卡片换过了")
+        } catch SecretaryError.cardChanged(let now, let card) {
+            #expect(now.line == "健康、钱" && now.status == .asked && card.learnID == "l2" && card.seq == 31 && card.text.contains("健康、钱"))
+        }
 
         try await c.registerPush(token: "abcd", env: "sandbox")
         let id = try #require(try store.load()).credentials.deviceID

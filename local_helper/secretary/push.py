@@ -8,7 +8,8 @@
     等 Apple 回的这一会儿删了的：回执照记（发到哪台、回了什么），不带标题、摘要和消息的编号。
     标题和摘要记成 alert_title、alert_body：叫 title、body 会被检索投影器收进去，和主动消息重复。
   · Apple 回的错按第 4.4 节的表处理：令牌作废、换 JWT 重试一次、429 过 60 秒再试、5xx 过 15 分钟再试且间隔翻倍、
-    过了 apns-expiration 不再试；其他（包括连不上）不重试，记下原因。
+    过了 apns-expiration 不再试；其他（包括连不上）不重试，记下原因。等着再试的只在内存里（tasks）：等的时候入口停了就不试了，
+    心跳看得出最后一次不是 200、又没有人在等着再试，说一句没送到（heartbeat.Health）。
   · 到点的提醒（rang：响的那一刻）另有一套：连不上、5xx 过 30 秒、1、2、5、10 分钟再送，到响了半小时为止；每次送以前再看一眼，
     响的那一次还在等他（没标完成、没推迟、没取消、没删）才送。入口重启：半小时内响过、还没有一次送成的，启动时接着送（unsent）。
     送成了、回执没收到的会再送一遍：apns-collapse-id 用消息的编号，手机上只留一条。
@@ -104,7 +105,7 @@ class Pusher:
         """on_error(异常)：一次推送任务出错（不是 Apple 拒了，是这里的代码出错）时调，入口拿它在“秘书”对话里说一句。"""
         self.pool, self.blobs, self.keys, self.apns, self.max_bytes = pool, blobs, keys, apns, max_bytes
         self.wait_429, self.wait_5xx, self.on_error = wait_429, wait_5xx, on_error
-        self.tasks: set[asyncio.Task] = set()
+        self.tasks: dict[asyncio.Task, tuple[str, str]] = {}         # 正在送、等着再送的：哪条消息、哪台设备。只在内存里，重启就没有了
 
     def targets(self) -> list[dict]:
         """登记了有效令牌、没吊销的 iPhone。"""
@@ -146,13 +147,13 @@ class Pusher:
                 continue
             task = asyncio.get_running_loop().create_task(
                 self._deliver(t, type_, conversation_id, message_id, title, body, ring))
-            self.tasks.add(task)
+            self.tasks[task] = message_id, t["device_id"]
             task.add_done_callback(self._done)
             out.append(task)
         return out
 
     def _done(self, task: asyncio.Task) -> None:
-        self.tasks.discard(task)
+        del self.tasks[task]
         if not task.cancelled() and task.exception() is not None and self.on_error:
             self.on_error(task.exception())
 

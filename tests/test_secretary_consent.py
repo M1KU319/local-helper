@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from late import Job
 from test_secretary import ASKED, CORRECT, CUT, HUSH, REMEMBER, SENSITIVE, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_proactive import proactive
@@ -322,7 +323,8 @@ def test_what_he_wrote_a_moment_ago_counts(lh, env, later):
     later()
     assert grants(lh)["health"] is None
     chat(lh, c, uid(), "降压药还剩几天")
-    assert lh.cloud.calls == 0 and len(learns(env)) == 1
+    lh.wait(lambda: len(learns(env)) == 1)                       # 那一问是答完以后写的
+    assert lh.cloud.calls == 0
 
 
 def test_a_grant_that_is_old_history_waits_too(lh, env, later):
@@ -350,7 +352,7 @@ def test_a_click_covers_only_what_it_asked_while_a_line_waits(lh, env, later):
     p = head(env, conv, 1)["sensitive"]
     assert (p["ask"], p["wait"]) == (["money"], ["health"])
     lid = card(lh)["learn_id"]
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"])
     text = proactive(env, "cloud")[-1]["text"]
     assert lh.cloud.calls == 0 and sensitive.WAIT in text and "你的〈钱〉信息" in text and "〈健康〉" not in text
@@ -730,13 +732,18 @@ def card(lh, n: int = 1) -> dict:
     return lh.wait(lambda: len(learns(lh.env)) >= n and learns(lh.env)[n - 1])
 
 
+def click(lh, c, lid: str, how: str, seen: str | None = None) -> dict:
+    """点卡片上的一样（once、always、never）。seen：他看到的那一张问的是哪几类；不给就是现在的那一张。"""
+    return c.learn(lid, answer=how, seen=seen or next(x["line"] for x in learns(lh.env) if x["learn_id"] == lid))
+
+
 def test_once_is_for_this_request_only(lh, env):
     """点“这次发” → 下一句问时间：第二次请求里没有那一轮，问的、答的都没有。"""
     c = lh.client()
     conv = uid()
     chat(lh, c, conv, "我的降压药还剩几天")
     lh.cloud.answers.append(["吃到", "下周三。"])
-    c.learn(card(lh)["learn_id"], answer="once")
+    click(lh, c, card(lh)["learn_id"], "once")
     lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud")
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
     assert "现在几点" in str(lh.cloud.bodies[-1]) and "降压药" not in str(lh.cloud.bodies[-1]) and "下周三" not in str(lh.cloud.bodies[-1])
@@ -749,7 +756,7 @@ def decided(env) -> list[dict]:
 
 def answered_by_cloud(lh, c, conv: str, turn: int, lid: str, how: str, cloud: list) -> None:
     lh.cloud.answers.append(cloud)
-    c.learn(lid, answer=how)
+    click(lh, c, lid, how)
     lh.wait(lambda: head(lh.env, conv, turn)["answered_by"] == "cloud")
 
 
@@ -778,9 +785,12 @@ def test_answered_here_first_then_once(lh, env):
     assert why["why"] == "认出这一轮要发的有你的〈健康〉（降压药）；你还没定〈健康〉发不发给云端：拿不准的先不发"
     explain = {x["title"]: x["lines"] for x in c.turn(conv, 1)["explain"]}
     assert explain["发不发云端"] == ["这一轮的问题和资料里认出了你的〈健康〉（降压药）", "你还没定〈健康〉发不发给云端：这一轮先只在本机答，答完问你"]
-    with pytest.raises(ApiError) as err:
-        c.learn(ln["learn_id"], answer="yes")
-    assert err.value.status == 400
+    for wrong in ({"answer": "yes"}, {"answer": "once"}, {"answer": "always"}, {"answer": "never"}, {"answer": "once", "seen": None},
+                  {"answer": "once", "seen": "健康", "line": "健康"}, {"answer": "yes", "seen": "健康"}):
+        with pytest.raises(ApiError) as err:
+            c.learn(ln["learn_id"], **wrong)
+        assert (err.value.status, err.value.body["error"]) == (400, "bad_request"), wrong
+    assert learns(env)[0]["status"] == "asked"
     answered_by_cloud(lh, c, conv, 1, ln["learn_id"], "once", ["吃到", "下周三。"])
     p = head(env, conv, 1)
     assert (p["answer"], p["local_answer"], p["resent"]["by"], p["resent"]["state"], p["cloud_called"], "held" in p) == ("吃到下周三。", "本机答的", "once", "done", True, False)
@@ -791,9 +801,9 @@ def test_answered_here_first_then_once(lh, env):
     explain = {x["title"]: x["lines"] for x in c.turn(conv, 1)["explain"]}
     assert explain["发不发云端"][-1] == "你点了“这次发”：发给云端重答了，现在的回答是云端的"
     assert [d["chose"] for d in decided(env)] == ["这一轮只在本机答，先问你〈健康〉发不发", "这一轮发给云端重答（名字换成代号）"]
-    assert c.learn(ln["learn_id"], answer="once")["status"] == "once"                  # 再点一样的：已经有云端的回答，不再发
+    assert click(lh, c, ln["learn_id"], "once")["status"] == "once"                  # 再点一样的：已经有云端的回答，不再发
     with pytest.raises(ApiError) as err:
-        c.learn(ln["learn_id"], answer="never")
+        click(lh, c, ln["learn_id"], "never")
     assert err.value.status == 409
     chat(lh, c, conv, "降压药饭前吃还是饭后吃")                                         # 又说到了，没开着：还问
     lh.wait(lambda: len(proactive(env, "cloud")) == 2)
@@ -809,7 +819,7 @@ def test_always_and_never_are_kept_until_he_changes_them(lh, env):
     chat(lh, c, conv, "我的签证还有几天到期")
     by = {x["topics"][0]: x for x in lh.wait(lambda: len(learns(env)) == 2 and learns(env))}
     answered_by_cloud(lh, c, conv, 2, by["status"]["learn_id"], "always", ["你的签证", "还有 20 天。"])
-    got = c.learn(by["money"]["learn_id"], answer="never")
+    got = click(lh, c, by["money"]["learn_id"], "never")
     assert (got["status"], got["line"]) == ("never", "钱的事不发给云端，只在本机答")
     assert [x["line"] for x in learns(env) if x["status"] == "always"] == ["身份和居留的事以后都发给云端（名字换成代号）"]
     assert grants(lh) == {"health": None, "money": False, "status": True, "legal": None, "belief": None}
@@ -843,7 +853,7 @@ def test_two_topics_one_card_and_a_grant_for_one(lh, env):
     ln = card(lh)
     assert ln["topics"] == ["health", "money"]
     assert proactive(env, "cloud")[0]["text"].startswith("这个问题要把你的〈健康〉〈钱〉信息")
-    assert c.learn(ln["learn_id"], answer="never")["line"] == "健康、钱的事不发给云端，只在本机答"
+    assert click(lh, c, ln["learn_id"], "never")["line"] == "健康、钱的事不发给云端，只在本机答"
     assert (grants(lh)["health"], grants(lh)["money"]) == (False, False)
     chat(lh, c, conv, "降压药和签证")
     d = lh.wait(lambda: decided(env)[-1]["turn"] == 2 and decided(env)[-1])
@@ -901,7 +911,7 @@ def test_withdrawn_before_it_leaves_is_not_sent(lh, env, monkeypatch, how):
     conv = uid()
     chat(lh, c, conv, "我的降压药还剩几天")
     lid, go = card(lh)["learn_id"], held_back(lh, monkeypatch)
-    c.learn(lid, answer=how)
+    click(lh, c, lid, how)
     c.set_consent("health", False)
     go.set()
     lh.wait(lambda: learns(env)[0]["status"] == "asked")
@@ -920,7 +930,7 @@ def test_a_sentence_before_it_leaves_stops_it(lh, env, monkeypatch):
     conv = uid()
     chat(lh, c, conv, "我的降压药还剩几天")
     go = held_back(lh, monkeypatch)
-    c.learn(card(lh)["learn_id"], answer="always")
+    click(lh, c, card(lh)["learn_id"], "always")
     c.remember("habit", "健康的事别发给云端")
     go.set()
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn")
@@ -939,7 +949,7 @@ def test_the_history_of_a_held_turn_is_filtered_when_it_is_sent(lh, env):
     c.set_consent("health", None)
     lid = card(lh)["learn_id"]
     assert "你的〈钱〉信息" in proactive(env, "cloud")[-1]["text"]
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"])
     text = proactive(env, "cloud")[-1]["text"]
     assert lh.cloud.calls == 1 and "你的〈健康〉〈钱〉信息" in text and "里面还有你的〈健康〉，这会儿没开着" in text and "点了以后" not in text
@@ -1153,7 +1163,7 @@ def test_the_check_list_sees_everything(lh, env):
     chat(lh, c, uid(), "我的降压药放在蓝色盒子里")
     env.project()
     lh.local.keywords, rec = ["蓝色盒子"], {"usage": {}}
-    gw = gateway.Gateway(env.pool, lh.app.ctx, None, lh.settings, SERVER, preview=True)            # heartbeat.check 就是这样建的
+    gw = gateway.Gateway(env.pool, lh.app.ctx, None, lh.settings, SERVER)            # heartbeat.check 就是这样建的
     gw.look("盒子里的东西", datetime.now().astimezone(), rec)
     assert "蓝色盒子里" in lh.local.asked("改写")[-1]
 
@@ -1165,7 +1175,7 @@ def test_he_asks_again_while_a_turn_is_being_answered_again(lh, env):
     conv, hold = uid(), threading.Event()
     chat(lh, c, conv, "我的降压药还剩几天")
     lh.cloud.answers.append([hold, "吃到下周三。"])
-    c.learn(card(lh)["learn_id"], answer="once")
+    click(lh, c, card(lh)["learn_id"], "once")
     lh.wait(lambda: lh.cloud.calls == 1)                       # 重答的请求到了云端，还没回
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
     assert "降压药" not in str(lh.cloud.bodies[-1])
@@ -1248,7 +1258,7 @@ def test_nothing_is_sent_again_while_the_dictionary_cannot_be_read(lh, env, monk
     path = Path(lh.settings.dictionary)
     good = path.read_text()
     path.unlink() if bad == "不在了" else path.write_text("## 人物\n林小满\n")
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
     p = head(env, conv, 1)
     assert lh.cloud.calls == 0 and "没做成：词典文件读不了，不知道哪些名字要换成代号，没有发。" in proactive(env, "cloud")[-1]["text"]
@@ -1272,7 +1282,7 @@ def test_a_failed_second_answer_keeps_what_was_sent(lh, env, monkeypatch, reache
         def refuse(*a):
             raise httpx.ConnectError("refused")
         monkeypatch.setattr(lh.app.cloud, "stream", refuse)
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
     monkeypatch.undo()
     p = head(env, conv, 1)
@@ -1290,7 +1300,7 @@ def test_two_turns_at_once_never_share_a_code(lh, env, monkeypatch, who):
     name_him(lh)
     looked_again(monkeypatch, lambda: (chat(lh, c, conv, f"{who}来了吗", cloud=["<人物1>没来。"]), lh.cloud.answers.append([f"<人物{n}>说还剩三天。"])))
     n = 2 if who == "张三" else 1
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud")
     assert "<人物1>来了吗" in lh.cloud.bodies[0]["messages"][-1]["content"] and f"<人物{n}>说我的降压药" in lh.cloud.bodies[1]["messages"][-1]["content"]
     p = head(env, conv, 1)
@@ -1320,7 +1330,7 @@ def test_withdrawn_after_the_names_were_looked_at_again(lh, env, monkeypatch):
     c, conv = lh.client(), uid()
     lid = told_by_name(lh, c, conv)
     looked_again(monkeypatch, lambda: c.set_consent("health", False))
-    c.learn(lid, answer="always")
+    click(lh, c, lid, "always")
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
     assert lh.cloud.calls == 0
 
@@ -1333,7 +1343,7 @@ def test_after_a_failed_second_answer(lh, env, broken):
     conv = uid()
     chat(lh, c, conv, "我的降压药还剩几天")
     lh.cloud.answers.append(broken)
-    c.learn(card(lh)["learn_id"], answer="once")
+    click(lh, c, card(lh)["learn_id"], "once")
     p = lh.wait(lambda: (head(env, conv, 1).get("resent") or {}).get("error") and head(env, conv, 1))
     assert (p["status"], p["answered_by"], p["answer"], p["resent"]["error_code"]) == ("done", "local", "本机答的", "cloud")
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
@@ -1348,7 +1358,7 @@ def test_he_can_click_again_after_it_failed(lh, env, how):
     chat(lh, c, conv, "我的降压药还剩几天")
     lid = card(lh)["learn_id"]
     lh.cloud.answers.append(httpx.Response(503, text="busy"))
-    c.learn(lid, answer=how)
+    click(lh, c, lid, how)
     lh.wait(lambda: learns(env)[0]["status"] == "asked")
     assert "没做成：出错了（云端没答，或者没好好答完）" in proactive(env, "cloud")[-1]["text"] and "busy" not in proactive(env, "cloud")[-1]["text"]
     assert head(env, conv, 1)["resent"]["state"] == "failed"
@@ -1361,18 +1371,156 @@ def test_he_can_click_again_after_it_failed(lh, env, how):
     assert env.scalar("SELECT count(*) FROM records WHERE kind = %s", CONSENT) == (how == "always")
 
 
+# ───────────── 卡片上的一下，只管他看到的那几类 ─────────────
+
+def about_money(lh, c, conv: str) -> str:
+    """卡片只问〈钱〉；那一轮带着的历史里有〈健康〉，他把健康改成了不发。返回问的编号。"""
+    c.set_consent("health", True)
+    chat(lh, c, conv, "我的降压药还剩几天", cloud=["吃到下周三。"])
+    chat(lh, c, conv, "我这个月工资到了没")
+    c.set_consent("health", False)
+    ln = card(lh)
+    assert ln["line"] == "钱"
+    return ln["learn_id"]
+
+
+def refused(c, lid: str, how: str, seen: str) -> dict:
+    with pytest.raises(ApiError) as e:
+        c.learn(lid, answer=how, seen=seen)
+    assert (e.value.status, e.value.body["error"]) == (409, "changed")
+    return e.value.body
+
+
+@pytest.mark.parametrize("how", ["once", "always", "never"])
+def test_a_click_on_a_card_that_has_changed_counts_for_nothing(lh, env, how):
+    """屏幕上的卡片只问〈钱〉。第一下没发成，卡片改成〈健康〉〈钱〉一起问；还没同步到的那张旧卡片再点一下：什么都不写、不发，回现在的卡片。
+    看着新的那张再点，两类才算数。"""
+    c, conv = lh.client(), uid()
+    lid = about_money(lh, c, conv)
+    c.learn(lid, answer="always", seen="钱")
+    lh.wait(lambda: learns(env)[0]["line"] == "健康、钱" and not lh.app.resending)
+    n, was = env.scalar("SELECT count(*) FROM records"), grants(lh)
+    assert (was["health"], was["money"], lh.cloud.calls) == (False, True, 1)
+    now = refused(c, lid, how, "钱")
+    assert (env.scalar("SELECT count(*) FROM records"), grants(lh), lh.cloud.calls, lh.app.resending) == (n, was, 1, set())
+    synced = [i[i["type"]] for i in c.sync("0")["items"] if i["type"] in ("learn", "message")]
+    assert now["learn"] == [x for x in synced if x["id"] == lid][-1] and (now["learn"]["line"], now["learn"]["status"]) == ("健康、钱", "asked")
+    assert now["message"] == [x for x in synced if x.get("learn_id") == lid][-1] and "〈健康〉〈钱〉" in now["message"]["text"]
+    if how == "never":
+        assert click(lh, c, lid, how)["line"] == "健康、钱的事不发给云端，只在本机答"
+        assert (grants(lh)["health"], grants(lh)["money"], lh.cloud.calls) == (False, False, 1)
+    else:
+        answered_by_cloud(lh, c, conv, 2, lid, how, ["到了。"])
+        assert grants(lh)["health"] is (how == "always") and lh.cloud.calls == 2
+
+
+def test_a_resend_that_broke_off_is_not_called_unsent(lh, env):
+    """点了“这次发”，发出去了，云端断在半截：回答还是本机的，可话已经发出去了。App 拿到的 cloud_called 是 true，答的过程、卡片都不说没发。"""
+    from test_secretary_erase_late import keep
+    c, conv = lh.client(), uid()
+    keep(lh)
+    chat(lh, c, conv, "我的降压药还剩几天")
+    before = {s["title"]: s["lines"] for s in c.turn(conv, 1)["explain"]}
+    assert any(x.startswith("留着没发的：") for x in before["记住"]) and c.turn(conv, 1)["turn"]["cloud_called"] is False
+    lh.cloud.answers.append(["吃到", CUT])
+    click(lh, c, card(lh)["learn_id"], "once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
+    d = c.turn(conv, 1)
+    assert (d["turn"]["cloud_called"], d["turn"]["answered_by"], d["record"]["resent"]["state"]) == (True, "local", "failed")
+    after = {s["title"]: s["lines"] for s in d["explain"]}
+    assert any(x.startswith("发给云端的：") for x in after["记住"]) and "没发" not in str([after, proactive(env, "cloud")[-1]["text"]])
+
+
+def test_it_broke_after_it_was_going_out():
+    """写了正在发、后面的没写成（数据库断了）：卡片上不说没发出去。连正在发都没写成的，才是没发出去。"""
+    assert consent.lost({"state": "sending"}) == "出错了（是这边的程序）"
+    assert consent.lost(None) == "出错了，没发出去"
+
+
+def places(items: list[dict], conv: str) -> dict[str, int]:
+    """同步的一页里这个对话每条消息的 {编号: place}；同一条的几版都一样。"""
+    got: dict[str, set] = {}
+    for i in items:
+        if i["type"] == "message" and i["message"]["conversation_id"] == conv:
+            got.setdefault(i["message"]["id"], set()).add(i["message"]["place"])
+    assert all(len(x) == 1 for x in got.values()), got
+    return {k: x.pop() for k, x in got.items()}
+
+
+def test_a_message_stays_where_it_was_first_written(lh, env):
+    """三轮问答，后来改写了：第 1 轮重答，卡片改了字，三轮都擦掉了一条彻底删了的习惯。每条消息的 place 都是它头一次写下的位置，流里、
+    同步里、从头同步都一样：照它排，每一轮的回答都跟在问的后面。"""
+    from test_secretary_erase_late import forget, keep
+    c, conv, line = lh.client(), uid(), keep(lh)
+    asked = {n: chat(lh, c, conv, t, cloud=a) for n, t, a in ((1, "我的降压药还剩几天", None), (2, "明天下雨吗", ["不下。"]), (3, "后天呢", ["也不下。"]))}
+    page = c.sync("0")
+    was = places(page["items"], conv)
+    lh.cloud.answers.append([CUT])                                          # 头一次没做成：卡片改了字
+    click(lh, c, card(lh)["learn_id"], "once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
+    lh.cloud.answers.append(["吃到下周三。"])
+    click(lh, c, card(lh)["learn_id"], "once")
+    lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud" and not lh.app.resending)
+    forget(lh, line)
+    later, again = c.sync(page["cursor"])["items"], c.sync("0")["items"]
+    assert {*(f"{conv}/{n}" for n in (1, 2, 3)), proactive(env, "cloud")[-1]["message_id"]} <= places(later, conv).keys()
+    assert all(was[k] == p for k, p in places(later, conv).items()) and places(again, conv) == was
+    order = sorted(was, key=was.get)
+    for n, got in asked.items():
+        q, a = got["events"][0]["message"], got["end"]["message"]
+        assert q["place"] == q["seq"] == was[q["id"]] and a["place"] == was[a["id"]] <= a["seq"] and a["id"] == f"{conv}/{n}"
+        assert order.index(a["id"]) == order.index(q["id"]) + 1
+
+
+@pytest.mark.parametrize("first, second", [("always", "always"), ("once", "always"), ("never", "always")])
+def test_two_devices_click_at_the_same_time(lh, env, monkeypatch, first, second):
+    """两台设备上都是只问〈钱〉的那张，同时点：先到的算数，一样的那一下不多做什么，不一样的不收。等它没发成，晚到的一下也不算。"""
+    a, b, conv = lh.client(), lh.client(), uid()
+    lid, go, both = about_money(lh, a, conv), held_back(lh, monkeypatch), threading.Barrier(2)
+
+    def one(c, how: str):
+        both.wait(10)
+        try:
+            return c.learn(lid, answer=how, seen="钱")["status"]
+        except ApiError as e:
+            return e.body["error"]
+    jobs = [Job(one, a, first), Job(one, b, second)]
+    got = [j.done() for j in jobs]
+    assert got == [first, second] if first == second else sorted(got) in (sorted([first, "answered"]), sorted([second, "answered"]))
+    assert len([d for d in decided(env) if d["chose"].startswith("这一轮发给云端重答")]) == ("never" not in got)
+    go.set()
+    lh.wait(lambda: not lh.app.resending)
+    if "never" not in got:
+        lh.wait(lambda: learns(env)[0]["line"] == "健康、钱")
+        refused(b, lid, second, "钱")
+    assert grants(lh)["health"] is False and lh.cloud.calls == 1
+
+
+def test_the_same_click_sent_again(lh, env, monkeypatch):
+    """点了一下，回答丢了，同一个请求又来一次。还在重答：原样回，什么都不多写。已经没发成、卡片换过了：不算。"""
+    c, conv = lh.client(), uid()
+    lid, go = about_money(lh, c, conv), held_back(lh, monkeypatch)
+    out = c.learn(lid, answer="always", seen="钱")
+    n = env.scalar("SELECT count(*) FROM records")
+    assert c.learn(lid, answer="always", seen="钱") == out and env.scalar("SELECT count(*) FROM records") == n
+    go.set()
+    lh.wait(lambda: learns(env)[0]["line"] == "健康、钱" and not lh.app.resending)
+    refused(c, lid, "always", "钱")
+    assert grants(lh)["health"] is False and lh.cloud.calls == 1
+
+
 def test_the_second_click_while_it_is_being_answered_sends_nothing_more(lh, env):
     c = lh.client()
     conv, hold = uid(), threading.Event()
     chat(lh, c, conv, "我的降压药还剩几天")
     lid = card(lh)["learn_id"]
     lh.cloud.answers.append([hold, "吃到下周三。"])
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: lh.cloud.calls == 1)
-    assert c.learn(lid, answer="once")["status"] == "once"
+    assert click(lh, c, lid, "once")["status"] == "once"
     hold.set()
     lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud")
-    assert c.learn(lid, answer="once")["status"] == "once" and lh.cloud.calls == 1
+    assert click(lh, c, lid, "once")["status"] == "once" and lh.cloud.calls == 1
     assert len([d for d in decided(env) if d["chose"].startswith("这一轮发给云端重答")]) == 1
 
 
@@ -1383,10 +1531,10 @@ def test_clicking_always_again_after_a_failure_does_not_open_it_again(lh, env, m
     chat(lh, c, conv, "我的降压药还剩几天")
     lid, real = card(lh)["learn_id"], lh.app.resend
     monkeypatch.setattr(lh.app, "resend", lambda *a: None)
-    c.learn(lid, answer="always")
+    click(lh, c, lid, "always")
     c.set_consent("health", False)
     monkeypatch.setattr(lh.app, "resend", real)
-    c.learn(lid, answer="always")
+    click(lh, c, lid, "always")
     lh.wait(lambda: learns(env)[0]["status"] == "asked")
     assert grants(lh)["health"] is False and lh.cloud.calls == 0 and head(env, conv, 1)["resent"]["state"] == "withdrawn"
 
@@ -1403,7 +1551,7 @@ def test_restarted_while_a_turn_is_being_answered_again(lh, env, tmp_path, monke
     else:
         lh.cloud.answers.append([hold, "吃到"])
         monkeypatch.setattr(consent, "reopen", lambda *a: None)       # 进程没了：后面的事都没做
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     if left != "还没往外发":
         lh.wait(lambda: lh.cloud.calls == 1)
         assert head(env, conv, 1)["resent"]["state"] == "sending"
@@ -1433,7 +1581,7 @@ def test_starting_does_not_touch_what_is_done(lh, env):
         card(lh, i + 1)
     a, b, _ = learns(env)
     answered_by_cloud(lh, c, conv, 1, a["learn_id"], "once", ["吃到下周三。"])
-    c.learn(b["learn_id"], answer="never")
+    click(lh, c, b["learn_id"], "never")
     lh.wait(lambda: not lh.app.resending)
     n = env.scalar("SELECT count(*) FROM records")
     lh.app.recover()
@@ -1448,7 +1596,7 @@ def test_a_turn_left_sending_is_closed_with_or_without_its_card(lh, env, monkeyp
     chat(lh, c, conv, "我的降压药还剩几天")
     lh.cloud.answers.append([hold, "吃到"])
     monkeypatch.setattr(consent, "reopen", lambda *a: None)            # 进程没了：后面的事都没做
-    c.learn(card(lh)["learn_id"], answer="once")
+    click(lh, c, card(lh)["learn_id"], "once")
     lh.wait(lambda: lh.cloud.calls == 1)
     monkeypatch.undo()
     lh.app.resending.clear()
@@ -1483,7 +1631,7 @@ def test_opened_even_when_the_memory_files_cannot_be_written(lh, env, monkeypatc
         cli.sends(env.pool, lh.settings, "health", "on")
         assert "授权改好了" in capsys.readouterr().out
     else:
-        out = c.learn(lid, answer="always") if way == "卡片" else c.set_consent("health", True)
+        out = click(lh, c, lid, "always") if way == "卡片" else c.set_consent("health", True)
         assert (out["status"] if way == "卡片" else out["send"]) in ("always", True)
         lh.wait(lambda: [p["problem"] for p in proactive(env, "job_failed")] == ["job:memory"])
     assert full and grants(lh)["health"] is True and [e["line"] for e in memory_lines(env)] == ["回答都写短一点"]
@@ -1502,7 +1650,7 @@ def test_nothing_counts_when_the_ledger_cannot_be_written(lh, env, monkeypatch, 
         raise RuntimeError("写到一半")
     monkeypatch.setattr(consent, "put", broken)
     with pytest.raises(ApiError):
-        c.learn(lid, answer="always") if way == "卡片" else c.set_consent("health", True)
+        click(lh, c, lid, "always") if way == "卡片" else c.set_consent("health", True)
     assert grants(lh)["health"] is None and learns(env)[0]["status"] == "asked"
     assert lh.cloud.calls == 0 and "resent" not in head(env, conv, 1) and not lh.app.resending
 
@@ -1667,14 +1815,14 @@ def test_erase_takes_the_card_and_keeps_the_grant(lh, env):
     conv = uid()
     chat(lh, c, conv, "降压药还剩几天")
     lid = card(lh)["learn_id"]
-    c.learn(lid, answer="never")
+    click(lh, c, lid, "never")
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None)
     assert learns(env) == [] and decided(env) == []
     for kind in ("chat.proactive", "gateway.turn"):
         assert env.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", kind) == 0
     assert grants(lh)["health"] is False
     with pytest.raises(ApiError) as err:
-        c.learn(lid, answer="never")
+        c.learn(lid, answer="never", seen="健康")
     assert err.value.status == 410
 
 
@@ -1684,7 +1832,7 @@ def test_erased_after_the_click_is_not_sent(lh, env, monkeypatch):
     conv = uid()
     chat(lh, c, conv, "我的降压药还剩几天")
     lid, go = card(lh)["learn_id"], held_back(lh, monkeypatch)
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None)
     n = env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL")
     go.set()
@@ -1709,7 +1857,7 @@ def test_erasing_the_memo_wipes_what_was_private_about_its_reminder(lh, env):
     run(env, lh, the_memo(t))
     assert holding(env, "降压药") == {}
     assert decided(env)[0]["why"].startswith("认出这一轮要发的有你的〈健康〉（已删）；")
-    c.learn(ln["learn_id"], answer="once")
+    click(lh, c, ln["learn_id"], "once")
     lh.wait(lambda: head(env, INBOX, 1).get("resent", {}).get("state") == "gone")
     lh.wait(lambda: "没有重答" in proactive(env, "cloud")[-1]["text"])
     assert lh.cloud.calls == 0 and "再点一次" not in proactive(env, "cloud")[-1]["text"]

@@ -180,6 +180,41 @@ def test_erased_between_written_and_told(lh, env, monkeypatch):
     assert (end["type"], end["error"]) == ("error", "erased") and (conv, 1) not in lh.app.runs and left(env, conv) == 0
 
 
+def test_a_line_it_carried_is_erased_between_written_and_told(lh, env, monkeypatch):
+    """回答写进了总账，还没读回来告诉 App，它带着的一条记住的事删了：总账里这一轮是答完的（擦过的那一版），流里说的也是答完，给的是擦过的。"""
+    from test_secretary_erase_late import WORD, forget, keep
+    c, conv, line = lh.client(), uid(), keep(lh)
+    lh.cloud.answers.append(["晴。"])
+    gate = stop(monkeypatch, server.Entrance, "_done")
+    job = Job(lambda: follow(c.send(conv, uid(), "今天天气怎么样")))
+    gate.reached()
+    assert WORD in str(turn(env, conv, 1)["outgoing"])
+    forget(lh, line)
+    gate.go.set()
+    end = job.done()["end"]
+    assert (end["type"], end["message"]["text"], end["turn"]["status"]) == ("done", "晴。", "done") and WORD not in str(end)
+    assert end["outgoing"] == turn(env, conv, 1)["outgoing"] and turn(env, conv, 1)["status"] == "done"
+
+
+def test_the_end_is_told_when_it_cannot_be_written(lh, env, monkeypatch):
+    """用到的资料删了，记这一轮没答完的时候数据库出了错：流照样有结尾，不说这一轮删了（App 会把他那句删掉）。"""
+    from test_secretary_erase_late import forget, keep
+    c, conv, line, gate = lh.client(), uid(), keep(lh), threading.Event()
+    lh.cloud.answers.append(["前半句", gate, "后半句"])
+    stream = c.send(conv, uid(), "今天天气怎么样")
+    for ev in stream:
+        if ev["type"] == "delta":
+            break
+    forget(lh, line)
+
+    def broken(*a):
+        raise RuntimeError("数据库断了")
+    monkeypatch.setattr(lh.app, "_erased_midway", broken)
+    monkeypatch.setattr(threading, "excepthook", lambda e: None)
+    gate.set()
+    assert follow(stream)["end"]["error"] == "material_erased"
+
+
 def test_erased_later_turns_only(lh, env):
     """第 2 轮查到的资料被删了，加 --turns：从第 2 轮起删（那一轮、你那句、回答、那一轮建的提醒）。同步里列出这些；
     对话还在，第 1 轮还在；被删的轮次编号不再用，接着问是第 3 轮。"""
@@ -417,22 +452,24 @@ def ask_while_erasing(lh, env, scope: erase.Scope) -> tuple[str, dict]:
     return conv, got
 
 
-def nothing_of(env, conv: str) -> None:
-    """这一轮一版都没写；检索、代号对照表里没有被删的字。"""
-    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND split_part(ext_id, '/', 1) = %s",
-                      conv) == 0
+def nothing_of(env, conv: str, got: dict) -> None:
+    """删的是它用到的资料，对话、他那句都在：这一轮只有一版没答完，里面只有他问的；检索、代号对照表里没有被删的字。"""
+    assert got["end"]["error"] == "material_erased" and got["text"] == ""
+    (p,) = env.scalar("SELECT json_agg(payload) FROM records WHERE kind = 'gateway.turn' AND split_part(ext_id, '/', 1) = %s", conv)
+    assert (p["status"], p["error_code"], p["error"], p["cloud_called"]) == ("failed", "material_erased", got["end"]["detail"], False)
+    assert p["question"] == "暗号是什么" and not {"found", "outgoing", "held", "local_materials", "answer"} & p.keys()
     assert env.r.get("/v1/search", q="天王盖地虎", mode="keyword")["results"] == []
     assert env.scalar("SELECT count(*) FROM gateway_codes") == 0
 
 
 def test_turn_in_flight_uses_a_frame_erased_with_turns(lh, env):
-    """问答在等本地模型时，带 --turns 删掉它查到的一帧：这一轮不写（发出前那一版也不写，云端没被叫），流里出 erased。"""
+    """问答在等本地模型时，带 --turns 删掉它查到的一帧：查到的不写（发出前那一版也不写，云端没被叫），这一轮记成没答完。"""
     screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
     lh.local.keywords = ["天王盖地虎"]
     conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
                                                        app="Claude", turns=True))
-    assert (got["end"]["type"], got["end"]["error"]) == ("error", "erased") and lh.cloud.calls == 0
-    nothing_of(env, conv)
+    assert lh.cloud.calls == 0
+    nothing_of(env, conv, got)
 
 
 def test_turn_in_flight_uses_a_memo_erased_with_turns(lh, env):
@@ -443,8 +480,8 @@ def test_turn_in_flight_uses_a_memo_erased_with_turns(lh, env):
     lh.local.keywords = ["天王盖地虎"]
     conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
                                                        source="iphone:voice", turns=True))
-    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
-    nothing_of(env, conv)
+    assert lh.cloud.calls == 0
+    nothing_of(env, conv, got)
 
 
 def test_turn_in_flight_uses_an_hour_summary_whose_frame_is_erased(lh, env):
@@ -463,18 +500,18 @@ def test_turn_in_flight_uses_an_hour_summary_whose_frame_is_erased(lh, env):
     assert [h["kind"] for h in env.r.get("/v1/search", q="西瓜大会", mode="keyword")["results"]] == [summary.HOUR]
     conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T13:19:00"), at("2026-12-08T13:21:00"),
                                                        app="Claude", turns=True))
-    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
-    nothing_of(env, conv)
+    assert lh.cloud.calls == 0
+    nothing_of(env, conv, got)
 
 
 def test_turn_in_flight_without_turns_is_not_written_either(lh, env):
-    """不带 --turns 的删除：以前答完的问答不动；正在跑的、用到了被删内容的，一样不写（写进去就是删完以后又多出一份）。"""
+    """不带 --turns 的删除：以前答完的问答不动；正在跑的、用到了被删内容的，查到的一样不写（写进去就是删完以后又多出一份）。"""
     screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
     lh.local.keywords = ["天王盖地虎"]
     conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
                                                        app="Claude"))
-    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
-    nothing_of(env, conv)
+    assert lh.cloud.calls == 0
+    nothing_of(env, conv, got)
 
 
 def test_turn_sent_then_erased_while_the_cloud_answers(lh, env):
@@ -586,8 +623,8 @@ def test_turn_in_flight_uses_a_segment_whose_later_frame_is_erased(lh, env):
     lh.local.keywords = ["天王盖地虎"]
     conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T13:00:20"), at("2026-12-08T13:00:40"),
                                                        app="Claude", turns=True))
-    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
-    nothing_of(env, conv)
+    assert lh.cloud.calls == 0
+    nothing_of(env, conv, got)
 
 
 def followup_with_a_later_turn(lh, env) -> tuple[str, str]:
@@ -642,15 +679,16 @@ def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
 
 
 def test_followup_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env):
-    """跟进的回答不合格，里面复述了读过的一句；那一句在问模型的时候被 --turns 删了：出错的留底不写，出的错照样报。"""
+    """跟进的回答不合格，里面复述了读过的一句；那一句在问模型的时候被 --turns 删了：出错的留底不写，出的错照样报，话里没有那一句。"""
     from local_helper.secretary import followups
     from local_helper.vision import BadAnswer
     conv, rid = followup_with_a_later_turn(lh, env)
     lh.local.answers[FOLLOWUP] = {"done": "不知道", "message": "他说面试官说暗号甲乙丙"}
     t = erase_while_asked(lh, env, FOLLOWUP)
-    with pytest.raises(BadAnswer, match="暗号甲乙丙"):
+    with pytest.raises(BadAnswer, match="^跟进的回答不对$") as e:
         followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21))
     t.join(10)
+    assert "暗号甲乙丙" in e.value.answer and "暗号甲乙丙" not in str(e.value)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.followup'") == 0
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND payload::text LIKE %s", "%暗号甲乙丙%") == 0
 
@@ -876,8 +914,8 @@ def test_sent_again_after_one_of_the_changed_reminders_was_erased(lh, env):
 
 
 def test_turn_in_flight_that_changed_a_reminder_erased_meanwhile(lh, env):
-    """正在答的这一轮刚改了一条提醒，云端在答的时候它出自的备忘被删了（不带 --turns）：备注里有它的字，这一轮不再写；
-    写过的那一版擦掉了。"""
+    """正在答的这一轮刚改了一条提醒，云端在答的时候它出自的备忘被删了（不带 --turns）：备注里有它的字，答的不写；写过的那一版擦掉了，
+    记成没答完的那一版照擦过的写。"""
     from test_secretary import CORRECT
     from test_secretary_learn import retimed
     c = lh.client()
@@ -893,13 +931,13 @@ def test_turn_in_flight_that_changed_a_reminder_erased_meanwhile(lh, env):
     assert "看牙" in turn(env, INBOX, 1)["local_note"]
     erase.execute(env.pool, env.ctx.blobs, the_memo(t), by="测试", screenpipe=None)
     gate.set()
-    assert follow(stream)["end"]["error"] == "erased"
-    time.sleep(0.5)
-    assert holding(env, "看牙") == {} and turn(env, INBOX, 1)["status"] == "sent"
+    assert follow(stream)["end"]["error"] == "material_erased"
+    p = turn(env, INBOX, 1)
+    assert holding(env, "看牙") == {} and (p["status"], p["error_code"], p["cloud_called"]) == ("failed", "material_erased", True)
 
 
 def test_later_turn_in_flight_with_a_wiped_history(lh, env):
-    """正在答的这一轮，历史里抄着刚擦掉的那一轮：不写。"""
+    """正在答的这一轮，历史里抄着刚擦掉的那一轮：答的不写，记成没答完。"""
     from test_secretary_learn import retimed, talk
     c = lh.client()
     _, t = heard(lh, c, "去看牙")
@@ -912,6 +950,5 @@ def test_later_turn_in_flight_with_a_wiped_history(lh, env):
             break
     erase.execute(env.pool, env.ctx.blobs, the_memo(t), by="测试", screenpipe=None)
     gate.set()
-    assert follow(stream)["end"]["error"] == "erased"
-    time.sleep(0.5)
-    assert holding(env, "看牙") == {}
+    assert follow(stream)["end"]["error"] == "material_erased"
+    assert holding(env, "看牙") == {} and turn(env, INBOX, 2)["error_code"] == "material_erased"

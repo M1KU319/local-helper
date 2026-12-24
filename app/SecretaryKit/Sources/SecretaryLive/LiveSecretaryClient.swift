@@ -403,13 +403,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
                                 continue
                             }
                             guard s == 200 || s == 201 else {
-                                let e = try JSONDecoder().decode(ErrorLine.self, from: line)
-                                switch (s, e.error, e.received, e.missing, e.memory) {
-                                case (409, "offset_mismatch", let received?, _, _): throw SecretaryError.offsetMismatch(received: received)
-                                case (409, "missing_blobs", _, let missing?, _): throw SecretaryError.missingBlobs(missing)
-                                case (409, "changed", _, _, let now?): throw SecretaryError.memoryChanged(now)
-                                default: throw SecretaryError.api(status: s, code: e.error, detail: e.detail, turn: e.turn)
-                                }
+                                throw try JSONDecoder().decode(ErrorLine.self, from: line).error(status: s)
                             }
                             continuation.yield(line)
                         }
@@ -596,6 +590,23 @@ struct ErrorLine: Decodable {
     var missing: [String]?
     /// `changed`：记住的事里你点的那一条现在的样子。
     var memory: MemoryEntry?
+    /// `changed`：你点的那张问发不发云端的卡片，现在的那一问和那条消息。
+    var learn: Learn?
+    var message: Message?
+
+    func error(status: Int) -> SecretaryError {
+        if status == 409 {
+            switch error {
+            case "offset_mismatch": if let received { return .offsetMismatch(received: received) }
+            case "missing_blobs": if let missing { return .missingBlobs(missing) }
+            case "changed":
+                if let memory { return .memoryChanged(memory) }
+                if let learn, let message { return .cardChanged(learn, message) }
+            default: break
+            }
+        }
+        return .api(status: status, code: error, detail: detail, turn: turn)
+    }
 }
 
 struct HeldBody: Encodable, Sendable {

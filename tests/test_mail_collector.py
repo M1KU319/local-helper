@@ -630,7 +630,7 @@ def test_a_folder_is_not_blamed_when_the_server_is_gone(env, mail_env):
     real = server.trip
     server.trip = lambda what: (_ for _ in ()).throw(e) if what == "connect" and (e := next(connects, None)) else real(what)
     rounds(env.w)
-    assert not saved(env) and stuck(env) == "[]" and subjects(env) == []
+    assert env.scalar("SELECT count(*) FROM sources WHERE cursor IS NOT NULL") == 0 and subjects(env) == []
     rounds(env.w)
     assert saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 2}}
 

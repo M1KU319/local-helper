@@ -185,13 +185,14 @@ def build(http: httpx.Client) -> MCPServer:
         和模型看截图写的描述：what（一句话：在干什么）、details（几条细节）。
         描述在片段结束、截图压进视频后才写（通常晚 10 分钟到 2 小时）；还没写的 what 为 null。
         这里没有屏幕上的字：要看原文，用 get_record 看那段里的帧。
+        behind 是收到了、还没整理进来的有几条，failed 是整理时出了错的有几条：不是 0 时，查到查不到都要告诉用户可能没查全。
         结果太长时只给前面的段，结果里有 more，照它说的接着查。"""
         data = json.loads(get("/v1/segments", order="asc", limit=SEGMENTS + 1, **{"from": start, "to": end}))
         segs = [{"start": s["t_start"], "end": s["t_end"], "app": s["app"], "window": _short(s["window"]), "url": _short(s["url"]),
                  "frames": len(s["frames"]), "seqs": spans(s["frames"]),
                  "what": s["description"] and s["description"]["what"],
                  "details": s["description"] and s["description"]["details"]} for s in data["segments"]]
-        return _fit_times(segs, {"freshness": data["freshness"]}, "segments", SEGMENTS)
+        return _fit_times(segs, {k: data[k] for k in ("freshness", "behind", "failed")}, "segments", SEGMENTS)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     def screen_summaries(
@@ -204,7 +205,8 @@ def build(http: httpx.Client) -> MCPServer:
         start、end（UTC）和 summary（几句话）。
         小时另有 blocks（这一小时分成的几块，“20:14–20:30 标题”）和 entities（专有名词）；
         天另有 done（有结果的事）、open（没做完的事）、timeline（一天分成的几大块）、apps（各 App 用了几分钟）。
-        blocks、timeline 里的时间是用户的本地时间。小时过完、里面各段都描述完才写（通常晚 10 分钟到 2 小时），天过完才写一天的。"""
+        blocks、timeline 里的时间是用户的本地时间。小时过完、里面各段都描述完才写（通常晚 10 分钟到 2 小时），天过完才写一天的。
+        behind 是收到了、还没整理进来的有几条，failed 是整理时出了错的有几条：不是 0 时，查到查不到都要告诉用户可能没查全。"""
         data = json.loads(get("/v1/summaries", order="asc", limit=SUMMARIES + 1, level=level,
                               **{"from": start, "to": end}))
         items = []
@@ -217,7 +219,7 @@ def build(http: httpx.Client) -> MCPServer:
                 x.update(done=s["done"], open=s["open"], timeline=_blocks(s["timeline"]),
                          apps="、".join(f"{a['app']} {round(a['minutes'])} 分钟" for a in s["apps"] if a["minutes"] >= 1))
             items.append(x)
-        return _fit_times(items, {"freshness": data["freshness"]}, "summaries", SUMMARIES)
+        return _fit_times(items, {k: data[k] for k in ("freshness", "behind", "failed")}, "summaries", SUMMARIES)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     def about_me(q: Annotated[str | None, Field(description="只要含这些词的（空格分开，有一个就算）；不填给全部")] = None, skip: Skip = 0) -> str:

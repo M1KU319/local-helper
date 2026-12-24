@@ -6,6 +6,9 @@
 位置规则：一个英文/数字词占一个位置；一个汉字占一个位置，
 单字和以它开头的两字词共用这个位置。例如“电子客票”：
     电(1) 电子(1) 子(2) 子客(2) 客(3) 客票(3) 票(4)
+
+号码（快递单号、电话、订单号）有人分几组写、有人连着写：正文里分着写的，紧挨着的几组连起来的样子也各算一个词，占第一组的位置
+（“QH7 TRK”另有 qh7trk）；查的词里分着写的，连起来的样子也算对上。这样两边怎么写都搜得到。
 """
 
 from __future__ import annotations
@@ -22,40 +25,71 @@ SEGMENT_CHARS = 4000          # 长文切段，保证位置不超上限
 SEGMENT_OVERLAP = 200
 MAX_WORD = 200
 
+# 号码的一组：带数字的，或者几个大写字母（正文里平常的英文词不算；查的词可以是小写的）。中间隔一个空格或者横线。
+# 前面不接着字母、数字：很长的一串只从头看一次
+_DIGITS = r"(?=[A-Za-z]*+\d)[A-Za-z0-9]++"
+_GROUP = re.compile(rf"(?<![A-Za-z0-9])(?:[A-Z]{{1,4}}|{_DIGITS})")
+_ASKED = re.compile(rf"(?<![A-Za-z0-9-])(?:{_DIGITS}|[A-Za-z]{{1,4}}(?![A-Za-z0-9]))(?:-(?:{_DIGITS}|[A-Za-z]{{1,4}}(?![A-Za-z0-9])))*+")
+GROUPS, SHORTEST, LONGEST = 6, 6, 24         # 一个号码最多几组，连起来几个字到几个字
+
 
 def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text).lower()
 
 
+def _spans(text: str) -> list[tuple[str, int, int]]:
+    """连续片段在 text（NFKC 以后的）里的起止：('cjk' 或 'word', 起, 止)。标点和空白是分隔。"""
+    out: list[tuple[str, int, int]] = []
+    kind, start = None, 0
+    for i, ch in enumerate(text):
+        k = "cjk" if _CJK.match(ch) else "word" if ch.isalnum() else None
+        if k != kind:
+            if kind:
+                out.append((kind, start, i))
+            kind, start = k, i
+    if kind:
+        out.append((kind, start, len(text)))
+    return out
+
+
 def runs(text: str) -> list[tuple[str, str]]:
-    """把文字切成连续片段：('cjk', '电子客票') 或 ('word', 'ca1234')。标点和空白是分隔。"""
-    out: list[tuple[str, str]] = []
-    kind, buf = None, []
-    for ch in normalize(text):
-        if _CJK.match(ch):
-            k = "cjk"
-        elif ch.isalnum():
-            k = "word"
-        else:
-            k = None
-        if k != kind and buf:
-            out.append((kind, "".join(buf)))  # type: ignore[arg-type]
-            buf = []
-        kind = k
-        if k:
-            buf.append(ch)
-    if buf:
-        out.append((kind, "".join(buf)))  # type: ignore[arg-type]
+    """把文字切成连续片段：('cjk', '电子客票') 或 ('word', 'ca1234')。"""
+    text = unicodedata.normalize("NFKC", text)
+    return [(kind, text[a:b].lower()) for kind, a, b in _spans(text)]
+
+
+def _number(groups: list[str]) -> str | None:
+    """几组连起来是不是一个号码：有数字，长短合适。"""
+    s = "".join(groups).lower()
+    return s if SHORTEST <= len(s) <= LONGEST and any(c.isdigit() for c in s) else None
+
+
+def numbers(text: str) -> list[str]:
+    """text 里分几组写的号码，各自连起来的样子。"""
+    out, near, end, text = [], [], 0, unicodedata.normalize("NFKC", text)
+    for kind, a, b in [*_spans(text), ("", len(text), len(text))]:
+        part = _GROUP.fullmatch(text, a, b)
+        if near and not (part and text[end:a] in (" ", "-")):
+            out += [n for n in [_number(near)] if n and len(near) > 1]
+            near = []
+        if part:
+            near, end = [*near, part[0]], b
     return out
 
 
 def positioned_tokens(text: str) -> list[tuple[str, int]]:
     out: list[tuple[str, int]] = []
-    pos = 0
-    for kind, run in runs(text):
+    pos, near, end = 0, [], 0                       # near：号码里紧挨着的前几组（写法，位置）；end：最后一组到哪儿
+    text = unicodedata.normalize("NFKC", text)
+    for kind, a, b in _spans(text):
+        run = text[a:b].lower()
         if kind == "word":
             pos += 1
             out.append((run[:MAX_WORD], pos))
+            if _GROUP.fullmatch(text, a, b):
+                near = [*(near if text[end:a] in (" ", "-") else []), (run, pos)][-GROUPS:]
+                out += [(n, near[i][1]) for i in range(len(near) - 1) if (n := _number([x for x, _ in near[i:]]))]
+                end = b
         else:
             for i, ch in enumerate(run):
                 pos += 1
@@ -124,17 +158,28 @@ def build_tsquery(q: str, synonyms: dict[str, list[str]] | None = None) -> str |
     """查询语法：空格 = 并且；| = 或者。例：`机票|航班 上海`。
 
     synonyms：某个词单独出现（没有写 |）时，自动加上它的同义词。
+    分几组写的号码（`JD 0123 4567`、`KJT-26-11873`）：连起来的那个词在，它盖着的每一组就都算在。
     """
     synonyms = synonyms or {}
-    groups: list[str] = []
+    groups: list[list[str]] = []
+    parts: list[list[str]] = []           # 每一组要是号码的一截，它是哪几节；不是的是空的
     for group in q.split():
         alts = [a for a in group.split("|") if a]
         if len(alts) == 1 and normalize(alts[0]) in synonyms:
             alts = alts + synonyms[normalize(alts[0])]
+        coded = [m[0].split("-") if (m := _ASKED.fullmatch(unicodedata.normalize("NFKC", a))) else [] for a in alts]
         phrases = [p for p in (phrase_query(a) for a in alts) if p]
         if phrases:
-            groups.append("(" + " | ".join(f"({p})" for p in phrases) + ")")
-    return " & ".join(groups) if groups else None
+            groups.append(phrases + [_quote(n) for x in coded if len(x) > 1 and (n := _number(x))])
+            parts.append(coded[0] if len(alts) == 1 else [])
+    for i in range(len(groups)):
+        for j in range(i + 2, min(len(groups), i + GROUPS) + 1):
+            if not all(parts[i:j]):
+                break
+            if n := _number([x for p in parts[i:j] for x in p]):
+                for g in groups[i:j]:
+                    g.append(_quote(n))
+    return " & ".join("(" + " | ".join(f"({p})" for p in g) + ")" for g in groups) if groups else None
 
 
 def query_terms(q: str, synonyms: dict[str, list[str]] | None = None) -> list[str]:
@@ -146,4 +191,4 @@ def query_terms(q: str, synonyms: dict[str, list[str]] | None = None) -> list[st
         if len(alts) == 1 and normalize(alts[0]) in synonyms:
             alts = alts + synonyms[normalize(alts[0])]
         out.extend(alts)
-    return out
+    return out + numbers(q)

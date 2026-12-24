@@ -211,7 +211,8 @@ class Client:
         return self.call("PATCH", f"/v1/corrections/{correction_id}", patch)["correction"]
 
     def learn(self, learn_id: str, **body) -> dict:
-        """答“以后都这样吗”（第 3.12 节）：answer="yes" / "no"，或 answer="edit", line="改过的一句"。"""
+        """答“以后都这样吗”（第 3.12 节）：answer="yes" / "no"，或 answer="edit", line="改过的一句"。
+        发不发云端的：answer="once" / "always" / "never"，都带 seen="健康、钱"（看到的那张卡片问的是哪几类）。"""
         return self.call("PATCH", f"/v1/learn/{learn_id}", body)["learn"]
 
     def consent(self) -> list[dict]:

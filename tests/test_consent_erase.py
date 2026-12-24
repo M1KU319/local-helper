@@ -13,7 +13,7 @@ import pytest
 from conftest import note
 from late import everywhere
 from test_secretary import CORRECT, CUT, FILL, HUSH, fill_none, uid
-from test_secretary_consent import QUIET, answered_by_cloud, blind, card, chat, decided, got_by_cloud, grants, head, item, lh, says, spoken_memo, tell, told_errand  # noqa: F401
+from test_secretary_consent import QUIET, answered_by_cloud, blind, card, chat, click, decided, got_by_cloud, grants, head, item, lh, says, spoken_memo, tell, told_errand  # noqa: F401
 from test_secretary_erase import heard, holding, run, the_memo
 from test_secretary_erase_late import first_erase
 from test_secretary_learn import learns, retimed
@@ -72,7 +72,7 @@ def refused(lh, c, conv: str, turn: int, lid: str, why: str, calls: int) -> None
     assert f"没有重答：{why}" in text and "再点一次" not in text
     assert any(why in x for s in c.turn(conv, turn)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
     how, n = next(x for x in learns(env) if x["learn_id"] == lid)["status"], env.scalar("SELECT count(*) FROM records")
-    c.learn(lid, answer=how)
+    click(lh, c, lid, how)
     lh.wait(lambda: not lh.app.resending)
     lh.app.recover()
     assert lh.cloud.calls == calls and env.scalar("SELECT count(*) FROM records") == n
@@ -90,10 +90,10 @@ def test_an_erased_reminder_leaves_every_copy(lh, env, tmp_path):        # noqa:
     chat(lh, c, INBOX, "我这个月工资到了没")
     c.set_consent("health", None)
     lid = card(lh)["learn_id"]
-    c.learn(lid, answer="once")                                                       # 里面还有〈健康〉：没发，两类一起问
+    click(lh, c, lid, "once")                                                       # 里面还有〈健康〉：没发，两类一起问
     lh.wait(lambda: "里面还有你的〈健康〉" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
     lh.cloud.answers.append(httpx.Response(503, text="busy"))
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: head(env, INBOX, 3)["resent"]["state"] == "failed" and not lh.app.resending)
     p = head(env, INBOX, 3)
     assert (p["held"]["history"], p["outgoing"]["history"]) == ([1, 2], [1])
@@ -107,7 +107,7 @@ def test_an_erased_reminder_leaves_every_copy(lh, env, tmp_path):        # noqa:
         asked = [m["content"] for m in p[k]["messages"] if m["role"] == "user"]
         assert [x.split("\n")[0] for x in asked] == said and p[k]["note_lines"] == [0] * len(p[k]["messages"])
         assert not any("本机备注(" in x for x in asked)
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     refused(lh, c, INBOX, 3, lid, gateway.GONE, 3)
 
 
@@ -158,7 +158,7 @@ def test_an_erased_line_he_wrote_leaves_every_copy(lh, env, tmp_path):   # noqa:
     assert head(env, conv, 4)["outgoing"]["history"] == [] and WORD not in str(lh.cloud.bodies[-1])
     chat(lh, c, conv, "后天呢", cloud=["二十五号。"])
     assert head(env, conv, 5)["outgoing"]["history"] == [4]
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     refused(lh, c, conv, 3, lid, gateway.GONE, 4)
 
 
@@ -275,7 +275,7 @@ def test_a_turn_whose_record_was_erased_is_not_sent(lh, env, tmp_path, how):    
     c, conv = lh.client(), uid()
     lid = looked_up(lh, c, conv)
     assert forget_notes(env, 1)["turns"]["referencing"] == 1
-    c.learn(lid, answer=how)
+    click(lh, c, lid, how)
     refused(lh, c, conv, 1, lid, gateway.GONE, 0)
     assert grants(lh)["health"] is (True if how == "always" else None)
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
@@ -327,13 +327,14 @@ def test_a_turn_that_was_not_shown_it_stays_in_the_history(lh, env):            
 
 
 def test_erased_while_the_next_turn_is_on_its_way_out(lh, env, monkeypatch):       # noqa: F811
-    """问题改写完了、还没发出去，前面一轮用过的那条笔记删了：改写的问题里有它的字，停下，什么都不发、不写。"""
+    """问题改写完了、还没发出去，前面一轮用过的那条笔记删了：改写的问题里有它的字，停下，什么都不发，改写的不写，只记没答完。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
     first_erase(monkeypatch, gateway.Gateway, "_send_off", lambda: forget_notes(env, 1))
     lh.local.prepare = {"materials": [], "question": f"{WORD}第二层的柜子是左边还是右边", "entities": []}
-    assert follow(c.send(conv, uid(), "左边还是右边"))["end"]["error"] == "erased"
-    assert lh.cloud.calls == 2 and gone(env, conv, 3)
+    assert follow(c.send(conv, uid(), "左边还是右边"))["end"]["error"] == "material_erased"
+    p = head(env, conv, 3)
+    assert lh.cloud.calls == 2 and (p["status"], p["error_code"], p["cloud_called"]) == ("failed", "material_erased", False) and WORD not in str(p)
 
 
 @pytest.mark.parametrize("when", ["点以前", "名字查完、还没发"])
@@ -350,7 +351,7 @@ def test_a_kept_turn_written_from_one_that_used_what_was_erased(lh, env, monkeyp
     else:
         first_erase(monkeypatch, gateway.Gateway, "_resending", lambda: forget_notes(env, 1))
     lid = card(lh)["learn_id"]
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     refused(lh, c, conv, 3, lid, gateway.GONE, 2)
 
 
@@ -379,7 +380,7 @@ def test_erased_while_it_is_being_answered_again(lh, env, tmp_path, ends):      
     c, conv, hold = lh.client(), uid(), threading.Event()
     lid = looked_up(lh, c, conv)
     lh.cloud.answers.append([hold, *ends])
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: lh.cloud.calls == 1)
     forget_notes(env, 1)
     hold.set()
@@ -502,6 +503,6 @@ def test_the_fields_of_a_turn_that_hold_no_words(lh, env):               # noqa:
     p = head(env, conv, 1)
     assert all(isinstance(n, int) for n in [*p["withheld"], *p["shown"], *p["history"]]) and p["memory"]["left"] == [] and p["unread"] == [] and p["heeded"] is True
     assert p["from"]["turns"] == p["from"]["errands"] == p["from"]["memos"] == [] and {k for x in p["from"]["used"] for k in x} == {"kind", "seq", "t", "since"}
-    c.learn(lid, answer="never")
+    click(lh, c, lid, "never")
     assert WORD not in json.dumps(c.consent(), ensure_ascii=False)
     assert holding(env, WORD).keys() <= {"gateway.turn", "chat.message", "chat.conversation", "note"}
