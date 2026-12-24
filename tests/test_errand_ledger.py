@@ -689,7 +689,8 @@ def test_a_press_nobody_knows_is_not_told_as_not_submitted(lh):
     assert app.decisions()["decisions"][0]["chose"].endswith("，没看到提交")
     put_in(lh, cell("职业", "会计"), start=2)
     assert app.decisions()["decisions"][0]["chose"].endswith("，还没提交")
-    put_in(lh, PAGE | {"do": "answer", "message": "离开？", "ok": False}, start=3)
+    put_in(lh, PAGE | {"do": "answer", "kind": "delete", "message": "确定删除？", "ok": False}, start=3)          # 点了取消：没删
+    assert "点取消：它自己做的" in body(lh)
     assert app.decisions()["decisions"][0]["chose"].endswith("（别的 1），还没提交")
     put_in(lh, PAGE | {"do": "answer", "message": "继续？", "ok": True}, start=4)
     assert app.decisions()["decisions"][0]["chose"].endswith("（别的 2），没看到提交")

@@ -84,9 +84,14 @@ def alone(p: dict) -> bool:
     return p["state"] == "done" and not p["why"] and bool(p.get("kind") or p["do"] in USUAL or p["do"] != "fill" and p.get("insisted"))
 
 
+def sort(p: dict) -> str | None:
+    """做的这一下算哪一类。网页弹的框点了取消的，什么都没做成，哪一类都不算。"""
+    return None if p.get("ok") is False else p.get("kind") or USUAL.get(p["do"])
+
+
 def what(p: dict) -> str:
     """它自己做的一下，带上是哪一类（看动作就知道的不写）。"""
-    kind = p.get("kind")
+    kind = sort(p)
     return did(p) + (f"（{KINDS[kind]}）" if kind and kind != USUAL.get(p["do"]) else "")
 
 

@@ -342,14 +342,14 @@ def acted(p: dict, link: dict, seq: int, t_ms: int, offset_min: int) -> dict:
     more = _cell(p) if p["do"] == "fill" else {"site": p.get("site"), "title": p.get("title"), "url": p["url"], "on": p["on"]} | {
         k: p[k] for k in ("path", "account", "command", "ok", "exit", "late", "changed", "running", "note", "insisted") if p.get(k) is not None}
     return record(ACT, work.what(p), SELF, work.reason(p, offset_min), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms, refs=_refs(p, link, seq),
-                  detail={"do": p["do"], "kind": p.get("kind") or work.USUAL.get(p["do"]), "asked": None} | more, model=p["model"], prompt=p["prompt"])
+                  detail={"do": p["do"], "kind": work.sort(p), "asked": None} | more, model=p["model"], prompt=p["prompt"])
 
 
 def stopped(p: dict, link: dict, seq: int, t_ms: int) -> dict:
     """办事时停下来问他的：他点了头做成的（填格子的算填，见 filled）、没点头的、点了头没做成的。"""
     return record(ASK, f"{work.did(p)}：停下来问你，{work.answered(p)}", SAID, p["why"].split("\n", 1)[0], by=CODE, conversation_id=None,
                   errand=link, t_ms=t_ms, refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}],
-                  detail={"do": p["do"], "kind": p.get("kind"), "on": p["on"], "site": p.get("site"), "title": p.get("title"), "url": p["url"], "new_site": p["new_site"], "form": p.get("form"),
+                  detail={"do": p["do"], "kind": work.sort(p), "on": p["on"], "site": p.get("site"), "title": p.get("title"), "url": p["url"], "new_site": p["new_site"], "form": p.get("form"),
                           "asked": p["why"], "agreed": p["state"] != "refused", "done": p["state"] == "done", "answer": p.get("answer")}
                   | {k: p[k] for k in ("late", "changed") if p.get(k) is not None})
 
@@ -454,7 +454,7 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
         cells = {k: d for k, d in now.items() if d["point"] == FILL}
         acts = sorted([*(d for d in mine if d["point"] == ACT and "cell" not in d["detail"]), *(d for d in now.values() if d["point"] == ACT)], key=lambda d: d["seq"])
         asks, done = [d for d in mine if d["point"] == ASK], [d for d in mine if d["point"] in (FILL, ACT, ASK)]
-        final = [d for d in acts if d["detail"]["kind"] in work.FINAL and d["detail"]["do"] != "fill" and d["detail"].get("ok") is not False] + [
+        final = [d for d in acts if d["detail"]["kind"] in work.FINAL and d["detail"]["do"] != "fill"] + [
             d for d in asks if d["detail"]["done"] and (d["detail"].get("kind") in work.FINAL or d["detail"]["do"] == "click" and (d["detail"].get("form") or not d["detail"]["new_site"]))]
         about = {
             "id": i, "site": "、".join(dict.fromkeys(d["detail"]["site"] for d in done if d["detail"]["site"])) or "这台 Mac" * any(d["detail"].get("do") == "run" for d in done),
