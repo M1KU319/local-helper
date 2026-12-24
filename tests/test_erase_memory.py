@@ -122,7 +122,7 @@ def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path):                 
 
 
 def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_path):     # noqa: F811
-    """这一轮撤销了它、正在摘提醒的时候它被彻底删了：和改过的提醒被删一样，这一轮停下，不再问模型，什么都不写。"""
+    """这一轮撤销了它、正在摘提醒的时候它被彻底删了：和改过的提醒被删一样，这一轮停下，不再问模型，只记没答完。"""
     c = lh.client()
     conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
     lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"what": None, "once": False, "reason": None, **UNDO[0]}]}
@@ -134,7 +134,7 @@ def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_p
     lh.wait(lambda: lh.local.asked(ASKED))
     wipe(lh, memory="f1")
     go.set()
-    assert job.done()["end"]["error"] == "erased"
+    assert job.done()["end"]["error"] == "material_erased"
     assert len(lh.local.asked(ASKED)) == 1 and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     nowhere(lh, tmp_path)
 

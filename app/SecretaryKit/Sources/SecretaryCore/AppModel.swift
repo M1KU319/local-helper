@@ -601,7 +601,8 @@ public final class AppModel {
             }
             save()
         case .error("erased", _):
-            // 回答到一半，这一轮（或整个对话）在 Mac 上彻底删了：什么都不再记。
+            // 回答到一半，这一轮（或整个对话）在 Mac 上彻底删了：什么都不再记。只有这个代号才删本机的：删的是这一轮用到的资料
+            // （`material_erased`），你那句还在 Mac 上，和别的没答完一样显示。
             erased(l, in: conversationID)
         case .error(let code, let detail):
             if let turn = l.turn {

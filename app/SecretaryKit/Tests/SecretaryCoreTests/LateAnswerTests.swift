@@ -265,6 +265,39 @@ struct LateAnswerTests {
         #expect(m.messages(in: c).last?.id == "m70")
     }
 
+    /// 回答到一半，这一轮用到的一样资料在 Mac 上彻底删了：对话、你那句都还在 Mac 上，本机也留着，写明没答完、可以再问；答了一半的不留。
+    /// 别的设备从同步知道这一轮完了，不会一直转。
+    @Test func materialErasedMidwayKeepsWhatYouSaid() async throws {
+        let store = tempStore()
+        let client = HeldClient([page([], cursor: "1")])
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
+        try await m.syncOnce(wait: 0)
+        m.send("帮我想想周末怎么安排", in: c)
+        var q = m.messages(in: c)[0]
+        (q.seq, q.turn) = (5, 1)
+        let started = Conversation(id: c, title: "周末", createdMs: 1), key = TurnKey(conversationID: c, turn: 1)
+        client.push(.accepted(turn: 1, message: q, conversation: started), n: 0)
+        client.push(.delta("照着删掉的说了一半"), n: 1)
+        let said = "用到的一样资料刚彻底删了，这一轮没答完。可以再问一遍"
+        client.push(.error(code: "material_erased", detail: said), n: 2)
+        await eventually { m.live[c] == nil }
+        #expect(m.messages(in: c).map(\.text) == [q.text] && m.erasure == nil && !m.cache.isErased(turn: key))
+        #expect(m.cache.turn(key).map(TurnErrorText.turnError) == said && m.cache.runningTurn(in: c) == nil)
+
+        let failed = Turn(conversationID: c, turn: 1, questionMessageID: q.id, answerMessageID: nil, status: .failed, error: said,
+                          errorCode: "material_erased", cloudCalled: true, startedMs: 1, endedMs: 2, model: "m")
+        let after = page([.conversation(seq: 4, started), .message(seq: 5, q), .erased(seq: 6, Erased(memory: ["f1"])), .turn(seq: 8, failed)], cursor: "8")
+        client.add(after)
+        try await m.syncOnce(wait: 0)
+        let elsewhere = AppModel(client: HeldClient([after]), device: me, store: nil, pairing: nil)
+        try await elsewhere.syncOnce(wait: 0)
+        for one in [m, elsewhere] {
+            #expect(one.messages(in: c).map(\.text) == [q.text] && one.cache.turn(key).map(TurnErrorText.turnError) == said)
+            #expect(one.cache.runningTurn(in: c) == nil)
+        }
+        #expect(!String(decoding: try Data(contentsOf: store.cacheURL), as: UTF8.self).contains("照着删掉的"))
+    }
+
     /// 等回答的时候同步带来了更新的一版：不拿晚到的回答盖回去。
     @Test func newerVersionWins() async throws {
         let client = HeldClient([everything], .init(reminder: reminder))

@@ -327,13 +327,14 @@ def test_a_turn_that_was_not_shown_it_stays_in_the_history(lh, env):            
 
 
 def test_erased_while_the_next_turn_is_on_its_way_out(lh, env, monkeypatch):       # noqa: F811
-    """问题改写完了、还没发出去，前面一轮用过的那条笔记删了：改写的问题里有它的字，停下，什么都不发、不写。"""
+    """问题改写完了、还没发出去，前面一轮用过的那条笔记删了：改写的问题里有它的字，停下，什么都不发，改写的不写，只记没答完。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
     first_erase(monkeypatch, gateway.Gateway, "_send_off", lambda: forget_notes(env, 1))
     lh.local.prepare = {"materials": [], "question": f"{WORD}第二层的柜子是左边还是右边", "entities": []}
-    assert follow(c.send(conv, uid(), "左边还是右边"))["end"]["error"] == "erased"
-    assert lh.cloud.calls == 2 and gone(env, conv, 3)
+    assert follow(c.send(conv, uid(), "左边还是右边"))["end"]["error"] == "material_erased"
+    p = head(env, conv, 3)
+    assert lh.cloud.calls == 2 and (p["status"], p["error_code"], p["cloud_called"]) == ("failed", "material_erased", False) and WORD not in str(p)
 
 
 @pytest.mark.parametrize("when", ["点以前", "名字查完、还没发"])
