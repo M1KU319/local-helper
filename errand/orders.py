@@ -8,8 +8,8 @@
   marks(facts)        照记着的事带的 values 认：他的单位名（公司、学校、医院……和它们的简称），住处的区县、路名、小区
   bears(text, marks)  一段字里带着 marks 里的哪几种；他自己说过那个单位、那一截的不算
   misplaced(...)      marks 里的写进了不问它的格：是哪一种
-  held(said)          他最后一次说到交不交，说的是不是先别交
-认不出的当没有：靠提示词和交以前的那张清单。
+  held(said)          他说了先别交，后来没有明说交：认不出的一律还按着
+别的几样，认不出的当没有：靠提示词和交以前的那张清单。
 """
 
 from __future__ import annotations
@@ -56,8 +56,22 @@ BIT_ZH = re.compile(r"[一-鿿]{2,}?(?:街道|社区|大街|大道|胡同|花园
 BIT_EN = re.compile(r"[A-Za-z][A-Za-z'’.-]*(?: [A-Za-z][A-Za-z'’.-]*)*")
 NO_BIT = re.compile(r".{0,8}(?:高新|开发|工业园|经济)区|(?:单元|号楼|号院|楼层|房间|邮编|门牌|地址|住址|公司).*|.{0,2}小区|(?:flat|unit|apartment|apt|floor|room|house|building|postcode|near|the)\b.*", re.I)
 
-HOLD = re.compile(r"(?:不要?|别)(?:急着?|忙着?)?(?:交|提交|递交|点提交)(?!材料|费|钱|押金|不)|(?:先|暂时)(?:不要?|别)(?:急着?|忙着?)?(?:报名|发送|寄)|(?:do not|don'?t|not to) (?:submit|send)|hold off", re.I)
-GO = re.compile(r"交|报名|申请|发送|可以|好|行|没问题|对的|就这样|接着|继续|submit|send|go ahead|\bok\b|okay|yes|fine|looks good", re.I)
+# 先别交，和后来说的交吧。按着的宽：像是叫先别交的都算；放开的窄：整小句就是叫交的才算（held）
+HAND = r"(?:提交|递交|呈交|上交|报名(?!表|费|的)|发送|(?<![提递呈上成移外])交(?!材料|资料|照片|费|钱|押金|定金|订金|税|罚|通|流|代|接|易|往|换|付|警|叉|际|给我))"
+NOT = r"(?:(?<!要)不要?|别|勿|甭|不用|不必|不许|不能|不准|无需|先不|暂不|暂缓|缓一?缓?)"
+HOLD = re.compile(rf"{NOT}(?:(?!忘|漏|不|填|写|选|管|改|[，,。；;！!？?\s「」『』“”]).){{0,6}}{HAND}|(?:先|暂时)(?:不要?|别)(?:急着?|忙着?)?寄"
+                  rf"|(?:再|才)(?:能|可以|会|去|来|帮我|替我|让你|点|按)?{HAND}(?!一次|一遍|一下)|{HAND}(?:之前|以前|前)[，,]?.{{0,6}}?(?:给我|让我|我|问|告诉|通知|停|等)"
+                  rf"|我(?:自己|来|亲自|本人).{{0,4}}{HAND}|只(?:要|用|需|管)?(?:帮我|替我)?填(?!.*{HAND})|填(?:好|完)了?就(?:行|可以了?|好了?|停)(?!.{{0,3}}{HAND})"
+                  r"|^(?:不过|但是?|先)?等(?:我|一?[下会等])|^(?:先)?停(?:一?下)?$|^(?:还是|那)?(?:算了|别了|先不了|先?别|先不|不行|不要)$|^我再(?:想想|看看|考虑(?:一下)?)$"
+                  r"|\b(?:do not|don't|not|never|shouldn't|must not|mustn't|without|no need to|avoid|stop before|wait before|before you|before)\b(?!\s+(?:forget|miss))[^,.;!?]{0,30}?\b(?:submit(?:ting)?|send(?:ing)?|lodg(?:e|ing)|fil(?:e|ing) it|apply(?:ing)?|hand(?:ing)? (?:it )?in)\b"
+                  r"|\b(?:submit|send) (?:it )?(?:later|tomorrow|tonight|after|when|once|only)\b|\b(?:i'll|i will|let me|i want to|i'm going to)\b[^,.;!?]{0,12}\b(?:submit|send)\b|\bhold (?:off|on)\b|\b(?:only|just) fill\b(?!.*\bsubmit)|^(?:please )?(?:wait|stop)$", re.I)
+_LEAD_ZH = r"(?:(?:好的?|行|嗯+|对|没问题|可以|看过了|看好了|那就|现在就|这就|直接就|那|请|麻烦你?|你|帮我|替我|给我|现在|直接|马上|立刻|去|来|ok|okay)\s*)*(?:把(?:它|表格?|这张表|申请表?|申请)\s*)?"
+_IT_ZH = r"(?:上去|掉|出去)?(?:它|这张表|表格?|申请表?|申请)?"
+GO = re.compile(rf"{_LEAD_ZH}(?:(?:点|按)?(?:提交|递交|交|报名|发送){_IT_ZH}[吧啊呀啦哈]?|(?:可以|能)(?:提交|递交|交|报名|发送){_IT_ZH}[吧了啦]*|(?:提交|递交|交)(?:了|上去|掉)吧)(?:谢谢|谢啦)?"
+                r"|(?:(?:ok|okay|yes|yep|sure|great|good|fine|alright|please|now|then|you can|you may|and|it's fine to|looks good|all good|go ahead and|just)\s+)*(?:submit|send|lodge)(?: (?:it|this|them|the (?:form|application)))?(?: (?:now|please|then|for me|thanks|thank you))*", re.I)
+MAYBE = re.compile(r"如果|要是|假如|若|只要|等|的话|时候|之后|以后|\b(?:if|once|when|after|until|unless)\b", re.I)      # 这一句里有这些：有条件，不是现在就交
+QUOTED = re.compile(r"[「『“\"‘].*?(?:[」』”\"’]|$)", re.S)                                                    # 引号里的不是他叫的；没收尾的一直算到最后
+OTHERS = re.compile(r"(?<!我)(?:说|写|问(?!题)|叫|让|催|提示|告诉|建议|要求|回复|通知|表示|显示|发来|转发)|[:：]|\b(?:sa(?:id|ys)|tells?|told|asks?|asked|wrote|writes)\b", re.I)      # 转述别人的、网页的话
 HANDS_IN = re.compile(r"交|报名|申请|预约|登记|发送|完成|确认|submit|send|apply|book|register|confirm|finish|lodge", re.I)
 
 
@@ -174,6 +188,19 @@ def misplaced(label: str, group: str, value: str, marks: dict[str, list[list[str
     return next((k for k in bears(value, marks, said) if not asked[k]), None)
 
 
-def held(said: list[str]) -> bool:
-    """said：他先后说的话。后来说了「交吧」「可以了」「接着办」的不算；说的是别的事（「框我关了」）的，照前面那句。"""
-    return next((bool(HOLD.search(x)) for x in reversed(said) if HOLD.search(x) or GO.search(x)), False)
+def held(said: list[dict]) -> bool:
+    """他是不是说了先别交、后来又没说交。said：他先后说的话（said.jsonl 的行）。
+    说过先别交就一直按着，只有一样能放开：后来他亲手打的话里，有一小句整个就是叫交的（GO：「交吧」「可以交了」「那就提交吧」「submit it」）。
+    「可以了」「接着办」「交了」、有条件的（「没问题的话交吧」）、问句（「交吧？」）、引号里的、转述的（「他说交吧」）、贴进来的都放不开。"""
+    on = False
+    for r in said:
+        text, typed = (unicodedata.normalize("NFKC", r[k]).replace("’", "'") for k in ("text", "typed"))
+        colon = False                                            # 上一行是「老板发来的：」：下面的是他转述的
+        for s in re.split(r"(?<=[。！？!?；;\n])|(?<=[.])\s+", QUOTED.sub("〔引〕", typed)):
+            go = not (colon or OTHERS.search(s) or MAYBE.search(s) or re.search(r"[?？]\s*$", s))
+            for c in (x.strip(" \t\r\n。.!！~") for x in re.split(r"[，,；;]|\bbut\b", s)):
+                on = bool(HOLD.search(c)) or on and not (go and GO.fullmatch(c))
+            on = on or bool(HOLD.search(s))
+            colon = bool(re.search(r"[:：]\s*$", s)) or colon and not s.strip()
+        on = on or typed != text and any(HOLD.search(x) for x in re.split(r"[。！？!?；;\n，,]", text))      # 贴进来的只能按住
+    return on

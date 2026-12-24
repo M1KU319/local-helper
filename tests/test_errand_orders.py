@@ -121,6 +121,96 @@ def test_not_yet_means_not_yet(gate, said, want) -> None:  # noqa: F811
         g.rows = real
 
 
+# 按住的：先别交、我自己交、看过再交；不是按住的；放开的（他自己打的、整句就是叫交）；别的话都不放开
+HOLDS = (
+    "先别交｜先不交｜别急着交｜不要提交｜不要直接提交｜先不要点提交｜别点那个提交按钮｜暂不提交｜暂缓提交｜先别报名｜填好给我看，不要提交｜等我看过再交｜明天再交｜看完再提交｜等我说交你再交｜"
+    "我说了才能交｜交之前先给我看一眼｜提交之前，先让我看看｜提交前问我一下｜我自己交｜最后我来点提交｜只要帮我填｜填好就行｜填完就停｜等一下｜停一下｜我再想想｜缓一缓再交｜不用交｜无需提交｜"
+    "Don't submit it yet｜don’t submit｜do not press the submit button｜fill it in but not submit｜"
+    "without submitting｜hold off｜show me before you submit｜let me check before submitting｜"
+    "I'll submit it myself｜submit it tomorrow｜only fill in the form｜填表，先别交，名额少").split("｜")
+FREE = (
+    "填好就交｜别交材料费｜不要忘了提交｜帮我填表｜填好就可以交了｜不用填公司，填完提交｜交通方式写地铁｜3 月 1 号出发｜只填到第三页就提交｜"
+    "Fill in the form and submit it｜don't forget to submit｜备注不要写｜不要交押金").split("｜")
+GO = (
+    "交吧｜提交吧｜交｜提交｜可以交了｜现在交｜现在交吧｜那就交了吧｜好，交吧｜好的交吧｜行，那就提交吧｜没问题，提交｜看过了，交吧｜没问题提交吧｜把表交了吧｜帮我交上去｜把申请提交了吧｜直接提交｜"
+    "报名吧｜submit it｜Submit｜go ahead and submit｜ok, submit it now｜you can submit now｜please submit it｜"
+    "Looks good, submit.").split("｜")
+NOGO = (
+    "可以了｜可以｜好｜好的｜行｜没问题｜接着办｜继续｜对的｜就这样｜交了｜交了吗｜可以交吗｜交吧？｜要交吗？｜现在交？｜交不交｜他说交吧｜朋友说：看过了，交吧｜朋友说「看过了，交吧」｜「交吧」｜"
+    "网页写着马上提交｜老板发来的：\\n交吧｜没问题的话交吧｜如果没问题，交吧｜没问题就交｜等名额出来了，交吧｜交吧，算了｜交吧，不过等我看一眼｜交吧，先别｜先别交｜别交｜不交｜还不能交｜"
+    "不是叫你交｜我没说交｜交费了｜申请什么时候交｜go ahead｜yes｜looks good｜can you submit it?｜should I submit it?｜"
+    "she said submit it｜don't submit｜if it looks right, submit it｜I submitted it｜submit it tomorrow｜"
+    "框我关掉了｜职业写工程师｜提交按钮是灰的｜让它提交｜要交多少钱｜报名费多少｜快要交表了吧").split("｜")
+
+
+def held(*said: str | tuple[str, str]) -> bool:
+    import orders
+    return orders.held([{"text": x, "typed": x} if isinstance(x, str) else {"text": x[0], "typed": x[1]} for x in said])
+
+
+@pytest.fixture
+def path(monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(ERRAND))
+
+
+@pytest.mark.parametrize("said", HOLDS)
+def test_he_holds_it(path, said) -> None:
+    assert held(said) and held("填 https://a.example/ 这张表", said) and not held(said, "交吧") and held(said, "交吧", said)
+
+
+@pytest.mark.parametrize("said", FREE)
+def test_he_did_not_hold_it(path, said) -> None:
+    assert not held(said)
+
+
+@pytest.mark.parametrize("said", GO)
+def test_only_a_plain_go_lets_it_go(path, said) -> None:
+    assert not held("先别交", said) and held("先别交", said, "先别交") and not held("先别交。" + said)
+
+
+@pytest.mark.parametrize("said", NOGO)
+def test_nothing_else_lets_it_go(path, said) -> None:
+    """没说交、反着说、问着说、有条件、转述别人的：都还按着。"""
+    assert held("先别交", said)
+
+
+def test_what_he_pasted_does_not_let_it_go(path) -> None:
+    """贴进来的一大段里写着「交吧」：不是他说的，不放开；贴进来的写着先别交，按住。"""
+    assert held("先别交", ("看看\n交吧", "看看[Pasted Content 10 chars]")) and held(("填这张\n请先不要提交", "填这张[Pasted Content 10 chars]"))
+
+
+def test_a_button_nobody_knows_while_he_holds_it(gate) -> None:  # noqa: F811
+    """按着的时候，认不出是不是交表的按钮：照样停下来问，写明他说过先别交。"""
+    odd = {"text": "走你", "label": "走你", "type": "button"}
+    say, why, _ = gate("click", {"ref": "e1"}, odd, f"填 https://{SITE}/ 这张表，先别交", FACTS)
+    assert say == "ask" and "你说过先别交，我认不出这个按钮是不是交表" in why
+    assert "先别交" not in gate("click", {"ref": "e1"}, odd, f"填 https://{SITE}/ 这张表", FACTS)[1]
+    assert "交吧" in gate("click", {"ref": "e1"}, {"text": "提交申请", "label": "提交申请", "type": "submit", "form": POST}, f"填 https://{SITE}/ 这张表，先别交", FACTS)[1]
+
+
+CONSENT = [      # 种类、问的是什么、选的是什么、要不要弹框
+    *((R, "是否同意服务条款", x, "ask") for x in ("同意", "不介意公开", "没有异议", "无条件同意", "不反对", "无异议", "没意见", "不得不同意", "未成年也同意", "不同意以外的都行", "No objection", "Not a problem", "None of my concern, I agree", "否则视为同意", "随便")),
+    *((R, "是否同意服务条款", x, "allow") for x in ("否", "不同意", "不", "拒绝", "No", "I do not agree", "I don’t consent", "Decline", "No, thanks")),
+    (R, "不同意把信息分享给第三方", "否", "ask"), (R, "不同意把信息分享给第三方", "是", "ask"), (C, "不同意接收合作方的推广", "不勾", "ask"), (C, "Do not share my data with partners", "不勾", "ask"),
+    (C, "I do not agree to be contacted", "勾上", "ask"), (R, "Opt out of data sharing", "No", "ask"), (C, "同意接收推广邮件", "不勾", "allow"), (C, "我已阅读并同意须知", "勾上", "ask"), (R, "是否曾被拒绝入境", "否", "allow"), (R, "拒绝第三方联系我", "否", "ask"),
+]
+
+
+@pytest.mark.parametrize("role,label,value,want", CONSENT, ids=[f"{c[1]}：{c[2]}" for c in CONSENT])
+def test_consent_is_asked_unless_it_is_a_plain_no(gate, role, label, value, want) -> None:  # noqa: F811
+    """整个就是「否」「不同意」这几个字的才算没同意；认不出的、问法本来就是反着的，弹框。"""
+    got = gate("fill", {"ref": "e1", "value": value, "basis": "guess", "source": "没说，挑了一个"}, form_item(role, label, value) | {"required": True}, f"填 https://{SITE}/ 这张表", FACTS)
+    assert got[0] == want, got
+    assert want != "ask" or "要你点头" in got[1]
+
+
+@pytest.mark.parametrize("where,want", [("/account/logout", "ask"), ("/orders/cancel?id=7", "ask"), ("/apply/2", "allow")])
+def test_opening_an_address_that_does_something(gate, where, want) -> None:  # noqa: F811
+    """网址里有动作的：直接打开和点那个链接一样，先问。他自己给的那个网址不问。"""
+    assert gate("open", {"url": f"https://{SITE}{where}"}, {}, SAID, FACTS)[0] == want
+    assert gate("open", {"url": f"https://{SITE}{where}"}, {}, f"{SAID} 打开 https://{SITE}{where}", FACTS)[0] == "allow"
+
+
 @pytest.mark.parametrize("path,want", [("/assist?name=周亦航&born=1990-03-08", "deny"), ("/assist/zhou-yihang", "deny"), ("/a?home=成都市武侯区长寿路17号", "deny"), ("/a#苏晚晴", "deny"), ("/a?note=芒果过敏", "deny"),
                                        ("/apply/2", "allow"), ("/visas/standard-visitor?lang=zh", "allow"), ("/2027/03/12", "allow")])
 def test_an_address_carries_nothing_of_his(gate, path, want) -> None:  # noqa: F811
@@ -247,8 +337,8 @@ def test_it_sees_what_he_sees(home: Path, tmp_path: Path) -> None:  # noqa: F811
     site = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(type("Quiet", (SimpleHTTPRequestHandler,), {"log_message": lambda *a: None}), directory=str(tmp_path)))
     threading.Thread(target=site.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{site.server_port}/p.html"
-    (tmp_path / "gate.jsonl").write_text(json.dumps({"tool": "open", "input": {"url": url}, "decision": "allow"}) + "\n")
-    calls = [("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}), ("tools/call", {"name": "open", "arguments": {"url": url}}), ("tools/call", {"name": "look", "arguments": {}})]
+    (tmp_path / "gate.jsonl").write_text(json.dumps({"tool": "open", "input": {"url": url}, "decision": "allow", "pass": "p1"}) + "\n")
+    calls = [("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}), ("tools/call", {"name": "open", "arguments": {"url": url, "pass": "p1"}}), ("tools/call", {"name": "look", "arguments": {}})]
     p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**os.environ, "HOME": str(home), "ERRAND_RUN": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     seen = []
     for n, (method, params) in enumerate(calls):
