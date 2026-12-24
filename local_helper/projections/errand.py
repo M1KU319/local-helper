@@ -1,6 +1,6 @@
 """办事（./do，errand/gate.py 记的，docs/protocol.md「办事」）：一件事在检索里是一篇。
 
-标题是哪个网站、那张表叫什么；正文是他说的话（它干活时插进来的一句标明没当依据）、办完了没有（最后一次判的结论和逐条的判定，errand/check.py）、每一格填了什么和依据
+标题是哪个网站、那张表叫什么；正文是他说的话（回它停下来问的，带上它问的；它干活时插进来的一句标明没当依据）、办完了没有（最后一次判的结论和逐条的判定，errand/check.py）、每一格填了什么和依据
 （填过几次的写最后一次，带上以前填的）、停下来问他的和他的回答、难题问 Gemini 的问话和回答（真名的；换了代号的那两份不放）。
 存下来的网页（errand.page）不进这一篇。
 种类写 errand.doc，ext_id 是这件事的编号，seq 是它最后一条记录（get_record 按它取回整篇）。全文、向量两个投影器碰到它的
@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from psycopg import Connection, Cursor
 
@@ -40,21 +40,21 @@ def did(p: dict) -> str:
     return {"勾上": f"勾上「{name(p)}」", "不勾": f"不勾「{name(p)}」"}.get(p["value"], f"「{name(p)}」填「{p['value']}」") + half
 
 
-def basis(p: dict) -> str:
-    """这一格的值取自哪里，推的写上怎么推的，网页改过的写上填的是什么。"""
+def basis(p: dict, offset_min: int) -> str:
+    """这一格的值取自哪里，推的写上怎么推的，网页改过的写上填的是什么。offset_min：这条记录的 tz_offset_min，“几点”照它写。"""
     cut = f"；填的是「{p['typed']}」，网页改成了这样" if p.get("typed") else ""
     if p["basis"] == "guess":
         return ("照 Gemini 的说法：" if p.get("gemini") else "没找到依据，我猜的：") + p["source"] + cut
     how = f"；推出来的：{p['how']}" if p.get("how") else "" if p["exact"] or cut else "；那里没有一模一样的字，是推出来的"
-    return "、".join(dict.fromkeys(cited(c) for c in p["cites"])) + how + cut
+    return "、".join(dict.fromkeys(cited(c, offset_min) for c in p["cites"])) + how + cut
 
 
-def cited(c: dict) -> str:
+def cited(c: dict, offset_min: int) -> str:
     """关卡找到的一处原文。"""
     if "id" in c:
         return ("“关于我”里的 " if c["id"].startswith("f") else "你的习惯 ") + f"{c['id']}「{c['line']}」"
     if "t_ms" in c:
-        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000).astimezone():%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」"
+        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000, timezone(timedelta(minutes=offset_min))):%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」"
     return f"网页上写的「{c['line']}」"
 
 
@@ -86,7 +86,7 @@ def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]
     """这几件事各写成一篇：（像一条记录的头，标题，正文）。记录全删了的没有；来源说删了的（gone）不写进去。"""
     by: dict[str, list[dict]] = {}
     for r in cur.execute(
-            "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, gone, payload FROM records WHERE source_id = %s"
+            "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, tz_offset_min, gone, payload FROM records WHERE source_id = %s"
             " AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY kind, ext_id, t_captured DESC, seq DESC) r"
             " WHERE NOT gone ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT], sorted(ids))):
         by.setdefault(id_of(r["ext_id"]), []).append(r)
@@ -98,16 +98,18 @@ def _write(rs: list[dict]) -> tuple[str, str]:
     steps = [r["payload"] for r in rs if r["kind"] == STEP]
     uniq = lambda key: "、".join(dict.fromkeys(p[key] for p in steps if p.get(key) and p["state"] == "done"))      # noqa: E731
     cells: dict[str, list[dict]] = {}
-    for p in steps:
-        if p["do"] == "fill" and p["state"] == "done":
-            cells.setdefault(p["cell"], []).append(p)
-    filled = [did(c[-1]) + f"（{basis(c[-1])}" + "".join(f"；先填过「{p['value']}」" for p in c[:-1] if p["value"] != c[-1]["value"]) + "）" for c in cells.values()]
+    for r in rs:
+        if r["kind"] == STEP and r["payload"]["do"] == "fill" and r["payload"]["state"] == "done":
+            cells.setdefault(r["payload"]["cell"], []).append(r)
+    filled = [did(p) + f"（{basis(p, c[-1]['tz_offset_min'])}" + "".join(f"；先填过「{r['payload']['value']}」" for r in c[:-1] if r["payload"]["value"] != p["value"]) + "）"
+              for c in cells.values() for p in [c[-1]["payload"]]]
+    said = [(f"（它问：{p['asked']}）" if p.get("asked") else "") + p["said"] + "（它干活时插进来的，没当依据）" * bool(p.get("loose")) for r in rs if r["kind"] == SAID for p in [r["payload"]]]
     asked = [f"{did(p)}：{answered(p)}" for p in steps if p["why"] and p["state"] in ("done", "refused", "failed")]
     gemini = [f"问：{p['question']}\n" + (f"答：{p['answer']}" if p["state"] == "done" else consulted(p)) for r in rs if r["kind"] == CONSULT for p in [r["payload"]]]
     last = next((r["payload"] for r in rs if r["kind"] == VERDICT), None)
     judged = [f"{gist(verdict(last))}（做了 {last['upto']['steps']} 步以后判的）",
               *(f"{x['id']} {x['text']}：{STATUS[x['status']]}，{x['reason']}" for x in last["requirements"])] if last else []
-    out = [(head, lines) for head, lines in (("你说的：", [r["payload"]["said"] + "（它干活时插进来的，没当依据）" * bool(r["payload"].get("loose")) for r in rs if r["kind"] == SAID]), ("办完了没有：", judged), ("填的：", filled),
+    out = [(head, lines) for head, lines in (("你说的：", said), ("办完了没有：", judged), ("填的：", filled),
                                             ("停下来问过你的：", asked), ("难题问过 Gemini 的：", gemini)) if lines]
     return " ".join(x for x in ("办事", uniq("site"), uniq("title")) if x), "\n".join("\n".join([head, *lines]) for head, lines in out)
 

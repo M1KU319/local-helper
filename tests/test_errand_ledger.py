@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from late import everywhere
@@ -134,7 +135,9 @@ def read_all(lh: Lh) -> None:
 
 def test_what_the_page_made_of_a_value_is_in_the_decision(lh):
     """网页把填的截短了：决定里写网站上现在的值，说明打进去的是什么。"""
-    run = Run(lh.tmp / "errand" / RUN, f"填 https://{SITE}/ ，护照号码 EA1234567").put("e1", T, "护照号码")
+    folder = Path(lh.settings.errand_dir) / RUN
+    folder.mkdir(parents=True)
+    run = Run(folder, f"填 https://{SITE}/ ，护照号码 EA1234567").put("e1", T, "护照号码")
     assert run.pre("fill", {"ref": "e1", "value": "EA1234567", "basis": "said", "source": "护照号码 EA1234567"})[0] == "allow"
     call = {"ref": "e1", "value": "EA1234567", "basis": "said", "source": "护照号码 EA1234567"}
     run.state["filled"].append({"id": f"t{run.n}", "key": "k", "page": run.state["page"], "url": run.state["url"], "group": "", "label": "护照号码", "value": "EA123456", "was": "", "read": "EA123456", "call": call, "t": time.time() * 1000})
@@ -176,7 +179,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
 
     # 他改了一格：挂到原来那条上，算“它错了”，只记不问
     [c] = [r["payload"] for r in rows(lh, "chat.correction")]
-    assert (c["action"], c["before"], c["after"], c["counts"], c["point"], c["where"]) == ("refill", "学生", "会计", True, "fill", {"by": "errand", "said": "我是会计"})
+    assert (c["action"], c["before"], c["after"], c["counts"], c["point"], c["where"]) == ("refill", "学生", "会计", True, "fill", {"by": "errand", "said": "职业写错了，我是会计。"})
     assert learn.consider(lh.app, datetime.now().astimezone()) == 0 and not rows(lh, "chat.learn")
 
     # App：一件一行，猜的、推的分开数；点进去猜的在最前，再是推的
@@ -195,7 +198,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
         "「住处」填「酒店」", "「称谓」填「Mr」", "「姓」填「ZHANG」", "「入境日期」填「2027-03-01」", "「停留天数」填「30」", "勾上「我声明以上内容属实」", "「职业」填「会计」",
         "「紧急联系人」填「陈桂芳」", f"按「提交申请」：停下来问你，你没点头，说「{FIX}」", "按「提交申请」：停下来问你，你点了头", "记下了（关于你）：妈妈叫陈桂芳"]
     [fixed] = next(d for d in detail["decisions"] if d["chose"] == "「职业」填「会计」")["corrections"]
-    assert fixed["line"] == "你改了：从「学生」改成「会计」，办事的时候说的「我是会计」" and detail["errand"] == row["errand"]
+    assert fixed["line"] == "你改了：从「学生」改成「会计」，办事的时候说的「职业写错了，我是会计。」" and detail["errand"] == row["errand"]
 
     # 检索：一件事一篇
     lh.env.project()
@@ -205,6 +208,25 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     assert whole["id"] == RUN and "「职业」填「会计」（你 " in whole["text"] and "；先填过「学生」）" in whole["text"]
     assert "「称谓」填「Mr」（“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男）" in whole["text"]
     assert "办完了没有：\n办完了（做了 13 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "r3 交完看到确认页和申请号：办到了，o13 上有确认的字，本机模型也说成了，申请号 VN20270301A" in whole["text"]
+
+
+def test_the_hour_is_the_one_where_he_was(lh):
+    """“几点”照那条记录自己的时区写，不照这台机器的；他回它停下来问的那一句，带上它问的。"""
+    folder = Path(lh.settings.errand_dir) / RUN
+    folder.mkdir(parents=True)
+    run = Run(folder, f"填 https://{SITE}/ ，护照号码 EA1234567")
+    run.env["TZ"] = "Asia/Tokyo"
+    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    run.hook("UserPromptSubmit", prompt="没有", submitted_prompt="没有", prompt_id="s########1")
+    run.put("e1", T, "有无犯罪记录").filled("e1", "没有", "said", "没有")
+    read_all(lh)
+    lh.env.project()
+    [d] = [r["payload"] for r in rows(lh, "chat.decision")]
+    said = rows(lh, "errand.step")[-1]["payload"]["cites"][0]["t_ms"] / 1000
+    want = f"你 {datetime.fromtimestamp(said, ZoneInfo('Asia/Tokyo')):%H:%M} 说的「没有」"
+    assert d["why"] == want
+    doc = lh.scalar("SELECT body FROM search_docs WHERE kind = 'errand.doc'")
+    assert f"「有无犯罪记录」填「没有」（{want}）" in doc and "\n（它问：你有没有犯罪记录？）没有\n" in doc
 
 
 def test_a_wrong_derivation_counts_as_its_mistake(lh):

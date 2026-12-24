@@ -766,7 +766,7 @@ def test_the_list_shows_the_whole_sentence(run: Run) -> None:
     first, second, third = (last(f"t{n}")["cites"][0] for n in (1, 2, 3))
     assert (first["line"], first["words"]) == ("住得挺远，联系人写王芳，也许要换人。", "王芳") and "words" not in second and (third["line"], third["words"]) == (cut, "青岛")
     from local_helper.projections import errand
-    assert "说的「住得挺远，联系人写王芳，也许要换人。」" in errand.basis(last("t1"))
+    assert "说的「住得挺远，联系人写王芳，也许要换人。」" in errand.basis(last("t1"), 0)
 
 
 def test_the_whole_sentence_is_shown(gate) -> None:

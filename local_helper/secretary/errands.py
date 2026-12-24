@@ -69,7 +69,7 @@ def handle(app, r: dict) -> None:
             "SELECT ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->'errand'->>'id' = %s AND payload->>'point' = %s AND payload->'detail'->>'cell' = %s ORDER BY seq DESC LIMIT 1",
             (SOURCE, DECISION, SERVER, link["id"], decisions.FILL, p["cell"])).fetchone()
-    recs = [decisions.filled(p, link, r["seq"], t)]
+    recs = [decisions.filled(p, link, r["seq"], t, r["tz_offset_min"])]
     if (old and p["basis"] == "said" and old["payload"]["detail"]["value"] != p["value"]
             and p["cites"][0]["t_ms"] > ledger.ms(old["t_event"])):
         recs.append(corrections.of_errand(old, p, link, t))
