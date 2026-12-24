@@ -9,7 +9,7 @@
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
      → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
-  d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；星期一说上周的数。
+  d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
 到下一个允许的时段（第二天）再处理。每周的数不占条数。
@@ -37,6 +37,7 @@ from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
                memory, outages, rules, when)
+from .push import RING_FOR
 from .when import day_time
 
 log = logging.getLogger("local_helper.secretary")
@@ -127,7 +128,7 @@ def limits(app) -> Limits:
 
 
 def in_window(window: tuple[int, int], now: datetime) -> bool:
-    return window[0] <= now.hour < window[1]
+    return rules.within(window, now.hour)
 
 
 def day_start(now: datetime) -> datetime:
@@ -254,7 +255,7 @@ def checklist(app, now: datetime, out: dict, daily: int) -> None:
             continue
         out["checked"] += 1
         try:
-            out["told"] += check(app, item, now, last)
+            out["told"] += app.asking(lambda: check(app, item, now, last))
         except ModelUnavailable as e:
             app.model_failed(e)
             return                                   # 连不上：这次的都不看了，留到下次
@@ -309,10 +310,18 @@ class Health:
                 events[f"records:{r['name']}"] = (f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
                                                   "看 errors，日志在 projector.log。")
             for r in conn.execute(
-                    "SELECT DISTINCT ON (ext_id) payload FROM records WHERE source_id = %s AND kind = %s AND t_event >= %s"
-                    " AND erased_by IS NULL ORDER BY ext_id, seq DESC", (SOURCE, PUSH_SENT, since)):   # 删掉的版本内容是空的
+                    "SELECT DISTINCT ON (coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id') s.payload, s.t_event,"
+                    " (m.payload->>'rang_ms')::bigint AS rang FROM records s LEFT JOIN records m ON m.source_id = s.source_id"
+                    "  AND m.kind = %s AND m.ext_id = s.payload->>'message_id' AND m.erased_by IS NULL"
+                    " WHERE s.source_id = %s AND s.kind = %s AND s.t_event >= %s AND s.erased_by IS NULL"      # 删掉的版本内容是空的
+                    " ORDER BY coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id', s.seq DESC",
+                    (PROACTIVE, SOURCE, PUSH_SENT, since - timedelta(seconds=RING_FOR))):
+                # 到点的提醒没送成的半小时里一直在再送：满了半小时才算没送到
+                ended = datetime.fromtimestamp(r["rang"] / 1000 + RING_FOR, now.tzinfo) if r["rang"] else r["t_event"]
+                if not since <= ended <= now:
+                    continue
                 p, st = r["payload"], r["payload"]["status"]
-                if st is None or (400 <= st < 500 and st != 429):
+                if st is None or 400 <= st < 500 and st != 429 or r["rang"] and st != 200:
                     why = f"Apple 回 {st} {p['reason'] or ''}".strip() if st else "连不上 Apple 的推送服务"
                     events["push"] = (f"有一条推送没发到手机（{why}，设备 {p['device_id']}）。用 local-helper secretary "
                                       "devices 看看这台设备，日志在 secretary.log。")
@@ -320,9 +329,12 @@ class Health:
             if not app.launchd(label):
                 seen[f"service:{label}"] = self.first.get(f"service:{label}", now)
         if app.ctx.vision is not None:
-            try:
-                app.ctx.vision.status()
-                app.model_ok()
+            try:                                         # 状态页是好的、一问就出错也算断了：记着断了的，真的问成一次才算好了
+                if app.model_down is None:
+                    app.ctx.vision.status()
+                else:
+                    app.ctx.vision.ping()
+                    app.model_ok()
             except ModelUnavailable as e:
                 app.model_failed(e)
         broken = {k: t for k, t in seen.items() if now - t >= PERSIST}
@@ -364,7 +376,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
                 followups.hold(app, rid, now, lim.daily, habit=lim.daily_habit)
                 continue
             try:
-                f[followups.handle(app, rid, now, window=lim.window, window_habit=lim.window_habit)] += 1
+                f[app.asking(lambda: followups.handle(app, rid, now, window=lim.window, window_habit=lim.window_habit))] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
                 f["errors"] += 1

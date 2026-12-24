@@ -20,7 +20,7 @@ from test_secretary_proactive import proactive
 
 from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
-from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names
+from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, steps
 from local_helper.secretary.client import ApiError, follow
 
 WORDS = {"降压药": ("降压药", "健康"), "工资": ("工资", "钱"), "签证": ("签证", "身份和居留")}
@@ -418,7 +418,7 @@ def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, later, bad
 
 
 @pytest.mark.parametrize("path", ["对话里说的（习惯）", "办事时说的"])
-def test_not_remembered_when_the_look_fails(lh, env, path):
+def test_not_remembered_when_the_look_fails(lh, env, monkeypatch, path):
     """记下一条以前看它的那一下连不上：整条不记，不会记了又当没有别往外说的意思。办事时说的过会儿再来。"""
     c = lh.client()
     down = [True]
@@ -439,6 +439,7 @@ def test_not_remembered_when_the_look_fails(lh, env, path):
     assert memory_lines(env) == []
     down[0] = False
     if path == "办事时说的":
+        monkeypatch.setattr(steps, "AGAIN", 0.0)                    # 别的问得成，只有这一问不成：隔一阵再试
         lh.app.read_errands()
         lh.wait(lambda: [e["hush"] for e in memory_lines(env)] == [False])
 
@@ -1451,7 +1452,7 @@ def test_a_turn_left_sending_is_closed_with_or_without_its_card(lh, env, monkeyp
     lh.app.resending.clear()
     if not card_left:
         with env.pool.connection() as conn:
-            conn.execute("UPDATE records SET payload = '{}', erased_by = seq WHERE kind IN ('chat.proactive', 'chat.learn')")
+            conn.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:' || seq, erased_by = seq WHERE kind IN ('chat.proactive', 'chat.learn')")
     assert head(env, conv, 1)["resent"]["state"] == "sending"
     lh.app.recover()
     assert (head(env, conv, 1)["resent"]["state"], head(env, conv, 1)["answer"], lh.cloud.calls) == ("interrupted", "本机答的", 1)

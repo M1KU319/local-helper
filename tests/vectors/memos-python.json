@@ -96,33 +96,9 @@
  "sync_items": [
   {
    "seq": "<seq>",
-   "type": "message",
-   "message": {
-    "id": "<id-1>",
-    "conversation_id": "00000000-0000-4000-8000-000000000000",
-    "seq": "<seq>",
-    "role": "assistant",
-    "proactive": true,
-    "text": "从你 1 月 12 日（星期二）10:00 录的口述备忘里记下了：\n- 1 月 13 日（星期三）15:00 提醒你：去看牙，带上次拍的片子（你没说“提醒我”，我听出来的）。\n- 1 月 19 日（星期二）09:00 来问你：面试怎么样了",
-    "created_ms": "<created_ms>",
-    "device_id": null,
-    "turn": null,
-    "reason": "memo",
-    "reminder_id": null,
-    "memo": {
-     "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
-     "t_ms": 1799748000000,
-     "at_s": null
-    },
-    "learn_id": null,
-    "fixed_ms": null
-   }
-  },
-  {
-   "seq": "<seq>",
    "type": "reminder",
    "reminder": {
-    "id": "<id-2>",
+    "id": "<id-1>",
     "conversation_id": "00000000-0000-4000-8000-000000000000",
     "text": "去看牙，带上次拍的片子",
     "due_ms": 1799852400000,
@@ -143,14 +119,7 @@
     "how": {
      "rule": "取开始的时刻",
      "said": "明天下午三点",
-     "parser": "jionlp 1.5.33",
-     "result": {
-      "time": [
-       "2027-01-13 15:00:00",
-       "2027-01-13 15:59:59"
-      ],
-      "type": "time_point"
-     },
+     "parser": "phrase-1",
      "parsed_as": "明天下午三点"
     }
    }
@@ -159,7 +128,7 @@
    "seq": "<seq>",
    "type": "reminder",
    "reminder": {
-    "id": "<id-3>",
+    "id": "<id-2>",
     "conversation_id": "00000000-0000-4000-8000-000000000000",
     "text": "面试怎么样了",
     "due_ms": 1800349200000,
@@ -182,6 +151,30 @@
      "said": "一周后"
     }
    }
+  },
+  {
+   "seq": "<seq>",
+   "type": "message",
+   "message": {
+    "id": "<id-3>",
+    "conversation_id": "00000000-0000-4000-8000-000000000000",
+    "seq": "<seq>",
+    "role": "assistant",
+    "proactive": true,
+    "text": "从你 1 月 12 日（星期二）10:00 录的口述备忘里记下了：\n- 1 月 13 日（星期三）15:00 提醒你：去看牙，带上次拍的片子（你没说“提醒我”，我听出来的）。\n- 1 月 19 日（星期二）09:00 来问你：面试怎么样了",
+    "created_ms": "<created_ms>",
+    "device_id": null,
+    "turn": null,
+    "reason": "memo",
+    "reminder_id": null,
+    "memo": {
+     "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
+     "t_ms": 1799748000000,
+     "at_s": null
+    },
+    "learn_id": null,
+    "fixed_ms": null
+   }
   }
  ],
  "erased": [
@@ -191,11 +184,11 @@
    "erased": {
     "conversations": [],
     "messages": [
-     "<id-1>"
+     "<id-3>"
     ],
     "reminders": [
-     "<id-2>",
-     "<id-3>"
+     "<id-1>",
+     "<id-2>"
     ],
     "turns": [],
     "memos": [

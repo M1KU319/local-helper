@@ -420,7 +420,7 @@ def test_a_grant_waits_until_every_line_was_looked_at(his, env) -> None:
     assert text.startswith("还没有发。") and sensitive.WAIT in text and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
     say, why = his.pre(ASK, {"question": "g1"})
     assert say == "ask" and sensitive.WAIT in why and "〈身份和居留〉" in why
-    his.tool(("ask_expert", {"question": "g1"}))
+    his.tool((ASK, his.given))
     assert his.asks()[-1]["state"] == "done"
 
 

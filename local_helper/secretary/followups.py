@@ -23,13 +23,12 @@ from datetime import datetime, timedelta, timezone
 
 from .. import erase
 from ..gateway import Erased, error_text
-from ..vision import BadAnswer, schema
+from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, decisions, ledger, memory,
                rules, when)
 from .when import day_time
 
 HISTORY = 5          # 给它看这个对话里你前面说过的几句
-ACTIVE = 30          # 最多列多少条还没完成的提醒
 CANCELLED = 20       # 最多列多少条你取消了的跟进
 CANCELLED_DAYS = 30  # 多少天里取消的
 LATER = 20           # 到点时最多看后来的多少条消息
@@ -172,9 +171,15 @@ def _local(ms: int, tz) -> datetime:
 
 
 def active(conn) -> list[dict]:
-    """还没完成的提醒（所有对话），先到的在前。"""
-    return conn.execute("SELECT text, due_ms FROM chat_reminders WHERE status = 'active' ORDER BY due_ms LIMIT %s",
-                        (ACTIVE,)).fetchall()
+    """还在等着响的提醒（所有对话），全部，先到的在前：管着同一件事的不再建。响过、他没点完成的不算：那一次已经说过了，
+    不能挡住以后的（问过「报告交了没有」，他说下周三交，还要再问一次）。"""
+    return conn.execute("SELECT text, due_ms FROM chat_reminders WHERE status = 'active' AND (fired_ms IS NULL OR fired_ms < due_ms)"
+                        " ORDER BY due_ms").fetchall()
+
+
+def listed(have: list[dict], zone) -> str:
+    """给模型看的“已经记着的”：一条一行。"""
+    return "\n".join(f"- {day_time(_local(r['due_ms'], zone))} {r['text']}" for r in have) or "（没有）"
 
 
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
@@ -199,21 +204,28 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     rec["prompt"] = version(INFER_VERSION, mh, gone)
     history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {r['t']}" for r in reversed(before)) + "\n>>>\n"
                if before else "")
-    try:
+
+    def found() -> list[dict]:
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (INFER_H if mh else INFER).format(
             now=day_time(now), history=history, text=text,
-            active="\n".join(f"- {day_time(_local(r['due_ms'], zone))} {r['text']}" for r in have) or "（没有）",
+            active=listed(have, zone),
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
         rec["found"] = check_found(ans, ("habit",) if mh else ())
-        keep, rec["same"] = drop_cancelled(vision, rec["found"], gone)
+        left, rec["same"] = drop_cancelled(vision, rec["found"], gone)
+        return left
+    try:
+        keep = app.asking(found)
+    except ModelUnavailable:                         # 断了：不记，等它好了补做（Entrance.leftovers）
+        raise
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
-        rec["error"], failed, keep = error_text(e), e, []
+        rec["error"], failed = error_text(e), e
     known = {when.flat(r["text"]) for r in have} | {when.flat(t) for t in gone}
     for it in keep:
         if when.flat(it["what"]) in known:
             continue
+        known.add(when.flat(it["what"]))
         w = when.bucket(it["when"], now, rules.followup(hs))
         rid, t = str(uuid.uuid4()), ledger.now_ms()
         p = {"reminder_id": rid, "conversation_id": conversation, "text": it["what"],
@@ -222,6 +234,8 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
              "model": vision.model, "prompt": rec["prompt"]}
         recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
             p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given))]
+        if w.due <= (real := app.now()):             # 手机断网攒着的话，几个小时后才看到：下次心跳就来问
+            recs.append(decisions.late(p, w.due, real, message_id=message_id, said_ms=t_ms))
         rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat()})
     rec["took_ms"] = round((time.monotonic() - t0) * 1000)
     app.write([*recs, ledger.record(AUDIT_INFERRED, f"{conversation}/{turn}", rec, ledger.now_ms())], since=since,
@@ -267,21 +281,25 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         p = h["payload"]
         if p["status"] != "active" or p["fired_ms"] is not None or p["due_ms"] > now.timestamp() * 1000:
             return "skipped"
-        conv, zone = p["conversation_id"], when.zone(p["tz"])
+        conv, zone, made = p["conversation_id"], when.zone(p["tz"]), datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc)
         if p.get("memo"):                             # 从口述备忘筛出来的：原话是备忘里说那件事的几段
             from .memos import excerpt
             origin, said = excerpt(conn, p["memo"])
             said_at = f"{day_time(said.astimezone(zone))} 在口述备忘里"
         else:
             q = ledger.question(conn, conv, p["turn"])
-            origin, said_at = (q["payload"]["text"], f"{day_time(q['t_event'].astimezone(zone))} ") if q else (None, "")
+            said = q["t_event"] if q else made
+            origin, said_at = (q["payload"]["text"], f"{day_time(said.astimezone(zone))} ") if q else (None, "")
         hs = memory.for_model(memory.habits(conn))          # 只给模型看的那几条（程序照办的不给）
-        # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；后台出了什么毛病（job_failed）和他的事无关
+        # 他的话：说了那件事以后说的都算，早于建这条的也算（断网攒着的几句一起到、备忘转得晚）。秘书主动发的：建了这条以后的才算。
+        # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；没答完的那一轮
+        # 建了什么（made）也不是；后台出了什么毛病（job_failed）和他的事无关
         later = conn.execute(
             f"SELECT r.kind, r.ext_id, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
-            f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND r.t_event > %s AND {TRUSTED_SQL}"
-            " AND coalesce(r.payload->>'reason', '') NOT IN ('memo', 'job_failed') ORDER BY r.seq DESC LIMIT %s",
-            (SOURCE, [MESSAGE, PROACTIVE], conv, datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc), LATER)
+            f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND {TRUSTED_SQL}"
+            f" AND r.t_event > CASE WHEN r.kind = %s THEN %s ELSE %s END"
+            " AND coalesce(r.payload->>'reason', '') NOT IN ('memo', 'made', 'job_failed') ORDER BY r.seq DESC LIMIT %s",
+            (SOURCE, [MESSAGE, PROACTIVE], conv, MESSAGE, said, made, LATER)
         ).fetchall()
     lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"
              for r in reversed(later)]
@@ -320,7 +338,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
                 rec["decision"] = "sent"
                 mid = str(uuid.uuid4())
                 slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
-                waited = not window[0] <= slot.hour < window[1] and window[0] <= now.hour < window[1]
+                waited = not rules.within(window, slot.hour) and rules.within(window, now.hour)
                 held = [decisions.held(p, "window", now, window, message_id=mid, habit=window_habit)] if waited else []
                 rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], since=since, reminder_id=rid,
                                             message_id=mid,

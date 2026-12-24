@@ -29,7 +29,7 @@ from datetime import datetime
 from .. import erase, sensitive
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
-from ..vision import BadAnswer, ModelUnavailable, schema
+from ..vision import BadAnswer, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, consent, decisions, ledger, memory, rules, when
 from .when import day_time
 
@@ -147,7 +147,7 @@ class Hear:
             self.lines = [NOT_CHECKED]
             self.app.job_error("remember", "记住你说的事", e)
 
-    later = False                                    # 本地模型连不上：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
+    later = False                                    # 没摘成：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
 
     @property
     def audit(self) -> str:
@@ -180,10 +180,10 @@ class Hear:
             if self.abort is not None:
                 self.abort.check()                       # 答完了才点的停止：也不记
             app.model_ok()
-            items = [{**x, "hush": memory.hushed(vision, x["line"], self.abort)} for x in check(ans, by_id)]
+            items = [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in check(ans, by_id)]
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
-            if self.later and isinstance(e, ModelUnavailable):
+            if self.later:
                 raise
             stopped = self.abort is not None and self.abort.fired      # 断开连接引起的错也算停止
             rec["error"], failed = ("cancelled", Cancelled("cancelled")) if stopped else (error_text(e), e)

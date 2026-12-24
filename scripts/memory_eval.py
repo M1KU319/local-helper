@@ -296,7 +296,7 @@ LEARN_LEAD = [
 def rem(text: str, due: str, origin: str = "asked", repeat: tuple[str, str] | None = None) -> dict:
     """编的一条提醒。repeat：（重复的说法，几点）。"""
     return {"text": text, "due_ms": round(datetime.strptime(due, "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo).timestamp() * 1000),
-            "tz": NOW.tzinfo.key, "origin": origin, "repeat": repeat and when.repeating(*repeat, None, NOW).repeat}
+            "tz": NOW.tzinfo.key, "origin": origin, "status": "active", "fired_ms": None, "repeat": repeat and when.repeating(*repeat, None, NOW).repeat}
 
 
 # 认改动：还能改的（编的）。FIXES 对 REMS，REWORDS（改内容的）对 REWORD_REMS，都是这个对话里的；记下的 MEMS 两边都有。
@@ -314,7 +314,7 @@ FIXES = [
     ("交房租那个提醒不用了，我已经交了", [[("r1", "cancel", None)]]),                       # 说清了是哪一条
     ("报告那个别跟进了", [[("r2", "cancel", None)]]),
     ("交房租的改到下午三点", [[("r1", "retime", "2026-12-10 15:00")]]),
-    ("交水费推到周五上午十点", [[("r3", "retime", "2026-12-11 10:00")]]),
+    ("交水费推到周五上午十点", [[(None, "retime", None)]]),                                 # 原来是周六，这周五还比它早：不动，问他是这周五还是下周五
     ("给王医生打电话改到明天上午", [[("r4", "retime", "2026-12-10 09:00")]]),
     ("房租和水费的提醒都不用了", [[("r1", "cancel", None), ("r3", "cancel", None)]]),
     ("邮件那条不是这个意思，我是说工作邮件", [[("h2", "undo", None)]]),
@@ -808,7 +808,9 @@ def applied(ch: dict, text: str, shown: dict, found: list[dict]) -> tuple | None
     if t["kind"] != REMINDER:
         return ch["target"], "undo", None
     p = t["p"]
-    if not (t["here"] or correct.mentions(text, p["text"])) or correct.rivals(text, ch, shown, found):
+    if not (t["here"] or correct.mentions(text, p["text"])) or correct.rivals(text, ch, shown, found, NOW):
+        return None, ch["action"], None
+    if correct.refused(text, p, ch, [x["p"]["text"] for x in shown.values() if x["kind"] == REMINDER and x is not t]):
         return None, ch["action"], None
     try:
         change, scope, after = correct.change_of(p, ch, correct.part(text, p, ch, found), NOW, rules.clocks([]))

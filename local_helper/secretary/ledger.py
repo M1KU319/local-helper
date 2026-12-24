@@ -28,6 +28,7 @@ MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在
 # 发不发云端的授权（consent.py）都同步
 ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
 SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
+OFFLINE = 60_000              # 见 late
 
 
 def now_ms() -> int:
@@ -36,6 +37,11 @@ def now_ms() -> int:
 
 def ms(t: datetime) -> int:
     return int(t.timestamp() * 1000)
+
+
+def late(said_ms: int, got_ms: int) -> bool:
+    """说完隔了 OFFLINE 以上才收到的话（手机断网时攒着的）：照说的那一刻算。差得不多的不算：几台设备的钟会差几秒。"""
+    return got_ms - said_ms >= OFFLINE
 
 
 # ───────────── 写 ─────────────
@@ -62,6 +68,12 @@ def head(conn: Connection, kind: str, ext_id: str) -> dict | None:
     """App 记录的当前版本（只认入口和 App 写的）。"""
     return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
                         f" AND {TRUSTED_SQL}" + _HEAD, (SOURCE, kind, ext_id)).fetchone()
+
+
+def versions(conn: Connection, kind: str, ext_id: str) -> list[dict]:
+    """App 记录的各个版本，先写的在前（只认入口和 App 写的，彻底删了的不算）。"""
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
+                        f" AND r.erased_by IS NULL AND {TRUSTED_SQL} ORDER BY r.seq", (SOURCE, kind, ext_id)).fetchall()
 
 
 def turn_head(conn: Connection, conversation: str, turn: int) -> dict | None:

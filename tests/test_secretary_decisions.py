@@ -264,19 +264,25 @@ def test_memo_asked_and_heard_are_told_apart(lh, env):
     assert (h["basis"], h["refs"][0]["at_s"], h["prompt"]) == ("self", 6.0, memos.PROMPT_VERSION)
     assert h["why"].startswith("你没说“提醒我”，是我从你 ") and h["why"].endswith("录的口述备忘里听出来的：你说了这个时候要做这件事")
     assert {d["basis"] for d in ds["time"]} == {"said"}
-    (msg,) = proactive(env, "memo")
+    (msg,) = lh.wait(lambda: proactive(env, "memo"))
     assert "去看牙（你没说“提醒我”，我听出来的）" in msg["text"] and "交报告。" in msg["text"]
     # “记下了什么”那条消息下面：从这条备忘定的几处
     assert {d["point"] for d in c.decisions(message_id=msg["message_id"])["decisions"]} == {"remind", "heard", "time"}
     # 听出来的到点照发
     c.reminder(rs["去看牙"]["reminder_id"], due_ms=int(time.time() * 1000) + 300)
     lh.wait(lambda: [p for p in proactive(env, "reminder") if p["reminder_id"] == rs["去看牙"]["reminder_id"]])
-    # 过了点的：一次性的不再到点发，写一条 late
+    # 说的时刻到现在已经过了：一次性的不建（unclear）；重复的从下一次开始，写一条 late
     old = datetime.now().astimezone() - timedelta(days=3)
-    upload_memo(lh, c, ["明天上午十点交水电费"], old)
+    lh.local.answers[MEMO] = {"reminders": [
+        {"type": 2, "what": "交水电费", "when": "明天上午十点", "repeat": None, "until": None},
+        {"type": 2, "what": "浇花", "when": "上午十点", "repeat": "每天", "until": None}]}
+    upload_memo(lh, c, ["明天上午十点交水电费，每天上午十点浇花"], old)
     transcribe_all(lh)
     (late,) = lh.wait(lambda: rows(env, point="late"))
-    assert late["basis"] == "self" and "已经过了，没再到点提醒" in late["chose"] and late["memo"]["seq"] != seq
+    assert late["basis"] == "self" and "照你说的第一次" in late["chose"] and "已经过了，从下一次" in late["chose"]
+    assert late["memo"]["seq"] != seq and late["why"].startswith("你 ") and "录的口述备忘" in late["why"]
+    (u,) = rows(env, point="unclear")
+    assert "交水电费" in u["chose"] and "已经过了，我不替你挪到别的时候" in u["why"]
 
 
 def test_memo_origin_is_decided_by_code():

@@ -53,7 +53,8 @@ from psycopg import Connection
 from .. import sensitive
 from ..projections import errand as work
 from . import AUDIT_CHECK, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
-    VOICE_MEMO, corrections, ledger, when
+    VOICE_MEMO, corrections, ledger, phrase, when
+from .rules import window_text
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
@@ -81,6 +82,12 @@ DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小�
              ("只说了哪天：取上午 9 点", "没说几点，我定了上午 9:00"),
              ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
              ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
+             (phrase.AFTERNOON, "没说上午还是下午，我当成下午"),
+             (phrase.EARLY, "没说上午还是下午，这是要早起、熬夜的事，我当成凌晨"),
+             ("约数：取小的那个", "说的是个约数，我取了小的那个"),
+             ("半个月按 15 天", "半个月我按 15 天算"),
+             ("说的是一段时间：取开始", "说的是一段时间，我定在开始的时候"),
+             ("没有这一天的月份在最后一天", "没有这一天的月份，我定在最后一天"),
              ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
 CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), ("截止是一段日子：取第一天", "（说的是一段日子，取第一天）"),
        ("截止是一段日子：取最后一天", "（说的是一段日子，取最后一天）"), ("截止是一段时长", "（从现在算）"))   # 截止怎么读出来的
@@ -194,10 +201,10 @@ def _time(p: dict, cause: dict) -> dict:
                       refs=[cause], detail=detail, **_on(p))
     if p["repeat"]:
         rep, at, until = (how.get("said") or [None, None, None])[:3]
-        said = (rep or "") + (at or "")
+        said = how.get("whole") or (rep or "") + (at or "")       # whole：照原话接全了的（模型少摘了几个字，asked.judge）
         chose = f"定成{p['repeat']['text']}，下一次 {day_time(due)}"
     else:
-        said, until, chose = how.get("said") or p["when"], None, f"定成 {day_time(due)}"
+        said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due)}"
     quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "")
     note = "".join(text for key, text in CUT if key in rule)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
@@ -248,27 +255,20 @@ def unclear(it: dict, *, conversation_id: str, tz: str, model: str, prompt: str,
     else:
         ref, said, quote = {"kind": MESSAGE, "id": message_id}, "你", "，让云端问你哪天几点"
     return record(UNCLEAR, f"没建提醒「{it['what']}」，先问你", SAID,
-                  f"{said}没说清什么时候（{it['why']}），我不替你定" + quote, by=CODE, conversation_id=conversation_id,
+                  (f"{said}说的{it['why']}，我不替你挪到别的时候" if it.get("gone") else f"{said}没说清什么时候（{it['why']}），我不替你定") + quote, by=CODE, conversation_id=conversation_id,
                   turn=turn, memo=memo, refs=[ref], detail={"what": it["what"], "why": it["why"], "tz": tz},
                   model=model, prompt=prompt)
 
 
-def late(p: dict, first_due: datetime, now: datetime) -> dict:
-    """口述备忘里说的时刻，筛出来时已经过了（memos._reminder）：一次性的明说的、听出来的记成已发；重复的挪到下一次；
-    跟进下次心跳就来问。"""
+def late(p: dict, first_due: datetime, now: datetime, *, message_id: str | None = None, said_ms: int | None = None) -> dict:
+    """说的第一次，看到的时候（now）已经过了（早先录的备忘、手机断网攒着的话）：重复的从下一次开始；跟进下次心跳就来问。
+    message_id、said_ms 同 of_reminder。"""
     zone = when.zone(p["tz"])
-    first = day_time(first_due.astimezone(zone))
-    if p["origin"] == "inferred":
-        chose = "这个时候已经过了，下次心跳就来问"
-    elif p["repeat"]:
-        chose = (f"录的时候说的第一次（{first}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone))} 开始提醒"
-                 if p["status"] == "active" else "已经过了截止的时候，没再排")
-    else:
-        chose = f"录的时候说的 {first} 已经过了，没再到点提醒，只在“记下了什么”里告诉你"
-    return record(LATE, chose, SELF, f"这段口述备忘 {day_time(now.astimezone(zone))} 才转成文字、筛出来，那时已经过了点："
-                  "这是程序的默认做法", by=CODE, refs=[{"kind": VOICE_MEMO, "id": p["memo"]["ext_id"], "seq": p["memo"]["seq"],
-                                                   "at_s": p["memo"].get("at_s")}],
-                  detail={"due_ms": ledger.ms(first_due)}, **_on(p))
+    cause, _, said = _cause(p, message_id, said_ms)
+    chose = "这个时候已经过了，下次心跳就来问" if p["origin"] == "inferred" else (
+        f"照你说的第一次（{day_time(first_due.astimezone(zone))}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone))} 开始提醒")
+    return record(LATE, chose, SELF, f"{said}，{day_time(now.astimezone(zone))} 才看到，那时已经过了点：这是程序的默认做法",
+                  by=CODE, refs=[cause], detail={"due_ms": ledger.ms(first_due)}, **_on(p))
 
 
 def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None, habit: dict | None = None) -> dict:
@@ -278,7 +278,7 @@ def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None
     at = f"{due:%H:%M}" if due.date() == now.date() else f"{due.month} 月 {due.day} 日 {due:%H:%M}"
     rule = f"你的习惯「{habit['line']}」" if habit else None
     if kind == "window":
-        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {limit[0]}–{limit[1]} 点说”的默认规矩")
+        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {window_text(limit)}说”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "hours": list(limit)}
     else:
         chose = "留到下一个允许的时段再说"
@@ -644,7 +644,9 @@ def _fixed(f: dict) -> list[str]:
     lines = [f"看了你是不是在改我之前定的：{BECAUSE_CORRECT[f['because']]}"]
     if f["error"]:
         return lines + ["没能检查（出错了），什么都没改"]
-    if not f["targets"]:
+    if f.get("again") and not f["made"]:
+        return lines + ["刚才没答完的那一轮已经照这句话改过了，没再改一遍"]
+    if not f["targets"] and not f["made"]:
         return lines + ["没有还能改的提醒，这个对话里也没有记下的事，什么都没改"]
     if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]

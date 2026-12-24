@@ -9,6 +9,7 @@
     给 abort（abort.py）：点停止时马上断开。
   · stream(content, schema=…)：同一个请求，边写边出（只有秘书在本机答用，gateway.py）。读半截的 JSON 用 pydantic 自带的 from_json。
   · ping()：极小的聊天请求（1 个 token），让模型别因为空闲被卸载；没加载时它会先加载。
+  · asking(vision, call)：后台为一件事问，没问成的分清是模型断了，还是这一件的事。
 发出去的是原文、截图：直连，不看系统和环境变量里的代理（trust_env=False；httpx 默认连 127.0.0.1 也走代理）。
 """
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 import httpx
 from pydantic_core import from_json
@@ -25,6 +26,7 @@ from .abort import Abort
 from .client import lines, storable
 from .config import Settings
 
+T = TypeVar("T")
 
 THINK_TOKENS = 8192         # 开思考时多给的 token：max_tokens 把思考也算在内
 
@@ -154,6 +156,21 @@ def _parsed(text: str | None, read: Callable[[str], Any] = json.loads) -> dict:
     if not isinstance(ans, dict):
         raise BadAnswer(f"回答不是 JSON 对象：{text[:500]}")
     return storable(ans)
+
+
+def asking(vision, call: Callable[[], T], tries: int = 1) -> T:
+    """后台为一件事问模型（call）。连不上、报错、不收：先发那个极小的请求（ping）。它也不成，是模型断了，或者换了参数什么都不收：抛
+    ModelUnavailable，不算在这一件上。它成了，是这一件的事：抛 Rejected（报错的先当场再问，一共 tries 次）。"""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return call()
+        except Rejected:
+            vision.ping()
+            raise
+        except ModelUnavailable as e:
+            vision.ping()
+            if not left:
+                raise Rejected(str(e)) from e
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

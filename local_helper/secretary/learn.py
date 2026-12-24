@@ -14,10 +14,10 @@
     写一条决定记录（remember）；改一下再记 → 照你改的字记；不是 → 记下你不要，同样的以后不再问。
     记下的习惯随后由后台的本地模型填 values（memory.fill），顺带认它管不管得到程序定的那几样（rules.py）。
 留底：每看完一条更正写一条 audit.learn（ext_id 是更正的编号）：为什么问、没问，模型的草稿、提示词版本、用时。
-本地模型出错：不写留底，往上抛（心跳告诉你），下次心跳再看这一条。
+本地模型出错：不写留底，告诉你，下次心跳再看这一条；别的几条接着看。
 每次问写一条 chat.learn（ext_id 是它自己的编号）：pending（还没发）→ asked（发了，带消息编号）→ yes / edited / no。
 
-每周的数（weekly）：每个星期一第一次心跳，在“秘书”对话里说上周它自己定了几处（分开数：听出来的提醒、跟进、
+每周的数（weekly）：一周过完以后的第一次心跳（平常是星期一早上），在“秘书”对话里说上周它自己定了几处（分开数：听出来的提醒、跟进、
 自己定的时间、压住没说、悄悄标完成、看清单后告诉你的），你改了几处。都是 0 就不发。只数写了决定记录的
 （“没什么要说”是读的时候合成的，不算）。不占每天的条数。留底 audit.weekly（ext_id 是上周的 ISO 周号）。
 """
@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 
 from .. import erase
 from ..gateway import Erased
-from ..vision import BadAnswer, schema
+from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, SERVER, SOURCE, corrections, decisions, ledger, memory, when
 
 AGAIN = timedelta(days=30)          # 同一种改动 30 天里第二次就问
@@ -128,8 +128,8 @@ def asks(c: dict) -> bool:
 
 
 def consider(app, now: datetime) -> int:
-    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。看的时候有记录被彻底删了：停下，没写的
-    下次心跳再看。"""
+    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。一处出错告诉用户，别的接着看；
+    出错的没写留底，下次心跳再看。看的时候有记录被彻底删了：停下，没写的下次心跳照新的看。"""
     vision, made = app.ctx.vision, 0
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
@@ -140,9 +140,14 @@ def consider(app, now: datetime) -> int:
                       key=lambda r: r["payload"]["created_ms"])
     for r in todo:
         try:
-            made += _one(app, vision, r, since)
+            made += app.asking(lambda: _one(app, vision, r, since))
         except Erased:
             break
+        except ModelUnavailable as e:
+            app.model_failed(e)
+            break                                    # 连不上：剩下的留到下次
+        except Exception as e:  # noqa: BLE001 —— 这一处出错告诉用户
+            app.job_error("learn", "看你改的一处要不要问", e)
     return made
 
 
@@ -173,7 +178,6 @@ def _one(app, vision, r: dict, since: int) -> int:
     else:
         declined = [x["line"] for x in learns if x["status"] == "no"]
         rec.update(model=vision.model, prompt=PROMPT_VERSION)
-        # 出错往上抛（心跳告诉你）：没写留底，这条下次心跳再看
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(
             d, c, (prev_d, prev["payload"]) if prev and prev_d else None, declined)}], 512, schema=SCHEMA, think=THINK)
         app.model_ok()
@@ -261,9 +265,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
 # ───────────── 每周的数 ─────────────
 
 def weekly(app, now: datetime) -> bool:
-    """星期一：上周的数，没说过就说（都是 0 只写留底）。返回这次发没发。"""
-    if now.weekday() != 0:
-        return False
+    """上周的数，没说过就说（都是 0 只写留底）：平常是星期一说，那天没开着的，哪天开了哪天说。返回这次发没发。"""
     end = decisions.week_start(now)
     start = end - timedelta(days=7)
     key = f"{start:%G-W%V}"

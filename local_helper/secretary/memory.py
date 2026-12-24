@@ -58,7 +58,7 @@ from .. import handfile, sensitive
 from ..blobstore import BlobStore
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import normalize
-from ..vision import BadAnswer, schema
+from ..vision import BadAnswer, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, ledger, rules
 
 log = logging.getLogger("local_helper.secretary")
@@ -533,12 +533,12 @@ def sync(files: Files) -> None:
 
 # ───────────── 有没有别往外说的意思 ─────────────
 
-def hushed(vision, line: str, abort=None) -> bool:
-    """这一句里有没有别往外说的意思。词认得出的（says_out）就是有；别的问本机模型（sensitive.hush），回答不成样子也当有。"""
+def hushed(line: str, ask: Callable[[], bool]) -> bool:
+    """这一句里有没有别往外说的意思。词认得出的（says_out）就是有；别的问本机模型（ask：sensitive.hush），回答不成样子、不收这一句也当有。"""
     if sensitive.says_out(line):
         return True
     try:
-        return sensitive.hush(vision, line, abort)
+        return ask()
     except BadAnswer as e:
         log.warning("记住的一条：%s", e)
         return True
@@ -546,12 +546,12 @@ def hushed(vision, line: str, abort=None) -> bool:
 
 def heed(files: Files, vision) -> None:
     """在用、还没看过的条目，一条一条看（hushed），记在这一条的 hush 上。有：它说的那几类停下来，写它以后他又亲手打开的不动。
-    连不上就抛出去（没看过的照旧不发）。
+    连不上就抛出去（没看过的照旧不发）；别的都问得成、只有问这一条才出错的（asking）当有，不挡着别的。
     问的时候不拿着锁；问完拿着锁再看，还是这一句、还没人记过就写（这一会儿填上了 values 不要紧）。"""
     with files.pool.connection() as conn:
         todo = [e for e in active(conn) if e.get("hush") is None]
     for e in todo:
-        says = hushed(vision, e["line"])
+        says = hushed(e["line"], lambda: asking(vision, lambda: sensitive.hush(vision, e["line"]), TRIES))
         with locked(files.pool) as conn, writing(conn):
             now = head(conn, e["kind"], e["id"])
             if now and (now["line"], now["status"], now.get("hush")) == (e["line"], "active", None):
@@ -604,7 +604,7 @@ def check_values(raw, line: str) -> list[dict] | None:
 def fill(files: Files, vision) -> list[dict]:
     """在用的条目：先看有没有别往外说的意思（heed）；values 还没填的，每一种问本地模型一次，填上的写一版（cause fill）。习惯顺带认 rule（rules.py），
     认出来的换掉管着同一样的旧习惯。连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。
-    没填上的（回答不成样子、漏了这一条）记一次 tries；没填上过的下次单独问，免得一条坏的连累别的。返回这一次满了 TRIES 次、不再填的。
+    没填上的（回答不成样子、漏了这一条、别的都问得成只有问它才出错）记一次 tries；没填上过的下次单独问，免得一条坏的连累别的。返回这一次满了 TRIES 次、不再填的。
     问的时候不拿着 MEMORY_LOCK（一次能问几分钟，App 那一页要拿它）；问完拿着锁再认一遍这一条没变过才写。
     同一个进程里一次只有一个在填：后来的等前面的填完，剩下没填的才问。"""
     with _FILLING:
@@ -625,9 +625,9 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
     template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
                                else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
     try:
-        ans, _, _ = vision.ask([{"type": "text", "text": template.format(
+        ans, _, _ = asking(vision, lambda: vision.ask([{"type": "text", "text": template.format(
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
-            types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK)
+            types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK))
         if not isinstance(got := ans.get("lines"), list):
             raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
     except BadAnswer as e:
