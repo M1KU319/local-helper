@@ -753,7 +753,7 @@ async function strike(h, spot, now, landed = () => {}) {
     const said = String(e?.message ?? e), [, over] = OVER.exec(said.split(TRY).at(-1)) ?? [];
     if (DONE.test(said)) { landed(); return true; }                 // 点上了，等新的一页等过了时限
     if (missed(said) && said.includes('not attached')) throw new Off('没做：没点上，这一样东西已经不在网页上了。先 look 看现在的页面。');
-    if (missed(said)) { now.note('missed'); throw new Error(`没做：没点上（${over ? `上面盖着别的东西：${whole(over, 200)}` : /is not enabled/.test(said) ? '它是灰的，点不了' : /is not visible/.test(said) ? '网页上看不见它' : whole(said.split('\n')[0], 200)}）。先 look 看现在的页面。`); }
+    if (missed(said)) { now.note('missed'); throw new Error(`没做：没点上（${over ? `上面盖着别的东西：「${whole(over, 200)}」` : /is not enabled/.test(said) ? '它是灰的，点不了' : /is not visible/.test(said) ? '网页上看不见它' : `「${whole(said.split('\n')[0], 200)}」`}）。先 look 看现在的页面。`); }
     return false;
   }
 }
@@ -799,7 +799,7 @@ async function fill(args, now) {
   const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   if (i.type === 'password') throw new Error('没做：密码格用 password 填。');
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');
-  if (i.options && !i.options.includes(value.trim())) throw new Error(`没做：没有「${value}」这一项。有这些：${i.options.slice(0, 60).join('、')}${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
+  if (i.options && !i.options.includes(value.trim())) throw new Error(`没做：没有「${value}」这一项。有这些：「${i.options.slice(0, 60).join('」「')}」${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
   if (i.readonly && !pick) throw new Error('没做：这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   const f = { id: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value, was, read: null, call: g.input, t: 0 };
   const landed = () => { f.t = Date.now(); if (!state.filled.includes(f)) state.filled.push(f); save(); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
@@ -1041,7 +1041,7 @@ async function upload(args, now) {
   if (bad) return `不知道：${to}，网页上写着「${whole(bad, 200)}」，看着没传上，别当成传好了${news(before, g.input.ref)}`;
   if (!fine && (coming || waiting())) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
   add('did.jsonl', { pass: g.pass, path: file, bytes: stat.size, sha256: createHash('sha256').update(buffer).digest('hex'), shown: shown && whole(shown, 200) });
-  return `做了：${to}。${shown ? `网页上现在显示：${whole(shown, 200)}` : '网页上没看到这个文件名，别当成传好了'}${news(before, g.input.ref)}`;
+  return `做了：${to}。${shown ? `网页上现在显示：「${whole(shown, 200)}」` : '网页上没看到这个文件名，别当成传好了'}${news(before, g.input.ref)}`;
 }
 
 async function password(args, now) {
