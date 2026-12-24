@@ -153,8 +153,8 @@ class _Seen:
 
 _USUAL = re.compile("以后|往后|今后|固定|一直|平时|通常")             # 「以后周六都十点」：没说「每」，说的也可能是每周六
 # 接着上回说的那一条：「五点半再提醒我出门」；前一截整截都是的（「再加一个，」「还有两件，」「最后一条：」）；英文在原话里找（norm 以后没有空格，too 会认到 tooth 里去）
-_MORE = re.compile("再(?!说)|还有?(?!是)|也|然后|接着|另|顺便|顺带|之后|随后")
-_ONE_MORE = re.compile("(?:那|嗯|哦|对了|好的?|行|ok|帮我|给我|替我|麻烦你?|请){0,4}(?:再|还|另外?|也|然后|接着|顺便|顺带|之后|随后|完了|完事|最后|下|第)(?:再|还|帮我|给我|替我|麻烦你?){0,3}(?:有|加|来|设|建|定|记|添|弄|补|要)?"
+_MORE = re.compile("再(?!说)|还有?(?!是)|也|然后|接着|另|顺便|顺带|之后|随后|并且|以及|同时|此外|外加")
+_ONE_MORE = re.compile("(?:那|嗯|哦|对了|好的?|行|ok|帮我|给我|替我|麻烦你?|请){0,4}(?:再|还|另外?|也|然后|接着|顺便|顺带|之后|随后|并且|以及|同时|此外|外加|完了|完事|最后|下|第)(?:再|还|帮我|给我|替我|麻烦你?){0,3}(?:有|加|来|设|建|定|记|添|弄|补|要)?"
                        "[一二两三四五六七八九十几俩0-9]{0,2}[个条件样]?(?:新的?)?(?:提醒|事情?|闹钟)?[吧啊呢哈哦]?")
 _MORE_EN = re.compile(r"(?i)\b(?:also|again|then|too|as well|additionally|in addition|besides|after that|afterwards|plus|next(?=\s*[,:])|another(?=\s+(?:one|reminder|alarm|thing|task)\b|\s*[,:])|"
                       r"(?:one|two|three|some|a few|a couple)\s+more)\b|\A\W*(?:(?:oh|ok|okay|well|so|yes|yeah)\W+)?and\b")
@@ -202,7 +202,7 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
     只说了几点的一件（没说哪天、多久以后、多久一次），前面说过哪天的，跟着前面走：
       · 同一句里（到 。？！、换行为止）排在它前面、离它最近的那一件说的那天；那一件是重复的，它也照那样重复；
       · 说不准是哪一天的：同一句里前面说的不止一天、最近的那一天又没说几点（「明天九点交表，后天开会，八点提醒我」）；最近的那天是截止；隔了
-        句号、换行（也可能是今天）；前面那天说的是别的事（「明天有客人来，晚上八点提醒我买菜」），模型说是那天的也一样；模型自己补的日子
+        句号、换行（也可能是今天）；前面单独一句只说了哪天（「什么时候交？明天。九点提醒我交表」，Talk.alone）；前面那天说的是别的事（「明天有客人来，晚上八点提醒我买菜」），模型说是那天的也一样；模型自己补的日子
         （「明天」「每周三」，原话里只在别的一件那里说过的）和这样接的不一样；同一天，可不知道是上午还是晚上（_another_part）。
     前面那天不是哪一件的时间，也算它的（mine_too）：紧挨着的；「明天三件事：」「明天提醒我九点交表，十一点开会」，给后面几件一起说的；同一小句里
     说着这一件的（「明天要交表，九点提醒我」）；「明天要九点交表、十一点开会」，和一件的钟点在同一小句里、模型也说是那天的。
@@ -343,8 +343,11 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
         if more == n and not told and not loose and last == UNSAID:
             out[i] = {**it, "undated": True}, []
             continue
-        also = Day(_date(last)) if more == n and not told and not loose else None
-        if len(items) == 1 and (before or not given) and not also:      # 只有一件：日子由 judge 去接
+        # 前面单独一句只说了哪天（打头的一句管不到这里的也算），那以后没再说过哪天
+        alone = [_Spot(w.a, m, Day(w.said), _dates([w])) for w in x.ws if w.a in x.alone | x.heads and max([0, *(k.a for k in told)]) <= w.a < a and (m := x.parts[x.part(w.a)][2]) != n
+                 and not named[w.a] and not used[w.a] and not (w.kind == "D" and w.v[0].options and w.v[0].options[0] < base)]
+        also = Day(_date(last)) if more == n and not told and not loose and not alone else None
+        if len(items) == 1 and not also and not alone and (before[-1].a not in x.heads if before else not given):      # 只有一件：日子由 judge 去接
             continue
         whole = sorted([*before, *loose], key=lambda k: k.a)
         each_day = list({k.dates: k for k in whole}.values())
@@ -356,6 +359,8 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
             reads = [k.day for k in each_day]
         elif loose:
             reads = [Day(), loose[0].day]
+        elif alone:
+            near, reads = alone[-1], [Day(), *{k.dates: k.day for k in alone if k.n == alone[-1].n}.values()]
         elif told:
             near, reads = told[-1], [Day(), told[-1].day]
         else:
