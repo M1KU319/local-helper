@@ -1429,6 +1429,8 @@ LACKING = "资料没查全：有的时候、有的来源没查到、没放进来
 LEFT = "- 查到的资料里有 {n} 条没放进来：他没让发云端。回答要是正好缺这几条，就说有 {n} 条没放进来、这里看不到，不要说没有。"
 
 
+# 要发的那一条里几段的标题。认私事照它们分哪一段是哪儿来的（sensitive.units），彻底删除照它们找行（scrub）
+MATERIALS_HEAD = "\n\n查到的资料：\n"
 NOTE = "\n\n本机备注（他电脑上的程序写的，不是他说的）：\n"
 FACTS_HEAD = "\n\n关于他的事（他自己在电脑上记下的）：\n"
 HABITS_HEAD = "\n\n他的习惯（他要你照着办的）：\n"
@@ -1436,7 +1438,7 @@ HABITS_HEAD = "\n\n他的习惯（他要你照着办的）：\n"
 
 def user_message(question: str, materials: list[str], note: str | None = None, facts: list[str] = (),
                  habits: list[str] = ()) -> str:
-    out = f"{question}\n\n查到的资料：\n" + ("\n".join(f"- {m}" for m in materials) or "（没有）")
+    out = question + MATERIALS_HEAD + ("\n".join(f"- {m}" for m in materials) or "（没有）")
     if facts:
         out += FACTS_HEAD + "\n".join(f"- {x}" for x in facts)
     if habits:
@@ -1671,8 +1673,7 @@ def sensitive_line(sens: dict | None) -> str:
         head = "没认出他本人的私事"
     else:
         head = "认出的私事：" + "、".join(
-            f"{sensitive.TOPICS[k]}（" + "、".join(x["what"] for x in sens["items"] if x["topic"] == k and x["his"]) + "）"
-            for k in sens["found"])
+            f"{sensitive.TOPICS[k]}（{sensitive.said(sens, k, [])}）" for k in sens["found"])
     rule = "；".join(f"{sensitive.TOPICS[k]}{'发' if r['send'] else '不发'}（{r['why']}）" for k, r in sens["rules"].items())
     act = ("发给云端" if sens["action"] == "cloud" else
            "只在本机答，答完问他发不发：" + sensitive.names(sens["ask"]) if sens["ask"] else "只在本机答")
@@ -2173,7 +2174,7 @@ class Gateway:
             rec.pop("sensitive", None)
             return False
         his = {x["topic"] for x in items if x["his"]}
-        items = items + [{"what": sensitive.PAST, "topic": k, "whose": "他本人", "his": True} for k in past if k not in his and consent.shut([k], grants)]
+        items = items + [{"what": sensitive.PAST, "topic": k, "his": True} for k in past if k not in his and consent.shut([k], grants)]
         rec["sensitive"] = {"prompt": sensitive.VERSION, "items": items, **sensitive.decide(items, grants)}
         rec["outgoing"] = cleared(conn, here[0], rec["outgoing"], [*rec["sensitive"]["found"], *past], grants, here)
         return rec["sensitive"]["action"] == "cloud"
