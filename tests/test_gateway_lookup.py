@@ -594,6 +594,20 @@ def test_only_a_plain_wrong_name_is_put_right(answer, right):
     assert gateway.fix_said(answer, _TALK) == right
 
 
+@pytest.mark.parametrize("answer", [
+    "王芳 18:30 回：同意李雷说的「旧表先留十四天再删」", "18:30 王芳同意李雷说的「旧表先留十四天再删」", "王芳说「旧表先留十四天再删」是李雷定的", "王芳 18:30 说「旧表先留十四天再删」，这句是李雷写的",
+    "如果王芳说「旧表先留十四天再删」就好了", "你可以 18:12 说「好，就这么办」", "建议王芳 18:30 说「旧表先留十四天再删」"])
+def test_somebody_telling_what_another_said_is_not_put_right(answer):
+    """钟点是转述的人的、后面写着是谁定的、还没说（出主意）：本来就对，一个字不动。"""
+    assert gateway.fix_said(answer, _TALK) == answer
+
+
+def test_the_time_is_put_right_when_only_one_is_named():
+    for wrong, right in (("18:30 李雷说「旧表先留十四天再删」", "18:12 李雷说「旧表先留十四天再删」"), ("李雷 18:30 跟王芳说「旧表先留十四天再删」", "李雷 18:12 跟王芳说「旧表先留十四天再删」"),
+                         ("王芳 18:12 说「好，就这么办」，李雷 18:30 说「旧表先留十四天再删」", "王芳 18:30 说「好，就这么办」，李雷 18:12 说「旧表先留十四天再删」")):
+        assert gateway.fix_said(wrong, _TALK) == right
+
+
 @pytest.mark.parametrize("answer, source, right", [
     ("爸说「12 月 8 日（周三）见」", "[1] 12-07 周一 10:00 消息｜WeChat｜家人：爸：12 月 8 日（周三）见", None),               # 他原话里就写错了：引的话不动
     ("锅炉是 12 月 8 日（周一）修的", "[1] 2025-12-08 周一 10:00 消息｜WeChat｜老宋：老宋：锅炉修好了", None),                    # 去年的那天真是周一
