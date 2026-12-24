@@ -79,7 +79,7 @@ def test_every_pattern_put_together_on_the_spot_answers_at_once(monkeypatch):
     assert not (bad := {k: repr(t[:40]) for k in sorted(built()) if (t := every.slow(seen[k]) or every.drags(seen[k]))}), bad
 
 
-RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改到四点，", "看牙取消？", "明天", "提醒我", "如果", "\n", "那天", "不过，", "天热，", "我妈去取，", "就", "都", "两条", "看", "不是", "除", "都取消，", "no need "]
+RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改到四点，", "看牙取消？", "明天", "提醒我", "如果", "\n", "那天", "不过，", "天热，", "我妈去取，", "就", "都", "两条", "看", "不是", "除", "都取消，", "no need ", "also ", "再加一个，"]
 
 
 @pytest.mark.parametrize("run", RUNS)

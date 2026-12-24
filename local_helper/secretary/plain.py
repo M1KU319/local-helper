@@ -398,6 +398,8 @@ def _dropped(x: str, line: str, action: str, base: date, repeated: bool) -> bool
             i += 1
             continue
         long = max((m.end() for p in ways if (m := p.match(y, i))), default=0)
+        if y.startswith("好了", i) and "#" in y[:i] and only and not told:      # 「看牙好了」：是「那就看牙吧」，还是牙好了，说不准
+            return False
         m = _MILD.match(y, i)
         if long < (m.end() if m else i + 1):
             if not m and y[i] not in noun:                    # 「看牙牙不疼了」

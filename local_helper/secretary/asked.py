@@ -153,7 +153,13 @@ class _Seen:
 
 _LIST = re.compile("(?:我|一共|总共|就|还){0,2}(?:有|要|得)?(?:这|那)?(?:几|好几|两|[0-9]|[一二三四五六七八九十])[件个](?:要[办做]的)?事情?(?:要提醒我?|提醒我)?|的?(?:安排|计划|日程|行程|待办)(?:是|有|如下)?")
 _USUAL = re.compile("以后|往后|今后|固定|一直|平时|通常")             # 「以后周六都十点」：没说「每」，说的也可能是每周六
-_MORE = re.compile("再(?!说)|还有?(?!是)|也|然后|接着|另外")                      # 「五点半再提醒我出门」：接着上回说的那一条
+# 接着上回说的那一条：「五点半再提醒我出门」；前一截整截都是的（「再加一个，」「还有两件，」「最后一条：」）；英文在原话里找（norm 以后没有空格，too 会认到 tooth 里去）
+_MORE = re.compile("再(?!说)|还有?(?!是)|也|然后|接着|另|顺便|顺带|之后|随后")
+_ONE_MORE = re.compile("(?:那|嗯|哦|对了|好的?|行|ok|帮我|给我|替我|麻烦你?|请){0,4}(?:再|还|另外?|也|然后|接着|顺便|顺带|之后|随后|完了|完事|最后|下|第)(?:再|还|帮我|给我|替我|麻烦你?){0,3}(?:有|加|来|设|建|定|记|添|弄|补|要)?"
+                       "[一二两三四五六七八九十几俩0-9]{0,2}[个条件样]?(?:新的?)?(?:提醒|事情?|闹钟)?[吧啊呢哈哦]?")
+_MORE_EN = re.compile(r"(?i)\b(?:also|again|then|too|as well|additionally|in addition|besides|after that|afterwards|plus|next(?=\s*[,:])|another(?=\s+(?:one|reminder|alarm|thing|task)\b|\s*[,:])|"
+                      r"(?:one|two|three|some|a few|a couple)\s+more)\b|\A\W*(?:(?:oh|ok|okay|well|so|yes|yeah)\W+)?and\b")
+_ONE_MORE_EN = re.compile("(?:oh|okay|ok|well|so|yes|yeah|and|also|then|next|again|plus|additionally|inaddition|besides|afterthat|afterwards|just|please|another|one|two|three|some|afew|acouple|more|things?|tasks?|reminders?|alarms?|set|add|for|me|a){1,8}")
 UNSAID = "没说清是哪天"
 _THAT = re.compile("那一?天|当天|到时")                      # 「那天下午三点」：说的是哪天，程序不知道
 _AFTER = re.compile("(?:然后|接着|随后|之后|完了|再)[^,]{0,3}$")      # 「然后两小时后」：从哪一刻算
@@ -182,6 +188,16 @@ def _once(it: dict, base: date) -> dict:
     return {**it, "repeat": None, "when": at if rep in at else rep + at}
 
 
+def _in_english(text: str) -> list[int]:
+    """话里英文的 also、again、one more（_MORE_EN）最后一个字母在 Talk.t 的哪儿：一截一截量过去。"""
+    out, at, end = [], 0, 0
+    for m in _MORE_EN.finditer(text):
+        at += len(phrase.lined("x" + text[end:m.end()])) - 1 if end else len(phrase.lined(text[:m.end()]))
+        out.append(at - 1)
+        end = m.end()
+    return out
+
+
 def following(items: list[dict], text: str, now: datetime, clocks: dict | None = None, last: date | str | None = None) -> list[tuple[dict, list[Day]]]:
     """一段话里摘出的几件 → [(那一件，它的几种读法)]：空的，照它自己说的算；一种，照它算；两种以上（Day），由 judge 去算，算出来不一样就问。
     只说了几点的一件（没说哪天、多久以后、多久一次），前面说过哪天的，跟着前面走：
@@ -196,7 +212,7 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
       · 「周日」「2 号」，从现在往后找的，和从前面那一件说全了的那天往后找的，不是同一天；
       · 没说「每」的「周六」，同一句里别的一件是重复的，或者说了「以后」「都」；
       · 「再过两小时」跟在一件后面：从现在算，还是从那一件算。
-    last：这个对话里上回说的提醒是哪天的（last_day）。话里没说过哪天、带着「再、还、也、然后、接着」的（「五点半再提醒我出门」），是那天还是今天，也
+    last：这个对话里上回说的提醒是哪天的（last_day）。话里没说过哪天、接着上回说的（goes_on：「五点半再提醒我出门」「再加一个，」「also」），是那天还是今天，也
     说不准；上回那条自己就没说清是哪天（UNSAID）：不知道是哪天的（undated）。"""
     base = now.date()
     x, was = phrase.Talk(text, base), items
@@ -241,6 +257,16 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
             ws = _read(items[i], d, said, now, clocks)
             return [w.due for w in ws] if all(w.due for w in ws) else []
         return []
+    more_en = _in_english(text)
+
+    def goes_on(a: int) -> bool:
+        """钟点在 a 的这一件，是不是接着上回说的。要做的事里的字、中文「提醒我」后面的字（「提醒我再打一次电话」「提醒我也买一份」）不算。"""
+        k = x.part(a)
+        (c, d, _), before = x.parts[k], x.parts[k - 1][:2] if k else (0, 0)
+        verb = plain.REMIND.search(x.t, c, d)
+        return any(not named[m.start()] and not (verb and verb.end() <= m.start()) for m in _MORE.finditer(x.t, c, d)) or any(
+            c <= p < d and not named[p] for p in more_en) or bool(k) and bool(_ONE_MORE.fullmatch(x.t, *before) or any(
+                before[0] <= p < before[1] for p in more_en) and _ONE_MORE_EN.fullmatch(x.t, *before))
     early = [(a, b) for a, b, *_ in phrase.leads(x)]
     seen: list[_Seen] = []                                    # 前面几件，照话里的先后
 
@@ -307,9 +333,7 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
         if given and any(_usual(x, k.a, was[i]) and k.dates == _dates(phrase.words(given, base)) for k in before):      # 「以后周六都十点提醒我洗车」
             out[i] = {**it, "when": said}, [Day(given), Day("", _each(phrase.words(given, base)), it["until"])]
             continue
-        here = x.part(a)
-        if last and (last == UNSAID or last > base) and (any(not named[m.start()] for m in _MORE.finditer(x.t, *x.parts[here][:2]))
-                                                         or here and _MORE.fullmatch(x.t, *x.parts[here - 1][:2])):
+        if last and (last == UNSAID or last > base) and goes_on(a):
             more = n
         if more == n and not told and not loose and last == UNSAID:
             out[i] = {**it, "undated": True}, []
@@ -719,10 +743,10 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
 
 
 def last_day(conn, conversation: str, turn: int, now: datetime) -> date | str | None:
-    """这个对话里、这一轮以前，最近一次说的提醒（建了、没说清问了他、说到要改）是哪天的。它自己没说清是哪天（「那天下午三点」）：再往前一次的那天，也没有
+    """这个对话里、这一轮以前（往回二十轮），最近一次说的提醒（建了、没说清问了他、说到要改）是哪天的。它自己没说清是哪天（「那天下午三点」）：再往前一次的那天，也没有
     就是 UNSAID。是重复的、没说过提醒：None。"""
     base, unsaid = now.date(), None
-    for n in range(turn - 1, 0, -1):
+    for n in range(turn - 1, max(turn - 21, 0), -1):
         asked, fixed = (h and h["payload"] for h in (ledger.head(conn, k, f"{conversation}/{n}") for k in (AUDIT_ASKED, AUDIT_CORRECT)))
         if asked and (left := asked["pending_out"]):
             said = phrase.norm(left[-1]["when"] or "")
@@ -818,7 +842,7 @@ class Screen:
             old = [p for p in again.built(conn, self.conv, turns) if again.coming(p)]
             before = "\n".join(q["payload"]["text"] for n in sorted({n for p in self.pending for n in p["turns"]})
                                if (q := ledger.question(conn, self.conv, n)) is not None)
-            last = last_day(conn, self.conv, self.turn, now) if _MORE.search(self.text) else None
+            last = last_day(conn, self.conv, self.turn, now)
         mh = memory.for_model(hs)
         given, version = memory.offered(mh), "+".join(
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([FIXED_VERSION] if fixed else [])])
