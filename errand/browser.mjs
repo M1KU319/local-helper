@@ -1088,6 +1088,12 @@ function ask(args, { signal }) {                                     // 不动�
     (e, out, err) => (e ? no(new Error(`没做：${err.trim() || e.message}`)) : ok(out.trim()))));
 }
 
+// 查办完了没有：gate.py 照记录查，这里只把它打算说的话递过去。他按了停就停掉
+function check({ say }, { signal }) {                                 // 不动网页，不排队
+  return new Promise((ok, no) => execFile('../.venv/bin/python', ['gate.py', 'check'], { signal, maxBuffer: 2 ** 26 },
+    (e, out, err) => (e ? no(new Error(`没查成，程序出错了：${err.trim().split('\n').at(-1) || e.message}。照实告诉用户没查成。`)) : ok(out.trim()))).stdin.end(say));
+}
+
 // 开一个新标签页。Chrome 一个窗口都没开着的：让系统开一个，再来一次
 async function blank(url, { step }) {
   try { return await step(browser.tabs.new()); } catch (e) {
@@ -1143,6 +1149,7 @@ tool('answer', '点网页弹出来的框（alert、confirm、prompt、要离开�
 tool('run', '在这台 Mac 上跑一条命令（zsh，在用户的主目录里）：看文件、找东西、改文件、装软件都行。没有终端，问不了话：要确认的加 -y，要管理员权限的写 sudo -A。删文件用 /usr/bin/trash。', {
   command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).max(600).optional().describe('最多等几秒，不填是 60。到点没跑完的接着跑，后来用 output 看') }, inTurn(run));
 tool('output', '看一条命令从上次以后又打了什么、跑完了没有、退出码是多少。命令没跑完的，过一会儿用它看，不用 run 去 tail。', { n: z.union([z.number(), z.string()]).describe('第几条命令，run 的回话里写着'), wait: z.number().int().min(0).max(600).optional().describe('最多等几秒，跑完了就不等；不填是 10') }, output);
+tool('check', '查办完了没有。动过手的，要对用户说最后那段话以前先叫它：程序照记录逐条查他要的办到了没有、你要说的话有没有依据，告诉你差什么。要等一两分钟。', { say: z.string().min(1).describe('你打算对用户说的整段话，一个字不少') }, check);
 if (process.env.LOCAL_HELPER_AGY) tool('ask_expert', '遇到难题问 Gemini：官方规定怎么理解、该选哪一类、网页报的错是什么意思、要写一段长的正式的话。名字号码由程序换成代号再发，回答里换回来。要等几分钟。', {
   question: z.string().min(1).describe('问话。Gemini 看不见网页，也不知道前面说过什么：把网页上的原话、有哪几个选项、你拿不准什么都写进去。背景只写用户说过的、资料里查到的，照原来的说法写，不推断、不补细节；答这个问题要用到、用户却没说过的，写「没说过，不知道」。程序叫你只写编号时，写 g1 这样的编号'),
 }, ask);

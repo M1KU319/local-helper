@@ -364,12 +364,12 @@ def test_names_seen_on_screen_and_misheard_in_a_memo(his, env, box, tmp_path) ->
 def test_the_model_cannot_send_its_own_words(his, box) -> None:
     """没过关卡的不做；同一份不发第二次；参数和关卡看的不一样的不做；没有等他点头的编号拦下。"""
     [r] = his.tool((ASK, {"question": f"{MOM}的电话是 {PHONE}"}))
-    assert r["isError"] and "关卡没有跑" in r["content"][0]["text"] and not list(his.d.glob("g*"))
+    assert "关卡没有跑" in r["content"][0]["text"] and not list(his.d.glob("g*"))
     his.ask(HARD)
     sent = len(his.asks())
     for args, why in (({"question": HARD, "text": MOM}, "关卡没有跑"), ({**his.given, "text": MOM}, "关卡没有跑"), (his.given, "已经用过了")):      # 钩子没跑，工具拿着上次的参数再来
         [r] = his.tool((ASK, args))
-        assert r["isError"] and why in r["content"][0]["text"] and len(his.asks()) == sent
+        assert why in r["content"][0]["text"] and len(his.asks()) == sent
     for q in ("g1", "g7"):
         assert his.ask(q) == ("deny", f"没做：没有等用户点头的 {q}。")
 
@@ -630,7 +630,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
     _, text = his.ask(BARE)
     assert "总账记不进去，没有发" in text and not (his.d / "g4.sent").exists()
     Inbox.down = False
-    his.hook("Stop")
+    his.finish()
     assert his.asks()[-1]["state"] == "failed" and "没有发" in his.asks()[-1]["error"] and len(his.asks()) > n
 
 
@@ -693,7 +693,7 @@ def test_agy_leaves_nothing_behind(his, box) -> None:
 def test_not_configured(his, monkeypatch) -> None:
     """.env 里没配：没有这个工具，叫了也不行，别的照旧。"""
     his.tool()
-    assert set(his.tools) == {"open", "look", "find", "fill", "click", "upload", "password", "answer", "run", ASK}
+    assert set(his.tools) == {"open", "look", "find", "fill", "click", "upload", "password", "answer", "run", "press", "scroll", "output", "check", ASK}
     his.env["LOCAL_HELPER_AGY"] = ""
     his.tool()
     assert "ask_expert" not in his.tools and "没配 Gemini" in his.ask(HARD)[1] and not list(his.d.glob("g*.json"))

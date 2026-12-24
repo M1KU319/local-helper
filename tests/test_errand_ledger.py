@@ -138,7 +138,7 @@ def do_it(lh: Lh, *, close: bool = True, pay: bool = False) -> Run:
     at(run, "提交成功", text=DONE)
     run.post("mcp__errand__click", {"ref": "e1"}, f"t{run.n}", f"做了：点了「提交申请」。现在的页面：\n网址：https://{SITE}/done\n标题：签证申请\n{DONE}")
     if close:
-        run.hook("Stop")
+        run.finish()
         run.hook("SessionEnd", reason="prompt_input_exit")
     return run
 
@@ -176,7 +176,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
 
     # 记下的事：写进 noted.txt（状态行和这一轮末尾显示），这一轮末尾说一遍
     assert (run.d / "noted.txt").read_text() == "妈妈叫陈桂芳（关于你）\n"
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.startswith("办完了") and say.endswith("\n这一轮记下了 1 条：妈妈叫陈桂芳（关于你）")
     [fact] = rows(lh, "chat.fact")
     assert (fact["payload"]["origin"]["errand"], fact["payload"]["said_in"]) == ({"id": RUN, "step": f"{RUN}/s2"}, None)
@@ -240,7 +240,7 @@ def test_the_hour_is_the_one_where_he_was(lh):
     folder.mkdir(parents=True)
     run = Run(folder, f"填 https://{SITE}/ ，护照号码 EA1234567")
     run.env["TZ"] = "Asia/Tokyo"
-    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    run.finish("你有没有犯罪记录？")
     run.hook("UserPromptSubmit", prompt="没有", submitted_prompt="没有", prompt_id="s########1")
     run.put("e1", T, "有无犯罪记录").filled("e1", "没有", "said", "没有")
     read_all(lh)
@@ -311,7 +311,7 @@ def test_what_gemini_was_asked(lh, env):
                                        {"state": "done", "sent": True, "answer_raw": "<人物1>邀请的选探亲。", "answer": "陈桂芳邀请的选探亲。", "took_ms": 4000}])
     ask_gemini(run, 2, "陈桂芳的签证怎么写？", [{"state": "asking", **out("<人物1>的签证怎么写?"), "sensitive": mine}, {"state": "refused", "answered": "别发"}])
     ask_gemini(run, 3, "会计算哪一类？", [{"state": "failed", "error": "本机模型连不上，换不了代号"}])
-    run.hook("Stop")
+    run.finish()
     run.hook("SessionEnd", reason="prompt_input_exit")
     lh.wait(lambda: sum(r["payload"]["point"] == "gemini" for r in rows(lh, "chat.decision")) == 3)
     read_all(lh)
@@ -723,9 +723,8 @@ def test_he_took_back_a_tick_it_made(lh):
 
 
 def test_what_it_said_at_the_end(lh):
-    """它每一轮末尾说的话进检索：没找到依据的几句标出来；退回去重说的那一版不放。"""
-    said = {"session": "s", "turn": 0, "unfounded": [], "redo": False}
-    put_in(lh, said | {"reply": "都办好了，也发了邮件。", "redo": True}, said | {"reply": "表交上去了，邮件没有发。\n这个网站不能退款。", "unfounded": [{"claim": "这个网站不能退款", "why": "网页上没有这句"}]}, kind="errand.reply", at="a")
+    """它每一轮末尾说的话进检索：没找到依据的几句标出来。"""
+    put_in(lh, {"session": "s", "turn": 0, "told": "", "reply": "表交上去了，邮件没有发。\n这个网站不能退款。", "unfounded": [{"claim": "这个网站不能退款", "why": "网页上没有这句"}]}, kind="errand.reply", at="a")
     assert body(lh) == "办事\n它说的：\n表交上去了，邮件没有发。\n这个网站不能退款。\n（没找到依据：「这个网站不能退款」，网页上没有这句）"
     assert not rows(lh, "chat.decision")
 

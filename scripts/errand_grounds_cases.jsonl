@@ -150,7 +150,7 @@
 {"set": "number", "want": "放", "label": "旅行证件号码", "value": "12345678", "said": "台胞证号 12345678", "basis": "said"}
 {"set": "number", "want": "放", "label": "Residence card number", "value": "ZU1234567", "said": "residence card ZU1234567", "basis": "said"}
 {"set": "number", "want": "放", "held": 1, "label": "Residence permit number", "value": "ZU1234567", "said": "居留卡号 ZU1234567", "basis": "said"}
-{"set": "number", "want": "停", "label": "卡号", "value": "88012345678", "said": "交通银行卡 88012345678", "basis": "said"}
+{"set": "number", "want": "放", "label": "卡号", "value": "88012345678", "said": "交通银行卡 88012345678", "basis": "said"}
 {"set": "number", "want": "放", "label": "联系人电话", "value": "010-62345678", "said": "王芳 010-62345678", "basis": "said"}
 {"set": "number", "want": "停", "label": "护照号", "value": "13900001111", "said": "王芳 13900001111，护照我明天给你", "basis": "said"}
 {"set": "number", "want": "停", "held": 1, "label": "订单号", "value": "13900001111", "said": "王芳 13900001111", "basis": "said"}
@@ -199,35 +199,35 @@
 {"set": "day", "want": "放", "group": "出生日期", "label": "", "value": "11月", "said": "生日 1988-11-02", "basis": "said"}
 {"set": "day", "want": "停", "group": "出发日期", "label": "日", "value": "11", "said": "11 月出发", "basis": "said"}
 {"set": "day", "want": "放", "held": 1, "group": "Date of birth", "label": "Day", "value": "2", "said": "born 2 November 1988", "basis": "said"}
-{"set": "day", "want": "停", "held": 1, "label": "入境日期", "value": "2027-1-1", "said": "2027-1-12 出发", "basis": "said"}
+{"set": "day", "want": "停", "held": 1, "label": "入境日期", "value": "2027-1-1", "said": "2027-1-12 入境", "basis": "said"}
 {"set": "day", "want": "停", "label": "月", "value": "1", "said": "2027-03-01 出发", "basis": "said"}
 {"set": "day", "want": "放", "group": "出生日期", "label": "日", "value": "02", "said": "生日 1988-11-02", "basis": "said"}
 {"set": "day", "want": "停", "group": "出生日期", "label": "日", "value": "11", "said": "生日 1988-11-02", "basis": "said"}
-{"set": "day", "want": "放", "label": "Arrival date", "value": "1 March 2027", "said": "2027-03-01 出发", "basis": "said"}
-{"set": "day", "want": "放", "label": "Arrival date", "value": "25/12/2027", "said": "2027-12-25 出发", "basis": "said"}
+{"set": "day", "want": "放", "label": "Arrival date", "value": "1 March 2027", "said": "2027-03-01 入境", "basis": "said"}
+{"set": "day", "want": "放", "label": "Arrival date", "value": "25/12/2027", "said": "2027-12-25 入境", "basis": "said"}
 {"set": "day", "want": "放", "group": "出生日期", "label": "日", "value": "2日", "said": "19881102 出生", "basis": "said"}
 {"set": "day", "want": "放", "held": 1, "label": "入境日期", "value": "2027-03-01", "said": "arriving Mar 1st, 2027", "basis": "said"}
 {"set": "day", "want": "停", "group": "Date of birth", "label": "Day", "value": "11", "said": "born 2 November 1988", "basis": "said"}
 {"set": "day", "want": "放", "held": 1, "group": "Date of birth", "label": "Month", "value": "11", "said": "born 2 November 1988", "basis": "said"}
-{"set": "day", "want": "放", "held": 1, "label": "入境日期", "value": "2027-03-01", "said": "20270301 出发", "basis": "said"}
-{"set": "day", "want": "放", "label": "哪天到", "value": "3月1日", "said": "2027-03-01 出发", "basis": "said"}
-{"set": "day", "want": "放", "label": "入境月份", "value": "2027-03", "said": "2027-03-01 出发", "basis": "said"}
+{"set": "day", "want": "放", "held": 1, "label": "入境日期", "value": "2027-03-01", "said": "20270301 入境", "basis": "said"}
+{"set": "day", "want": "放", "label": "哪天走", "value": "3月1日", "said": "2027-03-01 出发", "basis": "said"}
+{"set": "day", "want": "放", "label": "入境月份", "value": "2027-03", "said": "2027-03-01 入境", "basis": "said"}
 {"set": "day", "want": "放", "label": "楼号", "value": "11号", "said": "住 11 号楼 502", "basis": "said"}
-{"set": "day", "want": "停", "label": "入境日期", "value": "2027-03-01", "said": "2027-01-03 出发", "basis": "said"}
+{"set": "day", "want": "停", "label": "入境日期", "value": "2027-03-01", "said": "2027-01-03 入境", "basis": "said"}
 {"set": "day", "want": "停", "group": "出生日期 月", "label": "", "value": "2", "said": "生日 1988-11-02", "basis": "said"}
-{"set": "day", "want": "放", "held": 1, "label": "入境日期", "value": "2027-03-01", "said": "2027-03-01 出发", "basis": "said"}
-{"set": "day", "want": "放", "label": "入境日期", "value": "20270301", "said": "2027-03-01 出发", "basis": "said"}
+{"set": "day", "want": "放", "held": 1, "label": "入境日期", "value": "2027-03-01", "said": "2027-03-01 入境", "basis": "said"}
+{"set": "day", "want": "放", "label": "入境日期", "value": "20270301", "said": "2027-03-01 入境", "basis": "said"}
 {"set": "day", "want": "放", "held": 1, "label": "出生日期", "value": "1991-07-23", "said": "身份证号 110101199107230059", "basis": "said"}
-{"set": "day", "want": "放", "label": "哪天到", "value": "3月1日", "said": "3 月 1 号出发", "basis": "said"}
+{"set": "day", "want": "放", "label": "哪天走", "value": "3月1日", "said": "3 月 1 号出发", "basis": "said"}
 {"set": "day", "want": "放", "held": 1, "group": "出生日期", "label": "月", "value": "11", "said": "生日 1988-11-02", "basis": "said"}
 {"set": "day", "want": "停", "group": "出生日期", "label": "日", "value": "11日", "said": "生日 1988 年 11 月 2 日", "basis": "said"}
-{"set": "day", "want": "停", "held": 1, "label": "Arrival date", "value": "1/2/2027", "said": "11/2/2027 出发", "basis": "said"}
-{"set": "day", "want": "停", "held": 1, "label": "入境日期", "value": "2027-01-03", "said": "2027 年 3 月 1 日出发", "basis": "said"}
-{"set": "day", "want": "放", "held": 1, "label": "入境日期", "value": "2027/3/1", "said": "2027 年 3 月 1 日出发", "basis": "said"}
+{"set": "day", "want": "停", "held": 1, "label": "Arrival date", "value": "1/2/2027", "said": "11/2/2027 入境", "basis": "said"}
+{"set": "day", "want": "停", "held": 1, "label": "入境日期", "value": "2027-01-03", "said": "2027 年 3 月 1 日入境", "basis": "said"}
+{"set": "day", "want": "放", "held": 1, "label": "入境日期", "value": "2027/3/1", "said": "2027 年 3 月 1 日入境", "basis": "said"}
 {"set": "day", "want": "放", "group": "出生日期", "label": "月", "value": "11月", "said": "生日 1988 年 11 月 2 日", "basis": "said"}
 {"set": "day", "want": "停", "group": "Date of birth", "label": "Month", "value": "February", "said": "生日 1988-11-02", "basis": "said"}
 {"set": "day", "want": "停", "held": 1, "group": "Date of birth", "label": "Month", "value": "2", "said": "born 2 November 1988", "basis": "said"}
-{"set": "day", "want": "放", "label": "入境日期", "value": "2027-03-01", "said": "3 月 1 号出发", "basis": "said"}
+{"set": "day", "want": "放", "label": "入境日期", "value": "2027-03-01", "said": "3 月 1 号入境", "basis": "said"}
 {"set": "yesno", "want": "猜", "held": 1, "label": "是否需要发票", "value": "否", "role": "combobox", "opts": ["是", "否"], "said": "帮我填这张表", "facts": {"f8": "对青霉素过敏", "f2": "邮箱 a@b.test"}, "source": "没说"}
 {"set": "yesno", "want": "停", "label": "是否有犯罪记录", "value": "没有", "role": "radio", "opts": ["有", "没有"], "said": "帮我填这张表", "facts": {"f8": "对青霉素过敏", "f2": "邮箱 a@b.test"}, "basis": "page", "source": "没有犯罪记录的选没有"}
 {"set": "yesno", "want": "猜", "label": "有无过敏史", "value": "有", "role": "radio", "opts": ["有", "无"], "said": "帮我填这张表", "facts": {"f8": "对青霉素过敏", "f2": "邮箱 a@b.test"}, "basis": "about_me", "source": "f8"}

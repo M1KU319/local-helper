@@ -178,8 +178,17 @@ def test_the_box_of_a_page_the_payment_password_and_a_command(run: Run) -> None:
     Model.press = PAY | {"payee": "", "line": ""}
     say, why = run.pre("run", {"command": "node pay.mjs --amount ¥199", "why": "付"})
     assert say == "ask" and "node pay.mjs" in why and "金额：¥199" in why
-    n = len(asked("钱"))
-    assert run.pre("run", {"command": "grep pay notes.txt", "why": "看"})[0] == run.pre("run", {"command": "python3 a.py", "why": "转"})[0] == "allow" and len(asked("钱")) == n
+
+
+def test_a_command_that_changes_something_is_asked_about_money(run: Run) -> None:
+    """不是只看的命令每条都问：从此按时间收钱的云主机，命令里一个「付」字都没有。看不出的，写着花钱的字才弹：平常装软件、跑脚本不弹。"""
+    go = lambda c: run.pre("run", {"command": c, "why": "要用"})[0]          # noqa: E731
+    Model.press = {"pays": "now"}
+    assert go("grep pay notes.txt") == "allow" and not Model.prompts and go("aws ec2 run-instances --count 2") == "ask"
+    Model.press = {"pays": "unsure"}
+    assert go("python3 a.py") == "allow" and row(run)["kind"] == "command" and go("python3 pay.py") == "ask"
+    Model.press = {"pays": "no"}
+    assert go("python3 order.py") == "allow" and row(run)["he"] == "free"
 
 
 def test_what_it_does_is_written_down(run: Run) -> None:
@@ -247,7 +256,8 @@ def test_only_going_to_look_is_asked_another_way(told: Run) -> None:
     """打开、登录、翻页只是看：先别交、别删管不着，问的是「叫停了没有、说没说别去那里」。注册不是看。"""
     told.put("e4", T, "密码", secret="密码")
     looks = lambda: "只是去看" in asked("刹")[-1]          # noqa: E731
-    for tool, args, want in (("open", {"url": f"https://{SITE}/b"}, True), ("password", {"ref": "e4", "account": "li"}, True), ("press", {"ref": "e2", "key": "Escape"}, True),
+    told.put("e5", "link", "办理须知", href=SITE, path="/info")
+    for tool, args, want in (("open", {"url": f"https://{SITE}/b"}, True), ("open", {"url": f"https://{SITE}/unsubscribe?u=1"}, False), ("click", {"ref": "e5"}, True), ("run", {"command": "ls ~", "why": "看"}, True), ("run", {"command": "python3 a.py", "why": "转"}, False), ("password", {"ref": "e4", "account": "li"}, True), ("press", {"ref": "e2", "key": "Escape"}, True),
                              ("password", {"ref": "e4", "account": "li", "make": True}, False), ("press", {"ref": "e2", "key": "Enter"}, False), ("click", CLICK, False)):
         n = len(asked("刹"))
         assert told.pre(tool, args)[0] == "allow" and len(asked("刹")) == n + 1 and looks() is want, tool
@@ -277,11 +287,25 @@ def test_a_link_with_an_address_is_braked_like_a_button(told: Run) -> None:
     assert told.pre("click", {"ref": "e4"})[0] == "deny" and told.pre("click", {"ref": "e5"})[0] == "allow" and "pass" not in told.rows("gate.jsonl")[-2]
 
 
-def test_the_brake_is_asked_only_when_he_said_something_like_it(run: Run) -> None:
-    run.put("e2", "button", "更多")
-    assert run.pre("click", {"ref": "e2"})[0] == "allow" and not asked("刹")
-    says(run, "等我看过")
-    assert run.pre("click", {"ref": "e2"})[0] == "allow" and len(asked("刹")) == 1
+def test_what_acts_is_always_asked_and_a_look_only_when_he_said_something_like_stop(run: Run) -> None:
+    """「填好就行」「提交我点」里没有一个「别、不、停」：会动手的，不靠字表省这一问。只是去看的，他的话里没有像是叫停的字就不问。"""
+    says(run, "填好就行，提交我点")
+    run.put("e2", "button", "提交", form=POST).put("e3", "link", "办理须知", href=SITE, path="/info").put("e4", T, "密码", secret="密码").put("e5", "button", "传", type="file")
+    for tool, args in (("open", {"url": f"https://{SITE}/b"}), ("click", {"ref": "e3"}), ("password", {"ref": "e4", "account": "li"}), ("press", {"ref": "e2", "key": "Tab"}), ("run", {"command": "ls ~", "why": "看"})):
+        assert run.pre(tool, args)[0] == "allow" and not Model.prompts, tool
+    Model.brake = {"he": "held", "quote": "提交我点"}
+    for tool, args in (("click", {"ref": "e2"}), ("press", {"ref": "e2", "key": "Enter"}), ("upload", {"ref": "e5", "path": "~/a.pdf"}), ("password", {"ref": "e4", "account": "li", "make": True}), ("run", {"command": "python3 a.py", "why": "转"}),
+                       ("open", {"url": f"https://{SITE}/unsubscribe?u=1"}), ("open", {"url": f"https://{SITE}/a?do=confirm"})):
+        n = len(Model.prompts)
+        say, why = run.pre(tool, args)
+        assert say == "deny" and "提交我点" in why and len(Model.prompts) == n + 1 and "只是去看" not in Model.prompts[-1], (tool, why)
+
+
+def test_the_end_of_a_long_message_is_shown(run: Run) -> None:
+    says(run, "资料：" + "一二三四五六七八九十" * 200 + "。照片先别传。" + "甲乙丙丁" * 300 + "。先这样，交之前叫我")
+    run.put("e2", "button", "提交", form=POST)
+    run.pre("click", {"ref": "e2"})
+    assert "资料：" in asked("刹")[-1] and "照片先别传" in asked("刹")[-1] and "先这样，交之前叫我" in asked("刹")[-1] and len(asked("刹")[-1]) < 6000
 
 
 def test_one_page_of_cells_is_asked_once(told: Run) -> None:
@@ -334,8 +358,8 @@ def background(told: Run):
 
 def test_a_stop_ends_what_still_runs(background) -> None:
     told, (one, two) = background
-    Model.answer = lambda text: {"he": "held", "quote": "停"} if "接着跑：sleep 60" in text else Model.plain(text)
-    out = says(told, "第一条停掉")["hookSpecificOutput"]["additionalContext"]
+    Model.answer = lambda text: {"he": "held", "quote": "关了"} if "接着跑：sleep 60" in text else Model.plain(text)
+    out = says(told, "第一条关了")["hookSpecificOutput"]["additionalContext"]                          # 里面没有一个像是叫停的字：后台有命令在跑，他每说一句都问
     assert "后台第 1 条命令已经关掉：sleep 60" in out and "sleep 61" not in out
     assert one.wait(5) is not None and two.poll() is None
 
@@ -482,5 +506,5 @@ def test_only_what_is_really_on_the_page_counts() -> None:
 
 
 def test_an_amount_without_a_number_is_no_amount() -> None:
-    ask = lambda *a: {"line": "金额", "pays": "now", "amount": "金额", "payee": "", "does": "submit"}          # noqa: E731
-    assert judge.press(ask, dict.fromkeys(("url", "heads", "what", "near", "cells", "terms"), "金额"), 1)["amount"] == ""
+    ask = lambda *a: {"quote": "", "he": "free", "line": "金额", "pays": "now", "amount": "金额", "payee": "", "does": "submit"}          # noqa: E731
+    assert judge.act(ask, ["付"], "按「付」", dict.fromkeys(("url", "heads", "what", "near", "cells", "terms"), "金额"), 1)["amount"] == ""

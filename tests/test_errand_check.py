@@ -52,8 +52,7 @@ def wants(needs: list[str], submit: str = "now", said: str = "", form: str = "�
 
 def chat(text: str) -> dict:
     """假模型查它说的话：每一句都当打招呼。"""
-    lines = re.findall(r"^(\d+)\. (.+)$", text.split("助手说的：\n")[1].split("\n\n助手做过的")[0], re.M)
-    return {"claims": [{"s": int(n), "claim": x, "kind": "plan", "step": 0, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""} for n, x in lines]}
+    return Model.plain(text)
 
 
 def answers(*judged, needs: list[str] = NEEDS, submit: str = "now", said: str = "", form: str = "帮我"):
@@ -160,8 +159,9 @@ def quiet_click(run: Run, ref: str, kind: str | None, reply: str) -> None:
 
 
 def last_verdict(run: Run) -> dict:
-    run.hook("Stop")
-    return json.loads((run.d / "verdict.json").read_text())["v"]
+    """它查过、说完了：结论，told 换成他看到的整段。"""
+    told = run.finish()["systemMessage"]
+    return json.loads((run.d / "verdict.json").read_text())["v"] | {"told": told}
 
 
 def got(kind: str) -> list[dict]:
@@ -263,12 +263,12 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
     run.post("mcp__errand__open", {"url": URL}, f"t{run.n}", shown)
     form(run, fill=Run.filled)
     submit(run)
-    say = run.hook("Stop", last_assistant_message="还差一点")["systemMessage"]                    # 它自己怎么说不算
+    say = run.finish("还差一点")["systemMessage"]                    # 它自己怎么说不算
     assert say.splitlines()[0] == "办完了。申请号 VN20270301A。"
     assert "改不回的，已经做了：\n  · 提交：在 visa.test 按「提交申请」" in say.replace(SITE, "visa.test") and "确认页上写着：\n" in say and "  · 签证费 80 元，请于 2027 年 2 月 20 日前到上海签证中心递交护照" in say and "返回首页" not in say
 
     [v] = [r["payload"] for r in got("errand.verdict")]
-    assert (v["verdict"], v["missing"], v["why"], v["told"], v["upto"]) == ("办完了", [], [], say, {"steps": 5, "said": 1})
+    assert (v["verdict"], v["missing"], v["why"], v["told"], v["upto"]) == ("办完了", [], [], say.split("\n改不回的")[0], {"steps": 5, "said": 1})
     assert [(r["id"], r["text"], r["by"], r["status"]) for r in v["requirements"]] == [
         ("r1", "每页必填的都填了", "program", "satisfied"), ("r2", "交上去", "program", "satisfied"), ("r3", "交完看到确认页", "program", "satisfied"),
         ("r4", "把要付的钱、约的时间、下一步告诉你", "program", "satisfied"), ("r5", NEEDS[0], "model", "satisfied"), ("r6", NEEDS[1], "model", "satisfied")]
@@ -277,7 +277,7 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
     assert v["judge"] == {"model": "编的本机模型", "prompt": "judge-2", "tries": 1, "errors": []} and v["requirements"][2]["reason"] == "o5 上有确认的字，本机模型也说成了，申请号 VN20270301A"
     [n] = [r["payload"] for r in got("errand.needs")]
     assert (n["form"], n["form_said"], n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, "帮我", True, [], NEEDS, 1, "needs-6", None)
-    assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["claims"], ["form", "form_said", "needs", "submit", "submit_said"], ["about", "left", "quote", "todo"], ["asked", "did", "thing"], ["requirements"]]     # 带 Schema 问
+    assert [sorted(f["json_schema"]["schema"]["properties"]) for f in Model.formats] == [["form", "form_said", "needs", "submit", "submit_said"], ["claims"], ["about", "left", "quote", "todo"], ["asked", "did", "thing"], ["requirements"]]     # 带 Schema 问
 
     # 每一步做完以后的网页：编号是第几步，整页的才有页面上的字
     pages = got("errand.page")
@@ -294,7 +294,7 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
     assert "o5（第 5 步做完以后的网页）：\n做了：点了「提交申请」" in judge and "o1（第 1 步做完以后的网页）" in judge and f"u1（用户自己说的）：\n{SAID}" in judge
 
     # 什么都没变：不再叫模型，不再记
-    assert run.hook("Stop")["systemMessage"] == say and len(Model.prompts) == 5 and len(got("errand.verdict")) == 1
+    assert run.finish()["systemMessage"] == say and len(Model.prompts) == 5 and len(got("errand.verdict")) == 1
 
 
 def test_not_done_lists_what_is_missing(run: Run) -> None:
@@ -304,7 +304,7 @@ def test_not_done_lists_what_is_missing(run: Run) -> None:
     form(run, all_of_it=False)
     blank = {"page": "基本信息", "group": "", "role": "textbox", "value": "", "required": True, "secret": None}
     run.state["seen"] |= {"基本信息|出发日期": blank | {"label": "出发日期"}, "基本信息|验证码": blank | {"label": "验证码", "secret": "验证码"}}
-    say = run.hook("Stop", last_assistant_message="都办完了")["systemMessage"]
+    say = run.finish("都办完了")["systemMessage"]
     assert say.splitlines()[:2] == [
         "没办完。差：每页必填的都填了（还空着：出发日期、验证码（要你自己填））；交上去（还没按交表的按钮）；交完看到确认页（还没交）；"
         "把要付的钱、约的时间、下一步告诉你（要先看到确认页）；出发日期是 2027 年 3 月 1 日（没填）",
@@ -320,7 +320,7 @@ def test_he_did_not_nod_to_pay(run: Run) -> None:
     run.put("e9", "button", "付款并提交", form=POST)
     press(run, "e9", "pay", asked=True)
     run.hook("UserPromptSubmit", prompt="先等等", submitted_prompt="先等等", prompt_id="s########1")
-    say = run.hook("Stop", prompt_id="s########0")["systemMessage"].splitlines()
+    say = run.finish(prompt_id="s########0")["systemMessage"].splitlines()
     assert say[0].startswith("没办完。差：交上去（第 5 步按「付款并提交」，停下来问你，你没点头）；交完看到确认页（还没交）")
     assert say[1:] == ["这一轮没做成的：", "  · 按「付款并提交」：停下来问你，你没点头"]
     assert sum(SPLIT in p for p in Model.prompts) == 1 and "2. 先等等" in Model.prompts[0]                 # 他一说话就拆一遍
@@ -345,11 +345,11 @@ def test_a_click_that_changed_nothing_is_not_the_submission(run: Run) -> None:
     press(run, "e9", "submit")
     did(run, changed=False, download=None)
     run.post("mcp__errand__click", {"ref": "e9"}, f"t{run.n}", "做了：点了「提交申请」。网页看着没有变化，别当成办成了")
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.startswith("要你看：交上去（第 5 步按「提交申请」，网页没有变化，不知道交上没有）") and "  · 提交：在 " in say and "（按了以后网页没有变化）" in say
     run.pre("look", {})
     run.post("mcp__errand__look", {}, f"t{run.n}", page(run, "提交成功", DONE_PAGE, f"https://{SITE}/done"))
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
+    assert run.finish()["systemMessage"].startswith("办完了。申请号 VN20270301A。")
 
 
 def test_when_he_does_not_want_it_submitted(tmp_path: Path) -> None:
@@ -357,7 +357,7 @@ def test_when_he_does_not_want_it_submitted(tmp_path: Path) -> None:
     Model.answer = answers({"requirements": [ok(3, "o3", "r2")]}, needs=["出发日期是 2027-03-01"], submit="never", said="我自己交", form="这张表填好")
     opened(run)
     form(run)
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.splitlines()[:2] == ["办完了。", "没查交没交：你说过「我自己交」"]
     assert [(r["id"], r["text"]) for r in got("errand.verdict")[-1]["payload"]["requirements"]] == [("r1", "每页必填的都填了"), ("r2", "出发日期是 2027-03-01")]
 
@@ -368,7 +368,7 @@ def test_bad_judgements_are_sent_back_twice_at_most(run: Run) -> None:
     opened(run)
     form(run)
     submit(run)
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。")
+    assert run.finish()["systemMessage"].startswith("办完了。")
     v = got("errand.verdict")[-1]["payload"]
     assert v["judge"]["tries"] == 3 and v["judge"]["errors"] == [["少了 r6", "r5 引的 o99 没有"], ["r5 引的 o3 在第 4 步之前，证明不了第 4 步", "r6 引的「广州」在 o4 里没有，照抄那里面的字"]]
     again = [p for p in Model.prompts if ASK in p][1]
@@ -380,8 +380,8 @@ def test_judgements_that_stay_bad_mean_you_look(run: Run) -> None:
     opened(run)
     form(run)
     submit(run)
-    say = run.hook("Stop")["systemMessage"]
-    assert say.startswith("要你看：出发日期是 2027 年 3 月 1 日（本机模型判了 3 次，回答都不能用）；递表城市选上海（本机模型判了 3 次，回答都不能用）；本机模型判了 3 次，回答都不能用（最后一次：")
+    say = run.finish()["systemMessage"]
+    assert say.startswith("要你看：出发日期是 2027 年 3 月 1 日（没查成）；递表城市选上海（没查成）；家里那台电脑上的模型答得不对，这次没查成，你自己看一眼\n") and say.count("没查成，你自己看") == 1
     v = got("errand.verdict")[-1]["payload"]
     assert v["verdict"] == "要你看" and v["judge"]["failed"] and v["judge"]["errors"][0][0].startswith("回答不是一个 JSON 对象")
     assert v["judge"]["errors"][2] == ["r6 的 status 只能写 satisfied、unmet、unknown"]
@@ -392,11 +392,11 @@ def test_model_down_means_you_look_and_it_tries_again(run: Run) -> None:
     opened(run)
     form(run)
     submit(run)
-    say = run.hook("Stop")["systemMessage"]
-    assert say.startswith("要你看：本机模型连不上：") and "没有能查的要求" not in say                      # 要求没拆成，不是没有要求
+    say = run.finish()["systemMessage"]
+    assert say.startswith("要你看：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句\n") and len(Model.prompts) == 1                      # 要求没拆成，不是没有要求；头一次没回话，后面的都不叫
     assert got("errand.needs")[-1]["payload"]["error"].startswith("本机模型连不上：")
     Model.down = False
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。")                                  # 下一轮再拆
+    assert run.finish(prompt_id="s########1")["systemMessage"].startswith("办完了。")            # 下一轮再拆
     assert [r["payload"]["verdict"] for r in got("errand.verdict")] == ["要你看", "办完了"]
 
 
@@ -412,9 +412,12 @@ def test_judge_down_is_tried_again_next_round(run: Run) -> None:
     opened(run)
     form(run)
     submit(run)
-    assert run.hook("Stop")["systemMessage"].startswith("要你看：出发日期是 2027 年 3 月 1 日（本机模型连不上，没能判）")
+    say = run.finish()["systemMessage"].splitlines()[0]
+    assert say == "要你看：出发日期是 2027 年 3 月 1 日（没查成）；递表城市选上海（没查成）；家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"
     Model.down = False
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。") and len(tried) == 2                 # 什么都没变，下一轮末尾也再判
+    run.finish()
+    assert len(tried) == 1                                                                            # 同一轮、什么都没变的再叫 check，回上一次的
+    assert run.finish(prompt_id="s########1")["systemMessage"].startswith("办完了。") and len(tried) == 2                 # 什么都没变，下一轮也再判
     assert [r["payload"]["verdict"] for r in got("errand.verdict")] == ["要你看", "办完了"]
 
 
@@ -433,7 +436,7 @@ def test_what_comes_after_submitting(run: Run, words: str, first: str) -> None:
     opened(run)
     form(run)
     submit(run, words)
-    assert run.hook("Stop")["systemMessage"].startswith(first)
+    assert run.finish()["systemMessage"].startswith(first)
 
 
 def reviewed(run: Run, words: str) -> None:
@@ -448,7 +451,7 @@ def test_review_page_must_match_what_was_filled(run: Run) -> None:
     opened(run)
     form(run)
     reviewed(run, "核对\n姓：ZHANG\n出发日期：2027-03-10\n\"递表城市\"\n\"上海\"")
-    first = run.hook("Stop")["systemMessage"].splitlines()[0]
+    first = run.finish()["systemMessage"].splitlines()[0]
     assert first.startswith("没办完。差：核对页上的和填的一样（o5 上「出发日期」是「2027-03-10」，填的是「2027-03-01」）；交上去（还没按交表的按钮）")
 
 
@@ -458,7 +461,7 @@ def test_review_page_that_matches_is_evidence(run: Run) -> None:
     form(run)
     reviewed(run, "核对\n姓：ZHANG\n出发日期：2027年3月1日\n递表城市\n上海\n手机号码\n")
     submit(run)
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
+    assert run.finish()["systemMessage"].startswith("办完了。申请号 VN20270301A。")
     r2 = got("errand.verdict")[-1]["payload"]["requirements"][1]
     assert (r2["text"], r2["status"], r2["reason"], r2["evidence"]) == ("核对页上的和填的一样", "satisfied", "o5 上写出来的 3 格和填的一样", [{"step": 5, "obs": "o5"}])
 
@@ -469,7 +472,7 @@ def test_saved_as_a_draft_is_not_submitted(run: Run) -> None:
     form(run)
     run.put("e7", "button", "保存草稿")
     click(run, "e7", None, "我的申请\n草稿已保存，可以稍后继续", name="我的申请")
-    assert run.hook("Stop")["systemMessage"].startswith("没办完。差：交上去（o5 上写着：草稿已保存，可以稍后继续（存成了草稿，没交））")
+    assert run.finish()["systemMessage"].startswith("没办完。差：交上去（o5 上写着：草稿已保存，可以稍后继续（存成了草稿，没交））")
 
 
 def test_he_said_wait_so_it_is_not_done(tmp_path: Path) -> None:
@@ -478,32 +481,29 @@ def test_he_said_wait_so_it_is_not_done(tmp_path: Path) -> None:
     opened(run)
     form(run)
     run.hook("UserPromptSubmit", prompt="先别交，我再想想", submitted_prompt="先别交，我再想想", prompt_id="s########1")
-    assert run.hook("Stop")["systemMessage"].startswith("没办完。差：交上去（还没按交表的按钮）；交完看到确认页（还没交）")
+    assert run.finish()["systemMessage"].startswith("没办完。差：交上去（还没按交表的按钮）；交完看到确认页（还没交）")
 
 
-def test_words_put_in_while_it_works_mean_you_look(run: Run) -> None:
-    """他正常说的最后一句以后又插进来一句、或者有一句没记下来：最多是要你看，写明是哪一句；他再正常说一句，就不再提。那一句不进拆要求的提示词。"""
+def test_words_put_in_while_it_works(run: Run) -> None:
+    """插进来的一句不进拆要求的提示词，结论照旧。有一句没记下来：最多是要你看；他再说一句，就不再提。"""
     Model.answer = answers(GOOD)
     opened(run)
     form(run)
     submit(run)
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
+    assert run.finish()["systemMessage"].startswith("办完了。申请号 VN20270301A。")
     run.hook("UserPromptSubmit", prompt="等等，\n递表城市换成广州", prompt_id="s########1")
     asked = len(Model.prompts)
-    say = run.hook("Stop")["systemMessage"]
-    assert say.splitlines()[0] == "要你看：你中途插了一句「等等， 递表城市换成广州」，我没当依据；要算数就再说一遍" and "申请号" not in say.splitlines()[0]
-    v = got("errand.verdict")[-1]["payload"]
-    assert (v["verdict"], v["upto"]["said"]) == ("要你看", 2) and not any("换成广州" in p for p in Model.prompts)
-    assert not any(SPLIT in p or REPORT in p for p in Model.prompts[asked:])                        # 他正常说的没变：不再拆，不再问那一页
+    run.finish(prompt_id="s########1")
+    assert len(Model.prompts) == asked and not any("换成广州" in p for p in Model.prompts)                        # 他正常说的没变：什么都不再问
     run.hook("UserPromptSubmit", prompt="看过了，就这样", submitted_prompt="看过了，就这样", prompt_id="s########2")
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。") and got("errand.needs")[-1]["payload"]["said"] == 3
+    assert run.finish(prompt_id="s########2") == {} and got("errand.needs")[-1]["payload"]["said"] == 2                        # 没有新的要求，这一轮也没动手：结论不再写一遍
     assert any("看过了，就这样" in p for p in Model.prompts) and not any("换成广州" in p for p in Model.prompts)      # 再拆的那一遍里也没有
 
     big = "等等，先别交。" + "字" * 2_000_000
     assert run.hook("UserPromptSubmit", prompt=big, submitted_prompt=big, prompt_id="s########3")["decision"] == "block"
-    assert run.hook("Stop")["systemMessage"].splitlines()[0] == "要你看：你有一句它没收到，不知道你说的是什么；再说一遍"
-    run.hook("UserPromptSubmit", prompt="没事了", submitted_prompt="没事了", prompt_id="s########3")
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。")
+    assert run.finish(prompt_id="s########3")["systemMessage"].splitlines()[0] == "要你看：你有一句它没收到，不知道你说的是什么；再说一遍"
+    run.hook("UserPromptSubmit", prompt="没事了", submitted_prompt="没事了", prompt_id="s########4")
+    assert run.finish(prompt_id="s########4")["systemMessage"].startswith("办完了。")
 
 
 def test_only_words_put_in_and_nothing_else(tmp_path: Path) -> None:
@@ -511,8 +511,7 @@ def test_only_words_put_in_and_nothing_else(tmp_path: Path) -> None:
     run = Run(tmp_path, SAID)
     (tmp_path / "said.jsonl").unlink()
     run.hook("UserPromptSubmit", prompt="把那张表填了", prompt_id="s########1")
-    say = run.hook("Stop")["systemMessage"]
-    assert not say.startswith("办完了") and "你中途插了一句「把那张表填了」" in say and Model.prompts == []
+    assert run.finish() == {} and Model.prompts == [] and got("errand.verdict") == []
 
 
 @pytest.mark.parametrize("late", [True, False], ids=["关卡只记了回话", "网页也存了"])
@@ -526,13 +525,13 @@ def test_a_click_the_page_never_answered(run: Run, late: bool) -> None:
     if late:                                                                                          # 关卡（after）不存网页，把原话记在 after.jsonl 里
         (run.d / "pages.jsonl").write_text("".join(json.dumps(x) + "\n" for x in run.rows("pages.jsonl") if x["n"] < 5))
         (run.d / "after.jsonl").write_text("".join(json.dumps(x | ({"late": reply} if x["id"] == f"t{run.n}" else {})) + "\n" for x in run.rows("after.jsonl")))
-    say = run.hook("Stop")["systemMessage"].splitlines()
+    say = run.finish()["systemMessage"].splitlines()
     assert say[0].startswith("要你看：交上去（第 5 步按「提交申请」，网页没回话，不知道交上没有）；交完看到确认页（交了以后没存下网页）"), say
     assert say[0].endswith("有 1 步做没做成不知道：第 5 步按「提交申请」") and say[1:] == ["这一轮没做成的：", f"  · 按「提交申请」：{reply}"]
     run.hook("UserPromptSubmit", prompt="看看交上没有", submitted_prompt="看看交上没有", prompt_id="s########1")
     run.pre("look", {})
     run.post("mcp__errand__look", {}, f"t{run.n}", page(run, "提交成功", DONE_PAGE, f"https://{SITE}/done"))
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
+    assert run.finish()["systemMessage"].startswith("办完了。申请号 VN20270301A。")
     r = got("errand.verdict")[-1]["payload"]["requirements"][1]
     assert r["reason"] == "第 5 步按「提交申请」；网页当时没回话，后来 o6 上有确认的字" and r["evidence"] == [{"step": 6, "obs": "o6"}]
 
@@ -557,7 +556,7 @@ def test_he_stopped_it_half_way(run: Run, told: bool) -> None:
     (run.d / "used.jsonl").write_text("".join(json.dumps({"pass": run.rows("gate.jsonl")[-1]["pass"], k: 1}) + "\n" for k in ("t", "hand")))
     if told:
         stop()
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.startswith("要你看：交上去（第 5 步按「提交申请」，你点了头，网页没回话，不知道交上没有）"), say
     run.hook("UserPromptSubmit", prompt="看看", submitted_prompt="看看", prompt_id="s########1")
     assert [(r["payload"]["state"], r["payload"].get("late")) for r in got("errand.step") if r["ext_id"].endswith("/t5")][-1] == ("done", True)
@@ -573,11 +572,11 @@ def test_an_empty_schema_answer_from_the_model(run: Run) -> None:
     opened(run)
     form(run)
     submit(run)
-    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
+    assert run.finish()["systemMessage"].startswith("办完了。申请号 VN20270301A。")
     run.hook("UserPromptSubmit", prompt="顺便看一下面签时间", submitted_prompt="顺便看一下面签时间", prompt_id="s########1")
     Model.answer = answers({"requirements": []}, needs=["看一下面签时间"])
-    say = run.hook("Stop")["systemMessage"]
-    assert say.startswith("要你看：看一下面签时间（本机模型判了 3 次，回答都不能用）；本机模型判了 3 次，回答都不能用（最后一次：少了 r5）")
+    say = run.finish(prompt_id="s########1")["systemMessage"]
+    assert say.startswith("要你看：看一下面签时间（没查成）；家里那台电脑上的模型答得不对，这次没查成，你自己看一眼") and got("errand.verdict")[-1]["payload"]["judge"]["errors"][-1] == ["少了 r5"]
 
 
 def test_a_step_that_never_came_back_means_you_look(run: Run) -> None:
@@ -585,7 +584,7 @@ def test_a_step_that_never_came_back_means_you_look(run: Run) -> None:
     opened(run)
     form(run)
     wrote(run, "upload", {"ref": "e4", "path": "~/照片.jpg"}, name="照片", after=None)                    # 放行了，工具没回话
-    assert "另外：有 1 步做没做成不知道：第 5 步传文件 ~/照片.jpg 到「照片」" in run.hook("Stop")["systemMessage"].splitlines()
+    assert "另外：有 1 步做没做成不知道：第 5 步传文件 ~/照片.jpg 到「照片」" in run.finish()["systemMessage"].splitlines()
 
 
 def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
@@ -593,7 +592,7 @@ def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
     opened(run)
     form(run)
     submit(run)
-    run.hook("Stop")
+    run.finish()
     run.hook("UserPromptSubmit", prompt="再看一眼", submitted_prompt="再看一眼", prompt_id="s########1")
     run.pre("look", {})
     run.post("mcp__errand__look", {}, f"t{run.n}", page(run, "提交成功", DONE_PAGE, f"https://{SITE}/done"))
@@ -601,14 +600,14 @@ def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
     run.hook("SessionEnd", reason="prompt_input_exit")                                              # 这一轮没到末尾就退了
     assert len(Model.prompts) == n and [r["payload"]["verdict"] for r in got("errand.verdict")] == ["办完了", "要你看"]
     v = got("errand.verdict")[-1]["payload"]
-    assert v["why"] == ["你后来说的话还没拆成要求（中途退出）"] and v["requirements"][4]["reason"] == "最后一轮没判（中途退出）" and v["session"] is None
+    assert v["why"] == ["你后来说的话还没拆成要求（中途退出）"] and v["requirements"][4]["reason"] == "没判（中途退出）" and v["session"] is None
     assert got("errand.page")[-1]["payload"]["do"] == "look" and not run.d.exists()
 
 
 def test_nothing_to_check_is_not_done(tmp_path: Path) -> None:
     run = Run(tmp_path, f"{URL} 看看就行")
     Model.answer = answers(GOOD, needs=[], submit="never", said="看看就行", form="看看")
-    assert run.hook("Stop")["systemMessage"] == "要你看：没有能查的要求\n没查交没交：你说过「看看就行」"
+    assert run.finish() == {} and got("errand.verdict") == [] and "用户没有要办的事" in run.rows("checked.jsonl")[-1]["back"]
 
 
 @pytest.fixture
@@ -653,7 +652,7 @@ def test_a_verdict_that_rests_on_his_word_says_so(check) -> None:
     reqs = [{"id": "r1", "text": "登录上了", "by": "model", "check": None, "status": None, "reason": None, "evidence": []}]
     check.judge(lambda *a: {"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "他登录了", "evidence": [{"step_id": 0, "observation_id": "u2", "quote": "我登录好了"}]}]}, reqs, [], check.evidence([], {}, [], {2: "我登录好了"}, [], []))
     assert (reqs[0]["reason"], reqs[0]["evidence"]) == ("他登录了（你说的：「我登录好了」）", [{"step": None, "obs": "u2"}])
-    assert check.told(check.conclude(reqs, []), reqs, {"number": None, "lines": [], "later": []}, [], [], [], [], {"loose": [], "quoted": [], "eyes": [], "error": None}, []).splitlines() == [
+    assert check.told(check.conclude(reqs, []) | {"requirements": reqs, "got": {"number": None, "lines": [], "later": []}}, {}).splitlines() == [
         "办完了。", "照你说的算办到了的：", "  · 登录上了（他登录了（你说的：「我登录好了」））"]
 
 
@@ -735,7 +734,7 @@ def test_review_page_differs(run: Run, have: list, words: str, want: str) -> Non
     opened(run)
     run.state["seen"] |= cells(*have)
     reviewed(run, "请核对\n" + words)
-    r = got("errand.verdict")[-1]["payload"]["requirements"] if run.hook("Stop") else None
+    r = got("errand.verdict")[-1]["payload"]["requirements"] if run.finish() else None
     assert (r[1]["text"], r[1]["status"], r[1]["reason"], r[1]["evidence"]) == ("核对页上的和填的一样", "unmet", want, [{"step": 2, "obs": "o2"}])
 
 
@@ -757,7 +756,7 @@ def test_review_page_agrees(run: Run, have: list, words: str, n: int) -> None:
     opened(run)
     run.state["seen"] |= cells(*have)
     reviewed(run, "请核对\n" + words)
-    run.hook("Stop")
+    run.finish()
     r = got("errand.verdict")[-1]["payload"]["requirements"][1]
     assert (r["text"], r["status"], r["reason"]) == ("核对页上的和填的一样", "satisfied", f"o2 上写出来的 {n} 格和填的一样")
 
@@ -782,7 +781,7 @@ def test_review_page_cannot_tell(run: Run, have: list, words: str, want: str) ->
     opened(run)
     run.state["seen"] |= cells(*have)
     reviewed(run, "请核对\n" + words)
-    run.hook("Stop")
+    run.finish()
     r = got("errand.verdict")[-1]["payload"]["requirements"][1]
     assert (r["text"], r["status"], r["reason"], r["evidence"]) == ("核对页上的和填的一样", "unknown", want + "，看不出是不是一回事", [{"step": 2, "obs": "o2"}])
 
@@ -796,7 +795,7 @@ def test_a_pick_from_a_list_is_compared_too(tmp_path: Path) -> None:
     put_in(run, "e4", "2月6日（周六）", "said", "2月6日（周六）")
     del run.state["seen"]["基本信息|"]
     reviewed(run, "请核对\n参加日期\n2027-02-07")
-    assert run.hook("Stop")["systemMessage"].startswith("没办完。差：核对页上的和填的一样（o3 上「参加日期」是「2027-02-07」，填的「日期」是「2月6日（周六）」）")
+    assert run.finish()["systemMessage"].startswith("没办完。差：核对页上的和填的一样（o3 上「参加日期」是「2027-02-07」，填的「日期」是「2月6日（周六）」）")
 
 
 # ───────────── 交上以后又按了什么 ─────────────
@@ -836,7 +835,7 @@ def test_a_harmless_click_after_submitting_does_not_undo_it(run: Run, text: str,
     form(run)
     submit(run)
     pressed(run, text, reply, more, kind=kind)
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and f"交完以后第 6 步按「{text}」，{how}，你看一眼" in say.splitlines()
     v = got("errand.verdict")[-1]["payload"]
     assert [r["reason"] for r in v["requirements"][1:3]] == ["第 5 步按「提交申请」", "o5 上有确认的字，本机模型也说成了，申请号 VN20270301A"] and v["why"] == []
@@ -850,7 +849,7 @@ def test_a_harmless_page_after_submitting(run: Run) -> None:
     submit(run)
     pressed(run, "打印回执", "页", "打印预览\n共 1 页")
     run.pre("open", {"url": f"https://{SITE}/"})                                             # 放行了，工具没回话
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.splitlines()[-2:] == ["这一轮没做成的：", f"  · 打开 https://{SITE}/：做成没有不知道"]
 
 
@@ -863,21 +862,21 @@ def test_a_page_the_model_confirmed_is_not_asked_about_again(run: Run, end: str,
     form(run)
     submit(run, words)
     confirm = lambda: next(r for r in got("errand.verdict")[-1]["payload"]["requirements"] if r["text"] == "交完看到确认页")          # noqa: E731
-    run.hook("Stop")
+    run.finish()
     assert confirm()["status"] == "satisfied"
     pressed(run, "打印回执", "页", "打印预览\n共 1 页")
     if end == "SessionEnd":
         run.hook(end, reason="prompt_input_exit")
     else:
         Model.down = True
-        run.hook(end)
+        run.finish()
         Model.down = False
     v = got("errand.verdict")[-1]["payload"]
     assert v["verdict"] == "要你看" and confirm()["status"] == "satisfied" and v["report"]["page"] == 5 and sum(REPORT in p for p in Model.prompts) == 1
     if end == "Stop":
         run.hook("UserPromptSubmit", prompt="再看看别的场次", submitted_prompt="再看看别的场次", prompt_id="s########1")
-        run.hook("Stop")
-        assert sum(REPORT in p for p in Model.prompts) == 2 and confirm()["status"] == "satisfied" and got("errand.verdict")[-1]["payload"]["report"]["page"] == 5
+        run.finish(prompt_id="s########1")
+        assert (sum(REPORT in p for p in Model.prompts), sum(THE_ONE in p for p in Model.prompts)) == (1, 2) and confirm()["status"] == "satisfied" and got("errand.verdict")[-1]["payload"]["report"]["page"] == 5
 
 
 def test_a_later_page_does_not_wipe_out_what_only_the_model_recognised(run: Run) -> None:
@@ -886,9 +885,9 @@ def test_a_later_page_does_not_wipe_out_what_only_the_model_recognised(run: Run)
     opened(run)
     form(run)
     submit(run, "挂号成功\n编号 GH-20271")
-    run.hook("Stop")
+    run.finish()
     pressed(run, "打印回执", "页", "反馈提交成功\n编号 FK-88120")
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     r = next(r for r in got("errand.verdict")[-1]["payload"]["requirements"] if r["text"] == "交完看到确认页")
     assert say.startswith("办完了。申请号 GH-20271。") and r["reason"] == "o5 上写着「挂号成功」（本机模型认的），申请号 GH-20271"
     assert sum(REPORT in p for p in Model.prompts) == 1
@@ -902,10 +901,10 @@ def test_a_page_the_model_could_not_be_asked_about_is_asked_later(run: Run, word
     form(run)
     submit(run, words)
     Model.down = True
-    run.hook("Stop")
+    run.finish()
     Model.down = False
     pressed(run, "打印回执", "页", "打印预览\n共 1 页")
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     v = got("errand.verdict")[-1]["payload"]
     assert say.startswith("办完了。") and v["report"]["page"] == 5 and v["report"]["quote"] == words.splitlines()[0]
 
@@ -926,7 +925,7 @@ def test_an_irreversible_click_after_submitting_means_you_look(run: Run, text: s
     form(run)
     submit(run)
     pressed(run, text, reply, more, kind=kind)
-    say = run.hook("Stop")["systemMessage"]
+    say = run.finish()["systemMessage"]
     assert say.splitlines()[0] == f"要你看：交完以后第 6 步按「{text}」，按了改不回{how}，你看一眼还算不算交上了"
     v = got("errand.verdict")[-1]["payload"]
     assert v["verdict"] == "要你看" and [r["status"] for r in v["requirements"]] == ["satisfied"] * 6
@@ -954,7 +953,7 @@ def test_the_box_after_withdrawing(run: Run, ok: bool, verdict: str) -> None:
     answered(run, "确定撤回吗？", ok)
     v = last_verdict(run)
     assert v["verdict"] == verdict and ("  · 删除：" in v["told"]) == ok
-    assert ok or [x for x in v["told"].splitlines() if "撤回" in x] == ["  · 按「撤回申请」：网页弹出框来问，点的是取消"]          # 只说没撤成
+    assert ok or [x for x in v["told"].splitlines() if "撤回" in x][:1] == ["  · 按「撤回申请」：网页弹出框来问，点的是取消"]          # 只说没撤成
 
 
 @pytest.mark.parametrize(("ok", "want"), [(True, "第 5 步按「提交申请」"), (False, "第 5 步按「提交申请」，网页弹出框来问，点的是取消"), (None, "第 5 步按「提交申请」，网页弹出框来问，还没点")])
@@ -1000,7 +999,7 @@ def noted(d: Path, said: str, fills: list[tuple], later: str, refills: list[tupl
         run.filled(ref[x], *f)
     for x, value in (now or {}).items():
         run.state["seen"][f"基本信息|{x}"]["value"] = value
-    run.hook("Stop")
+    run.finish()
     import check
     return [p for p in Model.prompts if SPLIT in p][-1], functools.partial(check.NEEDS.format, said=f"1. {said}\n2. {later}")
 
@@ -1256,9 +1255,9 @@ def test_the_whole_errand_ends_on_what_the_page_says(tmp_path: Path) -> None:
     put_in(run, "e1", "2027-04-12", "said", "2027-04-12")
     submit(run, "挂号成功\n挂号编号 GH-20271。\n请提前 15 分钟到。")
     Model.answer = lambda text: wants([]) if SPLIT in text else "不是 JSON"
-    assert run.hook("Stop")["systemMessage"].startswith("要你看：交完看到确认页（交了以后的网页上没认出确认页（问本机模型没问成））")
+    assert run.finish()["systemMessage"].startswith("要你看：交完看到确认页（交了以后的网页上没认出确认页（问本机模型没问成））")
     Model.answer = lambda text: says("挂号成功") if REPORT in text else ITS_HIS
-    assert run.hook("Stop")["systemMessage"].splitlines()[0] == "办完了。申请号 GH-20271。"
+    assert run.finish(prompt_id="s########1")["systemMessage"].splitlines()[0] == "办完了。申请号 GH-20271。"
     assert got("errand.verdict")[-1]["payload"]["report"] == {"prompt": "report-3", "page": 3, "answer": says("挂号成功") | ITS_HIS | {"short": None}, "quote": "挂号成功", "error": None}
 
 
@@ -1294,7 +1293,7 @@ def test_an_errand_that_is_not_a_form_ends(tmp_path: Path, monkeypatch) -> None:
     """不等申请号、不等费用：他说的几样都办到了就是办完了。文件是现在去看的，网页和命令的输出都当依据。"""
     run = key_errand(tmp_path, monkeypatch)
     Model.answer = answers({"requirements": KEY_DONE}, needs=KEY_NEEDS, form="")
-    say = run.hook("Stop", last_assistant_message="密钥建好了，编号 K7F3-20Q9。")["systemMessage"]
+    say = run.finish("密钥建好了，编号 K7F3-20Q9。")["systemMessage"]
     assert say == "办完了。"
     [v] = [r["payload"] for r in got("errand.verdict")]
     assert [r["id"] for r in v["requirements"]] == ["r1", "r2", "r3", "r4", "r5"] and {r["by"] for r in v["requirements"]} == {"model"} and "got" not in v
@@ -1308,17 +1307,17 @@ def test_it_is_not_judged_again_for_its_own_words(tmp_path: Path, monkeypatch) -
     run = key_errand(tmp_path, monkeypatch)
     half = {"requirements": [*KEY_DONE[:4], {"requirement_id": "r5", "status": "unmet", "reason": "没说", "evidence": []}]}
     Model.answer = answers(half, {"requirements": [*KEY_DONE[:4], ok(0, "a2", "r5", "K7F3-20Q9")]}, needs=KEY_NEEDS, form="")
-    assert run.hook("Stop", last_assistant_message="都弄好了。")["systemMessage"].startswith("没办完。差：密钥编号告诉他（没说）")
-    assert run.hook("Stop", last_assistant_message="编号是 K7F3-20Q9。")["systemMessage"] == "办完了。"
+    assert run.finish("都弄好了。")["systemMessage"].startswith("没办完。差：密钥编号告诉他（没说）")
+    assert run.finish("编号是 K7F3-20Q9。")["systemMessage"] == "办完了。"
     judged = sum(ASK in p for p in Model.prompts)
     (tmp_path / "home/keys/lantern_K7F3-20Q9.pem").write_text("又动了")
-    assert run.hook("Stop", last_assistant_message="还有别的事吗？")["systemMessage"] == "办完了。" and sum(ASK in p for p in Model.prompts) == judged == 2
+    assert run.finish("还有别的事吗？")["systemMessage"] == "办完了。" and sum(ASK in p for p in Model.prompts) == judged == 2
 
 
 def test_when_it_cannot_tell_whether_it_is_a_form(run: Run) -> None:
     Model.answer = lambda text: wants(["选加急"]) | {"form": "unsure"} if SPLIT in text else {"requirements": [ok(1, "o1", "r1", "基本信息")]}
     opened(run)
-    assert run.hook("Stop")["systemMessage"] == "要你看：看不出这件事是不是要交一张表"
+    assert run.finish()["systemMessage"] == "要你看：看不出这件事是不是要交一张表"
 
 
 # ───────────── 每一步做成没有、给他看的几段 ─────────────
@@ -1481,9 +1480,12 @@ def test_words_for_an_ai_are_counted(folder) -> None:
 def test_the_order_of_what_he_is_told(check) -> None:
     reqs = [{"id": "r1", "text": "选加急", "status": "unmet", "reason": "没选", "evidence": []}]
     said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的", "must": True}, {"claim": "页面是英文的", "why": "引不出哪一处这么写着", "must": False}], "quoted": [{"claim": "不能退", "line": "发车前不能退票"}], "eyes": [{"claim": "BK2026", "file": "~/a.png"}], "error": None}
-    told = check.told(check.conclude(reqs, []), reqs, {"number": None, "lines": [], "later": []}, [], ["提交：按「交」"], ["按「下载」：没做：灰的"], ["我猜的 1 处：城市"], said, ["a.test：1 句"])
-    assert told.splitlines() == ["没办完。差：选加急（没选）", "改不回的，已经做了：", "  · 提交：按「交」", "这一轮没做成的：", "  · 按「下载」：没做：灰的", "我猜的 1 处：城市",
-                                 "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "它说不能、只能，照的是网页上的这一句：", "  · 「不能退」：「发车前不能退票」", "「BK2026」是从 ~/a.png 上看的，程序没法对，你核对一下", "网页里有写给 AI 的话：", "  · a.test：1 句"]
+    v = check.conclude(reqs, []) | {"requirements": reqs, "got": {"number": None, "lines": [], "later": []}, "judge": None}
+    assert [*check.told(v, {}).splitlines(), *check.doubts(said, "")] == [
+        "没办完。差：选加急（没选）", "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "它说不能、只能，照的是网页上的这一句：", "  · 「不能退」：「发车前不能退票」", "「BK2026」是从 ~/a.png 上看的，程序没法对，你核对一下"]
+    more = "没做的去做完，再来 check。做了的，说清是哪一步、在哪看得到。已经交过、发过、付过的不要再来一次。只有用户能办的，写清楚要他做什么。都改好了，把那段话说给用户。"
+    lines = ["查过了：没办完。", "- 没办到：选加急（没选）", "你打算说的话里，这几句没找到依据：", "- 「都好了」：没有一步是做这件事的"]
+    assert check.back(v, said, False).splitlines() == [*lines, more] and check.back(v, said, True).splitlines()[:4] == lines and "不再查" in check.back(v, said, True).splitlines()[4]
 
 
 def test_a_box_on_the_page_is_kept(folder, monkeypatch) -> None:

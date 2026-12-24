@@ -155,7 +155,7 @@ def test_a_link_with_an_address_is_pressed(start, base: str) -> None:
 
 
 def test_what_the_page_says_of_the_button_is_in_both_questions(start) -> None:
-    """按钮只写「继续」、网页写着按了就是交：两问里都有那一句。"""
+    """按钮只写「继续」、网页写着按了就是交：要做的那一件、按钮边上，都有那一句。"""
     r = start("/agree", "，填完先别交")
     assert r.pre("click", {"ref": r.ref('button "继续"')})[0] == "allow"
     assert "点击继续即表示提交报名" in asked("刹") and "点击继续即表示提交报名" in asked("钱")

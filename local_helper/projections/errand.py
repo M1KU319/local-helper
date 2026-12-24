@@ -224,7 +224,7 @@ def _write(rs: list[dict]) -> tuple[str, str]:
     own = [f"{what(p)}：{reason(p, r['tz_offset_min'])}" + f"；输出在记录 {r['seq']}" * bool(p.get("output")) for r in rs if r["kind"] == STEP for p in [r["payload"]]
            if alone(p) and (p["do"] != "fill" or r is cells[p["cell"]][-1])]
     own += [f(rest) for f, which in ((others, loose), (halfway, hanging)) if (rest := [p for p in steps if which(p)])]
-    replied = [p["reply"] + "".join(f"\n（没找到依据：「{x['claim']}」，{x['why']}）" for x in p["unfounded"]) for r in rs if r["kind"] == REPLY for p in [r["payload"]] if not p["redo"]]
+    replied = [p["reply"] + "".join(f"\n（没找到依据：「{x['claim']}」，{x['why']}）" for x in p["unfounded"]) for r in rs if r["kind"] == REPLY for p in [r["payload"]]]
     gemini = [f"问：{p['question']}\n" + (f"答：{p['answer']}" if p["state"] == "done" else consulted(p)) for r in rs if r["kind"] == CONSULT for p in [r["payload"]]]
     last = next((r["payload"] for r in rs if r["kind"] == VERDICT), None)
     judged = [f"{gist(verdict(last))}（做了 {last['upto']['steps']} 步以后判的）",
