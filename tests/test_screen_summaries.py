@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 
 import anyio
+import pytest
 from fastapi.testclient import TestClient
 from mcp.client import Client
 from test_screen_descriptions import QWEN, SCREEN, Clock, FakeModel, run, shot, video, worker
@@ -630,3 +632,42 @@ def test_names_in_memo_hours(env):
     run(env, w)
     assert model.calls[6:] == ["hour", "day"] and "读音和词典里的名字一样" not in model.prompts[-2]
     assert "<<<\n23:30 开始录，录了 1 分：\n明天给杭一周打电话\n>>>" in model.prompts[-2]
+
+
+def at(rec: dict, offset_min: int) -> dict:
+    return {**rec, "tz_offset_min": offset_min}
+
+
+# ───────────── 换夏令时的那天 ─────────────
+
+@pytest.fixture
+def london(monkeypatch):
+    """这台 Mac 的时区是伦敦。"""
+    monkeypatch.setenv("TZ", "Europe/London")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("first, last, offsets, span", [
+    ("2026-03-29T08:00", "2026-03-29T20:00", (60, 60), ("2026-03-29T00:00", "2026-03-29T23:00")),      # 拨快：零点还是 GMT
+    ("2026-10-25T09:00", "2026-10-25T20:00", (0, 0), ("2026-10-24T23:00", "2026-10-26T00:00")),        # 拨慢：零点还是夏令时
+    ("2026-07-01T09:00", "2026-07-01T20:00", (60, 60), ("2026-06-30T23:00", "2026-07-01T23:00")),      # 平常
+    ("2026-03-29T01:00", "2026-03-29T14:00", (480, 480), ("2026-03-28T16:00", "2026-03-29T16:00")),    # 在别处记的
+])
+def test_midnight_is_in_the_zone_of_midnight(london, first, last, offsets, span):
+    hours = [{"t_start": datetime.fromisoformat(t).replace(tzinfo=timezone.utc), "tz_offset_min": o} for t, o in zip((first, last), offsets)]
+    d = summary.Day(SCREEN, datetime.fromisoformat(first).date(), hours)
+    assert tuple(t.strftime("%Y-%m-%dT%H:%M") for t in (d.t_start, d.t_end)) == span
+
+
+def test_the_minutes_of_the_night_before_stay_out_of_a_day_that_springs_forward(env, london):
+    """拨快那天：前一天晚上 23 点多用的 Safari 不算进这一天的各 App 用时。"""
+    def used(t: datetime, n: int, app: str, offset: int) -> list[dict]:
+        return [at(shot(env, (t + timedelta(seconds=30 * i)).isoformat(), app, "窗口", f"字{i}", withheld=True), offset) for i in range(n)]
+    env.w.upload(used(datetime(2026, 3, 28, 23, 10), 20, "Safari", 0) + used(datetime(2026, 3, 29, 8, 10), 10, "Claude", 60))
+    env.project()
+    model = FakeModel(Clock("2026-03-31T00:00:00"), loaded=QWEN)
+    run(env, worker(env, model, model.clock))
+    assert {s["label"]: [a["app"] for a in s["apps"]] for s in summaries(env, level="day")} == {"2026-03-28": ["Safari"], "2026-03-29": ["Claude"]}

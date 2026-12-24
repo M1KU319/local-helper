@@ -6,6 +6,7 @@
   · 每天：这一天各小时的总结，加上各 App 用了几分钟（从帧算：每帧算到同一块屏的下一帧，最多 60 秒）
     → summary、done、open、timeline。
 小时和天按用户的本地时间切：帧记录、备忘记录里的 tz_offset_min；没带的（2026-12-08 的屏幕帧）按这台 Mac 当时的时区。
+天的起止是本地的零点（_midnight）。
 总结按人算，不分来源：一小时一条、一天一条，资料是这段时间里所有来源的屏幕片段和口述备忘。
 表里一行的 source_id 是它第一份资料的来源（第一段屏幕记录的；只有备忘的小时是第一条备忘的；天是第一个小时的）。
 
@@ -310,6 +311,14 @@ _UNSUMMED = ("SELECT * FROM screen_summaries h WHERE h.level = 'hour' AND NOT EX
              " WHERE d.level = 'day' AND d.day = h.day) ORDER BY h.day, h.t_start")
 
 
+def _midnight(day: date, h: dict) -> datetime:
+    """这一天本地的零点（UTC）。h：这一天的一个小时。它的时差和这台 Mac 那时候的一样，零点就按 Mac 的时区规则算：换夏令时的那天，
+    零点的时差和白天的不一样。不一样（在别处记的）：只知道这一个时差，就用它。"""
+    if _offset(zone(h["t_start"], None)) == h["tz_offset_min"]:
+        return datetime.combine(day, time()).astimezone(timezone.utc)          # 不带时区的当成 Mac 的本地时间
+    return datetime.combine(day, time(), _tz(h["tz_offset_min"])).astimezone(timezone.utc)
+
+
 @dataclass
 class Day:
     source_id: str        # 第一个小时的来源
@@ -324,12 +333,11 @@ class Day:
 
     @property
     def t_start(self) -> datetime:
-        return datetime.combine(self.day, time(), self.tz).astimezone(timezone.utc)
+        return _midnight(self.day, self.hours[0])
 
     @property
     def t_end(self) -> datetime:
-        last = _tz(self.hours[-1]["tz_offset_min"])
-        return datetime.combine(self.day + timedelta(days=1), time(), last).astimezone(timezone.utc)
+        return _midnight(self.day + timedelta(days=1), self.hours[-1])
 
     @property
     def label(self) -> str:
