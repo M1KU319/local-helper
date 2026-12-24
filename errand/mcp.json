@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "errand": {
-      "command": "/Users/li/.local/node/bin/node",
+      "command": "node",
       "args": ["browser.mjs"],
       "timeout": 900000
     },

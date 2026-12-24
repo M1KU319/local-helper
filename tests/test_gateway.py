@@ -1049,11 +1049,6 @@ def test_other_line_separators_do_not_cut_an_answer():
     assert cli_ask(http, "问", None, out=out, err=io.StringIO()) == 0 and out.getvalue() == said + "\n"
 
 
-def grant(env, topic: str, send: bool | None) -> None:
-    with env.pool.connection() as conn, conn.transaction():
-        consent.put(conn, env.ctx.blobs, 1 << 20, topic, send, {"by": "cli"}, said="编的")
-
-
 def test_what_the_words_miss_is_asked_first(env, tmp_path):
     """词没认出来的，查资料以前先问本机模型：有就只在本机答，挑资料、换代号都不做；没有照常发。连不上：这一轮出错，什么都不发。"""
     local, cloud = fakes(env, tmp_path)
