@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from test_secretary import Lh
+from test_secretary import Lh, revoke
 
 from local_helper import erase
 from local_helper.blobstore import blob_key
@@ -316,7 +316,7 @@ def test_revoking_a_device_cleans_up_its_files(lh, env):
     s_lonely, s_used = phone.put_file(lonely), phone.put_file(used)
     phone.upload([memo("M-1", s_used)])
     s_mac = mac.put_file(macs)
-    assert cli.revoke(env.pool, phone.device_id)
+    revoke(env, phone.device_id)
     lh.wait(lambda: not env.ctx.blobs.has(blob_key(s_lonely)))
     assert parts(env) == [] and env.scalar("SELECT count(*) FROM uploads") == 0
     assert stored(env, s_used) and stored(env, s_mac)

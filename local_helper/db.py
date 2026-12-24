@@ -24,7 +24,7 @@ def make_pool(dsn: str, max_size: int = 10) -> ConnectionPool:
 
 
 def migrate(dsn: str) -> list[int]:
-    """按文件名顺序执行 sql/NNN_*.sql，每个文件一个事务，已执行的跳过。"""
+    """按文件名顺序执行 sql/NNN_*.sql，已执行的跳过。没执行过的一起提交：有一个出错，这一次的全都不算。"""
     applied: list[int] = []
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         conn.execute(

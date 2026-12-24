@@ -21,12 +21,14 @@ from pathlib import Path
 
 import httpx
 import jwt
+import plists
 import pytest
 import uvicorn
 from conftest import DSN, VISION_MODEL, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
+from local_helper import auth
 from local_helper.cloud import Cloud
 from local_helper.config import Settings
 from local_helper.projections import Ctx
@@ -34,7 +36,7 @@ from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_S
 from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
-from local_helper.secretary.server import ROUTES, Entrance, Reply
+from local_helper.secretary.server import ROUTES, Entrance, Listener, Reply
 from local_helper.vision import THINK_TOKENS, Vision
 
 CLOUD_MODEL, CLOUD_KEY = "gemini-4-carbon", "test-key-not-real"
@@ -206,8 +208,7 @@ class Lh:
         self.start()
 
     def start(self):
-        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=0, lifespan="on",
-                                                    log_level="warning"))
+        self.server = uvicorn.Server(plists.config("secretary", self.app, port=0, log_level="warning"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()
         for _ in range(1000):
@@ -267,6 +268,12 @@ def lh(env, tmp_path):
 
 def uid() -> str:
     return str(uuid.uuid4())
+
+
+def revoke(env, device_id: str) -> None:
+    """命令行的吊销（两条命令都是它）。"""
+    with env.pool.connection() as conn:
+        auth.revoke_device(conn, device_id)
 
 
 def raw_post(lh: Lh, body: bytes, headers: dict) -> httpx.Response:
@@ -410,7 +417,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
     clock = {"t": 0.0}
     app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"),
                             habits=str(keys_dir / "我的习惯.md")), clock=lambda: clock["t"])
-    app.pool = env.pool
+    app.quick_pool = env.pool
     for req in requests:
         headers = req["headers"]
         keyid = wire.INPUT_RE.fullmatch(headers["signature-input"])[2]
@@ -425,7 +432,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
 
         async def receive():
             return sent.pop(0)
-        caller, plaintext, hctx, enc = asyncio.run(app.outer(scope, receive))
+        caller, plaintext, hctx, enc = asyncio.run(app.outer(scope, receive, Listener()))
         assert caller.keyid == keyid and plaintext == bytes.fromhex(req["plaintext"])
         assert json.loads(plaintext) == json.loads(req["envelope"])
         if "export_secret" in req:
@@ -858,7 +865,7 @@ def test_revoke_cuts_requests_connections_and_pushes(lh, env):
     t.start()
     time.sleep(0.5)
     t0 = time.monotonic()
-    assert cli.revoke(env.pool, c.device_id)
+    revoke(env, c.device_id)
     t.join(10)
     assert result["poll"] == 401 and time.monotonic() - t0 < 5        # 长轮询马上断
     with pytest.raises(Exception):                                     # 流式回答马上断：没有最后一块
@@ -940,7 +947,8 @@ def test_push_payload_and_apns_answers(lh, env):
 
 
 def test_apns_jwt_is_reused_and_renewed(tmp_path):
-    """JWT 用之前看 iat：超过 50 分钟换新的；Apple 回 403 要求换时，马上换一个新的。"""
+    """JWT 用之前看 iat：超过 50 分钟换新的；Apple 回 403 要求换时换一个新的，离上次换不到 20 分钟就还用原来的
+    （换得太勤，Apple 回 429 TooManyProviderTokenUpdates，一条都推不出去）。"""
     p8 = ec.generate_private_key(ec.SECP256R1())
     (tmp_path / "k.p8").write_bytes(p8.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     now = {"t": 1_800_000_000.0}
@@ -950,8 +958,10 @@ def test_apns_jwt_is_reused_and_renewed(tmp_path):
         "iss": TEAM, "iat": 1_800_000_000}
     now["t"] += 10 * 60
     assert a.token("sandbox") == first
+    assert {a.token("sandbox", renew=True) for _ in range(3)} == {first}
+    now["t"] += 10 * 60
     second = a.token("sandbox", renew=True)
-    assert second != first and a.token("sandbox") == second
+    assert second != first and a.token("sandbox") == second == a.token("sandbox", renew=True)
     now["t"] += 49 * 60
     assert a.token("sandbox") == second
     now["t"] += 2 * 60
@@ -1020,6 +1030,42 @@ def test_keys_dir_is_private_and_excluded_from_time_machine(tmp_path):
     out = subprocess.run(["tmutil", "isexcluded", str(root)], capture_output=True, text=True, check=True).stdout
     assert out.startswith("[Excluded]")
     assert Keys(root).rotate() is False                                # 再起一次：钥匙还是那两把
+
+
+@pytest.mark.parametrize("step", ["write", "replace"])
+def test_a_power_cut_while_a_key_is_written(tmp_path, monkeypatch, step):
+    """写到一半、还没改名就断电：目录里没有半把钥匙，下次启动照常，旧的那几把还在。"""
+    keys, now = Keys(tmp_path / "secretary"), datetime.now(timezone.utc)
+    keys.rotate(now)
+    before = {p.name: p.read_bytes() for p in keys.root.glob("*.pem")}
+
+    class PowerCut(Exception):
+        pass
+
+    def cut(*_a, **_k):
+        raise PowerCut
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync" if step == "write" else "replace", cut)
+        with pytest.raises(PowerCut):
+            keys.rotate(now + timedelta(days=31))
+    assert {p.name: p.read_bytes() for p in keys.root.glob("*.pem")} == before
+    again = Keys(keys.root)
+    assert again.rotate(now + timedelta(days=31)) is True and [k.id for k in again.ohttp] == [2, 1]
+    assert {p.suffix for p in keys.root.iterdir()} == {".pem"}              # 上次剩的半个也没留下
+    assert all(oct(p.stat().st_mode & 0o777) == "0o600" for p in keys.root.iterdir())
+
+
+def test_a_key_is_on_disk_before_it_has_its_name(tmp_path, monkeypatch):
+    """次序：文件落盘 → 改名 → 目录落盘。换掉全部时新的先写好，旧的才删，删完目录再落盘。"""
+    keys, did = Keys(tmp_path / "secretary"), []
+    keys.rotate()
+    fsync, replace, unlink = os.fsync, os.replace, Path.unlink
+    monkeypatch.setattr(os, "fsync", lambda fd: (did.append("dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"), fsync(fd))[1])
+    monkeypatch.setattr(os, "replace", lambda a, b: (did.append("name"), replace(a, b))[1])
+    monkeypatch.setattr(Path, "unlink", lambda p, **k: (did.append("unlink"), unlink(p, **k))[1])
+    keys.reset()
+    assert did == ["file", "name", "dir", "unlink", "dir"] * 2
+    assert [k.id for k in keys.ohttp] == [2] and [k.id for k in keys.push] == [2]
 
 
 def test_key_rotation(lh, env, tmp_path):

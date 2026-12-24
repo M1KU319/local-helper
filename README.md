@@ -90,7 +90,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 | `python scripts/names_stats.py` | 在真数据上量“像词典里名字”的误认：读词典和检索里屏幕片段、看图描述的正文，只打数字（[docs/语音转文字.md](docs/语音转文字.md)） |
 | `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
 | `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
-| `local-helper revoke 设备编号` | 作废一台设备的全部令牌 |
+| `local-helper revoke 设备编号` | 吊销一台设备（采集端、秘书 App 都行）；编号不对就报错，列出现有的 |
 | `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来；没配云端的 key 就只在本机答（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
 | `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
 | `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |

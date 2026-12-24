@@ -41,8 +41,8 @@ _AGGS = {"avg", "sum", "min", "max", "count"}
 
 
 def parse_time(v: str | None) -> datetime | None:
-    """接受毫秒时间戳，或 ISO 格式的日期/时间（没写时区按 UTC）。"""
-    if v is None or v == "":
+    """接受毫秒时间戳，或 ISO 格式的日期/时间（没写时区按 UTC）。空的不当成没给。"""
+    if v is None:
         return None
     if re.fullmatch(r"-?\d{10,16}", v):
         return datetime.fromtimestamp(int(v) / 1000, tz=timezone.utc)
@@ -465,6 +465,7 @@ def list_series(conn: Connection) -> list[dict]:
 def query_series(conn: Connection, series: str, *, key: str | None = None, t_from=None, t_to=None,
                  bucket: str | None = None, agg: str = "avg", tz_offset_min: int = 0,
                  limit: int = 10000) -> dict:
+    """一条时间序列：原始的点，或者按 bucket 汇总。最多 limit 个；还有没给出来的，truncated 是 true。"""
     if agg not in _AGGS:
         raise ValueError(f"agg 只能是 {sorted(_AGGS)}")
     if abs(tz_offset_min) > 24 * 60:
@@ -487,8 +488,8 @@ def query_series(conn: Connection, series: str, *, key: str | None = None, t_fro
     if not m:
         rows = conn.execute(
             f"SELECT t, key, value, lat, lon, t_end, attrs FROM ts_points WHERE {where}"
-            " ORDER BY t LIMIT %s", [*args, limit]).fetchall()
-        return {"series": series, "bucket": None, "points": rows}
+            " ORDER BY t LIMIT %s", [*args, limit + 1]).fetchall()          # 多取一个：知道后面还有没有
+        return {"series": series, "bucket": None, "points": rows[:limit], "truncated": len(rows) > limit}
 
     interval = timedelta(**{_BUCKET_UNIT[m.group(2)]: int(m.group(1))})
     # 按当地时间对齐：把起点挪到当地的零点
@@ -496,8 +497,8 @@ def query_series(conn: Connection, series: str, *, key: str | None = None, t_fro
     rows = conn.execute(
         f"SELECT date_bin(%s, t, %s) AS t, key, {agg}(value) AS value, count(*) AS n"
         f" FROM ts_points WHERE {where} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT %s",
-        [interval, origin, *args, limit]).fetchall()
-    return {"series": series, "bucket": bucket, "agg": agg, "points": rows}
+        [interval, origin, *args, limit + 1]).fetchall()
+    return {"series": series, "bucket": bucket, "agg": agg, "points": rows[:limit], "truncated": len(rows) > limit}
 
 
 def list_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None,

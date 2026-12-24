@@ -301,7 +301,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4、图删了时 404 |
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
-| `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总 |
+| `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总；最多 `limit` 个（默认 10000），还有没给出来的，`truncated` 是 `true` |
 | `GET /v1/events?type=FlightReservation&id=ABC123` | 结构化事件 |
 
 每个读接口的结果里都有 `freshness`：每个相关来源最后一次收到数据的时间（`last_received`），

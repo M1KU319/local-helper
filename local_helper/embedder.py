@@ -172,7 +172,7 @@ Embedder = BaseEmbedder
 
 
 class OpenAICompatEmbedder(BaseEmbedder):
-    """接兼容 OpenAI /v1/embeddings 的服务。没有密钥时不带 Authorization 头。"""
+    """接兼容 OpenAI /v1/embeddings 的服务。没有密钥时不带 Authorization 头。送的是原文：直连，不看系统的代理（trust_env=False）。"""
 
     def __init__(self, url: str, model: str, *, api_key: str | None = None, batch: int = 64,
                  timeout: float = 120.0, transport: httpx.BaseTransport | None = None, **kw):
@@ -180,7 +180,7 @@ class OpenAICompatEmbedder(BaseEmbedder):
         self.url = url.rstrip("/")
         self.batch = max(1, batch)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        self._http = httpx.Client(base_url=self.url, headers=headers, transport=transport,
+        self._http = httpx.Client(base_url=self.url, headers=headers, transport=transport, trust_env=False,
                                   timeout=httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT, timeout)))
         self._query_timeout = httpx.Timeout(min(QUERY_TIMEOUT, timeout), connect=min(CONNECT_TIMEOUT, timeout))
 

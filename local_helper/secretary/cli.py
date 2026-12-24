@@ -20,7 +20,7 @@ import re
 import sys
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import segno
@@ -63,14 +63,6 @@ def devices(pool, out=sys.stdout) -> None:
         print(f"{r['device_id']}  {r['name']}  {r['platform']}  配对 {r['created_at'].astimezone():%Y-%m-%d %H:%M}"
               f"  最近 {seen}  {r['app_version'] or '—'} / {r['os_version'] or '—'}  推送 {r['env'] or '—'}  {state}",
               file=out)
-
-
-def revoke(pool, device_id: str) -> bool:
-    with pool.connection() as conn, conn.transaction():
-        if not conn.execute("SELECT 1 FROM devices WHERE device_id = %s AND sign_pub IS NOT NULL", (device_id,)).fetchone():
-            return False
-        auth.revoke_device(conn, device_id)
-    return True
 
 
 def reset_keys(pool, s: Settings) -> Keys:
@@ -125,19 +117,26 @@ def parse_in(text: str) -> timedelta:
     return timedelta(**{unit: int(m[1])})
 
 
+def parse_at(text: str, z: ZoneInfo) -> datetime:
+    """2026-12-10T09:00：z 的当地时刻。自己写了偏移的（…T09:00+08:00、…Z）是那一刻，换成 z 的钟。"""
+    at = datetime.fromisoformat(text)
+    return at.astimezone(z) if at.tzinfo else at.replace(tzinfo=z)
+
+
 def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str | None = None, tz: str | None = None,
            conversation: str | None = None, repeat: str | None = None, until: str | None = None) -> dict:
-    """建一条提醒（记在入口 dev_secretary 名下）。at、until 是 tz 这个时区的本地时刻（2026-12-10T09:00）。
+    """建一条提醒（记在入口 dev_secretary 名下）。at、until 见 parse_at。
+    within 是真的过了这么久：在 UTC 上加，夏令时换钟那一夜也不多不少。
     repeat：重复的规则（when.cli_repeat），第一次就是 at 或 within。"""
     tz = tz or local_zone()
     z = ZoneInfo(tz)
-    due = (datetime.now(z) + parse_in(within) if within else datetime.fromisoformat(at).replace(tzinfo=z)).replace(
-        microsecond=0)
+    due = (datetime.now(timezone.utc) + parse_in(within)).astimezone(z) if within else parse_at(at, z)
+    due = due.replace(microsecond=0)
     conv, t = conversation or INBOX, ledger.now_ms()
     rid = str(uuid.uuid4())
     payload = {"reminder_id": rid, "conversation_id": conv, "text": text, "due_ms": int(due.timestamp() * 1000),
                "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked",
-               "repeat": repeat and cli_repeat(repeat, due, until and datetime.fromisoformat(until).replace(tzinfo=z))}
+               "repeat": repeat and cli_repeat(repeat, due, until and parse_at(until, z))}
     with pool.connection() as conn:
         recs = []
         if ledger.head(conn, CONVERSATION, conv) is None:
@@ -206,10 +205,10 @@ def main(argv: list[str]) -> int:
     sub.add_parser("push-test", help="给所有 iPhone 发一条测试推送")
     p = sub.add_parser("remind", help="建一条提醒")
     when = p.add_mutually_exclusive_group(required=True)
-    when.add_argument("--at", help="本地时刻，如 2026-12-10T09:00")
+    when.add_argument("--at", help="--tz 的当地时刻，如 2026-12-10T09:00；写了偏移（…+08:00、…Z）就照偏移")
     when.add_argument("--in", dest="within", help="过多久：90s、10m、2h、1d")
     p.add_argument("--repeat", help="重复：daily、weekdays、weekly、monthly，或 30s、10m、2h、2d、1w")
-    p.add_argument("--until", help="重复到这个本地时刻为止，如 2026-12-20T23:59")
+    p.add_argument("--until", help="重复到什么时候为止，写法同 --at")
     p.add_argument("--tz", help="时区，默认这台 Mac 的")
     p.add_argument("-c", "--conversation", help="发在哪个对话；不给就发在“秘书”对话")
     p.add_argument("text", nargs="+")
@@ -225,10 +224,8 @@ def main(argv: list[str]) -> int:
         elif args.cmd == "devices":
             devices(pool)
         elif args.cmd == "revoke":
-            if not revoke(pool, args.device_id):
-                print(f"没有这台 App 设备：{args.device_id}")
-                return 1
-            print(f"已吊销 {args.device_id}：之后的请求被拒，开着的连接已断开，推送令牌作废")
+            with pool.connection() as conn:
+                print(auth.revoke_device(conn, args.device_id))
         elif args.cmd == "reset-keys":
             keys = reset_keys(pool, s)
             print(f"换好了：网关钥匙 {keys.ohttp[0].id}，推送发件钥匙 {keys.push[0].id}。所有设备要重新配对"
@@ -243,6 +240,9 @@ def main(argv: list[str]) -> int:
             due = datetime.fromtimestamp(r["due_ms"] / 1000, ZoneInfo(r["tz"]))
             print(f"建好了提醒 {r['reminder_id']}：{due:%Y-%m-%d %H:%M:%S}（{r['tz']}）{r['text']}"
                   + (f"；重复：{r['repeat']['text']}" if r["repeat"] else ""))
+    except auth.NoDevice as e:
+        print(e, file=sys.stderr)
+        return 1
     finally:
         pool.close()
     return 0
