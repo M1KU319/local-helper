@@ -14,7 +14,7 @@ import judged
 import pytest
 from conftest import frame, note
 from test_secretary import CHECK, FILL, FOLLOWUP, HUSH, INFERRED, LOCAL_ANSWER, REMEMBER, uid
-from test_secretary_consent import (answered_by_cloud, card, chat, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
+from test_secretary_consent import (answered_by_cloud, card, chat, click, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
                                     looked_again, memory_heads, name_him, picking, remembered, remind, says, spoken_memo, write)
 from test_secretary_erase_late import first_erase
 from test_secretary_memory import fill_from
@@ -181,7 +181,7 @@ def test_words_after_the_click_win(lh, env, monkeypatch):                # noqa:
     c = lh.client()
     chat(lh, c, conv := uid(), "我的降压药还剩几天")
     lid, go = card(lh)["learn_id"], held_back(lh, monkeypatch)
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     chat(lh, c, uid(), "健康的事别发给云端")
     go.set()
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
@@ -352,7 +352,7 @@ def test_a_kept_turn_and_a_later_word(lh, env, monkeypatch, first):      # noqa:
         answered_by_cloud(lh, c, conv, 1, lid, "once", ["三天。"])
         return
     go = held_back(lh, monkeypatch)
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     chat(lh, c, conv, "刚才说的那件事别告诉别人")
     go.set()
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
@@ -375,7 +375,7 @@ def test_what_he_just_wrote_is_read_before_it_is_sent_again(lh, env):    # noqa:
     k = card(lh)
     assert k["topics"] == ["money"]
     write(lh, files(lh)[0], lambda old: old + "- 健康的事别发给云端\n")
-    c.learn(k["learn_id"], answer="once")
+    click(lh, c, k["learn_id"], "once")
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
     assert lh.cloud.calls == 0 and grants(lh)["health"] is None
 
@@ -403,7 +403,7 @@ def test_a_file_that_cannot_be_read_closes_what_is_open(lh, env, bad, which):   
     chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
     chat(lh, c, kept := uid(), "我的工资到了没")
     lid = card(lh)["learn_id"]
-    c.learn(lid, answer="once")
+    click(lh, c, lid, "once")
     lh.wait(lambda: head(env, kept, 1).get("resent", {}).get("state") == "withdrawn" and not lh.app.resending)
     assert f"{path.name} 没读成" in head(env, kept, 1)["resent"]["why"] and lh.cloud.calls == 1
     with memory.locked(env.pool):

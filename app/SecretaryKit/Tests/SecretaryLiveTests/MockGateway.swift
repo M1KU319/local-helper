@@ -291,6 +291,17 @@ final class MockGateway: @unchecked Sendable {
             return [["status": 200], ["correction": ["id": parts[2], "action": "cancel", "line": "取消了提醒「打电话」（明天 09:00）",
                                                      "status": body["status"] ?? "done", "reason": NSNull(),
                                                      "conversation_id": "c1", "turn": 2, "created_ms": 1, "changed_ms": nowMs]]]
+        case ("PATCH", "/v1/learn/l2"):
+            var learn: [String: Any] = ["id": "l2", "about": "cloud", "line": "健康、钱", "status": "asked", "habit_id": NSNull(),
+                                        "message_id": "p2", "created_ms": 1, "changed_ms": 2]
+            guard body["seen"] as? String == "健康、钱" else {
+                return [["status": 409], ["error": "changed", "detail": "这张卡片换过了", "learn": learn,
+                                          "message": ["id": "p2", "conversation_id": "c1", "seq": 31, "role": "assistant", "proactive": true,
+                                                      "text": "发健康、钱吗？", "created_ms": 1, "device_id": NSNull(), "turn": NSNull(),
+                                                      "reason": "cloud", "reminder_id": NSNull(), "memo": NSNull(), "learn_id": "l2"]]]
+            }
+            learn["status"] = body["answer"]
+            return [["status": 200], ["learn": learn]]
         case ("PATCH", _) where parts.count == 3 && parts[1] == "learn":
             let edited = body["answer"] as? String == "edit"
             return [["status": 200], ["learn": ["id": parts[2], "about": "habit", "line": edited ? body["line"]! : "邮件都用英文回",

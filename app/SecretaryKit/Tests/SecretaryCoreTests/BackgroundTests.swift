@@ -8,12 +8,12 @@ struct BackgroundTests {
     let c = "0c000000-0000-4000-8000-000000000001"
 
     func asking(_ client: HeldClient) async throws -> (AppModel, Message) {
-        let m = AppModel(client: client, device: me, store: tempStore(), pairing: nil)
+        let m = AppModel(client: client, device: me, store: tempStore(), pairing: .made)
         try await m.syncOnce(wait: 0)
         m.open(c)
         m.send("下周三有空吗", in: c)
         var q = m.messages(in: c)[0]
-        (q.seq, q.turn) = (3, 1)
+        (q.seq, q.place, q.turn) = (3, 3, 1)
         return (m, q)
     }
 
@@ -21,7 +21,7 @@ struct BackgroundTests {
         .done(TurnDone(turn: Turn(conversationID: c, turn: 1, questionMessageID: q.id, answerMessageID: "\(c)/1", status: .done, error: nil,
                                   startedMs: 1, endedMs: 2, model: "m"),
                        message: Message(id: "\(c)/1", conversationID: c, seq: 5, role: .assistant, proactive: false, text: "有空", createdMs: 2,
-                                        deviceID: nil, turn: 1), outgoing: nil, tookMs: [:]))
+                                        deviceID: nil, turn: 1, place: 5), outgoing: nil, tookMs: [:]))
     }
 
     @Test func streamIsCutAndResumed() async throws {

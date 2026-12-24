@@ -12,10 +12,11 @@ struct StorageTests {
     }
 
     func open(_ store: FileStore, _ client: any SecretaryClient = HeldClient()) -> AppModel {
-        AppModel(client: client, device: me, store: store, pairing: nil)
+        AppModel(client: client, device: me, store: store, pairing: .made)
     }
 
-    func read(_ url: URL) throws -> String { String(decoding: try Data(contentsOf: url), as: UTF8.self) }
+    /// 没有这个文件是空的。
+    func read(_ url: URL) throws -> String { String(decoding: try JSONFile.read(url) ?? Data(), as: UTF8.self) }
 
     var synced: SyncPage {
         SyncPage(items: [.conversation(seq: 1, Conversation(id: c, title: "周五的事", createdMs: 1)),
@@ -197,7 +198,8 @@ struct StorageTests {
         }
     }
 
-    /// 已经装着的 Mac 版存的那份：没有删过的编号，没送到的话写在缓存里。照样读得出，头一次存就搬进单独的文件。
+    /// 已经装着的 Mac 版存的那份：没写是哪一次配对的，没有删过的编号，没送到的话写在缓存里。照样读得出：对话从头同步，
+    /// 没送到的话留着，搬进单独的文件。
     @Test func olderCacheFile() async throws {
         let store = tempStore()
         var cache = Cache()
@@ -212,8 +214,8 @@ struct StorageTests {
         try JSONSerialization.data(withJSONObject: json).write(to: store.cacheURL)
 
         let m = open(store)
-        #expect(m.brokenFiles == [] && m.cache.cursor == "2")
-        #expect(m.messages(in: c).map(\.id) == ["m1", "old"] && m.cache.unsent["old"] != nil)
+        #expect(m.brokenFiles == [] && m.cache.cursor == "0")
+        #expect(m.messages(in: c).map(\.id) == ["old"] && m.cache.unsent["old"] != nil)
         #expect(try read(store.unsentURL).contains("牛奶") && !read(store.cacheURL).contains("牛奶"))
     }
 }

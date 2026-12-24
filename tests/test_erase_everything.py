@@ -152,7 +152,7 @@ def test_every_kind_is_accounted_for():
 
 def test_every_field_of_a_turn_is_accounted_for(lh, env):     # noqa: F811
     """一轮的留底里加了新的一样：想清楚删了提醒、记住的事、资料以后里面还有没有它的字，写进上面。发了的、扣下的、重答了的、他说了别发的、没配云端的都走一遍。"""
-    from test_secretary_consent import SENSITIVE, chat, mine
+    from test_secretary_consent import SENSITIVE, chat, click, mine
     lh.local.answers[SENSITIVE] = mine
     c, conv = lh.client(), uid()
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
@@ -160,7 +160,7 @@ def test_every_field_of_a_turn_is_accounted_for(lh, env):     # noqa: F811
     chat(lh, c, conv, "这件事别发给云端：我下午去哪")
     (q,) = [i["learn"] for i in c.sync("0")["items"] if i["type"] == "learn"]
     lh.cloud.answers.append(["三天。"])
-    c.learn(q["id"], answer="once")
+    click(lh, c, q["id"], "once")
     lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND payload->'resent'->>'state' = 'done'"))
     lh.app.cloud = None
     chat(lh, c, uid(), "几点了")

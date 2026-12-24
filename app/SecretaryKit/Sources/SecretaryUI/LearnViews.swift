@@ -54,6 +54,7 @@ struct CorrectionNote: View {
 }
 
 /// “以后都这样吗”下面的三个答法：是、不是、改一下再记（改一行再记）。问发不发云端的：这次发、这类以后都发、这类不发。
+/// 发不发云端的，按钮上面写着这次问的是哪几类：点的只管这几类，Mac 上已经换成问别的了就不算，换上现在的那张。
 /// 答过的写答了什么。点了一个、还在路上时，几个按钮都点不了：先点“这次发”又点“这类不发”，不会两个都送出去。
 struct LearnAnswerView: View {
     @Environment(AppModel.self) private var model
@@ -68,12 +69,15 @@ struct LearnAnswerView: View {
                 Label(text, systemImage: [.no, .never].contains(learn.status) ? "xmark.circle" : "checkmark.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if learn.about == .cloud {
-                ViewThatFits(in: .horizontal) {
-                    HStack { cloudButtons }
-                    VStack(alignment: .leading, spacing: 6) { cloudButtons }
+            } else if let asks = learn.asks {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(asks).font(.footnote.weight(.semibold))
+                    ViewThatFits(in: .horizontal) {
+                        HStack { cloudButtons }
+                        VStack(alignment: .leading, spacing: 6) { cloudButtons }
+                    }
+                    .controlSize(.small)
                 }
-                .controlSize(.small)
             } else if editing {
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("以后都这样：…", text: $line)
@@ -105,9 +109,9 @@ struct LearnAnswerView: View {
     }
 
     @ViewBuilder private var cloudButtons: some View {
-        Button("这次发") { send(.once) }.buttonStyle(.borderedProminent)
-        Button("这类以后都发") { send(.always) }.buttonStyle(.bordered)
-        Button("这类不发") { send(.never) }.buttonStyle(.bordered)
+        Button("这次发") { send(.once(seen: learn.line)) }.buttonStyle(.borderedProminent)
+        Button("这类以后都发") { send(.always(seen: learn.line)) }.buttonStyle(.bordered)
+        Button("这类不发") { send(.never(seen: learn.line)) }.buttonStyle(.bordered)
     }
 
     private func send(_ answer: LearnAnswer) {
