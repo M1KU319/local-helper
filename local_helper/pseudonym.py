@@ -95,6 +95,9 @@ _T2S = opencc.OpenCC("t2s")
 _SEPARATORS = set(" -_.·・/\\,，、|()（）[]【】{}<>《》'\"‘’“”`:：;；+=~*&#!！?？")
 
 
+_PLAIN_LATIN = {"ł": "l", "ø": "o", "đ": "d", "ð": "d", "ħ": "h", "ı": "i", "æ": "ae", "œ": "oe", "þ": "th"}          # Unicode 不拆成字母加音标的
+
+
 @lru_cache(maxsize=1 << 16)
 def _fold_char(ch: str) -> str:
     if ch.isspace() or ch in _SEPARATORS or (kind := unicodedata.category(ch)) in ("Cf", "Pd") or ch == "−":
@@ -103,7 +106,7 @@ def _fold_char(ch: str) -> str:
         return str(unicodedata.digit(ch))
     if "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿":
         ch = _T2S.convert(ch)
-    return "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c)).casefold()
+    return "".join(_PLAIN_LATIN.get(c, c) for c in "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c)).casefold())
 
 
 @lru_cache(maxsize=1 << 16)
@@ -3185,9 +3188,11 @@ online offline away busy edit profile settings reply forward send sent call mess
 joined left added changed updated shared liked commented invited accepted declined pm gmt bst mr mrs ms miss dr prof""".split())
 _FUNCTION = _NOT_SURNAMES - NAME_WORDS        # 太常见，没法一处一处问的：拼音的姓和它们同形（He、She、You、An）时，只在称呼、落款这种位置上认（_calls）
 _LATIN = [chr(c) for c in (*range(0xC0, 0x250), *range(0x1E00, 0x1F00)) if chr(c).isalpha()]          # 带音标的字母
+_BARE = str.maketrans({c: b.upper() if c.isupper() else b for c in _LATIN if len(b := _fold_char(c)) == 1})          # 去掉音标，大小写、长度不变（æ、ß 不动）
 _UP, _LO = "A-Z" + "".join(c for c in _LATIN if c.isupper()), "a-z" + "".join(c for c in _LATIN if not c.isupper())
 _AZ = _UP + _LO
-_PARTICLES = "de|da|di|del|della|dos|das|van|von|der|den|la|le|bin|ten|ter"          # 姓前面的小词（「de Souza」）：不单独当名字
+_PARTICLES = "de|da|di|del|della|dos|das|du|van|von|der|den|la|le|al|el|bin|ibn|binti|ten|ter|thi"          # 姓前面的小词（「de Souza」）：不单独当名字
+_FAMILY_FIRST = set("nguyen tran pham hoang huynh phan dang bui ngo duong truong trinh dinh".split())          # 越南人的姓，写在最前面
 _NEXT_WORD = re.compile(rf"[ ](?:[A-HJ-Z]\.?[ ])?(?P<w>(?:(?:{_PARTICLES})[ ]){{0,3}}(?:(?:Mc|Mac|O['’]|D['’])?[{_UP}][{_LO}'’-]+|[{_UP}]{{2,}}))(?![{_AZ}0-9@])")
 # 和平常的词同形的英文姓：跟在名后面、大写开头的才算（「Sarah Brown」）
 _SURNAMES_EN = set("""brown green white black hall hill wood woods cook turner wright fox price khan ali campbell evans robinson thompson moore field fields rice ross cox day best little small
@@ -3219,10 +3224,11 @@ def _pinyin_surnames() -> set[str]:
 
 
 def _parts(v: str) -> tuple[list[str], list[str]]:
-    """一个人名拆成（姓的写法，名的写法），小写：张明远 → ([张, zhang], [明远, mingyuan])，Sarah Whitfield → ([whitfield], [sarah])。
-    「Mr Stone」只有姓；不像人名的、张总这样的都是空的。"""
-    v = normalize(v).strip()
-    if (m := _TITLED_EN.fullmatch(v)) and re.fullmatch(r"[A-Za-z][A-Za-z'’-]+", m["v"]):
+    """一个人名拆成（姓的写法，名的写法），小写、去掉音标：张明远 → ([张, zhang], [明远, mingyuan])，Zoë J. Whitfield → ([whitfield], [zoe])，
+    David 张 → ([张, zhang], [david])。姓后面接着写中间的名（Ana Lucia Moura → ([moura, lucia], [ana])）：单写的时候和姓一样，不知道说的是谁。
+    「Mr Stone」「J. Stone」只有姓；不像人名的、张总这样的都是空的。"""
+    v = normalize(v).translate(_BARE).strip()
+    if (m := _TITLED_EN.fullmatch(v)) and re.fullmatch(rf"[{_AZ}][{_AZ}'’-]+", m["v"]):
         return [m["v"].lower()], []
     v = _untitled(v) or v
     if re.fullmatch(r"[一-鿿]{2,4}", v):
@@ -3231,12 +3237,23 @@ def _parts(v: str) -> tuple[list[str], list[str]]:
         if not n or re.fullmatch(f"{_ROLE_ZH}|[{_SUFFIX_ZH}]", v[n:]):
             return [], []
         return tuple([x, *dict.fromkeys("".join(c) for c in islice(product(*map(_syllables, x)), 64))] for x in (v[:n], v[n:]))
-    words = v.lower().split()
-    if not (2 <= len(words) <= 4 and all(re.fullmatch(r"[a-z][a-z'’-]+", w) for w in words)) or re.fullmatch(_TITLE_EN, words[0], re.I):
+    if m := re.fullmatch(rf"(?P<en>[{_AZ}][{_AZ}'’-]+)[ ]?(?P<zh>[一-鿿]{{1,4}})|(?P<zh2>[一-鿿]{{1,4}})[ ]?(?P<en2>[{_AZ}][{_AZ}'’-]+)", v):
+        en, zh = (m["en"] or m["en2"]).lower(), key(m["zh"] or m["zh2"])          # 「David 张」「David 张明远」
+        if zh in _ALL_SURNAMES or zh in _COMPOUND:
+            return [zh, *dict.fromkeys("".join(c) for c in product(*map(_syllables, zh)))], [en]
+        family, names = _parts(zh)
+        return family, [en, *names] if family else []
+    if not re.fullmatch(rf"[{_AZ}][{_AZ}'’-]*(?:(?:[ ]|\.[ ]?)[{_AZ}][{_AZ}'’-]*){{1,5}}", v):
         return [], []
+    words, small = [w for w in _words_en(v) if len(w) > 1], _PARTICLES.split("|")                # 缩写的名（J.）不算
+    if not words or re.fullmatch(_TITLE_EN, words[0], re.I) or len(words) > 4 and any(w[0].islower() and w not in small for w in v.split()):          # 「the lady at the front desk」
+        return [], []
+    if len(words) == 1:
+        return words, []
     if words[0] in _pinyin_surnames() and all(map(_pinyin, words[1:])) and (len(words) > 2 or words[1] not in _pinyin_surnames()):
         return [words[0]], ["".join(words[1:])]                # ZHANG MINGYUAN
-    return [words[-1]], [words[0]]
+    first, last = (words[-1], words[0]) if words[0] in _FAMILY_FIRST else (words[0], words[-1])
+    return [last, *(w for w in words[1:-1] if w not in small)], [first]
 
 
 def _pinyin(w: str) -> bool:
@@ -3276,7 +3293,8 @@ def _surname_before(text: str, a: int) -> int:
 
 
 def _words_en(v: str) -> list[str]:
-    return [w.lower().replace("’", "'") for w in re.findall(rf"[{_AZ}][{_AZ}'’-]*", v)]
+    """里面的英文词，小写、去掉音标。"""
+    return [w.translate(_BARE).lower().replace("’", "'") for w in re.findall(rf"[{_AZ}][{_AZ}'’-]*", v)]
 
 
 def _nameish(w: str) -> bool:
@@ -3427,7 +3445,7 @@ _TITLE_BEFORE = re.compile(r"(?<![A-Za-z])(?:Mr|Mrs|Ms|Miss|Dr|Prof)\.?[ ](?:[A-
 _NAME_AFTER = re.compile(rf"(?:[ ]{{1,2}}|-)(?:[A-HJ-Z]\.?[ ])?(?P<w>(?:(?:{_PARTICLES})[ ]){{0,3}}"
                          rf"(?:[{_UP}](?=[{_AZ}]*[{_LO}])[{_AZ}]+(?:['’-][{_AZ}]{{2,}})*|[{_UP}]['’][{_UP}][{_AZ}]+|[{_UP}]{{2,}}))(?![{_AZ}@])")
 _LOW_AFTER = re.compile(r"[ ](?P<w>[a-z]{4,})(?![A-Za-z0-9@])")                # 都小写的：「grace okafor」
-_NAME_BEFORE = re.compile(r"(?<![A-Za-z'’.-])(?:(?P<w>[A-Z][a-z'’-]+)[ -]|[A-Z]\.[ ]?)$")                                       # 前面连着写的名、缩写
+_NAME_BEFORE = re.compile(rf"(?<![{_AZ}'’.-])(?:(?P<w>[{_UP}][{_LO}'’-]+)[ -]|[A-Z]\.[ ]?)$")                                       # 前面连着写的名、缩写
 # 写法像名字：大写开头，后面不是小写的英文词（「Dean of Research」「Will you come」）；月份、季节旁边还不能是数字（「3 May」「Summer 2026」）
 _LIKE_NAME = re.compile(r"(?!(?:(?<=[0-9])|(?<=[0-9][ ])|(?<=[0-9](?:st|nd|rd|th)[ ])){0})(?!{0}[ ]?[0-9])[A-Z][A-Za-z]*(?![A-Za-z]|[ ][a-z])".format(_MONTH))
 _LOGIN = re.compile(rf"(?<!(?i:april))(?<!(?i:august))(?<!(?i:june|july))(?<!(?i:may))(?<!(?i:spring|summer|autumn|winter))[0-9]")      # 「like88」「grace2」是用户名；「May2026」不是
@@ -5019,7 +5037,7 @@ class Pseudonymizer:
         if len(who) != 1:
             return None
         f = next(iter(who.values()))
-        his = {w.strip(".") for x in (f.name, *f.also) for w in normalize(x).lower().split()}
+        his = {w for x in (f.name, *f.also) for w in _words_en(normalize(x))}
         return f if all(w in his or len(w) == 1 and (len(his) < 3 or w in {x[0] for x in his}) for w in rest) else None
 
     def _part(self, w: str, v: str, known: _Known, unsure: bool = False) -> str:
@@ -5031,8 +5049,8 @@ class Pseudonymizer:
     def _called(self, text: str, known: _Known) -> Iterator[tuple[int, int, str]]:
         """称呼、落款这种位置上认得的人的名和姓（_calls）：「Hi Lei」「Dear Mr Zhang」「陈阿姨」「小张」「祝好\n建国」。"""
         out: list[tuple[int, int, str]] = []
-        for rx in known.calls(text):
-            for m in rx.finditer(text):
+        for rx in known.calls(bare := text.translate(_BARE)):
+            for m in rx.finditer(bare):
                 (a, b), v = m.span("v"), m["v"]
                 if (v[0] != "姓" and not _own_word(text, a, b)) if _han(v[0]) else v.lower() in _FUNCTION and not v[0].isupper():
                     continue
@@ -5064,7 +5082,7 @@ class Pseudonymizer:
         「不换」里的、公开网站的网址里的不算。认得的人的名、姓后面多一个 s 的（「Graces email」「the Bakers」）也算，s 不算进去。"""
         known, n, out = self._everyone(), 0, []
         mine = {*self._unsure, *known.given, *known.every, *(w for c in self.book.codes if c["category"] == "姓名" for w in c["value"].lower().split())}
-        titled = {m[m.lastgroup].lower() for t in texts for m in _BY_TITLE.finditer(t)}
+        titled = {m[m.lastgroup].lower() for t in texts for m in _BY_TITLE.finditer(t.translate(_BARE))}
         ours = {w for w in mine if _two_ways(w)}
         kept = {k for k, program in self._kept if not (program and k in self._unsure)}
         words = (NAME_WORDS | ours | {w for w in titled if _two_ways(w)}

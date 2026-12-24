@@ -1201,3 +1201,39 @@ def test_not_only_dates_and_amounts(text):
 
 def test_pinyin_syllables_in_a_row():
     assert _syllabled("xizhou") and _syllabled("zhuang" * 200) and not _syllabled("zhuang" * 200 + "k") and not _syllabled("k") and not _syllabled("didsbury")
+
+
+# ── 词典里的人怎么拆 ──
+
+@pytest.mark.parametrize("name, given, surname", [
+    ("Inés Carballo", "Inés", "Carballo"), ("Łucja Brzezińska", "Łucja", "Brzezińska"), ("Bjørn Æskeland", "Bjørn", "Æskeland"), ("Renée Dufourc", "RENÉE", "DUFOURC"),
+    ("Orla M. Keaveney", "Orla", "Keaveney"), ("Orla M Keaveney", "Orla", "Keaveney"), ("Orla J.P. Keaveney", "Orla", "Keaveney"), ("Trần Minh Khuê", "Khuê", "Trần"),
+    ("Joana Beatriz Moura dos Santos Prado", "Joana", "Prado"), ("Pieter van der Heijden", "Pieter", "Heijden"), ("Yusuf bin Tarmizi", "Yusuf", "Tarmizi"),
+    ("Damian 蔡", "Damian", "蔡先生"), ("Damian蔡", "Damian", "Mr Cai"), ("Damian 蔡景澄", "Damian", "蔡先生"), ("陆景澄", "景澄", "陆先生")])
+def test_a_known_name_is_known_by_each_half(name, given, surname):
+    """带音标的、有缩写的中间名、五六个词的、英文名加中文姓的：单写名是他，单写姓换成一个代号。"""
+    entries = [("人物", [name])]
+    for text in (f"{given} 说周五来", f"你问问{given}吧", f"Hi {given}, are you in?", f"谢谢。\n{given} x"):
+        out, p = sent(text, entries=entries)
+        assert "<人物1>" in out and given not in out and p.book.get("<人物1>")["value"] == name, (text, out)
+    for text in (f"{surname} 也来", f"请转告{surname}"):
+        out, p = sent(text, entries=entries)
+        assert surname.split()[-1].removesuffix("先生") not in out and back(p, out) == normalize(text), (text, out)
+
+
+@pytest.mark.parametrize("name, whole", [
+    ("Orla M. Keaveney", "Orla Keaveney"), ("Joana Beatriz Moura dos Santos Prado", "Joana Beatriz"), ("Joana Beatriz Moura dos Santos Prado", "Joana Prado"),
+    ("Inés Carballo", "Ines Carballo"), ("Łucja Brzezińska", "Lucja Brzezinska"), ("Bjørn Æskeland", "Bjorn Aeskeland"), ("Damian 蔡", "Damian Cai"), ("Trần Minh Khuê", "Khue Tran")])
+def test_a_known_name_written_another_way(name, whole):
+    """中间名省了、音标没写、姓写成拼音：还是他。"""
+    out, p = sent(f"{whole} 说周五来", entries=[("人物", [name])])
+    assert out == "<人物1> 说周五来" and p.book.get("<人物1>")["value"] == name
+
+
+def test_the_small_words_in_a_name_are_not_names():
+    """姓前面的 van、de、bin 单写不是名字；中间的名单写，不知道是谁，自己一个代号。"""
+    out, _ = sent("la vie de Paris。den 和 bin 都是词", entries=[("人物", ["Pieter van der Heijden"]), ("人物", ["Yusuf bin Tarmizi"])])
+    assert out == "la vie de Paris。den 和 bin 都是词"
+    text = "Beatriz 也来"
+    out, p = sent(text, entries=[("人物", ["Joana Beatriz Prado"])])
+    assert out == "<姓名1> 也来" and back(p, out) == text
