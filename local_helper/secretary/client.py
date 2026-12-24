@@ -198,9 +198,13 @@ class Client:
         """在 App 里加一条：kind 是 fact、habit。"""
         return self.call("POST", "/v1/memory", {"kind": kind, "line": line})["memory"]
 
-    def rewrite(self, memory_id: str, line: str | None) -> dict:
-        """在 App 里改一条（不在用的回到在用）；line=None：不用了。"""
-        return self.call("PATCH", f"/v1/memory/{memory_id}", {"line": line})["memory"]
+    def rewrite(self, memory_id: str, line: str | None, seen: str) -> dict:
+        """在 App 里改一条（不在用的回到在用）；line=None：不用了。seen：屏幕上看到的那一句，和现在的不一样是 409 changed，带现在的那一条。"""
+        return self.call("PATCH", f"/v1/memory/{memory_id}", {"line": line, "seen": seen})["memory"]
+
+    def undo(self, memory_id: str, seen: str) -> dict:
+        """撤销“记下了”：它换掉过的那条回来。seen 同上。"""
+        return self.call("PATCH", f"/v1/memory/{memory_id}", {"status": "removed", "seen": seen})["memory"]
 
     def correction(self, correction_id: str, **patch) -> dict:
         """撤销在对话里的一处改动（第 3.11 节）：status="undone"。"""
