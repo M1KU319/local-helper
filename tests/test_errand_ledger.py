@@ -358,7 +358,7 @@ def test_erasing_one_errand_leaves_the_others_and_waits_for_its_window(lh, env):
     window = subprocess.Popen(["qwen", "60"], executable="/bin/sleep")
     try:
         root, runs = Path(lh.settings.errand_dir), []
-        for x in (f"2026-12-24-090000-{window.pid}", "2026-12-24-090000-1"):
+        for x in (f"2026-12-24-090000-{window.pid}", f"2026-12-24-090000-9{window.pid}"):      # 哪个的编号都不是另一个的开头
             (root / x).mkdir(parents=True)
             runs.append(Run(root / x, f"{FIX} https://{SITE}/").facts().put("e1", T, "职业"))
         mine, other = runs
