@@ -138,9 +138,9 @@ def _write(conn, store: BlobStore, path: Path, device_id: str, sha256: str, offs
     return None
 
 
-def referenced(conn, shas: list[str]) -> None:
-    """引用这些文件的记录到了：不再管它们。"""
-    conn.execute("DELETE FROM uploaded WHERE sha256 = ANY(%s)", (shas,))
+def referenced(conn) -> None:
+    """有记录在用的：不再管它们。记录没留下的（落在删过的窗里）还留着，过 KEEP 由 gc 删掉文件。"""
+    conn.execute("DELETE FROM uploaded u WHERE EXISTS (SELECT 1 FROM record_blobs rb WHERE rb.sha256 = u.sha256)")
 
 
 def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:

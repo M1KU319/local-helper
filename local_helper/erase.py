@@ -72,8 +72,9 @@ from psycopg_pool import ConnectionPool
 
 from . import ingest, video
 from .blobstore import BlobStore, blob_key, sync
+from .errors import where
 from .ingest import ERASE, LEDGER_LOCK, identity, sha256_hex
-from .projections import Ctx, Projector, errand, load_state, save_state, where
+from .projections import Ctx, Projector, errand, load_state, save_state
 from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN, GatewayCodesProjector
 from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_LEARN, AUDIT_MEMO,
@@ -1039,10 +1040,12 @@ def _register(cur: Cursor, e: Encoded, mime: str | None) -> None:
 
 
 def _put_later(cur: Cursor, e: Encoded, seq: int | None) -> str:
-    """新编出来的 MP4 提交以后从 tmp/ 放进文件库。返回它的 key。"""
+    """新编出来的 MP4 提交以后从 tmp/ 放进文件库。返回它的 key。同一个文件把同样几帧换黑，每次编出来的一模一样（video.black_frames），
+    所以这个 key 可能有过一行（这一段又搬来一遍；放进去以后又删掉过）：重新打开，放这一份。"""
     key = blob_key(e.sha)
-    cur.execute("INSERT INTO erase_files (key, erase_seq, tmp, from_key, black, frames) VALUES (%s, %s, %s, %s, %s, %s)",
-                (key, seq, e.path, e.src, e.black, e.frames))
+    cur.execute("INSERT INTO erase_files (key, erase_seq, tmp, from_key, black, frames) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (key)"
+                " DO UPDATE SET erase_seq = EXCLUDED.erase_seq, tmp = EXCLUDED.tmp, from_key = EXCLUDED.from_key, black = EXCLUDED.black,"
+                " frames = EXCLUDED.frames, after_seq = NULL, dropping_at = NULL, done_at = NULL", (key, seq, e.path, e.src, e.black, e.frames))
     return key
 
 
@@ -1084,7 +1087,7 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     erased = [r["seq"] for r in p.rows]
     cur.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:' || seq, erased_by = %s"
                 " WHERE seq = ANY(%s)", (seq, erased))
-    cur.execute("UPDATE records SET image_erased_by = %s WHERE seq = ANY(%s)", (seq, p.image_rows))
+    cur.execute("UPDATE records SET image_erased_by = %s WHERE seq = ANY(%s) AND image_erased_by IS NULL", (seq, p.image_rows))      # 以前删过图的那几版，记着的是那一次
     cur.execute(f"DELETE FROM record_blobs rb WHERE {UNLINKED}", (p.unlink, p.image_rows))
     files = [f["sha256"] for f in p.files]
     cur.execute("DELETE FROM blobs WHERE sha256 = ANY(%s)", (files,))
@@ -1280,8 +1283,8 @@ def black_incoming(cur: Cursor, store: BlobStore, recs: list[dict], made: list[s
     另外，这一段的时间碰到按时间段删过的窗（Screenpipe 那边也删了的那种）：文件里有、payload 里没列的帧也换黑。
     那是 Screenpipe 压好这一段、搬运器还没搬的时候，delete-range 删掉了它们的行（文件留着），这些帧的画面就是删掉的。
     返回 erase_files 里这次的 key。"""
-    videos = [r for r in recs if r["kind"] == VIDEO]
-    frames = [(r["source"], f["ext_id"]) for r in videos for f in r["payload"].get("frames", []) if not f.get("erased")]
+    videos = [r for r in recs if r["kind"] == VIDEO and not r["gone"]]
+    frames = [(r["source"], f["ext_id"]) for r in videos for f in r["payload"]["frames"] if not f.get("erased")]
     if not frames:
         return []
     gone = {(r["s"], r["x"]) for r in cur.execute(
@@ -1307,7 +1310,6 @@ def black_incoming(cur: Cursor, store: BlobStore, recs: list[dict], made: list[s
         _register(cur, e, old["mime"])
         keys.append(_put_later(cur, e, None))
         r["blobs"] = [{**b, "sha256": e.sha} if b is old else b for b in r["blobs"]]
-        r["content_sha256"] = ingest._content_sha(r)
     return keys
 
 
@@ -1545,10 +1547,10 @@ def _using(cur: Connection | Cursor, sha: str) -> dict | None:
 
 
 def _redo(conn: Connection, store: BlobStore, key: str) -> str | None:
-    """新编出来的 MP4 用不了：从原文件（from_key：等新的放进去才删，所以还在）把同样几帧换黑再编一份，
-    这一段写一个新版本指向它（编码每次出来的字节都不一样，指纹对不上原来记的，只能写新版本）；用不了的那个从文件表去掉。
-    用它的已经不是这一段的当前版本了：不编。用不了的那一行改成要删（_later 那样，tmp、from_key 留着）：
-    投影器跟过新版本以前，读图还从原文件读。返回新的那一行的 key（等着放进文件库），或 None。
+    """新编出来的 MP4 用不了：从原文件（from_key：等新的放进去才删，所以还在）把同样几帧换黑再编一份。出来的一模一样：这一行换上这一份。
+    不一样（系统的编码器换过版本）：这一段写一个新版本指向它，用不了的那个从文件表去掉，那一行改成要删（_later 那样，tmp、from_key 留着）：
+    投影器跟过新版本以前，读图还从原文件读。用它的已经不是这一段的当前版本了：不写新版本，只改成要删。
+    返回等着放进文件库的那一行的 key，或 None。
     编码慢，在拿锁以前做；拿了锁再看：那一行、那一段都没变才写，变了这一份丢掉，没做完的下次再来。"""
     sha = key.rsplit("/", 1)[1]
     made: list[str] = []
@@ -1558,23 +1560,27 @@ def _redo(conn: Connection, store: BlobStore, key: str) -> str | None:
         return None
     try:
         was = _using(conn, sha)
-        e = _encode(store, r["from_key"], set(r["black"]), made) if was else None
+        e = _encode(store, r["from_key"], set(r["black"]), made)
         with conn.transaction():
             cur = conn.cursor()
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
             h = _using(cur, sha)
             if _claim(conn, key) != r or (h and h["seq"]) != (was and was["seq"]):
                 return None
-            seq = None
-            if e is not None:
-                _register(cur, e, h["mime"])
+            if e.sha == sha:
                 new = _put_later(cur, e, r["erase_seq"])
-                (seq,) = ingest.append_records(conn, store, DEVICE, [_version(
-                    h, h["payload"]["frames"], e.sha, h["mime"], h["name"], _ms(datetime.now(timezone.utc)))], MAX_BYTES)
-                cur.execute("DELETE FROM record_blobs WHERE sha256 = %s", (sha,))
-                cur.execute("DELETE FROM blobs WHERE sha256 = %s", (sha,))
-            cur.execute("UPDATE erase_files SET frames = NULL, after_seq = %s WHERE key = %s", (seq, key))
-        made = []                        # 提交了：编好的这一份记在 erase_files 里等着放
+            else:
+                seq = None
+                if h:
+                    _register(cur, e, h["mime"])
+                    new = _put_later(cur, e, r["erase_seq"])
+                    (seq,) = ingest.append_records(conn, store, DEVICE, [_version(
+                        h, h["payload"]["frames"], e.sha, h["mime"], h["name"], _ms(datetime.now(timezone.utc)))], MAX_BYTES)
+                    cur.execute("DELETE FROM record_blobs WHERE sha256 = %s", (sha,))
+                    cur.execute("DELETE FROM blobs WHERE sha256 = %s", (sha,))
+                cur.execute("UPDATE erase_files SET frames = NULL, after_seq = %s WHERE key = %s", (seq, key))
+        if new:
+            made = []                    # 提交了：编好的这一份记在 erase_files 里等着放
         return new
     finally:
         for m in made:

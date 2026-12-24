@@ -7,6 +7,7 @@ import gzip
 import json
 import os
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from test_screen_descriptions import QWEN, Clock, FakeModel, jpeg, run, shot, vi
 from test_screenpipe_collector import FakeScreenpipe, check, no_jpeg_copies, sync  # noqa: F401（fixture）
 
 from local_helper import erase, gateway, ingest, video as videos
+from local_helper.blobstore import blob_key
 from local_helper.erase import NotConfigured, RulesJob, Scope
 from local_helper.projections import search
 from local_helper.projections.registry import REGISTRY
@@ -720,7 +722,8 @@ def mp4_of(env, ext_id: str) -> tuple[int, str]:
 
 def test_files_after_commit_and_stale_uploads(env, monkeypatch):
     """新编的 MP4 放进文件库以前要核对；旧的等新的确实放进去、投影器跟上再删。放不进去（出错）：旧的留着，下次再放；
-    临时文件空了、坏了：从旧文件照样再编一份，写一个新版本指向它。同一段里没删的帧一直有图。别的接着做，后台活别的事照做。
+    临时文件空了、坏了：从旧文件照样再编一份，编出来的不一样（编码器换过版本）就写一个新版本指向它。同一段里没删的帧一直有图。
+    别的接着做，后台活别的事照做。
     删掉的文件又传上来：只扫这一批引用到的；别的批次不碰它，一小时以后没人用才扫掉。"""
     env.w.upload([shot(env, "2026-12-08T13:00:00", "WeChat", "小王", "天王盖地虎"),
                   shot(env, "2026-12-08T13:10:00", "Claude", "Claude", "苹果派")])
@@ -760,7 +763,7 @@ def test_files_after_commit_and_stale_uploads(env, monkeypatch):
     assert [near(c, w) for c, w in zip(colors(env.ctx.blobs.get_bytes(new)), (BLACK, LIME))] == [True, True]
     assert near(colors(image(env, kept).content)[0], LIME)
 
-    # 临时文件成了空的（断电）：从原文件再编一份，写新版本；原文件等新的放进去、投影器跟过新版本才删
+    # 临时文件成了空的（断电），编码器又换过版本：从原文件再编一份，写新版本；原文件等新的放进去、投影器跟过新版本才删
     env.w.upload([shot(env, "2026-12-08T14:00:00", "WeChat", "小王", "宝塔镇河妖"),
                   shot(env, "2026-12-08T14:10:00", "Claude", "Claude", "苹果派 2")])
     seg = video(env, [("2026-12-08T14:00:00", "blue"), ("2026-12-08T14:10:00", "yellow")])
@@ -774,6 +777,8 @@ def test_files_after_commit_and_stale_uploads(env, monkeypatch):
     monkeypatch.undo()
     broken_seq, broken = mp4_of(env, seg["ext_id"])
     open(env.scalar("SELECT tmp FROM erase_files WHERE key = %s", broken), "wb").close()
+    encode = videos.black_frames
+    monkeypatch.setattr(videos, "black_frames", lambda mp4, black: encode(mp4, black) + b"\0\0\0\x08free")     # 画面一样，字节不一样
     env.project()
     job.step()
     seq, new = mp4_of(env, seg["ext_id"])
@@ -1095,6 +1100,79 @@ def test_image_rules(env):
     assert image(env, frames[3]).status_code == 404 and zero_lag(env)
     logs = env.r.get("/v1/records", kind="ledger.erase", order="asc")["records"]
     assert len(logs) == 2 and logs[1]["payload"]["records"] == {"screen.video": 1}    # 那一段只有这一帧：整段删
+
+
+def test_an_image_that_comes_back_is_deleted_again(env):
+    """照规则删过图的帧，改了字又带着图送来一次：图再删一次。以前那一版记着的还是那一次，总账的行只许写上一回。"""
+    rules, runs = Scope(rules=[erase.Rule("WeChat", 30)], now=utc("2026-12-09T12:00")), []
+    for text, color in (("旧的字", "blue"), ("改过的字", "red")):
+        env.w.upload([shot(env, "2026-11-01T10:05:00", "WeChat", "小王", text, color)])
+        env.project()
+        runs.append(erase.execute(env.pool, env.ctx.blobs, rules, by="测试", screenpipe=None)["seq"])
+    with env.pool.connection() as conn:
+        rows = conn.execute("SELECT payload->>'text' AS text, image_erased_by FROM records WHERE kind = 'screen.frame' ORDER BY seq").fetchall()
+    assert [(r["text"], r["image_erased_by"]) for r in rows] == [("旧的字", runs[0]), ("改过的字", runs[1])]
+    assert env.scalar("SELECT count(*) FROM record_blobs") == 0 and env.scalar("SELECT count(*) FROM blobs") == 0
+
+
+def test_a_segment_moved_twice_is_blackened_into_the_same_file(env):
+    """段里有删掉的帧，这一段又搬来两遍（书签退回去、重建过）：换了黑帧的文件每次都一模一样，只有一版。"""
+    old, kept = "2026-12-08T10:00:00", "2026-12-08T10:00:30"
+    env.w.upload([shot(env, old, "WeChat", "小王", "删掉的"), shot(env, kept, "Claude", "Claude", "留着的")])
+    env.project()
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc(old), utc("2026-12-08T10:00:10"), app="WeChat"), by="测试", screenpipe=None)
+    got = [env.w.upload([video(env, [(old, "red"), (kept, "lime")])]) for _ in range(2)]
+    assert [(r["new"], r["same"]) for r in got] == [(1, 0), (0, 1)]
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.video'") == 1
+    seq = seqs_by_ext(env, "screen.frame")[f"monitor_3-{ms(kept)}"]
+    env.project()
+    assert near(colors(image(env, seq).content)[0], LIME)
+
+
+def test_a_segment_comes_back_at_every_step(env, monkeypatch):
+    """换过黑帧的一段，原样又搬来一遍：新文件已经放进去了、还在 tmp/ 等着放、临时文件没了再编，都收得下、只有一版，画面都对，
+    送来的原文件都删掉。"""
+    old, kept = "2026-12-08T10:00:00", "2026-12-08T10:00:30"
+    env.w.upload([shot(env, old, "WeChat", "小王", "删掉的"), shot(env, kept, "Claude", "Claude", "留着的")])
+    seg = video(env, [(old, "red"), (kept, "lime")])
+    original = blob_key(seg["blobs"][0]["sha256"])
+    data = env.ctx.blobs.get_bytes(original)
+    env.project()
+
+    def again() -> dict:
+        env.w.put_blob(data, "video/mp4")
+        return env.w.upload([seg])
+
+    def right() -> None:
+        env.project()
+        for p in Path(env.ctx.blobs.tmp_dir()).iterdir():       # 过了七个小时：没人认领的临时文件也清掉了
+            os.utime(p, (time.time() - 7 * 3600,) * 2)
+        with env.pool.connection() as conn:
+            assert erase.finish_files(conn, env.ctx.blobs) == []
+        _, key = mp4_of(env, seg["ext_id"])
+        assert [near(c, w) for c, w in zip(colors(env.ctx.blobs.get_bytes(key)), (BLACK, LIME), strict=True)] == [True, True]
+        assert not env.ctx.blobs.has(original) and env.scalar("SELECT count(*) FROM blobs WHERE mime = 'video/mp4'") == 1
+        assert env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.video'") == 1
+        assert env.scalar("SELECT count(*) FROM erase_files WHERE done_at IS NULL") == 0 and not list(Path(env.ctx.blobs.tmp_dir()).glob("erase-*"))
+
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc(old), utc("2026-12-08T10:00:10"), app="WeChat"), by="测试", screenpipe=None)
+    assert again()["new"] == 1
+    right()
+    assert again()["same"] == 1                    # 放进去以后又搬来
+    right()
+    with monkeypatch.context() as m:               # 收下了，还没来得及放进去
+        m.setattr(erase, "finish_files", lambda *a, **kw: [])
+        assert again()["same"] == 1
+    assert again()["same"] == 1                    # 这时又搬来一遍
+    right()
+    with monkeypatch.context() as m:               # 还没放进去，临时文件、文件库里的都没了：再编一份，一模一样
+        m.setattr(erase, "finish_files", lambda *a, **kw: [])
+        assert again()["same"] == 1
+    _, key = mp4_of(env, seg["ext_id"])
+    Path(env.scalar("SELECT tmp FROM erase_files WHERE key = %s", key)).unlink()
+    env.ctx.blobs.delete(key)
+    right()
+    assert mp4_of(env, seg["ext_id"])[1] == key
 
 
 def test_turns_only_the_segments_that_held_erased_frames(env):

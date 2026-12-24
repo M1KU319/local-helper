@@ -60,8 +60,8 @@ def ask(http: httpx.Client, text: str, conversation: str | None, outgoing: bool 
                 said += ev["text"]
                 print(ev["text"], end="", file=out, flush=True)
             elif ev["type"] == "error":
-                print(f"\n出错（{ev['error']}）：{ev['detail']}（对话 {ev['conversation']} 第 {ev['turn']} 轮，已记进留底）",
-                      file=err)
+                at = f"对话 {ev['conversation']} 第 {ev['turn']} 轮" if ev["turn"] else "还没开始答，没有留底"
+                print(f"\n出错（{ev['error']}）：{ev['detail']}（{at}）", file=err)
                 return 1
             else:
                 print(file=out)
@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "ask":
-        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0),
+        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0), trust_env=False,
                             headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_CHAT_TOKEN']}"})
         return ask(http, " ".join(args.text), args.conversation, args.outgoing)
 
@@ -209,8 +209,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
         elif args.cmd == "revoke":
             with pool.connection() as conn:
-                auth.revoke_device(conn, args.device_id)
-            print("已作废")
+                print(auth.revoke_device(conn, args.device_id))
         elif args.cmd == "turns":
             with pool.connection() as conn:
                 out = gateway.list_turns(conn, conversation=args.conversation, limit=args.limit)
@@ -224,6 +223,9 @@ def main(argv: list[str] | None = None) -> int:
             print(gateway.sensitive_line(sens))
         elif args.cmd == "erase":
             print(erase.cli(args, s, pool))
+    except auth.NoDevice as e:
+        print(e, file=sys.stderr)
+        return 1
     finally:
         pool.close()
     return 0

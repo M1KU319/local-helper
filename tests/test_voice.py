@@ -6,19 +6,22 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import ms
 
 from local_helper import erase, transcribe
 from local_helper.blobstore import blob_key
-from local_helper.config import Settings
+from local_helper.config import ROOT
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.voice import POLL, TRANSCRIPT, VoiceWorker
 
@@ -225,7 +228,7 @@ def test_real_model(env, tmp_path):
     env.w.upload(recs)
     env.project()
     before = sorted(p for p in env.ctx.blobs.root.rglob("*") if p.is_file())
-    d = VoiceWorker(env.pool, replace(env.ctx, models=Path(Settings().models_dir)), projector())
+    d = VoiceWorker(env.pool, replace(env.ctx, models=ROOT / "data" / "models"), projector())
     assert [d.step() for _ in range(4)] == [0, 0, 0, POLL]
     env.project()
     assert sorted(p for p in env.ctx.blobs.root.rglob("*") if p.is_file()) == before
@@ -451,3 +454,122 @@ def test_broken_or_missing_dictionary_does_not_stop_transcribing(env):
     for ext in ("b-2", "b-3"):
         assert env.r.get(f"/v1/records/{seq_of(env, ext)}")["transcript"]["names"] == [{"heard": "杭一周", "name": "杭一舟"}]
     assert len(hits(env, "杭一舟")) == 2
+
+
+# ───────────── 坏录音不挡后面的 ─────────────
+
+def script(path: Path, body: str) -> Path:
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+class FakeSherpa:
+    """假的 sherpa-onnx：每喂 1 秒声音就算一段话，字是这一段有几个采样。"""
+
+    def __init__(self):
+        self.held, self.said, self.at = [], [], 0
+
+    def VoiceActivityDetector(self, _config, buffer_size_in_seconds):
+        return self
+
+    def accept_waveform(self, *samples):        # VAD 的一个窗口，或者识别器的（采样率，采样）
+        if len(samples) == 2:
+            self.n = len(samples[1])
+            return
+        self.held.extend(samples[0])
+        if len(self.held) >= transcribe.RATE:
+            self.flush()
+
+    def flush(self):
+        if self.held:
+            self.said.append(SimpleNamespace(start=self.at, samples=self.held))
+            self.at, self.held = self.at + len(self.held), []
+
+    def empty(self):
+        return not self.said
+
+    @property
+    def front(self):
+        return self.said[0]
+
+    def pop(self):
+        self.said.pop(0)
+
+    def create_stream(self):
+        return self
+
+    def decode_stream(self, _stream):
+        self.result = SimpleNamespace(text=f"{self.n} 个采样")
+
+
+def segments(tmp_path, monkeypatch, ffmpeg: str) -> tuple[list[dict] | Exception, int]:
+    """用假的 ffmpeg（一段 sh）转一个文件：（各段，或者它抛的错；ffmpeg 的进程号）。15 秒还没转完就是卡死了。"""
+    (tmp_path / "bin").mkdir()
+    script(tmp_path / "bin" / "ffmpeg", f'echo $$ > "{tmp_path}/pid"\n{ffmpeg}')
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    t = object.__new__(transcribe.Transcriber)
+    t.sherpa = t.recognizer = FakeSherpa()
+    t.vad = SimpleNamespace(silero_vad=SimpleNamespace(window_size=512))
+    got: list = []
+
+    def go():
+        try:
+            got.append(list(t.segments(tmp_path / "a.m4a")))
+        except Exception as e:  # noqa: BLE001
+            got.append(e)
+    th = threading.Thread(target=go, daemon=True)
+    th.start()
+    th.join(15)
+    assert got, "卡死了"
+    return got[0], int((tmp_path / "pid").read_text())
+
+
+def alive(pid: int) -> bool:
+    return subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode == 0
+
+
+NOISE = "dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr '\\0' 'x' >&2\n"       # 1 MB 的报错：管道只装得下 64 KB
+SOUND = "dd if=/dev/zero bs=32000 count=3 2>/dev/null\n"                           # 3 秒的声音
+
+
+def test_recording_with_a_flood_of_warnings_is_transcribed(tmp_path, monkeypatch):
+    got, pid = segments(tmp_path, monkeypatch, NOISE + SOUND + NOISE)
+    assert [s["text"] for s in got][:2] == ["16384 个采样"] * 2 and got[-1]["end"] == 2.98      # 不够一个窗口的零头不喂
+    assert not alive(pid)
+
+
+def test_recording_ffmpeg_cannot_read_says_why(tmp_path, monkeypatch):
+    got, _pid = segments(tmp_path, monkeypatch, NOISE + SOUND + "echo '最后一句：文件坏了' >&2\nexit 3")
+    assert "退出码 3" in str(got) and str(got).endswith("最后一句：文件坏了") and len(str(got)) < 700
+
+
+def test_ffmpeg_that_hangs_is_killed(tmp_path, monkeypatch):
+    monkeypatch.setattr(transcribe, "QUIET", 0.5, raising=False)
+    got, pid = segments(tmp_path, monkeypatch, SOUND + "exec sleep 600")
+    assert isinstance(got, Exception) and "没动静" in str(got)
+    assert not alive(pid)
+
+
+def test_recording_that_hangs_does_not_hold_up_the_next(env, tmp_path, monkeypatch):
+    """转写的子进程自己卡住（原生库的毛病）：到时限杀掉，算这一条没转成，后面的照转。"""
+    stuck, fine = memo(env, "m-1", "2026-12-01T09:00:00"), memo(env, "m-2", "2026-12-01T08:00:00")
+    env.w.upload([stuck, fine])
+    env.project()
+    out = "\n".join(json.dumps(x, ensure_ascii=False) for x in (
+        {"start": 0, "end": 1, "text": "记得交水\x00电费"}, {"audio_s": 1.0, "load_s": 0.1, "took_s": 0.1}))
+    (tmp_path / "out").write_text(out)
+    fake = script(tmp_path / "python", f'echo "$5" >> "{tmp_path}/asked"\ncase "$5" in *{sha(stuck)}*) exec sleep 600;; esac\n'
+                                       f'cat "{tmp_path}/out"')
+    monkeypatch.setattr(transcribe.sys, "executable", str(fake))
+    monkeypatch.setattr(transcribe, "paths", lambda models: {})
+    monkeypatch.setattr(transcribe, "LIMIT", 1, raising=False)
+    w = VoiceWorker(env.pool, env.ctx, projector())
+    done = threading.Thread(target=lambda: [w.step(), w.step()], daemon=True)
+    t0 = time.monotonic()
+    done.start()
+    done.join(20)
+    assert not done.is_alive() and time.monotonic() - t0 < 20
+    assert progress(env)["progress"] | {"memos": 2, "transcribed": 1, "failed": 1, "waiting": 0} == progress(env)["progress"]
+    assert "时限" in env.r.get(f"/v1/records/{seq_of(env, 'm-1')}")["transcript"]["error"]
+    assert env.r.get(f"/v1/records/{seq_of(env, 'm-2')}")["transcript"]["text"] == "记得交水电费"

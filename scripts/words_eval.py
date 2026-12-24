@@ -26,15 +26,14 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "errand")]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "errand")]
 
-import psycopg  # noqa: E402
+import testdb  # noqa: E402
 
 from local_helper import gateway  # noqa: E402
 from local_helper.db import migrate  # noqa: E402
 from local_helper.pseudonym import CODE_RE, normalize  # noqa: E402
 
-DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
 DICTIONARY = "# 词典（编的，words_eval.py 用）\n\n## 你\n\n- 许知微\n\n## 人物\n\n- 周砚秋\n- Grace Ellery\n- May Lin\n\n## 公司\n\n- 云杉贸易有限公司\n"
 
 TUNE = [
@@ -315,13 +314,11 @@ def left(text: str, sent: str) -> list[bool]:
 
 def setup() -> object:
     """测试库清空、词典写在临时目录里；返回 errand/expert.py。"""
-    with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
-    migrate(DSN)
+    testdb.reset(testdb.DSN)
+    migrate(testdb.DSN)
     tmp = Path(tempfile.mkdtemp())
     (tmp / "词典.md").write_text(DICTIONARY)
-    os.environ |= {"LOCAL_HELPER_DSN": DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run")}
+    os.environ |= {"LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run")}
     (tmp / "run").mkdir()
     import expert                                                           # 读了上面的环境变量再装
     return expert

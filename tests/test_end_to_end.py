@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+import psycopg
 import pytest
 from conftest import email_record, make_eml, ms, note
 
@@ -70,13 +71,13 @@ def test_same_batch_twice_changes_nothing(env):
     jsonl = ("\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n").encode()
 
     first = env.w.put_batch(jsonl)
-    assert first == {"status": "stored", "records": 2, "new": 2, "refused": 0}
-    assert env.w.put_batch(jsonl)["status"] == "duplicate"
+    assert first == {"status": "stored", "records": 2, "new": 2, "same": 0, "refused": 0}
+    assert env.w.put_batch(jsonl) == {**first, "status": "duplicate"}       # 第一次的回答可能没送到：照样再答一遍
     assert env.scalar("SELECT count(*) FROM records") == 2
 
     # 同样的记录装在另一批里再送来：批是新的，记录一条不多
     third = env.w.upload(recs)
-    assert third["status"] == "stored" and third["new"] == 0
+    assert third["status"] == "stored" and (third["new"], third["same"]) == (0, 2)
     assert env.scalar("SELECT count(*) FROM records") == 2
     assert env.scalar("SELECT count(*) FROM batches") == 2
 
@@ -109,6 +110,35 @@ def test_versions_append_and_latest_capture_wins(env):
     assert env.r.get("/v1/records", kind="calendar.event")["records"] == []
     assert env.r.get("/v1/search", q="下午三点", mode="keyword")["results"] == []
     assert env.scalar("SELECT count(*) FROM records") == 4
+
+
+@pytest.mark.parametrize("sql", ["DELETE FROM records", "DELETE FROM records WHERE ext_id = 'n1'", "TRUNCATE records CASCADE",
+                                 "WITH d AS (DELETE FROM records RETURNING seq) SELECT count(*) FROM d"])
+def test_the_database_itself_refuses_to_delete_ledger_rows(env, sql):
+    env.w.upload([note("n1", "买牛奶")])
+    with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException, match="总账（records）的行不许删"):
+        conn.execute(sql)
+    assert env.scalar("SELECT count(*) FROM records") == 1
+
+
+EMPTY = "payload = '{}', gone = true, content_sha256 = 'erased:' || seq"
+
+
+@pytest.mark.parametrize("sql", ["payload = payload || '{\"text\": \"换了\"}'", "payload = payload", "erased_by = 9", EMPTY, f"{EMPTY}, erased_by = 9, t_event = now()",
+                                 f"{EMPTY}, erased_by = 9, device_id = 'x'", "payload = '{}', gone = true, erased_by = 9", "image_erased_by = 9, t_captured = now()",
+                                 f"{EMPTY}, erased_by = 9, image_erased_by = 9"])
+def test_the_ledger_refuses_changes(env, sql):
+    """一行写下就不改：改内容、只写个删除编号、清空的时候顺手改了别的列，都不行。清空一行、只删图各照各的写法，做过一次就再也不能动。"""
+    env.w.upload([note("n1", "甲"), note("n2", "乙")])
+    with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException, match="总账（records）的行不许改"):
+        conn.execute(f"UPDATE records SET {sql} WHERE ext_id = 'n1'")
+    assert env.scalar("SELECT payload->>'text' FROM records WHERE ext_id = 'n1'") == "甲"
+    for done in ("image_erased_by = 9", f"{EMPTY}, erased_by = 9"):
+        with env.pool.connection() as conn:
+            assert conn.execute(f"UPDATE records SET {done} WHERE ext_id = 'n2'").rowcount == 1
+        for again in (done, "erased_by = NULL", "image_erased_by = NULL"):
+            with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException):
+                conn.execute(f"UPDATE records SET {again} WHERE ext_id = 'n2'")
 
 
 def test_missing_blob_and_bad_batch_are_rejected(env):

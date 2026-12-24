@@ -24,7 +24,7 @@ Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺
 | 事件 | 字段固定的结构化记录 | PostgreSQL |
 
 日志和文件库是唯一的事实来源。其余四种都是从日志“投影”出来的，可以随时清空重建。
-日志只增不改；唯一的例外是本人下令彻底删除（`local-helper erase`，见 [docs/删除.md](docs/删除.md)）。
+日志只增不改；唯一的例外是本人下令彻底删除（`local-helper erase`，见 [docs/删除.md](docs/删除.md)），那也只是清空内容，行还在：别的改法、删行、清表，数据库自己就拒绝。
 
 ## 为什么这样能一直加东西
 
@@ -90,7 +90,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 | `python scripts/names_stats.py` | 在真数据上量“像词典里名字”的误认：读词典和检索里屏幕片段、看图描述的正文，只打数字（[docs/语音转文字.md](docs/语音转文字.md)） |
 | `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
 | `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
-| `local-helper revoke 设备编号` | 作废一台设备的全部令牌 |
+| `local-helper revoke 设备编号` | 吊销一台设备（采集端、秘书 App 都行）；编号不对就报错，列出现有的 |
 | `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来；没配云端的 key 就只在本机答（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
 | `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
 | `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
@@ -114,6 +114,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export LOCAL_HELPER_TEST_DSN=postgresql://用户:密码@127.0.0.1:5432/local_helper_test
+python tests/testdb.py create local_helper_test      # 测试会清空它，见 docs/mac.md 第 3 步
 python -m pytest -q
 ```
 

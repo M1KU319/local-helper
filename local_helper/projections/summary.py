@@ -552,6 +552,7 @@ class ScreenSummariesProjector(Projector):
     name = "screen_summaries"
     version = 1
     tables = ("screen_summaries",)
+    own_errors = False
 
     def __init__(self) -> None:
         self._touched = screen.Touched()

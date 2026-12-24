@@ -74,6 +74,7 @@ NOT_BY_RECORD = {
     "chat_turns": "对话、轮次、消息的编号和状态",
     "screen_frame_video": "哪一帧在哪一段的第几帧",
     "batches": "封存的文件叫什么、几条；文件本身去掉那几行（erase._strip）",
+    "record_seen": "“还是这样”的那几笔：什么时候、哪台设备、哪一批",
     "projections": "跟到哪儿了、错误的类型和行号（projections.where）",
     "projection_touches": "哪个来源的哪 10 分钟要重算",
     "sources": "来源的名字、收到哪儿了",

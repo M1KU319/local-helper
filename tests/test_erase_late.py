@@ -25,7 +25,7 @@ from local_helper import erase, ingest, projections
 from local_helper import video as video_tools
 from local_helper.blobstore import BlobStore, blob_key
 from local_helper.client import Client
-from local_helper.config import ROOT, Settings
+from local_helper.config import PATHS, ROOT, Settings
 from local_helper.erase import RulesJob, Scope
 from local_helper.projections import describe, run_all, summary
 from local_helper.projections.registry import REGISTRY
@@ -507,13 +507,6 @@ def test_killed_at_any_step_then_restarted(env, monkeypatch, step):
 
 # ───────────── 文件库在哪儿 ─────────────
 
-PATHS = {"LOCAL_HELPER_BLOB_DIR": "blob_dir", "LOCAL_HELPER_DIARY_DIR": "diary_dir", "LOCAL_HELPER_MODELS_DIR": "models_dir",
-         "LOCAL_HELPER_DICTIONARY": "dictionary", "LOCAL_HELPER_SECRETARY_DIR": "secretary_dir", "LOCAL_HELPER_ERRAND_DIR": "errand_dir",
-         "LOCAL_HELPER_CHECKLIST": "checklist", "LOCAL_HELPER_ABOUT_ME": "about_me", "LOCAL_HELPER_HABITS": "habits",
-         "LOCAL_HELPER_ERASE_RULES": "erase_rules", "LOCAL_HELPER_APNS_KEY_FILE_SANDBOX": "apns_key_file_sandbox",
-         "LOCAL_HELPER_APNS_KEY_FILE_PRODUCTION": "apns_key_file_production", "LOCAL_HELPER_PAIR_SOCKET": "pair_socket"}
-
-
 def test_relative_paths_are_under_the_project_wherever_it_runs(tmp_path, monkeypatch):
     """设置里的相对路径按项目目录算，不看当前目录：没写的、写在 .env 里的、写成空的都一样。绝对路径原样。"""
     monkeypatch.chdir(tmp_path)
@@ -521,17 +514,18 @@ def test_relative_paths_are_under_the_project_wherever_it_runs(tmp_path, monkeyp
         monkeypatch.delenv(name, raising=False)
     s = Settings.from_env()
     assert s.blob_dir == str(ROOT / "data/archive") and s.diary_dir == str(ROOT / "docs/总结")
-    assert all(Path(v).is_absolute() for f in PATHS.values() if (v := getattr(s, f)))
+    fields = {f for f, _ in PATHS.values()}
+    assert all(Path(v).is_absolute() for f in fields if (v := getattr(s, f)))
     for name in PATHS:
         monkeypatch.setenv(name, "./somewhere/x")
-    assert {getattr(Settings.from_env(), f) for f in PATHS.values()} == {str(ROOT / "somewhere/x")}
+    assert {getattr(Settings.from_env(), f) for f in fields} == {str(ROOT / "somewhere/x")}
     monkeypatch.setenv("LOCAL_HELPER_BLOB_DIR", str(tmp_path / "archive"))
     assert Settings.from_env().blob_dir == str(tmp_path / "archive")
     monkeypatch.setenv("LOCAL_HELPER_BLOB_DIR", "")
     assert Settings.from_env().blob_dir == str(ROOT / "data/archive")
-    # 每一项路径都在这张表里：以后加的也要按项目目录算
+    # 每一项路径都在 config.PATHS 里：以后加的也要按项目目录算，测试自己建的 Settings 里也是空的
     assert {f.name for f in dataclasses.fields(Settings) if f.name.endswith(("_dir", "_socket", "_file_sandbox", "_file_production"))
-            or str(getattr(Settings(), f.name)).startswith("/")} == set(PATHS.values())
+            or str(getattr(s, f.name)).startswith("/")} == fields
 
 
 def test_no_library_no_erase(env, tmp_path):

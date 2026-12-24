@@ -51,9 +51,10 @@ class Apns:
         self._jwt: dict[str, tuple[str, float]] = {}
 
     def token(self, env: str, *, renew: bool = False) -> str:
+        """满 50 分钟换新的。renew（Apple 说这个不行）：满 20 分钟就换，不到的还用原来的——换得太勤 Apple 也拒收。"""
         now = self.clock()
         have = self._jwt.get(env)
-        if have and now - have[1] < 50 * 60 and not renew:
+        if have and now - have[1] < (20 if renew else 50) * 60:
             return have[0]
         kid, pem = self.keys[env]
         tok = jwt.encode({"iss": self.team_id, "iat": int(now)}, pem, algorithm="ES256", headers={"kid": kid})

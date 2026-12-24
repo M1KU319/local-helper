@@ -151,8 +151,9 @@ class Job:
 _FRAMES = (
     "SELECT r.seq, r.t_event, r.payload, b.sha256 AS blob, v.sha256 AS mp4, v.offset_index"
     " FROM unnest(%s::bigint[]) WITH ORDINALITY f(seq, i) JOIN records r ON r.seq = f.seq"
-    " LEFT JOIN record_blobs b ON b.record_seq = r.seq AND b.role = 'original'"
-    " LEFT JOIN screen_frame_video v ON v.source_id = r.source_id AND v.frame_ext_id = r.ext_id"
+    " LEFT JOIN LATERAL (SELECT sha256 FROM record_blobs WHERE record_seq = r.seq AND role = 'original' ORDER BY sha256 LIMIT 1) b ON true"
+    " LEFT JOIN LATERAL (SELECT sha256, offset_index FROM screen_frame_video WHERE source_id = r.source_id AND frame_ext_id = r.ext_id"
+    "   ORDER BY video_seq DESC LIMIT 1) v ON true"
     " ORDER BY f.i")
 
 # 同一窗口前 60 分钟里各帧（当前版本、没删的）的字
@@ -265,6 +266,7 @@ class ScreenDescriptionsProjector(Projector):
     name = "screen_descriptions"
     version = 1
     tables = ("screen_descriptions",)
+    own_errors = False
 
     def __init__(self) -> None:
         self._touched = screen.Touched()

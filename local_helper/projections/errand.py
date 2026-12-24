@@ -81,12 +81,12 @@ def gist(v: dict) -> str:
 
 
 def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]]:
-    """这几件事各写成一篇：（像一条记录的头，标题，正文）。记录全删了的没有。"""
+    """这几件事各写成一篇：（像一条记录的头，标题，正文）。记录全删了的没有；来源说删了的（gone）不写进去。"""
     by: dict[str, list[dict]] = {}
     for r in cur.execute(
-            "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s"
+            "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, gone, payload FROM records WHERE source_id = %s"
             " AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY kind, ext_id, t_captured DESC, seq DESC) r"
-            " ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT], sorted(ids))):
+            " WHERE NOT gone ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT], sorted(ids))):
         by.setdefault(id_of(r["ext_id"]), []).append(r)
     return [({"source_id": SOURCE, "kind": DOC, "ext_id": i, "seq": max(r["seq"] for r in rs), "t_event": rs[0]["t_event"]}, *_write(rs))
             for i, rs in sorted(by.items())]

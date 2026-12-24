@@ -75,7 +75,7 @@ class Client:
                  http: httpx.Client | None = None):
         wire.parse_ohttp_keys(ohttp_keys)                        # 格式不对就整张丢掉
         self.url, self.ohttp_keys, self.push_keys, self.platform = url, ohttp_keys, push_keys, platform
-        self.http = http or httpx.Client(timeout=httpx.Timeout(80.0, connect=5.0))   # 长轮询 50 秒，超时设 75 秒以上
+        self.http = http or httpx.Client(timeout=httpx.Timeout(80.0, connect=5.0), trust_env=False)   # 长轮询 50 秒，超时设 75 秒以上；直连，不走系统的代理
         self.sign_key = ec.generate_private_key(ec.SECP256R1())
         self.push_key = ec.generate_private_key(ec.SECP256R1()) if platform == "ios" else None
         self.device_id: str | None = None

@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime, timezone
 
 import httpx
 import psycopg
 import pytest
-from conftest import DSN, note
+import testdb
+from conftest import DSN, email_record, make_eml, note
 from fastapi.testclient import TestClient
 
-from local_helper import auth, embedcheck
+from local_helper import auth, embedcheck, query
 from local_helper.api import create_app
 from local_helper.client import Client
 from local_helper.config import Settings
@@ -316,9 +318,8 @@ def test_embed_check_reports_dims_quiz_and_speed():
 def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
     """001 时代用 OpenAI 算过的向量，升级后改名留在缓存里，重建时不再付费。"""
     text = "周末去爬山"
+    testdb.reset(DSN)
     with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
         c.execute("CREATE TABLE schema_migrations (version int PRIMARY KEY,"
                   " applied_at timestamptz NOT NULL DEFAULT now())")
         c.execute((SQL_DIR / "001_schema.sql").read_text(encoding="utf-8"))
@@ -329,7 +330,8 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
 
     openai_like = FakeEmbedder("text-embedding-3-small")
     (tmp_path / "archive").mkdir()
-    app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive")), embedder=openai_like)
+    app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"), dictionary=str(tmp_path / "词典.md"),
+                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md")), embedder=openai_like)
     with TestClient(app) as http:
         pool = app.state.pool
         with pool.connection() as conn, conn.transaction():
@@ -340,3 +342,34 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
             row = conn.execute("SELECT space, vector_dims(embedding) AS d FROM chunks").fetchone()
     assert openai_like.texts_embedded == 0
     assert row == {"space": "text-embedding-3-small@1536", "d": 1536}
+
+
+@pytest.mark.parametrize("mode, meaning", [("keyword", False), ("vector", False), ("keyword", True)])
+def test_one_long_record_does_not_crowd_out_the_others(env, mode, meaning):
+    """一篇几十万字的分成几百截，每一截都比别的几篇更对得上：别的几篇照样搜得到。weights 那一路（秘书网关用的）也一样。"""
+    rec, blobs = email_record(env.w, make_eml("热泵", "热泵 热泵 热泵 补贴 " * 25_000), ext_id="长")
+    env.w.upload([rec], blobs)
+    env.w.upload([*(note(f"n{i}", f"第 {i} 篇顺口提了一句热泵，说的多半是别的：{'别的事 ' * 40}") for i in range(3))])
+    env.project()
+    if mode == "vector":            # 假的向量没有意思：把长的那篇挪到问题跟前
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE chunks SET embedding = %s::vector WHERE ext_id = '长'", (vector_literal(env.embedder.embed_query("热泵")),))
+            assert conn.execute("SELECT count(*) AS n FROM chunks WHERE ext_id = '长'").fetchone()["n"] > 100
+    with env.pool.connection() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM search_docs WHERE ext_id = '长'").fetchone()["n"] > 50
+        got = query.search(conn, env.embedder, "热泵", mode=mode if not meaning else "keyword", limit=10, weights={"热泵": 1.0} if meaning else None)
+    assert {r["ext_id"] for r in got["results"]} >= {"长", "n0", "n1", "n2"} and got["more"] is False
+
+
+def test_a_narrow_filter_finds_what_is_far_away(env):
+    """按意思搜时只要某一段时间里的：向量索引由近到远地走，走到上限还没走到它就停了。没凑够的把筛剩下的比一遍，不会说成没有。"""
+    env.w.upload([note(f"n{i}", f"第 {i} 篇", t="2026-12-01T10:00:00") for i in range(300)] + [note("要的", "十月那一篇", t="2026-10-01T10:00:00")])
+    env.project()
+    with env.pool.connection() as conn:
+        far = [-x for x in env.embedder.embed_query("问题")]
+        conn.execute("UPDATE chunks SET embedding = %s::vector WHERE ext_id = '要的'", (vector_literal(far),))
+        conn.execute("SET LOCAL hnsw.max_scan_tuples = 1")
+        conn.execute("SET LOCAL enable_sort = off")             # 库小，不拦着它不走向量索引
+        got = query.search(conn, env.embedder, "问题", mode="vector", t_to=datetime(2026, 11, 1, tzinfo=timezone.utc))
+        assert [r["ext_id"] for r in got["results"]] == ["要的"] and got["vector"]["status"] == "ok"
+        assert conn.execute("SHOW enable_indexscan").fetchone()["enable_indexscan"] == "on"

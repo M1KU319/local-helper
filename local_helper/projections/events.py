@@ -104,7 +104,7 @@ def event_of(obj: dict) -> dict | None:
 
 class JsonLdEventsProjector(Projector):
     name = "events_jsonld"
-    version = 1
+    version = 2              # 2：改回旧值、删了又恢复的也收得到（总账的版本规则）
 
     def wants(self, rec: dict) -> bool:
         return rec["kind"] == "email"
@@ -142,7 +142,7 @@ class CalendarEventsProjector(Projector):
     和记录的 ext_id；data 是 App 送来的 payload 原样（地点、备注、参与人、组织者、全天、状态、重复规则、提醒……）。
     改了的换掉，删掉的（gone）清掉。锻炼、到访不进 events（它们在时间序列里）。"""
     name = "events_calendar"
-    version = 1
+    version = 2              # 2：同上
 
     def wants(self, rec: dict) -> bool:
         return rec["kind"] == "calendar.event" and rec["source_id"].startswith("iphone:")

@@ -65,7 +65,7 @@ def ledger(env, monkeypatch):
 
 @pytest.fixture()
 def lh(env, tmp_path, ledger):
-    h = Lh(env, tmp_path, errand_dir=str(tmp_path / "errand"))
+    h = Lh(env, tmp_path)
     h.local.answers[REMEMBER] = lambda p: {"items": [
         {"type": "fact", "line": "妈妈叫陈桂芳", "section": "家人和朋友", "values": [{"value": "陈桂芳", "type": "人物"}], "same": None, "replaces": None, "rule": None}]
         if "我妈叫陈桂芳" in p.split("他这次说的")[1].split(">>>")[0] else []}

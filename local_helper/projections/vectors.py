@@ -56,6 +56,7 @@ class VectorProjector(Projector):
         self._pending: dict[tuple, tuple[dict, list[str]]] = {}
         self._buckets = screen.Touched()     # 要重算的 10 分钟（同 search.py）
         self._errands = errand.Touched()     # 要重做的那几件事（同上）
+        self._said = screen.Said()           # 要重新挑由哪条占着的那几句消息（同上）
         self._purge = False                  # 这一批里有删除记录：flush 最后清掉没人用的缓存
 
     def enabled(self, ctx: Ctx) -> bool:
@@ -90,6 +91,7 @@ class VectorProjector(Projector):
         if rec["kind"] == screen.MESSAGE:
             self._pending = {k: v for k, v in self._pending.items() if v[0]["seq"] not in seqs}
             cur.execute("DELETE FROM chunks WHERE kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
+            self._said.add_versions(cur, seqs)
             return
         if rec["kind"] == voice.MEMO:     # 转出的文字那一条在 flush 里跟着重算
             self._buckets.add_versions(cur, seqs)
@@ -133,14 +135,21 @@ class VectorProjector(Projector):
             cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s AND t_event < %s",
                         (source_id, BUCKET_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
-            for s in segs:
-                self._add(ctx, *s.doc())
-            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start):
+            docs = [s.doc() for s in segs] + describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start)
+            cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s)",      # 同 search.py
+                        (source_id, BUCKET_DOCS, [d[0]["ext_id"] for d in docs]))
+            for d in docs:
                 self._add(ctx, *d)
         if ids := self._errands.take():
             cur.execute("DELETE FROM chunks WHERE kind = %s AND ext_id = ANY(%s)", (errand.DOC, ids))
             for d in errand.docs(cur, ids):
                 self._add(ctx, *d)
+        said, heads = self._said.take(cur)
+        for source_id, key in said:
+            self._pending.pop((source_id, screen.MESSAGE, key), None)
+            cur.execute("DELETE FROM chunks WHERE source_id = %s AND kind = %s AND ext_id = %s", (source_id, screen.MESSAGE, key))
+        for h in heads:
+            self._add(ctx, *screen.message_doc(h))
         self._embed(cur, ctx)
         if self._purge:
             cur.execute("DELETE FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_sha256 = e.text_sha256)")
@@ -188,6 +197,7 @@ class VectorProjector(Projector):
         self._pending = {}
         self._buckets.clear()
         self._errands.take()
+        self._said.clear()
         self._purge = False
 
     def touch(self, source_id: str, bucket: datetime) -> None:

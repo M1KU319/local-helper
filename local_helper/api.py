@@ -5,8 +5,9 @@
   POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
   POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
   PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）
-  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：成功但什么都不改）。来源 secretary、mac:gateway 和
-                                    chat.*、gateway.turn、push.sent 拒收：只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
+  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：什么都不改，回答和第一次一样）。有一条不对的整批不收，回 422，
+                                    bad 里写第几行、为什么。来源 secretary、mac:gateway 和 chat.*、gateway.turn、push.sent 不收：
+                                    只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
   GET  /v1/search                   检索
@@ -15,7 +16,7 @@
   GET  /v1/summaries                每小时、每天的总结
   GET  /v1/frames/{seq}/image       一帧屏幕的图：老帧给它自带的 JPEG，新帧从它所在的 MP4 段里取
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
-  GET  /v1/series   /v1/series/{名字}   时间序列
+  GET  /v1/series   /v1/series/{名字}   时间序列；到 limit 截断了的，truncated 是 true
   GET  /v1/events                   结构化事件
   GET  /v1/memory/facts  /v1/memory/habits   秘书记住的事：关于你（可以带 q 只要含这些词的；values=1 连每条里的名字和类型一起给，./do 的关卡用）、你的习惯；在用的，真名；
                                     读以前先读回两个文件（memory.sync，不填 values）
@@ -42,28 +43,68 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated, AsyncIterator, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__, auth, gateway, ingest, query, video
 from .blobstore import BlobStore, HashMismatch, blob_key, keep, known
+from .client import storable
 from .cloud import make_cloud
 from .config import Settings
 from .db import make_pool
 from .embedder import Embedder, make_embedder
+from .errors import where
 from .projections import Ctx
 from .projections.registry import REGISTRY
 from .projections.screen import SEGMENT
 from .projections.summary import HOUR
-from .secretary import SOURCE as SECRETARY, memory
+from .secretary import CONVERSATION, SOURCE as SECRETARY, ledger, memory
+from .textview import text_of
 from .vision import make_vision
 
-_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
+CONVERSATION_ID = r"^[A-Za-z0-9_-]{1,64}$"
 _UNSET = object()
 log = logging.getLogger("local_helper.api")
+
+
+def _no_query(r: logging.LogRecord) -> bool:
+    """uvicorn 的访问日志不写查询串：里面是检索用的词，彻底删除管不到日志。"""
+    client, method, path, *rest = r.args
+    r.args = (client, method, path.split("?")[0], *rest)
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_no_query)
+
+
+class Quiet:
+    """没人接的出错在这里接住：日志里只写类型和行号，回 500；已经开始传的断开。再往外抛，uvicorn 会把异常的内容整段写进日志。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def out(msg) -> None:
+            nonlocal started
+            started = True
+            await send(msg)
+        try:
+            await self.app(scope, receive, out)
+        except Exception as e:  # noqa: BLE001
+            log.error("接口出错：%s %s：%s", scope["method"], scope["path"], where(e))
+            if not started:
+                await JSONResponse({"detail": "接口出错，原因在 data/logs/api.log"}, 500)(scope, receive, send)
 
 
 @dataclass
@@ -93,11 +134,45 @@ class HeldIn(BaseModel):
 
 class AskIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
-    conversation: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")   # 不给：开一个新对话
+    conversation: str | None = Field(default=None, pattern=CONVERSATION_ID)   # 不给：开一个新对话
 
 
-def _csv(v: str | None) -> list[str] | None:
-    return [x for x in v.split(",") if x] if v else None
+async def read_body(chunks: AsyncIterator[bytes], limit: int) -> bytes:
+    """读正文，边收边数：超过 limit 个字节马上 413，不等收完。"""
+    parts, size = [], 0
+    async for chunk in chunks:
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(413, "这批太大，请拆小")
+        parts.append(chunk)
+    return b"".join(parts)
+
+
+Order = Literal["asc", "desc"]
+Given = Annotated[str | None, Query(min_length=1)]      # 筛的条件：给了就不能是空的。空的当成没有条件，会把全部都给出去
+
+
+def _kinds(kind: str | None = None) -> list[str] | None:
+    """?kind=note,email。给了却一种都没写（空的、只有逗号）：422，道理同上。"""
+    if kind is None:
+        return None
+    if not (kinds := [x.strip() for x in kind.split(",") if x.strip()]):
+        raise HTTPException(422, "kind 里一种都没写：不筛种类就不要带 kind")
+    return kinds
+
+
+def close_interrupted(pool: ConnectionPool, store: BlobStore, max_bytes: int) -> None:
+    """启动时：上次经这里问、发给了云端没等到回答就断了的轮次（停在 sent），补写一版 failed，error 写 interrupted。
+    App 的对话（总账里有 chat.conversation）不管：它们由 8091 的入口补写，这会儿可能正在答。"""
+    with pool.connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+        for r in conn.execute(gateway._turns_sql(True) + " AND r.payload->>'status' = 'sent' AND NOT EXISTS (SELECT 1 FROM records c"
+                              " WHERE c.source_id = %s AND c.kind = %s AND c.ext_id = r.payload->>'conversation')",
+                              (gateway.SOURCE, gateway.TURN, gateway.DEVICE, SECRETARY, CONVERSATION)).fetchall():
+            p = r["payload"] | {"status": "failed", "error": "interrupted", "error_code": "interrupted", "cloud_called": ledger.cloud_called(r["payload"])}
+            ledger.append(conn, store, gateway.DEVICE, [ledger.record(
+                gateway.TURN, f"{p['conversation']}/{p['turn']}", p, ledger.ms(r["t_event"]), source=gateway.SOURCE)], max_bytes)
+            log.warning("接口重启前没答完：%s 第 %d 轮，补写了 interrupted", p["conversation"], p["turn"])
 
 
 def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
@@ -110,10 +185,22 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        try:
+            await run_in_threadpool(close_interrupted, pool, store, settings.max_batch_bytes)
+        except Exception as e:  # noqa: BLE001
+            log.error("接口起不来：%s", where(e))
+            raise RuntimeError("接口起不来，原因在上一行") from None      # uvicorn 会把它整段写进日志，不带原来的那个
         yield
         pool.close()
 
     app = FastAPI(title="local-helper", version=__version__, lifespan=lifespan)
+    app.add_middleware(Quiet)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, e: RequestValidationError):
+        """哪一处不对、为什么；不带回原文：里面有落单的代理项时写不出来。"""
+        return JSONResponse({"detail": [{k: x[k] for k in ("type", "loc", "msg")} for x in e.errors()]}, 422)
+
     app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
     app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
 
@@ -136,7 +223,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         try:
             return query.parse_time(t_from), query.parse_time(t_to)
         except ValueError:
-            raise HTTPException(422, "时间格式不对：用毫秒时间戳或 ISO 格式") from None
+            raise HTTPException(422, "时间格式不对：用 ISO 格式，或者毫秒、秒时间戳") from None
 
     # ───────────── 基础 ─────────────
 
@@ -182,7 +269,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.post("/v1/blobs/held")
     def held(body: HeldIn, _c: Caller = Depends(need("write"))):
-        wanted = [s for s in body.sha256 if _SHA_RE.match(s)]
+        wanted = [s for s in body.sha256 if _SHA_RE.fullmatch(s)]
         with pool.connection() as conn:
             have = {r["sha256"] for r in conn.execute(
                 "SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (wanted,))}
@@ -198,7 +285,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.put("/v1/blobs/sha256:{sha}")
     async def put_blob(sha: str, request: Request, _c: Caller = Depends(need("write"))):
-        if not _SHA_RE.match(sha):
+        if not _SHA_RE.fullmatch(sha):
             raise HTTPException(422, "指纹必须是 64 位小写十六进制")
         if await run_in_threadpool(_blob_known, sha):
             async for _ in request.stream():
@@ -215,6 +302,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                         raise HTTPException(413, "文件太大")
                     digest.update(chunk)
                     f.write(chunk)
+            await run_in_threadpool(need("write"), request)      # 正文可以传很久：收完再查一次令牌
             await run_in_threadpool(_keep, sha, tmp, size, request.headers.get("content-type"), digest.hexdigest())
             tmp = ""
         except HashMismatch as e:
@@ -231,21 +319,20 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.put("/v1/batches/sha256:{sha}")
     async def put_batch(sha: str, request: Request, c: Caller = Depends(need("write"))):
-        if not _SHA_RE.match(sha):
+        if not _SHA_RE.fullmatch(sha):
             raise HTTPException(422, "指纹必须是 64 位小写十六进制")
-        raw = await request.body()
-        if len(raw) > settings.max_batch_bytes:
-            raise HTTPException(413, "这批太大，请拆小")
+        raw = await read_body(request.stream(), settings.max_batch_bytes)
         actual = ingest.sha256_hex(raw)
         if actual != sha:
             return JSONResponse(status_code=422, content={
                 "error": "hash_mismatch", "expected": sha, "actual": actual})
+        await run_in_threadpool(need("write"), request)
         try:
             return await run_in_threadpool(_append, c.device_id, sha, raw)
         except ingest.MissingBlobs as e:
             return JSONResponse(status_code=409, content={"error": "missing_blobs", "missing": e.missing})
         except ingest.BatchError as e:
-            return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e)})
+            return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e), "bad": e.bad})
 
     # ───────────── 读 ─────────────
 
@@ -255,7 +342,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             return query.status(conn, settings.stale_hours, REGISTRY, ctx)
 
     @app.get("/v1/search")
-    def get_search(q: str, kind: str | None = None, source: str | None = None,
+    def get_search(q: str, kinds: list[str] | None = Depends(_kinds), source: Given = None,
                    t_from: str | None = Query(None, alias="from"),
                    t_to: str | None = Query(None, alias="to"),
                    limit: int = Query(20, ge=1, le=200), mode: str = "auto", expand: bool = True,
@@ -264,49 +351,49 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(422, "mode 只能是 auto、keyword、vector")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
-            return query.search(conn, ctx.embedder, q, kinds=_csv(kind), source=source, t_from=f, t_to=t,
+            return query.search(conn, ctx.embedder, q, kinds=kinds, source=source, t_from=f, t_to=t,
                                 limit=limit, mode=mode, expand=expand)
 
     @app.get("/v1/records")
-    def get_records(kind: str | None = None, source: str | None = None,
+    def get_records(kinds: list[str] | None = Depends(_kinds), source: Given = None,
                     t_from: str | None = Query(None, alias="from"),
                     t_to: str | None = Query(None, alias="to"),
-                    limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                    limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
                     _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
-            recs = query.list_records(conn, kinds=_csv(kind), source=source, t_from=f,
-                                      t_to=t, limit=limit, newest_first=order != "asc")
+            recs = query.list_records(conn, kinds=kinds, source=source, t_from=f,
+                                      t_to=t, limit=limit, newest_first=order == "desc")
             return {"records": recs,
                     "freshness": query.freshness_for(conn, found={r["source"] for r in recs},
-                                                     source=source, kinds=_csv(kind))}
+                                                     source=source, kinds=kinds)}
 
     @app.get("/v1/segments")
-    def get_segments(source: str | None = None,
+    def get_segments(source: Given = None,
                      t_from: str | None = Query(None, alias="from"),
                      t_to: str | None = Query(None, alias="to"),
-                     limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                     limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
                      _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
             segs = query.list_segments(conn, source=source, t_from=f, t_to=t, limit=limit,
-                                       newest_first=order != "asc")
+                                       newest_first=order == "desc")
             return {"segments": segs,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in segs},
                                                      source=source, kinds=[SEGMENT])}
 
     @app.get("/v1/summaries")
-    def get_summaries(level: str | None = None, source: str | None = None,
+    def get_summaries(level: str | None = None, source: Given = None,
                       t_from: str | None = Query(None, alias="from"),
                       t_to: str | None = Query(None, alias="to"),
-                      limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                      limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
                       _c: Caller = Depends(need("read"))):
         if level not in (None, "hour", "day"):
             raise HTTPException(422, "level 只能是 hour、day")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
             sums = query.list_summaries(conn, level=level, source=source, t_from=f, t_to=t, limit=limit,
-                                        newest_first=order != "asc")
+                                        newest_first=order == "desc")
             return {"summaries": sums,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in sums},
                                                      source=source, kinds=[HOUR])}
@@ -317,6 +404,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             rec = query.get_record(conn, seq)
         if not rec:
             raise HTTPException(404, "没有这条记录")
+        if rec["kind"] == "email" and any(b["role"] == "original" for b in rec["blobs"]):      # 邮件的字都在原文里，payload 只有邮箱名
+            rec["text"] = "\n".join(text_of(rec, ctx.get_blob))
         return rec
 
     @app.get("/v1/frames/{seq}/image")
@@ -340,7 +429,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.get("/v1/blobs/sha256:{sha}")
     def get_blob(sha: str, _c: Caller = Depends(need("read"))):
-        row = _blob_known(sha) if _SHA_RE.match(sha) else None
+        row = _blob_known(sha) if _SHA_RE.fullmatch(sha) else None
         if not row:
             raise HTTPException(404, "没有这个文件")
         if not store.has(blob_key(sha)):           # 删除刚编出来的新 MP4：登记了，提交以后才放进文件库（erase.py）
@@ -372,7 +461,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(422, str(e)) from None
 
     @app.get("/v1/events")
-    def get_events(type: str | None = None, id: str | None = None,
+    def get_events(type: Given = None, id: Given = None,
                    t_from: str | None = Query(None, alias="from"),
                    t_to: str | None = Query(None, alias="to"),
                    limit: int = Query(50, ge=1, le=500), _c: Caller = Depends(need("read"))):
@@ -389,6 +478,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @app.post("/v1/gateway/ask")
     def gateway_ask(body: AskIn, c: Caller = Depends(need("chat"))):
+        if storable(body.text) != body.text:
+            raise HTTPException(422, "text 里有存不下的字：空字符或落单的代理项")
         conversation = body.conversation or gateway.new_conversation()
         with pool.connection() as conn:
             if conn.execute("SELECT 1 FROM chat_conversations WHERE conversation_id = %s", (conversation,)).fetchone():
@@ -401,15 +492,16 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             lock = locks.setdefault(conversation, threading.Lock())
 
         def lines():
+            turn = None                    # 还没定下是第几轮就出错的：没有这一轮，总账里也没有
             with lock:
-                read_back()
-                with pool.connection() as conn:
-                    turn = gateway.next_turn(conn, conversation)
                 try:
+                    read_back()
+                    with pool.connection() as conn:
+                        turn = gateway.next_turn(conn, conversation)
                     for ev in gw.ask(conversation, turn, body.text):
                         yield json.dumps(ev, ensure_ascii=False) + "\n"
-                except Exception as e:  # noqa: BLE001 —— 已经开始传了，状态码改不了：最后一行说出了什么错（这一轮已记进总账）
-                    log.exception("秘书网关：对话 %s 第 %d 轮出错", conversation, turn)
+                except Exception as e:  # noqa: BLE001 —— 已经开始传了，状态码改不了：最后一行说出了什么错
+                    log.error("秘书网关：对话 %s 第 %s 轮出错：%s", conversation, turn, where(e))
                     yield json.dumps({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e),
                                       "conversation": conversation, "turn": turn}, ensure_ascii=False) + "\n"
 
@@ -434,15 +526,15 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/gateway/turns")
-    def gateway_turns(conversation: str | None = None,
+    def gateway_turns(conversation: str | None = Query(None, pattern=CONVERSATION_ID),
                       t_from: str | None = Query(None, alias="from"),
                       t_to: str | None = Query(None, alias="to"),
-                      limit: int = Query(20, ge=1, le=500), order: str = "desc",
+                      limit: int = Query(20, ge=1, le=500), order: Order = "desc",
                       _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
             return {"turns": gateway.list_turns(conn, conversation=conversation, t_from=f, t_to=t, limit=limit,
-                                                newest_first=order != "asc"),
+                                                newest_first=order == "desc"),
                     "freshness": query.freshness(conn, [gateway.SOURCE])}
 
     return app
