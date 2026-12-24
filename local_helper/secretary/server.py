@@ -1649,6 +1649,7 @@ class Entrance:
                     self.resending.discard((conv, turn))        # 还拿着锁：他再点的那一下（consent.answer）看到的卡片和这里是一致的
             finally:
                 self.resending.discard((conv, turn))
+            self.loop.call_soon_threadsafe(self.unfilled.set)       # 发以前读回了文件：里面刚写的还没看过的，看完他再点才发得出去
             self.catch_up()
         with self.resend_lock:
             if (conv, turn) in self.resending:

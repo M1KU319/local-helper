@@ -340,6 +340,21 @@ def test_a_grant_that_is_old_history_waits_too(lh, env, later):
     assert "降压药" in got_by_cloud(lh)
 
 
+def test_a_line_read_back_by_the_click_is_looked_at_right_away(lh, env):
+    """他在文件里写了一行，马上点“这次发”：那一行还没看过，不发，写明为什么。后台接着就看，不用等下一次心跳；看完再点，发。"""
+    c, conv = lh.client(), uid()
+    chat(lh, c, conv, "降压药还剩几天")
+    lid = card(lh)["learn_id"]
+    write(lh, files(lh)[0], lambda old: old + "- 体检报告都存成 PDF\n")
+    c.learn(lid, answer="once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"])
+    assert sensitive.WAIT in proactive(env, "cloud")[-1]["text"] and lh.cloud.calls == 0
+    lh.wait(lambda: memory_heads(env) and all(e["values"] is not None and e["hush"] is False for e in memory_heads(env)))
+    lh.cloud.answers.append(["还剩三天。"])
+    c.learn(lid, answer="once")
+    lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud")
+
+
 def test_a_click_covers_only_what_it_asked_while_a_line_waits(lh, env, later):
     """里面有两类：钱没定过、健康开着但有一条没看过。卡片只问钱；点了“这次发”，那一条还没看过：不发，写明为什么，卡片还是只问钱。看过以后再点：发。"""
     c = lh.client()

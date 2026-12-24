@@ -330,7 +330,7 @@ def consulted(p: dict, link: dict, seq: int, t_ms: int) -> dict:
     sens = p.get("sensitive") or {"found": [], "rules": {}, "ask": []}
     seen, ruled = sensitive.seen(sens, p.get("codes", [])) if sens["found"] else "", sens["rules"]
     if sens["ask"] or sens.get("wait") or p.get("stay"):
-        what = f"里面说到你的{seen}" + (f"，{sensitive.WAIT}" if sens.get("wait") else "") if sens["ask"] or sens.get("wait") else "你说过别往外发"
+        what = f"里面说到你的{seen}" + (f"，{sens['wait_why']}" if sens.get("wait") else "") if sens["ask"] or sens.get("wait") else "你说过别往外发"
         basis, why = SAID, f"{what}，发以前停下来问你，" + ("你没点头" if p["state"] == "refused" else "你点了头" if p.get("sent") else "没等到你点头")
     elif ruled:
         basis, why = SAID, f"里面说到你的{seen}，照你定的办：" + "；".join(f"{sensitive.names([k])}{'发' if r['send'] else '不发'}（{r['why']}）" for k, r in ruled.items())
@@ -630,7 +630,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     if r.get("no_cloud"):
         out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
     elif r.get("stay"):
-        out.append({"title": "发不发云端", "lines": [f"{sensitive.STAY[r['stay']]}：这一轮只在本机答，什么都没发出去"]})
+        out.append({"title": "发不发云端", "lines": [sensitive.STAY[r["stay"]], "这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
         out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
@@ -653,6 +653,9 @@ def _fixed(f: dict) -> list[str]:
     lines += [f"改了：{m['line']}" for m in f["made"]]
     lines += [f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
     return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]
+
+
+NOT_NOW = "出自这会儿不能发的地方：你说过别往外发，那一类没开着，或者说不清出自哪里"
 
 
 def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
@@ -683,7 +686,7 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if here else "（只挑和这句话有关的）")
                      + f"、你的习惯 {len(used['habits'])} 条")
         if used.get("left"):
-            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if i in entries) + "，是你在没发云端的那几轮里说的")
+            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if i in entries) + f"，{NOT_NOW}")
     return lines
 
 
@@ -697,7 +700,7 @@ def _sent(r: dict) -> list[str]:
         lines.append("发给了云端（名字换成代号）" if s["action"] == "cloud"
                      else f"你还没定{sensitive.names(s['ask'])}发不发给云端：这一轮先只在本机答，答完问你" if s["ask"] else "只在本机答，没发给云端")
         if s.get("wait"):
-            lines.append(f"{sensitive.names(s['wait'])}开着，可{sensitive.WAIT}")
+            lines.append(f"{sensitive.names(s['wait'])}开着，可{s['wait_why']}")
     else:
         lines.append("这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事")
     if sent:
@@ -708,7 +711,7 @@ def _sent(r: dict) -> list[str]:
             "gone": f"没有重答，{sent.get('why')}。回答还是本机的",
             "interrupted": "还没答完后台就重启了，没再发，回答还是本机的"}[sent["state"]])
     if r.get("withheld"):
-        lines.append(f"查到的资料里有 {len(r['withheld'])} 条是你在没发云端的那几轮里说的，没放进要发的")
+        lines.append(f"查到的资料里有 {len(r['withheld'])} 条没放进要发的，{NOT_NOW}")
     if r.get("cloud_called") and (past := r["outgoing"]["history"]):
         lines.append(f"发出去的带着前面第 {'、'.join(map(str, past))} 轮的问答")
     return lines
