@@ -174,7 +174,7 @@ def test_the_second_press_goes_through_and_the_list_says_so(live: Live, clinic) 
     assert "「就诊科室」原来填的「内科」，现在空着" in text and live.click("下一步")[0] == "deny" and live.click("下一步")[0] == "allow"
     say, why = live.click("支付并提交挂号")
     assert say == "ask" and why.splitlines()[3] == "还空着的必填 1 处：就诊科室（填过「内科」，后来没了）" and "就诊科室：内科" not in why
-    live.hook("Stop")
+    live.finish()
     assert "还空着：就诊科室" in json.dumps(live.rows("ledger.jsonl")[-1], ensure_ascii=False)
 
 
@@ -186,7 +186,7 @@ def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic) -> N
     say, why = live.click("支付并提交挂号")
     assert say == "ask" and "空着" not in why and "又变了" not in why and "就诊科室：内科" in why
     assert Clinic.got["dept"] == "内科" and Clinic.got["slot"] == "下午"
-    live.hook("Stop")
+    live.finish()
     assert "还空着" not in json.dumps([x for x in live.rows("ledger.jsonl") if x["kind"] == "errand.verdict"], ensure_ascii=False)
 
 
