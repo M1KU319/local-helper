@@ -10,7 +10,7 @@
 - 接口是一个 App，iPhone 和 Mac 都做。
 - 跟用户对话的是云端的大模型（例如 Gemini）。发出去之前，本地模型先把用户的信息匿名化；回答回来后在本机换回真名。原始数据不出本机。
 - 秘书要主动：用户对它说的话，它在后台筛出要办的、要提醒的，自己去办，到点提醒。
-- 帮用户办事（填签证表这类）的会话是本机的 Qwen Code（2026-12-20 定），命令 `./do 要办的事`：它替用户选的每一处当场记、带依据，没依据的先问；用户亲口说的事实和做法要记下。遇到难题，换代号后问 Antigravity 的 Gemini 4 Neon（`agy -p … --model gemini-4-neon-xhigh`，代码装上了，等用户登录、没见过的考卷过线才打开）。
+- 帮用户办事的会话是本机的 Qwen Code（2026-12-20 定），命令 `./do 要办的事`：什么网站都去，命令、登录、提交、发送、删除、同意、上传都直接做，做完告诉他，弹框的只有付钱（2026-12-24 定）；没做成的不许说做了。它替用户选的每一处当场记、带依据；只有他知道、哪里都查不到的事不编，最后一次问清；用户亲口说的事实和做法要记下。遇到难题，换代号后问 Antigravity 的 Gemini 4 Neon（`agy -p … --model gemini-4-neon-xhigh`，代码装上了，等用户登录、没见过的考卷过线才打开）。
 - 不指望用户去维护文件（2026-12-20 定）：哪些是隐私由程序自己判断，拿不准的先当隐私，做事时顺口问一句、记下来。词典、清单这些文件是给他看的，想改能改，不是要他填的。
 
 ## 规则
@@ -101,7 +101,7 @@ python -m pytest -q
 | `local_helper/sql/` | 建表和升级脚本，按编号执行 |
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，只带 local-helper 的工具 |
-| `do`、`errand/` | 让它去办一件事：`./do 要办的事`，在本机的 Qwen Code 里办，开着用户自己的 Chrome。`browser.mjs` 只有打开、看、填、点四个动作；`gate.py` 是关卡（每一格对依据，改不回的、认不出的停下来问），`words.py` 认按钮上的字，`orders.py` 认网页里写给 AI 的话（叫它填的不算依据，用户的私事只能进问它的那一格），`kept.py` 认填过又被网页清空、改掉的格子；`check.py` 判办完了没有（开头从他的话里拆出几条要求，每一步存下网页；每一轮末尾程序先查，剩下的让本机 Qwen 不带工具逐条判、每条引用存下的网页；结论按死规矩定成办完了、没办完、要你看，执行模型自己说的不算）；`try/` 是本机假表单和在真 Chrome 上试它的脚本；测试和考卷里用 `tests/errand_webview/`（一个不露面的 WKWebView）顶替 Chrome。难题问 Gemini：`expert.py` 换代号、先记总账、在 `agy.sb` 沙箱里起 Antigravity 的命令行 `agy` 问、换回真名（`.env` 里 `LOCAL_HELPER_AGY` 没配就没有这个工具；登录用 `errand/login`，还没登录过）；每一步先记进总账（来源 `mac:errand`，经 8090）再做，记不进去就不做；后台从总账里写决定、更正、记住的事（`secretary/errands.py`），检索里一件事一篇（`projections/errand.py`）。这一次的临时文件在 `data/errand/`，办完、都进了总账就删。在真模型上考过（三张编的表各 5 遍，填错又标成有依据的 0 格），还没在真 Chrome 上试过 |
+| `do`、`errand/` | 让它去办一件事：`./do 要办的事`，在本机的 Qwen Code 里办，开着用户自己的 Chrome。`browser.mjs` 管网页（打开、看、找、填、点、传文件、点网页弹的框），`shell.mjs` 跑命令，`secret.mjs` 填密码（Chrome 存着的、钥匙串里的、弹框让他输的，模型看不到值）；`gate.py` 是关卡（每一步先记账再放行，每一格对依据；弹框的主要是付钱，看着不对的先拦一次、它坚持就照做并告诉他，叫停、先别交、编他的事实、照网页里写给 AI 的话做的一律拦），`words.py` 认按钮上的字，`orders.py` 认网页里写给 AI 的话（拿掉再给它看，叫它填的不算依据），`kept.py` 认填过又被网页清空、改掉的格子；`check.py` 判办完了没有（开头从他的话里拆出几条要求，每一步存下网页、命令的输出；每一轮末尾程序先查，剩下的让本机 Qwen 不带工具逐条判、每条引用一处证据；结论按死规矩定成办完了、没办完、要你看，执行模型自己说的不算，它最后那段话也逐句查依据）；`try/` 是本机假表单和在真 Chrome 上试它的脚本；测试和考卷里用 `tests/errand_webview/`（一个不露面的 WKWebView）顶替 Chrome。难题问 Gemini：`expert.py` 换代号、先记总账、在 `agy.sb` 沙箱里起 Antigravity 的命令行 `agy` 问、换回真名（`.env` 里 `LOCAL_HELPER_AGY` 没配就没有这个工具；登录用 `errand/login`，还没登录过）；每一步先记进总账（来源 `mac:errand`，经 8090）再做，记不进去就不做；后台从总账里写决定（没问就做了的写成「它自己做的」）、更正、记住的事（`secretary/errands.py`），检索里一件事一篇（`projections/errand.py`）。这一次的临时文件在 `data/errand/`，办完、都进了总账就删。放开以前在真模型上考过（三张编的表各 5 遍，填错又标成有依据的 0 格），放开以后还没考过，还没在真 Chrome 上试过 |
 | `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历）和口述备忘（录音页），先落进手机上的发件箱再传回 Mac |
 | `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息；`collected` 看手机传来的记录收到了什么；`decisions` 把每种替你定的事各做一条；记忆、改动、学习的走法见文件开头 |
