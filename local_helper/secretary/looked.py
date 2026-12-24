@@ -81,8 +81,9 @@ def ref(kind: str, seq: int | None, t: str | datetime) -> tuple:
 
 
 def settled(conn: Connection) -> datetime:
-    """这一刻以前开始的事务都提交了。行上记的时刻（now()）是写它的那个事务开始的时刻，提交得晚：这一刻以后的，可能有还看不到的。"""
-    return conn.execute("SELECT LEAST(now(), min(xact_start)) AS at FROM pg_stat_activity WHERE datname = current_database()").fetchone()["at"]
+    """这一刻以前开始的事务都提交了。行上记的时刻（now()）是写它的那个事务开始的时刻，提交得晚：这一刻以后的，可能有还看不到的。
+    数据库自己收拾表的（autovacuum，一开几分钟）不写这些行，不算。"""
+    return conn.execute("SELECT LEAST(now(), min(xact_start)) AS at FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'").fetchone()["at"]
 
 
 def _reach(conn: Connection, names: list[str]) -> dict:

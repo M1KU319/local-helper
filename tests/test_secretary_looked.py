@@ -16,7 +16,7 @@ from test_voice import FakeAsr, memo, sha, worker
 from local_helper import erase
 from local_helper.embedder import EmbedderError
 from local_helper.projections import screen, touch
-from local_helper.secretary import AUDIT_CHECK, SERVER, ledger
+from local_helper.secretary import AUDIT_CHECK, SERVER, ledger, looked
 from local_helper.secretary.heartbeat import TEMPLATE, line_ids, load_checklist
 
 NINE = local(2027, 3, 3, 9)
@@ -132,6 +132,18 @@ def test_words_written_later_are_shown_when_they_come(lh, env):
     assert "九点多在回群里的消息" in shown and [x["kind"] for x in a["found"]] == ["screen.hour"] and datetime.fromisoformat(a["since"]) == NINE
     a, _ = look(lh, 270)
     assert a["found"] == []
+
+
+def test_the_database_tidying_up_does_not_hold_it_back(env):
+    """数据库自己收拾表（autovacuum）也开着事务，一开几分钟，它不写一个字：不等它，不然刚给过的又给一遍。别的程序开着的才等。"""
+    with env.pool.connection() as conn:
+        conn.execute("CREATE TABLE public.pg_stat_activity AS SELECT datname, backend_type, xact_start FROM pg_catalog.pg_stat_activity WHERE false")          # 顶替真的那张
+        conn.execute("SET LOCAL search_path = public, pg_catalog")
+        now = conn.execute("INSERT INTO pg_stat_activity VALUES (current_database(), 'autovacuum worker', now() - interval '10 min') RETURNING now()").fetchone()["now"]
+        assert looked.settled(conn) == now
+        conn.execute("INSERT INTO pg_stat_activity VALUES (current_database(), 'client backend', now() - interval '5 min'), ('postgres', 'client backend', now() - interval '9 min')")
+        assert looked.settled(conn) == now - timedelta(minutes=5)
+        conn.rollback()
 
 
 def test_words_being_written_while_it_looks_come_next_time(lh, env):
