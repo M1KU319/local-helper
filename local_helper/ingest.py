@@ -475,7 +475,8 @@ def _mark_key(name: str) -> tuple[str, str] | None:
 
 def clean_pending(conn: Connection, blobs: BlobStore) -> int:
     """后台活（erase.RulesJob，每分钟）：tmp/ 里封存批次的标记。拿着 LEDGER_LOCK 看：写标记的事务都拿着这把锁，
-    拿到锁时它们都结束了。这一批在 batches 里（提交了）：删标记；不在（没提交）：封存的文件删掉，再删标记。
+    拿到锁时它们都结束了。batches 里这一批封存的就是这个文件（提交了）：删标记；不是（没提交，或者同一批过了一个月才又送来、
+    封存在新的那个月下面）：这个文件删掉，再删标记。
     只看 tmp/ 里的标记，不扫 inbox/。返回删了几个没提交的封存文件。
     封存文件的 key 从标记的名字算（_mark_key），不看标记的内容；名字对不上（写坏了的、别的东西）只删标记，不删任何文件。"""
     marks = list(Path(blobs.tmp_dir()).glob(PENDING + "*"))
@@ -485,10 +486,10 @@ def clean_pending(conn: Connection, blobs: BlobStore) -> int:
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
         keys = {m: _mark_key(m.name) for m in marks}
-        done = {r["batch_sha256"] for r in conn.execute("SELECT batch_sha256 FROM batches WHERE batch_sha256 = ANY(%s)",
-                                                        ([k[0] for k in keys.values() if k],))}
+        done = {r["object_key"] for r in conn.execute("SELECT object_key FROM batches WHERE batch_sha256 = ANY(%s)",
+                                                      ([k[0] for k in keys.values() if k],))}
         for m, k in keys.items():
-            if k and k[0] not in done:
+            if k and k[1] not in done:
                 blobs.delete(k[1])
                 n += 1
             m.unlink(missing_ok=True)       # 自己开的事务提交以后已经删了的

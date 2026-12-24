@@ -1,0 +1,70 @@
+"""封存的批次（inbox/）和彻底删除（local_helper/ingest.py、erase.py）：删掉的内容不留在哪一份封存的文件里，回答里的数和总账对得上。
+真的接口、数据库，数据是编的：要删的字都带 kd7。"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+from conftest import ms, note
+from late import Job, everywhere, stop
+from test_erase import fake_screenpipe, utc
+from test_screen_descriptions import shot
+
+from local_helper import erase, ingest
+from local_helper.erase import Scope
+
+D = "2026-12-01T"
+
+
+def lines(*recs: dict) -> bytes:
+    return b"".join((json.dumps(r, ensure_ascii=False) + "\n").encode() for r in recs)
+
+
+def put(env, raw: bytes) -> dict:
+    dev = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    with env.pool.connection() as conn:
+        return ingest.append_batch(conn, env.ctx.blobs, dev, ingest.sha256_hex(raw), raw, 1 << 20)
+
+
+def wipe(env, a: str, b: str, **kw) -> dict:
+    return erase.execute(env.pool, env.ctx.blobs, Scope(utc(a), utc(b), **kw), by="测试", screenpipe=fake_screenpipe([]))
+
+
+def left(env) -> dict:
+    return everywhere(env, ["kd7"], env.ctx.blobs.root)
+
+
+class Killed(BaseException):
+    """进程没了。"""
+
+
+def test_the_same_batch_sealed_again_in_another_month(env, monkeypatch):
+    """封存以后、提交以前断了；同一批下个月才重来，封存在新的月份下面：旧月份的那一份后台活删掉，不能当成已经提交的留着。"""
+    real, seal = ingest.datetime, ingest._seal
+
+    class November(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone.utc)
+
+    def dies(*a):
+        seal(*a)
+        raise Killed
+    raw = lines(note("n1", "kd7", "2026-11-30T12:00:00"))
+    monkeypatch.setattr(ingest, "datetime", November)
+    monkeypatch.setattr(ingest, "_seal", dies)
+    with pytest.raises(Killed):
+        put(env, raw)
+    monkeypatch.setattr(ingest, "datetime", real)
+    monkeypatch.setattr(ingest, "_seal", seal)
+    assert put(env, raw)["new"] == 1
+    inbox = lambda: sorted(p.parent.relative_to(env.ctx.blobs.root).as_posix() for p in (env.ctx.blobs.root / "inbox").rglob("*.jsonl"))      # noqa: E731
+    (now,) = {k.rsplit("/", 1)[0] for k in [env.scalar("SELECT object_key FROM batches")]}
+    assert inbox() == ["inbox/2026/11", now]
+    with env.pool.connection() as conn:
+        assert ingest.clean_pending(conn, env.ctx.blobs) == 1
+    assert inbox() == [now]
+    wipe(env, "2026-11-30T00:00:00", "2026-12-01T00:00:00", source="iphone:notes")
+    assert left(env) == {}
