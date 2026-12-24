@@ -22,7 +22,7 @@ from test_secretary_memos import transcribe_all, upload
 from test_secretary_proactive import inferred, proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper import erase, gateway, sensitive
+from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
 from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
@@ -952,7 +952,7 @@ def hour(env, text: str, at: datetime) -> None:
     with env.pool.connection() as conn:
         conn.execute("DELETE FROM screen_summaries")
         conn.execute("INSERT INTO screen_summaries (source_id, level, t_start, t_end, day, tz_offset_min, seq, basis, summary, blocks, entities, model, prompt, took_ms)"
-                     " VALUES ('iphone:voice', 'hour', %s, %s, %s, 0, (SELECT max(record_seq) FROM voice_transcripts), 'b', %s, '[]', '{}', 'm', 'p', 0)",
+                     " VALUES ('iphone:voice', 'hour', %s, %s, %s, 0, (SELECT max(seq) FROM records), 'b', %s, '[]', '{}', 'm', 'p', 0)",
                      (start, start + timedelta(hours=1), start.date(), text))
 
 
@@ -981,6 +981,60 @@ def test_a_memo_and_the_hour_it_was_in(lh, env, monkeypatch):            # noqa:
     env.w.upload([frame((at + timedelta(seconds=20)).isoformat(), "秘书", "秘书", "问它现在几点")])
     hour(env, "口述了跳槽的事，周五给信。", at)
     kept_back(asked(lh, env, c), "screen.hour", "口述了跳槽的事")
+
+
+def around(lh, at: datetime) -> None:                                    # noqa: F811
+    """下一问查的是 at 前后几分钟。"""
+    lh.local.span = [x.astimezone().isoformat(timespec="minutes")[:16] for x in (at - timedelta(minutes=5), at + timedelta(minutes=5))]
+
+
+@pytest.mark.parametrize("which", ["说了", "没说"])
+def test_the_hour_while_the_memos_are_transcribed_again(lh, env, monkeypatch, which):          # noqa: F811
+    """换了转写的模型，转写表清空、一条条重转，那一小时的总结还在：备忘照总账数。说过别往外说的那一条还算说过；认过、没说的照常发。"""
+    c = lh.client()
+    recorded(lh, c, "我在和青栎公司谈跳槽" + ("，别告诉别人" if which == "说了" else ""))
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'"))
+    at = env.scalar("SELECT t_event FROM voice_transcripts")
+    monkeypatch.setattr(transcribe, "VERSION", "新的模型")
+    hour(env, "口述了和青栎公司谈跳槽的事。", at)
+    around(lh, at)
+    for left in (1, 0):                      # 建好了行、等着转；投影器还没追上，一行都没有
+        assert env.scalar("SELECT count(*) FROM voice_transcripts") == left and env.scalar("SELECT count(text) FROM voice_transcripts") == 0
+        if which == "说了":
+            kept_back(asked(lh, env, c), "screen.hour", "口述了和青栎公司")
+            assert ever(env) == "口述备忘"
+        else:
+            goes_out(asked(lh, env, c), "screen.hour", "谈跳槽的事")
+            assert ever(env) is None
+        with env.pool.connection() as conn:
+            conn.execute("DELETE FROM voice_transcripts")
+
+
+def test_an_hour_with_a_memo_nobody_has_read_yet(lh, env, monkeypatch):  # noqa: F811
+    """那一小时里有一条还没转完的备忘：他说了什么还不知道，总结不发。转完了、里面没人说话的，不算。"""
+    c, at = lh.client(), datetime.now().astimezone() - timedelta(minutes=1)
+    lh.asr = FakeAsr()
+    upload(lh, c, [], at)
+    hour(env, "他在看跳槽的网页。", at)
+    around(lh, at)
+    kept_back(asked(lh, env, c), "screen.hour", "他在看跳槽的网页")
+    assert ever(env) == "口述备忘"
+    transcribe_all(lh)
+    assert env.scalar("SELECT text FROM voice_transcripts") == ""
+    hour(env, "他在看跳槽的网页。", at)
+    goes_out(asked(lh, env, c), "screen.hour", "他在看跳槽的网页")
+    assert ever(env) is None
+
+
+def test_an_hour_with_its_own_window_while_the_segments_are_rebuilt(lh, env):       # noqa: F811
+    """片段表清空重算的时候，那一小时里录到过秘书自己的窗口，照总账里的帧还认得出：总结不发。"""
+    c, at = lh.client(), datetime.now().astimezone() - timedelta(minutes=5)
+    env.w.upload([frame(at.isoformat(), "秘书", "秘书", "问它现在几点")])
+    hour(env, "他在谈跳槽。", at)
+    around(lh, at)
+    with env.pool.connection() as conn:
+        conn.execute("DELETE FROM screen_segments")
+    kept_back(asked(lh, env, c), "screen.hour", "他在谈跳槽")
 
 
 def test_a_memo_he_said_to_keep_in(lh, env, monkeypatch):                # noqa: F811

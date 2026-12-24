@@ -60,6 +60,7 @@ from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
+from ..projections.screen import FRAME
 from ..sensitive import TOPICS
 from ..vision import BadAnswer
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TYPED, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
@@ -370,7 +371,7 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
     """查到的资料（网关的 found）各出自哪里：
       · 他对秘书说的话：那一轮。提醒、秘书说的话：它的 seen；没写的说不清
       · 办的事那一篇：那件事，和里面引着的记住的事（_quoted）。备忘和它的转写：那条备忘
-      · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口的，说不清
+      · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口的，说不清。两样都照总账数（_heard_in）
       · 秘书自己的窗口（own_window）：说不清，上面有他说过的话，认不出是哪一句
       · 别的（邮件、网页、日历、别的 App）没有出处：里面有没有他的私事，发以前照样认"""
     rows = {r["seq"]: r for r in conn.execute("SELECT seq, source_id, kind, ext_id, payload FROM records WHERE seq = ANY(%s) AND erased_by IS NULL",
@@ -457,13 +458,19 @@ def span(conn: Connection, x: dict) -> tuple[datetime, datetime]:
 
 
 def _heard_in(conn: Connection, x: dict) -> set[Source]:
-    """一小时、一天的总结出自哪里：那一段时间里录的、转出了字的备忘。发的时候照时间查。"""
+    """一小时、一天的总结出自哪里：那一段时间里录的备忘。发的时候照时间查。备忘、屏幕帧都照总账数：转写表、片段表是投影，换了模型、改了切法就清空重算，
+    那时候总结还在。"""
     start, end = span(conn, x)
-    memos = {Memo(r["source_id"], r["ext_id"]) for r in conn.execute(
-        "SELECT source_id, ext_id FROM voice_transcripts WHERE text <> '' AND t_event >= %s AND t_event < %s", (start, end))}
-    mine = any(own_window(r["app"], r["window_name"]) for r in conn.execute(
-        "SELECT DISTINCT app, window_name FROM screen_segments WHERE t_start < %s AND t_end >= %s", (end, start)))
-    return memos | ({UNCLEAR} if mine else set())
+    mine = any(own_window(r["app"], r["w"]) for r in conn.execute(
+        "SELECT DISTINCT payload->>'app' AS app, payload->>'window' AS w FROM records WHERE kind = %s AND erased_by IS NULL AND t_event >= %s AND t_event < %s", (FRAME, start, end)))
+    return _memos(conn, start, end) | ({UNCLEAR} if mine else set())
+
+
+def _memos(conn: Connection, start: datetime | None = None, end: datetime | None = None) -> set[Memo]:
+    """总账里带录音的备忘（没删的），start 起、end 以前开始录的。还没转完的也在内；转完了没有字的，算他什么都没说（_judged）。"""
+    return {Memo(r["source_id"], r["ext_id"]) for r in conn.execute(
+        "SELECT DISTINCT r.source_id, r.ext_id FROM records r JOIN record_blobs b ON b.record_seq = r.seq AND b.role = 'original' WHERE r.kind = %s"
+        " AND r.erased_by IS NULL AND r.t_event >= coalesce(%s, '-infinity'::timestamptz) AND r.t_event < coalesce(%s, 'infinity'::timestamptz)", (VOICE_MEMO, start, end))}
 
 
 def behind(rows: list[dict], p: dict, *keys: str) -> list[dict]:
@@ -556,7 +563,7 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
 
 def _judged(conn: Connection, which: set[Told]) -> dict[Told, bool | None]:
     """办的几件事、几条备忘、清单上的几行、在别处打的几句里他说没说别往外发：有一句说了是 True，每一句都认过、都没说是 False，别的（有没认过的）是 None。认的结果在各自的
-    留底里（stay）：办的事每一句一条（audit.remember），备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认），清单的一行看一次一条
+    留底里（stay）：办的事每一句一条（audit.remember），备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认；转完了没有字的，不用认），清单的一行看一次一条
     （audit.check，认过的照抄），它自己写了的、后来改字改成写着的，都是说了；打的一句一条（audit.typed）。留底里没有这一项的、还没有留底的，是没认过。"""
     ids, memos = [x.id for x in which if isinstance(x, Errand)], [x for x in which if isinstance(x, Memo)]
     out: dict[Told, bool | None] = dict.fromkeys(which)
@@ -573,12 +580,14 @@ def _judged(conn: Connection, which: set[Told]) -> dict[Told, bool | None]:
     out |= {Typed(r["kind"], r["ext_id"]): r["stay"] for r in conn.execute(
         f"SELECT kind, ext_id, {_STAY} AS stay FROM {_TYPED} WHERE kind || '/' || ext_id = ANY(%(which)s)", {**_IN, "which": [f"{x.kind}/{x.id}" for x in which if isinstance(x, Typed)]})}
     for x in memos:
-        now = conn.execute("SELECT v.audio_sha256 AS audio FROM records r LEFT JOIN voice_transcripts v ON v.record_seq = r.seq WHERE r.source_id = %s AND r.kind = %s"
-                           " AND r.ext_id = %s AND r.erased_by IS NULL ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1", (x.source, VOICE_MEMO, x.ext_id)).fetchone()
+        audios = conn.execute(
+            "SELECT DISTINCT b.sha256, EXISTS (SELECT 1 FROM voice_transcripts v WHERE v.source_id = r.source_id AND v.ext_id = r.ext_id AND v.audio_sha256 = b.sha256"
+            " AND v.text = '') AS silent FROM records r JOIN record_blobs b ON b.record_seq = r.seq AND b.role = 'original' WHERE r.source_id = %s AND r.kind = %s"
+            " AND r.ext_id = %s AND r.erased_by IS NULL", (x.source, VOICE_MEMO, x.ext_id)).fetchall()
         said = {r["audio"]: r["stay"] for r in conn.execute(
             "SELECT payload->>'audio' AS audio, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
             " AND starts_with(ext_id, %s) AND erased_by IS NULL ORDER BY records.seq", (SOURCE, AUDIT_MEMO, SERVER, f"{x.source}|{x.ext_id}|"))}
-        out[x] = True if True in said.values() else False if now and now["audio"] and said.get(now["audio"]) is False else None
+        out[x] = True if True in said.values() else False if audios and all(a["silent"] or said.get(a["sha256"]) is False for a in audios) else None
     return out
 
 
@@ -752,7 +761,7 @@ def ever(conn: Connection, but: str) -> str | None:
         (GW_SOURCE, TURN, GATEWAY, SOURCE, MESSAGE, GW_SOURCE, TURN, GATEWAY)).fetchall()
     things = {Errand(r["id"]) for r in conn.execute("SELECT DISTINCT split_part(ext_id, '/', 1) AS id FROM records WHERE source_id = %s AND kind = %s"
                                                     " AND erased_by IS NULL", (errand.SOURCE, errand.SAID))} - {Errand(but)}
-    things |= {Memo(r["source_id"], r["ext_id"]) for r in conn.execute("SELECT source_id, ext_id FROM voice_transcripts WHERE text <> ''")}
+    things |= _memos(conn)
     left = things - _quiet(conn, things)
     where = [*(["对话"] if said else []), *(["办的事"] if any(isinstance(x, Errand) for x in left) else []),
              *(["口述备忘"] if any(isinstance(x, Memo) for x in left) else []),
