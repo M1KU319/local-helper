@@ -430,7 +430,8 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     left：填完网页自己走了、那以后又没按过交表的；
     report：最后问的那一句 {prompt, page（第几步的网页）, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
     steps：每一步 {n, do, what, state, obs, asked, site, risky, left, turned}；pages：o 几 → {n, page, words, shown}；seen：走过的每一格现在的值；shown：review() 的。
-    交表的那一下：要他点头的、没跳到别的网站的 click（表单交到别的域名的算，gate.steps 分）、不只是翻了一页的（认不出是不是最后一步的「继续」，看到的那一页：有确认的字就算；没有格子的一页，有编号也算；没看到那一页，算），做成了的，或者网页一直没回话（不知道）的。
+    交表的那一下：要他点头的、没跳到别的网站的 click（表单交到别的域名的算，gate.steps 分）、不只是翻了一页的（认不出是不是最后一步的「继续」，看到的那一页：有确认的字就算；不在表里了的一页，有编号也算；没看到那一页，算），做成了的，或者网页一直没回话（不知道）的。
+    最后那一下是「继续」，到的那一页不在表里了、又什么都没写：不知道交没交，要他看。
     交上了：按了以后哪一页上有确认的字和申请号，本机模型也说成了；交表的那一下是这一页以前最后按的那一下。之后再按什么都抹不掉，只看那几步要不要他看。"""
     at = lambda p: [{"step": p["n"], "obs": f"o{p['n']}"}]          # noqa: E731
     order = sorted(pages.values(), key=lambda p: p["n"])
@@ -438,7 +439,10 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     numbered = lambda p: number_on(p, his, flat("\n".join(q["words"] for q in order if q["words"] and q["n"] < p["n"])))[0]          # noqa: E731
     handed = lambda s: (s["turned"] is False or not (p := pages.get(s["obs"])) or not p["words"]          # noqa: E731
                         or bool(said_in(fresh(p, order, s)) or s["turned"] is None and numbered(p)))
-    pressed = [s for s in steps if s["do"] == "click" and s["asked"] and not s["site"] and handed(s) and s["state"] in ("done", "unknown")]
+    clicks = [s for s in steps if s["do"] == "click" and not s["site"] and (s["asked"] or s["turned"] is not False)]
+    pressed = [s for s in clicks if s["asked"] and handed(s) and s["state"] in ("done", "unknown")]
+    unsaid = [f"第 {s['n']} 步{s['what']}，" + "你点了头，" * s["asked"] + "到的那一页没写交没交" for s in clicks[-1:] if s["turned"] is None and s["state"] == "done"
+              and not (handed(s) if s["asked"] else said_in(fresh(pages[s["obs"]], order, s))) and not DRAFT.search(pages[s["obs"]]["words"])]
     mine = lambda p: [s for s in pressed if s["n"] <= p["n"]][-1]          # noqa: E731  这一页是按了哪一下以后的
     new = {p["n"]: fresh(p, order, mine(p)) for p in order if pressed and p["words"] and p["n"] >= pressed[0]["n"]}
     number_of = lambda p: number_on(p, his, flat("\n".join(q["words"] for q in order if q["words"] and q["n"] < mine(p)["n"])))          # noqa: E731
@@ -518,8 +522,8 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, SAT, f"第 {press['n']} 步{press['what']}，你点了头；网页当时没回话，后来 o{sure['n']} 上有确认的字", at(sure))
                 elif press:
                     set_(r, UNKNOWN, f"第 {press['n']} 步{press['what']}，你点了头，网页没回话，不知道交上没有")
-                elif left:
-                    set_(r, UNKNOWN, left[-1])
+                elif left or unsaid:
+                    set_(r, UNKNOWN, (left or unsaid)[-1])
                 elif draft and not any(said_in(p["words"] or "") for p in pages.values()):
                     set_(r, UNMET, f"o{draft['n']} 上写着：{next(x for x in clean(draft['words']) if DRAFT.search(x))[:80]}（存成了草稿，没交）")
                 elif any(said_in(p["words"] or "") for p in pages.values()):
@@ -529,8 +533,8 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 else:
                     set_(r, UNMET, "还没按交表的按钮")
             case "confirm":
-                if not press and left:
-                    set_(r, UNKNOWN, left[-1])
+                if not press and (left or unsaid):
+                    set_(r, UNKNOWN, (left or unsaid)[-1])
                 elif not press and any(said_in(p["words"] or "") for p in pages.values()):
                     set_(r, UNKNOWN, "没按过交表的按钮，看不出是不是这一次交上的")
                 elif not press:

@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -112,6 +113,9 @@ OWNER = re.compile(r"支付|付款|付[钱费清]|(?<![预对应支])付 ?\d|缴
                    r"|\bpay(?:ment)?\b|\bbuy\b|purchase|check ?out|\b(?:place|submit|complete|confirm|finish)(?: (?:my|your|the|this|an))? orders?\b|\border (?:now|it|today)\b|\bdonat|\btransfer (?:money|funds|now)\b|^transfer$|\bsend money\b|\btop[ -]?up\b"
                    r"|sign ?up|\bregister\b|\bjoin (?:now|us|free|today)\b|\b(?:create|open|get|start|set up)(?: (?:my|your|an?|the|new|free))* (?:account|membership|subscription)\b", re.I)
 PRICE = re.compile(r"[¥￥$£€]\s*\d|(?<![\d.])\d[\d,.]*\s*(?:元|块钱?|港币|美元|美金|英镑|欧元|日元|rmb|cny|usd|gbp|eur|hkd|jpy|pounds?|dollars?|euros?)(?![a-z])", re.I)      # 按钮上写着钱数
+ELSE = re.compile(r"另|再|又|新|打印|下载|查|取消|撤|修改|更改|补充|更新|返回|分享|\b(?:another|again|new|more|print|download|view|see|cancel|withdraw|share|track|manage|change|edit|update|modify|amend|back|return)\b", re.I)      # doors
+ENDS = re.compile(r"完成|结束|确定|知道了|^(?:好[的了]?|可以了?|行|是的?|对)$|\b(?:finish(?:ed)?|done|ok|okay|yes|sure)\b", re.I)
+ASIDE = re.compile(r"订阅|搜索|搜一搜|查找|反馈|评价|打分|subscribe|sign up|newsletter|search|find|feedback|\brate\b", re.I)                      # 一小块格子旁边的按钮：不是这张表的
 HANDS_IN = re.compile(r"(?<![社外成])交(?![通流易际友叉])|递|呈|上报|报[名送到考备]|申报|送[出审检达]|发[送出布表]|^发$|寄|申请|申领|预[约订定]|登记|办[理结]|结算|订(?!单|阅)|购(?!物车)|投[递稿票保标]|下单|确[认定]|完成|^(?:好[的了啦]?|没问题|可以了?|行|是的?|对|就这样吧?)$|同意"
                       r"|\b(?:submit|send|apply|book|reserve|register|confirm|finish|done|complete|lodge|order|place|ok|okay|yes|yep|sure|go ahead|go$|agree|accept|enrol+|join|request|post|file|sign|(?:hand|turn)(?: (?:it|this))? in)\b", re.I)      # 像是交的：他说了先别交就不按
 AGREE = re.compile(r"同意|接受|条款|声明|承诺|授权|协议|隐私|知悉|知晓|知情|已阅读|已读|阅读并|属实|真实|保证|允许|签署|异议|愿意|自愿|服从|遵守|承担|agree|accept|consent|\bterms\b|declar|certif|privacy|"
@@ -954,6 +958,18 @@ def only(p: re.Pattern, text: str) -> bool:
     return bool(p.search(text)) and len(flat(re.sub(r"[我要去来就了吧啊]|立即|马上|现在|一下|表格?|\b(?:now|it|do|for|continue|please|the|my|your|form|this)\b", "", p.sub("", text), flags=re.I))) < 2
 
 
+def doors(st: dict) -> list[dict]:
+    """这一页上往前走、交表的按钮和链接。交完以后的页面上也常有的不算：再办一份、打印、查看、改、取消，和整个只写着「完成」「OK」的。"""
+    return [x for x in st["items"].values() if x["role"] in ("button", "link") and not ELSE.search(x["text"]) and not ASIDE.search(x["text"]) and not only(ENDS, x["text"])
+            and (onward(x["text"]) or HANDS_IN.search(x["text"]) and not undoable(x["text"]))]
+
+
+def inside_form(st: dict, menu: list[str]) -> bool:
+    """这一页还在表里：有要填的格子（订阅、搜索、评价那一小块的不算），或者有往前走、交表的按钮、链接。menu：上一页就有的（链接看去哪儿，按钮看字），是每一页都有的菜单，不算；在一张要交的表单里的按钮不是菜单；「下一步」这样的按钮除外。"""
+    aside = {x["box"] for x in st["items"].values() if x["role"] == "button" and ASIDE.search(x["text"])}
+    return any(x["role"] in CELL and not x["readonly"] and x["box"] not in aside for x in st["items"].values()) or any(onward(x["text"]) and not x["to"] or (x["form"] or {}).get("method") == "post" or (x["to"] or x["text"]) not in menu for x in doors(st))
+
+
 def ahead(name: str, host: str) -> bool:
     """这件事里、在这个网站上，按过同样字的按钮，到的是又一页有格子的表（after 里记的）。"""
     went = {r["id"] for r in rows("after.jsonl") if r.get("ahead")}
@@ -1008,8 +1024,10 @@ def click(a: dict, st: dict) -> dict:
     if not known(go):
         return n | {"decision": "ask", "host": go, "why": listing(f"{what}会去 {go}，这个网站你没点过名。{said}", st)}
     says = final(st["heads"], i["words"]) if on else ""
+    if on:
+        n["menu"] = [x["to"] or x["text"] for x in doors(st)]
     if on and not says and more(st, i):
-        return n | {"decision": "allow"}
+        return n | {"decision": "allow", "went": not draft(text)}
     if says:
         why = f"要在 {go} 上按{what}：网页上写着「{says}」，按下去可能就交了、就算同意了。{said}"
     elif on:
@@ -1108,12 +1126,19 @@ def act(g: dict) -> str:
     return {"勾上": f"勾上「{name}」", "不勾": f"不勾「{name}」"}.get(a["value"], f"「{name}」填「{a['value']}」")
 
 
+def still_filling(i: str, after: dict) -> bool:
+    """按了这一下以后还在表里：当时看到的，和紧接着只是又看了几眼看到的。"""
+    ids, gates = order(), {g["id"]: g["tool"] for g in rows("gate.jsonl")}
+    looks = itertools.takewhile(lambda x: gates[x] == "look", ids[ids.index(i) + 1:])
+    return any(after.get(x, {}).keys() & {"inside", "back"} for x in (i, *looks))
+
+
 def steps() -> tuple[list[dict], dict[str, dict]]:
     """每一步（编号、做了什么、做成没有、做完以后的网页是哪一页），和存下来的每一页（o 几 → 那一页）。
     做成了：存下了网页；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是网页一直没加载完（LATE）。
     site：跳到了他没点过名的别的网站（链接、表单里的下一步）；交表的按钮交到别的域名的不算跳走，照样是交表那一下。
     left：填完网页自己走了（一选就交、一选就换一页）。
-    turned：认不出是不是最后一步才问的「下一步」「保存」。按了以后到了又一页表、还在这一页的是 True，到的那一页没有格子、没看到的是 None，算不算交表那一下由 check.py 看那一页写了什么；别的按钮是 False。
+    turned：没认出是最后一步的「下一步」「保存」，问过的、没问的都算。按了以后看到的（接着又看了几眼的也算）还在表里、还在这一页，是 True；看不出还在表里、没看到的是 None，算不算交表那一下由 check.py 看那一页写了什么；别的按钮是 False。
     risky：关卡停下来问过、按钮上的字认得出是改不回的动作（撤回、取消、付款……；只是认不出的、打印不算）。"""
     pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
     gates = {g["id"]: g for g in rows("gate.jsonl")}
@@ -1123,7 +1148,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         state = ("done" if obs in pages else "failed" if after.get(i, {}).get("failed") else "refused" if after.get(i, {}).get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" else None, "asked": g["decision"] == "ask",
-                    "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"), "note": after.get(i, {}).get("failed"), "left": "left" in after.get(i, {}), "turned": bool(g.get("maybe")) and (bool(after.get(i, {}).keys() & {"ahead", "back"}) or None),
+                    "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"), "note": after.get(i, {}).get("failed"), "left": "left" in after.get(i, {}), "turned": bool(g.get("maybe") or g.get("went")) and (still_filling(i, after) or None),
                     "risky": g["tool"] == "click" and g["decision"] == "ask" and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))})
     return out, pages
 
@@ -1300,7 +1325,9 @@ def after(d: dict) -> None:
     gone, marks = shaken(st) if g and g["tool"] in ACTS and WHOLE.search(shown) else ("", [])
     left = any(x.get("left") for x in st.get("filled", []) if x["id"] == d["tool_use_id"])                   # 填完网页自己走了
     on = bool(g and g["tool"] == "click" and not back and onward(g.get("name") or "") and WHOLE.search(shown) and any(x["role"] in CELL for x in st["items"].values()))      # 往前走，到的是又一页有格子的表
-    add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"ahead": True} if on else {}) | ({"shaken": marks} if marks else {}) | ({"left": g["turn"]} if left else {}))
+    menu = next((x["menu"] for x in reversed(rows("gate.jsonl")) if "menu" in x), [])
+    still = bool(WHOLE.search(shown) and inside_form(st, menu))
+    add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"inside": True} if still else {}) | ({"ahead": True} if on else {}) | ({"shaken": marks} if marks else {}) | ({"left": g["turn"]} if left else {}))
     if more := "\n".join(x for x in (stuck(g) if back else "", gone) if x):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": more}}, ensure_ascii=False))
     if g and g["tool"] in ACTS and not LATE.match(shown):

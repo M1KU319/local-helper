@@ -107,21 +107,71 @@ def test_leaving_for_another_site_is_not_the_submission(run: Run, role: str, nam
     assert v["verdict"] == "没办完" and [r["reason"] for r in v["requirements"] if r["id"] == "r2"] == ["还没按交表的按钮"]
 
 
-@pytest.mark.parametrize("words,cells,want", [
-    (DONE_PAGE, False, "第 5 步按「继续」，你点了头"), (DONE_PAGE, True, "第 5 步按「继续」，你点了头"),                              # 确认页上也有格子（订阅、搜索）
-    ("请核对\n姓：ZHANG\n出发日期：2027-03-01", False, "还没按交表的按钮"),
-    ("您的预约编号：BK20931", False, "第 5 步按「继续」，你点了头"), ("联系方式\n申请编号：BK20931", True, "还没按交表的按钮")])                         # 又一页表上先给了编号
-def test_continue_that_handed_it_in(run: Run, words: str, cells: bool, want: str) -> None:
-    """按钮写「继续」、问过他才按的：到的那一页写着交上了、或者有编号，就是交表那一下；只是翻到核对页、又一页表，不算。"""
+HANDED, TURNED, UNSAID = "第 5 步按「继续」，你点了头", "还没按交表的按钮", "第 5 步按「继续」，你点了头，到的那一页没写交没交"
+MENU = [("link", "立即预约", {"href": SITE, "path": "/book"}), ("button", "我要报名", {})]                                       # 每一页都有的菜单
+THANKS = "感谢您的配合，您可以关闭此页面"
+
+
+@pytest.mark.parametrize("words,there,want", [
+    (DONE_PAGE, [], HANDED), (DONE_PAGE, [(T, "邮箱", {})], HANDED), ("您的预约编号：BK20931", [], HANDED),                           # 确认页上也有格子（订阅、搜索）
+    ("请核对\n姓：ZHANG\n出发日期：2027-03-01", [("button", "提交", {"form": POST})], TURNED), ("请核对\n姓：ZHANG", [("link", "提交申请", {"href": SITE})], TURNED), ("请核对\n姓：ZHANG", [("button", "Submit my application", {"form": POST})], TURNED),
+    ("行程", [(T, "目的地", {}), ("button", "继续", {"form": POST})], TURNED), ("联系方式\n申请编号：BK20931", [(T, "邮箱", {})], TURNED),                      # 又一页表上先给了编号
+    ("请看注意事项", [("button", "下一步", {"form": POST})], TURNED), ("请看注意事项", [("link", "继续", {"href": SITE})], TURNED), ("行程", [(T, "目的地", {})], TURNED),
+    (THANKS, [], UNSAID), ("We'll be in touch", [("link", "返回首页", {"href": SITE}), ("button", "打印回执", {})], UNSAID), ("完成", [("button", "完成", {})], UNSAID), ("All set", [("button", "Done", {})], UNSAID),
+    (THANKS, [("button", "再次申请", {}), ("link", "查看我的申请", {"href": SITE})], UNSAID), (THANKS, [("button", "Submit another application", {})], UNSAID), (THANKS, [("button", "修改申请", {}), ("button", "取消预约", {})], UNSAID),
+    (THANKS, MENU, UNSAID), (THANKS, [("button", "提交反馈", {})], UNSAID), (THANKS, [(T, "邮箱", {"box": 7}), ("button", "订阅", {"box": 7})], UNSAID), ("请核对\n姓：ZHANG", [("button", "上一步", {})], UNSAID)])
+def test_continue_that_handed_it_in(run: Run, words: str, there: list, want: str) -> None:
+    """按钮写「继续」、问过他才按的，看到的那一页：写着交上了、或者有编号，就是交表那一下；还在表里（有要填的格子，有往前走、交表的按钮），是翻了一页；都没有，不知道，要他看，免得他再交一遍。"""
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    for n, (role, label, more) in enumerate(MENU):
+        run.put(f"m{n}", role, label, **more)
+    run.put("e9", "button", "继续", form=POST)
+    assert run.pre("click", {"ref": "e9"})[0] == "ask"
+    shown = "点了「继续」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "下一页", words, f"https://{SITE}/next")
+    for n, (role, label, more) in enumerate(there):
+        run.put(f"e{n}", role, label, **more)
+    run.post("mcp__errand__click", {"ref": "e9"}, f"t{run.n}", shown)
+    v = json.loads((run.hook("Stop") and run.d / "verdict.json").read_text())["v"]
+    assert [r["reason"] for r in v["requirements"] if r["check"] == "submit"] == [want], v["requirements"]
+    assert want != UNSAID or v["verdict"] == "要你看" and [r["reason"] for r in v["requirements"] if r["check"] == "confirm"] == [UNSAID], v
+
+
+@pytest.mark.parametrize("words,there,want", [(THANKS, [], "第 6 步按「继续」，到的那一页没写交没交"), ("您的预约编号：BK20931", [], "第 6 步按「继续」，到的那一页没写交没交"), (DONE_PAGE, [], "没按过要你点头的交表按钮，网页上却像是交上了"),
+                                              ("行程", [(T, "目的地")], TURNED), ("请核对", [("button", "提交")], TURNED)])
+def test_continue_that_was_not_asked_about(run: Run, words: str, there: list, want: str) -> None:
+    """同样的「继续」按过一次、去的是又一页表，第二下没问就按了：到的那一页不在表里了，一样要他看。"""
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    for n, (say, text, cells) in enumerate((("ask", "联系方式", [(T, "邮箱"), ("button", "继续")]), ("allow", words, there))):
+        ref = "e9" if n == 0 else "e1"
+        if n == 0:
+            run.put("e9", "button", "继续", form=POST)
+        assert run.pre("click", {"ref": ref})[0] == say
+        shown = "点了「继续」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, f"第{n}页", text, f"https://{SITE}/p{n}")
+        for k, (role, label) in enumerate(cells):
+            run.put(f"e{k}", role, label, form=POST if role == "button" else None)
+        run.post("mcp__errand__click", {"ref": ref}, f"t{run.n}", shown)
+    v = json.loads((run.hook("Stop") and run.d / "verdict.json").read_text())["v"]
+    assert [r["reason"] for r in v["requirements"] if r["check"] == "submit"] == [want], v["requirements"]
+    assert (v["verdict"] == "要你看") == (want != TURNED)
+
+
+@pytest.mark.parametrize("step,args,want", [("look", {}, TURNED), ("open", {"url": f"https://{SITE}/"}, UNSAID)])
+def test_continue_to_a_page_that_loads_slowly(run: Run, step: str, args: dict, want: str) -> None:
+    """按了「继续」先是一页空的，再看一眼才出来：照后来看到的算。看完又去了别处的，那一页有格子不算。"""
     Model.answer = answers(GOOD)
     opened(run)
     form(run)
     run.put("e9", "button", "继续", form=POST)
     assert run.pre("click", {"ref": "e9"})[0] == "ask"
-    shown = "点了「继续」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "下一页", words, f"https://{SITE}/next")
-    if cells:
-        run.put("e1", T, "邮箱")
-    run.post("mcp__errand__click", {"ref": "e9"}, f"t{run.n}", shown)
+    run.post("mcp__errand__click", {"ref": "e9"}, f"t{run.n}", "点了「继续」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "请稍候", "正在打开", f"https://{SITE}/next"))
+    shown = page(run, "行程", "行程", f"https://{SITE}/next" if step == "look" else f"https://{SITE}/")
+    run.put("e1", T, "目的地").put("e2", "button", "下一步", form=POST)
+    assert run.pre(step, args)[0] == "allow"
+    run.post(f"mcp__errand__{step}", args, f"t{run.n}", shown)
     v = json.loads((run.hook("Stop") and run.d / "verdict.json").read_text())["v"]
     assert [r["reason"] for r in v["requirements"] if r["check"] == "submit"] == [want], v["requirements"]
 
@@ -282,8 +332,9 @@ def reviewed(run: Run, words: str) -> None:
     """按「下一步」翻到核对页，页上写出了填过的格。"""
     run.put("e8", "button", "下一步")
     assert run.pre("click", {"ref": "e8"})[0] == "ask"
-    run.post("mcp__errand__click", {"ref": "e8"}, f"t{run.n}", "点了「下一步」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "核对", words, f"https://{SITE}/check"))
+    shown = page(run, "核对", words, f"https://{SITE}/check")
     run.put("e9", "button", "提交申请", form=POST)
+    run.post("mcp__errand__click", {"ref": "e8"}, f"t{run.n}", "点了「下一步」。现在的页面（还没变就过一会儿再 look）：\n" + shown)
 
 
 def test_review_page_must_match_what_was_filled(run: Run) -> None:
