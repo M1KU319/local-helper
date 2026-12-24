@@ -279,7 +279,7 @@ class Fix:
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
         self.undone: list[str] = []                  # 他说的是哪几条记住的事（撤销了的、没动问他的）
-        self.kept_in: set[consent.Source] = set()    # 备注里的字还出自哪里（_beside）
+        self.kept_in: set[consent.Source] = set()    # 备注里的字还出自哪里（_beside，抄上一轮的备注）
         self.since = 0                               # 从哪一刻起读的总账（_run）
         self.because: str | None = None              # 为什么看：plan、words、mention
 
@@ -375,7 +375,7 @@ class Fix:
             self.lines = [NOT_CHECKED]
         rec["took_ms"], rec["reminder_ids"] = round((time.monotonic() - t0) * 1000), list(dict.fromkeys(self.touched))
         rec["memory_ids"] = list(dict.fromkeys(self.undone))
-        rec["local_note"] = "\n".join(self.lines) or None
+        rec["local_note"], rec["seen"] = "\n".join(self.lines) or None, consent.pack(self.told_in())
         self.abort.check()
         app.write([ledger.record(AUDIT_CORRECT, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,
                   conv=self.conv, message_id=self.message_id)
@@ -397,7 +397,8 @@ class Fix:
         # 改的那一轮看完了（有留底）：没说清、没动的几条接着问。备注擦掉了的（里面有一条提醒彻底删了）：同没看完的
         if first := next((n for n in notes if n["made"] and n["local_note"]), None):
             self.lines += [x for x in first["local_note"].splitlines() if not x.startswith("- 改了：")]
-            self.touched += first["reminder_ids"]                                   # 那几行里说到的
+            self.kept_in |= consent.unpack(first.get("seen"))                       # 那几行出自哪里、说到的是哪几条
+            self.touched += first["reminder_ids"]
             self.undone += first.get("memory_ids", [])             # 总账里有的留底没写这一项
         else:
             self.lines.append("- 这句话里要是还有别的要改，刚才没来得及做，没动。请问他还要改什么。")

@@ -255,7 +255,7 @@ class Screen:
         self.message_id, self.fix, self.abort, self.got = message_id, fix, abort or Abort(), app.now()
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
-        self.past: set[consent.Source] = set()       # 备注里接着哪几轮说的（told_in）
+        self.past: set[consent.Source] = set()       # 备注里的话还出自哪里（told_in）
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
         self.read()
 
@@ -290,7 +290,8 @@ class Screen:
         return "\n".join(self.lines) or None
 
     def told_in(self) -> set[consent.Source]:
-        """备注里的话出自以前哪几轮：接着以前没说清的，算说它的那几轮（没答完的那一轮建过了的，算它接着的那几轮）。"""
+        """备注里的话还出自哪里：接着以前没说清的，算说它的那几轮；模型写的事里有他没说、他的哪条习惯里有的字，也出自那一条（plain.lent）。
+        没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
         return self.past if self.lines else set()
 
     def start(self, because: str) -> None:
@@ -346,6 +347,8 @@ class Screen:
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
         made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed)
+        said = "\n".join([self.text, *(p["what"] for p in self.pending)])
+        self.past |= {s for e in mh for it in [*unclear, *(it for it, _ in made)] if plain.lent(it["what"], said, e["line"]) for s in consent.told_in(e)}
         # 建的提醒出自哪里：这一轮说的，接着的那几轮，给模型看过的习惯、这一轮改过的几条
         seen = {(self.conv, self.turn), *self.past, *consent.recalled(mh, self.since), *(self.fix.told_in() if fixed else ())}
         # 上一轮没答完、他把原话又发了一遍，那一轮里建过了（那一轮的几条是一起写进去的，要么都在要么都不在）
@@ -355,7 +358,7 @@ class Screen:
                 notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_ASKED, f"{self.conv}/{n}")) is not None]
             first = next(n for n in notes if n["made"])                       # 建它们的那一轮的留底：没说清的接着等他补
             rec["pending_out"] = first["pending_out"]
-            self.past |= {(self.conv, n) for p in first["pending_in"] for n in p["turns"]}
+            self.past |= consent.unpack(first.get("seen"))
             self.lines += [x for x in first["local_note"].splitlines() if "没建。" in x]
         recs = []
         for it in unclear:
@@ -397,7 +400,7 @@ class Screen:
                                   + (f"{told}，请在回答里说清楚。" if told else ""))
             if failed is not None:
                 self.lines = [NOT_CHECKED]
-            rec["local_note"] = "\n".join(self.lines) or None
+            rec["local_note"], rec["seen"] = "\n".join(self.lines) or None, consent.pack(self.told_in())
             rec["took_ms"] = round((time.monotonic() - t0) * 1000)
             self.abort.check()
             app.write([*recs, ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,

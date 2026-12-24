@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1100,6 +1101,48 @@ def test_a_reminder_changed_with_words_of_another(lh, env, said, change, turns):
     p, [r] = head(env, conv, 2), [r for r in reminders(env) if r["conversation_id"] == conv]
     assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
     assert (WORD in p["local_note"], "没动" in p["local_note"]) == (turns == 1, turns == 1) and len(r["seen"]["turns"]) == turns
+
+
+@pytest.mark.parametrize("what, held", [("去青栎公司谈跳槽", True), ("去谈那件事", False)])
+def test_a_reminder_worded_with_a_habit(lh, env, what, held):           # noqa: F811
+    """他说「去谈那件事」，摘提醒的模型照扣着的一条习惯写成了「去青栎公司谈跳槽」：备注里写着它，这一轮在本机答。照他说的写的，照常发。"""
+    c = lh.client()
+    remembered(lh, env, c, "去青栎公司谈跳槽以前，先问带没带简历", "habit", SAID)
+    remind(lh, (what, "明天早上8点"))
+    chat(lh, c, conv := uid(), "明天早上8点提醒我去谈那件事", cloud=None if held else ["好的。"])
+    remind(lh)
+    assert [r["text"] for r in reminders(env)] == [what]
+    p = head(env, conv, 1)
+    assert what in p["local_note"] and (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["补进了扣着的", "没补"])
+@pytest.mark.parametrize("which", ["建的", "改的"])
+def test_a_note_copied_from_an_unfinished_turn(lh, env, which, held):    # noqa: F811
+    """没答完的那一轮，备注里有从扣着的一条补进来的字；他把原话又发了一遍，备注照抄那几行：这一轮也只在本机答。没补的照常发。"""
+    c, conv = lh.client(), uid()
+    if which == "建的":
+        remembered(lh, env, c, "去青栎公司谈跳槽以前，先问带没带简历", "habit", SAID)
+        text = "明天早上8点提醒我取大提琴，还要提醒我去谈那件事"
+        remind(lh, ("取大提琴", "明天早上8点"), ("去青栎公司谈跳槽" if held else "去谈那件事", None))
+    else:
+        remind(lh, ("去青栎公司谈跳槽", "后天早上8点"))
+        chat(lh, c, uid(), "后天早上8点提醒我，别告诉别人")
+        remind(lh, ("取大提琴", "明天早上8点"), ("交房租", "明天早上9点"))
+        chat(lh, c, conv, "明天早上8点提醒我取大提琴，明天早上9点提醒我交房租", cloud=["好。"])
+        remind(lh)
+        text, what = ("取大提琴那条改到明天下午四点，交房租那条改成去青栎公司", "去青栎公司谈跳槽") if held else ("取大提琴那条改到明天下午四点，交房租那条加上水电费", "交房租和水电费")
+        lh.local.correct = True
+        lh.local.answers[CORRECT] = lambda prompt: {"changes": [
+            {"target": re.search(rf"(r\d+)[^\n]*{x}", prompt)[1], "what": None, "when": None, "once": False, "reason": None, **ch}
+            for x, ch in (("取大提琴", {"action": "retime", "when": "明天下午四点"}), ("交房租", {"action": "reword", "what": what}))]}
+    lh.cloud.fail, ok = True, lh.local.answers.get(LOCAL_ANSWER)
+    lh.local.answers[LOCAL_ANSWER] = {"oops": 1}
+    assert follow(c.send(conv, uid(), text))["end"]["type"] == "error"
+    lh.cloud.fail, lh.local.answers[LOCAL_ANSWER] = False, ok or {"points": [], "open": [], "answer": "本机答的"}
+    chat(lh, c, conv, text, cloud=None if held else ["好。"])
+    p = head(env, conv, 2 if which == "建的" else 3)
+    assert (p.get("stay"), WORD in p["local_note"]) == (("past", True) if held else (None, False)) and ("上一轮建的" if which == "建的" else "刚才已经改了") in p["local_note"]
 
 
 def test_the_line_that_took_its_place(lh, env):                          # noqa: F811
