@@ -816,6 +816,50 @@ def test_erasing_the_conversation_that_changed_or_built_a_reminder(lh, env):
     assert turn(env, b1, 1)["question"] == "鸡蛋那条改成买牛奶"                       # 他自己说的话跟着那一轮走
 
 
+def unanswered(lh, c, conv: str, text: str, changes: list[dict]) -> None:
+    """说一句改提醒的话，云端出错，这一轮没答完；改动做了，在那个对话里说一句办了什么（made）。"""
+    import httpx
+    from test_secretary import CORRECT
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{"what": None, "reason": None, **x} for x in changes]}
+    tr = lh.app.cloud._http._transport
+    real, tr.handler = tr.handler, lambda r: httpx.Response(500, text="boom")
+    assert follow(c.send(conv, uid(), text))["end"]["type"] != "done"
+    tr.handler, lh.local.correct = real, False
+
+
+@pytest.mark.parametrize("turns", [False, True])
+def test_what_an_unanswered_turn_said_it_did_goes_with_the_reminder(lh, env, turns):
+    """改了提醒、没答完的一轮，秘书另说了一句“已经办了：……”。提醒彻底删了：那一句跟着删，留底里也没有它的字。"""
+    from test_secretary_learn import retimed
+    c, conv = lh.client(), uid()
+    rid, t = heard(lh, c, "去看牙")
+    unanswered(lh, c, INBOX, "那条提醒改到后天下午四点", [retimed("r1", "后天下午四点")])
+    lh.wait(lambda: holding(env, "看牙").get("chat.proactive") == 2)                # “记下了什么”和这一句
+    run(env, lh, the_memo(t, turns))
+    assert holding(env, "看牙") == {} and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
+
+
+def test_sent_again_after_one_of_the_changed_reminders_was_erased(lh, env):
+    """一句话改了两条、没答完，其中一条彻底删了，他把原话又发一遍：没删的那条不改第二遍，说改过了；别的请云端问他。"""
+    from test_secretary import CORRECT
+    from test_secretary_learn import head, remind, retimed
+    c = lh.client()
+    _, t = heard(lh, c, "去看牙")
+    rid = remind(lh, c, INBOX, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
+    text, both = "那两条都晚一个小时", [retimed("r1", "晚一个小时"), retimed("r2", "晚一个小时")]
+    unanswered(lh, c, INBOX, text, both)
+    lh.wait(lambda: holding(env, "买鸡蛋").get("chat.proactive") == 1)
+    due = head(env, rid)["due_ms"]
+    run(env, lh, the_memo(t))
+    assert holding(env, "看牙") == {}
+    lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"what": None, "reason": None, **both[0]}]}
+    lh.cloud.answers.append(["好的。"])
+    assert follow(c.send(INBOX, uid(), text))["end"]["type"] == "done"
+    note = turn(env, INBOX, 3)["local_note"]
+    assert head(env, rid)["due_ms"] == due and "刚才已经改了" in note and "买鸡蛋" in note and "刚才没来得及做" in note
+
+
 def test_turn_in_flight_that_changed_a_reminder_erased_meanwhile(lh, env):
     """正在答的这一轮刚改了一条提醒，云端在答的时候它出自的备忘被删了（不带 --turns）：备注里有它的字，这一轮不再写；
     写过的那一版擦掉了。"""

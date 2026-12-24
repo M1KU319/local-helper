@@ -459,7 +459,8 @@ def _scrub(cur: Cursor, ids: set) -> list[tuple[str, dict]]:
             again(h, q)
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
                         [CHAT_SOURCE, AUDIT_CORRECT, [f"{conv}/{n}" for n in ns]]):
-            again(h, {**h["payload"], "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "erased": True})
+            again(h, {**h["payload"], "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "local_note": None,
+                      "erased": True})
         seen = {h["payload"]["turn"]: [sensitive.seen(p["sensitive"], h["payload"]["codes"]) for p in (h["payload"], q)]
                 for h, q in zip(turns, clean) if q.get("sensitive")}
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->>'point' = 'cloud' AND r.payload->>'conversation_id' = %s"
@@ -533,7 +534,8 @@ def _memo_derived(cur: Cursor, seqs: list[int]) -> set:
 def _followers(cur: Cursor, ids: set) -> set:
     """跟着删的（按身份）：挂在要删的决定上的更正记录；要删的更正记录、记忆引出的“以后都这样吗”（chat.learn、看它的
     留底 audit.learn、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
-    问一个名字是不是隐私的（names.py，也是 chat.learn）：自己要删的、判断它的那条决定要删的，连同问的消息、你答了以后写的决定。"""
+    问一个名字是不是隐私的（names.py，也是 chat.learn）：自己要删的、判断它的那条决定要删的，连同问的消息、你答了以后写的决定。
+    要删的提醒、更正是在没答完的一轮里建的、改的：那一轮说办了什么的那条主动消息（made，secretary/again.py）。"""
     picked = lambda kind: [i[2] for i in ids if i[0] == CHAT_SOURCE and i[1] == kind]   # noqa: E731
     out = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                            " AND kind = %s AND payload->>'decision_id' = ANY(%s)", (CHAT_SOURCE, CORRECTION, picked(DECISION))))
@@ -543,6 +545,14 @@ def _followers(cur: Cursor, ids: set) -> set:
                          " OR ext_id = ANY(%s) OR payload->>'decision_id' = ANY(%s))",
                          (CHAT_SOURCE, LEARN, fixes, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
     said = [r["m"] for r in learns if r["m"]]
+    out |= _ids(cur.execute(
+        "SELECT DISTINCT m.source_id, m.kind, m.ext_id FROM records m JOIN records x ON x.source_id = m.source_id AND x.erased_by IS NULL"
+        " AND (x.kind = %s AND x.ext_id = ANY(%s) AND x.payload->>'conversation_id' = m.payload->>'conversation_id'"
+        "      AND x.payload->'turn' = m.payload->'turn'"
+        "   OR x.kind = %s AND x.ext_id = ANY(%s) AND x.payload->'where'->>'conversation_id' = m.payload->>'conversation_id'"
+        "      AND x.payload->'where'->'turn' = m.payload->'turn')"
+        " WHERE m.erased_by IS NULL AND m.source_id = %s AND m.kind = %s AND m.payload->>'reason' = 'made'",
+        (REMINDER, picked(REMINDER), CORRECTION, fixes, CHAT_SOURCE, PROACTIVE)))
     out |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = %s AND payload->'detail'->>'learn_id' = ANY(%s)",
                             (CHAT_SOURCE, DECISION, [r["ext_id"] for r in learns])))

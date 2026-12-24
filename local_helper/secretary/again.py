@@ -13,7 +13,7 @@ from datetime import datetime
 
 from psycopg import Connection
 
-from . import PROACTIVE, REMINDER, SERVER, SOURCE, corrections, ledger, when
+from . import CORRECTION, PROACTIVE, REMINDER, SERVER, SOURCE, corrections, ledger, when
 from .when import day_time
 
 
@@ -71,13 +71,14 @@ def line(p: dict) -> str:
     return f"{p['repeat']['text']}，{p['text']}。下一次：{due}" if p.get("repeat") else f"{due}，{p['text']}"
 
 
-def told(conn: Connection, conversation: str, turn: int) -> str | None:
-    """没答完的这一轮已经做了什么，说给他听的一句；什么都没做、已经说过了：None。"""
-    done = [f"建了提醒「{p['text']}」（{line(p).removesuffix('，' + p['text'])}）" for p in built(conn, conversation, [turn])]
-    done += [corrections.said(p) for p in changes(conn, conversation, [turn])]
+def told(conn: Connection, conversation: str, turn: int) -> tuple[str, list[tuple[str, str]]] | None:
+    """没答完的这一轮已经做了什么：说给他听的一句，和里面说的是哪几条记录（种类，编号）；什么都没做、已经说过了：None。"""
+    new, changed = built(conn, conversation, [turn]), changes(conn, conversation, [turn])
+    done = [f"建了提醒「{p['text']}」（{line(p).removesuffix('，' + p['text'])}）" for p in new] + [corrections.said(p) for p in changed]
     if not done or conn.execute(
             "SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->>'conversation_id' = %s AND payload->>'reason' = 'made' AND (payload->>'turn')::int = %s LIMIT 1",
             (SOURCE, PROACTIVE, SERVER, conversation, turn)).fetchone():
         return None
-    return "这一轮没答完，不过你要的这" + ("件" if len(done) == 1 else f"{len(done)} 件") + "已经办了，不用再说一遍：" + "；".join(done) + "。"
+    text = "这一轮没答完，不过你要的这" + ("件" if len(done) == 1 else f"{len(done)} 件") + "已经办了，不用再说一遍：" + "；".join(done) + "。"
+    return text, [*((REMINDER, p["reminder_id"]) for p in new), *((CORRECTION, p["correction_id"]) for p in changed)]

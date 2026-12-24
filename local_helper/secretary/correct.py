@@ -394,7 +394,8 @@ class Fix:
         self.touched = [p["target"]["id"] for p in done if p["target"]["kind"] == REMINDER]
         self.lines = [f"- 刚才已经改了：{x}。" for x in self.made]
         notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_CORRECT, f"{self.conv}/{n}")) is not None]
-        if first := next((n for n in notes if n["made"]), None):     # 改的那一轮看完了（有留底）：没说清、没动的几条接着问
+        # 改的那一轮看完了（有留底）：没说清、没动的几条接着问。备注擦掉了的（里面有一条提醒彻底删了）：同没看完的
+        if first := next((n for n in notes if n["made"] and n["local_note"]), None):
             self.lines += [x for x in first["local_note"].splitlines() if not x.startswith("- 改了：")]
         else:
             self.lines.append("- 这句话里要是还有别的要改，刚才没来得及做，没动。请问他还要改什么。")

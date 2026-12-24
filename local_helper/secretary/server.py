@@ -834,11 +834,11 @@ class Entrance:
             j.note()
         try:
             with self.pool.connection() as conn:
-                text = again.told(conn, conv, turn)
-            if text:
-                self.say(conv, "made", text, "这一轮没答完，要办的已经办了", extra={"turn": turn}, push=False)
+                told = again.told(conn, conv, turn)
+            if told:
+                self.say(conv, "made", told[0], "这一轮没答完，要办的已经办了", extra={"turn": turn}, read=told[1], push=False)
         except gateway.Erased:
-            log.info("对话 %s 第 %d 轮：没答完、又被彻底删了，不说", conv, turn)
+            log.info("对话 %s 第 %d 轮：没答完，这一轮或者它办的事又被彻底删了，不说", conv, turn)
         except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户，这一轮照样结束
             self.job_error("made", "说没答完的那一轮做了什么", e)
 
