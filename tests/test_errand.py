@@ -221,7 +221,7 @@ class Run:
     def item(ref: str, role: str, label: str, path: str = "/x", **more) -> dict:
         """browser.mjs 的 item。href 给了网站名就是真链接，去它的 path；form 给了就是那张表单的提交按钮。"""
         i = {"role": role, "label": label, "choice": None, "type": "text", "group": "", "name": ref, "host": SITE, "secret": None, "value": "", "hint": "", "required": False, "readonly": False, "options": None,
-             "text": label, "form": None, "href": None, "blank": False, "summary": False, "list": False, "opens": False, "words": [], "box": -1} | more
+             "text": label, "form": None, "href": None, "blank": False, "summary": False, "list": False, "opens": False, "words": [], "box": -1, "row": "", "icon": "", "code": ""} | more
         return {"to": i["href"] and f"https://{i['href']}{path}", "sends": bool(i["form"])} | i
 
     def pre(self, tool: str, args: dict, together: bool = False) -> tuple[str, str]:
