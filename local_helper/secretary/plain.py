@@ -252,7 +252,9 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
     about, news = _about(cs, line, others), phrase.norm(what or "")
     at = {w.said for w in phrase.words(phrase.norm(when), base) if w.kind in phrase.TIME} if when else set()
     cause = phrase.norm(reason or "")
-    if len(rest(cause, _WORDS, base)) < 2 or re.search(f"{_MIGHT}|{_UNSETTLED}|{_JOKE}", cause):
+    # 「取消看牙这事先不急」：模型把收回的话当成原因摘进来了
+    if len(rest(cause, _WORDS, base)) < 2 or re.search(f"{_MIGHT}|{_UNSETTLED}|{_JOKE}", cause) or any(
+            _back(x, action) or _back(x.removeprefix(line), action) for x in re.split("[,。;!?\n]", cause)):
         cause = ""
     single, words = "".join(c for c in line if c not in NO), _REWORD if action == "reword" else _EVERY if repeated else _WORDS
     # 新时间的几个字都在的那一小句才是在改（「明天有客人，看牙改到明天晚上」的头一句不是）
