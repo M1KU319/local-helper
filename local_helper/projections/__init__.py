@@ -399,10 +399,11 @@ def _stop(p: Projector, e: Exception, backoff: dict | None) -> None:
 
 
 def touch(cur: Connection | Cursor, names: Iterable[str], source_id: str, bucket: datetime) -> None:
-    """让这些投影器下一轮把这个来源从 bucket 起的 10 分钟重算一遍。"""
-    for name in names:
+    """让这些投影器下一轮把这个来源从 bucket 起的 10 分钟重算一遍。已经记着的那一行也要锁住（DO UPDATE）：正要拿走它的投影器
+    等这个事务提交，再照改完的样子算；不锁的话，它拿走这一行、照旧的样子算完，这里改的就再也没有人算。名字按固定的次序写，不会互相等死。"""
+    for name in sorted(names):
         cur.execute("INSERT INTO projection_touches (name, source_id, bucket) VALUES (%s, %s, %s)"
-                    " ON CONFLICT DO NOTHING", (name, source_id, bucket))
+                    " ON CONFLICT (name, source_id, bucket) DO UPDATE SET bucket = EXCLUDED.bucket", (name, source_id, bucket))
 
 
 def request_replay(conn: Connection, name: str) -> None:

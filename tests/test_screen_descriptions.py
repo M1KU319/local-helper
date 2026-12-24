@@ -17,10 +17,13 @@ import httpx
 import pytest
 from conftest import DSN, VISION_MODEL, frame, ms, reply
 from fastapi.testclient import TestClient
+from late import Job, settled, stop
 from mcp.client import Client
 
 from local_helper.db import migrate
 from local_helper.mcp_server import build as build_mcp
+from local_helper.projections import touch
+from local_helper.projections import worker as projections_worker
 from local_helper.projections.describe import DESCRIPTION, SCHEMA, doc_text
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.worker import Worker
@@ -484,6 +487,28 @@ def test_a_model_that_is_down_counts_on_no_item(env):
     run(env, w)
     assert model.calls[5:] == ["describe", "ping", "describe", "describe"]
     assert segment_descriptions(env)["13:00:00"]["what"] == "看航班" and progress(env)["errors"] == 0
+
+
+def test_a_bucket_already_waiting_is_not_taken_before_the_new_description_is_in(env, monkeypatch):
+    """这 10 分钟已经记着要重算，又写好一条描述、还没提交：投影器等它提交再拿走这一行，描述进得了检索、向量。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "问航班", "red")])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    w.step()
+    with env.pool.connection() as conn:
+        touch(conn, ["vectors", "search", "screen_summaries"], SCREEN, datetime(2026, 12, 8, 13, tzinfo=timezone.utc))
+    stored = stop(monkeypatch, projections_worker, "touch", after=True)
+    job = Job(w.step)
+    stored.reached()
+    proj = Job(env.project)
+    assert not settled(env, proj)                      # 在等那个事务
+    stored.go.set()
+    job.done(), proj.done()
+    for table in ("search_docs", "chunks"):
+        assert env.scalar(f"SELECT count(*) FROM {table} WHERE kind = %s", DESCRIPTION) == 1
+    assert env.scalar("SELECT count(*) FROM projection_touches") == 0
 
 
 def test_model_is_used_whenever_there_is_work(env):
