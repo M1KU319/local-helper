@@ -1227,18 +1227,23 @@ public struct SendRequest: Codable, Sendable, Hashable {
     public var text: String
     /// 这台设备现在的时区（IANA 名字）：后台靠它换算“明天 9 点”这类说法。
     public var tz: String?
+    /// 他第一次按下发送的时刻（毫秒），重发的也是那个时刻：昨晚没送到、今天重发的“明天”，说的是今天。
+    /// 这里是这台设备的钟；送出去之前客户端按存着的时差折成 Mac 的时间。
+    public var writtenMs: Int
 
-    public init(conversationID: String, messageID: String, text: String, tz: String? = nil) {
+    public init(conversationID: String, messageID: String, text: String, tz: String? = nil, writtenMs: Int = Clock.nowMs) {
         self.conversationID = conversationID
         self.messageID = messageID
         self.text = text
         self.tz = tz
+        self.writtenMs = writtenMs
     }
 
     enum CodingKeys: String, CodingKey {
         case text, tz
         case conversationID = "conversation_id"
         case messageID = "message_id"
+        case writtenMs = "written_ms"
     }
 }
 

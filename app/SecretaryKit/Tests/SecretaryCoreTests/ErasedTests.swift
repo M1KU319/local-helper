@@ -40,9 +40,10 @@ struct ErasedTests {
         #expect(c.conversations.keys.sorted() == ["c2"])
     }
 
-    func model() throws -> (AppModel, FakeSecretaryClient) {
+    /// `holdAfter`：回答出了这么多个事件就停在那里，等取消、等删除。
+    func model(holdAfter: Int? = nil) throws -> (AppModel, FakeSecretaryClient) {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
-                                            options: .init(pace: .milliseconds(50), deltaPace: .zero))
+                                            options: .init(pace: .milliseconds(50), deltaPace: .zero, holdAfter: holdAfter))
         return (AppModel(client: fake, device: me, store: nil, pairing: nil), fake)
     }
 
@@ -82,7 +83,7 @@ struct ErasedTests {
 
     /// 回答到一半对话被删：流里出 erased，这一轮在本机删掉；随后的删除通知删掉整个对话。
     @Test func erasedWhileAnswering() async throws {
-        let (m, fake) = try model()
+        let (m, fake) = try model(holdAfter: 1)
         try await m.syncOnce(wait: 0)
         m.open(FakeDemo.vaccine)
         m.send("慢慢说", in: FakeDemo.vaccine)

@@ -30,6 +30,7 @@ struct SecretaryMacApp: App {
                 .environment(app.model)
                 .environment(app.router)
                 .frame(minWidth: 640, minHeight: 480)
+                .tellsWhenInView(app.model)
                 .task { await Launch.play(app) }
         }
         .defaultSize(width: 980, height: 680)

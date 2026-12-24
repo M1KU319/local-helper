@@ -27,8 +27,8 @@ public struct Cache: Sendable, Hashable {
     public private(set) var versions: [String: Int] = [:]
     /// `TurnKey.id` → 这一轮的全部（看过一次就留下，离线也能看）。
     public private(set) var details: [String: TurnDetail] = [:]
-    /// 消息编号 → 没发出去的原因。
-    public private(set) var unsent: [String: String] = [:]
+    /// 消息编号 → 没送到（或者说不准）的说法。
+    public private(set) var unsent: [String: Undelivered] = [:]
     /// 对话编号 → 本机读到哪个 `seq`。已读不在设备之间同步。
     public private(set) var readUpTo: [String: Int] = [:]
     public private(set) var freshness: Freshness = [:]
@@ -36,6 +36,8 @@ public struct Cache: Sendable, Hashable {
     /// 彻底删过的：`conversation:…`、`turn:对话/轮次`、`message:…`、`reminder:…`、`memory:…`、`correction:…`、`learn:…`。
     /// 编号不会再用，所以不清。“秘书”那个固定的对话只清空、不删，它自己不会在这里。
     public private(set) var erased: Set<String> = []
+    /// 其中的对话和消息，各是什么时候删的：通知扩展靠它认出删了以后才到的推送。
+    private var erasedMs: [String: Int] = [:]
     /// 删除通知里的口述备忘，录音页那边还没清完的。和游标存在同一个文件里：游标过去了，要清的也一定记下了。
     public private(set) var erasedMemos: [String] = []
 
@@ -179,8 +181,8 @@ public struct Cache: Sendable, Hashable {
         merge(message)
     }
 
-    /// 没送到的原因；nil 是正在送。只记 Mac 还没收下的。
-    public mutating func mark(unsent id: String, in conversationID: String, _ why: String?) {
+    /// 没送到的说法；nil 是正在送。只记 Mac 还没收下的。
+    public mutating func mark(unsent id: String, in conversationID: String, _ why: Undelivered?) {
         guard messages[conversationID]?.contains(where: { $0.id == id && $0.seq == nil }) == true else { return }
         unsent[id] = why
     }
@@ -204,11 +206,22 @@ public struct Cache: Sendable, Hashable {
         erasedMemos += e.memos.filter { !erasedMemos.contains($0) }
     }
 
+    /// 最近 30 天删的对话和消息的编号（不带前面的 `conversation:`、`message:`）。
+    public func erasedLately(now: Int) -> Set<String> {
+        Set(erasedMs.filter { $0.value > now - 30 * 86_400_000 }.keys.map { String($0.drop { $0 != ":" }.dropFirst()) })
+    }
+
+    private mutating func note(erased keys: String...) {
+        for key in keys where erased.insert(key).inserted && (key.hasPrefix("message:") || key.hasPrefix("conversation:")) {
+            erasedMs[key] = Clock.nowMs
+        }
+    }
+
     /// 一个对话连带它的消息、轮次、提醒、记下的事、改动、问过的“以后都这样吗”、看过的“发给云端的原文”。
     /// 连带的东西都带着对话编号，拦的时候按对话认；“以后都这样吗”不带，单独记。
     /// 记下的事不单独记：你亲手改过的那条在 Mac 上还留着，只是不再挂在这个对话下面。
     public mutating func eraseConversation(_ id: String) {
-        erased.insert("conversation:\(id)")
+        note(erased: "conversation:\(id)")
         conversations[id] = nil
         versions["conversation:\(id)"] = nil
         for m in messages[id] ?? [] {
@@ -225,9 +238,12 @@ public struct Cache: Sendable, Hashable {
     }
 
     /// 一轮：提问、回答、回答下面问的“以后都这样吗”、摘要、看过的原文、在这一轮记下的事、改的。这一轮建的提醒另有自己的编号。
+    /// 提问的编号也记下：换了一本总账以后，轮次的编号会用在别的轮次上（`startOver`），那时靠提问认。
     public mutating func eraseTurn(_ key: TurnKey) {
-        erased.formUnion(["turn:\(key.id)", "message:\(key.id)"])
+        note(erased: "turn:\(key.id)", "message:\(key.id)")
+        if let q = turns[key.id]?.questionMessageID { note(erased: "message:\(q)") }
         for m in messages[key.conversationID] ?? [] where m.turn == key.turn {
+            note(erased: "message:\(m.id)")
             unsent[m.id] = nil
             if let l = m.learnID { eraseLearn(l) }
         }
@@ -240,7 +256,7 @@ public struct Cache: Sendable, Hashable {
 
     /// 一条消息。是你的提问，那一轮也没了：还在答的那一轮没有记录，通知里只有提问。
     public mutating func eraseMessage(_ id: String) {
-        erased.insert("message:\(id)")
+        note(erased: "message:\(id)")
         unsent[id] = nil
         for (conversation, list) in messages {
             guard let m = list.first(where: { $0.id == id }) else { continue }
@@ -351,14 +367,14 @@ public struct Cache: Sendable, Hashable {
     }
 
     /// 换了一本总账（游标重置、重新配对）：同步来的全清掉，从游标 0 重来。
-    /// 留着没送达的话（忘掉配对时不留）、没清完的录音、删过的编号。只在一本总账里算数的编号不留（记下的事的 `f12`、“秘书”对话的第几轮）：
-    /// 新的总账会从头再编一遍，留着会把新的挡在外面。
+    /// 留着没送达的话（忘掉配对时不留）、没清完的录音、删过的编号。只在一本总账里算数的编号不留（记下的事的 `f12`、对话的第几轮）：
+    /// 新的总账会从头再编一遍，留着会把新的挡在外面。删过的那一轮再来，靠提问的编号拦住。
     public mutating func startOver(keepingUndelivered: Bool) {
-        let inbox = Conversation.inboxID
         var fresh = Cache()
         fresh.erased = erased.filter {
-            !$0.hasPrefix("memory:") && !$0.hasPrefix("turn:\(inbox)/") && !$0.hasPrefix("message:\(inbox)/")
+            !$0.hasPrefix("memory:") && !$0.hasPrefix("turn:") && $0.wholeMatch(of: /message:.+\/[0-9]+/) == nil
         }
+        fresh.erasedMs = erasedMs.filter { fresh.erased.contains($0.key) }
         fresh.erasedMemos = erasedMemos
         if keepingUndelivered {
             for m in undelivered { fresh.add(unsent: m) }
@@ -390,8 +406,11 @@ public struct Cache: Sendable, Hashable {
 
     /// `unread`：这台设备上次打开这个对话之后来的秘书消息条数。好了的后台毛病不算。
     public func unread(in conversationID: String) -> Int {
-        let mark = readUpTo[conversationID] ?? 0
-        return messages[conversationID]?.count(where: { $0.role == .assistant && ($0.seq ?? 0) > mark && $0.fixedMs == nil }) ?? 0
+        messages[conversationID]?.count(where: isUnread) ?? 0
+    }
+
+    public func isUnread(_ m: Message) -> Bool {
+        m.role == .assistant && (m.seq ?? 0) > readUpTo[m.conversationID] ?? 0 && m.fixedMs == nil
     }
 
     public mutating func markRead(_ conversationID: String) {
@@ -419,7 +438,7 @@ public struct Cache: Sendable, Hashable {
         func order(_ r: Reminder) -> (Int, Int, String) {
             guard r.isRepeating else { return (1, r.dueMs, r.id) }
             var cal = Calendar(identifier: .gregorian)
-            cal.timeZone = TimeZone(identifier: r.tz)!
+            cal.timeZone = TimeZone(identifier: r.tz) ?? .current        // 认不出的时区，界面上照这台设备的写
             let c = cal.dateComponents([.hour, .minute, .second], from: Date(timeIntervalSince1970: Double(r.dueMs) / 1000))
             return (0, c.hour! * 3600 + c.minute! * 60 + c.second!, r.id)
         }
@@ -459,7 +478,7 @@ public struct Cache: Sendable, Hashable {
 extension Cache: Codable {
     enum CodingKeys: String, CodingKey {
         case cursor, conversations, messages, turns, reminders, memory, corrections, learns, versions, details, readUpTo, freshness, syncedMs
-        case erased, erasedMemos
+        case erased, erasedMs, erasedMemos
     }
 
     public init(from decoder: any Decoder) throws {
@@ -477,8 +496,9 @@ extension Cache: Codable {
         readUpTo = try c.decode([String: Int].self, forKey: .readUpTo)
         freshness = try c.decode(Freshness.self, forKey: .freshness)
         syncedMs = try c.decodeIfPresent(Int.self, forKey: .syncedMs)
-        // 已经装着的 Mac 版存的那份没有这两项。
+        // 已经装着的 Mac 版存的那份没有这几项。
         erased = try c.decodeIfPresent(Set<String>.self, forKey: .erased) ?? []
+        erasedMs = try c.decodeIfPresent([String: Int].self, forKey: .erasedMs) ?? [:]
         erasedMemos = try c.decodeIfPresent([String].self, forKey: .erasedMemos) ?? []
     }
 
@@ -500,6 +520,7 @@ extension Cache: Codable {
         try c.encode(freshness, forKey: .freshness)
         try c.encodeIfPresent(syncedMs, forKey: .syncedMs)
         try c.encode(erased.sorted(), forKey: .erased)
+        try c.encode(erasedMs, forKey: .erasedMs)
         try c.encode(erasedMemos, forKey: .erasedMemos)
     }
 }

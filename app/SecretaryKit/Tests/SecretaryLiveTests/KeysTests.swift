@@ -212,6 +212,28 @@ struct KeysTests {
         }
     }
 
+    // MARK: 删过的编号
+
+    /// 主 App 放一份，通知扩展读：整个换掉；忘掉配对就没了。读不出来要抛错，不当成什么都没删。
+    @Test func erasedIDsAreShared() throws {
+        #expect(try store.erasedIDs() == [])
+        try store.share(erased: ["m1", "c1"])
+        try store.share(erased: ["m2"])
+        #expect(try store.erasedIDs() == ["m2"] && keychain.names == ["team.shared/erased"])
+        keychain.answerReads(with: errSecInteractionNotAllowed)
+        #expect(throws: KeychainError.self) { try store.erasedIDs() }
+        keychain.answerReads(with: errSecSuccess)
+        try store.delete()
+        #expect(keychain.names.isEmpty)
+    }
+
+    /// 删了以后才到的推送：不写原来的字。别的照写。
+    @Test func aPushAboutSomethingErasedIsNotShown() {
+        let push = PushMessage(v: 1, type: "proactive", conversationID: "c1", messageID: "m1", title: "秘书", body: "带两盒牛奶", tMs: 1)
+        #expect(push.shown(erased: ["m1"]) == ("秘书", "这条已经删了") && push.shown(erased: ["c1"]) == ("秘书", "这条已经删了"))
+        #expect(push.shown(erased: ["m2"]) == ("秘书", "带两盒牛奶"))
+    }
+
     // MARK: 晚到的 hello
 
     /// hello 的回答还在路上，忘掉了配对：回来以后不把钥匙写回去。

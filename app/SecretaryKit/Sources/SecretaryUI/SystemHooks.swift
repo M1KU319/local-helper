@@ -99,7 +99,7 @@ public enum SystemHooks {
     #endif
 
     #if os(macOS)
-    /// Mac 版：秘书新发来的（那个对话不在前台显示时）弹一条本机通知。内容在本机，不另加密。
+    /// Mac 版：秘书新发来的（不是他正看着的那个对话里的）弹一条本机通知。内容在本机，不另加密。
     /// 交给系统以后再看一眼：等的时候彻底删了就撤掉。
     public static func announce(_ message: Message, conversationTitle: String, _ model: AppModel) {
         let content = UNMutableNotificationContent()

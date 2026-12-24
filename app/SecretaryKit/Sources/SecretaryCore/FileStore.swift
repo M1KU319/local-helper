@@ -61,7 +61,7 @@ public struct FileStore: Sendable {
         out.unsent = try JSONFile.decode([Message].self, unsent, from: unsentURL, aside: &out.setAside) ?? []
         out.device = try JSONFile.decode(DeviceState.self, device, from: deviceURL, aside: &out.setAside) ?? DeviceState()
         for m in out.unsent { out.cache.add(unsent: m) }
-        for m in out.cache.undelivered { out.cache.mark(unsent: m.id, in: m.conversationID, "App 关掉以前没送到。") }
+        for m in out.cache.undelivered { out.cache.mark(unsent: m.id, in: m.conversationID, .unknown("App 关掉以前没等到 Mac 收下。")) }
         return out
     }
 

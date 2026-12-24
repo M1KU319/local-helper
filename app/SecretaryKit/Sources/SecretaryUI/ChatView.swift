@@ -128,9 +128,9 @@ struct UserMessageView: View {
                     .foregroundStyle(.white)
                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 18))
             }
-            if let reason = model.cache.unsent[message.id] {
+            if let undelivered = model.cache.unsent[message.id] {
                 HStack(spacing: 8) {
-                    Label("没发出去：\(reason)", systemImage: "exclamationmark.circle.fill")
+                    Label(undelivered.text, systemImage: "exclamationmark.circle.fill")
                         .foregroundStyle(.red)
                     Button("重发") { model.resend(message.id, in: conversationID) }
                         .buttonStyle(.bordered)
@@ -294,7 +294,7 @@ struct ProactiveCard: View {
 
     /// 重复提醒的这一次怎么样了，以及它还会不会再来：“这次已完成 · 每天 08:00，下一次：明天 08:00”。
     static func repeatLine(_ r: Reminder, _ occurrence: Reminder.Occurrence, now: Date = .now) -> String {
-        let rule = r.repeats!.text, next = "下一次：\(Fmt.due(r.dueMs, now: now))"
+        let rule = r.repeats!.text, next = "下一次：\(Fmt.due(r, now: now))"
         return switch occurrence {
         case .waiting: "\(rule)，\(next)"
         case .done: "这次已完成 · \(rule)，\(next)"
@@ -394,7 +394,7 @@ struct ReminderNote: View {
                     .foregroundStyle(reminder.status == .active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                     .strikethrough(reminder.status == .cancelled)
                 if reminder.isRepeating, reminder.status == .active {
-                    Text("下一次：\(Fmt.due(reminder.dueMs))").font(.caption)
+                    Text("下一次：\(Fmt.due(reminder))").font(.caption)
                 }
                 if let line = OriginLines.said(reminder) {
                     Text(line).font(.caption2)
@@ -422,7 +422,7 @@ struct ReminderNote: View {
         case .cancelled: "（已取消）"
         }
         if let rule = reminder.repeats?.text { return "已建重复提醒，\(rule)：\(status)" }
-        let when = Fmt.due(reminder.dueMs)
+        let when = Fmt.due(reminder)
         return reminder.isInferred ? "秘书记下了，\(when) 来问你：\(status)" : "已建提醒，\(when) 提醒你：\(status)"
     }
 }

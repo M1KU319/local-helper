@@ -52,9 +52,10 @@ extension KeysProblem {
 
 // MARK: - 钥匙串（iPhone）
 
-/// iPhone 版用的钥匙串（2.3），一共两条。一律 `AfterFirstUnlockThisDeviceOnly`、不同步到 iCloud。
+/// iPhone 版用的钥匙串（2.3），一共三条。一律 `AfterFirstUnlockThisDeviceOnly`、不同步到 iCloud。
 /// - `identity`，在主 App 自己的组：配对信息和签名钥匙。两样一条：设备编号和签它的钥匙总是配套的。
 /// - `push`，在共享组（通知扩展要读）：推送私钥和 `push_keys`。共享组要签名的 Team 才有；模拟器上不用组。
+/// - `erased`，也在共享组：彻底删了的消息、对话的编号，只有编号。通知扩展照它不写出删了以后才到的推送。
 public struct KeychainCredentialStore: CredentialStore {
     let service = "secretary"
     let sharedGroup: String?
@@ -90,7 +91,7 @@ public struct KeychainCredentialStore: CredentialStore {
         var macKeys: [PushKey]
     }
 
-    static let own = "identity", shared = "push"
+    static let own = "identity", shared = "push", erased = "erased"
 
     public func load() throws -> Identity? {
         guard let own = try get(Own.self, Self.own, group: nil) else { return nil }
@@ -108,7 +109,8 @@ public struct KeychainCredentialStore: CredentialStore {
 
     /// 坏了放到一边的也删。先删自己的那一条：断在中间就是没配对，剩下的推送那一条下次配对时换掉。
     public func delete() throws {
-        for (account, group) in [(Self.own, nil), (Self.shared, sharedGroup), (Self.aside(Self.own), nil), (Self.aside(Self.shared), sharedGroup)] {
+        for (account, group) in [(Self.own, nil), (Self.shared, sharedGroup), (Self.aside(Self.own), nil), (Self.aside(Self.shared), sharedGroup),
+                                 (Self.erased, sharedGroup)] {
             try check(keychain.delete(query(account, group: group)), orMissing: true)
         }
     }
@@ -127,6 +129,12 @@ public struct KeychainCredentialStore: CredentialStore {
         guard let shared = try get(Shared.self, Self.shared, group: sharedGroup) else { return nil }
         return (try P256.KeyAgreement.PrivateKey(rawRepresentation: shared.pushKey), shared.macKeys)
     }
+
+    /// 彻底删了的消息、对话的编号：整个换成这些。
+    public func share(erased ids: Set<String>) throws { try put(ids, Self.erased, group: sharedGroup) }
+
+    /// 通知扩展读的。
+    public func erasedIDs() throws -> Set<String> { try get(Set<String>.self, Self.erased, group: sharedGroup) ?? [] }
 
     private func query(_ account: String, group: String?) -> [String: Any] {
         var q: [String: Any] = [

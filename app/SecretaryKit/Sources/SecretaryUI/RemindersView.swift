@@ -109,7 +109,7 @@ struct ReminderRow: View {
                         .foregroundStyle(.indigo)
                 }
                 OriginLines(reminder: reminder, now: now)
-                Text("\(Fmt.due(reminder.dueMs, now: now)) · \(Fmt.relative(reminder.dueMs, now: now))"
+                Text("\(Fmt.due(reminder, now: now)) · \(Fmt.relative(reminder.dueMs, now: now))"
                      + (reminder.firedMs == nil ? "" : " · 已提醒过"))
                     .font(.caption)
                     .foregroundStyle(isDue ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
@@ -251,6 +251,6 @@ struct RepeatingRow: View {
 
     /// “下一次：明天 08:00（10 小时后）”。
     static func next(_ r: Reminder, now: Date = .now) -> String {
-        "下一次：\(Fmt.due(r.dueMs, now: now))（\(Fmt.relative(r.dueMs, now: now))）"
+        "下一次：\(Fmt.due(r, now: now))（\(Fmt.relative(r.dueMs, now: now))）"
     }
 }

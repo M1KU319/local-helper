@@ -88,16 +88,20 @@ struct BackgroundTests {
         #expect(m.cache.unsent[id] != nil && m.live[c] == nil)
     }
 
-    /// 推送到了：正开着那个对话、已经有这条回答的不弹；没开着的、还没有的照弹；彻底删了的不弹。
+    /// 推送到了：正看着那个对话、已经有这条回答的不弹；没看着的、还没有的照弹；彻底删了的不弹。
     @Test func whichNotificationsShow() async throws {
         let client = HeldClient()
         let (m, q) = try await asking(client)
+        m.setInView(true)
         client.push(.accepted(turn: 1, message: q, conversation: nil), n: 0)
         #expect(m.shows(notificationFor: "\(c)/1", in: c))
         client.push(done(q), n: 1)
         await eventually { m.live[c] == nil }
         #expect(!m.shows(notificationFor: "\(c)/1", in: c))
         #expect(m.shows(notificationFor: "\(c)/2", in: c) && m.shows(notificationFor: "x", in: "别的对话") && m.shows(notificationFor: nil, in: nil))
+        m.setInView(false)
+        #expect(m.shows(notificationFor: "\(c)/1", in: c))
+        m.setInView(true)
         m.close(c)
         #expect(m.shows(notificationFor: "\(c)/1", in: c))
         client.add(SyncPage(items: [.erased(seq: 9, Erased(turns: [TurnKey(conversationID: c, turn: 1)]))], cursor: "9", more: false, freshness: [:]))

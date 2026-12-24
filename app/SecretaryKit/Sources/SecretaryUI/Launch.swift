@@ -258,6 +258,7 @@ public enum Launch {
             model.onErasedMemos = { _ in }      // 这台上没有录音，没有要删的
             let app = Launched(model: model, router: router, screen: nil, fake: nil, makeCollect: nil)
             #else
+            model.shareErased = { try credentials.share(erased: $0) }
             let pause = defaults.object(forKey: "LHUploadPause").map { _ in Duration.milliseconds(Int(defaults.double(forKey: "LHUploadPause") * 1000)) }
             let app = Launched(model: model, router: router, screen: nil, fake: nil) {
                 let hub = try CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)

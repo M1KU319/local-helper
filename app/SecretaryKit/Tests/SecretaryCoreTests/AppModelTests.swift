@@ -15,6 +15,15 @@ func tempStore() -> FileStore {
     FileStore(directory: FileManager.default.temporaryDirectory.appending(path: "lh-test-\(UUID().uuidString)"))
 }
 
+/// 弹了哪些：每条的文字。
+@MainActor
+func arrivals(_ m: AppModel) -> @MainActor () -> [String] {
+    final class Box { var texts: [String] = [] }
+    let box = Box()
+    m.onArrival = { message, _ in box.texts.append(message.text) }
+    return { box.texts }
+}
+
 /// 只按给定的事件吐流、按给定的几页同步的客户端：测 App 怎么对付流（断线、`done` 换掉拼出来的字）和同步。
 final class StubClient: SecretaryClient {
     let stream: @Sendable () -> AsyncThrowingStream<TurnEvent, any Error>
@@ -101,6 +110,7 @@ struct AppModelTests {
     @Test func sendStreamsAndLandsTheAnswer() async throws {
         let m = AppModel(client: demoFake(), device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
+        m.setInView(true)
         m.open("c-new")
         m.send("  林晓雨要的预算表我改到哪了？ ", in: "c-new")
         #expect(m.live["c-new"] != nil)
@@ -171,7 +181,7 @@ struct AppModelTests {
         m.send("问", in: "c")
         await eventually { m.live["c"] == nil }
         let id = m.messages(in: "c").first!.id
-        #expect(m.cache.unsent[id] == "这个对话正在回答。")
+        #expect(m.cache.unsent[id] == .failed("这个对话正在回答。"))
     }
 
     @Test func failureKeepsTheReason() async throws {
@@ -228,7 +238,8 @@ struct AppModelTests {
         #expect(m.messages(in: FakeDemo.review).last?.id == "\(FakeDemo.review)/3")
     }
 
-    @Test func proactiveMessagesCountAsUnreadUnlessOpen() async throws {
+    /// 停在这个对话、App 又在他眼前，新来的才直接算看过。
+    @Test func proactiveMessagesCountAsUnreadUnlessSeen() async throws {
         let f = demoFake()
         let m = AppModel(client: f, device: me, store: nil, pairing: nil)
         try await m.syncOnce(wait: 0)
@@ -236,6 +247,7 @@ struct AppModelTests {
         try await m.syncOnce(wait: 0)
         #expect(m.cache.unread(in: FakeDemo.trip) == 1)
         #expect(m.cache.lastMessage(in: FakeDemo.trip)?.text == "周明回邮件了")
+        m.setInView(true)
         m.open(FakeDemo.trip)
         #expect(m.cache.unread(in: FakeDemo.trip) == 0)
         await f.postProactive(in: FakeDemo.trip, text: "又一条")
@@ -273,7 +285,7 @@ struct AppModelTests {
         m.send("问一句", in: "c")
         await eventually { m.live["c"] == nil }
         let id = m.messages(in: "c").first!.id
-        #expect(m.cache.unsent[id] == SecretaryError.macUnreachable.message)
+        #expect(m.cache.unsent[id] == .unknown(SecretaryError.macUnreachable.message))
 
         await f.setOffline(false)
         m.resend(id, in: "c")
@@ -340,13 +352,13 @@ struct AppModelTests {
     @Test func pushTokenBeforePairingIsSentAfterPairing() async throws {
         let fake = demoFake(paired: false)
         let m = AppModel(client: fake, device: me, store: tempStore(), pairing: nil)
-        try await m.registerPush(token: Data([0xab, 0xcd]), env: "sandbox")
+        await m.registerPush(token: Data([0xab, 0xcd]), env: "sandbox")
         #expect(await fake.pushToken == nil && m.unsentPush?.token == "abcd")
         try await m.pair(line: FakeSecretaryClient.sampleInvite(nowMs: Clock.nowMs))
         #expect(await fake.pushToken == "abcd" && m.unsentPush == nil)
         m.setActive(false)
         // 配好对以后再来的令牌直接送。
-        try await m.registerPush(token: Data([0x01, 0x02]), env: "sandbox")
+        await m.registerPush(token: Data([0x01, 0x02]), env: "sandbox")
         #expect(await fake.pushToken == "0102")
     }
 

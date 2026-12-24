@@ -18,17 +18,9 @@ struct OutageTests {
         }
     }
 
-    func model(_ pages: Pages) throws -> (AppModel, () -> [String]) {
+    func model(_ pages: Pages) throws -> (AppModel, @MainActor () -> [String]) {
         let m = AppModel(client: StubClient(pages: pages.next), device: me, store: nil, pairing: nil)
         return (m, arrivals(m))
-    }
-
-    /// 弹了哪几条（正文）。
-    func arrivals(_ m: AppModel) -> () -> [String] {
-        final class Box { var texts: [String] = [] }
-        let box = Box()
-        m.onArrival = { message, _ in box.texts.append(message.text) }
-        return { box.texts }
     }
 
     func note(_ id: String, _ seq: Int, _ text: String, fixed: Int? = nil) -> SyncItem {
@@ -83,6 +75,7 @@ struct OutageTests {
         try await m.syncOnce(wait: 0)
         await f.postProactive(in: FakeDemo.inbox, text: "快递到了")
         try await m.syncOnce(wait: 0)
+        m.setInView(true)
         m.open(FakeDemo.inbox)
         m.close(FakeDemo.inbox)
         let arrived = arrivals(m)

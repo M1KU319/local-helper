@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import SecretaryCore
 @testable import SecretaryUI
 
 /// 回答在本机换回了真名：显示时不许联网。图片网址在解析时就去掉，Textual 拿不到任何网址去加载。
@@ -59,6 +60,12 @@ struct MarkdownTests {
         let cal = Calendar.current
         let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: .now)!)!
         #expect(Fmt.due(Int(nine.timeIntervalSince1970 * 1000)) == "明天 09:00")
+        // 提醒自己的时区名认不出：照这台设备的写，旁边写上那个名字。
+        var r = Reminder(id: "r", conversationID: nil, text: "量血压", dueMs: Int(nine.timeIntervalSince1970 * 1000), tz: "Europe/London",
+                         status: .active, createdMs: 0)
+        #expect(Fmt.due(r) == "明天 09:00")
+        r.tz = "Mars/Olympus"
+        #expect(Fmt.due(r) == "明天 09:00（原来的时区：Mars/Olympus）")
         let today = cal.date(bySettingHour: 7, minute: 5, second: 0, of: .now)!
         #expect(Fmt.short(Int(today.timeIntervalSince1970 * 1000), now: today) == "07:05")
     }

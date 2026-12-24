@@ -75,9 +75,37 @@ public enum SecretaryError: Error, Sendable, Hashable {
         }
     }
 
+    /// 发一句话时出了这个错：确实没送到，还是说不准。只有根本没送出去的、Mac 自己在加密层里说不收的，才算确实没送到。
+    /// 别的都说不准：外层的回答谁都能伪造；断了、连不上，可能是 Mac 收下以后才断的；Mac 出了错（500），可能已经记下了。
+    public static func undelivered(_ error: any Error) -> Undelivered {
+        switch error {
+        case SecretaryError.api(status: 500, code: _, detail: _, turn: _): .unknown("Mac 那边出错了。")
+        case SecretaryError.api, SecretaryError.notPaired, SecretaryError.keysUnreadable, SecretaryError.badInvite,
+             SecretaryError.offline: .failed(message(error))
+        case SecretaryError.incomplete: .unknown("连接断了。")
+        case SecretaryError.badResponse: .unknown("Mac 的回答解不开。")
+        default: .unknown(message(error))
+        }
+    }
+
     /// 任何错误的中文说法。
     public static func message(_ error: any Error) -> String {
         (error as? SecretaryError)?.message ?? error.localizedDescription
+    }
+}
+
+/// 你说的一句，没等到 Mac 说“收下了”。重发用同一个编号，Mac 认得出是同一句，不会记两遍。
+public enum Undelivered: Sendable, Hashable {
+    /// 确实没送到：原因。
+    case failed(String)
+    /// 不知道送到没有：怎么断的。
+    case unknown(String)
+
+    public var text: String {
+        switch self {
+        case .failed(let why): "没发出去：\(why)"
+        case .unknown(let how): "\(how)不知道送到没有，点重发不会发两遍。"
+        }
     }
 }
 

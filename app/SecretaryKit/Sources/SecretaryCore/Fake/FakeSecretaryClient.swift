@@ -8,7 +8,7 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var pace: Duration
         /// 回答的小段之间隔多久。
         public var deltaPace: Duration
-        /// 一轮发到第几个事件（从 0 数）后停住不动，直到被停止。截图用。
+        /// 一轮发到第几个事件（从 0 数）后停住不动，直到被停止、被删。截图、测试用。
         public var holdAfter: Int?
         /// 模拟连不上家里的 Mac：所有请求都失败。
         public var offline: Bool
@@ -465,7 +465,7 @@ public actor FakeSecretaryClient: SecretaryClient {
                 try? await Task.sleep(for: options.pace)
             }
             if let hold = options.holdAfter {
-                while run.events.count > hold, !run.cancelRequested {
+                while run.events.count > hold, !run.cancelRequested, !run.erased {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
             }

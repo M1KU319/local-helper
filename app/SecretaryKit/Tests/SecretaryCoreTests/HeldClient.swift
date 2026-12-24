@@ -53,6 +53,18 @@ final class HeldClient: SecretaryClient {
     private let asked = Mutex(0)
     /// 还开着几条流（连接）。
     let openStreams = Mutex(0)
+    /// 发出去的每一句。
+    let sent = Mutex<[SendRequest]>([])
+    /// hello 停在这里，放行以后回 `hello` 里的（没给就是连不上）。
+    let helloGate = Gate()
+    let hello = Mutex<Result<Hello, any Error>>(.failure(SecretaryError.macUnreachable))
+    /// 登记推送令牌停在这里；`pushErrors` 里有的先一个个报错，之后都收下。收到的都记着。
+    let pushGate = Gate()
+    let pushErrors = Mutex<[any Error]>([])
+    let pushed = Mutex<[String]>([])
+    /// 忘掉配对出这个错；`forgetting` 是忘的时候还要做的（等的时候又发生了别的事）。
+    let forgetError = Mutex<(any Error)?>(nil)
+    let forgetting = Mutex<(@Sendable () async -> Void)?>(nil)
     private let streams = Mutex<[AsyncThrowingStream<TurnEvent, any Error>.Continuation]>([])
 
     init(_ pages: [SyncPage] = [], _ answers: Answers = Answers()) {
@@ -85,7 +97,10 @@ final class HeldClient: SecretaryClient {
         return try pages.withLock { $0.isEmpty ? .success(SyncPage(items: [], cursor: cursor, more: false, freshness: [:])) : $0.removeFirst() }.get()
     }
 
-    func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
+    func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> {
+        sent.withLock { $0.append(request) }
+        return stream()
+    }
     func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
 
     func detail(in conversationID: String, turn: Int) async throws -> TurnDetail { await gate.pass(); return answers.detail! }
@@ -110,13 +125,32 @@ final class HeldClient: SecretaryClient {
     }
     func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent { await gate.pass(); return answers.consent! }
 
-    func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing { fatalError() }
+    func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing { .made }
     func localInvite() async throws -> String { fatalError() }
-    func hello(_ device: DeviceInfo) async throws -> Hello { fatalError() }
+    func hello(_ device: DeviceInfo) async throws -> Hello {
+        await helloGate.pass()
+        return try hello.withLock { $0 }.get()
+    }
     func cancel(in conversationID: String, turn: Int) async throws { fatalError() }
-    func registerPush(token: String, env: String) async throws { fatalError() }
-    func forget() async throws {}
+    func registerPush(token: String, env: String) async throws {
+        await pushGate.pass()
+        if let error = pushErrors.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { throw error }
+        pushed.withLock { $0.append(token) }
+    }
+    func forget() async throws {
+        await forgetting.withLock { $0 }?()
+        if let error = forgetError.withLock({ $0 }) { throw error }
+    }
     /// 停在半路，放行以后还是读不出来。
     func reopenKeys() async throws -> Pairing? { await gate.pass(); throw SecretaryError.keysUnreadable(.broken) }
     func setKeysAside() async throws -> Pairing? { nil }
+}
+
+extension Pairing {
+    /// 编的一份配对。
+    static let made = Pairing(deviceID: "dev_0123456789abcdef", url: "https://s.example.org/lh", local: "http://mac.test/lh", pairedMs: 1)
+}
+
+extension Hello {
+    static let ok = Hello(deviceID: "dev_0123456789abcdef", protocols: [1], serverVersion: "编的", serverTimeMs: 1)
 }

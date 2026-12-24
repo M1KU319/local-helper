@@ -36,10 +36,10 @@ struct DecisionsView: View {
                     Text("没有").foregroundStyle(.secondary)
                 }
                 ForEach(rows) { d in
-                    switch d.point {
-                    case "errand":
-                        NavigationLink(value: Router.DecisionsPage.errand(d.errandID!)) { GroupRow(decision: d) }
-                    case "names":
+                    switch (d.point, d.errandID) {
+                    case ("errand", let id?):
+                        NavigationLink(value: Router.DecisionsPage.errand(id)) { GroupRow(decision: d) }
+                    case ("names", _):
                         NavigationLink(value: Router.DecisionsPage.names(mine: mine)) { GroupRow(decision: d) }
                     default:
                         Button { router.open(d, cache: model.cache) } label: {

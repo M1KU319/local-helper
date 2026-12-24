@@ -34,6 +34,12 @@ final class MockGateway: @unchecked Sendable {
     var dropNextAnswer = false
     /// 传一块回什么（加密层里面的状态行、回答）；nil 照常。
     var putAnswer: [[String: Any]]?
+    /// 外层 200 回这个 `Content-Type`；nil 是对的那个。
+    var contentType: String?
+    /// 外层叫转到这里（307）。
+    var redirect: URL?
+    /// 正文发完了也不收尾，连接一直开着。
+    var neverEnds = false
     /// 回答停在半路，等测试放行。
     var hold: Hold?
     /// `POST /v1/memos` 回什么（照例子写好的回答）。
@@ -142,7 +148,7 @@ final class MockGateway: @unchecked Sendable {
             dropNextAnswer = false
             return (502, [:], Data())
         }
-        return (200, ["Content-Type": Wire.responseContentType],
+        return (200, ["Content-Type": contentType ?? Wire.responseContentType],
                 respond(lines, recipient: decapsulator.recipient, enc: header.encapsulatedKey))
     }
 
@@ -398,6 +404,15 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let body = request.httpBody ?? Self.read(request.httpBodyStream!)
         let gateway = MockGateway.find(request.url!.host!)
+        if let to = gateway.with({ $0.redirect }) {
+            var next = request
+            next.url = to
+            let answer = HTTPURLResponse(url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1", headerFields: ["Location": to.absoluteString])!
+            client!.urlProtocol(self, wasRedirectedTo: next, redirectResponse: answer)
+            // 不跟的话，这个 307 就是回答；跟了的话，系统不再理这一头。
+            client!.urlProtocol(self, didReceive: answer, cacheStoragePolicy: .notAllowed)
+            return client!.urlProtocolDidFinishLoading(self)
+        }
         let (status, headers, data) = gateway.handle(request, body: body)
         gateway.with { $0.hold }?.wait()
         client!.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
@@ -408,7 +423,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             client!.urlProtocol(self, didLoad: data[i..<min(i + 100, data.count)])
             i += 100
         }
-        client!.urlProtocolDidFinishLoading(self)
+        if !gateway.with({ $0.neverEnds }) { client!.urlProtocolDidFinishLoading(self) }
     }
 
     override func stopLoading() {}

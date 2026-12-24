@@ -78,11 +78,15 @@ public final class AppModel {
     /// 正在改的那几类：等到 Mac 的回答再能点下一次，先点的不会后到。
     public private(set) var choosing: Set<String> = []
 
-    /// 新来的秘书消息（不在正看着的对话里；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知。
+    /// 新来的秘书消息（不是正看着的；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知。
     /// 参数是消息和对话标题。
     @ObservationIgnored public var onArrival: (@MainActor (Message, String) -> Void)?
-    /// 没配对时拿到的推送令牌（十六进制、环境）：配对以后马上送（`pair(line:)`）。
-    @ObservationIgnored private(set) var unsentPush: (token: String, env: String)?
+    /// 还没登记成的推送令牌（十六进制、环境）：配好对、每次 hello 通了都再送，Mac 收下了才丢。
+    @ObservationIgnored private(set) var unsentPush: PushToken?
+    @ObservationIgnored private var sendingPush = false
+    /// 彻底删了的消息、对话的编号，放一份到通知扩展看得到的地方（iPhone）。没放成的，下次存盘时再放。
+    @ObservationIgnored public var shareErased: (@MainActor (Set<String>) throws -> Void)?
+    @ObservationIgnored private var sharedErased: Set<String>?
     /// 删除通知里的口述备忘（iPhone：录音页那一行、录音文件和缓存的文字删掉）。没删干净就抛错：编号留着，下次同步、下次打开 App 接着删。
     @ObservationIgnored public var onErasedMemos: (@MainActor ([String]) async throws -> Void)?
     /// 本机删了东西：弹出来的系统通知里带着它的，撤掉。
@@ -95,6 +99,10 @@ public final class AppModel {
     @ObservationIgnored private var followers: [UUID: Follower] = [:]
     /// 正开着用（iPhone 在前台；Mac 一直是）。
     @ObservationIgnored private var active = false
+    /// App 在他眼前：在最前，窗口看得见（`setInView`）。
+    @ObservationIgnored private var inView = false
+    /// 新来的、还没弹的。一次同步分几页，中间断了，接着取完再弹。
+    @ObservationIgnored private var fresh: [Message] = []
     /// iPhone 退到后台了（`enterBackground`），还没回来。
     @ObservationIgnored private var inBackground = false
     /// 第几本总账：配对、忘掉配对、游标重置各加一。请求、流、同步发出去时记下，回来时变了就什么都不写。
@@ -126,6 +134,11 @@ public final class AppModel {
         var task: Task<Void, Never>
     }
 
+    struct PushToken: Hashable {
+        var token: String
+        var env: String
+    }
+
     // MARK: - 配对
 
     #if os(macOS)
@@ -145,14 +158,21 @@ public final class AppModel {
         await sendUnsentPush()
     }
 
-    /// 没配对（或钥匙还没读出来）时拿到的推送令牌，现在送。送不成和平时一样只记一句：每次启动都会再登记一次。
+    /// 把还没登记成的推送令牌送给 Mac。一次只送一个，先拿到的不会后到；没送成的留着，下次 hello 通了再送。
+    /// 送的时候又拿到新的，或者换了一次配对（收下的是以前那一台）：再送一次。
     private func sendUnsentPush() async {
-        guard let push = unsentPush else { return }
-        unsentPush = nil
-        do {
-            try await client.registerPush(token: push.token, env: push.env)
-        } catch {
-            print("推送令牌登记失败：\(SecretaryError.message(error))")
+        guard !sendingPush else { return }
+        sendingPush = true
+        defer { sendingPush = false }
+        while isPaired, let push = unsentPush {
+            let library = library
+            do {
+                try await client.registerPush(token: push.token, env: push.env)
+            } catch {
+                print("推送令牌登记失败：\(SecretaryError.message(error))")
+                return
+            }
+            if unsentPush == push, library == self.library { unsentPush = nil }
         }
     }
 
@@ -188,9 +208,16 @@ public final class AppModel {
     }
 
     /// 在这台设备上忘掉配对（删掉本机的钥匙和存的对话，没送到的话也删），回到配对页。吊销设备在 Mac 上做。
+    /// 先停同步再忘：还在路上的 hello 不会把钥匙写回来。没忘成的话接着用。
     public func forgetPairing() async throws {
-        try await client.forget()
-        setActive(false)
+        stopSync()
+        do {
+            try await client.forget()
+        } catch {
+            if active { setActive(true) }
+            throw error
+        }
+        setActive(false)        // 等的时候又回到前台过，同步会又开始
         pairing = nil
         startOver(keepingUndelivered: false)
         connection = .idle
@@ -214,17 +241,14 @@ public final class AppModel {
         for f in followers.values { f.task.cancel() }
         followers = [:]
         live = [:]
+        fresh = []
     }
 
-    /// iPhone 拿到推送令牌（每次都登记，令牌会变）。`env`：Debug 编译是 `sandbox`，否则 `production`。
-    /// 还没配对（没配对也能录音，第一次点开始录时就问了通知）：先留着，配对以后送。
-    public func registerPush(token: Data, env: String) async throws {
-        let hex = token.map { String(format: "%02x", $0) }.joined()
-        guard isPaired else {
-            unsentPush = (hex, env)
-            return
-        }
-        try await client.registerPush(token: hex, env: env)
+    /// iPhone 拿到推送令牌（每次都登记，令牌会变）。`env`：`sandbox` 或 `production`，看签名用的推送环境。
+    /// 还没配对（没配对也能录音，第一次点开始录时就问了通知）、这次没送成的：留着，以后再送。
+    public func registerPush(token: Data, env: String) async {
+        unsentPush = PushToken(token: token.map { String(format: "%02x", $0) }.joined(), env: env)
+        await sendUnsentPush()
     }
 
     public func setNotifications(_ on: Bool) {
@@ -245,16 +269,38 @@ public final class AppModel {
         if active, isPaired, loop == nil {
             loop = Task { await self.run() }
         } else if !active {
-            loop?.cancel()
-            loop = nil
+            stopSync()
         }
+    }
+
+    var isSyncing: Bool { loop != nil }
+
+    private func stopSync() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    /// App 在不在他眼前：iPhone 在前台；Mac 上 App 在最前、窗口看得见（切去别的程序、最小化、隐藏、关了窗口只留菜单栏都不算）。
+    /// 不在眼前时，开着的那个对话来了新的照样弹、算未读；回到眼前，那个对话还开着，才算看过。
+    public func setInView(_ inView: Bool) {
+        guard inView != self.inView else { return }
+        self.inView = inView
+        if inView, let open = openConversationID, cache.unread(in: open) > 0 {
+            cache.markRead(open)
+            save()
+        }
+    }
+
+    /// 他正看着这个对话。弹不弹通知、算不算看过，都只看这一处。
+    private func sees(_ conversationID: String) -> Bool {
+        inView && openConversationID == conversationID
     }
 
     /// App 真的退到后台了（iPhone；拉下通知中心不算）：断开正在收的流。连接还开着的话，Mac 以为你在看，答完了不推送。
     /// 刚发出去、Mac 还没收下的那句等它收下再断，不然就白发了：都断开了才返回。回到前台（`setActive(true)`）照常接着收。
     public func enterBackground() async {
         inBackground = true
-        for (conversation, l) in live where l.turn != nil { detach(conversation) }
+        for (conversation, l) in live where l.turn != nil { cut(conversation) }
         for f in followers.values { await f.task.value }
     }
 
@@ -265,15 +311,23 @@ public final class AppModel {
         save()
     }
 
-    private func detach(_ conversationID: String) {
-        live[conversationID]?.detached = "退到后台时断开了，回来接着收。"
+    private func cut(_ conversationID: String) {
+        detach(conversationID, "退到后台时断开了，回来接着收。")
         for f in followers.values where f.conversationID == conversationID { f.task.cancel() }
+    }
+
+    /// 正在收的一轮断了：留着收到的字，之后接着收。同步先带来了它的结局的（那时还不知道是第几轮）不留：
+    /// 不会再有人来收，一直占着，这个对话就再也发不出去。
+    private func detach(_ conversationID: String, _ why: String) {
+        let ended = live[conversationID]?.turn.flatMap { cache.turn(TurnKey(conversationID: conversationID, turn: $0)) }
+            .map { $0.status != .sent } ?? false
+        if ended { live[conversationID] = nil } else { live[conversationID]?.detached = why }
     }
 
     /// 正在发、还没收下的：标成没送到，可以再发。
     private func dropUnaccepted() {
         for (conversation, l) in live where l.turn == nil {
-            cache.mark(unsent: l.questionID, in: conversation, "没等到 Mac 收下，再发一次。")
+            cache.mark(unsent: l.questionID, in: conversation, .unknown("没等到 Mac 收下。"))
             live[conversation] = nil
         }
     }
@@ -283,16 +337,19 @@ public final class AppModel {
             do {
                 connection = .connecting
                 let hello = try await client.hello(device)
+                try Task.checkCancellation()
                 guard hello.protocols.contains(1) else { throw SecretaryError.outdated }
                 cloud = hello.cloud ?? true
                 // hello 通了就算连上：之后的长轮询一等就是 50 秒。
                 connection = .online
+                Task { await sendUnsentPush() }
                 while !Task.isCancelled {
                     try await syncOnce(wait: syncWait)
                 }
             } catch is CancellationError {
                 if Task.isCancelled { return }      // 不是的话：等同步的时候换了一本总账，接着来
             } catch {
+                if Task.isCancelled { return }      // 停下以后才出的错：新的状态已经不归这个循环管了
                 connection = .offline(SecretaryError.message(error))
                 try? await Task.sleep(for: retryAfter)
             }
@@ -302,7 +359,7 @@ public final class AppModel {
     /// 按游标一直取到最新。第一次（刚配对、清空过，中途断了接着取的也是）取全部：取完全部算已读，不弹通知。
     public func syncOnce(wait: Int) async throws {
         let library = library, first = cache.syncedMs == nil
-        var fresh: [Message] = [], wait = first ? 0 : wait, more = true
+        var wait = first ? 0 : wait, more = true
         while more {
             let page: SyncPage
             do {
@@ -314,18 +371,20 @@ public final class AppModel {
                 return try await syncOnce(wait: 0)
             }
             guard library == self.library else { throw CancellationError() }
-            fresh += absorb(page)
+            absorb(page)
             await clearErasedMemos()
             guard library == self.library else { throw CancellationError() }
             more = page.more
             wait = 0
         }
+        let arrived = fresh
+        fresh = []
         if first {
             cache.markAllRead()
         } else {
-            // 都取完了再弹，照每一条最后的样子：后面几页里又改成好了的、删掉了的不弹。
-            for m in fresh where m.conversationID != openConversationID {
-                if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), now.fixedMs == nil { announce(now) }
+            // 都取完了再弹，照每一条最后的样子：看过了的、后面几页里又改成好了的、删掉了的不弹。
+            for m in arrived {
+                if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), cache.isUnread(now) { announce(now) }
             }
         }
         cache.synced(atMs: Clock.nowMs)
@@ -349,9 +408,9 @@ public final class AppModel {
         save()
     }
 
-    /// 合并一页。返回第一次见的秘书消息。
-    private func absorb(_ page: SyncPage) -> [Message] {
-        let fresh = cache.apply(page)
+    /// 合并一页。第一次见的秘书消息记进 `fresh`。
+    private func absorb(_ page: SyncPage) {
+        fresh += cache.apply(page)
         var erased = false
         for case .erased(_, let e) in page.items {
             erased = true
@@ -362,12 +421,11 @@ public final class AppModel {
         if erased { swept() }
         if page.items.contains(where: \.touchesMemory) { memoryNews += 1 }
         if page.items.contains(where: { if case .consent = $0 { true } else { false } }) { consentsChanged() }
-        if let open = openConversationID { cache.markRead(open) }
+        if let open = openConversationID, sees(open) { cache.markRead(open) }
         // 同步先带来了这一轮的结局（比如流断了）：不用再边收边显示了。
         for case .turn(_, let t) in page.items where t.status != .sent && live[t.conversationID]?.turn == t.turn {
             live[t.conversationID] = nil
         }
-        return fresh
     }
 
     /// 缓存里删了东西以后：正在收的那几轮停下，“记住的事”那一页上的拿走、重新取，开着的页（照 `erasures`）和弹出来的通知收掉。
@@ -402,10 +460,10 @@ public final class AppModel {
         live[conversationID] != nil || cache.runningTurn(in: conversationID) != nil
     }
 
-    /// 打开一个对话：标已读；它有正在跑的轮次（比如另一台设备问的）就接着收。
+    /// 打开一个对话：在他眼前就标已读；它有正在跑的轮次（比如另一台设备问的）就接着收。
     public func open(_ conversationID: String) {
         openConversationID = conversationID
-        cache.markRead(conversationID)
+        if sees(conversationID) { cache.markRead(conversationID) }
         save()
         attachIfRunning(conversationID)
     }
@@ -458,7 +516,7 @@ public final class AppModel {
     private func start(_ message: Message) {
         live[message.conversationID] = LiveTurn(questionID: message.id)
         let request = SendRequest(conversationID: message.conversationID, messageID: message.id, text: message.text,
-                                  tz: TimeZone.current.identifier)
+                                  tz: TimeZone.current.identifier, writtenMs: message.createdMs)
         follow(client.send(request), in: message.conversationID, question: message.id)
     }
 
@@ -522,7 +580,7 @@ public final class AppModel {
             live[conversationID] = l
             save()
             if inBackground {       // 等的就是这一下：收下了，断开
-                detach(conversationID)
+                cut(conversationID)
                 return true
             }
         case .stage(let stage, _):
@@ -536,7 +594,7 @@ public final class AppModel {
             cache.set(done.turn, seq: done.message.seq)
             let isNew = cache.merge(done.message)
             live[conversationID] = nil
-            if openConversationID == conversationID {
+            if sees(conversationID) {
                 cache.markRead(conversationID)
             } else if isNew {
                 announce(done.message)
@@ -568,19 +626,19 @@ public final class AppModel {
         if case SecretaryError.api(410, "erased", _, _) = error {
             erased(l, in: conversationID)
         } else if l.turn == nil {
-            // 后台没收下：这条没发出去，可以原样重发。
-            cache.mark(unsent: question, in: conversationID, SecretaryError.message(error))
+            // 没等到“收下了”：可以原样重发。
+            cache.mark(unsent: question, in: conversationID, SecretaryError.undelivered(error))
             live[conversationID] = nil
             save()
         } else {
-            live[conversationID]?.detached = SecretaryError.message(error)
+            detach(conversationID, SecretaryError.message(error))
         }
     }
 
-    /// 这条通知还要不要弹：说的东西彻底删了的不弹；正开着那个对话、这一条已经在上面了的也不弹。
+    /// 这条通知还要不要弹：说的东西彻底删了的不弹；正看着那个对话、这一条已经在上面了的也不弹。
     public func shows(notificationFor messageID: String?, in conversationID: String?) -> Bool {
         if cache.isErased(message: messageID, in: conversationID) { return false }
-        guard let conversationID, conversationID == openConversationID else { return true }
+        guard let conversationID, sees(conversationID) else { return true }
         return cache.messages[conversationID]?.contains { $0.id == messageID } != true
     }
 
@@ -848,6 +906,16 @@ public final class AppModel {
             attempt { try store.save(device); savedDevice = device }
         }
         if !cache.erased.isEmpty { attempt { try store.dropBrokenCache() } }
+        // 忘掉了配对就清空；钥匙只是读不出来的不算忘掉。
+        let gone = isPaired || keysProblem != nil ? cache.erasedLately(now: Clock.nowMs) : []
+        if let shareErased, gone != sharedErased {
+            do {
+                try shareErased(gone)
+                sharedErased = gone
+            } catch {
+                print("删过的编号没放到通知扩展那边：\(error.localizedDescription)")
+            }
+        }
         storageProblem = failed.map { error in
             let why = (error as? CocoaError)?.code == .fileWriteOutOfSpace ? "空间满了" : error.localizedDescription
             let waiting = undelivered.count { !savedUnsent.contains($0) }

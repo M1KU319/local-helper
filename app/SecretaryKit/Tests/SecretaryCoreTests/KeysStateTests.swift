@@ -17,7 +17,7 @@ struct KeysStateTests {
     @Test func unlockedInTheBackgroundThenOpened() async throws {
         let mac = fake(.locked)
         let m = AppModel(client: mac, device: me, store: nil, pairing: nil, keysProblem: .locked)
-        try await m.registerPush(token: Data([0xAB]), env: "sandbox")
+        await m.registerPush(token: Data([0xAB]), env: "sandbox")
         await m.reopen()
         #expect(!m.isPaired && m.keysProblem == .locked && !m.keysStuck)
 
