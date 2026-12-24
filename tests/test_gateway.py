@@ -755,6 +755,45 @@ def test_a_password_he_just_said_is_deleted_from_the_rewritten_question(env, tmp
     assert "quince77" not in text and text.count(SECRET) == 2
 
 
+@pytest.mark.parametrize("value", ["quince77", "4821", "qingwu"])
+def test_a_password_in_material_that_was_not_picked_is_deleted(env, tmp_path, value):
+    """第三步看过的资料里写明是密码，没挑进去，却抄进了改写的问题：也删。"""
+    env.w.upload([said("2026-12-08T13:00:00", "王五", f"路由器在鞋柜上面，WiFi 密码 {value}，重启要等两分钟", "家里")])
+    env.project()
+    local, cloud = fakes(env, tmp_path)
+    cloud.answers.append(["好的。"])
+    local.plan = {"keywords": ["路由器"], "from": None, "to": None}
+    local.prepare = {"materials": ["12 月 8 日，路由器在鞋柜上面。"], "question": f"路由器输 {value} 连不上怎么办？", "entities": []}
+    done = ask(env, chat(env), "路由器输那个密码连不上怎么办")[-1]
+    assert done["type"] == "done" and value in versions(env, f"{done['conversation']}/1")[-1]["local_materials"]
+    text = cloud.bodies[0]["messages"][-1]["content"]
+    assert value not in text and f"路由器输 {SECRET} 连不上" in text
+
+
+def test_a_password_answered_here_is_deleted_from_the_next_question(env, tmp_path):
+    """上一轮只在本机答，答里写着密码；这一轮他照抄那一串问，改写的问题里也有：删掉。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": [], "question": "我的降压药放哪了？", "entities": []}
+    local.sensitive, local.local = health(), {"answer": "药箱的密码是 quince77。"}
+    done = ask(env, chat(env), "我的降压药放哪了？", "local")[-1]
+    assert done["answered_by"] == "local"
+    local.sensitive = {"items": []}
+    local.prepare = {"materials": [], "question": "quince77 打不开箱子怎么办？", "entities": []}
+    cloud.answers.append(["好的。"])
+    assert ask(env, chat(env), "quince77 打不开箱子怎么办", "local")[-1]["type"] == "done"
+    assert "quince77" not in json.dumps(cloud.bodies[-1]["messages"], ensure_ascii=False)
+
+
+def test_a_password_in_a_remembered_fact_is_deleted_from_the_question(env, tmp_path):
+    """记着的事里写着密码，第三步看过、没说用得上，却抄进了改写的问题：删掉。"""
+    local, cloud = fakes(env, tmp_path)
+    habit(env, "f900", "阁楼 NAS 的密码是 quince77")
+    local.prepare = {"materials": [], "question": "NAS 输 quince77 登不上怎么办？", "entities": [], "facts": []}
+    cloud.answers.append(["好的。"])
+    assert ask(env, chat(env), "NAS 登不上怎么办")[-1]["type"] == "done"
+    assert "quince77" not in json.dumps(cloud.bodies[-1]["messages"], ensure_ascii=False)
+
+
 def test_a_password_said_in_a_round_that_failed_is_deleted(env, tmp_path):
     """那一轮出错了、没答完，他说的密码照样记得。"""
     local, cloud = fakes(env, tmp_path)
@@ -1423,6 +1462,23 @@ def test_resend_sends_what_was_held(env, tmp_path):
     assert done["answered_by"] == "cloud" and [m["role"] for m in cloud.bodies[-1]["messages"]] == ["system", "user"]
 
 
+def test_a_name_that_is_a_word_written_down_before_he_clicks_send(env, tmp_path):
+    """留着没发的那一份里露着「Baker」，他看见了写进词典，再点“发”：和平常的词同形，这时没有本机模型可问，照样换掉。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": ["Baker 说降压药在药店买。", "输 pear5521 开柜子。"], "question": "我的降压药在哪买的？柜子密码是 pear5521", "entities": []}
+    local.sensitive = health()
+    conv = ask(env, chat(env), "我的降压药在哪买的？")[-1]["conversation"]
+    assert "Baker" in versions(env, f"{conv}/1")[0]["held"]["messages"][-1]["content"]
+    (tmp_path / "词典.md").write_text(DICTIONARY.replace("- 张三 | 小张\n", "- 张三 | 小张\n- Nora Baker\n"))
+    cloud.answers.append(["好的。"])
+    Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "dev_x").resend(
+        conv, 1, {"by": "once", "learn_id": "x", "topics": ["health"], "seq": 1 << 40})
+    text = cloud.bodies[-1]["messages"][-1]["content"]
+    last = versions(env, f"{conv}/1")[-1]
+    assert not re.search("Baker|pear5521", text) and "<姓名1> 说降压药" in text
+    assert last["scan"]["replaced"][-1] == {"value": "Baker", "code": "<姓名1>", "found": "Baker"}
+
+
 # ───────────── 口述备忘里听着像词典里名字的写法（homophones.py） ─────────────
 
 HEARD = ("杭一周", "老航")          # 转写把「杭一舟」「老杭」写成了这样
@@ -1546,12 +1602,12 @@ def test_heard_names_in_an_hour_summary(env, tmp_path):
     assert [c["value"] for c in t["codes"]] == ["杭一舟"]
 
 
-def test_second_look_keeps_addresses_with_codes_inside():
-    """再看一遍列的地址、地点、号码里夹着代号的留下（整段换，pseudonym.scan）；光是代号的、别的类别夹着代号的、不在文字里的丢掉。"""
+def test_second_look_keeps_what_has_codes_inside():
+    """再看一遍列的里面夹着代号的留下（pseudonym.scan：地址、地点、号码整段换，名字换露着的那几截）；光是代号的、不在文字里的丢掉。"""
     text = "寄到 Oakfield House, <地址1>，找 Mrs <人物1>，单号 <单号1>"
     names = [("地址", "Oakfield House, <地址1>"), ("单号", "<单号1>"), ("人物", "Mrs <人物1>"), ("地址", "Flat 9, <地址1>"), ("人物", "Mrs")]
     keep, drop = check_scan({"names": [{"text": t, "type": k} for k, t in names]}, text)
-    assert [x["text"] for x in keep] == ["Oakfield House, <地址1>", "Mrs"] and len(drop) == 3
+    assert [x["text"] for x in keep] == ["Oakfield House, <地址1>", "Mrs <人物1>", "Mrs"] and len(drop) == 2
 
 
 def test_second_look_tidies_what_it_lists():

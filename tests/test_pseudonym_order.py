@@ -15,7 +15,7 @@ from contextlib import contextmanager
 import pytest
 
 from local_helper import gateway
-from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, _only_dates, _syllabled, codes_in,
+from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, _near, _only_dates, _syllabled, codes_in,
                                     key, normalize)
 
 
@@ -727,6 +727,77 @@ def test_every_rule_that_deletes_a_password_remembers_it(line, value):
     assert not p.removed and not p.book.codes and p.final_check(p.apply(f"{value} 上周刚换过")) == f"{SECRET} 上周刚换过"
 
 
+@pytest.mark.parametrize("line", ["阁楼的密码改回 {v} 了", "阁楼密码：{v}", "wifi password is {v}", "PIN: {v}", "密码就是 {v}", "mysql -uroot -p{v} 报错", "打开 https://pi:{v}@nas.example.net", '{{"password": "{v}", "port": 8090}}',
+                                  "密码换过了，新的叫做 {v}", "密码用的 {v}", "密码换到 {v} 了", "密码是 4821 和 {v}"])
+@pytest.mark.parametrize("value", ["thornlea", "Qingwu", "böhmen", "MySecretLarch"])
+def test_a_password_of_only_letters_is_remembered(line, value):
+    """光是字母、不是平常的词的：别处单写也删，不分大小写；夹在更长的词里的不算。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    texts = [f"{value} 登不上", line.format(v=value), f"再试 {value.upper()}，{value}ish 是另一个词"]
+    p.notice(texts)
+    out = [p.final_check(t) for t in [p.apply(t) for t in texts]]
+    assert out[0] == f"{SECRET} 登不上" and out[2] == f"再试 {SECRET},{value}ish 是另一个词", out
+
+
+@pytest.mark.parametrize("line, text", [
+    ("密码问 Priya 要", "Priya 周五来"), ("密码是 Priya 设的", "Priya 周五来"), ("密码和 Larkfield 的一样", "Larkfield 说好了"), ("密码 Priya 知道", "问问 Priya"), ("密码写在 Larkfield 的本子上", "Larkfield 说好了"), ("密码存在 keychain 里", "打开 keychain"),
+    ("const password = getPassword()", "getPassword 慢"), ("const [password, setPassword] = useState('')", "const [open, setOpen] = useState(false)"), ("密码校验失败返回 InvalidCredentials", "InvalidCredentials 这个错"), ("密码：summer", "the summer sale"), ("密码：sign-in", "sign-in 页面"), ("密码：and/or", "and/or"), ("密码改成 oak 了", "an oak table")])
+def test_words_beside_a_password_that_are_not_one(line, text):
+    """密码旁边的英文名字说的是人、地方、程序里的名字，值是平常的词的：只删那一处。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    p.notice([line, text])
+    assert p.final_check(p.apply(text)) == normalize(text)
+
+
+@pytest.mark.parametrize("line", ["密码叫做{v}", "密码叫作「{v}」", "密码设的是{v}", "密码设的{v}", "密码用的是{v}", "密码用的{v}", "密码我填的是{v}", "密码填的{v}", "密码写的是{v}", "密码定的是{v}", "密码定的{v}", "密码取的是{v}",
+                                  "密码设置的是{v}", "新密码叫做{v}", "密码换过了，新的叫做{v}"])
+@pytest.mark.parametrize("value", ["春江花月夜", "小满2580", "人山人海", "太阳当空照", "长风破浪"])
+def test_passwords_said_with_other_verbs(line, value):
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    texts = [f"{value} 登不上", line.format(v=value)]
+    p.notice(texts)
+    out = [p.final_check(t) for t in [p.apply(t) for t in texts]]
+    assert out == [f"{SECRET} 登不上", normalize(line.format(v="@")).replace("@", SECRET)]
+
+
+@pytest.mark.parametrize("text", [
+    "密码用的太久了", "密码设的太简单了", "密码设的很长", "密码用的人太多", "密码用的地方不多", "密码用的是指纹", "密码设的比较简单", "密码写的什么", "密码填的不对", "密码定的规则是至少八位", "密码用的是同一个", "密码用的还是老的",
+    "密码取的时候要身份证", "密码用的时间不长", "密码设的长一点", "密码用的好久了", "密码填的对不对", "密码用的那个", "密码设的多长", "密码设的是几位的", "密码叫什么来着"])
+def test_talk_about_a_password_with_other_verbs_stays(text):
+    assert sent(text)[0] == text
+
+
+@pytest.mark.parametrize("link, value", [
+    ("https://pi:{v}@nas.example.net", "wu#qing"), ("https://pi:{v}@nas.example.net/a?b=1", "wu/qi?ng"), ("ssh://pi:{v}@10.0.0.3:22/x", "a1#bc2"), ("https://pi:{v}@localhost:8080/a@b", "wu#qing"), ("redis://:{v}@nas.example.net/0", "wu#qing"),
+    ("https://pi:{v}@github.com/larkhall/x", "wu/qing"), ("https://pi:{v}@nas.example.net", "ab@cd#ef"), ("https://pi:{v}@nas.example.net/x@y", "quince"), ("https://pi:{v}@nas.example.net", "77?ab")])
+def test_a_password_in_a_link_with_signs_in_it(link, value):
+    """网址里的密码带 # ? / @ 的：冒号后面到最后一个 @ 都是，别处再写也删。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    texts = [f"见 {link.format(v=value)}，打不开", f"再试 {value}"]
+    p.notice(texts)
+    out = [p.final_check(t) for t in [p.apply(t) for t in texts]]
+    assert out[1] == f"再试 {SECRET}" and not re.search("quince|wu|qing|bc2|cd|ef|77", out[0]) and "邮箱" not in out[0], out
+
+
+@pytest.mark.parametrize("text", ['sed "s#@DIR@#$PWD#g" larkd/a.plist > b\n再看 larkd 的日志', "cd ${PWD}/larkd，larkd 在哪", "export PYTHONPATH=$PWD LOCAL=1", "docker run -v $PWD:/larkd img"])
+def test_the_current_folder_is_not_a_password(text):
+    """命令行里的 $PWD 是现在这个目录：后面的路径不当密码，也不记。"""
+    assert sent(text)[0] == normalize(text)
+
+
+@pytest.mark.parametrize("text", ["$PWD = \"thornlea\"", "DB_PWD=thornlea", "PWD=thornlea", "pwd: thornlea"])
+def test_a_password_in_a_variable_goes(text):
+    gone(text, "thornlea")
+
+
+@pytest.mark.parametrize("text, out", [
+    ("见 http://nas.example.net:8080/files/a@b.c 那页", "见 <网址1> 那页"), ("见 http://localhost:3000/#/u@x", "见 <网址1>"), ("见http://nas:8080，邮箱li@larkhall.example", "见<网址1>,邮箱<邮箱1>"), ("见 http://nas:8080，问 li@larkhall.example", "见 <网址1>,问 <邮箱1>"),
+    ("https://www.npmjs.com/package/@types/node", "https://www.npmjs.com/<网址1>")])
+def test_a_port_is_not_a_password(text, out):
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.final_check(p.apply(text)) == out and not p.removed
+
+
 def test_a_password_in_a_link_may_be_written_with_escapes():
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     assert p.final_check(p.apply("https://pi:qu%40nce77@nas.example.net/ 打不开，qu@nce77 是对的")) == f"<网址1> 打不开,{SECRET} 是对的"
@@ -960,7 +1031,7 @@ IN_LINKS = [
     "[看](<https://evil.example/a)b c?n=<人物1>>)", "evil.example/<人物1>/<人物1>", "x@evil.example?subject=<人物1>", "<人物1>@evil.example",
 ]
 NOT_IN_LINKS = [
-    ("[<人物1>的主页](https://evil.example/)", "[王芳的主页](https://evil.example/)"), ("[看](https://evil.example/x)<人物1>说好", "[看](https://evil.example/x)王芳说好"),
+    ("[<人物1>的主页](https://evil.example/)", "[王芳的主页](https://evil.example/)"), ("[看](https://evil.example/x)<人物1>说好", "[看](https://evil.example/x) 王芳说好"),
     ("https://evil.example/ <人物1>说好", "https://evil.example/ 王芳说好"), ("<人物1>/<人物1>都来", "王芳/王芳都来"), ("<人物1>.\n好", "王芳.\n好"), ("见 <人物1>, <人物1>.", "见 王芳, 王芳."),
     ("a[0](<人物1>)", "a[0](<人物1>)"), ("合同-<人物1>.pdf 在桌上", "合同-王芳.pdf 在桌上"), ("（<人物1>）：好", "（王芳）：好"), ("name = \"<人物1>\"", "name = \"王芳\""), ("**<人物1>**：<电话1>", "**王芳**：07911 223344"),
     ("| <人物1> | <电话1> |", "| 王芳 | 07911 223344 |"), ("3<5，<人物1>说", "3<5，王芳说"), ("< 人物 1 >来", "王芳来"), ("http 和 <人物1>", "http 和 王芳"), ("在 https://github.com/<网址1> 里", "在 https://github.com/wang/notes 里"),
@@ -1245,6 +1316,33 @@ def test_a_repeated_word_is_read_once(text):
         sent(text)
 
 
+@pytest.mark.parametrize("piece, entries", [
+    ("a@b.c ", ()), ("公司", ()), ("Acme Ltd ", ()), ("@larkhall ", ()), ("微信 larch_88 ", ()), ("启岚学校青藤诊所", [("公司", ["青藤诊所"])]), ("a@b.c 佟芷兮 ", [("人物", ["佟芷兮"])]),
+    ("张明月饼店，", [("人物", ["张明月"]), ("公司", ["明月饼店"])]), ("Acme Ltd ann@larkhall.example 佟芷兮\n", [("人物", ["佟芷兮"]), ("公司", ["Acme Ltd"])])])
+def test_the_same_thing_again_and_again_is_quick(piece, entries):
+    """转来转去的一封长邮件、一页通讯录：同一个地址、单位、名字几千遍，不为每一处把整段从头看一遍。"""
+    sent("青藤诊所")                                  # 分词的词典先装进来
+    began = time.process_time()
+    sent((piece * 16000)[:16000], entries=entries)
+    assert time.process_time() - began < 2
+
+
+def test_the_ones_nearby_are_the_ones_that_touch():
+    """_near 给的就是从头到尾看一遍、搭着和挨着的那几段，次序也一样。"""
+    rng = random.Random(3)
+    for _ in range(300):
+        spans = [(a, a + rng.randint(1, 12), i) for i, a in enumerate(rng.choices(range(60), k=rng.randint(0, 15)))]
+        a = rng.randint(0, 60)
+        b = a + rng.randint(0, 9)
+        assert _near(spans)(a, b) == [s for s in spans if s[0] <= b and s[1] >= a]
+
+
+@pytest.mark.parametrize("text, out", [("昨天去了启岚\n幼儿园接孩子", "昨天去了<机构1>接孩子"), ("Fernhill\n诊所打来电话", "<机构1>打来电话")])
+def test_a_line_break_before_the_kind_of_place(text, out):
+    """认字认出来的名字和「幼儿园」中间断了行：名字整个换掉，不露着头一个字。"""
+    assert sent(text)[0] == out
+
+
 @pytest.mark.parametrize("text", ["2026-12-20", "20261220", "3月5日 至 4月2日", "9点 30.5元", "9点30分钟", "2023-2024, 5 Mar 2024", "¥1,234.5", "1,234元~2万", "10:30 AM", "12.5%", "3个月"])
 def test_dates_and_amounts_in_a_row(text):
     assert _only_dates(text)
@@ -1382,3 +1480,221 @@ def test_a_listed_english_name_beside_a_chinese_name():
         for one in re.findall("[A-Za-z]+|[一-鿿]+", listed):
             out, _ = sent(f"昨天 {one} 来过", listed=[("人物", listed)])
             assert out == "昨天 <人物1> 来过"
+
+
+# ── 本机模型列了的号码、名字 ──
+
+@pytest.mark.parametrize("text, number", [
+    ("房东发来 sort code 30.54.71", "30.54.71"), ("合同号 2013-2041", "2013-2041"), ("分机号 2041", "2041"), ("分机 2041", "2041"), ("ext 2041 找我", "2041"), ("储物柜 2041 号", "2041"),
+    ("门禁卡 1987", "1987"), ("订座码 2041", "2041"), ("参考号 61,302,118", "61,302,118"), ("Ref 16:21:09", "16:21:09"), ("order no. 2,041", "2,041"), ("编号 2023-10-06", "2023-10-06"),
+    ("合同 2013-2041 找到了", "2013-2041"), ("订单 A7315 退款了", "订单 A7315"), ("快递 D4482", "快递 D4482"), ("会员 M2207", "会员 M2207"), ("座位 2041 靠窗", "座位 2041"),
+    ("案件编号 2207.6613", "2207.6613"), ("客户编号 197.40", "197.40"), ("member number: 2,041", "2,041"), ("共 2,041 元，储物柜 2,041", "2,041")])
+def test_a_listed_number_said_to_be_one_goes(text, number):
+    """列了的号码，前面写明是什么号的：像日期、金额、年份也换。"""
+    for kw in ("listed", "second"):
+        out, p = sent(text, **{kw: [("号码", number)]})
+        bare = re.sub(r"^[^0-9A-Z]+", "", number)
+        assert re.search(r"<(?:号码|单号|银行账户)1>", out) and bare not in out.removeprefix("共 2,041 元") and back(p, out) == normalize(text), out
+
+
+@pytest.mark.parametrize("text, number", [
+    ("到期日 2026-11-08", "2026-11-08"), ("金额 197.40", "197.40"), ("共 2,041 元", "2,041"), ("£197.40 已付", "£197.40"), ("16:20 开会", "16:20"), ("订单 197.40 元", "197.40"),
+    ("快递 16:20 到", "16:20"), ("快递 16:20-18:00 送到", "16:20-18:00"), ("会员 2026-11-08 到期", "2026-11-08"), ("会员 2,041 人", "2,041"), ("版本号 3.17", "3.17"), ("version no. 3.17", "3.17"),
+    ("挂号 16:20", "16:20"), ("3 号 16:20", "16:20"), ("2041 年再说", "2041"), ("3月8日16:20 见", "3月8日16:20"), ("单号 2207.50 元", "2207.50")])
+def test_a_listed_date_or_amount_said_to_be_one_stays(text, number):
+    for kw in ("listed", "second"):
+        out, _ = sent(text, **{kw: [("号码", number)]})
+        assert out == normalize(text)
+
+
+@pytest.mark.parametrize("said", """| 泳池柜 | N | 靠窗 |/| 借书证 | N |/"badge_no": "N"/{"cupboard":N}/<td>N</td>/借书证号变成 N/借书证号现在是 N 了/借书证号应该是 N/借书证号从 N 换了/借书证号（N）/总机转 N/拨 N 转前台/打 N 分机/泳池柜在 N/N 号箱/N 室/N 房漏水/N 门口见/N 门
+badge no. is N/BADGE=N/badge -> N/my number's N/the cupboard is N/cupboard in N/in room N/text from N/type in N at the gate/buzz N/quote N/ending in N/N is my badge/N opens it/N/手环 N/叫到 N 了吗/N 旁边那个/N 的钥匙/报 N 就行/住 N
+预约 N/附近 N 那个/签收 N/理赔 N/请转 N/N 张先生来取/N 包裹到了/N 本人来取/N 只能他开/N 升级了/N 位置在里面/N 周三来取/付 N 号的钱/market N/decoder N/借书证 2040、N/table N/locker N W/座位 N G""".replace("\\n", "/").split("/"))
+def test_a_number_the_model_listed_goes_unless_it_is_plainly_something_else(said):
+    """模型列成号码的，像年份、像没单位的金额：这一处认不出是年份、数量、金额的，都换。"""
+    for number in ("2041", "1987", "3,026,519", "5827", "837"):
+        for kw in ("listed", "second"):
+            out, p = sent(said.replace("N", number, 1), **{kw: [("号码", number)]})
+            assert number not in out and back(p, out) == normalize(said.replace("N", number, 1)), out
+
+
+@pytest.mark.parametrize("text, number", [(said.replace("N", number, 1), number) for number, rows in {
+    "2041": """N 年春天/N 届校友/N 级学生/N 学年/since N/in N/In N we moved/by N/until N/from N onwards/as of N/before N/class of N/3 March N/spring N/founded in N/N season/12\\N/| 年份 | N |/"year": N/N 个人/N 人参加/N 条记录/N 张照片/N 次下载
+N 步/N 元/N 块钱/N dollars/N users/N messages/共 N/大概 N/超过 N/£N/付了 N/房租 N/| 金额 | N |/"price": "N"/total: N/it cost me N/the price is N/over N/型号 N/version N""",
+    "3,026,519": "N 次播放/N 元/N views/约 N 人/total N/共 N", "2026-12-31": """N 那天/合同 N 到期/by N/"date": "N"/| N | 晴 |/发票 N 开的""", "14:22": "N 的火车/会员 N 签到/| N | 到家 |/gate closes at N",
+    "837": "N grams/N 分以上/还剩 N/涨到 N 了/N 米障碍", "197.40": "N 元一张/体温 N/N 公里/paid N/平均 N"}.items() for said in rows.replace("\n", "/").split("/")])
+def test_a_listed_year_or_amount_plainly_one_stays(text, number):
+    text = text.replace("\\", "/")
+    for kw in ("listed", "second"):
+        out, _ = sent(text, **{kw: [("号码", number)]})
+        assert out == normalize(text)
+
+
+@pytest.mark.parametrize("text, number", [("The gate number is 18:05", "18:05"), ("the badge number should be 18:05", "18:05"), ("借书证号改成了 18:05", "18:05"), ("编号现在是 2026-12-31", "2026-12-31"),
+                                          ('"badge_no": "18:05"', "18:05"), ("the reference was 2026-12-31", "2026-12-31")])
+def test_a_listed_date_said_to_be_a_number_goes(text, number):
+    for kw in ("listed", "second"):
+        out, p = sent(text, **{kw: [("号码", number)]})
+        assert number not in out and back(p, out) == normalize(text), out
+
+
+@pytest.mark.parametrize("text", ["取票号 351,806", "学号 2014.7731", "案件编号 2207.6613", "单号 351,806 查一下"])
+def test_a_number_is_never_cut_in_half(text):
+    """没人列：小数点、千分号后面的一截和前面的是一个号。"""
+    out, p = sent(text)
+    assert re.search(r"<(?:号码|单号)1>", out) and not re.search("[0-9]", CODE_RE.sub("", out)) and back(p, out) == text
+
+
+@pytest.mark.parametrize("first, then", [("参考号 61,302,118", "61,302,118 查到了吗"), ("储物柜 2041", "2041 的钥匙在我这"), ("客户编号 197.40", "报 197.40 就行")])
+def test_a_number_once_known_goes_everywhere(first, then):
+    """有代号了的号码，别处没写是什么号也换：同一段里、下一段里；写着是金额、年份的留着。"""
+    number = re.search("[0-9][0-9.,]*", first)[0]
+    out, p = sent(f"{first}，{then}", listed=[("号码", number)])
+    assert number not in out and back(p, out) == normalize(f"{first}，{then}")
+    later = Pseudonymizer(p.book, Dictionary(), 2)
+    assert number not in later.final_check(later.apply(then))
+    for text in (f"共 {number} 元", f"金额 {number}", f"付了 {number}"):
+        assert later.final_check(later.apply(text)) == text
+
+
+def test_two_amounts_need_something_between_them():
+    assert _only_dates("30.54 71.20") and not _only_dates("30.54.71") and _only_dates("3月8日16:20")
+
+
+def test_a_number_he_wrote_under_keep_stays():
+    out, _ = sent("分机 2041", listed=[("号码", "2041")], keep=["2041"])
+    assert out == "分机 2041"
+
+
+@pytest.mark.parametrize("text, item, left", [
+    ("桐野科技滨江分部说好", ("公司", "{}滨江分部"), "滨江分部"), ("Cordelia 何月琴一起来", ("人物", "Cordelia {}"), "Cordelia"), ("何月琴-rhx 上线了", ("账号", "{}-rhx"), "rhx"),
+    ("何月琴和佟芷兮去了", ("人物", "{}和佟芷兮"), "佟芷兮")])
+def test_a_name_listed_with_a_code_in_it(text, item, left):
+    """再看一遍列的名字里夹着代号：露着的那一截也换。"""
+    entries = [("人物", ["何月琴"]), ("公司", ["桐野科技"])]
+    known, _ = sent(text, entries=entries)
+    code = CODE_RE.search(known)[0]
+    out, p = sent(text, entries=entries, second=[(item[0], item[1].format(code))])
+    assert left in known and left not in out and code in out and back(p, out) == text, out
+
+
+@pytest.mark.parametrize("text, listed", [("何月琴老师来了", "{}老师"), ("何月琴的妈妈来了", "{}的妈妈"), ("何月琴的会议室", "{}的会议室"), ("何月琴，Hi", "{},Hi")])
+def test_plain_words_beside_a_code_stay(text, listed):
+    out, _ = sent(text, entries=[("人物", ["何月琴"])], second=[("人物", listed.format("<人物1>"))])
+    assert out == normalize(text).replace("何月琴", "<人物1>")
+
+
+def test_names_with_a_code_in_them_are_taken_from_the_answer():
+    """再看一遍的回答：列的名字里夹着代号的也收，光是代号的不收。"""
+    ans = {"names": [{"text": "<公司1>滨江分部", "type": "公司"}, {"text": "<公司1>", "type": "公司"}, {"text": "<公司1>江北分部", "type": "公司"}]}
+    found, dropped = gateway.check_scan(ans, "<公司1>滨江分部说好")
+    assert [x["text"] for x in found] == ["<公司1>滨江分部"] and len(dropped) == 2
+
+
+# ── 真要发的那一刻再查一遍（gateway.rechecked）：那时本机模型问不了 ──
+
+def rechecked(sent_text: str, entries=(), asked=(), said=(), book: Codebook | None = None) -> str:
+    p = Pseudonymizer(book or Codebook(), Dictionary([(cat, list(vs)) for cat, vs in entries]), 1)
+    return gateway.rechecked(p, [{"role": "system", "content": "Will"}, {"role": "user", "content": sent_text}], [], said, asked)[1]["content"]
+
+
+@pytest.mark.parametrize("text, name, out", [
+    ("Baker 说周五来，the baker shop", "Baker", "<人物1> 说周五来,the <人物1> shop"), ("问一下 Forrest Piper，piper 不在", "Forrest Piper", "问一下 <人物1>,<姓名1> 不在"),
+    ("Dear Ms Potter,", "Nadia Potter", "Dear Ms <姓名1>,"), ("Will 也来，it will do", "Will Harding", "<人物1> 也来,it <人物1> do")])
+def test_a_name_that_is_a_word_added_after_masking_goes(text, name, out):
+    """换的时候词典里还没有、没问过本机模型的：真要发的时候一律当人名换。"""
+    assert rechecked(text, entries=[("人物", [name])]) == out
+
+
+def test_a_word_asked_when_masking_stays_as_it_was_judged():
+    """换的时候问过、说是平常的词的留着；是认得的人的名字、又写得像名字的换。"""
+    text = "Grace period 到周五，it will do，Grace 说好"
+    assert rechecked("it will do, a grace period", asked=["will", "grace"]) == "it will do, a grace period"
+    assert rechecked("it will do, a grace period", entries=[("人物", ["Grace"])], asked=["will", "grace"]) == "it will do, a grace period"
+    out = rechecked(text, entries=[("人物", ["Grace"])], asked=["Grace", "will"])
+    assert out.endswith("it will do,<人物1> 说好")
+    assert "may" not in rechecked("it may do", asked=["will"])
+
+
+def test_a_password_named_in_one_message_goes_from_all():
+    """要发的几条、他说过的话里有一处写明是密码：每一条里都删。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 2)
+    messages = [{"role": "user", "content": "输 pear5521 就行"}, {"role": "assistant", "content": "好"}, {"role": "user", "content": "车库的密码是 pear5521，阁楼用 fig8830"}]
+    out = gateway.rechecked(p, messages, [], ["阁楼密码：fig8830"], [])
+    assert not re.search("pear5521|fig8830", str(out)) and out[0]["content"] == f"输 {SECRET} 就行"
+
+
+# ── 换回：网址、标签到哪儿为止 ──
+
+@pytest.mark.parametrize("text, out", [
+    ("见 https://a.example.com/x，<人物1> 说好", "见 https://a.example.com/x， 佟芷兮 说好"), ("（https://a.example.com/x）<人物1>来了", "（https://a.example.com/x） 佟芷兮来了"),
+    ("https://a.example.com/x。<人物1>来了", "https://a.example.com/x。 佟芷兮来了"), ("https://a.example.com/x：找<人物1>和<人物1>", "https://a.example.com/x：找 佟芷兮和佟芷兮"),
+    ("[x](https://a.example.com/x)，<人物1>来了", "[x](https://a.example.com/x)， 佟芷兮来了"), ("](https://a.example.com/x)<人物1>", "](https://a.example.com/x) 佟芷兮"), ("[x](说明)<人物1>", "[x](说明)佟芷兮"),
+    ("https://a.example.com/x](说明)<人物1>", "https://a.example.com/x](说明) 佟芷兮"),
+    ("https://a.example.com/x 好，<人物1>来了", "https://a.example.com/x 好，佟芷兮来了"), ("a<b，<人物1> 说好", "a<b，佟芷兮 说好"), ("a<b时<人物1> 说好", "a<b时佟芷兮 说好"),
+    ("https://a.example.com/x<b：<人物1>", "https://a.example.com/x<b： 佟芷兮"), ("https://a.example.com/x<b><人物1>", "https://a.example.com/x<b> 佟芷兮"),
+    ("<!https://a.example.com/x><人物1>", "<!https://a.example.com/x> 佟芷兮"), ("<b ：https://a.example.com/x><人物1>", "<b ：https://a.example.com/x> 佟芷兮"), ("<https://a.example.com/x><人物1>", "<https://a.example.com/x>佟芷兮"),
+    ("https://a.example.com/x?n=<人物1>，<人物1>来了", "https://a.example.com/x?n=<人物1>， 佟芷兮来了"),
+    ("<网址1>/<人物1>", "https://b.example.net/y/<人物1>"), ("<网址1>?n=<人物1>", "https://b.example.net/y?n=<人物1>"), ("<网址1>#<人物1><人物1>", "https://b.example.net/y#<人物1><人物1>"),
+    ("<网址1>，<人物1>来了", "https://b.example.net/y，佟芷兮来了"), ("<网址1>,<人物1>（<人物1>）", "https://b.example.net/y,佟芷兮（佟芷兮）"), ("<网址1> 和 a/<人物1>", "https://b.example.net/y 和 a/佟芷兮"),
+    ("https://a.example.com/路径<人物1>", None), ("<a href=\"https://a.example.com/，<人物1>\">", None), ("[x](https://a.example.com/，<人物1>)", None),
+    ("<https://a.example.com/，<人物1>>", None), ("<img src=x，<人物1>>", None), ("https://a.example.com/x,<人物1>", None)])
+def test_where_a_link_ends_when_names_come_back(text, out):
+    """中文标点以后不是网址了（App 的链接到空白才完，换回的名字前面加一个空格），「a<b」后面跟着中文不是标签；真在链接里的、接在换回的网址后面拼成
+    一条网址的不换。怎么切块收都一样。"""
+    book = Codebook([{"code": "<人物1>", "category": "人物", "value": "佟芷兮", "turn": 1}, {"code": "<网址1>", "category": "网址", "value": "https://b.example.net/y", "turn": 1}])
+    for size in (1, 3, len(text)):
+        r = Restorer(book, {"<人物1>", "<网址1>"})
+        assert "".join(r.feed(text[i:i + size]) for i in range(0, len(text), size)) + r.flush() == (out or text)
+
+
+# ── 光是字母的密码，换个说法说的 ──
+
+SAID_PASSWORDS = """changed the passcode to X|I set my wifi password to X|reset the door code to X yesterday|we switched the gate code over to X|updating the password to X tonight|set the password as X|let's make the new password X
+the password was changed from X|we changed the password from X to another one|X is the password|X is my wifi password|X was the old password|X's the password|X is the password for the wifi|X will be the new password|so X is the passcode then
+X is Nora's password|please use X as the password|use X as your passcode|I use X for my wifi password|log in with X as the password|we went with X as the password|X is what I use as password|X, that's the password|type X when it asks for the password
+enter X as the pin|just put X in as the password|made X the password|is X still the wifi password|X – wifi password|New password X|pw X|the password's X|the password's still X|wifi password X, second floor|My password X.|passcode X, thanks|door code X (front)
+my old password X stopped working|user lee pw X|the password for the wifi is X|the password we use is X|The password on the back door is still X|password stays X|the password begins with X|the password hasn't changed, X|same password as last time, X
+password's the same as before - X|password, X|the password, which is X, is old|用 X 当密码|X 是密码|密码跟上次一样，X|密码没变，X|密码没有变，用 X|密码不用改，X 就行|密码跟以前一样，还是 X|密码换了，X|家里 wifi 的密码我改了，X|密码嘛，X|拿 X 来当密码
+把 X 设成密码|把 X 设为 wifi 密码|设 X 为密码|X 设成新密码了|X 就是密码|X 是我家 wifi 的密码|X 是他给我的密码|X 是我昨天改的密码|X 当 wifi 密码|用X做密码|我用 X 做的密码|以后 X 就当密码吧|X 这个密码|X，这是密码|X（wifi 密码）|X 是不是密码|X 不是密码了
+密码框里输 X|密码框填 X|输入 X 就是密码|pw 跟上次一样，X|password 和之前一样，X|用 X 当 password
+fern / X 是登录的账号密码|X 是他登录用的用户名和密码|password changed from X to something else|wifi password reset from X to a new one|密码从 X 改成别的了|wifi 密码已经从 X 换掉了|log in with X (that's the password)|try X (it's the wifi password)
+it's X for the wifi password|it is X for the back door code|**密码**：`X`|- **wifi 密码**：X|**Password:** `X`|**密码：**X|__密码__：X""".replace("\n", "|").split("|")
+
+
+@pytest.mark.parametrize("said", SAID_PASSWORDS)
+def test_a_password_of_letters_goes_however_it_is_said(said):
+    """光是字母、不是平常的词的：怎么说是密码都删，别处再出现也删。"""
+    for word in ("marrowfell", "Quenbridge", "OSTERLEIGH"):
+        p = Pseudonymizer(Codebook(), Dictionary(), 1)
+        first, then = p.apply(said.replace("X", word)), p.apply(f"然后试试 {word} 行不行")
+        assert word.lower() not in first.lower() and SECRET in first and (word.lower() not in then.lower()), (first, then)
+
+
+@pytest.mark.parametrize("text", """changed the password to something longer|reset the password to continue|reset the password to troubleshoot the sync|password autofill 怎么关|password manager 哪个好|does password autofill work|password hashing 用什么算法|password vault 是什么
+password keychain 里有没有|password policy 太严了|password leaked|password unchanged, thanks|set the password to expire in 30 days|Can you send me the password, Priya?|Thanks for the password, Priya.|I forgot the password, Priya can help|Priya has the password
+Priya is the one with the password|Priya is the password admin|ask Priya about the wifi password|Larkfield is our password provider|the password for the Larkfield wifi is on the fridge|I changed the password at Larkfield yesterday|use Larkfield to reset the password
+use Larkfield for passwords|set the password as Priya asked|the password that Priya chose is weak|the password Larkfield uses is weak|Priya, is the password still valid?|Hi Priya, the password works now|the password hasn't changed, Priya says so|the pin number Priya gave me
+pin Larkfield on the map|Priya 是管密码的|Priya 是问密码的|Priya 是用密码登录的|Priya 改了密码|Priya 换密码了|Priya 用密码登录|Priya 做了密码重置|Priya 为了密码吵了一架|Priya 说密码改了|用 Priya 的密码登录|用 Larkfield 存密码|Larkfield 做密码管理|Larkfield 是需要密码的网站
+Larkfield 改密码的页面|密码多少，Priya？|密码是什么，Priya|密码改了，Priya 说的|密码改了，Larkfield 那边也改了|密码一样，Priya 也能进|密码没变，Priya 可以登|把 Larkfield 改成新域名，密码不变|绕口令 8.6%，吵的 16%
+Priya 是管账号密码的|fern / Priya 是一起来的，密码再说|password changed from the default|password changed from my phone|it's Priya for the password reset|passwords changed from Larkfield to Vaultwarden last year|it's Priya who has the password|talk to Priya (that's the password admin)|**Password** section by Priya""".replace("\n", "|").split("|"))
+def test_words_beside_a_password_that_are_not_one_stay(text):
+    out, _ = sent(text)
+    assert SECRET not in out, out
+
+
+def test_a_password_under_a_bold_label_is_remembered():
+    """名称外面包着 Markdown 的星号：记的是值自己，不带星号、冒号。"""
+    for said in ("**密码**：`hq72kdw`", "- **wifi 密码**：hq72kdw", "**Password:** hq72kdw"):
+        p = Pseudonymizer(Codebook(), Dictionary(), 1)
+        assert "hq72kdw" not in p.apply(said) and "hq72kdw" not in p.apply("昨天说的 hq72kdw 还能用吗"), said
+
+
+@pytest.mark.parametrize("text, item, out", [
+    ("寄到 Flat 3\n27 Harrowgate Lane", ("地址", "27 Harrowgate Lane"), "寄到 <地址1>"), ("Unit 8,\n27 Harrowgate Lane 收", ("地址", "27 Harrowgate Lane"), "<地址1> 收"), ("Room 6\n芦汀路 52 号", ("地址", "芦汀路 52 号"), "<地址1>"),
+    ("选 plan C\n6318", ("号码", "6318"), "选 plan C\n<号码1>"), ("LX -\n0271", ("号码", "0271"), "LX -\n<号码1>"), ("LX - 0271", ("号码", "0271"), "<号码1>")])
+def test_a_line_break_before_a_code_comes_back(text, item, out):
+    """门牌、字母在上一行的末尾：换回来换行还在（「Flat 3\\n27 …」不是「Flat 327 …」）。"""
+    for kw in ("listed", "second"):
+        got, p = sent(text, **{kw: [item]})
+        assert re.sub("[0-9]+>", "1>", got) == out and back(p, got) == text

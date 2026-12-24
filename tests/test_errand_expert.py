@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from conftest import DSN
-from test_gateway import habit
+from test_gateway import habit, memo_heard
 from test_errand import ERRAND, NODE, ROOT, SITE, Inbox, Model, Run, T, home, inbox      # noqa: F401  home、inbox 是夹具
 
 from local_helper import gateway, sensitive
@@ -300,6 +300,58 @@ def test_asks_with_codes_and_answers_with_names(his, box) -> None:
     # 第二次问：代号接着用；agy 收到的就是记下的那一份
     got = heard_by_agy(box, his, f"{MOM}要写邀请信吗？")
     assert got == his.asks()[-1]["outgoing"]["text"] and got.endswith("\n\n<人物1>要写邀请信吗?") and his.asks()[-1]["ext_id"].endswith("/g2")
+
+
+@pytest.mark.parametrize("put_in", [False, True], ids=["停下来以后说的", "它干活时插进来的"])
+def test_a_password_he_said_earlier_is_deleted(his, box, put_in: bool) -> None:
+    """他在这件事里说过的密码，问话里只剩那一串：删掉，不发。"""
+    line = "阁楼的门锁密码是 pear5521，别写进表里"
+    his.hook("UserPromptSubmit", prompt=line, prompt_id="s########1", **({} if put_in else {"submitted_prompt": line}))
+    out = heard_by_agy(box, his, f"表上问 Access，填 pear5521 行不行？我去看{MOM}")
+    assert "pear5521" not in out and "[已删除的密钥]" in out and "<人物1>" in out and "pear5521" not in json.dumps(his.asks()[-1]["outgoing"], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("name, row", [
+    ("pages.jsonl", {"n": 1, "words": "访客 WiFi\n密码：pear5521\n重启要等两分钟", "shown": ""}), ("facts.jsonl", {"f1": {"line": "阁楼的门锁密码是 pear5521", "created_ms": 1, "changed_ms": 1}})], ids=["网页上写着的", "关于我里写着的"])
+def test_a_password_the_model_read_is_deleted(his, box, name: str, row: dict) -> None:
+    """模型在网页上、“关于我”里看到的密码，抄进问话只剩那一串：也删。"""
+    (his.d / name).write_text(json.dumps(row, ensure_ascii=False) + "\n")
+    assert "pear5521" not in heard_by_agy(box, his, "表上问 Access，填 pear5521 行不行？")
+
+
+def test_what_he_wrote_down_before_the_nod_is_masked(his, box, tmp_path) -> None:
+    """换好代号、停下来给他看的时候露着两个名字，他写进词典再点头：照那一刻的词典再换一遍，和平常的词同形的也换。记进总账的就是发出去的那一份。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    his.ask(HARD + "陪我去的是佟芷兮和 Baker，要写吗？")
+    first = his.asks()[-1]
+    assert first["state"] == "asking" and "佟芷兮和 Baker" in first["outgoing"]["text"]
+    (tmp_path / "词典.md").write_text(f"# 词典\n\n## 人物\n- {MOM}\n- 佟芷兮\n- Nora Baker\n")
+    (box / "do.json").write_text(json.dumps({"report": True}))
+    his.ask("g1")
+    last = his.asks()[-1]
+    got = json.loads(last["answer_raw"])["args"][1]
+    assert last["state"] == "done" and got == last["outgoing"]["text"] and not re.search("佟芷兮|Baker", got) and "陪我去的是<人物2>和 <姓名1>," in got
+
+
+def test_a_dictionary_that_cannot_be_read_sends_nothing(his, tmp_path) -> None:
+    """他点头以后词典读不懂：不发，说清楚。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    his.ask(HARD)
+    (tmp_path / "词典.md").write_text("# 词典\n\n## 人物\n这一行认不出\n")
+    said = his.ask("g1")[1]
+    assert "没有发给 Gemini：" in said and "认不出" in said and "不知道哪些名字要换成代号，过一分钟再问一次" in said
+    assert his.asks()[-1]["state"] == "failed" and not (his.d / "g1.sent").exists()
+
+
+def test_names_seen_on_screen_and_misheard_in_a_memo(his, env, box, tmp_path) -> None:
+    """屏幕上认出过的专有名词、备忘里词典名字的同音写法，问话里有的也换。"""
+    memo_heard(env, tmp_path)
+    Model.answer = local()
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, entities, model, prompt, image_width, image_seqs, took_ms)"
+                     " VALUES ('mac:screen', 's1', '{1}', now(), now(), ARRAY['蓝砚计划', '灰砚计划', 'Zoom'], 'm', 'p', 1920, '{}', 0)")
+    out = heard_by_agy(box, his, "表上问 Project，写蓝砚计划行不行？杭一周说行")
+    assert not re.search("蓝砚|杭一", out) and "写<其他1>行不行" in out and [c["value"] for c in his.asks()[-1]["codes"]] == ["杭一舟", "蓝砚计划"]
 
 
 def test_the_model_cannot_send_its_own_words(his, box) -> None:

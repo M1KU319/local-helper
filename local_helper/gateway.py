@@ -71,7 +71,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from itertools import islice, zip_longest
 from pathlib import Path
-from typing import Callable, Generator, Iterator
+from typing import Callable, Generator, Iterable, Iterator
 
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
@@ -570,16 +570,23 @@ def _summary_line(s: dict, now: datetime) -> str:
     return out
 
 
-def heard(conn: Connection, words: Dictionary, found: list[dict]) -> list[tuple[str, str]]:
-    """用到的资料（found）涉及的口述备忘里，听着像词典（words：换代号用的这一本）里名字的写法（homophones.py）：[(原文的写法, 词典的写法)]。
+def on_screen(conn: Connection, text: str) -> list[str]:
+    """text 里有的、屏幕描述里认出过的专有名词：没有用到的资料可对的时候（./do 问 Gemini 的话），整个库里找。"""
+    k = key(text)
+    return [r["e"] for r in conn.execute("SELECT DISTINCT e FROM screen_descriptions, unnest(entities) e") if (e := key(r["e"])) and e in k]
+
+
+def heard(conn: Connection, words: Dictionary, found: list[dict] | None) -> list[tuple[str, str]]:
+    """用到的资料（found；None：全部的备忘）涉及的口述备忘里，听着像词典（words：换代号用的这一本）里名字的写法（homophones.py）：[(原文的写法, 词典的写法)]。
     备忘的文字，和用到备忘的小时、天的总结（那段时间里录的都算）。转写表里存着的 names 是照这一本找的（names_dict 是它的指纹）才用；
     还没找过的、照以前那一本找的，当场照这一本找。换代号的时候现取，哪儿都不存：备忘彻底删了，那一行当场没了，也就没了。"""
+    every, found = found is None, found or []
     spans = [consent.span(conn, x) for x in found if x["kind"] in (HOUR, DAY)]
     rows = conn.execute(
         "SELECT v.text, v.names, v.names_dict FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq WHERE v.text <> '' AND r.erased_by IS NULL"
-        " AND NOT r.gone AND (v.record_seq = ANY(%s) OR EXISTS (SELECT 1 FROM unnest(%s::timestamptz[], %s::timestamptz[]) s(a, b)"
+        " AND NOT r.gone AND (%s OR v.record_seq = ANY(%s) OR EXISTS (SELECT 1 FROM unnest(%s::timestamptz[], %s::timestamptz[]) s(a, b)"
         " WHERE v.t_event >= s.a AND v.t_event < s.b))",
-        ([x["seq"] for x in found if x["kind"] in (TRANSCRIPT, MEMO)], [a for a, _ in spans], [b for _, b in spans])).fetchall()
+        (every, [x["seq"] for x in found if x["kind"] in (TRANSCRIPT, MEMO)], [a for a, _ in spans], [b for _, b in spans])).fetchall()
     if not rows:
         return []
     names = homophones.Names(words)
@@ -1223,7 +1230,7 @@ def check_prepare(ans: dict, facts: set[str] | None = None) -> dict:
 
 
 def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
-    """再看一遍的回答 {names: [{text, type}]}：列的得真在这段文字里（代号里的字不算；地址、地点、号码里可以夹着代号，光是代号的不算）。
+    """再看一遍的回答 {names: [{text, type}]}：列的得真在这段文字里（代号里的字不算；可以夹着代号，光是代号的不算）。
     两头的符号、群名后面的人数去掉再看（「青栎发货群（6）」对文里的「青栎发货群」）；一个人写着几个名字的（「王芳（Fiona）」），文里有哪个
     名字算哪个。返回（在的，不在的）。"""
     bare = key(CODE_RE.sub("\0", text))
@@ -1233,7 +1240,7 @@ def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
     def there(x: dict) -> bool:
         if not CODE_RE.search(x["text"]):
             return key(x["text"]) in bare
-        return x["type"] in WHOLE and bool(key(CODE_RE.sub("", x["text"]))) and normalize(x["text"]) in flat
+        return bool(key(CODE_RE.sub("", x["text"]))) and normalize(x["text"]) in flat
     found = [[x] if there(x) else [y for n in (name_parts(x["text"]) if x["type"] in PERSONS else [])
                                    if there(y := {"text": n, "type": x["type"]})] for x in items]
     return [y for ys in found for y in ys], [x for x, ys in zip(items, found) if not ys]
@@ -1255,10 +1262,23 @@ def entities(listed: list[dict]) -> list[tuple[str, str]]:
     return [(x["type"] if x["type"] in SCAN_TYPES else OTHER, x["text"]) for x in listed]
 
 
-# 发出去以前的最后两步，网关（_prepare）和 ./do 问 Gemini（errand/expert.py）都走这两个
+# 发出去以前的最后几步，网关（_prepare、_masked）和 ./do 问 Gemini（errand/expert.py）都走这几个
 def checked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]]) -> list[dict]:
     """发出前最后一查：每一条都查。"""
     return [{**m, "content": p.final_check(m["content"], others)} for m in messages]
+
+
+def rechecked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]], said: Iterable[str], asked: Iterable[str]) -> list[dict]:
+    """换过代号、还没发的几条，真要发的那一刻照这一刻的词典、记住的事（都在 p 里）再过一遍，不问本机模型。said：他说过的每一句，里面的密码也删；
+    asked：换的时候问过本机模型的词（settle_unasked）。"""
+    for x in said:
+        p.recall(x)
+    at = [i for i, m in enumerate(messages) if m["role"] != "system"]
+    p.notice([messages[i]["content"] for i in at])
+    messages = checked(p, messages, others)
+    for i, t in zip(at, p.settle_unasked([messages[i]["content"] for i in at], asked)):
+        messages[i] = {**messages[i], "content": t}
+    return checked(p, messages, others)
 
 
 def fitted(messages: list[dict], history: list[int]) -> tuple[list[dict], list[int]]:
@@ -1355,6 +1375,11 @@ def _history(done: list[dict], answers: bool = False) -> str:
         lines.append(line[:room])
         room -= len(line)
     return "这次对话前面问过的：\n<<<\n" + "\n".join(lines[::-1]) + "\n>>>\n" if lines else ""
+
+
+def heard_here(turns: Iterable[dict]) -> list[str]:
+    """这个对话的几轮里他问的、答他的（本机答的会写着密码；出错、停掉、没发的几轮也算）：里面写明的密码，要发的字里单独再出现也删。"""
+    return [x for q in turns for x in (q["question"], q.get("answer"), q.get("local_answer")) if x]
 
 
 # ───────────── 前几轮哪些能再发 ─────────────
@@ -2089,7 +2114,7 @@ class Gateway:
             words, told = dictionary.load(conn, self.dictionary), memory.values(conn)
             alike = heard(conn, words, rec["found"])
         p = Pseudonymizer(book, words, turn, named(prep["entities"]), rec["seen"], alike, told)
-        for said in (question, *(q["question"] for q in before)):          # 他在这个对话里说过的密码（这一轮的原话，出错、停掉、没发的几轮也算），单独再出现也删
+        for said in (question, *heard_here(before), rec["local_materials"], *(e["line"] for e in known)):          # 这个对话里、查到的资料里、记着的事里写明的密码：抄进改写的问题只剩那一串，也删
             p.recall(said)
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
@@ -2282,23 +2307,21 @@ class Gateway:
         return row
 
     def _masked(self, conversation: str, old: dict, part: str) -> tuple[dict, Dictionary]:
-        """换过代号、还没发的那一份（part：留着没发的 held，正要发的 outgoing）照这一刻的词典再过一遍最后一查（checked）：换的时候还没判成隐私的、
-        他后来写进词典的、别的对话里换过代号的名字，备忘里听着像它们的写法，这时才换得掉。返回（这一轮换过以后的样子：那一份、codes、caught、removed；
-        这一刻的词典）。代号接着这个对话全部的轮次编（codebook）：后面几轮可能已经用掉了下一个号。词典读不懂：DictionaryError；换完太长：Refused。"""
+        """换过代号、还没发的那一份（part：留着没发的 held，正要发的 outgoing）照这一刻的词典再过一遍（rechecked）：换的时候还没判成隐私的、
+        他后来写进词典的（和平常的词同形的也是）、别的对话里换过代号的名字，备忘里听着像它们的写法，他在这个对话里说过的密码，这时才换得掉。
+        返回（这一轮换过以后的样子：那一份、codes、caught、removed、scan；这一刻的词典）。代号接着这个对话全部的轮次编（codebook）：后面几轮可能已经用掉了下一个号。词典读不懂：DictionaryError；换完太长：Refused。"""
         with self.pool.connection() as conn:
             words = dictionary.load(conn, self.dictionary)
             told, others = memory.values(conn), known_codes(conn)
             every = [*turns(conn, conversation), old]
             book, held, alike = codebook(every), old[part], heard(conn, words, old["found"])
         p = Pseudonymizer(book, words, old["turn"], named(old["entities"]), old["seen"], alike, told)
-        for q in every:                              # 他在这个对话里说过的密码
-            p.recall(q["question"])
-        messages, history = fitted(checked(p, held["messages"], others), held["history"])
+        messages, history = fitted(rechecked(p, held["messages"], others, heard_here(every), [x["found"] for x in old["scan"]["words"]]), held["history"])
         first = len(held["messages"]) - 1 - 2 * len(held["history"])
         lines = [*held["note_lines"][:first], *held["note_lines"][len(held["note_lines"]) - 1 - 2 * len(history):]]
         mine = codes_in(m["content"] for m in messages if m["role"] != "system") | {c["code"] for c in old["codes"]}
         return {**old, part: {**held, "messages": messages, "history": history, "note_lines": lines}, "caught": [*old["caught"], *p.caught],
-                "removed": [*old["removed"], *p.removed], "codes": [c for c in book.codes if c["code"] in mine]}, words
+                "scan": {**old["scan"], "replaced": [*old["scan"]["replaced"], *p.scanned]}, "removed": [*old["removed"], *p.removed], "codes": [c for c in book.codes if c["code"] in mine]}, words
 
     def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> None:
         """这一轮先只在本机答了（held），他点了发：发给云端重答。why：他点的那一下（secretary/consent.py 的 answer：by、learn_id，
