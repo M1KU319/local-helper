@@ -43,7 +43,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Iterator
+from typing import Callable, Iterator
 
 from psycopg import Connection
 
@@ -151,24 +151,29 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, topics: list[str],
     return stopped
 
 
-def heard(app, said: list[tuple[str, int]], by: dict) -> Iterator[list[str]]:
-    """备忘里、办事时他随口说的几段（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，那几类停下来（pause）。停一次给一次停了哪几类。
+def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None]) -> bool:
+    """备忘里、办事时他随口说的几段（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，那几类停下来（pause），停一次叫一次 paused（停了哪几类）。
+    返回他有没有说别往外说：由调用方记进那条备忘、那一句的留底（stay），出自它们的东西发不发照它算（_quiet）。
     词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush），它认出来的再停一次。回答不成样子、只有问它才出错的（Entrance.asking）：当他说了。
     连不上：抛 ModelUnavailable，过会儿整个再来一遍，已经停了的不变。"""
     def stop(told: list[tuple[list[str], int]]) -> list[str]:
         with app.pool.connection() as conn, conn.transaction():
             got = {k for topics, t in told for k in pause(conn, app.ctx.blobs, app.s.max_batch_bytes, topics, by, t)}
         return [k for k in TOPICS if k in got]
+    stay = any(sensitive.forbids(text) for text, _ in said)
     if stopped := stop([(sensitive.speaks(text), t) for text, t in said]):
-        yield stopped
+        paused(stopped)
     for text, t in said:
         try:
             says = app.asking(lambda: sensitive.hush(app.ctx.vision, text), TRIES)
         except BadAnswer as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
             says = True
-        if says and (stopped := stop([(sensitive.topics_said(text), t)])):
-            yield stopped
+        if says:
+            stay = True
+            if stopped := stop([(sensitive.topics_said(text), t)]):
+                paused(stopped)
+    return stay
 
 
 def told(stopped: list[str]) -> str:
@@ -439,7 +444,7 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
 
 def _quiet(conn: Connection, which: set[Errand | Memo]) -> set[Errand | Memo]:
     """办的哪几件事、哪几条备忘里，他说的都认过、没有一句说了别往外发。认的结果在各自的留底里（stay）：办的事每一句一条（audit.remember），
-    备忘每一版一条（audit.memo）。留底里没有这一项的、还没有留底的，是没认过。"""
+    备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认）。留底里没有这一项的、还没有留底的，是没认过。"""
     ids, memos = [x.id for x in which if isinstance(x, Errand)], [x for x in which if isinstance(x, Memo)]
     out: set[Errand | Memo] = {Errand(r["id"]) for r in conn.execute(
         "SELECT split_part(s.ext_id, '/', 1) AS id FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
@@ -447,12 +452,12 @@ def _quiet(conn: Connection, which: set[Errand | Memo]) -> set[Errand | Memo]:
         " AND a.kind = %s AND a.device_id = %s AND a.ext_id = s.ext_id AND a.seq > s.seq AND a.erased_by IS NULL ORDER BY a.seq DESC LIMIT 1) a ON true"
         " GROUP BY 1 HAVING bool_and(coalesce(a.stay = 'false', false))", (errand.SOURCE, errand.SAID, ids, SOURCE, AUDIT_REMEMBER, SERVER))}
     for x in memos:
-        now = conn.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NULL"
-                           " ORDER BY t_captured DESC, seq DESC LIMIT 1", (x.source, VOICE_MEMO, x.ext_id)).fetchone()
-        said = {r["seq"]: r["stay"] for r in conn.execute(
-            "SELECT (payload->'memo'->>'seq')::bigint AS seq, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+        now = conn.execute("SELECT v.audio_sha256 AS audio FROM records r LEFT JOIN voice_transcripts v ON v.record_seq = r.seq WHERE r.source_id = %s AND r.kind = %s"
+                           " AND r.ext_id = %s AND r.erased_by IS NULL ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1", (x.source, VOICE_MEMO, x.ext_id)).fetchone()
+        said = {r["audio"]: r["stay"] for r in conn.execute(
+            "SELECT payload->>'audio' AS audio, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
             " AND starts_with(ext_id, %s) AND erased_by IS NULL ORDER BY records.seq", (SOURCE, AUDIT_MEMO, SERVER, f"{x.source}|{x.ext_id}|"))}
-        if now and said.get(now["seq"]) is False and True not in said.values():
+        if now and now["audio"] and said.get(now["audio"]) is False and True not in said.values():
             out.add(x)
     return out
 

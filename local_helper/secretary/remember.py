@@ -145,6 +145,7 @@ class Hear:
             self.lines = [NOT_CHECKED]
             self.app.job_error("remember", "记住你说的事", e)
 
+    stay: bool | None = None                         # 办事时说的（errands.py）：他有没有说别往外说，记进留底。对话里的由网关认，记在那一轮上
     later = False                                    # 没摘成：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
 
     @property
@@ -165,7 +166,8 @@ class Hear:
         app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
         files, said = app.memory_files(), self.said()
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "made": [],
-               "same": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None}
+               "same": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None,
+               **({} if self.stay is None else {"stay": self.stay})}
         with app.pool.connection() as conn:
             since = erase.ledger_top(conn)
             known = memory.active(conn)

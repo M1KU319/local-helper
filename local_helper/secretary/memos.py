@@ -18,10 +18,11 @@
     每建一条另写两条决定记录（为什么有这条、时间怎么定的）；重复的第一次过了点的、没建的各再写一条（decisions.py）。
     建了东西（或有没建、要问你的）就在“秘书”对话里说一句记下了什么（reason memo，推送照旧，不占每天的名额）；
     什么都没筛出来就什么都不说。备忘的全文不进对话、不当成你的消息存、不发云端。
-  · 他在备忘里说到发不发云端：那几类授权停下来（consent.heard，不等本地模型），另说一句停了哪几类。
+  · 最先认他有没有说别往外说（consent.heard）：说到发不发云端的，那几类授权停下来（词认得出的不等本地模型），另说一句停了哪几类；认的结果
+    记进留底（stay），这条备忘和从它来的东西发不发照它算（consent.py「出处」）。
   · 删除：写之前拿着收件的锁确认这一版没删（Entrance.write 的 memo），删除命令也拿这把锁。删掉这一版（erase.py）时，
     从它筛出来的提醒、跟进、那条消息、留底、推送记录、memo_screens 的那一行一起删。
-留底：每筛一条写一条 audit.memo（ext_id 是 来源|编号|版本）：摘出的、建的、没说清的、几块、用时、出错。
+留底：每筛一条写一条 audit.memo（ext_id 是 来源|编号|版本）：哪份录音（audio）、说没说别往外说（stay）、摘出的、建的、没说清的、几块、用时、出错。
 出错：本地模型连不上的不算，过一会儿从没做完的那步接着来；别的错那一步隔几分钟再做，满 3 次就在“记下了什么”里说清哪一段没筛成（steps.py）。
 """
 
@@ -244,21 +245,23 @@ def step_name(job: dict, part: list[dict], what: str) -> str:
 
 
 def screen(app, job: dict) -> None:
-    """筛一条备忘：每一块两步，先摘提醒，再找跟进（要看刚摘的，摘完或试满了才找）。每一步做成就写进总账，一步出错不连累别的，
+    """筛一条备忘：先认他说没说别往外说（一步）；再每一块两步，先摘提醒，再找跟进（要看刚摘的，摘完或试满了才找）。每一步做成就写进总账，一步出错不连累别的，
     下一趟只补没做成的（steps.py）。每一步都做成了、试满了：收尾（_finish）。
     本地模型连不上：抛 ModelUnavailable。这一版、别的记录这时彻底删了：抛 gateway.Erased（Stale），正在做的这一步什么都不写；
     它还在的话循环会再来（server.screen_memos），从没做成的那一步接着做。"""
     start = job["t_event"].astimezone(when.zone(zone_of(job["tz_offset_min"], job["t_event"])))
-    # 发不发云端：一段一段看，连着它前面那一段（一句话可能断在两段里），算这一段说完的时刻说的。再来一趟又看一遍：停过的不变，
-    # 那以后他又亲手打开的不停
     segs = job["segments"]
-    said = [(a + s["text"], ledger.ms(job["t_event"]) + round(s["end"] * 1000)) for a, s in zip(["", *(s["text"] for s in segs)], segs)]
-    for stopped in consent.heard(app, said, {"by": "memo", "ext_id": job["ext_id"]}):
-        afresh(lambda: _paused(app, job, start, stopped))          # 已经停了：别的记录这时删了也要说出来
-    parts = chunks(segs)
+    parts, judged = chunks(segs), step_name(job, segs, "stay")
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         done = progress(conn, job)
+    if judged not in done:
+        # 一段一段看，连着它前面那一段（一句话可能断在两段里），算这一段说完的时刻说的：那以后他又亲手打开的不停。没认完就断了的再来一趟，停过的不变
+        said = [(a + s["text"], ledger.ms(job["t_event"]) + round(s["end"] * 1000)) for a, s in zip(["", *(s["text"] for s in segs)], segs)]
+        stay = consent.heard(app, said, {"by": "memo", "ext_id": job["ext_id"]},
+                             lambda stopped: afresh(lambda: _paused(app, job, start, stopped)))      # 已经停了：别的记录这时删了也要说出来
+        done[judged] = {"done": True, "tries": 0, "result": {"stay": stay}}
+        app.write([], since=None, memo=job, step=(judged, done[judged]["result"]))           # 只出自这条备忘自己：它删了 claim 会拦
     names = [(part, step_name(job, part, "asked"), step_name(job, part, "inferred")) for part in parts]
     for part, asked, inferred in names:
         for name, run, ready in ((asked, _asked, lambda: True), (inferred, _inferred, lambda: steps.over(done.get(asked)))):
@@ -275,14 +278,15 @@ def screen(app, job: dict) -> None:
             except Exception as e:  # noqa: BLE001 —— 这一步没做成：记一次，别的照做；试满了收尾时告诉他
                 done[name] = app.step_failed("口述备忘", job["record_seq"], name, e)
     if all(steps.over(done.get(n)) for _, *two in names for n in two):
-        _finish(app, job, start, names, done, since)
+        _finish(app, job, start, names, done, done[judged]["result"]["stay"], since)
 
 
-def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str, dict], since: int) -> None:
+def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str, dict], stay: bool, since: int) -> None:
     """各步都有了结果：留底一条；筛出了什么、有哪一段没筛成，在“秘书”对话里说一句，记成筛过了（同一个事务）。
     since：读各步的结果以前总账的最大编号。"""
     got = [done[n]["result"] for _, *two in names for n in two if done[n]["done"]]
-    rec = {"memo": link(job), "chunks": len(names), **{k: [x for r in got for x in r.get(k, [])] for k in ("found", "inferred", "made", "unclear")},
+    rec = {"memo": link(job), "audio": job["audio_sha256"], "stay": stay, "chunks": len(names),
+           **{k: [x for r in got for x in r.get(k, [])] for k in ("found", "inferred", "made", "unclear")},
            "known": sum(r.get("known", 0) for r in got), "model": app.ctx.vision.model,
            "prompts": list(dict.fromkeys(r["prompt"] for r in got)), "usage": [r["usage"] for r in got],
            "took_ms": sum(r["took_ms"] for r in got), "error": None}

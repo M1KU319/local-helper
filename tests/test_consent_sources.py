@@ -10,19 +10,20 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-import judged
 import pytest
 from conftest import frame, note
-from test_secretary import CHECK, CORRECT, FILL, FOLLOWUP, HUSH, INFERRED, LEARN, LOCAL_ANSWER, REMEMBER, uid
+from test_secretary import CHECK, CORRECT, FILL, FOLLOWUP, HUSH, INFERRED, LEARN, LOCAL_ANSWER, MEMO, REMEMBER, uid
 from test_secretary_consent import (answered_by_cloud, card, chat, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
                                     looked_again, memory_heads, name_him, picking, remembered, remind, says, spoken_memo, write)
 from test_secretary_erase_late import first_erase
 from test_secretary_memory import fill_from
+from test_secretary_memos import transcribe_all, upload
 from test_secretary_proactive import inferred, proactive, reminders
+from test_voice import FakeAsr
 
 from local_helper import erase, gateway, sensitive
 from local_helper.projections import errand
-from local_helper.secretary import HABIT, INBOX, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory
+from local_helper.secretary import HABIT, INBOX, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
 from local_helper.secretary.heartbeat import TEMPLATE
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
@@ -64,6 +65,17 @@ def step(env, said: str, id: str = "2026-12-20-153012") -> str:
     env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": f"{id}/s{uid()}", "t_event_ms": now, "t_captured_ms": now,
                    "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": said, "typed": said}}])
     return id
+
+
+def later(monkeypatch, what):
+    """后台先不读办的事、不筛备忘（what：errands、memos）。返回的一叫，就读完。"""
+    real = what.next_waiting
+    monkeypatch.setattr(what, "next_waiting", lambda app: None)
+
+    def go(lh) -> None:                      # noqa: F811
+        monkeypatch.setattr(what, "next_waiting", real)
+        (lh.app.read_errands if what is errands else lh.app.screen_memos)()
+    return go
 
 
 # ───────────── 没配云端的时候说的 ─────────────
@@ -255,10 +267,11 @@ def test_that_turn_was_erased(lh, env):                                  # noqa:
     assert "云杉" not in got_by_cloud(lh)
 
 
-def test_what_to_look_for_does_not_come_from_what_is_held(lh, env):      # noqa: F811
-    """没说过别往外发的对话里，前一轮在本机答的时候用到了扣下的备忘：要发的下一轮定查什么，看得到他问的、看不到那一轮的回答。备忘认过、能发了，照常看得到。"""
+@pytest.mark.parametrize("which", ["能发", "说了别往外说"])
+def test_what_to_look_for_does_not_come_from_what_is_held(lh, env, which):             # noqa: F811
+    """没说过别往外发的对话里，前一轮在本机答的时候用到了扣下的备忘：要发的下一轮定查什么，看得到他问的、看不到那一轮的回答。备忘能发的，照常看得到。"""
     c, conv = lh.client(), uid()
-    spoken_memo(lh, c, "云杉公司让我去面试")
+    spoken_memo(lh, c, "云杉公司让我去面试" + ("" if which == "能发" else "，别告诉别人"))
     env.project()
     lh.local.keywords, lh.local.answers[LOCAL_ANSWER] = ["云杉"], {"points": [], "open": [], "answer": "是云杉公司。"}
     chat(lh, c, conv, "哪家公司说的，工资多少")
@@ -266,10 +279,8 @@ def test_what_to_look_for_does_not_come_from_what_is_held(lh, env):      # noqa:
     lh.local.keywords = []
     chat(lh, c, conv, "那家面试几轮", cloud=["不知道。"])
     plan = lh.local.asked("定下怎么查")[-1]
-    assert "哪家公司说的，工资多少" in plan and "云杉" not in plan and "云杉" not in got_by_cloud(lh)
-    judged.memos(env)
-    chat(lh, c, conv, "那家面试几轮", cloud=["不知道。"])
-    assert "是云杉公司。" in lh.local.asked("定下怎么查")[-1]
+    assert "哪家公司说的，工资多少" in plan and "云杉" not in got_by_cloud(lh)
+    assert ("是云杉公司。" in plan) == (which == "能发") and ("云杉" in plan) == (which == "能发")
 
 
 def test_what_to_look_for_does_not_come_from_the_reminder_list(lh, env):  # noqa: F811
@@ -700,20 +711,58 @@ def test_every_message_has_to_say_where_it_comes_from(lh):               # noqa:
 
 # ───────────── 办的事、口述备忘、总结 ─────────────
 
-def test_an_errand_waits_until_what_he_said_in_it_was_read(lh, env):     # noqa: F811
-    """办的一件事那一篇：他说的还没认过说没说别往外说，不发；每一句都认过、没有的，发；有一句说了的，不发。"""
-    c = lh.client()
+def stays(env) -> list[bool | None]:
+    """办事时他说的每一句，留底里认的结果。"""
+    return env.scalar("SELECT coalesce(json_agg(stay ORDER BY seq), '[]') FROM (SELECT DISTINCT ON (ext_id) seq, payload->'stay' AS stay FROM records"
+                      " WHERE kind = 'audit.remember' AND ext_id LIKE '2026-12-20-%%' ORDER BY ext_id, seq DESC) x")
+
+
+def test_an_errand_waits_until_what_he_said_in_it_was_read(lh, env, monkeypatch):      # noqa: F811
+    """办的一件事那一篇：他说的还没认过说没说别往外说，不发；每一句都认过、没有的，发；有一句说了的，不发。拐着弯说的、贴进来的也认。"""
+    c, go = lh.client(), later(monkeypatch, errands)
     step(env, "填青栎公司跳槽那张表")
-    lh.wait(lambda: errands.next_waiting(lh.app) is None)
     kept_back(asked(lh, env, c), errand.DOC)
-    judged.errands(env)
-    p = asked(lh, env, c)
-    assert WORD in p["sent"] and p["withheld"] == []
-    step(env, "这件事别告诉别人")
-    lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    go(lh)
+    assert stays(env) == [False]
+    goes_out(asked(lh, env, c), errand.DOC, WORD)
+    go = later(monkeypatch, errands)
+    now = ledger.now_ms()
+    env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": f"2026-12-20-153012/s{uid()}", "t_event_ms": now, "t_captured_ms": now, "tz_offset_min": 0,
+                   "payload": {"session": "s", "turn": 1, "said": "照这个填：\n这事只有天知地知", "typed": "照这个填：\n[Pasted Content 1200 chars]"}}])
     kept_back(asked(lh, env, c), errand.DOC)                                     # 新的一句还没认过
-    judged.errands(env, stay=True)
+    lh.local.answers[HUSH] = says("天知地知")
+    go(lh)
+    assert stays(env) == [False, True]
     kept_back(asked(lh, env, c), errand.DOC)
+
+
+@pytest.mark.parametrize("why", ["试满了没摘成", "装着的那一版读过的"])
+@pytest.mark.parametrize("said", [True, False], ids=["说了", "没说"])
+def test_an_errand_he_said_something_in_that_was_never_judged(lh, env, monkeypatch, why, said):        # noqa: F811
+    """办事时的一句处理过了，留底里没有认过他说没说别往外说：后台补认，只认这一样，记进留底的新一版。没说的，那件事能发了。连不上本机模型的先放着，好了再认。"""
+    c = lh.client()
+    lh.local.answers[HUSH] = says("天知地知" if said else "没有这几个字")
+    monkeypatch.setattr(steps, "AGAIN", 0.0)
+    text = "填青栎公司跳槽那张表" + ("，只有天知地知" if said else "")
+    if why == "试满了没摘成":
+        lh.local.answers[REMEMBER] = {"oops": 1}
+        step(env, text)
+        lh.wait(lambda: proactive(env, "job_failed") and stays(env))
+    else:
+        id = step(env, text)
+        lh.wait(lambda: stays(env))
+        lh.local.down = True
+        ext = env.scalar("SELECT ext_id FROM records WHERE kind = 'errand.said'")
+        lh.app.write([ledger.record("audit.remember", ext, {"because": "errand", "made": ["f9"]}, ledger.now_ms())], since=None)
+        assert stays(env) == [None] and id in ext
+        n = len(lh.local.asked(REMEMBER))
+        lh.local.down = False
+        lh.app.read_errands()
+        assert len(lh.local.asked(REMEMBER)) == n
+        assert env.scalar("SELECT payload FROM records WHERE kind = 'audit.remember' ORDER BY seq DESC LIMIT 1") == {"because": "errand", "made": ["f9"], "stay": said}
+    assert stays(env) == [said] and errands.next_waiting(lh.app) is None
+    p = asked(lh, env, c)
+    kept_back(p, errand.DOC) if said else goes_out(p, errand.DOC, WORD)
 
 
 def hour(env, text: str, at: datetime) -> None:
@@ -727,26 +776,67 @@ def hour(env, text: str, at: datetime) -> None:
                      (start, start + timedelta(hours=1), start.date(), text))
 
 
-def test_a_memo_and_the_hour_it_was_in(lh, env):                         # noqa: F811
+def recorded(lh, c, line: str, **kw) -> tuple[str, str]:                 # noqa: F811
+    """录了一条备忘，转好了字。返回（编号，录音的指纹）。"""
+    lh.asr = FakeAsr()
+    got = upload(lh, c, ["今天开完会了", line], datetime.now().astimezone() - timedelta(minutes=1), **kw)
+    transcribe_all(lh)
+    lh.env.project()
+    return got
+
+
+def test_a_memo_and_the_hour_it_was_in(lh, env, monkeypatch):            # noqa: F811
     """口述备忘的文字、用到它的那一小时的总结：没认过的不发；认过、没说别往外说的发；说了的不发。那一小时里录到了秘书自己的窗口的，也不发。"""
-    c = lh.client()
-    spoken_memo(lh, c, "青栎公司跳槽的事周五给信")
+    c, go = lh.client(), later(monkeypatch, memos)
+    recorded(lh, c, "青栎公司跳槽的事周五给信")
     at = env.scalar("SELECT t_event FROM voice_transcripts")
     hour(env, "口述了跳槽的事，周五给信。", at)
     lh.local.span = [x.astimezone().isoformat(timespec="minutes")[:16] for x in (at - timedelta(minutes=5), at + timedelta(minutes=5))]
     p = asked(lh, env, c)
     kept_back(p, "voice.transcript")
     kept_back(p, "screen.hour")
-    judged.memos(env)
+    go(lh)
     p = asked(lh, env, c)
     assert p["withheld"] == [] and {"voice.transcript", "screen.hour"} <= {x["kind"] for x in p["found"]} and "周五给信" in p["sent"]
     env.w.upload([frame((at + timedelta(seconds=20)).isoformat(), "秘书", "秘书", "问它现在几点")])
     hour(env, "口述了跳槽的事，周五给信。", at)
     kept_back(asked(lh, env, c), "screen.hour", "口述了跳槽的事")
-    judged.memos(env, stay=True)
+
+
+def test_a_memo_he_said_to_keep_in(lh, env, monkeypatch):                # noqa: F811
+    """备忘里拐着弯说了别往外说：它的文字、用到它的总结、从它筛出来的提醒、“记下了什么”那句，都不发。认一次记下来，别的步子重做的时候不再问。"""
+    c = lh.client()
+    lh.local.answers[HUSH] = says("天知地知")
+    lh.local.answers[MEMO] = {"oops": 1}
+    recorded(lh, c, "明天早上八点给青栎公司回信，跳槽的事只有天知地知")
+    lh.wait(lambda: env.scalar("SELECT max(tries) FROM job_steps"))
+    n = len(lh.local.asked(HUSH))
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "给青栎公司回信谈跳槽", "when": "明天早上八点", "deadline": False, "repeat": None, "until": None}]}
+    monkeypatch.setattr(steps, "AGAIN", 0.0)
+    lh.app.screen_memos()
+    lh.wait(lambda: reminders(env))
+    assert len(lh.local.asked(HUSH)) == n == 2
+    assert env.scalar("SELECT payload->'stay' FROM records WHERE kind = 'audit.memo'") is True
+    hour(env, "口述了跳槽的事。", env.scalar("SELECT t_event FROM voice_transcripts"))
     p = asked(lh, env, c)
-    kept_back(p, "voice.transcript")
-    kept_back(p, "screen.hour")
+    for kind in ("voice.transcript", REMINDER, PROACTIVE):
+        kept_back(p, kind)
+
+
+def test_what_came_of_a_memo_that_may_go(lh, env):                       # noqa: F811
+    """备忘里没说别往外说：从它筛出来的提醒、“记下了什么”那句也能发。手机把同一份录音补送了一版，不用再认，照常发。"""
+    c = lh.client()
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "把大提琴送去修", "when": "明天早上八点", "deadline": False, "repeat": None, "until": None}]}
+    ext, sha = recorded(lh, c, "明天早上八点把大提琴送去修")
+    lh.wait(lambda: proactive(env, "memo"))
+    p = asked(lh, env, c, "大提琴")
+    for kind in ("voice.transcript", REMINDER, PROACTIVE):
+        goes_out(p, kind, "把大提琴送去修")
+    n = len(lh.local.asked(HUSH))
+    recorded(lh, c, "明天早上八点把大提琴送去修", ext_id=ext, sha=sha, title="大提琴")
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'voice.memo'") == 2 and env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'") == 1
+    goes_out(asked(lh, env, c, "大提琴"), "voice.transcript", "把大提琴送去修")
+    assert len(lh.local.asked(HUSH)) == n + 1                                  # 只有他刚问的那一句
 
 
 # ───────────── 秘书自己的窗口 ─────────────
@@ -803,7 +893,6 @@ def test_saying_it_again_adds_a_source(lh, env):                         # noqa:
     lh.local.answers[REMEMBER] = {"items": [item("fact", "他在和青栎公司谈跳槽")]}
     id = step(env, "填青栎公司那张表")
     lh.wait(lambda: fact(env)["origin"].get("errand"))
-    judged.errands(env)
     e = fact(env)
     assert (e["seen"]["turns"], e["seen"]["errands"], e["said_in"]) == ([turn], [id], None)
     p = asked(lh, env, c, facts=[e["id"]])
@@ -846,12 +935,11 @@ def test_a_line_he_wrote_himself_has_no_source(lh, env):                 # noqa:
 
 # ───────────── 装着的那一版写的 ─────────────
 
-def test_a_habit_the_installed_version_wrote_in_an_errand(lh, env):      # noqa: F811
+def test_a_habit_the_installed_version_wrote_in_an_errand(lh, env, monkeypatch):       # noqa: F811
     """装着的那一版从办事里记下的一条习惯：没有 hush、seen、tries，said_in 是 null，出处只写在 origin 里。它和那件事里说的都看过以前不发；
     看完、没说过别往外说的，照常发。"""
-    c = lh.client()
+    c, go = lh.client(), later(monkeypatch, errands)
     id = step(env, "表都用吉他谱那种字体填")
-    lh.wait(lambda: errands.next_waiting(lh.app) is None)
     origin = {"by": "said", "conversation_id": None, "turn": None, "message_id": None, "errand": {"id": id, "step": f"{id}/s1"}}
     rec = ledger.record(HABIT, "h1", {
         "memory_id": "h1", "line": "表都用吉他谱那种字体填", "section": None, "values": [], "rule": None, "origin": origin, "said_in": None, "status": "active",
@@ -864,13 +952,14 @@ def test_a_habit_the_installed_version_wrote_in_an_errand(lh, env):      # noqa:
     lh.app.fill_memory()
     assert line_of(env, "h1")["hush"] is False
     chat(lh, c, conv := uid(), "今天星期几", cloud=["星期四。"])
-    assert "吉他谱" not in got_by_cloud(lh) and head(env, conv, 1)["memory"]["left"] == ["h1"]      # 那件事还没查过
-    judged.errands(env)
+    assert "吉他谱" not in got_by_cloud(lh) and head(env, conv, 1)["memory"]["left"] == ["h1"]      # 那件事里说的还没认过
+    go(lh)
     chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
     assert "吉他谱" in str(lh.cloud.bodies[-1])
     with env.pool.connection() as conn:
         assert consent.ever(conn, "2026-12-24-090000") is None
-    judged.errands(env, stay=True)
+    step(env, "这件事别告诉别人")
+    lh.wait(lambda: stays(env) == [False, True])
     chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
     assert "吉他谱" not in str(lh.cloud.bodies[-1])
 
@@ -882,7 +971,7 @@ def ever(env, but: str = "2026-12-24-090000") -> str | None:
         return consent.ever(conn, but)
 
 
-def test_where_he_ever_said_it(lh, env):                                 # noqa: F811
+def test_where_he_ever_said_it(lh, env, monkeypatch):                    # noqa: F811
     """对话、办的事、备忘、记住的事，有一处说过、或者有一处还没认过，就说得出在哪儿；彻底删了的不算。"""
     c = lh.client()
     chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
@@ -893,14 +982,15 @@ def test_where_he_ever_said_it(lh, env):                                 # noqa:
     assert ever(env) == "对话"
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=conv), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     assert ever(env) is None
+    go = later(monkeypatch, errands)
     id = step(env, "填那张表")
-    lh.wait(lambda: errands.next_waiting(lh.app) is None)
     assert ever(env) == "办的事" and ever(env, id) is None                          # 正在办的那一件自己另外认
-    judged.errands(env)
+    go(lh)
     assert ever(env) is None
-    spoken_memo(lh, c, "周五给信")
+    go = later(monkeypatch, memos)
+    recorded(lh, c, "周五给信")
     assert ever(env) == "口述备忘"
-    judged.memos(env)
+    go(lh)
     assert ever(env) is None
     mid = c.remember("fact", "他在谈跳槽，这件事别往外说")["id"]
     assert ever(env) == "记住的事"
