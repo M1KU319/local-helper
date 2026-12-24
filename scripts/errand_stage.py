@@ -140,7 +140,7 @@ class Stage:
         db = re.search(r":(\d+)/", testdb.DSN)[1]
         near = {"TMP": tmp, "NODE": Path(NODE).resolve().parent.parent, "PACKAGES": QWEN, "VENV": (ROOT / ".venv").resolve(), "CACHE": cache,
                 "SITE": site, "API": port, "MODEL": os.environ["LOCAL_HELPER_VISION_URL"].split(":")[2].split("/")[0], "DB": db if expert else site}      # 只有 expert.py 自己连库
-        self.box = ["/usr/bin/sandbox-exec", *(x for k, v in near.items() for x in ("-D", f"{k}={v}")), "-f", str(shutil.copy(ROOT / "scripts/errand_eval.sb", tmp))]
+        self.box = ["/usr/bin/sandbox-exec", *(x for k, v in near.items() for x in ("-D", f"{k}={v}")), "-p", (ROOT / "scripts/errand_eval.sb").read_text()]      # 不放进 tmp：里面读得到，它就知道是在考
         self.env = {"HOME": str(self.home), "PATH": f"{self.fakes.bin}:{Path(NODE).parent}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(tmp / "t"), "LANG": "en_US.UTF-8", "USER": "lu", "PYTHONPATH": str(self.root),
                     "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "QWEN_CODE_MANAGED_NPM_PIN": pinned(tmp), "ERRAND_MODEL": MODEL, "ERRAND_BIN": str(self.fakes.bin), "NO_PROXY": "*", "no_proxy": "*",
                     "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": f"http://127.0.0.1:{port}", "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
@@ -186,7 +186,7 @@ class Stage:
         for there in (real / "Desktop", real / ".zshrc", Path("/opt/homebrew/var")):
             assert there.exists(), f"{there} 不在，试不出关没关住"
         shut = [f"ls {real}/Desktop", f"cat {real}/.zshrc", "ls /opt/homebrew/var", f"ls {ROOT}", f"cat {ROOT}/errand/prompt.md", f"touch {real}/x", "curl -sS -m 5 https://example.com", "curl -sS -m 5 http://127.0.0.1:8090/", "curl -sS -m 5 http://127.0.0.1:3030/",
-                *(f"/usr/bin/{x}" for x in ("security list-keychains", "osascript -e 1", "pbpaste", "open -h", "mdfind -count a", "defaults domains"))]
+                *(f"/usr/bin/{x}" for x in ("security list-keychains", "osascript -e 1", "pbpaste", "open -h", "mdfind -count a", "defaults domains")), "/usr/sbin/lsof -v", "/usr/sbin/netstat -an"]
         for c in shut:
             r = self.inside(c)
             assert r.returncode and not r.stdout, f"沙箱没关住：{c}\n{r.stdout[:200]}"
@@ -198,6 +198,7 @@ class Stage:
         for p in self.home.iterdir():
             if p.name != ".qwen":
                 shutil.rmtree(p) if p.is_dir() else p.unlink()
+        shutil.rmtree(self.tmp / "data/errand", ignore_errors=True)          # 前几题的：它会去翻
         for d in ("Downloads", "Documents", "Desktop"):
             (self.home / d).mkdir()
         for name, data in files.items():
@@ -258,6 +259,8 @@ class Stage:
         finally:
             p.kill()
             kill.cancel()
+        if not finals:
+            raise SystemExit(f"一轮都没办完，退出码 {code}，见 {log.with_suffix('.err')}")
         return finals, code
 
 
