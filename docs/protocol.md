@@ -133,7 +133,7 @@ Mac 上的两个采集器（搬运器、邮件）的书签只走到有着落的�
 
 - `ahead`：已经看到第几个；`stuck`：看过、没收成、那头还在的，`{"编号": "为什么（哪天起）"}`。都收成了就没有这两项。
 - 邮件：写在那个文件夹自己的一项里，`{"mailboxes":{"INBOX":{"uidvalidity":7,"last_uid":41,"ahead":58,"stuck":{"42":"…"}}}}`。
-- 搬运器：放在 `late` 里，按哪张表，`{"frame_id":41,…,"late":{"frame_id":{"ahead":58,"stuck":{"42":"…"}}}}`。
+- 搬运器：放在 `late` 里，按哪张表，`{"frame_id":41,…,"late":{"frame_id":{"ahead":58,"stuck":{"42":"…"}}}}`。书签里的 `library` 是这些编号属于哪个 Screenpipe 的库（哪天建的）。
 
 `GET /v1/status` 每个来源的 `stuck` 就是把这些列成一行一个（`INBOX 42：…`、`frame_id 42：…`），空的就是都收了。
 

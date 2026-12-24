@@ -64,7 +64,8 @@ class FakeScreenpipe:
     """按 Screenpipe 本机接口应答。/raw_sql 在一个内存 SQLite 上执行，表和列照 Screenpipe 0.4.58（只留用到的列）。
     /frames/{id}：截图还是 JPEG 时给 JPEG；已经压进 MP4 时，和真 Screenpipe 配 Homebrew 的 ffmpeg 一样取不出来（500）。"""
 
-    def __init__(self):
+    def __init__(self, born: str = "2026-12-08T20:26:24+00:00"):
+        self.born = born                        # 这个库是哪天建的
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -104,9 +105,10 @@ class FakeScreenpipe:
             CREATE TABLE display_layout (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, reason TEXT NOT NULL,
               layout_json TEXT NOT NULL);
             CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT);
-            CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY);
+            CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY, installed_on TIMESTAMP);
             CREATE TABLE frame_payloads (frame_id INTEGER PRIMARY KEY);
         """)
+        self.db.executemany("INSERT INTO _sqlx_migrations VALUES (?, ?)", [(2, "2026-12-31T00:00:00+00:00"), (1, born)])
         self.text: dict[int, str | None] = {}
         self.files: dict[str, bytes] = {}       # 路径 → 文件（JPEG、MP4）
         self.asked: list[str] = []              # 要过的路径
@@ -259,8 +261,8 @@ def saved_cursor(env) -> dict:
 
 
 def at(cursor: dict, **want) -> bool:
-    """书签里这几项是这些值，其余各项是 0。"""
-    return cursor == {k: want.get(k, 0) for k in CURSOR}
+    """书签里这几项是这些值，其余各项是 0；记着是哪个库；没有没搬成的。"""
+    return bool(cursor.get("library")) and cursor == {k: want.get(k, 0) for k in CURSOR} | {"library": cursor["library"]}
 
 
 @pytest.fixture()
@@ -909,20 +911,105 @@ def test_frame_compacted_between_the_list_and_the_image(env, no_jpeg_copies):
     assert records(env, "screen.frame")[0]["payload"]["width"] == 64 and stuck(env) == []
 
 
-def test_new_screenpipe_library_starts_over(env, no_jpeg_copies):
-    """Screenpipe 的库重建过，编号从 1 重新数：书签比那头最大的编号还大，从头搬，不等它数到那儿。"""
-    old = FakeScreenpipe()
+def new_library(env, old: FakeScreenpipe, new: FakeScreenpipe) -> dict:
+    """搬完旧库以后 Screenpipe 换了新库，再搬一轮。返回新书签。"""
+    sync(old.client(), env.w, {})
+    assert saved_cursor(env)["library"] == old.born
+    return sync(new.client(), env.w, saved_cursor(env))
+
+
+def test_new_library_that_has_caught_up_with_the_bookmark(env, no_jpeg_copies, caplog):
+    """搬运器停着的时候 Screenpipe 换了库，新库的编号已经超过书签：照样认得出，开头那些行一行不少。"""
+    old, new = FakeScreenpipe(), FakeScreenpipe(born="2026-12-09T20:00:00+00:00")
     for i in range(1, 6):
         old.add(i, f"2026-12-08T20:{i:02d}:00+00:00", "Code", "a.py", f"旧库第 {i} 帧")
     old.add_event("2026-12-08T20:05:00+00:00", "click")
     old.broken = {"/frames/2/context"}
-    sync(old.client(), env.w, {})
-    new = FakeScreenpipe()
-    assert sync(new.client(), env.w, saved_cursor(env)) == saved_cursor(env)       # 新库还是空的：先不动
-    new.add(1, "2026-12-08T22:00:00+00:00", "Code", "a.py", "新库第 1 帧")
-    new.add_event("2026-12-08T22:00:01+00:00", "click")
-    assert at(sync(new.client(), env.w, saved_cursor(env)), frame_id=1, elements_frame_id=1, ui_event_id=1)
-    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.ui_event'") == 2 and stuck(env) == []
+    for i in range(1, 9):
+        new.add(i, f"2026-12-09T20:{i:02d}:00+00:00", "Code", "a.py", f"新库第 {i} 帧")
+        new.add_event(f"2026-12-09T20:{i:02d}:00+00:00", "click")
+    assert at(new_library(env, old, new), frame_id=8, elements_frame_id=8, ui_event_id=8)
+    assert at(saved_cursor(env), frame_id=8, elements_frame_id=8, ui_event_id=8) and saved_cursor(env)["library"] == new.born
+    texts = [r["payload"]["text"] for r in records(env, "screen.frame")]
+    assert [t for t in texts if "新库" in t] == [f"新库第 {i} 帧" for i in range(1, 9)]
+    assert len(records(env, "screen.ui_event")) == 9 and stuck(env) == [] and "换了" in caplog.text
+
+
+def test_new_library_where_only_one_table_is_behind(env, no_jpeg_copies):
+    """新库的帧已经超过书签，界面事件的编号还比书签小：每张表都从头搬。"""
+    old, new = FakeScreenpipe(), FakeScreenpipe(born="2026-12-09T20:00:00+00:00")
+    old.add(1, "2026-12-08T20:01:00+00:00", "Code", "a.py", "旧")
+    for i in range(50):
+        old.add_event(f"2026-12-08T20:05:{i:02d}+00:00", "click")
+    for i in range(1, 4):
+        new.add(i, f"2026-12-09T20:{i:02d}:00+00:00", "Code", "a.py", f"新库第 {i} 帧")
+    for i in range(20):
+        new.add_event(f"2026-12-09T20:05:{i:02d}+00:00", "click")
+    assert at(new_library(env, old, new), frame_id=3, elements_frame_id=3, ui_event_id=20)
+    assert len(records(env, "screen.frame")) == 4 and len(records(env, "screen.ui_event")) == 70
+
+
+def test_new_library_reuses_segment_numbers(env, no_jpeg_copies):
+    """新旧两个库都有第 1 段 MP4，画面大小不一样：宽高从新的那一段读。"""
+    old, new = FakeScreenpipe(), FakeScreenpipe(born="2026-12-09T20:00:00+00:00")
+    old.add(1, "2026-12-08T20:01:00+00:00", "Code", "a.py", "旧")
+    new.add(1, "2026-12-09T20:01:00+00:00", "Code", "a.py", "新")
+    for sp in (old, new):
+        sp.compact([1])
+    (path,) = new.db.execute("SELECT file_path FROM video_chunks").fetchone()
+    new.files[path] = ffmpeg(["-f", "lavfi", "-i", "color=c=red:s=128x96", "-frames:v", "1", "-vcodec", "libx264",
+                              "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"])
+    now = {"sp": old}                                  # 常驻的搬运器一直用同一个连接
+    client = httpx.Client(base_url="http://127.0.0.1:3030", headers={"Authorization": "Bearer sp-token"},
+                          transport=httpx.MockTransport(lambda r: now["sp"].handle(r)))
+    sync(client, env.w, {})
+    now["sp"] = new
+    sync(client, env.w, saved_cursor(env))
+    assert [(r["payload"]["text"], r["payload"]["width"]) for r in records(env, "screen.frame")] == [("旧", 64), ("新", 128)]
+
+
+def test_bookmark_from_before_libraries_were_noted(env, no_jpeg_copies):
+    """书签里还没记是哪个库的：记下现在这个，马上存；不从头搬。"""
+    sp = FakeScreenpipe()
+    for i in (1, 2, 3):
+        sp.add(i, f"2026-12-08T20:{i:02d}:00+00:00", "Code", "a.py", f"第 {i} 帧")
+    env.w.upload([], {}, cursors={SOURCE: {k: 3 if "frame" in k else 0 for k in CURSOR}})
+    sync(sp.client(), env.w, saved_cursor(env))
+    assert saved_cursor(env)["library"] == sp.born and records(env, "screen.frame") == []
+    sp.add(4, "2026-12-08T20:04:00+00:00", "Code", "a.py", "第 4 帧")
+    sync(sp.client(), env.w, saved_cursor(env))
+    assert set(frame_seqs(env)) == {4}
+
+
+def test_newest_rows_deleted_is_not_a_new_library(env, no_jpeg_copies, caplog):
+    """用户按时间删掉了最近的一段：最大的编号比书签小，库没换，不从头搬。编号不会重用，新来的照搬。"""
+    sp = FakeScreenpipe()
+    for i in range(1, 6):
+        sp.add(i, f"2026-12-08T20:{i:02d}:00+00:00", "Code", "a.py", f"第 {i} 帧")
+    sync(sp.client(), env.w, {})
+    sp.db.execute("DELETE FROM frames WHERE id > 2")
+    sp.asked.clear()
+    assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=5, elements_frame_id=5)
+    assert not [p for p in sp.asked if p.startswith("/frames")] and "从头" not in caplog.text
+    sp.add(6, "2026-12-08T20:06:00+00:00", "Code", "a.py", "第 6 帧")
+    assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=6, elements_frame_id=6)
+
+
+@pytest.mark.parametrize("broken", ["DELETE FROM _sqlx_migrations", "DROP TABLE _sqlx_migrations"])
+def test_library_that_cannot_be_told_moves_nothing(env, no_jpeg_copies, monkeypatch, caplog, broken):
+    """问不出是哪个库：这一轮不搬、不猜，循环不停；问得出了从原来的书签接着搬。"""
+    sp = FakeScreenpipe()
+    sp.add(1, "2026-12-08T20:01:00+00:00", "Code", "a.py", "第 1 帧")
+    sync(sp.client(), env.w, {})
+    sp.add(2, "2026-12-08T20:02:00+00:00", "Code", "a.py", "第 2 帧")
+    sp.db.execute(broken)
+
+    def back():
+        assert set(frame_seqs(env)) == {1} and "哪天建的" in caplog.text
+        sp.db.execute("CREATE TABLE IF NOT EXISTS _sqlx_migrations (version INTEGER PRIMARY KEY, installed_on TIMESTAMP)")
+        sp.db.execute("INSERT INTO _sqlx_migrations VALUES (1, ?)", (sp.born,))
+    loop(monkeypatch, sp.client(), env.w, lambda: None, back)
+    assert at(saved_cursor(env), frame_id=2, elements_frame_id=2) and set(frame_seqs(env)) == {1, 2}
 
 
 # ───────────── 常驻的循环 ─────────────

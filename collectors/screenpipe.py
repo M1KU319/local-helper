@@ -10,7 +10,7 @@
   LOCAL_HELPER_DSN                       只有对账用：直接读总账
 
 截图、识别文字、读界面、解析对话、压 MP4 全是 Screenpipe 做的。这里只读它的库（/raw_sql，只发 SELECT），
-每张表各记各的进度（书签里的一项，由服务器保管，和那批记录同时生效），只走到有着落的地方：取不到、总账不收的那一行，
+每张表各记各的进度（书签里的一项，由服务器保管，和那批记录同时生效；它换了库就从头搬），只走到有着落的地方：取不到、总账不收的那一行，
 书签停在它前面，后面的照搬，每一轮再试它，`local-helper status` 里 mac:screen 的 stuck 看得见（做法见 drain.py）。
 格式见 docs/protocol.md、docs/screen-capture.md：
   frames          → screen.frame：新帧马上搬（App、窗口、网址、字、截图宽高，不带图）；
@@ -524,18 +524,36 @@ def fit(moved: Moved) -> Moved:
     return recs, blobs
 
 
+def alive(sp: httpx.Client) -> None:
+    """Screenpipe 还在，令牌也对；不然抛错。"""
+    raw_sql(sp, "SELECT 1 AS ok LIMIT 1")
+
+
+def library(sp: httpx.Client) -> str:
+    """Screenpipe 现在用的库是哪天建的：换了库就不一样。光看编号认不出来：新库也从 1 数起，数过书签就和没换一样；
+    没换的库，最新的几行删掉以后，最大的编号也会比书签小。"""
+    try:
+        born = raw_sql(sp, "SELECT min(installed_on) AS born FROM _sqlx_migrations LIMIT 1")[0]["born"]
+    except httpx.HTTPStatusError as e:
+        alive(sp)
+        raise NotNow(f"问不出 Screenpipe 的库是哪天建的：{said(e)}") from None
+    if not born:
+        raise NotNow("问不出 Screenpipe 的库是哪天建的：它的升级记录是空的")
+    return born
+
+
 def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
-    """把每张表书签之后的行全部搬完，返回新书签：每张表搬到 Screenpipe 的第几行（CURSOR）；有没搬成的行，
-    另有 late：{表的 key: {ahead, stuck}}（drain.py 的 Mark）。一张表搬不动，别的照搬。"""
-    cursor = {k: cursor.get(k, 0) for k in CURSOR} | {k: v for k, v in cursor.items() if k == "late"}
-
-    def alive() -> None:
-        raw_sql(sp, "SELECT 1 AS ok LIMIT 1")
-
-    newest = raw_sql(sp, "SELECT max(id) AS id FROM frames LIMIT 1")[0]["id"]
-    if newest and newest < Mark.load(cursor["frame_id"], cursor.get("late", {}).get("frame_id", {})).ahead:
-        log.warning("Screenpipe 的库是新建的（最新一帧是第 %d 帧，书签在第 %d 帧）：每张表从头搬", newest, cursor["frame_id"])
-        cursor = dict.fromkeys(CURSOR, 0)
+    """把每张表书签之后的行全部搬完，返回新书签：每张表搬到 Screenpipe 的第几行（CURSOR）；library 是哪个库的第几行；
+    有没搬成的行，另有 late：{表的 key: {ahead, stuck}}（drain.py 的 Mark）。一张表搬不动，别的照搬。"""
+    born = library(sp)
+    if cursor.get("library") != born:
+        if "library" in cursor:
+            log.warning("Screenpipe 换了一个库（%s 建的，以前那个是 %s）：每张表从头搬", born, cursor["library"])
+            cursor = {}
+            mp4_size.cache_clear()              # 段的编号也从头数
+        cursor = {**cursor, "library": born}
+        client.upload([], {}, cursors={SOURCE: cursor})
+    cursor = {k: 0 for k in CURSOR} | cursor
 
     def move(t: Table) -> None:
         def after(n: int) -> dict[int, dict]:
@@ -561,13 +579,14 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
             return new
 
         drain(Mark.load(cursor[t.key], cursor.get("late", {}).get(t.key, {})), what=t.key, after=after, again=again,
-              take=lambda rows: {i: fit(m) for i, m in t.build(sp, list(rows.values())).items()}, upload=upload, alive=alive)
+              take=lambda rows: {i: fit(m) for i, m in t.build(sp, list(rows.values())).items()}, upload=upload,
+              alive=lambda: alive(sp))
 
     for t in TABLES:
         try:
             move(t)
         except Exception as e:  # noqa: BLE001
-            alive()                         # 哪一头断了、令牌不对：由这两句抛出去，这一轮到此为止
+            alive(sp)                       # 哪一头断了、令牌不对：由这两句抛出去，这一轮到此为止
             client.exchange([SOURCE])
             log.warning("%s 这一轮没搬完，书签没动，下一轮再来：%s", t.what, said(e))
     return cursor
@@ -579,9 +598,9 @@ def run(sp: httpx.Client, client: Client) -> None:
             saved = (client.exchange([SOURCE])["sources"][SOURCE] or {}).get("cursor") or {}
             sync(sp, client, saved)
         except Exception as e:  # noqa: BLE001
-            if not temporary(e):
+            if not (temporary(e) or isinstance(e, NotNow)):
                 raise
-            log.warning("连不上 Screenpipe 或服务器，稍后从原来的书签再来：%s", said(e))
+            log.warning("这一轮没搬，稍后从原来的书签再来：%s", said(e))
         time.sleep(POLL_SECONDS)
 
 
