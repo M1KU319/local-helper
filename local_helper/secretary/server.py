@@ -73,7 +73,7 @@ WINDOW = 60            # created 和入口的时间最多差几秒
 PACE = 0.25            # 每 250 毫秒最多写一块
 PING = 15.0            # 15 秒没有别的事件就发一个 ping
 KEEP = 600.0           # 一轮结束后事件在内存里留 10 分钟
-SEEN = 180             # 防重放表只留 180 秒
+SEEN = 2 * WINDOW      # 防重放表留多久：设备的钟快到头（+WINDOW）的请求，过这么久才出时间窗；再晚来的由时间差挡（outer 第 8 步）
 WRONG_CODES = 5        # 配对码错几次就作废所有没用的码
 MAX_TEXT = 20_000
 MAX_RUNNING = 4        # 同时在跑的轮次最多几轮：本地模型一次只跑一个请求，多了只是花云端的钱
@@ -125,21 +125,24 @@ class Api(Exception):
         self.status, self.body = status, {"error": error, "detail": detail, **extra}
 
 
+class Listener:
+    """一个正在办的请求，从验过签名到答完。流式回答、接着收、长轮询在等的时候，有新东西、断了、吊销了都会叫醒它。
+    吊销了（revoked）：它的回答不再发（Reply.write）。poll：在长轮询，来了新记录就叫醒。"""
+
+    def __init__(self):
+        self.device_id: str | None = None
+        self.poll = False
+        self.wake = asyncio.Event()
+        self.gone = self.revoked = False
+
+
 @dataclass
 class Caller:
     keyid: str                  # 设备编号；配对请求是 pair
     platform: str | None        # ios / macos；配对请求是 None
     base: str                   # 签名底稿：配对请求在第 9 步用请求里的 sign_pub 验
     sig: bytes
-
-
-class Listener:
-    """一条开着的连接（流式回答、接着收、长轮询）。有新东西、断了、吊销了都会叫醒它。"""
-
-    def __init__(self, device_id: str, poll: bool):
-        self.device_id, self.poll = device_id, poll
-        self.wake = asyncio.Event()
-        self.gone = self.revoked = False
+    lis: Listener
 
 
 class Run:
@@ -188,10 +191,11 @@ class Run:
 
 
 class Reply:
-    """加密的回答：nonce ‖ 块 …；每 250 毫秒最多写一次，一块明文最多 16384 字节，最后一块明文为空。"""
+    """加密的回答：nonce ‖ 块 …；每 250 毫秒最多写一次，一块明文最多 16384 字节，最后一块明文为空。
+    设备吊销了就断开，办出来的结果也不给它。"""
 
-    def __init__(self, send, hctx, enc: bytes):
-        self.send = send
+    def __init__(self, send, hctx, enc: bytes, lis: Listener):
+        self.send, self.lis = send, lis
         self.sealer = wire.ResponseSealer(hctx, enc)
         self.started = self.finished = False
         self.last = 0.0
@@ -203,6 +207,8 @@ class Reply:
 
     async def write(self, lines: list[bytes], *, final: bool = False) -> None:
         await self.pace()
+        if self.lis.revoked:
+            return await self.cut()
         out = bytearray()
         if not self.started:
             await self.send({"type": "http.response.start", "status": 200, "headers": HEADERS})
@@ -425,14 +431,21 @@ class Entrance:
     # ───────────── 外层（第 1.6 节第 1–9 步）─────────────
 
     async def http(self, scope, receive, send) -> None:
+        lis = Listener()
+        try:
+            await self.request(scope, receive, send, lis)
+        finally:
+            self.listeners[lis.device_id].discard(lis)
+
+    async def request(self, scope, receive, send, lis: Listener) -> None:
         t0 = time.monotonic()
         try:
-            caller, plaintext, hctx, enc = await self.outer(scope, receive)
+            caller, plaintext, hctx, enc = await self.outer(scope, receive, lis)
         except Outer as e:
             await plain(send, e.status, e.problem)
             log.info("外层 %d：%s", e.status, e)
             return
-        reply, what = Reply(send, hctx, enc), "（信封不对）"
+        reply, what = Reply(send, hctx, enc, lis), "（信封不对）"
         try:
             env = _envelope(plaintext)
             what = f"{env['method']} {env['path']}"
@@ -447,8 +460,10 @@ class Entrance:
                 await reply.answer(500, {"error": "internal", "detail": "入口出错，原因在 data/logs/secretary.log"})
         log.info("%s %s → %s，%d 毫秒", caller.keyid, what, reply.status or "客户端先断开了", (time.monotonic() - t0) * 1000)
 
-    async def outer(self, scope, receive) -> tuple[Caller, bytes, object, bytes]:
-        """第 1–9 步。返回（调用方，解开的明文，HPKE 上下文，enc）；不过就抛 Outer。"""
+    async def outer(self, scope, receive, lis: Listener) -> tuple[Caller, bytes, object, bytes]:
+        """第 1–9 步。返回（调用方，解开的明文，HPKE 上下文，enc）；不过就抛 Outer。
+        正文可以拖着不发完，所以时间差、设备吊销没有，收全了再查一次（第 8 步）；连接在那以前就登记（lis）：查过以后才吊销的，
+        cut_revoked 一定找得到它。"""
         if scope["method"] != "POST" or scope["path"] != "/lh":
             raise Outer(404, f"{scope['method']} {scope['path']}")
         hs: dict[bytes, list[bytes]] = {}
@@ -479,6 +494,8 @@ class Entrance:
                 wire.verify(bytes(device["sign_pub"]), base, sig)
             except InvalidSignature:
                 raise Outer(401, f"签名不对：{keyid}") from None
+        lis.device_id = keyid
+        self.listeners[keyid].add(lis)
         body = await read_body(receive)                                                 # 6
         if body is None:
             raise Outer(413, "正文超过 1 MiB")
@@ -491,29 +508,47 @@ class Entrance:
         key = self.keys.gateway(key_id)
         if ids != wire.LH1 or key is None:
             raise Outer(400, f"钥匙 {key_id} 不在用，或算法不对", "ohttp-key")
-        if not await asyncio.to_thread(self._fresh, hashlib.sha256(body[7:72]).digest()):  # 8
-            raise Outer(401, f"重放：{keyid}")
+        self._in_time(created)                                                          # 8
+        if why := await asyncio.to_thread(self._admit, keyid, hashlib.sha256(body[7:72]).digest()):
+            raise Outer(401, f"{why}：{keyid}")
+        self._in_time(created)      # 记下以前等过数据库：上一次的那一行可能刚过期删了
         try:                                                                            # 9
             plaintext, hctx, enc = wire.open_request(body, KEMKey.from_pyca_cryptography_key(key.sk))
         except (wire.Open, ValueError, IndexError):
             raise Outer(400, "解不开") from None
-        return Caller(keyid, device.get("platform"), base, sig), plaintext, hctx, enc
+        return Caller(keyid, device.get("platform"), base, sig, lis), plaintext, hctx, enc
+
+    def _in_time(self, created: int) -> None:
+        """头来的时候在时间窗里，正文收全时已经过了。不回 #date：设备的钟没有不对。"""
+        if abs(created - self.clock()) > WINDOW:
+            raise Outer(408, "正文收得太慢，过了时间窗")
 
     def _known(self, keyid: str) -> dict | None:
         with self.pool.connection() as conn:
-            if keyid == "pair":
-                ok = conn.execute("SELECT 1 FROM pair_codes WHERE used_at IS NULL AND expires_at > now()"
-                                  " AND 'chat' = ANY(scopes) LIMIT 1").fetchone()
-                return {} if ok else None
-            return conn.execute("SELECT platform, sign_pub FROM devices WHERE device_id = %s AND revoked_at IS NULL"
-                                " AND sign_pub IS NOT NULL", (keyid,)).fetchone()
+            return self._device(conn, keyid)
 
-    def _fresh(self, enc_sha: bytes) -> bool:
-        """没见过就记下（INSERT … ON CONFLICT DO NOTHING，同时到的两份也只有一份插得进去）。"""
+    @staticmethod
+    def _device(conn, keyid: str) -> dict | None:
+        """配好的、没吊销的设备；配对请求：有没有能用的配对码。没有就是 None。"""
+        if keyid == "pair":
+            ok = conn.execute("SELECT 1 FROM pair_codes WHERE used_at IS NULL AND expires_at > now()"
+                              " AND 'chat' = ANY(scopes) LIMIT 1").fetchone()
+            return {} if ok else None
+        return conn.execute("SELECT platform, sign_pub FROM devices WHERE device_id = %s AND revoked_at IS NULL"
+                            " AND sign_pub IS NOT NULL", (keyid,)).fetchone()
+
+    def _admit(self, keyid: str, enc_sha: bytes) -> str | None:
+        """设备还在、没见过这个请求：记下，返回 None；不然返回为什么不收。记的是入口的钟，和时间差用同一个。
+        INSERT … ON CONFLICT DO NOTHING：同时到的两份也只有一份插得进去。"""
+        now = self.clock()
         with self.pool.connection() as conn, conn.transaction():
-            conn.execute("DELETE FROM seen_requests WHERE seen_at < now() - make_interval(secs => %s)", (SEEN,))
-            return conn.execute("INSERT INTO seen_requests (enc_sha256) VALUES (%s) ON CONFLICT DO NOTHING",
-                                (enc_sha,)).rowcount == 1
+            if self._device(conn, keyid) is None:
+                return "正文收全以前吊销了，或配对码用掉了"
+            conn.execute("DELETE FROM seen_requests WHERE seen_at < to_timestamp(%s)", (now - SEEN,))
+            if not conn.execute("INSERT INTO seen_requests (enc_sha256, seen_at) VALUES (%s, to_timestamp(%s)) ON CONFLICT DO NOTHING",
+                                (enc_sha, now)).rowcount:
+                return "重放"
+        return None
 
     # ───────────── 里面（第 9、10 步和第 3 节）─────────────
 
@@ -625,7 +660,7 @@ class Entrance:
         if not (isinstance(after, str) and re.fullmatch(r"0|[1-9][0-9]{0,17}", after)
                 and _int(limit, 1, 1000) and _int(wait, 0, 50)):
             raise Api(400, "bad_request", 'after 是上次回答的 cursor（十进制字符串，第一次写 "0"）；limit 1–1000；wait 0–50')
-        async with self.listening(caller.keyid, receive, poll=True) as lis:
+        async with self.listening(caller, receive, poll=True) as lis:
             deadline = time.monotonic() + wait
             while True:
                 lis.wake.clear()
@@ -804,7 +839,7 @@ class Entrance:
             reply.status = 200
             await reply.write([wire.line({"status": 200}), *map(wire.line, evs)], final=True)
             return
-        async with self.listening(caller.keyid, receive) as lis:
+        async with self.listening(caller, receive) as lis:
             run.listeners.add(lis)
             try:
                 sent, first = after, True
@@ -1513,7 +1548,7 @@ class Entrance:
                     if lis.poll:
                         lis.wake.set()
         elif payload == "revoke":
-            self.spawn(self.cut_revoked())
+            self.spawn(self.forever("断开吊销的设备", self.cut_revoked()))      # 查不成就退出：连接全断
         elif payload == "keys":
             self.keys.load()
             log.info("重新读了钥匙：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
@@ -1525,25 +1560,25 @@ class Entrance:
                                         "这是一条测试推送。"))
 
     async def cut_revoked(self) -> None:
-        """吊销立刻生效：这台设备开着的连接（长轮询、流式回答、接着收）马上断；它传到一半的、传完还没有记录引用的文件删掉。"""
+        """吊销立刻生效：这台设备开着的连接（长轮询、流式回答、接着收）马上断，办到一半的请求不给它回答；它传到一半的、
+        传完还没有记录引用的文件删掉。"""
         self.spawn(asyncio.to_thread(uploads.gc, self.pool, self.ctx.blobs))
-        open_ = [d for d, ls in self.listeners.items() if ls]
-
-        def revoked() -> list[str]:
-            with self.pool.connection() as conn:
-                return [r["device_id"] for r in conn.execute(
-                    "SELECT device_id FROM devices WHERE device_id = ANY(%s) AND revoked_at IS NOT NULL", (open_,))]
-        for d in await asyncio.to_thread(revoked):
+        for d in await asyncio.to_thread(self._revoked, [d for d, ls in self.listeners.items() if ls]):
             for lis in self.listeners[d]:
                 lis.revoked = True
                 lis.wake.set()
             log.info("吊销：断开了 %s 的 %d 条连接", d, len(self.listeners[d]))
 
+    def _revoked(self, device_ids: list[str]) -> list[str]:
+        with self.pool.connection() as conn:
+            return [r["device_id"] for r in conn.execute(
+                "SELECT device_id FROM devices WHERE device_id = ANY(%s) AND revoked_at IS NOT NULL", (device_ids,))]
+
     @asynccontextmanager
-    async def listening(self, device_id: str, receive, *, poll: bool = False):
-        """登记一条开着的连接；另起一个任务等 App 断开。"""
-        lis = Listener(device_id, poll)
-        self.listeners[device_id].add(lis)
+    async def listening(self, caller: Caller, receive, *, poll: bool = False):
+        """要等着的请求：另起一个任务等 App 断开；poll：来了新记录也叫醒它。"""
+        lis = caller.lis
+        lis.poll = poll
 
         async def watch() -> None:
             while (await receive())["type"] != "http.disconnect":
@@ -1555,7 +1590,6 @@ class Entrance:
             yield lis
         finally:
             task.cancel()
-            self.listeners[device_id].discard(lis)
 
 
 def create_app() -> Entrance:

@@ -215,6 +215,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                         raise HTTPException(413, "文件太大")
                     digest.update(chunk)
                     f.write(chunk)
+            await run_in_threadpool(need("write"), request)      # 正文可以传很久：收完再查一次令牌
             await run_in_threadpool(_keep, sha, tmp, size, request.headers.get("content-type"), digest.hexdigest())
             tmp = ""
         except HashMismatch as e:
@@ -240,6 +241,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         if actual != sha:
             return JSONResponse(status_code=422, content={
                 "error": "hash_mismatch", "expected": sha, "actual": actual})
+        await run_in_threadpool(need("write"), request)
         try:
             return await run_in_threadpool(_append, c.device_id, sha, raw)
         except ingest.MissingBlobs as e:

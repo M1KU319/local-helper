@@ -35,7 +35,7 @@ from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_S
 from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
-from local_helper.secretary.server import ROUTES, Entrance, Reply
+from local_helper.secretary.server import ROUTES, Entrance, Listener, Reply
 from local_helper.vision import THINK_TOKENS, Vision
 
 CLOUD_MODEL, CLOUD_KEY = "gemini-4-carbon", "test-key-not-real"
@@ -425,7 +425,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
 
         async def receive():
             return sent.pop(0)
-        caller, plaintext, hctx, enc = asyncio.run(app.outer(scope, receive))
+        caller, plaintext, hctx, enc = asyncio.run(app.outer(scope, receive, Listener()))
         assert caller.keyid == keyid and plaintext == bytes.fromhex(req["plaintext"])
         assert json.loads(plaintext) == json.loads(req["envelope"])
         if "export_secret" in req:
