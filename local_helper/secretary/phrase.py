@@ -1233,14 +1233,17 @@ class Talk:
             a, n = i + 1, n + (c in STOPS and c != "")
         self.last = [b for _, b, _ in self.parts]
         self.heads: set[int] = set()
+        self.alone: set[int] = set()
         self._lead(rows)
 
     def _lead(self, rows: list[tuple[int, bool]]) -> None:
         """打头的一句只说了哪天、有几件事、要做什么（「后天要办四件事：」「周六的安排」「明天」单独一行）：那天（heads：那个词在哪儿）管后面每一件，
-        那几句当成和它同一句。写在同一行的，管到那几件说完（句号、换行）；自己占一行的，管下面一行一行，到又说了哪天、空了一行为止。"""
+        那几句当成和它同一句。写在同一行的，管到那几件说完（句号、换行）；自己占一行的，管下面一行一行，到又说了哪天、空了一行为止。
+        只说了哪天、看不出是不是打头的（「什么时候交？明天。」「明天吧。」）：记进 alone，后面的一句只说了几点的，由 asked.following 去问。"""
         for w in [w for w in self.ws if w.kind in "DS"]:
             p = self.part(w.a)
             a, b, n = self.parts[p]
+            first = next(i for i, c in enumerate(self.parts) if c[2] == n)      # 这一句（到句号）从哪一小句起
             if any(o is not w and o.kind in TIME for k in self.inside(a, b) for o in [self.ws[k]]) or _HEAD.sub("", self.t[a:w.a] + self.t[w.b:b]):
                 continue
             q = p                                             # 打头的话说到哪一小句：「明天要做的，记得提醒我：」
@@ -1248,7 +1251,8 @@ class Talk:
                 q += 1
             alone = any(self.parts[q][1] < r <= self.parts[q][1] + 2 for r, _ in rows)
             if not (_COUNT.search(self.t[a:self.parts[q][1]]) or alone or self.ends[q][1] in (":", "：")
-                    or self.t[a:b] == w.said and self.ends[p][1] in ("。", "!", "！") and not (p and self.ends[p - 1][1] in ("?", "？"))):       # 「明天。九点交表」
+                    or self.t[a:b] == w.said and self.ends[p][1] in ("。", "!", "！") and not (first and self.ends[first - 1][1] in ("?", "？"))):       # 「明天。九点交表」
+                self.alone.add(w.a)
                 continue
             self.heads.add(w.a)
             if alone:
