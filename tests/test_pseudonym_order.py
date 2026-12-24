@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import random
 import re
+import signal
 import time
+from contextlib import contextmanager
 
 import pytest
 
 from local_helper import gateway
-from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, codes_in, key, normalize)
+from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, _only_dates, _syllabled, codes_in,
+                                    key, normalize)
 
 
 def sent(text: str, entries=(), keep=(), listed=(), second=(), others=(), kept=(), pending=(), book: Codebook | None = None,
@@ -651,7 +654,7 @@ LISTED = [
     "老人们的密码\n\n外公\n平板 {v}\n\n外婆\n平板 {w}", "站点|用户|密码|说明\n豆瓣|wu|{v}|\n知乎|wu|{w}|", "USER,PASS\nwu,{v}\nqian,{w}", "标签|归谁|密码|怎么回事\n豆瓣|wu|{v}|没事\n知乎|wu|{w}|老样子", "标签,归谁,密码,怎么回事\n豆瓣,wu,{v},没事\n知乎,wu,{w},老样子",
     "code for the shed: {v}\ncode for the alarm: {w}", "密码——阁楼：{v}，谷仓：{w}",
     # 混着别的行
-    "Our passwords, keep them safe:\nlaptop {v}\nloft {w}\nSettings", "密码\nPassword\n\t密码\n豆瓣\t{v}\n知乎\t{w}", "密码：\n  豆瓣 {v}\n知乎 {w}", "密码\n豆瓣 {v}\n以上都是密码\n知乎 {w}", "密码\nPIN：\n- 豆瓣 {v}\n把密码从 {v} 改成 {w}",
+    "Our passwords, keep them safe:\nlaptop {v}\nloft {w}\nSettings", "密码\nPassword\n\t密码\n豆瓣\t{v}\n知乎\t{w}", "密码：\n  豆瓣 {v}\n知乎 {w}", "密码\n豆瓣 {v}\n以上都是密码\n知乎 {w}", "密码1：{v}\npassword list:\nlaptop={w}\n\n1. loft\t{v}", "密码\nPIN：\n- 豆瓣 {v}\n把密码从 {v} 改成 {w}",
     # 表格
     "| 名称 | 用户 | 密码 |\n|:--|---|---|\n| 豆瓣 | li | {v} |\n| 知乎 | li | {w} |", "网站 | 密码\n豆瓣 | {v}\n知乎 | {w}", "name,url,username,password\ndouban,https://www.example.com,li,{v}\nzhihu,https://www.example.org,li,{w}", "Site\tUser\tPassword\ndouban\tli\t{v}\nzhihu\tli\t{w}",
     "网站   用户名   密码\n豆瓣   li   {v}\n知乎   li   {w}", "网站 密码\n豆瓣 {v}\n知乎 {w}", "渠道,负责人,密码\n公众号,小王,{v}\n视频号,小李,{w}", "| 地方 | 旧密码 | 新密码 |\n|---|---|---|\n| 阁楼 | {v} | {w} |", "| 阁楼密码 | {v} |\n| 地下室 | {w} |", "豆瓣密码\t知乎密码\n{v}\t{w}",
@@ -724,7 +727,8 @@ def test_a_list_already_cut_by_another_rule_is_read_as_a_whole():
     ("密码：\nadmin", "admin"), ("密码：\n路由器 admin\n邮箱 test", "admin test"), ("密码 2025\n门锁 7719", "2025 7719"), ("| 网站 | 密码 | 备注 |\n|---|---|---|\n| 豆瓣 | oak77 | 旧的 elm55 |", "oak77 elm55"), ("| 网站 | 密码 | 上次的 |\n|---|---|---|\n| 豆瓣 | oak | elm55 |", "oak elm55"),
     ("Birch-ab 是密码：\n豆瓣 oak77", "Birch-ab oak77"), ('{"passwords": {"oak77": "laptop"}}', "oak77"), ("密码: {老家: oak77, 公司: elm", "oak77 elm"), ('{"passwords": {"a": "oak77", "b": "el', "oak77 el"), ("WIFI_PASS=oak77\nGUEST=ab,cd;9", "oak77 ab cd;9"),
     ('{"password": "oak", "wifi": "elm", "pin": "ash"}', "oak elm ash"), ("密码：!!##", "!!##"), ("微信密码：oak\n邮箱：elm\n豆瓣：ash tree lane", "oak elm ash"), ("password: oak77\nBack gate - 4417", "oak77 4417"), ("备用 oak-9，密码 elm77", "oak-9 elm77"), ("阁楼密码 oak\n大门：先按 # 再按 7719，别太快", "oak 7719"), ("阁楼密码 oak\n大门按 7719 就开", "oak 7719"),
-    ("wifi 密码：oak\n门禁：上半年是 7719，下半年换成 5530 了", "oak 7719 5530"), ("Wifi password: oak\nGarage: press star, then 7719 and hash", "oak 7719"), ("密码：oak\n保险箱：说明书夹着的那张纸上写着 elm-7719", "oak elm 7719"), ("密码：家里oak，公司elm", "oak elm"),
+    ("wifi 密码：oak\n门禁：上半年是 7719，下半年换成 5530 了", "oak 7719 5530"), ("Wifi password: oak\nGarage: press star, then 7719 and hash", "oak 7719"), ("密码：oak\n保险箱：说明书夹着的那张纸上写着 elm-7719", "oak elm 7719"),
+    ('{"password": "oak", "note": "elm"}', "oak elm"), ('{"password": "oak", "note": "was elm77 before"}', "oak elm77"), ('{"password": "oak", "note": "the backup is elm"}', "oak elm"), ('{"密码": "oak", "备注": "山高水长"}', "oak 山高水长"), ('{"password": "oak", "notes": "old: ash elm"}', "oak ash elm"), ("密码：家里oak，公司elm", "oak elm"),
 ])
 def test_unclear_items_near_a_password_are_deleted(text, private):
     """拆不开、认不出是什么的，整个当值；没有配对的括号、多出来的一列也一样。"""
@@ -736,6 +740,7 @@ def test_unclear_items_near_a_password_are_deleted(text, private):
     '{{"password": "{v}", "port": 8090, "host": "db-01"}}', "{{'password': '{v}', 'is_admin': true, 'retry_2': 30}}", "password={v}; retry_count=3; pool_size=20", "password: {v}, port: 8090, host: db-01", 'const password = "{v}", port = 8090;', '{{"port": 8090, "password": "{v}"}}', '{{"id": "A-1002", "password": "{v}", "created_at": "2026-12-01"}}',
     "password={v} port=8090", '{{"password": "{v}", "api_key": "{v}", "refresh_token": "{v}", "wifi_key": "{v}"}}', "password={v}&port=8090&size=2", '{{"password": "{v}", "guest": true, "door": null}}', '{{"passwords": {{"laptop": "{v}", "loft": ["{v}", null]}}, "timeoutMs": 300}}', '{{\n  "密码": {{\n    "老家": "{v}"\n  }},\n  "port": 8090\n}}', "| 网站 | 密码 |\n|---|---|\n| 豆瓣 | {v} |", "密码：\n- 豆瓣：{v}\n- 知乎：{v}",
     "# 密码\n豆瓣 {v}\n# 待办\n买菜\n浇花", "WiFi 名：BTHub6\n密码：{v}\n水表：厨房水槽下面\n电表：楼道", "wifi: BTHub6, password: {v}", "ssid=BTHub6\npsk={v}", "wifi 密码：{v}\n路由器：在客厅柜子里\n门锁：还没买", "密码：{v}\n登录\n忘记密码？", "[db]\npassword = {v}\ntimeout = 30", "user: moor password: {v}",
+    '{{"password": "{v}", "name": "loft", "note": "call before noon"}}', '{{"密码": "{v}", "备注": "每个月一号要换一次"}}', "password: {v}\ndescription: shared account for the film club",
 ])
 def test_other_fields_next_to_a_password_stay(text):
     """密码旁边认得出的别的项、名称、表格和 JSON 的样子留着：只删值。"""
@@ -992,3 +997,48 @@ def comes_back(p: Pseudonymizer, out: str, text: str) -> bool:
     values = [None if b == SECRET else p.book.get(b) for b in bits[1::2]]
     said = [".*" if c is None else "(?:" + "|".join(re.escape(key(v)) for v in (c["value"], *_aliases(c["category"], c["value"]), *(c["value"].split() if c["category"] == "人物" else ()))) + ")" for c in values]
     return re.fullmatch("".join(x for pair in zip([re.escape(key(b)) for b in bits[::2]], [*said, ""]) for x in pair), key(text)) is not None
+
+
+# ───────────── 一长串也马上有回话 ─────────────
+
+@contextmanager
+def within(seconds: float):
+    """这么久没算完就报错。正则匹配时占着解释器，只有信号打得断。"""
+    def ring(*_):
+        raise AssertionError("算不完")
+    old = signal.signal(signal.SIGALRM, ring)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+@pytest.mark.parametrize("piece", ["1.5~", "12年3月", "23.15~659年47 月-", "0 点 0  "])
+def test_a_long_row_of_dates_and_amounts_is_read_once(piece):
+    """二十来个小数、日期接成一行，末尾一个不认的字：一处有几种切法的，也不把每一种都试一遍（test_every_pattern.py 只管写成式子的）。"""
+    with within(2):
+        assert not _only_dates(piece * 400 + "鬱")
+        assert _only_dates(piece * 400 + "3月")
+
+
+@pytest.mark.parametrize("text", ["密码是," + "嗯" * 60 + "鬱,larch88", "密码," + "嗯啊啊" * 30 + "鬱 larch88", "职业技术" * 60, "明德" + "职业技术" * 60 + "鬱"])
+def test_a_repeated_word_is_read_once(text):
+    """连着几十个「嗯」，连着几十个「职业技术」：整个走一遍发出去以前的几步。"""
+    with within(10):
+        sent(text)
+
+
+@pytest.mark.parametrize("text", ["2026-12-20", "20261220", "3月5日 至 4月2日", "9点 30.5元", "9点30分钟", "2023-2024, 5 Mar 2024", "¥1,234.5", "1,234元~2万", "10:30 AM", "12.5%", "3个月"])
+def test_dates_and_amounts_in_a_row(text):
+    assert _only_dates(text)
+
+
+@pytest.mark.parametrize("text", ["", "2026-12-201", "3万一", "5元旦", "20261220号码", "1.5.2", "12", "3月5日的", "保费 2680 元"])
+def test_not_only_dates_and_amounts(text):
+    assert not _only_dates(text)
+
+
+def test_pinyin_syllables_in_a_row():
+    assert _syllabled("xizhou") and _syllabled("zhuang" * 200) and not _syllabled("zhuang" * 200 + "k") and not _syllabled("k") and not _syllabled("didsbury")

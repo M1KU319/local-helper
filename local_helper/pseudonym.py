@@ -381,7 +381,7 @@ _NOTES = sorted({
     *"软件 工具 网站 品牌 应用 游戏 乐队 歌手 书 电影 店 餐厅 超市 银行 咖啡店 健身房".split(), *"|".join(_BEFORE).split("|"), *(k for k in KIN if not k.isascii()),
     *"friend colleague classmate roommate flatmate neighbour landlord client boss manager doctor dentist teacher tutor cousin school work home mobile".split(),
     "GP", "old", "my", "ex", "from", "at", " ", "-"}, key=len, reverse=True)
-_NOTE = re.compile("(?=.*(?:" + "|".join(x for x in _NOTES if len(x) > 1) + "))(?:" + "|".join(_NOTES) + ")+", re.IGNORECASE)
+_NOTE = re.compile("(?=.*(?:" + "|".join(x for x in _NOTES if len(x) > 1) + "))(?:" + "|".join(sorted(open_names.simplest(_NOTES), key=len, reverse=True)) + ")+", re.IGNORECASE)
 _MARKUP = re.compile(r"\[\[|\]\]|\*\*|==|~~")            # Obsidian 的链接、粗体、高亮、删除线
 
 
@@ -750,7 +750,7 @@ _SECRETS = [(name, re.compile(p)) for name, p in (
      r"|(?:sshpass|mongo[a-z]*|docker login|podman login)[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-p[ =]?|redis-cli[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-a[ ]?|(?:un)?zip[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-P[ ]?)"
      r"(?:\"(?P<v>[^\"\n]+)\"|'(?P<v2>[^'\n]+)'|(?P<v3>(?!-|[0-9]+:[0-9]+(?![0-9A-Za-z]))[^\s\"'`;|&<>)，。；、）]+))"),
     # 拆成两段（换行、空格）的 key：前缀 + 一段，后面跟着带数字的一段
-    ("拆开的 key", _L + _PREFIX + r"[A-Za-z0-9_-]{4,}(?:[ \t]*\n?[ \t]*(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,})+"),
+    ("拆开的 key", _L + _PREFIX + r"[A-Za-z0-9_-]{4}(?:[A-Za-z0-9_-]*+(?:(?:[ \t]++\n?|\n)[ \t]*+(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,}+)++|(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,}+)"),
     ("Bearer 令牌", r"(?i:bearer)[ \t]*:?[ \t]+(?P<v>[A-Za-z0-9._~+/=-]{12,})"),
     ("Basic 认证", r"(?i:basic)[ \t]+(?P<v>(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/]{12,}={0,2})"),
 )]
@@ -781,7 +781,7 @@ _PW_TIED = re.compile(f"(?:{_PW_TIE.pattern})$")
 # 后面的分句里的值（_pw_after）。分句的开头是一串，前面最多是这些连着的词：「就是」「新的是」「改成」「or」「new one」
 _PW_JOIN = (r"(?:(?i:(?:(?:or|and|now|new|old|other|one|the|an?|no|nope|not|wait|sorry|actually|maybe|probably|perhaps|possibly|previously|formerly|i\.e\.?|e\.g\.?|aka|meaning|namely|then|also|just|like|say|so|well|ok|okay|oh|u[mh]+|hm+"
             r"|yes|yeah|ah|second|backup|spare|currently|correction|try|use|type|enter|press|dial|it's|it|its|that's|that|is|was|be|to|changed|set|reset|updated|switched|i|we|think|believe|guess)(?![A-Za-z]),?[ ]?){1,6})"
-            r"|(?:(?:也就|就|即|便|或者?|要不|要么|不然|还有|另外一?个?|另一个|以及|然后|后来|现在|目前|原来|原先|之前|以前|本来|应该|可能|大概|好像|估计|似乎|不对|不|对了?|哦|噢|嗯+|呃|额|啊|诶|喏|才|又|再|已经?|刚刚?|刚才"
+            r"|(?:(?:也就|就|即|便|或者?|要不|要么|不然|还有|另外一?个?|另一个|以及|然后|后来|现在|目前|原来|原先|之前|以前|本来|应该|可能|大概|好像|估计|似乎|不对|不|对了?|哦|噢|嗯++|呃|额|啊|诶|喏|才|又|再|已经?|刚刚?|刚才"
             r"|(?:新|旧|老|备用|第[一二三两]|前一|后一|上一|别)的?(?:那?个)?|真正?的|比如说?|例如|像|完整的?|具体|记住|记得|记着|记一下|注意|等于|我们?|你|他|她|它"
             r"|改|换|设|变|重置|写|填|输入?|按|敲|试|念|读|叫|说|是|为|成|作)(?:了|过|着|回|一下|的)?[ ]?){0,6})")
 _PW_LEAD = r"[ ]?[:=]?[ ]?[\"'“‘「『(\[]*"
@@ -791,7 +791,7 @@ _PW_SAID = re.compile(rf"(?:{_PW_TIE.pattern}|(?:说|写|贴|标|印|刻|记|用
 # 密码那个分句里没有值的，紧跟着的一个分句前面还可以有两三个别的字：「密码？前台说的 4821」
 _PW_NEAR = re.compile(rf"[ ]?(?:[一-鿿]{{0,4}}(?:是|为|叫|成|的|按|输|填|用|敲|试|说)|(?i:(?:[a-z']+[ ]){{0,3}}(?:it's|is|was|in|use|try|type|enter|press|dial|with))(?![A-Za-z]))?{_PW_LEAD}(?P<han>[一-鿿]{{0,3}})(?=[^\s一-鿿、。])")
 # 换个说法再说一遍、说新的那一个：后面只有字母的一个词也是值（「就是 larch」「新的是 birch」）
-_PW_SAME = re.compile(r"[ ]*(?:(?:也?就是|即|(?:我|后来|现在|刚|刚刚|已经|昨天|今天|又)*(?:改|换|设|变)(?:成|为|回)了?|(?:新|旧|老|原来|以前|之前|现在|备用|另一个)的?(?:那个)?[是叫为]|或者?是?)[ ]?[\"'“‘「]?(?=[A-Za-z])"
+_PW_SAME = re.compile(r"[ ]*(?:(?:也?就是|即|(?:我|后来|现在|刚|已经|昨天|今天|又)*(?:改|换|设|变)(?:成|为|回)了?|(?:新|旧|老|原来|以前|之前|现在|备用|另一个)的?(?:那个)?[是叫为]|或者?是?)[ ]?[\"'“‘「]?(?=[A-Za-z])"
                       r"|(?i:(?:the[ ])?(?:new|old|other|backup)[ ]one(?:[ ]is|[ ]was|'s|:)[ ][\"'“‘]?)(?=[A-Za-z]+[\"'”’]?[ ]*(?:$|[,;.!?\n])))")
 _PW_NEW = re.compile(r"[ ]*(?:这回|这次|现在)?(?:新|旧|老)(?:的|密码)?[是叫][ ]?[\"“‘「『]?(?=[一-鿿])|[ ]*(?:这回|这次|现在|新的?|旧的?)*(?:是|叫|改成|换成)[ ]?[\"“‘「『](?=[一-鿿])")          # 「新的叫春江花月」「这回是「春江花月」」
 _PW_RENEWED = re.compile(r"(?:就是|即|(?:改|换|设|变)(?:成|为|回)了?|[新旧老](?:的|密码)?[是叫])[ ]?[\"“‘「『]?$")          # 「新的是 08:21」：紧跟着的单独一个时间也是值
@@ -800,11 +800,11 @@ _PW_MOOD = re.compile(r"[\"'”’」)]?(?:[ .~]|么|嘛|吗|呢|的话|啊|呀|
 _PW_MANY = re.compile(r"[ ]?(?:一共|总共|现在|我)?(?:有|分|是|存了?)(?:成|了|为)?[两俩三四几2-4][个串组条段套]?(?:了|呢|的)?")          # 「密码有两个，一个 …，一个 …」
 _PW_DOES = re.compile(r"改|换|忘|输|填|设(?!备)|重置|找|问|给|发|记|查|看|试|加(?!密)|要|想|需|没|不|别|存|丢|告诉|更新|创建|生成|猜|请|帮|说|有|怎|什么|啥|哪|为|传|放|弄|搞|带|读|抄|进|泄|分享|共享|同步|备份|管|(?i:(?<![A-Za-z])(?:chang(?:e|ed|ing)|(?:re)?set(?:ting)?|forg[eo]t(?:ten)?|updat(?:e|ed|ing)|enter(?:ed)?|typed?"
                       r"|sen[dt]|shared?|stored?|saved?|used?|using|needs?|needed|los[et]|remember|check(?:ed)?|ma[dk]e|created?|add(?:ed)?|g[ai]ve|wants?|tr(?:y|ied)|asks?|asked|tell|told|has|have|had|no|not)(?![A-Za-z]))")
-_PW_FILLER = re.compile(r"[ ]*(?:嗯+|呃+|额+|啊+|哦+|噢|诶|那个|这个|等等|等一下|等下|稍等|(?:你?让|容)?我(?:想想|看看|找找|查查|想一下|看一下|找一下|查一下|记得)|(?i:h+m+|u[mh]+|well|so|ok|okay|let me (?:see|think|check)|hang on|one sec(?:ond)?|wait))*[ .~]*")
+_PW_FILLER = re.compile(r"[ ]*(?:嗯|呃|额|啊|哦|噢|诶|那个|这个|等等|等一下|等下|稍等|(?:你?让|容)?我(?:想想|看看|找找|查查|想一下|看一下|找一下|查一下|记得)|(?i:h+m+|u(?:[mh]+(?=hang on)|[mh]++)|well|so|ok|okay|let me (?:see|think|check)|hang on|one sec(?:ond)?|wait))*[ .~]*")
 _PW_STEP = re.compile(r"[0-9]{1,2}[.、)](?![0-9])")          # 「怎么改密码？1. 打开设置」
 _PW_MARK = re.compile(r"[:=]|[-=]+>|→")          # 后面一整段就是值
 _PW_DASH = re.compile(r"[–—]+|-+(?=[ ])")
-_PW_NEXT = re.compile(r"[ ]*[-–—·/.、|&+,]?[ ]*(?=[^\s一-鿿、。]*\d)")          # 一组一组的（「4 8 2 1」「8888-6666」「4、8、2、1」）是一个值
+_PW_NEXT = re.compile(r"[ ]*+(?:[-–—·/.、|&+,][ ]*+)?(?=[^\s一-鿿、。]*\d)")          # 一组一组的（「4 8 2 1」「8888-6666」「4、8、2、1」）是一个值
 _PW_CLOSE = {"(": ")", "[": "]", "【": "】", "「": "」", "『": "』", "“": "”", "‘": "’", '"': '"', "'": "'", "`": "`"}
 _PW_GAP = "、。「」『』《》【】〈〉“”‘’…·→–—"          # 和空白、汉字一样，把一串字隔开
 _PW_HAN_NUMBER = re.compile("[〇零一二三四五六七八九幺两]{3,}(?![〇零一二三四五六七八九幺两年])")
@@ -859,7 +859,7 @@ _PW_SAYS_EN = re.compile(r"(?i:[ ]*(?:is|was|are|were)[ ](?:(?:the|my|our|your|h
 _PW_COUNT = re.compile(r"[ ]*[这那]?(?:[两俩三四几2-4][个串组条]?|(?i:(?:two|three|both)(?![A-Za-z])))[^,;。]{0,12}$")          # 「…，两个密码」
 _PW_DONE = re.compile(r"(?:改|换|输入?|重置|忘记?|找回|填|设置?)(?:了|过|一下|个|下)*$")          # 「是忘了密码」
 _PW_BLAME = re.compile(r"[ ]?(?:的(?:问题|事|原因|锅)|闹的|导致|搞的|过期|太|没|被|忘|找回|重置)")          # 「都是密码的问题」
-_PW_NOTHING = re.compile(r"[ \"')\]*]*(?:又?错误?|(?:又|还是)?不(?:对|行)|对不?对?|无效|(?i:(?:is|was)[ ])?(?i:wrong|right|incorrect|correct|invalid)|来的|来着)?[吗呢吧哦啊了]?[ ]*$")
+_PW_NOTHING = re.compile(r"[ \"')\]*]*+(?:又?错误?|(?:又|还是)?不(?:对|行)|对不?对?|无效|(?i:(?:is|was)[ ])?(?i:wrong|right|incorrect|correct|invalid)|来的|来着)?[吗呢吧哦啊了]?[ ]*$")
 _PW_ITS_CODE = re.compile(r"(?:(?<=is |as |be |'s |’s )|(?<=was |are ))(?i:the|your|my|our|his|her|a)(?:[ ][A-Za-z0-9-]{1,12}){0,3}[ ](?i:code)(?![A-Za-z])|(?<=as )(?i:code)(?![A-Za-z])")          # 「482913 is your Amazon code」：只看前面
 # 名称后面连着「是」，再后面是这些，说的是密码这件事，不是值（「密码是什么」「password is wrong」）；有冒号、括号、引号的不看这个
 _PW_TALK_ZH = re.compile("(?:[新旧老]|原来|以前|之前|默认)的(?![一-鿿])|啥|什么|多少|哪|几(?![位次])|谁|怎|错|对的|不|没|无|空|必|可|要|需|应|自己|自动|随机|过期|发|通过|用|由|否|在|一样|同一|正确|你|您|我|他|她|它|有|请|区分|至少|最少")
@@ -1320,7 +1320,7 @@ _PW_XML = re.compile(r"<(?P<k>[A-Za-z][\w:.-]{0,39})>(?P<v>[^<>\n]{1,200})</(?P=
 _PW_PLIST = re.compile(r"<key>(?P<k>[^<>\n]{1,60})</key>\s{0,40}<string>(?P<v>[^<>\n]{1,200})</string>")
 _PW_TAGGED = re.compile(rf"(?<![^\s,;:=/|()])(?P<v>[^\s,;:=/|()]{{1,64}})[ ]?\((?P<t>[^()\n:=\"'`]{{1,20}})\)")          # 「admin / larch（wifi 密码）」；「check(password)」是调用
 _PW_ROW = re.compile(rf"(?P<l>[^\n:=,;。!?|]{{0,12}}?(?:{_PW_NAME})[0-9一二三四五]?)(?:(?:[ ]?\([^()\n]{{1,8}}\)[ \t]*|[ \t]+)(?P<v>[一-鿿]{{2,16}})(?=[ \t]*(?:$|→|[-=]+>)|[ \t]+[^\s:=]{{0,8}}(?:{_PW_NAME}))|[ ]/[ ](?P<w>[^\s/,;|]+)[ \t]*$)")          # 「wifi 密码 / larch」
-_PW_HOLDER = re.compile(rf"[ ]*(?P<l>[^{_PW_CUT}]{{1,16}}?)(?:{_PW_NAME})")          # 「微信密码 …」：后面「支付宝 …」说的也是密码
+_PW_HOLDER = re.compile(rf"[ ]*+(?P<l>[^{_PW_CUT} ][^{_PW_CUT}]{{0,15}}?)(?:{_PW_NAME})")          # 「微信密码 …」：后面「支付宝 …」说的也是密码
 # 键：JSON 里带引号的，配置、环境变量、网址参数里的
 _PW_KEY = re.compile(r"(?P<q>[\"'])(?P<k>[^\"'\n:={}\[\]]{1,40})(?P=q)[ \t]*[:=](?!=)[ \t]*|(?<![\w.$/@%-])(?P<u>[A-Za-z_][\w.-]{0,60})(?:(?P<eq>=)(?![=> \t\n])|[ \t]*[:=](?:[ \t]+(?!=)|(?=\n|$)))")
 _PW_KEY_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+|[一-鿿]+")
@@ -1331,6 +1331,7 @@ _PW_CODE = re.compile(r"""^[ \t]*(?:[+-][ \t]*)?(?:(?:(?:async|export|private|pu
 |[A-Za-z_][\w.]*[ ]?[+|-]?=[ ]?(?:await[ ]|try[ ]|new[ ])?[A-Za-z_][\w.]*\(|(?:SELECT|INSERT|UPDATE|CREATE|ALTER|DELETE)[ ][^\n]*|[ -~]*(?:[)\]}"']|[ ]=[ ][^\n]*[^\s;]);[ \t]*$)|[\w)\]>][ ]?\{[ \t]*$|\)[ ]?->""", re.M | re.X)
 _PW_CALL = re.compile(r"(?:await[ ]|new[ ])?[A-Za-z_$][\w.$]*[(\[{]|[{\[(]")          # 值是一个函数、对象
 # 平常的配置项：键的每一个词都在这里面，它的值才留。能装下一段话、一个值的（value、data、text、note）不在里面
+_PW_REMARK = frozenset("note notes remark remarks comment comments description desc memo summary message title label 备注 说明 描述 标题 摘要".split())
 _PW_FIELDS = frozenset("""port ports host hosts hostname user users username usr login name names first last full nick nickname display id ids uid gid uuid guid url uri urls href path paths dir directory folder file files filename src source sources dst dest destination target
 count counts total totals num number size sizes length len width height depth max min maximum minimum limit limits offset page pages per index idx order sort rank level levels priority weight score rate ratio percent
 timeout timeouts interval delay duration ttl ms sec secs seconds minute minutes hour hours day days week month year date time datetime timestamp timezone tz created updated modified deleted expires expired expiry expire expiration at on by from to since until start started end ended finished
@@ -1662,14 +1663,14 @@ class _PwLists:
         """这一行是不是「名称 值」两截：1 像，2 肯定像（值带数字、符号，或者名称认得出、值是字母）。"""
         text, (a, b) = self.text, r
         m = _PW_TWO.fullmatch(text, _PW_BULLET.match(text, a, b).end(), b)
-        if not m or not ((known := _pw_known(m["l"])) or re.fullmatch("[一-鿿]{1,8}", m["l"])) or _pw_other(text, m.start("v")) or _pw_screen(m["v"]):
+        if not m or not ((known := _pw_known(m["l"])) or re.fullmatch("[一-鿿]{1,8}", m["l"])) or m["v"][-1] == ":" or _pw_other(text, m.start("v")) or _pw_screen(m["v"]):
             return 0
         return 2 if _pw_odd(m["v"]) or known and m["v"].isascii() else int(m["v"].isascii() or self._value(*m.span("v")))
 
     def _under(self, rows: list[tuple[int, int]], i: int, end: int, body: str, colon: bool) -> bool:
         """rows[i] 写着密码，别的字认不出（「各平台密码汇总」「以下密码仅限家人」）：下面几行都是「名称 值」的，是标题。"""
         sure = bool(_PW_LISTING.search(body) or re.search(rf"(?:{_PW_NAME})\([^()]*\)$", body.replace(" (", "(")))
-        if len(body) > 30 or self.code or _PW_HOWTO.search(re.sub("[别勿]忘", "", body)) or re.search(r"[;。!?=]", body) or "," in body and not colon or not sure and re.search("[在贴问找见是没了有]", body):
+        if len(body) > 30 or self.code or _PW_HOWTO.search(re.sub("[别勿]忘", "", body)) or re.search(r"[:;。!?=]", body) or "," in body and not colon or not sure and re.search("[在贴问找见是没了有]", body):
             return False
         marks = [self._listed(r) for r in rows[i + 1:min(end, i + 4)]]
         return bool(marks) and (bool(marks[0]) if sure else all(marks) and 2 in marks)
@@ -1692,6 +1693,12 @@ class _PwLists:
     @staticmethod
     def _plain(k: str) -> bool:
         return all(w.lower() in _PW_FIELDS or w.isdigit() for w in _PW_KEY_WORD.findall(k))
+
+    @staticmethod
+    def _remark(k: str, v: str) -> bool:
+        """键是备注、说明的，值是平常的一句话（「"note": "call before noon"」）：几个词或者六个字以上的汉字，没有带数字、符号的一串、没有冒号等号，也没提密码、备用的。"""
+        return (bool(_PW_REMARK & {w.lower() for w in _PW_KEY_WORD.findall(k)}) and (" " in v.strip() or bool(re.search("[一-鿿]{6}", v)))
+                and not any(map(_pw_odd, re.split(r"[\s,;。、!?()]+", v))) and not _PW_LABEL.search(v) and not re.search(rf"[:=]|{_PW_NEARBY}", v))
 
     def _group(self, rows: list[tuple[int, int]], n: int) -> bool:
         """清单里的一行小标题（「家里」「公司」）：认得出是名称，下一行像一条；名称认不出的，下一行要肯定是一条。"""
@@ -1846,16 +1853,20 @@ class _PwLists:
             return
         items, line, seen, last, before = [], a, a, None, a          # （键，它的值，是不是密码，在不在一行、一项的开头，这一行从哪里起，是不是接在密码的键后面当值的）
         for (m, k, words), n in zip(keys, [*(m.start() for m, _, _ in keys[1:]), b]):
+            if items and m.start() < items[-1][1][1]:          # 在上一项引号里的（「"hint": "old: oak elm"」）
+                continue
             line, seen = max(line, text.rfind("\n", seen, m.start()) + 1), m.start()
             opens = not re.search(r"[^\s\-*{\[(\"',;]", re.sub(r"\b(?:export|set|let|const|var)[ ]", "", text[max(line, m.start() - 80):m.start()]))
             joins = opens or text[max(line, m.start() - 4):m.start()].rstrip()[-1:] in tuple(",;{(") or line <= before and not text[before:m.start()].strip()
             i, end = m.end(), min(x for x in (n, text.find("\n", m.end(), n)) if x >= 0)
+            secret = bool(_PW_LABEL.search(k) or _PW_KEY_SECRET & set(words))
             if text[i:i + 1] in ('"', "'"):
-                v = (i + 1, re.compile(rf"(?:\\.|[^\\\n{text[i]}])*").match(text, i + 1, end).end())
+                quoted = re.compile(rf"(?:\\.|[^\\\n{text[i]}])*")
+                whole = quoted.match(text, i + 1, b).end()
+                v = (i + 1, whole if not secret and not self._field(m) and text[whole:whole + 1] == text[i] else min(whole, end))
             else:
                 bare = re.match(r"[^\s&]*" if m["k"] or m["eq"] or not opens else r"(?:(?![ \t]+[#;]|[,;](?:\s|$))[^\n])*", text[i:end]).group().rstrip(",; \t")
                 v = (i, i + len(bare) if len(bare) < 2 else _pw_trim(text, i, i + len(bare)))
-            secret = bool(_PW_LABEL.search(k) or _PW_KEY_SECRET & set(words))
             items.append((m, v, secret, joins, line, last is not None and last == m.start()))
             last, before = m.end() if secret else None, v[1] + (text[v[1]:v[1] + 1] in ('"', "'"))
         spans = self._joined([(m.start(), v[1]) for m, v, *_ in items])
@@ -1869,7 +1880,7 @@ class _PwLists:
                 if secret and not value and not re.search("[0-9]", k):
                     self.kept.append(m.span("k" if m["k"] else "u"))
                 continue
-            plain = self._field(m)
+            plain = self._field(m) or self._remark(k, text[slice(*v)])
             if self.code and not plain and not self._literal(*v) or _SCHEME.match(text, v[0]) or _EMAIL.fullmatch(text, *v):
                 continue
             loose = m["u"] and not m["eq"] and not re.search(r"[_.]|[a-z][A-Z]", k)          # 「landlord: wang」：可能只是一句话
@@ -1942,17 +1953,21 @@ _TAIL = re.compile(r"(?:尾号|后四位|末四位|后4位|末4位|(?i:(?<!year 
 # 日期、金额、版本号、小数：不是号码，原样留着（兜底的长数字不拿走它们）。逗号只认千分位；单位后面接着别的字、是另一个词的不算（万一、元旦、块头）；
 # 位数太多的不是金额
 _MONEY = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,%d})(?:\.[0-9]{1,6})?"
-_KEEP_NUM = re.compile(
-    r"(?<![0-9])(?:19|20)[0-9]{2}[-/.年](?:0?[1-9]|1[0-2])[-/.月](?:0?[1-9]|[12][0-9]|3[01])日?(?![0-9])"
-    r"|(?<![0-9])(?:0?[1-9]|[12][0-9]|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:19|20)[0-9]{2}(?![0-9])"
-    r"|(?<![0-9])(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])(?![0-9])"
-    r"|(?<![0-9])(?:19|20)[0-9]{2}[ ]?[-–~至到][ ]?(?:19|20)[0-9]{2}(?![0-9])"
-    r"|(?:[¥￥$£€]|(?:RMB|CNY|USD|GBP|EUR|HKD)[ ]?)[ ]?" + _MONEY % 9 + r"(?![0-9])"
-    r"|(?<![0-9.,])" + _MONEY % 8 + r"[ ]?(?:元(?![旦宝宵首气老件音凶])|块(?![头状])|美元|英镑|欧元|港币|(?:USD|GBP|RMB|CNY|EUR)(?![A-Za-z]))"
-    r"|(?<![0-9.,])" + _MONEY % 6 + r"[ ]?(?:万(?![一能事科达物户圣福象幸里州宁恶全])|亿(?![联达]))"
-    r"|(?<![0-9,.])[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?(?![0-9,])"
-    r"|(?<![0-9.])[0-9]{1,6}\.[0-9]{1,6}(?![0-9.])"
-    r"|(?i:v|version|版本)[ ]?[0-9]{1,6}(?:\.[0-9]{1,6})+(?![0-9])")
+# 一样一条：（写法，后面不能紧跟着的字）
+_KEEP = (
+    (r"(?<![0-9])(?:19|20)[0-9]{2}[-/.年](?:0?[1-9]|1[0-2])[-/.月](?:[12][0-9]|3[01]|0?[1-9])日?", "0-9"),
+    (r"(?<![0-9])(?:0?[1-9]|[12][0-9]|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:19|20)[0-9]{2}", "0-9"),
+    (r"(?<![0-9])(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])", "0-9"),
+    (r"(?<![0-9])(?:19|20)[0-9]{2}[ ]?[-–~至到][ ]?(?:19|20)[0-9]{2}", "0-9"),
+    (r"(?:[¥￥$£€]|(?:RMB|CNY|USD|GBP|EUR|HKD)[ ]?)[ ]?" + _MONEY % 9, "0-9"),
+    *((r"(?<![0-9.,])" + _MONEY % 8 + r"[ ]?" + unit, after) for unit, after in (
+        ("元", "旦宝宵首气老件音凶"), ("块", "头状"), ("(?:美元|英镑|欧元|港币)", ""), ("(?:USD|GBP|RMB|CNY|EUR)", "A-Za-z"))),
+    *((r"(?<![0-9.,])" + _MONEY % 6 + r"[ ]?" + unit, after) for unit, after in (("万", "一能事科达物户圣福象幸里州宁恶全"), ("亿", "联达"))),
+    (r"(?<![0-9,.])[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?", "0-9,"),
+    (r"(?<![0-9.])[0-9]{1,6}\.[0-9]{1,6}", "0-9."),
+    (r"(?i:v|version|版本)[ ]?[0-9]{1,6}(?:\.[0-9]{1,6})+", "0-9"),
+)
+_KEEP_NUM = re.compile("|".join(rx + (f"(?![{after}])" if after else "") for rx, after in _KEEP))
 _PHONE_INTL = re.compile(r"\(?(?<![0-9A-Za-z+])(?:\+|(?<![0-9][-./ ])(?<![0-9] - )00)[1-9][0-9]{0,2}\)?(?:[ ]?[-./]?[ ]?\(?[0-9]{1,4}\)?){2,6}(?![0-9])")
 _PHONE_CN = re.compile(r"(?<![0-9])(?:86" + _G + r")?1[3-9][0-9](?:" + _G + "[0-9]{4}" + _G + "[0-9]{4}|[0-9]" + _G + "[0-9]{3}" + _G + "[0-9]{4}|" + _G + "[0-9]{3}" + _G + r"[0-9]{5})(?![0-9])")
 _PHONE_CN_LAND = re.compile(r"(?<![0-9])(?:\(0[1-9][0-9]{1,2}\)|0[1-9][0-9]{1,2})[ ]?[-./]?[ ]?(?:[0-9]{7,8}|[0-9]{3,4}" + _S + r"[0-9]{4})"
@@ -2031,9 +2046,9 @@ _NOT_STREET = set("""the a an this that these those same one two way ways minute
 busy long new old big small quiet narrow wide dirt country to from and or per cross off main more other next last each every good bad is are was were my your his her our their""".split())
 _SURE_STREETS = {"street", "road", "avenue", "lane", "crescent", "terrace", "rd", "ave"}          # 别的（way、place、close、hill）也是平常的词：前面要有一个不平常的词
 # 紧挨着地址、地点代号的门牌零头：「<地址1>, Flat 2」「<地点1>, outside no. 212」「Unit 5, <地址2>」
-_DOOR_AFTER = re.compile(r"[ \t]*,?[ \t]*(?:(?i:outside|opposite|near|at)[ \t]+)?(?i:flat|apt\.?|apartment|unit|suite|room|no\.|number)"
+_DOOR_AFTER = re.compile(r"[ \t]*+(?:,[ \t]*+)?(?:(?i:outside|opposite|near|at)[ \t]+)?(?i:flat|apt\.?|apartment|unit|suite|room|no\.|number)"
                          r"[ \t]?[0-9]{1,4}[A-Za-z]?(?![A-Za-z0-9])")
-_DOOR_BEFORE = re.compile(r"(?i:flat|apt\.?|apartment|unit|suite|room)[ \t]?[0-9]{1,4}[A-Za-z]?[ \t]*,?[ \t]*$")
+_DOOR_BEFORE = re.compile(r"(?i:flat|apt\.?|apartment|unit|suite|room)[ \t]?[0-9]{1,4}[A-Za-z]?[ \t]*+(?:,[ \t]*+)?$")
 # 年级、班级：「三年级 2 班」「初二(3)班」「Year 3, Class 2B」整个换；年级后面、「班」前面紧挨着代号的并进那个代号（_grades）
 _GRADE = r"(?:(?<![A-Za-z])(?i:year|grade)[ ]?[0-9]{1,2}|(?:[一二三四五六七八九]|(?<![0-9])[1-9])年级)"
 # 一种班，不是班名（「三年级重点班」）
@@ -2113,12 +2128,12 @@ _ORG_KINDS_ZH = set("""科技 网络 信息 技术 数码 电子 软件 智能 �
 政法 工业 商业 林业 海洋 石油 邮电 航空 航天 民族 农林 中医药 医学 药科 电影 戏剧 科学技术 区块链 人工智能 新能源 量子
 半导体 芯片 云计算 大数据 物联网 机器人 光电 新材料 假日 唱片 分 总 子 母 大""".split())
 # 小店、中介常拿来跟在名字后面的行业（「远帆留学」「青禾月嫂」「云舟签证中心」）：只用来从列的单位名里推简称（_org_bare），程序自己认单位名不看它
-_TRADES_ZH = "(?:" + "|".join(sorted({*(k for k in _ORG_KINDS_ZH if len(k) > 1), *"""出国 留学 游学 移民 签证 护照 租赁 租车 租房 装潢 软装 家装 搬运 搬迁 拉货 货运 月嫂 保洁
+_TRADES_ZH = "(?:" + "|".join(sorted(open_names.simplest({*(k for k in _ORG_KINDS_ZH if len(k) > 1), *"""出国 留学 游学 移民 签证 护照 租赁 租车 租房 装潢 软装 家装 搬运 搬迁 拉货 货运 月嫂 保洁
 保姆 育儿嫂 育婴 陪护 护工 护理 养老 驾校 驾培 陪练 代驾 齿科 正畸 美发 美甲 美睫 纹绣 医美 护肤 养生 推拿 按摩 足浴 足疗 理疗 针灸 正骨 减肥 婚庆 婚礼 婚纱 婚介 摄影 照相 跟拍
 化妆 代办 代购 代账 代写 财税 财务 记账 会计 税务 审计 法律 法务 律师 翻译 公证 认证 贷款 理财 信贷 担保 典当 拍卖 招聘 劳务 外包 培训 辅导 补习 家教 托管 托班 幼教 考研 考公
 雅思 托福 日语 韩语 法语 德语 编程 书法 钢琴 琴行 健身 瑜伽 普拉提 游泳 武术 跆拳道 击剑 旅行 旅行社 票务 民宿 外卖 烘焙 蛋糕 甜品 茶饮 奶茶 咖啡 火锅 烧烤 小吃 水果 生鲜 花艺 鲜花 兽医
 宠物店 眼镜 配镜 验光 母婴 童装 服饰 服装 家居 家具 建材 门窗 橱柜 地板 瓷砖 灯饰 电器 家电 维修 开锁 换锁 疏通 管道 空调 洗衣 干洗 改衣 裁缝 汽修 汽配 洗车 修车 二手车 车行 车务 快运 速运 速递
-速达 仓储 集运 印刷 图文 打印 策划 直播 电商 安保 保安 园林 绿化 检测 殡葬 回收 典藏 古玩 珠宝 钟表 乐器 棋牌""".split()}, key=len, reverse=True)) + ")+"
+速达 仓储 集运 印刷 图文 打印 策划 直播 电商 安保 保安 园林 绿化 检测 殡葬 回收 典藏 古玩 珠宝 钟表 乐器 棋牌""".split()}), key=len, reverse=True)) + ")+"
 _TRADE_ENDS = "(?:机构|中心|顾问|公司|门店|店铺|店|馆|行|社|部|网|平台|服务部|工作室|事务所|学校|集团|有限公司|有限责任公司|股份有限公司)?"
 # 跟这些行业连着说的修饰词，不是名字（「配偶签证」「长途搬家」「全屋装修」）
 _NOT_TRADE_NAMES = set("""配偶 家属 探亲 雇主 出境 入境 过境 落地 加急 长途 短途 同城 异地 跨省 全屋 整屋 半包 全包 旧房 老房 毛坯 精装 二手 无痛 隐形 金牌 王牌 住家 不住家 黑心 良心 无良
@@ -2126,7 +2141,8 @@ _NOT_TRADE_NAMES = set("""配偶 家属 探亲 雇主 出境 入境 过境 落�
 陌生 骗子 熟人 街边 路边 路口 门口 小区 老牌 连锁 平价 豪华 深度 海淘 高仿 大件 小件 冷链 废品 旧衣 实木 真丝 纯棉 羊绒 进口 国产 手工 现磨 手冲 美式 冰美式 巧克力 港式 台式 川味
 术后 产后 产前 居家 核酸 人脸 指纹 实名 学历 学位 同声 异步 校园 岗前 暑期 暑假 寒假 周末 夜间""".split())
 _NOT_TRADE_EN = set("dependant dependent skilled worker payday schengen graduate biryani sourdough labs".split())
-_ORG_TAIL_ZH = re.compile("(?P<kinds>(?:第[一二三四五六七八九十0-9]{1,3}|" + "|".join(sorted(_ORG_KINDS_ZH, key=len, reverse=True)) + ")*)"
+# 种类最多连着 30 个，同 _PLACE
+_ORG_TAIL_ZH = re.compile("(?P<kinds>(?:第[一二三四五六七八九十0-9]{1,3}|" + "|".join(sorted(open_names.simplest(_ORG_KINDS_ZH), key=len, reverse=True)) + "){0,30})"
                           "(?P<tail>" + "|".join(sorted(_ORG_TAILS_ZH, key=len, reverse=True)) + r")(?![路街道巷])")
 # 尾巴前面不是名字的词：泛称、指代、动词（「附近的医院」「一家公司」「那所小学」「联系学校」）
 _ORG_NOT_NAME = set("""附近 旁边 对面 隔壁 楼下 楼上 周边 周围 本地 当地 本市 全市 全国 国内 国外 海外 这家 那家 一家 两家 几家 好几家 哪家 某家 每家 各家
@@ -2148,11 +2164,13 @@ _ADMIN = set("区县市镇乡省")
 # 没有门牌也换。单独一个「XX区」前面是「市」「省」才算；「小区」「社区」「园区」「地区」这类、「各乡镇」「农村」「新村」「古村」「渔村」不是地名。
 # 区县名两个字（「浦东新区」连「新区」）
 _ZH_NAME = r"(?:(?![" + _STOP_CLASS + r"])[一-鿿])"
-_TOWN = (r"(?![区县省市镇乡村街路]|农村|城[镇乡]|[新古渔乡山旧老本邻外小大]村)(?:(?![有个各每几某这那该全])" + _ZH_NAME + r"){1,4}?(?:街道|社区|[镇乡村])"
-         r"(?![镇乡村市]|街道|社区)")
+_TOWN_HEAD = r"(?![区县省市镇乡村街路]|农村|城[镇乡]|[新古渔乡山旧老本邻外小大]村)"
+_TOWN_CHAR = r"(?:(?![有个各每几某这那该全])" + _ZH_NAME + ")"
+_TOWN = _TOWN_HEAD + _TOWN_CHAR + r"{1,4}?(?:街道|社区|[镇乡村])(?![镇乡村市]|街道|社区)"
 _VILLAGE_NO = re.compile(r"(?:[ ]?[0-9]{1,3}[ ]?组)?[ ]?[0-9]{1,4}[ ]?号(?!楼)")       # 村里的门牌没有路名：「芦茨村 37 号」
-_PLACE = re.compile(r"(?P<area>(?P<base>(?<=市)(?:(?![区县市镇乡])[一-鿿]){3}|[一-鿿]{2})(?:高新区|开发区|新区|[区县]))(?P<towns>(?:的?" + _TOWN + r")*)|(?<=市)(?:" + _TOWN + r")+"
-                    r"|(?P<village>(?:" + _TOWN + r"){2,}(?<=村))(?=" + _VILLAGE_NO.pattern + ")")
+_PLACE = re.compile(r"(?P<area>(?P<base>(?<=市)(?:(?![区县市镇乡])[一-鿿]){3}|[一-鿿]{2})(?:高新区|开发区|新区|[区县]))(?P<towns>(?>的?" + _TOWN + r")*+)|(?<=市)(?>" + _TOWN + r")++"
+                    # 门牌前面的几个村镇一直连到这一串汉字的末尾：每一个取最短的、后面还能接着起一个的，就不会漏。最多 30 个：不然几万字全是「一村一村」的，每个字都要从头看到尾
+                    r"|(?P<village>(?>" + _TOWN + "(?=" + _TOWN_HEAD + _TOWN_CHAR + r"|(?![一-鿿]))){2,30}+(?<=村))(?=" + _VILLAGE_NO.pattern + ")")
 _NOT_DISTRICT = set("小社园校郊景市片专辖街营禁灾分战老地个该这那本全各每某区县")
 _MAYBE_DISTRICT = set("山城")                        # 「南山区」「东城区」是，「贫困山区」「老城区」不是：要么前面是市、省，要么后面跟着镇、门牌
 _NOT_CITY = set("城超上都夜菜股楼门集本全我该各级辖街米")      # 「超市」「城市」「上市」「米市巷」：不是「昆山市」那样的市
@@ -2175,11 +2193,36 @@ _ORG_TAILS = (("律师事务所", "律所"), ("股份有限公司", ""), ("有�
               (" Ltd", ""), (" LLC", ""), (" Inc", ""), (" PLC", ""), (" GmbH", ""))
 _ZH_DIGITS = str.maketrans("零〇一二三四五六七八九幺", "001234567891", " -")
 # 日期、时间、金额、百分数：本地模型列成号码也不换
-_NOT_LISTED = re.compile(r"(?:(?:[¥￥$£€]?[0-9][0-9,]*\.[0-9]{1,2}|" + _KEEP_NUM.pattern +
-                         r"|(?:[0-9]{2,4}[ ]?年[ ]?)?[0-9]{1,2}[ ]?月(?:[ ]?[0-9]{1,2}[ ]?[日号])?|(?:19|20)?[0-9]{2}[ ]?年[初底前]?|[0-9]{1,2}[ ]?日"
-                         r"|[0-9]{1,2}(?:st|nd|rd|th)?[ ]" + _MONTH_EN + r"|" + _MONTH_EN + r"[ ][0-9]{1,2}(?:st|nd|rd|th)?(?![0-9])"
-                         r"|(?<=[a-z.,][ ])(?:19|20)[0-9]{2}(?![0-9])"
-                         r"|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[ ]?[AaPp][Mm])?|[0-9]{1,2}[ ]?点(?:半|[ ]?[0-9]{1,2}[ ]?分?)?|[0-9]+(?:\.[0-9]+)?[ ]?(?:%|个月|小时|分钟|[期天次个人]))[ ,~至到–-]*)+")
+_DATED = [(re.compile(rx), re.compile(f"[{after}]") if after else None) for rx, after in (
+    (r"[¥￥$£€]?[0-9][0-9,]*\.[0-9]{1,2}", ""), *_KEEP,
+    (r"(?:[0-9]{2,4}[ ]?年[ ]?)?[0-9]{1,2}[ ]?月(?:[ ]?[0-9]{1,2}[ ]?[日号])?", ""), (r"(?:19|20)?[0-9]{2}[ ]?年[初底前]?", ""), (r"[0-9]{1,2}[ ]?日", ""),
+    (r"[0-9]{1,2}(?:st|nd|rd|th)?[ ]" + _MONTH_EN, ""), (_MONTH_EN + r"[ ][0-9]{1,2}(?:st|nd|rd|th)?", "0-9"), (r"(?<=[a-z.,][ ])(?:19|20)[0-9]{2}", "0-9"),
+    (r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[ ]?[AaPp][Mm])?", ""), (r"[0-9]{1,2}[ ]?点(?:半|[ ]?[0-9]{1,2}[ ]?分?)?", ""),
+    (r"[0-9]+(?:\.[0-9]+)?[ ]?(?:%|个月|小时|分钟|[期天次个人])", ""))]
+_DATED_GAP = re.compile("[ ,~至到–-]*")
+
+
+def _only_dates(v: str) -> bool:
+    """整个是日期、时间、金额、百分数，一个接一个、中间只隔着逗号空格、「至」的。一处可以有几种切法（「12年3月」），每个位置只往后看一次：
+    写成一个式子，几十个字就算不完。"""
+    seen, todo = {0}, [0]
+    while todo:
+        a = todo.pop()
+        for rx, after in _DATED:
+            b = len(v)
+            while m := rx.match(v, a, b):          # 从最长的到最短的，每一种长短都试
+                b = m.end() - 1
+                if after and after.match(v, m.end()):
+                    continue
+                end = _DATED_GAP.match(v, m.end()).end()
+                if end == len(v):
+                    return True
+                if end not in seen:
+                    seen.add(end)
+                    todo.append(end)
+    return False
+
+
 _HOLD = ("主目录", "卷名", "高熵串")     # 这几样规则不是换成代号：列的整段碰到它们照规则的来
 # 依据的编号：记住的事的编号（secretary/memory.py：关于你 f1、你的习惯 h1），资料里写成「关于我的 f10」「“关于我”里的 f3」「你的习惯 h2」。
 # 本地模型把它列成账号、名字也不换，不当名字判断
@@ -2286,7 +2329,7 @@ _CODE_LABEL_ZH = (r"编号|编码|单号|号码|案号|文号|案件号?|案子|
 _CODE_LABEL_EN = (r"ref(?:erence|s)?|case|application|claim|policy|booking|invoice|ticket|permit|licen[cs]e|certificate|account|appointment|patient|enquiry|complaint"
                   r"|membership|customer|student|tenancy|contract|receipt|docket|dossier|matter|order|consignment")
 _CODE_BEFORE = re.compile(r"(?:(?:" + _CODE_LABEL_ZH + r")|(?<![A-Za-z])(?<![Ii]n )(?<![Uu]se )(?<![Tt]est )(?<![Ss]pecial )(?i:" + _CODE_LABEL_EN + r")(?:['’]s)?|(?<![A-Za-z])(?i:no\.|number|nr\.)|№)"
-                          r"(?:[ \t]*(?:(?i:number|numbers|no\.?|id|code|is|was|ref(?:erence)?)(?![A-Za-z])|编号|号码?|是|为|填|写)|[ \t]*[:.=#(「“\"'\[*|)」]|[ \t]*\n)*[ \t]*$")
+                          r"(?:[ \t]*(?:(?i:number|numbers|no|id|code|is|was|ref(?:erence)?)(?![A-Za-z])|编号|号码?|是|为|填|写)|[ \t]*[:.=#(「“\"'\[*|)」]|[ \t]*\n)*[ \t]*$")
 _CODE_AFTER = re.compile(r"[ ]?[)」”\"'\]]?[ ]?(?:[(（][ ]?)?(?:这|那)?[个张份笔件]?[ ]?(?:的)?(?:号?案件|案子|编号|单号|参考号|受理号|案号|保单|报案|赔案"
                          r"|(?i:(?:is|was|as)[ ](?:your|our|the|my)[ ](?:" + _CODE_LABEL_EN + r")|ref(?:erence)?)(?![A-Za-z]))")
 _CODE_HEADS = set("ref inv case clm pol ord tkt pcn".split())          # 打头的几个字母自己就写着是编号（「REF-4471」「INV-0386」）
@@ -2317,7 +2360,7 @@ _STOP_LATER = set("和与及同家于从去往来回进出过就也都又还有�
 _STOP_ENDS = set("在住到的了是给至往去进于过")       # 「放在」「家住」「搬进」「位于」
 _AFTER_PLACE = set("在到于是往址了")             # 这些字后面紧跟着的「来」「放」是名字的头一个字：「在来广营西路」「在放鹤洲路」
 _STREET_PART = re.compile(r"[东西南北中环][一二三四五六七八九十]?$|^[一二三四五六七八九十]+$")       # 「中山东一路」的「东一」：不算名字本身
-_NOT_NAMES = re.compile(r"(?:大|小|老|新|旧|本|该|同|各|全|整|" + "|".join(sorted(_STOP_WORDS, key=len, reverse=True)) + r")*")       # 「学生公寓」「老小区」：不是小区名
+_NOT_NAMES = re.compile(r"(?:" + "|".join(sorted(open_names.simplest({*"大小老新旧本该同各全整", *_STOP_WORDS}), key=len, reverse=True)) + ")*")       # 「学生公寓」「老小区」：不是小区名
 _NOT_ROADS = re.compile(r"(?:[这那哪一两几每整半]条小?|高速公)[路街巷]$")
 
 
@@ -2875,7 +2918,16 @@ def _pinyin_place(v: str) -> tuple[str, tuple[str, ...]] | None:
             tail, words = tuple(_PLACE_EN[key("".join(words[-n:]))].split()), words[:-n]
             break
     s = key("".join(words))
-    return (s, tail) if len(s) >= 4 and re.fullmatch(f"(?:{_SYLLABLE.pattern}){{2,}}", s) else None
+    return (s, tail) if len(s) >= 4 and _syllabled(s) else None
+
+
+def _syllabled(s: str) -> bool:
+    """整个是两个以上的拼音音节连着写的。一串有许多种切法（「zhua」「zhu a」），每个位置只往后看一次；一个音节最多 6 个字母。"""
+    ends: set[int] = set()
+    for i in range(len(s)):
+        if not i or i in ends:
+            ends |= {j for j in range(i + 1, min(i + 6, len(s) if i else len(s) - 1) + 1) if _SYLLABLE.fullmatch(s, i, j)}
+    return len(s) in ends
 
 
 def _sounds_like(run: str, i: int, s: str) -> int:
@@ -3324,7 +3376,7 @@ _NAMED = re.compile(_NAME_LABELS + rf"(?:(?P<colon>[\"'”」』]?[ \t]*(?:[:=]|
                     r"|[ \t*:]*(?P<line>\n)\s*|[ \t]+|(?<=\))|(?<=[姓名])(?=[A-Z]))"
                     r"(?P<v>(?:[一-鿿](?:[ ][一-鿿]){1,2}|[一-鿿]{1,6}(?:[·•・][一-鿿]{1,10}){0,3})(?![一-鿿]|[ ]?[:=])"
                     rf"|{_WORD_EN},[ ]{_WORD_EN}(?:[ ]{_WORD_EN})?|{_WORD_EN}(?:[ /]{_WORD_EN}){{0,3}})")
-_NAME_CELL = re.compile(rf"(?:.*/)?[ ]*(?:{_NAME_LABELS})[ *:]*")
+_NAME_CELL = re.compile(rf"(?:.*/)?[ ]*+(?:{_NAME_LABELS})[ *:]*")
 # 「组 / 格」填「值」（办过的事，projections/errand.py），和同一格「先填过「值」」的
 _CELL = re.compile(r"「(?P<l>[^「」\n]+)」填「(?P<v>[^「」\n]+)」(?P<rest>[^\n]*)")
 _CELL_WAS = re.compile(r"先填过「(?P<v>[^「」\n]+)」")
@@ -3649,7 +3701,7 @@ def _target_forms(cat: str, name: str, also: tuple[str, ...], v: str, person: bo
     s, idx = fold(v := normalize(v))
     out: list[tuple[_Form, bool]] = []
     if len(s) >= 2 or short:
-        cased = (cat in ("公司", "机构", "地点") and bool(re.fullmatch(r"[A-Z][a-z]+(?: ?[A-Z][a-z]+)*", v)) and not named
+        cased = (cat in ("公司", "机构", "地点") and bool(re.fullmatch(r"[A-Z][a-z]++(?: ?[A-Z][a-z]++)*", v)) and not named
                  and not remembered)
         word = not named and (cat in ("地点", "地址") and v in _place_short(name)
                               or cat in ("公司", "机构", OTHER) and _han(v[:1]) and (v in _org_bare(name) or v in _org_abbr(name))
@@ -3796,7 +3848,7 @@ class Pseudonymizer:
         v = normalize(v).strip()
         if cat in NUMBERS:
             v = re.sub(rf"^{_LABEL}(?=[¥￥$£€]?[0-9])", "", v)
-        return (cat in WHOLE and bool(_NOT_LISTED.fullmatch(v)) and not re.fullmatch(r"[0-9]{8}|[-+]?[0-9]{1,3}\.[0-9]{3,}", v)      # 20240917 也可能是学号：看前后的字；30.2741 是经纬度
+        return (cat in WHOLE and _only_dates(v) and not re.fullmatch(r"[0-9]{8}|[-+]?[0-9]{1,3}\.[0-9]{3,}", v)      # 20240917 也可能是学号：看前后的字；30.2741 是经纬度
                 and not {key(v)} & (self._named | self._remembered))
 
     def _not_number(self, cat: str, v: str) -> bool:
@@ -4256,7 +4308,7 @@ class Pseudonymizer:
 
     def _his_numbers(self, text: str) -> Iterator[tuple[int, int, str]]:
         """前面写着是他的单号、证件号的一整个（漏洞号除外）；写着是号码、订单、账号的一串数字；写着是账号、用户名的。"""
-        found = [(m.span("v"), "单号") for m in _HIS_VALUE.finditer(text) if not _VULNERABILITY.fullmatch(m["v"]) and not _NOT_LISTED.fullmatch(m["v"])]
+        found = [(m.span("v"), "单号") for m in _HIS_VALUE.finditer(text) if not _VULNERABILITY.fullmatch(m["v"]) and not _only_dates(m["v"])]
         found += [(m.span("v"), "号码") for m in _LABELLED_NUM.finditer(_flat(text))] + [(m.span("v"), "账号") for m in _HIS_LOGIN.finditer(text)]
         last = 0
         for (a, b), cat in sorted(found):
@@ -5044,7 +5096,7 @@ def plain_name(v: str, person: bool = False) -> bool:
     flat, cat = normalize(v), PERSONS[0] if person else ""
     return (len(key(v)) >= 2 and bool(re.search(r"[^\W\d_]", flat)) and not re.search(r"[\n\r]|^\s*\[", v)
             and not open_name(v, cat) and not (person and cities(v))
-            and not CODE_RE.search(v) and not _NOT_LISTED.fullmatch(flat.strip()) and not _EVIDENCE_ID.fullmatch(flat.strip())
+            and not CODE_RE.search(v) and not _only_dates(flat.strip()) and not _EVIDENCE_ID.fullmatch(flat.strip())
             and Pseudonymizer(Codebook(), Dictionary(), 0).apply(flat, False) == flat)
 
 
