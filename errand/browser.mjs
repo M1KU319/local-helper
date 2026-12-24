@@ -24,8 +24,8 @@
 //   · 关卡放行一次就给一个号（pass，钩子加进这一次调用的参数里，模型看不见）。除了只是看的（look、scroll、find、output），动手以前都拿号去 gate.jsonl 里找那一行：
 //     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做；真要动了再记一行（hand），没点上的再记一行（missed）。
 //   · 那一行里记着关卡看的是哪一页、哪个东西（saw）。一条消息里的几个调用，关卡是先全看完才一个一个做的：动手以前在网页上再看一眼，不是那个东西了就不动；
-//     停下来问过他的，说钱的句子、清单也要和他看的时候一样；关卡因为「这一页没写钱」才没问的（watch），这时候写着钱了也不按。
-//   · 点一个真链接（<a href> 去另一个地址、自己身上没有 onclick），关卡没停下来问的，不在网页上按它，直接去那个地址：网页的脚本接不到这一下。他点了头的才真按。
+//     停下来问过他的，清单也要和他看的时候一样；问的是付钱的，只看框里给他看的那一句（pay.line）还在不在网页上，别处的价钱变不变不管。没问过他的不比钱，只有同一条消息里前一步刚让价钱出来的，再过一遍关卡。
+//   · 链接也是真的按下去，按完看去了哪：动作多半在网页的脚本里，只去它的地址什么都没做成。要直接去一个地址，模型自己用 open。
 //   · 一个一个来。他按了停，或者点一下到了 LOAD 毫秒，这一次就作废（alive 变成 false）：它后面的每一步先看自己作废没有，
 //     作废了什么都不再碰——不点、不换标签页、不写 state.json。真正点的那一下自己的时限更短（PRESS），所以到点的时候要么点下去了，要么确定没点。
 //     只有点一下有 LOAD 这个时限。点以前再看的那一眼、open、look、fill 这里没有另设：浏览器那边没报错、他也没按停，就一直等着。
@@ -61,7 +61,7 @@ const whole = (s, n) => (n ? [...s.slice(0, 2 * n)].slice(0, n).join('') : s).re
 const deep = (fn) => function go(x) { return typeof x === 'string' ? fn(x) : Array.isArray(x) ? x.map(go) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [fn(k), go(v)])) : x; };      // 里面每一段字都过一遍，键也是
 const clean = deep((s) => whole(s)), hidden = deep((s) => hide(s));     // hidden：抹掉密码。一段一段地抹，不在写好的 JSON 上抹：密码是几个数的，会把别的数、编号切坏
 
-// 说钱的：SUM 带币种的钱数；PRICE 没写币种的（「总价 1900」「每晚 680」），数后面跟着人、件、天、小时的不是钱；DEAL 退不退、会不会扣款；FIRST 说总数、扣款、不退的，排在前面；BOUND 不退、自动续费（付款的框问过以后，多了这样的一句要重新问）
+// 说钱的：SUM 带币种的钱数；PRICE 没写币种的（「总价 1900」「每晚 680」），数后面跟着人、件、天、小时的不是钱；DEAL 退不退、会不会扣款；FIRST 说总数、扣款、不退的，排在前面
 const COIN = 'rmb|cny|usd|gbp|eur|hkd|jpy|aud|cad|sgd|chf';
 const SUM = new RegExp(`[¥￥$£€₩₹]\\s*\\d[\\d,.]*|(?<![\\d.]|\\d,)\\d[\\d,.]*\\s*[万千百]?\\s*(?:元|块钱?|人民币|港币|美[元金]|英镑|欧元|日元|澳元|加元|新币|(?:${COIN}|pounds?|dollars?|euros?)(?![a-z]))|(?:人民币|[港美日澳加新欧]元|港币|美金|新币|英镑)\\s*\\d[\\d,.]*|\\b(?:${COIN})\\s*\\d[\\d,.]*`, 'gi');
 const PRICE = new RegExp('(?:总[价计额]|合计|共计|小计|[应实待需]付|[应实]收|[票房单售原现特]价|优惠价|价[格钱]|报价|金额|(?<!免)费用?|每[晚人间位张份天月年次]|\\b(?:(?:grand |sub-?)?total|amount|price|fees?|fare|cost|(?:nightly|daily|room) rate|balance)(?: due)?\\b)'
@@ -69,7 +69,6 @@ const PRICE = new RegExp('(?:总[价计额]|合计|共计|小计|[应实待需]�
   + '(?![\\da-z%％]|[,.:：/~-]\\d|\\s*(?:[个人位项件张天晚夜间次份条页步题篇本年月日号时分秒点米层楼室户家名桌台辆岁度站班席折种类款笔单门瓶杯斤例周季粒片包袋盒套倍]|小时|公里)|\\s+(?!(?:incl|including|inclusive|per|for|due|to|in|plus|each|and|or|today|now|tax|vat)\\b)[a-z])', 'gi');
 const DEAL = /[不无没][能可予许得法有支持]{0,2}\s*(?:退|取消|改签|更改)|概不|不改(?!变)|扣[款费除取]|代扣|自动[续扣]|续[费订]|预授权|违约金|手续费|滞纳金|押金|[定订]金|退[款费票订改还]|免费取消|refund|(?:cannot|can't|can not|no) (?:be )?(?:cancel|chang)|(?:will|'ll) (?:be )?(?:charg|bill|debit)|auto-?renew|renews? (?:automatically|every|each)|cancellation (?:fee|charge)|deposit|direct debit/i;
 const FIRST = /总[价计额]|合计|共计|应付|实付|不退|扣[款费]|自动续|不[可能予]|total|amount due|non-?refundable|charged|renew/i;
-const BOUND = /[不无没][能可予许得法有支持]{0,2}\s*(?:退|取消|改签|更改)|概不|自动[续扣]|续[费订]|non-?refundable|no refund|(?:cannot|can't|can not|no) (?:be )?(?:refund|cancel|chang)|auto-?renew|renews? (?:automatically|every|each)/i;
 // 倒计时、时钟，每一秒都变
 const TICKS = [/(?<!\d)(?:\d{1,6}\s?(?:天|days?|小时|时|hours?|hrs?|h|分钟?|min(?:ute)?s?|m)\s?){0,3}\d{1,6}\s?(?:秒钟?|sec(?:ond)?s?|s)(?![a-z\d])/gi, /\d{1,2}[:：]\d{2}[:：]\d{2}/g, /(?<!\d)\d{1,4}[:：]\d{2}(?=\s?(?:内|后|left|remaining))/gi,
   /(?<=(?:剩余?|还[剩有]|倒计时|left|remaining|expires? in|ends in)[^\d，。,.]{0,8})(?:\d{1,4}[:：]\d{2}|(?:\d{1,6}\s?(?:天|days?|小时|时|hours?|hrs?|分钟?|min(?:ute)?s?)\s?){1,3})/gi];
@@ -113,7 +112,7 @@ const describe = sent(function (el) {
     : type === 'password' ? (t.value ? '（已填）' : '')                  // 密码不带出网页
     : /^(input|textarea)$/.test(tag) ? t.value : a('role') === 'combobox' ? picked(t.innerText) : plain ? '' : clean(t.innerText);
   const to = (u) => new URL(u || '', win.location.href);
-  // 真链接：去的是另一个地址（# 后面的不算），自己身上没有 onclick，也不是下载。关卡放行的，直接去那个地址，不在网页上按它
+  // 真链接：去的是另一个地址（# 后面的不算），自己身上没有 onclick，也不是下载
   const link = tag === 'a' && /^https?:$/.test(t.protocol) && t.href.split('#')[0] !== win.location.href.split('#')[0] && a('onclick') === null && !t.onclick && a('download') === null;
   // 按的东西在不在表单里：写着交（submit）的，交到哪；type=button 的、不是真链接的 <a>，交的动作多半在脚本里，也算在表单里
   const inside = t.form ?? around(t, 'form'), sends = type === 'submit' || type === 'image', forms = win.__errandForms ??= new Map();
@@ -144,7 +143,7 @@ const describe = sent(function (el) {
     text: whole([...new Set([words, tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
     veiled, unseen, plain, spot, pressed, autofilled: t.matches(':autofill'), doc: win.__errandDoc ??= Math.random(), required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
-    form, href: link ? t.hostname : null, to: link ? t.href : null, blank: link && !/^(|_self|_top|_parent)$/i.test(t.target), summary: tag === 'summary' && a('onclick') === null && !t.onclick,
+    form, href: link ? t.hostname : null, to: link ? t.href : null, summary: tag === 'summary' && a('onclick') === null && !t.onclick,
     sends: !!inside && sends, list: a('aria-haspopup') === 'listbox' && !sends, opens: a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', box: inside ? forms.get(inside) : -1, host: win.location.hostname };
 });
 
@@ -313,7 +312,7 @@ function item(role, name, d, words = [], hid = false) {
   const near = d.to && d.to.length <= ADDRESS;                      // 地址太长的，不当真链接
   const i = { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: hid ? 'password' : d.type, group: bare(d.group) === label ? '' : bare(d.group), name: role === 'radio' ? d.set : d.name, hint: d.hint, host: d.host, secret: null,
     value: role === 'radio' && d.value ? bare(name || d.own || d.text) : d.value || (fills && d.autofilled ? '（Chrome 填好的）' : ''), required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
-    sig: JSON.stringify(hidden(mark(d, fills, words))), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([plain ? whole(name, 200) : name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: near ? d.href : null, to: near ? d.to : null, blank: d.blank, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words, box: d.box, autofilled: d.autofilled, ...(plain && { plain }) };
+    sig: JSON.stringify(hidden(mark(d, fills, words))), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([plain ? whole(name, 200) : name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: near ? d.href : null, to: near ? d.to : null, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words, box: d.box, autofilled: d.autofilled, ...(plain && { plain }) };
   i.secret = i.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
     : fills && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test([label, d.group, d.name, name].join(' ')))?.[0] ?? null : null;
   if (i.secret) i.value = i.value && '（已填）';
@@ -770,6 +769,12 @@ async function fill(args, now) {
   return `做了：「${called}」${there ? '现在' : '填完的时候'}是「${is || value}」${typed && is !== value ? `（网页把「${value}」改成了这样）` : ''}${there ? '' : '，后来网页变了，没再认出这一格'}${news(before, g.input.ref)}`;
 }
 
+// 一段字只剩字、数、币种：空白、标点、全角半角不算差别
+const flat = (s) => steady(s).normalize('NFKC').toLowerCase().replace(/[\s;:/「」]+/g, '');
+// 网页上写着的：几段字，加上每一格的名字和值。has：有没有这一句，数要整个对上（「99」不在「1,999」里）
+const wrote = (texts, cells) => [...texts, ...cells.filter(([k]) => state.seen[k]).flatMap(([k, v]) => { const { group, label } = state.seen[k]; return [`${label}${v}`, `${group}${label}${v}`]; })].map(flat);
+const has = (all, s) => { const x = flat(s); return all.some((t) => { for (let k = t.indexOf(x); k >= 0; k = t.indexOf(x, k + 1)) if (!(/^\d/.test(x) && /\d[.,]?$/.test(t.slice(0, k))) && !(/\d$/.test(x) && /^[.,]?\d/.test(t.slice(k + x.length)))) return true; return false; }); };
+
 // 他点头的是弹框里写着的那些：和他看的时候不一样了要重新问。要离开这一页的（leaves），关卡看过以后又空了的也要再过一遍关卡
 async function unchanged(g, i, h, now) {
   const was = g.saw, then = new Map(was.cells.map(([k, v]) => [k, v])), again = (s) => new Error(`没做：${s}`);
@@ -780,19 +785,19 @@ async function unchanged(g, i, h, now) {
   const gone = list.filter(([k, v]) => then.get(k) && !v).map(([k]) => `「${state.seen[k].label}」`);
   if (gone.length) throw again(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
   if (g.decision !== 'ask') return;
-  const words = (await now.step(h.evaluate(nearby)).then(clean).catch(soft([]))).map(steady), old = was.words.map(steady), added = [...state.terms.filter((s) => !was.terms.includes(s)), ...words.filter((s) => costs(s) && !old.includes(s))];
-  const say = added.length ? `，现在写着${added.slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('')}` : '';
-  if (g.pay) {                                                      // 付款：框开着的时候他正好去网页上选卡、填卡。钱数多了一个、换了一个，多了不退、自动续费的，才重新问
-    const sums = (all) => all.flatMap((s) => [...s.matchAll(SUM), ...s.matchAll(PRICE)]).map(([x]) => Number(/\d[\d,]*(?:\.\d+)?/.exec(x)[0].replaceAll(',', ''))), had = new Set(sums([...was.terms, ...old, ...g.pay.amounts.map((x) => `¥${/\d[\d,.]*/.exec(x)?.[0] ?? 0}`)]));
-    if (sums(added).some((n) => !had.has(n)) || added.some((s) => BOUND.test(s))) throw again(`钱数、退不退和刚才问用户的时候不一样了${say}。再点一次，重新问用户。`);
+  const words = (await now.step(h.evaluate(nearby)).then(clean).catch(soft([]))).map(steady), old = was.words.map(steady);
+  if (g.pay) {                                                      // 付款：框开着的时候他正好去网页上选卡、填卡，别处的价钱也会变。框里给他看的那一句还在，就按
+    const { text, exact } = mark(await now.step(seeing(h)), false, []), sig = JSON.parse(was.sig);
+    const then = wrote([...was.terms, ...old, ...was.heads, ...sig.exact], was.cells), is = wrote([...state.terms, ...words, ...state.heads, ...exact, ...text], list);
+    const gone = g.pay.line.split('；').filter((s) => flat(s) && has(then, s) && !has(is, s)), say = state.terms.filter((s) => !was.terms.includes(s)).slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('');
+    if (gone.length) throw again(`网页上的钱变了：刚才给用户看的「${whole(gone.join('；'), 200)}」现在没有了${say && `，现在写着${say}`}。再点一次，重新问用户。`);
     return;
   }
   const other = (all) => JSON.stringify(all.filter(([k]) => !cards.has(k) && state.seen[k]?.secret !== '银行卡'));
   if (other(list) !== other(was.cells)) throw again('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
-  if (JSON.stringify(state.terms) !== JSON.stringify(was.terms)) throw again(`页上写着的钱、退不退和刚才问用户的时候不一样了${say}。再点一次，重新问用户。`);
   if (state.front !== was.front) throw again('页面上的焦点或者弹出来的框和刚才问用户的时候不一样了，再点一次。');
   if (JSON.stringify(state.heads.map(steady)) !== JSON.stringify(was.heads.map(steady))) throw again('这一页的大标题和刚才问用户的时候不一样了，再点一次。');
-  const told = (all) => JSON.stringify(i.plain ? all.filter(costs) : all);      // 见 look 的 near
+  const told = (all) => JSON.stringify(i.plain ? [] : all.filter((s) => !s.match(SUM) && !s.match(PRICE)));      // 一段字的边上只留了说钱的，见 look 的 near
   if (told(words) !== told(old)) throw again('按钮边上写的和刚才问用户的时候不一样了，再点一次。');
 }
 
@@ -857,12 +862,9 @@ async function hit(tool, args, now) {
   if (asked) await unchanged(g, i, h, now);
   const before = asked ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
   if (calm(hide(page)) !== calm(g.saw.page)) await refuse(`页面变了：这一页的名字原来是「${g.saw.page}」，现在是「${page}」。`, now, before);
-  if (g.watch) {                                                    // 关卡没问他，是因为这一页没写钱：写着了就不按，再过一遍关卡。整个再看一眼，嵌进来的付款框里写着的也算
-    if (!asked) await look(now, before);
-    const words = (await step(h.evaluate(nearby)).then(clean).catch(soft([]))).map(steady).filter(costs), sig = JSON.parse(g.saw.sig);
-    const added = [...state.terms.filter((s) => !g.saw.terms.includes(s)), ...words.filter((s) => !sig.money.includes(s))];
-    if (added.length) throw new Error(`没做：这一页刚多出来${added.slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('')}，再按一次。`);
-  }
+  // 一条消息里前面还有一步，是关卡看过以后才做的，做完价钱才出来：关卡没见过这个价，再过一遍
+  const come = before.money.filter((s) => !g.saw.terms.includes(s) && (s.match(SUM) || s.match(PRICE)));
+  if (!asked && come.length && rows('used.jsonl').some((x) => x.pass !== g.pass && x.t > g.t_ms)) { await look(now, before); throw new Error(`没做：前一步做完，这一页多出来${come.slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('')}，再按一次。`); }
   const tabs = await step(browser.tabs.list()), d = await same(g, h, now, before);      // 动手以前最后一眼
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
   const wants = /下载|导出|download|export/i.test(name);
@@ -871,19 +873,12 @@ async function hit(tool, args, now) {
   const done = (changed, download, said) => { add('did.jsonl', { pass: g.pass, changed, download }); return said; };
   const flow = async () => {                                        // 点下去、跟到新标签页、等网页变、看一眼
     let to = null; const here = tab;
-    if (g.to) {                                                     // 真链接、关卡直接放行的：去那个地址，网页的脚本接不到这一下。写着在别处开的，开一个新标签页，这一页留着
-      if (i.blank) tab = await step(browser.tabs.new());
-      try { to = await go(g.to, now, busy); } catch (e) { if (e.message.startsWith('没做：')) tab = here; throw e; }
-      landed = true;
-      if (to) tab = here;                                           // 新开的那一页是空的
-    } else {
-      try { landed = await (key ? type(h, key, now) : strike(h, d.spot, now)); pressed(here.id); } catch (e) {
-        if (!(e instanceof Boxed)) throw e;
-        pressed(here.id);
-        return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
-      }
-      if (!landed) return `不知道：${did}，不知道${key ? '按' : '点'}上没有。${LATER}`;
+    try { landed = await (key ? type(h, key, now) : strike(h, d.spot, now)); pressed(here.id); } catch (e) {
+      if (!(e instanceof Boxed)) throw e;
+      pressed(here.id);
+      return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
     }
+    if (!landed) return `不知道：${did}，不知道${key ? '按' : '点'}上没有。${LATER}`;
     try {
       let shot, fresh = '', gap;
       for (let n = 0; n < 5; n++) {                                 // 点完网页不一定马上变：没变就再等一秒，最多五遍
@@ -897,7 +892,7 @@ async function hit(tool, args, now) {
       const seen = await look(now, shot), changed = Boolean(fresh) || gap.real || gap.ticks.length > 0;
       const said = fresh || (to?.file && !changed ? '网页没有动' : gap.real ? '网页变了' : changed ? `网页上只有这几处数字变了：${gap.ticks.slice(0, 5).map((k) => view.shown[k]).filter(Boolean).map((l) => `「${whole(l.trim(), 100)}」`).join('')}` : '网页看着没有变化，别当成办成了');
       const file = to ? `。${to.said}` : wants ? '。没看到下载开始。' : '。';
-      return done(changed, to?.file ?? null, `做了：${g.to ? `去了「${name}」指的网址` : did}，${said}${file}现在的页面：\n${seen}`);
+      return done(changed, to?.file ?? null, `做了：${did}，${said}${file}现在的页面：\n${seen}`);
     } catch (e) {
       if (e instanceof Boxed) return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
       return `不知道：${did}，${key ? '按' : '点'}上了，现在的页面没看成（${whole(String(e?.message ?? e).split('\n')[0], 200)}）。${LATER}`;
