@@ -3,7 +3,7 @@
   a. 到点的推断跟进（followups.handle）。
   b. 检查系统是不是好的（health）：投影器停着、后台活一直出错、常驻任务没在跑、本地模型连不上超过 30 分钟，在“秘书”对话里
      发一条 job_failed，写清什么坏了、从什么时候起、去哪看；断一次说一条，好了把那一条改成好了的（outages.py）。
-     有记录没处理成、推送被 Apple 拒了：没有“好了”这一说，同一个问题一天说一次（server.failed）。分清“坏了”和“本来就没有
+     有记录没处理成、推送没送到：没有“好了”这一说，同一个问题一天说一次（server.failed），说过以后又出的第二天一起说。分清“坏了”和“本来就没有
      数据”：不看来源有多久没新数据（电脑没人用、屏幕关着时本来就没有）；拿不准的信号（投影器没往前走、后台活报错、常驻任务
      不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
@@ -48,6 +48,7 @@ SERVICES = ("local-helper.api", "local-helper.projector", "local-helper.screenpi
 MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
+UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
 HEALTH = ("model", "projector", "worker", "service")          # 系统检查看的几种毛病（outages.KINDS）
 SAID = 5               # 判断清单的一条时，带上它以前发过的几条消息
 
@@ -273,20 +274,20 @@ def launchd_running(label: str) -> bool:
 
 
 class Health:
-    """系统检查的记性（在入口的内存里）：上次看到的毛病各从什么时候起、各投影器停在哪儿和从什么时候起、上次看到哪儿。
+    """系统检查的记性（在入口的内存里）：上次看到的毛病各从什么时候起、各投影器停在哪儿和从什么时候起。
+    出过的事说到哪儿了不在这里：说出去的那一次记在 audit.beat 的 told 里（until、pushes），重启了接着算。
     拿不准的问题连着 25 分钟以上都在才说（定时的心跳就是连着两次；中间手工跑的心跳不会让它提前说）。"""
 
     def __init__(self) -> None:
         self.first: dict[str, datetime] = {}
         self.cursors: dict[str, tuple[int, datetime]] = {}
-        self.since: datetime | None = None
 
-    def run(self, app, now: datetime) -> tuple[dict[str, datetime], list[str], list[str], list[tuple[str, str]]]:
-        """返回（断着的 {编号: 从什么时候起}，看到了、还要再看看的编号，看一眼说不准的编号，出过的事 [(编号, 一句话)]）。"""
+    def run(self, app, now: datetime) -> tuple[dict[str, datetime], list[str], list[str], list[tuple[str, str, dict]]]:
+        """返回（断着的 {编号: 从什么时候起}，看到了、还要再看看的编号，看一眼说不准的编号，
+        出过的事、还没说过的 [(编号, 一句话, 说了的话在留底里记说到哪儿了)]）。"""
         seen: dict[str, datetime] = {}                   # 现在有的毛病 → 从什么时候起
         unsure: list[str] = []                           # 入口起来后第一眼就落后的投影器：正在处理还是停着，下一次才知道
-        events: dict[str, str] = {}
-        since = self.since or now - timedelta(days=1)
+        events: list[tuple[str, str, dict]] = []
         app.catch_up()                                   # 投影器 chat 入口自己也跑：先追上，不算它停着
         with app.pool.connection() as conn:
             head = conn.execute("SELECT coalesce(max(seq), 0) AS m FROM records").fetchone()["m"]
@@ -305,27 +306,39 @@ class Health:
                 if st.get("error") and not st["error"].startswith("ModelUnavailable") and err_at \
                         and now - err_at < timedelta(minutes=15):
                     seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
+            told = conn.execute("SELECT t->>'problem' AS key, t->>'until' AS until, t->'pushes' AS pushes FROM records r,"
+                                " jsonb_array_elements(r.payload->'health'->'told') t WHERE r.source_id = %s AND r.kind = %s AND r.t_event >= %s ORDER BY r.seq",
+                                (SOURCE, AUDIT_BEAT, now - UNSAID)).fetchall()
+            until = {t["key"].removeprefix("records:"): t["until"] for t in told if t["until"]}
+            upto = min(now, looked.settled(conn))        # 先看这个再数：正在记的那几条，下次还数得到
             for r in conn.execute(
-                    "SELECT name, count(*) AS n FROM projection_errors WHERE at >= %s AND name <> 'screen_descriptions'"
-                    " GROUP BY name", (since,)):
-                events[f"records:{r['name']}"] = (f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
-                                                  "看 errors，日志在 projector.log。")
-            for r in conn.execute(
-                    "SELECT DISTINCT ON (coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id') s.payload, s.t_event,"
+                    "SELECT name, count(*) AS n FROM projection_errors LEFT JOIN unnest(%s::text[], %s::timestamptz[]) u(name, until) USING (name)"
+                    " WHERE at >= COALESCE(until, %s) AND name <> 'screen_descriptions' GROUP BY name",
+                    (list(until), list(until.values()), now - UNSAID)):
+                events.append((f"records:{r['name']}", f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
+                               "看 errors，日志在 projector.log。", {"until": upto.isoformat()}))
+            busy, said, lost = set(app.pusher.tasks.values()), {x for t in told for x in t["pushes"] or []}, []
+            rows = conn.execute(
+                    "SELECT DISTINCT ON (coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id') s.ext_id, s.payload, s.t_event,"
                     " (m.payload->>'rang_ms')::bigint AS rang FROM records s LEFT JOIN records m ON m.source_id = s.source_id"
                     "  AND m.kind = %s AND m.ext_id = s.payload->>'message_id' AND m.erased_by IS NULL"
                     " WHERE s.source_id = %s AND s.kind = %s AND s.t_event >= %s AND s.erased_by IS NULL"      # 删掉的版本内容是空的
+                    # 他删了的消息、解除了配对的手机，没送到不用说
+                    "  AND NOT s.payload ? 'erased' AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = s.payload->>'device_id' AND d.revoked_at IS NOT NULL)"
                     " ORDER BY coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id', s.seq DESC",
-                    (PROACTIVE, SOURCE, PUSH_SENT, since - timedelta(seconds=RING_FOR))):
-                # 到点的提醒没送成的半小时里一直在再送：满了半小时才算没送到
+                    (PROACTIVE, SOURCE, PUSH_SENT, now - UNSAID)).fetchall()
+            busy |= set(app.pusher.tasks.values())       # 查的这一会儿刚开始送、刚送完的，也算在送
+            for r in rows:
+                # 到点的提醒没送成的半小时里一直在再送：满了半小时才算没送到。别的，没有任务在等着再送就是没送到（等着的时候入口重启了，也是）
                 ended = datetime.fromtimestamp(r["rang"] / 1000 + RING_FOR, now.tzinfo) if r["rang"] else r["t_event"]
-                if not since <= ended <= now:
-                    continue
-                p, st = r["payload"], r["payload"]["status"]
-                if st is None or 400 <= st < 500 and st != 429 or r["rang"] and st != 200:
-                    why = f"Apple 回 {st} {p['reason'] or ''}".strip() if st else "连不上 Apple 的推送服务"
-                    events["push"] = (f"有一条推送没发到手机（{why}，设备 {p['device_id']}）。用 local-helper secretary "
-                                      "devices 看看这台设备，日志在 secretary.log。")
+                p = r["payload"]
+                if p["status"] != 200 and ended <= now and r["ext_id"] not in said and (r["rang"] or (p["message_id"], p["device_id"]) not in busy):
+                    lost.append(r)
+            if lost:
+                p = max(lost, key=lambda r: r["t_event"])["payload"]
+                why = f"Apple 回 {p['status']} {p['reason'] or ''}".strip() if p["status"] else "连不上 Apple 的推送服务"
+                events.append(("push", f"有{'一' if len(lost) == 1 else f' {len(lost)} '}条推送没发到手机（{'' if len(lost) == 1 else '最近一条：'}{why}，设备 {p['device_id']}）。"
+                               "用 local-helper secretary devices 看看这台设备，日志在 secretary.log。", {"pushes": [r["ext_id"] for r in lost]}))
         for label in SERVICES:
             if not app.launchd(label):
                 seen[f"service:{label}"] = self.first.get(f"service:{label}", now)
@@ -343,8 +356,8 @@ class Health:
             seen["model"] = app.model_down[0]
             if now - max(seen["model"], app.started + MODEL_GRACE) >= MODEL_DOWN:
                 broken["model"] = seen["model"]
-        self.first, self.since = seen, now
-        return broken, [k for k in seen if k not in broken], unsure, list(events.items())
+        self.first = seen
+        return broken, [k for k in seen if k not in broken], unsure, events
 
 
 # ───────────── 一次心跳 ─────────────
@@ -390,8 +403,11 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         broken, watching, unsure, events = app.health.run(app, now)
         h = out["health"]
         h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure), watching=watching)
-        for key, text in events:
-            (h["told"] if app.failed(key, text, since=None) else h["known"]).append({"problem": key, "text": text})
+        for key, text, upto in events:                    # 今天说过的（known）先不说，也不算说到了：明天连着后来的一起说
+            if app.failed(key, text, since=None):
+                h["told"].append({"problem": key, "text": text, **upto})
+            else:
+                h["known"].append({"problem": key, "text": text})
 
     def check_list() -> None:
         wrong: dict[str, datetime] = {}
