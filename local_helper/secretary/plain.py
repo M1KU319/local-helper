@@ -182,6 +182,29 @@ _REWORD = re.compile(_any(_CHANGE, "一句|一条|内容|应该是|问|问问|�
 _SHOULD = re.compile("应该(?!是)|估计|可能|也许|大概|恐怕|好像|差点|打算|准备|差不多(?=可以|该|能|要|得|行|就)")
 
 
+# 「那两条」「三个提醒」「俩」：说的是几条。「前两条」「另外两条」不认：他看到的先后和给模型的不一定一样
+_MANY = re.compile("(?:[这那]|(?<![前后头首末外余他下别剩上面中]))(?:(?P<n>[两二三四五六七八九十0-9]{1,2})(?:条|件|个(?!小时|钟|半|月|星期|礼拜|周|多|点|人))|俩个?)(?:提醒|跟进|事情?)?")
+
+
+def _counts(x: str, names: tuple[str, ...]) -> list[tuple[int, int, int | None]]:
+    """这一小句里说了几条的：起止，几条。names（它的、别的几条的内容，改成的内容）里的不算（「买两条鱼」）。"""
+    held = [s for n in names for s in phrase.commons(x, n)]
+    return [(*m.span(), phrase.number(m["n"]) if m["n"] else 2) for m in _MANY.finditer(x) if not any(a < m.end() and m.start() < b for a, b in held)]
+
+
+def miscounted(text: str, action: str, many: int, names: list[str], base: date) -> str | None:
+    """他说了是几条（「那两条都取消」），和这一轮这样改的条数（many）不一样：他说的那几个字。别的小句里说的是别的东西的（「家里还有两条鱼」）、
+    说的是另一种改法的，不算。"""
+    for c in clauses(text)[1]:
+        for a, b, n in _counts(c.text, tuple(map(phrase.norm, names))):
+            x = c.text[:a] + " " + c.text[b:]
+            its = STRONG[action].search(x) or not any(p.search(x) for k, p in STRONG.items() if k != action) and (
+                re.search("^[这那].{1,2}条|提醒|跟进", c.text[a:b]) or not _WORDS.sub("", x).strip() or ACT[action].search(x) and not rest(ACT[action].sub(" ", x), _EVERY, base).strip())
+            if its and n != many:
+                return c.text[a:b]
+    return None
+
+
 def _about(cs: list[Clause], line: str, others: list[str]) -> list[Clause]:
     """说这一条的那几小句：提到它的，和没提到哪条、跟在它后面的。提到别的几条的、「另外」「对了」起头又没提到它的不算。"""
     out, last = [], True
@@ -233,7 +256,7 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
         if done and gone(x, action):                          # 「看牙取消吧，医生说不用看了」：前面说过取消了，这是缘由
             continue
         # 「这两天不用提醒」：是吩咐，哪几天没说清由 retime.stray 去问。「看牙那天我去不了」：就是它自己的那天
-        known = [] if action in ("undo", "reword") else [*(m.span() for m in phrase.FEW.finditer(x)), *phrase.own_day(x, 0, len(x), name, not repeated, not repeated and gone(x, action))]
+        known = [(a, b) for a, b, _ in _counts(x, (line, *others, news))] + ([] if action in ("undo", "reword") else [*(m.span() for m in phrase.FEW.finditer(x)), *phrase.own_day(x, 0, len(x), name, not repeated, not repeated and gone(x, action))])
         # 「看牙周五三点行吗」：问合不合适，没叫你改（「晚上」的「晚」不是叫你往后挪）
         if action == "retime" and not turned and _TAG.search(x)[0] and all(
                 any(w.kind in phrase.TIME and w.a <= a and b <= w.b for w in phrase.words(x, base)) for a, b in hits):

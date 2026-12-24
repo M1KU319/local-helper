@@ -206,12 +206,19 @@ def beside(t: dict, shown: dict[str, dict]) -> list[str]:
 
 
 def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: datetime) -> str | None:
-    """他是不是在干脆地吩咐改模型指的这一条（plain.change）。是：None；不是、说不准：他的哪几个字没弄明白。found：这一轮的几处改动。"""
+    """他是不是在干脆地吩咐改模型指的这一条（plain.change），说了是几条的，条数对不对得上（plain.miscounted）。是：None；不是、说不准：为什么。
+    found：这一轮的几处改动。"""
     t = shown[ch["target"]]
     line, repeated = (t["p"]["text"], bool(t["p"].get("repeat"))) if t["kind"] == REMINDER else (t["e"]["line"], False)
     also = [c[k] for c in found if c is not ch and c["target"] == ch["target"] for k in ("what", "when") if c[k]]
-    return plain.change(text, line, ch["action"], now.date(), ch["when"], ch["what"], ch["reason"], beside(t, shown), repeated,
-                        also + ([t["was"]] if "was" in t else []))
+    near = beside(t, shown)
+    if no := plain.change(text, line, ch["action"], now.date(), ch["when"], ch["what"], ch["reason"], near, repeated, also + ([t["was"]] if "was" in t else [])):
+        return f"「{no}」这几个字没弄明白"
+    # 「那两条都取消」：摘出来的不是两条，就一条都不动
+    many = len({c["target"] for c in found if c["action"] == ch["action"] and (x := shown.get(c["target"])) and (x["kind"] == REMINDER) == (c["action"] != "undo")})
+    if said := plain.miscounted(text, ch["action"], many, [line, *near, ch["what"] or ""], now.date()):
+        return f"他说了「{said}」，认出来的是 {many} 条，没说清是哪几条"
+    return None
 
 
 DOING = {"cancel": "取消", "retime": "改时间", "reword": "改内容", "undo": "撤销"}
@@ -366,7 +373,7 @@ class Fix:
             elif t["kind"] == REMINDER:
                 self._reminder(t, ch, text, shown, now, clocks, rec)
             elif no := doubt(text, ch, shown, rec["found"], now):
-                self._ask(rec, ch, f"说的是「{no}」", f"记下的「{t['e']['line']}」没动：不能确定他是不是要撤销（「{no}」这几个字没弄明白）。请问他一句，不要说已经撤销了。")
+                self._ask(rec, ch, no, f"记下的「{t['e']['line']}」没动：不能确定他是不是要撤销（{no}）。请问他一句，不要说已经撤销了。")
             else:
                 self._memory(t["e"], ch, rec)
         if failed is not None:
@@ -429,7 +436,7 @@ class Fix:
             return
         if no := doubt(text, ch, shown, rec["found"], now):
             do = DOING[ch["action"]]
-            self._ask(rec, ch, f"说的是「{no}」", f"「{p['text']}」没动：不能确定他是不是要{do}（「{no}」这几个字没弄明白）。请问他一句，不要说已经{do}了。")
+            self._ask(rec, ch, no, f"「{p['text']}」没动：不能确定他是不是要{do}（{no}）。请问他一句，不要说已经{do}了。")
             return
         try:
             change, scope, after = change_of(p, ch, part(text, p, ch, rec["found"]), now, clocks, t["then"], self.got.astimezone(now.tzinfo),
