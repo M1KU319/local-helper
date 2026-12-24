@@ -304,12 +304,21 @@ function pageOf(t) {
     heard.add(p);
     p.on('dialog', (d) => { if (paged(tab)?.page === p) { boxed(d.type(), d.message()); ring?.(); } });
     const c = p.context();                                           // 下载听整个浏览器的：在新标签页里开始的，那一页一闪就关了
-    if (!heard.has(c)) { heard.add(c); c.on('download', (d) => fell.push({ d, t: Date.now() })); }
+    if (!heard.has(c)) { heard.add(c); listen(c); }
   }
   return p;
 }
 const shut = () => `那一页已经关了（可能是用户关的）：${whole(state.title, 60)} ${state.url}。还要用的话，用 open 重新打开。`;      // 前面的「没做：」「不知道：」由 inTurn 照动没动过手加
-const heard = new WeakSet(), fell = [], guarded = new Set();        // 已经听着的 Page；开始了的下载；见过是密码格的（哪一张网页|ref）
+// 浏览器一边在做的两样：下载；还没回完的请求——换一页的、网页脚本自己发的
+function listen(c) {
+  c.on('download', (d) => { const e = { name: whole(d.suggestedFilename(), 200), t: Date.now(), late: 0 }; fell.push(e); d.failure().then((x) => { e.end = x; }, () => { e.end = null; }); });
+  c.on('request', (r) => { if (!r.isNavigationRequest() && !/^(fetch|xhr)$/.test(r.resourceType())) return; const [what, t] = [`${r.method()} ${r.url().split(/[?#]/)[0]}`, Date.now()]; if (t > pressing + 2000) usual.add(what); asks.set(r, { what, t }); });
+  for (const over of ['requestfinished', 'requestfailed']) c.on(over, (r) => asks.delete(r));
+}
+// usual：没按东西的时候网页自己也在发的（来回问有没有新消息的），不算在等它回话。pressing：上一次按下去的时刻
+const asks = new Map(), usual = new Set(); let pressing = 0;
+const waiting = () => [...asks.values()].some((x) => x.t >= pressing && !usual.has(x.what));
+const heard = new WeakSet(), guarded = new Set();        // 已经听着的 Page；见过是密码格的（哪一张网页|ref）
 const at = (ref) => pageOf(tab).locator(`aria-ref=${ref}`);
 // 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限没法定。编号只在 Playwright 自己的那一层里认得（evaluateAll 在网页那一层找，找不到），先拿到东西再问
 const each = async (ref, fn) => { const [h] = await at(ref).elementHandles(); if (!h) return null; try { return await h.evaluate(fn); } finally { h.dispose(); } };
@@ -384,7 +393,7 @@ const inTurn = (run) => (args, { signal }) => {
     const stopped = new Promise((_, no) => signal.addEventListener('abort', () => { over(); no(new Error(marks.hand && !marks.missed ? '不知道：停下了，做到哪一步不知道，先 look。' : '没做：停下了。')); }, { once: true }));
     stopped.catch(() => {});
     const note = (what) => { marks[what] = true; add('used.jsonl', { pass: args.pass, [what]: Date.now() }); };
-    try { return await Promise.race([run(args, { alive, step, over, note, signal }), stopped]); } catch (e) {
+    try { return await Promise.race([run(args, { alive, step, over, note, signal }), stopped]).then((said) => { const more = owed(); return more ? `${said}\n〔${more}〕` : said; }); } catch (e) {
       const said = e instanceof Boxed ? `网页弹着一个框（${state.dialog?.type}）：「${state.dialog?.message}」。先用 answer 点它，再接着做。` : String(e?.message ?? e);
       if (marks.hand && !marks.missed && said.startsWith('没做：')) note('missed');      // 动了手、没落下的，关卡也记成没做成
       throw new Error(/^(做了|不知道|没做)：/.test(said) ? said : (marks.hand && !marks.missed ? '不知道：' : '没做：') + said);
@@ -448,9 +457,9 @@ async function take(now) {
 function diff(was, now, moving = new Set()) {
   const a = was.flat.map(calm), b = now.flat.map(calm);
   const left = (x, y) => { const n = new Map(); for (const s of y) n.set(s, (n.get(s) ?? 0) + 1); return x.flatMap((s, k) => { const c = n.get(s) ?? 0; n.set(s, c - 1); return c > 0 ? [] : [k]; }); };
-  const more = left(b, a), less = left(a, b), x = more.map((k) => dig(b[k])), y = less.map((k) => dig(a[k]));
+  const more = left(b, a), less = left(a, b), x = more.map((k) => dig(b[k])), y = less.map((k) => dig(a[k])), raw = left(now.flat, was.flat);
   const real = was.url !== now.url || calm(was.title) !== calm(now.title) || left(x, y).length + left(y, x).length > 0 || (!more.length && a.join('\n') !== b.join('\n'));
-  return { more, real, ticks: more.filter((k) => !moving.has(dig(b[k]))), dug: new Set(x) };
+  return { more, real, ticks: raw.filter((k) => !moving.has(dig(b[k]))), dug: new Set(raw.map((k) => dig(b[k]))) };
 }
 
 // 在网页里跑：人看得到、快照里却没有的，says 一样一句；down 还能往下滚的有几处；shut 没点开的（收着的菜单、没选的标签页、折起来的一段）上面的字。能滚的长块（长表、聊天记录、整页）只画出了一部分的：上面、下面空着两屏以上；字画在图上的；整页是一个 PDF 的
@@ -878,23 +887,37 @@ async function go(url, now, busy) {
 
 // ───────────── 下载 ─────────────
 
-const begun = (since) => fell.find((x) => x.t >= since);
-// 开始了的下载等它落进「下载」文件夹。不先看文件夹里有什么（第一次看，系统会问他让不让）：照开始的时刻和文件名认。返回 { said, file }
+// 开始了的每一个下载：{ name, t, end undefined 还在下 null 下完了 字是为什么没下成, file 落在哪儿, said 说过开始了, told 说过结果了 }；hits：按过的每一下 { t, row 它在 did.jsonl 里的那一行 }
+const fell = [], hits = [], begun = (since) => fell.some((e) => e.t >= since);
+// 这一个现在怎样了，一句；还在下的是 null。不先看文件夹里有什么（第一次看，系统会问他让不让）：照开始的时刻和文件名认
+function ended(e) {
+  const dir = path.join(os.homedir(), 'Downloads'), { name: stem, ext } = path.parse(e.name); let names;
+  if (e.end) return `下载「${e.name}」没下成（${whole(e.end, 200)}）。`;
+  try { names = fs.readdirSync(dir); } catch (x) { return `开始下载「${e.name}」，看不了「下载」文件夹（${x.code}，系统没让），不知道下好没有。`; }
+  const all = names.map((n) => ({ n, s: fs.statSync(path.join(dir, n), { throwIfNoEntry: false }) })).filter(({ s }) => s?.isFile() && s.birthtimeMs >= e.t - 1000);
+  const mine = all.filter(({ n }) => !n.endsWith('.crdownload') && n.endsWith(ext) && (n === e.name || n.replace(/ \(\d+\)(?=\.[^.]*$|$)/, '') === `${stem}${ext}`) && !fell.some((o) => o.file?.path === path.join(dir, n))).sort((a, b) => a.s.birthtimeMs - b.s.birthtimeMs)[0];      // 同名的，Chrome 加上 (1)
+  if (mine && (e.end === null || !all.some(({ n }) => n.endsWith('.crdownload')))) { e.file = { path: path.join(dir, mine.n), bytes: mine.s.size }; return `下载好了：${e.file.path}（${e.file.bytes} 字节）。`; }
+  return e.end === null && ++e.late > 6 ? `开始下载「${e.name}」，也下完了，「下载」文件夹里没找到它：可能存在别处，或者改了名字。` : null;
+}
+// 从 since 起开始的，一个个等它落下来，最多 5 分钟。返回 { said, file 第一个 }
 async function fallen(since, now, busy = () => {}) {
   busy();
-  const { step } = now, { d } = begun(since), name = whole(d.suggestedFilename(), 200), dir = path.join(os.homedir(), 'Downloads'), until = Date.now() + 5 * 60000, { name: stem, ext } = path.parse(name);
-  let end;                                                          // undefined 还在下；null 下完了；字是为什么没下成
-  d.failure().then((x) => { end = x; }, () => { end = null; });
-  for (let late = 0; Date.now() < until; await step(sleep(500))) {
-    if (end) return { said: `下载「${name}」没下成（${whole(end, 200)}）。`, file: null };
-    let names;
-    try { names = fs.readdirSync(dir); } catch (e) { return { said: `开始下载「${name}」，看不了「下载」文件夹（${e.code}，系统没让），不知道下好没有。`, file: null }; }
-    const all = names.map((n) => ({ n, s: fs.statSync(path.join(dir, n), { throwIfNoEntry: false }) })).filter(({ s }) => s?.isFile() && s.birthtimeMs >= since - 1000);
-    const mine = all.filter(({ n }) => !n.endsWith('.crdownload') && n.endsWith(ext) && (n === name || n.replace(/ \(\d+\)(?=\.[^.]*$|$)/, '') === `${stem}${ext}`)).sort((a, b) => b.s.birthtimeMs - a.s.birthtimeMs)[0];      // 同名的，Chrome 加上 (1)
-    if (mine && (end === null || !all.some(({ n }) => n.endsWith('.crdownload')))) { const file = { path: path.join(dir, mine.n), bytes: mine.s.size }; return { said: `下载好了：${file.path}（${file.bytes} 字节）。`, file }; }
-    if (end === null && ++late > 6) return { said: `开始下载「${name}」，也下完了，「下载」文件夹里没找到它：可能存在别处，或者改了名字。`, file: null };
+  const out = [], mine = () => fell.filter((e) => e.t >= since), until = Date.now() + 5 * 60000;
+  for (;; await now.step(sleep(500))) {
+    for (const e of mine()) if (!e.told && (e.told = Boolean(e.is = ended(e)))) out.push(e.is);
+    const left = mine().filter((e) => !e.told);
+    if (Date.now() > until) for (const e of left) { e.said = true; out.push(`开始下载「${e.name}」，5 分钟还没下完，下完了会在后面的回话里说。`); } else if (left.length || Date.now() - mine().at(-1).t < 1500) continue;      // 一下子下来几个的，前后差一点
+    return { said: out.join(''), file: mine().find((e) => e.file)?.file ?? null };
   }
-  return { said: `开始下载「${name}」，5 分钟还没下完。过一会儿用 run 看 ${dir}。`, file: null };
+}
+// 上一次回话以后才开始、才下完的，跟着这一次的回话说；是哪一下按出来的，那一步也记上
+function owed() {
+  return fell.filter((e) => !e.told).map((e) => {
+    const is = ended(e), hit = hits.findLast((h) => h.t <= e.t);
+    if (e.file && hit?.row && !hit.row.download) add('did.jsonl', Object.assign(hit.row, { download: e.file }));
+    if (is || !e.said) { e.told = Boolean(is); e.said = true; return is ?? `开始下载「${e.name}」了，还没下完。`; }
+    return '';
+  }).join('');
 }
 
 // 按一下键。true：按下去了；false：不知道
@@ -924,9 +947,10 @@ async function hit(tool, args, now) {
   const wants = /下载|导出|download|export/i.test(name);
   let landed = null, bell;                                          // null 还没点；true 点下去了；false 不知道
   const LATER = '过一会儿用 look 看现在的页面，不要直接再点一次。', since = Date.now(), busy = () => clearTimeout(bell);
-  const done = (changed, download, said) => { add('did.jsonl', { pass: g.pass, changed, download }); return said; };
+  const hit = { t: since }, done = (changed, download, said) => { add('did.jsonl', hit.row = { pass: g.pass, changed, download }); return said; };
   const flow = async () => {                                        // 点下去、跟到新标签页、等网页变、看一眼
     let to = null; const here = tab;
+    pressing = since; hits.push(hit);
     for (let n = 0; landed === null; n++) try { landed = await (key ? type(x.h, key, now) : strike(x.h, x.d.spot, now)); pressed(here.id); warned.key = ''; } catch (e) {
       if (e instanceof Off && n < 3) { await same(g, x, now); continue; }      // 每秒重画一遍的列表：认出新的那个，再按
       if (!(e instanceof Boxed)) throw e;
@@ -935,19 +959,22 @@ async function hit(tool, args, now) {
     }
     if (!landed) return `不知道：${did}，不知道${key ? '按' : '点'}上没有。${LATER}`;
     try {
-      let shot, fresh = '', gap;
-      for (let n = 0; n < 5; n++) {                                 // 点完网页不一定马上变：没变就再等一秒，最多五遍
+      let shot, fresh = '', gap; const deaf = () => waiting() && !to, moved = () => fresh || gap.real || gap.ticks.length > 0;
+      for (let n = 0; n < 5 || (deaf() && !moved() && Date.now() < since + LOAD - 4000); n++) {      // 点完网页不一定马上变：没变就再等一秒，最多五遍；网站还没回话的，接着等
         await step(sleep(1000));
         if (!to && begun(since)) to = await fallen(since, now, busy);
         fresh = await follow(tabs, now) || fresh;
         await step(pageOf(tab).waitForLoadState('domcontentloaded', { timeout: LOAD }));
-        shot = await take(now); gap = diff(before, shot, moving);
-        if (fresh || to || (!wants && (gap.real || gap.ticks.length))) break;
+        const last = shot; shot = await take(now);
+        if (last && !gap.real) for (const x of diff(last, shot).dug) moving.add(x);      // 按完以后还接着跳的，是它自己在跳
+        const ticked = gap?.ticks.length; gap = diff(before, shot, moving);
+        if (fresh || to || (!wants && !deaf() && (gap.real || (ticked && gap.ticks.length)))) break;      // 只有数变了的多看一眼
       }
-      const seen = await look(now, shot), changed = Boolean(fresh) || gap.real || gap.ticks.length > 0;
+      const seen = await look(now, shot), changed = Boolean(moved());
+      if (deaf() && !changed) return `不知道：${did}，${key ? '按' : '点'}上了，网站还没回话。先等一会儿再 look，不要直接再点一次。`;
       const said = fresh || (to?.file && !changed ? '网页没有动' : gap.real ? '网页变了' : changed ? `网页上只有这几处数字变了：${gap.ticks.slice(0, 5).map((k) => view.shown[k]).filter(Boolean).map((l) => `「${whole(l.trim(), 100)}」`).join('')}` : '网页看着没有变化，别当成办成了');
-      const file = to ? `。${to.said}` : wants ? '。没看到下载开始。' : '。';
-      return done(changed, to?.file ?? null, `做了：${did}，${said}${file}现在的页面：\n${seen}`);
+      const file = to ? `。${to.said}` : wants ? '。还没看到下载开始，可能还在准备：开始了，后面的回话里会说。' : '。';
+      return done(changed, to?.file ?? null, `做了：${did}，${said}${file}${deaf() ? '网站还有请求没回完，网页可能还会变，过一会儿再 look。' : ''}现在的页面：\n${seen}`);
     } catch (e) {
       if (e instanceof Boxed) return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
       return `不知道：${did}，${key ? '按' : '点'}上了，现在的页面没看成（${whole(String(e?.message ?? e).split('\n')[0], 200)}）。${LATER}`;

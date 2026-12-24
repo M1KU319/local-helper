@@ -27,6 +27,7 @@ class Site(BaseHTTPRequestHandler):
     asked: list[str] = []
     on: dict = {}
     pages: dict = {}                                                 # 另有的几页；bytes 的是文件，下载
+    wait: dict = {}                                                  # 哪一个网址隔几秒才回
     code: queue.Queue = queue.Queue()
     poked = threading.Event()
 
@@ -36,6 +37,7 @@ class Site(BaseHTTPRequestHandler):
                 return self.reply(Site.code.get(timeout=0.5))
             except queue.Empty:
                 return self.reply("")
+        time.sleep(Site.wait.get(self.path, 0))
         self.reply(Site.pages.get(self.path, FORM))
 
     def do_POST(self) -> None:
@@ -48,6 +50,7 @@ class Site(BaseHTTPRequestHandler):
             Site.poked.set()
         else:
             Site.hits.append(self.path)
+            time.sleep(Site.wait.get(self.path, 0))
         self.reply("<!doctype html><meta charset=utf-8><title>好了</title><h1>预约成功</h1><p>预约号 KF-20418。</p>")
 
     def reply(self, body: str | bytes) -> None:
@@ -165,7 +168,7 @@ class Tool:
 def site(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    Site.hits, Site.asked, Site.on, Site.pages, Site.code, Site.poked = [], [], {}, {}, queue.Queue(), threading.Event()
+    Site.hits, Site.asked, Site.on, Site.pages, Site.wait, Site.code, Site.poked = [], [], {}, {}, {}, queue.Queue(), threading.Event()
     url = f"http://127.0.0.1:{server.server_port}/"
     monkeypatch.setenv("ERRAND_STUB", url + "stub")
     yield url
@@ -693,7 +696,51 @@ def test_a_box_in_the_middle_of_a_fill(tool: Tool) -> None:
     assert not bad and "17" in text and [f["value"] for f in tool.state["filled"]] == ["17"], text
 
 
+@pytest.mark.parametrize("secs", [7, 14])
+@pytest.mark.parametrize("body", ["<form method=post action=/slow><button>提交预约</button></form>", "<button onclick=\"fetch('/slow', {method: 'POST'}).then(() => { note.textContent = '预约成功' })\">提交预约</button><p id=note></p>"], ids=["表单", "脚本发的"])
+def test_the_site_answers_slowly(tool: Tool, body: str, secs: int) -> None:
+    """按下去网站隔好几秒才回：等它；等不到的说不知道、网站还没回话，不说没有变化。后来再看，是办好了的。"""
+    Site.wait["/slow"] = secs
+    visit(tool, "<h1>预约</h1>" + body)
+    text = tool.click('button "提交预约')[1]
+    if secs == 7:
+        assert text.startswith("做了：点了「提交预约」，网页变了") and "预约成功" in text, text
+        return
+    assert text.startswith("不知道：点了「提交预约」，点上了，网站还没回话") and "没有变化" not in text and tool.rows("did.jsonl") == [], text
+    time.sleep(5)
+    assert "预约成功" in tool.do("look")[1] and Site.hits == ["/slow"]
+
+
+@pytest.mark.parametrize("was,now", [("购物车 (0)", "购物车 (1)"), ("收件箱 (12)", "收件箱 (11)"), ("有效期剩余 5 天", "有效期剩余 35 天"), ("每天 09:00:00", "每天 10:00:00")])
+def test_only_a_number_changed(tool: Tool, was: str, now: str) -> None:
+    """只变了一个数：说出是哪一处，不说没有变化。边上自己在走的倒计时不算。"""
+    visit(tool, f"<h1>编的</h1><button onclick=\"c.textContent = '{now}'\">按一下</button><p id=c>{was}</p><p>还剩 <b id=k>900</b> 秒</p><script>setInterval(() => {{ k.textContent-- }}, 400)</script>")
+    text = tool.click('button "按一下')[1]
+    assert f"，网页上只有这几处数字变了：" in text and now in text.split("现在的页面")[0] and "秒" not in text.split("现在的页面")[0] and tool.did()["changed"] is True, text
+
+
 # ───────────── 下载、上传 ─────────────
+
+def test_two_files_at_once_and_a_late_one(tool: Tool, home: Path) -> None:  # noqa: F811
+    """一下子下来两个的，两个都说；网站过一会儿才给文件的，先说可能还在准备，后来的回话里补上，记到按的那一下上。"""
+    Site.pages |= {"/a.pdf": b"a" * 50, "/b.csv": b"b" * 60, "/late.csv": b"c" * 70}
+    Site.wait["/late.csv"] = 7
+    (home / "Downloads").mkdir(exist_ok=True)
+    visit(tool, "<h1>导出</h1><button onclick=\"for (const f of ['a.pdf', 'b.csv']) setTimeout(() => { const a = document.createElement('a'); a.href = '/' + f; a.download = ''; a.click() }, f === 'b.csv' ? 700 : 0)\">导出两份</button><button onclick=\"setTimeout(() => { const a = document.createElement('a'); a.href = '/late.csv'; a.download = ''; a.click() }, 6500)\">导出大表</button>")
+    text = tool.click('button "导出两份')[1]
+    assert "a.pdf（50 字节）" in text and "b.csv（60 字节）" in text and tool.did()["download"]["bytes"] == 50, text
+    text = tool.click('button "导出大表')[1]
+    assert "还没看到下载开始，可能还在准备" in text and tool.did()["download"] is None, text
+    for _ in range(20):
+        time.sleep(1)
+        if "late.csv" in (text := tool.do("look")[1]):
+            break
+    while "下载好了" not in text:
+        time.sleep(1)
+        text = tool.do("look")[1]
+    assert re.search(r"\n〔下载好了：\S+late\.csv（70 字节）。〕$", text) and tool.did() == {"pass": f"p{tool.n}", "changed": False, "download": {"path": re.search(r"/\S+late\.csv", text)[0], "bytes": 70}}, text
+    assert "late.csv" not in tool.do("look")[1]
+
 
 def test_a_download(tool: Tool, home: Path) -> None:  # noqa: F811
     """点了就下载的：等它落进「下载」文件夹，说文件在哪、多大。按钮上写着导出、什么都没下的，说没有。"""
@@ -702,7 +749,7 @@ def test_a_download(tool: Tool, home: Path) -> None:  # noqa: F811
     (home / "Downloads").mkdir(exist_ok=True)
     visit(tool, BOARD + "<button onclick=\"location.href = '/bill.pdf'\">账单</button>")
     bad, text = tool.click('button "导出表格')
-    assert not bad and "没有变化" in text and "没看到下载开始" in text and tool.did()["download"] is None
+    assert not bad and "没有变化" in text and "还没看到下载开始，可能还在准备" in text and tool.did()["download"] is None
     for what, size in (('link "下载合同', 5000), ('button "账单', 70)):
         bad, text = tool.click(what)
         got = tool.did()["download"]
