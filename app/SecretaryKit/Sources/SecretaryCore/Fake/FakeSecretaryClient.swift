@@ -188,6 +188,14 @@ public actor FakeSecretaryClient: SecretaryClient {
             corrections: world.corrections.values.filter { here($0.conversationID, $0.turn) }))
     }
 
+    public func banner(of messageID: String) async throws -> Banner {
+        try authorized()
+        guard let m = world.messages[messageID], m.role == .assistant else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一条。", turn: nil)
+        }
+        return Banner(title: m.reason == "reminder" ? "提醒" : "秘书", body: m.text)
+    }
+
     public func decisions(_ query: DecisionQuery) async throws -> DecisionPage {
         try authorized()
         return world.decisions(query)

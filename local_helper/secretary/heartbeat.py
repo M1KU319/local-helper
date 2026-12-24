@@ -9,7 +9,7 @@
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
      → 挑资料；什么都不发）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      清单最近说过的几条（不分是哪一行说的），说过的不重复。改了几个字的那一行接着看（line_ids）。每条单独调模型，不带无关的上下文。这一行自己写着别往外说的
-     （stay，认一次），照着它说出来的话不发云端（consent.py「出处」）。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
+     （stay，认一次），照着它说出来的话不发云端（consent.py「出处」）；说到发不发云端的，开着的授权都停下来，词认得出的不等到该看它。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
@@ -208,17 +208,25 @@ def last_checked(conn, ids: list[str]) -> datetime | None:
                         (SOURCE, AUDIT_CHECK, SERVER, ids)).fetchone()["t"]
 
 
-def stays(app, item: Item) -> bool:
-    """清单上的这一行自己有没有写着别往外说。一样的几个字认一次，记在留底里（audit.check 的 stay）；回答不成样子的当写着（memory.hushed）。"""
+def judged(conn, item: Item) -> bool | None:
+    """清单上的这一行写没写着别往外说，以前认过的答案；没认过是 None。一样的几个字认一次，记在留底里（audit.check 的 stay）。"""
+    r = conn.execute("SELECT payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+                     " AND payload->>'item_id' = %s AND payload->>'stay' IS NOT NULL ORDER BY seq DESC LIMIT 1", (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()
+    return r and r["stay"]
+
+
+def stays(app, item: Item, wrote: int) -> bool:
+    """清单上的这一行自己有没有写着别往外说（没认过的现在认，consent.heard：说到发不发云端的，开着的授权停下来）。只是说到了发给谁的，也不发。
+    wrote：清单文件最后改的时刻，他写这一行不会比它晚；那以后他又点开的不停。"""
     with app.pool.connection() as conn:
-        r = conn.execute("SELECT payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
-                         " AND payload->>'item_id' = %s AND payload->>'stay' IS NOT NULL ORDER BY seq DESC LIMIT 1", (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()
-    return r["stay"] if r else sensitive.forbids(item.what) or memory.hushed(
-        item.what, lambda: app.asking(lambda: sensitive.hush(app.ctx.vision, item.what), consent.TRIES))
+        known = judged(conn, item)
+    if known is not None:
+        return known
+    return consent.heard(app, [(item.what, wrote)], {"by": "check"}, lambda stopped: None) or sensitive.says_out(item.what)
 
 
-def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None) -> bool:
-    """看一条（ids：line_ids，last：last_checked）：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
+def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None, wrote: int) -> bool:
+    """看一条（ids：line_ids，last：last_checked，wrote：清单文件最后改的时刻）：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
     返回 False，下一次心跳再看。"""
     vision, t0 = app.ctx.vision, time.monotonic()
@@ -230,7 +238,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None)
            "found": None, "upto": None, "left": None, "picked": None, "stay": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
-        rec["stay"] = stays(app, item)
+        rec["stay"] = stays(app, item, wrote)
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER)            # 什么都不发
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
@@ -290,8 +298,12 @@ def _audit(item: Item, now: datetime, rec: dict, t0: float) -> dict:
 
 def checklist(app, now: datetime, out: dict, daily: int) -> None:
     """看到了该看的条目；out 里记：清单有几条（items）、看了几条（checked）、说了几条（told）。"""
-    items = load_checklist(Path(app.s.checklist))
+    path = Path(app.s.checklist)
+    items, wrote = load_checklist(path), int(path.stat().st_mtime * 1000)
     out["items"] = len(items)
+    with app.pool.connection() as conn, conn.transaction():          # 改了字的一行到下一次该看才看：词认得出的，授权先停
+        if any(sensitive.speaks(i.what) and judged(conn, i) is None for i in items):
+            consent.pause(conn, app.ctx.blobs, app.s.max_batch_bytes, {"by": "check"}, wrote)
     for item in items:
         if left(app, now, daily) <= 0:
             return
@@ -302,7 +314,7 @@ def checklist(app, now: datetime, out: dict, daily: int) -> None:
             continue
         out["checked"] += 1
         try:
-            out["told"] += app.asking(lambda: check(app, item, ids, now, last))
+            out["told"] += app.asking(lambda: check(app, item, ids, now, last, wrote))
         except ModelUnavailable as e:
             app.model_failed(e)
             return                                   # 连不上：这次的都不看了，留到下次

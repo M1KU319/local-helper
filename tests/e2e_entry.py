@@ -339,6 +339,8 @@ class Local(BaseHTTPRequestHandler):
             ans = {"names": []}
         elif "每一处都标了编号" in prompt:                             # 一处一处认英文名（gateway.worded）
             ans = {n: "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", prompt.split("<<<\n", 1)[1])}
+        elif "他这句话说的是哪一种" in prompt:                         # sensitive.hush 的第二问：说有的都是真的
+            ans = {"says": "别往外说"}
         elif "不想让外面的公司、外面的模型或者别人知道" in prompt:        # 他这句话里有没有别往外说的意思（sensitive.hush）
             ans = {"says": "有" if "就咱俩晓得" in prompt else "没有"}
         elif "几类私事" in prompt:                                    # 认他本人的私事（sensitive.py）
@@ -598,8 +600,8 @@ def decisions_demo() -> None:
     made(reminder("给周明回电话", "明天", "asked"))                           # 没说几点：补上午 9:00
     made(reminder("去看牙，带上次拍的片子", "后天下午三点", "heard", memo=memo))  # 备忘里没说“提醒我”
     made(reminder("面试怎么样了", "明天上午", "inferred"))                    # 秘书自己记下的跟进
-    recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”"}, conversation_id=INBOX, tz=tz,
-                                  model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
+    recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”", "gone": False, "doubt": False}, conversation_id=INBOX,
+                                  tz=tz, model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
     first = datetime.fromtimestamp((memo["t_ms"] + 3500) / 1000, when.zone(tz)) + timedelta(hours=1)   # 备忘里说的第一次，看到的时候已经过了
     w = when.repeating("每天", f"{first:%H:%M}", None, first - timedelta(hours=1))
     first, w.due = w.due, when.next_time(w.repeat, tz, now)

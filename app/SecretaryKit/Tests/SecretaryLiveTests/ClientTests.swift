@@ -109,6 +109,12 @@ struct ClientTests {
         #expect(detail.record.outgoing == nil && detail.record.cloudCalled == false && detail.record.errorCode == "local_model")
         #expect(detail.explain == [ExplainSection(title: "查资料", lines: ["还没查完"])])
 
+        #expect(try await c.banner(of: "c1/1") == Banner(title: "秘书", body: "有一件事要跟你说"))
+        #expect(gateway.with { $0.envelopes.last!["method"] as? String } == "GET")
+        await #expect(throws: SecretaryError.api(status: 410, code: "erased", detail: "这一条已经彻底删了。", turn: nil)) {
+            try await c.banner(of: "p410")
+        }
+
         let decisions = try await c.decisions(DecisionQuery(reminderID: "r1"))
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/decisions")
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["reminder_id": "r1"])

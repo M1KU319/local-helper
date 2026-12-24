@@ -330,6 +330,30 @@ def test_no_time_from_the_model_stays_no_time(env, tmp_path):
     assert (v["plan"]["from"], v["plan"]["to"]) == (None, None) and "said" not in v["plan"] and "程序算出来" not in prompt
 
 
+@pytest.mark.parametrize("q, want", [("这周六的游泳课还上吗", ["都停一次"]), ("明天的游泳课还上吗", ["都停一次"]), ("12 月 26 号的游泳课还上吗？", ["都停一次"]), ("Is swimming on this Saturday?", ["都停一次"]),
+                                     ("游泳课下周六停吗", ["照常"]), ("明天和下周六的游泳课呢", ["都停一次", "照常"]), ("今天的游泳课呢，12 月 23 号的", ["今天的提前"]),
+                                     ("上周六的游泳课上了吗", []), ("2 号楼的游泳课还上吗", []), ("游泳课还上吗", [])])
+def test_a_day_to_come_is_looked_up_though_the_model_gave_no_time(env, tmp_path, q, want):
+    """模型说他没说时间，话里却说到了以后的哪几天（今天也算）：以前说到那几天的另放一堆，别的一条也不筛掉。"""
+    env.w.upload([said("2026-12-23T20:15:00", "汤姆", "明天和这周六的游泳课都停一次", "游泳群"), said("2026-12-22T20:15:00", "汤姆", "下周六的游泳课照常", "游泳群二"),
+                  said("2026-12-21T20:15:00", "汤姆", "23 号的游泳课提前，今天的提前半小时", "游泳群四"), said("2026-12-01T09:00:00", "汤姆", "游泳课改到二号池", "游泳群三")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-23T21:00:00", q, {"keywords": ["游泳课"]})
+    rest, _, about = prompt.partition("（下面这些是以前的记录，里面说到了他问的那几天）")
+    assert "改到二号池" in rest and all(x in prompt for x in ("都停一次", "照常", "今天的提前"))
+    assert [x for x in ("都停一次", "照常", "今天的提前") if x in about] == want and v["plan"]["from"] is None
+
+
+def test_the_calendar_of_a_day_he_only_mentions_is_there(env):
+    env.w.upload([event(f"e{d}", f"2026-12-{d}T10:00:00", f"2026-12-{d}T11:00:00", f"第 {d} 号的事") for d in (24, 26, 27)])
+    env.project()
+    with env.pool.connection() as conn:
+        lines = gateway.gather(conn, None, "这周六的游泳课还上吗", {"keywords": ["游泳课"], "from": None, "to": None, "days": [date(2026, 12, 26)]},
+                               datetime(2026, 12, 23, 21, tzinfo=LONDON), "c")[0]
+    assert "第 26 号的事" in lines and "第 24 号的事" not in lines and "第 27 号的事" not in lines
+
+
 @pytest.mark.parametrize("now, q, a, b", [
     ("2026-12-23T14:00:00", "7 月 14 号我在干嘛", "2026-07-14T00:00:00+01:00", "2026-07-15T00:00:00+01:00"),       # 冬天问夏天
     ("2026-07-14T14:00:00", "3 月 5 号我在干嘛", "2026-03-05T00:00:00+00:00", "2026-03-06T00:00:00+00:00"),        # 夏天问冬天

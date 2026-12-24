@@ -15,12 +15,12 @@ func tempStore() -> FileStore {
     FileStore(directory: FileManager.default.temporaryDirectory.appending(path: "lh-test-\(UUID().uuidString)"))
 }
 
-/// 弹了哪些：每条的文字。
+/// 要弹哪几条：消息的文字（通知上写什么另问，见 BannerTests）。
 @MainActor
 func arrivals(_ m: AppModel) -> @MainActor () -> [String] {
     final class Box { var texts: [String] = [] }
     let box = Box()
-    m.onArrival = { message, _ in box.texts.append(message.text) }
+    m.onArrival = { box.texts.append($0.text) }
     return { box.texts }
 }
 
@@ -43,6 +43,7 @@ final class StubClient: SecretaryClient {
     func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> { stream() }
     func cancel(in conversationID: String, turn: Int) async throws { fatalError() }
     func detail(in conversationID: String, turn: Int) async throws -> TurnDetail { fatalError() }
+    func banner(of messageID: String) async throws -> Banner { fatalError() }
     func decisions(_ query: DecisionQuery) async throws -> DecisionPage { fatalError() }
     func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder { fatalError() }
     func memory() async throws -> MemoryPage { fatalError() }

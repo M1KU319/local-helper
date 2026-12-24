@@ -136,9 +136,10 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
     due = due.replace(microsecond=0)
     conv, t = conversation or INBOX, ledger.now_ms()
     rid = str(uuid.uuid4())
+    typed = consent.Typed(REMINDER, rid)                       # 提醒的字是他打的
     payload = {"reminder_id": rid, "conversation_id": conv, "text": text, "due_ms": int(due.timestamp() * 1000),
                "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked",
-               "repeat": repeat and cli_repeat(repeat, due, until and parse_at(until, z)), "seen": consent.pack(set())}
+               "repeat": repeat and cli_repeat(repeat, due, until and parse_at(until, z)), "seen": consent.pack({typed})}
     with pool.connection() as conn:
         recs = []
         if ledger.head(conn, CONVERSATION, conv) is None:
@@ -146,7 +147,9 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
                 raise ValueError(f"没有这个对话：{conv}")
             recs.append(ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t))
         recs.append(ledger.record(REMINDER, rid, payload, t))
-        ledger.append(conn, BlobStore(s.blob_dir), SERVER, recs, s.max_batch_bytes)
+        blobs = BlobStore(s.blob_dir)
+        ledger.append(conn, blobs, SERVER, recs, s.max_batch_bytes)
+        consent.typed(conn, blobs, s.max_batch_bytes, typed, text)
     return payload
 
 

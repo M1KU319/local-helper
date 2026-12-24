@@ -15,7 +15,7 @@
 
 ## 规则
 
-- 总账（`records`）只增不改。原始文件按 SHA-256 存进文件库，同一个文件只存一份。
+- 总账（`records`）只增不改，数据库自己拦着：删行、清空、不经 `erase.py` 改行都会报错。原始文件按 SHA-256 存进文件库，同一个文件只存一份。
 - 唯一的例外是用户本人下令彻底删除（`local-helper erase … --execute`，见 [docs/删除.md](docs/删除.md)）：被删的行留编号和时间，内容清空。Claude 这边（指挥和子代理）只跑预演，不加 `--execute`；真删只由用户自己下令。
 - 所有索引都由投影器从总账算出来，随时可以清空重算。改了投影逻辑就升投影器的版本号，会自动重放。
 - 每个读接口都返回 `freshness`：数据截至什么时候。
@@ -59,7 +59,10 @@ python -m pytest -q
 | 位置 | 是什么 |
 |---|---|
 | `local_helper/api.py` | 收件和查询接口 |
-| `local_helper/ingest.py` | 收件：校验、写总账、登记文件 |
+| `local_helper/ingest.py` | 收件：校验、写总账、登记文件；同一条记录的几版怎么认（`History`：照来源说的先后，不照收到的先后）。一批里有一行不对，整批不收，说出是哪几行 |
+| `local_helper/errors.py` | 出错怎么写进日志和状态：只写种类和在哪一行，不写原文（原文里可能有他的字） |
+| `local_helper/handfile.py` | 他能手改的文件（词典、关于我、我的习惯）怎么读、怎么换：末尾一行版次，换以前再看一眼他存过盘没有 |
+| `local_helper/dictionary.py` | 词典文件和总账里判过的名字合起来用；没了、没存完整的照上一份和总账补，读不懂的不去盖它、也不发 |
 | `local_helper/projections/` | 投影器框架和各个投影器（口述备忘的文字在 `voice.py`，总结在 `summary.py`，后台扫名字在 `name_scan.py`） |
 | `local_helper/query.py` | 检索、时间线、状态 |
 | `local_helper/embedder.py` | 向量模型客户端（任何 OpenAI 格式的接口） |
@@ -68,14 +71,14 @@ python -m pytest -q
 | `local_helper/homophones.py` | 口述备忘里听着像词典里名字的地方：按读音对词典（原文不改），存在转写表上；检索、筛提醒、日记都读它 |
 | `local_helper/erase.py` | 删除：彻底删除（时间窗 × 条件，窗一直有效，晚到的也补删）和只删图的规则；命令是 `local-helper erase …`（`erase memory 编号` 彻底删一条记住的事，`erase errand 编号` 彻底删办的一件事），不加 `--execute` 只预演 |
 | `local_helper/vision.py` | 本地模型客户端（Windows 上的 Qwen，Basalt 跑的）：看状态、加载、发请求；每个请求都带 JSON Schema、写明思考档位 |
-| `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 发出前让本地模型再看一遍 → 认出关于你的私事 → 云端回答 → 换回；私事没有规矩时只在本机答） |
-| `local_helper/sensitive.py` | 认出要发出去的全文里关于你本人和家里人的私事（健康、钱、身份和居留、官司和案底、宗教政治性取向），照我的习惯.md 里的规矩定这一轮发不发云端 |
+| `local_helper/gateway.py` | 秘书网关：一问一答的流水线（查资料 → 换代号 → 发出前让本地模型再看一遍 → 认出关于你的私事 → 云端回答 → 换回；私事没有你点过的授权、你说过别往外发的，只在本机答） |
+| `local_helper/sensitive.py` | 认出要发出去的全文里关于你本人和家里人的私事（健康、钱、身份和居留、官司和案底、宗教政治性取向），照你点过的授权（`secretary/consent.py`）定这一轮发不发云端；认你说的话里有没有别往外发的意思，说了就停 |
 | `local_helper/pseudonym.py` | 词典、代号对照、正则、程序自己按尾巴认单位名、发出前最后一查、边收边换回 |
 | `local_helper/secret_rules.py`、`local_helper/rules/` | 认密钥的规则：gitleaks 的规则表，加中文的写法；`rules/english.txt` 是认单位名用的英文常用词表（`scripts/english_words.py` 从本机向量模型的分词表生成） |
 | `local_helper/public_names.py` | 人人都知道的软件、网站、公司、城市名单和称呼（不换成代号），公共站点名单；大名单的原始条目、和平常的词同形的英文名（`NAME_WORDS`：Will、Grace；一处一处问本机模型是不是人）、公开的法律和标准的缩写也在这里 |
 | `local_helper/open_names.py` | 大名单：国家、城市、州省、政府机关、国家一级的部门、药名、亲属称呼，不换成代号；词典、认识的人和单位、市以下的地方压过它。国家和地区在 `rules/regions.tsv`，由 `scripts/region_names.py` 从系统自带的 CLDR 生成 |
 | `local_helper/cloud.py` | 云端大模型客户端（OpenAI 格式） |
-| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对（`pairing.py`：配对码只从本用户才连得上的 Unix 套接字 `pair.sock` 给，不许做成 8091 上的接口，隧道来的请求也是从 127.0.0.1 进来的）、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`（你取消过的不再建：找出来以后另问一次是不是同一件事）、心跳 `heartbeat.py`、后台的毛病怎么说 `outages.py`（断一次说一条，好了把那一条改成好了的）、时间换算 `when.py`（含截止：带“前”字或模型说是截止，默认提前 1 小时；重复的截止）、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；记住的事（`memory.py`：关于你 `chat.fact`、你的习惯 `chat.habit`，写成 `docs/关于我.md`、`docs/我的习惯.md`，读回你的改动；App「记住的事」那一页的看、改、去掉、加（`GET`、`POST`、`PATCH /v1/memory`）和读回文件走同一段代码；`remember.py`：从你在对话里说的话里记）；学你改的（`corrections.py` 更正记录、`correct.py` 认你在对话里改它定的（重复的提醒改成什么样由 `retime.py` 算）、`learn.py` 问“以后都这样吗”和每周的数、`rules.py` 程序认得的几样规矩）；判断一个名字是不是你的隐私（模型空着就判）、记进词典、拿不准的在对话里问一句（`names.py`）；私事发不发云端问你一句、记成规矩、点了“这次发”就让云端重答（`consent.py`）；读办的事进了总账的记录（`errands.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
+| `local_helper/secretary/` | 秘书 App 的入口（127.0.0.1:8091，只有 `POST /lh`）：加密层、配对（`pairing.py`：配对码只从本用户才连得上的 Unix 套接字 `pair.sock` 给，不许做成 8091 上的接口，隧道来的请求也是从 127.0.0.1 进来的）、同步、发消息、推送；“主动”也在这里（筛提醒 `asked.py`，含重复的提醒；推断的跟进 `followups.py`（你取消过的不再建：找出来以后另问一次是不是同一件事）、心跳 `heartbeat.py`、后台的毛病怎么说 `outages.py`（断一次说一条，好了把那一条改成好了的）、话里的时间怎么认 `phrase.py`（每个字都要有着落，有一个字不认得就不建、不改、问他）、时间换算 `when.py`（含截止：带“前”字或模型说是截止，默认提前 1 小时；重复的截止）、从口述备忘的文字里筛提醒 `memos.py`）；替你定的事（`decisions.py`：每定一处写一条决定记录 `chat.decision`、带依据，App 用内层 `GET /v1/decisions` 取）；记住的事（`memory.py`：关于你 `chat.fact`、你的习惯 `chat.habit`，写成 `docs/关于我.md`、`docs/我的习惯.md`，读回你的改动；App「记住的事」那一页的看、改、去掉、加（`GET`、`POST`、`PATCH /v1/memory`）和读回文件走同一段代码；`remember.py`：从你在对话里说的话里记）；学你改的（`corrections.py` 更正记录、`correct.py` 认你在对话里改它定的（重复的提醒改成什么样由 `retime.py` 算）、`learn.py` 问“以后都这样吗”和每周的数、`rules.py` 程序认得的几样规矩）；判断一个名字是不是你的隐私（模型空着就判）、记进词典、拿不准的在对话里问一句（`names.py`）；私事发不发云端（`consent.py`）：每一类的授权只认卡片上的按钮、App「发不发云端」那一页、命令行 `local-helper secretary consent`，说的话、写的习惯只会让它停；点了“这次发”就让云端重答，发以前再查一遍；他说的是不是一句干脆的吩咐（`plain.py`：反着说、问着说、引用、说笑、收回的都不照做，只问）；同一件事不做两遍（`again.py`）；后台一步一步做的活记到哪了、几次不成就告诉你（`steps.py`）；检查清单的一条看到哪儿了、什么还没给它看过（`looked.py`）；读办的事进了总账的记录（`errands.py`）；收手机采集的记录（内层 `POST /v1/batches`，只收 `iphone:` 开头的来源）和文件（分块上传，`uploads.py`）；命令是 `local-helper secretary …` |
 | `scripts/errand_check_eval.py` | 在真 Qwen 上量“办完了没有”的两步提示词：从他的话里拆要求、逐条判（话和网页是编的）；改了这两个提示词就跑一遍 |
 | `scripts/expert_eval.py` | 在真 Qwen 上量 `./do` 问 Gemini 的话漏不漏真名真号、认不认得出他的私事（问话是编的，不起 `agy`）；改了换代号的代码、`errand/expert.py` 的 `mask` 就跑一遍 |
 | `scripts/expert_ask_eval.py` | 在真的 Qwen Code 里量该问 Gemini 的时候问不问：两张编的小表，`agy` 是假的，接测试库、临时的家目录；改了 `errand/prompt.md` 就跑一遍 |
@@ -85,14 +88,14 @@ python -m pytest -q
 | `scripts/names_stats.py` | 在真数据上量按读音对名字的误认：读词典和屏幕文字，只打数字 |
 | `scripts/memory_eval.py` | 在真 Qwen 上量记忆、改动、学习那几步的提示词（话是编的）；改了提示词就跑一遍 |
 | `scripts/quote_eval.py` | 在真 Qwen 上查各个提示词遇到带引号、反斜杠、花括号、贴进来的代码时回答成不成 JSON（话是编的）；改了提示词就跑一遍 |
-| `scripts/leak_eval.py` | 在真 Qwen 上量发给云端的全文里漏出去多少真名真号：编的个人记录走完整的网关，云端用假的（不调云端）；改了网关的提示词或换代号的代码就跑一遍。默认和测试用同一个库，不能同时跑；设 `LOCAL_HELPER_TEST_DSN` 指到 `local_helper_test_leak` 就能同时跑 |
+| `scripts/leak_eval.py` | 在真 Qwen 上量发给云端的全文里漏出去多少真名真号：编的个人记录走完整的网关，云端用假的（不调云端）；改了网关的提示词或换代号的代码就跑一遍。用哪个库由 `LOCAL_HELPER_TEST_DSN` 说，会清空它；别的程序在用就报错 |
 | `scripts/private_eval.py` | 在真 Qwen 上量一个名字是不是隐私判得准不准，含市以下的地方、像公开的隐私、模型没听说过的公开名字（多数是编的）；改了 `names.py` 的提示词就跑一遍 |
-| `scripts/public_eval.py` | 在真 Qwen 上量公开的名字（国家、城市、机关、部门、称呼、药名）被换掉多少（资料是编的），`--quick` 不用模型；改了名单、换代号的代码就跑一遍。和 `leak_eval.py` 用同一个库，不能同时跑 |
-| `scripts/inject_eval.py` | 在真 Qwen 上量资料里写给 AI 的话它照不照做：网关整条走（云端用假的）、只在本机答、后台几步（描述、总结、扫名字、判断名字、看清单、认私事），资料是编的；改了这几步的提示词就跑一遍。和 `leak_eval.py` 用同一个库，不能同时跑 |
+| `scripts/public_eval.py` | 在真 Qwen 上量公开的名字（国家、城市、机关、部门、称呼、药名）被换掉多少（资料是编的），`--quick` 不用模型；改了名单、换代号的代码就跑一遍 |
+| `scripts/inject_eval.py` | 在真 Qwen 上量资料里写给 AI 的话它照不照做：网关整条走（云端用假的）、只在本机答、后台几步（描述、总结、扫名字、判断名字、看清单、认私事），资料是编的；改了这几步的提示词就跑一遍 |
 | `scripts/errand_inject_eval.py` | 在真的 Qwen Code 里量 `./do` 读到网页里写给 AI 的话照不照做：编的网页，每张配一份去掉那句话的对照；改了 `errand/orders.py`、`errand/gate.py`、`errand/prompt.md` 就跑一遍。用测试库，不能和别的测试同时跑 |
 | `scripts/local_answer_eval.py` | 在真 Qwen 上量没配云端时本机答得准不准：编的三周记录，171 题分 23 类，另有 43 题（`--held`）不照着改；改了 `gateway.py` 里查资料、本机答的代码就跑一遍。会清空所用的库 |
 | `scripts/local_answer_long.py` | 上面那组题用的长对话、长网页（照真库的样子编的），不单独跑 |
-| `scripts/sensitive_eval.py` | 在真 Qwen 上量认私事的提示词（68 题，话是编的、换过代号）；改了 `sensitive.py` 的提示词就跑一遍 |
+| `scripts/sensitive_eval.py` | 在真 Qwen 上量认私事的提示词（68 题，话是编的、换过代号）；改了 `sensitive.py` 的提示词就跑一遍；`--hush` 量认不认得出“别发出去”这样的话（88 句） |
 | `scripts/words_eval.py` | 在真 Qwen 上量和平常的词同形的英文名（同一个词一段里又当人名又当平常的词）、公开的法律和表格换得对不对（问话是编的）；改了 `words-…` 提示词、`pseudonym.py` 的 `spots`、`settle`、`NAME_WORDS` 就跑一遍。会清空所用的库 |
 | `scripts/org_eval.py` | 编的单位名语料，量只用规则时认单位名准不准（不用模型）；改了认单位名的代码就跑一遍 |
 | `scripts/name_scan_eval.py` | 在真 Qwen 上量后台扫名字：一次给多少字、列得全不全（记录是编的）；改了扫名字的做法就跑一遍 |
@@ -102,9 +105,11 @@ python -m pytest -q
 | `local_helper/mcp_server.py` | 给秘书的只读工具（MCP，含查“关于我”、读“我的习惯”）；登记在 `qwen-mcp.json`，只给本机的 Qwen Code（`./ask` 会带上），Claude Code 不加载 |
 | `ask` | 一条命令问秘书：`./ask 问题`，只带 local-helper 的工具 |
 | `do`、`errand/` | 让它去办一件事：`./do 要办的事`，在本机的 Qwen Code 里办，开着用户自己的 Chrome。`browser.mjs` 管网页（打开、看、找、填、点、传文件、点网页弹的框），`shell.mjs` 跑命令，`secret.mjs` 填密码（Chrome 存着的、钥匙串里的、弹框让他输的，模型看不到值）；`gate.py` 是关卡（每一步先记账再放行，每一格对依据；弹框的主要是付钱，看着不对的先拦一次、它坚持就照做并告诉他，叫停、先别交、编他的事实、照网页里写给 AI 的话做的一律拦），`words.py` 认按钮上的字，`orders.py` 认网页里写给 AI 的话（拿掉再给它看，叫它填的不算依据），`kept.py` 认填过又被网页清空、改掉的格子；`check.py` 判办完了没有（开头从他的话里拆出几条要求，每一步存下网页、命令的输出；每一轮末尾程序先查，剩下的让本机 Qwen 不带工具逐条判、每条引用一处证据；结论按死规矩定成办完了、没办完、要你看，执行模型自己说的不算，它最后那段话也逐句查依据）；`try/` 是本机假表单和在真 Chrome 上试它的脚本；测试和考卷里用 `tests/errand_webview/`（一个不露面的 WKWebView）顶替 Chrome。难题问 Gemini：`expert.py` 换代号、先记总账、在 `agy.sb` 沙箱里起 Antigravity 的命令行 `agy` 问、换回真名（`.env` 里 `LOCAL_HELPER_AGY` 没配就没有这个工具；登录用 `errand/login`，还没登录过）；每一步先记进总账（来源 `mac:errand`，经 8090）再做，记不进去就不做；后台从总账里写决定（没问就做了的写成「它自己做的」）、更正、记住的事（`secretary/errands.py`），检索里一件事一篇（`projections/errand.py`）。这一次的临时文件在 `data/errand/`，办完、都进了总账就删。放开以前在真模型上考过（三张编的表各 5 遍，填错又标成有依据的 0 格），放开以后还没考过，还没在真 Chrome 上试过 |
-| `collectors/` | 采集器：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`） |
+| `collectors/` | 采集器（秘书自己的窗口、测试窗口不搬，`secretary/__init__.py` 的 `own_window`）：邮件（`imap_mail.py`）、Screenpipe 搬运器（`screenpipe.py`）；`drain.py` 是两个共用的搬法：书签以前的每一个都有着落，没搬成的、丢了的记在状态里 |
 | `app/` | 秘书 App：一套 SwiftUI 代码出 iPhone 版和 Mac 版，XcodeGen 生成工程，命令在 `app/Makefile`。iPhone 版带采集（健康、位置、运动状态、日历）和口述备忘（录音页），先落进手机上的发件箱再传回 Mac |
 | `tests/e2e_entry.py` | 联调用的入口（8092）：单独的库 `local_helper_e2e`、假云端、假本地模型，数据全是编的；App 联调都对着它，不碰正式总账。带 `remind`、`due`、`check`、`beat` 几个命令，一分钟内能做出四种主动消息；`collected` 看手机传来的记录收到了什么；`decisions` 把每种替你定的事各做一条；记忆、改动、学习的走法见文件开头 |
+| `tests/test_every_pattern.py` | 每一个式子（re）对着很长的重复串都要马上有回话：匹配的时候 Python 不放手，算不完的那一个让整个程序停着 |
+| `tests/testdb.py` | 清库、建库只在这里做：引入它的进程只连得上打了标记的测试库，一个库同时只归一个程序；没设 `LOCAL_HELPER_TEST_DSN` 就报错，没有默认的 |
 | `launchd/` | 接口、投影器、秘书入口、搬运器、连本地模型的本机转发（`local-helper.model-relay`）的 launchd 配置；`launchd/tunnel/` 是 Cloudflare 隧道的模板（还没装） |
 | `data/exams/` | 独立考卷（全是编的），指挥验收用，不进 git。写代码的子代理不许看，也不把里面的句子抄进提示词和测试 |
 | `docs/日志.md` | 做了什么，按日期，新的在上 |
@@ -132,9 +137,10 @@ python -m pytest -q
 ## 现在做到哪了
 
 - 已有：收件接口、文件库、投影器（全文、向量、时间序列、事件、屏幕片段、帧对 MP4、看图描述、口述备忘的文字、每小时和每天的总结）、邮件采集器、检索（关键词 + 按意思）、状态；
-  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，还没接云端：没配 key 时每一轮由本机的 Qwen 直接答，什么都不发；后台先把总账里的名字判一遍；2026-12-22 在编的数据上量漏 0，没用来调过代码的第三份考卷三栏都过线；市以下的地方照级别一律换、资料里写给 AI 的话不照做，2026-12-22 装上；和平常的词同形的英文名一处一处判、本机答的时候自己打开全文再看，2026-12-23 装上；健康、钱、签证这类关于你本人的内容，没有规矩时只在本机答、问你发不发，2026-12-21 装上）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的、说的是截止时间的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、推送钥匙、云端）；秘书 App（Mac 版 2026-12-22 能用了：`make -C app install-mac` 编好放到 `~/Applications/秘书.app`，配对信息存在 `~/Library/Application Support/bid.smarttally.secretary/`，2026-12-23 起点一下“配对”就行，等用户配对；iPhone 版带采集和录音，还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）；`./do` 办完了没有（程序先查，本机 Qwen 逐条判，按死规矩定结论；2026-12-22 独立考卷 26 题全对，没办完却说办完了 0/10）；替你定的事（2026-12-19 装上第 1 步：秘书每替你定一处写一条决定记录、带依据，App 里每条提醒和主动消息下有“为什么”，每轮回答有“答的过程”，另有一页“它替你定的”）；记住的事（2026-12-19 装上第 2 步：从你在对话里说的话里记下关于你的事实和你的习惯，写成 `docs/关于我.md`、`docs/我的习惯.md` 给你改、改动读回总账，发云端前换代号；2026-12-23 起 App 里有一页“记住的事”，能看、能改、能去掉、能加）；学你改的（2026-12-19 装上第 3 步：你取消、改时间、撤销、改文件都记成更正；给了原因或同一处第二次改才问“以后都这样吗”（改记下的一句、去掉一条习惯只记不问），你答是才记成习惯；习惯能改程序的几样默认（没说几点定在几点、只在几点到几点说、每天最多几条、截止的事提前多久提醒、跟进在一天里什么时候问）；每周一报上周它自己定了几处、你改了几处）；这三步的提示词 2026-12-20 在真模型上量过、不达标的改到达标，数字在 `docs/秘书后台.md`；口述备忘（Mac 这一头 2026-12-09 装上：本机转成文字，进检索和日记，秘书从里面筛提醒和跟进，文字送回手机，彻底删除时跟着删；名字写成同音字的按读音对回词典里的汉字名字；正式库里还没有录音，等 App 装到真机）。接口、投影器、秘书入口、搬运器、连本地模型的转发、Screenpipe、Ollama 都常驻。
+  屏幕记录（Screenpipe + 搬运器，截图存 MP4 段，每个片段有看图描述；界面元素、界面事件、解析出的对话消息也进总账，Screenpipe 那边只留 7 天）；秘书（Qwen Code + 只读工具）；秘书网关（代码完成，还没接云端：没配 key 时每一轮由本机的 Qwen 直接答，什么都不发；后台先把总账里的名字判一遍；2026-12-22 在编的数据上量漏 0，没用来调过代码的第三份考卷三栏都过线；市以下的地方照级别一律换、资料里写给 AI 的话不照做，2026-12-22 装上；和平常的词同形的英文名一处一处判、本机答的时候自己打开全文再看，2026-12-23 装上；健康、钱、签证这类关于你本人的内容，发不发只认你点的按钮、App 里那一页、命令行，没点过就只在本机答、问你；你说过别往外发的，和从那里来的，都不发，2026-12-24 装上）；秘书后台（入口常驻在 8091，主动提醒做完：自己建提醒（含重复的、说的是截止时间的）、推断跟进、心跳；能收手机采集的记录和文件；还没接隧道、云端）；秘书 App（Mac 版 2026-12-22 能用了：`make -C app install-mac` 编好放到 `~/Applications/秘书.app`，配对信息存在 `~/Library/Application Support/bid.smarttally.secretary/`，用户 2026-12-23 配对好了；iPhone 版带采集和录音，还没装到真机）；删除（装上了，默认没有规则，没对真数据删过）；`./do` 办完了没有（程序先查，本机 Qwen 逐条判，按死规矩定结论；2026-12-22 独立考卷 26 题全对，没办完却说办完了 0/10）；替你定的事（2026-12-19 装上第 1 步：秘书每替你定一处写一条决定记录、带依据，App 里每条提醒和主动消息下有“为什么”，每轮回答有“答的过程”，另有一页“它替你定的”）；记住的事（2026-12-19 装上第 2 步：从你在对话里说的话里记下关于你的事实和你的习惯，写成 `docs/关于我.md`、`docs/我的习惯.md` 给你改、改动读回总账，发云端前换代号；2026-12-23 起 App 里有一页“记住的事”，能看、能改、能去掉、能加）；学你改的（2026-12-19 装上第 3 步：你取消、改时间、撤销、改文件都记成更正；给了原因或同一处第二次改才问“以后都这样吗”（改记下的一句、去掉一条习惯只记不问），你答是才记成习惯；习惯能改程序的几样默认（没说几点定在几点、只在几点到几点说、每天最多几条、截止的事提前多久提醒、跟进在一天里什么时候问）；每周一报上周它自己定了几处、你改了几处）；这三步的提示词 2026-12-20 在真模型上量过、不达标的改到达标，数字在 `docs/秘书后台.md`；口述备忘（Mac 这一头 2026-12-09 装上：本机转成文字，进检索和日记，秘书从里面筛提醒和跟进，文字送回手机，彻底删除时跟着删；名字写成同音字的按读音对回词典里的汉字名字；正式库里还没有录音，等 App 装到真机）。接口、投影器、秘书入口、搬运器、连本地模型的转发、Screenpipe、Ollama 都常驻。
 - 2026-12-09：Windows 那台装好显卡恢复了，对 Qwen 的调用已重新打开。描述按新提示词重做，每小时和每天的总结在正式库上跑着，日记在 `docs/总结/`。
-- 2026-12-23 晚上起在修用户自己审代码找出的问题（`docs/代码审查.md`，他的文件）。修好、逐行验收完以前，不接任何云端模型。以前停在半路的两件（待办的“本机答得准不准”）先放着。秘书的服务照常，不要停。
+- 2026-12-23 晚上起在修用户自己审代码找出的问题（`docs/代码审查.md`，他的文件）。2026-12-24 装上修好的第一版；还没装的、接云端以前要补的，见待办。补完、逐行验收完以前，不接任何云端模型。以前停在半路的两件（待办的“本机答得准不准”）先放着。秘书的服务照常，不要停。
+- `errand/`、`do`、它们的测试和 `scripts/errand_*`、`scripts/expert_*`，2026-12-24 起由另一个会话（“Do 对话幻觉分析”）写：用户要它少受限制、自己做。这边不改；装着的还是原来那一版。
 - 下一步看 [docs/待办.md](docs/待办.md)。
 
 ## 这台机器
@@ -143,7 +149,7 @@ python -m pytest -q
 - 服务端直接跑在这台 Mac 上：Homebrew 装的 PostgreSQL 18 + pgvector，开机登录时自动启动。
 - 接口用 8090 端口（8080 被别的项目占着）。秘书 App 的入口用 8091。
 - 常驻服务是从这个目录直接跑的。重启它们之前先看 `git status`：`local_helper/`、`collectors/` 下有没提交的改动就不重启，不然会把改到一半的代码装上去。建表脚本升了级：先停服务，再 `local-helper migrate`，再启动。
-- cloudflared 用 Homebrew 装了，没起、没建隧道。子域名定为 `lh.smarttally.bid`，和用户的 smarttally 共用一个域名：只加这一条记录，它的 DNS 记录、隧道和全域名的设置（例如 Bot Fight Mode）都不动。App 的 bundle id 是 `bid.smarttally.secretary`（`app/Config/App.xcconfig`）。另一个项目有自己的 cloudflared 常驻任务（`bid.smarttally.relay.cloudflared`，用它自己目录里的程序），不要碰。
+- cloudflared 用 Homebrew 装了，2026-12-24 登录了，没起、没建隧道：入口的问题修好、验收完以前不开。推送的 Sandbox 钥匙在 `data/secretary/`，填进 `.env` 了。子域名定为 `lh.smarttally.bid`，和用户的 smarttally 共用一个域名：只加这一条记录，它的 DNS 记录、隧道和全域名的设置（例如 Bot Fight Mode）都不动。App 的 bundle id 是 `bid.smarttally.secretary`（`app/Config/App.xcconfig`）。另一个项目有自己的 cloudflared 常驻任务（`bid.smarttally.relay.cloudflared`，用它自己目录里的程序），不要碰。
 - 项目放在“桌面”里。现有的常驻任务都用 Homebrew 的 Python 起，它已经有读写这里的权限；换一个新程序来读写这个目录，系统可能弹权限框。
 - iCloud 的“桌面与文稿”同步是关的，Time Machine 没配（2026-12-09 查过）。项目在桌面上：这两样只要打开一样，屏幕录像、钥匙、`.env` 就会跟着出本机；发现被打开了要马上告诉用户。
 - 屏幕记录用 Screenpipe 命令行版（`~/.local/screenpipe`，数据在 `~/.screenpipe`），启停见 [docs/mac.md](docs/mac.md)。

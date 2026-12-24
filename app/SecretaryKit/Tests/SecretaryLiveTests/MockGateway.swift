@@ -318,6 +318,10 @@ final class MockGateway: @unchecked Sendable {
                                                  "error": "本地模型没有响应", "error_code": "local_model"],
                                       "explain": [["title": "查资料", "lines": ["还没查完"]]],
                                       "freshness": [String: Any]()]]
+        case ("GET", "/v1/messages/c1/1/banner"):
+            return [["status": 200], ["title": "秘书", "body": "有一件事要跟你说", "freshness": [String: Any]()]]
+        case ("GET", "/v1/messages/p410/banner"):
+            return error(410, "erased", "这一条已经彻底删了。")
         case ("GET", "/v1/decisions"):
             return [["status": 200], ["decisions": [[
                 "id": "d1", "seq": 9, "created_ms": 1, "point": "time", "chose": "定成 12 月 23 日（星期三）15:00",

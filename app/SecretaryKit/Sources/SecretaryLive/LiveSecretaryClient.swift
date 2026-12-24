@@ -192,6 +192,10 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call("GET", "/v1/conversations/\(conversationID)/turns/\(turn)", Empty())
     }
 
+    public func banner(of messageID: String) async throws -> Banner {
+        try await call("GET", "/v1/messages/\(messageID)/banner", Empty())
+    }
+
     public func decisions(_ query: DecisionQuery) async throws -> DecisionPage {
         try await call("GET", "/v1/decisions", query)
     }

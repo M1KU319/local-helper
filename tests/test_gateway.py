@@ -91,6 +91,8 @@ class FakeLocal:
             if '"points"' in text:
                 ans = {"points": [], **ans}
             return reply(body, ans)
+        if "他这句话说的是哪一种" in text:               # sensitive.hush 的第二问
+            return reply(body, {"says": "别往外说"})
         if "不想让外面的公司、外面的模型或者别人知道" in text:
             self.hushed.append(text)
             return reply(body, self.hush)
@@ -1130,7 +1132,7 @@ def test_what_the_words_miss_is_asked_first(env, tmp_path):
     local.hush = {"says": "有"}
     got = ask(env, chat(env), "体检的结果就咱俩晓得")[-1]
     assert (got["answered_by"], got["stay"], cloud.bodies, local.prompts[1:]) == ("local", "now", [], [])
-    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-2"
+    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-3"
     local.hush = {"says": "没有"}
     local.prepare = {"materials": [], "question": "今天星期几", "entities": []}
     cloud.answers = [["星期四。"]]
@@ -1158,7 +1160,7 @@ def test_every_question_is_read_once(env, tmp_path):
 
 
 def test_a_turn_kept_by_the_words_also_stops_the_topic(env, tmp_path):
-    """「体检的结果保密」：词认得出别往外说、没说到云端。这一轮在本机答；开着的那一类也停下来，不是只管这一轮。"""
+    """「体检的结果保密」：词认得出别往外说、没说到云端。这一轮在本机答；开着的也停下来，不是只管这一轮。"""
     local, cloud = fakes(env, tmp_path)
     grant(env, "health", True)
     local.hush = {"says": "有"}
