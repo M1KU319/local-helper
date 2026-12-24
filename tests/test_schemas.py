@@ -8,6 +8,7 @@ import pytest
 
 from local_helper import gateway, sensitive
 from local_helper.projections import describe, summary
+from local_helper.secretary import asked, correct
 
 
 def demo(prompt: str) -> dict:
@@ -33,7 +34,8 @@ def written(s: dict) -> object:
     (gateway.LOCAL_OPEN, gateway.LOCAL_SCHEMA), (gateway.LOCAL_OPENED, gateway.LOCAL_OPENED_SCHEMA), (sensitive.PROMPT, sensitive.SCHEMA), (describe.PROMPT, describe.SCHEMA),
     (summary.HOUR_PROMPT, summary.SCHEMA["hour"]), (summary.HOUR_MEMO_PROMPT, summary.SCHEMA["hour"]),
     (summary.DAY_PROMPT, summary.SCHEMA["day"]),
-], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "本机打开看以后", "认私事", "看图描述", "小时", "小时带备忘", "天"])
+    (asked.PROMPT, asked.SCHEMA), (asked.PROMPT_H, asked.SCHEMA_H), (correct.PROMPT, correct.SCHEMA),
+], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "本机打开看以后", "认私事", "看图描述", "小时", "小时带备忘", "天", "摘提醒", "摘提醒带习惯", "认改动"])
 def test_schema_matches_the_example_in_the_prompt(prompt, schema):
     assert shape(demo(prompt)) == written(schema)
 
