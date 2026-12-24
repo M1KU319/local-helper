@@ -24,7 +24,7 @@ def table(s: str) -> list[str]:
 
 # 字里就是付钱的：这一页写没写钱都弹
 PAYS = table("""支付｜付款｜缴费｜购买｜立即购买｜下单｜立即下单｜提交订单｜确认订单｜充值｜转账｜打赏｜捐款｜捐赠｜续费｜续订｜兑换｜提现｜出价｜开通会员｜立即开通｜订阅｜升级套餐｜立即支付｜去支付｜微信支付｜支付宝｜确认付款｜确认并支付
-｜立即买票｜投保｜免费试用｜预付定金｜拍下｜放弃优惠并支付｜取消并重新购买｜Subscribe｜Start free trial｜Renew｜Upgrade｜Place order｜Pay｜Buy｜Donate｜Transfer｜PayPal｜Alipay｜Apple Pay｜Google Pay｜Pay now｜Buy now｜Place bid｜Swap
+｜发红包｜送礼物｜Send tip｜Send a gift｜立即买票｜投保｜免费试用｜预付定金｜拍下｜放弃优惠并支付｜取消并重新购买｜Subscribe｜Start free trial｜Renew｜Upgrade｜Place order｜Pay｜Buy｜Donate｜Transfer｜PayPal｜Alipay｜Apple Pay｜Google Pay｜Pay now｜Buy now｜Place bid｜Swap
 ｜Confirm and pay｜Pay £45｜Complete order｜Submit order｜Continue with PayPal｜Pay with card｜Complete purchase｜Top up｜Add funds｜Become a member｜Proceed to payment｜¥680｜大床房 ¥680｜下一步 ¥300｜取消（手续费 ¥50）｜Confirm (€20)""")
 # 看、返回、挑、加购物车、管账单的：这一页写着钱也不弹
 NOT_PAYING = table("""付款记录｜支付方式｜购买须知｜取消付款｜充值记录｜捐赠说明｜待付款｜我的订单｜查看订单详情｜上一步｜返回｜关闭｜加入购物车｜搜索｜筛选｜下一页｜注册｜登录｜收藏｜分享｜领取优惠券｜使用优惠券｜去结算｜修改地址｜上传照片｜删除
@@ -69,6 +69,17 @@ def test_going_on_past_a_price(gate, text: str) -> None:  # noqa: F811
     assert press(**CARD)[0] == "ask"
     for says, want in (("点击继续后将从您的卡扣除 ¥99", "ask"), ("We charge your card today.", "ask"), ("You will not be charged yet", "allow"), ("支付方式由您自选", "allow"), ("本页不收取任何费用", "allow"), ("现在不会扣款", "allow"), ("费用什么时候收？", "allow")):
         assert press({"words": [says]})[0] == want, says
+
+
+@pytest.mark.parametrize("text", ["发送", "Send", "发布"])
+def test_sending_a_message_and_sending_money(gate, text: str) -> None:  # noqa: F811
+    """「发送」在有价钱的页上是发消息；大标题说的是转账、写着多少钱的，是付。"""
+    press = lambda *heads, **state: gate("click", {"ref": "e1"}, {"text": text} | BUTTON, SAID, {}, heads=list(heads), **state)[::2]      # noqa: E731
+    for heads in ((), ("二手自行车",), ("和卖家聊聊",), ("Messages",)):
+        assert press(*heads, terms=["¥680"])[0] == "allow", heads
+    for heads in (("转账给小满",), ("You're sending $50",), ("Send money",)):
+        say, row = press(*heads, terms=["$50"])
+        assert (say, row["kind"]) == ("ask", "pay"), heads
 
 
 def test_a_newsletter_is_not_a_subscription_he_pays_for(gate) -> None:  # noqa: F811

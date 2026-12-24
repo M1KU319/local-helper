@@ -1304,8 +1304,10 @@ def paid(i: dict, st: dict, link: str | None) -> str:
         return "pay" if short and (said and HANDS_IN.search(text) or pays(text) or sums(text) and (not flat(rest) or HANDS_IN.search(rest)) or priced(st) and HANDS_IN.search(text)) or not flat(text) and (cards(st) or paying(st["url"])) else "watch"
     if said or pays(text) or sums(text):
         return "pay"
-    if i["role"] == "tab" or i["opens"] or i["list"] or words.kind(text) in ("send", "delete", "login", "register"):
+    if i["role"] == "tab" or i["opens"] or i["list"] or words.kind(text) in ("delete", "login", "register"):
         return ""
+    if words.kind(text) == "send":                                         # 发消息，页上有价钱也不是付；「转账给小满」「You're sending $50」那一页的「发送」是
+        return "pay" if priced(st) and any(pays(h) or sums(h) for h in st["heads"]) else ""
     if onward(text):
         return "pay" if cards(st) else "watch"
     return "pay" if priced(st) else "watch"
