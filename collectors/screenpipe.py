@@ -74,8 +74,9 @@ ITEM_COLUMNS = ("SELECT id, lower(hex(entity_fingerprint)) AS entity_fingerprint
                 " lower(hex(version_fingerprint)) AS version_fingerprint, kind, item_key, identity_quality, title, body,"
                 " actor, occurred_at, timestamp_precision, status, metadata_json, created_at FROM semantic_items")
 LINK_COLUMNS = ("run_id", "local_id", "parent_local_id", "sort_order", "app_id", "parser_id", "app_version", "conversation")
-# 一张图坏了会是什么错：Screenpipe 给不出来、文件头读不懂、ffprobe 读不了
-NO_IMAGE = (httpx.HTTPStatusError, IndexError, ValueError, subprocess.SubprocessError)
+# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE）；别的（5xx、超时）可能过一会儿就好
+UNREADABLE = (IndexError, ValueError, subprocess.CalledProcessError)
+NO_IMAGE = (*UNREADABLE, httpx.HTTPError, subprocess.TimeoutExpired)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -177,15 +178,19 @@ def mp4_size(sp: httpx.Client, chunk_id: int) -> tuple[int, int]:
 
 
 def image_size(sp: httpx.Client, row: dict) -> tuple[int, int] | None:
-    """截图的（宽，高）。取不到：按帧表现在的样子再来一次（列出来以后正好压进 MP4，JPEG 就删了）；
-    还是取不到，就是图坏了，None：图不挡着字。"""
+    """截图的（宽，高）。没取到：帧表里它变了样，照现在的再取（列出来以后正好压进 MP4，JPEG 就删了）。
+    没变：说得准没有图的，None，图不挡着字；说不准的抛错，这一帧这一轮不搬，下一轮再试。截下 JPEG_AFTER 以后还说不准的，不再等，只搬字。"""
     try:
         return size_now(sp, row)
-    except NO_IMAGE:
-        now = frames(sp, f"id = {int(row['id'])}")
-    try:
-        return size_now(sp, now[0]) if now else None
     except NO_IMAGE as e:
+        now = frames(sp, f"id = {int(row['id'])}")
+        if now and now[0] != row:
+            return image_size(sp, now[0])
+        sure = not now or isinstance(e, UNREADABLE) or isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
+        if not sure:
+            if not settled([row], JPEG_AFTER):
+                raise
+            alive(sp)                   # 整个断了的不算：由这一句抛出去
         log.warning("第 %d 帧的图读不出来，只搬它的字：%s", row["id"], said(e))
         return None
 

@@ -1056,6 +1056,96 @@ def test_images_that_cannot_be_read(env):
     assert [r["payload"]["width"] for r in records(env, "screen.frame")] == [None, None, 64]
 
 
+def recent(sp: FakeScreenpipe, *minutes: int) -> None:
+    """第 1、2……帧，几分钟以前截的。"""
+    for i, m in enumerate(minutes, 1):
+        sp.add(i, (datetime.now(timezone.utc) - timedelta(minutes=m)).isoformat(), "Code", "a.py", f"第 {i} 帧")
+
+
+def hanging(sp: FakeScreenpipe, *paths: str) -> None:
+    """要这几个路径就超时，别的照答。"""
+    real = sp.handle
+
+    def handle(request):
+        if request.url.path in paths:
+            sp.asked.append(request.url.path)
+            raise httpx.ReadTimeout("编的：没等到")
+        return real(request)
+    sp.handle = handle
+
+
+@pytest.mark.parametrize("how", ["500", "超时"])
+def test_image_that_may_still_come_is_waited_for(env, how):
+    """图那边回 500、超时，说不准有没有图：这一帧这一轮不搬，记着，下一轮再试，不当成“没有图”。别的帧照搬。"""
+    sp = FakeScreenpipe()
+    recent(sp, 30, 20, 10)
+    real = sp.handle
+    if how == "500":
+        sp.broken = {"/frames/2"}
+    else:
+        hanging(sp, "/frames/2")
+    cursor = sync(sp.client(), env.w, {})
+    assert set(frame_seqs(env)) == {1, 3} and cursor["frame_id"] == 1
+    assert "frame_id 2：" in stuck(env)[0] and ("500" if how == "500" else "ReadTimeout") in stuck(env)[0]
+    sp.broken, sp.handle = set(), real
+    assert at(sync(sp.client(), env.w, saved_cursor(env)), frame_id=3, elements_frame_id=3) and stuck(env) == []
+    assert [r["payload"]["width"] for r in records(env, "screen.frame")] == [64] * 3
+
+
+@pytest.mark.parametrize("how", ["500", "超时"])
+def test_image_that_never_came_does_not_hold_the_text(env, how):
+    """截下 70 分钟以后还是 500、超时：不再等，只搬它的字。"""
+    sp = FakeScreenpipe()
+    recent(sp, 75, 60)
+    if how == "500":
+        sp.broken = {"/frames/1", "/frames/2"}
+    else:
+        hanging(sp, "/frames/1", "/frames/2")
+    cursor = sync(sp.client(), env.w, {})
+    assert set(frame_seqs(env)) == {1} and records(env, "screen.frame")[0]["payload"]["width"] is None
+    assert set(cursor["late"]["frame_id"]["stuck"]) == {"2"}
+
+
+@pytest.mark.parametrize("later", [0, 1])
+def test_screenpipe_going_away_is_not_a_missing_image(env, later):
+    """取一帧旧的图的时候 Screenpipe 整个断了（当时就断，或者隔 later 次请求）：这一轮到此为止，不把这一帧记成没有图。"""
+    sp = FakeScreenpipe()
+    recent(sp, 200)
+    sp.broken = {"/frames/1"}
+    real = sp.handle
+
+    left = [None]
+
+    def handle(request):
+        if request.url.path == "/frames/1" and left[0] is None:
+            left[0] = later
+            if later:
+                return real(request)
+        if left[0] == 0:
+            raise httpx.ConnectError("Screenpipe 断了")
+        if left[0]:
+            left[0] -= 1
+        return real(request)
+    sp.handle = handle
+    with pytest.raises(httpx.ConnectError):
+        sync(sp.client(), env.w, {})
+    assert env.scalar("SELECT count(*) FROM records") == 0
+
+
+def test_what_says_for_sure_there_is_no_image(env, no_jpeg_copies):
+    """扣下了截图、文件没了（404）、文件头读不懂、MP4 读不了：就是没有图，马上搬字，不等。"""
+    sp = FakeScreenpipe()
+    recent(sp, 30, 25, 20, 15, 14)
+    path = {i: p for i, p in sp.db.execute("SELECT id, snapshot_path FROM frames")}
+    sp.db.execute("UPDATE frames SET snapshot_path = NULL WHERE id = 1")
+    del sp.files[path[2]]
+    sp.files[path[3]] = b"\xff\xd8 not a jpeg"
+    chunk = sp.new_chunk(b"not a video")
+    sp.db.execute("UPDATE frames SET snapshot_path = NULL, video_chunk_id = ? WHERE id = 4", (chunk,))
+    cursor = sync(sp.client(), env.w, {})
+    assert cursor["frame_id"] == 5 and [r["payload"]["width"] for r in records(env, "screen.frame")] == [None] * 4 + [64]
+
+
 def test_frame_compacted_between_the_list_and_the_image(env, no_jpeg_copies):
     """列出来的时候还是 JPEG，去取的时候刚压进 MP4、JPEG 删了：宽高改从 MP4 读。"""
     sp = FakeScreenpipe()
