@@ -133,7 +133,13 @@ const address = (u) => whole(u, ADDRESS);
 const LOAD = 15000, PRESS = 5000, SETTLE = 500;                     // 从开始点算，最多等网页多久；点的那一下自己最多多久；选了一项以后，给网页多久自己动
 let agent, browser, tab;
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', front: '', items: {}, seen: {}, filled: [], opened: null };
-const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
+const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(state)); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
+// 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl 只有这里写
+function add(name, row) {
+  const f = `${RUN}/${name}`, had = fs.existsSync(f) ? fs.readFileSync(f) : Buffer.alloc(0), end = had.lastIndexOf(10) + 1;
+  if (end < had.length) fs.truncateSync(f, end);
+  fs.appendFileSync(f, JSON.stringify(row) + '\n');
+}
 const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
@@ -192,7 +198,7 @@ const inTurn = (run) => (args, { signal }) => {
     const over = () => { if (alive()) turn++; };
     const stopped = new Promise((_, no) => signal.addEventListener('abort', () => { over(); no(new Error('停下了。做到哪一步不知道，先 look。')); }, { once: true }));
     stopped.catch(() => {});
-    const note = (what) => fs.appendFileSync(RUN + '/used.jsonl', JSON.stringify({ pass: args.pass, [what]: Date.now() }) + '\n');
+    const note = (what) => add('used.jsonl', { pass: args.pass, [what]: Date.now() });
     try { return await Promise.race([run(args, { alive, step, over, note }), stopped]); } finally { over(); }
   });
   line = go.catch(() => {});
@@ -263,7 +269,7 @@ async function look(now) {
 
 // ───────────── 关卡放行的那一次 ─────────────
 
-const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);      // 最后没有换行的一截是写到一半断了的
 
 // 关卡给这一次调用的那一行（gate.py 写的），用掉它。没有：钩子没跑；用过了：同一次放行又来一遍
 function passed(tool, { pass, ...args }) {
@@ -271,7 +277,7 @@ function passed(tool, { pass, ...args }) {
   const g = pass && rows('gate.jsonl').find((x) => x.pass === pass && x.tool === tool && x.decision !== 'deny' && same(args, x.input));
   if (!g) throw new Error('关卡没有跑，这一步不做。告诉用户：退出，重新进 ./do，批准钩子。');
   if (rows('used.jsonl').some((x) => x.pass === pass)) throw new Error('这一次放行已经用过了，不再做一遍。先 look 看现在的页面。');
-  fs.appendFileSync(RUN + '/used.jsonl', JSON.stringify({ pass, t: Date.now() }) + '\n');
+  add('used.jsonl', { pass, t: Date.now() });
   return g;
 }
 

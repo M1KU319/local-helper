@@ -1604,6 +1604,65 @@ def test_odd_line_breaks_do_not_cut_a_record(tmp_path: Path) -> None:
     assert not run.d.exists() and Inbox.got[-1]["kind"] == "errand.run"
 
 
+LINES = ("said.jsonl", "ledger.jsonl", "gate.jsonl", "after.jsonl", "used.jsonl", "pages.jsonl")
+WHOLES = ("state.json", "sent.json", "verdict.json", "needs.json", "marks.json", "g1.json")
+
+
+def one_errand(d: Path, cut: str = "", back: str = "") -> list[dict]:
+    """从头到尾办一件，返回总账收到的（一模一样的只算一条，真的总账也是这样）。cut：办到一半，这个文件写到一半断了。back：断在换上新的以前，这个文件还是上一版。"""
+    Inbox.got.clear()
+    d.mkdir()
+    run = Run(d).facts().put("e1", T, "姓").put("e2", T, "入境日期")
+    run.post("mcp__errand__look", {}, "x")
+    (d / "used.jsonl").write_text('{"pass": "旧的", "t": 1}\n')
+    (d / "g1.json").write_text(json.dumps({"id": "g1", "t_ms": 1, "session": "s", "turn": 0, "state": "done", "question": "编的"}))
+    run.filled("e1", "ZHANG", "about_me", "f1")
+    run.hook("Stop")
+    old = (d / back).read_text() if back else None
+    run.filled("e2", "2027-03-01", "said", "2027-03-01")
+    run.hook("UserPromptSubmit", prompt="职业写会计", submitted_prompt="职业写会计", prompt_id="s########1")
+    run.hook("Stop")
+    if cut in LINES:
+        with (d / cut).open("ab") as f:
+            f.write('{"t_ms": 1, "text": "写到一'.encode()[:-1])                         # 断在一个字的中间
+    elif cut:
+        (d / f"{cut}.99999").write_text('{"n": ')                                    # 旁边那份写到一半
+    if back:
+        (d / back).write_text(old)
+    assert run.pre("look", {})[0] == "allow"
+    run.hook("UserPromptSubmit", prompt="接着办", submitted_prompt="接着办", prompt_id="s########2")
+    assert run.pre("fill", {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"})[0] == "allow"
+    p = subprocess.run([sys.executable, "gate.py", "over"], cwd=ERRAND, env=run.env, text=True, capture_output=True)
+    assert p.returncode == 0 and not d.exists(), (cut, back, p.stderr)
+    return list({(r["ext_id"], r["t_captured_ms"]): r for r in Inbox.got}.values())
+
+
+@pytest.mark.parametrize("cut", [*LINES, *WHOLES])
+def test_a_write_cut_half_way(tmp_path: Path, cut: str) -> None:
+    """断电、被强杀，写到一半的那一行不算，接着写的不接在它后面：下一步照走，收得了尾，总账里不少一条、不多一条。"""
+    want = lambda recs: [(r["kind"], r["ext_id"].split("/", 1)[1:], r["payload"].get("state")) for r in recs]          # noqa: E731
+    assert want(one_errand(tmp_path / "a", cut)) == want(one_errand(tmp_path / "b"))
+
+
+@pytest.mark.parametrize("back", ["sent.json", "verdict.json", "needs.json"])
+def test_a_file_not_yet_replaced(tmp_path: Path, back: str) -> None:
+    """断在换上新的以前：文件还是上一版。总账里一样不少，同一条不会有两种写法。"""
+    kinds = lambda recs: {(r["kind"], *r["ext_id"].split("/", 1)[1:], r["payload"].get("state")) for r in recs}          # noqa: E731
+    assert kinds(one_errand(tmp_path / "a", back=back)) == kinds(one_errand(tmp_path / "b"))
+
+
+def test_a_file_is_replaced_whole(gate, tmp_path: Path, monkeypatch) -> None:
+    """改一个 .json：先写在旁边再改名。改名以前断了，原来那份一个字不动。"""
+    import gate as g
+    g.store("sent.json", '{"n": 1}')
+    monkeypatch.setattr(Path, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("断了")))
+    with pytest.raises(PermissionError):
+        g.store("sent.json", '{"n": 2}')
+    assert g.load("sent.json") == {"n": 1}
+    text = "\n".join((ERRAND / x).read_text() for x in ("gate.py", "expert.py"))
+    assert re.findall(r'RUN / [^)]*?json"\)\.write_text', text) == ['RUN / "over.json").write_text']      # over.json 只看有没有
+
+
 def test_a_crash_is_said_out_loud(run: Run) -> None:
     """钩子自己崩了：他说的那句告诉他没收到，他再说一遍以前什么都不做；一轮末尾告诉他没查成，不拿模型的话当结论。"""
     whole = (run.d / "ledger.jsonl").read_text()

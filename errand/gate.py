@@ -315,8 +315,8 @@ def bank_card(value: str) -> bool:
 # ───────────── 这次对话的东西 ─────────────
 
 def rows(name: str) -> list[dict]:
-    """一行一条。只按 \\n 分：splitlines 见了话里、网页上的 U+2028、U+0085 也切，一条就成了两截。"""
-    return [json.loads(x) for x in (RUN / name).read_text().split("\n") if x] if (RUN / name).exists() else []
+    """一行一条。只按 \\n 分：splitlines 见了话里、网页上的 U+2028、U+0085 也切，一条就成了两截。最后没有换行的一截是写到一半断了的，不算。"""
+    return [json.loads(x) for x in (RUN / name).read_bytes().split(b"\n")[:-1] if x] if (RUN / name).exists() else []
 
 
 def heard() -> list[dict]:
@@ -330,8 +330,24 @@ def vouched() -> list[dict]:
 
 
 def add(name: str, row: dict) -> None:
-    with (RUN / name).open("a") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    """添一行，一次写完。上次写到一半断了、剩下的半行先截掉；截和写在一把锁里：两个工具会一起收尾。"""
+    line = (json.dumps(row, ensure_ascii=False) + "\n").encode()
+    with (RUN / name).open("ab+", buffering=0) as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if n := f.seek(0, os.SEEK_END):
+            f.seek(n - 1)
+            if f.read(1) != b"\n":
+                f.seek(0)
+                f.truncate(f.read().rfind(b"\n") + 1)
+        if f.write(line) != len(line):                         # 磁盘满了，只写进去一截
+            raise OSError(f"{name} 没写完")
+
+
+def store(name: str, text: str) -> None:
+    """换掉整个文件：先写在旁边再改名，断在哪儿，留下的都是整份的。"""
+    new = RUN / f"{name}.{os.getpid()}"
+    new.write_text(text)
+    new.replace(RUN / name)
 
 
 def load(name: str) -> dict:
@@ -342,7 +358,7 @@ def mark() -> None:      # trust_env=False：系统开了代理时，连本机�
     """他的单位名、住处的区县、路名、小区（orders.marks）：照收件接口给的每条里的名字和类型认，存下来。工具回给模型的那份不带这些。"""
     env = settings()
     r = httpx.get(env["LOCAL_HELPER_URL"] + "/v1/memory/facts", params={"values": True}, headers={"Authorization": f"Bearer {env['LOCAL_HELPER_READ_TOKEN']}"}, timeout=10, trust_env=False)
-    (RUN / "marks.json").write_text(json.dumps(orders.marks(r.raise_for_status().json()["facts"]), ensure_ascii=False))
+    store("marks.json", json.dumps(orders.marks(r.raise_for_status().json()["facts"]), ensure_ascii=False))
 
 
 def looked_up() -> dict:
@@ -440,7 +456,7 @@ def post() -> None:
             raise Unsent(f"收件接口回了 {e.status}" + (f"：{e.body['detail']}" if e.status == 422 else "")) from e      # 422：第几条的哪一项不对，不带内容
         if got["refused"]:
             raise Erased("这件事被彻底删除了，总账不再收它的记录：退出，要办就重新 ./do")
-        (RUN / "sent.json").write_text(json.dumps({"n": len(recs)}))
+        store("sent.json", json.dumps({"n": len(recs)}))
 
 
 def step(g: dict, state: str, **more) -> None:
@@ -460,7 +476,7 @@ def asks() -> list[dict]:
 def asked(a: dict, state: str, **more) -> dict:
     """问的一次走到哪一步：存进 g几.json，记总账（同一条的新一版）。"""
     a = storable({**a, "state": state, **more})
-    (RUN / f"{a['id']}.json").write_text(json.dumps(a, ensure_ascii=False))
+    store(f"{a['id']}.json", json.dumps(a, ensure_ascii=False))
     ledger("errand.ask", f"{RUN.name}/{a['id']}", a["t_ms"], {k: v for k, v in a.items() if k not in ("id", "t_ms")})
     return a
 
@@ -1005,7 +1021,7 @@ def split(said: list[dict], n: int) -> dict:
     except (ModelUnavailable, BadAnswer) as e:
         got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{errors.where(e)}"
     needs = {**got, "said": n, "model": name, "prompt": check.NEEDS_VERSION, "error": error}
-    (RUN / "needs.json").write_text(json.dumps(needs, ensure_ascii=False))
+    store("needs.json", json.dumps(needs, ensure_ascii=False))
     ledger("errand.needs", f"{RUN.name}/needs", now(), needs)
     return needs
 
@@ -1061,7 +1077,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     if [out[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
         ledger("errand.verdict", f"{RUN.name}/verdict", now(), out)
     again = bool(needs.get("error") or (judge or {}).get("failed") or (got["report"] or {}).get("error"))            # 模型没拆成、没判成、没问成的：下一轮末尾什么都没变也再试
-    (RUN / "verdict.json").write_text(json.dumps({"key": key, "again": again, "v": out}, ensure_ascii=False))
+    store("verdict.json", json.dumps({"key": key, "again": again, "v": out}, ensure_ascii=False))
     return out
 
 
@@ -1270,7 +1286,7 @@ def over(reason: str | None) -> None:
 def noted(since: str) -> list[str]:
     """上次说过以后又记下的（noted.txt 由秘书后台写，一行一条）。"""
     lines, told = [x for x in (RUN / "noted.txt").read_text().split("\n") if x] if (RUN / "noted.txt").exists() else [], load(since).get("n", 0)
-    (RUN / since).write_text(json.dumps({"n": len(lines)}))
+    store(since, json.dumps({"n": len(lines)}))
     return lines[told:]
 
 
@@ -1338,7 +1354,7 @@ def main(d: dict) -> None:
         case "Stop":                                           # 他看到的最后一段话由程序写：模型自己说办完了不算
             (RUN / "asked.txt").unlink(missing_ok=True)
             if (last := d.get("last_assistant_message")) and payload_bytes({"asked": last}) <= ROOM:           # 他接着说的那一句是在答它；没记到的就算没问过
-                (RUN / "asked.txt").write_text(last)
+                store("asked.txt", last)
             v, new = judged(d, ask=True), noted("told.json")
             sent()
             if say := [v["told"]] * bool(v) + [f"这一轮记下了 {len(new)} 条：" + "；".join(new)] * bool(new):
