@@ -20,11 +20,15 @@ struct CollectView: View {
                     CollectRow(category: c, status: status.categories[c]) { ask(c) }
                 }
             } footer: {
-                Text("采到的数据只送到你自己的 Mac，路上加密，不经过云端模型，也不做任何统计。")
+                Text("先送到你自己的 Mac。秘书回答时用到的，名字号码换成代号才发给云端；你本人的健康、钱这几类照「发不发云端」里你点的。")
             }
 
             Section {
-                LabeledContent("发件箱", value: "\(status.pending) 条")
+                if case .failed = status.reading {
+                    Text(status.summary).font(.callout).foregroundStyle(.orange)
+                } else {
+                    LabeledContent("发件箱", value: "\(status.pending) 条")
+                }
                 if status.trackPoints > 0 {
                     LabeledContent("还没装成块的定位点", value: "\(status.trackPoints) 个")
                 }
@@ -101,6 +105,13 @@ private struct CollectRow: View {
             if let error = status?.error {
                 Text(error).font(.caption).foregroundStyle(.orange)
             }
+            if let stop = status?.liveStop {
+                Text("连续定位停过一次：\(Fmt.short(stop.atMs))，\(stop.why)。过一分钟自动重新开始。").font(.caption).foregroundStyle(.orange)
+            }
+            if let n = status?.unasked, n > 0 {
+                Text("有 \(n) 种新的没问过，点“允许读取”再问一次；问过的照常读。").font(.caption).foregroundStyle(.orange)
+                Button("允许读取", action: ask).buttonStyle(.borderless)
+            }
             switch auth {
             case .notAsked where category == .voice:
                 EmptyView()   // 第一次点录音时系统会问
@@ -131,7 +142,7 @@ private struct CollectRow: View {
     private func color(_ auth: CollectAuth) -> Color {
         switch auth {
         case .allowed, .asked: .green
-        case .denied, .whileUsing: .orange
+        case .denied, .whileUsing, .unknown: .orange
         default: .secondary
         }
     }

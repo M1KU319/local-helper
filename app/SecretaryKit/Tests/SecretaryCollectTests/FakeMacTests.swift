@@ -48,6 +48,27 @@ struct FakeMacTests {
         #expect(await now?.gone == nil)
     }
 
+    /// 照真的：一行里有 `\u0000`，整批一条都不收，说是第几行。
+    @Test func oneNulRefusesTheWholeBatch() async throws {
+        var bad = record("乙\0", at: 2)
+        bad.extID = "f"
+        await #expect(throws: SecretaryError.api(status: 422, code: "bad_batch", detail: "第 2 行：字符串里有 \\u0000", turn: nil)) {
+            _ = try await mac.upload([record("甲", at: 1).line(), bad.line()])
+        }
+        #expect(await mac.versionCount == 0)
+    }
+
+    /// 照真的：0 字节的块不收；文字只答这台设备自己送的。
+    @Test func emptyChunksAndOtherDevices() async throws {
+        await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil)) {
+            _ = try await mac.put("s", BlobChunk(offset: 0, size: 5, mime: VoiceMemo.mime, data: Data()))
+        }
+        _ = try await mac.upload([CollectRecord(.voice, kind: "voice.memo", extID: "v", tEventMs: 1, tCapturedMs: 1, payload: [:]).line()])
+        #expect(try await mac.memos(["v"]).map(\.status) == [.waiting])
+        await mac.pairAgain()
+        #expect(try await mac.memos(["v"]).map(\.status) == [.unknown])
+    }
+
     /// 只有时间、时区、附件的名字这些变了，也是变了。
     @Test func everythingButTheReadTimeCounts() async throws {
         var r = record("甲", at: 1)

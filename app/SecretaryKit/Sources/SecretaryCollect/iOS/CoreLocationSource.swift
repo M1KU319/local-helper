@@ -69,13 +69,8 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
             session = CLBackgroundActivitySession()
             let continuation = continuation
             live = Task.detached {
-                do {
-                    for try await update in CLLocationUpdate.liveUpdates() {
-                        if let point = update.location.flatMap(LocationPoint.init) { continuation.yield(.points([point])) }
-                    }
-                } catch {
-                    print("连续定位停了：\(error.localizedDescription)")
-                }
+                await followLive({ CLLocationUpdate.liveUpdates().map { $0.location.flatMap(LocationPoint.init) } },
+                                 pause: { try await Task.sleep(for: .seconds(60)) }, yield: { continuation.yield($0) })
             }
         }
     }

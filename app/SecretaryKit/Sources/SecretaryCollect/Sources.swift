@@ -13,6 +13,8 @@ public enum CollectAuth: String, Codable, Sendable, Hashable {
     case asked
     /// 这台设备没有（比如模拟器没有运动数据）。
     case unavailable
+    /// 查的时候出错了，不知道问没问过。
+    case unknown
 
     public var text: String {
         switch self {
@@ -22,6 +24,7 @@ public enum CollectAuth: String, Codable, Sendable, Hashable {
         case .whileUsing: "只在用 App 时"
         case .asked: "问过了"
         case .unavailable: "这台设备没有"
+        case .unknown: "查不出来"
         }
     }
 }
@@ -32,7 +35,10 @@ public enum CollectAuth: String, Codable, Sendable, Hashable {
 public protocol HealthSource: Sendable {
     /// 要读的全部类型（HealthKit 的类型编号，比如 `HKQuantityTypeIdentifierHeartRate`）。
     var types: [String] { get }
-    func authorization() async -> CollectAuth
+    /// 这台设备有健康库。
+    var available: Bool { get }
+    /// 这几种类型是不是都问过权限了。iOS 只说这个，不说给没给；查不出来就抛错，不当成没问过。
+    func asked(_ types: [String]) async throws -> Bool
     func requestAuthorization() async throws
     /// 从书签往后读一页：新增的样本、删掉的样本、新书签。`anchor` 为 nil 从头读（全部历史）。
     func read(_ type: String, after anchor: Data?, limit: Int) async throws -> HealthPage
@@ -105,6 +111,19 @@ public protocol LocationSource: Sendable {
 public enum LocationEvent: Sendable, Hashable {
     case points([LocationPoint])
     case visit(Visit)
+    /// 连续定位停下了（自己会重新起，`followLive`）。
+    case liveStopped(LiveStop)
+}
+
+/// 连续定位停下的一次：什么时候、为什么。
+public struct LiveStop: Codable, Sendable, Hashable {
+    public var atMs: Int
+    public var why: String
+
+    public init(atMs: Int, why: String) {
+        self.atMs = atMs
+        self.why = why
+    }
 }
 
 /// 一个定位点。系统标成无效的不写（`init(system:…)`）。
@@ -216,7 +235,8 @@ public struct MotionActivity: Sendable, Hashable {
 public protocol CalendarSource: Sendable {
     func authorization() async -> CollectAuth
     func requestAuthorization() async throws
-    /// 这段时间里的全部日程（重复的日程每次一条）。
+    /// 这段时间里的全部日程（重复的日程每次一条）。系统一个日历都没给就抛 `.noCalendars`：账户正在重新登录、数据库还没准备好
+    /// 时会这样，不能当成日程全删了。
     func events(fromMs: Int, toMs: Int) async throws -> [CalendarItem]
 }
 

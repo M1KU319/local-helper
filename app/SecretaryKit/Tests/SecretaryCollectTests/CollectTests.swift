@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import Synchronization
 import Testing
 import SecretaryCore
 @testable import SecretaryCollect
@@ -124,7 +125,7 @@ struct CollectTests {
         let calendar = FakeCalendar(auth: .notAsked)
         await calendar.put(FakeCalendar.event("a", "周会", atMs: t0))
         let sources = Collector.Sources(
-            health: FakeHealth(types: [hr], auth: .notAsked, samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)]),
+            health: FakeHealth(types: [hr], asked: [], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)]),
             location: FakeLocation(auth: .denied),
             motion: FakeMotion(auth: .denied, activities: [MotionActivity(startMs: t0, confidence: 2, walking: true)]),
             calendar: calendar)
@@ -136,11 +137,97 @@ struct CollectTests {
         #expect(s.uploadError == nil && s.trackPoints == 0)
         #expect(s.categories[.health]?.auth == .notAsked && s.categories[.location]?.auth == .denied)
         #expect(s.categories[.motion]?.auth == .denied && s.categories[.calendar]?.auth == .notAsked)
+        #expect(s.summary == "都送到 Mac 了")
 
         // 点了“允许”以后才读。
         try await c.request(.calendar)
         await c.collect(.calendar)
         #expect(try pending(c) == 1)
+    }
+
+    /// 新版多读一种健康数据：问过的照常读，单独说有几种新的没问过；点了“允许”以后新的也读。
+    @Test func aNewHealthTypeDoesNotStopTheAskedOnes() async throws {
+        let mac = FakeMac()
+        let old = FakeHealth(types: [hr], asked: [], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0, uuid: "h1")])
+        let c = try collector(.init(health: old), mac)
+        #expect(await c.status().categories[.health]?.auth == .notAsked)
+        await old.dismissRequests(true)                     // 权限页没答完就关掉：还是没问过
+        try await c.request(.health)
+        await c.collect(.health)
+        #expect(await c.status().categories[.health]?.auth == .notAsked)
+        #expect(try pending(c) == 0)
+        await old.dismissRequests(false)
+        try await c.request(.health)
+        await c.collect(.health)
+        #expect(try pending(c) == 1)
+
+        let new = FakeHealth(types: [hr, steps], asked: [hr], samples: [
+            FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0, uuid: "h1"), FakeHealth.quantity(hr, 61, unit: "count/min", atMs: t0, uuid: "h2"),
+            FakeHealth.quantity(steps, 100, unit: "count", atMs: t0, uuid: "s1"),
+        ])
+        let next = try collector(.init(health: new), mac)
+        await next.collect(.health)
+        await next.upload()
+        #expect(await Set(mac.current.keys.map(\.extID)) == ["h1", "h2"])
+        var row = await next.status().categories[.health]
+        #expect(row?.auth == .asked && row?.unasked == 1 && row?.error == nil)
+        try await next.request(.health)
+        await next.collect(.health)
+        await next.upload()
+        row = await next.status().categories[.health]
+        #expect(await mac.current.count == 3 && row?.unasked == 0)
+
+        // 在系统设置里还原了隐私设置：又成了没问过。
+        await new.forgetAuth()
+        #expect(await next.status().categories[.health]?.auth == .notAsked)
+    }
+
+    /// 查权限出错：说查不出来和原因，不当成没问过；好了照常读。
+    @Test func aBrokenPermissionCheckIsAnError() async throws {
+        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
+        let c = try collector(.init(health: health), FakeMac())
+        await health.breakAuth(true)
+        await c.collect(.health)
+        var row = await c.status().categories[.health]
+        #expect(row?.auth == .unknown && row?.error == "查不出健康库的权限：系统没说问没问过。")
+        #expect(try pending(c) == 0)
+        await health.breakAuth(false)
+        await c.collect(.health)
+        row = await c.status().categories[.health]
+        #expect(row?.auth == .asked && row?.error == nil)
+        #expect(try pending(c) == 1)
+    }
+
+    /// 点了“允许”、框答完以后，健康库的后台叫醒再登记一遍（没有权限时登记的，系统不叫）。
+    @Test @MainActor func allowingHealthRegistersTheWakeUpAgain() async throws {
+        let hub = CollectHub(collector: try collector(.init(health: FakeHealth(types: [hr], asked: [])), FakeMac()))
+        var asked: [CollectCategory] = []
+        hub.onAsked = { asked.append($1) }
+        try await hub.request(.health)
+        #expect(asked == [.health] && hub.status.categories[.health]?.auth == .asked)
+    }
+
+    /// 设置页那一行：真的读过、三处都是 0，才说“都送到 Mac 了”。
+    @Test @MainActor func theSummaryOnlySaysAllSentWhenItIs() async throws {
+        let mac = FakeMac(), location = FakeLocation(), motion = FakeMotion(activities: [MotionActivity(startMs: t0, confidence: 2, walking: true)])
+        let c = try collector(.init(location: location, motion: motion), mac)
+        let hub = CollectHub(collector: c)
+        #expect(hub.status.summary == "还没读")
+        _ = await c.record(.points([LocationPoint(tMs: t0, lat: 1, lon: 2, accuracyM: 5), LocationPoint(tMs: t0 + 1, lat: 1, lon: 2, accuracyM: 5)]))
+        await hub.refresh()
+        #expect(hub.status.summary == "2 个定位点没装")
+        await c.collect(.motion)
+        await hub.refresh()
+        #expect(hub.status.summary == "1 条没送，2 个定位点没装")
+        await mac.reject(kind: "motion.activity")
+        await hub.upload()
+        #expect(hub.status.summary == "1 条 Mac 不收")
+        for e in try c.outbox.quarantined() { try FileManager.default.removeItem(at: e.url) }
+        await hub.refresh()
+        #expect(hub.status.summary == "都送到 Mac 了")
+        try FileManager.default.removeItem(at: c.outbox.directory)
+        await hub.refresh()
+        #expect(hub.status.summary.hasPrefix("读不出还剩多少："))
     }
 
     @Test func lockedPhoneLeavesHealthForLater() async throws {
@@ -237,6 +324,87 @@ struct CollectTests {
         #expect(await c.status().trackPoints == 0)
     }
 
+    /// 连续定位被系统停了（出错、自己结束）：记一笔，等一会儿重新起，后来的点还收得到。
+    @Test func liveLocationStartsAgainAfterItStops() async throws {
+        struct Broken: LocalizedError { var errorDescription: String? { "编的错" } }
+        let events = Mutex<[LocationEvent]>([]), round = Mutex(0)
+        let point = { @Sendable (t: Int) in LocationPoint(tMs: t, lat: 1, lon: 2, accuracyM: 5) }
+        await followLive({
+            let n = round.withLock { $0 += 1; return $0 }
+            return AsyncThrowingStream<LocationPoint?, any Error> { c in
+                c.yield(nil)                                // 系统说现在没有位置
+                c.yield(point(n))
+                c.finish(throwing: n == 1 ? Broken() : nil)
+            }
+        }, now: { t0 }, pause: { if round.withLock({ $0 }) == 2 { throw CancellationError() } }, yield: { e in events.withLock { $0.append(e) } })
+        #expect(events.withLock { $0 } == [
+            .points([point(1)]), .liveStopped(LiveStop(atMs: t0, why: "编的错")),
+            .points([point(2)]), .liveStopped(LiveStop(atMs: t0, why: "系统把它停了")),
+        ])
+        // 采集页上说停过，重开还在；读了一遍别的也不清掉。
+        let c = try collector(.init(location: FakeLocation()), FakeMac())
+        #expect(await c.record(.liveStopped(LiveStop(atMs: t0, why: "编的错"))) == false)
+        await c.collectAll()
+        let again = try collector(.init(location: FakeLocation()), FakeMac())
+        #expect(await again.status().categories[.location]?.liveStop == LiveStop(atMs: t0, why: "编的错"))
+    }
+
+    /// 系统重新打开 App 时把最后那个位置又给一次、两条来路给同一个点：都只记一次，重开以后也认得。
+    @Test func theSamePointIsRecordedOnce() async throws {
+        let mac = FakeMac()
+        let p = LocationPoint(tMs: t0, lat: 1, lon: 2, accuracyM: 5), q = LocationPoint(tMs: t0 + 1000, lat: 1, lon: 2, accuracyM: 5)
+        do {
+            let c = try collector(.init(location: FakeLocation()), mac)
+            _ = await c.record(.points([p, p, q]))
+            #expect(await c.status().trackPoints == 2)
+            await c.upload()
+        }
+        let c = try collector(.init(location: FakeLocation()), mac)
+        _ = await c.record(.points([q, p]))
+        #expect(await c.status().trackPoints == 0)
+    }
+
+    /// 手机的钟往回拨了 20 分钟：之后的定位点、运动照记；日程删了，Mac 上也是删了（不会因为“读到的时间”变早被当成旧的）。
+    @Test func theClockIsSetBack() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        await calendar.put(FakeCalendar.event("e", "编的会", atMs: t0 + 3_600_000))
+        let motion = FakeMotion(activities: [MotionActivity(startMs: t0 - 60_000, confidence: 2, walking: true)])
+        let sources = Collector.Sources(location: FakeLocation(), motion: motion, calendar: calendar)
+        do {
+            let c = try collector(sources, mac)
+            await c.collectAll()
+            _ = await c.record(.points([LocationPoint(tMs: t0, lat: 1, lon: 2, accuracyM: 5)]))
+            await c.upload()
+        }
+        clock.advance(-1_200_000)
+        await calendar.remove("e")
+        await motion.add([MotionActivity(startMs: t0 - 1_260_000, confidence: 2, stationary: true)])
+        let c = try collector(sources, mac)                 // 重开过也一样
+        await c.collectAll()
+        let back = t0 - 1_200_000
+        _ = await c.record(.points([LocationPoint(tMs: back + 2000, lat: 3, lon: 4, accuracyM: 5), LocationPoint(tMs: back, lat: 3, lon: 4, accuracyM: 5)]))
+        #expect(await c.status().trackPoints == 2)
+        await c.upload()
+        let now = await mac.current
+        #expect(now[key(.calendar, "calendar.event", "e")]?.gone == true)
+        #expect(now[key(.motion, "motion.activity", String(t0 - 1_260_000))] != nil)
+        // 先后按时间排好：结束不早于开始。
+        let track = try #require(now[key(.location, "location.track", String(back))])
+        #expect(track.tEventEndMs == back + 2000 && samples(track).count == 2)
+        #expect(await mac.current.values.filter { $0.kind == "motion.activity" }.count == 2)
+    }
+
+    /// 记着的点跨过往回拨的那一下：装成一条时也按时间排好，Mac 收得下。
+    @Test func aTrackAcrossTheSetBackIsInOrder() async throws {
+        let mac = FakeMac()
+        let c = try collector(.init(location: FakeLocation()), mac)
+        for t in [t0, t0 + 1000, t0 - 300_000, t0 - 299_000] { _ = await c.record(.points([LocationPoint(tMs: t, lat: 1, lon: 2, accuracyM: 5)])) }
+        await c.upload()
+        let track = try #require(await mac.current[key(.location, "location.track", String(t0 - 300_000))])
+        #expect(track.tEventMs == t0 - 300_000 && track.tEventEndMs == t0 + 1000)
+        #expect(samples(track).compactMap { $0["t_ms"]?.number } == [t0 - 300_000, t0 - 299_000, t0, t0 + 1000].map(Double.init))
+    }
+
     @Test func aVisitIsSentAgainWhenTheDepartureIsKnown() async throws {
         let mac = FakeMac()
         let c = try collector(.init(location: FakeLocation()), mac)
@@ -308,6 +476,79 @@ struct CollectTests {
         await calendar.put(FakeCalendar.event("b", "看牙", atMs: t0 + 2 * hour))
         await c.collect(.calendar)
         #expect(try pending(c) == 1)
+    }
+
+    /// 送到一半被杀，这中间日程又删了：Mac 上那条不会没人管。断在发件箱写好以前、以后都一样。
+    @Test(arguments: [false, true]) func anEventDeletedAfterACrashIsStillTakenDown(written: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        await calendar.put(FakeCalendar.event("e", "编的会", atMs: t0 + 3_600_000))
+        let seen = dir.url.appending(path: "collect/calendar.json")
+        do {
+            let c = try collector(.init(calendar: calendar), mac)
+            try freeze(c.outbox.directory, true)
+            await c.collect(.calendar)                      // 编号记下了，发件箱写不进：断在中间
+            try freeze(c.outbox.directory, false)
+            #expect(try pending(c) == 0)
+            if written {
+                let halfway = try Data(contentsOf: seen)
+                await c.collect(.calendar)
+                #expect(try pending(c) == 1)
+                try halfway.write(to: seen)                 // 发件箱写好了，指纹还没补上
+            }
+        }
+        await calendar.remove("e")
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await mac.current[key(.calendar, "calendar.event", "e")]?.gone == true)
+        await c.collect(.calendar)
+        #expect(try pending(c) == 0)
+    }
+
+    /// 送到一半被杀，日程没变：再送一次，Mac 上不多一版。
+    @Test func aCrashWhileSendingEventsDoesNotAddAVersion() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        await calendar.put(FakeCalendar.event("e", "编的会", atMs: t0 + 3_600_000))
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        let seen = dir.url.appending(path: "collect/calendar.json")
+        try JSONEncoder().encode(["e": CalendarSeen(fingerprint: "", startMs: t0)]).write(to: seen)
+        let again = try collector(.init(calendar: calendar), mac)
+        await again.collect(.calendar)
+        await again.upload()
+        #expect(await mac.versionCount == 1)
+    }
+
+    /// 系统一个日历都不给（账户正在重新登录）：这一遍不扫，不当成全删了；给了再照常比。
+    @Test func noCalendarsAtAllIsNotDeletion() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        await calendar.put(FakeCalendar.event("e", "编的会", atMs: t0 + 3_600_000))
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        await calendar.hide(true)
+        await c.collect(.calendar)
+        #expect(try pending(c) == 0)
+        #expect(await c.status().categories[.calendar]?.error == "系统一个日历都没给，这一遍没扫，下次再扫。")
+        await calendar.hide(false)
+        await c.collect(.calendar)
+        #expect(try pending(c) == 0)
+        #expect(await c.status().categories[.calendar]?.error == nil)
+    }
+
+    /// 正在扫的时候日历又变了、又来叫扫：这一遍扫完接着再扫一遍，不等下一次。
+    @Test func aChangeDuringAScanIsReadRightAfter() async throws {
+        let calendar = FakeCalendar()
+        await calendar.put(FakeCalendar.event("a", "编的会", atMs: t0 + 3_600_000))
+        let c = try collector(.init(calendar: calendar), FakeMac())
+        await calendar.beforeAnswer {
+            await calendar.beforeAnswer {}
+            await calendar.put(FakeCalendar.event("b", "编的：看牙", atMs: t0 + 7_200_000))
+            await c.collect(.calendar)                      // 正忙着：马上回来，只记一笔
+        }
+        await c.collect(.calendar)
+        #expect(try pending(c) == 2)
     }
 
     /// 全天的日程：手机换了时区，系统给的起止时刻变了，日子和编号都不变；Mac 上还是那几条，没有一条被当成删了。

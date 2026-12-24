@@ -9,7 +9,7 @@ struct BrokenFilesTests {
     let garbage = Data(#"[{"id":"坏在一半"#.utf8)
 
     func collector(_ mac: any BatchUploader = FakeMac(maxChunkBytes: 100_000), _ sources: Collector.Sources = .init()) throws -> Collector {
-        try Collector(root: dir.url, sources: sources, uploader: mac, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
+        try Collector(root: dir.url, sources: sources, uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     func file(_ path: String) -> URL { dir.url.appending(path: path) }

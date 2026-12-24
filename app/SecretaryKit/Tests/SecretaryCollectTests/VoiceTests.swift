@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import SecretaryCore
 @testable import SecretaryCollect
@@ -10,7 +11,7 @@ struct VoiceTests {
 
     func collector(_ mac: FakeMac, now: @escaping @Sendable () -> Int = { t0 }) throws -> Collector {
         try Collector(root: dir.url, sources: .init(microphone: FakeMicrophone()), uploader: mac, now: now,
-                      timeZone: TimeZone(identifier: "UTC")!)
+                      timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     /// 编一个“录完的”文件，放进录音器写的地方。
@@ -142,6 +143,19 @@ struct VoiceTests {
         await c.upload()
         let gone = try #require(await mac.current[key(.voice, "voice.memo", "g2")])
         #expect(gone.gone == true && gone.blobs == nil && gone.payload == [:])
+    }
+
+    /// 换了时区（坐了飞机、没重开 App）：之后录的照新的时区记。
+    @Test func aRecordingUsesTheTimeZoneOfTheMoment() async throws {
+        let zone = Mutex(TimeZone(identifier: "Europe/London")!)
+        let c = try Collector(root: dir.url, sources: .init(), uploader: FakeMac(maxChunkBytes: 1000), now: { t0 },
+                              timeZone: { zone.withLock { $0 } })
+        #expect(try await c.addVoiceMemo(id: "z1", file: recording(c, "z1", bytes: 100), startMs: t0, endMs: t0 + 1, durationS: 1).tzOffsetMin == 0)
+        zone.withLock { $0 = TimeZone(identifier: "Asia/Shanghai")! }
+        #expect(try await c.addVoiceMemo(id: "z2", file: recording(c, "z2", bytes: 101), startMs: t0, endMs: t0 + 1, durationS: 1).tzOffsetMin == 480)
+        _ = await c.record(.visit(Visit(arrivalMs: t0, departureMs: nil, lat: 1, lon: 2, accuracyM: 5)))
+        let visit = try c.outbox.records(in: #require(c.outbox.entries().last))[0]
+        #expect(try JSONDecoder().decode(CollectRecord.self, from: visit).tzOffsetMin == 480)
     }
 
     /// 确认框开着的时候传完了：照框里写的“不再传”办，Mac 上最后是 gone，并且说得出“已经传到了”。
@@ -293,7 +307,7 @@ struct UploadVectorTests {
         let captured = r["t_captured_ms"] as! Int
         let uploader = try Scripted(vector: data)
         let c = try Collector(root: dir.url, sources: .init(), uploader: uploader, now: { captured },
-                              timeZone: TimeZone(identifier: "UTC")!)
+                              timeZone: { TimeZone(identifier: "UTC")! })
         let id = r["ext_id"] as! String
         try Data(base64Encoded: f["base64"] as! String)!.write(to: c.voice.recordingURL(id))
         let memo = try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: r["t_event_ms"] as! Int,

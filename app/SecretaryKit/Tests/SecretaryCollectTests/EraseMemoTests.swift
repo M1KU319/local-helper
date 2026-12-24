@@ -8,7 +8,7 @@ struct EraseMemoTests {
     let dir = TempDir()
 
     func collector() throws -> Collector {
-        try Collector(root: dir.url, sources: .init(), uploader: FakeMac(maxChunkBytes: 100_000), now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
+        try Collector(root: dir.url, sources: .init(), uploader: FakeMac(maxChunkBytes: 100_000), now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     /// 录好一条，还在手机上（Mac 收下了、回答丢了的也是这样）。
@@ -88,7 +88,7 @@ struct EraseMemoTests {
     /// 问状态停在“配对了没有”那一步时录音删了：晚回来的状态里没有它，列表上也不会又出来。
     @Test @MainActor func aSlowRefreshDoesNotBringItBack() async throws {
         let slow = QueueTests.SlowMac()
-        let c = try Collector(root: dir.url, sources: .init(), uploader: slow, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
+        let c = try Collector(root: dir.url, sources: .init(), uploader: slow, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
         let hub = CollectHub(collector: c)
         try await memo(c, "memo-x")
         try await memo(c, "mine")

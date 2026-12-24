@@ -63,7 +63,7 @@ public struct SettingsView: View {
                 Section {
                     NavigationLink(value: Router.SettingsPage.collect) {
                         LabeledContent("采集") {
-                            Text(collect.status.pending == 0 ? "都送到 Mac 了" : "发件箱 \(collect.status.pending) 条")
+                            Text(collect.status.summary)
                         }
                     }
                 } footer: {

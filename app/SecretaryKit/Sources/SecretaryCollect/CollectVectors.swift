@@ -31,7 +31,7 @@ public enum CollectVectors {
         ])
         let mac = FakeMac()
         let c = try Collector(root: root, sources: .init(health: health, location: FakeLocation(), motion: motion, calendar: calendar),
-                              uploader: mac, now: { capturedMs }, timeZone: tz)
+                              uploader: mac, now: { capturedMs }, timeZone: { tz })
 
         await c.collect(.health)
         // 锻炼路线后来在手机上删了：每一段各送一条 gone。

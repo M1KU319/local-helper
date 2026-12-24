@@ -11,7 +11,7 @@ struct QueueTests {
 
     func collector(_ mac: any BatchUploader, _ sources: Collector.Sources = .init()) throws -> Collector {
         let clock = clock
-        return try Collector(root: dir.url, sources: sources, uploader: mac, now: { clock.now }, timeZone: TimeZone(identifier: "UTC")!)
+        return try Collector(root: dir.url, sources: sources, uploader: mac, now: { clock.now }, timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     func huge(_ id: String, bytes: Int = 1_100_000) -> HealthSample {

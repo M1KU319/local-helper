@@ -109,6 +109,7 @@ struct VoiceView: View {
 }
 
 /// 大的录音按钮，录音中显示这一段已录的时长和音量；被打断时说一句，按钮还是“停”（不再接着录）。
+/// 下面一直写着上一段是怎么停下的、存下了没有，和没成的事。
 private struct RecordPanel: View {
     let recorder: VoiceRecorder
 
@@ -138,13 +139,13 @@ private struct RecordPanel: View {
                 Text("锁屏、切到别的 App 也接着录。一段最长 4 小时，到了自动停下保存。")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             case .interrupted:
-                Text("被打断了，前面录的已经存成一条。打断 5 分钟以内结束的话，自动接着录（新的一条）；点一下就不接着录了。")
+                Text("被打断了。打断 5 分钟以内结束的话，自动接着录（新的一条）；点一下就不接着录了。")
                     .font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center)
             case .idle, .starting:
                 Text("点一下开始录，再点一下停下").foregroundStyle(.secondary)
-                if let stop = recorder.lastStop, let why = VoiceRecorder.why(stop) {
-                    Text("上一段：\(why)，已录的部分存下了。").font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
-                }
+            }
+            if let text = recorder.lastStop?.text {
+                Text(text).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
             }
             if let failure = recorder.failure {
                 Text(failure).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)

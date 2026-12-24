@@ -26,7 +26,7 @@ public final class EventKitSource: CalendarSource, @unchecked Sendable {
 
     public func events(fromMs: Int, toMs: Int) async throws -> [CalendarItem] {
         let calendars = store.calendars(for: .event).filter { $0.type != .birthday }
-        guard !calendars.isEmpty else { return [] }
+        guard !calendars.isEmpty else { throw CollectError.noCalendars }
         var items: [String: CalendarItem] = [:]
         var start = Date(ms: fromMs)
         let end = Date(ms: toMs), tz = TimeZone.current

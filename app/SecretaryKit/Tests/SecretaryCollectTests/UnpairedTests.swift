@@ -8,7 +8,7 @@ struct UnpairedTests {
     let dir = TempDir()
 
     func collector(_ mac: FakeMac) throws -> Collector {
-        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
+        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     func memo(_ c: Collector, _ id: String) async throws {

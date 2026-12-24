@@ -13,6 +13,8 @@ public final class HealthKitSource: HealthSource, @unchecked Sendable {
     /// 只用来跳过 HealthKitReporter 读不懂的那一个样本。
     let store = HKHealthStore()
     let byID: [String: any SampleType]
+    /// 正在盯着变化的那个查询。只在主线程上用。
+    var observing: QueryHandle?
     public let types: [String]
 
     /// 这几种要再查一次才拿得到里面的点（路线的定位点、每一下心跳、心电图的电压）。
@@ -36,12 +38,17 @@ public final class HealthKitSource: HealthSource, @unchecked Sendable {
 
     var readTypes: [any ObjectType] { types.map { byID[$0]! } }
 
-    /// iOS 不告诉 App 读权限是允许还是拒绝：只知道问过没有。
-    public func authorization() async -> CollectAuth {
-        guard HKHealthStore.isHealthDataAvailable() else { return .unavailable }
-        return await withCheckedContinuation { c in
-            reporter.manager.authorizationRequestStatus(toRead: readTypes, toWrite: []) { status, _ in
-                c.resume(returning: status == .unnecessary ? .asked : .notAsked)
+    public var available: Bool { HKHealthStore.isHealthDataAvailable() }
+
+    public func asked(_ types: [String]) async throws -> Bool {
+        try await withCheckedThrowingContinuation { c in
+            // 记着问过、这个系统版本已经没有的类型不管。
+            reporter.manager.authorizationRequestStatus(toRead: types.compactMap { byID[$0] }, toWrite: []) { status, error in
+                switch status {
+                case .unnecessary: c.resume(returning: true)
+                case .shouldRequest: c.resume(returning: false)
+                default: c.resume(throwing: error.map(Self.mapped) ?? CollectError.healthAuthUnknown)
+                }
             }
         }
     }
@@ -162,17 +169,22 @@ public final class HealthKitSource: HealthSource, @unchecked Sendable {
     // MARK: - 后台叫醒
 
     /// 健康库有变化时系统在后台叫醒 App（要 entitlement `com.apple.developer.healthkit.background-delivery`）。
-    /// `changed` 做完要调 `done`，不调系统会越来越少叫。
+    /// `changed` 做完要调 `done`，不调系统会越来越少叫。再调一次就是重新登记：先停掉上一次的。
+    @MainActor
     public func observe(_ changed: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void) throws {
         for t in readTypes {
-            reporter.observer.enableBackgroundDelivery(type: t, frequency: .immediate) { _, _ in }
+            reporter.observer.enableBackgroundDelivery(type: t, frequency: .immediate) { _, error in
+                if let error { print("登记不了 \(t.identifier ?? "") 的后台叫醒：\(error.localizedDescription)") }
+            }
         }
+        if let observing { reporter.manager.stopQuery(observing) }
         let query = try reporter.observer.observerQuery(descriptors: types.map { QueryDescriptor(type: byID[$0]!) }) {
             _, _, _, completion in
             nonisolated(unsafe) let completion = completion
             changed { completion() }
         }
         reporter.manager.executeQuery(query)
+        observing = query
     }
 }
 #endif
