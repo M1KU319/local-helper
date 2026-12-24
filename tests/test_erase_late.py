@@ -27,7 +27,7 @@ from local_helper.blobstore import BlobStore, blob_key
 from local_helper.client import Client
 from local_helper.config import ROOT, Settings
 from local_helper.erase import RulesJob, Scope
-from local_helper.projections import run_all, summary
+from local_helper.projections import describe, run_all, summary
 from local_helper.projections.registry import REGISTRY
 
 WORDS = ("kd7",)
@@ -56,6 +56,11 @@ def folders(env) -> list:
 
 def left(env) -> dict:
     return everywhere(env, WORDS, *folders(env))
+
+
+def env_rows(env, sql: str) -> list[dict]:
+    with env.pool.connection() as conn:
+        return conn.execute(sql).fetchall()
 
 
 def undone(env) -> int:
@@ -164,6 +169,47 @@ def test_screenpipe_is_reached_without_the_proxy(env, monkeypatch):
     assert got == [("/data/delete-range", True)] and left(env) == {}
 
 
+def test_a_frame_listed_in_two_segments_is_black_in_both(env):
+    """同一帧列在两段里（同一批截图又压了一次）、同一段里列了两遍：每一处都换黑。后来又到的一段也是。"""
+    env.w.upload([shot(env, D + "13:00:00", "WeChat", "x", "kd7page"), shot(env, D + "13:20:00", "Claude", "y", "留下的")])
+    red, blue = (D + "13:00:00", "red"), (D + "13:20:00", "blue")
+    parts = [video(env, [red, blue]), video(env, [red, red, blue]), video(env, [red, blue, red])]
+    for n, r in enumerate(parts):
+        r["ext_id"] += f"-{n}"
+    env.w.upload(parts[:2])
+    env.project()
+    wipe(env, "13:00", "13:10")
+    env.w.upload(parts[2:])
+    restart(env)
+    for r, want in zip(parts, (["kd7", ""], ["kd7", "kd7", ""], ["kd7", "", "kd7"])):
+        with env.pool.connection() as conn:
+            now = conn.execute("SELECT r.payload, b.sha256 FROM records r JOIN record_blobs b ON b.record_seq = r.seq WHERE r.ext_id = %s"
+                               " ORDER BY r.seq DESC LIMIT 1", (r["ext_id"],)).fetchone()
+        got = colors(env.ctx.blobs.get_bytes(blob_key(now["sha256"])))
+        assert [near(c, BLACK) for c in got] == [bool(w) for w in want]
+        assert [f.get("erased", False) for f in now["payload"]["frames"]] == [bool(w) for w in want]
+        assert not env.ctx.blobs.has(blob_key(r["blobs"][0]["sha256"]))                                  # 带着画面的原文件没了
+    assert undone(env) == 0
+
+
+def test_a_copied_version_does_not_hide_the_batch_it_came_from(env):
+    """总账里补写的一版：内容照抄以前的一版，batch_sha256 指的是来源说“没变”的那一批。原来那一批、说“没变”的那一批，
+    封存的文件里那一行都要去掉：改写时按一行自己的身份认，不看哪一版记着哪一批。"""
+    n1 = note("n1", "kd7one", D + "13:00:00")
+    env.w.upload([n1, note("n2", "留下的甲", D + "14:00:00")])
+    env.w.upload([n1, note("n3", "留下的乙", D + "14:01:00")])
+    env.project()
+    batches = [r["batch_sha256"] for r in env_rows(env, "SELECT batch_sha256 FROM batches ORDER BY received_at")]
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO records (source_id, kind, ext_id, content_sha256, t_event, t_captured, device_id, batch_sha256, gone, payload)"
+                     " SELECT source_id, kind, ext_id, 'copy', t_event, t_captured + interval '1 second', device_id, %s, gone, payload FROM records"
+                     " WHERE ext_id = 'n1'", (batches[1],))
+    wipe(env, "13:00", "13:10")
+    restart(env)
+    assert left(env) == {} and undone(env) == 0
+    assert everywhere(env, ["留下的甲"], *folders(env)) and everywhere(env, ["留下的乙"], *folders(env))
+
+
 # ───────────── 日记 ─────────────
 
 def diary_model(env) -> tuple[FakeModel, Clock, object]:
@@ -247,6 +293,26 @@ def test_a_projector_that_already_read_the_records(env, monkeypatch, name):
     restart(env)
     assert left(env) == {} and undone(env) == 0
     assert everywhere(env, ["留下的"], *folders(env))
+
+
+def test_a_batch_starts_with_nothing_left_from_a_failed_one(env, monkeypatch):
+    """向量投影器这一批失败了两次（整批一次，单独重算那 10 分钟又一次），读进内存的字还攒着没写；这之间删除跑完。
+    下一批从空的开始，不把攒着的写进去。"""
+    env.w.upload([shot(env, D + "13:00:00", "WeChat", "x", "kd7page")])
+    env.project()
+    with env.pool.connection() as conn:
+        projections.touch(conn, ["vectors"], "mac:screen", utc(D + "13:00"))
+    p, real = next(p for p in REGISTRY if p.name == "vectors"), describe.docs
+
+    def broken(*a):
+        raise RuntimeError("连接断了")
+    monkeypatch.setattr(describe, "docs", broken)
+    with pytest.raises(RuntimeError):
+        run_all(env.pool, env.ctx, [p])
+    monkeypatch.setattr(describe, "docs", real)
+    wipe(env, "13:00", "13:30")
+    restart(env)
+    assert left(env) == {}
 
 
 # ───────────── 模型答完才写的 ─────────────

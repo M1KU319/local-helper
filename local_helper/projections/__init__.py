@@ -195,6 +195,7 @@ def _reset_if_changed(conn: Connection, ctx: Ctx, p: Projector, fp: str) -> None
 
 def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = None) -> int:
     """处理一批记录，返回这次推进了多少条。"""
+    p.discard()             # 上一批失败时攒着没写的不带过来：这之间可能删过东西（erase.py）
     limit = limit or p.batch_size
     fp = p.fingerprint(ctx)  # 可能要问一下外部服务，所以放在事务外面
     _reset_if_changed(conn, ctx, p, fp)

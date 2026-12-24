@@ -1292,10 +1292,9 @@ def black_incoming(cur: Cursor, store: BlobStore, recs: list[dict], made: list[s
         ([f[0] for f in frames], [f[1] for f in frames], FRAME, FRAME))}
     keys = []
     for r in videos:
-        hit = {f["ext_id"]: f["offset_index"] for f in r["payload"]["frames"]
-               if not f.get("erased") and (r["source"], f["ext_id"]) in gone}
+        hit = {f["ext_id"] for f in r["payload"]["frames"] if not f.get("erased") and (r["source"], f["ext_id"]) in gone}
         old = next(b for b in r["blobs"] if b["role"] == "original")
-        black = set(hit.values()) | _unlisted(cur, store, r, old["sha256"])
+        black = {f["offset_index"] for f in r["payload"]["frames"] if f["ext_id"] in hit} | _unlisted(cur, store, r, old["sha256"])
         if not black:
             continue
         cur.execute("INSERT INTO erased_blobs (sha256) VALUES (%s) ON CONFLICT DO NOTHING", (old["sha256"],))
