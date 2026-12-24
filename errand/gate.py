@@ -2002,7 +2002,8 @@ def ending(d: dict, last: str) -> dict:
         out += check.part("改不回的，已经做了：", for_good(here, sure)) + check.part("这一轮没做成的：", undone(ss, t, sure, out[0])) + own(here, load("state.json"))
     out += check.doubts(now_, "\n".join(out)) + check.part("网页里有写给 AI 的话：", to_ai(pages, here))
     if notes_ := noted("told.json"):
-        out.append(f"这一轮记下了 {len(notes_)} 条：" + "；".join(notes_))
+        made = [x.removeprefix("记下了：") for x in notes_ if x.startswith("记下了：")]
+        out += [f"这一轮记下了 {len(made)} 条：" + "；".join(made)] * bool(made) + [x for x in notes_ if not x.startswith("记下了：")]          # 他让记却没记的、停了发云端的，各是一整句
     text = re.sub(rf"{re.escape(str(RUN))}/run-(\d+)\.log", r"第 \1 条命令的输出", covered("\n".join(x for x in out if x), masks()))          # 临时文件夹的路径他用不上
     if last.strip():
         record()

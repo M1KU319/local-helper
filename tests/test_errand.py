@@ -1662,8 +1662,8 @@ def test_after_a_no_it_is_not_asked_again_until_he_speaks(run: Run) -> None:
 def test_noted_is_told_once(run: Run) -> None:
     first = run.finish()["systemMessage"]                                                       # 每一轮末尾都说办完了没有
     assert first.startswith("没办完。") and "记下了" not in first
-    (run.d / "noted.txt").write_text("妈妈叫王芳\n")
-    assert run.finish()["systemMessage"] == first + "\n这一轮记下了 1 条：妈妈叫王芳"
+    (run.d / "noted.txt").write_text("记下了：妈妈叫王芳\n没记：你让记一下「钥匙」，没说清记什么，没记。\n")
+    assert run.finish()["systemMessage"] == first + "\n这一轮记下了 1 条：妈妈叫王芳\n没记：你让记一下「钥匙」，没说清记什么，没记。"
     assert run.finish()["systemMessage"] == first
 
 
@@ -1806,7 +1806,7 @@ def test_odd_line_breaks_do_not_cut_a_record(tmp_path: Path) -> None:
     run.post("mcp__errand__open", run.given, f"t{run.n}", f"网址：https://{SITE}/apply\n标题：申请\n- text: {odd}")
     assert run.filled("e1", "2027-03-01", "said", "2027-03-01")[0] == "allow"
     run.hook("UserPromptSubmit", prompt=odd, submitted_prompt=odd, prompt_id="s########1")
-    (run.d / "noted.txt").write_text(f"他说过「{odd}」\n妈妈叫王芳\n")
+    (run.d / "noted.txt").write_text(f"记下了：他说过「{odd}」\n记下了：妈妈叫王芳\n")
     say = run.finish()["systemMessage"]
     assert say.startswith("没办完。") and f"这一轮记下了 2 条：他说过「{odd}」；妈妈叫王芳" in say
     assert [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"] == [SAID + "。" + odd, odd]
