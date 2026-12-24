@@ -141,7 +141,7 @@ KIND = {"银行卡": r"银行卡|信用卡|储蓄卡|借记卡|卡号|银行账[
         "电话": r"电话|手机|座机|联系方式|联系人?号码|微信|\bqq\b|wechat|whatsapp|telegram|phone|mobile|\btel\b|contact number", "签证号": r"签证(?=(?:页|贴纸)?的?编?号|[ :]*\Z)|\bvisa(?= (?:no\b|number|ref)|[ :]*\Z)",
         "号码": r"号|码|\bno\b|number|\bID\b|\bref(erence)?\b|\bcode\b"}
 UNSAID, OTHER = "号码（不知道是什么号）", "别的号码"                       # 他没说、数字本身也看不出是哪一种；他写明了，是 KIND 里没有的一种：订单号、学号
-NOT_BANK = re.compile(r"(?:居留|会员|贵宾|医保|社保|学生|校园|就诊|诊疗|图书|借书|借阅|读者|交通|公交|地铁|员工|工作|\b(?:BRP|residence|identity|ID|member(?:ship)?|library|student|staff|travel))\s?$", re.I)      # 「卡号」「card」前面写着这些：不是银行卡
+NOT_BANK = re.compile(r"(?:居留|会员|贵宾|医保|社保|学生|校园|就诊|诊疗|图书|借书|借阅|读者|交通|公交|地铁|员工|工作|\b(?:BRP|residence|identity|ID|member(?:ship)?|library|student|staff|travel))\s?$", re.I)      # 光秃秃的「卡号」「card」前面写着这些：不是银行卡
 NUMBERED = re.compile(r"(?<!\d)(?<!\d )编?号码?|(?<!号)码|\bno\b\.?\s*:?\s*$|\bnumber\b|\bID\b|\bref(erence)?\b|\bcode\b", re.I)      # 话里说到了「号」：3 号出发、3 号楼不是
 BARE = re.compile(rf"(?:^|[。、是]|[这那有]一?个?|个|新的?|旧的?|常用的?|现在的?|用户的|(?:我|你|自己|本人)的?|(?:{whose.PEOPLE.pattern}|{whose.PRONOUN.pattern})的?|[小老阿][一-鿿]的|(?-i:[A-Z][a-z]+) ?的|(?:\b(?:my|your|our|a|the|new|old)|'s))(?<!客户)$", re.I)      # bare
 CUT, AND = re.compile(r"[,;。\n]"), re.compile(r"[\W_]*(?:和|或者?|跟|还有|以及|and|or)?[\W_]*", re.I)
@@ -228,8 +228,9 @@ def numbers(line: str) -> list[tuple[str, str]]:
 
 
 def spelled(text: str) -> list[tuple[re.Match, str]]:
-    """这几个字里写着哪几种号码，各在哪。光说「卡号」的当银行卡，写明是会员卡、学生卡的不是。"""
-    return [(x, k) for k, p in list(KIND.items())[:-1] for x in re.finditer(p, text, re.I) if not (k == "银行卡" and NOT_BANK.search(text[:x.start()]))]
+    """这几个字里写着哪几种号码，各在哪。光说「卡号」的当银行卡，写明是会员卡、学生卡的不是；银行卡、信用卡这几个词前面写着什么，都还是银行卡。"""
+    return [(x, k) for k, p in list(KIND.items())[:-1] for x in re.finditer(p, text, re.I)
+            if not (x[0].casefold() in ("卡号", "card") and NOT_BANK.search(text[:x.start()]))]
 
 
 def named(text: str, look: str | None = None, first: bool = False) -> list[str]:
