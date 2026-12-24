@@ -89,7 +89,9 @@ targets:
         product: SecretaryUI
     settings:
       base:
-        PRODUCT_NAME: Secretary
+        # 联调的那份叫 local-helper-test（Config/App.xcconfig）
+        PRODUCT_NAME: $(LH_NAME_$(LH_BUNDLE_ID:c99extidentifier):default=Secretary)
+        INFOPLIST_KEY_CFBundleDisplayName: $(LH_NAME_$(LH_BUNDLE_ID:c99extidentifier):default=秘书)
         PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID)
         CODE_SIGN_IDENTITY: "-"
         INFOPLIST_FILE: Config/macOS.plist

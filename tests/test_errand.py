@@ -15,7 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import zstandard
+
+from local_helper import ingest
 
 ROOT = Path(__file__).resolve().parent.parent
 ERRAND, QWEN = ROOT / "errand", Path.home() / ".qwen/browser-use/node_modules"
@@ -31,10 +32,11 @@ SAID = f"帮我把 https://{SITE}/apply 这张旅游签证申请表填好，我 
 
 
 class Inbox(BaseHTTPRequestHandler):
-    """假的收件接口：收到的记录攒在 got 里；down 是 True 时回 503。关卡来取记着的事（名字和类型）时给 facts。go 给了的：收到了先报一声（arrived），等它放行才回。"""
+    """假的收件接口：照真的规矩查每一批（ingest.parse_batch），收得下的记录攒在 got 里。down 时回 503；bad 时每一批都说写得不对；
+    erased 时一条都不留（他彻底删了这件事）。关卡来取记着的事（名字和类型）时给 facts。go 给了的：收到了先报一声（arrived），等它放行才回。"""
     got: list[dict] = []
     facts: list[dict] = []
-    down = False
+    down = bad = erased = False
     arrived = go = None
 
     def do_GET(self) -> None:
@@ -46,14 +48,23 @@ class Inbox(BaseHTTPRequestHandler):
         self.wfile.write(out)
 
     def do_PUT(self) -> None:
-        lines = zstandard.ZstdDecompressor().decompress(self.rfile.read(int(self.headers["Content-Length"])), 1 << 26).decode().splitlines()
+        raw, code, out = self.rfile.read(int(self.headers["Content-Length"])), 200, {}
         if Inbox.go:
             Inbox.arrived.release()
             Inbox.go.wait(30)
-        if not Inbox.down:
-            Inbox.got += [json.loads(x) for x in lines[1:]]
-        out = b"{}"
-        self.send_response(503 if Inbox.down else 200)
+        try:
+            recs = [json.loads(r["raw"]) for r in ingest.parse_batch(raw, 1 << 26).records]
+            if Inbox.bad:
+                raise ingest.BatchError("第 2 行：kind 不合法", [{"line": 2, "error": "kind 不合法"}])
+            if Inbox.down:
+                code = 503
+            else:
+                out = {"records": len(recs), "new": 0 if Inbox.erased else len(recs), "same": 0, "refused": len(recs) if Inbox.erased else 0}
+                Inbox.got += [] if Inbox.erased else recs
+        except ingest.BatchError as e:
+            code, out = 422, {"error": "bad_batch", "detail": str(e), "bad": e.bad}
+        out = json.dumps(out).encode()
+        self.send_response(code)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -118,7 +129,7 @@ def inbox():
 
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
-    Inbox.got, Inbox.facts, Inbox.down, Inbox.go = [], [], False, None
+    Inbox.got, Inbox.facts, Inbox.down, Inbox.bad, Inbox.erased, Inbox.go = [], [], False, False, False, None
     Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
 
 
@@ -135,10 +146,13 @@ class Run:
 
     def hook(self, event: str, **more) -> dict:
         (self.d / "state.json").write_text(json.dumps(self.state))
-        p = subprocess.run([sys.executable, "gate.py"], cwd=ERRAND, env=self.env, text=True, capture_output=True,
-                           input=json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "s########0", **more}))
+        p = self.gate(event, **more)
         assert p.returncode == 0, p.stderr
         return json.loads(p.stdout) if p.stdout else {}
+
+    def gate(self, event: str, **more) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "gate.py"], cwd=ERRAND, env=self.env, text=True, capture_output=True,
+                              input=json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "s########0", **more}))
 
     def facts(self) -> Run:
         row = lambda i, line: {"id": i, "line": line, "created_ms": DAY, "changed_ms": DAY + (86_400_000 * 3 if i == "f9" else 0)}
@@ -801,19 +815,19 @@ def test_a_big_paste_counts_as_what_he_gave(run: Run) -> None:
     assert run.pre("open", {"url": "https://other.example.net/x"})[0] == "ask"
 
 
-PHONES = [      # 记着的、格子里填的、是不是同一个号（None：只有一截，放行，标成推的）
+PHONES = [      # 记着的、格子里填的、是不是同一个号（None：只有一截，看不出是不是，放行，标成推的；False：不是，或者带 0 的写法看不出是哪国的，拦下，空着问他）
     ("+44 7700 900123", "07700900123", True), ("+44 7700 900123", "07700 900 123", True), ("+44 (0)7700 900123", "07700900123", True),
     ("0044 7700 900123", "07700900123", True), ("07700 900123", "+447700900123", True), ("07700 900123", "447700900123", True),
-    ("+44 7700 900123", "7700900123", True), ("+49 30 901820", "030 901820", True), ("020 7946 0958", "+44 20 7946 0958", True),
-    ("+353 85 012 3456", "0850123456", True), ("13800138000", "+86 138 0013 8000", True), ("+86 13800138000", "13800138000", True),
-    ("+1 202 555 0143", "(202) 555-0143", True),
+    ("+44 7700 900123", "7700900123", None), ("+49 30 901820", "030 901820", False), ("020 7946 0958", "+44 20 7946 0958", True),
+    ("+353 85 012 3456", "0850123456", False), ("13800138000", "+86 138 0013 8000", True), ("+86 13800138000", "13800138000", True),
+    ("+1 202 555 0143", "(202) 555-0143", None),
     ("+44 7700 900123", "07700900124", False), ("+44 7700 900123", "+86 7700900123", False), ("07700 900123", "17700900123", False),
     ("07700 900123", "0770090012", None), ("+44 7700 900123", "447700900", None),
 ]
 
 
 @pytest.mark.parametrize("have,want,same", PHONES)
-def test_country_code_or_a_leading_zero(tmp_path: Path, have: str, want: str, same: bool) -> None:
+def test_country_code_or_a_leading_zero(tmp_path: Path, have: str, want: str, same: bool | None) -> None:
     run = Run(tmp_path)
     run.post("mcp__local-helper__about_me", {}, "x", json.dumps({"facts": [{"id": "f1", "line": f"手机号 {have}", "created_ms": DAY, "changed_ms": DAY}]}))
     run.put("e1", T, "手机号码").put("e2", T, "备注").put("e3", "button", "提交申请", form=POST)
@@ -823,7 +837,7 @@ def test_country_code_or_a_leading_zero(tmp_path: Path, have: str, want: str, sa
         assert ("按你说的、记着的填的 1 处" if same else "推的，") in run.pre("click", {"ref": "e3"})[1]
         assert run.pre("fill", {**args, "ref": "e2"})[0] == "deny"                                      # 换个写法也进不了别的格子
     else:
-        assert run.pre("fill", args)[0] == "deny"
+        assert run.pre("fill", args)[0] == "deny" and run.pre("fill", {**args, "basis": "guess"})[0] == "deny"
 
 
 def test_after_a_no_it_is_not_asked_again_until_he_speaks(run: Run) -> None:
@@ -867,7 +881,7 @@ def copied(d: Path, qwen: str = "") -> Path:
 
 def start(d: Path, said: str, **env: str) -> subprocess.Popen:
     a, b = pty.openpty()
-    p = subprocess.Popen([d / "do", said], stdin=b, stdout=b, stderr=subprocess.PIPE, text=True, env={**os.environ, "PATH": f"{d}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", **env})
+    p = subprocess.Popen([d / "do", said], stdin=b, stdout=b, stderr=subprocess.PIPE, text=True, env={**os.environ, "PATH": f"{d}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "LOCAL_HELPER_ERRAND_DIR": str(d / "data/errand"), **env})
     p.pty = a                                                        # 开着才算终端
     os.close(b)
     return p
@@ -950,6 +964,128 @@ def test_nothing_under_do_goes_through_a_proxy(tmp_path: Path, proxy) -> None:
     [d] = (tmp_path / "data/errand").iterdir()
     assert p.returncode == 0 and "'no': '*'" in (d / "seen.txt").read_text(), err                    # 系统设置里的代理也不看
     assert [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"] == ["填表"] and any("填表" in x for x in Model.prompts) and Proxy.got == []
+
+
+# ───────────── 写进文件夹的，总账一定收得下 ─────────────
+
+HALF = "\ud83d"                                                       # 半个表情
+HUGE = "字" * 200_000                                                # 600 KB，总账一条最多 512 KB
+
+
+def test_half_letters_and_nul_never_stop_the_ledger(run: Run) -> None:
+    """他的话、模型的参数、工具的回话、本机模型的回答里有半个字、\\0：换掉、去掉了再记，后面的照样记得进去。"""
+    said = f"备注写{HALF}明天\0到"
+    Model.answer = lambda t: {"submit": "now", "submit_said": "", "needs": [f"备注写{HALF}明天\0到"]} if "拆成几条要求" in t else Model.plain(t)
+    run.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
+    assert run.put("e1", T, "递签城市").pre("fill", {"ref": "e1", "value": f"上海{HALF}\0", "basis": "guess", "source": f"没写{HALF}"})[0] == "allow" and run.given["value"] == "上海\ufffd"
+    run.pre("look", {})
+    run.post("mcp__errand__look", {}, "t2", f"网址：https://{SITE}/apply\n标题：a\n好{HALF}\0的")
+    run.hook("Stop")
+    assert (last("s2")["said"], last("t1")["value"], last("o2")["shown"][-3:], last("needs")["needs"]) == ("备注写\ufffd明天到", "上海\ufffd", "好\ufffd的", ["备注写\ufffd明天到"])
+    assert load(run, "sent.json")["n"] == len(run.rows("ledger.jsonl"))
+
+
+def load(run: Run, name: str) -> dict:
+    return json.loads((run.d / name).read_text())
+
+
+def test_words_too_long_for_the_ledger_are_sent_back(run: Run) -> None:
+    """他贴了一大段，总账一条放不下：这一段不收，说清楚；后面说的照样记，照样办。"""
+    n = len(Inbox.got)
+    out = run.hook("UserPromptSubmit", prompt=HUGE, submitted_prompt=HUGE, prompt_id="s########1")
+    assert out["decision"] == "block" and "太长" in out["reason"] and len(Inbox.got) == n and len(run.rows("said.jsonl")) == 1
+    run.hook("UserPromptSubmit", prompt="职业是会计", submitted_prompt="职业是会计", prompt_id="s########1")
+    assert last("s2")["said"] == "职业是会计" and run.put("e1", T, "职业").pre("fill", {"ref": "e1", "value": "会计", "basis": "said", "source": "职业是会计"})[0] == "allow"
+
+
+@pytest.mark.parametrize("args", [{"ref": "e1", "value": HUGE, "basis": "guess", "source": "没写"}, {"ref": "e1", "value": "上海", "basis": "guess", "source": HUGE}], ids=["值", "依据"])
+def test_a_step_too_long_for_the_ledger_is_not_done(run: Run, args: dict) -> None:
+    run.put("e1", T, "递签城市")
+    say, why = run.pre("fill", args)
+    assert say == "deny" and "太长" in why and len(why) < 1000 and last("t1")["state"] == "denied"
+    assert run.pre("fill", {"ref": "e1", "value": "上海", "basis": "guess", "source": "没写"})[0] == "allow" and last("t2")["state"] == "doing"
+
+
+def test_a_list_too_long_for_the_ledger_is_not_submitted(run: Run) -> None:
+    """网页自己填好了一格，长得清单放不进总账：不交；别的照样办、照样记。"""
+    run.put("e1", T, "说明", value=HUGE).put("e2", "button", "提交申请", form=POST).put("e3", T, "递签城市")
+    run.state["seen"]["基本信息|说明"] = {"page": "基本信息", "group": "", "label": "说明", "role": T, "value": HUGE, "required": False, "secret": None, "look": 1, "since": 1}
+    say, why = run.pre("click", {"ref": "e2"})
+    assert say == "deny" and "太长" in why and len(why) < 1000
+    assert run.pre("fill", {"ref": "e3", "value": "上海", "basis": "guess", "source": "没写"})[0] == "allow" and (last("t1")["state"], last("t2")["state"]) == ("denied", "doing")
+    assert run.hook("Stop")["systemMessage"].startswith(("没办完", "要你看"))
+    run.hook("SessionEnd", reason="other")
+    assert not run.d.exists()
+
+
+def test_the_longest_page_fits(run: Run) -> None:
+    """browser.mjs 给得出的最长的一页（网址、标题、页面上的字、回给模型的那一段都到头，每个字写成 JSON 都是最长的）：记得进去。"""
+    c = "\x01"
+    run.state |= {"url": "https://" + "a" * 19_992, "title": c * 300, "page": c * 20_000, "text": c * 20_000}
+    run.pre("look", {})
+    run.post("mcp__errand__look", {}, "t1", "网址：\n" + c * 24_000)
+    assert last("o1")["words"] == c * 20_000 and load(run, "sent.json")["n"] == len(run.rows("ledger.jsonl"))
+
+
+def test_a_refused_batch_is_neither_lost_nor_counted_as_sent(run: Run) -> None:
+    """收件接口说这一批写得不对：这一步不做，说清楚哪里不对；没送上去的都留着，文件夹也留着。"""
+    Inbox.bad, sent = True, load(run, "sent.json")
+    say, why = run.put("e1", T, "姓").pre("fill", {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"})
+    assert say == "deny" and "422" in why and "kind 不合法" in why and load(run, "sent.json") == sent
+    run.hook("SessionEnd", reason="other")
+    assert run.d.exists() and run.rows("ledger.jsonl")[-1]["kind"] == "errand.run"
+
+
+def test_an_erased_errand_does_nothing_more(run: Run) -> None:
+    """他彻底删除了这件事，总账一条都不留：不能当成记上了，这一步不做，他再说什么也不接着办；退出时这里的也删掉。"""
+    Inbox.erased, sent, n = True, load(run, "sent.json"), len(Inbox.got)
+    for _ in range(2):
+        say, why = run.put("e1", T, "姓").pre("fill", {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"})
+        assert say == "deny" and "彻底删除" in why and load(run, "sent.json") == sent
+    out = run.hook("UserPromptSubmit", prompt="接着办", submitted_prompt="接着办", prompt_id="s########1")
+    assert out["decision"] == "block" and "彻底删除" in out["reason"]
+    run.hook("SessionEnd", reason="other")
+    assert not run.d.exists() and len(Inbox.got) == n
+
+
+def test_the_next_version_is_always_captured_later(run: Run) -> None:
+    """电脑的钟往回拨过：同一条记录后写的一版，采集时间还是比前一版晚（总账照采集时间认哪一版是现在的）；别的记录照现在的钟。"""
+    run.put("e1", T, "姓").pre("fill", {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"})
+    recs, ahead = run.rows("ledger.jsonl"), int(time.time() * 1000) + 3_600_000
+    assert recs[-1]["payload"]["state"] == "doing"
+    (run.d / "ledger.jsonl").write_text("".join(json.dumps(r | ({"t_captured_ms": ahead} if r is recs[-1] else {}), ensure_ascii=False) + "\n" for r in recs))
+    run.hook("PostToolUseFailure", tool_name="mcp__errand__fill", tool_input={}, tool_use_id="t1", error="页面变了")
+    run.hook("UserPromptSubmit", prompt="接着办", submitted_prompt="接着办", prompt_id="s########1")
+    got = {r["ext_id"].split("/")[-1]: r["t_captured_ms"] for r in Inbox.got}
+    assert last("t1")["state"] == "failed" and got["t1"] == ahead + 1 and got["s2"] < ahead
+
+
+def test_only_the_lines_it_was_given_count(run: Run) -> None:
+    """“关于我”太长、分几段给：看过的只有给出来的那几条；没给的不算依据，接着查到了才算。"""
+    (run.d / "facts.jsonl").unlink()
+    row = lambda i: {"id": i, "line": ABOUT[i], "created_ms": DAY, "changed_ms": DAY}
+    give = lambda skip, ids, more: run.post("mcp__local-helper__about_me", {"skip": skip}, "x", json.dumps({"facts": [row(i) for i in ids]} | ({"more": more} if more else {})))
+    name, passport = ({"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"}, {"ref": "e2", "value": "EA1234567", "basis": "about_me", "source": "f3"})
+    run.put("e1", T, "姓").put("e2", T, "护照号码")
+    give(0, ["f1", "f2"], "后面还有 1 条：再查一次，skip 填 2")
+    assert run.pre("fill", name)[0] == "allow"
+    say, why = run.pre("fill", passport)
+    assert say == "deny" and "f3" in why and "more" in why
+    give(2, ["f3"], None)
+    assert run.pre("fill", passport)[0] == "allow" and run.pre("fill", name)[0] == "allow"
+
+
+def test_a_folder_that_is_gone_stops_everything(run: Run) -> None:
+    """彻底删除这件事时文件夹跟着删，窗口还开着：每一步都拦下，说清楚；一轮末尾不叫它接着做（退出码 2 在那里是「别停」）；不把文件夹建回来。"""
+    shutil.rmtree(run.d)
+    for event, more in (("UserPromptSubmit", {"prompt": "接着办", "submitted_prompt": "接着办"}), ("PreToolUse", {"tool_name": "mcp__errand__look", "tool_input": {}, "tool_use_id": "t9"}),
+                        ("PostToolUse", {"tool_name": "mcp__errand__look", "tool_input": {}, "tool_use_id": "t9", "tool_response": {"llmContent": [{"text": "好"}]}})):
+        p = run.gate(event, **more)
+        assert p.returncode == 2 and "彻底删除" in p.stderr, event
+    for event in ("Stop", "SessionEnd"):
+        p = run.gate(event)
+        assert p.returncode == 0 and "彻底删除" in json.loads(p.stdout)["systemMessage"], event
+    assert not run.d.exists()
 
 
 # ───────────── 只删自己建的文件夹、收尾只有一个 ─────────────

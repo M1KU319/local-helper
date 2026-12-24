@@ -38,8 +38,8 @@ const SECRET = [
   ['银行卡', /银行卡|信用卡|储蓄卡|借记卡|卡号|安全码|持卡人|card ?(number|no)\b|银行账[号户]|account number|\bIBAN\b|sort code|credit card|debit card|name on card|cardholder|\bCV[VC]2?\b/i]];
 const DATES = { date: '日期，写成 2027-03-01', month: '月份，写成 2027-03', time: '时间，写成 14:30', week: '周，写成 2027-W09', 'datetime-local': '写成 2027-03-01T14:30' };
 
-// 网页上的字都从这里过：只要前 n 个字，按整个字数，表情不切成半个；网页上本来就坏的半个字去掉——半个字写不进文件、发不出去，这一页就走不下去了
-const whole = (s, n) => (n ? [...s.slice(0, 2 * n)].slice(0, n).join('') : s).replace(/\p{Surrogate}/gu, '');
+// 网页上的字都从这里过：只要前 n 个字，按整个字数，表情不切成半个；网页上本来就坏的半个字、\0 去掉——写不进文件、总账不收，这一页就走不下去了
+const whole = (s, n) => (n ? [...s.slice(0, 2 * n)].slice(0, n).join('') : s).replace(/\p{Surrogate}|\0/gu, '');
 const clean = (x) => (typeof x === 'string' ? whole(x) : Array.isArray(x) ? x.map(clean) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, clean(v)])) : x);
 // 送进网页里跑的函数，整段会变成字符串，用不了外面的变量：把 whole 写进它里面
 const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole};`)})`);
@@ -125,6 +125,9 @@ const facing = sent(function () {
 });
 
 const LONG = 40;
+// 标题、网址、回给模型的一段、报的错最多多少字：网页想写多长写多长，太长了总账放不下（一条 512 KB，gate.py 的 ledger），这一步就没记上
+const TITLE = 300, ADDRESS = 20000, REPLY = 24000, ERROR = 4000;
+const address = (u) => whole(u, ADDRESS);
 const LOAD = 15000, PRESS = 5000;                                   // 从开始点算，最多等网页多久（只管点一下）；点的那一下自己最多多久
 let agent, browser, tab;
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', front: '', items: {}, seen: {}, filled: [], opened: null };
@@ -211,8 +214,8 @@ async function look(now) {
   });
   const live = found.filter((f) => f && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role) || f.hand));
   const ds = await step(Promise.all(live.map((f) => seeing(at(f.ref)))));
-  const face = await step(front(t)), title = whole((await step(t.title())) ?? ''), url = await step(t.url());
-  Object.assign(state, { url, host: new URL(url).hostname, tab: t.id, title, page: heads[0] ?? title, front: face, look: (state.look ?? 0) + 1, at: Date.now() });
+  const face = await step(front(t)), title = whole((await step(t.title())) ?? '', TITLE), url = await step(t.url());
+  Object.assign(state, { url: address(url), host: new URL(url).hostname, tab: t.id, title, page: heads[0] ?? title, front: face, look: (state.look ?? 0) + 1, at: Date.now() });
   state.items = Object.fromEntries(live.map((f, n) => [f.ref, item(f.role, f.name, ds[n])]));
   const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
   lines.forEach((l, n) => {
@@ -254,7 +257,7 @@ async function still(g, now) {
   const { step } = now, was = g.saw, i = state.items[g.input.ref];
   const kept = i && i.sig === was.sig && state.page === was.page && state.tab === was.tab && tab.id === was.tab && (g.tool !== 'click' || state.url === was.url);
   const loc = at(g.input.ref), there = kept && (await step(loc.count())) === 1 && item(i.role, '', await step(seeing(loc))).sig === i.sig
-    && (g.tool !== 'click' || (await step(tab.url())) === state.url);
+    && (g.tool !== 'click' || address(await step(tab.url())) === state.url);
   if (!there) { await look(now); throw new Error('页面变了，先 look 再来。'); }
   return i;
 }
@@ -354,7 +357,10 @@ async function open(args, now) {
 const server = new McpServer({ name: 'errand', version: '1' });
 // 参数用 passthrough：钩子加的 pass 不在说明里，模型不知道有它，这里收得到
 const tool = (name, description, shape, run) => server.registerTool(name, { description, inputSchema: z.object(shape).passthrough() }, async (args, extra) => {
-  try { return { content: [{ type: 'text', text: await run(args, extra) }] }; } catch (e) { throw new Error(whole(String(e?.message ?? e))); }      // Playwright 的报错里抄着网页上的字，也会切成半个
+  try {
+    const said = await run(args, extra);
+    return { content: [{ type: 'text', text: said.length > REPLY ? `${whole(said, REPLY - 100)}\n（太长，后面的没列出来）` : said }] };
+  } catch (e) { throw new Error(whole(String(e?.message ?? e), ERROR)); }      // Playwright 的报错里抄着网页上的字，也会切成半个
 });
 const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
 tool('open', '打开一个网址，返回页面上的字和每个能动的东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, inTurn(open));

@@ -291,9 +291,10 @@ def test_one_at_a_time(hands: Hands) -> None:
 FACE = "😀"
 
 
-@pytest.mark.parametrize("name,kept", [("看" * 199 + FACE + "房", "看" * 199 + FACE), ("看" * 198 + FACE + FACE, "看" * 198 + FACE + FACE), ("看房\ud83d", "看房")], ids=["第 200 个字是表情", "切的地方在表情后面", "网页上本来就有半个"])
+@pytest.mark.parametrize("name,kept", [("看" * 199 + FACE + "房", "看" * 199 + FACE), ("看" * 198 + FACE + FACE, "看" * 198 + FACE + FACE), ("看房\ud83d", "看房"), ("看\0房", "看房")],
+                         ids=["第 200 个字是表情", "切的地方在表情后面", "网页上本来就有半个", "有 \\0"])
 def test_half_a_letter_does_not_stop_the_page(hands: Hands, name: str, kept: str) -> None:
-    """按钮的名字、标题、焦点上的字在表情中间切断，或者网页上本来就有半个字：照样点得下去、记得进总账，半个字去掉。"""
+    """按钮的名字、标题、焦点上的字在表情中间切断，或者网页上本来就有半个字：照样点得下去、记得进总账，半个字、\\0 去掉。"""
     poke(f"const b = document.querySelector('button'); b.textContent = {json.dumps(name)}; b.setAttribute('aria-label', b.textContent); document.title = b.textContent; b.focus(); note.textContent += b.textContent")
     say, text = hands.do("look")
     assert say == "allow" and "网址：" in text, text
@@ -302,6 +303,19 @@ def test_half_a_letter_does_not_stop_the_page(hands: Hands, name: str, kept: str
     assert say in ("allow", "ask") and times(hands) == 1, text
     on = [r["payload"]["on"] for r in Inbox.got if r["kind"] == "errand.step" and r["payload"]["do"] == "click"][-1]
     assert kept in on.split(" / ") and "\ufffd" not in on and on.encode()
+
+
+def test_a_page_cannot_be_too_long_for_the_ledger(hands: Hands) -> None:
+    """标题一百多万字节、网址十万字：看得了、点得下去，每一步都记得进总账。"""
+    poke("document.title = '长'.repeat(400000); history.replaceState(null, '', '/?q=' + 'a'.repeat(100000))")
+    say, text = hands.do("look")
+    assert say == "allow" and text.startswith("网址：") and len(text) <= 24000
+    ref = next(k for k, i in json.loads((hands.d / "state.json").read_text())["items"].items() if i["role"] == "button" and "提交" not in i["text"])
+    say, text = hands.do("click", ref=ref)
+    assert say in ("allow", "ask") and times(hands) == 1, text
+    [page] = [r["payload"] for r in Inbox.got if r["kind"] == "errand.page" and r["payload"]["do"] == "click"]
+    assert page["title"] == "长" * 300 and len(page["url"]) == 20000
+    assert json.loads((hands.d / "sent.json").read_text())["n"] == len(hands.rows("ledger.jsonl"))
 
 
 def test_what_is_hidden_is_put_back(hands: Hands) -> None:

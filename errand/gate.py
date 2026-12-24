@@ -18,6 +18,8 @@
   errand.ask        难题问 Gemini 的一次（编号/g几，expert.py）：问话、换了代号发出去的全文、认出的私事、回答
   errand.run        办完（编号）
 送不进去的先留在 ledger.jsonl，下一步以前补送；还送不进去，那一步就不做。没正常退出的，下次 ./do 起来时收尾（over）。
+太长、总账一条放不下的（他贴的一大段、一步的参数、提交前的清单）不写进去：那句话不收、那一步不做，后面的照样记。
+他彻底删除了这件事的：总账一条都不再收，每一步都不做，退出时这里的也删。
 
 程序把的关：
   · 只有六个工具能用，别的一律拦。.env 里配了 LOCAL_HELPER_AGY 的，另有第七个 ask_expert：难题问 Gemini。这里只记下问话、给个编号；
@@ -76,7 +78,8 @@ import kept
 import orders
 import same
 from cells import HOME, NAME, YES_NO, free, notes, personal
-from local_helper.client import Client, UploadError
+from local_helper import errors
+from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
 from local_helper.vision import BadAnswer, ModelUnavailable, Vision
 from words import acts, undoable
 
@@ -262,8 +265,15 @@ def known(host: str) -> bool:
 
 # ───────────── 总账 ─────────────
 
+ROOM = MAX_PAYLOAD_BYTES // 3            # 他说的一段话、一步要记的，最多这么大：同一条后面几版还要添上他的回答、填成了什么
+
+
 class Unsent(Exception):
     """记不进总账。"""
+
+
+class Erased(Unsent):
+    """他彻底删除了这件事：总账一条都不再留。"""
 
 
 def now() -> int:
@@ -271,9 +281,15 @@ def now() -> int:
 
 
 def ledger(kind: str, ext_id: str, t_ms: int, payload: dict) -> None:
-    """一条记录，先写进这次的文件夹。同一个 ext_id 再写一次是它的新一版。"""
-    add("ledger.jsonl", {"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": now(),
-                         "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": {"errand": RUN.name, **payload}})
+    """一条记录，先写进这次的文件夹。写进去的总账一定收得下，不然它后面的都送不上去：太大的不写；半个字、\\0 在外面的字进来时就去掉了
+    （钩子的输入、本机模型的回答、Gemini 的回答，用 storable；网页上的在 browser.mjs）。
+    同一个 ext_id 再写一次是它的新一版，采集时间一定比上一版晚：总账照它认哪一版是现在的，电脑的钟会往回拨。"""
+    p = {"errand": RUN.name, **payload}
+    if payload_bytes(p) > MAX_PAYLOAD_BYTES:
+        raise Unsent("这一条太长，总账放不下")
+    last = next((r["t_captured_ms"] for r in reversed(rows("ledger.jsonl")) if (r["kind"], r["ext_id"]) == (kind, ext_id)), 0)
+    add("ledger.jsonl", {"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": max(now(), last + 1),
+                         "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": p})
 
 
 def settings() -> dict:
@@ -282,7 +298,8 @@ def settings() -> dict:
 
 
 def post() -> None:
-    """还没送的按先后送进总账。两个工具一起收尾时一个一个来（锁着 ledger.jsonl），一条不送两遍。"""
+    """还没送的按先后送进总账。两个工具一起收尾时一个一个来（锁着 ledger.jsonl），一条不送两遍。
+    有一条不收的（他彻底删除了这件事），不算送上去了：以后每一次都报 Erased。"""
     if not (RUN / "ledger.jsonl").exists():
         return
     with (RUN / "ledger.jsonl").open() as f:
@@ -291,11 +308,13 @@ def post() -> None:
         if not recs[n:]:
             return
         try:
-            Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10, trust_env=False)).upload(recs[n:])
+            got = Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10, trust_env=False)).upload(recs[n:])
         except httpx.TransportError as e:
             raise Unsent(f"{env['LOCAL_HELPER_URL']} 连不上：{type(e).__name__}") from e
         except UploadError as e:
-            raise Unsent(str(e)) from e
+            raise Unsent(f"收件接口回了 {e.status}" + (f"：{e.body['detail']}" if e.status == 422 else "")) from e      # 422：第几条的哪一项不对，不带内容
+        if got["refused"]:
+            raise Erased("这件事被彻底删除了，总账不再收它的记录：退出，要办就重新 ./do")
         (RUN / "sent.json").write_text(json.dumps({"n": len(recs)}))
 
 
@@ -315,7 +334,7 @@ def asks() -> list[dict]:
 
 def asked(a: dict, state: str, **more) -> dict:
     """问的一次走到哪一步：存进 g几.json，记总账（同一条的新一版）。"""
-    a = {**a, "state": state, **more}
+    a = storable({**a, "state": state, **more})
     (RUN / f"{a['id']}.json").write_text(json.dumps(a, ensure_ascii=False))
     ledger("errand.ask", f"{RUN.name}/{a['id']}", a["t_ms"], {k: v for k, v in a.items() if k not in ("id", "t_ms")})
     return a
@@ -399,7 +418,7 @@ def numbered(source: str) -> list[dict]:
     if ids and not facts:
         raise Stop("先查 about_me、my_habits，再填。")
     if gone := [i for i in ids if i not in facts]:
-        raise Stop(f"没有 {'、'.join(gone)} 这个编号。")
+        raise Stop(f"没查到过 {'、'.join(gone)} 这个编号。结果里写着 more 的，照它接着查。")
     return [{"id": i, **facts[i]} for i in ids]
 
 
@@ -721,7 +740,7 @@ def model() -> tuple[check.Ask, str]:
     """本机模型（.env 里看图的那个）：拆要求、逐条判，不带工具。"""
     env = settings()
     v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
-    return lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0], v.model
+    return lambda text, most, sch: storable(v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0]), v.model
 
 
 def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -743,7 +762,7 @@ def split(said: list[dict]) -> dict:
     try:
         got, error = check.split(ask, [r["text"] for r in said], changed(load("state.json"))), None
     except (ModelUnavailable, BadAnswer) as e:
-        got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{str(e)[:300]}"
+        got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{errors.where(e)}"
     needs = {**got, "said": len(said), "model": name, "prompt": check.NEEDS_VERSION, "error": error}
     (RUN / "needs.json").write_text(json.dumps(needs, ensure_ascii=False))
     ledger("errand.needs", f"{RUN.name}/needs", now(), needs)
@@ -782,7 +801,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
         except ModelUnavailable as e:
             check.skip(theirs, "本机模型连不上，没能判")
             judge = {"model": name, "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [], "failed": True}
-            why.append(f"本机模型连不上：{str(e)[:300]}")
+            why.append(f"本机模型连不上：{errors.where(e)}")
         if judge.get("failed") and judge["errors"]:
             why.append(f"本机模型判了 {judge['tries']} 次，回答都不能用（最后一次：{'；'.join(judge['errors'][-1])[:300]}）")
     if unsure := [s for s in ss if s["do"] != "look" and s["state"] == "unknown" and not any(p["n"] > s["n"] for p in pages.values())      # 后面又存下了网页的：看得到后来怎样了
@@ -811,12 +830,16 @@ def saw(st: dict, i: dict) -> dict:
 
 def before(d: dict) -> None:
     name, a = d["tool_name"], {k: v for k, v in d["tool_input"].items() if k != "pass"}
+    if long := payload_bytes(a) > ROOM:                        # 不做，只记开头
+        a = {k: str(v)[:200] for k, v in a.items()}
     short, st = name.removeprefix("mcp__errand__"), load("state.json")
     item = st.get("items", {}).get(a.get("ref"), {})
     row = {"t_ms": now(), "id": d["tool_use_id"], "session": d["session_id"], "turn": turn(d), "tool": short, "input": a,
            "model": os.environ["ERRAND_MODEL"], "prompt": "errand-" + hashlib.sha256(Path(__file__).with_name("prompt.md").read_bytes()).hexdigest()[:8],
            "at": {"url": a["url"], "site": urlsplit(a["url"]).hostname} if short == "open" else {k: st.get(k) for k in ("url", "title", "page")} | {"site": item.get("host"), "group": item.get("group")}}
     try:
+        if long:
+            raise Stop("参数太长，总账放不下，这一步不做。写短一点。")
         if name in FREE:
             g = {"decision": "allow"}
         elif name == "mcp__errand__open":
@@ -851,11 +874,13 @@ def before(d: dict) -> None:
     if row["decision"] == "deny" and short == "fill":
         row["why"] += stuck(row)
     if name not in FREE:
-        if name != EXPERT:                                     # 问 Gemini 的记在 errand.ask 里
-            step(row, {"allow": "doing", "ask": "asking", "deny": "denied"}[g["decision"]])
         try:
+            if payload_bytes(row) > ROOM:
+                raise Unsent("这一步要记的太长，总账放不下")
+            if name != EXPERT:                                 # 问 Gemini 的记在 errand.ask 里
+                step(row, {"allow": "doing", "ask": "asking", "deny": "denied"}[g["decision"]])
             post()
-        except Unsent as e:                                    # 记不下来的事不做；这两版都留在文件夹里，下一步以前再送
+        except Unsent as e:                                    # 记不下来的事不做；写下的都留在文件夹里，下一步以前再送
             row |= {"decision": "deny", "why": f"总账记不进去，这一步不做（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。"}
             if name != EXPERT:
                 step(row, "denied")
@@ -941,12 +966,14 @@ def pasted(typed: str, prompt: str) -> str:
 
 
 class NotOurs(Exception):
-    """$ERRAND_RUN 指的不是 ./do 建的文件夹。"""
+    """$ERRAND_RUN 指的不是 ./do 建的文件夹，或者那个文件夹没了。"""
 
 
 def ours() -> None:
     """$ERRAND_RUN 要是 do 建的那种文件夹：就在 data/errand（LOCAL_HELPER_ERRAND_DIR）下面一层、不是符号链接、里面的 id.txt 写着它自己的名字。少一样就报错。"""
     home, name = Path(settings().get("LOCAL_HELPER_ERRAND_DIR") or Path(__file__).resolve().parent.parent / "data/errand"), RUN / "id.txt"
+    if not RUN.exists():                                       # 窗口还开着，他彻底删除了这件事（erase.drop_errands）
+        raise NotOurs(f"{RUN} 没了：彻底删除一件事时，它的文件夹一起删。这里什么都不再做；退出，要办就重新 ./do。")
     why = ("是符号链接" if RUN.is_symlink() else f"不在 {home} 下面一层" if RUN.resolve().parent != home.resolve() else "里面没有 id.txt" if not name.is_file()
            else "" if name.read_text() == RUN.resolve().name else "里面的 id.txt 写的不是它的名字")
     if why:
@@ -954,7 +981,7 @@ def ours() -> None:
 
 
 def over(reason: str | None) -> None:
-    """这件事办完了：都进了总账就删掉这次的文件夹，没进去的留着，下次 ./do 起来时再来一遍。
+    """这件事办完了：都进了总账就删掉这次的文件夹，没进去的留着，下次 ./do 起来时再来一遍。他彻底删除了这件事的，这里的也删。
     两个 ./do 一起起来会收同一个：锁着这个文件夹，只有先拿到的那个收，别的什么都不做。"""
     try:
         d = os.open(RUN, os.O_RDONLY)
@@ -969,7 +996,10 @@ def over(reason: str | None) -> None:
         judged(None, ask=False)                                # 最后一轮没判完的（中途退出）补一版，不叫模型
         ledger("errand.run", RUN.name, now(), {"state": "over", "reason": reason})
         (RUN / "over.json").write_text("{}")
-    post()
+    try:
+        post()
+    except Erased:
+        pass
     shutil.rmtree(RUN)
 
 
@@ -980,12 +1010,14 @@ def noted(since: str) -> list[str]:
     return lines[told:]
 
 
-def main() -> None:
-    d = json.load(sys.stdin)
+def main(d: dict) -> None:
     match d["hook_event_name"]:
         case "UserPromptSubmit":
             typed = d.get("submitted_prompt") or (d["prompt"] if turn(d) == 0 and d["prompt"].strip() == (RUN / "opening.txt").read_text().strip() else None)
             text = typed and pasted(typed, d["prompt"])
+            if text and payload_bytes({"said": text}) > ROOM:
+                print(json.dumps({"decision": "block", "reason": "这段话太长，总账一条放不下，没有收。分几次说。"}, ensure_ascii=False))
+                return
             refused(text)
             if text:
                 t, n = now(), len(rows("said.jsonl")) + 1
@@ -1027,9 +1059,13 @@ if __name__ == "__main__":
         except NotOurs as e:
             sys.exit(str(e))
     else:
+        d = storable(json.load(sys.stdin))
         try:
             ours()
         except NotOurs as e:
+            if d["hook_event_name"] in ("Stop", "SessionEnd"):           # 这两处的「拦下」是叫模型别停、接着做
+                print(json.dumps({"systemMessage": str(e)}, ensure_ascii=False))
+                sys.exit()
             print(e, file=sys.stderr)
             sys.exit(2)                                        # Qwen Code 只认 2 是拦下，别的退出码照样往下走
-        main()
+        main(d)

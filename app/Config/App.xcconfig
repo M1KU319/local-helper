@@ -2,3 +2,6 @@
 // 域名 smarttally.bid 倒过来写，再加 .secretary。
 // 推送的 apns-topic 和共享钥匙串组的名字都跟着它。
 LH_BUNDLE_ID = bid.smarttally.secretary
+// 对着联调入口（tests/e2e_entry.py，里面全是编的）用的那份 Mac 版（LH_BUNDLE_ID=bid.smarttally.secretary.test）叫这个名字：
+// 屏幕记录的搬运器照它丢掉那个窗口（collectors/screenpipe.py 的 TEST_APP）。名字里带上 bundle id，所以只有那一份用得上（project.yml）。
+LH_NAME_bid_smarttally_secretary_test = local-helper-test

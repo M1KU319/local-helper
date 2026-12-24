@@ -38,6 +38,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 
+from local_helper import errors as err
 from local_helper.vision import BadAnswer, ModelUnavailable, schema
 from orders import flat, quiet
 from same import found, real, same
@@ -431,7 +432,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
         try:
             report["answer"], report["quote"] = reported(ask, said, mine(p)["what"], p, new[p["n"]])
         except (ModelUnavailable, BadAnswer) as e:
-            report["error"] = str(e)[:300]
+            report["error"] = err.where(e)
             break
         if report["quote"]:
             sure = p
@@ -594,8 +595,8 @@ def judge(ask: Ask, reqs: list[dict], steps: list[dict], pages: dict[str, dict])
         try:
             ans = ask(ask_now, 4096, JUDGE_SCHEMA)
             bad = problems(ans, [r["id"] for r in reqs], by_n, pages)
-        except BadAnswer as e:
-            ans, bad = None, [f"回答不是一个 JSON 对象（{str(e)[:200]}）"]
+        except BadAnswer:
+            ans, bad = None, ["回答不是一个 JSON 对象"]
         if not bad:
             got = {x["requirement_id"]: x for x in ans["requirements"]}
             for r in reqs:

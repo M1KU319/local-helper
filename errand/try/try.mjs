@@ -10,7 +10,7 @@ import { serve } from './form.mjs';
 
 const HERE = path.dirname(import.meta.dirname), M = os.homedir() + '/.qwen/browser-use/node_modules/@modelcontextprotocol/sdk/dist/esm/client/';
 const { Client } = await import(M + 'index.js'), { StdioClientTransport } = await import(M + 'stdio.js');
-const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted","facts":[]}')));
+const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"status":"accepted","refused":0,"facts":[]}')));
 await new Promise((ready) => inbox.listen(0, '127.0.0.1', ready));
 const HOME = fs.mkdtempSync(os.tmpdir() + '/errand-'), RUN = HOME + '/try', env = { ...process.env, LOCAL_HELPER_ERRAND_DIR: HOME, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', LOCAL_HELPER_READ_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
 fs.mkdirSync(RUN); fs.writeFileSync(RUN + '/id.txt', 'try');      // 和 do 建的一样
