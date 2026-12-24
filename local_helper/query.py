@@ -117,14 +117,27 @@ def _edge(body: str, at: int, step: int) -> int:
     return next((i for rx in (_BREAK, _SPACE) for i in near if not 0 < i < len(body) or rx.match(body, i - 1) or rx.match(body, i)), at)
 
 
+# 规范化以后几个字还是几个字的一截，和别的字（连着后面叠在它上面的符号）一个一个来
+_CHARS = re.compile(r"([\x00-\x7f一-鿿，。、；：？！“”‘’]+(?![\u0300-\u036f\u3099\u309a\uff9e\uff9f]))|.[\u0300-\u036f\u1160-\u11ff\u20d0-\u20ff\u3099\u309a\ufe00-\ufe0f\uff9e\uff9f]*", re.S)
+
+
+def _lowered(body: str) -> tuple[str, list[int]]:
+    """（规范化、小写以后的 body，它的每个字是 body 的第几个字来的）。「…」「½」「™」各变成几个字：前面有几十个，后面的位置就差出去几十个字。"""
+    out, at = [], []
+    for m in _CHARS.finditer(body):
+        out.append(cjk.normalize(m[0]))
+        at += range(m.start(), m.end()) if m[1] else [m.start()] * len(out[-1])
+    return "".join(out), at
+
+
 def best_part(body: str, terms: dict[str, float], chars: int) -> tuple[float, str]:
     """body 里最对得上的一段，大约 chars 个字：（有多对得上，那一段）。terms：词 → 多要紧；一段里出现的不同的词加起来越要紧越好，一样的取靠前的；
     一个词都没有的（0）从头取。"""
-    low, marks = cjk.normalize(body), []
+    (low, where), marks = _lowered(body), []
     for t, w in terms.items():
         t = cjk.normalize(t)
         rx = ("(?<![a-z0-9])" if re.match("[a-z0-9]", t) else "") + re.escape(t) + ("(?![a-z0-9])" if re.fullmatch("[a-z0-9]{1,3}", t) else "")
-        marks += [(m.start(), m.end(), t, w) for m in re.finditer(rx, low)] if t else []
+        marks += [(where[m.start()], where[m.end() - 1] + 1, t, w) for m in re.finditer(rx, low)] if t else []
     marks.sort()
     best, at, first = 0.0, 0, 0
     for i, _, _, _ in marks:

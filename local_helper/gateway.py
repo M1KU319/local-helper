@@ -67,6 +67,7 @@ import secrets
 import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from difflib import SequenceMatcher
 from functools import partial
 from itertools import islice, zip_longest
 from pathlib import Path
@@ -116,6 +117,7 @@ BEST_OF, BEST = 40, 10  # 几个词合起来找：先取几件，再按一段里
 ALSO = 8                # 别的说法（also）每个最多取几件
 WIDE = 3                # 每次搜到的最前面几件多给些字
 PART, WIDE_PART = 300, 700      # 一件给最对得上的那一段：平常多少字、最前面几件多少字
+SAME_BUT = 60           # 同一页隔一会儿又记了一段：不一样的地方加起来最多这么多字的，并成一条、写出哪里不一样；再多的各算一条
 OPEN, OPEN_CHARS = 3, 4000      # 打开看：最多几条、每条最多多少字
 ERRANDS = 3             # 办过的事，和问题最相关的几件给整篇（每一格填了什么），再往后的给片段
 HISTORY = 6             # 给本地模型看这个对话最近几轮的问题
@@ -804,6 +806,65 @@ def _grams(text: str) -> set[str]:
     return {text[i:i + 8] for i in range(max(1, len(text) - 7))}
 
 
+def _alike(grams: set[str], of: set[str]) -> bool:
+    """grams 那一段有没有八成是 of 那一段里的。"""
+    return len(grams & of) >= 0.8 * len(grams)
+
+
+_CHUNK = re.compile(r"[^\s，。；、！？：|｜…]+")
+_SHOWN_AT = re.compile(r"(?:[上下]午|凌晨|早上|中午|晚上)?(\d{1,2}):(\d\d)(?::\d\d)?")
+
+
+def _changed(was: str, now: str, at: datetime, window: str) -> tuple[list[str], list[str]]:
+    """八成一样的两段字，now（at 那时候的）和 was 哪里不一样：（换成了、多出来的，少了的）。屏幕角上走着的钟（和 at 差不到半小时）、
+    now 的窗口标题里的字（那一条前面写着）不算；now 切断了的那一头（…）少的不算，是没取到。"""
+    title = {*_CHUNK.findall(window)}
+
+    def clock(x: str) -> bool:
+        m = _SHOWN_AT.fullmatch(x)
+        return bool(m) and (int(m[1]) * 60 + int(m[2]) - at.hour * 60 - at.minute + 5) % 720 <= 35
+    a, b = _CHUNK.findall(was), _CHUNK.findall(now)
+    new, gone = [], []
+    for op, a1, a2, b1, b2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op in ("replace", "insert"):
+            new.append(" ".join(x for x in b[b1:b2] if x not in title and not clock(x)))
+        elif op == "delete" and not (b1 == 0 and now.startswith("…") or b1 == len(b) and now.endswith("…")):
+            gone.append(" ".join(x for x in a[a1:a2] if not _SHOWN_AT.fullmatch(x)))
+    return [x for x in new if x], [x for x in gone if x]
+
+
+def _size(changed: tuple[list[str], list[str]]) -> int:
+    return sum(map(len, changed[0] + changed[1]))
+
+
+def _joins(changed: tuple[list[str], list[str]], page: object, of: object) -> bool:
+    """屏幕上 page 那一页的一段并不并进已经有的那一条（of：哪一页，不是屏幕的是什么记录）：同一页的，不一样的地方写得下；对话里已经有了的，没有不一样的数。"""
+    return _size(changed) <= SAME_BUT if of == page else of == MESSAGE and not any(re.search(r"\d", x) for x in changed[0])
+
+
+def _but(changed: tuple[list[str], list[str]], day: date, today: date) -> str:
+    """_changed 的结果写成一句：「那次是 £42.75，没有「逾期」」；一样的是空的。day：那次是哪天，「今天」「周五」照它换、照它注。"""
+    new, gone = "、".join(changed[0]), "".join(f"「{x}」" for x in changed[1])
+    said = "，".join([*([f"那次是 {new}"] if new else []), *([f"{'' if new else '那次'}没有{gone}"] if gone else [])])
+    dated = when.said_weekdays(new, day)
+    return _that_day(said, day, today) + (f"（{dated}）" if dated else "")
+
+
+def _that_day(text: str, day: date, today: date) -> str:
+    """不是今天的记录里写的「今天」：照抄出来就成了现在的今天。"""
+    return text if day == today else re.sub("今天|今日(?!头条)", "当天", text)
+
+
+def _again(times: list[tuple[datetime, str]], now: datetime) -> str:
+    """同一页别的几次是什么时候、那次哪里不一样，接在那一条后面。一样的写三个时间，不一样的每次都写。"""
+    if not times:
+        return ""
+    by: dict[str, list[str]] = {}
+    for at, but in sorted(times):
+        by.setdefault(but, []).append(_hm(at, now))
+    return f"（同一页另外 {len(times)} 次：" + "；".join("、".join(x if but else x[:3]) + ("等" if not but and len(x) > 3 else "") + (f"，{but}" if but else "") for but, x in by.items()) + "）"
+
+
 _ISO_DAY = re.compile(r"\d{4}-\d\d-\d\d")
 
 
@@ -930,17 +991,22 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
 
     def matching(span: dict) -> list[list[dict]]:
         """几个词合起来最对得上的 BEST 件（少见的词更要紧）：单个词各搜各的，「每批」「nightly-etl」都有的那条排不到前面。
-        没有关键词、别的说法的（「昨天做了什么」）没有可对的，不搜。"""
+        没有关键词、别的说法的（「昨天做了什么」）没有可对的，不搜。停在同一页上又记了几段、差不多一样的，不占这几件的位置，跟在最后：装的时候并进那一条。"""
         if not plan["keywords"] and not plan.get("also"):
             return []
-        best, seen = [], []
+        best, again, seen = [], [], []
         for g in sorted(find("", BEST_OF, **span, mode="keyword", weights=weights), key=lambda g: -max(h["fit"] for h in g)):
-            grams = _grams(g[0]["part"])
-            if len(best) < BEST and not any(len(grams & s) >= 0.8 * len(grams) for s in seen):          # 停在同一页上记了好几段的，只要一段
+            h = next((h for h in g if h["kind"] == SEGMENT), g[0])
+            page, grams, part = (h.get("app"), h.get("window")) if h["kind"] == SEGMENT else h["kind"], _grams(h["part"]), h["part"]
+            same = [(p, _changed(was, part, h["t_event"].astimezone(now.tzinfo), f"{h.get('app')} {h.get('window')}")) for p, s, was in seen if _alike(grams, s)]
+            if h["kind"] == SEGMENT and any(_joins(x, page, p) for p, x in same):
+                cut(g, PART)
+                again.append(g)
+            elif len(best) < BEST and all(_size(x) for _, x in same):
                 cut(g, WIDE_PART if len(best) < WIDE else PART)
                 best.append(g)
-                seen.append(grams)
-        return best
+                seen.append((page, grams, part))
+        return best + again
 
     def beyond() -> list[list[dict]]:
         """他说的时间可能记错：那段时间以外，比段里更对得上的、意思更近的，两样轮着来。只在段外找：先找全部再去掉段里的，段里的多了，段外的一件都排不上。"""
@@ -1048,20 +1114,25 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         add(("calendar.event", seq), _calendar_at(e, now), _calendar_line(e, now), "calendar.event", seq)
     total = sum(len(x[2]) for x in items.values()) + unseen       # 下面并在一起时 refs 会接长，先数好
     room = MATERIALS if after is None else OPEN_CHARS
-    longest, took, texts = room // 2, [], []        # longest：一条最多占一半（日历的备注能有几万字）。texts：装进去的每一条的字（_grams）、是哪个窗口
+    longest, took, texts = room // 2, [], []        # longest：一条最多占一半（日历的备注能有几万字）。texts：装进去的每一条的字（_grams、原文）、是哪个窗口
     for k, (at, line, refs, names) in items.items():
         line, day = plain(line), at.astimezone(now.tzinfo).date()
         head, sep, shown = line.partition(ON_SCREEN)
-        grams, window = _grams(shown if sep else line), head.split("：")[0].split(" ", 3)[-1] if sep else ""
-        if sep and (same := next((i for i, (g, _) in enumerate(texts) if len(grams & g) >= 0.8 * len(grams)), None)) is not None:
-            if (page := texts[same][1] == window) or took[same][3][0]["kind"] == MESSAGE:     # 停在同一页上，隔一会儿又记了一段：只放一次，别的时间记一句
-                took[same][4].extend([_hm(at, now)] if page else [])                                # 这几句在对话那一条里已经有了：并进那一条
-                took[same][3].extend(refs)
-                took[same][5] = [*took[same][5], *names]              # 认出的名字：换代号靠它
+        text, window = shown if sep else line, head.split("：")[0].split(" ", 3)[-1] if sep else ""
+        grams = _grams(text)
+        if sep and (same := [(took[i], w or took[i][3][0]["kind"], _changed(was, text, at.astimezone(now.tzinfo), window)) for i, (g, w, was) in enumerate(texts) if _alike(grams, g)]):
+            into, of, but = min((x for x in same if _joins(x[2], window, x[1])), key=lambda x: (x[1] != window, _size(x[2])), default=(None, "", None))
+            if into:                             # 停在同一页上，隔一会儿又记了一段：字只放一次，别的时间和那次哪里不一样记一句。这几句在对话那一条里已经有了的，并进那一条
+                times = [*into[4], (at, _but(but, day, now.date()))] if of == window else into[4]
+                if (more_chars := len(_again(times, now)) - len(_again(into[4], now))) <= room:
+                    room -= more_chars
+                    into[3].extend(refs)
+                    into[4], into[5] = times, [*into[5], *names]              # 认出的名字：换代号靠它
                 continue
-            line, window = head.rstrip("；"), ""     # 别的窗口里一样的字（通知）
-        if refs[0]["kind"] != MESSAGE and day != now.date():
-            line = re.sub("今天|今日(?!头条)", "当天", line)            # 照抄出来就成了现在的今天。聊天的原话不动
+            if any(not _size(x[2]) for x in same):
+                line, window = head.rstrip("；"), ""     # 别的窗口里一样的字（通知）
+        if refs[0]["kind"] != MESSAGE:                                  # 聊天的原话不动
+            line = _that_day(line, day, now.date())
         notes = [when.said_weekdays(line, day)]
         if k in named and named[k] not in notes[0]:                     # 「14 号」「明天」「the 23rd」是哪一天
             notes += [f"{x}是 {on:%m-%d}" for x, on in when.named_days(named[k], day, True) if on in days][:1]
@@ -1073,13 +1144,14 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
             room -= len(line) + 7
             if refs[0]["kind"] == MESSAGE:
                 refs = list(refs)
-                for i in [i for i, (g, w) in enumerate(texts) if w and len(grams & g) >= 0.8 * len(g)][::-1]:       # 屏幕那条先装的：并进对话这一条，它写着谁几点说的
-                    room += len(took[i][2]) + 7
+                for i in [i for i, (g, w, x) in enumerate(texts) if w and _alike(g, grams) and _joins(_changed(text, x, took[i][1].astimezone(now.tzinfo), w), w, MESSAGE)
+                          and not any(re.search(r"\d", but) for _, but in took[i][4])][::-1]:       # 屏幕那条先装的：并进对话这一条，它写着谁几点说的
+                    room += len(took[i][2]) + len(_again(took[i][4], now)) + 7
                     *_, more_refs, _, more_names = took.pop(i)
                     refs, names = refs + more_refs, [*names, *more_names]
                     texts.pop(i)
             took.append([ABOUT if k in named and (ahead or k in outer) else OUTSIDE if k in outer else "", at, line, refs, [], names])
-            texts.append((grams, window))
+            texts.append((grams, window, text))
         elif fresh:
             fresh.left += [x for x in refs if x["kind"] not in (SEGMENT, DESCRIPTION)]
     lines, used, seen, part = [], [], {}, ""
@@ -1087,7 +1159,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         if head != part:
             lines.append(head)
             part = head
-        lines.append(f"[{n}] {line}" + (f"（同一页另外 {len(again)} 次：{'、'.join(sorted(again)[:3])}{'等' if len(again) > 3 else ''}）" if again else ""))
+        lines.append(f"[{n}] {line}{_again(again, now)}")
         used += [{**x, "n": n} for x in refs]
         for e in entities:
             if e.strip():

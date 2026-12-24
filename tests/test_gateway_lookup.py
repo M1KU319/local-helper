@@ -11,12 +11,12 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
-from conftest import frame, ms
+from conftest import frame, ms, note
 from psycopg.types.json import Jsonb
 from test_gateway import fakes, said, utc, versions
 from test_voice import FakeAsr, memo, sha, worker
 
-from local_helper import gateway, transcribe
+from local_helper import gateway, query, transcribe
 from local_helper.embedder import EmbedderError
 from local_helper.gateway import Gateway
 from local_helper.secretary import MESSAGE, SERVER, ledger, when
@@ -376,6 +376,93 @@ def test_an_odd_clock_in_a_summary_is_only_words(env, tmp_path, start, end, tz):
     prompt, v = asked(env, local, "2026-12-09T10:00:00", "昨天在干嘛", {"from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}, tz=tz)
     assert v["status"] == "done" and "改了预算表" in prompt
     assert ("；时间块：改预算；22:30–22:55 回邮件" if tz else f"；时间块：{start}–{end} 改预算；14:30–14:55 回邮件") in prompt
+
+
+# ───────────── 给哪一段、同一页只放一次 ─────────────
+
+@pytest.mark.parametrize("junk", ["嗯……再说吧。", "Widget™ ½ price. ", "ＡＢＣ，再说。", "cafe\u0301 ", "嗯，再说吧。"])
+@pytest.mark.parametrize("n", [20, 60, 150])
+def test_the_part_given_is_the_part_that_matched(junk, n):
+    """「…」「½」规范化以后变成几个字：前面有几十个也得切在对上的那一处，给的是原来的字。"""
+    body = junk * n + "备用钥匙放在楼下 Margaret 那里，别忘了。" + "后面还有很多别的话，说的都是别的事。" * 60
+    fit, part = query.best_part(body, {"备用钥匙": 2.0, "钥匙": 0.3}, 300)
+    assert fit == 2.3 and "备用钥匙放在楼下 Margaret 那里，别忘了。" in part and len(part) < 350
+    assert part.strip("…") in " ".join(body.split())
+
+
+def test_a_note_full_of_ellipses_still_answers(env, tmp_path):
+    env.w.upload([note("n1", "嗯……再说吧。" * 60 + "备用钥匙放在楼下 Margaret 那里。" + "后面说的都是别的事。" * 80)])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "备用钥匙在谁那", {"keywords": ["备用钥匙"]})
+    assert "Margaret" in prompt
+
+
+BANK = "账户首页 主账户 可用余额 {} 储蓄罐 旅行基金 设置 转账 收款 每月账单 预算 分类 餐饮 交通 购物 娱乐 订阅 固定支出 卡片管理 冻结卡片 查看卡号 联系客服"
+
+
+def screens(env, tmp_path, *pages: tuple[str, str, str], q: str = "我 Monzo 余额够交房租吗", keywords=("Monzo", "余额", "房租")) -> list[str]:
+    """几帧屏幕（时间，窗口，字），问一句，资料里的屏幕那几条。"""
+    env.w.upload([frame(t, "Safari", w, x) for t, w, x in pages])
+    env.project()
+    env.ctx.embedder = None
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", q, {"keywords": list(keywords)})
+    return [x for x in re.findall(r"^\[\d+\] .*$", prompt, re.M) if "屏幕｜" in x]
+
+
+def test_a_number_that_changed_on_the_same_page_is_told(env, tmp_path):
+    """同一页上的余额变了：字只放一次，那次是多少也写着。"""
+    line, = screens(env, tmp_path, ("2026-12-20T10:00:00", "Monzo", BANK.format("£1203.55") + " 房租 Pot"), ("2026-12-24T10:00:00", "Monzo", BANK.format("£42.75")))
+    assert "可用余额 £1203.55" in line and line.endswith("（同一页另外 1 次：12-24 周四 10:00，那次是 £42.75，没有「房租 Pot」）")
+
+
+def test_every_other_number_on_the_page_is_told(env, tmp_path):
+    """看了十五次，数都不一样：每次都写。一样的只写三个时间；走着的钟不算不一样，别的钟点算。"""
+    line, = screens(env, tmp_path, *((f"2026-12-{d:02d}T10:00:00", "Monzo", BANK.format(f"£{d * 7}.50") + " 房租") for d in range(1, 16)))
+    first = re.search(r"可用余额 £(\d+)\.50", line)[1]
+    assert "（同一页另外 14 次：" in line and all(f"，那次是 £{d * 7}.50" in line for d in range(1, 16) if str(d * 7) != first)
+
+
+def test_the_running_clock_is_not_a_change(env, tmp_path):
+    page = "10:{:02d} 房租 航班 BA117 起飞 {} " + BANK.format("£42.75")
+    line, = screens(env, tmp_path, *((f"2026-12-22T10:{m:02d}:00", "Monzo", page.format(m, "18:20")) for m in (0, 10, 20, 30, 40)))
+    assert re.search(r"（同一页另外 4 次：(12-22 周二 10:\d\d、?){3}等）$", line)
+
+
+def test_a_flight_time_that_changed_is_told(env, tmp_path):
+    page = "10:{:02d} 航班 BA117 起飞 {} " + BANK.format("£42.75") + " 登机口 值机柜台 行李额度 选座 餐食 里程 退改规则 航站楼 换乘 贵宾室 天气 地图 打车 酒店 租车 保险 发票 常见问题"
+    line, = screens(env, tmp_path, ("2026-12-22T10:00:00", "航班", page.format(0, "18:20")), ("2026-12-22T10:30:00", "航班", page.format(30, "21:05")), q="BA117 几点飞", keywords=("BA117",))
+    assert ("18:20" in line and "10:30，那次是 21:05）" in line) or ("起飞 21:05" in line and "10:00，那次是 18:20）" in line)
+
+
+def test_a_page_that_changed_a_lot_is_given_twice(env, tmp_path):
+    pad, note_ = " ".join(f"第{i}项说明" for i in range(100, 180)), "这一笔房租已经从备用金里扣掉，下个月起改成每月一号自动转给新房东，旧的那一份委托到期作废，不用再管了，有疑问联系客服小陈"
+    lines = screens(env, tmp_path, ("2026-12-20T10:00:00", "Monzo", f"余额 £1203.55 {note_} {pad}"), ("2026-12-24T10:00:00", "Monzo", f"余额 £42.75 {note_[::-1]} {pad}"))
+    assert len(lines) == 2 and "£1203.55" in "".join(lines) and "£42.75" in "".join(lines) and "同一页" not in "".join(lines)
+
+
+def test_three_notices_in_the_same_words_are_three(env, tmp_path):
+    """三个人的转账通知，格式一样、窗口不同、数不同：三个数都在。真一样的字（同一条通知盖在两个窗口上）只放一次。"""
+    t = "转账通知 你收到一笔新的转账 付款人见窗口标题 金额 {} 用途 十二月房租 到账时间 即时 参考号 RENT-DEC 如有疑问请联系客服 本消息由系统自动发送 请勿回复 查看详情 关闭"
+    lines = screens(env, tmp_path, ("2026-12-22T10:00:00", "周晓棠", t.format("£500")), ("2026-12-22T14:00:00", "罗一鸣", t.format("£620")), ("2026-12-22T18:00:00", "陈可", t.format("£350")),
+                    ("2026-12-22T18:05:00", "桌面", t.format("£350")), q="十二月房租谁转了多少给我", keywords=("房租", "转账"))
+    assert [(w, n) for w, n in (("周晓棠", "£500"), ("罗一鸣", "£620"), ("陈可", "£350")) if not any(w in x and n in x for x in lines)] in ([], [("陈可", "£350")])
+    assert len(lines) == 4 and sum("£350" in x for x in lines) == 1
+
+
+def test_a_screen_with_another_number_is_not_folded_into_a_chat(env, tmp_path):
+    """对话里的一句和屏幕上另一处的一段格式一样、数不同：两个数都在。数也一样的（那句话在屏幕上又看见一次）并进对话那一条。"""
+    t = "十二月的房租转过去了，金额 {}，用途写的是十二月房租，参考号是名字加门牌，收到了回一句，没收到的话明天早上再查一次，下个月起改成每月一号自动转，" \
+        "水电和网费照旧月底一起算，客厅的灯泡已经换好了，备用钥匙放回鞋柜第二格，快递帮忙先收着，周末回来再拿"
+    env.w.upload([said("2026-12-22T10:00:00", "周晓棠", t.format("£500"), "周晓棠", "WhatsApp"), frame("2026-12-22T10:01:00", "WhatsApp", "周晓棠", t.format("£500")),
+                  frame("2026-12-22T14:00:00", "WhatsApp", "罗一鸣", t.format("£620"))])
+    env.project()
+    env.ctx.embedder = None
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "十二月房租谁转了多少给我", {"keywords": ["房租"]})
+    lines = re.findall(r"^\[\d+\] .*$", prompt, re.M)
+    assert len(lines) == 2 and sum("£500" in x for x in lines) == 1 and any("罗一鸣" in x and "£620" in x for x in lines)
 
 
 # ───────────── 打开看全文 ─────────────
