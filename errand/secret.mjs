@@ -57,7 +57,7 @@ export const known = () => {
   chat().forEach((x) => learn(x.value));
   return (all ??= security(['dump-keychain']).then((dump) => Promise.all(names(dump).map(stored))).catch((e) => { all = null; throw e; }));
 };
-// 他在对话里打的（gate.py 写的 secrets.json）
+// 他在对话里打的（gate.py 写的 secrets.json）。hide：贴进来的、插进来的，只抹，不拿去填
 const chat = () => (fs.existsSync(`${RUN}/secrets.json`) ? JSON.parse(fs.readFileSync(`${RUN}/secrets.json`, 'utf8')) : []);
 
 // ───────────── 从哪儿来 ─────────────
@@ -65,7 +65,7 @@ const chat = () => (fs.existsSync(`${RUN}/secrets.json`) ? JSON.parse(fs.readFil
 const spent = new Set();                                            // 他在对话里打的、已经用过的：不再拿去填别的网站
 // 他在对话里打的，最后说的那一次。一句里有两个的，分不清哪个是这个网站的：弹框问
 function typed() {
-  const left = chat().filter((x) => !spent.has(x.value)), last = left.filter((x) => x.t_ms === Math.max(...left.map((y) => y.t_ms)));
+  const left = chat().filter((x) => !x.hide && !spent.has(x.value)), last = left.filter((x) => x.t_ms === Math.max(...left.map((y) => y.t_ms)));
   if (last.length !== 1) return null;
   learn(last[0].value);
   return last[0].value;
