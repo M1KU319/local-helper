@@ -1,4 +1,4 @@
-"""./do 的浏览器工具在几种少见的网页上：表单没写怎么交、两格一样的名字、网页改了填的值、一选就交、付款框嵌在别的网页里、很大的网页、各种写法的颜色、网页组件（影子 DOM）。
+"""./do 的浏览器工具在几种少见的网页上：表单没写怎么交、两格一样的名字、网页改了填的值、一选就交、付款框嵌在别的网页里、很大的网页、各种写法的颜色、网页组件（影子 DOM）、只有图标的按钮、滚着才出来的长表。
 浏览器工具是真的，浏览器是不露面的 WKWebView，关卡写的那一行由测试照约定写（test_errand_browser.Tool）；网页是编的，网站收到什么记在 Site.got 里。不用模型，不碰数据库，不碰 Chrome。"""
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def visit(home: Path, tmp_path: Path, monkeypatch):  # noqa: F811
     monkeypatch.delenv("ERRAND_STUB", raising=False)
     Site.got, Site.seen = [], []
     (tmp_path / "run").mkdir()
-    t = Tool(tmp_path / "run", home)
+    t = Tool(tmp_path / "run", home, ERRAND_SHUT=str(tmp_path / "shut"))
 
     def go(path: str) -> Tool:
         bad, text = t.do("open", {"url": f"http://127.0.0.1:{server.server_port}{path}"})
@@ -227,7 +227,7 @@ def test_a_dark_page_without_a_color(visit, how: str) -> None:
 
 def test_most_of_the_page_cannot_be_unseen(visit) -> None:
     """照颜色判，一半以上都看不见：是认错了（这一页是反着混出来的颜色），一段都不拿。移出屏幕的照样拿。"""
-    t = visit(drawn("blend", "<label>见：姓名 <input></label><p style='position:absolute;left:-9999px'>藏：移出屏幕</p>", "body { background: #fff } h1, p, label { color: #fff; mix-blend-mode: difference }"))
+    t = visit(drawn("blend", "<label>见：姓名 <input></label><p style='position:absolute;left:-9999px'>藏：移出屏幕</p><p style='font-size:0'>藏：零号字</p>", "body { background: #fff } h1, p, label { color: #fff; mix-blend-mode: difference }"))
     assert t.shown.count("见：") == 5 and "藏：" not in t.shown, t.shown            # 格子的名字又算一处
 
 
@@ -258,3 +258,126 @@ def test_a_page_inside_the_page(visit) -> None:
     t = visit(drawn("frames", "<p id=saw></p><iframe src=/inner></iframe>"))
     time.sleep(0.5)
     assert "[藏：里面的]" in t.do("look")[1]
+
+
+def test_buttons_without_words(visit) -> None:
+    """只有图标的按钮：图标在代码里叫什么写在边上，不算网页上写的字；写着 role=presentation 却点得动的，也有编号。"""
+    t = visit(drawn("icons", """<button onclick="document.title = '删了'"><svg class="h-4 lucide lucide-trash-2" width=9 height=9></svg></button><button><svg width=9 height=9><use href="#i-send"/></svg></button><button><i class="fa fa-download"></i></button>
+<button aria-label=关闭><i class="fa fa-times"></i></button><button><svg width=9 height=9></svg></button><button><img src="/img/print-order.png?v=2"></button><div role=presentation onclick="document.title = '展开了'">见：展开</div>"""))
+    notes = re.findall(r"button .*?\[(没有字.*?)\]", t.shown)
+    assert [x.removeprefix("没有字，图标在代码里叫 ") for x in notes] == ["lucide-trash-2", "i-send", "fa-download", "没有字", "print-order"] and "没有字" not in t.state["text"], t.shown
+    assert "网页变了" in t.click("lucide-trash-2")[1] and t.state["title"] == "删了"
+    assert "网页变了" in t.click("见：展开")[1] and t.state["title"] == "展开了"
+
+
+def test_words_split_over_a_few_lines(visit) -> None:
+    """一句话里夹着加粗、链接，表格的几格：快照里是挨着的几行，连起来找得到；隔得远的不算。"""
+    t = visit(drawn("split", "<p>签证<b>费用</b>：每人 <a href=/x>60 英镑</a></p><table><tr><td>合计</td><td>（含税）</td><td>1900</td></tr></table>" + "<p>别的</p>" * 12 + "<p>尾款</p>"))
+    for words, line in (("签证费用", "签证"), ("签证费用：每人60英镑", "60 英镑"), ("合计 1900", "合计"), ("每人 60", "每人")):
+        said = t.do("find", {"text": words})[1]
+        assert "没找到" not in said and line in said, said
+    assert "没找到" in t.do("find", {"text": "合计 尾款"})[1] and "没找到" in t.do("find", {"text": "：”"})[1]
+
+
+ROWS = """<h1 style="position:absolute;left:-9999px">藏：大标题</h1><div id=box style="height:200px;overflow:auto"><div id=all style="height:20000px;position:relative"></div><p style="color:#fff;height:20px;margin:0">藏：最底下一句</p></div><script>
+const draw = () => { const k = Math.min(988, Math.floor(box.scrollTop / 20)); all.innerHTML = Array.from({ length: 12 }, (_, n) => `<div style="position:absolute;top:${(k + n) * 20}px">第 ${k + n + 1} 把</div>`).join('') }; box.onscroll = draw; draw()</script>"""
+MORE = """<div id=all></div><script>let n = 0; const add = () => { for (let k = 0; k < 100 && n < 250; k++) all.insertAdjacentHTML('beforeend', `<p>第 ${++n} 封</p>`) }; add();
+onscroll = () => { if (scrollY + innerHeight > document.documentElement.scrollHeight - 50) add() }</script>"""
+
+
+def test_a_long_list_that_is_drawn_as_it_scrolls(visit) -> None:
+    """只画出露着的那几行的长表：说后面还有、没看完，不说没有；一屏一屏滚着看，只给多出来的，往回也行，到头了照实说。"""
+    t = visit(drawn("rows", ROWS))
+    assert "「第 12 把」往下还有" in t.shown and "往上还有" not in t.shown and "藏：" not in t.shown + str(t.state["heads"])
+    said = t.do("find", {"text": "第 15 把"})[1]
+    assert "没找到" in said and "「第 12 把」往下还有" in said and "这一页还有能往下滚的 1 处、没点开的 0 处" in said and t.state["more"] == {"down": 1, "shut": 0}, said
+    t.do("look")
+    said = t.do("scroll", {"to": "down"})[1]
+    assert said.startswith("网址：") and "〔往下滚了一屏，上面下面都还有。多出来 9 行" in said and "第 21 把" in said and "第 12 把\n" not in said and "见：标题" not in said, said
+    row = t.ref("第 21 把")
+    for _ in range(3):
+        said = t.do("scroll", {"to": "down", "ref": row})[1]
+        row = t.ref("第 \\d+ 把")
+    assert "往上还有" in said and "往下还有" in said, said
+    assert "〔往上滚了一屏" in t.do("scroll", {"to": "up"})[1] and "到底了。多出来" in t.do("scroll", {"to": "bottom"})[1] and "第 1000 把" in t.shown
+    assert "〔滚不动，到底了。没有多出来的〕" in t.do("scroll", {"to": "down"})[1]
+    assert "滚到了最上面，到顶了" in t.do("scroll", {"to": "top"})[1] and "第 1 把" in t.shown
+    bad, said = t.do("scroll", {"to": "down", "ref": "e9999"})
+    assert bad and "e9999 是上一次快照里的编号" in said
+
+
+def test_a_list_that_loads_more(visit) -> None:
+    """滚到底才接着加载的：一批一批看到底，到头了照实说。"""
+    t = visit(drawn("more", MORE))
+    assert "第 100 封" in t.shown and "第 101 封" not in t.shown and "能往下滚的 1 处" in t.do("find", {"text": "第 101 封"})[1]
+    for old, new in ((100, 200), (200, 250)):
+        said = t.do("scroll", {"to": "bottom"})[1]
+        assert f"第 {old + 1} 封" in said and f"第 {new} 封" in said and f"第 {old} 封" not in said, said
+    t.do("scroll", {"to": "bottom"})
+    assert "到底了。没有多出来的" in t.do("scroll", {"to": "bottom"})[1] and "没点开的" not in t.do("find", {"text": "第 300 封"})[1]
+
+
+SHUT = """<button aria-expanded=false onclick="this.setAttribute('aria-expanded', 'true'); m.hidden = false">操作</button><div id=m hidden><a href=/x>下载</a></div><details><summary>更多</summary><p>导出</p></details><div role=tab aria-selected=false>历史</div>"""
+
+
+def test_what_was_not_opened(visit) -> None:
+    """要找的在没点开的菜单里：说没找到的时候，写明哪几处没点开；点开以后找得到。"""
+    t = visit(drawn("shut", SHUT))
+    assert "没点开的 3 处（「操作」「更多」「历史」）" in t.do("find", {"text": "下载"})[1] and t.state["more"]["shut"] == 3
+    t.do("look")
+    t.click('button "操作')
+    assert "找到 1 处「下载」" in t.do("find", {"text": "下载"})[1] and "没点开的 2 处" in t.do("find", {"text": "退款"})[1]
+
+
+KEYS = """<form id=f onsubmit="event.preventDefault(); out.textContent = '搜了 ' + q.value"><input id=q aria-label=搜索></form><div id=box contenteditable aria-label=写给房东 role=textbox onkeydown="if (event.key === 'Enter') { event.preventDefault(); out.textContent += '｜发了 ' + this.innerText; this.innerText = '' }"></div>
+<p id=out></p><div id=top role=dialog tabindex=-1 onkeydown="if (event.key === 'Escape') this.remove()"><p>见：盖着的一层</p></div><ul role=listbox tabindex=0 aria-label=城市 onkeydown="if (event.key === 'ArrowDown') now.textContent = '上海'"><li role=option id=now>北京</li></ul>"""
+
+
+def test_a_key(visit) -> None:
+    """只认回车的搜索框、聊天框，按 Escape 才关的一层，方向键挪的列表：在那一样东西上按得到，说网页变没变；要号，一次一个。"""
+    t = visit(drawn("keys", KEYS))
+    t.fill('textbox "搜索', "图书馆")
+    args = t.gate("press", {"ref": t.ref('textbox "搜索'), "key": "Enter"})
+    said = t.call("press", args)[1]
+    assert said.startswith("做了：在「搜索」里按了 Enter，网页变了") and "搜了 图书馆" in said and t.marks() == {"t", "hand"} and t.did()["changed"] is True, said
+    assert "已经用过" in t.call("press", args)[1]
+    t.fill('textbox "写给房东', "周六能看房吗")
+    assert "发了 周六能看房吗" in t.do("press", {"ref": t.ref('textbox "写给房东'), "key": "Enter"})[1]
+    assert "盖着的一层" not in t.do("press", {"ref": t.ref("dialog"), "key": "Escape"})[1].split("现在的页面")[1]
+    assert "上海" in t.do("press", {"ref": t.ref('listbox "城市'), "key": "ArrowDown"})[1]
+    assert "网页看着没有变化" in t.do("press", {"ref": t.ref('textbox "搜索'), "key": "Tab"})[1]
+
+
+def test_he_closed_the_tab(visit, tmp_path: Path) -> None:
+    """他把那一页关了：照实说，给出重新打开的网址，不说认不出、不报英文的错。"""
+    t = visit("/spa")
+    (tmp_path / "shut").touch()
+    for bad, said in (t.do("look"), t.fill('textbox "姓名', "李四"), t.click('button "申请'), t.do("answer", {"ok": True})):
+        assert bad and said.startswith("没做：那一页已经关了") and "/spa。还要用的话，用 open 重新打开" in said, said
+
+
+def test_an_item_of_a_long_choice(visit) -> None:
+    """四十项以上的下拉没列在页面里：找得到，说在哪个下拉里。"""
+    t = visit(drawn("choice", "<p>去过赞比亚的另填一张</p><label>国家 <select><option>请选择</option>" + "".join(f"<option>第 {k} 国</option>" for k in range(60)) + "<option>赞比亚</option><option>津巴布韦</option></select></label>"))
+    one, both, none = (t.do("find", {"text": x})[1] for x in ("津巴布韦", "赞比亚", "火星"))
+    assert "「国家」[ref=" in one and "这个下拉里有：津巴布韦" in one and "没找到" not in one
+    assert "这个下拉里有：赞比亚" in both and "找到 1 处" in both and "另填一张" in both and "没找到" in none
+
+
+def test_what_is_written_on_a_picture(visit) -> None:
+    """字画在图上的：说这里读不到，不当没有；写了说明的、小的不说。"""
+    t = visit(drawn("poster", "<canvas width=400 height=300></canvas><canvas width=20 height=20></canvas><img alt=海报 src=/x.png style='width:300px;height:300px'>"))
+    assert "有 1 张大图（最大的 400×300）没写说明" in t.shown and "海报" in t.shown, t.shown
+    assert "大图" in t.do("find", {"text": "票价"})[1]
+
+
+def test_the_tab_goes_away_after_it_was_filled(visit, tmp_path: Path) -> None:
+    """填上以后、还没看那一眼，那一页关了：说不知道，不说没做。"""
+    t = visit("/spa")
+    t.send(9, "fill", t.gate("fill", {"ref": t.ref('textbox "姓名'), "value": "李四", "basis": "said", "source": "李四"}))
+    while "hand" not in t.marks():
+        time.sleep(0.02)
+    time.sleep(0.3)
+    (tmp_path / "shut").touch()
+    said = t.got()[2]
+    assert said.startswith("不知道：那一页已经关了") and "missed" not in t.marks(), said

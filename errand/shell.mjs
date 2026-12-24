@@ -1,14 +1,17 @@
-// run：在这台 Mac 上跑一条命令。browser.mjs 用。
+// run：在这台 Mac 上跑一条命令；output：看一条命令从上次以后又打了什么。browser.mjs 用。
 //   · /bin/zsh -c，在他的主目录里跑，报错和输出混在一起；没有终端、标准输入是空的，问不了话。要管理员权限的写 sudo -A：弹框请他输开机密码，那个密码不存。
-//   · 输出一边来一边抹掉存着的密码，写进这一次文件夹里的 run-N.log。等了 wait 秒还没完的不杀，接着写，模型后来自己去 tail；跑完了在最后添一行。
-//   · 他按了停、退出 ./do：还在跑的整组关掉。自己把输出改去别处、另外起的（nohup … >/dev/null 2>&1 &）不管。
+//   · 输出一边来一边抹掉存着的密码，写进这一次文件夹里的 run-N.log。等了 wait 秒还没完的不杀，接着写，模型后来用 output 看；跑完了在最后添一行。
+//   · runs.jsonl：起来的时候一行 { n, id 这一次调用的编号, pid, command, t_ms }；跑完再一行 { n, code, codes, t_ms }，codes 是最后那条管道每一段的退出码，都是 0 的不写；
+//     给关掉的是 { n, killed: true, t_ms }。有头没尾的，就是还在跑的。
+//   · 他按了停：正等着的那一条整组关掉。前面转到后台的不归这里管：他说「停」，关卡照 runs.jsonl 里的 pid 整组关。退出 ./do，还在跑的全关掉。自己把输出改去别处、另外起的（nohup … >/dev/null 2>&1 &）不管。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import { BIN, held, hide, known } from './secret.mjs';
 
-const RUN = process.env.ERRAND_RUN, HALF = 10000, going = new Set();      // 回给模型的输出，头尾各多少字；还在跑的
-let n = 0;
+const RUN = process.env.ERRAND_RUN, HALF = 10000, runs = new Map();      // HALF：回给模型的输出，头尾各多少字。runs 编号 → { p, command, given 给它看到日志的第几个字, end 退出码, codes, killed, ended }，这个进程起的
+let n = Math.max(0, ...fs.readdirSync(RUN).map((f) => Number(/^run-(\d+)\.log$/.exec(f)?.[1] ?? 0)));      // 进程断了重起的，接着往后数
+const row = (x) => fs.appendFileSync(`${RUN}/runs.jsonl`, JSON.stringify({ ...x, t_ms: Date.now() }) + '\n');
 
 // 命令用他平时的环境：do 为了不经过代理改掉的几个（代理、NO_PROXY）和建文件的权限（umask），原来的值它另存在 ERRAND_HIS_* 里，这里放回去；./do 自己的几个变量不给
 const HIS = 'ERRAND_HIS_', OURS = /^(ERRAND_.*|no_proxy|CLI_TITLE|QWEN_RUNTIME_DIR|QWEN_CODE_LEGACY_MCP_BLOCKING|LOCAL_HELPER_AGY)$/i;
@@ -27,35 +30,56 @@ exec ${BIN}/osascript -e 'on run argv' -e 'activate' -e 'set r to display dialog
 // 太长的留头尾
 const middle = (head, tail, size, half, more) => (size <= 2 * half ? head.slice(0, half) + (size > half ? tail.slice(half - size) : '') : `${head.slice(0, half)}\n〔中间省了 ${size - 2 * half} 字${more}〕\n${tail.slice(-half)}`);
 
-const kill = (p) => { if (going.has(p)) try { process.kill(-p.pid, 'SIGTERM'); } catch (e) { if (!['ESRCH', 'EPERM'].includes(e.code)) throw e; } };      // ESRCH：正好自己完了；EPERM：sudo 起来的，我们关不动它
-export const stop = () => going.forEach(kill);
+// 关掉一组。ESRCH：正好自己完了；EPERM：sudo 起来的，我们关不动它
+const kill = (r) => { if (r.end === undefined) try { process.kill(-r.p.pid, 'SIGTERM'); } catch (e) { if (!['ESRCH', 'EPERM'].includes(e.code)) throw e; } };
+/** 退出：还在跑的都关掉。等不到它们回话了，先记下 */
+export const stop = () => runs.forEach((r, n) => { if (r.end === undefined) { kill(r); r.killed = true; row({ n, killed: true }); } });
 
-/** began：进程起来的那一刻叫一声。返回 { said 给模型看的, did 记账的 } */
-export async function run({ command, wait = 60 }, { signal, began }) {
+const quoted = (x) => `'${x.replaceAll("'", "'\\''")}'`;
+/** id 这一次调用的编号；began：进程起来的那一刻叫一声。返回 { said 给模型看的, did 记账的 } */
+export async function run({ command, wait = 60 }, { id, signal, began }) {
   await known();                                                    // 先认得密码，再让它出声
   if (signal.aborted) throw new Error('没做：停下了。');             // 等钥匙串的时候他按了停：不起了
-  const id = ++n, log = `${RUN}/run-${id}.log`, t = Date.now();
-  let kept = '', head = '', tail = '', size = 0, end = null, told = false;
+  const k = ++n, log = `${RUN}/run-${k}.log`, pipes = `${RUN}/run-${k}.codes`, t = Date.now(), r = { command, given: 0 };
+  let kept = '', head = '', tail = '', size = 0, told = false;
   const write = (s) => { fs.appendFileSync(log, s); if (size < HALF) head += s; tail = (tail + s).slice(-HALF); size += s.length; };
   write('');
-  const p = spawn('/bin/zsh', ['-c', `umask ${UMASK}; exec /bin/zsh -c "$0" 2>&1`, command], { cwd: os.homedir(), env: { ...env, SUDO_ASKPASS: askpass(), SUDO_FOR: command.slice(0, 500) }, stdio: ['ignore', 'pipe', 'ignore'], detached: true });      // detached：自己一组，关的时候连它叫起来的一起关
-  if (p.pid) { going.add(p); began(); signal.addEventListener('abort', () => kill(p), { once: true }); }
+  // 退出的时候记下最后那条管道每一段的退出码。写在同一行：报错里的行号还是他那条命令的
+  const p = r.p = spawn('/bin/zsh', ['-c', `umask ${UMASK}; exec /bin/zsh -c "$0" 2>&1`, `trap ${quoted(`print -r -- $pipestatus >| ${quoted(pipes)}`)} EXIT; ${command}`],
+    { cwd: os.homedir(), env: { ...env, SUDO_ASKPASS: askpass(), SUDO_FOR: command.slice(0, 500) }, stdio: ['ignore', 'pipe', 'ignore'], detached: true });      // detached：自己一组，关的时候连它叫起来的一起关
+  if (p.pid) { runs.set(k, r); row({ n: k, id, pid: p.pid, command: hide(command) }); began(); signal.addEventListener('abort', () => kill(r), { once: true }); }
   await new Promise((ok, no) => p.once('spawn', ok).once('error', no));
   p.stdout.setEncoding('utf8').on('data', (s) => { kept += s; const cut = kept.length - held(kept); if (cut) write(hide(kept.slice(0, cut))); kept = kept.slice(cut); });
   const flush = () => { if (kept) write(hide(kept)); kept = ''; };
-  const closed = new Promise((ok) => p.once('close', () => { going.delete(p); flush(); ok(); }));
-  const ended = new Promise((ok) => p.once('exit', async (code, sig) => {
-    await Promise.race([closed, new Promise((r) => setTimeout(r, 300))]);      // 它在后台另起的还拿着输出：不等
-    flush(); end = code ?? 128 + os.constants.signals[sig];
-    if (told) fs.appendFileSync(log, `\n〔跑完了，退出码 ${end}〕\n`);
+  const closed = new Promise((ok) => p.once('close', () => { flush(); ok(); }));
+  r.ended = new Promise((ok) => p.once('exit', async (code, sig) => {
+    await Promise.race([closed, new Promise((x) => setTimeout(x, 300))]);      // 它在后台另起的还拿着输出：不等
+    flush();
+    const codes = fs.existsSync(pipes) ? fs.readFileSync(pipes, 'utf8').trim().split(' ').map(Number) : [];
+    fs.rmSync(pipes, { force: true });
+    const over = r.killed;                                          // 退出的时候关的，已经记过了
+    r.codes = codes.length > 1 && codes.some(Boolean) ? codes : undefined; r.killed ||= ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGHUP'].includes(sig); r.end = code ?? 128 + os.constants.signals[sig];
+    if (told) fs.appendFileSync(log, `\n〔${how(r)}〕\n`);
+    if (!over) row(r.killed ? { n: k, killed: true } : { n: k, code: r.end, codes: r.codes });
     ok();
   }));
-  let bell;
-  await Promise.race([ended, new Promise((ok) => { bell = setTimeout(ok, wait * 1000); })]);
-  clearTimeout(bell);
-  told = end === null;
+  await within(r.ended, wait);
+  told = r.end === undefined; r.given = size;
   const all = middle(head, tail, size, HALF, `，全文在 ${log}`), out = size ? `输出：\n${all}` : '没有输出。', ms = Date.now() - t;
-  const did = { exit: end, ms, running: told, output: middle(head, tail, size, 1900, ''), log };
-  return { did, said: told ? `不知道：还在跑（编号 ${id}，进程 ${p.pid}），等了 ${Math.round(ms / 1000)} 秒。它接着往 ${log} 里写，过一会儿用 run 去 tail 看；最后有一行〔跑完了，退出码 …〕才是跑完了。到现在的${out}`
-    : `做了：跑完了，退出码 ${end}。${out}` };
+  const did = { exit: r.end ?? null, ms, running: told, output: middle(head, tail, size, 1900, ''), log };
+  return { did, said: told ? `不知道：还在跑（第 ${k} 条，进程 ${p.pid}），等了 ${Math.round(ms / 1000)} 秒。它接着跑，过一会儿用 output(n: ${k}) 看后来打了什么、跑完了没有。到现在的${out}` : `${r.killed ? '不知道' : '做了'}：${how(r)}。${out}` };
+}
+const within = (p, seconds) => { let bell; return Promise.race([p, new Promise((ok) => { bell = setTimeout(ok, seconds * 1000); })]).finally(() => clearTimeout(bell)); };
+const how = (r) => (r.killed ? '给关掉了，没跑完' : `跑完了，退出码 ${r.end}${r.codes ? `（最后那条管道一段一段是 ${r.codes.join('、')}${r.codes.includes(141) ? '；141 是后面的不要了，不算错' : ''}）` : ''}`);
+
+/** 第 k 条命令从上次以后又打了什么，最多等 wait 秒 */
+export async function output({ n: k, wait = 10 }, { signal }) {
+  const log = `${RUN}/run-${k}.log`, r = runs.get(k), t = Date.now();
+  if (!fs.existsSync(log)) throw new Error(`没做：没有第 ${k} 条命令。${n ? `跑过的是第 1 到第 ${n} 条。` : '还没跑过命令。'}`);
+  if (r && r.end === undefined) await within(Promise.race([r.ended, new Promise((ok) => signal.addEventListener('abort', ok, { once: true }))]), wait);
+  const all = fs.readFileSync(log, 'utf8'), more = all.slice(r?.given ?? 0).replace(/\n〔(?:跑完了|给关掉了)[^〕]*〕\n$/, ''), rows = r ? [] : fs.readFileSync(`${RUN}/runs.jsonl`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.n === k);
+  const [first, last] = [rows[0], rows[1]], now = r ? (r.end === undefined ? `还在跑（进程 ${r.p.pid}），又等了 ${Math.round((Date.now() - t) / 1000)} 秒` : how(r)) : last ? how({ ...last, end: last.code })
+    : `不知道跑完了没有：工具中间断过一次，它后来打的收不到（进程 ${first.pid}，用 run 跑 ps -p ${first.pid} 看还在不在）`;
+  if (r) r.given = all.length;
+  return `第 ${k} 条命令 ${hide(r?.command ?? first.command).replace(/\s+/g, ' ').slice(0, 80)}：${now}。${more.trim() ? `从上次以后的输出：\n${middle(more, more, more.length, HALF, `，全文在 ${log}`)}` : '从上次以后没有新的输出。'}`;
 }
