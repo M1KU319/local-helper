@@ -1221,15 +1221,31 @@ def test_the_banner_of_an_answer_the_cloud_gave(lh, env):                # noqa:
 
 # ───────────── 秘书自己的窗口 ─────────────
 
-@pytest.mark.parametrize("app, window", [("秘书", "秘书"), ("Secretary", None), ("终端", "local-helper-do — 80×24"), ("iTerm2", "Qwen - errand")])
+OWN = [("秘书", "秘书"), ("Secretary", None), ("终端", "local-helper-do — 80×24"), ("iTerm2", "Qwen - errand"),
+       *(("Obsidian", f"{x} - local-helper - Obsidian v1.9") for x in ("关于我", "我的习惯", "检查清单", "词典", "删除规则", "2026-12-20")), ("Obsidian", "2026-12-20 - 我的库 - Obsidian v1.9"),
+       ("Code", "● 关于我.md — docs — Visual Studio Code"), ("TextEdit", "检查清单.md"), ("Typora", "2026-12-20.md · 总结"),
+       ("终端", "Qwen - local-helper"), ("终端", "local-helper — Qwen - local-helper — 120×40"), ("iTerm2", "✳ zsh | Qwen")]
+
+
+@pytest.mark.parametrize("app, window", OWN)
 def test_its_own_window_recorded_before(lh, env, app, window):           # noqa: F811
-    """以前录进来的秘书自己的窗口上有他说过的话，认不出是哪一句：不发。别的窗口照常。"""
+    """以前录进来的秘书自己的窗口、开着它自己的文件的窗口，本机 Qwen Code 的终端，上面有他说过的话，认不出是哪一句：不发，那一小时的总结也不发。别的窗口照常。"""
     c = lh.client()
     chat(lh, c, uid(), SAID)
     env.w.upload([frame("2026-12-20T10:00:00", app, window, f"{app}\n{SAID}\n本机答的"),
                   frame("2026-12-20T11:00:00", "终端", "zsh", "吉他谱下载好了")])
     kept_back(asked(lh, env, c), "screen.segment")
     assert "吉他谱下载好了" in asked(lh, env, c, "吉他谱")["sent"]
+    with env.pool.connection() as conn:
+        assert [consent._heard_in(conn, {"kind": "screen.hour", "t": f"2026-12-20T{h}:00:00+00:00"}) for h in (10, 11)] == [{consent.UNCLEAR}, set()]
+
+
+@pytest.mark.parametrize("app, window", [("Obsidian", "欧路词典 - 我的库 - Obsidian v1.9"), ("Obsidian", "电影笔记 - 关于我 - Obsidian v1.9"), ("Numbers", "2026-12-20 - 账单"), ("Safari", "Qwen2.5 技术报告 - arXiv")])
+def test_a_window_that_only_looks_like_its_own(lh, env, app, window):    # noqa: F811
+    """名字里带着那几个字的、别处的日期、说到 Qwen 的网页：照常发。"""
+    c = lh.client()
+    env.w.upload([frame("2026-12-20T10:00:00", app, window, "吉他谱下载好了")])
+    goes_out(asked(lh, env, c, "吉他谱"), "screen.segment", f"屏幕|{app}|")
 
 
 # ───────────── 用过的资料后来彻底删了 ─────────────

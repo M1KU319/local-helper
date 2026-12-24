@@ -64,7 +64,7 @@ from ..projections.screen import FRAME
 from ..sensitive import TOPICS
 from ..vision import BadAnswer
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TYPED, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
-               decisions, ledger, own_window, phrase)
+               decisions, ledger, own_window, phrase, title_parts)
 from .plain import mentions
 
 log = logging.getLogger("local_helper.secretary")
@@ -375,8 +375,8 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
     """查到的资料（网关的 found）各出自哪里：
       · 他对秘书说的话：那一轮。提醒、秘书说的话：它的 seen，没写的说不清。照编号取最后一版（_latest）：检索慢一步，查到的那一行还是旧的，给出去的提醒已经是新的字
       · 办的事那一篇：那件事，和里面引着的记住的事（_quoted）。备忘和它的转写：那条备忘
-      · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口的，说不清。两样都照总账数（_heard_in）
-      · 秘书自己的窗口（own_window）：说不清，上面有他说过的话，认不出是哪一句
+      · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口、本机 Qwen Code 的终端的，说不清。两样都照总账数（_heard_in）
+      · 秘书自己的窗口、本机 Qwen Code 的终端（_his_words）：说不清，上面有他说过的话，认不出是哪一句
       · 别的（邮件、网页、日历、别的 App）没有出处：里面有没有他的私事，发以前照样认"""
     rows = {r["seq"]: r for r in conn.execute("SELECT seq, source_id, kind, ext_id, payload FROM records WHERE seq = ANY(%s) AND erased_by IS NULL",
                                               ([x["seq"] for x in found if x["seq"] is not None],))}
@@ -395,8 +395,14 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
             return {Errand(errand.id_of(r["ext_id"])), *_quoted(conn, errand.id_of(r["ext_id"]))}
         if r["kind"] == VOICE_MEMO:
             return {Memo(r["source_id"], r["ext_id"])}
-        return {UNCLEAR} if own_window(p.get("app"), p.get("window")) else set()
+        return {UNCLEAR} if _his_words(p.get("app"), p.get("window")) else set()
     return {at(x): one(x) for x in found}
+
+
+def _his_words(app: str | None, window: str | None) -> bool:
+    """这个窗口上有没有他对秘书说的话：秘书自己的窗口（own_window）；本机的 Qwen Code（./ask 开的，标题「Qwen - 文件夹名」，终端常在前面加上自己的
+    文件夹名）：他在里面说的，总账里没有原话，所以屏幕上那一份照样搬、照样查得到。"""
+    return own_window(app, window) or "Qwen" in title_parts(window)
 
 
 def _quoted(conn: Connection, id: str) -> set[Source]:
@@ -466,7 +472,7 @@ def _heard_in(conn: Connection, x: dict) -> set[Source]:
     """一小时、一天的总结出自哪里：那一段时间里录的备忘。发的时候照时间查。备忘、屏幕帧都照总账数：转写表、片段表是投影，换了模型、改了切法就清空重算，
     那时候总结还在。"""
     start, end = span(conn, x)
-    mine = any(own_window(r["app"], r["w"]) for r in conn.execute(
+    mine = any(_his_words(r["app"], r["w"]) for r in conn.execute(
         "SELECT DISTINCT payload->>'app' AS app, payload->>'window' AS w FROM records WHERE kind = %s AND erased_by IS NULL AND t_event >= %s AND t_event < %s", (FRAME, start, end)))
     return _memos(conn, start, end) | ({UNCLEAR} if mine else set())
 

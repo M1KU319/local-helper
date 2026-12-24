@@ -1482,12 +1482,13 @@ def test_events_that_do_not_say_whose_they_are(env, no_jpeg_copies):
         assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []
 
 
-OWN = [("秘书", "秘书"), ("Secretary", None), ("终端", "errand — local-helper-do — qwen — 120×40"), ("iTerm2", "Qwen - errand")]
+OWN = [("秘书", "秘书"), ("Secretary", None), ("终端", "errand — local-helper-do — qwen — 120×40"), ("iTerm2", "Qwen - errand"),
+       ("Obsidian", "关于我 - 我的库 - Obsidian v1.9"), ("Code", "● 我的习惯.md — docs — Visual Studio Code"), ("Obsidian", "2026-12-20 - 我的库 - Obsidian v1.9"), ("Typora", "2026-12-20.md – 总结")]
 
 
 @pytest.mark.parametrize("app, window", OWN)
 def test_its_own_windows_never_enter_the_ledger(env, no_jpeg_copies, app, window):
-    """秘书自己的窗口（秘书 App、./do 的终端）上是他问的、它答的原话，总账里已经有：帧、元素、事件、解析、图都不搬，混在一段里的那几帧是黑的。
+    """秘书自己的窗口（秘书 App、./do 的终端、开着它自己的文件的窗口）上是他问的、它答的、写给它的原话，总账里已经有：帧、元素、事件、解析、图都不搬，混在一段里的那几帧是黑的。
     同一个终端 App 别的窗口照搬。对账不算缺。"""
     sp = FakeScreenpipe()
     for i, (a, w, color) in enumerate((("终端", "zsh", "red"), (app, window, "lime"), ("终端", "zsh", "blue")), 1):
@@ -1508,6 +1509,16 @@ def test_its_own_windows_never_enter_the_ledger(env, no_jpeg_copies, app, window
     env.project()
     with env.pool.connection() as conn:
         assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []
+
+
+@pytest.mark.parametrize("app, window", [("Obsidian", "欧路词典 - 我的库 - Obsidian v1.9"), ("Safari", "我的习惯养成 | 豆瓣"), ("Obsidian", "电影笔记 - 关于我 - Obsidian v1.9"), ("Numbers", "2026-12-20 - 账单"),
+                                         ("终端", "local-helper — Qwen - local-helper — 120×40")])
+def test_windows_that_only_look_like_its_own_are_kept(env, no_jpeg_copies, app, window):
+    """名字里带着那几个字的、别处的日期、本机 Qwen Code 的终端：照搬。"""
+    sp = FakeScreenpipe()
+    sp.add(1, "2026-12-08T21:00:10+00:00", app, window, "照搬的")
+    sync(sp.client(), env.w, {})
+    assert [r["payload"]["window"] for r in records(env, "screen.frame")] == [window]
 
 
 def test_events_in_a_terminal_go_by_its_title(env, no_jpeg_copies):

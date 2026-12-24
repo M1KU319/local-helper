@@ -33,6 +33,8 @@
 这里只放几个常量和一处认窗口的，别处（投影器 projections/chat.py）引用它不会带进别的模块。
 """
 
+import re
+
 SOURCE = "secretary"                 # App 这层在总账里的来源
 CONVERSATION, MESSAGE, PROACTIVE, REMINDER, PUSH_SENT = (
     "chat.conversation", "chat.message", "chat.proactive", "chat.reminder", "push.sent")
@@ -56,12 +58,22 @@ INBOX = "00000000-0000-4000-8000-000000000000"   # 不属于哪个对话的主�
 INBOX_TITLE = "秘书"
 # 秘书自己的窗口：秘书 App（中文、英文系统里的名字），./do 的终端（do 里定的窗口标题；没定的是 Qwen Code 默认的「Qwen - 文件夹名」）
 OWN_APPS, OWN_TITLES = ("秘书", "Secretary"), ("local-helper-do", "Qwen - errand")
+# 他用 Obsidian、编辑器开着秘书自己的文件，也是：docs/ 下的这几个；日记（docs/总结/，文件名是日期），标题里另有一段是它所在的文件夹
+OWN_FILES, OWN_FOLDERS = ("关于我", "我的习惯", "检查清单", "词典", "删除规则"), ("docs", "local-helper", "总结")
+
+
+def title_parts(window: str | None) -> list[str]:
+    """窗口标题拆成的几段（「● 关于我.md — docs — Visual Studio Code」）：没存的记号（●）、「.md」不要。"""
+    return [re.sub(r"^●\s*|\.md$", "", x.strip()) for x in re.split(r" [-–—|·] ", window or "")]
 
 
 def own_window(app: str | None, window: str | None) -> bool:
-    """一帧屏幕是不是秘书自己的窗口。他对秘书说的话、办的事，总账里已经有原话；屏幕上那一份认不出他说过别往外说。
-    屏幕记录不搬（collectors/screenpipe.py），以前搬进来的不发云端（consent.found_in）。"""
-    return app in OWN_APPS or any(t in (window or "") for t in OWN_TITLES)
+    """一帧屏幕是不是秘书自己的窗口：秘书 App、./do 的终端、开着它自己的文件的窗口。他对秘书说的话、办的事、写在那几个文件里的，总账里已经有原话；
+    屏幕上那一份认不出他说过别往外说。屏幕记录不搬（collectors/screenpipe.py），以前搬进来的不发云端（consent.found_in）。
+    文件名、文件夹名比整段：「欧路词典」不是。日期开头的，Obsidian 里的都算（开着哪个文件夹，标题里写的不一定是上面几个）。"""
+    file, *rest = title_parts(window)
+    return (app in OWN_APPS or any(t in (window or "") for t in OWN_TITLES) or file in OWN_FILES
+            or re.fullmatch(r"\d{4}-\d\d-\d\d", file) is not None and (app == "Obsidian" or any(x in OWN_FOLDERS for x in rest)))
 
 
 # 认哪些设备写的 App 记录：入口自己，和配对过的 App（吊销前写的照样算）。这个来源只有本机进程写得进去
