@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import psycopg
 import pytest
 from conftest import DSN
 from test_secretary import lh  # noqa: F401 —— 夹具
 
-from local_helper import auth
+from local_helper import auth, db
 from local_helper.cli import main
 from local_helper.secretary import cli
 
@@ -66,3 +67,13 @@ def test_two_hours_from_now_is_two_hours_when_the_clocks_change(lh, env, monkeyp
     monkeypatch.setattr(cli, "datetime", Clock)
     p = cli.remind(env.pool, lh.settings, "编的：关炉子", within="2h", tz="Europe/London")
     assert p["due_ms"] / 1000 - now.timestamp() == 2 * 3600
+
+
+def test_a_failed_upgrade_leaves_nothing_half_done(env, tmp_path, monkeypatch):
+    """migrate：没跑过的脚本一起提交。后一个出错，前一个也不留下。"""
+    (tmp_path / "901_a.sql").write_text("CREATE TABLE made_up (x int)")
+    (tmp_path / "902_b.sql").write_text("SELECT 1/0")
+    monkeypatch.setattr(db, "SQL_DIR", tmp_path)
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        db.migrate(DSN)
+    assert env.scalar("SELECT to_regclass('made_up') IS NULL") and env.scalar("SELECT max(version) FROM schema_migrations") < 900
