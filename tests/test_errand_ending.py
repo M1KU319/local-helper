@@ -145,7 +145,7 @@ def test_what_it_says_it_cannot_do_is_checked_without_acting(run: Run) -> None:
 
 def test_done_without_doing_anything_is_checked(run: Run) -> None:
     """他有要办的事，它一步没做却说做好了：查。"""
-    (run.d / "needs.json").write_text(json.dumps({"needs": ["密钥建好了"]}))
+    (run.d / "needs.json").write_text(json.dumps({"needs": [{"text": "密钥建好了", "said": 1}]}))
     Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]}
     assert "这几句我没找到依据：" in stop(run, "密钥已经建好了。")["systemMessage"]
 
@@ -163,12 +163,41 @@ def test_words_added_after_the_check(run: Run) -> None:
     assert say.splitlines()[:3] == ["办完了。", "它没说给你的：", "  · 密钥编号是 K7F3-20Q9。"] and "编号不能改" in say and len(Model.prompts) == asked + 1 and "都好了" not in Model.prompts[-1].split("助手说的：")[1].split("助手做过的")[0]
 
 
+def test_done_added_after_the_check(run: Run) -> None:
+    """查过以后又添了一句说做成了的：也查，没有依据的写给他看；模型没回话的写没查，不能只写「办完了」。"""
+    make(run)
+    base = Model.answer
+    Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and "旧密钥也已经" in text else base(text)
+    run.check("建好了。")
+    say = stop(run, "建好了。旧密钥也已经撤销了。")["systemMessage"].splitlines()
+    assert say == ["办完了。", "这几句我没找到依据：", "  · 「旧密钥也已经撤销了。」：没有一步是做这件事的"]
+    Model.down = True
+    assert stop(run, "建好了。旧密钥也已经删掉了。")["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"]
+
+
 def test_he_spoke_after_the_check(run: Run) -> None:
     """查完了他又插了一句：那次查的不算数，要重新查。"""
     make(run)
     run.check("建好了。")
     run.hook("UserPromptSubmit", prompt="再建一把", submitted_prompt="再建一把")
     assert stop(run)["decision"] == "block"
+
+
+def test_the_second_request_is_not_done_by_the_first_step(run: Run) -> None:
+    """它问「旧的也撤销吗」，他答「要」：连它问的那句一起拆；那以后一步没做，拿以前那一步证明的退回去。"""
+    make(run)
+    run.check("建好了。")
+    stop(run, "密钥建好了。旧的那把也撤销吗？")
+    says(run, "要", 1)
+    both = [{"requirement_id": r, "status": "satisfied", "reason": "看得到", "evidence": [{"step_id": 2, "observation_id": "o2", "quote": "密钥已建好"}]} for r in ("r1", "r2")]
+    Model.answer = answers({"requirements": both}, {"requirements": [both[1] | {"status": "unmet", "reason": "他说完以后一步都没做", "evidence": []}]}, needs=["密钥建好了", ("旧的那把撤销了", 2)], form="")
+    n = len(Model.prompts)
+    run.check("都弄好了。")
+    asked, judged, again = [next(x for x in Model.prompts[n:] if w in x) for w in (SPLIT, ASK, "只重答 r2")]
+    assert "\n2. （助手刚说：「密钥建好了。旧的那把也撤销吗？」）要\n" in asked
+    assert "r2：旧的那把撤销了（用户第 2 句要的）" in judged and "→ o2\n—— 用户说了第 2 句 ——\n" in judged and "引的 o2 在他说以前" in again
+    v = got("errand.verdict")[-1]["payload"]
+    assert (v["verdict"], [(r["text"], r["said"], r["status"]) for r in v["requirements"]]) == ("没办完", [("密钥建好了", 1, "satisfied"), ("旧的那把撤销了", 2, "unmet")])
 
 
 def test_the_model_never_answers(run: Run) -> None:
@@ -202,6 +231,19 @@ def test_what_he_wants_is_split_while_it_works(run: Run) -> None:
     Model.slow = 0
     make(run, turn=2)
     assert run.check("建好了。", prompt_id="s########2").startswith("查过了：办完了。") and sum(SPLIT in p for p in Model.prompts) == n
+
+
+def test_nothing_to_split_ends_at_once(tmp_path: Path) -> None:
+    """后台拆要求的进程：一句有出处的都没有、拆不成的，都自己停下来，不占着锁。"""
+    run = Run(tmp_path, SAID)
+    split = lambda: subprocess.run([sys.executable, "gate.py", "needs"], cwd=ERRAND, env=run.env, timeout=20, check=True)          # noqa: E731
+    Model.down = True
+    split()
+    assert json.loads((run.d / "needs.json").read_text())["error"].startswith("本机模型连不上：") and len(Model.prompts) == 1
+    (run.d / "needs.json").unlink()
+    (run.d / "said.jsonl").write_text("".join(json.dumps(r | {"loose": True}) + "\n" for r in run.rows("said.jsonl")))
+    split()
+    assert not (run.d / "needs.json").exists() and len(Model.prompts) == 1
 
 
 def test_the_split_that_was_killed(run: Run) -> None:
