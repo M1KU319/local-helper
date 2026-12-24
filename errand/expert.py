@@ -8,7 +8,8 @@
   expert.py login     开一个能打字的 agy，他在里面登录、关掉收集（errand/login）
 
 发出去的只有这里换过代号、查过的那一份（g1.json 的 outgoing）：工具只传编号，模型给不了别的。每一份只发一次（g1.sent）。
-换代号用的就是秘书网关发云端以前那几步的函数（gateway.list_names、checked、rescanned，sensitive.py），不另写一套。
+换代号用的就是秘书网关发云端以前那几步的函数（gateway.list_names、checked、rescanned，sensitive.py），不另写一套；真要发的那一刻
+照这一刻的词典、记住的事再过一遍（gateway.rechecked），那时不问本机模型。他在这件事里说过的、网页上和“关于我”里写着的密码，问话里再出现也删（seen_here）。
 换代号要叫三次本机模型，放在工具里做，不放在钩子里：Qwen Code 的 PreToolUse 钩子最多等 60 秒，别的活在排队时不够。
 走到哪一步都先记总账（errand.ask，编号 办的事/g几），记不进去就不发：
   doing 在换代号、在问 → done 有回答了 / failed 没问到；denied 程序没让发；asking 停下来问他了 → doing 他点了头 / refused 没点头。
@@ -45,8 +46,8 @@ from local_helper import dictionary, sensitive
 from local_helper.blobstore import BlobStore
 from local_helper.config import ROOT, Settings
 from local_helper.db import make_pool
-from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, fitted, known_codes, list_names, rescanned
-from local_helper.pseudonym import CODE_RE, Codebook, Pseudonymizer, Restorer, codes_in, normalize
+from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, fitted, heard, known_codes, list_names, on_screen, rechecked, rescanned
+from local_helper.pseudonym import CODE_RE, Codebook, DictionaryError, Pseudonymizer, Restorer, codes_in, normalize
 from local_helper.secretary import consent, memory
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
@@ -87,8 +88,7 @@ def grants() -> dict[str, dict]:
 def held(vision) -> str | None:
     """他说过有事别往外说的，在哪儿说的，一句；没说过是 None。这件事里：他打的、贴进来的、中途插进来的每一句，词认不出的再问本机模型。
     别处：总账里的对话、别的办的事、备忘、记住的事（consent.ever，还没认过的也算）。"""
-    said = [r["text"] for r in gate.rows("said.jsonl")]
-    if any(sensitive.forbids(x) or sensitive.speaks(x) for x in said) or any(sensitive.hush(vision, x) for x in said):
+    if any(sensitive.forbids(x) or sensitive.speaks(x) for x in said()) or any(sensitive.hush(vision, x) for x in said()):
         return "你在这件事里说过别往外发"
     return elsewhere()
 
@@ -100,18 +100,36 @@ def elsewhere() -> str | None:
     return where and f"你说过有的事别往外说，或者有几句还没认过说没说（在{where}里），这句问话里有没有它，程序不猜"
 
 
+def said() -> list[str]:
+    """他在这件事里说过的每一句：打的、贴进来的、中途插进来的。"""
+    return [r["text"] for r in gate.heard()]
+
+
+def seen_here() -> list[str]:
+    """这件事里他说过的、模型看过的原文：每一句话，存下的网页，查过的“关于我”“我的习惯”。里面写明的密码，模型抄进问话只剩那一串，也删。"""
+    return [*said(), gate.walked(), *(f["line"] for f in gate.looked_up().values())]
+
+
+def masker(a: dict, listed: list[dict]) -> tuple[Pseudonymizer, list[tuple[str, str]]]:
+    """换代号用的，和别处换过代号的名字（最后一查用）：这一刻的词典、记住的事，屏幕上认出过的专有名词，备忘里的同音写法。
+    listed：本机模型从这句问话里列的。这件事里前几次问过的，代号接着用。"""
+    s = Settings.from_env()
+    with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
+        words, told, others = dictionary.load(conn, Path(s.dictionary)), memory.values(conn), known_codes(conn)
+        seen, alike = on_screen(conn, a["question"]), heard(conn, words, None)
+    book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())
+    return Pseudonymizer(book, words, int(a["id"][1:]), entities(listed), seen, alike, told), others
+
+
 def mask(a: dict) -> dict:
     """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权、他说没说过有事别往外说（stay：为什么停，held）。
     换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
-    s = Settings.from_env()
-    vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
-    with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
-        told = memory.values(conn)
-        others = known_codes(conn)
-        words = dictionary.load(conn, Path(s.dictionary))
+    vision, text = make_vision(Settings.from_env()), a["question"]
     listed, _, _ = list_names(vision, text)
-    book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
-    p = Pseudonymizer(book, words, turn, entities(listed), memory=told)
+    p, others = masker(a, listed)
+    for x in seen_here():
+        p.recall(x)
+    p.notice([text])
     messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     fitted(messages, [])
     text = messages[-1]["content"]
@@ -122,22 +140,37 @@ def mask(a: dict) -> dict:
     if VISA.search(normalize(a["question"])) and CODE_RE.search(text) and not any(x["his"] and x["topic"] == "status" for x in items):       # 说签证、又带着他的东西（有代号）：就是他的签证。模型偶尔一条都不列
         items.append({"what": "他的签证、居留", "topic": "status", "whose": "他本人", "his": True})
     stay = held(vision)
-    return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
+    return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": p.book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, grants())},
             "stay": stay,
             "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "hush": sensitive.HUSH_VERSION, "preface": PREFACE_VERSION}}
+
+
+def again(a: dict) -> dict:
+    """换过代号的那一份，真要发的那一刻照这一刻的词典、记住的事再过一遍（gateway.rechecked）：换完到现在（他看弹框、点头要时间）新写进去的也换掉。"""
+    p, others = masker(a, a["scan"]["first"])
+    messages = rechecked(p, [{"role": "user", "content": a["outgoing"]["text"].removeprefix(PREFACE)}], others, seen_here(), [x["found"] for x in a["scan"]["words"]])
+    fitted(messages, [])
+    return {"outgoing": {**a["outgoing"], "text": PREFACE + messages[0]["content"]}, "codes": p.book.codes, "removed": [*a["removed"], *p.removed], "caught": [*a["caught"], *p.caught],
+            "scan": {**a["scan"], "replaced": [*a["scan"]["replaced"], *p.scanned]}}
+
+
+def unmasked(a: dict, e: Exception) -> Unasked:
+    """代号换不了，没有发：记下原因，返回给模型看的话。"""
+    if isinstance(e, Refused):
+        gate.asked(a, "denied", why=str(e))
+        return Unasked(f"没有发给 Gemini：{e}。")
+    why = "词典读不懂" if isinstance(e, DictionaryError) else f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}"
+    gate.asked(a, "failed", error=f"{why}，换不了代号：{str(e)[:300]}")
+    return Unasked(f"{'词典读不懂' if isinstance(e, DictionaryError) else '本机模型这会儿用不了'}，换不了代号，没有发给 Gemini。拿不准的停下来问用户。")
 
 
 def ask(a: dict) -> str:
     """换代号、定发不发；能发就发。返回给模型看的话。"""
     try:
         a = gate.asked(a, "doing", **mask(a))
-    except Refused as e:
-        gate.asked(a, "denied", why=str(e))
-        raise Unasked(f"没有发给 Gemini：{e}。") from e
-    except (ModelUnavailable, BadAnswer) as e:
-        gate.asked(a, "failed", error=f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}，换不了代号：{str(e)[:300]}")
-        raise Unasked("本机模型这会儿用不了，换不了代号，没有发给 Gemini。拿不准的停下来问用户。") from e
+    except (Refused, DictionaryError, ModelUnavailable, BadAnswer) as e:
+        raise unmasked(a, e) from e
     sens = a["sensitive"]
     if sens["action"] == "cloud" and not a["stay"]:
         return send(a, [])
@@ -248,7 +281,10 @@ def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, d
 def send(a: dict, nodded: list[str]) -> str:
     """把换过代号的那一份发出去，等回答，换回真名。返回给模型看的话。nodded：弹框里他点了头的那几类，只管这一次；
     认出的别的类此刻都要开着，认完到现在他可能收回了：不发。没弹过框的（没有要他点头的），认完到现在他在别处说了有事别往外说的，也不发。"""
-    a = gate.asked(a, "doing")
+    try:
+        a = gate.asked(a, "doing", **again(a))
+    except (Refused, DictionaryError) as e:
+        raise unmasked(a, e) from e
     try:
         gate.post()                                                        # 先记总账再发
     except gate.Unsent as e:

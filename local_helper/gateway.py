@@ -553,16 +553,23 @@ def _summary_line(s: dict, now: datetime) -> str:
     return out
 
 
-def heard(conn: Connection, words: Dictionary, found: list[dict]) -> list[tuple[str, str]]:
-    """用到的资料（found）涉及的口述备忘里，听着像词典（words：换代号用的这一本）里名字的写法（homophones.py）：[(原文的写法, 词典的写法)]。
+def on_screen(conn: Connection, text: str) -> list[str]:
+    """text 里有的、屏幕描述里认出过的专有名词：没有用到的资料可对的时候（./do 问 Gemini 的话），整个库里找。"""
+    k = key(text)
+    return [r["e"] for r in conn.execute("SELECT DISTINCT e FROM screen_descriptions, unnest(entities) e") if (e := key(r["e"])) and e in k]
+
+
+def heard(conn: Connection, words: Dictionary, found: list[dict] | None) -> list[tuple[str, str]]:
+    """用到的资料（found；None：全部的备忘）涉及的口述备忘里，听着像词典（words：换代号用的这一本）里名字的写法（homophones.py）：[(原文的写法, 词典的写法)]。
     备忘的文字，和用到备忘的小时、天的总结（那段时间里录的都算）。转写表里存着的 names 是照这一本找的（names_dict 是它的指纹）才用；
     还没找过的、照以前那一本找的，当场照这一本找。换代号的时候现取，哪儿都不存：备忘彻底删了，那一行当场没了，也就没了。"""
+    every, found = found is None, found or []
     spans = [consent.span(conn, x) for x in found if x["kind"] in (HOUR, DAY)]
     rows = conn.execute(
         "SELECT v.text, v.names, v.names_dict FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq WHERE v.text <> '' AND r.erased_by IS NULL"
-        " AND NOT r.gone AND (v.record_seq = ANY(%s) OR EXISTS (SELECT 1 FROM unnest(%s::timestamptz[], %s::timestamptz[]) s(a, b)"
+        " AND NOT r.gone AND (%s OR v.record_seq = ANY(%s) OR EXISTS (SELECT 1 FROM unnest(%s::timestamptz[], %s::timestamptz[]) s(a, b)"
         " WHERE v.t_event >= s.a AND v.t_event < s.b))",
-        ([x["seq"] for x in found if x["kind"] in (TRANSCRIPT, MEMO)], [a for a, _ in spans], [b for _, b in spans])).fetchall()
+        (every, [x["seq"] for x in found if x["kind"] in (TRANSCRIPT, MEMO)], [a for a, _ in spans], [b for _, b in spans])).fetchall()
     if not rows:
         return []
     names = homophones.Names(words)
