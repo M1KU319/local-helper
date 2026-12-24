@@ -109,6 +109,8 @@ LOOKUPS = tuple(f"mcp__local-helper__{x}" for x in ("search", "get_record", "scr
 READS = ("read_file", "grep_search", "glob")                             # Qwen Code 自带的
 FREE = ("mcp__errand__look", "mcp__errand__find", *MEMORY, *LOOKUPS, *READS)      # 只是看：不用号，停着的时候也行
 CELL = ("textbox", "spinbutton", "combobox", "listbox", "checkbox", "radio", "switch", "slider")      # 要填的格子（browser.mjs 的 INPUT 里去掉搜索框）
+NEEDS = {"open": {"url": str}, "find": {"text": str}, "fill": dict.fromkeys(("ref", "value", "basis", "source"), str), "click": {"ref": str}, "upload": {"ref": str, "path": str}, "password": {"ref": str, "account": str},
+         "answer": {"ok": bool}, "run": {"command": str, "why": str}, "ask_expert": {"question": str}}      # 每一样非写不可的参数（browser.mjs 里的说明）
 ACTS = ("open", "look", "find", "fill", "click", "upload", "password", "answer", "run")      # 每一步，按先后编号；除了 run，做完以后都存下网页
 GUESS, SAID, ABOUT, HABIT, PAGE, FOUND = "guess", "said", "about_me", "habit", "page", "found"
 ID = re.compile(r"(?<![A-Za-z0-9])[fh]\d+(?![A-Za-z0-9])")              # “关于我”“我的习惯”里一条的编号
@@ -1574,7 +1576,7 @@ def act(g: dict) -> str:
         case "upload":
             return f"传文件 {a['path']} 到「{name}」"
         case "password":
-            return f"在「{name}」填密码（账号 {a['account']}）"
+            return f"在「{name}」填密码" + f"（账号 {a['account']}）" * bool(a["account"])          # 网页上没有账号的，写的是空的
         case "answer":
             return f"网页弹的框点「{'确定' if a['ok'] else '取消'}」"
         case "run":
@@ -1813,9 +1815,12 @@ def reminded(g: dict) -> dict:
 
 def before(d: dict) -> None:
     name, a = d["tool_name"], {k: v for k, v in d["tool_input"].items() if k != "pass"}
-    if long := payload_bytes(a) > ROOM:                        # 不做，只记开头
-        a = {k: str(v)[:200] for k, v in a.items()}
     short, st = name.removeprefix("mcp__errand__"), load("state.json")
+    if wrong := [k for k, t in NEEDS.get(short, {}).items() if not isinstance(a.get(k), t)]:      # Qwen Code 先叫钩子、后查参数。没写全的一次不算一步，不记：后面照每一行都写全了来读
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": f"没做：{'、'.join(wrong)} 没写，或者写的不是那一种（{'、'.join('true、false' if NEEDS[short][k] is bool else '字' for k in wrong)}）。写全了再来一次。"}}, ensure_ascii=False))
+        return
+    if long := payload_bytes(a) > ROOM:                        # 不做，只记开头
+        a = {k: v if isinstance(v, bool) else str(v)[:200] for k, v in a.items()}
     i, page = st.get("items", {}).get(a.get("ref"), {}), {k: st.get(k) for k in ("url", "title", "page")}
     at = ({"url": a["url"], "site": None} if short == "open" else dict.fromkeys(("url", "title", "page", "site", "group")) if short == "run" else page | {"site": urlsplit(st.get("url") or "").hostname, "group": None} if short == "answer"
           else page | {"site": i.get("host"), "group": i.get("group")} | ({"form": i.get("form")} if short == "click" else {}))

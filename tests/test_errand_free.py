@@ -319,6 +319,32 @@ def test_password(gate) -> None:  # noqa: F811
     assert gate("password", {"ref": "e1", "account": "li"}, {"role": T, "label": "验证码", "secret": "验证码"}, SAID, {})[0] == "deny"
 
 
+UNFINISHED = [("find", {}, "text"), ("open", {}, "url"), ("fill", {"ref": "e1", "value": "x"}, "basis、source"), ("password", {"ref": "e1"}, "account"), ("upload", {"ref": "e1"}, "path"), ("answer", {}, "ok"), ("answer", {"ok": "yes"}, "true、false"), ("run", {"command": "date"}, "why"), ("fill", {"ref": "e1", "value": 30, "basis": "guess", "source": "x"}, "value")]
+
+
+@pytest.mark.parametrize("halted", [False, True])
+def test_a_call_that_is_not_written_out(run: Run, halted: bool) -> None:  # noqa: F811
+    """参数没写全的：钩子比 Qwen Code 查参数还早。说清少了哪样，不算一步、不记总账；停着的时候来也一样，后面判办完没有不会因为它崩掉。"""
+    run.put("e1", T, "密码", secret="密码")
+    if halted:
+        says(run, "停", 1)
+    n = len((run.d / "ledger.jsonl").read_text().splitlines())
+    for tool, args, lacks in UNFINISHED:
+        say, why = run.pre(tool, args)
+        assert say == "deny" and why.startswith("没做：") and lacks in why and "写全了" in why, (tool, why)
+    assert not run.rows("gate.jsonl") and len((run.d / "ledger.jsonl").read_text().splitlines()) == n
+    assert "程序出错" not in run.hook("Stop").get("systemMessage", "")
+
+
+def test_a_password_without_an_account(run: Run) -> None:  # noqa: F811
+    """网页上没有账号的，account 是空的：做了什么那一句不写账号。"""
+    run.put("e1", T, "密码", secret="密码")
+    run.pre("password", {"ref": "e1", "account": ""})
+    run.post("mcp__errand__password", run.given, f"t{run.n}", "没做：Chrome 没有存着，他关了框")
+    say = run.hook("Stop")["systemMessage"]
+    assert "在「密码」填密码：" in say and "（账号" not in say, say
+
+
 BOXES = [      # 弹的框、点的、没说先别交时、说了先别交时
     ("confirm", "确定要删除这条记录吗？", True, "allow", "ask"), ("confirm", "确定要提交吗？", True, "allow", "deny"), ("confirm", "确认支付 ¥99？", True, "ask", "deny"), ("confirm", "将从您的账户扣款 99 元，继续吗？", True, "ask", "deny"),
     ("confirm", "确认支付 ¥99？", False, "allow", "allow"), ("alert", "支付失败，请重试", True, "allow", "allow"), ("confirm", "离开此页？未保存的内容会丢失", True, "allow", "ask"), ("confirm", "Are you sure you want to submit?", True, "allow", "deny"), ("prompt", "给这张表起个名字", True, "allow", "ask"),
