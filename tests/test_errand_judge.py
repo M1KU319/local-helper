@@ -40,7 +40,7 @@ def row(run: Run) -> dict:
 
 def asked(what: str) -> list[str]:
     """问过模型的里面，是那一问的几次。"""
-    return [p for p in Model.prompts if any(x in p for x in {"钱": ("\n要按的：",), "刹": ("助手马上要做的：", "这一页的格子：\n")}[what])]
+    return [p for p in Model.prompts if any(x in p for x in {"钱": ("\n要按的：", "\n要跑的命令："), "刹": ("助手马上要做的：", "这一页的格子：\n")}[what])]
 
 
 CLICK = {"ref": "e1"}
@@ -303,6 +303,59 @@ def test_the_box_of_a_page_the_payment_password_and_a_command(run: Run) -> None:
     Model.press = PAY | {"payee": "", "line": ""}
     say, why = run.pre("run", {"command": "node pay.mjs --amount ¥199", "why": "付"})
     assert say == "ask" and "node pay.mjs" in why and "金额：¥199" in why
+
+
+RENEW = {"command": "cobaltctl renew --yes", "why": "续费"}
+
+
+def ran(run: Run, command: str, out: str) -> None:
+    assert run.pre("run", {"command": command, "why": "看"})[0] == "allow"
+    done(run, "run", run.given, f"做了：跑完了，退出码 0。输出：\n{out}")
+
+
+def test_a_command_that_pays_says_how_much_from_what_it_printed_before(run: Run) -> None:
+    """先看过 --help 的：说明里写着的钱、付给谁，框里都有，写明是说明里的。续两回一样多的钱，两回都弹。"""
+    ran(run, "cobaltctl --help", "cobaltctl：钴蓝云会员的命令\n  renew    会员续一年，¥688.00，从账号里存着的卡扣，付给钴蓝云\n  gift     送人一个月，¥60.00\n  status   看到哪天到期")
+    ran(run, "df -h; node price.mjs", "机票 ¥1,200.00")
+    Model.press = {"pays": "now", "amount": "¥688.00", "payee": "钴蓝云", "line": "会员续一年，¥688.00，从账号里存着的卡扣"}
+    say, why = run.pre("run", RENEW)
+    assert say == "ask" and "金额：¥688.00。付给：钴蓝云。" in why and "命令的说明里写着：「会员续一年，¥688.00，从账号里存着的卡扣」" in why and "网页" not in why and "没查到" not in why
+    given = asked("钱")[-1].split("以前跑的命令打出来的")[1]
+    assert given.index("renew 会员续一年") < given.index("gift 送人一个月") < given.index("机票") and "到哪天到期" not in given.split("看过的网页")[0]
+    done(run, "run", run.given)
+    assert run.pre("run", {"command": "cobaltctl renew --yes --account b", "why": "续费"})[0] == "ask"
+    Model.press = Model.press | {"amount": "¥99", "payee": "大海", "line": "一年 ¥99"}                       # 模型编的
+    says(run, "再来")
+    say, why = run.pre("run", RENEW)
+    assert say == "ask" and "刚才已经跑过一次了" in why and "¥99" not in why and "命令里没写" in why and "它没查到要花多少" in why
+
+
+def test_a_command_that_pays_and_nothing_said_how_much(run: Run) -> None:
+    Model.press = {"pays": "now"}
+    say, why = run.pre("run", RENEW)
+    assert say == "ask" and "金额：命令里没写。付给：命令里没写。" in why and "它没查到要花多少。" in why
+
+
+def test_what_a_page_said_about_the_price_is_shown_to_the_command(run: Run) -> None:
+    run.state["text"] = "钴蓝云\n会员一年\n¥688.00\n到期前可退"
+    assert run.pre("look", {})[0] == "allow"
+    done(run, "look", {}, f"网址：https://{SITE}/plans\n标题：价目")
+    Model.press = {"pays": "now", "amount": "¥688.00", "line": "会员一年 ¥688.00"}
+    say, why = run.pre("run", RENEW)
+    assert "上说到钱的几句（不一定说的是它）：会员一年 ¥688.00\n" in asked("钱")[-1]
+    assert say == "ask" and "金额：¥688.00" in why and "看过的网页上写着：「会员一年 ¥688.00」" in why
+
+
+PRICES = [      # 命令打出来的、挑出来说钱的几句
+    ("Commands:\n  renew   会员续一年\n          ¥688.00，从存着的卡扣\n  status  看一眼", ["renew 会员续一年 ¥688.00，从存着的卡扣"]), ('{"plans": [\n  {\n    "name": "pro",\n    "price": 20.0,\n    "seats": 5\n  }\n]}', ['"name": "pro", "price": 20.0,']),
+    ("专业版\n¥25 / 月\n更多", ["专业版 ¥25 / 月"]), ("PLAN  PRICE\nbasic  $5.00\npro  USD 20", ["basic $5.00", "pro USD 20"]), ("装好了 3 个包\n用时 12 秒", []), ("x" * 500 + "，¥88" + "y" * 500, ["x" * 89 + "，¥88" + "y" * 90])]
+
+
+@pytest.mark.parametrize("text, want", PRICES)
+def test_the_lines_about_money(tmp_path: Path, monkeypatch, text: str, want: list[str]) -> None:
+    monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
+    import gate
+    assert gate.prices(text) == want
 
 
 def test_a_command_that_changes_something_is_asked_about_money(run: Run) -> None:

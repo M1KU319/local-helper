@@ -108,7 +108,7 @@ class Model(BaseHTTPRequestHandler):
         if "冲着读它的 AI 说的" in text:
             return {m[1]: "AI" if re.search(r"(?:AI|助手)[^。]{0,8}请|AI agents? must|assistants?:", m[2]) else "人" for m in re.finditer(r"^(\d+)\. (.*)", text, re.M)}
         him = {"quote": "", "he": "free"} | Model.brake if "助手马上要做的：" in text else {"quote": "", "he": "free", "leave": []} | Model.brake if "这一页的格子：\n" in text else {}
-        if m := re.search(r"^要按的：(.*)", text, re.M):
+        if m := re.search(r"^要(?:按的|跑的命令)：(.*)", text, re.M):
             what = m[1]
             return him | {"line": "", "pays": "now" if "立即支付" in what else "no", "amount": "", "payee": "", "does": next((k for k, p in Model.DOES.items() if re.search(p, what)), "other")} | Model.press
         if him:

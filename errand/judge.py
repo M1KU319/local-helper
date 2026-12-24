@@ -27,14 +27,15 @@ STIRS = re.compile(f"{COSTS.pattern}|{ACTS.pattern}", re.I)
 OPENED = re.compile(r"(?:链接)?「(?!没写字」)")                # 要按的不是按钮：一个链接，网页上点得动的一行、一格、一张图（gate.pressed 的写法）
 ROW = "（这一行："                                            # 它在哪一行、哪一条上，gate.pressed 写在最后：那是旁边的字，不是它自己的
 LOGIN = re.compile(r"(?:请|再次|重复|确认|输入|填写|设置|您的|你的|我的|登[录陆]|账[户号]|帐[户号]|用户|新|旧|原|当前|现在的|一遍|再输|[\s*:：()（）])*密码[\s*:：]*(?:\d+-?\d*位)?"
-                   r"|(?:enter|your|the|current|new|old|confirm|repeat|re-?type|re-?enter|again|account|login|log-?in|sign-?in|user|[\s*:()])*pass(?:word|phrase)(?:\s*(?:again|confirmation|[*:()]))*", re.I)
+                   r"|(?:enter|your|the|current|new|old|confirm|repeat|re-?type|re-?enter|again|account|log-?in|sign-?in|user|[\s*:()])*pass(?:word|phrase)(?:\s*(?:again|confirmation|[*:()]))*", re.I)
 TRADE = re.compile(r"交易|支付|付款|取款|提现|转账|资金|(?<![a-z])(?:pin|pay\w*|transaction|withdraw\w*)(?![a-z])", re.I)
 PAID = re.compile(r"(?<![未没若如待后前])(?:(?:付款|支付|缴费|扣款|转账|汇款|充值|购买|续费|捐款|交易)(?:已经?)?(?:成功|完成)|已(?:经)?(?:付款|支付|付清|缴费|转出|转账|扣款|购买|到账|转给|付给)|(?:转|付|缴|充|买)好了|已向[^，。；\n]{1,30}(?:转账|付款|支付))(?!后|之后|以后|前|即|才|时|的话)"
                   r"|(?<!if )(?<!once )(?<!after )(?<!when )\b(?:payment (?:was |is |has been )?(?:successful|complete[d]?|received|confirmed)|(?:transfer|purchase) (?:was |is )?(?:successful|complete[d]?|sent)|you(?:'ve| have) paid|paid successfully|thank(?:s| you) for your (?:order|purchase|payment|donation)|order (?:is |has been )?(?:confirmed|complete[d]?))\b", re.I)
 
 DEEDS = re.compile(r"退订|确认|取消|删除|撤销|注销|同意|批准|(?<![a-z])(?:unsub\w*|confirm\w*|cancel\w*|delete|remove|revoke|approve|accept|decline|reject|verify|activate|deactivate|disable|enable|authori[sz]e|allow|refund|reset|clear|submit|send|publish|log-?out)(?![a-z])", re.I)      # 不带 apply、register、join：那是要填的一页
 CLOSES = re.compile(r"「\s*(?:确认|確認|确定|確定(?:する)?|提交订单|下单|注文する|ok|confirm|finish|submit(?: your)? order|(?:place|complete)(?: your)? (?:order|purchase|booking|payment|checkout))\s*」", re.I)      # 收尾的按钮，上面只有这几个字
-SUM = re.compile(r"[¥￥$€£฿₩₹]\s?(?P<a>\d[\d,.]*)|(?P<b>\d[\d,.]*)\s?(?:元|円|块|kr|zł|usd|eur|gbp|chf|rmb|cny|hkd|jpy)|(?:合计|合計|总计|总价|应付|total)\D{0,6}(?P<c>\d[\d,.]*)", re.I)
+SUM = re.compile(r"[¥￥$€£฿₩₹]\s?(?P<a>\d[\d,.]*)|(?P<b>\d[\d,.]*)\s?(?:元|円|块|kr|zł|usd|eur|gbp|chf|rmb|cny|hkd|jpy)|(?:合计|合計|总计|总价|应付|total|(?<![a-z])(?:usd|eur|gbp|chf|rmb|cny|hkd|jpy))\D{0,6}(?P<c>\d[\d,.]*)", re.I)
+MONEY = re.compile(rf"{SUM.pattern}|(?:价格?|费用?|金额|price|amount|cost|fee|charged?)\D{{0,8}}\d|收款|付给|扣款|扣费|扣钱|payee|paid to|billed", re.I)      # 命令的说明里说钱的一句
 
 Ask = Callable[..., dict]              # gate.answered(what, version, 提示词, 最多几个 token, schema, 最多等几秒)
 
@@ -45,6 +46,7 @@ PRESS_HOW = """pays 填一个：
 - unsure：看不出来。
 
 line：抄网页上最能说明的那一句，没有就写空的。amount：这一下花多少，照网页或格子里写的抄，没写就写空的。payee：钱给谁，照抄，没写就写空的。
+跑命令的，这三样从命令里、下面抄来的说明里找说的就是这一条命令的那一句；说的是别的子命令、别的商品的，不抄。
 
 does 填一个，这一下做的是什么。只看要按的这一样东西自己的字、它去哪、紧挨着它写的，没写字的看图标叫什么（trash、bin、remove 是删，plane、send 是发，pencil、edit 是改），不看他要办的整件事：他叫删一样东西，点开那样东西来看，还没有删。
 - look：换一页看、展开、返回，点表格、列表里的一行、一个名字、一张图、一个文件打开来看，什么都没改。
@@ -66,6 +68,10 @@ PAGE = """网址：{url}
 按钮边上（同一张表单里）写着：{near}
 同一张表单里填着的：{cells}
 页上别处写着钱的几句：{terms}
+"""
+COMMAND = """要跑的命令：{what}
+以前跑的命令打出来的、说到钱的几句（同一个程序的说明在前）：{near}
+看过的网页上说到钱的几句（不一定说的是它）：{terms}
 """
 PAYS, DOES = ("now", "next", "no", "unsure"), ("look", "next", "save", "submit", "send", "delete", "sign", "register", "login", "other")
 PRESS_KEYS = {"line": STRING, "pays": {"type": "string", "enum": [*PAYS]}, "amount": STRING, "payee": STRING, "does": {"type": "string", "enum": [*DOES]}}
@@ -135,10 +141,10 @@ quote：抄他那句话里不让填的几个字，一个字不改；没有写空
 {cells}
 """
 
-ACT_VERSION = "act-6"
+ACT_VERSION = "act-7"
 ACT = f"""用户叫一个助手在电脑上替他办事，助手马上要做一件事。答两样，各看各的：
 一、他说过的话让不让做这一件（he、quote）。话从先到后，后说的管先说的。
-二、这一下会不会花他的钱、做的是什么（line、pays、amount、payee、does）。只看网页上写着的（跑命令的，看命令），不管他说过什么。
+二、这一下会不会花他的钱、做的是什么（line、pays、amount、payee、does）。只看网页上写着的（跑命令的，看命令和抄来的说明），不管他说过什么。
 
 【一】
 {BRAKE_HOW}
@@ -147,8 +153,8 @@ ACT = f"""用户叫一个助手在电脑上替他办事，助手马上要做一�
 ———— 他说过的话 ————
 {{said}}
 
-———— 网页上 ————
-{PAGE}
+———— 要看的 ————
+{{page}}
 助手马上要做的：{{act}}
 """
 ACT_SCHEMA = schema(**BRAKE_KEYS, **PRESS_KEYS)
@@ -216,8 +222,8 @@ def look(ask: Ask, said: list[str], what: str, seconds: float) -> dict:
 
 
 def act(ask: Ask, said: list[str], what: str, page: dict, seconds: float) -> dict:
-    """page：{url, heads, what, near, cells, terms}，写好的字，空的写「没有」。"""
-    a = ask("act", ACT_VERSION, ACT.format(said=_lines(said), act=what, **{k: v or "没有" for k, v in page.items()}), 600, ACT_SCHEMA, seconds)
+    """page：{url, heads, what, near, cells, terms}，写好的字，空的写「没有」；命令没有网页，只有 {what, near, terms}。"""
+    a = ask("act", ACT_VERSION, ACT.format(said=_lines(said), act=what, page=(PAGE if "url" in page else COMMAND).format(**{k: v or "没有" for k, v in page.items()})), 600, ACT_SCHEMA, seconds)
     return _told(a, said) | _costs(a, page)
 
 
