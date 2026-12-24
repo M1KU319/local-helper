@@ -13,7 +13,7 @@ import pytest
 from late import Job, everywhere
 from test_errand_ledger import RUN, do_it, ledger, read_all  # noqa: F401 —— fixture（ledger：errand_lh 用它）
 from test_errand_ledger import lh as errand_lh  # noqa: F401 —— fixture
-from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, uid
+from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, uid
 from test_secretary_erase import holding, turn, unanswered
 from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, talk  # noqa: F401 —— fixture
 from test_secretary_memory import ask, explain, fact, found, habit, heads, say
@@ -331,15 +331,23 @@ def test_a_line_he_said_in_an_errand_and_replaced_later(errand_lh, env, tmp_path
     assert heads(env)["f2"]["status"] == "active"
 
 
-def test_a_line_he_said_in_an_errand_and_rewrote_later(errand_lh, env, tmp_path):        # noqa: F811
-    """办事时说的一件事，后来在 App 里改了一句：删那件事，写着原来那一句的更正也删；他改成的那一句是他自己写的，留着。"""
+@pytest.mark.parametrize("before", [False, True])
+def test_a_line_he_said_in_an_errand_and_rewrote_later(errand_lh, env, tmp_path, before):        # noqa: F811
+    """办事时说的一件事，后来在 App 里改了一句：删那件事，写着原来那一句的更正也删；他改成的那一句是他自己写的，留着。
+    before：以前在一个对话里说过，那个对话（连记下它的决定）先删了：更正没有挂的决定，只有这一条的编号，一样删。"""
     lh, c = errand_lh, errand_lh.client()                                        # noqa: F811
+    if before:
+        mine = lh.local.answers[REMEMBER]
+        conv, _ = say(lh, c, "我妈叫陈桂芳", [fact("妈妈叫陈桂芳", "家人和朋友")])
+        lh.local.answers[REMEMBER] = mine
     do_it(lh)
     read_all(lh)
-    lh.wait(lambda: "f1" in heads(env))
+    lh.wait(lambda: "f1" in heads(env) and heads(env)["f1"]["origin"].get("errand"))
+    if before:
+        wipe(lh, conversation=conv)
     lh.local.answers[FILL] = {"lines": []}
     c.rewrite("f1", "妈妈改名叫林晚")
-    assert holding(env, "陈桂芳")["chat.correction"] == 1
+    assert holding(env, "陈桂芳")["chat.correction"] == 1 and [k["decision_id"] is None for k in corrs(env)] == [before]
     wipe(lh, errand=RUN)
     nowhere(lh, tmp_path, "陈桂芳")
     assert {i: (e["line"], e["status"]) for i, e in heads(env).items()} == {"f1": ("妈妈改名叫林晚", "active")}
