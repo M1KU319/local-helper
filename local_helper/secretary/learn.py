@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from .. import erase
 from ..gateway import Erased
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, SERVER, SOURCE, corrections, decisions, ledger, memory, when
+from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, when
 
 AGAIN = timedelta(days=30)          # 同一种改动 30 天里第二次就问
 MAX_LINE = 60
@@ -190,11 +190,14 @@ def _one(app, vision, r: dict, since: int) -> int:
         else:
             lid, t = str(uuid.uuid4()), ledger.now_ms()
             rec["learn_id"], out = lid, 1
+            with app.pool.connection() as conn:         # 归纳的那一句出自哪里：给模型看过的两处改动，他答过“不是”的几条
+                seen = set().union(*(consent.corrected(conn, x) for x in [c, *([prev["payload"]] if prev else [])]),
+                                   *(consent.unpack(x.get("seen")) for x in learns if x["status"] == "no"))
             learn = ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": INBOX, "line": rec["drafted"], "correction_id": cid,
                 "decision_id": c["decision_id"], "because": because(c, rec["trigger"]),
                 "point": c["point"], "action": c["action"], "status": "pending", "message_id": None, "habit_id": None,
-                "answered": None, "created_ms": t, "model": vision.model, "prompt": PROMPT_VERSION}, t)
+                "answered": None, "created_ms": t, "model": vision.model, "prompt": PROMPT_VERSION, "seen": consent.pack(seen)}, t)
             rec["took_ms"] = round((time.monotonic() - t0) * 1000)
             app.write([learn, ledger.record(AUDIT_LEARN, cid, rec, t)], since=since)
             return out
@@ -215,7 +218,7 @@ def send(app, now: datetime, room) -> int:
         p, mid = r["payload"], str(uuid.uuid4())
         ask = f"以后都这样吗：{p['line']}"
         try:
-            app.say(INBOX, "learn", p["because"] + ask, ask[:60], since=since, message_id=mid, extra={"learn_id": r["ext_id"]},
+            app.say(INBOX, "learn", p["because"] + ask, ask[:60], since=since, seen=consent.unpack(p.get("seen")), message_id=mid, extra={"learn_id": r["ext_id"]},
                     also=[ledger.record(LEARN, r["ext_id"], {**p, "status": "asked", "message_id": mid}, ledger.now_ms())])
         except Erased:                               # 读出来以后有记录被彻底删了：下次心跳照新的来
             break
@@ -248,8 +251,8 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
                 text = p["line"] if how == "yes" else line
                 hid = memory.Ids(conn)(HABIT)
                 origin = {"by": "learned", "learn_id": lid, "correction_id": p["correction_id"]}
-                h = memory.new(HABIT, hid, text, None, None, origin, None,
-                               {"by": "learned", "learn_id": lid, "device_id": device_id}, t)
+                h = memory.new(HABIT, hid, text, None, None, origin, None, {"by": "learned", "learn_id": lid, "device_id": device_id}, t,
+                               seen=consent.unpack(p.get("seen")))
                 done.update(habit_id=hid, line=text)
                 recs += [h, decisions.record(
                     decisions.REMEMBER, f"记下了（你的习惯）：{text}", decisions.SAID,
@@ -281,7 +284,7 @@ def weekly(app, now: datetime) -> bool:
         return False
     rec["message_id"] = mid = str(uuid.uuid4())
     app.say(INBOX, "weekly", text(start, n), f"上周我自己定了 {n['mine_total']} 处，你改了 {n['corrected']} 处",
-            since=None, message_id=mid, also=[ledger.record(AUDIT_WEEKLY, key, rec, t)])
+            since=None, seen=set(), message_id=mid, also=[ledger.record(AUDIT_WEEKLY, key, rec, t)])
     return True
 
 

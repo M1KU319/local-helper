@@ -83,7 +83,7 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
             if key in today:
                 rewrite(today[key], new)
             else:
-                app.say(INBOX, "job_failed", new["text"], new["summary"], since=None,
+                app.say(INBOX, "job_failed", new["text"], new["summary"], since=None, seen=set(),
                         extra={"problem": key, "since_ms": new["since_ms"], "fixed_ms": None})
             out["told"].append({"problem": key, "text": new["text"]})
         if recs:

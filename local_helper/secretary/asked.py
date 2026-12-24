@@ -330,6 +330,8 @@ class Screen:
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
         made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got)
+        # 建的提醒出自哪里：这一轮说的，接着的那几轮，给模型看过的习惯、这一轮改过的几条
+        seen = {(self.conv, self.turn), *self.past, *consent.recalled(mh, self.since), *(self.fix.told_in() if fixed else ())}
         # 上一轮没答完、他把原话又发了一遍，那一轮里建过了（那一轮的几条是一起写进去的，要么都在要么都不在）
         self.lines += [f"- 已经有了（上一轮建的），没再建：{again.line(p)}。" for p in old]
         if old:
@@ -365,7 +367,7 @@ class Screen:
                 p = {"reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": due,
                      "tz": self.tz, "status": "active", "fired_ms": None, "turn": self.turn, "created_ms": t,
                      "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
-                     "prompt": version}
+                     "prompt": version, "seen": consent.pack(seen)}
                 recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
                     p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given))]
                 if first := w.how.get("first"):

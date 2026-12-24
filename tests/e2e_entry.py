@@ -565,7 +565,7 @@ def decisions_demo() -> None:
     from datetime import datetime, timedelta
 
     from local_helper.blobstore import BlobStore
-    from local_helper.secretary import INBOX, REMINDER, SERVER, decisions, ledger, when
+    from local_helper.secretary import INBOX, REMINDER, SERVER, consent, decisions, ledger, when
     from local_helper.secretary.asked import PROMPT_VERSION
     from local_helper.secretary.followups import FOLLOWUP_VERSION, INFER_VERSION
     from local_helper.secretary.memos import PROMPT_VERSION as MEMO_VERSION
@@ -584,7 +584,7 @@ def decisions_demo() -> None:
         prompt = INFER_VERSION if origin == "inferred" else MEMO_VERSION if over.get("memo") else PROMPT_VERSION
         p = {"reminder_id": rid, "conversation_id": INBOX, "text": text, "due_ms": int(w.due.timestamp() * 1000), "tz": tz,
              "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said,
-             "how": w.how, "repeat": w.repeat, "model": "fake-local", "prompt": prompt, **over}
+             "how": w.how, "repeat": w.repeat, "model": "fake-local", "prompt": prompt, "seen": consent.pack(set()), **over}
         recs.append(ledger.record(REMINDER, rid, p, t))
         return p
 

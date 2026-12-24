@@ -1807,12 +1807,7 @@ class Gateway:
             prep = self._pick(question, t_event, rec, clock, materials, names, past, shown, abort)
         lacking = rec["missing"] if rec["shown"] == rec["history"] else [LACKING] if rec["missing"] else []
         return ({**prep, "materials": prep["materials"] + lacking, "left": [e["id"] for e in facts if said[e["id"]] is None]},
-                {*(consent.Used(*consent.at(x), since) for x in seen), *(s for x in seen for s in of[consent.at(x)]), *self._recalled(shown, since)})
-
-    @staticmethod
-    def _recalled(entries: list[dict], since: int) -> set[consent.Source]:
-        """给模型看过、写进要发的那一份的几条记住的事，和它们的出处。"""
-        return {*(consent.Used(e["kind"], e["seq"], str(e["changed_ms"]), since) for e in entries), *(s for e in entries for s in consent.told_in(e))}
+                {*(consent.Used(*consent.at(x), since) for x in seen), *(s for x in seen for s in of[consent.at(x)]), *consent.recalled(shown, since)})
 
     def _pick(self, question: str, t_event: datetime, rec: dict, clock: _Clock, materials: str, seen: list[str], done: list[dict], facts: list[dict] | None,
               abort: Abort | None) -> dict:
@@ -1923,6 +1918,7 @@ class Gateway:
         # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）；他这句话让哪几类授权停了（ask）
         noted, noted_in = note() if note else (None, set())
         rec["local_note"] = "\n".join(x for x in (noted, rec.get("paused") and f"- 因为这句话，{consent.told(rec['paused'])}。") if x) or None
+        rec["note_from"] = consent.pack(noted_in)
         clock.mark("note")
         _check(abort)
         # 记住的事按这一刻的（这一轮刚记下的也在）：挑出的关于你、全部习惯，values 没填的不发
@@ -1951,7 +1947,7 @@ class Gateway:
         habits = [e for e in habits if e not in held_ways]
         rec["memory"] = {"facts": [e["id"] for e in picked], "habits": [e["id"] for e in habits], "left": prep["left"] + [e["id"] for e in held_ways],
                          "here": [e["id"] for e in known]}
-        rec["from"] = consent.pack({*seen, *noted_in, *self._recalled([*picked, *habits], since)})
+        rec["from"] = consent.pack({*seen, *noted_in, *consent.recalled([*picked, *habits], since)})
 
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
         rec["prompts"].update(scan=SCAN_VERSION, words=WORDS_VERSION)

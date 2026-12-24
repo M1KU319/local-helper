@@ -199,11 +199,12 @@ def locked(pool: ConnectionPool) -> Iterator[Connection]:
 
 def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | None, origin: dict,
         said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None,
-        rule: dict | None = None, hush: bool | None = None) -> dict:
+        rule: dict | None = None, hush: bool | None = None, seen: set[consent.Source] | None = None) -> dict:
+    """新的一条。seen：它出自哪里；不给的照 origin 算（consent.born）。"""
     return ledger.record(kind, mid, {
         "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "hush": hush, "origin": origin,
-        "said_in": said_in, "seen": consent.pack(consent.born(origin)), "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
-        "model": model, "prompt": prompt}, t)
+        "said_in": said_in, "seen": consent.pack(consent.born(origin) if seen is None else seen), "status": "active", "replaced_by": None,
+        "removed_by": None, "cause": cause, "created_ms": t, "model": model, "prompt": prompt}, t)
 
 
 def version(e: dict, changes: dict, cause: dict, t: int) -> dict:

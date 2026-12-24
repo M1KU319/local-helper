@@ -41,7 +41,7 @@ from ..vision import BadAnswer, ModelUnavailable, schema
 from . import AUDIT_MEMO, INBOX, REMINDER, again, consent, decisions, ledger, memory, rules, steps, when
 from .asked import WORDS, check as check_asked, settle
 from .when import day_time
-from .followups import INFER, INFER_VERSION, THINK, active, cancelled, check_found, drop_cancelled, listed, version
+from .followups import INFER, INFER_VERSION, THINK, active, cancelled, check_found, drop_cancelled, listed, looked_at, version
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -211,6 +211,11 @@ def link(job: dict) -> dict:
             "t_ms": ledger.ms(job["t_event"])}
 
 
+def _memo(job: dict) -> consent.Memo:
+    """同一条备忘，写进出处（consent.py）的样子。"""
+    return consent.Memo(job["source_id"], job["ext_id"])
+
+
 def claim(conn, job: dict, step: tuple[str, dict] | None) -> None:
     """写筛出来的东西的那个事务里（拿着收件的锁）：这一版已经彻底删了就不写（Erased）。step：（哪一步，它的留底），记成做成了；
     没有：整条筛完了，记进 memo_screens，各步的记录不留。"""
@@ -299,7 +304,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
                 (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没建提醒，要问你" if rec["unclear"] else
                  "口述备忘里说的已经记着了" if lines else "有一条口述备忘没筛成")
                 + ("，有一段没筛成" if lines and lost else ""),
-                since=since, extra={"memo": link(job)}, also=[audit], memo=job)
+                since=since, seen={_memo(job)}.union(*(consent.unpack(r.get("seen")) for r in got)), extra={"memo": link(job)}, also=[audit], memo=job)
     else:
         app.write([audit], since=since, memo=job)
     log.info("口述备忘 %s：%d 块，建了 %d 条，没说清 %d 件，没筛成 %d 步，%.1f 秒", job["ext_id"], len(names), len(rec["made"]),
@@ -312,7 +317,7 @@ def _paused(app, job: dict, start: datetime, stopped: list[str]) -> None:
         since = erase.ledger_top(conn)
         steps.alive(conn, job["record_seq"])
     app.say(INBOX, "memo", f"你 {day_time(start)} 录的口述备忘里说到发不发云端：{consent.told(stopped)}。",
-            f"{sensitive.names(stopped)}先不发给云端了", since=since, extra={"memo": link(job)})
+            f"{sensitive.names(stopped)}先不发给云端了", since=since, seen={_memo(job)}, extra={"memo": link(job)})
 
 
 def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[list[dict], dict, int]:
@@ -333,7 +338,8 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[list[dict
     items = check(ans)
     if mh:
         items = [{**it, "habit": x.get("habit")} for it, x in zip(items, ans["reminders"])]
-    out = {"found": items, "made": [], "unclear": [], "lines": [], "prompt": prompt, "usage": usage}
+    out = {"found": items, "made": [], "unclear": [], "lines": [], "prompt": prompt, "usage": usage,
+           "seen": consent.pack({_memo(job)} | consent.recalled(mh, since))}
     recs: list[dict] = []
     spoken = [{**it, "spoken": as_heard(it["what"], job["names"])} for it in items]
     by_time: dict[float, list[dict]] = {}
@@ -371,10 +377,12 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[list[d
                                schema=MEMO_INFER_SCHEMA_H if mh else MEMO_INFER_SCHEMA, think=THINK)
     app.model_ok()
     found = check_inferred(ans, ("habit",) if mh else ())
-    known, recs = {when.flat(r["text"]) for r in have} | {when.flat(t) for t in gone}, []
+    known, recs = {when.flat(r["text"]) for r in [*have, *gone]}, []
     fresh = [it for it in found if when.flat(it["what"]) not in known]      # 照抄已经记着的那几条：是别的记录的字，不留底，只记几条
     out = {"inferred": fresh, "made": [], "lines": [], "prompt": prompt, "usage": usage, "known": len(found) - len(fresh)}
     keep, out["same"] = drop_cancelled(vision, fresh, gone)
+    with app.pool.connection() as conn:
+        out["seen"] = consent.pack({_memo(job)} | looked_at(conn, have, gone, out["same"], mh, since))
     for it in keep:
         if when.flat(it["what"]) in known:
             continue
@@ -417,7 +425,7 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
     rid, t = str(uuid.uuid4()), ledger.now_ms()
     p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": "active",
          "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said, "how": w.how,
-         "repeat": repeat, "model": app.ctx.vision.model, "prompt": prompt, "memo": {**link(job), "at_s": at_s}}
+         "repeat": repeat, "model": app.ctx.vision.model, "prompt": prompt, "memo": {**link(job), "at_s": at_s}, "seen": out["seen"]}
     recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, habit=habit)]
     if late:
         recs.append(decisions.late(p, first, real_now))

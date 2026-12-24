@@ -66,7 +66,7 @@ def read(app, r: dict) -> None:
                       ("问 Gemini 的一次", "“它替你定的”里没有这一处") if r["kind"] == work.CONSULT else
                       ("填的一格" if p["do"] == "fill" and p["state"] == "done" else "停下来问你的一处", "“它替你定的”里没有这一处"))
         app.say(INBOX, "job_failed", f"{at} 办事时{what}，我试了 {steps.TRIES} 次都没能读（{row['result']['why']}）：{then}。",
-                f"办事时{what}没能读", since=None, extra={"problem": f"errand:{r['seq']}"}, errand=r["seq"])   # 说的只有它自己的时刻：它删了 claim 会拦
+                f"办事时{what}没能读", since=None, seen=set(), extra={"problem": f"errand:{r['seq']}"}, errand=r["seq"])   # 说的只有它自己的时刻：它删了 claim 会拦
 
 
 def handle(app, r: dict) -> None:

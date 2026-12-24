@@ -138,7 +138,7 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
     rid = str(uuid.uuid4())
     payload = {"reminder_id": rid, "conversation_id": conv, "text": text, "due_ms": int(due.timestamp() * 1000),
                "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked",
-               "repeat": repeat and cli_repeat(repeat, due, until and parse_at(until, z))}
+               "repeat": repeat and cli_repeat(repeat, due, until and parse_at(until, z)), "seen": consent.pack(set())}
     with pool.connection() as conn:
         recs = []
         if ledger.head(conn, CONVERSATION, conv) is None:

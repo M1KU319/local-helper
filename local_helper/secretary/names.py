@@ -44,7 +44,7 @@ from psycopg import Connection
 
 from .. import cjk, dictionary, erase, query
 from ..dictionary import PRIVATE, PUBLIC, SECTION, UNSURE, WORD, judged
-from ..gateway import Erased, Stale, candidates
+from ..gateway import Erased, Stale, candidates, turns
 from ..ingest import LEDGER_LOCK
 from ..open_names import below, office
 from ..projections import summary
@@ -52,7 +52,7 @@ from ..projections.describe import DESCRIPTION
 from ..projections.screen import SEGMENT
 from ..pseudonym import OTHER, Dictionary, DictionaryError, cities, codes_in, key, normalize, plain_name, public
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import DECISION, LEARN, PROACTIVE, SERVER, SOURCE, decisions, ledger, memory, outages, when
+from . import DECISION, LEARN, PROACTIVE, SERVER, SOURCE, consent, decisions, ledger, memory, outages, when
 from .learn import STATUS, Answered
 
 log = logging.getLogger("local_helper.secretary")
@@ -359,7 +359,7 @@ def tend(app) -> bool:
         return False
     outages.settle(app, app.now(), ("dictionary",), {})
     if said:
-        app.failed("dictionary_restored", said, since=None)
+        app.failed("dictionary_restored", said, since=None, seen=set())
     return True
 
 
@@ -557,12 +557,13 @@ def ask(app, conversation: str, turn: int) -> str | None:
             return None
         sent -= {key(q["payload"]["word"]) for q in questions(conn)}
         todo = [d for k, d in judged(conn).items() if k in sent and d["detail"]["verdict"] == UNSURE]
+        seen = consent.origin(conn, turns(conn, conversation), p)               # 名字是从这一轮发出去的那一份里来的
     if not todo:
         return None
     d = max(todo, key=lambda d: d["detail"]["count"])            # 一样多：先判断的那个
     name, lid, mid, t = d["detail"]["name"], str(uuid.uuid4()), str(uuid.uuid4()), ledger.now_ms()
     text = QUESTION.format(name=name)
-    app.say(conversation, "name", text, text[:60], since=since, message_id=mid, push=False,
+    app.say(conversation, "name", text, text[:60], since=since, seen=seen, message_id=mid, push=False,
             extra={"learn_id": lid, "decision_id": d["decision_id"]}, also=[ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": conversation, "turn": turn, "word": name, "line": f"{name}是",
                 "correction_id": None, "decision_id": d["decision_id"], "point": decisions.NAME, "action": None,

@@ -472,7 +472,8 @@ class Fix:
                                      if stale else (AS_IS, f"「{p['text']}」本来就是这样，没动。")))
                 return
             self.abort.check()
-            app.write([ledger.record(REMINDER, p["reminder_id"], {**cur, **change}, c["t_event_ms"]), c], since=self.since,
+            seen = consent.pack(consent.unpack(cur.get("seen")) | {(self.conv, self.turn)})          # 改成的样子也出自这一轮
+            app.write([ledger.record(REMINDER, p["reminder_id"], {**cur, **change, "seen": seen}, c["t_event_ms"]), c], since=self.since,
                       conv=self.conv, message_id=self.message_id, reminder_id=p["reminder_id"])
             t["p"] = t["then"] = {**cur, **change}   # 同一条还有一处要改的，接着改完的样子算
         line = corrections.said(c["payload"])

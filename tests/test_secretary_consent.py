@@ -1122,7 +1122,7 @@ def test_reminders_found_by_searching(lh, env):
     remind(lh)
     with env.pool.connection() as conn:
         [r] = conn.execute("SELECT payload FROM records WHERE kind = 'chat.reminder'").fetchall()
-    lh.app.say(INBOX, "reminder", "该去蓝色盒子那里拿白色的了", "该去了", since=None, reminder_id=r["payload"]["reminder_id"])
+    lh.app.say(INBOX, "reminder", "该去蓝色盒子那里拿白色的了", "该去了", since=None, seen=consent.unpack(r["payload"]["seen"]), reminder_id=r["payload"]["reminder_id"])
     env.project()
     blind(lh)
     lh.local.keywords, seen = ["蓝色盒子"], []

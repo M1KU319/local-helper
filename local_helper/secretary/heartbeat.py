@@ -35,7 +35,7 @@ from pathlib import Path
 from .. import erase
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
+from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, consent, decisions, followups, learn, ledger,
                memory, outages, rules, when)
 from .push import RING_FOR
 from .when import day_time
@@ -198,10 +198,11 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"])
         with app.pool.connection() as conn:
             said = conn.execute(
-                "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+                "SELECT seq, kind, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                 " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
             ).fetchall()
             hs = memory.for_model(memory.habits(conn))      # 只给模型看的那几条（程序照办的不给）
+            seen = consent.drawn(conn, [*rec["found"], *map(consent.ref, said)], top) | consent.recalled(hs, top)
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": (CHECK_H if hs else CHECK).format(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(start.astimezone()),
@@ -218,7 +219,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
             audit = _audit(item, now, rec, t0)
             told = decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"], vision.model,
                                   rec["prompt"], audit["t_event_ms"])
-            app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), since=top, extra={"check_id": item.id},
+            app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), since=top, seen=seen, extra={"check_id": item.id},
                     also=[audit, decisions.follow(told, memory.pick(ans.get("habit"), memory.offered(hs)))],
                     message_id=rec["message_id"])
         else:
@@ -390,7 +391,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         h = out["health"]
         h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure), watching=watching)
         for key, text in events:
-            (h["told"] if app.failed(key, text, since=None) else h["known"]).append({"problem": key, "text": text})
+            (h["told"] if app.failed(key, text, since=None, seen=set()) else h["known"]).append({"problem": key, "text": text})
 
     def check_list() -> None:
         wrong: dict[str, datetime] = {}
