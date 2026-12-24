@@ -15,7 +15,7 @@ import subprocess
 
 from .blobstore import BlobStore, blob_key
 
-INVALID = 183      # ffmpeg 的退出码：输入的数据不对（AVERROR_INVALIDDATA 的最低一个字节）。没起来、没权限、内存不够、被停掉的都是别的数
+BROKEN = {183, 187}      # ffmpeg 的退出码，说的都是输入的文件：数据不对（AVERROR_INVALIDDATA 的最低一个字节）、头没写完就断了（AVERROR_EOF 的）。没起来、没权限、内存不够、被停掉的都是别的数
 LIMIT = 120        # ffmpeg、ffprobe 做一件事最多多少秒（一段换黑帧约 1 秒）：坏文件能让它们一直不返回，过了就停掉，抛 subprocess.TimeoutExpired
 
 
@@ -76,7 +76,7 @@ def count(mp4: bytes) -> int:
 
 
 def unreadable(mp4: bytes) -> bool:
-    """这个 MP4 坏了、解不开。只认说得准的两样：里面一帧都没有（NoFrames）；单独从头解码一遍，ffmpeg 说数据不对（INVALID）。
+    """这个 MP4 坏了、解不开。只认说得准的两样：里面一帧都没有（NoFrames）；单独从头解码一遍，ffmpeg 说数据不对、断了（BROKEN）。
     别的（没起来、被停掉、内存不够、两分钟没做完）分不清是文件还是这台机器的事：不算坏，好的段不能因为它整段删掉。"""
     try:
         count(mp4)
@@ -86,7 +86,7 @@ def unreadable(mp4: bytes) -> bool:
         pass                    # ffprobe 出什么错都是 1，看不出是谁的事：看下面
     try:
         return subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", "pipe:0", "-map", "0:v:0", "-f", "null", "-"],
-                              input=mp4, capture_output=True, timeout=LIMIT).returncode == INVALID
+                              input=mp4, capture_output=True, timeout=LIMIT).returncode in BROKEN
     except subprocess.TimeoutExpired:
         return False
 
