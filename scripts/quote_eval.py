@@ -259,7 +259,7 @@ CASES = {
     "填值": (FILLS, lambda x: _fill(x, memory.FILL, memory.FILL_SCHEMA, "f")),
     "习惯填值": (FILL_HABITS, lambda x: _fill(x, memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, "h")),
     "认改动": (CORRECTS, lambda t: (correct.prompt(NOW, t, SHOWN), 1024, correct.SCHEMA, correct.check)),
-    "起草习惯": (LEARNS, lambda c: (learn.prompt(c[0], c[1], None, []), 512, learn.SCHEMA, learn.check)),
+    "起草习惯": (LEARNS, lambda c: (learn.prompt(c[0], {**c[1], "where": {"by": "file"}}, None, []), 512, learn.SCHEMA, learn.check)),
     "认取消过的": (SAMES, lambda c: (followups.same_prompt([{"what": w} for w in c[0]], c[1]), 256, followups.SAME_SCHEMA,
                                    lambda a: followups.check_same(a, len(c[0])))),
 }
