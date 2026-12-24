@@ -377,6 +377,23 @@ def test_a_price_that_comes_with_the_cell_before(tool: Tool) -> None:
     assert bad and "「总价 1900」" in text and Site.hits == [], text
 
 
+def test_a_click_the_gate_took_as_a_fill(tool: Tool) -> None:
+    """点一个勾、一个单选：关卡照填一格办，那一行写的是 fill；这边照填的走，回话也是填的，填过什么记在清单上。"""
+    visit(tool, "<h1>资料</h1><label><input type=checkbox>收通知</label><fieldset><legend>寄到</legend><label><input type=radio name=to>家里</label><label><input type=radio name=to>公司</label></fieldset>")
+    for what, value in (('checkbox "收通知', "勾上"), ('radio "公司', "公司"), ('checkbox "收通知', "不勾")):
+        bad, text = tool.call("click", tool.gate("fill", {"ref": tool.ref(what), "value": value, "basis": "guess", "source": "直接点的，没写为什么"}))
+        assert not bad and text.startswith("做了：「") and (value == "不勾" or f"现在是「{value}」" in text), text
+    assert {(f["label"], f["value"]) for f in tool.state["filled"]} >= {("寄到", "公司")} and "click" not in Site.asked
+
+
+def test_a_native_choice_is_not_opened(tool: Tool) -> None:
+    """原生的下拉框：点开了弹的是系统的菜单，快照里没有，还留在他屏幕上。不点，把有哪几项告诉它。"""
+    visit(tool, "<h1>资料</h1><label>国家 <select>" + "".join(f"<option>第 {k} 国</option>" for k in range(70)) + "</select></label>")
+    for do, more in (("click", {}), ("press", {"key": "ArrowDown"})):
+        bad, text = tool.do(do, {"ref": tool.ref('combobox "国家'), **more})
+        assert bad and text.startswith("没做：这是下拉框，点开了也看不见里面的。用 fill 写要选的那一项，有这些：「第 0 国」") and "「第 59 国」……共 70 项" in text and "第 60 国" not in text and not {"click", "press"} & set(Site.asked), text
+
+
 SAME = {                                                             # 关卡看过以后变了，还是那个东西：照点
     "同一行的字变了": "side.textContent = '还剩 3 间'", "组名、id 变了": "document.querySelector('legend').textContent = '第 2 组'; book.id = 'x9'", "自己的倒计时走了": "book.lastChild.data = ' (58)'",
     "旁边每秒在跳": "setInterval(() => { side.textContent = Date.now() }, 50)", "前面多了一个按钮": "book.insertAdjacentHTML('beforebegin', '<button>别的</button>')",

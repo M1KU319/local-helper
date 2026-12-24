@@ -815,6 +815,7 @@ function news(was, ref) {
   return said && `\n网页上多出来的：\n${said}`;
 }
 
+const listed = (all) => `「${all.slice(0, 60).join('」「')}」${all.length > 60 ? `……共 ${all.length} 项` : ''}`;
 async function fill(args, now) {
   const g = passed('fill', args), { value } = g.input, { step } = now, x = await hold(g, now);
   if (g.pay) { await unchanged(g, x, now); await priced(g, x, view, now); }      // 一打开就扣钱的开关
@@ -822,7 +823,7 @@ async function fill(args, now) {
   const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   if (i.type === 'password') throw new Error('没做：密码格用 password 填。');
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');
-  if (i.options && !i.options.includes(value.trim())) throw new Error(`没做：没有「${value}」这一项。有这些：「${i.options.slice(0, 60).join('」「')}」${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
+  if (i.options && !i.options.includes(value.trim())) throw new Error(`没做：没有「${value}」这一项。有这些：${listed(i.options)}`);
   if (i.readonly && !pick) throw new Error('没做：这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   const f = { id: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value, was, read: null, call: g.input, t: 0 };
   const landed = () => { f.t = Date.now(); if (!state.filled.includes(f)) state.filled.push(f); save(); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
@@ -991,11 +992,13 @@ async function type(h, key, now) {
   }
 }
 
-const click = (args, now) => hit('click', args, now), press = (args, now) => hit('press', args, now);
+// 点一个勾、开关、单选，打开的下拉、日历里的一项：关卡照填一格办（gate.py 的 ticked），那一行写的是 fill，这边也照填的走
+const click = (args, now) => (args.pass && rows('gate.jsonl').some((x) => x.pass === args.pass && x.tool === 'fill') ? fill(args, now) : hit('click', args, now)), press = (args, now) => hit('press', args, now);
 // 点一下，或者在一样东西上按一下键：动手以前再看一眼，动完等网页变
 async function hit(tool, args, now) {
   const g = passed(tool, args), { step, over } = now, x = await hold(g, now), { i } = x, { key } = g.input;
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');      // 点了会在他屏幕上弹出选文件的框
+  if (i.options && !/^(Enter|Escape|Tab)$/.test(key)) throw new Error(`没做：这是下拉框，点开了也看不见里面的。用 fill 写要选的那一项，有这些：${listed(i.options)}`);      // 点、按方向键，弹出来的是系统的菜单：快照里没有，还留在他屏幕上
   const name = brief((key && i.label) || i.text || i.label || i.role), did = key ? `在「${name}」里按了 ${key}` : `点了「${name}」`, last = view, asked = g.decision === 'ask' || g.leaves || g.pay;
   if (asked) await unchanged(g, x, now);
   else if (last.frames) await look(now);                             // 嵌进来的付款框里写着的钱，只有整个看一眼才读得到
