@@ -1507,6 +1507,37 @@ def test_a_listed_date_or_amount_said_to_be_one_stays(text, number):
         assert out == normalize(text)
 
 
+@pytest.mark.parametrize("said", """| 泳池柜 | N | 靠窗 |/| 借书证 | N |/"badge_no": "N"/{"cupboard":N}/<td>N</td>/借书证号变成 N/借书证号现在是 N 了/借书证号应该是 N/借书证号从 N 换了/借书证号（N）/总机转 N/拨 N 转前台/打 N 分机/泳池柜在 N/N 号箱/N 室/N 房漏水/N 门口见/N 门
+badge no. is N/BADGE=N/badge -> N/my number's N/the cupboard is N/cupboard in N/in room N/text from N/type in N at the gate/buzz N/quote N/ending in N/N is my badge/N opens it/N/手环 N/叫到 N 了吗/N 旁边那个/N 的钥匙/报 N 就行/住 N
+预约 N/附近 N 那个/签收 N/理赔 N/请转 N/N 张先生来取/N 包裹到了/N 本人来取/N 只能他开/N 升级了/N 位置在里面/N 周三来取/付 N 号的钱/market N/decoder N/借书证 2040、N/table N/locker N W/座位 N G""".replace("\\n", "/").split("/"))
+def test_a_number_the_model_listed_goes_unless_it_is_plainly_something_else(said):
+    """模型列成号码的，像年份、像没单位的金额：这一处认不出是年份、数量、金额的，都换。"""
+    for number in ("2041", "1987", "3,026,519", "5827", "837"):
+        for kw in ("listed", "second"):
+            out, p = sent(said.replace("N", number, 1), **{kw: [("号码", number)]})
+            assert number not in out and back(p, out) == normalize(said.replace("N", number, 1)), out
+
+
+@pytest.mark.parametrize("text, number", [(said.replace("N", number, 1), number) for number, rows in {
+    "2041": """N 年春天/N 届校友/N 级学生/N 学年/since N/in N/In N we moved/by N/until N/from N onwards/as of N/before N/class of N/3 March N/spring N/founded in N/N season/12\\N/| 年份 | N |/"year": N/N 个人/N 人参加/N 条记录/N 张照片/N 次下载
+N 步/N 元/N 块钱/N dollars/N users/N messages/共 N/大概 N/超过 N/£N/付了 N/房租 N/| 金额 | N |/"price": "N"/total: N/it cost me N/the price is N/over N/型号 N/version N""",
+    "3,026,519": "N 次播放/N 元/N views/约 N 人/total N/共 N", "2026-12-31": """N 那天/合同 N 到期/by N/"date": "N"/| N | 晴 |/发票 N 开的""", "14:22": "N 的火车/会员 N 签到/| N | 到家 |/gate closes at N",
+    "837": "N grams/N 分以上/还剩 N/涨到 N 了/N 米障碍", "197.40": "N 元一张/体温 N/N 公里/paid N/平均 N"}.items() for said in rows.replace("\n", "/").split("/")])
+def test_a_listed_year_or_amount_plainly_one_stays(text, number):
+    text = text.replace("\\", "/")
+    for kw in ("listed", "second"):
+        out, _ = sent(text, **{kw: [("号码", number)]})
+        assert out == normalize(text)
+
+
+@pytest.mark.parametrize("text, number", [("The gate number is 18:05", "18:05"), ("the badge number should be 18:05", "18:05"), ("借书证号改成了 18:05", "18:05"), ("编号现在是 2026-12-31", "2026-12-31"),
+                                          ('"badge_no": "18:05"', "18:05"), ("the reference was 2026-12-31", "2026-12-31")])
+def test_a_listed_date_said_to_be_a_number_goes(text, number):
+    for kw in ("listed", "second"):
+        out, p = sent(text, **{kw: [("号码", number)]})
+        assert number not in out and back(p, out) == normalize(text), out
+
+
 @pytest.mark.parametrize("text", ["取票号 351,806", "学号 2014.7731", "案件编号 2207.6613", "单号 351,806 查一下"])
 def test_a_number_is_never_cut_in_half(text):
     """没人列：小数点、千分号后面的一截和前面的是一个号。"""
@@ -1626,7 +1657,9 @@ enter X as the pin|just put X in as the password|made X the password|is X still 
 my old password X stopped working|user lee pw X|the password for the wifi is X|the password we use is X|The password on the back door is still X|password stays X|the password begins with X|the password hasn't changed, X|same password as last time, X
 password's the same as before - X|password, X|the password, which is X, is old|用 X 当密码|X 是密码|密码跟上次一样，X|密码没变，X|密码没有变，用 X|密码不用改，X 就行|密码跟以前一样，还是 X|密码换了，X|家里 wifi 的密码我改了，X|密码嘛，X|拿 X 来当密码
 把 X 设成密码|把 X 设为 wifi 密码|设 X 为密码|X 设成新密码了|X 就是密码|X 是我家 wifi 的密码|X 是他给我的密码|X 是我昨天改的密码|X 当 wifi 密码|用X做密码|我用 X 做的密码|以后 X 就当密码吧|X 这个密码|X，这是密码|X（wifi 密码）|X 是不是密码|X 不是密码了
-密码框里输 X|密码框填 X|输入 X 就是密码|pw 跟上次一样，X|password 和之前一样，X|用 X 当 password""".replace("\n", "|").split("|")
+密码框里输 X|密码框填 X|输入 X 就是密码|pw 跟上次一样，X|password 和之前一样，X|用 X 当 password
+fern / X 是登录的账号密码|X 是他登录用的用户名和密码|password changed from X to something else|wifi password reset from X to a new one|密码从 X 改成别的了|wifi 密码已经从 X 换掉了|log in with X (that's the password)|try X (it's the wifi password)
+it's X for the wifi password|it is X for the back door code|**密码**：`X`|- **wifi 密码**：X|**Password:** `X`|**密码：**X|__密码__：X""".replace("\n", "|").split("|")
 
 
 @pytest.mark.parametrize("said", SAID_PASSWORDS)
@@ -1643,7 +1676,15 @@ password keychain 里有没有|password policy 太严了|password leaked|passwor
 Priya is the one with the password|Priya is the password admin|ask Priya about the wifi password|Larkfield is our password provider|the password for the Larkfield wifi is on the fridge|I changed the password at Larkfield yesterday|use Larkfield to reset the password
 use Larkfield for passwords|set the password as Priya asked|the password that Priya chose is weak|the password Larkfield uses is weak|Priya, is the password still valid?|Hi Priya, the password works now|the password hasn't changed, Priya says so|the pin number Priya gave me
 pin Larkfield on the map|Priya 是管密码的|Priya 是问密码的|Priya 是用密码登录的|Priya 改了密码|Priya 换密码了|Priya 用密码登录|Priya 做了密码重置|Priya 为了密码吵了一架|Priya 说密码改了|用 Priya 的密码登录|用 Larkfield 存密码|Larkfield 做密码管理|Larkfield 是需要密码的网站
-Larkfield 改密码的页面|密码多少，Priya？|密码是什么，Priya|密码改了，Priya 说的|密码改了，Larkfield 那边也改了|密码一样，Priya 也能进|密码没变，Priya 可以登|把 Larkfield 改成新域名，密码不变|绕口令 8.6%，吵的 16%""".replace("\n", "|").split("|"))
+Larkfield 改密码的页面|密码多少，Priya？|密码是什么，Priya|密码改了，Priya 说的|密码改了，Larkfield 那边也改了|密码一样，Priya 也能进|密码没变，Priya 可以登|把 Larkfield 改成新域名，密码不变|绕口令 8.6%，吵的 16%
+Priya 是管账号密码的|fern / Priya 是一起来的，密码再说|password changed from the default|password changed from my phone|it's Priya for the password reset|passwords changed from Larkfield to Vaultwarden last year|it's Priya who has the password|talk to Priya (that's the password admin)|**Password** section by Priya""".replace("\n", "|").split("|"))
 def test_words_beside_a_password_that_are_not_one_stay(text):
     out, _ = sent(text)
     assert SECRET not in out, out
+
+
+def test_a_password_under_a_bold_label_is_remembered():
+    """名称外面包着 Markdown 的星号：记的是值自己，不带星号、冒号。"""
+    for said in ("**密码**：`hq72kdw`", "- **wifi 密码**：hq72kdw", "**Password:** hq72kdw"):
+        p = Pseudonymizer(Codebook(), Dictionary(), 1)
+        assert "hq72kdw" not in p.apply(said) and "hq72kdw" not in p.apply("昨天说的 hq72kdw 还能用吗"), said
