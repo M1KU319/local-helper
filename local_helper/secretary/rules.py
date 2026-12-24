@@ -81,7 +81,7 @@ _DAILY = re.compile(rf"{_LINE}{_AH}(?P<what>{_TALKS})?(?:,|都|就|你)*(?:每�
                     rf"(?:最多|至多|顶多|(?:不|别|不要|不能)(?:超过|多于))(?:只|能|可以)*(?P<b>{_TALK})?(?P<n>{phrase.NUM})(?:次|条|回|遍)"
                     rf"(?P<msg>消息|信息|通知)?(?P<c>{_TALK})?{_END}")
 _LEADS = re.compile(rf"{_LINE}{_AH}{_DUE}(?:的?(?P<what>事情?|事儿|东西|任务|提醒)?{_PUT}提[前早]|(?:之前|以前|前)的?)(?P<t>.+?)(?:就|再|来|,)*"
-                    rf"(?P<tell>提醒我?|告诉我|跟我说|通知我?|叫我|说)?{_END}")
+                    rf"(?:(?P<tell>提醒我?|告诉我|跟我说|通知我?|叫我|说)|定)?{_END}")     # 「提前三天定」：learn.py 起草的就这么写
 _PARTS = {"上午": "morning", "早上": "morning", "早晨": "morning", "下午": "afternoon", "午后": "afternoon", "晚上": "evening"}
 _ANY = datetime(2000, 1, 1)                      # phrase.py 要一个“现在”，这里认的都是钟点、多久，和哪一天没关系
 
