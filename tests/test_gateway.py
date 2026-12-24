@@ -265,9 +265,9 @@ def test_ask_end_to_end(env, tmp_path):
     assert "约你明天" not in local.prompts[3] and "约你明天" not in local.prompts[4]
     second = cloud.bodies[1]["messages"]
     assert second[1] == body["messages"][-1]
-    # 历史也再换一遍：云端上一轮写的网址也换成代号
+    # 历史也再换一遍：云端上一轮写的网址也换成代号；它编出来的代号变样（对照表编到 9 的时候，不会当成那个人）
     assert second[2] == {"role": "assistant", "content": "<人物1>约你明天 10 点在<公司 1>开会,号码是<电话1>。<人物2>也去,"
-                                                         "人物3 不去。<人物9>不认识。地图:<网址2><公司1>"}
+                                                         "人物3 不去。〈人物9〉不认识。地图:<网址2><公司1>"}
     assert second[-1]["content"] == "<人物2>后来说了什么?\n\n查到的资料:\n- <人物2>说<人物1> 12 月 8 日 13 点在线。"
 
     # 换一个对话：重新编号。本地模型漏了「赵六」：别的对话的对照表（投影器算的）里有，最后一查拦下

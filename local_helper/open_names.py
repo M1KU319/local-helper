@@ -2,7 +2,7 @@
 这些换成代号以后云端答不准，又认不出是谁，所以不换（pseudonym.py 的 open_name）。
 
 只认整个名字：不去掉空格、不几个拼在一起认（「Lin Yi」不是 Linyi，「Ma Li」不是 Mali）；全大写的缩写（ICO、NICE）要大写才算。
-和人名同一个写法的地名（Georgia、Chester、Kaifeng），类别是地点、地址时才算。列成人物的只放行亲属称呼、英文的药名。
+和人名同一个写法的地名（Georgia、Chester、Kaifeng），类别是地点、地址时才算；和英国的镇、中国的区同名的（Kingston、「朝阳」），类别是地点、地址、机构时不算。列成人物的只放行亲属称呼、英文的药名。
 
 机关是一条规矩的两边，用同一张行政区划表：公开的地名（地级以上）加机关的叫法（「杭州市公安局」「Leeds City Council」）是公开（office）；
 市以下的地方和那里的机关（「西湖区」「桐庐县公安局」）是隐私（secretary/names.py 的 below_city）。
@@ -19,7 +19,7 @@ from pathlib import Path
 from pypinyin import lazy_pinyin
 
 from .public_names import (_CN_CITIES, _CN_PROVINCES, _CN_REGIONS, AGENCIES, CITIES, CN_LATIN, CN_OFFICES, DRUG_ENDS_EN, DRUG_ENDS_ZH, DRUGS, EN_OFFICES, KIN_EN,
-                           PEOPLE_TOO, PINYIN_PLAIN, REGION_SHORT, STATES, UK_CITIES, UK_COUNTIES, WORLD_CITIES)
+                           LOCAL_TOO, PEOPLE_TOO, PINYIN_PLAIN, REGION_SHORT, STATES, UK_CITIES, UK_COUNTIES, WORLD_CITIES)
 
 
 @lru_cache(maxsize=1 << 16)
@@ -58,6 +58,8 @@ REGIONS = [*_regions(), *_world()]
 CAPS = {n for n in [*REGIONS, *REGION_SHORT, *CITIES, *WORLD_CITIES, *STATES, *AGENCIES] if _CAPS.fullmatch(n)}          # 全大写的缩写
 PLACES = {plain(n) for n in [*REGIONS, *REGION_SHORT, *CITIES, *UK_CITIES, *UK_COUNTIES, *(f"{c} County" for c in UK_COUNTIES), "County Durham", *WORLD_CITIES, *STATES, *(p for zh in _CN for p in _latin(zh))] if not _CAPS.fullmatch(n)}
 SAME = {plain(n) for n in PEOPLE_TOO} | {plain(p) for zh in _CN if len(zh) == 2 and zh not in PINYIN_PLAIN for p in _latin(zh)}      # 和人名同一个写法的
+LOCAL = {plain(n) for n in LOCAL_TOO}
+WIDE = {plain(n) for n in [*_regions(), *REGION_SHORT, *STATES, *_CN_PROVINCES, *(p + "省" for p in _CN_PROVINCES), *_CN_REGIONS, "中国", "China"]}          # 国家、省、州：后面、前面可以直接连着城市
 BODIES = {plain(n) for n in AGENCIES if not _CAPS.fullmatch(n)}
 KINSHIP = {plain(n) for n in KIN_EN}
 _CITY_TAIL = re.compile(r" (?:city|province|municipality|prefecture)$|(?<=[一-鿿]{2})[省市州府]$")
@@ -83,11 +85,12 @@ def below() -> tuple[frozenset[str], frozenset[str]]:
 _any = lambda names: "|".join(sorted(map(re.escape, names), key=len, reverse=True))      # noqa: E731
 _ZH_PLACE = _any({p for p in PLACES if re.fullmatch(r"[一-鿿]+", p)})
 _EN_PLACE = _any({p for p in PLACES if not re.search(r"[一-鿿]", p)} | {"uk", "us", "uae", "eu"})
+_EN_CITY = _any({p for p in PLACES if not re.search(r"[一-鿿]", p) and p not in LOCAL} | {"uk", "us", "uae", "eu"})          # 说是哪里的市政府、警察：和本地的镇同名的不算
 _NATION = ("british|chinese|american|french|german|italian|spanish|portuguese|dutch|belgian|swiss|austrian|swedish|norwegian|danish|finnish|polish|czech|hungarian|romanian|greek|turkish"
            "|russian|ukrainian|irish|indian|pakistani|bangladeshi|japanese|korean|south korean|vietnamese|thai|philippine|malaysian|singapore|indonesian|egyptian|saudi|nigerian|kenyan"
            "|south african|canadian|australian|new zealand|mexican|brazilian")
 _ZH_OFFICE = re.compile(rf"(?P<at>(?:{_ZH_PLACE})+)市?(?:{_any(CN_OFFICES)})|(?:{_ZH_PLACE})?驻(?:{_ZH_PLACE}|[华英美法德日韩俄加澳欧])?(?:大使馆|总领事馆|总领馆|领事馆|使馆)")
-_EN_OFFICE = re.compile(rf"(?:{_EN_PLACE}) (?:{_any(map(plain, EN_OFFICES))})|city of (?:{_EN_PLACE})(?: (?:council|police))?|government of (?:{_EN_PLACE})"
+_EN_OFFICE = re.compile(rf"(?:{_EN_CITY}) (?:{_any(map(plain, EN_OFFICES))})|city of (?:{_EN_CITY})(?: (?:council|police))?|government of (?:{_EN_PLACE})"
                         rf"|(?:(?:{_NATION}|{_EN_PLACE}) (?:embassy|high commission|consulate(?: general)?)|(?:embassy|consulate(?: general)?) of (?:the )?(?:{_EN_PLACE}))(?:(?: in)? (?:{_EN_PLACE}))?")
 
 

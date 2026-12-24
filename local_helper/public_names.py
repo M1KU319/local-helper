@@ -9,15 +9,15 @@ TITLES：连着名字说的称呼：列的名字带着它、去掉以后词典�
 NAME_WORDS：既有人拿来当名字、又是平常的词的英文词（may、will、grace……），PLAIN_NAMES：常用词表里只当人名的（pseudonym.py 的 _two_ways）。
 RULES_CAPS、RULES、RULE_WORDS：法律、规定、标准、考试、证书、签证身份的缩写和名字，人人查得到（pseudonym.py 的 _rulebook，另按写法认「… Act 2015」「Section 21」「《民法典》」）。
 KIN：称呼、身份（妈妈、房东、班主任、Dr……）：不是名字，本地模型常列成实体；也在 NAMES 里。
-COMMON_WORDS：卡、网页、订单、商品、服务这些东西的叫法。公开的名字后面跟着它们（「招行卡」「英国签证网站」「荣泰按摩椅」
-  「Premier Inn Edinburgh City Centre」），或者整个只由它们拼成（「Standard Visitor visa」「Your Orders」、代码里的字段名
-  「delivery_window」），不是名字，不换
-  （pseudonym.py 的 common）。不放地方、单位的叫法（花园、学校、医院、Road、School）：拼上公开的名字，可能就是他住的、上的那一个。
+COMMON_WORDS：卡、网页、订单、商品这些东西的叫法：整个是一个这样的词，不是名字，不换；类别说不准的（其他），由一个公开的名字加这些词拼成的
+  （「英国签证网站」）也不换（pseudonym.py 的 common）。不放行业、地方、单位的叫法（钢琴、少儿、Centre、Shop）：拼上公开的名字就是一家店。
+TRADE_WORDS：行业、小店的叫法：只有整个就是这一个词（「team」「奥数」）才不换，不拿来拼。
+LOCAL_TOO：和英国的镇、区，中国的区同名的城市：类别是地点、地址、机构时照换。
 REGION_SHORT、CN_LATIN、UK_CITIES、WORLD_CITIES、STATES、CN_OFFICES、EN_OFFICES、AGENCIES、KIN_EN、DRUGS 这些：换掉以后云端答不准的公开名字，整个名字对上才算，
   怎么认见 open_names.py。它们不进 NAMES、CITIES。
-PUBLIC_HOSTS：网址的主机在这里（精确相同，或者去掉 www. 后相同）的，留主机、换路径；不在的整个网址换成代号。
-PUBLIC_DOMAINS：这些域名的任何子域名都算公共的。能让用户自己起子域名的平台（github.io、slack.com 的工作区、
-  飞书、Notion 站点、SharePoint……）不放这里：子域名往往就是人名、公司名。
+PUBLIC_HOSTS、PUBLIC_DOMAINS：公开的网站：留主机、换路径；不在的整个网址换成代号。主机要整个对得上：就是它自己，或者前面只加了 SITE_PARTS 里的几段
+  （www、docs、mail……）。别的子域名可能是用户自己起的（公司的会议室、店铺、存储桶、诊所、区政府），照换。
+OWN_ZONES：子域名全由这个网站自己起、不会是哪个人哪家单位的，任何子域名都算。
 """
 
 from __future__ import annotations
@@ -131,14 +131,17 @@ NAMES += KIN
 
 COMMON_WORDS = """
 卡 储蓄卡 信用卡 借记卡 银行卡 会员卡 积分卡 礼品卡 购物卡 公交卡 交通卡 官网 网站 网页 主页 首页 页面 页 详情页 详情 订单 账单 发票
-客服 热线 小程序 公众号 商城 旗舰店 官方 政府 代金券 优惠券 券 红包 积分 会员 签证 国际件 国际 件 快件 快递 运单 包裹 机票 车票 门票 外卖
-按摩椅 手机 电脑 笔记本 耳机 平板 电视 冰箱 空调 洗衣机 扫地机 吸尘器 相机 手表 音箱 路由器 打印机 显示器 键盘 鼠标 充电器 积木 玩具 套装 消防站
-游泳 钢琴 舞蹈 美术 绘画 书法 编程 围棋 篮球 足球 网球 羽毛球 跆拳道 英语 数学 奥数 少儿 成人 儿童 体验 试听 网课 补习
+客服 热线 小程序 公众号 官方 政府 代金券 优惠券 券 红包 积分 会员 签证 国际件 件 快件 快递 运单 包裹 机票 车票 门票 外卖
+按摩椅 手机 电脑 笔记本 耳机 平板 电视 冰箱 空调 洗衣机 扫地机 吸尘器 相机 手表 音箱 路由器 打印机 显示器 键盘 鼠标 充电器 积木 玩具 套装
 飞 到 至 经 你的 我的 他的 她的 自己的
-card cards account website site web page app home homepage order orders your my voucher vouchers coupon gift renewal insurance car motor
-policy quote visa visitor standard application online city centre center station fire airport terminal express extra superstore metro
-central international store shop customer service services support team shared share public data backup budget report invoice receipt
+card cards account website site web page app homepage order orders your my voucher vouchers coupon gift renewal insurance
+policy quote visa visitor standard application online customer support shared share public data backup budget report invoice receipt
 statement delivery parcel tracking booking checkout basket offer to via window note
+""".split()
+
+TRADE_WORDS = """
+消防站 游泳 钢琴 舞蹈 美术 绘画 书法 编程 围棋 篮球 足球 网球 羽毛球 跆拳道 英语 数学 奥数 少儿 成人 儿童 体验 试听 网课 补习 国际 商城 旗舰店
+car motor home city centre center station fire airport terminal express extra superstore metro central international store shop service services team
 """.split()
 
 _CN_CITIES = """
@@ -433,19 +436,28 @@ tamoxifen、letrozole、anastrozole、Ozempic、Wegovy、Mounjaro、Saxenda、Vi
 连花清瘟、板蓝根、藿香正气水、藿香正气、双黄连、感冒灵、999感冒灵、小柴胡、六味地黄丸、速效救心丸、复方丹参滴丸、云南白药、红霉素软膏、莫匹罗星、百多邦、达克宁、开塞露、健胃消食片、益生菌、缬沙坦、氯沙坦、替格瑞洛、红霉素、非诺贝特、苯扎贝特、曲安奈德、利多卡因、莫米松、泰诺林
 """.split("\n") for n in line.split("、") if n]
 
+# 和英国的镇、伦敦的区同名的外国城市，和别的城市的区同名的中国城市（「朝阳」多半是北京的朝阳区）。「朝阳市」这样带着「市」的不在里面
+LOCAL_TOO = """
+Kingston、Halifax、Boston、Washington、Wellington、Christchurch、Victoria、Alexandria、Richmond、Hamilton、Melbourne、Portland、Maryland、金斯顿、金斯敦、哈利法克斯
+朝阳、中山、大同、资阳
+""".strip().replace("\n", "、").split("、")
+
+# 子域名不是用户起的：谷歌、苹果这些只有自家的产品；维基是语言；service.gov.uk 是英国中央政府的各项服务
+OWN_ZONES = """
+google.com google.co.uk gstatic.com youtube.com apple.com microsoft.com bing.com wikipedia.org wikimedia.org wiktionary.org mozilla.org python.org
+rust-lang.org nodejs.org openai.com anthropic.com service.gov.uk bbc.co.uk bbc.com
+""".split()
+
 PUBLIC_DOMAINS = """
-google.com googleapis.com gstatic.com googleusercontent.com youtube.com youtu.be ytimg.com gmail.com google.co.uk
-apple.com icloud.com microsoft.com live.com office.com office365.com bing.com msn.com outlook.com windows.com
-azure.com amazon.com amazon.co.uk amazonaws.com cloudfront.net wikipedia.org wikimedia.org
-wiktionary.org mozilla.org python.org pypi.org npmjs.com nodejs.org rust-lang.org golang.org go.dev
-docker.com kubernetes.io openai.com chatgpt.com anthropic.com claude.ai claude.com huggingface.co
-baidu.com qq.com tencent.com taobao.com tmall.com alipay.com alibaba.com aliyun.com jd.com
-bilibili.com zhihu.com weibo.com douban.com xiaohongshu.com douyin.com bytedance.com 163.com 126.com sina.com.cn
-sohu.com ifeng.com xinhuanet.com people.com.cn cctv.com gov.cn gov.uk nhs.uk bbc.co.uk bbc.com cnn.com
-reuters.com bloomberg.com nytimes.com theguardian.com ft.com economist.com wsj.com
-stackoverflow.com stackexchange.com reddit.com redd.it ycombinator.com twitter.com x.com t.co
-facebook.com fb.com instagram.com whatsapp.com linkedin.com netflix.com spotify.com twitch.tv discord.com
-discord.gg telegram.org t.me zoom.us dropbox.com figma.com canva.com cloudflare.com
+googleapis.com youtu.be ytimg.com gmail.com icloud.com live.com office.com office365.com msn.com outlook.com windows.com azure.com amazon.com amazon.co.uk
+pypi.org npmjs.com golang.org go.dev docker.com kubernetes.io chatgpt.com claude.ai claude.com huggingface.co
+baidu.com qq.com tencent.com taobao.com tmall.com alipay.com alibaba.com aliyun.com jd.com bilibili.com zhihu.com weibo.com douban.com xiaohongshu.com
+douyin.com bytedance.com 163.com 126.com sina.com.cn sohu.com ifeng.com xinhuanet.com people.com.cn cctv.com 12306.cn
+gov.uk nhs.uk legislation.gov.uk ons.gov.uk hmrc.gov.uk metoffice.gov.uk nationalarchives.gov.uk parliament.uk gov.scot gov.wales england.nhs.uk digital.nhs.uk 111.nhs.uk
+gov.cn nia.gov.cn mfa.gov.cn mps.gov.cn moe.gov.cn mohrss.gov.cn customs.gov.cn chinatax.gov.cn stats.gov.cn
+cnn.com reuters.com bloomberg.com nytimes.com theguardian.com ft.com economist.com wsj.com
+stackoverflow.com stackexchange.com reddit.com redd.it ycombinator.com twitter.com x.com t.co facebook.com fb.com instagram.com whatsapp.com linkedin.com
+netflix.com spotify.com twitch.tv discord.com discord.gg telegram.org t.me zoom.us dropbox.com figma.com canva.com cloudflare.com
 """.split()
 
 PUBLIC_HOSTS = """
@@ -457,3 +469,11 @@ obsidian.md readthedocs.io readthedocs.org arxiv.org duckduckgo.com yahoo.com ya
 paypal.com stripe.com booking.com airbnb.com tripadvisor.com uber.com ebay.com shopify.com etsy.com
 pinterest.com quora.com tumblr.com imdb.com
 """.split()
+
+# 公开的网站自己起的子域名：看名字就知道是网站的一块，不是谁的
+SITE_PARTS = frozenset("""
+www www2 www3 m mobile wap h5 web app apps api docs doc help support service developer developers dev blog blogs status account accounts login signin auth id sso my old new np
+mail email calendar drive maps map news sports music video videos photos images image img static assets cdn download downloads store shop pay play learn community forum forums
+about careers jobs search translate console cloud dashboard platform studio hub portal meet chat books scholar policies privacy security secure open mp weixin work y v
+pan tieba baike zhidao wenku fanyi zhuanlan space live item detail list cart order trade buyer member passport kyfw en zh zh-cn zh-tw de fr es it ja ko ru pt nl us uk cn hk
+""".split())

@@ -48,7 +48,7 @@ from ..open_names import below, office
 from ..projections import summary
 from ..projections.describe import DESCRIPTION
 from ..projections.screen import SEGMENT
-from ..pseudonym import KEEP, OTHER, PENDING, TEMPLATE, Dictionary, codes_in, key, normalize, place, plain_name, public
+from ..pseudonym import KEEP, OTHER, PENDING, TEMPLATE, Dictionary, cities, codes_in, key, normalize, place, plain_name, public
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import DECISION, LEARN, PROACTIVE, SERVER, SOURCE, decisions, ledger, memory, when
 from .learn import STATUS, Answered
@@ -199,7 +199,7 @@ def below_city(name: str) -> str | None:
     """程序自己认得的市以下的：地方（「昆山市」「杭州市西湖区」）是「地点」，名字用它开头的单位（「桐庐县农业农村局」）是「机构」；不是：None。"""
     v = normalize(name).strip()
     for i in range(len(v) - 2):                            # 前面可以带省、市（「江苏省苏州市昆山市」）
-        if (not i or public(v[:i]) or office(v[:i])) and (n := max((n for n in range(3, len(v) - i + 1) if v[i:i + n] in below()[0]), default=0)):
+        if (not i or cities(v[:i]) or public(v[:i]) or office(v[:i])) and (n := max((n for n in range(3, len(v) - i + 1) if v[i:i + n] in below()[0]), default=0)):
             return "地点" if i + n == len(v) else "机构"
     return None
 

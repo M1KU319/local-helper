@@ -1416,8 +1416,8 @@ class Gateway:
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         for q in sent[-CLOUD_HISTORY:]:
-            messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"])},
-                         {"role": "assistant", "content": p.apply(q["answer_raw"])}]
+            messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"], coded=True)},
+                         {"role": "assistant", "content": p.apply(q["answer_raw"], coded=True)}]
         messages.append({"role": "user", "content": user_message(
             p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]],
             p.apply(rec["local_note"]) if rec["local_note"] else None,
