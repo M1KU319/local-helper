@@ -877,7 +877,7 @@ def home(tmp_path_factory) -> Path:
 
 
 def hidden_browser(h: Path) -> Path:
-    """假的家目录：里面的 browser-use 换成不露面的 WKWebView，别的程序包用装好的。"""
+    """假的家目录：里面的 browser-use 换成不露面的 WKWebView，别的程序包用装好的。程序叫 local-helper-test：屏幕记录的搬运器按这个名字丢掉它。"""
     mods = h / ".qwen/browser-use/node_modules"
     dist = mods / "@qwen-code/browser-use/dist"
     dist.mkdir(parents=True)
@@ -886,8 +886,19 @@ def hidden_browser(h: Path) -> Path:
     (dist / "coreBundle.js").symlink_to(QWEN / "playwright-core/lib/coreBundle.js")
     (dist.parent / "package.json").write_text('{"type": "module"}')
     shutil.copy(ROOT / "tests/errand_webview/browser-use.mjs", dist / "index.js")
-    subprocess.run(["xcrun", "swiftc", "-O", ROOT / "tests/errand_webview/webview.swift", "-o", dist / "webview"], check=True)
+    subprocess.run(["xcrun", "swiftc", "-O", "-suppress-warnings", ROOT / "tests/errand_webview/webview.swift", "-o", dist / "local-helper-test"], check=True)
     return h
+
+
+def test_the_hidden_view_shows_nothing_to_a_screen_reader(home: Path) -> None:
+    """屏幕记录走系统的辅助功能读窗口：这个程序的名字是它认得、会丢掉的那个，窗口和网页在里面看不到。"""
+    p = subprocess.Popen([home / ".qwen/browser-use/node_modules/@qwen-code/browser-use/dist/local-helper-test"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    for x in ({"id": 1, "load": "data:text/html,<h1>secret</h1><input value=x autofocus>"}, {"id": 2, "ax": True}):
+        p.stdin.write(json.dumps(x) + "\n")
+        p.stdin.flush()
+        got = json.loads(p.stdout.readline())
+    p.stdin.close()
+    assert p.wait(20) == 0 and got["value"] == {"app": "local-helper-test", "sees": []}
 
 
 def test_the_whole_form_in_a_hidden_view(home: Path) -> None:

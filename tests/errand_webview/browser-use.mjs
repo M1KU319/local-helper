@@ -1,4 +1,7 @@
 // 顶替 @qwen-code/browser-use：同样的几个方法，后面是一个不露面的 WKWebView（webview.swift），不碰 Chrome。
+// 编的网页会不会被屏幕记录当成用户看过的：见 webview.swift。
+// ERRAND_STUB 是测试起的一个网址：看、点、打字、列标签页、换标签页以前先去那儿问一声（POST /snapshot、/click、/fill、/tabs.list、/tabs.get），它什么时候回话就什么时候往下走，
+// 回的 JSON 说要怎样：{"error":"…","done":true}（报这个错，点还是点了）、{"tabs":["t1","t2"]}。没设就什么都不等。
 // 快照和找东西用的是 Playwright 自己送进网页的那段脚本（从装好的 playwright-core 里取出来），和真的一样；点和打字是网页里模拟的，不是真鼠标。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,7 +15,7 @@ const READY = `if (!window.__pw) { window.__pw = (() => { const module = {}; ${S
   window.alert = (m) => { window.__box = { type: 'alert', message: m }; }; }`;
 let view, n = 0; const waiting = new Map(), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 function send(o) {
-  view ??= (() => { const p = spawn(HERE + 'webview', { stdio: ['pipe', 'pipe', 'ignore'] });
+  view ??= (() => { const p = spawn(HERE + 'local-helper-test', { stdio: ['pipe', 'pipe', 'ignore'] });
     readline.createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l), [ok, no] = waiting.get(m.id); waiting.delete(m.id); m.error ? no(new Error(m.error)) : ok(m.value); }); return p; })();
   return new Promise((ok, no) => { waiting.set(++n, [ok, no]); view.stdin.write(JSON.stringify({ id: n, ...o }) + '\n'); });
 }
