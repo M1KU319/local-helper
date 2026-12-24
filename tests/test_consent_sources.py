@@ -527,13 +527,15 @@ def test_a_message_goes_by_what_it_was_written_from(lh, env):            # noqa:
 def test_a_message_that_names_a_source_nobody_knows(lh, env):            # noqa: F811
     """出处里有一串这一版不认识：空的不碍事，照发；写着东西的说不清，不发。"""
     c = lh.client()
-    for text, more in (("周二的吉他课别忘了", []), ("青栎公司那边该回信了", ["a1"])):
+
+    def said(text: str, more: list) -> None:
         told(lh, text, set())
         with env.pool.connection() as conn:
             [m] = [m for m in proactive(env, "heartbeat") if m["text"] == text]
             ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(PROACTIVE, m["message_id"], {**m, "seen": {**m["seen"], "elsewhere": more}}, ledger.now_ms())], 1 << 20)
-    env.project()
+    said("周二的吉他课别忘了", [])
     goes_out(asked(lh, env, c, "吉他课"), PROACTIVE, "吉他课")
+    said("青栎公司那边该回信了", ["a1"])
     kept_back(asked(lh, env, c, "青栎公司"), PROACTIVE, "该回信了")
 
 
