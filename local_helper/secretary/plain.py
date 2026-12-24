@@ -862,6 +862,8 @@ def disown(text: str, line: str, others: list[str], base: date, elsewhere: list[
         return re.sub(r"[\W_]+", "", y), bool(mine)
     for c in cs:
         x = _HM.sub("", c.text)
+        if any(not _stands(x[:m.start()]) for m in re.finditer("错了", x)):          # 「车停错了」：那件事办错了，不是记错了
+            return "ask", x
         tag = _TAG.search(x)[0]
         y = _ALLOWED.sub("请请", x[:len(x) - len(tag)])
         if _HELP.search(y) and (m := _POLITE.search(y)):
@@ -891,6 +893,11 @@ def disown(text: str, line: str, others: list[str], base: date, elsewhere: list[
     if not rest_:
         return "drop", ""
     return "drop" if not said and not any(_INSTEAD.search(x) or phrase.commons(x, line) for x in rest_) else "fix", "，".join(rest_)
+
+
+def _stands(before: str) -> bool:
+    """「错了」前面的字（before）：说、记这样的字，或者「错了」自己站着（「那条错了」「全错了」「错了错了」），说的才是记错了。"""
+    return not before.strip() or before.endswith(("错了", *"说记搞弄写打听讲")) or any(m.end() == len(before) for m in _ENTRY.finditer(before))
 
 
 def _denies(x: str, line: str, dropped: bool) -> bool:

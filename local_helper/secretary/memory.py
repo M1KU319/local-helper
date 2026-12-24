@@ -55,6 +55,7 @@ import threading
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -152,11 +153,14 @@ def _num(mid: str) -> int:
 _MARKS = re.compile(r"[\s，。、；：！？…“”‘’「」『』《》〈〉【】()\[\]\"',.;:!?—·]+")
 
 
+def bare(s: str) -> str:
+    """一句话去掉空白、标点，全角半角算一样。夹在两个数字中间的不去：1.5 和 15、8:30 和 830 不是一样的。"""
+    s = normalize(s)
+    return _MARKS.sub(lambda m: m[0] if s[:m.start()][-1:].isdigit() and s[m.end():][:1].isdigit() else "", s)
+
+
 def alike(a: str, b: str) -> bool:
-    """两句是不是同一句：去掉空白、标点以后一个字不差（全角半角算一样）。夹在两个数字中间的不去：1.5 和 15、8:30 和 830 不是一样的。"""
-    def bare(s: str) -> str:
-        s = normalize(s)
-        return _MARKS.sub(lambda m: m[0] if s[:m.start()][-1:].isdigit() and s[m.end():][:1].isdigit() else "", s)
+    """两句是不是同一句：去掉空白、标点以后一个字不差（bare）。"""
     return bare(a) == bare(b)
 
 
@@ -222,7 +226,8 @@ def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | 
 
 
 def version(e: dict, changes: dict, cause: dict, t: int, more: set[consent.Source] = frozenset()) -> dict:
-    """这一条的下一版。又说了一遍的（changes 里换了 origin 的，或者给了 more：又说的那一处），出处加上这一处，以前的都留着；你改了字的，出处照旧。"""
+    """这一条的下一版。又说了一遍的（changes 里换了 origin 的，或者给了 more：又说的那一处），出处加上这一处，以前的都留着；你改了字的，出处照旧，改成的那句以前有过的（Before）
+    加上那一条的。"""
     p = {k: v for k, v in e.items() if k not in ("id", "kind", "seq", "changed_ms")}
     if changes.get("origin", {}).get("by") == "said":
         more = consent.born(changes["origin"])
@@ -399,15 +404,48 @@ def render(kind: str, entries: list[dict], more: list[str] = (), top: str = "") 
     return (top and top.rstrip("\n") + "\n") + "\n".join(out).rstrip("\n") + "\n"
 
 
-# 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
-# by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
+class Before:
+    """他亲手写下的一句，是不是两个文件里以前有过的哪一条（在用的、去掉的，每一版的字都算）：从一个文件剪到另一个的、去掉以后又写回来的。
+    那句话不是他新想的，出处要跟着走，不然原来那一条不能发，挪一下就能发了。照字认（bare），或者照行尾带着的编号认。改了几个字、又没带编号的认不出，
+    是他新写的。"""
 
-def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int) -> list[dict]:
+    def __init__(self, conn: Connection):
+        self.conn = conn
+
+    @cached_property
+    def now(self) -> dict[str, dict]:
+        return {e["id"]: e for e in heads(self.conn)}
+
+    @cached_property
+    def lines(self) -> dict[str, set[str]]:
+        """收齐了的一句 → 是哪几条。"""
+        out: dict[str, set[str]] = {}
+        for r in self.conn.execute("SELECT DISTINCT ext_id, payload->>'line' AS line FROM records WHERE source_id = %s AND kind = ANY(%s)"
+                                   " AND device_id = %s AND erased_by IS NULL", (SOURCE, list(KINDS), SERVER)):
+            out.setdefault(bare(shown(r["line"])), set()).add(r["ext_id"])
+        return out
+
+    def __call__(self, line: str, mid: str | None = None, but: str | None = None) -> set[consent.Source]:
+        """line 出自哪里：对得上的每一条自己和它的出处；都对不上，是他新写的，没有出处。mid：行尾带着的编号，那一条也算；它有彻底删了的字、
+        这一句又不是还留着的哪一版：说不清。but：正在改的那一条，不算它自己。"""
+        there = set(self.lines.get(bare(shown(line)), ())) - {but}
+        lost = mid is not None and mid not in there and self.conn.execute(
+            "SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NOT NULL UNION ALL"
+            " SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s LIMIT 1", (SOURCE, kind_of(mid), mid) * 2).fetchone() is not None
+        there |= {mid} & self.now.keys()
+        return consent.recalled([self.now[i] for i in there], erase.ledger_top(self.conn)) | ({consent.UNCLEAR} if lost else set())
+
+
+# 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
+# before：这几个字以前是不是别的哪一条（Before），是的，出处接过来。by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
+
+def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int, before: Before) -> list[dict]:
     """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填），节变了、以前不在用的（被换掉、去掉过）
     也写一版。它记下的改了字：一条更正；去掉过、撤销过又写回来：那一下的更正不再算数（撤销时跟着回来的那条不动，它自己也是文件里的
     一行）。什么都没变：不写。"""
-    recs, changes = [], {}
+    recs, changes, more = [], {}, set()
     if line != e["line"]:
+        more = before(line, but=e["id"])
         changes.update(line=line, values=None, rule=None, hush=None, tries=0, origin={"by": "edited"})
         if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, line, by, t)):
             recs.append(c)
@@ -417,7 +455,7 @@ def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dic
         changes.update(status="active", replaced_by=None, removed_by=None)
         recs += [ledger.record(CORRECTION, r["ext_id"], {**r["payload"], "status": "undone", "undone": {**by, "t_ms": t}}, t)
                  for r in corrections.dropping(conn, e["id"])]
-    return recs + ([version(e, changes, by, t)] if changes else [])
+    return recs + ([version(e, changes, by, t, more)] if changes else [])
 
 
 def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
@@ -426,9 +464,9 @@ def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
     return [version(e, {"status": "removed", "removed_by": by["by"]}, by, t), *([c] if c else [])]
 
 
-def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int) -> dict:
-    """你亲手写的新的一条。"""
-    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t)
+def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int, seen: set[consent.Source]) -> dict:
+    """你亲手写的新的一条。seen：这几个字出自哪里（Before）。"""
+    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t, seen=seen)
 
 
 # 读回：和他改的那一版比。文件末尾的版次说他是在哪一版上改的（handfile.py），memory_exports 里有那一版写了哪几条
@@ -492,7 +530,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
       里加的，这一份里本来就没有，不算他删的，push 写回去。
     · 总账里在用、那一版里没有：程序后来加的，他还没见过，不动，下面 push 写出去。
     · 没编号、编号没见过、抄出来的：先照字找，是文件里没有的哪一条（编号删了、改错了；上次读回了没来得及写上编号）就是那一条；和别的行
-      一字不差的不重复记；剩下的是他新写的。
+      一字不差的不重复记；剩下的是他新写的。新写的这几个字，两个文件里以前有过的，出处照接（Before）。
     不知道是哪一版（可能没存完整，可能是开着的旧的一份）：只收他的字，少了的一律不算他删的，push 补回去。哪一行是他写的，照字认：这一条在
     总账里有过这句话的，是旧的，不算他改（不在用的也不回来）；从没有过的才是他改的。没编号的行，是哪一条在用的以前那句的，就是那一条。
     编号有彻底删掉的字的（整条删了，或者删了几版、那一版里也没有它了）：分不清这一行是不是删掉的那句，不收。这句话总账里没有、也不是
@@ -524,7 +562,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
     for n, (_, body, mid) in enumerate(items):                  # 编号对得上，字是新的
         if n not in at.values() and mid in have and mid not in at:
             at[mid] = n
-    recs, state = [], {}
+    recs, state, before = [], {}, Before(conn)
     for mid, n in sorted(at.items(), key=lambda x: x[1]):
         section, body, _ = items[n]
         e, k = have[mid], known(mid)
@@ -534,10 +572,10 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
         mine, moved = _d(body) not in k[0], _d(section) not in k[1]
         if e["status"] == "active":
             line = body if mine and body != now[mid] else e["line"]
-            recs += rewritten(conn, e, line, section if moved else e["section"], by, t)
+            recs += rewritten(conn, e, line, section if moved else e["section"], by, t, before)
             now[mid] = shown(line)
         elif mine:
-            recs += rewritten(conn, e, body if body != shown(e["line"]) else e["line"], section, by, t)
+            recs += rewritten(conn, e, body if body != shown(e["line"]) else e["line"], section, by, t, before)
             now[mid] = body
     for mid in sorted(had.keys() - at.keys(), key=_num):        # 只有知道是哪一版的才走得到这里
         if mid in row["lines"] and mid in now and _d(now[mid]) == had[mid][0]:
@@ -554,7 +592,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
         if mid in have and _d(body) in known(mid)[0]:
             continue                                            # 同一条的旧的一行（新的一份后面贴了旧的一份）
         new_id = ids(kind)
-        recs.append(written(kind, new_id, body, section, by, t))
+        recs.append(written(kind, new_id, body, section, by, t, before(body, mid)))
         state[new_id] = [_d(body), _d(section)]
         same.add(body)
     if row and (state, True) != (_last(row), row["placed"]):    # 这一版的文件读到了什么
@@ -907,7 +945,7 @@ def edit(files: Files, mid: str, line: str | None, by: dict, seen: str) -> dict:
             return mid, dropped(conn, e, by, t)
         if any(o["line"] == line and o["id"] != mid for o in active(conn, (e["kind"],))):
             raise Duplicate(mid)
-        return mid, rewritten(conn, e, line, e["section"], by, t)
+        return mid, rewritten(conn, e, line, e["section"], by, t, Before(conn))
     return _by_hand(files, recs)
 
 
@@ -918,7 +956,7 @@ def add(files: Files, kind: str, line: str, by: dict) -> dict:
         if twin:
             return twin, []
         mid = Ids(conn)(kind)
-        return mid, [written(kind, mid, line, REST if kind == FACT else None, by, t)]
+        return mid, [written(kind, mid, line, REST if kind == FACT else None, by, t, Before(conn)(line))]
     return _by_hand(files, recs)
 
 

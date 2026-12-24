@@ -15,7 +15,7 @@ import pytest
 from conftest import frame, note
 from test_secretary import CHECK, CORRECT, FILL, FOLLOWUP, HUSH, INFERRED, LEARN, LOCAL_ANSWER, MEMO, REMEMBER, uid
 from test_secretary_consent import (answered_by_cloud, card, chat, click, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
-                                    looked_again, memory_heads, name_him, picking, remembered, remind, says, spoken_memo, write)
+                                    looked_again, memory_heads, name_him, picking, remembered, remind, says, spoken_memo, tell, write)
 from test_secretary_erase_late import first_erase
 from test_secretary_memory import fill_from
 from test_secretary_memos import transcribe_all, upload
@@ -1420,3 +1420,145 @@ def test_the_log_says_where_not_what(lh, env, caplog):                   # noqa:
     logged = [r.getMessage() for r in caplog.records]
     assert any("别往外说" in x for x in logged) and any("你办事的时候说到发不发云端" in x for x in logged)
     assert not any("王秀兰" in x or "110101" in x for x in logged)
+
+
+# ───────────── 一行从一个文件挪到另一个文件 ─────────────
+
+LINE = "他在和青栎公司谈跳槽"
+
+
+def in_his_file(lh, env, c, kind: str) -> tuple[str, str, Path, Path]:     # noqa: F811
+    """扣下的那一轮里记下一条（那一句自己没写着别告诉别人）。返回（编号，文件里的那一行，它在的文件，另一个文件）。"""
+    mid = remembered(lh, env, c, LINE, kind, SAID)
+    seen_all(lh, env)
+    c.memory()
+    habits, about = files(lh)
+    here, there = (about, habits) if kind == "fact" else (habits, about)
+    return mid, next(x for x in here.read_text().split("\n") if WORD in x), here, there
+
+
+def still_held(lh, env, c, line: str = LINE) -> dict:                    # noqa: F811
+    """在用的这一句，出处不能发：给不了挑资料的那一步，也不发。"""
+    seen_all(lh, env)
+    [e] = [e for e in memory_heads(env) if e["status"] == "active" and memory.alike(e["line"], line)]
+    p = asked(lh, env, c, facts=[e["id"]])
+    assert WORD not in p["sent"] and WORD not in p["shown_to_it"] and e["id"] in p["memory"]["left"]
+    return e
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["带着编号", "去掉编号"])
+@pytest.mark.parametrize("kind", ["fact", "habit"])
+def test_a_line_cut_into_the_other_file(lh, env, kind, numbered):        # noqa: F811
+    """他把一行从一个文件剪到另一个文件：新的一条还出自原来说它的那一轮，和原来那一条自己。"""
+    c = lh.client()
+    mid, line, here, there = in_his_file(lh, env, c, kind)
+    old = next(e for e in memory_heads(env) if e["id"] == mid)
+    write(lh, here, lambda t: t.replace(line + "\n", ""))
+    write(lh, there, lambda t: t + (line if numbered else line.split(" ^")[0]) + "\n")
+    c.memory()
+    e = still_held(lh, env, c)
+    assert e["id"] != mid and e["origin"] == {"by": "written"} and e["said_in"] is None
+    assert consent.told_in(old) <= consent.told_in(e) and old["seq"] in [x["seq"] for x in e["seen"]["used"]]
+
+
+def test_a_line_that_comes_back_in_the_other_file_much_later(lh, env):   # noqa: F811
+    """先删了那一行，读回了几次，又写过别的，才在另一个文件里写上同一句（标点、空白、全半角不一样）。以前改过的那个写法也认得。"""
+    c = lh.client()
+    mid, line, here, there = in_his_file(lh, env, c, "fact")
+    c.rewrite(mid, "他在和青栎公司谈跳槽，周五给信", LINE)
+    write(lh, here, lambda t: "\n".join(x for x in t.split("\n") if WORD not in x))
+    for n in range(3):
+        c.memory()
+        write(lh, here, lambda t: t + f"- 第 {n} 件别的事\n")
+    c.memory()
+    write(lh, there, lambda t: t + "- 他在和　青栎公司，谈跳槽。\n")
+    c.memory()
+    still_held(lh, env, c)
+
+
+def test_a_line_that_two_old_ones_match(lh, env):                        # noqa: F811
+    """两个文件里都有过这一句（一条出自扣下的那一轮，一条出自平常的一轮）：两条的出处都接。"""
+    c = lh.client()
+    a = remembered(lh, env, c, LINE, "fact", SAID)
+    tell(lh, c, "平常的一句", [item("habit", LINE + "。")])
+    b = next(e["id"] for e in memory_heads(env) if e["kind"] == HABIT)
+    seen_all(lh, env)
+    turns = {e["id"]: consent.told_in(e) for e in memory_heads(env)}
+    for path in files(lh):
+        write(lh, path, lambda t: "\n".join(x for x in t.split("\n") if WORD not in x))
+    c.memory()
+    write(lh, files(lh)[0], lambda t: t + f"- {LINE}\n")
+    c.memory()
+    e = still_held(lh, env, c)
+    assert turns[a] | turns[b] <= consent.told_in(e) and e["id"] not in (a, b)
+
+
+def test_a_line_whose_old_one_was_erased(lh, env):                       # noqa: F811
+    """原来那一条彻底删了，那一行（带着编号）又出现在另一个文件里：说不清出自哪里，不发。"""
+    c = lh.client()
+    mid, line, here, there = in_his_file(lh, env, c, "fact")
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory=mid), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
+    write(lh, there, lambda t: t + line + "\n")
+    c.memory()
+    assert still_held(lh, env, c)["seen"] is None
+
+
+def test_a_line_he_changed_on_the_way(lh, env):                          # noqa: F811
+    """带着另一个文件的编号，改了几个字：还是那一条来的。没带编号、只是像的：他新写的，没有出处。"""
+    c = lh.client()
+    mid, line, here, there = in_his_file(lh, env, c, "fact")
+    write(lh, here, lambda t: t.replace(line + "\n", ""))
+    write(lh, there, lambda t: t + f"- 青栎公司跳槽的事周五给信 ^{mid}\n- 青栎公司换工作的事，周六给信\n")
+    c.memory()
+    still_held(lh, env, c, "青栎公司跳槽的事周五给信")
+    [e] = [e for e in memory_heads(env) if e["line"] == "青栎公司换工作的事，周六给信"]
+    assert consent.told_in(e) == set()
+
+
+@pytest.mark.parametrize("how", ["App 里加一条", "App 里改成这一句", "文件里改成这一句"])
+def test_the_same_words_put_somewhere_else(lh, env, how):                # noqa: F811
+    """同一句话，从 App 那一页加、把别的一条改成它：和文件里加一行一样，出处照接。"""
+    c = lh.client()
+    mid, line, here, there = in_his_file(lh, env, c, "fact")
+    other = c.remember("habit", "回答短一点")["id"]
+    if how == "App 里加一条":
+        c.remember("habit", LINE)
+    elif how == "App 里改成这一句":
+        c.rewrite(other, LINE, "回答短一点")
+    else:
+        write(lh, there, lambda t: t.replace("回答短一点", LINE))
+    write(lh, here, lambda t: t.replace(line + "\n", ""))
+    c.memory()
+    assert still_held(lh, env, c)["kind"] == HABIT
+
+
+def test_an_ordinary_line_moved_is_still_sent(lh, env):                  # noqa: F811
+    """平常的一轮里记下的，挪过去照样发。"""
+    c = lh.client()
+    tell(lh, c, "我每周二上吉他课", [item("fact", "吉他每周二上课")])
+    seen_all(lh, env)
+    c.memory()
+    habits, about = files(lh)
+    line = next(x for x in about.read_text().split("\n") if "吉他" in x)
+    write(lh, about, lambda t: t.replace(line + "\n", ""))
+    write(lh, habits, lambda t: t + line + "\n")
+    c.memory()
+    seen_all(lh, env)
+    [e] = [e for e in memory_heads(env) if e["status"] == "active"]
+    p = asked(lh, env, c, "吉他")
+    assert e["kind"] == HABIT and e["id"] in p["memory"]["habits"] and "吉他每周二上课" in p["sent"]
+
+
+def test_a_corrected_line_keeps_where_the_old_one_was_said(lh, env):     # noqa: F811
+    """记着的一条出自他说过别告诉别人的一轮，他在另一个对话里改正它（那一句没说别告诉别人）：换上的新的一条，出处带着旧的那条的，也不发。"""
+    c = lh.client()
+    mid, *_ = in_his_file(lh, env, c, "fact")
+    old = next(e for e in memory_heads(env) if e["id"] == mid)
+    lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"target": mid, "action": "undo", "what": None, "when": None, "once": False, "reason": None}]}
+    lh.local.answers[REMEMBER] = {"items": [item("fact", "他在和蓝湾公司谈跳槽")]}
+    lh.cloud.answers.append(["好的。"])
+    assert follow(c.send(uid(), uid(), "不对，跳槽谈的是蓝湾公司"))["end"]["type"] == "done"
+    lh.local.correct, lh.cloud.answers = False, []
+    assert next(e for e in memory_heads(env) if e["id"] == mid)["status"] == "replaced"
+    e = still_held(lh, env, c, "他在和蓝湾公司谈跳槽")
+    assert consent.told_in(old) <= consent.told_in(e) and old["seq"] in [x["seq"] for x in e["seen"]["used"]]
