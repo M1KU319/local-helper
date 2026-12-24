@@ -387,6 +387,10 @@ class Entrance:
         self.pair_socket = await pairing.listen(self.pool, s, self.keys)
         self.listen_thread = threading.Thread(target=self.listen, name="secretary-listen", daemon=True)
         self.listen_thread.start()
+        for r in rung:
+            p = r["p"]
+            self.spawn(self.pusher.send("proactive", p["conversation_id"], p["message_id"], "提醒", p["summary"],
+                                        (p["reminder_id"], p["rang_ms"]), r["got"]))
         self.spawn(self.forever("提醒", self.reminders()))
         self.spawn(self.forever("换钥匙", self.rotate_daily()))
         self.spawn(self.forever("心跳", self.heartbeats()))
@@ -1050,24 +1054,26 @@ class Entrance:
     async def do_reminder(self, caller: Caller, reply: Reply, body: dict, receive, rid: str) -> None:
         reason = body.get("reason")
         if set(body) == {"status"} and body["status"] in ("done", "cancelled"):
-            change = {"status": body["status"]}
+            want = {"status": body["status"]}
         elif set(body) == {"status", "reason"} and body["status"] == "cancelled" and _str(reason) \
                 and 0 < len(reason.strip()) <= MAX_REASON:
-            change, reason = {"status": "cancelled"}, reason.strip()
-        elif set(body) == {"due_ms"} and _int(body["due_ms"], 0, 1 << 53):
-            change = {"due_ms": body["due_ms"], "status": "active", "fired_ms": None}
-        elif body == {"skip": "next"}:
-            change = {"skip": "next"}
+            want, reason = {"status": "cancelled"}, reason.strip()
+        elif (set(body) == {"due_ms"} or set(body) == {"skip", "due_ms"} and body["skip"] == "next") and _int(body["due_ms"], 0, 1 << 47):
+            want = body
         else:
             raise Api(400, "bad_request",
                       '四选一：{"status":"done"}、{"status":"cancelled"}（可以带 "reason"：取消的原因）、{"due_ms":毫秒}、'
-                      '{"skip":"next"}（重复的提醒跳过下一次）')
-        await reply.answer(200, {"reminder": await asyncio.to_thread(self._patch, caller.keyid, rid, change, reason)})
+                      '{"skip":"next","due_ms":毫秒}（重复的提醒跳过下一次；due_ms 是界面上看到的那一次）')
+        await reply.answer(200, {"reminder": await asyncio.to_thread(self._patch, caller.keyid, rid, want, reason)})
 
-    def _patch(self, device_id: str, rid: str, change: dict, reason: str | None = None) -> dict:
-        """改提醒。重复的提醒：标完成只标已经到点、还没标完成的那一次（记下 done_ms）；没有这样的一次就什么都不变，
-        原样回（连点两下、在消息和提醒页各点一次都不会跳过下一次）。跳过下一次要明说：{"skip":"next"}，
-        下一次算提前做了（done_ms），due_ms 跳到再下一次。取消是整条取消。推迟和一次性的一样：这一次挪到那个时刻，之后照规则。
+    def _patch(self, device_id: str, rid: str, want: dict, reason: str | None = None) -> dict:
+        """改提醒。同一个请求来两遍、两台设备各点一次，和点一次一样：改了也还是现在这个样子的，什么都不写，原样回。
+          · 标完成：一次性的整条完成；重复的只标已经到点、还没标完成的那一次（记下 done_ms），没有这样的一次就不变。
+          · 取消：整条取消。已经不在等的（取消了、完成了）不变。
+          · 跳过下一次（{"skip":"next","due_ms":界面上看到的那一次}）：现在的下一次就是它才跳，算提前做了（done_ms）；
+            不是它（跳过了、到点了、挪过了）的不变。
+          · 推迟（{"due_ms":…}）：到那时再响。已经挪到这个时刻的不变，响过了也不再响一遍。重复的只影响这一次（retime.postpone）；
+            整条取消了的重复提醒不会因为推迟又回来。
         取消、到点以前改时间：同一个事务里另写一条更正记录（记在入口名下，corrections.py；reason 是取消时写的原因）。"""
         with self.reminder_lock, self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))     # 查“删了没有”到写进去之间删不进来
@@ -1078,16 +1084,17 @@ class Entrance:
             if h is None:
                 raise Api(404, "not_found", "没有这个提醒")
             p, now = h["payload"], ledger.now_ms()
-            c = corrections.of_reminder(conn, p, change, {"by": "app", "device_id": device_id}, reason, now)
-            if change == {"skip": "next"}:
-                if not (p.get("repeat") and p["status"] == "active"):
-                    raise Api(400, "bad_request", "只有还在提醒的重复提醒能跳过下一次")
-                nxt = when.next_time(p["repeat"], p["tz"], _at(p["due_ms"]))
-                change = {"done_ms": now, **({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done"})}
-            elif change == {"status": "done"} and p.get("repeat") and p["status"] == "active":
-                if p["fired_ms"] is None or (p.get("done_ms") or 0) >= p["fired_ms"]:
-                    return ledger.reminder_obj(h)                 # 没有到点了还没标的一次：什么都不变
-                change = {"done_ms": now}
+            if "skip" in want and not p.get("repeat"):
+                raise Api(400, "bad_request", "只有重复的提醒能跳过下一次")
+            here = _at(now).astimezone(when.zone(p["tz"]))
+            change = retime.pressed(p, want, here)
+            if not change:
+                return ledger.reminder_obj(h)
+            c = None
+            if "skip" not in want and not (p.get("repeat") and "due_ms" in want and retime.waiting(p)):     # 响过以后推后那一次：正常用
+                c = corrections.of_reminder(conn, p, change, {"by": "app", "device_id": device_id}, reason, now, **(
+                    {"scope": corrections.ONCE, "after": when.day_time(_at(want["due_ms"]).astimezone(here.tzinfo))}
+                    if "repeat" in change else {}))
             (seq,) = ledger.append(conn, self.ctx.blobs, device_id,
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
             if c:                                    # 更正记录记在入口名下（和别的它写的记录一样）
@@ -1305,36 +1312,43 @@ class Entrance:
         """明说的提醒（origin asked，包括命令行建的）和口述备忘里听出来的（heard）到点就发，不占名额、不受时段限制。
         推断的跟进归心跳。返回下一个到点的毫秒。
         到点 = 时刻到了、这个时刻还没发过（fired_ms 为空或早于 due_ms）。重复的发完推进到现在之后的下一次（停过一阵、
-        错过了几次也只发这一次）；规则用完了（过了截止）就标完成。"""
+        错过了几次也只发这一次）；规则用完了（过了截止）就标完成。一条出错：告诉他是哪条，下一分钟再发，别的照常。"""
         self.catch_up()
+        looked = ledger.now_ms()
         with self.pool.connection() as conn:
             due = [r["reminder_id"] for r in conn.execute(
                 "SELECT reminder_id FROM chat_reminders WHERE origin IN ('asked', 'heard') AND status = 'active'"
                 " AND due_ms <= %s"
-                " AND (fired_ms IS NULL OR fired_ms < due_ms) ORDER BY due_ms", (ledger.now_ms(),))]
+                " AND (fired_ms IS NULL OR fired_ms < due_ms) ORDER BY due_ms", (looked,))]
         for rid in due:
-            with self.reminder_lock:
-                with self.pool.connection() as conn:
-                    h, now = ledger.head(conn, REMINDER, rid), ledger.now_ms()
-                if h is None:                            # 刚好被彻底删了
-                    continue
-                p = h["payload"]
-                if p["status"] != "active" or p["due_ms"] > now or (p["fired_ms"] or 0) >= p["due_ms"]:
-                    continue
-                new = {**p, "fired_ms": now}
-                if p.get("repeat"):
-                    nxt = when.next_time(p["repeat"], p["tz"], _at(now))
-                    new.update({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done", "done_by": "repeat_end"})
-                try:
-                    self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}", p["text"], reminder_id=rid,
-                             also=[ledger.record(REMINDER, rid, new, now)])
-                except gateway.Erased:                   # 它的对话刚好被彻底删了
-                    continue
-            log.info("提醒到点：%s", rid)
-        with self.pool.connection() as conn:
+            try:
+                self._fire(rid)
+            except gateway.Erased:                       # 它、它的对话刚好被彻底删了
+                pass
+            except Exception as e:  # noqa: BLE001 —— 一条发不出去：别的照常
+                log.error("提醒 %s 到点，没发成：%s", rid, where(e))
+                self.failed(f"reminder:{rid}", "有一条提醒到点了没发成（程序出错），过一分钟再发。在提醒页里看看哪一条到点了还没响。")
+        with self.pool.connection() as conn:             # 没发成的那条还是到点的：不算它，不然一直空转
             return conn.execute("SELECT min(due_ms) AS m FROM chat_reminders WHERE origin IN ('asked', 'heard')"
-                                " AND status = 'active'"
-                                " AND (fired_ms IS NULL OR fired_ms < due_ms)").fetchone()["m"]
+                                " AND status = 'active' AND due_ms > %s"
+                                " AND (fired_ms IS NULL OR fired_ms < due_ms)", (looked,)).fetchone()["m"]
+
+    def _fire(self, rid: str) -> None:
+        with self.reminder_lock:
+            with self.pool.connection() as conn:
+                h, now = ledger.head(conn, REMINDER, rid), ledger.now_ms()
+            p = h and h["payload"]
+            if not p or p["status"] != "active" or p["due_ms"] > now or (p["fired_ms"] or 0) >= p["due_ms"]:
+                return
+            new = {**p, "fired_ms": now}
+            if p.get("repeat"):
+                nxt = when.next_time(p["repeat"], p["tz"], _at(now))
+                new.update({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done", "done_by": "repeat_end"})
+            planned = when.day_time(_at(p["due_ms"]).astimezone(when.zone(p["tz"])))
+            late = f"（原定 {planned}）" if now - p["due_ms"] >= LATE else ""
+            self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}{late}", f"{p['text']}{late}", reminder_id=rid, rang=now,
+                     also=[ledger.record(REMINDER, rid, new, now)])
+        log.info("提醒到点：%s", rid)
 
     # ───────────── 主动：说一句、出错、心跳 ─────────────
 
@@ -1405,10 +1419,11 @@ class Entrance:
     def say(self, conv: str, reason: str, text: str, summary: str, *, reminder_id: str | None = None,
             extra: dict | None = None, also: list[dict] = (), memo: dict | None = None, errand: int | None = None,
             found: tuple[list[dict] | None, int] | None = None, message_id: str | None = None,
-            read: list[tuple[str, str]] = (), push: bool = True) -> str:
+            read: list[tuple[str, str]] = (), push: bool = True, rang: int | None = None) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
         also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里的摘要；push=False 不推）。
-        返回消息编号（message_id：调用方事先定好的，also 里要引用它时给）。memo、found、read 见 write。"""
+        返回消息编号（message_id：调用方事先定好的，also 里要引用它时给）。memo、errand、found、read 见 write。
+        rang：到点的提醒响的那一刻（提醒的 fired_ms），记在消息上（rang_ms）：推送没送成要接着送（push.py）。"""
         mid, t = message_id or str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
             with self.pool.connection() as conn:     # “秘书”对话被彻底删过也还在：删除只清空内容，不删它这一条
@@ -1416,11 +1431,12 @@ class Entrance:
             recs = [ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t)] if first else []
             self.write([*recs, ledger.record(PROACTIVE, mid, {
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
-                "reminder_id": reminder_id, **(extra or {})}, t), *also], conv=None if conv == INBOX else conv, memo=memo,
-                reminder_id=reminder_id, found=found, read=read)
+                "reminder_id": reminder_id, **({"rang_ms": rang} if rang else {}), **(extra or {})}, t), *also],
+                conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id, found=found, read=read)
         title = "提醒" if reason == "reminder" else "秘书"
         if push:
-            self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send("proactive", conv, mid, title, summary)))
+            self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send(
+                "proactive", conv, mid, title, summary, (reminder_id, rang) if rang else None)))
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 

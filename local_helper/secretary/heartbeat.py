@@ -37,6 +37,7 @@ from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
                memory, outages, rules, when)
+from .push import RING_FOR
 from .when import day_time
 
 log = logging.getLogger("local_helper.secretary")
@@ -312,10 +313,18 @@ class Health:
                 events[f"records:{r['name']}"] = (f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
                                                   "看 errors，日志在 projector.log。")
             for r in conn.execute(
-                    "SELECT DISTINCT ON (ext_id) payload FROM records WHERE source_id = %s AND kind = %s AND t_event >= %s"
-                    " AND erased_by IS NULL ORDER BY ext_id, seq DESC", (SOURCE, PUSH_SENT, since)):   # 删掉的版本内容是空的
+                    "SELECT DISTINCT ON (coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id') s.payload, s.t_event,"
+                    " (m.payload->>'rang_ms')::bigint AS rang FROM records s LEFT JOIN records m ON m.source_id = s.source_id"
+                    "  AND m.kind = %s AND m.ext_id = s.payload->>'message_id' AND m.erased_by IS NULL"
+                    " WHERE s.source_id = %s AND s.kind = %s AND s.t_event >= %s AND s.erased_by IS NULL"      # 删掉的版本内容是空的
+                    " ORDER BY coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id', s.seq DESC",
+                    (PROACTIVE, SOURCE, PUSH_SENT, since - timedelta(seconds=RING_FOR))):
+                # 到点的提醒没送成的半小时里一直在再送：满了半小时才算没送到
+                ended = datetime.fromtimestamp(r["rang"] / 1000 + RING_FOR, now.tzinfo) if r["rang"] else r["t_event"]
+                if not since <= ended <= now:
+                    continue
                 p, st = r["payload"], r["payload"]["status"]
-                if st is None or (400 <= st < 500 and st != 429):
+                if st is None or 400 <= st < 500 and st != 429 or r["rang"] and st != 200:
                     why = f"Apple 回 {st} {p['reason'] or ''}".strip() if st else "连不上 Apple 的推送服务"
                     events["push"] = (f"有一条推送没发到手机（{why}，设备 {p['device_id']}）。用 local-helper secretary "
                                       "devices 看看这台设备，日志在 secretary.log。")

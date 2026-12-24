@@ -138,7 +138,7 @@ def test_app_changes_become_corrections_on_the_decision(lh, env):
     c.reminder(late, due_ms=ledger.ms(now + timedelta(minutes=10)))
     c.reminder(late, status="done")
     every = asked_record(env, "吃药", now + timedelta(hours=2), repeat=when.cli_repeat("daily", now + timedelta(hours=2), None))
-    c.reminder(every, skip="next")
+    c.reminder(every, skip="next", due_ms=ledger.ms(now + timedelta(hours=2)))
     fired = asked_record(env, "伸懒腰", now + timedelta(days=1), fired=now - timedelta(minutes=1),
                          repeat=when.cli_repeat("daily", now - timedelta(minutes=1), None))
     c.reminder(fired, due_ms=ledger.ms(now + timedelta(minutes=10)))
