@@ -693,7 +693,7 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
                 x = phrase.Talk(words(first, old), now.date())
                 lead = phrase.early(first.get("spoken") or first["what"], x, _whose(x, [*group, *rest(first)], first))[0]
             late = {w.kind for w in phrase.words(phrase.norm(first["when"] or first["repeat"] or ""), now.date())} & set("BWXZ")
-            unclear.append({**first, **({"when": None, "until": None} if gone else {}), "why": why, "deadline": first["deadline"] or bool(late),
+            unclear.append({**first, **({"when": None, "until": None} if gone else {}), "why": plain.his(why, text, before), "deadline": first["deadline"] or bool(late),
                             "ahead": lead[0][2].said if lead else None,
                             "undated": first.get("undated") or either and not why.one_day, "clear": either, "both": either and why.both, "gone": bool(gone), "doubt": bool(bad) and isinstance(bad[0][1], plain.Doubt), "times": len(group), "said_ms": first.get("said_ms", ledger.ms(now)),
                             "rest": [{**{k: it[k] for k in (*TIMES, "deadline")}, "said_ms": it.get("said_ms", ledger.ms(now))} for it in left]})

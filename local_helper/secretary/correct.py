@@ -296,7 +296,7 @@ def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: d
     others = beside(t, shown)
     if no := plain.change(text, line, ch["action"], now.date(), ch["when"], ch["what"], ch["reason"], others, repeated, also + ([t["was"]] if "was" in t else []),
                          t["kind"] == REMINDER and t["p"]["origin"] == "inferred"):
-        return no if isinstance(no, plain.Doubt) else f"「{no}」这几个字没弄明白"
+        return plain.his(no if isinstance(no, plain.Doubt) else f"「{no}」这几个字没弄明白", text)
     # 「那两条都取消」：摘出来的不是两条，就一条都不动
     many = len({c["target"] for c in found if c["action"] == ch["action"] and (x := shown.get(c["target"])) and (x["kind"] == REMINDER) == (c["action"] != "undo")})
     if said := next((s for s, n in plain.counted(text, ch["action"], [line, *others, ch["what"] or ""], now.date()) if n != many), None):
@@ -584,13 +584,15 @@ class Fix:
             change, scope, after = change_of(p, ch, text, now, clocks, t["then"], self.got.astimezone(now.tzinfo),
                                              rec["found"], beside(t, shown))
         except retime.Past as e:
-            self._ask(rec, ch, str(e), f"「{p['text']}」没动：他这句话是 {day_time(now)} 说的，{e}。请告诉他，问他还要不要改。")
+            why = plain.his(str(e), text)
+            self._ask(rec, ch, why, f"「{p['text']}」没动：他这句话是 {day_time(now)} 说的，{why}。请告诉他，问他还要不要改。")
             return
         except retime.Unclear as e:
-            self._ask(rec, ch, str(e), f"「{p['text']}」本来就是这样，没动。" if str(e) in (AS_IS, retime.SAME) else {
-                "reword": f"他要改「{p['text']}」这条提醒的内容，但{e}，没动。请问他改成什么。",
-                "cancel": f"他说「{p['text']}」有的不用提醒，但没认出是哪几次（{e}），没动。请问他是只有哪天的不用，还是以后都不用。",
-                "retime": f"他要把「{p['text']}」改个时间，但没说清改到什么时候（{e}），没动。请问他改到哪天几点"
+            why = plain.his(str(e), text)
+            self._ask(rec, ch, why, f"「{p['text']}」本来就是这样，没动。" if why in (AS_IS, retime.SAME) else {
+                "reword": f"他要改「{p['text']}」这条提醒的内容，但{why}，没动。请问他改成什么。",
+                "cancel": f"他说「{p['text']}」有的不用提醒，但没认出是哪几次（{why}），没动。请问他是只有哪天的不用，还是以后都不用。",
+                "retime": f"他要把「{p['text']}」改个时间，但没说清改到什么时候（{why}），没动。请问他改到哪天几点"
                           + ("，是只这一次还是以后都这样。" if p.get("repeat") else "。")}[ch["action"]])
             return
         with app.reminder_lock:

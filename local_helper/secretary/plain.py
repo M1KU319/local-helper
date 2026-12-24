@@ -16,10 +16,13 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
 from . import phrase
+
+_LETTER = re.compile("[a-zA-Z'’]")
 
 # 比提到没提到以前先去掉的：谁都会说的词、虚字。剩下的一截一截，比两个字两个字一样不一样
 COMMON = re.compile("提醒|跟进|一下|今天|明天|后天|昨天|今晚|明晚|早上|上午|中午|下午|晚上|每天|每周|每月|时候|时间|事情|东西|怎么|什么|多少|"
@@ -146,6 +149,27 @@ def _without(x: str, spans: list[tuple[int, int]]) -> str:
     for a, b in spans:
         out[a:b] = " " * (b - a)
     return "".join(out)
+
+
+def his(why: str, *texts: str) -> str:
+    """why 里引他的英文，照他写的（texts：他的原话）：认字用的那一份没有空格、全是小写（phrase.norm）。只引到半个词的，引整个词。"""
+    raw = [unicodedata.normalize("NFKC", t) for t in texts]
+
+    def written(m: re.Match) -> str:
+        if not re.search("[a-z]", m[0]):
+            return m[0]
+        like = re.compile(r"\s*".join(map(re.escape, m[0])), re.I)
+        t, k = next(((t, k) for t in raw if (k := like.search(t))), (None, None))
+        if k is None:
+            return m[0]
+        a, b = k.span()
+        while a and _LETTER.match(t[a - 1]) and _LETTER.match(t[a]):
+            a -= 1
+        while b < len(t) and _LETTER.match(t[b]) and _LETTER.match(t[b - 1]):
+            b += 1
+        return " " * (a > 0 and t[a - 1].isspace()) + t[a:b] + " " * t[b:b + 1].isspace()
+    said = re.sub("「([^「」]*)」", lambda q: f"「{re.sub('[!-~’]+', written, q[1]).strip()}」", why)
+    return Doubt(said) if isinstance(why, Doubt) else said
 
 
 def _said(x: str) -> str:
