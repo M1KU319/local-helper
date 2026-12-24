@@ -37,11 +37,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
@@ -564,6 +565,13 @@ def _write_diary(conn: Connection, folder: Path, day: date) -> None:
     sync(folder)
 
 
+def _diary_days(folder: Path) -> Iterator[date]:
+    """文件夹里现有的日记是哪几天的。名字不是一个日子的（2026-13-45.md）不是日记，不动它。"""
+    for f in folder.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md"):
+        with suppress(ValueError):
+            yield date.fromisoformat(f.stem)
+
+
 def starts(cur: Cursor, touched: list[tuple[str, datetime]]) -> set[tuple[str, datetime]]:
     """盖住这些 10 分钟的总结，各自起点所在的那 10 分钟。总结在索引里算在起点那一格（docs），一小时的头 10 分钟、一天的零点多半没有帧：
     只重算碰到的那几格，索引重建以后总结就丢了（2026-12-22 正式库里 78 份小时的丢过 25 份，9 份天的丢过 7 份）。"""
@@ -605,7 +613,7 @@ class ScreenSummariesProjector(Projector):
         cur.execute("TRUNCATE screen_summaries")
         cur.execute("DELETE FROM search_docs WHERE kind = ANY(%s)", ([HOUR, DAY],))
         cur.execute("DELETE FROM chunks WHERE kind = ANY(%s)", ([HOUR, DAY],))
-        mark(cur, [date.fromisoformat(f.stem) for f in ctx.diary.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md")])
+        mark(cur, _diary_days(ctx.diary))
 
     def clear(self, cur: Cursor, rec: dict, seqs: list[int]) -> None:
         self._touched.add_versions(cur, seqs)

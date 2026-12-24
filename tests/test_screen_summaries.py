@@ -635,6 +635,20 @@ def test_names_in_memo_hours(env):
     assert "<<<\n23:30 开始录，录了 1 分：\n明天给杭一周打电话\n>>>" in model.prompts[-2]
 
 
+def test_a_file_that_is_no_day_does_not_stop_the_replay(env):
+    """总结的文件夹里有个名字不是日子的文件：清空重算照做，那个文件不动。"""
+    env.ctx.diary.mkdir(exist_ok=True)
+    other = env.ctx.diary / "2026-13-45.md"
+    other.write_text("我自己写的")
+    clock = Clock("2026-12-09T16:05:00")
+    worker(env, FakeModel(clock, loaded=QWEN), clock)              # 有了本地模型，这个投影器才跑
+    env.project()
+    with env.pool.connection() as conn:
+        request_replay(conn, "screen_summaries")
+    env.project()
+    assert progress(env)["last_error"] is None and other.read_text() == "我自己写的"
+
+
 # ───────────── 别的时区 ─────────────
 
 INDIA = 330
