@@ -51,6 +51,7 @@ ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提�
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
+JOTS = "他这次有没有叫助手把什么记下来"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
@@ -74,7 +75,7 @@ def plain_words(prompt: str) -> dict:
 
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
-    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
+    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、他叫助手记的、填 values、认改动、
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
@@ -85,7 +86,7 @@ class FakeLocal:
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, JOTS: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},

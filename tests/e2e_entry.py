@@ -328,6 +328,10 @@ class Local(BaseHTTPRequestHandler):
                    "alert": "快递到了" if tell else ""}
         elif "你在帮一个人记住他亲口告诉你的" in prompt:              # 摘要记住的事（secretary/remember.py）
             ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
+        elif "他这次有没有叫助手把什么记下来" in prompt:             # 明说「记一下……」的，还有哪几件没记（secretary/remember.py）
+            text, done = (x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:3])
+            m = re.search(r"记一下[，：:]?\s*([^。\n]+)", text)
+            ans = {"items": [{"kind": "记下来", "what": m[1]}] if m and done == "（没有）" else []}
         elif "你在帮一个人改你之前替他定的" in prompt:                # 认改动（secretary/correct.py）
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]

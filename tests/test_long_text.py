@@ -92,6 +92,9 @@ def test_a_long_run_of_the_same_is_answered_in_seconds(run):
         "建，一长串在后面": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False, "after": "没有"}], f"明天下午3点提醒我看牙，{long}", NOW),
         "改，一长串在后面": lambda: orders.change("改时间", "看牙", f"看牙改到四点，{long}", "四点"),
         "没说是哪一条": lambda: orders.change("取消", "看牙", f"{long}，那两条都取消，{long}"[:20_000], also=[("取消", "开会", None)]),
+        "记一下，一长串在前面": lambda: plain.copied("车停 B2", f"{long}，记一下车停 B2"),
+        "记一下，记的是一长串": lambda: plain.copied(long, f"记一下{long}"),
+        "记一下，只抄了一个字": lambda: plain.copied(long.strip()[:1] or "记", f"记一下{long}车停 B2"),
         "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True, "after": "没有"}], long, NOW),
         **{do + name: lambda do=do, at=at, name=name: orders.change(do, name, text, at, what="洗牙" if do == "改内容" else None)
            for do, at, name in (("取消", None, "看牙"), ("改时间", "四点", "看牙"), ("改时间", "四点", "吃药"), ("改内容", None, "看牙"), ("撤销", None, "住在曼城"))}}

@@ -4,6 +4,8 @@
                                                要不要记：gateway.PLAN 的 remember（加上 remember.WORDS 兜的）
                                                摘：remember.PROMPT（关于你还是习惯、一句话、要换代号的值、同一件、冲突）
                                                贴进来的“记住：……”“以后都……”：不该记
+                                               记一下：remember.JOT_PROMPT，明说「记一下……」的叫没叫、叫了几件、是哪几个字
+                                                 （话在 tests/remembered.txt 的几张表里）；没叫它记却记了的必须为 0
                                                填值：memory.FILL（你亲手写的行）、memory.FILL_HABITS（习惯里的值）；漏了的必须为 0
                                                挑关于你的事：gateway.PREPARE_FACTS 的 facts（四种问题，每问跑 3 遍）
                                                挑资料：同一次调用的别的产出（埋进去的实体漏列几次、挑出几条资料）
@@ -553,6 +555,46 @@ def run_remember(v: Vision) -> None:
         print("   ", b)
 
 
+def jotted() -> list[tuple[str, str, list[str], list[tuple[str, str]]]]:
+    """tests/remembered.txt 里「记一下」那几张表：（哪张，他说的，已经有了的，该列出来的）。"""
+    out, name = [], ""
+    for line in (Path(__file__).parent.parent / "tests/remembered.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            name = line[3:].split("：")[0]
+        elif line and not line.startswith("#"):
+            text, *more = [x.strip() for x in line.split("｜")]
+            if name == "记一下":
+                out.append((name, text, [], [(remember.KEEP, more[0])]))
+            elif name == "到时候的事":
+                out.append((name, text, [], [(remember.LATER, more[0])]))
+            elif name == "没说清记什么":
+                out.append((name, text, [], [(remember.UNCLEAR, more[0] if more else "")]))
+            elif name == "还剩一件":
+                out.append((name, text, more[0].split("；"), [(remember.KEEP, x) for x in more[1:]]))
+            elif name == "不是叫它记" and re.search(remember.JOT, text):
+                out.append((name, text, [], []))
+    return out
+
+
+def run_jots(v: Vision) -> None:
+    """照入口的做法（remember.Hear._jotted）：摘的那一步什么都没摘出来，只问这一次。没说清的，指着说的是哪几个字不算对错。"""
+    bare = lambda s: re.sub(r"[\W_]", "", s)                                          # noqa: E731
+    n, right, bad, times = {}, {}, [], []
+    for name, text, done, want in jotted():
+        ans, t = ask(v, remember.jot_prompt(text, done), 2048, remember.JOT_SCHEMA)
+        times.append(t)
+        got = remember.check_jots(ans, text)
+        same = [(k, k == remember.UNCLEAR or bare(w)) for k, w in got] == [(k, k == remember.UNCLEAR or bare(w)) for k, w in want]
+        n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + same
+        if not same:
+            how = "没叫却列了" if not want else "漏了" if not got else "没读准是哪几个字" if any(k != remember.UNCLEAR and not w for k, w in got) else "分错、字不对"
+            bad.append(f"{how}｜{text}{'｜已经有：' + '；'.join(done) if done else ''} → {got}（模型给的：{[x['what'] for x in ans['items']]}）")
+    print(f"记一下（{remember.JOT_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + f"；没叫却列了 {sum(b.startswith('没叫') for b in bad)}")
+    print(f"  用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+
+
 def covered(w: str, found: set[str]) -> bool:
     """期望的值 w 换代号时盖得住：找出来的值里落在 w 里的那几段把 w 的字都盖住（空格、标点不算）。"""
     hit = [c in " ，,·-" for c in w]
@@ -1032,7 +1074,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "记一下": run_jots, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 
