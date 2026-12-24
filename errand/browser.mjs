@@ -297,7 +297,7 @@ async function fill(args, now) {
   const g = passed('fill', args), { step } = now, { ref, value } = g.input, i = await still(g, now), loc = at(ref);
   const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   const f = { id: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value, was, read: null, call: g.input, t: 0 };
-  const landed = () => { f.t = Date.now(); state.filled.push(f); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
+  const landed = () => { f.t = Date.now(); state.filled.push(f); save(); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
   if (i.options) {
     if (!i.options.includes(value.trim())) throw new Error(`没有「${value}」这一项。有这些：${i.options.slice(0, 60).join('、')}${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
     await touch(now, () => loc.selectOption({ label: value.trim() }), landed);

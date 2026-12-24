@@ -1086,16 +1086,26 @@ def waiting() -> list[dict]:
 
 def begun(g: dict) -> bool:
     """这一次放行，浏览器工具已经用掉、动手了（used.jsonl）。"""
-    return any(x["pass"] == g["pass"] for x in rows("used.jsonl"))
+    return "pass" in g and any(x["pass"] == g["pass"] for x in rows("used.jsonl"))
+
+
+def half(g: dict) -> dict | None:
+    """动手以后断了的一次：做成没有不知道的，总账那一条要添的几样（late）；要填的格子里还没有落下字的是没做成，None。"""
+    if g["tool"] != "fill":
+        return {"late": True}
+    f = next((x for x in load("state.json").get("filled", []) if x["id"] == g["id"]), None)
+    return f and {"late": True, "value": f["value"], "cell": f["key"]}
 
 
 def refused(answer: str | None = None) -> None:
-    """他说下一句（answer）、或者结束时，还没做的就是他没点头的：记总账，这一件从此可以再问。点了头、做到一半断了的，做成没有不知道。"""
-    for g in waiting():
+    """他说下一句（answer）、或者结束时，还没做的：问了没点头的，记他没点头，这一件从此可以再问；动手以后断了的见 half。"""
+    did = {r["id"] for r in rows("after.jsonl")}
+    for g in [g for g in rows("gate.jsonl") if g["id"] not in did and (g["decision"] == "ask" or begun(g))]:
         cut = begun(g)
-        add("after.jsonl", {"id": g["id"]} | ({} if cut else {"refused": True}))
+        late, error = cut and half(g), "做到一半断了"
+        add("after.jsonl", {"id": g["id"]} | ({} if late else {"failed": error} if cut else {"refused": True}))
         if g["tool"] != "ask_expert":
-            step(g, "done", late=True) if cut and g["tool"] != "fill" else step(g, "failed", error="做到一半断了") if cut else step(g, "refused", answer=answer)
+            step(g, "done", **late) if late else step(g, "failed", error=error) if cut else step(g, "refused", answer=answer)
     unanswered(answer)
 
 
@@ -1205,10 +1215,10 @@ def main(d: dict) -> None:
             after(d)
         case "PostToolUseFailure":                             # 放行了、没做成；不算他没点头
             g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None)
-            cut = g and g["tool"] != "fill" and d.get("is_interrupt") and begun(g)               # 动手以后他按了停：点上没有不知道，不能记成没做
-            add("after.jsonl", {"id": d["tool_use_id"]} | ({} if cut else {"failed": d["error"]}))
+            late = g and d.get("is_interrupt") and begun(g) and half(g)                          # 动手以后他按了停
+            add("after.jsonl", {"id": d["tool_use_id"]} | ({} if late else {"failed": d["error"]}))
             if g:
-                step(g, "done", late=True) if cut else step(g, "failed", error=d["error"])
+                step(g, "done", **late) if late else step(g, "failed", error=d["error"])
                 sent()
         case "Stop":                                           # 他看到的最后一段话由程序写：模型自己说办完了不算
             (RUN / "asked.txt").unlink(missing_ok=True)

@@ -32,11 +32,12 @@ def name(p: dict) -> str:
 
 def did(p: dict) -> str:
     """打开、填、点的这一下，一句。"""
+    half = "（做成没有不知道）" * bool(p.get("late"))
     if p["do"] == "open":
-        return f"打开 {p['url']}"
+        return f"打开 {p['url']}{half}"
     if p["do"] == "click":
-        return f"按「{p['on']}」" if p["on"] else "按那个没写字的按钮"
-    return {"勾上": f"勾上「{name(p)}」", "不勾": f"不勾「{name(p)}」"}.get(p["value"], f"「{name(p)}」填「{p['value']}」")
+        return (f"按「{p['on']}」" if p["on"] else "按那个没写字的按钮") + half
+    return {"勾上": f"勾上「{name(p)}」", "不勾": f"不勾「{name(p)}」"}.get(p["value"], f"「{name(p)}」填「{p['value']}」") + half
 
 
 def basis(p: dict) -> str:
