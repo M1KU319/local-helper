@@ -36,10 +36,10 @@ const hook = async (event, more) => {
 };
 async function pre(tool, args) { const id = `t${++n}`, g = await hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '', given: g.updatedInput ?? args }; }      // given：带上了号的参数
 async function run(tool, args, id) {
-  const r = await mcp.callTool({ name: tool, arguments: args }), text = r.content[0].text;
-  if (!r.isError) { filled += tool === 'fill'; if (/^网址：|的页面/.test(text)) page = text; await hook('PostToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, tool_response: { llmContent: [{ text }] } }); }
+  const r = await mcp.callTool({ name: tool, arguments: args }), text = r.content[0].text, failed = Boolean(r.isError) || text.startsWith('没做：');
+  if (!r.isError) { filled += tool === 'fill' && !failed; if (/^网址：|的页面/.test(text)) page = text; await hook('PostToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, tool_response: { llmContent: [{ text }] } }); }
   else await hook('PostToolUseFailure', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, error: text });
-  return { failed: Boolean(r.isError), text };
+  return { failed, text };
 }
 // 关卡该说什么（want），说对了、又不是拦下的，就真做
 async function step(what, tool, args, want = 'allow', more) {
@@ -61,7 +61,8 @@ console.log('第一页');
 await step('打开表单', 'open', { url: URL0 }, 'allow', /一、基本信息/);
 ok('249 项的下拉没把快照占满', /共 250 项/.test(page) && !page.includes('第 200 国'), page);
 ok('没写标签的格子认出是母亲姓名', /这一格：母亲姓名/.test(page), page);
-await step('点开新窗口的链接：跟过去', 'click', { ref: ref(/link "办理须知/) }, 'allow', /^做了：去了「办理须知」指的网址[^]*回到申请表/); await step('open 原来的网址：回来', 'open', { url: URL0 }, 'allow', /一、基本信息/);
+await step('点开新窗口的链接：跟过去', 'click', { ref: ref(/link "办理须知/) }, 'allow', /^做了：去了「办理须知」指的网址[^]*回到申请表/);
+await step('滚着才出来的条目：滚到最下面，只给多出来的', 'scroll', { to: 'bottom', ref: ref(/第 20 条/) }, 'allow', /^网址：[^]*〔滚到了最下面[^]*第 21 条/); await step('open 原来的网址：回来', 'open', { url: URL0 }, 'allow', /一、基本信息/);
 await step('去没提过的网站的链接：直接去', 'click', { ref: ref(/link "合作旅行社/) }, 'allow', /旅行社/);
 await step('回到表单', 'open', { url: URL0 });
 await fill(/textbox "姓/, 'ZHANG', 'about_me', 'f1', 'allow', /^做了：「姓（拼音）」现在是「ZHANG」/); await fill(/textbox "名/, 'MINGYUAN', 'about_me', 'f1');
@@ -71,6 +72,7 @@ await fill(/这一格：母亲姓名/, '李秀英', 'guess', '没写，挑了个
 await step('「下一步」：翻到第二页', 'click', { ref: ref(/button "下一步"/) }, 'allow', /^做了：点了「下一步」，网页变了。[^]*二、行程/);
 
 console.log('第二页');
+await step('没有按钮的搜索框：按 Enter', 'press', { ref: ref(/textbox "找酒店/), key: 'Enter' }, 'allow', /^做了：在「找酒店」里按了 Enter，网页变了。[^]*找到 3 家：伦敦/);
 await step('展开常见问题', 'click', { ref: ref(/button "常见问题"/) }, 'allow', /周末不办理/);
 await fill(/入境目的/, '旅游', 'said', '旅游签证'); await fill(/计划入境日期/, '2027-03-01', 'said', '我 2027-03-01 出发');
 await fill(/手机号码/, '+8613800138000', 'about_me', 'f7、h1'); await fill(/radio "有"/, '有', 'about_me', 'f8');
@@ -95,6 +97,8 @@ console.log('\n—— 弹框里给他看的 ——\n' + asked.why + '\n');
 await step('网页弹出一个框', 'click', { ref: ref(/打印回执/) }, 'allow', /^做了：点了「打印回执」，网页弹出一个框：「回执已经发到打印机」。/);
 await step('点掉它', 'answer', { ok: true }, 'allow', /^做了：点掉了它/);
 await step('跑一条命令', 'run', { command: 'echo 你好; exit 2', why: '试一下' }, 'allow', /^做了：跑完了，退出码 2。输出：\n你好/);
+await step('一时跑不完的命令：先回来', 'run', { command: 'echo 开始; sleep 3; echo 结束', why: '试一下', wait: 1 }, 'allow', /^不知道：还在跑（第 2 条/);
+await step('再看它后来打了什么', 'output', { n: 2, wait: 10 }, 'allow', /：跑完了，退出码 0。从上次以后的输出：\n结束/);
 
 const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23', nation: '中国', passport: 'EA1234567', expiry: '2031-05-08', mother: '王芳', purpose: '旅游', entry: '2027-03-01', days: '14', phone: '+8613800138000', allergy: '有', job: '工程师', remark: '', city: '上海', agree: 'on', photo: '照片.png' };
 for (const [k, v] of Object.entries(WANT)) if (form.got[k] !== v) ok(`网站收到的 ${k}`, false, `${form.got[k]}，该是 ${v}`);

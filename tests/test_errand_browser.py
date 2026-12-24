@@ -121,19 +121,21 @@ class Tool:
         self.write({"method": "notifications/cancelled", "params": {"requestId": id, "reason": "停"}})
 
     def got(self) -> tuple[int, bool, str]:
+        """（哪一次，做成没有，回的话）：说得清的失败是平常的回话，头一个词写着；标成报错的只有程序自己崩了的。"""
         m = json.loads(self.p.stdout.readline())
         text = m["result"]["content"][0]["text"]
+        assert not m["result"].get("isError"), text
         if re.search("(?m)^网址：", text):
             self.shown = text
-        return m["id"], bool(m["result"].get("isError")), text
+        return m["id"], text.startswith("没做："), text
 
     def call(self, tool: str, args: dict) -> tuple[bool, str]:
         self.send(50, tool, args)
         return self.got()[1:]
 
     def do(self, tool: str, args: dict | None = None, **row) -> tuple[bool, str]:
-        """一次调用：（报错没有，回的话）。look、find 不用号。"""
-        return self.call(tool, args or {} if tool in ("look", "find") else self.gate(tool, args or {}, **row))
+        """一次调用：（没做成没有，回的话）。只是看的不用号。"""
+        return self.call(tool, args or {} if tool in ("look", "scroll", "find", "output") else self.gate(tool, args or {}, **row))
 
     def ref(self, what: str) -> str:
         """这一行里写着 what 的那个东西的 ref。"""
@@ -370,7 +372,7 @@ def test_an_old_number(hands: Tool) -> None:
 # ───────────── 说钱的句子 ─────────────
 
 MONEY = [      # 网页上的一段、记下来的几句
-    ("<p>票价 500 元，可以退</p><p>地址：长寿路 17 号</p>", ["票价 500 元，可以退"]), ("<p>Total: <b>£120.50</b></p>", ["Total: £120.50"]), ("<p>总价</p><p>¥1,280</p>", ["总价 ¥1,280"]),
+    ("<p>票价 500 元，可以退</p><p>地址：长寿路 17 号</p>", ["票价 500 元，可以退"]), ("<p>Total: <b>£120.50</b></p>", ["Total: £120.50"]), ("<p><span>Pay</span> <b>GBP 45</b></p>", ["Pay GBP 45"]), ("<p>总价</p><p>¥1,280</p>", ["总价 ¥1,280"]),
     ("<table><tr><td>房费</td><td>880 元</td></tr><tr><td>早餐</td><td>包含</td></tr></table>", ["房费 880 元"]), ("<p>本票不退不改。请提前到场。</p>", ["本票不退不改。"]), ("<p>到期自动续费，可随时取消。</p>", ["到期自动续费，可随时取消。"]),
     ("<p>This booking is non-refundable. Breakfast is included.</p>", ["This booking is non-refundable."]), ("<p>Your card will be charged today.</p>", ["Your card will be charged today."]), ("<p>You cannot cancel after booking.</p>", ["You cannot cancel after booking."]),
     ("<p>订金 USD 50，取消不予退还</p>", ["订金 USD 50，取消不予退还"]), ("<p>还剩 09:41，超时自动取消，应付 60 元</p>", ["还剩 …，超时自动取消，应付 60 元"]), ("<p>Pay £20 within 9 min 41 sec</p>", ["Pay £20 within …"]), ("<p>30 分钟内可以免费取消，之后收 50 元</p>", ["30 分钟内可以免费取消，之后收 50 元"]),
@@ -652,7 +654,7 @@ def test_a_box_in_the_middle_of_a_fill(tool: Tool) -> None:
     """填到一半网页弹了框：填的那一格算动过，说不知道，先点框。"""
     visit(tool, "<h1>报名</h1><label>年龄 <input oninput=\"alert('年龄要满 18')\"></label>")
     bad, text = tool.fill('textbox "年龄', "17")
-    assert bad and text.startswith("不知道：") and "年龄要满 18" in text and "answer" in text and tool.marks() == {"t", "hand"}, text
+    assert text.startswith("不知道：") and "年龄要满 18" in text and "answer" in text and tool.marks() == {"t", "hand"}, text
     bad, text = tool.do("answer", {"ok": True})
     while "网页弹出一个框" in text:                                    # 每动一次弹一次
         bad, text = tool.do("answer", {"ok": True})
@@ -689,7 +691,7 @@ def test_a_file_goes_up(tool: Tool, tmp_path: Path) -> None:
         assert (did["path"], did["bytes"], len(did["sha256"])) == (str(f), 1000, 64)
     n = len(tool.rows("did.jsonl"))
     bad, text = tool.do("upload", {"ref": tool.ref('button "别的'), "path": str(f)})
-    assert bad and text.startswith("不知道：") and "文件没有传" in text and len(tool.rows("did.jsonl")) == n
+    assert text.startswith("不知道：") and "文件没有传" in text and len(tool.rows("did.jsonl")) == n
     for path in (str(tmp_path / "没有.pdf"), "护照.pdf", str(tmp_path)):
         bad, text = tool.do("upload", {"ref": tool.ref("护照页.*用 upload"), "path": path})
         assert bad and text.startswith("没做：没有这个文件") and tool.marks() == {"t"}, text
