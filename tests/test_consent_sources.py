@@ -554,6 +554,24 @@ def test_a_reminder_made_on_the_command_line(lh, env, more, held):       # noqa:
     kept_back(asked(lh, env, c, "吉他课"), REMINDER, "吉他课")
 
 
+def test_a_reminder_reworded_before_the_index_caught_up(lh, env, monkeypatch):       # noqa: F811
+    """提醒在能发的对话里建，在另一个对话里改了内容、说了别告诉别人，检索还没跟上：查到的那一行是旧的，给出去的是新的字，出处也照新的，不发。"""
+    c = lh.client()
+    remind(lh, ("去邮局那边", "明天早上8点"))
+    chat(lh, c, uid(), "明天早上8点提醒我去邮局那边", cloud=["好。"])
+    remind(lh)
+    goes_out(asked(lh, env, c, "邮局"), REMINDER, "去邮局那边")
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{"target": "r1", "action": "reword", "when": None, "what": "去邮局那边和青栎公司谈跳槽", "once": False, "reason": None}]}
+    chat(lh, c, uid(), "去邮局那边那条改成去邮局那边和青栎公司谈跳槽，别告诉别人")
+    lh.local.correct = False
+    assert WORD in head_of(env, "邮局")["text"]
+    monkeypatch.setattr(env, "project", lambda: None)
+    p = asked(lh, env, c, "邮局")
+    old = env.scalar("SELECT min(seq) FROM records WHERE kind = %s", REMINDER)
+    assert WORD in p["local_materials"] and WORD not in p["sent"] and [x["n"] for x in p["found"] if x["seq"] == old][0] in p["withheld"]
+
+
 REASONS = [("我要去青栎公司上班了", False), ("我要去青栎公司上班了，这事别告诉别人", True), ("我要去青栎公司上班了，这事只有天知地知", True)]
 
 

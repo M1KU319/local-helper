@@ -338,9 +338,14 @@ def told_in(e: dict) -> set[Source]:
 
 def reminded_in(conn: Connection, ids: list[str]) -> dict[str, set[Source]]:
     """几条提醒现在的样子各出自哪里：建的时候写的 seen，在对话里改过它的每一轮都加在里面（correct.py）。没写的、彻底删了的，说不清。"""
+    return _latest(conn, REMINDER, ids)
+
+
+def _latest(conn: Connection, kind: str, ids: list[str]) -> dict[str, set[Source]]:
+    """几条提醒、秘书说的话（kind），最后一版的 seen。以后的版本只往里加、不减：照它算，以前哪一版的字都管得住。"""
     out: dict[str, set[Source]] = {i: {UNCLEAR} for i in ids}
     for r in conn.execute("SELECT DISTINCT ON (ext_id) ext_id, payload->'seen' AS seen FROM records WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s)"
-                          " AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC", (SOURCE, REMINDER, ids)).fetchall():
+                          " AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC", (SOURCE, kind, ids)).fetchall():
         out[r["ext_id"]] = unpack(r["seen"])
     return out
 
@@ -369,13 +374,14 @@ def at(x: dict) -> tuple[str, int | None, str]:
 
 def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
     """查到的资料（网关的 found）各出自哪里：
-      · 他对秘书说的话：那一轮。提醒、秘书说的话：它的 seen；没写的说不清
+      · 他对秘书说的话：那一轮。提醒、秘书说的话：它的 seen，没写的说不清。照编号取最后一版（_latest）：检索慢一步，查到的那一行还是旧的，给出去的提醒已经是新的字
       · 办的事那一篇：那件事，和里面引着的记住的事（_quoted）。备忘和它的转写：那条备忘
       · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口的，说不清。两样都照总账数（_heard_in）
       · 秘书自己的窗口（own_window）：说不清，上面有他说过的话，认不出是哪一句
       · 别的（邮件、网页、日历、别的 App）没有出处：里面有没有他的私事，发以前照样认"""
     rows = {r["seq"]: r for r in conn.execute("SELECT seq, source_id, kind, ext_id, payload FROM records WHERE seq = ANY(%s) AND erased_by IS NULL",
                                               ([x["seq"] for x in found if x["seq"] is not None],))}
+    said = {k: _latest(conn, k, [r["ext_id"] for r in rows.values() if r["source_id"] == SOURCE and r["kind"] == k]) for k in (REMINDER, PROACTIVE)}
 
     def one(x: dict) -> set[Source]:
         if x["kind"] in erase.SUMMARY_SPAN:
@@ -385,7 +391,7 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
             return {LOST}
         p = r["payload"]
         if r["source_id"] in (SOURCE, GW_SOURCE):
-            return ({(p["conversation_id"], p["turn"])} if r["kind"] == MESSAGE else unpack(p.get("seen")) if r["kind"] in (PROACTIVE, REMINDER) else {UNCLEAR})
+            return {(p["conversation_id"], p["turn"])} if r["kind"] == MESSAGE else said[r["kind"]][r["ext_id"]] if r["kind"] in said else {UNCLEAR}
         if r["source_id"] == errand.SOURCE:
             return {Errand(errand.id_of(r["ext_id"])), *_quoted(conn, errand.id_of(r["ext_id"]))}
         if r["kind"] == VOICE_MEMO:
