@@ -32,7 +32,7 @@ SAID = f"帮我把 https://{SITE}/apply 这张旅游签证申请表填好，我 
 
 
 class Inbox(BaseHTTPRequestHandler):
-    """假的收件接口：照真的规矩查每一批（ingest.parse_batch），收得下的记录攒在 got 里。down 时回 503；bad 时每一批都说写得不对；
+    """假的收件接口：照真的规矩查每一批（ingest.parse_batch），收得下的记录攒在 got 里。down 时回 503（取记着的事也是）；bad 时每一批都说写得不对；
     erased 时一条都不留（他彻底删了这件事）。关卡来取记着的事（名字和类型）时给 facts。go 给了的：收到了先报一声（arrived），等它放行才回。"""
     got: list[dict] = []
     facts: list[dict] = []
@@ -42,7 +42,7 @@ class Inbox(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         assert self.path == "/v1/memory/facts?values=true" and self.headers["Authorization"] == "Bearer fake-read"
         out = json.dumps({"facts": Inbox.facts}).encode()
-        self.send_response(200)
+        self.send_response(503 if Inbox.down else 200)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -608,6 +608,8 @@ def gate(tmp_path: Path, monkeypatch):
             gate.add("said.jsonl", {"t_ms": 2, "turn": 0, "text": loose, "typed": "", "loose": True})
         (tmp_path / "sent.json").unlink(missing_ok=True)
         gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
+        if not (tmp_path / "marks.json").exists():
+            (tmp_path / "marks.json").write_text(json.dumps({"单位名": [], "住址": []}))
         base = Run.item("e1", "button", "")
         (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": page, "items": {"e1": base | item}, "seen": {}, "filled": [], "look": 1, "at": 1}))
         gate.before({"tool_name": f"mcp__errand__{tool}", "tool_input": args, "tool_use_id": "t", "prompt_id": "s#0", "session_id": "s"})
@@ -1129,6 +1131,67 @@ def test_what_cannot_be_recorded_is_not_done(run: Run) -> None:
     subprocess.run([sys.executable, "gate.py", "over"], cwd=ERRAND, env=run.env, check=True)                     # 下次 ./do 起来时再送
     assert [(r["ext_id"].split("/")[-1], r["payload"].get("state")) for r in Inbox.got[n:]] == [("t1", "doing"), ("t1", "denied"), ("s2", None), ("verdict", None), (run.d.name, "over")]
     assert not run.d.exists()
+
+
+def test_words_the_ledger_could_not_take_reach_it_later(run: Run) -> None:
+    """总账记不进去时他说的：记下了，不叫他再说一遍；下一次他说话，连着那几句一起给模型看，只给一次；总账里一句只有一条。"""
+    says = lambda text, n, **more: run.hook("UserPromptSubmit", prompt=text, prompt_id=f"s########{n}", **more)      # noqa: E731
+    Inbox.down = True
+    for n, text in ((1, "我住在青岛"), (2, "接着办")):
+        got = says(text, n, submitted_prompt=text)
+        assert got["decision"] == "block" and "记下了，还没送进总账" in got["reason"] and "「接着办」" in got["reason"] and "再说一遍" not in got["reason"] and "503" in got["reason"], got
+    says("先别交", 2)                                                                                 # 插进来的
+    Inbox.down = False
+    seen = says("接着办", 3, submitted_prompt="接着办")["hookSpecificOutput"]["additionalContext"]
+    assert [x in seen for x in ("「我住在青岛」", "「接着办」", "「先别交」（", "不当依据")] == [True] * 4
+    assert says("好", 4, submitted_prompt="好") == {}
+    assert [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"][1:] == ["我住在青岛", "接着办", "先别交", "接着办", "好"]
+    run.put("e1", T, "城市")
+    assert run.pre("fill", {"ref": "e1", "value": "青岛", "basis": "said", "source": "我住在青岛"})[0] == "allow"
+    Inbox.erased = True
+    assert "彻底删除" in (why := says("接着办", 5, submitted_prompt="接着办")["reason"]) and "记下了" not in why
+
+
+def test_what_is_known_waits_for_its_marks(run: Run) -> None:
+    """带名字和类型的那一份没取到：查到的事不写下，当不了依据；写下了却没有那一份的，会往外带的几步都拦。"""
+    (run.d / "facts.jsonl").unlink()
+    Inbox.down = True
+    got = json.dumps({"facts": [{"id": "f1", "line": "姓 ZHANG", "created_ms": DAY, "changed_ms": DAY}]})
+    assert run.gate("PostToolUse", tool_name="mcp__local-helper__about_me", tool_input={}, tool_use_id="x", tool_response={"llmContent": [{"text": got}]}).returncode != 0
+    Inbox.down = False
+    run.put("e1", T, "姓").put("e2", T, "昵称")
+    fill = {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"}
+    assert run.pre("fill", fill)[0] == "deny" and not run.rows("facts.jsonl")
+    run.facts()
+    assert run.pre("fill", fill)[0] == "allow"
+    (run.d / "marks.json").unlink()
+    nick, page = {"ref": "e2", "value": "小明", "basis": "guess", "source": "没说"}, {"url": f"https://{SITE}/help?q=1"}
+    for tool, args in (("fill", nick), ("open", page)):
+        say, why = run.pre(tool, args)
+        assert say == "deny" and "about_me" in why, (tool, say, why)
+    run.facts()
+    assert run.pre("fill", nick)[0] == run.pre("open", page)[0] == "allow"
+
+
+def test_a_fill_he_stopped_half_way(run: Run) -> None:
+    """填到一半他按了停：字已经落进格子的，记成做没做成不知道；没落进去的，没做成。钩子来没来都一样。"""
+    run.put("e1", T, "姓").put("e2", T, "名")
+    for n, (landed, told) in enumerate([(True, True), (True, False), (False, True), (False, False)], 1):
+        ref, on = ("e1", "姓") if landed else ("e2", "名")
+        assert run.pre("fill", {"ref": ref, "value": "ZHANG", "basis": "about_me", "source": "f1"})[0] == "allow"
+        with (run.d / "used.jsonl").open("a") as f:
+            f.write(json.dumps({"pass": run.given["pass"], "t": 1}) + "\n")
+        id = f"t{run.n}"
+        if landed:
+            run.state["filled"].append({"id": id, "key": f"基本信息|{on}", "page": "基本信息", "url": run.state["url"], "group": "", "label": on, "value": "ZHANG", "was": "", "read": None, "call": run.given, "t": 1})
+        if told:
+            run.hook("PostToolUseFailure", tool_name="mcp__errand__fill", tool_input=run.given, tool_use_id=id, error="停下了", is_interrupt=True)
+        run.hook("UserPromptSubmit", prompt="看看", submitted_prompt="看看", prompt_id=f"s########{n}")
+        p = last(id)
+        assert (p["state"], p.get("late"), p.get("cell")) == (("done", True, f"基本信息|{on}") if landed else ("failed", None, None)), (landed, told, p)
+    run.hook("SessionEnd", reason="other")
+    from local_helper.projections import errand
+    assert errand.did(last("t1") | {"group": ""}) == "「姓」填「ZHANG」（做成没有不知道）"
 
 
 def test_a_big_paste_counts_as_what_he_gave(run: Run) -> None:
