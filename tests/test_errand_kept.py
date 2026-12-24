@@ -242,7 +242,7 @@ def test_required_and_never_filled(run: Run) -> None:
 
 
 def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
-    """它干活时他插进来的：不算叫清空，不算验证码填好了；他正常说了才算。"""
+    """它干活时他插进来的：不算叫清空，先停下来；他正常说了才算。"""
     run.state["at"] = time.time() * 1000
     run.put("e1", T, "到店说明", required=False).filled("e1", "上海", "guess", "没写")
     empty_one = {"page": "基本信息", "group": "", "role": T, "value": "", "required": True, "secret": "验证码", "look": 1, "since": 1, "label": "验证码"}
@@ -250,9 +250,10 @@ def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
     change(run, "到店说明", value="")
     words = "把到店说明清空，验证码填好了"
     run.hook("UserPromptSubmit", prompt=words, prompt_id="s########1")
+    run.hook("UserPromptSubmit", prompt="接着办", submitted_prompt="接着办", prompt_id="s########2")
     say, why = press(run, "下一步")
-    assert say == "deny" and "「到店说明」原来填的「上海」，现在空着；「验证码」必填，还空着，要用户自己填" in why
-    run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id="s########2")
+    assert say == "deny" and "「到店说明」原来填的「上海」，现在空着" in why
+    run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id="s########3")
     change(run, "到店说明", value="", since=9)                                                     # 又翻走、翻回来
     assert press(run, "下一步")[0] == "allow"
 

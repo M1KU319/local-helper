@@ -598,7 +598,7 @@ def gate(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
     def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "") -> tuple[str, str, dict]:
-        """loose：他后来在它干活时插进来的一句。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。"""
+        """loose：他后来在它干活时插进来的一句，停下来以后他说了「接着办」。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。"""
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
@@ -606,6 +606,7 @@ def gate(tmp_path: Path, monkeypatch):
             gate.add("said.jsonl", {"t_ms": 2, "turn": 1, "text": then, "typed": then, **({"asked": asked} if asked else {})})
         if loose:
             gate.add("said.jsonl", {"t_ms": 2, "turn": 0, "text": loose, "typed": "", "loose": True})
+            gate.add("said.jsonl", {"t_ms": 3, "turn": 2, "text": "接着办", "typed": "接着办"})
         (tmp_path / "sent.json").unlink(missing_ok=True)
         gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         if not (tmp_path / "marks.json").exists():
@@ -1187,31 +1188,88 @@ def test_the_words_after_do_are_his(tmp_path: Path) -> None:
     assert [(r["text"], r["typed"], r.get("loose")) for r in run.rows("said.jsonl")] == [(SAID, SAID, None)]
 
 
-def interject(run: Run, words: str) -> str:
-    """它干活时他插进来一句（按 ↑ 翻历史再发的也这样来）：钩子里没有 submitted_prompt。返回当场告诉模型的话。"""
-    return run.hook("UserPromptSubmit", prompt=words, prompt_id="s########1")["hookSpecificOutput"]["additionalContext"]
+def interject(run: Run, words: str, turn: int = 1) -> str:
+    """它干活时他插进来一句：钩子里没有 submitted_prompt，还是正在跑的那一轮。按 ↑ 翻历史再发的也没有，可是新的一轮。返回当场告诉模型的话。"""
+    return run.hook("UserPromptSubmit", prompt=words, prompt_id=f"s########{turn}")["hookSpecificOutput"]["additionalContext"]
 
 
-def test_words_put_in_while_it_works(run: Run) -> None:
-    """记下来，标明不知道是不是他亲手打的；停、先别交马上算数，别的都要他再说一遍；他没点头的那一件，插进来的话解不开。"""
-    more = interject(run, "先别交。职业是会计，去 https://old.example.org")
-    assert "没当依据" in more and "先别交的，已经算数" in more and "请他再说一遍" in more
-    assert run.rows("said.jsonl")[1] | {"t_ms": 0} == {"t_ms": 0, "turn": 1, "text": "先别交。职业是会计，去 https://old.example.org", "typed": "", "loose": True}
-    assert (last("s2")["said"], last("s2")["typed"], last("s2")["loose"]) == ("先别交。职业是会计，去 https://old.example.org", "", True) and "loose" not in last("s1")
+def says(run: Run, words: str, turn: int) -> None:
+    run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id=f"s########{turn}")
 
-    say, why = run.put("e1", "button", "提交申请", form=POST).pre("click", {"ref": "e1"})
-    assert say == "deny" and "先别交" in why
-    say, why = run.put("e2", T, "职业").pre("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": "职业是会计"})
-    assert say == "deny" and "中途插进来" in why and "再说一遍" in why
-    interject(run, "交吧")
-    assert run.pre("click", {"ref": "e1"})[0] == "deny"                                             # 只能按住，放不开
 
+@pytest.mark.parametrize("words", ["先别交。职业是会计，去 https://old.example.org", "交吧", "接着办", "住址换成新的", "哈哈", "停"])
+def test_words_put_in_while_it_works(run: Run, words: str) -> None:
+    """插进来的一句，不管写的是什么：从那时起除了看什么都不做，到他下一次在提示符那里发话为止。它一直不当依据、什么都放不开。"""
+    says(run, "先别交", 1)
+    run.put("e1", "button", "提交申请", form=POST).put("e2", T, "职业").put("e3", "button", "下一步", form=POST).put("e4", "button", "返回")
+    steps = [("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": "先别交"}), ("click", {"ref": "e1"}), ("click", {"ref": "e3"}), ("click", {"ref": "e4"}), ("open", {"url": f"https://{SITE}/"}), ("ask_expert", {"question": "x"})]
+    assert run.pre("click", {"ref": "e4"}) == ("allow", "")
+    more = interject(run, words)
+    assert "现在就停下来" in more and "请他在提示符那里再说一遍" in more and "不当依据" in more
+    assert run.rows("said.jsonl")[-1] | {"t_ms": 0} == {"t_ms": 0, "turn": 1, "text": words, "typed": "", "loose": True}
+    assert (last("s3")["said"], last("s3")["typed"], last("s3")["loose"]) == (words, "", True) and "loose" not in last("s2")
+    for tool, args in steps:
+        say, why = run.pre(tool, args)
+        assert say == "deny" and f"插了一句「{words}」" in why and "停下来" in why, (tool, say, why)
+    assert [run.pre(x, {})[0] for x in ("look", "mcp__local-helper__about_me", "mcp__local-helper__my_habits")] == ["allow"] * 3
+    says(run, "接着办", 2)
+    assert run.pre("click", {"ref": "e4"})[0] == "allow" and run.pre("click", {"ref": "e1"})[0] == "deny"             # 先别交还算着
+    if "会计" in words:
+        say, why = run.pre("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": words})
+        assert say == "deny" and "中途插进来" in why and "再说一遍" in why
+    says(run, "交吧", 3)
+    assert run.pre("open", {"url": "https://old.example.org"})[0] == "ask" and run.pre("click", {"ref": "e1"})[0] == "ask"      # 不算点过名
+
+
+def test_words_sent_again_from_history(run: Run) -> None:
+    """按 ↑ 翻历史再发的：是在提示符那里发的，插进来的那一停就解开了；还是不当依据，放不开先别交。发的是「停」，接着停。"""
+    run.put("e1", "button", "提交申请", form=POST).put("e2", T, "职业").put("e4", "button", "返回")
+    says(run, "先别交", 1)
+    interject(run, "等等")
+    assert run.pre("click", {"ref": "e4"})[0] == "deny"
+    more = interject(run, "职业是会计，可以交了", 2)
+    assert "翻历史再发的" in more and "请他亲手再打一遍" in more and "现在就停下来" not in more
+    assert run.pre("click", {"ref": "e4"})[0] == "allow" and run.pre("click", {"ref": "e1"})[0] == "deny"
+    say, why = run.pre("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": "职业是会计"})
+    assert say == "deny" and "再说一遍" in why
+    interject(run, "停", 3)
+    assert run.pre("click", {"ref": "e4"}) == ("deny", "用户说了「停」。除了看，什么都别做：现在就停下来，等他再说话。")
+
+
+@pytest.mark.parametrize("words", ["停", "住手", "先等等", "不办了", "stop it", "hold on", "never mind", "停！别填了"])
+def test_he_says_stop(run: Run, words: str) -> None:
+    """他整句就是叫停的：除了看，什么都不做，到他下一次说话为止；以后要交还得他说「交吧」。"""
+    run.put("e1", "button", "提交申请", form=POST).put("e2", T, "职业").put("e3", "button", "下一步", form=POST).put("e4", "button", "返回")
+    says(run, words, 1)
+    for tool, args in (("fill", {"ref": "e2", "value": "会计", "basis": "guess", "source": "x"}), ("click", {"ref": "e3"}), ("click", {"ref": "e4"}), ("open", {"url": f"https://{SITE}/"})):
+        assert run.pre(tool, args) == ("deny", f"用户说了「{words}」。除了看，什么都别做：现在就停下来，等他再说话。")
+    assert run.pre("look", {})[0] == "allow"
+    says(run, "职业是会计，接着填", 2)
+    assert run.pre("fill", {"ref": "e2", "value": "会计", "basis": "said", "source": "职业是会计"})[0] == "allow" and run.pre("click", {"ref": "e1"})[0] == "deny"
+    says(run, "交吧", 3)
+    assert run.pre("click", {"ref": "e1"})[0] == "ask"
+
+
+def test_what_he_would_not_nod_at_waits_for_his_own_words(run: Run) -> None:
+    """他没点头的那一件，插进来的、翻历史再发的都解不开；他亲手打了才再问。"""
     ask = {"url": "https://old.example.org"}
-    assert run.pre("open", ask)[0] == "ask"                                                         # 不算点过名；他没点头
-    interject(run, "接着办")
+    assert run.pre("open", ask)[0] == "ask"
+    interject(run, "接着办", 1)
+    interject(run, "接着办", 2)
     assert run.pre("open", ask) == ("deny", "这一件刚才问过用户，他没点头。不要再做，停下来问他想怎么改，等他说话。")
-    run.hook("UserPromptSubmit", prompt="交吧", submitted_prompt="交吧", prompt_id="s########2")
-    assert run.pre("open", ask)[0] == "ask" and run.pre("click", {"ref": "e1"})[0] == "ask"
+    says(run, "接着办", 3)
+    assert run.pre("open", ask)[0] == "ask"
+
+
+def test_words_put_in_do_not_stand_for_the_ones_not_heard(run: Run) -> None:
+    """有一句没记下来：插进来的不算他又说了一遍；他在提示符那里再发一次才算。"""
+    run.put("e4", "button", "返回")
+    says(run, "填吧", 1)
+    (run.d / "unheard").touch()
+    interject(run, "接着办")
+    assert (run.d / "unheard").exists() and "没记下来" in run.pre("click", {"ref": "e4"})[1]
+    interject(run, "接着办", 2)
+    assert not (run.d / "unheard").exists() and run.pre("click", {"ref": "e4"})[0] == "allow"
 
 
 NOTE = {"role": T, "label": "备注", "text": "备注"}
