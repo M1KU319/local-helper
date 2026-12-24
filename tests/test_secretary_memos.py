@@ -279,8 +279,9 @@ def test_erasing_a_memo_takes_what_came_from_it(lh, env):
                 "SELECT count(*) FROM memo_screens WHERE record_seq = %s"):
         assert lh.scalar(sql, seq) == 0, sql
     assert env.r.get(f"/v1/records/{seq}").get("transcript") is None
+    # 别的那条备忘找跟进时看过清单，“记下了什么”那句的出处里还有这条的编号：那一句从此不发云端（consent.py「出处」）
     assert lh.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND source_id = 'secretary'"
-                     " AND payload::text LIKE %s", f"%{ext}%") == 0
+                     " AND (payload - 'seen')::text LIKE %s", f"%{ext}%") == 0
     assert lh.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND (kind = 'audit.followup'"
                      " OR payload->>'reason' = 'followup')") == 0
     lh.app.catch_up()

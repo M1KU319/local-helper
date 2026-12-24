@@ -4,9 +4,10 @@
     Apple 只看到 1040 字节的密文和占位字“有新消息”。
   · APNs：每个环境（sandbox / production）一条 HTTP/2 连接一直复用；JWT 用 ES256 签（.p8 钥匙），
     用之前看 iat：超过 50 分钟换新的。Apple 回 403 ExpiredProviderToken / InvalidProviderToken：换一个新的再试一次。
+  · 横幅、锁屏上的那一句每次送以前现定（consent.banner）：出自他说过别往外说的，只写「有一件事要跟你说」。
   · 每发一次（包括重试）记一版 push.sent（ext_id 是 apns-id），发之前（包括重试）再查一次设备和令牌都没吊销、这条消息没被彻底删。
     等 Apple 回的这一会儿删了的：回执照记（发到哪台、回了什么），不带标题、摘要和消息的编号。
-    标题和摘要记成 alert_title、alert_body：叫 title、body 会被检索投影器收进去，和主动消息重复。
+    标题和摘要（真送出去的那一句）记成 alert_title、alert_body：叫 title、body 会被检索投影器收进去，和主动消息重复。
   · Apple 回的错按第 4.4 节的表处理：令牌作废、换 JWT 重试一次、429 过 60 秒再试、5xx 过 15 分钟再试且间隔翻倍、
     过了 apns-expiration 不再试；其他（包括连不上）不重试，记下原因。等着再试的只在内存里（tasks）：等的时候入口停了就不试了，
     心跳看得出最后一次不是 200、又没有人在等着再试，说一句没送到（heartbeat.Health）。
@@ -32,7 +33,7 @@ from ..blobstore import BlobStore
 from ..config import Settings
 from ..ingest import LEDGER_LOCK
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import PROACTIVE, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, wire
+from . import PROACTIVE, PUSH_SENT, REMINDER, SERVER, SOURCE, consent, ledger, wire
 from .keys import Keys
 
 HOSTS = {"sandbox": "https://api.sandbox.push.apple.com", "production": "https://api.push.apple.com"}
@@ -170,9 +171,10 @@ class Pusher:
             "SELECT 1 FROM tombstones WHERE ext_id = %s AND ((source_id = %s AND kind = %s) OR (source_id = %s AND kind = %s))",
             (message_id, SOURCE, PROACTIVE, GW_SOURCE, TURN)).fetchone())
 
-    def _wanted(self, message_id: str) -> bool:
+    def _shown(self, message_id: str, body: str) -> str | None:
+        """这一次送，横幅上写哪一句；这条消息彻底删了：None，不送。"""
         with self.pool.connection() as conn:
-            return not self._erased(conn, message_id)
+            return None if self._erased(conn, message_id) else consent.banner(conn, message_id, body)
 
     def _record(self, apns_id: str, t: dict, k: int, message_id: str, title: str, body: str,
                 status: int | None, reason: str | None) -> None:
@@ -198,12 +200,7 @@ class Pusher:
         if env not in self.apns.keys:
             log.info("没配 %s 的 APNs 钥匙，不推给 %s", env, t["device_id"])
             return
-        key = self.keys.push_key(t["push_k"])
-        plain = wire.push_plaintext(type_, conversation_id, message_id, title, body, ledger.now_ms())
-        enc, ct = wire.seal_push(bytes(t["push_pub"]), key.sk, plain)
-        payload = wire.apns_payload(key.id, enc, ct)
-        if len(payload) > APNS_MAX:
-            raise ValueError(f"推送载荷 {len(payload)} 字节，超过 Apple 的上限 {APNS_MAX}")
+        key, t_ms = self.keys.push_key(t["push_k"]), ledger.now_ms()
         apns_id, expiration = str(uuid.uuid4()), int(time.time()) + 86400
         renew, renewed, backoff = False, False, self.wait_5xx      # renew：这一次发之前换 JWT（403 之后重试的那一次）
         waits, until = iter(RING_WAITS), ring[1] / 1000 + RING_FOR if ring else expiration
@@ -211,16 +208,21 @@ class Pusher:
             if not await asyncio.to_thread(self._alive, t):
                 log.info("推送 %s：设备或令牌已作废，不再发", apns_id)
                 return
-            if not await asyncio.to_thread(self._wanted, message_id):   # 排着队、等着重试的这一阵里，这条消息被彻底删了（erase.py）
+            shown = await asyncio.to_thread(self._shown, message_id, body)
+            if shown is None:                                       # 排着队、等着重试的这一阵里，这条消息被彻底删了（erase.py）
                 log.info("推送 %s：这条消息已经彻底删了，不再发", apns_id)
                 return
             if ring and not await asyncio.to_thread(self.ringing, *ring):
                 log.info("推送 %s：这一次提醒不用再送了", apns_id)
                 return
+            enc, ct = wire.seal_push(bytes(t["push_pub"]), key.sk, wire.push_plaintext(type_, conversation_id, message_id, title, shown, t_ms))
+            payload = wire.apns_payload(key.id, enc, ct)
+            if len(payload) > APNS_MAX:
+                raise ValueError(f"推送载荷 {len(payload)} 字节，超过 Apple 的上限 {APNS_MAX}")
             status, reason = await self.apns.post(env, t["token"], apns_id, expiration, payload, renew=renew,
                                                   collapse=message_id if ring else None)
             renew = False
-            await asyncio.to_thread(self._record, apns_id, t, key.id, message_id, title, body, status, reason)
+            await asyncio.to_thread(self._record, apns_id, t, key.id, message_id, title, shown, status, reason)
             log.info("推送 %s → %s：%s %s", apns_id, t["device_id"], status, reason or "")
             if status == 200:
                 return

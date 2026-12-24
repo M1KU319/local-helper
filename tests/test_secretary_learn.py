@@ -18,7 +18,7 @@ from test_secretary_memory import explain, fact, found, habit, heads, say
 from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
-from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, heartbeat, ledger,
+from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, decisions, followups, heartbeat, ledger,
                                     memory, memos, remember, rules, when)
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer
@@ -54,8 +54,9 @@ def cloud_user(lh) -> str:
 
 
 def head(env, rid: str) -> dict:
+    """这条提醒现在的样子，不带出处（seen，另在 test_consent_sources.py 里查）。"""
     with env.pool.connection() as conn:
-        return ledger.head(conn, REMINDER, rid)["payload"]
+        return {k: v for k, v in ledger.head(conn, REMINDER, rid)["payload"].items() if k != "seen"}
 
 
 def remind(lh, c, conv: str, text: str, what: str, when_said: str | None, deadline: bool = False,
@@ -117,7 +118,7 @@ def asked_record(env, what: str, due: datetime, fired: datetime | None = None, r
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
             "reminder_id": rid, "conversation_id": conv, "text": what, "due_ms": ledger.ms(due), "tz": "Europe/London",
             "status": "active", "fired_ms": fired and ledger.ms(fired), "turn": None, "created_ms": ledger.now_ms() - 60_000,
-            "origin": "asked", "when": None, "how": {}, "repeat": repeat}, ledger.now_ms())], 1 << 20)
+            "origin": "asked", "when": None, "how": {}, "repeat": repeat, "seen": consent.pack(set())}, ledger.now_ms())], 1 << 20)
     return rid
 
 

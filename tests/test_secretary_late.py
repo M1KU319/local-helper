@@ -16,12 +16,14 @@ from test_secretary_proactive import proactive, reminders
 from test_time_phrases import cases, item
 from test_voice import FakeAsr
 
-from local_helper.secretary import MESSAGE, REMINDER, SERVER, asked, correct, ledger, retime, when
+from local_helper.secretary import MESSAGE, REMINDER, SERVER, asked, consent, correct, ledger, retime, when
 from local_helper.secretary.client import follow
 
 LONDON = ZoneInfo("Europe/London")
 NOON = datetime(2026, 12, 9, 12, 0, tzinfo=LONDON)         # 星期三
 HOURS = timedelta(hours=3)
+
+NOWHERE = consent.pack(set())          # 手写的提醒的出处：没有别的来处，能发
 
 
 @pytest.fixture()
@@ -233,7 +235,7 @@ def test_an_occurrence_that_has_passed_is_not_changed_nor_is_the_next_one(lh, en
     rid, due = put(lh, env, "吃药", hours, repeat)
     if hours < 3:                                            # 他说完两小时后响过了
         p = head(env, rid)
-        rung = {**p, "fired_ms": p["due_ms"], "due_ms": ledger.ms(when.next_time(p["repeat"], "Europe/London", due))}
+        rung = {**p, "seen": NOWHERE, "fired_ms": p["due_ms"], "due_ms": ledger.ms(when.next_time(p["repeat"], "Europe/London", due))}
         lh.app.write([ledger.record(REMINDER, rid, rung, p["due_ms"])], since=None)
     was = head(env, rid)
     note = fix(lh, text, ch)
@@ -259,7 +261,7 @@ def test_ringing_while_the_message_is_being_read(lh, env, monkeypatch, repeat, c
 
     def rings(conn, *a):
         nxt = ledger.ms(when.next_time(repeat and p["repeat"], "Europe/London", due)) if repeat else p["due_ms"]
-        lh.app.write([ledger.record(REMINDER, rid, {**p, "due_ms": nxt, "fired_ms": ledger.ms(due)}, ledger.now_ms())], since=None)
+        lh.app.write([ledger.record(REMINDER, rid, {**p, "seen": NOWHERE, "due_ms": nxt, "fired_ms": ledger.ms(due)}, ledger.now_ms())], since=None)
         lh.app.catch_up()
         return real(conn, *a)
     monkeypatch.setattr(correct, "targets", rings)
@@ -277,7 +279,7 @@ def test_later_changes_win_over_words_that_came_late(lh, env):
     rid, due = put(lh, env, "交房租", 48, None)
     p, t = head(env, rid), ledger.now_ms() + 3_600_000
     with env.pool.connection() as conn:
-        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {**p, "due_ms": p["due_ms"] + 3_600_000}, t)], 1 << 20)
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {**p, "seen": NOWHERE, "due_ms": p["due_ms"] + 3_600_000}, t)], 1 << 20)
     was = head(env, rid)
     note = fix(lh, "交房租改到后天晚上八点", {"when": "后天晚上八点"})
     assert head(env, rid) == was and "没动" in note and "现在才收到" in note
@@ -288,7 +290,7 @@ def test_cancelling_a_single_one_that_has_rung_since(lh, env):
     rid, due = put(lh, env, "交房租", 2, None, conv)
     p = head(env, rid)
     with env.pool.connection() as conn:
-        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {**p, "fired_ms": p["due_ms"]}, p["due_ms"])], 1 << 20)
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {**p, "seen": NOWHERE, "fired_ms": p["due_ms"]}, p["due_ms"])], 1 << 20)
     was = head(env, rid)
     note = fix(lh, "交房租那个取消吧", {"action": "cancel"}, conv=conv)
     assert head(env, rid) == was and "已经" in note and "没动" in note and "- 改了" not in note

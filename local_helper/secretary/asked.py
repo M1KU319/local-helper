@@ -48,7 +48,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, AUDIT_CORRECT, REMINDER, SERVER, SOURCE, again, consent, decisions, ledger, memory, phrase, plain, rules, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, REMINDER, again, consent, decisions, ledger, memory, phrase, plain, rules, when
 from .when import day_time
 
 PROMPT_VERSION = "asked-7"            # asked-6：输出前加了引原话用「」（话里带引号时回答常不成 JSON）；asked-7：说完以后又说了什么（after）
@@ -750,9 +750,9 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
     return made, unclear
 
 
-def last_day(conn, conversation: str, turn: int, now: datetime) -> date | str | None:
+def last_day(conn, conversation: str, turn: int, now: datetime) -> tuple[date | str | None, set[consent.Source]]:
     """这个对话里、这一轮以前（往回二十轮），最近一次说的提醒（建了、没说清问了他、说到要改）是哪天的。它自己没说清是哪天（「那天下午三点」）：再往前一次的那天，也没有
-    就是 UNSAID。是重复的、没说过提醒：None。"""
+    就是 UNSAID。是重复的、没说过提醒：None。跟着返回那天出自哪里（说它的那一轮，或者那条提醒的出处）；没有哪一天的，空的。"""
     base, unsaid = now.date(), None
     for n in range(turn - 1, max(turn - 21, 0), -1):
         asked, fixed = (h and h["payload"] for h in (ledger.head(conn, k, f"{conversation}/{n}") for k in (AUDIT_ASKED, AUDIT_CORRECT)))
@@ -762,14 +762,15 @@ def last_day(conn, conversation: str, turn: int, now: datetime) -> date | str | 
             if left[-1].get("undated") or days and not (days[0].kind == "D" and days[0].v[0].options):
                 unsaid = UNSAID
                 continue
-            day = days[0].v[0].options[0] if days and not left[-1]["repeat"] else None
+            day, of = days[0].v[0].options[0] if days and not left[-1]["repeat"] else None, {(conversation, n)}
         elif ids := [x["reminder_id"] for x in asked["made"]] if asked and asked["made"] else fixed and fixed["reminder_ids"]:
             h = ledger.head(conn, REMINDER, ids[-1])
             day = datetime.fromtimestamp(h["payload"]["due_ms"] / 1000, now.tzinfo).date() if h and not h["payload"].get("repeat") else None
+            of = consent.reminded_in(conn, ids[-1:])[ids[-1]]
         else:
             continue
-        return day if day and day > base else unsaid
-    return unsaid
+        return (day, of) if day and day > base else (unsaid, set())
+    return unsaid, set()
 
 
 class Screen:
@@ -782,7 +783,7 @@ class Screen:
         self.message_id, self.fix, self.abort, self.got = message_id, fix, abort or Abort(), app.now()
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
-        self.past: set[consent.Source] = set()       # 备注里接着哪几轮说的（told_in）
+        self.past: set[consent.Source] = set()       # 备注里的话还出自哪里（told_in）
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
         self.read()
 
@@ -817,7 +818,8 @@ class Screen:
         return "\n".join(self.lines) or None
 
     def told_in(self) -> set[consent.Source]:
-        """备注里的话出自以前哪几轮：接着以前没说清的，算说它的那几轮（没答完的那一轮建过了的，算它接着的那几轮）。"""
+        """备注里的话还出自哪里：接着以前没说清的，算说它的那几轮；哪天是从上回那条提醒来的（last_day），算那一条的出处；模型写的事里有他没说、他的哪条习惯里有的字，也出自那一条（plain.lent），
+        给它看了的习惯里不能发的几条，看不出抄没抄，都算。没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
         return self.past if self.lines else set()
 
     def start(self, because: str) -> None:
@@ -850,8 +852,9 @@ class Screen:
             old = [p for p in again.built(conn, self.conv, turns) if again.coming(p)]
             before = "\n".join(q["payload"]["text"] for n in sorted({n for p in self.pending for n in p["turns"]})
                                if (q := ledger.question(conn, self.conv, n)) is not None)
-            last = last_day(conn, self.conv, self.turn, now)
-        mh = memory.for_model(hs)
+            last, of = last_day(conn, self.conv, self.turn, now)
+            said = "\n".join([self.text, *(p["what"] for p in self.pending)])
+            mh, held = consent.offer(conn, memory.for_model(hs), said, self.since, (self.conv, self.turn))
         given, version = memory.offered(mh), "+".join(
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([FIXED_VERSION] if fixed else [])])
         rec = {"conversation": self.conv, "turn": self.turn, "again": turns if old else [], "pending_in": self.pending, "found": None,
@@ -873,7 +876,16 @@ class Screen:
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
-        made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed, last=last)
+
+        def settled(day: date | str | None) -> tuple[list, list]:
+            return settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed, last=day)
+        made, unclear = settled(last)
+        if of and settled(None) != (made, unclear):  # 「再加一个，三点……」：哪天是从上回那条来的
+            self.past |= of
+        wrote = [it["what"] for it in [*unclear, *(it for it, _ in made)]]
+        self.past |= consent.recalled([e for e in mh if wrote and e in held or any(plain.lent(x, said, e["line"]) for x in wrote)], self.since)
+        # 建的提醒出自哪里：这一轮说的，接着的那几轮，给模型看过的习惯、这一轮改过的几条
+        seen = {(self.conv, self.turn), *self.past, *consent.recalled(mh, self.since), *(self.fix.told_in() if fixed else ())}
         # 上一轮没答完、他把原话又发了一遍，那一轮里建过了（那一轮的几条是一起写进去的，要么都在要么都不在）
         self.lines += [f"- 已经有了（上一轮建的），没再建：{again.line(p, now)}。" for p in old]
         if old:
@@ -881,7 +893,7 @@ class Screen:
                 notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_ASKED, f"{self.conv}/{n}")) is not None]
             first = next(n for n in notes if n["made"])                       # 建它们的那一轮的留底：没说清的接着等他补
             rec["pending_out"] = first["pending_out"]
-            self.past |= {(self.conv, n) for p in first["pending_in"] for n in p["turns"]}
+            self.past |= consent.unpack(first.get("seen"))
             self.lines += [x for x in first["local_note"].splitlines() if "没建。" in x]
         recs = []
         for it in unclear:
@@ -910,7 +922,7 @@ class Screen:
                 p = {"reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": due,
                      "tz": self.tz, "status": "active", "fired_ms": None, "turn": self.turn, "created_ms": t,
                      "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
-                     "prompt": version}
+                     "prompt": version, "seen": consent.pack(seen)}
                 recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
                     p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
                 if first := w.how.get("first"):
@@ -923,7 +935,7 @@ class Screen:
                                   + (f"{told}，请在回答里说清楚。" if told else ""))
             if failed is not None:
                 self.lines = [NOT_CHECKED]
-            rec["local_note"] = "\n".join(self.lines) or None
+            rec["local_note"], rec["seen"] = "\n".join(self.lines) or None, consent.pack(self.told_in())
             rec["took_ms"] = round((time.monotonic() - t0) * 1000)
             self.abort.check()
             app.write([*recs, ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,

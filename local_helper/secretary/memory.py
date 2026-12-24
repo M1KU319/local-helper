@@ -8,12 +8,14 @@
             （你亲手写、亲手改的，模型列的在这一句里对不上的，等本地模型填），没填的这一条不进任何发给云端的东西
   tries     values 填了几次没填上（没填上过、改过字的才有）。到 TRIES 次就不再填，告诉他是哪一条；改了字从头来
   rule      习惯管到程序定的哪一样（rules.py：没说几点的提醒定在几点、主动消息的时段、每天几条）；不是这几样的、关于你的是 None
-  hush      这一句里有没有别往外说的意思（sensitive.hush，本机模型看过）。true：不进任何发给云端的东西；None：还没看过，也不进
+  hush      这一句里有没有别往外说的意思（sensitive.hush，本机模型看过）。true：不进任何发给云端的东西；None：还没看过，也不进。
+            照着它写出来的东西（提醒、答的一轮）也跟着它（consent.written）
+  heard     改掉了的几句里有没有：哪一版的 seq → true、false（heed）
   origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你
             亲手改的：在文件里，或在 App「记住的事」那一页）、written（你亲手写的，同样两处）、learned（你答了“以后都
             这样吗”，learn.py，带那次的编号）
   said_in   这一条是在哪一轮说的（App 在那一轮下面显示“记下了”；又说了一遍是最新那一轮）；亲手写的、学来的没有
-  seen      这一条的内容出自哪里（consent.pack）：说过它的每一轮、每一件办的事，它换掉的旧的那条的也算。只加不换，你改了字也还在；
+  seen      这一条的内容出自哪里（consent.pack）：说过它的每一轮、每一件办的事，它换掉的旧的那条（自己和它的出处）也算。只加不换，你改了字也还在；
             亲手新写的是空的。有一处不能发，这一条就不发（consent.carried）
   status    active（在用）、replaced（被 replaced_by 那一条换掉了）、removed（不用了：removed_by 是 undo（你撤销了“记下了”）、
             file（你在文件里删了这一行）或 app（你在 App 那一页点了“不用了”））
@@ -39,7 +41,7 @@ App 那一页改一句、去掉、加一条（edit、add）：等于在文件里
 改和去掉带着你看到的那一句，和现在的不一样就不写，给你看现在的（Changed）。
 
 用：gateway.py 每一轮挑相关的几条关于你（本地模型挑资料时一起挑）和全部习惯，换代号以后发云端；本地筛提醒、找跟进、
-到点的跟进、看清单、筛口述备忘的提示词带上全部习惯（没有习惯时提示词和以前一字不差），模型说照着哪条办的（habit），
+到点的跟进、看清单、筛口述备忘的提示词带上能发的习惯，和这件事提到了的（consent.offer；一条都没有时用不带习惯的那一份），模型说照着哪条办的（habit），
 程序认过它确实在用，决定记录的依据才写 habit（decisions.follow）。
 """
 
@@ -60,7 +62,7 @@ from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .. import handfile, sensitive
+from .. import erase, handfile, sensitive
 from ..blobstore import BlobStore
 from ..errors import where
 from ..ingest import LEDGER_LOCK
@@ -211,26 +213,28 @@ def locked(pool: ConnectionPool) -> Iterator[Connection]:
 
 def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | None, origin: dict,
         said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None,
-        rule: dict | None = None, hush: bool | None = None) -> dict:
+        rule: dict | None = None, hush: bool | None = None, seen: set[consent.Source] | None = None) -> dict:
+    """新的一条。seen：它出自哪里；不给的照 origin 算（consent.born）。"""
     return ledger.record(kind, mid, {
         "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "hush": hush, "origin": origin,
-        "said_in": said_in, "seen": consent.pack(consent.born(origin)), "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
-        "model": model, "prompt": prompt}, t)
+        "said_in": said_in, "seen": consent.pack(consent.born(origin) if seen is None else seen), "status": "active", "replaced_by": None,
+        "removed_by": None, "cause": cause, "created_ms": t, "model": model, "prompt": prompt}, t)
 
 
-def version(e: dict, changes: dict, cause: dict, t: int) -> dict:
-    """这一条的下一版。又说了一遍的（changes 里换了 origin 的），出处加上这一处，以前的都留着；你改了字的，出处照旧。"""
+def version(e: dict, changes: dict, cause: dict, t: int, more: set[consent.Source] = frozenset()) -> dict:
+    """这一条的下一版。又说了一遍的（changes 里换了 origin 的，或者给了 more：又说的那一处），出处加上这一处，以前的都留着；你改了字的，出处照旧。"""
     p = {k: v for k, v in e.items() if k not in ("id", "kind", "seq", "changed_ms")}
-    more = consent.born(changes["origin"]) if changes.get("origin", {}).get("by") == "said" else set()
+    if changes.get("origin", {}).get("by") == "said":
+        more = consent.born(changes["origin"])
     return ledger.record(e["kind"], e["id"], {**p, **changes, "seen": consent.pack(consent.told_in(e) | more), "cause": cause}, t)
 
 
-def _heirs(recs: list[dict]) -> list[dict]:
-    """一批里新记的一条换掉了旧的一条：它是看着旧的那条写的，旧的出处也是它的。"""
-    old: dict[str, set] = {}
+def _heirs(conn: Connection, recs: list[dict]) -> list[dict]:
+    """一批里新记的一条换掉了旧的一条：它是看着旧的那条写的，出自旧的那条自己和它的出处。"""
+    old, top = {}, erase.ledger_top(conn)
     for r in recs:
         if r["kind"] in KINDS and r["payload"]["status"] == "replaced":
-            old.setdefault(r["payload"]["replaced_by"], set()).update(consent.told_in(r["payload"]))
+            old.setdefault(r["payload"]["replaced_by"], set()).update(consent.recalled([head(conn, r["kind"], r["ext_id"])], top))
     return [{**r, "payload": {**r["payload"], "seen": consent.pack(consent.told_in(r["payload"]) | old[r["ext_id"]])}}
             if r["kind"] in KINDS and r["ext_id"] in old else r for r in recs]
 
@@ -298,7 +302,7 @@ def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     它说的那几类授权在同一个事务里停下来。填 values、记 hush 的那几版字没变，不算。
     写的里面有在用的规矩（rule）：程序定的一样只留一条管着（_one_each）。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-    seqs = ledger.append(conn, files.blobs, SERVER, _heirs(recs), files.max_bytes) if recs else []
+    seqs = ledger.append(conn, files.blobs, SERVER, _heirs(conn, recs), files.max_bytes) if recs else []
     ruled = [r["payload"] for r in recs if r["kind"] == HABIT and r["payload"]["status"] == "active" and r["payload"].get("rule")]
     if ruled and (more := _one_each(conn, ruled[-1]["cause"], ledger.now_ms())):
         seqs += ledger.append(conn, files.blobs, SERVER, more, files.max_bytes)
@@ -711,19 +715,23 @@ def hushed(line: str, ask: Callable[[], bool]) -> bool:
 
 
 def heed(files: Files, vision) -> None:
-    """在用、还没看过的条目，一条一条看（hushed），记在这一条的 hush 上。有：它说的那几类停下来，写它以后他又亲手改过的不动。
-    连不上就抛出去（没看过的照旧不发）；别的都问得成、只有问这一条才出错的（asking）当有，不挡着别的。
-    问的时候不拿着锁；问完拿着锁再看，还是这一句、还没人记过就写（这一会儿填上了 values 不要紧）。"""
+    """还没看过的句子，一句一句看（hushed）。现在的一句记在这一条的 hush 上；在用、有的：它说的那几类停下来，写它以后他又亲手改过的不动。
+    改掉了的、去掉了的也看：照着它写的提醒、答的几轮还在，没看过就一直发不出去（consent.written）。改掉了的记在 heard 上。
+    连不上就抛出去（没看过的照旧不发）；别的都问得成、只有问这一句才出错的（asking）当有，不挡着别的。
+    问的时候不拿着锁；问完拿着锁再看，还没人记过就写（这一会儿填上了 values 不要紧）。"""
     with files.pool.connection() as conn:
-        todo = [e for e in active(conn) if e.get("hush") is None]
-    for e in todo:
-        says = hushed(e["line"], lambda: asking(vision, lambda: sensitive.hush(vision, e["line"]), TRIES))
+        todo = {(e["kind"], e["id"], e["line"]): e["seq"] for e in active(conn) if e.get("hush") is None}
+        old = {(*k, line): seq for k, vs in consent.written(conn).items() for seq, line, said in vs if said is None}
+    for (kind, mid, line), seq in {**todo, **old}.items():
+        says = hushed(line, lambda: asking(vision, lambda: sensitive.hush(vision, line), TRIES))
         with locked(files.pool) as conn, writing(conn):
-            now = head(conn, e["kind"], e["id"])
-            if now and (now["line"], now["status"], now.get("hush")) == (e["line"], "active", None):
-                if says:
-                    consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(e["line"]), {"by": "line", "memory_id": e["id"]}, e["changed_ms"])
-                append(files, conn, [version(now, {"hush": says}, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
+            now = head(conn, kind, mid)
+            if now is None or now["line"] == line and now.get("hush") is not None:
+                continue
+            if says and (now["line"], now["status"]) == (line, "active"):
+                consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(line), {"by": "line", "memory_id": mid}, _wrote(conn, now))
+            found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
+            append(files, conn, [version(now, found, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
 
 
 # ───────────── 填 values（你亲手写、亲手改的）─────────────
@@ -929,11 +937,11 @@ def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dic
 # ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
 
 def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
-         check=None, seen: str | None = None) -> tuple[dict, dict | None]:
+         check=None, seen: str | None = None, more: set[consent.Source] = frozenset()) -> tuple[dict, dict | None]:
     """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（这一句等于没说过）。已经不在用的原样返回。
     cause：App 里点的 {by: undo, device_id}，对话里说的 {by: said, 对话、轮次、那句话}；where：更正记录里写在哪改的。
     check(conn)：写以前（拿着收件的锁）再认一遍，它自己抛错（对话里说的：那个对话这时被删了，抛 gateway.Erased）。
-    seen：App 里点的，他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。对话里说的没有这一样（本机模型刚从现在的几条里认的）。
+    seen：App 里点的，他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。对话里说的没有这一样（本机模型刚从现在的几条里认的）。more：原因是本机模型摘的，里面有哪几样的字（correct.Fix._beside），这一条的出处加上它们。
     返回（这一条的当前版本，写的更正记录；它不是你说的、学来的，或者已经不在用：None）。"""
     kind = kind_of(mid)
     with locked(files.pool) as conn:
@@ -946,7 +954,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
                 raise Changed(e)
             t = ledger.now_ms()
             back = [o for o in heads(conn, (kind,)) if o["status"] == "replaced" and o["replaced_by"] == mid]
-            recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t)]
+            recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more)]
             recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t) for o in back]
             c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in back]},
                                       reason)

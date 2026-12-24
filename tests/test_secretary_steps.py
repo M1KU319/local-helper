@@ -121,7 +121,7 @@ def test_the_model_going_down_halfway(lh, env, now_again):
     gate.set()
     lh.wait(lambda: lh.app.model_down)
     assert [r["text"] for r in reminders(lh)] == ["交房租"] and lh.scalar("SELECT count(*) FROM memo_screens") == 0
-    assert env.scalar("SELECT json_agg(tries) FROM job_steps") == [0]
+    assert env.scalar("SELECT json_agg(tries) FROM job_steps") == [0, 0]     # 认他说没说别往外说、摘提醒
     lh.local.down = False
     lh.app.screen_memos()
     screened(lh, ext)
@@ -171,7 +171,7 @@ def test_erasing_a_half_screened_memo(lh, env):
     t = datetime.now().astimezone() - timedelta(hours=1)
     upload(lh, c, ["明天上午九点提醒我天王盖地虎"], t)
     transcribe_all(lh)
-    lh.wait(lambda: left(env) == 2)
+    lh.wait(lambda: left(env) == 3)                                          # 认他说没说别往外说、摘提醒、找跟进
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source=SOURCE), by="测试", screenpipe=None)
     lh.app.catch_up()
     assert left(env) == 0 and reminders(lh) == []

@@ -5,7 +5,9 @@
     同一件事的不再建）。时间它只能从几档里挑（when.BUCKETS），具体时刻由代码算。
     找到的存成 chat.reminder，origin 是 inferred，记在说这件事的那个对话里；不发消息、不推送，只出现在 App 的提醒列表里。
     你最近 30 天取消了的跟进（App 里取消的、对话里说“这个别跟进”的）也给它看，标着“他取消了”，同样的不再建；
-    程序再按字比一遍。没有取消过的，提示词和以前一字不差。
+    程序再按字比一遍。没有取消过的，提示词里就没有这一段。
+    给它看过的都算这条跟进的出处（seen，consent.py「出处」）：你说的这几句、清单上的提醒、取消过的跟进、你的习惯。里面有一处不能发，它就不能发；
+    所以此刻不能发的那几条提醒、取消过的跟进、习惯，你这句话提到了才给它看（consent.offer）。
   · 到点（心跳处理，只在允许的时段里，和心跳的消息合起来每天最多 3 条）：先让本地模型看这个对话从那以后的消息
     （你说的、秘书主动发的）。已经办了、已经说过了：悄悄标完成；否则它写一条消息发出来（chat.proactive，reason followup，
     带 reminder_id）和一句推送用的摘要，提醒记下 fired_ms。
@@ -24,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from .. import erase
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, decisions, ledger, memory,
+from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, consent, decisions, ledger, memory,
                rules, when)
 from .when import day_time
 
@@ -110,7 +112,7 @@ SAME = """你在帮一个人看新找出的跟进是不是他取消过的事。
 SAME_SCHEMA = schema(same={"type": "array", "items": {"type": "string"}})
 
 
-def version(base: str, hs: list[dict], cancelled: list[str] = ()) -> str:
+def version(base: str, hs: list[dict], cancelled: list[dict] = ()) -> str:
     return base + (f"+{memory.HABITS_VERSION}" if hs else "") + (f"+{CANCELLED_VERSION}" if cancelled else "")
 
 
@@ -128,25 +130,30 @@ def check_same(ans: dict, n: int) -> set[int]:
     return {ids[x] for x in same}
 
 
-def drop_cancelled(vision, found: list[dict], gone: list[str]) -> tuple[list[dict], dict | None]:
-    """新找出的跟进里，和你取消了的同一件事的去掉。返回（留下的，留底）；没找出、没取消过：不问，留底是 None。"""
+def drop_cancelled(app, found: list[dict], gone: list[dict], text: str, since: int) -> tuple[list[dict], dict | None, list[dict]]:
+    """新找出的跟进里，和你取消了的同一件事的去掉。gone 里此刻不能发的，他的话（text）、新找出的提到了才给看（consent.offer）。
+    返回（留下的，留底，给看过的那几条取消了的）；没找出、没有可看的：不问，留底是 None。"""
+    vision = app.ctx.vision
+    if found and gone:
+        with app.pool.connection() as conn:
+            gone, _ = consent.offer(conn, gone, "\n".join([text, *(it["what"] for it in found)]), since)
     if not (found and gone):
-        return found, None
-    ans, usage, _ = vision.ask([{"type": "text", "text": same_prompt(found, gone)}], 256, schema=SAME_SCHEMA)
+        return found, None, []
+    ans, usage, _ = vision.ask([{"type": "text", "text": same_prompt(found, [r["text"] for r in gone])}], 256, schema=SAME_SCHEMA)
     same = check_same(ans, len(found))
     return [it for i, it in enumerate(found) if i not in same], {
-        "dropped": [it["what"] for i, it in enumerate(found) if i in same], "usage": usage}
+        "dropped": [it["what"] for i, it in enumerate(found) if i in same], "usage": usage}, gone
 
 
-def cancelled(conn, now: datetime) -> list[str]:
-    """你最近 30 天取消了的跟进（origin inferred，当前版本是 cancelled），后取消的在前。"""
+def cancelled(conn, now: datetime) -> list[dict]:
+    """你最近 30 天取消了的跟进（origin inferred，当前版本是 cancelled），后取消的在前：说的是什么（text），是总账里的哪一行。"""
     since = now - timedelta(days=CANCELLED_DAYS)
-    return [r["t"] for r in conn.execute(
-        "SELECT r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = %s"     # App 改的记在手机名下
+    return conn.execute(
+        "SELECT r.seq, r.kind, r.t_event, r.payload->>'text' AS text FROM records r WHERE r.source_id = %s AND r.kind = %s"     # App 改的记在手机名下
         " AND r.erased_by IS NULL AND r.payload->>'origin' = 'inferred' AND r.payload->>'status' = 'cancelled'"
         " AND r.t_event >= %s AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
         " AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
-        " ORDER BY r.t_event DESC LIMIT %s", (SOURCE, REMINDER, since, CANCELLED))]
+        " ORDER BY r.t_event DESC LIMIT %s", (SOURCE, REMINDER, since, CANCELLED)).fetchall()
 
 
 def check_found(ans: dict, keep: tuple[str, ...] = ()) -> list[dict]:
@@ -173,8 +180,8 @@ def _local(ms: int, tz) -> datetime:
 def active(conn) -> list[dict]:
     """还在等着响的提醒（所有对话），全部，先到的在前：管着同一件事的不再建。响过、他没点完成的不算：那一次已经说过了，
     不能挡住以后的（问过「报告交了没有」，他说下周三交，还要再问一次）。"""
-    return conn.execute("SELECT text, due_ms FROM chat_reminders WHERE status = 'active' AND (fired_ms IS NULL OR fired_ms < due_ms)"
-                        " ORDER BY due_ms").fetchall()
+    return conn.execute("SELECT c.text, c.due_ms, r.seq, r.kind, r.t_event FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
+                        " WHERE c.status = 'active' AND (c.fired_ms IS NULL OR c.fired_ms < c.due_ms) ORDER BY c.due_ms").fetchall()
 
 
 def listed(have: list[dict], zone) -> str:
@@ -189,31 +196,33 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     now = _local(t_ms, zone)
     rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [],
            "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
-    recs, failed, keep = [], None, []
+    recs, failed, keep, shown = [], None, [], []
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         before = conn.execute(
-            f"SELECT r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
+            f"SELECT r.payload->>'text' AS t, (r.payload->>'turn')::int AS turn FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
             f" AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int < %s AND {TRUSTED_SQL}"
             " ORDER BY (r.payload->>'turn')::int DESC LIMIT %s", (SOURCE, MESSAGE, conversation, turn, HISTORY)).fetchall()
         have = active(conn)
         hs = memory.habits(conn)
         gone = cancelled(conn, now)
-    mh = memory.for_model(hs)
+        listing, _ = consent.offer(conn, have, text, since)
+        mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
     given = memory.offered(mh)
     rec["prompt"] = version(INFER_VERSION, mh, gone)
     history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {r['t']}" for r in reversed(before)) + "\n>>>\n"
                if before else "")
 
     def found() -> list[dict]:
+        nonlocal shown
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (INFER_H if mh else INFER).format(
             now=day_time(now), history=history, text=text,
-            active=listed(have, zone),
+            active=listed(listing, zone),
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
         rec["found"] = check_found(ans, ("habit",) if mh else ())
-        left, rec["same"] = drop_cancelled(vision, rec["found"], gone)
+        left, rec["same"], shown = drop_cancelled(app, rec["found"], gone, text, since)
         return left
     try:
         keep = app.asking(found)
@@ -221,7 +230,10 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         raise
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
         rec["error"], failed = error_text(e), e
-    known = {when.flat(r["text"]) for r in have} | {when.flat(t) for t in gone}
+    known = {when.flat(r["text"]) for r in [*have, *gone]}
+    if keep:
+        with app.pool.connection() as conn:          # 出自他说的这几轮，和给模型看过的每一样：抄没抄哪一条、换没换说法，程序认不出
+            seen = consent.pack({(conversation, n) for n in [turn, *(r["turn"] for r in before)]} | consent.given(conn, [*listing, *shown, *mh], since))
     for it in keep:
         if when.flat(it["what"]) in known:
             continue
@@ -231,7 +243,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         p = {"reminder_id": rid, "conversation_id": conversation, "text": it["what"],
              "due_ms": int(w.due.timestamp() * 1000), "tz": tz, "status": "active", "fired_ms": None, "turn": turn,
              "created_ms": t, "origin": "inferred", "when": it["when"], "how": w.how, "repeat": None,
-             "model": vision.model, "prompt": rec["prompt"]}
+             "model": vision.model, "prompt": rec["prompt"], "seen": seen}
         recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
             p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
         if w.due <= (real := app.now()):             # 手机断网攒着的话，几个小时后才看到：下次心跳就来问
@@ -290,17 +302,20 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
             q = ledger.question(conn, conv, p["turn"])
             said = q["t_event"] if q else made
             origin, said_at = (q["payload"]["text"], f"{day_time(said.astimezone(zone))} ") if q else (None, "")
-        hs = memory.for_model(memory.habits(conn))          # 只给模型看的那几条（程序照办的不给）
+        # 只给模型看的那几条习惯（程序照办的不给；不能发的，这件事提到了才给）
+        hs, _ = consent.offer(conn, memory.for_model(memory.habits(conn)), f"{p['text']}\n{origin or ''}", since)
         # 他的话：说了那件事以后说的都算，早于建这条的也算（断网攒着的几句一起到、备忘转得晚）。秘书主动发的：建了这条以后的才算。
         # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；没答完的那一轮
         # 建了什么（made）也不是；后台出了什么毛病（job_failed）和他的事无关
         later = conn.execute(
-            f"SELECT r.kind, r.ext_id, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
+            f"SELECT r.seq, r.kind, r.ext_id, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
             f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND {TRUSTED_SQL}"
             f" AND r.t_event > CASE WHEN r.kind = %s THEN %s ELSE %s END"
             " AND coalesce(r.payload->>'reason', '') NOT IN ('memo', 'made', 'job_failed') ORDER BY r.seq DESC LIMIT %s",
             (SOURCE, [MESSAGE, PROACTIVE], conv, MESSAGE, said, made, LATER)
         ).fetchall()
+        # 写出来的那一句出自哪里：这条跟进（说它的那一轮、那条备忘在它的出处里）、后来的消息、习惯
+        seen = consent.drawn(conn, [consent.ref(r) for r in [h, *later]], since) | consent.recalled(hs, since)
     lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"
              for r in reversed(later)]
     read = [(r["kind"], r["ext_id"]) for r in later]       # 记在决定里：看了哪几条
@@ -340,7 +355,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
                 slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
                 waited = not rules.within(window, slot.hour) and rules.within(window, now.hour)
                 held = [decisions.held(p, "window", now, window, message_id=mid, habit=window_habit)] if waited else []
-                rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], since=since, reminder_id=rid,
+                rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], since=since, seen=seen, reminder_id=rid,
                                             message_id=mid,
                                             also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t), *held])
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)

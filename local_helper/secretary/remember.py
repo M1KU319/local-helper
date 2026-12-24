@@ -32,6 +32,7 @@ from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, consent, decisions, ledger, memory, rules, when
+from .plain import lent
 from .when import day_time
 
 PROMPT_VERSION = "remember-7"       # remember-7：已经记着的又说一遍也列出来；开 low 思考
@@ -118,7 +119,7 @@ class Hear:
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么摘：plan、words、errand（办事时说的，每一句都摘）
         self.made: list[dict] = []                   # 新记下的几条
-        self.kept_in: set[consent.Source] = set()    # 备注里引着的、以前记的那几条出自哪里
+        self.kept_in: set[consent.Source] = set()    # 备注里引着的那几条（记下的、换掉的、以前就记着的）和它们的出处
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断要记，或话里有“记住”这类字，就另起一个线程摘。"""
@@ -148,6 +149,7 @@ class Hear:
             self.lines = [NOT_CHECKED]
             self.app.job_error("remember", "记住你说的事", e)
 
+    stay: bool | None = None                         # 办事时说的（errands.py）：他有没有说别往外说，记进留底。对话里的由网关认，记在那一轮上
     later = False                                    # 没摘成：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
 
     @property
@@ -168,10 +170,11 @@ class Hear:
         app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
         files, said = app.memory_files(), self.said()
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "made": [],
-               "same": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None}
+               "same": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None,
+               **({} if self.stay is None else {"stay": self.stay})}
         with app.pool.connection() as conn:
             since = erase.ledger_top(conn)
-            known = memory.active(conn)
+            known, held = consent.offer(conn, memory.active(conn), own_words(self.text), since, self.conv and (self.conv, self.turn))
         by_id = memory.offered(known)
         failed, items = None, []
         try:
@@ -195,9 +198,10 @@ class Hear:
                 self.claim(conn)
                 if erase.wiped(conn, since):
                     raise Stale(self.audit)
-                recs, sends = self._records(conn, items, said, rec), consent.now(conn)
+                recs, sends = self._records(conn, items, said, rec, known, held, since), consent.now(conn)
                 memory.append(files, conn, [*recs, ledger.record(AUDIT_REMEMBER, self.audit, {
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])
+                self.kept_in |= consent.recalled([memory.head(conn, e["kind"], e["id"]) for e in self.made], since)
                 if stopped := [k for k, x in consent.now(conn).items() if sends[k]["send"] is True and x["send"] is not True]:
                     self.lines.append(f"- 因为这句话，{sensitive.names(stopped)}先不发给云端了，回到每次先问他。")
             memory.publish(files, conn)
@@ -206,8 +210,10 @@ class Hear:
             self.lines = [NOT_CHECKED]
             raise failed
 
-    def _records(self, conn, items: list[dict], said: dict, rec: dict) -> list[dict]:
-        """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。"""
+    def _records(self, conn, items: list[dict], said: dict, rec: dict, known: list[dict], held: list[dict], since: int) -> list[dict]:
+        """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。known：摘的时候给模型看过的，
+        held：里面不能发的几条。新的一条出自他这一句；里面有他没说、记着的哪一条里有的字，也出自那一条（plain.lent），不能发的几条看不出抄没抄，都算；
+        换掉了哪一条，也出自那一条（memory.append）。备注里引着哪一条，备注就出自那一条。"""
         def managed(line: str, it: dict, hush: bool | None) -> str:
             what = rules.managed(line, it["rule"], hush) or (UNREAD if it["unread"] else None)
             return f"（{what}）" if what else ""
@@ -221,7 +227,7 @@ class Hear:
             cause = {"by": "said", **said}
             if twin is not None:                     # 又说了一遍：来源换成这一句（一版，不新建）
                 rec["same"].append(twin["id"])
-                self.kept_in |= consent.told_in(twin)
+                self.kept_in |= consent.recalled([twin], since)
                 rule = twin["rule"] or it["rule"]            # 上次没读准的，这次单独说清楚了
                 recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said_in, "rule": rule}, cause, t))
                 if rule and not twin["rule"]:
@@ -231,15 +237,17 @@ class Hear:
             # 模型说和哪一条一样、可两句不是一样的字的：可能差一个「不」，照换掉办，备注里说清换掉了什么
             old = now.get(it["replaces"] or it["same"])
             old = old if old is not None and old["status"] == "active" else None
-            mid = ids(kind)
-            r = memory.new(kind, mid, it["line"], it["section"], it["values"], {"by": "said", **said}, said_in, cause, t,
-                           vision.model, PROMPT_VERSION, it["rule"], it["hush"])
+            mid, origin = ids(kind), {"by": "said", **said}
+            more = consent.recalled([e for e in known if e in held or lent(it["line"], self.text, e["line"])], since)
+            self.kept_in |= more
+            r = memory.new(kind, mid, it["line"], it["section"], it["values"], origin, said_in, cause, t,
+                           vision.model, PROMPT_VERSION, it["rule"], it["hush"], seen=consent.born(origin) | more)
             recs.append(r)
             e = {**r["payload"], "id": mid, "kind": kind}
             self.made.append(e)
             now[mid] = e
             if old is not None:
-                self.kept_in |= consent.told_in(old)
+                self.kept_in |= consent.recalled([old], since)
                 recs.append(memory.version(old, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t))
                 now[old["id"]] = {**old, "status": "replaced"}
             recs.append(decisions.remembered(e, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz,

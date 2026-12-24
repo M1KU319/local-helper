@@ -397,7 +397,8 @@ def rung(lh, env, rid: str, ago_ms: int = 0) -> None:
     """这条到点响过了（ago_ms 以前）。"""
     t = ledger.now_ms() - ago_ms
     with env.pool.connection() as conn:
-        ledger.append(conn, env.ctx.blobs, server.SERVER, [ledger.record("chat.reminder", rid, {**head(env, rid), "due_ms": t - 1, "fired_ms": t}, ledger.now_ms())], 1 << 20)
+        p = ledger.head(conn, "chat.reminder", rid)["payload"]
+        ledger.append(conn, env.ctx.blobs, server.SERVER, [ledger.record("chat.reminder", rid, {**p, "due_ms": t - 1, "fired_ms": t}, ledger.now_ms())], 1 << 20)
     lh.app.catch_up()
 
 

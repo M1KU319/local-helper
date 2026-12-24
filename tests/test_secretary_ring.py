@@ -268,7 +268,7 @@ def test_a_ring_is_pushed_until_it_gets_through(lh, env, quick):
     lh.wait(lambda: [x["status"] for x in sent(env)][-1:] == [200])
     # 别的主动消息：连不上就算了
     tries.clear()
-    lh.app.failed("编的", "编的毛病", since=None)
+    lh.app.failed("编的", "编的毛病", since=None, seen=set())
     lh.wait(lambda: tries)
     time.sleep(0.6)
     assert tries == [None]

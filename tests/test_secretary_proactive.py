@@ -23,7 +23,7 @@ from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, u
 
 from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
-from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, ledger, when
+from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, ledger, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.heartbeat import TEMPLATE, Health
 from local_helper.secretary.keys import Keys
@@ -518,8 +518,8 @@ def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int =
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
             "reminder_id": rid, "conversation_id": conv or str(uuid.uuid4()), "text": what, "due_ms": int(due.timestamp() * 1000),
             "tz": "Europe/London", "status": "active", "fired_ms": None, "turn": turn, "created_ms": ledger.now_ms() - 60_000,
-            "origin": "inferred", "when": "明天上午", "how": {}, "repeat": None, "model": "m", "prompt": "inferred-1"},
-            ledger.now_ms())], 1 << 20)
+            "origin": "inferred", "when": "明天上午", "how": {}, "repeat": None, "model": "m", "prompt": "inferred-1",
+            "seen": consent.pack({(conv, turn)} if conv else set())}, ledger.now_ms())], 1 << 20)
     return rid
 
 
@@ -819,7 +819,7 @@ def test_a_push_waiting_to_be_sent_again_when_it_restarts_is_told(lh, env):
     def lost() -> list[str]:
         return [text for k, text, _ in lh.app.health.run(lh.app, datetime.now().astimezone())[3] if k == "push"]
     lh.apns.replies = [(503, "ServiceUnavailable"), (429, "TooManyRequests"), (200, None)]
-    mids = [lh.app.say(INBOX, "learn", f"编的话 {i}", "编的话", since=None, extra={}) for i in range(3)]
+    mids = [lh.app.say(INBOX, "learn", f"编的话 {i}", "编的话", since=None, seen=set(), extra={}) for i in range(3)]
     lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent'") == 3)
     assert len(mids) == 3 and lost() == []                           # 都还有人管
     restart(lh)

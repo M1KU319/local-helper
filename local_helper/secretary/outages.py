@@ -15,7 +15,7 @@ from datetime import datetime
 
 from .. import erase
 from ..gateway import Stale
-from . import INBOX, PROACTIVE, SERVER, SOURCE, ledger
+from . import INBOX, PROACTIVE, SERVER, SOURCE, consent, ledger
 
 # 种类 → 谁、怎么了、断着的时候还要说的。编号写成 种类 或 种类:名字，{0} 是名字（检查清单的是哪一行怎么不对）
 KINDS = {
@@ -82,8 +82,8 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
             new = words(key, since, None, detail)
             if key in today:
                 rewrite(today[key], new)
-            else:
-                app.say(INBOX, "job_failed", new["text"], new["summary"], since=None,
+            else:                                    # 清单写错的那一条抄着他写的一行，那一行说没说别往外说没认过
+                app.say(INBOX, "job_failed", new["text"], new["summary"], since=None, seen={consent.UNCLEAR} if key == "checklist" else set(),
                         extra={"problem": key, "since_ms": new["since_ms"], "fixed_ms": None})
             out["told"].append({"problem": key, "text": new["text"]})
         if recs:

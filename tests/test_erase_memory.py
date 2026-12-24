@@ -114,6 +114,18 @@ def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path, monkeypatc
     assert kept.get("memory_ids") == (None if older else ["f1"]) and [set(x) for x in kept["made"]] == [{"id"}] and kept["erased"]
 
 
+def test_the_turn_where_he_was_asked_about_it_forgets_it_too(lh, env, tmp_path):   # noqa: F811
+    """他像是要撤销它、又说得不干脆：没动，备注里写着它、请他说清楚。再彻底删它，留底、备注、发出去的全文里都没有。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
+    talk(lh, c, conv, "地址那条先别撤销，我想想", UNDO)
+    assert f"「{LINE}」没动" in turn(env, conv, 2)["local_note"] and "f1" in heads(env)
+    wipe(lh, memory="f1")
+    nowhere(lh, tmp_path)
+    kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND erased_by IS NULL ORDER BY seq DESC LIMIT 1")
+    assert (kept["memory_ids"], kept["unclear"], kept["erased"]) == (["f1"], [], True)
+
+
 def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path):                  # noqa: F811
     """撤销的那一轮没答完，他把原话又发了一遍：那一轮的备注抄着「刚才已经改了：撤销了记下的……」，也擦掉。"""
     c = lh.client()

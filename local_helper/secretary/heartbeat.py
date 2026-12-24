@@ -8,7 +8,8 @@
      不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
      → 挑资料；什么都不发）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
-     清单最近说过的几条（不分是哪一行说的），说过的不重复。改了几个字的那一行接着看（line_ids）。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
+     清单最近说过的几条（不分是哪一行说的），说过的不重复。改了几个字的那一行接着看（line_ids）。每条单独调模型，不带无关的上下文。这一行自己写着别往外说的
+     （stay，认一次），照着它说出来的话不发云端（consent.py「出处」）。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
@@ -33,10 +34,10 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from .. import erase
+from .. import erase, sensitive
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, decisions, followups, learn, ledger,
+from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, consent, decisions, followups, learn, ledger,
                looked, memory, outages, rules, when)
 from .push import RING_FOR
 from .when import day_time
@@ -207,6 +208,15 @@ def last_checked(conn, ids: list[str]) -> datetime | None:
                         (SOURCE, AUDIT_CHECK, SERVER, ids)).fetchone()["t"]
 
 
+def stays(app, item: Item) -> bool:
+    """清单上的这一行自己有没有写着别往外说。一样的几个字认一次，记在留底里（audit.check 的 stay）；回答不成样子的当写着（memory.hushed）。"""
+    with app.pool.connection() as conn:
+        r = conn.execute("SELECT payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+                         " AND payload->>'item_id' = %s AND payload->>'stay' IS NOT NULL ORDER BY seq DESC LIMIT 1", (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()
+    return r["stay"] if r else sensitive.forbids(item.what) or memory.hushed(
+        item.what, lambda: app.asking(lambda: sensitive.hush(app.ctx.vision, item.what), consent.TRIES))
+
+
 def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None) -> bool:
     """看一条（ids：line_ids，last：last_checked）：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
@@ -217,24 +227,32 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None)
         fresh = looked.fresh(conn, ids, now, last, item.every, app.ctx.embedder is not None)
     start = fresh.since
     rec = {"item_id": item.id, "was": ids[1:], "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
-           "found": None, "upto": None, "left": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
+           "found": None, "upto": None, "left": None, "picked": None, "stay": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
+        rec["stay"] = stays(app, item)
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER)            # 什么都不发
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record(look["found"]))
         with app.pool.connection() as conn:
             said = conn.execute(
-                "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+                "SELECT seq, kind, t_event, payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                 " AND erased_by IS NULL AND payload->>'check_id' IS NOT NULL ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, SAID)
             ).fetchall()
-            hs = memory.for_model(memory.habits(conn))      # 只给模型看的那几条（程序照办的不给）
+            # 只给模型看的那几条习惯（程序照办的不给；不能发的，这一行提到了才给）
+            hs, _ = consent.offer(conn, memory.for_model(memory.habits(conn)), item.what, top)
+            seen = consent.drawn(conn, rec["found"], top) | consent.given(conn, hs, top)
+            # 清单说过的几句，给它看只为不重复说：不能发的不给，不然有一句不能发，以后句句不能发。这一次说出来的本来就不能发（这一行自己写着
+            # 别往外说、查到的是不发的那一类）：全给，不然同一件事每次都说一遍
+            if not (rec["stay"] or consent.held(conn, {"now": seen})):
+                said, _ = consent.offer(conn, said, None, top)
+            seen |= {consent.Check(item.id)} | consent.given(conn, said, top)
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": (CHECK_H if hs else CHECK).format(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(start.astimezone()),
             materials="\n".join(f"- {m}" for m in prep["materials"]) or "（没有）",
-            said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['t']}" for r in reversed(said)) or "（没有）",
+            said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['text']}" for r in reversed(said)) or "（没有）",
             habits=memory.block(hs))}], 1024, schema=CHECK_SCHEMA_H if hs else CHECK_SCHEMA)
         app.model_ok()
         tell, msg, alert = ans.get("tell"), ans.get("message"), ans.get("alert")
@@ -246,7 +264,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None)
             audit = _audit(item, now, rec, t0)
             told = decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"], vision.model,
                                   rec["prompt"], audit["t_event_ms"])
-            app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), since=top, extra={"check_id": item.id},
+            app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), since=top, seen=seen, extra={"check_id": item.id},
                     also=[audit, decisions.follow(told, memory.pick(ans.get("habit"), memory.offered(hs)))],
                     message_id=rec["message_id"])
         else:
@@ -431,7 +449,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         h = out["health"]
         h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure), watching=watching)
         for key, text, upto in events:                    # 今天说过的（known）先不说，也不算说到了：明天连着后来的一起说
-            if app.failed(key, text, since=None):
+            if app.failed(key, text, since=None, seen=set()):
                 h["told"].append({"problem": key, "text": text, **upto})
             else:
                 h["known"].append({"problem": key, "text": text})

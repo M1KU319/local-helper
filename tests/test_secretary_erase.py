@@ -268,7 +268,7 @@ def test_inbox_is_emptied_not_removed(lh, env):
     assert env.scalar("SELECT count(*) FROM tombstones WHERE kind = 'chat.conversation'") == 0
     assert left(env, INBOX) == 1                                         # 只剩对话本身
     # 之后：主动消息照常进来，往里发消息照常收；同步里没有补出来的对话
-    lh.app.failed("test", "测试的问题出了一次。", since=None)
+    lh.app.failed("test", "测试的问题出了一次。", since=None, seen=set())
     lh.cloud.answers.append(["在"])
     mid = uid()
     assert follow(c.send(INBOX, mid, "你好"))["end"]["type"] == "done"
@@ -339,8 +339,8 @@ def test_heartbeat_after_an_erased_conversation(lh, env):
 def test_quota_counts_erased_proactive_messages(lh, env):
     """清空“秘书”对话以后，当天的名额照发出过的算：删掉的主动消息看不出是哪一种，也算进去。"""
     from local_helper.secretary import heartbeat
-    lh.app.say(INBOX, "followup", "编的：面试怎么样了？", "面试怎么样了？", since=None)
-    lh.app.say(INBOX, "reminder", "提醒：编的：交房租", "交房租", since=None)
+    lh.app.say(INBOX, "followup", "编的：面试怎么样了？", "面试怎么样了？", since=None, seen=set())
+    lh.app.say(INBOX, "reminder", "提醒：编的：交房租", "交房租", since=None, seen=set())
     now = datetime.now().astimezone()
     assert heartbeat.left(lh.app, now, heartbeat.DAILY) == heartbeat.DAILY - 1
     erase_conversation(env, INBOX)
@@ -699,7 +699,7 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
     出错的留底不写，出的错照样报（在“秘书”对话里说一句看清单出错了）。上一次看清单用的是一条不进检索的记录（心率），
     这一次查资料查不到它：拦住它的只有“读过的消息”这一查。"""
     from test_secretary import CHECK
-    from local_helper.secretary import AUDIT_CHECK, PROACTIVE, ledger
+    from local_helper.secretary import AUDIT_CHECK, PROACTIVE, consent, ledger
     from local_helper.secretary.heartbeat import TEMPLATE, load_checklist
     env.w.upload([{"source": "iphone:health", "kind": "health.sample", "ext_id": "h1", "t_event_ms": ms("2026-12-01T08:00:00"),
                    "payload": {"type": "heart_rate", "value": 62}}])
@@ -711,7 +711,7 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
     t0_ms, mid = int(t0.timestamp() * 1000), uid()
     lh.app.write([ledger.record(PROACTIVE, mid, {"conversation_id": INBOX, "message_id": mid, "text": "心率 62，暗号甲乙丙。",
                                                  "summary": "心率", "reason": "heartbeat", "reminder_id": None,
-                                                 "check_id": item.id}, t0_ms),
+                                                 "check_id": item.id, "seen": consent.pack(set())}, t0_ms),
                   ledger.record(AUDIT_CHECK, f"{item.id}/{t0_ms}", {
                       "item_id": item.id, "tell": True, "message_id": mid, "error": None,
                       "found": [{"kind": "health.sample", "seq": sample, "t": "2026-12-01T08:00:00+00:00"}]}, t0_ms)], since=None)
@@ -729,8 +729,7 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
 # ───────────── 从被删的东西建的提醒，在别处的对话里改过、问过 ─────────────
 
 def heard(lh, c, what: str) -> tuple[str, datetime]:
-    """一条口述备忘，从里面建了一条提醒（what）；认过了，他在里面没说过别往外发。返回（提醒的编号，开始录的时刻）。"""
-    import judged
+    """一条口述备忘，从里面建了一条提醒（what）。返回（提醒的编号，开始录的时刻）。"""
     from test_secretary import MEMO
     from test_secretary_memos import screened, transcribe_all, upload
     from test_voice import FakeAsr
@@ -741,7 +740,6 @@ def heard(lh, c, what: str) -> tuple[str, datetime]:
     ext, _ = upload(lh, c, [f"明天下午三点{what}"], t)
     transcribe_all(lh)
     screened(lh, ext)
-    judged.memos(lh.env)
     return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", what), t
 
 
