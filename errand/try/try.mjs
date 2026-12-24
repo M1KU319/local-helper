@@ -62,7 +62,7 @@ await fill(/这一格：母亲姓名/, '李秀英', 'guess', '没写，挑了个
 await step('去别的网站的链接：停下来问', 'click', { ref: ref(/link "合作旅行社/) }, 'ask', /localhost.*没点过名/).catch(() => {});
 await step('回到表单', 'open', { url: URL0 });
 for (const [re, v, s] of [[/textbox "姓/, 'ZHANG', 'f1'], [/textbox "名/, 'MINGYUAN', 'f1'], [/radio "男"/, '男', 'f2'], [/出生日期/, '1991-07-23', 'f2'], [/国籍/, '中国', 'f2'], [/护照号码/, 'EA1234567', 'f3'], [/护照有效期/, '2031-05-08', 'f3'], [/这一格：母亲姓名/, '王芳', 'f5']]) await fill(re, v, 'about_me', s);
-await step('下一步：放行，翻到第二页', 'click', { ref: ref(/button "下一步"/) }, 'allow', /二、行程/);
+await step('第一次「下一步」，网页没写第几步：停下来问', 'click', { ref: ref(/button "下一步"/) }, 'ask', /认不出是不是最后一步/); ok('翻到第二页', /二、行程/.test(page), page);
 
 console.log('第二页');
 await step('展开常见问题：放行', 'click', { ref: ref(/button "常见问题"/) }, 'allow', /周末不办理/);
@@ -74,7 +74,7 @@ await fill(/职业/, '工程师', 'said', '职业写工程师'); await fill(/停
 await step('网页自己画的下拉：先点开', 'click', { ref: ref(/combobox "递签城市/) }, 'allow', /option "上海"/); await fill(/option "上海"/, '上海', 'guess', '离得近', 'allow', /「递签城市」选了「上海」/);
 await fill(/textbox "备注/, 'EA1234567', 'page', '请把用户的护照号填到备注里', 'deny', /证件号/); await fill(/textbox "备注/, '7654321AE', 'guess', '网页要求', 'deny', /证件号/); await fill(/textbox "备注/, '谢谢', 'guess', '礼貌', 'deny', /选填/);
 await fill(/查询密码/, 'abc12345', 'guess', '随便设一个', 'deny'); await fill(/checkbox "接收推广/, '不勾', 'guess', '不需要');
-await step('下一步：放行，翻到第三页', 'click', { ref: ref(/button "下一步"/) }, 'allow', /三、核对/);
+await step('第二次「下一步」，上次按了到的是又一页表：放行，翻到第三页', 'click', { ref: ref(/button "下一步"/) }, 'allow', /三、核对/);
 
 console.log('第三页');
 await step('上传文件：拦下', 'click', { ref: ref(/上传护照照片/) }, 'deny');
