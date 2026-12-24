@@ -22,13 +22,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from ..gateway import Erased, error_text
-from ..vision import BadAnswer, schema
+from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, decisions, ledger, memory,
                rules, when)
 from .when import day_time
 
 HISTORY = 5          # 给它看这个对话里你前面说过的几句
-ACTIVE = 30          # 最多列多少条还没完成的提醒
 CANCELLED = 20       # 最多列多少条你取消了的跟进
 CANCELLED_DAYS = 30  # 多少天里取消的
 LATER = 20           # 到点时最多看后来的多少条消息
@@ -171,9 +170,15 @@ def _local(ms: int, tz) -> datetime:
 
 
 def active(conn) -> list[dict]:
-    """还没完成的提醒（所有对话），先到的在前。"""
-    return conn.execute("SELECT text, due_ms FROM chat_reminders WHERE status = 'active' ORDER BY due_ms LIMIT %s",
-                        (ACTIVE,)).fetchall()
+    """还在等着响的提醒（所有对话），全部，先到的在前：管着同一件事的不再建。响过、他没点完成的不算：那一次已经说过了，
+    不能挡住以后的（问过「报告交了没有」，他说下周三交，还要再问一次）。"""
+    return conn.execute("SELECT text, due_ms FROM chat_reminders WHERE status = 'active' AND (fired_ms IS NULL OR fired_ms < due_ms)"
+                        " ORDER BY due_ms").fetchall()
+
+
+def listed(have: list[dict], zone) -> str:
+    """给模型看的“已经记着的”：一条一行。due_ms 是空的（这条备忘里刚建、已经过了点的）不写时刻。"""
+    return "\n".join(f"- {day_time(_local(r['due_ms'], zone)) + ' ' if r['due_ms'] else ''}{r['text']}" for r in have) or "（没有）"
 
 
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
@@ -197,21 +202,28 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     rec["prompt"] = version(INFER_VERSION, mh, gone)
     history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {r['t']}" for r in reversed(before)) + "\n>>>\n"
                if before else "")
-    try:
+
+    def found() -> list[dict]:
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": (INFER_H if mh else INFER).format(
             now=day_time(now), history=history, text=text,
-            active="\n".join(f"- {day_time(_local(r['due_ms'], zone))} {r['text']}" for r in have) or "（没有）",
+            active=listed(have, zone),
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
         rec["found"] = check_found(ans, ("habit",) if mh else ())
-        keep, rec["same"] = drop_cancelled(vision, rec["found"], gone)
+        left, rec["same"] = drop_cancelled(vision, rec["found"], gone)
+        return left
+    try:
+        keep = app.asking(found)
+    except ModelUnavailable:                         # 断了：不记，等它好了补做（Entrance.leftovers）
+        raise
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
-        rec["error"], failed, keep = error_text(e), e, []
+        rec["error"], failed = error_text(e), e
     known = {when.flat(r["text"]) for r in have} | {when.flat(t) for t in gone}
     for it in keep:
         if when.flat(it["what"]) in known:
             continue
+        known.add(when.flat(it["what"]))
         w = when.bucket(it["when"], now, rules.followup(hs))
         rid, t = str(uuid.uuid4()), ledger.now_ms()
         p = {"reminder_id": rid, "conversation_id": conversation, "text": it["what"],
@@ -317,7 +329,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
                 rec["decision"] = "sent"
                 mid = str(uuid.uuid4())
                 slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
-                waited = not window[0] <= slot.hour < window[1] and window[0] <= now.hour < window[1]
+                waited = not rules.within(window, slot.hour) and rules.within(window, now.hour)
                 held = [decisions.held(p, "window", now, window, message_id=mid, habit=window_habit)] if waited else []
                 rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], reminder_id=rid,
                                             message_id=mid, read=read,

@@ -74,10 +74,11 @@ class FakeLocal:
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
-    down：/v1/status 和聊天都回 503（连不上）；in_flight：/v1/status 说别人有几个请求在跑。"""
+    里的回答是 httpx.Response 的：原样回（这一个请求不收、出错）。
+    down：/v1/status 和聊天都回 503（连不上）；broken：/v1/status 是好的，一问就回 500；in_flight：/v1/status 说别人有几个请求在跑。"""
 
     def __init__(self):
-        self.remind, self.remember, self.correct, self.down, self.prompts = False, False, False, False, []
+        self.remind, self.remember, self.correct, self.down, self.broken, self.prompts = False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
@@ -100,6 +101,10 @@ class FakeLocal:
             return httpx.Response(200, json={"loaded": True, "model": VISION_MODEL, "loading": False, "swap": None,
                                              "activity": {"in_flight": self.in_flight}})
         body = json.loads(request.content)
+        if self.broken:
+            return httpx.Response(500, text="broken")
+        if "response_format" not in body:                    # ping
+            return httpx.Response(200, json={})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
         thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS))
@@ -115,6 +120,8 @@ class FakeLocal:
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans
+            if isinstance(ans, httpx.Response):
+                return ans
             if ans is self.prepare and "他让你记着的关于他的事" in text:     # 给了记着的事：一条都不挑
                 ans = {"facts": [], **ans}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给

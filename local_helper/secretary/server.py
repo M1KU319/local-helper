@@ -43,7 +43,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import psycopg
 from cryptography.exceptions import InvalidSignature
@@ -60,10 +60,10 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
-from ..vision import BadAnswer, ModelUnavailable, make_vision
-from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, asked, consent, correct, corrections, decisions, errands, followups, heartbeat,
-               learn, ledger, memory, memos, names, pairing, remember, uploads, when, wire)
+from ..vision import BadAnswer, ModelUnavailable, Rejected, make_vision
+from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, consent, correct, corrections, decisions, errands,
+               followups, heartbeat, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -104,6 +104,9 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("PATCH", rf"/v1/corrections/({UUID})", "correction"),
     ("PATCH", rf"/v1/learn/({UUID})", "learn"),
 )]
+LEFT_DAYS = 7          # 答完以后没做完的收尾，补做几天以内的
+LEFT_WAIT = 60.0       # 补的时候本地模型连不上，过几秒再来
+LATE = 5 * 60_000      # 到点的提醒晚了这么久才发出来（入口停过、数据库断过）：写上原定的时刻
 MAX_REASON = 200
 ONE_LINE = f"line 是一行，最多 {memory.MAX_LINE} 字"
 _UNSET = object()
@@ -379,6 +382,8 @@ class Entrance:
                              on_error=lambda e: self.spawn(asyncio.to_thread(self.job_error, "push", "发推送", e)))
         await asyncio.to_thread(self.keys.rotate)
         await asyncio.to_thread(self.recover)
+        left = await asyncio.to_thread(self.unfinished)
+        rung = await asyncio.to_thread(self.pusher.unsent)         # 到点提醒的循环还没起：刚响的一条不会送两遍
         self.pair_socket = await pairing.listen(self.pool, s, self.keys)
         self.listen_thread = threading.Thread(target=self.listen, name="secretary-listen", daemon=True)
         self.listen_thread.start()
@@ -387,6 +392,7 @@ class Entrance:
         self.spawn(self.forever("心跳", self.heartbeats()))
         self.spawn(self.forever("清传到一半的文件", self.uploads_gc()))
         if self.ctx.vision is not None:
+            self.spawn(self.leftovers(left))
             self.spawn(self.forever("筛口述备忘", self.memos()))
             self.spawn(self.forever("读办的事", self.errands()))
             if self.judging_on:
@@ -729,9 +735,11 @@ class Entrance:
         def note() -> str | None:
             return "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
         self.sync_memory()
+        jobs: list = []                              # 认改动、筛提醒：这一轮没答完，也要等它们停下，把做了的告诉他
         try:
-            fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
-            screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix)
+            fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
+            screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix, run.abort)
+            jobs += [fix, screen]
             hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
@@ -742,6 +750,7 @@ class Entrance:
                 elif ev["type"] == "delta":
                     post({"type": "delta", "text": ev["text"]})
         except Cancelled:
+            self.unanswered(run.conversation, run.turn, jobs)
             post({"type": "error", "error": "cancelled", "detail": "cancelled"})
             return
         except gateway.Erased:   # 回答到一半，这个对话（或这一句、这一轮用到的资料，--turns）被彻底删了：停下，什么都没再写
@@ -752,20 +761,82 @@ class Entrance:
             log.error("秘书网关：对话 %s 第 %d 轮出错：%s，%s", run.conversation, run.turn, gateway.error_code(e), where(e))
             if isinstance(e, ModelUnavailable):
                 self.model_failed(e)
+            self.unanswered(run.conversation, run.turn, jobs)
             post({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e)})
             return
         self.model_ok()
+        if not self.after(run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id):
+            left = {"conv": run.conversation, "turn": run.turn, "status": "done", "text": run.text, "tz": run.tz, "t_ms": run.t_ms,
+                    "message_id": run.message_id, "did": ["cloud", "names"]}
+            self.loop.call_soon_threadsafe(lambda: self.spawn(self.leftovers([left])))
+
+    def after(self, conv: str, turn: int, text: str, tz: str, t_ms: int, message_id: str, did: tuple[str, ...] = ()) -> bool:
+        """一轮答完以后的几步（did：以前做过了的不做）。返回做完没有：找跟进时本地模型连不上，没有做完。"""
+        ok = True
         for name, label, part in (
-                ("cloud", "问你发不发云端", lambda: consent.after(self, run.conversation, run.turn)),
-                ("names", "问一个名字是不是隐私", lambda: names.ask(self, run.conversation, run.turn)),
-                ("inferred", "找以后该跟进的事", lambda: followups.infer(
-                    self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id))):
+                ("cloud", "问你发不发云端", lambda: consent.after(self, conv, turn)),
+                ("names", "问一个名字是不是隐私", lambda: names.ask(self, conv, turn)),
+                ("inferred", "找以后该跟进的事", lambda: followups.infer(self, conv, turn, text, tz, t_ms, message_id))):
+            if name in did:
+                continue
             try:
                 part()
             except gateway.Erased:
-                log.info("对话 %s 第 %d 轮：%s时对话被彻底删了，不记", run.conversation, run.turn, label)
+                log.info("对话 %s 第 %d 轮：%s时对话被彻底删了，不记", conv, turn, label)
             except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
                 self.job_error(name, label, e)
+                ok = ok and not isinstance(e, ModelUnavailable)
+        return ok
+
+    def unfinished(self) -> list[dict]:
+        """启动时（还没有新的一轮）：上次停下时没做完收尾的几轮，最近 LEFT_DAYS 天的。答完了、没有找跟进的留底（最后一步，做完才写）：
+        后台那几步要补做，did 是做过了的（写了发不发云端的决定、问过名字）。答到一半断了的：把已经做了的告诉他（unanswered 说过的不再说）。"""
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT t.conversation_id AS conv, t.turn, h.status, h.error, q.payload->>'text' AS text, q.payload->>'tz' AS tz,"
+                " (extract(epoch FROM q.t_event) * 1000)::bigint AS t_ms, q.ext_id AS message_id FROM chat_turns t JOIN records q ON q.source_id = %(app)s AND q.kind = %(said)s"
+                "  AND q.ext_id = t.message_id AND q.erased_by IS NULL"
+                " CROSS JOIN LATERAL (SELECT payload->>'status' AS status, payload->>'error_code' AS error FROM records"
+                "  WHERE source_id = %(gw)s AND kind = %(turn)s AND ext_id = t.conversation_id || '/' || t.turn AND erased_by IS NULL"
+                "  ORDER BY t_captured DESC, seq DESC LIMIT 1) h"
+                " WHERE q.t_event > now() - make_interval(days => %(days)s) AND (h.status = 'done' AND NOT EXISTS (SELECT 1 FROM records a"
+                "   WHERE a.source_id = %(app)s AND a.kind = %(inferred)s AND a.ext_id = t.conversation_id || '/' || t.turn)"
+                "  OR h.status = 'failed' AND h.error = 'interrupted') ORDER BY q.t_event",
+                {"app": SOURCE, "gw": GW_SOURCE, "said": MESSAGE, "turn": TURN, "inferred": AUDIT_INFERRED, "days": LEFT_DAYS}).fetchall()
+            for r in rows:
+                r["did"] = [d["step"] for d in conn.execute(
+                    "SELECT DISTINCT CASE WHEN kind = %s THEN 'cloud' ELSE 'names' END AS step FROM records WHERE source_id = %s"
+                    " AND payload->>'conversation_id' = %s AND (payload->>'turn')::int = %s AND (kind = %s AND payload->>'point' = %s"
+                    " OR kind = %s AND payload->>'point' = %s)",
+                    (DECISION, SOURCE, r["conv"], r["turn"], DECISION, decisions.CLOUD, LEARN, decisions.NAME))]
+        return rows
+
+    async def leftovers(self, rows: list[dict]) -> None:
+        """补做没做完的收尾，一轮一轮来：上次停下时剩的（unfinished），刚答完、找跟进时本地模型连不上的。还是连不上（开机头几分钟
+        常这样）：过一会儿再补。"""
+        for r in rows:
+            if r["status"] == "failed":
+                await asyncio.to_thread(self.unanswered, r["conv"], r["turn"])
+                continue
+            while not await asyncio.to_thread(self.after, r["conv"], r["turn"], r["text"], r["tz"], r["t_ms"],
+                                              r["message_id"], tuple(r["did"])):
+                r["did"] = ["cloud", "names"]
+                await asyncio.sleep(LEFT_WAIT)
+
+    def unanswered(self, conv: str, turn: int, jobs: list = ()) -> None:
+        """这一轮没答完（出错、点了停止、入口重启断了）：等认改动、筛提醒的（jobs）停下，建了的提醒、做了的改动在这个对话里说一句，
+        不然他只看到“没答出来”，会再说一遍（again.py）。等完才算这一轮结束：他马上重发，看得到上一轮做了什么。"""
+        for j in jobs:
+            j.note()
+        try:
+            with self.pool.connection() as conn:
+                text = again.told(conn, conv, turn)
+            if text:
+                self.say(conv, "made", text, "这一轮没答完，要办的已经办了", extra={"turn": turn}, push=False)
+        except gateway.Erased:
+            log.info("对话 %s 第 %d 轮：没答完、又被彻底删了，不说", conv, turn)
+        except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户，这一轮照样结束
+            self.job_error("made", "说没答完的那一轮做了什么", e)
 
     def _done(self, run: Run, ev: dict) -> dict:
         with self.pool.connection() as conn:
