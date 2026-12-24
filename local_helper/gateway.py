@@ -524,9 +524,12 @@ def candidates(conn: Connection, words: Dictionary, zone: str) -> list[dict]:
 ON_SCREEN = "屏幕上的字："
 
 
+_BREAK = r"\n\r\v\f\x1c-\x1e\x85\u2028\u2029"            # 换行
+
+
 def plain(text: str) -> str:
     """记录里的字放进提示词以前过一遍：一条只占一行，提示词自己用的记号（围资料的 <<<、>>>，「本机备注」）换个样。网页、别人发来的话里照着写，也造不出提示词的结构。"""
-    text = re.sub(r"\s*[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*", " ", text)
+    text = re.sub(rf"(?<!\s)[^\S{_BREAK}]*+[{_BREAK}]\s*+", " ", text)         # 一串空白只从头看一次：两万个空格也马上有回话
     return re.sub("[<＜]{3,}", lambda m: "‹" * len(m[0]), re.sub("[>＞]{3,}", lambda m: "›" * len(m[0]), text)).replace("本机备注", "本机的备注")
 
 
@@ -1441,9 +1444,9 @@ _CHAT = re.compile(rf"^\[\d+\] {_DAY}(\d\d:\d\d) 消息｜[^｜]*｜([^：]*)：
 _PIECE = re.compile(rf"(?:(?:{_DAY})?(\d\d:\d\d) )?" r"(?:([^：/「」\s]{1,20})：)?(.*)")
 _NEXT = re.compile(rf" / (?=(?:{_DAY})?\d\d:\d\d |[^：/「」\s]{{1,20}}：)")          # 一句话里自己写着的，看着像另一句开头
 _QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(](?:[\d\s月日号周星期一二三四五六天，,-]*[\s日号，,一二三四五六天])?)((?<![\d:])\d{1,2}:\d\d)(?=\s*[）)，,说发]))?")
-_DENIED = re.compile(r"\s*[，,：:]?\s*(?:[?？]|吗|不是|没)")       # 引的话后面跟着这些：在问，或者说不是
+_DENIED = re.compile(r"(?:[，,：:]\s*)?(?:[?？]|吗|不是|没)")       # 引的话后面跟着这些（空白先去掉）：在问，或者说不是
 _SAYS = r"(?:说|问|回|答|发|讲|写|提)"
-_TALKER = re.compile(rf"\s*(?:\d|[：:（(在跟对给和向告当后又也就先还刚都才再]|{_SAYS}|[上下]午|[早晚]上)")      # 说话的人后面跟着的；「你妈说」「在 Claude 里说」不是
+_TALKER = re.compile(rf"(?:\d|[：:（(在跟对给和向告当后又也就先还刚都才再]|{_SAYS}|[上下]午|[早晚]上)")      # 说话的人后面跟着的（空白先去掉）；「你妈说」「在 Claude 里说」不是
 _SAID_AT = re.compile(rf"(?<![\d:])(\d{{1,2}}:\d\d)(?![\d:])((?:(?!\d{{1,2}}:\d\d|那[^条句次段])[^，。；;、\n「」—–]){{0,24}}{_SAYS}[^，。；;\n「」\d]{{0,8}}[，：:,]?\s*)$")
 
 
@@ -1482,7 +1485,7 @@ def fix_said(text: str, source: str) -> str:
         named = list(names.finditer(half))
         to = [x for x in named if half[:x.start()].rstrip().endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]        # 说给谁听的
         by = [x for x in named if x not in to]
-        if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or not _TALKER.match(half, by[0].end()):
+        if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or not _TALKER.match(half[by[0].end():].lstrip()):
             return before
         new = {by[0].start(): who} | ({to[0].start(): by[0][0]} if to and to[0][0] == who else {})                       # 说反了的，两个人对调
         return before[:at] + names.sub(lambda x: new.get(x.start(), x[0]), half)
@@ -1493,7 +1496,7 @@ def fix_said(text: str, source: str) -> str:
         words, sentence = when.flat(m[1]).strip("。，！？…,.!?"), re.split(r"[。！!？?；;\n]", re.sub("「[^「」]*」", "", text[:m.start()]))[-1]
         said = [x for x in lines if words in when.flat(x[2])]
         clocks, whose, known = {x[0] for x in said}, {x[1] for x in said}, any(x[3] for x in said)
-        if len(whose) != 1 or words in elsewhere or re.search("[不没]|并非|从未", sentence) or _DENIED.match(text, end):
+        if len(whose) != 1 or words in elsewhere or re.search("[不没]|并非|从未", sentence) or _DENIED.match(text[end:].lstrip()):
             out += before + quote
             continue
         if len(clocks) == 1:
