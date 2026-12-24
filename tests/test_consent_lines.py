@@ -7,13 +7,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from test_consent_sources import asked, listing, looked, pushed, recorded, seen_all
+from test_consent_sources import asked, goes_out, kept_back, listing, looked, pushed, recorded, seen_all, step
 from test_secretary import ASKED, CHECK, CORRECT, INFERRED, LOCAL_ANSWER, MEMO, REMEMBER, uid
 from test_secretary_consent import chat, follow, head, lh, memory_heads, remind  # noqa: F401
 from test_secretary_proactive import proactive, reminders
 
 from local_helper import erase
-from local_helper.secretary import FACT, HABIT, consent, corrections, memory
+from local_helper.projections import errand
+from local_helper.secretary import FACT, HABIT, consent, corrections, errands, ledger, memory
 
 PLAIN = "我家的折叠梯借给邻居了"
 LINE = PLAIN + "，别告诉别人"
@@ -282,6 +283,41 @@ def test_a_change_made_with_the_line_in_view(lh, env, how):              # noqa:
     assert r["text"] == ("去拿梯子" if how == "改内容" else "去拿东西") and lines_in(consent.unpack(r["seen"])) == ({FACT} if how == "写了原因" else set())
     with env.pool.connection() as conn:
         assert consent.carried(conn, {0: consent.unpack(r["seen"])})[0] == (None if how == "写了原因" else [])
+
+
+# ───────────── 办的事里用过那一条 ─────────────
+
+def errand_with(env, kind: str, at: str, **payload) -> None:
+    """./do 记下的一步（填的一格、问 Gemini 的一次），关卡写的样子。"""
+    now = ledger.now_ms()
+    env.w.upload([{"source": errand.SOURCE, "kind": kind, "ext_id": f"2026-12-20-153012/{at}", "t_event_ms": now, "t_captured_ms": now, "tz_offset_min": 0, "payload": payload}])
+
+
+@pytest.mark.parametrize("where, which", [("填的一格", "写着"), ("填的一格", "没写"), ("填的一格", "后来补上"), ("填的一格", "彻底删了"),
+                                          ("问 Gemini", "写着"), ("问 Gemini", "没写"), ("问 Gemini", "后来补上")])
+def test_an_errand_that_used_the_line(lh, env, where, which):            # noqa: F811
+    """办的一件事那一篇里引着记住的一条（一格的依据，问 Gemini 的话里提到的）：那一条写着别往外说，这一篇不发；别的一条写着的，不碍事。"""
+    c = lh.client()
+    c.remember("fact", "健康的事别告诉别人")
+    e = c.remember("fact", LINE if which == "写着" else PLAIN)
+    seen_all(lh, env)
+    step(env, "填借用登记那张表")
+    if where == "填的一格":
+        errand_with(env, errand.STEP, "t1", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="在哪儿",
+                    cell="c1", value="邻居家", why=None, new_site=None, basis="about_me", source=e["id"], cites=[{"id": e["id"], "line": e["line"]}], exact=True)
+    else:
+        errand_with(env, errand.CONSULT, "a1", state="done", question="折叠梯借出去了，登记表上这一格怎么填", answer="填邻居家", why=None)
+    lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    env.project()
+    if which == "写着":
+        return kept_back(asked(lh, env, c, "借用登记"), errand.DOC, "借用登记")
+    goes_out(asked(lh, env, c, "借用登记"), errand.DOC, "借用登记")
+    if which == "后来补上":
+        c.rewrite(e["id"], LINE, PLAIN)
+    if which == "彻底删了":
+        erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory=e["id"]), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
+    if which != "没写":
+        kept_back(asked(lh, env, c, "借用登记"), errand.DOC, "借用登记")
 
 
 # ───────────── 备注里引着那一句 ─────────────

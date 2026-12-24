@@ -324,7 +324,7 @@ def at(x: dict) -> tuple[str, int | None, str]:
 def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
     """查到的资料（网关的 found）各出自哪里：
       · 他对秘书说的话：那一轮。提醒、秘书说的话：它的 seen；没写的说不清
-      · 办的事那一篇：那件事。备忘和它的转写：那条备忘
+      · 办的事那一篇：那件事，和里面引着的记住的事（_quoted）。备忘和它的转写：那条备忘
       · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口的，说不清
       · 秘书自己的窗口（own_window）：说不清，上面有他说过的话，认不出是哪一句
       · 别的（邮件、网页、日历、别的 App）没有出处：里面有没有他的私事，发以前照样认"""
@@ -341,11 +341,27 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
         if r["source_id"] in (SOURCE, GW_SOURCE):
             return ({(p["conversation_id"], p["turn"])} if r["kind"] == MESSAGE else unpack(p.get("seen")) if r["kind"] in (PROACTIVE, REMINDER) else {UNCLEAR})
         if r["source_id"] == errand.SOURCE:
-            return {Errand(errand.id_of(r["ext_id"]))}
+            return {Errand(errand.id_of(r["ext_id"])), *_quoted(conn, errand.id_of(r["ext_id"]))}
         if r["kind"] == VOICE_MEMO:
             return {Memo(r["source_id"], r["ext_id"])}
         return {UNCLEAR} if own_window(p.get("app"), p.get("window")) else set()
     return {at(x): one(x) for x in found}
+
+
+def _quoted(conn: Connection, id: str) -> set[Source]:
+    """办的一件事（id）那一篇里引着的记住的事，它们自己和各自的出处。每一格的依据写着编号和那一句：那一句找不到了，是彻底删了（LOST）。
+    问 Gemini 的话里没写引着哪一条：那时候记着的，照字认（mentioned）。"""
+    out: set[Source] = set()
+    for r in conn.execute("SELECT seq, kind, payload->'cites' AS cites, payload->>'question' AS question FROM records WHERE source_id = %s AND kind = ANY(%s)"
+                          " AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL", (errand.SOURCE, [errand.STEP, errand.CONSULT], id)).fetchall():
+        cites = {(c["id"], c["line"]) for c in r["cites"] or [] if "id" in c}
+        lines = [ledger.memory_entry(x) for x in conn.execute(
+            "SELECT DISTINCT ON (ext_id, payload->>'line') seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND device_id = %s"
+            " AND seq < %s AND erased_by IS NULL ORDER BY ext_id, payload->>'line', seq DESC", (SOURCE, [FACT, HABIT], SERVER, r["seq"]))]
+        now = {max((e["seq"] for e in lines if e["id"] == i)) for i in {e["id"] for e in lines}}
+        used = [e for e in lines if (e["id"], e["line"]) in cites or r["question"] and e["seq"] in now and mentioned(r["question"], e["line"])]
+        out |= recalled(used, r["seq"]) | ({LOST} if cites - {(e["id"], e["line"]) for e in used} else set())
+    return out
 
 
 def drawn(conn: Connection, items: list[dict], since: int) -> set[Source]:
