@@ -1454,7 +1454,7 @@ def run(a: dict, stop: str) -> dict:
     """跑一条命令：默认就跑。"""
     c = a["command"]
     if command.vault(c):
-        raise Stop("存着的密码不从命令里取。要登录，用 password 填那一格，值由程序去取。")
+        raise Stop("程序存着的登录密码不从命令里取。要登录，用 password 填那一格，值由程序去取。要看的是别的密码（例如家里的 Wi-Fi）：把它的名字直接写在 -s 或者 -a 后面，别用变量。")
     if command.books(c, RUN.name):
         raise Stop("这是程序给这件事记账的文件夹，命令不许碰；看命令自己的输出，写明那个 .log 文件的全路径，用 cat、tail 看。")
     his = [(orders.sentence(text, *at), orders.wary(text, *at)) for text in (orders.evened(r["typed"]) for r in vouched()) for at in orders.spots(c, text)] if len(flat(c)) > 5 else []
