@@ -618,7 +618,7 @@ def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
     n = len(Model.prompts)
     run.hook("SessionEnd", reason="prompt_input_exit")                                              # 这一轮没到末尾就退了
     assert len(Model.prompts) == n and [r["payload"]["verdict"] for r in got("errand.verdict")] == ["办完了", "要你看"]
-    v = kept(run)
+    v = got("errand.verdict")[-1]["payload"]
     assert v["why"] == ["你后来说的话还没拆成要求（中途退出）"] and v["requirements"][4]["reason"] == "没判（中途退出）" and v["session"] is None
     assert got("errand.page")[-1]["payload"]["do"] == "look" and not run.d.exists()
 
@@ -921,7 +921,7 @@ def test_a_page_the_model_confirmed_is_not_asked_about_again(run: Run, end: str,
     opened(run)
     form(run)
     submit(run, words)
-    confirm = lambda: next(r for r in kept(run)["requirements"] if r["text"] == "交完看到确认页")          # noqa: E731
+    confirm = lambda: next(r for r in got("errand.verdict")[-1]["payload"]["requirements"] if r["text"] == "交完看到确认页")          # noqa: E731
     run.finish()
     assert confirm()["status"] == "satisfied"
     pressed(run, "打印回执", "页", "打印预览\n共 1 页")
@@ -931,12 +931,12 @@ def test_a_page_the_model_confirmed_is_not_asked_about_again(run: Run, end: str,
         Model.down = True
         run.finish()
         Model.down = False
-    v = kept(run)
+    v = got("errand.verdict")[-1]["payload"]
     assert v["verdict"] == "要你看" and confirm()["status"] == "satisfied" and v["report"]["page"] == 5 and sum(REPORT in p for p in Model.prompts) == 1
     if end == "Stop":
         run.hook("UserPromptSubmit", prompt="再看看别的场次", submitted_prompt="再看看别的场次", prompt_id="s########1")
         run.finish(prompt_id="s########1")
-        assert (sum(REPORT in p for p in Model.prompts), sum(THE_ONE in p for p in Model.prompts)) == (1, 2) and confirm()["status"] == "satisfied" and kept(run)["report"]["page"] == 5
+        assert (sum(REPORT in p for p in Model.prompts), sum(THE_ONE in p for p in Model.prompts)) == (1, 2) and confirm()["status"] == "satisfied" and got("errand.verdict")[-1]["payload"]["report"]["page"] == 5
 
 
 def test_a_later_page_does_not_wipe_out_what_only_the_model_recognised(run: Run) -> None:
