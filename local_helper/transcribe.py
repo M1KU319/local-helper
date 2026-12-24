@@ -14,7 +14,7 @@ VAD 的参数照官方文档里这个模型转长文件的写法：阈值 0.2、
 
 没转成分两种：
   · 录音坏了（Failed）：ffmpeg 起来了、自己退出了，说解不开。子进程用约好的退出码 BAD 说这件事。再转也一样，记在这一条上。
-  · 别的（Stopped）：子进程没起好、被杀掉、别的退出码，ffmpeg 一分钟没动静，整个子进程过了 LIMIT（都杀掉）。
+  · 别的（Stopped）：子进程没起好、被杀掉、别的退出码，ffmpeg 一分钟没解出声音来（报错的字不算），整个子进程过了 LIMIT（都杀掉）。
     多半是这台 Mac 的毛病，不记在这一条上：它照样等着，先转别的，过后再转它（projections/voice.py）。
 """
 
@@ -42,7 +42,7 @@ MAX_TOTAL_LEN = 1024      # 提示词 + 音频 token + 转出的字，最多这�
 MAX_NEW_TOKENS = 512      # 一段最多转出这么多 token
 VAD = {"threshold": 0.2, "min_speech_duration": 0.2, "min_silence_duration": 0.5, "max_speech_duration": 20}
 READ = RATE * 10          # 一次从 ffmpeg 读多少个采样
-QUIET = 60                # ffmpeg 这么多秒一个字节都不给，就是卡住了
+QUIET = 60                # 等了 ffmpeg 这么多秒，没解出一点声音来，就是卡住了
 LIMIT = 2 * 3600          # 转一条最多几秒。实测 4 小时的录音约 28 分钟，这么久够转 16 小时的
 BAD = 3                   # 子进程的退出码：录音坏了
 # 模型和切段的做法：一变，投影器 voice_transcripts 的指纹就变，清空重转
@@ -70,17 +70,16 @@ def paths(models: Path) -> dict[str, Path]:
 
 def pcm(audio: Path) -> Iterator[bytes]:
     """ffmpeg 解出来的声音（16 kHz 单声道 16 位），一次 READ 个采样。声音和报错一起收：只收一头的话，坏录音的报错
-    写满管道，两边就互相等死。报错只留最后 500 字节。不管怎么结束，ffmpeg 都收掉。"""
+    写满管道，两边就互相等死。报错只留最后 500 字节。等 QUIET 秒没有新的声音就停，只是一直报错的也停；
+    我们自己在转写（yield 出去）、没去读的那段时间不算。不管怎么结束，ffmpeg 都收掉。"""
     sound, err = bytearray(), b""
     with subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio), "-f", "s16le", "-acodec", "pcm_s16le",
                            "-ac", "1", "-ar", str(RATE), "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as ffmpeg:
         try:
             pipes = [ffmpeg.stdout, ffmpeg.stderr]
+            heard = time.monotonic()
             while pipes:
-                ready = select.select(pipes, [], [], QUIET)[0]
-                if not ready:
-                    raise RuntimeError(f"ffmpeg 解这个文件，{QUIET} 秒没动静：{err.decode('utf-8', 'replace')}")
-                for pipe in ready:
+                for pipe in select.select(pipes, [], [], max(0, heard + QUIET - time.monotonic()))[0]:
                     data = os.read(pipe.fileno(), 1 << 16)
                     if not data:
                         pipes.remove(pipe)
@@ -88,9 +87,13 @@ def pcm(audio: Path) -> Iterator[bytes]:
                         err = (err + data)[-500:]
                     else:
                         sound += data
+                        heard = time.monotonic()
+                if time.monotonic() - heard >= QUIET:
+                    raise RuntimeError(f"ffmpeg 解这个文件，{QUIET} 秒没解出声音来：{err.decode('utf-8', 'replace')}")
                 while len(sound) >= READ * 2:           # 16 位：一个采样 2 字节
                     yield bytes(sound[:READ * 2])
                     del sound[:READ * 2]
+                    heard = time.monotonic()
             if (code := ffmpeg.wait(QUIET)) > 0:
                 raise Failed(f"ffmpeg 解不开这个文件（退出码 {code}）：{err.decode('utf-8', 'replace').strip()}")
             if code < 0:

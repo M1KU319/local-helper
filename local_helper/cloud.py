@@ -38,13 +38,22 @@ class Cloud:
 
     def stream(self, messages: list[dict], usage: dict, state: dict, abort: Abort | None = None) -> Iterator[str]:
         """一块一块吐出回答的文字；云端报的 token 数写进 usage。正常走完就是好好说完了，不然抛 CloudError（吐出去的是半截）。
-        state["called"]：请求发没发出去。开始发就是 True；连不上（连接没建起来）改回 False；
-        点了停止：请求头写出去了才算 True。停止后流读到的是连接断开，调用方自己查 abort。"""
+        说完了可是只有空白的，也是一个字都没答。
+        state["called"]：请求发没发出去。开始连就是 True；出了错、点了停止的，请求头写给了云端才算（走代理的，先请代理连过去，
+        那时还没发）。停止后流读到的是连接断开，调用方自己查 abort。"""
         body = {"model": self.model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
-        state["called"], sent, finish, begun = True, {}, None, False
+        state["called"], sent, finish, begun = True, False, None, False
+        watch = abort.trace() if abort else None
+
+        def trace(name: str, info: dict) -> None:
+            nonlocal sent
+            if name.endswith("send_request_body.started") and info["request"].method == b"POST":      # 头写完了；请代理连的那一次是 CONNECT
+                sent = True
+            if watch:
+                watch(name, info)
         try:
-            with self._http.stream("POST", f"{self.url}/chat/completions", json=body,
-                                   extensions={"trace": abort.trace(sent)} if abort else None) as r:
+            with self._http.stream("POST", f"{self.url}/chat/completions", json=body, extensions={"trace": trace}) as r:
+                sent = True
                 if r.status_code != 200:
                     raise CloudError(f"云端返回 {r.status_code}：{r.read().decode(errors='replace')[:500]}")
                 for line in lines(r):
@@ -65,14 +74,13 @@ class Cloud:
                     for c in chunk.get("choices") or []:
                         finish = c.get("finish_reason") or finish
                         if text := (c.get("delta") or {}).get("content"):
-                            begun = True
+                            begun = begun or not text.isspace()
                             yield text
                 raise CloudError("云端一个字都没答" if finish == "stop" and data == "[DONE]"
                                  else UNFINISHED.get(finish, f"云端的回答断在半截：停在 {finish}，没有结束标记"))
         except httpx.HTTPError as e:
-            state["called"] = (sent.get("sent", False) if abort and abort.fired
-                               else not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)))
-            raise CloudError(f"{'云端答到一半断了' if begun else '连不上云端'} {self.url}：{type(e).__name__} {e}") from e
+            state["called"] = sent
+            raise CloudError(f"{'云端没答完就断了' if sent else '连不上云端'} {self.url}：{type(e).__name__} {e}") from e
 
 
 def make_cloud(s: Settings) -> Cloud | None:

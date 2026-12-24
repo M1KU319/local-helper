@@ -1519,7 +1519,7 @@ def test_lines_left_unread_are_looked_at_when_it_starts(lh, env, tmp_path):
 # ───────────── 云端没好好说完（B11） ─────────────
 
 @pytest.mark.parametrize("broken, why", [(["三点", CUT], "断"), (["三点", httpx.ReadError("reset")], "断"), (["三点", {"finish": "length"}], "截"), (["三点", {"finish": "content_filter"}], "拦"),
-                                         (["三点", {"finish": None}], "结束"), ([CUT], "断"), ([], "一个字都没答")], ids=["停在中间", "连接断在中间", "length", "content_filter", "没有结束标记", "一个字没说就断了", "一个字没说"])
+                                         (["三点", {"finish": None}], "结束"), ([CUT], "断"), ([], "一个字都没答"), ([" ", "\n\n"], "一个字都没答")], ids=["停在中间", "连接断在中间", "length", "content_filter", "没有结束标记", "一个字没说就断了", "一个字没说", "只有空白"])
 def test_half_an_answer_is_not_an_answer(lh, env, broken, why):
     c = lh.client()
     conv = uid()

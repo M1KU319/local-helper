@@ -30,7 +30,7 @@ import zstandard
 from psycopg import Connection, Cursor, pq
 from psycopg.types.json import Jsonb
 
-from .blobstore import BlobStore, batch_key, blob_key
+from .blobstore import BlobStore, batch_key, blob_key, present
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 GZIP_MAGIC = b"\x1f\x8b"
@@ -49,7 +49,7 @@ LOCAL_KINDS = ("gateway.turn", "push.sent", ERASE)
 log = logging.getLogger("local_helper.ingest")
 MAX_LINES = 200_000
 MAX_PAYLOAD_BYTES = 512 * 1024
-MAX_EXPAND = 20                # 解压以后最多是压缩上限的几倍
+MAX_EXPAND = 4                 # 解压以后最多是压缩上限的几倍
 
 _SOURCE_RE = re.compile(r"[A-Za-z0-9_.:@+\-/]{1,200}")
 _KIND_RE = re.compile(r"[a-z0-9_.\-]{1,100}")
@@ -447,9 +447,8 @@ def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, 
     recs = _allowed(cur, [dict(r) for r in batch.records])        # 下面会改：可能要从头再来
     wanted = {b["sha256"] for r in recs for b in r["blobs"]}
     if wanted:
-        have = {r["sha256"] for r in cur.execute("SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (list(wanted),))}
-        if wanted - have:
-            raise MissingBlobs(sorted(wanted - have))
+        if missing := wanted - present(conn, blobs, wanted).keys():
+            raise MissingBlobs(sorted(missing))
     files = erase.black_incoming(cur, encoder, recs)
     key = _append(cur, device_id, batch_sha, len(raw), batch, recs, now, local)
     gone, more = erase.rerun(conn, blobs, recs, max_bytes, encoder)
@@ -532,17 +531,22 @@ def clean_pending(conn: Connection, blobs: BlobStore) -> int:
 
 
 def append_records(conn: Connection, blobs: BlobStore, device_id: str, lines: list[dict], max_bytes: int) -> list[int]:
-    """本机直接写一批（删除命令写删除记录、MP4 段的新版本）：照常封存、写进总账，不拒收、不补删。返回每条的编号。
-    调用方已经在事务里、拿着 LEDGER_LOCK。"""
-    raw = b"".join(json.dumps(x, ensure_ascii=False).encode() + b"\n" for x in lines)
-    batch = parse_batch(raw, max_bytes)
-    batch_sha = sha256_hex(raw)
+    """本机直接写几条（删除命令写删除记录、MP4 段的新版本）：照常封存、写进总账，不拒收、不补删。返回每条的编号，先后不变。
+    一次删除可以换下几万段，所以一批满 max_bytes 就另起一批，和采集端送来的一样大。调用方已经在事务里、拿着 LEDGER_LOCK。"""
+    raws, seqs = [bytearray()], []
+    for x in lines:
+        line = json.dumps(x, ensure_ascii=False).encode() + b"\n"
+        if raws[-1] and len(raws[-1]) + len(line) > max_bytes:
+            raws.append(bytearray())
+        raws[-1] += line
     with conn.transaction():
         cur = conn.cursor()
-        key = _append(cur, device_id, batch_sha, len(raw), batch, batch.records, datetime.now(timezone.utc), True)
-        out = _receipt(cur, batch_sha, batch, batch.records, True)
-        _seal(blobs, key, raw)      # 包在调用方的事务里：标记留给后台活
-    return out["seqs"]
+        for raw in map(bytes, raws):
+            batch, batch_sha = parse_batch(raw, max_bytes), sha256_hex(raw)
+            key = _append(cur, device_id, batch_sha, len(raw), batch, batch.records, datetime.now(timezone.utc), True)
+            seqs += _receipt(cur, batch_sha, batch, batch.records, True)["seqs"]
+            _seal(blobs, key, raw)      # 包在调用方的事务里：标记留给后台活
+    return seqs
 
 
 def _allowed(cur: Cursor, recs: list[dict]) -> list[dict]:
@@ -730,9 +734,8 @@ def _store(cur: Cursor, device_id: str, batch_sha: str, recs: list[dict], now: d
     return added
 
 
-def register_blob(conn: Connection, sha256: str, size: int, mime: str | None) -> bool:
-    with conn.transaction():
-        cur = conn.execute(
-            "INSERT INTO blobs (sha256, byte_size, mime) VALUES (%s, %s, %s)"
-            " ON CONFLICT (sha256) DO NOTHING", (sha256, size, mime))
-        return cur.rowcount == 1
+def register_blob(conn: Connection, sha256: str, size: int, mime: str | None) -> None:
+    """文件放进了文件库，登记。本来就登记着的（文件没了、又传来的）：大小、时刻照这一次的，类型不动。
+    时刻是“没有记录用的留多久”从哪儿算起（erase.sweep_unused）：照以前的算，刚补回来的马上就会被当成早没人用的删掉。"""
+    conn.execute("INSERT INTO blobs (sha256, byte_size, mime) VALUES (%s, %s, %s)"
+                 " ON CONFLICT (sha256) DO UPDATE SET byte_size = EXCLUDED.byte_size, created_at = now()", (sha256, size, mime))

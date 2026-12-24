@@ -113,6 +113,7 @@ ITEM_SLACK = timedelta(seconds=10)  # 解析出的条目和那次解析是同一
 MARGIN = timedelta(minutes=10)      # 收件时补删只看这一批前后这么久：晚到的东西和它连着的帧、解析都在这里面
 DAILY, RETRY, TICK = timedelta(days=1), timedelta(hours=1), 60.0
 TMP_AGE = timedelta(hours=6)        # tmp/ 里删除留下的临时文件放了这么久还没人认领：删
+FIRST = 5                           # 每天核对文件库，少了的记下头几个（check_files）
 MAX_BYTES = 64 * 1024 * 1024        # 删除自己写的一批（删除记录、MP4 段的新版本）最多多少字节
 BY_RULES, BY_INGEST = "删除规则（常驻的投影器，每天一次）", "收件时补删"
 
@@ -1634,6 +1635,33 @@ def sweep_unused(conn: Connection) -> list[str]:
         return drop_files(cur, [r["sha256"] for r in cur.execute(old + " AND b.sha256 = ANY(%s)", (found,)).fetchall()])
 
 
+def check_files(conn: Connection, store: BlobStore) -> dict:
+    """登记的和文件库里的对一遍，只看不改。返回少了几个：files 登记着、文件不在或大小不对的，batches 封存的批次里文件不在的
+    （大小不比：删除改写过的比登记的小），first 是头 FIRST 个的 key。少了的文件再传一遍就补上（blobstore.keep）。
+    几万个文件不拿锁看；看着不对的，再拿着收件的锁一个一个看一眼：这期间正好删掉的、补回来的不算。
+    删除刚编出来、还等着放进去的 MP4 不算：它在 tmp/，没放成的记在 files_errors 里。"""
+    def lost(key: str) -> bool:
+        with conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+            if key.startswith("inbox/"):
+                return bool(conn.execute("SELECT 1 FROM batches WHERE object_key = %s", (key,)).fetchone()) and not store.has(key)
+            # 先查登记再看文件：新 MP4 是放好了才记做完的（_publish，不拿这把锁），反过来会看成少了
+            r = conn.execute("SELECT byte_size FROM blobs WHERE sha256 = %s AND NOT EXISTS (SELECT 1 FROM erase_files"
+                             " WHERE key = %s AND frames IS NOT NULL AND done_at IS NULL)", (key.rsplit("/", 1)[1], key)).fetchone()
+            return r is not None and store.size(key) != r["byte_size"]
+
+    with conn.transaction():
+        blobs = {blob_key(r["sha256"]): r["byte_size"] for r in conn.execute("SELECT sha256, byte_size FROM blobs ORDER BY sha256")}
+        batches = [r["object_key"] for r in conn.execute("SELECT object_key FROM batches ORDER BY object_key")]
+    files = [k for k, size in blobs.items() if store.size(k) != size and lost(k)]
+    sealed = [k for k in batches if not store.has(k) and lost(k)]
+    first = [*files, *sealed][:FIRST]
+    if first:
+        log.error("文件库里少了东西：登记着的文件 %d 个不在或大小不对，封存的批次 %d 个不在。头几个：%s",
+                  len(files), len(sealed), "、".join(k.rsplit("/", 1)[1][:12] for k in first))
+    return {"files": len(files), "batches": len(sealed), "first": first}
+
+
 # ───────────── 提交以后的文件 ─────────────
 
 class Unusable(Exception):
@@ -1957,9 +1985,11 @@ class RulesJob:
     """后台活（常驻的投影器进程里单开一个线程，挂在投影器 erase_rules 上），每分钟一次：
     去掉传上来一直没有记录用的文件（sweep_unused），做完删除提交以后没做完的文件（finish_files）、没写的日记（summary.write_diaries）、
     没删的办的事的文件夹（drop_errands），删掉没提交的批次留下的封存文件（ingest.clean_pending），清掉用不着的对话标题，
-    叫 Screenpipe 删它那边还没删的（drop_ranges；它可能很久才回，放在最后）；到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
+    叫 Screenpipe 删它那边还没删的（drop_ranges；它可能很久才回，放在最后）；登记的和文件库里的对一遍（check_files，每天一次）；
+    到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
     状态（projections.state）：ran_at 上次照规则跑的时间、next_at 下次、rules 几条、erase_seq 和 frames 删除记录的编号和
-    删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件、日记、Screenpipe 那边（下一分钟再试）。"""
+    删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件、日记、Screenpipe 那边（下一分钟再试）；
+    files_check 上次核对的时刻（at）和少了的（check_files 返回的）。"""
 
     def __init__(self, pool: ConnectionPool, ctx: Ctx, projector: Projector,
                  clock: Callable[[], datetime] | None = None):
@@ -1975,6 +2005,9 @@ class RulesJob:
             clear_titles(conn)
             errors += drop_ranges(conn, self.ctx.screenpipe)[1]
             state = load_state(conn, self.p.name)
+            if not (last := state.get("files_check")) or now - datetime.fromisoformat(last["at"]) >= DAILY:
+                state["files_check"] = {"at": now.isoformat(), **check_files(conn, self.ctx.blobs)}
+                save_state(conn, self.p, state)
         state["files_errors"] = [{"key": k, "error": e} for k, e in errors[:20]] or None
         if state.get("next_at") and now < datetime.fromisoformat(state["next_at"]):
             with self.pool.connection() as conn:
