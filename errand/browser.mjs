@@ -327,9 +327,9 @@ function asked(p, r) {
   if (!turn && !/^(fetch|xhr)$/.test(r.resourceType())) return;
   const what = `${r.method()} ${r.url().split(/[?#]/)[0]}`;
   if (turn) { if (r.frame() === p.mainFrame()) usual.clear(); } else if (t > pressing + 2000) usual.set(what, (usual.get(what) ?? 0) + 1);
-  asks.set(r, { what: turn ? '' : what, t });
+  asks.set(r, { p, what: turn ? '' : what, t });
 }
-const waiting = () => [...asks.values()].some((x) => x.t >= pressing && !(usual.get(x.what) > 1));
+const waiting = () => [...asks.values()].some((x) => x.p === paged(tab)?.page && x.t >= pressing && !(usual.get(x.what) > 1));      // 换到新标签页以后，老的那一张还在发的不算
 const heard = new WeakSet(), guarded = new Set();        // 已经听着的 Page；见过是密码格的（哪一张网页|ref）
 const at = (ref) => pageOf(tab).locator(`aria-ref=${ref}`);
 // 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限没法定。编号只在 Playwright 自己的那一层里认得（evaluateAll 在网页那一层找，找不到），先拿到东西再问
