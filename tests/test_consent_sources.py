@@ -181,7 +181,7 @@ def test_it_stops_before_the_model_is_asked(lh, env, broken):            # noqa:
     assert lh.cloud.calls == 0
 
 
-@pytest.mark.parametrize("send, why", [(True, "所以先停了"), (False, "照旧不发"), (None, "照旧每次先问你")], ids=["开着", "定了不发", "没定过"])
+@pytest.mark.parametrize("send, why", [(True, "所以开着的都先停了"), (False, "照旧不发"), (None, "照旧每次先问你")], ids=["开着", "定了不发", "没定过"])
 def test_what_he_says_later_counts_whatever_it_was(lh, env, send, why):  # noqa: F811
     """说到哪一类就写一版：开着的停下来，别的值不变；说明照实写。没说到的不动。"""
     c = lh.client()

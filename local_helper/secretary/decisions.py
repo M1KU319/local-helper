@@ -715,7 +715,7 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
 def _sent(r: dict) -> list[str]:
     """发不发云端（sensitive.py）：认出了什么、照哪条授权、怎么办的；先在本机答、后来点了发的，写走到了哪一步（resent.state）。"""
     s, sent = r["sensitive"], r.get("resent")
-    lines = [f"因为你这句话，{sensitive.names(r['paused'])}先不发给云端了，回到每次先问你"] if r.get("paused") else []
+    lines = [f"因为你这句话，{sensitive.paused(r['paused'])}"] if r.get("paused") else []
     if s["found"]:
         lines.append(f"这一轮的问题和资料里认出了你的{sensitive.seen(s, r.get('codes') or [])}")
         lines += [f"{sensitive.TOPICS[k]}：{'发' if x['send'] else '不发'}，{x['why']}" for k, x in s["rules"].items()]

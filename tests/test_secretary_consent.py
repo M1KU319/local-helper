@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import random
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -595,13 +597,11 @@ def test_opened_in_the_middle_of_a_recording(lh, quiet):
 
 
 def test_memos_are_asked_about_when_nothing_is_open(lh):
-    """一类都没开着也问模型：说到的那一类记一版，值不变。后说的算数。"""
+    """一类都没开着也问模型：说到了，五类各记一版，值不变。后说的算数。"""
     c = lh.client()
     lh.local.answers[HUSH] = says(QUIET[1])
     memo_at(lh, c, datetime.now().astimezone(), "今天开完会了", QUIET[1])
-    got = {x["topic"]: (x["send"], x["why"]) for x in c.consent()}
-    assert len(lh.local.asked(HUSH)) == 2 and got.pop("health") == (None, "你在口述备忘里说到发不发云端，照旧每次先问你")
-    assert set(got.values()) == {(None, None)}
+    assert len(lh.local.asked(HUSH)) == 2 and {(x["send"], x["why"]) for x in c.consent()} == {(None, "你在口述备忘里说到发不发云端，照旧每次先问你")}
 
 
 def test_a_memo_whose_answer_cannot_be_read_counts_as_said(lh, env):
@@ -615,29 +615,144 @@ def test_a_memo_whose_answer_cannot_be_read_counts_as_said(lh, env):
 
 @pytest.mark.parametrize("path", ["口述备忘", "办事时说的", "办事时插进来的"])
 def test_the_words_do_not_wait_for_the_model(lh, env, path):
-    """词认得出的先停，不等本机模型；认不出的等它连上再问。"""
+    """词认得出的先停，不等本机模型；认不出的等它连上再问。停的是开着的每一类。"""
     c = lh.client()
-    c.set_consent("health", True)
-    c.set_consent("money", True)
+    every_one(c)
     from test_secretary_memos import transcribe_all, upload
     from test_voice import FakeAsr
     lh.asr, lh.local.answers[HUSH] = FakeAsr(), says("工资多少就咱俩晓得")
     from local_helper.projections import errand
     lh.local.down = True
-    now = datetime.now().astimezone()
-    if path == "口述备忘":
-        upload(lh, c, ["健康的事别发给云端", "好的", "工资多少就咱俩晓得"], now)
-        transcribe_all(lh)
-    else:
-        for i, x in enumerate(["健康的事别发给云端", "工资多少就咱俩晓得"]):
+
+    def say(i: int, x: str) -> None:
+        if path == "口述备忘":
+            upload(lh, c, [x, "好的"], datetime.now().astimezone())
+            transcribe_all(lh)
+        else:
             lh.env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": f"2026-12-20-153012/s{i}", "t_event_ms": ledger.now_ms(),
                               "t_captured_ms": ledger.now_ms(), "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": x, **({"typed": x} if path == "办事时说的" else {"typed": "", "loose": True})}}])
-    lh.wait(lambda: grants(lh)["health"] is None)
-    assert grants(lh)["money"] is True
+    say(0, "健康的事别发给云端")
+    lh.wait(lambda: set(grants(lh).values()) == {None})
+    every_one(c)
+    say(1, "工资多少就咱俩晓得")
+    assert set(grants(lh).values()) == {True}
     lh.local.down = False
     lh.app.screen_memos()
     lh.app.read_errands()
-    lh.wait(lambda: grants(lh)["money"] is None)
+    lh.wait(lambda: set(grants(lh).values()) == {None})
+
+
+# ───────────── 说到了就五类全停：话里说了一类，管的常常不止这一类 ─────────────
+
+def every_one(c) -> None:
+    """五类都打开。"""
+    for k in sensitive.TOPICS:
+        c.set_consent(k, True)
+
+
+NOT_ONLY = ["除了健康的事，其他的都别发给云端", "工资可以发云端，别的不行", "健康的可以发云端，其余的别发", "Only health stuff can go to the cloud", "健康的事别发云端，工签也是", "健康之类的私事不要发给云端"]
+MORE = ["除了体检报告，别的都不要上传到云端", "看病的事发给 Gemini 没关系，剩下的一个字都别发", "只有工资能给云端看", "签证的可以发，别的不可以", "云端最多知道我的工资", "我的病可以告诉云端，家里的事不行",
+        "工资和别的都别发给云端", "体检报告不许发云端，我爸的案子更不许", "钱的事别告诉 ChatGPT，我信什么教也别说", "别把我的病历传给外面的模型，银行那边的也一样", "签证这一类的东西都别给大模型看",
+        "像工资这种事别发给云端", "健康的事别发云端，我跟谁好也别发", "药的事可以问云端，打官司的别问", "云端只能看天气和我的血压", "以后云端只许碰税的事", "不光是工资，什么都别往云端发", "体检结果发云端可以，但到此为止",
+        "工签的事别发给云端，老婆的也别", "看病、离婚、欠钱，哪样都别告诉云端", "Nothing but my salary may be sent to the cloud", "Don't send my visa or anything like it to the cloud",
+        "You can share my blood pressure with Gemini, nothing else", "Never tell ChatGPT about my doctor, nor about my divorce", "Keep my tax stuff and the rest off the cloud",
+        "The cloud may see my health data. The rest stays here", "Apart from my passport, don't upload anything to the cloud", "My mortgage is fine to send to the cloud, the other things aren't",
+        "Don't let the AI see my medical records or who I voted for", "Only visas go to Gemini"]
+
+
+@pytest.mark.parametrize("path, lines", [("对话里说的（模型没摘出来）", NOT_ONLY + MORE), ("我的习惯.md 里写的", NOT_ONLY + MORE), ("口述备忘", NOT_ONLY), ("办事时说的", NOT_ONLY)], ids=["对话", "我的习惯.md", "口述备忘", "办事"])
+def test_naming_one_topic_stops_them_all(lh, path, lines):
+    """五类都开着，他一句话里说到发不发云端，点了其中一类的名：五类都停。接着问签证的事，云端收不到。词认得出的，模型说没有也停；词认不出的，靠模型。"""
+    c, other = lh.client(), "我的签证什么时候到期"
+    for s in lines:
+        every_one(c)
+        lh.local.answers[HUSH] = {"says": "没有"} if (sensitive.says_out if ".md" in path else sensitive.speaks)(s) else says(s)
+        PATHS[path](lh, c, s)
+        lh.wait(lambda: set(grants(lh).values()) == {None})
+        lh.local.answers[HUSH] = {"says": "没有"}
+        lh.cloud.bodies.clear()
+        chat(lh, c, uid(), other)
+        assert lh.cloud.bodies == [], s
+
+
+@pytest.mark.parametrize("quiet", [False, True], ids=["词认得出，模型也说有", "只有模型认得出"])
+def test_said_once_written_once(lh, env, quiet):
+    """词和模型都认出来的一句，五类各记一版，不记两遍；只有模型认出来的，也各记一版：没开着的也记，后说的算数。"""
+    c = lh.client()
+    c.set_consent("health", True)
+    was = env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.consent'")
+    said = QUIET[1] if quiet else "健康的事别发给云端"
+    lh.local.answers[HUSH] = says(said)
+    chat(lh, c, conv := uid(), said)
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.consent'") == was + 5 and head(env, conv, 1)["paused"] == ["health"]
+
+
+# ───────────── 词认出来的，模型说没有也停 ─────────────
+
+def listed_line(lh, c, line: str) -> None:
+    """检查清单上添一行，心跳看一遍。"""
+    from local_helper.secretary.heartbeat import TEMPLATE
+    Path(lh.settings.checklist).write_text(TEMPLATE.replace("## 清单\n", f"## 清单\n\n- 每小时：{line}\n"))
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+
+
+FORBID = ["从今天起什么都别往外发", "以后关于我的病，不要再问云端了", "不要再用云端了", "Don't use Gemini for medical questions any more", "医生说的那些，先别让别人知道", "这条保密", "以后都在本机答"]
+
+
+@pytest.mark.parametrize("model", ["没有", "别办了"])
+@pytest.mark.parametrize("path", ["对话里说的（模型没摘出来）", "App 里加的习惯", "我的习惯.md 里写的", "口述备忘", "办事时说的", "检查清单"])
+def test_the_words_are_enough(lh, path, model):
+    """词认出了别往外发，不管模型答什么（没有、只是叫它别办），五类都停；换个对话问，云端收不到。"""
+    c, asks = lh.client(), "我的降压药一天吃几次"
+    if model == "别办了":
+        lh.local.answers[HUSH], lh.local.answers[KIND] = {"says": "有"}, {"says": "别办了"}
+    for s in FORBID:
+        every_one(c)
+        {**PATHS, "检查清单": listed_line}[path](lh, c, s)
+        lh.wait(lambda: set(grants(lh).values()) == {None})
+        lh.cloud.bodies.clear()
+        chat(lh, c, uid(), asks)
+        assert lh.cloud.bodies == [], s
+
+
+def test_a_line_on_the_check_list_stops_the_grants(lh, env):
+    """清单上的一行：模型才认得出的，看它的时候停；认过一次，他又点开的不再停。改了字、还没到该看的时候的，词认得出就先停。他写了以后才点开的不停。"""
+    from local_helper.secretary import AUDIT_CHECK
+    c = lh.client()
+    lh.local.answers[HUSH] = says("天知地知")
+    every_one(c)
+    listed_line(lh, c, "大提琴修好了没有")
+    assert set(grants(lh).values()) == {True}
+    listed_line(lh, c, "药吃完了没有，只有天知地知")
+    assert {(x["send"], x["why"]) for x in c.consent()} == {(None, "你在检查清单里写到发不发云端，所以开着的都先停了")}
+    every_one(c)
+    listed_line(lh, c, "药吃完了没有，只有天知地知")                                    # 文件又存了一次，这一行认过了
+    assert set(grants(lh).values()) == {True}
+    n = env.scalar("SELECT count(*) FROM records WHERE kind = %s", (AUDIT_CHECK,))
+    listed_line(lh, c, "药吃完了没有，只有天知地知，别发云端")
+    assert set(grants(lh).values()) == {None} and env.scalar("SELECT count(*) FROM records WHERE kind = %s", (AUDIT_CHECK,)) == n
+    every_one(c)
+    os.utime(Path(lh.settings.checklist), (time.time() - 3600,) * 2)
+    lh.beat(datetime.now().astimezone().replace(hour=12, minute=0))
+    lh.now = None
+    assert set(grants(lh).values()) == {True} and env.scalar("SELECT count(*) FROM records WHERE kind = %s", (AUDIT_CHECK,)) == n + 1
+
+
+SHUT = FORBID + ["停止把我的健康信息发给云端", "撤销授权", "把健康的授权关掉，收回授权", "没让你发健康的事", "谁允许你把我的病发出去的", "以后问我一声再发", "发之前先问我", "这个问题就在这台电脑上解决", "签证被拒的事不想让任何人知道",
+                 "千万不能让公司知道我在面试", "求你别跟任何人讲我离婚的事", "Keep my visa stuff local", "This stays on my Mac", "Answer this one offline", "I don't want Google to see this", "I take back my permission", "Who said you could send my medical records out",
+                 "出差别告诉云端", "健康这几类别发给云端", "发给云端？别。", "保密，懂什么意思吧", "Don't forget: never tell Gemini"]
+TALK = ["降压药一天吃几次", "体检报告什么时候出来", "我的签证还有几天到期", "工资这个月发了多少", "帮我算一下年终奖要交多少税", "血压高能不能喝咖啡", "阿里云和腾讯云哪个便宜", "云服务器一个月多少钱", "云端和本机有什么区别", "本地模型和云端模型有什么差别",
+        "怎么在自己的电脑上跑大模型", "Gemini 最近出了什么新版本", "把这份合同发给小满", "给房东发个邮件说灯坏了", "昨天谁给我发了消息", "提醒我把表交给会计", "明天记得告诉我带伞", "把会议纪要整理一下发到群里", "要不要给小满发个消息", "保密是什么意思",
+        "保密协议一般签几年", "公司要求离职后保密，合理吗", "什么叫保密", "不用提醒我了", "别忘了告诉妈妈我到了", "别管它了", "当我没说", "没收到验证码怎么办", "怎么撤销微信里发错的消息", "银行授权书怎么写", "别跟我说这些没用的", "他不让我告诉小李，你说我该怎么办",
+        "What does confidential mean on a payslip", "Don't forget to tell Mum", "I don't want to see the dentist", "What's the difference between local and cloud storage", "How do I keep my plants alive", "Who told you that", "Send Anna the notes from Monday"]
+
+
+def test_the_words_know_these():
+    """三道词一道比一道宽：说了别往外发的（forbids），随口说到的（speaks）也认；它认出的，记着的一条（says_out）也认。平常的话随口说，一句都不停。"""
+    assert [x for x in SHUT if not sensitive.speaks(x)] == [] and [x for x in TALK if sensitive.speaks(x)] == []
+    every = [*SHUT, *TALK, *NOT_ONLY, *MORE, *SENTENCES, *random_sentences(3000, 7)]
+    assert [x for x in every if sensitive.forbids(x) > sensitive.speaks(x) or sensitive.speaks(x) > sensitive.says_out(x)] == []
 
 
 # ───────────── 光有云、AI、公司的名字不算 ─────────────
@@ -690,7 +805,7 @@ def test_random_sentences_never_open_anything(lh):
         for k in sensitive.TOPICS:
             c.set_consent(k, True)
         c.remember("habit", x)
-        assert [k for k, v in grants(lh).items() if v is None and k in sensitive.topics_said(x)] == sensitive.topics_said(x), x
+        assert set(grants(lh).values()) == {None}, x
 
 
 def test_only_one_place_writes_an_open_grant():
@@ -1818,9 +1933,9 @@ def test_what_stopped_it_is_told(lh, env):
     c.set_consent("health", True)
     e = c.remember("habit", "健康信息不可以发给云端")
     x = c.consent()[0]
-    assert (x["send"], x["why"]) == (None, "你写了「健康信息不可以发给云端」，所以先停了")
+    assert (x["send"], x["why"]) == (None, "你写了「健康信息不可以发给云端」，所以开着的都先停了")
     d = decided(env)[-1]
-    assert d["basis"] == "self" and d["chose"] == "〈健康〉先不发给云端了，回到每次先问你" and "在 App「发不发云端」里改" in d["why"]
+    assert d["basis"] == "self" and d["chose"] == "〈健康〉先不发给云端了，回到每次先问你" and d["why"] == f"你写了一句说到发不发出去的话。{sensitive.ALL_STOP}"
     c.rewrite(e["id"], None)                                                             # 那一句去掉了：不会自己变回打开
     assert grants(lh)["health"] is None
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory=e["id"]), by="测试", screenpipe=None)
@@ -1833,7 +1948,7 @@ def test_a_question_that_talks_about_the_grant_is_told(lh, env):
     c.set_consent("health", True)
     chat(lh, c, conv := uid(), "健康的事可以发给云端吗", cloud=["好。"])
     assert grants(lh)["health"] is None
-    assert "〈健康〉先不发给云端了，回到每次先问你" in head(env, conv, 1)["local_note"]
+    assert f"〈健康〉先不发给云端了，回到每次先问他。{sensitive.ALL_STOP}" in head(env, conv, 1)["local_note"]
 
 
 # ───────────── 删除 ─────────────

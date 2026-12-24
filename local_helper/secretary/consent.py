@@ -8,8 +8,8 @@
               卡片上的按钮  answer()，PATCH /v1/learn/{id}
               App 的开关    choose()，PUT /v1/consent/{类}
               命令行        choose()，local-helper secretary consent 类 on|off|ask
-  pause()   他写的、说的一句里说到发不发出去（sensitive 的 says_out、speaks，再问本机模型 hush）：说到的每一类都写一版，是 true 的
-            变回 null，别的值不变。没开着的也写：后说的算数，他在那以前点的“这次发”不再算。不分正着说反着说，也没有 send 这个参数。
+  pause()   他写的、说的一句里说到发不发出去（sensitive 的 says_out、speaks，再问本机模型 hush）：五类各写一版，是 true 的变回 null，
+            别的值不变。说的是哪几类不猜：「除了健康，别的都别发」猜窄了，别的就还开着。没开着的也写：后说的算数，他在那以前点的“这次发”不再算。不分正着说反着说，也没有 send 这个参数。
             记住的事（memory 的 append、heed）、对话（网关的 ask）、备忘和办事时随口说的（heard）都调它
 每一版的 by 记着是谁改的（card、app、cli、line、talk、memo、errand）、指到哪儿；不抄他的原话：那一句彻底删了，这里不留。
 读现在的值按 seq 取最后一版；最后一版被删了也不看以前的，当没定过。
@@ -64,7 +64,6 @@ from ..vision import BadAnswer
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, CONSENT, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
                decisions, ledger, own_window, phrase)
 from .plain import mentions
-from .rules import ONLY_CLICKS
 
 log = logging.getLogger("local_helper.secretary")
 ONCE, ALWAYS, NEVER = "once", "always", "never"
@@ -72,7 +71,7 @@ ANSWERS = tuple(decisions.CLOUD_ANSWERS)
 TRIES = 3                   # 备忘里、办事时说的一段，问本机模型出错：当场再问，一共几次
 QUESTION = "这个问题要把你的{topics}信息发给云端的大模型（名字换成代号），它答得更好。发吗？"
 SPOKEN = {"line": "你写了一句说到发不发出去的话", "talk": "你在对话里说到发不发云端", "memo": "你在口述备忘里说到发不发云端",
-          "errand": "你办事的时候说到发不发云端"}
+          "errand": "你办事的时候说到发不发云端", "check": "你在检查清单里写到发不发云端"}
 
 
 # ───────────── 授权 ─────────────
@@ -118,7 +117,7 @@ def _why(conn: Connection, p: dict, seq: int) -> str:
         return "你在 App 里改的"
     if by["by"] == "cli":
         return "你用命令行改的"
-    then = "照旧不发" if send is False else "所以先停了" if p.get("was", True) else "照旧每次先问你"      # was：说这句话以前开没开着；没写的是停了才写的那一版
+    then = "照旧不发" if send is False else "所以开着的都先停了" if p.get("was", True) else "照旧每次先问你"      # was：说这句话以前开没开着；没写的是停了才写的那一版
     if by["by"] == "line":              # 说到它的那一句，照那时候的样子
         r = conn.execute("SELECT payload->>'line' AS line FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = %s AND seq < %s"
                          " ORDER BY seq DESC LIMIT 1", (SOURCE, [FACT, HABIT], by["memory_id"], seq)).fetchone()
@@ -140,18 +139,18 @@ def put(conn: Connection, blobs: BlobStore, max_bytes: int, topic: str, send: bo
                          detail={"topic": topic, "send": send}, t_ms=t, **{"conversation_id": None, **where})], max_bytes)
 
 
-def pause(conn: Connection, blobs: BlobStore, max_bytes: int, topics: list[str], by: dict, said_ms: int | None = None) -> list[str]:
-    """他的一句话说到了发不发出去：topics 里的每一类写一版，此刻是 true 的变回先问，别的值不变（调用方在事务里）。返回停了哪几类：原来开着的。
+def pause(conn: Connection, blobs: BlobStore, max_bytes: int, by: dict, said_ms: int | None = None) -> list[str]:
+    """他的一句话说到了发不发出去：五类各写一版，此刻是 true 的变回先问，别的值不变（调用方在事务里）。返回停了哪几类：原来开着的。
     said_ms：这句话是什么时候说的（备忘、办事时说的过一会儿才读到）：那以后改过的不动，他后来点的算数。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     have, t = now(conn), ledger.now_ms()
-    told = [k for k in TOPICS if k in topics and (said_ms is None or (have[k]["changed_ms"] or 0) <= said_ms)]
+    told = [k for k in TOPICS if said_ms is None or (have[k]["changed_ms"] or 0) <= said_ms]
     stopped = [k for k in told if have[k]["send"] is True]
     recs = [ledger.record(CONSENT, k, {"topic": k, "send": False if have[k]["send"] is False else None, "was": have[k]["send"], "by": by, "t_ms": t}, t) for k in told]
     if stopped:
         recs.append(decisions.record(
             decisions.CLOUD, f"{sensitive.names(stopped)}先不发给云端了，回到每次先问你", decisions.SELF,
-            f"{SPOKEN[by['by']]}。话里的意思程序不猜，说到了就先停；{ONLY_CLICKS}", by=decisions.CODE, conversation_id=by.get("conversation_id"),
+            f"{SPOKEN[by['by']]}。{sensitive.ALL_STOP}", by=decisions.CODE, conversation_id=by.get("conversation_id"),
             turn=by.get("turn"), memory_id=by.get("memory_id"), refs=[{"kind": CONSENT, "id": k} for k in stopped], detail={"stopped": stopped}, t_ms=t))
     if recs:
         assert len(ledger.append(conn, blobs, SERVER, recs, max_bytes)) == len(recs)
@@ -159,18 +158,21 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, topics: list[str],
 
 
 def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None]) -> bool:
-    """备忘里、办事时他随口说的几段（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，那几类停下来（pause），停一次叫一次 paused（停了哪几类）。
-    返回他有没有说别往外说：由调用方记进那条备忘、那一句的留底（stay），出自它们的东西发不发照它算（_quiet）。
-    词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush），它认出来的再停一次。回答不成样子、只有问它才出错的（Entrance.asking）：当他说了。
+    """备忘里、办事时他随口说的几段，检查清单上的一行（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，开着的都停下来（pause），停一次叫一次 paused（停了哪几类）。
+    返回他有没有说别往外说：由调用方记进那条备忘、那一句、看那一行的留底（stay），出自它们的东西发不发照它算（_quiet）。
+    词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush；词已经认出说了别往外说的不用问），词没认出来、它认出来的这时候停。回答不成样子、只有问它才出错的（Entrance.asking）：当他说了。
     连不上：抛 ModelUnavailable，过会儿整个再来一遍，已经停了的不变。"""
-    def stop(told: list[tuple[list[str], int]]) -> list[str]:
+    def stop(t: int) -> None:
         with app.pool.connection() as conn, conn.transaction():
-            got = {k for topics, t in told for k in pause(conn, app.ctx.blobs, app.s.max_batch_bytes, topics, by, t)}
-        return [k for k in TOPICS if k in got]
+            stopped = pause(conn, app.ctx.blobs, app.s.max_batch_bytes, by, t)
+        if stopped:
+            paused(stopped)
     stay = any(sensitive.forbids(text) for text, _ in said)
-    if stopped := stop([(sensitive.speaks(text), t) for text, t in said]):
-        paused(stopped)
+    if spoke := [t for text, t in said if sensitive.speaks(text)]:
+        stop(max(spoke))
     for text, t in said:
+        if sensitive.forbids(text):
+            continue
         try:
             says = app.asking(lambda: sensitive.hush(app.ctx.vision, text), TRIES)
         except BadAnswer as e:
@@ -178,14 +180,9 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
             says = True
         if says:
             stay = True
-            if stopped := stop([(sensitive.topics_said(text), t)]):
-                paused(stopped)
+            if not sensitive.speaks(text):
+                stop(t)
     return stay
-
-
-def told(stopped: list[str]) -> str:
-    """停了哪几类，说给他听的一句。"""
-    return f"{sensitive.names(stopped)}先不发给云端了，回到每次先问你；{ONLY_CLICKS}"
 
 
 @contextmanager

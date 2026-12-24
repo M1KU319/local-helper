@@ -1160,7 +1160,7 @@ def test_every_question_is_read_once(env, tmp_path):
 
 
 def test_a_turn_kept_by_the_words_also_stops_the_topic(env, tmp_path):
-    """「体检的结果保密」：词认得出别往外说、没说到云端。这一轮在本机答；开着的那一类也停下来，不是只管这一轮。"""
+    """「体检的结果保密」：词认得出别往外说、没说到云端。这一轮在本机答；开着的也停下来，不是只管这一轮。"""
     local, cloud = fakes(env, tmp_path)
     grant(env, "health", True)
     local.hush = {"says": "有"}
