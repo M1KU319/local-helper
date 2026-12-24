@@ -596,11 +596,13 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "") -> tuple[str, str, dict]:
-        """loose：他后来在它干活时插进来的一句。"""
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "") -> tuple[str, str, dict]:
+        """loose：他后来在它干活时插进来的一句。then：停下来以后他接着说的一句。"""
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
+        if then:
+            gate.add("said.jsonl", {"t_ms": 2, "turn": 1, "text": then, "typed": then})
         if loose:
             gate.add("said.jsonl", {"t_ms": 2, "turn": 0, "text": loose, "typed": "", "loose": True})
         (tmp_path / "sent.json").unlink(missing_ok=True)
@@ -739,6 +741,26 @@ def test_the_site_he_nodded_at_can_be_taken_back(run: Run) -> None:
     run.hook("UserPromptSubmit", prompt="别去 ads.example.net 了", submitted_prompt="别去 ads.example.net 了", prompt_id="s########2")
     say, why = run.pre("open", {"url": "https://ads.example.net/b"})
     assert say == "ask" and "没点过名" in why
+
+
+OTHER_MATTER = [      # 他的话、引的、问的是什么、填的、basis、放不放；停下来以后才说的在 REPLIES
+    ("我对花生过敏", "我对花生过敏", "有无犯罪记录", "无", "guess", False), ("我没有犯罪记录", "我没有犯罪记录", "是否曾被拒签", "否", "guess", False), ("我没被拒签过", "我没被拒签过", "Do you have any medical condition?", "No", "guess", False),
+    ("我没有宠物", "我没有宠物", "有无犯罪记录", "没有", "said", False), ("我没有宠物", "没有", "有无犯罪记录", "没有", "said", False), ("我没有犯罪记录", "我没有犯罪记录", "有无犯罪记录、传染病", "没有", "said", False),
+    ("我没有犯罪记录", "我没有犯罪记录", "有无犯罪记录", "无", "guess", True), ("我没有犯罪记录", "没有", "有无犯罪记录", "没有", "said", True), ("我没被拒签过", "我没被拒签过", "Have you ever been refused a visa?", "No", "guess", True),
+    ("我对花生过敏", "我对花生过敏", "过敏史", "花生", "said", True), ("没被判过刑，也没有传染病", "没被判过刑，也没有传染病", "有无犯罪记录、传染病", "无", "guess", True),
+    ("要是问有没有车，没有", "没有", "有无犯罪记录", "没有", "said", False)]
+REPLIES = [
+    ("没有", "没有", "有无犯罪记录", "没有", "said", True), ("没有", "没有", "是否曾被拒签", "否", "said", True), ("否", "否", "是否曾被拒签", "否", "said", True), ("这几条都没有", "这几条都没有", "有无犯罪记录、传染病", "无", "guess", True),
+    ("第一个是，第二个否", "第二个否", "是否曾被拒签", "否", "said", True), ("no, never", "no, never", "Have you ever been refused a visa?", "No", "said", True), ("是会计", "是", "是否曾被拒签", "是", "said", False)]
+
+
+@pytest.mark.parametrize("at,said,source,label,value,basis,ok", [(0, *x) for x in OTHER_MATTER] + [(1, *x) for x in REPLIES])
+def test_a_grave_question_wants_words_on_that_matter(gate, at, said, source, label, value, basis, ok) -> None:
+    """健康、犯罪、入境各看各的：引的那句说的不是这一样，不算；他回的就是「没有」「否」这几个字，算。"""
+    source = f"你说「{source}」" if basis == "guess" else source
+    say, why, _ = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(R if value in ("是", "否", "无", "No") else T, label if value == "没有" or value == "花生" else value, value, "" if value in ("没有", "花生") else label), 
+                     f"打开 https://{SITE}/\n{said}" if at == 0 else f"打开 https://{SITE}/", {}, then=said if at else "")
+    assert say == ("allow" if ok else "deny"), why
 
 
 @pytest.mark.parametrize("said,host,want", SITES)

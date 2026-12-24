@@ -100,11 +100,14 @@ AGREE = re.compile(r"同意|接受|条款|声明|承诺|授权|协议|隐私|知
 AGREE_HOW = "同意、声明这一类用 fill 填「勾上」（选项写那一项的字），basis 写 guess，source 写为什么要勾。程序会弹框请用户点头，他点了才勾；不要在对话里另外问他。"
 SIGN = re.compile(r"签名|签字|签署|signature|\bsign\b(?![ -]?(?:in|up|on|out)\b)|initials", re.I)
 ANSWER = re.compile(rf"{YES_NO.pattern}|是的|不是|有的|没|需要|不需要|不用|y|n|none", re.I)                 # 是、否这类回答：一处出处都没有的，弹框问
+REPLY = re.compile(rf"(?:{ANSWER.pattern}|我|都|全|也|就|是|填|选|写|答|说|过|从来|这|那|上面|第?[\d一二两三四五六七八九十几]+|[个格项条]|问题|吧|的|了|啊|嗯|对|\b(?:i|have|not|never|all|both|to|of|them|those|these|the|for|answer|is|it)\b|[\W_])+", re.I)      # 停下来问了以后，他那一小句只有这些：是在回那一问
 CONSENT = re.compile(r"同意|接受|授权|允许|愿意|自愿|agree|accept|consent|authori[sz]|\ballow\b|permission", re.I)      # 问的是同不同意：没依据就答「否」，不用问
 KNOWS = re.compile(r"明白|了解|知道|清楚|理解|将被|会被|\b(?:understand|aware|(?:will|may) be)\b", re.I)                    # 「我明白信息不实将被拒签」：说的是后果，不是他有没有过
-# 健康、犯罪、拒签、逾期、驱逐：答错就是假的，不许猜
-GRAVE = re.compile(r"健康|身体|疾病|患病|[患生得]过?病|病史|传染|过敏|残疾|怀孕|孕[期妇]|妊娠|手术|精神(?:病|障碍|状况)|犯罪|刑事|案底|前科|判刑|定罪|逮捕|被捕|拘留|违法|处罚|诉讼|拒签|拒绝入境|被拒|逾期|滞留|驱逐|遣返|遣送|吊销|非法|恐怖|吸毒|毒品"
-                   r"|health|medical|disease|illness|disab|pregnan|allerg|crim|convict|arrest|offen[cs]e|refus|\bdenied\b|overstay|deport|removed from|terror|\bdrugs?\b", re.I)
+# 答错就是假的，不许猜：健康、犯罪、入境，各要说的是那一样的话
+GRAVE = {k: re.compile(p, re.I) for k, p in {
+    "健康": r"健康|身体|疾病|患病|[患生得]过?病|病史|传染|过敏|残疾|怀孕|孕[期妇]|妊娠|手术|精神(?:病|障碍|状况)|health|medical|disease|illness|disab|pregnan|allerg",
+    "犯罪": r"犯[过了]?罪|刑事|案底|前科|判[过了]?刑|定罪|逮捕|被捕|拘留|违法|处罚|诉讼|非法(?!滞留|入境|居留|停留)|恐怖|吸毒|毒品|crim|convict|arrest|offen[cs]e|terror|\bdrugs?\b",
+    "入境": r"拒[过了]?签|拒绝入境|被拒|逾期|滞留|驱逐|遣返|遣送|吊销|非法(?:滞留|入境|居留|停留)|refus|\bdenied\b|overstay|deport|removed from"}.items()}
 REFUSED = re.compile(r"(?:我)?(?:否|不|不是|不同意|不接受|不愿意?|不需要|不要|不用|不授权|不允许|不参加|不服从|拒绝|无|没有|无需|暂不同意)|no|none|never|n|disagree|decline|reject|refuse|no,? thank(?:s| you)"
                      r"|i (?:disagree|decline|refuse)|(?:i )?(?:do not|don't) (?:agree|accept|consent|authori[sz]e|allow)", re.I)      # 同意的事上选了这几样，整个就是这几个字的，才算没同意；认不出的当同意，弹框
 AGAINST = re.compile(r"(?:不|未|拒绝|反对)(?:想|愿意?|希望|再)?(?:同意|接受|接收|授权|允许|参加|分享|共享|公开|使用|收到)|(?<!被)拒绝(?!入境|过|签)|反对|\bopt(?:ing)?[ -]?out\b|\b(?:do not|don't|not)\b[^.?!]{0,20}\b(?:agree|accept|consent|allow|share|contact|send|receive|use|want)\b"
@@ -471,7 +474,7 @@ class Stop(Exception):
 def told(words: str) -> dict | None:
     """他的原话里有没有这几个字：哪一句、什么时候说的。最后一处是说不要的、在问的，而那几个字没引进来：Stop，给它看整句。"""
     hit, asked = None, bool(re.search("[?？]", words))
-    for r in heard() if len(flat(words)) > 1 else []:
+    for r in heard() if len(flat(words)) > 1 else [r for r in heard() if flat(r["text"]) == flat(words)]:      # 一个字的，整句就是这个字才算（问他有没有，他回「无」）
         text = orders.evened(r["text"])
         for start, end in orders.spots(words, text):
             if asked:                                          # 问号也引进来了
@@ -481,6 +484,21 @@ def told(words: str) -> dict | None:
     if hit and hit[1]:
         raise Stop(f"「{words}」在用户的原话里是「{hit[2]}」，有「{hit[1]}」：是说不要，或者是在问。不要的别填。要引这一句就把「{hit[1]}」也引进来，basis 写 guess；看不懂他要什么的，空着，停下来问他。")
     return {"line": words, "t_ms": hit[0]["t_ms"], "turn": hit[0]["turn"], "pasted": flat(words) not in flat(hit[0]["typed"])} if hit else None
+
+
+def around(c: dict) -> str:
+    """引的那几个字所在的那一小句：只引了「没有」，要看是没有什么。记着的事、习惯是那一整条。"""
+    if "t_ms" not in c:
+        return c["line"]
+    text = orders.evened(next(r["text"] for r in heard() if r["t_ms"] == c["t_ms"]))
+    start, end = orders.spots(c["line"], text)[-1]
+    _, before, after, _ = orders.around(text, start, end)
+    return before + text[start:end] + after
+
+
+def grave(words: str) -> set[str]:
+    """说的是健康、犯罪、入境里的哪几样。"""
+    return {k for k, p in GRAVE.items() if p.search(words)}
 
 
 def numbered(source: str) -> list[dict]:
@@ -650,7 +668,9 @@ def fill(a: dict, st: dict) -> dict:
         raise Stop(why)
     title = label + i.get("nth", "")                                         # 同名的几格，写明是第几个
     his, answer = [c for c in cites if "id" in c or "t_ms" in c], ANSWER.fullmatch(tidy)
-    if not agree and value != "不勾" and not (check and KNOWS.search(label)) and (GRAVE.search(label) or (pick or answer) and GRAVE.search(i["group"])) and not (his and exact) and not any(GRAVE.search(c["line"]) for c in his):
+    matter = grave(label) | (grave(i["group"]) if pick or answer else set())
+    if not agree and value != "不勾" and not (check and KNOWS.search(label)) and matter and not matter <= {k for c in his for k in grave(around(c))} \
+            and not (his and exact and not answer) and not any(c.get("turn") and REPLY.fullmatch(around(c)) for c in his):
         raise Stop(f"「{title}」只有用户知道，不能猜，网页上写的、别的事上推的都不算。空着，把这一页别的都填好，再停下来一次问清；他说了照他的话填。")
     said = by_expert(a["source"]) if a["basis"] == GUESS and not agree else []
     if a["basis"] == GUESS and not (cites and exact) and not agree:
