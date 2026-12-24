@@ -1,4 +1,7 @@
-"""读取：检索、时间序列、时间线、状态。给秘书（智能体）和你自己用。"""
+"""读取：检索、时间序列、时间线、状态。给秘书（智能体）和你自己用。
+
+别人传来的参数：写错了的在碰数据库以前抛 ValueError（接口回 422），有没有数据都一样；文字里数据库存不下的
+（NUL、落单的代理项）照存的时候那样去掉（client.storable），两边才对得上。"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ import psycopg
 from psycopg import Connection
 
 from . import cjk
+from .client import storable
 from .embedder import Embedder, EmbedderError, vector_literal
 from .projections import errand
 from .projections.describe import DESCRIPTION
@@ -31,7 +35,7 @@ _DESCRIPTION_JSON = (
 _DESCRIPTION_JOIN = (
     " LEFT JOIN screen_descriptions d ON d.source_id = s.source_id AND d.ext_id = s.ext_id"
     " AND d.frame_seqs = s.frame_seqs")
-_BUCKET_RE = re.compile(r"^(\d{1,4})(s|m|h|d)$")
+_BUCKET_RE = re.compile(r"([0-9]{1,4})([smhd])")
 _BUCKET_UNIT = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 _AGGS = {"avg", "sum", "min", "max", "count"}
 
@@ -50,10 +54,10 @@ def _filters(alias: str, kinds, source, t_from, t_to, tcol: str = "t_event") -> 
     sql, args = "", []
     if kinds:
         sql += f" AND {alias}.kind = ANY(%s)"
-        args.append(list(kinds))
+        args.append(storable(list(kinds)))
     if source:
         sql += f" AND {alias}.source_id = %s"
-        args.append(source)
+        args.append(storable(source))
     if t_from:
         sql += f" AND {alias}.{tcol} >= %s"
         args.append(t_from)
@@ -148,6 +152,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
     weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
+    q = storable(q)
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
     tsq = cjk.build_tsquery(q, synonyms)
@@ -306,12 +311,12 @@ def freshness_for(conn: Connection, *, found=(), source: str | None = None, kind
     结果里出现过的来源总在里面。这样“没找到”也带着“截至某时”。
     """
     if source:
-        wanted = {source}
+        wanted = {storable(source)}
     elif kinds:
         wanted = {r["source_id"] for r in conn.execute(
             "SELECT s.source_id FROM sources s WHERE EXISTS ("
             " SELECT 1 FROM records r WHERE r.source_id = s.source_id AND r.kind = ANY(%s))",
-            ([FRAME if k in SCREEN_KINDS else MEMO if k == TRANSCRIPT else errand.SAID if k == errand.DOC else k for k in kinds],))}
+            ([FRAME if k in SCREEN_KINDS else MEMO if k == TRANSCRIPT else errand.SAID if k == errand.DOC else k for k in storable(list(kinds))],))}
     else:
         wanted = set()
     wanted |= set(found)
@@ -348,10 +353,10 @@ def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limi
     sql, args = "", []
     if source:
         sql += " AND s.source_id = %s"
-        args.append(source)
+        args.append(storable(source))
     if t_from:
-        sql += " AND s.t_end >= %s AND s.t_start >= %s"   # 一段不超过 10 分钟，后一个条件让它走时间索引
-        args += [t_from, t_from - BUCKET]
+        sql += " AND s.t_end >= %s AND s.t_start >= %s::timestamptz - %s"   # 一段不超过 10 分钟，后一个条件让它走时间索引
+        args += [t_from, t_from, BUCKET]
     if t_to:
         sql += " AND s.t_start < %s"
         args.append(t_to)
@@ -387,7 +392,7 @@ def list_summaries(conn: Connection, *, level: str | None = None, source=None, t
         args.append(level)
     if source:
         sql += " AND source_id = %s"
-        args.append(source)
+        args.append(storable(source))
     if t_from:
         sql += " AND t_end > %s"
         args.append(t_from)
@@ -460,10 +465,18 @@ def list_series(conn: Connection) -> list[dict]:
 def query_series(conn: Connection, series: str, *, key: str | None = None, t_from=None, t_to=None,
                  bucket: str | None = None, agg: str = "avg", tz_offset_min: int = 0,
                  limit: int = 10000) -> dict:
-    where, args = "series = %s", [series]
+    if agg not in _AGGS:
+        raise ValueError(f"agg 只能是 {sorted(_AGGS)}")
+    if abs(tz_offset_min) > 24 * 60:
+        raise ValueError("tz_offset_min 是当地时间比 UTC 早几分钟，不超过一天（1440）")
+    m = _BUCKET_RE.fullmatch(bucket) if bucket else None
+    if bucket and not (m and int(m[1])):
+        raise ValueError("bucket 的写法：1 到 9999 的数字加单位，如 5m、1h、1d")
+
+    where, args = "series = %s", [storable(series)]
     if key is not None:
         where += " AND key = %s"
-        args.append(key)
+        args.append(storable(key))
     if t_from:
         where += " AND t >= %s"
         args.append(t_from)
@@ -471,17 +484,12 @@ def query_series(conn: Connection, series: str, *, key: str | None = None, t_fro
         where += " AND t < %s"
         args.append(t_to)
 
-    if not bucket:
+    if not m:
         rows = conn.execute(
             f"SELECT t, key, value, lat, lon, t_end, attrs FROM ts_points WHERE {where}"
             " ORDER BY t LIMIT %s", [*args, limit]).fetchall()
         return {"series": series, "bucket": None, "points": rows}
 
-    m = _BUCKET_RE.match(bucket)
-    if not m:
-        raise ValueError("bucket 的写法：数字加单位，如 5m、1h、1d")
-    if agg not in _AGGS:
-        raise ValueError(f"agg 只能是 {sorted(_AGGS)}")
     interval = timedelta(**{_BUCKET_UNIT[m.group(2)]: int(m.group(1))})
     # 按当地时间对齐：把起点挪到当地的零点
     origin = datetime(2001, 1, 1, tzinfo=timezone.utc) - timedelta(minutes=tz_offset_min)
@@ -497,10 +505,10 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
     where, args = "TRUE", []
     if type_:
         where += " AND type = %s"
-        args.append(type_)
+        args.append(storable(type_))
     if identifier:
         where += " AND identifiers @> ARRAY[%s]"
-        args.append(identifier)
+        args.append(storable(identifier))
     if t_from:
         where += " AND t_start >= %s"
         args.append(t_from)
