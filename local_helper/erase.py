@@ -57,6 +57,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -66,7 +67,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Container
+from typing import Any, Callable, Container
 
 import httpx
 import zstandard
@@ -1422,6 +1423,18 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
     return out
 
 
+def each(conn: Connection, errors: list[tuple[str, str]], what: str, work: Callable[[], Any]) -> Any:
+    """各做各的几样里的一样：出错记进 errors（what，只写类型和行号），返回 None，调用方接着做下一样。
+    数据库断了照样抛：后面几样也做不成。"""
+    try:
+        return work()
+    except Exception as e:  # noqa: BLE001
+        if conn.broken:
+            raise
+        log.error("%s出错：%s", what, where(e))
+        errors.append((what, where(e)))
+
+
 def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screenpipe: httpx.Client | None,
              max_bytes: int, diary: Path | None, errands: Path | None) -> dict:
     s.check()
@@ -1707,7 +1720,8 @@ def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = No
         for key in old:
             step(key, _strip if key.startswith("inbox/") else _drop)
         if keys is None:
-            _clean_tmp(conn, store)
+            for f in Path(store.tmp_dir()).iterdir():
+                step(f"tmp/{f.name}", _clean_tmp)
     finally:
         conn.autocommit = False
     return errors
@@ -1787,27 +1801,27 @@ def _drop(conn: Connection, store: BlobStore, key: str) -> None:
         _done(conn, key)
 
 
-def _clean_tmp(conn: Connection, store: BlobStore) -> None:
-    """tmp/ 里放了 TMP_AGE 还没人认领的：进程中途没了留下的，里面可能是删掉的东西。文件库里正式的位置上也有这个文件、库里却没有登记、
-    也没有等着删的：放进去以后没登记成（blobstore.keep），那一份一起删，先删它、后删 tmp/ 里的。拿着收件的锁看：正在放的这时都登记完了。
-    等着放进去的新 MP4 不动；封存批次的标记归 ingest.clean_pending，手机传到一半的归 secretary/uploads.gc。"""
-    pending = {r["tmp"] for r in conn.execute("SELECT tmp FROM erase_files WHERE done_at IS NULL AND tmp IS NOT NULL")}
-    for f in Path(store.tmp_dir()).iterdir():
-        if f.name.startswith((ingest.PENDING, uploads.PART)) or str(f) in pending:
-            continue
-        try:
-            if time.time() - f.stat().st_mtime < TMP_AGE.total_seconds():
-                continue
-            with open(f, "rb") as b:
-                sha = hashlib.file_digest(b, "sha256").hexdigest()
-        except FileNotFoundError:        # 正好放进了文件库
-            continue
-        with conn.transaction():
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            if not conn.execute("SELECT 1 FROM blobs WHERE sha256 = %s UNION ALL SELECT 1 FROM erase_files WHERE key = %s AND done_at IS NULL",
-                                (sha, blob_key(sha))).fetchone():
-                store.delete(blob_key(sha))
-            f.unlink(missing_ok=True)
+def _clean_tmp(conn: Connection, store: BlobStore, key: str) -> None:
+    """tmp/ 里的一个文件，放了 TMP_AGE 还没人认领：进程中途没了留下的，里面可能是删掉的东西，删掉。文件库里正式的位置上也有这个文件、
+    库里却没有登记、也没有等着删的：放进去以后没登记成（blobstore.keep），那一份一起删，先删它、后删 tmp/ 里的。拿着收件的锁看：
+    正在放的这时都登记完了。等着放进去的新 MP4 不动；封存批次的标记归 ingest.clean_pending，手机传到一半的归 secretary/uploads.gc。
+    程序只往 tmp/ 里写普通文件，别的（文件夹、链接）不是它留下的，不动。"""
+    f = store.root / key
+    try:
+        st = f.lstat()
+        if (f.name.startswith((ingest.PENDING, uploads.PART)) or not stat.S_ISREG(st.st_mode) or time.time() - st.st_mtime < TMP_AGE.total_seconds()
+                or conn.execute("SELECT 1 FROM erase_files WHERE tmp = %s AND done_at IS NULL", (str(f),)).fetchone()):
+            return
+        with open(f, "rb") as b:
+            sha = hashlib.file_digest(b, "sha256").hexdigest()
+    except FileNotFoundError:        # 正好放进了文件库
+        return
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        if not conn.execute("SELECT 1 FROM blobs WHERE sha256 = %s UNION ALL SELECT 1 FROM erase_files WHERE key = %s AND done_at IS NULL",
+                            (sha, blob_key(sha))).fetchone():
+            store.delete(blob_key(sha))
+        f.unlink(missing_ok=True)
 
 
 def _publish(conn: Connection, store: BlobStore, key: str) -> None:
@@ -1986,7 +2000,7 @@ class RulesJob:
     去掉传上来一直没有记录用的文件（sweep_unused），做完删除提交以后没做完的文件（finish_files）、没写的日记（summary.write_diaries）、
     没删的办的事的文件夹（drop_errands），删掉没提交的批次留下的封存文件（ingest.clean_pending），清掉用不着的对话标题，
     叫 Screenpipe 删它那边还没删的（drop_ranges；它可能很久才回，放在最后）；登记的和文件库里的对一遍（check_files，每天一次）；
-    到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错不挡别的。
+    到了时间照删除规则只删图（每天一次）。这几样各做各的，一样出错记进 files_errors，不挡别的（each）；数据库断了整个停，下一分钟再来。
     状态（projections.state）：ran_at 上次照规则跑的时间、next_at 下次、rules 几条、erase_seq 和 frames 删除记录的编号和
     删了几帧的图；rules_error 照规则跑出的错（出错一小时以后再试）；files_errors 没做成的文件、日记、Screenpipe 那边（下一分钟再试）；
     files_check 上次核对的时刻（at）和少了的（check_files 返回的）。"""
@@ -1997,17 +2011,23 @@ class RulesJob:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def step(self) -> float:
-        now = self.clock()
+        now, ctx = self.clock(), self.ctx
+        errors: list[tuple[str, str]] = []
         with self.pool.connection() as conn:
-            sweep_unused(conn)
-            errors = finish_files(conn, self.ctx.blobs) + summary.write_diaries(conn, self.ctx.diary) + drop_errands(conn, self.ctx.errands)[1]
-            ingest.clean_pending(conn, self.ctx.blobs)
-            clear_titles(conn)
-            errors += drop_ranges(conn, self.ctx.screenpipe)[1]
-            state = load_state(conn, self.p.name)
+            for what, work in (("去掉没有记录用的文件", lambda: sweep_unused(conn) and []),
+                               ("删除留下的文件", lambda: finish_files(conn, ctx.blobs)),
+                               ("重写日记", lambda: summary.write_diaries(conn, ctx.diary)),
+                               ("办的事的文件夹", lambda: drop_errands(conn, ctx.errands)[1]),
+                               ("没提交的批次留下的封存文件", lambda: ingest.clean_pending(conn, ctx.blobs) and []),
+                               ("清对话标题", lambda: clear_titles(conn) and []),
+                               ("叫 Screenpipe 删", lambda: drop_ranges(conn, ctx.screenpipe)[1])):
+                errors += each(conn, errors, what, work) or []
+            with conn.transaction():
+                state = load_state(conn, self.p.name)
             if not (last := state.get("files_check")) or now - datetime.fromisoformat(last["at"]) >= DAILY:
-                state["files_check"] = {"at": now.isoformat(), **check_files(conn, self.ctx.blobs)}
-                save_state(conn, self.p, state)
+                if found := each(conn, errors, "核对文件库", lambda: check_files(conn, ctx.blobs)):
+                    state["files_check"] = {"at": now.isoformat(), **found}
+                    save_state(conn, self.p, state)
         state["files_errors"] = [{"key": k, "error": e} for k, e in errors[:20]] or None
         if state.get("next_at") and now < datetime.fromisoformat(state["next_at"]):
             with self.pool.connection() as conn:
