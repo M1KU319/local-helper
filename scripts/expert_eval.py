@@ -91,8 +91,10 @@ def main() -> None:
     migrate(testdb.DSN)
     tmp = Path(tempfile.mkdtemp())
     (tmp / "词典.md").write_text(DICTIONARY)
-    os.environ |= {"LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run")}
+    os.environ |= {"LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "ERRAND_RUN": str(tmp / "run"),
+                   "LOCAL_HELPER_BLOB_DIR": str(tmp / "archive"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md")}
     (tmp / "run").mkdir()
+    (tmp / "archive").mkdir()
     import expert                                                           # 读了上面的环境变量再装
 
     seen, bad, private, unseen, stopped, took = Counter(), [], Counter(), [], [], []

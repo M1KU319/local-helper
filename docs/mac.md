@@ -137,7 +137,7 @@ mkdir -p ~/.local/screenpipe && curl -L https://github.com/screenpipe/screenpipe
 # Screenpipe 在自己旁边找 ffmpeg；找不到会自己去网上下载，所以指向 Homebrew 的
 ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/homebrew/bin/ffprobe ~/.local/screenpipe/bin/ffprobe
 # 用它自带的命令装成 LaunchAgent（写 ~/Library/LaunchAgents/com.screenpipe.agent.plist 并启动）；改参数就再运行一次这条
-~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain:: --ignored-windows local-helper-test::"
+~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain:: --ignored-windows local-helper-test:: --ignored-windows 秘书::"
 ```
 
 | 参数 | 作用 |
@@ -146,7 +146,7 @@ ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/ho
 | `--language chinese --language english` | 识别中文和英文 |
 | `--video-quality max` | 截图按屏幕原尺寸存（2560×1440），压 MP4 用最高画质（HEVC `-q:v 85`）。默认 `balanced` 会缩到宽 1920 |
 | `--retention-days 7 --retention-mode all` | Screenpipe 那边全部只留 7 天：帧、字、界面元素、界面事件、解析、图都删（7 天是给搬运器补传的余量）。取值有 `media`（只删图）、`lean`（再删界面元素、界面事件）、`all`。2026-12-09 对账对平后从 `media` 改成 `all` |
-| `--ignored-windows Passwords::`、`Keychain::`、`local-helper-test::` | 不录“密码”App、“钥匙串访问”，和秘书办事的考卷、测试用的窗口（里面全是编的；万一录到了，搬运器也不搬）。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
+| `--ignored-windows Passwords::`、`Keychain::`、`local-helper-test::`、`秘书::` | 不录“密码”App、“钥匙串访问”，秘书办事的考卷、测试用的窗口（里面全是编的），和秘书 App 自己的窗口（为什么见 [screen-capture.md](screen-capture.md)「隐私」）。后两样万一录到了，搬运器也不搬。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
 
 - JPEG 压进 MP4（snapshot compaction）开着：截图放满 10 分钟后压成 MP4 段，删掉 JPEG，搬运器把 MP4 段搬进文件库。
   Screenpipe 自己从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数，所以它的 `/frames/{编号}` 对压过的帧取不出图；

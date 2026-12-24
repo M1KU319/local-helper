@@ -46,11 +46,13 @@ import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+import judged  # noqa: E402
 import testdb  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
@@ -1194,6 +1196,7 @@ def build(tmp: Path, bare: bool = False):
     vw = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == "voice_transcripts"), run=FakeAsr(said))
     while vw.step() == 0:
         pass
+    judged.memos(SimpleNamespace(pool=pool, ctx=ctx))         # 入口平常认的：他在里面没说过别往外发。没认过的不发，就量不到了
     run_all(pool, ctx)
 
     # 看图描述、总结：直接写进投影表（后台活平常调模型写的），再让全文、向量重算那几个 10 分钟
@@ -1270,6 +1273,7 @@ def add_errands(pool, ctx, http) -> None:
         step(len(steps) + 2, do="click", page="确认", group="", on="提交申请", cell="", why="要交出去的都列给他看了")
         add("errand.run", eid, t0 + 5000 * (len(steps) + 3), {"state": "over", "reason": "prompt_input_exit"})
     w.upload(recs)
+    judged.errands(SimpleNamespace(pool=pool, ctx=ctx))
     run_all(pool, ctx)
     FORMS.update(collect([ALL_DATA, ERRAND_DATA], ENTITIES.keys()))
 

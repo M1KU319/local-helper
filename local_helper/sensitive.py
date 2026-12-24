@@ -40,8 +40,10 @@ WORDS = {"health": re.compile(r"健康|病|药|医|体检|心理"),
 NOT_HIS = ("别人", "新闻")       # whose 整个就是这两个词：不是他的；别的写法（「他本人和同事」、空的、说不清的）都当他的
 
 # 这一轮只在本机答、也不问（gateway 的 rec["stay"]）→ 为什么
-STAY = {"now": "你这句话里说了别往外发", "past": "这一轮接着的是前面说过的事，说它的那一轮你说了别往外发，或者没认过有没有你的私事"}
-WAIT = "有一条刚记下的还没看完，这次先不发"
+STAY = {"now": "你这句话里说了别往外发", "here": "这个对话里你说过别往外发，后面的也都只在本机答；要发云端，另开一个对话",
+        "past": "这一轮要用到的，有的出自你说过别往外发的地方，或者还没认过说没说"}
+WAIT = "记住的事里有一条还没看完，里面说没说别往外发还不知道，这次先不发"
+UNREAD = "{files} 没读成，里面说没说别往外发还不知道，这次先不发"
 PAST = "前面几轮里说过的"       # 认出的一条的 what：不是模型认的，是要发的里面有以前那几轮的话，那几轮带着这一类
 
 VERSION = "sensitive-3"
@@ -136,8 +138,9 @@ def classify(vision, messages: list[dict], abort=None, *, originals: list[str]) 
 
 def decide(items: list[dict], now: dict[str, dict]) -> dict:
     """items：classify 认出的；now：这一刻的授权（secretary/consent.py 的 sendable：类 → {send: true 开着 / false 不发 / null 先问, why,
-    wait: 开着，可这会儿不算数}）。
-    返回 {found: 认出的类（他本人、家里人的）, rules: {类: {send, why}}（他定过的）, action: cloud | local, ask: 要问的类, wait: 等着的类}。
+    wait: 开着，可这会儿不算数，为什么}）。
+    返回 {found: 认出的类（他本人、家里人的）, rules: {类: {send, why}}（他定过的）, action: cloud | local, ask: 要问的类, wait: 等着的类,
+    wait_why: 等什么}。
     只有认出的每一类 send 都正好是 true 才发；没见过的值当没定过。"""
     found = list(dict.fromkeys(x["topic"] for x in items if x["his"]))
     send = {k: now[k]["send"] for k in found}
@@ -145,7 +148,7 @@ def decide(items: list[dict], now: dict[str, dict]) -> dict:
     wait = [k for k in found if now[k]["wait"]]
     ask = [] if never else [k for k in found if send[k] is not True and k not in wait]
     return {"found": found, "rules": {k: {"send": send[k], "why": now[k]["why"]} for k in found if send[k] in (True, False)},
-            "action": "local" if never or ask or wait else "cloud", "ask": ask, "wait": wait}
+            "action": "local" if never or ask or wait else "cloud", "ask": ask, "wait": wait, "wait_why": next((now[k]["wait"] for k in wait), None)}
 
 
 def names(keys: list[str]) -> str:

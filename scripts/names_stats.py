@@ -39,11 +39,11 @@ def stats(conn, names: homophones.Names) -> dict:
 
 def main() -> None:
     s = Settings.from_env()
-    names = homophones.load(Path(s.dictionary))
     pool = make_pool(s.dsn, max_size=1)
     try:
         with pool.connection() as conn, conn.transaction():
             conn.execute("SET TRANSACTION READ ONLY")
+            names = homophones.load(conn, Path(s.dictionary))
             out = stats(conn, names)
     finally:
         pool.close()

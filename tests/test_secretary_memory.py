@@ -19,7 +19,6 @@ from local_helper import erase, gateway, sensitive
 from local_helper.pseudonym import normalize
 from local_helper.secretary import HABIT, asked, decisions, followups, heartbeat, memory, memos, rules
 from local_helper.secretary.client import ApiError, follow
-from local_helper.vision import ModelUnavailable
 
 
 @pytest.fixture()
@@ -308,21 +307,23 @@ def test_names_in_what_was_replaced_dropped_or_changed_stay_coded(lh, env):
         assert memory.values(conn) == [("地址", "晨曦花园")]                                         # 彻底删了的不留
 
 
-def down(prompt: str):
-    """本机模型这会儿连不上：不算没填上。"""
-    raise ModelUnavailable("连不上")
+@pytest.fixture()
+def unfilled(lh, monkeypatch):
+    """后台填 values 的那一步停着。返回“让它现在做一遍”。"""
+    fill = lh.app.fill_memory
+    monkeypatch.setattr(lh.app, "fill_memory", lambda: None)
+    return fill
 
 
-def test_what_was_not_filled_yet_stays_off_the_cloud(lh, env):
+def test_what_was_not_filled_yet_stays_off_the_cloud(lh, env, unfilled):
     """还没填好就被换掉的一条：不知道里面哪些是名字，备注里引着它的那一整句换掉；以后补上了，按里面的名字换。"""
     c = lh.client()
-    lh.local.answers[FILL] = down
     c.remember("fact", "住在晨曦花园")
     lh.local.prepare = {"materials": [], "question": "我搬家了", "entities": [], "facts": []}
     say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
     assert found(sent(lh), "换掉了以前记的「", r"<其他\d+>」") and "晨曦" not in sent(lh)
     lh.local.answers[FILL] = fill_from({"晨曦花园": "地址"})
-    lh.app.fill_memory()
+    unfilled()
     assert (heads(env)["f1"]["status"], heads(env)["f1"]["values"]) == ("replaced", [{"value": "晨曦花园", "type": "地址"}])
     lh.local.prepare = {"materials": [], "question": "晨曦花园的押金退了吗", "entities": [], "facts": []}
     ask(lh, c, "晨曦花园的押金退了吗")
@@ -723,14 +724,13 @@ def test_a_habit_filled_late_does_not_replace_a_newer_one(lh, env):
     assert env.scalar("SELECT count(*) FROM records") == n
 
 
-def test_a_replaced_habit_filled_later_counts_again_when_it_comes_back(lh, env):
+def test_a_replaced_habit_filled_later_counts_again_when_it_comes_back(lh, env, unfilled):
     """还没填好就被换掉的一条，后来填好了：不在用，不去换掉别的；换掉它的那条撤销了，它回来，照样管用。"""
     c = lh.client()
-    lh.local.answers[FILL] = down
     c.remember("habit", EIGHT)
     say(lh, c, f"以后{SEVEN}", [{**habit(SEVEN), "replaces": "h1", "rule": clock("07:00")}])
     lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00")})
-    lh.app.fill_memory()
+    unfilled()
     h = heads(env)
     assert (h["h1"]["status"], h["h1"]["rule"], h["h2"]["status"]) == ("replaced", clock_rule("08:00"), "active") and replaced(c, "h1") == []
     c.call("PATCH", "/v1/memory/h2", {"status": "removed"})
@@ -739,11 +739,10 @@ def test_a_replaced_habit_filled_later_counts_again_when_it_comes_back(lh, env):
 
 
 @pytest.mark.parametrize("last", ["一起写的", "改了字的", "又说了一遍的", "挪了节的", "写回来的"])
-def test_which_of_two_habits_is_the_newer_one(lh, env, last):
+def test_which_of_two_habits_is_the_newer_one(lh, env, unfilled, last):
     """两条管同一样的，留后写的：一批里填的比编号的数字（h10 在 h9 后面）；改了字、又说了一遍、写回来算新写的；填值、挪到别的节不算。"""
     c, habits = lh.client(), Path(lh.settings.habits)
     others = [f"第 {i} 条别的习惯" for i in range(1, 9)]
-    lh.local.answers[FILL] = down
     habits.write_text("".join(f"- {x}\n" for x in [*others, EIGHT, SEVEN]))
     lh.app.sync_memory()
     if last == "改了字的":
@@ -758,7 +757,7 @@ def test_which_of_two_habits_is_the_newer_one(lh, env, last):
         c.rewrite("h9", EIGHT)
     lh.app.sync_memory()
     lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00"), EIGHT + "整": clock("08:00"), SEVEN: clock("07:00")})
-    lh.app.fill_memory()
+    unfilled()
     old, new = ("h9", "h10") if last in ("一起写的", "挪了节的") else ("h10", "h9")
     h = heads(env)
     assert (h[old]["status"], h[old]["replaced_by"], h[new]["status"]) == ("replaced", new, "active")
