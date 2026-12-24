@@ -99,6 +99,14 @@ def _pairs(core: list[str]) -> set[str]:
     return {x for r in core for x in ([r] if r.isascii() else [r[i:i + 2] for i in range(len(r) - 1)])}
 
 
+def lent(new: str, said: str, other: str) -> bool:
+    """本机模型写出来的一句（new）里，有没有他没说（said）、别的一条（other）里有的字：两个字连着一样、一个一样的英文词、一串一样的数。
+    给它看着别的几条，它会把那里的字补进来（他说「那件事下周给信」，它写「青栎公司下周给信」）：有就也出自那一条（consent.py「出处」），宁可多算。"""
+    def bits(x: str) -> set[str]:
+        return _pairs(_core(x)) | set(re.findall(r"\d{2,}", when.flat(x)))
+    return bool((bits(new) - bits(said)) & bits(other))
+
+
 def mentions(text: str, line: str) -> bool:
     """他的话里提没提到这条提醒：去掉谁都会说的词以后，有两个字连着一样，或有一个一样的英文词；内容只剩两三个字的（「吃药」），
     那几个字都在也算（「明天的药晚点吃」）。只用来决定要不要去认、别处建的能不能动，宁可多认一次。"""
@@ -384,8 +392,7 @@ class Fix:
             elif t["kind"] == REMINDER and (others := rivals(text, ch, shown, rec["found"], now)):
                 self._which(rec, ch, [t["p"], *others])
             elif t["kind"] == REMINDER:
-                self._reminder(t, ch, text, [x["p"]["text"] for x in shown.values() if x["kind"] == REMINDER and x is not t],
-                               now, clocks, rec)
+                self._reminder(t, ch, text, [x for x in shown.values() if x is not t], now, clocks, rec)
             else:
                 self._memory(t["e"], ch, rec)
         if failed is not None:
@@ -433,7 +440,7 @@ class Fix:
         self._ask(rec, ch, "没说清是哪一条", "他要改之前定的某一条，但没说清是哪一条"
                   + (f"（像是{'、'.join('「' + p['text'] + '」' for p in like)}）" if like else "") + "，没动。请问他是哪一条。")
 
-    def _reminder(self, t: dict, ch: dict, text: str, others: list[str], now: datetime, clocks: dict, rec: dict) -> None:
+    def _reminder(self, t: dict, ch: dict, text: str, others: list[dict], now: datetime, clocks: dict, rec: dict) -> None:
         app, p = self.app, t["p"]
         self.touched.append(p["reminder_id"])
         if not (t["here"] or mentions(text, p["text"])):
@@ -444,7 +451,7 @@ class Fix:
             self._ask(rec, ch, "他说这话以后才建的、改过的", f"「{p['text']}」没动：他这句话是 {day_time(now)} 说的，现在才收到，那以后这条提醒才建、"
                       "或者改过。请他看一眼现在的样子，还要改再说。")
             return
-        if no := refused(text, p, ch, others):
+        if no := refused(text, p, ch, [x["p"]["text"] for x in others if x["kind"] == REMINDER]):
             self._ask(rec, ch, f"说的是「{no}」", f"「{p['text']}」没动：他说的是「{no}」，不是要{DOING[ch['action']]}。不要说已经{DOING[ch['action']]}了。")
             return
         try:
@@ -467,13 +474,17 @@ class Fix:
                 stale = cur is None or cur["status"] != "active" or change != {"status": "cancelled"} and any(
                     cur.get(k) != p.get(k) for k in ("text", "due_ms", "repeat"))
                 c = None if stale else corrections.of_reminder(conn, cur, change, self.where(), ch["reason"], ledger.now_ms(), scope, after)
+                # 改成的样子也出自这一轮；改写的内容里有给它看过的别的几条的字，也出自那几条
+                seen = {(self.conv, self.turn)}.union(*(
+                    consent.told_in(x["e"]) if "e" in x else consent.reminded_in(conn, [x["p"]["reminder_id"]])[x["p"]["reminder_id"]]
+                    for x in others if "text" in change and lent(change["text"], f"{self.text}\n{p['text']}", x["e"]["line"] if "e" in x else x["p"]["text"])))
             if c is None:
                 self._ask(rec, ch, *(("这一会儿刚变过", f"「{p['text']}」这一会儿刚响过，或者在别处改过、取消了，没改成。请他看一眼现在的样子，还要改再说。")
                                      if stale else (AS_IS, f"「{p['text']}」本来就是这样，没动。")))
                 return
             self.abort.check()
-            seen = consent.pack(consent.unpack(cur.get("seen")) | {(self.conv, self.turn)})          # 改成的样子也出自这一轮
-            app.write([ledger.record(REMINDER, p["reminder_id"], {**cur, **change, "seen": seen}, c["t_event_ms"]), c], since=self.since,
+            new = {**cur, **change, "seen": consent.pack(consent.unpack(cur.get("seen")) | seen)}
+            app.write([ledger.record(REMINDER, p["reminder_id"], new, c["t_event_ms"]), c], since=self.since,
                       conv=self.conv, message_id=self.message_id, reminder_id=p["reminder_id"])
             t["p"] = t["then"] = {**cur, **change}   # 同一条还有一处要改的，接着改完的样子算
         line = corrections.said(c["payload"])

@@ -906,6 +906,41 @@ def test_saying_it_again_adds_a_source(lh, env):                         # noqa:
     assert WORD not in p["sent"] and p["memory"]["left"] == [e["id"]]
 
 
+@pytest.mark.parametrize("line, held", [("青栎公司下周三给信", True), ("报名号 20413 下周三要用", True), ("下周三有消息", False)])
+def test_a_new_line_that_borrows_from_a_held_one(lh, env, line, held):   # noqa: F811
+    """扣下的那一轮里记下一条；别的一轮里他说「那件事下周三有消息」，记下的新的一条里补进了那一条的字（名字、号码）：它也出自那一条，那一轮的备注里
+    写着它，在本机答。没补的照常发。"""
+    c = lh.client()
+    remembered(lh, env, c, "在和青栎公司谈跳槽，报名号 20413", "fact", SAID)
+    lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [item("fact", line)]}
+    chat(lh, c, conv := uid(), "那件事下周三有消息，记住", cloud=None if held else ["好的。"])
+    lh.local.remember = False
+    p = head(env, conv, 1)
+    assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
+    seen_all(lh, env)
+    [e] = [e for e in memory_heads(env) if e["line"] == line]
+    assert [conv, 1] in e["seen"]["turns"] and len(e["seen"]["turns"]) == (2 if held else 1)
+    p = asked(lh, env, c, "下周三", facts=[e["id"]])
+    assert (e["id"] in p["memory"]["left"], p["memory"]["facts"]) == (held, [] if held else [e["id"]])
+
+
+@pytest.mark.parametrize("said, what, held", [("改成去青栎公司", "去青栎公司谈跳槽", True), ("加上琴弓", "去取大提琴和琴弓", False)])
+def test_a_reminder_reworded_with_words_of_another(lh, env, said, what, held):        # noqa: F811
+    """改一条提醒的内容，模型写的里面补进了清单上另一条扣着的提醒的字：改完的这一条也出自那一条，不发。没补的照常。"""
+    c = lh.client()
+    remind(lh, ("去青栎公司谈跳槽", "后天早上8点"))
+    chat(lh, c, uid(), "后天早上8点提醒我，别告诉别人")
+    remind(lh, ("取大提琴", "明天早上8点"))
+    chat(lh, c, conv := uid(), "明天早上8点提醒我取大提琴", cloud=["好。"])
+    remind(lh)
+    lh.local.correct = True
+    lh.local.answers[CORRECT] = {"changes": [{"target": "r1", "action": "reword", "what": what, "when": None, "once": False, "reason": None}]}
+    chat(lh, c, conv, "取大提琴那条" + said, cloud=None if held else ["好。"])
+    lh.local.correct = False
+    r = next(r for r in reminders(env) if r["text"] == what and r["conversation_id"] == conv)
+    assert len(r["seen"]["turns"]) == (3 if held else 2)
+
+
 def test_the_line_that_took_its_place(lh, env):                          # noqa: F811
     """扣下的那一轮里记下的一条，后来在别的一轮里换成了新的一条：新的是看着旧的写的，旧的出处也是它的。"""
     c = lh.client()

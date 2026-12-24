@@ -194,7 +194,7 @@ class Hear:
                 self.claim(conn)
                 if erase.wiped(conn, since):
                     raise Stale(self.audit)
-                recs, sends = self._records(conn, items, said, rec), consent.now(conn)
+                recs, sends = self._records(conn, items, said, rec, known), consent.now(conn)
                 memory.append(files, conn, [*recs, ledger.record(AUDIT_REMEMBER, self.audit, {
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])
                 if stopped := [k for k, x in consent.now(conn).items() if sends[k]["send"] is True and x["send"] is not True]:
@@ -205,8 +205,10 @@ class Hear:
             self.lines = [NOT_CHECKED]
             raise failed
 
-    def _records(self, conn, items: list[dict], said: dict, rec: dict) -> list[dict]:
-        """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。"""
+    def _records(self, conn, items: list[dict], said: dict, rec: dict, known: list[dict]) -> list[dict]:
+        """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。known：摘的时候给模型看过的。
+        新的一条出自他这一句；里面有他没说、记着的哪一条里有的字，也出自那一条（correct.lent）。"""
+        from .correct import lent
         def managed(line: str, rule: dict | None, hush: bool | None) -> str:
             what = rules.managed(line, rule, hush)
             return f"（{what}）" if what else ""
@@ -226,9 +228,11 @@ class Hear:
                 continue
             old = now.get(it["replaces"]) if it["replaces"] else None
             old = old if old is not None and old["status"] == "active" else None
-            mid = ids(kind)
-            r = memory.new(kind, mid, it["line"], it["section"], it["values"], {"by": "said", **said}, said_in, cause, t,
-                           vision.model, PROMPT_VERSION, it["rule"], it["hush"])
+            mid, origin = ids(kind), {"by": "said", **said}
+            more = {s for e in known if lent(it["line"], self.text, e["line"]) for s in consent.told_in(e)}
+            self.kept_in |= more
+            r = memory.new(kind, mid, it["line"], it["section"], it["values"], origin, said_in, cause, t,
+                           vision.model, PROMPT_VERSION, it["rule"], it["hush"], seen=consent.born(origin) | more)
             recs.append(r)
             e = {**r["payload"], "id": mid, "kind": kind}
             self.made.append(e)
