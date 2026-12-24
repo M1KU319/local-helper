@@ -348,6 +348,11 @@ def _named_month(m: re.Match, base: date) -> Span | None:
     return Span(a, _last(a), end=bool(m[3]), bad=bad)
 
 
+def month_end(s: Span) -> Day | None:
+    """「月底」「下个月底」「3月底」：那个月的最后一天，和「每月底」「到月底」一样。「年底」有好几个星期，不算。"""
+    return Day(() if s.bad else (s.b,), bad=s.bad) if s.end and (s.a.year, s.a.month) == (s.b.year, s.b.month) else None
+
+
 def _year(m: re.Match, base: date) -> Span:
     y = base.year + (1 if m[1] == "明" else 0)
     return Span(date(y, 1, 1), date(y, 12, 31), end=bool(m[2]))
@@ -589,7 +594,7 @@ PARTS = {**{k: (8, 6, 11, None) for k in MORNING}, "上午": (9, 7, 12, "morning
 # 话里、要办的事里有这些字，没说上午下午的 1 到 5 点是凌晨：要早起、要熬夜的事
 DAWN = re.compile("起床|叫醒|叫我起|闹钟|早班|赶早|早起|日出|看球|球赛|夜班|值夜|守夜|熬夜")
 UP = re.compile("起床|叫醒|叫我起|早班|赶早|早起|日出")            # 早上才做的事：没说上午下午的 6 到 11 点也是早上的，过了就是明早
-AFTERNOON, EARLY, TO_NIGHT = "没说上午下午：1 到 5 点当下午", "没说上午下午，是早起或熬夜的事：1 到 5 点当凌晨", "已经过了，没说哪天、没说上午：挪到晚上"
+AFTERNOON, EARLY, TO_NIGHT = "没说上午下午：1 到 5 点当下午", "没说上午下午，是早起或熬夜的事：1 到 5 点当凌晨", "已经过了，没说上午：挪到晚上"
 
 
 @dataclass(frozen=True)
@@ -694,7 +699,9 @@ def moment(ws: list[Word]) -> Moment:
             raise puzzled(ws)
     if pick["S"]:
         out.span = pick["S"][0].v
-        if n or m[7]:
+        if (last := month_end(out.span)) and (n or m[7] or not (out.late or out.within)):
+            out.span, out.days = None, [last]
+        elif n or m[7]:
             raise Unclear(f"「{pick['S'][0].said}」是一段日子，没说是哪天")
     if len(out.days) > 1:
         raise puzzled(ws)

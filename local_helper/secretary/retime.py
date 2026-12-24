@@ -181,7 +181,10 @@ def _new(said: str, now: datetime) -> tuple[list[Word], list[Word]]:
     m = re.fullmatch("(D|S|LA|IL)?(P{0,2}C?)", phrase.kinds(ws))
     if m is None or not ws:
         raise phrase.puzzled(ws) if ws else Unclear("没说改到什么时候")
-    return ws[:m.end(1)] if m[1] else [], ws[m.start(2):]
+    day = ws[:m.end(1)] if m[1] else []
+    if m[1] == "S" and (last := phrase.month_end(ws[0].v)):      # 「改到月底」：最后一天
+        day = [Word("D", ws[0].a, ws[0].b, ws[0].said, [last])]
+    return day, ws[m.start(2):]
 
 
 def one(said: str, text: str, p: dict, now: datetime, clocks: dict, real: datetime | None = None) -> dict:
