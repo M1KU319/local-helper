@@ -162,7 +162,7 @@ ANSWERS = [
 def step(n: int, what: str, state: str = "done", do: str = "fill", **more) -> dict:
     """一步（gate.steps 的样子）。do 是 run 的要给 command、exit、output。"""
     return {"n": n, "do": do, "what": what, "state": state, "obs": f"o{n}" if state == "done" and do != "run" else None, "asked": False, "site": None, "note": None, "risky": False, "left": False, "turned": False,
-            "kind": None, "maybe": False, "submits": do == "click", "changed": None, "called_off": None, "download": None, "to": None, **more}
+            "kind": None, "maybe": False, "submits": do == "click", "changed": None, "called_off": None, "download": None, "to": None, "output": None, "running": False, "looks": False, **more}
 
 
 def ran(n: int, command: str, output: str = "", exit: int = 0) -> dict:

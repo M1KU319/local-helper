@@ -71,7 +71,7 @@ def page(run: Run, name: str, words: str, url: str = URL) -> str:
 def row(n: int, what: str, state: str = "done", *, do: str = "click", **more) -> dict:
     """一步（gate.steps 给的样子）。"""
     return {"n": n, "id": f"t{n}", "do": do, "what": what, "state": state, "obs": f"o{n}" if state == "done" and do != "run" else None, "asked": False, "note": None, "turn": 0, "job": (do, what), "kind": None, "maybe": False, "submits": False,
-            "site": None, "left": False, "turned": False, "risky": False, "changed": None, "download": None, "text": None, "to": None, "command": None, "exit": None, "output": None, "called_off": None} | more
+            "site": None, "left": False, "turned": False, "risky": False, "running": False, "looks": False, "changed": None, "download": None, "text": None, "to": None, "command": None, "exit": None, "output": None, "called_off": None} | more
 
 
 def sheet(n: int, words: str, **more) -> dict:

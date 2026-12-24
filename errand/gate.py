@@ -1217,12 +1217,12 @@ def click(a: dict, st: dict, row: dict) -> dict:
     text = i["text"] or i["label"]
     n = {"filled": len(st["filled"]), "name": text, "submits": False, "cells": cells(st)}
     if i["role"] in ("textbox", "searchbox", "combobox"):                                   # 点开来，还没填
-        return n | {"decision": "allow"}
+        return n | {"decision": "allow", "looks": True}
     go = i["href"] or (i["form"] or {}).get("host") or i["host"]
     away = {"host": go} if go != i["host"] and not spoken_of(go) else {}                     # 去的是他没提过的另一个网站：记下
     quiet = i["summary"] or i["list"] or i["opens"] or i["role"] == "tab" or bool(i["to"])      # 链接也真的按下去，网页的脚本能拿它来交、来付：字上、地址上像是会动手的照样问
     if quiet and not judge.STIRS.search(says := " ".join((text, decoded(i["to"] or ""), *i["words"]))) and not ONWARD.search(says):
-        return n | away | {"decision": "allow"}
+        return n | away | {"decision": "allow", "looks": True}
     return n | away | judged_press(pressed(i), i, st, go, row | n)
 
 
@@ -1234,7 +1234,7 @@ def judged_press(what: str, i: dict, st: dict, go: str, row: dict) -> dict:
     """按下去的一下：点按钮，在一格里按回车。"""
     n = priced(shown(what, st, i), f"在 {go} 上按「{i['text'] or i['label'] or '没写字的按钮'}」", st, go, row)
     does, odd = n["does"], n.pop("odd")
-    n |= {"submits": does in SUBMITS or n["kind"] == "pay", "menu": [x["to"] or x["text"] for x in doors(st)]} | ({"went": True} if does == "next" or does == "save" and not DRAFT.search(row["name"]) else {})
+    n |= {"looks": does == "look" and n["decision"] == "allow", "submits": does in SUBMITS or "pay" in n, "menu": [x["to"] or x["text"] for x in doors(st)]} | ({"went": True} if does == "next" or does == "save" and not DRAFT.search(row["name"]) else {})
     if (n["submits"] or n.get("went")) and does != "login" and (gaps := kept.holes(done(st), st, heard())):      # 要离开这一页、要存下来的：填的还在不在，先看一遍
         shape = json.dumps([[k, st["seen"][k]["value"], st["seen"][k]["since"]] for k in gaps], ensure_ascii=False)                   # 同一个样子：还是这几格，没翻走过
         say_ = f"这一页还有 {len(gaps)} 格不对：{kept.tell(st['seen'], gaps)}"
@@ -1524,6 +1524,8 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     left：填完网页自己走了（一选就交、一选就换一页）。
     turned：maybe 的那些。按了以后看到的（接着又看了几眼的也算）还在表里、还在这一页，是 True；看不出还在表里、没看到的是 None，算不算交表那一下由 check.py 看那一页写了什么；别的按钮是 False。
     risky：删除、撤回、取消，和又交了一次的：交上了以后再按这样的，要他看一眼。
+    running：命令还在跑。looks：点了只是换一页看、点开来的。
+    came：没等到回话的那一下，到下一次动手以前，后来哪一页上看得到成了（传的文件：看得到文件名了）。fell：按了改不回的，网页写着没成的那一句。
     called_off：按了以后网页弹出框来问，点的是取消，或者还没点，或者点了确定才知道那一下没点上：不算数。"""
     seen, after = pages(), {r["id"]: r for r in rows("after.jsonl")}
     gates, did = {g["id"]: g for g in rows("gate.jsonl")}, {r["pass"]: r for r in rows("did.jsonl")}
@@ -1542,7 +1544,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" and obs in seen else None, "asked": g["decision"] == "ask",
                     "note": {"failed": "没跑完就关掉了" if end.get("killed") else r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output'].strip()[-500:]}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
                     "kind": g.get("kind"), "maybe": bool(g.get("went")), "submits": bool(g.get("submits")), "site": None if g.get("kind") else g.get("host"),
-                    "left": "left" in r, "turned": bool(g.get("went")) and (still_filling(i, after) or None),
+                    "running": bool(d.get("running")) and not end, "looks": bool(g.get("looks")), "left": "left" in r, "turned": bool(g.get("went")) and (still_filling(i, after) or None),
                     "risky": g["tool"] in ("click", "press") and g.get("kind") in ("delete", "submit"),
                     "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "to": g["input"].get("to"), "command": g["input"].get("command"), "exit": d.get("exit"), "codes": end.get("codes"), "output": d["output"] if d.get("running") else read.get(i, d.get("output")), "called_off": None})
     def boxed(s: dict) -> str | None:                         # 一个框点了确定，又弹一个的，接着看下一个
@@ -1709,7 +1711,12 @@ def examined(reply: str, ss: list[dict], pages: dict[str, dict], waits: Waits) -
 
 def hand(s: dict) -> bool:
     """这一步是动手的，不只是看。"""
-    return s["do"] not in check.SEES and not (s["do"] == "run" and command.looks_only(s["command"]))
+    return s["do"] not in check.SEES and not (s["do"] == "run" and command.looks_only(s["command"])) and not (s["looks"] and not s["download"])
+
+
+def asks_of(needs: dict) -> list:
+    """他要的几条，和让不让交：他又说了话，这几样变了才是有新的要求。"""
+    return [sorted(x["text"] for x in needs.get("needs", [])), needs.get("submit")]
 
 
 def judged(waits: Waits | None, say: str = "", session: str | None = None, t: int | None = None, unasked: str = "中途退出") -> dict:
