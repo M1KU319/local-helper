@@ -1372,6 +1372,55 @@ def test_the_test_window_never_enters_the_ledger(env, no_jpeg_copies):
     assert env.scalar("SELECT count(*) FROM records") == n
 
 
+@pytest.mark.parametrize("own", [("local-helper-test", None), (None, "/编的/local-helper-test.app/Contents/MacOS/local-helper-test")])
+def test_a_run_that_says_itself_it_is_the_test_window(env, no_jpeg_copies, own):
+    """解析对上的帧已经不在了：看解析自己写着的 App、程序文件。是测试窗口就丢，连它的条目；对账也不算缺。"""
+    sp = FakeScreenpipe()
+    sp.add(1, "2026-12-08T21:00:10+00:00", screenpipe.TEST_APP, "编的签证表", "编的")
+    run = sp.parse(1, "2026-12-08T21:00:10.300+00:00", "编的对话", [("[user]", "编的话")])
+    sp.db.execute("UPDATE semantic_runs SET app_id = ?, app_executable = ? WHERE id = ?", (*own, run))
+    sp.add(2, "2026-12-08T21:00:20+00:00", "Claude", "我的", "我的")
+    mine = sp.parse(2, "2026-12-08T21:00:20.300+00:00", "我的对话", [("[user]", "我说的")])
+    sp.db.execute("UPDATE semantic_runs SET app_id = NULL, app_executable = '/Applications/Claude.app/Contents/MacOS/Claude'"
+                  " WHERE id = ?", (mine,))
+    sp.db.execute("DELETE FROM frames")
+    assert at(sync(sp.client(), env.w, {}), semantic_run_id=2, semantic_item_id=4)
+    assert {k: len(records(env, k)) for k in ("screen.semantic_run", "screen.message", "screen.conversation")} == \
+        {"screen.semantic_run": 1, "screen.message": 1, "screen.conversation": 1}
+    assert [r["payload"]["body"] for r in records(env, "screen.message")] == ["我说的"]
+    assert "app_executable" not in records(env, "screen.message")[0]["payload"]
+    with env.pool.connection() as conn:
+        assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []
+
+
+def test_events_that_do_not_say_whose_they_are(env, no_jpeg_copies):
+    """事件没写 App、也没对上帧：它以前一分钟内最近的一帧是测试窗口就丢；别的照搬。时间的写法不止一种，照样比得出先后。"""
+    sp = FakeScreenpipe()
+    test = screenpipe.TEST_APP
+    sp.add(1, "2026-12-08T21:00:00+00:00", "Claude", "我的", "x")
+    sp.add(2, "2026-12-08T21:05:00.123456+00:00", test, "编的", "x")
+    sp.add(3, "2026-12-08 21:10:00+00:00", test, "编的", "x")
+    sp.add(4, "2026-12-08T21:10:20Z", "Claude", "我的", "x")
+    sp.add(5, "2026-12-08T21:20:00+00:00", None, None, "x")
+
+    def scroll(ts, **cols):
+        return sp.add_event(ts, "scroll", app_name=None, **cols)
+    keep = [scroll("2026-12-08T21:00:05+00:00"),                      # 最近的是我的
+            scroll("2026-12-08T21:04:59+00:00"),                      # 测试窗口在它后面才出现
+            scroll("2026-12-08T21:06:01+00:00"),                      # 测试窗口在一分钟以前
+            scroll("2026-12-08T21:10:30.500Z"),                       # 一分钟内有测试窗口，但最近的是我的
+            scroll("2026-12-08T21:20:10+00:00"),                      # 最近的那一帧也没写 App
+            scroll("2026-12-08T21:20:20+00:00", frame_id=5)]          # 对上的那一帧没写 App
+    drop = [scroll("2026-12-08T21:05:00.200+00:00"), scroll("2026-12-08T21:06:00+00:00"), scroll("2026-12-08 21:10:10+00:00"),
+            scroll("2026-12-08T21:10:19.999Z")]
+    # 写了 App 的照写的算，不看旁边的帧
+    keep.append(sp.add_event("2026-12-08T21:05:10+00:00", "click", app_name="Claude"))
+    assert at(sync(sp.client(), env.w, {}), frame_id=5, elements_frame_id=5, ui_event_id=len(keep) + len(drop))
+    assert {r["payload"]["id"] for r in records(env, "screen.ui_event")} == set(keep)
+    with env.pool.connection() as conn:
+        assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []
+
+
 def test_leftover_jpegs_of_the_test_window_stay_out(env):
     sp = FakeScreenpipe()
     sp.add(1, "2026-12-08T21:00:00+00:00", screenpipe.TEST_APP, "编的", "编的")

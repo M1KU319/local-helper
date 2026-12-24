@@ -347,9 +347,18 @@ def ui_event_record(row: dict) -> dict:
                   {**row, "frame_ext_id": f"{device}-{ms(frame_ts)}" if frame_ts else None})
 
 
+def event_app(sp: httpx.Client, row: dict) -> str | None:
+    """事件是哪个 App 的：它自己写的；没写，它对上的那一帧的；也没有，它以前一分钟内最近的那一帧的。"""
+    if app := row["app_name"] or row["frame_app_name"]:
+        return app
+    at = f"julianday('{datetime.fromisoformat(row['timestamp']).isoformat()}')"
+    near = raw_sql(sp, f"SELECT app_name FROM frames WHERE julianday(timestamp) BETWEEN {at} - 1.0 / 1440 AND {at}"
+                       " ORDER BY julianday(timestamp) DESC, id DESC LIMIT 1")
+    return near[0]["app_name"] if near else None
+
+
 def build_ui_events(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
-    """事件自己没写是哪个 App 的，看它对上的那一帧。"""
-    return {r["id"]: ([] if (r["app_name"] or r["frame_app_name"]) == TEST_APP else [ui_event_record(r)], {}) for r in rows}
+    return {r["id"]: ([] if event_app(sp, r) == TEST_APP else [ui_event_record(r)], {}) for r in rows}
 
 
 # ───────────── 解析出的对话、文档（semantic） ─────────────
@@ -365,6 +374,11 @@ def first_frames(sp: httpx.Client, run_ids: str) -> dict[int, dict]:
 
 def frame_link(f: dict | None) -> dict:
     return {"screenpipe_frame_id": f and f["id"], "frame_ext_id": f and frame_ext_id(f), "app": f and f["app_name"]}
+
+
+def is_test_run(run: dict, app: str | None) -> bool:
+    """这次解析是测试窗口的：它最早对上的那一帧的 App（app）是；或者它自己写着的 App、程序文件是（那一帧可能已经不在了）。"""
+    return TEST_APP in (app, run.get("app_id"), os.path.basename(run.get("app_executable") or ""))
 
 
 def semantic_runs(sp: httpx.Client, where: str) -> list[dict]:
@@ -423,7 +437,7 @@ def build_runs(sp: httpx.Client, runs: list[dict]) -> dict[int, Moved]:
     out: dict[int, Moved] = {}
     for r in runs:
         link = frame_link(first.get(r["id"]))
-        out[r["id"]] = [] if link["app"] == TEST_APP else run_records(r, items.get(r["id"], []), link), {}
+        out[r["id"]] = [] if is_test_run(r, link["app"]) else run_records(r, items.get(r["id"], []), link), {}
     return out
 
 
@@ -442,8 +456,8 @@ def build_items(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
     item_ids = ids(rows)
     # 每个条目最多一行：同一次解析里出现两次的，取次序靠前的那一次
     links = {r["item_id"]: r for r in raw_sql(
-        sp, "SELECT ri.item_id, ri.run_id, ri.local_id, ri.parent_local_id, ri.sort_order, r.app_id, r.parser_id,"
-            " r.app_version, (SELECT p.title FROM semantic_run_items pr JOIN semantic_items p ON p.id = pr.item_id"
+        sp, "SELECT ri.item_id, ri.run_id, ri.local_id, ri.parent_local_id, ri.sort_order, r.app_id, r.app_executable,"
+            " r.parser_id, r.app_version, (SELECT p.title FROM semantic_run_items pr JOIN semantic_items p ON p.id = pr.item_id"
             "   WHERE pr.run_id = ri.run_id AND pr.local_id = ri.parent_local_id AND p.kind = 'conversation') AS conversation"
             " FROM semantic_run_items ri JOIN semantic_runs r ON r.id = ri.run_id"
             f" WHERE ri.item_id IN ({item_ids}) AND (ri.run_id, ri.sort_order) = (SELECT x.run_id, x.sort_order"
@@ -461,7 +475,7 @@ def build_items(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
         frame = frame_link(first.get(link["run_id"]))
         payload = {**row, "metadata": metadata, **{k: link[k] for k in LINK_COLUMNS},
                    "actor_id": actor.get("actor_id"), "actor_name": actor.get("actor_name"), **frame}
-        out[row["id"]] = [] if frame["app"] == TEST_APP else [
+        out[row["id"]] = [] if is_test_run(link, frame["app"]) else [
             record(f"screen.{row['kind']}", row["version_fingerprint"], row["created_at"], payload)], {}
     return out
 
@@ -705,7 +719,6 @@ def check(sp: httpx.Client, conn) -> list[dict]:
     first = {}                              # 每次解析最早对上的那一帧的 App
     for f in every_frame:
         first.setdefault(f["semantic_run_id"], f["app_name"])
-    test_runs = {run for run, app in first.items() if run and app == TEST_APP}
     got = ledger("screen.frame")
     out.append(line("frames", "screen.frame", kept(frames, "screen.frame", frame_ext_id),
                     lambda r: frame_ext_id(r) in got, at))
@@ -734,15 +747,17 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                     lambda c: chunk_id(c) in got, always,
                     note=f"没帧指向的段（压失败留下的，不搬）：{failed}" if failed else ""))
 
-    events = [e for e in all_rows(sp, "SELECT id, timestamp, event_type, coalesce(nullif(app_name, ''),"
-                                      " (SELECT f.app_name FROM frames f WHERE f.id = frame_id)) AS app"
-                                      " FROM ui_events WHERE {after}") if e["app"] != TEST_APP]
+    events = [e for e in all_rows(sp, "SELECT id, timestamp, event_type, app_name,"
+                                      " (SELECT f.app_name FROM frames f WHERE f.id = frame_id) AS frame_app_name"
+                                      " FROM ui_events WHERE {after}") if event_app(sp, e) != TEST_APP]
     got = ledger("screen.ui_event")
     out.append(line("ui_events", "screen.ui_event", kept(events, "screen.ui_event", ui_event_id),
                     lambda r: ui_event_id(r) in got, settle))
 
-    runs = {r["id"]: r for r in all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp"
-                                              " FROM semantic_runs WHERE {after}") if r["id"] not in test_runs}
+    every_run = all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp, app_id, app_executable"
+                             " FROM semantic_runs WHERE {after}")
+    test_runs = {r["id"] for r in every_run if is_test_run(r, first.get(r["id"]))}
+    runs = {r["id"]: r for r in every_run if r["id"] not in test_runs}
     got = ledger("screen.semantic_run")
     inside: dict[str, set] = {}             # 每次解析在总账里的条目，分成几条的合在一起数
     for p in got.values():
