@@ -103,6 +103,8 @@ class Near:
     here: list[dict]     # 这个对话里的全部
 
 
+# 「改成前一天」：它原来那天的前一天、后一天
+_BESIDE = {"前一天": -1, "头一天": -1, "后一天": 1, "第二天": 1, "次日": 1}
 # 「刚才那条」「上面说的那个」：只能是刚说到的
 JUST = re.compile("(?:刚才|刚刚|上面)(?:[^,]{0,4}的|[那这])")
 RANG = 86_400_000    # 响过这么久的，不算刚响
@@ -138,6 +140,38 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
     return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation])
 
 
+def left_over(conn, conversation: str, turn: int, skip: list[int], text: str) -> list[dict]:
+    """「剩下的都删了」是哪几条：往回三轮里，最近说到两条以上提醒的那一轮（回答里列出来的、问他的、建的、改的），去掉那一轮和那以后改过的、这一句
+    里说到的。没有这样一轮：空的，问他。"""
+    rows = [r["payload"] for r in conn.execute("SELECT r.payload FROM chat_reminders c JOIN records r ON r.seq = c.record_seq ORDER BY c.record_seq DESC")]
+    done = [(c["payload"]["where"]["turn"], c["payload"]["target"]["id"]) for c in corrections.heads(
+        conn, " AND r.payload->'where'->>'conversation_id' = %s", (conversation,)) if c["payload"]["target"]["kind"] == REMINDER]
+    for n in [n for n in range(turn - 1, 0, -1) if n not in skip][:3]:
+        h, c = ledger.turn_head(conn, conversation, n), ledger.head(conn, AUDIT_CORRECT, f"{conversation}/{n}")
+        answer = when.flat(h["payload"]["answer"]) if h and h["payload"]["status"] == "done" else ""
+        about = {k for m, k in done if m == n} | set(c["payload"]["reminder_ids"] if c else ())
+        told = [p for p in rows if p["reminder_id"] in about or when.flat(p["text"]) in answer or p["conversation_id"] == conversation and p.get("turn") == n]
+        if len({p["text"] for p in told}) > 1:
+            return [p for p in told if p["status"] == "active" and p["reminder_id"] not in {k for m, k in done if m >= n} and not mentions(text, p["text"])]
+    return []
+
+
+def beside_day(text: str, found: list[dict], shown: dict[str, dict], now: datetime) -> tuple[str, list[dict], tuple[str, str]]:
+    """「看牙改成前一天」：换成它原来那天的前一天是几月几日，后面照说了日子的认。返回换过的话、改动，（换成的，他的字）。
+    重复的、一句里不止一处的、前面还有别的字的（「30 号的前一天」）、说着别的日子的（「明天开会，看牙改到第二天」）：不换，后面会问。"""
+    hits = [(c, day) for c in found if c["action"] == "retime" and c["when"] for day in _BESIDE if day in c["when"]]
+    if len(hits) != 1 or text.count(hits[0][1]) != 1 or (t := shown.get(hits[0][0]["target"])) is None or t["kind"] != REMINDER or t["p"].get("repeat"):
+        return text, found, ("", "")
+    (ch, day), p = hits[0], t["p"]
+    before, after = text.split(day)
+    if not re.search("[到成在](?:它|原来|本来)?的?$", before.rstrip()) or any(
+            _dated(w) and not retime.fits(w, p, now) for x in (before, after) for w in phrase.words(phrase.norm(x), now.date())):
+        return text, found, ("", "")
+    to = datetime.fromtimestamp(p["due_ms"] / 1000, now.tzinfo).date() + timedelta(days=_BESIDE[day])
+    said = f"{to.year}年{to.month}月{to.day}日"
+    return text.replace(day, said), [{**c, "when": c["when"].replace(day, said)} if c is ch else c for c in found], (said, day)
+
+
 def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: Near, now: datetime) -> list[dict] | None:
     """他没说是哪一条（「那条取消吧」「推迟一个小时」「都取消」：没说到内容，没说它的日子钟点）：模型指的是猜的，程序自己算他指的只能是
     哪几条，和模型指的一样才算。一样、他说了是哪一条：None；不一样：像的那几条，问他（可能一条都没有）。
@@ -153,7 +187,7 @@ def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: 
     here = [] if by.over or JUST.search(phrase.norm(text)) else by.here
     pool = by.just or here
     many = {n for _, n in plain.counted(text, ch["action"], [t["p"]["text"], *others, ch["what"] or ""], base)}
-    every = plain.everything(text, ch["action"], ch["when"], [t["p"]["text"], *others])
+    every = plain.everything(text, ch["action"], ch["when"], [t["p"]["text"], *others]) or bool(plain.LEFT.search(text))
     if many and len(by.just) not in many and len(here) in many:
         pool = here
     elif every and not many and len(by.just) == 1:
@@ -295,7 +329,7 @@ def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: d
     also = [c[k] for c in found if c is not ch and c["target"] == ch["target"] for k in ("what", "when") if c[k]]
     others = beside(t, shown)
     if no := plain.change(text, line, ch["action"], now.date(), ch["when"], ch["what"], ch["reason"], others, repeated, also + ([t["was"]] if "was" in t else []),
-                         t["kind"] == REMINDER and t["p"]["origin"] == "inferred"):
+                         t["kind"] == REMINDER and t["p"]["origin"] == "inferred", [c["when"] for c in found if c["target"] != ch["target"] and c["when"]]):
         return plain.his(no if isinstance(no, plain.Doubt) else f"「{no}」这几个字没弄明白", text)
     # 「那两条都取消」：摘出来的不是两条，就一条都不动
     many = len({c["target"] for c in found if c["action"] == ch["action"] and (x := shown.get(c["target"])) and (x["kind"] == REMINDER) == (c["action"] != "undo")})
@@ -305,6 +339,7 @@ def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: d
 
 
 DOING = {"cancel": "取消", "retime": "改时间", "reword": "改内容", "undo": "撤销"}
+_ADDS = re.compile("[写补添加]上|[写加]进|也[写加]|备注|注明")
 PART = re.compile("[，。；！？,;!?\n]")
 
 
@@ -374,11 +409,16 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: dict, then: d
         if ch["what"] is None:
             raise retime.Unclear("没说改成什么")
         # 「内容改一下」没说改成什么，模型自己编了一个：改成的话要是他说的字
-        if lost := "".join(c for c in phrase.norm(ch["what"]) if c not in phrase.norm(text) + phrase.norm(p["text"]) + "和跟并再去把,、"):
+        what, old = ch["what"], p["text"]
+        # 「单子也写上」：是往里加，原来的留着；「带单子」的「带」不是他的字也算
+        adds = _ADDS.search(phrase.norm(text)) and not re.search("[改换写说]成|改为|不是", text)
+        if adds and not phrase.commons(phrase.norm(what), phrase.norm(old)):
+            what = f"{old}，{what}"
+        if lost := "".join(c for c in phrase.norm(what) if c not in phrase.norm(text) + phrase.norm(old) + "和跟并再去把,、" + "带" * bool(adds)):
             raise retime.Unclear(f"改成的「{ch['what']}」里「{lost}」不是他说的")
-        if ch["what"] == p["text"]:
+        if what == old:
             raise retime.Unclear(AS_IS)
-        return {"text": ch["what"]}, None, None
+        return {"text": what}, None, None
     if ch["action"] == "cancel":
         if not p.get("repeat") and then and p["fired_ms"] != then["fired_ms"]:
             raise retime.Past(f"{day_time(datetime.fromtimestamp(p['due_ms'] / 1000, now.tzinfo), real)} 已经响过了")
@@ -476,6 +516,8 @@ class Fix:
             turns, mine = self._already(conn, now)
             late = ledger.late(self.t_ms, ledger.ms(self.got))
             by = self._near(conn)
+            if plain.LEFT.search(text):
+                by = Near(left_over(conn, self.conv, self.turn, again.before(conn, self.conv, self.turn, self.text, now, self.got), text), False, [])
             shown = {} if turns else targets(conn, self.conv, text, self.t_ms, late, [p["reminder_id"] for p in by.just])
             clocks = rules.clocks(memory.habits(conn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
@@ -491,22 +533,23 @@ class Fix:
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
-        for ch in rec["found"] or []:
+        text, found, self.put = beside_day(text, rec["found"] or [], shown, now)
+        for ch in found:
             t = shown.get(ch["target"]) if ch["target"] else None
             if ch["target"] is None:
                 self._which(rec, ch, [x["p"] for x in shown.values() if x["kind"] == REMINDER and mentions(text, x["p"]["text"])] or by.just or by.here, now)
             elif t is None or (t["kind"] == REMINDER) != (ch["action"] != "undo"):
                 continue                             # 没给它看过的编号、改法对不上：不动
-            elif t["kind"] == REMINDER and (like := pointed(text, ch, shown, rec["found"], by, now)) is not None:
+            elif t["kind"] == REMINDER and (like := pointed(text, ch, shown, found, by, now)) is not None:
                 if like or t["here"]:
                     self._which(rec, ch, like, now)
                 else:
                     self._elsewhere(rec, ch, t["p"])
-            elif t["kind"] == REMINDER and (others := rivals(text, ch, shown, rec["found"], now)):
+            elif t["kind"] == REMINDER and (others := rivals(text, ch, shown, found, now)):
                 self._which(rec, ch, [t["p"], *others], now)
             elif t["kind"] == REMINDER:
-                self._reminder(t, ch, text, shown, now, clocks, rec, by)
-            elif no := doubt(text, ch, shown, rec["found"], now):
+                self._reminder(t, ch, text, shown, now, clocks, rec, by, found)
+            elif no := doubt(text, ch, shown, found, now):
                 self._ask(rec, ch, no, f"记下的「{t['e']['line']}」没动：不能确定他是不是要撤销（{no}）。请问他一句，不要说已经撤销了。")
             else:
                 self._memory(t["e"], ch, rec)
@@ -547,7 +590,8 @@ class Fix:
         return {"by": "chat", "conversation_id": self.conv, "turn": self.turn, "message_id": self.message_id}
 
     def _ask(self, rec: dict, ch: dict, why: str, line: str) -> None:
-        """不动，本机备注请云端问他。"""
+        """不动，本机备注请云端问他。引他的话照他写的（self.put：换成了几月几日的「前一天」）。"""
+        why, line = why.replace(*self.put), line.replace(*self.put)
         rec["unclear"].append({**ch, "why": why})
         if f"- {line}" not in self.lines:            # 「都取消」没对上：几条问的是同一句
             self.lines.append(f"- {line}")
@@ -566,7 +610,8 @@ class Fix:
         self._ask(rec, ch, "没说清是不是别的对话里建的那一条",
                   f"他要改的像是在别的对话里建的提醒「{p['text']}」，但他没说到它，没动。请问他是不是这一条。")
 
-    def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: dict, rec: dict, by: Near) -> None:
+    def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: dict, rec: dict, by: Near,
+                  found: list[dict]) -> None:
         app, p = self.app, t["p"]
         if not (t["here"] or mentions(text, p["text"]) or p["reminder_id"] in [x["reminder_id"] for x in by.just]):
             self._elsewhere(rec, ch, p)
@@ -576,13 +621,13 @@ class Fix:
             self._ask(rec, ch, "他说这话以后才建的、改过的", f"「{p['text']}」没动：他这句话是 {day_time(now)} 说的，现在才收到，那以后这条提醒才建、"
                       "或者改过。请他看一眼现在的样子，还要改再说。")
             return
-        if no := doubt(text, ch, shown, rec["found"], now):
+        if no := doubt(text, ch, shown, found, now):
             do = DOING[ch["action"]]
             self._ask(rec, ch, no, f"「{p['text']}」没动：不能确定他是不是要{do}（{no}）。请问他一句，不要说已经{do}了。")
             return
         try:
             change, scope, after = change_of(p, ch, text, now, clocks, t["then"], self.got.astimezone(now.tzinfo),
-                                             rec["found"], beside(t, shown))
+                                             found, beside(t, shown))
         except retime.Past as e:
             why = plain.his(str(e), text)
             self._ask(rec, ch, why, f"「{p['text']}」没动：他这句话是 {day_time(now)} 说的，{why}。请告诉他，问他还要不要改。")

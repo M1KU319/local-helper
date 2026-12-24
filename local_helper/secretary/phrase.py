@@ -39,6 +39,7 @@ def flat(s: str) -> str:
 
 # 一样意思的几种写法写成一种：模型把「今晚」写成「今天晚上」、把「每晚」写成「每天晚上」，也算原话
 _SAME = [(re.compile(a), b) for a, b in (
+    ("^remindmeof(?:these|the?following)(?:things?|tasks?)?tomorrow(?=[:,.]|$)", "明天remindmeofthese"), ("^tomorrow(?=:|$)", "明天"),
     ("今儿个?", "今天"), ("明儿个?", "明天"), ("后儿个?", "后天"),
     ("([今明])晚上?(?![饭宴餐])", r"\1天晚上"), ("([今明])早(?:上|晨)?(?![饭餐])", r"\1天早上"), ("今夜", "今天夜里"),
     ("(?<![今明后昨前每])天天(?!气)", "每天"), ("每日", "每天"), ("每一(?=[天周])", "每"), ("每个?晚上?(?![饭宴餐])", "每天晚上"),
@@ -56,17 +57,30 @@ MARK = re.compile("[,;。!?！？]|[:.](?![0-9a-z])")            # 一小句到�
 STOPS = "。!?！？\n"                                         # 一整句到这里为止
 
 
-def cut(text: str) -> tuple[str, list[tuple[int, str]]]:
-    """整段原话的 norm，和每一小句停在哪儿：（位置，那里的标点；换行的是 \\n，末尾的是空的）。换行在 norm 里写成逗号：一行说一件的不会
-    连成一件；备忘里两段之间停了一下的（「明天」「下午三点去看牙」）还接得上。"""
-    t, ends = "", []
-    for line in filter(None, map(norm, text.splitlines())):
+_BULLET = re.compile("(?:[-*•·●○▪]|[①-⑳]|[(（][0-9]{1,2}[)）]|[0-9]{1,2}[.、)）．](?![0-9]))")      # 单子里一行前面的「1.」「-」
+
+
+def _cut(text: str) -> tuple[str, list[tuple[int, str]], list[tuple[int, bool]]]:
+    """cut 的两样，和每一行从哪儿起、前面是不是空了一行。"""
+    t, ends, rows, blank = "", [], [], False
+    lines = text.splitlines()
+    for line in lines:
+        if not (line := norm(_BULLET.sub("", line, count=1) if len(lines) > 1 and _BULLET.match(line := line.strip()) else line)):
+            blank = True
+            continue
         if t and t[-1] not in ",;。!?！？":
             ends.append((len(t), "\n"))
             t += ","
+        rows.append((len(t), blank))
         ends += [(len(t) + m.start(), m[0]) for m in MARK.finditer(line)]
-        t += line
-    return t, [*ends, (len(t), "")]
+        t, blank = t + line, False
+    return t, [*ends, (len(t), "")], rows
+
+
+def cut(text: str) -> tuple[str, list[tuple[int, str]]]:
+    """整段原话的 norm，和每一小句停在哪儿：（位置，那里的标点；换行的是 \\n，末尾的是空的）。换行在 norm 里写成逗号：一行说一件的不会
+    连成一件；备忘里两段之间停了一下的（「明天」「下午三点去看牙」）还接得上。单子里每一行前面的「1.」「-」去掉。"""
+    return _cut(text)[:2]
 
 
 def lined(text: str) -> str:
@@ -486,7 +500,7 @@ RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     ("D", "(" + "|".join(sorted(REL, key=len, reverse=True)) + ")" + THAT, lambda m, b: [Day((b + timedelta(days=REL[m[1]]),))]),
     ("D", "(" + "|".join(sorted(PAIRS, key=len, reverse=True)) + ")", lambda m, b: [Day((b + timedelta(days=i),)) for i in PAIRS[m[1]]]),
     ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?!次){THAT}", lambda m, b: [_week(m[1], _wd(m[2]), b)]),
-    ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?:(?:到|至|-|~){W}?(?P<to>{WD})(?!次)|(?P<more>(?:[、,和跟及与]?[一二三四五六日](?![点时十百刻次天号个分小秒周年月]|日[后内之以])){{1,14}}))", _run),
+    ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?:(?:到|至|-|~){W}?(?P<to>{WD})(?!次)|(?P<more>(?:[、,和跟及与]?[一二三四五六日](?![点时十百刻次天号个分小秒周年月程报记志常期历]|日[后内之以])){{1,14}}))", _run),
     ("D", rf"(?:([0-9]{{4}}年|今年|明年|后年)的?)?({NUM})月(?:份的?)?({NUM})[日号]{THAT}", _md),
     ("D", r"([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})", _md),
     ("D", rf"(?:(上上|下下|上|下|这|本)个?月的?)?({NUM})[号日]{_PLACE}{THAT}", _dom),
@@ -523,7 +537,7 @@ RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     # 连着说的字
     ("A", "之后|以后|过后|后", None), ("B", "之前|以前|前", None), ("W", "之内|以内|内(?!容)", None),
     ("X", "最晚|最迟|至迟|不晚于|不迟于|赶在|截止到|截至到?", None), ("Z", "截止|为止", None),
-    ("F", "从|自", None), ("G", "开始|起(?!床)", None), ("T", "(?<![改推挪移延拖定排换调提放])(?<!提[前早])(?<!推[迟后])(?<!延[后迟期])(?<![往向][前后])(?:直到|到|至)", None), ("U", "除了|除(?!夕)", None), ("O", "之外|以外|除外|外", None),
+    ("F", "从|自", None), ("G", "开始|起(?![床来飞身夜])", None), ("T", "(?<![改推挪移延拖定排换调提放])(?<!提[前早])(?<!推[迟后])(?<!延[后迟期])(?<![往向][前后])(?:直到|到|至)", None), ("U", "除了|除(?!夕)", None), ("O", "之外|以外|除外|外", None),
     ("J", "还有|以及|然后|和|跟|及|与|、|,|;", None),
     ("-", "|".join(IDLE), None),
     # 像钟点、像几号可不是的（「25 点」「32 号」「三四点」）：整个当不认得
@@ -1136,11 +1150,11 @@ _ENGLISH = ("tomorrow|tmrw?|tonight|today|yesterday|(?:mon|tues|wednes|thurs|fri
             "(?:jan|feb|mar|march|apr|may|jun|jul|aug|sept?|oct|nov|dec)\\.?(?=[0-9])|next(?:week|month|year|time)|every(?:day|week|month|year|other|morning|night)|daily|weekly|monthly|"
             "until|except|weekdays?|weekends?|noon|midnight|[0-9]{1,3}(?:days?|weeks?|hours?|hrs?|minutes?|mins?|months?)")
 ODD = re.compile(f"农历|阴历|旧历|大年初|正月|腊月|腊八|小年(?!轻)|双十[一二]|双1[12]|黑五|节假日|寒假|暑假|期间|那一?天|当天|第二天|次日|转天|翌日|[周週](?:[0-9]|$)|週|"
-                 f"(?:星期|礼拜|禮拜)[0-9]|禮拜|{_ENGLISH}|(?:前|后|之内|以内|的?时候)$|每隔?{NUM}?个?(?:[天日周月年]|星期|礼拜|小时|钟头|分钟)?$|{NUM}[点點]$|{FEW.pattern}")
+                 f"(?:星期|礼拜|禮拜)[0-9]|禮拜|{_ENGLISH}|(?:前|(?<!最)后|之内|以内|的?时候)$|每隔?{NUM}?个?(?:[天日周月年]|星期|礼拜|小时|钟头|分钟)?$|{NUM}[点點]$|{FEW.pattern}")
 _HENCE = re.compile("(?:[那这][条个]|提醒)的?(?:以后|往后)$")          # 「打卡那条以后八点半就提醒」：说的是从今往后
 # 时间旁边有没有都一样的字：去掉这些还有剩的，才是没听懂
 _SOFT = re.compile("|".join(sorted((
-    "请 帮我 帮忙 帮 麻烦 你 您 给我 给 我 让 叫 要 得 必须 需要 应该 是 有 还 也 再 都 会 能 可以 记得 一定 务必 那 那么 然后 接着 另外 还有 对了 顺便 嗯 哦 啊 呢 吧 呀 哈 哎 好 好的 行 ok 那个 这个 "
+    "请 帮我 帮忙 帮 麻烦 你 您 给我 给 我 让 叫 要 得 必须 需要 应该 是 有 还 也 再 都 会 能 可以 记得 一定 务必 那 那么 然后 接着 随后 最后 并且 以及 同时 另外 还有 对了 顺便 嗯 哦 啊 呢 吧 呀 哈 哎 好 好的 行 ok 那个 这个 "
     "先 就 只 想 说 嘱咐 吩咐 规定 通知 约 约了 约好 定 定在 定个 设 设个 设在 建个 加个 来个 弄个 个 到时候 等下 等会 等会儿 待会 待会儿 一会儿 回头 晚点 从此 以后 今后 一般 通常 平时 固定 设一个 定一个 建一个 加一个 来一个 弄一个 "
     "改到 改成 改 换到 换成 推到 从 到 在 的 了 之 和 跟 把 将 不过 但是 但 所以 因为 如果 每次 分别 各 我们 咱们 他们 "
     "please can could you at on by to around in and also the remindme remind me hi hey").split(), key=len, reverse=True)))
@@ -1199,11 +1213,17 @@ def about(x: str, line: str, base: date) -> list[tuple[int, int]]:
     return [(a, b) for a, b in commons(x, line) if any(w.kind == "?" for w in words(x[a:b], base))]
 
 
+# 打头的一句里有没有都一样的字；说的是几件事、一张单子
+_HEAD = re.compile("remindmeofthese|我们|我|咱们|有|要|得|该|需要|想|打算|办|做|干|弄|处理|完成|设置|设|定|建|加|提醒|闹钟|叫|喊|记得|记着|别忘了|帮|给|请|麻烦|一下|的|这|那|好几|几|[0-9]{1,2}|"
+                   "[一二两俩三仨四五六七八九十]|件|个|样|条|项|事情|事|东西|活|任务|安排|计划|日程|行程|待办|清单|单子|如下|下面|以下|一共|总共|就|是|还|共|都|到点|到时候|到时|了|呢|啊|吧|哈|,|:")
+_COUNT = re.compile("(?:几|[0-9]|[一二两三四五六七八九十])[件个样条项]|俩|仨|安排|计划|日程|行程|待办|清单|单子|任务|如下|下面|以下|要[做办]的|(?:提醒|叫|喊)我|remindme")
+
+
 class Talk:
     """他的一段话，拆好了：t（norm 过的）、ws（词）、一小句一小句（parts：起、止、第几句）。"""
 
     def __init__(self, text: str, base: date, but: bool = False):
-        self.t, self.ends = cut(text)
+        self.t, self.ends, rows = _cut(text)
         self.base, self.but, self.ws = base, but, words(self.t, base, but)
         self.starts = [w.a for w in self.ws]
         self.parts: list[tuple[int, int, int]] = []
@@ -1212,6 +1232,32 @@ class Talk:
             self.parts.append((a, i, n))
             a, n = i + 1, n + (c in STOPS and c != "")
         self.last = [b for _, b, _ in self.parts]
+        self.heads: set[int] = set()
+        self._lead(rows)
+
+    def _lead(self, rows: list[tuple[int, bool]]) -> None:
+        """打头的一句只说了哪天、有几件事、要做什么（「后天要办四件事：」「周六的安排」「明天」单独一行）：那天（heads：那个词在哪儿）管后面每一件，
+        那几句当成和它同一句。写在同一行的，管到那几件说完（句号、换行）；自己占一行的，管下面一行一行，到又说了哪天、空了一行为止。"""
+        for w in [w for w in self.ws if w.kind in "DS"]:
+            p = self.part(w.a)
+            a, b, n = self.parts[p]
+            if any(o is not w and o.kind in TIME for k in self.inside(a, b) for o in [self.ws[k]]) or _HEAD.sub("", self.t[a:w.a] + self.t[w.b:b]):
+                continue
+            q = p                                             # 打头的话说到哪一小句：「明天要做的，记得提醒我：」
+            while q + 1 < len(self.parts) and self.ends[q][1] not in STOPS and not _HEAD.sub("", self.t[slice(*self.parts[q + 1][:2])]):
+                q += 1
+            alone = any(self.parts[q][1] < r <= self.parts[q][1] + 2 for r, _ in rows)
+            if not (_COUNT.search(self.t[a:self.parts[q][1]]) or alone or self.ends[q][1] in (":", "：")
+                    or self.t[a:b] == w.said and self.ends[p][1] in ("。", "!", "！") and not (p and self.ends[p - 1][1] in ("?", "？"))):       # 「明天。九点交表」
+                continue
+            self.heads.add(w.a)
+            if alone:
+                begin = next((i for i, (r, _) in enumerate(rows) if r > self.parts[q][1]), len(rows))
+                upto = next((r for r, blank in rows[begin:] if blank or any(self.ws[k].kind in "DSVH" for k in self.inside(r, next((x for x, _ in rows if x > r), len(self.t) + 1)))), len(self.t) + 1)
+            else:
+                later = [c for c in self.parts[q + 1:] if c[1] > c[0]]
+                upto = max((d for _, d, m in later if m == later[0][2]), default=b) + 1
+            self.parts = [(c, d, n if a <= c < upto else m) for c, d, m in self.parts]
 
     def places(self, s: str) -> list[tuple[int, int]]:
         """s 在话里的几处。太多处的不猜。"""
@@ -1342,7 +1388,7 @@ def whole(said: str, text: str | Talk, base: date, others: list[str] = (), what:
     x, s = talk(text, base), norm(said)
     ws, mine = x.ws, x.places(norm(what))
     taken = x.taken([o for o in others if o and norm(o) != s])
-    free, found = _free(x, [*taken, *spans], mine), []
+    free, early, found = _free(x, [*taken, *spans], mine), x.mask(spans), []
     for a, b in x.places(s):
         if any(p <= a and b <= q and (p, q) != (a, b) for p, q in taken):
             continue
@@ -1351,7 +1397,7 @@ def whole(said: str, text: str | Talk, base: date, others: list[str] = (), what:
         got = _text(x, i, j, a, b, idx[0], idx[-1])
         if not any(w.kind in "DSLHV" for w in ws[i:j + 1]):   # 前面几个里说过哪天：用最近的那一段日子
             k = i
-            while k and (ws[k - 1].kind in TIME + "J" or _bridge(ws[k - 1])) and not _apart(ws, k - 1):
+            while k and (ws[k - 1].kind in TIME + "J" or _bridge(ws[k - 1])) and not _apart(ws, k - 1) and not early[ws[k - 1].a]:
                 k -= 1
             days = [n for n in range(k, i) if ws[n].kind in "DSL"]
             if days:
@@ -1398,7 +1444,8 @@ def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] 
     theirs = {p for p, (a, b, _) in enumerate(x.parts) if dated and any(about(t[a:b], norm(o), base) for o in apart) and not about(t[a:b], what, base)}
     homes = list(dict.fromkeys(x.part(a) for a, _ in x.places(core.said)))
     then = [s for p, (a, b, _) in enumerate(x.parts) if dated and p not in homes and not _REMIND.search(t, a, b) and not LINK.search(t, a, b) for s in own_day(t, a, b, [], False, True)]
-    done = x.mask([*mine, *x.taken(others), *spans, *(x.parts[p][:2] for p in theirs), *then])
+    heads = [(w.a, w.b) for w in ws if w.a in x.heads and homes and all(x.parts[p][1] <= w.a for p in homes)]      # 打头的一句是给它后面几件说的
+    done = x.mask([*mine, *x.taken(others), *spans, *heads, *(x.parts[p][:2] for p in theirs), *then])
 
     def loose(k: int) -> str:
         """这个词没着落：是哪几个字。"""
@@ -1425,7 +1472,7 @@ def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] 
             if w.kind != "?" or w.said in used or done.find(0, w.a, w.b) < 0:      # 接进来了的：换算的时候说没听懂
                 continue
             if k < first and dated and not repeated:
-                if k == first - 1 and w.said[-1] in "上下大前后本这":        # 「下下下周一」只认得「下下周一」
+                if k == first - 1 and w.said[-1] in "上下大前后本这" and w.said != "最后":        # 「下下下周一」只认得「下下周一」
                     return w.said[-1] + ws[first].said
                 continue
             if _soft(w.said, what):

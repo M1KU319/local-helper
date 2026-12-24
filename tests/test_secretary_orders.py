@@ -117,7 +117,14 @@ def test_again_after_a_reminder_on_another_day(lh, env):
     ("周一到周五每天八点吃药，周六十点洗车", [("吃药", "八点", "周一到周五每天"), ("洗车", "十点", "周六")], {"吃药": "08:00"}, ["10:00", "每周六 10:00"]),
     ("明天九点交表，提前十分钟提醒我十一点的会", [("交表", "明天九点"), ("开会", "十一点")], {"交表": "09:00", "开会": "10:50"}, []),
     ("下周一九点交表，周日十点开会", [("交表", "下周一九点"), ("开会", "周日十点")], {"交表": "09:00"}, ["10:00，还是 "]),
-    ("明天九点交表，再过两小时开会", [("交表", "明天九点"), ("开会", "再过两小时")], {"交表": "09:00"}, ["11:00"])])
+    ("明天九点交表，再过两小时开会", [("交表", "明天九点"), ("开会", "再过两小时")], {"交表": "09:00"}, ["11:00"]),
+    ("帮我设两个提醒，明天九点交表，十一点开会", [("交表", "明天九点"), ("开会", "十一点")], {"交表": "09:00", "开会": "11:00"}, []),
+    ("明天九点交表，最后十一点开会", [("交表", "明天九点"), ("开会", "十一点")], {"交表": "09:00", "开会": "11:00"}, []),
+    ("明天提醒我九点交表，后天提醒我十点体检，十一点拿报告", [("交表", "明天九点"), ("体检", "后天十点"), ("拿报告", "十一点")],
+     {"交表": "09:00", "体检": "10:00", "拿报告": "11:00"}, []),
+    ("明天九点提醒我交表，十一点开会不用提醒", [("交表", "明天九点"), ("开会", "十一点")], {"交表": "09:00"}, []),
+    ("后天要办三件事，八点半遛狗，十点去邮局，两点剪头发", [("遛狗", "八点半"), ("去邮局", "十点"), ("剪头发", "两点")],
+     {"遛狗": "08:30", "去邮局": "10:00", "剪头发": "14:00"}, [])])
 def test_a_memo_asks_when_it_can_be_read_two_ways(lh, env, said, found, built, asks):
     """口述备忘走的是同一段代码：定得下来的建，两种读法的都说出来、不建。"""
     c = lh.client()
@@ -462,6 +469,44 @@ def test_the_one_the_answer_just_named_is_what_he_means(lh, env):
     follow(c.send(y, uid(), "我明天有什么提醒"))
     say(lh, c, y, "取消吧", change=changes({"action": "cancel"}))
     assert {r["text"]: r["status"] for r in reminders(env)} == {"看牙": "cancelled", "交表": "active"} and head(env, rid)["status"] == "cancelled"
+
+
+def test_the_rest_are_those_the_answer_listed_and_he_left_alone(lh, env):
+    """回答里列了三条，他取消了一条，接着「剩下的都删了」：就是另外两条。模型多指了没列出来的、少指了一条，都不动，问他；没列过，也问。"""
+    c, x, y = lh.client(), uid(), uid()
+    for i, name in enumerate(["看牙", "交表", "取快递", "买鸡蛋"], 2):
+        say(lh, c, x, f"后天下午{i}点提醒我{name}", items((name, f"后天下午{i}点")))
+    ids = {r["text"]: r["reminder_id"] for r in reminders(env)}
+
+    def live() -> set[str]:
+        return {k for k, v in ids.items() if head(env, v)["status"] == "active"}
+    cut = [{"target": f"r{i}", "action": "cancel"} for i in range(1, 5)]
+    say(lh, c, y, "剩下的都删了", change=changes(*cut))
+    assert len(live()) == 4
+    lh.local.correct = False
+    lh.cloud.answers.append(["这几天有三条：看牙、交表、", "取快递。"])
+    follow(c.send(y, uid(), "我这几天有什么提醒"))
+    say(lh, c, y, "看牙取消", change=changes(cut[0]))
+    assert live() == {"交表", "取快递", "买鸡蛋"}
+    for wrong in (cut[:3], cut[:1]):
+        note = say(lh, c, y, "剩下的都删了", change=changes(*wrong))
+        assert len(live()) == 3 and "没说清是哪一条" in note and "交表" in note and "取快递" in note and "买鸡蛋" not in note
+    say(lh, c, y, "剩下的都删了", change=changes(*cut[:2]))
+    assert live() == {"买鸡蛋"}
+
+
+def test_the_day_before_and_one_more_thing_to_bring(lh, env):
+    """「改成前一天」：它原来那天往前一天，几点不变；没弄明白的，引他的原话。刚改过它，「单子也写上」：加进它的内容。"""
+    c, conv = lh.client(), uid()
+    rid, due = put(lh, env, "看牙", 72, None, conv)
+    note = say(lh, c, conv, "看牙是不是改成前一天", change=changes({"when": "前一天"}))
+    assert head(env, rid)["due_ms"] == ledger.ms(due) and "（「看牙是不是改成前一天」这几个字没弄明白）" in note
+    note = say(lh, c, conv, "看牙改成前一天", change=changes({"when": "前一天"}))
+    assert local(head(env, rid)["due_ms"]).replace(tzinfo=None) == due.replace(tzinfo=None) - timedelta(days=1) and "改了：" in note
+    say(lh, c, conv, "单子也写上", change=changes({"action": "reword", "what": "看牙，带单子"}))
+    assert head(env, rid)["text"] == "看牙，带单子"
+    say(lh, c, conv, "看牙那条提醒不用留了", change=changes({"action": "cancel"}))
+    assert head(env, rid)["status"] == "cancelled"
 
 
 def test_after_a_restart_the_turns_that_need_no_model_come_first():

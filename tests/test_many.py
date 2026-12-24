@@ -43,7 +43,9 @@ def test_the_day_of_each(line):
     made, unclear = asked.settle(items, text, now, real=now, last=last)
     for it, each in zip(items, want, strict=True):
         ws, why = [w for x, w in made if x["what"] == it["what"]], next((x["why"] for x in unclear if x["what"] == it["what"]), None)
-        if each.startswith("问："):
+        if each == "不要":
+            assert not ws and why is None, why
+        elif each.startswith("问："):
             assert not ws, [f"{w.due}" for w in ws]
             for x in each[2:].split("/"):
                 assert (when.day_time(at(x), now) if re.match(r"[-\d]+ \d", x) else x) in why, why
