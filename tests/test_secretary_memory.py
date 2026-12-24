@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from conftest import note
 from test_mcp_server import call_tools
@@ -17,9 +18,8 @@ from test_secretary import ASKED, FILL, INFERRED, REMEMBER, Lh, uid
 
 from local_helper import erase, gateway, sensitive
 from local_helper.pseudonym import normalize
-from local_helper.secretary import HABIT, asked, decisions, followups, heartbeat, memory, memos, rules
+from local_helper.secretary import HABIT, asked, decisions, followups, heartbeat, memory, memos, remember, rules
 from local_helper.secretary.client import ApiError, follow
-from local_helper.vision import ModelUnavailable
 
 
 @pytest.fixture()
@@ -308,15 +308,15 @@ def test_names_in_what_was_replaced_dropped_or_changed_stay_coded(lh, env):
         assert memory.values(conn) == [("地址", "晨曦花园")]                                         # 彻底删了的不留
 
 
-def down(prompt: str):
-    """本机模型这会儿连不上：不算没填上。"""
-    raise ModelUnavailable("连不上")
+def fill_down(lh) -> None:
+    """填值时本机模型连不上（紧跟着的 ping 也不成）：不算没填上，以后再填。别的照常答。"""
+    lh.local.answers[FILL], lh.local.pings = httpx.Response(503, text="down"), False
 
 
 def test_what_was_not_filled_yet_stays_off_the_cloud(lh, env):
     """还没填好就被换掉的一条：不知道里面哪些是名字，备注里引着它的那一整句换掉；以后补上了，按里面的名字换。"""
     c = lh.client()
-    lh.local.answers[FILL] = down
+    fill_down(lh)
     c.remember("fact", "住在晨曦花园")
     lh.local.prepare = {"materials": [], "question": "我搬家了", "entities": [], "facts": []}
     say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
@@ -675,7 +675,8 @@ def test_page_add(lh, env):
     lh.wait(lambda: [m["rule"] for m in c.memory()] == [None, "以后没说几点的提醒定在 8:00"])
     c.remember("habit", "没说几点的提醒都定在早上 7 点")
     lh.wait(lambda: [m["rule"] for m in c.memory()] == [None, "以后没说几点的提醒定在 7:00"])
-    assert heads(env)["h1"]["replaced_by"] == "h2" and c.decisions(memory_id="h2")["decisions"] == [] and len(replaced(c, "h1")) == 1
+    assert heads(env)["h1"]["replaced_by"] == "h2" and len(replaced(c, "h1")) == 1
+    assert [managing(c, x) for x in ("h1", "h2")] == [["以后没说几点的提醒定在 8:00"], ["以后没说几点的提醒定在 7:00"]]
 
 
 def clock(at: str) -> dict:
@@ -698,6 +699,71 @@ def rule_filled(by_line: dict[str, dict]):
 
 def replaced(c, mid: str) -> list[dict]:
     return [d for d in c.decisions(memory_id=mid)["decisions"] if d["detail"].get("replaced") == mid]
+
+
+def managing(c, mid: str) -> list[str]:
+    """“它替你定的”里写着这一条管到了什么的那几条。"""
+    return [d["chose"] for d in c.decisions(memory_id=mid)["decisions"] if d["detail"].get("rule")]
+
+
+def test_he_can_see_what_a_line_he_wrote_came_to_manage(lh, env):
+    """他亲手写在文件里的一句认成了规矩：写一条决定，说管到了什么（那一句只写编号）；又填一次不再写。反着说的、模型说错多少的：不收，不写。"""
+    c, habits = lh.client(), Path(lh.settings.habits)
+    lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00"), "只说下午的提醒不要定在 4 点": {**clock("16:00"), "kind": "afternoon"},
+                                         "晚上的提醒放在 9 点半": {**clock("21:00"), "kind": "evening"}})
+    habits.write_text(f"- {EIGHT}\n- 只说下午的提醒不要定在 4 点\n- 晚上的提醒放在 9 点半\n")
+    lh.app.sync_memory()
+    lh.app.fill_memory()
+    lh.app.fill_memory()
+    assert [(e["rule"], e["values"]) for e in heads(env).values()] == [(clock_rule("08:00"), []), (None, []), (None, [])]
+    (d,) = c.decisions(memory_id="h1")["decisions"]
+    assert (d["point"], d["basis"], d["by"], d["chose"], d["why"]) == (
+        "remember", "habit", "model", "以后没说几点的提醒定在 8:00", "你的习惯 h1 说的是这一样，以后照它定")
+    assert managing(c, "h2") + managing(c, "h3") == []
+
+
+def test_a_said_rule_counts_only_when_his_own_words_say_it(lh, env):
+    """在对话里说的：模型把「不要定在 8 点」摘成了「定在 8 点」，照样记下，不当规矩，备注里说没读准；名字晚填好也不会又认成规矩。
+    他单独说清楚一遍：以前那条开始管用，备注、决定都写管到了什么。"""
+    c = lh.client()
+    fill_down(lh)
+    wrong = {**habit(EIGHT, ("小满", "人物")), "rule": clock("08:00")}         # 列的名字这一句里没有：等后台填
+    say(lh, c, "没说几点的提醒不要定在早上 8 点", [wrong])
+    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], "记下了（你的习惯）：", rf"<其他\d+>{re.escape(normalize(f'（{remember.UNREAD}）'))}")
+    lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00")})
+    lh.app.fill_memory()
+    assert (heads(env)["h1"]["rule"], heads(env)["h1"]["values"]) == (None, [])
+    say(lh, c, f"以后{EIGHT}", [{**habit(EIGHT), "same": "h1", "rule": clock("08:00")}])
+    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], f"以前就记着（你的习惯）：{EIGHT}（以后没说几点的提醒定在 8:00）")
+    assert (len(heads(env)), heads(env)["h1"]["rule"], managing(c, "h1")) == (1, clock_rule("08:00"), ["以后没说几点的提醒定在 8:00"])
+
+
+@pytest.mark.parametrize("how", ["写回来", "撤销"])
+def test_only_one_habit_manages_one_thing(lh, env, how):
+    """不在用的一条带着它的规矩回到在用，这时又有别的一条管着同一样：照样只留后写的那条。写回来算新写的；撤销别的一条跟着回来的不算。"""
+    c, six = lh.client(), "没说几点的提醒都定在早上 6 点"
+    lh.local.answers[FILL] = rule_filled({x: clock(at) for x, at in ((EIGHT, "08:00"), (SEVEN, "07:00"), (six, "06:00"))})
+
+    def add(line: str) -> None:
+        mid = c.remember("habit", line)["id"]
+        lh.wait(lambda: heads(env)[mid]["rule"])
+    add(EIGHT)
+    if how == "写回来":
+        c.rewrite("h1", None)
+        add(SEVEN)
+        c.rewrite("h1", EIGHT)
+        keep, gone = "h1", "h2"
+    else:
+        add(SEVEN)                                              # h2 换掉 h1
+        c.rewrite("h2", "回答都简短一点")                       # h2 不再管这一样
+        lh.wait(lambda: heads(env)["h2"]["values"] is not None)
+        add(six)
+        c.call("PATCH", "/v1/memory/h2", {"status": "removed"})  # 撤销 h2：h1 回来，h3 比它后写
+        keep, gone = "h3", "h1"
+    h = heads(env)
+    assert (h[keep]["status"], h[gone]["status"], h[gone]["replaced_by"]) == ("active", "replaced", keep)
+    with env.pool.connection() as conn:
+        assert [e["id"] for e in memory.habits(conn) if e["rule"]] == [keep]
 
 
 def test_a_habit_filled_late_does_not_replace_a_newer_one(lh, env):
@@ -726,7 +792,7 @@ def test_a_habit_filled_late_does_not_replace_a_newer_one(lh, env):
 def test_a_replaced_habit_filled_later_counts_again_when_it_comes_back(lh, env):
     """还没填好就被换掉的一条，后来填好了：不在用，不去换掉别的；换掉它的那条撤销了，它回来，照样管用。"""
     c = lh.client()
-    lh.local.answers[FILL] = down
+    fill_down(lh)
     c.remember("habit", EIGHT)
     say(lh, c, f"以后{SEVEN}", [{**habit(SEVEN), "replaces": "h1", "rule": clock("07:00")}])
     lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00")})
@@ -743,7 +809,7 @@ def test_which_of_two_habits_is_the_newer_one(lh, env, last):
     """两条管同一样的，留后写的：一批里填的比编号的数字（h10 在 h9 后面）；改了字、又说了一遍、写回来算新写的；填值、挪到别的节不算。"""
     c, habits = lh.client(), Path(lh.settings.habits)
     others = [f"第 {i} 条别的习惯" for i in range(1, 9)]
-    lh.local.answers[FILL] = down
+    fill_down(lh)
     habits.write_text("".join(f"- {x}\n" for x in [*others, EIGHT, SEVEN]))
     lh.app.sync_memory()
     if last == "改了字的":

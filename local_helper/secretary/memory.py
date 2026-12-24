@@ -47,6 +47,7 @@ import json
 import logging
 import re
 import threading
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -207,14 +208,6 @@ def version(e: dict, changes: dict, cause: dict, t: int) -> dict:
     return ledger.record(e["kind"], e["id"], {**p, **changes, "cause": cause}, t)
 
 
-def replacing(entries: list[dict], mid: str, rule: dict | None, cause: dict, t: int) -> list[dict]:
-    """新记的这条习惯（mid）管着 rule 那一样：别的在用的、管着同一样的习惯标成被它换掉（两条定同一样，新的换掉旧的）。"""
-    if not rule:
-        return []
-    return [version(e, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t) for e in entries
-            if e["id"] != mid and e["kind"] == HABIT and e["status"] == "active" and (e.get("rule") or {}).get("kind") == rule["kind"]]
-
-
 def _wrote(conn: Connection, e: dict) -> int:
     """这一条现在这一句是什么时候写下的：新记的、改了字的、又说了一遍的、写回来的那一版。填值、挪到别的节、撤销了别的一条它跟着回来，都不算。"""
     at, line, status = 0, None, None
@@ -228,20 +221,29 @@ def _wrote(conn: Connection, e: dict) -> int:
     return at
 
 
-def _one_each(conn: Connection, entries: list[dict], kinds: set[str], cause: dict, t: int) -> list[dict]:
-    """填值时才认出来的规矩（kinds 这几样），在用的习惯里有几条管着同一样：留后写的那条（_wrote，同一刻的比编号），别的标成被它换掉，
-    各写一条决定（只写编号，不引那两句）。哪条先填完不算数。"""
-    out = []
-    for k in sorted(kinds):
-        same = [e for e in entries if (e.get("rule") or {}).get("kind") == k]
+def _one_each(conn: Connection, cause: dict, t: int) -> list[dict]:
+    """在用的习惯里有几条管着同一样（填值时才认出来的、写回来的、撤销别的一条时跟着回来的）：留后写的那条（_wrote，同一刻的比编号），
+    别的标成被它换掉，各写一条决定（只写编号，不引那两句）。哪条先填完不算数。"""
+    out, ways = [], [e for e in habits(conn) if e["rule"]]
+    for k, n in Counter(e["rule"]["kind"] for e in ways).items():
+        if n == 1:
+            continue
+        same = [e for e in ways if e["rule"]["kind"] == k]
         top = max(same, key=lambda e: (_wrote(conn, e), _num(e["id"])))
-        for v in replacing(same, top["id"], top["rule"], cause, t):
-            old = v["ext_id"]
-            out += [v, decisions.record(
-                decisions.REMEMBER, f"习惯 {old} 换成了 {top['id']}", decisions.HABIT, "本机模型认出来，这两条管着同一样：照后写的那条办",
-                by=decisions.CODE, conversation_id=None, memory_id=old, refs=[{"kind": HABIT, "id": top["id"]}, {"kind": HABIT, "id": old}],
-                detail={"replaced": old}, t_ms=t)]
+        for old in same:
+            if old is not top:
+                out += [version(old, {"status": "replaced", "replaced_by": top["id"]}, {**cause, "entry": top["id"]}, t), decisions.record(
+                    decisions.REMEMBER, f"习惯 {old['id']} 换成了 {top['id']}", decisions.HABIT, "这两条管着同一样：照后写的那条办",
+                    by=decisions.CODE, conversation_id=None, memory_id=old["id"], detail={"replaced": old["id"]}, t_ms=t,
+                    refs=[{"kind": HABIT, "id": top["id"]}, {"kind": HABIT, "id": old["id"]}])]
     return out
+
+
+def _by_him(conn: Connection, e: dict) -> bool:
+    """这一句他亲手写过、改过，或者答过“以后都这样吗”：照这一句读就行。只在对话里说过的，这一句是模型摘的，不是。"""
+    return conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s AND erased_by IS NULL"
+                        " AND payload->>'line' = %s AND payload->'origin'->>'by' <> 'said' LIMIT 1",
+                        (SOURCE, e["kind"], e["id"], SERVER, e["line"])).fetchone() is not None
 
 
 class Ids:
@@ -266,9 +268,13 @@ def writing(conn: Connection) -> Iterator[None]:
 
 def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     """一批写进总账（调用方在 conn.transaction() 里）。写下的一句（新的、改了字的、又说了一遍的）说到“发不发出去”：
-    它说的那几类授权在同一个事务里停下来。填 values、记 hush 的那几版字没变，不算。"""
+    它说的那几类授权在同一个事务里停下来。填 values、记 hush 的那几版字没变，不算。
+    写的里面有在用的规矩（rule）：程序定的一样只留一条管着（_one_each）。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     seqs = ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes) if recs else []
+    ruled = [r["payload"] for r in recs if r["kind"] == HABIT and r["payload"]["status"] == "active" and r["payload"].get("rule")]
+    if ruled and (more := _one_each(conn, ruled[-1]["cause"], ledger.now_ms())):
+        seqs += ledger.append(conn, files.blobs, SERVER, more, files.max_bytes)
     for r in recs:
         p = r["payload"]
         if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and (p.get("hush") or sensitive.says_out(p["line"])):
@@ -720,7 +726,7 @@ def check_values(raw, line: str) -> list[dict] | None:
 
 def fill(files: Files, vision) -> list[dict]:
     """在用的条目先看有没有别往外说的意思（heed）；values 还没填的（不在用的也填：里面的名字照样要换代号，values()），每一种问本地模型一次，
-    填上的写一版（cause fill）。习惯顺带认 rule（rules.py；记下时认过的不变），在用的几条管着同一样的留后写的那条（_one_each）。
+    填上的写一版（cause fill）。习惯顺带认 rule（rules.py；记下时认过的不变），认出来、还在用的（没被后写的换掉，append）：写一条决定，说管到了什么。
     连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。
     没填上的（回答不成样子、漏了这一条、别的都问得成只有问它才出错）记一次 tries；没填上过的下次单独问，免得一条坏的连累别的。返回这一次满了 TRIES 次、不再填的。
     问的时候不拿着 MEMORY_LOCK（一次能问几分钟，App 那一页要拿它）；问完拿着锁再认一遍这一条没变过才写。
@@ -757,7 +763,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
         pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
         t = ledger.now_ms()
         with writing(conn):
-            ways, ruled = {e["id"]: e for e in habits(conn)}, set()
+            ruled = {}
             for mid, e in mine.items():
                 now, x = head(conn, kind, mid), said.get(mid, {})
                 if not now or now["seq"] != e["seq"]:
@@ -767,12 +773,14 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
                     recs.append(version(e, {"tries": n}, cause, t))
                     gave_up += [e] if n >= TRIES else []
                     continue
-                rule = e["rule"] or (rules.check(x.get("rule"), e["line"]) if kind == HABIT else None)
+                # 不在用的也认：换掉它的那条撤销了，它会回来。只在对话里说过的一句，说的时候照他的原话认过了（remember.py），不再认
+                rule = e["rule"] or (rules.check(x.get("rule"), e["line"]) if kind == HABIT and _by_him(conn, e) else None)
                 recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
-                if rule and mid in ways:                                    # 不在用的也记着管哪一样：它换掉的撤销了，它会回来
-                    ways[mid] = {**e, "values": vals, "rule": rule}
-                    ruled.add(rule["kind"])
-            append(files, conn, recs + _one_each(conn, [*ways.values()], ruled, cause, t))
+                if rule and not e["rule"]:
+                    ruled[mid] = rule
+            append(files, conn, recs)
+            append(files, conn, [decisions.ruled(mine[e["id"]], ruled[e["id"]], model=vision.model, prompt=version_, t_ms=t)
+                                 for e in habits(conn) if e["id"] in ruled])
         publish(files, conn)
     return gave_up
 

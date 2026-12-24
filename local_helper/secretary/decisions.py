@@ -54,7 +54,7 @@ from .. import sensitive
 from ..projections import errand as work
 from . import AUDIT_CHECK, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
     VOICE_MEMO, corrections, ledger, phrase, when
-from .rules import window_text
+from .rules import describe, window_text
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
@@ -163,6 +163,12 @@ def remembered(e: dict, replaced: dict | None, *, message_id: str | None, said_m
                   refs=[{"kind": work.SAID, "id": said["errand"]["step"]} if said.get("errand") else {"kind": MESSAGE, "id": message_id},
                         {"kind": e["kind"], "id": e["id"]}],
                   detail={"replaced": replaced and replaced["id"]}, model=model, prompt=prompt, t_ms=e["created_ms"])
+
+
+def ruled(e: dict, rule: dict, *, model: str, prompt: str, t_ms: int) -> dict:
+    """他写的一条习惯（e）认出来管着程序定的一样：以后照它定。写清管到了什么，那一句只记编号。"""
+    return record(REMEMBER, describe(rule), HABIT, f"你的习惯 {e['id']} 说的是这一样，以后照它定", by=MODEL, conversation_id=None,
+                  memory_id=e["id"], refs=[{"kind": HABIT_KIND, "id": e["id"]}], detail={"rule": rule}, model=model, prompt=prompt, t_ms=t_ms)
 
 
 def _cause(p: dict, message_id: str | None, said_ms: int | None) -> tuple[dict, int, str]:

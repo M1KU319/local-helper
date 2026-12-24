@@ -84,6 +84,7 @@ class FakeLocal:
     def __init__(self):
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
+        self.pings = True                   # False：极小的那个请求（ping）回 503，配着哪一种问题出错用：是模型断了，不是那个问题的事
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
@@ -110,7 +111,7 @@ class FakeLocal:
         if self.refusing:
             return httpx.Response(400, text="unknown parameter")
         if body["max_tokens"] == 1:                          # ping
-            return httpx.Response(200, json={})
+            return httpx.Response(200 if self.pings else 503, json={})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
         thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS))
