@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -634,8 +635,79 @@ def test_names_in_memo_hours(env):
     assert "<<<\n23:30 开始录，录了 1 分：\n明天给杭一周打电话\n>>>" in model.prompts[-2]
 
 
+# ───────────── 别的时区 ─────────────
+
+INDIA = 330
+
+
 def at(rec: dict, offset_min: int) -> dict:
     return {**rec, "tz_offset_min": offset_min}
+
+
+def labels(env, level: str = "hour") -> list[tuple[str, int]]:
+    return [(s["label"], s["tz_offset_min"]) for s in summaries(env, level=level)]
+
+
+def all_day(env, asr: FakeAsr, model: FakeModel) -> None:
+    """备忘转完、总结做到没有要做的。"""
+    transcribe_all(env, asr)
+    run(env, worker(env, model, Clock("2026-12-10T00:00:00")))
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("屏幕", "备忘", "早一点的备忘"))))
+def test_a_half_hour_zone_shares_the_hours_of_the_others(env, order):
+    """屏幕是伦敦时区，备忘是印度时区（差半小时）：有哪几个小时只看有什么资料，和先来后到没有关系；做得完，不会一直重做。
+    11:10（印度 16:40）的 UTC 那一小时里有屏幕，归它；10:40（印度 16:10）的那一小时里没有，按印度的整点起一小时（10:30–11:30）。
+    两个小时叠着的半小时，两边的资料里都有。"""
+    asr, model = FakeAsr(), FakeModel(Clock("2026-12-10T00:00:00"), loaded=QWEN)
+    recs = {"屏幕": at(shot(env, "2026-12-08T11:20:00", "Claude", "Claude", "问航班", "red"), 0),
+            "备忘": at(voice_memo(env, "v", "2026-12-08T11:10:00"), INDIA), "早一点的备忘": at(voice_memo(env, "u", "2026-12-08T10:40:00"), INDIA)}
+    asr.said = {sha(recs["备忘"]): ["记得买牛奶"], sha(recs["早一点的备忘"]): ["记得取快递"]}
+    for name in order:
+        env.w.upload([recs[name]])
+        env.project()
+        all_day(env, asr, model)
+    assert labels(env) == [("2026-12-08 16:00–17:00", INDIA), ("2026-12-08 11:00–12:00", 0)]
+    last = {p.split("这一小时：")[1].split("\n")[0]: p for p in model.prompts if "这一小时：" in p}
+    assert [[x in last[k] for x in ("记得取快递", "记得买牛奶", "在 Claude 里看东西")] for k in ("2026-12-08 16:00–17:00", "2026-12-08 11:00–12:00")] == [
+        [True, True, True], [False, True, True]]
+    assert labels(env, "day") == [("2026-12-08", INDIA)] and progress(env)["progress"]["due_hours"] == 0
+
+    # 屏幕那一帧彻底删了：那一小时没有了，11:10 那条备忘归印度的那一小时
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 8, 11, 20, tzinfo=timezone.utc),
+                                                       datetime(2026, 12, 8, 11, 21, tzinfo=timezone.utc), app="Claude"),
+                  by="测试", screenpipe=None, diary=env.ctx.diary)
+    env.project()
+    all_day(env, asr, model)
+    assert labels(env) == [("2026-12-08 16:00–17:00", INDIA)] and "记得买牛奶" in model.prompts[-2] and "记得取快递" in model.prompts[-2]
+
+
+def test_an_hour_from_another_zone_changes_its_day(env):
+    """本地日期是 12-08（北京）的一条备忘晚到，它的时刻在 12-08 那天（按伦敦算的）开始以前：那一天照样重做。
+    彻底删了，那一小时、那一天的总结在同一个事务里就没了，重做时没有它。"""
+    asr, model = FakeAsr(), FakeModel(Clock("2026-12-10T00:00:00"), loaded=QWEN)
+    m = at(voice_memo(env, "v", "2026-12-07T20:10:00"), BEIJING)
+    asr.said[sha(m)] = ["记得买牛奶"]
+    env.w.upload([at(shot(env, "2026-12-08T10:10:00", "Claude", "Claude", "问航班", "red"), 0)])
+    env.project()
+    all_day(env, asr, model)
+    assert model.calls == ["ping", "describe", "hour", "day"]
+    model.answers["2026-12-08 04:00–05:00"] = {"summary": "口述：买牛奶。", "blocks": [], "entities": []}
+    model.answers["2026-12-08"] = lambda text: {"summary": "买牛奶、问航班" if "买牛奶" in text else "问航班", "done": [], "open": [], "timeline": []}
+    env.w.upload([m])
+    env.project()
+    all_day(env, asr, model)
+    assert model.calls[4:] == ["ping", "hour", "day"] and summaries(env, level="day")[0]["summary"] == "买牛奶、问航班"
+    # 这一天从第一个小时的时区的零点起，到最后一个小时的时区的零点
+    assert [(s["t_start"], s["t_end"]) for s in summaries(env, level="day")] == [("2026-12-07T16:00:00+00:00", "2026-12-09T00:00:00+00:00")]
+
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 7, 20, 10, tzinfo=timezone.utc),
+                                                       datetime(2026, 12, 7, 20, 11, tzinfo=timezone.utc), source=VOICE),
+                  by="测试", screenpipe=None, diary=env.ctx.diary)
+    assert where(env, "买牛奶") == []
+    env.project()
+    all_day(env, asr, model)
+    assert labels(env) == [("2026-12-08 10:00–11:00", 0)] and summaries(env, level="day")[0]["summary"] == "问航班"
 
 
 # ───────────── 换夏令时的那天 ─────────────

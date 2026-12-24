@@ -1,16 +1,19 @@
 """同一份总账，边收边投影和从空的重放，每张派生的表都一样。随机的一串记录：换值、丢字段、换形状、删了又恢复、乱序、重传、
-投不了的；投影随时插进来，一次投几条也随机。"""
+投不了的；投影随时插进来，一次投几条也随机。后台活（描述、转写、总结）写的也比：模型是假的，资料一样答的就一样。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 
 import pytest
-from conftest import make_eml, ms
-from test_screen_descriptions import QWEN
+from conftest import frame, make_eml, ms
+from test_screen_descriptions import QWEN, Clock, FakeModel, worker
+from test_voice import FakeAsr
+from test_voice import worker as voice_worker
 
-from local_helper import ingest, query
+from local_helper import ingest, query, transcribe
 from local_helper.embedder import EmbedderError, FakeEmbedder
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.registry import REGISTRY
@@ -19,7 +22,8 @@ from local_helper.vision import Vision
 
 DAY = ms("2026-12-01T08:00:00")
 # 不比的列：自增的编号、写的时间、随机的向量、扫名字的先后（只定先扫哪行）
-SKIP = {"id", "chunk_id", "event_id", "at", "embedding", "first_seq", "pos", "created_at"}
+SKIP = {"id", "chunk_id", "event_id", "at", "embedding", "first_seq", "pos", "created_at", "described_at", "transcribed_at", "summarized_at",
+        "scanned_at", "took_ms"}
 
 
 class Picky(FakeEmbedder):
@@ -311,3 +315,64 @@ def test_random_ledger(env, seed):
                         "chat_turns", "name_texts") if env.scalar(f"SELECT count(*) FROM {t}")]
     assert len(full) >= 8           # 不是拿空表对空表
     assert env.scalar("SELECT count(*) FROM chunks WHERE refused IS NOT NULL")
+
+
+class Same(dict):
+    """总结照喂的资料答：资料一样，答的就一样。"""
+
+    def get(self, key, default):
+        if "summary" not in default:
+            return default                       # 看图描述照 App 答（FakeModel）：它不跟着前面的段重做，喂的资料可以不一样
+        return lambda text: {**default, "summary": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def idle(env, *workers) -> None:
+    """投影器、后台活轮着做，做到都没有要做的。"""
+    for _ in range(300):
+        env.project()
+        if all([w.step() > 0 for w in workers]):
+            env.project()
+            if all([w.step() > 0 for w in workers]):
+                return
+    raise AssertionError("后台活停不下来")
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_random_summaries(env, seed):
+    """小时、天的总结：帧、备忘晚到、换时间、换时区（差半小时、45 分的也有）、删了、换录音，后台活随时插进来。
+    最后表里、日记里的样子只看总账里有什么。"""
+    rng = random.Random(seed)
+    clock = Clock("2026-12-05T00:00:00")
+    model, asr = FakeModel(clock, loaded=QWEN), FakeAsr()
+    model.answers = Same()
+    audio = [env.w.put_blob(f"编的录音 {i}".encode()) for i in range(4)]
+    asr.said = dict(zip(audio, (["记得买牛奶"], ["取快递", "交房租"], [], transcribe.Failed("录音坏了"))))
+    workers = worker(env, model, clock), voice_worker(env, asr)
+    when = lambda: ms("2026-12-01T22:00:00") + rng.randrange(10) * 1_200_000 + rng.randrange(2) * 86_400_000       # noqa: E731
+    zones = rng.choice([(0, 330), (0, 480, -480), (330, 345, 0), (None, 0, 330, 480), (330, 345)])
+
+    def one() -> dict:
+        t, zone = when(), rng.choice(zones)
+        extra = {"t_event_ms": t, "t_captured_ms": DAY + rng.randrange(40) * 1000, **({} if zone is None else {"tz_offset_min": zone})}
+        if rng.random() < 0.15:
+            extra |= {"gone": True, "payload": {}}
+        if rng.random() < 0.6:
+            return {**frame("2026-12-01T22:00:00", rng.choice(["Safari", "微信"]), "窗口", rng.choice(["第一行", "第二行"])), "ext_id": f"f{rng.randrange(6)}", **extra}
+        blobs = {} if extra.get("gone") else {"blobs": [{"sha256": rng.choice(audio)}]}
+        return {"source": "iphone:voice", "kind": "voice.memo", "ext_id": f"v{rng.randrange(5)}", "payload": {"duration_s": 3}, **extra, **blobs}
+
+    for _ in range(25):
+        env.w.upload([one() for _ in range(rng.randrange(1, 4))])
+        for _ in range(rng.randrange(4)):
+            run_all(env.pool, env.ctx, rng.sample(REGISTRY, rng.randrange(1, len(REGISTRY))), limit=rng.choice([1, 2, 500]))
+            rng.choice(workers).step()
+    diaries = lambda: {p.name: p.read_text() for p in env.ctx.diary.glob("*.md")}       # noqa: E731
+    idle(env, *workers)
+    now, written = tables(env), diaries()
+    assert len(now["screen_summaries"]) >= 4 and written
+    replayed(env)
+    idle(env, *workers)
+    again = tables(env)
+    for t in now:
+        assert now[t] == again[t], t
+    assert written == diaries()

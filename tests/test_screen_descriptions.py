@@ -106,7 +106,7 @@ class FakeModel:
         self.statuses = 0                              # 看了几次 /v1/status
         self.requests: list[dict] = []                 # 看图描述的请求
         self.prompts: list[str] = []                   # 总结的提示词
-        # 片段开始的时刻、小时或天的名字 → 回答（dict；字符串是断在半截的；或 httpx.Response）；给一串（list）就按次序一次用一个
+        # 片段开始的时刻、小时或天的名字 → 回答（dict；字符串是断在半截的；或 httpx.Response；函数：给它提示词，它答）；给一串（list）就按次序一次用一个
         self.answers: dict[str, object] = {}
         self.after_chat = None                         # 回答完马上做的事（比如别人这时换了型号）
         self.scans: list[str] = []                     # 扫名字（name_scan.py）的提示词：不记进 calls
@@ -164,6 +164,8 @@ class FakeModel:
                 self.after_chat(self)
             if isinstance(ans, list):
                 ans = ans.pop(0)
+            if callable(ans):
+                ans = ans(text)
             if isinstance(ans, httpx.Response):
                 return ans
             return reply(body, ans, prompt_tokens=3000, completion_tokens=60)
