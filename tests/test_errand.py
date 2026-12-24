@@ -156,8 +156,10 @@ class Run:
                 "readonly": False, "options": None, "text": label, "form": None, "href": None, "path": None, "opens": False}
 
     def pre(self, tool: str, args: dict) -> tuple[str, str]:
+        """关卡说的。放行、停下来问的，given 是带上了号的参数：真叫工具时用它。"""
         self.n += 1
         g = self.hook("PreToolUse", tool_name=tool if "__" in tool or tool[0].isupper() else f"mcp__errand__{tool}", tool_input=args, tool_use_id=f"t{self.n}").get("hookSpecificOutput", {})
+        self.given = g.get("updatedInput", args)
         return g.get("permissionDecision", "allow"), g.get("permissionDecisionReason", "")
 
     def post(self, tool: str, args: dict, id: str, text: str = "好") -> None:
@@ -169,7 +171,7 @@ class Run:
         say = self.pre("fill", args)
         assert say[0] != "deny", say
         key = f"{self.state['page']}|{i['label']}"
-        self.state["filled"].append({"key": key, "page": self.state["page"], "url": self.state["url"], "group": i["group"], "label": i["label"], "value": value, "was": "", "read": "" if value == "不勾" else value, "call": args, "t": time.time() * 1000})
+        self.state["filled"].append({"id": f"t{self.n}", "key": key, "page": self.state["page"], "url": self.state["url"], "group": i["group"], "label": i["label"], "value": value, "was": "", "read": "" if value == "不勾" else value, "call": args, "t": time.time() * 1000})
         self.state["seen"][key] = {"page": self.state["page"], "group": i["group"], "label": i["label"], "role": i["role"], "value": "" if value == "不勾" else value, "required": i["required"], "secret": None, "look": self.state["look"], "since": 1}
         self.post("mcp__errand__fill", args, f"t{self.n}", f"「{i['label']}」现在是「{value}」")
         return say
@@ -1082,11 +1084,15 @@ def test_a_click_never_hangs(home: Path, tmp_path: Path, monkeypatch) -> None:
     threading.Thread(target=site.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{site.server_port}/"
     p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**os.environ, "HOME": str(home), "ERRAND_RUN": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    sys.modules.pop("gate", None)
+    monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import gate
 
     def call(n: int, tool: str, args: dict) -> str:
-        with open(tmp_path / "gate.jsonl", "a") as f:
-            f.write(json.dumps({"tool": tool, "input": args, "decision": "allow"}) + "\n")
-        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": tool, "arguments": args}}) + "\n")
+        st = gate.load("state.json")
+        gate.add("gate.jsonl", {"tool": tool, "input": args, "decision": "allow", "pass": f"p{n}", "saw": gate.saw(st, st.get("items", {}).get(args.get("ref"), {}))})
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": tool, "arguments": args | {"pass": f"p{n}"}}}) + "\n")
         p.stdin.flush()
         return json.loads(p.stdout.readline())["result"]["content"][0]["text"]
     p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}) + "\n"
@@ -1097,10 +1103,7 @@ def test_a_click_never_hangs(home: Path, tmp_path: Path, monkeypatch) -> None:
     t = time.monotonic()
     said = call(2, "click", {"ref": ref})
     took = time.monotonic() - t
-    assert said == "点了「提交」，过了 15 秒网页还没加载完，不知道点上没有。过一会儿用 look 看现在的页面，不要直接再点一次。" and 14 < took < 25
-    monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
-    monkeypatch.syspath_prepend(str(ERRAND))
-    import gate
+    assert said == "点了「提交」，点上了，过了 15 秒网页还没加载完。过一会儿用 look 看现在的页面，不要直接再点一次。" and 14 < took < 25
     assert gate.LATE.match(said) and call(3, "look", {}).startswith(f"网址：{url}slow\n")
     Slow.held.set()
     p.stdin.close()

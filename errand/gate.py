@@ -2,7 +2,8 @@
 
   UserPromptSubmit  他亲手打的那句记进 said.jsonl，并记总账。只认两种：submitted_prompt（在对话里打的；贴进来的一大段在里面只剩一个占位，
                     换回全文，见 pasted），和 ./do 后面跟的那句（do 写在 opening.txt 里）。翻历史调出来再发的没有出处，不记，当没说过
-  PreToolUse        放行、拦下，或停下来问他。先记总账，记进去了才放行；每次都写一行 gate.jsonl，工具（browser.mjs）动手以前查它，没有就不做
+  PreToolUse        放行、拦下，或停下来问他。先记总账，记进去了才放行；每次都写一行 gate.jsonl。放行的、问他的带一个只能用一次的号（pass），
+                    加进这一次调用的参数里；工具（browser.mjs）动手以前拿号找这一行，没有、用过了、网页不是关卡看的那样了（saw）就不做
   PostToolUse       （没做成是 PostToolUseFailure）同一条记录再记一版：做成了没有、那一格里现在是什么；查到的“关于我”“我的习惯”记进 facts.jsonl
   Stop              办完了没有（check.py），和这一轮记下了什么，告诉他：第一行是「办完了」「没办完」「要你看」
   SessionEnd        把没点头的、办完记总账，都记进去了就把这次的文件夹删掉
@@ -58,6 +59,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import time
@@ -102,7 +104,7 @@ WRITE = re.compile(r"备注|留言|附言|说|写|注明|提一?[下句]|补充|
 ONLY_HIS = re.compile(r"(邮箱|电子邮件|手机|电话)(地址|号码?)?$|联系方式$|微信号?$|(护照|证件|身份证|通行证|驾照|驾驶证)(号码?|编号)$|e-?mail( address)?\b(?! (type|format|preference|subject|title|content|body|message|frequency))|\b(tele)?phone( (no|number))?$|mobile( (no|number|phone))?$|passport (no|number)|licen[cs]e number", re.I)      # 只有他知道的号码、邮箱
 THEIRS = re.compile(r"酒店|宾馆|单位|公司|机构|主办|学校|邀请方|接待|hotel|company|employer|organi[sz]|school|host|venue", re.I)
 WHOLE = re.compile(r"(?:^|：\n)网址：")                                  # 工具回的是整页（打开、看、点了、在弹出来的列表里选了），不只是「某格现在是什么」
-LATE = re.compile(r"^点了「.*」，过了 \d+ 秒网页还没加载完")                 # browser.mjs：点下去以后网页一直没回话，这一步做没做成不知道，不存网页
+LATE = re.compile(r"^点了「.*」，(点上了|不知道点上没有)[，。]")                # browser.mjs：点下去以后网页一直没回话，或者不知道点下去没有：这一步做没做成不知道，不存网页
 YOURS = re.compile(r"由用户自己|请用户自己|用户自己在浏览器|告诉用户自己|不归你填")       # 关卡说这一处要他自己来
 ONWARD = re.compile(r"下一?[步页]|继续(?!添加|增加)|保存|暂存|\b(next(?! (month|year|week|day))|continue|proceed|save)\b", re.I)      # 离开这一页、往前走的按钮
 BACKWARD = re.compile(r"\W*(上一|返回|退回|后退|取消|撤|放弃|删|退出|back|prev|cancel|return|withdraw|delete)", re.I)
@@ -630,14 +632,10 @@ def cited(c: dict) -> str:
     return f"网页上写的「{c['line']}」"
 
 
-def call(a: dict) -> tuple:
-    return a["ref"], a["value"], a["basis"], a["source"]
-
-
 def fills(st: dict) -> list[dict]:
-    """真填上的每一次，带上关卡查到的依据。"""
-    passed = {call(g["input"]): g for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] != "deny"}
-    return [{**f, "source": f["call"]["source"], **{k: passed[call(f["call"])][k] for k in ("basis", "cites", "exact", "how", "gemini")}} for f in st.get("filled", [])]
+    """真填上的每一次，带上关卡查到的依据：照这一次调用的编号对。"""
+    passed = {g["id"]: g for g in rows("gate.jsonl")}
+    return [{**f, "source": f["call"]["source"], **{k: passed[f["id"]][k] for k in ("basis", "cites", "exact", "how", "gemini")}} for f in st.get("filled", [])]
 
 
 def done(st: dict) -> list[dict]:
@@ -675,7 +673,7 @@ def order() -> list[str]:
     return [g["id"] for g in rows("gate.jsonl") if g["tool"] in ACTS]
 
 
-def saw(g: dict, shown: str) -> None:
+def keep(g: dict, shown: str) -> None:
     """这一步做完以后的网页：存下来，记总账。shown 是工具回给模型的那段；words 是页面上的字（不含格子里的值），只在回的是整页时有。"""
     st, n = load("state.json"), order().index(g["id"]) + 1
     p = {"n": n, "t_ms": now(), "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": st.get("text") if WHOLE.search(shown) else None, "shown": shown}
@@ -704,7 +702,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     for n, i in enumerate(order(), 1):
         g, obs = gates[i], f"o{n}"
         state = ("done" if obs in pages else "failed" if after.get(i, {}).get("failed") else "refused" if after.get(i, {}).get("refused")
-                 else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" else "unknown")
+                 else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" else None, "asked": g["decision"] == "ask",
                     "site": g.get("host"), "note": after.get(i, {}).get("failed"),
                     "risky": g["tool"] == "click" and g["decision"] == "ask" and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))})
@@ -783,8 +781,8 @@ def judged(d: dict | None, ask: bool) -> dict | None:
         why.append(f"有 {len(unsure)} 步做没做成不知道：" + "、".join(f"第 {s['n']} 步{s['what']}" for s in unsure))
     why += got["risky"]
     v = check.conclude(reqs, why)
-    nodded = {call(g["input"]) for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] == "ask"}          # 同意、声明：他点了头的不算猜的
-    guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and call(f["call"]) not in nodded] if st.get("filled") else []
+    nodded = {g["id"] for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] == "ask"}          # 同意、声明：他点了头的不算猜的
+    guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and f["id"] not in nodded] if st.get("filled") else []
     yours = list(dict.fromkeys(g["name"] for g in rows("gate.jsonl") if g["decision"] == "deny" and g.get("name") and YOURS.search(g["why"])))
     out = {**v, "requirements": reqs, "told": check.told(v, reqs, got, guessed, yours, needs.get("no_submit", [])), "upto": {"steps": len(ss), "said": len(said)}, "judge": judge, "report": got["report"],
            "session": d and d.get("session_id"), "turn": d and turn(d)}
@@ -797,8 +795,13 @@ def judged(d: dict | None, ask: bool) -> dict | None:
 
 # ───────────── 每件事 ─────────────
 
+def saw(st: dict, i: dict) -> dict:
+    """关卡放行、问他的时候看着的：哪一页、哪个东西、清单上每一格、焦点和弹框。动手以前 browser.mjs 拿它和网页上现在的比，不一样就不动。"""
+    return {k: st.get(k) for k in ("url", "page", "tab", "front")} | {"sig": i.get("sig"), "cells": [[k, s["value"], s["required"]] for k, s in st.get("seen", {}).items()]}
+
+
 def before(d: dict) -> None:
-    name, a = d["tool_name"], d["tool_input"]
+    name, a = d["tool_name"], {k: v for k, v in d["tool_input"].items() if k != "pass"}
     short, st = name.removeprefix("mcp__errand__"), load("state.json")
     item = st.get("items", {}).get(a.get("ref"), {})
     row = {"t_ms": now(), "id": d["tool_use_id"], "session": d["session_id"], "turn": turn(d), "tool": short, "input": a,
@@ -847,9 +850,13 @@ def before(d: dict) -> None:
             row |= {"decision": "deny", "why": f"总账记不进去，这一步不做（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。"}
             if name != EXPERT:
                 step(row, "denied")
+    out = {"permissionDecision": row["decision"], "permissionDecisionReason": row["why"]} if row["decision"] != "allow" else {}
+    if row["decision"] != "deny" and name not in FREE:         # 这一次的号：加进这一次调用的参数，browser.mjs 拿它找这一行，用一次就作废
+        row |= {"pass": secrets.token_hex(8), "saw": saw(st, item) if short in ("fill", "click") else None}
+        out["updatedInput"] = {**a, "pass": row["pass"]}
     add("gate.jsonl", row)
-    if row["decision"] != "allow":
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": row["decision"], "permissionDecisionReason": row["why"]}}, ensure_ascii=False))
+    if out:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **out}}, ensure_ascii=False))
 
 
 def turn(d: dict) -> int | None:
@@ -857,7 +864,7 @@ def turn(d: dict) -> int | None:
 
 
 def after(d: dict) -> None:
-    name, a = d["tool_name"], d["tool_input"]
+    name = d["tool_name"]
     if name in FREE[1:]:
         add("after.jsonl", {"id": d["tool_use_id"]})
         got = json.loads("".join(p["text"] for p in d["tool_response"]["llmContent"]))
@@ -873,13 +880,13 @@ def after(d: dict) -> None:
     if more := "\n".join(x for x in (stuck(g) if back else "", gone) if x):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": more}}, ensure_ascii=False))
     if g and g["tool"] in ACTS and not LATE.match(shown):
-        saw(g, shown)
+        keep(g, shown)
     if not g or name in (*FREE, EXPERT):
         sent()
         return
     if g.get("host"):
         add("hosts.jsonl", {"host": g["host"]})
-    f = next(x for x in reversed(done(load("state.json"))) if call(x["call"]) == call(a)) if g["tool"] == "fill" else None
+    f = next(x for x in load("state.json")["filled"] if x["id"] == g["id"]) if g["tool"] == "fill" else None
     step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"late": True} if LATE.match(shown) else {}))      # late：网页一直没回话，点上没有不知道
     sent()
 
@@ -903,12 +910,18 @@ def waiting() -> list[dict]:
     return [g for g in rows("gate.jsonl") if g["decision"] == "ask" and g["id"] not in did]
 
 
+def begun(g: dict) -> bool:
+    """这一次放行，浏览器工具已经用掉、动手了（used.jsonl）。"""
+    return any(x["pass"] == g["pass"] for x in rows("used.jsonl"))
+
+
 def refused(answer: str | None = None) -> None:
-    """他说下一句（answer）、或者结束时，还没做的就是他没点头的：记总账，这一件从此可以再问。"""
+    """他说下一句（answer）、或者结束时，还没做的就是他没点头的：记总账，这一件从此可以再问。点了头、做到一半断了的，做成没有不知道。"""
     for g in waiting():
-        add("after.jsonl", {"id": g["id"], "refused": True})
+        cut = begun(g)
+        add("after.jsonl", {"id": g["id"]} | ({} if cut else {"refused": True}))
         if g["tool"] != "ask_expert":
-            step(g, "refused", answer=answer)
+            step(g, "done", late=True) if cut and g["tool"] != "fill" else step(g, "failed", error="做到一半断了") if cut else step(g, "refused", answer=answer)
     unanswered(answer)
 
 
@@ -978,9 +991,11 @@ def main() -> None:
         case "PostToolUse":
             after(d)
         case "PostToolUseFailure":                             # 放行了、没做成；不算他没点头
-            add("after.jsonl", {"id": d["tool_use_id"], "failed": d["error"]})
-            if g := next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None):
-                step(g, "failed", error=d["error"])
+            g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None)
+            cut = g and g["tool"] != "fill" and d.get("is_interrupt") and begun(g)               # 动手以后他按了停：点上没有不知道，不能记成没做
+            add("after.jsonl", {"id": d["tool_use_id"]} | ({} if cut else {"failed": d["error"]}))
+            if g:
+                step(g, "done", late=True) if cut else step(g, "failed", error=d["error"])
                 sent()
         case "Stop":                                           # 他看到的最后一段话由程序写：模型自己说办完了不算
             v, new = judged(d, ask=True), noted("told.json")
