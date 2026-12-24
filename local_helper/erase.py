@@ -1402,7 +1402,8 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
             max_bytes: int = MAX_BYTES, diary: Path | None = None, errands: Path | None = None,
             memory_files: memory.Files | None = None) -> dict:
     """真删。返回 report()，另加 seq（删除记录的编号；什么都没删是 None）。
-    pending 是提交以后还没做完的（_pending）：没做完以前不算删干净了，常驻的投影器接着做；errors 是没做成的和原因。
+    pending 是提交以后还没做完的（_pending）：没做完以前不算删干净了，常驻的投影器接着做；errors 是没做成的和原因：
+    提交了就是删了，后面哪一步出错都照样返回编号，不抛（数据库断了才抛：还剩几样也数不出来，编号在日志里）。
     diary：日记文件夹（Settings.diary_dir）：删掉了总结的那几天，提交以后马上重写日记；不给就留给常驻的投影器（一分钟内）。
     errands：办的事的文件夹（Settings.errand_dir）：删掉的那几件，提交以后马上删它的文件夹（folders 是删了哪几个）；不给同上。
     memory_files：秘书记住的事的两个文件：删之前读回、重写（你刚改的先记下，每一行都写上编号：删完再读，有编号的才认得出是删掉的那几条），
@@ -1413,13 +1414,14 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
             memory.push(memory_files, conn)
             ours = memory.ours(conn)
         out = _execute(pool, store, s, by=by, screenpipe=screenpipe, max_bytes=max_bytes, diary=diary, errands=errands)
-        if memory_files:
-            memory.push(memory_files, conn, ours)
+        if memory_files and out["seq"] is not None:
+            each(conn, out["errors"], "重写 关于我.md、我的习惯.md", lambda: memory.push(memory_files, conn, ours))
     if out["seq"] is not None and out["screenpipe"]["action"] is not None:      # 它可能很久才回：这边的都做完了、放开了记忆的锁再叫
         with pool.connection() as conn:
-            told, errors = drop_ranges(conn, screenpipe)
-            out["screenpipe"].update(result=told.get(out["seq"]), error=dict(errors).get(_theirs(out["seq"])))
-            out.update(errors=out["errors"] + errors, pending=_pending(conn))
+            told, errors = each(conn, out["errors"], _theirs(out["seq"]), lambda: drop_ranges(conn, screenpipe)) or ({}, [])
+            out["errors"] += errors
+            out["screenpipe"].update(result=told.get(out["seq"]), error=dict(out["errors"]).get(_theirs(out["seq"])))
+            out["pending"] = _pending(conn)
     return out
 
 
@@ -1467,13 +1469,19 @@ def _execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, scree
                 continue
     finally:
         encoder.close()
-    with pool.connection() as conn:
-        errors = finish_files(conn, store, keys) + (summary.write_diaries(conn, diary) if diary is not None else [])
-        folders, more = drop_errands(conn, errands) if errands is not None else ([], [])
-        left = _pending(conn)
     log.info("删除记录 %d：%d 条记录、%d 帧的图、%d 个文件；拿着收件的锁 %.1f 秒", seq, len(_ids(p.rows)), len(p.frames),
              len(p.files), held)
-    return {**rep, "seq": seq, "locked_s": round(held, 2), "folders": folders, "pending": left, "errors": errors + more}
+    errors: list[tuple[str, str]] = []
+    folders: list[str] = []
+    with pool.connection() as conn:
+        errors += each(conn, errors, "删除留下的文件", lambda: finish_files(conn, store, keys)) or []
+        if diary is not None:
+            errors += each(conn, errors, "重写日记", lambda: summary.write_diaries(conn, diary)) or []
+        if errands is not None:
+            folders, more = each(conn, errors, "办的事的文件夹", lambda: drop_errands(conn, errands)) or ([], [])
+            errors += more
+        left = _pending(conn)
+    return {**rep, "seq": seq, "locked_s": round(held, 2), "folders": folders, "pending": left, "errors": errors}
 
 
 def _pending(conn: Connection) -> dict:
@@ -2165,6 +2173,7 @@ def text(rep: dict) -> str:
         out.append(f"这一次的文件夹 {'、'.join(rep['folders'])} 也删了")
     if done and (left := _left(rep["pending"])):
         out.append(f"还没做完：{left}。常驻的投影器接着做（每分钟看一次），做完以前不算删干净；还剩几样看 local-helper status 的 erase_rules")
+    if done:
         out += [f"没做成：{key}：{why}" for key, why in rep["errors"]]
     out.append("删不掉：已经发给云端的（云端按它自己的规则留）")
     return "\n".join(out)
