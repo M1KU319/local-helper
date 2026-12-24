@@ -34,15 +34,22 @@ final class HiddenWeb: WKWebView {
     override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
     override func accessibilityAttributeValue(_ name: NSAccessibility.Attribute) -> Any? { nil }
 }
-final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
-    let web: WKWebView; let window: NSWindow; var waiting: ((String?) -> Void)?, asking: ((Bool, String?) -> Void)?, file: URL?
+/// 网页脚本发的请求（fetch），发出去、回完各报一行
+let NET = """
+(() => { const go = window.fetch, say = (m) => webkit.messageHandlers.net.postMessage(m); let n = 0;
+window.fetch = function (u, o) { const m = { id: performance.timeOrigin + '-' + ++n, url: new URL(u.url ?? u, location.href).href, method: o?.method ?? 'GET', kind: 'fetch' };
+say({ ...m, event: 'request' }); const p = go.apply(this, arguments), over = () => say({ ...m, event: 'requestfinished' }); p.then((r) => r.clone().text()).then(over, over); return p; }; })()
+"""
+final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+    let web: WKWebView; let window: NSWindow; var waiting: ((String?) -> Void)?, asking: ((Bool, String?) -> Void)?, files: [ObjectIdentifier: (URL, String)] = [:], walk = 0, going: URLRequest?
     override init() {
         let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent()
         var nowhere = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 9)); nowhere.excludedDomains = ["localhost", "127.0.0.1"]; c.websiteDataStore.proxyConfigurations = [nowhere]
+        c.userContentController.addUserScript(WKUserScript(source: NET, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         web = HiddenWeb(frame: NSRect(x: 0, y: 0, width: 1200, height: 1600), configuration: c)
         window = HiddenWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 1600), styleMask: [.borderless], backing: .buffered, defer: false)
         super.init()
-        web.navigationDelegate = self; web.uiDelegate = self
+        web.navigationDelegate = self; web.uiDelegate = self; c.userContentController.add(self, name: "net")
         window.alphaValue = 0; window.ignoresMouseEvents = true; window.contentView = web
         web.setValue(false, forKey: "windowOcclusionDetectionEnabled"); window.orderFrontRegardless()
     }
@@ -50,7 +57,7 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelega
     func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping () -> Void) { ask("alert", m, nil) { _, _ in done() } }
     func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping (Bool) -> Void) { ask("confirm", m, nil) { ok, _ in done(ok) } }
     func webView(_ w: WKWebView, runJavaScriptTextInputPanelWithPrompt m: String, defaultText t: String?, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping (String?) -> Void) { ask("prompt", m, t) { ok, text in done(ok ? text : nil) } }
-    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler done: @escaping (WKNavigationActionPolicy) -> Void) { done(a.shouldPerformDownload ? .download : .allow) }
+    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler done: @escaping (WKNavigationActionPolicy) -> Void) { if a.targetFrame?.isMainFrame ?? true { going = a.request }; done(a.shouldPerformDownload ? .download : .allow) }
     func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler done: @escaping (WKNavigationResponsePolicy) -> Void) {
         done((r.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.hasPrefix("attachment") == true ? .download : .allow)
     }
@@ -58,13 +65,18 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelega
     func webView(_ w: WKWebView, navigationResponse: WKNavigationResponse, didBecome d: WKDownload) { d.delegate = self }
     func download(_ d: WKDownload, decideDestinationUsing r: URLResponse, suggestedFilename name: String, completionHandler done: @escaping (URL?) -> Void) {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"]! + "/Downloads"), stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
-        file = (0...).lazy.map { dir.appendingPathComponent($0 == 0 ? name : "\(stem) (\($0)).\(ext)") }.first { !FileManager.default.fileExists(atPath: $0.path) }      // 同名的，Chrome 加上 (1)
-        put(["event": "download", "name": name]); done(file!.appendingPathExtension("crdownload"))
+        let file = (0...).lazy.map { dir.appendingPathComponent($0 == 0 ? name : "\(stem) (\($0)).\(ext)") }.first { !FileManager.default.fileExists(atPath: $0.path) && !FileManager.default.fileExists(atPath: $0.path + ".crdownload") }!      // 同名的，Chrome 加上 (1)
+        files[ObjectIdentifier(d)] = (file, name); put(["event": "download", "name": name]); done(file.appendingPathExtension("crdownload"))
     }
-    func downloadDidFinish(_ d: WKDownload) { try! FileManager.default.moveItem(at: file!.appendingPathExtension("crdownload"), to: file!); put(["event": "downloaded", "error": NSNull()]) }
-    func download(_ d: WKDownload, didFailWithError e: Error, resumeData: Data?) { put(["event": "downloaded", "error": "canceled"]) }
+    func downloadDidFinish(_ d: WKDownload) { let (file, name) = files[ObjectIdentifier(d)]!; try! FileManager.default.moveItem(at: file.appendingPathExtension("crdownload"), to: file); put(["event": "downloaded", "name": name, "error": NSNull()]) }
+    func download(_ d: WKDownload, didFailWithError e: Error, resumeData: Data?) { put(["event": "downloaded", "name": files[ObjectIdentifier(d)]?.1 ?? "", "error": "canceled"]) }
+    // 换一页的请求：网站回了第一个字就算回完
+    func net(_ what: String) { put(["event": what, "id": "nav-\(walk)", "url": going?.url?.absoluteString ?? "", "method": going?.httpMethod ?? "GET", "kind": "document"]) }
+    func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) { walk += 1; net("request") }
+    func webView(_ w: WKWebView, didCommit n: WKNavigation!) { net("requestfinished") }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { put(m.body as! [String: Any]) }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) { waiting?(nil); waiting = nil }
-    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { waiting?("\(e)"); waiting = nil }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { net("requestfinished"); waiting?("\(e)"); waiting = nil }
 }
 /// 读屏软件问得到的每一样东西的种类：从程序往下走，两套接口都问；另问三个一步到位的（窗口、焦点、某一点上是什么）。
 /// 在自己的进程里直接叫这些方法，不经系统的辅助功能接口，不要权限、不弹框。

@@ -339,7 +339,7 @@ SAYS = [
     ("英文按钮在那儿，说没有", [OPENED], {"o1": KEYPAGE | {"shown": KEYPAGE["shown"].replace("下载密钥文件", "Download key")}}, HERS, [("这个网站没有提供下载功能。", False)]),
     ("按钮在那儿，照实说", [OPENED], {"o1": KEYPAGE}, HERS, [("那一页上有「下载密钥文件」这个按钮，还没点。", True), ("没有改名的地方。", True)]),
     ("没有别的", [OPENED], {"o1": KEYPAGE}, HERS, [("推送用的钥匙只有「灯具目录 推送」这一把，没有别的。", True)]),
-    ("没滚到底，说没有", [OPENED], {"o1": KEYPAGE | {"shown": KEYPAGE["shown"] + "\n「第 9 行」往下还有，网页没画出来，滚到那儿才有：look(to: 那一行的 ref)，没看完不要说没有。"}}, HERS, [("KEY1200 这把钥匙不存在。", False)]),
+    ("没滚到底，说没有", [OPENED], {"o1": KEYPAGE | {"shown": KEYPAGE["shown"] + "\n「第 9 行」往下还有，网页没画出来：用 scroll(to: down, ref: 那一行的 ref) 滚着看，没看完不要说没有。"}}, HERS, [("KEY1200 这把钥匙不存在。", False)]),
     ("挪走了，删掉了", [ran(1, "mv ~/Downloads/a7.p8 ~/keys/a7.p8"), ran(2, "/usr/bin/trash ~/keys/old7.p8")], {}, {"files": ["~/Downloads/a7.p8：没有这个文件、文件夹", "~/keys/a7.p8：文件，257 字节，权限 600，12-24 10:12 改的，这件事开始以后动过", "~/keys/old7.p8：没有这个文件、文件夹"]},
      [("把 ~/Downloads/a7.p8 挪到 ~/keys/a7.p8 了。", True), ("旧的 ~/keys/old7.p8 放进废纸篓了。", True)]),
     ("又核对了一遍", [step(1, f"打开 {KEY}/apps/lamp", do="open"), step(2, "按「已关闭」", do="click", changed=True), step(3, "按「存储」", do="click", changed=True), step(4, f"打开 {KEY}/apps/lamp", do="open"), step(5, "在页面里找「推送通知」", do="find", text="推送通知")],

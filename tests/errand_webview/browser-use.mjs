@@ -16,12 +16,14 @@ const from = core.indexOf("source4 = '") + 'source4 = '.length, SOURCE = (0, eva
 const READY = `if (!window.__pw) { window.__pw = (() => { const module = {}; ${SOURCE}
   return new (module.exports.InjectedScript())(globalThis, { isUnderTest: false, sdkLanguage: 'javascript', frameSeq: 0, testIdAttributeName: 'data-testid', stableRafCount: 1, browserName: 'webkit', shouldPrependErrorPrefix: false, isUtilityWorld: false, customEngines: [] }); })();
   window.__held = []; const click = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { if (this.type === 'file') window.__chooser = this; else click.call(this); }; }`;
-let view, n = 0, dialog = null; const waiting = new Map(), hears = { dialog: [], download: [] }, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), J = JSON.stringify;
-let fell;                                                           // 正在下的那一个
+let view, n = 0, dialog = null; const waiting = new Map(), hears = { dialog: [], download: [], request: [], requestfinished: [], requestfailed: [] }, going = new Map(), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), J = JSON.stringify;
+const fell = {};                                                    // 正在下的那几个，按名字
 const events = {
   dialog: (m) => { dialog = m; hears.dialog.forEach((f) => f({ type: () => m.type, message: () => m.message })); },
-  download: (m) => { const done = new Promise((ok) => { fell = ok; }); hears.download.forEach((f) => f({ suggestedFilename: () => m.name, failure: () => done })); },
-  downloaded: (m) => fell(m.error) };
+  download: (m) => { const done = new Promise((ok) => { fell[m.name] = ok; }); hears.download.forEach((f) => f({ suggestedFilename: () => m.name, failure: () => done })); },
+  downloaded: (m) => fell[m.name](m.error),
+  request: (m) => { const r = { isNavigationRequest: () => m.kind === 'document', resourceType: () => m.kind, method: () => m.method, url: () => m.url }; going.set(m.id, r); hears.request.forEach((f) => f(r)); },
+  requestfinished: (m) => hears.requestfinished.forEach((f) => f(going.get(m.id))) };
 function send(o) {
   view ??= (() => { const p = spawn(HERE + 'local-helper-test', { stdio: ['pipe', 'pipe', 'ignore'] });
     readline.createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l); if (m.event) return events[m.event](m); const [ok, no] = waiting.get(m.id); waiting.delete(m.id); m.error ? no(new Error(m.error)) : ok(m.value); }); return p; })();

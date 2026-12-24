@@ -100,7 +100,7 @@ import topics
 import whose
 import words
 from cells import HOME, NAME, YES_NO, free, notes, personal, piece
-from local_helper import errors
+from local_helper import errors, secret_rules
 from local_helper.abort import Abort
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
 from local_helper.vision import BadAnswer, ModelError, ModelUnavailable, Vision
@@ -110,11 +110,10 @@ RUN = Path(os.environ["ERRAND_RUN"])
 MEMORY = ("mcp__local-helper__about_me", "mcp__local-helper__my_habits")
 LOOKUPS = tuple(f"mcp__local-helper__{x}" for x in ("search", "get_record", "screen_timeline", "screen_summaries", "status"))
 READS = ("read_file", "grep_search", "glob")                             # Qwen Code 自带的
-FREE = ("mcp__errand__look", "mcp__errand__find", *MEMORY, *LOOKUPS, *READS)      # 只是看：不用号，停着的时候也行
+FREE = ("mcp__errand__look", "mcp__errand__find", "mcp__errand__scroll", "mcp__errand__output", *MEMORY, *LOOKUPS, *READS)      # 只是看：不用号，停着的时候也行
 CELL = ("textbox", "spinbutton", "combobox", "listbox", "checkbox", "radio", "switch", "slider")      # 要填的格子（browser.mjs 的 INPUT 里去掉搜索框）
 NEEDS = {"open": {"url": str}, "find": {"text": str}, "fill": dict.fromkeys(("ref", "value", "basis", "source"), str), "click": {"ref": str}, "upload": {"ref": str, "path": str}, "password": {"ref": str, "account": str},
          "answer": {"ok": bool}, "run": {"command": str, "why": str}, "ask_expert": {"question": str}}      # 每一样非写不可的参数（browser.mjs 里的说明）
-ACTS = ("open", "look", "find", "fill", "click", "upload", "password", "answer", "run")      # 每一步，按先后编号；除了 run，做完以后都存下网页
 GUESS, SAID, ABOUT, HABIT, PAGE, FOUND = "guess", "said", "about_me", "habit", "page", "found"
 ID = re.compile(r"(?<![A-Za-z0-9])[fh]\d+(?![A-Za-z0-9])")              # “关于我”“我的习惯”里一条的编号
 ASKED = re.compile(r"(?<![A-Za-z0-9])g\d+(?![A-Za-z0-9])")             # 问 Gemini 的一次的编号
@@ -606,18 +605,31 @@ def now() -> int:
     return int(time.time() * 1000)
 
 
-# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；验证码只能用一次，不在这里
-PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z]))\s*(?:现在|应该|已经)?(?:是|为|用|改成|改为|设成|设为|换成|(?<![a-z])(?:is|to)(?![a-z]))?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?!\s*[年月日号点时分秒位个次元块天]))", re.I)
+# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」「用 Kx7#pQ9zLm 做密码」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；验证码只能用一次，不在这里
+PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z])(?:\s*码)?)\s*(?:现在|应该|已经|还|就|都)?(?:是|为|用|叫|改成|改为|设成|设为|设置成|设置为|换成|(?<![a-z])(?:is|to)(?![a-z]))?了?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?!\s*[年月日号点时分秒位个次元块天]))"
+                      r"|(?<![!-~])([!-~]{4,64})\s*(?:就是|是|当|做|作)(?:我的|新的|登录)?(?:密码|口令)(?=[\s，。,.;；!！]|$)", re.I)
 # 跟在「密码」后面、整个是这几样的不是密码：日期、钟点、几到几、网址、邮箱、文件、金额、百分数。当成了，以后总账里那串全被抹掉
 NOT_ONE = re.compile(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?(?:[T,]?\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?(?:[ap]m)?|\d+-\d+|\S*://\S*|[^@\s]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+(?:[/?#]\S*)?|(?:~|\.{1,2})?/\S*|[\w.-]+(?:/[\w.-]+)+\.[a-z]\w{0,4}"
                      r"|(?:[¥$€£]|rmb|usd|gbp)?\d[\d,]*(?:\.\d+)?(?:%|rmb|usd|gbp|yuan)|(?:[¥$€£]|rmb|usd|gbp)\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+", re.I)
-# 有这些字的才拿认密钥的规则表过一遍：装它要半秒
-SECRETISH = re.compile(r"密码|口令|验证码|校验码|令牌|密钥|私钥|passw|pwd|passcode|secret|token|api.?key|PRIVATE KEY|bearer|://[^/\s:@]+:[^/\s@]+@|\bcurl\b.*\s-u|[A-Za-z0-9_+/-]{32,}", re.I)
+# 总账只在本机，原始数据全留：不照「密码」「密钥」这些字猜（网页上的「密钥编号 P4XT…」「撤销此密钥」都留着），只抹长得就是密钥的。
+# 发出去的另有一套，宁可多删（local_helper/pseudonym.py）。这里是规则表以外的四样：私钥整段（没有结尾的，到空一行为止）；规则表里没有、只认一种长短的几家的开头（sk-、ghp_、lh_、ya29.、AKID）；网址里的「用户:密码@」；
+# 「password=」「"api_key": "」「Bearer 」紧跟着的一串，又长又乱的才算（jumbled）。「token_id=」「密钥编号：」不是紧跟着的
+KEYLIKE = re.compile(r"""-----BEGIN[ A-Z0-9]*PRIVATE[ ]KEY(?:[ ]BLOCK)?-----(?:[\s\S]*?-----END[ A-Z0-9]*PRIVATE[ ]KEY(?:[ ]BLOCK)?-----|[^\n]*(?:\n(?![ \t]*\n)[^\n]*)*)
+    |(?<![A-Za-z0-9])(?:sk-|gh[pousr]_|lh_|ya29\.|AKID)(?=[\w-]{0,60}[0-9])[\w-]{20,}
+    |://[^/\s:@"'`<>]*:(?P<url>[^/\s"'`<>]+)@
+    |(?:(?:pass(?:word|wd|code|phrase)|pwd|secret|token|api[ _-]?key|(?:access|private|secret|auth)[_-]?key|密码|口令|令牌|密钥|私钥)["'`\\]{0,3}[ \t]*(?:[:=：＝]>?|是|为)[ \t]*
+       |(?<![\w-])--[\w-]{0,30}?(?:pass(?:word|wd|code|phrase)|pwd|secret|token|key)[ ]+|(?<![A-Za-z])(?:bearer|basic)[ ]+)["'`\\]{0,3}(?P<named>[^\s"'`\\<>&;，。；、）]{10,})""", re.I | re.X)
+
+
+def jumbled(x: str) -> bool:
+    """又长又乱：带字母也带数字；大写、小写、数字、符号里有三样的 10 个字以上，只有两样的 16 个字以上。日期、网址、文件、金额不是。"""
+    kinds = sum(bool(re.search(p, x)) for p in ("[a-z]", "[A-Z]", "[0-9]", "[^A-Za-z0-9]"))
+    return x.isascii() and bool(re.search("[A-Za-z]", x) and re.search("[0-9]", x)) and len(x) >= (10 if kinds > 2 else 16) and not NOT_ONE.fullmatch(x)
 
 
 def typed_passwords(text: str) -> list[str]:
     bare = lambda x: len(x) > 3 and re.search(r"\d|[^A-Za-z'./_-].", x) and not NOT_ONE.fullmatch(x)          # noqa: E731
-    return [x for m in PASSWORD.finditer(text) if (x := m[1] or m[2].rstrip(".,;:)")) and (m[1] or bare(x))]
+    return [x for m in PASSWORD.finditer(text) if (x := m[1] or (m[2] or m[3]).rstrip(".,;:)")) and (m[1] or bare(x))]
 
 
 @functools.cache
@@ -659,17 +671,19 @@ def scrub(x, hide: list[re.Pattern]):
         return x
     for p in hide:
         x = p.sub("〔密码〕", x)
-    return "〔密码〕".join(map(keyless, x.split("〔密码〕")))      # 抹过的不再认一遍：「密码〔密码〕，下一句」的下一句会被当成密码
+    return keyless(x)
 
 
 def keyless(x: str) -> str:
-    """照认密钥的规则表，认到的换掉。"""
-    if not SECRETISH.search(x):
-        return x
-    from local_helper import pseudonym
-    p = pseudonym.Pseudonymizer(pseudonym.Codebook(), pseudonym.Dictionary(), 0)
+    """长得就是密钥的换掉：gitleaks 的规则表（各家的固定写法），和 KEYLIKE 那几样。规则表里的 generic-api-key 不用：它照「key」「access」这些字猜。"""
+    found = [span for r in secret_rules.rules_for(x) if r.id != "generic-api-key" for span in secret_rules.matches(r, x)]
+    for m in KEYLIKE.finditer(x):
+        if word := (m["named"] or "").rstrip(".,:)]}"):
+            found += [(m.start("named"), m.start("named") + len(word))] * jumbled(word)
+        else:
+            found.append(m.span("url" if m["url"] else 0))
     out, end = "", 0
-    for a, b in sorted((a, b) for _, find in p._secret_rules(x) for a, b, _ in find(x)):      # 几条规则认到的会叠在一起
+    for a, b in sorted(found):                                 # 几条规则认到的会叠在一起
         out += (x[end:a] + "〔密码〕") * (a >= end)
         end = max(end, b)
     return out + x[end:]
@@ -1655,7 +1669,7 @@ def keep(g: dict, shown: str) -> None:
         return
     st, n = load("state.json"), order().index(g["id"]) + 1
     box = st.get("dialog")
-    p = {"n": n, "t_ms": now(), "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": box["message"] if box else st.get("text") if WHOLE.search(shown) else None, "dialog": box, "shown": shown}
+    p = {"n": n, "t_ms": now(), "step": g["id"], "do": g["tool"], **{k: st.get(k) for k in ("url", "title", "page")}, "words": box["message"] if box else st.get("text") if WHOLE.search(shown) else None, "dialog": box, "more": st.get("more"), "shown": shown}
     add("pages.jsonl", p)
     ledger("errand.page", f"{RUN.name}/o{n}", p["t_ms"], {k: v for k, v in p.items() if k != "t_ms"})
 
@@ -1671,6 +1685,10 @@ def act(g: dict) -> str:
             return "看页面"
         case "find":
             return f"在页面里找「{a['text']}」"
+        case "scroll":
+            return "滚着看页面"
+        case "press":
+            return f"在「{name}」按 {a['key']}"
         case "click":
             return f"按「{name}」"
         case "upload":
@@ -1688,18 +1706,18 @@ def job(g: dict) -> tuple:
     """做的是不是同一件：同一页上的同一个按钮、同一格（填的不一样也算，传的要是同一个文件）、同一个网址、同一条命令。后来做成了的，前面没做成的几次就不用再说；
     别的页上也有个「下载」，那个做成了，这个还是没做成。"""
     a = g["input"]
-    return g["tool"], a.get("url") or a.get("command") or a.get("text") or (g["at"].get("page"), g["at"].get("group"), g.get("name"), a.get("path"))
+    return g["tool"], a.get("url") or a.get("command") or a.get("text") or (g["at"].get("page"), g["at"].get("group"), g.get("name"), a.get("path") or a.get("key"))
 
 
 def still_filling(i: str, after: dict) -> bool:
     """按了这一下以后还在表里：当时看到的，和紧接着只是又看了几眼看到的。"""
     ids, gates = order(), {g["id"]: g["tool"] for g in rows("gate.jsonl")}
-    looks = itertools.takewhile(lambda x: gates[x] in ("look", "find"), ids[ids.index(i) + 1:])
+    looks = itertools.takewhile(lambda x: gates[x] in ("look", "find", "scroll"), ids[ids.index(i) + 1:])
     return any(after.get(x, {}).keys() & {"inside", "back"} for x in (i, *looks))
 
 
 def runs() -> dict[str, dict]:
-    """每条命令怎么完的（shell.mjs 写的 runs.jsonl）：编号 → 退出码 code、管道每一段的 codes（都是 0 的不写）、被关掉的 killed。还在跑的没有。"""
+    """每条命令怎么完的（shell.mjs 写的 runs.jsonl）：那次调用的编号 → 退出码 code、管道每一段的 codes（都是 0 的不写）、被关掉的 killed。还在跑的没有。"""
     began, out = {}, {}
     for r in rows("runs.jsonl"):
         if "command" in r:                                     # 工具进程重起过，n 又从 1 数起：认最近起来的那一条
@@ -1727,17 +1745,18 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     for n, i in enumerate(order(), 1):
         g, obs, r = gates[i], f"o{n}", after.get(i, {})
         d, said = did.get(g.get("pass"), {}), pages[obs]["shown"] if obs in pages else ""
-        end = ends.get(g.get("pass"), {})
-        if later := bool(end and d.get("running")):            # 到点还在跑、转到后台，后来完了：照完的时候的退出码和整个输出
+        end = ends.get(i, {})
+        if d.get("running"):                                   # 到点还在跑、转到后台的：照现在的输出（它用 output 看到的也在里面）；后来完了的，照完的时候的退出码
             d = d | {"exit": end.get("code"), "output": Path(d["log"]).read_text(errors="replace")[-20_000:]}
+        later = bool(end and d.get("running"))
         state = ("failed" if end.get("killed") else "done" if later else "failed" if "failed" in r or said.startswith("没做：") else "unknown" if said.startswith("不知道：") or "late" in r or d.get("running") else "done" if obs in pages or d else "refused" if r.get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" and obs in pages else None, "asked": g["decision"] == "ask",
-                    "note": {"failed": "没跑完就关掉了" if end.get("killed") else r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output']}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
+                    "note": {"failed": "没跑完就关掉了" if end.get("killed") else r.get("failed") or said, "denied": g.get("why"), "unknown": f"不知道：还在跑，到现在的输出：{d['output'].strip()[-500:]}" if d.get("running") else said or r.get("late"), "done": check.UNSHOWN if g["tool"] == "upload" and not d.get("shown") else None}.get(state), "turn": g["turn"], "job": job(g),
                     "kind": g.get("kind"), "maybe": bool(g.get("maybe") or g.get("went")), "submits": bool(g.get("submits")), "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"),
                     "left": "left" in r, "turned": bool(g.get("maybe") or g.get("went")) and (still_filling(i, after) or None),
-                    "risky": g["tool"] == "click" and (g.get("kind") in ("delete", "submit") or not g.get("kind") and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))),
-                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "command": g["input"].get("command"), "exit": d.get("exit"), "codes": end.get("codes"), "output": d["output"] if later else read.get(i, d.get("output")), "called_off": None})
+                    "risky": g["tool"] in ("click", "press") and (g.get("kind") in ("delete", "submit") or not g.get("kind") and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))),
+                    "changed": d.get("changed"), "download": d.get("download"), "text": g["input"].get("text"), "to": g["input"].get("to"), "command": g["input"].get("command"), "exit": d.get("exit"), "codes": end.get("codes"), "output": d["output"] if d.get("running") else read.get(i, d.get("output")), "called_off": None})
     def boxed(s: dict) -> str | None:                         # 一个框点了确定，又弹一个的，接着看下一个
         if not s["obs"] or not (box := pages[s["obs"]]["dialog"]) or box["type"] == "alert":
             return None
@@ -1746,7 +1765,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
             return check.LOST
         return check.WAITS if not then else boxed(then) if gates[then["id"]]["input"]["ok"] else check.CANCELLED
     for s in out:
-        if s["do"] == "click":
+        if s["do"] in ("click", "press"):
             s["called_off"] = boxed(s)
     return out, pages
 
@@ -2089,7 +2108,7 @@ def after(d: dict) -> None:
         say(d, shown)                                          # 里面会抄网页上的字
         return
     g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"]), None)
-    st, paged = load("state.json"), bool(g and g["tool"] in ACTS and g["tool"] != "run")
+    st, paged = load("state.json"), bool(g and g["tool"] in check.STEPS and g["tool"] != "run")
     late = {"late": shown[:500]} if LATE.match(shown) else {}                                                 # 工具的原话，check.py 照抄给他看
     whole = bool(paged and WHOLE.search(shown))
     back = bool(g and g.get("submits") and not late and all(st.get(k) == g["at"].get(k) for k in ("url", "page")) and same_cells(g["cells"], cells(st)))      # 交了，还在这一页
@@ -2270,8 +2289,9 @@ def main(d: dict) -> None:
                 to = {"asked": (RUN / "asked.txt").read_text()}
                 (RUN / "asked.txt").unlink()
             add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed or "", **loose, **to})
-            if found := typed_passwords(typed or ""):          # 先存下来，下面那条总账才抹得掉
-                locked("secrets.json", json.dumps([*(load("secrets.json") or []), *({"value": x, "t_ms": t} for x in found)], ensure_ascii=False))
+            mine = typed_passwords(typed or "")
+            if found := dict.fromkeys(mine + typed_passwords(text)):      # 先存下来，下面那条总账才抹得掉。贴进来的、插进来的也抹；拿去填的只用他亲手打的（hide：只抹）
+                locked("secrets.json", json.dumps([*(load("secrets.json") or []), *({"value": x, "t_ms": t, **({} if x in mine else {"hide": True})} for x in found)], ensure_ascii=False))
             ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed or "", **loose, **to})
             try:
                 post()
