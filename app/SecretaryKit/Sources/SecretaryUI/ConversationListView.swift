@@ -80,7 +80,11 @@ struct ConversationRow: View {
             let icon = m.fixedMs != nil ? "checkmark.circle" : m.reason == "job_failed" ? "exclamationmark.triangle.fill" : "bell.fill"
             return Text("\(Image(systemName: icon)) \(plain)")
         }
-        if model.cache.unsent[m.id] != nil { return Text("没发出去：\(plain)") }
+        switch model.cache.unsent[m.id] {
+        case .failed: return Text("没发出去：\(plain)")
+        case .unknown: return Text("不知道送到没有：\(plain)")
+        case nil: break
+        }
         if m.role == .user { return Text("你：\(plain)") }
         return Text(plain)
     }

@@ -28,8 +28,7 @@ struct MemoTests {
         return try JSONDecoder().decode([SyncItem].self, from: JSONSerialization.data(withJSONObject: v[key]!))
     }
 
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vector.path)))
-    func syncItemsCarryTheMemo() throws {
+    @Test func syncItemsCarryTheMemo() throws {
         let items = try items("sync_items")
         guard case .message(_, let m) = items[0], case .reminder(_, let heard) = items[1], case .reminder(_, let inferred) = items[2]
         else { Issue.record("\(items)"); return }
@@ -45,8 +44,7 @@ struct MemoTests {
     }
 
     /// 删除通知：五个数组，`memos` 里是这条备忘；从它来的消息和提醒在本机删掉。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vector.path)))
-    func erasedNoticeListsTheMemo() throws {
+    @Test func erasedNoticeListsTheMemo() throws {
         var cache = Cache()
         for item in try items("sync_items") { cache.apply(item) }
         #expect(cache.reminders.count == 2 && cache.messages.values.joined().count == 1)
@@ -61,7 +59,7 @@ struct MemoTests {
     @Test func syncHandsErasedMemosOver() async throws {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
                                             options: .init(pace: .milliseconds(50), deltaPace: .zero))
-        let m = try AppModel(client: fake, device: me, store: nil, pairing: nil)
+        let m = AppModel(client: fake, device: me, store: nil, pairing: nil)
         var handed: [[String]] = []
         m.onErasedMemos = { handed.append($0) }
         try await m.syncOnce(wait: 0)
@@ -69,5 +67,32 @@ struct MemoTests {
         await fake.erase(memo: memo)
         try await m.syncOnce(wait: 0)
         #expect(handed == [[memo]])
+    }
+
+    /// 手机上没删干净：编号留着，下次同步接着删。开始删的时候编号和游标已经一起在磁盘上了：删到一半 App 没了也接得上。
+    @Test func uncleanedMemosAreKept() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lh-memos-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
+                                            options: .init(pace: .zero, deltaPace: .zero))
+        let store = FileStore(directory: dir)
+        let m = AppModel(client: fake, device: me, store: store, pairing: nil)
+        try await m.syncOnce(wait: 0)
+        await fake.erase(memo: memo)
+        var asked = 0, broken = true
+        m.onErasedMemos = { ids in
+            let onDisk = AppModel(client: fake, device: me, store: store, pairing: nil)
+            #expect(onDisk.cache.erasedMemos == [memo] && ids == [memo] && onDisk.cache.cursor == m.cache.cursor)
+            asked += 1
+            if broken { throw CancellationError() }
+        }
+        try await m.syncOnce(wait: 0)
+        #expect(asked == 1 && m.cache.erasedMemos == [memo])
+        broken = false
+        try await m.syncOnce(wait: 0)
+        #expect(asked == 2 && m.cache.erasedMemos.isEmpty)
+        #expect(AppModel(client: fake, device: me, store: store, pairing: nil).cache.erasedMemos.isEmpty)
+        try await m.syncOnce(wait: 0)
+        #expect(asked == 2)
     }
 }

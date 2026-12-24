@@ -10,7 +10,7 @@
   LOCAL_HELPER_DSN                       只有对账用：直接读总账
 
 截图、识别文字、读界面、解析对话、压 MP4 全是 Screenpipe 做的。这里只读它的库（/raw_sql，只发 SELECT），
-每张表各记各的进度（书签里的一项，由服务器保管，和那批记录同时生效），只走到有着落的地方：取不到、总账不收的那一行，
+每张表各记各的进度（书签里的一项，由服务器保管，和那批记录同时生效；它换了库就从头搬），只走到有着落的地方：取不到、总账不收的那一行，
 书签停在它前面，后面的照搬，每一轮再试它，`local-helper status` 里 mac:screen 的 stuck 看得见（做法见 drain.py）。
 格式见 docs/protocol.md、docs/screen-capture.md：
   frames          → screen.frame：新帧马上搬（App、窗口、网址、字、截图宽高，不带图）；
@@ -45,7 +45,7 @@ import psycopg
 import zstandard
 from psycopg.rows import dict_row
 
-from collectors.drain import Mark, Moved, NotNow, drain, said
+from collectors.drain import Mark, Moved, NotNow, drain, said, tell
 from local_helper import video
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
 from local_helper.config import Settings
@@ -74,8 +74,9 @@ ITEM_COLUMNS = ("SELECT id, lower(hex(entity_fingerprint)) AS entity_fingerprint
                 " lower(hex(version_fingerprint)) AS version_fingerprint, kind, item_key, identity_quality, title, body,"
                 " actor, occurred_at, timestamp_precision, status, metadata_json, created_at FROM semantic_items")
 LINK_COLUMNS = ("run_id", "local_id", "parent_local_id", "sort_order", "app_id", "parser_id", "app_version", "conversation")
-# 一张图坏了会是什么错：Screenpipe 给不出来、文件头读不懂、ffprobe 读不了
-NO_IMAGE = (httpx.HTTPStatusError, IndexError, ValueError, subprocess.SubprocessError)
+# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE）；别的（5xx、超时）可能过一会儿就好
+UNREADABLE = (IndexError, ValueError, subprocess.CalledProcessError)
+NO_IMAGE = (*UNREADABLE, httpx.HTTPError, subprocess.TimeoutExpired)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -103,7 +104,6 @@ def media(sp: httpx.Client, path: str) -> bytes | None:
     """一张 JPEG、一个 MP4 段。Screenpipe 说没有（404，它自己把文件删了）：None。"""
     r = sp.get(path)
     if r.status_code == 404:
-        log.warning("%s：Screenpipe 那边已经没有这个文件", path)
         return None
     r.raise_for_status()
     return r.content
@@ -147,15 +147,16 @@ def ids(rows: list[dict]) -> str:
 
 
 def settled(rows: list[dict], age: timedelta) -> list[dict]:
-    """按编号排好的行里，开头那些已经过去 age 的。编号和时间偶尔不同序：碰到一行还太新就停，不跳过它。"""
-    cutoff = datetime.now(timezone.utc) - age
-    return list(takewhile(lambda r: datetime.fromisoformat(r["timestamp"]) <= cutoff, rows))
+    """按编号排好的行里，开头那些已经过去 age 的。编号和时间偶尔不同序：碰到一行还太新就停，不跳过它。
+    时间在将来的：钟走快过，早就写完了，算过去了。只晚一点点（不到 age）的照等：也可能是刚写的，钟正好往回拨了几秒。"""
+    now = datetime.now(timezone.utc)
+    return list(takewhile(lambda r: abs(now - datetime.fromisoformat(r["timestamp"])) >= age, rows))
 
 
 # ───────────── 帧 ─────────────
 
 # 每张表两步：…s(sp, where) 列出一页行，where 是“id > 5”或者“id = 3”；build_…(sp, 行) → {编号: 搬成的样子}，
-# 一行一个，不用搬的（测试窗口的）没有记录。
+# 一行一个，不用搬的（测试窗口的）没有记录，文件已经没有了的是 None（drain.py 的 Moved）。
 
 def frames(sp: httpx.Client, where: str) -> list[dict]:
     return raw_sql(sp, FRAME_COLUMNS + f" WHERE {where} ORDER BY id LIMIT {CHUNK}")
@@ -177,15 +178,19 @@ def mp4_size(sp: httpx.Client, chunk_id: int) -> tuple[int, int]:
 
 
 def image_size(sp: httpx.Client, row: dict) -> tuple[int, int] | None:
-    """截图的（宽，高）。取不到：按帧表现在的样子再来一次（列出来以后正好压进 MP4，JPEG 就删了）；
-    还是取不到，就是图坏了，None：图不挡着字。"""
+    """截图的（宽，高）。没取到：帧表里它变了样，照现在的再取（列出来以后正好压进 MP4，JPEG 就删了）。
+    没变：说得准没有图的，None，图不挡着字；说不准的抛错，这一帧这一轮不搬，下一轮再试。截下 JPEG_AFTER 以后还说不准的，不再等，只搬字。"""
     try:
         return size_now(sp, row)
-    except NO_IMAGE:
-        now = frames(sp, f"id = {int(row['id'])}")
-    try:
-        return size_now(sp, now[0]) if now else None
     except NO_IMAGE as e:
+        now = frames(sp, f"id = {int(row['id'])}")
+        if now and now[0] != row:
+            return image_size(sp, now[0])
+        sure = not now or isinstance(e, UNREADABLE) or isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
+        if not sure:
+            if not settled([row], JPEG_AFTER):
+                raise
+            alive(sp)                   # 整个断了的不算：由这一句抛出去
         log.warning("第 %d 帧的图读不出来，只搬它的字：%s", row["id"], said(e))
         return None
 
@@ -222,9 +227,11 @@ def build_jpegs(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
     采集时间比第一版晚 JPEG_AFTER，所以它总是当前版；这个数改了，从头再搬会多出一版。"""
     out: dict[int, Moved] = {}
     for row in rows:
-        jpeg = None if row["app_name"] == TEST_APP else media(sp, f"/frames/{row['id']}")
-        if jpeg is None:
+        if row["app_name"] == TEST_APP or not row["snapshot_path"]:      # 再试的时候已经压进 MP4 了：图随那一段进来
             out[row["id"]] = [], {}
+            continue
+        if (jpeg := media(sp, f"/frames/{row['id']}")) is None:
+            out[row["id"]] = None
             continue
         rec = frame_record(row, context_text(sp, row["id"]), jpeg_size(jpeg))
         sha = hashlib.sha256(jpeg).hexdigest()
@@ -256,9 +263,11 @@ def build_videos(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
                         key=lambda f: (f["offset_index"], f["id"]))
         tests = {f["offset_index"] for f in inside if f["app_name"] == TEST_APP}
         his = [f for f in inside if f["app_name"] != TEST_APP]
-        mp4 = media(sp, f"/frames/preview-media/{chunk['id']}") if his else None
-        if mp4 is None:
+        if not his:
             out[chunk["id"]] = [], {}
+            continue
+        if (mp4 := media(sp, f"/frames/preview-media/{chunk['id']}")) is None:
+            out[chunk["id"]] = None
             continue
         rec, blobs = video_record(chunk, his, video.black_frames(mp4, tests) if tests else mp4)
         out[chunk["id"]] = [rec], blobs
@@ -325,19 +334,31 @@ def ui_events(sp: httpx.Client, where: str) -> list[dict]:
                        f" WHERE e.{where} ORDER BY e.id LIMIT {ROWS}")
 
 
+def ui_event_id(row: dict) -> str:
+    """一个界面事件的 ext_id：事件类型-微秒时间。"""
+    return f"{row['event_type']}-{(datetime.fromisoformat(row['timestamp']) - _EPOCH) // timedelta(microseconds=1)}"
+
+
 def ui_event_record(row: dict) -> dict:
-    """一个界面事件 → 一条 screen.ui_event。payload 是 ui_events 表的一行，原样；另加 frame_ext_id（对上的那一帧）。
-    ext_id 是“事件类型-微秒时间”。"""
+    """一个界面事件 → 一条 screen.ui_event。payload 是 ui_events 表的一行，原样；另加 frame_ext_id（对上的那一帧）。"""
     row = {k: v for k, v in row.items() if k != "frame_app_name"}
     device, frame_ts = row.pop("frame_device_name"), row.pop("frame_timestamp")
-    us = (datetime.fromisoformat(row["timestamp"]) - _EPOCH) // timedelta(microseconds=1)
-    return record("screen.ui_event", f"{row['event_type']}-{us}", row["timestamp"],
+    return record("screen.ui_event", ui_event_id(row), row["timestamp"],
                   {**row, "frame_ext_id": f"{device}-{ms(frame_ts)}" if frame_ts else None})
 
 
+def event_app(sp: httpx.Client, row: dict) -> str | None:
+    """事件是哪个 App 的：它自己写的；没写，它对上的那一帧的；也没有，它以前一分钟内最近的那一帧的。"""
+    if app := row["app_name"] or row["frame_app_name"]:
+        return app
+    at = f"julianday('{datetime.fromisoformat(row['timestamp']).isoformat()}')"
+    near = raw_sql(sp, f"SELECT app_name FROM frames WHERE julianday(timestamp) BETWEEN {at} - 1.0 / 1440 AND {at}"
+                       " ORDER BY julianday(timestamp) DESC, id DESC LIMIT 1")
+    return near[0]["app_name"] if near else None
+
+
 def build_ui_events(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
-    """事件自己没写是哪个 App 的，看它对上的那一帧。"""
-    return {r["id"]: ([] if (r["app_name"] or r["frame_app_name"]) == TEST_APP else [ui_event_record(r)], {}) for r in rows}
+    return {r["id"]: ([] if event_app(sp, r) == TEST_APP else [ui_event_record(r)], {}) for r in rows}
 
 
 # ───────────── 解析出的对话、文档（semantic） ─────────────
@@ -353,6 +374,11 @@ def first_frames(sp: httpx.Client, run_ids: str) -> dict[int, dict]:
 
 def frame_link(f: dict | None) -> dict:
     return {"screenpipe_frame_id": f and f["id"], "frame_ext_id": f and frame_ext_id(f), "app": f and f["app_name"]}
+
+
+def is_test_run(run: dict, app: str | None) -> bool:
+    """这次解析是测试窗口的：它最早对上的那一帧的 App（app）是；或者它自己写着的 App、程序文件是（那一帧可能已经不在了）。"""
+    return TEST_APP in (app, run.get("app_id"), os.path.basename(run.get("app_executable") or ""))
 
 
 def semantic_runs(sp: httpx.Client, where: str) -> list[dict]:
@@ -411,7 +437,7 @@ def build_runs(sp: httpx.Client, runs: list[dict]) -> dict[int, Moved]:
     out: dict[int, Moved] = {}
     for r in runs:
         link = frame_link(first.get(r["id"]))
-        out[r["id"]] = [] if link["app"] == TEST_APP else run_records(r, items.get(r["id"], []), link), {}
+        out[r["id"]] = [] if is_test_run(r, link["app"]) else run_records(r, items.get(r["id"], []), link), {}
     return out
 
 
@@ -430,8 +456,8 @@ def build_items(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
     item_ids = ids(rows)
     # 每个条目最多一行：同一次解析里出现两次的，取次序靠前的那一次
     links = {r["item_id"]: r for r in raw_sql(
-        sp, "SELECT ri.item_id, ri.run_id, ri.local_id, ri.parent_local_id, ri.sort_order, r.app_id, r.parser_id,"
-            " r.app_version, (SELECT p.title FROM semantic_run_items pr JOIN semantic_items p ON p.id = pr.item_id"
+        sp, "SELECT ri.item_id, ri.run_id, ri.local_id, ri.parent_local_id, ri.sort_order, r.app_id, r.app_executable,"
+            " r.parser_id, r.app_version, (SELECT p.title FROM semantic_run_items pr JOIN semantic_items p ON p.id = pr.item_id"
             "   WHERE pr.run_id = ri.run_id AND pr.local_id = ri.parent_local_id AND p.kind = 'conversation') AS conversation"
             " FROM semantic_run_items ri JOIN semantic_runs r ON r.id = ri.run_id"
             f" WHERE ri.item_id IN ({item_ids}) AND (ri.run_id, ri.sort_order) = (SELECT x.run_id, x.sort_order"
@@ -449,7 +475,7 @@ def build_items(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
         frame = frame_link(first.get(link["run_id"]))
         payload = {**row, "metadata": metadata, **{k: link[k] for k in LINK_COLUMNS},
                    "actor_id": actor.get("actor_id"), "actor_name": actor.get("actor_name"), **frame}
-        out[row["id"]] = [] if frame["app"] == TEST_APP else [
+        out[row["id"]] = [] if is_test_run(link, frame["app"]) else [
             record(f"screen.{row['kind']}", row["version_fingerprint"], row["created_at"], payload)], {}
     return out
 
@@ -470,13 +496,15 @@ def build_layouts(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
 
 @dataclass(frozen=True)
 class Table:
-    """一张要搬的表。key：它在书签里的名字；wait：截下多久以后再搬，None 是马上搬；page、build 见“帧”那一节开头。"""
+    """一张要搬的表。key：它在书签里的名字；page、build 见“帧”那一节开头；wait：截下多久以后再搬，None 是马上搬；
+    one：再试一行时用哪个列法（page 只列还没压进 MP4 的：不在里面不等于那头删了）。"""
 
     key: str
     what: str
     page: Callable[[httpx.Client, str], list[dict]]
     build: Callable[[httpx.Client, list[dict]], dict[int, Moved]]
     wait: Callable[[], timedelta] | None = None
+    one: Callable[[httpx.Client, str], list[dict]] | None = None
 
 
 TABLES = (
@@ -487,7 +515,7 @@ TABLES = (
     Table("semantic_run_id", "解析", semantic_runs, build_runs),
     Table("semantic_item_id", "解析出的条目", semantic_items, build_items),
     Table("display_layout_id", "显示器排布", display_layouts, build_layouts),
-    Table("jpeg_frame_id", "没压进 MP4 的帧的 JPEG", jpegs, build_jpegs, lambda: JPEG_AFTER),
+    Table("jpeg_frame_id", "没压进 MP4 的帧的 JPEG", jpegs, build_jpegs, lambda: JPEG_AFTER, frames),
 )
 
 
@@ -502,6 +530,8 @@ def shorter(v: Any, n: int) -> Any:
 
 def fit(moved: Moved) -> Moved:
     """总账收得下的样子：存不下的字去掉；payload 太大的，全文存成一个文件，payload 里的长字截短到放得下。"""
+    if moved is None:
+        return None
     recs, blobs = [], dict(moved[1])
     for rec in storable(moved[0]):
         whole = rec["payload"]
@@ -520,52 +550,94 @@ def fit(moved: Moved) -> Moved:
     return recs, blobs
 
 
+def alive(sp: httpx.Client) -> None:
+    """Screenpipe 还在，令牌也对；不然抛错。"""
+    raw_sql(sp, "SELECT 1 AS ok LIMIT 1")
+
+
+def library(sp: httpx.Client) -> str:
+    """Screenpipe 现在用的库是哪天建的：换了库就不一样。光看编号认不出来：新库也从 1 数起，数过书签就和没换一样；
+    没换的库，最新的几行删掉以后，最大的编号也会比书签小。"""
+    try:
+        born = raw_sql(sp, "SELECT min(installed_on) AS born FROM _sqlx_migrations LIMIT 1")[0]["born"]
+    except httpx.HTTPStatusError as e:
+        alive(sp)
+        raise NotNow(f"问不出 Screenpipe 的库是哪天建的：{said(e)}") from None
+    if not born:
+        raise NotNow("问不出 Screenpipe 的库是哪天建的：它的升级记录是空的")
+    return born
+
+
+def mark_of(cursor: dict, key: str) -> Mark:
+    return Mark.load(cursor.get(key, 0), cursor.get("late", {}).get(key, {}), cursor.get("lost", {}).get(key, {}))
+
+
+def with_mark(cursor: dict, key: str, mark: Mark) -> dict:
+    """书签里这一张表换成 mark，别的不动。"""
+    out = {**cursor, key: mark.done}
+    for name, value in (("late", mark.more()), ("lost", mark.lost)):
+        out[name] = {k: v for k, v in {**cursor.get(name, {}), key: value}.items() if v}
+        if not out[name]:
+            del out[name]
+    return out
+
+
 def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
-    """把每张表书签之后的行全部搬完，返回新书签：每张表搬到 Screenpipe 的第几行（CURSOR）；有没搬成的行，
-    另有 late：{表的 key: {ahead, stuck}}（drain.py 的 Mark）。一张表搬不动，别的照搬。"""
-    cursor = {k: cursor.get(k, 0) for k in CURSOR} | {k: v for k, v in cursor.items() if k == "late"}
+    """把每张表书签之后的行全部搬完，返回新书签。一张表搬不动，别的照搬。书签里是：
+      每张表搬到 Screenpipe 的第几行（CURSOR）；library：是哪个库的第几行；
+      late：{表的 key: {ahead, stuck, down}}（drain.py 的 Mark），里面没有这张表，就是书签以前的每一行都有着落、也没有停住；
+      lost：{表的 key: {n, last, why, day}}，一直没搬成、Screenpipe 又删掉了的。"""
+    def save(to: dict, recs: list[dict] = [], blobs: dict = {}) -> int:
+        nonlocal cursor
+        new = client.upload(recs, blobs, cursors={SOURCE: to})["new"]
+        cursor = to
+        return new
 
-    def alive() -> None:
-        raw_sql(sp, "SELECT 1 AS ok LIMIT 1")
-
-    newest = raw_sql(sp, "SELECT max(id) AS id FROM frames LIMIT 1")[0]["id"]
-    if newest and newest < Mark.load(cursor["frame_id"], cursor.get("late", {}).get("frame_id", {})).ahead:
-        log.warning("Screenpipe 的库是新建的（最新一帧是第 %d 帧，书签在第 %d 帧）：每张表从头搬", newest, cursor["frame_id"])
-        cursor = dict.fromkeys(CURSOR, 0)
+    marks = {t.key: mark_of(cursor, t.key) for t in TABLES}
+    try:
+        born = library(sp)
+    except NotNow as e:
+        halted = cursor
+        for key, m in marks.items():
+            halted = with_mark(halted, key, m.halt(m.ahead + 1, said(e)))
+        if halted != cursor:
+            save(halted)
+        raise
+    if cursor.get("library") != born:
+        to = {**cursor, "library": born}
+        if "library" in cursor:
+            log.warning("Screenpipe 换了一个库（%s 建的，以前那个是 %s）：每张表从头搬", born, cursor["library"])
+            mp4_size.cache_clear()              # 段的编号也从头数
+            for t in TABLES:                    # 书签回到 0；旧库里还没搬成的，再也搬不成了
+                gone = {**dict.fromkeys(marks[t.key].down.get("ids", []), marks[t.key].down.get("why")), **marks[t.key].stuck}
+                to = with_mark(to, t.key, Mark(lost=marks[t.key].lose(gone).lost))
+                tell(t.key, {}, gone)
+        save(to)
+    cursor = {k: 0 for k in CURSOR} | cursor
 
     def move(t: Table) -> None:
         def after(n: int) -> dict[int, dict]:
             rows = t.page(sp, f"id > {int(n)}")
             return {r["id"]: r for r in (settled(rows, t.wait()) if t.wait else rows)}
 
-        def again(some: list[int]) -> dict[int, dict]:
-            """这几行里还在 Screenpipe 那边的。一个一个问：没列出来的当成已经没有了，一页列不下就错了。"""
-            return {r["id"]: r for i in some for r in t.page(sp, f"id = {int(i)}")}
-
         def upload(recs: list[dict], blobs: dict, mark: Mark | None) -> int:
-            nonlocal cursor
             if mark is None:
                 return client.upload(recs, blobs)["new"]
-            late = {**cursor.get("late", {}), t.key: mark.more()}
-            to = {**cursor, t.key: mark.done, "late": {k: v for k, v in late.items() if v}}
-            if not to["late"]:
-                del to["late"]
-            new = client.upload(recs, blobs, cursors={SOURCE: to})["new"]
-            cursor = to
+            new = save(with_mark(cursor, t.key, mark), recs, blobs)
             if recs:
                 log.info("搬了 %d 条%s，到第 %d 行", len(recs), t.what, mark.ahead)
             return new
 
-        drain(Mark.load(cursor[t.key], cursor.get("late", {}).get(t.key, {})), what=t.key, after=after, again=again,
-              take=lambda rows: {i: fit(m) for i, m in t.build(sp, list(rows.values())).items()}, upload=upload, alive=alive)
+        drain(mark_of(cursor, t.key), what=t.key, after=after,
+              again=lambda i: {r["id"]: r for r in (t.one or t.page)(sp, f"id = {int(i)}")},
+              take=lambda rows: {i: fit(m) for i, m in t.build(sp, list(rows.values())).items()}, upload=upload,
+              alive=lambda: alive(sp), ledger=lambda: client.exchange([SOURCE]))
 
     for t in TABLES:
         try:
             move(t)
-        except Exception as e:  # noqa: BLE001
-            alive()                         # 哪一头断了、令牌不对：由这两句抛出去，这一轮到此为止
-            client.exchange([SOURCE])
-            log.warning("%s 这一轮没搬完，书签没动，下一轮再来：%s", t.what, said(e))
+        except NotNow as e:
+            log.warning("%s 这一轮没搬完，下一轮再来：%s", t.what, e)
     return cursor
 
 
@@ -575,9 +647,9 @@ def run(sp: httpx.Client, client: Client) -> None:
             saved = (client.exchange([SOURCE])["sources"][SOURCE] or {}).get("cursor") or {}
             sync(sp, client, saved)
         except Exception as e:  # noqa: BLE001
-            if not temporary(e):
+            if not (temporary(e) or isinstance(e, NotNow)):
                 raise
-            log.warning("连不上 Screenpipe 或服务器，稍后从原来的书签再来：%s", said(e))
+            log.warning("这一轮没搬，稍后从原来的书签再来：%s", said(e))
         time.sleep(POLL_SECONDS)
 
 
@@ -620,11 +692,13 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                 "missing": [r[key] for r in missing[:20]], "missing_count": len(missing),
                 "pending": sum(weight(r) for r in rows) - n, "note": note}
 
-    def at(r):
-        return datetime.fromisoformat(r["timestamp"])
+    def at(r, wait=timedelta()):
+        """这一行该在总账里的时刻。时间在将来的早就该在了（见 settled）。"""
+        t = datetime.fromisoformat(r["timestamp"])
+        return due if t >= datetime.now(timezone.utc) + SETTLE else t + wait
 
     def settle(r):
-        return at(r) + SETTLE
+        return at(r, SETTLE)
 
     def always(r):
         return due
@@ -644,7 +718,6 @@ def check(sp: httpx.Client, conn) -> list[dict]:
     first = {}                              # 每次解析最早对上的那一帧的 App
     for f in every_frame:
         first.setdefault(f["semantic_run_id"], f["app_name"])
-    test_runs = {run for run, app in first.items() if run and app == TEST_APP}
     got = ledger("screen.frame")
     out.append(line("frames", "screen.frame", kept(frames, "screen.frame", frame_ext_id),
                     lambda r: frame_ext_id(r) in got, at))
@@ -673,18 +746,17 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                     lambda c: chunk_id(c) in got, always,
                     note=f"没帧指向的段（压失败留下的，不搬）：{failed}" if failed else ""))
 
-    def event_id(r):
-        return f"{r['event_type']}-{(at(r) - _EPOCH) // timedelta(microseconds=1)}"
-
-    events = [e for e in all_rows(sp, "SELECT id, timestamp, event_type, coalesce(nullif(app_name, ''),"
-                                      " (SELECT f.app_name FROM frames f WHERE f.id = frame_id)) AS app"
-                                      " FROM ui_events WHERE {after}") if e["app"] != TEST_APP]
+    events = [e for e in all_rows(sp, "SELECT id, timestamp, event_type, app_name,"
+                                      " (SELECT f.app_name FROM frames f WHERE f.id = frame_id) AS frame_app_name"
+                                      " FROM ui_events WHERE {after}") if event_app(sp, e) != TEST_APP]
     got = ledger("screen.ui_event")
-    out.append(line("ui_events", "screen.ui_event", kept(events, "screen.ui_event", event_id),
-                    lambda r: event_id(r) in got, settle))
+    out.append(line("ui_events", "screen.ui_event", kept(events, "screen.ui_event", ui_event_id),
+                    lambda r: ui_event_id(r) in got, settle))
 
-    runs = {r["id"]: r for r in all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp"
-                                              " FROM semantic_runs WHERE {after}") if r["id"] not in test_runs}
+    every_run = all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp, app_id, app_executable"
+                             " FROM semantic_runs WHERE {after}")
+    test_runs = {r["id"] for r in every_run if is_test_run(r, first.get(r["id"]))}
+    runs = {r["id"]: r for r in every_run if r["id"] not in test_runs}
     got = ledger("screen.semantic_run")
     inside: dict[str, set] = {}             # 每次解析在总账里的条目，分成几条的合在一起数
     for p in got.values():

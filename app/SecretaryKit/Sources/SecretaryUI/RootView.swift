@@ -8,10 +8,12 @@ import SecretaryCollect
 /// Mac 没配对就是配对页，配好了是侧栏加内容。
 public struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    #if os(iOS)
+    @Environment(CollectHub.self) private var collect: CollectHub?
+    #endif
 
     public init() {}
-
-    @Environment(Router.self) private var router
 
     public var body: some View {
         Group {
@@ -25,15 +27,71 @@ public struct RootView: View {
             }
             #endif
         }
-        .environment(\.locale, Fmt.locale)
-        // 在 Mac 上彻底删了：正开着那个对话就退回列表，说一句（不是普通的出错，不用重试）。
-        .onChange(of: model.erasure) { _, erasure in
-            if let id = erasure?.conversationID { router.closeErased(id) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                StorageProblem()
+                SetupProblem()
+            }
         }
+        .environment(\.locale, Fmt.locale)
+        // 在 Mac 上彻底删了：开着的是它就关掉、退回列表；正开着那个对话时说一句（不是普通的出错，不用重试）。
+        .onChange(of: model.erasures) { router.closeErased(model.cache) }
         .alert("已经删了", isPresented: Binding(get: { model.erasure != nil }, set: { if !$0 { model.dismissErasure() } })) {
             Button("好") {}
         } message: {
             Text(model.erasure?.text ?? "")
+        }
+        .alert("存的内容坏了", isPresented: Binding(get: { !brokenFiles.isEmpty }, set: { if !$0 { dismissBroken() } })) {
+            Button("好") {}
+        } message: {
+            Text(Self.broken(brokenFiles))
+        }
+    }
+
+    /// 打开时发现坏了的：对话那几个，iPhone 上还有采集和录音的。
+    private var brokenFiles: [String] {
+        #if os(iOS)
+        model.brokenFiles + (collect?.status.broken ?? [])
+        #else
+        model.brokenFiles
+        #endif
+    }
+
+    private func dismissBroken() {
+        model.dismissBrokenFiles()
+        #if os(iOS)
+        collect?.dismissBroken()
+        #endif
+    }
+
+    /// 打开时发现坏了的文件怎么说：各丢了什么、怎么补回来。
+    static func broken(_ files: [String]) -> String {
+        let what = files.map { file in
+            switch file.split(separator: ".").first {
+            case "cache": "存的对话读不出来，正在从 Mac 重新取。"
+            case "unsent": "还没送到 Mac 的话读不出来：里面有的话要重新发。"
+            case "state": "采集读到了哪里的记录读不出来：健康和运动数据重新读一遍，Mac 上已经有的不会重复。"
+            case "calendar": "上次读到的日历读不出来：日程重新送一遍；最近删掉的日程，Mac 上可能还留着。"
+            case "memos": "录音的清单读不出来：还没传到 Mac 的录音从文件里认回来、接着传；传过的在 Mac 上都在，只是不在列表里了。"
+            default: "这台设备的开关读不出来，通知要在设置里重新打开。"
+            }
+        }
+        return what.joined() + "坏的那份没有扔，改名放在旁边（\(files.joined(separator: "、"))）。"
+    }
+}
+
+/// 存不进、读不出这台设备：最上面一直说着，好了就没了。
+struct StorageProblem: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let problem = model.storageProblem {
+            Label(problem, systemImage: "externaldrive.badge.exclamationmark")
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.red.opacity(0.14))
         }
     }
 }
@@ -79,7 +137,12 @@ struct MainView: View {
             Tab("设置", systemImage: "gearshape", value: Router.Tab.settings) {
                 NavigationStack(path: $router.settingsPath) {
                     SettingsView()
-                        .navigationDestination(for: Router.SettingsPage.self) { _ in CollectView() }
+                        .navigationDestination(for: Router.SettingsPage.self) {
+                            switch $0 {
+                            case .collect: CollectView()
+                            case .consent: ConsentView()
+                            }
+                        }
                 }
             }
         }
@@ -107,6 +170,8 @@ struct MainView: View {
                     .tag(Router.Item.decisions)
                 Label("记住的事", systemImage: "bookmark")
                     .tag(Router.Item.memory)
+                Label("发不发云端", systemImage: "cloud")
+                    .tag(Router.Item.consent)
                 Section("对话") {
                     ForEach(model.conversations) { c in
                         ConversationRow(conversation: c).tag(Router.Item.conversation(c.id))
@@ -129,6 +194,8 @@ struct MainView: View {
                 NavigationStack(path: $router.decisionsPath) { DecisionsView() }
             case .memory?:
                 MemoryView()
+            case .consent?:
+                ConsentView()
             case .conversation(let id)?:
                 ChatView(conversationID: id).id(id)
             case nil:

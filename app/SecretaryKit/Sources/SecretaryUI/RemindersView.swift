@@ -7,7 +7,9 @@ import SecretaryCore
 struct RemindersView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
-    @State private var failure: String?
+    @State private var sending = Sending()
+    /// 跳过下一次没跳成，说一句为什么。
+    @State private var notSkipped: String?
     @State private var cancelling: Reminder?
     /// 正打开着的“为什么”。
     @State private var why: DecisionQuery?
@@ -35,45 +37,48 @@ struct RemindersView: View {
             }
         }
         .navigationTitle("提醒")
-        .cancelReason($cancelling) { r, reason in
-            run { try await model.cancel(r, reason: reason) }
-        }
+        .cancelReason($cancelling, sending)
         .task(id: router.cancelling) {
             guard let id = router.cancelling else { return }
             router.cancelling = nil
             cancelling = model.cache.reminders[id]
         }
         .sheet(item: $why) { WhySheet(query: $0) }
-        .errorAlert($failure)
+        .errorAlert($sending.failure)
+        .alert("没跳过", isPresented: Binding(get: { notSkipped != nil }, set: { if !$0 { notSkipped = nil } })) {
+            Button("好") {}
+        } message: {
+            Text(notSkipped ?? "")
+        }
     }
 
-    @ViewBuilder
     private func row(_ r: Reminder, isDue: Bool, now: Date) -> some View {
         let why = { (r: Reminder) in self.why = DecisionQuery(reminderID: r.id) }
-        if r.isRepeating {
-            RepeatingRow(reminder: r, now: now, act: act, stop: { cancelling = $0 }, why: why)
-        } else {
-            ReminderRow(reminder: r, isDue: isDue, now: now, act: act, why: why)
+        return Group {
+            if r.isRepeating {
+                RepeatingRow(reminder: r, now: now, act: act, stop: { cancelling = $0 }, why: why)
+            } else {
+                ReminderRow(reminder: r, isDue: isDue, now: now, act: act, why: why)
+            }
         }
+        .disabled(sending.ids.contains(r.id))
     }
 
     private func act(_ action: ReminderRow.Action, _ reminder: Reminder) {
         switch action {
-        case .complete: run { try await model.complete(reminder) }
-        case .snooze(let until): run { try await model.snooze(reminder, untilMs: until) }
+        case .complete: sending.run(reminder.id) { try await model.complete(reminder) }
+        case .snooze(let until): sending.run(reminder.id) { try await model.snooze(reminder, untilMs: until) }
         case .cancel: cancelling = reminder
-        case .skipNext: run { try await model.skipNext(reminder) }
+        case .skipNext: sending.run(reminder.id) { notSkipped = try await Self.skipNext(reminder, model) }
         }
     }
 
-    private func run(_ work: @escaping @MainActor () async throws -> Void) {
-        Task {
-            do {
-                try await work()
-            } catch {
-                failure = SecretaryError.message(error)
-            }
-        }
+    /// 跳过下一次。Mac 只跳这一行上写着的那一次；它已经不是下一次了（响过了、挪过了），就什么都不变（`done_ms` 没动），
+    /// 返回要说的一句。跳过了返回 nil。
+    static func skipNext(_ reminder: Reminder, _ model: AppModel) async throws -> String? {
+        try await model.skipNext(reminder)
+        guard let now = model.cache.reminders[reminder.id], now.status == .active, now.doneMs == reminder.doneMs else { return nil }
+        return (now.firedMs ?? 0) >= reminder.dueMs ? "这一次已经过了，没跳。" : "这一次改过时间了，没跳。"
     }
 }
 
@@ -109,7 +114,7 @@ struct ReminderRow: View {
                         .foregroundStyle(.indigo)
                 }
                 OriginLines(reminder: reminder, now: now)
-                Text("\(Fmt.due(reminder.dueMs, now: now)) · \(Fmt.relative(reminder.dueMs, now: now))"
+                Text("\(Fmt.due(reminder, now: now)) · \(Fmt.relative(reminder.dueMs, now: now))"
                      + (reminder.firedMs == nil ? "" : " · 已提醒过"))
                     .font(.caption)
                     .foregroundStyle(isDue ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
@@ -139,7 +144,8 @@ struct ReminderRow: View {
             Button("完成") { act(.complete, reminder) }.tint(.green)
         }
         .swipeActions(edge: .trailing) {
-            Button("取消", role: .destructive) { act(.cancel, reminder) }
+            // 不带 `role: .destructive`：带了，系统先把这一行收起来，可是还要问一句，他可能不取消。
+            Button("取消") { act(.cancel, reminder) }.tint(.red)
             Button("推迟 1 小时") { act(.snooze(untilMs: ms(now.addingTimeInterval(3600))), reminder) }.tint(.orange)
         }
         #endif
@@ -251,6 +257,6 @@ struct RepeatingRow: View {
 
     /// “下一次：明天 08:00（10 小时后）”。
     static func next(_ r: Reminder, now: Date = .now) -> String {
-        "下一次：\(Fmt.due(r.dueMs, now: now))（\(Fmt.relative(r.dueMs, now: now))）"
+        "下一次：\(Fmt.due(r, now: now))（\(Fmt.relative(r.dueMs, now: now))）"
     }
 }

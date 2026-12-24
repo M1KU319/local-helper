@@ -59,6 +59,9 @@ shoot 30-memory-dropped memory-dropped 5
 shoot 31-memory-empty   memory-empty  5
 shoot 32-memory-offline memory        5 -LHOffline YES
 shoot 33-why-memory     why-memory    5
+shoot 34-consent        consent       5
+shoot 35-consent-offline consent      5 -LHOffline YES
+shoot 36-pairing-unreadable pairing-unreadable 4
 
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 xcrun simctl status_bar "$udid" clear

@@ -8,22 +8,34 @@ public actor FakeHealth: HealthSource {
     enum Change { case add(HealthSample), delete(String) }
 
     public nonisolated let types: [String]
-    var auth: CollectAuth
+    public nonisolated let available: Bool
+    /// 系统的权限框里问过的类型。
+    var asked: Set<String>
+    /// 下一次查权限时出错。
+    var authBroken = false
     var log: [String: [Change]] = [:]
     /// 下一次读时手机锁着。
     var locked = false
+    /// 转不了的样本：和真的库一样，一页里有一个，整页都读不出来。
+    var unreadable: Set<String> = []
+    struct Unreadable: Error {}
     public private(set) var reads = 0
     /// 问了几次权限（录音页刷新时不该问）。
     public private(set) var authCalls = 0
 
-    public init(types: [String], auth: CollectAuth = .asked, samples: [HealthSample] = []) {
+    /// `asked` 不给就是全都问过了。
+    public init(types: [String], available: Bool = true, asked: Set<String>? = nil, samples: [HealthSample] = []) {
         self.types = types
-        self.auth = auth
+        self.available = available
+        self.asked = asked ?? Set(types)
         for s in samples { log[s.type, default: []].append(.add(s)) }
     }
 
-    public func set(_ auth: CollectAuth) { self.auth = auth }
+    public func breakAuth(_ on: Bool) { authBroken = on }
+    /// 在系统设置里还原了隐私设置：都变成没问过。
+    public func forgetAuth() { asked = [] }
     public func lock(_ on: Bool) { locked = on }
+    public func garble(_ uuids: Set<String>) { unreadable = uuids }
 
     public func add(_ samples: [HealthSample]) {
         for s in samples { log[s.type, default: []].append(.add(s)) }
@@ -33,16 +45,28 @@ public actor FakeHealth: HealthSource {
         log[type, default: []].append(.delete(uuid))
     }
 
-    public func authorization() -> CollectAuth {
+    public func asked(_ types: [String]) throws -> Bool {
         authCalls += 1
-        return auth
+        if authBroken { throw CollectError.healthAuthUnknown }
+        return asked.isSuperset(of: types)
     }
 
-    public func requestAuthorization() {
-        if auth == .notAsked { auth = .asked }
+    /// 权限页没答完就关掉：还是没问过。
+    var dismisses = false
+    public func dismissRequests(_ on: Bool) { dismisses = on }
+    public func requestAuthorization() { if !dismisses { asked = Set(types) } }
+
+    public func read(_ type: String, after anchor: Data?, limit: Int) async throws -> HealthPage {
+        try await HealthReading.page(limit: limit, unreadable: { $0 is Unreadable }, read: { try page(type, after: anchor, limit: $0) },
+                                     skip: { _ in
+            let from = anchor.map { Int(String(decoding: $0, as: UTF8.self))! } ?? 0
+            guard case .add(let s) = log[type]![from] else { throw Unreadable() }
+            return HealthPage(samples: [], deleted: [], anchor: Data(String(from + 1).utf8), done: false,
+                              bad: [HealthPage.Bad(uuid: s.uuid, type: type, reason: "读不懂它")])
+        })
     }
 
-    public func read(_ type: String, after anchor: Data?, limit: Int) throws -> HealthPage {
+    private func page(_ type: String, after anchor: Data?, limit: Int) throws -> HealthPage {
         if locked { throw CollectError.locked }
         reads += 1
         let changes = log[type] ?? []
@@ -51,6 +75,7 @@ public actor FakeHealth: HealthSource {
         var samples: [HealthSample] = [], deleted: [String] = []
         for c in page {
             switch c {
+            case .add(let s) where unreadable.contains(s.uuid): throw Unreadable()
             case .add(let s): samples.append(s)
             case .delete(let id): deleted.append(id)
             }
@@ -128,13 +153,24 @@ public actor FakeCalendar: CalendarSource {
 
     public init(auth: CollectAuth = .allowed) { self.auth = auth }
 
+    /// 系统一个日历都不给（账户正在重新登录）。
+    var hidden = false
+    public func hide(_ on: Bool) { hidden = on }
+    /// 每次扫到最后、交出结果以前先做的事（仿“扫到一半又变了”）。
+    var onScan: @Sendable () async -> Void = {}
+    func beforeAnswer(_ work: @escaping @Sendable () async -> Void) { onScan = work }
+
     public func put(_ item: CalendarItem) { items[item.extID] = item }
     public func remove(_ extID: String) { items[extID] = nil }
+    public func clear() { items = [:] }
     public func authorization() -> CollectAuth { auth }
     public func requestAuthorization() { if auth == .notAsked { auth = .allowed } }
 
-    public func events(fromMs: Int, toMs: Int) -> [CalendarItem] {
-        items.values.filter { $0.startMs >= fromMs && $0.startMs <= toMs }.sorted { $0.startMs < $1.startMs }
+    public func events(fromMs: Int, toMs: Int) async throws -> [CalendarItem] {
+        if hidden { throw CollectError.noCalendars }
+        let found = items.values.filter { $0.startMs >= fromMs && $0.startMs <= toMs }.sorted { $0.startMs < $1.startMs }
+        await onScan()
+        return found
     }
 
     public static func event(_ id: String, _ title: String, atMs: Int, minutes: Int = 60, place: String = "") -> CalendarItem {

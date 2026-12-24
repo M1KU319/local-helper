@@ -34,6 +34,11 @@ struct MemoryTests {
         c.eraseTurn(TurnKey(conversationID: "c1", turn: 2))      // 那一轮删了：在那一轮记下的跟着删
         #expect(c.memory.isEmpty)
         c.apply(.memory(seq: 43, habit))
+        #expect(c.memory.isEmpty)                                // 删了的那一轮里的，再来也不收
+        var later = habit
+        later.turn = 3
+        c.apply(.memory(seq: 44, later))
+        #expect(c.memory.count == 1)
         c.eraseConversation("c1")
         #expect(c.memory.isEmpty)
 
@@ -49,7 +54,7 @@ struct MemoryTests {
     func model() throws -> (AppModel, FakeSecretaryClient) {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
                                             options: .init(pace: .milliseconds(5), deltaPace: .zero))
-        return (try AppModel(client: fake, device: me, store: nil, pairing: nil), fake)
+        return (AppModel(client: fake, device: me, store: nil, pairing: nil), fake)
     }
 
     /// 说了一件要记的事：那一轮下面有“记下了”，“它替你定的”里有一条；撤销：标成不用了，再点一次原样；

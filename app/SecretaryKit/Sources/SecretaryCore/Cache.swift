@@ -4,41 +4,52 @@ import Foundation
 ///
 /// 接口 3.1 里 App 本地算的四项（`updated_ms`、`last_message`、`unread`、`running_turn`）不存，从消息和轮次现算。
 /// 合并按接口 3.2：对话、消息、提醒、记下的事、改动、“以后都这样吗”按 `id`，轮次按对话 + 轮次，`seq` 大的整个覆盖小的。
-public struct Cache: Codable, Sendable, Hashable {
+///
+/// 只能经过这里的方法写。彻底删过的编号记在 `erased` 里，每个写的方法先查它：晚回来的回答、还在跑的流、旧的一页同步，
+/// 都带不回删掉的东西。
+public struct Cache: Sendable, Hashable {
     /// 同步游标。`"0"` 表示还没同步过。
-    public var cursor = "0"
-    public var conversations: [String: Conversation] = [:]
+    public private(set) var cursor = "0"
+    public private(set) var conversations: [String: Conversation] = [:]
     /// 对话编号 → 消息，按总账顺序；本机刚发、还没被收下的排在最后。
-    public var messages: [String: [Message]] = [:]
+    public private(set) var messages: [String: [Message]] = [:]
     /// `TurnKey.id` → 轮次摘要。
-    public var turns: [String: Turn] = [:]
-    public var reminders: [String: Reminder] = [:]
+    public private(set) var turns: [String: Turn] = [:]
+    public private(set) var reminders: [String: Reminder] = [:]
     /// 秘书在对话里记下的事（接口 3.10）。
-    public var memory: [String: MemoryEntry] = [:]
+    public private(set) var memory: [String: MemoryEntry] = [:]
     /// 你在对话里让它改的（接口 3.11）。
-    public var corrections: [String: Correction] = [:]
+    public private(set) var corrections: [String: Correction] = [:]
     /// “以后都这样吗”（接口 3.12）。
-    public var learns: [String: Learn] = [:]
+    public private(set) var learns: [String: Learn] = [:]
     /// 对话、轮次、提醒、记下的事、改动、“以后都这样吗”的当前版本来自哪个 `seq`（消息自己带着 `seq`）。
     /// 键是 `conversation:…`、`turn:…`、`reminder:…`、`memory:…`、`correction:…`、`learn:…`。
-    public var versions: [String: Int] = [:]
+    public private(set) var versions: [String: Int] = [:]
     /// `TurnKey.id` → 这一轮的全部（看过一次就留下，离线也能看）。
-    public var details: [String: TurnDetail] = [:]
-    /// 消息编号 → 没发出去的原因。
-    public var unsent: [String: String] = [:]
+    public private(set) var details: [String: TurnDetail] = [:]
+    /// 消息编号 → 没送到（或者说不准）的说法。
+    public private(set) var unsent: [String: Undelivered] = [:]
     /// 对话编号 → 本机读到哪个 `seq`。已读不在设备之间同步。
-    public var readUpTo: [String: Int] = [:]
-    public var freshness: Freshness = [:]
-    public var syncedMs: Int?
+    public private(set) var readUpTo: [String: Int] = [:]
+    public private(set) var freshness: Freshness = [:]
+    public private(set) var syncedMs: Int?
+    /// 彻底删过的：`conversation:…`、`turn:对话/轮次`、`message:…`、`reminder:…`、`memory:…`、`correction:…`、`learn:…`。
+    /// 编号不会再用，所以不清。“秘书”那个固定的对话只清空、不删，它自己不会在这里。
+    public private(set) var erased: Set<String> = []
+    /// 其中的对话和消息，各是什么时候删的：通知扩展靠它认出删了以后才到的推送。
+    private var erasedMs: [String: Int] = [:]
+    /// 删除通知里的口述备忘，录音页那边还没清完的。和游标存在同一个文件里：游标过去了，要清的也一定记下了。
+    public private(set) var erasedMemos: [String] = []
 
     public init() {}
 
     // MARK: - 合并
 
     /// 合并一条消息：按编号，`seq` 大的覆盖小的；没有 `seq` 的（本机刚发的）总被有 `seq` 的覆盖。
-    /// 秘书主动发的改过以后（后台的毛病好了）留在原来的位置。返回这条是不是第一次见。
+    /// 秘书主动发的改过以后（后台的毛病好了）留在原来的位置。返回这条是不是第一次见；删过的不收，返回 false。
     @discardableResult
     public mutating func merge(_ message: Message) -> Bool {
+        guard !isErased(message) else { return false }
         var message = message
         var list = messages[message.conversationID, default: []]
         var isNew = true
@@ -68,95 +79,85 @@ public struct Cache: Codable, Sendable, Hashable {
     public mutating func apply(_ item: SyncItem) -> Message? {
         switch item {
         case .conversation(let seq, let c):
-            if newer("conversation:\(c.id)", seq) { conversations[c.id] = c }
+            if !isErased(conversation: c.id), newer("conversation:\(c.id)", seq) { conversations[c.id] = c }
         case .message(_, let m):
             if merge(m), m.role == .assistant { return m }
         case .turn(let seq, let t):
             set(t, seq: seq)
         case .reminder(let seq, let r):
-            if newer("reminder:\(r.id)", seq) { reminders[r.id] = r }
+            if !isErased(r), newer("reminder:\(r.id)", seq) { reminders[r.id] = r }
         case .memory(let seq, let e):
-            if newer("memory:\(e.id)", seq) { memory[e.id] = e }
+            if !isErased(e), newer("memory:\(e.id)", seq) { memory[e.id] = e }
         case .correction(let seq, let k):
-            if newer("correction:\(k.id)", seq) { corrections[k.id] = k }
+            if !isErased(k), newer("correction:\(k.id)", seq) { corrections[k.id] = k }
         case .learn(let seq, let l):
-            if newer("learn:\(l.id)", seq) { learns[l.id] = l }
+            if !isErased(l), newer("learn:\(l.id)", seq) { learns[l.id] = l }
         case .erased(_, let e):
             erase(e)
-        case .unknown:
+        case .consent, .unknown:
             break
         }
         return nil
     }
 
-    // MARK: - 彻底删除（接口 3.2 的删除通知、410 erased）
-
-    /// 删掉这些编号的对话、消息、提醒、轮次、记下的事、改动、“以后都这样吗”。本机没有的跳过。之后同步里不会再出现它们。
-    public mutating func erase(_ e: Erased) {
-        for id in e.conversations { eraseConversation(id) }
-        for id in e.messages {
-            for (conversation, list) in messages where list.contains(where: { $0.id == id }) {
-                messages[conversation] = list.filter { $0.id != id }
-            }
-            unsent[id] = nil
-        }
-        for id in e.reminders { eraseReminder(id) }
-        for key in e.turns { eraseTurn(key) }
-        for id in e.memory { eraseMemory(id) }
-        for id in e.corrections { eraseCorrection(id) }
-        for id in e.learns { eraseLearn(id) }
+    /// 合并一页同步，挪游标。返回第一次见的秘书消息。
+    public mutating func apply(_ page: SyncPage) -> [Message] {
+        let fresh = page.items.compactMap { apply($0) }
+        cursor = page.cursor
+        freshness.merge(page.freshness) { _, new in new }
+        return fresh
     }
 
-    /// 一个对话连带它的消息、轮次、提醒、记下的事、改动、问过的“以后都这样吗”、看过的“发给云端的原文”。
-    public mutating func eraseConversation(_ id: String) {
-        conversations[id] = nil
-        versions["conversation:\(id)"] = nil
-        for m in messages[id] ?? [] {
-            unsent[m.id] = nil
-            if let l = m.learnID { eraseLearn(l) }
-        }
-        messages[id] = nil
-        readUpTo[id] = nil
-        for t in turns.values where t.conversationID == id { eraseTurn(t.key) }
-        for r in reminders.values where r.conversationID == id { eraseReminder(r.id) }
-        for e in memory.values where e.conversationID == id { eraseMemory(e.id) }
-        for k in corrections.values where k.conversationID == id { eraseCorrection(k.id) }
-        for key in details.keys where key.hasPrefix("\(id)/") { details[key] = nil }
+    /// 取到最新了。
+    public mutating func synced(atMs ms: Int) {
+        syncedMs = ms
     }
 
-    /// 一轮：摘要、看过的原文、在这一轮记下的事、改的（这一轮的提问、回答作为消息另外删）。
-    public mutating func eraseTurn(_ key: TurnKey) {
-        turns[key.id] = nil
-        details[key.id] = nil
-        versions["turn:\(key.id)"] = nil
-        for e in memory.values where e.conversationID == key.conversationID && e.turn == key.turn { eraseMemory(e.id) }
-        for k in corrections.values where k.conversationID == key.conversationID && k.turn == key.turn {
-            eraseCorrection(k.id)
-        }
+    /// `seq` 不比现有的小：记下，返回 true。
+    private mutating func newer(_ key: String, _ seq: Int) -> Bool {
+        guard seq >= versions[key, default: .min] else { return false }
+        versions[key] = seq
+        return true
     }
 
-    public mutating func eraseCorrection(_ id: String) {
-        corrections[id] = nil
-        versions["correction:\(id)"] = nil
+    // MARK: - 请求的回答（没有 `seq`，同步随后会带来同一版）
+
+    /// 流里带来的新对话。同步已经给过的不动。
+    public mutating func put(_ c: Conversation) {
+        if !isErased(conversation: c.id), versions["conversation:\(c.id)"] == nil { conversations[c.id] = c }
     }
 
-    public mutating func eraseLearn(_ id: String) {
-        learns[id] = nil
-        versions["learn:\(id)"] = nil
+    /// 改完以后的提醒、记下的事、改动、“以后都这样吗”。`asOf` 是请求发出去时本机的版本（`versions` 里的）：
+    /// 等回答的时候同步带来了别的版本，就以同步的为准，不拿回答盖它。
+    public mutating func put(_ r: Reminder, asOf version: Int?) {
+        if !isErased(r), versions["reminder:\(r.id)"] == version { reminders[r.id] = r }
     }
 
-    public mutating func eraseMemory(_ id: String) {
-        memory[id] = nil
-        versions["memory:\(id)"] = nil
+    public mutating func put(_ e: MemoryEntry, asOf version: Int?) {
+        if !isErased(e), versions["memory:\(e.id)"] == version { memory[e.id] = e }
     }
 
-    public mutating func eraseReminder(_ id: String) {
-        reminders[id] = nil
-        versions["reminder:\(id)"] = nil
+    public mutating func put(_ k: Correction, asOf version: Int?) {
+        if !isErased(k), versions["correction:\(k.id)"] == version { corrections[k.id] = k }
+    }
+
+    public mutating func put(_ l: Learn, asOf version: Int?) {
+        if !isErased(l), versions["learn:\(l.id)"] == version { learns[l.id] = l }
+    }
+
+    /// 一轮的留底。比本机知道的那一版旧的不留。
+    public mutating func put(_ d: TurnDetail) {
+        guard !isErased(d.turn), d.seq >= versions["turn:\(d.turn.key.id)", default: .min] else { return }
+        details[d.turn.key.id] = d
     }
 
     /// 记一版轮次。`seq` 不知道时（流里出错，本机先记一版失败）传 nil：同步带来的任何一版都会覆盖它。
     public mutating func set(_ turn: Turn, seq: Int?) {
+        guard !isErased(turn) else {
+            // 提问删的时候这一轮还没有记录，通知里没有它：现在知道是哪一轮了，回答也拦住。
+            eraseTurn(turn.key)
+            return
+        }
         let key = "turn:\(turn.key.id)"
         if let seq {
             guard newer(key, seq) else { return }
@@ -168,19 +169,218 @@ public struct Cache: Codable, Sendable, Hashable {
         turns[turn.key.id] = turn
     }
 
-    /// `seq` 不比现有的小：记下，返回 true。
-    private mutating func newer(_ key: String, _ seq: Int) -> Bool {
-        guard seq >= versions[key, default: .min] else { return false }
-        versions[key] = seq
-        return true
+    // MARK: - 还没送达的话
+
+    /// 你刚发的、Mac 还没收下的一句。对话没见过就先建一个，后台收到第一条时才真的建。
+    public mutating func add(unsent message: Message) {
+        guard !isErased(message) else { return }
+        if conversations[message.conversationID] == nil {
+            conversations[message.conversationID] = Conversation(id: message.conversationID, title: message.text.scalarPrefix(20),
+                                                                 createdMs: message.createdMs)
+        }
+        merge(message)
     }
 
-    /// 合并一页同步，挪游标。返回第一次见的秘书消息。
-    public mutating func apply(_ page: SyncPage) -> [Message] {
-        let fresh = page.items.compactMap { apply($0) }
-        cursor = page.cursor
-        freshness.merge(page.freshness) { _, new in new }
-        return fresh
+    /// 没送到的说法；nil 是正在送。只记 Mac 还没收下的。
+    public mutating func mark(unsent id: String, in conversationID: String, _ why: Undelivered?) {
+        guard messages[conversationID]?.contains(where: { $0.id == id && $0.seq == nil }) == true else { return }
+        unsent[id] = why
+    }
+
+    /// Mac 还没收下的每一句，按发的先后。单独存一个文件（`FileStore`）。
+    public var undelivered: [Message] {
+        messages.values.joined().filter { $0.seq == nil }.sorted { ($0.createdMs, $0.id) < ($1.createdMs, $1.id) }
+    }
+
+    // MARK: - 彻底删除（接口 3.2 的删除通知、410 erased）
+
+    /// 删掉这些编号的对话、消息、提醒、轮次、记下的事、改动、“以后都这样吗”，记住删过它们。口述备忘记进 `erasedMemos`。
+    public mutating func erase(_ e: Erased) {
+        for id in e.conversations { eraseConversation(id) }
+        for id in e.messages { eraseMessage(id) }
+        for id in e.reminders { eraseReminder(id) }
+        for key in e.turns { eraseTurn(key) }
+        for id in e.memory { eraseMemory(id) }
+        for id in e.corrections { eraseCorrection(id) }
+        for id in e.learns { eraseLearn(id) }
+        erasedMemos += e.memos.filter { !erasedMemos.contains($0) }
+    }
+
+    /// 最近 30 天删的对话和消息的编号（不带前面的 `conversation:`、`message:`）。
+    public func erasedLately(now: Int) -> Set<String> {
+        Set(erasedMs.filter { $0.value > now - 30 * 86_400_000 }.keys.map { String($0.drop { $0 != ":" }.dropFirst()) })
+    }
+
+    private mutating func note(erased keys: String...) {
+        for key in keys where erased.insert(key).inserted && (key.hasPrefix("message:") || key.hasPrefix("conversation:")) {
+            erasedMs[key] = Clock.nowMs
+        }
+    }
+
+    /// 一个对话连带它的消息、轮次、提醒、记下的事、改动、问过的“以后都这样吗”、看过的“发给云端的原文”。
+    /// 连带的东西都带着对话编号，拦的时候按对话认；“以后都这样吗”不带，单独记。
+    /// 记下的事不单独记：你亲手改过的那条在 Mac 上还留着，只是不再挂在这个对话下面。
+    public mutating func eraseConversation(_ id: String) {
+        note(erased: "conversation:\(id)")
+        conversations[id] = nil
+        versions["conversation:\(id)"] = nil
+        for m in messages[id] ?? [] {
+            unsent[m.id] = nil
+            if let l = m.learnID { eraseLearn(l) }
+        }
+        messages[id] = nil
+        readUpTo[id] = nil
+        for t in turns.values where t.conversationID == id { drop(t.key) }
+        for r in reminders.values where r.conversationID == id { eraseReminder(r.id) }
+        for e in memory.values where e.conversationID == id { drop(memory: e.id) }
+        for k in corrections.values where k.conversationID == id { eraseCorrection(k.id) }
+        for key in details.keys where key.hasPrefix("\(id)/") { details[key] = nil }
+    }
+
+    /// 一轮：提问、回答、回答下面问的“以后都这样吗”、摘要、看过的原文、在这一轮记下的事、改的。这一轮建的提醒另有自己的编号。
+    /// 提问的编号也记下：换了一本总账以后，轮次的编号会用在别的轮次上（`startOver`），那时靠提问认。
+    public mutating func eraseTurn(_ key: TurnKey) {
+        note(erased: "turn:\(key.id)", "message:\(key.id)")
+        if let q = turns[key.id]?.questionMessageID { note(erased: "message:\(q)") }
+        for m in messages[key.conversationID] ?? [] where m.turn == key.turn {
+            note(erased: "message:\(m.id)")
+            unsent[m.id] = nil
+            if let l = m.learnID { eraseLearn(l) }
+        }
+        messages[key.conversationID]?.removeAll { $0.turn == key.turn }
+        dropIfOnlyHere(key.conversationID)
+        drop(key)
+        for e in memory.values where e.conversationID == key.conversationID && e.turn == key.turn { drop(memory: e.id) }
+        for k in corrections.values where k.conversationID == key.conversationID && k.turn == key.turn { eraseCorrection(k.id) }
+    }
+
+    /// 一条消息。是你的提问，那一轮也没了：还在答的那一轮没有记录，通知里只有提问。
+    public mutating func eraseMessage(_ id: String) {
+        note(erased: "message:\(id)")
+        unsent[id] = nil
+        for (conversation, list) in messages {
+            guard let m = list.first(where: { $0.id == id }) else { continue }
+            if let l = m.learnID { eraseLearn(l) }
+            messages[conversation] = list.filter { $0.id != id }
+            dropIfOnlyHere(conversation)
+            if m.role == .user, let turn = m.turn { eraseTurn(TurnKey(conversationID: conversation, turn: turn)) }
+        }
+        for t in turns.values where t.questionMessageID == id { eraseTurn(t.key) }
+    }
+
+    public mutating func eraseCorrection(_ id: String) {
+        erased.insert("correction:\(id)")
+        corrections[id] = nil
+        versions["correction:\(id)"] = nil
+    }
+
+    public mutating func eraseLearn(_ id: String) {
+        erased.insert("learn:\(id)")
+        learns[id] = nil
+        versions["learn:\(id)"] = nil
+    }
+
+    public mutating func eraseMemory(_ id: String) {
+        erased.insert("memory:\(id)")
+        drop(memory: id)
+    }
+
+    public mutating func eraseReminder(_ id: String) {
+        erased.insert("reminder:\(id)")
+        reminders[id] = nil
+        versions["reminder:\(id)"] = nil
+    }
+
+    /// 你发第一句时本机先建的对话（标题就是那句话），同步还没给过它：里面一句都不剩了就去掉。Mac 上真有它的话同步会带来。
+    private mutating func dropIfOnlyHere(_ id: String) {
+        if versions["conversation:\(id)"] == nil, messages[id]?.isEmpty == true {
+            conversations[id] = nil
+            messages[id] = nil
+        }
+    }
+
+    private mutating func drop(_ key: TurnKey) {
+        turns[key.id] = nil
+        details[key.id] = nil
+        versions["turn:\(key.id)"] = nil
+    }
+
+    private mutating func drop(memory id: String) {
+        memory[id] = nil
+        versions["memory:\(id)"] = nil
+    }
+
+    /// 录音页那边清完了的。
+    public mutating func cleared(memos ids: [String]) {
+        erasedMemos.removeAll { ids.contains($0) }
+    }
+
+    public func isErased(conversation id: String) -> Bool { erased.contains("conversation:\(id)") }
+
+    public func isErased(turn key: TurnKey) -> Bool {
+        isErased(conversation: key.conversationID) || erased.contains("turn:\(key.id)")
+    }
+
+    public func isErased(message id: String) -> Bool { erased.contains("message:\(id)") }
+
+    /// 一条通知说的：那个对话、那条消息，有一样删了就算。
+    public func isErased(message id: String?, in conversation: String?) -> Bool {
+        isErased(in: conversation, nil) || id.map { isErased(message: $0) } == true
+    }
+
+    public func isErased(reminder id: String) -> Bool { erased.contains("reminder:\(id)") }
+
+    /// 记下的一条。只看它自己：从删掉的对话里来、你又亲手改过的，在 Mac 上还留着。
+    public func isErased(memory id: String) -> Bool { erased.contains("memory:\(id)") }
+
+    /// 挂在一个对话（一轮）下面的：对话、那一轮删了也算。
+    private func isErased(in conversation: String?, _ turn: Int?) -> Bool {
+        guard let conversation else { return false }
+        return turn.map { isErased(turn: TurnKey(conversationID: conversation, turn: $0)) } ?? isErased(conversation: conversation)
+    }
+
+    public func isErased(_ m: Message) -> Bool { isErased(message: m.id) || isErased(in: m.conversationID, m.turn) }
+
+    public func isErased(_ t: Turn) -> Bool { isErased(turn: t.key) || isErased(message: t.questionMessageID) }
+
+    /// 提醒只看它自己和它的对话：回答到一半停下的那一轮，建好的提醒可能还在 Mac 上。删了的提醒通知里都有编号。
+    public func isErased(_ r: Reminder) -> Bool { isErased(reminder: r.id) || isErased(in: r.conversationID, nil) }
+
+    public func isErased(_ e: MemoryEntry) -> Bool { isErased(memory: e.id) || isErased(in: e.conversationID, e.turn) }
+
+    public func isErased(_ k: Correction) -> Bool { erased.contains("correction:\(k.id)") || isErased(in: k.conversationID, k.turn) }
+
+    public func isErased(_ l: Learn) -> Bool {
+        erased.contains("learn:\(l.id)") || l.messageID.map { isErased(message: $0) } == true
+    }
+
+    /// 替你定的一处：它说的对话、那一轮、提醒、消息、记下的事，有一样删了就算。
+    public func isErased(_ d: Decision) -> Bool {
+        isErased(in: d.conversationID, d.turn) || d.reminderID.map { isErased(reminder: $0) } == true
+            || d.messageID.map { isErased(message: $0) } == true || d.memoryID.map { isErased(memory: $0) } == true
+    }
+
+    /// 这样筛的那一页说的东西删了没有（开着的“为什么”要不要关）。
+    public func isErased(_ q: DecisionQuery) -> Bool {
+        isErased(in: q.conversationID, q.turn) || q.reminderID.map { isErased(reminder: $0) } == true
+            || q.messageID.map { isErased(message: $0) } == true || q.memoryID.map { isErased(memory: $0) } == true
+    }
+
+    /// 换了一本总账（游标重置、重新配对）：同步来的全清掉，从游标 0 重来。
+    /// 留着没送达的话（忘掉配对时不留）、没清完的录音、删过的编号。只在一本总账里算数的编号不留（记下的事的 `f12`、对话的第几轮）：
+    /// 新的总账会从头再编一遍，留着会把新的挡在外面。删过的那一轮再来，靠提问的编号拦住。
+    public mutating func startOver(keepingUndelivered: Bool) {
+        var fresh = Cache()
+        fresh.erased = erased.filter {
+            !$0.hasPrefix("memory:") && !$0.hasPrefix("turn:") && $0.wholeMatch(of: /message:.+\/[0-9]+/) == nil
+        }
+        fresh.erasedMs = erasedMs.filter { fresh.erased.contains($0.key) }
+        fresh.erasedMemos = erasedMemos
+        if keepingUndelivered {
+            for m in undelivered { fresh.add(unsent: m) }
+            fresh.unsent = unsent
+        }
+        self = fresh
     }
 
     // MARK: - 现算的
@@ -206,8 +406,11 @@ public struct Cache: Codable, Sendable, Hashable {
 
     /// `unread`：这台设备上次打开这个对话之后来的秘书消息条数。好了的后台毛病不算。
     public func unread(in conversationID: String) -> Int {
-        let mark = readUpTo[conversationID] ?? 0
-        return messages[conversationID]?.count(where: { $0.role == .assistant && ($0.seq ?? 0) > mark && $0.fixedMs == nil }) ?? 0
+        messages[conversationID]?.count(where: isUnread) ?? 0
+    }
+
+    public func isUnread(_ m: Message) -> Bool {
+        m.role == .assistant && (m.seq ?? 0) > readUpTo[m.conversationID] ?? 0 && m.fixedMs == nil
     }
 
     public mutating func markRead(_ conversationID: String) {
@@ -235,7 +438,7 @@ public struct Cache: Codable, Sendable, Hashable {
         func order(_ r: Reminder) -> (Int, Int, String) {
             guard r.isRepeating else { return (1, r.dueMs, r.id) }
             var cal = Calendar(identifier: .gregorian)
-            cal.timeZone = TimeZone(identifier: r.tz)!
+            cal.timeZone = TimeZone(identifier: r.tz) ?? .current        // 认不出的时区，界面上照这台设备的写
             let c = cal.dateComponents([.hour, .minute, .second], from: Date(timeIntervalSince1970: Double(r.dueMs) / 1000))
             return (0, c.hour! * 3600 + c.minute! * 60 + c.second!, r.id)
         }
@@ -267,5 +470,57 @@ public struct Cache: Codable, Sendable, Hashable {
         func isDue(_ r: Reminder) -> Bool { r.isRepeating ? r.awaitingDone : r.dueMs <= now }
         func at(_ r: Reminder) -> Int { r.awaitingDone ? r.firedMs! : r.dueMs }
         return (active.filter(isDue).sorted { at($0) < at($1) }, active.filter { !isDue($0) }.sorted { $0.dueMs < $1.dueMs })
+    }
+}
+
+// MARK: - 存盘
+
+extension Cache: Codable {
+    enum CodingKeys: String, CodingKey {
+        case cursor, conversations, messages, turns, reminders, memory, corrections, learns, versions, details, readUpTo, freshness, syncedMs
+        case erased, erasedMs, erasedMemos
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cursor = try c.decode(String.self, forKey: .cursor)
+        conversations = try c.decode([String: Conversation].self, forKey: .conversations)
+        messages = try c.decode([String: [Message]].self, forKey: .messages)
+        turns = try c.decode([String: Turn].self, forKey: .turns)
+        reminders = try c.decode([String: Reminder].self, forKey: .reminders)
+        memory = try c.decode([String: MemoryEntry].self, forKey: .memory)
+        corrections = try c.decode([String: Correction].self, forKey: .corrections)
+        learns = try c.decode([String: Learn].self, forKey: .learns)
+        versions = try c.decode([String: Int].self, forKey: .versions)
+        details = try c.decode([String: TurnDetail].self, forKey: .details)
+        readUpTo = try c.decode([String: Int].self, forKey: .readUpTo)
+        freshness = try c.decode(Freshness.self, forKey: .freshness)
+        syncedMs = try c.decodeIfPresent(Int.self, forKey: .syncedMs)
+        // 已经装着的 Mac 版存的那份没有这几项。
+        erased = try c.decodeIfPresent(Set<String>.self, forKey: .erased) ?? []
+        erasedMs = try c.decodeIfPresent([String: Int].self, forKey: .erasedMs) ?? [:]
+        erasedMemos = try c.decodeIfPresent([String].self, forKey: .erasedMemos) ?? []
+    }
+
+    /// 没送达的话不在这个文件里（`FileStore` 另存一份）：只为它们建的对话也不写。
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        let delivered = messages.mapValues { $0.filter { $0.seq != nil } }.filter { !$0.value.isEmpty }
+        try c.encode(cursor, forKey: .cursor)
+        try c.encode(conversations.filter { versions["conversation:\($0.key)"] != nil || delivered[$0.key] != nil }, forKey: .conversations)
+        try c.encode(delivered, forKey: .messages)
+        try c.encode(turns, forKey: .turns)
+        try c.encode(reminders, forKey: .reminders)
+        try c.encode(memory, forKey: .memory)
+        try c.encode(corrections, forKey: .corrections)
+        try c.encode(learns, forKey: .learns)
+        try c.encode(versions, forKey: .versions)
+        try c.encode(details, forKey: .details)
+        try c.encode(readUpTo, forKey: .readUpTo)
+        try c.encode(freshness, forKey: .freshness)
+        try c.encodeIfPresent(syncedMs, forKey: .syncedMs)
+        try c.encode(erased.sorted(), forKey: .erased)
+        try c.encode(erasedMs, forKey: .erasedMs)
+        try c.encode(erasedMemos, forKey: .erasedMemos)
     }
 }
