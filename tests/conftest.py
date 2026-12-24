@@ -1,9 +1,8 @@
-"""测试环境：真实的 PostgreSQL（每个测试前清空重建）+ 临时目录当文件存储。"""
+"""测试环境：真实的 PostgreSQL（每个测试前清空重建，只能是测试库，见 testdb.py）+ 临时目录当文件存储。"""
 
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -11,9 +10,10 @@ from pathlib import Path
 
 import httpx
 import jsonschema
-import psycopg
 import pytest
+import testdb
 from fastapi.testclient import TestClient
+from testdb import DSN
 
 from local_helper import auth
 from local_helper.api import create_app
@@ -24,8 +24,11 @@ from local_helper.embedder import FakeEmbedder
 from local_helper.projections import Ctx, run_all
 from local_helper.vision import Vision
 
-DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
 VISION_MODEL = "qwen4-35b-a3b"
+
+
+def pytest_configure(config) -> None:
+    testdb.forget_env()
 
 
 def sse(text: str, usage: dict, finish: str = "stop") -> list[bytes]:
@@ -85,10 +88,12 @@ def no_weekly(request, monkeypatch):
 
 
 @pytest.fixture()
-def env(tmp_path):
-    with psycopg.connect(DSN, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
+def env(tmp_path, request):
+    try:
+        testdb.reset(DSN)
+    except (testdb.NotATestDatabase, testdb.InUse) as e:
+        request.session.shouldfail = str(e)                 # 后面的一项都不跑
+        raise
     migrate(DSN)
     embedder = FakeEmbedder()
     (tmp_path / "词典.md").write_text("# 词典\n")       # 空词典；要名字的测试自己重写这个文件

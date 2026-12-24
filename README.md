@@ -24,7 +24,7 @@ Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺
 | 事件 | 字段固定的结构化记录 | PostgreSQL |
 
 日志和对象存储是唯一的事实来源。其余四种都是从日志“投影”出来的，可以随时清空重建。
-日志只增不改；唯一的例外是本人下令彻底删除（`local-helper erase`，见 [docs/删除.md](docs/删除.md)）。
+日志只增不改；唯一的例外是本人下令彻底删除（`local-helper erase`，见 [docs/删除.md](docs/删除.md)），那也只是清空内容，行还在：删行、清表由数据库的触发器直接拒绝。
 
 ## 为什么这样能一直加东西
 
@@ -114,6 +114,7 @@ local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export LOCAL_HELPER_TEST_DSN=postgresql://用户:密码@127.0.0.1:5432/local_helper_test
+python tests/testdb.py create local_helper_test      # 测试会清空它，见 docs/mac.md 第 3 步
 python -m pytest -q
 ```
 

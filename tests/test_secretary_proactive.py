@@ -952,11 +952,9 @@ def test_append_returns_the_seq_of_its_own_write(env):
 def test_background_loops_exit_the_process(lh, env):
     # 等通知的连接被数据库断开：进程退出（测试里 die 只记一下）
     with psycopg.connect(env.pool.conninfo, autocommit=True) as conn:
-        pids = [r[0] for r in conn.execute(        # 只断测试库里的：别的库（正式的、联调的）的常驻任务也在 LISTEN
-            "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query LIKE 'LISTEN local_helper_%'")]
-        assert pids
-        for pid in pids:
-            conn.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        assert conn.execute(                        # 只断测试库里的：别的库（正式的、联调的）的常驻任务也在 LISTEN
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()"
+            " AND query LIKE 'LISTEN local_helper_%'").fetchall()
     lh.wait(lambda: lh.died)
     # 一直跑的循环抛错：同样退出
 
