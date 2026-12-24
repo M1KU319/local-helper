@@ -48,6 +48,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Callable, Iterator
+from urllib.parse import unquote_plus, urlsplit
 
 from psycopg import Connection
 
@@ -60,7 +61,7 @@ from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..sensitive import TOPICS
 from ..vision import BadAnswer
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, CONSENT, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
-               decisions, ledger, own_window)
+               decisions, ledger, own_window, phrase)
 from .plain import mentions
 from .rules import ONLY_CLICKS
 
@@ -350,18 +351,32 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
 
 def _quoted(conn: Connection, id: str) -> set[Source]:
     """办的一件事（id）那一篇里引着的记住的事，它们自己和各自的出处。每一格的依据写着编号和那一句：那一句找不到了，是彻底删了（LOST）。
-    问 Gemini 的话里没写引着哪一条：那时候记着的，照字认（mentioned）。"""
-    out: set[Source] = set()
-    for r in conn.execute("SELECT seq, kind, payload->'cites' AS cites, payload->>'question' AS question FROM records WHERE source_id = %s AND kind = ANY(%s)"
-                          " AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL", (errand.SOURCE, [errand.STEP, errand.CONSULT], id)).fetchall():
-        cites = {(c["id"], c["line"]) for c in r["cites"] or [] if "id" in c}
-        lines = [ledger.memory_entry(x) for x in conn.execute(
-            "SELECT DISTINCT ON (ext_id, payload->>'line') seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND device_id = %s"
-            " AND seq < %s AND erased_by IS NULL ORDER BY ext_id, payload->>'line', seq DESC", (SOURCE, [FACT, HABIT], SERVER, r["seq"]))]
-        now = {max((e["seq"] for e in lines if e["id"] == i)) for i in {e["id"] for e in lines}}
-        used = [e for e in lines if (e["id"], e["line"]) in cites or r["question"] and e["seq"] in now and mentioned(r["question"], e["line"])]
-        out |= recalled(used, r["seq"]) | ({LOST} if cites - {(e["id"], e["line"]) for e in used} else set())
+    执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。"""
+    kinds = [errand.SAID, errand.STEP, errand.CONSULT, errand.VERDICT]
+    rows = conn.execute("SELECT seq, kind, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
+                        (errand.SOURCE, kinds, id)).fetchall()
+    lines = [ledger.memory_entry(r) for r in conn.execute(
+        "SELECT seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL ORDER BY seq",
+        (SOURCE, [FACT, HABIT], SERVER))]
+    out, start = set(), min((r["seq"] for r in rows), default=0)
+    first = {e["id"]: e["seq"] for e in lines if e["seq"] < start}              # 每一条在开头是哪一版：再早的它没读过
+    for r in rows:
+        before = [e for e in lines if e["seq"] < r["seq"]]
+        cited = {(e["id"], e["line"]): e for e in before}
+        cites, wrote = {(c["id"], c["line"]) for c in r["payload"].get("cites") or [] if "id" in c}, _wrote(r["kind"], r["payload"])
+        used = [cited[k] for k in cites & cited.keys()] + [e for e in before if e["seq"] >= first.get(e["id"], 0) and e["status"] == "active" and mentioned(wrote, e["line"])]
+        out |= recalled(used, r["seq"]) | ({LOST} if cites - cited.keys() else set())
     return out
+
+
+def _wrote(kind: str, p: dict) -> str:
+    """办的事的一条记录里，模型自己写的、会写进那一篇的字（projections/errand.py）：停下来问他的话；填的是什么、怎么推的、猜的理由和说是网页上的那一句；
+    要打开的网址里带着的字（搜的是什么）；问 Gemini 的话；判办完没有的理由。它读过关于他的事。他自己说的、网页的标题、点过的网址不在里面。"""
+    if kind == errand.VERDICT:
+        return "\n".join(x["reason"] or "" for x in p["requirements"])
+    keys = {errand.SAID: ("asked",), errand.CONSULT: ("question",), errand.STEP: ("value", "typed", "how", *(() if p.get("basis") == "said" else ("source",)))}[kind]
+    to = urlsplit(p["url"]) if p.get("do") == "open" else None
+    return "\n".join([*(p[k] for k in keys if p.get(k)), *([unquote_plus(f"{to.path} {to.query} {to.fragment}")] if to else [])])
 
 
 def drawn(conn: Connection, items: list[dict], since: int) -> set[Source]:
@@ -616,8 +631,13 @@ _SAYING = re.compile("告诉|别人|外人|旁人|往外|外[说传发面]|云�
 
 
 def mentioned(text: str, line: str) -> bool:
-    """text 里提没提到记着的一句、说过的一句（line）：有两个字连着一样（plain.mentions，宁可多认）。"""
-    return mentions(text, _SAYING.sub(" ", line))
+    """text 里提没提到记着的一句、说过的一句（line）：有两个字连着一样、一个一样的英文词（plain.mentions，宁可多认），或者一样的一个号码。"""
+    return mentions(text, _SAYING.sub(" ", line)) or bool(_figures(text) & _figures(line))
+
+
+def _figures(text: str) -> set[str]:
+    """一句里三位以上的数，怎么分组写都一样；长的只看末八位（前面可能带着国家的号）。光是一个年份的不算。"""
+    return {x[-8:] for x in re.findall(r"\d{3,}", re.sub(r"(?<=\d)[,-](?=\d)", "", phrase.flat(text))) if not re.fullmatch(r"(?:19|20)\d\d", x)}
 
 
 def offer(conn: Connection, things: list[dict], said: str | None, since: int, here: Round | None = None) -> tuple[list[dict], list[dict]]:
