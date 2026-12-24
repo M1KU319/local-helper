@@ -853,8 +853,9 @@ class Entrance:
 
         def on_plan(plan: dict) -> dict:
             fix.planned(plan)
-            hear.planned(plan)
-            return screen.planned(plan)
+            ran = screen.planned(plan)
+            hear.planned(plan)                       # 它要等前面两步：最后起
+            return ran
 
         def note() -> tuple[str | None, set[consent.Source]]:
             text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
@@ -869,7 +870,7 @@ class Entrance:
             fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix, run.abort)
             jobs += [fix, screen]
-            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort, fix)
+            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort, fix, screen)
             for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
                 if ev["type"] == "done":

@@ -702,7 +702,9 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         lines += [f"记下了{line(m['id'])}" + (f"，换掉了以前记的{old(m['replaced'])}" if m["replaced"] else "")
                   for m in kept["made"]]
         lines += [f"以前就记着{line(x)}" for x in kept["same"]]
-        if not kept["made"] and not kept["same"]:
+        if kept.get("asked"):
+            lines.append("你让记一下的，有没记的（到时候的事、没说清记什么、太长），先问你")
+        elif not kept["made"] and not kept["same"]:
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
         used, here = r["memory"], r.get("no_cloud") or r.get("refused") or r.get("stay")

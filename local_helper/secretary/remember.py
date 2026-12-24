@@ -34,8 +34,8 @@ from .. import erase, sensitive
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, AUDIT_REMEMBER, FACT, HABIT, consent, decisions, ledger, memory, phrase, rules, when
-from .plain import WHO, lent, mentions
+from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, FACT, HABIT, REMINDER, SOURCE, again, consent, decisions, ledger, memory, phrase, rules, when
+from .plain import JOT, WHO, added, disown, jots, lent, mentions
 from .when import day_time
 
 PROMPT_VERSION = "remember-7"       # remember-7：已经记着的又说一遍也列出来；开 low 思考
@@ -72,7 +72,7 @@ SCHEMA = schema(items={"type": "array", "items": schema(
 NOT_CHECKED = "- 本机没能检查这句话里有没有要记住的事（出错了），不要说记住了。"
 UNREAD = "像是要改我自己定的几点、几条，可这句话我没读准，先照旧；单独说这一句就行"
 # 定查什么漏判时兜一下：话里有这些字也摘一次（摘的提示词很严，不该记的什么都摘不出来，只多花一次调用）
-WORDS = re.compile(r"记住|记着|别忘了我|以后都|以后一律|以后别|以后不要|每次都|我的习惯")
+WORDS = re.compile(rf"{JOT}|帮我记|给我记|别忘了我|以后都|以后一律|以后别|以后不要|每次都|我的习惯")
 _FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 
 
@@ -197,17 +197,19 @@ def about(it: dict, e: dict, text: str) -> bool:
 
 class Hear:
     def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None,
-                 abort: Abort | None = None, fix=None):
+                 abort: Abort | None = None, fix=None, screen=None):
         """app：入口（server.Entrance）。message_id：你发的那句（这个对话或这一句被彻底删了就不写）。abort：点了停止，问模型的马上断。
-        fix：同一轮认改动的（correct.Fix）；办事时说的没有。"""
+        fix：同一轮认改动的（correct.Fix），screen：筛提醒的（asked.Screen）；办事时说的没有。"""
         self.app, self.conv, self.turn, self.text, self.tz, self.t_ms = app, conversation, turn, text, tz, t_ms
-        self.message_id, self.abort, self.fix = message_id, abort, fix
+        self.message_id, self.abort, self.fix, self.screen = message_id, abort, fix, screen
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么摘：plan、words、correct（他说记着的一条不对，又说了对的）、errand（办事时说的，每一句都摘）
         self.left: list[dict] = []                   # 他说不对、没撤的几条（correct.Fix.left）：摘出来的换掉它，没换掉的写进备注
         self.made: list[dict] = []                   # 新记下的几条
+        self.asks: list[str] = []                    # 他明说「记一下」、没记的几处（_jotted），写进备注
         self.kept_in: set[consent.Source] = set()    # 备注里引着的那几条（记下的、换掉的、以前就记着的）和它们的出处
+        self.shown: tuple[list[dict], list[dict], int] = ([], [], 0)     # 摘的时候给模型看过哪几条、里面不能发的是哪几条、照总账的哪一处（_run）
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断要记，或话里有“记住”这类字，就另起一个线程摘。同一轮在认改动的也起：等它认完，他说记着的一条不对、又说了
@@ -238,7 +240,7 @@ class Hear:
                 try:
                     return self._run()
                 except Stale:                        # 他说的不能跟着别的东西丢了：重新读、重新摘
-                    self.lines = []
+                    self.lines, self.asks = [], []
         except (Erased, Cancelled):                  # 对话（或这一句）刚好被彻底删了，或者点了停止：什么都没记
             self.lines = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
@@ -290,7 +292,7 @@ class Hear:
             known, held = consent.offer(conn, entries, own_words(self.text), since, self.conv and (self.conv, self.turn))
             ids = {i for x in self.left for i in x["ids"]} - {e["id"] for e in known}
             known, held = known + (rest := [e for e in entries if e["id"] in ids]), held + rest         # 他说不对的那几条，不能发的也给它看
-        by_id = memory.offered(known)
+        by_id, self.shown = memory.offered(known), (known, held, since)
         failed, items = None, []
         try:
             now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
@@ -299,8 +301,11 @@ class Hear:
             if self.abort is not None:
                 self.abort.check()                       # 答完了才点的停止：也不记
             app.model_ok()
-            items = [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in check(ans, by_id, own_words(self.text))]
-            rec["found"] = len(items)
+            found = check(ans, by_id, own_words(self.text))
+            rec["found"] = len(found)
+            found += self._jotted(now, found)
+            rec["asked"] = len(self.asks)
+            items = [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in found]
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             if self.later:
                 raise
@@ -313,7 +318,7 @@ class Hear:
                 self.claim(conn)
                 if erase.wiped(conn, since):
                     raise Stale(self.audit)
-                recs, sends = self._records(conn, items, said, rec, known, held, since), consent.now(conn)
+                recs, sends = self._records(conn, items, said, rec, since), consent.now(conn)
                 memory.append(files, conn, [*recs, ledger.record(AUDIT_REMEMBER, self.audit, {
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])
                 self.kept_in |= consent.recalled([memory.head(conn, e["kind"], e["id"]) for e in self.made], since)
@@ -325,10 +330,59 @@ class Hear:
             self.lines = [NOT_CHECKED]
             raise failed
 
-    def _records(self, conn, items: list[dict], said: dict, rec: dict, known: list[dict], held: list[dict], since: int) -> list[dict]:
-        """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。known：摘的时候给模型看过的，
-        held：里面不能发的几条。新的一条出自他这一句；里面有他没说、记着的哪一条里有的字，也出自那一条（plain.lent），不能发的几条看不出抄没抄，都算；
-        换掉了哪一条，也出自那一条（memory.append）。备注里引着哪一条，备注就出自那一条。"""
+    def _lent(self, line: str) -> set[consent.Source]:
+        """模型写的一句（line，记下的、备注里引着的）还出自哪里：里面有他没说、给它看过的哪一条里有的字，也出自那一条（plain.lent）；不能发的几条看不出抄没抄，都算。"""
+        known, held, since = self.shown
+        more = consent.recalled([e for e in known if e in held or lent(line, self.text, e["line"])], since)
+        self.kept_in |= more
+        return more
+
+    def _jotted(self, now: datetime, items: list[dict]) -> list[dict]:
+        """他明说「记一下……」（plain.jots），摘出的几件（items）里没有它：照他的原话记一条，里面的名字等后台填。没说清记什么、又摘出来了的，就当是那一件。
+        以后要做的事、没说清记什么的、太长的不记，写进备注请云端问他（asks）；这一轮已经当成提醒建了、问了的不用再问。
+        他同时在说记着的一条不对、不要了：说的就是那一条的，不算（没撤的另有一句问他）；别的，已经撤了的照记，没撤的、只剩几个字母数字的问他。"""
+        said = [x for x in jots(own_words(self.text), now)
+                if not (x[0] == "blank" and items or any(mentions(x[1], it["line"]) or not added(x[1], it["line"]) for it in items))]
+        if not said:
+            return []
+        out, reminders, left = [], self._reminders(), {i for x in self.left for i in x["ids"]}
+        with self.app.pool.connection() as conn:
+            wrong = [e for e in memory.heads(conn) if e["id"] in left or self.fix is not None and e["id"] in self.fix.gone]
+        for how, what in said:
+            ways = [disown(what, e["line"], [], now.date())[0] for e in wrong]
+            if "drop" in ways or left and ("fix" in ways or any(mentions(what, e["line"]) for e in wrong)):
+                continue
+            if how == "later" and any(mentions(what, x) for x in reminders) or how == "keep" and any(not added(what, x) for x in reminders):
+                continue
+            if how == "later":
+                self.asks.append(f"- 他让记一下「{what}」：这是到时候的事，没单独记。请问他要不要到时候提醒、几点。")
+            elif how == "blank":
+                self.asks.append(f"- 他让记一下{f'「{what}」' if what else ''}，没说清记什么，没记。请问他要记的是哪一句。")
+            elif len(what) > memory.MAX_LINE:
+                self.asks.append(f"- 他让记一下的那一段有 {len(what)} 个字，太长，没记。请问他只记哪一句。")
+            elif left or wrong and not re.search("[\u4e00-\u9fff]{2}", what):
+                self.asks.append(f"- 他还让记一下「{what}」，没单独记：他同时在说记着的一条不对。请问他要不要另记一条。")
+            else:
+                out.append({"kind": FACT, "line": what, "values": None, "same": None, "replaces": None, "section": memory.REST, "rule": None, "unread": False})
+        return out
+
+    def _reminders(self) -> list[str]:
+        """这一轮说到的几条提醒是什么事：筛提醒的建了的、没说清问他的、上一轮已经建了的（asked.Screen），认改动的改了的、问他的（correct.Fix，每一版的字）。
+        等那两步做完，从留底里读；它们都不等这一步。拿锁以前叫。"""
+        if self.fix is None:
+            return []
+        if self.screen.thread is not None:
+            self.screen.thread.join()
+        with self.app.pool.connection() as conn:
+            h = ledger.head(conn, AUDIT_ASKED, self.audit)
+            p = h["payload"] if h is not None else {"made": [], "unclear": [], "again": []}
+            rows = conn.execute("SELECT DISTINCT payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) AND erased_by IS NULL",
+                                (SOURCE, REMINDER, self.fix.touched)).fetchall()
+            return [*(x["what"] for x in [*p["made"], *p["unclear"]]), *(x["text"] for x in again.built(conn, self.conv, p["again"])), *(r["text"] for r in rows)]
+
+    def _records(self, conn, items: list[dict], said: dict, rec: dict, since: int) -> list[dict]:
+        """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。
+        新的一条出自他这一句；里面有他没说、记着的哪一条里有的字，也出自那一条（_lent）；换掉了哪一条，也出自那一条（memory.append）。备注里引着哪一条，备注就出自那一条。"""
         def managed(line: str, it: dict, hush: bool | None) -> str:
             what = rules.managed(line, it["rule"], hush) or (UNREAD if it["unread"] else None)
             return f"（{what}）" if what else ""
@@ -353,8 +407,7 @@ class Hear:
             old = now.get(it["replaces"] or it["same"])
             old = old if old is not None and old["status"] == "active" else None
             mid, origin = ids(kind), {"by": "said", **said}
-            more = consent.recalled([e for e in known if e in held or lent(it["line"], self.text, e["line"])], since)
-            self.kept_in |= more
+            more = self._lent(it["line"])
             r = memory.new(kind, mid, it["line"], it["section"], it["values"], origin, said_in, cause, t,
                            vision.model, PROMPT_VERSION, it["rule"], it["hush"], seen=consent.born(origin) | more)
             recs.append(r)
@@ -372,7 +425,8 @@ class Hear:
                               + (f"。换掉了以前记的「{old['line']}」" if old else "") + "。")
         # 他说不对的几条，没换掉的（没摘出来、没认准）：问他
         self.lines += [x["line"] for x in self.left if all(i in now and now[i]["status"] == "active" for i in x["ids"])]
-        if self.fix is not None and self.fix.besides and not self.made and not rec["same"]:
+        self.lines += self.asks
+        if self.fix is not None and self.fix.besides and not self.made and not rec["same"] and not self.asks:
             self.lines.append(f"- 他撤销那一条时还说了「{self.fix.besides}」，没单独记。")
         return recs
 
@@ -401,13 +455,14 @@ class Hear:
                     continue
                 to = near[0]["id"]
             if to is None and any(it["kind"] == e["kind"] and not subject(it["line"], it["values"]) and whose(it, e, text) != it for e in wrong):
+                self._lent(it["line"])
                 self.lines.append(f"- 他还说了「{it['line']}」，没说清是谁的，没记。请问他。")
                 continue
             old = now.get(to)
             if old is not None and old["status"] == "active" and (it := whose(first := it, old, text)) is None:
                 if old not in wrong:
                     rec["same"].append(old["id"])
-                    self.kept_in |= consent.recalled([old], since)
+                    self.kept_in |= consent.recalled([old], since) | self._lent(first["line"])
                     self.lines.append(f"- 记着的「{old['line']}」没动：他说的「{first['line']}」没说清是谁的。请问他该怎么写。")
                 continue
             if any(memory.alike(e["line"], it["line"]) for e in wrong):

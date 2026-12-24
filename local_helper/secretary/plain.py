@@ -904,3 +904,119 @@ def _denies(x: str, line: str, dropped: bool) -> bool:
     """这一小句只是说记着的这一条不是这样，没说别的：「我没住在曼城」。说不要它的时候，「我不住曼城了」也是。"""
     y = _without(x, phrase.commons(x, line))
     return bool(re.search("没|不", y) if dropped else re.search("没", y)) and not "".join(c for c in re.sub("没有?|已经|早就|现在|不再|不用|[我不都了啊呀吧啦早 ]", "", y) if c not in line)
+
+
+# ───────────── 明说「记一下……」（remember.py）─────────────
+
+_NEXT = "[上下](?:周|星期|礼拜|个?月|次|回|午|一)"                                            # 「帮我记下周三体检」：是「下周三」
+JOT = f"(?<![登标笔书速日牌惦])记(?:(?={_NEXT})|一下|下来|(?!{_NEXT})[下上](?!来)|个|件(?=事)|一笔|着|住(?!址)|录一下|录下来|录(?=[:：]))|(?<=[帮给替]我)记(?![了过的得不])|写下来"
+_ENDS = r"(?=[\s,，:：;；]|$)"
+_JOT = re.compile(f"(?:{JOT})(?:(?:一?[件个])?事[儿情]?{_ENDS}|(?<=[个件])事[儿情]?(?!故)|笔记{_ENDS})?(?![了过的得没才]|就(?!行|好|成|可以))(?:就(?:行|好|成|可以)了?)?(?:[啊呗哦呀哟嘛]|吧(?!台)|哈{_ENDS})?")
+# 紧挨在前面、是叫它记的字；里面有 _FOR_ME 的，后面跟着「吗」也是叫它记（「能帮我记一下吗」）
+_LEADS = re.compile("(?:请|麻烦|劳驾|拜托|帮我|帮忙|给我|替我|你|我想|我要|想|要|千万|一定要?|务必|可得?|先|也|再|顺便|顺手|另外|还有|对了|哦|嗯|那|就|都|好好|能不能|可不可以|可以|能)$")
+_FOR_ME = re.compile("请|麻烦|劳驾|拜托|帮|给我|替我|能|可以")
+# 再前面是这些：反着说（别、不用）、问（要不要、怎么）、说的是他自己或者别人在记（我记一下、老师让我记一下）、说以前记的
+_NOT_JOT = re.compile("(?:[不别没未甭勿得该会在]|需要|必要|用不用|是不是|有没有|怎么|怎样|如何|哪里?|谁|什么|多少|自己|[让叫请给帮替跟和]|已经|刚才?|" + WHO.pattern + ")$")
+_PLACED = re.compile("[在去到](?:家里|公司|学校|医院|店里)$")                                # 「钥匙在家里记一下」
+_QUOTED_BY = re.compile("(?:说|讲|问|喊|写着?|道)[,，:：]?\\s*[\"'“「『]?$")                            # 「苏念安说：记一下……」：别人的话
+_HE_NOTES = re.compile(f"(?:(?!(?:我们?|咱们?|你们?|您)$)(?:{WHO.pattern})|谁|自己)$")                                # 「我妈帮我记着呢」
+_HE_PUT = re.compile(f"(?!(?:我们?|咱们?|你们?|您)把)(?:{WHO.pattern})把")                                       # 「他把车牌写下来」：说的是他做的事
+_WHICH = re.compile("(?:吗|呢|多少.{0,3}|哪儿?|哪里|什么|谁|几[点号个])了?$")                 # 要记的是一句问话：没说清记什么
+# 「记一下苏念安的电话」：说了要记哪一样，没说是多少
+_NOTHING = re.compile("(?:电话|号码?|手机|密码|生日|地址|住址|门牌|车牌|体重|血压|血糖|邮箱|账号|单号|名字|尺寸|尺码|鞋码|时间|日期|价格)$")
+_TELLS = re.compile("[0-9A-Za-z一二三四五六七八九十]|[是叫有换改忘丢没不了]|(?<!现)在")
+_OKAY = ("好吗", "行吗", "可以吗", "好不好", "行不行", "可不可以", "吗")
+_TOOK_BACK = re.compile("(?:^|[,，；; ])(?:那|还是|哦|嗯|要不){0,2}(?:算[了啦]|别记(?![错漏])|不用记|不记了|当我没说)")        # 说完又收回了
+_POINTS = re.compile("(?:[你我])?(?:刚才|刚刚|刚|上面|前面|之前)?(?:说|讲|发|写|提到)?的?(?:这|那|它|以上|以下|下面)?(?:个|件|条|些|句)?(?:事[情儿]?|话|内容|东西)?都?")
+_STOP = re.compile("[。！？!?\n]")
+_LASTS = re.compile("每|平时|一般|通常|向来|生日|纪念日|忌日|到期|过期|有效期|开门|关门|营业|打烊|(?:门牌|路|街|巷|弄|大道|小区|楼|柜|车位|座位)[^,]{0,6}号")
+_EDGE = " ,，:：;；、\t"
+
+
+def _hidden(s: str) -> str:
+    """引号里的字换成占位的：里面的「记一下」是别人的话。"""
+    out, a = list(s), None
+    for i, c in enumerate(s):
+        if a is None and c in "“「『" or a is not None and c in "”」』":
+            if a is not None:
+                out[a:i] = "\0" * (i - a)
+            a = i if a is None else None
+    return "".join(out)
+
+
+def _orders(s: str) -> list[tuple[int, int, bool, bool]]:
+    """这一句里叫它记的几处：（从哪儿起，到哪儿止，是不是客气地问着说的（「好吗」），前面有没有「能、可以」）。"""
+    out, hidden, last = [], _hidden(s), 0
+    for m in _JOT.finditer(hidden):
+        a, lead = m.start(), ""
+        while k := _LEADS.search(head := s[last:a].rstrip(_EDGE)[-6:]):
+            a, lead = last + len(s[last:a].rstrip(_EDGE)) - len(k[0]), k[0] + lead
+        apart, mine = s[last:a] != s[last:a].rstrip(_EDGE), bool(_FOR_ME.search(lead))          # 「小王，记一下」：是另一小句
+        b = m.end() + len(s[m.end():]) - len(s[m.end():].lstrip(_EDGE))
+        tag = next((x for x in _OKAY if s.startswith(x, b)), "")
+        if re.search("[不别没]用?$", head) or _QUOTED_BY.search(s[last:a]) or _HE_PUT.match(s[last:a].strip()) or not apart and not _PLACED.search(head) and (_HE_NOTES if mine else _NOT_JOT).search(head) or tag == "吗" and not mine:
+            continue
+        out.append((a, b + len(tag) if tag else m.end(), bool(tag), bool(re.search("能|可以", lead))))
+        last = out[-1][1]
+    return out
+
+
+def jots(text: str, now: datetime) -> list[tuple[str, str]]:
+    """他自己的话里明说「记一下……」的几处，各是（哪一种，要记的那几个字，照他写的）：
+      keep   记一件事（「我的车停在 B2」）
+      later  以后的某个时刻要做的事（「明天三点开会」）
+      blank  没说记什么（「记一下这个」）
+    要记的：「记一下」后面、同一句里的；后面没有的，是同一句前面的；这一句里别的什么都没说的，是下面的（冒号、换行跟着的，或者它是头一句），
+    不然是上一句。反着说、问的、引着别人的话、说他自己在记、说过去记过的、说完又收回的：都不算。"""
+    parts, a = [], 0                                                   # （一句，后面的标点）
+    for m in [*_STOP.finditer(text), None]:
+        b = m.start() if m else len(text)
+        if text[a:b].strip():
+            parts.append((text[a:b].strip(), m[0] if m else ""))
+        elif parts and m and m[0] in "?？":
+            parts[-1] = (parts[-1][0], m[0])
+        a = m.end() if m else b
+    out = []
+    for i, (s, end) in enumerate(parts):
+        found = _orders(s)
+        for k, (a, b, asked, can) in enumerate(found):
+            before = s[found[k - 1][1] if k else 0:a].strip(_EDGE).removeprefix("把")
+            after, asks = s[b:found[k + 1][0] if k + 1 < len(found) else len(s)].strip(_EDGE), end in ("?", "？")
+            if okay := next((x for x in _OKAY[:-1] if after.endswith(x)), ""):
+                after, asks = after[:-len(okay)].strip(_EDGE), False
+            if re.search(_MIGHT, before) or _TOOK_BACK.search(after) or any(_TOOK_BACK.match(p) for p, _ in parts[i + 1:]):
+                continue
+            if after:
+                near = re.split("[,，；;]", before)[-1] if not re.search("[,，；;]\\s*$", s[:a].rstrip(" ")) else ""         # 「密码记一下：abc」
+                near = "" if _POINTS.fullmatch(near) or near.endswith("是") else near                                 # 「这事儿你记一下：……」「我的意思是记一下……」
+                if can and _FOR_ME.search(s[a:b]) and after.endswith("吗"):                                      # 「能帮我记一下车停 B2 吗」
+                    after, asks = after[:-1], False
+                asks, what = asks and not (can and not after.endswith("吗")), f"{near}：{after}" if near else after         # 「能不能记一下……？」
+            elif before:
+                what, asks = before if not k else "", asks and not asked
+            else:
+                below = not i or "\n" in end or s[-1:] in ":："
+                what = "，".join(p for p, _ in (parts[i + 1:] if below else parts[i - 1:i]))
+                asks = any(e in ("?", "？") for _, e in (parts[i + 1:] if below else parts[i - 1:i]))
+            what = " ".join(what.split())
+            which = bool(_WHICH.search(what) or _NOTHING.search(what) and not _TELLS.search(what))
+            if not asks and (what or not k) and not (which and can and not re.search("[帮给替]", s[a:b])):
+                short = len(re.sub(r"\W", "", what)) < 3 and not re.search("[0-9A-Za-z]", what)              # 「帮我记账」
+                out.append(("blank" if which or short or _POINTS.fullmatch(what) else "later" if _ahead(what, now) else "keep", what))
+    return out
+
+
+def _ahead(what: str, now: datetime) -> bool:
+    """说的是以后某个时刻要做的事：有还没到的日子、钟点。每周的、生日、到期、门牌这些不是；说过的事（「5 号交了房租」）不是。"""
+    t = phrase.norm(what)
+    if _LASTS.search(t):
+        return False
+    ws, past, today = phrase.words(t, now.date()), bool(re.search("[了过]|的$", t)), now.date()
+    for w, then in zip(ws, [*ws[1:], None]):
+        by = bool(re.match("之?以?前", t[w.b:]))                         # 「周五之前把房租交了」
+        vague = by or not past and not t[:w.a].endswith("是")          # 没说全的（「12 号」「三点」）：过去的、「……是三点」不算
+        if w.kind == "D" and (d := w.v[0]).options and (d.options[0] > today and (not d.bare or vague) or d.options[0] == today and not past and re.search("[要得该]|别忘|之前", t)):
+            return True
+        if w.kind == "S" and w.v.a > today and (w.v.b - w.v.a).days < 7 or w.kind == "C" and vague or w.kind == "L" and then is not None and then.kind == "A":
+            return True
+    return False
