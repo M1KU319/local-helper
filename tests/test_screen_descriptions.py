@@ -494,7 +494,7 @@ def test_a_model_that_is_down_counts_on_no_item(env, status):
     assert segment_descriptions(env)["13:00:00"]["what"] == "看航班" and progress(env)["errors"] == 0
 
 
-@pytest.mark.parametrize("why", ["没有这个程序", "被杀掉", "过了时限", "读不到文件"])
+@pytest.mark.parametrize("why", ["没有这个程序", "被杀掉", "出错退出", "过了时限", "读不到文件"])
 def test_trouble_on_this_mac_counts_on_no_segment(env, monkeypatch, tmp_path, why):
     """取图时出的错不是截图坏了：一段都不记错，照样等着；好了以后接着描述。"""
     env.w.upload([shot(env, f"2026-12-08T13:0{i}:00", app, "窗口", "字", c) for i, (app, c) in enumerate([("Claude", "red"), ("Mail", "blue")])])
@@ -508,7 +508,7 @@ def test_trouble_on_this_mac_counts_on_no_segment(env, monkeypatch, tmp_path, wh
         elif why == "读不到文件":
             m.setattr(env.ctx.blobs, "get_bytes", lambda key: (_ for _ in ()).throw(PermissionError(key)))
         else:
-            (tmp_path / "ffmpeg").write_text("#!/bin/sh\n" + ("kill -9 $$" if why == "被杀掉" else "exec sleep 60"))
+            (tmp_path / "ffmpeg").write_text("#!/bin/sh\n" + {"被杀掉": "kill -9 $$", "出错退出": "exit 244"}.get(why, "exec sleep 60"))      # 244：内存不够
             (tmp_path / "ffmpeg").chmod(0o755)
             m.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
             m.setattr(projections_worker.video, "LIMIT", 1 if why == "过了时限" else 60)

@@ -74,10 +74,10 @@ ITEM_COLUMNS = ("SELECT id, lower(hex(entity_fingerprint)) AS entity_fingerprint
                 " lower(hex(version_fingerprint)) AS version_fingerprint, kind, item_key, identity_quality, title, body,"
                 " actor, occurred_at, timestamp_precision, status, metadata_json, created_at FROM semantic_items")
 LINK_COLUMNS = ("run_id", "local_id", "parent_local_id", "sort_order", "app_id", "parser_id", "app_version", "conversation")
-# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE；video.Unreadable 是 ValueError）；
+# 图没取到会是什么错。说得准没有图的：404、文件头读不懂、ffprobe 说读不了（UNREADABLE；它自己退出的才算，被杀掉的不算）；
 # 别的（5xx、超时、ffprobe 被杀掉）可能过一会儿就好
-UNREADABLE = (IndexError, ValueError)
-NO_IMAGE = (*UNREADABLE, httpx.HTTPError, subprocess.SubprocessError)
+UNREADABLE = (IndexError, ValueError, subprocess.CalledProcessError)
+NO_IMAGE = (*UNREADABLE, httpx.HTTPError, subprocess.TimeoutExpired)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -187,7 +187,8 @@ def image_size(sp: httpx.Client, row: dict) -> tuple[int, int] | None:
         now = frames(sp, f"id = {int(row['id'])}")
         if now and now[0] != row:
             return image_size(sp, now[0])
-        sure = not now or isinstance(e, UNREADABLE) or isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
+        killed = isinstance(e, subprocess.CalledProcessError) and e.returncode < 0
+        sure = not now or isinstance(e, UNREADABLE) and not killed or isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
         if not sure:
             if not settled([row], JPEG_AFTER):
                 raise
