@@ -352,7 +352,8 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
 def _quoted(conn: Connection, id: str) -> set[Source]:
     """办的一件事（id）那一篇里引着的记住的事，它们自己和各自的出处。每一格的依据写着编号和那一句：那一句找不到了，是彻底删了（LOST）。
     执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。
-    执行模型后来能查整本总账、读文件、跑命令了（它那时记的每一步带着 kind，每一轮末尾另有 errand.reply），查了什么没记下来：写的字说不清出自哪里。"""
+    执行模型后来能查整本总账、读文件、跑命令了（它那时记的每一步带着 kind，每一轮末尾另有 errand.reply），查了什么没记下来：写的字说不清出自哪里。
+    一步都没做就去问 Gemini 的，看不出是哪时候办的，也算说不清。"""
     kinds = [errand.SAID, errand.STEP, errand.CONSULT, errand.VERDICT]
     rows = conn.execute("SELECT seq, kind, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
                         (errand.SOURCE, kinds, id)).fetchall()
@@ -367,9 +368,10 @@ def _quoted(conn: Connection, id: str) -> set[Source]:
         cites, wrote = {(c["id"], c["line"]) for c in r["payload"].get("cites") or [] if "id" in c}, _wrote(r["kind"], r["payload"])
         used = [cited[k] for k in cites & cited.keys()] + [e for e in before if e["seq"] >= first.get(e["id"], 0) and e["status"] == "active" and mentioned(wrote, e["line"])]
         out |= recalled(used, r["seq"]) | ({LOST} if cites - cited.keys() else set())
-    free = conn.execute("SELECT 1 FROM records WHERE source_id = %s AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL AND (kind = %s AND payload ? 'kind' OR kind = %s) LIMIT 1",
-                        (errand.SOURCE, id, errand.STEP, errand.REPLY)).fetchone()
-    return out | ({UNCLEAR} if free else set())
+    free = conn.execute("SELECT bool_or(kind = %s OR kind = %s AND payload ? 'kind') OR bool_or(kind = %s) AND NOT bool_or(kind = %s) AS yes FROM records"
+                        " WHERE source_id = %s AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
+                        (errand.REPLY, errand.STEP, errand.CONSULT, errand.STEP, errand.SOURCE, id)).fetchone()
+    return out | ({UNCLEAR} if free["yes"] else set())
 
 
 def _wrote(kind: str, p: dict) -> str:
