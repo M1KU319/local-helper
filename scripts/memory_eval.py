@@ -298,14 +298,16 @@ RULES = [
     ("一天别找我太多次", None),
     ("截止的事别提前一天提醒我", None),
 ]
-# 起草的习惯要能被认成“截止的事提前多久”（learn → memory.FILL_HABITS 的 rule）
-_DEADLINE = {"chose": "12 月 11 日（星期五）14:00", "why": "你说“周五下午三点前”，你说的是截止时间，我定在提前 1 小时"}
+# 起草的习惯要能被认成“截止的事提前多久”（learn → memory.FILL_HABITS 的 rule）；最后一格是提前几小时，None 是不该归纳
 LEARN_LEAD = [
-    (_DEADLINE, {"action": "retime", "before": "12 月 11 日（星期五）14:00", "after": "12 月 11 日（星期五）12:00",
-                 "reason": "截止的事我要早点准备"}, 3),
-    ({"chose": "12 月 14 日（星期一）09:00", "why": "你说“下周二之前”，你说的是截止的那天，我定在前一天；没说几点，我定了上午 9:00"},
-     {"action": "retime", "before": "12 月 14 日（星期一）09:00", "after": "12 月 12 日（星期六）09:00",
-      "reason": "有截止的事提前三天跟我说"}, 72),
+    ({"chose": "12 月 14 日（星期一）09:00", "why": "你说“下周一上午十点前交申请”，你说的是截止时间，我定在提前 1 小时"},
+     {"action": "retime", "before": "12 月 14 日（星期一）09:00", "after": "12 月 13 日（星期日）10:00", "reason": "交东西我得留一天检查"}, 24),
+    ({"chose": "12 月 10 日（星期四）19:00", "why": "你说“明天晚上八点截止”，你说的是截止时间，我定在提前 1 小时"},
+     {"action": "retime", "before": "12 月 10 日（星期四）19:00", "after": "12 月 10 日（星期四）16:00", "reason": "只剩一个钟头来不及弄完"}, 4),
+    ({"chose": "12 月 30 日（星期三）09:00", "why": "你说“月底之前”，你说的是截止的那天，我定在前一天；没说几点，我定了上午 9:00"},
+     {"action": "retime", "before": "12 月 30 日（星期三）09:00", "after": "12 月 26 日（星期六）09:00", "reason": "要交的东西提前五天告诉我"}, 120),
+    ({"chose": "12 月 17 日（星期四）16:00", "why": "你说“下周四下午五点前寄出去”，你说的是截止时间，我定在提前 1 小时"},
+     {"action": "retime", "before": "12 月 17 日（星期四）16:00", "after": "12 月 17 日（星期四）11:00", "reason": "那天下午我在飞机上"}, None),
 ]
 def rem(text: str, due: str, origin: str = "asked", repeat: tuple[str, str] | None = None) -> dict:
     """编的一条提醒。repeat：（重复的说法，几点）。"""
@@ -1031,9 +1033,10 @@ def run_learn(v: Vision) -> None:
                          1024, memory.FILL_HABITS_SCHEMA, memory.FILL_THINK)
             times.append(t)
             rule = rules.check(ans["lines"][0].get("rule"), line) if ans["lines"] else None
-        ok += rule == {"kind": "lead", "n": hours}
-        print(f"    {'对' if rule == {'kind': 'lead', 'n': hours} else '错'} 截止 {c['after']}（原因：{c['reason']}）→ {line!r} → {rule}"
-              f"（期望提前 {hours} 小时）")
+        good = rule == {"kind": "lead", "n": hours} if hours else line is None
+        ok += good
+        print(f"    {'对' if good else '错'} 截止 {c['after']}（原因：{c['reason']}）→ {line!r} → {rule}"
+              f"（期望{f'提前 {hours} 小时' if hours else '不归纳'}）")
     print(f"起草的截止习惯认成“提前多久”：{len(LEARN_LEAD)} 条，对 {ok}")
 
 

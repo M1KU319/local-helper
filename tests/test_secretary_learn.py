@@ -18,7 +18,7 @@ from test_secretary_memory import explain, fact, found, habit, heads, say
 from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
-from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, decisions, followups, heartbeat, ledger,
+from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, decisions, followups, heartbeat, learn, ledger,
                                     memory, memos, remember, rules, when)
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer
@@ -1113,6 +1113,13 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check(r("evening", "21:00"), "晚上的提醒放在九点") == {"kind": "evening", "at": "21:00"}
     assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
     assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
+
+
+def test_the_deadline_habit_the_draft_is_told_to_write_is_read_as_a_rule():
+    """起草的提示词教它写的那一句（「有截止的事提前 3 小时提醒」），程序认得出是提前多久；几天、几小时都一样。不然他答了「是」，截止的事照旧按默认的提醒。"""
+    (example,) = re.findall("写「(有截止的事[^」]+)」", learn.PROMPT)
+    for line, n in ((example, 3), ("有截止的事提前 1 小时提醒", 1), ("有截止的事提前两天提醒", 48), ("有截止的事提前 5 天提醒", 120)):
+        assert rules.check({"kind": "lead", "n": n}, line) == {"kind": "lead", "n": n}, line
 
 
 @pytest.mark.parametrize("line, start, end, want", [
