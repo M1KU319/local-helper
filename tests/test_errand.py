@@ -1035,11 +1035,28 @@ def test_odd_line_breaks_do_not_cut_a_record(tmp_path: Path) -> None:
     assert not run.d.exists() and Inbox.got[-1]["kind"] == "errand.run"
 
 
+def test_a_crash_is_said_out_loud(run: Run) -> None:
+    """钩子自己崩了：他说的那句告诉他没收到，他再说一遍以前什么都不做；一轮末尾告诉他没查成，不拿模型的话当结论。"""
+    whole = (run.d / "ledger.jsonl").read_text()
+    (run.d / "ledger.jsonl").write_text(whole + "{\n")                     # 写坏了一行
+    got = run.hook("UserPromptSubmit", prompt="先别交", submitted_prompt="先别交", prompt_id="s########1")
+    assert got["decision"] == "block" and "没记下来" in got["reason"] and "再说一遍" in got["reason"] and "先别交" not in got["reason"]
+    say = run.hook("Stop")
+    assert "decision" not in say and say["systemMessage"].startswith("要你看：") and "没查成" in say["systemMessage"]
+    assert run.gate("PreToolUse", tool_name="mcp__errand__open", tool_input={"url": f"https://{SITE}/apply"}, tool_use_id="x").returncode == 1      # 别的钩子崩了：Qwen Code 拦下（onFailure）
+    (run.d / "ledger.jsonl").write_text(whole)
+    say, why = run.put("e1", "button", "下一步", form=POST).pre("click", {"ref": "e1"})
+    assert say == "deny" and "没记下来" in why and run.pre("look", {})[0] == "deny"
+    run.hook("UserPromptSubmit", prompt="先别交", submitted_prompt="先别交", prompt_id="s########1")
+    assert run.pre("click", {"ref": "e1"})[0] == "allow"
+
+
 def test_words_too_long_for_the_ledger_are_sent_back(run: Run) -> None:
     """他贴了一大段，总账一条放不下：这一段不收，说清楚；后面说的照样记，照样办。"""
     n = len(Inbox.got)
     out = run.hook("UserPromptSubmit", prompt=HUGE, submitted_prompt=HUGE, prompt_id="s########1")
     assert out["decision"] == "block" and "太长" in out["reason"] and len(Inbox.got) == n and len(run.rows("said.jsonl")) == 1
+    assert run.pre("open", {"url": f"https://{SITE}/apply"}) == ("deny", "用户刚说的一句没记下来，不知道他说了什么。什么都先别做，停下来请他再说一遍。")      # 那一大段里也许有「先别交」
     run.hook("UserPromptSubmit", prompt="职业是会计", submitted_prompt="职业是会计", prompt_id="s########1")
     assert last("s2")["said"] == "职业是会计" and run.put("e1", T, "职业").pre("fill", {"ref": "e1", "value": "会计", "basis": "said", "source": "职业是会计"})[0] == "allow"
 

@@ -839,6 +839,8 @@ def before(d: dict) -> None:
            "model": os.environ["ERRAND_MODEL"], "prompt": "errand-" + hashlib.sha256(Path(__file__).with_name("prompt.md").read_bytes()).hexdigest()[:8],
            "at": {"url": a["url"], "site": urlsplit(a["url"]).hostname} if short == "open" else {k: st.get(k) for k in ("url", "title", "page")} | {"site": item.get("host"), "group": item.get("group")} | ({"form": item.get("form")} if short == "click" else {})}
     try:
+        if (RUN / "unheard").exists():
+            raise Stop("用户刚说的一句没记下来，不知道他说了什么。什么都先别做，停下来请他再说一遍。")
         if long:
             raise Stop("参数太长，总账放不下，这一步不做。写短一点。")
         if name in FREE:
@@ -1011,16 +1013,30 @@ def noted(since: str) -> list[str]:
     return lines[told:]
 
 
+def crashed(d: dict, e: Exception) -> None:
+    """钩子自己出错了。他说的那句没记下来：退给他，他再说一遍以前什么都不做（unheard）——那句也许是「停」。一轮末尾没查成：告诉他，模型说办完了不算。
+    别的几样照样报错：做以前、做完以后的，Qwen Code 见了就拦下（onFailure）；没做成、退出的，这一步记着是做没做成不知道，文件夹留着，下次 ./do 起来时收尾。"""
+    if d["hook_event_name"] == "UserPromptSubmit":
+        (RUN / "unheard").touch()
+        print(json.dumps({"decision": "block", "reason": f"这句没记下来，它没收到，不算数（程序出错：{errors.where(e)}）。再说一遍；还不行就退出，重新进 ./do。"}, ensure_ascii=False))
+    elif d["hook_event_name"] == "Stop":
+        print(json.dumps({"systemMessage": f"要你看：办完了没有没查成（程序出错：{errors.where(e)}）。它说办完了也不算，你自己看一眼网页。"}, ensure_ascii=False))
+    else:
+        raise e
+
+
 def main(d: dict) -> None:
     match d["hook_event_name"]:
         case "UserPromptSubmit":
             typed = d.get("submitted_prompt") or (d["prompt"] if turn(d) == 0 and d["prompt"].strip() == (RUN / "opening.txt").read_text().strip() else None)
             text = typed and pasted(typed, d["prompt"])
             if text and payload_bytes({"said": text}) > ROOM:
+                (RUN / "unheard").touch()
                 print(json.dumps({"decision": "block", "reason": "这段话太长，总账一条放不下，没有收。分几次说。"}, ensure_ascii=False))
                 return
             refused(text)
             if text:
+                (RUN / "unheard").unlink(missing_ok=True)
                 t, n = now(), len(rows("said.jsonl")) + 1
                 add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed})
                 ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed})
@@ -1069,4 +1085,7 @@ if __name__ == "__main__":
                 sys.exit()
             print(e, file=sys.stderr)
             sys.exit(2)                                        # Qwen Code 只认 2 是拦下，别的退出码照样往下走
-        main(d)
+        try:
+            main(d)
+        except Exception as e:
+            crashed(d, e)
