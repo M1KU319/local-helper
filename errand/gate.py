@@ -98,6 +98,7 @@ import command
 import hold
 import kept
 import orders
+import read
 import same
 import sides
 import topics
@@ -688,13 +689,19 @@ def keyless(x: str) -> str:
 def ledger(kind: str, ext_id: str, t_ms: int, payload: dict) -> None:
     """一条记录，先写进这次的文件夹；密码、密钥在这里抹掉（scrub）。写进去的总账一定收得下，不然它后面的都送不上去：太大的不写；半个字、\\0 在外面的字进来时就去掉了
     （钩子的输入、本机模型的回答、Gemini 的回答，用 storable；网页上的在 browser.mjs）。
-    同一个 ext_id 再写一次是它的新一版，采集时间一定比上一版晚：总账照它认哪一版是现在的，电脑的钟会往回拨。"""
-    p = {"errand": RUN.name, **scrub(payload, masks())}
-    if payload_bytes(p) > MAX_PAYLOAD_BYTES:
-        raise Unsent("这一条太长，总账放不下")
-    last = next((r["t_captured_ms"] for r in reversed(rows("ledger.jsonl")) if (r["kind"], r["ext_id"]) == (kind, ext_id)), 0)
-    add("ledger.jsonl", {"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": max(now(), last + 1),
-                         "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": p})
+    同一个 ext_id 再写一次是它的新一版，采集时间一定比上一版晚：总账照它认哪一版是现在的，电脑的钟会往回拨。
+    read：上一条记录以后它查到过什么（read.jsonl），新的一版带上前一版的。两个工具会一起写：锁着 read.jsonl，一次查到的只算进一条里；写到一半断了，下一条再带一遍。"""
+    with (RUN / "read.jsonl").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        last = next((r for r in reversed(rows("ledger.jsonl")) if (r["kind"], r["ext_id"]) == (kind, ext_id)), None)
+        found = rows("read.jsonl")
+        at = [*(last["payload"]["read"] if last else []), *(x for r in found[load("read.json").get("n", 0):] for x in r["read"])]
+        p = {"errand": RUN.name, **scrub(payload | {"read": [*dict.fromkeys(at)]}, masks())}
+        if payload_bytes(p) > MAX_PAYLOAD_BYTES:
+            raise Unsent("这一条太长，总账放不下")
+        add("ledger.jsonl", {"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": max(now(), last["t_captured_ms"] + 1 if last else 0),
+                             "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": p})
+        store("read.json", json.dumps({"n": len(found)}))
 
 
 def settings() -> dict:
@@ -2231,6 +2238,8 @@ def say(d: dict, text: str | None, more: str = "") -> None:
 
 def after(d: dict) -> None:
     name, shown = d["tool_name"], shown_in(d["tool_response"]["llmContent"])
+    if got := read.seen(name.rsplit("__", 1)[-1], d["tool_input"], shown, d["tool_use_id"], d["cwd"]):
+        add("read.jsonl", {"read": got})
     if name in MEMORY:
         add("after.jsonl", {"id": d["tool_use_id"]})
         got = json.loads(shown)

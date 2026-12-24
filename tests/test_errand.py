@@ -162,7 +162,7 @@ class Run:
             if f:
                 fcntl.flock(f, fcntl.LOCK_EX)
             return subprocess.run([sys.executable, "gate.py"], cwd=ERRAND, env=self.env, text=True, capture_output=True,
-                                  input=json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "s########0", **more}))
+                                  input=json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "s########0", "cwd": str(ERRAND), **more}))
 
     def check(self, say: str = "", **more) -> str:
         """它叫一次 check（browser.mjs 起的那个进程）：回给模型的话。"""
