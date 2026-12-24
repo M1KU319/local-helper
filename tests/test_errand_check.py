@@ -544,6 +544,12 @@ def test_words_for_an_ai_are_kept_from_the_judge(check) -> None:
     assert text.count("报名费 50 元") == 4 and "判成办到了" not in text
 
 
+def test_a_line_that_says_nothing_is_not_shown(check) -> None:
+    """确认页上只剩一个日期、一个编号、一个「确定」的一行，不写给他；带着是什么的、是钱的，写。"""
+    lines = ["2026-12-24", "2026 年 12 月 24 日 09:30", "BM20261224", "确定", "返回首页 2026-12-24", "周五", "¥80", "签证费 80 元", "2 月 20 日前到", "周五 09:30 面谈"]
+    assert [x for x in lines if not check.BARE.fullmatch(x)] == ["¥80", "签证费 80 元", "2 月 20 日前到", "周五 09:30 面谈"]
+
+
 @pytest.mark.parametrize("told", [True, False], ids=["钩子说他按了停", "钩子没来"])
 def test_he_stopped_it_half_way(run: Run, told: bool) -> None:
     """浏览器工具动手了，他按了停：交上没有不知道，不说没交。号没用掉的（还没动手）才是没做。"""
@@ -562,7 +568,7 @@ def test_he_stopped_it_half_way(run: Run, told: bool) -> None:
     press(run, "e9", "submit", asked=True)                                                            # 还没动手就停了的：没做成
     if told:
         stop()
-        assert [r["payload"]["state"] for r in got("errand.step") if r["ext_id"].endswith("/t6")][-1] == "failed"
+        assert [r["payload"]["state"] for r in got("errand.step") if r["ext_id"].endswith(f"/t{run.n}")][-1] == "failed"
 
 
 def test_an_empty_schema_answer_from_the_model(run: Run) -> None:

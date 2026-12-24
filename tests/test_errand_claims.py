@@ -442,3 +442,21 @@ def test_his_own_word_in_brackets_is_not_a_claim_of_its_own(claims, check) -> No
     assert claims.checked(lambda *a, **k: {"claims": ans}, line, steps, pages, check.evidence(steps, pages, [], {1: "时区改成伦敦"}, [], []))["loose"] == []
     [x] = claims.checked(lambda *a, **k: {"claims": ans[:1] + [c("（巴黎）", "fact", 0, "")]}, line.replace("伦敦", "巴黎"), steps, pages, check.evidence(steps, pages, [], {1: "时区改成伦敦"}, [], []))["loose"]
     assert (x["claim"], x["must"]) == ("（巴黎）", False)
+
+
+CHECKED = ["密钥已经建好了，编号 K7F3-20Q9，放在 ~/keys 里。", "没有撤销旧密钥 build-2025。", "改了三处权限，2027-03-01 到期。", "The key K7F3-20Q9 was created and the old key was not revoked."]
+
+
+@pytest.mark.parametrize(("said", "which"), [
+    ("**密钥**已经建好了，编号：`K7F3-20Q9`，放在 ~/keys 里", 0), ("密钥已经建好了，放在 ~/keys 里，编号 K7F3-20Q9", 0), ("旧密钥 build-2025 没撤销", 1), ("改了三处权限，2027 年 3 月 1 日到期", 2), ("The key **K7F3-20Q9** was created, and the old key was not revoked", 3),
+    ("撤销旧密钥 build-2025 了。", None), ("The key K7F3-20Q9 was created and the old key was revoked.", None),                      # 反着说
+    ("密钥已经建好了，编号 K7F3-20Q8，放在 ~/keys 里。", None), ("改了两处权限，2027-03-01 到期。", None), ("改了三处权限，2027-03-02 到期。", None), ("没有撤销旧密钥 build-prod。", None),      # 换了数字、名字
+    ("密钥已经建好了，编号 K7F3-20Q9，放在 ~/keys 里，旧的删了。", None), ("设好了自动续期。", None)])                              # 多说了一件、另一件
+def test_a_sentence_that_was_checked_already(claims, said: str, which: int | None) -> None:
+    """最后说的和查过的是不是同一句：换了排版、换了几个字的是；反着说的、换了数字的、多说了一件的，照新的查。"""
+    assert claims.repeats(said, CHECKED) == (None if which is None else CHECKED[which])
+
+
+def test_what_he_was_told_is_compared_by_its_numbers(claims) -> None:
+    say = "登录了 https://dev.example.com，用的账号是 li_8812@example.com。\n2027-03-01 到期。\n编号是 K7F3-20Q9。"
+    assert claims.left_out(say, "登录：用 li_8812@example.com 登进了 https://dev.example.com 。到期：2027 年 3 月 1 日。", []) == ["编号是 K7F3-20Q9。"]

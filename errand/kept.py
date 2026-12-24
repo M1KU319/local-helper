@@ -3,7 +3,7 @@
   turned(ours, seen, said)   不是那样了的，分两种：没了的、改成别的了的（看不出还是不是一回事的也在这里）；键 → 填的那一次
   holes(ours, st, said)      现在这一页上该有值、却没有的：必填的空着的，和填过又没了的；键 → 填的那一次，没填过的是 None
   tell(seen, gaps)           写成话：「就诊科室」原来填的「内科」，现在空着
-said 是他有出处的话（gate.vouched）：中途插进来的不算他叫清空、不算他填好了。ours 是 gate.done：每一格最后一次填的。was 是填以前的值，read 是填完在网页上读出来的（browser.mjs 记的）。
+said 是他说过的话（gate.heard），中途插进来的也在。ours 是 gate.done：每一格最后一次填的。was 是填以前的值，read 是填完在网页上读出来的（browser.mjs 记的）。
 没了：现在空着，或者变回了填以前的样子。填完就读不出的（blind，网页自己画的下拉）看不出还在不在，不算。用户叫清空的不算。是不是一回事照 same.py。
 """
 

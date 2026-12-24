@@ -99,6 +99,7 @@ SAYS_SO = re.compile(r"意见|建议|反馈|评价|打分|调查|问卷|投诉|f
 STAMP = re.compile(r"(?:(?:提交|申请|受理|收到)(?:时间|日期|于)|\b(?:submitted|received|applied|submission date|date submitted|application date)\b)\s*(?:on|at|于|是|[:：])?\s*", re.I)      # 后面跟着什么时候交的
 NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美元|欧元)|[￥¥£$€]|\b(GBP|USD|EUR|RMB|CNY)\b|\d\s*[月日号点时]|预约|面谈|面试|到场|携带|带上|下一步|请于|请在|之前|以前|须|需要|\b(fee|amount|pay|cost|price|appointment|interview|bring|next step|"
                   r"please|within|before|deadline)\b|\d{1,2}:\d{2}|\d{4}[-/年]\d{1,2}", re.I)
+BARE = re.compile(r"(?!.*[￥¥£$€])\W*+(?:(?:[A-Za-z]{0,6}+[\d\-:/.年月日号时分点\s]++[A-Za-z]{0,3}+|星期.|周[一二三四五六日天]|确定|确认|知道了|返回\w{0,4}+|ok|close|done|back)\W*+)++", re.I)          # 只剩一个日期、一个编号、一个「确定」的一行：不写给他
 
 NEEDS_VERSION = "needs-7"
 NEEDS = """有人让一个助手替他办一件事：在浏览器里，或者在他的电脑上。下面是他说的话，按先后编号；写着「助手刚说」的，是他那一句在答的话，不是他说的：
@@ -601,7 +602,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     left = [f"第 {s['n']} 步{s['what']}以后，网页自己走了，看不出是不是交上了" for s in steps if s["left"] and not (press and press["n"] > s["n"])]
     number, which = number_of(sure) if sure else (None, None)
     old = None if sure or not after else twice(after[-1]) or (twice(claims[-1]) if claims and not confirmed else None)
-    got = {"number": number, "lines": [x.strip() for x in sure["words"].splitlines() if NEWS.search(x)][:8] if sure else [],
+    got = {"number": number, "lines": [x.strip() for x in sure["words"].splitlines() if NEWS.search(x) and not BARE.fullmatch(x)][:8] if sure else [],
            "at": sure["n"] if sure else None, "later": [], "risky": [], "left": left, "report": report}
     for s in steps if sure else []:
         if s["n"] <= sure["n"] or s["do"] in SEES or s["state"] not in ("done", "unknown") or s["called_off"] == CANCELLED:
@@ -691,6 +692,14 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     confirm = next(x for x in reqs if x["check"] == CONFIRM)
                     set_(r, confirm["status"], "要先看到确认页")
     return got
+
+
+def untold(reqs: list[dict], at: str, kept: str) -> bool:
+    """查完它打算说的那段（at，a 几）以后：靠那段算办到的，引的字在没找到依据的几句里（kept 是去掉那几句剩下的），编的话当不了「告诉过他」，改成看不出。返回改了没有。"""
+    bad = [r for r in reqs if r["status"] == SAT and any(e["obs"] == at and not cited(e["quote"], kept) for e in r["evidence"])]
+    for r in bad:
+        set_(r, UNKNOWN, "告诉你的那一句没找到依据")
+    return bool(bad)
 
 
 def skip(reqs: list[dict], reason: str) -> None:
@@ -784,7 +793,7 @@ def judge(ask: Ask, reqs: list[dict], steps: list[dict], proof: dict[str, dict],
                 continue
             his = [e["quote"].strip("「」 ") for e in mine[0]["evidence"] if e["observation_id"][0] == "u"]
             set_(r, mine[0]["status"], mine[0]["reason"].strip() + f"（你说的：「{'」「'.join(his)}」）" * bool(his),
-                 [{"step": e["step_id"] or None, "obs": e["observation_id"]} for e in mine[0]["evidence"] if e["observation_id"] in proof])
+                 [{"step": e["step_id"] or None, "obs": e["observation_id"], "quote": e["quote"]} for e in mine[0]["evidence"] if e["observation_id"] in proof])
         left = [r for r in left if r["id"] in bad]
         if not left:
             return {"prompt": JUDGE_VERSION, "tries": n, "errors": errors}
@@ -842,8 +851,8 @@ def back(v: dict, said: dict, last: bool) -> str:
     out = [{DONE: "查过了：办完了。", UNDONE: "查过了：没办完。", LOOK: "查过了：说不准办完没有。"}.get(v["verdict"], "查过了：用户没有要办的事。")]
     out += [f"- 没办到：{r['text']}（{r['reason']}）" for r in unmet] + [f"- 看不出：{r['text']}（{r['reason']}）" for r in unknown] + [f"- {x}" for x in v["why"]]
     out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" for x in loose]) if loose else []
-    off = [x for x in (said["error"], *(e for es in (v["judge"] or {}).get("errors", []) for e in es)) if x and x.startswith(OFF)]
-    if off or any(x == plain(OFF) for x in v["why"]):
+    out += [f"这段话有没有依据没查成（本机模型{'没回话' if said['error'].startswith(OFF) else '答得不对'}）：没把握的不要说死。"] if said["error"] else []
+    if any(e.startswith(OFF) for es in (v["judge"] or {}).get("errors", []) for e in es) or any(x == plain(OFF) for x in v["why"]):
         out.append("本机模型没回话，没查完。不用再来 check：照实告诉用户做了什么、这次没查成，停下来。")
     elif not loose and v["verdict"] in (DONE, None):
         out.append("把这段话照原样说给用户，不要加没查过的。")
