@@ -7,6 +7,7 @@
   draft(text)     写明是存草稿、以后再填的。
   acts(text)      字里有动作（退订、撤销申请、Log out）。只用来多问：真链接不按、直接去它的地址，字里有动作的先问；标签页、展开也是。
                   讲一件事的名词不算：“提交记录”“退票规则”“Cancellation policy”“How to cancel”。
+  moves(url)      打开这个网址就把一件事做了（/order/3/cancel、?action=del、/tijiao、/buy/3、/activate?token=…）；decoded(url) 解开的网址，给他看的。
   final(heads, words) 网页写着按下去就是交、就算同意、会扣钱的那一句（「点击继续即表示提交」「By continuing you agree」「核对并提交」）。
   midway(text)    网页写着第几步共几步、后面还有。
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 # ───────────── 动作 ─────────────
 
@@ -44,7 +46,6 @@ WIPE_EN = re.compile(r"\b(delete|remove|erase|unsubscribe|log ?(out|off)|signout
 ABOUT_EN = re.compile(r"^(how|what|when|why|where|who|about|guidance|guide|help(?! me| us)|information|can i|do i)\b"
                       r"|^(refund|transfer|claim|request|exchange|order|purchase|booking|deposit|charge|issue|report|rent|lease|call|vote|renew\w+|transaction|trade)s? "
                       r"(policy|policies|rules?|guidance|information|history|terms|conditions|help|faqs?|process|status|fees?|charges|options|times|records?|statistics|centre|center|prices?|cent\w+|management)$")
-PATH = re.compile(r"(?<![a-z])(log-?_?out|log-?_?off|sign-?_?out|delete|remove|cancel|unsubscribe|opt-?_?out|withdraw|revoke|terminate|deactivate|disconnect|unlink|confirm|submit|reset|approve|reject|accept|agree|void|discard|clear|pay|checkout|renew|redeem|release)(?![a-z])")
 MONEY = re.compile(r"\b(payments?|checkout|purchase|deposit|fees?|google|facebook|apple|microsoft|wechat|paypal|alipay)\b|支付|付款|缴|结算|下单|微信|支付宝")
 
 
@@ -54,7 +55,7 @@ def plain(text: str) -> str:
     return re.sub(r"^[^\w(]+|[^\w)]+$", "", s)
 
 
-def acts(text: str, path: str = "") -> bool:
+def acts(text: str) -> bool:
     s = plain(text)
     if ABOUT_EN.search(s):
         return False
@@ -62,7 +63,58 @@ def acts(text: str, path: str = "") -> bool:
         return not re.match(r"如何|怎么|怎样|为什么|什么|关于", s)
     if ABOUT_ZH.match(s):
         return False
-    return bool(ACT_ZH.search(s) or PATH.search(path.casefold()))
+    return bool(ACT_ZH.search(s))
+
+
+# ───────────── 网址里的动作 ─────────────
+
+# 写在哪儿都算动作的，拼音的也在这里
+DOES = (r"log(?:out|off)|sign(?:out|off)|quit|exit|leave|delete|del|rm|remove|destroy|erase|purge|wipe|trash|cancel|unsubscribe|opt(?:in|out)|withdraw|revoke|terminate|deactivate|disconnect|un(?:link|bind)|confirm|submit|reset|approve|reject|decline|accept|agree|void|discard|clear|pay|checkout|renew|redeem|release|ban|block"
+        r"|tijiao|queren|queding|shanchu|quxiao|zhifu|fukuan|jiaofei|fasong|xiadan|tuiding|tuipiao|tuikuan|zhuxiao|tuichu|chexiao|chehui|tongyi|jujue|zhuanzhang|tixian|chongzhi|jiebang|fangqi|qingkong|qiandao")
+DONE = re.compile(rf"(?:{DOES})(?:all|now|me|it|user|account|order|item|form|request|application|appointment|booking|reservation|subscription|ticket|payment|invite|invitation|cart|visit|confirm)?s?|(?:tijiao|queren|shanchu|quxiao|zhifu|fasong|tuiding|zhuxiao|chexiao)[a-z]+|[a-z]+(?:tijiao|queren|shanchu|quxiao|zhifu|fasong|tuiding|zhuxiao|chexiao)")
+# 单独一个多半是一张表的页面（/apply、/booking/create、/register）；带着编号、一长串字母数字的，是对着那一样东西做
+FORM = re.compile(r"(?:apply|register|signup|create|new|add|start|begin|open|enter|claim|request|edit|update|change|shenqing|zhuce|baoming|yuyue)(?:now)?")
+GIVE = re.compile(r"(?:buy|purchase|book|reserve|donate|transfer|send|share|publish|vote|like|(?:un)?follow|join|enroll?|subscribe|activate|enable|disable|verify|validate|mute|archive|restore|invite|rsvp|bid|rent|hire|gift|tip|extend|prolong|upgrade|downgrade|assign|import|launch|run|execute|trigger|complete|finish|end|stop|pause|resume|save|merge|refund|exchange|flag|reply|mark"
+                  r"|goumai|dinggou|goupiao|toupiao|huanqian|duihuan|lingqu)(?:now)?")
+HOW = re.compile(r"action|act|do|op|cmd|command|method|operation|func|event|task")                                                 # ?action=del：叫它做什么
+SHOW = re.compile(r"get|view|show|list|index|search|details?|info|read|display|home|browse|preview|page|print")                     # ?action=view：只是看
+MACHINE = re.compile(r"api|ajax|graphql|rpc|webhooks?|xhr")
+PLACE = re.compile(r"page|p|pg|step|section|part|tab|lang|locale|hl|lc|sort|utm\w*|gclid|fbclid|msclkid|ref|referrer|source|src|channel|spm|sid|session(?:id)?|jsessionid|phpsessid|csrf|nonce|v|ver|version|theme|q|query|keywords?|kw|wd|search")      # 问号后面这几样说的是第几页、哪种语言、从哪儿来，不是对着什么做
+READ = re.compile(r"(?:help|guidance|guides?|faqs?|about|polic(?:y|ies)|blog|news|docs|terms|legal|info(?:rmation)?|articles?|wiki)/")      # 讲一件事的地方：/help/cancel-a-booking
+DATED = re.compile(r"/(?:19|20)\d\d(?:/\d{1,2}){0,2}(?=/|$)")                                                                          # /blog/2027/03/12/…
+
+
+def code(x: str) -> bool:
+    """编号、一长串：3、room-12、A12B34C5、9f8a7c6b-…。tier-4-visa、visas-2027、step-2 不是。"""
+    if m := re.fullmatch(r"([a-z]*)[-_]?(\d+)", x, re.I):
+        return not (m[1] and (PLACE.fullmatch(m[1].lower()) or re.fullmatch(r"(?:19|20)\d\d", m[2])))
+    return any(len(p) > 4 and (p.isdigit() or re.search(r"\d", p) and re.search(r"[a-z]", p, re.I)) or len(p) > 23 and p.isalnum() for p in re.split(r"[-_~.]", x))
+
+
+def decoded(url: str) -> str:
+    """%E5%… 解到不再变；看不见的字、换行留着 % 的写法。"""
+    while (more := unquote(url)) != url:
+        url = more
+    return re.sub(r"[\x00-\x1f\x7f-\xa0\u00ad\u1680\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]", lambda m: quote(m[0]), url)
+
+
+def moves(url: str) -> bool:
+    """打开这个网址，是不是就把一件事做了（/order/3/cancel、/buy/3、?action=del、/tijiao、/api/…、/activate?token=…）。"""
+    u = urlsplit(decoded(url))
+    cut = lambda s: [w for w in re.split(r"[^a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", s).lower()) if w]                  # noqa: E731    cancelOrder 是两个词
+    read = READ.match(u.path.lower().lstrip("/").split("/")[0] + "/")
+    path = [re.sub(r"\.(?:php|aspx?|jsp|html?|do|action|cgi)$", "", x.split(";")[0]) for x in f"{DATED.sub('', u.path) if read else u.path}/{u.fragment}".split("/") if x.split(";")[0]]
+    asked = [(k, v) for k, v in parse_qsl(u.query.replace(";", "&"), keep_blank_values=True) if not PLACE.fullmatch(k.lower())]
+    says = [cut(x) for x in [*path, *(x for kv in asked for x in kv)]]
+    codes = [x for k, x in enumerate(path) if code(x) and not (k and PLACE.fullmatch(path[k - 1].lower()))] + [v for _, v in asked if code(v)]
+    if any(MACHINE.fullmatch(w) for ws in says for w in ws) or any(HOW.fullmatch(k.lower()) and not SHOW.fullmatch(v.lower()) for k, v in asked):
+        return True
+    if read and not codes and not asked:
+        return False
+    if any(DONE.fullmatch(w) for ws in says for w in [*ws, *map("".join, zip(ws, ws[1:]))]):
+        return True
+    heads = [w for ws in says if ws for w in {ws[0], ws[-1], "".join(ws)}]
+    return bool(codes and any(FORM.fullmatch(w) or GIVE.fullmatch(w) for w in heads) or asked and any(GIVE.fullmatch(w) for w in heads))
 
 
 # ───────────── 能改回的整句 ─────────────
@@ -149,7 +201,7 @@ HEAD = re.compile(r"(?:核对|确认|检查|审核|审阅|预览|复核|查看)[
                   r"|.{0,20}\b(?:final|last) (?:step|stage|page|check|review|confirmation|submission)\b.{0,20}|(?:(?:your|final|applicant|applicant's) )?(?:declarations?|statement of truth|terms and conditions|consent|undertaking|signature)(?: (?:and|&) (?:signature|consent|submission|declaration|submit|sign))?|(?:your )?signature|sign (?:the|your|this) .{0,20}")
 
 
-PREFIX = re.compile(r"(?:步骤\s*|第?\s*)[\d一二三四五六七八九十]+\s*(?:[步部]分?)?[.、:：)）\s]*|(?:step|section|part) \d+\W*")      # 标题前面的「3.」「第 5 步」
+PREFIX = re.compile(r"(?:步骤 ?|第? ?)[\d一二三四五六七八九十]+ ?(?:[步部]分?)?[.、:：)） ]*|(?:step|section|part) \d+\W*")      # 标题前面的「3.」「第 5 步」
 
 
 def onward(text: str) -> bool:

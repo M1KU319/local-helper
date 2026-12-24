@@ -83,12 +83,12 @@ const describe = sent(function (el) {
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;
   for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
-  const veiled = typed && (small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0);
+  const unseen = small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0, veiled = typed && unseen;
   return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
     hint: clean(a('placeholder')),
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: whole([...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
-    near: whole(clean(t.closest('tr,li,[role=row],[role=listitem]')?.innerText), 200), veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
+    near: whole(clean(t.closest('tr,li,[role=row],[role=listitem]')?.innerText), 200), veiled, unseen, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, href: link ? t.hostname : null, to: link ? t.href : null, blank: link && !/^(|_self|_top|_parent)$/i.test(t.target), summary: tag === 'summary' && a('onclick') === null && !t.onclick,
     sends: !!inside && sends, list: a('aria-haspopup') === 'listbox' && !sends, opens: a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', words: pressed ? words() : [], box: inside ? [...t.ownerDocument.forms].indexOf(inside) : -1, host: win.location.hostname };
@@ -158,7 +158,9 @@ function add(name, row) {
   if (end < had.length) fs.truncateSync(f, end);
   fs.appendFileSync(f, JSON.stringify(row) + '\n');
 }
+const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);      // 最后没有换行的一截是写到一半断了的
 const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
+const links = new Set(rows('links.jsonl').flatMap((r) => r.links));       // 这件事里看过的网页上看得见的链接，关卡照它认哪些网址不是模型自己拼的
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
 // 一行快照里的东西 → 关卡要看的样子
@@ -170,7 +172,7 @@ function item(role, name, d) {
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
   return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: role === 'radio' ? d.set : d.name, hint: d.hint, host: d.host, secret,
     value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
-    sig: JSON.stringify([d.type, d.name, d.host, d.form, d.to, d.group, d.label, d.own, ...(CLICK.includes(role) ? [d.text, d.near] : [])]), readonly: d.readonly, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: near ? d.href : null, to: near ? d.to : null, blank: d.blank, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words: d.words, box: d.box };
+    sig: JSON.stringify([d.type, d.name, d.host, d.form, d.to, d.group, d.label, d.own, ...(CLICK.includes(role) ? [d.text, d.near] : [])]), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: near ? d.href : null, to: near ? d.to : null, blank: d.blank, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words: d.words, box: d.box };
 }
 // 一格的键。同一页上名字都一样的，从第二个起加上第几个；单选的一组有 name 的照它分，没有的，同一个选项又来一遍就是下一组
 const plainKey = (i) => [state.page, i.host, i.group, i.label, i.name].join('|');
@@ -281,13 +283,14 @@ async function look(now) {
   });
   state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
   cells.forEach(remember);
+  const fresh = [...new Set(Object.values(state.items).filter((i) => i.to && !i.unseen).map((i) => i.to))].filter((u) => !links.has(u));
+  if (fresh.length) { add('links.jsonl', { page: state.url, links: fresh }); fresh.forEach((u) => links.add(u)); }
   save();
   return `网址：${state.url}\n标题：${state.title}\n${shown.join('\n')}`;
 }
 
 // ───────────── 关卡放行的那一次 ─────────────
 
-const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);      // 最后没有换行的一截是写到一半断了的
 
 // 关卡给这一次调用的那一行（gate.py 写的），用掉它。没有：钩子没跑；用过了：同一次放行又来一遍
 function passed(tool, { pass, ...args }) {

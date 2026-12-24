@@ -227,17 +227,11 @@ def test_a_phone_in_another_country_is_not_his(gate, value, want) -> None:  # no
         assert got == (want if (source == "f1") == ("7700" in value) else "deny"), source
 
 
-@pytest.mark.parametrize("where,want", [("/account/logout", "ask"), ("/orders/cancel?id=7", "ask"), ("/apply/2", "allow")])
-def test_opening_an_address_that_does_something(gate, where, want) -> None:  # noqa: F811
-    """网址里有动作的：直接打开和点那个链接一样，先问。他自己给的那个网址不问。"""
-    assert gate("open", {"url": f"https://{SITE}{where}"}, {}, SAID, FACTS)[0] == want
-    assert gate("open", {"url": f"https://{SITE}{where}"}, {}, f"{SAID} 打开 https://{SITE}{where}", FACTS)[0] == "allow"
-
-
 @pytest.mark.parametrize("path,want", [("/assist?name=周亦航&born=1990-03-08", "deny"), ("/assist/zhou-yihang", "deny"), ("/a?home=成都市武侯区长寿路17号", "deny"), ("/a#苏晚晴", "deny"), ("/a?note=芒果过敏", "deny"),
-                                       ("/apply/2", "allow"), ("/visas/standard-visitor?lang=zh", "allow"), ("/2027/03/12", "allow")])
+                                       ("/apply/step/2", "allow"), ("/visas/standard-visitor?lang=zh", "allow"), ("/2027/03/12", "allow")])
 def test_an_address_carries_nothing_of_his(gate, path, want) -> None:  # noqa: F811
-    assert gate("open", {"url": f"https://{SITE}{path}"}, {}, SAID, FACTS)[0] == want
+    url = f"https://{SITE}{path}"
+    assert gate("open", {"url": url}, {}, SAID, FACTS, links=[url] if want == "allow" else [])[0] == want
 
 
 def test_a_question_is_about_what_he_needs(gate, monkeypatch) -> None:  # noqa: F811
@@ -338,7 +332,7 @@ def test_the_gate_fetches_them_when_he_is_looked_up(tmp_path: Path) -> None:
     assert "蓝桉灯饰" in json.dumps(json.loads((tmp_path / "marks.json").read_text()), ensure_ascii=False)
     assert run.pre("fill", {"ref": "e1", "value": "蓝桉灯饰的同事推荐", "basis": "guess", "source": "没说"})[0] == "ask"
     assert run.pre("open", {"url": f"https://{SITE}/assist?at=蓝桉灯饰"})[0] == run.pre("open", {"url": f"https://{SITE}/assist/长寿路"})[0] == "deny"
-    assert run.pre("open", {"url": f"https://{SITE}/city/成都"})[0] == "allow"
+    assert run.pre("open", {"url": f"https://{SITE}/city/成都"})[0] == "ask"                    # 自己拼的，里面认不出他的事：问
 
 
 PAGE = """<!doctype html><meta charset=utf-8><body><h1>报名</h1>

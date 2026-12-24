@@ -599,8 +599,8 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None) -> tuple[str, str, dict]:
-        """loose：他后来在它干活时插进来的一句，停下来以后他说了「接着办」。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。typed：said 里他亲手打的那些，别的是贴进来的。"""
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None, links: list[str] = []) -> tuple[str, str, dict]:
+        """loose：他后来在它干活时插进来的一句，停下来以后他说了「接着办」。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。typed：said 里他亲手打的那些，别的是贴进来的。links：看过的网页上的链接。"""
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said if typed is None else typed})
@@ -610,6 +610,8 @@ def gate(tmp_path: Path, monkeypatch):
             gate.add("said.jsonl", {"t_ms": 2, "turn": 0, "text": loose, "typed": "", "loose": True})
             gate.add("said.jsonl", {"t_ms": 3, "turn": 2, "text": "接着办", "typed": "接着办"})
         (tmp_path / "sent.json").unlink(missing_ok=True)
+        if links:
+            gate.add("links.jsonl", {"page": f"https://{SITE}/", "links": links})
         gate.add("facts.jsonl", {k: {"line": v, "section": None, "created_ms": DAY, "changed_ms": DAY} if isinstance(v, str) else {"line": v[0], "section": v[1], "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         if not (tmp_path / "marks.json").exists():
             (tmp_path / "marks.json").write_text(json.dumps({"单位名": [], "住址": []}))
@@ -665,7 +667,7 @@ def test_every_button_in_a_form(gate, text: str, form: str | None, held: bool) -
 
 
 def test_where_a_link_goes_counts_too(gate) -> None:
-    for path, want in (("/apply/2", "allow"), ("/account/logout", "ask"), ("/orders/cancel?id=1", "ask"), ("/help/cancellation", "allow")):
+    for path, want in (("/apply", "allow"), ("/apply/2", "ask"), ("/account/logout", "ask"), ("/orders/cancel?id=1", "ask"), ("/help/cancellation", "allow")):
         assert gate("click", {"ref": "e1"}, {"role": "link", "type": "a", "href": SITE, "path": path, "text": "点这里", "label": "点这里"}, HE_SAID, HIS)[0] == want, path
 
 
@@ -797,9 +799,9 @@ def test_the_site_he_nodded_at_can_be_taken_back(run: Run) -> None:
     """点过头的网站，他后来说别去了：再去要再问。"""
     assert run.pre("open", {"url": "https://ads.example.net/"})[0] == "ask"
     run.post("open", run.given, f"t{run.n}", "网址：https://ads.example.net/")
-    assert run.pre("open", {"url": "https://ads.example.net/a"})[0] == "allow"
+    assert run.pre("open", {"url": "https://ads.example.net/"})[0] == "allow"
     run.hook("UserPromptSubmit", prompt="别去 ads.example.net 了", submitted_prompt="别去 ads.example.net 了", prompt_id="s########2")
-    say, why = run.pre("open", {"url": "https://ads.example.net/b"})
+    say, why = run.pre("open", {"url": "https://ads.example.net/"})
     assert say == "ask" and "没点过名" in why
 
 
@@ -1439,7 +1441,7 @@ def test_what_is_known_waits_for_its_marks(run: Run) -> None:
         say, why = run.pre(tool, args)
         assert say == "deny" and "about_me" in why, (tool, say, why)
     run.facts()
-    assert run.pre("fill", nick)[0] == run.pre("open", page)[0] == "allow"
+    assert run.pre("fill", nick)[0] == "allow" and run.pre("open", page)[0] == "ask"
 
 
 def test_a_fill_he_stopped_half_way(run: Run) -> None:

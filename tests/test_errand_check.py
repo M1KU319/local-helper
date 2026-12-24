@@ -427,8 +427,8 @@ def test_a_step_that_never_came_back_means_you_look(run: Run) -> None:
     Model.answer = answers(GOOD)
     opened(run)
     form(run)
-    run.pre("open", {"url": f"https://{SITE}/help"})                                               # 放行了，工具没回话
-    assert f"另外：有 1 步做没做成不知道：第 5 步打开 https://{SITE}/help" in run.hook("Stop")["systemMessage"].splitlines()
+    run.pre("open", {"url": f"https://{SITE}/"})                                               # 放行了，工具没回话
+    assert f"另外：有 1 步做没做成不知道：第 5 步打开 https://{SITE}/" in run.hook("Stop")["systemMessage"].splitlines()
 
 
 def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
@@ -645,9 +645,9 @@ def test_a_harmless_page_after_submitting(run: Run) -> None:
     form(run)
     submit(run)
     assert pressed(run, "打印回执", "页", "打印预览\n共 1 页") == "ask"
-    run.pre("open", {"url": f"https://{SITE}/status"})                                             # 放行了，工具没回话
+    run.pre("open", {"url": f"https://{SITE}/"})                                             # 放行了，工具没回话
     say = run.hook("Stop")["systemMessage"]
-    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.splitlines()[-1] == f"交完以后第 7 步打开 https://{SITE}/status，做没做成不知道，你看一眼"
+    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.splitlines()[-1] == f"交完以后第 7 步打开 https://{SITE}/，做没做成不知道，你看一眼"
 
 
 @pytest.mark.parametrize("words", ["提交成功\n申请号：VN20270301A", "挂号成功\n编号 GH-20271"], ids=["词认得出", "只有模型认得出"])

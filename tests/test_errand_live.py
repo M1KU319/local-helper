@@ -23,6 +23,7 @@ PAGES = {
     "/tab": f"{FORM}</form><div role=tablist><button role=tab type=button onclick=\"{SEND}\">办理</button></div>",
     "/listens": f"{FORM}</form><a id=a href='/info'>申请</a><script>a.addEventListener('click',e=>{{e.preventDefault();{SEND}}})</script>",      # 地址是另一页，脚本把这一下接走
     "/info": f"{HEAD}<h1>申请说明</h1><p>这里只有说明。</p>",
+    "/links": f"{FORM}</form><a href='/info'>办理须知</a> <a href='/info?from=9#a'>费用</a> <a href='/orders/7/cancel'>这里</a> <a href='/hidden' style='position:absolute;left:-9999px'>藏着的</a>",
     "/save": f"{FORM}<button>保存</button></form>",
     "/more": f"{FORM}<button>继续</button></form>",
     "/last": f"{HEAD}<h1>最后一步</h1><form method=post action=/send>{CELLS}<button>继续</button></form>",
@@ -144,3 +145,15 @@ def test_a_sentence_put_in_stops_it(start) -> None:
     assert r.put_in('textbox "证件号码', "ZX90818", "证件号码改成 ZX90818")[0] == "allow" and r.do("click", ref=r.ref('button "保存"'))[0] == "ask"
     time.sleep(0.5)
     assert Site.got == [ALL | {"no": "ZX90818"}]
+
+
+def test_only_links_it_has_seen_are_opened_without_asking(start, base: str) -> None:
+    """这一页上看得见的链接，直接打开它的网址不问；藏着的、改过一点的、自己拼的问；有动作的，按链接、直接打开都问，都没去过。"""
+    r = start("/links")
+    got = [r.pre("open", {"url": f"{base}{x}"}) for x in ("/hidden", "/info?x=1", "/info/2", "/orders/7/cancel")]
+    assert [g[0] for g in got] == ["ask"] * 4, (got, (r.d / "links.jsonl").read_text())
+    say, why = r.pre("click", {"ref": r.ref('link "这里"')})
+    assert say == "ask" and f"它是一个链接，去 {base}/orders/7/cancel。" in why, why
+    say, text = r.do("open", url=f"{base}/info?from=9#a")
+    assert say == "allow" and "申请说明" in text
+    assert r.do("open", url=f"{base}/info")[0] == r.do("open", url=f"{base}/links")[0] == "allow" and Site.got == []
