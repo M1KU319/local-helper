@@ -103,13 +103,28 @@ THIS_WEEK = re.compile("(?:周|星期|礼拜)[一二三四五六日天末]")
 LATE = timedelta(hours=4)          # 「昨天晚上」算到第二天凌晨 4 点
 SINCE = re.compile("[以之]后|以来|起|开始|到现在|至今")
 UNTIL = re.compile("[以之]?前")
+OF = re.compile("的(?!时候|时|话|那)")                                             # 「三点的会」「5 号的机票」
+HALF = re.compile("这?个?时候|这时|假期?|长假|期间|前后|左右|附近")                   # 「去年这个时候」「国庆假期」：只认出前半截
+VAGUE = re.compile(r"前[一二两三几\d]+[天周]$")                                    # 「前两天」：JioNLP 给的是别的几天
+EVERY = re.compile("每[次周天个逢]|一般|通常|平时")
+NUMBERED = re.compile(r"\d{1,2}[号日]|(?:\d{1,2}|[一二两三四五六七八九十]{1,3})(?:点.{0,3}|:\d\d)")     # 光是「2 号」「三点」「8 点半」
+ASKS = re.compile("$|[,。.?!、:;的我你他她它咱有要去在和跟做干看忙见聊买吃写还都又呢吗]|交(?!换)|几点|什么|哪|谁|那天|当天")  # 后面是这些才是在问那时候
+MEETS = re.compile("例会|组会|早会|晚会|会议|会(?![有不要去来])|.{0,3}课")
+CLOCK = re.compile(r"(?:\d|[一二两三四五六七八九十])(?:点|:\d\d)")
+PART = re.compile("早|晨|上午|中午|正午|下午|午后|傍晚|晚|夜|凌晨")
+IN_24 = re.compile(r"(?<!\d)(?:0\d|1[3-9]|2\d)(?=点|:)|十[三四五六七八九]点|二十[一二三四]?点")        # 「08:30」「15 点」：写的是 24 小时的
+HALF_DAY = timedelta(hours=12)
 
 
-def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, datetime, str] | None:
-    """他问的话里说的那段时间（「昨天晚上」「上周三下午」「上个周末」「12 月 6 号」「下周三」）→ 起、止、他的说法。
-    话里没说、说了不止一段、只说了一段时长（「这两周」）、「上周五以前」：None。JioNLP 认，这里补几处：晚上算到第二天
+def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, datetime, str, tuple[datetime, datetime] | None] | None:
+    """他问的话里说的那段时间（「昨天晚上」「上周三下午」「上个周末」「12 月 6 号」「下周三」）→ 起、止、他的说法、中间不算的一段。
+    话里没说、说了不止一段、只说了一段时长（「这两周」）、「上周五以前」、只认出半截（「去年这个时候」「国庆假期」）、说的是一样东西
+    （「2 号楼」「三点的会」「周一的例会」）：None，照模型定的查。JioNLP 认，这里补几处：晚上算到第二天
     凌晨 4 点；「最近三天」从那天零点算起；周末是星期六、日两天（它只给星期日）；「上周五以后」到现在为止；光说「周五」「周末」它给还没到的那个，past（定查什么
-    的模型说问的是过去）时挪到上一个；「1 月 8 号」没说哪年，它给今年的：离现在 9 个月以上了，是明年的（问的是那天做了什么，还是今年的）。止可以在现在以后（「这周」「下周三」）。"""
+    的模型说问的是过去）时挪到上一个；「1 月 8 号」没说哪年，它给今年的：离现在 9 个月以上了，是明年的（问的是那天做了什么，还是今年的）。止可以在现在以后（「这周」「下周三」）。
+    钟点没说上午下午的（「昨天三点」）说不准是哪个：起是上午那段的开始，止是下午那段的结束，中间不算的一段是两段之间；没说哪天的是今天的两个，
+    都还没到而问的是过去的是昨天的，都过了而问的是以后的是明天的。
+    now 带着他那里的时区（ZoneInfo）：起止按那一天那里的钟换算，夏天的一天冬天问也是那天的零点到零点。"""
     q = flat(question)
     for a, b in ASKED.items():
         q = q.replace(a, b)
@@ -119,7 +134,9 @@ def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, date
         return None
     said, (start, end) = found[0]["text"], found[0]["detail"]["time"]
     rest = q[found[0]["offset"][1]:]
-    if UNTIL.match(rest):
+    if UNTIL.match(rest) or OF.match(rest) or HALF.match(rest) or VAGUE.search(said) or EVERY.search(q):
+        return None
+    if NUMBERED.fullmatch(said) and not ASKS.match(rest) and not SINCE.match(rest) or THIS_WEEK.match(said) and MEETS.match(rest):
         return None
     if start in (None, "inf", "-inf") or end in (None, "inf", "-inf"):
         return None
@@ -134,11 +151,21 @@ def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, date
         b += LATE
     if b < base - timedelta(days=270) and "年" not in said and not (past and re.search("了|过|在[干做看忙]", question)):
         a, b = a + relativedelta(years=1), b + relativedelta(years=1)
+    either = CLOCK.search(said) and not PART.search(said) and not IN_24.search(said) and 1 <= a.hour <= 12
+    if either and (b == base or b - a >= HALF_DAY or SINCE.search(said) or UNTIL.search(said) or SINCE.match(rest)):       # 「8 点以后」：说不准从哪个 8 点起
+        return None
     if a < base and (m := SINCE.match(rest)):
         said, b = said + m[0], base
     if b == base and b - a >= timedelta(days=1):         # 「最近三天」它从三天前的这个钟点算起：从那天零点算
         a = a.replace(hour=0, minute=0, second=0)
-    return a.replace(tzinfo=now.tzinfo), b.replace(tzinfo=now.tzinfo), said
+    gap = None
+    if either:
+        if not re.search("天|号|日|周|星期|礼拜|月|年|节|旦", said):
+            day = timedelta(days=-1 if past and a > base else 1 if not past and b + HALF_DAY <= base else 0)
+            a, b = a + day, b + day
+        gap, b = (b, a + HALF_DAY), b + HALF_DAY
+    a, b, *gap = (x.replace(tzinfo=now.tzinfo) for x in (a, b, *(gap or ())))
+    return a, b, said, tuple(gap) or None
 
 
 def days_ahead(a: datetime | None, b: datetime | None, now: datetime, most: int) -> list[date]:
