@@ -212,8 +212,7 @@ struct ClientTests {
 
     /// 照 tests/vectors/memos-python.json 取文字（接口 3.8）：信封里的 method、path、正文和例子一字不差；回答解出来的每一项都对。
     /// 例子里会变的值写成了占位（`<transcribed_ms>`），换成一个编的数再解。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "memos-python.json").path)))
-    func memosVector() async throws {
+    @Test func memosVector() async throws {
         let c = try await paired()
         let text = try String(contentsOf: vectorsDirectory.appending(path: "memos-python.json"), encoding: .utf8)
             .replacingOccurrences(of: "\"<transcribed_ms>\"", with: "1799748065000")
@@ -240,8 +239,7 @@ struct ClientTests {
     }
 
     /// 照 tests/vectors/upload-python.json 一步一步发：信封里的 method、path、正文和例子里的一样，回答解出来也一样。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vectorsDirectory.appending(path: "upload-python.json").path)))
-    func uploadVector() async throws {
+    @Test func uploadVector() async throws {
         let c = try await paired()
         let v = try JSONSerialization.jsonObject(with: Data(contentsOf: vectorsDirectory.appending(path: "upload-python.json")))
             as! [String: Any]

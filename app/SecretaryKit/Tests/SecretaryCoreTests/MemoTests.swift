@@ -28,8 +28,7 @@ struct MemoTests {
         return try JSONDecoder().decode([SyncItem].self, from: JSONSerialization.data(withJSONObject: v[key]!))
     }
 
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vector.path)))
-    func syncItemsCarryTheMemo() throws {
+    @Test func syncItemsCarryTheMemo() throws {
         let items = try items("sync_items")
         guard case .message(_, let m) = items[0], case .reminder(_, let heard) = items[1], case .reminder(_, let inferred) = items[2]
         else { Issue.record("\(items)"); return }
@@ -45,8 +44,7 @@ struct MemoTests {
     }
 
     /// 删除通知：五个数组，`memos` 里是这条备忘；从它来的消息和提醒在本机删掉。
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: vector.path)))
-    func erasedNoticeListsTheMemo() throws {
+    @Test func erasedNoticeListsTheMemo() throws {
         var cache = Cache()
         for item in try items("sync_items") { cache.apply(item) }
         #expect(cache.reminders.count == 2 && cache.messages.values.joined().count == 1)
