@@ -600,8 +600,8 @@ def decisions_demo() -> None:
     made(reminder("给周明回电话", "明天", "asked"))                           # 没说几点：补上午 9:00
     made(reminder("去看牙，带上次拍的片子", "后天下午三点", "heard", memo=memo))  # 备忘里没说“提醒我”
     made(reminder("面试怎么样了", "明天上午", "inferred"))                    # 秘书自己记下的跟进
-    recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”"}, conversation_id=INBOX, tz=tz,
-                                  model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
+    recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”", "gone": False, "doubt": False}, conversation_id=INBOX,
+                                  tz=tz, model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
     first = datetime.fromtimestamp((memo["t_ms"] + 3500) / 1000, when.zone(tz)) + timedelta(hours=1)   # 备忘里说的第一次，看到的时候已经过了
     w = when.repeating("每天", f"{first:%H:%M}", None, first - timedelta(hours=1))
     first, w.due = w.due, when.next_time(w.repeat, tz, now)
