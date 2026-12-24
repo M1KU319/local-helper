@@ -160,7 +160,8 @@ class VoiceWorker:
         """读词典。读不了（没有这个文件、有认不出的行）：None，照常转、不带名字；原因写进 state.dictionary_error，
         日志里一行（原因里只有文件和第几行，没有词典的内容）。读得了：state.dictionary_error 清掉。"""
         try:
-            names, error = homophones.load(self.ctx.dictionary), None
+            with self.pool.connection() as conn:
+                names, error = homophones.load(conn, self.ctx.dictionary), None
         except (OSError, DictionaryError) as e:
             names, error = None, f"{type(e).__name__}: {e}"
         if error != self.dictionary_error:

@@ -72,7 +72,7 @@ class Answered(Exception):
 def check(ans: dict) -> str | None:
     h = ans.get("habit")
     if not (h is None or isinstance(h, str)):
-        raise BadAnswer(f"归纳习惯的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("归纳习惯的回答不对", json.dumps(ans, ensure_ascii=False))
     h = (h or "").strip().strip("「」“”\"")
     return h[:MAX_LINE] or None
 
@@ -90,7 +90,7 @@ def _decision(conn, did: str | None) -> dict | None:
         return None
     r = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NULL"
                      " ORDER BY seq DESC LIMIT 1", (SOURCE, DECISION, did)).fetchone()
-    return r and r["payload"]
+    return r and decisions.over(conn, [r["payload"]])[0]
 
 
 def did(c: dict) -> str:

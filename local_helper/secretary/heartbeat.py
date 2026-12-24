@@ -213,7 +213,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         app.model_ok()
         tell, msg, alert = ans.get("tell"), ans.get("message"), ans.get("alert")
         if not (isinstance(tell, bool) and isinstance(msg, str) and isinstance(alert, str) and (not tell or msg.strip())):
-            raise BadAnswer(f"看清单的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+            raise BadAnswer("看清单的回答不对", json.dumps(ans, ensure_ascii=False))
         rec["tell"] = tell
         if tell:
             rec["message_id"] = str(uuid.uuid4())

@@ -20,8 +20,10 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from psycopg import Connection
 from pypinyin import Style, pinyin
 
+from . import dictionary
 from .pseudonym import Dictionary, key
 
 RULES = "same-sound-v2"    # 规矩改了就改这个：转写表里的名字跟着重算（voice.py）
@@ -73,7 +75,9 @@ class Names:
         start, end}。"""
         if self._exact is None:
             return []
-        exact = [m.span() for m in self._exact.finditer(text)]
+        exact, taken = bytearray(len(text)), bytearray(len(text))        # 每个字：就是名字的一部分；已经归了一处
+        for m in self._exact.finditer(text):
+            exact[m.start():m.end()] = b"\1" * len(m[0])
         common = common_words()
         hits = []
         for run in HAN.finditer(text):
@@ -83,17 +87,18 @@ class Names:
                 for v, forms in self._by_first.get(base, ()):
                     w = s[i:i + len(v)]
                     a, b = run.start() + i, run.start() + i + len(v)
-                    if (len(w) < len(v) or w == v or w in common or any(a < y and x < b for x, y in exact)
+                    if (len(w) < len(v) or w == v or w in common or any(exact[a:b])
                             or not all(_same(heard[i + k], forms[k], len(v) == 2) for k in range(len(v)))
                             or (len(v) == 2 and (text[max(a - 1, 0):a + 1] in common or text[b - 1:b + 1] in common))):
                         continue
                     hits.append({"heard": w, "name": v, **({"real": self._real[v]} if self._real[v] != v else {}),
                                  "start": a, "end": b})
-        taken: list[dict] = []
+        kept: list[dict] = []
         for h in sorted(hits, key=lambda h: (h["start"] - h["end"], h["start"])):
-            if all(h["end"] <= t["start"] or h["start"] >= t["end"] for t in taken):
-                taken.append(h)
-        return sorted(taken, key=lambda h: h["start"])
+            if not any(taken[h["start"]:h["end"]]):
+                taken[h["start"]:h["end"]] = b"\1" * (h["end"] - h["start"])
+                kept.append(h)
+        return sorted(kept, key=lambda h: h["start"])
 
     def pairs(self, text: str) -> list[dict]:
         """find 的结果，同一对（原文的写法、词典的写法）只留一次，按第一次出现的先后；不带位置。"""
@@ -108,6 +113,6 @@ def _same(heard: tuple[str, int], forms: tuple[tuple[str, int], ...], tone: bool
     return any(b == base and (not tone or n == t or n == 0 or t == 0) for b, n in forms)
 
 
-def load(path: Path) -> Names:
-    """读词典（pseudonym.Dictionary.load：没有这个文件、有认不出的行都直接报错，和秘书网关一样）。"""
-    return Names(Dictionary.load(path))
+def load(conn: Connection, path: Path) -> Names:
+    """要认的名字：和要换代号发出去时用的是同一本词典（dictionary.load：文件里的，加上总账里判过的；读不了报错）。"""
+    return Names(dictionary.load(conn, path))

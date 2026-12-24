@@ -112,7 +112,7 @@ def push_test(pool, s: Settings, *, wait: float = 20.0, out=sys.stdout) -> int:
 
 
 def parse_in(text: str) -> timedelta:
-    m = re.fullmatch(r"([0-9]+)([smhd])", text)
+    m = re.fullmatch(r"([0-9]{1,6})([smhd])", text)
     if not m:
         raise ValueError("--in 写成 90s、10m、2h、1d")
     unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m[2]]

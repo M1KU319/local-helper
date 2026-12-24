@@ -49,12 +49,20 @@ from collectors.drain import Mark, Moved, NotNow, drain, said, tell
 from local_helper import video
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
 from local_helper.config import Settings
+from local_helper.secretary import own_window
 
 log = logging.getLogger("collectors.screenpipe")
 SOURCE = "mac:screen"
 # 秘书办事的考卷、测试用的窗口（tests/errand_webview）叫这个名字：里面全是编的，不是他的事。Screenpipe 照样会录到，
 # 所以这里把它的帧、元素、事件、解析、图都丢掉，不进总账，书签照走。装 Screenpipe 时也让它别录（docs/mac.md 第 7 步）。
 TEST_APP = "local-helper-test"
+
+
+def dropped(app: str | None, window: str | None) -> bool:
+    """这个窗口的不搬：测试窗口；秘书自己的窗口（秘书 App、./do 的终端，secretary.own_window），总账里已经有原话。"""
+    return app == TEST_APP or own_window(app, window)
+
+
 CHUNK = 20          # 一批最多几帧、几次解析
 VIDEOS = 5          # 一批最多几个 MP4 段（一段最多 100 帧，约 5 MB）
 ROWS = 200          # 一批最多几行（界面事件、解析出的条目、显示器排布）
@@ -215,7 +223,7 @@ def context_text(sp: httpx.Client, frame_id: int) -> str | None:
 
 
 def build_frames(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
-    return {r["id"]: ([], {}) if r["app_name"] == TEST_APP else
+    return {r["id"]: ([], {}) if dropped(r["app_name"], r["window_name"]) else
             ([frame_record(r, context_text(sp, r["id"]), image_size(sp, r))], {}) for r in rows}
 
 
@@ -229,7 +237,7 @@ def build_jpegs(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
     采集时间比第一版晚 JPEG_AFTER，所以它总是当前版；这个数改了，从头再搬会多出一版。"""
     out: dict[int, Moved] = {}
     for row in rows:
-        if row["app_name"] == TEST_APP or not row["snapshot_path"]:      # 再试的时候已经压进 MP4 了：图随那一段进来
+        if dropped(row["app_name"], row["window_name"]) or not row["snapshot_path"]:      # 再试的时候已经压进 MP4 了：图随那一段进来
             out[row["id"]] = [], {}
             continue
         if (jpeg := media(sp, f"/frames/{row['id']}")) is None:
@@ -257,21 +265,21 @@ def videos(sp: httpx.Client, where: str) -> list[dict]:
 
 
 def build_videos(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
-    """一段 → 一条 screen.video，frames 是段里的帧（按在 MP4 里的位置）。测试窗口的那几帧换成黑帧。"""
+    """一段 → 一条 screen.video，frames 是段里的帧（按在 MP4 里的位置）。不搬的窗口（dropped）的那几帧换成黑帧。"""
     out: dict[int, Moved] = {}
     for chunk in rows:
-        inside = sorted(all_rows(sp, "SELECT id, timestamp, device_name, app_name, offset_index FROM frames"
+        inside = sorted(all_rows(sp, "SELECT id, timestamp, device_name, app_name, window_name, offset_index FROM frames"
                                      f" WHERE video_chunk_id = {int(chunk['id'])} AND {{after}}"),
                         key=lambda f: (f["offset_index"], f["id"]))
-        tests = {f["offset_index"] for f in inside if f["app_name"] == TEST_APP}
-        his = [f for f in inside if f["app_name"] != TEST_APP]
+        black = {f["offset_index"] for f in inside if dropped(f["app_name"], f["window_name"])}
+        his = [f for f in inside if not dropped(f["app_name"], f["window_name"])]
         if not his:
             out[chunk["id"]] = [], {}
             continue
         if (mp4 := media(sp, f"/frames/preview-media/{chunk['id']}")) is None:
             out[chunk["id"]] = None
             continue
-        rec, blobs = video_record(chunk, his, video.black_frames(mp4, tests) if tests else mp4)
+        rec, blobs = video_record(chunk, his, video.black_frames(mp4, black) if black else mp4)
         out[chunk["id"]] = [rec], blobs
     return out
 
@@ -294,7 +302,7 @@ def video_record(chunk: dict, frames: list[dict], mp4: bytes) -> tuple[dict, dic
 # ───────────── 界面元素（每帧一条） ─────────────
 
 def element_frames(sp: httpx.Client, where: str) -> list[dict]:
-    return raw_sql(sp, "SELECT id, timestamp, device_name, app_name, elements_ref_frame_id, semantic_run_id, focused,"
+    return raw_sql(sp, "SELECT id, timestamp, device_name, app_name, window_name, elements_ref_frame_id, semantic_run_id, focused,"
                        f" document_path FROM frames WHERE {where} ORDER BY id LIMIT {CHUNK}")
 
 
@@ -319,7 +327,7 @@ def build_elements(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
     """元素是 Screenpipe elements 表的行，原样，按编号。"""
     out: dict[int, Moved] = {}
     for row in rows:
-        if row["app_name"] == TEST_APP:
+        if dropped(row["app_name"], row["window_name"]):
             out[row["id"]] = [], {}
             continue
         owner = int(row["elements_ref_frame_id"] or row["id"])
@@ -332,7 +340,7 @@ def build_elements(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
 
 def ui_events(sp: httpx.Client, where: str) -> list[dict]:
     return raw_sql(sp, "SELECT e.*, f.device_name AS frame_device_name, f.timestamp AS frame_timestamp,"
-                       " f.app_name AS frame_app_name FROM ui_events e LEFT JOIN frames f ON f.id = e.frame_id"
+                       " f.app_name AS frame_app_name, f.window_name AS frame_window_name FROM ui_events e LEFT JOIN frames f ON f.id = e.frame_id"
                        f" WHERE e.{where} ORDER BY e.id LIMIT {ROWS}")
 
 
@@ -343,24 +351,28 @@ def ui_event_id(row: dict) -> str:
 
 def ui_event_record(row: dict) -> dict:
     """一个界面事件 → 一条 screen.ui_event。payload 是 ui_events 表的一行，原样；另加 frame_ext_id（对上的那一帧）。"""
-    row = {k: v for k, v in row.items() if k != "frame_app_name"}
+    row = {k: v for k, v in row.items() if k not in ("frame_app_name", "frame_window_name")}
     device, frame_ts = row.pop("frame_device_name"), row.pop("frame_timestamp")
     return record("screen.ui_event", ui_event_id(row), row["timestamp"],
                   {**row, "frame_ext_id": f"{device}-{ms(frame_ts)}" if frame_ts else None})
 
 
-def event_app(sp: httpx.Client, row: dict) -> str | None:
-    """事件是哪个 App 的：它自己写的；没写，它对上的那一帧的；也没有，它以前一分钟内最近的那一帧的。"""
-    if app := row["app_name"] or row["frame_app_name"]:
-        return app
-    at = f"julianday('{datetime.fromisoformat(row['timestamp']).isoformat()}')"
-    near = raw_sql(sp, f"SELECT app_name FROM frames WHERE julianday(timestamp) BETWEEN {at} - 1.0 / 1440 AND {at}"
-                       " ORDER BY julianday(timestamp) DESC, id DESC LIMIT 1")
-    return near[0]["app_name"] if near else None
+def event_dropped(sp: httpx.Client, row: dict) -> bool:
+    """事件是不是不搬的窗口的（dropped）。App、窗口标题：它自己写的；没写，它对上的那一帧的；也没有，它以前一分钟内最近的那一帧的
+    （App 写了、标题没写的，那一帧要是同一个 App 的）。"""
+    app, window = row["app_name"] or row["frame_app_name"], row["window_title"] or (
+        row["frame_window_name"] if row["app_name"] in (None, "", row["frame_app_name"]) else None)
+    if not app or not window:
+        at = f"julianday('{datetime.fromisoformat(row['timestamp']).isoformat()}')"
+        near = raw_sql(sp, f"SELECT app_name, window_name FROM frames WHERE julianday(timestamp) BETWEEN {at} - 1.0 / 1440 AND {at}"
+                           " ORDER BY julianday(timestamp) DESC, id DESC LIMIT 1")
+        if near and app in (None, "", near[0]["app_name"]):
+            app, window = near[0]["app_name"], window or near[0]["window_name"]
+    return dropped(app, window)
 
 
 def build_ui_events(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
-    return {r["id"]: ([] if event_app(sp, r) == TEST_APP else [ui_event_record(r)], {}) for r in rows}
+    return {r["id"]: ([] if event_dropped(sp, r) else [ui_event_record(r)], {}) for r in rows}
 
 
 # ───────────── 解析出的对话、文档（semantic） ─────────────
@@ -370,7 +382,7 @@ def first_frames(sp: httpx.Client, run_ids: str) -> dict[int, dict]:
     if not run_ids:
         return {}
     return {f["semantic_run_id"]: f for f in raw_sql(
-        sp, "SELECT id, timestamp, device_name, app_name, semantic_run_id FROM frames WHERE id IN"
+        sp, "SELECT id, timestamp, device_name, app_name, window_name, semantic_run_id FROM frames WHERE id IN"
             f" (SELECT min(id) FROM frames WHERE semantic_run_id IN ({run_ids}) GROUP BY semantic_run_id) LIMIT {PAGE}")}
 
 
@@ -378,9 +390,10 @@ def frame_link(f: dict | None) -> dict:
     return {"screenpipe_frame_id": f and f["id"], "frame_ext_id": f and frame_ext_id(f), "app": f and f["app_name"]}
 
 
-def is_test_run(run: dict, app: str | None) -> bool:
-    """这次解析是测试窗口的：它最早对上的那一帧的 App（app）是；或者它自己写着的 App、程序文件是（那一帧可能已经不在了）。"""
-    return TEST_APP in (app, run.get("app_id"), os.path.basename(run.get("app_executable") or ""))
+def run_dropped(run: dict, f: dict | None) -> bool:
+    """这次解析是不是不搬的窗口的（dropped）：它最早对上的那一帧（f）是；或者它自己写着的 App、程序文件是（那一帧可能已经不在了）。"""
+    return bool(f) and dropped(f["app_name"], f["window_name"]) or any(
+        dropped(x, None) for x in (run.get("app_id"), os.path.basename(run.get("app_executable") or "")))
 
 
 def semantic_runs(sp: httpx.Client, where: str) -> list[dict]:
@@ -440,8 +453,8 @@ def build_runs(sp: httpx.Client, runs: list[dict]) -> dict[int, Moved]:
     items, first = items_of(sp, ids(runs)), first_frames(sp, ids(runs))
     out: dict[int, Moved] = {}
     for r in runs:
-        link = frame_link(first.get(r["id"]))
-        out[r["id"]] = [] if is_test_run(r, link["app"]) else run_records(r, items.get(r["id"], []), link), {}
+        f = first.get(r["id"])
+        out[r["id"]] = [] if run_dropped(r, f) else run_records(r, items.get(r["id"], []), frame_link(f)), {}
     return out
 
 
@@ -476,10 +489,10 @@ def build_items(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
         metadata = json.loads(row.pop("metadata_json"))
         link = links.get(row["id"]) or dict.fromkeys(LINK_COLUMNS)
         actor = actors.get(row["id"], {})
-        frame = frame_link(first.get(link["run_id"]))
+        f = first.get(link["run_id"])
         payload = {**row, "metadata": metadata, **{k: link[k] for k in LINK_COLUMNS},
-                   "actor_id": actor.get("actor_id"), "actor_name": actor.get("actor_name"), **frame}
-        out[row["id"]] = [] if is_test_run(link, frame["app"]) else [
+                   "actor_id": actor.get("actor_id"), "actor_name": actor.get("actor_name"), **frame_link(f)}
+        out[row["id"]] = [] if run_dropped(link, f) else [
             record(f"screen.{row['kind']}", row["version_fingerprint"], row["created_at"], payload)], {}
     return out
 
@@ -677,7 +690,7 @@ def check(sp: httpx.Client, conn) -> list[dict]:
     """逐表对账：Screenpipe 库里每张搬的表，到了该搬的时候的行，总账里有没有对应的记录（当前版本）。
     返回每张表一项：screenpipe、ledger 是行数，missing 是缺的那些（Screenpipe 的编号，最多 20 个），missing_count 缺几个，
     pending 是还没到时候的行数（搬运器 30 秒一轮，留 1 分钟；界面元素、界面事件另等 2 分钟）。
-    测试窗口（TEST_APP）的不搬，也不算。conn：总账的数据库连接（行是字典）。"""
+    不搬的窗口（dropped）的不算。conn：总账的数据库连接（行是字典）。"""
     now = datetime.now(timezone.utc)
     due = now - timedelta(minutes=1)
 
@@ -715,13 +728,13 @@ def check(sp: httpx.Client, conn) -> list[dict]:
         return [r for r in rows if (kind if isinstance(kind, str) else kind(r), ext(r)) not in erased]
 
     out = []
-    every_frame = all_rows(sp, "SELECT id, timestamp, device_name, app_name, elements_ref_frame_id, video_chunk_id,"
+    every_frame = all_rows(sp, "SELECT id, timestamp, device_name, app_name, window_name, elements_ref_frame_id, video_chunk_id,"
                                " semantic_run_id FROM frames WHERE {after}")
-    frames = [f for f in every_frame if f["app_name"] != TEST_APP]
+    frames = [f for f in every_frame if not dropped(f["app_name"], f["window_name"])]
     by_id = {f["id"]: f for f in frames}
-    first = {}                              # 每次解析最早对上的那一帧的 App
+    first = {}                              # 每次解析最早对上的那一帧
     for f in every_frame:
-        first.setdefault(f["semantic_run_id"], f["app_name"])
+        first.setdefault(f["semantic_run_id"], f)
     got = ledger("screen.frame")
     out.append(line("frames", "screen.frame", kept(frames, "screen.frame", frame_ext_id),
                     lambda r: frame_ext_id(r) in got, at))
@@ -750,17 +763,18 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                     lambda c: chunk_id(c) in got, always,
                     note=f"没帧指向的段（压失败留下的，不搬）：{failed}" if failed else ""))
 
-    events = [e for e in all_rows(sp, "SELECT id, timestamp, event_type, app_name,"
-                                      " (SELECT f.app_name FROM frames f WHERE f.id = frame_id) AS frame_app_name"
-                                      " FROM ui_events WHERE {after}") if event_app(sp, e) != TEST_APP]
+    events = [e for e in all_rows(sp, "SELECT id, timestamp, event_type, app_name, window_title,"
+                                      " (SELECT f.app_name FROM frames f WHERE f.id = frame_id) AS frame_app_name,"
+                                      " (SELECT f.window_name FROM frames f WHERE f.id = frame_id) AS frame_window_name"
+                                      " FROM ui_events WHERE {after}") if not event_dropped(sp, e)]
     got = ledger("screen.ui_event")
     out.append(line("ui_events", "screen.ui_event", kept(events, "screen.ui_event", ui_event_id),
                     lambda r: ui_event_id(r) in got, settle))
 
     every_run = all_rows(sp, "SELECT id, lower(hex(input_fingerprint)) AS fp, created_at AS timestamp, app_id, app_executable"
                              " FROM semantic_runs WHERE {after}")
-    test_runs = {r["id"] for r in every_run if is_test_run(r, first.get(r["id"]))}
-    runs = {r["id"]: r for r in every_run if r["id"] not in test_runs}
+    out_of = {r["id"] for r in every_run if run_dropped(r, first.get(r["id"]))}
+    runs = {r["id"]: r for r in every_run if r["id"] not in out_of}
     got = ledger("screen.semantic_run")
     inside: dict[str, set] = {}             # 每次解析在总账里的条目，分成几条的合在一起数
     for p in got.values():
@@ -779,7 +793,7 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                                                " created_at AS timestamp FROM semantic_items WHERE {after}")}
     seen_in = {r["item_id"]: r["run_id"] for r in all_rows(
         sp, "SELECT item_id, min(run_id) AS run_id FROM semantic_run_items WHERE {after} GROUP BY item_id", key="item_id")}
-    his_items = [i for i in items.values() if seen_in.get(i["id"]) not in test_runs]
+    his_items = [i for i in items.values() if seen_in.get(i["id"]) not in out_of]
     got = ledger(*{f"screen.{i['kind']}" for i in items.values()})
 
     def item_kind(i):
@@ -789,7 +803,7 @@ def check(sp: httpx.Client, conn) -> list[dict]:
                     lambda r: r["v"] in got, at))
     every = [{**items[r["item_id"]], **r} for r in all_rows(
         sp, "SELECT item_id, actor_id FROM semantic_item_actors WHERE {after}", key="item_id") if r["item_id"] in items]
-    assigned = kept([r for r in every if seen_in.get(r["item_id"]) not in test_runs], item_kind, lambda r: r["v"])
+    assigned = kept([r for r in every if seen_in.get(r["item_id"]) not in out_of], item_kind, lambda r: r["v"])
     out.append(line("semantic_item_actors", "条目的 actor_id", assigned,
                     lambda r: got.get(r["v"], {}).get("actor_id") == r["actor_id"], at, key="item_id"))
     named = {(p.get("actor_id"), p.get("actor_name"), p.get("actor")) for p in got.values()}

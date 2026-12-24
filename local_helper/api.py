@@ -523,14 +523,15 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     def get_facts(q: str | None = None, values: bool = False, _c: Caller = Depends(need("read"))):
         read_back()
         with pool.connection() as conn:
-            return {"facts": [memory.local_obj(e) | ({"values": e["values"]} if values else {}) for e in memory.find_facts(conn, q)],
+            facts = memory.find_facts(conn, q)
+            return {"facts": [x | ({"values": e["values"]} if values else {}) for x, e in zip(memory.local_objs(conn, facts), facts)],
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/memory/habits")
     def get_habits(_c: Caller = Depends(need("read"))):
         read_back()
         with pool.connection() as conn:
-            return {"habits": [memory.local_obj(e) for e in memory.habits(conn)],
+            return {"habits": memory.local_objs(conn, memory.habits(conn)),
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/gateway/turns")

@@ -31,16 +31,29 @@ T = TypeVar("T")
 THINK_TOKENS = 8192         # 开思考时多给的 token：max_tokens 把思考也算在内
 
 
-class ModelUnavailable(Exception):
+class ModelError(Exception):
+    """问模型没问成。话里不抄模型答的、服务回的原文：里面可能有屏幕上的字、真名，写进错误列、状态、日志，彻底删除（erase.py）清不到。
+    原文在 answer 上，只给 scripts/ 里的评测看（shown）。看状态、加载、ping 的请求里没有他的内容，服务回的照写。"""
+
+    def __init__(self, what: str, answer: str | None = None):
+        super().__init__(what)
+        self.answer = answer
+
+    def shown(self) -> str:
+        """连着原文头上的一段：只给评测打印，话都是编的。"""
+        return f"{self}：{self.answer[:300]}" if self.answer else str(self)
+
+
+class ModelUnavailable(ModelError):
     """连不上、服务出错：后台活过一会儿再试。"""
 
 
-class BadAnswer(Exception):
+class BadAnswer(ModelError):
     """这一次的回答不能用（断在半截，或意思上不对）：记下来，跳过。"""
 
 
 class Rejected(BadAnswer):
-    """模型不收这一个请求（太长、格式不对）。多半是这一个请求的错，再问别的照样能答；服务换了参数、什么都不收，也是这个：拿 ping 分。"""
+    """模型不收这一个请求（太长、格式不对），或者说收了、回来的里面没有回答。多半是这一个请求的错，再问别的照样能答；服务换了参数、什么都不收，也是这个：拿 ping 分。"""
 
 
 class Vision:
@@ -88,6 +101,10 @@ class Vision:
         r = self._post(f"{self.url}/chat/completions", 300, json=self._body([{"type": "text", "text": "1"}], 1, schema(answer=STRING), "none"))
         if r.status_code != 200:
             raise ModelUnavailable(f"极小的请求返回 {r.status_code}：{r.text[:300]}")
+        try:
+            _said(r)
+        except Rejected as e:
+            raise ModelUnavailable(f"极小的请求也没问成：{e}", e.answer) from e
 
     def _body(self, content: list[dict], max_tokens: int, schema: dict, think: str) -> dict:
         return {"model": self.model, "messages": [{"role": "user", "content": content}],
@@ -101,8 +118,8 @@ class Vision:
         r = self._post(f"{self.url}/chat/completions", 300, abort, json=self._body(content, max_tokens, schema, think))
         took = time.monotonic() - t0
         _ok(r)
-        data = r.json()
-        return _parsed(data["choices"][0]["message"]["content"]), data.get("usage"), took
+        text, usage = _said(r)
+        return _parsed(text), usage, took
 
     def stream(self, content: list[dict], max_tokens: int, usage: dict, abort: Abort | None = None, *, schema: dict,
                think: str = "none") -> Iterator[dict]:
@@ -121,12 +138,13 @@ class Vision:
                         continue
                     try:
                         chunk = json.loads(line[6:])
-                    except ValueError as e:                      # 断在一行中间，或者中间坏了一块：少了字，不能当写完的
+                        piece = "" if "error" in chunk else "".join(c["delta"].get("content") or "" for c in chunk["choices"])
+                    except (ValueError, KeyError, TypeError, AttributeError) as e:       # 断在一行中间，或者中间坏了一块：少了字，不能当写完的
                         raise ModelUnavailable(f"模型 {self.url} 答到一半断了") from e
                     if "error" in chunk:
-                        raise ModelUnavailable(f"模型报错：{json.dumps(chunk['error'], ensure_ascii=False)[:300]}")
+                        raise ModelUnavailable("模型答到一半报错", json.dumps(chunk["error"], ensure_ascii=False))
                     usage.update(chunk.get("usage") or {})
-                    if piece := "".join(c["delta"].get("content") or "" for c in chunk["choices"]):
+                    if piece:
                         text += piece
                         if text.strip():                         # 开头可以先来几个空白
                             yield _parsed(text, lambda x: from_json(x, allow_partial="trailing-strings"))
@@ -142,19 +160,31 @@ def _ok(r: httpx.Response) -> None:
     别的 4xx 是这一个请求的错。"""
     if r.status_code != 200:
         down = r.status_code >= 500 or r.status_code in (401, 403, 404, 408, 409, 429)
-        raise (ModelUnavailable if down else Rejected)(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
+        raise (ModelUnavailable if down else Rejected)(f"模型返回 {r.status_code}", r.read().decode(errors="replace"))
+
+
+def _said(r: httpx.Response) -> tuple[str | None, dict | None]:
+    """200 的回答：（写的字，用了多少 token）。不是那个样子的（没有 choices、不是 JSON）：Rejected，拿 ping 分是这一个请求的事，还是服务的事。"""
+    try:
+        data = r.json()
+        text = data["choices"][0]["message"]["content"]
+        if not isinstance(text, str | None):
+            raise TypeError
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise Rejected("模型返回 200，里面没有回答", r.text) from e
+    return text, data.get("usage")
 
 
 def _parsed(text: str | None, read: Callable[[str], Any] = json.loads) -> dict:
     """回答的字 → JSON 对象。没有字（思考把 token 用完了，content 是 null）、不是 JSON、不是对象：BadAnswer。
-    数据库存不下的字（NUL、落单的代理项）在这里换掉（storable），报错的话里也一样：不然写的时候才出错，这一件一直做不完。"""
+    数据库存不下的字（NUL、落单的代理项）在这里换掉（storable）：不然写的时候才出错，这一件一直做不完。"""
     text = storable(text or "")
     try:
         ans = read(text)
     except ValueError as e:
-        raise BadAnswer(f"回答不是 JSON：{text[:500] or '（空的）'}") from e
+        raise BadAnswer(f"回答不是 JSON（{len(text)} 字）" if text else "回答是空的", text) from e
     if not isinstance(ans, dict):
-        raise BadAnswer(f"回答不是 JSON 对象：{text[:500]}")
+        raise BadAnswer(f"回答不是 JSON 对象（{len(text)} 字）", text)
     return storable(ans)
 
 
@@ -170,7 +200,7 @@ def asking(vision, call: Callable[[], T], tries: int = 1) -> T:
         except ModelUnavailable as e:
             vision.ping()
             if not left:
-                raise Rejected(str(e)) from e
+                raise Rejected(str(e), e.answer) from e
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

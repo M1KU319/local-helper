@@ -283,6 +283,17 @@ RULES = [
     ("工作上的事不用跟进", None),
     ("提醒都放在晚上", None),
     ("上午的提醒都定在 10 点", {"kind": "morning", "at": "10:00"}),
+    # 半点、晚上；反着说、加条件、没说几次的：程序照那句话读一遍，模型答成什么都不收
+    ("没说几点的提醒都定在 8 点半", {"kind": "time", "at": "08:30"}),
+    ("没说几点的提醒都定在晚上 8 点", {"kind": "time", "at": "20:00"}),
+    ("晚上 10 点到早上 8 点别找我", {"kind": "hours", "start": 8, "end": 22}),
+    ("只在早上 9 点到晚上 9 点找我", {"kind": "hours", "start": 9, "end": 21}),
+    ("没说几点的提醒不要定在早上 8 点", None),
+    ("周末没说几点的提醒定在早上 10 点", None),
+    ("跟进别放在晚上问", None),
+    ("晚上 10 点到 12 点别找我", None),
+    ("一天别找我太多次", None),
+    ("截止的事别提前一天提醒我", None),
 ]
 # 起草的习惯要能被认成“截止的事提前多久”（learn → memory.FILL_HABITS 的 rule）
 _DEADLINE = {"chose": "12 月 11 日（星期五）14:00", "why": "你说“周五下午三点前”，你说的是截止时间，我定在提前 1 小时"}
@@ -500,7 +511,7 @@ def extract(v: Vision, text: str, times: list) -> list[dict]:
     """照入口的做法（remember.Hear）：只给他自己说的，再查回答。"""
     ans, t = ask(v, remember.prompt(NOW, remember.own_words(text), known()), 2048, remember.SCHEMA, remember.THINK)
     times.append(t)
-    return remember.check(ans, memory.offered(known()))
+    return remember.check(ans, memory.offered(known()), text)
 
 
 def plan_flag(v: Vision, text: str, times: list) -> bool:
@@ -604,7 +615,7 @@ def run_pick(v: Vision) -> None:
                 try:
                     prep = prepare(v, q, [], times)
                 except BadAnswer as e:
-                    print(f"    回答不合格式｜{q}｜{e}")
+                    print(f"    回答不合格式｜{q}｜{e.shown()}")
                     n["bad"] += 1
                     continue
                 got = set(prep["facts"])
@@ -962,7 +973,7 @@ def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list
     try:
         return followups.check_found(ans)
     except BadAnswer as e:
-        print(f"    回答不合格式：{e}")
+        print(f"    回答不合格式：{e.shown()}")
         return []
 
 

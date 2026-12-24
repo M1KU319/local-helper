@@ -38,7 +38,7 @@ from psycopg_pool import ConnectionPool
 from .. import video
 from ..ingest import LEDGER_LOCK
 from ..vision import STRING, STRINGS, schema
-from . import Ctx, Projector, screen
+from . import Ctx, Projector, note_error, screen
 
 DESCRIPTION = "screen.description"
 WIDTH = 1920                                  # 图缩到这个宽（实测 1920 小字读对 44/46；1280 会编字）
@@ -184,7 +184,7 @@ def choose(frames: list[Frame]) -> list[Frame]:
 
 
 def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
-    frames = [Frame(r["seq"], r["t_event"], _lines(r["payload"].get("text")),
+    frames = [Frame(r["seq"], r["t_event"], _lines(screen._str(r["payload"].get("text"))),
                     (r["blob"], 0) if r["blob"] else (r["mp4"], r["offset_index"]) if r["mp4"] else None)
               for r in conn.execute(_FRAMES, (seg["frame_seqs"],)).fetchall()]
     seen = {x for r in conn.execute(_BEFORE, (screen.FRAME, seg["source_id"], seg["t_start"] - CONTEXT,
@@ -235,10 +235,23 @@ _STORE = (
 
 
 def store(conn: Connection, row: dict) -> bool:
-    """存一条描述（或失败的原因）。这段在描述的时候变了（晚到的帧、删了）：不存，返回 False。
+    """存一条描述（或失败的原因，projection_errors 里也记一行）。这段在描述的时候变了（晚到的帧、删了）：不存，返回 False。
     在调用方的事务里：先拿收件的锁再核对，核对完、写以前不会有删除夹进来（erase.py）。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-    return conn.execute(_STORE, row).rowcount > 0
+    was = conn.execute("SELECT frame_seqs[1] AS first FROM screen_descriptions WHERE source_id = %s AND ext_id = %s",
+                       (row["source_id"], row["ext_id"])).fetchone()
+    if conn.execute(_STORE, row).rowcount == 0:
+        return False
+    if was:
+        _forget_errors(conn, [was["first"]])
+    if row["error"]:
+        note_error(conn, ScreenDescriptionsProjector.name, row["frame_seqs"][0], row["error"])
+    return True
+
+
+def _forget_errors(cur: Connection | Cursor, firsts: list[int]) -> None:
+    """换掉、删掉的描述名下的错（记在那一段那时的第一帧上）跟着删：留下来就没有哪一段认得它，删除（erase.py）也清不到。"""
+    cur.execute("DELETE FROM projection_errors WHERE name = %s AND record_seq = ANY(%s)", (ScreenDescriptionsProjector.name, firsts))
 
 
 def doc_text(what: str, details: list[str], entities: list[str]) -> str:
@@ -298,13 +311,14 @@ class ScreenDescriptionsProjector(Projector):
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         for source_id, start in self._touched.take():
             keep = {(s.ext_id, tuple(s.frames)) for s in screen.segments(cur, source_id, start)}
-            stale = [r["ext_id"] for r in cur.execute(
+            stale = [r for r in cur.execute(
                 "SELECT ext_id, frame_seqs FROM screen_descriptions WHERE source_id = %s AND t_start >= %s"
                 " AND t_start < %s", (source_id, start, start + screen.BUCKET))
                 if (r["ext_id"], tuple(r["frame_seqs"])) not in keep]
             if stale:
                 cur.execute("DELETE FROM screen_descriptions WHERE source_id = %s AND ext_id = ANY(%s)",
-                            (source_id, stale))
+                            (source_id, [r["ext_id"] for r in stale]))
+                _forget_errors(cur, [r["frame_seqs"][0] for r in stale])
 
     def discard(self) -> None:
         self._touched.clear()

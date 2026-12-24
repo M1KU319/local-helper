@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from test_errand import Inbox, empty, home, inbox  # noqa: F401
+from test_errand import Inbox, empty, home, inbox, last  # noqa: F401
 from test_errand_kept import Live
 
 FORM = """<!doctype html><meta charset=utf-8><title>预约</title><h1>预约看房</h1><form method=post action=/sent><label>姓名 * <input name=who required></label><label>电话 <input name=tel></label>
@@ -203,6 +203,37 @@ def test_the_button_changed_after_the_gate_let_it_through(hands: Hands) -> None:
         bad, text = hands.call(tool, args)
         assert bad and "页面变了" in text, text
     assert Site.hits == [] and not {"click", "fill"} & set(Site.asked)
+
+
+def test_how_far_a_failed_step_got(hands: Hands) -> None:
+    """报错的一步：还没动网页的、没点上的、没填进去的，是没做成；动过网页以后停了的，做成没有不知道。没填进去的那一格，紧接着点提交，清单和总账里都没有。"""
+    state = lambda: (last(f"t{hands.n}")["state"], last(f"t{hands.n}").get("late"))      # noqa: E731
+    fill = lambda: hands.put_in('textbox "电话', "13900001111", "电话 13900001111")         # noqa: E731
+    failed = lambda error, **more: hands.hook("PostToolUseFailure", tool_name="mcp__errand__click", tool_input=hands.given, tool_use_id=f"t{hands.n}", error=error, **more)      # noqa: E731
+    assert hands.put_in('textbox "姓名', "陆小满", "姓名写陆小满")[0] == "allow"
+    poke("document.querySelector('[name=tel]').addEventListener('input', (e) => { e.target.value = ''; })")
+    say, why = fill()
+    assert say == "failed" and "没填进去" in why and state() == ("failed", None)
+    say, box = hands.pre("click", {"ref": hands.ref('button "提交预约"')})
+    assert say == "ask" and "按你说的、记着的填的 1 处" in box and "电话：" not in box, box
+    hands.do("look")
+    assert hands.pre("click", {"ref": hands.ref('button "查看房源"')})[0] == "allow"
+    poke("document.querySelector('button').textContent = '看房源'")
+    bad, text = hands.call("click", hands.given)
+    failed(text)
+    assert bad and "页面变了" in text and state() == ("failed", None)
+    poke("document.querySelector('button').textContent = '查看房源'")
+    hands.do("look")
+    Site.on["click"] = lambda: {"error": "locator.click failed: Timeout\nCall log:\n  - waiting for element"}
+    assert hands.click("查看房源")[0] == "failed" and state() == ("failed", None)
+    Site.on["click"] = hold = Hold()
+    assert hands.pre("click", {"ref": hands.ref('button "查看房源"')})[0] == "allow"
+    hands.send(9, "click", hands.given)
+    assert hold.came.wait(20)
+    hands.stop(9)
+    failed("停了", is_interrupt=True)
+    assert state() == ("done", True)
+    hold.go()
 
 
 def test_a_click_that_did_not_land_says_so(hands: Hands) -> None:

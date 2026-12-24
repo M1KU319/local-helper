@@ -137,7 +137,7 @@ mkdir -p ~/.local/screenpipe && curl -L https://github.com/screenpipe/screenpipe
 # Screenpipe 在自己旁边找 ffmpeg；找不到会自己去网上下载，所以指向 Homebrew 的
 ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/homebrew/bin/ffprobe ~/.local/screenpipe/bin/ffprobe
 # 用它自带的命令装成 LaunchAgent（写 ~/Library/LaunchAgents/com.screenpipe.agent.plist 并启动）；改参数就再运行一次这条
-~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain:: --ignored-windows local-helper-test::"
+~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain:: --ignored-windows local-helper-test:: --ignored-windows 秘书::"
 ```
 
 | 参数 | 作用 |
@@ -146,7 +146,7 @@ ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/ho
 | `--language chinese --language english` | 识别中文和英文 |
 | `--video-quality max` | 截图按屏幕原尺寸存（2560×1440），压 MP4 用最高画质（HEVC `-q:v 85`）。默认 `balanced` 会缩到宽 1920 |
 | `--retention-days 7 --retention-mode all` | Screenpipe 那边全部只留 7 天：帧、字、界面元素、界面事件、解析、图都删（7 天是给搬运器补传的余量）。取值有 `media`（只删图）、`lean`（再删界面元素、界面事件）、`all`。2026-12-09 对账对平后从 `media` 改成 `all` |
-| `--ignored-windows Passwords::`、`Keychain::`、`local-helper-test::` | 不录“密码”App、“钥匙串访问”，和秘书办事的考卷、测试用的窗口（里面全是编的；万一录到了，搬运器也不搬）。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
+| `--ignored-windows Passwords::`、`Keychain::`、`local-helper-test::`、`秘书::` | 不录“密码”App、“钥匙串访问”，秘书办事的考卷、测试用的窗口（里面全是编的），和秘书 App 自己的窗口（为什么见 [screen-capture.md](screen-capture.md)「隐私」）。后两样万一录到了，搬运器也不搬。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
 
 - JPEG 压进 MP4（snapshot compaction）开着：截图放满 10 分钟后压成 MP4 段，删掉 JPEG，搬运器把 MP4 段搬进文件库。
   Screenpipe 自己从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数，所以它的 `/frames/{编号}` 对压过的帧取不出图；
@@ -228,6 +228,7 @@ Mac 睡眠时，服务器也跟着停。
 - 邮件采集器下次运行时，从上次停下的地方接着收。
 - 有一封邮件、一帧屏幕怎么也收不进来：别的照收，每一轮再试它。`local-helper status` 里那个来源的 `stuck` 写着是哪一个、为什么。
   一个也收不进来，写的是“从第几个起停住了、哪天起、为什么”。`stuck` 空的：那头现在有的都收了。
+  邮箱里有一个文件夹一打开、一问有哪些信就超时、断线（信最多的那个常这样）：也这样写着，重连以后接着收别的文件夹；重连不上才等下一轮。
 - 一直没收进来、那头又先删掉了的（Screenpipe 只留 7 天），找不回来：`lost` 写着丢了几个、最后一个是哪个、为什么没收成。
 
 以后想换到一台一直开着的机器（迷你主机、NAS）：把数据库导出（`pg_dump`），

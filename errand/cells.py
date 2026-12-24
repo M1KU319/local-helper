@@ -2,6 +2,7 @@
 
   personal(i, value)  问的是人名、生日还是住址：真有答案、只有他知道、填错就是假的，不许猜。只写“紧急联系人”“担保人”“配偶”的也是问人名；
                       公司名称、酒店名称、用户名不是，问是不是、有没有的，问类型、语言、关系的，都不是。别的是 None
+  piece(i, value)  值是单独一个数，这一格要的是日期里的月还是日；看不出是哪一样的，两样都算
   notes(i)        选填的备注框：备注、留言、补充说明、Notes、Comments……
 认不出的当不是：关卡放行，值照样列在清单里。
 """
@@ -10,6 +11,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+
+from same import MON
 
 NAME, BIRTH, HOME = "人名", "生日", "住址"
 
@@ -38,6 +41,8 @@ WHO_EN = re.compile(r"^((?!(of|to|with|for|by|as|from|per)\b)[a-z'-]+ ){0,2}"   
 
 BORN = re.compile(r"出生(?!证|地|国|城市|省|顺序|体重|医院)|生日(?!蛋糕|优惠|礼|会|派对|祝福|提醒|折扣)|\bbirth ?(date|day|month|year)\b(?! (offer|gift|discount|cake|party|card))|\b(date|day|month|year) of birth\b|\bd\.?o\.?b\b|\bborn\b")
 PART_OF_DATE = re.compile(r"年份?|月份?|日|year|month|day|d{1,2}|m{1,2}|(yy){1,2}")
+CALENDAR = re.compile(r"日期|日子|生日|出生(?!证|地|国|城市|省|顺序|体重|医院)|\bdate\b|\bbirth\b|\bd\.?o\.?b\b")
+PIECE = {"m": re.compile(r"(?<![几每个半年])月份?$|\b(?:month|mm)\b"), "d": re.compile(r"(?:(?<=出生)|(?<![几每半整生作节假月]))日$|\b(?:day|dd)\b"), "y": re.compile(r"年份?$|\b(?:year|y{2,4})\b")}
 LIVES = re.compile(r"住址|(?<!邮箱)(?<!邮件)(?<!电子)(?<!网站)(?<!网页)(?<!网络)(?<!ip)(?<!mac)地址(?!簿|标签|栏)|住所|住在?哪|居住[地城国省市区]|[常现]住|现居|所在(地|城|省|市|区)|小区|楼栋|出生[地国城省]|户籍|户口|籍贯|门牌|街道|邮编|邮政编码"
                    r"|(?<!email )(?<!e-mail )(?<!web )(?<!website )(?<!ip )(?<!mac )\baddress\b(?! (book|label))|\bpost ?code\b|\bpostal code\b|\bzip\b|\bwhere (do|are) you (currently |now )?liv(e|ing)\b"
                    r"|\btown\b|\bsuburb\b|\bstreet\b(?! (parking|food|view))|\b(house|flat|apartment|building) (number|name|no)\b|\b(city|country|place|town|county|state) of (residence|birth)\b")
@@ -73,6 +78,21 @@ def personal(i: dict, value: str) -> str | None:
             return NAME
     return None
 
+
+def piece(i: dict, value: str) -> set[str]:
+    """年月日拆成几格的：值是单独一个数（11、11月、2日、November），这一格要的是月（m）还是日（d）。看值自己带的字，再看标签，标签没说的看组名；
+    是问日期的、哪儿都没说的，两样都算（要两样都对得上）。不是拆开的日期：空的。年是四位的，不会和月、日弄混，不归这里。"""
+    v = plain(value).replace(" ", "")
+    if not (m := re.fullmatch(r"(\d{1,2})(?:(月份?)|([日号]))?", v)) and not re.fullmatch(MON, v):
+        return set()
+    calendar = CALENDAR.search(plain(f"{i['label']} {i['group']}"))
+    own = {"m"} if not m or m[2] else {"d"} if m[3] == "日" or m[3] and calendar else set()      # 11号：不是问日期的，多半是门牌
+    asks = next((got for s in (i["label"], i["group"]) if len(got := {k for k, p in PIECE.items() if p.search(plain(s))}) == 1), set())
+    if own or asks:
+        return own | asks - {"y"}
+    if not calendar:
+        return set()
+    return {"d"} if i["role"] == "gridcell" or int(m[1]) > 12 else {"m", "d"}      # gridcell：日历里的一天
 
 def notes(i: dict) -> bool:
     return free(i) and not i["required"] and bool(NOTES.search(plain(i["label"])))

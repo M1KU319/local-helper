@@ -213,6 +213,20 @@ def test_a_segment_said_to_be_gone(env, by):
     assert not env.ctx.blobs.has(blob_key(seg["blobs"][0]["sha256"]))
 
 
+def test_a_segment_erased_whole_comes_back_with_more(env):
+    """那时只列着窗里的两帧，整段删了；同一段又搬来，多列了窗外的一帧：窗里的换黑，窗外那一帧的图留着。"""
+    env.w.upload([shot(env, A, "WeChat", "小王", "一"), shot(env, B, "WeChat", "小王", "二"), shot(env, C, "Claude", "Claude", "公开")])
+    short = segment(env, [(A, "lime"), (B, "red")])
+    env.w.upload([short])
+    env.project()
+    wipe(env, "14:00", "14:01:30")
+    assert pictures(env) == []
+    full = segment(env, [(A, "lime"), (B, "red"), (C, "blue")])
+    assert again(env, {**full, "t_captured_ms": full["t_captured_ms"] + 5000})["refused"] == 0
+    assert pictures(env) == [["black", "black", "blue"]] and listed(env, full) == [(0, True), (1, True), (2, False)]
+    assert again(env, {**short, "t_captured_ms": short["t_captured_ms"] + 9000})["refused"] == 1      # 只列着窗里的：照样不收
+
+
 def test_an_image_rule_reads_every_version(env):
     """只删图：那一帧只有以前的一版列着。"""
     seg = three(env)
