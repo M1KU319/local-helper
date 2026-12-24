@@ -11,11 +11,12 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
-from conftest import frame, ms
+from conftest import frame, ms, note
 from psycopg.types.json import Jsonb
 from test_gateway import fakes, said, utc, versions
+from test_voice import FakeAsr, memo, sha, worker
 
-from local_helper import gateway
+from local_helper import gateway, query, transcribe
 from local_helper.embedder import EmbedderError
 from local_helper.gateway import Gateway
 from local_helper.secretary import MESSAGE, SERVER, ledger, when
@@ -91,6 +92,218 @@ def test_the_time_he_asks_is_still_worked_out(q):
 def test_an_hour_without_morning_or_afternoon_is_both(q, past, span):
     a, b, _, gap = when.asked_span(q, datetime(2026, 12, 23, 14, 20, tzinfo=LONDON), past)
     assert f"{a:%m-%d %H:%M} {b:%m-%d %H:%M} " + (f"{gap[0]:%m-%d %H:%M} {gap[1]:%m-%d %H:%M}" if gap else "None") == span
+
+
+# 一行一问：问的是过去还是以后｜话｜起｜止（没写年的是头一个数那一年；「—」是没认，照模型的）
+ASKED = {
+    "2026-12-24T15:20": """
+过去｜上周三到周三我在干嘛｜12-16｜12-24
+过去｜上周四到周四我在哪｜12-17｜12-25
+过去｜上个月 24 号到 24 号我在哪｜11-24｜12-25
+过去｜周四到周四我在哪｜12-17｜12-25
+以后｜周四到周四有什么安排｜12-24｜2027-01-01
+以后｜下周三到周三有什么安排｜12-30｜2027-01-07
+过去｜今天到周四我在干嘛｜12-24｜12-25
+过去｜昨天到 23 号我在干嘛｜12-23｜12-24
+过去｜上周末到周日我在干嘛｜12-19｜12-21
+过去｜周四到周六我在干嘛｜12-17｜12-20
+过去｜24 号到 26 号我在哪｜11-24｜11-27
+以后｜周四到周六有什么安排｜12-24｜12-27
+以后｜24 号到 26 号有什么安排｜12-24｜12-27
+过去｜早上九点到十一点我在干嘛｜12-24 09:00｜12-24 11:00
+过去｜他说上季度~29年以前至上半年为止｜—
+过去｜第二天到31周以前至30/12点｜—
+过去｜上周一到周三我在干嘛｜12-14｜12-17
+过去｜上周三到周五我在忙什么｜12-16｜12-19
+过去｜上周五到周日我去哪了｜12-18｜12-21
+过去｜上周五到这周一我在干嘛｜12-18｜12-22
+过去｜上周三到昨天我花了多少｜12-16｜12-24
+过去｜上上周一到周三我在忙什么｜12-07｜12-10
+过去｜这周一到周三我开了几次会｜12-21｜12-24
+过去｜周一到周三我开了几次会｜12-21｜12-24
+过去｜周五到周日我干嘛了｜12-18｜12-21
+过去｜周五到周一我去哪了｜12-18｜12-22
+过去｜周五到昨天我在干嘛｜12-18｜12-24
+过去｜周二晚上到周三早上我在干嘛｜12-22 18:00｜12-23 10:00
+过去｜上周到周三我见过谁｜12-14｜12-24
+过去｜28 号到 3 号我在哪｜11-28｜12-04
+过去｜30 号到 2 号我在哪｜11-30｜12-03
+过去｜28 号到这个月 3 号我花了多少｜11-28｜12-04
+过去｜上个月 28 号到 3 号我花了多少｜11-28｜12-04
+过去｜上个月 5 号到 10 号我在哪｜11-05｜11-11
+过去｜上个月到 5 号我花了多少｜11-01｜12-06
+过去｜20 号到 23 号我在哪｜12-20｜12-24
+过去｜12 月 1-10 号我见过谁｜12-01｜12-11
+过去｜从 12 月 1 号到现在我花了多少｜12-01｜12-24 15:20
+过去｜12 月 28 号到 1 月 3 号我去哪了｜2025-12-28｜2026-01-04
+过去｜去年 12 月 28 号到 1 月 3 号我在哪｜2025-12-28｜2026-01-04
+过去｜去年 12 月到 2 月我在哪｜2025-12-01｜2026-03-01
+过去｜11 月到 12 月我花了多少｜11-01｜2027-01-01
+过去｜昨天晚上十点到凌晨两点我在干嘛｜12-23 22:00｜12-24 02:00
+过去｜昨晚十点到早上六点我在干嘛｜12-23 22:00｜12-24 06:00
+过去｜昨晚十点到今天早上六点我在干嘛｜12-23 22:00｜12-24 06:00
+过去｜昨晚十一点到一点我在看什么｜12-23 23:00｜12-24 01:00
+过去｜昨晚十点到十二点我在看什么｜12-23 22:00｜12-24
+过去｜昨晚十点到十二点半我在看什么｜12-23 22:00｜12-24 00:31
+过去｜昨晚一点到三点我在看什么｜12-24 01:00｜12-24 03:00
+过去｜昨晚八点到九点半我在看什么｜12-23 20:00｜12-23 21:31
+过去｜昨晚到今天早上谁找过我｜12-23 18:00｜12-24 10:00
+过去｜昨晚到早上谁找过我｜12-23 18:00｜12-24 10:00
+过去｜昨天下午到晚上我在干嘛｜12-23 13:00｜12-24 04:00
+过去｜昨天下午三点半到五点我在干嘛｜12-23 15:30｜12-23 17:00
+过去｜昨天下午两点到四点我在干嘛｜12-23 14:00｜12-23 16:00
+过去｜昨天上午九点到三点我在干嘛｜12-23 09:00｜12-23 15:00
+过去｜昨天上午九点半到十一点我在干嘛｜12-23 09:30｜12-23 11:00
+过去｜昨天 22:00 到 02:00 我在看什么｜12-23 22:00｜12-24 02:01
+过去｜12 月 20 号晚上 11 点到凌晨 1 点我在干嘛｜12-20 23:00｜12-21 01:00
+过去｜昨天到前天我在干嘛｜—
+过去｜从 20 号到月底我在哪｜—
+过去｜到昨天为止我花了多少｜—
+以后｜下周一到周三有什么安排｜12-28｜12-31
+以后｜下周一至周三有什么安排｜12-28｜12-31
+以后｜下周一~周三有什么安排｜12-28｜12-31
+以后｜下周一到下周三有空吗｜12-28｜12-31
+以后｜下周二到周日有什么安排｜12-29｜2027-01-04
+以后｜周一到周三有什么安排｜12-28｜12-31
+以后｜周五到周一有什么安排｜12-25｜12-29
+以后｜周六到周日有什么安排｜12-26｜12-28
+以后｜今天到下周三有什么安排｜12-24｜12-31
+以后｜明天到周日有什么安排｜12-25｜12-28
+以后｜30 号到 2 号有什么安排｜12-30｜2027-01-03
+以后｜12 月 28 号到 1 月 3 号有什么安排｜12-28｜2027-01-04
+以后｜12 月 30 号到 31 号有什么安排｜12-30｜2027-01-01
+以后｜下个月 28 号到 2 号有什么安排｜2027-01-28｜2027-02-03
+以后｜圣诞节到元旦有什么安排｜12-25｜2027-01-02
+以后｜今晚八点到十点有什么安排｜12-24 20:00｜12-24 22:00
+以后｜明天晚上十点到早上六点有什么｜12-25 22:00｜12-26 06:00
+过去｜昨晚一点我在看什么｜12-24 01:00｜12-24 02:00
+过去｜昨夜两点我在看什么｜12-24 02:00｜12-24 03:00
+过去｜昨天夜里两点谁打电话来｜12-24 02:00｜12-24 03:00
+过去｜昨天夜里五点谁打电话来｜12-24 05:00｜12-24 06:00
+过去｜昨天深夜一点我在干嘛｜12-24 01:00｜12-24 02:00
+过去｜周二晚上一点我在干嘛｜12-23 01:00｜12-23 02:00
+过去｜昨晚零点我在干嘛｜12-24｜12-24 01:00
+过去｜昨晚十二点我在看什么｜12-24｜12-24 01:00
+过去｜昨晚 12:30 我在看什么｜12-24 00:30｜12-24 00:31
+过去｜前天夜里十二点我在看什么｜12-23｜12-23 01:00
+过去｜昨晚五点我在哪｜12-23 17:00｜12-23 18:00
+过去｜昨晚十一点我在看什么｜12-23 23:00｜12-24
+过去｜昨天二十一点我在看什么｜12-23 21:00｜12-23 22:00
+过去｜昨天凌晨一点我在看什么｜12-23 01:00｜12-23 02:00
+过去｜昨天凌晨十二点半我在看什么｜12-23 00:30｜12-23 00:31
+过去｜昨天半夜我在干嘛｜12-23 22:00｜12-24 05:00
+过去｜昨夜我在干嘛｜12-23 22:00｜12-24 05:00
+过去｜今天半夜谁给我发消息了｜12-23 22:00｜12-24 05:00
+过去｜晚上我在看什么｜12-23 18:00｜12-24 04:00
+过去｜今晚有什么安排｜12-24 18:00｜12-25 04:00
+以后｜今晚一点有什么｜12-25 01:00｜12-25 02:00
+以后｜今晚十二点有什么｜12-25｜12-25 01:00
+以后｜今天半夜有什么｜12-24 22:00｜12-25 05:00
+以后｜晚上有什么安排｜12-24 18:00｜12-25 04:00
+过去｜今年夏天我去了哪｜—
+过去｜去年冬天我在哪｜—
+过去｜冬至我在干嘛｜12-22｜12-23
+过去｜春节我去哪了｜02-17｜02-18
+过去｜28 号我干嘛了｜11-28｜11-29
+过去｜12 月 28 号我干嘛了｜2025-12-28｜2025-12-29
+过去｜圣诞节我干嘛了｜2025-12-25｜2025-12-26
+以后｜28 号有什么安排｜12-28｜12-29
+以后｜3 号有什么安排｜2027-01-03｜2027-01-04
+以后｜10 月 5 号有什么安排｜2027-10-05｜2027-10-06
+以后｜周一有什么安排｜12-28｜12-29
+以后｜元旦有什么安排｜2027-01-01｜2027-01-02
+以后｜春节有什么安排｜2027-02-06｜2027-02-07""",
+    "2026-12-27T21:00": """
+过去｜上周一到周三我在干嘛｜12-14｜12-17
+过去｜周一到周三我开了几次会｜12-21｜12-24
+过去｜周末我干嘛了｜12-26｜12-28
+以后｜明天到周三有什么安排｜12-28｜12-31
+以后｜周一到周三有什么安排｜12-28｜12-31
+以后｜下周六到周日有什么安排｜2027-01-02｜2027-01-04""",
+    "2026-11-30T10:00": """
+过去｜上周五到今天我在忙什么｜11-27｜12-01
+过去｜30 号到 31 号我在哪｜10-30｜11-01
+以后｜30 号到 2 号有什么安排｜11-30｜12-03
+以后｜28 号到 31 号有什么安排｜12-28｜2027-01-01
+以后｜31 号有什么安排｜12-31｜2027-01-01""",
+    "2026-12-31T22:30": """
+过去｜12 月 28 号到今天我花了多少｜12-28｜2027-01-01
+以后｜28 号到 3 号有什么安排｜12-28｜2027-01-04
+以后｜31 号到 1 号有什么安排｜12-31｜2027-01-02
+以后｜1 月 3 号到 5 号有什么安排｜2027-01-03｜2027-01-06
+以后｜今晚十点到一点有什么安排｜12-31 22:00｜2027-01-01 01:00
+以后｜1 号有什么安排｜2027-01-01｜2027-01-02""",
+    "2027-01-02T08:00": """
+过去｜12 月 28 号到 1 月 3 号我在哪｜2026-12-28｜2027-01-04
+过去｜28 号到 1 号我干嘛了｜2026-12-28｜2027-01-02
+过去｜11 月到 12 月我花了多少｜2026-11-01｜2027-01-01
+过去｜12 月我花了多少｜2026-12-01｜2027-01-01
+过去｜上周一到周三我在干嘛｜2026-12-21｜2026-12-24
+过去｜周一到周三我在干嘛｜2026-12-28｜2026-12-31
+过去｜昨晚十点到两点我在干嘛｜2027-01-01 22:00｜2027-01-02 02:00
+以后｜大年三十有什么安排｜2027-02-05｜2027-02-06""",
+    "2027-03-01T00:30": """
+过去｜今晚我看了什么｜02-28 18:00｜03-01 04:00
+过去｜昨晚十一点到一点我在看什么｜02-28 23:00｜03-01 01:00
+过去｜26 号到 1 号我在哪｜02-26｜03-02
+过去｜30 号到 31 号我在哪｜01-30｜02-01
+过去｜2 月 29 号我在哪｜—
+以后｜29 号有什么安排｜03-29｜03-30"""}
+
+
+@pytest.mark.parametrize("now, line", [(now, x) for now, text in ASKED.items() for x in text.strip().splitlines()])
+def test_from_when_to_when(now, line):
+    """「A 到 B」的 B 没说是哪天的，是 A 往后最近的那一个；晚上、夜里的 0 到 5 点是第二天的；没说哪年、哪个月、哪一周的，问过去的取过了的，问以后的取没到的。"""
+    now = datetime.fromisoformat(now).replace(tzinfo=LONDON)
+    which, q, a, *b = line.split("｜")
+    got = when.asked_span(q, now, which == "过去")
+
+    def at(x: str) -> datetime:
+        x = x if len(x.split()[0]) > 5 else f"{now.year}-{x}"
+        return datetime.fromisoformat(x if " " in x else x + " 00:00").replace(tzinfo=LONDON)
+    assert (got and (got[0], got[1], got[3])) == (None if a == "—" else (at(a), at(b[0]), None))
+
+
+def test_ten_to_two_without_morning_or_evening_is_both():
+    a, b, _, gap = when.asked_span("昨天十点到两点我在干嘛", datetime(2026, 12, 24, 15, 20, tzinfo=LONDON), True)
+    assert [f"{x:%m-%d %H:%M}" for x in (a, *gap, b)] == ["12-23 10:00", "12-23 14:00", "12-23 22:00", "12-24 02:00"]
+
+
+def test_the_days_he_asks_about_are_the_ones_looked_up(env, tmp_path):
+    """模型定的时间是对的，程序照话里的再算一遍：不能算成倒着的、算早一天。"""
+    env.w.upload([event("e1", "2026-12-29T10:00:00", "2026-12-29T10:30:00", "牙医"), frame("2026-12-24T01:10:00", "Safari", "机票", "里斯本机票 86 镑"),
+                  frame("2026-12-23T01:10:00", "Safari", "菜谱", "红烧肉的做法")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-24T15:20:00", "下周一到周三有什么安排", {"from": "2026-12-28T00:00", "to": "2026-12-31T00:00"})
+    assert "牙医" in prompt and (v["plan"]["from"], v["plan"]["to"]) == ("2026-12-28T00:00:00+00:00", "2026-12-31T00:00:00+00:00")
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "昨晚一点我在看什么", {"from": "2026-12-24T01:00", "to": "2026-12-24T02:00"}, turn=2)
+    assert "里斯本机票" in prompt and "红烧肉" not in prompt
+
+
+def test_however_the_day_was_written_the_record_is_found(env, tmp_path):
+    """问 12 月 26 日：以前的记录里怎么写那一天的都找得到，旁边注着是几号；别的日子的不要。"""
+    say = ["健身房 23 号到 31 号关门", "沙发改到 26 号来搬", "二十六号交表", "十二月二十六号还书", "26/12 parcel pickup", "12/26 取蛋糕", "周末去爬山", "23 到 26 号停水", "26号门诊复查"]
+    env.w.upload([said(f"2026-12-22T10:{i:02}:00", f"{i} 楼老宋", x, f"群{i}") for i, x in enumerate([*say, "改到 27 号的是保洁", "下周末看电影", "25/12 family", "26 号楼换锁"])]
+                 + [said("2026-12-16T10:00:00", "乙", "下周末聚餐", "群乙")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-24T15:20:00", "12 月 26 号有什么安排", {"from": "2026-12-26T00:00", "to": "2026-12-27T00:00"})
+    about = prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+    assert not [x for x in [*say, "下周末聚餐"] if x not in about]
+    assert "23 号到 31 号关门（23 号到 31 号是 12-23 到 12-31）" in about and "改到 26 号来搬（26 号是 12-26）" in about and "周末去爬山（周末是 12-26 到 12-27）" in about
+    assert not any(x in about for x in ("27 号", "看电影", "family", "换锁"))
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "12 月 27 号有什么安排", {"from": "2026-12-27T00:00", "to": "2026-12-28T00:00"}, turn=2)      # 夹在中间、没写出来的一天
+    assert "健身房 23 号到 31 号关门" in prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+
+
+def test_a_feast_is_the_day_it_falls_on(env, tmp_path):
+    env.w.upload([said("2026-12-18T10:00:00", "老宋", "圣诞节那天来我家吃饭", "老宋"), said("2026-12-18T11:00:00", "妈", "除夕早点回来", "妈"), said("2026-12-18T12:00:00", "快递", "圣诞树到了", "快递")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "12 月 25 号有什么安排", {"from": "2026-12-25T00:00", "to": "2026-12-26T00:00"})
+    about = prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+    assert "圣诞节那天来我家吃饭（圣诞节是 12-25）" in about and "除夕" not in about and "圣诞树" not in about
 
 
 def test_after_midnight_the_last_ten_o_clock_is_yesterdays():
@@ -190,6 +403,93 @@ def test_an_odd_clock_in_a_summary_is_only_words(env, tmp_path, start, end, tz):
     assert ("；时间块：改预算；22:30–22:55 回邮件" if tz else f"；时间块：{start}–{end} 改预算；14:30–14:55 回邮件") in prompt
 
 
+# ───────────── 给哪一段、同一页只放一次 ─────────────
+
+@pytest.mark.parametrize("junk", ["嗯……再说吧。", "Widget™ ½ price. ", "ＡＢＣ，再说。", "cafe\u0301 ", "嗯，再说吧。"])
+@pytest.mark.parametrize("n", [20, 60, 150])
+def test_the_part_given_is_the_part_that_matched(junk, n):
+    """「…」「½」规范化以后变成几个字：前面有几十个也得切在对上的那一处，给的是原来的字。"""
+    body = junk * n + "备用钥匙放在楼下 Margaret 那里，别忘了。" + "后面还有很多别的话，说的都是别的事。" * 60
+    fit, part = query.best_part(body, {"备用钥匙": 2.0, "钥匙": 0.3}, 300)
+    assert fit == 2.3 and "备用钥匙放在楼下 Margaret 那里，别忘了。" in part and len(part) < 350
+    assert part.strip("…") in " ".join(body.split())
+
+
+def test_a_note_full_of_ellipses_still_answers(env, tmp_path):
+    env.w.upload([note("n1", "嗯……再说吧。" * 60 + "备用钥匙放在楼下 Margaret 那里。" + "后面说的都是别的事。" * 80)])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "备用钥匙在谁那", {"keywords": ["备用钥匙"]})
+    assert "Margaret" in prompt
+
+
+BANK = "账户首页 主账户 可用余额 {} 储蓄罐 旅行基金 设置 转账 收款 每月账单 预算 分类 餐饮 交通 购物 娱乐 订阅 固定支出 卡片管理 冻结卡片 查看卡号 联系客服"
+
+
+def screens(env, tmp_path, *pages: tuple[str, str, str], q: str = "我 Monzo 余额够交房租吗", keywords=("Monzo", "余额", "房租")) -> list[str]:
+    """几帧屏幕（时间，窗口，字），问一句，资料里的屏幕那几条。"""
+    env.w.upload([frame(t, "Safari", w, x) for t, w, x in pages])
+    env.project()
+    env.ctx.embedder = None
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", q, {"keywords": list(keywords)})
+    return [x for x in re.findall(r"^\[\d+\] .*$", prompt, re.M) if "屏幕｜" in x]
+
+
+def test_a_number_that_changed_on_the_same_page_is_told(env, tmp_path):
+    """同一页上的余额变了：字只放一次，那次是多少也写着。"""
+    line, = screens(env, tmp_path, ("2026-12-20T10:00:00", "Monzo", BANK.format("£1203.55") + " 房租 Pot"), ("2026-12-24T10:00:00", "Monzo", BANK.format("£42.75")))
+    assert "可用余额 £1203.55" in line and line.endswith("（同一页另外 1 次：12-24 周四 10:00，那次是 £42.75，没有「房租 Pot」）")
+
+
+def test_every_other_number_on_the_page_is_told(env, tmp_path):
+    """看了十五次，数都不一样：每次都写。一样的只写三个时间；走着的钟不算不一样，别的钟点算。"""
+    line, = screens(env, tmp_path, *((f"2026-12-{d:02d}T10:00:00", "Monzo", BANK.format(f"£{d * 7}.50") + " 房租") for d in range(1, 16)))
+    first = re.search(r"可用余额 £(\d+)\.50", line)[1]
+    assert "（同一页另外 14 次：" in line and all(f"，那次是 £{d * 7}.50" in line for d in range(1, 16) if str(d * 7) != first)
+
+
+def test_the_running_clock_is_not_a_change(env, tmp_path):
+    page = "10:{:02d} 房租 航班 BA117 起飞 {} " + BANK.format("£42.75")
+    line, = screens(env, tmp_path, *((f"2026-12-22T10:{m:02d}:00", "Monzo", page.format(m, "18:20")) for m in (0, 10, 20, 30, 40)))
+    assert re.search(r"（同一页另外 4 次：(12-22 周二 10:\d\d、?){3}等）$", line)
+
+
+def test_a_flight_time_that_changed_is_told(env, tmp_path):
+    page = "10:{:02d} 航班 BA117 起飞 {} " + BANK.format("£42.75") + " 登机口 值机柜台 行李额度 选座 餐食 里程 退改规则 航站楼 换乘 贵宾室 天气 地图 打车 酒店 租车 保险 发票 常见问题"
+    line, = screens(env, tmp_path, ("2026-12-22T10:00:00", "航班", page.format(0, "18:20")), ("2026-12-22T10:30:00", "航班", page.format(30, "21:05")), q="BA117 几点飞", keywords=("BA117",))
+    assert ("18:20" in line and "10:30，那次是 21:05）" in line) or ("起飞 21:05" in line and "10:00，那次是 18:20）" in line)
+
+
+def test_a_page_that_changed_a_lot_is_given_twice(env, tmp_path):
+    pad, note_ = " ".join(f"第{i}项说明" for i in range(100, 180)), "这一笔房租已经从备用金里扣掉，下个月起改成每月一号自动转给新房东，旧的那一份委托到期作废，不用再管了，有疑问联系客服小陈"
+    lines = screens(env, tmp_path, ("2026-12-20T10:00:00", "Monzo", f"余额 £1203.55 {note_} {pad}"), ("2026-12-24T10:00:00", "Monzo", f"余额 £42.75 {note_[::-1]} {pad}"))
+    assert len(lines) == 2 and "£1203.55" in "".join(lines) and "£42.75" in "".join(lines) and "同一页" not in "".join(lines)
+
+
+def test_three_notices_in_the_same_words_are_three(env, tmp_path):
+    """三个人的转账通知，格式一样、窗口不同、数不同：三个数都在。真一样的字（同一条通知盖在两个窗口上）只放一次。"""
+    t = "转账通知 你收到一笔新的转账 付款人见窗口标题 金额 {} 用途 十二月房租 到账时间 即时 参考号 RENT-DEC 如有疑问请联系客服 本消息由系统自动发送 请勿回复 查看详情 关闭"
+    lines = screens(env, tmp_path, ("2026-12-22T10:00:00", "周晓棠", t.format("£500")), ("2026-12-22T14:00:00", "罗一鸣", t.format("£620")), ("2026-12-22T18:00:00", "陈可", t.format("£350")),
+                    ("2026-12-22T18:05:00", "桌面", t.format("£350")), q="十二月房租谁转了多少给我", keywords=("房租", "转账"))
+    assert [(w, n) for w, n in (("周晓棠", "£500"), ("罗一鸣", "£620"), ("陈可", "£350")) if not any(w in x and n in x for x in lines)] in ([], [("陈可", "£350")])
+    assert len(lines) == 4 and sum("£350" in x for x in lines) == 1
+
+
+def test_a_screen_with_another_number_is_not_folded_into_a_chat(env, tmp_path):
+    """对话里的一句和屏幕上另一处的一段格式一样、数不同：两个数都在。数也一样的（那句话在屏幕上又看见一次）并进对话那一条。"""
+    t = "十二月的房租转过去了，金额 {}，用途写的是十二月房租，参考号是名字加门牌，收到了回一句，没收到的话明天早上再查一次，下个月起改成每月一号自动转，" \
+        "水电和网费照旧月底一起算，客厅的灯泡已经换好了，备用钥匙放回鞋柜第二格，快递帮忙先收着，周末回来再拿"
+    env.w.upload([said("2026-12-22T10:00:00", "周晓棠", t.format("£500"), "周晓棠", "WhatsApp"), frame("2026-12-22T10:01:00", "WhatsApp", "周晓棠", t.format("£500")),
+                  frame("2026-12-22T14:00:00", "WhatsApp", "罗一鸣", t.format("£620"))])
+    env.project()
+    env.ctx.embedder = None
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "十二月房租谁转了多少给我", {"keywords": ["房租"]})
+    lines = re.findall(r"^\[\d+\] .*$", prompt, re.M)
+    assert len(lines) == 2 and sum("£500" in x for x in lines) == 1 and any("罗一鸣" in x and "£620" in x for x in lines)
+
+
 # ───────────── 打开看全文 ─────────────
 
 def opening(local, *marks: str) -> list[str]:
@@ -271,6 +571,18 @@ def test_one_cannot_speak_for_another_inside_a_message(env, tmp_path):
     assert [(at, x) for at, who, x, _ in said_ if who == "你"] == [("11:01", "尾款月底给")]
 
 
+def test_a_number_he_types_in_one_go_is_found_in_groups(env, tmp_path):
+    """记录里单号分几组写，他连着写着问（反过来也一样）：找得到，给模型看的是写着它的那一段。"""
+    pad = "".join(f"第 {i} 行说的是别的事。" for i in range(120))
+    env.w.upload([frame("2026-12-20T10:00:00", "Safari", "快递", f"{pad}单号 JD 0123 4567 8901 已到站{pad}"), frame("2026-12-20T11:00:00", "Safari", "机票", f"{pad}订座编号 QH7TRK 已出票{pad}")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "JD012345678901 到哪了", {"keywords": ["JD012345678901"]})
+    assert "单号 JD 0123 4567 8901 已到站" in prompt
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "QH7 TRK 出票了吗", {"keywords": ["QH7 TRK"]}, turn=2)
+    assert "订座编号 QH7TRK 已出票" in prompt
+
+
 # ───────────── 引的话是谁说的 ─────────────
 
 _TALK = "[1] 12-05 周六 18:12 消息｜WeChat｜项目群：李雷：旧表先留十四天再删 / 18:30 王芳：好，就这么办"
@@ -292,6 +604,20 @@ def test_a_quote_that_is_also_somewhere_else_is_left_alone(answer, more):
 def test_only_a_plain_wrong_name_is_put_right(answer, right):
     """只有一个人说过、回答写成了另一个人的才改；说「没说」「不是谁说的」的本来就对。"""
     assert gateway.fix_said(answer, _TALK) == right
+
+
+@pytest.mark.parametrize("answer", [
+    "王芳 18:30 回：同意李雷说的「旧表先留十四天再删」", "18:30 王芳同意李雷说的「旧表先留十四天再删」", "王芳说「旧表先留十四天再删」是李雷定的", "王芳 18:30 说「旧表先留十四天再删」，这句是李雷写的",
+    "如果王芳说「旧表先留十四天再删」就好了", "你可以 18:12 说「好，就这么办」", "建议王芳 18:30 说「旧表先留十四天再删」"])
+def test_somebody_telling_what_another_said_is_not_put_right(answer):
+    """钟点是转述的人的、后面写着是谁定的、还没说（出主意）：本来就对，一个字不动。"""
+    assert gateway.fix_said(answer, _TALK) == answer
+
+
+def test_the_time_is_put_right_when_only_one_is_named():
+    for wrong, right in (("18:30 李雷说「旧表先留十四天再删」", "18:12 李雷说「旧表先留十四天再删」"), ("李雷 18:30 跟王芳说「旧表先留十四天再删」", "李雷 18:12 跟王芳说「旧表先留十四天再删」"),
+                         ("王芳 18:12 说「好，就这么办」，李雷 18:30 说「旧表先留十四天再删」", "王芳 18:30 说「好，就这么办」，李雷 18:12 说「旧表先留十四天再删」")):
+        assert gateway.fix_said(wrong, _TALK) == right
 
 
 @pytest.mark.parametrize("answer, source, right", [
@@ -512,6 +838,39 @@ def test_what_is_not_indexed_yet_is_told(env, tmp_path, name, line):
     assert asked(env, local, f"{now:%Y-%m-%dT%H:%M:%S}", "快递柜怎么了", plan, turn=3)[1]["missing"] == []                    # 刚收到，还在整理
     old = {**plan, "from": "2026-11-01T00:00", "to": "2026-11-02T00:00"}
     assert not any("以后收到的" in x for x in asked(env, local, late, "那天快递柜怎么了", old, turn=4)[1]["missing"])
+
+
+def test_recordings_without_words_are_told(env, tmp_path):
+    """录音还没转成文字、没能转成：说了什么查不到，不能答成「没有」。换了版本、删了的，别的时间录的不算；转好了就不提。"""
+    a, b, c = (memo(env, i, f"2026-12-08T1{n}:00:00") for n, i in enumerate("abc"))
+    old = memo(env, "a", "2026-12-08T10:00:00", captured="2026-12-08T09:00:00")
+    env.w.upload([old, a, b, c, memo(env, "far", "2026-11-01T10:00:00")])
+    env.project()
+    asr = FakeAsr()
+    asr.said = {sha(a): ["物业说周五来修"], sha(b): transcribe.Failed("ffmpeg 解不开这个文件"), sha(c): ["没什么事"]}
+    local, _ = fakes(env, tmp_path)
+    turn = iter(range(1, 99))
+
+    def missing(plan: dict) -> list[str]:
+        prompt, v = asked(env, local, "2026-12-09T14:00:00", "我录过什么", plan, turn=next(turn))
+        assert all(f"（{x}）" in prompt for x in v["missing"])
+        return v["missing"]
+    day = {"from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}
+    assert missing(day) == ["有 3 条录音还没转成文字，里面说的可能查不到"] and missing({}) == ["有 4 条录音还没转成文字，里面说的可能查不到"]
+    d = worker(env, asr)
+    d.step(), d.step()                                         # 新录的先转：c 转好了，b 没转成
+    env.project()
+    assert missing(day) == ["有 1 条录音还没转成文字、1 条录音没能转成文字，里面说的可能查不到"]
+    assert missing({"from": "2026-12-08T10:30", "to": "2026-12-08T11:30"}) == ["有 1 条录音没能转成文字，里面说的可能查不到"]
+    d.step()
+    env.project()
+    env.w.upload([{**{k: b[k] for k in ("source", "kind", "ext_id", "t_event_ms")}, "t_captured_ms": b["t_event_ms"] + 9_000_000, "gone": True, "payload": {}}])
+    env.project()
+    assert missing(day) == []
+    with env.pool.connection() as conn:                        # 转写的投影器停着：还没给它建等着转的那一行
+        conn.execute("UPDATE projections SET cursor_seq = 0 WHERE name = 'voice_transcripts'")
+        conn.execute("DELETE FROM voice_transcripts WHERE ext_id = 'c'")
+    assert missing(day) == ["有 1 条录音还没转成文字，里面说的可能查不到"]
 
 
 @pytest.mark.parametrize("plan, line", [

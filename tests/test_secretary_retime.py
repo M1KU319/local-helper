@@ -203,6 +203,9 @@ def test_one_time_reminders(said, text, old, new):
     ("每天九点", "明天", "从明天起练琴改成每天九点", True, False),
     ("后天九点", None, "练琴改到后天九点", False, True),
     ("周一", None, "例会改到周一", False, False),
+    ("九点", None, "今天的药改到九点，以后再说", False, None),               # 「以后再说」不是以后都这样
+    ("九点", "今天", "今天的药改到九点，往后再看", False, True),
+    (None, None, "周五的药不用提醒了，以后的以后再说", False, None),
 ])
 def test_once_or_always(said, which, text, flagged, want):
     """话里说到某一天、某一次的，绝不当成整条：拿不准就问。"""
@@ -350,5 +353,5 @@ def test_the_way_in_a_name_or_in_the_other_change_does_not_count():
         {"target": "r1", "action": "retime", "what": None, "when": w, "which": "这次", "once": True, "reason": None} for w in ("周五", "提前半小时")]
     q = MEET
     for ch in found:
-        q = {**q, **correct.change_of(q, ch, correct.part(text, q, ch, found), NOW, {})[0]}
+        q = {**q, **correct.change_of(q, ch, correct.part(text, q, ch, found), NOW, {}, found=found)[0]}
     assert times(q, 2) == "12-11 13:30、12-17 14:00"

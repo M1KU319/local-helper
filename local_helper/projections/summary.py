@@ -48,6 +48,7 @@ from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 
 from ..blobstore import sync
+from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..vision import STRING, STRINGS, schema
 from . import Ctx, Projector, describe, screen, touch, voice
@@ -532,7 +533,7 @@ def mark(cur: Connection | Cursor, days: Iterable[date]) -> None:
 def write_diaries(conn: Connection, folder: Path) -> list[tuple[str, str]]:
     """把记着要重写的那几天（diary_days）的日记文件写好。日记文件只在这里写。conn 是调用方空着的连接，每一天一个事务：
     先去掉那一行（锁着它，别的进程同一天的等着），再从已经提交的总结里读这一天现在的样子，换好文件，才提交；断在中间的，那一行还在，下次重写。
-    一天写不成不挡别的：留着，常驻的投影器下一分钟再写（erase.RulesJob）。返回出错的 [(哪一天的, 原因)]。"""
+    一天写不成不挡别的：留着，常驻的投影器下一分钟再写（erase.RulesJob）。返回出错的 [(哪一天的, 原因)]。数据库断了：抛出去。"""
     with conn.transaction():
         days = [r["day"] for r in conn.execute("SELECT day FROM diary_days ORDER BY day")]
     errors = []
@@ -541,9 +542,11 @@ def write_diaries(conn: Connection, folder: Path) -> list[tuple[str, str]]:
             with conn.transaction():
                 if conn.execute("DELETE FROM diary_days WHERE day = %s", (day,)).rowcount:
                     _write_diary(conn, folder, day)
-        except OSError as e:
-            log.warning("日记 %s 没写成：%s", day, type(e).__name__)
-            errors.append((f"日记 {day}", f"{type(e).__name__}: {e}"[:500]))
+        except Exception as e:  # noqa: BLE001
+            if conn.broken:
+                raise
+            log.warning("日记 %s 没写成：%s", day, where(e))
+            errors.append((f"日记 {day}", f"{type(e).__name__}: {e}"[:500] if isinstance(e, OSError) else where(e)))      # 别的错里可能抄着总结里的字
     return errors
 
 

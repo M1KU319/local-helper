@@ -3,7 +3,8 @@ import Foundation
 /// 本机的三个文件：`cache.json`（对话缓存）、`unsent.json`（Mac 还没收下的话）、`device.json`（这台设备的开关）。
 /// 目录标成不进 iCloud 备份（接口第 8 节）。配对信息和钥匙由客户端自己存：iPhone 在钥匙串，Mac 版在同一个目录的 `credentials.json`。
 ///
-/// 缓存随时能从 Mac 重新同步，没送达的话只有这一份：所以分开存，缓存坏了、游标重置都不碰它。
+/// 缓存随时能从 Mac 重新同步，没送达的话只有这一份：所以分开存，缓存坏了、游标重置都不碰它。没有配对就没有 `cache.json`；
+/// 没有没送达的话就没有 `unsent.json`。
 public struct FileStore: Sendable {
     public let directory: URL
     /// 写一个文件：要么整个换成新的，要么原来的不动。
@@ -67,7 +68,11 @@ public struct FileStore: Sendable {
 
     public func save(_ cache: Cache) throws { try put(cache, cacheURL) }
 
-    func save(unsent: [Message]) throws { try put(unsent, unsentURL) }
+    func dropCache() throws { try JSONFile.remove([cacheURL]) }
+
+    func save(unsent: [Message]) throws {
+        if unsent.isEmpty { try JSONFile.remove([unsentURL]) } else { try put(unsent, unsentURL) }
+    }
 
     public func save(_ state: DeviceState) throws { try put(state, deviceURL) }
 
@@ -79,8 +84,8 @@ public struct FileStore: Sendable {
     /// 放在一边的坏缓存里可能有刚彻底删了的东西：来了删除就扔掉它。
     func dropBrokenCache() throws { try JSONFile.remove([JSONFile.broken(cacheURL)]) }
 
-    /// 放在一边的都扔掉（忘掉配对）。
-    func dropBroken() throws { try JSONFile.remove([cacheURL, unsentURL, deviceURL].map(JSONFile.broken)) }
+    /// 忘掉配对：存的对话、没送达的话，连同放在一边的坏的，文件删掉。不是写成空的：空间满了写不进，删得掉。这台设备的开关留着。
+    func wipe() throws { try JSONFile.remove([cacheURL, unsentURL] + [cacheURL, unsentURL, deviceURL].map(JSONFile.broken)) }
 
     /// 全部删掉（截图、演示时从头开始）。
     public func reset() throws {

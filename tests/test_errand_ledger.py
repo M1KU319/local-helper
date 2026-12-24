@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -21,7 +22,7 @@ from test_secretary import REMEMBER, Lh
 
 from local_helper import erase, sensitive
 from local_helper.projections.registry import REGISTRY
-from local_helper.secretary import decisions, learn, memory
+from local_helper.secretary import decisions, errands, learn, memory
 
 RUN = "2026-12-20-153012"
 SAID = f"帮我填 https://{SITE}/apply 这张签证表，2027-03-01 出发"
@@ -86,7 +87,7 @@ def do_it(lh: Lh, *, close: bool = True) -> Run:
     folder = Path(lh.settings.errand_dir) / RUN
     folder.mkdir(parents=True)
     run = Run(folder, SAID).facts()
-    at(run, "基本信息")
+    at(run, "基本信息", text=run.state["text"] + "\n第 1 步，共 3 步")
     run.pre("open", {"url": f"https://{SITE}/apply"})
     run.post("mcp__errand__open", {"url": f"https://{SITE}/apply"}, f"t{run.n}")
     run.put("e1", T, "姓").put("e2", T, "职业").put("e3", "button", "下一步", form=POST).put("e4", T, "称谓")
@@ -504,3 +505,75 @@ def test_decisions_fold_errands_and_names(lh):
     assert [d["point"] for d in mine] == ["errand", "time", "names", "time", "time"] and mine[2]["chose"] == "名字（2 个）"
     assert [d["chose"] for d in app.decisions(**{"point": "name", "mine": True})["decisions"]] == ["名字2", "名字1"]
     assert app.decisions(**{"errand_id": "没有这件"})["errand"] is None
+
+
+# ───────────── 以前的写法 ─────────────
+
+OLD = json.loads(Path(__file__).with_name("errand_a431764.json").read_text())      # a431764 那一版的代码写的两件事（编的）：一件办到交，一件做到一半窗口没了；seen：那一版的后台处理过的
+HALF = "2026-12-20-160000"
+
+
+@pytest.fixture()
+def old(env, tmp_path, ledger):
+    """总账里已经有那两件事，入口才起来。"""
+    with env.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO records (seq, source_id, kind, ext_id, content_sha256, t_event, tz_offset_min, t_captured, device_id, batch_sha256, payload) OVERRIDING SYSTEM VALUE"
+            " SELECT seq, source_id, kind, ext_id, record_content(payload, false, t_event, NULL, tz_offset_min, '[]'), t_event, tz_offset_min, t_captured, device_id, 'old', payload"
+            " FROM jsonb_populate_record(NULL::records, %s)", [(json.dumps(r),) for r in OLD["records"]])
+        cur.execute("SELECT setval(pg_get_serial_sequence('records', 'seq'), max(seq)) FROM records")
+        cur.executemany("INSERT INTO errand_seen (record_seq) VALUES (%s)", [(n,) for n in OLD["seen"]])
+    h = Lh(env, tmp_path)
+    yield h
+    h.stop()
+
+
+def test_what_the_old_version_wrote_is_still_read(old):
+    """升级以前办的事：检索、决定、明细、单条记录都读得出，少的那几样不替它编；后台不当成没处理的，记过的不再记一遍；还删得掉。"""
+    steps = [r["payload"] for r in OLD["records"] if r["kind"] == "errand.step"]
+    assert {p["state"] for p in steps} >= {"doing", "done", "asking", "denied", "failed"} and not any({"typed", "form", "late", "left", "whose"} & set(p) for p in steps)
+    now = lambda: sorted((r["kind"], r["ext_id"]) for r in everything(old, "source_id = 'secretary' AND payload->'cause'->>'by' IS DISTINCT FROM 'fill'"))      # noqa: E731  fill：记着的一行补看一遍发不发云端（memory.py）
+    before, app = now(), old.client()
+    old.app.read_errands()
+    assert errands.next_waiting(old.app) is None and now() == before and not old.local.asked(REMEMBER)
+    old.env.project()
+    assert old.scalar("SELECT count(*) FROM projection_errors") == 0
+    docs = {r["ext_id"]: r["body"].split("\n") for r in everything(old, "kind = 'errand.doc'", "search_docs")}
+    assert set(docs) == {RUN, HALF}
+    assert [docs[RUN][n] for n in (3, 6, 12, 14, 15, 17)] == [
+        "日期一律写成日在前，接着办", "要你看：交完看到确认页和申请号；把要付的钱、约的时间、下一步告诉你（做了 16 步以后判的）", "「姓」填「ZHANG」（“关于我”里的 f1「护照上的名字：ZHANG MINGYUAN」）",
+        "「职业」填「会计」（你 07:13 说的「我是会计」；先填过「学生」）", "「入境日期」填「2027-03-01」（你 07:13 说的「2027-03-01 出发」）", "「住处」填「酒店」（没找到依据，我猜的：没说住哪，游客多半住酒店）"]
+    half, whole = [d["chose"] for d in app.decisions()["decisions"] if d["point"] == "errand"]
+    assert half == "visa.example.com：没办完（差 3 条），填了 2 处，猜了 0 处，推了 1 处，问过你 0 次，还没提交"
+    assert whole == "visa.example.com、help.example.net：要你看，填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 4 次，按了「提交申请」"
+    for id in (RUN, HALF):
+        one = app.decisions(errand_id=id)
+        wrote = {p["detail"].get("cell") or p["errand"]["step"] for r in OLD["records"] if r["kind"] == "chat.decision" for p in [r["payload"]] if p["errand"]["id"] == id}
+        assert len(one["decisions"]) == len(wrote)          # 一格填了两回的是一行
+        assert not any({"typed", "whose", "left", "late"} & set(d["detail"]) for d in one["decisions"])
+    for r in OLD["records"]:
+        assert old.env.r.get(f"/v1/records/{r['seq']}")["payload"] == r["payload"]
+    erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), old.settings, old.env.pool)
+    old.env.project()
+    assert [r["ext_id"] for r in everything(old, "kind = 'errand.doc'", "search_docs")] == [HALF]
+
+
+def everything(lh, where: str, table: str = "records") -> list[dict]:
+    with lh.env.pool.connection() as conn:
+        return conn.execute(f"SELECT * FROM {table} WHERE {where}").fetchall()
+
+
+def test_a_folder_the_old_version_left(old):
+    """那一版没给文件夹写记号：新的关卡认不出是不是 ./do 建的，什么都不做，也不删。"""
+    d = Path(old.settings.errand_dir) / HALF
+    d.mkdir(parents=True)
+    for name, text in OLD["folder"].items():
+        (d / name).write_text(text)
+    run = Run.__new__(Run)
+    run.d, run.n, run.items = d, 50, {}
+    run.env, run.state = {**os.environ, "ERRAND_RUN": str(d), "LOCAL_HELPER_ERRAND_DIR": str(d.parent), "PYTHONDONTWRITEBYTECODE": "1"}, json.loads(OLD["folder"]["state.json"])
+    p = run.gate("PreToolUse", tool_name="mcp__errand__look", tool_input={}, tool_use_id="t51")
+    assert p.returncode == 2 and "里面没有 id.txt" in p.stderr
+    p = subprocess.run([sys.executable, "gate.py", "over"], cwd=ERRAND, env=run.env, text=True, capture_output=True)
+    assert p.returncode == 1 and "什么都没做，也没删" in p.stderr
+    assert {f.name for f in d.iterdir()} == {*OLD["folder"], "state.json"}

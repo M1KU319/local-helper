@@ -57,6 +57,7 @@ public protocol SecretaryClient: Sendable {
     func undo(correction id: String) async throws -> Correction
 
     /// `PATCH /v1/learn/{id}`（接口 3.12）：答“以后都这样吗”。答过、答法不一样的抛 `409 answered`。
+    /// 问发不发云端的，Mac 上问的已经不是你看到的那几类：抛 `cardChanged`。
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn
 
     /// `GET /v1/consent`（接口 3.13）：五类私事各自发不发云端。

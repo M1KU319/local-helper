@@ -83,6 +83,8 @@ MAX_RUNNING = 4        # 同时在跑的轮次最多几轮：本地模型一次�
 QUICK = 4              # 不能排队的几样活另有几个线程、几条数据库连接（Entrance.quickly）
 ONE_ENTRANCE = 727275  # 咨询锁：同一个库只能有一个入口（LEDGER_LOCK 是 727274）
 END = ("done", "error")
+MATERIAL = "material_erased"
+ERASED = {"erased": "这个对话（或这一轮）已经彻底删了", MATERIAL: "用到的一样资料刚彻底删了，这一轮没答完。可以再问一遍"}   # 回答到一半有东西彻底删了：代号和给他看的话
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 PROBLEM = "https://iana.org/assignments/http-problem-types#"
 HEADERS = [(b"content-type", wire.RES_TYPE.encode()), (b"incremental", b"?1"),
@@ -857,7 +859,8 @@ class Entrance:
         def note() -> tuple[str | None, set[consent.Source]]:
             text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
             with self.pool.connection() as conn:     # 原话和这一轮一样、没答完的那几轮：说的就是这一句，这一轮自己会认，不算以前的
-                same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text)}
+                same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text,
+                                                                    _at(run.t_ms).astimezone(when.zone(run.tz)), self.now())}
             return text, (fix.told_in() | screen.told_in() | hear.kept_in) - same
         jobs: list = []                              # 认改动、筛提醒：这一轮没答完，也要等它们停下，把做了的告诉他
         try:
@@ -879,10 +882,14 @@ class Entrance:
             self.unanswered(run.conversation, run.turn, jobs)
             post({"type": "error", "error": "cancelled", "detail": "cancelled"})
             return
-        except gateway.Erased:   # 回答到一半，这个对话（或这一句、这一轮用到的资料，--turns）被彻底删了：停下，什么都没再写
-            log.info("对话 %s 第 %d 轮：回答到一半被彻底删了，停下", run.conversation, run.turn)
-            self.unanswered(run.conversation, run.turn, jobs)      # 删的是用到的资料，对话还在：已经办了的照样告诉他
-            post({"type": "error", "error": "erased", "detail": "这个对话（或这一轮用到的资料）已经彻底删了"})
+        except gateway.Erased:   # 回答到一半，有东西被彻底删了，停下：是这个对话、这一句、这一轮，还是这一轮用到的资料，拿着锁看
+            code = MATERIAL
+            try:
+                code = self._erased_midway(run)
+                log.info("对话 %s 第 %d 轮：回答到一半，%s，停下", run.conversation, run.turn, ERASED[code])
+                self.unanswered(run.conversation, run.turn, jobs)
+            finally:                                  # 记不进去：不知道这一轮还在不在，不说它删了（App 会把他那句删掉）
+                post({"type": "error", "error": code, "detail": ERASED[code]})
             return
         except Exception as e:  # noqa: BLE001 —— 把原因交给 App。网关里出的错它已经记成 failed；还没交给它就出错的，在这里记
             log.error("秘书网关：对话 %s 第 %d 轮出错：%s，%s", run.conversation, run.turn, gateway.error_code(e), where(e))
@@ -948,11 +955,13 @@ class Entrance:
         return rows
 
     async def leftovers(self, rows: list[dict]) -> None:
-        """补做没做完的收尾，一轮一轮来：上次停下时剩的（unfinished），刚答完、找跟进时本地模型连不上的。还是连不上（开机头几分钟
-        常这样）：过一会儿再补。"""
+        """补做没做完的收尾，一轮一轮来：上次停下时剩的（unfinished），刚答完、找跟进时本地模型连不上的。没答完的几轮先说（不用
+        模型），再补要问模型的；还是连不上（开机头几分钟常这样）：过一会儿再补。"""
         for r in rows:
             if r["status"] == "failed":
                 await asyncio.to_thread(self.unanswered, r["conv"], r["turn"])
+        for r in rows:
+            if r["status"] == "failed":
                 continue
             while not await asyncio.to_thread(self.after, r["conv"], r["turn"], r["text"], r["tz"], r["t_ms"],
                                               r["message_id"], tuple(r["did"])):
@@ -979,13 +988,26 @@ class Entrance:
             self.job_error("made", "说没答完的那一轮做了什么", e)
 
     def _done(self, run: Run, ev: dict) -> dict:
+        """答完的这一轮，照总账里现在的那一版：写进去以后、读回来以前，它用到的东西彻底删了的，是擦过的那一版（erase._scrub）。
+        这一轮删了：gateway.Erased。"""
         with self.pool.connection() as conn:
-            row = ledger.by_seq(conn, ev["seq"])
+            row = ledger.answered(conn, run.conversation, run.turn)
         return {"type": "done", "turn": ledger.turn_obj(row, run.message_id), "message": ledger.answer_obj(row),
-                "outgoing": ev["outgoing"], "took_ms": ev["took_ms"]}
+                "outgoing": row["payload"].get("outgoing"), "took_ms": ev["took_ms"]}
+
+    def _erased_midway(self, run: Run) -> str:
+        """回答到一半，有东西被彻底删了（gateway.Erased）：这一轮怎么算完，返回 ERASED 里的一样。这个对话、他这一句、这一轮删了的：什么都不写。
+        都还在，删的是它用到的资料：补写一版没答完，不然别的设备上它一直在答。照锁里读到的那一版写（删除已经擦过），不照手里的。"""
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            if self._gone(conn, run.conversation, run.message_id, run.turn):
+                return "erased"
+            self._cut_short(conn, run.conversation, run.turn, run.message_id, ERASED[MATERIAL], MATERIAL)
+        self.catch_up()
+        return MATERIAL
 
     def event(self, run: Run, ev: dict) -> None:
-        """事件循环里：收下网关的一个事件。结尾的事件：这一轮不算在跑了，10 分钟后从内存里删（erased：马上删）；
+        """事件循环里：收下网关的一个事件。结尾的事件：这一轮不算在跑了，10 分钟后从内存里删（有东西彻底删了的：马上删）；
         发起的设备已断开就推送。"""
         run.add(ev)
         if ev["type"] not in END:
@@ -994,7 +1016,7 @@ class Entrance:
         run.ended.set()
         if self.running.get(run.conversation) is run:
             del self.running[run.conversation]
-        if ev.get("error") == "erased":            # 彻底删了：内存里的事件马上扔掉（里面有回答的原文）
+        if ev.get("error") in ERASED:              # 彻底删了：内存里的事件马上扔掉（里面有回答的原文，可能照着删掉的资料说的）
             self.runs.pop((run.conversation, run.turn), None)
         else:
             self.loop.call_later(KEEP, self.runs.pop, (run.conversation, run.turn), None)
@@ -1148,31 +1170,34 @@ class Entrance:
         await self._by_hand(reply, memory.add, memory.KIND[kind], line, {"by": "app", "device_id": caller.keyid})
 
     async def do_memory_change(self, caller: Caller, reply: Reply, body: dict, receive, mid: str) -> None:
-        by = {"by": "app", "device_id": caller.keyid}
-        if body == {"status": "removed"}:
-            e = await self._memory_call(memory.undo, mid, {"by": "undo", "device_id": caller.keyid}, by)
+        """seen：他在屏幕上看到的那一句（不是总账里那个 seen：那是这一条出自哪里，consent.Source）。"""
+        by, seen = {"by": "app", "device_id": caller.keyid}, body.pop("seen", None)
+        if _str(seen) and body == {"status": "removed"}:
+            e = await self._memory_call(memory.undo, mid, {"by": "undo", "device_id": caller.keyid}, by, seen=seen)
             return await reply.answer(200, {"memory": memory.entry_obj(e[0])})
         line = _line(body.get("line"))
-        if set(body) != {"line"} or (line is None and body["line"] is not None):
+        if not _str(seen) or set(body) != {"line"} or (line is None and body["line"] is not None):
             raise Api(400, "bad_request", '三选一：{"line":"改过的一句"}（不在用的回到在用）、{"line":null}（不用了，等于在文件里删这一行）、'
-                      f'{{"status":"removed"}}（撤销“记下了”：它换掉的那条回来）；{ONE_LINE}')
-        await self._by_hand(reply, memory.edit, mid, line, by)
+                      f'{{"status":"removed"}}（撤销“记下了”：它换掉的那条回来），都带 "seen"：你看到的那一句；{ONE_LINE}')
+        await self._by_hand(reply, memory.edit, mid, line, by, seen)
 
     async def _by_hand(self, reply: Reply, fn: Callable, *args) -> None:
-        """在 App 里写了一条：回它现在的样子，后台补上里面的名字（习惯管着程序哪一样也是这时认的）。"""
-        e = await self._memory_call(fn, *args)
-        self.unfilled.set()
-        await reply.answer(200, {"memory": memory.entry_obj(e)})
+        """在 App 里写了一条：回它现在的样子。"""
+        await reply.answer(200, {"memory": memory.entry_obj(await self._memory_call(fn, *args))})
 
-    async def _memory_call(self, fn: Callable, *args):
+    async def _memory_call(self, fn: Callable, *args, **kw):
         try:
-            return await asyncio.to_thread(fn, self.memory_files(), *args)
+            return await asyncio.to_thread(fn, self.memory_files(), *args, **kw)
         except memory.Gone:
             raise Api(410, "erased", "这一条已经彻底删了（local-helper erase memory）") from None
         except memory.NotFound:
             raise Api(404, "not_found", "没有这一条") from None
         except memory.Duplicate:
             raise Api(409, "duplicate", "已经记着一样的一句了") from None
+        except memory.Changed as e:
+            raise Api(409, "changed", "这一条在别处改过了，不是你看到的那一句：没有改", memory=memory.entry_obj(e.entry)) from None
+        finally:
+            self.unfilled.set()                       # 都先读回了文件（没改成的也是）：补上里面的名字，习惯管着程序哪一样也是这时认的
 
     def memory_files(self) -> memory.Files:
         return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits),
@@ -1258,7 +1283,7 @@ class Entrance:
             c = None
             if "skip" not in want and not (p.get("repeat") and "due_ms" in want and retime.waiting(p)):     # 响过以后推后那一次：正常用
                 c = corrections.of_reminder(conn, p, change, {"by": "app", "device_id": device_id}, reason, now, **(
-                    {"scope": corrections.ONCE, "after": when.day_time(_at(want["due_ms"]).astimezone(here.tzinfo))}
+                    {"scope": corrections.ONCE, "after": when.day_time(_at(want["due_ms"]).astimezone(here.tzinfo), here)}
                     if "repeat" in change else {}))
             (seq,) = ledger.append(conn, self.ctx.blobs, device_id,
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
@@ -1288,17 +1313,20 @@ class Entrance:
             raise Api(409, "changed", "改完以后这一条又被改过了，没有撤销") from None
 
     async def do_learn(self, caller: Caller, reply: Reply, body: dict, receive, lid: str) -> None:
-        how, line = body.get("answer"), body.get("line")
-        if not (how in ("yes", "no", *consent.ANSWERS) and set(body) == {"answer"}
+        how, line, seen = body.get("answer"), body.get("line"), body.get("seen")
+        if not (how in ("yes", "no") and set(body) == {"answer"}
+                or how in consent.ANSWERS and set(body) == {"answer", "seen"} and _str(seen)
                 or how == "edit" and set(body) == {"answer", "line"} and _str(line) and 0 < len(line.strip()) <= learn.MAX_LINE
                 and "\n" not in line):
             raise Api(400, "bad_request", f'三选一：{{"answer":"yes"}}、{{"answer":"no"}}、{{"answer":"edit","line":"改过的一句"}}'
-                      f'（一行，最多 {learn.MAX_LINE} 字）；问发不发云端的：once、always、never')
-        out = await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())
-        self.unfilled.set()                           # 学来的一条、读回文件时带进来的：补上里面的名字，看有没有别往外说的意思
+                      f'（一行，最多 {learn.MAX_LINE} 字）；问发不发云端的：{{"answer":"once"、"always"或"never","seen":"你看到的那张问的是哪几类"}}')
+        try:
+            out = await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip(), seen)
+        finally:
+            self.unfilled.set()                       # 学来的一条、读回文件时带进来的（没答成的也先读回了）：补上里面的名字，看有没有别往外说的意思
         await reply.answer(200, {"learn": out})
 
-    def _learn(self, device_id: str, lid: str, how: str, line: str | None) -> dict:
+    def _learn(self, device_id: str, lid: str, how: str, line: str | None, seen: str | None) -> dict:
         """答一次“以后都这样吗”（learn.py）、一个名字是不是隐私（names.py）、发不发云端（consent.py）：问的都是 chat.learn。"""
         with self.pool.connection() as conn:
             about = (consent if consent.questions(conn, lid) else names if names.questions(conn, lid)
@@ -1312,7 +1340,7 @@ class Entrance:
             raise Api(400, "bad_request", "问发不发云端的答 once、always、never；别的问答 yes、no、edit")
         try:
             if about is consent:
-                return consent.answer(self, lid, how, device_id)
+                return consent.answer(self, lid, how, seen, device_id)
             return gateway.afresh(lambda: about.answer(self, lid, how, line, device_id))
         except memory.Gone:
             raise Api(410, "erased", "这一次问已经彻底删了（local-helper erase）") from None
@@ -1320,6 +1348,8 @@ class Entrance:
             raise Api(404, "not_found", "没有这一次问") from None
         except learn.Answered:
             raise Api(409, "answered", "这一次已经答过了，答的不一样") from None
+        except consent.Changed as e:
+            raise Api(409, "changed", "这张卡片换过了，问的不是你看到的那几类：没有照你点的办", learn=e.learn, message=e.message) from None
 
     # 发不发云端（第 3.13 节）：五类此刻的授权，他在 App 里开、关
 
@@ -1522,7 +1552,7 @@ class Entrance:
             if p.get("repeat"):
                 nxt = when.next_time(p["repeat"], p["tz"], _at(now))
                 new.update({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done", "done_by": "repeat_end"})
-            planned = when.day_time(_at(p["due_ms"]).astimezone(when.zone(p["tz"])))
+            planned = when.day_time(_at(p["due_ms"]).astimezone(when.zone(p["tz"])), _at(now))
             late = f"（原定 {planned}）" if now - p["due_ms"] >= LATE else ""
             self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}{late}", f"{p['text']}{late}", since=since, reminder_id=rid,
                      rang=now, also=[ledger.record(REMINDER, rid, new, now)])

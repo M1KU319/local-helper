@@ -28,6 +28,8 @@ struct FakeWorld: Sendable {
     var messages: [String: Message] = [:]
     var turns: [String: Turn] = [:]
     var turnSeq: [String: Int] = [:]
+    /// 一轮头一版的 `seq`：它的回答排在那儿。
+    var turnPlace: [String: Int] = [:]
     var records: [String: TurnRecord] = [:]
     var reminders: [String: Reminder] = [:]
     /// 重复的提醒隔多久一次（假后台不解析 `rule`，跳过下一次时用它）。
@@ -73,6 +75,7 @@ struct FakeWorld: Sendable {
     mutating func put(_ m: Message) -> Message {
         var m = m
         m.seq = next()
+        m.place = messages[m.id]?.place ?? m.seq
         messages[m.id] = m
         log.append(.message(seq: m.seq!, m))
         lastEventMs = max(lastEventMs, m.createdMs)
@@ -84,6 +87,7 @@ struct FakeWorld: Sendable {
         let s = next()
         turns[t.key.id] = t
         turnSeq[t.key.id] = s
+        turnPlace[t.key.id] = turnPlace[t.key.id] ?? s
         records[t.key.id] = record
         log.append(.turn(seq: s, t))
     }
@@ -92,7 +96,8 @@ struct FakeWorld: Sendable {
     mutating func finish(_ t: Turn, answer: Message, record: TurnRecord) -> (Turn, Message) {
         let s = next()
         var a = answer
-        a.seq = s
+        turnPlace[t.key.id] = turnPlace[t.key.id] ?? s
+        (a.seq, a.place) = (s, turnPlace[t.key.id])
         turns[t.key.id] = t
         turnSeq[t.key.id] = s
         records[t.key.id] = record
@@ -287,6 +292,7 @@ struct FakeWorld: Sendable {
             turns[k.id] = nil
             records[k.id] = nil
             turnSeq[k.id] = nil
+            turnPlace[k.id] = nil
         }
         for r in reminderIDs { reminders[r] = nil }
         decisions.removeAll { $0.conversationID == id }

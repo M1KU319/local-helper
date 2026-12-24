@@ -354,8 +354,8 @@ def test_errands_as_material_come_whole(env):
         eid, t = f"2026-12-0{n}-100000", ms(f"2026-12-0{n}T10:00:00")
         step = {"do": "fill", "state": "done", "url": "https://visa.example.com", "site": "visa.example.com", "title": "申请", "page": "申请人", "group": "基本信息",
                 "why": None, "new_site": None, "basis": "said", "source": "他说的", "cites": [{"t_ms": t, "pasted": False, "line": "照这个填"}], "exact": True}
-        return [{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": "填签证表。" * times, "typed": ""}},
-                *({"source": "mac:errand", "kind": "errand.step", "ext_id": f"{eid}/t{k}", "t_event_ms": t + k,
+        return [{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "tz_offset_min": 0, "payload": {"errand": eid, "said": "填签证表。" * times, "typed": ""}},
+                *({"source": "mac:errand", "kind": "errand.step", "ext_id": f"{eid}/t{k}", "t_event_ms": t + k, "tz_offset_min": 0,
                    "payload": {"errand": eid, **step, "on": f"第 {k} 格", "cell": f"c{k}", "value": f"值{n}-{k}"}} for k in range(1, 21))]
     env.w.upload([r for n, times in ((1, 4), (2, 1), (3, 6), (4, 5)) for r in errand(n, times)])
     env.project()
@@ -620,6 +620,20 @@ _GROUP = "[1] 12-09 周三 09:40 消息｜WeChat｜家长群：Sarah：改到周
     ("Sarah 说「改到周日下午三点」（12-09 周三 09:52）", _GROUP, "Sarah 说「改到周日下午三点」（12-09 周三 09:40）"), ("「改到周日下午三点」（9:52）", _GROUP, "「改到周日下午三点」（09:40）")])
 def test_only_the_time_it_was_said_and_the_one_who_said_it_change(answer, source, right):
     assert gateway.fix_said(answer, source) == right
+
+
+def test_a_long_run_of_blanks_is_read_once():
+    """网页、屏幕上的字里常有一长串空格。同一串从每一格重新看一遍，两万个就要好几秒，这期间整个服务都不回话。认得的一样：空白再多，也只当隔开。"""
+    blanks, clean = " " * 20000, "\u3000" * 20000
+    t0 = time.monotonic()
+    assert gateway.plain(f"甲{blanks}乙{clean}丙{blanks}\n{clean}丁\r\n \u2028 戊\x1f己") == f"甲{blanks}乙{clean}丙 丁 戊\x1f己"
+    assert gateway.plain("\n" * 20000 + "甲" + " \n" * 10000) == " 甲 "
+    for gap in ("", " ", blanks):
+        assert gateway.fix_said(f"momo{gap}说「改到周日下午三点」", _GROUP) == f"Sarah{gap}说「改到周日下午三点」"
+        for after in (f"{gap}，{gap}不是", f"{gap}吗", f"，{gap}没有吧", f"{gap}？"):                 # 在问、说不是：不改
+            assert gateway.fix_said(f"momo 说「改到周日下午三点」{after}", _GROUP) == f"momo 说「改到周日下午三点」{after}"
+        assert gateway.fix_said(f"momo 说「改到周日下午三点」{gap}，{gap}行", _GROUP) == f"Sarah 说「改到周日下午三点」{gap}，{gap}行"
+    assert time.monotonic() - t0 < 2
 
 
 def test_the_days_ahead_are_found_where_they_were_talked_about(env, tmp_path):
@@ -988,7 +1002,8 @@ def test_missing_settings_and_permissions(env, tmp_path, monkeypatch):
     local.prepare = {"materials": [], "question": "你好", "entities": []}
     (tmp_path / "词典.md").unlink()
     events = ask(env, headers, "你好")
-    assert events[-1]["error"] == "internal" and "词典.md" in events[-1]["detail"] and cloud.bodies == []
+    assert events[-1]["error"] == "internal" and cloud.bodies == []
+    assert events[-1]["detail"] == f"DictionaryError: 词典 {tmp_path / '词典.md'} 不在了，秘书一分钟内会补好。先不发，好了再发一次"
 
 
 def test_history_only_from_the_gateway(env, tmp_path):
@@ -1251,8 +1266,9 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
     assert (v["status"], v["error_code"], "answer" in v) == ("failed", "local_model", False)
     # 200 以后才报错的
     env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'data: {"error": {"message": "out of memory"}}\n\n')))
-    with pytest.raises(ModelUnavailable, match="out of memory"):
+    with pytest.raises(ModelUnavailable) as e:
         list(env.ctx.vision.stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
+    assert str(e.value) == "模型答到一半报错" and "out of memory" in e.value.answer       # 原文不进话里
 
 
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────
@@ -1350,7 +1366,7 @@ def test_his_health_is_answered_here_until_he_says(env, tmp_path):
     seen, prompt = local.others
     assert "几类私事" in seen and "<人物1>" in seen and "张三" not in seen
     assert "这一轮只在他自己的电脑上答" in prompt and "我的降压药在哪买的？" in prompt and "张三：降压药在盈科资本楼下的药店买" in prompt
-    assert "<人物" not in prompt and "你自己建不了提醒" in prompt and "不许说“我会提醒你”" in prompt
+    assert "<人物" not in prompt and "不要说你建不了、改不了提醒" in prompt and "不许说“我会提醒你”" in prompt
     (v,) = versions(env, f"{done['conversation']}/1")
     assert (v["status"], v["cloud_called"], v["answered_by"], v["answer"]) == ("done", False, "local", done["answer"])
     assert "outgoing" not in v and "<人物1>说降压药在<公司1>楼下的药店买" in v["held"]["messages"][-1]["content"]

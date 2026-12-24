@@ -4,13 +4,16 @@
 「有空的时候」），或者几个词凑在一起说不通：没说清（due 是 None，how.why 说出是哪几个字），不拿剩下的一半去算。
 在消息的时区里、按消息到达的时刻算：
   · 说了几点的照说的。没说上午下午的 1 到 5 点当下午；话里或者要提醒的事里有「起床」「早班」「看球」这类的，当凌晨（phrase.DAWN）。
-    两样都写进 how.rule，回答里把钟点说全（assumed）。6 到 11 点照说的算，没说哪天、又已经过了的，挪到晚上。
+    两样都写进 how.rule，回答里把钟点说全（assumed）。6 到 11 点照说的算，没说哪天、说的是今天，又已经过了的，挪到晚上。
   · 只说了时段的取这个时段的常用钟点：早上 8 点、上午 9 点、中午 12 点、下午 15 点、晚上 20 点（phrase.PARTS）；只说了哪天的取上午 9 点。
     有管着这几样的习惯（rules.py）：照习惯的钟点，how 里记下是哪一条（只记编号，不抄那一句：提醒不跟着习惯删）。
   · 一个日子带几个钟点、几个日子带一个钟点（「周一和周三上午9点」）：各是一个时刻。
   · 多久以后（「3小时20分钟后」「两天三小时后」）：一段一段加，天、周、月按日历，小时、分钟按实际过去的时间（夏令时那天也对）。
     约数（「三四天后」）取小的，写进 how.rule。
-  · 光说周几、几号的，这一个过了就是下一个。说了哪天又过了的、说的是过去的：没说清。一段日子（下周、下个月）没说哪天：没说清。
+  · 光说周几的，这一个过了就是下一个。几月几号、几号、节日没说哪一年、哪个月的：今年（这个月）的已经过了，刚过去的问他，离得远的
+    才算明年（下个月）的（phrase._yearly、_monthly）。说了哪天又过了的、说的是过去的：没说清。一段日子（下周、下个月）没说哪天：没说清。
+  · 说了提前多久的（「8点的会，提前半小时提醒我」「前一天晚上八点提醒我」，phrase.ahead）：那件事的时刻减去它（_ahead），how 里记下
+    ahead、event。这时候截止不再另外提前。
 
 截止（_deadline）：说的这个时间是要在它以前办完的事，提醒定在截止以前。认法：后面有「前」「之前」「之内」「截止」「为止」，前面有
 「最晚」（phrase.Moment.late，how.deadline_by 记下是哪个字），或者摘提醒的模型说它是截止（deadline_by 是 model）。
@@ -39,6 +42,7 @@ import logging
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
+from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -58,9 +62,8 @@ class _QuietJioNLP(logging.Filter):
 
 logging.getLogger().addFilter(_QuietJioNLP())
 
-PARSER = "phrase-1"                    # 认时间的写法（phrase.py）改了就升
+PARSER = "phrase-2"                    # 认时间的写法（phrase.py）改了就升
 DAYS = phrase.DAYS
-SHORT = {"今晚": "今天晚上", "明晚": "明天晚上", "今早": "今天早上", "明早": "明天早上"}
 PAST = re.compile("刚才|刚刚|方才")
 
 # 推断的跟进：模型只能从这几档里挑，具体时刻由这里算（几天后，几点）
@@ -68,79 +71,175 @@ BUCKETS = {"今晚": (0, 20), "明天上午": (1, 9), "明天晚上": (1, 20), "
            "两周后": (14, 9), "一个月后": (30, 9)}
 
 
-def day_time(t: datetime) -> str:
-    """12 月 10 日（星期四）09:00"""
-    return f"{t.month} 月 {t.day} 日（星期{DAYS[t.weekday()]}）{t:%H:%M}"
+def day_name(t: date, now: date | None = None) -> str:
+    """12 月 10 日（星期四）。给了 now、不是今年的，写出是哪一年：「2027 年 1 月 5 日（星期二）」。"""
+    return (f"{t.year} 年 " if now and t.year != now.year else "") + f"{t.month} 月 {t.day} 日（星期{DAYS[t.weekday()]}）"
 
 
-ASKED = {"昨晚": "昨天晚上", "昨夜": "昨天晚上", "前晚": "前天晚上", **SHORT}
+def day_time(t: datetime, now: date | None = None) -> str:
+    """12 月 10 日（星期四）09:00。给他看的都给 now：不是今年的要写出是哪一年。"""
+    return f"{day_name(t, now)}{t:%H:%M}"
+
+
+ASKED = [(re.compile(a), b) for a, b in (                    # 认以前先换成 JioNLP 认得的写法
+    ("昨晚上?", "昨天晚上"), ("今晚上?", "今天晚上"), ("明晚上?", "明天晚上"), ("(?<![以之])前晚上?", "前天晚上"), ("今早", "今天早上"), ("明早", "明天早上"),
+    ("昨夜", "昨天半夜"), ("今夜", "今天夜里"), ("圣诞前?夜", "平安夜"),
+    (r"((?:晚上|[半深午]夜|夜里|凌晨)的?)(?:十二|12|24)(?=点|:\d)", r"\g<1>0"), ("(?<![二三])十一(?=点)", "11"))]        # 「晚上 12:30」「凌晨十二点」它当中午；「九点半到十一点」当国庆
 NIGHT = re.compile("晚|夜")
+MIDNIGHT = re.compile("[半午]夜")
+SEASON = re.compile("(?<!立)[春夏秋冬](?![节至分])")
 THIS_WEEK = re.compile("(?:周|星期|礼拜)[一二三四五六日天末]")
-LATE = timedelta(hours=4)          # 「昨天晚上」算到第二天凌晨 4 点
-SINCE = re.compile("[以之]后|以来|起|开始|到现在|至今")
+LATE = timedelta(hours=4)          # 没说几点的「昨天晚上」算到第二天凌晨 4 点
+SINCE = re.compile("[以之]后|以来|起(?![床来得])|开始|到现在|至今")
 UNTIL = re.compile("[以之]?前")
 OF = re.compile("的(?!时候|时|话|那)")                                             # 「三点的会」「5 号的机票」
 HALF = re.compile("这?个?时候|这时|假期?|长假|期间|前后|左右|附近")                   # 「去年这个时候」「国庆假期」：只认出前半截
+MORE = re.compile(r"[到至~—–-](?:\d|[零一二两三四五六七八九十月年周这]|星期|礼拜|[今明昨后]天|现在|早上|[晚中上下]午|晚上|凌晨|傍晚|半夜|[上下]个?[周月]|除夕|平安夜)")       # 「从 20 号到月底」：只认出「从 20 号」
+FROM = re.compile("(?:^|[,。?!;]|直|从.{1,8}|除夕|平安夜|[月年][初中底末])[到至]$")          # 「除夕到元旦」：只认出「元旦」；「到昨天为止」不是昨天那一天
 BEFORE = re.compile(r"(?:\d\s*年|\d\s*月|\d\s*[-/.]|公元)\s*$")                       # 「9999 年 12 月 31 日」「13 月 5 号」：前面那截不成日子，只认出后面的
-AFTER = re.compile(r"[-/.]\d|\s*\d+\s*(?:点|:\d)|\s*[\d一二两三四五六七八九十]+\s*[号日](?!\s*[楼线院馆店门机桌车房])")        # 「昨天 25 点」「2026-12-32」：后面那截不成
+AFTER = re.compile(r"[-/.]\d|(?<!\s)\s*+(?:\d{1,6}+\s*+(?:点|:\d)|[\d一二两三四五六七八九十]{1,6}+\s*+[号日](?!\s*+[楼线院馆店门机桌车房]))")        # 「昨天 25 点」「2026-12-32」：后面那截不成
 VAGUE = re.compile(r"前[一二两三几\d]+[天周]$")                                    # 「前两天」：JioNLP 给的是别的几天
 EVERY = re.compile("每[次周天个逢]|一般|通常|平时")
 NUMBERED = re.compile(r"\d{1,2}[号日]|(?:\d{1,2}|[一二两三四五六七八九十]{1,3})(?:点.{0,3}|:\d\d)")     # 光是「2 号」「三点」「8 点半」
 ASKS = re.compile("$|[,。.?!、:;的我你他她它咱有要去在和跟做干看忙见聊买吃写还都又呢吗]|交(?!换)|几点|什么|哪|谁|那天|当天")  # 后面是这些才是在问那时候
 MEETS = re.compile("例会|组会|早会|晚会|会议|会(?![有不要去来])|.{0,3}课")
-CLOCK = re.compile(r"(?:\d|[一二两三四五六七八九十])(?:点|:\d\d)")
+CLOCK = re.compile(r"(?:\d|[零一二两三四五六七八九十])(?:点|:\d\d)")
 PART = re.compile("早|晨|上午|中午|正午|下午|午后|傍晚|晚|夜|凌晨")
-IN_24 = re.compile(r"(?<!\d)(?:0\d|1[3-9]|2\d)(?=点|:)|十[三四五六七八九]点|二十[一二三四]?点")        # 「08:30」「15 点」：写的是 24 小时的
-HALF_DAY = timedelta(hours=12)
+IN_24 = re.compile(r"(?<!\d)(?:0\d?|1[3-9]|2\d)(?=点|:)|零点|十[三四五六七八九]点|二十[一二三四]?点")        # 「08:30」「15 点」：写的是 24 小时的
+DONE = re.compile("了|过|在[干做看忙]")
+DAY, HALF_DAY, SECOND = timedelta(days=1), timedelta(hours=12), timedelta(seconds=1)
+
+RANGE = re.compile(r"^从?(.+?)(?:到|(?<![冬夏])至(?!今)|[~—–]+)(.+)")                 # 「A 到 B」
+DASH = re.compile("^从?([^-]+)-([^-]+)")                                         # 「12 月 1-10 号」；「2026-12-01」有两道，不是
+_NO = r"(?:\d{1,2}|[一二两三四五六七八九十]{1,3})"
+DATED = re.compile(f"{_NO}[号日]")
+FEAST = "|".join(sorted({*phrase.FIXED, *phrase.MOVING}, key=len, reverse=True))
 
 
-def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, datetime, str, tuple[datetime, datetime] | None] | None:
-    """他问的话里说的那段时间（「昨天晚上」「上周三下午」「上个周末」「12 月 6 号」「下周三」）→ 起、止、他的说法、中间不算的一段。
-    话里没说、说了不止一段、只说了一段时长（「这两周」）、「上周五以前」、只认出半截（「去年这个时候」「国庆假期」）、说的是一样东西
-    （「2 号楼」「三点的会」「周一的例会」）：None，照模型定的查。JioNLP 认，这里补几处：晚上算到第二天
-    凌晨 4 点；「最近三天」从那天零点算起；周末是星期六、日两天（它只给星期日）；「上周五以后」到现在为止；光说「周五」「周末」它给还没到的那个，past（定查什么
-    的模型说问的是过去）时挪到上一个；「1 月 8 号」没说哪年，它给今年的：离现在 9 个月以上了，是明年的（问的是那天做了什么，还是今年的）。止可以在现在以后（「这周」「下周三」）。
-    钟点没说上午下午的（「昨天三点」）说不准是哪个：起是上午那段的开始，止是下午那段的结束，中间不算的一段是两段之间；没说哪天的是今天的两个，
-    都还没到而问的是过去的是昨天的，都过了而问的是以后的是明天的。
-    now 带着他那里的时区（ZoneInfo）：起止按那一天那里的钟换算，夏天的一天冬天问也是那天的零点到零点。"""
-    q = flat(question)
-    for a, b in ASKED.items():
-        q = q.replace(a, b)
-    base = now.replace(tzinfo=None)
-    found = [x for x in jionlp.ner.extract_time(q, time_base=base, with_parsing=True) if x["type"] in ("time_point", "time_span")]
-    if len(found) != 1:
+def _cycle(x: str) -> timedelta | relativedelta | None:
+    """x 没说全是哪一个的，隔多久就又有一个：「周三」一周，「3 号」一个月，「1 月 3 号」「圣诞节」一年，「凌晨两点」一天。
+    说全了的（「上周三」「昨天」「这个月 3 号」「现在」）：None。"""
+    x = x.removeprefix("从")
+    if SINCE.search(x) or UNTIL.search(x):
         return None
-    said, (start, end) = found[0]["text"], found[0]["detail"]["time"]
-    rest = q[found[0]["offset"][1]:]
-    if UNTIL.match(rest) or OF.match(rest) or HALF.match(rest) or VAGUE.search(said) or EVERY.search(q) or BEFORE.search(q[:found[0]["offset"][0]]) or AFTER.match(rest):
+    if THIS_WEEK.match(x):
+        return 7 * DAY
+    if re.match(f"{_NO}[号日]", x):
+        return relativedelta(months=1)
+    if re.match(rf"{_NO}月|\d{{1,2}}[-/]\d{{1,2}}(?![\d/-])|{FEAST}", x):
+        return relativedelta(years=1)
+    return DAY if (PART.search(x) or CLOCK.search(x)) and not re.search("天|号|日|周|星期|礼拜|月|年|节|旦", x) else None
+
+
+def _read(x: str, base: datetime) -> tuple[datetime, datetime] | None:
+    """一个说法（不是「A 到 B」）在 base 那时候说，是从什么时候到什么时候。JioNLP 认，补它认错的几处：周末是星期六、日两天（它只给星期日）；
+    晚上、夜里的 0 到 5 点是第二天的（「昨晚一点」）；没说几点的，晚上算到第二天凌晨 4 点，半夜是那天 22 点到第二天 5 点。没有这一天的
+    （「2 月 30 号」）、认不出的：None。"""
+    try:
+        start, end = jionlp.parse_time(x.replace("的", ""), time_base=base, strict=True)["time"]
+    except (ValueError, TypeError):                 # 「31 周以前至 30/12 点」：它自己拿 '-inf' 和数比
         return None
-    if NUMBERED.fullmatch(said) and not ASKS.match(rest) and not SINCE.match(rest) or THIS_WEEK.match(said) and MEETS.match(rest):
-        return None
-    if start in (None, "inf", "-inf") or end in (None, "inf", "-inf"):
+    if "inf" in (start, end) or "-inf" in (start, end):
         return None
     a, b = datetime.fromisoformat(start), datetime.fromisoformat(end)
     if b.second == 59:
-        b += timedelta(seconds=1)
-    if a > base and past and THIS_WEEK.match(said):
-        a, b = a - timedelta(days=7), b - timedelta(days=7)
-    if "周末" in said and b - a == timedelta(days=1):
-        a -= timedelta(days=1)
-    if NIGHT.search(said) and b.time() == datetime.min.time():
-        b += LATE
-    if b < base - timedelta(days=270) and "年" not in said and not (past and re.search("了|过|在[干做看忙]", question)):
-        a, b = a + relativedelta(years=1), b + relativedelta(years=1)
-    either = CLOCK.search(said) and not PART.search(said) and not IN_24.search(said) and 1 <= a.hour <= 12
-    if either and (b == base or b - a >= HALF_DAY or SINCE.search(said) or UNTIL.search(said) or SINCE.match(rest)):       # 「8 点以后」：说不准从哪个 8 点起
+        b += SECOND
+    if "周末" in x and b - a == DAY:
+        a -= DAY
+    if NIGHT.search(x):
+        if CLOCK.search(x):
+            late = DAY if a.hour <= 5 else HALF_DAY if a.hour == 17 and "夜" in x else timedelta()       # 「夜里五点」它给 17 点
+            a, b = a + late, b + late
+        elif MIDNIGHT.search(x):
+            a = a.replace(hour=22, minute=0)
+            b = a + timedelta(hours=7)
+        elif b.time() == datetime.min.time():
+            b += LATE
+    return a, b
+
+
+def _ends(x: str, base: datetime, head: str, a: datetime, b: datetime) -> datetime | None:
+    """「A 到 B」到什么时候为止：A 的说法是 head，是 a 到 b；x 是 B 的说法。B 说全了是哪天的照它说的；只说周几、几号、几点的，是 A 往后最近的那一个：
+    「上周三到周五」的周五是上周五，「30 号到 2 号」的 2 号是下个月的，「昨晚十点到两点」的两点是今天凌晨。两头是同一个周几、同一个号数的
+    （「上周三到周三」），B 是下一个。"""
+    cycle, whole = _cycle(x), b - a >= DAY
+    again = b - a == DAY and any(rx.search(head) and rx.search(x) for rx in (THIS_WEEK, DATED))
+    if whole and cycle == DAY:                      # 「上周到三点」：不知道是哪天的三点
+        return None
+    seen = b - SECOND if whole else a
+    for k in (0,) if cycle is None else (-1, 0, 1) if cycle == DAY and CLOCK.search(x) else (0, 1):
+        got = _read(x, base if cycle is None else seen + cycle * k)
+        if got is None:                             # 那个月没有 31 号：不往后找
+            return None
+        end = got[0] if CLOCK.search(x) and got[1] - got[0] > timedelta(minutes=1) else got[1]        # 「到四点」是到四点整
+        unsure = cycle == DAY and CLOCK.search(x) and not PART.search(x) and not IN_24.search(x)
+        for e in (end, end + HALF_DAY) if unsure else (end,):
+            if cycle is None or (e > b if again else e >= b if whole else e > a):
+                return e
+    return None
+
+
+def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, datetime, str, tuple[datetime, datetime] | None] | None:
+    """他问的话里说的那段时间（「昨天晚上」「上周三下午」「上个周末」「12 月 6 号」「上周一到周三」）→ 起、止、他的说法、中间不算的一段。
+    话里没说、说了不止一段、只说了一段时长（「这两周」）、「上周五以前」、春夏秋冬、只认出半截（「去年这个时候」「国庆假期」「20 号到月底」）、
+    说的是一样东西（「2 号楼」「三点的会」「周一的例会」）、算出来起不早于止的：None，照模型定的查。止可以在现在以后（「这周」「下周三」）。
+    JioNLP 从话里找出说法，一个说法是哪段由 _read 算，「A 到 B」的止由 _ends 算。这里定没说全的（_cycle）是哪一个：问的是过去（past，定查
+    什么的模型说的）取已经开始了的，问以后的取还没完的：周四问「周五我干嘛了」是上周五，问「周一有什么安排」是下周一；24 号问「28 号到 3 号我在哪」
+    是上个月 28 号起。说几月几号的，今年的那天离现在 9 个月以上了，又没说「了」「过」的，算明年的。「最近三天」从那天零点算起；「上周五以后」到现在为止。
+    钟点没说上午下午的（「昨天三点」）说不准是哪个：起是上午那段的开始，止是下午那段的结束，中间不算的一段是两段之间。
+    now 带着他那里的时区（ZoneInfo）：起止按那一天那里的钟换算，夏天的一天冬天问也是那天的零点到零点。"""
+    q = flat(question)
+    for rx, to in ASKED:
+        q = rx.sub(to, q)
+    base = now.replace(tzinfo=None)
+    found = [x for x in jionlp.ner.extract_time(q, time_base=base.replace(month=12, day=1), with_parsing=True) if x["type"] in ("time_point", "time_span")]
+    if not found:                               # 只要它找出是哪几个字，是哪天由 _read 算：给它一个有 31 号的月，不然十一月里它不认「31 号」
+        return None
+    start, end = found[0]["offset"][0], found[-1]["offset"][1]
+    if len(found) > 1 and not (len(found) == 2 and re.fullmatch("[到至~—–-]", q[found[0]["offset"][1]:found[1]["offset"][0]])):      # 「三点半到五点」它给两个
+        return None
+    end += q[end:].startswith("半") and q[end - 1] == "点"                # 「到十二点半」它只认出「到十二点」
+    said, rest = q[start:end], q[end:]
+    if UNTIL.match(rest) or OF.match(rest) or HALF.match(rest) or MORE.match(rest) or AFTER.match(rest) or BEFORE.search(q[:start]) or FROM.search(q[:start]):
+        return None
+    if VAGUE.search(said) or EVERY.search(q) or SEASON.search(said):
+        return None
+    if NUMBERED.fullmatch(said) and not ASKS.match(rest) and not SINCE.match(rest) or THIS_WEEK.match(said) and MEETS.match(rest):
+        return None
+    head, tail = said, ""
+    if (len(found) == 2 or found[0]["type"] == "time_span") and (m := RANGE.fullmatch(said) or DASH.fullmatch(said)):
+        head, tail = m[1], m[2]
+        if re.search(rf"(?<![周期拜]){_NO}$", head) and (m := re.match(rf"{_NO}([月号日点])", tail)):         # 「1-10 号」「三到五点」
+            head += m[1]
+    tonight = re.match("今天(?:([半深午]夜|夜里)|晚上)", head)                        # 「今天半夜」问过去的、凌晨问「今晚我看了什么」：是昨天夜里的
+    cycle = DAY if past and tonight and (tonight[1] or DONE.search(question)) else _cycle(head)
+    unsure = CLOCK.search(said) and not PART.search(said) and not IN_24.search(said)
+
+    def span(k: int) -> tuple[datetime, datetime] | None:
+        """往后数第 k 个 cycle 的那一段。"""
+        got = _read(head, base + cycle * k if k else base)
+        b = got and (_ends(tail, base, head, *got) if tail else got[1])
+        return (got[0], b) if b and got[0] < b else None
+    if cycle == relativedelta(years=1) and past and not DONE.search(question) and (got := span(0)) and got[1] < base - timedelta(days=270):
+        past = False
+    today, later = datetime.combine(base, datetime.min.time()), HALF_DAY if unsure else timedelta()
+
+    def his(a: datetime, b: datetime) -> bool:
+        """问过去的，取开始了的：「周四到周六」「24 号到 26 号」从今天起、后面几天还没到的不是，是上一个。"""
+        return a <= base and not (tail and a >= today and b > today + DAY) if past else b + later > base
+    order = (0,) if cycle is None else (0, -1, -2) if past else (-1, 0, 1, 2) if head in phrase.MOVING and not tail else (0, 1, 2)       # 一月里说「大年三十」，它给的是明年的
+    a, b = next((x for k in order if (x := span(k)) and (cycle is None or his(*x))), (None, None))
+    if a is None:
+        return None
+    unsure = unsure and 1 <= a.hour <= 12
+    if unsure and (b == base or b - a >= HALF_DAY or SINCE.search(said) or UNTIL.search(said) or SINCE.match(rest)):       # 「8 点以后」：说不准从哪个 8 点起
         return None
     if a < base and (m := SINCE.match(rest)):
         said, b = said + m[0], base
-    if b == base and b - a >= timedelta(days=1):         # 「最近三天」它从三天前的这个钟点算起：从那天零点算
+    if not tail and b == base and b - a >= DAY:         # 「最近三天」它从三天前的这个钟点算起：从那天零点算
         a = a.replace(hour=0, minute=0, second=0)
     gap = None
-    if either:
-        if not re.search("天|号|日|周|星期|礼拜|月|年|节|旦", said):
-            day = timedelta(days=-1 if past and a > base else 1 if not past and b + HALF_DAY <= base else 0)
-            a, b = a + day, b + day
+    if unsure:
         gap, b = (b, a + HALF_DAY), b + HALF_DAY
     a, b, *gap = (x.replace(tzinfo=now.tzinfo) for x in (a, b, *(gap or ())))
     return a, b, said, tuple(gap) or None
@@ -172,7 +271,7 @@ DOW_DATE = re.compile(r"(?<!不是)(?<!不在)(?<!不是在)(?<![上这本下])"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-SAID_DOW = re.compile(r"(?<![上下这本每逢个（(\d日])(?<!\d )(?<![周期拜][一二三四五六日天][到至])" + _DOW + r"(?!\s*[）)]|\s*[（(]?\s*\d{1,2}(?:-\d|\s*月))")
+SAID_DOW = re.compile(r"(?<![上下这本每逢个（(\d日])(?<!\d )(?<![周期拜][一二三四五六日天][到至])" + _DOW + r"(?!\s*+[）)]|\s*+[（(]?+\s*+\d{1,2}(?:-\d|\s*+月))")
 ENGLISH_DOW = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 SAID_ENGLISH = re.compile(rf"(?<!last )(?<!next )(?<!every )(?<![a-z])({'|'.join(ENGLISH_DOW)})(?![a-z]|,?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{'|'.join(MONTHS)})|(?:{'|'.join(MONTHS)})))", re.I)
 
@@ -198,15 +297,35 @@ def said_weekdays(text: str, day: date) -> str:
 
 _MONTH = "|".join(f"{m[:3]}(?:{m[3:]})?" if len(m) > 3 else m for m in calendar_names.month_name[1:]).replace("Sep(?:tember)?", "Sept?(?:ember)?")
 _D = r"(3[01]|[12]\d|0?[1-9])"
+# 汉字写的几号、几月几号，先换成数字再认（_digits）
+_HAN = "(?:三十一?|二?十[一二三四五六七八九]?|[一二三四五六七八九])"
+_HAN_DAY = re.compile(rf"(?<![一二两三四五六七八九十百千零〇])(十[一二]?|[一二三四五六七八九])(?=\s*月\s*(?:{_HAN}|\d{{1,2}})\s*[号日])|(?<=月)\s*({_HAN})(?=\s*[号日])|(?<![\d一二两三四五六七八九十百千万零〇第.点])({_HAN})(?=\s*号)")
+# 「14 号」后面是这些的，是第几号的东西；「29 号机场接人」「30 号门诊」是日子
+_THING = r"\d|[楼院馆内厅]|线(?!上|下)|店(?!庆)|门(?!诊)|机(?!场|票)|桌(?!游)|车(?!票|检|险)|房(?!东|租|贷)|路(?!上)|街(?!上)|位(?!于)|元(?!旦)|会议室|教室|选手|电池|游|窗口|技师|球衣|文件|公交|台风(?![天登要来会过到])"
+_PLACE = "[第路街巷弄道栋楼座]"
+_ALONE = rf"(?<![\d月./–—~～-])(?<!\d[:：])(?<![月–—~～-]\s)(?<!{_PLACE})(?<!{_PLACE}[\s（(])"             # 「14 号」前面不是这些：是单独说的一天。「老宋：14 号来搬」「面试（30 号）」都是
 # 写着的日子：（正则，年、月、日、一段里先写的那一天各是第几组；没有的是 0）
 _NAMED = [(re.compile(rx, re.I), at) for rx, at in (
-    (rf"(?:(20\d\d)\s*年\s*)?(?<!\d)(1[0-2]|0?[1-9])\s*月\s*(?:{_D}\s*[日号]?\s*(?:[（(][^）)]{{0,4}}[）)])?\s*(?:[–—~～-]|至|到)\s*)?{_D}(?!\d|\s*月)", (1, 2, 4, 3)),
-    (rf"(?<!\d)(20\d\d)-(1[0-2]|0[1-9])-{_D}(?!\d)", (1, 2, 3, 0)),
+    (rf"{_ALONE}{_D}\s*[号日]\s*(?:[–—~～-]|至|到)\s*(1[0-2]|0?[1-9])\s*月\s*{_D}(?!\d)(?:\s*+[号日])?+", (0, 2, 3, 1)),
+    (rf"(?:(20\d\d)\s*+年\s*+)?(?<!\d)(1[0-2]|0?[1-9])\s*+月\s*+(?:{_D}\s*+[日号]?+\s*+(?:[（(][^）)]{{0,4}}[）)])?+\s*+(?:[–—~～-]|至|到)\s*+)?{_D}(?!\d|\s*+月)(?:\s*+[号日])?+", (1, 2, 4, 3)),
+    (rf"(?<!\d)(20\d\d)(?:-(?=\d\d-)|/)(1[0-2]|0?[1-9])[-/]{_D}(?!\d)", (1, 2, 3, 0)),
     (rf"(?<![\d/]){_D}/(1[0-2]|0?[1-9])/(20\d\d)(?!\d)", (3, 2, 1, 0)),
     (rf"(?<![\d:.£$])(?:{_D}(?:st|nd|rd|th)?\s*(?:[–—-]|to)\s*)?{_D}(?:st|nd|rd|th)?[ -](?:of )?({_MONTH})(?![a-z])\.?(?:,? (20\d\d))?", (4, 3, 2, 1)),
     (rf"(?<![a-z])({_MONTH})\.?[ -](?:{_D}(?:st|nd|rd|th)?\s*[–—-]\s*)?{_D}(?:st|nd|rd|th)?(?!\d|:\d)(?:,? (20\d\d))?", (4, 1, 3, 2)),
-    (rf"(?<![\d月./:：第路街巷弄道栋楼座（(–—~～至到-])(?<![月第路街巷弄道栋楼座–—~～至到-]\s){_D}\s*[号日](?![\d楼线院馆店门机桌车房内]|\s*(?:[–—~～-]|至|到)\s*\d)", (0, 0, 1, 0)),
+    (rf"(?<![\d/.£$€¥第a-z])(?<![a-z]-)(?!24/7(?!\d)){_D}/(1[0-2]|0?[1-9])(?![\d/%]|\.\d|\s*(?:[页步张集分人]|小时|pages?|[cm]m))", (0, 2, 1, 0)),
+    (rf"(?<![\d/.£$€¥第a-z])(?<![a-z]-)(1[0-2]|0?[1-9])/{_D}(?![\d/%]|\.\d|\s*(?:[页步张集分人]|小时|pages?|[cm]m))", (0, 1, 2, 0)),
+    (rf"{_ALONE}{_D}\s*(?:[号日]\s*(?:[–—~～-]|至|到)|(?:至|到)(?=\s*\d+\s*号))\s*{_D}\s*[号日](?!{_THING})", (0, 0, 2, 1)),
+    (rf"{_ALONE}{_D}\s*[号日](?!{_THING}|\s*(?:[–—~～-]|至|到)\s*\d{{1,2}}(?!\d|\s*月))", (0, 0, 1, 0)),
     (rf"(?<![\d.:]){_D}(?:st|nd|rd|th)(?![a-z])(?! (?:of )?(?:{_MONTH})| (?:floor|century|place|birthday|anniversary))", (0, 0, 1, 0)))]
+_SLASH = re.compile(r"^(\d+)/(\d+)")                                     # 「5/1」说不准哪个是月：两个数里有一个大于 12 的才认
+# 「14 号」前面是这些的不是日子。「3 号楼到 14 号」「走到 14 号」：到的是一个地方；「文三路 14 号到 20 号」：前面那个没认成日子的，后面的也不是；
+# 「门牌 26 号」「我住 26 号」「我排在 26 号」。「手术排在 26 号」「我是 26 号飞」是日子，「我是 26 号，他是 27 号」不是（_THAT_IS、_ENDS_HERE）
+_NOT_A_DAY = re.compile(r"(?:[楼线院馆店门站路街巷弄道栋座号日\d]\s*[到至]|[走跑坐骑送寄爬]到|(?:门牌|座位|工号)号?(?:\s*+[是：:])?+|(?<!入)住|[我你他她]排在)\s*$")
+_THAT_IS, _ENDS_HERE = re.compile(r"[我你他她]是\s*$"), re.compile(r"\s{0,3}(?:[，,。.；;、！!？?\n]|$)")
+# 节日（phrase.py 的两张表；JioNLP 不认「清明节」，认「清明」）。后面是这些的不是说那一天：「圣诞树到了」「春节快乐」；「周五一起」里没有五一
+_FEASTS = "|".join(sorted({*phrase.FIXED, *phrase.MOVING} - {"清明节"}, key=len, reverse=True))
+FEAST_SAID = re.compile(rf"(?:(20\d\d)\s*年\s*的?|([去今明])年的?)?(?<![周期拜第\d一二三四五六七八九十])({_FEASTS})(?![个起次共定直下般样些]|快乐|树|老人|帽|歌|卡|礼|袜|装饰|市场|市集|季|月饼|粽|上河图|路|街|大道|广场)")
+WEEKEND = re.compile("(?<![上下这本每逢个])(?:([上这本下])个?)?(?:周|星期|礼拜)末(?!愉快|快乐)")
 _AWAY = {"大后天": 3, "后天": 2, "明天": 1, "明日": 1, "明早": 1, "明晚": 1, "tomorrow": 1}
 AWAY = re.compile("(?<!大)后天|" + "|".join(k for k in _AWAY if k != "后天"), re.I)
 
@@ -217,29 +336,69 @@ def _on(y: int, mo: int, d: int) -> date | None:
     return None
 
 
+def _digits(text: str) -> tuple[str, list[int]]:
+    """（汉字写的几月、几号换成数字的 text，它的每个字是 text 的第几个字来的）。"""
+    out, at, end = [], [], 0
+    for m in _HAN_DAY.finditer(text):
+        i = m.lastindex
+        n = str(phrase.number(m[i]))
+        out += [text[end:m.start(i)], n]
+        at += [*range(end, m.start(i)), *[m.start(i)] * len(n)]
+        end = m.end(i)
+    return "".join([*out, text[end:]]), [*at, *range(end, len(text) + 1)]
+
+
+@cache
+def _feast(name: str, year: int) -> date | None:
+    """这个节日在 year 年是哪天（除夕、腊八节可能落在第二年年初）。"""
+    if name in phrase.FIXED:
+        return date(year, *phrase.FIXED[name])
+    if name == "复活节":
+        return phrase.easter(year)
+    got = _read(f"{year}年{name}", datetime(year, 1, 1))
+    return got and got[0].date()
+
+
 def named_days(text: str, day: date, spoken: bool = False) -> list[tuple[str, date]]:
-    """day 那天的记录里说到了哪几天：[（原文的写法, 哪一天）]。认「12 月 14 日」「14 号」「Mon 14 Dec」「the 14th」「2026-12-14」「14/12/2026」，
-    一段的（「23–26 Dec」「26 Dec – 28 Dec」）每一天都算，和 said_weekdays 认的「下周三」「Friday」；spoken（聊天、口述，时间就是说的那一刻）：
-    「明天」「后天」也算。没写年的取离 day 最近的那一年；只写了几号的取 day 以后（含当天）最早的那一个。"""
-    got = []
+    """day 那天的记录里说到了哪几天：[（原文的写法, 哪一天）]。认「12 月 14 日」「14 号」「二十九号」「一月五号」「Mon 14 Dec」「the 14th」「2026-12-14」「14/12/2026」「30/12」，
+    一段的（「23–26 Dec」「26 Dec – 28 Dec」「23 号到 31 号」）每一天都算；节日（「圣诞节那天」）；「下周末」（两天）和 said_weekdays 认的「下周三」「Friday」；
+    spoken（聊天、口述，时间就是说的那一刻）：「明天」「后天」也算。没写年的取离 day 最近的那一年；只写了几号的取 day 以后（含当天）最早的那一个，一段的看它的最后一天。"""
+    got, used, (plain, where) = [], set(), _digits(text)
     for rx, (y, mo, d, first) in _NAMED:
-        for m in rx.finditer(text):
-            n = int(m[d])
+        for m in rx.finditer(plain):
+            if not used.isdisjoint(range(*m.span())) or (s := _SLASH.fullmatch(m[0])) and max(map(int, s.groups())) <= 12:
+                continue
+            n, a = int(m[d]), int(m[first] or 0) if first else 0
             if not mo:
+                before = plain[max(0, m.start() - 9):m.start()]
+                if _NOT_A_DAY.search(before) or _THAT_IS.search(before) and _ENDS_HERE.match(plain, m.end()):
+                    continue
                 months = [day + relativedelta(day=1, months=k) for k in range(3)]
                 on = next((x for q in months if (x := _on(q.year, q.month, n)) and x >= day), None)
             else:
                 k = int(m[mo]) if m[mo].isdigit() else [x.lower() for x in MONTHS].index(m[mo][:3].lower()) + 1
-                on = min((x for q in ([int(m[y])] if m[y] else (day.year - 1, day.year, day.year + 1)) if (x := _on(q, k, n))),
+                on = min((x for q in ([int(m[y])] if y and m[y] else (day.year - 1, day.year, day.year + 1)) if (x := _on(q, k, n))),
                          key=lambda x: abs(x - day), default=None)
+                if a > n and m.start(mo) < m.start(first):           # 「12 月 28 日到 2 日」：到下个月
+                    on = on and on + relativedelta(months=1)
+                elif a > n and not re.search("[号日]", m[0]):         # 「5-3 Dec」：前一个数是什么认不出，只认后面那天。「23 号到 1 月 2 号」是从上个月起的
+                    a = 0
             if on:
-                a = first and m[first] and int(m[first]) < n and int(m[first])
-                got += [(m.start(), m.end(), m[0].strip(), on - timedelta(days=i)) for i in range(n - a + 1 if a else 1)]
+                used.update(range(*m.span()))
+                since = next((x for q in (0, 1) if (x := _on((p := on - relativedelta(months=q)).year, p.month, a)) and x <= on), on) if a else on
+                got += [(m.start(), m.end(), text[where[m.start()]:where[m.end()]].strip(), on - timedelta(days=i)) for i in range((on - since).days + 1)]
     got.sort(key=lambda x: x[:2])
     out = [(said, on) for _, _, said, on in got]
     for (_, end, said, a), (start, _, _, b) in zip(got, got[1:]):
-        if 1 < (b - a).days <= 31 and re.fullmatch(r"\s*+[日号]?+\s*+(?:[（(][^）)]{0,4}[）)])?+\s*+(?:[–—~～-]|至|到|to)\s*+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*+\s*+)?+", text[end:start], re.I):
+        if 1 < (b - a).days <= 31 and re.fullmatch(r"(?<!\s)\s*+[日号]?+\s*+(?:[（(][^）)]{0,4}[）)])?+\s*+(?:[–—~～-]|至|到|to)\s*+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*+\s*+)?+", plain[end:start], re.I):
             out += [(said, a + timedelta(days=i)) for i in range(1, (b - a).days)]
+    for m in FEAST_SAID.finditer(text):
+        y = int(m[1]) if m[1] else day.year + "去今明".index(m[2]) - 1 if m[2] else None
+        some = [x for k in range(-2, 2) if (x := _feast(m[3], (y or day.year) + k)) and (y is None or k == 0 or x.year == y)]       # 「今年除夕」：12 月、1 月说的是同一天
+        out += [(m[0], x) for x in sorted(some, key=lambda x: abs(x - day))[:1]]
+    for m in WEEKEND.finditer(text):
+        sat = day + timedelta(days=5 - day.weekday() + 7 * WEEKS.get(m[1], 0))
+        out += [(m[0], x) for x in (sat, sat + timedelta(days=1)) if m[1] or x >= day]
     out += _weekdays(text, day).items()
     return out + [(m[0], day + timedelta(days=_AWAY[m[0].lower()])) for m in AWAY.finditer(text) if spoken]
 
@@ -248,9 +407,12 @@ def day_words(d: date) -> tuple[list[str], list[str]]:
     """全文检索里找说到 d 那天的记录用的词：（写着日子的，「周三」「Wednesday」「明天」这种要看是哪天说的）。搜到的再用 named_days 核。"""
     nth = {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10 if d.day not in (11, 12, 13) else 0, "th")
     en = [x for k in dict.fromkeys((str(d.day), f"{d.day:02}")) for mon in dict.fromkeys((f"{d:%b}", f"{d:%B}")) for x in (f"{k}-{mon}", f"{mon}-{k}")]
+    han = [("" if n < 10 else "十" if n < 20 else f"{'一二三'[n // 10 - 1]}十") + ("一二三四五六七八九"[n % 10 - 1] if n % 10 else "") for n in (d.month, d.day)]
+    short = [f"{a}/{b}" for m in dict.fromkeys((str(d.month), f"{d.month:02}")) for a, b in ((d.day, m), (m, d.day))] if d.day > 12 else []
     return ([*dict.fromkeys(f"{mo}月{x}" for mo in (str(d.month), f"{d.month:02}") for x in (str(d.day), f"{d.day:02}")), f"{d.day}号", f"{d.day}日", f"{d.day}{nth}", *en,
-             f"{d:%Y-%m-%d}", f"{d:%d/%m/%Y}", f"{d.day}/{d.month}/{d.year}"],
-            [*(f"{w}{DAYS[d.weekday()]}" for w in ("周", "星期", "礼拜")), *(["周天", "星期天", "礼拜天"] if d.weekday() == 6 else []), ENGLISH_DOW[d.weekday()], *_AWAY])
+             f"{d:%Y-%m-%d}", f"{d.year}/{d.month}/{d.day}", f"{d:%d/%m/%Y}", f"{d.day}/{d.month}/{d.year}", f"{han[0]}月{han[1]}", f"{han[1]}号", *short,
+             *(x for x in _FEASTS.split("|") if d in (_feast(x, d.year - 1), _feast(x, d.year))), *(a + b for a in "号日" for b in "到至")],              # 「23 号到 31 号」：中间那几天没写出来
+            [*(["周末", "星期末", "礼拜末"] if d.weekday() > 4 else []), *(f"{w}{DAYS[d.weekday()]}" for w in ("周", "星期", "礼拜")), *(["周天", "星期天", "礼拜天"] if d.weekday() == 6 else []), ENGLISH_DOW[d.weekday()], *_AWAY])
 
 
 def fix_dates(text: str, now: datetime, source: str) -> str:
@@ -273,7 +435,7 @@ def fix_dates(text: str, now: datetime, source: str) -> str:
 
     def written(t: datetime) -> bool:
         m = MONTHS[t.month - 1]
-        return bool(re.search(rf"(?<!\d)(?:{t.month}\s*月\s*{t.day}(?!\d)|{t:%m-%d}(?!\d)|0?{t.day}\s*(?:st|nd|rd|th)?\s+{m}|{m}[a-z]*\s+0?{t.day}(?!\d))",
+        return bool(re.search(rf"(?<!\d)(?:{t.month}\s*+月\s*+{t.day}(?!\d)|{t:%m-%d}(?!\d)|0?{t.day}(?:\s*+(?:st|nd|rd|th))?\s++{m}|{m}[a-z]{{0,9}}\s++0?{t.day}(?!\d))",
                               loose, re.I))
 
     def right(m: re.Match, date_first: bool) -> str:
@@ -326,11 +488,11 @@ def _habit(how: dict, habit: dict | None) -> None:
         how["habit"] = {"id": habit["id"]}
 
 
-def _clock(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool, start: bool = False) -> tuple[phrase.At, str, dict | None]:
-    """一天里的什么时候：说了几点的照说的；只说了时段的取这个时段的常用钟点（start：取这个时段的开始，截止用），没说几点的取上午 9 点，
+def _clock(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool, start: bool = False, up: bool = False) -> tuple[phrase.At, str, dict | None]:
+    """一天里的什么时候：说了几点的照说的（dawn、up 见 phrase.clock）；只说了时段的取这个时段的常用钟点（start：取这个时段的开始，截止用），没说几点的取上午 9 点，
     都先看有没有管着它的习惯。返回时刻、用的规则、照的习惯。"""
     if m.clock:
-        at = phrase.clock(list(m.parts), m.clock, dawn, now)
+        at = phrase.clock(list(m.parts), m.clock, dawn, now, up)
         rule = "取开始的时刻" + (f"；{at.note}" if at.note else "") + ("；说的是一段时间：取开始" if m.ranged else "")
         return at, rule, None
     if m.parts:
@@ -350,8 +512,8 @@ def _clock(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool, sta
 
 
 def _pick(m: phrase.Moment, at: phrase.At, now: datetime) -> tuple[datetime, str]:
-    """哪一天的这个时刻 → 真正的时刻、补一句怎么取的。没说哪天的取最近的一个；说了哪天又已经过了的：没说清；光说周几、几号的，
-    这一个过了就是下一个。"""
+    """哪一天的这个时刻 → 真正的时刻、补一句怎么取的。没说哪天的取最近的一个；说了哪天又已经过了的：没说清（「今天六点」早上的过了，
+    就是晚上的）；光说周几、几号的，这一个过了就是下一个。"""
     today, midnight = now.date(), time()
 
     def on(d: date, off: timedelta) -> datetime | None:
@@ -378,6 +540,8 @@ def _pick(m: phrase.Moment, at: phrase.At, now: datetime) -> tuple[datetime, str
     for i, d in enumerate(day.options):
         if t := on(d, at.off):
             return t, "已经过了，按偏向未来再算：下一个" if i else ""
+        if at.evening and not day.bare and d == today and (t := on(d, at.off + half)):       # 「今天六点」：今天只剩晚上的那个
+            return t, phrase.TO_NIGHT
         if day.bare and at.evening and d == today and on(d, at.off + half):
             raise Unclear("上午的已经过了，没说清是今天晚上还是下一个")
     raise Unclear(day.bad or "说的时刻已经过了")
@@ -402,7 +566,7 @@ def _guessed(m: phrase.Moment) -> str:
     return ("；约数：取小的那个" if m.length and m.length.about else "") + ("；半个月按 15 天" if m.length and m.length.half_month else "")
 
 
-def _at(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool) -> tuple[datetime, str, dict | None]:
+def _at(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool, up: bool = False) -> tuple[datetime, str, dict | None]:
     """一次性的、不是截止的一个时刻 → 时刻、规则、照的习惯。"""
     if m.within:
         raise Unclear(f"「{m.said}」是一段时间，没说是哪个时候")
@@ -415,9 +579,49 @@ def _at(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool) -> tup
         if m.length.seconds:
             return _later(m, now), ("取开始的时刻" if m.since else "一段时长：从现在起算") + extra, None
         m = _dated(m, now)
-    at, rule, habit = _clock(m, now, clocks, dawn)
+    at, rule, habit = _clock(m, now, clocks, dawn, up=up)
     due, note = _pick(m, at, now)
     return due, rule + (f"；{note}" if note else "") + extra, habit
+
+
+def lasting(x: phrase.Length) -> str:
+    """1 天、3 小时、30 分钟、1 小时 30 分钟。"""
+    h, rest = divmod(x.seconds, 3600)
+    return " ".join(f"{n} {unit}" for n, unit in ((x.years, "年"), (x.months, "个月"), (x.days, "天"), (h, "小时"), (rest // 60, "分钟"), (rest % 60, "秒")) if n)
+
+
+def _ahead(m: phrase.Moment, lead: phrase.Ahead, now: datetime, clocks: dict | None, dawn: bool, up: bool, how: dict) -> When:
+    """说了提前多久的一次：先算那件事是什么时候（「8点的会」「周五前交」说的都是那一刻），再往前减。天、周按日历减，小时、分钟按实际
+    过去的时间减；说了那天几点的（「前一天晚上八点」）是那个钟点。减完已经过了：没说清，不挪到别的时候。"""
+    m = replace(m, late="", within=False)
+    timed = bool(m.clock or m.length and m.length.seconds)
+    if lead.length.seconds and not timed:
+        raise Unclear(f"「{m.said}」没说是几点，不知道「{lead.said}」是什么时候")
+    if m.span or m.length and not m.since:
+        raise Unclear(f"「{m.said}」没说是哪一天，不知道「{lead.said}」是什么时候")
+    if timed:
+        event, rule, _ = _at(m, now, clocks, dawn, up)
+        how["event"] = event.replace(tzinfo=None).isoformat()
+    else:                                             # 只说了哪天：那天还没过完就算
+        event, note = _pick(_dated(m, now) if m.length else m, phrase.At(timedelta(hours=23, minutes=59)), now)
+        rule = "只说了哪天" + (f"；{note}" if note else "")
+        how["event"] = event.date().isoformat()
+    day, habit = event.replace(tzinfo=None) - lead.length.calendar(), None
+    if lead.clock:
+        at = phrase.clock(list(lead.parts), lead.clock, dawn, now)
+        day, rule = datetime.combine(day.date(), time()) + at.off, rule + (f"；{at.note}" if at.note else "")
+    elif not timed:
+        at, more, habit = _clock(phrase.Moment([]), now, clocks, dawn)
+        day, rule = datetime.combine(day.date(), time()) + at.off, f"{rule}；{more}"
+    due = put(day, now)
+    if due is not None and lead.length.seconds:
+        t = due.timestamp() - lead.length.seconds
+        due = datetime.fromtimestamp(t, now.tzinfo) if t > int(now.timestamp()) else None
+    if due is None:
+        raise Unclear(f"「{lead.said}」已经过了")
+    how |= {"ahead": lead.said, "ahead_by": lasting(lead.length), "rule": f"{rule}；按他说的提前 {lasting(lead.length)}"}
+    _habit(how, habit)
+    return When(due, how)
 
 
 def _deadline(m: phrase.Moment, by: str, now: datetime, clocks: dict | None, dawn: bool, how: dict) -> When:
@@ -489,27 +693,33 @@ def span(hours: int) -> str:
     return f"{hours // 24} 天" if hours % 24 == 0 else f"{hours} 小时"
 
 
-def several(said: str, now: datetime, clocks: dict | None = None, deadline: bool = False, about: str = "") -> list[When]:
+def several(said: str, now: datetime, clocks: dict | None = None, deadline: bool = False, about: str = "", ahead: phrase.Ahead | None = None) -> list[When]:
     """说时间的原话 → 一个个时刻（「明天下午3点和5点」是两个）；有一个没听懂就只有一个没说清的（due 是 None，how.why 是原因）。
     now：消息到达的时刻（带消息的时区）。clocks：管着默认钟点的习惯（rules.clocks；lead 是截止的事提前几小时）。deadline：摘提醒的
-    模型说这是截止。about：要提醒的事（要早起、熬夜的事，没说上午下午的 1 到 5 点是凌晨）。带「每」的照重复的算（how.repeat）。"""
+    模型说这是截止。about：要提醒的事（要早起、熬夜的事，没说上午下午的 1 到 5 点是凌晨；起床、早班这类的 6 到 11 点只能是早上的）。
+    ahead：他说了比这个时刻早多久提醒（phrase.ahead）。带「每」的照重复的算（how.repeat）。"""
     text = phrase.norm(said)
     how: dict = {"said": said, "parsed_as": text, "parser": PARSER}
-    dawn = bool(phrase.DAWN.search(text + about))
+    dawn, up = bool(phrase.DAWN.search(text + about)), bool(phrase.UP.search(text + about))
     try:
         if PAST.fullmatch(text):
             raise Unclear("说的是过去的时刻")
         ws = phrase.known(phrase.words(text, now.date()))
         if any(w.kind == "V" for w in ws):
-            return [When(w.due, {**w.how, "repeat": True}, w.repeat) for w in repeats(said, None, None, now, clocks, deadline, about)]
-        out = []
-        for one in phrase.split(ws):
+            return [When(w.due, {**w.how, "repeat": True}, w.repeat) for w in repeats(said, None, None, now, clocks, deadline, about, ahead)]
+        out, ones = [], phrase.split(ws)
+        if ahead and len(ones) > 1:
+            raise Unclear(f"说了好几个时刻，没说清「{ahead.said}」是比哪一个")
+        for one in ones:
             m = phrase.moment(one)
+            if ahead:
+                out.append(_ahead(m, ahead, now, clocks, dawn, up, dict(how)))
+                continue
             by = m.late or ("model" if deadline else "")
             if by:
                 out.append(_deadline(m, by, now, clocks, dawn, dict(how)))
                 continue
-            due, rule, habit = _at(m, now, clocks, dawn)
+            due, rule, habit = _at(m, now, clocks, dawn, up)
             h = {**how, "rule": rule}
             _habit(h, habit)
             out.append(When(due, h))
@@ -536,14 +746,25 @@ def same(s: str) -> str:
 
 def verbatim(said: str, text: str) -> bool:
     """said 是不是 text 里的原话（按 same 比）。「明天早上8点和晚上8点」里摘出「明天晚上8点」也算：开头的日子和后面的各自是原话
-    （上一轮说「下周」、这一轮补「周三」的「下周周三」也是）。"""
+    （上一轮说「下周」、这一轮补「周三」的「下周周三」也是），中间没隔着别的日子（「明天开会，后天下午3点」里没有「明天下午3点」；
+    「周一和周三上午9点」隔着的「和周三」是连着说的）。"""
     s, t = same(said), same(text)
-    return s in t or any(s[:i] in t and s[i:] in t and phrase.kinds(phrase.words(s[:i], date(2000, 1, 1))) in ("D", "S")
-                         for i in range(1, len(s)))
+    if s in t:
+        return True
+    base = date(2000, 1, 1)
+    for i in range(1, min(len(s), 40)):
+        if s[:i] in t and s[i:] in t and phrase.kinds(phrase.words(s[:i], base)) in ("D", "S"):
+            for a, _ in phrase.spots(s[:i], t)[:phrase.MOST]:
+                b = t.find(s[i:], a + i)
+                ws = phrase.words(t[a + i:b], base) if 0 <= b < a + 2000 else None
+                if ws is not None and not any(w.kind in "DSVHL" and (k == 0 or ws[k - 1].kind != "J") for k, w in enumerate(ws)):
+                    return True
+    return False
 
 
 def _until(said: str, now: datetime) -> datetime:
-    """到什么时候为止的说法 → 最后一刻（当地的钟）：说了几点的到那时，说一天、一段日子的到那一天、那一段的最后一刻，说多久的从现在算。"""
+    """到什么时候为止的说法 → 最后一刻（当地的钟）：说了几点的到那时，说一天、一段日子的到那一天、那一段的最后一刻（「到元旦前」到它
+    前一天的），说多久的从现在算。"""
     ws = phrase.known(phrase.words(phrase.norm(said), now.date()))
     ks = phrase.kinds(ws)
     m = re.fullmatch("[TX]?([DS])(P{0,2}C)?[ZBW]?|[TX]?(L)[ZW]?", ks)
@@ -553,11 +774,8 @@ def _until(said: str, now: datetime) -> datetime:
         length = ws[m.start(3)].v
         t = now.replace(tzinfo=None, microsecond=0) + length.calendar() + timedelta(seconds=length.seconds)
     else:
-        w = ws[m.start(1)]
-        day = w.v.b if w.kind == "S" else w.v[-1].options and w.v[-1].options[0]
-        if not day:
-            raise Unclear(w.v[-1].bad)
-        at = ws[m.start(2):m.end(2)] if m[2] else []
+        at, w = ws[m.start(2):m.end(2)] if m[2] else [], ws[m.start(1)]
+        day = phrase.last_day(w, ws[-1].kind == "B" and not at)
         t = _end(day, (tuple(x.said for x in at if x.kind == "P"), at[-1].v) if at else None, now)
     return t
 
@@ -568,8 +786,9 @@ def _end(day: date, at: tuple | None, now: datetime) -> datetime:
     return datetime.combine(day, time()) + phrase.clock(list(at[0]), at[1], False, now).off
 
 
-def describe(r: rrule) -> str:
-    """显示用的一句：每天 08:00、每周一、三、五 07:00、工作日 18:00、每月 1 日 09:00、每 3 小时……，到 12 月 13 日为止。"""
+def describe(r: rrule, now: date | None = None) -> str:
+    """显示用的一句：每天 08:00、每周一、三、五 07:00、工作日 18:00、每月 1 日 09:00、每 3 小时……，到 12 月 13 日为止（不是 now 那一年的
+    写出哪一年）。"""
     start, n, hm = r._dtstart, r._interval, f"{r._dtstart:%H:%M}"
     if r._freq == MONTHLY:
         if r._bynweekday:
@@ -592,15 +811,15 @@ def describe(r: rrule) -> str:
         text = {DAILY: "工作日 " + hm if r._byweekday else ("每天 " if n == 1 else f"每 {n} 天 ") + hm,
                 HOURLY: "每小时" if n == 1 else f"每 {n} 小时", MINUTELY: f"每 {n} 分钟", SECONDLY: f"每 {n} 秒"}[r._freq]
     if (u := r._until) is not None:
-        text += "，到 " + (f"{u.year} 年 " if u.year != start.year else "") + f"{u.month} 月 {u.day} 日" + (
+        text += "，到 " + (f"{u.year} 年 " if u.year != (now or start).year else "") + f"{u.month} 月 {u.day} 日" + (
             "" if f"{u:%H:%M}" == "23:59" else f" {u:%H:%M}") + "为止"
     return text
 
 
-def repeat_obj(r: rrule, tz) -> dict:
-    """存进提醒的 repeat：显示用的一句、规则（DTSTART 和 RRULE 两行，当地的钟）、截止（毫秒，没有 null）。"""
-    until = r._until and int(r._until.replace(tzinfo=tz).timestamp() * 1000)
-    return {"text": describe(r), "rule": str(r), "until_ms": until}
+def repeat_obj(r: rrule, now: datetime) -> dict:
+    """存进提醒的 repeat：显示用的一句、规则（DTSTART 和 RRULE 两行，当地的钟）、截止（毫秒，没有 null）。now 带提醒的时区。"""
+    until = r._until and int(r._until.replace(tzinfo=now.tzinfo).timestamp() * 1000)
+    return {"text": describe(r, now), "rule": str(r), "until_ms": until}
 
 
 def month_rule(n: int, start: datetime, dom: int, until: datetime | None = None) -> rrule:
@@ -648,26 +867,42 @@ def _rule(r: phrase.Repeat, start: datetime, dom: int | None, on: tuple | None, 
 
 
 def _repeating(r: phrase.Repeat, dom: int | None, at_said: tuple | None, until: datetime | None, now: datetime, clocks: dict | None,
-               deadline: bool, dawn: bool, how: dict, first_day: date | None = None) -> When:
+               deadline: bool, dawn: bool, how: dict, first_day: date | None = None, ahead: phrase.Ahead | None = None) -> When:
     """重复的一条：拆好的说法（dom：每月的哪一天，at_said：一天里的哪个时刻）→ 第一次的时刻和规则。每隔几天、几周、几个月的，没说从
-    哪天起：头一次是还没到的最近一次，从它数起；first_day：同一句里别的钟点、别的日子先到，从那天数起（repeated）。"""
+    哪天起：头一次是还没到的最近一次，从它数起；first_day：同一句里别的钟点、别的日子先到，从那天数起（repeated）。ahead：每次比说的
+    那个时候早多久提醒（「每天早上8点的课，提前10分钟」「每月1号交房租，前一天晚上8点」）。"""
     base = now.replace(tzinfo=None, microsecond=0)
     late, lead, first, habit = r.late or r.within or deadline, (clocks or {}).get("lead"), "", None
     weekdays, on = r.weekdays, r.date
+    if ahead and (r.every.unit == "second" or ahead.length.months or ahead.length.years):
+        raise Unclear(f"重复的提醒「{ahead.said}」还不会算")
     if r.every.unit == "second":
         start = datetime.combine(r.start or base.date(), time()) + phrase.clock(list(r.start_at[0]), r.start_at[1], dawn, now).off if (
             r.start_at) else datetime.combine(r.start, time()) if r.start else base
         rule = "按小时、分钟重复：从现在起算" if start == base else "按小时、分钟重复：从说的那时起算"
     else:
         m = phrase.Moment([], parts=at_said[0] if at_said else (), clock=at_said[1] if at_said else None)
-        if not at_said and (r.every.unit == "day" or weekdays == (0, 1, 2, 3, 4)):
+        if not at_said and (r.every.unit == "day" or weekdays == (0, 1, 2, 3, 4) or ahead and ahead.length.seconds) and not (ahead and ahead.clock):
             raise Unclear("没说几点")
         at, rule, habit = _clock(m, now, clocks, dawn, start=bool(late))
         off = at.off
         weekdays, dom, on = _shifted(r, dom, off.days)
         off -= timedelta(days=off.days)
         start = datetime.combine(r.start or base.date(), time()) + off
-        if late:                                      # 每次往前挪；提前以后到了前一天的，连日子一起挪
+        if ahead:                                     # 照他说的往前挪；挪到了前一天的，连日子一起
+            how |= {"ahead": ahead.said, "ahead_by": lasting(ahead.length), "event_every": describe(_rule(r, start, dom, on, weekdays, None), now)}
+            if at_said is None or ahead.clock:
+                how["event_every"] = how["event_every"].split(f" {start:%H:%M}")[0]
+            if ahead.clock:
+                off = phrase.clock(list(ahead.parts), ahead.clock, dawn, now).off
+                if off >= timedelta(days=1):
+                    raise Unclear(f"「{ahead.said}」没说清是哪天的凌晨")
+                start, rule = datetime.combine(start.date(), time()) + off, "取开始的时刻"
+            moved = start - timedelta(days=ahead.length.days, seconds=ahead.length.seconds)
+            r = replace(r, weekdays=weekdays, date=on)
+            weekdays, dom, on = _shifted(r, dom, -(start.date() - moved.date()).days)
+            start, rule = datetime.combine(start.date(), moved.time()), f"{rule}；按他说的提前 {lasting(ahead.length)}"
+        elif late:                                    # 每次往前挪；提前以后到了前一天的，连日子一起挪
             seen = _rule(r, start, dom, on, weekdays, None)
             if at_said is None:
                 how["deadline_every"] = describe(seen).split(f" {start:%H:%M}")[0]
@@ -700,37 +935,40 @@ def _repeating(r: phrase.Repeat, dom: int | None, at_said: tuple | None, until: 
         raise Unclear("截止的时候已经过了")
     if r.every.unit != "second":                      # 规则从第一次响的那天写起
         rr = _rule(r, datetime.combine(due[1].date(), start.time()), dom, on, weekdays, until)
-    how["rule"] = rule + ("；没有这一天的月份在最后一天" if dom in (29, 30, 31) or on == (2, 29) else "")
+    how["rule"] = rule + ("；没有这一天的月份在最后一天" if dom in (29, 30, 31) or on == (2, 29) else "") + (
+        f"；没有第五个{phrase.DAYS[r.nth.weekday]}的月份不提醒" if r.nth and r.nth.n == 5 else "")
+    if r.after and r.start > base.date():
+        how["from"] = r.start.isoformat()
     _habit(how, habit)
-    return When(due[0], how, repeat_obj(rr, now.tzinfo))
+    return When(due[0], how, repeat_obj(rr, now))
 
 
 def repeats(repeat_said: str, when_said: str | None, until_said: str | None, now: datetime, clocks: dict | None = None,
-            deadline: bool = False, about: str = "") -> list[When]:
+            deadline: bool = False, about: str = "", ahead: phrase.Ahead | None = None) -> list[When]:
     """重复的提醒：重复的说法、时刻、到什么时候为止（都是原话）→ 第一次的时刻和规则，几个钟点、每月几个几号的一个一条。now 带消息的
-    时区；clocks、deadline、about 见 several。每次是个截止（以「前」结尾，或模型说是）：每次往前挪，规矩见开头。"""
+    时区；clocks、deadline、about、ahead 见 several。每次是个截止（以「前」结尾，或模型说是）：每次往前挪，规矩见开头。"""
     rep, at = phrase.norm(repeat_said), phrase.norm(when_said or "")
     text = rep if at in rep else at if rep in at else rep + at
     how: dict = {"said": [repeat_said, when_said, until_said], "parsed_as": text, "parser": PARSER}
     try:
-        rs = phrase.repeat(phrase.known(phrase.words(text, now.date())))
+        rs = phrase.repeat(phrase.known(phrase.words(text, now.date(), but=True)))
         until = _until(until_said, now) if until_said else None
         if until and any(not r.times and r.every.unit != "second" for r in rs) and "C" in phrase.kinds(phrase.words(phrase.norm(until_said), now.date())):
             raise Unclear(phrase.LAST)
         dawn = bool(phrase.DAWN.search(text + about))
-        return repeated(rs, now, clocks, until, deadline, dawn, how)
+        return repeated(rs, now, clocks, until, deadline, dawn, how, ahead)
     except Unclear as e:
         return [When(None, {**how, "why": str(e)})]
 
 
 def repeated(rs: list[phrase.Repeat], now: datetime, clocks: dict | None = None, until: datetime | None = None, deadline: bool = False,
-             dawn: bool = False, how: dict | None = None) -> list[When]:
+             dawn: bool = False, how: dict | None = None, ahead: phrase.Ahead | None = None) -> list[When]:
     """拆好的重复的说法 → 一个钟点、每月一个几号一条。「每两天早上8点和晚上8点」是同样的那几天：都从最先到的那一次数起。"""
     all_, out, first = [(r, dom, at) for r in rs for dom in (r.doms or (None,)) for at in (r.times or (None,))], [], {}
     for r, dom, at in all_:
-        out.append(_repeating(r, dom, at, until, now, clocks, deadline, dawn, dict(how or {})))
+        out.append(_repeating(r, dom, at, until, now, clocks, deadline, dawn, dict(how or {}), ahead=ahead))
         first[r.every] = min(first.get(r.every, date.max), out[-1].due.date())
-    return [_repeating(*x, until, now, clocks, deadline, dawn, dict(how or {}), first[x[0].every]) if len(all_) > 1 and x[0].every.n > 1 else w
+    return [_repeating(*x, until, now, clocks, deadline, dawn, dict(how or {}), first[x[0].every], ahead) if len(all_) > 1 and x[0].every.n > 1 else w
             for x, w in zip(all_, out)]
 
 
@@ -768,7 +1006,7 @@ def next_time(repeat: dict, tz: str, after: datetime) -> datetime | None:
 
 def cli_repeat(spec: str, first: datetime, until: datetime | None) -> dict:
     """命令行 --repeat：daily、weekdays、weekly、monthly，或「数字 + s/m/h/d/w」（每隔多久）。从 first（带时区）那一次起。"""
-    m = re.fullmatch(r"([0-9]+)([smhdw])", spec)
+    m = re.fullmatch(r"([0-9]{1,6})([smhdw])", spec)
     start, u = first.replace(tzinfo=None, microsecond=0), until and until.astimezone(first.tzinfo).replace(tzinfo=None)
     if m:
         freq = {"s": SECONDLY, "m": MINUTELY, "h": HOURLY, "d": DAILY, "w": WEEKLY}[m[2]]
@@ -779,7 +1017,7 @@ def cli_repeat(spec: str, first: datetime, until: datetime | None) -> dict:
         r = rrule(WEEKLY if spec == "weekly" else DAILY, dtstart=start, until=u, byweekday=(0, 1, 2, 3, 4) if spec == "weekdays" else None)
     else:
         raise ValueError("--repeat 写成 daily、weekdays、weekly、monthly，或 30s、10m、2h、2d、1w")
-    return repeat_obj(r, first.tzinfo)
+    return repeat_obj(r, first)
 
 
 def spoken(t: datetime) -> str:
@@ -793,12 +1031,19 @@ def assumed(w: When) -> str:
     rule, out = w.how.get("rule") or "", []
     if part := next((x for key, x in ((phrase.AFTERNOON, "下午"), (phrase.EARLY, "凌晨"), (phrase.TO_NIGHT, "晚上")) if key in rule), None):
         out.append(f"他没说上午还是下午，按{part}算的，{spoken(w.due)}提醒")
+    if by := w.how.get("ahead_by"):
+        at = w.how.get("event_every") or (day_time if "T" in w.how["event"] else day_name)(datetime.fromisoformat(w.how["event"]), w.due)
+        out.append(f"他说的事是{'' if at[0] == '每' else ' '}{at}，提前 {by}提醒")
     if "约数" in rule:
         out.append("他说的是个约数，取了小的那个")
     if "说的是一段时间：取开始" in rule:
         out.append("他说的是一段时间，在开始的时候提醒")
     if "没有这一天的月份" in rule:
         out.append("没有这一天的月份在最后一天提醒")
+    if m := re.search("没有第五个.的月份不提醒", rule):
+        out.append(m[0].replace("第五个", "第五个周"))
+    if first := w.how.get("from"):
+        out.append(f"从 {day_name(date.fromisoformat(first), w.due)}那天开始")
     return "，".join(out)
 
 

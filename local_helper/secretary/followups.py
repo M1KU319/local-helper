@@ -124,7 +124,7 @@ def check_same(ans: dict, n: int) -> set[int]:
     same = ans.get("same")
     ids = {f"n{i}": i - 1 for i in range(1, n + 1)}
     if not (isinstance(same, list) and all(x in ids for x in same)):
-        raise BadAnswer(f"认取消过的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("认取消过的回答不对", json.dumps(ans, ensure_ascii=False))
     return {ids[x] for x in same}
 
 
@@ -155,14 +155,14 @@ def check_found(ans: dict, keep: tuple[str, ...] = ()) -> list[dict]:
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip() and isinstance(x.get("when"), str)
             for x in items)):
-        raise BadAnswer(f"找跟进的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("找跟进的回答不对", json.dumps(ans, ensure_ascii=False))
     return [{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}} for x in items]
 
 
 def check_due(ans: dict) -> dict:
     done, msg, alert = ans.get("done"), ans.get("message"), ans.get("alert")
     if not (isinstance(done, bool) and isinstance(msg, str) and isinstance(alert, str) and (done or msg.strip())):
-        raise BadAnswer(f"跟进的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("跟进的回答不对", json.dumps(ans, ensure_ascii=False))
     return {"done": done, "message": msg.strip(), "alert": alert.strip()[:60]}
 
 

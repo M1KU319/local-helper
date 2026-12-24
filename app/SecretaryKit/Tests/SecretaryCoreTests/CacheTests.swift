@@ -6,7 +6,7 @@ struct CacheTests {
     func msg(_ id: String, seq: Int?, role: Message.Role = .user, turn: Int? = nil, text: String = "x",
              conversation: String = "c1", created: Int = 0) -> Message {
         Message(id: id, conversationID: conversation, seq: seq, role: role, proactive: false, text: text,
-                createdMs: created, deviceID: nil, turn: turn)
+                createdMs: created, deviceID: nil, turn: turn, place: seq)
     }
 
     func turn(_ n: Int, _ status: Turn.Status, conversation: String = "c1") -> Turn {

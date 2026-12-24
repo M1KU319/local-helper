@@ -68,8 +68,9 @@ _ENDS = r"([？?]|吗|呢)[？?！!。.…~～\s]*$"
 _TELLS = rf"(^|[{_STOP}])\s*(?![^{_STOP}]*({_ASK}))[^{_STOP}\s]"
 
 
-def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_seqs=(), questions: bool = True, text: str = "body") -> tuple[str, list]:
-    """questions 是 False：他对秘书说的话里整句都在问的不要（看 text 这一列）。"""
+def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_seqs=(), questions: bool = True, text: str = "body",
+             docs: list[tuple[str, str, str]] | None = None) -> tuple[str, list]:
+    """questions 是 False：他对秘书说的话里整句都在问的不要（看 text 这一列）。docs：只要这几篇（来源，种类，ext_id）；None 是不限。"""
     sql, args = _but(but, f"{alias}.t_event", f"{alias}.t_event")
     if not_kinds:
         sql += f" AND {alias}.kind <> ALL(%s)"
@@ -80,6 +81,9 @@ def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_
     if not questions:
         sql += f" AND NOT ({alias}.kind = 'chat.message' AND {alias}.{text} ~ %s AND {alias}.{text} !~ %s)"
         args += [_ENDS, _TELLS]
+    if docs is not None:
+        sql += f" AND ({alias}.source_id, {alias}.kind, {alias}.ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))"
+        args += [[d[i] for d in docs] for i in range(3)]
     if kinds:
         sql += f" AND {alias}.kind = ANY(%s)"
         args.append(storable(list(kinds)))
@@ -113,14 +117,29 @@ def _edge(body: str, at: int, step: int) -> int:
     return next((i for rx in (_BREAK, _SPACE) for i in near if not 0 < i < len(body) or rx.match(body, i - 1) or rx.match(body, i)), at)
 
 
+# 规范化以后几个字还是几个字的一截，和别的字（连着后面叠在它上面的符号）一个一个来
+_CHARS = re.compile(r"([\x00-\x7f一-鿿，。、；：？！“”‘’]+(?![\u0300-\u036f\u3099\u309a\uff9e\uff9f]))|.[\u0300-\u036f\u1160-\u11ff\u20d0-\u20ff\u3099\u309a\ufe00-\ufe0f\uff9e\uff9f]*", re.S)
+
+
+def _lowered(body: str) -> tuple[str, list[int]]:
+    """（规范化、小写以后的 body，它的每个字是 body 的第几个字来的）。「…」「½」「™」各变成几个字：前面有几十个，后面的位置就差出去几十个字。"""
+    out, at = [], []
+    for m in _CHARS.finditer(body):
+        out.append(cjk.normalize(m[0]))
+        at += range(m.start(), m.end()) if m[1] else [m.start()] * len(out[-1])
+    return "".join(out), at
+
+
 def best_part(body: str, terms: dict[str, float], chars: int) -> tuple[float, str]:
     """body 里最对得上的一段，大约 chars 个字：（有多对得上，那一段）。terms：词 → 多要紧；一段里出现的不同的词加起来越要紧越好，一样的取靠前的；
     一个词都没有的（0）从头取。"""
-    low, marks = cjk.normalize(body), []
+    (low, where), marks = _lowered(body), []
     for t, w in terms.items():
         t = cjk.normalize(t)
         rx = ("(?<![a-z0-9])" if re.match("[a-z0-9]", t) else "") + re.escape(t) + ("(?![a-z0-9])" if re.fullmatch("[a-z0-9]{1,3}", t) else "")
-        marks += [(m.start(), m.end(), t, w) for m in re.finditer(rx, low)] if t else []
+        if re.fullmatch(rf"(?<![a-z0-9])(?=[a-z]*+\d)[a-z0-9]{{{cjk.SHORTEST},{cjk.LONGEST}}}", t):          # 号码：正文里分几组写的也是它
+            rx = r"(?<!\d)" + "[ -]?".join(t)
+        marks += [(where[m.start()], where[m.end() - 1] + 1, t, w) for m in re.finditer(rx, low)] if t else []
     marks.sort()
     best, at, first = 0.0, 0, 0
     for i, _, _, _ in marks:
@@ -168,7 +187,7 @@ def rarity(conn: Connection, terms: dict[str, float]) -> dict[str, float]:
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
            only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None, but=(),
-           not_kinds=(), not_seqs=(), questions: bool = True) -> dict:
+           not_kinds=(), not_seqs=(), questions: bool = True, docs: list[tuple[str, str, str]] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -181,12 +200,12 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     snippet 是关键词前后的一段，大约 width * 2 个字；width 是 None：搜到的那一截全文（最多 4000 字），按意思搜到的另给最像的那一块 chunk（约 800 字）、离得多远 dist。
     only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
     more：对上的不止返回的这些（按意思搜的没有“对上”，不算）。
-    but：这几段时间（起、止，None 是不限）里的不要。not_kinds、not_seqs：这几种、这几条记录不要；questions 是 False：他问秘书的话不要（_filters）。
+    but：这几段时间（起、止，None 是不限）里的不要。not_kinds、not_seqs：这几种、这几条记录不要；questions 是 False：他问秘书的话不要；docs：只在这几篇里找（_filters）。
     不要的都在取前几条以前去掉：先取再去，去掉的多了，该有的就被挤没了。
     weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
     q = storable(q)
-    drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "questions": questions}
+    drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "questions": questions, "docs": docs}
     rows, more = [], False
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -263,6 +282,32 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
         h["score"] = round(h["score"], 6)
         if width:
             h["snippet"] = _snippet(h["snippet"], [h["about"]] if "about" in h else terms, width)
+    _dress(conn, results)
+    return {
+        "query": q,
+        "expanded_terms": terms,
+        "results": results,
+        "vector": vector,
+        "more": more or matched > sum("keyword" in h["matched"] for h in results),
+        "freshness": freshness_for(conn, found={h["source"] for h in results}, source=source, kinds=kinds),
+    }
+
+
+def by_id(conn: Connection, docs: list[tuple[str, str, str]]) -> list[list[dict]]:
+    """不搜，照 docs（来源，种类，ext_id）的次序取检索里的这几篇，一篇一组（长的分几截存），写法和 search 的 results 一样，snippet 是那一截全文。没有的跳过。"""
+    out: dict[tuple, list[dict]] = {d: [] for d in docs}
+    for r in conn.execute("SELECT source_id, kind, ext_id, record_seq, t_event, title, body FROM search_docs"
+                          " WHERE (source_id, kind, ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[])) ORDER BY seg",
+                          [[d[i] for d in docs] for i in range(3)]):
+        out[r["source_id"], r["kind"], r["ext_id"]].append({
+            "seq": r["record_seq"], "source": r["source_id"], "kind": r["kind"], "ext_id": r["ext_id"], "t_event": r["t_event"], "title": r["title"],
+            "snippet": r["body"], "score": 0.0, "matched": []})
+    _dress(conn, [h for g in out.values() for h in g])
+    return [g for g in out.values() if g]
+
+
+def _dress(conn: Connection, results: list[dict]) -> None:
+    """搜到的几条里：屏幕片段、全天的日程、总结各补上它们另带的那几样（search 的说明）。"""
     segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(
@@ -288,14 +333,24 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             r = info.get((h["source"], "hour" if h["kind"] == HOUR else "day", h["t_event"]))
             if r:   # 正好在重写这一条时，先不带
                 h.update(t_end=r["t_end"], summary=_summary(r))
-    return {
-        "query": q,
-        "expanded_terms": terms,
-        "results": results,
-        "vector": vector,
-        "more": more or matched > sum("keyword" in h["matched"] for h in results),
-        "freshness": freshness_for(conn, found={h["source"] for h in results}, source=source, kinds=kinds),
-    }
+
+
+def unread(conn: Connection, *names: str) -> dict:
+    """投影器 names 里走得最慢的那个还没看过的日志有几条（behind，最多数到 10000；重建期间会比较大），投不出来的有几条（failed）。这些都查不到。"""
+    return conn.execute("SELECT (SELECT count(*) FROM (SELECT 1 FROM records WHERE seq > (SELECT min(COALESCE(p.cursor_seq, 0)) FROM unnest(%s::text[]) n"
+                        " LEFT JOIN projections p ON p.name = n) LIMIT 10000) x) AS behind,"
+                        " (SELECT count(DISTINCT record_seq) FROM projection_errors WHERE name = ANY(%s)) AS failed", (list(names), list(names))).fetchone()
+
+
+def unknown(conn: Connection, *, kinds=None, source: str | None = None, made=()) -> str | None:
+    """筛的种类、来源里从来没收到过的：说是哪一个、有哪些可用；都收到过的是 None。写错一个字母查出来是空的，看着就像没有这回事。
+    made：不是收进来的、投影器另外写出来的几种，也算有。"""
+    for k in storable(list(kinds or ())):
+        if k not in made and not conn.execute("SELECT 1 FROM records WHERE kind = %s LIMIT 1", (k,)).fetchone():
+            has = {r["kind"] for r in conn.execute("SELECT DISTINCT kind FROM records")}
+            return f"没有 {k} 这一种（kind），有的是：{'、'.join(sorted(has.union(made))) or '还什么都没有'}"
+    has = {r["source_id"] for r in conn.execute("SELECT source_id FROM sources")} if source else set()
+    return f"没有 {source} 这个来源（source），有的是：{'、'.join(sorted(has)) or '还什么都没有'}" if source and storable(source) not in has else None
 
 
 def _chunks_dim(conn: Connection) -> int | None:
@@ -330,6 +385,7 @@ def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_arg
                     "detail": f"向量库是按 {built_for or '（还没建）'} 建的，现在的模型是 {space}；"
                               "向量投影器下次运行时会自动重建，这次只按关键词找"}
     qv = vector_literal(qvec)
+    late = unread(conn, "vectors")                # 找以前先数：数完才收进来的，多算一条不要紧，不会漏说
 
     def fetch(n: int) -> list[dict]:
         """最像的 n 块。向量索引由近到远地走，边走边筛（时间、种类），走到 hnsw.max_scan_tuples 块还没凑够也会停：没凑够的不用它，
@@ -351,10 +407,7 @@ def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_arg
             rows, _ = _top(fetch, limit)
     except psycopg.Error as e:  # 比如正好在重建、维度刚改
         return [], {"status": "not_ready", "detail": f"向量库正在变动，这次只按关键词找：{e}"}
-    # behind：向量投影器还没看过的日志条数（最多数到 10000）。重建期间它会比较大，按意思找到的结果不全。
-    behind = conn.execute("SELECT count(*) AS n FROM (SELECT 1 FROM records WHERE seq > %s LIMIT 10000) x",
-                          (p["cursor_seq"],)).fetchone()["n"]
-    return rows, {"status": "ok", "space": space, "behind": behind}
+    return rows, {"status": "ok", "space": space, **late}
 
 
 def freshness(conn: Connection, sources: list[str]) -> dict:
@@ -423,8 +476,8 @@ def _evenly(conn: Connection, sql: str, args: list, limit: int) -> list[dict]:
 
 
 def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limit: int = 100,
-                  newest_first: bool = True, but=(), evenly: bool = False) -> list[dict]:
-    """屏幕片段（时间线用）：和 [t_from, t_to) 有重叠的段，不带字，带看图描述（还没写是 null）。but 同 search，evenly 见 _evenly。"""
+                  newest_first: bool = True, but=(), evenly: bool = False, docs: list[tuple[str, str, str]] | None = None) -> list[dict]:
+    """屏幕片段（时间线用）：和 [t_from, t_to) 有重叠的段，不带字，带看图描述（还没写是 null）。but、docs 同 search，evenly 见 _evenly。"""
     sql, args = _but(but, "s.t_start", "s.t_end")
     if source:
         sql += " AND s.source_id = %s"
@@ -435,6 +488,10 @@ def list_segments(conn: Connection, *, source=None, t_from=None, t_to=None, limi
     if t_to:
         sql += " AND s.t_start < %s"
         args.append(t_to)
+    if docs is not None:
+        mine = [d for d in docs if d[1] == SEGMENT]
+        sql += " AND (s.source_id, s.ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))"
+        args += [[d[0] for d in mine], [d[2] for d in mine]]
     order = "DESC" if newest_first else "ASC"
     sql = (
         "SELECT s.source_id AS source, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window_name AS window, s.url,"
@@ -462,8 +519,9 @@ def _summary(r: dict) -> dict:
 
 
 def list_summaries(conn: Connection, *, level: str | None = None, source=None, t_from=None, t_to=None,
-                   limit: int = 100, newest_first: bool = True, but=(), evenly: bool = False) -> list[dict]:
-    """每小时、每天的总结：和 [t_from, t_to) 有重叠的。but 同 search。evenly 见 _evenly，只算写出来了的。"""
+                   limit: int = 100, newest_first: bool = True, but=(), evenly: bool = False,
+                   docs: list[tuple[str, str, str]] | None = None) -> list[dict]:
+    """每小时、每天的总结：和 [t_from, t_to) 有重叠的。but、docs 同 search。evenly 见 _evenly，只算写出来了的。"""
     sql, args = _but(but, "t_start", "t_end - interval '1 microsecond'")
     if level:
         sql += " AND level = %s"
@@ -477,6 +535,10 @@ def list_summaries(conn: Connection, *, level: str | None = None, source=None, t
     if t_to:
         sql += " AND t_start < %s"
         args.append(t_to)
+    if docs is not None:
+        mine = [d for d in docs if d[1] in SUMMARY_KINDS]
+        sql += " AND (source_id, level, t_start) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[]))"
+        args += [[d[0] for d in mine], ["hour" if d[1] == HOUR else "day" for d in mine], [d[2] for d in mine]]
     if evenly:
         return [{**_summary(r), "total": r["total"]} for r in _evenly(conn, _SUMMARIES + " WHERE summary <> ''" + sql, args, limit)]
     order = "DESC" if newest_first else "ASC"
@@ -613,6 +675,25 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
     if evenly:
         return _evenly(conn, sql, args, limit)
     return conn.execute(sql + " ORDER BY t_start DESC NULLS LAST LIMIT %s", [*args, limit]).fetchall()
+
+
+def event_types(conn: Connection) -> list[str]:
+    return [r["type"] for r in conn.execute("SELECT DISTINCT type FROM events ORDER BY type")]
+
+
+def undated_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None, t_from=None, t_to=None) -> int:
+    """按时间段查时，对得上种类、编号，可是没写清几点开始、说不准在不在这段里的有几条：list_events 查不到它们。"""
+    sql, args = "t_start IS NULL", []
+    if type_:
+        sql += " AND type = %s"
+        args.append(storable(type_))
+    if identifier:
+        sql += " AND identifiers @> ARRAY[%s]"
+        args.append(storable(identifier))
+    if t_from:                                  # 知道什么时候结束的：早就结束了的不算；没给 to 的，list_events 认得出
+        sql += " AND (t_end IS NULL OR t_end > %s)" if t_to else " AND t_end IS NULL"
+        args += [t_from] if t_to else []
+    return conn.execute(f"SELECT count(*) AS n FROM events WHERE {sql}", args).fetchone()["n"]
 
 
 def _bookmark(cursor, name: str = "") -> tuple[list[str], list[str]]:

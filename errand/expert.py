@@ -123,7 +123,7 @@ def masker(a: dict, listed: list[dict]) -> tuple[Pseudonymizer, list[tuple[str, 
 
 def mask(a: dict) -> dict:
     """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权、他说没说过有事别往外说（stay：为什么停，held）。
-    换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
+    换不干净、太长：Refused；词典读不了：DictionaryError；本机模型不能用：ModelUnavailable、BadAnswer。"""
     vision, text = make_vision(Settings.from_env()), a["question"]
     listed, _, _ = list_names(vision, text)
     p, others = masker(a, listed)
@@ -160,9 +160,11 @@ def unmasked(a: dict, e: Exception) -> Unasked:
     if isinstance(e, Refused):
         gate.asked(a, "denied", why=str(e))
         return Unasked(f"没有发给 Gemini：{e}。")
-    why = "词典读不懂" if isinstance(e, DictionaryError) else f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}"
-    gate.asked(a, "failed", error=f"{why}，换不了代号：{str(e)[:300]}")
-    return Unasked(f"{'词典读不懂' if isinstance(e, DictionaryError) else '本机模型这会儿用不了'}，换不了代号，没有发给 Gemini。拿不准的停下来问用户。")
+    if isinstance(e, DictionaryError):
+        gate.asked(a, "failed", error=str(e))
+        return Unasked(f"没有发给 Gemini：{e}。不知道哪些名字要换成代号，过一分钟再问一次，还是这样就停下来，把这句话告诉用户。")
+    gate.asked(a, "failed", error=f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}，换不了代号：{str(e)[:300]}")
+    return Unasked("本机模型这会儿用不了，换不了代号，没有发给 Gemini。拿不准的停下来问用户。")
 
 
 def ask(a: dict) -> str:

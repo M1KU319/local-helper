@@ -18,7 +18,7 @@ struct SeenTests {
 
     /// 第一次同步过了、停在这个对话的 App；弹了哪些。
     func opened(_ client: HeldClient, store: FileStore? = nil) async throws -> (AppModel, @MainActor () -> [String]) {
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         let arrived = arrivals(m)
         try await m.syncOnce(wait: 0)
         m.open(c)

@@ -381,6 +381,9 @@ class Local(BaseHTTPRequestHandler):
             if "他让你记着的关于他的事" in prompt:                       # 记着的关于他的事：全挑上
                 facts = prompt.split("他让你记着的关于他的事（编号：一句）：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
                 ans["facts"] = [x.split("：", 1)[0] for x in facts.splitlines()]
+        for k in ("reminders", "changes"):                            # 摘提醒、认改动：他没再说什么
+            if k in ans:
+                ans[k] = [{**x, "after": "没有"} for x in ans[k]]
         text, usage = json.dumps(ans, ensure_ascii=False), {"prompt_tokens": len(prompt), "completion_tokens": 40}
         if body.get("stream"):                                       # 只在本机答：回答以前的几项一块给，回答和云端一样慢慢写
             head, tail = text.split('"answer": "', 1)

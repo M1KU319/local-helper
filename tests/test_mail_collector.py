@@ -587,6 +587,54 @@ def test_loop_survives_a_broken_network(env, mail_env, error):
     assert server.closed == server.logins == 2             # 每一轮的连接都关掉
 
 
+@pytest.mark.parametrize("error", [TimeoutError("timed out"), imaplib.IMAP4.abort("socket error: EOF"), ConnectionResetError("reset")])
+@pytest.mark.parametrize("what", ["select", "search", "select again"])
+def test_a_folder_that_hangs_does_not_stop_the_others(env, mail_env, monkeypatch, what, error):
+    """头一个文件夹一打开、一问就超时、断线（最大的那个常这样），或者取信断了、重连以后打不开它：记进它的书签，重连，别的文件夹照收。好了从原来的地方接着来。"""
+    server, rounds = mail_env
+    monkeypatch.setenv("IMAP_MAILBOXES", "大的,INBOX")
+    big, at, seen = imap_mail.mailbox_name("大的"), [""], [0]
+    select, uid = server.select, server.uid
+
+    def die():
+        server.box.dead = True
+        raise error
+
+    def opened(box, readonly=False):
+        assert not server.box.dead
+        at[0] = box
+        seen[0] += box == big
+        return die() if what == "select" and box == big or what == "select again" and box == big and seen[0] % 2 == 0 else select(box, readonly)
+
+    def asked(command, *args):
+        if at[0] == big and (what == "search" and command == "search" or what == "select again" and command == "fetch"):
+            die()
+        return uid(command, *args)
+    monkeypatch.setattr(server, "select", opened)
+    monkeypatch.setattr(server, "uid", asked)
+    rounds(env.w, lambda: None)
+    assert saved(env)["INBOX"] == {"uidvalidity": 7, "last_uid": 2} and len(subjects(env)) == 2
+    assert "大的 从第 1 个起停住了" in stuck(env) and saved(env)["大的"]["last_uid"] == 0
+    monkeypatch.setattr(server, "select", select)
+    monkeypatch.setattr(server, "uid", uid)
+    server.box.messages[3] = C
+    rounds(env.w)
+    assert saved(env) == {b: {"uidvalidity": 7, "last_uid": 3} for b in ("大的", "INBOX")} and stuck(env) == "[]"
+
+
+def test_a_folder_is_not_blamed_when_the_server_is_gone(env, mail_env):
+    """打开文件夹时断了，又连不上：是邮箱断了，不记在这个文件夹上，下一轮再来。"""
+    server, rounds = mail_env
+    server.fail = {"select \"INBOX\"": TimeoutError("timed out")}
+    connects = iter([None, ConnectionRefusedError("refused")])
+    real = server.trip
+    server.trip = lambda what: (_ for _ in ()).throw(e) if what == "connect" and (e := next(connects, None)) else real(what)
+    rounds(env.w)
+    assert env.scalar("SELECT count(*) FROM sources WHERE cursor IS NOT NULL") == 0 and subjects(env) == []
+    rounds(env.w)
+    assert saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 2}}
+
+
 def test_loop_survives_the_mail_server_going_away(env, mail_env):
     server, rounds = mail_env
     server.fail = {"connect": TimeoutError("timed out")}

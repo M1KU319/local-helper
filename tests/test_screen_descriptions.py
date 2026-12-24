@@ -23,7 +23,7 @@ from mcp.client import Client
 
 from local_helper.db import migrate
 from local_helper.mcp_server import build as build_mcp
-from local_helper.projections import describe, touch
+from local_helper.projections import describe, run_all, touch
 from local_helper.projections import worker as projections_worker
 from local_helper.projections.describe import DESCRIPTION, SCHEMA, doc_text
 from local_helper.projections.registry import REGISTRY
@@ -136,6 +136,7 @@ class FakeModel:
             assert body["model"] == QWEN and body["reasoning_effort"] == "none"
             self.calls.append("ping")
             self.loaded = QWEN
+            return reply(body, {"answer": "1"})
         elif path == "/v1/chat/completions":
             assert self.loaded == QWEN and body["model"] == QWEN
             text = body["messages"][0]["content"][-1]["text"]
@@ -420,14 +421,18 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
 
 
 @pytest.mark.parametrize("answer, asked, error", [
-    (httpx.Response(400, json={"error": "prompt too long"}), ["describe", "ping"], "prompt too long"),
-    (httpx.Response(400, content=b"bad\x00image"), ["describe", "ping"], "badimage"),
-    (httpx.Response(500, text="decode failed"), ["describe", "ping"] * 3, "decode failed"),
-    ('{"what": "断\x00在', ["describe"] * 3, "断在"),
+    (httpx.Response(400, json={"error": "prompt too long: 秘密"}), ["describe", "ping"], "模型返回 400"),
+    (httpx.Response(400, content="bad\x00image 秘密".encode()), ["describe", "ping"], "模型返回 400"),
+    (httpx.Response(500, text="decode failed: 秘密"), ["describe", "ping"] * 3, "模型返回 500"),
+    ('{"what": "秘\x00密', ["describe"] * 3, "回答不是 JSON（12 字）"),
+    ("", ["describe"] * 3, "回答是空的"),
+    (httpx.Response(200, json={"error": "秘密"}), ["describe", "ping"], "模型返回 200，里面没有回答"),
+    (httpx.Response(200, json={"choices": []}), ["describe", "ping"], "模型返回 200，里面没有回答"),
+    (httpx.Response(200, text="秘密"), ["describe", "ping"], "模型返回 200，里面没有回答"),
 ])
 def test_one_request_the_model_cannot_do_does_not_stop_the_rest(env, answer, asked, error):
-    """模型不收这一段的请求（400 这些）、只在这一段上报错（500，极小的请求照样能答）、答的字数据库存不下：
-    错只记在这一段上，别的段、那一小时的总结接着做。"""
+    """模型不收这一段的请求（400 这些）、只在这一段上报错（500，极小的请求照样能答）、回了 200 却没有回答、答的字数据库存不下：
+    错只记在这一段上，别的段、那一小时的总结接着做。记下的错里没有模型答的、服务回的原文：里面可能有屏幕上的字。"""
     env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "很长很长的字", "red"),
                   *(shot(env, f"2026-12-08T13:{m}:00", "Notes", "笔记", f"第 {m} 分", "blue") for m in (11, 21))])
     env.project()
@@ -437,9 +442,64 @@ def test_one_request_the_model_cannot_do_does_not_stop_the_rest(env, answer, ask
     run(env, worker(env, model, clock))
     assert model.calls == ["ping", *asked, "describe", "describe", "hour"]
     assert [d and d["what"] for d in segment_descriptions(env).values()] == [None, "在 Notes 里看东西", "在 Notes 里看东西"]
-    assert progress(env)["progress"]["failed"] == 1 and error in env.scalar("SELECT error FROM screen_descriptions WHERE error IS NOT NULL")
+    assert progress(env)["progress"]["failed"] == 1 and env.scalar("SELECT error FROM screen_descriptions WHERE error IS NOT NULL") == error
+    assert env.scalar("SELECT error FROM projection_errors") == error
     seq = env.r.get("/v1/segments", order="asc")["segments"][0]["frames"][0]
     assert env.scalar("SELECT json_agg(json_build_array(name, record_seq)) FROM projection_errors") == [["screen_descriptions", seq]]
+
+
+def errors(env) -> list:
+    return env.scalar("SELECT json_agg(record_seq ORDER BY record_seq) FROM projection_errors") or []
+
+
+def test_the_error_of_a_segment_goes_with_its_description(env):
+    """一段没描述成，后来前面晚到一帧：那条描述没了，它的错也没了，不留在以前的第一帧上（那一帧的删除、那一段的删除都清不到它）。"""
+    env.w.upload([shot(env, "2026-12-08T13:01:00", "Claude", "Claude", "第二帧", "red")])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["13:01:00"] = model.answers["13:00:30"] = "断在"
+    w = worker(env, model, clock)
+    run(env, w)
+    assert errors(env) == [1]
+    env.w.upload([shot(env, "2026-12-08T13:00:30", "Claude", "Claude", "晚到的第一帧", "blue")])
+    env.project()
+    assert errors(env) == [] and env.scalar("SELECT count(*) FROM screen_descriptions") == 0
+    run(env, w)
+    assert errors(env) == [2]
+
+
+def test_the_error_of_a_replaced_description_is_replaced_too(env):
+    """那一段换了第一帧（它换了版本），片段已经重切、旧的描述还没轮到清，后台活先写了新的：旧的错不留着。"""
+    old = shot(env, "2026-12-08T13:01:00", "Claude", "Claude", "旧的字", "red")
+    env.w.upload([old])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["13:01:00"] = "断在"
+    w = worker(env, model, clock)
+    run(env, w)
+    assert errors(env) == [1]
+    env.w.upload([{**old, "payload": {**old["payload"], "text": "新的字"}}])
+    run_all(env.pool, env.ctx, [p for p in REGISTRY if p.name == "screen_segments"])
+    w.step()
+    assert errors(env) == [2]
+    del model.answers["13:01:00"]
+    w.retry("screen_descriptions")
+    assert errors(env) == []
+
+
+@pytest.mark.parametrize("text", [["坏"], {"a": 1}, 7, True])
+def test_a_frame_whose_words_are_not_words_is_still_described(env, text):
+    """来源填错了形状：当没有字，照图描述，那一小时照样总结。"""
+    odd = shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "", "red")
+    odd["payload"]["text"] = text
+    env.w.upload([odd, shot(env, "2026-12-08T13:00:30", "Claude", "Claude", "好的一帧", "blue")])
+    env.project()
+    clock = Clock("2026-12-08T15:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    run(env, worker(env, model, clock))
+    assert model.calls == ["ping", "describe", "hour"] and "<<<\n好的一帧\n>>>" in prompt(model.requests[0])
 
 
 @pytest.mark.parametrize("what, kept", [("坏\x00字", "坏字"), ("坏\ud83d字", "坏\ufffd字")])
@@ -461,14 +521,14 @@ def test_a_summary_or_a_scan_the_model_refuses_does_not_stop_the_rest(env):
     env.project()
     clock = Clock("2026-12-09T03:00:00")
     model = FakeModel(clock, loaded=QWEN)
-    refused = httpx.Response(400, json={"error": "prompt too long"})
+    refused = httpx.Response(400, json={"error": "prompt too long: 秘密"})
     model.answers["2026-12-08 13:00–14:00"] = refused
     model.names = [refused]
     run(env, worker(env, model, clock))
     assert model.calls == ["ping", "describe", "describe", "hour", "ping", "hour", "day", "ping"] and len(model.scans) == 1
     got = {s["label"]: s["summary"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]}
     assert got == {"2026-12-08 13:00–14:00": None, "2026-12-08 14:00–15:00": "2026-12-08 14:00–15:00 做了事", "2026-12-08": "2026-12-08 做了事"}
-    assert "prompt too long" in env.scalar("SELECT error FROM screen_summaries WHERE error IS NOT NULL")
+    assert env.scalar("SELECT error FROM screen_summaries WHERE error IS NOT NULL") == "模型返回 400"
     assert env.scalar("SELECT json_agg(DISTINCT error) FROM name_lines") == ["Rejected"]
 
 

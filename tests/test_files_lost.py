@@ -9,7 +9,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from conftest import ms, note
+from conftest import email_record, make_eml, ms, note
 from late import Job, settled
 from test_erase import fake_screenpipe, image, seqs_by_ext, utc
 from test_erase_files import D, lh, older, registered  # noqa: F401（fixture）
@@ -19,7 +19,7 @@ from test_screen_descriptions import shot
 from test_secretary_upload import T, memo, parts, stored, sweep
 
 from local_helper import erase
-from local_helper.blobstore import blob_key
+from local_helper.blobstore import Offline, blob_key, present
 from local_helper.client import UploadError
 from local_helper.erase import RulesJob, Scope
 from local_helper.projections.registry import REGISTRY
@@ -266,3 +266,125 @@ def test_a_new_video_waiting_to_be_placed_is_not_missed(env, monkeypatch):
     assert check(env, NOON + timedelta(days=1))["files"] == 0
     assert env.scalar("SELECT count(*) FROM erase_files WHERE done_at IS NULL") == 0
 
+
+
+# ───────────── 整个文件库一时读不了：不是少了哪一个 ─────────────
+
+def _unmounted(root):
+    """盘没挂上：目录在，里面什么都没有。"""
+    root.rename(root.with_name("away"))
+    root.mkdir()
+
+    def back():
+        root.rmdir()
+        root.with_name("away").rename(root)
+    return back
+
+
+def _moved(root):
+    root.rename(root.with_name("away"))
+    return lambda: root.with_name("away").rename(root)
+
+
+def _locked(root):
+    root.chmod(0)
+    return lambda: root.chmod(0o755)
+
+
+DOWN = {"盘没挂上": _unmounted, "目录没了": _moved, "没有权限": _locked}
+
+
+@pytest.fixture(params=DOWN)
+def down(env, request):
+    """让文件库读不了；叫一次返回的那个，又好了。"""
+    backs = []
+
+    def go():
+        backs.append(DOWN[request.param](env.ctx.blobs.root))
+        return lambda: backs.pop()()
+    yield go
+    for b in backs:
+        b()
+
+
+def test_mail_that_came_while_the_library_was_away_is_found_later(env, down):
+    """投影时文件库读不了：不怪那几封信，位置不动，好了接着投。"""
+    env.w.upload([note("n1", "先来的一条")])
+    env.project()
+    was = env.scalar("SELECT cursor_seq FROM projections WHERE name = 'search'")
+    rec, blobs = email_record(env.w, make_eml("合同到期", "蓝鲸公寓的合同一月到期"))
+    env.w.upload([rec], blobs)
+    back = down()
+    env.project()
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0
+    assert env.scalar("SELECT cursor_seq FROM projections WHERE name = 'search'") == was
+    assert "文件库" in env.scalar("SELECT last_error FROM projections WHERE name = 'search'")
+    back()
+    env.project()
+    assert [r["kind"] for r in env.r.get("/v1/search", q="蓝鲸公寓", mode="keyword")["results"]] == ["email"]
+    assert env.scalar("SELECT count(*) FROM projections WHERE last_error IS NOT NULL") == 0
+
+
+def test_a_mail_whose_file_is_gone_does_not_stop_the_rest(env):
+    """文件库好好的，就少这一封的原文：错记在它自己上，别的照投。"""
+    rec, blobs = email_record(env.w, make_eml("合同到期", "蓝鲸公寓的合同一月到期"))
+    env.w.upload([rec, note("n1", "后来的一条")], blobs)
+    path(env, rec["ext_id"]).unlink()
+    env.project()
+    with env.pool.connection() as conn:
+        errors = conn.execute("SELECT e.name, r.kind, e.error FROM projection_errors e JOIN records r ON r.seq = e.record_seq ORDER BY 1").fetchall()
+    assert {(e["name"], e["kind"]) for e in errors} == {(n, "email") for n in ("events_jsonld", "name_scan", "search", "vectors")}
+    assert all(e["error"].startswith("FileNotFoundError") for e in errors)
+    assert len(env.r.get("/v1/search", q="后来的一条", mode="keyword")["results"]) == 1
+
+
+def test_a_library_that_is_away_is_not_an_empty_one(env, down):
+    """问有没有：不说“都没有”（那边会把几万个文件重传一遍）；要删的不记成删了。"""
+    env.w.upload([using("n1")], {SHA: (DATA, "text/plain")})
+    store = env.ctx.blobs
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO erase_files (key, dropping_at) VALUES (%s, now())", (blob_key(SHA),))      # 上次删到一半
+        conn.execute("DELETE FROM record_blobs")
+        conn.execute("DELETE FROM blobs")
+    back = down()
+    for ask in (store.has, store.size, store.get_bytes, store.delete):
+        with pytest.raises(OSError) as e:
+            ask(blob_key(SHA))
+        assert not isinstance(e.value, FileNotFoundError) and isinstance(e.value, (Offline, PermissionError))
+    with env.pool.connection() as conn:
+        assert erase.finish_files(conn, store)
+        conn.commit()
+        assert conn.execute("SELECT count(*) AS n FROM erase_files WHERE done_at IS NULL").fetchone()["n"] == 1
+        conn.execute("INSERT INTO blobs (sha256, byte_size, mime) VALUES (%s, %s, NULL)", (SHA, len(DATA)))
+        with pytest.raises(OSError):
+            present(conn, store, [SHA])
+        conn.execute("DELETE FROM blobs")
+    back()
+    with env.pool.connection() as conn:
+        assert erase.finish_files(conn, store) == [] and not path(env).exists()
+
+
+def test_one_folder_that_cannot_be_read_does_not_keep_the_other_files(env):
+    """要删的几个里有一个在没有权限的文件夹里：记在它自己上，别的照删，tmp/ 照清；好了再删它。"""
+    datas = [b"one", b"two", b"three"]
+    keys = sorted(blob_key(hashlib.sha256(d).hexdigest()) for d in datas)
+    for d in datas:
+        put(env, d)
+    old = env.ctx.blobs.root / "tmp" / "left"
+    old.write_bytes(b"x")
+    os.utime(old, (0, 0))
+    with env.pool.connection() as conn:
+        for k in keys:
+            conn.execute("INSERT INTO erase_files (key) VALUES (%s)", (k,))
+        conn.execute("DELETE FROM blobs")
+    shut = (env.ctx.blobs.root / keys[0]).parent
+    shut.chmod(0)
+    try:
+        with env.pool.connection() as conn:
+            assert [k for k, _ in erase.finish_files(conn, env.ctx.blobs)] == [keys[0]]
+            assert [r["key"] for r in conn.execute("SELECT key FROM erase_files WHERE done_at IS NULL")] == [keys[0]]
+    finally:
+        shut.chmod(0o755)
+    assert not old.exists() and [(env.ctx.blobs.root / k).exists() for k in keys] == [True, False, False]
+    with env.pool.connection() as conn:
+        assert erase.finish_files(conn, env.ctx.blobs) == [] and not (env.ctx.blobs.root / keys[0]).exists()

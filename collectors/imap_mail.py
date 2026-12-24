@@ -33,13 +33,13 @@ from bisect import bisect_right
 from datetime import timezone
 from email.message import Message
 from email.parser import BytesHeaderParser
-from email.policy import default as default_policy
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
 from collectors.drain import Mark, NotNow, drain, each, said
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
+from local_helper.textview import MAIL
 
 log = logging.getLogger("collectors.imap_mail")
 CHUNK = 20
@@ -54,10 +54,7 @@ imaplib._MAXLINE = 10_000_000
 
 
 def _header(headers: Message, name: str) -> str:
-    try:
-        return str(headers.get(name) or "")
-    except Exception:  # noqa: BLE001  写坏了的头，email 库什么错都可能抛：用原样的那一行
-        return next(str(v) for k, v in headers.raw_items() if k.lower() == name.lower())
+    return str(headers.get(name) or "")
 
 
 def _ms(date: str) -> int | None:
@@ -81,7 +78,7 @@ def email_to_record(raw: bytes, source: str, received_ms: int | None = None,
 
     采集时间和信的时间一样，不写现在，也不写邮箱记的收到时间：总账按它排先后，从哪个文件夹取、再取几遍都是它，才认得出是同一版。"""
     sha = hashlib.sha256(raw).hexdigest()
-    headers = BytesHeaderParser(policy=default_policy).parsebytes(raw)
+    headers = BytesHeaderParser(policy=MAIL).parsebytes(raw)
     payload = {k: v for k, h in
                (("subject", "Subject"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("date", "Date"),
                 ("message_id", "Message-ID")) if (v := _header(headers, h).strip())}
@@ -216,12 +213,21 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
                 out[uid] = ([], {})
         return out
 
+    def hung(e: Exception) -> NotNow:
+        """打开这个文件夹、问它有哪些信的时候超时、断线：这一个文件夹的事，别的照取，所以先重连。连不上由它抛出去：是邮箱断了，这一轮到此为止。"""
+        imap.reopen()
+        return NotNow(said(e))
+
     def alive() -> None:
         try:
             imap.noop()
         except (imaplib.IMAP4.abort, OSError):      # 有的服务器读到坏了的那封信会把连接断掉：再连一条，接着取别的
             imap.reopen()
-            if select() != validity:
+            try:
+                now = select()
+            except (imaplib.IMAP4.abort, OSError) as e:
+                raise hung(e) from e
+            if now != validity:
                 raise NotNow("文件夹刚被重建") from None
 
     def upload(recs: list[dict], blobs: dict, mark: Mark | None) -> int:
@@ -240,11 +246,11 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
             # 文件夹被重建过，以前的 UID 全部作废，从头取（取过的内容一样，不会多出来）
             mark, validity = Mark(lost=mark.lost), now
         found = search(f"{mark.ahead + 1}:*")       # “n:*” 至少会给最后一封，哪怕它不到 n
-    except (NotNow, imaplib.IMAP4.error) as e:
-        halted = mark.halt(mark.ahead + 1, said(e))
-        if not isinstance(e, imaplib.IMAP4.abort) and halted != mark:       # abort 是连接断了，不是这个文件夹的事
+    except (NotNow, imaplib.IMAP4.error, OSError) as e:
+        why = hung(e) if isinstance(e, (imaplib.IMAP4.abort, OSError)) else e
+        if (halted := mark.halt(mark.ahead + 1, said(why))) != mark:
             upload([], {}, halted)
-        raise
+        raise why
 
     def after(uid: int) -> dict[int, int]:
         i = bisect_right(found, uid)
@@ -286,7 +292,7 @@ def run_imap(client: Client, source: str) -> None:
                     try:
                         n = sync_mailbox(imap, client, source, box, boxes)
                         log.info("%s：新增 %d 封，已取到 UID %d", box, n, boxes.get(box, {}).get("last_uid", 0))
-                    except imaplib.IMAP4.abort:
+                    except imaplib.IMAP4.abort:                     # 重连不上：这一轮到此为止
                         raise
                     except (NotNow, imaplib.IMAP4.error) as e:      # 这一个文件夹的事，别的照取
                         log.warning("%s 这一轮没取成，下一轮从原来的书签再来：%s", box, said(e))

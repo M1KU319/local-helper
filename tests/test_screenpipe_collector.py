@@ -433,6 +433,9 @@ def claude_session(sp: FakeScreenpipe) -> dict:
 
 
 def records(env, kind: str) -> list[dict]:
+    with env.pool.connection() as conn:
+        if not conn.execute("SELECT 1 FROM records WHERE kind = %s LIMIT 1", (kind,)).fetchone():       # 一条都没收到过的种类，接口回 422
+            return []
     return env.r.get("/v1/records", kind=kind, limit=1000, order="asc")["records"]
 
 
@@ -1519,7 +1522,7 @@ def test_events_in_a_terminal_go_by_its_title(env, no_jpeg_copies):
             click("2026-12-08T21:05:07+00:00", window_title="local-helper-do")]
     keep = [click("2026-12-08T21:05:05+00:00"), click("2026-12-08T21:00:07+00:00", window_title="zsh"), click("2026-12-08T21:00:08+00:00", frame_id=2),
             click("2026-12-08T21:00:09+00:00", "Claude"), click("2026-12-08T21:03:00+00:00")]
-    assert at(sync(sp.client(), env.w, {}), ui_event_id=len(drop) + len(keep))
+    assert at(sync(sp.client(), env.w, {}), frame_id=2, elements_frame_id=2, ui_event_id=len(drop) + len(keep))
     assert {r["payload"]["id"] for r in records(env, "screen.ui_event")} == set(keep)
     with env.pool.connection() as conn:
         assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []

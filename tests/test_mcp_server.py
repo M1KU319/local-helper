@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import anyio
 import httpx
 import pytest
-from conftest import email_record, frame, make_eml
+from conftest import email_record, frame, make_eml, note
 from fastapi.testclient import TestClient
 from mcp.client import Client
 
@@ -138,6 +138,31 @@ def test_long_results_are_cut_and_say_how_to_go_on(env):
     assert len(json.dumps(many, ensure_ascii=False)) <= 28_000 and len(many["results"]) >= 20
     assert many["more"].startswith(f"太长放不下，只给了最对得上的 {len(many['results'])} 条（搜到 ")
     assert "more" in env.r.get("/v1/search", q="热泵补贴", limit=5)
+
+
+def test_a_search_says_when_it_may_have_missed_something(env):
+    """还没整理进检索的有几条，跟着结果给秘书，太长被截断时也在；说明里写着要告诉他。"""
+    env.w.upload([note(f"n{i}", f"第 {i} 份合同：" + "条款" * 200) for i in range(60)])
+    env.project()
+    env.w.upload([note("new", "刚到的合同")])
+    tools, (short, cut) = call_tools(env, [("search", {"q": "刚到的"}), ("search", {"q": "合同", "limit": 50})])
+    assert json.loads(short.content[0].text)["keyword"] == {"behind": 1, "failed": 0}
+    cut = json.loads(cut.content[0].text)
+    assert "more" in cut and cut["keyword"] == {"behind": 1, "failed": 0} and cut["vector"]["behind"] == 1
+    assert "可能没查全" in next(t.description for t in tools if t.name == "search")
+
+
+def test_the_timeline_and_the_summaries_say_it_too(env):
+    """片段、总结还没整理出来：给的是空的，要看得出不是没有。参数写错了报错，不给空的。"""
+    env.w.upload([frame("2026-12-22T10:00:00", "Safari", "菜谱", "红烧肉的做法")])
+    day = {"start": "2026-12-22T00:00:00Z", "end": "2026-12-23T00:00:00Z"}
+    tools, (line, sums, back, kind) = call_tools(env, [("screen_timeline", day), ("screen_summaries", day), ("screen_timeline", {"start": day["end"], "end": day["start"]}),
+                                                       ("search", {"q": "红烧肉", "kind": "screen.segments"})])
+    for r, key in ((line, "segments"), (sums, "summaries")):
+        r = json.loads(r.content[0].text)
+        assert (r[key], r["behind"], r["failed"]) == ([], 1, 0)
+    assert all("可能没查全" in t.description for t in tools if t.name in ("screen_timeline", "screen_summaries"))
+    assert back.is_error and "from 要早于 to" in back.content[0].text and kind.is_error and "没有 screen.segments 这一种" in kind.content[0].text
 
 
 def test_what_is_remembered_is_cut_between_entries(env, monkeypatch):

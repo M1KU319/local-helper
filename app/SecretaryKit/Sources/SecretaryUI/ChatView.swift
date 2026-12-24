@@ -84,7 +84,7 @@ struct ChatView: View {
             ProactiveCard(message: m)
         case .assistant:
             let key = m.turn.map { TurnKey(conversationID: conversationID, turn: $0) }
-            AnswerCard(message: m, local: key.flatMap { model.cache.turn($0) }?.answeredBy == "local") {
+            AnswerCard(message: m, turn: key.flatMap { model.cache.turn($0) }) {
                 if let key { router.detail = key }
             }
         }
@@ -173,10 +173,10 @@ struct FailureRow: View {
     }
 }
 
-/// 秘书的回答：Markdown，下面是“发给云端的原文”的入口；只在 Mac 上答的写“没发给云端”。
+/// 秘书的回答：Markdown，下面是这一轮留底的入口，写着发没发给云端（`Turn.answerLabel`）。
 struct AnswerCard: View {
     let message: Message
-    var local = false
+    let turn: Turn?
     let showDetail: () -> Void
 
     var body: some View {
@@ -184,11 +184,7 @@ struct AnswerCard: View {
             MarkdownText(text: message.text)
             HStack {
                 Button(action: showDetail) {
-                    if local {
-                        Label("只在 Mac 上答的，没发给云端", systemImage: "lock.shield")
-                    } else {
-                        Label("发给云端的原文", systemImage: "doc.text.magnifyingglass")
-                    }
+                    Label(turn?.answerLabel ?? "看这一轮", systemImage: turn?.stayedOnMac == true ? "lock.shield" : "doc.text.magnifyingglass")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -217,6 +213,9 @@ struct ProactiveCard: View {
         case "heartbeat": ("秘书看了一下你的清单", "checklist", .teal)
         case "learn": ("秘书想记下你的习惯", "lightbulb", .green)
         case "cloud": ("发不发给云端，问你一句", "lock.shield", .blue)
+        case "name": ("是不是你的隐私，问你一句", "lock.shield", .blue)
+        case "memo": ("从你的口述备忘里", "mic", .indigo)
+        case "made": ("没答完，要办的已经办了", "checkmark.circle", .teal)
         case "weekly": ("上周我替你定的", "chart.bar", .indigo)
         case "job_failed": ("后台出了问题", "exclamationmark.triangle.fill", .red)
         default: ("秘书主动发来", "bell.badge.fill", .orange)
@@ -268,7 +267,7 @@ struct ProactiveCard: View {
                     }
                 }
                 Spacer()
-                if !["job_failed", "learn", "weekly"].contains(message.reason) {
+                if !["job_failed", "learn", "weekly", "made"].contains(message.reason) {
                     WhyButton { why = DecisionQuery(messageID: message.id) }
                 }
                 Text(Fmt.short(message.createdMs)).font(.caption2).foregroundStyle(.tertiary)

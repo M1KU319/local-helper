@@ -30,7 +30,7 @@ Obsidian 的块编号（^f12），文件最末一行是版次（handfile.py，�
 edited，少了的标成 removed（file），没编号的新行建一条 written；那一版以后程序才加的，你还没见过，不算你删的。然后重写文件（给新行加上
 编号）。断在哪一步，下次读回的结果都一样。你写的字，要么记进总账，要么告诉你没收：认不出的写法也当成一条；写在彻底删过的编号上的，分不清
 是不是删掉的那句，不收，说给你听（push）。改、删的是它记下的（你说的、学来的）：
-另写一条更正记录（corrections.py）；删了又写回来，那条更正不再算数。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件
+另写一条更正记录（corrections.py）；删了、撤销了又写回来，那条更正不再算数。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件
 以前、App 取「记住的事」那一页时；8090 的问答（/v1/gateway/ask）和两个读接口用以前也读回；网关一轮开头、发给云端重答以前、./do 问
 Gemini 以前读回一次（unread），有没读成的就不照打开着的授权发。
 读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改。填 values（fill）另外做，不挡着一轮回答：入口有一个后台任务，
@@ -400,7 +400,8 @@ def render(kind: str, entries: list[dict], more: list[str] = (), top: str = "") 
 
 def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int) -> list[dict]:
     """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填），节变了、以前不在用的（被换掉、去掉过）
-    也写一版。它记下的改了字：一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
+    也写一版。它记下的改了字：一条更正；去掉过、撤销过又写回来：那一下的更正不再算数（撤销时跟着回来的那条不动，它自己也是文件里的
+    一行）。什么都没变：不写。"""
     recs, changes = [], {}
     if line != e["line"]:
         changes.update(line=line, values=None, rule=None, hush=None, tries=0, origin={"by": "edited"})
@@ -811,7 +812,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
             types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK))
         if not isinstance(got := ans.get("lines"), list):
-            raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+            raise BadAnswer("填 values 的回答不对", json.dumps(ans, ensure_ascii=False))
     except BadAnswer as e:
         log.warning("填 values 没成：%s", where(e))
         got = []
@@ -884,7 +885,7 @@ def listing(files: Files) -> list[dict]:
     return [e for kind in KINDS for _, items in sections(kind, now) for e in items]
 
 
-def edit(files: Files, mid: str, line: str | None, by: dict, seen: str | None = None) -> dict:
+def edit(files: Files, mid: str, line: str | None, by: dict, seen: str) -> dict:
     """在 App 里改一条，等于在文件里改这一行（不在用的：把这一行写回去，回到在用）；line 是 None：等于删这一行，
     不在用的原样返回。by：{by: app, device_id}。seen：他看到的那一句；和现在的不一样（文件里、对话里刚改过）：不写，抛 Changed。
     已经是要改成的样子（同一下来了两次）：照旧算成。返回它现在的样子。"""
@@ -892,7 +893,7 @@ def edit(files: Files, mid: str, line: str | None, by: dict, seen: str | None = 
         e = find(conn, mid)
         if line is None and e["status"] != "active":
             return mid, []
-        if seen not in (None, e["line"]) and line != e["line"]:
+        if seen != e["line"] and line != e["line"]:
             raise Changed(e)
         if line is None:
             return mid, dropped(conn, e, by, t)
@@ -932,7 +933,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
     """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（这一句等于没说过）。已经不在用的原样返回。
     cause：App 里点的 {by: undo, device_id}，对话里说的 {by: said, 对话、轮次、那句话}；where：更正记录里写在哪改的。
     check(conn)：写以前（拿着收件的锁）再认一遍，它自己抛错（对话里说的：那个对话这时被删了，抛 gateway.Erased）。
-    seen：他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。
+    seen：App 里点的，他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。对话里说的没有这一样（本机模型刚从现在的几条里认的）。
     返回（这一条的当前版本，写的更正记录；它不是你说的、学来的，或者已经不在用：None）。"""
     kind = kind_of(mid)
     with locked(files.pool) as conn:

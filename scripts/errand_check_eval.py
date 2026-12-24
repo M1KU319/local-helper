@@ -115,7 +115,7 @@ CHANGES = [
 
 
 def step(n: int, what: str, state: str = "done") -> dict:
-    return {"n": n, "do": "fill", "what": what, "state": state, "obs": f"o{n}" if state == "done" else None, "asked": False, "site": None, "note": None}
+    return {"n": n, "do": "fill", "what": what, "state": state, "obs": f"o{n}" if state == "done" else None, "asked": False, "site": None, "note": None, "risky": False, "left": False, "turned": False}
 
 
 def shown(n: int, url: str, title: str, lines: str) -> dict:

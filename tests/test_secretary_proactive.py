@@ -25,7 +25,7 @@ from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, ledger, when
 from local_helper.secretary.client import ApiError, follow
-from local_helper.secretary.heartbeat import TEMPLATE
+from local_helper.secretary.heartbeat import TEMPLATE, Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
 
@@ -94,12 +94,41 @@ def test_which_year_he_means(q, past, year):
 @pytest.mark.parametrize("text, day, days", [
     ("那个旧沙发我要了，14 号傍晚六点过来搬", "2026-12-05", "14 号 12-14"), ("demo is moving to Monday 14th, 10:30", "2026-12-08", "14th 12-14"),
     ("23–26 Dec, 1 room", "2026-12-01", "23–26 Dec 12-23、23–26 Dec 12-24、23–26 Dec 12-25、23–26 Dec 12-26"),
-    ("26 Dec – 28 Dec", "2026-12-09", "26 Dec 12-26、26 Dec 12-27、28 Dec 12-28"), ("12 月 26 日（周六）到 27 日", "2026-12-09", "12 月 26 日（周六）到 27 12-26、12 月 26 日（周六）到 27 12-27"),
+    ("26 Dec – 28 Dec", "2026-12-09", "26 Dec 12-26、26 Dec 12-27、28 Dec 12-28"), ("12 月 26 日（周六）到 27 日", "2026-12-09", "12 月 26 日（周六）到 27 日 12-26、12 月 26 日（周六）到 27 日 12-27"),
     ("Fri 8 January 08:30", "2026-12-01", "8 January 01-08"), ("2 号交房租", "2026-12-05", "2 号 01-02"), ("December 14, 2026 / 14/12/2026", "2026-12-08", "December 14, 2026 12-14、14/12/2026 12-14"),
     ("下周三去博物馆，明天打电话", "2026-12-08", "下周三 12-16、明天 12-09"),
+    *((f"{a}{b}", "2026-12-24", f"{b} {c}") for a, b, c in (                                    # 前面的「到」不是「A 到 B」的
+        ("面试改到 ", "30 号", "12-30"), ("牙医挪到", "29号", "12-29"), ("会议推到 ", "5 号", "01-05"), ("住到 ", "28 号", "12-28"), ("延到 ", "30 日", "12-30"), ("从今天到 ", "30 号", "12-30"))),
+    ("28 号改到 30 号", "2026-12-24", "28 号 12-28、30 号 12-30"), ("29 号机场接人，30 号门诊，28 号线上会", "2026-12-24", "29 号 12-29、30 号 12-30、28 号 12-28"),
+    ("我是 26 号飞，手术排在 28 号，入住 29 号，27 号台风登陆", "2026-12-24", "26 号 12-26、28 号 12-28、29 号 12-29、27 号 12-27"),
+    ("老宋：14 号来搬", "2026-12-08", "14 号 12-14"), ("面试（30 号）", "2026-12-24", "30 号 12-30"),
+    ("二十九号交表，十号开学", "2026-12-24", "二十九号 12-29、十号 01-10"), ("一月五号签合同，十二月三十一日关门", "2026-12-24", "一月五号 01-05、十二月三十一日 12-31"),
+    ("圣诞节那天来我家，平安夜加班", "2026-12-20", "圣诞节 12-25、平安夜 12-24"), ("元旦前交", "2026-12-24", "元旦 01-01"), ("除夕回家，春节的票，中秋去过了", "2026-12-24", "除夕 02-05、春节 02-06、中秋 09-25"),
+    ("今年除夕", "2027-01-10", "今年除夕 02-05"), ("明年国庆，2027 年清明", "2026-12-24", "明年国庆 10-01、2027 年清明 04-05"),
+    ("30/12 parcel, 12/28 交论文, 2026/12/30", "2026-12-24", "30/12 12-30、12/28 12-28、2026/12/30 12-30"), ("5/1, 12/3", "2026-12-24", ""),      # 说不准哪个是月
+    ("下周末去曼城", "2026-12-24", "下周末 01-02、下周末 01-03"), ("周末搬家", "2026-12-24", "周末 12-26、周末 12-27"), ("周末过得真快", "2026-12-27", "周末 12-27"),
+    *((x, "2026-12-24", "") for x in (
+        "住三号楼，文三路 14 号到 20 号，3 号楼到 14 号，走到 14 号，1-14 号，五号电池，14 号线，30 号车厢，第三号，一百二十号", "文三路（14 号），五一路 14 号，国庆路，中山街到 15 号",       # 路名、楼号
+        "门牌 26 号，门牌号：26 号，工号是 26 号，座位 26 号，我住 26 号，我排在 26 号", "我是 26 号，他是 27 号。你是 28 号", "26 号窗口，27 号技师，28 号球衣，26 号文件，27 号公交，26 号台风",
+        "£30/12，第 30/12 页，30/12/45，24/7 open，v30/12，版本 12.30，3-2 赢了，21/15，30/12 cm", "3 到 5 日发货，三日内，一月 3 次，iPhone 29 日元",
+        "周五一起吃饭，十五一个，圣诞树到了，春节快乐，每个周末，周末愉快")),
     ("桐庐县芦茨村 37 号，文三路 14 号，14 号楼，1-14 号，Oral-B 14 people, 14:30, £14, 14.5", "2026-12-08", "")])       # 门牌、钟点、价钱
 def test_the_days_a_record_talks_about(text, day, days):
     assert "、".join(f"{said} {on:%m-%d}" for said, on in sorted(when.named_days(text, date.fromisoformat(day), True), key=lambda x: (text.find(x[0]), x[1]))) == days
+
+
+@pytest.mark.parametrize("text, first, last", [
+    ("23 号到 31 号健身房关门", "2026-12-23", "2026-12-31"), ("23号-26号", "2026-12-23", "2026-12-26"), ("23 到 26 号休息", "2026-12-23", "2026-12-26"), ("二十三号至三十一号", "2026-12-23", "2026-12-31"),
+    ("30 号到 2 号去曼城", "2026-12-30", "2027-01-02"), ("23 号到 1 月 2 号放假", "2026-12-23", "2027-01-02"), ("十二月二十九号到三十一号", "2026-12-29", "2026-12-31"),
+    ("12 月 28 日到 2 日", "2026-12-28", "2027-01-02"), ("Closed Dec 28–2", "2026-12-28", "2027-01-02"), ("28/12 - 30/12", "2026-12-28", "2026-12-30"), ("28 Dec-2 Jan", "2026-12-28", "2027-01-02"),
+    ("1 号到 1 月 5 号", "2027-01-01", "2027-01-05"), ("28–2 Jan", "2027-01-02", "2027-01-02")])          # 前一个数是哪个月的认不出：只认后面那天
+def test_every_day_between_two_days_is_talked_about(text, first, last):
+    a, b = date.fromisoformat(first), date.fromisoformat(last)
+    assert {on for _, on in when.named_days(text, date(2026, 12, 24))} == {a + timedelta(days=i) for i in range((b - a).days + 1)}
+
+
+def test_the_year_of_a_feast_he_named_is_that_year():
+    assert when.named_days("去年圣诞在曼城过的，2025 年国庆", date(2026, 12, 24)) == [("去年圣诞", date(2025, 12, 25)), ("2025 年国庆", date(2025, 10, 1))]
 
 
 @pytest.mark.parametrize("said, right", [      # 资料里没写这几个日期，也没写星期几：照日期改星期几
@@ -160,7 +189,10 @@ def test_calendar_for_the_model():
     ("周五下午", "2026-12-09 14:20", "2026-12-11 15:00"),          # 时段：下午取 15 点
     ("今天下午四点", "2026-12-09 22:10", None),                     # 说了今天又过了：没说清
     ("下周", "2026-12-09 14:20", None),                            # 超过一天的一段：没说清
-    ("月底", "2026-12-09 14:20", None),                            # 认不出
+    ("月底", "2026-12-09 14:20", "2026-12-31 09:00"),              # 和「每月底」一样：最后一天
+    ("年底", "2026-12-09 14:20", None),                            # 有好几个星期：没说清
+    ("今天六点", "2026-12-09 14:20", "2026-12-09 18:00"),          # 早上的过了，今天只剩晚上的
+    ("今天06:30", "2026-12-09 14:20", None),                       # 24 小时制写的：说的就是早上
     # 截止：带钟点的提前 1 小时，不到 2 小时的取正中间；只说了哪天的定在前一天上午 9 点
     ("周五下午三点前", "2026-12-09 14:20", "2026-12-11 14:00"),
     ("今晚十点前", "2026-12-09 14:20", "2026-12-09 21:00"),
@@ -308,7 +340,7 @@ def test_words_dropped_by_the_model_are_put_back(text, said, want):
     """一次性的提醒，模型摘时间时丢了紧挨着的字：照原话接全，how 里记下接成了什么；接不清楚的不建，不拿半句话去建。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
-    ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False}, text, now)
+    ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False, "after": "没有"}, text, now)
     if isinstance(want, str):
         assert ws == [] and want in why
         return
@@ -320,7 +352,7 @@ def test_repeating_reminders_keep_when_they_start():
     """「明天早上8点起每天」摘成 repeat「每天」、when「早上8点」：每天 08:00，从明天起。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 6, 20, tzinfo=SHANGHAI)
-    (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"},
                             "明天早上8点起每天提醒我吃药", now)
     assert why is None and w.repeat["text"] == "每天 08:00" and w.how["whole"] == "明天早上8点起每天"
     assert w.due == datetime(2026, 12, 10, 8, 0, tzinfo=SHANGHAI)         # 今天 8 点还没到，也不从今天起
@@ -375,7 +407,7 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     assert "只有备注里列出的提醒才真的建好了" in system
     # 留底：提醒里有原话、怎么换算的、模型、提示词版本；摘的这一次有 audit.asked；它们都不进同步
     p = reminders(env)[0]
-    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-6"
+    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-7"
     a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
     assert a["made"][0]["what"] == "给张三打电话" and a["local_note"].startswith("- 已建提醒")
     assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])
@@ -699,6 +731,90 @@ def test_events_are_told_once_a_day(lh, env):
     lh.app.job_error("followup", "处理到点的跟进", ValueError("x"))
     assert [x["problem"] for x in proactive(env, "job_failed")] == ["push", "push", "job:followup"]
     assert len({x["message_id"] for x in proactive(env)}) == 3       # 都是单独的一条，没有第二版
+
+
+def lost_push(env, at: datetime, status: int | None = 400, message: str | None = None) -> None:
+    """一条没送到的推送的回执。"""
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("push.sent", uid(), {
+            "device_id": "dev_x", "env": "sandbox", "k": 1, "message_id": message or uid(), "alert_title": "秘书", "alert_body": "x",
+            "status": status, "reason": "x"}, ledger.ms(at))], 1 << 20)
+
+
+def restart(lh) -> None:
+    """入口停了再起来：内存里的都没有了。"""
+    lh.server.should_exit = True
+    lh.thread.join(10)
+    lh.app.health = Health()
+    lh.start()
+
+
+def test_what_went_wrong_later_that_day_is_told_the_next_day(lh, env):
+    """一天说一次：说过以后又出的，第二天连着一起说，一条不少、说过的不再数。入口重启过也一样。"""
+    lh.client()
+    t = local(2026, 3, 2, 10)                                        # 过去的一天：出错的时刻自己写
+
+    def wrong(name: str, n: int, at: datetime) -> None:
+        with env.pool.connection() as conn:
+            conn.execute("INSERT INTO projection_errors (name, record_seq, error, at) SELECT %s, m + i, 'x', %s"
+                         " FROM (SELECT coalesce(max(record_seq), 0) AS m FROM projection_errors) x, generate_series(1, %s) i", (name, at, n))
+
+    def said() -> list[str]:
+        return [x["text"].split("。")[0] for x in proactive(env, "job_failed")]
+    wrong("search", 1, t - timedelta(minutes=10))
+    lost_push(env, t - timedelta(minutes=9))
+    lh.beat(t)
+    one = ["投影器 search 有 1 条记录没处理成", "有一条推送没发到手机（Apple 回 400 x，设备 dev_x）"]
+    assert said() == one
+    wrong("search", 3, t + timedelta(minutes=10))
+    wrong("vectors", 2, t + timedelta(minutes=11))                   # 另一个投影器头一次出错：当场就说
+    lost_push(env, t + timedelta(minutes=12))
+    lost_push(env, t + timedelta(minutes=13), 410)
+    lh.beat(t + timedelta(minutes=30))
+    assert said() == [*one, "投影器 vectors 有 2 条记录没处理成"]
+    lh.beat(t + timedelta(minutes=60))
+    restart(lh)                                                      # 说到哪儿了不能忘
+    lh.beat(t + timedelta(days=1))
+    more = [*one, "投影器 vectors 有 2 条记录没处理成", "投影器 search 有 3 条记录没处理成", "有 2 条推送没发到手机（最近一条：Apple 回 410 x，设备 dev_x）"]
+    assert said() == more
+    lh.beat(t + timedelta(days=2))
+    assert said() == more                                            # 没有新的：不再说
+
+
+def test_an_error_written_by_a_transaction_that_began_before_the_beat_is_told(lh, env):
+    """投影器的事务先开始、心跳看过以后才提交：那条错的时刻在说过的以前，下次照样数到。"""
+    lh.client()
+    now = datetime.now().astimezone()
+    beat = lambda: {k: text.split("。")[0] for k, text, _ in lh.app.health.run(lh.app, datetime.now().astimezone())[3]}       # noqa: E731
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error, at) VALUES ('search', 1, 'x', %s)", (now - timedelta(hours=1),))
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES ('search', 2, 'x')")
+        *_, events = lh.app.health.run(lh.app, datetime.now().astimezone())
+        (_, text, upto), = events
+        assert "有 1 条" in text
+        lh.app.write([ledger.record("audit.beat", "b", {"health": {"told": [{"problem": "records:search", "text": text, **upto}]}}, ledger.now_ms())], since=None)
+    assert beat() == {"records:search": "投影器 search 有 1 条记录没处理成"}
+
+
+def test_a_push_waiting_to_be_sent_again_when_it_restarts_is_told(lh, env):
+    """Apple 忙（5xx、429）：过一会儿再送，等着的时候不算没送到。等着的时候入口重启了，没有人再送：说没送到。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.app.pusher.wait_5xx = lh.app.pusher.wait_429 = 1000
+
+    def lost() -> list[str]:
+        return [text for k, text, _ in lh.app.health.run(lh.app, datetime.now().astimezone())[3] if k == "push"]
+    lh.apns.replies = [(503, "ServiceUnavailable"), (429, "TooManyRequests"), (200, None)]
+    mids = [lh.app.say(INBOX, "learn", f"编的话 {i}", "编的话", since=None, extra={}) for i in range(3)]
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent'") == 3)
+    assert len(mids) == 3 and lost() == []                           # 都还有人管
+    restart(lh)
+    (text,) = lost()
+    assert text.startswith("有 2 条推送没发到手机（最近一条：Apple 回 ") and len(lh.apns.got) == 3
+    with env.pool.connection() as conn:
+        auth.revoke_device(conn, c.device_id)
+    assert lost() == []                                              # 解除了配对的手机：不用说
 
 
 def test_stuck_projector_is_told(lh, env):
@@ -1209,7 +1325,7 @@ def test_repeating_deadlines_with_the_lead_habit_and_the_rule():
     assert when.repeating("每周五", "下午三点前", None, now).how["deadline_every"] == "每周五 15:00"
     assert when.repeating("每月", "5号前", None, now).how["deadline_every"] == "每月 5 日"
     assert when.parse("每周五下午三点前", now).how["repeat"] is True         # 整个写进 when 的：judge 交给 repeating
-    (w,), why = asked.judge({"what": "交周报", "when": "每周五下午三点前", "repeat": None, "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "交周报", "when": "每周五下午三点前", "repeat": None, "until": None, "deadline": False, "after": "没有"},
                             "每周五下午三点前交周报，提醒我", now)
     assert why is None and w.repeat["text"] == "每周五 14:00"
 
@@ -1339,11 +1455,11 @@ def test_judge_takes_shorthand_as_verbatim():
     """模型把「每晚」写成「晚上10点」+「每晚」、或把整句写进 when：都按原话算。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
-    (w,), why = asked.judge({"what": "关灯", "when": "晚上10点", "repeat": "每晚", "until": None, "deadline": False}, "每晚10点提醒我关灯", now)
+    (w,), why = asked.judge({"what": "关灯", "when": "晚上10点", "repeat": "每晚", "until": None, "deadline": False, "after": "没有"}, "每晚10点提醒我关灯", now)
     assert why is None and w.repeat["text"] == "每天 22:00"
-    (w,), why = asked.judge({"what": "吃药", "when": "每天早上8点", "repeat": None, "until": None, "deadline": False}, "每天早上8点提醒我吃药", now)
+    (w,), why = asked.judge({"what": "吃药", "when": "每天早上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"}, "每天早上8点提醒我吃药", now)
     assert why is None and w.repeat["text"] == "每天 08:00"
-    (w,), why = asked.judge({"what": "交周报", "when": "下周一上午9点", "repeat": None, "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "交周报", "when": "下周一上午9点", "repeat": None, "until": None, "deadline": False, "after": "没有"},
                             "下周一上午9点提醒我交周报", now)
     assert why is None and w.repeat is None
 
@@ -1366,21 +1482,21 @@ def test_split_times(said, want):
 def test_several_times_are_all_made_or_none():
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
-    made, unclear = asked.settle([{"what": "量血压", "when": "早晚8点", "repeat": "每天", "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "量血压", "when": "早晚8点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"}],
                                  "每天早晚8点提醒我量血压", now)
     assert [(w.repeat["text"], f"{w.due:%m-%d %H:%M}") for _, w in made] == [("每天 08:00", "12-10 08:00"),
                                                                              ("每天 20:00", "12-09 20:00")]
     # 模型分成两件、第二件把日子补上了（「明天晚上8点」）：开头的日子和时刻各自是原话，也算
-    made, unclear = asked.settle([{"what": "打电话", "when": "明天早上8点", "repeat": None, "until": None, "deadline": False},
-                                  {"what": "打电话", "when": "明天晚上8点", "repeat": None, "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "打电话", "when": "明天早上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"},
+                                  {"what": "打电话", "when": "明天晚上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"}],
                                  "明天早上8点和晚上8点都提醒我打电话", now)
     assert [f"{w.due:%m-%d %H:%M}" for _, w in made] == ["12-10 08:00", "12-10 20:00"] and unclear == []
     # 同一件事有一个时刻算不出：一个都不建，不会只留下一个
-    made, unclear = asked.settle([{"what": "吃药", "when": "早上7点", "repeat": "每天", "until": None, "deadline": False},
-                                  {"what": "吃药", "when": "睡前", "repeat": "每天", "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "吃药", "when": "早上7点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"},
+                                  {"what": "吃药", "when": "睡前", "repeat": "每天", "until": None, "deadline": False, "after": "没有"}],
                                  "每天早上7点和睡前提醒我吃药", now)
     assert made == [] and unclear[0]["what"] == "吃药" and unclear[0]["times"] == 2
-    made, unclear = asked.settle([{"what": "吃药", "when": None, "repeat": "一天三次", "until": None, "deadline": False}], "一天三次提醒我吃药", now)
+    made, unclear = asked.settle([{"what": "吃药", "when": None, "repeat": "一天三次", "until": None, "deadline": False, "after": "没有"}], "一天三次提醒我吃药", now)
     assert made == [] and unclear[0]["why"] == "没听懂「三次」"
 
 

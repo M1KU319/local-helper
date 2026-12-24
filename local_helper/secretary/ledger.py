@@ -60,7 +60,9 @@ def append(conn: Connection, blobs: BlobStore, device_id: str, recs: list[dict],
 
 # ───────────── 读 ─────────────
 
-_COLS = "r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.t_captured, r.device_id, r.payload"
+# place：它第一次写下的位置（同一个身份最小的 seq，彻底删了的版本也算），改写多少次都不变。App 按它排消息
+_COLS = ("r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.t_captured, r.device_id, r.payload,"
+         " (SELECT min(f.seq) FROM records f WHERE f.source_id = r.source_id AND f.kind = r.kind AND f.ext_id = r.ext_id) AS place")
 _HEAD = " AND r.erased_by IS NULL ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1"   # 彻底删掉的（erase.py）当没有
 
 
@@ -99,7 +101,8 @@ def question(conn: Connection, conversation: str, turn: int) -> dict | None:
 
 
 def by_seq(conn: Connection, seq: int) -> dict:
-    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.seq = %s", (seq,)).fetchone()
+    """编号是 seq 的那一版。彻底删掉了的也给：erased_by 有值，payload 是空的。"""
+    return conn.execute(f"SELECT {_COLS}, r.erased_by FROM records r WHERE r.seq = %s", (seq,)).fetchone()
 
 
 def max_seq(conn: Connection) -> int:
@@ -116,10 +119,10 @@ def message_obj(r: dict) -> dict:
     """chat.message（你发的）或 chat.proactive（秘书主动发的）。"""
     p = r["payload"]
     if r["kind"] == MESSAGE:
-        return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "role": "user",
+        return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "place": r["place"], "role": "user",
                 "proactive": False, "text": p["text"], "created_ms": ms(r["t_event"]), "device_id": r["device_id"],
                 "turn": p["turn"], "reason": None, "reminder_id": None}
-    return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "role": "assistant",
+    return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "place": r["place"], "role": "assistant",
             "proactive": True, "text": p["text"], "created_ms": p.get("created_ms") or ms(r["t_event"]), "device_id": None,
             "turn": None, "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p),
             "learn_id": p.get("learn_id"), "fixed_ms": p.get("fixed_ms")}      # 改过的（outages.py）带着头一次说的时刻
@@ -134,7 +137,7 @@ def memo_obj(p: dict) -> dict | None:
 def answer_obj(r: dict) -> dict:
     """一轮答完（gateway.turn 的 done 版）时的回答消息，编号 <对话>/<轮次>。"""
     p = r["payload"]
-    return {"id": r["ext_id"], "conversation_id": p["conversation"], "seq": r["seq"], "role": "assistant",
+    return {"id": r["ext_id"], "conversation_id": p["conversation"], "seq": r["seq"], "place": r["place"], "role": "assistant",
             "proactive": False, "text": p["answer"], "created_ms": ms(r["t_captured"]), "device_id": None,
             "turn": p["turn"], "reason": None, "reminder_id": None}
 

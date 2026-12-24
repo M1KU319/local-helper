@@ -1,0 +1,99 @@
+"""话最长两万字（server.MAX_TEXT）。说时间、判断口气的那几个文件（phrase、when、plain、retime）里用局部变量现拼的式子，和从头到尾走一遍的
+几步，遇到两万字的一长串也要马上有回话。放在模块里的、不用局部变量的式子在 tests/test_every_pattern.py 里试。"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import re
+import sys
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+import test_every_pattern as every
+import test_orders as orders
+
+from local_helper.secretary import asked, correct, phrase, plain, retime, when
+
+FILES = {m.__name__.rsplit(".", 1)[1]: m for m in (phrase, when, plain, retime, correct, asked)}
+DAY, NOW = date(2026, 12, 24), orders.NOW
+
+
+def built() -> set[tuple[str, int]]:
+    """函数里用局部变量现拼式子的那几处：（文件，第几行）。"""
+    out = set()
+    for name, m in FILES.items():
+        for n in (n for f in ast.walk(ast.parse(Path(m.__file__).read_text(encoding="utf-8"))) if isinstance(f, ast.FunctionDef) for n in ast.walk(f)):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", "") == "re" and n.args and n.func.attr != "escape":
+                try:
+                    eval(compile(ast.Expression(n.args[0]), name, "eval"), vars(m))          # noqa: S307 —— 我们自己的源码
+                except (NameError, TypeError):
+                    out.add((name, n.lineno))
+    return out
+
+
+class Watch:
+    """顶替一个文件里的 re：记下它在哪一行用了什么式子。"""
+
+    def __init__(self, name: str, seen: dict) -> None:
+        self.name, self.seen = name, seen
+
+    def __getattr__(self, what: str):
+        real = getattr(re, what)
+        if what not in ("search", "match", "fullmatch", "sub", "split", "findall", "finditer", "compile"):
+            return real
+
+        def call(pattern, *a, **k):
+            flags = a[-1] if a and isinstance(a[-1], re.RegexFlag) else k.get("flags", 0)
+            self.seen.setdefault((self.name, sys._getframe(1).f_lineno), re.compile(pattern, flags) if isinstance(pattern, str) else pattern)
+            return real(pattern, *a, **k)
+        return call
+
+
+def go_round() -> None:
+    """每一处现拼的式子都走到的几句平常话。"""
+    for s in ("周一到周五", "周一、三、五", "每周一", "每天早上8点", "周二、周四", "每两周的周五", "每月1号", "周三或周四", "周一至周五每天早上七点"):
+        with contextlib.suppress(phrase.Unclear):
+            phrase.repeat(phrase.words(phrase.norm(s), DAY))
+    when.fix_dates("12月28日（星期二）看牙，下周二 12-28，Dec 28 见", NOW, "看牙是 2026-12-28（星期一）")
+    orders.run("改内容 买鸡蛋；句：鸡蛋不用买了，改成买豆浆；成：买豆浆")
+    orders.run("改时间 看牙；句：看牙提前到四点，给妈妈打电话推到周日；四点；还改：改时间|给妈妈打电话|周日")
+    orders.run("改时间 看牙；句：看牙改到周二，四点提前半小时提醒我；四点；还改：改时间|看牙|半小时")
+    orders.run("改时间 吃药；句：这次吃药改到九点；九点；一次")
+    orders.run("改时间 吃药；句：药那条，改到九点；九点")
+    orders.run("改时间 例会；句：以后周二的例会改到四点；四点；哪次：周二")
+
+
+def test_every_pattern_put_together_on_the_spot_answers_at_once(monkeypatch):
+    seen: dict = {}
+    for name, m in FILES.items():
+        monkeypatch.setattr(m, "re", Watch(name, seen))
+    go_round()
+    monkeypatch.undo()
+    assert not (left := built() - set(seen)), f"没走到：{left}"
+    assert not (bad := {k: repr(t[:40]) for k in sorted(built()) if (t := every.slow(seen[k]) or every.drags(seen[k]))}), bad
+
+
+RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改到四点，", "看牙取消？", "明天", "提醒我", "如果", "\n", "那天", "不过，", "天热，", "我妈去取，", "就", "都", "两条", "看", "不是", "除", "都取消，"]
+
+
+@pytest.mark.parametrize("run", RUNS)
+def test_a_long_run_of_the_same_is_answered_in_seconds(run):
+    """平常的一句前面、后面接着一长串：建提醒、改提醒、撤销各走一遍。慢的是一个词一个词地看，那时候别的事照样有人答。"""
+    long = run * (19_900 // len(run))
+    text = f"{long}，看牙改到四点，明天下午3点提醒我看牙"
+    steps = {
+        "建": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False, "after": "没有"}], text, NOW),
+        "建，一长串在后面": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False, "after": "没有"}], f"明天下午3点提醒我看牙，{long}", NOW),
+        "改，一长串在后面": lambda: orders.change("改时间", "看牙", f"看牙改到四点，{long}", "四点"),
+        "没说是哪一条": lambda: orders.change("取消", "看牙", f"{long}，那两条都取消，{long}"[:20_000], also=[("取消", "开会", None)]),
+        "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True, "after": "没有"}], long, NOW),
+        **{do + name: lambda do=do, at=at, name=name: orders.change(do, name, text, at, what="洗牙" if do == "改内容" else None)
+           for do, at, name in (("取消", None, "看牙"), ("改时间", "四点", "看牙"), ("改时间", "四点", "吃药"), ("改内容", None, "看牙"), ("撤销", None, "住在曼城"))}}
+    for step, f in steps.items():
+        began = time.process_time()
+        with contextlib.suppress(phrase.Unclear):
+            f()
+        assert (took := time.process_time() - began) < 4, f"{step}：{took:.1f} 秒"
