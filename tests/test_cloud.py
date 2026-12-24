@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import json
 import socket
+import ssl
 import threading
+import time
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from test_direct import proxy  # noqa: F401（fixture）
 
+from local_helper.abort import Abort
 from local_helper.cloud import Cloud, CloudError
 
 ASK = [{"role": "user", "content": "编的一句"}]
@@ -81,3 +89,58 @@ def test_never_reached(proxy):      # noqa: F811
         got, error, called = ask(Cloud(url, "m", "k"))
         assert got == [] and error.startswith("连不上云端 ") and called is False, url
     assert proxy.got[0].startswith(b"CONNECT ") and "编的一句".encode() not in proxy.got[0]
+
+
+def certificate(host: str) -> bytes:
+    """这台编的云端自己签的证书和钥匙。"""
+    key, name, now = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]), datetime.now(UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1)
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False).sign(key, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                                             serialization.NoEncryption())
+
+
+@pytest.mark.parametrize("via", [False, True], ids=["直连", "走代理"])
+def test_stop_cuts_the_line_to_the_cloud(via, tmp_path, monkeypatch):
+    """云端收下了问题、一直不答：点停止马上断开，走系统的代理也一样，不等到超时。"""
+    pem = tmp_path / "cloud.pem"
+    pem.write_bytes(certificate("localhost"))
+    monkeypatch.setenv("SSL_CERT_FILE", str(pem))
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(pem)
+    s, asked, over = socket.create_server(("127.0.0.1", 0)), threading.Event(), threading.Event()
+    port = s.getsockname()[1]
+
+    def serve() -> None:
+        c, _ = s.accept()
+        if via:
+            assert c.recv(1 << 16).startswith(b"CONNECT localhost:443 ")
+            c.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        with s, tls.wrap_socket(c, server_side=True) as c:
+            data = b""
+            while "编的一句".encode() not in data:
+                data += c.recv(1 << 16)
+            asked.set()
+            over.wait(30)
+    threading.Thread(target=serve, daemon=True).start()
+    for k in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(k, raising=False)
+        monkeypatch.delenv(k.upper(), raising=False)
+    if via:
+        monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{port}")
+    abort, got = Abort(), []
+
+    def go() -> None:
+        try:
+            list(Cloud("https://localhost/v1" if via else f"https://localhost:{port}/v1", "m", "k").stream(ASK, {}, {}, abort))
+        except CloudError as e:
+            got.append(str(e))
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    assert asked.wait(10)
+    abort.fire()
+    t.join(5)
+    stopped = not t.is_alive()
+    over.set()
+    assert stopped and got[0].startswith("云端没答完就断了 ")
