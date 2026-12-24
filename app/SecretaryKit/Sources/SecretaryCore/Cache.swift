@@ -8,6 +8,8 @@ import Foundation
 /// 只能经过这里的方法写。彻底删过的编号记在 `erased` 里，每个写的方法先查它：晚回来的回答、还在跑的流、旧的一页同步，
 /// 都带不回删掉的东西。
 public struct Cache: Sendable, Hashable {
+    /// 这一份是哪一次配对的：那一次的设备编号，每次配对都是新的。没配对时是 nil。别的配对存的不能接着用（`AppModel.checkOwner`）。
+    public private(set) var owner: String?
     /// 同步游标。`"0"` 表示还没同步过。
     public private(set) var cursor = "0"
     public private(set) var conversations: [String: Conversation] = [:]
@@ -366,11 +368,12 @@ public struct Cache: Sendable, Hashable {
             || q.messageID.map { isErased(message: $0) } == true || q.memoryID.map { isErased(memory: $0) } == true
     }
 
-    /// 换了一本总账（游标重置、重新配对）：同步来的全清掉，从游标 0 重来。
+    /// 换了一本总账（游标重置、重新配对）：同步来的全清掉，从游标 0 重来。`owner`：现在是哪一次配对的。
     /// 留着没送达的话（忘掉配对时不留）、没清完的录音、删过的编号。只在一本总账里算数的编号不留（记下的事的 `f12`、对话的第几轮）：
     /// 新的总账会从头再编一遍，留着会把新的挡在外面。删过的那一轮再来，靠提问的编号拦住。
-    public mutating func startOver(keepingUndelivered: Bool) {
+    public mutating func startOver(keepingUndelivered: Bool, owner: String?) {
         var fresh = Cache()
+        fresh.owner = owner
         fresh.erased = erased.filter {
             !$0.hasPrefix("memory:") && !$0.hasPrefix("turn:") && $0.wholeMatch(of: /message:.+\/[0-9]+/) == nil
         }
@@ -477,12 +480,13 @@ public struct Cache: Sendable, Hashable {
 
 extension Cache: Codable {
     enum CodingKeys: String, CodingKey {
-        case cursor, conversations, messages, turns, reminders, memory, corrections, learns, versions, details, readUpTo, freshness, syncedMs
+        case owner, cursor, conversations, messages, turns, reminders, memory, corrections, learns, versions, details, readUpTo, freshness, syncedMs
         case erased, erasedMs, erasedMemos
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        owner = try c.decodeIfPresent(String.self, forKey: .owner)
         cursor = try c.decode(String.self, forKey: .cursor)
         conversations = try c.decode([String: Conversation].self, forKey: .conversations)
         messages = try c.decode([String: [Message]].self, forKey: .messages)
@@ -506,6 +510,7 @@ extension Cache: Codable {
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         let delivered = messages.mapValues { $0.filter { $0.seq != nil } }.filter { !$0.value.isEmpty }
+        try c.encodeIfPresent(owner, forKey: .owner)
         try c.encode(cursor, forKey: .cursor)
         try c.encode(conversations.filter { versions["conversation:\($0.key)"] != nil || delivered[$0.key] != nil }, forKey: .conversations)
         try c.encode(delivered, forKey: .messages)

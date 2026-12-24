@@ -8,7 +8,7 @@ struct BackgroundTests {
     let c = "0c000000-0000-4000-8000-000000000001"
 
     func asking(_ client: HeldClient) async throws -> (AppModel, Message) {
-        let m = AppModel(client: client, device: me, store: tempStore(), pairing: nil)
+        let m = AppModel(client: client, device: me, store: tempStore(), pairing: .made)
         try await m.syncOnce(wait: 0)
         m.open(c)
         m.send("下周三有空吗", in: c)

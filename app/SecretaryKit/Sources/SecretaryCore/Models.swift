@@ -1046,7 +1046,7 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case .yes, .edited: "记下了（你的习惯）：\(line)"
         case .always, .never: "定下了：\(line)。在“发不发云端”里能改"
         case .no: "好，不记"
-        case .once: "这次发了：云端重答，回答换成云端的"
+        case .once: "你点了“这次发”"
         }
     }
 

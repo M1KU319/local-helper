@@ -86,12 +86,12 @@ struct ErasedLatelyTests {
         #expect(cache.messages[c]?.isEmpty != false)
 
         var fresh = cache
-        fresh.startOver(keepingUndelivered: true)
+        fresh.startOver(keepingUndelivered: true, owner: nil)
         for item in items(1, asked: "q-new") { fresh.apply(item) }
         #expect(fresh.messages[c]?.map(\.text) == ["问1", "答1"] && fresh.turns.count == 1)
 
         var restored = cache
-        restored.startOver(keepingUndelivered: true)
+        restored.startOver(keepingUndelivered: true, owner: nil)
         for item in items(1, asked: "q-old") + items(2, asked: "q2") { restored.apply(item) }
         #expect(restored.messages[c]?.map(\.text) == ["问2", "答2"] && restored.turns.count == 1)
     }

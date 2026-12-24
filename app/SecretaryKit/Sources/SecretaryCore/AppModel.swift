@@ -109,8 +109,8 @@ public final class AppModel {
     @ObservationIgnored private var library = 0
     /// 本机的文件读出来了没有。读不了（手机重启后还没解锁过）时只在内存里：不拿空的盖掉没读出来的。
     @ObservationIgnored private var loaded = false
-    /// 文件里现在写着的：没送达的话、这台设备的开关。
-    @ObservationIgnored private var savedUnsent: [Message] = []
+    /// 文件里现在写着的：没送达的话（nil 是说不准，要重写）、这台设备的开关。
+    @ObservationIgnored private var savedUnsent: [Message]? = []
     @ObservationIgnored private var savedDevice: DeviceState?
 
     /// `pairing` 是客户端存着的配对（没配对为 nil）；读不出来的话 `keysProblem` 是原因。`store` 为 nil 时只在内存里（测试用）。
@@ -190,8 +190,8 @@ public final class AppModel {
         }
     }
 
-    /// 他在配对页上点了“重新配对”：再读一次，还是读不出来就把坏的那份改名放到一边。之后 `isPaired` 不成立的话，照没配对的走。
-    /// 存的对话和没送到的话都不动，配好以后照常处理。
+    /// 他在配对页上点了“重新配对”：再读一次，还是读不出来就把坏的那份改名放到一边。之后 `isPaired` 不成立的话，照没配对的走：
+    /// 存的对话不留（`checkOwner`），没送到的话还在，配好以后可以再发。
     public func setKeysAside() async throws {
         await opened(try await client.setKeysAside())
     }
@@ -202,18 +202,22 @@ public final class AppModel {
         self.pairing = pairing
         keysProblem = nil
         keysStuck = false
+        checkOwner()
         guard isPaired else { return }
         if active { setActive(true) }
         await sendUnsentPush()
     }
 
     /// 在这台设备上忘掉配对（删掉本机的钥匙和存的对话，没送到的话也删），回到配对页。吊销设备在 Mac 上做。
-    /// 先停同步再忘：还在路上的 hello 不会把钥匙写回来。没忘成的话接着用。
+    /// 先停同步再忘：还在路上的 hello 不会把钥匙写回来。先删文件：删不掉就不忘，报错说清楚。没忘成的话接着用，内存里的再存上。
     public func forgetPairing() async throws {
         stopSync()
         do {
+            savedUnsent = nil       // 可能删到一半
+            do { try store?.wipe() } catch { throw SecretaryError.notWiped(error.localizedDescription) }
             try await client.forget()
         } catch {
+            save()
             if active { setActive(true) }
             throw error
         }
@@ -222,13 +226,12 @@ public final class AppModel {
         startOver(keepingUndelivered: false)
         connection = .idle
         save()
-        try store?.dropBroken()
     }
 
     /// 换了一本总账：在跑的流停下，还没收下的那句留着、可以再发；还在路上的请求回来了不写（`library` 变了）。
     private func startOver(keepingUndelivered: Bool = true) {
         dropRequests()
-        cache.startOver(keepingUndelivered: keepingUndelivered)
+        cache.startOver(keepingUndelivered: keepingUndelivered, owner: pairing?.deviceID)
         memory = nil
         consents = nil
         swept()
@@ -911,10 +914,19 @@ public final class AppModel {
             (savedUnsent, savedDevice) = (stored.unsent, stored.device)
             brokenFiles = stored.setAside
             storageProblem = nil
+            checkOwner()
             if cache.undelivered != savedUnsent { save() }
         } catch {
             storageProblem = "读不出这台设备上存的（\(error.localizedDescription)）。先从 Mac 重新取，这次的只在内存里，App 一关就没了。"
         }
+    }
+
+    /// 存着的对话是不是现在这次配对的。不是（别的那次的，或者没写是哪一次的）：对话、游标都不要，从头同步。没有配对：也不要，文件删掉。
+    /// 没送到的话留着，和重新配对时一样。钥匙读不出来的不知道是哪一次：先不动，读出来了再看（`opened`）。
+    private func checkOwner() {
+        guard isLoaded, keysProblem == nil, pairing == nil || cache.owner != pairing?.deviceID else { return }
+        startOver()
+        save()
     }
 
     /// 存盘。存不进：界面上说清楚，内存里的照常用，下次再存（连着的时候不到一分钟就会再存一次）。
@@ -929,7 +941,8 @@ public final class AppModel {
         if undelivered != savedUnsent {
             attempt { try store.save(unsent: undelivered); savedUnsent = undelivered }
         }
-        attempt { try store.save(cache) }
+        // 没配对不存对话。还有录音没清完的留着文件，记着是哪几条（这时里面没有对话，`startOver`）。
+        if isPaired || keysProblem != nil || !cache.erasedMemos.isEmpty { attempt { try store.save(cache) } } else { attempt(store.dropCache) }
         if device != savedDevice {
             attempt { try store.save(device); savedDevice = device }
         }
@@ -946,7 +959,7 @@ public final class AppModel {
         }
         storageProblem = failed.map { error in
             let why = (error as? CocoaError)?.code == .fileWriteOutOfSpace ? "空间满了" : error.localizedDescription
-            let waiting = undelivered.count { !savedUnsent.contains($0) }
+            let waiting = undelivered.count { savedUnsent?.contains($0) != true }
             return "存不进这台设备（\(why)）。新来的\(waiting > 0 ? "、还没送到的 \(waiting) 句话" : "")只在内存里，App 一关就没了；能存了会自动再存。"
         }
     }

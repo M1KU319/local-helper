@@ -60,7 +60,7 @@ struct DecodingTests {
         }
         var once = learn
         once.status = .once
-        #expect(once.answerText == "这次发了：云端重答，回答换成云端的" && once.asks == nil)
+        #expect(once.answerText == "你点了“这次发”" && once.asks == nil)
         var never = learn
         (never.status, never.line) = (.never, "健康的事不发给云端，只在本机答")
         #expect(never.answerText == "定下了：健康的事不发给云端，只在本机答。在“发不发云端”里能改")

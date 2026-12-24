@@ -76,12 +76,12 @@ struct MemoTests {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
                                             options: .init(pace: .zero, deltaPace: .zero))
         let store = FileStore(directory: dir)
-        let m = AppModel(client: fake, device: me, store: store, pairing: nil)
+        let m = AppModel(client: fake, device: me, store: store, pairing: .made)
         try await m.syncOnce(wait: 0)
         await fake.erase(memo: memo)
         var asked = 0, broken = true
         m.onErasedMemos = { ids in
-            let onDisk = AppModel(client: fake, device: me, store: store, pairing: nil)
+            let onDisk = AppModel(client: fake, device: me, store: store, pairing: .made)
             #expect(onDisk.cache.erasedMemos == [memo] && ids == [memo] && onDisk.cache.cursor == m.cache.cursor)
             asked += 1
             if broken { throw CancellationError() }
@@ -91,7 +91,7 @@ struct MemoTests {
         broken = false
         try await m.syncOnce(wait: 0)
         #expect(asked == 2 && m.cache.erasedMemos.isEmpty)
-        #expect(AppModel(client: fake, device: me, store: store, pairing: nil).cache.erasedMemos.isEmpty)
+        #expect(AppModel(client: fake, device: me, store: store, pairing: .made).cache.erasedMemos.isEmpty)
         try await m.syncOnce(wait: 0)
         #expect(asked == 2)
     }

@@ -62,7 +62,7 @@ struct LateAnswerTests {
         for url in try FileManager.default.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil) {
             check(String(decoding: try Data(contentsOf: url), as: UTF8.self), url.lastPathComponent)
         }
-        let again = AppModel(client: HeldClient(), device: me, store: store, pairing: nil)
+        let again = AppModel(client: HeldClient(), device: me, store: store, pairing: .made)
         check("\(again.cache)", "重开以后")
     }
 
@@ -71,7 +71,7 @@ struct LateAnswerTests {
               _ request: @escaping @MainActor (AppModel) async throws -> Void) async throws {
         let store = tempStore()
         let client = HeldClient([everything], answers)
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         try await m.syncOnce(wait: 0)
         #expect("\(m.cache)".contains("秘密"))
         let late = Task { try? await request(m) }
@@ -122,7 +122,7 @@ struct LateAnswerTests {
     @Test func memoryPage() async throws {
         let store = tempStore()
         let client = HeldClient([everything], .init(pages: [MemoryPage(memory: [entry]), MemoryPage(memory: [])]))
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         try await m.syncOnce(wait: 0)
         let late = Task { try? await m.loadMemory() }
         await client.gate.arrived()
@@ -151,7 +151,7 @@ struct LateAnswerTests {
     @Test(arguments: Erasing.allCases, [false, true]) func stream(_ how: Erasing, accepted: Bool) async throws {
         let store = tempStore()
         let client = HeldClient([page([])])
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         var arrived: [String] = []
         m.onArrival = { message, _ in arrived.append(message.text) }
         try await m.syncOnce(wait: 0)
@@ -183,7 +183,7 @@ struct LateAnswerTests {
     @Test(arguments: [true, false]) func streamFailsAfterErase(accepted: Bool) async throws {
         let store = tempStore()
         let client = HeldClient([page([])])
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         try await m.syncOnce(wait: 0)
         m.send("秘密的问题", in: c)
         let id = m.messages(in: c)[0].id
@@ -205,7 +205,7 @@ struct LateAnswerTests {
     @Test func oldSyncPage() async throws {
         let store = tempStore()
         let client = HeldClient([everything, notice(.conversation), everything])
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         for _ in 0..<3 { try await m.syncOnce(wait: 0) }
         try expectGone(m, store, .conversation)
     }
@@ -213,9 +213,9 @@ struct LateAnswerTests {
     /// 删了以后重开，再来一页旧的：还是没有（删过什么存在本机）。
     @Test func oldSyncPageAfterReopening() async throws {
         let store = tempStore()
-        let first = AppModel(client: HeldClient([everything, notice(.unrecorded)]), device: me, store: store, pairing: nil)
+        let first = AppModel(client: HeldClient([everything, notice(.unrecorded)]), device: me, store: store, pairing: .made)
         for _ in 0..<2 { try await first.syncOnce(wait: 0) }
-        let again = AppModel(client: HeldClient([everything]), device: me, store: store, pairing: nil)
+        let again = AppModel(client: HeldClient([everything]), device: me, store: store, pairing: .made)
         try await again.syncOnce(wait: 0)
         try expectGone(again, store, .unrecorded)
     }
@@ -224,7 +224,7 @@ struct LateAnswerTests {
     @Test func oldItemsAfterCursorReset() async throws {
         let store = tempStore()
         let client = HeldClient([everything, notice(.conversation)])
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         for _ in 0..<2 { try await m.syncOnce(wait: 0) }
         client.add(error: SecretaryError.api(status: 409, code: "cursor_reset", detail: "", turn: nil))
         client.add(everything)
@@ -243,7 +243,7 @@ struct LateAnswerTests {
         let before = page([.conversation(seq: 1, Conversation(id: inbox, title: "秘书", createdMs: 1)), say("m1", "秘密的一条", seq: 2)])
         let clear = page([.erased(seq: 60, Erased(messages: ["m1"]))], cursor: "60")
         let client = HeldClient([before, clear, before, page([say("m2", "清空以后的", seq: 61)], cursor: "61")])
-        let m = AppModel(client: client, device: me, store: store, pairing: nil)
+        let m = AppModel(client: client, device: me, store: store, pairing: .made)
         for _ in 0..<4 { try await m.syncOnce(wait: 0) }
         #expect(m.messages(in: inbox).map(\.id) == ["m2"])
         #expect(m.cache.conversations[inbox]?.title == "秘书")
@@ -253,7 +253,7 @@ struct LateAnswerTests {
     /// 发消息回 410 只说得出这一句送不到了：对话要是还在，之后的照常。
     @Test func oneRefusedSentenceKeepsTheConversation() async throws {
         let client = HeldClient([everything])
-        let m = AppModel(client: client, device: me, store: tempStore(), pairing: nil)
+        let m = AppModel(client: client, device: me, store: tempStore(), pairing: .made)
         try await m.syncOnce(wait: 0)
         m.send("再问一句", in: c)
         client.fail(SecretaryError.api(status: 410, code: "erased", detail: "", turn: nil))
@@ -301,7 +301,7 @@ struct LateAnswerTests {
     /// 等回答的时候同步带来了更新的一版：不拿晚到的回答盖回去。
     @Test func newerVersionWins() async throws {
         let client = HeldClient([everything], .init(reminder: reminder))
-        let m = AppModel(client: client, device: me, store: tempStore(), pairing: nil)
+        let m = AppModel(client: client, device: me, store: tempStore(), pairing: .made)
         try await m.syncOnce(wait: 0)
         let late = Task { try? await m.snooze(self.reminder, untilMs: 10) }
         await client.gate.arrived()
