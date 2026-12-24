@@ -72,7 +72,7 @@ def test_the_same_batch_sealed_again_in_another_month(env, monkeypatch):
 
 def test_a_batch_that_began_before_the_first_copy(env, monkeypatch):
     """乙先开事务、后拿到锁：它那一批的时刻比甲早，里面有同一条的重复行。删的时候两份封存的都要去掉这一行。"""
-    one, two = lines(note("n1", "kd7")), lines(note("n1", "kd7"), note("n2", "别的"))
+    one, two = lines(note("n1", "kd7")), lines(note("n1", "kd7"), note("n2", "别的", "2026-12-05T08:00:00"))
     gate = stop(monkeypatch, ingest, "parse_batch", when=lambda raw, *a, **kw: raw == two)
     second = Job(late_transaction, env, two)
     gate.reached()
