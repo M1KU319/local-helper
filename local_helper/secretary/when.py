@@ -246,10 +246,11 @@ def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, date
 
 
 def days_ahead(a: datetime | None, b: datetime | None, now: datetime, most: int) -> list[date]:
-    """a 到 b 里还没过完的每一天（今天也算）；没有 a、b、都过去了的、超过 most 天的：空的。"""
+    """a 到 b 里还没过完的每一天（今天也算）；没有 a、b、都过去了的、超过 most 天的：空的。夜里 5 点以前算前一天的（「今晚」到第二天 4 点，不算问了明天）。"""
     if a is None or b is None or b <= now:
         return []
-    first, last = max(a.astimezone(now.tzinfo), now).date(), (b.astimezone(now.tzinfo) - timedelta(seconds=1)).date()
+    first = max(a.astimezone(now.tzinfo), now).date()
+    last = max(first, (b.astimezone(now.tzinfo) - timedelta(hours=5, seconds=1)).date())
     return [first + timedelta(days=i) for i in range((last - first).days + 1)] if (last - first).days < most else []
 
 
@@ -418,7 +419,8 @@ def day_words(d: date) -> tuple[list[str], list[str]]:
 def fix_dates(text: str, now: datetime, source: str) -> str:
     """回答里日期和星期几对不上的（「12 月 8 日（星期三）」「周日（12 月 14 日）」「12 月 16 日（下周二）」），照日历改对。哪个是对的看
     source（给模型看的资料）：日期是资料里原样写着的，改星期几；日期是它从资料里的「周日」算出来的，改日期（说了上周、下周的取那一周的，
-    没说的取离它最近的那个星期几）。资料里日期旁边就写着星期几的不算数：程序写的，照抄错不了。没写年的取离现在最近的那一年；
+    没说的取离它最近的那个星期几）。资料里日期旁边就写着星期几的不算数：程序写的，照抄错不了。日子正是那个星期几、资料里也有，说成了别的一周的
+    （12 月 24 日说「这周三（12 月 16 日）」）：改哪一周；资料里注着「下周二是几号」的照注的改日期。没写年的取离现在最近的那一年；
     资料里有另一年的那天、正是这个星期几的，说的是那一年，不改。照资料里原样抄的（引的话里本来就写错了的）不改。
     「下周二」是资料里那天说的、后面注着是几号的（said_weekdays），不从今天算。"""
     base = now.replace(tzinfo=None)
@@ -433,10 +435,10 @@ def fix_dates(text: str, now: datetime, source: str) -> str:
                 out.append(datetime(y, int(mo), int(d)))
         return sorted(out, key=lambda x: abs(x - base))
 
-    def written(t: datetime) -> bool:
+    def written(t: datetime, where: str = loose) -> bool:
         m = MONTHS[t.month - 1]
         return bool(re.search(rf"(?<!\d)(?:{t.month}\s*+月\s*+{t.day}(?!\d)|{t:%m-%d}(?!\d)|0?{t.day}(?:\s*+(?:st|nd|rd|th))?\s++{m}|{m}[a-z]{{0,9}}\s++0?{t.day}(?!\d))",
-                              loose, re.I))
+                              where, re.I))
 
     def right(m: re.Match, date_first: bool) -> str:
         g = m.groups()
@@ -447,10 +449,16 @@ def fix_dates(text: str, now: datetime, source: str) -> str:
         t = some[0]
         if t.weekday() == want and (not which or (t - monday).days // 7 == WEEKS[which] or f"{which}{name}{w}是 {t:%m-%d}" in source):
             return m[0]
-        if date_first and (written(t) or not re.search(f"(?:星期|周|礼拜){w}", loose)):
+        that = monday + timedelta(days=7 * WEEKS[which] + want) if which else t + timedelta(days=(want - t.weekday() + 3) % 7 - 3)
+        if t.weekday() == want and written(t, source):         # 星期几没错，错的是哪一周；资料里注着那天是几号的，错的是日期
+            keep = f"是 {that:%m-%d}" not in source
+        else:
+            keep = date_first and (written(t) or not re.search(f"(?:星期|周|礼拜){w}", loose))
+        if keep:
             week = {-1: "上", 0: "这", 1: "下"}.get((t - monday).days // 7, "") if which else ""
-            return m[0][:-len(which + name + w)] + week + name + DAYS[t.weekday()]
-        t = monday + timedelta(days=7 * WEEKS[which] + want) if which else t + timedelta(days=(want - t.weekday() + 3) % 7 - 3)
+            old, new = which + name + w, week + name + DAYS[t.weekday()]
+            return m[0][:-len(old)] + new if date_first else new + m[0][len(old):]
+        t = that
         old, new = (f"{mo}{gap}{d}", f"{t.month}{gap}{t.day}") if mo else (f"{mo2}-{d2}", f"{t:%m-%d}")
         return m[0].replace(old, new, 1)
     return DOW_DATE.sub(lambda m: right(m, False), DATE_DOW.sub(lambda m: right(m, True), text))
