@@ -344,6 +344,9 @@ class Local(BaseHTTPRequestHandler):
             ans = {"says": "别往外说"}
         elif "不想让外面的公司、外面的模型或者别人知道" in prompt:        # 他这句话里有没有别往外说的意思（sensitive.hush）
             ans = {"says": "有" if "就咱俩晓得" in prompt else "没有"}
+        elif "他说过不想让外人知道的几句话" in prompt:                 # 别往外说的一查（secretary/kept.py）：一样的四个字，就是说到了
+            told, text = [x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:]]
+            ans = {"told": [n for n, x in (line.split("：", 1) for line in told.split("\n")) if any(x[i:i + 4] in text for i in range(len(x) - 3))]}
         elif "几类私事" in prompt:                                    # 认他本人的私事（sensitive.py）
             ans = private({"血压|降压药|体检": "健康", "工资|存款": "钱", "签证": "身份和居留"})(prompt)
         elif "这一轮只在他自己的电脑上答" in prompt:                    # 只在本机答（gateway.py）

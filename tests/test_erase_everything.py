@@ -26,7 +26,7 @@ from test_voice import worker as voice_worker
 from local_helper import erase, ingest, secretary
 from local_helper.blobstore import blob_key
 from local_helper.projections.registry import REGISTRY
-from local_helper.secretary import CORRECTION, FACT, HABIT, INBOX, SERVER, cli, memory
+from local_helper.secretary import CORRECTION, FACT, HABIT, INBOX, SERVER, cli, kept, memory
 from local_helper.secretary import ledger as book
 from local_helper.secretary.client import follow
 from local_helper.secretary.checklist import TEMPLATE
@@ -126,7 +126,8 @@ BY_KIND = {
     "audit.asked": "跟着那一轮", "audit.inferred": "跟着那一轮",
     "audit.remember": "跟着那一轮；记下、换掉、又说了一遍的只有编号，靠它找到备注里写着它们的那几轮（erase._noted）",
     "audit.correct": "跟着那一轮；留着的只留编号（erase._scrub）",
-    "audit.typed": "不擦：他打的一句、检查清单上的一行说没说别往外说，只有编号和答案；他打的那一条删了，出自它的当没认过（consent._judged）",
+    "audit.typed": "他打的一句说没说别往外说：不擦，只有编号和答案；那一条删了，出自它的当没认过（consent._judged）。检查清单上的一行里抄着那几个字："
+                   "不限来源的时间窗碰到它的一版，每一版、看它的每一次一起删（erase._line_checks）",
     "audit.followup": "跟着那条提醒", "audit.memo": "跟着备忘",
     "audit.learn": "跟着那处改动、那次问；归纳出来、和被删的习惯一字不差没问的也跟着它（erase._quoting）",
     "audit.check": "用到的资料删了，加 --turns 跟着删；它发的消息删了也跟着",
@@ -142,7 +143,7 @@ KEPT = {        # 他说的话、资料的原文、两边的回答：不动，�
 NO_WORDS = {    # 编号、类的名字、数字、写死的几句
     "conversation", "turn", "status", "error_code", "asked_by", "cloud_called", "answered_by", "models", "prompts", "usage", "took_ms", "remind_check",
     "found", "found_total", "opened", "missing", "freshness", "copied", "unknown_codes", "codes_in_links", "no_cloud", "removed", "refused",
-    "stay", "paused", "heeded", "history", "shown", "from", "note_from", "unread", "withheld"}
+    "stay", "paused", "heeded", "history", "shown", "from", "note_from", "unread", "withheld", "kept"}
 
 
 def test_every_kind_is_accounted_for():
@@ -264,6 +265,7 @@ def test_nothing_is_left_and_nothing_comes_back(lh, env, tmp_path, monkeypatch, 
                    "payload": {"errand": ERRAND_2, "session": "s", "turn": 0, "said": "kd7lateerrand", "typed": "kd7lateerrand"}}])
     at_errand.reached()
     lh.local.answers[INFERRED] = parked(at_followup, "kd7latetalk", {"followups": [{"what": "kd7latefollowup", "when": "明天上午"}]}, {"followups": []})
+    monkeypatch.setattr(kept, "_to_compare", lambda *a: [])         # 有备忘停在没转成字的时候，别往外说的一查一律拦下（test_kept.py）；这里要发出去、答到一半
     conv2, conv3, hold = uid(), uid(), Hold()
     lh.cloud.answers.append(["kd7reply"])
     follow(c.send(conv2, uid(), "说起 kd7latetalk"))
@@ -352,7 +354,6 @@ def test_nothing_is_left_and_nothing_comes_back(lh, env, tmp_path, monkeypatch, 
     assert not any(w in caplog.text.lower() for w in WORDS)
 
     # ── 别的照样在 ──
-    kept = everywhere(env, ["留下的"], tmp_path)
-    assert {"records.payload", "search_docs.body"} <= set(kept)
+    assert {"records.payload", "search_docs.body"} <= set(everywhere(env, ["留下的"], tmp_path))
     assert env.ctx.get_blob(shared[0]["sha256"]) == "两条都用的附件".encode() and env.ctx.blobs.has(blob_key(shared[0]["sha256"]))
     assert not lh.died

@@ -47,12 +47,14 @@ from __future__ import annotations
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from typing import Iterable
 
 from psycopg import Connection
 
 from .. import sensitive
 from ..projections import errand as work
-from . import AUDIT_CHECK, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
+from ..projections.gateway_codes import TURN
+from . import AUDIT_CHECK, CHECKLIST, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
     VOICE_MEMO, corrections, ledger, phrase, when
 from .rules import describe, window_text
 from .when import day_time
@@ -652,7 +654,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     if r.get("no_cloud"):
         out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
     elif r.get("stay"):
-        out.append({"title": "发不发云端", "lines": [sensitive.STAY[r["stay"]], "这一轮只在本机答，什么都没发出去"]})
+        out.append({"title": "发不发云端", "lines": [sensitive.STAY[r["stay"]], *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
         out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
@@ -712,6 +714,21 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
     return lines
 
 
+_PLACES = {TURN: "对话", work.SAID: "办的事", VOICE_MEMO: "口述备忘", FACT_KIND: "记住的事", HABIT_KIND: "记住的事", CHECKLIST: "检查清单"}
+_ELSEWHERE = "在 App 和命令行里打的字"
+
+
+def places(kinds: Iterable[str]) -> str:
+    """他的几句话是在哪儿说的（consent.Secret 的 kind），一样的说一次。"""
+    where = {_PLACES.get(k, _ELSEWHERE) for k in kinds}
+    return "、".join(x for x in dict.fromkeys([*_PLACES.values(), _ELSEWHERE]) if x in where)
+
+
+def _compared(k: dict) -> list[str]:
+    """别往外说的一查（kept.py 的 note）：说到的那几句是在哪儿说的，没认出来的是为什么。"""
+    return [*([k["odd"]] if k["odd"] else []), *([f"那几句是在这些地方说的：{places(x['kind'] for x in k['told'])}"] if k["told"] else [])]
+
+
 def _sent(r: dict) -> list[str]:
     """发不发云端（sensitive.py）：认出了什么、照哪条授权、怎么办的；先在本机答、后来点了发的，写走到了哪一步（resent.state）。"""
     s, sent = r["sensitive"], r.get("resent")
@@ -725,10 +742,12 @@ def _sent(r: dict) -> list[str]:
             lines.append(f"{sensitive.names(s['wait'])}开着，可{s['wait_why']}")
     else:
         lines.append("这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事")
+    if r.get("kept") and not _compared(r["kept"]) and r["kept"]["of"]:
+        lines.append(f"和你说过别往外说的 {r['kept']['of']} 句比过，没说到")
     if sent:
         lines.append(f"你点了“{CLOUD_ANSWERS[sent['by']]}”：" + {
             "sending": "正在发给云端重答", "done": "发给云端重答了，现在的回答是云端的",
-            "failed": f"{'没有发' if sent.get('error_code') == 'dictionary' else '发给云端时出错了'}（{sent.get('error')}），回答还是本机的",
+            "failed": f"{'没有发' if sent.get('error_code') in ('dictionary', 'local_model') else '发给云端时出错了'}（{sent.get('error')}），回答还是本机的",
             "withdrawn": f"没有发，{sent.get('why')}，回答还是本机的",
             "gone": f"没有重答，{sent.get('why')}。回答还是本机的",
             "interrupted": "还没答完后台就重启了，没再发，回答还是本机的"}[sent["state"]])

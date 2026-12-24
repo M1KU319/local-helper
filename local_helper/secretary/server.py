@@ -66,7 +66,7 @@ from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..vision import BadAnswer, ModelUnavailable, Rejected, asking, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, checklist, consent, correct, corrections, decisions, errands,
-               followups, heartbeat, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
+               followups, heartbeat, kept, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -419,7 +419,7 @@ class Entrance:
             self.apns = make_apns(s)
         if self.apns is None:
             log.info("没配 APNs（.env 里的 LOCAL_HELPER_APNS_…）：不发推送")
-        self.pusher = Pusher(self.pool, self.ctx.blobs, self.keys, self.apns, s.max_batch_bytes,
+        self.pusher = Pusher(self.pool, self.ctx.blobs, self.keys, self.apns, s.max_batch_bytes, self.ctx.vision,
                              wait_429=self.waits[0], wait_5xx=self.waits[1],
                              on_error=lambda e: self.spawn(asyncio.to_thread(self.job_error, "push", "发推送", e)))
         await asyncio.to_thread(self.keys.rotate)
@@ -1145,7 +1145,7 @@ class Entrance:
 
     def _banner(self, message_id: str) -> dict:
         """秘书的一条消息（主动说的，或一轮的回答「对话/第几轮」），此刻弹出来的通知上写什么：Mac 版 App 弹以前问。标题、一句话和推送的一样，
-        也过 consent.banner。它可能要问本机模型，几秒：删没删放在它后面看，这几秒里删了的也不给。"""
+        也过 kept.banner。它可能要问本机模型，几秒，那时候不拿着数据库连接：删没删放在它后面看，这几秒里删了的也不给。"""
         conv, _, turn = message_id.partition("/")
         with self.pool.connection() as conn:
             if turn:
@@ -1154,7 +1154,8 @@ class Entrance:
             else:
                 h = ledger.head(conn, PROACTIVE, message_id)
                 title, text = (banner_title(h["payload"]["reason"]), h["payload"]["summary"]) if h else (None, None)
-            line = None if text is None else consent.banner(conn, message_id, text)
+        line = None if text is None else kept.banner(self.pool, self.ctx.vision, message_id, text)
+        with self.pool.connection() as conn:
             gone = self._gone(conn, conv, turn=int(turn)) if turn else Pusher.erased(conn, message_id)
             if gone:
                 raise Api(410, "erased", "这一条已经彻底删了（local-helper erase）")
@@ -1530,6 +1531,8 @@ class Entrance:
             checklist.hear(self)
         except ModelUnavailable as e:
             self.model_failed(e)
+        except gateway.Erased:
+            log.info("认清单上的一行的时候有记录被彻底删了：什么都没写，下一趟再认")
         except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
             self.job_error("typed", "认你打的一句", e)
 

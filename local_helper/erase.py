@@ -16,6 +16,8 @@
   · 办的一件事（./do，errand）：按编号删，或者时间窗碰到它的任何一条，都整件删（_errand_all）：提交前的清单、每一格的依据里
     互相抄着填的值和他说的话，删一部分删不干净。由它写出来的决定、更正、留底、检索里的那一篇一起删。它可能还没办完：以后送来的
     每一条都拒收（WHOLE_ERRAND），data/errand/ 里这一次的文件夹提交以后删（errand_folders，drop_errands）。
+  · 检查清单上的一行（读到时把那几个字记进 audit.typed）：它的哪一版落在不限来源的窗里，每一版、看它的每一次、照着它说的那几句一起删（_line_checks）。
+    文件是他的，不动；还写在上面的，下一次读到又记下来，所以不进拒收名单，预演说清还有几行写在上面。
   · 从被删的东西建出来的提醒，后来在别处的对话里改过、问过的那几轮：算“用到了被删的内容”，带 --turns 跟着删；留着的，
     本机写的备注、留底里提到这些提醒的字擦掉（_scrub：写一个擦掉以后的新版本，旧版本清空），他说的话和回答不动。记下、又说了一遍、
     换掉、撤销被删的记住的事的，带着它发出去过的、留着没发的那几轮也是：备注、留底、全文里那一行擦掉。
@@ -86,7 +88,7 @@ from .projections import Ctx, Projector, errand, load_state, save_state
 from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN, GatewayCodesProjector
 from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_LEARN, AUDIT_MEMO,
-                        AUDIT_REMEMBER, CONVERSATION as CHAT_CONVERSATION, CORRECTION, DECISION, FACT, HABIT, INBOX, LEARN,
+                        AUDIT_REMEMBER, AUDIT_TYPED, CHECKLIST, CONVERSATION as CHAT_CONVERSATION, CORRECTION, DECISION, FACT, HABIT, INBOX, LEARN,
                         MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO, memory)
 from .projections import name_scan, summary
 from .secretary import uploads
@@ -106,7 +108,7 @@ NOT_ITEMS = [FRAME, ELEMENTS, UI_EVENT, VIDEO, RUN, LAYOUT]   # 屏幕来源里�
 ITEMS = [MESSAGE, CONV, "screen.document"]                    # 解析出的条目里常见的几种（清标题时认它们到了没有）
 BY_TITLE = (("frame_id", [FRAME], "screenpipe_frame_id"), ("semantic_run_id", [RUN], "id"),      # 晚到时要靠对话的标题认的三张表：
             ("semantic_item_id", ITEMS, "id"))        # 搬运器书签里的名字、搬成哪几种记录、payload 里它在 Screenpipe 那边的编号（clear_titles）
-KEEP_SOURCES = [CHAT_SOURCE, GW_SOURCE, SOURCE]   # 按时间窗删不碰：秘书的对话和问答（--turns、--id）、删除记录本身
+KEEP_SOURCES = [CHAT_SOURCE, GW_SOURCE, SOURCE]   # 按时间窗删不碰：秘书的对话和问答（--turns、--id）、删除记录本身。检查清单上的一行例外（_window）
 SEGMENT_KINDS = ("screen.segment", "screen.description")
 SUMMARY_SPAN = {"screen.hour": ("hour", timedelta(hours=1)), "screen.day": ("day", timedelta(days=1))}
 LINK_NEAR = timedelta(minutes=2)    # 指向被删帧的界面事件，在窗前后这么久以内的都找（事件和帧的时间差不多）
@@ -260,6 +262,7 @@ class Plan:
     memory: dict = field(default_factory=lambda: {"gone": [], "kept": []})   # 记住的事：一版不剩的、还剩你亲手改的版本的
     said: list = field(default_factory=list)              # 删一条记住的事：它是在哪个对话哪一轮（办哪件事时）说的（那句话不跟着删）
     errands: list = field(default_factory=list)           # 办的事：删了哪几件（整件）
+    lines: dict = field(default_factory=lambda: {"erased": 0, "listed": 0})     # 检查清单上的：删了几行，里面几行还写在文件里
     cited: list = field(default_factory=list)             # 办的事：引着被删的记住的事的，不跟着删（_citing）
     scrub: list = field(default_factory=list)             # 留着、只擦掉几个字的记录：（写它的设备，擦掉以后的新版本）
     learned: list = field(default_factory=list)           # 删对话：从这里的改动学来的习惯的编号（不跟着删）
@@ -335,7 +338,8 @@ def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict, se
                 | sel(f"r.kind LIKE 'screen.%%' AND (r.kind = %s OR r.kind <> ALL(%s)) AND {payload}->>'app' = %s",
                       [RUN, NOT_ITEMS, s.app]))
     else:   # MP4 段不按时间删：里面是一帧一帧的，删到的帧换成黑帧（_videos）
-        seqs = sel("r.kind <> %s AND r.source_id <> ALL(%s)", [VIDEO, KEEP_SOURCES])
+        seqs = (sel("r.kind <> %s AND r.source_id <> ALL(%s)", [VIDEO, KEEP_SOURCES])
+                | sel("r.source_id = %s AND r.kind = %s AND r.payload ? 'line'", [CHAT_SOURCE, AUDIT_TYPED]))       # 检查清单上的一行：不在哪个对话里，只有时间认得出它
     if s.runs:   # 这个窗以前删过的记录，窗里的版本又送来了。整段删过的 MP4 段又来了，照样一帧一帧看：这一份里可能多了窗外的帧
         seqs |= sel("r.kind <> %s AND EXISTS (SELECT 1 FROM records e WHERE e.erased_by = ANY(%s) AND e.source_id = r.source_id"
                     " AND e.kind = r.kind AND e.ext_id = r.ext_id)", [VIDEO, s.runs])
@@ -724,6 +728,13 @@ def _check_ids(cur: Cursor, checks: list[str]) -> set:
     return ids | told | {(CHAT_SOURCE, PROACTIVE, m) for m in said} | _pushes(cur, said)
 
 
+def _line_checks(cur: Cursor, lines: list[str]) -> set:
+    """检查清单上的这几行（audit.typed 的编号：checklist/那一行的编号），看它们的每一次：留底里抄着那一行，说的话是照着它说的。"""
+    return _check_ids(cur, [r["ext_id"] for r in cur.execute(
+        "SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND %s || '/' || (payload->>'item_id') = ANY(%s)",
+        (CHAT_SOURCE, AUDIT_CHECK, CHECKLIST, lines))])
+
+
 def _references(cur: Cursor, erased: list[dict]) -> tuple[list[tuple[str, int]], list[str]]:
     """引用过被删内容的（erased：被删的行，带 seq、source_id、kind、t_event）：秘书网关的每一轮、看清单的每一次
     （当前版本的 found；判据见 _hit）。返回（[(对话, 第几轮)], [看清单的 ext_id]）。"""
@@ -999,6 +1010,13 @@ def plan(conn: Connection, s: Scope, store: BlobStore, broken: Container[str] = 
         ids = _memo_derived(cur, memos)
         p.identity = p.identity | ids
         p.rows = _merge(p.rows, _rows(cur, ids))
+    if lines := sorted({r["ext_id"] for r in p.rows if r["kind"] == AUDIT_TYPED}):       # 每一版都抄着那几个字，删一版删不干净
+        ids = _line_checks(cur, lines)
+        p.identity = p.identity | ids
+        p.rows = _merge(p.rows, _rows(cur, ids | {(CHAT_SOURCE, AUDIT_TYPED, x) for x in lines}))
+        listed = cur.execute("SELECT count(*) AS n FROM (SELECT DISTINCT ON (ext_id) payload->>'gone' AS gone FROM records WHERE source_id = %s AND kind = %s"
+                             " AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY ext_id, seq DESC) l WHERE gone = 'false'", (CHAT_SOURCE, AUDIT_TYPED, lines)).fetchone()["n"]
+        p.lines = {"erased": len(lines), "listed": listed}
     if s.seq is None and (s.windowed or s.errand):
         turns, checks = _references(cur, p.rows)
         used = set(turns) | _touched(cur, p.identity)
@@ -1135,6 +1153,7 @@ def report(p: Plan) -> dict:
         "names": p.names,
         "memory": {k: len(v) for k, v in p.memory.items()},
         "errands": len(p.errands),
+        "lines": p.lines,
         "cited": p.cited,
         **({"said": p.said} if p.scope.memory is not None else {}),
         **({"learned": p.learned} if p.scope.conversation is not None else {}),
@@ -2208,6 +2227,9 @@ def text(rep: dict) -> str:
         out.append(f"扫名字的字：{rep['names']} 条（删除时当场删掉，别的记录里没有的行连同列出的名字一起删）")
         if rep["errands"] and "errand" not in sc:
             out.append(f"办的事：碰到 {rep['errands']} 件，整件一起删（清单、依据里互相抄着填的值和你说的话）")
+        if (n := rep["lines"])["erased"]:
+            out.append(f"检查清单上的：{n['erased']} 行，连同看它们的留底、照着它们说的话一起删"
+                       + (f"。其中 {n['listed']} 行还写在 检查清单.md 里：文件不动，最多一分钟又会记下来，要删就先从文件里去掉" if n["listed"] else ""))
         m = rep["memory"]
         if m["gone"] or m["kept"]:
             out.append(f"记住的事：{m['gone']} 条跟着删掉；{m['kept']} 条只删从这里来的版本，你亲手改过的那一版留着"
