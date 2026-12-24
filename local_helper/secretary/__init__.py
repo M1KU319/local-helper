@@ -48,6 +48,7 @@ CONSENT = "chat.consent"
 AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT, AUDIT_MEMO, AUDIT_REMEMBER = (
     "audit.asked", "audit.inferred", "audit.followup", "audit.check", "audit.beat", "audit.memo", "audit.remember")
 AUDIT_CORRECT, AUDIT_LEARN, AUDIT_WEEKLY = "audit.correct", "audit.learn", "audit.weekly"
+AUDIT_TYPED = "audit.typed"          # 他在 App、命令行里打的一句说没说别往外说（consent.Typed）：只有编号和答案
 VOICE_MEMO = "voice.memo"            # 口述备忘（手机传来的）：转成文字以后筛提醒（memos.py）
 SERVER = "dev_secretary"             # 入口自己写的记录记在它名下（sql/009 建）
 GATEWAY = "dev_gateway"              # 秘书网关写 gateway.turn 用的设备（gateway.DEVICE，sql/008 建）

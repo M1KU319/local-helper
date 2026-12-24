@@ -25,7 +25,7 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
 from local_helper.secretary.heartbeat import TEMPLATE
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
@@ -531,13 +531,89 @@ def head_of(env, word: str) -> dict:
     return r
 
 
-def test_a_reminder_made_on_the_command_line(lh, env):                   # noqa: F811
-    """命令行建的提醒不出自哪一轮，没有别的来处：照常发。装着的那一版建的，没写出处：不发。"""
+def typed_heard(env, kind: str, id: str) -> bool | None:
+    """他打的那一句认出了什么；没认过是 None。"""
+    return env.scalar("SELECT payload->'stay' FROM records WHERE kind = %s AND ext_id = %s ORDER BY seq DESC LIMIT 1", AUDIT_TYPED, f"{kind}/{id}")
+
+
+@pytest.mark.parametrize("more, held", [("", False), ("，别告诉别人", True), ("，这事只有天知地知", True)], ids=["没说", "词认得出", "模型才认得出"])
+def test_a_reminder_made_on_the_command_line(lh, env, more, held):       # noqa: F811
+    """命令行建的提醒，字是他打的：没说别往外说的，本机模型认过就照常发，认以前不发；说了的不发。装着的那一版建的，没写出处：不发。"""
     c = lh.client()
-    p = cli.remind(env.pool, lh.settings, "周二去上吉他课", within="1d")
-    goes_out(asked(lh, env, c, "吉他课"), REMINDER, "周二去上吉他课")
+    lh.local.answers[HUSH], lh.local.down = says("天知地知"), True
+    p = cli.remind(env.pool, lh.settings, f"周二去上吉他课{more}", within="1d")
+    assert typed_heard(env, REMINDER, p["reminder_id"]) is (True if "别告诉" in more else None)
+    with env.pool.connection() as conn:
+        assert consent.held(conn, {1: consent.unpack(p["seen"])}) == {1}
+    lh.local.down = False
+    lh.app.hear_typed()
+    assert typed_heard(env, REMINDER, p["reminder_id"]) is held
+    got = asked(lh, env, c, "吉他课")
+    kept_back(got, REMINDER, "吉他课") if held else goes_out(got, REMINDER, "周二去上吉他课")
     lh.app.write([ledger.record(REMINDER, p["reminder_id"], {k: v for k, v in p.items() if k != "seen"}, ledger.now_ms())], since=None)
     kept_back(asked(lh, env, c, "吉他课"), REMINDER, "吉他课")
+
+
+REASONS = [("我要去青栎公司上班了", False), ("我要去青栎公司上班了，这事别告诉别人", True), ("我要去青栎公司上班了，这事只有天知地知", True)]
+
+
+@pytest.mark.parametrize("reason, held", REASONS, ids=["没说", "词认得出", "模型才认得出"])
+def test_the_reason_he_typed_in_the_app(lh, env, reason, held):          # noqa: F811
+    """App 里取消一条跟进，写了原因。“以后都这样吗”那一问引着原因：里面说了别往外说的，那一问不发，横幅上也不写。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.local.answers[HUSH] = says("天知地知")
+    lh.local.answers[INFERRED] = {"followups": [{"what": "大提琴修好了没有", "when": "明天上午"}]}
+    chat(lh, c, uid(), "大提琴送去修了", cloud=["好的。"])
+    r = lh.wait(lambda: next((r for r in reminders(env) if "大提琴" in r["text"]), None))
+    lh.local.answers[INFERRED], lh.local.answers[LEARN] = {"followups": []}, {"habit": "乐器的事不用跟进"}
+    c.call("PATCH", f"/v1/reminders/{r['reminder_id']}", {"status": "cancelled", "reason": reason})
+    lh.app.hear_typed()
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+    [m] = proactive(env, "learn")
+    assert "上班了" in m["text"] and [x[0] for x in m["seen"]["typed"]] == [CORRECTION] and typed_heard(env, *m["seen"]["typed"][0]) is held
+    p = asked(lh, env, c, "大提琴")
+    kept_back(p, PROACTIVE, "上班了") if held else goes_out(p, PROACTIVE, "上班了")
+    assert pushed(lh, c) == [consent.QUIET if held else "以后都这样吗：乐器的事不用跟进"]
+
+
+@pytest.mark.parametrize("how", ["取消的原因", "名字那一问", "命令行"])
+@pytest.mark.parametrize("said, now", [("健康的事以后都别发给云端", True), ("可以发给云端", True), ("这事只有天知地知", False), ("那天有别的事", None)], ids=["别发", "能发", "模型才认得出", "没说"])
+def test_what_he_types_elsewhere_stops_the_grants(lh, env, how, said, now):          # noqa: F811
+    """他在别处打的一句：词认得出的，收到就停（now），不等本机模型；认不出的，模型认出来停。以后点开的不再停。平常的一句不停。"""
+    from test_secretary_names import unsure
+    c = lh.client()
+    lh.local.answers[HUSH] = says("天知地知")
+    if how == "取消的原因":
+        remind(lh, ("去邮局", "明天早上8点"))
+        chat(lh, c, uid(), "明天早上8点提醒我去邮局", cloud=["好。"])
+        remind(lh)
+        rid = head_of(env, "邮局")["reminder_id"]
+    elif how == "名字那一问":
+        unsure(lh, env, "灰雁", "项目")
+        chat(lh, c, uid(), "灰雁怎么样了", cloud=["好。"])
+        lid = lh.wait(lambda: [x for x in learns(env) if x["word"] == "灰雁"])[0]["learn_id"]
+    for k in sensitive.TOPICS:
+        c.set_consent(k, True)
+    lh.local.down = True
+    if how == "取消的原因":
+        c.call("PATCH", f"/v1/reminders/{rid}", {"status": "cancelled", "reason": said})
+    elif how == "名字那一问":
+        c.learn(lid, answer="edit", line=said)
+        assert [LEARN_KIND, lid] in learns(env)[0]["seen"]["typed"]
+    else:
+        cli.remind(env.pool, lh.settings, said, within="1d")
+    assert set(grants(lh).values()) == {None if now else True}
+    if now:
+        assert {x["why"] for x in c.consent()} == {"你打的一句话里说到发不发云端，所以开着的都先停了"}
+        c.set_consent("money", True)
+    lh.local.down = False
+    lh.app.hear_typed()
+    assert grants(lh)["money"] is (None if now is False else True) and grants(lh)["health"] is (None if now is not None else True)
+    n = env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_TYPED)
+    lh.app.hear_typed()
+    assert n == env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_TYPED) == 1
 
 
 def test_a_reminder_goes_by_the_turns_that_made_it(lh, env):             # noqa: F811
