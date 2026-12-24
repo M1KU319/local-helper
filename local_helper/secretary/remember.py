@@ -3,7 +3,8 @@
 
 一轮里怎么走（和明说的提醒 asked.py 一样挂在网关的两个钩子上，入口 server.py 收到消息时建一个 Hear）：
   · 网关第一步“定查什么”顺带判断 remember（这句话是不是说了一件以后一直用得上的事，或者要你以后都照某种做法办）。
-    是，或话里有“记住”“以后都”这类字（WORDS，漏判时兜一下）：另起一个线程，让本地模型摘出要记的几件（EXTRACT）。
+    是，或话里有“记住”“以后都”这类字（WORDS，漏判时兜一下），或话里说到了记着的一件事、接着上一轮说着的那件说（「挪到 C4 了」，because 记
+    mention）：另起一个线程，让本地模型摘出要记的几件（EXTRACT）。
     只给它看你这一轮说的话：查到的资料、云端的回答、前几轮都不给；``` 包起来的、> 开头的行（贴进来、引用的）也拿掉。
   · 他说记着的一条不对、又说了对的是什么（「不对，是对虾过敏」）：同一轮认改动的（correct.Fix）认出来、不撤，这一步等它认完，也去摘（because 记
     correct）。摘出来的换掉那一条；新的一句丢了那个人的，照他这句话、照旧的那一句补上（whose）。没摘出来的那一条不动，备注里请云端问他。
@@ -40,7 +41,7 @@ from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text, plain
 from ..vision import BadAnswer, schema
 from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, REMINDER, SOURCE, again, consent, corrections, decisions, ledger, memory, phrase, rules, when
-from .plain import JOT, WHO, Part, alone, between, disown, joined, lent, mentions, parts, there, timed, to_note, to_remind, unsaid, wonders
+from .plain import JOT, WHO, Part, alone, between, codes, disown, happened, joined, lent, mentions, parts, tells, there, timed, to_note, to_remind, unsaid, wonders
 from .when import day_time
 
 PROMPT_VERSION = "remember-7"       # remember-7：已经记着的又说一遍也列出来；开 low 思考
@@ -263,7 +264,8 @@ def lately(conn, conversation: str, turn: int, skip: list[int]) -> tuple[list[di
 
 
 # 一句话里，说的是谁（什么）后面接着的字：「佟芷兮|对花生过敏」「妈妈|叫王芳」「车|停在 B2」。没有打头的那一截，说的是他自己
-_VERB = re.compile("对|叫|姓|是|住|在|有|没|不|爱|喜欢|讨厌|吃|喝|用|开|停|放|搬|转|换|得|患|属")
+_VERB = re.compile("对|叫|姓|是|住|在|有|没|不|爱|喜欢|讨厌|吃|喝|用|开|停|放|搬|挪(?!威)|移(?![动民植])|转|换|得|患|属")
+_PLACED = set("停放搬挪移")                                    # 说的都是在哪儿：「挪到 C4」和「车停在 B2」是同一个说法
 _PREDICATE = re.compile(f"{_VERB.pattern}|(?:的)?(?:生日|电话|手机|今年)")
 _THEY = re.compile("(?:他|她|它)们?|那个?人|对方|(?:he|she|they|it)(?![a-z])", re.I)
 _WORK = ("公司", "单位", "学校", "办公室")
@@ -325,7 +327,7 @@ def about(it: dict, e: dict, text: str) -> bool:
     words = [{w.lower() for w in re.findall("[A-Za-z]{4,}", x["line"])} for x in (it, e)]
     if mentions(it["line"], e["line"]) or words[0] & words[1] or whom and whom == who:
         return True
-    if whom and not _THEY.fullmatch(whom) or m is None or m[0][0] not in phrase.norm(e["line"]):
+    if whom and not _THEY.fullmatch(whom) or m is None or m[0][0] not in phrase.norm(e["line"]) and not (m[0][0] in _PLACED and _PLACED & set(phrase.norm(e["line"]))):
         return False
     new = whose(it, e, text)
     return not who or new is None or new["line"] != it["line"]
@@ -340,7 +342,10 @@ class Hear:
         self.message_id, self.abort, self.fix, self.screen = message_id, abort, fix, screen
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
-        self.because: str | None = None              # 为什么摘：plan、words、correct（他说记着的一条不对，又说了对的）、errand（办事时说的，每一句都摘）
+        self.because: str | None = None              # 为什么摘：plan、words、correct（他说记着的一条不对，又说了对的）、mention（说到了记着的一件事，或者
+                                                     # 接着上一轮说着的那件说）、errand（办事时说的，每一句都摘）
+        self.near: list[str] = []                    # 他这句话说到的、上一轮正说着的是哪几条（_touched，编号）
+        self.talk: list[str] = []                    # 其中上一轮正说着的
         self.left: list[dict] = []                   # 他说不对、没撤的几条（correct.Fix.left）：摘出来的换掉它，没换掉的写进备注
         self.made: list[dict] = []                   # 新记下的几条
         self.asks: list[str] = []                    # 他明说「记一下」、没记的几处（_jotted），写进备注
@@ -349,14 +354,13 @@ class Hear:
         self.shown: tuple[list[dict], list[dict], int] = ([], [], 0)     # 摘的时候给模型看过哪几条、里面不能发的是哪几条、照总账的哪一处（_run）
 
     def planned(self, plan: dict) -> None:
-        """网关的钩子：定查什么判断要记，或话里有“记住”这类字，就另起一个线程摘。同一轮在认改动的也起：等它认完，他说记着的一条不对、又说了
-        对的是什么，也摘（correct）。"""
+        """网关的钩子：另起一个线程，该摘的就摘。定查什么判断要记，或话里有“记住”这类字的，摘；都没有的，等同一轮认改动的认完再看：他说记着的一条
+        不对、又说了对的是什么（correct），或者说到了记着的一件事（mention），也摘。"""
         if not own_words(self.text):
             return
         self.because = "plan" if plan["remember"] else "words" if WORDS.search(own_words(self.text)) else None
-        if self.because or self.fix is not None and self.fix.thread is not None:
-            self.thread = threading.Thread(target=self.run, name=f"remember {self.conv}/{self.turn}", daemon=True)
-            self.thread.start()
+        self.thread = threading.Thread(target=self.run, name=f"remember {self.conv}/{self.turn}", daemon=True)
+        self.thread.start()
 
     def note(self) -> str | None:
         """网关的钩子：发给云端之前等摘完，返回本机备注。"""
@@ -370,6 +374,9 @@ class Hear:
         try:
             if self.because is None and self._corrects():
                 self.because = "correct"
+            self.near, self.talk = self._touched()
+            if self.because is None and self.near:
+                self.because = "mention"
             if self.because is None:                 # 没有要摘的，只有要问他的
                 self.lines = [x["line"] for x in self.left]
                 return
@@ -394,6 +401,18 @@ class Hear:
             return False
         with self.app.pool.connection() as conn:
             return bool(self._again(conn))
+
+    def _touched(self) -> tuple[list[str], list[str]]:
+        """他这句话说到了记着的哪几件事（在用的「关于你」，有一样的实词、一样的「B2」这样的号，或者说到了那个人、那样东西；上一轮正说着的那几条，remember.lately），和其中上一轮正说着的。
+        只是在问的，没有。"""
+        text = own_words(self.text)
+        if self.fix is None or not tells(text):
+            return [], []
+        with self.app.pool.connection() as conn:
+            talk = [e["id"] for es in lately(conn, self.conv, self.turn, self.fix.before) for e in es if e["kind"] == FACT]
+            facts = memory.active(conn, (FACT,))
+        said, who = phrase.norm(text), {e["id"]: re.sub("^我的?", "", subject(e["line"], e["values"])) for e in facts}
+        return [e["id"] for e in facts if e["id"] in talk or mentions(text, e["line"]) or codes(text) & codes(e["line"]) or who[e["id"]] and who[e["id"]] in said], talk
 
     def _again(self, conn) -> list[int]:
         """他把原话又发了一遍（correct.Fix.before），前面没答完的那几轮里，因为他说记着的一条不对才摘的那几轮。"""
@@ -427,8 +446,8 @@ class Hear:
             since = erase.ledger_top(conn)
             entries = memory.active(conn)
             known, held = consent.offer(conn, entries, own_words(self.text), since, self.conv and (self.conv, self.turn))
-            ids = {i for x in self.left for i in x["ids"]} - {e["id"] for e in known}
-            known, held = known + (rest := [e for e in entries if e["id"] in ids]), held + rest         # 他说不对的那几条，不能发的也给它看
+            ids = {*(i for x in self.left for i in x["ids"]), *self.near} - {e["id"] for e in known}
+            known, held = known + (rest := [e for e in entries if e["id"] in ids]), held + rest         # 他说不对的、正说着的那几条，不能发的也给它看
         by_id, self.shown = memory.offered(known), (known, held, since)
         failed, items = None, []
         try:
@@ -632,7 +651,9 @@ class Hear:
         · 没答完又发了一遍，前面那一轮已经换上的一条（again）：就是它，不再记一条。
         · 他说不对的那一条（left）：模型没说换掉哪一条、说的就是它的，算换掉它；说换掉的是别的一条的，不知道哪个对，不记，留着问他；
           照原样又摘出来的也不记。说的是另一件事、又没说是谁的（「不对。住在利兹」，记着的是佟芷兮过敏）：不当成他自己的，不记，问他。
-        · 换掉一条、丢了旧句里那个人的，补上；看不出是谁的不记，问他（whose）。"""
+        · 换掉一条、丢了旧句里那个人的，补上；看不出是谁的不记，问他（whose）。
+        · 接着上一轮说着的那条说、没说是谁是什么的（「挪到 C4 了」「对虾也过敏」），模型又没说换不换掉那一条：不当成他自己的，不记，问他。
+        · 只因为说到了记着的一件事才摘的（mention），说的又不像是现在就这样了（「要是下雨就把车挪到 C4」）：旧的不动，新的不记，问他。"""
         out, gone, text = [], self.fix.gone if self.fix is not None else [], own_words(self.text)
         wrong = [now[i] for x in self.left if x["more"] for i in x["ids"] if i in now and now[i]["status"] == "active"]
         turns = self._again(conn)
@@ -654,7 +675,17 @@ class Hear:
                 self._lent(it["line"])
                 self.lines.append(f"- 他还说了「{it['line']}」，没说清是谁的，没记。请问他。")
                 continue
+            on = [now[i] for i in self.talk if i in now and now[i]["status"] == "active"] if to is None else []
+            if on := [e for e in on if about(it, e, text) and whose(it, e, text) != it]:
+                self.kept_in |= consent.recalled(on, since) | self._lent(it["line"])
+                self.lines.append(f"- 他说的「{it['line']}」没说清是谁的、是不是换掉记着的{'、'.join('「' + e['line'] + '」' for e in on)}，没记。请问他。")
+                continue
             old = now.get(to)
+            if self.because == "mention" and (not_yet := [e for e in ([old] if to else map(now.get, self.near)) if e is not None and e["status"] == "active" and (to or about(it, e, text))
+                                                          and not memory.alike(e["line"], it["line"]) and not happened(text, it["line"], e["line"])]):
+                self.kept_in |= consent.recalled(not_yet, since) | self._lent(it["line"])
+                self.lines.append(f"- 他说的「{it['line']}」不知道是不是现在就这样了，记着的{'、'.join('「' + e['line'] + '」' for e in not_yet)}没动，也没另记。请问他。")
+                continue
             if old is not None and old["status"] == "active" and (it := whose(first := it, old, text)) is None:
                 if old not in wrong:
                     rec["same"].append(old["id"])

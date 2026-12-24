@@ -720,3 +720,79 @@ def test_a_reminder_that_could_not_be_read_is_not_kept_as_a_habit(lh, env):  # n
     lh.local.answers[ASKED] = httpx.Response(500, text="broken")
     note = turn(lh, uid(), 1, "每天晚上十点提醒我吃降压药，以后邮件都用英文回", remember=True, heard=[habit("每天晚上十点提醒吃降压药"), habit("邮件都用英文回")], remind=None)
     assert active(heads(env)) == ["邮件都用英文回"] and "没建成提醒，也没记成习惯" in note
+
+
+# ───────────── 接着记着的一件事说 ─────────────
+
+def goes_on(lh, c, conv: str, text: str, items: list[dict]) -> int:  # noqa: F811
+    """说一句（定查什么没判断有要记的），摘的那一步要是跑了，给 items。返回它跑了几次。"""
+    lh.local.remember, lh.local.answers[REMEMBER], n = False, {"items": items}, len(lh.local.asked(REMEMBER))
+    ask(lh, c, text, conv)
+    return len(lh.local.asked(REMEMBER)) - n
+
+
+@pytest.mark.parametrize("item_,line", [(fact("车停在 C4", "其他", replaces="f1"), "车停在 C4"), (fact("挪到 C4", "其他", replaces="f1"), "车挪到 C4"), (fact("挪到 C4", "其他"), None), (None, None)],
+                         ids=["摘对了", "丢了是什么", "丢了是什么，没说换掉哪一条", "漏了"])
+def test_he_goes_on_about_something_recorded(lh, env, item_, line):  # noqa: F811
+    """记着「车停在 B2」，他接着说「挪到 C4 了」：定查什么没判断要记，也摘一次；换掉了的换掉。没说清换不换哪一条的问他，摘不出来的什么都不写。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我的车停在 B2", [fact("车停在 B2", "其他")])
+    assert goes_on(lh, c, conv, "挪到 C4 了", [item_] if item_ else []) == 1
+    h, note = heads(env), noted(env, conv)
+    if line:
+        assert (active(h), h["f1"]["status"], h["f1"]["replaced_by"]) == ([line], "replaced", "f2")
+        assert {(conv, 1), (conv, 2)} <= consent.told_in(h["f2"])                                      # 换掉的那条的出处也接过来
+    else:
+        assert active(h) == ["车停在 B2"]
+        assert note == ("- 他说的「挪到 C4」没说清是谁的、是不是换掉记着的「车停在 B2」，没记。请问他。" if item_ else "")
+    assert explain(c, conv, 2)["记住"][0] == "看了有没有要记住的事：话里说到了记着的一件事，或者接着上一轮说着的那件说"
+
+
+def test_when_what_he_says_touches_something_recorded(lh, env):  # noqa: F811
+    """上一轮说着的，隔了几轮又说到的，都多摘一次；和记着的不相干的、只是在问的，不摘。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我的车停在 B2", [fact("车停在 B2", "其他")])
+    for text, times in (("今天天气不错", 1), ("今天天气不错", 0), ("车又开走了", 1), ("明天会下雨", 0), ("车停哪了？", 0), ("我的车停在哪", 0), ("停车票多少钱", 0), ("把停在 B2 的开走了", 1)):
+        assert goes_on(lh, c, conv, text, []) == times, text                                         # 「今天天气不错」头一次是接着上一轮说的
+    assert active(heads(env)) == ["车停在 B2"]
+
+
+def test_not_so_yet(lh, env):  # noqa: F811
+    """还没挪、打算挪、有条件的、以前的，模型都摘成了「车停在 C4」：说没说换掉哪一条，记着的都不动，也不另记，问他。说的是别的事的「别、不」不碍事。"""
+    c, wrong = lh.client(), []
+    conv, _ = say(lh, c, "我的车停在 B2", [fact("车停在 B2", "其他")])
+    for replaces in ("f1", None):
+        for text in ("要是下雨，就把车挪到 C4", "车打算挪到 C4", "车还没挪到 C4", "车明天挪到 C4", "车别挪到 C4", "车不挪到 C4", "车以前停在 C4", "车可能要挪到 C4", "我想把车挪到 C4，那边近"):
+            goes_on(lh, c, conv, text, [fact("车停在 C4", "其他", replaces=replaces)])
+            if active(heads(env)) != ["车停在 B2"] or "- 他说的「车停在 C4」不知道是不是现在就这样了，记着的「车停在 B2」没动，也没另记。请问他。" not in noted(env, conv):
+                wrong.append((text, replaces, active(heads(env)), noted(env, conv)))
+    assert not wrong, "\n".join(map(str, wrong))
+    goes_on(lh, c, conv, "车还停在 B2，没挪", [fact("车停在 B2", "其他", same="f1")])
+    assert active(heads(env)) == ["车停在 B2"] and "以前就记着（关于你）：车停在 B2" in noted(env, conv)
+    goes_on(lh, c, conv, "不停 B2 了，别人的车停那儿，我的车挪到 C4 了，你别忘了", [fact("车停在 C4", "其他", replaces="f1")])
+    assert active(heads(env)) == ["车停在 C4"]
+
+
+def test_going_on_about_someone(lh, env):  # noqa: F811
+    """上一轮的回答里说着佟芷兮过敏，他说「对虾也过敏」：不当成他自己的，问他。说「我对牛奶也过敏」的，是他自己；说了佟芷兮的，照记。两样东西都在说的，都写出来问。"""
+    c = lh.client()
+    say(lh, c, "佟芷兮对花生过敏", [fact("佟芷兮对花生过敏", "健康", ("佟芷兮", "人物"))])
+    want = ["佟芷兮对花生过敏"]
+    for text, line, kept in (("对虾也过敏", "对虾也过敏", None), ("我对牛奶也过敏", "对牛奶也过敏", "对牛奶也过敏"), ("佟芷兮对虾也过敏", "佟芷兮对虾也过敏", "佟芷兮对虾也过敏"), ("我现在住 5B", "住 5B", "住 5B")):
+        conv, lh.local.answers[REMEMBER] = uid(), {"items": []}
+        ask(lh, c, "佟芷兮来吃饭，买什么菜", conv, "佟芷兮对花生过敏，别买花生酱。")
+        assert goes_on(lh, c, conv, text, [fact(line, "健康")]) == 1
+        want += [kept] if kept else []
+        assert active(heads(env)) == want and (kept is not None or "「对虾也过敏」没说清是谁的、是不是换掉记着的「佟芷兮对花生过敏」，没记" in noted(env, conv)), text
+    conv, _ = say(lh, c, "车停在 B2，自行车放在 A1", [fact("车停在 B2", "其他"), fact("自行车放在 A1", "其他")])
+    goes_on(lh, c, conv, "挪到 C4 了", [fact("挪到 C4", "其他")])
+    assert "「挪到 C4」没说清是谁的、是不是换掉记着的「车停在 B2」、「自行车放在 A1」，没记" in noted(env, conv) and len(active(heads(env))) == len(want) + 2
+
+
+def test_a_mention_nobody_could_read_changes_nothing(lh, env):  # noqa: F811
+    """说到了记着的一件事，摘的那一步出错了：什么都没改，说没能检查。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我的车停在 B2", [fact("车停在 B2", "其他")])
+    lh.local.remember, lh.local.answers[REMEMBER] = False, httpx.Response(500, text="broken")
+    ask(lh, c, "车挪到 C4 了", conv)
+    assert active(heads(env)) == ["车停在 B2"] and noted(env, conv) == NOT_CHECKED

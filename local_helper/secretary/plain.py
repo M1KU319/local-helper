@@ -46,6 +46,11 @@ def mentions(text: str, line: str) -> bool:
     return bool(pairs(said) & pairs(mine)) or len("".join(mine)) in (2, 3) and set("".join(mine)) <= set("".join(said))
 
 
+def codes(x: str) -> set[str]:
+    """一句里带数字的几串（「B2」「5B」「2580」），单个的数不算。"""
+    return {w for w in re.findall("[a-z0-9]{2,}", phrase.flat(x).lower()) if re.search("[0-9]", w)}
+
+
 def _bits(x: str) -> set[str]:
     """一句里的两个字两个字、英文词、一串一串的数。"""
     return pairs(core(x)) | set(re.findall(r"\d{2,}", phrase.flat(x)))
@@ -884,7 +889,7 @@ def disown(text: str, line: str, others: list[str], base: date, elsewhere: list[
         elif more or said and named and not _THIS.search(y):                          # 「过敏那条，」「嗯，谢谢」不是别的；「不对，对花生过敏」是
             more_.append((c, x + "?" * c.asks))
     if not said and not dropped:
-        return ("fix" if _INSTEAD.search(t) and not any(c.asks or re.search("[吗么]$|谁|什么|哪|怎么|是不是|有没有", c.text) for c in cs) else "ask"), t
+        return ("fix" if _INSTEAD.search(t) and not _LOOSE.search(t) and not any(c.asks or re.search("[吗么]$|谁|什么|哪|怎么|是不是|有没有", c.text) for c in cs) else "ask"), t
     # 只说记着的不是这样的、不要它的缘由，不是别的；隔了句号问的另一件事也不是（「那条删掉吧。今天天气怎么样？」）
     rest_ = [x for c, x in more_ if not _denies(x, line, dropped) and not (dropped and _IDLE.fullmatch(re.sub(r"\s+", "", _without(x, phrase.commons(x, line)))))
              and not (c.asks and c.n not in at and not _INSTEAD.search(x) and not phrase.commons(x, line))]
@@ -1071,3 +1076,22 @@ def to_remind(line: str, base: date) -> bool:
     t = phrase.norm(line)
     bare = _blank(t, base)
     return "提醒" in t and bare != t and not _HOW_TO.search(t) and not _BETWEEN.search(bare)
+
+
+# ───────────── 接着记着的一件事说（remember.py）─────────────
+
+def tells(text: str) -> bool:
+    """他这句话里有没有哪一小句不是在问（「佟芷兮来吃饭，买什么菜」有，「车停哪了」没有）。"""
+    return any(m[1].strip() and m[2] not in ("?", "？") and not _IS_ASKED.search(m[1].strip())
+               for m in re.finditer("([^，。；！？,;!?\n]+)([，。；！？,;!?\n]?)", text))
+
+
+_NOT_YET = re.compile(f"{_UNSETTLED}|{_SHOULD.pattern}|没|别(?![人的处])|不|想|要|会(?!议)|明[天早晚]|后天|下周|待会|等会|以前|从前|原来|本来|之前|曾经")
+
+
+def happened(text: str, new: str, old: str) -> bool:
+    """他（text）说的新的样子（new，和记着的 old 不一样的那几个字）现在已经这样了：说它的那一小句里没有「打算、没、别、明天、以前」这样的字（new 里自己带着的不算：
+    「对花生不过敏」），整句话里没有「要是」。"""
+    t, now = phrase.norm(text), phrase.norm(new)
+    more = {c for c in now if c.isalnum()} - set(phrase.norm(old))
+    return not re.search(_MIGHT, t) and not any(m[0] not in now for c in re.split(r"[,.;!?\n]", t) if not more or more & set(c) for m in _NOT_YET.finditer(c))
