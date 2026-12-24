@@ -17,7 +17,7 @@ from test_secretary_memory import explain, fact, found, habit, heads, say
 from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
-from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, ledger,
+from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, heartbeat, ledger,
                                     memory, memos, remember, rules, when)
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer
@@ -1056,6 +1056,27 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
     assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
     lead = {"kind": "lead", "at": None, "start": None, "end": None}
+
+
+@pytest.mark.parametrize("line, start, end, want", [
+    ("只在晚上十点到凌晨两点找我", 22, 2, "晚上"), ("晚上十点到早上六点可以找我", 22, 6, "晚上"), ("主动找我只在九点到二十一点", 9, 21, "白天"),
+    ("晚上 10 点到早上 8 点别找我", 8, 22, "白天"), ("早上八点以前、晚上十点以后别给我发消息", 8, 22, "白天"),
+    ("晚上 8 点到 12 点找我", 20, 24, "晚上"),
+    # 和他说的正好相反、不是他说的钟点：不认，这条只进提示词
+    ("晚上 10 点到早上 8 点别找我", 22, 8, None), ("只在晚上十点到凌晨两点找我", 2, 22, None), ("晚上十点以后、早上八点以前别给我发消息", 22, 8, None),
+    ("只在九点到二十一点找我", 9, 22, None), ("只在九点到二十一点找我", 9, 9, None),
+])
+def test_hours_may_cross_midnight_but_never_flip(line, start, end, want):
+    got = rules.check({"kind": "hours", "at": None, "start": start, "end": end, "n": None}, line)
+    assert got == (want and {"kind": "hours", "start": start, "end": end})
+    if want:
+        assert [rules.within((start, end), h) for h in (23, 12)] == [want == "晚上", want == "白天"]
+
+
+def test_hours_across_midnight_let_the_heartbeat_through():
+    day = datetime(2027, 3, 3, 0, 30).astimezone()
+    assert [heartbeat.in_window((22, 2), day.replace(hour=h)) for h in (0, 1, 2, 12, 21, 22, 23)] == [True, True, False, False, False, True, True]
+    assert rules.describe({"kind": "hours", "start": 22, "end": 2}) == "以后只在 22 点到第二天 2 点主动找你"
     assert rules.check({**lead, "n": 24}, "有截止的事提前一天提醒我") == {"kind": "lead", "n": 24}
     assert rules.check({**lead, "n": 2}, "截止前两小时提醒我") == {"kind": "lead", "n": 2}
     assert rules.check({**lead, "n": 48}, "截止前两小时提醒我") is None

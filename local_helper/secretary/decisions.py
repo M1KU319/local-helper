@@ -52,7 +52,8 @@ from psycopg import Connection
 from .. import sensitive
 from ..projections import errand as work
 from . import AUDIT_CHECK, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
-    VOICE_MEMO, corrections, ledger, when
+    VOICE_MEMO, corrections, ledger, phrase, when
+from .rules import window_text
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
@@ -277,7 +278,7 @@ def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None
     at = f"{due:%H:%M}" if due.date() == now.date() else f"{due.month} 月 {due.day} 日 {due:%H:%M}"
     rule = f"你的习惯「{habit['line']}」" if habit else None
     if kind == "window":
-        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {limit[0]}–{limit[1]} 点说”的默认规矩")
+        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {window_text(limit)}说”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "hours": list(limit)}
     else:
         chose = "留到下一个允许的时段再说"

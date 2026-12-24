@@ -127,7 +127,7 @@ def limits(app) -> Limits:
 
 
 def in_window(window: tuple[int, int], now: datetime) -> bool:
-    return window[0] <= now.hour < window[1]
+    return rules.within(window, now.hour)
 
 
 def day_start(now: datetime) -> datetime:
