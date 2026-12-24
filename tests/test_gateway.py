@@ -237,7 +237,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
+    assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
                                  "write", "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
@@ -245,7 +245,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
     assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": []}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
-    assert t["prompts"] == {"plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
+    assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
     assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20}, "also": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},

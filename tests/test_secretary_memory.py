@@ -480,12 +480,12 @@ def test_page_edit_is_the_same_as_editing_the_file(lh, env):
     (d,) = c.decisions(memory_id="f1")["decisions"]              # “为什么”：记下它的那一处，后来怎么改的
     assert (d["point"], d["chose"], d["basis"]) == ("remember", "记下了（关于你）：妈妈叫王芳", "said")
     assert [k["line"] for k in d["corrections"]] == ["你改了：在 App 里把「妈妈叫王芳」改成「妈妈叫赵敏」"]
-    c.rewrite("f1", "妈妈叫赵敏，住在曼城")
     n = versions(env, "f1")
+    c.rewrite("f1", "妈妈叫赵敏，住在曼城")
     c.rewrite("f1", "妈妈叫赵敏，住在曼城")
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.correction'") == 2
     lh.wait(lambda: heads(env)["f1"]["values"])
-    assert versions(env, "f1") == n + 1                          # 只多了补名字的那一版
+    assert versions(env, "f1") == n + 3                          # 改的、看过有没有别往外说的、补名字的；一样的字没多写
 
 
 def test_page_drop_and_put_back(lh, env):
