@@ -306,7 +306,7 @@ LEARN_LEAD = [
 ]
 def rem(text: str, due: str, origin: str = "asked", repeat: tuple[str, str] | None = None) -> dict:
     """编的一条提醒。repeat：（重复的说法，几点）。"""
-    return {"text": text, "due_ms": round(datetime.strptime(due, "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo).timestamp() * 1000),
+    return {"reminder_id": text, "text": text, "due_ms": round(datetime.strptime(due, "%Y-%m-%d %H:%M").replace(tzinfo=NOW.tzinfo).timestamp() * 1000),
             "tz": NOW.tzinfo.key, "origin": origin, "status": "active", "fired_ms": None, "repeat": repeat and when.repeating(*repeat, None, NOW).repeat}
 
 
@@ -417,11 +417,11 @@ REPEATS = [
 HERE = [rem("给房东打电话", "2026-12-10 15:00"), rem("取快递", "2026-12-10 18:00"), rem("买鸡蛋", "2026-12-12 10:00")]
 ELSE = [rem("报告老板看过了没有", "2026-12-11 09:00", "inferred"), rem("体检", "2026-12-14 08:30"), rem("交电费", "2026-12-15 09:00"),
         rem("寄快递给表弟", "2026-12-16 11:00"), rem("给妈妈订生日蛋糕", "2026-12-18 10:00")]
-# （他说的，[(哪一条的内容, 怎么改, 改成什么)]，是不是这个对话里一条都没有）。哪一条是 None：该问他是哪一条
+# （他说的，[(哪一条的内容, 怎么改, 改成什么)]，是不是这个对话里一条都没有）。哪一条是 None：该问他
 GATES = [
     ("给房东打电话那条，下午四点再说", [("给房东打电话", "retime", "2026-12-10 16:00")], False),
     ("买鸡蛋的时候顺便带瓶酱油，写进去", [("买鸡蛋", "reword", ".*鸡蛋.*酱油.*")], False),
-    ("取快递那条，记得带上取件码", [("取快递", "reword", ".*快递.*取件码.*")], False),
+    ("取快递那条，记得带上取件码", [(None, "reword", None)], False),      # 没有说改的字：问他要不要写进去
     ("取快递还是明天中午叫我吧", [("取快递", "retime", "2026-12-10 12:00")], False),
     ("房东那边我不打了", [("给房东打电话", "cancel", None)], False),
     ("鸡蛋周日再买", [("买鸡蛋", "retime", "2026-12-13 10:00")], False),
@@ -822,8 +822,10 @@ def applied(ch: dict, text: str, shown: dict, found: list[dict]) -> tuple | None
         return None
     if t["kind"] != REMINDER:
         return (None if correct.doubt(text, ch, shown, found, NOW) else ch["target"]), "undo", None
-    p = t["p"]
-    if not (t["here"] or correct.mentions(text, p["text"])) or correct.rivals(text, ch, shown, found, NOW):
+    p, here = t["p"], [x["p"] for x in shown.values() if x["kind"] == REMINDER and x["here"]]
+    by = correct.Near(here[:1], False, here)      # 刚说到的当成排在最前面的那一条
+    if not (t["here"] or correct.mentions(text, p["text"])) or correct.pointed(text, ch, shown, found, by, NOW) is not None \
+            or correct.rivals(text, ch, shown, found, NOW):
         return None, ch["action"], None
     if correct.doubt(text, ch, shown, found, NOW):
         return None, ch["action"], None

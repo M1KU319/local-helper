@@ -14,9 +14,11 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from orders import CLAUSE, KIN, common, evened, flat
+from orders import CLAUSE, common, evened, flat
 
 ME = "你自己"
+KIN = (r"妈妈|爸爸|母亲|父亲|老婆|老公|妻子|丈夫|太太|爱人|配偶|女朋友|男朋友|儿子|女儿|孩子|哥哥?|弟弟?|姐姐?|妹妹?|爷爷|奶奶|外公|外婆|姥姥|姥爷|岳父|岳母|公公|婆婆"
+       r"|\b(?:mother|father|mum|mom|dad|wife|husband|partner|son|daughter|brother|sister|child)\b")
 _HIS = r"(?:(?:我|[他她]|用户)的?)?"
 _ROLE = r"亲戚|亲属|家人|家属|朋友|同事|同学|同乡|室友|邻居|老板|领导|客户|房东|同伴|旅伴|监护人|中介|客人"
 _ROLE_EN = r"(?:friend|colleague|flatmate|roommate|neighbou?r|boss|manager|landlord|landlady|client|spouse|parent|relative|companion|guardian|agent|fianc[ée]e?|girlfriend|boyfriend|uncle|aunt|cousin|grandmother|grandfather)s?"

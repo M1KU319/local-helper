@@ -31,7 +31,7 @@ def cases() -> list:
 
 def item(left: str) -> tuple[dict, str]:
     """左边的几样 → 模型摘出的一件、他的整句话。"""
-    it, text = {"what": "到点了", "when": None, "repeat": None, "until": None, "deadline": False}, None
+    it, text = {"what": "到点了", "when": None, "repeat": None, "until": None, "deadline": False, "after": "没有"}, None
     for x in left.split("；"):
         k, _, v = x.partition("：")
         if x == "截止":

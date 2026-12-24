@@ -1327,7 +1327,7 @@ def test_his_health_is_answered_here_until_he_says(env, tmp_path):
     seen, prompt = local.others
     assert "几类私事" in seen and "<人物1>" in seen and "张三" not in seen
     assert "这一轮只在他自己的电脑上答" in prompt and "我的降压药在哪买的？" in prompt and "张三：降压药在盈科资本楼下的药店买" in prompt
-    assert "<人物" not in prompt and "你自己建不了提醒" in prompt and "不许说“我会提醒你”" in prompt
+    assert "<人物" not in prompt and "不要说你建不了、改不了提醒" in prompt and "不许说“我会提醒你”" in prompt
     (v,) = versions(env, f"{done['conversation']}/1")
     assert (v["status"], v["cloud_called"], v["answered_by"], v["answer"]) == ("done", False, "local", done["answer"])
     assert "outgoing" not in v and "<人物1>说降压药在<公司1>楼下的药店买" in v["held"]["messages"][-1]["content"]

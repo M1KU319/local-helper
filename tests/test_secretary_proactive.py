@@ -340,7 +340,7 @@ def test_words_dropped_by_the_model_are_put_back(text, said, want):
     """一次性的提醒，模型摘时间时丢了紧挨着的字：照原话接全，how 里记下接成了什么；接不清楚的不建，不拿半句话去建。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
-    ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False}, text, now)
+    ws, why = asked.judge({"what": "x", "when": said, "repeat": None, "until": None, "deadline": False, "after": "没有"}, text, now)
     if isinstance(want, str):
         assert ws == [] and want in why
         return
@@ -352,7 +352,7 @@ def test_repeating_reminders_keep_when_they_start():
     """「明天早上8点起每天」摘成 repeat「每天」、when「早上8点」：每天 08:00，从明天起。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 6, 20, tzinfo=SHANGHAI)
-    (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"},
                             "明天早上8点起每天提醒我吃药", now)
     assert why is None and w.repeat["text"] == "每天 08:00" and w.how["whole"] == "明天早上8点起每天"
     assert w.due == datetime(2026, 12, 10, 8, 0, tzinfo=SHANGHAI)         # 今天 8 点还没到，也不从今天起
@@ -407,7 +407,7 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     assert "只有备注里列出的提醒才真的建好了" in system
     # 留底：提醒里有原话、怎么换算的、模型、提示词版本；摘的这一次有 audit.asked；它们都不进同步
     p = reminders(env)[0]
-    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-6"
+    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-7"
     a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
     assert a["made"][0]["what"] == "给张三打电话" and a["local_note"].startswith("- 已建提醒")
     assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])
@@ -1325,7 +1325,7 @@ def test_repeating_deadlines_with_the_lead_habit_and_the_rule():
     assert when.repeating("每周五", "下午三点前", None, now).how["deadline_every"] == "每周五 15:00"
     assert when.repeating("每月", "5号前", None, now).how["deadline_every"] == "每月 5 日"
     assert when.parse("每周五下午三点前", now).how["repeat"] is True         # 整个写进 when 的：judge 交给 repeating
-    (w,), why = asked.judge({"what": "交周报", "when": "每周五下午三点前", "repeat": None, "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "交周报", "when": "每周五下午三点前", "repeat": None, "until": None, "deadline": False, "after": "没有"},
                             "每周五下午三点前交周报，提醒我", now)
     assert why is None and w.repeat["text"] == "每周五 14:00"
 
@@ -1455,11 +1455,11 @@ def test_judge_takes_shorthand_as_verbatim():
     """模型把「每晚」写成「晚上10点」+「每晚」、或把整句写进 when：都按原话算。"""
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
-    (w,), why = asked.judge({"what": "关灯", "when": "晚上10点", "repeat": "每晚", "until": None, "deadline": False}, "每晚10点提醒我关灯", now)
+    (w,), why = asked.judge({"what": "关灯", "when": "晚上10点", "repeat": "每晚", "until": None, "deadline": False, "after": "没有"}, "每晚10点提醒我关灯", now)
     assert why is None and w.repeat["text"] == "每天 22:00"
-    (w,), why = asked.judge({"what": "吃药", "when": "每天早上8点", "repeat": None, "until": None, "deadline": False}, "每天早上8点提醒我吃药", now)
+    (w,), why = asked.judge({"what": "吃药", "when": "每天早上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"}, "每天早上8点提醒我吃药", now)
     assert why is None and w.repeat["text"] == "每天 08:00"
-    (w,), why = asked.judge({"what": "交周报", "when": "下周一上午9点", "repeat": None, "until": None, "deadline": False},
+    (w,), why = asked.judge({"what": "交周报", "when": "下周一上午9点", "repeat": None, "until": None, "deadline": False, "after": "没有"},
                             "下周一上午9点提醒我交周报", now)
     assert why is None and w.repeat is None
 
@@ -1482,21 +1482,21 @@ def test_split_times(said, want):
 def test_several_times_are_all_made_or_none():
     from local_helper.secretary import asked
     now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))
-    made, unclear = asked.settle([{"what": "量血压", "when": "早晚8点", "repeat": "每天", "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "量血压", "when": "早晚8点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"}],
                                  "每天早晚8点提醒我量血压", now)
     assert [(w.repeat["text"], f"{w.due:%m-%d %H:%M}") for _, w in made] == [("每天 08:00", "12-10 08:00"),
                                                                              ("每天 20:00", "12-09 20:00")]
     # 模型分成两件、第二件把日子补上了（「明天晚上8点」）：开头的日子和时刻各自是原话，也算
-    made, unclear = asked.settle([{"what": "打电话", "when": "明天早上8点", "repeat": None, "until": None, "deadline": False},
-                                  {"what": "打电话", "when": "明天晚上8点", "repeat": None, "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "打电话", "when": "明天早上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"},
+                                  {"what": "打电话", "when": "明天晚上8点", "repeat": None, "until": None, "deadline": False, "after": "没有"}],
                                  "明天早上8点和晚上8点都提醒我打电话", now)
     assert [f"{w.due:%m-%d %H:%M}" for _, w in made] == ["12-10 08:00", "12-10 20:00"] and unclear == []
     # 同一件事有一个时刻算不出：一个都不建，不会只留下一个
-    made, unclear = asked.settle([{"what": "吃药", "when": "早上7点", "repeat": "每天", "until": None, "deadline": False},
-                                  {"what": "吃药", "when": "睡前", "repeat": "每天", "until": None, "deadline": False}],
+    made, unclear = asked.settle([{"what": "吃药", "when": "早上7点", "repeat": "每天", "until": None, "deadline": False, "after": "没有"},
+                                  {"what": "吃药", "when": "睡前", "repeat": "每天", "until": None, "deadline": False, "after": "没有"}],
                                  "每天早上7点和睡前提醒我吃药", now)
     assert made == [] and unclear[0]["what"] == "吃药" and unclear[0]["times"] == 2
-    made, unclear = asked.settle([{"what": "吃药", "when": None, "repeat": "一天三次", "until": None, "deadline": False}], "一天三次提醒我吃药", now)
+    made, unclear = asked.settle([{"what": "吃药", "when": None, "repeat": "一天三次", "until": None, "deadline": False, "after": "没有"}], "一天三次提醒我吃药", now)
     assert made == [] and unclear[0]["why"] == "没听懂「三次」"
 
 

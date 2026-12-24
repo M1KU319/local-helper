@@ -131,6 +131,9 @@ class FakeLocal:
                 return ans
             if ans is self.prepare and "他让你记着的关于他的事" in text:     # 给了记着的事：一条都不挑
                 ans = {"facts": [], **ans}
+            for k in ("reminders", "changes"):           # 摘提醒、认改动都要说他接着又说了什么（after）：没写的是没再说什么
+                if isinstance(ans, dict) and k in ans:
+                    ans = {**ans, k: [{"after": "没有", **x} for x in ans[k]]}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
         usage = {"prompt_tokens": 10, "completion_tokens": 5}
         if body.get("stream"):

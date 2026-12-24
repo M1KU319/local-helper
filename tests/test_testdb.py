@@ -247,7 +247,7 @@ def test_nothing_else_clears_or_drops_a_database():
     assert found == []
     for name, text in sources("tests", "scripts", "collectors", "errand", "app", "local_helper"):
         for m in re.finditer(r"pg_(?:terminate|cancel)_backend\((.{0,120})", text, re.S):
-            assert m[1].startswith("pid) FROM pg_stat_activity WHERE datname = current_database()"), name
+            assert m[1].startswith(("pid) FROM pg_stat_activity WHERE datname = current_database()", "pg_backend_pid())")), name        # 只断这个库的，或者只断它自己这一条
 
 
 def test_every_script_that_can_reach_a_database_goes_through_testdb_or_only_reads():

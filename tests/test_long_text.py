@@ -62,6 +62,7 @@ def go_round() -> None:
     orders.run("改时间 看牙；句：看牙提前到四点，给妈妈打电话推到周日；四点；还改：改时间|给妈妈打电话|周日")
     orders.run("改时间 看牙；句：看牙改到周二，四点提前半小时提醒我；四点；还改：改时间|看牙|半小时")
     orders.run("改时间 吃药；句：这次吃药改到九点；九点；一次")
+    orders.run("改时间 吃药；句：药那条，改到九点；九点")
     orders.run("改时间 例会；句：以后周二的例会改到四点；四点；哪次：周二")
 
 
@@ -75,7 +76,7 @@ def test_every_pattern_put_together_on_the_spot_answers_at_once(monkeypatch):
     assert not (bad := {k: repr(t[:40]) for k in sorted(built()) if (t := every.slow(seen[k]) or every.drags(seen[k]))}), bad
 
 
-RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改到四点，", "看牙取消？", "明天", "提醒我", "如果", "\n", "那天", "不过，", "天热，", "我妈去取，", "就"]
+RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改到四点，", "看牙取消？", "明天", "提醒我", "如果", "\n", "那天", "不过，", "天热，", "我妈去取，", "就", "都", "两条", "看", "不是", "除", "都取消，"]
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -84,10 +85,11 @@ def test_a_long_run_of_the_same_is_answered_in_seconds(run):
     long = run * (19_900 // len(run))
     text = f"{long}，看牙改到四点，明天下午3点提醒我看牙"
     steps = {
-        "建": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False}], text, NOW),
-        "建，一长串在后面": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False}], f"明天下午3点提醒我看牙，{long}", NOW),
+        "建": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False, "after": "没有"}], text, NOW),
+        "建，一长串在后面": lambda: asked.settle([{"what": "看牙", "when": "明天下午3点", "repeat": None, "until": None, "deadline": False, "after": "没有"}], f"明天下午3点提醒我看牙，{long}", NOW),
         "改，一长串在后面": lambda: orders.change("改时间", "看牙", f"看牙改到四点，{long}", "四点"),
-        "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True}], long, NOW),
+        "没说是哪一条": lambda: orders.change("取消", "看牙", f"{long}，那两条都取消，{long}"[:20_000], also=[("取消", "开会", None)]),
+        "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True, "after": "没有"}], long, NOW),
         **{do + name: lambda do=do, at=at, name=name: orders.change(do, name, text, at, what="洗牙" if do == "改内容" else None)
            for do, at, name in (("取消", None, "看牙"), ("改时间", "四点", "看牙"), ("改时间", "四点", "吃药"), ("改内容", None, "看牙"), ("撤销", None, "住在曼城"))}}
     for step, f in steps.items():
