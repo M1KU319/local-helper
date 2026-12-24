@@ -313,7 +313,7 @@ def filled(p: dict, link: dict, seq: int, t_ms: int) -> dict:
                   work.basis(p) + ("；停下来问过你，你点了头" if agreed else ""), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
                   refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}, *({"kind": FACT_KIND if i.startswith("f") else HABIT_KIND, "id": i} for i in ids)],
                   detail={k: p[k] for k in ("site", "title", "url", "page", "group", "on", "cell", "value", "source", "exact")}
-                  | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
+                  | ({"typed": p["typed"]} if "typed" in p else {}) | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
 
 
 def stopped(p: dict, link: dict, seq: int, t_ms: int) -> dict:

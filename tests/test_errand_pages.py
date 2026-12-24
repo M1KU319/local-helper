@@ -10,13 +10,15 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from test_errand import empty, home, inbox  # noqa: F401
+from test_errand import Inbox, empty, home, inbox  # noqa: F401
 from test_errand_kept import Live
 
 HEAD = "<!doctype html><meta charset=utf-8>"
 PAGES = {
     "/spa": HEAD + """<title>报名</title><h1>报名表</h1><form id=f><label>姓名 * <input name=who required></label><label>证件号码 * <input name=no required></label><button>%s</button></form>
 <script>f.onsubmit = async (e) => { e.preventDefault(); await fetch('/send', {method: 'POST', body: new URLSearchParams(new FormData(f))}); document.body.innerHTML = '<h1>收到了</h1>' }</script>""",
+    "/cut": HEAD + """<title>报名</title><h1>报名表</h1><form method=post action=/send><label>护照号码 * <input name=no required oninput="value = value.slice(0, 8)"></label><label>手机号码 <input name=tel oninput="value = value.replace(/(...)(....)(....)/, '$1 $2 $3')"></label>
+<label>姓名 <input name=who></label><button>提交</button></form>""",
     "/two": HEAD + """<title>订票</title><h1>两位旅客</h1><form method=post action=/send><div id=rows><p><label>姓名 * <input name="name[]" required></label></p><p><label>姓名 * <input name="name[]" required></label></p></div>
 <button type=button onclick="rows.append(rows.lastElementChild.cloneNode(true)); rows.lastElementChild.querySelector('input').value = ''">加一位</button><button type=button onclick="rows.firstElementChild.remove()">删第一位</button><button>提交订单</button></form>""",
     "/sexes": HEAD + "<title>两位旅客</title><h1>两位旅客</h1><form method=post action=/send>" + "".join(
@@ -121,3 +123,16 @@ def test_two_groups_of_choices_with_one_name(visit, path: str) -> None:
     assert first[0] == second[0] == "allow" and "性别（第 2 个）" in second[1], (first, second)
     r.do("look")
     assert [(x["label"], x["value"]) for x in r.state["seen"].values()] == [("性别", "男"), ("性别", "女")]
+
+
+def test_what_the_page_made_of_a_value(visit) -> None:
+    """格子只收 8 位，护照号被截短了：清单最前面写着填的是什么、网页留下的是什么，不算按他说的填的；总账里写网站上现在的，另记打进去的。只是隔开了、写法换了的不算改。"""
+    r = visit("/cut", "帮我填 {url}，护照号码 EA1234567，手机号码 13800138000，姓名郑小满")
+    n = len(Inbox.got)
+    for cell, value in (("护照号码", "EA1234567"), ("手机号码", "13800138000"), ("姓名", "郑小满")):
+        assert r.put_in(f'textbox "{cell}', value, value)[0] == "allow"
+    done = [x["payload"] for x in Inbox.got[n:] if x["kind"] == "errand.step" and x["payload"]["state"] == "done"]
+    assert [(p["value"], p.get("typed"), p["exact"]) for p in done] == [("EA123456", "EA1234567", False), ("138 0013 8000", None, True), ("郑小满", None, True)]
+    say, why = r.click("提交")
+    assert say == "ask" and why.split("\n")[1:3] == ["网页改了我填的 1 处：", why.split("\n")[2]] and "护照号码：填的是「EA1234567」，网页留下的是「EA123456」" in why.split("\n")[2], why
+    assert "按你说的、记着的填的 2 处：" in why and "护照号码" not in why.split("按你说的")[1]

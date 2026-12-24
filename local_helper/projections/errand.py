@@ -40,11 +40,12 @@ def did(p: dict) -> str:
 
 
 def basis(p: dict) -> str:
-    """这一格的值取自哪里，推的写上怎么推的。"""
+    """这一格的值取自哪里，推的写上怎么推的，网页改过的写上填的是什么。"""
+    cut = f"；填的是「{p['typed']}」，网页改成了这样" if p.get("typed") else ""
     if p["basis"] == "guess":
-        return ("照 Gemini 的说法：" if p.get("gemini") else "没找到依据，我猜的：") + p["source"]
-    out = "、".join(cited(c) for c in p["cites"])
-    return out if p["exact"] else out + (f"；推出来的：{p['how']}" if p.get("how") else "；那里没有一模一样的字，是推出来的")
+        return ("照 Gemini 的说法：" if p.get("gemini") else "没找到依据，我猜的：") + p["source"] + cut
+    how = f"；推出来的：{p['how']}" if p.get("how") else "" if p["exact"] or cut else "；那里没有一模一样的字，是推出来的"
+    return "、".join(cited(c) for c in p["cites"]) + how + cut
 
 
 def cited(c: dict) -> str:

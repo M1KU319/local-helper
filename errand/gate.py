@@ -758,18 +758,25 @@ def done(st: dict) -> list[dict]:
     return list({f["key"]: f for f in fills(st) if not f.get("gone")}.values())
 
 
+def altered(f: dict) -> str | None:
+    """网页把打进去的改成了别的样子（截短了、换了）：打进去的是什么。只是隔开、换了写法、证明得了是一回事的不算（same.py），看不出的算。"""
+    return None if same.same(f["value"], f["call"]["value"]) else f["call"]["value"]
+
+
 def listing(first: str, st: dict) -> str:
-    """停下来问他时看的那张清单，照页面上现在的样子：空着的必填、填了又变了的在最前，再是猜的，终端只露得出前面十几行。"""
+    """停下来问他时看的那张清单，照页面上现在的样子：网页改了的、空着的必填、填了又变了的在最前，再是猜的，终端只露得出前面十几行。"""
     ours, seen = done(st), st["seen"]
     pages = {f["page"] for f in ours} | {s["page"] for s in seen.values()}
     at = lambda x: (f"〔{x['page']}〕" if len(pages) > 1 else "") + (f"{x['group']} / " if x["group"] else "") + x["label"] + seen.get(x.get("key"), x).get("nth", "")
     lost, other = kept.turned(ours, seen, vouched())
     blank, keys = check.blank(seen), {f["key"] for f in ours}
     changed = {k: f for k, f in (lost | other).items() if k not in blank}
+    cut = [f for f in ours if altered(f) and f["key"] not in lost | other | blank]
     read = lambda f: None if f["key"] not in seen or seen[f["key"]].get("blind") else seen[f["key"]]["value"].strip()      # noqa: E731
-    still = [f for f in ours if f["key"] not in lost | other | blank and (read(f) != "" or f["value"] == "不勾")]      # 他叫清空的，现在空着，也不算填了
+    still = [f for f in ours if f["key"] not in lost | other | blank and f not in cut and (read(f) != "" or f["value"] == "不勾")]      # 他叫清空的，现在空着，也不算填了
     there = [s for k, s in seen.items() if k not in keys and s["value"] and not s["secret"]]
     out = [first]
+    out += [f"网页改了我填的 {len(cut)} 处："] * bool(cut) + [f"  · {at(f)}：填的是「{altered(f)}」，网页留下的是「{read(f) or f['value']}」" for f in cut]
     out += [f"还空着的必填 {len(blank)} 处：" + "、".join(at(s) + (f"（填过「{lost[k]['value']}」，后来没了）" if k in lost else "") for k, s in blank.items())] * bool(blank)
     out += [f"填了以后又变了的 {len(changed)} 处："] * bool(changed) + [f"  · {at(f)}：" + (f"现在是「{seen[k]['value']}」" if seen[k]["value"].strip() else "现在空着") + f"，填的是「{f['value']}」" for k, f in changed.items()]
     for head, fs in (("我猜的", [f for f in still if f["basis"] == GUESS]),
@@ -1013,7 +1020,7 @@ def after(d: dict) -> None:
     if g.get("host"):
         add("hosts.jsonl", {"t_ms": now(), "host": g["host"]})
     f = next(x for x in load("state.json")["filled"] if x["id"] == g["id"]) if g["tool"] == "fill" else None
-    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"late": True} if LATE.match(shown) else {}))      # late：网页一直没回话，点上没有不知道
+    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"typed": altered(f), "exact": False} if f and altered(f) else {}), **({"late": True} if LATE.match(shown) else {}))      # late：网页一直没回话，点上没有不知道
     sent()
 
 

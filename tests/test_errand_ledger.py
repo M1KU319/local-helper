@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -129,6 +130,18 @@ def read_all(lh: Lh) -> None:
     lh.wait(lambda: lh.scalar("SELECT count(*) FROM records r WHERE source_id = 'mac:errand' AND erased_by IS NULL AND (kind = 'errand.said'"
                               " OR payload->>'state' IN ('done', 'refused') AND (payload->>'do' = 'fill' OR payload->>'why' IS NOT NULL))"
                               " AND NOT EXISTS (SELECT 1 FROM errand_seen s WHERE s.record_seq = r.seq)") == 0)
+
+
+def test_what_the_page_made_of_a_value_is_in_the_decision(lh):
+    """网页把填的截短了：决定里写网站上现在的值，说明打进去的是什么。"""
+    run = Run(lh.tmp / "errand" / RUN, f"填 https://{SITE}/ ，护照号码 EA1234567").put("e1", T, "护照号码")
+    assert run.pre("fill", {"ref": "e1", "value": "EA1234567", "basis": "said", "source": "护照号码 EA1234567"})[0] == "allow"
+    call = {"ref": "e1", "value": "EA1234567", "basis": "said", "source": "护照号码 EA1234567"}
+    run.state["filled"].append({"id": f"t{run.n}", "key": "k", "page": run.state["page"], "url": run.state["url"], "group": "", "label": "护照号码", "value": "EA123456", "was": "", "read": "EA123456", "call": call, "t": time.time() * 1000})
+    run.post("mcp__errand__fill", call, f"t{run.n}", "「护照号码」现在是「EA123456」（网页把「EA1234567」改成了这样）")
+    read_all(lh)
+    [d] = [r["payload"] for r in rows(lh, "chat.decision")]
+    assert (d["chose"], d["detail"]["value"], d["detail"]["typed"]) == ("「护照号码」填「EA123456」", "EA123456", "EA1234567") and d["why"].endswith("；填的是「EA1234567」，网页改成了这样")
 
 
 def test_one_errand_from_the_gate_to_the_app(lh):
