@@ -78,6 +78,7 @@ import check
 import kept
 import orders
 import same
+import sides
 from cells import HOME, NAME, YES_NO, free, notes, personal, piece
 from local_helper import errors
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
@@ -103,11 +104,6 @@ ANSWER = re.compile(rf"{YES_NO.pattern}|是的|不是|有的|没|需要|不需�
 REPLY = re.compile(rf"(?:{ANSWER.pattern}|我|都|全|也|就|是|填|选|写|答|说|过|从来|这|那|上面|第?[\d一二两三四五六七八九十几]+|[个格项条]|问题|吧|的|了|啊|嗯|对|\b(?:i|have|not|never|all|both|to|of|them|those|these|the|for|answer|is|it)\b|[\W_])+", re.I)      # 他那一小句只有这些：是在回它停下来问的那一问（replied）
 CONSENT = re.compile(r"同意|接受|授权|允许|愿意|自愿|agree|accept|consent|authori[sz]|\ballow\b|permission", re.I)      # 问的是同不同意：没依据就答「否」，不用问
 KNOWS = re.compile(r"明白|了解|知道|清楚|理解|将被|会被|\b(?:understand|aware|(?:will|may) be)\b", re.I)                    # 「我明白信息不实将被拒签」：说的是后果，不是他有没有过
-# 答错就是假的，不许猜：健康、犯罪、入境，各要说的是那一样的话
-GRAVE = {k: re.compile(p, re.I) for k, p in {
-    "健康": r"健康|身体|疾病|患病|[患生得]过?病|病史|传染|过敏|残疾|怀孕|孕[期妇]|妊娠|手术|精神(?:病|障碍|状况)|health|medical|disease|illness|disab|pregnan|allerg",
-    "犯罪": r"犯[过了]?罪|刑事|案底|前科|判[过了]?刑|定罪|逮捕|被捕|拘留|违法|处罚|诉讼|非法(?!滞留|入境|居留|停留)|恐怖|吸毒|毒品|crim|convict|arrest|offen[cs]e|terror|\bdrugs?\b",
-    "入境": r"拒[过了]?签|拒绝入境|被拒|逾期|滞留|驱逐|遣返|遣送|吊销|非法(?:滞留|入境|居留|停留)|refus|\bdenied\b|overstay|deport|removed from"}.items()}
 REFUSED = re.compile(r"(?:我)?(?:否|不|不是|不同意|不接受|不愿意?|不需要|不要|不用|不授权|不允许|不参加|不服从|拒绝|无|没有|无需|暂不同意)|no|none|never|n|disagree|decline|reject|refuse|no,? thank(?:s| you)"
                      r"|i (?:disagree|decline|refuse)|(?:i )?(?:do not|don't) (?:agree|accept|consent|authori[sz]e|allow)", re.I)      # 同意的事上选了这几样，整个就是这几个字的，才算没同意；认不出的当同意，弹框
 AGAINST = re.compile(r"(?:不|未|拒绝|反对)(?:想|愿意?|希望|再)?(?:同意|接受|接收|授权|允许|参加|分享|共享|公开|使用|收到)|(?<!被)拒绝(?!入境|过|签)|反对|\bopt(?:ing)?[ -]?out\b|\b(?:do not|don't|not)\b[^.?!]{0,20}\b(?:agree|accept|consent|allow|share|contact|send|receive|use|want)\b"
@@ -500,7 +496,32 @@ def replied(c: dict) -> set[str]:
     """他回的就是「没有」「是」这样的短话：它紧接着的前一次停下来，问的是健康、犯罪、入境里的哪几样（没记到的，一样都没有）。"""
     if "t_ms" not in c or not REPLY.fullmatch(around(c)):
         return set()
-    return grave(orders.questions(next(r.get("asked", "") for r in heard() if r["t_ms"] == c["t_ms"])))
+    return sides.grave(orders.questions(next(r.get("asked", "") for r in heard() if r["t_ms"] == c["t_ms"])))
+
+
+def agrees(cites: list[dict], i: dict, value: str, check: bool, kinds: set[str]) -> bool:
+    """填的「是 / 否」和引的这几处对得上：是同一边，说的又是同一样。他说的看那一整段，回的短话照它紧接着的前一次问的；记着的事、习惯看那一整条。反着的、看不出的，不是。"""
+    out, said = [], []
+    for c in cites:
+        r = next((r for r in heard() if r["t_ms"] == c.get("t_ms")), None)
+        if r and kinds & replied(c):
+            said.append(orders.questions(r["asked"]))
+            out.append(sides.answered(r["text"], said[-1], kinds))
+        elif kinds & sides.grave(around(c)):
+            said.append(r["text"] if r else c["line"])
+            out.append(sides.side(said[-1], kinds))
+    his, about = sides.one(out), i["label"] if kinds & sides.grave(i["label"]) else i["group"]
+    return his is not None and sides.claimed(i["label"], i["group"], value, check, kinds) is his and sides.covers("\n".join(said), f"{about}\n{value}", kinds, his)
+
+
+def own_words(cites: list[dict], kinds: set[str]) -> str:
+    """弹框里写的他的原话：引的那几处，和同一段话里别的说到这几样的整句。"""
+    out = []
+    for c in cites:
+        text = next(r["text"] for r in heard() if r["t_ms"] == c["t_ms"]) if "t_ms" in c else ""
+        more = [orders.sentence(text, *m.span()) for k in kinds for m in sides.GRAVE[k].finditer(orders.evened(text))]
+        out += [f"{'你说的' if text else c['id'] + ' 记着的'}是「{x}」" for x in [c["line"], *more]]
+    return "，".join(dict.fromkeys(out)) + "。"
 
 
 def around(c: dict) -> str:
@@ -511,11 +532,6 @@ def around(c: dict) -> str:
     start, end = orders.spots(quoted(c), text)[-1]
     _, before, after, _ = orders.around(text, start, end)
     return before + text[start:end] + after
-
-
-def grave(words: str) -> set[str]:
-    """说的是健康、犯罪、入境里的哪几样。"""
-    return {k for k, p in GRAVE.items() if p.search(words)}
 
 
 def marked() -> dict:
@@ -692,9 +708,11 @@ def fill(a: dict, st: dict) -> dict:
         raise Stop(why)
     title = label + i.get("nth", "")                                         # 同名的几格，写明是第几个
     his, answer = [c for c in cites if "id" in c or "t_ms" in c], ANSWER.fullmatch(tidy)
-    matter = grave(label) | (grave(i["group"]) if pick or answer else set())
-    if not agree and value != "不勾" and not (check and KNOWS.search(label)) and matter and not matter <= {k for c in his for k in grave(around(c)) | replied(c)} \
-            and not (his and exact and not answer):
+    matter = sides.grave(label) | (sides.grave(i["group"]) if pick or answer else set())
+    spoke = {k for c in his for k in sides.grave(around(c)) | replied(c)}
+    if agree or check and KNOWS.search(label) or his and exact and not answer and not (check and matter <= spoke):      # 他的原话照写进去的，不用再对
+        matter = set()
+    if value != "不勾" and not matter <= spoke:
         raise Stop(f"「{title}」只有用户知道，不能猜，网页上写的、别的事上推的都不算。空着，把这一页别的都填好，再停下来一次问清，问句里写明是哪几样：他只回「没有」的，只算在答你紧接着的前一次问的那几样。他说了照他的话填。")
     said = by_expert(a["source"]) if a["basis"] == GUESS and not agree else []
     if a["basis"] == GUESS and not (cites and exact) and not agree:
@@ -708,11 +726,16 @@ def fill(a: dict, st: dict) -> dict:
     if said:                                                                # 照 Gemini 说的：不管还引了别的什么，都排在猜的那一组
         kind, exact, whole = GUESS, True, True
     out = {"decision": "allow", "name": title, "basis": kind, "cites": cites, "exact": exact and whole, "how": a["source"] if a["basis"] == GUESS and not exact else None, "gemini": said or None}
+    crossed = matter and his and not agrees(his, i, value, check, matter)
+    heard_as = own_words(his, matter) if crossed else ""
     if not known(i["host"]):
-        return out | {"decision": "ask", "host": i["host"], "why": f"要往 {i['host']} 上填「{title}」：{value}。这个网站你没点过名。"}
+        return out | {"decision": "ask", "host": i["host"], "why": f"要往 {i['host']} 上填「{title}」：{value}。这个网站你没点过名。{heard_as}"}
     if agree:
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上" + (f"{'勾上' if value == '勾上' else '不勾'}「{title}」" if check else f"把「{title}」{'选' if pick else '填'}成「{value}」") + "。同意的事要你点头。"}
     name = f"{i['group']} / {title}" if i["group"] else title
+    if crossed:
+        what = f"{'勾上' if value == '勾上' else '不勾'}「{name}」" if check else f"把「{name}」{'选' if pick else '填'}成「{value}」"
+        return out | {"decision": "ask", "why": f"要在 {i['host']} 上{what}：{heard_as}对的话你点头。"}
     if value == "勾上" and check and not any(len(flat(label)) > 1 and stated(label, quoted(c)) for c in his):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上勾上「{name}」。你没说过要勾这一项，要你点头。"}
     if answer and not his and not (REFUSED.fullmatch(tidy) and CONSENT.search(asked)):
@@ -780,7 +803,7 @@ def where(f: dict) -> str:
     """一处取自哪里，写给他看；推的先写怎么推的。"""
     if f["basis"] == GUESS:
         return "照 Gemini 的说法：" * bool(f["gemini"]) + f["source"]
-    return "；".join(([f["how"]] if f["how"] else []) + ["、".join(dict.fromkeys(cited(c) for c in f["cites"]))])
+    return "；".join(([f["how"]] if f["how"] else []) + ["、".join(dict.fromkeys(cited(c) for c in f["cites"]))] + ["你点头定的"] * (f["decision"] == "ask"))
 
 
 def cited(c: dict) -> str:
@@ -794,7 +817,7 @@ def cited(c: dict) -> str:
 def fills(st: dict) -> list[dict]:
     """真填上的每一次，带上关卡查到的依据：照这一次调用的编号对。"""
     passed = {g["id"]: g for g in rows("gate.jsonl")}
-    return [{**f, "source": f["call"]["source"], **{k: passed[f["id"]][k] for k in ("basis", "cites", "exact", "how", "gemini")}} for f in st.get("filled", [])]
+    return [{**f, "source": f["call"]["source"], **{k: passed[f["id"]][k] for k in ("decision", "basis", "cites", "exact", "how", "gemini")}} for f in st.get("filled", [])]
 
 
 def done(st: dict) -> list[dict]:

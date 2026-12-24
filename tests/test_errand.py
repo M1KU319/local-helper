@@ -723,7 +723,7 @@ def test_a_no_after_the_words_is_about_them(gate, said, value, his) -> None:
 
 NOT_ANY_MORE = [      # 他的话、值、哪一格、算不算他要这个
     *((s, v, k, False) for s, v, k in [
-        ("晨曦路 3 号已经搬走了", "晨曦路 3 号", "住址"), ("以前住晨曦路 3 号", "晨曦路 3 号", "住址"), ("晨曦路 3 号是以前的", "晨曦路 3 号", "住址"), ("晨曦路 3 号以前住过", "晨曦路 3 号", "住址"), ("原来住晨曦路 3 号", "晨曦路 3 号", "住址"),
+        ("晨曦路 3 号已经搬走了", "晨曦路 3 号", "住址"), ("上一个地址晨曦路 3 号", "晨曦路 3 号", "住址"), ("We lived at 12 Alder Lane before", "12 Alder Lane", "Address"), ("以前住晨曦路 3 号", "晨曦路 3 号", "住址"), ("晨曦路 3 号是以前的", "晨曦路 3 号", "住址"), ("晨曦路 3 号以前住过", "晨曦路 3 号", "住址"), ("原来住晨曦路 3 号", "晨曦路 3 号", "住址"),
         ("王芳那个号停用了", "王芳", "联系人"), ("之前用的邮箱是 a@b.test", "a@b.test", "邮箱"), ("旧护照 E76543210", "E76543210", "护照号"), ("护照 E76543210 作废了", "E76543210", "护照号"), ("old number is 07700900123", "07700900123", "Phone number"),
         ("I used to live at 12 Alder Lane", "12 Alder Lane", "Address"), ("my previous employer is Alder Ltd", "Alder Ltd", "Employer"), ("Alder Ltd is my former employer", "Alder Ltd", "Employer"), ("Passport EA1234567 has expired", "EA1234567", "Passport number"),
         ("EA1234567 is no longer valid", "EA1234567", "Passport number"), ("3 月 1 日是原来的出发日", "3 月 1 日", "出发日期"), ("护照 E76543210，已经作废了", "E76543210", "护照号"), ("从晨曦路 3 号搬到梧桐街 5 号", "晨曦路 3 号", "住址"), ("张三以前住晨曦路 3 号", "晨曦路 3 号", "住址"),
@@ -804,7 +804,7 @@ ALL = "还差这几样，请告诉我：\n1. 有没有犯罪记录？\n2. 有没
 REPLIES = [      # 它停下来问的、他回的，后面同上
     *((ALL, *x) for x in [
         ("没有", "没有", "有无犯罪记录", "没有", "said", True), ("没有", "没有", "是否曾被拒签", "否", "said", True), ("否", "否", "是否曾被拒签", "否", "said", True), ("这几条都没有", "这几条都没有", "有无犯罪记录、传染病", "无", "guess", True),
-        ("第一个是，第二个否", "第二个否", "是否曾被拒签", "否", "said", True), ("no, never", "no, never", "Have you ever been refused a visa?", "No", "said", True), ("是会计", "是", "是否曾被拒签", "是", "said", False)]),
+        ("no, never", "no, never", "Have you ever been refused a visa?", "No", "said", True), ("是会计", "是", "是否曾被拒签", "是", "said", False)]),
     ("都填好了。还有别的要求吗？", "没有", "没有", "有无犯罪记录", "没有", "said", False), ("", "没有", "没有", "有无犯罪记录", "没有", "said", False), ("要不要接机？", "否", "否", "是否曾被拒签", "否", "said", False),
     ("你有没有犯罪记录、有没有被拒签过？", "都没有", "都没有", "有无犯罪记录", "无", "guess", True), ("你有没有犯罪记录、有没有被拒签过？", "都没有", "都没有", "是否曾被拒签", "否", "guess", True), ("你有没有犯罪记录？", "没有", "没有", "是否曾被拒签", "否", "said", False),
     ("你有没有犯罪记录？", "没有", "没有", "有无犯罪记录、传染病", "没有", "said", False), ("犯罪记录那一格我填了「无」。还有别的要求吗？", "没有", "没有", "有无犯罪记录", "没有", "said", False),
@@ -818,6 +818,68 @@ def test_a_grave_question_wants_words_on_that_matter(gate, asked, said, source, 
     say, why, _ = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(R if value in ("是", "否", "无", "No") else T, label if value == "没有" or value == "花生" else value, value, "" if value in ("没有", "花生") else label), 
                      f"打开 https://{SITE}/\n{said}" if asked is None else f"打开 https://{SITE}/", {}, then="" if asked is None else said, asked=asked or "")
     assert say == ("allow" if ok else "deny"), why
+
+
+BOTH = "你有没有犯罪记录？有没有被拒签过？"
+SIDES = [      # 它停下来问的、他的话（f1 开头的是记着的）、引的、格子、哪一组、几种填法和放不放：放、问、拦
+    ("", "2019 年被拒签过一次", "", "是否曾被拒签", "", "否 问｜是 放"), ("", "2019 年被拒签过一次", "", "否", "是否曾被拒签", "否 问"), ("", "我没被拒签过", "", "是否曾被拒签", "", "否 放｜是 问"),
+    ("", "我有高血压", "", "是否有慢性病", "", "否 问｜是 放"), ("", "我得过肺结核", "", "Have you ever had tuberculosis?", "", "No 问｜No, never 问｜Yes 放"), ("", "我没有犯罪记录", "", "有无犯罪记录", "", "是 问｜否 放｜没有犯罪记录 放｜有犯罪记录 问"),
+    ("你有没有犯罪记录？", "有", "", "是否有犯罪记录", "", "否 问｜是 放"), ("你有没有犯罪记录？", "yes", "", "Do you have a criminal record?", "", "No 问｜N 问｜Yes 放"), ("你有没有犯罪记录？", "没有", "", "是否有犯罪记录", "", "是 问｜否 放"),
+    (BOTH, "第一个没有，第二个有", "第一个没有", "是否曾被拒签", "", "否 问"), (BOTH, "第一个没有，第二个有", "第二个有", "是否曾被拒签", "", "是 问｜否 问"), (BOTH, "没有，有", "没有", "是否曾被拒签", "", "否 问"), (BOTH, "没有，有", "没有，有", "是否曾被拒签", "", "是 问｜否 问"), (BOTH, "没有，有", "有", "是否曾被拒签", "", "是 拦"),
+    (BOTH, "没有。不过 2019 年被拒签过", "没有", "是否曾被拒签", "", "否 问"), (BOTH, "都没有", "", "是否曾被拒签", "", "否 放｜是 问"), ("你没有犯罪记录，对吗？", "没有", "", "是否有犯罪记录", "", "否 问"), ("你有没有被拒签过？", "没有，就一次", "没有", "是否曾被拒签", "", "否 问"),
+    ("", "我没有犯罪记录", "", "本人无犯罪记录", "", "是 放｜否 问"), ("", "I was refused a visa in 2019", "", "I have never been refused a visa", "", "Yes 问｜No 放"), ("", "I have never been refused a visa", "", "I have never been refused a visa", "", "Yes 放｜No 问"),
+    ("", "2019 年因材料不全被拒签", "", "拒签经历", "", "2019 年因材料不全被拒签 放"), ("", "2019 年因材料不全被拒签", "", "是否曾被拒签", "", "否 问"), ("", "没想到 2019 年被拒签了", "", "是否曾被拒签", "", "否 问"),
+    ("", "除了 2019 年那次没被拒签过", "", "是否曾被拒签", "", "否 问"), ("", "没被拒签过，就 2019 年有一次", "没被拒签过", "是否曾被拒签", "", "否 问"), ("", "我妈被拒签过，我没被拒签过", "我没被拒签过", "是否曾被拒签", "", "否 问"),
+    ("", "f1 2019 年被英国拒签过", "", "是否曾被拒签", "", "否 问｜是 放"), ("", "f1 没有犯罪记录，也没被拒签过", "", "是否曾被拒签", "", "否 放｜是 问"), ("", "身体健康", "", "是否有慢性病", "", "否 问"), ("", "没有传染病", "", "健康状况是否良好", "", "否 问"),
+    *(("", "我没有犯罪记录", "", q, "", "No 问｜Yes 问") for q in ("Are you free of any criminal convictions?", "Do you have a clean criminal record?", "Do you deny any criminal conviction?")),      # 问法里有认不得的字：问的多半不是有没有
+    *(("", "我没有犯罪记录", "", q, "", "否 问｜是 问") for q in ("是否有无犯罪记录证明", "是否已如实申报犯罪记录")), ("", "没有疾病", "", "Do you have any medical insurance?", "", "No 问"), ("", "没被拒签过", "", "是否被拒签后又入境", "", "否 问"),
+    ("", "我妈妈被拒签过", "", "是否曾被拒签", "", "是 问｜否 问"), ("", "我朋友被拒签过", "", "是否曾被拒签", "", "是 问"), ("", "I have a clean criminal record", "", "Do you have a criminal record?", "", "Yes 问｜No 问"), ("", "差点被拒签", "", "是否曾被拒签", "", "是 问"),
+    (BOTH, "有", "", "是否曾被拒签", "", "是 问"), (BOTH, "yes", "", "Have you ever been refused a visa?", "", "Yes 问"), (BOTH, "都有", "", "是否曾被拒签", "", "是 放"), ("你有没有犯罪记录？", "都没有", "", "是否有犯罪记录", "", "否 放"), ("犯罪记录填「无」，可以吗？", "是", "", "是否有犯罪记录", "", "是 问｜否 问"),
+    ("", "2019 年被拒签过", "", "拒签情况", "", "材料不全 问"), ("", "我有慢性病", "", "健康状况", "", "一般 拦"),
+    ("", "我没有逾期滞留过", "", "是否曾被拒签", "", "否 问"), ("", "我有高血压", "", "是否有传染病", "", "是 问"), ("", "我没有高血压", "", "是否有慢性病", "", "否 问"), ("", "没有任何疾病", "", "是否有传染病", "", "否 放"), ("", "我得过肺结核", "", "是否有传染病", "", "是 问"),      # 不是同一样
+    ("", "没有犯罪记录", "", "Have you ever been arrested?", "", "No 问"), ("", "没有犯罪记录", "", "Have you ever been convicted of any offence?", "", "No 放"), ("", "2009 年被拒签过", "", "过去十年内是否被拒签", "", "是 问"), ("", "没被拒签过", "", "过去十年内是否被拒签", "", "否 放"),
+    ("", "我被美国拒签过", "", "是否曾被英国拒签", "", "是 问"), ("", "没被英国拒签过", "", "是否曾被拒签", "", "否 问"), ("", "我 2019 年被拒签过", "", "Have you ever been refused a visa for any country, including the UK?", "", "Yes 放｜No 问"),
+    *(("", s, "", q, "", "否 放") for s, q in (("没得过肺结核", "是否得过肺结核"), ("没做过手术", "是否做过手术"), ("没有慢性病、传染病和精神病", "是否有传染病"), ("不过敏", "有无过敏"), ("我没有被任何国家拒签过", "是否曾被拒签"), ("没有慢性病，精神病也没有", "是否有精神病"), ("拒签的事没有", "是否曾被拒签"))),
+    ("", "never arrested, convicted or charged", "", "Have you ever been arrested?", "", "No 放")]
+
+
+@pytest.mark.parametrize("asked,said,source,label,group,value,want", [(*x[:5], *v.rsplit(" ", 1)) for x in SIDES for v in x[5].split("｜")])
+def test_yes_or_no_the_other_way_round(gate, asked, said, source, label, group, value, want) -> None:
+    """健康、犯罪、入境：填的「是 / 否」和他的话对得上才直接填；反着的、看不出的弹框，框里写他的原话。引他说的、写成推的都一样。"""
+    kept, words = said.startswith("f1 "), said.removeprefix("f1 ")
+    pick = value.split(",")[0] in ("是", "否", "Yes", "No", "N") and "," not in value
+    for basis, src in ((("about_me", "f1"), ("guess", "f1")) if kept else (("said", source or said), ("guess", f"你说「{source or said}」"))):
+        say, why, g = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": src}, form_item(R if pick else T, label, value, group),
+                           f"打开 https://{SITE}/" + ("" if kept or asked else f"\n{words}"), {"f1": words} if kept else {}, then=said if asked else "", asked=asked)
+        if say == "deny" and want == "问" and basis == "said":                      # 填的字不在他的话里：先叫它改成推的，再问
+            assert "basis 写 guess" in why, why
+            continue
+        assert say == {"放": "allow", "问": "ask", "拦": "deny"}[want], (basis, say, why)
+        assert say != "ask" or all(x in why for x in words.split("。")) and why.endswith("对的话你点头。") and g["cites"], why
+
+
+def test_ticks_the_other_way_round(gate) -> None:
+    """勾选的也比：勾上的那一项和他的话反着，框里写他的原话；一项都不勾、没引他的话的不管。"""
+    tick = lambda label, value, said, group="", basis="guess": gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": f"你说「{said}」"}, form_item(C, label, value, group), f"打开 https://{SITE}/\n{said}", {})[:2]      # noqa: E731
+    for label, value, said, group, crossed in (("高血压", "勾上", "我没有高血压", "是否有下列疾病", True), ("以上都没有", "勾上", "我有高血压", "是否有下列疾病", True), ("曾被拒签", "不勾", "2019 年被拒签过一次", "", True),
+                                               ("从未被拒签", "勾上", "2019 年被拒签过一次", "", True), ("曾被拒签", "勾上", "2019 年被拒签过一次", "", False), ("从未被拒签", "勾上", "我没被拒签过", "", False)):
+        say, why = tick(label, value, said, group)
+        assert say in ("ask", "deny") and (said in why and why.endswith("对的话你点头。") if crossed else "没说过要勾" in why), (label, value, why)
+
+
+def test_what_he_nodded_at_says_so(run: Run) -> None:
+    """反着的他点了头：清单、总账里的依据还是他的原话，写明是他点头定的。没点过名的网站，那一个框里也写上他的原话。"""
+    run.hook("UserPromptSubmit", prompt="2019 年被拒签过一次", submitted_prompt="2019 年被拒签过一次", prompt_id="s########1")
+    run.put("e1", R, "否", choice="否", group="是否曾被拒签").put("e2", "button", "提交申请", form=POST)
+    say, why = run.filled("e1", "否", "said", "2019 年被拒签过一次")
+    assert say == "ask" and "选成「否」：你说的是「2019 年被拒签过一次」。对的话你点头。" in why
+    p = last(f"t{run.n}")
+    assert p["state"] == "done" and p["cites"][0]["line"] == "2019 年被拒签过一次" and "2019 年被拒签过一次" in p["why"]
+    box = run.pre("click", {"ref": "e2"})[1]
+    assert re.search(r"否：否（你 \d\d:\d\d 说的「2019 年被拒签过一次」；你点头定的）", box), box
+    run.put("e3", R, "否", choice="否", group="是否曾被拒签", host="forms.example.net")
+    say, why = run.pre("fill", {"ref": "e3", "value": "否", "basis": "said", "source": "2019 年被拒签过一次"})
+    assert say == "ask" and "没点过名" in why and "你说的是「2019 年被拒签过一次」" in why
 
 
 def test_a_short_answer_is_to_what_it_just_asked(run: Run) -> None:

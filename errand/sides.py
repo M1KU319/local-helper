@@ -1,0 +1,163 @@
+"""健康、犯罪、入境这几样，一句话说的是有还是没有。格子里填的「是 / 否」和他的话对得上才直接填，反着的、看不出的弹框问他（gate.fill）。
+
+每个字都要有着落才算认出来：去掉说的那几样（THINGS）、直接连着它的否定（「没被拒签过」）、下面几张词表里不影响有没有的字，还剩下字的就是看不出，None。
+没有认出否定，不等于是「有」。词表短，认不出就多问他一句。
+
+  grave(words)               说到健康、犯罪、入境里的哪几样
+  side(text, kinds)          他的一段话说的是有（True）、没有（False）、看不出（None）
+  asking(question, kinds)    格子、它问的话：答「是」等于说有，还是说没有（「我没有犯罪记录」）
+  short(text)                整段就是一个短答（「没有」「No, never」「2 次」）：有还是没有
+  claimed(label, group, value, check, kinds)      格子里填了这个，等于说有还是没有
+  answered(text, asked, kinds)                    他回的短话，照它问的那几句，说的是有还是没有
+  covers(said, question, kinds, yes)              说的和问的是不是同一样东西：「没逾期过」不是「没被拒签过」，「有高血压」不是「有传染病」
+"""
+
+from __future__ import annotations
+
+import re
+
+from orders import CLAUSE, evened, flat
+
+GRAVE = {k: re.compile(p, re.I) for k, p in {
+    "健康": r"健康|身体|疾病|患病|[患生得]过?病|病史|传染病?|不?过敏|残疾人?|怀孕|孕[期妇]|妊娠|手术|精神(?:疾?病|障碍|状况)|慢性病|高血压|糖尿病|心脏病|肺?结核|肝炎|艾滋病?|癌症?|肿瘤|哮喘|癫痫|抑郁症"
+           r"|health|medical|disease|illness|disab|pregnan|allerg|tubercul|hypertension|blood pressure|diabet|hepatitis|\bhiv\b|\baids\b|cancer|asthma|epilep|heart condition",
+    "犯罪": r"犯[过了]?罪|刑事|案底|前科|判[过了]?刑|定罪|逮捕|被捕|拘留|违法|处罚|诉讼|非法(?!滞留|入境|居留|停留)|恐怖|吸毒|毒品|crim|convict|arrest|offen[cs]e|terror|\bdrugs?\b",
+    "入境": r"被?拒[过了]?签|拒绝入境|被拒|逾期|滞留|驱逐|遣返|遣送|吊销|非法(?:滞留|入境|居留|停留)|refus|\bdenied\b|overstay|deport|removed from"}.items()}
+# 每一样东西：是哪一样里的、叫法、算在哪一样里面。说没有：问的每一样，他说的要是它，或者它算在里面的那一样；说有：他说的那一样，要是问的，或者算在问的里面
+THINGS = {t: (k, re.compile(p, re.I), up) for k, t, p, up in (
+    ("健康", "病", r"疾病|患病|[患生得]过?病|病史|medical|disease|illness|(?:健康|身体)问题|health (?:condition|problem|issue)", None), ("健康", "慢性病", r"慢性|chronic", "病"),
+    ("健康", "传染病", r"传染|infectious|contagious", "病"), ("健康", "精神病", r"精神(?:疾?病|障碍)|mental", "病"), ("健康", "抑郁症", r"抑郁症", "精神病"),
+    ("健康", "高血压", r"高血压|hypertension|high blood pressure", "慢性病"), ("健康", "糖尿病", r"糖尿病|diabet", "慢性病"), ("健康", "心脏病", r"心脏病|heart condition", "慢性病"),
+    ("健康", "哮喘", r"哮喘|asthma", "慢性病"), ("健康", "癫痫", r"癫痫|epilep", "慢性病"), ("健康", "癌", r"癌|肿瘤|cancer", "病"), ("健康", "结核", r"结核|tubercul", "传染病"),
+    ("健康", "肝炎", r"肝炎|hepatitis", "传染病"), ("健康", "艾滋", r"艾滋|\bhiv\b|\baids\b", "传染病"), ("健康", "过敏", r"过敏|allerg", None), ("健康", "残疾", r"残疾|disab", None),
+    ("健康", "怀孕", r"怀孕|孕[期妇]|妊娠|pregnan", None), ("健康", "手术", r"手术", None),
+    ("犯罪", "犯罪", r"犯[过了]?罪|刑事|案底|前科|判[过了]?刑|定罪|crim|offen[cs]e|convict", None), ("犯罪", "拘捕", r"逮捕|被捕|拘留|arrest", None),
+    ("犯罪", "违法", r"违法(?!犯罪)|(?<!刑事)处罚|非法(?!滞留|入境|居留|停留)", None), ("犯罪", "诉讼", r"诉讼", None), ("犯罪", "恐怖", r"恐怖|terror", None), ("犯罪", "毒品", r"吸毒|毒品|\bdrugs?\b", None),
+    ("入境", "被拒", r"被拒(?!签|绝入境)|(?:refus|\bdenied\b)(?![^,.;]*\b(?:visa|entry|enter))", None),
+    ("入境", "拒签", r"拒[过了]?签|(?:refus|\bdenied\b)(?=[^.;]*\bvisa)|\bvisa refus", "被拒"), ("入境", "拒绝入境", r"拒绝入境|(?:refus|\bdenied\b)(?=[^.;]*\b(?:entry|enter)\b)", "被拒"),
+    ("入境", "逾期", r"逾期|滞留|overstay", None), ("入境", "遣返", r"驱逐|遣返|遣送|deport|removed from", None), ("入境", "吊销", r"吊销", None), ("入境", "非法入境", r"非法(?:入境|居留|停留)", None))}
+TOPIC = re.compile(r"(?:健康|身体)(?!问题)|精神状况|\b(?:health\w*|medical)\b(?! (?:condition|treatment|problem|issue))", re.I)      # 只说了是哪方面，没说有什么：「身体健康」
+
+_WORD = "(?:" + "|".join(p.pattern for p in GRAVE.values()) + r")(?:\w*[a-z])?"
+_ANY = rf"{_WORD}(?:(?: (?=[a-z]))?(?!被){_WORD})*"                             # 「刑事犯罪」「criminal convictions」是一样
+NOT = re.compile(r"不|没|无|未|非(?!法)|否|别|\b(?:no|not|never|none|nor|neither|without|false|nil|nope|cannot)\b|n't\b", re.I)
+_NOT = r"(?:没有?|无|未曾?|不(?:曾|存在|具有|患有|是|(?=过敏))|非(?!法)|\b(?:no|not|never|none|nor|neither|without)\b|n't\b)"
+_FILL = (r"(?:有|被|受到?|遭|过|得|患|犯|做|曾|因|任何|什么|哪个|国家|其[他它]|重大|严重|慢性|遗传|这[些类样]|那[些类样]|上述|以上|以下|下列|的|\s|\b(?:been|be|have|has|had|having|am|is|are|was|were|ever|any|an?|the|of|by|previous(?:ly)?|prior"
+         r"|known|other|such|suffer(?:ed|ing)?|from|serious|major|chronic|current(?:ly)?|get|got|to|past|with|infectious|contagious|history|records?)\b)")
+_TAIL = r"(?:记录|史|经历|情况|的|过|[两几三这那]|[项样个]|\s|\b(?:history|records?|conditions?|a|an|visas?|entry|for|to|any|of)\b)"
+_MORE = (rf"(?:{_TAIL}*(?:(?:或者?|\bor\b)\s*{_FILL}*|(?:和|、|及|以及|与|/|\band\b)\s*(?!被|有))|\s+(?:of|by|for|from|with|to)\s+(?:any |an? |the )?)")      # 否定管到后面的几样；「没有犯罪记录、被拒签过」的后一半不归它管
+JOINED = re.compile(rf"{_NOT}{_FILL}*{_ANY}(?:{_MORE}{_ANY})*{_TAIL}*|{_ANY}(?:记录|史|经历|情况|的[事话]?|这?回?事|\s|history|records?)*\s*[:：]?\s*(?:都|是|也|全|从来)*(?:没有?过?|无|否|none|no|nil)\W*$", re.I)      # 「没被拒签过」「没有犯罪记录和拒签史」；「犯罪记录：无」
+LISTED = re.compile(rf"(?<=[a-z]),\s*(?:or\s+|and\s+)?(?={_ANY}\b[^,.;]*\b(?:or|and)\b|(?<=, or ){_ANY}|(?<=, and ){_ANY})", re.I)                             # 「arrested, convicted or charged」是一串，不是三小句
+ASKING = re.compile(r"有无|有没有|是否|是不是|有否|有或(?:没有|无)|有/无|是/否|\byes ?(?:/|or) ?no\b|\b(?:whether )?or not\b|过没有?(?=\W*$)"
+                    r"|(?:如果?|若|要是)?(?:没有|无)(?:的话|者|则)?\s*[，,]?\s*(?:请|可以?|就)?(?:填写?|写|选|勾|留空|跳过|不填)[^，。；）)]{0,6}|\bif (?:none|not|no)\b[^.)]*", re.I)      # 问法里的这些不是说没有
+
+# 不影响有没有的字
+COUNTRY = r"英国|美国|法国|德国|中国|韩国|泰国|日本|加拿大|澳大利亚|澳洲|新西兰|新加坡|意大利|西班牙|瑞士|荷兰|俄罗斯|印度|申根|欧盟|香港|\b(?:uk|united kingdom|usa|united states|canada|australia|new zealand|france|germany|japan|ireland|schengen)\b"
+WHEN = (r"[\d一二两三四五六七八九十几]+|[年月日号次]|年[初底]|[去前今]年|上个月|以前|之前|过去|最近|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec"
+        r"|once|twice|years?|months?|last|past|ago)\b")
+SAY = r"我自己|本人|自己|我|从来?|一直|真的|确实|都|也|是|的|了|过|啊|\b(?:i|my|have|had|am|been|do|did|ever|really|also|before|or|and|charged?|visas?|entry|any|to|by|the|a)\b|'(?:ve|m|d)\b"      # 他说没有的那一句里
+NONE_OF = rf"{SAY}|什么|任何|既往"
+HAD = rf"{WHEN}|{SAY}|对[^\W\d_]{{1,6}}(?=过敏)|(?<=allergic )to [a-z ]+|{COUNTRY}|有|被|受到?|遭到?|曾经?|得|患|犯|做|在|国家|签证|申请|记录|史|经历|\b(?:was|were|got|in|on|at|from|for|of|an|when|applying|application|country|history|records?)\b"      # 他说有的那一句里
+ASK = (rf"次数|您|你|申请人|请问?|选择|说明|如有|若有|入境|出境|境外|地区|任何|下列|以下|上述|哪[些个]|其[他它]|存在|严重|重大|慢性|目前|现在|当前|包括|含|或者?|和|及|以及|与|内|近|里|吗|原因|日期|时间|详情|情况|既往|这|样|[个项]|必填"
+       r"|\b(?:has|you|your|applicant|be|are|is|does|countries|including|enter|leave|remain|border|applications?|applied|previous(?:ly)?|within|records?|offen[cs]es?|treatment|conditions?|problems?|issues?|known|serious|major|chronic|infectious"
+       r"|contagious|current(?:ly)?|suffer(?:ed|ing)?|other|following|please|select|state|anywhere|that|it|true|number|how|many|times|reasons?|dates?|details|yes|received?|require|with|abroad|overseas|immigration|if|give)\b" + rf"|{HAD}")
+LIMITS = re.compile(r"(?:过去|最近|近|前)\s*[\d一二两三四五六七八九十几]+\s*个?[年月]|[\d一二两三四五六七八九十]+\s*个?[年月](?:以|之)?[内来]|\b(?:last|past|within)\b[^,.;]{0,16}\b(?:years?|months?)\b|\bsince\b|严重|重大|目前|现在|当前|\b(?:serious|major|current(?:ly)?)\b", re.I)
+ANYWHERE = re.compile(r"任何|其[他它]国|包括|\b(?:any (?:other )?country|anywhere|including|other countr)", re.I)
+HEALED = re.compile(r"[得患]过|曾|以前|好了|治好|痊愈|\b(?:had|used to|cured|recovered)\b", re.I)
+EVER = re.compile(r"曾|过|史|记录|经历|既往|\b(?:ever|history|had|previous|past)\b", re.I)
+SAVE = re.compile(r"除[了去开非]|唯一|但|不过(?!敏)|可是|就|只|仅|[一1两2二]次|那次|\b(?:except|apart from|other than|aside from|unless|but|only|once|twice|however)\b", re.I)      # 说没有的那一句，前后跟着例外
+APART = re.compile(r"\W*(?:但|可是|不过|而且|后来|另外|去年|前年|我|有|得过|患|\d|but\b|however\b|i\b|in \d)", re.I)      # 另起一头说的一小句
+
+NO = re.compile(r"(?:我|以上|这[几些][条样个项]|[两三几][条样个项]|都|全|均|皆|也|从来?|一直)*(?:没有?过?|没得过|无|否|不是|从未有?过?|不存在)(?:上述|以上|此类?|这种)?(?:情况)?[的了啊]*|不适用"
+                r"|no|nope|never|none(?: of (?:the above|these|them))?|not applicable|n|n/a|nil|false|(?:no )?i (?:have ?n[o']t|do ?n[o']t|am not|did ?n[o']t|have never|never have)", re.I)
+YES = re.compile(r"(?:我)?(?:有|有的|有过|是|是的|对|对的|曾有|曾经有过|得过|患过)[啊]?|y|yes|yep|yeah|true|(?:yes )?i (?:have|do|did|am)", re.I)
+ALL_YES = re.compile(r"(?:[两三几这][几些]?[条样个项])?(?:都|全都?|均)(?:有|是)[的过]?|both|all of (?:them|these)|yes to (?:both|all)", re.I)
+TIMES = re.compile(r"[1-9]\d{0,2}|(?:[1-9]\d?|[一两二三四五六几])\s*次|once|twice", re.I)      # 问几次的格子
+
+
+def grave(words: str) -> set[str]:
+    """说的是健康、犯罪、入境里的哪几样。"""
+    return {k for k, p in GRAVE.items() if p.search(words)}
+
+
+def clear(x: str, words: str) -> bool:
+    """去掉说的那几样、words 里的字、标点（问号除外），什么都不剩。"""
+    return not re.sub(rf"{_ANY}|{words}|[^\w?？]|_", "", x, flags=re.I)
+
+
+def bearing(x: str, kinds: set[str], yes: str, no: str) -> bool | None:
+    """这一小句说的那一样是有、是没有。yes、no：两种说法里各自放过的字。"""
+    if not NOT.search(x):
+        return True if clear(x, yes) else None
+    rest = JOINED.sub(" ", x)
+    return False if not NOT.search(rest) and not kinds & grave(rest) and clear(rest, no) else None
+
+
+def one(sides: list[bool | None]) -> bool | None:
+    """几处都在同一边的是哪一边；没有、不在一边、有看不出的，都是看不出。"""
+    return sides[0] if len(set(sides)) == 1 else None
+
+
+def clauses(text: str) -> list[str]:
+    return [x for x in CLAUSE.split(LISTED.sub(" or ", TOPIC.sub(" ", evened(text)))) if flat(x)]
+
+
+def side(text: str, kinds: set[str]) -> bool | None:
+    """说到这几样的每一小句都在同一边才算。前后挨着的一小句会改它意思的看不出：说没有的，跟着例外（「没被拒签过，就一次」）；说有的，旁边有否定、又不是另起一头（「被拒签过？从来没有」）。"""
+    parts, out = clauses(text), []
+    for k, x in enumerate(parts):
+        if kinds & grave(x):
+            before, after = parts[k - 1] if k else "", parts[k + 1] if k + 1 < len(parts) else ""
+            got = bearing(x, kinds, HAD, NONE_OF)
+            reach = NOT.search(before) and not APART.match(x) or NOT.search(after) and not grave(after)
+            save = SAVE.search(before) and not grave(before) or SAVE.search(after) and not grave(after)
+            out.append(None if got and reach or got is False and save else got)
+    return one(out)
+
+
+def asking(question: str, kinds: set[str]) -> bool | None:
+    parts = [x.rstrip("?？ ") for y in clauses(ASKING.sub(" ", question)) for x in re.split(r"[:：\n]", y) if kinds & grave(x)]
+    return one([bearing(x, kinds, ASK, ASK) for x in parts])
+
+
+def short(text: str) -> bool | None:
+    parts = [p for x in re.split(r"[，,。.!！；;\n]+", evened(text)) if (p := x.strip())]
+    return one([False if NO.fullmatch(p) or p == "0" else True if YES.fullmatch(p) or ALL_YES.fullmatch(p) or TIMES.fullmatch(p) else None for p in parts])
+
+
+def claimed(label: str, group: str, value: str, check: bool, kinds: set[str]) -> bool | None:
+    """问的带着期限、国家、程度的（「过去十年」「被英国拒签」「严重疾病」）：填的是说有，他说的那一回算不算在里面看不出。"""
+    q = label if kinds & grave(label) else group
+    if check:
+        means = asking(q, kinds) if q == label or not NOT.search(label) else short(label)
+        got = means if value == "勾上" or means is None else not means
+    elif kinds & grave(value):                                     # 填的自己就是一句整话，不看怎么问的
+        got = side(value, kinds)
+    else:
+        means, v = asking(q, kinds), short(value)
+        got = None if means is None or v is None else v is means
+    return None if got and (LIMITS.search(q) or re.search(COUNTRY, q, re.I) and not ANYWHERE.search(q)) else got
+
+
+def answered(text: str, asked: str, kinds: set[str]) -> bool | None:
+    """text：他那一整段话，要整段就是一个短答。问法带否定的（「你没有犯罪记录，对吗？」）看不出；问了两样以上，他只回「有」的，也看不出是哪一样。"""
+    got = short(text) if asking(asked, kinds) is True and not re.fullmatch(r"[\W\d]*", text) else None      # 只回一个数字的，多半是在挑第几个
+    several = len([x for x in asked.splitlines() if x.strip()]) > 1 or len(things(asked, set(GRAVE))) > 1
+    return None if got and several and not ALL_YES.fullmatch(flat(text)) else got
+
+
+def things(text: str, kinds: set[str]) -> set[str]:
+    return {t for t, (k, p, _) in THINGS.items() if k in kinds and p.search(evened(text))}
+
+
+def within(t: str | None) -> set[str]:
+    """它自己，和它算在里面的那几样。"""
+    return {t} | within(THINGS[t][2]) if t else set()
+
+
+def covers(said: str, question: str, kinds: set[str], yes: bool) -> bool:
+    """以前得过的，不当现在有：问的是以前有没有过才算。"""
+    his, asks = things(said, kinds), things(question, kinds)
+    if yes:
+        return any(asks & within(t) for t in his) and not ("健康" in kinds and HEALED.search(said) and not EVER.search(question))
+    return bool(asks) and all(his & within(t) for t in asks)

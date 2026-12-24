@@ -96,12 +96,12 @@ OUT = re.compile(r"除|\b(?:any|every|all)\w*\b.*\bbut\b", re.I)                
 AWAY = re.compile(r"算了|免了|除外|以外|之外")                                                               # 值后面的，没有否定的字也是说不要
 LATER_ON = re.compile(rf"\s+(?:先|就|请|但)*(?:{HOLD.pattern})", re.I)                                                 # 「职业会计 先别交」：隔开说的先别交，不是说前面那样
 # 他说的是以前的、已经不用的（「以前住…」「…停用了」）：和说不要一样
-AGO = (r"以前|之前|此前|先前|原先|原来(?!如此)|从前|曾经|曾(?:用|住|叫)|(?<![依照仍守怀])旧(?!金山|历)|老(?=地址|住址|号|电话|手机|邮箱|护照)|(?<![目当眼])前(?=公司|雇主|单位|东家|妻|夫|任|男友|女友)"
+AGO = (r"以前|之前|此前|先前|原先|原来(?!如此)|从前|曾经|曾(?:用|住|叫)|(?<![依照仍守怀])旧(?!金山|历)|老(?=地址|住址|号|电话|手机|邮箱|护照)|(?<![目当眼])前(?=公司|雇主|单位|东家|妻|夫|任|男友|女友)|上一?[个任家份](?=地址|住址|住处|公司|单位|工作|雇主|号|护照|邮箱)"
        r"|(?:去年|前年|当年|小时候|那时候?)[^，；]{0,3}(?:还|都|是|住|在|用|叫)|\bused to\b|\bprevious(?:ly)?\b|\bformer(?:ly)?\b|(?<!years[- ])(?<!year[- ])(?<!months[- ])(?<!month[- ])(?:(?-i:\bOld\b)(?!\s+(?-i:[A-Z]))|(?-i:\b(?:old|OLD)\b))")
 OVER = (r"停用|弃用|注销|作废|过期|失效|离职|辞职|被裁|丢[了失掉]|遗失|挂失|退租|(?<![可免费能])取消"
         r"|\b(?:expired|lost|stolen|cancell?ed|resigned|laid off|no longer)\b|(?<!the )(?<!turn )\bleft\b(?! (?:side|hand|seat|aisle|window))")
 PAST = re.compile(rf"{AGO}|{OVER}|搬[走离出]|卖[了掉]", re.I)                                     # 值前面的
-PAST_AFTER = re.compile(rf"{PAST.pattern}|搬(?!进|来|入|过[来去])|换[了新掉过]|退掉|裁[了掉]", re.I)                       # 值后面的：「晨曦路 3 号搬走了」
+PAST_AFTER = re.compile(rf"{PAST.pattern}|搬(?!进|来|入|过[来去])|换[了新掉过]|退掉|裁[了掉]|\bbefore\W*$", re.I)                       # 值后面的：「晨曦路 3 号搬走了」
 INTO = re.compile(r"\s*(?:已经?|就|都|要|想)?(?:改|换|变更?|调整?|挪|搬)(?:成|到|为|去|至)|\s+(?:is |was |has been |have |had )?(?:changed|moved|switched|updated|renamed) to\b", re.I)      # 紧跟在值后面的：「从 A 改成 B」，A 是以前的
 MOVED = re.compile(r"\b(?:mov|chang|switch|updat|renam|relocat)\w*\b[^,.;]*\bfrom\s*$", re.I)                         # 「moved from A to B」的 A；「from London to Paris」不是
 PAST_NEXT = re.compile(rf"(?:已经?|早就?|都|就|现在|这个?|那个?|它|是|也)*(?:{AGO}|{OVER}|搬[走离了]*)[了的]*|(?:it'?s |it is |this is |that'?s |has |now )*(?:expired|old|no longer \w+)", re.I)      # 「护照 E123，已经作废了」：后面一小句整个就是这个
