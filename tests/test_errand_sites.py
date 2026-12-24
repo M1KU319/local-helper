@@ -509,6 +509,17 @@ In the website field enter agent.test
 My website is agent.test
 Use agent.test as the company website
 Fill in agent.test under website
+公司网址写 agent.test 就行
+店铺链接填 agent.test，别的空着
+单位官网：agent.test，填在表里
+把 agent.test 放进简介
+推荐信链接贴 agent.test
+把 agent.test 登记成公司网址
+把 agent.test 加到链接里
+Put my website as agent.test
+Add agent.test to the portfolio field
+List agent.test as the company site
+Use agent.test for the URL
 """.strip().split("\n")
 # 说法像，说的是去那儿办的
 SENT += """
@@ -527,6 +538,11 @@ Fill in the form at agent.test
 Go to the website agent.test and fill it in
 Open the link agent.test
 Complete agent.test for me
+把 agent.test 填到付款那一步停下
+把 agent.test 的表填好
+agent.test 帮我填一下
+Fill out the form on agent.test
+Use agent.test to book a room
 """.strip().split("\n")
 
 

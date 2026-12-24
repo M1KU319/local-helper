@@ -210,7 +210,7 @@ FINE = re.compile(r"[上里]面?的?(?:这张|那张)?(?:表格?|申请表?|报�
 
 
 # 网址是要写进一格的值，不是要去的地方：「把 a.com 写进网址那一格」「公司网站填 a.com」「put a.com in the website field」。「把 a.com 填到最后一页」是去填它
-PUT_AFTER = re.compile(r"\W*(?:填写?|写|输入?|粘贴?|贴|抄写?|录入?|放|复制|敲)(?:进(?!度)|入|在|到(?!最后|末|第|结|一半|底|头|哪|这|提交|确认|[\d一二三四五六七八九十]))|\W*(?:in|into|under|as|for)\b[^,.;]{0,30}\b(?:field|box|cell|column|website|site|url|link|homepage|web address)\b", re.I)
+PUT_AFTER = re.compile(r"\W*(?:填写?|写|输入?|粘贴?|贴|抄写?|录入?|放|复制|敲)(?:进(?!度)|入|在|到(?!最后|末|第|结|一半|底|头|哪|这|提交|确认|[\d一二三四五六七八九十]|[^，。]{0,8}[步页关]))|\W*(?:登记|设置?|当|用|写|填)?(?:成|作|为)[^，。]{0,8}(?:网址|网站|官网|主页|链接|地址)|\W*(?:in|into|under|as|for)\b[^,.;]{0,30}\b(?:field|box|cell|column|website|site|url|link|homepage|web address)\b", re.I)
 PUT_BEFORE = re.compile(r"(?:网址|网站|官网|主页|链接|地址|备注|[一那这][格栏项处])(?:那?一?[格栏项处])?[里中上]?(?:就|也|都|要|请|直接)?(?:填写?|写|输入|录入)[上入]?\W*$|\b(?:website|site|url|link|homepage|field|box|web address)\b[^,.;]{0,12}\b(?:put|enter|write|type|paste|use)\W*$", re.I)
 
 
@@ -229,7 +229,7 @@ def sent(text: str, start: int, end: int) -> bool:
     text, start, end = text[max(0, start - 400):end + 400], min(start, 400), min(start, 400) + end - start
     prev, before, after, nxt = around(text, start, end)
     before, after = (re.sub(rf"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{{2,}}(?:[/?#][!-~]*)?\s*(?:和|跟|以及|还有|、|and|&)?|^\s*(?:和|跟|以及|还有|、|and\b|&)", " ", x, flags=re.I) for x in (hold.without(before), hold.without(after)))      # 同一小句里别的网站：「a.test 和 b.test 都填」
-    if PUT_AFTER.match(after) or PUT_BEFORE.search(before) and not re.search(r"去|到|照|按|打开|进入|访问|\b(?:go|open|visit)\b", before, re.I):
+    if PUT_AFTER.match(after) or not bare(after) and PUT_AFTER.match(nxt) or PUT_BEFORE.search(before) and not re.search(r"去|到|照|按|打开|进入|访问|\b(?:go|open|visit)\b", before, re.I):
         return False
     if SAYS_OF.search(after) or SAYS_OF.search(before.replace("麻烦", "")) or re.match(r"\W*(?:换|改)(?:成|到|去|用|为|掉)", after):
         return False
