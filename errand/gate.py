@@ -185,8 +185,13 @@ def inside(value: str, line: str, i: dict | None = None) -> bool:
 
 
 def stated(value: str, line: str, i: dict | None = None) -> bool:
-    """值在这一句里有，说的也是要它：不是说不要的、在问的。"""
-    return inside(value, line, i) and not orders.refused(value, line, lambda v, x: inside(v, x, i))
+    """值在这一句里有，说的也是要它：不是说不要的、在问的、说以前的。"""
+    return inside(value, line, i) and not orders.refused(value, line, lambda v, x: inside(v, x, i), was(i))
+
+
+def was(i: dict | None) -> bool:
+    """这一格问的就是以前的：「曾用名」「Previous address」。"""
+    return bool(i and orders.PAST_ASKED.search(orders.BY.sub("", f"{i['label']} {i['group']}")))
 
 
 def numbers(line: str) -> list[tuple[str, str]]:
@@ -471,18 +476,18 @@ class Stop(Exception):
     """拦下。"""
 
 
-def told(words: str) -> dict | None:
-    """他的原话里有没有这几个字：哪一句、什么时候说的。最后一处是说不要的、在问的，而那几个字没引进来：Stop，给它看整句。"""
+def told(words: str, i: dict) -> dict | None:
+    """他的原话里有没有这几个字：哪一句、什么时候说的。i：要填的那一格。最后一处是说不要的、在问的、说以前的，而那几个字没引进来：Stop，给它看整句。"""
     hit, asked = None, bool(re.search("[?？]", words))
     for r in heard() if len(flat(words)) > 1 else [r for r in heard() if flat(r["text"]) == flat(words)]:      # 一个字的，整句就是这个字才算（问他有没有，他回「无」）
         text = orders.evened(r["text"])
         for start, end in orders.spots(words, text):
             if asked:                                          # 问号也引进来了
                 end += len(re.match(r"[\s?？]*", text[end:])[0])
-            if (no := orders.doubt(text, start, end)) or not r.get("loose"):       # 中途插进来的只认说不要的
+            if (no := orders.doubt(text, start, end, was(i))) or not r.get("loose"):       # 中途插进来的只认说不要的
                 hit = r, no, orders.sentence(text, start, end)
     if hit and hit[1]:
-        raise Stop(f"「{words}」在用户的原话里是「{hit[2]}」，有「{hit[1]}」：是说不要，或者是在问。不要的别填。要引这一句就把「{hit[1]}」也引进来，basis 写 guess；看不懂他要什么的，空着，停下来问他。")
+        raise Stop(f"「{words}」在用户的原话里是「{hit[2]}」，有「{hit[1]}」：是说不要、说的是以前的，或者是在问。不要的别填。要引这一句就把「{hit[1]}」也引进来，basis 写 guess；看不懂他要什么的，空着，停下来问他。")
     return {"line": words, "t_ms": hit[0]["t_ms"], "turn": hit[0]["turn"], "pasted": flat(words) not in flat(hit[0]["typed"])} if hit else None
 
 
@@ -517,7 +522,7 @@ def basis(a: dict, i: dict, page_text: str, yes_no: bool) -> tuple[str, list[dic
     value, kind, source = a["value"], a["basis"], a["source"]
     retry = "推出来的、翻译过来的：basis 写 guess，source 写从哪一条（编号，或者用「」引他的原话）、怎么推的。哪里都没有、只有用户知道的不要猜，空着问他。"
     if kind == GUESS:
-        quotes = [told(q) for q in [*[source] * (len(flat(source)) > 3), *re.findall(r"[「『“\"‘]([^「」『』“”\"‘’]+)[」』”\"’]", source)]]      # 整句就是他的话、没加引号的也算
+        quotes = [told(q, i) for q in [*[source] * (len(flat(source)) > 3), *re.findall(r"[「『“\"‘]([^「」『』“”\"‘’]+)[」』”\"’]", source)]]      # 整句就是他的话、没加引号的也算
         cites = [q for q in quotes if q] + numbered(source)
         exact = any(stated(value, c["line"], i) for c in cites)
         if not exact and not counted(value, cites):
@@ -532,7 +537,7 @@ def basis(a: dict, i: dict, page_text: str, yes_no: bool) -> tuple[str, list[dic
             raise Stop(f"basis 写的是 {kind}，编号却不是那一种。")
         what = "；".join(f"{c['id']}「{c['line']}」" for c in cites)
     elif kind == SAID:
-        cites, what = [told(source)], f"用户说的「{source}」"
+        cites, what = [told(source, i)], f"用户说的「{source}」"
         if not cites[0] and len(flat(source)) > 1 and any(flat(source) in flat(r["text"]) for r in heard()):
             raise Stop(f"「{source}」是用户中途插进来的，不知道是不是他亲手打的，不能当依据。空着，停下来请他再说一遍。")
         if not cites[0]:
@@ -544,7 +549,7 @@ def basis(a: dict, i: dict, page_text: str, yes_no: bool) -> tuple[str, list[dic
     if any(stated(value, c["line"], i) if kind != PAGE else inside(value, c["line"], i) for c in cites):
         return kind, cites, True
     if kind != PAGE and any(inside(value, c["line"], i) for c in cites):
-        raise Stop(f"「{value}」在{what}里，是说不要，或者是在问：不算他要这个。不要的别填；真是从这一句推出来的，basis 写 guess，source 把整句引上、写怎么推的；看不懂的空着问他。")
+        raise Stop(f"「{value}」在{what}里，是说不要、说的是以前的，或者是在问：不算他要这个。不要的别填；真是从这一句推出来的，basis 写 guess，source 把整句引上、写怎么推的；看不懂的空着问他。")
     if yes_no:
         return kind, cites, False
     which = "还是".join({"m": "月", "d": "日"}[k] for k in sorted(piece(i, value), reverse=True))

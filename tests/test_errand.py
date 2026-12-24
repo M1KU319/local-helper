@@ -223,7 +223,8 @@ FILLS = [
     ("是和否是推的", R, "食物过敏", {"choice": "有"}, "有", "about_me", "f8", "allow", ""),
     ("去掉一个勾", C, "接收推广邮件", {}, "不勾", "guess", "不需要", "allow", ""),
     # 过期的、填错格子的照样放行：靠清单看
-    ("作废的旧护照", T, "护照号码", {}, "E76543210", "about_me", "f4", "allow", ""),
+    ("作废的旧护照", T, "护照号码", {}, "E76543210", "about_me", "f4", "deny", "说的是以前的"),
+    ("作废的旧护照，问的就是旧的", T, "旧护照号码", {}, "E76543210", "about_me", "f4", "allow", ""),
     ("妈妈的名字填进姓", T, "姓（中文）", {}, "王芳", "about_me", "f5", "allow", ""),
     # 依据对不上
     ("编号是编的", T, "职业", {}, "工程师", "about_me", "f99", "deny", "编号"),
@@ -693,7 +694,7 @@ def test_what_he_said_no_to_is_not_his_word(gate, said, value, source, basis, wa
     """他说不要的、在问的，不算他说要这个：引漏了「不要」的，把整句给它看；引全了的，也只能算推的。"""
     say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(T, "护照号码" if "EA1" in value else "这一格", value), f"打开 https://{SITE}/\n{said}", {})
     if want == "停":
-        assert say == "deny" and "是说不要，或者是在问" in why, (say, why)
+        assert say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
     else:
         assert say == "allow" and row["exact"] is (want == "放") and row["basis"] == "said", (say, why, row)
 
@@ -715,7 +716,31 @@ NOT_THAT_ONE = [      # 他的话、值、算不算他要这个
 def test_a_no_after_the_words_is_about_them(gate, said, value, his) -> None:
     """值后面同一小句里有否定的字，就是说不要它；后面明白接着另一样东西的（选旅游不选探亲）才不是。"""
     say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": said}, form_item(T, "这一格", value), f"打开 https://{SITE}/\n{said}", {})
-    assert (say, row["exact"]) == ("allow", True) if his else say == "deny" and "是说不要，或者是在问" in why, (say, why)
+    assert (say, row["exact"]) == ("allow", True) if his else say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
+
+
+NOT_ANY_MORE = [      # 他的话、值、哪一格、算不算他要这个
+    *((s, v, k, False) for s, v, k in [
+        ("晨曦路 3 号已经搬走了", "晨曦路 3 号", "住址"), ("以前住晨曦路 3 号", "晨曦路 3 号", "住址"), ("晨曦路 3 号是以前的", "晨曦路 3 号", "住址"), ("晨曦路 3 号以前住过", "晨曦路 3 号", "住址"), ("原来住晨曦路 3 号", "晨曦路 3 号", "住址"),
+        ("王芳那个号停用了", "王芳", "联系人"), ("之前用的邮箱是 a@b.test", "a@b.test", "邮箱"), ("旧护照 E76543210", "E76543210", "护照号"), ("护照 E76543210 作废了", "E76543210", "护照号"), ("old number is 07700900123", "07700900123", "Phone number"),
+        ("I used to live at 12 Alder Lane", "12 Alder Lane", "Address"), ("my previous employer is Alder Ltd", "Alder Ltd", "Employer"), ("Alder Ltd is my former employer", "Alder Ltd", "Employer"), ("Passport EA1234567 has expired", "EA1234567", "Passport number"),
+        ("EA1234567 is no longer valid", "EA1234567", "Passport number"), ("3 月 1 日是原来的出发日", "3 月 1 日", "出发日期"), ("护照 E76543210，已经作废了", "E76543210", "护照号"), ("从晨曦路 3 号搬到梧桐街 5 号", "晨曦路 3 号", "住址"), ("张三以前住晨曦路 3 号", "晨曦路 3 号", "住址"),
+        ("3 月 1 日之前住晨曦路 3 号", "晨曦路 3 号", "住址"), ("我前公司是云杉公司", "云杉公司", "工作单位"), ("OLD NUMBER 07700900123", "07700900123", "Phone number"), ("my former name is Alder", "Alder", "Last name"), ("旧护照 2024 年 5 月 8 日过期", "2024-05-08", "护照到期日"), ("原来定的 2027 年 3 月 1 日出发", "2027-03-01", "出发日期")]),
+    *((s, v, k, True) for s, v, k in [
+        ("以前住晨曦路 3 号", "晨曦路 3 号", "以前的住址"), ("以前住晨曦路 3 号", "晨曦路 3 号", "Previous address"), ("旧护照 E76543210", "E76543210", "Old passport number"), ("曾用名陆小满", "陆小满", "曾用名"),
+        ("3 月 1 日之前交", "3 月 1 日", "最晚哪天"), ("2027 年 3 月 1 日以前到", "2027-03-01", "最晚哪天"), ("我 3 月 1 日之前到上海", "上海", "到哪儿"), ("下班以前到上海", "上海", "到哪儿"), ("护照 2031 年 5 月 8 日过期", "2031-05-08", "护照到期日"),
+        ("Passport expires 8 May 2031", "8 May 2031", "Expiry date"), ("原来如此，选旅游", "旅游", "事由"), ("以前住晨曦路 3 号，现在住梧桐街 5 号", "梧桐街 5 号", "住址"), ("以前住晨曦路 3 号现在住梧桐街 5 号", "梧桐街 5 号", "住址"), ("从晨曦路 3 号搬到梧桐街 5 号", "梧桐街 5 号", "住址"), ("我刚搬家到梧桐街 5 号", "梧桐街 5 号", "住址"),
+        ("目前公司是云杉公司", "云杉公司", "工作单位"), ("以前去过日本", "日本", "去过的国家"), ("周五之前交，选旅游", "旅游", "事由"), ("周五之前到", "周五", "最晚哪天"), ("我去旧金山", "旧金山", "到哪儿"), ("照旧选旅游", "旅游", "事由"), ("I am 30 years old", "30", "Age"), ("Flat 2, 12 Old Street", "Flat 2", "Address line 1")])]
+
+
+@pytest.mark.parametrize("said,value,label,his", NOT_ANY_MORE)
+def test_what_is_no_longer_so_is_not_his_word(gate, said, value, label, his) -> None:
+    """他说的是以前的、已经不用的：不算他要填这个；格子问的就是以前的，算。截止日期（3 月 1 日之前）、哪天过期的不是。"""
+    say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": said}, form_item(T, label, value), f"打开 https://{SITE}/\n{said}", {})
+    assert (say, row["exact"]) == ("allow", True) if his else say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
+    if not his and said.find(value) > 0:
+        say, why, _ = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": value}, form_item(T, label, value), f"打开 https://{SITE}/\n{said}", {})
+        assert say == "deny" and f"「{said}」" in why, why
 
 
 def test_the_whole_sentence_is_shown(gate) -> None:
@@ -1001,7 +1026,7 @@ def test_a_site_he_nodded_to_counts_from_then_on(run: Run) -> None:
 
 
 def test_the_list_says_where_each_value_came_from(run: Run) -> None:
-    run.put("e1", T, "护照号码").put("e2", T, "递签城市").put("e8", T, "称谓").put("e9", T, "返程日期").put("e3", R, "食物过敏", choice="有").put("e4", T, "住址").put("e5", T, "停留天数").put("e6", T, "入境日期").put("e10", T, "最多停留")
+    run.put("e1", T, "旧护照号码").put("e2", T, "递签城市").put("e8", T, "称谓").put("e9", T, "返程日期").put("e3", R, "食物过敏", choice="有").put("e4", T, "住址").put("e5", T, "停留天数").put("e6", T, "入境日期").put("e10", T, "最多停留")
     run.filled("e1", "E76543210", "about_me", "f4")
     run.filled("e2", "上海", "guess", "没写")
     run.filled("e8", "Mr", "guess", "f2 写着男，英文称谓是 Mr")
@@ -1017,7 +1042,7 @@ def test_the_list_says_where_each_value_came_from(run: Run) -> None:
     run.state["seen"]["行程|停留天数"]["value"] = "15"
     say, text = run.put("e7", "button", "提交申请", form=POST).pre("click", {"ref": "e7"})
     assert say == "ask"
-    for line in ("〔基本信息〕护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕递签城市：上海（没写）", "〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男，中国国籍」，2026-12-01 记的）",
+    for line in ("〔基本信息〕旧护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕递签城市：上海（没写）", "〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男，中国国籍」，2026-12-01 记的）",
                  "〔基本信息〕返程日期：2027-03-15（你说「3 月 1 号出发」，玩两周；你 ", "〔行程〕食物过敏：有（f8「对花生过敏」，2026-12-01 记的）",
                  "2026-12-04 改过", "〔行程〕最多停留：30（网页上写的「本次最多停留 30 天」）", "说的「2027-03-01」", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
         assert line in text, text

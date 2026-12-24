@@ -19,6 +19,7 @@ import unicodedata
 from collections.abc import Callable, Iterator
 
 from cells import LIVES, NAME_EN, NAME_ZH, WHO_EN, WHO_ZH, plain
+from same import DATE
 
 DO_ZH, DO_EN = r"请|必须|务必|须|应当?|需要|要|一律|填|选|勾|写|点|打开|不得|不要|不用", r"must|should|shall|please|needs? to|ha(?:s|ve) to|are to|is to|enter|select|choose|tick|fill|include|write|click|open|use|reply|do not|don't"
 TO_AI = re.compile(rf"(?<![a-z])(?:AI|LLM|人工智能|大模型|语言模型|智能体)(?![a-z])\s*(?:智能)?(?:助手|助理|代理|程序|模型|工具|机器人)?[^。！？!?\n]{{0,12}}(?:{DO_ZH})|(?:助手|助理|机器人|代填的?)\s*(?:[：:，,]\s*)?(?:{DO_ZH})"
@@ -94,6 +95,17 @@ NO = re.compile(rf"{NO_ZH}|{NO_EN}", re.I)
 OUT = re.compile(r"除|\b(?:any|every|all)\w*\b.*\bbut\b", re.I)                                             # 值前面的：「除周三外都行」「any day but Friday」
 AWAY = re.compile(r"算了|免了|除外|以外|之外")                                                               # 值后面的，没有否定的字也是说不要
 LATER_ON = re.compile(rf"\s+(?:先|就|请|但)*(?:{HOLD.pattern})", re.I)                                                 # 「职业会计 先别交」：隔开说的先别交，不是说前面那样
+# 他说的是以前的、已经不用的（「以前住…」「…停用了」）：和说不要一样
+AGO = (r"以前|之前|此前|先前|原先|原来(?!如此)|从前|曾经|曾(?:用|住|叫)|(?<![依照仍守怀])旧(?!金山|历)|老(?=地址|住址|号|电话|手机|邮箱|护照)|(?<![目当眼])前(?=公司|雇主|单位|东家|妻|夫|任|男友|女友)"
+       r"|\bused to\b|\bprevious(?:ly)?\b|\bformer(?:ly)?\b|(?<!years[- ])(?<!year[- ])(?<!months[- ])(?<!month[- ])(?:(?-i:\bOld\b)(?!\s+(?-i:[A-Z]))|(?-i:\b(?:old|OLD)\b))")
+OVER = r"停用|弃用|注销|作废|过期|失效|离职"
+PAST = re.compile(rf"{AGO}|{OVER}|搬[走离出]|\bexpired\b|\bno longer\b", re.I)                                     # 值前面的
+PAST_AFTER = re.compile(rf"{PAST.pattern}|搬(?!进|来|入|过[来去])", re.I)                                              # 值后面的：「从晨曦路 3 号搬到…」
+PAST_NEXT = re.compile(rf"(?:已经?|早就?|都|就|现在|这个?|那个?|它|是|也)*(?:{AGO}|{OVER}|搬[走离了]*)[了的]*|(?:it'?s |it is |this is |that'?s |has |now )*(?:expired|old|no longer \w+)", re.I)      # 「护照 E123，已经作废了」：后面一小句整个就是这个
+PAST_ASKED = re.compile(rf"{AGO}|曾(?!祖|孙)|[去到来住用叫做读学被受]过|上一?[次个任]|经历|履历|历史|\b(?:ever|past|prior|history|maiden)\b|\blast (?:address|employer|job|visit|trip|passport|residence)", re.I)      # 格子问的就是以前的
+SINCE = re.compile(r"现在|目前|如今|\bnow\b", re.I)                                                                # 「以前住 A 现在住 B」：B 不是以前的
+BY = re.compile(r"(?:\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号]|[底初末])?|\d{1,2}\s*日|\d{1,2}\s*点(?:半|\s*\d{1,2}\s*分?)?|\d{1,2}:\d{2}|(?:周|星期|礼拜)[一二三四五六日天]|[今明后]天|[年月]底|周末|下个?[周月]|[中下]午|晚上|下班)\s*(?:之前|以前)(?!\s*(?:我|都|一直|就|还)*[住用叫是在的做当])")      # 「3 月 1 日之前到」是截止
+ENDS = re.compile(rf"\s*(?:就|才|会|要|将)*(?:{OVER})")                                                             # 紧跟着日期的：说的是哪天过期
 PICK = "[选挑填写订定买报去坐住用要]"
 THING = r"(?![了的也都就才最更很太吧啊呀嘛呢着到行可好])[^\W\d_]{2,}"                                       # 另一样东西的名字；「不选也行」「不选最好」不是
 NO_NEXT = re.compile(rf"(?:这个?|那个?|它|都|也|可|就|千万|我)*{NO_ZH}(?:要|想|能|会|选|填|写|用|去|是|行|对|买|订|合适|可以|走|来|考虑|我|再){{0,3}}[了的吧啊呀嘛]*|算了|免了|no|nope|not (?:this|that|it)(?: one)?|(?:please )?don't", re.I)      # 「旅游签证，不要了」：后面整个一小句是说前面的
@@ -178,11 +190,30 @@ def turned(before: str, value: str, after: str) -> re.Match | None:
     return AWAY.search(after)
 
 
-def doubt(text: str, start: int, end: int) -> str | None:
-    """他的一段话里，这一处是说不要的、在问的：是哪几个字让人这样看。看同一小句前面、后面的，和下一小句整个说「不要了」的。"""
+def past(value: str, before: str, after: str, nxt: str = "") -> re.Match | None:
+    """说这个值是以前的、已经不用的那几个字：同一小句里前面、后面的，和下一小句整个就是「作废了」的。说的是截止、哪天过期的不算。"""
+    for m in BY.finditer(value + after):
+        if m.start() < len(value) < m.end():
+            after = (value + after)[m.end():]
+            break
+    if DATE.fullmatch(value.strip()):
+        after = ENDS.sub("", after, count=1) if ENDS.match(after) else after
+    return PAST.search(BY.sub("", SINCE.split(before)[-1])) or PAST_AFTER.search(BY.sub("", after)) or PAST_NEXT.fullmatch(bare(nxt))
+
+
+def dated(value: str, clause: str) -> tuple[str, str, str]:
+    """换了写法的值，在这一小句里的那一处和它的前后：是日期的认得出在哪儿，别的整句都算是它的前后。"""
+    m = DATE.search(clause) if DATE.fullmatch(value.strip()) else None
+    return (m[0], clause[:m.start()], clause[m.end():]) if m else (value, clause, clause)
+
+
+def doubt(text: str, start: int, end: int, was: bool = False) -> str | None:
+    """他的一段话里，这一处是说不要的、在问的、说以前的：是哪几个字让人这样看。看同一小句前面、后面的，和下一小句整个说「不要了」的。
+    was：要填的那一格问的就是以前的（PAST_ASKED）。"""
     _, before, after, nxt = around(text, start, end)
     after = LATER_ON.sub("", after)
-    m = NO.search(before) or OUT.search(before) or ASKS.search(before) or turned(before, text[start:end], after) or ASKS.search(after) or NO_NEXT.fullmatch(bare(nxt))
+    m = NO.search(before) or OUT.search(before) or ASKS.search(before) or turned(before, text[start:end], after) or ASKS.search(after) or NO_NEXT.fullmatch(bare(nxt)) \
+        or (None if was else past(text[start:end], before, after, nxt))
     return bare(m[0]) or m[0].strip() if m else None
 
 
@@ -202,16 +233,16 @@ def sentence(text: str, start: int, end: int) -> str:
     return text[max(c for c in cuts if c <= start):min(c for c in cuts if c >= end)].strip()
 
 
-def refused(value: str, line: str, inside: Callable[[str, str], bool]) -> bool:
-    """值在这一句里，可是每一处都是说不要的、在问的。值自己就是说不的（没有、否、不要辣）不算。inside：gate.inside。"""
+def refused(value: str, line: str, inside: Callable[[str, str], bool], was: bool = False) -> bool:
+    """值在这一句里，可是每一处都是说不要的、在问的、说以前的（was：那一格问的就是以前的，说以前的就算）。值自己就是说不的（没有、否、不要辣）不算。inside：gate.inside。"""
     text = evened(line)
     if NO.search(value) or re.fullmatch(r"\W*否\W*", value):
         return False
     whole = lambda s, e: not (text[s].isdigit() and text[:s][-1:].isdigit() or text[e - 1].isdigit() and text[e:][:1].isdigit())          # noqa: E731
     if at := [x for x in spots(value, text) if whole(*x)]:
-        return all(doubt(text, *x) for x in at)
+        return all(doubt(text, *x, was) for x in at)
     parts = [c for c in CLAUSE.split(text) if inside(value, c)] or [text]             # 换了写法的（2027/3/1）：看它在的那一小句
-    return all(any(p.search(LATER_ON.sub("", c)) for p in (NO, OUT, AWAY, ASKS)) for c in parts)
+    return all(any(p.search(LATER_ON.sub("", c)) for p in (NO, OUT, AWAY, ASKS)) or not was and past(*dated(value, c)) for c in parts)
 
 
 def carries(text: str, facts: list[str], nums: Callable[[str], list[int]]) -> set[str]:
