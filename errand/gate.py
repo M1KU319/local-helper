@@ -525,10 +525,12 @@ def now() -> int:
 
 
 # 他在对话里打的密码：「密码 Mango!tree88」「密码还是「芝麻 开门」」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；写明了「密码：」「密码是」的，只有字母也算。验证码只能用一次，不在这里
-_KEY = r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z]))"
-PASSWORD = re.compile(_KEY + r"\s*(?:现在|应该|已经|还|都|就|也|依然|一直)*(?P<be>是|为|用|改成|改为|设成|设为|换成|(?<![a-z])(?:is|to)(?![a-z]))?(?:\s*(?<![a-z])(?:still|now|also)(?![a-z]))?\s*(?P<at>[:：=])?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?![!-~])(?!\s*(?:[年月日号点时分秒位个次元块天]|[里中](?:面|头|有|存|记|找|看|$))))", re.I)
+_KEY = r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z])(?:\s*码)?)"
+PASSWORD = re.compile(_KEY + r"\s*(?:现在|应该|已经|还|都|就|也|依然|一直|我|没[变改换][，,]?\s*)*(?P<be>是|为|用|改成了?|改为了?|设成了?|设为了?|换成了?|(?<![a-z])(?:is|to)(?![a-z]))?(?:\s*(?<![a-z])(?:still|now|also)(?![a-z]))?\s*(?P<at>[:：=])?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?![!-~])(?!\s*(?:[年月日号点时分秒位个次元块天]|[里中](?:面|头|有|存|记|找|看|$))))", re.I)
+# 先说那一串、后说是密码的：「用 Kx7#pQ9z 做密码」「Kx7#pQ9z is my password」。「1Password 做密码管理」不是
+BACKWARDS = re.compile(rf"(?<![!-~])([!-~]{{4,64}})\s*(?:这个?|就|才)*(?:是|做|当作?|作为|用作|(?<![a-z])(?:is|as)(?![a-z]))\s*(?:(?:我|你|的|新|旧|登录|登陆|账号|邮箱|网站|(?<![a-z])(?:my|the|our|new|old|login)(?![a-z]))\s*)*{_KEY}(?!\s*(?:管理|生成|提示|找回|重置|器|本|库|工具|manager|generator|hint|reset))", re.I)
 # 没写「密码」两个字的：邮箱、手机号、用户名后面紧跟着的一串（「lu@example.com / Mango!tree88」）。keyed：写了「账号密码」的，那一串什么样都算
-_WHO = r"[^\s@/，,；;]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?<!\d)(?:\+?\d[\d -]{8,14}\d)(?!\d)"
+_WHO = r"[^\s@/，,；;]{1,64}@[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?<!\d)(?:\+?\d[\d -]{8,14}\d)(?!\d)"
 LOGIN = re.compile(rf"(?:(?:账号|帐号|用户名|登录名|(?<![a-z])(?:user ?name|user|login|account)(?![a-z]))(?P<keyed>\s*[和、/+及]?\s*{_KEY})?\s*(?:分别)?(?:是|为|用)?\s*[:：]?\s*(?:{_WHO}|[A-Za-z0-9_.-]+)|{_WHO})(?![\w@.-])\s*(?:[/／|，,、;；和与+]|(?<![a-z])and(?![a-z]))?\s*(?P<value>[!-~]{{4,64}})(?![!-~])", re.I)
 STRONG = re.compile(r"(?=.*\d)(?=.*[a-z].*[a-z].*[a-z])[!-~]+|(?=.*[A-Za-z])(?=.*[!#$%^&*?@~])[!-~]+")          # 有小写字母又有数字的、夹着符号的。A12345678、CA1234 是订单号、航班号
 NOT_WORD = re.compile(r"(?:yes|no|okay|sure|skip|none|cancel|later|nothing|stop|please|thanks?|password|required|optional|unknown|incorrect|wrong|forgot(?:ten)?|the same|same)", re.I)
@@ -551,6 +553,7 @@ def typed_passwords(text: str, asked_: str = "") -> list[str]:
             out.append(x)
             text = text.replace(m[0], " " * len(m[0]))                       # 账号那一截不再当密码认一遍
     out += [x for m in PASSWORD.finditer(text) if (x := m[3] or trim(m[4])) and (m[3] or bare(x) or (m["at"] or m["be"] not in (None, "is", "to", "用")) and letters(x))]
+    out += [m[1] for m in BACKWARDS.finditer(text) if bare(m[1])]
     if re.search(_KEY, asked_[-300:], re.I) and (m := re.fullmatch(r"\W*(?:是|就是|密码是?|用)?[\s:：]*(?:\S+\s*[/，, ]\s*)?([!-~]{4,64})\s*[。]?", text.strip())) and (bare(x := trim(m[1])) or letters(x)):
         out.append(x)
     return list(dict.fromkeys(out))
