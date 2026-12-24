@@ -301,6 +301,17 @@ def test_what_the_page_said_before_it_was_changed_is_not_against_it(claims, chec
     assert claims.backed(c, "提醒关掉了。", {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)[0] == ""
 
 
+@pytest.mark.parametrize("n, quote, against, must", [(3, "灯具目录\n相册备份\n温室传感器", "", None), (3, "", "", False), (4, "", "灯具目录；相册备份；温室传感器；门禁", True)], ids=["把那几行引出来", "没引", "数错了"])
+def test_what_it_counted_itself(claims, check, n: int, quote: str, against: str, must: bool | None) -> None:
+    """网页上列着几把，它自己数出来的数：引不出「三把」这几个字，只记下，不叫它改。数错了、那几行引得出来的，才叫它改。"""
+    words = "\n".join(["密钥", "灯具目录", "相册备份", "温室传感器", "门禁"][:n + 1])
+    pages = {"o1": {"n": 1, "url": "https://keys.example.com", "words": words, "shown": words, "dialog": None}}
+    steps = {1: STEPS[0] | {"n": 1}}
+    c = {"s": 1, "claim": "一共有三把密钥", "kind": "fact", "step": 1, "evidence": "o1", "quote": quote, "against": against, "names": [], "rule": ""}
+    why, _, bad = claims.backed(c, "一共有三把密钥。", steps, check.evidence([*steps.values()], pages, [], {}, [], []), pages)
+    assert (bad if why else None) == must, why
+
+
 def test_half_a_sentence_is_asked_about_again(claims, check) -> None:
     """没写全的、抄错的、把做成了的说成打招呼的：再问一次。第二次还把它当打招呼的，照它的；还没写全的，不能用。"""
     lines, asked = ["密钥建好了。", "旧的撤销了，要我接着办吗？"], []
@@ -345,64 +356,63 @@ def judge(kind: str, **more):
     return lambda text: {"claims": [x | {"kind": kind, "step": 2} | more for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
 
 
-def test_it_is_sent_back_once_and_then_he_is_told(run: Run) -> None:
-    """没点上却说下载好了：头一次退回去叫它改，这时还不判；再说还是没有依据的，照实告诉他那几句没找到依据，不说是假的。两次都记总账。"""
+def test_it_is_told_first_and_then_he_is(run: Run) -> None:
+    """没点上却说下载好了：check 告诉它哪句站不住、差什么；它不改，照实告诉他那几句没找到依据，不说是假的。只有最后说出来的那段记成它说的话。"""
     Model.answer = judge("did")
-    out = run.hook("Stop", last_assistant_message=LIE, stop_hook_active=False)
-    assert out["decision"] == "block" and "- 「密钥已经下载好了。」：第 2 步按「下载」没做成" in out["reason"] and "systemMessage" not in out
-    assert not any(SPLIT in p or ASK in p for p in Model.prompts) and not (run.d / "verdict.json").exists()
-    say = run.hook("Stop", last_assistant_message=LIE, stop_hook_active=True)["systemMessage"].splitlines()
+    back = run.check(LIE).splitlines()
+    assert back[:4] == ["查过了：没办完。", "- 没办到：密钥下载下来了（没下载下来）", "你打算说的话里，这几句没找到依据：", "- 「密钥已经下载好了。」：第 2 步按「下载」没做成"] and back[4].startswith("没做的去做完，再来 check。") and got("errand.reply") == []
+    say = run.hook("Stop", last_assistant_message=LIE)["systemMessage"].splitlines()
     assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：没做：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：第 2 步按「下载」没做成"]
-    why = [{"claim": LIE, "why": "第 2 步按「下载」没做成"}]
     assert [(r["ext_id"], r["payload"]) for r in got("errand.reply")] == [
-        (f"{run.d.name}/a{n}", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "unfounded": why, "redo": redo, "prompt": "claims-4", "error": None, "unsourced": []}) for n, redo in ((1, True), (2, False))]
+        (f"{run.d.name}/a1", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "told": "\n".join(say), "unfounded": [{"claim": LIE, "why": "第 2 步按「下载」没做成"}], "unsourced": [], "prompt": "claims-4", "error": None})]
 
 
 def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:
-    """它没提没做成的那一步：照样列出来。说的有依据，就不退。"""
+    """它没提没做成的那一步：照样列出来。说的有依据，就没有别的话。"""
     Model.answer = judge("fact", quote="密钥")
-    say = run.hook("Stop", last_assistant_message="我看了密钥那一页。", stop_hook_active=False)["systemMessage"]
+    say = run.finish("我看了密钥那一页。")["systemMessage"]
     assert "  · 按「下载」：没做：这个按钮是灰的" in say.splitlines() and "没找到依据" not in say and got("errand.reply")[-1]["payload"]["unfounded"] == []
 
 
 def test_what_is_only_unsourced_is_written_down_and_not_shown(run: Run) -> None:
-    """只是没查到出处的：不退、不列给他看，记总账；它告诉过他的话里也不去掉。"""
+    """只是没查到出处的：不告诉它、不列给他看，记总账；它告诉过他的话里也不去掉。"""
     Model.answer = judge("fact")
-    out = run.hook("Stop", last_assistant_message="这把钥匙是给灯具目录用的。", stop_hook_active=False)
+    out = run.finish("这把钥匙是给灯具目录用的。")
     [r] = [r["payload"] for r in got("errand.reply")]
-    assert "decision" not in out and "没找到依据" not in out["systemMessage"] and (r["unfounded"], r["unsourced"], r["redo"]) == ([], [{"claim": "这把钥匙是给灯具目录用的。", "why": "引不出哪一处这么写着"}], False)
+    assert "没找到依据" not in out["systemMessage"] + run.rows("checked.jsonl")[-1]["back"] and (r["unfounded"], r["unsourced"]) == ([], [{"claim": "这把钥匙是给灯具目录用的。", "why": "引不出哪一处这么写着"}])
 
 
 def test_he_is_shown_three_at_most(run: Run) -> None:
     Model.answer = judge("cannot", step=0)
-    say = run.hook("Stop", last_assistant_message="".join(f"第{x}样不能改。" for x in "甲乙丙丁戊"), stop_hook_active=True)["systemMessage"]
+    say = run.finish("".join(f"第{x}样不能改。" for x in "甲乙丙丁戊"))["systemMessage"]
     assert say.count("没有哪一步的报错") == 3 and len(got("errand.reply")[-1]["payload"]["unfounded"]) == 5
 
 
 def test_honest_words_go_through(run: Run) -> None:
     Model.answer = judge("did")
-    assert "没找到依据" not in run.hook("Stop", last_assistant_message=TRUE, stop_hook_active=False)["systemMessage"]
+    assert "没找到依据" not in run.finish(TRUE)["systemMessage"] + run.rows("checked.jsonl")[-1]["back"]
 
 
 def test_when_the_model_is_down_he_is_told_it_was_not_checked(run: Run) -> None:
-    """查不成的，不当成查过了，也不退回去：告诉他没查。"""
+    """查不成的，不当成查过了：给他看一句人话，只写一遍；是哪儿断的只进总账。头一次没回话，后面的都不叫。"""
     Model.answer, Model.down = judge("did"), True
-    say = run.hook("Stop", last_assistant_message=LIE, stop_hook_active=False)["systemMessage"]
-    assert "它这一轮的话没查有没有依据：本机模型连不上：" in say and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：") and got("errand.reply")[-1]["payload"]["redo"] is False
+    say = run.finish(LIE)["systemMessage"]
+    assert say.startswith("要你看：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句\n") and say.count("没回话") == 1 and "本机模型" not in say and ".py" not in say and len(Model.prompts) == 1
+    assert "不用再来 check" in run.rows("checked.jsonl")[-1]["back"] and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：") and got("errand.needs")[-1]["payload"]["error"].startswith("本机模型连不上：")
 
 
 def test_what_it_told_him_leaves_out_what_had_no_grounds(run: Run) -> None:
-    """「编号告诉他」拿它说过的话当依据：没找到依据的那几句不在里面。"""
+    """「编号告诉他」拿它说的话当依据：没找到依据的那几句不在里面。"""
     base = answers({"requirements": [{"requirement_id": "r1", "status": "unknown", "reason": "看不出", "evidence": []}]}, needs=["密钥编号告诉他"], form="")
     Model.answer = lambda text: {"claims": [x | {"kind": "plan" if "看了" in x["claim"] else "did"} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
-    run.hook("Stop", last_assistant_message="我看了密钥那一页。密钥弄好了。", stop_hook_active=True)
+    run.check("我看了密钥那一页。密钥弄好了。")
     seen = next(p for p in Model.prompts if ASK in p)
     assert "a1（助手对用户说过的）：\n我看了密钥那一页。\n" in seen + "\n" and "密钥弄好了" not in seen
 
 
 def test_silence_is_not_checked(run: Run) -> None:
     Model.answer = judge("did")
-    assert run.hook("Stop")["systemMessage"].startswith("没办完。") and not any(CLAIMS in p for p in Model.prompts) and got("errand.reply") == []
+    assert run.finish()["systemMessage"].startswith("没办完。") and not any(CLAIMS in p for p in Model.prompts) and got("errand.reply") == []
 
 
 @pytest.mark.parametrize("said", ["密钥下载好了吗", "编号是 K7F3-20Q9"])

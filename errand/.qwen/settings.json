@@ -28,7 +28,7 @@
     "PostToolUseFailure": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
     "PostToolBatch": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
     "PermissionRequest": [{"matcher": "read_file|grep_search|glob", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 900}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 55}]}],
     "SessionEnd": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}]
   }
 }

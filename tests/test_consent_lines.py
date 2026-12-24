@@ -366,7 +366,7 @@ def test_an_errand_that_could_look_up_anything(lh, env, where):         # noqa: 
         errand_with(env, errand.STEP, "t1", do="click", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="下一步",
                     why=None, new_site=None, kind=None, note=None, insisted=None, changed=True, download=None)
     elif where == "它说的话":
-        errand_with(env, errand.REPLY, "a1", session="s", turn=0, reply="借用登记填好了。", unfounded=[], redo=False)
+        errand_with(env, errand.REPLY, "a1", session="s", turn=0, reply="借用登记填好了。", unfounded=[])
     elif where == "只剩判定":
         errand_with(env, errand.VERDICT, "verdict", verdict="没办完", missing=["交上去"], why=[], upto={"steps": 1}, requirements=[])
     else:

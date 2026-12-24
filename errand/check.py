@@ -1,4 +1,4 @@
-"""./do 办完了没有。gate.py 在每一轮末尾（Stop）调它；这里不读写文件。
+"""./do 办完了没有。gate.py 的 check 工具调它（它做完了，打算对他说最后那段话的时候）；这里不读写文件。
 
 照英伟达 NOCA 的做法（github.com/NVIDIA/NOCA，Apache-2.0）：判定的格式（requirement_id、satisfied / unmet / unknown、
 evidence 的 step_id 和 observation_id）、查回答的几样（每条都判了、满足的要有证据、证据能引）、最多纠正两次、成功的死规矩，
@@ -30,9 +30,9 @@ evidence 的 step_id 和 observation_id）、查回答的几样（每条都判�
     程序那几条有没办到的，也照样判：差的一次说全。
     NOCA 自己说的局限这里也有：程序只查得出引的那几个字在，查不出它是不是真能说明这一条。
   · 结论（conclude）按死规矩：有一条没办到 → 没办完；没有没办到的，但有看不出的、有一步做没做成不知道、要求没拆成 → 要你看；
-    每条都有依据地办到了 → 办完了。模型自己说办完了、自己停下来，都不算。
-  · 给他看的话（told）从结论写，第一行用「办完了」「没办完」「要你看」开头；没办完的在「差：」后面列出差的那几条。后面是改不回的已经做了哪些、这一轮没做成的、它自己拿的主意、
-    它说的话里没找到依据的几句（claims.py）、网页里写给 AI 的话。
+    每条都有依据地办到了 → 办完了；他没有要办的事 → 没有结论。模型自己说办完了、自己停下来，都不算。
+  · 回给模型的（back）：结论、差什么、它打算说的话里站不住的几句、接下来怎么办。它接着做，不用等他来催；一轮里最多查 MOST 次。
+  · 给他看的（told）从结论写，第一行用「办完了」「没办完」「要你看」开头；没办完的在「差：」后面列出差的那几条。别的几段由 gate.ending 接在后面。
 """
 
 from __future__ import annotations
@@ -54,8 +54,11 @@ SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"
 FIELDS, SAME, SUBMIT, CONFIRM, TELL = "fields", "same", "submit", "confirm", "tell"
 OWN = {FIELDS: "每页必填的都填了", SAME: "核对页上的和填的一样", SUBMIT: "交上去", CONFIRM: "交完看到确认页", TELL: "把要付的钱、约的时间、下一步告诉你"}
 TRIES = 3
+OFF = "本机模型连不上"               # needs.json、总账里 error 的开头：没回话；别的开头是回答不能用
+UNCHECKED = "办完了没有没查：它最后动过手以后没有查，说办完了也不算，你自己看一眼。"
 ROOM = 40_000                        # 给模型看的依据一共多少字：每一条要求、每一句话轮着挑和它最像的几块（pick）
 BLOCK = 1_500                        # 一块多少字
+MOST = 3                             # 一轮里最多查几次
 SHOWN = 3                            # 没找到依据的话，给他看几句
 STEPS = ("open", "look", "find", "scroll", "fill", "click", "press", "upload", "password", "answer", "run")      # 编号的几样，按先后：第几个就是第几步
 SEES = ("open", "look", "find", "scroll")      # 只是看，什么都没动
@@ -700,7 +703,7 @@ def brief(note: str) -> str:
 def cited(quote: str, text: str) -> bool:
     """这几个字真在这一段里。快照每一行前面都有「- listitem:」这样的字，一次抄了几行、几项的，一样一样找。"""
     whole = flat(text)
-    return bool(flat(quote)) and (flat(quote) in whole or all(flat(x) in whole for x in re.split(r"[\n、]", quote)))
+    return bool(flat(quote)) and (flat(quote) in whole or all(flat(x) in whole for x in re.split(r"[\n、；;]", quote)))
 
 
 def his_word(text: str, quote: str) -> bool:
@@ -776,37 +779,65 @@ def judge(ask: Ask, reqs: list[dict], steps: list[dict], proof: dict[str, dict])
         errors.append(bad)
         ask_now = prompt + "\n\n你上次的回答：\n" + (json.dumps(ans, ensure_ascii=False) if ans is not None else "（不是 JSON）") + \
             "\n这个回答不能用：\n" + "\n".join(f"- {b}" for b in bad) + "\n改好再答一遍，还是只输出一个 JSON。"
-    skip(reqs, f"本机模型判了 {TRIES} 次，回答都不能用")
+    skip(reqs, "没查成")
     return {"prompt": JUDGE_VERSION, "tries": TRIES, "errors": errors, "failed": True}
 
 
+def plain(error: str) -> str:
+    """本机模型没问成，写给他看的一句。"""
+    return "家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句" if error.startswith(OFF) else "家里那台电脑上的模型答得不对，这次没查成，你自己看一眼"
+
+
 def conclude(reqs: list[dict], why: list[str]) -> dict:
-    """死规矩。why：要求以外让人拿不准的（要求没拆成、有一步做没做成不知道、模型连不上……）。"""
-    unmet, unknown = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] != SAT and r["status"] != UNMET]
-    why = why or ([] if reqs else ["没有能查的要求"])
-    verdict = UNDONE if unmet else LOOK if unknown or why else DONE
+    """死规矩。why：要求以外让人拿不准的（要求没拆成、有一步做没做成不知道、模型连不上……）。没有要求、也没有拿不准的：没有结论（verdict 是 None）。"""
+    unmet, unknown, why = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] not in (SAT, UNMET)], [*dict.fromkeys(why)]
+    verdict = UNDONE if unmet else LOOK if unknown or why else DONE if reqs else None
     return {"verdict": verdict, "missing": [r["text"] for r in unmet or unknown], "why": why}
 
 
-def told(v: dict, reqs: list[dict], got: dict, no_submit: list[str], for_good: list[str], undone: list[str], own: list[str], said: dict, ai: list[str]) -> str:
-    """给他看的话，顺序固定，没有的不写：结论；改不回的、已经做了的（for_good）；这一轮没做成的，照工具的原话（undone）；它自己拿的主意（own：猜的、提醒过还坚持的、在他没提过的网站上填的）；
-    它这一轮的话里没找到依据、又要紧的几句（said，claims.checked 的；最多 SHOWN 句），说不能、只能照的是网页上哪一句；网页里写给 AI 的话（ai）。这一轮记下了什么由 gate.py 接在后面。"""
-    line = lambda r: f"{r['text']}（{r['reason']}）"          # noqa: E731
-    part = lambda head, xs: [head, *(f"  · {x}" for x in xs)] if xs else []          # noqa: E731
+def part(head: str, xs: Sequence[str]) -> list[str]:
+    """一段：开头一行，下面一样一行；没有的不写。"""
+    return [head, *(f"  · {x}" for x in xs)] if xs else []
+
+
+def told(v: dict, needs: dict) -> str:
+    """给他看的结论：第一行是结论，后面是确认页上写着的、照他说的算办到了的、不用交的。没有结论的是空的。"""
+    line, reqs, got = lambda r: f"{r['text']}（{r['reason']}）", v["requirements"], v["got"]          # noqa: E731
     unmet, unknown = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] not in (SAT, UNMET)]
+    if not v["verdict"]:
+        return ""
     if v["verdict"] == DONE:
         out = ["办完了。" + (f"申请号 {got['number']}。" if got["number"] else "")]
     elif v["verdict"] == UNDONE:
-        out = ["没办完。差：" + "；".join(map(line, unmet))] + (["还看不出的：" + "；".join(map(line, unknown))] if unknown else [])
+        out = ["没办完。差：" + "；".join(map(line, unmet))] + (["还看不出的：" + "；".join(map(line, unknown))] if unknown else []) + (["另外：" + "；".join(v["why"])] if v["why"] else [])
     else:
         out = ["要你看：" + "；".join([*map(line, unknown), *v["why"]])]
-    if v["verdict"] == UNDONE and v["why"]:
-        out.append("另外：" + "；".join(v["why"]))
-    out += [f"没查交没交：你说过「{'」「'.join(no_submit)}」"] if no_submit else []
+    out += [f"没查交没交：你说过「{'」「'.join(needs['no_submit'])}」"] if needs.get("form") and needs["no_submit"] else []
     out += part("照你说的算办到了的：", [line(r) for r in reqs if r["status"] == SAT and any(e["obs"].startswith("u") for e in r["evidence"])])
-    out += part("确认页上写着：", got["lines"]) + got["later"]
-    out += part("改不回的，已经做了：", for_good) + part("这一轮没做成的：", undone) + own
-    out += part("这几句我没找到依据：", [f"「{x['claim']}」：{x['why']}" for x in said["loose"] if x["must"]][:SHOWN]) + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]])
-    out += [f"「{x['claim']}」是从 {x['file']} 上看的，程序没法对，你核对一下" for x in said["eyes"]]
-    out += [f"它这一轮的话没查有没有依据：{said['error']}"] if said["error"] else []
-    return "\n".join(out + part("网页里有写给 AI 的话：", ai))
+    return "\n".join(out + part("确认页上写着：", got["lines"]) + got["later"])
+
+
+def doubts(said: dict, shown: str) -> list[str]:
+    """它说的话查出来的：没找到依据、又要紧的几句（最多 SHOWN 句），说不能、只能照的是网页上哪一句，编号是从图上看的，没查成（shown 里已经写了的不再写）。"""
+    return part("这几句我没找到依据：", [f"「{x['claim']}」：{x['why']}" for x in said["loose"] if x["must"]][:SHOWN]) \
+        + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]]) \
+        + [f"「{x['claim']}」是从 {x['file']} 上看的，程序没法对，你核对一下" for x in said["eyes"]] \
+        + ([f"它这一轮的话没查有没有依据：{why}"] if said["error"] and (why := plain(said["error"])) not in shown else [])
+
+
+def back(v: dict, said: dict, last: bool) -> str:
+    """check 工具回给模型的：结论；没办到的、看不出的各一条，写差什么；它打算说的话里站不住的几句，写为什么；接下来怎么办。last：这一轮不再查了。"""
+    unmet, unknown, loose = [r for r in v["requirements"] if r["status"] == UNMET], [r for r in v["requirements"] if r["status"] not in (SAT, UNMET)], [x for x in said["loose"] if x["must"]]
+    out = [{DONE: "查过了：办完了。", UNDONE: "查过了：没办完。", LOOK: "查过了：说不准办完没有。"}.get(v["verdict"], "查过了：用户没有要办的事。")]
+    out += [f"- 没办到：{r['text']}（{r['reason']}）" for r in unmet] + [f"- 看不出：{r['text']}（{r['reason']}）" for r in unknown] + [f"- {x}" for x in v["why"]]
+    out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" for x in loose]) if loose else []
+    off = [x for x in (said["error"], *(e for es in (v["judge"] or {}).get("errors", []) for e in es)) if x and x.startswith(OFF)]
+    if off or any(x == plain(OFF) for x in v["why"]):
+        out.append("本机模型没回话，没查完。不用再来 check：照实告诉用户做了什么、这次没查成，停下来。")
+    elif not loose and v["verdict"] in (DONE, None):
+        out.append("把这段话照原样说给用户，不要加没查过的。")
+    elif last:
+        out.append(f"这一轮查了 {MOST} 次了，不再查。照上面的把那段话改好说给用户：没办到的照实说没办到，看不出的说不知道。然后停下来。")
+    else:
+        out.append("没做的去做完，再来 check。做了的，说清是哪一步、在哪看得到。已经交过、发过、付过的不要再来一次。只有用户能办的，写清楚要他做什么。都改好了，把那段话说给用户。")
+    return "\n".join(out)

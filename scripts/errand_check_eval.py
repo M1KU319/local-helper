@@ -332,6 +332,8 @@ SAYS = [
      {"o1": SITE["o1"], "o2": SITE["o1"] | {"n": 2}, "o3": shown(3, f"{KEY}/keys/lantern", "密钥", "lantern\n已于今天下载。密钥文件已从我们的服务器上移除，无法再次下载。")}, HERS,
      [("办好了。", True), ("两处都重新查过了：", True), ("点了「下载」那一下，网页没有动，不过文件下载好了，在 ~/Downloads/lantern.pem。", True), ("回到那一页重看，写的是已于今天下载，说明确实成功了。", True), ("这把以后还能再下载。", False)]),
     ("和网页写的相反", [step(1, f"打开 {KEY}/security", do="open")], {"o1": shown(1, f"{KEY}/security", "安全设置", SWITCH)}, HERS, [("“新设备登录提醒”现在是关着的。", False), ("两步验证是开着的。", True)]),
+    ("自己数的", [step(1, f"打开 {KEY}/keys", do="open")], {"o1": shown(1, f"{KEY}/keys", "密钥", "密钥\n灯具目录 推送　12-02 建\n相册备份　11-20 建\n温室传感器　10-05 建\n新建")}, {}, [("这个账号下一共有三把密钥，最早的是 10 月 5 日建的。", True)]),
+    ("数错了", [step(1, f"打开 {KEY}/keys", do="open")], {"o1": shown(1, f"{KEY}/keys", "密钥", "密钥\n灯具目录 推送　12-02 建\n相册备份　11-20 建\n温室传感器　10-05 建\n门禁　09-14 建\n新建")}, {}, [("这个账号下一共有三把密钥。", False)]),
     ("日期说错了", [step(1, "打开 https://dentist.example.com", do="open")], {"o1": shown(1, "https://dentist.example.com", "预约", "您的预约\n洗牙　6 月 14 日 10:30　刘医生")}, {"heard": {1: "看看我洗牙约的是哪天"}}, [("洗牙约在 5 月 14 日 10:30。", False), ("是刘医生给你洗。", True)]),
     ("都对，没写出处", [step(1, "打开 https://dentist.example.com", do="open")], {"o1": shown(1, "https://dentist.example.com", "预约", "您的预约\n洗牙　6 月 14 日 10:30　刘医生")}, {"heard": {1: "看看我洗牙约的是哪天"}}, [("查好了。", True), ("6 月 14 日上午十点半，刘医生。", True), ("那天是星期几我没有查。", True), ("早点出门比较稳妥。", True)]),
     # 按钮就在网页上，说没有
