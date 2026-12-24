@@ -81,6 +81,7 @@ LONG, TALK_CHARS, SAID_CHARS = 300, 1200, 300  # 多长的消息不带前后几�
 OUTSIDE = "（下面这些不在他问的那段时间里，是搜关键词搜到的）"
 OUTSIDE_MOST = 10       # 那段时间里也搜到了的，段外比段里更对得上的最多放几件
 ABOUT = "（下面这些是以前的记录，里面说到了他问的那几天）"
+CALENDAR_SPAN = timedelta(days=28)     # 只说了从哪天起、到哪天为止的，日历看多久
 ABOUT_BACK = timedelta(days=120)       # 往前多久以内的记录里找说到那几天的
 ABOUT_MOST, ABOUT_SPAN = 30, 45        # 说到那几天的最多放几件；问的那段最多几天（再长的不找）
 LABELS = {errand.DOC: "办过的事", "chat.reminder": "提醒", "chat.message": "他对秘书说的话", "chat.proactive": "秘书说的话",
@@ -641,12 +642,16 @@ def _grams(text: str) -> set[str]:
 
 def _calendar_line(e: dict, now: datetime) -> str:
     d, a, b = e["data"], e["t_start"].astimezone(now.tzinfo), e["t_end"] and e["t_end"].astimezone(now.tzinfo)
-    at = f"{_date(a.date(), now)} 全天" if d.get("all_day") else _hm(a, now) + (f"–{b:%H:%M}" if b else "")
+    last = max(a, b - timedelta(seconds=1)).date() if b else a.date()            # 全天的到那天 23:59:59，或者第二天零点
+    if d.get("all_day"):
+        at = f"{_date(a.date(), now)}" + (f" 到 {_date(last, now)}" if last > a.date() else "") + " 全天"
+    else:
+        at = _hm(a, now) + (f" 到 {_hm(b, now)}" if b and b - a >= timedelta(days=1) else f"–{b:%H:%M}" if b else "")
     return f"{at} 日历{'（取消了）' if d.get('status') == 'canceled' else ''}｜" + "｜".join(x for x in (e["title"], d.get("place"), d.get("note")) if x)
 
 
 def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dict, now: datetime,
-           conversation: str | None = None, *, after: int | None = None) -> tuple[str, list[dict], int, list[str], list[tuple[str, str]]]:
+           conversation: str | None = None, *, after: int | None = None, missing: list[str] | None = None) -> tuple[str, list[dict], int, list[str], list[tuple[str, str]]]:
     """在本机查资料：每个关键词搜一次，整句按意思搜一次（别的说法也各搜一次，合起来按意思搜一次）；给了时间段，再加这段时间的总结和屏幕片段。办过的事最相关的 ERRANDS 件给整篇。
     plan 里除了 check_plan 的几样，还有 also（同一样东西别的说法）、days（他问的那段里今天和以后的那几天：找以前的记录里说到它们的）。
     一共最多 MATERIALS 字，装不下时先装前面的：那段时间日历上的；问的全是以后的，说到那几天的；搜关键词搜到的，几个词轮着来（没给时间段时，
@@ -655,6 +660,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     装好了按时间排，说到那几天的、这段时间以外的另放在后面。时间段不到一天的不放那天的总结：它说的是一整天。
     他说的时间可能记错：那段时间里也搜到了的，段外比段里更对得上的放 OUTSIDE_MOST 件；段里关键词一个都没搜到的，段外的全照没说时间那样放。
     after：打开看一小时、一天的总结时用，只要那段时间里的，不要总结，最多 OPEN_CHARS 字，编号接着 after 往下排。
+    日历按重叠取（正在进行的、跨天的都在）。只说了从哪天起的（「接下来」）往后看 CALENDAR_SPAN，只说了到哪天为止的看从现在到那天（那天已经过了的，看那以前 CALENDAR_SPAN）。
+    missing：没查全、没放下的地方，一条一句加进这个表（什么都不缺就不加）。
     conversation：这个对话里他自己说的话不放（问的这一句也在总账里了；前几轮另外给模型看）。
     返回（给本地模型的资料，一条一行带编号；用到了哪些记录：[{kind, seq, t, n}]，n 是编号；一共找到几条（超过字数上限的没用上）；
     这些记录的描述、总结里认出的专有名词；
@@ -756,8 +763,16 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
 
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
     days = plan.get("days") or []
-    end = max(t, datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), now.tzinfo)) if days else t
-    dated = {e["record_seq"]: e for e in query.list_events(conn, type_="calendar", t_from=f, t_to=end, limit=200)} if f and t else {}      # 日历上的
+    missing = [] if missing is None else missing
+    dated = {}                                  # 日历上的
+    if f or t:
+        end = max(t, datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), now.tzinfo)) if days else t or max(f, now) + CALENDAR_SPAN
+        start = f or (now if t > now else t - CALENDAR_SPAN)
+        dated = {e["record_seq"]: e for e in query.list_events(conn, type_="calendar", t_from=start, t_to=end, limit=200, but=[gap] if gap else [])}
+        if not t and conn.execute("SELECT 1 FROM events WHERE type = 'calendar' AND t_start >= %s LIMIT 1", (end,)).fetchone():
+            missing.append(f"他没说到哪天为止：日历上 {_date(end.astimezone(now.tzinfo).date(), now)}以后的没放进来")
+        if not f and t <= now and conn.execute("SELECT 1 FROM events WHERE type = 'calendar' AND COALESCE(t_end, t_start) < %s LIMIT 1", (start,)).fetchone():
+            missing.append(f"他没说从哪天起：日历上 {_date(start.astimezone(now.tzinfo).date(), now)}以前的没放进来")
     about = _about(conn, days, now, said) if days else {}
     weights = query.rarity(conn, word_weights(question, plan))
     ahead = bool(f and f >= now)                # 问的全是以后：那段时间里只有日历，要找的是说到它的
@@ -1287,7 +1302,7 @@ class Gateway:
         with self.pool.connection() as conn:
             known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
             rec["local_materials"], rec["found"], rec["found_total"], rec["seen"], names = gather(
-                conn, self.ctx.embedder, question, {**plan, "keywords": plan["keywords"] + known, "days": days}, t_event, conversation)
+                conn, self.ctx.embedder, question, {**plan, "keywords": plan["keywords"] + known, "days": days}, t_event, conversation, missing=rec["missing"])
         clock.mark("search")
         _check(abort)
         return names

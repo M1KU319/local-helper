@@ -238,7 +238,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总 |
-| `GET /v1/events?type=FlightReservation&id=ABC123` | 结构化事件 |
+| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻） |
 
 每个读接口的结果里都有 `freshness`：每个相关来源最后一次收到数据的时间（`last_received`），
 和它送来的数据里最新一条发生的时间（`last_event`）。按来源筛选时只列那个来源；按种类筛选时列记录过这些种类的来源；

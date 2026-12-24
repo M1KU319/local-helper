@@ -504,8 +504,10 @@ def query_series(conn: Connection, series: str, *, key: str | None = None, t_fro
 
 
 def list_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None,
-                t_from=None, t_to=None, limit: int = 50) -> list[dict]:
-    where, args = "TRUE", []
+                t_from=None, t_to=None, limit: int = 50, but=()) -> list[dict]:
+    """事件表：和 [t_from, t_to) 有重叠的（没写到什么时候为止的，看开始那一刻）。but 同 search。"""
+    sql, args = _but(but, "t_start", "COALESCE(t_end, t_start)")
+    where = "TRUE" + sql
     if type_:
         where += " AND type = %s"
         args.append(type_)
@@ -513,8 +515,8 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
         where += " AND identifiers @> ARRAY[%s]"
         args.append(identifier)
     if t_from:
-        where += " AND t_start >= %s"
-        args.append(t_from)
+        where += " AND (t_start >= %s OR t_end > %s)"
+        args += [t_from, t_from]
     if t_to:
         where += " AND t_start < %s"
         args.append(t_to)

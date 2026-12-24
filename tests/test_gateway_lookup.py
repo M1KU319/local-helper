@@ -161,3 +161,55 @@ def test_last_years_chat_is_read_the_same(env, tmp_path):
     prompt, v = asked(env, local, "2026-12-09T14:20:00", "沙发谁来搬？", {"keywords": ["沙发"]})
     assert "2025-12-30 周二 23:58 消息｜WeChat｜老宋：老宋：那个旧沙发我要了 / 2025-12-31 周三 00:03 江远：行，你一个人抬得动吗" in prompt
     assert v["answer"] == "你说「行，你一个人抬得动吗」。"
+
+
+# ───────────── 日历 ─────────────
+
+def material(env, plan: dict, now: str = "2026-12-09T12:00:00", question: str = "有什么安排") -> tuple[str, list[str]]:
+    """只查资料，不问模型：（查到的资料，没查全的地方）。"""
+    missing: list[str] = []
+    with env.pool.connection() as conn:
+        out = gateway.gather(conn, None, question, {"keywords": [], "from": None, "to": None, **plan}, utc(now).astimezone(LONDON), missing=missing)
+    return out[0], missing
+
+
+def test_what_is_going_on_that_day_is_there(env):
+    """日历按重叠取：那天正在进行的（出差、全天、跨夜的）都在，头一天结束的、第二天才开始的不在。"""
+    env.w.upload([event("trip", "2026-12-10T00:00:00", "2026-12-20T23:59:59", "去里斯本出差", all_day=True), event("tooth", "2026-12-15T09:00:00", "2026-12-15T09:30:00", "补牙"),
+                  event("night", "2026-12-14T22:00:00", "2026-12-15T02:00:00", "跨夜的聚会"), event("open", "2026-12-15T18:00:00", None, "没写到几点的"),
+                  event("camp", "2026-12-13T09:00:00", "2026-12-16T18:00:00", "露营"), event("long", "2026-12-15T00:00:00", "2026-12-16T00:00:00", "搬家", all_day=True),
+                  event("before", "2026-12-14T00:00:00", "2026-12-14T23:59:59", "头一天的", all_day=True), event("till", "2026-12-14T20:00:00", "2026-12-15T00:00:00", "到零点为止的"),
+                  event("after", "2026-12-16T00:00:00", "2026-12-16T01:00:00", "第二天的")])
+    env.project()
+    text, missing = material(env, {"from": utc("2026-12-15T00:00:00"), "to": utc("2026-12-16T00:00:00"), "days": [datetime(2026, 12, 15).date()]})
+    assert "12-10 周四 到 12-20 周日 全天 日历｜去里斯本出差" in text and "12-15 周二 09:00–09:30 日历｜补牙" in text
+    assert "12-14 周一 22:00–02:00 日历｜跨夜的聚会" in text and "12-15 周二 18:00 日历｜没写到几点的" in text
+    assert "12-13 周日 09:00 到 12-16 周三 18:00 日历｜露营" in text and "12-15 周二 全天 日历｜搬家" in text
+    assert not any(x in text for x in ("头一天的", "到零点为止的", "第二天的")) and missing == []
+    got = env.r.get("/v1/events", type="calendar", **{"from": "2026-12-15T00:00:00Z", "to": "2026-12-16T00:00:00Z"})["events"]
+    assert {e["title"] for e in got} == {"去里斯本出差", "补牙", "跨夜的聚会", "没写到几点的", "露营", "搬家"}
+
+
+def test_what_comes_next_looks_four_weeks_ahead(env):
+    """「接下来有什么安排」没有到哪天为止：日历往后看四周，再往后还有的照实说。正在进行的也在；重复的每一次一条。"""
+    env.w.upload([event("trip", "2026-12-08T09:00:00", "2026-12-11T18:00:00", "去里斯本出差"), event("past", "2026-12-08T09:00:00", "2026-12-08T10:00:00", "过去了的"),
+                  *(event(f"gym|{d}", f"2026-12-{d}T18:00:00", f"2026-12-{d}T19:00:00", "游泳课") for d in (11, 18, 25))])
+    env.project()
+    ask = {"from": utc("2026-12-09T12:00:00")}
+    text, missing = material(env, ask)
+    assert "去里斯本出差" in text and "过去了的" not in text and all(f"12-{d} 周五 18:00–19:00 日历｜游泳课" in text for d in (11, 18, 25)) and missing == []
+    env.w.upload([event("far", "2027-03-01T09:00:00", "2027-03-01T10:00:00", "很久以后的")])
+    env.project()
+    text, missing = material(env, ask)
+    assert "很久以后的" not in text and missing == ["他没说到哪天为止：日历上 2027-01-06 周三以后的没放进来"]
+
+
+def test_only_an_end_looks_at_what_is_left_before_it(env):
+    """只说了到哪天为止：以后的看从现在到那天，过去的看那以前四周。"""
+    env.w.upload([event(i, a, b, t) for i, a, b, t in (("a", "2026-12-12T09:00:00", "2026-12-12T10:00:00", "交表"), ("b", "2026-12-20T09:00:00", "2026-12-20T10:00:00", "二十号的"),
+                                                       ("c", "2026-11-20T09:00:00", "2026-11-20T10:00:00", "上个月的"), ("d", "2026-06-01T09:00:00", "2026-06-01T10:00:00", "半年前的"))])
+    env.project()
+    text, missing = material(env, {"to": utc("2026-12-15T00:00:00")})
+    assert "交表" in text and "二十号的" not in text and "上个月的" not in text and missing == []
+    text, missing = material(env, {"to": utc("2026-12-01T00:00:00")})
+    assert "上个月的" in text and "半年前的" not in text and missing == ["他没说从哪天起：日历上 11-03 周二以前的没放进来"]
