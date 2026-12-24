@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+import psycopg
 import pytest
 from conftest import email_record, make_eml, ms, note
 
@@ -110,6 +111,15 @@ def test_versions_append_and_latest_capture_wins(env):
     assert env.r.get("/v1/records", kind="calendar.event")["records"] == []
     assert env.r.get("/v1/search", q="下午三点", mode="keyword")["results"] == []
     assert env.scalar("SELECT count(*) FROM records") == 4
+
+
+@pytest.mark.parametrize("sql", ["DELETE FROM records", "DELETE FROM records WHERE ext_id = 'n1'", "TRUNCATE records CASCADE",
+                                 "WITH d AS (DELETE FROM records RETURNING seq) SELECT count(*) FROM d"])
+def test_the_database_itself_refuses_to_delete_ledger_rows(env, sql):
+    env.w.upload([note("n1", "买牛奶")])
+    with env.pool.connection() as conn, pytest.raises(psycopg.errors.RaiseException, match="总账（records）的行不许删"):
+        conn.execute(sql)
+    assert env.scalar("SELECT count(*) FROM records") == 1
 
 
 def test_missing_blob_and_bad_batch_are_rejected(env):

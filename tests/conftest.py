@@ -91,7 +91,7 @@ def no_weekly(request, monkeypatch):
 def env(tmp_path, request):
     try:
         testdb.reset(DSN)
-    except testdb.NotATestDatabase as e:
+    except (testdb.NotATestDatabase, testdb.InUse) as e:
         request.session.shouldfail = str(e)                 # 后面的一项都不跑
         raise
     migrate(DSN)

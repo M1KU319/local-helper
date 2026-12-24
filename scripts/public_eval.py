@@ -6,7 +6,7 @@
   · [[编号|名字]]：私人的，该换：里面有和地名同形的人名（Victoria、Lin Yi）、区县的机关、市以下的地方。漏的、半截的单列。
 线：漏 0；公开的被换掉越少越好。
 
-用法（环境变量同 inject_eval.py，和它、leak_eval.py 用同一个库，不能同时跑）：
+用法（环境变量同 inject_eval.py，同时跑要各用一个测试库）：
   python scripts/public_eval.py [--runs 2] [--only d01,d05] [--hold] [--quick] [--out 目录]
 --hold：只跑留着的那几条，定稿以后才跑。--quick：不用模型，当作本地模型把公开的、私人的都列了，看程序换掉几处（最多会换多少）。改了 public_names.py、places.py、pseudonym.py 的 public 就跑一遍。
 """
