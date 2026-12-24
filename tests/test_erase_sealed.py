@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from conftest import ms, note
@@ -68,6 +69,16 @@ def test_the_same_batch_sealed_again_in_another_month(env, monkeypatch):
     assert inbox() == [now]
     wipe(env, "2026-11-30T00:00:00", "2026-12-01T00:00:00", source="iphone:notes")
     assert left(env) == {}
+
+
+def test_the_mark_is_on_disk_before_the_sealed_file(env, monkeypatch):
+    """断电以后不会只剩封存的文件、没有标记（没提交的那一份就没人删了）：标记所在的 tmp/ 先落盘，才写封存的文件。"""
+    steps = []
+    sync, put_bytes = ingest.sync, env.ctx.blobs.put_bytes
+    monkeypatch.setattr(ingest, "sync", lambda p: (steps.append((str(p), [x.name[:6] for x in Path(p).glob("batch-*")])), sync(p))[1])
+    monkeypatch.setattr(env.ctx.blobs, "put_bytes", lambda key, data: (steps.append(key.split("/")[0]), put_bytes(key, data))[1])
+    put(env, lines(note("n1", "别的")))
+    assert steps == [(env.ctx.blobs.tmp_dir(), ["batch-"]), "inbox"]
 
 
 def test_a_batch_that_began_before_the_first_copy(env, monkeypatch):
