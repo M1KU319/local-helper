@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -351,19 +352,23 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
 
 def _quoted(conn: Connection, id: str) -> set[Source]:
     """办的一件事（id）那一篇里引着的记住的事，它们自己和各自的出处。每一格的依据写着编号和那一句：那一句找不到了，是彻底删了（LOST）。
-    执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。"""
+    执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。
+    出生日期常分成年、月、日三格填，电话也有分两格的：一格和它前面填的两格连起来再看一次。"""
     kinds = [errand.SAID, errand.STEP, errand.CONSULT, errand.VERDICT]
-    rows = conn.execute("SELECT seq, kind, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
-                        (errand.SOURCE, kinds, id)).fetchall()
+    rows = conn.execute("SELECT seq, kind, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL"
+                        " ORDER BY seq", (errand.SOURCE, kinds, id)).fetchall()
     lines = [ledger.memory_entry(r) for r in conn.execute(
         "SELECT seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL ORDER BY seq",
         (SOURCE, [FACT, HABIT], SERVER))]
-    out, start = set(), min((r["seq"] for r in rows), default=0)
+    out, start, cells = set(), min((r["seq"] for r in rows), default=0), []
     first = {e["id"]: e["seq"] for e in lines if e["seq"] < start}              # 每一条在开头是哪一版：再早的它没读过
     for r in rows:
         before = [e for e in lines if e["seq"] < r["seq"]]
         cited = {(e["id"], e["line"]): e for e in before}
         cites, wrote = {(c["id"], c["line"]) for c in r["payload"].get("cites") or [] if "id" in c}, _wrote(r["kind"], r["payload"])
+        if r["kind"] == errand.STEP and r["payload"].get("value"):
+            cells.append(r["payload"]["value"])
+            wrote += "\n" + ",".join(cells[-3:])
         used = [cited[k] for k in cites & cited.keys()] + [e for e in before if e["seq"] >= first.get(e["id"], 0) and e["status"] == "active" and mentioned(wrote, e["line"])]
         out |= recalled(used, r["seq"]) | ({LOST} if cites - cited.keys() else set())
     return out
@@ -631,13 +636,55 @@ _SAYING = re.compile("告诉|别人|外人|旁人|往外|外[说传发面]|云�
 
 
 def mentioned(text: str, line: str) -> bool:
-    """text 里提没提到记着的一句、说过的一句（line）：有两个字连着一样、一个一样的英文词（plain.mentions，宁可多认），或者一样的一个号码。"""
-    return mentions(text, _SAYING.sub(" ", line)) or bool(_figures(text) & _figures(line))
+    """text 里提没提到记着的一句、说过的一句（line）：有两个字连着一样、一个一样的英文词（plain.mentions，宁可多认），或者一样的一个号码、同一天。"""
+    return mentions(text, _SAYING.sub(" ", line)) or bool(_figures(text) & _figures(line) or _days(text) & _days(line))
 
 
 def _figures(text: str) -> set[str]:
     """一句里三位以上的数，怎么分组写都一样；长的只看末八位（前面可能带着国家的号）。光是一个年份的不算。"""
     return {x[-8:] for x in re.findall(r"\d{3,}", re.sub(r"(?<=\d)[,-](?=\d)", "", phrase.flat(text))) if not re.fullmatch(r"(?:19|20)\d\d", x)}
+
+
+# 一句里的日子（_days）：数、英文的月名，中间只隔着空格、标点、年月日这几个字；中文写的数先换成阿拉伯数字
+_PART = re.compile("[0-9]+|(?<![a-z])(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])")
+_BETWEEN = re.compile(r"(?:st|nd|rd|th)?[\s,./'’年月日号–-]{0,5}(?:of\s{1,3})?")
+_HAN = re.compile(r"[〇零一二三四五六七八九十]{1,4}(?=\s?[年月日号])|(?<=月)[一二三四五六七八九十]{1,3}")
+_YEAR = "(?:19|20)[0-9]{2}"
+
+
+def _days(text: str) -> set[tuple[int, int]]:
+    """一句里写着哪几天：（月，日）。年、月、日哪个在前、怎么隔开、连成一串都认；「12/03」分不清哪个是月，两种都算。年份不比：没写年的也算同一天。
+    光是一个年份、一年里的一个月，不是一天。"""
+    def arabic(m: re.Match) -> str:
+        return str(phrase.number(m[0]) or m[0].translate(str.maketrans("〇零一二三四五六七八九", "00123456789")))        # 「一九八七」不是一个数，一个字一个字换
+    t = _HAN.sub(arabic, unicodedata.normalize("NFKC", text).lower())
+    parts, got = [*_PART.finditer(t)], []
+
+    def between(i: int) -> str | None:
+        """第 i 个和下一个中间隔着的字；没有下一个，或者隔着别的字，None。"""
+        gap = t[parts[i].end():parts[i + 1].start()] if 0 <= i < len(parts) - 1 else None
+        return gap if gap is not None and _BETWEEN.fullmatch(gap) else None
+
+    def year(i: int) -> bool:
+        return bool(re.fullmatch(_YEAR, parts[i][0]))
+    for i, x in enumerate(m[0] for m in parts):
+        if len(x) == 6 and x.isdigit():                       # 870312、120387
+            got += [(x[2:4], x[4:]), (x[:2], x[2:4]), (x[2:4], x[:2])]
+        if len(x) == 8 and re.match(_YEAR, x[4:]):            # 12031987
+            got += [(x[:2], x[2:4]), (x[2:4], x[:2])]
+        got += re.findall(f"(?={_YEAR}([0-9]{{2}})([0-9]{{2}}))", x)          # 19870312，身份证号里的也是
+        if (gap := between(i)) is None:
+            continue
+        y = parts[i + 1][0]
+        if x.isalpha() or y.isalpha():
+            got.append((x, y) if x.isalpha() else (y, x))
+        elif "月" in gap or between(i - 1) is not None and year(i - 1):
+            got.append((x, y))
+        elif re.search("[/.–-]", gap) or between(i + 1) is not None and year(i + 2):
+            got += [(x, y), (y, x)]
+    at = [("janfebmaraprmayjunjulaugsepoctnovdec".index(m[:3]) // 3 + 1 if m.isalpha() else int(m) if len(m) < 3 else 0, int(d) if d.isdigit() and len(d) < 3 else 0)
+          for m, d in got]
+    return {(m, d) for m, d in at if 0 < m < 13 and 0 < d < 32}
 
 
 def offer(conn: Connection, things: list[dict], said: str | None, since: int, here: Round | None = None) -> tuple[list[dict], list[dict]]:
