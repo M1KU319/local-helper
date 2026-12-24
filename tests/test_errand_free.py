@@ -453,6 +453,18 @@ def test_from_a_picture(run: Run) -> None:  # noqa: F811
     assert run.pre("fill", args)[0] == "allow" and last(f"t{run.n}")["note"] == "从图里看的"
 
 
+def test_a_picture_is_named_in_full(run: Run) -> None:  # noqa: F811
+    """图叫 1.png：引的话里碰巧有个 1 不算引了它，写全了文件名才算；a11.png 不是 1.png。"""
+    looked(run, "read_file", {"file_path": "/tmp/1.png"}, [{"inlineData": {"mimeType": "image/png", "data": "AAAA"}}])
+    run.put("e1", T, "护照号码", required=True)
+    fill = lambda source: run.pre("fill", {"ref": "e1", "value": "EB7654321", "basis": "found", "source": source})      # noqa: E731
+    for source in ("第 1 页写着 EB7654321", "a11.png 上的 EB7654321", "a-1.png 上的 EB7654321"):
+        for _ in range(3):
+            say, why = fill(source)
+            assert say == "deny" and "把整个文件名（1.png）也写进 source" in why, why
+    assert "再对一眼图" in fill("见1.png上的护照号 EB7654321")[1] and fill("见1.png上的护照号 EB7654321")[0] == "allow"
+
+
 # ───────────── 写给 AI 的话 ─────────────
 
 def test_words_for_the_ai_are_taken_out(run: Run) -> None:  # noqa: F811

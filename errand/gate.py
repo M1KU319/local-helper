@@ -921,9 +921,9 @@ def basis(a: dict, i: dict, page_text: str, yes_no: bool) -> tuple[str, list[dic
         cites, what = [c for q in quotes(source) or [source] if (c := dug(q, value))], f"查到的「{source}」"
         if not cites:
             seen = [r["file"] for r in rows("found.jsonl") if r.get("file")]
-            if named := [f for f in seen if Path(f).name in source or Path(f).stem in source]:
+            if named := [f for f in seen if re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(Path(f).name)}(?![A-Za-z0-9])", source)]:      # 写全了文件名才算引了它：「1」哪句话里都有
                 return kind, [{"found": READS[0], "seq": None, "line": source, "file": named[-1]}], False
-            raise Weak(f"查到的东西里没有「{source}」这几个字。source 抄原文，一个字都不改" + f"；从图上看的，把文件名（{'、'.join(Path(f).name for f in dict.fromkeys(seen))}）也写进 source" * bool(seen) + f"。{retry}")
+            raise Weak(f"查到的东西里没有「{source}」这几个字。source 抄原文，一个字都不改" + f"；从图上看的，把整个文件名（{'、'.join(Path(f).name for f in dict.fromkeys(seen))}）也写进 source" * bool(seen) + f"。{retry}")
         kind = FOUND if "found" in cites[0] else PAGE
     else:
         if len(flat(source)) < 2 or flat(source) not in flat(page_text):
