@@ -20,6 +20,7 @@ from conftest import DSN
 from test_gateway import habit
 from test_errand import ERRAND, NODE, ROOT, SITE, Inbox, Model, Run, T, home, inbox      # noqa: F401  home、inbox 是夹具
 
+from local_helper import sensitive
 from local_helper.secretary import consent
 
 pytestmark = pytest.mark.usefixtures("inbox")
@@ -211,9 +212,11 @@ BARE = HARD.replace(f"，电话 {PHONE}", "")          # 查过“关于我”�
 VISA = {"items": [{"what": "办签证", "topic": "身份和居留", "whose": "他本人"}]}
 
 
-def local(names: list[tuple[str, str]] = (), private: dict | None = None, people: str = ""):
-    """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事。"""
+def local(names: list[tuple[str, str]] = (), private: dict | None = None, people: str = "", hush: str = "没有"):
+    """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事、他说没说别往外说（hush）。"""
     def answer(text: str) -> dict:
+        if "不想让外面的公司、外面的模型或者别人知道" in text:
+            return {"says": hush}
         if "每一处都标了编号" in text:
             return {n: "人名" if n in people.split() else "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", text.split("<<<\n")[1])}
         if "找出还没换成代号" in text:
@@ -393,6 +396,18 @@ def test_he_said_not_to_send(his, env, said: str) -> None:
     _, text = his.ask(HARD)
     assert text.startswith("还没有发。他说过别往外发") and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
     assert "你说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
+
+
+@pytest.mark.parametrize("hush,state", [("有", "asking"), ("没有", "done"), ("说不好", "failed")])
+def test_he_said_it_in_a_way_the_words_miss(his, env, box, hush: str, state: str) -> None:
+    """词认不出的说法再问本机模型：有就停下来问他，没有照常发，回答不成样子不发。"""
+    said = "帮我填访客登记表，签证的事就咱俩晓得"
+    assert not sensitive.forbids(said) and not sensitive.speaks(said)
+    Model.answer = local([(FIRM, "公司")], VISA, hush=hush)
+    grant(env, "status", True)
+    his.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
+    his.ask(HARD)
+    assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() is (state == "done")
 
 
 def test_withdrawn_just_before_it_leaves(his, env, box, monkeypatch) -> None:

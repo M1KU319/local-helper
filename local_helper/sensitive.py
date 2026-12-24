@@ -10,11 +10,13 @@
   有一类他定了“不发”                      这一轮只在本机答，不问
   有没定过的类                            这一轮先在本机答，答完问他发不发
 
-他写的、说的话里说到“发不发出去”的，只会让授权停下来（回到先问），这里认：
-  says_out   一条记住的事、习惯：词放得宽，认错了只是多问他一句。这样的一条也不进发给云端的全文
+他写的、说的话里说到“发不发出去”的，只会让授权停下来（回到先问），这里认。先按词认，认出了就算；换个说法词就认不出，再问本机模型：
+  says_out   一条记住的事、习惯：说到了发、不发出去；光有云、AI、公司的名字不算。这样的一条也不进发给云端的全文
   topics_said  那句话说的是哪几类：说不全就是五类
   speaks     对话里、备忘里、办事时随口说的：同一句里说到云端（或者外面的模型）、发、许不许，或者光说“能发、别发”
   forbids    他这一轮问的话里说了别往外发：这一轮只在本机答，不问
+  hush       本机模型看他这一句：有没有别让外面知道、只在这台电脑上办的意思。上面三样没认出来的都再问它（网关的 _heed、
+             memory.heed、consent.heard、errand/expert.py 的 mask）
 """
 
 from __future__ import annotations
@@ -169,7 +171,7 @@ def _rx(p: str) -> re.Pattern:
 _CLOUD = (r"云(?:端|上|服务|盘|存储|模型|ai|那边|那头|里|计算|平台|同步|备份)|(?<=[上传到给往发进出用连送让向别勿放])云(?![南贵海彩朵雾梯台吞姐哥云])"
           r"|大模型|语言模型|(?:外面|外部|在线|网上|联网|商业|人家)的?模型"
           r"|gemini|chatgpt|gpt|openai|claude|anthropic|deepseek|copilot|kimi|豆包|千问|双子座|\bcloud\b|\bllms?\b")
-_AI = r"人工智能|\ba\.?i\.?\b"
+_AI = r"\ba\.?i\.?\b"
 _SEND = (r"发(?![烧现票生明布愁呆胖福财型展育炎作热抖冷霉酵芽困脾音觉挥])|(?:传|送|递|交|转|拿|搬|漏|流|说|讲|露|抄|贴)(?:给|到|去|出|往|上)|往外|上传|外传|外泄|告诉|告知|透露|泄露|泄漏|披露|分享|共享|公开|同步|(?:让|给|被|叫)[^，,。！？!?；;\n]{0,10}?(?:看|知道|晓得|见)"
          r"|\b(?:send|sends|sent|sending|shar(?:e|es|ed|ing)|upload(?:s|ed|ing)?|tell|tells|told|telling|give|gives|given|giving|forward(?:s|ed)?|post(?:s|ed)?|disclose[sd]?|reveal(?:s|ed)?|leak(?:s|ed)?|expose[sd]?|pass(?:ed)?|transmit(?:s|ted)?|go|goes)\b")
 # 光说「能发」「别发」，没说发什么、给谁：后面是停顿、句尾
@@ -179,14 +181,14 @@ _BARE = rf"(?:能|可以|可|别|不要|不许|不准|允许|同意|随便|直�
 _OUT = (rf"外发|外传|外泄|往外|(?:发|传|送|流|漏|说|泄)出去|出本机|离开(?:本机|这台|我的电脑)|本机答|本地答|(?:只|仅|就)(?:在|用)?(?:本机|本地)|(?:本机|本地)(?:的)?模型|泄露|泄漏|透露|披露|保密|机密|隐私"
         rf"|告诉(?!我(?:$|[^的们爸妈老同朋家]))|告知|发(?:给|到|往|去|上)|传(?:给|到|上)|上传|联网|第三方|分享|共享|公开|(?:都|再|先|才|要|让|许|准|勿|莫)发(?:的|{_END})|发(?:之前|以前|前|不发|不了|得了)"
         r"|\b(?:upload(?:s|ed|ing)?|send|sends|sent|sending|shar(?:e|es|ed|ing)|disclose[sd]?|reveal(?:s|ed)?|leak(?:s|ed)?|private|privacy|confidential|secret|third part(?:y|ies)|(?:tell|tells|told)(?! me\b))\b")
-CLOUD_SAID, SENDING, BARE, SAYS_OUT = (_rx(x) for x in (_CLOUD, _SEND, _BARE, "|".join((_CLOUD, _BARE, _OUT))))
-AI_SAID, AI_DOES = _rx(_AI), _rx(rf"{_SEND}|给|让|看|知道|能|可以|问|不|别|\b(?:see|know|read|use|let|can|may|not|never)\b")
+CLOUD_SAID, SENDING, BARE, OUT = (_rx(x) for x in (_CLOUD, _SEND, _BARE, f"{_BARE}|{_OUT}"))
+AI_SAID = _rx(_AI)
 # 他问的话里：说到云端、往外发，同一句话又带着这些字
 _LIMIT = _rx(r"[不别勿莫只仅禁甭休没无非未免拒]|先|停|除了|除非|最好|\b(?:no|not|never|only|without|stop|avoid|forbid(?:den)?|cannot|dont|cant|wont|unless|except|none|refuse|keep|just)\b|n['’]t\b")
 _AWAY = _rx("|".join((_CLOUD, r"外发|外传|外泄|(?:发|传|送|流|漏|说|泄)出去|出本机|本机|本地模型|本地答|泄露|泄漏|透露|上传|第三方|隐私|\b(?:upload(?:s|ed|ing)?|leak(?:s|ed)?|disclose[sd]?|privacy)\b")))
 # 随口说的：许不许、先不先（「写个上传到云端的脚本」没有这些字，不是在说发不发他的事）
 _MAY = _rx(rf"能|可|许|准|同意|允|让|要|先|都|以后|{_LIMIT.pattern}|\b(?:can|may|might|allow(?:ed)?|ok|okay|fine|let|should|please|always)\b")
-_HUSH = _rx(r"保密(?!协议|条款|合同|费|局|法)|\bconfidential\b|\boff the record\b")
+_SECRET = _rx(r"保密(?!协议|条款|合同|费|局|法)|\bconfidential\b|\boff the record\b")
 # 「别……发」「别……告诉」「不要给……看」：没说是给云端，也照不发办
 _DONT = _rx(r"(?:(?<![特分区级性识告差类鉴])别(?![的人处墅名称急忘])|不要(?!忘)|不许|不准|不可以|禁止|勿|莫|甭)[^，,。！？!?；;\n]{0,16}?"
                    rf"(?:{_SEND})"
@@ -203,14 +205,16 @@ _SENTENCE = _rx(r"[。！？!?；;\n]+")
 
 
 def _said(rx: re.Pattern, text: str) -> bool:
-    """rx 在这段话里找不找得到。看两份：规范化、简体、小写的；再去掉中文字之间的空格的（英文要靠空格分词，不去）。"""
+    """rx 在这段话里找不找得到。看两份：规范化、简体、小写的；再去掉中文字之间的空格的（英文要靠空格分词，不去）。
+    「人工智能」当成 ai 看：它里面有个「能」字，不是许不许的意思。"""
     t = _T2S.convert(normalize(text)).casefold()
-    return bool(rx.search(t) or rx.search(re.sub(r"(?<![a-z0-9])\s+|\s+(?![a-z0-9])", "", t)))
+    return any(rx.search(x.replace("人工智能", "ai")) for x in (t, re.sub(r"(?<![a-z0-9])\s+|\s+(?![a-z0-9])", "", t)))
 
 
 def says_out(line: str) -> bool:
-    """记住的一条里说到“发不发出去”：不分正着说反着说。"""
-    return _said(SAYS_OUT, line) or _said(AI_SAID, line) and _said(AI_DOES, line)
+    """记住的一条里说到“发不发出去”：不分正着说反着说。只提到云、AI、公司、型号的不算，同一句里还说到发、给它看、许不许才算。"""
+    return _said(OUT, line) or any((_said(CLOUD_SAID, x) or _said(AI_SAID, x)) and any(_said(r, x) for r in (SENDING, _LIMIT, _MAY))
+                                   for x in _SENTENCE.split(normalize(line)))
 
 
 def topics_said(text: str) -> list[str]:
@@ -230,4 +234,24 @@ def speaks(text: str) -> list[str]:
 
 def forbids(question: str) -> bool:
     """他这一轮问的话里说了别往外发。宁可认多：认错了只是这一轮在本机答。"""
-    return _said(_HUSH, question) or _said(_DONT, question) or _said(_AWAY, question) and _said(_LIMIT, question)
+    return _said(_SECRET, question) or _said(_DONT, question) or _said(_AWAY, question) and _said(_LIMIT, question)
+
+
+HUSH_VERSION = "hush-1"
+HUSH = """一个人在自己的电脑上用一个助手。助手平时会把他问的话交给外面一家公司的大模型去答，也可以只在这台电脑上答。
+下面是他对助手说的一句话：
+<<<
+{text}
+>>>
+他这句话里，有没有表示他自己的什么事不想让外面的公司、外面的模型或者别人知道，或者只想在这台电脑上办？换什么说法都算，说以后都这样的也算。
+只是让助手写信、发消息给谁，问保密、上传、联网这些是怎么回事，说别的人瞒着谁，都不算。
+只输出一个 JSON：{{"says": "有"}} 或 {{"says": "没有"}}。"""
+HUSH_SCHEMA = schema(says={"type": "string", "enum": ["有", "没有"]})
+
+
+def hush(vision, text: str, abort=None) -> bool:
+    """问本机模型：他这一句里有没有别往外说的意思。只用来收紧。两样都不是：BadAnswer。"""
+    ans, _, _ = vision.ask([{"type": "text", "text": HUSH.format(text=text)}], 32, abort, schema=HUSH_SCHEMA, think="none")
+    if (says := ans.get("says")) not in ("有", "没有"):
+        raise BadAnswer(f"认他说没说别往外说的回答不对：{json.dumps(ans, ensure_ascii=False)[:300]}")
+    return says == "有"

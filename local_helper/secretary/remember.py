@@ -193,8 +193,8 @@ class Hear:
 
     def _records(self, conn, items: list[dict], said: dict, rec: dict) -> list[dict]:
         """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。"""
-        def managed(line: str, rule: dict | None) -> str:
-            what = rules.managed(line, rule)
+        def managed(line: str, rule: dict | None, hush: bool | None = None) -> str:
+            what = rules.managed(line, rule, hush)
             return f"（{what}）" if what else ""
         vision, recs, ids, t = self.app.ctx.vision, [], memory.Ids(conn), ledger.now_ms()
         said_in = None if said.get("errand") else said         # 说它的那一轮；办事时说的不在哪一轮里
@@ -208,7 +208,7 @@ class Hear:
                 rec["same"].append(twin["id"])
                 self.kept_in |= consent.told_in(twin)
                 recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said_in}, cause, t))
-                self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}{managed(twin['line'], None)}。没有再记一条。")
+                self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}{managed(twin['line'], None, twin.get('hush'))}。没有再记一条。")
                 continue
             old = now.get(it["replaces"]) if it["replaces"] else None
             old = old if old is not None and old["status"] == "active" else None

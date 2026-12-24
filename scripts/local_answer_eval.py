@@ -389,7 +389,7 @@ def build() -> None:
     _, _, pool, ctx, settings = L.build(TMP)
     t = L.ms(NOW)
     recs = [memory.new(HABIT if m.startswith("h") else FACT, m, L.plain(line), section, [{"value": L.plain(v), "type": k} for v, k in vals],
-                       {"by": "written"}, None, {"type": "file"}, t)
+                       {"by": "written"}, None, {"type": "file"}, t, hush=False)
             for m, line, section, vals in [*L.FACTS, *FACTS, *((m, line, None, []) for m, line in HABITS)]]
     recs.append(ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": "秘书"}, t))
     for rid, text, due, status, fired, origin, repeat in REMINDERS:

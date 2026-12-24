@@ -88,7 +88,7 @@ class Told(remember.Hear):
 
     def _run(self) -> None:
         id = work.id_of(self.r["ext_id"])
-        if stopped := consent.heard(self.app, self.text, {"by": "errand", "id": id}, self.t_ms):      # 不等本地模型：先停
+        for stopped in consent.heard(self.app, [(self.text, self.t_ms)], {"by": "errand", "id": id}):
             self._noted([consent.told(stopped)])
         super()._run()
         self._noted([f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made])

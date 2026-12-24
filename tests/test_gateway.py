@@ -60,6 +60,8 @@ class FakeLocal:
         self.prepare: dict = {}
         self.scan: dict = {"names": []}
         self.sensitive: dict = {"items": []}
+        self.hush: dict = {"says": "没有"}    # 他这句话里有没有别往外说的意思
+        self.hushed: list[str] = []
         self.local: dict = {"answer": "本机答的"}
         self.also: list[str] = []            # 换个说法：想到的别的写法
         self.asked_also: list[str] = []
@@ -87,6 +89,9 @@ class FakeLocal:
             if '"points"' in text:
                 ans = {"points": [], **ans}
             return reply(body, ans)
+        if "不想让外面的公司、外面的模型或者别人知道" in text:
+            self.hushed.append(text)
+            return reply(body, self.hush)
         if "多半会印着的词写出来" in text:
             self.asked_also.append(text)
             return reply(body, {"words": self.also})
@@ -930,13 +935,71 @@ def test_preview_of_a_question_that_says_no(env, tmp_path):
 def test_the_command_does_not_take_half_an_answer(broken):
     """命令行问一句：没等到 done 就断了，不算答完，返回 1，说清楚打出来的不完整。"""
     def cut():
-        yield f"data: {json.dumps({'type': 'delta', 'text': '吃到'})}\n\n".encode()
+        yield (json.dumps({"type": "delta", "text": "吃到"}) + "\n").encode()
         if broken:
             raise broken
-    http = httpx.Client(base_url="http://x", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=cut(), headers={"content-type": "text/event-stream"})))
+    http = httpx.Client(base_url="http://x", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=cut(), headers={"content-type": "application/x-ndjson"})))
     out, err = io.StringIO(), io.StringIO()
     assert cli_ask(http, "还剩几天", None, out=out, err=err) == 1
     assert "吃到" in out.getvalue() and "没答完" in err.getvalue() and "不是完整的回答" in err.getvalue()
+
+
+def grant(env, topic: str, send: bool | None) -> None:
+    with env.pool.connection() as conn, conn.transaction():
+        consent.put(conn, env.ctx.blobs, 1 << 20, topic, send, {"by": "cli"}, said="编的")
+
+
+def test_what_the_words_miss_is_asked_first(env, tmp_path):
+    """词没认出来的，查资料以前先问本机模型：有就只在本机答，挑资料、换代号都不做；没有照常发。连不上：这一轮出错，什么都不发。"""
+    local, cloud = fakes(env, tmp_path)
+    local.hush = {"says": "有"}
+    got = ask(env, chat(env), "体检的结果就咱俩晓得")[-1]
+    assert (got["answered_by"], got["stay"], cloud.bodies, local.prompts[1:]) == ("local", "now", [], [])
+    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-1"
+    local.hush = {"says": "没有"}
+    local.prepare = {"materials": [], "question": "今天星期几", "entities": []}
+    cloud.answers = [["星期四。"]]
+    got = ask(env, chat(env), "今天星期几")[-1]
+    assert (got["answered_by"], got["stay"], len(cloud.bodies)) == ("cloud", None, 1)
+    assert local.hushed[-1].split("<<<\n")[1].split("\n>>>")[0] == "今天星期几"
+    env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=httpx.MockTransport(lambda r: httpx.Response(503, text="down")))
+    assert ask(env, chat(env), "今天星期几")[-1]["type"] == "error" and len(cloud.bodies) == 1
+
+
+def test_the_model_is_not_asked_when_it_changes_nothing(env, tmp_path):
+    """词认出来了、又没有哪一类开着：不问。没配云端、一类都没开着：不问；有一类开着的，问，停的是以后。"""
+    local, _ = fakes(env, tmp_path)
+    local.hush = {"says": "有"}
+    ask(env, chat(env), "别告诉云端：张三说了什么？")
+    assert local.hushed == []
+    env.http.app.state.cloud = None
+    ask(env, chat(env), "体检的结果就咱俩晓得")
+    assert local.hushed == []
+    grant(env, "health", True)
+    ask(env, chat(env), "体检的结果就咱俩晓得")
+    with env.pool.connection() as conn:
+        assert len(local.hushed) == 1 and consent.now(conn)["health"]["send"] is None
+
+
+def test_a_turn_kept_by_the_words_also_stops_the_topic(env, tmp_path):
+    """「体检的结果保密」：词认得出别往外说、没说到云端。这一轮在本机答；开着的那一类也停下来，不是只管这一轮。"""
+    local, cloud = fakes(env, tmp_path)
+    grant(env, "health", True)
+    local.hush = {"says": "有"}
+    got = ask(env, chat(env), "体检的结果保密")[-1]
+    with env.pool.connection() as conn:
+        assert got["stay"] == "now" and cloud.bodies == [] and consent.now(conn)["health"]["send"] is None
+
+
+def test_preview_asks_and_writes_nothing(env, tmp_path):
+    """只看不发的也问；停授权是真问的时候的事，这里不写。"""
+    local, cloud = fakes(env, tmp_path)
+    grant(env, "health", True)
+    local.hush = {"says": "有"}
+    n = env.scalar("SELECT count(*) FROM records")
+    with pytest.raises(gateway.Refused, match="你这句话里说了别往外发"):
+        Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True).preview(None, "体检的结果就咱俩晓得")
+    assert len(local.hushed) == 1 and cloud.bodies == [] and env.scalar("SELECT count(*) FROM records") == n
 
 
 def test_a_broken_piece_from_the_local_model_is_not_skipped():
@@ -1034,10 +1097,10 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────
 
 def habit(env, mid: str, line: str) -> None:
-    """记一条习惯（values 填好了；rule 照这一行认，和 memory.fill 一样），f 开头的编号是关于他的事。"""
+    """记一条习惯（values 填好了，看过没有别往外说的意思；rule 照这一行认，和 memory.fill 一样），f 开头的编号是关于他的事。"""
     kind = FACT if mid.startswith("f") else HABIT
     rec = memory.new(kind, mid, line, None, [], {"by": "written"}, None, {"by": "file"}, ms("2026-12-01T09:00:00"),
-                     rule=rules.check(None, line) if kind == HABIT else None)
+                     rule=rules.check(None, line) if kind == HABIT else None, hush=False)
     with env.pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
         ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)

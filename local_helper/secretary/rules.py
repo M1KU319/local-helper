@@ -123,9 +123,9 @@ def describe(rule: dict) -> str:
     return f"以后每天最多主动找你 {rule['n']} 次"
 
 
-def managed(line: str, rule: dict | None) -> str | None:
-    """记住的一句管到了程序的哪一样，给人看：rule 那一样；说到“发不发出去”的，写清楚那只认他点的。都没有是 None。"""
-    return "；".join([*([describe(rule)] if rule else []), *([ONLY_CLICKS] if sensitive.says_out(line) else [])]) or None
+def managed(line: str, rule: dict | None, hush: bool | None) -> str | None:
+    """记住的一句管到了程序的哪一样，给人看：rule 那一样；说到“发不发出去”的（按词，或者本机模型看过：hush），写清楚那只认他点的。都没有是 None。"""
+    return "；".join([*([describe(rule)] if rule else []), *([ONLY_CLICKS] if hush or sensitive.says_out(line) else [])]) or None
 
 
 def of(habits: list[dict]) -> dict[str, dict]:

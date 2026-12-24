@@ -220,9 +220,10 @@ def screen(app, job: dict) -> dict:
         have = [(r["text"], r["due_ms"]) for r in active(conn)]
         hs = memory.habits(conn)
         gone = cancelled(conn, real_now)
-    texts = [s["text"] for s in job["segments"]]
-    if stopped := consent.heard(app, "\n".join(a + b for a, b in zip(texts, [*texts[1:], ""])), {"by": "memo", "ext_id": job["ext_id"]},      # 一句话可能断在两段里：挨着的两段连起来看
-                                ledger.ms(job["t_event"])):
+    # 发不发云端：一段一段看，连着它前面那一段（一句话可能断在两段里），算这一段说完的时刻说的
+    segs = job["segments"]
+    said = [(a + s["text"], ledger.ms(job["t_event"]) + round(s["end"] * 1000)) for a, s in zip(["", *(s["text"] for s in segs)], segs)]
+    for stopped in consent.heard(app, said, {"by": "memo", "ext_id": job["ext_id"]}):
         app.say(INBOX, "memo", f"你 {day_time(start)} 录的口述备忘里说到发不发云端：{consent.told(stopped)}。",
                 f"{sensitive.names(stopped)}先不发给云端了", extra={"memo": link(job)})
     rec = {"memo": link(job), "chunks": len(parts), "found": [], "inferred": [], "made": [], "unclear": [],

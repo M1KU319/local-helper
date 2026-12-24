@@ -340,6 +340,8 @@ class Local(BaseHTTPRequestHandler):
             ans = {"names": []}
         elif "每一处都标了编号" in prompt:                             # 一处一处认英文名（gateway.worded）
             ans = {n: "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", prompt.split("<<<\n", 1)[1])}
+        elif "不想让外面的公司、外面的模型或者别人知道" in prompt:        # 他这句话里有没有别往外说的意思（sensitive.hush）
+            ans = {"says": "有" if "就咱俩晓得" in prompt else "没有"}
         elif "几类私事" in prompt:                                    # 认他本人的私事（sensitive.py）
             text = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"items": [{"what": m[0], "topic": topic, "whose": "他本人"} for words, topic in (

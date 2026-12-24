@@ -54,6 +54,7 @@ SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
+HUSH = "不想让外面的公司、外面的模型或者别人知道"
 JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
     "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
     "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
@@ -72,7 +73,7 @@ def plain_words(prompt: str) -> dict:
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
     没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
-    归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、只在本机答回 self.answers
+    归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
     down：/v1/status 和聊天都回 503（连不上）；in_flight：/v1/status 说别人有几个请求在跑。"""
@@ -82,7 +83,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
                         USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},

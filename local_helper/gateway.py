@@ -1,7 +1,7 @@
 """秘书网关：问一句话 → 本机查资料 → 本地模型挑资料、改写提问、列出实体 → 换成代号 → 本地模型再看一遍要发的那段 →
 认他本人的私事（sensitive.py：他定了不发、还没定的，这一轮只在本机答）→ 云端大模型回答 → 边收边换回真名。
 没配云端的 key：查完资料就只在本机答，后面几步都不做（什么都不发）。挑出的资料、改写的问题照抄了一大段原文：也不发，在本机答。
-他这句话里说了别往外发（sensitive.forbids）：也只在本机答，不问（stay now）。
+他这句话里说了别往外发（_heed：先按词认，没认出来的问本机模型）：也只在本机答，不问（stay now）。
 什么能发：只看发的那一刻的授权（secretary/consent.py，一类一条，只有他点的能打开）。发出去的全文是两样拼的：
   这一轮新加的  认出的每一类此刻都开着；重答是他刚点了“这次发”的那几类
   前几轮的历史  只带 usable 的：云端好好答完的、当时认过私事的、它连同它带着的历史里有的每一类此刻都开着。“这次发”的只管那一次，
@@ -1254,6 +1254,7 @@ class Gateway:
         self.pool, self.ctx, self.vision, self.cloud = pool, ctx, ctx.vision, cloud
         self.sends = preview or cloud is not None
         self.dictionary, self.max_batch_bytes = Path(settings.dictionary), settings.max_batch_bytes
+        self.memory = memory.Files(pool, ctx.blobs, settings.max_batch_bytes, Path(settings.about_me), Path(settings.habits))
         self.device_id = device_id
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -1291,7 +1292,7 @@ class Gateway:
         """本机的前两步，结果一路记进 rec（rec 要带 usage）：定查什么（再另问一次还有哪些说法）→ 在本机查。conversation：他在对话里问的才有；
         话里说了是哪段时间的（「昨天晚上」），照程序算的查（when.asked_span，说法记进 plan 的 said），不照模型定的。
         返回查到的资料涉及的口述备忘里听着像词典里名字的写法（见 heard()；不记进 rec）。done：这个对话前几轮。"""
-        rec["prompts"] = {"plan": PLAN_VERSION, "also": ALSO_VERSION}
+        rec["prompts"] = {**rec.get("prompts", {}), "plan": PLAN_VERSION, "also": ALSO_VERSION}
         # 2. 定查什么（顺带判断他是不是要你到点提醒：remind）
         ans, rec["usage"]["plan"], _ = self.vision.ask([{"type": "text", "text": PLAN.format(
             now=_now(t_event), history=_history(done, True), question=question)}], 512, abort, schema=PLAN_SCHEMA)
@@ -1460,6 +1461,21 @@ class Gateway:
         _check(abort)
         return prep
 
+    def _heed(self, question: str, rec: dict, clock: _Clock, abort: Abort | None = None) -> list[str]:
+        """他这句话里说到发不发出去。说了别往外发：这一轮只在本机答（rec["stay"]）；返回说的是哪几类，开着的要停下来（ask）。
+        先按词认；没认出来的问本机模型（sensitive.hush），有就两样都算。这一轮不发云端、要停的又一类都没开着：问了也一样，不问。"""
+        stay, topics = sensitive.forbids(question), sensitive.speaks(question)
+        with self.pool.connection() as conn:
+            opened = consent.stoppable(consent.now(conn), sensitive.topics_said(question))
+        if self.sends and not stay or opened and not topics:
+            rec["prompts"] = {"hush": sensitive.HUSH_VERSION}
+            if sensitive.hush(self.vision, question, abort):
+                stay, topics = True, [k for k in sensitive.TOPICS if k in topics or k in sensitive.topics_said(question)]
+            clock.mark("hush")
+        if self.sends and stay:
+            rec["stay"] = "now"
+        return topics
+
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime,
                  abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
                  note: Callable[[], tuple[str | None, set]] | None = None) -> Generator[dict, None, tuple[Codebook, list[dict], Callable[..., str]]]:
@@ -1474,8 +1490,6 @@ class Gateway:
         book = Codebook({c["code"]: c for p in before for c in p.get("codes", [])}.values())
         done = [p for p in before if p["status"] == "done"]
         rec["codes"] = book.codes
-        if self.sends and sensitive.forbids(question):
-            rec["stay"] = "now"
         sends, here = self.sends and "stay" not in rec, (conversation, turn)
         clock.mark("history")
         yield {"type": "stage", "stage": "search", "t_ms": _ms()}
@@ -1497,7 +1511,8 @@ class Gateway:
         # 只在本机答的：在用的全给（values 没填的也给），提醒清单也给
         with self.pool.connection() as conn:
             facts, habits = memory.for_turn(conn)
-            mine, his = ([e for e in memory.active(conn) if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
+            known = memory.active(conn)
+            mine, his = ([e for e in known if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
             due = corrections.reminders(conn, t_event)
             if sends and "refused" not in rec:
                 grants, noted_of = consent.now(conn), consent.carried(conn, {"note": noted_in}, here)["note"]
@@ -1525,7 +1540,7 @@ class Gateway:
         # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号。在用的记住的事都把 values 交给它
         p = Pseudonymizer(book, Dictionary.load(self.dictionary), turn,
                           [(e["type"] if e["type"] in ENTITY_TYPES else OTHER, e["text"]) for e in prep["entities"]],
-                          rec["seen"], heard, memory.values(facts + habits + held_ways))
+                          rec["seen"], heard, memory.values(known))
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         with self.pool.connection() as conn:
@@ -1590,8 +1605,9 @@ class Gateway:
         conversation = conversation or new_conversation()
         with self.pool.connection() as conn:
             turn = next_turn(conn, conversation)
-        rec: dict = {"question": question, "usage": {}}
-        steps = self._prepare(conversation, turn, question, rec, _Clock(), self.clock())
+        rec, clock = {"question": question, "usage": {}}, _Clock()
+        self._heed(question, rec, clock)
+        steps = self._prepare(conversation, turn, question, rec, clock, self.clock())
         while True:
             try:
                 next(steps)
@@ -1642,7 +1658,9 @@ class Gateway:
         answer: list[str] = []         # 换回真名后的
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）
         try:
-            if topics := sensitive.speaks(question):
+            if self.cloud:
+                memory.heed(self.memory, self.vision)       # 记住的事里还没看过的：发以前先看
+            if topics := self._heed(question, rec, clock, abort):
                 with self.pool.connection() as conn, conn.transaction():
                     rec["paused"] = consent.pause(conn, self.ctx.blobs, self.max_batch_bytes, topics,
                                                   {"by": "talk", "conversation_id": conversation, "turn": turn})

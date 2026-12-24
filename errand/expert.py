@@ -83,11 +83,11 @@ def mask(a: dict) -> dict:
     s = Settings.from_env()
     vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
     with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
-        facts, habits = memory.for_turn(conn)
+        known = memory.active(conn)
         others = known_codes(conn)
     listed, _, _ = list_names(vision, text)
     book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
-    p = Pseudonymizer(book, Dictionary.load(Path(s.dictionary)), turn, entities(listed), memory=memory.values(facts + habits))
+    p = Pseudonymizer(book, Dictionary.load(Path(s.dictionary)), turn, entities(listed), memory=memory.values(known))
     messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     fitted(messages, [])
     text = messages[-1]["content"]
@@ -100,8 +100,8 @@ def mask(a: dict) -> dict:
     said = [r["typed"] for r in gate.rows("said.jsonl")]
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, grants())},
-            "stay": any(sensitive.forbids(x) or sensitive.speaks(x) for x in said),
-            "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
+            "stay": any(sensitive.forbids(x) or sensitive.speaks(x) for x in said) or any(sensitive.hush(vision, x) for x in said),      # 词认不出的再问本机模型
+            "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "hush": sensitive.HUSH_VERSION, "preface": PREFACE_VERSION}}
 
 
 def ask(a: dict) -> str:

@@ -158,7 +158,7 @@ def memory_obj(e: dict) -> dict:
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": managed(e["line"], e.get("rule")), "values_filled": e["values"] is not None}
+            "changed_ms": e["changed_ms"], "rule": managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
 
 
 def correction_obj(r: dict) -> dict:

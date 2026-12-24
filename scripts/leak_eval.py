@@ -1237,7 +1237,7 @@ def build(tmp: Path, bare: bool = False):
 def add_facts(pool, ctx, settings) -> None:
     """写进记着的事（关于你、习惯；values 都填好了），之后每一轮网关都用 PREPARE_FACTS。"""
     recs = [memory.new(HABIT if mid.startswith("h") else FACT, mid, plain(line), section,
-                       [{"value": plain(v), "type": t} for v, t in vals], {"by": "written"}, None, {"type": "file"}, ms(NOW))
+                       [{"value": plain(v), "type": t} for v, t in vals], {"by": "written"}, None, {"type": "file"}, ms(NOW), hush=False)
             for mid, line, section, vals in FACTS]
     with pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))

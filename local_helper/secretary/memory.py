@@ -7,6 +7,7 @@
             （gateway.py 把它们交给 Pseudonymizer：换的时候先认它们，发出前最后一查也认）。None：还没填（你亲手写、亲手改的，
             等本地模型填），没填的这一条不进任何发给云端的东西
   rule      习惯管到程序定的哪一样（rules.py：没说几点的提醒定在几点、主动消息的时段、每天几条）；不是这几样的、关于你的是 None
+  hush      这一句里有没有别往外说的意思（sensitive.hush，本机模型看过）。true：不进任何发给云端的东西；None：还没看过，也不进
   origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你
             亲手改的：在文件里，或在 App「记住的事」那一页）、written（你亲手写的，同样两处）、learned（你答了“以后都
             这样吗”，learn.py，带那次的编号）
@@ -16,8 +17,8 @@
   cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、app（App 那一页，
             带设备）、undo（撤销“记下了”，带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
-一句里说到“发不发出去”（sensitive.says_out）：照样记，不发云端；它说的那几类的授权停下来（append，consent.pause）。授权打开
-只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
+一句里说到“发不发出去”：照样记，不发云端；它说的那几类的授权停下来（consent.pause）。先按词认（sensitive.says_out，写进总账时，
+append）；词没认出来的一条一条问本机模型（heed：填 values 以前、网关往云端发以前）。授权打开只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
 Obsidian 的块编号（^f12）。读回（sync）：按编号对，改了字的写一版 edited，少了的标成 removed（file），没编号的新行建一条
@@ -35,6 +36,7 @@ App 那一页改一句、去掉、加一条（edit、add）：等于在文件里
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -53,6 +55,7 @@ from ..pseudonym import normalize
 from ..vision import BadAnswer, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, ledger, rules
 
+log = logging.getLogger("local_helper.secretary")
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
 KINDS = (FACT, HABIT)
 TYPE = {FACT: "fact", HABIT: "habit"}
@@ -129,9 +132,9 @@ def _num(mid: str) -> int:
 
 
 def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
-    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out）不发：
-    那是对这台电脑说的，云端用不上。"""
-    ready = [e for e in active(conn) if e["values"] is not None and not sensitive.says_out(e["line"])]
+    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out、hush）不发：
+    那是对这台电脑说的，云端用不上；还没看过有没有这个意思的也不发。"""
+    ready = [e for e in active(conn) if e["values"] is not None and e.get("hush") is False and not sensitive.says_out(e["line"])]
     return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT]
 
 
@@ -164,9 +167,9 @@ def locked(pool: ConnectionPool) -> Iterator[Connection]:
 
 def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | None, origin: dict,
         said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None,
-        rule: dict | None = None) -> dict:
+        rule: dict | None = None, hush: bool | None = None) -> dict:
     return ledger.record(kind, mid, {
-        "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "origin": origin,
+        "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "hush": hush, "origin": origin,
         "said_in": said_in, "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
         "model": model, "prompt": prompt}, t)
 
@@ -198,12 +201,12 @@ class Ids:
 
 def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     """一批写进总账（调用方在 conn.transaction() 里）。写下的一句（新的、改了字的、又说了一遍的）说到“发不发出去”：
-    它说的那几类授权在同一个事务里停下来。填 values 的那一版字没变，不算。"""
+    它说的那几类授权在同一个事务里停下来。填 values、记 hush 的那几版字没变，不算。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     seqs = ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes) if recs else []
     for r in recs:
         p = r["payload"]
-        if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and sensitive.says_out(p["line"]):
+        if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and (p.get("hush") or sensitive.says_out(p["line"])):
             consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(p["line"]), {"by": "line", "memory_id": r["ext_id"]})
     return seqs
 
@@ -264,7 +267,7 @@ def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dic
     也写一版。它记下的改了字：一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
     recs, changes = [], {}
     if line != e["line"]:
-        changes.update(line=line, values=None, rule=None, origin={"by": "edited"})
+        changes.update(line=line, values=None, rule=None, hush=None, origin={"by": "edited"})
         if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, line, by, t)):
             recs.append(c)
     if section != e["section"]:
@@ -343,7 +346,30 @@ def sync(files: Files, vision=None) -> None:
         pull(files, conn)
         push(files, conn)                        # 文件不在、少了的：照总账补一份
     if vision is not None:
+        heed(files, vision)
         fill(files, vision)
+
+
+# ───────────── 有没有别往外说的意思 ─────────────
+
+def heed(files: Files, vision) -> None:
+    """在用、还没看过的条目，一条一条问本机模型（sensitive.hush），记在这一条的 hush 上。有：它说的那几类停下来，写它以后他又亲手打开的
+    不动。词认得出的（says_out）不用问，写的时候已经停了。回答不成样子：当有。连不上就抛出去（没看过的照旧不发）。
+    问的时候不拿着锁；问完拿着锁再看，还是这一句、还没人记过就写（这一会儿填上了 values 不要紧）。"""
+    with files.pool.connection() as conn:
+        todo = [e for e in active(conn) if e.get("hush") is None and not sensitive.says_out(e["line"])]
+    for e in todo:
+        try:
+            says = sensitive.hush(vision, e["line"])
+        except BadAnswer as x:
+            log.warning("记住的 %s：%s", e["id"], x)
+            says = True
+        with locked(files.pool) as conn, conn.transaction():
+            now = head(conn, e["kind"], e["id"])
+            if now and (now["line"], now["status"], now.get("hush")) == (e["line"], "active", None):
+                if says:
+                    consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(e["line"]), {"by": "line", "memory_id": e["id"]}, e["changed_ms"])
+                append(files, conn, [version(now, {"hush": says}, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
 
 
 # ───────────── 填 values（你亲手写、亲手改的）─────────────
@@ -528,7 +554,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
 def local_obj(e: dict) -> dict:
     """本机的只读工具（mcp_server.py）看到的一条：真名，不换代号。"""
     return {"id": e["id"], "line": e["line"], **({"section": e["section"]} if e["kind"] == FACT else {}),
-            **({"rule": rules.managed(e["line"], e.get("rule"))} if e["kind"] == HABIT else {}),
+            **({"rule": rules.managed(e["line"], e.get("rule"), e.get("hush"))} if e["kind"] == HABIT else {}),
             "origin": ORIGINS[e["origin"]["by"]], "values_filled": e["values"] is not None,
             "created_ms": e["created_ms"], "changed_ms": e["changed_ms"]}
 

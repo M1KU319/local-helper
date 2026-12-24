@@ -90,7 +90,7 @@ def serve_api(tmp: Path) -> tuple[str, str, str]:
     (tmp / "词典.md").write_text("# 词典（编的）\n\n## 人物\n- 陆之遥\n")
     app = create_app(s, embedder=None)
     now = ledger.now_ms()
-    recs = [memory.new(FACT, i, line, sec, [{"value": v, "type": t} for v, t in vals], {"by": "written"}, None, {"type": "file"}, now) for i, line, sec, vals in FACTS]
+    recs = [memory.new(FACT, i, line, sec, [{"value": v, "type": t} for v, t in vals], {"by": "written"}, None, {"type": "file"}, now, hush=False) for i, line, sec, vals in FACTS]
     with app.state.pool.connection() as conn, conn.transaction():
         dev = auth.create_device(conn, "编的设备", "server")
         write, read = auth.create_token(conn, dev, ["write"]), auth.create_token(conn, dev, ["read"])

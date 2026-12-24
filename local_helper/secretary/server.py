@@ -1055,7 +1055,10 @@ class Entrance:
                 and "\n" not in line):
             raise Api(400, "bad_request", f'三选一：{{"answer":"yes"}}、{{"answer":"no"}}、{{"answer":"edit","line":"改过的一句"}}'
                       f'（一行，最多 {learn.MAX_LINE} 字）；问发不发云端的：once、always、never')
-        await reply.answer(200, {"learn": await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())})
+        out = await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())
+        if how in ("yes", "edit"):                    # 学来的一条：后台补上里面的名字、看它有没有别往外说的意思
+            self.spawn(asyncio.to_thread(self.sync_memory))
+        await reply.answer(200, {"learn": out})
 
     def _learn(self, device_id: str, lid: str, how: str, line: str | None) -> dict:
         """答一次“以后都这样吗”（learn.py）、一个名字是不是隐私（names.py）、发不发云端（consent.py）：问的都是 chat.learn。"""
