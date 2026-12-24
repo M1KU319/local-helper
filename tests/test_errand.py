@@ -903,6 +903,83 @@ def test_yes_or_no_the_other_way_round(gate, asked, said, source, label, group, 
         assert say == {"放": "allow", "问": "ask", "拦": "deny"}[want], (basis, say, why)
         assert say != "ask" or f"「{g['cites'][0]['line']}」" in why and why.endswith(("对的话你点头。", f"「{words}」。")), why
 
+# 前面几小句只在说这一趟、这张表的：后面那句「没有」说的还是他本人
+THIS_TRIP = """
+这张签证表填好，2027-03-01 出发，去 14 天，旅游，我一个人去，没被拒签过
+去英国旅游，没被拒签过
+去曼彻斯特读书，没被拒签过
+3 月 1 号出发，15 号回来，没被拒签过
+单次入境，待两个星期，没被拒签过
+帮我把这张表填好，没被拒签过
+帮我填一下签证申请，去日本，10 天，没被拒签过
+我自己去，去出差，没被拒签过
+从上海出发，去伦敦，没被拒签过
+下个月走，待半个月，没被拒签过
+旅游签证，一个人，没被拒签过，先别交
+打开 http://127.0.0.1:8000/visa 把表填好，去 14 天，没被拒签过
+for 14 days, tourism, travelling alone, never refused a visa
+fill in this visa application, leaving on 1 March 2027, never refused a visa
+going to Japan for two weeks, never refused a visa
+please complete the form, single entry, never refused a visa
+I leave on 2027-03-01 for 14 days, tourism, never refused a visa
+I'm going to Japan alone, never refused a visa
+flying to Spain in May, never refused a visa
+以前去过日本，没被拒签过
+明年去新西兰，没被拒签过
+下周从北京出发，没被拒签过
+10 月 3 日走，没被拒签过
+去巴黎玩，没被拒签过
+网页上填好，没被拒签过
+""".strip().split("\n")
+NOT_ONLY_HIM = """
+给我女儿填签证表，去 14 天，没被拒签过
+这是给我女儿办的。帮我填好，没被拒签过
+这是给我女儿办的。去 14 天，旅游，没被拒签过
+陪我妈去英国旅游，没被拒签过
+我和王建国去英国，14 天，没被拒签过
+小满去 14 天，没被拒签过
+两个人去，旅游，没被拒签过
+全家去日本旅游，没被拒签过
+一家三口去，没被拒签过
+帮朋友办签证，没被拒签过
+替她把表填好，没被拒签过
+公司派人去出差，没被拒签过
+如果去英国旅游，没被拒签过
+听说去 14 天，没被拒签过
+假装去旅游，没被拒签过
+客户去英国出差，没被拒签过
+for Grace, 14 days, tourism, never refused a visa
+two people going for 14 days, never refused a visa
+travelling with my mum, for 14 days, never refused a visa
+this form is for my son, 14 days, never refused a visa
+my boss is going for 14 days, never refused a visa
+周天去 14 天，没被拒签过
+高飞去日本，没被拒签过
+老板去日本，没被拒签过
+我帮小李填表，没被拒签过
+我要给我妈办签证，没被拒签过
+带孩子去英国玩，没被拒签过
+和同学去日本，没被拒签过
+跟团去英国，没被拒签过
+申请人去日本，没被拒签过
+要是去日本，没被拒签过
+里昂去玩，没被拒签过
+去里昂玩，没被拒签过
+May is going for 14 days, never refused a visa
+Will is going to Japan, never refused a visa
+Jordan, 14 days, never refused a visa
+we are going to Japan, never refused a visa
+the applicant is going to Japan, never refused a visa
+travelling to Paris with Paris Hilton, never refused a visa
+""".strip().split("\n")
+
+
+@pytest.mark.parametrize("said,his", [(x, True) for x in THIS_TRIP] + [(x, False) for x in NOT_ONLY_HIM])
+def test_a_no_said_along_with_the_trip(gate, said: str, his: bool) -> None:
+    import sides
+    assert sides.side(said, {"入境"}) is (False if his else None)
+
+
 
 def test_ticks_the_other_way_round(gate) -> None:
     """勾选的也比：勾上的那一项和他的话反着，框里写他的原话；一项都不勾、没引他的话的不管。"""

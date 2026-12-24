@@ -68,6 +68,16 @@ ME = re.compile(r"我|本人|\b(?:i|my)\b", re.I)
 WE = re.compile(r"我们|同行|一起去|替(?!我)|代(?:[填办理]|为)|的人|(?-i:(?<!am )(?<!is )(?<!'m )\b(?!United|New|South|Hong)[A-Z][a-z]+ [A-Z][a-z]+\b)|\b(?:we|on behalf)\b", re.I)      # whose.anyone 之外，也说不准是他一个人的
 NAMED = re.compile(r"(?:^|[\W叫是给帮替和跟陪])(?<!我叫)(?<!我是)(?![叫是给帮替和跟陪]|马上)((?:(?![我你他她它这那])[一-鿿]){2,4}?)(?=\W|\d|$|[是住今说有没要也在的填办申买订写])")                # 像是点了名的人，姓由 pseudonym 认
 MINE = re.compile(r"\W*(?:我自己|我|本人)(?:叫|姓|是|住|出生|今年|去年|前年|以前|之前|曾|从|\d|申请|去过|工作|上班|毕业|打算|准备|要去|想去)|\W*(?:my name is|i(?: am|'m| was| live| lived| work| worked| applied| apply| went| visited| study| studied| travelled| plan))\b", re.I)      # 以他本人为主语开头的一小句
+_N = r"(?:\d+|[一二两三四五六七八九十半几]{1,3})"
+_MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+# 只在说这一趟、这张表的字：去掉它们，剩下的只有公开的地名，这一小句就没有说到别人。「两个人」「小满去」「如果」都会剩下字
+TRIP = re.compile(rf"https?://[^\s，,。；;]+|我?(?:一个人|自己|独自)|[帮给替]我(?=[把填办看写打申])|我(?=[要想打准计去从到])"
+                  rf"|{_N}\s*(?:个?多?(?:星期|礼拜|月|小时|工作日)|周|天|晚上?|夜|日|号|年|次|趟|份|张)(?:左右|以内|[初底中])?|\d[\d\-/.:]*|[上下这本]个?(?:月|周|星期|礼拜)[初底中]?|[今明后]年|[今明后]天"
+                  r"|出发|启程|动身|返回|返程|回来|回国|回程|抵达|到达|离开|入境|出境|单次|多次|往返|旅游|旅行|度假|探亲|出差|开会|读书|上学|留学|游玩|玩|短期|停留|逗留|待|去过|到过|以前|之前|去|到|从(?!化)|飞|走"
+                  r"|(?:网站|网页|表格?)[上里]|签证|申请表?|表格?|[这那][张份个]|网站|网页|打开|填(?:好|完|写)?|办(?:好|完|理)?|把|请|麻烦|一下|的(?!黎)|在|先别交|别交|要|想|打算|准备|计划"
+                  rf"|\b(?:\d{{1,2}}(?:st|nd|rd|th)?(?: of)? {_MONTH}|{_MONTH} \d{{1,4}}|in {_MONTH}|my (?=visa|trip|form|application)|i(?:'m| am|'ll| will|(?= (?:leave|go|fly|travel|depart|return)\b))|(?:by|for) myself|on my own|(?:one|two|three|four|five|six|seven|eight|nine|ten|a few) (?:days?|weeks?|months?|nights?)"
+                  r"|for|from|to|on|in|at|the|an?|this|please|fill(?:ing)?|out|complete|open|visa|application|form|trip|go(?:ing)?|travel(?:l?ing)?|fly(?:ing)?|leav(?:e|ing)|depart(?:ing)?|return(?:ing)?|back|alone|solo|single|multiple|entry|tourism|tourist|holiday|vacation|business|study(?:ing)?|days?|weeks?|months?|nights?|and)\b", re.I)
+FOR_ME = re.compile(r"[帮给替]我|\b(?:for|help) me\b", re.I)      # 「帮我填好」里的「我」是叫谁办，不是在说谁
 LEAD = re.compile(r"\W*(?:另外|还有|对了|补充一下|also|by the way)\W*", re.I)
 TITLE = re.compile(r"(?:记录|史|经历|情况|\b(?:records?|history))\W*$", re.I)                    # 只是个名目：「犯罪记录」「my criminal record」
 HAS = re.compile(r"有|被|受|遭|过(?!敏)|\b(?:have|has|had|was|were|been|got)\b|'ve\b", re.I)
@@ -134,12 +144,18 @@ def others(x: str) -> bool:
     return bool(whose.anyone(x) or WE.search(x)) or any(pseudonym._surname_len(m[1]) for m in NAMED.finditer(x))
 
 
+def trip(x: str) -> bool:
+    """这一小句只在说这一趟、这张表：每个字都认得，剩下的只有公开的地名（和人名同一个写法的不算）。"""
+    from local_helper import open_names                            # 加载要大半秒，前面还有别的话时才用得着
+    return all(open_names.place(w, sure=False) for w in re.findall(r"\w+", TRIP.sub(" ", x)))
+
+
 def himself(before: list[str], front: list[str], x: str) -> bool:
     """这一小句说的是他本人：自己有主语；或者同一句里前面的每一小句（front）都认得、都是说他的。同一段话里前面的整句（before）提到了别人，这一句里又没有他本人作主语的，不知道说的是谁。"""
     if ME.search(x):                                               # x 里每个字都认得才会走到这里，「我妈」「我朋友」过不了
         return True
     mine = [bool(MINE.match(p)) and not others(p) for p in front]
-    return all(m or known(p) for m, p in zip(mine, front)) and (any(mine) or any(ME.search(p) for p in front) or not any(others(p) for p in before))
+    return all(m or known(p) or trip(p) for m, p in zip(mine, front)) and (any(mine) or any(ME.search(FOR_ME.sub("", p)) for p in front) or not any(others(p) for p in before))
 
 
 def about(after: str) -> bool:
