@@ -192,10 +192,10 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 
 邮件（`mail:<地址>`，`email`，`collectors/imap_mail.py`）：
 
-- `ext_id`：信的 Message-ID，没有就用原信的指纹。同一个 Message-ID 在两个文件夹里字节不一样的，各是一版。
-- `payload`：`subject`、`from`、`to`、`cc`、`date`（原样的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
+- `ext_id`：原信的 SHA-256。同一封从两个文件夹取到、字节一样的是一条；字节不一样的各是一条，Message-ID 相同也一样（那是写信的人填的）。
+- `payload`：`subject`、`from`、`to`、`cc`、`date`、`message_id`（信里的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
 - `t_event_ms`：信自己的 Date。没有、读不懂的，`time_from` 写明从哪儿来：`received`（它自己最上面那个 Received）、`server`（邮箱记的收到时间）、`file`（导入的那个文件的时间）、`unknown`（都没有，时间记成 0）。照 Date 来的没有 `time_from`。
-- `t_captured_ms`：邮箱记的收到时间，没有就和 `t_event_ms` 一样。
+- `t_captured_ms`：和 `t_event_ms` 一样，所以从哪个文件夹取、再取几遍都是同一版。
 
 日历（`iphone:calendar`，`calendar.event`）：
 

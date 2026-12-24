@@ -23,11 +23,10 @@ C = make_eml("周报", "本周完成了三件事。", message_id="<c@example.com
 
 def test_email_to_record_is_stable():
     rec, blobs = email_to_record(A, "mail:me@example.com")
-    again, _ = email_to_record(A, "mail:me@example.com", received_ms=123)
-    assert again == {**rec, "t_captured_ms": 123}         # 同一封信，内容完全相同；采集时间是那个邮箱收到它的时间
-    assert rec["t_captured_ms"] == rec["t_event_ms"]      # 邮箱没说，就用信的时间
-    assert email_to_record(A, "mail:me@example.com", 123, "file")[0] == rec       # 文件的时间会变，不算
-    assert rec["ext_id"] == "<a@example.com>" and rec["kind"] == "email"
+    # 同一封信，从哪个文件夹、哪个文件来都一样：邮箱记的收到时间、文件的时间不算
+    assert email_to_record(A, "mail:me@example.com", 123)[0] == email_to_record(A, "mail:me@example.com", 123, "file")[0] == rec
+    assert rec["ext_id"] == hashlib.sha256(A).hexdigest() and rec["kind"] == "email"
+    assert rec["payload"]["message_id"] == "<a@example.com>"
     assert rec["payload"]["subject"] == "出票成功通知"
     sha = rec["blobs"][0]["sha256"]
     assert blobs[sha] == (A, "message/rfc822")
@@ -43,6 +42,16 @@ def test_import_dir_twice(env, tmp_path):
     env.project()
     hits = env.r.get("/v1/search", q="机票", kind="email", mode="keyword")["results"]
     assert [h["title"] for h in hits] == ["出票成功通知"]
+
+
+def test_another_mail_with_the_same_message_id_covers_nothing(env):
+    """两封不同的信用了同一个 Message-ID（通知系统重复用编号，别人照抄编号发一封）：各是一条，都搜得到。"""
+    copy = make_eml("改签通知", "改签到 1 月 5 日，点链接确认。", message_id="<a@example.com>")
+    assert sync_mailbox(FakeImap({1: A, 2: copy}), env.w, "mail:me@example.com", "INBOX", {}) == 2
+    env.project()
+    for q, title in (("CA1234", "出票成功通知"), ("改签", "改签通知")):
+        hits = env.r.get("/v1/search", q=q, kind="email", mode="keyword")["results"]
+        assert [h["title"] for h in hits] == [title]
 
 
 class FakeImap:
@@ -142,13 +151,13 @@ def test_imap_sync_resumes_from_server_cursor(env):
 
 @pytest.mark.parametrize("other", ["03-Dec-2026 21:40:00 +0000", "03-Dec-2026 21:20:00 +0000", "03-Dec-2026 21:30:00 +0000"])
 def test_reading_the_folders_again_changes_nothing(env, other):
-    """同一个 Message-ID 在两个文件夹里字节不同（一份多了一行头）：各是一版。文件夹重建了、从头再取两遍，版本不多，当前版不变。"""
+    """两个文件夹里字节一样的（B）是一条，多了一行头的（A）各是一条。文件夹重建了、从头再取两遍，一条不多，当前版不变。"""
     inbox, archive = FakeImap({1: A, 2: B}), FakeImap({1: b"X-Folder: archive\r\n" + A, 2: B})
     archive.dates = {1: other, 2: other}
 
     def look():
         with env.pool.connection() as conn:
-            return conn.execute("SELECT ext_id, seq, t_captured FROM records WHERE kind = 'email' ORDER BY ext_id, t_captured DESC, seq DESC").fetchall()
+            return conn.execute("SELECT ext_id, payload->>'message_id' AS mid, seq, t_captured FROM records WHERE kind = 'email' ORDER BY ext_id, t_captured DESC, seq DESC").fetchall()
     boxes: dict = {}
 
     def both(validity: int) -> int:
@@ -156,7 +165,8 @@ def test_reading_the_folders_again_changes_nothing(env, other):
         return sum(sync_mailbox(m, env.w, SOURCE, name, boxes) for m, name in ((inbox, "INBOX"), (archive, "Archive")))
     both(7)
     before = look()
-    assert [r["ext_id"] for r in before].count("<a@example.com>") == 2
+    assert sorted(r["mid"] for r in before) == ["<a@example.com>", "<a@example.com>", "<b@example.com>"]
+    assert len({r["ext_id"] for r in before}) == 3
     assert both(8) == both(9) == 0 and look() == before
 
 
@@ -336,7 +346,7 @@ class Refusing:
         self.inner, self.bad, self.status, self.exchange = inner, bad, status, inner.exchange
 
     def upload(self, records, blobs=None, cursors=None, **kw):
-        if any(r["ext_id"] == self.bad for r in records):
+        if any(r["payload"]["message_id"] == self.bad for r in records):
             raise UploadError(self.status, {"error": "bad_batch", "detail": "编的：不收"})
         return self.inner.upload(records, blobs, cursors=cursors, **kw)
 
@@ -377,10 +387,10 @@ RELAYED = (b"Received: from mx (mx [192.0.2.1]) by in; Fri, 04 Dec 2026 08:00:05
            b"Received: from a by mx; Fri, 04 Dec 2026 07:59:00 +0800\r\n" + NO_DATE.replace(b"nodate", b"relayed"))
 
 
-def when(env, ext_id: str) -> tuple[int, str | None]:
+def when(env, message_id: str) -> tuple[int, str | None]:
     with env.pool.connection() as conn:
         r = conn.execute("SELECT extract(epoch FROM t_event)::bigint AS s, payload->>'time_from' AS f FROM records"
-                         " WHERE ext_id = %s", (ext_id,)).fetchall()
+                         " WHERE payload->>'message_id' = %s", (message_id,)).fetchall()
     assert len(r) == 1
     return r[0]["s"], r[0]["f"]
 
