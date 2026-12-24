@@ -136,11 +136,6 @@ REFUSED = re.compile(r"(?:我)?(?:否|不|不是|不同意|不接受|不愿意?|
                      r"|i (?:disagree|decline|refuse)|(?:i )?(?:do not|don't) (?:agree|accept|consent|authori[sz]e|allow)", re.I)      # 同意的事上选了这几样，整个就是这几个字的，才算没同意；认不出的当同意，弹框
 AGAINST = re.compile(r"(?:不|未|拒绝|反对)(?:想|愿意?|希望|再)?(?:同意|接受|接收|授权|允许|参加|分享|共享|公开|使用|收到)|(?<!被)拒绝(?!入境|过|签)|反对|退订|拒收|屏蔽|免打扰|取消(?:订阅|接收|授权|推送)|停止(?:接收|发送|推送)|(?:不要?|别|勿|禁止)[^，。]{0,12}(?:给|提供|发送?|推送|透露|共享|分享|联系|打扰)|\bopt(?:ing)?[ -]?out\b|\bunsubscribe\b|\bstop (?:send|receiv|contact)|\b(?:do not|don't|not)\b[^.?!]{0,20}\b(?:agree|accept|consent|allow|share|contact|send|receive|use|want)\b"
                      r"|\b(?:disagree|decline|object to|refuse|withhold)\b", re.I)      # 这一格问的是「不同意……」：选「否」、不勾反倒是同意了，选什么都弹框
-# 预先勾好的一项是接收推广、订阅、把资料给别人：去掉不用问。带着 NOT_PROMO 这些字的不算：去掉了他会漏掉一个提醒、一条通知
-PROMO = re.compile(r"推广|营销|促销|广告|特惠|优惠|电子报|周刊|月刊|资讯|新品|订阅|推荐产品|marketing|promotion|newsletter|mailing list|special offers?|exclusive offers?|\boffers\b|\bdeals\b|discounts|\bads\b|advertis|new products"
-                   r"|(?:信息|资料|数据|隐私)[^，。]{0,12}(?:合作|第三方|关联|广告商|赞助商|其他公司)|(?:合作|第三方|关联|广告商|赞助商|其他公司)[^，。]{0,12}(?:信息|资料|数据)"
-                   r"|\b(?:share|pass|sell|disclose|provide)\b[^.]{0,40}\b(?:partners?|third[ -]part(?:y|ies)|affiliate[sd]?|sponsors)\b", re.I)
-NOT_PROMO = re.compile(r"提醒|到期|订单|预[订约定]|航班|行程|进度|结果|物流|账单|安全|付款|价|续|remind|expir|booking|\border\b|flight|status|results?\b|security|\bbill|renew|price|pay", re.I)
 # 文本框里打的同意：整个就是「我同意」这样的话；或者这一格写着请打这几个字
 TYPED = re.compile(r"(?:我|本人)?(?:已经?(?:仔细|认真|完整|全部|完全)*(?:阅读|读过|知悉|知晓|了解|明白|理解)(?:[^。;；\n]{0,40})|(?:(?:仔细|认真|完整)?(?:阅读|知悉|了解)并)?(?:完全|自愿|郑重)*(?:同意(?!书)|接受(?!过)|确认(?![号码函书件邮])|承诺(?!书)|声明(?!书)|保证(?![金人书])|授权(?!书))[^。;；\n]{0,40})"
                    r"|(?:yes,? )?(?:(?:i|we) )?(?:have |hereby |fully |do |read and |understand and )*(?:agreed?|accept(?:ed)?|understand|understood|confirm(?:ed)?|certify|consent|acknowledge|declare|authori[sz]e|attest|undertake)\b[^\n]{0,200}", re.I)
@@ -1037,7 +1032,7 @@ def fill(a: dict, st: dict) -> dict:
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上{what}：{heard_as}对的话你点头。"}
     if value == "勾上" and check and not any(len(flat(label)) > 1 and stated(label, quoted(c)) for c in his):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上勾上「{name}」。你没说过要勾这一项，要你点头。"}
-    if value == "不勾" and i["value"] == "勾上" and (NOT_PROMO.search(asked) or not PROMO.search(asked)) and not any(stated(label, quoted(c)) or topics.same_matter(f"{label} {i['group']}", said_of(c)) for c in his):
+    if value == "不勾" and i["value"] == "勾上" and not topics.promo(label) and not any(stated(label, quoted(c)) or topics.same_matter(f"{label} {i['group']}", said_of(c)) for c in his):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上去掉已经勾上的「{name}」。你没说过不要这一项，要你点头。"}
     if answer and not his and not (REFUSED.fullmatch(tidy) and CONSENT.search(asked)):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上把「{name}」{'选' if pick else '填'}成「{value}」：没有依据，是猜的。对的话你点头。"}

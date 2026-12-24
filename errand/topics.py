@@ -4,6 +4,7 @@ TOPICS 一张表两边用：左边认他的那一条在说什么，右边认这�
 右边认错一次，就是不问直接写进去：只写专门问这一类的说法。
 
   asks(*where)                  一格的名字、组名、提示（各是一段）问的是哪几类
+  promo(label)                  勾选的一项只是收推广的消息、把资料给别的公司做推广：去掉不用问
   tells(line, value, section)   记着的一条里，说到这个值的那一小句是哪几类；那一小句认不出看整条，再认不出看它分在哪一节
   about(text)                   一句话说的是哪几类
   grave(text)                   他这次说的一句里，健康、钱、身份、案底、信仰这几类里的哪几类
@@ -160,6 +161,28 @@ def asks(*where: str) -> set[str]:
     said = [x for w in where for x in {whose.plain(w), plain(w)}]
     who = [_THINGS.sub(" ", x) for x in said]                                   # 公司名称、项目名称、用户名问的不是哪个人
     return {k for k, (_, cell) in TOPICS.items() if any(map(cell.search, who if k == "家里人" else said))}
+
+
+# 预先勾好的一项，去掉不用问的只有两种：收推广的消息；把资料给别的公司做推广。
+_ADS = (r"推广|营销|促销|广告(?!岗|公司|专|系)|特惠|优惠(?!券|价|票|码|套|资格)|电子报|资讯|新品(?!试)|新产品|(?<=推荐)(?:产品|商品)|市场推广"
+        r"|\b(?:marketing|promotion(?:al|s)?|newsletters?|mailing list|adverti(?:sing|sements?)|ads|adverts|(?<!job )(?<!my )(?<!your )offers|deals)\b")
+_GET = (r"接收|接受(?=营销|推广|广告|促销)|了解(?=最新|优惠|促销|新品)|获取(?=[^，。]{0,6}(?:资讯|信息|消息))|收到|收取|收看|订阅|关注|推送|推荐|(?:发送?|寄)(?:给我|到我|至我)|给我(?:发送?|推送|寄)|发送(?=[^，。]{1,8}到我的(?:邮箱|手机))|[向给为]我|通知我|告诉我|联系我|电话营销|通过(?:短信|电子邮件|邮件|微信|电话|手机)发送"
+        r"|\b(?:sign (?:me )?up (?:for|to)|subscribe(?: me)? to|receive|receiving|send me|email me|text me|call me|contact me|tell me|keep me (?:updated|informed|posted)|hear (?:about|from|more)|get|join|mail me|let me know|notify me|(?:send|email|text|call|contact) you|opt(?:ing)? in(?: to| for)?|stay up to date with|show me|yes to|consent to|(?:would|'d) like)\b")
+_SHARE = r"(?:信息|资料|数据|隐私)[^，。]{0,14}(?:提供|分享|共享|给|用)|(?:使用|利用)[^，。]{0,8}(?:信息|资料|数据)|\b(?:share|pass|use|using|disclose|sell)\b[^.]{0,12}\b(?:details|data|information|info)\b"
+# 除了上面几样，还可以有的字；多一个别的（面试、学生、签证）就是认不出
+_BESIDE = re.compile(r"我们?|你们?|您|本人|贵公司|本公司|本站|同意|允许|授权|愿意|希望|乐意|想要?|需要|请|是的?|也|可以?|能|会(?!员)|将|把|的|和|与|及|或|以及|、|用于|用作|进行|做|来|以便|通过|以|用|由|经|向|给|为|对|到|至|被"
+                     r"|短信|邮件|电子邮件|邮箱|电话|微信|公众号|手机|app|消息|信息|资料|数据|通知|内容|活动|推荐|个性化|定制|专属|独家|会员|免费|最新|最近|新|一[封次]|酒店|品牌|每周|每月|每天|每日|每年|定期|不时|生日|节日|上市|发布|旅行|旅游|灵感|产品|服务|商品|商家|商|合作(?:伙伴|方|公司|商家?|商户)?|伙伴|第三方|关联公司|关联方|附属公司|其他公司|赞助商|提供|分享|共享|发送?|使用|目的|等|关于|有关"
+                     r"|\b(?:yes|please|i'd|i'm|may|i|am|we|us|our|your|you|my|me|the|a|an|and|or|to|of|for|by|with|from|about|on|via|in|up|would|like|love|want|agree|consent|happy|allow|let|permit|wish|be|it|this|is|are|also|occasional(?:ly)?|new|latest|more|other|all|any|some|special|exclusive|great|best|personali[sz]ed|tailored|relevant|weekly|monthly|daily|every (?:day|week|month)|regular|free"
+                     r"|emails?|e-mails?|mail|sms|texts?|messages?|phone|post|calls?|communications?|updates?|news|tips|surveys?|discounts|inspiration|materials?|information|info|details|data|products?|services?|travel|events?|partners?|third[ -]part(?:y|ies)|compan(?:y|ies)|affiliates?|affiliated|sponsors|brands?|carefully|selected|trusted|purposes?|contact|send|share|use|receive)\b|[\W_]", re.I)
+_SENDER = re.compile(r"(?<=接收|收到)[^，。、和及与或跟]{1,8}的(?=优惠|推广|促销|营销|广告|资讯|新品)|(?<=\bfrom )(?!my\b|our\b)[a-z][\w&'-]*(?: [\w&'-]+){0,3}$", re.I)      # 谁发来的：「接收悦途旅行的优惠信息」。只说 offers from … 的可能是学校的录取，不算
+
+
+def promo(label: str) -> bool:
+    """勾选的这一项只是收推广的消息，或者只是把资料给别的公司做推广。每个字都要认得：「接收促销短信和面试通知」「使用学生优惠」「把体检资料发给合作医院」都不是。"""
+    t = norm(label).casefold().replace("’", "'")
+    if len(t) > 200 or not re.search(_ADS, t) or not re.search(rf"{_GET}|{_SHARE}", t):
+        return False
+    return not re.search(r"\w", _BESIDE.sub(" ", re.sub(rf"{_GET}|{_ADS}", " ", _SENDER.sub(" ", t) if re.search(r"[一-鿿]|marketing|promotion|newsletter|special offers|deals", t) else t)))
 
 
 def about(text: str) -> set[str]:

@@ -475,6 +475,60 @@ Report agent.test
 Block agent.test
 """.strip().split("\n")
 
+# 网址是要写进一格的值，不是要去的地方
+NOT_SENT += """
+把 agent.test 写进网址那一格
+帮我把 agent.test 写进网址那一格
+把 agent.test 填进公司网站那一栏
+把 agent.test 填到官网那一格
+把 agent.test 填在个人主页那里
+请把 agent.test 输入到网站一栏
+把 agent.test 粘贴到链接那一格
+把 agent.test 抄到表里
+把 agent.test 写在备注里
+网址填 agent.test
+网址写 agent.test
+公司网站写 agent.test
+公司网站填 agent.test，电话空着
+官网那一格填 agent.test
+个人主页填写 agent.test
+作品集链接填上 agent.test
+网站一栏输入 agent.test
+单位网址就写 agent.test
+帮我在网址那一格填 agent.test
+备注写 agent.test
+推荐人的网站填 agent.test
+Put agent.test in the website field
+Please put agent.test in the website box
+Enter agent.test as my website
+Write agent.test in the URL field
+Type agent.test into the homepage box
+Paste agent.test into the link field
+For the company website put agent.test
+In the website field enter agent.test
+My website is agent.test
+Use agent.test as the company website
+Fill in agent.test under website
+""".strip().split("\n")
+# 说法像，说的是去那儿办的
+SENT += """
+把 agent.test 填好
+帮我把 agent.test 填完
+把 agent.test 填到最后一页，先别交
+把 agent.test 填到第三步
+打开网址 agent.test 填表
+去这个网址 agent.test 填一下
+到官网 agent.test 填写申请
+在 agent.test 的网址那一格填我的主页
+填表的网址是 agent.test，帮我填
+去公司网站 agent.test 填表
+Fill in agent.test
+Fill in the form at agent.test
+Go to the website agent.test and fill it in
+Open the link agent.test
+Complete agent.test for me
+""".strip().split("\n")
+
 
 def said(*texts: str):
     """他先后说了这几句。"""

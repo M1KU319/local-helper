@@ -78,6 +78,9 @@ FORM = re.compile(r"(?:apply|register|signup|create|new|add|start|begin|open|ent
 GIVE = re.compile(r"(?:buy|purchase|book|reserve|donate|transfer|send|share|publish|vote|like|(?:un)?follow|join|enroll?|subscribe|activate|enable|disable|verify|validate|mute|archive|restore|invite|rsvp|bid|rent|hire|gift|tip|extend|prolong|upgrade|downgrade|assign|import|launch|run|execute|trigger|complete|finish|end|stop|pause|resume|save|merge|refund|exchange|flag|reply|mark"
                   r"|close|check-?in|answer|choice|choose|switch|turn(?:on|off)|set|authori[sz]e|grant|allow"
                   r"|goumai|dinggou|goupiao|toupiao|huanqian|duihuan|lingqu)(?:now)?")
+# 开、关、升、降：网址里还写着是哪一样（/turn-off/alerts、/upgrade/pro、/disable-notifications），没有编号也算
+SWITCH = re.compile(r"(?:up|down)grade|enable|disable|(?:de)?activate|(?:turn|switch)(?:on|off)|(?:un)?mute|unfollow")
+REF = re.compile(r"ref|reference|source|src", re.I)      # 多半是从哪儿来的（?ref=home123456）；也有拿它放预订号的（/check-in?ref=ABC123）
 HOW = re.compile(r"action|act|do|op|cmd|command|method|operation|func|event|task")                                                 # ?action=del：叫它做什么
 SHOW = re.compile(r"get|view|show|list|index|search|details?|info|read|display|home|browse|preview|page|print")                     # ?action=view：只是看
 TITLE = re.compile(r"an?|the|your|how|to|for|and|of|help|times|guides?|guidance|polic(?:y|ies)|rules|fees|faqs?|terms|conditions|advice|info(?:rmation)?|hours|deadlines?|parking")      # 一截里有这些字：是一页的标题（/submit-an-application）
@@ -118,7 +121,12 @@ def moves(url: str) -> bool:
         says = [ws for ws in says if not any(map(TITLE.fullmatch, ws))]
     if any(DONE.fullmatch(w) for ws in says for w in [*ws, *map("".join, zip(ws, ws[1:]))]):
         return True
+    if any(SWITCH.fullmatch("".join(ws[:n])) and (len(ws) > n or len(says) > 1) for ws in says for n in (1, 2)):
+        return True
     heads = [w for ws in says if ws for w in {ws[0], ws[-1], "".join(ws)}]
+    booked = [v for k, v in parse_qsl(u.query) if REF.fullmatch(k) and code(v)]
+    if any(re.fullmatch(r"[A-Z0-9]{5,10}", v) for v in booked) and any(FORM.fullmatch(w) for w in heads) or booked and any(GIVE.fullmatch(w) for w in heads):
+        return True
     return bool(codes and any(FORM.fullmatch(w) or GIVE.fullmatch(w) for w in heads) or asked and any(GIVE.fullmatch(w) for w in heads))
 
 

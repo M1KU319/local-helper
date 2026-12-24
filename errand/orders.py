@@ -209,6 +209,11 @@ LABEL = re.compile(r"[一-鿿]{0,8}(?:表格?|网址|链接|网站|地址|官网
 FINE = re.compile(r"[上里]面?的?(?:这张|那张)?(?:表格?|申请表?|报名表)|这个|这张表|这家|就?是官网|不错|挺好的?|可以|好用|靠谱|谢谢|多谢|\bthanks?(?: you)?\b|[\W_]", re.I)
 
 
+# 网址是要写进一格的值，不是要去的地方：「把 a.com 写进网址那一格」「公司网站填 a.com」「put a.com in the website field」。「把 a.com 填到最后一页」是去填它
+PUT_AFTER = re.compile(r"\W*(?:填写?|写|输入?|粘贴?|贴|抄写?|录入?|放|复制|敲)(?:进(?!度)|入|在|到(?!最后|末|第|结|一半|底|头|哪|这|提交|确认|[\d一二三四五六七八九十]))|\W*(?:in|into|under|as|for)\b[^,.;]{0,30}\b(?:field|box|cell|column|website|site|url|link|homepage|web address)\b", re.I)
+PUT_BEFORE = re.compile(r"(?:网址|网站|官网|主页|链接|地址|备注|[一那这][格栏项处])(?:那?一?[格栏项处])?[里中上]?(?:就|也|都|要|请|直接)?(?:填写?|写|输入|录入)[上入]?\W*$|\b(?:website|site|url|link|homepage|field|box|web address)\b[^,.;]{0,12}\b(?:put|enter|write|type|paste|use)\W*$", re.I)
+
+
 def calls(clause: str) -> bool:
     """这一小句是叫它做一件事：「帮我填好」「先别交」「去那儿订」。"""
     return bool(ASK_HIM.search(clause) or DO_IT.match(clause) or hold.without(clause) != clause) and not ASKED.search(clause)
@@ -216,7 +221,7 @@ def calls(clause: str) -> bool:
 
 def sent(text: str, start: int, end: int) -> bool:
     """他说到一个网站的这一处，认得出是叫去：前后挨着去、打开、填、在……上这样的字；「帮我把……填好」；这一小句只有这个网址，前后一句是叫它做事的，或者他整句就这个网址。
-    「短信里的链接是…」「我妈去…交了钱」「在…订票很方便」认不出，不算。"""
+    「短信里的链接是…」「我妈去…交了钱」「在…订票很方便」认不出，不算；要写进一格的网址（「公司网站填…」）也不算。"""
     end += len(more[0]) if text[start:end].endswith("/") and (more := re.match(r"[^\s，。；！？、」）]*/[^\s，。；！？、」）]*", text[end:])) else 0      # 网址里有汉字的：https://…/城市/成都
     _, before, after, nxt = around(text, start, end)
     if len(before) > 400 or wary(text, start, end) or past(text[start:end], re.sub(rf"^({_LEAD})(?:取消|注销)(?![了过])", r"\1", before), re.sub(r"(?:取消|注销)(?![了过的])", "", after), nxt):      # 「把它取消」是叫它去取消，「取消了」不是
@@ -224,6 +229,8 @@ def sent(text: str, start: int, end: int) -> bool:
     text, start, end = text[max(0, start - 400):end + 400], min(start, 400), min(start, 400) + end - start
     prev, before, after, nxt = around(text, start, end)
     before, after = (re.sub(rf"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{{2,}}(?:[/?#][!-~]*)?\s*(?:和|跟|以及|还有|、|and|&)?|^\s*(?:和|跟|以及|还有|、|and\b|&)", " ", x, flags=re.I) for x in (hold.without(before), hold.without(after)))      # 同一小句里别的网站：「a.test 和 b.test 都填」
+    if PUT_AFTER.match(after) or PUT_BEFORE.search(before) and not re.search(r"去|到|照|按|打开|进入|访问|\b(?:go|open|visit)\b", before, re.I):
+        return False
     if SAYS_OF.search(after) or SAYS_OF.search(before.replace("麻烦", "")) or re.match(r"\W*(?:换|改)(?:成|到|去|用|为|掉)", after):
         return False
     mine, go, label = bool(ASK_HIM.search(before) or ASK_HIM.search(after)), GO_TO.search(before), not LABEL.sub("", before)

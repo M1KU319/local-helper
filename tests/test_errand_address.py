@@ -17,6 +17,8 @@ MINE = """
 /create?item=3 /xiadan?id=3 /goumai/3 /tongyi /queding?id=1 /submitOrder.do /tijiaodingdan /yuyuequxiao /index.php?m=cart&a=buy&id=3 /app#/order/3/cancel /help/tickets/3/delete /booking/3/confirm-now /sign-off/ /opt-out /p?delete=3
 /issue/3/close /checkin?code=A12B34C5 /check-in/12 /question/3/answer?v=1 /poll/3/choice /plan/choose?id=2 /plan/switch?to=pro /alerts/3/turn-off /alerts/turn-on?id=3 /light/set?on=1 /device/9/authorize /access/3/grant /access/allow?app=3 /submit-an-application/3 /cancel-your-order?id=8812
 /graphql?query=x /v2/orders/9/void /ORDER/3/DELETE /yuding/12345678?go=queren /book/room-12 /activate/A1B2C3 /activate/9f8a7c6b-5d4e-4f21-8a7c-6b5d4e3f2110 /a?x=1;action=del /help/3?go=delete
+/check-in?ref=ABC123 /checkin?ref=abc123 /check-in?source=X9K2LM /apply?ref=QX7P2L /upgrade/pro /upgrade/plan/pro /downgrade/basic /turn-off/alerts /turn-on/alerts /switch-off/reminders /turn-off-alerts /alerts/turn-off /disable/two-factor
+/enable/notifications /disable-notifications /activate/card /deactivate/profile /mute/thread /unmute/all /unfollow/alder /account/upgrade/premium /settings/disable/alerts /upgradeNow /turnOffAlerts
 """.split()
 QUIET = """
 / /apply /visas/apply/tier-4-visa /apply/visas-2027 /apply/step-2 /news/new /blog/3/how-to-buy-x /internationalisation/apply /booking/create /register /apply?lang=zh /apply/step/2 /apply?page=2 /visa/standard-visitor
@@ -25,7 +27,7 @@ QUIET = """
 /article?action=show&id=3 /book-appointment /book /reserve /purchase /vote /courses/42 /courses/42/details /submission-guidelines /cancellation-policy /payment-methods /clearance /terms /privacy /download/form.pdf /newsletters/3
 /addresses/3 /startups/3 /bookings/3 /sharepoint/3 /zh/visa/apply /apply?type=visitor /register?plan=standard /visa/apply/part/3 /clinic/57/doctors /rooms/12?nights=3 /exhibitions/77 /tickets /course/enrol /faq#fees
 /submit-an-application /how-to-submit /checkout-times /pay-and-display-parking /unsubscribe-help /cancel-your-booking /apply-for-a-visa /renew-the-licence /refund-policy /close /choose /settings /allowance /check-in /grants /answers /set-menu /switchboard
-/confirmation-letter-guide /blog/2027/how-to-book /apply?ref=home123456 /uk/visas-immigration /%E7%AD%BE%E8%AF%81 /results?from=NKG&to=PVG&date=2027-03-12
+/check-in?ref=homepage /check-in?lang=zh /upgrade /enable /how-to-turn-off-alerts /help/turn-off-alerts /help/upgrade/pro /upgrade-guide /turn /check-in-times /stop-smoking /apply?ref=footer /turning-18 /confirmation-letter-guide /blog/2027/how-to-book /apply?ref=home123456 /uk/visas-immigration /%E7%AD%BE%E8%AF%81 /results?from=NKG&to=PVG&date=2027-03-12
 """.split()
 
 
