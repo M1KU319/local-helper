@@ -130,7 +130,7 @@ _DOSE = (r"(?:[0-9][0-9 ]*(?:mg|mcg|µg|μg|g|ml|iu|units?|%|毫克|微克|克|�
          r"|(?:肠溶|缓释|控释|分散|咀嚼|泡腾|软)?(?:片|胶囊|颗粒|注射液|滴眼液|口服液|混悬液|乳膏|软膏|凝胶|喷雾剂|气雾剂|吸入剂|栓|糖浆|滴剂)|[钠钙钾]"
          r"|tablets?|capsules?|cream|ointment|gel|inhaler|injections?|drops|spray|syrup|suspension|modified release|hydrochloride|sodium|calcium|potassium|maleate|succinate|tartrate"
          r"|sulf?ph?ate|phosphate|besilate|besylate|mesilate|mesylate|citrate|fumarate)")
-_DRUG = re.compile(rf"(?:{_ZH_SALT}(?:{_any(map(plain, DRUGS))}|[一-鿿]{{2,6}}(?:{_any(DRUG_ENDS_ZH)}))|[a-z]{{3,}}(?:{_any(DRUG_ENDS_EN)}))(?: ?{_DOSE})*")
+_DRUG = re.compile(rf"(?:{_ZH_SALT}(?:{_any(map(plain, DRUGS))}|[一-鿿]{{2,6}}(?:{_any(DRUG_ENDS_ZH)}))|[a-z]{{3,24}}(?:{_any(DRUG_ENDS_EN)}))(?: ?{_DOSE})*")
 
 
 @lru_cache(maxsize=1 << 14)

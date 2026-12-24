@@ -1,7 +1,8 @@
-"""每一个式子（re）对着一长串它认得的词、末尾一个它不认的字，都要马上有回话。
+"""每一个式子（re）对着一长串它认得的词、末尾一个它不认的字，都要马上有回话。Python 匹配式子时不放手，算不完的那一个让整个程序都不回话。
 
-一段话有许多种切法、每一种都去试的式子，几十个字就算不完；Python 匹配式子时不放手，算不完的那一个让整个程序都不回话。
-search、match、fullmatch 三种用法都试，不管现在用的是哪一种。"""
+  slow      短的一串：一段话有许多种切法、每一种都去试的式子，几十个字就算不完
+  drags     两万字的一串（一条消息最长这么多，网页、信更长）：从每一个位置起都要一直看到头的式子，字数翻一倍、时间翻四倍
+不管现在用的是 search、match 还是 fullmatch，都试。换代号的式子有五百多个，多半只在认好的一个位置上用，两万字的那一种不逐个试，拿整段换一遍来量。"""
 
 from __future__ import annotations
 
@@ -9,9 +10,12 @@ import ast
 import importlib
 import re
 import signal
+import time
 from pathlib import Path
 
 import pytest
+
+from local_helper.pseudonym import Codebook, Dictionary, Pseudonymizer
 
 ROOT = Path(__file__).resolve().parent.parent
 P, C = re._parser, re._constants
@@ -86,23 +90,26 @@ def words(tree) -> list[str]:
     return list(dict.fromkeys(out))[:400]
 
 
-def loops(tree, ahead: str = ""):
-    """每一处重复：前面要先有的字、重复的那一段认得的几种写法。"""
+def loops(tree, ahead: str = "", kept: bool = False):
+    """每一处重复：前面要先有的字、重复的那一段认得的几种写法。kept：占有的（*+、(?>…)）也算，它不回头，可每个位置都能重新开始。"""
     for op, arg in tree:
         if op is C.BRANCH:
             for t in arg[1]:
-                yield from loops(t, ahead)
+                yield from loops(t, ahead, kept)
             got = words(arg[1][0])[0]
         elif op is C.SUBPATTERN:
-            yield from loops(arg[3], ahead)
+            yield from loops(arg[3], ahead, kept)
             got = words(arg[3])[0]
-        elif op in (C.MAX_REPEAT, C.MIN_REPEAT):
-            yield from loops(arg[2], ahead)
+        elif op is C.ATOMIC_GROUP and kept:
+            yield from loops(arg, ahead, kept)
+            got = words(arg)[0]
+        elif op in (C.MAX_REPEAT, C.MIN_REPEAT) or op is C.POSSESSIVE_REPEAT and kept:
+            yield from loops(arg[2], ahead, kept)
             got = words(arg[2])[0] * max(arg[0], 1)
-            if arg[1] > 8:
+            if arg[1] > (60 if kept else 8):
                 yield ahead, [w for w in words(arg[2]) if w]
         elif op in (C.ASSERT, C.ASSERT_NOT):
-            yield from loops(arg[1], ahead)
+            yield from loops(arg[1], ahead, kept)
             got = ""
         else:
             got = words([(op, arg)])[0]
@@ -113,34 +120,57 @@ class Slow(BaseException):
     pass
 
 
-def slow(p: re.Pattern, limit: float = 0.5) -> str | None:
-    """让它超过半秒的一段字。"""
+def over(p: re.Pattern, texts, limit: float) -> str | None:
+    """让它超过 limit 秒的一段字。按这个进程用掉的处理器时间算，机器忙的时候不会误报。"""
     def ring(*_):
         raise Slow
-    tree = P.parse(p.pattern, p.flags & ~re.UNICODE)
-    texts = {a + w * (400 if len(w) == 1 else 40) for a, ws in [*loops(tree), ("", words(tree))] for w in ws}
-    texts |= {a + (x + y) * 25 for a, ws in loops(tree) for x, y in zip(ws, ws[1:] + ws[:1])}
-    old = signal.signal(signal.SIGALRM, ring)
+    old = signal.signal(signal.SIGVTALRM, ring)
     try:
-        for t in (t + end for t in texts for end in ENDS):
+        for t in texts:
             for f in (p.search, p.match, p.fullmatch):
-                signal.setitimer(signal.ITIMER_REAL, limit)
+                signal.setitimer(signal.ITIMER_VIRTUAL, limit)
                 try:
                     f(t.encode() if isinstance(p.pattern, bytes) else t)
                 except Slow:
                     return t
                 finally:
-                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    signal.setitimer(signal.ITIMER_VIRTUAL, 0)
         return None
     finally:
-        signal.signal(signal.SIGALRM, old)
+        signal.signal(signal.SIGVTALRM, old)
+
+
+def parsed(p: re.Pattern):
+    return P.parse(p.pattern, p.flags & ~re.UNICODE)
+
+
+def slow(p: re.Pattern) -> str | None:
+    tree = parsed(p)
+    texts = {a + w * (400 if len(w) == 1 else 40) for a, ws in [*loops(tree), ("", words(tree))] for w in ws}
+    texts |= {a + (x + y) * 25 for a, ws in loops(tree) for x, y in zip(ws, ws[1:] + ws[:1])}
+    return over(p, (t + end for t in texts for end in ENDS), 0.5)
+
+
+def drags(p: re.Pattern) -> str | None:
+    return over(p, dict.fromkeys(a + w * (20_000 // len(w)) + "鬱" for ahead, ws in loops(parsed(p), kept=True) for w in ws[:4] for a in (ahead, "")), 0.25)
 
 
 @pytest.mark.parametrize("module", MODULES)
 def test_every_pattern_answers_at_once(module: str) -> None:
-    assert not (bad := {k: t[:80] for k, p in patterns(module).items() if (t := slow(p))}), bad
+    whole = module == "local_helper.pseudonym"
+    assert not (bad := {k: repr(t[:40]) for k, p in patterns(module).items() if (t := slow(p) or not whole and drags(p))}), bad
+
+
+@pytest.mark.parametrize("bit", [" ", "\n", "-", "- ", "_", "=", "0", "12 ", "1.", "a", "A", "Aa", "The ", "一", "嗯", "也", "收货", "公司", "一村", "密码", "密码：", "password ", "- a: b\n", "| a | b |\n", "http://a", "<人物1>"])
+def test_a_long_run_of_the_same_is_replaced_in_seconds(bit: str) -> None:
+    t = bit * (10_000 // len(bit))
+    began = time.process_time()
+    Pseudonymizer(Codebook(), Dictionary(), 1).apply(t)
+    assert time.process_time() - began < 6
 
 
 def test_the_check_itself_finds_one() -> None:
     assert slow(re.compile("(?:没有|没|有)+")) and slow(re.compile(r"(?:\d+|个)+")) and slow(re.compile(rb"(?:a|aa)+"))
     assert not slow(re.compile("(?:没有|是)+")) and not slow(re.compile("(?:没有|没|有)++"))
+    assert drags(re.compile(r"\s*，")) and drags(re.compile(r"\s*+，")) and drags(re.compile(r"\d+点")) and drags(re.compile(r"(?>\s*)，"))
+    assert not drags(re.compile(r"(?<!\s)\s*+，")) and not drags(re.compile(r"\d{1,12}点")) and not drags(re.compile(r"\s+"))
