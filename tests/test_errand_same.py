@@ -29,21 +29,16 @@ Prof. Li Na｜Professor Li Na
 Dr Li Na｜Li Na
 A-｜Ａ－
 B+｜b+
-120｜£120.00 GBP
 $100｜USD 100
 $100｜100 美元
 1200 元｜RMB 1200
 ￥1200｜1200 元
 1200 人民币｜1200 块
 £120｜120.00 英镑
-1200｜1,200 元
 1200｜1,200.00
 ￥1200｜CNY 1,200.00
-25000｜2.5 万元
-14｜14 天
 14 天｜14 days
 2｜2 人
-11月｜11
 03｜3
 2027-02-06｜2027年2月6日
 2027-02-06｜6 Feb 2027
@@ -223,6 +218,13 @@ LI NA｜LINA
 0123456789｜123456789
 010-62345678｜62345678
 3 天｜3 晚
+120｜£120.00 GBP
+50｜50 美元
+1200｜1,200 元
+25000｜2.5 万元
+14｜14 天
+12｜12 个月
+11月｜11
 1200 元｜1200 张
 3 月｜3 个月
 8.30｜8.3
@@ -262,6 +264,20 @@ def test_same(same, a: str, b: str, want: bool | None) -> None:
     assert same(b, a) is want                                         # 谁在前都一样
 
 
+@pytest.mark.parametrize("a, name_a, b, name_b, want", [
+    ("50", "预算（美元）", "50 美元", "预算", True), ("50", "预算（美元）", "51 美元", "预算", False), ("50", "预算（美元）", "$50", "预算", True), ("50", "预算（英镑）", "50 美元", "预算", False), ("50", "预算", "50 美元", "预算（美元）", None),
+    ("1200", "月收入（元）", "1,200 港币", "月收入", None), ("50", "Budget (USD)", "US$50.00", "Budget", True), ("50", "Budget (GBP)", "50 euros", "Budget", False), ("50", "预算（美元或英镑）", "50 美元", "预算", None),
+    ("12", "停留天数", "12 天", "停留", True), ("12", "停留天数", "12 个月", "停留", False), ("12", "Duration (months)", "12 个月", "期限", True), ("12", "Duration (months)", "12 weeks", "Duration", False), ("12", "期限", "12 个月", "期限（月）", None),
+    ("11", "出生日期 月", "11月", "出生月份", True), ("2027", "毕业年份", "2027年", "毕业", True), ("2", "住几晚", "2 晚", "晚数", True), ("30", "年龄", "30 年", "", None), ("3", "到达日期", "3 天", "", None), ("3", "周末几位", "3 周", "", None),
+    ("50", "预算", "51 美元", "预算", False), ("12", "期限", "13 个月", "期限", False),
+    ("50 美元", "预算", "50", "预算（美元）", True), ("50 美元", "预算", "50", "预算（英镑）", False),
+    ("50", "预算（美元）", "50", "预算（英镑）", True), ("2", "人数", "2 人", "", True), ("2", "停留天数", "2 人", "", True)])
+def test_a_unit_only_one_side_writes(same, a, name_a, b, name_b, want) -> None:
+    """钱和时长，只有一边写了单位：没写的那一边格子名里写着同一个单位才算，写着另一个的不一样，没写的看不出。两边都没写的照旧。"""
+    assert same(a, b, name_a, name_b) is want
+    assert same(b, a, name_b, name_a) is want
+
+
 def test_an_id_is_never_the_same_as_another(same) -> None:
     """一个编号改一位、少一位、多一位、换两位的先后，都不能判成一样。"""
     for x in ("EA1234567", "110101199107230059", "GWF076543210", "13800138000", "6222021234567890", "GB29 NWBK 6016 1331", "2027-0301-88"):
@@ -276,8 +292,9 @@ def test_an_id_is_never_the_same_as_another(same) -> None:
 def test_a_small_number_is_never_the_same_as_another(same) -> None:
     for a in range(0, 130):
         for b in range(0, 130):
-            for x, y in ((str(a), str(b)), (f"{a} 天", str(b)), (f"£{a}", f"{b}.00"), (f"第 {a} 号", f"第 {b} 号"), (f"{a}号楼 502", f"{b}号楼 502")):
+            for x, y in ((str(a), str(b)), (f"{a} 人", str(b)), (f"£{a}", f"£{b}.00"), (f"第 {a} 号", f"第 {b} 号"), (f"{a}号楼 502", f"{b}号楼 502")):
                 assert (same(x, y) is True) == (a == b), (x, y)
+            assert same(f"{a} 天", str(b), "", "停留天数") is (a == b)
 
 
 def test_every_pair_of_days(same) -> None:

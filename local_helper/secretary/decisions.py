@@ -305,23 +305,23 @@ def told(item_id: str, item: str, found: list[dict] | None, audit_id: str, messa
                   refs=[{"kind": AUDIT_CHECK, "id": audit_id}])
 
 
-def filled(p: dict, link: dict, seq: int, t_ms: int) -> dict:
+def filled(p: dict, link: dict, seq: int, t_ms: int, offset_min: int) -> dict:
     """办事时填了一格（errand.step 做成的那一版）。停下来问过他、他点了头的，是他定的。"""
     base = {"guess": SELF, "said": SAID, "about_me": ABOUT_ME, "habit": HABIT, "page": PAGE}[p["basis"]]
     agreed = bool(p["why"])
     ids = [c["id"] for c in p["cites"] if "id" in c]
     return record(FILL, work.did(p), SAID if agreed and base == SELF else base,
-                  work.basis(p) + ("；停下来问过你，你点了头" if agreed else ""), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
+                  work.basis(p, offset_min) + ("；停下来问过你，你点了头" if agreed else ""), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
                   refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}, *({"kind": FACT_KIND if i.startswith("f") else HABIT_KIND, "id": i} for i in ids)],
                   detail={k: p[k] for k in ("site", "title", "url", "page", "group", "on", "cell", "value", "source", "exact")}
-                  | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
+                  | ({"typed": p["typed"]} if "typed" in p else {}) | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
 
 
 def stopped(p: dict, link: dict, seq: int, t_ms: int) -> dict:
     """办事时停下来问他的：他点了头做成的（填格子的算填，见 filled）、没点头的、点了头没做成的。"""
     return record(ASK, f"{work.did(p)}：停下来问你，{work.answered(p)}", SAID, p["why"].split("\n", 1)[0], by=CODE, conversation_id=None,
                   errand=link, t_ms=t_ms, refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}],
-                  detail={"do": p["do"], "on": p["on"], "site": p["site"], "title": p.get("title"), "url": p["url"], "new_site": p["new_site"],
+                  detail={"do": p["do"], "on": p["on"], "site": p["site"], "title": p.get("title"), "url": p["url"], "new_site": p["new_site"], "form": p.get("form"),
                           "asked": p["why"], "agreed": p["state"] != "refused", "done": p["state"] == "done", "answer": p.get("answer")})
 
 
@@ -408,7 +408,7 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
             "title": next((d["detail"]["title"] for d in reversed(done) if d["detail"]["title"]), None),
             "filled": len(cells), "guessed": sum(d["basis"] == SELF for d in cells.values()), "corrected": sum(len(d["corrections"]) for d in cells.values()),
             "asked": len(asks) + sum(1 for d in mine if d["point"] == FILL and d["detail"]["asked"]),
-            "pressed": [d["detail"]["on"] for d in asks if d["detail"]["do"] == "click" and d["detail"]["done"] and not d["detail"]["new_site"]],
+            "pressed": [d["detail"]["on"] for d in asks if d["detail"]["do"] == "click" and d["detail"]["done"] and (d["detail"].get("form") or not d["detail"]["new_site"])],
             "over": i in run, "said": run[f"{i}/s1"]["said"] if f"{i}/s1" in run else None,
             "verdict": work.verdict(run[f"{i}/verdict"]) if f"{i}/verdict" in run else None}
         out[i] = {"about": about, "cells": list(cells.values()), "asks": asks, "gemini": [d for d in mine if d["point"] == GEMINI],

@@ -51,6 +51,7 @@ from local_helper.secretary import consent, memory
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
 MODEL = "gemini-4-neon-xhigh"
+LIMIT = 600                                                                 # 秒，它答一次最多这么久；mcp.json 的 timeout（毫秒）要比它加上换代号的时间长
 PREFACE_VERSION = "expert-1"
 PREFACE = """有人在网上办事，遇到一个难题，请你帮着想清楚。他的个人信息在他自己的电脑上换成了代号：<人物1>、<公司2>、<地点3>、<电话1> 这样，同一个代号始终指同一个人或同一样东西。
 回答时照原样写代号（连同尖括号），不要猜代号背后是谁，不要编新的代号，不要把代号写进网址里。
@@ -230,7 +231,8 @@ def relay():
 
 
 def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, dict]:
-    """在沙箱里起 agy 问一次。work 是这一次的空目录，它只写得了这里面：home 是登录的一份拷贝，cwd 是空的。返回（跑完的，连了哪几台）。"""
+    """在沙箱里起 agy 问一次。work 是这一次的空目录，它只写得了这里面：home 是登录的一份拷贝，cwd 是空的。返回（跑完的，连了哪几台）。
+    到点（LIMIT）还没答完：停掉它，抛 TimeoutExpired。"""
     agy, work = os.path.realpath(agy), work.resolve()
     shutil.copytree(home(), work / "home", symlinks=True)
     (work / "cwd").mkdir()
@@ -239,7 +241,7 @@ def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, d
         r = subprocess.run(
             ["/usr/bin/sandbox-exec", *(x for k, v in {"AGY": agy, "WORK": work, "PORT": port}.items() for x in ("-D", f"{k}={v}")), "-f", Path(__file__).with_name("agy.sb"),
              agy, "-p", text, "--model", MODEL, "--output-format", "json", "--no-server", "--disable-slash-commands", "--settings", json.dumps(SETTINGS)],
-            cwd=work / "cwd", env={**env(work / "home"), "TMPDIR": str(work / "cwd"), "HTTPS_PROXY": via, "HTTP_PROXY": via}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            cwd=work / "cwd", env={**env(work / "home"), "TMPDIR": str(work / "cwd"), "HTTPS_PROXY": via, "HTTP_PROXY": via}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
     return r, {k: list(v) for k, v in net.items()}
 
 
@@ -265,6 +267,10 @@ def send(a: dict, nodded: list[str]) -> str:
     work.mkdir(mode=0o700)
     try:
         r, a["net"] = run(gate.settings()["LOCAL_HELPER_AGY"], a["outgoing"]["text"], work)
+    except subprocess.TimeoutExpired as e:
+        why = f"过了 {LIMIT // 60} 分钟没有回答，停掉了"
+        gate.asked(a, "failed", error=why, took_ms=round((time.monotonic() - t0) * 1000))
+        raise Unasked(f"没问到 Gemini：{why}。不要再问，拿不准的停下来问用户。") from e
     finally:
         shutil.rmtree(work)                                                # 里面有登录的拷贝、它记下的问话
     took = round((time.monotonic() - t0) * 1000)
