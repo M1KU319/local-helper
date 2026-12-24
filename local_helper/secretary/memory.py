@@ -311,12 +311,12 @@ def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
 
 # ───────────── 两个文件 ─────────────
 
-_BLOCK = re.compile(r"\s*(?<!#)\^([fh][0-9]+)(?![A-Za-z0-9-])")      # 编号，在行里哪儿都认。别的 ^ 是他的字；[[关于我#^f12]] 是链接
+_BLOCK = re.compile(r"(?<!\s)\s*+(?<!#)\^([fh][0-9]+)(?![A-Za-z0-9-])")      # 编号，在行里哪儿都认。别的 ^ 是他的字；[[关于我#^f12]] 是链接
 _HEADS = set(HEAD.values())
 _ITEM = re.compile(r"^(?:(?:[-*+]|[0-9]+[.)])\s+|[-*+]$)")
 _FRONT = re.compile(r"\A---[ \t]*\r?\n(?:.*\n)*?---[ \t]*(?:\r?\n|\Z)")
 _HEADING = re.compile(r"#{1,6}(?:\s+(.*))?")      # 井号后面空一格才是标题；「#血压 上次 140」是一句话
-_BREAKS = re.compile(r"\s*[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*")
+_BREAKS = re.compile(r"(?<!\s)[^\S\n\r\v\f\x1c-\x1e\x85\u2028\u2029]*+[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*+")        # 换行，连着两头的空白
 
 
 def front(text: str) -> str:

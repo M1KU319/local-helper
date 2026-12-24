@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import pytest
+from test_every_pattern import loops, over, parsed, patterns
 
 from local_helper.secretary import rules
 
@@ -116,6 +117,14 @@ EIGHT = "没说几点的提醒都定在早上 8 点"
 def test_what_the_model_took_down_must_be_what_he_said(said, ok):
     """对话里说的：记下的那一句是模型摘的，他的原话里也要是这个意思，整段每一截都读得出来。"""
     assert rules.check({**rules.NONE, "kind": "time", "at": "08:00"}, EIGHT, said) == (at("time", "08:00") if ok else None)
+
+
+def test_a_line_of_filler_words_is_read_at_once():
+    """一句规矩那么长（rules.LONGEST）的一行，式子里每一处重复都填满（「请你，请你，请你……」）、末尾带不带一个不认得的字，都马上读完。
+    test_every_pattern.py 用的串更长，这几个式子一看长短就不认，试不到里面。"""
+    for name, p in patterns("local_helper.secretary.rules").items():
+        texts = {(ahead + w * rules.LONGEST)[:rules.LONGEST - len(end)] + end for ahead, ws in loops(parsed(p), kept=True) for w in ws for end in ("", "鬱")}
+        assert (t := over(p, texts, 0.25)) is None, (name, t)
 
 
 def test_a_rule_in_the_ledger_must_still_mean_what_the_line_says():

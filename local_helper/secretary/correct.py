@@ -226,7 +226,7 @@ VERB = {"cancel": "(?:取消|删|撤|去掉|关掉|停掉|跳过|(?:不用|不�
         "retime": "(?:改|[推挪移换延调][迟后]?|提前|提早|晚|早)", "reword": "(?:[改换加]|去掉)", "undo": "(?:撤|删|去掉|不是这个意思|记错)"}
 DOING = {"cancel": "取消", "retime": "改时间", "reword": "改内容", "undo": "撤销"}
 PART = re.compile("[，。；！？,;!?\n]")
-REST = re.compile("\\s*(?:别的|其他|其它|剩下|另外|以后|平时|后面)")          # 「明天的改到九点，别的不用改」：反着说的是别的几条
+REST = re.compile(r"(?<!\s)\s*+(?:别的|其他|其它|剩下|另外|以后|平时|后面)")          # 「明天的改到九点，别的不用改」：反着说的是别的几条
 
 
 def refused(text: str, p: dict, ch: dict, others: list[str]) -> str | None:
