@@ -39,6 +39,7 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -77,6 +78,7 @@ SEEN = 2 * WINDOW      # 防重放表留多久：设备的钟快到头（+WINDOW
 WRONG_CODES = 5        # 配对码错几次就作废所有没用的码
 MAX_TEXT = 20_000
 MAX_RUNNING = 4        # 同时在跑的轮次最多几轮：本地模型一次只跑一个请求，多了只是花云端的钱
+QUICK = 4              # 不能排队的几样活另有几个线程、几条数据库连接（Entrance.quickly）
 ONE_ENTRANCE = 727275  # 咨询锁：同一个库只能有一个入口（LEDGER_LOCK 是 727274）
 END = ("done", "error")
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -339,6 +341,7 @@ class Entrance:
         self.locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.listeners: defaultdict[str, set[Listener]] = defaultdict(set)
         self.reminder_lock, self.code_lock = threading.Lock(), threading.Lock()
+        self.quick = ThreadPoolExecutor(QUICK, thread_name_prefix="secretary-quick")
         self.wrong_codes = 0                                # 配对码错了几次（入口重启清零）
         self.stopping = threading.Event()
         self.tasks: set[asyncio.Task] = set()
@@ -376,7 +379,7 @@ class Entrance:
         if not self.lock.execute("SELECT pg_try_advisory_lock(%s) AS ok", (ONE_ENTRANCE,)).fetchone()[0]:
             log.error("这个库已经有一个入口在跑（咨询锁拿不到）：先停掉它（launchctl bootout …），或者换一个库")
             raise RuntimeError("已经有一个入口")
-        self.pool = make_pool(s.dsn)
+        self.pool, self.quick_pool = make_pool(s.dsn), make_pool(s.dsn, QUICK)
         if self.ctx is None:
             self.ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s),
                            diary=Path(s.diary_dir))
@@ -413,8 +416,15 @@ class Entrance:
         await asyncio.to_thread(self.listen_thread.join)
         if self.apns is not None:
             await self.apns.close()
+        self.quick.shutdown(wait=False)
+        self.quick_pool.close()
         self.pool.close()
         self.lock.close()
+
+    def quickly(self, fn: Callable, *args) -> asyncio.Future:
+        """不能排队的几样：验签查设备、防重放、断开吊销的、到点的提醒。别的活（等模型、等数据库的锁）占满了默认的线程池也不挡它们；
+        前三样用的数据库连接也是另外的（quick_pool）。"""
+        return asyncio.get_running_loop().run_in_executor(self.quick, fn, *args)
 
     def spawn(self, coro) -> asyncio.Task:
         """后台任务。出错了在“秘书”对话里说一句（一直跑的循环另由 forever() 管：出错就退出）。"""
@@ -483,7 +493,7 @@ class Entrance:
             found.append(m)
         digest, sig_input, signature = found
         created, keyid = int(sig_input[1]), sig_input[2]
-        device = await asyncio.to_thread(self._known, keyid)                             # 3
+        device = await self.quickly(self._known, keyid)                                  # 3
         if device is None:
             raise Outer(401, "没有可用的配对码" if keyid == "pair" else f"不认识或已吊销：{keyid}")
         if abs(created - self.clock()) > WINDOW:                                         # 4
@@ -509,7 +519,7 @@ class Entrance:
         if ids != wire.LH1 or key is None:
             raise Outer(400, f"钥匙 {key_id} 不在用，或算法不对", "ohttp-key")
         self._in_time(created)                                                          # 8
-        if why := await asyncio.to_thread(self._admit, keyid, hashlib.sha256(body[7:72]).digest()):
+        if why := await self.quickly(self._admit, keyid, hashlib.sha256(body[7:72]).digest()):
             raise Outer(401, f"{why}：{keyid}")
         self._in_time(created)      # 记下以前等过数据库：上一次的那一行可能刚过期删了
         try:                                                                            # 9
@@ -524,7 +534,7 @@ class Entrance:
             raise Outer(408, "正文收得太慢，过了时间窗")
 
     def _known(self, keyid: str) -> dict | None:
-        with self.pool.connection() as conn:
+        with self.quick_pool.connection() as conn:
             return self._device(conn, keyid)
 
     @staticmethod
@@ -541,7 +551,7 @@ class Entrance:
         """设备还在、没见过这个请求：记下，返回 None；不然返回为什么不收。记的是入口的钟，和时间差用同一个。
         INSERT … ON CONFLICT DO NOTHING：同时到的两份也只有一份插得进去。"""
         now = self.clock()
-        with self.pool.connection() as conn, conn.transaction():
+        with self.quick_pool.connection() as conn, conn.transaction():
             if self._device(conn, keyid) is None:
                 return "正文收全以前吊销了，或配对码用掉了"
             conn.execute("DELETE FROM seen_requests WHERE seen_at < to_timestamp(%s)", (now - SEEN,))
@@ -562,11 +572,11 @@ class Entrance:
         else:
             raise Api(404, "not_found", f"没有这个接口：{method} {path}")
         if caller.keyid != "pair":                                                      # 10
-            await asyncio.to_thread(self._seen, caller.keyid)
+            await self.quickly(self._seen, caller.keyid)
         await getattr(self, f"do_{name}")(caller, reply, body, receive, *match.groups())
 
     def _seen(self, device_id: str) -> None:
-        with self.pool.connection() as conn:
+        with self.quick_pool.connection() as conn:
             conn.execute("UPDATE devices SET last_seen_at = now() WHERE device_id = %s", (device_id,))
 
     # 配对（第 2.2 节）
@@ -1264,7 +1274,7 @@ class Entrance:
         """到点的明说的提醒：写一条主动消息，推送。下一个到点时、有新记录时（可能是新提醒）、最多 60 秒醒一次。"""
         while True:
             changed = self.changed_event()
-            nxt = await asyncio.to_thread(self.fire_due)
+            nxt = await self.quickly(self.fire_due)
             delay = 60.0 if nxt is None else min(60.0, max(0.0, (nxt - ledger.now_ms()) / 1000))
             try:
                 await asyncio.wait_for(changed.wait(), delay)
@@ -1563,14 +1573,14 @@ class Entrance:
         """吊销立刻生效：这台设备开着的连接（长轮询、流式回答、接着收）马上断，办到一半的请求不给它回答；它传到一半的、
         传完还没有记录引用的文件删掉。"""
         self.spawn(asyncio.to_thread(uploads.gc, self.pool, self.ctx.blobs))
-        for d in await asyncio.to_thread(self._revoked, [d for d, ls in self.listeners.items() if ls]):
+        for d in await self.quickly(self._revoked, [d for d, ls in self.listeners.items() if ls]):
             for lis in self.listeners[d]:
                 lis.revoked = True
                 lis.wake.set()
             log.info("吊销：断开了 %s 的 %d 条连接", d, len(self.listeners[d]))
 
     def _revoked(self, device_ids: list[str]) -> list[str]:
-        with self.pool.connection() as conn:
+        with self.quick_pool.connection() as conn:
             return [r["device_id"] for r in conn.execute(
                 "SELECT device_id FROM devices WHERE device_id = ANY(%s) AND revoked_at IS NOT NULL", (device_ids,))]
 

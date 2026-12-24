@@ -417,7 +417,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
     clock = {"t": 0.0}
     app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"),
                             habits=str(keys_dir / "我的习惯.md")), clock=lambda: clock["t"])
-    app.pool = env.pool
+    app.quick_pool = env.pool
     for req in requests:
         headers = req["headers"]
         keyid = wire.INPUT_RE.fullmatch(headers["signature-input"])[2]
