@@ -1958,6 +1958,8 @@ class Gateway:
         with self.pool.connection() as conn:
             past = recent(conn, done, consent.sendable(conn, rec["unread"]), CLOUD_HISTORY, here)
         rec["shown"] = sorted({*rec["shown"], *(q["turn"] for q in past)})
+        # 要发的先一起看一遍：一个简称是不是两家都有，和先换哪一段没有关系
+        p.notice([*(x for q in past for x in (q["outgoing"]["messages"][-1]["content"], q["answer_raw"])), prep["question"], *prep["materials"], *(e["line"] for e in [*picked, *habits])])
         for q in past:
             messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"], coded=True)},
                          {"role": "assistant", "content": p.apply(q["answer_raw"], coded=True)}]
