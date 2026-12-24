@@ -1054,7 +1054,7 @@ def test_turns_are_capped(lh):
 
 
 def test_second_entrance_on_the_same_database_exits(lh, env, tmp_path):
-    other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary"),
+    other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary"), dictionary=str(tmp_path / "词典.md"),
                               about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md")))
     with pytest.raises(RuntimeError, match="已经有一个入口"):
         asyncio.run(other.startup())

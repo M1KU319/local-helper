@@ -57,7 +57,8 @@ from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
 from ..embedder import make_embedder
-from ..projections import Ctx, run_all, where
+from ..errors import where
+from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE

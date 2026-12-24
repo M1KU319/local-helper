@@ -16,8 +16,9 @@ from local_helper.secretary import cli
 
 
 @pytest.fixture(autouse=True)
-def to_the_test_database(monkeypatch):
+def to_the_test_database(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCAL_HELPER_DSN", DSN)
+    monkeypatch.setenv("LOCAL_HELPER_BLOB_DIR", str(tmp_path / "archive"))
 
 
 @pytest.mark.parametrize("command", [["revoke"], ["secretary", "revoke"]])

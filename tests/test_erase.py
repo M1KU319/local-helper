@@ -1097,6 +1097,33 @@ def test_image_rules(env):
     assert len(logs) == 2 and logs[1]["payload"]["records"] == {"screen.video": 1}    # 那一段只有这一帧：整段删
 
 
+def test_an_image_that_comes_back_is_deleted_again(env):
+    """照规则删过图的帧，改了字又带着图送来一次：图再删一次。以前那一版记着的还是那一次，总账的行只许写上一回。"""
+    rules, runs = Scope(rules=[erase.Rule("WeChat", 30)], now=utc("2026-12-09T12:00")), []
+    for text, color in (("旧的字", "blue"), ("改过的字", "red")):
+        env.w.upload([shot(env, "2026-11-01T10:05:00", "WeChat", "小王", text, color)])
+        env.project()
+        runs.append(erase.execute(env.pool, env.ctx.blobs, rules, by="测试", screenpipe=None)["seq"])
+    with env.pool.connection() as conn:
+        rows = conn.execute("SELECT payload->>'text' AS text, image_erased_by FROM records WHERE kind = 'screen.frame' ORDER BY seq").fetchall()
+    assert [(r["text"], r["image_erased_by"]) for r in rows] == [("旧的字", runs[0]), ("改过的字", runs[1])]
+    assert env.scalar("SELECT count(*) FROM record_blobs") == 0 and env.scalar("SELECT count(*) FROM blobs") == 0
+
+
+def test_a_segment_moved_twice_is_blackened_into_the_same_file(env):
+    """段里有删掉的帧，这一段又搬来两遍（书签退回去、重建过）：换了黑帧的文件每次都一模一样，只有一版。"""
+    old, kept = "2026-12-08T10:00:00", "2026-12-08T10:00:30"
+    env.w.upload([shot(env, old, "WeChat", "小王", "删掉的"), shot(env, kept, "Claude", "Claude", "留着的")])
+    env.project()
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc(old), utc("2026-12-08T10:00:10"), app="WeChat"), by="测试", screenpipe=None)
+    got = [env.w.upload([video(env, [(old, "red"), (kept, "lime")])]) for _ in range(2)]
+    assert [(r["new"], r["same"]) for r in got] == [(1, 0), (0, 1)]
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'screen.video'") == 1
+    seq = seqs_by_ext(env, "screen.frame")[f"monitor_3-{ms(kept)}"]
+    env.project()
+    assert near(colors(image(env, seq).content)[0], LIME)
+
+
 def test_turns_only_the_segments_that_held_erased_frames(env):
     """带 --turns 按 App 删：只认真用过被删帧所在片段的问答。紧挨在前面、60 秒内结束的别的片段（Chrome 之后接着 WeChat）
     不算，引用它的问答不删。正在跑的一轮（touches_erased，片段这时已经重切了）也一样：用 Chrome 那段的照写。"""

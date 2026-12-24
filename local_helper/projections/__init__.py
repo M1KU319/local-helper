@@ -24,7 +24,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-import traceback
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +36,7 @@ from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore, blob_key
 from ..embedder import Embedder
+from ..errors import where
 from ..ingest import ERASE
 from ..vision import Vision
 
@@ -48,13 +48,6 @@ _BLOB = "sha256, role, name, mime"       # 一条记录引用的文件，取的�
 
 class RetryLater(Exception):
     """暂时性失败（比如外部接口不通）：这一批整体回滚，位置不动，稍后重试。"""
-
-
-def where(e: BaseException) -> str:
-    """日志、投影器的状态里写的出错：只有类型和最后几层的文件、行号，不带异常的内容。里面可能有模型的回答、数据库报出来的那一行、真名，
-    挂不到哪一条记录上，彻底删除（erase.py）清不到。"""
-    frames = traceback.extract_tb(e.__traceback__)[-3:]
-    return f"{type(e).__name__}（{' ← '.join(f'{Path(f.filename).name}:{f.lineno}' for f in reversed(frames))}）"
 
 
 def why(e: BaseException) -> str:

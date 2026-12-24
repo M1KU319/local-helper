@@ -185,6 +185,7 @@ class Lh:
         self.short = Path(tempfile.mkdtemp(prefix="lh-", dir="/tmp"))      # 套接字的路径最长 104 个字节，tmp_path 太长
         self.settings = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"),
                                  diary_dir=str(tmp_path / "总结"), secretary_dir=str(keys_dir or tmp_path / "secretary"),
+                                 errand_dir=str(tmp_path / "errand"),
                                  apns_team_id=TEAM, apns_topic=TOPIC, apns_key_id_sandbox=KEY_ID,
                                  apns_key_file_sandbox=str(tmp_path / "AuthKey_TEST.p8"),
                                  checklist=str(tmp_path / "检查清单.md"), about_me=str(tmp_path / "关于我.md"),
@@ -415,7 +416,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
     keys = Keys(keys_dir)
     assert keys.ohttp_keys().hex() == gateway["key_config"]
     clock = {"t": 0.0}
-    app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"),
+    app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"), dictionary=str(keys_dir / "词典.md"),
                             habits=str(keys_dir / "我的习惯.md")), clock=lambda: clock["t"])
     app.quick_pool = env.pool
     for req in requests:
@@ -487,9 +488,10 @@ def test_pair_socket_is_removed_on_exit_and_replaced_when_left_over(lh):
     assert json.loads(from_socket(str(path)))["lh_pair"] == 1
 
 
-def test_an_entrance_without_a_pair_socket_path_does_not_start(env, tmp_path):
+def test_an_entrance_without_a_pair_socket_path_does_not_start(env, tmp_path, monkeypatch):
     """正式的路径只从 .env 那条路来：测试忘了给，入口起不来，不会占掉正式的那个。"""
     assert Settings().pair_socket is None
+    monkeypatch.delenv("LOCAL_HELPER_PAIR_SOCKET")
     assert Settings.from_env().pair_socket.endswith("/Library/Application Support/bid.smarttally.secretary/pair.sock")
     with pytest.raises(TypeError):
         asyncio.run(pairing.listen(env.pool, Settings(dsn=DSN), Keys(tmp_path)))

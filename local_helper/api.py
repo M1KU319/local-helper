@@ -59,7 +59,8 @@ from .cloud import make_cloud
 from .config import Settings
 from .db import make_pool
 from .embedder import Embedder, make_embedder
-from .projections import Ctx, where
+from .errors import where
+from .projections import Ctx
 from .projections.registry import REGISTRY
 from .projections.screen import SEGMENT
 from .projections.summary import HOUR

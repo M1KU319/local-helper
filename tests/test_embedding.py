@@ -329,7 +329,8 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
 
     openai_like = FakeEmbedder("text-embedding-3-small")
     (tmp_path / "archive").mkdir()
-    app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive")), embedder=openai_like)
+    app = create_app(Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"), dictionary=str(tmp_path / "词典.md"),
+                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md")), embedder=openai_like)
     with TestClient(app) as http:
         pool = app.state.pool
         with pool.connection() as conn, conn.transaction():

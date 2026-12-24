@@ -29,8 +29,9 @@ from typing import Callable, TypeVar
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from ..errors import where
 from ..vision import BadAnswer
-from . import Ctx, Projector, describe, load_state, save_state, name_scan, screen, summary, touch, where
+from . import Ctx, Projector, describe, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
 

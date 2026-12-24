@@ -72,8 +72,9 @@ from psycopg_pool import ConnectionPool
 
 from . import ingest, video
 from .blobstore import BlobStore, blob_key, sync
+from .errors import where
 from .ingest import ERASE, LEDGER_LOCK, identity, sha256_hex
-from .projections import Ctx, Projector, errand, load_state, save_state, where
+from .projections import Ctx, Projector, errand, load_state, save_state
 from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN, GatewayCodesProjector
 from .projections.screen import FRAME, MESSAGE, message_key
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_LEARN, AUDIT_MEMO,
@@ -1084,7 +1085,7 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     erased = [r["seq"] for r in p.rows]
     cur.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:' || seq, erased_by = %s"
                 " WHERE seq = ANY(%s)", (seq, erased))
-    cur.execute("UPDATE records SET image_erased_by = %s WHERE seq = ANY(%s)", (seq, p.image_rows))
+    cur.execute("UPDATE records SET image_erased_by = %s WHERE seq = ANY(%s) AND image_erased_by IS NULL", (seq, p.image_rows))      # 以前删过图的那几版，记着的是那一次
     cur.execute(f"DELETE FROM record_blobs rb WHERE {UNLINKED}", (p.unlink, p.image_rows))
     files = [f["sha256"] for f in p.files]
     cur.execute("DELETE FROM blobs WHERE sha256 = ANY(%s)", (files,))

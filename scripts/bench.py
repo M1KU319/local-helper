@@ -131,7 +131,9 @@ def main() -> None:
     testdb.reset(testdb.DSN)
     migrate(testdb.DSN)
     with tempfile.TemporaryDirectory(prefix="bench-") as tmp:
-        app = create_app(Settings(dsn=testdb.DSN, blob_dir=f"{tmp}/archive", diary_dir=f"{tmp}/总结"), embedder=None)
+        Path(tmp, "archive").mkdir()
+        app = create_app(Settings(dsn=testdb.DSN, blob_dir=f"{tmp}/archive", diary_dir=f"{tmp}/总结", dictionary=f"{tmp}/词典.md",
+                                  about_me=f"{tmp}/关于我.md", habits=f"{tmp}/我的习惯.md"), embedder=None)
         pool = app.state.pool
         with pool.connection() as conn, conn.transaction():
             token = auth.create_token(conn, auth.create_device(conn, "压力测试", "server"), ["write", "read"])

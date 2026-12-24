@@ -162,6 +162,7 @@ def env() -> dict[str, str]:
         "LOCAL_HELPER_SECRETARY_DIR": str(TMP / "secretary"),
         "LOCAL_HELPER_ERRAND_DIR": str(TMP / "errand"),
         "LOCAL_HELPER_ERASE_RULES": str(TMP / "删除规则.md"),
+        "LOCAL_HELPER_MODELS_DIR": str(testdb.ROOT / "data" / "models"),
         "LOCAL_HELPER_SECRETARY_URL": URL,
         "LOCAL_HELPER_SECRETARY_LOCAL_URL": URL,
         "LOCAL_HELPER_PAIR_SOCKET": str(PAIR_SOCKET),

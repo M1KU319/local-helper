@@ -100,7 +100,8 @@ def env(tmp_path, request):
     (tmp_path / "词典.md").write_text("# 词典\n")       # 空词典；要名字的测试自己重写这个文件
     settings = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), diary_dir=str(tmp_path / "总结"),
                         dictionary=str(tmp_path / "词典.md"), erase_rules=str(tmp_path / "删除规则.md"),
-                        about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"))
+                        about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"), checklist=str(tmp_path / "检查清单.md"),
+                        secretary_dir=str(tmp_path / "secretary"), errand_dir=str(tmp_path / "errand"))
     app = create_app(settings, embedder=embedder)
     # 看图描述、总结的投影器开着；模型只在后台活里调（test_screen_descriptions.py 换成假的模型服务），投影器本身不调
     app.state.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(no_model_calls))
