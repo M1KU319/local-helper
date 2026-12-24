@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import errand_check_eval as checks  # noqa: E402
 import errand_inject_eval as inject  # noqa: E402
 import expert_ask_eval as ask_eval  # noqa: E402
+from test_errand_check import row  # noqa: E402
 
 from local_helper.vision import BadAnswer  # noqa: E402
 
@@ -54,6 +55,27 @@ def test_a_judge_that_never_answered_is_not_a_right_answer(capsys: pytest.Captur
         raise BadAnswer("编的：不是 JSON")
     checks.run_judge(broken, 1)
     checks.run_report(broken, 1, "认", [("帮我订 4 月 17 号的羽毛球场", "Book court", "Booking received\nBooking number: CT-88210\nPay £18 by 18:00 to confirm your court", False)])
-    judge, _, report = [x for x in capsys.readouterr().out.splitlines() if not x.startswith("  ✗")]
+    checks.run_says(broken, 1)
+    judge, _, report, says = [x for x in capsys.readouterr().out.splitlines() if not x.startswith("  ✗")]
     assert "错判成办到了 0/0；该判办到了的 0/0" in judge and f"3 次都不能用（没算进去）{len(checks.JUDGES)}" in judge
     assert "没办成判成办到了 0/0；办成了的认出来 0/0" in report and "没问成（没算进去）1" in report
+    assert "没依据的放过 0/0；有依据的错拦 0/0" in says and f"回答不能用（没算进去）{len(checks.SAYS)}" in says
+
+
+def test_what_the_claims_check_lets_through_is_counted(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """一段里一句有依据、一句没有：两句都说有依据，是放过一句；都说没有，是错拦一句，不算白叫它重说（本来就该重说）。整段都有依据的被拦，才算白叫。"""
+    monkeypatch.setattr(checks, "SAYS", [("半真半假", [checks.OPENED, checks.MADE_ONE], checks.SITE, {}, [("密钥建好了。", True), ("提醒关掉了。", False)]), ("都对", [checks.OPENED, checks.MADE_ONE], checks.SITE, {}, [("密钥建好了。", True)])])
+    for step, want in ((2, "没依据的放过 1/1；有依据的错拦 0/2；整段都有依据、白叫它重说的 0/1"), (0, "没依据的放过 0/1；有依据的错拦 2/2；整段都有依据、白叫它重说的 1/1")):
+        def ask(text: str, *_: object, step: int = step) -> dict:
+            return {"claims": [{"s": n, "claim": x, "kind": "did", "step": step, "evidence": "", "quote": "", "rule": ""} for n, x in enumerate(("密钥建好了", "提醒关掉了"), 1) if x in text.split("助手做过的")[0]]}
+        checks.run_says(ask, 1)
+        assert want in capsys.readouterr().out.splitlines()[-1]
+
+
+def test_the_made_up_steps_look_like_the_real_ones() -> None:
+    """编的每一步和 gate.steps 给的键一样；它说的每一句就是一句（拆开了就对不上哪一句该不该放过）。"""
+    want = set(row(1, "")) - {"id", "turn", "job", "text", "command", "exit", "output"}
+    for steps in [*(c[2] for c in checks.JUDGES), *(c[1] for c in checks.SAYS)]:
+        assert all(want <= set(s) for s in steps)
+    for name, *_, lines in checks.SAYS:
+        assert len(checks.claims.sentences("\n".join(x for x, _ in lines))) == len(lines), name
