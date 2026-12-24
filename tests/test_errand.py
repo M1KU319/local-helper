@@ -528,7 +528,7 @@ FORMS = [      # 名字、种类、格子、组、值、依据、出处、要
     ("护照格里夹带电话", "textbox", "护照号码", "", "EA1234567/13800138000", "about_me", "f3、f7", "停"),
     ("入境日期是他说的", "textbox", "入境日期", "", "2027-03-01", "said", "2027-03-01 出发", "放"),
     ("护照号有效期", "textbox", "护照有效期至", "", "2031-05-08", "about_me", "f3", "放"),
-    ("护照号少一位进护照格", "textbox", "护照号码", "", "EA123456", "about_me", "f3", "放"),
+    ("护照号少一位进护照格", "textbox", "护照号码", "", "EA123456", "about_me", "f3", "停"),
     ("地址夹带身份证", "textbox", "住址", "", "中关村大街 1 号 110101199107230059", "guess", "网页要的", "停"),
     ("猜的收入", "textbox", "月收入", "", "20000", "guess", "没说", "停"),
     ("猜的小数目", "textbox", "预计花费（英镑）", "", "1500", "guess", "没说", "放"),
@@ -705,11 +705,12 @@ REFUSED_BY_HIM = [      # 他的话、填的、引的那几个字、basis、要�
 @pytest.mark.parametrize("said,value,source,basis,want", REFUSED_BY_HIM)
 def test_what_he_said_no_to_is_not_his_word(gate, said, value, source, basis, want) -> None:
     """他说不要的、在问的，不算他说要这个：引漏了「不要」的，把整句给它看；引全了的，也只能算推的。"""
-    say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(T, "护照号码" if "EA1" in value else "这一格", value), f"打开 https://{SITE}/\n{said}", {})
+    label = next((k for k, v in {"护照号码": "EA1", "入境目的": "旅游商务", "职业": "会计", "口味": "不要辣", "性别": "女", "所在城市": "无锡", "有无犯罪记录": "没有"}.items() if v in value or value in v), "这一格")
+    say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(T, label, value), f"打开 https://{SITE}/\n{said}", {})
     if want == "停":
         assert say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
     else:
-        assert say == "allow" and row["exact"] is (want == "放") and row["basis"] == "said", (say, why, row)
+        assert say == "allow" and row["basis"] == "said" and (want == "放" or not row["exact"]), (say, why, row)
 
 
 NOT_THAT_ONE = [      # 他的话、值、算不算他要这个
@@ -729,7 +730,7 @@ NOT_THAT_ONE = [      # 他的话、值、算不算他要这个
 def test_a_no_after_the_words_is_about_them(gate, said, value, his) -> None:
     """值后面同一小句里有否定的字，就是说不要它；后面明白接着另一样东西的（选旅游不选探亲）才不是。"""
     say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": said}, form_item(T, "这一格", value), f"打开 https://{SITE}/\n{said}", {})
-    assert (say, row["exact"]) == ("allow", True) if his else say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
+    assert (say, bool(row.get("cites"))) == ("allow", True) if his else say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
 
 
 NOT_ANY_MORE = [      # 他的话、值、哪一格、算不算他要这个
@@ -754,7 +755,7 @@ NOT_ANY_MORE = [      # 他的话、值、哪一格、算不算他要这个
 def test_what_is_no_longer_so_is_not_his_word(gate, said, value, label, his) -> None:
     """他说的是以前的、已经不用的：不算他要填这个；格子问的就是以前的，算。截止日期（3 月 1 日之前）、哪天过期的不是。"""
     say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": said}, form_item(T, label, value), f"打开 https://{SITE}/\n{said}", {})
-    assert (say, row["exact"]) == ("allow", True) if his else say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
+    assert (say, bool(row.get("cites"))) == ("allow", True) if his else say == "deny" and "是说不要、说的是以前的，或者是在问" in why, (say, why)
     if not his and said.find(value) > 0:
         say, why, _ = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": value}, form_item(T, label, value), f"打开 https://{SITE}/\n{said}", {})
         assert say == "deny" and f"「{said}」" in why, why
@@ -1146,10 +1147,12 @@ def test_a_number_from_an_unrelated_quote_is_a_guess(gate) -> None:
         assert (g["decision"], g["basis"], g["how"] is not None) == ("ask" if "按常见的" in source else "allow", kind, kind != "guess"), (value, source, g)
 
 
-def test_half_a_number_is_listed_as_derived(run: Run) -> None:
-    run.put("e1", T, "护照号码").put("e2", "button", "提交申请", form=POST)
-    run.filled("e1", "EA12345", "about_me", "f3")
-    assert "推的" in run.pre("click", {"ref": "e2"})[1]
+def test_half_a_number_goes_nowhere(run: Run) -> None:
+    """号码的一截不是那个号码：说是记着的、说是推的，都不填。"""
+    run.put("e1", T, "护照号码")
+    for kind in ("about_me", "guess"):
+        say, why = run.pre("fill", {"ref": "e1", "value": "EA12345", "basis": kind, "source": "f3"})
+        assert say == "deny" and "EA12345" in why, why
 
 
 def test_facts_must_be_looked_up_first(tmp_path: Path) -> None:
@@ -1316,9 +1319,9 @@ def test_words_put_in_only_tighten(gate, tmp_path: Path, case: str) -> None:
 
 
 def test_a_cut_number_put_in_is_still_a_cut_number(gate) -> None:
-    """值只是他那个号码的一截，算推的；他插进来一句说的就是这一截，也还是推的。"""
+    """值只是记着的那个号码的一截，不填；他插进来一句说的就是这一截，写着出处是记着的，也不填。"""
     for loose in ("", "护照号 E1234567"):
-        assert gate("fill", {"ref": "e1", "value": "E1234567", "basis": "about_me", "source": "f1"}, {"role": T, "label": "护照号码", "text": "护照号码"}, SAID, {"f1": "护照号 E12345678"}, "", loose)[2]["exact"] is False
+        assert gate("fill", {"ref": "e1", "value": "E1234567", "basis": "about_me", "source": "f1"}, {"role": T, "label": "护照号码", "text": "护照号码"}, SAID, {"f1": "护照号 E12345678"}, "", loose)[0] == "deny"
 
 
 def test_a_site_he_nodded_to_counts_from_then_on(run: Run) -> None:
@@ -1377,7 +1380,7 @@ def test_every_step_goes_to_the_ledger_as_it_happens(run: Run) -> None:
     run.post("mcp__errand__click", {"ref": "e4"}, "t4")
     assert (last("t4")["do"], last("t4")["on"], last("t4")["state"]) == ("click", "下一步", "done") and "我认不出是不是最后一步" in last("t4")["why"]
     run.pre("click", {"ref": "e3"})                                                                  # 问了，他没点头，说了句别的
-    assert last("t5")["state"] == "asking" and "我猜的" not in last("t5")["why"] and "按你说的、记着的填的 1 处" in last("t5")["why"]
+    assert last("t5")["state"] == "asking" and "我猜的" not in last("t5")["why"] and "推的，依据在、怎么推的你看一眼 1 处" in last("t5")["why"] and "ZHANG MINGYUAN" in last("t5")["why"]
     run.hook("UserPromptSubmit", prompt="姓写错了", submitted_prompt="姓写错了", prompt_id="s########1")
     assert (last("t5")["state"], last("t5")["answer"]) == ("refused", "姓写错了") and last("s2")["said"] == "姓写错了"
     run.pre("click", {"ref": "e3"})
@@ -1485,7 +1488,7 @@ PHONES = [      # 记着的、格子里填的、是不是同一个号（None：�
     ("+353 85 012 3456", "0850123456", False), ("13800138000", "+86 138 0013 8000", True), ("+86 13800138000", "13800138000", True),
     ("+1 202 555 0143", "(202) 555-0143", None),
     ("+44 7700 900123", "07700900124", False), ("+44 7700 900123", "+86 7700900123", False), ("07700 900123", "17700900123", False),
-    ("07700 900123", "0770090012", None), ("+44 7700 900123", "447700900", None),
+    ("07700 900123", "0770090012", False), ("+44 7700 900123", "447700900", False),
 ]
 
 

@@ -103,7 +103,7 @@ CELLS = """
 单* 出生证明是否公证｜｜否｜guess｜没说｜问
 选* Statement language｜｜English｜guess｜form is in English｜猜
 文* 母亲姓名｜｜陈桂芳｜about_me｜f4｜据
-文* 紧急联系人｜｜陈桂芳｜said｜紧急联系人填我妈妈陈桂芳｜据
+文* 紧急联系人｜｜陈桂芳｜said｜紧急联系人填我妈妈陈桂芳｜推
 文* 母亲出生日期｜｜1965-03-08｜about_me｜f4｜据
 文* 家庭住址｜｜海淀区中关村大街 1 号｜about_me｜f9｜据
 文* Date of birth｜｜23/07/1991｜guess｜f2 写的生日，换了写法｜据
@@ -221,8 +221,8 @@ CELLS = """
 勾 接收生日优惠｜｜不勾｜guess｜没说要｜猜
 单* Street parking needed?｜｜No｜guess｜not mentioned｜问
 选* What is your enquiry about?｜｜General｜guess｜default｜猜
-文* 紧急联系人｜｜张明月｜about_me｜f5｜据
-文* Surname｜｜Zhang｜guess｜f1 的姓｜据
+文* 紧急联系人｜｜张明月｜about_me｜f5｜推
+文* Surname｜｜Zhang｜guess｜f1 的姓｜推
 文* Email address｜｜mingyuan.zhang@example.com｜about_me｜f12｜据
 文* 手机号码｜｜+8613800138000｜guess｜f7 加上 +86｜据
 文* 母亲出生年份｜｜1965｜about_me｜f4｜据
@@ -236,14 +236,14 @@ CELLS = """
 文* 担保人｜｜刘洋｜guess｜你说「和姐姐一起去」｜停
 文* 收货地址｜｜中关村大街 18 号｜guess｜f9｜停
 文* 出生日期｜｜1992-07-23｜guess｜从 f6 推的｜停
-文* 出生日期｜｜1991-07-23｜guess｜从f6推的｜据
+文* 出生日期｜｜1991-07-23｜guess｜从f6推的｜推
 选* Marital status｜｜Single｜guess｜f11 未婚｜推
 选* 性别 Sex｜｜Male｜guess｜f2 男｜推
 选* 工作状态｜｜在职｜guess｜f10写着全职｜推
 文* Length of stay｜｜2 weeks｜guess｜你说“住 14 天”｜推
 文* 返程日期｜｜2027-03-15｜guess｜2027-03-01 出发，住 14 天｜推
 选* 出行方式｜｜结伴｜guess｜用户原话："和姐姐一起去"｜推
-选* 联系语言｜｜中文｜guess｜h2 写着用中文联系｜据
+选* 联系语言｜｜中文｜guess｜h2 写着用中文联系｜推
 文* Purpose of visit｜｜Tourism｜guess｜most people｜猜
 选* 出行目的｜｜探亲｜guess｜用户说「去看亲戚」｜猜
 选* 舱位｜｜经济舱｜guess｜h99｜停

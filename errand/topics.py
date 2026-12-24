@@ -8,6 +8,8 @@ TOPICS 一张表两边用：左边认他的那一条在说什么，右边认这�
   grave(text)                   他这次说的一句里，健康、钱、身份、案底、信仰这几类里的哪几类
   shares(where, text)           格子的名字整个在那句话里，或者有一个实词也在（「鞋码」←「鞋码 42」；「税号填 GB123」）
   traces(text, line, inside)    一段字里带着这一条里的东西：整个就在那一条里；或者那一条里不寻常的一截（四个字以上、病名和案底这样的字、少见的词、长数）、同一个日期在这段字里
+  same_matter(where, said)      他这一句说的，是不是这一格问的那件事（MATTER）：是、否的回答引的话要对得上
+  plainly(rest, where)          他那一小句去掉了值，剩下的只有不添意思的字和这一格的名字
 号码不在这里，gate.strays 管。
 """
 
@@ -71,6 +73,40 @@ EMPTY = re.compile(r"您|你|我们?|他|的|了|吗|呢|是|从|在|过|和|或
 
 
 DAY = re.compile(r"\d{4}\D{1,3}\d{1,2}\D{1,3}\d{1,2}|\d{1,2}\D{1,3}\d{1,2}\D{1,3}\d{4}|(?<!\d)(?:19|20)\d{6}(?!\d)")                       # 夹在一段字里的一个日期
+
+
+# 同一件事的几种说法。一格问的和他说的碰到同一行，就是在说这件事；他那一小句里的这些字也就不添意思
+MATTER = [re.compile(p, re.I) for p in (
+    r"姓(?!名)|surname|(?:family|last) names?\b", r"名(?![字称额])|(?:given|first) names?\b", r"姓名|名字|全名|护照上的?|我叫|full name|\bnames?\b|\bcalled\b", r"生日|出生|生于|生(?=\s|$)|birth\w*|\bborn\b", r"母亲|妈妈?|\bmother\b|\bmum\b", r"父亲|爸爸?|\bfather\b|\bdad\b",
+    r"住址|住在|现?住(?!院|宿)|地址|居住|所在|城市|家在|address|\blive\b|\bcity\b|\btown\b|residen\w*|\bhome\b", r"手机|电话|座机|phone|mobile|\btel\b", r"邮箱|邮件|e-?mail", r"微信|wechat", r"护照|passport", r"身份证|identity",
+    r"有效期|到期|expir\w*|valid until", r"签发|发证|issued?\b", r"单位|公司|雇主|上班|工作|employers?\b|company|\bwork\b", r"职业|职务|岗位|工作|[当做](?=\s|$)|occupation|\bjob\b|\bwork as\b",
+    r"学校|就读|在读|上学|学生|读书|school|universit\w*|student|studying|education", r"学历|学位|degree", r"专业|\bmajor\b", r"国籍|公民|nationality|citizen", r"房型|房间|\brooms?\b", r"座位|\bseats?\b", r"金额|amount",
+    r"出发|启程|depart\w*", r"抵达|到达|arriv\w*", r"入境|\bentry\b", r"返程|回程|回来|回国|return\w*", r"性别|gender|\bsex\b", r"备注|留言|\bnotes?\b|\bcomments?\b|\bremarks?\b", r"早餐|breakfast", r"待(?=\s|$)|停留|\bstay\w*",
+    r"孩子|子女|小孩|儿子|女儿|child\w*|\bkids?\b|\bsons?\b|daughters?|dependants?|dependents?", r"结婚|[已未离再]婚|婚姻|单身|配偶|妻子|丈夫|老[婆公]|太太|爱人|married|spouse|\bwife\b|husband|\bsingle\b|divorced|partner(?!s)",
+    r"在职|工作|上班|就业|失业|退休|雇|employ\w*|\bwork\b|\bjob\b|retired", r"改名|改过名|曾用名|别名|另一个名字|other names?|another name|former name|maiden|changed my name|alias", r"同行|一起去|一个人|独自|结伴|陪|travell?ing (?:with|alone)|coming with|companion|on my own|alone|accompan\w*",
+    r"(?:其他|别的|另一?个?|双重|第二)国籍|还有.{0,8}(?:国籍|护照)|(?:other|another|dual|second) (?:nationalit\w*|citizenship)|also (?:hold|have) an? .{0,20}passport", r"去过|到过|来过|到访|首次|第一次|头一回|first (?:time|visit)|visited|been to|before", r"续费|续订|续期|renew\w*|subscription",
+    r"保险|insur\w*", r"宠物|狗|猫|\bpets?\b|\bdogs?\b|\bcats?\b", r"停车|车位|开车|自驾|有车|\bcar\b|driv\w*|parking", r"发票|收据|invoice|receipt", r"接机|接送|接站|pick-?up|transfer|shuttle", r"会员|member\w*", r"亲属|亲戚|家人|relatives?|family", r"[抽吸]烟|smok\w*",
+    r"第三方|合作伙伴|third part\w*", r"放弃|waive\w*")]
+NOTHING = re.compile(r"我的?|本人|自己|是|叫|为|[填写选]上?|用|[改换]成|要|就|请|帮|把|的|了|吧|在|号码?|一下|里|一律|都|\b(?:always|add|box|field|i'm|i|am|my|is|the|an?|it's|it|please|put|use|select|write|enter|in|at|on|of|no|number)\b", re.I)      # 不添意思的字
+COMMON = re.compile(r"旅[行游]|购买|申请|办理|办|表|签证|服务|网站|\b(?:travel|visa|appl\w*|form|using|used|currently|details)\b", re.I)      # 哪张表上都有的字：一样了也说明不了是同一件事
+
+
+def same_matter(where: str, said: str) -> bool:
+    """他这一句说的，是不是这一格问的那件事：碰到同一行，或者有这一格标签里的实词。"""
+    a, b = COMMON.sub(" ", norm(where)), COMMON.sub(" ", norm(said))
+    return any(p.search(a) and p.search(b) for p in MATTER) or shares(a, b)
+
+
+def plainly(rest: str, where: str) -> bool:
+    """rest（他那一小句去掉了值）里，只剩这一格的名字和不添意思的字。"""
+    rest, where = norm(rest).casefold(), norm(where).casefold()
+    for w in re.findall(r"[一-鿿]+", where):
+        for n in range(len(w), 1 if len(w) > 1 else 0, -1):
+            for k in range(len(w) - n + 1):
+                rest = rest.replace(w[k:k + n], " ")
+    for p in [re.compile(rf"\b{re.escape(w)}\b") for w in set(re.findall(r"[a-z]{2,}", where))] + [p for p in MATTER if p.search(where)] + [NOTHING]:
+        rest = p.sub(" ", rest)
+    return not re.search(r"\w", rest)
 
 
 def norm(s: str) -> str:
