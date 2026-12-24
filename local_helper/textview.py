@@ -15,24 +15,33 @@ TITLE_FIELDS = ("title", "subject", "name")
 MAX_BODY_CHARS = 400_000
 
 
+IN_HEAD = ("html", "head", "title", "meta", "link", "base", "script", "style", "noscript", "template")      # <head> 里可以有的标签
+
+
 class _Stripper(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self._skip = 0
+        self._head = self._code = False          # 在 <head> 里；在 <script>、<style> 里
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style", "head"):
-            self._skip += 1
+        if tag == "head":
+            self._head = True
+        elif tag not in IN_HEAD:                 # </head> 可以不写：见到只能放在正文里的标签，<head> 就完了
+            self._head = False
+        if tag in ("script", "style"):
+            self._code = True
         elif tag in ("br", "p", "div", "tr", "li", "h1", "h2", "h3", "td"):
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style", "head") and self._skip:
-            self._skip -= 1
+        if tag == "head":
+            self._head = False
+        elif tag in ("script", "style"):
+            self._code = False
 
     def handle_data(self, data):
-        if not self._skip:
+        if not self._head and not self._code:
             self.parts.append(data)
 
 
@@ -40,6 +49,7 @@ def html_to_text(html: str) -> str:
     s = _Stripper()
     try:
         s.feed(html)
+        s.close()                                # 末尾还攒着没吐的字（“AT&T”这样 & 后面没有空格的）
     except Exception:
         return re.sub(r"<[^>]+>", " ", html)
     text = "".join(s.parts)
@@ -51,7 +61,8 @@ def parse_email(raw: bytes) -> EmailMessage:
 
 
 def email_parts(msg: EmailMessage) -> tuple[str, list[str], list[str]]:
-    """返回（正文文字，全部 HTML 片段，附件文件名）。"""
+    """返回（正文文字，全部 HTML 片段，附件文件名）。纯文字和 HTML 两版：一版的字另一版里全有，只收全的那版；各有各的
+    （纯文字那版只写了一句“请用支持 HTML 的软件看”），两版都收。"""
     plain: list[str] = []
     htmls: list[str] = []
     names: list[str] = []
@@ -72,17 +83,33 @@ def email_parts(msg: EmailMessage) -> tuple[str, list[str], list[str]]:
         if not isinstance(content, str):
             continue
         (plain if ctype == "text/plain" else htmls).append(content)
-    body = "\n".join(plain).strip() or "\n".join(html_to_text(h) for h in htmls)
+    text, rich = "\n".join(plain).strip(), "\n".join(html_to_text(h) for h in htmls)
+    body = text if _within(rich, text) else rich if _within(text, rich) else f"{text}\n{rich}"
     return body, htmls, names
+
+
+def _within(a: str, b: str) -> bool:
+    """a 的每一行 b 里都有，断行、空格不一样不算。"""
+    whole = "".join(b.split())
+    return all("".join(x.split()) in whole for x in a.split("\n"))
+
+
+def _header(msg: EmailMessage, name: str) -> str:
+    try:
+        return str(msg.get(name) or "")
+    except IndexError:                           # 地址写得太坏，标准库自己会出错：用原文
+        raw = next(v for k, v in msg.raw_items() if k.lower() == name.lower())
+        return raw.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def email_text(raw: bytes) -> tuple[str, str]:
     msg = parse_email(raw)
     body, _htmls, names = email_parts(msg)
-    head = [f"{h}: {msg.get(h)}" for h in ("From", "To", "Date") if msg.get(h)]
+    head = [f"{h}: {v}" for h in ("From", "To", "Cc", "Date") if (v := _header(msg, h))]
     if names:
         head.append("附件: " + ", ".join(names))
-    return str(msg.get("Subject") or ""), ("\n".join(head) + "\n\n" + body)[:MAX_BODY_CHARS]
+    title, text = _header(msg, "Subject"), "\n".join(head) + "\n\n" + body
+    return title.replace("\0", ""), text.replace("\0", "")[:MAX_BODY_CHARS]      # 空字符数据库存不了
 
 
 _LD_RE = re.compile(
@@ -109,7 +136,7 @@ def jsonld_objects(htmls: list[str]) -> list[dict]:
         for m in _LD_RE.finditer(html):
             try:
                 walk(json.loads(m.group(1).strip()))
-            except (json.JSONDecodeError, ValueError):
+            except (ValueError, RecursionError):         # 不是 JSON；套得太深
                 continue
     return out
 
