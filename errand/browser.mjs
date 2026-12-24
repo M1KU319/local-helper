@@ -75,6 +75,9 @@ const PRICE = new RegExp('(?:总[价计额]|合计|共计|小计|[应实待需]�
 const DEAL = /[不无没][能可予许得法有支持]{0,2}\s*(?:退|取消|改签|更改)|概不|不改(?!变)|扣[款费除取]|代扣|(?:立即|马上|直接)(?:支付|付款|付钱|扣)|自动[续扣]|续[费订]|预授权|违约金|手续费|滞纳金|押金|[定订]金|退[款费票订改还]|免费取消|refund|(?:cannot|can't|can not|no) (?:be )?(?:cancel|chang)|(?:will|'ll) (?:be )?(?:charg|bill|debit)|auto-?renew|renews? (?:automatically|every|each)|cancellation (?:fee|charge)|deposit|direct debit/i;
 const TOTAL = /总[价计额]|[合总總小共][计計]|[应應实實待需][付付缴]|[金总總]?[额額](?!外|度|头)|价[格钱]|費用|\b(?:total|amount|balance|price|fare)\b/i;
 const FIRST = /总[价计额]|合计|共计|应付|实付|不退|扣[款费]|自动续|不[可能予]|total|amount due|non-?refundable|charged|renew/i;
+// PAYEE 付给谁，后面跟着名字的（「收款方：某某公司」「由某某收取」「Payable to …」）；OWED 单独一格只写着「收款方」的，名字在下一格
+const OWED = /^(?:收款(?:方|人|账[户号]|单位|商户|公司)|对方(?:户名|账[户号]|名称)|户名|商户|商家|卖家|(?:payee|recipient|beneficiary|merchant|seller))(?:名称?|全称|姓名| ?name)?\s*[:：]?$/i;
+const PAYEE = /(?:收款(?:方|人|账[户号]|单位|商户|公司)|对方(?:户名|账[户号]|名称)|户名|商户|商家|卖家|\b(?:payee|recipient|beneficiary|merchant|seller))(?:名称?|全称|姓名| ?name)?(?:\s*[:：]\s*|\s+)[\p{L}\d]|收款[方人](?!式|信息|须知|管理|列表|资料|姓名|名称?|账)\p{L}{2}|(?:[付转汇]款?给|[转汇]入)\s*[:：]?\s*[\p{L}\d]{2}|由[^，。,;；]{2,40}(?:收取|收款|代收)|\b(?:payable|payment|pay|paid|transfer) to\b\s*:?\s*\p{L}|\b(?:sold|billed|charged) by\b\s*:?\s*\p{L}/iu;
 // 倒计时、时钟，每一秒都变
 const TICKS = [/(?<!\d)(?:\d{1,6}\s?(?:天|days?|小时|时|hours?|hrs?|h|分钟?|min(?:ute)?s?|m)\s?){0,3}\d{1,6}\s?(?:秒钟?|sec(?:ond)?s?|s)(?![a-z\d])/gi, /\d{1,2}[:：]\d{2}[:：]\d{2}/g, /(?<!\d)\d{1,4}[:：]\d{2}(?=\s?(?:内|后|left|remaining))/gi,
   /(?<=(?:剩余?|还[剩有]|倒计时|left|remaining|expires? in|ends in)[^\d，。,.]{0,8})(?:\d{1,4}[:：]\d{2}|(?:\d{1,6}\s?(?:天|days?|小时|时|hours?|hrs?|分钟?|min(?:ute)?s?)\s?){1,3})/gi];
@@ -97,7 +100,7 @@ const nodesOf = function* (top) {                                    // 它和�
 const drawn = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getClientRects().length > 0 && getComputedStyle(n.parentElement ?? n.getRootNode().host).visibility !== 'hidden'; };      // 这一段字排出来了没有
 
 // 送进网页里跑的函数，整段会变成字符串，用不了外面的变量：用得到的写进它里面
-const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole}, outer = ${outer}, around = ${around}, nodesOf = ${nodesOf}, drawn = ${drawn}, SUM = ${SUM}, PRICE = ${PRICE}, DEAL = ${DEAL}, TOTAL = ${TOTAL}, FIRST = ${FIRST}, TICKS = [${TICKS}], steady = ${steady}, costs = ${costs}, CONTROL = '${CONTROL}';`)})`);
+const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole}, outer = ${outer}, around = ${around}, nodesOf = ${nodesOf}, drawn = ${drawn}, SUM = ${SUM}, PRICE = ${PRICE}, DEAL = ${DEAL}, TOTAL = ${TOTAL}, FIRST = ${FIRST}, PAYEE = ${PAYEE}, OWED = ${OWED}, TICKS = [${TICKS}], steady = ${steady}, costs = ${costs}, CONTROL = '${CONTROL}';`)})`);
 
 // 在网页里跑：一个东西是什么
 const describe = sent(function (el) {
@@ -278,12 +281,12 @@ const heads = sent(function () {
   return [...nodesOf(document)].filter((e) => e.nodeType === 1 && e.matches('h1,h2,[role=heading][aria-level="1"],[role=heading][aria-level="2"]') && e.getClientRects().length).map((e) => whole((e.innerText ?? '').replace(/\s+/g, ' ').trim(), 200)).filter(Boolean);
 });
 
-// 在网页里跑（看不见的字已经拿掉的时候）：这一页上写着钱数的、说不退不改、会扣款、自动续费的句子，说总数、扣款、不退的在前。只在这里认，关卡照抄。
+// 在网页里跑（看不见的字已经拿掉的时候）：这一页上写着钱数的、说不退不改、会扣款、自动续费的句子，和说付给谁的（页脚里的不算；离按钮最近的五句，一页货架每件都写着卖家）。说总数、扣款、不退的在前，付给谁的其次。只在这里认，关卡照抄。
 // 倒计时、时钟换成「…」。按钮上的不算：按的那个东西自己变没变另外比
 const terms = sent(function () {
   const clean = (s) => s.replace(/\s+/g, ' ').trim();
   const row = (e) => { while (e !== document.body && /^(inline|contents)/.test(getComputedStyle(e).display)) e = outer(e); return around(e, 'tr,[role=row]') ?? e; };
-  const lines = [], keys = []; let last = null;                      // keys：按钮排在第几行
+  const lines = [], keys = [], foot = new Set(); let last = null;    // keys：按钮排在第几行；foot：页脚里的是哪几行
   for (const n of nodesOf(document.body)) {
     if (n.nodeType === 1 && n.matches('button,[role=button],input[type=submit],input[type=image]') && n.getClientRects().length) keys.push(lines.length - 0.5);
     if (n.nodeType !== 3) continue;
@@ -292,16 +295,18 @@ const terms = sent(function () {
     const at = row(outer(n)), cell = around(outer(n), 'td,th,[role=cell]');
     if (at !== last?.at) lines.push(''); else if (cell !== last.cell) lines[lines.length - 1] += ' ';
     lines[lines.length - 1] += n.data; last = { at, cell };
+    if (around(at, 'footer,[role=contentinfo],[class*=footer i],[id*=footer i]')) foot.add(lines.length - 1);
   }
   const far = (k) => Math.min(...keys.map((x) => Math.abs(k - x))), all = new Map();      // 那一句 → 离最近的按钮几行
   // 一大段话只留说钱的那一处前后
-  const cut = (s) => { const k = s.search(SUM) < 0 ? s.search(FIRST) : s.search(SUM); return s.length <= 200 ? s : s.slice(Math.max(0, k - 120), Math.max(0, k - 120) + 200); };
+  const cut = (s) => { const k = [SUM, FIRST, PAYEE].map((x) => s.search(x)).find((x) => x >= 0); return s.length <= 200 ? s : s.slice(Math.max(0, k - 120), Math.max(0, k - 120) + 200); };
   lines.forEach((l, k) => {
-    const s = clean(l), both = k ? `${clean(lines[k - 1]).slice(-40)} ${s}` : s;      // 这一行只有钱数、只有一个数：是上一行说的那一样的
-    const said = ((s.match(SUM) ? s.replace(SUM, '').replace(/[^\p{L}]/gu, '').length < 2 : /^\d[\d,.]*$/.test(s) && both.match(PRICE)) ? both : s).split(/(?<=[。！!？?；;])|(?<=\.)\s+(?!\d)/).map((x) => steady(clean(x))).filter(costs);
+    const s = clean(l), over = k ? clean(lines[k - 1]).slice(-40) : '', both = `${over} ${s}`.trim();      // 这一行只有钱数、只有一个数：是上一行说的那一样的；上一行只写着「收款方」的，这一行是名字
+    const said = ((s.match(SUM) ? s.replace(SUM, '').replace(/[^\p{L}]/gu, '').length < 2 : (/^\d[\d,.]*$/.test(s) && both.match(PRICE)) || (OWED.test(over) && s.length <= 60)) ? both : s).split(/(?<=[。！!？?；;])|(?<=\.)\s+(?!\d)/).map((x) => steady(clean(x))).filter((x) => costs(x) || (!foot.has(k) && PAYEE.test(x)));
     for (const x of said) { const y = whole(cut(x)); all.set(y, Math.min(all.get(y) ?? Infinity, far(k))); }
   });
-  return [...all].sort(([a, x], [b, y]) => FIRST.test(b) - FIRST.test(a) || (x === y ? 0 : x - y)).map(([s]) => s);
+  const only = (s) => !costs(s), near = [...all].sort(([, x], [, y]) => (x === y ? 0 : x - y)), extra = new Set(near.filter(([s]) => only(s)).slice(5).map(([s]) => s)), rank = (s) => (FIRST.test(s) ? 2 : PAYEE.test(s) ? 1 : 0);
+  return near.map(([s]) => s).filter((s) => !extra.has(s)).sort((a, b) => rank(b) - rank(a));
 });
 
 const LONG = 40, SIDE = { navigation: '导航', complementary: '侧栏', banner: '页眉', contentinfo: '页脚' };
@@ -536,6 +541,12 @@ const unread = sent(function () {
   return { says: out, down: boxes.slice(1).filter((e) => e.scrollTop + e.clientHeight < e.scrollHeight - 2).length, shut };
 });
 
+// 这一眼里说钱的句子，连里面有格子、按钮的 iframe（嵌进来的付款框）写着的
+async function sums({ lines, money }, { step }) {
+  const inner = new Map(lines.map((l) => /^\s*- '?(\w+).*\[ref=((f\d+)\w+)\]/.exec(l)).filter((m) => m && (m[1] === 'button' || INPUT.includes(m[1]))).map(([, , ref, frame]) => [frame, ref]));
+  return [...new Set([...money, ...(await step(Promise.all([...inner.values()].map((r) => each(r, terms).then((x) => clean(x ?? [])).catch(soft([])))))).flat()])];
+}
+
 // 看一眼：要等的都等到了，没作废，才一口气改 state。shot：刚取的那一份，不再取
 async function look(now, shot) {
   const { step } = now, t = tab, p = pageOf(t);
@@ -554,8 +565,7 @@ async function look(now, shot) {
   const forms = new Map(), of = (f) => `${/^f\d+/.exec(f.ref)?.[0] ?? ''}|${f.d.box}`;
   for (const f of own) if (f.d?.pressed && !forms.has(of(f))) forms.set(of(f), each(f.ref, nearby).then((x) => clean(x ?? [])).catch(soft([])));
   for (const [k, said] of forms) forms.set(k, await step(said));
-  const inner = new Map(own.filter((f) => f.ref.startsWith('f') && (f.role === 'button' || INPUT.includes(f.role))).map((f) => [/^f\d+/.exec(f.ref)[0], f.ref]));      // 里面有格子、按钮的 iframe（嵌进来的付款框）：它写着的钱也算
-  const money = [...new Set([...shot.money, ...(await step(Promise.all([...inner.values()].map((r) => each(r, terms).then((x) => clean(x ?? [])).catch(soft([])))))).flat()])];
+  const money = await sums(shot, now);
   const face = await step(front());
   Object.assign(state, { url: shot.url, host: new URL(shot.url).hostname, tab: t.id, title: shot.title, page: nameOf(shot), heads: shot.big, front: face, terms: money.slice(0, 40), look: (state.look ?? 0) + 1, at: Date.now() });
   for (const f of own) if (f.d && real(f.d)) guarded.add(`${f.d.doc}|${f.ref}`);
@@ -599,7 +609,7 @@ async function look(now, shot) {
   saw(t.id, state.text.split('\n'), locks().length, cells.map((i) => mine(keyOf(i))?.value).filter(Boolean));
   const fresh = [...new Set(Object.values(state.items).filter((i) => i.to && !i.unseen).map((i) => i.to))].filter((u) => !links.has(u));
   if (fresh.length) { add('links.jsonl', { page: state.url, links: fresh }); fresh.forEach((u) => links.add(u)); }
-  view = { ...shot, money, frames: inner.size, items: state.items, shown, ...arrange(found, shown) };
+  view = { ...shot, money, items: state.items, shown, ...arrange(found, shown) };
   views.unshift(view); views.length = Math.min(views.length, 5);
   save();
   return show();
@@ -916,8 +926,9 @@ function paying({ saw: was, pay: { line, amount, payee } }, x, words, list) {
 // 前面那一步是关卡看过以后才做的，别的价钱也算
 const DUE = /[应應实實待需][付付缴繳]|[合总總共][计計]|总[价價额額]|[总總]金[额額]|扣[款费費除取]|代扣|自动[续扣]|续[费費]|(?:立即|马上|直接)(?:支付|付款|付钱|扣)|\b(?:total|(?:amount|balance) due|(?:will|'ll) be (?:charged|billed|debited)|auto-?renew|renews?)\b/i;
 async function priced(g, x, shot, now) {
+  const money = shot === view ? view.money : await sums(shot, now);
   const stepped = rows('used.jsonl').some((u) => u.pass !== g.pass && u.t > g.t_ms), blocked = stops(g, x);
-  const come = shot.money.filter((s) => !g.saw.terms.includes(s) && !x.money.includes(s) && !blocked.has(dig(s)) && (DUE.test(s) || (stepped && (s.match(SUM) || s.match(PRICE)))));
+  const come = money.filter((s) => !g.saw.terms.includes(s) && !x.money.includes(s) && !blocked.has(dig(s)) && (DUE.test(s) || (stepped && (s.match(SUM) || s.match(PRICE)))));
   if (!come.length) return;
   for (const s of come) blocked.add(dig(s));
   await look(now, shot);
@@ -1020,8 +1031,7 @@ async function hit(tool, args, now) {
   if (i.options && !/^(Enter|Escape|Tab)$/.test(key)) throw new Error(`没做：这是下拉框，点开了也看不见里面的。用 fill 写要选的那一项，有这些：${listed(i.options)}`);      // 点、按方向键，弹出来的是系统的菜单：快照里没有，还留在他屏幕上
   const name = brief((key && i.label) || i.text || i.label || i.role), did = key ? `在「${name}」里按了 ${key}` : `点了「${name}」`, last = view, asked = g.decision === 'ask' || g.leaves || g.pay;
   if (asked) await unchanged(g, x, now);
-  else if (last.frames) await look(now);                             // 嵌进来的付款框里写着的钱，只有整个看一眼才读得到
-  const before = asked || last.frames ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
+  const before = asked ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
   if (drifted(g, x, '这一页的名字', g.saw.page, hide(page))) await refuse(turned('这一页的名字', g.saw.page, page), now, before);
   await priced(g, x, before, now);
   const tabs = await step(browser.tabs.list());

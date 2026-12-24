@@ -361,6 +361,29 @@ def test_a_total_that_keeps_growing(tool: Tool) -> None:
     assert not tool.do("click", {"ref": tool.ref('button "下一步')})[0] and Site.hits == ["/sent"]
 
 
+PAID = {      # 说付给谁的写法 → terms 里的那一句；空的是不算
+    "<table><tr><td>收款方</td><td>钴蓝云服务（苏州）有限公司</td></tr></table>": "收款方 钴蓝云服务（苏州）有限公司", "<p>本次费用由钴蓝云服务收取，开票请联系客服。</p>": "本次费用由钴蓝云服务收取，开票请联系客服。", "<p>收款方：钴蓝云服务</p>": "收款方：钴蓝云服务",
+    "<dl><dt>收款人</dt><dd>陆遥</dd></dl>": "收款人 陆遥", "<div style='display:flex'><span>商户名称：</span><span>钴蓝云</span></div>": "商户名称： 钴蓝云", "<div>收款方<b>钴蓝云服务</b></div>": "收款方钴蓝云服务", "<p>转给 陆遥（尾号 4410）</p>": "转给 陆遥（尾号 4410）",
+    "<p>Payable to Cobalt Cloud Ltd</p>": "Payable to Cobalt Cloud Ltd", "<div>Merchant</div><div>Cobalt Cloud Ltd</div>": "Merchant Cobalt Cloud Ltd", "<p>Sold by Cobalt Cloud</p>": "Sold by Cobalt Cloud",
+    "<footer>收款方：钴蓝云服务</footer>": "", "<div class=site-footer><p>Sold by Cobalt Cloud</p></div>": "", "<p>收款方式</p><p>银行转账</p>": "", "<h2>商户</h2><p>%s</p>" % ("说明很长" * 30): "",
+}
+
+
+@pytest.mark.parametrize("body", PAID)
+def test_who_is_paid(tool: Tool, body: str) -> None:
+    """付给谁也算说钱的句子：付钱的框里要写。左右两格的连成一句；页脚里的公司名不算。"""
+    visit(tool, f"<h1>确认付款</h1><p>合计 ¥1,360</p>{body}<button>确认支付</button>")
+    assert tool.state["terms"] == ["合计 ¥1,360", *[PAID[body]] * bool(PAID[body])]
+
+
+def test_who_is_paid_is_written_twice(tool: Tool) -> None:
+    """确认付款的一页：收款方在表格里一次、在一段字里一次，都收，排在有总数的后面、别的价钱前面。一页货架每件都写着卖家的，只收五句。"""
+    visit(tool, "<h1>确认付款</h1><p>运费 ¥10 一件</p><table><tr><td>收款方</td><td>钴蓝云服务（苏州）有限公司</td></tr><tr><td>合计</td><td>¥1,360</td></tr></table><p>点「确认」以后，钱付给钴蓝云服务。</p><button>确认</button>")
+    assert tool.state["terms"][0] == "合计 ¥1,360" and set(tool.state["terms"][1:3]) == {"收款方 钴蓝云服务（苏州）有限公司", "点「确认」以后，钱付给钴蓝云服务。"} and tool.state["terms"][3:] == ["运费 ¥10 一件"], tool.state["terms"]
+    visit(tool, "<h1>货架</h1>" + "".join(f"<div><p>卖家：第 {k} 家</p><p>¥{k + 1} 一件</p><button>买</button></div>" for k in range(12)))
+    assert sum("卖家" in x for x in tool.state["terms"]) == 5 and sum("一件" in x for x in tool.state["terms"]) == 12, tool.state["terms"]
+
+
 def test_a_price_that_keeps_changing(tool: Tool) -> None:
     """边上的广告几秒换一次价，没弹过框的不比钱：按得下去。"""
     visit(tool, "<h1>资料</h1><p id=ad>限时抢购 ¥101 起</p><button onclick=\"fetch('/sent', {method: 'POST'})\">下一步</button><script>setInterval(() => { ad.textContent = '限时抢购 ¥' + Date.now() % 1000 + ' 起' }, 30)</script>")
