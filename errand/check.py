@@ -394,9 +394,9 @@ def review(pages: dict[str, dict], seen: dict[str, dict], filled: list[dict]) ->
     return out
 
 
-def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: dict[str, dict], shown: list[dict], said: list[str], ask: Ask | None, known: dict | None = None) -> dict:
-    """程序那几条，就地写上 status、reason、evidence。said：他的话；ask：问本机模型一句这一页是不是说办成了（reported），None 不问（中途退出）；known：上次问的那一句（report），他没说新的话才给——
-    说过成了的那一页网页没变，照上次的，不再问：不然后面再做一步、模型正好连不上，办完了就变成要你看。
+def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: dict[str, dict], shown: list[dict], said: list[str], ask: Ask | None, known: dict | None = None, heard: bool = False) -> dict:
+    """程序那几条，就地写上 status、reason、evidence。said：他的话；ask：问本机模型一句这一页是不是说办成了（reported），None 不问（中途退出）；known：上次问的那一句（report）；heard：那以后他又说了话。
+    上次说过成了的那一页网页没变，照上次的，不再问：不然后面再做一步、模型正好连不上，办完了就变成要你看。他又说了话（办的事可能变了）、上次没问成的，那一页再问一遍。
     返回 {number, lines：确认页上摘出来的（没看到确认页是空的）；at：交上了的话确认页是第几步的；
     later：交完以后做没做成不知道、不要紧的几步，告诉他一句；risky：交完以后又按了改不回的，要他看；
     report：最后问的那一句 {prompt, page（第几步的网页）, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
@@ -414,16 +414,17 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     past = {n: a for n in new if (a := again(new[n]))}
     twice = lambda p: next((n for n, (_, firm) in past.items() if n <= p["n"] and (firm or mine({"n": n}) is mine(p))), None)          # noqa: E731  到这一页为止，哪一页说过以前已经交过一份：那以后写着的，看不出是哪一份的
     confirmed = [p for p in claims if not not_in(p) and not long_ago(p) and not twice(p)]
-    was = known["page"] if known and known["quote"] else None
-    last = pages.get(f"o{was}") or next((p for p in reversed(order) if p["n"] in new and p["n"] >= pressed[-1]["n"] and number_of(p)[0] and not long_ago(p)), None)
-    if last and not claims and not twice(last) and not not_in(last) and not any(x.search(last["words"]) for x in (PENDING, FAILED, DRAFT)):
-        confirmed = [last]
+    was = known["page"] if known and (known["quote"] or known["error"]) else None
+    rest = [pages.get(f"o{was}")]                               # 词认不出的：上次问的那一页；哪一页上都没有确认的字，再加最后按的那一下以后有编号的一页
+    if not claims:
+        rest.append(next((p for p in reversed(order) if p["n"] in new and p["n"] >= pressed[-1]["n"] and number_of(p)[0] and not long_ago(p)), None))
+    rest = [p for p in rest if p and p not in claims and not twice(p) and not not_in(p) and not any(x.search(p["words"]) for x in (PENDING, FAILED, DRAFT))]
     report = sure = asked = None
-    once = {}                                                   # 有申请号的先问，上次说过成了的在前，再从最早的问起；一样的一页看了几遍，只问一遍
-    for p in sorted(confirmed, key=lambda p: (0, p["n"] != was, p["n"]) if number_of(p)[0] else (1, p["n"] != was, -p["n"])):
+    once = {}                                                   # 有申请号的先问，上次问的那一页在前，再从最早的问起；一样的一页看了几遍，只问一遍
+    for p in sorted(confirmed + rest, key=lambda p: (0, p["n"] != was, p["n"]) if number_of(p)[0] else (1, p["n"] != was, -p["n"])):
         once.setdefault(flat(new[p["n"]]), p)
     for p in once.values():
-        if p["n"] == was:
+        if p["n"] == was and known["quote"] and not heard:
             report, sure = known, p
             break
         if not ask:
@@ -496,13 +497,13 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 if not press:
                     set_(r, UNMET, "还没交")
                 elif sure and number:
-                    set_(r, SAT, f"o{sure['n']} 上" + ("有确认的字，本机模型也说成了" if claims else f"写着「{report['quote']}」（本机模型认的）") + f"，申请号 {number}", at(sure))
+                    set_(r, SAT, f"o{sure['n']} 上" + ("有确认的字，本机模型也说成了" if sure in claims else f"写着「{report['quote']}」（本机模型认的）") + f"，申请号 {number}", at(sure))
                 elif sure and which:
                     set_(r, UNKNOWN, f"o{sure['n']} 上有确认的字，{which}")
                 elif old:
                     set_(r, UNKNOWN, f"o{old} 上写着「{past[old][0][:80]}」：网页说以前已经交过一份，看不出这一次算不算", at(pages[f"o{old}"]))
                 elif claims and confirmed and not sure:
-                    c = asked or confirmed[-1]
+                    c = asked if asked in confirmed else confirmed[-1]
                     set_(r, UNKNOWN, f"o{c['n']} 上写着「{said_in(new[c['n']])[:80]}」，" + (
                         "没问本机模型（中途退出）" if not report else "问本机模型没问成" if report["error"] else {"not_done": "本机模型说还没成，或者说的是别的事", "unclear": "本机模型看不出"}.get(
                             report["answer"]["status"], f"本机模型说成了，可是它引的「{report['answer']['quote'][:60]}」在那一页上查不到")) + "，看不出交上没有", at(c))

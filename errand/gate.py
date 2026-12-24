@@ -787,7 +787,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     shown = check.review(pages, st.get("seen", {}), st.get("filled", []))
     reqs = check.requirements(needs or {"submit": None, "needs": []}, bool(st.get("seen")), bool(shown))
     old = last.get("v") or {}
-    got = check.program(reqs, ss, pages, st.get("seen", {}), shown, [r["text"] for r in said], model()[0] if ask else None, old["report"] if old and old["upto"]["said"] == len(said) else None)
+    got = check.program(reqs, ss, pages, st.get("seen", {}), shown, [r["text"] for r in said], model()[0] if ask else None, old.get("report"), bool(old) and old["upto"]["said"] != len(said))
     theirs, judge = [r for r in reqs if r["by"] == "model"], None
     why = [needs["error"]] if needs.get("error") else ["还没从你的话里拆出要求（中途退出）"] if not needs else ["你后来说的话还没拆成要求（中途退出）"] if needs["said"] != len(said) else []
     if theirs and any(r["status"] == check.UNMET for r in reqs if r["by"] == "program"):

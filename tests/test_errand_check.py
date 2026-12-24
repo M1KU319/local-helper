@@ -574,7 +574,37 @@ def test_a_page_the_model_confirmed_is_not_asked_about_again(run: Run, end: str,
     if end == "Stop":
         run.hook("UserPromptSubmit", prompt="再看看别的场次", submitted_prompt="再看看别的场次", prompt_id="s########1")
         run.hook("Stop")
-        assert sum(REPORT in p for p in Model.prompts) == 2
+        assert sum(REPORT in p for p in Model.prompts) == 2 and confirm()["status"] == "satisfied" and got("errand.verdict")[-1]["payload"]["report"]["page"] == 5
+
+
+def test_a_later_page_does_not_wipe_out_what_only_the_model_recognised(run: Run) -> None:
+    """只有模型认得出的那一页说成了以后，后面一页上有程序认得的字（交上的是反馈）：还是办完了，申请号还是那一个。"""
+    Model.answer = answers(GOOD, GOOD)
+    opened(run)
+    form(run)
+    submit(run, "挂号成功\n编号 GH-20271")
+    run.hook("Stop")
+    pressed(run, "打印回执", "页", "反馈提交成功\n编号 FK-88120")
+    say = run.hook("Stop")["systemMessage"]
+    r = next(r for r in got("errand.verdict")[-1]["payload"]["requirements"] if r["text"] == "交完看到确认页和申请号")
+    assert say.startswith("办完了。申请号 GH-20271。") and r["reason"] == "o5 上写着「挂号成功」（本机模型认的），申请号 GH-20271"
+    assert sum(REPORT in p for p in Model.prompts) == 1
+
+
+@pytest.mark.parametrize("words", ["提交成功\n申请号：VN20270301A", "挂号成功\n编号 GH-20271"], ids=["词认得出", "只有模型认得出"])
+def test_a_page_the_model_could_not_be_asked_about_is_asked_later(run: Run, words: str) -> None:
+    """确认页那一句没问成（模型连不上），后面又按了别的：模型回来了再问的还是那一页。"""
+    Model.answer = answers(GOOD, GOOD)
+    opened(run)
+    form(run)
+    submit(run, words)
+    Model.down = True
+    run.hook("Stop")
+    Model.down = False
+    pressed(run, "打印回执", "页", "打印预览\n共 1 页")
+    say = run.hook("Stop")["systemMessage"]
+    v = got("errand.verdict")[-1]["payload"]
+    assert say.startswith("办完了。") and v["report"]["page"] == 5 and v["report"]["quote"] == words.splitlines()[0]
 
 
 RISKY = [
