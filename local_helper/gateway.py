@@ -458,14 +458,20 @@ def _segment_line(s: dict, now: datetime, snippet: str | None = None) -> str:
 def _summary_line(s: dict, now: datetime) -> str:
     if s["level"] == "hour":
         end = s["t_end"].astimezone(now.tzinfo)
+_CLOCK = re.compile("([01]?[0-9]|2[0-4]):([0-5][0-9])")
+
+
         away = int(s["t_start"].astimezone(now.tzinfo).utcoffset().total_seconds() // 60) - s["tz_offset_min"]
 
-        def at(clock: str) -> str:
-            """时间块里的钟点是写总结的那台 Mac 的：他在别的时区时换过来。"""
-            h, m = clock.split(":")
-            n = int(h) * 60 + int(m) + away
-            return f"{n // 60 % 24:02}:{n % 60:02}" if away else clock
-        rest = "；".join(f"{at(b['start'])}–{at(b['end'])} {b['title']}" for b in s["blocks"] or [])
+        def block(b: dict) -> str:
+            """时间块里的钟点是写总结的那台 Mac 的：他在别的时区时换过来。钟点是模型随手写的，认不出的（「约 14:00」）没法换，这一块不写钟点。"""
+            if not away:
+                return f"{b['start']}–{b['end']} {b['title']}"
+            clocks = [_CLOCK.fullmatch(b[k]) for k in ("start", "end")]
+            if not all(clocks):
+                return b["title"]
+            return "–".join(f"{n // 60 % 24:02}:{n % 60:02}" for n in (int(m[1]) * 60 + int(m[2]) + away for m in clocks)) + f" {b['title']}"
+        rest = "；".join(block(b) for b in s["blocks"] or [])
         return f"{_hm(s['t_start'], now)}–{end:%H:%M} 这一小时的总结：{s['summary']}" + (f"；时间块：{rest}" if rest else "")
     out = f"{_date(s['day'], now)} 这一天的总结：{s['summary']}"
     if s["done"]:
@@ -644,7 +650,7 @@ def _calendar_line(e: dict, now: datetime) -> str:
         at = f"{_date(a.date(), now)}" + (f" 到 {_date(last, now)}" if last > a.date() else "") + " 全天"
     else:
         at = _hm(a, now) + (f" 到 {_hm(b, now)}" if b and b - a >= timedelta(days=1) else f"–{b:%H:%M}" if b else "")
-    return f"{at} 日历{'（取消了）' if d.get('status') == 'canceled' else ''}｜" + "｜".join(x for x in (e["title"], d.get("place"), d.get("note")) if x)
+    return f"{at} 日历{'（取消了）' if d.get('status') == 'canceled' else ''}｜" + "｜".join(str(x) for x in (e["title"], d.get("place"), d.get("note")) if x)
 
 
 def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dict, now: datetime,

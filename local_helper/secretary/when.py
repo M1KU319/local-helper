@@ -105,6 +105,8 @@ SINCE = re.compile("[以之]后|以来|起|开始|到现在|至今")
 UNTIL = re.compile("[以之]?前")
 OF = re.compile("的(?!时候|时|话|那)")                                             # 「三点的会」「5 号的机票」
 HALF = re.compile("这?个?时候|这时|假期?|长假|期间|前后|左右|附近")                   # 「去年这个时候」「国庆假期」：只认出前半截
+BEFORE = re.compile(r"(?:\d\s*年|\d\s*月|\d\s*[-/.]|公元)\s*$")                       # 「9999 年 12 月 31 日」「13 月 5 号」：前面那截不成日子，只认出后面的
+AFTER = re.compile(r"[-/.]\d|\s*\d+\s*(?:点|:\d)|\s*[\d一二两三四五六七八九十]+\s*[号日](?!\s*[楼线院馆店门机桌车房])")        # 「昨天 25 点」「2026-12-32」：后面那截不成
 VAGUE = re.compile(r"前[一二两三几\d]+[天周]$")                                    # 「前两天」：JioNLP 给的是别的几天
 EVERY = re.compile("每[次周天个逢]|一般|通常|平时")
 NUMBERED = re.compile(r"\d{1,2}[号日]|(?:\d{1,2}|[一二两三四五六七八九十]{1,3})(?:点.{0,3}|:\d\d)")     # 光是「2 号」「三点」「8 点半」
@@ -134,7 +136,7 @@ def asked_span(question: str, now: datetime, past: bool) -> tuple[datetime, date
         return None
     said, (start, end) = found[0]["text"], found[0]["detail"]["time"]
     rest = q[found[0]["offset"][1]:]
-    if UNTIL.match(rest) or OF.match(rest) or HALF.match(rest) or VAGUE.search(said) or EVERY.search(q):
+    if UNTIL.match(rest) or OF.match(rest) or HALF.match(rest) or VAGUE.search(said) or EVERY.search(q) or BEFORE.search(q[:found[0]["offset"][0]]) or AFTER.match(rest):
         return None
     if NUMBERED.fullmatch(said) and not ASKS.match(rest) and not SINCE.match(rest) or THIS_WEEK.match(said) and MEETS.match(rest):
         return None

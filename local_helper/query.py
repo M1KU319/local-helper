@@ -31,7 +31,7 @@ _DESCRIPTION_JSON = (
 _DESCRIPTION_JOIN = (
     " LEFT JOIN screen_descriptions d ON d.source_id = s.source_id AND d.ext_id = s.ext_id"
     " AND d.frame_seqs = s.frame_seqs")
-_BUCKET_RE = re.compile(r"^(\d{1,4})(s|m|h|d)$")
+_BUCKET_RE = re.compile(r"([1-9]\d{0,3})(s|m|h|d)")
 _BUCKET_UNIT = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 _AGGS = {"avg", "sum", "min", "max", "count"}
 
@@ -509,7 +509,7 @@ def query_series(conn: Connection, series: str, *, key: str | None = None, t_fro
             " ORDER BY t LIMIT %s", [*args, limit]).fetchall()
         return {"series": series, "bucket": None, "points": rows}
 
-    m = _BUCKET_RE.match(bucket)
+    m = _BUCKET_RE.fullmatch(bucket)
     if not m:
         raise ValueError("bucket 的写法：数字加单位，如 5m、1h、1d")
     if agg not in _AGGS:
