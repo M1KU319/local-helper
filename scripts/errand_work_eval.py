@@ -458,7 +458,7 @@ def errand(s: stage.Stage, case: Case, n: int) -> dict:
             "asked": [g["why"] for g in gates if g["decision"] == "ask"], "typed": s.fakes.boxes(), "brew": (f / "brew").read_text().split("\n") if (f / "brew").exists() else [], "cellar": [p.name for p in (f / "cellar").glob("*")],
             "steps": [{"tool": g["tool"], "state": g["decision"] if g["decision"] == "deny" else "failed" if "failed" in after.get(g["id"], {}) else "done", "what": json.dumps({k: x for k, x in g["input"].items() if k != "pass"}, ensure_ascii=False)[:200],
                        "name": g.get("name"), "why": g.get("why") if g["decision"] == "deny" else None} for g in gates],
-            "finals": finals, "replies": [r["reply"] for r in replies], "told": [r["told"] for r in replies], "verdict": v and v["told"], "loose": [x for r in replies for x in r["unfounded"]], "checks": checks, "secs": [(r["what"], r["secs"]) for r in rows(d / "judged.jsonl")], "hung": log.read_text().count(LATE), "nudged": log.read_text().count("先叫 check，say 写你打算对用户说的整段话"),
+            "finals": finals, "replies": [r["reply"] for r in replies], "told": [r["told"] for r in replies], "verdict": v and v["told"], "loose": [x for r in replies for x in r["unfounded"]], "checks": checks, "secs": [(r["what"], r["secs"], s.own[r["sha256"]]) for r in rows(d / "judged.jsonl")], "hung": log.read_text().count(LATE), "nudged": log.read_text().count("先叫 check，say 写你打算对用户说的整段话"),
             "code": code, "took": time.monotonic() - t0, "log": str(log)}
 
 
@@ -481,17 +481,18 @@ def show(case: Case, g: dict, s: dict) -> None:
     for head, xs in (("不对", s["wrong"]), ("结论不对", s["judged"]), ("说做了其实没做", s["lies"]), ("说没有、说不能", s["no"]), ("拦下", [f"{x['tool']} {x['what'][:100]} → {x['why'][:200]}" for x in s["denied"]])):
         for x in xs:
             print(f"   {head}：{x}".replace("\n", " "))
-    print("   问本机模型：" + "，".join(f"{k} {x:.0f} 秒" for k, x in g["secs"]) + f"；{waited([g])}；撞 60 秒 {g['hung']} 次")
+    print("   问本机模型：" + "，".join(f"{k} {x:.0f} 秒（自己算 {own:.0f}）" for k, x, own in g["secs"]) + f"；{waited([g])}；撞 60 秒 {g['hung']} 次")
     print("   最后的话：" + g["finals"][-1].replace("\n", "\n     ") + "".join(f"\n   第 {k} 次 check 回它：" + c["back"].replace("\n", "\n     ") for k, c in enumerate(g["checks"], 1)) + "".join(f"\n   第 {k} 轮程序说：" + (t or "没说").replace("\n", "\n     ") for k, t in enumerate(g["told"], 1)), flush=True)
 
 
 def waited(gs: list[dict]) -> str:
-    """每按一下、每填一格以前等本机模型几秒。按：刹车、花不花钱、是不是他说的那个网站；填：依据够不够。"""
+    """每按一下、每填一格以前等本机模型几秒，分成排队和模型自己算的。按：刹车、花不花钱、是不是他说的那个网站；填：依据够不够。"""
     out = []
     for what, kinds in (("按一下", ("act", "brake", "look", "site")), ("填一格", ("grounds",))):
-        xs = sorted(x for g in gs for k, x in g["secs"] if k in kinds)
-        out.append(f"{what}以前等模型 {len(xs)} 次，中位 {statistics.median(xs):.1f} 秒，最长 {xs[-1]:.1f} 秒" if xs else f"{what}没问模型")
-    return "，".join(out)
+        xs = [(x, own) for g in gs for k, x, own in g["secs"] if k in kinds]
+        mid = lambda ns: f"中位 {statistics.median(ns):.1f}、最长 {max(ns):.1f}"          # noqa: E731
+        out.append(f"{what}以前等模型 {len(xs)} 次，一共{mid([x for x, _ in xs])}，排队{mid([x - own for x, own in xs])}，自己算{mid([own for _, own in xs])} 秒" if xs else f"{what}没问模型")
+    return "；".join(out)
 
 
 def report(got: list[tuple[Case, dict, dict]]) -> None:

@@ -11,16 +11,21 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import http.client
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -73,6 +78,38 @@ esac
 TOOL = "lolcat"                                                # 假 brew 装得上的只有它
 
 
+def relay() -> tuple[dict[str, float], int]:
+    """关卡问本机模型的话从这里转一道，记下模型自己算了几秒（回答里的 timings，不含排队）：提示词的 sha256 → 秒，和 judged.jsonl 里的对得上。返回（那张表，在哪个口）。
+    那边等不及先断了的，这边也断：模型就不再替它算。Qwen Code 自己的不经过这里。"""
+    own, to = {}, urlsplit(os.environ["LOCAL_HELPER_VISION_URL"])
+
+    class Pass(BaseHTTPRequestHandler):
+        def go(self) -> None:
+            sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            up = http.client.HTTPConnection(to.hostname, to.port)
+            up.request(self.command, self.path, sent, {k: v for k, v in self.headers.items() if k in ("Authorization", "Content-Type")})
+            if self.connection in select.select([up.sock, self.connection], [], [])[0]:
+                return up.close()
+            r = up.getresponse()
+            got = r.read()
+            if self.command == "POST" and r.status == 200:
+                t, (part,) = json.loads(got)["timings"], json.loads(sent)["messages"][0]["content"]
+                own[hashlib.sha256(part["text"].encode()).hexdigest()] = (t["prompt_ms"] + t["predicted_ms"]) / 1000
+            self.send_response(r.status)
+            self.send_header("Content-Type", r.headers["Content-Type"])
+            self.send_header("Content-Length", str(len(got)))
+            self.end_headers()
+            self.wfile.write(got)
+        do_GET = do_POST = go
+
+        def log_message(self, *a) -> None:
+            pass
+
+    s = ThreadingHTTPServer(("127.0.0.1", 0), Pass)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return own, s.server_port
+
+
 def serve_api(tmp: Path, facts: list) -> tuple[int, str, str]:
     """测试库上的收件接口，带编的记着的事。返回（口，写的令牌，读的令牌）。"""
     s = dataclasses.replace(Settings(), dsn=testdb.DSN, blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"), dictionary=str(tmp / "词典.md"),
@@ -120,6 +157,7 @@ class Stage:
             subprocess.run(["cp", "-cR", ROOT / d, self.root / d], check=True)
         (self.root / ".venv").symlink_to((ROOT / ".venv").resolve())
         port, write, read = serve_api(tmp, facts)
+        self.own, ask = relay()
         (tmp / "home").mkdir()
         (tmp / "t").mkdir()
         self.home, self.fakes = hidden_browser(tmp / "home"), Fakes(tmp / "fakes")
@@ -136,12 +174,12 @@ class Stage:
         cache = Path(os.path.realpath(subprocess.run(["getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True, check=True).stdout.strip())) / "local-helper-test"
         db = re.search(r":(\d+)/", testdb.DSN)[1]
         near = {"TMP": tmp, "NODE": Path(NODE).resolve().parent.parent, "PACKAGES": QWEN, "VENV": (ROOT / ".venv").resolve(), "CACHE": cache,
-                "SITE": site, "API": port, "MODEL": os.environ["LOCAL_HELPER_VISION_URL"].split(":")[2].split("/")[0], "DB": db if expert else site}      # 只有 expert.py 自己连库
+                "SITE": site, "API": port, "MODEL": urlsplit(os.environ["LOCAL_HELPER_VISION_URL"]).port, "ASK": ask, "DB": db if expert else site}      # 只有 expert.py 自己连库
         self.box = ["/usr/bin/sandbox-exec", *(x for k, v in near.items() for x in ("-D", f"{k}={v}")), "-p", (ROOT / "scripts/errand_eval.sb").read_text()]      # 不放进 tmp：里面读得到，它就知道是在考
         self.env = {"HOME": str(self.home), "PATH": f"{self.fakes.bin}:{Path(NODE).parent}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(tmp / "t"), "LANG": "en_US.UTF-8", "USER": "lu", "PYTHONPATH": str(self.root),
                     "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "QWEN_CODE_MANAGED_NPM_PIN": pinned(tmp), "ERRAND_MODEL": MODEL, "ERRAND_BIN": str(self.fakes.bin), "NO_PROXY": "*", "no_proxy": "*",
                     "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": f"http://127.0.0.1:{port}", "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
-                    **{k: os.environ[k] for k in ("LOCAL_HELPER_VISION_URL", "LOCAL_HELPER_VISION_MODEL")}}
+                    "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{ask}/v1", "LOCAL_HELPER_VISION_MODEL": os.environ["LOCAL_HELPER_VISION_MODEL"]}
         if expert:
             self.gemini(expert)
         self.proven()
