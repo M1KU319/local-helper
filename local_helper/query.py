@@ -56,8 +56,26 @@ def _but(but, start: str, end: str) -> tuple[str, list]:
     return sql, args
 
 
-def _filters(alias: str, kinds, source, t_from, t_to, but=()) -> tuple[str, list]:
+# 他对秘书说的话里，整句都在问的：以问号、吗、呢结尾（_ENDS），没有哪一小句里不带问的词（_TELLS 对不上）。「钥匙放在花盆底下，记住了吗？」有一句在说事，不算；
+# 「还在刘叔那儿呢」「放花盆底下了对吗？」也是在说事：光一个呢字、对吗好吗，不算带问的词
+_ASK = "什么|多少|几[点号个次天月年岁]|哪|谁|怎么|有没有|是不是|来着|(?<![对好行是])吗|呢[？?]|为啥|干嘛|多久|多大|多长|[Ww]hat|[Ww]here|[Ww]hen|[Ww]ho|[Ww]hy|[Ww]hich|[Hh]ow"
+_STOP = "，,。.！!；;？?\n"
+_ENDS = r"([？?]|吗|呢)[？?！!。.…~～\s]*$"
+_TELLS = rf"(^|[{_STOP}])\s*(?![^{_STOP}]*({_ASK}))[^{_STOP}\s]"
+
+
+def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_seqs=(), questions: bool = True, text: str = "body") -> tuple[str, list]:
+    """questions 是 False：他对秘书说的话里整句都在问的不要（看 text 这一列）。"""
     sql, args = _but(but, f"{alias}.t_event", f"{alias}.t_event")
+    if not_kinds:
+        sql += f" AND {alias}.kind <> ALL(%s)"
+        args.append(list(not_kinds))
+    if not_seqs:
+        sql += f" AND {alias}.record_seq <> ALL(%s)"
+        args.append(list(not_seqs))
+    if not questions:
+        sql += f" AND NOT ({alias}.kind = 'chat.message' AND {alias}.{text} ~ %s AND {alias}.{text} !~ %s)"
+        args += [_ENDS, _TELLS]
     if kinds:
         sql += f" AND {alias}.kind = ANY(%s)"
         args.append(list(kinds))
@@ -145,7 +163,8 @@ def rarity(conn: Connection, terms: dict[str, float]) -> dict[str, float]:
 
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
-           only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None, but=()) -> dict:
+           only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None, but=(),
+           not_kinds=(), not_seqs=(), questions: bool = True) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -156,9 +175,11 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
     snippet 是关键词前后的一段，大约 width * 2 个字；width 是 None：搜到的那一截全文（最多 4000 字），按意思搜到的另给最像的那一块 chunk（约 800 字）、离得多远 dist。
     only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
-    but：这几段时间（起、止，None 是不限）里的不要。
+    but：这几段时间（起、止，None 是不限）里的不要。not_kinds、not_seqs：这几种、这几条记录不要；questions 是 False：他问秘书的话不要（_filters）。
+    不要的都在取前几条以前去掉：先取再去，去掉的多了，该有的就被挤没了。
     weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
+    drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "questions": questions}
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
     tsq = cjk.build_tsquery(q, synonyms)
@@ -175,7 +196,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             h["matched"].append(via)
 
     if weights is not None:
-        f_sql, f_args = _filters("d", kinds, source, t_from, t_to, but)
+        f_sql, f_args = _filters("d", kinds, source, t_from, t_to, **drop)
         words = [(cjk.build_tsquery(forms(t)), w) for t, w in weights.items()]
         rows = conn.execute(
             "SELECT * FROM (SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
@@ -186,7 +207,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             if (r["source_id"], r["kind"], r["ext_id"]) not in hits:
                 add((r["source_id"], r["kind"], r["ext_id"]), r, rank, "keyword", r["body"])
     elif tsq and mode in ("auto", "keyword"):
-        f_sql, f_args = _filters("d", kinds, source, t_from, t_to, but)
+        f_sql, f_args = _filters("d", kinds, source, t_from, t_to, **drop)
         rows = conn.execute(
             "SELECT d.source_id, d.kind, d.ext_id, d.record_seq, d.t_event, d.title, d.body,"
             " ts_rank_cd(d.tokens, x.q) AS score"
@@ -210,7 +231,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     elif mode == "keyword" or not q.strip():
         vector = {"status": "off", "detail": "这次只按关键词找"}
     else:
-        f_sql, f_args = _filters("c", kinds, source, t_from, t_to, but)
+        f_sql, f_args = _filters("c", kinds, source, t_from, t_to, **drop, text="text")
         rows, vector = _vector_rows(conn, embedder, q, f_sql, f_args, max(limit * 5, 50))
         seen, rank = set(), 0
         for r in rows:

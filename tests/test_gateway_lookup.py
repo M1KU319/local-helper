@@ -13,7 +13,7 @@ from test_gateway import fakes, said, utc, versions
 
 from local_helper import gateway
 from local_helper.gateway import Gateway
-from local_helper.secretary import when
+from local_helper.secretary import MESSAGE, SERVER, ledger, when
 
 LONDON = ZoneInfo("Europe/London")
 
@@ -30,6 +30,13 @@ def event(i: str, a: str, b: str | None, title: str, **p) -> dict:
     """手机日历上的一条。"""
     return {"source": "iphone:calendar", "kind": "calendar.event", "ext_id": i, "t_event_ms": ms(a), **({"t_event_end_ms": ms(b)} if b else {}),
             "payload": {"title": title, **p}}
+
+
+def told(env, *texts: str, at: str = "2026-12-01T10:00:00") -> None:
+    """他对秘书说过的话，一句一个对话。"""
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(MESSAGE, f"m-{at}-{i}", {"conversation_id": f"c-{i}", "message_id": f"m-{at}-{i}", "text": t, "turn": 1,
+                                                                                         "tz": "Europe/London"}, ms(at) + i) for i, t in enumerate(texts)], 1 << 20)
 
 
 def summed(conn, level: str, a: str, b: str, text: str, blocks: list[dict] | None = None, offset_min: int = 0) -> None:
@@ -213,3 +220,26 @@ def test_only_an_end_looks_at_what_is_left_before_it(env):
     assert "交表" in text and "二十号的" not in text and "上个月的" not in text and missing == []
     text, missing = material(env, {"to": utc("2026-12-01T00:00:00")})
     assert "上个月的" in text and "半年前的" not in text and missing == ["他没说从哪天起：日历上 11-03 周二以前的没放进来"]
+
+
+# ───────────── 他对秘书说过的话 ─────────────
+
+@pytest.mark.parametrize("text, kept", [
+    ("备用钥匙放在花盆底下，谁都别告诉", True), ("备用钥匙放在花盆底下，记住了吗？", True), ("备用钥匙我放在哪儿都不踏实，还是放花盆底下了", True), ("备用钥匙放花盆底下对吧？", True),
+    ("备用钥匙是给楼下刘叔的，他人怎么样你知道", True), ("备用钥匙还在刘叔那儿呢", True), ("备用钥匙放花盆底下了对吗？", True),
+    ("备用钥匙放哪了？", False), ("备用钥匙呢？", False), ("我的备用钥匙在哪呢", False), ("备用钥匙给谁了？是不是给了刘叔？", False), ("你知道备用钥匙放哪了吗", False)])
+def test_what_he_told_is_kept_unless_it_only_asks(env, text, kept):
+    """整句都在问的不是答案；只要有一句在说事，就留着。"""
+    told(env, text)
+    env.project()
+    out, _ = material(env, {"keywords": ["备用钥匙"]}, question="备用钥匙放哪了")
+    assert (text in out) == kept
+
+
+def test_old_questions_do_not_crowd_out_the_answer(env):
+    """同一句问过很多遍：不要的先去掉再取前几件，真的那一条不会被挤掉。"""
+    env.w.upload([frame("2026-11-20T10:00:00", "备忘录", "家里", "锅炉报价：威能那家 2,140 镑")])
+    told(env, *["锅炉报价是多少？"] * 420, at="2026-12-01T10:00:00")
+    env.project()
+    out, _ = material(env, {"keywords": ["锅炉报价"]}, question="锅炉报价是多少")
+    assert "2,140 镑" in out and "他对秘书说的话" not in out

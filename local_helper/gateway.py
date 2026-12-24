@@ -72,7 +72,6 @@ from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 RECENT = timedelta(days=7)      # 没说时间的问题：每个关键词在最近这几天里另搜一次
-QUESTION = re.compile("[?？]|吗|呢|什么|多少|几[点号个次天]|哪|谁|怎么|有没有|是不是|来着")      # 他对秘书说的话里，这样的是在问
 FAMILY = KIN[:KIN.index("家人")]     # 家里人的称呼：一个称呼就是一个人
 SAME_ROLE = [x.split() for x in ("妈妈 妈 我妈 老妈 母亲 mum mom", "爸爸 爸 我爸 老爸 父亲 dad", "太太 老婆 妻子", "先生 老公 丈夫", "爷爷 祖父", "姥姥 外婆", "姥爷 外公")]
 _ROLES = "|".join(sorted(KIN, key=len, reverse=True))
@@ -602,11 +601,9 @@ def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) ->
     """以前的记录里说到了 days 那几天的（「14 号来搬」「Wed 16 Dec」「下周三去博物馆」）：{哪一件: 搜到的几条}，最近的在前，
     光是屏幕上的字里有的排在后面（网页上的日期多半不相干）。日历在 events 里另取，总结说的都是原来那几条，不要。"""
     want, first = set(days), datetime.combine(min(days), datetime.min.time(), now.tzinfo)
-    not_these = {HOUR, DAY, "chat.conversation", "chat.reminder", "calendar.event"}
+    drop = {"not_kinds": (HOUR, DAY, "chat.conversation", "chat.reminder", "calendar.event"), "not_seqs": skip, "questions": False}
 
     def about(r: dict) -> str | None:
-        if r["kind"] in not_these or r["record_seq"] in skip or r["kind"] == "chat.message" and QUESTION.search(r["body"]):
-            return None
         said = when.named_days(r["body"], r["t_event"].astimezone(now.tzinfo).date(), r["kind"] in (MESSAGE, TRANSCRIPT, MEMO, "chat.message"))
         return next((x for x, on in said if on in want), None)
 
@@ -614,7 +611,7 @@ def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) ->
     months = list(dict.fromkeys(x for d in days for x in (f"{d.month}月", f"{d:%b}", f"{d:%B}")))        # 一段日子中间的那几天（「23–26 Dec」）
     hits = {}
     for words, since, kinds in ((written, now - ABOUT_BACK, None), (loose, first - timedelta(days=13), None), (months, now - ABOUT_BACK, (MESSAGE, DESCRIPTION, TRANSCRIPT))):
-        for h in query.search(conn, None, "|".join(words), t_from=since, t_to=now, kinds=kinds, mode="keyword", expand=False, limit=4 * ABOUT_MOST, only=about)["results"]:
+        for h in query.search(conn, None, "|".join(words), t_from=since, t_to=now, kinds=kinds, mode="keyword", expand=False, limit=4 * ABOUT_MOST, only=about, **drop)["results"]:
             h["fit"], h["part"] = 0.0, h["snippet"]
             hits.setdefault((h["kind"], h["ext_id"]), h)
     out: dict[tuple, list[dict]] = {}
@@ -711,11 +708,10 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
 
     def find(q: str, n: int, **kw) -> list[list[dict]]:
         """搜一次取前 n 件，一件一组（同一段屏幕上的字和它的描述算一件）。每条给最对得上的那一段（part）：最前面的 WIDE 件 WIDE_PART 字，别的 PART 字；
-        按意思搜到的从最像的那一块里取。他以前问秘书的话不要（和这次的问题最像，可不是答案）；对话的标题就是第一句话的开头，也不要。"""
+        按意思搜到的从最像的那一块里取。他以前问秘书的话（整句都在问的，query._filters）不要（和这次的问题最像，可不是答案），告诉过秘书的事要；对话的标题就是第一句话的开头，也不要。"""
         out: dict[tuple, list[dict]] = {}
-        for h in query.search(conn, embedder, q, limit=4 * n, width=None, **kw)["results"]:
-            if h["seq"] not in said and h["kind"] != "chat.conversation" and not (h["kind"] == "chat.message" and QUESTION.search(h["snippet"])):
-                out.setdefault((SEGMENT if h["kind"] == DESCRIPTION else h["kind"], h["ext_id"]), []).append(h)
+        for h in query.search(conn, embedder, q, limit=4 * n, width=None, not_kinds=("chat.conversation",), not_seqs=said, questions=False, **kw)["results"]:
+            out.setdefault((SEGMENT if h["kind"] == DESCRIPTION else h["kind"], h["ext_id"]), []).append(h)
         out = list(out.values())[:n]
         for i, hs in enumerate(out):
             cut(hs, WIDE_PART if i < WIDE else PART)
