@@ -27,6 +27,29 @@ def test_cjk_tokens_and_phrases():
     assert cjk.build_tsquery("机票|航班 上海") == "(('机票') | ('航班')) & (('上海'))"
 
 
+def test_numbers_written_in_groups_are_one_word_too():
+    """号码分几组写的，连起来也是一个词；平常的英文词不连。"""
+    def joined(text: str) -> set[str]:
+        return {w for w, _ in cjk.positioned_tokens(text)} - {r for _, r in cjk.runs(text)}
+    assert "jd012345678901" in joined("JD 0123 4567 8901") and joined("QH7 TRK") == {"qh7trk"} and "kjt2611873" in joined("KJT-26-11873")
+    assert dict(cjk.positioned_tokens("我的 QH7 TRK 到了"))["qh7trk"] == 3
+    for plain in ("the meeting is at 10 30 today with 5 people", "It took 3 days and 20 minutes to get to Leeds", "iPhone 15 pro max", "Room 4 is on the 2nd floor", "BA 117", "M1 2AB", "QH7  TRK", "QH7, TRK", "QH7\nTRK", "a - 5 - 600000"):
+        assert joined(plain) == set(), plain
+    assert cjk.build_tsquery("qh7 trk") == "(('qh7') | ('qh7trk')) & (('trk') | ('qh7trk'))" and cjk.build_tsquery("top people 2026") == "(('top')) & (('people')) & (('2026'))"
+    assert cjk.numbers("单号 JD 0123 4567 8901，电话 07700 900 123") == ["jd012345678901", "07700900123"]
+
+
+@pytest.mark.parametrize("wrote", ["JD 0123 4567 8901", "JD012345678901", "JD-0123-4567-8901", "JD0123 45678901"])
+def test_a_number_is_found_however_it_was_grouped(env, wrote):
+    """单号、电话有人分几组写、有人连着写：搜的时候怎么写都找得到，摘要围着它取。"""
+    env.w.upload([note("n", f"{'垫一垫。' * 200}快递单号 {wrote}，放门口{'。再垫一垫' * 200}"), note("other", "快递单号 JD 0123 4567 8902，电话 0123 4567"), note("x", "JD 买的 0123 号柜")])
+    env.project()
+    for asked in ("JD 0123 4567 8901", "JD012345678901", "jd-0123-4567-8901", "jd0123 4567 8901", "单号 JD012345678901"):
+        (hit,) = env.r.get("/v1/search", q=asked, mode="keyword")["results"]
+        assert hit["ext_id"] == "n" and wrote in hit["snippet"], asked
+    assert env.r.get("/v1/search", q="JD01234567890", mode="keyword")["results"] == []
+
+
 # ───────────── 配对和权限 ─────────────
 
 def test_pairing_and_scopes(env):

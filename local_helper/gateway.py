@@ -631,7 +631,7 @@ def word_weights(question: str, plan: dict) -> dict[str, float]:
             out |= {run[i:i + 2]: 0.3 for i in range(len(run) - 1) if run[i:i + 2] not in _PLAIN}
     for w in plan.get("also", ()):              # 「pass rate」拆开：记录里是「412 passed」
         out |= {x: max(out.get(x, 0), 1 / len(w.split())) for x in w.split()}
-    return out | {w: 2.0 for k in plan["keywords"] for w in k.split()}
+    return out | {w: 2.0 for k in plan["keywords"] for w in [*k.split(), *cjk.numbers(k)]}
 
 
 def _said(x: dict) -> tuple[str, str, str]:

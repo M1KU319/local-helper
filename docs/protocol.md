@@ -310,7 +310,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | 接口 | 作用 |
 |---|---|
 | `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`）和丢了的（`lost`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、文件库里少了几个文件（`erase_rules` 的 `state.files_check`，第 2 节）、用的哪个向量模型（`embedder`） |
-| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。`keyword`、`vector` 里的 `behind`：收到了、还没整理进检索的有几条（最多数到 10000）；`failed`：整理时出错、搜不到的有几条。不是 0 就可能没查全。全天的日程另有 `start_day`、`end_day` |
+| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。`keyword`、`vector` 里的 `behind`：收到了、还没整理进检索的有几条（最多数到 10000）；`failed`：整理时出错、搜不到的有几条。不是 0 就可能没查全。全天的日程另有 `start_day`、`end_day`。号码（单号、电话：几组字母、数字，中间一个空格或横线，连起来 6 到 24 个字、有数字，字母组最多 4 个字；记录里的要大写）连着写、分开写都搜得到 |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
 | `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）；邮件另有 `text`（标题、发件人、收件人、抄送、日期、附件名、正文，从原文里取）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
 | `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧 |

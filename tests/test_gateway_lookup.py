@@ -571,6 +571,18 @@ def test_one_cannot_speak_for_another_inside_a_message(env, tmp_path):
     assert [(at, x) for at, who, x, _ in said_ if who == "你"] == [("11:01", "尾款月底给")]
 
 
+def test_a_number_he_types_in_one_go_is_found_in_groups(env, tmp_path):
+    """记录里单号分几组写，他连着写着问（反过来也一样）：找得到，给模型看的是写着它的那一段。"""
+    pad = "".join(f"第 {i} 行说的是别的事。" for i in range(120))
+    env.w.upload([frame("2026-12-20T10:00:00", "Safari", "快递", f"{pad}单号 JD 0123 4567 8901 已到站{pad}"), frame("2026-12-20T11:00:00", "Safari", "机票", f"{pad}订座编号 QH7TRK 已出票{pad}")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "JD012345678901 到哪了", {"keywords": ["JD012345678901"]})
+    assert "单号 JD 0123 4567 8901 已到站" in prompt
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "QH7 TRK 出票了吗", {"keywords": ["QH7 TRK"]}, turn=2)
+    assert "订座编号 QH7TRK 已出票" in prompt
+
+
 # ───────────── 引的话是谁说的 ─────────────
 
 _TALK = "[1] 12-05 周六 18:12 消息｜WeChat｜项目群：李雷：旧表先留十四天再删 / 18:30 王芳：好，就这么办"
