@@ -667,14 +667,29 @@ def test_an_errand_that_only_ran_commands(lh):
 
 
 def test_a_press_nobody_knows_is_not_told_as_not_submitted(lh):
-    """填了、又按过认不出是哪一类的，或者填完网页自己走了：不说“没提交”。"""
+    """填了、又按过认不出是哪一类的，在网页弹的框里点了确定，或者填完网页自己走了：不说“没提交”。"""
     put_in(lh, cell("职业", "会计", left=True))
     app = lh.client()
     assert app.decisions()["decisions"][0]["chose"].endswith("，没看到提交")
     put_in(lh, cell("职业", "会计"), start=2)
     assert app.decisions()["decisions"][0]["chose"].endswith("，还没提交")
-    put_in(lh, click("好"), start=3)
-    assert app.decisions()["decisions"][0]["chose"].endswith("，没看到提交")
+    put_in(lh, PAGE | {"do": "answer", "message": "离开？", "ok": False}, start=3)
+    assert app.decisions()["decisions"][0]["chose"].endswith("（别的 1），还没提交")
+    put_in(lh, PAGE | {"do": "answer", "message": "继续？", "ok": True}, start=4)
+    assert app.decisions()["decisions"][0]["chose"].endswith("（别的 2），没看到提交")
+
+
+def test_a_press_with_no_name_for_it(lh):
+    put_in(lh, cell("职业", "会计"), click("好"))
+    [row] = lh.client().decisions()["decisions"]
+    assert row["chose"].endswith("，没看到提交") and row["errand"]["unsure"] == ["好"]
+
+
+def test_he_let_it_run_an_erase(lh):
+    """命令停下来问过的：不说填了几处、提没提交。"""
+    put_in(lh, ran("local-helper erase errand 2026-12-20-160000 --execute", why="这条命令彻底删除"))
+    [row] = lh.client().decisions()["decisions"]
+    assert row["chose"] == "这台 Mac：问过你 1 次" and list(chosen(lh, "ask")) == ["跑命令 local-helper erase errand 2026-12-20-160000 --execute（退出码 0）：停下来问你，你点了头"]
 
 
 def test_he_took_back_a_tick_it_made(lh):
