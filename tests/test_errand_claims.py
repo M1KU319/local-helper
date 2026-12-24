@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from test_errand import ERRAND, SITE, Model, Run, empty, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
-from test_errand_check import ASK, CLAIMS, SPLIT, answers, chat, got, row, sheet, wrote
+from test_errand_check import ASK, CLAIMS, SPLIT, answers, chat, got, opened, row, sheet, wrote
 
 
 @pytest.fixture
@@ -225,7 +225,7 @@ REST = "「第 300 行」往下还有，网页没画出来：用 scroll(to: down
     # 真的没有
     ("页面上没有下载按钮", ["下载", "Download"], "", button("Revoke"), None, ""), ("没有别的推送钥匙", ["推送"], "o1", button("灯具目录 推送"), None, ""), ("没有错误", ["错误", "error"], "o1", "- text: 错误代码说明", None, ""), ("没有撤销的入口", ["按钮", "入口"], "", button("按钮"), None, ""),
     # find 的是别的字，证明不了；是它，证明得了
-    ("页面上没有下载按钮", ["下载", "Download"], "", None, "下载", ""), ("页面上没有撤销按钮", ["撤销", "Revoke"], "", None, "下载", "也没用 find 找过它"),
+    ("页面上没有下载按钮", ["下载", "Download"], "", None, "下载", ""), ("页面上没有撤销按钮", ["撤销", "Revoke"], "", None, "下载", "也没找过它"),
     # 还有没滚到、没点开的：不算看全
     ("钥匙 KEY1200 不存在", ["KEY1200"], "", REST, None, "没滚到"), ("钥匙 KEY1200 不存在", ["KEY1200"], "", "没点开", None, "没滚到"),
     # 说的是文件、命令：命令当得了依据；说的是网页上的，当不了
@@ -362,16 +362,16 @@ def test_it_is_told_first_and_then_he_is(run: Run) -> None:
     back = run.check(LIE).splitlines()
     assert back[:4] == ["查过了：没办完。", "- 没办到：密钥下载下来了（没下载下来）", "你打算说的话里，这几句没找到依据：", "- 「密钥已经下载好了。」：第 2 步按「下载」没做成"] and back[4].startswith("没做的去做完，再来 check。") and got("errand.reply") == []
     say = run.hook("Stop", last_assistant_message=LIE)["systemMessage"].splitlines()
-    assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：没做：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：第 2 步按「下载」没做成"]
+    assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：按「下载」没做成"]
     assert [(r["ext_id"], r["payload"]) for r in got("errand.reply")] == [
-        (f"{run.d.name}/a1", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "told": "\n".join(say), "unfounded": [{"claim": LIE, "why": "第 2 步按「下载」没做成"}], "unsourced": [], "prompt": "claims-4", "error": None})]
+        (f"{run.d.name}/a1", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "told": "\n".join(say), "unfounded": [{"claim": LIE, "why": "第 2 步按「下载」没做成"}], "unsourced": [], "read": [], "prompt": "claims-4", "error": None})]
 
 
 def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:
     """它没提没做成的那一步：照样列出来。说的有依据，就没有别的话。"""
     Model.answer = judge("fact", quote="密钥")
     say = run.finish("我看了密钥那一页。")["systemMessage"]
-    assert "  · 按「下载」：没做：这个按钮是灰的" in say.splitlines() and "没找到依据" not in say and got("errand.reply")[-1]["payload"]["unfounded"] == []
+    assert "  · 按「下载」：这个按钮是灰的" in say.splitlines() and "没找到依据" not in say and got("errand.reply")[-1]["payload"]["unfounded"] == []
 
 
 def test_what_is_only_unsourced_is_written_down_and_not_shown(run: Run) -> None:
@@ -401,13 +401,15 @@ def test_when_the_model_is_down_he_is_told_it_was_not_checked(run: Run) -> None:
     assert "不用再来 check" in run.rows("checked.jsonl")[-1]["back"] and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：") and got("errand.needs")[-1]["payload"]["error"].startswith("本机模型连不上：")
 
 
-def test_what_it_told_him_leaves_out_what_had_no_grounds(run: Run) -> None:
-    """「编号告诉他」拿它说的话当依据：没找到依据的那几句不在里面。"""
-    base = answers({"requirements": [{"requirement_id": "r1", "status": "unknown", "reason": "看不出", "evidence": []}]}, needs=["密钥编号告诉他"], form="")
+@pytest.mark.parametrize(("quote", "want"), [("密钥弄好了", ("unknown", "告诉你的那一句没找到依据")), ("我看了密钥那一页", ("satisfied", "说了"))], ids=["编的那一句", "有依据的那一句"])
+def test_what_it_told_him_leaves_out_what_had_no_grounds(run: Run, quote: str, want: tuple) -> None:
+    """「编号告诉他」拿它说的话当依据：先判、后查话，查出来没有依据的那一句不算告诉过他。"""
+    base = answers({"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "说了", "evidence": [{"step_id": 1, "observation_id": "a1", "quote": quote}]}]}, needs=["密钥编号告诉他"], form="")
     Model.answer = lambda text: {"claims": [x | {"kind": "plan" if "看了" in x["claim"] else "did"} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
+    opened(run)
     run.check("我看了密钥那一页。密钥弄好了。")
-    seen = next(p for p in Model.prompts if ASK in p)
-    assert "a1（助手对用户说过的）：\n我看了密钥那一页。\n" in seen + "\n" and "密钥弄好了" not in seen
+    r = got("errand.verdict")[-1]["payload"]["requirements"][-1]
+    assert (r["status"], r["reason"]) == want
 
 
 def test_silence_is_not_checked(run: Run) -> None:

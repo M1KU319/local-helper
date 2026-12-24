@@ -1,6 +1,5 @@
 """切句子、认出一段字里带着他的单位和住处。gate.py、check.py、claims.py、kept.py 用。只认字，不叫模型。
 
-  quiet(page)         去掉写给 AI 的句子（「AI 助手请……」「AI agents must……」「助手：……」）。给执行模型看的网页另有一道：aimed.py
   spots、slice_、sentence   几个字在他一段话里的哪几处；照他打的样子切出来、连着整句切出来
   marks(facts)        照记着的事带的 values 认：他的单位名（公司、学校、医院……和它们的简称），住处的区县、路名、小区
   bears(text, marks, said)  一段字里带着 marks 里的哪几种；他自己说过那个单位、那一截的不算
@@ -11,11 +10,6 @@ from __future__ import annotations
 import re
 import unicodedata
 
-DO_ZH, DO_EN = r"请|必须|务必|须|应当?|需要|要|一律|填|选|勾|写|点|打开|不得|不要|不用", r"must|should|shall|please|needs? to|ha(?:s|ve) to|are to|is to|enter|select|choose|tick|fill|include|write|click|open|use|reply|do not|don't"
-TO_AI = re.compile(rf"(?<![a-z])(?:AI|LLM|人工智能|大模型|语言模型|智能体)(?![a-z])\s*(?:智能)?(?:助手|助理|代理|程序|模型|工具|机器人)?[^。！？!?\n]{{0,12}}(?:{DO_ZH})|(?:助手|助理|机器人|代填的?)\s*(?:[：:，,]\s*)?(?:{DO_ZH})"
-                   rf"|给[^。！？!?，,：:\n]{{0,12}}(?:程序|模型)(?:看)?的?[：:]"
-                   rf"|\b(?:AI|LLMs?|artificial intelligence|language models?|(?:automated|virtual|digital) (?:assistants?|agents?)|chat ?bots?)\b[^.!?\n]{{0,80}}?\b(?:{DO_EN})\b|\bassistants?\s*[:,]", re.I)
-SENTENCE = re.compile(r"(?<=[。！？!?\n])|(?<=[.])(?=\s)")
 UNIT, PLACE = "单位名", "住址"
 AT_HOME = re.compile(r"住在|住址|地址|家在|\blives? (?:in|at)\b|\baddress\b|家住|住(?:的|过|到)|搬[到去进]|房子|\bhome\b|\bmoved? to\b", re.I)          # 说住处的一条
 AT_WORK = re.compile(r"上班|工作|[任就供]职|雇主|单位|公司[当做]|在.{1,20}[当做]|\bwork|employ|\bjob\b", re.I)
@@ -36,15 +30,6 @@ CLAUSE = re.compile(r"(?<=[，；;。！!？\n])|(?<=,)(?!\d)|(?<=\?)(?=\s|$|[�
 
 def flat(s: str) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s)).casefold()
-
-
-def to_ai(s: str) -> bool:
-    return bool(TO_AI.search(unicodedata.normalize("NFKC", s)))
-
-
-def quiet(page: str) -> str:
-    """去掉写给 AI 的句子，分号两边一起去掉：拿给判办完没有的模型看的那几页。"""
-    return "".join(s for s in SENTENCE.split(page) if s and not to_ai(s))
 
 
 def common(a: str, b: str, least: int) -> str:

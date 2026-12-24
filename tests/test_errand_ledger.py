@@ -24,7 +24,7 @@ from test_secretary import REMEMBER, Lh
 from local_helper import erase, sensitive
 from local_helper.projections import errand as work
 from local_helper.projections.registry import REGISTRY
-from local_helper.secretary import decisions, errands, learn, memory
+from local_helper.secretary import decisions, errands, learn, memory, remember
 
 RUN = "2026-12-20-153012"
 SAID = f"帮我填 https://{SITE}/apply 这张签证表，2027-03-01 出发"
@@ -175,7 +175,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     read_all(lh)
 
     # 记下的事：写进 noted.txt（状态行和这一轮末尾显示），这一轮末尾说一遍
-    assert (run.d / "noted.txt").read_text() == "妈妈叫陈桂芳（关于你）\n"
+    assert (run.d / "noted.txt").read_text() == "记下了：妈妈叫陈桂芳（关于你）\n"
     say = run.finish()["systemMessage"]
     assert say.startswith("办完了") and say.endswith("\n这一轮记下了 1 条：妈妈叫陈桂芳（关于你）")
     [fact] = rows(lh, "chat.fact")
@@ -805,3 +805,15 @@ def test_a_folder_the_old_version_left(old):
     p = subprocess.run([sys.executable, "gate.py", "over"], cwd=ERRAND, env=run.env, text=True, capture_output=True)
     assert p.returncode == 1 and "什么都没做，也没删" in p.stderr
     assert {f.name for f in d.iterdir()} == {*OLD["folder"], "state.json"}
+
+
+def test_what_he_asked_to_have_noted_and_was_not_is_told(lh, monkeypatch):
+    """他说「记一下……」、没记成的：一样写进 noted.txt，一处一行；写的是给他看的话，不是给云端的备注。"""
+    asks = ["- 他让记一下「钥匙」，没说清记什么，没记。请问他要记的是哪一句。", "- 他还让记一下「周三\n交水费」，没单独记：他同时在说记着的一条不对。请问他要不要另记一条。"]
+    real = remember.Hear._run
+    monkeypatch.setattr(remember.Hear, "_run", lambda self: (real(self), setattr(self, "asks", asks))[0])
+    folder = Path(lh.settings.errand_dir) / RUN
+    folder.mkdir(parents=True)
+    run = Run(folder, SAID)
+    read_all(lh)
+    assert (run.d / "noted.txt").read_text() == "没记：你让记一下「钥匙」，没说清记什么，没记。\n没记：你还让记一下「周三 交水费」，没单独记：你同时在说记着的一条不对。\n"
