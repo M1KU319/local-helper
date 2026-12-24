@@ -638,7 +638,7 @@ def test_no_answer(his, box) -> None:
     assert text == "没做：没问到 Gemini：authentication required。不要再问，拿不准的停下来问用户。"
     assert (his.asks()[-1]["state"], his.asks()[-1]["error"], his.asks()[-1]["sent"]) == ("failed", "authentication required", True)
     (box / "do.json").write_text(json.dumps({"error": "timeout", "try": [["proxy", "play.googleapis.com", 443], ["proxy", "example.com", 443], ["proxy", "example.com", 443]]}))
-    assert his.ask(HARD)[1].startswith("没问到 Gemini：timeout（没让它连：play.googleapis.com、example.com）。")
+    assert his.ask(HARD)[1].startswith("没做：没问到 Gemini：timeout（没让它连：play.googleapis.com、example.com）。")
     assert his.asks()[-1]["net"] == {"connected": [], "refused": ["play.googleapis.com", "example.com"], "failed": []}
     (box / "do.json").write_text(json.dumps({"response": " "}))
     assert "没有回答" in his.ask(HARD)[1]
