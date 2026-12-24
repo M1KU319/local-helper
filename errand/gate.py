@@ -1842,10 +1842,12 @@ def idle(s: dict, sure: int) -> bool:
 
 
 def for_good(ss: list[dict], sure: int) -> list[str]:
-    """改不回的、已经做了的：付了、交了、发了、删了、同意了什么、签了、注册了，各在哪个网站、按的什么。同一个网站连着按同样字的（撤销、再确认撤销）写一行。做成没有不知道的（idle）不在这里。"""
+    """改不回的、已经做了的：付了、交了、发了、删了、同意了什么、签了、注册了，各在哪个网站、按的什么。同一个网站连着按同样字的（撤销、再确认撤销）写一行；按了一下、接着在它弹的框里点了确定的，是一件事，只写按的那个。做成没有不知道的（idle）不在这里。"""
     gates = {g["id"]: g for g in rows("gate.jsonl")}
     where = lambda g: f"在 {h} " if (h := g["at"].get("site") or urlsplit(g["at"].get("url") or "").hostname) else ""          # noqa: E731
-    lines = [f"{check.FOR_GOOD[s['kind']]}：{where(gates[s['id']])}{s['what']}" for s in ss if s["kind"] in check.FOR_GOOD and s["state"] == "done" and not s["called_off"] and not idle(s, sure)]
+    did = [s for s in ss if s["kind"] in check.FOR_GOOD and s["state"] == "done" and not s["called_off"] and not idle(s, sure)]
+    hands = [s for s in ss if s["do"] not in check.SEES]
+    lines = [f"{check.FOR_GOOD[s['kind']]}：{where(gates[s['id']])}{s['what']}" for s in did if not (s["do"] == "answer" and (was := next((x for x in reversed(hands) if x["n"] < s["n"]), None)) in did and was["do"] in ("click", "press"))]
     return [x + f"（按了 {k} 下）" * (k > 1) for x, k in ((x, len([*g])) for x, g in itertools.groupby(lines))]
 
 

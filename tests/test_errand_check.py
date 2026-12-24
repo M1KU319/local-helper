@@ -1518,6 +1518,19 @@ def test_what_cannot_be_undone_is_listed(folder) -> None:
         wrote(run, "click", {"ref": "e1"}, name=name, kind=kind, **more)
     for _ in range(2):
         wrote(run, "click", {"ref": "e1"}, name="撤销", kind="delete", done=done)
+def test_a_press_and_its_box_are_one_thing(folder) -> None:
+    """按「撤销」、在它弹的框里点确定，是一件事，写一行；框里那一下以前没有按过什么改不回的，照写。"""
+    run, gate = folder
+    done = {"changed": True, "download": None}
+    wrote(run, "click", {"ref": "e1"}, name="撤销", kind="delete", done=done)
+    wrote(run, "look", {}, shown="网址：x")
+    wrote(run, "answer", {"ok": True}, name="确定删除吗", kind="delete", shown="做了：点了「确定」", done=done)
+    assert gate.for_good(gate.steps()[0], 0) == [f"删除：在 {SITE} 按「撤销」"]
+    wrote(run, "click", {"ref": "e2"}, name="下一步", kind="next", done=done)
+    wrote(run, "answer", {"ok": True}, name="要提交吗", kind="submit", shown="做了：点了「确定」", done=done)
+    assert len(gate.for_good(gate.steps()[0], 0)) == 2
+
+
     ss = gate.steps()[0]
     assert gate.for_good(ss, 0) == [f"付钱：在 {SITE} 按「去付款」", f"发送：在 {SITE} 按「发送」", f"同意：在 {SITE} 按「同意并继续」", f"删除：在 {SITE} 按「撤销」（按了 2 下）"]
     assert gate.undone(ss, 0, 0, "") == ["按「清空」：按了以后网页没有变化，做成没有不知道", "按「提交」：灰的"]                    # 不知道做成没有的，不说已经做了
