@@ -50,15 +50,21 @@ class RetryLater(Exception):
     """暂时性失败（比如外部接口不通）：这一批整体回滚，位置不动，稍后重试。"""
 
 
-def say(e: BaseException) -> str:
-    """出错的原因，存进库里（last_error、projection_errors、state.error）。文字里可能有数据库存不了的字（空字符、半个字）。"""
-    return (str(e) if isinstance(e, RetryLater) and str(e) else f"{type(e).__name__}: {e}").replace("\0", "").encode("utf-8", "replace").decode()[:2000]
-
-
 def where(e: BaseException) -> str:
-    """日志里写的出错：只有类型和最后几层的文件、行号，不带异常的内容（里面可能有记录的内容、模型原文、真名，删除时清不到日志）。"""
+    """日志、投影器的状态里写的出错：只有类型和最后几层的文件、行号，不带异常的内容。里面可能有模型的回答、数据库报出来的那一行、真名，
+    挂不到哪一条记录上，彻底删除（erase.py）清不到。"""
     frames = traceback.extract_tb(e.__traceback__)[-3:]
     return f"{type(e).__name__}（{' ← '.join(f'{Path(f.filename).name}:{f.lineno}' for f in reversed(frames))}）"
+
+
+def why(e: BaseException) -> str:
+    """为什么停下，写进 last_error、state.error 和日志：RetryLater 是我们自己写的话，照写；别的只写 where。"""
+    return _text(str(e)) if isinstance(e, RetryLater) and str(e) else where(e)
+
+
+def _text(s: str) -> str:
+    """异常的文字里可能有数据库存不了的字（空字符、半个字）。"""
+    return s.replace("\0", "").encode("utf-8", "replace").decode()[:2000]
 
 
 @dataclass
@@ -181,7 +187,7 @@ def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> Non
             p.discard()
         _clear_errors(cur, p, versions)
     cur.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
-                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], say(e)))
+                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], _text(f"{type(e).__name__}: {e}")))
 
 
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
@@ -354,7 +360,7 @@ def run_all(pool: ConnectionPool, ctx: Ctx, projectors: Iterable[Projector] | No
                     n = run_projector(conn, ctx, p, n_max)
             except Exception as e:  # noqa: BLE001
                 fine.discard(p.name)
-                _note_error(pool, p, say(e))
+                _note_error(pool, p, why(e))
                 if backoff is None:
                     stopped.add(p.name)
                     first = first or (None if isinstance(e, RetryLater) else e)
@@ -384,12 +390,12 @@ def _stop(p: Projector, e: Exception, backoff: dict | None) -> None:
     was, wait = (backoff or {}).get(p.name), 0.0
     if backoff is not None:
         wait = min(max(was.wait * 2 if was else 0.0, 5.0), 300.0)
-        backoff[p.name] = Backoff(time.monotonic() + wait, wait, say(e))
+        backoff[p.name] = Backoff(time.monotonic() + wait, wait, why(e))
     after = f"，{wait:.0f} 秒后再试" if wait else ""
     if isinstance(e, RetryLater):
-        log.warning("投影器 %s 暂时停下%s：%s", p.name, after, say(e))
-    elif was is None or was.error != say(e):
-        log.error("投影器 %s 出错停下%s：%s，原因在 last_error（local-helper status）", p.name, after, where(e))
+        log.warning("投影器 %s 暂时停下%s：%s", p.name, after, why(e))
+    elif was is None or was.error != why(e):
+        log.error("投影器 %s 出错停下%s：%s", p.name, after, why(e))
 
 
 def touch(cur: Connection | Cursor, names: Iterable[str], source_id: str, bucket: datetime) -> None:
@@ -429,9 +435,9 @@ def _work(pool: ConnectionPool, p: Projector, step: Callable[[], float]) -> None
         except Exception as e:  # noqa: BLE001
             wait_err = min(max(wait_err * 2, 5.0), 300.0)
             wait, noted = wait_err, True
-            if say(e) != said:
-                said = say(e)
-                log.error("投影器 %s 的后台活出错，%.0f 秒后再试：%s，原因在 state.error（local-helper status）", p.name, wait, where(e))
+            if why(e) != said:
+                said = why(e)
+                log.error("投影器 %s 的后台活出错，%.0f 秒后再试：%s", p.name, wait, said)
             try:
                 _note_work(pool, p, said)
             except Exception as err:  # noqa: BLE001
@@ -465,9 +471,9 @@ def watch(pool: ConnectionPool, ctx: Ctx, dsn: str, poll_seconds: float = 5.0) -
             run_all(pool, ctx, backoff=backoff)
             said = None
         except Exception as e:  # noqa: BLE001  单个投影器的错 run_all 自己记；走到这里的是连记都记不进去（数据库断了）
-            if say(e) != said:
-                said = say(e)
-                log.error("投影器这一轮出错：%s", where(e))
+            if why(e) != said:
+                said = why(e)
+                log.error("投影器这一轮出错：%s", said)
             time.sleep(poll_seconds)
         for _ in listen.notifies(timeout=poll_seconds, stop_after=1):
             pass

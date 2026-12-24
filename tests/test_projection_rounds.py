@@ -75,7 +75,9 @@ def test_any_error_stops_only_that_projector(env, error, backoff):
     else:
         run_all(env.pool, env.ctx, ps, backoff=backoff)
     assert [sum(n == x for n, _ in seen) for x in ("a", "bad", "b")] == [12, 0, 12]
-    assert str(error).strip("'") in error_of(env, "bad") and error_of(env, "a") is None
+    said = error_of(env, "bad")          # 我们自己写的话照存；别的错只写类型和位置：里面的话挂不到记录上，彻底删除清不到
+    assert said == "连不上" if isinstance(error, RetryLater) else said.startswith(f"{type(error).__name__}（test_projection_rounds.py:")
+    assert error_of(env, "a") is None
     ps[1].error = None
     if backoff is not None:
         assert run_all(env.pool, env.ctx, ps, backoff=backoff) == {"a": 0, "b": 0}      # 还没到再试的时候
@@ -88,7 +90,7 @@ def test_enabled_that_raises_stops_only_that_projector(env):
     env.w.upload(notes(0, 2))
     seen: list = []
     run_all(env.pool, env.ctx, [Counting("bad", seen, on=ValueError("配错了")), Counting("off", seen, on=False), Counting("b", seen)], backoff={})
-    assert seen == [("b", 1), ("b", 2)] and "配错了" in error_of(env, "bad")
+    assert seen == [("b", 1), ("b", 2)] and error_of(env, "bad").startswith("ValueError（")
 
 
 def test_a_stopped_one_is_tried_again_while_another_catches_up(env, monkeypatch):
@@ -109,7 +111,7 @@ def test_a_stopped_one_is_tried_again_while_another_catches_up(env, monkeypatch)
 
 
 def test_the_same_error_is_logged_once(env, caplog):
-    """同一个错不刷屏：再试还是它，不再写日志；换了一个错才写。日志里没有错的内容（可能带着记录里的字），原因在 last_error。"""
+    """同一个错不刷屏：再试还是它，不再写日志；换了一个错才写。日志、last_error 里都没有错的内容（可能带着记录里的字）。"""
     env.w.upload(notes(0, 1))
     bad, backoff = Counting("bad", [], error=RuntimeError("天王盖地虎")), {}
     with caplog.at_level(logging.WARNING, LOG):
@@ -117,10 +119,10 @@ def test_the_same_error_is_logged_once(env, caplog):
             run_all(env.pool, env.ctx, [bad], backoff=backoff)
             backoff["bad"].due = 0
         assert len(caplog.records) == 1 and backoff["bad"].wait == 80
-        bad.error = RuntimeError("宝塔镇河妖")
+        bad.error = KeyError("宝塔镇河妖")
         run_all(env.pool, env.ctx, [bad], backoff=backoff)
         assert len(caplog.records) == 2
-    assert "天王" not in caplog.text and "宝塔" not in caplog.text and error_of(env, "bad") == "RuntimeError: 宝塔镇河妖"
+    assert "天王" not in caplog.text and "宝塔" not in caplog.text and error_of(env, "bad") in caplog.records[1].getMessage()
 
 
 def test_many_records_with_the_same_error(env, caplog):
@@ -141,8 +143,8 @@ def test_an_error_the_database_cannot_store(env):
     """错的文字里有空字符、半个字：照样记得下来，不因为记不下来停掉别的。"""
     env.w.upload(notes(0, 1))
     seen: list = []
-    run_all(env.pool, env.ctx, [Counting("bad", seen, error=RuntimeError("a\0b\ud83d")), Counting("b", seen)], backoff={})
-    assert error_of(env, "bad") == "RuntimeError: ab?" and seen == [("b", 1)]
+    run_all(env.pool, env.ctx, [Counting("bad", seen, error=RetryLater("a\0b\ud83d")), Counting("b", seen)], backoff={})
+    assert error_of(env, "bad") == "ab?" and seen == [("b", 1)]
 
 
 def test_erase_is_not_held_up_by_a_replay(env):
@@ -212,7 +214,7 @@ def test_worker_errors(env, monkeypatch, caplog):
     assert state(env) == {"error": None, "error_at": None, "note": "在忙"}
     with caplog.at_level(logging.WARNING, LOG):
         assert work(env, monkeypatch, [RuntimeError("甲"), RuntimeError("甲"), RuntimeError("甲")]) == [5.0, 10.0, 20.0]
-    assert state(env)["error"] == "RuntimeError: 甲" and len(caplog.records) == 1
+    assert state(env)["error"].startswith("RuntimeError（test_projection_rounds.py:") and len(caplog.records) == 1
     assert work(env, monkeypatch, [RuntimeError("甲"), 1.0]) == [5.0, 1.0] and state(env)["error"] is None
 
 
