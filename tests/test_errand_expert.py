@@ -557,13 +557,18 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
     _, text = his.ask(BARE)
     assert "本机模型这会儿用不了" in text and his.asks()[-1]["state"] == "failed" and "outgoing" not in his.asks()[-1]
     Model.down = False
+    book, words = his.d.parents[2] / "词典.md", (his.d.parents[2] / "词典.md").read_text()
+    book.unlink()
+    _, text = his.ask(BARE)
+    assert f"没有发给 Gemini：词典 {book} 不在了" in text and "过一分钟再问一次" in text and his.asks()[-1]["state"] == "failed" and "outgoing" not in his.asks()[-1]
+    book.write_text(words)
 
     def then_down(t: str) -> dict:
         Inbox.down = "whose 写这件事是谁的" in t or Inbox.down
         return local()(t)
     Model.answer = then_down
     _, text = his.ask(BARE)
-    assert "总账记不进去，没有发" in text and not (his.d / "g3.sent").exists()
+    assert "总账记不进去，没有发" in text and not (his.d / "g4.sent").exists()
     Inbox.down = False
     his.hook("Stop")
     assert his.asks()[-1]["state"] == "failed" and "没有发" in his.asks()[-1]["error"] and len(his.asks()) > n

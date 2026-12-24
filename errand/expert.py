@@ -46,7 +46,7 @@ from local_helper.blobstore import BlobStore
 from local_helper.config import ROOT, Settings
 from local_helper.db import make_pool
 from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, fitted, known_codes, list_names, rescanned
-from local_helper.pseudonym import CODE_RE, Codebook, Pseudonymizer, Restorer, codes_in, normalize
+from local_helper.pseudonym import CODE_RE, Codebook, DictionaryError, Pseudonymizer, Restorer, codes_in, normalize
 from local_helper.secretary import consent, memory
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
@@ -101,7 +101,7 @@ def elsewhere() -> str | None:
 
 def mask(a: dict) -> dict:
     """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权、他说没说过有事别往外说（stay：为什么停，held）。
-    换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
+    换不干净、太长：Refused；词典读不了：DictionaryError；本机模型不能用：ModelUnavailable、BadAnswer。"""
     s = Settings.from_env()
     vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
     with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
@@ -134,6 +134,9 @@ def ask(a: dict) -> str:
     except Refused as e:
         gate.asked(a, "denied", why=str(e))
         raise Unasked(f"没有发给 Gemini：{e}。") from e
+    except DictionaryError as e:
+        gate.asked(a, "failed", error=str(e))
+        raise Unasked(f"没有发给 Gemini：{e}。不知道哪些名字要换成代号，过一分钟再问一次，还是这样就停下来，把这句话告诉用户。") from e
     except (ModelUnavailable, BadAnswer) as e:
         gate.asked(a, "failed", error=f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}，换不了代号：{str(e)[:300]}")
         raise Unasked("本机模型这会儿用不了，换不了代号，没有发给 Gemini。拿不准的停下来问用户。") from e

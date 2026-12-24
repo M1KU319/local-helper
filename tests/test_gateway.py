@@ -916,7 +916,8 @@ def test_missing_settings_and_permissions(env, tmp_path, monkeypatch):
     local.prepare = {"materials": [], "question": "你好", "entities": []}
     (tmp_path / "词典.md").unlink()
     events = ask(env, headers, "你好")
-    assert events[-1]["error"] == "internal" and "词典.md" in events[-1]["detail"] and cloud.bodies == []
+    assert events[-1]["error"] == "internal" and cloud.bodies == []
+    assert events[-1]["detail"] == f"DictionaryError: 词典 {tmp_path / '词典.md'} 不在了，秘书一分钟内会补好。先不发，好了再发一次"
 
 
 def test_history_only_from_the_gateway(env, tmp_path):
