@@ -429,6 +429,17 @@ def test_every_read_answer_says_how_fresh(env):
     assert set(fresh("/v1/search", q="不存在的词", mode="keyword")) == both
 
 
+def test_what_has_not_happened_yet_is_not_how_fresh(env):
+    """日历里以后的事、日期写成 2099 年的一封信：照收，“数据截至”不跟着跑到那一天，之后的数据照样往前推。"""
+    last = lambda: env.r.get("/v1/records", source="iphone:notes")["freshness"]["iphone:notes"]["last_event"]      # noqa: E731
+    env.w.upload([note("n0", "以后的", "2099-01-01T00:00:00")])
+    assert last() is None
+    env.w.upload([note("n1", "甲", "2026-12-01T08:00:00"), note("n2", "以后的", "2099-01-02T00:00:00")])
+    assert last().startswith("2026-12-01T08:00")
+    env.w.upload([note("n3", "乙", "2026-12-02T08:00:00")])
+    assert last().startswith("2026-12-02T08:00")
+
+
 def test_status_shows_freshness_and_lag(env):
     assert env.r.status()["sources"] == []
     env.w.upload([note("n1", "你好")], cursors={"iphone:notes": {"anchor": 42}})

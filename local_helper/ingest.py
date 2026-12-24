@@ -577,7 +577,8 @@ def _append(cur: Cursor, device_id: str, batch_sha: str, size: int, batch: Batch
     added = _store(cur, device_id, batch_sha, recs, now, local) if recs else {}
     last_event: dict[str, datetime] = {}
     for r in recs:
-        last_event[r["source"]] = max(r["t_event"], last_event.get(r["source"], r["t_event"]))
+        if r["t_event"] <= now:        # 以后的事（日历）、写错了日期的信不算：不然“数据截至”一直停在那一天
+            last_event[r["source"]] = max(r["t_event"], last_event.get(r["source"], r["t_event"]))
     for s in sources:
         cur.execute(
             "UPDATE sources SET device_id = %s, last_received = %s,"
