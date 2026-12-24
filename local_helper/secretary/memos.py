@@ -18,6 +18,7 @@
     每建一条另写两条决定记录（为什么有这条、时间怎么定的）；过了点的、没说清的各再写一条（decisions.py）。
     建了东西（或有没说清时间的）就在“秘书”对话里说一句记下了什么（reason memo，推送照旧，不占每天的名额）；
     什么都没筛出来就什么都不说。备忘的全文不进对话、不当成你的消息存、不发云端。
+  · 他在备忘里说到发不发云端：那几类授权停下来（consent.heard，不等本地模型），另说一句停了哪几类。
   · 删除：写之前拿着收件的锁确认这一版没删（Entrance.write 的 memo），删除命令也拿这把锁。删掉这一版（erase.py）时，
     从它筛出来的提醒、跟进、那条消息、留底、推送记录、memo_screens 的那一行一起删。
 留底：每筛一条写一条 audit.memo（ext_id 是 来源|编号|版本）：摘出的、建的、没说清的、几块、用时、出错。
@@ -33,9 +34,10 @@ import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from .. import sensitive
 from ..gateway import error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_MEMO, INBOX, REMINDER, decisions, ledger, memory, rules, when
+from . import AUDIT_MEMO, INBOX, REMINDER, consent, decisions, ledger, memory, rules, when
 from .asked import WORDS, check as check_asked, settle
 from .when import day_time
 from .followups import INFER, INFER_VERSION, THINK, active, cancelled, check_found, drop_cancelled, version
@@ -218,6 +220,11 @@ def screen(app, job: dict) -> dict:
         have = [(r["text"], r["due_ms"]) for r in active(conn)]
         hs = memory.habits(conn)
         gone = cancelled(conn, real_now)
+    texts = [s["text"] for s in job["segments"]]
+    if stopped := consent.heard(app, "\n".join(a + b for a, b in zip(texts, [*texts[1:], ""])), {"by": "memo", "ext_id": job["ext_id"]},      # 一句话可能断在两段里：挨着的两段连起来看
+                                ledger.ms(job["t_event"])):
+        app.say(INBOX, "memo", f"你 {day_time(start)} 录的口述备忘里说到发不发云端：{consent.told(stopped)}。",
+                f"{sensitive.names(stopped)}先不发给云端了", extra={"memo": link(job)})
     rec = {"memo": link(job), "chunks": len(parts), "found": [], "inferred": [], "made": [], "unclear": [],
            "model": vision.model, "prompts": [version(PROMPT_VERSION, memory.for_model(hs)),
                                               version(MEMO_INFER_VERSION, memory.for_model(hs), gone)],

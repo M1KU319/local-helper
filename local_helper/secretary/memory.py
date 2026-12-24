@@ -16,6 +16,8 @@
   cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、app（App 那一页，
             带设备）、undo（撤销“记下了”，带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
+一句里说到“发不发出去”（sensitive.says_out）：照样记，不发云端；它说的那几类的授权停下来（append，consent.pause）。授权打开
+只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
 Obsidian 的块编号（^f12）。读回（sync）：按编号对，改了字的写一版 edited，少了的标成 removed（file），没编号的新行建一条
@@ -44,11 +46,12 @@ from typing import Callable, Iterator
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
+from .. import sensitive
 from ..blobstore import BlobStore
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import normalize
 from ..vision import BadAnswer, schema
-from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, corrections, ledger, rules
+from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, ledger, rules
 
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
 KINDS = (FACT, HABIT)
@@ -126,11 +129,10 @@ def _num(mid: str) -> int:
 
 
 def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
-    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。发不发云端的规矩（rules.cloud_rules）不发：
-    程序自己照办，云端用不上。"""
-    ready = [e for e in active(conn) if e["values"] is not None]
-    return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT
-                                                     and not (e.get("rule") or {}).get("kind", "").startswith(rules.CLOUD)]
+    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out）不发：
+    那是对这台电脑说的，云端用不上。"""
+    ready = [e for e in active(conn) if e["values"] is not None and not sensitive.says_out(e["line"])]
+    return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT]
 
 
 def values(entries: list[dict]) -> list[tuple[str, str]]:
@@ -195,9 +197,15 @@ class Ids:
 
 
 def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
-    """一批写进总账（调用方在 conn.transaction() 里）。"""
+    """一批写进总账（调用方在 conn.transaction() 里）。写下的一句（新的、改了字的、又说了一遍的）说到“发不发出去”：
+    它说的那几类授权在同一个事务里停下来。填 values 的那一版字没变，不算。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-    return ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes) if recs else []
+    seqs = ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes) if recs else []
+    for r in recs:
+        p = r["payload"]
+        if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and sensitive.says_out(p["line"]):
+            consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(p["line"]), {"by": "line", "memory_id": r["ext_id"]})
+    return seqs
 
 
 # ───────────── 两个文件 ─────────────
@@ -252,12 +260,11 @@ def render(kind: str, entries: list[dict]) -> str:
 # by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
 
 def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int) -> list[dict]:
-    """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填；发不发云端的规矩照字当场认出来，
-    rules.parse_cloud，不等模型：下一轮就照改后的办），节变了、以前不在用的（被换掉、去掉过）也写一版。它记下的改了字：
-    一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
+    """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填），节变了、以前不在用的（被换掉、去掉过）
+    也写一版。它记下的改了字：一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
     recs, changes = [], {}
     if line != e["line"]:
-        changes.update(line=line, values=None, rule=rules.parse_cloud(line) if e["kind"] == HABIT else None, origin={"by": "edited"})
+        changes.update(line=line, values=None, rule=None, origin={"by": "edited"})
         if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, line, by, t)):
             recs.append(c)
     if section != e["section"]:
@@ -277,8 +284,7 @@ def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
 
 def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int) -> dict:
     """你亲手写的新的一条。"""
-    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t,
-               rule=rules.parse_cloud(line) if kind == HABIT else None)
+    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t)
 
 
 def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[dict]:
@@ -522,7 +528,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
 def local_obj(e: dict) -> dict:
     """本机的只读工具（mcp_server.py）看到的一条：真名，不换代号。"""
     return {"id": e["id"], "line": e["line"], **({"section": e["section"]} if e["kind"] == FACT else {}),
-            **({"rule": e.get("rule") and rules.describe(e["rule"])} if e["kind"] == HABIT else {}),
+            **({"rule": rules.managed(e["line"], e.get("rule"))} if e["kind"] == HABIT else {}),
             "origin": ORIGINS[e["origin"]["by"]], "values_filled": e["values"] is not None,
             "created_ms": e["created_ms"], "changed_ms": e["changed_ms"]}
 
@@ -546,7 +552,7 @@ HABIT_PROP = {"type": ["string", "null"]}
 def for_model(entries: list[dict]) -> list[dict]:
     """进本地模型提示词的习惯：程序认出了 rule、自己照办的（rules.py）不放——程序照办时自己写依据，再给模型看只会带偏它
     （2026-12-20 带着「跟进的事都放在晚上问」，口述备忘里不该建的段多建了跟进，不相干的事也报照它办的）。
-    一条都不剩：当没有习惯，用不带习惯的提示词。发给云端的那一段带上别的习惯，发不发云端的规矩不带（for_turn）。"""
+    一条都不剩：当没有习惯，用不带习惯的提示词。发给云端的那一段是 for_turn 挑的。"""
     return [e for e in entries if not e.get("rule")]
 
 

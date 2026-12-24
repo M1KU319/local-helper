@@ -4,7 +4,7 @@
 另听一个 Unix 套接字 pair.sock，只做一件事：给同一台 Mac 上的 App 一份配对的内容（pairing.py）。
 起：uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091 --no-access-log
 
-一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 19 个接口之一
+一个请求，按第 1.6 节的顺序（第 1–5 步不读正文，第 1–8 步不解密）：外层检查 → 解密 → 信封里的方法和路径 → 21 个接口之一
 → 回答分块加密传回：第 0 块（状态行，流式接口连同 accepted）马上发，之后每 250 毫秒最多一块。
 第 9 步解密之前的错是外层错误（没加密）；之后的错放在加密回答里。
 
@@ -17,7 +17,7 @@
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）；
 判断哪些名字是隐私另有一个循环，本地模型空着就判（names.step）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
-上次没答完的轮次补写一版 failed（interrupted）。
+上次没答完的轮次补写一版 failed（interrupted）；他点了“发”、还没答完的不补发，卡片回到可以再点的样子（consent.restarted）。
 手机传文件（第 3.7 节）：分块传、断了接着传；传到一半一天没下文的、传完一天没有记录引用的，每小时清一次，吊销设备时马上清（uploads.py）。
 一直跑的后台循环（LISTEN、提醒、心跳、换钥匙、清传到一半的文件）出错：记一行，整个进程退出，launchd 把它重新拉起来。
 日志只记异常的类型和出在哪一行，不记内容（详细的错误在总账的留底里）。
@@ -103,6 +103,8 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("PATCH", r"/v1/memory/([fh][0-9]{1,9})", "memory_change"),
     ("PATCH", rf"/v1/corrections/({UUID})", "correction"),
     ("PATCH", rf"/v1/learn/({UUID})", "learn"),
+    ("GET", r"/v1/consent", "consent"),
+    ("PUT", r"/v1/consent/([a-z_]{1,32})", "consent_change"),
 )]
 MAX_REASON = 200
 ONE_LINE = f"line 是一行，最多 {memory.MAX_LINE} 字"
@@ -337,6 +339,8 @@ class Entrance:
         self.stopping = threading.Event()
         self.tasks: set[asyncio.Task] = set()
         self.say_lock, self.fail_lock, self.beat_lock = threading.Lock(), threading.Lock(), threading.Lock()
+        self.resending: set[tuple[str, int]] = set()          # 正在发给云端重答的那几轮
+        self.resend_lock = threading.Lock()
         self.health = heartbeat.Health()
         self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起连不上、为什么
         self.warming = False                                  # 向量模型正在热身
@@ -379,6 +383,7 @@ class Entrance:
                              on_error=lambda e: self.spawn(asyncio.to_thread(self.job_error, "push", "发推送", e)))
         await asyncio.to_thread(self.keys.rotate)
         await asyncio.to_thread(self.recover)
+        await asyncio.to_thread(consent.restarted, self)
         self.pair_socket = await pairing.listen(self.pool, s, self.keys)
         self.listen_thread = threading.Thread(target=self.listen, name="secretary-listen", daemon=True)
         self.listen_thread.start()
@@ -1074,6 +1079,26 @@ class Entrance:
         except learn.Answered:
             raise Api(409, "answered", "这一次已经答过了，答的不一样") from None
 
+    # 发不发云端（第 3.13 节）：五类此刻的授权，他在 App 里开、关
+
+    async def do_consent(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
+        if body:
+            raise Api(400, "bad_request", "没有参数：五类一次全给")
+        await reply.answer(200, await asyncio.to_thread(self._consent))
+
+    def _consent(self) -> dict:
+        with self.pool.connection() as conn:
+            return {"topics": [consent.obj(x) for x in consent.now(conn).values()], "freshness": self._freshness(conn)}
+
+    async def do_consent_change(self, caller: Caller, reply: Reply, body: dict, receive, topic: str) -> None:
+        if topic not in consent.TOPICS:
+            raise Api(404, "not_found", f"没有这一类，只有：{'、'.join(consent.TOPICS)}")
+        if set(body) != {"send"} or not (body["send"] is None or isinstance(body["send"], bool)):
+            raise Api(400, "bad_request", '写成 {"send":true}（以后都发）、{"send":false}（不发）或 {"send":null}（每次先问）')
+        x = await asyncio.to_thread(consent.choose, self.memory_files(), topic, body["send"], {"by": "app", "device_id": caller.keyid},
+                                    "你在 App「发不发云端」里改的")
+        await reply.answer(200, consent.obj(x))
+
     # 手机传文件（第 3.7 节）
 
     async def do_held(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
@@ -1372,7 +1397,8 @@ class Entrance:
             return True
 
     def resend(self, conv: str, turn: int, why: dict) -> None:
-        """先只在本机答的一轮，他点了发（consent.answer）：后台线程里发给云端重答（gateway.resend）。出错告诉他。"""
+        """先只在本机答的一轮，他点了发（consent.answer）：后台线程里发给云端重答（gateway.resend）。这一轮已经在重答：不再起一个。
+        没发成：卡片回到可以再点的样子（consent.reopen），出错的另告诉他。"""
         def run() -> None:
             try:
                 gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, SERVER).resend(
@@ -1381,7 +1407,18 @@ class Entrance:
                 log.info("对话 %s 第 %d 轮：发给云端重答时被彻底删了，停下", conv, turn)
             except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户（这一轮的回答还是本机的，留底里有出错的原因）
                 self.job_error("resend", "发给云端重答", e)
+            try:
+                with self.pool.connection() as conn, conn.transaction():
+                    conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+                    consent.reopen(self, conn, why["learn_id"])
+                    self.resending.discard((conv, turn))        # 还拿着锁：他再点的那一下（consent.answer）看到的卡片和这里是一致的
+            finally:
+                self.resending.discard((conv, turn))
             self.catch_up()
+        with self.resend_lock:
+            if (conv, turn) in self.resending:
+                return
+            self.resending.add((conv, turn))
         threading.Thread(target=run, name=f"resend {conv}/{turn}", daemon=True).start()
 
     def job_error(self, name: str, label: str, e: BaseException) -> None:

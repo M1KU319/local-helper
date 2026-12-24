@@ -13,17 +13,18 @@ from datetime import datetime, timezone
 
 from psycopg import Connection
 
-from .. import ingest
+from .. import ingest, sensitive
 from ..blobstore import BlobStore
 from ..ingest import ERASE
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import (CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL,
-               VOICE_MEMO)
-from .rules import describe
+from . import (CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
+               TRUSTED_SQL, VOICE_MEMO)
+from .rules import managed
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
-# 更正记录（corrections.py）只同步在对话里改的（App 在那一轮下面显示“改了”）；问“以后都这样吗”（learn.py）都同步
+# 更正记录（corrections.py）只同步在对话里改的（App 在那一轮下面显示“改了”）；问“以后都这样吗”（learn.py）、
+# 发不发云端的授权（consent.py）都同步
 ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
 SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
 
@@ -151,12 +152,13 @@ def memory_entry(r: dict) -> dict:
 
 def memory_obj(e: dict) -> dict:
     """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
-    名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。"""
+    名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。rule：这一句管到了程序的哪一样；说到“发不发出去”的，
+    写清楚那只认他点的。"""
     said = e["said_in"] or {}
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": e.get("rule") and describe(e["rule"]), "values_filled": e["values"] is not None}
+            "changed_ms": e["changed_ms"], "rule": managed(e["line"], e.get("rule")), "values_filled": e["values"] is not None}
 
 
 def correction_obj(r: dict) -> dict:
@@ -174,6 +176,12 @@ def learn_obj(r: dict) -> dict:
             "message_id": p["message_id"], "created_ms": p["created_ms"], "changed_ms": ms(r["t_event"])}
 
 
+def consent_obj(r: dict) -> dict:
+    """App 看到的一类授权变了（同步里的 consent 条目，接口 3.13）。为什么（why）不在这里：要给人看就取 GET /v1/consent。"""
+    p = r["payload"]
+    return {"topic": p["topic"], "name": sensitive.TOPICS[p["topic"]], "send": p["send"], "changed_ms": ms(r["t_event"])}
+
+
 # ───────────── 同步（第 3.2 节）─────────────
 
 # 彻底删掉的（erase.py）不给：内容已经清空。删除记录（ledger.erase）在它自己的位置上给一条 erased（第 3.2 节），
@@ -183,6 +191,7 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
          " OR (r.source_id = %s AND r.kind = ANY(%s) AND r.device_id = %s AND r.payload->>'said_in' IS NOT NULL)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->'where'->>'by' = 'chat')"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'status' <> 'pending')"
+         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
          "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s AND c.erased_by IS NULL))"
          " OR (r.source_id = %s AND r.kind = %s))"
@@ -253,6 +262,8 @@ def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
         return [{"seq": seq, "type": "correction", "correction": correction_obj(r)}]
     if kind == LEARN:
         return [{"seq": seq, "type": "learn", "learn": learn_obj(r)}]
+    if kind == CONSENT:
+        return [{"seq": seq, "type": "consent", "consent": consent_obj(r)}]
     p = r["payload"]
     if (p["conversation"], p["turn"]) not in questions:     # 不是 App 发的这一轮（比如对着 App 的对话跑了 local-helper ask）
         return []
@@ -273,8 +284,8 @@ def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, 
 def sync_page(conn: Connection, after: int, limit: int) -> dict:
     """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
     rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), SOURCE,
-                                list(MEMORY_KINDS), SERVER, SOURCE, CORRECTION, SERVER, SOURCE, LEARN, SERVER, GW_SOURCE,
-                                TURN, GATEWAY, SOURCE, CONVERSATION, ERASE_SOURCE, ERASE, limit + 1)).fetchall()
+                                list(MEMORY_KINDS), SERVER, SOURCE, CORRECTION, SERVER, SOURCE, LEARN, SERVER, SOURCE, CONSENT, SERVER,
+                                GW_SOURCE, TURN, GATEWAY, SOURCE, CONVERSATION, ERASE_SOURCE, ERASE, limit + 1)).fetchall()
     questions = questions_for(conn, {r["payload"]["conversation"] for r in rows if r["kind"] == TURN})
     items: list[dict] = []
     size, cursor, used = 0, after, 0

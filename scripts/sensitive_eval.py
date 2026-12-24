@@ -149,13 +149,13 @@ def main() -> None:
         for _ in range(args.rounds):
             t0 = time.monotonic()
             try:
-                items, _ = sensitive.classify(v, messages)
+                items, _ = sensitive.classify(v, messages, originals=[])
             except BadAnswer as e:
                 bad += 1
                 print(f"  不合格式｜{group}·{name}｜{str(e)[:200]}")
                 continue
             took.append(time.monotonic() - t0)
-            got = set(sensitive.decide(items, {})["found"])
+            got = {x["topic"] for x in items if x["his"]}
             pairs += len(want)
             miss, extra = want - got, got - want
             missed += len(miss)

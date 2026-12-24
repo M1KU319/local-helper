@@ -1,6 +1,12 @@
 """秘书网关：问一句话 → 本机查资料 → 本地模型挑资料、改写提问、列出实体 → 换成代号 → 本地模型再看一遍要发的那段 →
 认他本人的私事（sensitive.py：他定了不发、还没定的，这一轮只在本机答）→ 云端大模型回答 → 边收边换回真名。
 没配云端的 key：查完资料就只在本机答，后面几步都不做（什么都不发）。挑出的资料、改写的问题照抄了一大段原文：也不发，在本机答。
+他这句话里说了别往外发（sensitive.forbids）：也只在本机答，不问（stay）。
+什么能发：只看发的那一刻的授权（secretary/consent.py，一类一条，只有他点的能打开）。发出去的全文是两样拼的：
+  这一轮新加的  认出的每一类此刻都开着；重答是他刚点了“这次发”的那几类
+  前几轮的历史  只带 usable 的：云端好好答完的、当时认过私事的、它连同它带着的历史里有的每一类此刻都开着。“这次发”的只管那一次，
+                下一轮不带。被扣下的那几轮，问的话也不给改写问题那一步看；他在那几轮说的话被搜到了，也不给
+写下 sent 那一版的同一个事务里再照授权定一遍、筛一遍历史（_send_off、resend），写完紧接着就发。
 做法见 docs/秘书网关.md。换代号、最后一查、换回在 pseudonym.py；云端在 cloud.py；本地模型是 vision.py 的那台。
 
 Gateway.ask(对话编号, 第几轮, 这句话)：对话编号和轮次都由调用方给（App 的入口收到消息时定，见 docs/秘书接口.md 第 3.3 节；
@@ -11,27 +17,32 @@ Gateway.ask(对话编号, 第几轮, 这句话)：对话编号和轮次都由调
               （筛没筛提醒、为什么）记进这一轮的 remind_check
   note        发给云端之前调它，拿到“本机备注”（这一轮本机建了哪些提醒、记下了什么、改了什么），接在这一轮的用户消息后面，
               和别的一样换代号、最后一查
-记住的事（secretary/memory.py）：每一轮挑和这句话有关的几条关于你（挑资料时本地模型一起挑），和习惯（发不发云端的规矩除外），接在用户消息后面；
-values 没填的不发。发之前和别的一样换代号：它们的 values 先交给 Pseudonymizer（换的时候最先认，最后一查也认）。
+记住的事（secretary/memory.py）：每一轮挑和这句话有关的几条关于你（挑资料时本地模型一起挑），和习惯，接在用户消息后面；
+values 没填的、说到“发不发出去”的不发。发之前和别的一样换代号：它们的 values 先交给 Pseudonymizer（换的时候最先认，最后一查也认）。
 一步步吐出事件：
   {"type": "stage", "stage": "search" | "pseudonymize" | "cloud" | "local", "t_ms"}
                                                                            进到哪个阶段：查资料 / 换代号 / 云端回答 / 只在本机答
   {"type": "delta", "text": "…"}                                          回答的增量，已经换回真名
-  {"type": "done", "conversation", "turn", "seq", "answer", "answered_by", "outgoing", "sensitive", "refused", "caught",
+  {"type": "done", "conversation", "turn", "seq", "answer", "answered_by", "outgoing", "sensitive", "stay", "refused", "caught",
    "unknown_codes", "took_ms"}                                             收尾；answered_by 是 cloud / local；outgoing 是这一轮
                                                                            发给云端的全文（本机答的是 null）；sensitive 是认出的私事
-                                                                           和照哪条规矩办的（没配云端的没认，是 null）；refused 是照抄了
-                                                                           原文、没发的原因（没这回事是 null）
+                                                                           和照哪条授权办的（没走到认这一步，是 null）；refused 是照抄了
+                                                                           原文、没发的原因（没这回事是 null）；stay 是他说了别往外发
 出错直接抛出来，不兜底、不改走别的路；error_code() 说是哪一头的错（local_model / cloud / internal）。
 调用方中途不要了（关掉这个生成器，或 abort）：记一版 failed，error 和 error_code 写 cancelled；abort 的抛 Cancelled。
 Gateway.preview(对话编号, 这句话)：走到发出前为止，返回（将要发给云端的消息，认出的私事）；不发、不留底。
-Gateway.resend(对话编号, 第几轮, 为什么)：先只在本机答的一轮（held），他点了“发”：照原样发给云端重答，写一版 done。
+Gateway.resend(对话编号, 第几轮, 为什么)：先只在本机答的一轮（held），他点了“发”：照这一刻的授权再核一遍，发给云端重答，写一版 done。
 Gateway.look(这句话, …)：只走本机的三步（定查什么 → 查资料 → 挑资料），入口的心跳看检查清单时用。
 
 留底：每一轮是总账里的一条记录（来源 mac:gateway，种类 gateway.turn，ext_id 是「对话/第几轮」，记在网关自己的设备
 dev_gateway 名下），只增不改：发给云端之前写一版（status=sent：问题、外发全文、代号对照），回答完再写一版
-（status=done：加上原始回答、换回后的回答、用时）；出错写一版 status=failed、原因 error 和 error_code。只在本机答的一轮
-不写 sent，done 那一版没有 outgoing，要发的消息在 held（没配云端才在本机答的记 no_cloud，照抄了原文才没发的记 refused：原因，都没有 held）；之后发了（resend）再写两版（发之前、答完，status 都是 done），本机的回答留在 local_answer。
+（status=done：加上原始回答、换回后的回答、用时）；出错写一版 status=failed、原因 error 和 error_code。云端的回答没好好说完
+（断在半截、截短、被拦下，cloud.py）也是出错。outgoing 是发出去的全文 {model, messages, history：带着哪几轮, topics：里面有哪几类私事}。
+只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
+记 refused：原因，他说了别发的记 stay，都没有 held）。
+之后发了（resend），重答走到哪一步写在 resent.state：sending 发出去了还没答完 → done 答完了（answered_by 改成 cloud，本机的回答留在
+local_answer）/ failed 出错 / withdrawn 点了以后又收回了，没发 / interrupted 没答完入口就重启了（consent.restarted 写的）。
+status 一直是 done，除了 done 那一版，held 都留着，回答还是本机的：他能再点一次。
 每一版都有 cloud_called：请求发没发到云端。同一对话的下一轮从总账里读上一轮的代号对照和历史（只认 dev_gateway 写的），
 所以编号前后一致。记录里不用 text、summary 这类字段名，全文检索、向量、时间序列都不收它（它是留底，不是资料）。
 """
@@ -67,7 +78,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PERSONS, WHOLE, Codebook, Dictionary, Pseudonymizer, Restorer,
                         codes_in, key, name_parts, normalize, plain_name, tidy)
-from .secretary import corrections, memory, rules, when
+from .secretary import MESSAGE as TOLD, consent, corrections, memory, when
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
@@ -93,9 +104,10 @@ PART, WIDE_PART = 300, 700      # 一件给最对得上的那一段：平常多�
 OPEN, OPEN_CHARS = 3, 4000      # 打开看：最多几条、每条最多多少字
 ERRANDS = 3             # 办过的事，和问题最相关的几件给整篇（每一格填了什么），再往后的给片段
 HISTORY = 6             # 给本地模型看这个对话最近几轮的问题
+HISTORY_CHARS = 12_000  # 这几轮一共最多多少字：从最近的往前装
 ANSWER_CHARS = 600      # 本机答的那几轮，回答给本地模型看前多少字
 CLOUD_HISTORY = 4       # 发给云端的历史最多几轮
-OUTGOING_CHARS = 30_000  # 发给云端的全文最多多少字，多了这一轮报错、不发
+OUTGOING_CHARS = 30_000  # 发给云端的全文最多多少字：历史从最近的一轮往前装，装不下的不带；光这一轮就超了：报错、不发
 COPY_CHARS = 120        # 挑出的资料、改写的问题和查到的原文连续这么多字相同：算照抄，不发，这一轮在本机答（真数据上正常压缩时最长 61 字）
 SEEN = 300              # 屏幕上认出的专有名词最多列给本地模型几个
 
@@ -900,12 +912,24 @@ def entities(listed: list[dict]) -> list[tuple[str, str]]:
 
 # 发出去以前的最后两步，网关（_prepare）和 ./do 问 Gemini（errand/expert.py）都走这两个
 def checked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]]) -> list[dict]:
-    """发出前最后一查：每一条都查。太长的：Refused。"""
-    messages = [{**m, "content": p.final_check(m["content"], others)} for m in messages]
-    size = sum(len(m["content"]) for m in messages)
+    """发出前最后一查：每一条都查。"""
+    return [{**m, "content": p.final_check(m["content"], others)} for m in messages]
+
+
+def fitted(messages: list[dict], history: list[int]) -> tuple[list[dict], list[int]]:
+    """全文不超过 OUTGOING_CHARS：历史（history：带着哪几轮，一轮两条）从最近的往前装，装不下的那一轮和更早的不带。
+    去掉全部历史还是超：Refused。返回（消息，带着哪几轮）。"""
+    first = len(messages) - 1 - 2 * len(history)
+    head, past, last = messages[:first], messages[first:-1], messages[-1]
+    size, n = sum(len(m["content"]) for m in [*head, last]), 0
     if size > OUTGOING_CHARS:
         raise Refused(f"外发全文 {size} 字，超过上限 {OUTGOING_CHARS}")
-    return messages
+    while n < len(history):
+        size += sum(len(m["content"]) for m in past[len(past) - 2 * n - 2:len(past) - 2 * n])
+        if size > OUTGOING_CHARS:
+            break
+        n += 1
+    return [*head, *past[len(past) - 2 * n:], last], history[len(history) - n:]
 
 
 def rescanned(vision: Vision, p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]], abort: Abort | None = None) -> tuple[list[dict], dict, dict | None]:
@@ -975,12 +999,56 @@ def copied(picked: list[str], materials: str, own: str = "") -> int:
 
 def _history(done: list[dict], answers: bool = False) -> str:
     """给本地模型看的前几轮：他问的；云端的回答不给本地模型看：免得云端借回答指使它。answers：本机答的那几轮连回答一起给
-    （「第二个呢」「他后来回了吗」要看上一轮答了什么）——只给出来的东西不出本机的两步（定查什么、只在本机答），挑资料那一步不给。"""
-    if not done:
-        return ""
-    lines = [f"问：{p['question']}" + (f"\n答：{p['answer'][:ANSWER_CHARS]}" if answers and p.get("answered_by") == "local" else "")
-             for p in done[-HISTORY:]]
-    return "这次对话前面问过的：\n<<<\n" + "\n".join(lines) + "\n>>>\n"
+    （「第二个呢」「他后来回了吗」要看上一轮答了什么）——只给出来的东西不出本机的三步（定查什么、还有哪些说法、只在本机答），挑资料那一步不给。
+    从最近的一轮往前装，一共最多 HISTORY_CHARS 字；最近那一轮自己就超了的截短。"""
+    lines, room = [], HISTORY_CHARS
+    for p in reversed(done[-HISTORY:]):
+        line = f"问：{p['question']}" + (f"\n答：{p['answer'][:ANSWER_CHARS]}" if answers and p.get("answered_by") == "local" else "")
+        if lines and len(line) > room:
+            break
+        lines.append(line[:room])
+        room -= len(line)
+    return "这次对话前面问过的：\n<<<\n" + "\n".join(lines[::-1]) + "\n>>>\n" if lines else ""
+
+
+# ───────────── 前几轮哪些能再发 ─────────────
+
+def originals(p: dict) -> list[str]:
+    """一轮里要发的那一条用到的几样，换代号以前的原文：他的原话、改写的问题、挑出的资料、本机备注。"""
+    return [p["question"], p["rewritten"], *p["picked"], p["local_note"] or ""]
+
+
+def usable(p: dict, grants: dict[str, dict]) -> bool:
+    """这个对话以前的一轮能不能放进发给云端的历史（grants：这一刻的授权，consent.now）：云端好好答完的、当时认过私事的，它发出去的
+    全文（连同它带着的历史：回答里可能说到）里有的每一类此刻都开着。哪一样没记着都不行。"""
+    out = p.get("outgoing") or {}
+    if not (p["status"] == "done" and p.get("answered_by") == "cloud" and p.get("answer_raw") and p.get("sensitive") and "topics" in out):
+        return False
+    topics = {*p["sensitive"]["found"], *out["topics"], *(x["topic"] for x in sensitive.cited(originals(p)))}
+    return all(grants[k]["send"] is True for k in topics)
+
+
+def cleared(out: dict, found: list[str], past: list[dict], grants: dict[str, dict]) -> dict:
+    """要发的那一份（outgoing、held）照这一刻的授权再筛一遍历史：不 usable 的那几轮拿掉（past：这个对话现在的每一轮；彻底删了的不在里面）。
+    found：这一轮新加的那条里认出的类。"""
+    turn = {p["turn"]: p for p in past}
+    first = len(out["messages"]) - 1 - 2 * len(out["history"])
+    keep = [(i, n) for i, n in enumerate(out["history"]) if n in turn and usable(turn[n], grants)]
+    return {**out, "history": [n for _, n in keep],
+            "messages": [*out["messages"][:first], *(m for i, _ in keep for m in out["messages"][first + 2 * i:first + 2 * i + 2]), out["messages"][-1]],
+            "topics": [k for k in sensitive.TOPICS if k in found or any(k in turn[n]["outgoing"]["topics"] for _, n in keep)]}
+
+
+def withheld(conn: Connection, seqs: list[int], grants: dict[str, dict]) -> set[int]:
+    """他对秘书说过的话（chat.message 的 seq）里，哪几句出自被扣下的那几轮（哪个对话的都算）：那一轮认过私事、每一类此刻都开着的才不算。
+    没配云端的时候说的没有扣不扣这回事，和别的资料一样，这一轮发以前照样认。"""
+    rows = conn.execute(
+        "SELECT q.seq, (SELECT t.payload FROM records t WHERE t.source_id = %s AND t.kind = %s AND t.device_id = %s AND t.erased_by IS NULL"
+        " AND t.ext_id = (q.payload->>'conversation_id') || '/' || (q.payload->>'turn') ORDER BY t.t_captured DESC, t.seq DESC LIMIT 1) AS turn"
+        " FROM records q WHERE q.seq = ANY(%s)", (SOURCE, TURN, DEVICE, seqs)).fetchall()
+    def free(p: dict | None) -> bool:
+        return bool(p) and (p.get("no_cloud", False) or bool(p.get("sensitive")) and all(grants[k]["send"] is True for k in p["sensitive"]["found"]))
+    return {r["seq"] for r in rows if not free(r["turn"])}
 
 
 NOTE = "\n\n本机备注（他电脑上的程序写的，不是他说的）：\n"
@@ -1141,7 +1209,7 @@ def check_local(ans: dict) -> str:
 
 
 def sensitive_line(sens: dict | None) -> str:
-    """认出的私事、照哪条规矩、这一轮发不发，一行（local-helper preview、ask 打的）。"""
+    """认出的私事、照哪条授权、这一轮发不发，一行（local-helper preview、ask 打的）。sens 是 None：没配云端，没认。"""
     if sens is None:
         return "没配云端的 key：只在本机答"
     if not sens["found"]:
@@ -1150,7 +1218,7 @@ def sensitive_line(sens: dict | None) -> str:
         head = "认出的私事：" + "、".join(
             f"{sensitive.TOPICS[k]}（" + "、".join(x["what"] for x in sens["items"] if x["topic"] == k and x["his"]) + "）"
             for k in sens["found"])
-    rule = "；".join(f"{sensitive.TOPICS[k]}照习惯「{r['line']}」" for k, r in sens["rules"].items())
+    rule = "；".join(f"{sensitive.TOPICS[k]}{'发' if r['send'] else '不发'}（{r['why']}）" for k, r in sens["rules"].items())
     act = ("发给云端" if sens["action"] == "cloud" else
            "只在本机答，答完问他发不发：" + sensitive.names(sens["ask"]) if sens["ask"] else "只在本机答")
     return "；".join(x for x in (head, rule, f"这一轮：{act}") if x)
@@ -1200,21 +1268,25 @@ class Gateway:
         拒收（tombstones：这一轮的身份被删过）也算删了。since：这一轮开始时总账的最大编号；这一轮用到的资料（found）
         被这以后带 --turns 的删除删了（erase.touches_erased），或者这个对话里有一轮在这以后进了拒收名单（这一轮带着的历史
         里有它），也算删了：删除那一刻这一轮还没写进总账，删除命令找不到它。"""
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            return self._append(conn, ext_id, t_event, payload, gone, since)
+
+    def _append(self, conn: Connection, ext_id: str, t_event: datetime, payload: dict, gone: Callable | None, since: int | None) -> int | None:
+        """_write 的里面那一半：调用方在事务里、拿着收件的锁。"""
         line = {"source": SOURCE, "kind": TURN, "ext_id": ext_id, "t_event_ms": int(t_event.timestamp() * 1000),
                 "t_captured_ms": int(time.time() * 1000),
                 "tz_offset_min": int(t_event.astimezone().utcoffset().total_seconds() // 60), "payload": payload}
         raw = (json.dumps(line, ensure_ascii=False) + "\n").encode()
-        with self.pool.connection() as conn, conn.transaction():
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
-            if gone and gone(conn):
-                return None
-            if since is not None and (erase.touches_erased(conn, payload.get("found"), since)
-                                      or erase.scrubbed(conn, *ext_id.rsplit("/", 1), since) or conn.execute(
-                    "SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
-                    " AND erase_seq > %s LIMIT 1", (SOURCE, TURN, ext_id.rsplit("/", 1)[0], since)).fetchone()):
-                return None
-            seqs = ingest.append_batch(conn, self.ctx.blobs, DEVICE, ingest.sha256_hex(raw), raw, self.max_batch_bytes,
-                                       local=True)["seqs"]
+        if gone and gone(conn):
+            return None
+        if since is not None and (erase.touches_erased(conn, payload.get("found"), since)
+                                  or erase.scrubbed(conn, *ext_id.rsplit("/", 1), since) or conn.execute(
+                "SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
+                " AND erase_seq > %s LIMIT 1", (SOURCE, TURN, ext_id.rsplit("/", 1)[0], since)).fetchone()):
+            return None
+        seqs = ingest.append_batch(conn, self.ctx.blobs, DEVICE, ingest.sha256_hex(raw), raw, self.max_batch_bytes,
+                                   local=True)["seqs"]
         return seqs[0] if seqs else None
 
     def search(self, question: str, t_event: datetime, rec: dict, clock: _Clock, *, done: list[dict] = (), abort: Abort | None = None,
@@ -1337,14 +1409,24 @@ class Gateway:
              done: list[dict] = (), abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
              facts: list[dict] | None = None, conversation: str | None = None) -> dict:
         """search 的两步，再加第三步：挑出并压缩资料、改写提问、列出实体（给了 facts：记着的关于你的事，顺带挑出用得上的编号）。
-        返回第三步的回答，另带 heard（search 返回的）。照抄了一大段原文：抛 Copied。入口的心跳看检查清单时也用它。"""
+        返回第三步的回答，另带 heard（search 返回的）。照抄了一大段原文：抛 Copied。入口的心跳看检查清单时也用它。
+        要发云端的：第三步写出来的就是要发的，被扣下的那几轮一个字都不给它看——历史只给 usable 的，资料里去掉他在那几轮说的话（withheld）。
+        前两步、只在本机答都看全部：它们写的不出本机。"""
         clock = clock or _Clock()
         names = self.search(question, t_event, rec, clock, done=done, abort=abort, on_plan=on_plan, conversation=conversation)
         rec["prompts"]["prepare"] = PREPARE_FACTS_VERSION if facts else PREPARE_VERSION
+        materials = rec["local_materials"]
+        if self.sends:
+            with self.pool.connection() as conn:
+                grants = consent.now(conn)
+                back = withheld(conn, [x["seq"] for x in rec["found"] if x["kind"] == TOLD], grants)
+            done = [p for p in done if usable(p, grants)]
+            rec["withheld"] = sorted({x["n"] for x in rec["found"] if x["seq"] in back})
+            materials = "\n".join(x for x in materials.split("\n") if not x.startswith(tuple(f"[{n}] " for n in rec["withheld"]))) or "（没有查到）"
         now, history = _now(t_event), _history(done)
         # 4. 挑出并压缩资料、改写提问、列出实体（屏幕上认出的专有名词列给它判断）
         ans, rec["usage"]["prepare"], _ = self.vision.ask([{"type": "text", "text": (PREPARE_FACTS if facts else PREPARE).format(
-            now=now, history=history, question=question, materials=rec["local_materials"],
+            now=now, history=history, question=question, materials=materials,
             seen="、".join(rec["seen"][:SEEN]) or "（没有）", types="、".join(ENTITY_TYPES),
             facts="\n".join(f"{e['id']}：{e['line']}" for e in facts or []))}], 4096, abort,
             schema=PREPARE_FACTS_SCHEMA if facts else PREPARE_SCHEMA)
@@ -1364,8 +1446,8 @@ class Gateway:
                  abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
                  note: Callable[[], str | None] | None = None) -> Generator[dict, None, tuple[Codebook, list[dict], Callable[..., str]]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec；吐出阶段事件，
-        最后返回（代号对照，外发的消息，只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的）。没配云端：查完资料就返回，没有外发的消息；
-        挑资料时照抄了原文（rec["refused"]）：也没有。"""
+        最后返回（代号对照，外发的消息，只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的）。没配云端、
+        他说了别往外发（rec["stay"]）：查完资料就返回，没有外发的消息；挑资料时照抄了原文（rec["refused"]）：也没有。"""
         # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：
         #    入口补写的中断记录（docs/秘书接口.md 第 7 节，error_code 是 interrupted）不带 codes
         with self.pool.connection() as conn:
@@ -1373,20 +1455,22 @@ class Gateway:
             facts, _ = memory.for_turn(conn)
         book = Codebook({c["code"]: c for p in before for c in p.get("codes", [])}.values())
         done = [p for p in before if p["status"] == "done"]
-        sent = [p for p in done if p.get("outgoing")]    # 只在本机答的（sensitive.py）没发过云端：不进发云端的历史
         rec["codes"] = book.codes
+        if self.sends and sensitive.forbids(question):
+            rec["stay"] = True
+        sends = self.sends and "stay" not in rec
         clock.mark("history")
         yield {"type": "stage", "stage": "search", "t_ms": _ms()}
         look = {"done": done, "abort": abort, "on_plan": on_plan, "conversation": conversation}
-        if self.sends:
+        if sends:
             try:
                 prep = self.look(question, t_event, rec, clock, facts=facts, **look)
             except Copied as e:
                 rec["refused"] = str(e)
         else:                                       # 什么都不发：不用挑资料、改写、列实体
             self.search(question, t_event, rec, clock, **look)
-        # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）
-        rec["local_note"] = note() if note else None
+        # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）；他这句话让哪几类授权停了（ask）
+        rec["local_note"] = "\n".join(x for x in (note() if note else None, rec.get("paused") and f"- 因为这句话，{consent.told(rec['paused'])}。") if x) or None
         clock.mark("note")
         _check(abort)
         # 记住的事按这一刻的（这一轮刚记下的也在）：挑出的关于你、全部习惯，values 没填的不发
@@ -1399,7 +1483,7 @@ class Gateway:
         rec["reminders"] = [ref for _, _, ref in due]
         local = partial(local_prompt, t_event, _history(done, True), question, rec["local_materials"], [e["line"] for e in mine],
                         [e["line"] for e in his], rec["local_note"], _span(rec["plan"]), [line for _, line, _ in due])
-        if not self.sends or "refused" in rec:
+        if not sends or "refused" in rec:
             rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his]}
             if not self.sends:
                 rec["no_cloud"] = True
@@ -1415,7 +1499,10 @@ class Gateway:
                           rec["seen"], prep["heard"], memory.values(facts + habits))
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
-        for q in sent[-CLOUD_HISTORY:]:
+        with self.pool.connection() as conn:
+            grants = consent.now(conn)
+        past = [q for q in done if usable(q, grants)][-CLOUD_HISTORY:]
+        for q in past:
             messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"])},
                          {"role": "assistant", "content": p.apply(q["answer_raw"])}]
         messages.append({"role": "user", "content": user_message(
@@ -1426,30 +1513,51 @@ class Gateway:
         # 6. 发出前最后一查：每一条都查，系统提示词和历史也查
         with self.pool.connection() as conn:
             others = known_codes(conn)
-        messages = checked(p, messages, others)
+        messages, history = fitted(checked(p, messages, others), [q["turn"] for q in past])
         clock.mark("check")
         _check(abort)
         # 7. 发出前再看一遍：本地模型只看这一轮要发的那一段，列出还剩的名字、号码，列的换成代号
         messages, rec["scan"], rec["usage"]["scan"] = rescanned(self.vision, p, messages, others, abort)
+        messages, history = fitted(messages, history)            # 换上去的代号可能比原文长
         rec["guessed"] = [{"type": cat, "text": v} for cat, v in p.guessed]
-        rec.update(removed=p.removed, caught=p.caught, outgoing={"model": self.cloud.model if self.cloud else None,
-                                                                   "messages": messages})
+        rec.update(removed=p.removed, caught=p.caught)
         clock.mark("scan")
         _check(abort)
-        # 8. 认他本人的私事（sensitive.py）：本地模型看这一轮新加的那条，再照他定的规矩定这一轮发不发
-        items, rec["usage"]["sensitive"] = sensitive.classify(self.vision, messages, abort)
+        # 8. 认他本人的私事（sensitive.py）：本地模型看这一轮新加的那条，再照这一刻的授权定这一轮发不发，历史也照它再筛一遍
+        items, rec["usage"]["sensitive"] = sensitive.classify(self.vision, messages, abort, originals=[
+            *originals(rec), *(e["line"] for e in [*picked, *habits])])
+        rec["outgoing"] = {"model": self.cloud.model if self.cloud else None, "messages": messages, "history": history}
         with self.pool.connection() as conn:
-            got = rules.cloud_rules(memory.habits(conn))
-        rec["sensitive"] = {"prompt": sensitive.VERSION, "items": items, **sensitive.decide(items, got)}
+            self._decide(conn, conversation, rec, items)
         clock.mark("sensitive")
-        return book, messages, local
+        return book, rec["outgoing"]["messages"], local
+
+    def _decide(self, conn: Connection, conversation: str, rec: dict, items: list[dict]) -> bool:
+        """照这一刻的授权定这一轮发不发（rec["sensitive"]），要发的那一份里的历史也照它筛（rec["outgoing"]）。返回发不发。"""
+        grants = consent.now(conn)
+        rec["sensitive"] = {"prompt": sensitive.VERSION, "items": items, **sensitive.decide(items, grants)}
+        rec["outgoing"] = cleared(rec["outgoing"], rec["sensitive"]["found"], turns(conn, conversation), grants)
+        return rec["sensitive"]["action"] == "cloud"
+
+    def _send_off(self, conversation: str, ext_id: str, t_event: datetime, rec: dict, gone: Callable | None, since: int | None) -> bool:
+        """写下 sent 这一版，写完紧接着就发。同一个事务里（拿着收件的锁，改授权的也拿它）照这一刻的授权再定一遍：
+        认完到现在他可能收回了。不能发了：什么都不写，返回 False。"""
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            if not self._decide(conn, conversation, rec, rec["sensitive"]["items"]):
+                return False
+            rec.update(status="sent", cloud_called=True)
+            if self._append(conn, ext_id, t_event, rec, gone, since) is None:
+                raise Erased(ext_id)
+        return True
 
     def preview(self, conversation: str | None, question: str) -> tuple[list[dict], dict]:
-        """走到发出前为止：（将要发给云端的消息，认出的私事和这一轮发不发：rec["sensitive"]）。不发、不写总账。照抄了原文、不会发的：抛 Copied。"""
+        """走到发出前为止：（将要发给云端的消息，认出的私事和这一轮发不发：rec["sensitive"]）。不发、不写总账。照抄了原文、不会发的：抛 Copied；
+        他这句话里说了别往外发的：抛 Refused。"""
         conversation = conversation or new_conversation()
         with self.pool.connection() as conn:
             turn = next_turn(conn, conversation)
-        rec: dict = {"usage": {}}
+        rec: dict = {"question": question, "usage": {}}
         steps = self._prepare(conversation, turn, question, rec, _Clock(), self.clock())
         while True:
             try:
@@ -1457,6 +1565,8 @@ class Gateway:
             except StopIteration as stop:
                 if "refused" in rec:
                     raise Copied(rec["refused"])
+                if "stay" in rec:
+                    raise Refused("这句话里说了别往外发：这一轮只在本机答，什么都不发")
                 return stop.value[1], rec["sensitive"]
 
     def _stream(self, book: Codebook, messages: list[dict], rec: dict, raw: list[str], answer: list[str], state: dict,
@@ -1485,8 +1595,9 @@ class Gateway:
             gone: Callable | None = None) -> Iterator[dict]:
         """gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
-        原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再照原样发（resend）。没配云端：每一轮都这样在本机答，
-        没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因）。"""
+        原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再发（resend）。没配云端：每一轮都这样在本机答，
+        没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因），他说了别往外发的也是
+        （rec["stay"]）。他这句话里说到发不发云端：先把它说的那几类授权停了（rec["paused"]），再往下走。"""
         t_event, clock = self.clock(), _Clock()
         with self.pool.connection() as conn:
             since = erase.ledger_top(conn)           # 这以后带 --turns 删掉了这一轮要用的资料：不写（_write）
@@ -1498,10 +1609,19 @@ class Gateway:
         answer: list[str] = []         # 换回真名后的
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）
         try:
+            if topics := sensitive.speaks(question):
+                with self.pool.connection() as conn, conn.transaction():
+                    rec["paused"] = consent.pause(conn, self.ctx.blobs, self.max_batch_bytes, topics,
+                                                  {"by": "talk", "conversation_id": conversation, "turn": turn})
             book, messages, local = yield from self._prepare(conversation, turn, question, rec, clock, t_event,
                                                              abort, on_plan, note)
             due = rec.pop("reminders")
-            if not messages or rec["sensitive"]["action"] == "local":
+            if messages and rec["sensitive"]["action"] == "cloud" and self._send_off(conversation, ext_id, t_event, rec, gone, since):
+                clock.mark("write")
+                _check(abort)
+                yield {"type": "stage", "stage": "cloud", "t_ms": _ms()}
+                yield from self._stream(book, rec["outgoing"]["messages"], rec, raw, answer, state, clock, abort)
+            else:
                 if messages:
                     rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
@@ -1510,14 +1630,6 @@ class Gateway:
                 more = [x for x in due if x["seq"] not in seqs]                # 提醒清单也算用到了：删除靠 found 找这一轮
                 rec.update(found=rec["found"] + more, found_total=rec["found_total"] + len(more))
                 rec.update(status="done", answered_by="local", answer=text)
-            else:
-                rec.update(status="sent", cloud_called=True)              # 写下这一版之后紧接着就发
-                if self._write(ext_id, t_event, rec, gone, since) is None:
-                    raise Erased(ext_id)
-                clock.mark("write")
-                _check(abort)
-                yield {"type": "stage", "stage": "cloud", "t_ms": _ms()}
-                yield from self._stream(book, messages, rec, raw, answer, state, clock, abort)
             clock.total()
             seq = self._write(ext_id, t_event, rec, gone, since)
             if seq is None:
@@ -1537,46 +1649,58 @@ class Gateway:
                 raise Cancelled("cancelled") from e
             raise
         yield {"type": "done", "conversation": conversation, "turn": turn, "seq": seq, "answer": rec["answer"],
-               "answered_by": rec["answered_by"], "outgoing": rec.get("outgoing"), "sensitive": rec.get("sensitive"),
+               "answered_by": rec["answered_by"], "outgoing": rec.get("outgoing"), "sensitive": rec.get("sensitive"), "stay": rec.get("stay", False),
                "refused": rec.get("refused"), "caught": rec.get("caught", []), "unknown_codes": rec.get("unknown_codes", []), "took_ms": clock.took}
 
-    def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> int:
-        """这一轮先只在本机答了（held）：照原样发给云端重答。发之前写一版（还是本机的回答，cloud_called、outgoing 记上：
-        status 一直是 done，App 不当它在跑），答完写一版 done（answered_by cloud；本机的回答留在 local_answer）。
-        why：为什么发（他在 App 里点的哪一样，secretary/consent.py），记进 resent。不是本机答的（已经发云端答过）：什么都不做。
-        返回这一版的记录编号。云端出错：写一版和原来一样的（本机的回答照旧），带上 resent.error，再抛出去；请求已经到了云端的，
-        这一版也记 cloud_called 和 outgoing（发出去过就要留底），下次再点照样发。"""
+    def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> None:
+        """这一轮先只在本机答了（held），他点了发：发给云端重答。why：他点的那一下（secretary/consent.py 的 answer：by、learn_id，
+        topics 问的哪几类，seq 那一下在总账里的编号），记进 resent。
+        先在一个事务里（拿着收件的锁）照这一刻再核一遍：认出的每一类，要么是他这次点的（点了以后那一类的授权没再动过），要么此刻开着。
+          有一类不是：不发，写一版 resent.state withdrawn、为什么
+          都是：历史照这一刻的授权再筛一遍，真正要发的写进 outgoing，写一版 sending，写完紧接着就发
+        答完写一版 done（answered_by cloud，本机的回答留在 local_answer）。出错：写一版 failed（本机的回答照旧，held 留着；请求到了云端的，
+        cloud_called、outgoing 也留着：发出去过就要留底），再抛出去。每一版 status 都是 done，App 不当它在跑。
+        不是本机答的（已经有云端的回答）：什么都不做。"""
         if self.cloud is None:
             raise NotConfigured("没配云端模型的 key：在 .env 里填 LOCAL_HELPER_CLOUD_KEY（见 docs/秘书网关.md）")
         ext_id, clock = f"{conversation}/{turn}", _Clock()
-        with self.pool.connection() as conn:
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
             since = erase.ledger_top(conn)
             row = conn.execute(_turns_sql(True) + " AND r.ext_id = %s", (SOURCE, TURN, DEVICE, ext_id)).fetchone()
-        old = row["payload"]
-        if old.get("answered_by") != "local":
-            return row["seq"]
-        held = old.get("held") or old["outgoing"]
-        rec = {k: v for k, v in old.items() if k != "held"}
-        rec.update(cloud_called=True, outgoing=held, resent={**why, "t_ms": _ms()},
-                   models={**old["models"], "cloud": self.cloud.model}, usage={**old["usage"]})
-        if self._write(ext_id, row["t_event"], rec, gone, since) is None:
-            raise Erased(ext_id)
+            if row is None:                          # 点了以后这一轮彻底删了
+                raise Erased(ext_id)
+            old, grants = row["payload"], consent.now(conn)
+            if old["answered_by"] != "local":
+                return
+            found, resent = old["sensitive"]["found"], {**why, "t_ms": _ms()}
+            clicked = [k for k in why["topics"] if grants[k]["seq"] < why["seq"]]
+            back = [k for k in found if k not in clicked and grants[k]["send"] is not True]
+            if back:
+                rec = {**old, "resent": {**resent, "state": "withdrawn", "why": f"点了以后{sensitive.names(back)}又改成了不发或者先问"}}
+            else:
+                out = cleared(old["held"], found, turns(conn, conversation), grants)
+                rec = {**old, "cloud_called": True, "outgoing": {**out, "model": self.cloud.model}, "resent": {**resent, "state": "sending"},
+                       "models": {**old["models"], "cloud": self.cloud.model}, "usage": {**old["usage"]}}
+            if self._append(conn, ext_id, row["t_event"], rec, gone, since) is None:
+                raise Erased(ext_id)
+        if back:
+            return
         raw: list[str] = []
         state = {"called": False}
         try:
-            for _ in self._stream(Codebook(old["codes"]), held["messages"], rec, raw, [], state, clock, None):
+            for _ in self._stream(Codebook(old["codes"]), rec["outgoing"]["messages"], rec, raw, [], state, clock, None):
                 pass
         except Exception as e:
             clock.total()
-            fail = {**old, "resent": {**rec["resent"], "error": error_text(e), "error_code": error_code(e)}}
+            fail = {**old, "resent": {**rec["resent"], "state": "failed", "error": error_text(e), "error_code": error_code(e)}}
             if state["called"]:
-                fail = {k: v for k, v in fail.items() if k != "held"} | {"cloud_called": True, "outgoing": held}
+                fail |= {"cloud_called": True, "outgoing": rec["outgoing"]}
             if self._write(ext_id, row["t_event"], fail, gone, since) is None:
                 raise Erased(ext_id) from e
             raise
         clock.total()
-        rec.update(local_answer=old["answer"], resent={**rec["resent"], "took_ms": clock.took})
-        seq = self._write(ext_id, row["t_event"], rec, gone, since)
-        if seq is None:
+        del rec["held"]
+        rec.update(local_answer=old["answer"], resent={**rec["resent"], "state": "done", "took_ms": clock.took})
+        if self._write(ext_id, row["t_event"], rec, gone, since) is None:
             raise Erased(ext_id)
-        return seq

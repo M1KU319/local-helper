@@ -5,7 +5,7 @@
   · 难题问 Gemini 的一次有了下文（答了、没问到、没让发、他没点头）：写一条（decisions.consulted），带发出去的全文和回答。
   · 同一格以前填过别的值，这次照他后来说的话换了：再写一条更正，挂到原来那条决定上（corrections.of_errand）。
   · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的。记下了什么，写一行进这一次的
-    noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
+    noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。说到发不发云端的，那几类授权停下来（consent.heard），也写一行。
 处理过的是哪一版记在 errand_seen，和写出来的同一个事务；这一版已经彻底删了就不写。
 """
 
@@ -17,7 +17,7 @@ from psycopg import Connection
 
 from ..gateway import Erased
 from ..projections import errand as work
-from . import DECISION, SERVER, SOURCE, corrections, decisions, ledger, memory, remember
+from . import DECISION, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, remember
 from .memos import zone_of
 
 # 还没处理的，先后照总账；先写填的和问的（不用模型），再摘他说的话
@@ -87,8 +87,14 @@ class Told(remember.Hear):
         claim(conn, self.r["seq"])
 
     def _run(self) -> None:
+        id = work.id_of(self.r["ext_id"])
+        if stopped := consent.heard(self.app, self.text, {"by": "errand", "id": id}, self.t_ms):      # 不等本地模型：先停
+            self._noted([consent.told(stopped)])
         super()._run()
+        self._noted([f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made])
+
+    def _noted(self, lines: list[str]) -> None:
         folder = Path(self.app.s.errand_dir) / work.id_of(self.r["ext_id"])
-        if self.made and folder.exists():                    # 办完了的没有了
+        if lines and folder.exists():                        # 办完了的没有了
             with (folder / "noted.txt").open("a") as f:
-                f.writelines(f"{e['line']}（{memory.LABEL[e['kind']]}）\n" for e in self.made)
+                f.writelines(f"{x}\n" for x in lines)
