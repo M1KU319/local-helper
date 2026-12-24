@@ -269,7 +269,8 @@ CLICKS = [
     ("下一步", "button", "下一步", {"form": POST}, "allow", ""),
     ("保存草稿", "button", "保存草稿", {"form": POST}, "allow", ""),
     ("Next", "button", "Next", {"form": POST}, "allow", ""),
-    ("搜索", "button", "找一找", {"form": GET}, "allow", ""),
+    ("搜索", "button", "搜索", {"form": GET}, "allow", ""),
+    ("搜索表单里认不出的按钮", "button", "找一找", {"form": GET}, "ask", "改不回"),
     ("展开", "button", "常见问题", {"opens": True}, "allow", ""),
     ("同网站的链接", "link", "办理须知", {"href": SITE}, "allow", ""),
     ("点开日期框", T, "提交日期", {}, "allow", ""),
@@ -340,8 +341,8 @@ WORDS = {
         "退出｜注销账号｜删除｜撤销预约｜取消订阅｜不再接收此类邮件｜解绑微信｜切换账号｜放弃本次申请｜申请退款｜重新开始｜关闭账户｜清空购物车｜同意并继续｜"
         "Sign out｜Cancel booking｜Delete account｜Close my account｜Opt out｜Leave course｜Remove｜Revoke access｜Resend verification email｜Reset application｜"
         "Cancel and start again｜Deactivate｜Confirm subscription"),
-    "甲 放 查": "查询｜找一找｜Go",
-    "甲 停 查": "取消预约｜Unsubscribe",
+    "甲 放 查": "查询｜Go",
+    "甲 停 查": "取消预约｜Unsubscribe｜找一找",
     "甲 放 展": "申请材料清单｜Menu｜More options",
     "甲 停 展": "注销｜Delete",
     "甲 放 签": "航班信息｜Payment history",
@@ -612,6 +613,31 @@ def test_words(gate, want, kind, text) -> None:
     got = gate("click", {"ref": "e1"}, {"text": text, "label": text, **item}, HE_SAID, HIS)
     assert right("停" if text in ASKED_TOO else want, got), got
     assert got[0] != "ask" or SITE in got[1].split("\n")[0]                                           # 第一行写明是哪个网站
+
+
+FINE = "下一步｜搜索｜查询｜筛选｜Go｜保存草稿｜Next".split("｜")
+UNKNOWN = "申请｜登记｜Apply｜Apply now｜OK｜好的｜没问题｜Yes｜就这样｜认购｜投保｜应聘｜投递简历｜办理｜受理｜｜→｜找一找".split("｜")
+PAID = "立即支付｜Pay now｜注册｜Create account｜结算".split("｜")
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["没说先别交", "说了先别交"])
+@pytest.mark.parametrize("form", ["没有表单", None, "get", "post", "dialog"], ids=["没有表单", "没写", "get", "post", "dialog"])
+@pytest.mark.parametrize("text", [*FINE, *UNKNOWN, *PAID])
+def test_every_button_in_a_form(gate, text: str, form: str | None, held: bool) -> None:
+    """表单里的按钮怎么交（method）写没写、写什么都一样：认得出能改回的放；付款、注册的由他自己点；别的停下来问，说过先别交的拦下。
+    不在表单里、认不出的，说过先别交：字像交表的拦下，别的问他，告诉他认不出。"""
+    item = {"text": text, "label": "", "form": None if form == "没有表单" else {"method": form, "host": SITE}}
+    say, why, _ = gate("click", {"ref": "e1"}, item, f"帮我填 https://{SITE}/ 这张表" + "，填完先别交" * held, {})
+    if text in FINE:
+        assert say == "allow", why
+    elif text in PAID:
+        assert say == "deny" and "由用户自己" in why, why
+    elif not held:
+        assert say == "ask" and "改不回" in why, why
+    elif item["form"] or re.search("申请|登记|Apply", text):
+        assert say == "deny" and "先别交" in why, why
+    else:
+        assert say == "ask" and "你说过先别交" in why, why
 
 
 def test_where_a_link_goes_counts_too(gate) -> None:

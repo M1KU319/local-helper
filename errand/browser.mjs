@@ -65,7 +65,7 @@ const describe = sent(function (el) {
     : 'value' in t && tag !== 'button' ? t.value : a('role') === 'combobox' ? picked(t.innerText) : clean(t.innerText);
   const to = (u) => new URL(u || '', win.location.href);
   const form = t.form && (type === 'submit' || type === 'image')
-    ? { method: (a('formmethod') || t.form.getAttribute('method') || 'get').toLowerCase(), host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
+    ? { method: (a('formmethod') || t.form.getAttribute('method') || '').toLowerCase() || null, host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;
   for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
