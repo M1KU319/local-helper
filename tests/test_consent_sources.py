@@ -610,10 +610,9 @@ def test_what_the_check_list_says_from_what_may_go(lh, env, tmp_path, beside):  
     env.w.upload([note("n1", "大提琴修好了，周五去取", "2026-12-20T08:00:00")])
     env.project()
     chat(lh, c, held := uid(), SAID)
-    path = tmp_path / "检查清单.md"
-    path.write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：大提琴修好了没有\n"))
+    listing(tmp_path, "- 每小时：大提琴修好了没有")
     if beside.startswith("以前"):
-        told(lh, "青栎公司还没给信", {(held, 1)}, check_id=heartbeat.load_checklist(path)[0].id)
+        told(lh, "青栎公司还没给信", {(held, 1)}, check_id=heartbeat.load_checklist(tmp_path / "检查清单.md")[0].id)
     elif beside.startswith("有一条"):
         held_line(lh, env, c, "habit", "说话都短一点")
     lh.local.keywords = ["大提琴"]
@@ -622,6 +621,40 @@ def test_what_the_check_list_says_from_what_may_go(lh, env, tmp_path, beside):  
     lh.now = None
     p = asked(lh, env, c, "大提琴可以")
     kept_back(p, PROACTIVE, "大提琴可以") if "扣着" in beside else goes_out(p, PROACTIVE, "大提琴可以去取了")
+
+
+def listing(tmp_path, *lines: str) -> None:
+    """检查清单上写着这几行。"""
+    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n" + "".join(f"{x}\n" for x in lines)))
+
+
+@pytest.mark.parametrize("line", ["大提琴修好了没有", "大提琴修好了没有，这件事别告诉别人", "大提琴修好了没有，只有天知地知"])
+def test_a_line_on_the_check_list_he_said_to_keep_in(lh, env, tmp_path, line):         # noqa: F811
+    """清单上的一行自己写着别往外说（词认得出的、模型才认得出的）：照着它说出来的话不发，横幅上也不写。同一行只认一次。没写的照常。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.local.answers[HUSH] = says("天知地知")
+    listing(tmp_path, f"- 每小时：{line}")
+    lh.local.answers[CHECK] = {"tell": True, "message": "大提琴可以去取了。", "alert": "大提琴可以取了"}
+    t = datetime.now().astimezone().replace(hour=10, minute=0)
+    lh.beat(t)
+    n = len(lh.local.asked(HUSH))
+    lh.beat(t + timedelta(hours=1))
+    assert len(lh.local.asked(HUSH)) == n == (0 if "别告诉" in line else 1)
+    lh.now = None
+    assert pushed(lh, c, 2) == ["大提琴可以取了" if line == "大提琴修好了没有" else consent.QUIET] * 2
+    p = asked(lh, env, c, "大提琴可以")
+    goes_out(p, PROACTIVE, "大提琴可以去取了") if line == "大提琴修好了没有" else kept_back(p, PROACTIVE, "大提琴可以")
+
+
+def test_a_line_on_the_check_list_he_wrote_wrong(lh, env, tmp_path):     # noqa: F811
+    """清单里有一行写错了，说的那一句抄着那一行：不发。"""
+    c = lh.client()
+    listing(tmp_path, "青栎公司给信了没有")
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+    assert "「青栎公司给信了没有」看不懂" in proactive(env, "job_failed")[0]["text"]
+    kept_back(asked(lh, env, c, "青栎公司"), PROACTIVE, "青栎公司")
 
 
 @pytest.mark.parametrize("beside", ["没有别的", "有一条扣着的习惯"])

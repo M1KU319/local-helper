@@ -14,7 +14,7 @@
 每一版的 by 记着是谁改的（card、app、cli、line、talk、memo、errand）、指到哪儿；不抄他的原话：那一句彻底删了，这里不留。
 读现在的值按 seq 取最后一版；最后一版被删了也不看以前的，当没定过。
 
-出处：可能要发出去的每一样东西，都说得出自己出自哪里（Source）：对话的一轮、办的一件事、一条口述备忘、用过的资料。出处里有一处这会儿
+出处：可能要发出去的每一样东西，都说得出自己出自哪里（Source）：对话的一轮、办的一件事、一条口述备忘、清单上的一行、用过的资料。出处里有一处这会儿
 不能发（他说过别往外发、彻底删了），它就不能发；说不清的、没认过的，不能发。
   told_in()、reminded_in()、found_in()、corrected()、origin()  记住的一条、提醒、查到的资料、一处更正、一轮要发的那一份，各出自哪里
   drawn()、recalled()  给模型看过的几样资料、几条记住的事：它写出来的东西就出自它们，和它们自己的出处
@@ -56,7 +56,7 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..sensitive import TOPICS
 from ..vision import BadAnswer
-from . import (AUDIT_MEMO, AUDIT_REMEMBER, CONSENT, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
+from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, CONSENT, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
                decisions, ledger, own_window)
 from .rules import ONLY_CLICKS
 
@@ -229,6 +229,12 @@ class Memo:
 
 
 @dataclass(frozen=True)
+class Check:
+    """检查清单上的一行（heartbeat.Item 的编号，照那几个字算的）。"""
+    id: str
+
+
+@dataclass(frozen=True)
 class Used:
     """用过的一样资料：网关 found 里的一项，用它的时候总账写到哪一行（since）。那以后它彻底删了，出自它的就不能再发。"""
     kind: str
@@ -243,11 +249,12 @@ class Mark(Enum):
 
 
 UNCLEAR, LOST = Mark
-Source = Round | Errand | Memo | Used | Mark
+Told = Errand | Memo | Check          # 对话以外他说的话：说没说别往外发，后台认完记在留底里（_judged）
+Source = Round | Told | Used | Mark
 
 
 def pack(sources: set[Source]) -> dict | None:
-    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：四种各一串。说不清的是 null。
+    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：五种各一串。说不清的是 null。
     同一样资料用过几次的，只写最早的一次：那以后删了的都算。"""
     if sources & {UNCLEAR, LOST}:
         return None
@@ -256,13 +263,13 @@ def pack(sources: set[Source]) -> dict | None:
         return sorted((x for x in sources if isinstance(x, kind)), key=repr)
     first = {(x.kind, x.seq, x.t): x for x in sorted(of(Used), key=lambda x: -x.since)}
     return {"turns": [list(x) for x in of(tuple)], "errands": [x.id for x in of(Errand)], "memos": [[x.source, x.ext_id] for x in of(Memo)],
-            "used": [asdict(x) for x in sorted(first.values(), key=repr)]}
+            "checks": [x.id for x in of(Check)], "used": [asdict(x) for x in sorted(first.values(), key=repr)]}
 
 
 def unpack(seen: dict | None) -> set[Source]:
     if seen is None:
         return {UNCLEAR}
-    return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]), *(Used(**x) for x in seen["used"])}
+    return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]), *map(Check, seen["checks"]), *(Used(**x) for x in seen["used"])}
 
 
 def born(origin: dict) -> set[Source]:
@@ -446,13 +453,19 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
     return {(c, n): has(c, n) for c, n in which}
 
 
-def _judged(conn: Connection, which: set[Errand | Memo]) -> dict[Errand | Memo, bool | None]:
-    """办的几件事、几条备忘里他说没说别往外发：有一句说了是 True，每一句都认过、都没说是 False，别的（有没认过的）是 None。认的结果在各自的留底里（stay）：
-    办的事每一句一条（audit.remember），备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认）。留底里没有这一项的、还没有留底的，是没认过。"""
+def _judged(conn: Connection, which: set[Told]) -> dict[Told, bool | None]:
+    """办的几件事、几条备忘、清单上的几行里他说没说别往外发：有一句说了是 True，每一句都认过、都没说是 False，别的（有没认过的）是 None。认的结果在各自的
+    留底里（stay）：办的事每一句一条（audit.remember），备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认），清单的一行看一次一条
+    （audit.check，认过的照抄）。留底里没有这一项的、还没有留底的，是没认过。"""
     ids, memos = [x.id for x in which if isinstance(x, Errand)], [x for x in which if isinstance(x, Memo)]
-    out: dict[Errand | Memo, bool | None] = dict.fromkeys(which)
+    out: dict[Told, bool | None] = dict.fromkeys(which)
+    out |= {Check(r["id"]): r["stay"] for r in conn.execute(
+        "SELECT DISTINCT ON (payload->>'item_id') payload->>'item_id' AS id, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+        " AND payload->>'item_id' = ANY(%s) AND erased_by IS NULL AND payload->>'stay' IS NOT NULL ORDER BY payload->>'item_id', seq DESC",
+        (SOURCE, AUDIT_CHECK, SERVER, [x.id for x in which if isinstance(x, Check)]))}
     out |= {Errand(r["id"]): True if r["said"] else False if r["every"] else None for r in conn.execute(
-        "SELECT split_part(s.ext_id, '/', 1) AS id, bool_or(coalesce(a.stay = 'true', false)) AS said, bool_and(coalesce(a.stay = 'false', false)) AS every FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
+        "SELECT split_part(s.ext_id, '/', 1) AS id, bool_or(coalesce(a.stay = 'true', false)) AS said, bool_and(coalesce(a.stay = 'false', false)) AS every"
+        " FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
         " AND split_part(ext_id, '/', 1) = ANY(%s) GROUP BY 1) s LEFT JOIN LATERAL (SELECT payload->'stay' AS stay FROM records a WHERE a.source_id = %s"
         " AND a.kind = %s AND a.device_id = %s AND a.ext_id = s.ext_id AND a.seq > s.seq AND a.erased_by IS NULL ORDER BY a.seq DESC LIMIT 1) a ON true"
         " GROUP BY 1", (errand.SOURCE, errand.SAID, ids, SOURCE, AUDIT_REMEMBER, SERVER))}
@@ -466,8 +479,8 @@ def _judged(conn: Connection, which: set[Errand | Memo]) -> dict[Errand | Memo, 
     return out
 
 
-def _quiet(conn: Connection, which: set[Errand | Memo]) -> set[Errand | Memo]:
-    """办的哪几件事、哪几条备忘里，他说的都认过、没有一句说了别往外发。"""
+def _quiet(conn: Connection, which: set[Told]) -> set[Told]:
+    """办的哪几件事、哪几条备忘、清单上的哪几行，他说的都认过、没有一句说了别往外发。"""
     return {x for x, said in _judged(conn, which).items() if said is False}
 
 
@@ -491,7 +504,7 @@ def carried(conn: Connection, things: dict, here: Round | None = None, clicked: 
     here：现在这一轮，不算以前的；clicked 见 rounds。"""
     every = {s for x in things.values() for s in x} - {here}
     of = rounds(conn, {s for s in every if isinstance(s, tuple)}, here, clicked)
-    told = {s for s in every if isinstance(s, Errand | Memo)}
+    told = {s for s in every if isinstance(s, Told)}
     bad = every & {UNCLEAR, LOST} | told - _quiet(conn, told) | _erased(conn, {s for s in every if isinstance(s, Used)})
 
     def total(x: set[Source]) -> list[str] | None:
@@ -514,7 +527,7 @@ def banner(conn: Connection, message_id: str, body: str) -> str:
         h = ledger.head(conn, PROACTIVE, message_id)
         seen = unpack(h["payload"].get("seen")) if h else set()
     kept = (None in rounds(conn, {s for s in seen if isinstance(s, tuple)}, sure=True).values()
-            or True in _judged(conn, {s for s in seen if isinstance(s, Errand | Memo)}).values())
+            or True in _judged(conn, {s for s in seen if isinstance(s, Told)}).values())
     return QUIET if kept else body
 
 

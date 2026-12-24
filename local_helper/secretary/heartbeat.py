@@ -8,7 +8,8 @@
      不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
      → 挑资料）找资料，再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
-     这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
+     这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。这一行自己写着别往外说的（stay，认一次），照着它说出来的话
+     不发云端（consent.py「出处」）。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
@@ -32,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .. import erase
+from .. import erase, sensitive
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, consent, decisions, followups, learn, ledger,
@@ -180,6 +181,15 @@ def last_checked(conn, item: Item) -> datetime | None:
                         (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()["t"]
 
 
+def stays(app, item: Item) -> bool:
+    """清单上的这一行自己有没有写着别往外说。一样的几个字认一次，记在留底里（audit.check 的 stay）；回答不成样子的当写着（memory.hushed）。"""
+    with app.pool.connection() as conn:
+        r = conn.execute("SELECT payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+                         " AND payload->>'item_id' = %s AND payload->>'stay' IS NOT NULL ORDER BY seq DESC LIMIT 1", (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()
+    return r["stay"] if r else sensitive.forbids(item.what) or memory.hushed(
+        item.what, lambda: app.asking(lambda: sensitive.hush(app.ctx.vision, item.what), consent.TRIES))
+
+
 def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     """看一条：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
@@ -189,9 +199,10 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
         top = erase.ledger_top(conn)
     start = last or now - item.every
     rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
-           "found": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
+           "found": None, "picked": None, "stay": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
+        rec["stay"] = stays(app, item)
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look)
@@ -202,7 +213,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
                 " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
             ).fetchall()
             hs = memory.for_model(memory.habits(conn))      # 只给模型看的那几条（程序照办的不给）
-            seen = consent.drawn(conn, [*rec["found"], *map(consent.ref, said)], top) | consent.recalled(hs, top)
+            seen = {consent.Check(item.id)} | consent.drawn(conn, [*rec["found"], *map(consent.ref, said)], top) | consent.recalled(hs, top)
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": (CHECK_H if hs else CHECK).format(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(start.astimezone()),
