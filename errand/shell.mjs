@@ -10,6 +10,11 @@ import { BIN, held, hide, known } from './secret.mjs';
 const RUN = process.env.ERRAND_RUN, HALF = 10000, going = new Set();      // 回给模型的输出，头尾各多少字；还在跑的
 let n = 0;
 
+// 命令用他平时的环境：do 为了不经过代理改掉的几个（代理、NO_PROXY）和建文件的权限（umask），原来的值它另存在 ERRAND_HIS_* 里，这里放回去；./do 自己的几个变量不给
+const HIS = 'ERRAND_HIS_', OURS = /^(ERRAND_.*|no_proxy|CLI_TITLE|QWEN_RUNTIME_DIR|QWEN_CODE_LEGACY_MCP_BLOCKING|LOCAL_HELPER_AGY)$/i;
+const { UMASK = '022', ...his } = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith(HIS)).map(([k, v]) => [k.slice(HIS.length), v]));
+const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !OURS.test(k))), ...his };
+
 // sudo -A 叫的小脚本：框里写着是哪一条命令要的；10 分钟没人理当取消，不然 sudo 拿着空的再弹两次
 function askpass() {
   const f = `${RUN}/askpass.sh`;
@@ -28,11 +33,11 @@ export const stop = () => going.forEach(kill);
 /** began：进程起来的那一刻叫一声。返回 { said 给模型看的, did 记账的 } */
 export async function run({ command, wait = 60 }, { signal, began }) {
   await known();                                                    // 先认得密码，再让它出声
-  const id = ++n, log = `${RUN}/run-${id}.log`, t = Date.now(), env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('ERRAND_')));
+  const id = ++n, log = `${RUN}/run-${id}.log`, t = Date.now();
   let kept = '', head = '', tail = '', size = 0, end = null, told = false;
   const write = (s) => { fs.appendFileSync(log, s); if (size < HALF) head += s; tail = (tail + s).slice(-HALF); size += s.length; };
   write('');
-  const p = spawn('/bin/zsh', ['-c', 'exec /bin/zsh -c "$0" 2>&1', command], { cwd: os.homedir(), env: { ...env, SUDO_ASKPASS: askpass(), SUDO_FOR: command.slice(0, 500) }, stdio: ['ignore', 'pipe', 'ignore'], detached: true });      // detached：自己一组，关的时候连它叫起来的一起关
+  const p = spawn('/bin/zsh', ['-c', `umask ${UMASK}; exec /bin/zsh -c "$0" 2>&1`, command], { cwd: os.homedir(), env: { ...env, SUDO_ASKPASS: askpass(), SUDO_FOR: command.slice(0, 500) }, stdio: ['ignore', 'pipe', 'ignore'], detached: true });      // detached：自己一组，关的时候连它叫起来的一起关
   await new Promise((ok, no) => p.once('spawn', ok).once('error', no));
   going.add(p); began();
   p.stdout.setEncoding('utf8').on('data', (s) => { kept += s; const cut = kept.length - held(kept); if (cut) write(hide(kept.slice(0, cut))); kept = kept.slice(cut); });
