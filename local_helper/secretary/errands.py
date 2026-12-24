@@ -4,7 +4,8 @@
     做成了的打开、点击，没停下来问过的不写。
   · 难题问 Gemini 的一次有了下文（答了、没问到、没让发、他没点头）：写一条（decisions.consulted），带发出去的全文和回答。
   · 同一格以前填过别的值，这次照他后来说的话换了：再写一条更正，挂到原来那条决定上（corrections.of_errand）。
-  · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的。记下了什么，写一行进这一次的
+  · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的；它干活时插进来的一句（loose，不知道是不是他
+    亲手打的）不从里面记，不问模型，只标成处理过。记下了什么，写一行进这一次的
     noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
 处理过的是哪一版记在 errand_seen，和写出来的同一个事务；这一版已经彻底删了就不写。
 """
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from psycopg import Connection
 
-from .. import erase
+from .. import erase, ingest
 from ..gateway import Erased
 from ..projections import errand as work
 from . import DECISION, SERVER, SOURCE, corrections, decisions, ledger, memory, remember
@@ -47,6 +48,11 @@ def claim(conn: Connection, seq: int) -> None:
 
 
 def handle(app, r: dict) -> None:
+    if r["kind"] == work.SAID and r["payload"].get("loose"):
+        with app.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            claim(conn, r["seq"])
+        return
     if r["kind"] == work.SAID:
         Told(app, r)._run()
         return

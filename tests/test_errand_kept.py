@@ -241,6 +241,22 @@ def test_required_and_never_filled(run: Run) -> None:
     assert press(run, "下一步")[0] == "allow"                                                        # 验证码他说填好了，还没再看一眼：不拦
 
 
+def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
+    """它干活时他插进来的：不算叫清空，不算验证码填好了；他正常说了才算。"""
+    run.state["at"] = time.time() * 1000
+    run.put("e1", T, "到店说明", required=False).filled("e1", "上海", "guess", "没写")
+    empty_one = {"page": "基本信息", "group": "", "role": T, "value": "", "required": True, "secret": "验证码", "look": 1, "since": 1, "label": "验证码"}
+    run.state["seen"] |= {"b": empty_one}
+    change(run, "到店说明", value="")
+    words = "把到店说明清空，验证码填好了"
+    run.hook("UserPromptSubmit", prompt=words, prompt_id="s########1")
+    say, why = press(run, "下一步")
+    assert say == "deny" and "「到店说明」原来填的「上海」，现在空着；「验证码」必填，还空着，要用户自己填" in why
+    run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id="s########2")
+    change(run, "到店说明", value="", since=9)                                                     # 又翻走、翻回来
+    assert press(run, "下一步")[0] == "allow"
+
+
 CASES = [      # 名字、种类、填的、填以前、现在、后来他说的、算没了、算变了
     ("清空了", T, "三点以后到", "", "", None, True, False),
     ("变回原来的默认值", S, "英国", "中国", "中国", None, True, False),

@@ -272,6 +272,40 @@ def test_he_said_wait_so_it_is_not_done(tmp_path: Path) -> None:
     assert run.hook("Stop")["systemMessage"].startswith("没办完。差：交上去（还没按交表的按钮）；交完看到确认页和申请号（还没交）")
 
 
+def test_words_put_in_while_it_works_mean_you_look(run: Run) -> None:
+    """他正常说的最后一句以后又插进来一句、或者有一句没记下来：最多是要你看，写明是哪一句；他再正常说一句，就不再提。那一句不进拆要求的提示词。"""
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    submit(run)
+    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。")
+    run.hook("UserPromptSubmit", prompt="等等，\n递表城市换成广州", prompt_id="s########1")
+    asked = len(Model.prompts)
+    say = run.hook("Stop")["systemMessage"]
+    assert say.splitlines()[0] == "要你看：你中途插了一句「等等， 递表城市换成广州」，我没当依据；要算数就再说一遍" and "申请号" not in say.splitlines()[0]
+    v = got("errand.verdict")[-1]["payload"]
+    assert (v["verdict"], v["upto"]["said"]) == ("要你看", 2) and not any("换成广州" in p for p in Model.prompts)
+    assert not any(SPLIT in p or REPORT in p for p in Model.prompts[asked:])                        # 他正常说的没变：不再拆，不再问那一页
+    run.hook("UserPromptSubmit", prompt="看过了，就这样", submitted_prompt="看过了，就这样", prompt_id="s########2")
+    assert run.hook("Stop")["systemMessage"].startswith("办完了。申请号 VN20270301A。") and got("errand.needs")[-1]["payload"]["said"] == 3
+    assert any("看过了，就这样" in p for p in Model.prompts) and not any("换成广州" in p for p in Model.prompts)      # 再拆的那一遍里也没有
+
+    big = "等等，先别交。" + "字" * 2_000_000
+    assert run.hook("UserPromptSubmit", prompt=big, submitted_prompt=big, prompt_id="s########3")["decision"] == "block"
+    assert run.hook("Stop")["systemMessage"].splitlines()[0] == "要你看：你有一句它没收到，不知道你说的是什么；再说一遍"
+    run.hook("UserPromptSubmit", prompt="没事了", submitted_prompt="没事了", prompt_id="s########3")
+    assert run.hook("Stop")["systemMessage"].startswith("办完了。")
+
+
+def test_only_words_put_in_and_nothing_else(tmp_path: Path) -> None:
+    """一上来就是翻历史再发的：没有一句有出处的，不拆要求；不说办完了。"""
+    run = Run(tmp_path, SAID)
+    (tmp_path / "said.jsonl").unlink()
+    run.hook("UserPromptSubmit", prompt="把那张表填了", prompt_id="s########1")
+    say = run.hook("Stop")["systemMessage"]
+    assert not say.startswith("办完了") and "你中途插了一句「把那张表填了」" in say and Model.prompts == []
+
+
 @pytest.mark.parametrize("reply", ["点上了，过了 15 秒网页还没加载完。", "不知道点上没有。", "点上了，现在的页面没看成（Target closed）。"])
 def test_a_click_the_page_never_answered(run: Run, reply: str) -> None:
     """browser.mjs 点下去网页没回话，或者不知道点上没有：这一步不存网页、做没做成不知道；后来 look 看到了确认页，就看得到交上了。"""

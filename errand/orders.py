@@ -202,7 +202,8 @@ def misplaced(label: str, group: str, value: str, marks: dict[str, list[list[str
 def held(said: list[dict]) -> bool:
     """他是不是说了先别交、后来又没说交。said：他先后说的话（said.jsonl 的行）。
     说过先别交就一直按着，只有一样能放开：后来他亲手打的话里，有一小句整个就是叫交的（GO：「交吧」「可以交了」「那就提交吧」「submit it」）。
-    「可以了」「接着办」「交了」、有条件的（「没问题的话交吧」）、问句（「交吧？」）、引号里的、转述的（「他说交吧」）、贴进来的都放不开。"""
+    「可以了」「接着办」「交了」、有条件的（「没问题的话交吧」）、问句（「交吧？」）、引号里的、转述的（「他说交吧」）、贴进来的都放不开。
+    它干活时插进来的（loose，typed 是空的）和贴进来的一样，只能按住。"""
     on = False
     for r in said:
         text, typed = (unicodedata.normalize("NFKC", r[k]).replace("’", "'") for k in ("text", "typed"))

@@ -1,6 +1,6 @@
 """办事（./do，errand/gate.py 记的，docs/protocol.md「办事」）：一件事在检索里是一篇。
 
-标题是哪个网站、那张表叫什么；正文是他说的话、办完了没有（最后一次判的结论和逐条的判定，errand/check.py）、每一格填了什么和依据
+标题是哪个网站、那张表叫什么；正文是他说的话（它干活时插进来的一句标明没当依据）、办完了没有（最后一次判的结论和逐条的判定，errand/check.py）、每一格填了什么和依据
 （填过几次的写最后一次，带上以前填的）、停下来问他的和他的回答、难题问 Gemini 的问话和回答（真名的；换了代号的那两份不放）。
 存下来的网页（errand.page）不进这一篇。
 种类写 errand.doc，ext_id 是这件事的编号，seq 是它最后一条记录（get_record 按它取回整篇）。全文、向量两个投影器碰到它的
@@ -105,7 +105,7 @@ def _write(rs: list[dict]) -> tuple[str, str]:
     last = next((r["payload"] for r in rs if r["kind"] == VERDICT), None)
     judged = [f"{gist(verdict(last))}（做了 {last['upto']['steps']} 步以后判的）",
               *(f"{x['id']} {x['text']}：{STATUS[x['status']]}，{x['reason']}" for x in last["requirements"])] if last else []
-    out = [(head, lines) for head, lines in (("你说的：", [r["payload"]["said"] for r in rs if r["kind"] == SAID]), ("办完了没有：", judged), ("填的：", filled),
+    out = [(head, lines) for head, lines in (("你说的：", [r["payload"]["said"] + "（它干活时插进来的，没当依据）" * bool(r["payload"].get("loose")) for r in rs if r["kind"] == SAID]), ("办完了没有：", judged), ("填的：", filled),
                                             ("停下来问过你的：", asked), ("难题问过 Gemini 的：", gemini)) if lines]
     return " ".join(x for x in ("办事", uniq("site"), uniq("title")) if x), "\n".join("\n".join([head, *lines]) for head, lines in out)
 
