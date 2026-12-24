@@ -91,7 +91,7 @@ def check(ans: dict, known: dict[str, dict], text: str) -> list[dict]:
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and x.get("type") in memory.KIND and isinstance(x.get("line"), str) and x["line"].strip()
             for x in items)):
-        raise BadAnswer(f"摘要记住的事的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("摘要记住的事的回答不对", json.dumps(ans, ensure_ascii=False))
     out = []
     for x in items:
         kind, line = memory.KIND[x["type"]], " ".join(x["line"].split())

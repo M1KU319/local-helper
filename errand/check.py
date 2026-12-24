@@ -190,7 +190,7 @@ def split(ask: Ask, said: list[str], changed: Sequence[tuple[str, list[tuple[str
             quote = [quote.strip("「」 ")]
             return {"submit": when != "never", "hold": quote if when == "later" else [], "no_submit": quote if when == "never" else [],
                     "needs": list(dict.fromkeys(x.strip() for x in needs if x.strip()))}
-    raise BadAnswer(f"拆要求的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+    raise BadAnswer("拆要求的回答不对", json.dumps(ans, ensure_ascii=False))
 
 
 def requirements(needs: dict, form: bool, shown: bool) -> list[dict]:
