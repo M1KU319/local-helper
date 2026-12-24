@@ -3,16 +3,17 @@
   same(a, b)   True 一样，False 不一样，None 看不出
   found(x)     一段字里的每个日期：在哪儿，有哪几种读法；dates(x) 只要读法
   one_day(a, b)  dates 认出的两个日期是不是同一天，也是三种答案
-  same_phone(a, b)  两个电话是不是同一个号
+  same_phone(a, b)  两个电话是不是同一个号，也是三种答案
 
 一样：去掉全半角、大小写、空白、分隔标点的差别以后逐字相等；或者只差在证明得了的写法上：
   日期、时刻   两边都只有一种读法，读出来是同一天、同一刻（2027-02-06 和 6 Feb 2027，14:30 和 下午 2:30）
-  数和钱       按十进制比（1200 和 1,200.00 元），币种不能对不上
-  电话         写了国家码（+ 开头）的，去掉国家码、开头的 0 以后一样
-  证件号、编号  去掉空格、连字符以后逐字一样；字母和开头的 0 都算数
-  多出来的     只能是 TITLES、COUNTRY、MONEY、UNIT 这几张表里的：称呼、国家名、币种、单位
+  数和钱       按十进制比（1200 和 1,200.00 元），币种不能对不上；$ 当美元、元和 ¥ 当人民币
+  电话         国家码和后面那段都一样；没写国家码的那一边，写法看得出是哪国的才算（HOME）
+  证件号、编号  去掉空格、连字符以后逐字一样；字母、开头的 0、末尾的 + 和 - 都算数（血型 A-、成绩 B+）
+  多出来的     只能是 TITLES、COUNTRY、MONEY、UNIT 这几张表里的：称呼、国家名、币种、单位；两边都写了的要是同一个
 不一样：两边写的对不上（数、顺序、字母、名字不同）。
 看不出：一个含着另一个（502 和 3 号楼 502，张三 和 张三丰）；一边有几种读法（03/04/2026，没写年的 2月6日）；一边打了星号；
+  $ 和港币、元和日元这样可能是同一种钱的；一边没写国家码、看不出是哪国的电话；称呼不是同一个（Dr Li 和 Mr Li）；
   一边中文一边英文；同样几个词先后不同。要给他看两边各是什么，不能当成一样，也不能说填错了。
 """
 
@@ -111,23 +112,39 @@ PHONE = re.compile(r"(?<!\d)(?:\+|00)?\(?\d(?:[ .()-]{0,2}\d){6,14}(?!\d)")
 CC = re.compile(r"1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|\d{3}")      # 国家码（ITU E.164）：一位、两位的就这些，别的都是三位
 
 
-def phone(s: str) -> list[tuple[str, str]]:
-    """一个电话读成（国家码，后面那段）：+44 7700 900123、0044…、+44 (0)7700 900123 是 (44, 7700900123)，07700900123 是（没写, 7700900123）。
-    没写 + 又长过 11 位的（8613800138000）两种读法都算。"""
+HOME = [("86", re.compile(r"1[3-9]\d{9}")), ("44", re.compile(r"0(?!10)\d{9,10}"))]      # 没写国家码的，数字是这样的看得出是哪国的：中国的手机号，英国带 0 的
+AREA = re.compile(r"\(?0\d{2,3}[\s)-]+\d{7,8}")                                            # 区号加七八位：中国的固定电话这样写，英国的也有人这样写，看不出
+
+
+def phone(s: str) -> tuple[str | None, str, str, bool]:
+    """一个电话读成（国家码，后面那段，全部的数字，国家码是不是写着的）：+44 (0)7700 900123、0044…、447700900123 是 44 和 7700900123，写着的；
+    07700900123 是一样的两段，看出来的；看不出哪国的，国家码是 None。"""
     d = re.sub(r"\D", "", s)
     abroad, d = "+" in s or d.startswith("00"), d.removeprefix("00")
-    cc = CC.match(d)
-    return ([] if abroad else [("", d.removeprefix("0"))]) + ([(cc[0], d[cc.end():].removeprefix("0"))] if cc and (abroad or len(d) > 11) else [])
+    if abroad or re.fullmatch(r"861[3-9]\d{9}|44[1-9]\d{9}", d):
+        cc = CC.match(d)
+        return (cc[0], d[cc.end():].removeprefix("0"), d, True) if cc else (None, d, d, False)
+    return None if AREA.fullmatch(s) else next((k for k, p in HOME if p.fullmatch(d)), None), d.removeprefix("0"), d, False
 
 
-def same_phone(a: str, b: str) -> bool:
-    """是不是同一个号：一边带国家码、一边是开头带 0 的（或什么都不带的），后面那段一样就是；两边都写了国家码的要一样。"""
-    return bool(PHONE.fullmatch(a) and PHONE.fullmatch(b)) and any(m == n and (c == k or not c or not k) for c, m in phone(a) for k, n in phone(b))
+def same_phone(a: str, b: str) -> bool | None:
+    """是不是同一个号。后面那段一样、国家码不同的：两边的国家码都写着，或者是手机号，不是同一个；带 0 的，别的国家也这样写，看不出。"""
+    if not PHONE.fullmatch(a) or not PHONE.fullmatch(b):
+        return False
+    (ca, ra, da, wa), (cb, rb, db, wb) = phone(a), phone(b)
+    if ra != rb and da != db:
+        return False
+    if ca is None or cb is None or da == db and ca != cb:       # 13800138000 和 +1 380 013 8000：数字全一样
+        return None
+    if ca == cb:
+        return ra == rb
+    return None if not wa and da != ra or not wb and db != rb else False
 
 
 # ───────────── 多出来也不算不一样的 ─────────────
 
-TITLES = {"先生": "男", "女士": "女", "小姐": "女", "mr": "男", "mrs": "女", "ms": "女", "miss": "女", "sir": "男", "madam": "女", "mx": "", "dr": "", "prof": "", "professor": ""}
+TITLES = {"先生": ("mr", "男"), "女士": ("ms", "女"), "小姐": ("miss", "女"), "mr": ("mr", "男"), "mrs": ("mrs", "女"), "ms": ("ms", "女"), "miss": ("miss", "女"), "sir": ("sir", "男"), "madam": ("madam", "女"),
+          "mx": ("mx", ""), "dr": ("dr", ""), "prof": ("prof", ""), "professor": ("prof", "")}      # 是哪一个称呼，说的是男是女
 _T_EN = "|".join(sorted((t for t in TITLES if t.isascii()), key=len, reverse=True))
 TITLE = re.compile(rf"^(?P<a>{_T_EN})\b\.?\s+(?=\S)|(?<=\S)[\s,(]+(?P<b>{_T_EN})\b\.?\)?$|(?<=[^\s(])[\s(]*(?P<c>先生|女士|小姐)\)?$")
 COUNTRY = {"中国": r"中国|中华人民共和国|china|(?:the )?people's republic of china|prc|chn", "英国": r"英国|(?:the )?united kingdom|great britain|uk|u\.k\.|gbr", "美国": r"美国|(?:the )?united states(?: of america)?|usa|us|u\.s\.(?:a\.)?",
@@ -136,40 +153,43 @@ COUNTRY = {"中国": r"中国|中华人民共和国|china|(?:the )?people's repu
            "新加坡": r"新加坡|singapore|sgp", "马来西亚": r"马来西亚|malaysia|mys", "泰国": r"泰国|thailand|tha", "印度": r"印度|india", "俄罗斯": r"俄罗斯|russia|rus"}
 _C = "|".join(COUNTRY.values())
 OF = re.compile(rf"^(?P<a>{_C})\s*,\s*(?=\S)|(?<=\S)\s*(?:,\s*(?P<b>{_C})|\(\s*(?P<c>{_C})\s*\))$")      # 国家名要用逗号、括号隔开：中国银行不是银行
-MONEY = [(r"us\$|usd|美元|美金", {"USD"}), (r"hk\$|hkd|港币|港元", {"HKD"}), (r"a\$|aud|澳元", {"AUD"}), (r"c\$|cad|加元", {"CAD"}), (r"\$", {"USD", "HKD", "AUD", "CAD", "SGD", "NZD", "TWD"}), (r"£|gbp|英镑|pounds?(?: sterling)?", {"GBP"}),
-         (r"€|eur|欧元|euros?", {"EUR"}), (r"jpy|日元|日圆|円", {"JPY"}), (r"[¥￥]", {"CNY", "JPY"}), (r"人民币|rmb|cny", {"CNY"}), (r"元|块钱?", {"CNY", "HKD", "TWD"})]
-UNIT = [(r"天|日|days?", "天"), (r"晚|nights?", "晚"), (r"个月|months?", "个月"), (r"月", "月"), (r"周|星期|weeks?", "周"), (r"年|years?", "年"), (r"岁|years? old", "岁"), (r"小时|hours?|hrs?", "小时"), (r"分钟|minutes?|mins?", "分钟"),
+# 每种写法可能是哪几种钱，平常当哪一种
+MONEY = [(r"us\$|usd|美元|美金", {"USD"}, "USD"), (r"hk\$|hkd|港币|港元", {"HKD"}, "HKD"), (r"a\$|aud|澳元", {"AUD"}, "AUD"), (r"c\$|cad|加元", {"CAD"}, "CAD"), (r"\$", {"USD", "HKD", "AUD", "CAD", "SGD", "NZD", "TWD"}, "USD"),
+         (r"£|gbp|英镑|pounds?(?: sterling)?", {"GBP"}, "GBP"), (r"€|eur|欧元|euros?", {"EUR"}, "EUR"), (r"jpy|日元|日圆|円", {"JPY"}, "JPY"), (r"[¥￥]", {"CNY", "JPY"}, "CNY"), (r"人民币|rmb|cny", {"CNY"}, "CNY"),
+         (r"元|块钱?", {"CNY", "HKD", "TWD"}, "CNY")]
+UNIT = [(r"天|日(?![元圆])|days?", "天"), (r"晚|nights?", "晚"), (r"个月|months?", "个月"), (r"月", "月"), (r"周|星期|weeks?", "周"), (r"年|years?", "年"), (r"岁|years? old", "岁"), (r"小时|hours?|hrs?", "小时"), (r"分钟|minutes?|mins?", "分钟"),
         (r"人|位|名|people|persons?", "人"), (r"次|times?", "次"), (r"个", "个"), (r"件|份|张|间|本|只", "件"), (r"号", "号"), (r"公斤|千克|kgs?", "kg"), (r"厘米|cm", "cm"), (r"公里|千米|km", "km"), (r"米|met(?:er|re)s?", "米")]
 TIMES = {None: 1, "百": 100, "千": 1000, "万": 10_000, "亿": 100_000_000}
-_M, _U = "|".join(p for p, _ in MONEY), "|".join(p for p, _ in UNIT)
+_M, _U = "|".join(p for p, *_ in MONEY), "|".join(p for p, _ in UNIT)
 AMOUNT = re.compile(rf"(?P<c1>{_M})?\s*(?P<c2>{_M})?\s*(?P<n>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d{{1,3}}(?:\.\d{{3}})+,\d+|\d+(?:\.\d+)?)\s*(?P<k>[百千万亿])?\s*(?P<u>{_U})?\s*(?P<c3>{_M})?整?\s*\(?(?P<c4>{_M})?\)?")
 
 
-def amount(x: str) -> tuple[set[Decimal], set[str] | None, str | None, str] | None:
-    """整个是一个数：几种读法（1.200 是 1.2 还是 1200）、哪种钱、什么单位、数原来的写法。不是的是 None。"""
+def amount(x: str) -> tuple[set[Decimal], tuple[set[str], str | None] | None, str | None, str] | None:
+    """整个是一个数：几种读法（1.200 是 1.2 还是 1200）、哪种钱（可能是哪几种，当哪一种）、什么单位、数原来的写法。不是的是 None。"""
     m = AMOUNT.fullmatch(x)
     if not m:
         return None
-    n, money = m["n"], [next(k for p, k in MONEY if re.fullmatch(p, c)) for c in (m["c1"], m["c2"], m["c3"], m["c4"]) if c]
-    kind = set.intersection(*money) if money else None
+    n, money = m["n"], [next((k, usual) for p, k, usual in MONEY if re.fullmatch(p, c)) for c in (m["c1"], m["c2"], m["c3"], m["c4"]) if c]
+    kind = set.intersection(*(k for k, _ in money)) if money else None
     if kind == set():
         return None
+    usual = {next(iter(kind))} if kind and len(kind) == 1 else {u for _, u in money}
     if re.fullmatch(r"\d{1,3}(?:\.\d{3})+,\d+", n):
         values = {Decimal(n.replace(".", "").replace(",", "."))}
     else:
         values = {Decimal(n.replace(",", ""))} | ({Decimal(n.replace(".", ""))} if re.fullmatch(r"[1-9]\d{0,2}\.\d{3}", n) else set())
-    return {v * TIMES[m["k"]] for v in values}, kind, next(k for p, k in UNIT if re.fullmatch(p, m["u"])) if m["u"] else None, n
+    return {v * TIMES[m["k"]] for v in values}, kind and (kind, usual.pop() if len(usual) == 1 else None), next(k for p, k in UNIT if re.fullmatch(p, m["u"])) if m["u"] else None, n
 
 
 def same_amount(a: tuple, b: tuple) -> bool | None:
     (va, ma, ua, na), (vb, mb, ub, nb) = a, b
-    if ma and mb and not ma & mb:
+    if ma and mb and not ma[0] & mb[0]:
         return False
     if ua and ub and ua != ub or bool(ua) != bool(ub) and (ma or mb):      # 14 天和 2 周：单位不同，不换算；1200 元和 1200 张：一边是钱
         return None
     if not va & vb:
         return False
-    if len(va) > 1 or len(vb) > 1:
+    if len(va) > 1 or len(vb) > 1 or ma and mb and (not ma[1] or ma[1] != mb[1]):      # $100 和 HK$100、1200 元和 1200 港币：可能是同一种钱
         return None
     if not (ma or mb or ua or ub):                              # 光是数：开头的 0、小数末尾的 0 可能有意思（编号 007，8.30 是八月三十）
         (ia, _, fa), (ib, _, fb) = na.replace(",", "").partition("."), nb.replace(",", "").partition(".")
@@ -180,7 +200,7 @@ def same_amount(a: tuple, b: tuple) -> bool | None:
 
 # ───────────── 逐字比 ─────────────
 
-GAP = re.compile(r"(?:[\s、;。()\[\]{}<>《》【】「」『』“”\"|·•*]|(?<!\d),|,(?!\d)|(?<!\d):|:(?!\d)|(?!^)-|\.(?=\s|$))+")      # 分开用的：时刻里的冒号、数里的逗号和点、开头的负号不算
+GAP = re.compile(r"(?:[\s、;。()\[\]{}<>《》【】「」『』“”\"|·•*]|(?<!\d),|,(?!\d)|(?<!\d):|:(?!\d)|(?!^)-(?!\s*(?:$|[,;、。()]|型|级))|(?<=[一-鿿])-|(?<=[一-鿿]\s)-|\.(?=\s|$))+")      # 分开用的：时刻里的冒号、数里的逗号和点、开头的负号、字母和数字末尾的 -（A-、B- 型）不算
 MASK = re.compile(rf"(?<=[a-z0-9{HAN}])[*•●]+(?=[a-z0-9{HAN}])|[*•●]{{2,}}|(?<=\d)x{{3,}}|x{{3,}}(?=\d)")
 NUMERAL = re.compile(r"[〇零一二三四五六七八九十两半百千万]")
 ROOM = re.compile(r"flat|apt|unit|room|rm|no|floor|fl|bldg|blk|suite|ste|box|lot|house")                  # 后面跟的是第几号，断在哪里要紧
@@ -308,17 +328,17 @@ def same_time(a: str, b: str) -> bool | None:
     return paired(ta, tb, one, (TIME.sub(" ", a), TIME.sub(" ", b)))
 
 
-def extras(x: str) -> tuple[str, str | None, str | None]:
-    """拿掉两头的称呼、国家名：（剩下的，称呼是男是女、看不出是空的，哪国）。"""
-    title = country = None
+def extras(x: str) -> tuple[str, set[tuple[str, str]], str | None]:
+    """拿掉两头的称呼、国家名：（剩下的，哪几个称呼，哪国）。"""
+    titles, country = set(), None
     while m := TITLE.search(x) or OF.search(x):
         word = m["a"] or m["b"] or m["c"]
         if word in TITLES:
-            title = title or TITLES[word]
+            titles.add(TITLES[word])
         else:
             country = country or nation(word)
         x = (x[:m.start()] + x[m.end():]).strip()
-    return x, title, country
+    return x, titles, country
 
 
 def nation(x: str) -> str | None:
@@ -339,15 +359,21 @@ def same(a: str, b: str) -> bool | None:
     ca, cb = chars(a), chars(b)
     if not ca[0] or not cb[0]:
         return False if ca[0] or cb[0] else None
-    if PHONE.fullmatch(a) and PHONE.fullmatch(b) and same_phone(a, b) and ca[0] != cb[0]:
-        return True if re.match(r"[+(]", a) or re.match(r"[+(]", b) else None      # 没写 + 的，开头多一个 0、多两位，也可能是另一个编号
+    if PHONE.fullmatch(a) and PHONE.fullmatch(b):
+        one = same_phone(a, b)
+        if "+" in a or "+" in b:
+            return one
+        if one is not False and ca[0] != cb[0]:
+            return None                                         # 没写 + 的，开头多一个 0、多两位，也可能是另一个编号
     if ca[0] == cb[0] and joined(ca, cb, bool(found(a) or found(b))):
         return True
     if nation(a) and nation(b):
         return nation(a) == nation(b)
     (xa, ta, na), (xb, tb, nb) = extras(a), extras(b)
     if (xa, xb) != (a, b):
-        return False if ta and tb and ta != tb or na and nb and na != nb else same(xa, xb)
+        if len({sex for _, sex in ta | tb} - {""}) > 1 or na and nb and na != nb:
+            return False
+        return every([True if ta == tb or not ta or not tb else None, same(xa, xb)])      # Dr Li 和 Mr Li：称呼不是同一个
     for how in (same_date, same_time):
         try:
             return how(a, b)

@@ -204,6 +204,15 @@ def test_consent_is_asked_unless_it_is_a_plain_no(gate, role, label, value, want
     assert want != "ask" or "要你点头" in got[1]
 
 
+@pytest.mark.parametrize("value,want", [("07700900123", "allow"), ("+44 7700 900123", "allow"), ("+86 7700900123", "deny"), ("+86 13800138000", "allow"), ("+44 13800138000", "deny")])
+def test_a_phone_in_another_country_is_not_his(gate, value, want) -> None:  # noqa: F811
+    """国家码写成了别的国家：不是他的号，引他的号不算有依据。"""
+    facts = {"f1": "英国的手机 07700 900123", "f2": "国内的手机 13800138000"}
+    for source in ("f1", "f2"):
+        got = gate("fill", {"ref": "e1", "value": value, "basis": "about_me", "source": source}, form_item(T, "手机号", ""), f"填 https://{SITE}/ 这张表", facts)[0]
+        assert got == (want if (source == "f1") == ("7700" in value) else "deny"), source
+
+
 @pytest.mark.parametrize("where,want", [("/account/logout", "ask"), ("/orders/cancel?id=7", "ask"), ("/apply/2", "allow")])
 def test_opening_an_address_that_does_something(gate, where, want) -> None:  # noqa: F811
     """网址里有动作的：直接打开和点那个链接一样，先问。他自己给的那个网址不问。"""

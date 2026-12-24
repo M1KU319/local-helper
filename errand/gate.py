@@ -141,13 +141,13 @@ def nums(s: str) -> list[int]:
 
 
 def same_phone(a: str, b: str) -> bool:
-    """same.same_phone，汉字数字也认。"""
-    return same.same_phone(digits(a).strip(), digits(b).strip())
+    """证明得了是同一个号（same.same_phone；汉字数字也认）。看不出的不算：填 +86 …，依据是他的英国号，不是有依据。"""
+    return same.same_phone(digits(a).strip(), digits(b).strip()) is True
 
 
 def inside(value: str, line: str) -> bool:
     """值在这一句里有没有：去掉标点空格后是其中一截；四位以内的数（11、11月、1996年）、英文月份要是句子里整个的一个数；日期比年月日三个数；
-    电话带国家码和开头带 0 的，是同一个号。"""
+    电话写法不同、证明得了是同一个号的（+44 7700 900123 和 07700900123）。"""
     v, n = flat(value), [int(x) for x in YMD.fullmatch(value.strip()).groups()] if YMD.fullmatch(value.strip()) else nums(value)
     if len(n) == 1 and n[0] < 10_000 and (re.fullmatch(r"\d+[年月日号]?", v) or v in MONTHS):
         return n[0] in nums(line)
