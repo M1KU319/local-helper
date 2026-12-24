@@ -66,7 +66,7 @@ CELLS = """
 选* 月｜配偶出生日期｜1｜guess｜没写｜停
 选* Month｜Date of birth｜January｜guess｜not given｜停
 文* Day｜Child's date of birth｜15｜guess｜not given｜停
-文* 出生年月｜｜1991-07｜guess｜按年纪估的｜停
+文* 出生年月｜｜1991-07｜guess｜按年纪估的｜据
 文* Year of birth｜｜1990｜guess｜not given｜停
 文* 家庭住址｜｜朝阳区建国路 8 号｜guess｜没写｜停
 文* 现居住地址｜｜上海市浦东新区｜guess｜没写｜停

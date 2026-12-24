@@ -222,11 +222,11 @@ def test_consent_is_asked_unless_it_is_a_plain_no(gate, role, label, value, want
 
 @pytest.mark.parametrize("value,want", [("07700900123", "allow"), ("+44 7700 900123", "allow"), ("+86 7700900123", "deny"), ("+86 13800138000", "allow"), ("+44 13800138000", "deny")])
 def test_a_phone_in_another_country_is_not_his(gate, value, want) -> None:  # noqa: F811
-    """国家码写成了别的国家：不是他的号，引他的号不算有依据。"""
+    """国家码写成了别的国家：不是他的号，引他的号不算有依据。编号写错了、号是他的，照填。"""
     facts = {"f1": "英国的手机 07700 900123", "f2": "国内的手机 13800138000"}
     for source in ("f1", "f2"):
-        got = gate("fill", {"ref": "e1", "value": value, "basis": "about_me", "source": source}, form_item(T, "手机号", ""), f"填 https://{SITE}/ 这张表", facts)[0]
-        assert got == (want if (source == "f1") == ("7700" in value) else "deny"), source
+        got = gate("fill", {"ref": "e1", "value": value, "basis": "about_me", "source": source}, form_item(T, "手机号", ""), f"填 https://{SITE}/ 这张表", facts)
+        assert got[0] == want and (want == "deny" or got[2]["cites"][0]["id"] == ("f1" if "7700" in value else "f2")), source
 
 
 @pytest.mark.parametrize("path,want", [("/assist?name=周亦航&born=1990-03-08", "deny"), ("/assist/zhou-yihang", "deny"), ("/a?home=成都市武侯区长寿路17号", "deny"), ("/a#苏晚晴", "deny"), ("/a?note=芒果过敏", "deny"),
