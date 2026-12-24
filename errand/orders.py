@@ -91,9 +91,12 @@ NO_ZH = (r"(?:(?<!差)不(?!锈|丹|列颠|仅|但|光|止|管|论|错)|没(?!�
          r"|(?<![性级特区类国个分识派辨鉴告离送职届界班组款币科])别(?!墅|名|人|的|克|处|致|称|针|院)|拒绝|禁止|除了|避免)(?!.?[忘漏])")         # 别忘了、不能漏：是说要
 NO_EN = r"\b(?:not|never|without|except|neither|nor|avoid|cannot|dont|(?:rather|other) than|instead of|no(?!\.|\s*:?\s*[a-z]{0,3}\d))\b|n't\b"      # Passport no. EA123 不是
 NO = re.compile(rf"{NO_ZH}|{NO_EN}", re.I)
-_BACK = rf"{NO_ZH}(?:要|想|能|会|选|填|写|用|去|是|行|对|买|订|合适|可以|走|来|考虑|我|再){{0,3}}[了的吧啊呀嘛]*"
-NO_AFTER = re.compile(rf"{_BACK}\W*$|算了|除外|以外|免了|{NO_EN}", re.I)                                      # 「旅游签证就不用选了」
-NO_NEXT = re.compile(rf"(?:这个?|那个?|它|都|也|可|就|千万|我)*{_BACK}|算了|免了|no|nope|not (?:this|that|it)(?: one)?|(?:please )?don't", re.I)      # 「旅游签证，不要了」：后面整个一小句是说前面的
+OUT = re.compile(r"除|\b(?:any|every|all)\w*\b.*\bbut\b", re.I)                                             # 值前面的：「除周三外都行」「any day but Friday」
+AWAY = re.compile(r"算了|免了|除外|以外|之外")                                                               # 值后面的，没有否定的字也是说不要
+LATER_ON = re.compile(rf"\s+(?:先|就|请|但)*(?:{HOLD.pattern})", re.I)                                                 # 「职业会计 先别交」：隔开说的先别交，不是说前面那样
+PICK = "[选挑填写订定买报去坐住用要]"
+THING = r"(?![了的也都就才最更很太吧啊呀嘛呢着到行可好])[^\W\d_]{2,}"                                       # 另一样东西的名字；「不选也行」「不选最好」不是
+NO_NEXT = re.compile(rf"(?:这个?|那个?|它|都|也|可|就|千万|我)*{NO_ZH}(?:要|想|能|会|选|填|写|用|去|是|行|对|买|订|合适|可以|走|来|考虑|我|再){{0,3}}[了的吧啊呀嘛]*|算了|免了|no|nope|not (?:this|that|it)(?: one)?|(?:please )?don't", re.I)      # 「旅游签证，不要了」：后面整个一小句是说前面的
 ASKS = re.compile(r"吗(?!啡)|呢\W*$|(?<![什怎要那这多])么\W*$|[?？]\W*$|[是能可会应]否|(?<=[^\s我你他那就])还是(?!要|选|填|写|用|去|按|照|改)|\b(?:should|shall|can|could|do|must) (?:i|we)\b|\bwhether\b|\bis it\b", re.I)
 WARY = re.compile(r"小心|当心|提防|[谨严]防|警惕|骗|(?<![请休放暑寒病事年])假(?![期日])|钓鱼|可疑|病毒|据说|听说|(?<!我)说(?!明)|(?:告诉|让|叫|建议)我|推荐"
                   r"|\b(?:scam|fake|phish|fraud|spoof|malicious|suspicious|beware|careful|watch out|heard|sa(?:id|ys)|told|claims?|apparently)", re.I)
@@ -162,10 +165,24 @@ def bare(s: str) -> str:
     return re.sub(r"^\W+|\W+$", "", s)
 
 
+def turned(before: str, value: str, after: str) -> re.Match | None:
+    """值后面同一小句里说不的那几个字，就是说不要这个值（「周三没空」「靠窗的不舒服」）。只有两种不算：叫别写错；后面明白接着另一样东西，是说不要那一样
+    （「选旅游不选探亲」「2 个人不是 3 个」「tourism rather than business」）。认不出接的是什么的，当不要这个值。"""
+    for m in NO.finditer(after):
+        rest = after[m.end():]
+        verb = re.match(rf"要?({PICK}){THING}", rest)
+        if not (re.match(r"(?:要|能|会)?\w?错(?!过)", rest) or re.fullmatch("rather than|instead of", m[0], re.I) and re.match(r"\s+\w", rest)
+                or re.search(r"\d", value) and re.match(r"是\s*\d", rest)
+                or verb and re.search(rf"{verb[1]}(?!是)[^\W\d_]{{0,2}}\s*$", before) and flat(value) not in flat(verb[0])):
+            return m
+    return AWAY.search(after)
+
+
 def doubt(text: str, start: int, end: int) -> str | None:
     """他的一段话里，这一处是说不要的、在问的：是哪几个字让人这样看。看同一小句前面、后面的，和下一小句整个说「不要了」的。"""
     _, before, after, nxt = around(text, start, end)
-    m = NO.search(before) or ASKS.search(before) or NO_AFTER.search(after) or ASKS.search(after) or NO_NEXT.fullmatch(bare(nxt))
+    after = LATER_ON.sub("", after)
+    m = NO.search(before) or OUT.search(before) or ASKS.search(before) or turned(before, text[start:end], after) or ASKS.search(after) or NO_NEXT.fullmatch(bare(nxt))
     return bare(m[0]) or m[0].strip() if m else None
 
 
@@ -194,7 +211,7 @@ def refused(value: str, line: str, inside: Callable[[str, str], bool]) -> bool:
     if at := [x for x in spots(value, text) if whole(*x)]:
         return all(doubt(text, *x) for x in at)
     parts = [c for c in CLAUSE.split(text) if inside(value, c)] or [text]             # 换了写法的（2027/3/1）：看它在的那一小句
-    return all(NO.search(c) or ASKS.search(c) for c in parts)
+    return all(any(p.search(LATER_ON.sub("", c)) for p in (NO, OUT, AWAY, ASKS)) for c in parts)
 
 
 def carries(text: str, facts: list[str], nums: Callable[[str], list[int]]) -> set[str]:

@@ -696,6 +696,26 @@ def test_what_he_said_no_to_is_not_his_word(gate, said, value, source, basis, wa
         assert say == "allow" and row["exact"] is (want == "放") and row["basis"] == "said", (say, why, row)
 
 
+NOT_THAT_ONE = [      # 他的话、值、算不算他要这个
+    *((s, v, False) for s, v in [
+        ("周三没空，周四可以", "周三"), ("上午不方便", "上午"), ("上午没时间", "上午"), ("上午排不开", "上午"), ("靠窗的不舒服", "靠窗"), ("经济舱坐不下", "经济舱"), ("周三恐怕不成", "周三"), ("周三之外哪天都行", "周三"),
+        ("周三以外都行", "周三"), ("除周三外都行", "周三"), ("红色不好看", "红色"), ("any day but Friday", "Friday"), ("Friday is no good", "Friday"), ("Friday won't work for me, Monday will", "Friday"),
+        ("everything but business class", "business class"), ("周三去不了", "周三"), ("大床房没有的话就双床", "大床房"), ("上午不行，下午可以", "上午"), ("单程就行，不要往返", "往返"), ("tourism rather than business", "business"),
+        ("选旅游不选探亲", "探亲"), ("2 个人不是 3 个", "3"), ("选旅游不选了", "旅游"), ("选旅游不选也行", "旅游"), ("要是周三不要去公司", "周三"), ("3 点不要 5 点可以", "3点"), ("周三不一定", "周三"), ("这家不是很好 换一家", "这家"),
+        ("除 2027 年 3 月 1 日外都行", "2027-03-01"), ("any day but 1 March 2027", "2027-03-01")]),
+    *((s, v, True) for s, v in [
+        ("周三没空，周四可以", "周四"), ("上午不行，下午可以", "下午"), ("下午没问题", "下午"), ("下午没事", "下午"), ("选旅游不选探亲", "旅游"), ("选旅游签证不选探亲签证", "旅游"), ("要靠窗不要过道", "靠窗"), ("订周三别订周四", "周三"),
+        ("2 个人不是 3 个", "2"), ("tourism rather than business", "tourism"), ("Friday instead of Monday", "Friday"), ("单程就行，不要往返", "单程"), ("旅游就好，别的不用管", "旅游"), ("职业会计 先别交", "会计"),
+        ("职业会计不要写错", "会计"), ("职业会计别忘了", "会计"), ("Friday won't work for me, Monday will", "Monday"), ("我住晨曦路 3 号，别写错了", "晨曦路 3 号")])]
+
+
+@pytest.mark.parametrize("said,value,his", NOT_THAT_ONE)
+def test_a_no_after_the_words_is_about_them(gate, said, value, his) -> None:
+    """值后面同一小句里有否定的字，就是说不要它；后面明白接着另一样东西的（选旅游不选探亲）才不是。"""
+    say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": said}, form_item(T, "这一格", value), f"打开 https://{SITE}/\n{said}", {})
+    assert (say, row["exact"]) == ("allow", True) if his else say == "deny" and "是说不要，或者是在问" in why, (say, why)
+
+
 def test_the_whole_sentence_is_shown(gate) -> None:
     say, why, _ = gate("fill", {"ref": "e1", "value": "旅游", "basis": "said", "source": "旅游签证"}, form_item(T, "入境目的", "旅游"), "帮我填表。这次不要选旅游签证，太慢了。快点", {})
     assert say == "deny" and "「这次不要选旅游签证，太慢了。」" in why, why
