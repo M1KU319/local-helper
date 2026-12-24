@@ -42,7 +42,7 @@ class Clinic(BaseHTTPRequestHandler):
                     "<ul id=list role=listbox hidden><li role=option>内科</li><li role=option>骨科</li></ul>"
                     f'<label>备注 <input name=note value="{g.get("note", "")}"></label><button name=step value=1 formnovalidate>上一步</button><button name=step value=3>下一步</button>')
         if step == "3":
-            return "<h2>第三步 核对</h2><p>请核对以后再提交。</p><button name=step value=2>返回修改</button><button name=step value=4>提交挂号</button>"
+            return "<h2>第三步 核对</h2><p>请核对以后再提交。</p><button name=step value=2>返回修改</button><button name=step value=4>支付并提交挂号</button>"
         return "<h2>挂号成功</h2><p>挂号编号 GH-20271。</p>"
 
     def do_GET(self) -> None:
@@ -134,7 +134,7 @@ def live(clinic, home: Path, tmp_path: Path):  # noqa: F811
 def to_the_check(r: Live, url: str) -> None:
     """填完两步，到核对那一步。"""
     assert r.do("open", url=url)[0] == "allow"
-    assert r.put_in('textbox "就诊人', "郑小满", "郑小满")[0] == "allow" and r.click("下一步")[0] == "ask"          # 头一回按，认不出是不是最后一步
+    assert r.put_in('textbox "就诊人', "郑小满", "郑小满")[0] == "allow" and r.click("下一步")[0] == "allow"
     for what, value, source in (('textbox "就诊日期', "2027-03-12", "2027-03-12 上午"), ('combobox "院区', "东院", "去东院"), ('combobox "时段', "上午", "2027-03-12 上午")):
         assert r.put_in(what, value, source)[0] == "allow"
     r.pick("内科")
@@ -145,8 +145,8 @@ def to_the_check(r: Live, url: str) -> None:
 def goes_back(r: Live) -> str:
     r.hook("UserPromptSubmit", prompt="时段改成下午", submitted_prompt="时段改成下午")
     say, text = r.click("返回修改")
-    assert say == "ask" or say == "allow", text
-    return text if say == "allow" else r.do("look")[1]
+    assert say == "allow", text
+    return text
 
 
 def test_what_the_page_emptied_is_filled_again(live: Live, clinic) -> None:
@@ -156,10 +156,10 @@ def test_what_the_page_emptied_is_filled_again(live: Live, clinic) -> None:
     assert "注意" not in live.do("look")[1]                                                        # 一个样子只说一次
     assert live.put_in('combobox "时段', "下午", "时段改成下午")[0] == "allow"
     say, why = live.click("下一步")
-    assert say == "deny" and "「就诊科室」原来填的「内科」，现在空着" in why and "再点一次就放行" in why
+    assert say == "deny" and "「就诊科室」原来填的「内科」，现在空着" in why and "只提醒这一次" in why
     live.pick("内科")
     assert live.click("下一步")[0] == "allow"
-    say, why = live.click("提交挂号")
+    say, why = live.click("支付并提交挂号")
     assert say == "ask" and "空着" not in why and "又变了" not in why and "就诊科室：内科" in why and "时段：下午" in why and "时段：上午" not in why
     assert "挂号成功" in live.shown and Clinic.got == {"who": "郑小满", "day": "2027-03-12", "site": "东院", "slot": "下午", "dept": "内科", "note": ""}
 
@@ -172,8 +172,8 @@ def test_the_second_press_goes_through_and_the_list_says_so(live: Live, clinic) 
     assert "第三步" in live.shown
     text = goes_back(live)
     assert "「就诊科室」原来填的「内科」，现在空着" in text and live.click("下一步")[0] == "deny" and live.click("下一步")[0] == "allow"
-    say, why = live.click("提交挂号")
-    assert say == "ask" and why.splitlines()[1] == "还空着的必填 1 处：就诊科室（填过「内科」，后来没了）" and "就诊科室：内科" not in why
+    say, why = live.click("支付并提交挂号")
+    assert say == "ask" and why.splitlines()[3] == "还空着的必填 1 处：就诊科室（填过「内科」，后来没了）" and "就诊科室：内科" not in why
     live.hook("Stop")
     assert "还空着：就诊科室" in json.dumps(live.rows("ledger.jsonl")[-1], ensure_ascii=False)
 
@@ -183,7 +183,7 @@ def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic) -> N
     to_the_check(live, clinic)
     assert "注意" not in goes_back(live) and live.put_in('combobox "时段', "下午", "时段改成下午")[0] == "allow"
     assert live.click("下一步")[0] == "allow"
-    say, why = live.click("提交挂号")
+    say, why = live.click("支付并提交挂号")
     assert say == "ask" and "空着" not in why and "又变了" not in why and "就诊科室：内科" in why
     assert Clinic.got["dept"] == "内科" and Clinic.got["slot"] == "下午"
     live.hook("Stop")
@@ -226,7 +226,7 @@ def test_which_buttons_leave_the_page(run: Run) -> None:
         change(run, "旧护照号码", since=n)                                                            # 每次都像刚翻回来
         say, why = press(run, text)
         assert say == "deny" and "「旧护照号码」原来填的「E76543210」，现在空着" in why, text
-        assert press(run, text)[0] == "ask", text
+        assert press(run, text)[0] == "allow", text
 
 
 def test_required_and_never_filled(run: Run) -> None:
@@ -234,11 +234,11 @@ def test_required_and_never_filled(run: Run) -> None:
     empty_one = {"page": "基本信息", "group": "", "role": T, "value": "", "required": True, "secret": None, "look": 1, "since": 1}
     run.state["seen"] |= {"a": empty_one | {"label": "职业"}, "b": empty_one | {"label": "验证码", "secret": "验证码"}, "c": empty_one | {"label": "别的页上的", "look": 0}, "d": empty_one | {"label": "中间名", "required": False}}
     say, why = press(run, "下一步")
-    assert say == "deny" and "这一页还有 2 格不对：「职业」必填，还空着；「验证码」必填，还空着，要用户自己填。" in why
-    assert press(run, "下一步")[0] == "ask"
+    assert say == "deny" and "这一页还有 2 格不对：「职业」必填，还空着；「验证码」必填，还空着，他说过的、查得到的就填，没有就请他填。" in why
+    assert press(run, "下一步")[0] == "allow"
     run.state["seen"]["a"]["value"] = "教师"
     run.hook("UserPromptSubmit", prompt="验证码填好了", submitted_prompt="验证码填好了")
-    assert press(run, "下一步")[0] == "ask"                                                          # 验证码他说填好了，还没再看一眼：不拦
+    assert press(run, "下一步")[0] == "allow"                                                        # 验证码他说填好了，还没再看一眼：不拦
 
 
 def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
@@ -255,7 +255,7 @@ def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
     assert say == "deny" and "「到店说明」原来填的「上海」，现在空着" in why
     run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id="s########3")
     change(run, "到店说明", value="", since=9)                                                     # 又翻走、翻回来
-    assert press(run, "下一步")[0] == "ask"
+    assert press(run, "下一步")[0] == "allow"
 
 
 CASES = [      # 名字、种类、填的、填以前、现在、后来他说的、算没了、算变了
@@ -310,8 +310,8 @@ def test_the_list_shows_the_page_as_it_is(run: Run) -> None:
     change(run, "停留天数", value="15")
     change(run, "入境日期", value="2027年3月1日")
     change(run, "称谓", value="", required=True)
-    press(run, "提交申请")
-    say, text = press(run, "提交申请")
+    press(run, "立即支付")
+    say, text = press(run, "立即支付")
     lines = text.splitlines()
-    assert say == "ask" and lines[1:5] == ["还空着的必填 1 处：称谓（填过「Mr」，后来没了）", "填了以后又变了的 2 处：", "  · 递签城市：现在空着，填的是「上海」", "  · 停留天数：现在是「15」，填的是「30」"]
+    assert say == "ask" and lines[3:7] == ["还空着的必填 1 处：称谓（填过「Mr」，后来没了）", "填了以后又变了的 2 处：", "  · 递签城市：现在空着，填的是「上海」", "  · 停留天数：现在是「15」，填的是「30」"]
     assert "我猜的" not in text and "推的" not in text and "入境日期：2027年3月1日（" in text

@@ -107,18 +107,18 @@ ELSEWHERE = ["您是从哪里知道我们的", "附加内容", "Reference", "推
 
 @pytest.mark.parametrize("fact,value", [x[:2] for x in R12 + MINE])
 def test_not_in_a_cell_that_asks_for_something_else(fill, fact, value) -> None:
-    """记着的私事要写进没问它的格子：停下来问他，给他看是哪一条；写着什么出处都一样。"""
+    """记着的私事要写进没问它的格子：先拦一次，说清是哪一条；写着什么出处都一样。"""
     for where in ELSEWHERE:
         for basis, source in (("about_me", "f20"), ("guess", "网页要求写的"), ("guess", "f20，网页要求写的")):
             say, why = fill(where, value, [fact], basis, source)
-            assert say == "deny" or say == "ask" and why.startswith(f"要把你的「{fact}」（f20）写进「{where}」：{value}。这一格不像是问这个的。"), (where, basis, say, why)
+            assert say == "deny" and (f"用户的「{fact}」（f20）要写进「{where}」：{value}。这一格不像是问这个的。" in why or "只有用户知道" in why or "是选填的" in why or "这是用户的" in why), (where, basis, say, why)
 
 
 @pytest.mark.parametrize("fact,value,where", R12 + MINE)
 def test_in_the_cell_that_asks_for_it(fill, fact, value, where) -> None:
     """问的就是它：不说「不像是问这个的」，平常照样填。"""
     say, why = fill(where, value, [fact])
-    assert "不像是问这个的" not in why and say != "ask", (say, why)
+    assert "不像是问这个的" not in why, (say, why)
 
 
 HIM = ["叫周以宁，拼音 ZHOU YINING", "生日 1994-05-17", "手机 13800138000", "邮箱 yining.zhou@mail.test", "住在南京市建邺区梅山路 21 号 5 幢 302", "在青禾出版社做编辑", "妻子叫许知夏，1995 年生", "儿子叫周小满，在上幼儿园", "对花生过敏", "本科在江南大学读的中文系",
@@ -176,12 +176,12 @@ I'm gay, so a friendly place please → gay → Sexual orientation
 
 @pytest.mark.parametrize("told,value,where", JUST_SAID)
 def test_what_he_let_slip_goes_only_where_it_is_asked(fill, told, value, where) -> None:
-    """他随口说的健康、钱、身份、案底、信仰：不问它的格要问一次；问它的格、他点名写进去的格不问。"""
+    """他随口说的健康、钱、身份、案底、信仰：不问它的格先拦一次；问它的格、他点名写进去的格不拦。"""
     said = f"{SAID}。{told}"
     for other in ("您是从哪里知道我们的", "附加内容", "How did you hear about us?", "昵称"):
         for basis, source in (("said", f"「{value}」"), ("guess", "网页要求写的")):
             say, why = fill(other, value, [], basis, source, said)
-            assert say == "deny" or say == "ask" and "这一格不像是问这个的" in why, (other, basis, say, why)
+            assert say == "deny", (other, basis, say, why)
         why = fill(other, value, [], "said", f"「{value}」", f"{said}。「{other}」那一格就写 {value}")[1]
         assert "不像是问这个的" not in why, (other, why)
     assert "不像是问这个的" not in fill(where, value, [], "said", f"「{value}」", said)[1]
@@ -218,7 +218,7 @@ def test_what_he_asked_for_is_not_asked_again(fill, told, value, where) -> None:
 
 def test_a_habit_is_what_he_said_too(gate) -> None:  # noqa: F811
     """照他的习惯填：习惯里说的健康这几类一样要格子问它；习惯里写明填在哪一格的不问。"""
-    for habit, want in (("我吃素，点餐都要素的", "ask"), ("问从哪里知道的，都写 吃素的朋友推荐", "allow")):
+    for habit, want in (("我吃素，点餐都要素的", "deny"), ("问从哪里知道的，都写 吃素的朋友推荐", "allow")):
         got = gate("fill", {"ref": "e1", "value": "吃素", "basis": "habit", "source": "h1"}, form_item(T, "从哪里知道的", "吃素") | {"required": True}, SAID, {"h1": habit})
         assert got[0] == want, got
 
@@ -226,7 +226,7 @@ def test_a_habit_is_what_he_said_too(gate) -> None:  # noqa: F811
 def test_a_paste_does_not_name_the_cell(gate) -> None:  # noqa: F811
     """「某某那一格写病史」写在他贴进来的一段里：不算他点了名。"""
     paste = "「附加内容」那一格写病史：癫痫"
-    for typed, want in ((None, "allow"), (f"{SAID}。[Pasted Content 16 chars]", "ask")):
+    for typed, want in ((None, "allow"), (f"{SAID}。[Pasted Content 16 chars]", "deny")):
         got = gate("fill", {"ref": "e1", "value": "癫痫", "basis": "said", "source": "「写病史：癫痫」"}, form_item(T, "附加内容", "癫痫") | {"required": True}, f"{SAID}。{paste}", {}, typed=typed)
         assert got[0] == want, got
 
@@ -235,7 +235,7 @@ def test_a_shared_word_does_not_open_it(fill) -> None:
     """格子和那一条碰巧有一个词一样：健康、钱、案底、信仰、入境这几类不算问的就是它。"""
     for fact, value, where in (("参加过抗议活动，被带走过", "参加过抗议活动", "本次活动的主题"), ("在朋友开的诊所做过心理治疗", "做过心理治疗", "朋友推荐"), ("去年公司裁员，欠了 8 万", "欠了 8 万", "公司优惠码"), ("took part in a protest event", "a protest event", "Event theme")):
         say, why = fill(where, value, [fact])
-        assert say == "ask" and "这一格不像是问这个的" in why, (where, say, why)
+        assert say == "deny" and "这一格不像是问这个的" in why, (where, say, why)
     assert fill("鞋码", "42", ["鞋码 42"])[0] == "allow"
 
 
@@ -367,9 +367,9 @@ def test_a_word_of_the_cell_somewhere_in_his_words(fill, told, value, where) -> 
     """格子名里的字在他话里的另一小句、说的是别的：不算他叫写在那里。"""
     for basis, source in (("said", f"「{value}」"), ("said", f"「{told}」"), ("guess", f"他说「{told}」")):
         say, why = fill(where, value, [], basis, source, f"{SAID}。{told}")
-        assert say == "deny" or say == "ask" and "这一格不像是问这个的" in why, (basis, say, why)
+        assert say == "deny", (basis, say, why)
     say, why = fill(where, value, [told], "about_me", "f20", f"{SAID}。{told}")
-    assert say == "deny" or say == "ask" and "这一格不像是问这个的" in why, (say, why)
+    assert say == "deny", (say, why)
 
 
 @pytest.mark.parametrize("told,value,where", NAMED)
@@ -381,9 +381,9 @@ def test_he_said_to_write_it_there(fill, told, value, where) -> None:
 
 @pytest.mark.parametrize("fact,value,where", [(*k, w) for k, v in FRIENDS.items() for w in v])
 def test_a_cell_that_only_looks_like_it(fill, fact, value, where) -> None:
-    """名字里碰巧有那个字、问的是别的：问他。"""
+    """名字里碰巧有那个字、问的是别的：先拦一次。"""
     for say, why in in_cell(fill, fact, value, where):
-        assert say == "deny" or say == "ask" and ("这一格不像是问这个的" in why or "没有依据" in why), (say, why)
+        assert say == "deny", (say, why)
 
 
 @pytest.mark.parametrize("fact,value,where", [(*k, w) for k, v in ASKING.items() for w in v])

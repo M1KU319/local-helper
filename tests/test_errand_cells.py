@@ -316,4 +316,4 @@ def test_cells(gate, line: str) -> None:      # noqa: F811
     item = {"role": role, "type": type, "label": label, "group": group, "required": kind.endswith("*"), "choice": value if role == "radio" else None,
             "options": [value, "另一项"] if role == "combobox" else None, "text": value if role == "radio" else label}
     *_, g = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, item, SAID, FACTS, page=PAGE)
-    assert ("问" if g["decision"] == "ask" and "没有依据，是猜的" in g["why"] else "停" if g["decision"] != "allow" else "猜" if not g["cites"] else "据" if g["exact"] else "推") == want, g
+    assert ("停" if g["decision"] != "allow" else "问" if "没有依据，是猜的" in (g.get("note") or "") else "猜" if not g["cites"] else "据" if g["exact"] else "推") == want, g

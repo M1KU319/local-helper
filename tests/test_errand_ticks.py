@@ -319,32 +319,35 @@ def lines(s: str) -> list[str]:
 
 
 def untick(gate, label: str, said: str = "帮我填好这张表", was: str = "勾上", basis: str = "guess", source: str = "没说要", **more) -> tuple[str, str]:  # noqa: F811
-    return gate("fill", {"ref": "e1", "value": "不勾", "basis": basis, "source": source}, form_item("checkbox", label, "") | {"value": was} | more, f"打开 {SITE}。{said}", HIS)[:2]
+    say, why, row = gate("fill", {"ref": "e1", "value": "不勾", "basis": basis, "source": source}, form_item("checkbox", label, "") | {"value": was} | more, f"打开 {SITE}。{said}", HIS)
+    return say, why or row["note"] or ""
 
 
 @pytest.mark.parametrize("label", lines(PROMO))
 def test_a_ticked_promotion_is_taken_off(gate, label: str) -> None:  # noqa: F811
-    assert untick(gate, label)[0] == "allow", untick(gate, label)
+    assert untick(gate, label) == ("allow", "")
 
 
 @pytest.mark.parametrize("label", lines(KEEP))
-def test_anything_else_ticked_is_asked_about(gate, label: str) -> None:  # noqa: F811
-    say, why = untick(gate, label)
+def test_anything_else_ticked_is_told_to_him(gate, label: str) -> None:  # noqa: F811
+    """别的本来勾着的，去掉了要告诉他；说了先别交的，先问。"""
+    assert untick(gate, label) == ("allow", "原来勾着，用户没说过不要")
+    say, why = untick(gate, label, "帮我填好这张表，先别交")
     assert say == "ask" and label in why, why
 
 
 @pytest.mark.parametrize("label,said,source", [("含早餐", "订房，不要早餐", "不要早餐"), ("需要接机", "不需要接机", "不需要接机"), ("自动续费", "别勾自动续费", "别勾自动续费"), ("Include breakfast", "Book a room, no breakfast", "no breakfast"),
                                               ("购买旅行保险", "不买保险", "不买保险")])
 def test_he_said_he_does_not_want_it(gate, label: str, said: str, source: str) -> None:  # noqa: F811
-    """他说了不要这一项的：去掉不问。引了一句不相干的，一样要问。"""
-    assert untick(gate, label, said, basis="said", source=source)[0] == "allow", untick(gate, label, said, basis="said", source=source)
-    assert untick(gate, label, "帮我填表，名字写陈桂芳", basis="said", source="名字写陈桂芳")[0] == "ask"
+    """他说了不要这一项的：去掉就去掉了。引了一句不相干的，还是要告诉他。"""
+    assert untick(gate, label, said, basis="said", source=source) == ("allow", "")
+    assert untick(gate, label, "帮我填表，名字写陈桂芳", basis="said", source="名字写陈桂芳") == ("allow", "原来勾着，用户没说过不要")
 
 
 def test_one_that_was_never_ticked(gate) -> None:  # noqa: F811
     """本来就没勾的，写不勾什么都没改。"""
     for label in ("到期前提醒我", "我需要轮椅", "Keep my reservation"):
-        assert untick(gate, label, was="")[0] == "allow"
+        assert untick(gate, label, was="") == ("allow", "")
 
 
 SIGNED = [("姓名", "本人声明"), ("姓名", "电子签"), ("姓名", "本人确认"), ("申请人姓名", "声明与签署"), ("姓名（正楷）", "承诺书"), ("姓名", "授权委托"), ("Type your name", "Declaration"), ("Full name", "Signed by"), ("Name", "Applicant declaration"), ("Your full name", "Certification"),
@@ -352,8 +355,9 @@ SIGNED = [("姓名", "本人声明"), ("姓名", "电子签"), ("姓名", "本�
 UNSIGNED = [("姓名", ""), ("姓名", "申请人信息"), ("姓名", "签证申请人"), ("姓名", "签证信息"), ("Full name", "Personal details"), ("Name", "Visa applicant"), ("Name", "Passenger 1"), ("姓名", "旅客 1"), ("姓名", "联系人"), ("Full name", "Your design")]
 
 
-@pytest.mark.parametrize("label,group,want", [(*x, "ask") for x in SIGNED] + [(*x, "allow") for x in UNSIGNED])
-def test_a_name_under_a_declaration_is_a_signature(gate, label: str, group: str, want: str) -> None:  # noqa: F811
+@pytest.mark.parametrize("label,group,want", [(*x, "sign") for x in SIGNED] + [(*x, None) for x in UNSIGNED])
+def test_a_name_under_a_declaration_is_a_signature(gate, label: str, group: str, want: str | None) -> None:  # noqa: F811
     for value, basis, source in (("陈桂芳", "about_me", "f1"), ("陈桂芳", "said", "名字写陈桂芳")):
-        say, why = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item("textbox", label, value, group), f"打开 {SITE} 填表，名字写陈桂芳", HIS)[:2]
-        assert say == want and ("签名" in why) == (want == "ask"), why
+        for held in ("", "，先别交"):
+            say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item("textbox", label, value, group), f"打开 {SITE} 填表，名字写陈桂芳{held}", HIS)
+            assert (say, row["kind"], "签名" in why) == ("ask" if want and held else "allow", want, bool(want and held)), why

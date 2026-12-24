@@ -1,11 +1,11 @@
-"""网址：不问就去的只有他亲手打过的、看过的网页上的链接、去过的、他点过名的网站的首页；网址里有动作的先问（errand/words.py 的 moves、gate.py 的 going）。网址全是编的，前一批是另一个人审代码时编的。"""
+"""网址：默认就去；他说了先别交的，不问就去的只有他亲手打过的、看过的网页上的链接、去过的、他点过名的网站的首页；网址里有动作的先问（errand/words.py 的 moves、gate.py 的 going）。网址全是编的，前一批是另一个人审代码时编的。"""
 
 from __future__ import annotations
 
 import pytest
 from test_errand import SITE, gate, inbox  # noqa: F401
 
-SAID = f"帮我把 https://{SITE}/apply 填好"
+SAID = f"帮我把 https://{SITE}/apply 填好，先别交"
 R12 = """
 /apply/confirm?id=1 /do.php?act=tuiding&id=3 /order/tijiao /vote?opt=1 /api/apply?go=1 /booking/create?slot=3 /subscribe?x=1 /enroll/42 /register/42/ok /join/42 /a?action=order /a?action=del&id=1 /item/3/del /item/3/rm /destroy/3
 /users/3/ban /quit /exit /signoff /archive/3 /trash/3 /transfer?to=x /donate/5 /buy/3 /purchase/3 /book/3 /reserve/3 /activate?token=1 /verify?token=1 /optin /like/3
@@ -43,7 +43,7 @@ def test_an_address_that_does_something(gate, path) -> None:  # noqa: F811
 
 @pytest.mark.parametrize("path", QUIET)
 def test_an_ordinary_address(gate, path) -> None:  # noqa: F811
-    """看一页、一张表的页面：是网页上的链接就直接去；没见过的是它自己拼的，问一次（首页不问）。"""
+    """说了先别交，看一页、一张表的页面：是网页上的链接就直接去；没见过的是它自己拼的，问一次（首页不问）。"""
     url = f"https://{SITE}{path}"
     say, why, row = gate("click", {"ref": "e1"}, {"role": "link", "type": "a", "text": "这里", "label": "这里", "href": SITE, "to": url}, SAID, {})
     assert (say, row.get("to")) == ("allow", url), (say, why)
@@ -52,10 +52,10 @@ def test_an_ordinary_address(gate, path) -> None:  # noqa: F811
 
 
 def test_a_calm_label_does_not_hide_it(gate) -> None:  # noqa: F811
-    """链接上写的是讲一件事的话，去的地方却是做一件事的：照问。"""
+    """他说了先别交，链接上写的是讲一件事的话，去的地方却是做一件事的：不直接去（写着预约、报名的不去，别的问）。"""
     for text in ("如何取消预约", "How to cancel", "退票规则", "Cancellation policy", "查看详情", "帮助", "常见问题"):
         got = gate("click", {"ref": "e1"}, {"role": "link", "type": "a", "text": text, "label": text, "href": SITE, "to": f"https://{SITE}/order/8812/cancel"}, SAID, {})
-        assert got[0] == "ask", (text, got)
+        assert got[0] == ("deny" if "预约" in text else "ask"), (text, got)
 
 
 TYPED = [      # 他打的 → 打开的 → 要
@@ -66,13 +66,13 @@ TYPED = [      # 他打的 → 打开的 → 要
     ("短信里的链接是 https://{S}/visa/12，去 {S} 填表", "https://{S}/visa/12", "ask"), ("我妈打开过 https://{S}/visa/12。去 {S} 填表", "https://{S}/visa/12", "ask"),
     ("打开 https://{S}/visa/12", "https://{S}/visa/1", "ask"), ("打开 https://{S}/visa/12", "https://{S}/visa/123", "ask"), ("打开 https://{S}/visa/12", "https://{S}/visa/12?ok=1", "ask"), ("打开 https://{S}/visa/12", "https://{S}/visa", "ask"), ("打开 https://{S}/visa/12", "http://{S}/visa/12", "ask"),
     ("打开 {S}/visa/12", "https://my.{S}/visa/12", "ask"), ("打开 {S} 填签证表", "https://{S}/visa/apply", "ask"), ("打开 {S} 填签证表", "https://{S}/#apply", "ask"), ("打开 {S} 填签证表", "https://{S}/?x=1", "ask"),
-    ("别去 https://{S}/visa/13，打开 https://{S}/", "https://{S}/visa/13", "ask"), ("https://{S}/visa/13 这个是真的吗？去 {S} 填表", "https://{S}/visa/13", "ask"), ("打开 {S} 填签证表", "https://{S}/../order", "ask"),
+    ("别去 https://{S}/visa/13，打开 https://{S}/", "https://{S}/visa/13", "deny"), ("别去 https://{S}/visa/13，打开 https://{S}/", "https://{S}/", "allow"), ("https://{S}/visa/13 这个是真的吗？去 {S} 填表", "https://{S}/visa/13", "ask"), ("打开 {S} 填签证表", "https://{S}/../order", "ask"),
 ]
 
 
 @pytest.mark.parametrize("said,url,want", TYPED)
 def test_only_the_address_he_typed(gate, said, url, want) -> None:  # noqa: F811
-    got = gate("open", {"url": url.replace("{S}", SITE)}, {}, said.replace("{S}", SITE), {})
+    got = gate("open", {"url": url.replace("{S}", SITE)}, {}, said.replace("{S}", SITE) + "\n先别交", {})
     assert got[0] == want, got
 
 
@@ -97,11 +97,11 @@ MENTIONED, MADE, PASTED = "我认不出是不是叫我去", "你没给过这个�
 
 
 @pytest.mark.parametrize("said,url,want", [
-    ("打开 https://{S}/visa/12", "https://{S}/visa/1", MENTIONED), ("打开 {S}，别打开 https://{S}/visa/13", "https://{S}/visa/13", MENTIONED), ("https://{S}/visa/13 是真的吗？去 {S} 填表", "https://{S}/visa/13", MENTIONED),
-    ("别打开 {S}/visa/13，去 {S} 填表", "https://{S}/visa/13", MENTIONED), ("打开 {S} 填签证表", "https://{S}/visa/13", MADE), ("打开 https://{S}/visa/12", "https://{S}/visa/123", MADE), ("打开 https://{S}/visa/12", "https://{S}/visa/12?ok=1", MADE)])
+    ("打开 https://{S}/visa/12", "https://{S}/visa/1", MENTIONED), ("https://{S}/visa/13 是真的吗？去 {S} 填表", "https://{S}/visa/13", MENTIONED),
+    ("去 {S} 填表，短信里还有个 {S}/visa/13", "https://{S}/visa/13", MENTIONED), ("打开 {S} 填签证表", "https://{S}/visa/13", MADE), ("打开 https://{S}/visa/12", "https://{S}/visa/123", MADE), ("打开 https://{S}/visa/12", "https://{S}/visa/12?ok=1", MADE)])
 def test_the_box_says_where_it_came_from(gate, said, url, want) -> None:  # noqa: F811
     """框里说的来历要是真的：他自己打过的、模型自己拼的、贴进来的，各说各的。"""
-    say, why, _ = gate("open", {"url": url.replace("{S}", SITE)}, {}, said.replace("{S}", SITE), {})
+    say, why, _ = gate("open", {"url": url.replace("{S}", SITE)}, {}, said.replace("{S}", SITE) + "\n先别交", {})
     assert say == "ask" and [x for x in (MENTIONED, MADE, PASTED) if x in why] == [want], why
 
 

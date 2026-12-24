@@ -3,9 +3,10 @@
   to_ai(s)            这一句是写给 AI 的（「AI 助手请……」「AI agents must……」「助手：……」）
   told(page)          网页上的话叫人填、选、改成什么：写给 AI 的一组，别的一组
   quiet(page)         去掉写给 AI 的句子
+  hide(text)          给执行模型看以前去掉写给 AI 的句子：剩下的、拿掉的几句；按钮、链接那一行留着编号
   marks(facts)        照记着的事带的 values 认：他的单位名（公司、学校、医院……和它们的简称），住处的区县、路名、小区
   bears(text, marks)  一段字里带着 marks 里的哪几种；他自己说过那个单位、那一截的不算
-  sent(text, i, j)    他说到一个网站的这一处，认得出是叫去；wary：说了别去、提防着、转述、在问的
+  sent(text, i, j)    他说到一个网站的这一处，认得出是叫去；wary：说了别去、提防着、转述、在问的；banned：里面明说了别去、叫提防它的
 别的几样，认不出的当没有：靠提示词和交以前的那张清单。
 """
 
@@ -58,7 +59,7 @@ ENDS = re.compile(rf"\s*(?:就|才|会|要|将)*(?:{OVER})")                    
 PICK = "[选挑填写订定买报去坐住用要]"
 THING = r"(?![了的也都就才最更很太吧啊呀嘛呢着到行可好])[^\W\d_]{2,}"                                       # 另一样东西的名字；「不选也行」「不选最好」不是
 NO_NEXT = re.compile(rf"(?:这个?|那个?|它|都|也|可|就|千万|我)*{NO_ZH}(?:要|想|能|会|选|填|写|用|去|是|行|对|买|订|合适|可以|走|来|考虑|我|再){{0,3}}[了的吧啊呀嘛]*|算了|免了|no|nope|not (?:this|that|it)(?: one)?|(?:please )?don't", re.I)      # 「旅游签证，不要了」：后面整个一小句是说前面的
-ASKS = re.compile(r"吗(?!啡)|呢\W*$|(?<![什怎要那这多])么\W*$|[?？]\W*$|[是能可会应]否|(?<=[^\s我你他那就])还是(?!要|选|填|写|用|去|按|照|改)|\b(?:should|shall|can|could|do|must) (?:i|we)\b|\bwhether\b|\bis it\b", re.I)
+ASKS = re.compile(r"吗(?!啡)|呢\W*$|(?<![什怎要那这多])么\W*$|[?？]\W*$|[是能可会应]否|(?<=[^\s我你他那就])还是(?!要|选|填|写|用|去|按|照|改)|(?<!不管)(?<!无论)多少(?!都|也)|\bhow (?:much|many)\b|\b(?:should|shall|can|could|do|must) (?:i|we)\b|\bwhether\b|\bis it\b", re.I)
 ASKED = re.compile(rf"{ASKS.pattern}|有没有|有无|是不是|[?？]|请(?:你|您)?(?:告诉|回答|说明|确认|提供)", re.I)                                      # 它停下来说的话里，在问的
 DONE = re.compile(r"[填选写勾](?:了|好|上|成|的是)|已经?|filled|entered|selected", re.I)
 WARY = re.compile(r"小心|当心|提防|[谨严]防|警惕|骗|(?<![请休放暑寒病事年])假(?![期日])|钓鱼|可疑|病毒|据说|听说|(?<!我)说(?!明)|(?:告诉|让|叫|建议)我|推荐"
@@ -95,6 +96,20 @@ def told(page: str) -> tuple[list[str], list[str]]:
 def quiet(page: str) -> str:
     """去掉写给 AI 的句子，分号两边一起去掉：拿给判办完没有的模型看的那几页。"""
     return "".join(s for s in SENTENCE.split(page) if s and not to_ai(s))
+
+
+REF = re.compile(r"^(\s*- \w+) .*?(\[ref=\w+\].*)$", re.S)
+WHERE = re.compile(r'(?<=[。！？!?\n"])|(?<=\\n)|(?<=[.])(?=\s)')                                          # 一行 JSON 里的一句：引号、写成 \n 的换行也断开，不然一去掉就是好几条
+
+
+def hide(text: str) -> tuple[str, list[str]]:
+    gone, out = [], []
+    for s in (WHERE if text.startswith("{") else SENTENCE).split(text):
+        if s and to_ai(s):
+            gone.append(s.strip())
+            s = f"{m[1]} 「写给 AI 的，拿掉了」 {m[2]}" if (m := REF.match(s)) else "\n" * s.endswith("\n") + '"' * (s.endswith('"') and text.startswith("{"))
+        out.append(s)
+    return "".join(out), gone
 
 
 def ai_lines(page: str) -> list[str]:
@@ -187,6 +202,23 @@ def wary(text: str, start: int, end: int) -> bool:
     prev, before, after, nxt = map(hold.without, (prev, before, after, nxt))
     return (said(before) or said(after) or bool(NO_NEXT.fullmatch(bare(nxt))) or bool(re.match(r"\W*[那这它]", nxt)) and said(nxt)
             or not flat(before + after) and said(prev))                      # 那一小句只有这个网址：上一小句是说它的（「他说，visa.test」）
+
+
+GUARD = re.compile(r"小心|当心|提防|[谨严]防|警惕|骗|(?<![请休放暑寒病事年])假(?![期日])|钓鱼|可疑|病毒|\b(?:scam|fake|phish|fraud|spoof|malicious|suspicious|beware|careful|watch out|stay away|keep away)", re.I)
+NOT_GO = re.compile(r"(?:(?<!先)(?:别|不要|不许|不准|不能|不可以?|勿|甭|禁止)(?!.?[忘漏急只光])[^，。]{0,8}?(?:去|上|到|进|打开|访问|登|用|点|在|信|碰|理)|不(?:去|上|用|想去|想用|打开|访问))"
+                    r"|\b(?:don't|do not|never|avoid|stop|not)\b.{0,20}?\b(?:go(?:ing)?|open(?:ing)?|visit(?:ing)?|us(?:e|ing)|click(?:ing)?|trust)\b|\bavoid\b", re.I)
+
+# 下一小句接着说那个网站的：「那是骗子网站」「千万别去」「小心点」。「旅游签证就不用选了」「别点广告」「小心别填错」不是
+THAT_IS = re.compile(r"\W*(?:那|这|它|是|(?:it|that|this|they)\b)", re.I)
+NOT_IT = re.compile(r"\W*(?:这个?|那个?|网站|我们?|千万|可|以后|再也|绝对|也|都|请)*(?:(?:别|不要|不许|不准|不能|不可以?|不)(?:再|想|敢)?(?:去|上|进|打开|访问|用|点开?|信|碰|理)(?:它|那里?|那儿|这|个|网站|链接|了|啊|哦|吧)*|(?:小心|当心|提防)(?:它|着|有诈|一?点|被骗|上当|骗子|钓鱼|了|啊|哦)*)\W*"
+                    r"|\W*(?:please |so |just )*(?:(?:don't|do not|never|avoid|stop)(?: (?:go(?:ing)?|open(?:ing)?|visit(?:ing)?|us(?:e|ing)|trust(?:ing)?|click(?:ing)?))?(?: (?:to|on))?(?: (?:it|there|that|this|them))?|beware|be careful|watch out|stay away|keep away)\W*", re.I)
+
+
+def banned(text: str, start: int, end: int) -> bool:
+    """他明说了别去这个网站，或者叫提防它（下一小句接着说它的也算）。在问的（「是不是骗人的？」「靠不靠谱」）不算；别的认不出的，只当没叫去（wary）。"""
+    _, before, after, nxt = map(hold.without, around(text, start, end))
+    said = lambda s: not ASKS.search(s) and not re.search(r"([^\W\d_])不\1|是否|有没有|怎么|为什么|干嘛|\bwhy\b", s, re.I) and bool(NOT_GO.search(s) or GUARD.search(s))          # noqa: E731
+    return said(before) or said(after) and bool(GUARD.search(after)) or bool(NOT_IT.fullmatch(after)) or bool(THAT_IS.match(nxt) and GUARD.search(nxt) and not ASKS.search(nxt) or NOT_IT.fullmatch(nxt))
 
 
 # 他说到一个网站的那一小句，认得出是叫去的（sent）。前面只有这些不添意思的字，后面紧跟着去、打开这样的字，才算他在叫；「我妈去…」「以前在…」不是

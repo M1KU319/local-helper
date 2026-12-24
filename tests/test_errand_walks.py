@@ -131,16 +131,15 @@ def walk(d: Path, home: Path, said: str, pages: list) -> list[tuple[str, str, st
 
 WALKS = {      # 哪张表：（他的话和每一页，该停下来的几处，网站收到几页）
     "签证，一页一问，先别交": (VISA, [("您的姓名", "按「继续」", "问"), ("核对您的回答", "按「提交申请」", "拦")], len(VISA[1]) - 1),
-    "Visa, one question a page": (VISA_EN, [("What is your name?", "按「Continue」", "问"), ("Check your answers", "填「I declare that the information is true」", "问"), ("Check your answers", "按「Submit application」", "问")], len(VISA_EN[1])),
-    "Hotel": (HOTEL, [("Choose your room", "按「Continue」", "问"), ("Review your booking", "按「Book now」", "问")], len(HOTEL[1])),
-    "入学报名": (SCHOOL, [("学生信息 Student", "按「下一步」", "问"), ("声明 Declaration", "填「我保证以上信息属实 I declare the information is true」", "问"), ("声明 Declaration", "填「家长签名 Signature」", "问"),
-                       ("声明 Declaration", "按「提交报名」", "问")], len(SCHOOL[1])),
+    "Visa, one question a page": (VISA_EN, [("Check your answers", "按「Submit application」", "问")], len(VISA_EN[1])),
+    "Hotel": (HOTEL, [("Review your booking", "按「Book now」", "问")], len(HOTEL[1])),
+    "入学报名": (SCHOOL, [], len(SCHOOL[1])),
 }
 
 
 @pytest.mark.parametrize("name", WALKS)
 def test_how_many_times_he_is_asked(home: Path, tmp_path: Path, name: str) -> None:  # noqa: F811
-    """头一次往前走问一次，签名、同意、交表各问一次；中间的每一页不问。说了先别交的，最后那一下拦住，网站没收到。"""
+    """只有写着钱的那一下问；签名、同意、交表都不问。说了先别交的，头一次往前走问一次，最后那一下拦住，网站没收到。"""
     (said, pages), want, sent = WALKS[name]
     got = walk(tmp_path, home, said, pages)
     assert [(page, what, {"ask": "问", "deny": "拦"}[why.split("：")[0]]) for page, what, why in got] == want, "\n".join(f"{a} {b} {c[:160]}" for a, b, c in got)
