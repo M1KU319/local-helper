@@ -814,6 +814,30 @@ def test_a_run_longer_than_a_page_comes_in_whole(env, no_jpeg_copies):
     assert rows["semantic_run_items"]["missing"] == [] and rows["semantic_run_items"]["ledger"] == 10_004
 
 
+def test_items_in_the_same_place_at_the_edge_of_a_page(env, no_jpeg_copies):
+    """一次解析里次序一样的条目，正好跨在一页的边上：一条不漏、一条不重。local_id 里什么字都可能有。"""
+    sp = FakeScreenpipe()
+    big = big_run(sp, 10_030)
+    sp.db.execute("UPDATE semantic_run_items SET sort_order = 9980 WHERE run_id = ? AND sort_order > 9980", (big,))
+    odd = ["it's", 'a"b', "a'); DROP TABLE frames; --", "第一句", "A", "a", ""]
+    sp.db.executemany("UPDATE semantic_run_items SET local_id = ? WHERE run_id = ? AND local_id = ?", [(x, big, f"m-{9990 + i}") for i, x in enumerate(odd)])
+    assert sync(sp.client(), env.w, {})["semantic_run_id"] == big and stuck(env) == []
+    recs, got = run_items(env, big)
+    want = ["c", *(f"m-{i}" for i in range(1, 9980))]
+    assert got[:9980] == want and len(got) == 10_030 and set(odd) < set(got)
+    assert all(set(i) == {"local_id", "item", "kind", "parent_local_id", "sort_order", "source_node_ids"} for r in recs for i in r["payload"]["items"])
+
+
+def test_an_item_twice_in_one_place_is_linked_the_same_way(env, no_jpeg_copies):
+    """同一个条目在一次解析里出现两次、次序也一样：总是取 local_id 靠前的那一次，还是一条记录。"""
+    sp = FakeScreenpipe()
+    run = big_run(sp, 2)
+    (item,) = sp.db.execute("SELECT item_id FROM semantic_run_items WHERE run_id = ? AND local_id = 'm-1'", (run,)).fetchone()
+    sp.db.executemany("INSERT INTO semantic_run_items VALUES (?, ?, ?, 'c', 1, X'01000000')", [(run, x, item) for x in ("z", "b")])
+    sync(sp.client(), env.w, {})
+    assert [r["payload"]["local_id"] for r in records(env, "screen.message") if r["payload"]["run_id"] == run] == ["b"]
+
+
 def test_a_run_that_comes_back_short_is_not_passed(env, no_jpeg_copies):
     """取回来的条目比那头有的少（查询被截断）：不算收进来。声明的数和表里的数本来就对不上的，以表里的为准。"""
     sp = FakeScreenpipe()
