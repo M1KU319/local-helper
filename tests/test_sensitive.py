@@ -6,6 +6,7 @@ from __future__ import annotations
 import random
 import re
 import time
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -36,6 +37,11 @@ def judge(content: str, words: dict[str, str], **k) -> tuple[list[tuple[str, str
     items, usage = sensitive.classify(local, [{"content": "前一轮的降压药"}, {"content": content}], originals=[], **k)
     assert len(usage) == len(local.asked) and all(x["his"] is True and x.keys() == {"what", "topic", "his"} for x in items)
     return [(x["what"], x["topic"]) for x in items], local
+
+
+def asked_of(content: str) -> list[tuple[str, str]]:
+    """要问的每一段，先后照问的次序。"""
+    return [x for *_, part in sensitive.asks(content) for x in part]
 
 
 def bare(s: str) -> str:
@@ -69,7 +75,8 @@ def random_content(r: random.Random) -> str:
 
 
 def test_every_word_is_in_exactly_one_unit():
-    """随便拼的几千条：各段连起来，除了空白和标题那几行，和要发的一字不差；一段不超过规定的字数；代号没有从中间切开；提示词里一段占一行，一段不少。"""
+    """随便拼的几千条：各段连起来，除了空白和标题那几行，和要发的一字不差；一段不超过规定的字数；代号没有从中间切开；提示词里一段占一行，一段不少。
+    问的次序：他问的几小段，同样的话连起来切的几段（和某一小段一样的不问），别的。"""
     r = random.Random(20261224)
     for _ in range(3000):
         content = random_content(r)
@@ -80,10 +87,16 @@ def test_every_word_is_in_exactly_one_unit():
         codes = [m[0] for x in lines for m in CODE_RE.finditer(x)]
         assert [m[0] for _, x in us for m in CODE_RE.finditer(x)] == codes, content
         asked = [*sensitive.asks(content)]
-        assert [x for *_, part in asked for x in part] == [sensitive._line(x) for _, x in us]
+        small, rest = ([x for w, x in us if (w == "他问的") is his] for his in (True, False))
+        joined = sensitive.pieces("".join(small), 160, 160)
+        assert bare("".join(joined)) == bare("".join(small)) and all(len(x) <= 160 for x in joined), content
+        assert [m[0] for x in joined for m in CODE_RE.finditer(x)] == [m[0] for x in small for m in CODE_RE.finditer(x)], content
+        small, joined, rest = ([sensitive._line(x) for x in xs] for xs in (small, joined, rest))
+        assert [x for *_, part in asked for _, x in part] == [*small, *(x for x in joined if x not in small), *rest], content
+        assert [w for *_, part in asked for w, _ in part] == ["他问的"] * len(small) + ["他问的，连起来"] * sum(x not in small for x in joined) + [w for w, _ in us if w != "他问的"]
         for prompt, most, shape, part in asked:
             text = prompt.split("<<<\n", 1)[1].split("\n>>>\n", 1)[0]
-            assert [*rows(prompt).values()] == part and len(part) <= 60 and not any(x.splitlines()[1:] for x in part)
+            assert [*rows(prompt).values()] == [x for _, x in part] and len(part) <= 60 and not any(x.splitlines()[1:] for _, x in part)
             assert sum(x.startswith("[") for x in text.split("\n")) == len(part) == len(shape["required"]) and len(text.split("\n")) <= len(part) + 2
 
 
@@ -114,7 +127,7 @@ def test_how_what_he_asked_is_cut(text, want):
 def test_a_long_question_is_cut_at_once(bit):
     text = bit * (30_000 // len(bit))
     began = time.process_time()
-    n = sum(len(part) for *_, part in sensitive.asks(text))
+    n = len(asked_of(text))
     assert time.process_time() - began < 2 and (n > 100 or not text.strip() or bit == "查到的资料:\n")
 
 
@@ -123,6 +136,49 @@ def test_a_long_question_is_cut_at_once(bit):
 def test_somebody_elses_and_his_in_one_sentence():
     assert judge("<人物1> 做了胃镜,我下礼拜也轮到了", {"我下礼拜也轮到": "健康"})[0] == [("我下礼拜也轮到了", "health")]
     assert judge("<人物1> 做了胃镜,我下礼拜也轮到了", {"轮到": "健康", "胃镜": "健康"})[0] == [("<人物1> 做了胃镜", "health"), ("我下礼拜也轮到了", "health")]
+
+
+def test_what_only_shows_when_two_clauses_are_read_together():
+    """「我下个月也得开始了」单看不知道开始什么，连着前一句才是他的：连起来的那一段认出来的，列一条。"""
+    whole = "她在吃降压药,我下个月也得开始了,要注意什么"
+    got, local = judge(whole, {"降压药.*我下个月也": "健康"})
+    assert got == [(whole, "health")]
+    assert [*rows(local.asked[0]).values()] == ["她在吃降压药,", "我下个月也得开始了,", "要注意什么", whole]
+    assert f"\n[3]（他问的）要注意什么\n[4]（他问的，连起来）{whole}\n" in local.asked[0]
+
+
+def test_what_both_show_is_listed_once():
+    """小段和连起来的都认出了同一类：只列小段那条。连起来的还认出了别的一类：那一类照样列。"""
+    whole = "我的降压药吃完了,她涨了工资,我也想要那么多"
+    assert judge(whole, {"降压药": "健康"})[0] == [("我的降压药吃完了", "health")]
+    assert judge(whole, {"降压药": "健康", "工资.*我也想": "钱"})[0] == [("我的降压药吃完了", "health"), (whole, "money")]
+    # 别的一段连起来的里没有那一小段：两条都列。资料里有同样的字，不算它里面的小段
+    far = "我的降压药吃完了," + "今天天气真不错," * 25 + "她在吃药,我下个月也是"
+    got = judge(far, {"降压药": "健康", "吃药.*我下个月也": "健康"})[0]
+    assert [k for _, k in got] == ["health"] * 2 and got[0][0] == "我的降压药吃完了"
+    assert judge(gateway.user_message("她在吃药,我下个月也是", ["吃药"]), {"吃药.*我下个月也|^吃药$": "健康"})[0] == [("她在吃药,我下个月也是", "health"), ("吃药", "health")]
+
+
+def test_one_clause_is_asked_once():
+    """他问的只有一小段：不多问一段。资料、记着的事、习惯、备注不连起来。"""
+    assert asked_of("我的降压药还剩几天") == [("他问的", "我的降压药还剩几天")]
+    text = gateway.user_message("我的药呢", ["一条", "两条"], "建了提醒", ["他过敏"], ["周五礼拜"])
+    assert asked_of(text) == [("他问的", "我的药呢"), ("资料", "一条"), ("资料", "两条"), ("关于他的事", "他过敏"), ("他的习惯", "周五礼拜"), ("本机备注", "建了提醒")]
+
+
+def test_a_long_question_joined_in_the_second_batch():
+    """他问的有六十几小段：连起来的几段在第二次问，第一次认出过的小段不再列一条；只有连起来才认得出的照样认出。"""
+    text = "今天说的是第一件事,我的降压药吃完了," + "今天的天气真的很不错," * 58 + "她在打胰岛素,我下个月也得开始了"
+    got, local = judge(text, {"降压药": "健康", "胰岛素.*我下个月也": "健康"})
+    assert len(local.asked) == 2 and "（他问的，连起来）" not in local.asked[0] and "（他问的，连起来）今天说的是第一件事" in local.asked[1]
+    assert len(got) == 2 and got[0] == ("我的降压药吃完了", "health") and got[1][1] == "health"
+
+
+def test_a_long_question_is_listed_at_once():
+    text = "我的降压药吃完了," * 3300
+    began = time.process_time()
+    items, _ = sensitive.classify(SimpleNamespace(ask=lambda c, *a, **k: (dict.fromkeys(rows(c[0]["text"]), ["健康", "钱"]), None, 0.0)), [{"content": text}], originals=[])
+    assert time.process_time() - began < 3 and {x["what"] for x in items if x["topic"] == "health"} == {"我的降压药吃完了"}
 
 
 def test_his_is_the_sixty_first():
@@ -162,9 +218,10 @@ def test_two_topics_in_one_unit_and_what_is_kept():
 @pytest.mark.parametrize("ans", [{}, {"1": []}, {"1": [], "2": [], "3": []}, {"1": [], "3": []}, {"1": [], "2": ["别的"]}, {"1": [], "2": "健康"}, {"1": [], "2": None}, {"1": [], "2": [["健康"]]},
                                  {"1": [], "2": [""]}, {"items": []}])
 def test_an_answer_with_a_hole_is_no_answer(ans):
+    two = [("他问的", "一段"), ("资料", "两段")]
     with pytest.raises(BadAnswer) as e:
-        sensitive.check(ans, ["一段", "两段"])
-    assert "健康" not in str(e.value) and sensitive.check({"2": ["健康", "健康"], "1": []}, ["一段", "两段"]) == [{"what": "两段", "topic": "health", "his": True}]
+        sensitive.check(ans, two)
+    assert "健康" not in str(e.value) and sensitive.check({"2": ["健康", "健康"], "1": []}, two) == [("资料", "两段", "health")]
 
 
 def test_a_question_from_an_errand():

@@ -46,7 +46,7 @@ def test_schema_matches_the_example_in_the_prompt(prompt, schema):
 @pytest.mark.parametrize("errand", [False, True], ids=["秘书", "办事"])
 def test_every_unit_must_be_answered_with_the_topics_in_the_prompt(errand):
     """认私事：有几段就有几个必填的编号，值只能是提示词里列的那几类。"""
-    ((prompt, _, sch, part),) = sensitive.asks("降压药还剩几天，工资到了没有", errand)
+    ((prompt, _, sch, part),) = sensitive.asks(gateway.user_message("降压药还剩几天", ["工资到了没有"]), errand)
     assert sch["required"] == list(sch["properties"]) == [str(n) for n in range(1, len(part) + 1)] and sch["additionalProperties"] is False
     jsonschema.validate(demo(prompt), sch)
     assert re.findall(r"^- (.+?)：", prompt.split(">>>", 1)[1], re.M) == list(sensitive.KEYS) == sch["properties"]["1"]["items"]["enum"]
