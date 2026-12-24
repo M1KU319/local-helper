@@ -77,6 +77,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from collections.abc import Iterator
@@ -100,8 +101,9 @@ import whose
 import words
 from cells import HOME, NAME, YES_NO, free, notes, personal, piece
 from local_helper import errors
+from local_helper.abort import Abort
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
-from local_helper.vision import BadAnswer, ModelUnavailable, Vision
+from local_helper.vision import BadAnswer, ModelError, ModelUnavailable, Vision
 from words import TOTAL, acts, aside, charges, costly, decoded, draft, final, moves, onward, paying, pays, starts, steps_left, strange, sums, undoable
 
 RUN = Path(os.environ["ERRAND_RUN"])
@@ -1735,10 +1737,24 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
 
 
 def model() -> tuple[check.Ask, str]:
-    """本机模型（.env 里看图的那个）：拆要求、逐条判、查它说的话，不带工具。"""
+    """本机模型（.env 里看图的那个）：拆要求、逐条判、查它说的话，不带工具。seconds：最多等几秒，到点就断开，算连不上：钩子自己有时限，等过了头，Qwen Code 当钩子坏了。
+    不写的是 300 秒，和 vision.py 自己的一样。"""
     env = settings()
     v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
-    return lambda text, most, sch, think="none": storable(v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch, think=think)[0]), v.model
+
+    def ask(text: str, most: int, sch: dict, think: str = "none", seconds: float = 300) -> dict:
+        stop = Abort()
+        bell = threading.Timer(seconds, stop.fire)
+        bell.start()
+        try:
+            return storable(v.ask([{"type": "text", "text": text}], most, stop, schema=sch, think=think)[0])
+        except ModelError as e:
+            if stop.fired:                                     # 断在半截的看着像答得不对，其实是到点了
+                raise ModelUnavailable(f"等了 {seconds:g} 秒没答完") from e
+            raise
+        finally:
+            bell.cancel()
+    return ask, v.model
 
 
 def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
