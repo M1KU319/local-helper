@@ -46,11 +46,12 @@ from local_helper.blobstore import BlobStore
 from local_helper.config import ROOT, Settings
 from local_helper.db import make_pool
 from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, fitted, known_codes, list_names, rescanned
-from local_helper.pseudonym import CODE_RE, Codebook, Pseudonymizer, Restorer, codes_in, normalize
+from local_helper.pseudonym import CODE_RE, Codebook, DictionaryError, Pseudonymizer, Restorer, codes_in, normalize
 from local_helper.secretary import consent, memory
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
 MODEL = "gemini-4-neon-xhigh"
+LIMIT = 600                                                                 # 秒，它答一次最多这么久；mcp.json 的 timeout（毫秒）要比它加上换代号的时间长
 PREFACE_VERSION = "expert-1"
 PREFACE = """有人在网上办事，遇到一个难题，请你帮着想清楚。他的个人信息在他自己的电脑上换成了代号：<人物1>、<公司2>、<地点3>、<电话1> 这样，同一个代号始终指同一个人或同一样东西。
 回答时照原样写代号（连同尖括号），不要猜代号背后是谁，不要编新的代号，不要把代号写进网址里。
@@ -101,7 +102,7 @@ def elsewhere() -> str | None:
 
 def mask(a: dict) -> dict:
     """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权、他说没说过有事别往外说（stay：为什么停，held）。
-    换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
+    换不干净、太长：Refused；词典读不了：DictionaryError；本机模型不能用：ModelUnavailable、BadAnswer。"""
     s = Settings.from_env()
     vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
     with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
@@ -134,6 +135,9 @@ def ask(a: dict) -> str:
     except Refused as e:
         gate.asked(a, "denied", why=str(e))
         raise Unasked(f"没有发给 Gemini：{e}。") from e
+    except DictionaryError as e:
+        gate.asked(a, "failed", error=str(e))
+        raise Unasked(f"没有发给 Gemini：{e}。不知道哪些名字要换成代号，过一分钟再问一次，还是这样就停下来，把这句话告诉用户。") from e
     except (ModelUnavailable, BadAnswer) as e:
         gate.asked(a, "failed", error=f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}，换不了代号：{str(e)[:300]}")
         raise Unasked("本机模型这会儿用不了，换不了代号，没有发给 Gemini。拿不准的停下来问用户。") from e
@@ -230,7 +234,8 @@ def relay():
 
 
 def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, dict]:
-    """在沙箱里起 agy 问一次。work 是这一次的空目录，它只写得了这里面：home 是登录的一份拷贝，cwd 是空的。返回（跑完的，连了哪几台）。"""
+    """在沙箱里起 agy 问一次。work 是这一次的空目录，它只写得了这里面：home 是登录的一份拷贝，cwd 是空的。返回（跑完的，连了哪几台）。
+    到点（LIMIT）还没答完：停掉它，抛 TimeoutExpired。"""
     agy, work = os.path.realpath(agy), work.resolve()
     shutil.copytree(home(), work / "home", symlinks=True)
     (work / "cwd").mkdir()
@@ -239,7 +244,7 @@ def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, d
         r = subprocess.run(
             ["/usr/bin/sandbox-exec", *(x for k, v in {"AGY": agy, "WORK": work, "PORT": port}.items() for x in ("-D", f"{k}={v}")), "-f", Path(__file__).with_name("agy.sb"),
              agy, "-p", text, "--model", MODEL, "--output-format", "json", "--no-server", "--disable-slash-commands", "--settings", json.dumps(SETTINGS)],
-            cwd=work / "cwd", env={**env(work / "home"), "TMPDIR": str(work / "cwd"), "HTTPS_PROXY": via, "HTTP_PROXY": via}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            cwd=work / "cwd", env={**env(work / "home"), "TMPDIR": str(work / "cwd"), "HTTPS_PROXY": via, "HTTP_PROXY": via}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
     return r, {k: list(v) for k, v in net.items()}
 
 
@@ -265,6 +270,10 @@ def send(a: dict, nodded: list[str]) -> str:
     work.mkdir(mode=0o700)
     try:
         r, a["net"] = run(gate.settings()["LOCAL_HELPER_AGY"], a["outgoing"]["text"], work)
+    except subprocess.TimeoutExpired as e:
+        why = f"过了 {LIMIT // 60} 分钟没有回答，停掉了"
+        gate.asked(a, "failed", error=why, took_ms=round((time.monotonic() - t0) * 1000))
+        raise Unasked(f"没问到 Gemini：{why}。不要再问，拿不准的停下来问用户。") from e
     finally:
         shutil.rmtree(work)                                                # 里面有登录的拷贝、它记下的问话
     took = round((time.monotonic() - t0) * 1000)

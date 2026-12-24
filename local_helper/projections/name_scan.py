@@ -45,9 +45,10 @@ def _cut(line: str) -> list[str]:
         return [line]
     parts, cur = [], ""
     for s in _SENTENCE.split(line):
-        while len(s) > LINE:
-            parts += [x for x in (cur, s[:LINE]) if x]
-            cur, s = "", s[LINE:]
+        if len(s) > LINE:
+            *whole, s = (s[i:i + LINE] for i in range(0, len(s), LINE))
+            parts += [x for x in (cur, *whole) if x]
+            cur = ""
         if len(cur) + len(s) > LINE:
             parts.append(cur)
             cur = ""

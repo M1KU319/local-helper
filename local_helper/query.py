@@ -298,6 +298,12 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     }
 
 
+def unread(conn: Connection, name: str) -> dict:
+    """投影器 name 还没看过的日志有几条（behind，最多数到 10000；重建期间会比较大），投不出来的有几条（failed）。这些都搜不到。"""
+    return conn.execute("SELECT (SELECT count(*) FROM (SELECT 1 FROM records WHERE seq > COALESCE((SELECT cursor_seq FROM projections WHERE name = %s), 0)"
+                        " LIMIT 10000) x) AS behind, (SELECT count(*) FROM projection_errors WHERE name = %s) AS failed", (name, name)).fetchone()
+
+
 def _chunks_dim(conn: Connection) -> int | None:
     """chunks 表里向量列现在是几维（向量投影器按当前模型设的）。还没设过返回 None。"""
     r = conn.execute("SELECT atttypmod AS d FROM pg_attribute"
@@ -330,6 +336,7 @@ def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_arg
                     "detail": f"向量库是按 {built_for or '（还没建）'} 建的，现在的模型是 {space}；"
                               "向量投影器下次运行时会自动重建，这次只按关键词找"}
     qv = vector_literal(qvec)
+    late = unread(conn, "vectors")                # 找以前先数：数完才收进来的，多算一条不要紧，不会漏说
 
     def fetch(n: int) -> list[dict]:
         """最像的 n 块。向量索引由近到远地走，边走边筛（时间、种类），走到 hnsw.max_scan_tuples 块还没凑够也会停：没凑够的不用它，
@@ -351,10 +358,7 @@ def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_arg
             rows, _ = _top(fetch, limit)
     except psycopg.Error as e:  # 比如正好在重建、维度刚改
         return [], {"status": "not_ready", "detail": f"向量库正在变动，这次只按关键词找：{e}"}
-    # behind：向量投影器还没看过的日志条数（最多数到 10000）。重建期间它会比较大，按意思找到的结果不全。
-    behind = conn.execute("SELECT count(*) AS n FROM (SELECT 1 FROM records WHERE seq > %s LIMIT 10000) x",
-                          (p["cursor_seq"],)).fetchone()["n"]
-    return rows, {"status": "ok", "space": space, "behind": behind}
+    return rows, {"status": "ok", "space": space, **late}
 
 
 def freshness(conn: Connection, sources: list[str]) -> dict:
@@ -613,6 +617,21 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
     if evenly:
         return _evenly(conn, sql, args, limit)
     return conn.execute(sql + " ORDER BY t_start DESC NULLS LAST LIMIT %s", [*args, limit]).fetchall()
+
+
+def undated_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None, t_from=None, t_to=None) -> int:
+    """按时间段查时，对得上种类、编号，可是没写清几点开始、说不准在不在这段里的有几条：list_events 查不到它们。"""
+    sql, args = "t_start IS NULL", []
+    if type_:
+        sql += " AND type = %s"
+        args.append(storable(type_))
+    if identifier:
+        sql += " AND identifiers @> ARRAY[%s]"
+        args.append(storable(identifier))
+    if t_from:                                  # 知道什么时候结束的：早就结束了的不算；没给 to 的，list_events 认得出
+        sql += " AND (t_end IS NULL OR t_end > %s)" if t_to else " AND t_end IS NULL"
+        args += [t_from] if t_to else []
+    return conn.execute(f"SELECT count(*) AS n FROM events WHERE {sql}", args).fetchone()["n"]
 
 
 def _bookmark(cursor, name: str = "") -> tuple[list[str], list[str]]:

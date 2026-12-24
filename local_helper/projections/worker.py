@@ -137,7 +137,7 @@ class Worker:
                 raise
             except ModelUnavailable as e:
                 self.vision.ping()
-                failed: BadAnswer = Rejected(str(e))
+                failed: BadAnswer = Rejected(str(e), e.answer)
             except BadAnswer as e:
                 failed = e
             log.warning("%s：第 %d 次没问成（%s）", what, i, type(failed).__name__)
@@ -164,7 +164,7 @@ class Worker:
         row["image_seqs"] = job.image_seqs
         try:
             ans, usage, took = self._ask(lambda: self.vision.ask(job.content, schema=describe.SCHEMA), f"描述 {seg['ext_id']}")
-        except BadAnswer as e:     # 日志里不写模型答的字（彻底删除管不到日志）：原因在 screen_descriptions.error 里
+        except BadAnswer as e:     # 原因在 screen_descriptions.error 里，不带模型答的字（vision.ModelError）
             log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = error_text(str(e))
         else:
@@ -179,13 +179,6 @@ class Worker:
         with self.pool.connection() as conn, conn.transaction():
             if not describe.store(conn, row):
                 return False
-            if row["error"]:
-                conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
-                             " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()",
-                             (self.p.name, seg["frame_seqs"][0], row["error"]))
-            else:
-                conn.execute("DELETE FROM projection_errors WHERE name = %s AND record_seq = %s",
-                             (self.p.name, seg["frame_seqs"][0]))
             touch(conn, self.after_describe, seg["source_id"], screen.bucket_of(seg["t_start"]))
             conn.execute("NOTIFY local_helper_records")
         return True

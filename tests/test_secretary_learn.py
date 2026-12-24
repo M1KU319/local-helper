@@ -82,6 +82,16 @@ def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: b
     return got
 
 
+def cancelled(lh, c, conv: str, what: str, reason: str | None) -> None:
+    """说起一件事，它自己记下一条跟进，他在 App 里取消，说了原因（或没说）。"""
+    lh.local.answers[INFERRED] = {"followups": [{"what": what, "when": "明天上午"}]}
+    lh.cloud.answers.append(["好。"])
+    follow(c.send(conv, uid(), f"说起{what}"))
+    rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", what))
+    lh.local.answers[INFERRED] = {"followups": []}
+    c.call("PATCH", f"/v1/reminders/{rid}", {"status": "cancelled", **({"reason": reason} if reason else {})})
+
+
 def read(lh) -> None:
     """他改的习惯文件读回了，本地模型也认过它管什么（入口里在后台做，这里等它做完）。"""
     lh.app.sync_memory()
@@ -161,7 +171,7 @@ def test_memory_undo_and_file_edits_become_corrections(lh, env):
     c = lh.client()
     conv, _ = say(lh, c, "记住我妈叫王芳，我对花生过敏，以后邮件都用英文回",
                   [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), fact("对花生过敏", "健康"), habit("邮件都用英文回")])
-    c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
+    c.undo("f2")
     (k,) = corrs(env)
     assert (k["action"], k["point"], k["counts"], k["memory_id"], k["before"], k["where"]["by"]) == (
         "undo", "remember", True, "f2", "对花生过敏", "app")
@@ -650,12 +660,7 @@ def test_learn_asks_after_a_reason_or_the_second_time(lh, env):
     conv = uid()
 
     def followup_cancelled(what: str, reason: str | None) -> None:
-        lh.local.answers[INFERRED] = {"followups": [{"what": what, "when": "明天上午"}]}
-        lh.cloud.answers.append(["好。"])
-        follow(c.send(conv, uid(), f"说起{what}"))
-        rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", what))
-        lh.local.answers[INFERRED] = {"followups": []}
-        c.call("PATCH", f"/v1/reminders/{rid}", {"status": "cancelled", **({"reason": reason} if reason else {})})
+        cancelled(lh, c, conv, what, reason)
 
     followup_cancelled("周报写完了吗", "工作上的事不用跟进")
     lh.local.answers[LEARN] = {"habit": "工作上的事不用跟进"}
@@ -726,6 +731,40 @@ def test_learn_asks_after_a_reason_or_the_second_time(lh, env):
     with pytest.raises(ApiError) as err:
         c.call("PATCH", f"/v1/learn/{third['learn_id']}", {"answer": "edit"})
     assert err.value.status == 400
+
+
+@pytest.mark.parametrize("how", ["yes", "edit"])
+def test_what_is_already_written_down_is_not_written_twice(lh, env, how):
+    """问了以后、答以前，他自己在文件里写下了一字不差的一句：答“是”、改成这一句，指到在用的那一条，文件里不多一行，不另写决定。
+    那一条去掉了再答：记新的一条（下一次问）。差一个字的不算一样。"""
+    c, line = lh.client(), "工作上的事不用跟进"
+    day = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
+    file = Path(lh.settings.habits)
+
+    def asked_about(what: str, habit: str, at: datetime) -> dict:
+        """他取消了一条跟进、说了原因：心跳问他“以后都这样吗：habit”。"""
+        cancelled(lh, c, uid(), what, habit)
+        lh.local.answers[LEARN] = {"habit": habit}
+        lh.beat(at)
+        return next(x for x in learns(env) if x["line"] == habit)
+
+    def reply(ln: dict, text: str) -> dict:
+        return c.learn(ln["learn_id"], **({"answer": "yes"} if how == "yes" else {"answer": "edit", "line": text}))
+    one = asked_about("周报写完了吗", line if how == "yes" else "周报不用跟进", day)
+    file.write_text(f"- {line}\n- {line}了\n")
+    got = reply(one, line)
+    assert (got["status"], got["habit_id"], got["line"]) == ({"yes": "yes", "edit": "edited"}[how], "h1", line)
+    assert reply(one, line) == got                                        # 再点一次：原样
+    assert [(e["id"], e["line"], e["origin"]["by"]) for e in heads(env).values()] == [("h1", line, "written"), ("h2", f"{line}了", "written")]
+    assert file.read_text().count(f"- {line} ^") == 1
+    assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'remember'") == 0
+    # 在用的才算：去掉了的那一条不自己回来，答“是”记新的一条
+    two = asked_about("合同寄了吗", "合同的事不用跟进", day + timedelta(minutes=30))
+    file.write_text(file.read_text() + "- 合同的事不用跟进\n")
+    lh.app.sync_memory()
+    file.write_text(re.sub(r"- 合同的事不用跟进 \^h3\n", "", file.read_text()))
+    assert reply(two, "合同的事不用跟进")["habit_id"] == "h4"
+    assert [(i, heads(env)[i]["status"]) for i in ("h3", "h4")] == [("h3", "removed"), ("h4", "active")]
 
 
 def test_learn_respects_the_daily_count(lh, env):
@@ -1131,19 +1170,19 @@ def test_followup_time_from_the_habit():
     assert due("明天上午", evening, late) == "12-10 21:30"
     w = when.bucket("明天晚上", now, rules.followup([morning]))
     assert w.how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点；按你的习惯取不早于它的第一个 09:00",
-                     "bucket_due": "2026-12-10T20:00:00+00:00", "followup_habit": {"id": "h1", "line": "习惯h1"}}
+                     "bucket_due": "2026-12-10T20:00:00+00:00", "followup_habit": {"id": "h1"}}
     assert when.bucket("明天晚上", now, None).how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点"}
     p = {"reminder_id": "r1", "conversation_id": "c1", "turn": 1, "text": "面试怎么样了", "due_ms": ledger.ms(w.due),
          "tz": "Europe/London", "origin": "inferred", "when": "明天晚上", "how": w.how, "repeat": None, "model": "m",
          "prompt": "inferred-4", "created_ms": ledger.ms(now)}
-    _, t = decisions.of_reminder(p, message_id="m1", said_ms=ledger.ms(now), habit=morning)
+    _, t = decisions.of_reminder(p, message_id="m1", said_ms=ledger.ms(now), habit=morning, habits=[morning])
     t = t["payload"]
     assert (t["chose"], t["basis"]) == ("定在 12 月 11 日（星期五）09:00", "habit")
     assert t["why"] == "你没说什么时候问，我挑了“明天晚上”（12 月 10 日（星期四）20:00）；按你的习惯「习惯h1」定在 12 月 11 日（星期五）09:00"
     assert [r["id"] for r in t["refs"]][1:] == ["h1"]                    # 模型也说照它办的：不再指一遍
     w2 = when.bucket("明天上午", now, rules.followup([evening, late]))
     _, t2 = decisions.of_reminder({**p, "due_ms": ledger.ms(w2.due), "when": "明天上午", "how": w2.how},
-                                  message_id="m1", said_ms=ledger.ms(now))
+                                  message_id="m1", said_ms=ledger.ms(now), habits=[evening, late])
     assert t2["payload"]["why"].endswith("按你的习惯「习惯h1」定在 12 月 10 日（星期四）21:30（这个时段按你的习惯「习惯h2」是 21:30）")
     assert [r["id"] for r in t2["payload"]["refs"]][1:] == ["h1", "h2"]
     w3 = when.bucket("明天上午", now)

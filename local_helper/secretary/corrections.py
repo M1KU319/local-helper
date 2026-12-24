@@ -168,8 +168,8 @@ def head(conn: Connection, cid: str) -> dict | None:
 
 
 def dropping(conn: Connection, mid: str) -> list[dict]:
-    """去掉记住的这一条的、还算数的更正（写回来的时候标成 undone，memory.rewritten）。"""
-    return [r for r in heads(conn, " AND r.payload->>'memory_id' = %s AND r.payload->>'action' = %s", (mid, REMOVE))
+    """去掉、撤销记住的这一条的、还算数的更正（写回来的时候标成 undone，memory.rewritten）。"""
+    return [r for r in heads(conn, " AND r.payload->>'memory_id' = %s AND r.payload->>'action' = ANY(%s)", (mid, [REMOVE, UNDO]))
             if r["payload"]["status"] == "done"]
 
 

@@ -1,15 +1,18 @@
-"""每一个式子（re）对着一长串它认得的词、末尾一个它不认的字，都要马上有回话。Python 匹配式子时不放手，算不完的那一个让整个程序都不回话。
+"""local_helper、collectors、errand 里每一个式子（re）对着一长串它认得的词、末尾一个它不认的字，都要马上有回话。Python 匹配式子时不放手，算不完的那一个让整个程序都不回话。
 
   slow      短的一串：一段话有许多种切法、每一种都去试的式子，几十个字就算不完
   drags     两万字的一串（一条消息最长这么多，网页、信更长）：从每一个位置起都要一直看到头的式子，字数翻一倍、时间翻四倍
-不管现在用的是 search、match 还是 fullmatch，都试。换代号的式子有五百多个，多半只在认好的一个位置上用，两万字的那一种不逐个试，拿整段换一遍来量。"""
+不管现在用的是 search、match 还是 fullmatch，都试。两样只试短的一串：换代号的式子有五百多个，多半只在认好的一个位置上用，长的拿整段换一遍来量；
+errand/ 的关卡每一步单独起一个进程，慢了只慢那一步，到点停掉、不放行。"""
 
 from __future__ import annotations
 
 import ast
 import importlib
+import os
 import re
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -20,7 +23,8 @@ from local_helper.pseudonym import Codebook, Dictionary, Pseudonymizer
 ROOT = Path(__file__).resolve().parent.parent
 P, C = re._parser, re._constants
 MODULES = [".".join(f.relative_to(ROOT).with_suffix("").parts) for d in ("local_helper", "collectors") for f in sorted((ROOT / d).rglob("*.py"))
-           if not f.stem.startswith("__")]
+           if not f.stem.startswith("__")] + [f.stem for f in sorted((ROOT / "errand").glob("*.py"))]
+sys.path.insert(0, str(ROOT / "errand"))
 ENDS = ("鬱", "~x", "\n鬱", "0鬱", " 鬱")
 NOTHING = (C.AT, C.ASSERT, C.ASSERT_NOT, C.GROUPREF, C.GROUPREF_EXISTS, C.FAILURE)          # 不占字的
 A = {C.CATEGORY_DIGIT: ("1", r"\d"), C.CATEGORY_SPACE: (" ", r"\s"), C.CATEGORY_WORD: ("a", r"\w"), C.CATEGORY_NOT_WORD: ("，", r"\W"),
@@ -29,6 +33,7 @@ A = {C.CATEGORY_DIGIT: ("1", r"\d"), C.CATEGORY_SPACE: (" ", r"\s"), C.CATEGORY_
 
 def patterns(module: str) -> dict[str, re.Pattern]:
     """编好放在模块里的（列表、字典里的也算），和写在函数里、不用局部变量就拼得出来的。"""
+    os.environ.setdefault("ERRAND_RUN", "/var/empty/errand_patterns")          # gate.py、expert.py 一装进来就要它
     m = importlib.import_module(module)
 
     def inside(name: str, v) -> list:
@@ -157,8 +162,8 @@ def drags(p: re.Pattern) -> str | None:
 
 @pytest.mark.parametrize("module", MODULES)
 def test_every_pattern_answers_at_once(module: str) -> None:
-    whole = module == "local_helper.pseudonym"
-    assert not (bad := {k: repr(t[:40]) for k, p in patterns(module).items() if (t := slow(p) or not whole and drags(p))}), bad
+    long = "." in module and module != "local_helper.pseudonym"
+    assert not (bad := {k: repr(t[:40]) for k, p in patterns(module).items() if (t := slow(p) or long and drags(p))}), bad
 
 
 @pytest.mark.parametrize("bit", [" ", "\n", "-", "- ", "_", "=", "0", "12 ", "1.", "a", "A", "Aa", "The ", "一", "嗯", "也", "收货", "公司", "一村", "密码", "密码：", "password ", "- a: b\n", "| a | b |\n", "http://a", "<人物1>"])

@@ -13,7 +13,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-import judged
 import pytest
 from test_secretary import ASKED, CORRECT, CUT, HUSH, REMEMBER, SENSITIVE, Lh, uid
 from test_secretary_learn import learns
@@ -583,7 +582,7 @@ def test_a_memo_whose_answer_cannot_be_read_counts_as_said(lh, env):
     assert grants(lh)["health"] is None and "〈健康〉先不发给云端了" in proactive(env, "memo")[-1]["text"]
 
 
-@pytest.mark.parametrize("path", ["口述备忘", "办事时说的"])
+@pytest.mark.parametrize("path", ["口述备忘", "办事时说的", "办事时插进来的"])
 def test_the_words_do_not_wait_for_the_model(lh, env, path):
     """词认得出的先停，不等本机模型；认不出的等它连上再问。"""
     c = lh.client()
@@ -601,7 +600,7 @@ def test_the_words_do_not_wait_for_the_model(lh, env, path):
     else:
         for i, x in enumerate(["健康的事别发给云端", "工资多少就咱俩晓得"]):
             lh.env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": f"2026-12-20-153012/s{i}", "t_event_ms": ledger.now_ms(),
-                              "t_captured_ms": ledger.now_ms(), "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": x, "typed": x}}])
+                              "t_captured_ms": ledger.now_ms(), "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": x, **({"typed": x} if path == "办事时说的" else {"typed": "", "loose": True})}}])
     lh.wait(lambda: grants(lh)["health"] is None)
     assert grants(lh)["money"] is True
     lh.local.down = False
@@ -1701,7 +1700,6 @@ def test_erasing_the_memo_wipes_what_was_private_about_its_reminder(lh, env):
     from test_secretary_learn import retimed
     c = lh.client()
     _, t = heard(lh, c, "吃降压药")
-    judged.memos(env)
     lh.local.correct = True
     lh.local.answers[CORRECT] = {"changes": [{**retimed("r1", "后天下午四点"), "what": None, "reason": None}]}
     chat(lh, c, INBOX, "那条提醒改到后天下午四点")

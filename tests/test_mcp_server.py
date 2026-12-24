@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import anyio
 import httpx
 import pytest
-from conftest import email_record, frame, make_eml
+from conftest import email_record, frame, make_eml, note
 from fastapi.testclient import TestClient
 from mcp.client import Client
 
@@ -138,6 +138,18 @@ def test_long_results_are_cut_and_say_how_to_go_on(env):
     assert len(json.dumps(many, ensure_ascii=False)) <= 28_000 and len(many["results"]) >= 20
     assert many["more"].startswith(f"太长放不下，只给了最对得上的 {len(many['results'])} 条（搜到 ")
     assert "more" in env.r.get("/v1/search", q="热泵补贴", limit=5)
+
+
+def test_a_search_says_when_it_may_have_missed_something(env):
+    """还没整理进检索的有几条，跟着结果给秘书，太长被截断时也在；说明里写着要告诉他。"""
+    env.w.upload([note(f"n{i}", f"第 {i} 份合同：" + "条款" * 200) for i in range(60)])
+    env.project()
+    env.w.upload([note("new", "刚到的合同")])
+    tools, (short, cut) = call_tools(env, [("search", {"q": "刚到的"}), ("search", {"q": "合同", "limit": 50})])
+    assert json.loads(short.content[0].text)["keyword"] == {"behind": 1, "failed": 0}
+    cut = json.loads(cut.content[0].text)
+    assert "more" in cut and cut["keyword"] == {"behind": 1, "failed": 0} and cut["vector"]["behind"] == 1
+    assert "可能没查全" in next(t.description for t in tools if t.name == "search")
 
 
 def test_what_is_remembered_is_cut_between_entries(env, monkeypatch):

@@ -95,7 +95,7 @@ def check(ans: dict) -> list[dict]:
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip()
             and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("when", "repeat", "until"))
             and x.get("deadline") in (None, True, False) for x in items)):
-        raise BadAnswer(f"摘提醒的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("摘提醒的回答不对", json.dumps(ans, ensure_ascii=False))
     return [{"what": x["what"].strip(), **{k: (x.get(k) or "").strip() or None for k in ("when", "repeat", "until")},
              "deadline": x.get("deadline") is True} for x in items]
 
@@ -384,7 +384,7 @@ class Screen:
                      "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
                      "prompt": version}
                 recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
-                    p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given))]
+                    p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
                 if first := w.how.get("first"):
                     recs.append(decisions.late(p, datetime.fromisoformat(first), self.got, message_id=self.message_id, said_ms=self.t_ms))
                 rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat(),

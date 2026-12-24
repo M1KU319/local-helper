@@ -338,8 +338,39 @@ def test_a_time_without_a_zone_is_not_guessed(env, departs, lands, t_start, t_en
     e = env.r.get("/v1/events", id="ABC123")["events"][0]
     assert (e["t_start"], e["t_end"]) == (t_start, t_end) and e["data"]["reservationFor"]["departureTime"] == departs
     assert [x["identifiers"][0] for x in env.r.get("/v1/events")["events"]] == (["ABC123", "OLD456"] if t_start else ["OLD456", "ABC123"])
-    in_2026 = env.r.get("/v1/events", **{"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"})["events"]
-    assert len(in_2026) == (1 if t_start else 0)
+    in_2026 = env.r.get("/v1/events", **{"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"})
+    assert len(in_2026["events"]) == (1 if t_start else 0) and in_2026["undated"] == (0 if t_start else 1)       # 查不到的有几条，说出来
+
+
+def test_events_without_a_time_are_counted_when_asked_by_time(env):
+    """说不准在不在那段里的才算：对得上种类、编号，没写清几点开始，也不是早就结束了的。没按时间查的，它们都在结果里。"""
+    with env.pool.connection() as conn:
+        for i, (typ, a, b) in enumerate([("Flight", None, None), ("Flight", None, "2026-12-26T17:30:00Z"), ("Hotel", None, None), ("Flight", "2026-12-26T01:00:00Z", None)]):
+            conn.execute("INSERT INTO events (type, t_start, t_end, title, identifiers, data, source_id, kind, ext_id, record_seq, extractor, extractor_version)"
+                         " VALUES (%s, %s, %s, 'x', %s, '{}', 'mail:x', 'email', %s, 1, 'x', 1)", (typ, a, b, [f"N{i}"], str(i)))
+
+    def ask(**q) -> tuple[int, int]:
+        r = env.r.get("/v1/events", **{{"a": "from", "b": "to"}.get(k, k): v for k, v in q.items()})
+        return len(r["events"]), r["undated"]
+    assert ask() == (4, 0) and ask(type="Flight", a="2026-12-26T00:00:00Z", b="2026-12-27T00:00:00Z") == (1, 2)
+    assert ask(type="Flight", a="2026-12-27T00:00:00Z", b="2026-12-28T00:00:00Z") == (0, 1)                 # 26 号就到了的那一班不算
+    assert ask(a="2026-12-26T00:00:00Z") == (2, 2) and ask(b="2026-12-26T00:00:00Z") == (0, 3)               # 只说了从哪天起：知道到达时间的那一班就在结果里
+    assert ask(id="N2", a="2026-12-26T00:00:00Z", b="2026-12-27T00:00:00Z") == (0, 1)
+
+
+def test_search_says_how_much_is_not_searchable_yet(env):
+    """投影器停着、落后着：搜不到不等于没有。差几条、投不出来几条，和结果一起给。"""
+    env.w.upload([note("a", "合同放在书房")])
+    env.project()
+    assert env.r.get("/v1/search", q="合同", mode="keyword")["keyword"] == {"behind": 0, "failed": 0}
+    env.w.upload([note("b", "保险单也放在书房"), note("c", "保险单的复印件")])
+    r = env.r.get("/v1/search", q="保险单", mode="keyword")
+    assert r["results"] == [] and r["keyword"] == {"behind": 2, "failed": 0}
+    env.project()
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO projection_errors (name, record_seq, error) SELECT x, min(seq), 'x' FROM records, unnest(ARRAY['search', 'vectors', 'voice_transcripts']) x GROUP BY x")
+    r = env.r.get("/v1/search", q="保险单")
+    assert len(r["results"]) >= 2 and r["keyword"] == {"behind": 0, "failed": 1} and (r["vector"]["behind"], r["vector"]["failed"]) == (0, 1)
 
 
 # ───────────── 投影器：重放、出错、向量 ─────────────
@@ -427,6 +458,17 @@ def test_every_read_answer_says_how_fresh(env):
     assert set(fresh("/v1/events", type="FlightReservation")) == both
     assert set(fresh("/v1/search", q="你好", kind="note", mode="keyword")) == {"iphone:notes"}
     assert set(fresh("/v1/search", q="不存在的词", mode="keyword")) == both
+
+
+def test_what_has_not_happened_yet_is_not_how_fresh(env):
+    """日历里以后的事、日期写成 2099 年的一封信：照收，“数据截至”不跟着跑到那一天，之后的数据照样往前推。"""
+    last = lambda: env.r.get("/v1/records", source="iphone:notes")["freshness"]["iphone:notes"]["last_event"]      # noqa: E731
+    env.w.upload([note("n0", "以后的", "2099-01-01T00:00:00")])
+    assert last() is None
+    env.w.upload([note("n1", "甲", "2026-12-01T08:00:00"), note("n2", "以后的", "2099-01-02T00:00:00")])
+    assert last().startswith("2026-12-01T08:00")
+    env.w.upload([note("n3", "乙", "2026-12-02T08:00:00")])
+    assert last().startswith("2026-12-02T08:00")
 
 
 def test_status_shows_freshness_and_lag(env):

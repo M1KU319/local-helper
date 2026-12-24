@@ -56,17 +56,17 @@ def _his(d: dict, at: int | None) -> bool:
 
 
 def load(conn: Connection, path: Path) -> Dictionary:
-    """要换代号发出去时用的词典：文件里的，加上总账里判过、文件里没有的。文件不在、没存完整、读不懂：DictionaryError，什么都不发。"""
+    """要换代号发出去时用的词典：文件里的，加上总账里判过、文件里没有的。文件不在、没存完整、读不懂：DictionaryError，只说词典怎么了；发不发由调用的那一头说。"""
     try:
         _, text = read_dictionary(path)
     except FileNotFoundError:
-        raise DictionaryError(f"词典 {path} 不在了，先不发：秘书一分钟内会补好，再发一次") from None
+        raise DictionaryError(f"词典 {path} 不在了，秘书一分钟内会补好") from None
     known = judged(conn)
     at = _version(conn, text)
     if at is None and (known or _copy(conn) is not None):
-        raise DictionaryError(f"词典 {path} 没有存完整（末尾少了“第 N 版”那一行），先不发：秘书一分钟内会补好，再发一次")
+        raise DictionaryError(f"词典 {path} 没有存完整（末尾少了“第 N 版”那一行），秘书一分钟内会补好")
     if not text.strip():
-        raise DictionaryError(f"词典 {path} 是空的，先不发：秘书一分钟内会补好，再发一次")
+        raise DictionaryError(f"词典 {path} 是空的，秘书一分钟内会补好")
     d = Dictionary.parse(text, path)
     kept, there = set(map(key, d.keep)), {key(v) for v in [*(v for _, vs in d.entries for v in vs), *d.pending]}
     shut = set()                                         # 在「不换」里、又不算他放行的

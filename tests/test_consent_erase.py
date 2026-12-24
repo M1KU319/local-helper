@@ -9,7 +9,6 @@ import threading
 from datetime import datetime, timedelta
 
 import httpx
-import judged
 import pytest
 from conftest import note
 from late import everywhere
@@ -56,7 +55,6 @@ def nowhere(env, tmp_path, *words: str) -> None:
 def moved(lh, c) -> datetime:                # noqa: F811
     """口述备忘里听出来的提醒「去港口拿包裹」，在“秘书”对话第 1 轮改了时间，发给了云端：备注里写着它。返回备忘的时刻。"""
     _, t = heard(lh, c, "去港口拿包裹")
-    judged.memos(lh.env)
     lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{**retimed("r1", "后天下午四点"), "what": None, "reason": None}]}
     chat(lh, c, INBOX, "那条提醒改到后天下午四点", cloud=["好的。"])
     lh.local.correct = False
