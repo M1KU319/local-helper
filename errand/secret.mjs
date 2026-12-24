@@ -126,7 +126,10 @@ export function saw(tab, lines, cells, given = []) {
 
 // ───────────── 填 ─────────────
 
-const looking = (el) => { const e = el.control ?? el; return { origin: location.origin, safe: location.protocol === 'https:' || /^(localhost|127\.0\.0\.1|\[::1\]|.+\.localhost)$/.test(location.hostname), auto: e.matches(':autofill'), locked: e.readOnly, empty: !e.value, most: e.maxLength > 0 ? e.maxLength : 20, doc: window.__errandDoc ??= Math.random() }; };      // doc：哪一张网页，和 browser.mjs 的 describe 用同一个。el 是 label 的，说的是它的那一格
+const looking = (el) => { const e = el.control ?? el; return { origin: location.origin, host: location.protocol === 'https:' ? null : location.hostname, auto: e.matches(':autofill'), locked: e.readOnly, empty: !e.value, most: e.maxLength > 0 ? e.maxLength : 20, doc: window.__errandDoc ??= Math.random() }; };      // doc：哪一张网页，和 browser.mjs 的 describe 用同一个。el 是 label 的，说的是它的那一格
+// 没加密也照填的地址：本机的，家里局域网的（路由器、NAS、打印机多半只有 http）。整个对得上才算，192.168.1.1.example.com 不是
+export const nearby = (host) => /^(localhost|127\.0\.0\.1|\[::1\]|.+\.(localhost|local)|[^.:]+|(10\.\d+|172\.(1[6-9]|2\d|3[01])|192\.168|169\.254)\.\d+\.\d+)$/i.test(host);
+const told = new Set();                                             // 提醒过一次「不是加密的」的网站
 const size = (el) => (el.isConnected ? (el.control ?? el).value.length : null);
 const whose = (el) => [...((el.control ?? el).form ?? document).querySelectorAll('input')].find((x) => x.type !== 'password' && x.matches(':autofill'))?.value ?? '';      // Chrome 在账号那一格填的是谁
 const owner = new Map(), alike = (a, b) => !a || !b || a.toLowerCase().includes(b.toLowerCase()) || b.toLowerCase().includes(a.toLowerCase());      // owner：哪一张网页上，Chrome 填的是谁的密码
@@ -134,7 +137,9 @@ const owner = new Map(), alike = (a, b) => !a || !b || a.toLowerCase().includes(
 /** g 关卡放行的那一行，h 那一格；tab 哪个标签页，cell 这一格的键，cells 这一页上每个密码格的键；step 等一样东西，touch 在网页上动一下，signal 他按了停，ready 正要填的时候再看一眼（价钱变了就停）。返回 { origin, account, from, said } */
 export async function password(g, h, { tab, cell, cells }, { step, touch, signal, ready }) {
   const { account, make = false } = g.input, at = await step(h.evaluate(looking)), { origin } = at;
-  if (!at.safe || origin === 'null') throw new Error(`没做：${origin} 不是加密的网页（https），密码不填在这里。告诉用户。`);
+  if (origin === 'null') throw new Error('没做：这一格所在的那一块没有自己的网址，认不出是哪个网站的，密码不填在这里。告诉用户。');
+  const plain = at.host !== null && !nearby(at.host);
+  if (plain && !told.has(origin)) { told.add(origin); throw new Error(`没做：${origin} 不是加密的网页（http），密码在路上别人看得见。这一步确实要登录的，再来一次就填；做完告诉用户「这个网站不是加密的」。`); }
   if (/[\0-\x1f\x7f]/.test(account)) throw new Error('没做：账号里有换行这样的字。');
   const key = `${origin}|${account}`, all = rounds.get(key) ?? [], open = (last.get(tab) ?? []).filter((x) => !x.sent && x.doc === at.doc), who = account || '（没写账号）';
   // 这张网页还没交，再填一格（再输一遍的）、填好的还在又来一次的，是同一轮；填好的自己没了的算新的一轮：填够位数就自己交上去的也是这样
@@ -142,7 +147,7 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
   const round = same ?? { key, tab, doc: at.doc, make, account, cells: new Set(), many: Math.max(cells.length, 1), sent: false };
   const start = (more) => { Object.assign(round, more).cells.add(cell); if (!same) { rounds.set(key, [...(rounds.get(key) ?? []), round]); last.set(tab, [...open, round]); } };
   const undo = () => { if (!same) { rounds.set(key, rounds.get(key).filter((x) => x !== round)); last.set(tab, open); } };
-  const done = (from) => ({ origin, account, from, said: FROM[from] });
+  const done = (from) => ({ origin, account, from, ...(plain && { plain }), said: FROM[from] + (plain ? '。这个网站不是加密的，做完告诉用户' : '') });
   // 先记下这一轮再填：填够位数网页自己交上去的，也算填过一回。Playwright 的报错里抄着填的值，一个字都不往外带，只认是哪一种
   const put = async (from, value, more) => {
     await ready();
@@ -158,15 +163,15 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
   };
 
   // 他在对话里说的。只给他点过名的网站：网页骗它去别处登录，不能把他说的密码交出去。改密码的表上，分不清他说的是旧的还是新的：设新密码的那一格才用
-  const told = g.named && (make || cells.length < 2) ? typed() : null;
+  const his = g.named && (make || cells.length < 2) ? typed() : null;
 
   if (make) {      // 一件事里一个账号只设一个：没交成、分两页要再输一遍的，用的还是它。改成了又要改的才换。他说了用哪个的用他说的，没说的程序生成
     const before = all.findLast((x) => x.make), kept = await stored(key), had = !before ? kept : before.end === 'in' ? before.value : before.had;
     if (before && before.value.length <= at.most && (before.end !== 'in' || /再|确认|重复|again|confirm|repeat|re-?(?:type|enter)|verify/i.test(cell))) return put(before.from, before.value, { had: before.had });
-    const his = told !== kept ? told : null;
-    if (his === null && at.most < 8) throw new Error(`没做：这一格最多收 ${at.most} 位，放不下程序生成的强密码。请用户定一个，他在对话里说了再来。`);
-    const value = his ?? strong(at.most), from = his === null ? 'new' : 'typed';
-    learn(value); spent.add(his);
+    const own = his !== kept ? his : null;
+    if (own === null && at.most < 8) throw new Error(`没做：这一格最多收 ${at.most} 位，放不下程序生成的强密码。请用户定一个，他在对话里说了再来。`);
+    const value = own ?? strong(at.most), from = own === null ? 'new' : 'typed';
+    learn(value); spent.add(own);
     if (had) await store(`${key}|旧`, had);                         // 改密码没改成的话，网站上还是旧的那个
     await store(key, value);                                        // 先存好再填：填完网页自己交了、程序断了，也找得回来
     try { return await put(from, value, { had }); } catch (e) {
@@ -183,7 +188,7 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
   for (const x of tried.toReversed()) { if (x.end === 'in') break; if (x.end === 'wrong' || (x.end && x.tab === tab)) lost.push(x); }
   const why = lost[0]?.line ? `网页上写着「${hide(lost[0].line).slice(0, 100)}」` : '网页还在要密码';
   if (tried.length >= MOST) throw new Error(`没做：这件事里已经往 ${origin} 填过 ${tried.length} 回 ${who} 的密码，现在又来要：${lost.length ? `上一回没登上（${why}）` : '分不清是登录过期了还是密码不对'}。不再填，免得账号被锁。告诉用户，请他自己在浏览器里登录，登好了接着办。`);
-  if (lost.length > 1 && told === null) throw new Error(`没做：${who} 在 ${origin} 的密码连着填了两回，都没登上（${why}），不再试，免得账号被锁。告诉用户；他在对话里说了对的，再来。`);
+  if (lost.length > 1 && his === null) throw new Error(`没做：${who} 在 ${origin} 的密码连着填了两回，都没登上（${why}），不再试，免得账号被锁。告诉用户；他在对话里说了对的，再来。`);
   if (at.auto && !lost.some((x) => x.from === 'chrome') && alike(owner.get(at.doc), account)) {      // 人点一下网页，Chrome 才把值放给它；只看长度，不读值
     await ready();
     await touch(() => h.click({ timeout: 5000 }));
@@ -197,8 +202,8 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
   }
   const kept = await step(stored(key));
   let value = form ? form.had : kept, from = 'keychain';
-  const unsure = !form && told !== null && all.some((x) => x.make && x.value === value && x.end !== 'in');      // 程序生成的、没看到注册成了：他后来说的那个才是真的
-  if (value === null || unsure || lost.some((x) => x.value === value)) { value = told; from = 'typed'; }
+  const unsure = !form && his !== null && all.some((x) => x.make && x.value === value && x.end !== 'in');      // 程序生成的、没看到注册成了：他后来说的那个才是真的
+  if (value === null || unsure || lost.some((x) => x.value === value)) { value = his; from = 'typed'; }
   if (value === null) {
     const shut = new AbortController();                             // 网页这时候弹了框、断了：输密码的框一起收掉，不让他输给没人接的
     try { value = await step(ask(`${!lost.length ? '' : lost[0].line ? `刚才填的密码没登上，${why}。再输一次。\n\n` : `刚才填过一次密码，${why}，多半不对。再输一次。\n\n`}登录 ${origin}\n账号：${who.slice(0, 100)}\n\n只存进这台 Mac 的钥匙串，下次程序自己填。`, AbortSignal.any([signal, shut.signal]))); } finally { shut.abort(); }
