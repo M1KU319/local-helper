@@ -1108,7 +1108,7 @@ def test_a_note_about_a_reminder_made_elsewhere(lh, env, held):          # noqa:
     assert (p.get("stay"), lh.cloud.calls - n) == (("past", 0) if held else (None, 1))
     remind(lh)
     lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "去邮局", "when": "明天早上八点", "deadline": False, "repeat": None, "until": None}]}
-    recorded(lh, c, "明天早上八点去邮局")
+    recorded(lh, c, "明天早上八点去寄包裹")                      # 找跟进那一步看不到不能发的那条提醒：他没说到它
     [m] = lh.wait(lambda: proactive(env, "memo"))
     assert len(reminders(env)) == 1 and "已经有了，没再建" in m["text"] and (conv, 1) in consent.unpack(m["seen"])
     with env.pool.connection() as conn:
