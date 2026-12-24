@@ -409,14 +409,19 @@ def turns(conn: Connection, conversation: str) -> list[dict]:
 
 
 def used(rows: list[dict], p: dict) -> list[dict]:
-    """一轮（p）用到的资料：它自己查的（found）；要发给云端的那一份（outgoing、held）是看着前面几轮写的，前面几轮查的也算。rows：这个对话的每一轮。"""
-    seen = rows if p.get("outgoing") or p.get("held") else []
-    return [x for q in [*(q for q in seen if q["turn"] < p["turn"]), p] for x in q.get("found") or []]
+    """云端答一轮（p）的时候看得到的资料：它自己查的（found），它带着的历史、那几轮又带着的历史里查的。rows：这个对话的每一轮。"""
+    by, seen, todo = {q["turn"]: q for q in rows}, {}, [p]
+    while todo:
+        q = todo.pop()
+        if q["turn"] not in seen:
+            seen[q["turn"]] = q.get("found") or []
+            todo += [by[n] for n in (q.get("outgoing") or {}).get("history", []) if n in by]
+    return [x for found in seen.values() for x in found]
 
 
 def spoiled(conn: Connection, rows: list[dict], p: dict) -> bool:
     """以前的一轮，在它写进总账以后，用到的东西有没有彻底删了的：资料（used；带没带 --turns 都算），或者擦过它、它前面几轮的字（记住的事、提醒）。
-    它的回答、改写过的问题里可能还有删掉的字：不放进发给云端的历史。rows：这个对话的每一轮。"""
+    它的回答、问的那条里可能还有删掉的字：不放进发给云端的历史。rows：这个对话的每一轮。"""
     wrote = _wrote(conn, f"{p['conversation']}/{p['turn']}")
     return erase.touches_erased(conn, used(rows, p), wrote) or erase.scrubbed(conn, p["conversation"], p["turn"], wrote)
 
@@ -1579,8 +1584,8 @@ class Gateway:
         """写进总账（和采集端上传走同一个入口，记在网关自己的设备名下）。同一轮再写一次是这条记录的新版本。返回记录编号。
         这一轮已经彻底删了（erase.py）：不写，返回 None。gone(conn)：调用方另外认的“删了”（入口：这个对话、这一轮你发的那句
         被删了）；和写在同一个事务里、拿着收件的锁查，删除命令也拿这把锁，查完到写进去之间删不进来。
-        拒收（tombstones：这一轮的身份被删过）也算删了。since：这一轮开始时总账的最大编号；这一轮用到的资料（used：要发给云端的，前面几轮
-        用到的也算）被这以后的删除删了（erase.touches_erased，带不带 --turns 都算），或者这个对话里有一轮在这以后进了拒收名单（这一轮带着的历史
+        拒收（tombstones：这一轮的身份被删过）也算删了。since：这一轮开始时总账的最大编号；这一轮用到的资料（found）
+        被这以后的删除删了（erase.touches_erased，带不带 --turns 都算），或者这个对话里有一轮在这以后进了拒收名单（这一轮带着的历史
         里有它），或者记住的事删了一条（挑资料、发出去的话、本机备注里都可能有它），也算删了：删除那一刻这一轮还没写进总账，删除命令找不到它。
         since 以后这个对话里别的一轮写了代号：两边不会撞上（_apart，payload 里的号会改）。"""
         with self.pool.connection() as conn, conn.transaction():
@@ -1588,12 +1593,10 @@ class Gateway:
             return self._append(conn, ext_id, t_event, payload, gone, since)
 
     @staticmethod
-    def _lost(conn: Connection, ext_id: str, p: dict, since: int) -> bool:
-        """这一轮（p）用到的（_write 的 since 说的那几样），有没有在 since 以后彻底删了的。调用方拿着收件的锁。"""
+    def _lost(conn: Connection, ext_id: str, found: list[dict] | None, since: int) -> bool:
+        """这一轮用到的（_write 的 since 说的那几样），有没有在 since 以后彻底删了的。调用方拿着收件的锁。"""
         conversation, turn = ext_id.rsplit("/", 1)
-        if not erase.wiped(conn, since):
-            return False
-        return erase.touches_erased(conn, used(turns(conn, conversation), p), since) or erase.scrubbed(conn, conversation, turn, since) or conn.execute(
+        return erase.touches_erased(conn, found, since) or erase.scrubbed(conn, conversation, turn, since) or conn.execute(
             "SELECT 1 FROM records WHERE erased_by > %s AND kind = ANY(%s) LIMIT 1", (since, [memory.FACT, memory.HABIT])).fetchone() is not None or conn.execute(
             "SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
             " AND erase_seq > %s LIMIT 1", (SOURCE, TURN, conversation, since)).fetchone() is not None
@@ -1623,7 +1626,7 @@ class Gateway:
         if gone and gone(conn):
             return None
         if since is not None:
-            if self._lost(conn, ext_id, payload, since):
+            if self._lost(conn, ext_id, payload.get("found"), since):
                 return None
             self._apart(conn, ext_id, payload, since)
         line = {"source": SOURCE, "kind": TURN, "ext_id": ext_id, "t_event_ms": int(t_event.timestamp() * 1000),
@@ -1790,7 +1793,7 @@ class Gateway:
     def _rewrite(self, question: str, t_event: datetime, rec: dict, clock: _Clock, done: list[dict], facts: list[dict], here: consent.Round,
                  abort: Abort | None) -> dict:
         """要发云端的一轮的第三步。写出来的就是要发的，所以只给它看此刻能发的（consent.carried，照出自哪几轮算，不靠模型认）：
-          历史  只给 usable 的，用到的东西彻底删了的（spoiled）也不给
+          历史  只给 usable 的、用到的东西没有彻底删了的（recent）
           资料  他对秘书说的话、提醒、秘书说的话里，出自扣下的那几轮的去掉，去掉的几条记进 withheld
           关于他的事  出自根本不能发的那几轮的不给（left）。出自没开着的那几类的：给它看一遍，用得上的，这一轮就算认出了那几类（quoted）；
                 有用不上的，不给它看，重写一遍
@@ -2163,7 +2166,7 @@ class Gateway:
             found = list(dict.fromkeys([*old["sensitive"]["found"], *old["drawn"]]))
             clicked = [k for k in why["topics"] if grants[k]["seq"] < why["seq"]]
             back = [k for k in found if k not in clicked and grants[k]["send"] is not True]
-            if self._lost(conn, ext_id, old, _wrote(conn, ext_id)):
+            if self._lost(conn, ext_id, old["found"], _wrote(conn, ext_id)):
                 rec = {**old, "resent": {**resent, "state": "gone", "why": GONE}}
             elif back:
                 closed = [k for k in back if not grants[k]["wait"]]

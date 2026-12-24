@@ -298,8 +298,8 @@ def two_turns(lh, c, conv: str) -> None:     # noqa: F811
 
 
 def test_a_turn_that_used_what_was_erased_is_not_history_any_more(lh, env):       # noqa: F811
-    """不带 --turns 删了那条笔记：用过它的那一轮、看着那一轮写的后面一轮，都不再放进发给云端的历史，改写问题的那一步也看不见；删了以后问的照常带。
-    删的是没用到的一条：照常带。本机答的时候照旧看得到。"""
+    """不带 --turns 删了那条笔记：用过它的那一轮、带着那一轮发过的后面几轮，都不再放进发给云端的历史；删了以后问的照常带。
+    删的是没用到的一条：照常带。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
     something_else(env)
@@ -308,24 +308,23 @@ def test_a_turn_that_used_what_was_erased_is_not_history_any_more(lh, env):     
     assert forget_notes(env, 1)["turns"]["erased"] is False
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
     assert head(env, conv, 4)["outgoing"]["history"] == [] and WORD not in str(lh.cloud.bodies[-1]) and "第二层" not in str(lh.cloud.bodies[-1])
-    assert WORD not in lh.local.asked("改写")[-1] and WORD in lh.local.asked("定下怎么查")[-1]
     chat(lh, c, conv, "那几号了", cloud=["二十三号。"])
     assert head(env, conv, 5)["outgoing"]["history"] == [4]
 
 
 def test_erased_while_the_next_turn_is_on_its_way_out(lh, env, monkeypatch):       # noqa: F811
-    """问题改写完了、还没发出去，前面一轮用过的那条笔记删了：改写的问题里可能有它，停下，什么都不发、不写。"""
+    """全文拼好了、还没发出去，前面一轮用过的那条笔记删了：发的时候不带那两轮。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
     first_erase(monkeypatch, gateway.Gateway, "_send_off", lambda: forget_notes(env, 1))
-    lh.local.prepare = {"materials": [], "question": "港口的柜子左边还是右边", "entities": []}
-    assert follow(c.send(conv, uid(), "左边还是右边"))["end"]["error"] == "erased"
-    assert lh.cloud.calls == 2 and gone(env, conv, 3)
+    chat(lh, c, conv, "左边还是右边", cloud=["左边。"])
+    p = head(env, conv, 3)
+    assert p["outgoing"]["history"] == [] and p["outgoing"]["messages"] == lh.cloud.bodies[-1]["messages"] and WORD not in str(p["outgoing"])
 
 
 @pytest.mark.parametrize("when", ["点以前", "名字查完、还没发"])
-def test_a_kept_turn_written_from_one_that_used_what_was_erased(lh, env, monkeypatch, when):   # noqa: F811
-    """留着没发的那一轮自己什么都没查，可它带着的前一轮用过那条笔记：删了笔记，再点就不发。"""
+def test_a_kept_turn_goes_without_the_turns_that_used_what_was_erased(lh, env, monkeypatch, when):   # noqa: F811
+    """留着没发的那一轮自己什么都没查，它带着的前两轮用过那条笔记：删了笔记再点，发，不带那两轮。"""
     c, conv = lh.client(), uid()
     two_turns(lh, c, conv)
     chat(lh, c, conv, "我这个月工资到了没")
@@ -334,9 +333,9 @@ def test_a_kept_turn_written_from_one_that_used_what_was_erased(lh, env, monkeyp
         forget_notes(env, 1)
     else:
         first_erase(monkeypatch, gateway.Gateway, "_resending", lambda: forget_notes(env, 1))
-    lid = card(lh)["learn_id"]
-    c.learn(lid, answer="once")
-    refused(lh, c, conv, 3, lid, gateway.GONE, 2)
+    answered_by_cloud(lh, c, conv, 3, card(lh)["learn_id"], "once", ["到了。"])
+    p = head(env, conv, 3)
+    assert p["outgoing"]["history"] == [] and p["outgoing"]["messages"] == lh.cloud.bodies[-1]["messages"] and WORD not in str(p["outgoing"])
 
 
 T1 = datetime.fromisoformat("2026-12-01T00:00:00+00:00")

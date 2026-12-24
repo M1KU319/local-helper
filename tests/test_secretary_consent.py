@@ -1451,7 +1451,7 @@ def test_a_turn_left_sending_is_closed_with_or_without_its_card(lh, env, monkeyp
     lh.app.resending.clear()
     if not card_left:
         with env.pool.connection() as conn:
-            conn.execute("UPDATE records SET payload = '{}', erased_by = seq WHERE kind IN ('chat.proactive', 'chat.learn')")
+            conn.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:' || seq, erased_by = seq WHERE kind IN ('chat.proactive', 'chat.learn')")
     assert head(env, conv, 1)["resent"]["state"] == "sending"
     lh.app.recover()
     assert (head(env, conv, 1)["resent"]["state"], head(env, conv, 1)["answer"], lh.cloud.calls) == ("interrupted", "本机答的", 1)

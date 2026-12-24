@@ -414,7 +414,7 @@ def test_a_killed_resend_does_not_stay_sending(lh, env, tmp_path):
         c.url = again.url
         got = c.turn(conv, 1)
         assert (got["turn"]["status"], got["turn"]["answered_by"], got["turn"]["cloud_called"]) == ("done", "local", True)
-        assert got["record"]["resent"]["error"] == "interrupted" and got["record"]["answer"] == "本机答的"
+        assert got["record"]["resent"]["state"] == "interrupted" and got["record"]["answer"] == "本机答的"
         assert "正在发给云端重答" not in json.dumps(got["explain"], ensure_ascii=False)
         n = env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn'")
         again.app.recover()
