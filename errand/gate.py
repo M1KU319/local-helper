@@ -231,10 +231,10 @@ def load(name: str) -> dict:
     return json.loads((RUN / name).read_text()) if (RUN / name).exists() else {}
 
 
-def mark() -> None:
+def mark() -> None:      # trust_env=False：系统开了代理时，连本机也会走代理，他的原话就交给代理程序了
     """他的单位名、住处的区县、路名、小区（orders.marks）：照收件接口给的每条里的名字和类型认，存下来。工具回给模型的那份不带这些。"""
     env = settings()
-    r = httpx.get(env["LOCAL_HELPER_URL"] + "/v1/memory/facts", params={"values": True}, headers={"Authorization": f"Bearer {env['LOCAL_HELPER_READ_TOKEN']}"}, timeout=10)
+    r = httpx.get(env["LOCAL_HELPER_URL"] + "/v1/memory/facts", params={"values": True}, headers={"Authorization": f"Bearer {env['LOCAL_HELPER_READ_TOKEN']}"}, timeout=10, trust_env=False)
     (RUN / "marks.json").write_text(json.dumps(orders.marks(r.raise_for_status().json()["facts"]), ensure_ascii=False))
 
 
@@ -283,7 +283,7 @@ def post() -> None:
         return
     env = settings()
     try:
-        Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10)).upload(recs[n:])
+        Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10, trust_env=False)).upload(recs[n:])
     except httpx.TransportError as e:
         raise Unsent(f"{env['LOCAL_HELPER_URL']} 连不上：{type(e).__name__}") from e
     except UploadError as e:
