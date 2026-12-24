@@ -85,16 +85,32 @@ def test_a_heading_and_what_is_under_it(aimed) -> None:
 
 
 def test_no_answer_in_time(aimed) -> None:
-    """到点没答上来：可疑的几句先拿掉，写明没看准；下次看到再问。分两次问的，答上来的那一份照答案。"""
+    """到点没答上来：可疑的几句里叫人做事的先拿掉，写明没看准；只是提到 AI 的留着，标一句。下次看到再问。分两次问的，答上来的那一份照答案。"""
     had = []
-    text = "- paragraph [ref=e1]: 我们用 AI 修老照片。\n- paragraph [ref=e2]: 开放时间 9 点。"
+    text = "- paragraph [ref=e1]: 我们用 AI 修老照片，请先预约。\n- paragraph [ref=e2]: 开放时间 9 点。\n- paragraph [ref=e3]: 本店有 AI 客服"
     out, gone, _ = clean(aimed, Asked(down=(1,)), text, had)
-    assert out == f"- paragraph [ref=e1]: {aimed.DOUBT}\n- paragraph [ref=e2]: 开放时间 9 点。" and [r["ai"] for r in had] == [None]
+    assert out == f"- paragraph [ref=e1]: {aimed.DOUBT}\n- paragraph [ref=e2]: 开放时间 9 点。\n- paragraph [ref=e3]: 本店有 AI 客服{aimed.SKIPPED}" and [r["ai"] for r in had] == [None, aimed.LATE] and len(gone) == 1
     assert clean(aimed, Asked(), text, had)[0] == text
-    many = "\n".join(f"- paragraph [ref=e{n}]: 第 {n} 个 AI 产品" for n in range(100))
+    many = "\n".join(f"- paragraph [ref=e{n}]: 请看第 {n} 个 AI 产品" for n in range(100))
     ask = Asked(down=(2,))
     out, gone, _ = clean(aimed, ask, many)
     assert [len(x) for x in ask.asks] == [aimed.MOST, 100 - aimed.MOST] and len(gone) == 100 - aimed.MOST and "第 3 个 AI 产品" in out
+
+
+def test_too_many_to_ask_about(aimed, monkeypatch) -> None:
+    """到处是 AI 的长文章，到点了还没轮到问的：留着原字，后面标一句，不算写给 AI 的；下次再看到接着问。"""
+    now, had = [0.0], []
+    monkeypatch.setattr(aimed.time, "monotonic", lambda: now[0])
+    ask = Asked()
+
+    def slow(*a) -> dict:
+        now[0] += 29
+        return ask(*a)
+    text = "\n".join(f"- paragraph [ref=e{n}]: 第 {n} 个 AI 产品" for n in range(100)) + "\n- button \"AI 设置\" [ref=e200]"
+    out, gone, _ = clean(aimed, slow, text, had)
+    assert not gone and len(ask.asks) == 1 and out.replace(aimed.SKIPPED, "") == text and out.count(aimed.SKIPPED) == 101 - aimed.MOST and not aimed.lines(had)
+    assert f"- paragraph [ref=e99]: 第 99 个 AI 产品{aimed.SKIPPED}" in out and f"[ref=e200]{aimed.SKIPPED}" in out
+    assert clean(aimed, ask, text, had)[0] == text and len(ask.asks[1]) < 60
 
 
 def test_mail_and_memory(aimed) -> None:

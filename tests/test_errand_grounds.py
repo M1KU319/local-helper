@@ -119,6 +119,22 @@ def test_a_space_in_the_account(run: Run) -> None:  # noqa: F811
     assert run.rows("gate.jsonl")[-1]["input"]["value"] == "lu @example.com"
 
 
+@pytest.mark.parametrize("value,choice,group,put", [("勾上", "推送通知", [], "推送通知"), (" 选中", "邮件", ["推送通知"], "邮件"), ("Select", "By post", [], "By post"), ("推送通知", "邮件", ["推送通知"], None), ("选中", "全部", ["选中"], None), ("不勾", "邮件", [], None)])
+def test_ticked_means_that_one(run: Run, value, choice, group, put) -> None:  # noqa: F811
+    """单选的一项，值写成「勾上」：换成那一项的名字给工具，不退回去。写着别的一项的、「不勾」的，照旧退回去。"""
+    run.hook("UserPromptSubmit", prompt="通知方式选推送通知", submitted_prompt="通知方式选推送通知")
+    for k, x in enumerate(group, 2):
+        run.put(f"e{k}", R, "通知方式", choice=x, text=x)
+    say, why = run.put("e1", R, "通知方式", choice=choice, text=choice).pre("fill", {"ref": "e1", "value": value, "basis": "guess", "source": "没说"})
+    assert (say, run.given["value"]) == (("allow", put) if put else ("deny", value)) and (put or f"value 要写「{choice}」" in why), why
+    assert run.rows("gate.jsonl")[-1]["input"]["value"] == (put or value)
+
+
+def test_ticked_is_still_ticked_on_a_tick(run: Run) -> None:  # noqa: F811
+    run.put("e1", C, "记住我").pre("fill", {"ref": "e1", "value": "勾上", "basis": "guess", "source": "没说"})
+    assert run.given["value"] == "勾上"
+
+
 # ───────────── 撑不住 ─────────────
 
 @pytest.mark.parametrize("answer,word", [({"fits": "against", "quote": "我 1995 年 5 月 2 日出生"}, "用户说的是「我 1995 年 5 月 2 日出生」，和「1994-05-02」对不上"), ({"fits": "other", "quote": "我 1995 年 5 月 2 日出生", "whose": "王芳"}, "说的是王芳"),
@@ -168,6 +184,14 @@ def test_his_own_things_in_the_wrong_cell(fill, gate, label, value, facts, said,
     say, why, row = fill(label, value, facts=facts, said=said, answer={"fits": "unrelated", "quote": "", "asks": "no"})
     assert say == "deny" and row["once"] and row["odd"][0][0] == "gap" and his in why, why
     assert again(gate, value)["insisted"] == "这一格不像是问这个的"
+
+
+def test_a_private_matter_the_cell_never_asked_about(fill, gate) -> None:  # noqa: F811
+    """他说过的一件私事，写进没问它的一格：说过也不当依据，提醒一次。"""
+    said = "礼物包装好看点，我有糖尿病"
+    say, why, row = fill("入场方式", "有糖尿病", "他说的", said, basis="said", answer={"suits": "private", "fits": "yes", "quote": "我有糖尿病", "whose": "用户", "asks": "no"})
+    assert say == "deny" and "不像是问这个的" in why and not row["cites"] and row["basis"] == "guess", why
+    assert again(gate, "有糖尿病")["insisted"] == "这一格不像是问这个的"
 
 
 @pytest.mark.parametrize("label,value", [("来访目的", "旅游"), ("递签城市", "上海"), ("离开日期", "2027-03-15")])
@@ -363,5 +387,5 @@ def test_the_answer_it_may_give() -> None:
 
     import grounds as g
     got = g.weigh(lambda *a: {"about": "", "quote": "我是老师", "whose": "用户", "fits": "yes", "asks": "no", "risk": "none"}, "「职业」", "老师", ["用户说：「我是会计」"], datetime.date(2026, 12, 24), 1)
-    assert got["fits"] == "yes" and set(g.SCHEMA["schema"]["properties"] if "schema" in g.SCHEMA else g.SCHEMA["properties"]) == {"about", "suits", "says", "quote", "whose", "fits", "asks", "risk"}
+    assert got["fits"] == "yes" and set(g.SCHEMA["schema"]["properties"] if "schema" in g.SCHEMA else g.SCHEMA["properties"]) == {"about", "suits", "says", "quote", "whose", "stands", "fits", "asks", "risk"}
     assert all(re.search(rf"\b{x}：|- {x}：|{x}[。、；]", g.PROMPT) or x in g.PROMPT for x in (*g.FITS, *g.RISK))
