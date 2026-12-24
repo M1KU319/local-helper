@@ -273,11 +273,11 @@ def _line(v) -> str | None:
 
 
 def from_phone(source: str, kind: str) -> str | None:
-    """手机采集的一批（第 3.6 节）收不收这个来源、种类；不收：为什么。"""
+    """手机采集的一条（第 3.6 节）收不收这个来源、种类；不收：为什么。"""
     if not source.startswith("iphone:"):
-        return f"来源 {source} 不收，这里只收 iphone: 开头的"
+        return f"来源 {source!r} 不收，这里只收 iphone: 开头的"
     if ingest.local_only(source, kind) or kind.startswith("audit."):
-        return f"种类 {kind} 只能由这台 Mac 自己写"
+        return f"种类 {kind!r} 只能由这台 Mac 自己写"
     return None
 
 
@@ -1134,22 +1134,22 @@ class Entrance:
 
     def _batch(self, device_id: str, records: list) -> dict:
         """一条一行交给 ingest.append_batch（检查、版本规则和 8090 是同一套），记在这台设备名下。不收批次头：没有书签，
-        t_captured_ms 每条自己带；行号就是第几条。写坏了的、这里不收的只拒那一条，写在回答的 bad 里。
+        t_captured_ms 每条自己带；行号就是第几条。
         引用的文件（blobs）要先传好（第 3.7 节）：没传全回 409 missing_blobs，这批什么都不收。
-        整批都读不了的回 422（App 把它挪进隔离区），别的错原样抛（App 留着重送）。"""
+        有一条不对的、这里不收的回 422，这批什么都不收，bad 里写是哪几条（App 找出来挪进隔离区）；别的错原样抛（App 留着重送）。"""
         raw = b"".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass") + b"\n" for r in records)
         with self.pool.connection() as conn:
             try:
                 out = ingest.append_batch(conn, self.ctx.blobs, device_id, ingest.sha256_hex(raw), raw,
                                           self.s.max_batch_bytes, admit=from_phone, header=False)
             except ingest.BatchError as e:
-                raise Api(422, "bad_batch", str(e)) from None
+                raise Api(422, "bad_batch", str(e), bad=e.bad) from None
             except ingest.MissingBlobs as e:
                 raise Api(409, "missing_blobs", f"引用的 {len(e.missing)} 个文件还没传全：传完再送这一批",
                           missing=e.missing) from None
             uploads.referenced(conn)
-        log.info("收到一批采集：%d 条，新的 %d 条，拒收 %d 条，写坏了 %d 条", out["records"], out["new"], out["refused"], len(out["bad"]))
-        return {k: out[k] for k in ("records", "new", "same", "refused", "bad")}
+        log.info("收到一批采集：%d 条，新的 %d 条，拒收 %d 条", out["records"], out["new"], out["refused"])
+        return {k: out[k] for k in ("records", "new", "same", "refused")}
 
     async def memos(self) -> None:
         """转好的口述备忘一条一条筛（memos.py）。转写写进去时会发新记录的通知，叫醒这里；最多 60 秒看一次。"""

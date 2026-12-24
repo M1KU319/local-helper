@@ -4,8 +4,7 @@
 第一行可以是批次头：{"local_helper_batch": 1, "created_ms": …, "cursors": {来源: 书签}}
 其余每行一条记录，字段见 docs/protocol.md。
 
-两种不对（parse_batch，两个入口都用它）：整批的格式坏了（压缩不完整、不是 JSONL、批次头不对）抛 BatchError，什么都不存；
-一条自己不对，只拒那一条，回答的 bad 里写第几行、为什么，别的照收。拒掉的那几行哪儿都不留，封存的批次里也没有。
+一批要么每一条都有着落，要么什么都没变：有一行不对，整批不收（BatchError，写明每一行为什么），书签也不动。检查在 parse_batch，两个入口都用它。
 一条记录存不存新的一版、哪一版是当前的，规则在 History。同一批再来，回第一次的回答（batches.receipt）。
 
 本人删掉的（erase.py，docs/删除.md）再送来不留：按身份删的拒收；落在某次删除的时间窗里、符合那次条件的收下就补删。
@@ -52,8 +51,16 @@ _KIND_RE = re.compile(r"[a-z0-9_.\-]{1,100}")
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 
 
+MAX_BAD = 100                  # 回答里最多列几行不对的
+
+
 class BatchError(ValueError):
-    """这批数据格式不对；重发也没用，采集端应当隔离它。"""
+    """这批数据不对，什么都没存；原样重发也没用，采集端找出不对的那几条、隔离它们。bad：不对的那几行（最多头 MAX_BAD 行）
+    [{"line": 第几行（从 1 数）, "error": 为什么}]，不带内容；整批读不了的是空的。"""
+
+    def __init__(self, detail: str, bad: list[dict] | None = None):
+        super().__init__(detail)
+        self.bad = bad or []
 
 
 class MissingBlobs(Exception):
@@ -124,23 +131,18 @@ class Batch:
     """读好的一批。"""
     header: dict = field(default_factory=dict)
     head: bytes | None = None                             # 批次头那一行原样
-    records: list[dict] = field(default_factory=list)     # 合格的记录；raw 是那一行原样
-    bad: list[dict] = field(default_factory=list)         # 不合格的：{"line": 第几行（从 1 数）, "error": 为什么}；error 里不带内容
+    records: list[dict] = field(default_factory=list)     # raw 是那一行原样
     suffix: str = ".jsonl"
-
-    def whole(self) -> None:
-        """本机自己写的一批：每条都要存进去，有一条不对就是程序错了。"""
-        if self.bad:
-            raise BatchError("第 {line} 行：{error}".format(**self.bad[0]))
 
 
 def parse_batch(raw: bytes, max_bytes: int, admit: Callable[[str, str], str | None] | None = None, header: bool = True) -> Batch:
-    """max_bytes：压缩后的上限，解开的最多是它的 MAX_EXPAND 倍。admit：这个入口收不收这个来源、种类，不收返回为什么。
-    header：收不收批次头；不收的入口里，带批次头那个键的一行当成写坏了的一条记录。"""
+    """每一行都看完，有不对的抛 BatchError，写明是哪几行。
+    max_bytes：压缩后的上限，解开的最多是它的 MAX_EXPAND 倍。admit：这个入口收不收这个来源、种类，不收返回为什么。
+    header：收不收批次头；不收的入口里，带批次头那个键的一行不对。"""
     data, suffix = _decompress(raw, max_bytes * MAX_EXPAND)
     if data.count(b"\n", 0, len(data) - 1) >= MAX_LINES:
         raise BatchError(f"一批最多 {MAX_LINES} 行")
-    out = Batch(suffix=suffix)
+    out, bad, count = Batch(suffix=suffix), [], 0
     first = True
     for n, line in enumerate(data.split(b"\n"), 1):
         if not line.strip():
@@ -149,27 +151,29 @@ def parse_batch(raw: bytes, max_bytes: int, admit: Callable[[str, str], str | No
             try:
                 obj = json.loads(line.decode("utf-8", "surrogatepass"))
             except json.JSONDecodeError as e:
-                raise BatchError(f"第 {n} 行不是合法 JSON：{e.msg}（第 {e.pos + 1} 个字符）") from None
+                raise _Bad(f"不是合法 JSON：{e.msg}（第 {e.pos + 1} 个字符）") from None
             except UnicodeDecodeError:
-                raise BatchError(f"第 {n} 行不是 UTF-8") from None
+                raise _Bad("不是 UTF-8") from None
             except (ValueError, RecursionError):
-                if header and first and b'"local_helper_batch"' in line:
-                    raise BatchError("批次头读不了：数字太长，或者套得太深") from None
                 raise _Bad("读不了：数字太长，或者套得太深") from None
             if header and isinstance(obj, dict) and "local_helper_batch" in obj:
                 if not first:
-                    raise BatchError(f"第 {n} 行：批次头只能出现在第一行")
+                    raise _Bad("批次头只能出现在第一行")
                 out.header, out.head = _header(obj), line
             else:
                 out.records.append({**_normalize(obj, out.header, admit), "raw": line})
         except _Bad as e:
-            out.bad.append({"line": n, "error": str(e)})
+            count += 1
+            if len(bad) < MAX_BAD:
+                bad.append({"line": n, "error": str(e)})
         first = False
+    if bad:
+        raise BatchError(f"第 {bad[0]['line']} 行：{bad[0]['error']}" + (f"（一共 {count} 行不对）" if count > 1 else ""), bad)
     return out
 
 
 class _Bad(ValueError):
-    """这一条记录不对：只拒这一条。"""
+    """这一行不对。"""
 
 
 def _storable(value: Any, what: str) -> int:
@@ -214,7 +218,7 @@ def _time(obj: dict, key: str) -> datetime | None:
 
 
 def _header(obj: dict) -> dict:
-    """批次头 → {created, cursors}。不对的话整批不收：书签、时间都从它来。"""
+    """批次头 → {created, cursors}。"""
     try:
         if isinstance(obj["local_helper_batch"], bool) or obj["local_helper_batch"] != 1:
             raise _Bad("local_helper_batch 只认 1")
@@ -227,7 +231,7 @@ def _header(obj: dict) -> dict:
         _storable(cursors, "cursors")
         return {"created": _time(obj, "created_ms"), "cursors": cursors or {}}
     except _Bad as e:
-        raise BatchError(f"批次头：{e}") from None
+        raise _Bad(f"批次头：{e}") from None
 
 
 def _normalize(obj: Any, header: dict, admit: Callable[[str, str], str | None] | None) -> dict:
@@ -269,7 +273,7 @@ def _normalize(obj: Any, header: dict, admit: Callable[[str, str], str | None] |
         "t_captured": header.get("created") if t_captured is None else t_captured, "gone": gone, "payload": payload,
         "blobs": _blobs(obj.get("blobs", [])),
     }
-    if kind == "screen.video" and not gone:
+    if kind == "screen.video":
         _video(rec)
     return {**rec, "ext_id": _ext_id(obj)}
 
@@ -291,7 +295,11 @@ def _blobs(blobs: Any) -> list[dict]:
 
 
 def _video(rec: dict) -> None:
-    """MP4 段：收件时要照 frames 把删掉的帧换黑（erase.black_incoming），缺了就没法对。"""
+    """MP4 段：收件时要照 frames 把删掉的帧换黑（erase.black_incoming），缺了就没法对。没了的（gone）不换，所以不许带文件。"""
+    if rec["gone"]:
+        if rec["blobs"]:
+            raise _Bad("gone 的 screen.video 不能带文件")
+        return
     frames = rec["payload"].get("frames")
     if not isinstance(frames, list) or not all(
             isinstance(f, dict) and isinstance(f.get("ext_id"), str) and isinstance(f.get("offset_index"), int) and not isinstance(f["offset_index"], bool)
@@ -353,11 +361,11 @@ def _from_outside(source: str, kind: str) -> str | None:
 def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, raw: bytes, max_bytes: int, *,
                  local: bool = False, admit: Callable[[str, str], str | None] = _from_outside, header: bool = True) -> dict:
     """把一批记录追加进日志。回答：records 这批几条，new 新存的几条，same 和总账里已有的一样、没存的几条，refused 本人删过所以
-    不留的几条，bad 写坏了没收的那几条（第几行、为什么）；几样加起来就是 records。同一批再来：什么都不改，status 写
-    duplicate，别的和第一次一样（第一次的回答可能没送到）。
+    不留的几条；三样加起来就是 records，每一条都有着落。同一批再来：什么都不改，status 写 duplicate，别的和第一次一样
+    （第一次的回答可能没送到）。有一行不对的抛 BatchError，缺文件的抛 MissingBlobs：什么都没存，书签没动。
 
     admit、header：这个入口收什么（parse_batch）。
-    local：本机进程直接写的（入口、秘书网关），什么来源和种类都能写；有一条写坏了就整批报错；写在最后的就是当前版（_store）。
+    local：本机进程直接写的（入口、秘书网关），什么来源和种类都能写；写在最后的就是当前版（_store）。
     回答里多一项 seqs：每条记录是总账里的哪一版（没存新的：和它一样的那一版；拒收的不在里面）。
 
     本人删掉的（erase.py，docs/删除.md）：按身份删的（秘书的对话、问答，tombstones）拒收；落在某次删除的时间窗里、
@@ -376,8 +384,6 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
         if again := _again(conn.cursor(), batch_sha, local):
             return again
     batch = parse_batch(raw, max_bytes, None if local else admit, header)
-    if local:
-        batch.whole()
     now = datetime.now(timezone.utc)
 
     made: list[str] = []     # 删掉的帧换黑以后的新 MP4（临时文件）：提交以后才放进文件库；没提交就删掉
@@ -402,7 +408,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
             files += more + erase.sweep(cur, shas)
             kept = [r for r in recs if (identity(r), r["t_event"]) not in gone]
             out = _receipt(cur, batch_sha, batch, kept, local)
-            # 原始字节最后封存：没收的、拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
+            # 原始字节最后封存：拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
             mark = _seal(blobs, key, raw if len(kept) == out["records"] else _compress(b"".join(
                 x + b"\n" for x in ([batch.head] if batch.head else []) + [r["raw"] for r in kept]), batch.suffix))
     except BaseException:
@@ -411,9 +417,6 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
         raise
     if out["refused"]:
         log.warning("收件：这一批 %d 条里拒收、补删了 %d 条（本人删掉的，见 docs/删除.md）", out["records"], out["refused"])
-    if batch.bad:
-        log.warning("收件：%s 送来的一批 %d 条里有 %d 条写坏了，没收。第 %d 行：%s", device_id, out["records"], len(batch.bad),
-                    batch.bad[0]["line"], batch.bad[0]["error"])
     if not nested:
         Path(mark).unlink(missing_ok=True)      # 提交了。后台活可能已经看到提交、先删了
         erase.finish_files(conn, blobs, files)
@@ -423,8 +426,8 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
 def _receipt(cur: Cursor, batch_sha: str, batch: Batch, kept: list[dict], seqs: bool) -> dict:
     """这一批的回答，记进 batches.receipt。kept：留在总账里的那几条。"""
     new = sum(r["new"] for r in kept)
-    out = {"records": len(batch.records) + len(batch.bad), "new": new, "same": len(kept) - new, "refused": len(batch.records) - len(kept),
-           "bad": batch.bad, **({"seqs": [r["seq"] for r in kept]} if seqs else {})}
+    out = {"records": len(batch.records), "new": new, "same": len(kept) - new, "refused": len(batch.records) - len(kept),
+           **({"seqs": [r["seq"] for r in kept]} if seqs else {})}
     cur.execute("UPDATE batches SET receipt = %s WHERE batch_sha256 = %s", (Jsonb(out), batch_sha))
     return out
 
@@ -494,7 +497,6 @@ def append_records(conn: Connection, blobs: BlobStore, device_id: str, lines: li
     调用方已经在事务里、拿着 LEDGER_LOCK。"""
     raw = b"".join(json.dumps(x, ensure_ascii=False).encode() + b"\n" for x in lines)
     batch = parse_batch(raw, max_bytes)
-    batch.whole()
     batch_sha = sha256_hex(raw)
     with conn.transaction():
         cur = conn.cursor()

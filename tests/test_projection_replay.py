@@ -107,7 +107,7 @@ def test_the_same_sentence_seen_again_takes_over(env):
 def video(env, ext_id: str, frames: list[str], t: int = 0, **extra) -> dict:
     sha = env.w.put_blob(f"编的 MP4 {ext_id}".encode())
     return {"source": "mac:screen", "kind": "screen.video", "ext_id": ext_id, "t_event_ms": DAY, "t_captured_ms": DAY + t,
-            "payload": {"frames": [{"ext_id": f, "offset_index": i} for i, f in enumerate(frames)]}, "blobs": [{"sha256": sha}], **extra}
+            "payload": {"frames": [{"ext_id": f, "offset_index": i} for i, f in enumerate(frames)]}, "blobs": [{"sha256": sha}]} | extra
 
 
 def test_a_frame_in_two_videos(env):
@@ -120,7 +120,7 @@ def test_a_frame_in_two_videos(env):
     env.w.upload([video(env, "B", ["f2", "f3", "f3"])])
     env.project()
     assert where() == "f1A,f2B,f3B" and env.scalar("SELECT count(*) FROM projection_errors") == 0
-    env.w.upload([video(env, "B", [], 1, gone=True)])
+    env.w.upload([video(env, "B", [], 1, gone=True, blobs=[])])
     env.project()
     assert where() == "f1A,f2A"
     same(env)

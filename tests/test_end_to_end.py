@@ -72,7 +72,7 @@ def test_same_batch_twice_changes_nothing(env):
     jsonl = ("\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n").encode()
 
     first = env.w.put_batch(jsonl)
-    assert first == {"status": "stored", "records": 2, "new": 2, "same": 0, "refused": 0, "bad": []}
+    assert first == {"status": "stored", "records": 2, "new": 2, "same": 0, "refused": 0}
     assert env.w.put_batch(jsonl) == {**first, "status": "duplicate"}       # 第一次的回答可能没送到：照样再答一遍
     assert env.scalar("SELECT count(*) FROM records") == 2
 
@@ -131,7 +131,7 @@ def test_missing_blob_and_bad_batch_are_rejected(env):
     assert not e.value.retryable
 
     with pytest.raises(UploadError) as e:
-        env.w.put_batch(b'{"source": "x", "kind": "note", "t_ev')
+        env.w.upload([{"source": "x", "kind": "Bad Kind", "t_event_ms": 1}])
     assert e.value.status == 422 and e.value.body["error"] == "bad_batch"
 
     assert env.scalar("SELECT count(*) FROM records") == 0

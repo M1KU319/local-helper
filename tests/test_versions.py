@@ -8,15 +8,13 @@ import random
 from datetime import datetime, timezone
 from pathlib import Path
 
-import psycopg
 import pytest
+import testdb
 import zstandard
-from conftest import DSN, ms, note
-from psycopg.rows import dict_row
+from conftest import ms, note
 from test_secretary import Lh
 
 from local_helper import erase
-from local_helper.db import SQL_DIR
 from local_helper.ingest import ms_to_dt
 from local_helper.secretary import GATEWAY, SERVER, cli, ledger
 
@@ -236,36 +234,22 @@ def test_erase_reaches_the_batches_that_said_no_change(env):
 # ───────────── 升级 ─────────────
 
 def test_upgrade_recomputes_every_fingerprint(env):
-    """sql/024：以前的行照新算法重算指纹，和现在收件算的一样（同样的内容再送不多出版本）；彻底删掉的不动。
-    在一个事务里、另一个 schema 里从 001 跑起，最后回滚。"""
+    """sql/024：以前的行照新算法重算指纹，和现在收件算的一样（同样的内容再送不多出版本）；彻底删掉的不动。"""
     files(env)
     recs = [{**note("a", "甲"), "tz_offset_min": 60, "t_event_end_ms": ms("2026-12-01T09:00:00.123")},
             {**note("b", "乙"), "blobs": [{"sha256": s, "role": "original", "name": n, "mime": None} for s, n in zip(V["files"], ("一.pdf", None))]},
             {**note("c", ""), "payload": {}, "gone": True}]
     env.w.upload(recs)
     want = {i: versions(env, i)[0]["content_sha256"] for i in "abc"}
-    with psycopg.connect(DSN, row_factory=dict_row) as conn:
-        conn.execute("CREATE SCHEMA upgrade")
-        conn.execute("SET LOCAL search_path = upgrade, public")
-        paths = sorted(SQL_DIR.glob("[0-9][0-9][0-9]_*.sql"))
-        for p in paths:
-            if p.name < "024":
-                conn.execute(p.read_text())
-        conn.execute("INSERT INTO blobs (sha256, byte_size) SELECT sha256, byte_size FROM public.blobs")
-        conn.execute("INSERT INTO devices SELECT * FROM public.devices WHERE device_id NOT IN (SELECT device_id FROM devices)")
-        conn.execute("INSERT INTO batches (batch_sha256, device_id, record_count, new_records, byte_size, object_key)"
-                     " SELECT 'x', device_id, 5, 3, 1, 'inbox/x' FROM devices LIMIT 1")
+    with testdb.upgrading("024") as (conn, upgrade):
         conn.execute("INSERT INTO records (seq, source_id, kind, ext_id, content_sha256, t_event, t_event_end, tz_offset_min, t_captured,"
                      " device_id, batch_sha256, gone, payload) OVERRIDING SYSTEM VALUE SELECT seq, source_id, kind, ext_id, 'old' || seq, t_event,"
                      " t_event_end, tz_offset_min, t_captured, device_id, batch_sha256, gone, payload FROM public.records")
         conn.execute("INSERT INTO record_blobs SELECT * FROM public.record_blobs")
         conn.execute("INSERT INTO records (seq, source_id, kind, ext_id, content_sha256, t_event, t_captured, device_id, batch_sha256, gone,"
                      " payload, erased_by) OVERRIDING SYSTEM VALUE VALUES (999, 's', 'k', 'd', 'erased:999', now(), now(), 'dev', 'x', true, '{}', 1)")
-        for p in paths:
-            if p.name >= "024":
-                conn.execute(p.read_text())
+        upgrade()
         got = {r["ext_id"]: r["content_sha256"] for r in conn.execute("SELECT ext_id, content_sha256 FROM upgrade.records")}
         receipt = conn.execute("SELECT receipt FROM upgrade.batches").fetchone()["receipt"]
-        conn.rollback()
     assert got == {**want, "d": "erased:999"}
-    assert receipt == {"records": 5, "new": 3, "same": 2, "refused": 0, "bad": []}       # 以前没记下的回答，按登记的条数写
+    assert receipt == {"records": 5, "new": 3, "same": 2, "refused": 0}       # 以前没记下的回答，按登记的条数写

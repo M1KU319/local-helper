@@ -11,7 +11,7 @@ from test_secretary import Lh
 from local_helper.secretary.client import ApiError, OuterError
 
 T = 1_796_800_000_000          # 2026-12-09 前后
-OK = {"records": 0, "new": 0, "same": 0, "refused": 0, "bad": []}
+OK = {"records": 0, "new": 0, "same": 0, "refused": 0}
 TRAFALGAR, MUSEUM = (51.5080, -0.1281), (51.5194, -0.1270)
 
 
@@ -117,8 +117,8 @@ def test_calendar_goes_into_events_and_search(lh, env):
 
 
 @pytest.mark.parametrize("bad, why", [
-    (rec("mac:screen", "screen.frame", "x", {}), "来源 mac:screen 不收"),
-    (rec("secretary", "chat.message", "x", {}), "来源 secretary 不收"),
+    (rec("mac:screen", "screen.frame", "x", {}), "来源 'mac:screen' 不收"),
+    (rec("secretary", "chat.message", "x", {}), "来源 'secretary' 不收"),
     (rec("iphone:x", "chat.message", "x", {}), "只能由这台 Mac 自己写"),
     (rec("iphone:x", "push.sent", "x", {}), "只能由这台 Mac 自己写"),
     (rec("iphone:x", "ledger.erase", "x", {}), "只能由这台 Mac 自己写"),
@@ -130,13 +130,14 @@ def test_calendar_goes_into_events_and_search(lh, env):
     (rec("iphone:x", "Bad Kind", "x", {}), "kind 不合法"),
     ({"source": "iphone:x", "kind": "note", "payload": {}}, "t_event_ms"),
 ])
-def test_a_bad_record_is_refused_with_its_line(lh, env, bad, why):
-    """写坏了的、这里不收的：只拒那一条，说第几行、为什么；别的照收，App 不用一直重送。"""
+def test_bad_batches_are_422_with_the_line(lh, env, bad, why):
     c = lh.client()
-    out = c.upload([batch()[0], bad, batch()[1]])
-    assert (out["records"], out["new"], [b["line"] for b in out["bad"]]) == (3, 2, [2]) and why in out["bad"][0]["error"]
-    assert env.scalar("SELECT count(*) FROM records WHERE ext_id = 'x'") == 0
-    assert env.scalar("SELECT count(*) FROM records WHERE source_id LIKE 'iphone:%%'") == 2
+    with pytest.raises(ApiError) as e:
+        c.upload([batch()[0], bad, batch()[1], rec("iphone:x", "note", "x", [])])
+    assert (e.value.status, e.value.body["error"]) == (422, "bad_batch")
+    assert e.value.body["detail"].startswith("第 2 行") and why in e.value.body["detail"]
+    assert [b["line"] for b in e.value.body["bad"]] == [2, 4]                                  # 每一条都说出来，不是碰到头一条就停
+    assert env.scalar("SELECT count(*) FROM records WHERE source_id LIKE 'iphone:%%'") == 0   # 整批不收
 
 
 def test_body_shape_and_size(lh, env):

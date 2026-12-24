@@ -36,7 +36,7 @@ CREATE INDEX record_seen_seq ON record_seen (seq);
 
 -- 第一次收下这批时的回答；同一批再来照样回它
 ALTER TABLE batches ADD COLUMN receipt jsonb;
-UPDATE batches SET receipt = jsonb_build_object('records', record_count, 'new', new_records, 'same', record_count - new_records, 'refused', 0, 'bad', '[]'::jsonb);
+UPDATE batches SET receipt = jsonb_build_object('records', record_count, 'new', new_records, 'same', record_count - new_records, 'refused', 0);
 ALTER TABLE batches ALTER COLUMN receipt SET NOT NULL;
 
 -- 一帧可以列在几个 MP4 段里（同一批截图又压了一次）：每段记一行，读图时认编号最大的那段。

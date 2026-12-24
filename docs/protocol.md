@@ -29,26 +29,34 @@ POST /v1/pair
 一批的正文可以不压缩，也可以用 zstd 或 gzip，几帧接在一起也行，每一帧都读到结束标记。断在半截的、后面有多余字节的：422，什么都不收。
 正文最多 64 MiB，解开以后最多是它的 20 倍（`max_batch_bytes`，边收边数，超过了马上停）；一批最多 200,000 行。
 
-一批的回答：
+一批只有两种结果。收下了（200）：每一条都有着落，书签也走了。别的：什么都没变，这批没登记，书签没动。
 
 ```json
-{"status":"stored","records":4,"new":1,"same":1,"refused":1,"bad":[{"line":3,"error":"gone 只能是 true 或 false"}]}
+{"status":"stored","records":3,"new":1,"same":1,"refused":1}
 ```
 
 | 项 | 含义 |
 |---|---|
-| `records` | 这批几条，就是后面四样加起来 |
+| `records` | 这批几条，就是后面三样加起来 |
 | `new` | 新存的 |
 | `same` | 总账里已经有、没存的（第 3 节的版本规则） |
 | `refused` | 本人删掉的，这次拒收或补删的 |
-| `bad` | 写坏了、没收的那几条：第几行（批次头算第 1 行）、为什么。不带那一行的内容 |
+
+有一行不对，整批不收，回 422，说得出是哪几行、为什么：
+
+```json
+{"error":"bad_batch","detail":"第 3 行：gone 只能是 true 或 false（一共 2 行不对）","bad":[{"line":3,"error":"gone 只能是 true 或 false"},{"line":7,"error":"缺少 t_event_ms"}]}
+```
+
+`line` 从 1 数，批次头算第 1 行。`bad` 最多列前 100 行，不带那几行的内容；整批读不了的（压缩坏了、太大）是空的。
+采集端把这几条单独放开（手机挪进隔离区，搬运器、邮件采集器记进书签的 `stuck`），别的再送。
 
 | 服务器回答 | 含义 | 采集端怎么办 |
 |---|---|---|
-| 200 / 201 | 收下了（重复的批次也回 200） | 删掉发件箱里这一批，书签照常往前走。`bad` 里有的，那几行挪到隔离区等人看：再送也不收 |
+| 200 / 201 | 每一条都有着落（重复的批次也回 200） | 删掉发件箱里这一批，书签照常往前走 |
 | 409 `missing_blobs` | 记录引用的文件还没传 | 传完 `missing` 里的文件，原样重发这批 |
 | 413 | 这批太大 | 拆小再发 |
-| 422 | 整批都读不了：压缩坏了、有一行不是合法的 JSON、批次头不对，或指纹对不上。什么都没收 | 不要重试；把这批挪到隔离区，等人看 |
+| 422 | 有几行不对、压缩坏了，或指纹对不上。什么都没收 | 原样重试没用；把不对的那几条挪到隔离区等人看，别的再送 |
 | 401 / 403 | 令牌失效 | 停止上传，提示重新配对 |
 | 5xx、超时、连不上 | 服务器暂时不可用 | 留在发件箱，稍后重试 |
 
@@ -65,7 +73,7 @@ POST /v1/pair
 
 - 文件（录音）：`POST /v1/blobs/held` 问，`PUT /v1/blobs/sha256:<指纹>` 一块一块传（每块最多 512 KiB，断了从 Mac 收到的地方接着传），意思和上面第 1、2 步一样。
 - 记录：`POST /v1/batches`，一批是 `{"records":[…]}`，每条就是第 3 节的一行，每条带 `t_captured_ms`；带文件的在 `blobs` 里按指纹引用。没有批次头（书签留在手机上）。只收 `iphone:` 开头的来源。
-- 回 `200` `{"records","new","same","refused","bad"}`：删掉这一批，`bad` 里的那几条挪进隔离区。回 `409` `missing_blobs`：先传 `missing` 里的文件，再原样重发。回 `422` `bad_batch`：不要重试，挪进隔离区。外层 `401`：停止上传，提示重新配对。别的（外层错误、`500`、连不上、超时）：留在发件箱，下次再送。
+- 回 `200` `{"records","new","same","refused"}`：删掉这一批。回 `409` `missing_blobs`：先传 `missing` 里的文件，再原样重发。回 `422` `bad_batch`：不对的那几条挪进隔离区，别的再送。外层 `401`：停止上传，提示重新配对。别的（外层错误、`500`、连不上、超时）：留在发件箱，下次再送。
 - 第 3 条规矩改成：一批一个请求，在 App 醒着的时候发普通请求，不用系统的后台传输（加密层的请求要当场签名、当场解开回答）。第 1、2、4 条照旧。
 
 ## 3. 一批记录的格式
@@ -85,7 +93,7 @@ POST /v1/pair
 | `t_event_ms` | 是 | 事情发生的时间，毫秒时间戳，是数字。几个时间都要在公元 2 年到 9998 年之间 |
 | `t_event_end_ms` | 否 | 结束时间（一段睡眠、一次到访） |
 | `tz_offset_min` | 否 | 当地时区与 UTC 相差的分钟数（北京是 480），整数 |
-| `t_captured_ms` | 否 | App 读到它的时间。不填用批次头的 `created_ms` |
+| `t_captured_ms` | 否 | App 读到它的时间，各版按它排先后（见下面“同一条记录的版本”）。不填用批次头的 `created_ms`。会从头再读一遍的采集端要写一个再读还是它的时间（比如那一行自己的时间），不写“现在”：不然每读一遍都像新说的一次，会多出版本 |
 | `gone` | 否 | 只能是 `true` 或 `false`。来源那边删除了这条时填 `true`，`payload` 可以只剩认它要的几项。总账里只是追加一版，不会真的删（本人要真删用 `local-helper erase`，见 [删除.md](删除.md)）；时间序列、事件、检索里这条以前的东西清掉 |
 | `payload` | 否 | 来源给的字段，一个对象，原样放。上限 512 KB，更大的东西作为文件上传。不能有 NaN、无穷大；字符串里不能有空字符（`\u0000`）和落单的代理字符，数据库存不下，发之前去掉 |
 | `blobs` | 否 | 引用的文件：`[{"sha256": "…", "role": "original", "mime": "image/png", "name": "IMG_1.png"}]` |
@@ -93,8 +101,7 @@ POST /v1/pair
 `cursors` 是采集端的书签。它和这批记录在服务器上同时生效。
 App 重装后调用 `POST /v1/exchange {"sources": ["iphone:health"]}` 取回书签，接着往下读。
 
-字段不对的一条（类型不对、缺了、这个入口不收的来源和种类）只拒那一条，写在回答的 `bad` 里，别的照收。
-8090 和秘书入口用的是同一套检查。
+有一条字段不对（类型不对、缺了、这个入口不收的来源和种类），整批不收（第 2 节的 422）。8090 和秘书入口用的是同一套检查。
 
 ### 同一条记录的版本
 
@@ -117,7 +124,18 @@ Mac 的钟往回拨过也一样，所以按 `seq` 认的（App）和按采集时
 本人删掉的（`local-helper erase`，见 [删除.md](删除.md)）再上传：按身份删的（秘书的对话、问答）拒收；落在某次删除的时间窗里、
 符合那次条件的，收下以后马上补删（窗外的版本、窗外的新版本照收）。回答照样成功，`refused` 是这两样一共几条（`new` 里不算），
 封存的批次里不留它们的行。文件照常传：删掉的文件又传上来、没有记录在用，收完就删掉。
-MP4 段（`screen.video`）里有删掉的帧：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是删掉的帧：这一段不收。
+MP4 段（`screen.video`）里有删掉的帧：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是删掉的帧：这一段不收。`gone` 的段不能带文件。
+
+### 书签里没收成的
+
+Mac 上的两个采集器（搬运器、邮件）的书签只走到有着落的地方：取不出来、总账不收的那一个，书签停在它前面，后面的照搬，每一轮再试它。
+这时书签里另有：
+
+- `ahead`：已经看到第几个；`stuck`：看过、没收成、那头还在的，`{"编号": "为什么（哪天起）"}`。都收成了就没有这两项。
+- 邮件：写在那个文件夹自己的一项里，`{"mailboxes":{"INBOX":{"uidvalidity":7,"last_uid":41,"ahead":58,"stuck":{"42":"…"}}}}`。
+- 搬运器：放在 `late` 里，按哪张表，`{"frame_id":41,…,"late":{"frame_id":{"ahead":58,"stuck":{"42":"…"}}}}`。
+
+`GET /v1/status` 每个来源的 `stuck` 就是把这些列成一行一个（`INBOX 42：…`、`frame_id 42：…`），空的就是都收了。
 
 ## 4. 各类数据怎么填
 
@@ -170,7 +188,14 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 | 通讯录 | `iphone:contacts` | `contact` | `name`、`phones`、`emails`、`org` | |
 | 付款 | `iphone:wallet` | `transaction` | `merchant`、`value`（金额）、`currency`、`card` | |
 | 手动记一笔 | `iphone:manual` | `note` | `text` | |
-| 邮件 | `mail:<地址>` | `email` | 由服务器上的采集器产生 | 整封邮件的原始字节 |
+| 邮件 | `mail:<地址>` | `email` | 由服务器上的采集器产生，见下 | 整封邮件的原始字节 |
+
+邮件（`mail:<地址>`，`email`，`collectors/imap_mail.py`）：
+
+- `ext_id`：信的 Message-ID，没有就用原信的指纹。同一个 Message-ID 在两个文件夹里字节不一样的，各是一版。
+- `payload`：`subject`、`from`、`to`、`cc`、`date`（原样的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
+- `t_event_ms`：信自己的 Date。没有、读不懂的，`time_from` 写明从哪儿来：`received`（它自己最上面那个 Received）、`server`（邮箱记的收到时间）、`file`（导入的那个文件的时间）、`unknown`（都没有，时间记成 0）。照 Date 来的没有 `time_from`。
+- `t_captured_ms`：邮箱记的收到时间，没有就和 `t_event_ms` 一样。
 
 日历（`iphone:calendar`，`calendar.event`）：
 
@@ -204,10 +229,13 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 | 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id` 和它是 MP4 的第几帧 `offset_index`） | MP4（`video/mp4`） |
 | 一帧的界面元素和其余的列（`elements`，`frames` 里 `screen.frame` 没带的列） | `screen.elements` | 同一帧的 ext_id | 截图时间 | `screenpipe_frame_id`、`elements_frame_id`（元素是哪一帧的）、`rows`（几个元素）、`focused`、`document_path`、`semantic_run_id` | 这一帧的元素：`elements` 表的行原样排成 JSON 数组、zstd 压缩（`application/zstd`）。没有元素的帧不带 |
 | 一个界面事件（`ui_events`） | `screen.ui_event` | 事件类型-微秒时间，如 `click-1796763606000001` | 事件时间 | `ui_events` 的一行，另加 `frame_ext_id`（对上的那一帧） | |
-| 一次解析（`semantic_runs`、`semantic_run_items`） | `screen.semantic_run` | `input_fingerprint` | 解析时间 | 这一行，另加 `items`（解析出的条目，按顺序：`local_id`、`item`（条目的 ext_id）、`kind`、`parent_local_id`、`sort_order`、`source_node_ids`）、最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`） | |
+| 一次解析（`semantic_runs`、`semantic_run_items`） | `screen.semantic_run` | `input_fingerprint`；分成几条的，第 2 条起加 `\|2`、`\|3` | 解析时间 | 这一行，另加 `items`（解析出的条目，按顺序：`local_id`、`item`（条目的 ext_id）、`kind`、`parent_local_id`、`sort_order`、`source_node_ids`）、最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`）。一条放不下的分成几条，见下 | |
 | 解析出的一条（`semantic_items`，说话人并进来：`semantic_item_actors`、`semantic_actors`、`semantic_actor_aliases`） | `screen.message`、`screen.conversation`、`screen.document`（Screenpipe 的 `kind` 前面加 `screen.`） | `version_fingerprint` | Screenpipe 第一次解析出它的时间（`created_at`） | 这一行（`metadata_json` 解开成 `metadata`），另加：第一次出现的那次解析（`run_id`、`local_id`、`parent_local_id`、`sort_order`、`app_id`、`parser_id`、`app_version`，上一级是对话时对话的标题 `conversation`）、那次解析最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`）、说话人（`actor` 是原样的叫法，`actor_id`、`actor_name` 是 Screenpipe 认定的人） | |
 | 显示器排布（`display_layout`） | `screen.display_layout` | 毫秒时间 | 那一刻 | `id`、`timestamp`、`reason`、`layout`（`layout_json` 解开） | |
 
+- `t_captured_ms` 就是 `t_event`，带 JPEG 的那一版 `screen.frame` 晚 70 分钟：都由那一行算出来，从头再搬一遍还是它，不会多出版本。
+- 一次解析的条目太多、一条放不下（512 KB）的，分成几条 `screen.semantic_run`：别的字段都一样，`items` 各带一截（这一截的上一级，比如对话，每条里都有），`part` 是第几条、`parts` 一共几条。没分的没有这两项。
+- 别的 `payload` 放不下的：全文（JSON，zstd 压缩）存成它的一个文件，`role` 是 `payload`；`payload` 里的长字截短，`cut` 是 `true`。
 - `screen.frame` 按片段进检索；`screen.message` 进检索（关键词和按意思），同一个 App、同一个对话里同一个人说的同一段话只进一次，留第一次看到的那条：Screenpipe 每看一次对话窗口，看得见的消息各记一行。其余种类只留在总账里。
 - `screen.ui_event` 的 `element_value`：切 App、切窗口那一刻焦点输入框里的字（键盘、剪贴板不记，这一列照样有）。`text_content` 也照搬。
 - 消息没有说出来的时间（Screenpipe 的 `occurred_at` 是空的），`t_event` 是第一次在屏幕上看到它的时间。
@@ -265,7 +293,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 
 | 接口 | 作用 |
 |---|---|
-| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
+| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
 | `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
 | `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |

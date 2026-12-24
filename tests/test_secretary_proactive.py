@@ -896,9 +896,9 @@ def test_8090_refuses_app_records_codes_and_conversations(lh, env):
     # 收件接口拒收只能由本机进程写的来源和种类
     for src, kind in (("secretary", "chat.reminder"), ("mac:gateway", "gateway.turn"), ("iphone:x", "chat.message"),
                       ("iphone:x", "push.sent")):
-        out = env.w.upload([{"source": src, "kind": kind, "ext_id": "x", "t_event_ms": ledger.now_ms(), "payload": {}}])
-        assert out["new"] == 0 and "只能由这台 Mac 上的入口和秘书网关直接写" in out["bad"][0]["error"]
-    assert env.scalar("SELECT count(*) FROM records WHERE ext_id = 'x'") == 0
+        with pytest.raises(Exception) as e:
+            env.w.upload([{"source": src, "kind": kind, "ext_id": "x", "t_event_ms": ledger.now_ms(), "payload": {}}])
+        assert "只能由这台 Mac 上的入口和秘书网关直接写" in str(e.value)
     # 秘书 App 的配对码在 8090 换不到令牌，码还能在 8091 用
     inv = json.loads(lh.invite())
     r = env.http.post("/v1/pair", json={"code": inv["code"], "name": "x"})

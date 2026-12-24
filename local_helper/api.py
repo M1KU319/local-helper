@@ -5,8 +5,8 @@
   POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
   POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
   PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）
-  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：什么都不改，回答和第一次一样）。写坏了的一条只拒那一条，回答的 bad
-                                    里写第几行、为什么。来源 secretary、mac:gateway 和 chat.*、gateway.turn、push.sent 拒收：
+  PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：什么都不改，回答和第一次一样）。有一条不对的整批不收，回 422，
+                                    bad 里写第几行、为什么。来源 secretary、mac:gateway 和 chat.*、gateway.turn、push.sent 不收：
                                     只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
@@ -256,7 +256,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         except ingest.MissingBlobs as e:
             return JSONResponse(status_code=409, content={"error": "missing_blobs", "missing": e.missing})
         except ingest.BatchError as e:
-            return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e)})
+            return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e), "bad": e.bad})
 
     # ───────────── 读 ─────────────
 

@@ -1,5 +1,5 @@
-"""收一批时的检查（docs/protocol.md 第 2、3 节），8090 和 8091 同一套：压缩读不完整的、不是 JSONL 的整批不收；
-一条自己有错的只拒那一条，说得出第几行、为什么，别的照收；同一批再来，回答和第一次一样。"""
+"""收一批时的检查（docs/protocol.md 第 2、3 节），8090 和 8091 同一套：200 就是每一条都有着落，别的就是什么都没变。
+压缩读不完整、有一行不对：整批不收，说得出是哪几行、为什么；同一批再来，回答和第一次一样。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from test_secretary import Lh
 
 from local_helper import ingest
 from local_helper.api import read_body
-from local_helper.client import UploadError
+from local_helper.client import UploadError, temporary
 from local_helper.secretary.client import ApiError
 
 T = ms("2026-12-01T08:00:00")
@@ -115,7 +115,7 @@ def test_compressed_size_is_counted_while_reading(env):
 # ───────────── 整批的格式 ─────────────
 
 @pytest.mark.parametrize("raw, why", [
-    (lines(note("a", "甲")) + b"{\"source\": \n", "第 2 行不是合法 JSON"),
+    (lines(note("a", "甲")) + b"{\"source\": \n", "第 2 行：不是合法 JSON"),
     (lines(note("a", "甲")) + b"\xff\xfe\n", "第 2 行"),
     (lines(note("a", "甲"), {"local_helper_batch": 1}), "批次头只能出现在第一行"),
     (lines({"source": "x"}, {"local_helper_batch": 1}, note("a", "甲")), "批次头只能出现在第一行"),
@@ -127,11 +127,12 @@ def test_compressed_size_is_counted_while_reading(env):
     (lines({"local_helper_batch": 1, "cursors": {"坏 名字": {}}}, note("a", "甲")), "cursors"),
     (lines({"local_helper_batch": 1, "cursors": {"iphone:notes": {"at": "a\0b"}}}, note("a", "甲")), "cursors"),
     (b'{"local_helper_batch": 1, "cursors": {"iphone:notes": {"at": NaN}}}\n' + lines(note("a", "甲")), "cursors"),
-    (b'{"local_helper_batch": 1, "cursors": {"iphone:notes": {"at": ' + b"9" * 5000 + b'}}}\n' + lines(note("a", "甲")), "批次头"),
+    (b'{"local_helper_batch": 1, "cursors": {"iphone:notes": {"at": ' + b"9" * 5000 + b'}}}\n' + lines(note("a", "甲")), "第 1 行：读不了"),
 ])
 def test_a_malformed_batch_stores_nothing(env, raw, why):
     r = put(env, raw)
-    assert r.status_code == 422 and r.json()["error"] == "bad_batch" and why in r.json()["detail"]
+    assert r.status_code == 422 and r.json()["error"] == "bad_batch"
+    assert any(why in f"第 {b['line']} 行：{b['error']}" for b in r.json()["bad"])
     nothing(env)
 
 
@@ -159,6 +160,7 @@ BAD = [
     ('{"kind": "chat.message"}', "chat.message"), ('{"kind": "gateway.turn"}', "gateway.turn"),
     ('{"kind": "screen.video", "payload": {}}', "frames"), ('{"kind": "screen.video", "payload": {"frames": [{"ext_id": "f", "offset_index": 0}]}}', "original"),
     ('{"kind": "screen.video", "payload": {"frames": [{"ext_id": "f"}]}, "blobs": [{"sha256": "%s"}]}' % SHA, "frames"),
+    ('{"kind": "screen.video", "gone": true, "payload": {"frames": [{"ext_id": "f", "offset_index": 0}]}, "blobs": [{"sha256": "%s"}]}' % SHA, "不能带文件"),
     ("[1]", "对象"), ("5", "对象"), ("null", "对象"),
 ]
 
@@ -175,20 +177,27 @@ def spoiled(over: str) -> str:
 
 
 @pytest.mark.parametrize("over, why", BAD, ids=[o[:50] for o, _ in BAD])
-def test_one_bad_record_is_refused_and_the_rest_kept(env, over, why):
-    """坏的一条夹在中间：说得出第几行、为什么，前后的照收；坏的那条哪儿都不留（归档里也没有）。"""
-    raw = lines({"local_helper_batch": 1, "created_ms": T, "cursors": {"iphone:notes": {"n": 3}}}, note("a", "甲"), spoiled(over), note("c", "丙"))
-    r = put(env, zst(raw))
-    assert r.status_code == 200, r.text[:300]
-    out = r.json()
-    (bad,) = out.pop("bad")
-    assert out == {"status": "stored", "records": 3, "new": 2, "same": 0, "refused": 0}
-    assert bad["line"] == 3 and why in bad["error"] and len(bad["error"]) < 200
-    assert env.scalar("SELECT string_agg(ext_id, ',' ORDER BY seq) FROM records") == "a,c"
-    assert env.scalar("SELECT cursor FROM sources") == {"n": 3}                         # 书签照走：不会再送
-    (f,) = (env.ctx.blobs.root / "inbox").rglob("*.jsonl.zst")
-    assert [x and x["ext_id"] for _, x in ingest.batch_lines(f.read_bytes())[1]] == [None, "a", "c"]
-    assert put(env, zst(raw)).json() == {**out, "status": "duplicate", "bad": [bad]}
+def test_one_bad_record_stores_nothing_and_is_named(env, over, why):
+    """五条里坏一条：指到那一行、说为什么，别的四条也没存、书签没动、批次没登记。去掉它再送：四条都收下，书签走。"""
+    head = {"local_helper_batch": 1, "created_ms": T, "cursors": {"iphone:notes": {"n": 5}}}
+    good = [note(i, "好的") for i in "abcd"]
+    r = put(env, zst(lines(head, *good[:2], spoiled(over), *good[2:])))
+    assert r.status_code == 422 and r.json()["error"] == "bad_batch", r.text[:300]
+    (bad,) = r.json()["bad"]
+    assert bad["line"] == 4 and why in bad["error"] and len(bad["error"]) < 200
+    assert r.json()["detail"] == f"第 4 行：{bad['error']}"
+    nothing(env)
+    assert put(env, zst(lines(head, *good))).json() == {"status": "stored", "records": 4, "new": 4, "same": 0, "refused": 0}
+    assert env.scalar("SELECT cursor FROM sources") == {"n": 5}
+
+
+def test_every_bad_line_is_named(env):
+    """不是碰到头一条就停：每一条都说出来，最多列前 100 行，总数在 detail 里。"""
+    r = put(env, lines(spoiled('{"gone": "false"}'), note("a", "甲"), spoiled('{"kind": 1}'), "{", note("b", "乙"))).json()
+    assert [b["line"] for b in r["bad"]] == [1, 3, 4] and r["detail"] == "第 1 行：gone 只能是 true 或 false（一共 3 行不对）"
+    r = put(env, lines(*[spoiled('{"gone": "false"}')] * 150)).json()
+    assert [b["line"] for b in r["bad"]] == list(range(1, 101)) and "一共 150 行不对" in r["detail"]
+    nothing(env)
 
 
 def test_good_values_that_look_odd(env):
@@ -197,25 +206,16 @@ def test_good_values_that_look_odd(env):
            {**note("b", "字面上写着 \\u0000 的一句"), "ext_id": 12},
            {**note("c", ""), "payload": {"v": 1e15, "n": -0.0, "deep": [[[[]]]], "": "空键"}, "t_event_ms": -62100000000000},
            {**note("d", "没有 ext_id"), "ext_id": None}]
-    out = env.w.upload(odd)
-    assert (out["new"], out["bad"]) == (4, [])
+    assert env.w.upload(odd)["new"] == 4
     assert env.scalar("SELECT payload->>'text' FROM records WHERE ext_id = '12'") == "字面上写着 \\u0000 的一句"
     assert env.w.upload(odd)["new"] == 0
 
 
-def test_all_bad_is_still_an_answer(env):
-    """整批没有一条好的：也是收下了（下次不用再送），一条都没存。"""
-    r = put(env, lines(spoiled('{"gone": "false"}'), spoiled('{"kind": 1}')))
-    assert (r.status_code, r.json()["records"], r.json()["new"], [b["line"] for b in r.json()["bad"]]) == (200, 2, 0, [1, 2])
-    assert env.scalar("SELECT count(*) FROM records") == 0
-
-
-def test_the_client_says_which_line_was_bad(env, caplog):
-    """采集端用的 client：有坏的写一行日志（第几行、为什么），不当成全收下了；内容不写。"""
-    out = env.w.upload([note("a", "甲"), {**note("b", "秘密的话"), "gone": "false"}])
-    assert [b["line"] for b in out["bad"]] == [3]                       # 第 1 行是批次头
-    (rec,) = [r for r in caplog.records if r.name == "local_helper.client"]
-    assert "第 3 行" in rec.getMessage() and "gone" in rec.getMessage() and "秘密的话" not in rec.getMessage()
+def test_the_client_says_which_line_was_bad(env):
+    """采集端用的 client：抛出来，说得出第几行、为什么；内容不写。再送也没用，不是等一会儿就好的。"""
+    with pytest.raises(UploadError, match="422.*第 3 行：gone") as e:                    # 第 1 行是批次头
+        env.w.upload([note("a", "甲"), {**note("b", "秘密的话"), "gone": "false"}])
+    assert e.value.body["bad"][0]["line"] == 3 and not temporary(e.value) and "秘密的话" not in str(e.value)
 
 
 def test_local_writers_get_an_error(env):
@@ -241,7 +241,12 @@ def phone(env, tmp_path):
 
 
 def test_the_phone_entry_uses_the_same_checks(env, tmp_path):
-    """8091：同一套检查，行号是第几条。"""
+    """8091：同一套检查，行号是第几条；这批什么都不收。"""
+    def refused(c, recs, line, why):
+        with pytest.raises(ApiError) as e:
+            c.upload(recs)
+        assert (e.value.status, e.value.body["error"]) == (422, "bad_batch")
+        assert [b["line"] for b in e.value.body["bad"]] == [line] and why in e.value.body["bad"][0]["error"], recs[line - 1]
     good = lambda x: {**note(x, x), "t_captured_ms": T}      # noqa: E731
     with phone(env, tmp_path) as c:
         for n, (over, why) in enumerate(BAD):
@@ -252,45 +257,42 @@ def test_the_phone_entry_uses_the_same_checks(env, tmp_path):
                 continue                                # 参考客户端自己就写不出来
             if len(json.dumps(rec)) > 900_000:
                 continue
-            out = c.upload([good(f"a{n}"), rec, good(f"c{n}")])
-            assert out["new"] == 2 and out["bad"][0]["line"] == 2 and why in out["bad"][0]["error"], over
+            refused(c, [good(f"a{n}"), rec, good(f"c{n}")], 2, why)
         for n, (rec, why) in enumerate((({**good("x"), "source": "mac:screen"}, "iphone:"), ({**good("x"), "kind": "audit.asked"}, "audit.asked"),
                          ({**good("x"), "local_helper_batch": 1}, "批次头"), ({"local_helper_batch": 1, "cursors": {"mac:screen": {}}}, "批次头"))):
-            out = c.upload([rec, good(f"d{n}")])
-            assert out["new"] == 1 and out["bad"][0]["line"] == 1 and why in out["bad"][0]["error"]
-        assert env.scalar("SELECT count(*) FROM sources WHERE source_id = 'mac:screen'") == 0
-        out = c.upload([{**good("lit"), "payload": {"text": "字面上写着 \\u0000 的一句"}}])          # 反斜杠加 u0000 六个字，不是空字符
-        assert (out["new"], out["bad"]) == (1, [])
+            refused(c, [rec, good(f"d{n}")], 1, why)
+        assert env.scalar("SELECT count(*) FROM sources WHERE source_id LIKE 'iphone:%%' OR source_id = 'mac:screen'") == 0
+        assert c.upload([{**good("lit"), "payload": {"text": "字面上写着 \\u0000 的一句"}}])["new"] == 1          # 反斜杠加 u0000 六个字，不是空字符
         with pytest.raises(ApiError) as e:
             c.call("POST", "/v1/batches", {"records": {}})
         assert e.value.status == 422
 
 
 def test_the_phone_entry_with_a_bad_attachment_does_not_loop(env, tmp_path):
-    """附件写坏的一条：以前收下以后才读它，读不了就 500，手机永远重送。"""
+    """附件写坏的一条：回 422（手机找出那一条、隔离它），不是 500（手机会永远重送）。"""
     with phone(env, tmp_path) as c:
         for blobs in (["x"], [{"sha256": ["x"]}], {"a": 1}, [None]):
-            out = c.upload([{**note("a", "甲"), "t_captured_ms": T}, {**note("b", "乙"), "t_captured_ms": T, "blobs": blobs}])
-            assert (out["records"], out["bad"][0]["line"]) == (2, 2)
+            with pytest.raises(ApiError) as e:
+                c.upload([{**note("a", "甲"), "t_captured_ms": T}, {**note("b", "乙"), "t_captured_ms": T, "blobs": blobs}])
+            assert (e.value.status, e.value.body["bad"][0]["line"]) == (422, 2)
 
 
 # ───────────── 同一批再来 ─────────────
 
 def test_the_same_batch_gets_the_same_answer(env, tmp_path):
-    """第一次的回答丢了，再送一遍：新的几条、重复几条、拒了几条、哪几行不对，都和第一次一样。"""
+    """第一次的回答丢了，再送一遍：新的几条、没变的几条、拒了几条，都和第一次一样。"""
     env.w.upload([{**note("old", "一样"), "t_captured_ms": T}])
     with env.pool.connection() as conn:
         conn.execute("INSERT INTO tombstones (source_id, kind, ext_id) VALUES ('iphone:notes', 'note', 'gone')")
-    recs = [{**note("old", "一样"), "t_captured_ms": T + 5}, {**note("n1", "新"), "t_captured_ms": T}, {**note("gone", "删过的"), "t_captured_ms": T},
-            {**note("n2", "坏"), "gone": "x"}]
+    recs = [{**note("old", "一样"), "t_captured_ms": T + 5}, {**note("n1", "新"), "t_captured_ms": T}, {**note("gone", "删过的"), "t_captured_ms": T}]
     first = put(env, lines(*recs)).json()
-    assert first == {"status": "stored", "records": 4, "new": 1, "same": 1, "refused": 1, "bad": [{"line": 4, "error": first["bad"][0]["error"]}]}
+    assert first == {"status": "stored", "records": 3, "new": 1, "same": 1, "refused": 1}
     for _ in range(2):
         assert put(env, lines(*recs)).json() == {**first, "status": "duplicate"}
     assert env.scalar("SELECT count(*) FROM records") == 2
     with phone(env, tmp_path) as c:
         one = c.upload(recs)
-        assert c.upload(recs) == one and one["records"] == 4 and one["refused"] == 1 and len(one["bad"]) == 1
+        assert c.upload(recs) == one == {"records": 3, "new": 0, "same": 2, "refused": 1}
 
 
 def test_the_same_local_batch_gets_the_same_seqs(env):
@@ -304,8 +306,8 @@ def test_the_same_local_batch_gets_the_same_seqs(env):
 
 
 def test_missing_files_still_stop_the_whole_batch(env):
-    """引用的文件没传：整批 409，一条都不收（传完再送）；坏的那条引用的不算。"""
-    recs = [{**note("a", "甲"), "blobs": [{"sha256": SHA}]}, {**note("b", "乙"), "blobs": [{"sha256": "b" * 64}], "gone": "x"}, note("c", "丙")]
+    """引用的文件没传：整批 409，一条都不收，传完再送。"""
+    recs = [{**note("a", "甲"), "blobs": [{"sha256": SHA}]}, note("c", "丙")]
     with pytest.raises(UploadError) as e:
         env.w.upload(recs)
     assert (e.value.status, e.value.body["missing"]) == (409, [SHA])
@@ -313,7 +315,7 @@ def test_missing_files_still_stop_the_whole_batch(env):
 
 
 def test_an_errand_step_the_ledger_refuses_stops_the_errand(env, tmp_path, monkeypatch):
-    """办事的关卡：有一条没收（写坏了），当成没记进去，这一步不做；不当成送到了。"""
+    """办事的关卡：总账不收，当成没记进去，这一步不做；不当成送到了。"""
     monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
     monkeypatch.syspath_prepend(str(ERRAND))
     import gate
@@ -323,7 +325,7 @@ def test_an_errand_step_the_ledger_refuses_stops_the_errand(env, tmp_path, monke
     monkeypatch.setenv("LOCAL_HELPER_TOKEN", env.w.headers["Authorization"].removeprefix("Bearer "))
     step = {"source": "mac:errand", "kind": "errand.said", "ext_id": "r/1", "t_event_ms": T, "payload": {"said": "编的"}}
     (tmp_path / "ledger.jsonl").write_text(json.dumps(step) + "\n" + json.dumps({**step, "ext_id": "r/2", "payload": {"said": "a\0b"}}) + "\n")
-    with pytest.raises(gate.Unsent, match="第|payload|写坏"):
+    with pytest.raises(gate.Unsent, match="422.*第 3 行"):
         gate.post()
     assert not (tmp_path / "sent.json").exists()
 
