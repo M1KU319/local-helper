@@ -30,7 +30,7 @@ Obsidian 的块编号（^f12），文件最末一行是版次（handfile.py，�
 edited，少了的标成 removed（file），没编号的新行建一条 written；那一版以后程序才加的，你还没见过，不算你删的。然后重写文件（给新行加上
 编号）。断在哪一步，下次读回的结果都一样。你写的字，要么记进总账，要么告诉你没收：认不出的写法也当成一条；写在彻底删过的编号上的，分不清
 是不是删掉的那句，不收，说给你听（push）。改、删的是它记下的（你说的、学来的）：
-另写一条更正记录（corrections.py）；删了又写回来，那条更正不再算数。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件
+另写一条更正记录（corrections.py）；删了、撤销了又写回来，那条更正不再算数。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件
 以前、App 取「记住的事」那一页时；8090 的问答（/v1/gateway/ask）和两个读接口用以前也读回；网关一轮开头、发给云端重答以前、./do 问
 Gemini 以前读回一次（unread），有没读成的就不照打开着的授权发。
 读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改。填 values（fill）另外做，不挡着一轮回答：入口有一个后台任务，
@@ -400,7 +400,8 @@ def render(kind: str, entries: list[dict], more: list[str] = (), top: str = "") 
 
 def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int) -> list[dict]:
     """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填），节变了、以前不在用的（被换掉、去掉过）
-    也写一版。它记下的改了字：一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
+    也写一版。它记下的改了字：一条更正；去掉过、撤销过又写回来：那一下的更正不再算数（撤销时跟着回来的那条不动，它自己也是文件里的
+    一行）。什么都没变：不写。"""
     recs, changes = [], {}
     if line != e["line"]:
         changes.update(line=line, values=None, rule=None, hush=None, tries=0, origin={"by": "edited"})

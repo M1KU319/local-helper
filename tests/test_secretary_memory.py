@@ -680,6 +680,13 @@ def test_page_drop_and_put_back(lh, env):
     assert rows(c) == [] and c.decisions()["week"]["corrected"] == 1
     about.write_text(text)
     assert [r[0] for r in rows(c)] == ["f2"] and c.decisions()["week"]["corrected"] == 0
+    # 撤销“记下了”、又写回来，一样：那一下不再算他改了。跟着回来的那一条不动
+    c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
+    assert c.decisions()["week"]["corrected"] == 1 and heads(env)["f1"]["status"] == "active"
+    assert c.rewrite("f2", "住在曼城")["status"] == "active" and c.decisions()["week"]["corrected"] == 0
+    (d,) = c.decisions(memory_id="f2")["decisions"]
+    assert [(k["action"], k["status"]) for k in d["corrections"]] == [("remove", "undone"), ("remove", "undone"), ("undo", "undone")]
+    assert heads(env)["f1"]["status"] == "active"
 
 
 def test_page_add(lh, env):
