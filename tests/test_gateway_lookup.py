@@ -281,6 +281,31 @@ def test_the_days_he_asks_about_are_the_ones_looked_up(env, tmp_path):
     assert "里斯本机票" in prompt and "红烧肉" not in prompt
 
 
+def test_however_the_day_was_written_the_record_is_found(env, tmp_path):
+    """问 12 月 26 日：以前的记录里怎么写那一天的都找得到，旁边注着是几号；别的日子的不要。"""
+    say = ["健身房 23 号到 31 号关门", "沙发改到 26 号来搬", "二十六号交表", "十二月二十六号还书", "26/12 parcel pickup", "12/26 取蛋糕", "周末去爬山", "23 到 26 号停水", "26号门诊复查"]
+    env.w.upload([said(f"2026-12-22T10:{i:02}:00", f"{i} 楼老宋", x, f"群{i}") for i, x in enumerate([*say, "改到 27 号的是保洁", "下周末看电影", "25/12 family", "26 号楼换锁"])]
+                 + [said("2026-12-16T10:00:00", "乙", "下周末聚餐", "群乙")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-24T15:20:00", "12 月 26 号有什么安排", {"from": "2026-12-26T00:00", "to": "2026-12-27T00:00"})
+    about = prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+    assert not [x for x in [*say, "下周末聚餐"] if x not in about]
+    assert "23 号到 31 号关门（23 号到 31 号是 12-23 到 12-31）" in about and "改到 26 号来搬（26 号是 12-26）" in about and "周末去爬山（周末是 12-26 到 12-27）" in about
+    assert not any(x in about for x in ("27 号", "看电影", "family", "换锁"))
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "12 月 27 号有什么安排", {"from": "2026-12-27T00:00", "to": "2026-12-28T00:00"}, turn=2)      # 夹在中间、没写出来的一天
+    assert "健身房 23 号到 31 号关门" in prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+
+
+def test_a_feast_is_the_day_it_falls_on(env, tmp_path):
+    env.w.upload([said("2026-12-18T10:00:00", "老宋", "圣诞节那天来我家吃饭", "老宋"), said("2026-12-18T11:00:00", "妈", "除夕早点回来", "妈"), said("2026-12-18T12:00:00", "快递", "圣诞树到了", "快递")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, _ = asked(env, local, "2026-12-24T15:20:00", "12 月 25 号有什么安排", {"from": "2026-12-25T00:00", "to": "2026-12-26T00:00"})
+    about = prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
+    assert "圣诞节那天来我家吃饭（圣诞节是 12-25）" in about and "除夕" not in about and "圣诞树" not in about
+
+
 def test_after_midnight_the_last_ten_o_clock_is_yesterdays():
     a, b, *_ = when.asked_span("十点我在看什么", datetime(2026, 12, 23, 0, 30, tzinfo=LONDON), True)
     assert (f"{a:%m-%d %H:%M}", f"{b:%m-%d %H:%M}") == ("12-22 10:00", "12-22 23:00")

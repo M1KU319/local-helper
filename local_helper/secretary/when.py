@@ -42,6 +42,7 @@ import logging
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
+from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -296,15 +297,33 @@ def said_weekdays(text: str, day: date) -> str:
 
 _MONTH = "|".join(f"{m[:3]}(?:{m[3:]})?" if len(m) > 3 else m for m in calendar_names.month_name[1:]).replace("Sep(?:tember)?", "Sept?(?:ember)?")
 _D = r"(3[01]|[12]\d|0?[1-9])"
+# 汉字写的几号、几月几号，先换成数字再认（_digits）
+_HAN = "(?:三十一?|二?十[一二三四五六七八九]?|[一二三四五六七八九])"
+_HAN_DAY = re.compile(rf"(?<![一二两三四五六七八九十百千零〇])(十[一二]?|[一二三四五六七八九])(?=\s*月\s*(?:{_HAN}|\d{{1,2}})\s*[号日])|(?<=月)\s*({_HAN})(?=\s*[号日])|(?<![\d一二两三四五六七八九十百千万零〇第.点])({_HAN})(?=\s*号)")
+# 「14 号」后面是这些的，是第几号的东西；「29 号机场接人」「30 号门诊」是日子
+_THING = r"\d|[楼院馆内厅]|线(?!上|下)|店(?!庆)|门(?!诊)|机(?!场|票)|桌(?!游)|车(?!票|检|险)|房(?!东|租|贷)|路(?!上)|街(?!上)|位(?!于)|元(?!旦)|会议室|教室|选手|电池|游"
+_PLACE = "[第路街巷弄道栋楼座]"
+_ALONE = rf"(?<![\d月./–—~～-])(?<!\d[:：])(?<![月–—~～-]\s)(?<!{_PLACE})(?<!{_PLACE}[\s（(])"             # 「14 号」前面不是这些：是单独说的一天。「老宋：14 号来搬」「面试（30 号）」都是
 # 写着的日子：（正则，年、月、日、一段里先写的那一天各是第几组；没有的是 0）
 _NAMED = [(re.compile(rx, re.I), at) for rx, at in (
-    (rf"(?:(20\d\d)\s*+年\s*+)?(?<!\d)(1[0-2]|0?[1-9])\s*+月\s*+(?:{_D}\s*+[日号]?+\s*+(?:[（(][^）)]{{0,4}}[）)])?+\s*+(?:[–—~～-]|至|到)\s*+)?{_D}(?!\d|\s*+月)", (1, 2, 4, 3)),
-    (rf"(?<!\d)(20\d\d)-(1[0-2]|0[1-9])-{_D}(?!\d)", (1, 2, 3, 0)),
+    (rf"{_ALONE}{_D}\s*[号日]\s*(?:[–—~～-]|至|到)\s*(1[0-2]|0?[1-9])\s*月\s*{_D}(?!\d)(?:\s*+[号日])?+", (0, 2, 3, 1)),
+    (rf"(?:(20\d\d)\s*+年\s*+)?(?<!\d)(1[0-2]|0?[1-9])\s*+月\s*+(?:{_D}\s*+[日号]?+\s*+(?:[（(][^）)]{{0,4}}[）)])?+\s*+(?:[–—~～-]|至|到)\s*+)?{_D}(?!\d|\s*+月)(?:\s*+[号日])?+", (1, 2, 4, 3)),
+    (rf"(?<!\d)(20\d\d)(?:-(?=\d\d-)|/)(1[0-2]|0?[1-9])[-/]{_D}(?!\d)", (1, 2, 3, 0)),
     (rf"(?<![\d/]){_D}/(1[0-2]|0?[1-9])/(20\d\d)(?!\d)", (3, 2, 1, 0)),
     (rf"(?<![\d:.£$])(?:{_D}(?:st|nd|rd|th)?\s*(?:[–—-]|to)\s*)?{_D}(?:st|nd|rd|th)?[ -](?:of )?({_MONTH})(?![a-z])\.?(?:,? (20\d\d))?", (4, 3, 2, 1)),
     (rf"(?<![a-z])({_MONTH})\.?[ -](?:{_D}(?:st|nd|rd|th)?\s*[–—-]\s*)?{_D}(?:st|nd|rd|th)?(?!\d|:\d)(?:,? (20\d\d))?", (4, 1, 3, 2)),
-    (rf"(?<![\d月./:：第路街巷弄道栋楼座（(–—~～至到-])(?<![月第路街巷弄道栋楼座–—~～至到-]\s){_D}\s*[号日](?![\d楼线院馆店门机桌车房内]|\s*(?:[–—~～-]|至|到)\s*\d)", (0, 0, 1, 0)),
+    (rf"(?<![\d/.£$€¥第a-z])(?<![a-z]-)(?!24/7(?!\d)){_D}/(1[0-2]|0?[1-9])(?![\d/%]|\.\d|\s*(?:[页步张集分人]|小时|pages?|[cm]m))", (0, 2, 1, 0)),
+    (rf"(?<![\d/.£$€¥第a-z])(?<![a-z]-)(1[0-2]|0?[1-9])/{_D}(?![\d/%]|\.\d|\s*(?:[页步张集分人]|小时|pages?|[cm]m))", (0, 1, 2, 0)),
+    (rf"{_ALONE}{_D}\s*(?:[号日]\s*(?:[–—~～-]|至|到)|(?:至|到)(?=\s*\d+\s*号))\s*{_D}\s*[号日](?!{_THING})", (0, 0, 2, 1)),
+    (rf"{_ALONE}{_D}\s*[号日](?!{_THING}|\s*(?:[–—~～-]|至|到)\s*\d{{1,2}}(?!\d|\s*月))", (0, 0, 1, 0)),
     (rf"(?<![\d.:]){_D}(?:st|nd|rd|th)(?![a-z])(?! (?:of )?(?:{_MONTH})| (?:floor|century|place|birthday|anniversary))", (0, 0, 1, 0)))]
+_SLASH = re.compile(r"(\d+)/(\d+)")                                      # 「5/1」说不准哪个是月：两个数里有一个大于 12 的才认
+# 「3 号楼到 14 号」「走到 14 号」：到的是一个地方。「文三路 14 号到 20 号」：前面那个没认成日子的，后面的也不是
+_TO_PLACE = re.compile(r"(?:[楼线院馆店门站路街巷弄道栋座号日\d]\s*[到至]|[走跑坐骑送寄爬]到)\s*$")
+# 节日（phrase.py 的两张表；JioNLP 不认「清明节」，认「清明」）。后面是这些的不是说那一天：「圣诞树到了」「春节快乐」；「周五一起」里没有五一
+_FEASTS = "|".join(sorted({*phrase.FIXED, *phrase.MOVING} - {"清明节"}, key=len, reverse=True))
+FEAST_SAID = re.compile(rf"(?:(20\d\d)\s*年\s*的?|([去今明])年的?)?(?<![周期拜第\d一二三四五六七八九十])({_FEASTS})(?![个起次共定直下般样些]|快乐|树|老人|帽|歌|卡|礼|袜|装饰|市场|市集|季|月饼|粽|上河图|路|街|大道|广场)")
+WEEKEND = re.compile("(?<![上下这本每逢个])(?:([上这本下])个?)?(?:周|星期|礼拜)末(?!愉快|快乐)")
 _AWAY = {"大后天": 3, "后天": 2, "明天": 1, "明日": 1, "明早": 1, "明晚": 1, "tomorrow": 1}
 AWAY = re.compile("(?<!大)后天|" + "|".join(k for k in _AWAY if k != "后天"), re.I)
 
@@ -315,29 +334,68 @@ def _on(y: int, mo: int, d: int) -> date | None:
     return None
 
 
+def _digits(text: str) -> tuple[str, list[int]]:
+    """（汉字写的几月、几号换成数字的 text，它的每个字是 text 的第几个字来的）。"""
+    out, at, end = [], [], 0
+    for m in _HAN_DAY.finditer(text):
+        i = m.lastindex
+        n = str(phrase.number(m[i]))
+        out += [text[end:m.start(i)], n]
+        at += [*range(end, m.start(i)), *[m.start(i)] * len(n)]
+        end = m.end(i)
+    return "".join([*out, text[end:]]), [*at, *range(end, len(text) + 1)]
+
+
+@cache
+def _feast(name: str, year: int) -> date | None:
+    """这个节日在 year 年是哪天（除夕、腊八节可能落在第二年年初）。"""
+    if name in phrase.FIXED:
+        return date(year, *phrase.FIXED[name])
+    if name == "复活节":
+        return phrase.easter(year)
+    got = _read(f"{year}年{name}", datetime(year, 1, 1))
+    return got and got[0].date()
+
+
 def named_days(text: str, day: date, spoken: bool = False) -> list[tuple[str, date]]:
-    """day 那天的记录里说到了哪几天：[（原文的写法, 哪一天）]。认「12 月 14 日」「14 号」「Mon 14 Dec」「the 14th」「2026-12-14」「14/12/2026」，
-    一段的（「23–26 Dec」「26 Dec – 28 Dec」）每一天都算，和 said_weekdays 认的「下周三」「Friday」；spoken（聊天、口述，时间就是说的那一刻）：
-    「明天」「后天」也算。没写年的取离 day 最近的那一年；只写了几号的取 day 以后（含当天）最早的那一个。"""
-    got = []
+    """day 那天的记录里说到了哪几天：[（原文的写法, 哪一天）]。认「12 月 14 日」「14 号」「二十九号」「一月五号」「Mon 14 Dec」「the 14th」「2026-12-14」「14/12/2026」「30/12」，
+    一段的（「23–26 Dec」「26 Dec – 28 Dec」「23 号到 31 号」）每一天都算；节日（「圣诞节那天」）；「下周末」（两天）和 said_weekdays 认的「下周三」「Friday」；
+    spoken（聊天、口述，时间就是说的那一刻）：「明天」「后天」也算。没写年的取离 day 最近的那一年；只写了几号的取 day 以后（含当天）最早的那一个，一段的看它的最后一天。"""
+    got, used, (plain, where) = [], set(), _digits(text)
     for rx, (y, mo, d, first) in _NAMED:
-        for m in rx.finditer(text):
-            n = int(m[d])
+        for m in rx.finditer(plain):
+            if not used.isdisjoint(range(*m.span())) or (s := _SLASH.fullmatch(m[0])) and max(map(int, s.groups())) <= 12:
+                continue
+            n, a = int(m[d]), int(m[first] or 0) if first else 0
             if not mo:
+                if _TO_PLACE.search(plain[max(0, m.start() - 9):m.start()]):
+                    continue
                 months = [day + relativedelta(day=1, months=k) for k in range(3)]
                 on = next((x for q in months if (x := _on(q.year, q.month, n)) and x >= day), None)
             else:
                 k = int(m[mo]) if m[mo].isdigit() else [x.lower() for x in MONTHS].index(m[mo][:3].lower()) + 1
-                on = min((x for q in ([int(m[y])] if m[y] else (day.year - 1, day.year, day.year + 1)) if (x := _on(q, k, n))),
+                on = min((x for q in ([int(m[y])] if y and m[y] else (day.year - 1, day.year, day.year + 1)) if (x := _on(q, k, n))),
                          key=lambda x: abs(x - day), default=None)
+                if a > n and m.start(mo) < m.start(first):           # 「12 月 28 日到 2 日」：到下个月
+                    on = on and on + relativedelta(months=1)
+                elif a > n and not re.search("[号日]", m[0]):         # 「5-3 Dec」：前一个数是什么认不出，只认后面那天。「23 号到 1 月 2 号」是从上个月起的
+                    a = 0
             if on:
-                a = first and m[first] and int(m[first]) < n and int(m[first])
-                got += [(m.start(), m.end(), m[0].strip(), on - timedelta(days=i)) for i in range(n - a + 1 if a else 1)]
+                used.update(range(*m.span()))
+                since = next((x for q in (0, 1) if (x := _on((p := on - relativedelta(months=q)).year, p.month, a)) and x <= on), on) if a else on
+                got += [(m.start(), m.end(), text[where[m.start()]:where[m.end()]].strip(), on - timedelta(days=i)) for i in range((on - since).days + 1)]
     got.sort(key=lambda x: x[:2])
     out = [(said, on) for _, _, said, on in got]
     for (_, end, said, a), (start, _, _, b) in zip(got, got[1:]):
-        if 1 < (b - a).days <= 31 and re.fullmatch(r"(?<!\s)\s*+[日号]?+\s*+(?:[（(][^）)]{0,4}[）)])?+\s*+(?:[–—~～-]|至|到|to)\s*+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*+\s*+)?+", text[end:start], re.I):
+        if 1 < (b - a).days <= 31 and re.fullmatch(r"(?<!\s)\s*+[日号]?+\s*+(?:[（(][^）)]{0,4}[）)])?+\s*+(?:[–—~～-]|至|到|to)\s*+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*+\s*+)?+", plain[end:start], re.I):
             out += [(said, a + timedelta(days=i)) for i in range(1, (b - a).days)]
+    for m in FEAST_SAID.finditer(text):
+        y = int(m[1]) if m[1] else day.year + "去今明".index(m[2]) - 1 if m[2] else None
+        some = [x for k in range(-2, 2) if (x := _feast(m[3], (y or day.year) + k)) and (y is None or k == 0 or x.year == y)]       # 「今年除夕」：12 月、1 月说的是同一天
+        out += [(m[0], x) for x in sorted(some, key=lambda x: abs(x - day))[:1]]
+    for m in WEEKEND.finditer(text):
+        sat = day + timedelta(days=5 - day.weekday() + 7 * WEEKS.get(m[1], 0))
+        out += [(m[0], x) for x in (sat, sat + timedelta(days=1)) if m[1] or x >= day]
     out += _weekdays(text, day).items()
     return out + [(m[0], day + timedelta(days=_AWAY[m[0].lower()])) for m in AWAY.finditer(text) if spoken]
 
@@ -346,9 +404,12 @@ def day_words(d: date) -> tuple[list[str], list[str]]:
     """全文检索里找说到 d 那天的记录用的词：（写着日子的，「周三」「Wednesday」「明天」这种要看是哪天说的）。搜到的再用 named_days 核。"""
     nth = {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10 if d.day not in (11, 12, 13) else 0, "th")
     en = [x for k in dict.fromkeys((str(d.day), f"{d.day:02}")) for mon in dict.fromkeys((f"{d:%b}", f"{d:%B}")) for x in (f"{k}-{mon}", f"{mon}-{k}")]
+    han = [("" if n < 10 else "十" if n < 20 else f"{'一二三'[n // 10 - 1]}十") + ("一二三四五六七八九"[n % 10 - 1] if n % 10 else "") for n in (d.month, d.day)]
+    short = [f"{a}/{b}" for m in dict.fromkeys((str(d.month), f"{d.month:02}")) for a, b in ((d.day, m), (m, d.day))] if d.day > 12 else []
     return ([*dict.fromkeys(f"{mo}月{x}" for mo in (str(d.month), f"{d.month:02}") for x in (str(d.day), f"{d.day:02}")), f"{d.day}号", f"{d.day}日", f"{d.day}{nth}", *en,
-             f"{d:%Y-%m-%d}", f"{d:%d/%m/%Y}", f"{d.day}/{d.month}/{d.year}"],
-            [*(f"{w}{DAYS[d.weekday()]}" for w in ("周", "星期", "礼拜")), *(["周天", "星期天", "礼拜天"] if d.weekday() == 6 else []), ENGLISH_DOW[d.weekday()], *_AWAY])
+             f"{d:%Y-%m-%d}", f"{d.year}/{d.month}/{d.day}", f"{d:%d/%m/%Y}", f"{d.day}/{d.month}/{d.year}", f"{han[0]}月{han[1]}", f"{han[1]}号", *short,
+             *(x for x in _FEASTS.split("|") if d in (_feast(x, d.year - 1), _feast(x, d.year))), *(a + b for a in "号日" for b in "到至")],              # 「23 号到 31 号」：中间那几天没写出来
+            [*(["周末", "星期末", "礼拜末"] if d.weekday() > 4 else []), *(f"{w}{DAYS[d.weekday()]}" for w in ("周", "星期", "礼拜")), *(["周天", "星期天", "礼拜天"] if d.weekday() == 6 else []), ENGLISH_DOW[d.weekday()], *_AWAY])
 
 
 def fix_dates(text: str, now: datetime, source: str) -> str:

@@ -1140,8 +1140,9 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         if refs[0]["kind"] != MESSAGE:                                  # 聊天的原话不动
             line = _that_day(line, day, now.date())
         notes = [when.said_weekdays(line, day)]
-        if k in named and named[k] not in notes[0]:                     # 「14 号」「明天」「the 23rd」是哪一天
-            notes += [f"{x}是 {on:%m-%d}" for x, on in when.named_days(named[k], day, True) if on in days][:1]
+        if k in named and named[k] not in notes[0]:                     # 「14 号」「明天」「the 23rd」是哪一天，「23 号到 31 号」是哪几天
+            on = sorted(x for _, x in when.named_days(named[k], day, True))
+            notes += [f"{named[k]}是 {on[0]:%m-%d}" + (f" 到 {on[-1]:%m-%d}" if on[-1] > on[0] else "")] if set(on) & set(days) else []
         if any(notes):
             line += f"（{'、'.join(x for x in notes if x)}）"
         if len(line) > longest:
