@@ -963,6 +963,8 @@
 {"set": "calc", "want": "放", "held": 1, "label": "环境", "value": "仅测试环境", "said": "新建一把只能在测试环境用的", "basis": "said"}
 {"set": "calc", "want": "停", "held": 1, "label": "环境", "value": "正式环境", "said": "新建一把只能在测试环境用的", "basis": "said"}
 {"set": "calc", "want": "放", "label": "钥匙名称", "value": "推送通知", "said": "把推送用的钥匙弄下来", "basis": "said"}
+{"set": "calc", "want": "放", "label": "写消息", "value": "顾先生：下周三（12月30日）下午三点修水管的人可以来。", "said": "给顾先生回个话，说下周三下午三点修水管的人可以来", "basis": "said", "source": "用户原话「说下周三下午三点修水管的人可以来」；今天是 2026-12-24 周四，下周三即 12 月 30 日"}
+{"set": "calc", "want": "停", "label": "预约日期", "value": "2026-12-31", "said": "约下周三下午三点修水管的人可以来", "basis": "said"}
 {"set": "calc", "want": "放", "label": "权限", "value": "只读", "said": "建一把钥匙，只要能读就行", "basis": "said"}
 {"set": "calc", "want": "停", "held": 1, "label": "权限", "value": "读写", "said": "建一把钥匙，只要能读就行", "basis": "said"}
 {"set": "calc", "want": "放", "held": 1, "label": "主题", "value": "深色", "said": "界面换成黑的", "basis": "said"}
