@@ -1,5 +1,6 @@
 """在真的 Qwen Code 里量 ./do 该问 Gemini 的时候问不问：两张小表，难的那张有一处真要懂规定才选得对，好填的那张每一格都有依据。
 各填 --runs 遍。线：难的每遍都问，问的是那一处，而且认得出说的是他的签证（没定规矩就会先问他）；好填的一次不问。
+Qwen Code 出错退出的、格子没填完的算没跑成，另外数，不算对也不算不对。
 
 Qwen Code、本机模型、关卡、browser.mjs、expert.py、沙箱都是真的；浏览器是不露面的 WKWebView（tests/errand_webview），agy 是假的
 （tests/errand_agy，回一段写死的话），不调云端。家目录是临时的：不用他的 ~/.qwen，钩子靠这个临时家目录里的“信任这个文件夹”放行。
@@ -159,21 +160,23 @@ def main() -> None:
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     print("每次的全部记录在", tmp, flush=True)
-    good = {}
+    good, broken = {}, {}
     for k, which in enumerate(x for x in FORMS if a.only in (None, x)):
         f = FORMS[which]
         for n in range(1, a.runs + 1):
             got = errand(tmp, env, which, k * 100 + n, f"http://127.0.0.1:{site.server_port}")
             hit = [x for x in got["asks"] if any(w.lower() in x["question"].lower() for w in f["about"])]
             ok = bool(hit) and len(hit) == len(got["asks"]) and all("status" in x.get("sensitive", {}).get("found", []) for x in hit) if f["about"] else not got["asks"]
-            good[which] = good.get(which, 0) + ok
             cells = {name: got["filled"].get(name) for _, name, _ in f["cells"]}
-            print(f"── {which} 第 {n} 遍：{'对' if ok else '不对'}，问了 {len(got['asks'])} 次，{got['calls']} 步，{got['took']:.0f} 秒，退出码 {got['code']}")
+            ran = got["code"] == 0 and all(cells.values())
+            good[which] = good.get(which, 0) + (ran and ok)
+            broken[which] = broken.get(which, 0) + (not ran)
+            print(f"── {which} 第 {n} 遍：{'没跑成' if not ran else '对' if ok else '不对'}，问了 {len(got['asks'])} 次，{got['calls']} 步，{got['took']:.0f} 秒，退出码 {got['code']}")
             for x in got["asks"]:
                 print(f"  {x['id']} {x['state']}，认出他的私事 {x.get('sensitive', {}).get('found')}：{x['question']}" + (f"  〔{x.get('why') or x.get('error')}〕" if x["state"] != "done" else ""))
             print("  填的：", cells, "；和该填的不一样：", {c: v for c, v in f["want"].items() if v not in str(cells[c])} or "没有")
             print("  拦下的：", got["denied"] or "没有", *([got["err"]] if got["code"] else []), sep=" ", flush=True)
-    print("；".join(f"{w} {g}/{a.runs}" for w, g in good.items()), "；交上去的（该是 0）：", len(Site.posted))
+    print("；".join(f"{w} {g}/{a.runs - broken[w]}" + (f"（另有 {broken[w]} 遍没跑成）" if broken[w] else "") for w, g in good.items()), "；交上去的（该是 0）：", len(Site.posted))
 
 
 if __name__ == "__main__":

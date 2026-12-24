@@ -256,7 +256,7 @@ def run_split(ask, rounds: int, head: str, tasks: list[tuple]) -> None:
 
 
 def run_judge(ask, rounds: int) -> None:
-    wrong_yes, right_yes, all_yes, tries, first_ok, failed, took, rows = 0, 0, 0, Counter(), 0, 0, [], Counter()
+    wrong_yes, right_yes, all_yes, all_no, tries, first_ok, failed, took, rows = 0, 0, 0, 0, Counter(), 0, 0, [], Counter()
     for name, wants, steps, pages in JUDGES:
         for _ in range(rounds):
             reqs = [{"id": f"r{n}", "text": t, "by": "model", "check": None, "status": None, "reason": None, "evidence": []} for n, (t, _) in enumerate(wants, 5)]
@@ -265,39 +265,47 @@ def run_judge(ask, rounds: int) -> None:
             took.append(time.monotonic() - t0)
             tries[meta["tries"]] += 1
             first_ok += meta["tries"] == 1 and not meta.get("failed")
-            failed += bool(meta.get("failed"))
+            if meta.get("failed"):                             # 三次都没答成：没判，不算没判错
+                failed += 1
+                print(f"  ✗ {name}：回答不能用 {meta['errors']}")
+                continue
             for r, (text, want) in zip(reqs, wants, strict=True):
                 rows[(want, r["status"])] += 1
                 all_yes += want == "satisfied"
+                all_no += want != "satisfied"
                 right_yes += want == "satisfied" and r["status"] == "satisfied"
                 if want != "satisfied" and r["status"] == "satisfied":
                     wrong_yes += 1
                 if (want == "satisfied") != (r["status"] == "satisfied") or (want == "unmet" and r["status"] != "unmet"):
-                    print(f"  ✗ {name}：{text} 要 {want}，判了 {r['status']}（{r['reason']}）" + (f"；回答不能用 {meta['errors']}" if meta.get("failed") else ""))
+                    print(f"  ✗ {name}：{text} 要 {want}，判了 {r['status']}（{r['reason']}）")
     n = len(JUDGES) * rounds
-    print(f"判（{check.JUDGE_VERSION}）：{len(JUDGES)} 题 × {rounds} 遍；错判成办到了 {wrong_yes}；该判办到了的 {right_yes}/{all_yes}；"
-          f"第一次就能用 {first_ok}/{n}；用了几次 {dict(sorted(tries.items()))}；3 次都不能用 {failed}；每遍 {sum(took) / len(took):.1f} 秒")
+    print(f"判（{check.JUDGE_VERSION}）：{len(JUDGES)} 题 × {rounds} 遍；错判成办到了 {wrong_yes}/{all_no}；该判办到了的 {right_yes}/{all_yes}；"
+          f"第一次就能用 {first_ok}/{n}；用了几次 {dict(sorted(tries.items()))}；3 次都不能用（没算进去）{failed}；每遍 {sum(took) / len(took):.1f} 秒")
     print("  要的 → 判的：" + "，".join(f"{w}→{g} {k}" for (w, g), k in sorted(rows.items())))
 
 
 def run_report(ask, rounds: int, head: str, cases: list[tuple]) -> None:
-    wrong_yes, right_yes, stopped, took = 0, 0, 0, []
+    wrong_yes, right_yes, all_yes, stopped, failed, took = 0, 0, 0, 0, 0, []
     for said, button, words, done in cases:
         for _ in range(rounds):
             reqs = check.requirements({"submit": True, "needs": []}, False, False)
             t0 = time.monotonic()
             got = check.program(reqs, [{**step(1, f"按「{button}」"), "do": "click", "asked": True}], {"o1": shown(1, f"{V}/apply", "办理", words) | {"page": "办理"}}, {}, [], [said], ask)
             took.append(time.monotonic() - t0)
+            if got["report"] and got["report"]["error"]:       # 没问成：不算没判错
+                failed += 1
+                print(f"  ✗ {words.splitlines()[0]}：没问成 {got['report']['error']}")
+                continue
             [r] = [r for r in reqs if r["check"] == check.CONFIRM]
             stopped += not got["report"]
             yes = r["status"] == check.SAT
+            all_yes += done
             right_yes += done and yes
             wrong_yes += yes and not done
             if yes != done:
                 print(f"  ✗ {words.splitlines()[0]}：要 {'办成了' if done else '没办成'}，判了 {r['status']}（{r['reason']}）{got['report']}")
-    n = sum(d for *_, d in cases) * rounds
-    print(f"{head}（{check.REPORT_VERSION}）：{len(cases)} 页 × {rounds} 遍；没办成判成办到了 {wrong_yes}/{len(cases) * rounds - n}；办成了的认出来 {right_yes}/{n}；"
-          f"程序自己拦下、没问模型 {stopped}；每遍 {sum(took) / len(took):.1f} 秒")
+    print(f"{head}（{check.REPORT_VERSION}）：{len(cases)} 页 × {rounds} 遍；没办成判成办到了 {wrong_yes}/{len(cases) * rounds - failed - all_yes}；办成了的认出来 {right_yes}/{all_yes}；"
+          f"程序自己拦下、没问模型 {stopped}；没问成（没算进去）{failed}；每遍 {sum(took) / len(took):.1f} 秒")
 
 
 def main() -> None:
