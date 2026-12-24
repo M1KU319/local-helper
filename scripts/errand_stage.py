@@ -127,7 +127,7 @@ class Stage:
             (self.fakes.bin / name).write_text(text.format(d=self.fakes.d, tool=TOOL))
             (self.fakes.bin / name).chmod(0o755)
         self.window()
-        (self.home / ".qwen/settings.json").write_text(json.dumps({"security": {"folderTrust": {"enabled": True}}}))
+        (self.home / ".qwen/settings.json").write_text(json.dumps({"security": {"folderTrust": {"enabled": True}}, "general": {"enableAutoUpdate": False}}))
         (self.home / ".qwen/trustedFolders.json").write_text(json.dumps({str(self.root / "errand"): "TRUST_FOLDER"}))
         servers = json.loads((self.root / "errand/mcp.json").read_text())      # 和 ./do 用的是同一份；只是不经 .env
         mine = servers["mcpServers"]["local-helper"]
