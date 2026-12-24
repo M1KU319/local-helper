@@ -19,7 +19,7 @@ Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类�
   2. 网址（带不带协议都认）：userinfo 删掉；主机整个在公开名单里的留主机、路径换成代号，别的（用户自己能起的子域名也是）整个网址换成代号。邮箱（含 at/dot 写法）。
   3. 放行的先锁住（_release）：「不换」里的词、官方表格的编号（「P85 表」「SA100」，_form_names）、漏洞和标准的编号（_public_ids）。
   4. 本地模型列的整段地址、地点、号码（还有词典、这个对话的对照表里的这几类），规则会把它切开的，先整段换成一个代号（_listed）。
-     列的先拆过（_pieces）：省市、号码前面的说明留在外面；日期、时间、金额不换（_dated）；很短的号码看前后的字（_numbered）。
+     列的先拆过（_pieces）：省市、号码前面的说明留在外面；日期、时间、金额不换（_dated），前面写明是什么号的那几处照换（_named_number）；很短的号码看前后的字（_numbered）。
   5. 标签说了是人名、生日的（_labelled）：「姓（拼音）」填「ZHANG」，First name: Mingyuan，上下两行的表单，生日：1990-03-15。
   6. 按写法认的（_shapes，在 _flat 过的文字上找）：路径里的用户名；很长的高熵串（删掉）；经纬度；证件；银行账户、银行卡和尾号；电话；share code、
      订座码、房间号；数字很多的字母数字混合编号、分段的短编号（「KJT-26-11873」，_segmented）→ <编号N>；IP；QQ、微信号、@用户名、用户@主机；设备名；
@@ -2230,7 +2230,7 @@ _DATED_GAP = re.compile("[ ,~至到–-]*")
 
 
 def _only_dates(v: str) -> bool:
-    """整个是日期、时间、金额、百分数，一个接一个、中间只隔着逗号空格、「至」的。一处可以有几种切法（「12年3月」），每个位置只往后看一次：
+    """整个是日期、时间、金额、百分数，一个接一个、中间只隔着逗号空格、「至」的，数字和数字要隔开。一处可以有几种切法（「12年3月」），每个位置只往后看一次：
     写成一个式子，几十个字就算不完。"""
     seen, todo = {0}, [0]
     while todo:
@@ -2244,6 +2244,8 @@ def _only_dates(v: str) -> bool:
                 end = _DATED_GAP.match(v, m.end()).end()
                 if end == len(v):
                     return True
+                if end == m.end() and v[end - 1].isdigit() and v[end] in "0123456789.":          # 「20.45.67」不是两个金额接着写
+                    continue
                 if end not in seen:
                     seen.add(end)
                     todo.append(end)
@@ -2346,6 +2348,7 @@ _ROOM_NO = re.compile(r"(?:房间号?|房号|室号|门牌号?|(?<![A-Za-z])(?i:
                       r"|(?<![A-Za-z0-9-])(?P<w>[A-Za-z]-?[0-9]{2,4}|[0-9]{1,2}-[0-9]{2,4})(?=[ ]?(?:室|房(?![间子])))")
 # 前面写着是他的单号的（_HIS_LABEL），后面的一整个（「单号 GB 4471-2019」）
 _HIS_VALUE = re.compile(_HIS_LABEL + _IS + r"(?P<v>(?:[A-Za-z]{1,6}(?:[ ]|-|/)?)?(?=[A-Za-z0-9/-]*[0-9]{3})[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*(?:[ ][0-9]{2,8}(?![0-9A-Za-z/年月日-]|[.,][0-9]|[ ]?(?:[元块万个件天分号位]|小时)))*)(?![A-Za-z0-9])")
+_NUM_REST = re.compile(r"(?<=[0-9])(?:\.[0-9]+|(?<![0-9]{4}),[0-9]{3}(?![0-9]))+")          # 一个数的后半截：小数点、千分号后面的
 # 单位名的缩写也可能是这几个字母（BS、EN、SP）：前后写着是编号的照换；不然要长得像标准号（「BS-EN-12464-1」「GB-2312-80」）
 _STANDARD = re.compile(r"(?:(?:BS|EN|DIN|GB|SP|UL|JIS)(?:" + _DASH + r"|/|(?=[0-9])))+[0-9]{3,5}(?:" + _DASH + r"[0-9]{1,2})?(?:[-:]" + r"(?:19|20)[0-9]{2})?")
 _NOT_CODE_BEFORE = re.compile(r"(?:型号|机型|版本号?|固件|标准号?|规范|漏洞(?:编号)?|错误(?:编号|码)|(?<![A-Za-z])(?i:model|version|standard|release|build|branch|error|chapter|figure|table)"
@@ -2654,6 +2657,13 @@ def _pieces(cat: str, v: str) -> list[tuple[str, int, int]]:
     return out
 
 
+def _beside_codes(cat: str, v: str) -> list[str]:
+    """再看一遍列的名字里夹着代号的（「<公司1>塔城分部」「Maisie <人物1>」）：露着的那几截，当同一类的名字再列一次。太短的、
+    本身是一个平常的词的（「<公司1>的会议室」）不列；是说明、公开的名字的，_listing 会去掉。"""
+    bits = (re.sub(r"^(?:[^\w]|[的和与跟及])+|[^\w]+$", "", b) for b in CODE_RE.sub("\n", v).split("\n"))
+    return [b for b in bits if len(key(b)) >= (2 if _han(b[:1]) else 3) and re.search(r"[^\W\d_]", b) and _words().get(b, 99) >= 9.5 and not (b.isascii() and _en_common(b.lower()) and b.islower())]
+
+
 def _short(v: str) -> bool:
     """很短的号码（「12」「A07」），或者写得像日期的（20240917）：只看它自己分不出是不是号码，要看前后的字（_numbered）。"""
     k = key(v)
@@ -2672,6 +2682,30 @@ def _numbered(text: str, a: int, b: int) -> bool:
     return 3 <= len(k) <= 4 and k[:2] not in ("19", "20") and not (_QUANTITY.search(before) or re.match(r"[-/.:,][0-9]", after))
 
 
+# 像日期、金额、年份的一串（只有数字和 . , : / -），前面紧挨着写明是什么号的：是号码。_NO_SURE：写着「号」「编号」「sort code」「ref」；
+# _NO_NOUN：只写着是哪一种东西（「合同 2013-2041」），后面是一个完整的日期、时刻的（「会员 2026-12-31 到期」「快递 14:30 到」）不算
+_LOOSE_NUM = re.compile(r"[0-9]+(?:[.,:/-][0-9]+)*")
+_NO_END = r"[ \t:.#是为]*[\"'「“(]?$"
+_NO_SURE = re.compile(r"(?:(?<![0-9一二三四五六七八九十几每哪第讯月挂信])(?<![0-9] )号码?|编号|(?:订座|取[件票货]|预约|确认|会员|参考|识别|核销)码|分机|内线|尾号"
+                      r"|(?<![A-Za-z])(?i:sort[ -]?code|s/c|ref(?:erence)?|(?:number|numbers)|no\.|a/c|acct|extn?|extension))" + _NO_END)
+_NO_NOUN = re.compile(r"(?:合同|协议|订单|快递|运单|包裹|快件|会员|案件|案子|储物柜|寄存柜|柜子?|座位|桌|房间|卡|[保工罚税]单|发票|护照|身份证|驾照|证件|车位|工位|床位|病历|档案|流水|批次|凭证|客户|考生|准考证|票"
+                      r"|(?<![A-Za-z])(?i:order|booking|invoice|ticket|parcel|policy|member(?:ship)?|student|customer|account|claim|case|contract|passport|licen[cs]e|locker|room|table|seat|gate|bay|desk|card|id|no))" + _NO_END)
+_ONE_TIME = (r"(?:(?:19|20)[0-9]{2}[-/.](?:1[0-2]|0?[1-9])[-/.](?:3[01]|[12][0-9]|0?[1-9])|(?:3[01]|[12][0-9]|0?[1-9])[-/.](?:1[0-2]|0?[1-9])[-/.](?:19|20)[0-9]{2}"
+             r"|(?:1[0-2]|0?[1-9])[./](?:3[01]|[12][0-9]|0?[1-9])|(?:2[0-3]|[01]?[0-9]):[0-5][0-9](?::[0-5][0-9])?)")
+_AMOUNT_SAID = re.compile(r"(?:金额|[单总]?价格?|[合小总]计|[应实]付|付了?|花了?|[押定订]金|余额|[房租]租|租金|工资|到期日?|日期|时间|(?<![A-Za-z])(?i:amount|total|price|paid|due|date|time))" + _NO_END)
+_WHOLE_DATE = re.compile(f"{_ONE_TIME}(?:-{_ONE_TIME})?")
+
+
+def _named_number(text: str, a: int, b: int, coded: bool) -> bool:
+    """列成号码的 text[a:b] 像日期、金额、年份，这一处是不是写明了是什么号（「sort code 20.45.67」「分机号 2041」「储物柜 2041 号」）。
+    coded：代号表里已经有它，它就是一个号：没写着是金额、数量，也不是一个完整的日期、时刻的，都算（「2041 的钥匙在我这」）。
+    后面写着单位的（「会员 2,041 人」「订单 188.50 元」）是数量、金额；「版本号」「型号」后面的不是他的号。"""
+    before, after = text[max(0, a - 24):a], text[b:b + 10]
+    if _NOT_CODE_BEFORE.search(before) or _COUNTED.match(after) and not re.match("[ ]?号", after):
+        return False
+    if coded and not _QUANTITY.search(before) and not _AMOUNT_SAID.search(before) and not _WHOLE_DATE.fullmatch(text[a:b]):
+        return True
+    return bool(_NO_SURE.search(before) or _NO_NOUN.search(before) and not _WHOLE_DATE.fullmatch(text[a:b]))
 
 
 def luhn_ok(s: str) -> bool:
@@ -2812,6 +2846,8 @@ class _Form:
     shared: bool = False      # 几个人、几家单位都有的写法（两个人都叫「小张」）：不知道说的是谁，自己一个代号，换回原来的写法（exact 里有的照它）
     digits: bool = False      # 号码：只看数字，两边不能再是数字
     short: bool = False       # 很短的号码：看前后的字，真当号码用的那几处才算（_numbered）
+    loose: bool = False       # 像日期、金额、年份的号码：写明了是什么号的那几处才算（_named_number）
+    coded: bool = False       # loose 的：代号表里已经有它
     first: bool = False       # 词典里写的：和别的名字抢同一个地方时先给它
     part: bool = False        # 认得的人的名（明远、mingyuan、sarah）：是不是他、占到哪里看前后的字（_own_word、_whole_en）
     family: frozenset[str] = frozenset()      # part 的：认得的人的英文、拼音的姓
@@ -3028,7 +3064,7 @@ def _finds(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
             camel_b = b < len(text) and _ascii_alnum(form.s[-1]) and _clash(form.s[-1], text[b])
             if camel_a and not _camel(text, a) or camel_b and not (_camel(text, b) or _plural(text, a, b, form)):
                 continue
-            if form.short and not _numbered(text, a, b):
+            if not _named_number(text, a, b, form.coded) if form.loose else form.short and not _numbered(text, a, b):
                 continue
             if not form.gaps and not _han(form.name[:1]) and _ascii_alnum(form.s[0]) and _split_words(text[a:b]):
                 continue
@@ -4085,12 +4121,12 @@ class Pseudonymizer:
                 if c["category"] not in STRUCTURAL and not self._let(c["category"], c["value"])]
 
     def _listing(self, items: Iterable[tuple[str, str]]) -> list[tuple]:
-        """本地模型列的（换的时候、再看一遍的时候）→ 要找的目标。整个是公开的名字、日期金额的不要；夹着代号的由 _around_codes 换。
+        """本地模型列的（换的时候、再看一遍的时候）→ 要找的目标。整个是公开的名字、日期金额的不要（写明了是什么号的除外，_loose）；地址、号码里夹着代号的由 _around_codes 换。
         一个写法里写着几个名字的人（「王芳（Fiona）」）：每个名字都认，用头一个名字的代号；只有一个名字、别的是身份部门的
         （「王秀兰（妈妈）」「王芳 | 设计部」）：只换名字。"""
         out = []
         for cat, v in self._bare(self._split((c, tidy(c, normalize(v).strip())) for c, v in items)):
-            if len(key(v)) < (1 if cat in NUMBERS else 2) or CODE_RE.search(v) or self._public(v, cat) or self._not_number(cat, v):
+            if len(key(v)) < (1 if cat in NUMBERS else 2) or CODE_RE.search(v) or not self._loose(cat, v) and (self._public(v, cat) or self._not_number(cat, v)):
                 continue
             ns = name_parts(v) if cat in PERSONS else []
             if len(ns) > 1:
@@ -4106,13 +4142,15 @@ class Pseudonymizer:
                           for s in _aliases(cat, v) if key(s) in self._named or not self._public(s, cat)]
 
     def _split(self, items: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
-        """列的地址、地点、号码只留要换代号的那几截（_pieces）；别的类别、词典里写了的、「不换」里的、人人都知道的不拆。"""
+        """列的地址、地点、号码只留要换代号的那几截（_pieces）；别的类别、词典里写了的、「不换」里的、人人都知道的不拆。号码是不是平常的词，去掉前面的说明再看。"""
         out = []
         for cat, v in items:
-            if cat not in WHOLE or key(v) in self._named or self._public(v, cat):
+            n = normalize(v).strip()
+            labelled = cat in NUMBERS and (end := _label_end(n)) and not _NOT_CODE_BEFORE.search(n[:end])          # 「订单 A1203」看的是 A1203；「型号 A60」整个看
+            if cat not in WHOLE or key(v) in self._named or not labelled and self._public(v, cat):
                 out.append((cat, v))
                 continue
-            v = normalize(v).strip()
+            v = n
             out += [(c, v[a:b]) for c, a, b in _pieces(cat, v)]
         return out
 
@@ -4133,6 +4171,11 @@ class Pseudonymizer:
         return (cat in WHOLE and _only_dates(v) and not re.fullmatch(r"[0-9]{8}|[-+]?[0-9]{1,3}\.[0-9]{3,}", v)      # 20240917 也可能是学号：看前后的字；30.2741 是经纬度
                 and not {key(v)} & (self._named | self._remembered))
 
+    def _loose(self, cat: str, v: str) -> bool:
+        """列成号码的只有数字和 . , : / -，又像日期、金额、年份：只在写明了是什么号的地方换（_named_number）。"""
+        v = normalize(v).strip()
+        return cat in NUMBERS and bool(_LOOSE_NUM.fullmatch(v)) and not {key(v)} & (self._named | self._remembered) and not self._let(cat, v) and (open_name(v, cat) or self._dated(cat, v))
+
     def _not_number(self, cat: str, v: str) -> bool:
         """列成号码却没有数字的（「学号」「NHS号」是名称，「LEGO City Fire Station」是商品），金额、日期，依据的编号（「关于我的 f10」），
         整个是漏洞、标准的编号的（_PUBLIC_ID、_PUBLIC_WHOLE）：不换。
@@ -4149,12 +4192,15 @@ class Pseudonymizer:
         「你」那一节里小写的是账号，直接换。本机模型列成「其他」的（「May」）：大写开头的才换，小写的也问。"""
         claims: dict[str, list[tuple[_Form, bool, bool, str, bool]]] = {}      # 折叠后的写法 → 谁有它：（写法，分隔符要不要并进去，是不是它自己写着的，从哪个写法来的，是不是词典里的）
         for cat, name, also, v, person in targets:
-            short = cat in NUMBERS and _short(v) and key(v) not in self._named and key(v) not in self._remembered
+            loose = self._loose(cat, v)
+            short = not loose and cat in NUMBERS and _short(v) and key(v) not in self._named and key(v) not in self._remembered
             s = key(nv := normalize(v))
             if cat in PERSONS and not _number_like(v) and s not in self._named and (bare := _untitled(nv)) and key(bare) in self._named:
                 continue                           # 去掉称呼词典里有：由词典那个来认，称呼留在外面
             own = s in self._named or s in map(key, (name, *also))
-            for form, merge in _target_forms(cat, name, also, v, person, short, s in self._named, s in self._remembered):
+            for form, merge in _target_forms(cat, name, also, v, person, short or loose, s in self._named, s in self._remembered):
+                if loose:
+                    form = replace(form, short=False, loose=True, coded=any(c["category"] in NUMBERS and key(c["value"]) == s for c in self.book.codes))
                 if (cat in PERSONS or cat == ME and not v.islower()) and _two_ways(form.s):
                     self._unsure.setdefault(form.s, (cat, name, also))
                     form = replace(form, asked=True)
@@ -4666,6 +4712,8 @@ class Pseudonymizer:
     def _his_numbers(self, text: str) -> Iterator[tuple[int, int, str]]:
         """前面写着是他的单号、证件号的一整个（漏洞号除外）；写着是号码、订单、账号的一串数字；写着是账号、用户名的。"""
         found = [(m.span("v"), "单号") for m in _HIS_VALUE.finditer(text) if not _VULNERABILITY.fullmatch(m["v"]) and not _only_dates(m["v"])]
+        found = [((a, m.end()), cat) if (m := _NUM_REST.match(text, b)) else ((a, b), cat) for (a, b), cat in found]          # 「取票号 482,913」「学号 2013.4417」：整个是一个号
+        found = [((a, b), cat) for (a, b), cat in found if not ("." in text[a:b] and _only_dates(text[a:b]) and _COUNTED.match(text, b))]          # 「单号 2680.50 元」
         found += [(m.span("v"), "号码") for m in _LABELLED_NUM.finditer(_flat(text))] + [(m.span("v"), "账号") for m in _HIS_LOGIN.finditer(text)]
         last = 0
         for (a, b), cat in sorted(found):
@@ -5382,7 +5430,7 @@ class Pseudonymizer:
         items = [(cat, tidy(cat, normalize(v).strip())) for cat, v in items]
         self._wiped += [v for cat, v in items if cat == PASSWORD and re.search(r"\S", _PW_LABEL.sub("", _PW_WEAK.sub("", simplified(v))))]          # 光是「密码」「密码框」的不是值
         ps = _sub([(normalize(text), False)], self._wipe)
-        items = [x for x in items if x[0] != PASSWORD]
+        items = [(cat, b) for cat, v in items if cat != PASSWORD for b in (_beside_codes(cat, v) if cat not in WHOLE and CODE_RE.search(v) else [v])]
         listed = self._listing(items)
         known = {(cat, name): (cat, name, also) for cat, name, also, *_ in [*self._targets, *self._coded(), *listed]}
         self._targets = [*self._targets, *self._with_aliases([(*long, t[3], False) if (long := self._short_for(t[0], t[3], known.values())) else t for t in listed])]

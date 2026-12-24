@@ -1569,12 +1569,12 @@ def test_heard_names_in_an_hour_summary(env, tmp_path):
     assert [c["value"] for c in t["codes"]] == ["杭一舟"]
 
 
-def test_second_look_keeps_addresses_with_codes_inside():
-    """再看一遍列的地址、地点、号码里夹着代号的留下（整段换，pseudonym.scan）；光是代号的、别的类别夹着代号的、不在文字里的丢掉。"""
+def test_second_look_keeps_what_has_codes_inside():
+    """再看一遍列的里面夹着代号的留下（pseudonym.scan：地址、地点、号码整段换，名字换露着的那几截）；光是代号的、不在文字里的丢掉。"""
     text = "寄到 Oakfield House, <地址1>，找 Mrs <人物1>，单号 <单号1>"
     names = [("地址", "Oakfield House, <地址1>"), ("单号", "<单号1>"), ("人物", "Mrs <人物1>"), ("地址", "Flat 9, <地址1>"), ("人物", "Mrs")]
     keep, drop = check_scan({"names": [{"text": t, "type": k} for k, t in names]}, text)
-    assert [x["text"] for x in keep] == ["Oakfield House, <地址1>", "Mrs"] and len(drop) == 3
+    assert [x["text"] for x in keep] == ["Oakfield House, <地址1>", "Mrs <人物1>", "Mrs"] and len(drop) == 2
 
 
 def test_second_look_tidies_what_it_lists():

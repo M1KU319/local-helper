@@ -1099,7 +1099,7 @@ def check_prepare(ans: dict, facts: set[str] | None = None) -> dict:
 
 
 def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
-    """再看一遍的回答 {names: [{text, type}]}：列的得真在这段文字里（代号里的字不算；地址、地点、号码里可以夹着代号，光是代号的不算）。
+    """再看一遍的回答 {names: [{text, type}]}：列的得真在这段文字里（代号里的字不算；可以夹着代号，光是代号的不算）。
     两头的符号、群名后面的人数去掉再看（「青栎发货群（6）」对文里的「青栎发货群」）；一个人写着几个名字的（「王芳（Fiona）」），文里有哪个
     名字算哪个。返回（在的，不在的）。"""
     bare = key(CODE_RE.sub("\0", text))
@@ -1109,7 +1109,7 @@ def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
     def there(x: dict) -> bool:
         if not CODE_RE.search(x["text"]):
             return key(x["text"]) in bare
-        return x["type"] in WHOLE and bool(key(CODE_RE.sub("", x["text"]))) and normalize(x["text"]) in flat
+        return bool(key(CODE_RE.sub("", x["text"]))) and normalize(x["text"]) in flat
     found = [[x] if there(x) else [y for n in (name_parts(x["text"]) if x["type"] in PERSONS else [])
                                    if there(y := {"text": n, "type": x["type"]})] for x in items]
     return [y for ys in found for y in ys], [x for x, ys in zip(items, found) if not ys]

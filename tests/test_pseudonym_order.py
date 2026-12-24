@@ -1453,3 +1453,81 @@ def test_a_listed_english_name_beside_a_chinese_name():
         for one in re.findall("[A-Za-z]+|[一-鿿]+", listed):
             out, _ = sent(f"昨天 {one} 来过", listed=[("人物", listed)])
             assert out == "昨天 <人物1> 来过"
+
+
+# ── 本机模型列了的号码、名字 ──
+
+@pytest.mark.parametrize("text, number", [
+    ("房东发来 sort code 30.54.71", "30.54.71"), ("合同号 2013-2041", "2013-2041"), ("分机号 2041", "2041"), ("分机 2041", "2041"), ("ext 2041 找我", "2041"), ("储物柜 2041 号", "2041"),
+    ("门禁卡 1987", "1987"), ("订座码 2041", "2041"), ("参考号 61,302,118", "61,302,118"), ("Ref 16:21:09", "16:21:09"), ("order no. 2,041", "2,041"), ("编号 2023-10-06", "2023-10-06"),
+    ("合同 2013-2041 找到了", "2013-2041"), ("订单 A7315 退款了", "订单 A7315"), ("快递 D4482", "快递 D4482"), ("会员 M2207", "会员 M2207"), ("座位 2041 靠窗", "座位 2041"),
+    ("案件编号 2207.6613", "2207.6613"), ("客户编号 197.40", "197.40"), ("member number: 2,041", "2,041"), ("共 2,041 元，储物柜 2,041", "2,041")])
+def test_a_listed_number_said_to_be_one_goes(text, number):
+    """列了的号码，前面写明是什么号的：像日期、金额、年份也换。"""
+    for kw in ("listed", "second"):
+        out, p = sent(text, **{kw: [("号码", number)]})
+        bare = re.sub(r"^[^0-9A-Z]+", "", number)
+        assert re.search(r"<(?:号码|单号|银行账户)1>", out) and bare not in out.removeprefix("共 2,041 元") and back(p, out) == normalize(text), out
+
+
+@pytest.mark.parametrize("text, number", [
+    ("到期日 2026-11-08", "2026-11-08"), ("金额 197.40", "197.40"), ("共 2,041 元", "2,041"), ("£197.40 已付", "£197.40"), ("16:20 开会", "16:20"), ("订单 197.40 元", "197.40"),
+    ("快递 16:20 到", "16:20"), ("快递 16:20-18:00 送到", "16:20-18:00"), ("会员 2026-11-08 到期", "2026-11-08"), ("会员 2,041 人", "2,041"), ("版本号 3.17", "3.17"), ("version no. 3.17", "3.17"),
+    ("挂号 16:20", "16:20"), ("3 号 16:20", "16:20"), ("2041 年再说", "2041"), ("3月8日16:20 见", "3月8日16:20"), ("单号 2207.50 元", "2207.50")])
+def test_a_listed_date_or_amount_said_to_be_one_stays(text, number):
+    for kw in ("listed", "second"):
+        out, _ = sent(text, **{kw: [("号码", number)]})
+        assert out == normalize(text)
+
+
+@pytest.mark.parametrize("text", ["取票号 351,806", "学号 2014.7731", "案件编号 2207.6613", "单号 351,806 查一下"])
+def test_a_number_is_never_cut_in_half(text):
+    """没人列：小数点、千分号后面的一截和前面的是一个号。"""
+    out, p = sent(text)
+    assert re.search(r"<(?:号码|单号)1>", out) and not re.search("[0-9]", CODE_RE.sub("", out)) and back(p, out) == text
+
+
+@pytest.mark.parametrize("first, then", [("参考号 61,302,118", "61,302,118 查到了吗"), ("储物柜 2041", "2041 的钥匙在我这"), ("客户编号 197.40", "报 197.40 就行")])
+def test_a_number_once_known_goes_everywhere(first, then):
+    """有代号了的号码，别处没写是什么号也换：同一段里、下一段里；写着是金额、年份的留着。"""
+    number = re.search("[0-9][0-9.,]*", first)[0]
+    out, p = sent(f"{first}，{then}", listed=[("号码", number)])
+    assert number not in out and back(p, out) == normalize(f"{first}，{then}")
+    later = Pseudonymizer(p.book, Dictionary(), 2)
+    assert number not in later.final_check(later.apply(then))
+    for text in (f"共 {number} 元", f"金额 {number}", f"付了 {number}"):
+        assert later.final_check(later.apply(text)) == text
+
+
+def test_two_amounts_need_something_between_them():
+    assert _only_dates("30.54 71.20") and not _only_dates("30.54.71") and _only_dates("3月8日16:20")
+
+
+def test_a_number_he_wrote_under_keep_stays():
+    out, _ = sent("分机 2041", listed=[("号码", "2041")], keep=["2041"])
+    assert out == "分机 2041"
+
+
+@pytest.mark.parametrize("text, item, left", [
+    ("桐野科技滨江分部说好", ("公司", "{}滨江分部"), "滨江分部"), ("Cordelia 何月琴一起来", ("人物", "Cordelia {}"), "Cordelia"), ("何月琴-rhx 上线了", ("账号", "{}-rhx"), "rhx"),
+    ("何月琴和佟芷兮去了", ("人物", "{}和佟芷兮"), "佟芷兮")])
+def test_a_name_listed_with_a_code_in_it(text, item, left):
+    """再看一遍列的名字里夹着代号：露着的那一截也换。"""
+    entries = [("人物", ["何月琴"]), ("公司", ["桐野科技"])]
+    known, _ = sent(text, entries=entries)
+    code = CODE_RE.search(known)[0]
+    out, p = sent(text, entries=entries, second=[(item[0], item[1].format(code))])
+    assert left in known and left not in out and code in out and back(p, out) == text, out
+
+
+@pytest.mark.parametrize("text, listed", [("何月琴老师来了", "{}老师"), ("何月琴的妈妈来了", "{}的妈妈"), ("何月琴的会议室", "{}的会议室"), ("何月琴，Hi", "{},Hi")])
+def test_plain_words_beside_a_code_stay(text, listed):
+    out, _ = sent(text, entries=[("人物", ["何月琴"])], second=[("人物", listed.format("<人物1>"))])
+    assert out == normalize(text).replace("何月琴", "<人物1>")
+
+
+def test_names_with_a_code_in_them_are_taken_from_the_answer():
+    """再看一遍的回答：列的名字里夹着代号的也收，光是代号的不收。"""
+    ans = {"names": [{"text": "<公司1>滨江分部", "type": "公司"}, {"text": "<公司1>", "type": "公司"}, {"text": "<公司1>江北分部", "type": "公司"}]}
+    found, dropped = gateway.check_scan(ans, "<公司1>滨江分部说好")
+    assert [x["text"] for x in found] == ["<公司1>滨江分部"] and len(dropped) == 2
