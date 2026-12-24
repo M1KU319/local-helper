@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import pytest
 from conftest import DSN
 from test_secretary import lh  # noqa: F401 —— 夹具
 
 from local_helper import auth
 from local_helper.cli import main
+from local_helper.secretary import cli
 
 
 @pytest.fixture(autouse=True)
@@ -38,3 +42,27 @@ def test_revoking_says_which_one_and_twice_keeps_the_first_time(lh, env, capsys,
     at = env.scalar("SELECT revoked_at FROM devices WHERE device_id = %s", c.device_id)
     assert at and main([*command, c.device_id]) == 0
     assert env.scalar("SELECT revoked_at FROM devices WHERE device_id = %s", c.device_id) == at
+
+
+@pytest.mark.parametrize("at,utc", [
+    ("2026-12-28T09:00+08:00", "2026-12-28T01:00Z"), ("2026-12-28T09:00Z", "2026-12-28T09:00Z"),      # 写了偏移的照偏移算
+    ("2026-07-28T09:00", "2026-07-28T08:00Z"), ("2026-12-28T09:00", "2026-12-28T09:00Z")])            # 没写的是 --tz 的当地时刻
+def test_a_time_with_an_offset_is_that_moment(lh, env, capsys, at, utc):      # noqa: F811
+    assert main(["secretary", "remind", "--at", at, "--tz", "Europe/London", "--repeat", "daily", "--until", "2027-01-03T08:30+08:00", "编的：吃药"]) == 0
+    p = env.scalar("SELECT payload FROM records WHERE kind = 'chat.reminder' ORDER BY seq DESC LIMIT 1")
+    assert p["due_ms"] == datetime.fromisoformat(utc).timestamp() * 1000 and p["tz"] == "Europe/London"
+    assert "UNTIL=20270103T003000" in p["repeat"]["rule"]                     # 8:30+08:00 是伦敦的 0:30
+    assert f"{datetime.fromisoformat(utc).astimezone(ZoneInfo('Europe/London')):%Y-%m-%d %H:%M}:00（Europe/London）" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("start", ["2026-10-25T00:30+01:00", "2027-03-28T00:30+00:00"])                 # 伦敦这一夜往回拨、往前拨
+def test_two_hours_from_now_is_two_hours_when_the_clocks_change(lh, env, monkeypatch, start):      # noqa: F811
+    now = datetime.fromisoformat(start)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+    monkeypatch.setattr(cli, "datetime", Clock)
+    p = cli.remind(env.pool, lh.settings, "编的：关炉子", within="2h", tz="Europe/London")
+    assert p["due_ms"] / 1000 - now.timestamp() == 2 * 3600

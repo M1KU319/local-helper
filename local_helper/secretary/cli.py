@@ -20,7 +20,7 @@ import re
 import sys
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import segno
@@ -117,19 +117,26 @@ def parse_in(text: str) -> timedelta:
     return timedelta(**{unit: int(m[1])})
 
 
+def parse_at(text: str, z: ZoneInfo) -> datetime:
+    """2026-12-10T09:00：z 的当地时刻。自己写了偏移的（…T09:00+08:00、…Z）是那一刻，换成 z 的钟。"""
+    at = datetime.fromisoformat(text)
+    return at.astimezone(z) if at.tzinfo else at.replace(tzinfo=z)
+
+
 def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str | None = None, tz: str | None = None,
            conversation: str | None = None, repeat: str | None = None, until: str | None = None) -> dict:
-    """建一条提醒（记在入口 dev_secretary 名下）。at、until 是 tz 这个时区的本地时刻（2026-12-10T09:00）。
+    """建一条提醒（记在入口 dev_secretary 名下）。at、until 见 parse_at。
+    within 是真的过了这么久：在 UTC 上加，夏令时换钟那一夜也不多不少。
     repeat：重复的规则（when.cli_repeat），第一次就是 at 或 within。"""
     tz = tz or local_zone()
     z = ZoneInfo(tz)
-    due = (datetime.now(z) + parse_in(within) if within else datetime.fromisoformat(at).replace(tzinfo=z)).replace(
-        microsecond=0)
+    due = (datetime.now(timezone.utc) + parse_in(within)).astimezone(z) if within else parse_at(at, z)
+    due = due.replace(microsecond=0)
     conv, t = conversation or INBOX, ledger.now_ms()
     rid = str(uuid.uuid4())
     payload = {"reminder_id": rid, "conversation_id": conv, "text": text, "due_ms": int(due.timestamp() * 1000),
                "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked",
-               "repeat": repeat and cli_repeat(repeat, due, until and datetime.fromisoformat(until).replace(tzinfo=z))}
+               "repeat": repeat and cli_repeat(repeat, due, until and parse_at(until, z))}
     with pool.connection() as conn:
         recs = []
         if ledger.head(conn, CONVERSATION, conv) is None:
@@ -198,10 +205,10 @@ def main(argv: list[str]) -> int:
     sub.add_parser("push-test", help="给所有 iPhone 发一条测试推送")
     p = sub.add_parser("remind", help="建一条提醒")
     when = p.add_mutually_exclusive_group(required=True)
-    when.add_argument("--at", help="本地时刻，如 2026-12-10T09:00")
+    when.add_argument("--at", help="--tz 的当地时刻，如 2026-12-10T09:00；写了偏移（…+08:00、…Z）就照偏移")
     when.add_argument("--in", dest="within", help="过多久：90s、10m、2h、1d")
     p.add_argument("--repeat", help="重复：daily、weekdays、weekly、monthly，或 30s、10m、2h、2d、1w")
-    p.add_argument("--until", help="重复到这个本地时刻为止，如 2026-12-20T23:59")
+    p.add_argument("--until", help="重复到什么时候为止，写法同 --at")
     p.add_argument("--tz", help="时区，默认这台 Mac 的")
     p.add_argument("-c", "--conversation", help="发在哪个对话；不给就发在“秘书”对话")
     p.add_argument("text", nargs="+")
