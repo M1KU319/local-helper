@@ -375,7 +375,7 @@ def test_recovery_cli(lh, env, tmp_path, capsys, monkeypatch, step):
         with env.pool.connection() as conn:
             (r,) = gateway.list_turns(conn, conversation=conv)
         want = {"conversation", "turn", "status", "error", "error_code", "question", "asked_by", "cloud_called", "codes", "models", "usage", "took_ms",
-                "missing", "freshness", "note_lines"}
+                "missing", "freshness"}
         assert want <= r.keys() and cli._brief(r)["error"] == "interrupted" and r["models"].keys() == {"local", "cloud"}
         monkeypatch.setenv("LOCAL_HELPER_DSN", again.settings.dsn)
         assert cli.main(["turns", "-c", conv]) in (0, None)

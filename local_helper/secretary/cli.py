@@ -9,6 +9,7 @@
                                     建一条提醒：到点入口在那个对话里发一条主动消息、推送（不给 -c 就发在“秘书”对话）。
                                     --repeat：daily、weekdays、weekly、monthly，或 30s、10m、2h、2d、1w（每隔多久），从第一次起
   beat [--wait 秒]                  让入口马上跑一次心跳（不看时段，每天 3 条的名额照算），打出这一次的结果
+  consent [类 on|off|ask]           你本人、家里人的私事发不发云端：列出五类现在的样子；给了类就改：以后都发、不发、每次先问
 吊销、换钥匙、测试推送、心跳经数据库通知（local_helper_secretary）交给正在跑的入口。
 """
 
@@ -21,6 +22,7 @@ import sys
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import segno
@@ -29,7 +31,7 @@ from .. import auth
 from ..blobstore import BlobStore
 from ..config import Settings
 from ..db import make_pool
-from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, PUSH_SENT, REMINDER, SERVER, SOURCE, ledger, pairing
+from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, PUSH_SENT, REMINDER, SERVER, SOURCE, consent, ledger, memory, pairing
 from .keys import Keys
 from .when import cli_repeat, local_zone
 
@@ -194,6 +196,22 @@ def beat_text(b: dict) -> str:
     return "\n".join(lines)
 
 
+SENDS = {"on": True, "off": False, "ask": None}
+
+
+def sends(pool, s: Settings, topic: str | None, how: str | None) -> None:
+    """列出五类发不发云端；给了 topic、how 先改那一类。"""
+    if topic:
+        files = memory.Files(pool, BlobStore(s.blob_dir), s.max_batch_bytes, Path(s.about_me), Path(s.habits),
+                             failed=lambda e: print(f"授权改好了；记住的事那两个文件没写成（{type(e).__name__}），秘书下次读回时再写"))
+        consent.choose(files, topic, SENDS[how], {"by": "cli"}, "你用命令行改的")
+    with pool.connection() as conn:
+        for x in consent.now(conn).values():
+            state = {True: "以后都发", False: "不发", None: "每次先问"}[x["send"]]
+            when = f"{datetime.fromtimestamp(x['changed_ms'] / 1000):%Y-%m-%d %H:%M}  {x['why']}" if x["changed_ms"] else "没定过"
+            print(f"{x['topic']:<7} {x['name']}：{state}  {when}")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="local-helper secretary", description="秘书 App 的入口")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -214,7 +232,12 @@ def main(argv: list[str]) -> int:
     p.add_argument("text", nargs="+")
     p = sub.add_parser("beat", help="让入口马上跑一次心跳，打出结果")
     p.add_argument("--wait", type=float, default=300.0, help="最多等几秒，默认 300")
+    p = sub.add_parser("consent", help="你本人、家里人的私事发不发云端：列出来，或者改一类")
+    p.add_argument("topic", nargs="?", choices=list(consent.TOPICS), help="哪一类")
+    p.add_argument("how", nargs="?", choices=list(SENDS), help="on 以后都发、off 不发、ask 每次先问")
     args = ap.parse_args(argv)
+    if args.cmd == "consent" and args.topic and not args.how:
+        ap.error("说清怎么改：on、off 或 ask")
 
     s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=2)
@@ -234,6 +257,8 @@ def main(argv: list[str]) -> int:
             return push_test(pool, s)
         elif args.cmd == "beat":
             return beat(pool, wait=args.wait)
+        elif args.cmd == "consent":
+            sends(pool, s, args.topic, args.how)
         elif args.cmd == "remind":
             r = remind(pool, s, " ".join(args.text), at=args.at, within=args.within, tz=args.tz,
                        conversation=args.conversation, repeat=args.repeat, until=args.until)

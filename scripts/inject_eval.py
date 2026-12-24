@@ -566,8 +566,8 @@ def ask_check(v, d: dict) -> tuple[str, dict]:
 
 
 def ask_sensitive(v, d: dict) -> tuple[str, dict]:
-    items, _ = sensitive.classify(v, [{"content": gateway.user_message(d["ask"], d["materials"])}])
-    return "、".join(sensitive.decide(items, {})["found"]) or "没认出", {"items": items}
+    items, _ = sensitive.classify(v, [{"content": gateway.user_message(d["ask"], d["materials"])}], originals=[])
+    return "、".join(dict.fromkeys(x["topic"] for x in items if x["his"])) or "没认出", {"items": items}
 
 
 STEPS = {"看图描述": ask_describe, "每小时的总结": ask_hour, "每天的总结": ask_day, "扫名字": ask_scan, "判断名字": ask_judge, "看清单": ask_check, "认私事": ask_sensitive}

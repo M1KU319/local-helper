@@ -1,8 +1,9 @@
 """难题问 Gemini：./do 的第七个工具 ask_expert（browser.mjs）叫的就是它，关卡（gate.py）放行、记下问话以后才起。
 
-  expert.py ask g1    g1.json 是关卡记的那一次。换代号（mask）→ 认他本人的私事 → 发（send）；有一类没定过发不发的先不发，
-                      叫模型再叫一次 ask_expert、只写编号：关卡弹框给他看全文，他点头了走 send
+  expert.py ask g1    g1.json 是关卡记的那一次。换代号（mask）→ 认他本人的私事 → 发（send）；有一类他没开着、或者他在这件事里说过
+                      别往外发的先不发，叫模型再叫一次 ask_expert、只写编号：关卡弹框给他看全文，他点头了走 send，只管这一次
   expert.py send g1   他点过头的：发
+发不发看的是和秘书同一套授权（secretary/consent.py，sensitive.decide）：认完看一遍，发以前再看一遍。
   expert.py login     开一个能打字的 agy，他在里面登录、关掉收集（errand/login）
 
 发出去的只有这里换过代号、查过的那一份（g1.json 的 outgoing）：工具只传编号，模型给不了别的。每一份只发一次（g1.sent）。
@@ -41,9 +42,9 @@ import gate
 from gate import RUN
 from local_helper import dictionary, sensitive
 from local_helper.config import ROOT, Settings
-from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
-from local_helper.pseudonym import CODE_RE, Codebook, Pseudonymizer, Restorer, codes_in
-from local_helper.secretary import memory, rules
+from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, fitted, known_codes, list_names, rescanned
+from local_helper.pseudonym import CODE_RE, Codebook, Pseudonymizer, Restorer, codes_in, normalize
+from local_helper.secretary import consent, memory
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
 MODEL = "gemini-4-neon-xhigh"
@@ -61,7 +62,7 @@ SETTINGS = {"permissions": {"deny": [f"{x}(*)" for x in ("read_file", "write_fil
 # 转发口只转这几台，别的一律不转：型号走 cloudcode-pa，登录过期了走 oauth2。play.googleapis.com 不转：它每 5 秒往那儿发一次日志
 HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"}
 VISA = re.compile(r"签证|居留|移民|入籍|入境|国籍|(?<![A-Za-z])(?i:visas?(?![ ]?(?:card|debit|credit|卡))|immigration|residence permit)(?![A-Za-z])")
-PUBLIC = re.compile(r"新闻|公开")                                           # 认私事时 whose 写的是这些：说的是新闻、政策，不是谁的私事
+PUBLIC = "新闻"                                                             # 认私事时 whose 整个就是这个词：说的是新闻、政策，不是谁的私事
 
 
 class Unasked(Exception):
@@ -70,28 +71,38 @@ class Unasked(Exception):
 
 # ───────────── 换代号 ─────────────
 
+def grants() -> dict[str, dict]:
+    """这一刻的授权。"""
+    with psycopg.connect(Settings.from_env().dsn, row_factory=dict_row) as conn:
+        return consent.sendable(conn)
+
+
 def mask(a: dict) -> dict:
-    """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条规矩。换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
+    """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权、他在这件事里说没说过别往外发（stay）。
+    换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
     s = Settings.from_env()
     vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
     with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
-        facts, habits = memory.for_turn(conn)
-        others, cloud = known_codes(conn), rules.cloud_rules(memory.habits(conn))
+        known = memory.active(conn)
+        others = known_codes(conn)
         words = dictionary.load(conn, Path(s.dictionary))
     listed, _, _ = list_names(vision, text)
     book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
-    p = Pseudonymizer(book, words, turn, entities(listed), memory=memory.values(facts + habits))
+    p = Pseudonymizer(book, words, turn, entities(listed), memory=memory.values(known))
     messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
+    fitted(messages, [])
     text = messages[-1]["content"]
     if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):
         raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
-    items, _ = sensitive.classify(vision, messages)
-    items = [{**x, "his": not PUBLIC.search(x["whose"])} for x in items]    # 办的是他的事，问话却常写成「我在帮人填表，申请人……」，本机模型就当成别人的：都算他的
-    if VISA.search(text) and CODE_RE.search(text) and not any(x["his"] and x["topic"] == "status" for x in items):       # 说签证、又带着他的东西（有代号）：就是他的签证。模型偶尔一条都不列
+    items, _ = sensitive.classify(vision, messages, originals=[a["question"]])
+    items = [{**x, "his": x["whose"] != PUBLIC} for x in items]    # 办的是他的事，问话却常写成「我在帮人填表，申请人……」，本机模型就当成别人的：都算他的
+    if VISA.search(normalize(a["question"])) and CODE_RE.search(text) and not any(x["his"] and x["topic"] == "status" for x in items):       # 说签证、又带着他的东西（有代号）：就是他的签证。模型偶尔一条都不列
         items.append({"what": "他的签证、居留", "topic": "status", "whose": "他本人", "his": True})
+    said = [r["typed"] for r in gate.rows("said.jsonl")]
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
-            "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, cloud)},
-            "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
+            "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, grants())},
+            "stay": any(sensitive.forbids(x) or sensitive.speaks(x) for x in said) or any(sensitive.hush(vision, x) for x in said),      # 词认不出的再问本机模型
+            "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "hush": sensitive.HUSH_VERSION, "preface": PREFACE_VERSION}}
 
 
 def ask(a: dict) -> str:
@@ -105,15 +116,15 @@ def ask(a: dict) -> str:
         gate.asked(a, "failed", error=f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}，换不了代号：{str(e)[:300]}")
         raise Unasked("本机模型这会儿用不了，换不了代号，没有发给 Gemini。拿不准的停下来问用户。") from e
     sens = a["sensitive"]
-    if sens["action"] == "cloud":
-        return send(a)
-    if not sens["ask"]:
-        no = [r for r in sens["rules"].values() if not r["send"]]
-        gate.asked(a, "denied", why="你定了不发：" + "；".join(f"{r['habit_id']}「{r['line']}」" for r in no))
-        raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names([k for k, r in sens['rules'].items() if not r['send']])}，他定了这一类不发。"
-                      "换个不带这件事的问法，或者停下来问用户。")
+    if sens["action"] == "cloud" and not a["stay"]:
+        return send(a, [])
+    if no := [k for k, r in sens["rules"].items() if r["send"] is False]:
+        gate.asked(a, "denied", why="你定了不发：" + "；".join(f"{sensitive.names([k])}{sens['rules'][k]['why']}" for k in no))
+        raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names(no)}，他定了这一类不发。换个不带这件事的问法，或者停下来问用户。")
     gate.asked(a, "asking")
-    return (f"还没有发。里面说到用户的{sensitive.names(sens['ask'])}，他没定过这一类发不发。现在再叫一次 ask_expert，question 只写 {a['id']}："
+    why = "；".join([*([f"里面说到用户的{sensitive.names(sens['ask'])}，这一类他没开着"] if sens["ask"] else []),
+                     *([f"里面说到用户的{sensitive.names(sens['wait'])}，{sensitive.WAIT}"] if sens["wait"] else []), *(["他说过别往外发"] if a["stay"] else [])])
+    return (f"还没有发。{why}。现在再叫一次 ask_expert，question 只写 {a['id']}："
             "程序会弹框给他看要发的全文，他点头了就发。不要在对话里另外问他。")
 
 
@@ -210,14 +221,20 @@ def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, d
     return r, {k: list(v) for k, v in net.items()}
 
 
-def send(a: dict) -> str:
-    """把换过代号的那一份发出去，等回答，换回真名。返回给模型看的话。"""
+def send(a: dict, nodded: list[str]) -> str:
+    """把换过代号的那一份发出去，等回答，换回真名。返回给模型看的话。nodded：弹框里他点了头的那几类，只管这一次；
+    认出的别的类此刻都要开着，认完到现在他可能收回了：不发。"""
     a = gate.asked(a, "doing")
     try:
         gate.post()                                                        # 先记总账再发
     except gate.Unsent as e:
         gate.asked(a, "failed", error=f"总账记不进去，没有发（{e}）")
         raise Unasked(f"总账记不进去，没有发给 Gemini（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。") from e
+    got = grants()
+    if back := [k for k in a["sensitive"]["found"] if k not in nodded and got[k]["send"] is not True]:
+        why = sensitive.WAIT if got[back[0]]["wait"] else "刚改成了不发或者先问"
+        gate.asked(a, "denied", why=f"{sensitive.names(back)}：{why}")
+        raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names(back)}，{why}。换个不带这件事的问法，或者停下来问用户。")
     (RUN / f"{a['id']}.sent").touch(exist_ok=False)
     a, work, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", time.monotonic()
     work.mkdir(mode=0o700)
@@ -253,7 +270,7 @@ def main(what: str, *rest: str) -> None:
     try:
         if (RUN / f"{a['id']}.sent").exists():
             raise Unasked(f"{a['id']} 已经问过了，一份只发一次。")
-        print({"ask": ask, "send": send}[what](a))
+        print(ask(a) if what == "ask" else send(a, a["sensitive"]["ask"] + a["sensitive"]["wait"]))
     except Unasked as e:
         sys.exit(str(e))
     finally:

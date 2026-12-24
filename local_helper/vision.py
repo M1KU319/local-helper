@@ -115,8 +115,8 @@ class Vision:
                         continue
                     try:
                         chunk = json.loads(line[6:])
-                    except ValueError:                           # 断在一行中间：后面没有 [DONE]
-                        continue
+                    except ValueError as e:                      # 断在一行中间，或者中间坏了一块：少了字，不能当写完的
+                        raise ModelUnavailable(f"模型 {self.url} 答到一半断了") from e
                     if "error" in chunk:
                         raise ModelUnavailable(f"模型报错：{json.dumps(chunk['error'], ensure_ascii=False)[:300]}")
                     usage.update(chunk.get("usage") or {})

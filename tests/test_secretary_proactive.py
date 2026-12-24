@@ -46,7 +46,7 @@ def local(y, mo, d, h, mi=0) -> datetime:
 
 def proactive(env, reason: str | None = None) -> list[dict]:
     rows = env.scalar("SELECT coalesce(json_agg(payload ORDER BY seq), '[]') FROM records WHERE kind = 'chat.proactive'")
-    return [r for r in rows if reason is None or r["reason"] == reason]
+    return [r for r in rows if reason is None or r.get("reason") == reason]          # 彻底删了的内容是空的
 
 
 def reminders(env) -> list[dict]:

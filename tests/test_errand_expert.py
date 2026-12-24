@@ -20,6 +20,9 @@ from conftest import DSN
 from test_gateway import habit
 from test_errand import ERRAND, NODE, ROOT, SITE, Inbox, Model, Run, T, home, inbox      # noqa: F401  home、inbox 是夹具
 
+from local_helper import sensitive
+from local_helper.secretary import consent
+
 pytestmark = pytest.mark.usefixtures("inbox")
 
 
@@ -209,9 +212,11 @@ BARE = HARD.replace(f"，电话 {PHONE}", "")          # 查过“关于我”�
 VISA = {"items": [{"what": "办签证", "topic": "身份和居留", "whose": "他本人"}]}
 
 
-def local(names: list[tuple[str, str]] = (), private: dict | None = None, people: str = ""):
-    """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事。"""
+def local(names: list[tuple[str, str]] = (), private: dict | None = None, people: str = "", hush: str = "没有"):
+    """假的本机模型：列名字、一处一处认英文名（people 里写了的编号是人名）、认私事、他说没说别往外说（hush）。"""
     def answer(text: str) -> dict:
+        if "不想让外面的公司、外面的模型或者别人知道" in text:
+            return {"says": hush}
         if "每一处都标了编号" in text:
             return {n: "人名" if n in people.split() else "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", text.split("<<<\n")[1])}
         if "找出还没换成代号" in text:
@@ -321,13 +326,13 @@ def test_private_matters_wait_for_his_nod(his, box) -> None:
     say, text = his.ask("g1")
     assert say == "ask" and "选 Standard Visitor" in text and his.asks()[-1]["state"] == "done"
     head, out = his.box.split("前面另有一段固定的话，讲代号是什么）：\n")
-    assert "你的〈身份和居留〉（办签证），这一类你没定过发不发" in head and "回车：这一次发。Esc：不发。" in head
+    assert "你的〈身份和居留〉（办签证），这一类没有打开“以后都发”" in head and "回车：只这一次发。Esc：不发。想以后都这样，到 App「发不发云端」里打开；说一句话打不开。" in head
     assert his.asks()[-1]["outgoing"]["text"].endswith("\n\n" + out) and "<人物1>" in out and MOM not in out
 
 
-@pytest.mark.parametrize("whose, state", [("别人", "asking"), ("朋友", "asking"), ("说不清", "asking"), ("新闻", "done")])
+@pytest.mark.parametrize("whose, state", [("别人", "asking"), ("朋友", "asking"), ("说不清", "asking"), ("他本人，新闻里也有", "asking"), ("公开", "asking"), ("", "asking"), ("新闻", "done")])
 def test_the_applicant_is_him(his, whose: str, state: str) -> None:
-    """问话写成「我在帮人填表，申请人……」，本机模型说是别人的：办的是他的事，照样先问他。新闻、公开的政策不算。"""
+    """问话写成「我在帮人填表，申请人……」，本机模型说是别人的：办的是他的事，照样先问他。整个写成「新闻」的才不算。"""
     Model.answer = local([(FIRM, "公司")], {"items": [{"what": "办签证", "topic": "身份和居留", "whose": whose}]})
     his.ask("我在帮人填英国签证表，申请人去看妈妈，该选哪一类？")
     assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() == (state == "done")
@@ -343,18 +348,118 @@ def test_his_visa_when_the_model_lists_nothing(his, question: str, state: str) -
         assert his.asks()[-1]["sensitive"]["ask"] == ["status"] and "你的〈身份和居留〉（他的签证、居留）" in his.pre(ASK, {"question": "g1"})[1]
 
 
-def test_his_rules_decide(his, env, box) -> None:
+def grant(env, topic: str, send: bool | None) -> None:
+    """他在 App 里改的一类。"""
+    with env.pool.connection() as conn, conn.transaction():
+        consent.put(conn, env.ctx.blobs, 1 << 20, topic, send, {"by": "app", "device_id": "x"}, said="你在 App「发不发云端」里改的")
+
+
+def test_his_grant_lets_it_go(his, env, box) -> None:
     Model.answer = local([(FIRM, "公司")], VISA)
-    habit(env, "h1", "签证的事以后都可以发给云端")
+    grant(env, "status", True)
     say, text = his.ask(HARD)
     assert say == "allow" and "选 Standard Visitor" in text and his.asks()[-1]["sensitive"]["rules"]["status"]["send"] is True
 
 
-def test_his_rule_says_no(his, env) -> None:
+def test_his_grant_says_no(his, env) -> None:
     Model.answer = local([(FIRM, "公司")], VISA)
-    habit(env, "h1", "签证的事不发给云端")
+    grant(env, "status", False)
     _, text = his.ask(HARD)
-    assert "他定了这一类不发" in text and "签证的事不发给云端" in his.asks()[-1]["why"] and his.asks()[-1]["state"] == "denied" and not (his.d / "g1.sent").exists()
+    assert "他定了这一类不发" in text and "你在 App 里改的" in his.asks()[-1]["why"] and his.asks()[-1]["state"] == "denied" and not (his.d / "g1.sent").exists()
+
+
+@pytest.mark.parametrize("line", ["签证的事以后都可以发给云端", "签证的事不可以发给云端", "可以把签证的事告诉 Gemini 吗"])
+def test_a_line_he_wrote_opens_nothing(his, env, line: str) -> None:
+    """习惯里写着能发、不能发、问着说：都打不开，照样先问他。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    habit(env, "h1", line)
+    his.ask(HARD)
+    assert his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
+
+
+def test_a_nod_is_for_this_question_only(his, env, box) -> None:
+    """他点了头：只发这一次，授权不动；下一个难题还要问。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    his.ask(HARD)
+    assert "选 Standard Visitor" in his.ask("g1")[1]
+    his.ask(HARD + "第二处")
+    assert [json.loads((his.d / f"g{n}.json").read_text())["state"] for n in (1, 2)] == ["done", "asking"] and not (his.d / "g2.sent").exists()
+    with env.pool.connection() as conn:
+        assert consent.now(conn)["status"]["send"] is None
+
+
+@pytest.mark.parametrize("said", ["别告诉 Gemini 我的事", "签证的事不要发给云端", "这些别往外发"])
+def test_he_said_not_to_send(his, env, said: str) -> None:
+    """这件事里他说过别往外发：开着的那一类也停下来问，不自己发。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    grant(env, "status", True)
+    his.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
+    _, text = his.ask(HARD)
+    assert text.startswith("还没有发。他说过别往外发") and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
+    assert "你说过别往外发" in his.pre(ASK, {"question": "g1"})[1]
+
+
+@pytest.mark.parametrize("hush,state", [("有", "asking"), ("没有", "done"), ("说不好", "failed")])
+def test_he_said_it_in_a_way_the_words_miss(his, env, box, hush: str, state: str) -> None:
+    """词认不出的说法再问本机模型：有就停下来问他，没有照常发，回答不成样子不发。"""
+    said = "帮我填访客登记表，签证的事就咱俩晓得"
+    assert not sensitive.forbids(said) and not sensitive.speaks(said)
+    Model.answer = local([(FIRM, "公司")], VISA, hush=hush)
+    grant(env, "status", True)
+    his.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
+    his.ask(HARD)
+    assert his.asks()[-1]["state"] == state and (his.d / "g1.sent").exists() is (state == "done")
+
+
+def test_a_grant_waits_until_every_line_was_looked_at(his, env) -> None:
+    """记住的事里有一条还没看过：开着的那一类也停下来问他，弹框里写明为什么。他点了头，就发这一次。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    grant(env, "status", True)
+    habit(env, "h900", "表格都用英文填", None)
+    _, text = his.ask(HARD)
+    assert text.startswith("还没有发。") and sensitive.WAIT in text and his.asks()[-1]["state"] == "asking" and not (his.d / "g1.sent").exists()
+    say, why = his.pre(ASK, {"question": "g1"})
+    assert say == "ask" and sensitive.WAIT in why and "〈身份和居留〉" in why
+    his.tool(("ask_expert", {"question": "g1"}))
+    assert his.asks()[-1]["state"] == "done"
+
+
+def test_a_line_written_just_before_it_leaves(his, env, box, monkeypatch) -> None:
+    """认完、还没发的时候文件里多了一条没看过的：不发。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    put, file = Inbox.do_PUT, his.d / "g1.json"
+    grant(env, "status", True)
+
+    def wrote(self) -> None:
+        if file.exists() and "sensitive" in json.loads(file.read_text()) and not env.scalar("SELECT count(*) FROM records WHERE ext_id = 'h900'"):
+            habit(env, "h900", "表格都用英文填", None)
+        put(self)
+    monkeypatch.setattr(Inbox, "do_PUT", wrote)
+    _, text = his.ask(HARD)
+    assert sensitive.WAIT in text and json.loads(file.read_text())["state"] == "denied" and not (his.d / "g1.sent").exists()
+
+
+def test_withdrawn_just_before_it_leaves(his, env, box, monkeypatch) -> None:
+    """认的时候开着，换好代号的那一份记进总账的时候他收回了：不发。"""
+    Model.answer = local([(FIRM, "公司")], VISA)
+    grant(env, "status", True)
+    put, file = Inbox.do_PUT, his.d / "g1.json"
+
+    def withdrawn(self) -> None:
+        if file.exists() and "sensitive" in json.loads(file.read_text()):
+            grant(env, "status", None)
+        put(self)
+    monkeypatch.setattr(Inbox, "do_PUT", withdrawn)
+    his.ask(HARD)
+    a = json.loads((his.d / "g1.json").read_text())
+    assert a["state"] == "denied" and "刚改成了不发或者先问" in a["why"] and not (his.d / "g1.sent").exists()
+
+
+def test_a_visa_number_in_the_question(his) -> None:
+    """问话里的「GWF012345678」换完只剩一个代号：照原文认出是他的签证。"""
+    his.ask("表上问 application reference，我填 GWF012345678 对吗？")
+    a = his.asks()[-1]
+    assert a["state"] == "asking" and a["sensitive"]["ask"] == ["status"] and "012345678" not in a["outgoing"]["text"]
 
 
 def test_nothing_goes_when_something_is_wrong(his, box) -> None:

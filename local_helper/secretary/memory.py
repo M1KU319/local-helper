@@ -6,7 +6,9 @@
   values    这一句里要换代号的值 [{value, type}]：人名、地名、机构、证件号、电话、卡号、住址、日期。发云端之前按它们换代号
             （gateway.py 把它们交给 Pseudonymizer：换的时候先认它们，发出前最后一查也认）。None：还没填（你亲手写、亲手改的，
             等本地模型填），没填的这一条不进任何发给云端的东西
+  tries     values 填了几次没填上（没填上过、改过字的才有）。到 TRIES 次就不再填，告诉他是哪一条；改了字从头来
   rule      习惯管到程序定的哪一样（rules.py：没说几点的提醒定在几点、主动消息的时段、每天几条）；不是这几样的、关于你的是 None
+  hush      这一句里有没有别往外说的意思（sensitive.hush，本机模型看过）。true：不进任何发给云端的东西；None：还没看过，也不进
   origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你
             亲手改的：在文件里，或在 App「记住的事」那一页）、written（你亲手写的，同样两处）、learned（你答了“以后都
             这样吗”，learn.py，带那次的编号）
@@ -16,6 +18,9 @@
   cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、app（App 那一页，
             带设备）、undo（撤销“记下了”，带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
+一句里说到“发不发出去”：照样记，不发云端；它说的那几类的授权停下来（consent.pause）。先按词认（sensitive.says_out，写进总账时，
+append）；词没认出来的一条一条问本机模型（对话、办事时说的，写的时候就问；别的由 heed 问）。有一条还没看过、没填好（unseen）：
+打开着的授权这会儿都不算数（consent.sendable）。授权打开只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
 Obsidian 的块编号（^f12），文件最末一行是版次（handfile.py，「%% 第 42 版 %%」）。每一版写了哪几条记在表 memory_exports 里
@@ -37,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 from contextlib import contextmanager
@@ -48,13 +54,14 @@ from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .. import handfile
+from .. import handfile, sensitive
 from ..blobstore import BlobStore
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import normalize
 from ..vision import BadAnswer, schema
-from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, corrections, ledger, rules
+from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, ledger, rules
 
+log = logging.getLogger("local_helper.secretary")
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
 KINDS = (FACT, HABIT)
 TYPE = {FACT: "fact", HABIT: "habit"}
@@ -134,11 +141,20 @@ def _num(mid: str) -> int:
 
 
 def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
-    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。发不发云端的规矩（rules.cloud_rules）不发：
-    程序自己照办，云端用不上。"""
-    ready = [e for e in active(conn) if e["values"] is not None]
-    return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT
-                                                     and not (e.get("rule") or {}).get("kind", "").startswith(rules.CLOUD)]
+    """一轮发云端能用的：（在用、values 已填的关于你，在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out、hush）不发：
+    那是对这台电脑说的，云端用不上；还没看过有没有这个意思的也不发。"""
+    ready = [e for e in active(conn) if e["values"] is not None and e.get("hush") is False and not sensitive.says_out(e["line"])]
+    return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT]
+
+
+def unseen(conn: Connection) -> bool:
+    """在用的记住的事里有没有还没看过的：没看过有没有别往外说的意思，或者里面的名字还在填（填了 TRIES 次没填上的不等了，它自己照旧不发）。"""
+    return any(e.get("hush") is None or filling(e) for e in active(conn))
+
+
+def filling(e: dict) -> bool:
+    """values 还没填、还要再填。"""
+    return e["values"] is None and e.get("tries", 0) < TRIES
 
 
 def values(entries: list[dict]) -> list[tuple[str, str]]:
@@ -170,9 +186,9 @@ def locked(pool: ConnectionPool) -> Iterator[Connection]:
 
 def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | None, origin: dict,
         said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None,
-        rule: dict | None = None) -> dict:
+        rule: dict | None = None, hush: bool | None = None) -> dict:
     return ledger.record(kind, mid, {
-        "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "origin": origin,
+        "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "hush": hush, "origin": origin,
         "said_in": said_in, "status": "active", "replaced_by": None, "removed_by": None, "cause": cause, "created_ms": t,
         "model": model, "prompt": prompt}, t)
 
@@ -211,9 +227,15 @@ def writing(conn: Connection) -> Iterator[None]:
 
 
 def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
-    """一批写进总账（调用方在 conn.transaction() 里）。"""
+    """一批写进总账（调用方在 conn.transaction() 里）。写下的一句（新的、改了字的、又说了一遍的）说到“发不发出去”：
+    它说的那几类授权在同一个事务里停下来。填 values、记 hush 的那几版字没变，不算。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-    return ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes) if recs else []
+    seqs = ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes) if recs else []
+    for r in recs:
+        p = r["payload"]
+        if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and (p.get("hush") or sensitive.says_out(p["line"])):
+            consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(p["line"]), {"by": "line", "memory_id": r["ext_id"]})
+    return seqs
 
 
 # ───────────── 两个文件 ─────────────
@@ -280,12 +302,11 @@ def render(kind: str, entries: list[dict], more: list[str] = ()) -> str:
 # by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
 
 def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int) -> list[dict]:
-    """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填；发不发云端的规矩照字当场认出来，
-    rules.parse_cloud，不等模型：下一轮就照改后的办），节变了、以前不在用的（被换掉、去掉过）也写一版。它记下的改了字：
-    一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
+    """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填），节变了、以前不在用的（被换掉、去掉过）
+    也写一版。它记下的改了字：一条更正；去掉过又写回来：去掉那一下的更正不再算数。什么都没变：不写。"""
     recs, changes = [], {}
     if line != e["line"]:
-        changes.update(line=line, values=None, rule=rules.parse_cloud(line) if e["kind"] == HABIT else None, origin={"by": "edited"})
+        changes.update(line=line, values=None, rule=None, hush=None, tries=0, origin={"by": "edited"})
         if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, line, by, t)):
             recs.append(c)
     if section != e["section"]:
@@ -305,8 +326,7 @@ def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
 
 def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int) -> dict:
     """你亲手写的新的一条。"""
-    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t,
-               rule=rules.parse_cloud(line) if kind == HABIT else None)
+    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t)
 
 
 # 读回：和他改的那一版比。文件末尾的版次说他是在哪一版上改的（handfile.py），memory_exports 里有那一版写了哪几条
@@ -511,8 +531,38 @@ def sync(files: Files) -> None:
         push(files, conn)
 
 
+# ───────────── 有没有别往外说的意思 ─────────────
+
+def hushed(vision, line: str, abort=None) -> bool:
+    """这一句里有没有别往外说的意思。词认得出的（says_out）就是有；别的问本机模型（sensitive.hush），回答不成样子也当有。"""
+    if sensitive.says_out(line):
+        return True
+    try:
+        return sensitive.hush(vision, line, abort)
+    except BadAnswer as e:
+        log.warning("记住的一条：%s", e)
+        return True
+
+
+def heed(files: Files, vision) -> None:
+    """在用、还没看过的条目，一条一条看（hushed），记在这一条的 hush 上。有：它说的那几类停下来，写它以后他又亲手打开的不动。
+    连不上就抛出去（没看过的照旧不发）。
+    问的时候不拿着锁；问完拿着锁再看，还是这一句、还没人记过就写（这一会儿填上了 values 不要紧）。"""
+    with files.pool.connection() as conn:
+        todo = [e for e in active(conn) if e.get("hush") is None]
+    for e in todo:
+        says = hushed(vision, e["line"])
+        with locked(files.pool) as conn, writing(conn):
+            now = head(conn, e["kind"], e["id"])
+            if now and (now["line"], now["status"], now.get("hush")) == (e["line"], "active", None):
+                if says:
+                    consent.pause(conn, files.blobs, files.max_bytes, sensitive.topics_said(e["line"]), {"by": "line", "memory_id": e["id"]}, e["changed_ms"])
+                append(files, conn, [version(now, {"hush": says}, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
+
+
 # ───────────── 填 values（你亲手写、亲手改的）─────────────
 
+TRIES = 3
 FILL_THINK = "low"                    # 填值、认习惯管着哪一样，都开 low
 FILL_VERSION = "fill-2"
 FILL = """下面几句是一个人亲手写进自己的「{title}」文件里的，一行一条（编号：一句）：
@@ -551,42 +601,59 @@ def check_values(raw, line: str) -> list[dict] | None:
     return out
 
 
-def fill(files: Files, vision) -> None:
-    """在用、values 还没填的条目：每一种问本地模型一次，填上的写一版（cause fill）。习惯顺带认 rule（rules.py），
+def fill(files: Files, vision) -> list[dict]:
+    """在用的条目：先看有没有别往外说的意思（heed）；values 还没填的，每一种问本地模型一次，填上的写一版（cause fill）。习惯顺带认 rule（rules.py），
     认出来的换掉管着同一样的旧习惯。连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。
+    没填上的（回答不成样子、漏了这一条）记一次 tries；没填上过的下次单独问，免得一条坏的连累别的。返回这一次满了 TRIES 次、不再填的。
     问的时候不拿着 MEMORY_LOCK（一次能问几分钟，App 那一页要拿它）；问完拿着锁再认一遍这一条没变过才写。
     同一个进程里一次只有一个在填：后来的等前面的填完，剩下没填的才问。"""
     with _FILLING:
+        heed(files, vision)
         with files.pool.connection() as conn:
-            todo = [e for e in active(conn) if e["values"] is None]
+            todo = [e for e in active(conn) if filling(e)]
+        gave_up = []
         for kind in KINDS:
-            mine = {e["id"]: e for e in todo if e["kind"] == kind}
-            if not mine:
-                continue
-            template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
-                                       else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
-            ans, _, _ = vision.ask([{"type": "text", "text": template.format(
-                title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
-                types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK)
-            got = ans.get("lines")
-            if not isinstance(got, list):
-                raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
-            recs, cause = [], {"by": "fill", "model": vision.model, "prompt": version_}
-            with locked(files.pool) as conn:
-                pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
-                t = ledger.now_ms()
-                with writing(conn):
-                    for x in got:
-                        e = mine.pop(x.get("id"), None) if isinstance(x, dict) else None
-                        if e is None:
-                            continue
-                        now, vals = head(conn, kind, e["id"]), check_values(x.get("values"), e["line"])
-                        if now and now["seq"] == e["seq"] and vals is not None:
-                            rule = rules.check(x.get("rule"), e["line"]) if kind == HABIT else None
-                            recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
-                            recs += replacing(active(conn, (HABIT,)), e["id"], rule, cause, t)
-                    append(files, conn, recs)
-                publish(files, conn)
+            mine = [e for e in todo if e["kind"] == kind]
+            for batch in ([e for e in mine if not e.get("tries")], *([e] for e in mine if e.get("tries"))):
+                if batch:
+                    gave_up += _fill(files, vision, kind, {e["id"]: e for e in batch})
+        return gave_up
+
+
+def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
+    """问一次（mine：编号 → 条目），填上的、没填上的都写一版。返回不再填的。"""
+    template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
+                               else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
+    try:
+        ans, _, _ = vision.ask([{"type": "text", "text": template.format(
+            title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
+            types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK)
+        if not isinstance(got := ans.get("lines"), list):
+            raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+    except BadAnswer as e:
+        log.warning("%s", e)
+        got = []
+    said = {x["id"]: x for x in got if isinstance(x, dict) and x.get("id") in mine}
+    recs, gave_up, cause = [], [], {"by": "fill", "model": vision.model, "prompt": version_}
+    with locked(files.pool) as conn:
+        pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
+        t = ledger.now_ms()
+        with writing(conn):
+            for mid, e in mine.items():
+                now, x = head(conn, kind, mid), said.get(mid, {})
+                if not now or now["seq"] != e["seq"]:
+                    continue
+                if (vals := check_values(x.get("values"), e["line"])) is None:
+                    n = e.get("tries", 0) + 1
+                    recs.append(version(e, {"tries": n}, cause, t))
+                    gave_up += [e] if n >= TRIES else []
+                    continue
+                rule = rules.check(x.get("rule"), e["line"]) if kind == HABIT else None
+                recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
+                recs += replacing(active(conn, (HABIT,)), e["id"], rule, cause, t)
+            append(files, conn, recs)
+        publish(files, conn)
+    return gave_up
 
 
 # ───────────── App 里的「记住的事」那一页 ─────────────
@@ -692,7 +759,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
 def local_obj(e: dict) -> dict:
     """本机的只读工具（mcp_server.py）看到的一条：真名，不换代号。"""
     return {"id": e["id"], "line": e["line"], **({"section": e["section"]} if e["kind"] == FACT else {}),
-            **({"rule": e.get("rule") and rules.describe(e["rule"])} if e["kind"] == HABIT else {}),
+            **({"rule": rules.managed(e["line"], e.get("rule"), e.get("hush"))} if e["kind"] == HABIT else {}),
             "origin": ORIGINS[e["origin"]["by"]], "values_filled": e["values"] is not None,
             "created_ms": e["created_ms"], "changed_ms": e["changed_ms"]}
 
@@ -716,7 +783,7 @@ HABIT_PROP = {"type": ["string", "null"]}
 def for_model(entries: list[dict]) -> list[dict]:
     """进本地模型提示词的习惯：程序认出了 rule、自己照办的（rules.py）不放——程序照办时自己写依据，再给模型看只会带偏它
     （2026-12-20 带着「跟进的事都放在晚上问」，口述备忘里不该建的段多建了跟进，不相干的事也报照它办的）。
-    一条都不剩：当没有习惯，用不带习惯的提示词。发给云端的那一段带上别的习惯，发不发云端的规矩不带（for_turn）。"""
+    一条都不剩：当没有习惯，用不带习惯的提示词。发给云端的那一段是 for_turn 挑的。"""
     return [e for e in entries if not e.get("rule")]
 
 
