@@ -334,9 +334,9 @@ def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict, se
                       [RUN, NOT_ITEMS, s.app]))
     else:   # MP4 段不按时间删：里面是一帧一帧的，删到的帧换成黑帧（_videos）
         seqs = sel("r.kind <> %s AND r.source_id <> ALL(%s)", [VIDEO, KEEP_SOURCES])
-    if s.runs:   # 这个窗以前删过的记录，窗里的版本又送来了
-        seqs |= sel("EXISTS (SELECT 1 FROM records e WHERE e.erased_by = ANY(%s) AND e.source_id = r.source_id"
-                    " AND e.kind = r.kind AND e.ext_id = r.ext_id)", [s.runs])
+    if s.runs:   # 这个窗以前删过的记录，窗里的版本又送来了。整段删过的 MP4 段又来了，照样一帧一帧看：这一份里可能多了窗外的帧
+        seqs |= sel("r.kind <> %s AND EXISTS (SELECT 1 FROM records e WHERE e.erased_by = ANY(%s) AND e.source_id = r.source_id"
+                    " AND e.kind = r.kind AND e.ext_id = r.ext_id)", [VIDEO, s.runs])
     # 被删的帧（这次的和这个窗以前删的）的界面元素、指向它的界面事件：不管条件，一起删
     frames = {(r["source_id"], r["ext_id"]) for r in cur.execute(
         f"SELECT r.source_id, r.ext_id FROM records r WHERE r.kind = %s{t} AND (r.seq = ANY(%s) OR r.erased_by = ANY(%s))",
