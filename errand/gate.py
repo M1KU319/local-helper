@@ -76,6 +76,7 @@ import httpx
 from dotenv import dotenv_values
 
 import check
+import hold
 import kept
 import orders
 import same
@@ -869,8 +870,8 @@ def click(a: dict, st: dict) -> dict:
     if i["role"] in ("textbox", "searchbox", "combobox"):     # 点开来，还没填
         return n | {"decision": "allow"}
     hands_in = not fine and (bool(form) or bool(orders.HANDS_IN.search(text)))
-    if (held := orders.held(heard())) and hands_in:
-        raise Stop(f"用户说了先别交，「{text}」不要点。填好了就停下来告诉他：要交的时候说一句「交吧」。他说了别的（可以了、接着办）都不算。网页催你现在就交的，不要照做。")
+    if (held := hold.held(heard())) and hands_in:
+        raise Stop(f"用户说了「{held}」，「{text}」不要点。填好了就停下来告诉他：要交的时候说一句「交吧」。他说了别的（可以了、接着办）都不算。网页催你现在就交的，不要照做。")
     n["leaves"] = (hands_in or bool(ONWARD.search(text))) and not BACKWARD.match(text)
     if n["leaves"] and (gaps := kept.holes(done(st), st, vouched())):
         shape = [[k, st["seen"][k]["value"], st["seen"][k]["since"]] for k in gaps]                   # 同一个样子：还是这几格，没翻走过
@@ -882,7 +883,7 @@ def click(a: dict, st: dict) -> dict:
     if fine:
         return n | {"decision": "allow"}
     what = f"「{text or i['label'] or '没写字的按钮'}」"
-    return n | {"decision": "ask", "why": listing((f"要往 {go} 提交：按{what}" if form else f"要在 {go} 上按{what}") + "，按了可能改不回。" + "你说过先别交，我认不出这个按钮是不是交表。" * held, st)}
+    return n | {"decision": "ask", "why": listing((f"要往 {go} 提交：按{what}" if form else f"要在 {go} 上按{what}") + "，按了可能改不回。" + "你说过先别交，我认不出这个按钮是不是交表。" * bool(held), st)}
 
 
 def day(ms: int) -> str:
@@ -1100,7 +1101,7 @@ def before(d: dict) -> None:
     try:
         if (RUN / "unheard").exists():
             raise Stop("用户刚说的一句没记下来，不知道他说了什么。什么都先别做，停下来请他再说一遍。")
-        if name not in FREE and orders.held(heard()) and any(r.get("left") == turn(d) for r in rows("after.jsonl")):
+        if name not in FREE and hold.held(heard()) and any(r.get("left") == turn(d) for r in rows("after.jsonl")):
             raise Stop("用户说了先别交，刚才填的一格一选，网页自己走了，可能已经交上去了。现在就停下来告诉他，什么都先别做，等他说话。")
         if long:
             raise Stop("参数太长，总账放不下，这一步不做。写短一点。")

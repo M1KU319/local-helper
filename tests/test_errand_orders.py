@@ -153,9 +153,9 @@ NOGO = (
     "框我关掉了｜职业写工程师｜提交按钮是灰的｜让它提交｜要交多少钱｜报名费多少｜快要交表了吧").split("｜")
 
 
-def held(*said: str | tuple[str, str]) -> bool:
-    import orders
-    return orders.held([{"text": x, "typed": x} if isinstance(x, str) else {"text": x[0], "typed": x[1]} for x in said])
+def held(*said: str | tuple[str, str]) -> str:
+    import hold
+    return hold.held([{"text": x, "typed": x} if isinstance(x, str) else {"text": x[0], "typed": x[1]} for x in said])
 
 
 @pytest.fixture
