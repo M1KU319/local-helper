@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
-from test_errand import home  # noqa: F401
+from test_errand import NODE, copied, home, start  # noqa: F401
 from test_errand_browser import Tool
 from test_errand_password import Fakes, fakes  # noqa: F401
 
@@ -27,6 +29,11 @@ def run(t: Tool, command: str, **more) -> tuple[bool, str]:
     return t.do("run", {"command": command, "why": "试一下", **more})
 
 
+def book(t: Tool) -> list[dict]:
+    """runs.jsonl 里的几行，不看时刻。"""
+    return [{k: v for k, v in r.items() if k != "t_ms"} for r in t.rows("runs.jsonl")]
+
+
 def ends(f: str | Path, what: str) -> bool:
     """等这个文件里写上 what。"""
     for _ in range(100):
@@ -41,7 +48,8 @@ def ends(f: str | Path, what: str) -> bool:
 def test_what_the_command_did(sh: Tool, command: str, code: int, out: str) -> None:
     """真的跑了的都说做了、写明退出码，报错的输出也给；没有终端，等输入的马上读到头。环境里没有这件事自己的东西。"""
     bad, text = run(sh, command)
-    assert not bad and text.startswith(f"做了：跑完了，退出码 {code}。") and out in text, text
+    said = "不知道：给关掉了，没跑完。" if code == 137 else f"做了：跑完了，退出码 {code}{'（最后那条管道一段一段是 0、1）' if '|' in command else ''}。"
+    assert not bad and text.startswith(said) and out in text, text
     did = sh.did()
     assert (did["exit"], did["running"]) == (code, False) and set(did) == {"pass", "exit", "ms", "running", "output", "log"} and sh.marks() == {"t", "hand"}
     assert did["output"] == Path(did["log"]).read_text() and (command != "pwd; echo 好" or str(Path.home()) not in text)
@@ -51,9 +59,14 @@ def test_a_command_that_takes_long(sh: Tool) -> None:
     """到点还没跑完的不杀：说还在跑、输出在哪个文件；后来跑完了，那个文件最后写着退出码。"""
     bad, text = run(sh, "echo 开始; sleep 3; echo 结束; exit 4", wait=1)
     did = sh.did()
-    assert not bad and text.startswith("不知道：还在跑") and "开始" in text and did["log"] in text and (did["exit"], did["running"]) == (None, True), text
-    bad, text = run(sh, f"tail -c 200 {did['log']}")                  # 前一个还在跑，后一个照样能跑
-    assert not bad and "开始" in text and "跑完了，退出码 4" not in text
+    assert not bad and text.startswith("不知道：还在跑（第 1 条") and "开始" in text and "output(n: 1)" in text and did["log"] not in text and (did["exit"], did["running"]) == (None, True), text
+    assert "早" in run(sh, "echo 早")[1]                             # 前一个还在跑，后一个照样能跑
+    text = sh.do("output", {"n": 1, "wait": 0})[1]
+    assert text.startswith("第 1 条命令 echo 开始; sleep 3; echo 结束; exit 4：还在跑（进程") and "从上次以后没有新的输出" in text, text
+    assert len(book(sh)) == 3 and book(sh)[0] == {"n": 1, "id": "t1", "pid": book(sh)[0]["pid"], "command": "echo 开始; sleep 3; echo 结束; exit 4"} and book(sh)[2] == {"n": 2, "code": 0}
+    text = sh.do("output", {"n": "1", "wait": 20})[1]
+    assert "：跑完了，退出码 4。从上次以后的输出：\n结束" in text and "开始" not in text.split("：跑完了")[1] and book(sh)[3] == {"n": 1, "code": 4}, text
+    assert "没有新的输出" in sh.do("output", {"n": 1})[1] and "没有第 3 条命令。跑过的是第 1 到第 2 条" in sh.do("output", {"n": 3})[1]
     assert ends(did["log"], "结束\n\n〔跑完了，退出码 4〕")
 
 
@@ -107,13 +120,44 @@ def test_stopped(sh: Tool) -> None:
             break
         time.sleep(0.1)
     assert not alive("sleep 7301") and sh.marks() == {"t", "hand"}
+    run(sh, "true")
+    assert book(sh)[1] == {"n": 1, "killed": True}
 
 
 def test_leaving_stops_what_still_runs(sh: Tool) -> None:
     """退出 ./do：还在跑的关掉。"""
     assert "还在跑" in run(sh, "sleep 7302; echo 不该到这里", wait=1)[1] and alive("sleep 7302")
     sh.close()
-    assert not alive("sleep 7302")
+    assert not alive("sleep 7302") and book(sh)[1:] == [{"n": 1, "killed": True}]
+
+
+def test_a_group_closed_by_the_gate(sh: Tool) -> None:
+    """他说停，关卡照 runs.jsonl 里的 pid 整组关：记成给关掉的，再看它也照实说。"""
+    run(sh, "echo 开始; sleep 7303; echo 不该到这里", wait=1)
+    os.killpg(book(sh)[0]["pid"], signal.SIGTERM)
+    text = sh.do("output", {"n": 1})[1]
+    assert "：给关掉了，没跑完。" in text and not alive("sleep 7303") and book(sh)[1:] == [{"n": 1, "killed": True}], text
+
+
+@pytest.mark.parametrize("command,code,codes", [("ls 没有这个 2>&1 | tail -5", 0, [1, 0]), ("yes | head -1", 0, [141, 0]), ("false | (exit 4)", 4, [1, 4]), ("ls 没有这个 | cat; exit 3", 3, [1, 0]), ("echo a | cat", 0, None), ("false", 1, None),
+                                                ("exec echo a", 0, None), ("# 说明\necho a | grep b | cat", 0, [0, 1, 0])])
+def test_every_piece_of_the_last_pipe(sh: Tool, command: str, code: int, codes: list | None) -> None:
+    """退出码只是最后一段的：前面哪一段没成，也说出来；都成了的、只有一段的不说。"""
+    text = run(sh, command)[1]
+    assert text.startswith(f"做了：跑完了，退出码 {code}" + (f"（最后那条管道一段一段是 {'、'.join(map(str, codes))}" if codes else "。")), text
+    assert book(sh)[1] == {"n": 1, "code": code} | ({"codes": codes} if codes else {}) and not list(sh.d.glob("*.codes"))
+
+
+def test_the_tool_started_again(sh: Tool, home: Path, fakes: Fakes) -> None:  # noqa: F811
+    """工具进程断了重起：命令接着往后数，前面跑完的查得到，没跑完的照实说收不到了。"""
+    run(sh, "echo 第一次")
+    run(sh, "sleep 4", wait=1)
+    sh.p.kill()
+    t = Tool(sh.d, home, ERRAND_BIN=str(fakes.bin))
+    t.n = 9
+    assert "第二次" in run(t, "echo 第二次")[1] and (sh.d / "run-1.log").read_text() == "第一次\n" and book(t)[-1] == {"n": 3, "code": 0}
+    assert "：跑完了，退出码 0。从上次以后的输出：\n第一次" in t.do("output", {"n": 1})[1] and "不知道跑完了没有：工具中间断过一次" in t.do("output", {"n": 2})[1]
+    t.close()
 
 
 def test_sudo_asks_in_a_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
@@ -121,3 +165,42 @@ def test_sudo_asks_in_a_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
     fakes.answers("开机密码")
     bad, text = run(sh, 'v=$("$SUDO_ASKPASS" "Password:"); [ "$v" = "ok开机密码" ] && echo 给了 ${#v}')
     assert not bad and "给了 6" in text and any('SUDO_ASKPASS" "Password:"' in x for x in fakes.boxes()), (text, fakes.boxes())
+
+
+def test_nobody_answers_the_sudo_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """两个框的脚本都读得懂（只编译，不弹）；开机密码那个没人理当取消，不给 sudo 一个空的再弹两次。"""
+    run(sh, "true")
+    line = (sh.d / "askpass.sh").read_text().split("\n")[1]
+    secret = re.search("const BOX = `([^`]+)`", (Path(__file__).parent.parent / "errand/secret.mjs").read_text())[1]
+    for text in ("\n".join(re.findall("-e '([^']*)'", line)), secret):
+        subprocess.run(["/usr/bin/osacompile", "-o", sh.d / "box.scpt", "-e", text], check=True)
+        assert text.split("\n")[1].strip() == "activate" and "giving up after 600" in text
+    assert "if gave up of r then error number -128" in line
+
+
+@pytest.mark.parametrize("his", [{"https_proxy": "http://127.0.0.1:7890", "HTTP_PROXY": "http://127.0.0.1:7890", "NO_PROXY": "a.example.com, b", "all_proxy": ""}, {}], ids=["开着代理", "没有代理"])
+def test_his_own_environment(tmp_path: Path, fakes: Fakes, his: dict, monkeypatch) -> None:  # noqa: F811
+    """./do 自己不走代理、建的文件只给他自己看；他叫跑的命令用他平时的：代理、NO_PROXY、umask、PATH 都是进来时的样子，./do 自己的变量不带。"""
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+        monkeypatch.delenv(k.lower(), raising=False)
+    go = "import('./shell.mjs').then((m) => m.run({ command: 'umask; env' }, { signal: new AbortController().signal, began() {} })).then((r) => require('fs').copyFileSync(r.did.log, process.env.ERRAND_RUN + '/env.txt'))"
+    copied(tmp_path / "do", f'echo "$NO_PROXY|$https_proxy|$(umask)" > "$ERRAND_RUN/do.txt"; {NODE} -e "{go}" || exit 9')
+    p = start(tmp_path / "do", "试一下", ERRAND_BIN=str(fakes.bin), **his)
+    assert p.communicate(timeout=60)[1] == "" and p.returncode == 0
+    d = next((tmp_path / "do/data/errand").iterdir())
+    mask, *lines = (d / "env.txt").read_text().split("\n")
+    env = dict(x.split("=", 1) for x in lines if "=" in x)
+    assert (d / "do.txt").read_text() == "*||0077\n" and mask == "022"
+    assert {k: v for k, v in env.items() if "proxy" in k.lower()} == his and env["PATH"].startswith(f"{tmp_path / 'do'}:") and not [k for k in env if k.startswith("ERRAND_") or k in ("CLI_TITLE", "QWEN_RUNTIME_DIR")]
+
+
+def test_stopped_before_it_started(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """还在问钥匙串（认密码）的时候他按了停：说没做，后来也真的没跑。"""
+    slow = fakes.bin / "security"
+    slow.write_text(slow.read_text().replace("import ", "import time; time.sleep(2)\nimport ", 1))
+    sh.send(7, "run", sh.gate("run", {"command": f"touch {sh.d}/ran", "why": "试一下"}))
+    time.sleep(1)
+    sh.stop(7)
+    time.sleep(3)
+    assert not (sh.d / "ran").exists() and "hand" not in sh.marks()
