@@ -136,7 +136,7 @@ def test_many_records_with_the_same_error(env, caplog):
     with caplog.at_level(logging.WARNING, LOG):
         assert run_all(env.pool, env.ctx, [Boom()]) == {"boom": 50}
     assert len(caplog.records) == 1 and "50 条" in caplog.text and "第 3 条" not in caplog.text
-    assert env.scalar("SELECT error FROM projection_errors WHERE record_seq = 4") == "RuntimeError: 坏在第 3 条?"
+    assert env.scalar("SELECT error FROM projection_errors WHERE record_seq = 4") == "RuntimeError: 坏在第 3 条\ufffd"
 
 
 def test_an_error_the_database_cannot_store(env):
@@ -144,7 +144,7 @@ def test_an_error_the_database_cannot_store(env):
     env.w.upload(notes(0, 1))
     seen: list = []
     run_all(env.pool, env.ctx, [Counting("bad", seen, error=RetryLater("a\0b\ud83d")), Counting("b", seen)], backoff={})
-    assert error_of(env, "bad") == "ab?" and seen == [("b", 1)]
+    assert error_of(env, "bad") == "ab\ufffd" and seen == [("b", 1)]
 
 
 def test_erase_is_not_held_up_by_a_replay(env):

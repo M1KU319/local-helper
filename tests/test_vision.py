@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from local_helper.vision import STRING, BadAnswer, Vision, schema
+from local_helper.vision import STRING, BadAnswer, ModelUnavailable, Rejected, Vision, schema
 
 ANSWER = schema(answer=STRING)
 
@@ -26,6 +26,27 @@ def vision(content, pieces: list | None = None) -> Vision:
 def test_an_answer_that_is_not_an_object_is_a_bad_answer(content):
     with pytest.raises(BadAnswer):
         vision(content).ask([{"type": "text", "text": "问"}], schema=ANSWER)
+
+
+@pytest.mark.parametrize("status, error", [*((s, Rejected) for s in (400, 413, 422)),
+                                           *((s, ModelUnavailable) for s in (401, 403, 404, 408, 409, 429, 500, 503))])
+@pytest.mark.parametrize("way", ["ask", "stream"])
+def test_a_refused_request_is_not_a_model_that_is_down(status, error, way):
+    v = Vision("http://x/v1", "m", transport=httpx.MockTransport(lambda r: httpx.Response(status, text="no")))
+    with pytest.raises(error, match=str(status)):
+        if way == "ask":
+            v.ask([{"type": "text", "text": "问"}], schema=ANSWER)
+        else:
+            list(v.stream([{"type": "text", "text": "问"}], 10, {}, schema=ANSWER))
+
+
+def test_an_answer_never_carries_what_the_database_cannot_hold():
+    said = json.dumps({"answer": "坏\x00字\ud83d"})
+    assert vision(said).ask([{"type": "text", "text": "问"}], schema=ANSWER)[0] == {"answer": "坏字\ufffd"}
+    with pytest.raises(BadAnswer) as e:
+        vision('{"answer": "断\x00在').ask([{"type": "text", "text": "问"}], schema=ANSWER)
+    assert "\x00" not in str(e.value)
+    assert stream('{"answer": "坏\\u0000', '字"}')[-1] == {"answer": "坏字"}
 
 
 def stream(*pieces) -> list[dict]:

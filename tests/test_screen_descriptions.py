@@ -97,6 +97,7 @@ class FakeModel:
         self.clock, self.loaded = clock, loaded
         self.swap: dict | None = None
         self.in_flight = 0
+        self.down = False                              # 模型断了：聊天（含保持加载的极小请求）都回 503
         self.calls: list[str] = []
         self.statuses = 0                              # 看了几次 /v1/status
         self.requests: list[dict] = []                 # 看图描述的请求
@@ -123,6 +124,9 @@ class FakeModel:
             assert request.headers["content-type"] == "application/json"
             self.calls.append(f"load {body['model']}")
             self.loaded = body["model"]
+        elif path == "/v1/chat/completions" and self.down:
+            self.calls.append("down")
+            return httpx.Response(503, text="loading")
         elif path == "/v1/chat/completions" and body.get("max_tokens") == 1:
             # 保持加载的极小请求：没加载或加载着别的型号时，服务先把请求里的型号加载上
             assert body["model"] == QWEN and body["reasoning_effort"] == "none"
@@ -135,7 +139,7 @@ class FakeModel:
                 self.scans.append(text)
                 ans = self.names.pop(0) if self.names else {"names": []}
                 ans = ans(text) if callable(ans) else ans
-                return reply(body, ans)
+                return ans if isinstance(ans, httpx.Response) else reply(body, ans)
             if m := re.search(r"这一小时：(.+)", text):
                 kind, key = "hour", m.group(1)
                 ans = self.answers.get(key, {"summary": f"{key} 做了事", "blocks": [], "entities": []})
@@ -343,7 +347,7 @@ def test_each_segment_gets_a_description(env):
 
 
 def test_bad_answers_are_asked_again_and_can_be_retried(env):
-    """回答不能用：当场再问，一共 3 次；还不行记下错。连不上模型不再问（照框架的做法过一会儿再试）。
+    """回答不能用：当场再问，一共 3 次；还不行记下错。
     local-helper retry screen_descriptions 重做记下错的：做成的进检索、向量，那一小时、那一天的总结跟着重做。"""
     def at(t: str, app: str, text: str, color: str) -> dict:
         rec = shot(env, t, app, app, text, color)
@@ -363,18 +367,14 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
         "23:10:00": [bad, bad, {"what": "在 Claude 里改签航班", "details": [], "entities": ["CA938"],
                                                 "category": "沟通"}],
         "23:20:00": bad,
-        "23:30:00": [httpx.Response(503, text="loading"), {"what": "在 Notes 里记买牛奶", "details": [],
-                                                            "entities": [], "category": "其他"}],
+        "23:30:00": {"what": "在 Notes 里记买牛奶", "details": [], "entities": [], "category": "其他"},
         "23:40:00": bad,
     })
     w = worker(env, model, clock)
 
-    # 23:10 两次断在半截，第 3 次答对了；23:20 三次都不行，记下错；23:30 连不上（503），不再问，这一步出错
-    with pytest.raises(ModelUnavailable):
-        run(env, w)
-    assert model.calls == ["ping"] + ["describe"] * (3 + 3 + 1)
+    # 23:10 两次断在半截，第 3 次答对了；23:20、23:40 三次都不行，记下错
     run(env, w)
-    assert model.calls[8:] == ["describe"] + ["describe"] * 3 + ["hour", "day"]
+    assert model.calls == ["ping"] + ["describe"] * (3 + 3 + 1 + 3) + ["hour", "day"]
     desc = segment_descriptions(env)
     assert desc["23:10:00"]["what"] == "在 Claude 里改签航班" and desc["23:30:00"]["what"] == "在 Notes 里记买牛奶"
     assert desc["23:20:00"] is None and desc["23:40:00"] is None
@@ -392,7 +392,7 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
     model.answers["23:20:00"] = mail
     model.loaded = None
     assert w.retry("screen_descriptions") == {"retried": 2, "done": 1, "failed": 1, "stale": 1}
-    assert model.calls[14:] == [f"load {QWEN}"] + ["describe"] * 4
+    assert model.calls[13:] == [f"load {QWEN}"] + ["describe"] * 4
     assert segment_descriptions(env)["23:20:00"] == mail and segment_descriptions(env)["23:40:00"] is None
     p = progress(env)
     assert (p["progress"]["failed"], p["errors"], p["state"]["note"]) == (1, 1, "没有要做的")   # 后台活的状态不动
@@ -405,11 +405,85 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
     assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", DESCRIPTION) == 3
     assert env.r.get("/v1/summaries")["summaries"] == []
     run(env, w)
-    assert model.calls[19:] == ["hour", "day"]
+    assert model.calls[18:] == ["hour", "day"]
     assert "23:20–23:20｜Mail｜Mail｜在 Mail 里看账单｜账单 300 元\n" in model.prompts[-2]
     assert "23:40–23:40｜Finder｜Finder｜（没有描述）｜\n" in model.prompts[-2]
     assert [s["level"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]] == ["day", "hour"]
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
+
+
+@pytest.mark.parametrize("answer, asked, error", [
+    (httpx.Response(400, json={"error": "prompt too long"}), ["describe"], "prompt too long"),
+    (httpx.Response(400, content=b"bad\x00image"), ["describe"], "badimage"),
+    (httpx.Response(500, text="decode failed"), ["describe", "ping"] * 3, "decode failed"),
+    ('{"what": "断\x00在', ["describe"] * 3, "断在"),
+])
+def test_one_request_the_model_cannot_do_does_not_stop_the_rest(env, answer, asked, error):
+    """模型不收这一段的请求（400 这些）、只在这一段上报错（500，极小的请求照样能答）、答的字数据库存不下：
+    错只记在这一段上，别的段、那一小时的总结接着做。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "很长很长的字", "red"),
+                  *(shot(env, f"2026-12-08T13:{m}:00", "Notes", "笔记", f"第 {m} 分", "blue") for m in (11, 21))])
+    env.project()
+    clock = Clock("2026-12-08T15:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["13:00:00"] = answer
+    run(env, worker(env, model, clock))
+    assert model.calls == ["ping", *asked, "describe", "describe", "hour"]
+    assert [d and d["what"] for d in segment_descriptions(env).values()] == [None, "在 Notes 里看东西", "在 Notes 里看东西"]
+    assert progress(env)["progress"]["failed"] == 1 and error in env.scalar("SELECT error FROM screen_descriptions WHERE error IS NOT NULL")
+    seq = env.r.get("/v1/segments", order="asc")["segments"][0]["frames"][0]
+    assert env.scalar("SELECT json_agg(json_build_array(name, record_seq)) FROM projection_errors") == [["screen_descriptions", seq]]
+
+
+@pytest.mark.parametrize("what, kept", [("坏\x00字", "坏字"), ("坏\ud83d字", "坏\ufffd字")])
+def test_an_answer_the_database_cannot_hold_is_kept_without_those_characters(env, what, kept):
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "字", "red")])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["13:00:00"] = json.dumps({"what": what, "details": [what], "entities": [], "category": "沟通"})
+    run(env, worker(env, model, clock))
+    d = segment_descriptions(env)["13:00:00"]
+    assert (d["what"], d["details"]) == (kept, [kept])
+
+
+def test_a_summary_or_a_scan_the_model_refuses_does_not_stop_the_rest(env):
+    """总结、扫名字也一样：一小时的请求不收，记在这一小时上，下一小时、那一天照做；一段字扫不了，记在那几行上。"""
+    recs = [shot(env, f"2026-12-08T{h}:10:00", "Claude", "Claude", f"第 {h} 点", "red") for h in (13, 14)]
+    env.w.upload([{**r, "tz_offset_min": 0} for r in recs])
+    env.project()
+    clock = Clock("2026-12-09T03:00:00")
+    model = FakeModel(clock, loaded=QWEN)
+    refused = httpx.Response(400, json={"error": "prompt too long"})
+    model.answers["2026-12-08 13:00–14:00"] = refused
+    model.names = [refused]
+    run(env, worker(env, model, clock))
+    assert model.calls == ["ping", "describe", "describe", "hour", "hour", "day"] and len(model.scans) == 1
+    got = {s["label"]: s["summary"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]}
+    assert got == {"2026-12-08 13:00–14:00": None, "2026-12-08 14:00–15:00": "2026-12-08 14:00–15:00 做了事", "2026-12-08": "2026-12-08 做了事"}
+    assert "prompt too long" in env.scalar("SELECT error FROM screen_summaries WHERE error IS NOT NULL")
+    assert env.scalar("SELECT json_agg(DISTINCT error) FROM name_lines") == ["Rejected"]
+
+
+def test_a_model_that_is_down_counts_on_no_item(env):
+    """模型断了（极小的请求也不成）：不算在哪一段上，后台活停下等它好；好了接着做这一段。只闪了一下的（503 一次，马上又好了）当场再问。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "字", "red"), shot(env, "2026-12-08T13:11:00", "Notes", "笔记", "二", "blue")])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    w.step()
+    model.down = True
+    for _ in range(2):
+        with pytest.raises(ModelUnavailable):
+            w.step()
+    assert model.calls == ["ping"] + ["down"] * 4                  # 每次：问这一段，再发极小的请求
+    assert progress(env)["progress"]["waiting_model"] == 2 and progress(env)["errors"] == 0
+    model.down = False
+    model.answers["13:00:00"] = [httpx.Response(503, text="busy"), {"what": "看航班", "details": [], "entities": [], "category": "沟通"}]
+    run(env, w)
+    assert model.calls[5:] == ["describe", "ping", "describe", "describe"]
+    assert segment_descriptions(env)["13:00:00"]["what"] == "看航班" and progress(env)["errors"] == 0
 
 
 def test_model_is_used_whenever_there_is_work(env):

@@ -22,6 +22,7 @@ import httpx
 from pydantic_core import from_json
 
 from .abort import Abort
+from .client import storable
 from .config import Settings
 
 
@@ -34,6 +35,10 @@ class ModelUnavailable(Exception):
 
 class BadAnswer(Exception):
     """这一次的回答不能用（断在半截，或意思上不对）：记下来，跳过。"""
+
+
+class Rejected(BadAnswer):
+    """模型不收这一个请求（太长、格式不对）：是这一个请求的错，不是断线，再问别的照样能答。"""
 
 
 class Vision:
@@ -132,19 +137,24 @@ class Vision:
 
 
 def _ok(r: httpx.Response) -> None:
+    """不是 200 的分两种：服务那边的（5xx，忙：409、429，等太久：408，钥匙、地址、型号不对：401、403、404——换哪个请求都一样）是连不上；
+    别的 4xx 是这一个请求的错。"""
     if r.status_code != 200:
-        raise ModelUnavailable(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
+        down = r.status_code >= 500 or r.status_code in (401, 403, 404, 408, 409, 429)
+        raise (ModelUnavailable if down else Rejected)(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
 
 
 def _parsed(text: str | None, read: Callable[[str], Any] = json.loads) -> dict:
-    """回答的字 → JSON 对象。没有字（思考把 token 用完了，content 是 null）、不是 JSON、不是对象：BadAnswer。"""
+    """回答的字 → JSON 对象。没有字（思考把 token 用完了，content 是 null）、不是 JSON、不是对象：BadAnswer。
+    数据库存不下的字（NUL、落单的代理项）在这里换掉（storable），报错的话里也一样：不然写的时候才出错，这一件一直做不完。"""
+    text = storable(text or "")
     try:
-        ans = read(text or "")
+        ans = read(text)
     except ValueError as e:
-        raise BadAnswer(f"回答不是 JSON：{(text or '（空的）')[:500]}") from e
+        raise BadAnswer(f"回答不是 JSON：{text[:500] or '（空的）'}") from e
     if not isinstance(ans, dict):
         raise BadAnswer(f"回答不是 JSON 对象：{text[:500]}")
-    return ans
+    return storable(ans)
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

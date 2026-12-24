@@ -35,6 +35,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore, blob_key
+from ..client import storable
 from ..embedder import Embedder
 from ..errors import where
 from ..ingest import ERASE
@@ -52,12 +53,12 @@ class RetryLater(Exception):
 
 def why(e: BaseException) -> str:
     """为什么停下，写进 last_error、state.error 和日志：RetryLater 是我们自己写的话，照写；别的只写 where。"""
-    return _text(str(e)) if isinstance(e, RetryLater) and str(e) else where(e)
+    return error_text(str(e)) if isinstance(e, RetryLater) and str(e) else where(e)
 
 
-def _text(s: str) -> str:
-    """异常的文字里可能有数据库存不了的字（空字符、半个字）。"""
-    return s.replace("\0", "").encode("utf-8", "replace").decode()[:2000]
+def error_text(s: str) -> str:
+    """记进库里的出错原因。异常的文字里可能有数据库存不了的字（空字符、半个字）。"""
+    return storable(s)[:2000]
 
 
 @dataclass
@@ -184,7 +185,7 @@ def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> Non
             p.discard()
         _clear_errors(cur, p, versions)
     cur.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
-                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], _text(f"{type(e).__name__}: {e}")))
+                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], error_text(f"{type(e).__name__}: {e}")))
 
 
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
