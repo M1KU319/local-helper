@@ -459,7 +459,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
         match r["check"]:
             case "fields":
                 empty = blank(seen).values()
-                where = lambda s: (f"〔{s['page']}〕" if len({x["page"] for x in seen.values()}) > 1 else "") + (f"{s['group']} / " if s["group"] else "") + s["label"] + ("（要你自己填）" if s["secret"] else "")      # noqa: E731
+                where = lambda s: (f"〔{s['page']}〕" if len({x["page"] for x in seen.values()}) > 1 else "") + (f"{s['group']} / " if s["group"] else "") + s["label"] + s.get("nth", "") + ("（要你自己填）" if s["secret"] else "")      # noqa: E731
                 last = {p["page"]: p for p in sorted(pages.values(), key=lambda p: p["n"])}
                 if empty:
                     set_(r, UNMET, "还空着：" + "、".join(where(s) for s in empty), [])

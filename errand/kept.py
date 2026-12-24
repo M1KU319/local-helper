@@ -51,6 +51,6 @@ def holes(ours: list[dict], st: dict, said: list[dict]) -> dict[str, dict | None
 
 
 def tell(seen: dict[str, dict], gaps: dict[str, dict | None]) -> str:
-    name = lambda s: f"「{s['group']} / {s['label']}」" if s["group"] else f"「{s['label']}」"      # noqa: E731
+    name = lambda s: "「" + (f"{s['group']} / " if s["group"] else "") + s["label"] + s.get("nth", "") + "」"      # noqa: E731
     now = lambda s: f"现在是「{s['value']}」" if s["value"].strip() else "现在空着"          # noqa: E731
     return "；".join(f"{name(seen[k])}原来填的「{f['value']}」，{now(seen[k])}" if f else f"{name(seen[k])}必填，还空着" + "，要用户自己填" * bool(seen[k]["secret"]) for k, f in gaps.items())

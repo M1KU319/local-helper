@@ -5,7 +5,8 @@
 // 每次看页面都把关卡要用的写进 $ERRAND_RUN/state.json：
 //   items   这一页每个能动的东西（ref → 名字、种类、值、在哪个网站、按钮会怎样）
 //   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）；blind：我们填过、网页上读不出值（网页自己画的下拉）
-//   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）
+//           名字一样的几格（两位旅客两个「姓名」）各是各的，nth 是写给人看的「（第 2 个）」，照页上的先后；删掉一行，后面的往前顶
+//   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）；gone：那一行后来被网页删掉了
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
 // 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
 // 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
@@ -71,7 +72,7 @@ const describe = sent(function (el) {
   for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
   const veiled = typed && (small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0);
   const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
-  return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
+  return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
     hint: clean(a('placeholder')),
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: whole([...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
@@ -143,19 +144,36 @@ function item(role, name, d) {
   const words = [label, d.group, d.name, name].join(' ');
   const secret = d.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
-  return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, hint: d.hint, host: d.host, secret,
+  return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: role === 'radio' ? d.set : d.name, hint: d.hint, host: d.host, secret,
     value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
     sig: JSON.stringify([d.type, d.name, d.host, d.form, d.href, d.path, d.group, d.label, d.own, ...(CLICK.includes(role) ? [d.text, d.near] : [])]), readonly: d.readonly, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: d.href, path: d.path, opens: d.opens };
 }
-const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
+// 一格的键。同一页上名字都一样的，从第二个起加上第几个；单选的一组有 name 的照它分，没有的，同一个选项又来一遍就是下一组
+const plainKey = (i) => [state.page, i.host, i.group, i.label, i.name].join('|');
+const keyOf = (i) => plainKey(i) + (i.dup > 1 ? `|第${i.dup}` : '');
+function number(cells) {
+  const times = {}, most = {}, named = {}, name = (i) => `${i.group}|${i.label}`;
+  for (const i of cells) {
+    const k = plainKey(i), t = i.role === 'radio' ? `${k}|${i.choice}` : k;
+    i.dup = times[t] = (times[t] ?? 0) + 1; most[k] = Math.max(most[k] ?? 0, i.dup);
+    (named[name(i)] ??= new Set()).add(keyOf(i));
+  }
+  for (const i of cells) { const all = [...named[name(i)]]; i.nth = all.length > 1 ? `（第 ${all.indexOf(keyOf(i)) + 1} 个）` : ''; }
+  for (const k of Object.keys(state.seen)) {                         // 这一页上现在没有第这么多个了：那一行删掉了
+    const [, base, n] = /^(.*)\|第(\d+)$/s.exec(k) ?? [];
+    if (!(most[base] < n)) continue;
+    delete state.seen[k];
+    for (const f of state.filled) if (f.key === k) f.gone = true;
+  }
+}
 
-const mine = (k) => state.filled.findLast((f) => f.key === k);       // 这一格我们最后一次填的
+const mine = (k) => state.filled.findLast((f) => f.key === k && !f.gone);       // 这一格我们最后一次填的
 
 function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
   const k = keyOf(i), old = state.seen[k], f = mine(k);
   const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
   if (f?.read === null && value && (value !== f.was || value === f.value)) f.read = value;
-  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
+  state.seen[k] = { page: state.page, group: i.group, label: i.label, nth: i.nth, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
     since: old && old.look >= state.look - 1 ? old.since : state.look, ...(f?.read === null && { blind: true }) };
 }
 
@@ -218,6 +236,8 @@ async function look(now) {
   const face = await step(front(t)), title = whole((await step(t.title())) ?? '', TITLE), url = await step(t.url());
   Object.assign(state, { url: address(url), host: new URL(url).hostname, tab: t.id, title, page: heads[0] ?? title, front: face, look: (state.look ?? 0) + 1, at: Date.now() });
   state.items = Object.fromEntries(live.map((f, n) => [f.ref, item(f.role, f.name, ds[n])]));
+  const cells = Object.values(state.items).filter((i) => INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options));      // 弹出来的列表不是一格
+  number(cells);
   const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
   lines.forEach((l, n) => {
     const f = found[n], i = f && state.items[f.ref], depth = l.search(/\S/);
@@ -229,12 +249,12 @@ async function look(now) {
       return;
     }
     under = INPUT.includes(f.role) ? { indent: depth, secret: i.secret } : null;
-    const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，请用户自己来', i.secret && `${i.secret}，请用户自己填${i.value ? '，已填' : ''}`].filter(Boolean);
+    const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.nth && `同名的${i.nth.slice(1, -1)}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，请用户自己来', i.secret && `${i.secret}，请用户自己填${i.value ? '，已填' : ''}`].filter(Boolean);
     const line = i.secret ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
     shown.push(line.replace(/(\[ref=\w+\])/, (r) => r + notes.map((x) => `[${x}]`).join('')));
   });
   state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
-  for (const i of Object.values(state.items)) if (INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options)) remember(i);   // 弹出来的列表不是一格
+  cells.forEach(remember);
   save();
   return `网址：${state.url}\n标题：${state.title}\n${shown.join('\n')}`;
 }
@@ -275,7 +295,7 @@ async function press(ref, now, landed) {
 
 async function fill(args, now) {
   const g = passed('fill', args), { step } = now, { ref, value } = g.input, i = await still(g, now), loc = at(ref);
-  const pick = CHOICE.includes(i.role), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
+  const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   const f = { id: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value, was, read: null, call: g.input, t: 0 };
   const landed = () => { f.t = Date.now(); state.filled.push(f); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
   if (i.options) {
@@ -289,7 +309,7 @@ async function fill(args, now) {
   const got = pick ? value : item(i.role, i.role === 'radio' ? i.choice : '', await step(seeing(loc))).value;
   if (!pick) {
     state.front = await step(front(tab));
-    if (!got && value !== '不勾') { state.filled.pop(); throw new Error(`没填进去：「${i.label}」还是空的。`); }
+    if (!got && value !== '不勾') { state.filled.pop(); throw new Error(`没填进去：「${called}」还是空的。`); }
     Object.assign(f, { value: got || value, read: got });
     i.value = got;
     if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';
@@ -297,7 +317,7 @@ async function fill(args, now) {
   if (!pick) remember(i);
   save();
   if (pick) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look(now);
-  return `「${i.label}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
+  return `「${called}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
 }
 
 // 他点头的是那张清单：页面、格子里的值、焦点、弹框变了要重新问。要离开这一页的（leaves），关卡看过以后又空了的也要再过一遍关卡

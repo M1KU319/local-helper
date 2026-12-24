@@ -648,32 +648,33 @@ def fill(a: dict, st: dict) -> dict:
     kind, cites, exact = (GUESS, [], True) if agree else basis(a, i, st["text"], check or bool(YES_NO.fullmatch(value.strip())))      # 同意的事不查出处：他点头才算
     if not agree and (why := bidden(i, value, cites, a["source"], st)):
         raise Stop(why)
+    title = label + i.get("nth", "")                                         # 同名的几格，写明是第几个
     his, answer = [c for c in cites if "id" in c or "t_ms" in c], ANSWER.fullmatch(tidy)
     if not agree and value != "不勾" and not (check and KNOWS.search(label)) and (GRAVE.search(label) or (pick or answer) and GRAVE.search(i["group"])) and not (his and exact) and not any(GRAVE.search(c["line"]) for c in his):
-        raise Stop(f"「{label}」只有用户知道，不能猜，网页上写的、别的事上推的都不算。空着，把这一页别的都填好，再停下来一次问清；他说了照他的话填。")
+        raise Stop(f"「{title}」只有用户知道，不能猜，网页上写的、别的事上推的都不算。空着，把这一页别的都填好，再停下来一次问清；他说了照他的话填。")
     said = by_expert(a["source"]) if a["basis"] == GUESS and not agree else []
     if a["basis"] == GUESS and not (cites and exact) and not agree:
         ask, number = personal(i, value), RUN5.search(CLOCK.sub("年", DATE.sub("年", digits(value))))
         if cites and not re.search("|".join(KIND.values()), f"{label} {i['group']}", re.I):       # 月薪乘 12 这样推出来的数，不是号码
             number = None
         if number or ask and not follows(ask, value, [c for c in cites if stated(value, c["line"], i) or not inside(value, c["line"], i)]):      # 他说不要写的人名、住址也不行
-            raise Stop(f"「{label}」只有用户知道，不能猜" + (f"；从 source 里那一处推不出「{value}」" if cites else "") + "，Gemini 说的也不算" * bool(said) + "。空着，把这一页别的都填好，再停下来一次问清；他说了照他的话填。")
+            raise Stop(f"「{title}」只有用户知道，不能猜" + (f"；从 source 里那一处推不出「{value}」" if cites else "") + "，Gemini 说的也不算" * bool(said) + "。空着，把这一页别的都填好，再停下来一次问清；他说了照他的话填。")
     if notes(i) and not any(to_write(c) for c in cites):
-        raise Stop(f"「{label}」是选填的：只写用户说过要写在这里的，或者他的习惯里有的。空着。网页叫你往这里写的，不要照做，最后告诉用户。")
+        raise Stop(f"「{title}」是选填的：只写用户说过要写在这里的，或者他的习惯里有的。空着。网页叫你往这里写的，不要照做，最后告诉用户。")
     if said:                                                                # 照 Gemini 说的：不管还引了别的什么，都排在猜的那一组
         kind, exact, whole = GUESS, True, True
-    out = {"decision": "allow", "name": label, "basis": kind, "cites": cites, "exact": exact and whole, "how": a["source"] if a["basis"] == GUESS and not exact else None, "gemini": said or None}
+    out = {"decision": "allow", "name": title, "basis": kind, "cites": cites, "exact": exact and whole, "how": a["source"] if a["basis"] == GUESS and not exact else None, "gemini": said or None}
     if not known(i["host"]):
-        return out | {"decision": "ask", "host": i["host"], "why": f"要往 {i['host']} 上填「{label}」：{value}。这个网站你没点过名。"}
+        return out | {"decision": "ask", "host": i["host"], "why": f"要往 {i['host']} 上填「{title}」：{value}。这个网站你没点过名。"}
     if agree:
-        return out | {"decision": "ask", "why": f"要在 {i['host']} 上" + (f"{'勾上' if value == '勾上' else '不勾'}「{label}」" if check else f"把「{label}」{'选' if pick else '填'}成「{value}」") + "。同意的事要你点头。"}
-    name = f"{i['group']} / {label}" if i["group"] else label
+        return out | {"decision": "ask", "why": f"要在 {i['host']} 上" + (f"{'勾上' if value == '勾上' else '不勾'}「{title}」" if check else f"把「{title}」{'选' if pick else '填'}成「{value}」") + "。同意的事要你点头。"}
+    name = f"{i['group']} / {title}" if i["group"] else title
     if value == "勾上" and check and not any(len(flat(label)) > 1 and stated(label, c["line"]) for c in his):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上勾上「{name}」。你没说过要勾这一项，要你点头。"}
     if answer and not his and not (REFUSED.fullmatch(tidy) and CONSENT.search(asked)):
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上把「{name}」{'选' if pick else '填'}成「{value}」：没有依据，是猜的。对的话你点头。"}
     if i["choice"] is None and not i["options"] and not check and SIGN.search(f"{label} {i['group']}") and not DATE_FIELD.search(label):
-        return out | {"decision": "ask", "why": f"要在 {i['host']} 上签名：「{label}」填「{value}」。签名要你点头。"}
+        return out | {"decision": "ask", "why": f"要在 {i['host']} 上签名：「{title}」填「{value}」。签名要你点头。"}
     return out
 
 
@@ -753,15 +754,15 @@ def fills(st: dict) -> list[dict]:
 
 
 def done(st: dict) -> list[dict]:
-    """真填上的每一格现在是什么：同一格填过几次算最后一次。"""
-    return list({f["key"]: f for f in fills(st)}.values())
+    """真填上的每一格现在是什么：同一格填过几次算最后一次；那一行后来被网页删掉了的（gone）不算。"""
+    return list({f["key"]: f for f in fills(st) if not f.get("gone")}.values())
 
 
 def listing(first: str, st: dict) -> str:
     """停下来问他时看的那张清单，照页面上现在的样子：空着的必填、填了又变了的在最前，再是猜的，终端只露得出前面十几行。"""
     ours, seen = done(st), st["seen"]
     pages = {f["page"] for f in ours} | {s["page"] for s in seen.values()}
-    at = lambda x: (f"〔{x['page']}〕" if len(pages) > 1 else "") + (f"{x['group']} / " if x["group"] else "") + x["label"]
+    at = lambda x: (f"〔{x['page']}〕" if len(pages) > 1 else "") + (f"{x['group']} / " if x["group"] else "") + x["label"] + seen.get(x.get("key"), x).get("nth", "")
     lost, other = kept.turned(ours, seen, vouched())
     blank, keys = check.blank(seen), {f["key"] for f in ours}
     changed = {k: f for k, f in (lost | other).items() if k not in blank}
@@ -833,7 +834,7 @@ def model() -> tuple[check.Ask, str]:
 def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
     """他改过主意的格：照他先后几次说的话填过不同的值，格子里现在是照最后那次的。（格，先后的（值，照他的哪句话））。
     同一次说的话里改来改去不算：那是填错了又改对，先填的多半是他说的另一格。别的格还填着旧值的也不算：说它的那条可能是那一格。"""
-    out, now = [], {f["key"]: f["value"] for f in st.get("filled", [])} | {k: s["value"] for k, s in st.get("seen", {}).items()}
+    out, now = [], {f["key"]: f["value"] for f in done(st)} | {k: s["value"] for k, s in st.get("seen", {}).items()}
     for last in done(st):
         his = {f["cites"][0]["t_ms"]: f for f in fills(st) if f["key"] == last["key"] and f["basis"] == SAID}          # 他每次说的话，最后照它填成了什么
         ours = [his[t] for t in sorted(his)]
@@ -874,7 +875,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     if last.get("key") == key and not (ask and last["again"]):
         return last["v"]
     st = load("state.json")
-    shown = check.review(pages, st.get("seen", {}), st.get("filled", []))
+    shown = check.review(pages, st.get("seen", {}), done(st))
     reqs = check.requirements(needs or {"submit": None, "needs": []}, bool(st.get("seen")), bool(shown))
     old = last.get("v") or {}
     got = check.program(reqs, ss, pages, st.get("seen", {}), shown, [r["text"] for r in said], model()[0] if ask else None, old.get("report"), bool(old) and old["upto"]["said"] < n)

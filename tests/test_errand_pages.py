@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +17,12 @@ HEAD = "<!doctype html><meta charset=utf-8>"
 PAGES = {
     "/spa": HEAD + """<title>报名</title><h1>报名表</h1><form id=f><label>姓名 * <input name=who required></label><label>证件号码 * <input name=no required></label><button>%s</button></form>
 <script>f.onsubmit = async (e) => { e.preventDefault(); await fetch('/send', {method: 'POST', body: new URLSearchParams(new FormData(f))}); document.body.innerHTML = '<h1>收到了</h1>' }</script>""",
+    "/two": HEAD + """<title>订票</title><h1>两位旅客</h1><form method=post action=/send><div id=rows><p><label>姓名 * <input name="name[]" required></label></p><p><label>姓名 * <input name="name[]" required></label></p></div>
+<button type=button onclick="rows.append(rows.lastElementChild.cloneNode(true)); rows.lastElementChild.querySelector('input').value = ''">加一位</button><button type=button onclick="rows.firstElementChild.remove()">删第一位</button><button>提交订单</button></form>""",
+    "/sexes": HEAD + "<title>两位旅客</title><h1>两位旅客</h1><form method=post action=/send>" + "".join(
+        f"<fieldset><legend>性别 *</legend><label><input type=radio name=sex{n} value=m required>男</label><label><input type=radio name=sex{n} value=f>女</label></fieldset>" for n in (1, 2)) + "<button>提交订单</button></form>",
+    "/drawn": HEAD + "<title>两位旅客</title><h1>两位旅客</h1>" + '<div role=radiogroup aria-label=性别><span role=radio aria-label=男 aria-checked=false tabindex=0>男</span><span role=radio aria-label=女 aria-checked=false tabindex=0>女</span></div>' * 2
+        + "<script>document.querySelectorAll('[role=radio]').forEach((r) => { r.onclick = () => { for (const o of r.parentElement.children) o.setAttribute('aria-checked', o === r) } })</script>",
 }
 
 
@@ -82,3 +89,35 @@ def test_a_form_that_does_not_say_how_it_is_sent(visit, word: str) -> None:
     say, why = r.click(word)
     assert say == "ask" and "郑小满" in why and "ZX90817" in why and Site.got == [{"who": ["郑小满"], "no": ["ZX90817"]}]
     assert [x["payload"]["form"] for x in r.rows("ledger.jsonl") if x["kind"] == "errand.step" and x["payload"]["do"] == "click"][-1] == {"method": None, "host": "127.0.0.1"}
+
+
+def test_two_cells_with_one_name(visit) -> None:
+    """两位旅客两个「姓名」，网页上的名字、标签都一样：各是各的一格，空着一格说得出是第几个，两格都在清单里；加一行、删一行以后也不串。"""
+    r = visit("/two", "帮我把 {url} 填好交了，两个人：郑小满和何大川，再加上江一帆")
+    cells = lambda: re.findall(r'textbox "姓名[^\n]*?\[ref=(\w+)\]', r.shown)          # noqa: E731
+    put = lambda n, name: r.do("fill", ref=cells()[n], value=name, basis="said", source=name)          # noqa: E731
+    assert "同名的第 2 个" in r.shown and "姓名（第 2 个）" in put(1, "何大川")[1]
+    say, why = r.click("提交订单")
+    assert say == "deny" and "「姓名（第 1 个）」必填，还空着" in why and "第 2 个" not in why, why
+    assert put(0, "郑小满")[0] == "allow"
+    assert [x["value"] for x in r.state["seen"].values()] == ["郑小满", "何大川"]
+    r.click("加一位")
+    say, why = r.click("提交订单")
+    assert say == "deny" and "「姓名（第 3 个）」必填，还空着" in why, why
+    assert put(2, "江一帆")[0] == "allow"
+    r.click("删第一位")
+    assert [x["value"] for x in r.state["seen"].values()] == ["何大川", "江一帆"]
+    say, why = r.click("提交订单")
+    assert say == "ask" and "姓名（第 1 个）：现在是「何大川」，填的是「郑小满」" in why and "姓名（第 2 个）：现在是「江一帆」，填的是「何大川」" in why and "第 3 个" not in why, why
+    assert Site.got == [{"name[]": ["何大川", "江一帆"]}]
+
+
+@pytest.mark.parametrize("path", ["/sexes", "/drawn"])
+def test_two_groups_of_choices_with_one_name(visit, path: str) -> None:
+    """两组单选都叫「性别」：网页给了 name 的照它分开，没给的照第几组分开。"""
+    r = visit(path, "帮我填 {url}，第一位是男，第二位是女")
+    a, _, _, b = re.findall(r'radio "(?:男|女)[^\n]*?\[ref=(\w+)\]', r.shown)
+    first, second = r.do("fill", ref=a, value="男", basis="said", source="第一位是男"), r.do("fill", ref=b, value="女", basis="said", source="第二位是女")
+    assert first[0] == second[0] == "allow" and "性别（第 2 个）" in second[1], (first, second)
+    r.do("look")
+    assert [(x["label"], x["value"]) for x in r.state["seen"].values()] == [("性别", "男"), ("性别", "女")]
