@@ -33,7 +33,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BIN, hide, password as fillPassword } from './secret.mjs';
+import { BIN, hide, password as fillPassword, pressed, saw } from './secret.mjs';
 import { run as shell, stop as stopCommands } from './shell.mjs';
 
 const M = os.homedir() + '/.qwen/browser-use/node_modules/';
@@ -297,6 +297,7 @@ function number(cells) {
   }
 }
 
+const locks = () => Object.values(state.items).filter((i) => i.type === 'password' && INPUT.includes(i.role) && !i.unseen).map(keyOf);      // 这一页上的密码格（它外面的 label 也认成它，不算）
 const mine = (k) => state.filled.findLast((f) => f.key === k && !f.gone);       // 这一格我们最后一次填的
 
 function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
@@ -347,7 +348,7 @@ function touch({ alive, step, note }, act, landed = () => {}) {
 }
 
 // 网页弹了框，记下来给关卡看
-function boxed(type, message) { box = Date.now(); state.dialog = { type, message: whole(message, 2000) }; save(); }
+function boxed(type, message) { box = Date.now(); state.dialog = { type, message: whole(message, 2000) }; saw(tab.id, [message]); save(); }
 // 弹着框的时候什么都做不了：先 answer。他自己在浏览器里点掉了的，当没有
 async function free(now) {
   const asks = await now.step(tab.getJsDialog());
@@ -438,6 +439,7 @@ async function look(now, shot) {
   });
   state.text = whole(plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, ''), TEXT);
   cells.forEach(remember);
+  saw(t.id, state.text.split('\n'), locks().length, cells.map((i) => mine(keyOf(i))?.value).filter(Boolean));
   const fresh = [...new Set(Object.values(state.items).filter((i) => i.to && !i.unseen).map((i) => i.to))].filter((u) => !links.has(u));
   if (fresh.length) { add('links.jsonl', { page: state.url, links: fresh }); fresh.forEach((u) => links.add(u)); }
   view = { ...shot, shown, ...arrange(found, shown) };
@@ -573,6 +575,7 @@ async function moved(h, now, pick) {
   if (here && (pick || await step(h.evaluate((e) => e.isConnected)).catch(soft(false)))) return null;      // 弹出来的列表，挑完就收掉了
   while (await staying() === false) { if (Date.now() > until) return { page: '' }; await step(sleep(200)); }
   await step(p.waitForLoadState('domcontentloaded', { timeout: LOAD }));
+  pressed(tab.id);
   return { here, page: await look(now) };
 }
 
@@ -741,8 +744,9 @@ async function click(args, now) {
       hit = true;
       if (to) tab = here;                                           // 新开的那一页是空的
     } else {
-      try { hit = await press(h, d.spot, now); } catch (e) {
+      try { hit = await press(h, d.spot, now); pressed(here.id); } catch (e) {
         if (!(e instanceof Boxed)) throw e;
+        pressed(here.id);
         return done(true, null, `做了：点了「${name}」，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
       }
       if (!hit) return `不知道：点了「${name}」，不知道点上没有。${LATER}`;
@@ -795,7 +799,7 @@ async function upload(args, now) {
 async function password(args, now) {
   const g = passed('password', args), { i, h } = await hold(g, now), before = view;
   if (i.type !== 'password') throw new Error('没做：这一格不是密码格。用 fill。');
-  const { said, ...did } = await fillPassword(g, h, keyOf(i), { step: now.step, touch: (act) => touch(now, act), signal: now.signal });
+  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: keyOf(i), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal });
   add('did.jsonl', { pass: g.pass, ...did });
   await look(now);
   return `做了：${said}。${news(before, g.input.ref)}`;
@@ -878,7 +882,7 @@ tool('fill', '填一格：打字、在下拉框里选、选中一个单选、勾
 tool('click', '点一下网页上的任何东西：按钮、链接、下拉框、表格的一行、一个单元格、一张图、一段字。提交、发送、删除、同意都直接点；付钱的程序会弹框问用户，你也直接点。回话里写着网页变没变、下载了什么文件。', { ref }, inTurn(click));
 tool('upload', '把这台 Mac 上的一个文件传给网页：点名上传的格子，或者「上传」「选择文件」的按钮。', { ref: ref.describe('上传的格子，或者点了会弹出选文件的框的按钮'), path: z.string().min(1).describe('文件的全路径，~/ 开头也行') }, inTurn(upload));
 tool('password', '填密码格。密码你看不到，也不用问用户：Chrome 存着的、程序存着的直接填，都没有的程序弹框请他输一次。先把账号那一格填好，再用它。', {
-  ref: ref.describe('密码那一格'), account: z.string().describe('登录的账号：邮箱、手机号或者用户名；网页上没有账号的写空的'), make: z.boolean().optional().describe('注册新账号、改密码时写 true：程序生成一个新的强密码，存好再填。「再输一遍」的那一格也这样叫') }, inTurn(password));
+  ref: ref.describe('密码那一格'), account: z.string().describe('登录的账号：邮箱、手机号或者用户名；网页上没有账号的写空的'), make: z.boolean().optional().describe('注册新账号、改密码时，设新密码的那一格写 true：用户说了用哪个的用他说的，没说的程序生成一个强的，存好再填。「再输一遍」的那一格也这样叫') }, inTurn(password));
 tool('answer', '点网页弹出来的框（alert、confirm、prompt、要离开这一页）：确定或取消。框开着的时候网页看不了也动不了。', { ok: z.boolean().describe('true 点确定，false 点取消'), text: z.string().optional().describe('prompt 要填的字') }, inTurn(answer));
 tool('run', '在这台 Mac 上跑一条命令（zsh，在用户的主目录里）：看文件、找东西、改文件、装软件都行。没有终端，问不了话：要确认的加 -y，要管理员权限的写 sudo -A。删文件用 /usr/bin/trash。', {
   command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).max(600).optional().describe('最多等几秒，不填是 60。到点没跑完的接着跑，输出写在回话里说的那个文件里') }, inTurn(run));
