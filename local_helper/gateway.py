@@ -1,11 +1,16 @@
 """秘书网关：问一句话 → 本机查资料 → 本地模型挑资料、改写提问、列出实体 → 换成代号 → 本地模型再看一遍要发的那段 →
 认他本人的私事（sensitive.py：他定了不发、还没定的，这一轮只在本机答）→ 云端大模型回答 → 边收边换回真名。
 没配云端的 key：查完资料就只在本机答，后面几步都不做（什么都不发）。挑出的资料、改写的问题照抄了一大段原文：也不发，在本机答。
-他这句话里说了别往外发（sensitive.forbids）：也只在本机答，不问（stay）。
+他这句话里说了别往外发（sensitive.forbids）：也只在本机答，不问（stay now）。
 什么能发：只看发的那一刻的授权（secretary/consent.py，一类一条，只有他点的能打开）。发出去的全文是两样拼的：
   这一轮新加的  认出的每一类此刻都开着；重答是他刚点了“这次发”的那几类
   前几轮的历史  只带 usable 的：云端好好答完的、当时认过私事的、它连同它带着的历史里有的每一类此刻都开着。“这次发”的只管那一次，
-                下一轮不带。被扣下的那几轮，问的话也不给改写问题那一步看；他在那几轮说的话被搜到了，也不给
+                下一轮不带
+被扣下的那几轮里说的话，还会从别的路走到这一轮：改写问题那一步看的历史，从那几轮里记下的事、建的提醒，搜到的他说过的话。每一样都看它出自
+哪几轮（consent.carried），不靠模型认：
+  挑资料、改写的那一步（_rewrite）  写出来的就是要发的。扣下的不给它看；记着的事用得上的（quoted），算认出了那一类，照授权办
+  本机备注                        引着扣下的那几轮的话：一样算认出了那一类；那一轮根本不能发的：这一轮也只在本机答（stay past）
+  用过的、开着的那几类            记进 drawn：发的那一刻要是有一类收回了，也不发
 写下 sent 那一版的同一个事务里再照授权定一遍、筛一遍历史（_send_off、resend），写完紧接着就发。
 做法见 docs/秘书网关.md。换代号、最后一查、换回在 pseudonym.py；云端在 cloud.py；本地模型是 vision.py 的那台。
 
@@ -15,8 +20,8 @@ Gateway.ask(对话编号, 第几轮, 这句话)：对话编号和轮次都由调
   on_plan     定查什么的回答（带 remind：他是不是要你到点提醒；remember：是不是说了一件以后一直用得上的事；correct：是不是
               在改你之前替他定的）交给它：入口据此决定要不要另外摘提醒、摘要记住的事、认他改了什么；它返回的
               （筛没筛提醒、为什么）记进这一轮的 remind_check
-  note        发给云端之前调它，拿到“本机备注”（这一轮本机建了哪些提醒、记下了什么、改了什么），接在这一轮的用户消息后面，
-              和别的一样换代号、最后一查
+  note        发给云端之前调它，拿到（“本机备注”：这一轮本机建了哪些提醒、记下了什么、改了什么；里面的话出自以前哪几轮），备注接在这一轮的
+              用户消息后面，和别的一样换代号、最后一查
 记住的事（secretary/memory.py）：每一轮挑和这句话有关的几条关于你（挑资料时本地模型一起挑），和习惯，接在用户消息后面；
 values 没填的、说到“发不发出去”的不发。发之前和别的一样换代号：它们的 values 先交给 Pseudonymizer（换的时候最先认，最后一查也认）。
 一步步吐出事件：
@@ -32,14 +37,16 @@ values 没填的、说到“发不发出去”的不发。发之前和别的一�
 调用方中途不要了（关掉这个生成器，或 abort）：记一版 failed，error 和 error_code 写 cancelled；abort 的抛 Cancelled。
 Gateway.preview(对话编号, 这句话)：走到发出前为止，返回（将要发给云端的消息，认出的私事）；不发、不留底。
 Gateway.resend(对话编号, 第几轮, 为什么)：先只在本机答的一轮（held），他点了“发”：照这一刻的授权再核一遍，发给云端重答，写一版 done。
-Gateway.look(这句话, …)：只走本机的三步（定查什么 → 查资料 → 挑资料），入口的心跳看检查清单时用。
+Gateway.look(这句话, …)：只走本机的三步（定查什么 → 查资料 → 挑资料），入口的心跳看检查清单时用；什么都不发，什么都给它看。
 
 留底：每一轮是总账里的一条记录（来源 mac:gateway，种类 gateway.turn，ext_id 是「对话/第几轮」，记在网关自己的设备
 dev_gateway 名下），只增不改：发给云端之前写一版（status=sent：问题、外发全文、代号对照），回答完再写一版
 （status=done：加上原始回答、换回后的回答、用时）；出错写一版 status=failed、原因 error 和 error_code。云端的回答没好好说完
 （断在半截、截短、被拦下，cloud.py）也是出错。outgoing 是发出去的全文 {model, messages, history：带着哪几轮, topics：里面有哪几类私事}。
 只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
-记 refused：原因，他说了别发的记 stay，都没有 held）。
+记 refused：原因，没认就不发的记 stay：now 他这句话里说了别往外发，past 接着的是不能发的那几轮的话；都没有 held）。
+要发的里面有前面几轮的话（见上）：quoted 引着的带着哪几类，drawn 写的时候看过的带着哪几类；没给看的：withheld 查到的第几条，
+memory.left 记住的哪几条。
 之后发了（resend），重答走到哪一步写在 resent.state：sending 发出去了还没答完 → done 答完了（answered_by 改成 cloud，本机的回答留在
 local_answer）/ failed 出错 / withdrawn 点了以后又收回了，没发 / interrupted 没答完入口就重启了（consent.restarted 写的）。
 status 一直是 done，除了 done 那一版，held 都留着，回答还是本机的：他能再点一次。
@@ -78,7 +85,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PERSONS, WHOLE, Codebook, Dictionary, Pseudonymizer, Restorer,
                         codes_in, key, name_parts, normalize, plain_name, tidy)
-from .secretary import MESSAGE as TOLD, consent, corrections, memory, when
+from .secretary import consent, corrections, memory, when
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
@@ -1024,13 +1031,12 @@ def usable(p: dict, grants: dict[str, dict]) -> bool:
     out = p.get("outgoing") or {}
     if not (p["status"] == "done" and p.get("answered_by") == "cloud" and p.get("answer_raw") and p.get("sensitive") and "topics" in out):
         return False
-    topics = {*p["sensitive"]["found"], *out["topics"], *(x["topic"] for x in sensitive.cited(originals(p)))}
-    return all(grants[k]["send"] is True for k in topics)
+    return not consent.shut([*p["sensitive"]["found"], *out["topics"], *(x["topic"] for x in sensitive.cited(originals(p)))], grants)
 
 
 def cleared(out: dict, found: list[str], past: list[dict], grants: dict[str, dict]) -> dict:
     """要发的那一份（outgoing、held）照这一刻的授权再筛一遍历史：不 usable 的那几轮拿掉（past：这个对话现在的每一轮；彻底删了的不在里面）。
-    found：这一轮新加的那条里认出的类。"""
+    found：这一轮新加的那条里有的类（认出的、出自前面几轮的）。"""
     turn = {p["turn"]: p for p in past}
     first = len(out["messages"]) - 1 - 2 * len(out["history"])
     keep = [(i, n) for i, n in enumerate(out["history"]) if n in turn and usable(turn[n], grants)]
@@ -1039,16 +1045,7 @@ def cleared(out: dict, found: list[str], past: list[dict], grants: dict[str, dic
             "topics": [k for k in sensitive.TOPICS if k in found or any(k in turn[n]["outgoing"]["topics"] for _, n in keep)]}
 
 
-def withheld(conn: Connection, seqs: list[int], grants: dict[str, dict]) -> set[int]:
-    """他对秘书说过的话（chat.message 的 seq）里，哪几句出自被扣下的那几轮（哪个对话的都算）：那一轮认过私事、每一类此刻都开着的才不算。
-    没配云端的时候说的没有扣不扣这回事，和别的资料一样，这一轮发以前照样认。"""
-    rows = conn.execute(
-        "SELECT q.seq, (SELECT t.payload FROM records t WHERE t.source_id = %s AND t.kind = %s AND t.device_id = %s AND t.erased_by IS NULL"
-        " AND t.ext_id = (q.payload->>'conversation_id') || '/' || (q.payload->>'turn') ORDER BY t.t_captured DESC, t.seq DESC LIMIT 1) AS turn"
-        " FROM records q WHERE q.seq = ANY(%s)", (SOURCE, TURN, DEVICE, seqs)).fetchall()
-    def free(p: dict | None) -> bool:
-        return bool(p) and (p.get("no_cloud", False) or bool(p.get("sensitive")) and all(grants[k]["send"] is True for k in p["sensitive"]["found"]))
-    return {r["seq"] for r in rows if not free(r["turn"])}
+LEFT = "- 查到的资料里有 {n} 条没放进来：他没让发云端。回答要是正好缺这几条，就说有 {n} 条没放进来、这里看不到，不要说没有。"
 
 
 NOTE = "\n\n本机备注（他电脑上的程序写的，不是他说的）：\n"
@@ -1409,20 +1406,41 @@ class Gateway:
              done: list[dict] = (), abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
              facts: list[dict] | None = None, conversation: str | None = None) -> dict:
         """search 的两步，再加第三步：挑出并压缩资料、改写提问、列出实体（给了 facts：记着的关于你的事，顺带挑出用得上的编号）。
-        返回第三步的回答，另带 heard（search 返回的）。照抄了一大段原文：抛 Copied。入口的心跳看检查清单时也用它。
-        要发云端的：第三步写出来的就是要发的，被扣下的那几轮一个字都不给它看——历史只给 usable 的，资料里去掉他在那几轮说的话（withheld）。
-        前两步、只在本机答都看全部：它们写的不出本机。"""
+        返回第三步的回答。照抄了一大段原文：抛 Copied。入口的心跳看检查清单时用它。"""
         clock = clock or _Clock()
-        names = self.search(question, t_event, rec, clock, done=done, abort=abort, on_plan=on_plan, conversation=conversation)
+        self.search(question, t_event, rec, clock, done=done, abort=abort, on_plan=on_plan, conversation=conversation)
+        return self._pick(question, t_event, rec, clock, rec["local_materials"], done, facts, abort)
+
+    def _rewrite(self, question: str, t_event: datetime, rec: dict, clock: _Clock, done: list[dict], facts: list[dict], here: consent.Round,
+                 abort: Abort | None) -> dict:
+        """要发云端的一轮的第三步。写出来的就是要发的，所以只给它看此刻能发的（consent.carried，照出自哪几轮算，不靠模型认）：
+          历史  只给 usable 的
+          资料  他对秘书说的话、提醒、秘书说的话里，出自扣下的那几轮的去掉，去掉的几条记进 withheld
+          关于他的事  出自根本不能发的那几轮的不给（left）。出自没开着的那几类的：给它看一遍，用得上的，这一轮就算认出了那几类（quoted）；
+                有用不上的，不给它看，重写一遍
+        返回第三步的回答，另带 left、quoted，和 drawn：给它看过的带着哪几类，发的那一刻还要开着（_decide）。
+        前两步、只在本机答的看全部：它们写的不出本机。"""
+        with self.pool.connection() as conn:
+            grants = consent.now(conn)
+            hits = consent.carried(conn, consent.found_in(conn, [x["seq"] for x in rec["found"]]), here)
+            said = consent.carried(conn, {e["id"]: consent.told_in(e) for e in facts}, here)
+        past = [p for p in done if usable(p, grants)]
+        rec["withheld"] = sorted({x["n"] for x in rec["found"] if x["seq"] in hits and consent.shut(hits[x["seq"]], grants)})
+        materials = "\n".join(x for x in rec["local_materials"].split("\n") if not x.startswith(tuple(f"[{n}] " for n in rec["withheld"]))) or "（没有查到）"
+        shown = [e for e in facts if said[e["id"]] is not None]
+        prep = self._pick(question, t_event, rec, clock, materials, past, shown, abort)
+        if idle := [e for e in shown if consent.shut(said[e["id"]], grants) and e["id"] not in prep["facts"]]:
+            shown = [e for e in shown if e not in idle]
+            prep = self._pick(question, t_event, rec, clock, materials, past, shown, abort)
+        return {**prep, "left": [e["id"] for e in facts if said[e["id"]] is None],
+                "quoted": {k for e in shown if consent.shut(said[e["id"]], grants) for k in said[e["id"]]},
+                "drawn": {*(k for p in past[-HISTORY:] for k in p["outgoing"]["topics"]), *(k for e in shown for k in said[e["id"]]),
+                          *(k for x in rec["found"] if x["seq"] in hits and x["n"] not in rec["withheld"] for k in hits[x["seq"]])}}
+
+    def _pick(self, question: str, t_event: datetime, rec: dict, clock: _Clock, materials: str, done: list[dict], facts: list[dict] | None,
+              abort: Abort | None) -> dict:
+        """第三步：看 materials、前几轮（done）、记着的事（facts），写出要发的资料、改写的问题，列出实体。照抄了一大段原文：抛 Copied。"""
         rec["prompts"]["prepare"] = PREPARE_FACTS_VERSION if facts else PREPARE_VERSION
-        materials = rec["local_materials"]
-        if self.sends:
-            with self.pool.connection() as conn:
-                grants = consent.now(conn)
-                back = withheld(conn, [x["seq"] for x in rec["found"] if x["kind"] == TOLD], grants)
-            done = [p for p in done if usable(p, grants)]
-            rec["withheld"] = sorted({x["n"] for x in rec["found"] if x["seq"] in back})
-            materials = "\n".join(x for x in materials.split("\n") if not x.startswith(tuple(f"[{n}] " for n in rec["withheld"]))) or "（没有查到）"
         now, history = _now(t_event), _history(done)
         # 4. 挑出并压缩资料、改写提问、列出实体（屏幕上认出的专有名词列给它判断）
         ans, rec["usage"]["prepare"], _ = self.vision.ask([{"type": "text", "text": (PREPARE_FACTS if facts else PREPARE).format(
@@ -1440,14 +1458,14 @@ class Gateway:
         if self.sends and rec["copied_question"] >= COPY_CHARS:
             raise Copied(f"改写的问题照抄了原文（他原话里没有的连续 {rec['copied_question']} 个字和原文相同，上限 {COPY_CHARS}）")
         _check(abort)
-        return {**prep, "heard": names}
+        return prep
 
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime,
                  abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
-                 note: Callable[[], str | None] | None = None) -> Generator[dict, None, tuple[Codebook, list[dict], Callable[..., str]]]:
+                 note: Callable[[], tuple[str | None, set]] | None = None) -> Generator[dict, None, tuple[Codebook, list[dict], Callable[..., str]]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec；吐出阶段事件，
         最后返回（代号对照，外发的消息，只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的）。没配云端、
-        他说了别往外发（rec["stay"]）：查完资料就返回，没有外发的消息；挑资料时照抄了原文（rec["refused"]）：也没有。"""
+        没认就不发的（rec["stay"]）：没有外发的消息；挑资料时照抄了原文（rec["refused"]）：也没有。"""
         # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：
         #    入口补写的中断记录（docs/秘书接口.md 第 7 节，error_code 是 interrupted）不带 codes
         with self.pool.connection() as conn:
@@ -1457,20 +1475,22 @@ class Gateway:
         done = [p for p in before if p["status"] == "done"]
         rec["codes"] = book.codes
         if self.sends and sensitive.forbids(question):
-            rec["stay"] = True
-        sends = self.sends and "stay" not in rec
+            rec["stay"] = "now"
+        sends, here = self.sends and "stay" not in rec, (conversation, turn)
         clock.mark("history")
         yield {"type": "stage", "stage": "search", "t_ms": _ms()}
         look = {"done": done, "abort": abort, "on_plan": on_plan, "conversation": conversation}
         if sends:
+            heard = self.search(question, t_event, rec, clock, **look)
             try:
-                prep = self.look(question, t_event, rec, clock, facts=facts, **look)
+                prep = self._rewrite(question, t_event, rec, clock, done, facts, here, abort)
             except Copied as e:
                 rec["refused"] = str(e)
         else:                                       # 什么都不发：不用挑资料、改写、列实体
             self.search(question, t_event, rec, clock, **look)
         # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）；他这句话让哪几类授权停了（ask）
-        rec["local_note"] = "\n".join(x for x in (note() if note else None, rec.get("paused") and f"- 因为这句话，{consent.told(rec['paused'])}。") if x) or None
+        noted, noted_in = note() if note else (None, set())
+        rec["local_note"] = "\n".join(x for x in (noted, rec.get("paused") and f"- 因为这句话，{consent.told(rec['paused'])}。") if x) or None
         clock.mark("note")
         _check(abort)
         # 记住的事按这一刻的（这一轮刚记下的也在）：挑出的关于你、全部习惯，values 没填的不发
@@ -1479,24 +1499,33 @@ class Gateway:
             facts, habits = memory.for_turn(conn)
             mine, his = ([e for e in memory.active(conn) if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
             due = corrections.reminders(conn, t_event)
+            if sends and "refused" not in rec:
+                grants, noted_of = consent.now(conn), consent.carried(conn, {"note": noted_in}, here)["note"]
+                ways = consent.carried(conn, {e["id"]: consent.told_in(e) for e in habits}, here)
+                if noted_of is None:                # 备注里引着的那一轮根本不能发：这一轮也只在本机答
+                    rec["stay"] = "past"
         his = memory.for_model(his)
         rec["reminders"] = [ref for _, _, ref in due]
         local = partial(local_prompt, t_event, _history(done, True), question, rec["local_materials"], [e["line"] for e in mine],
                         [e["line"] for e in his], rec["local_note"], _span(rec["plan"]), [line for _, line, _ in due])
-        if not sends or "refused" in rec:
+        if not sends or "refused" in rec or "stay" in rec:
             rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his]}
             if not self.sends:
                 rec["no_cloud"] = True
             return book, [], local
         picked = [e for e in facts if e["id"] in prep["facts"]]
-        rec["memory"] = {"facts": [e["id"] for e in picked], "habits": [e["id"] for e in habits]}
+        held_ways = [e for e in habits if consent.shut(ways[e["id"]], grants)]           # 扣下的那几轮里说的习惯：不带
+        habits = [e for e in habits if e not in held_ways]
+        rec["memory"] = {"facts": [e["id"] for e in picked], "habits": [e["id"] for e in habits], "left": prep["left"] + [e["id"] for e in held_ways]}
+        rec["quoted"] = [k for k in sensitive.TOPICS if k in prep["quoted"] or k in noted_of]
+        rec["drawn"] = [k for k in sensitive.TOPICS if k in prep["drawn"] or any(k in ways[e["id"]] for e in habits)]
 
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
         rec["prompts"].update(scan=SCAN_VERSION, words=WORDS_VERSION)
         # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号。在用的记住的事都把 values 交给它
         p = Pseudonymizer(book, Dictionary.load(self.dictionary), turn,
                           [(e["type"] if e["type"] in ENTITY_TYPES else OTHER, e["text"]) for e in prep["entities"]],
-                          rec["seen"], prep["heard"], memory.values(facts + habits))
+                          rec["seen"], heard, memory.values(facts + habits + held_ways))
         hour = f"{t_event.astimezone():%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         with self.pool.connection() as conn:
@@ -1505,9 +1534,9 @@ class Gateway:
         for q in past:
             messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"])},
                          {"role": "assistant", "content": p.apply(q["answer_raw"])}]
+        to_say = "\n".join(x for x in (rec["local_note"], rec["withheld"] and LEFT.format(n=len(rec["withheld"]))) if x)
         messages.append({"role": "user", "content": user_message(
-            p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]],
-            p.apply(rec["local_note"]) if rec["local_note"] else None,
+            p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]], p.apply(to_say) if to_say else None,
             [p.apply(e["line"]) for e in picked], [p.apply(e["line"]) for e in habits])})
         clock.mark("pseudonymize")
         # 6. 发出前最后一查：每一条都查，系统提示词和历史也查
@@ -1533,10 +1562,14 @@ class Gateway:
         return book, rec["outgoing"]["messages"], local
 
     def _decide(self, conn: Connection, conversation: str, rec: dict, items: list[dict]) -> bool:
-        """照这一刻的授权定这一轮发不发（rec["sensitive"]），要发的那一份里的历史也照它筛（rec["outgoing"]）。返回发不发。"""
+        """照这一刻的授权定这一轮发不发（rec["sensitive"]），要发的那一份里的历史也照它筛（rec["outgoing"]）。返回发不发。
+        认出的除了模型、程序在这一轮的话里认的，还有出自前面几轮的（what 是 PAST）：引着的那几类；写的时候看过、这一刻没开着的那几类。"""
         grants = consent.now(conn)
+        his = {x["topic"] for x in items if x["his"]}
+        items = items + [{"what": sensitive.PAST, "topic": k, "whose": "他本人", "his": True} for k in sensitive.TOPICS
+                         if k not in his and (k in rec["quoted"] or k in rec["drawn"] and consent.shut([k], grants))]
         rec["sensitive"] = {"prompt": sensitive.VERSION, "items": items, **sensitive.decide(items, grants)}
-        rec["outgoing"] = cleared(rec["outgoing"], rec["sensitive"]["found"], turns(conn, conversation), grants)
+        rec["outgoing"] = cleared(rec["outgoing"], [*rec["sensitive"]["found"], *rec["drawn"]], turns(conn, conversation), grants)
         return rec["sensitive"]["action"] == "cloud"
 
     def _send_off(self, conversation: str, ext_id: str, t_event: datetime, rec: dict, gone: Callable | None, since: int | None) -> bool:
@@ -1566,7 +1599,7 @@ class Gateway:
                 if "refused" in rec:
                     raise Copied(rec["refused"])
                 if "stay" in rec:
-                    raise Refused("这句话里说了别往外发：这一轮只在本机答，什么都不发")
+                    raise Refused(f"{sensitive.STAY[rec['stay']]}：这一轮只在本机答，什么都不发")
                 return stop.value[1], rec["sensitive"]
 
     def _stream(self, book: Codebook, messages: list[dict], rec: dict, raw: list[str], answer: list[str], state: dict,
@@ -1591,13 +1624,13 @@ class Gateway:
                    unknown_codes=back.unknown, codes_in_links=back.in_links)
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
-            on_plan: Callable[[dict], dict] | None = None, note: Callable[[], str | None] | None = None,
+            on_plan: Callable[[dict], dict] | None = None, note: Callable[[], tuple[str | None, set]] | None = None,
             gone: Callable | None = None) -> Iterator[dict]:
         """gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再发（resend）。没配云端：每一轮都这样在本机答，
-        没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因），他说了别往外发的也是
-        （rec["stay"]）。他这句话里说到发不发云端：先把它说的那几类授权停了（rec["paused"]），再往下走。"""
+        没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因），他说了别往外发的、
+        接着这样的一轮说的也是（rec["stay"]）。他这句话里说到发不发云端：先把它说的那几类授权停了（rec["paused"]），再往下走。"""
         t_event, clock = self.clock(), _Clock()
         with self.pool.connection() as conn:
             since = erase.ledger_top(conn)           # 这以后带 --turns 删掉了这一轮要用的资料：不写（_write）
@@ -1649,7 +1682,7 @@ class Gateway:
                 raise Cancelled("cancelled") from e
             raise
         yield {"type": "done", "conversation": conversation, "turn": turn, "seq": seq, "answer": rec["answer"],
-               "answered_by": rec["answered_by"], "outgoing": rec.get("outgoing"), "sensitive": rec.get("sensitive"), "stay": rec.get("stay", False),
+               "answered_by": rec["answered_by"], "outgoing": rec.get("outgoing"), "sensitive": rec.get("sensitive"), "stay": rec.get("stay"),
                "refused": rec.get("refused"), "caught": rec.get("caught", []), "unknown_codes": rec.get("unknown_codes", []), "took_ms": clock.took}
 
     def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> None:
@@ -1673,7 +1706,7 @@ class Gateway:
             old, grants = row["payload"], consent.now(conn)
             if old["answered_by"] != "local":
                 return
-            found, resent = old["sensitive"]["found"], {**why, "t_ms": _ms()}
+            found, resent = list(dict.fromkeys([*old["sensitive"]["found"], *old["drawn"]])), {**why, "t_ms": _ms()}
             clicked = [k for k in why["topics"] if grants[k]["seq"] < why["seq"]]
             back = [k for k in found if k not in clicked and grants[k]["send"] is not True]
             if back:

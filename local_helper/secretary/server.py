@@ -731,8 +731,9 @@ class Entrance:
             hear.planned(plan)
             return screen.planned(plan)
 
-        def note() -> str | None:
-            return "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
+        def note() -> tuple[str | None, set[consent.Round]]:
+            text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
+            return text, fix.told_in() | screen.told_in() | hear.kept_in
         self.sync_memory()
         try:
             fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)

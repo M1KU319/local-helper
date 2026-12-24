@@ -29,7 +29,7 @@ from typing import Callable
 
 from ..gateway import Erased, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, corrections, ledger, memory, retime, rules, when
+from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, consent, corrections, ledger, memory, retime, rules, when
 from .remember import own_words
 from .when import day_time
 
@@ -216,6 +216,7 @@ class Fix:
         self.lines: list[str] = []
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
+        self.kept_in: set[tuple[str, int]] = set()   # 撤销的那几条记住的事出自哪几轮
         self.because: str | None = None              # 为什么看：plan、words、mention
 
     def planned(self, plan: dict) -> None:
@@ -236,6 +237,11 @@ class Fix:
             return None
         self.thread.join()
         return "\n".join(self.lines) or None
+
+    def told_in(self) -> set[tuple[str, int]]:
+        """备注里的话出自以前哪几轮：改的、问他的那几条提醒，撤销的那几条记住的事，内容是在哪几轮里说的。"""
+        with self.app.pool.connection() as conn:
+            return self.kept_in.union(*consent.reminded_in(conn, self.touched).values())
 
     def erased(self, conn) -> bool:
         """这一轮改了的、问他的提醒里有没有这一会儿被彻底删了的：备注里有它的字，这一轮就不能再写。"""
@@ -357,6 +363,7 @@ class Fix:
             return
         line = corrections.said(c)
         rec["made"].append({"id": c["correction_id"], "line": line})
+        self.kept_in |= consent.told_in(e)
         self.lines.append(f"- 改了：{line}。")
 
 

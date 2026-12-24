@@ -81,7 +81,7 @@ def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
                 if ev["caught"]:
                     print(f"（最后一查拦下 {len(ev['caught'])} 处）", file=err)
                 if ev["answered_by"] == "local":
-                    why = "你这句话里说了别往外发：没发云端，在本机答的" if ev["stay"] else f"{ev['refused']}：没发云端，在本机答的" if ev["refused"] \
+                    why = f"{gateway.sensitive.STAY[ev['stay']]}：没发云端，在本机答的" if ev["stay"] else f"{ev['refused']}：没发云端，在本机答的" if ev["refused"] \
                         else gateway.sensitive_line(ev["sensitive"])
                     print(f"（{why}）", file=err)
                 print(f"（对话 {ev['conversation']} 第 {ev['turn']} 轮；接着问：local-helper ask -c {ev['conversation']} …）",

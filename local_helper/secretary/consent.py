@@ -11,6 +11,8 @@
 每一版的 by 记着是谁改的（card、app、cli、line、talk、memo、errand）、指到哪儿；不抄他的原话：那一句彻底删了，这里不留。
 读现在的值按 seq 取最后一版；最后一版被删了也不看以前的，当没定过。
 
+  rounds()  以前的一轮里说的话带着哪几类私事。发出去的字也会出自以前各轮：不光是历史，还有从那几轮里记下的事、建的提醒、搜到的话。
+            carried() 算一样东西出自的那几轮合起来带着哪几类；有一类此刻没开着、或者那一轮没认过，就不能照常发（网关的 _drawn）
 网关认出一轮要发的有他的私事，照授权办；有没定过的类，这一轮先只在本机答。答完（入口 work 的收尾）：
   after()   写一条决定记录（point cloud：认出了哪几类、照哪条授权）；有要问的类，在这个对话里发一张卡片（chat.proactive，
             reason cloud，带 learn_id）和要他答的那一问（chat.learn，point cloud，topics：问的几类）
@@ -34,7 +36,7 @@ from ..blobstore import BlobStore
 from ..ingest import LEDGER_LOCK
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..sensitive import TOPICS
-from . import CONSENT, FACT, GATEWAY, HABIT, LEARN, PROACTIVE, SERVER, SOURCE, decisions, ledger
+from . import CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, corrections, decisions, ledger
 from .rules import ONLY_CLICKS
 
 ONCE, ALWAYS, NEVER = "once", "always", "never"
@@ -137,6 +139,72 @@ def obj(x: dict) -> dict:
     return {k: x[k] for k in ("topic", "name", "send", "changed_ms", "why")}
 
 
+# ───────────── 出自以前哪几轮 ─────────────
+
+Round = tuple[str, int]             # （对话，第几轮）
+
+
+def rounds(conn: Connection, which: set[Round]) -> dict[Round, list[str] | None]:
+    """以前的几轮里他说的话，各带着哪几类私事：那一轮认出的。没配云端的时候说的是空的：没有扣不扣这回事，和别的资料一样，这一轮发以前照样认。
+    没认过的（他说了别往外发、没走到认那一步、彻底删了）是 None：一个字都不能发。"""
+    rows = {r["ext_id"]: r["payload"] for r in conn.execute(
+        "SELECT DISTINCT ON (ext_id) ext_id, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+        " AND ext_id = ANY(%s) ORDER BY ext_id, t_captured DESC, seq DESC", (GW_SOURCE, TURN, GATEWAY, [f"{c}/{n}" for c, n in which]))}
+
+    def has(p: dict) -> list[str] | None:
+        return [] if p.get("no_cloud") else p["sensitive"]["found"] if p.get("sensitive") else None
+    return {(c, n): has(rows.get(f"{c}/{n}", {})) for c, n in which}
+
+
+def carried(conn: Connection, things: dict, here: Round) -> dict:
+    """几样东西（things：哪一样 → 它出自的那几轮；说不清出自哪的是 None）各带着哪几类：哪一样 → 类；里面有一轮不能发的是 None。
+    here：现在这一轮，不算以前的。"""
+    of = rounds(conn, {r for x in things.values() if x is not None for r in x} - {here})
+
+    def total(x: set[Round] | None) -> list[str] | None:
+        got = None if x is None else [of[r] for r in x - {here}]
+        return None if got is None or None in got else [k for k in TOPICS if any(k in g for g in got)]
+    return {k: total(x) for k, x in things.items()}
+
+
+def shut(topics: list[str] | None, grants: dict[str, dict]) -> bool:
+    """带着这几类的一样东西（carried）此刻不能照常发：不能发的那几轮的，或者有一类没开着。"""
+    return topics is None or any(grants[k]["send"] is not True for k in topics)
+
+
+def told_in(e: dict) -> set[Round]:
+    """记住的一条出自哪一轮。他亲手写的、改过的不算哪一轮的。"""
+    return {(e["said_in"]["conversation_id"], e["said_in"]["turn"])} if e["said_in"] and e["origin"]["by"] == "said" else set()
+
+
+def reminded_in(conn: Connection, ids: list[str]) -> dict[str, set[Round]]:
+    """几条提醒的内容各出自哪几轮：建它的那一轮，在对话里改过它内容的那几轮。备忘里听出来的、命令行建的没有。"""
+    out: dict[str, set[Round]] = {i: set() for i in ids}
+    for r in conn.execute(
+            "SELECT ext_id AS id, payload->>'conversation_id' AS conv, (payload->>'turn')::int AS turn FROM records WHERE source_id = %s AND kind = %s"
+            " AND ext_id = ANY(%s) AND erased_by IS NULL UNION SELECT payload->>'reminder_id', payload->'where'->>'conversation_id',"
+            " (payload->'where'->>'turn')::int FROM records WHERE source_id = %s AND kind = %s AND payload->>'reminder_id' = ANY(%s)"
+            " AND payload->>'action' = %s AND erased_by IS NULL", (SOURCE, REMINDER, ids, SOURCE, CORRECTION, ids, corrections.REWORD)):
+        if r["turn"] is not None:
+            out[r["id"]].add((r["conv"], r["turn"]))
+    return out
+
+
+def found_in(conn: Connection, seqs: list[int]) -> dict[int, set[Round] | None]:
+    """查到的资料（记录编号）里，秘书这一层记的各出自哪几轮：他对秘书说的话、提醒、秘书说的话（到点说的照那条提醒算；备忘、检查清单的不出自
+    哪一轮；别的——问他的、说后台毛病的——里面可能引着他的话，说不清出自哪，None）。别的资料不在里面。"""
+    rows = conn.execute("SELECT seq, kind, ext_id, payload FROM records WHERE seq = ANY(%s) AND source_id = %s AND kind = ANY(%s)",
+                        (seqs, SOURCE, [MESSAGE, REMINDER, PROACTIVE])).fetchall()
+    rid = {r["seq"]: r["ext_id"] if r["kind"] == REMINDER else r["payload"].get("reminder_id") for r in rows}
+    of = reminded_in(conn, [x for x in rid.values() if x])
+
+    def one(r: dict) -> set[Round] | None:
+        if r["kind"] == MESSAGE:
+            return {(r["payload"]["conversation_id"], r["payload"]["turn"])}
+        return of[rid[r["seq"]]] if rid[r["seq"]] else set() if r["payload"].get("reason") in ("memo", "heartbeat") else None
+    return {r["seq"]: one(r) for r in rows}
+
+
 # ───────────── 卡片 ─────────────
 
 def questions(conn: Connection, lid: str | None = None) -> list[dict]:
@@ -171,7 +239,8 @@ def after(app, conversation: str, turn: int) -> str | None:
         p = ledger.turn_head(conn, conversation, turn)["payload"]
     sens, t = p.get("sensitive"), ledger.now_ms()
     if p.get("stay"):
-        app.write([decisions.record(decisions.CLOUD, "这一轮只在本机答，没发给云端", decisions.SAID, "你这句话里说了别往外发", by=decisions.CODE,
+        app.write([decisions.record(decisions.CLOUD, "这一轮只在本机答，没发给云端", decisions.SAID if p["stay"] == "now" else decisions.SELF,
+                                    sensitive.STAY[p["stay"]], by=decisions.CODE,
                                     conversation_id=conversation, turn=turn, refs=[{"kind": "gateway.turn", "id": f"{conversation}/{turn}"}], t_ms=t)],
                   conv=conversation)
         return None

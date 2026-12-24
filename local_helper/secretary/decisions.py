@@ -628,7 +628,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     if r.get("no_cloud"):
         out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
     elif r.get("stay"):
-        out.append({"title": "发不发云端", "lines": ["你这句话里说了别往外发：这一轮只在本机答，什么都没发出去"]})
+        out.append({"title": "发不发云端", "lines": [f"{sensitive.STAY[r['stay']]}：这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
         out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
@@ -676,6 +676,8 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         who = "给本地模型看的" if here else "留着没发的" if r.get("answered_by") == "local" else "发给云端的"
         lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if here else "（只挑和这句话有关的）")
                      + f"、你的习惯 {len(used['habits'])} 条")
+        if used.get("left"):
+            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if i in entries) + "，是你在没发云端的那几轮里说的")
     return lines
 
 
@@ -696,7 +698,7 @@ def _sent(r: dict) -> list[str]:
             "failed": f"发给云端时出错了（{sent.get('error')}），回答还是本机的", "withdrawn": f"没有发，{sent.get('why')}，回答还是本机的",
             "interrupted": "还没答完后台就重启了，没再发，回答还是本机的"}[sent["state"]])
     if r.get("withheld"):
-        lines.append(f"查到的资料里有 {len(r['withheld'])} 句是你在没发云端的那几轮里说的，没放进要发的")
+        lines.append(f"查到的资料里有 {len(r['withheld'])} 条是你在没发云端的那几轮里说的，没放进要发的")
     if r.get("cloud_called") and (past := r["outgoing"]["history"]):
         lines.append(f"发出去的带着前面第 {'、'.join(map(str, past))} 轮的问答")
     return lines

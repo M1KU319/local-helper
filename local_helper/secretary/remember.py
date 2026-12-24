@@ -114,6 +114,7 @@ class Hear:
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么摘：plan、words、errand（办事时说的，每一句都摘）
         self.made: list[dict] = []                   # 新记下的几条
+        self.kept_in: set[tuple[str, int]] = set()   # 备注里引着的、以前记的那几条出自哪几轮
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断要记，或话里有“记住”这类字，就另起一个线程摘。"""
@@ -205,6 +206,7 @@ class Hear:
             cause = {"by": "said", **said}
             if twin is not None and twin["status"] == "active":      # 又说了一遍：来源换成这一句（一版，不新建）
                 rec["same"].append(twin["id"])
+                self.kept_in |= consent.told_in(twin)
                 recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said_in}, cause, t))
                 self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}{managed(twin['line'], None)}。没有再记一条。")
                 continue
@@ -218,6 +220,7 @@ class Hear:
             self.made.append(e)
             now[mid] = e
             if old is not None:
+                self.kept_in |= consent.told_in(old)
                 recs.append(memory.version(old, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t))
                 now[old["id"]] = {**old, "status": "replaced"}
             ruled = memory.replacing([x for x in now.values() if x["id"] != (old or {}).get("id")], mid, it["rule"], cause, t)

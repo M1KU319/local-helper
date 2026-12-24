@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_secretary import CUT, REMEMBER, SENSITIVE, Lh, uid
+from test_secretary import ASKED, CORRECT, CUT, REMEMBER, SENSITIVE, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_proactive import proactive
 
@@ -526,6 +526,178 @@ def test_a_held_turn_never_leaks_through_the_rewrite(lh, env):
     p = head(env, conv, 3 - 1)
     assert p["withheld"] and "蓝色盒子里" in p["local_materials"]
     assert any("没放进要发的" in x for s in c.turn(conv, 2)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
+
+
+# 扣下的那几轮里说的话，还会从别的路走到后面几轮：接着补时间的提醒、改以前的提醒、记下的事和习惯、搜到的提醒和到点说的话。
+# 下面每一条里，认私事的假模型从第二轮起一样都认不出来：拦得住只能靠“这句话出自哪一轮”
+
+def blind(lh) -> None:
+    lh.local.answers[SENSITIVE] = {"items": []}
+
+
+def remind(lh, *items: tuple[str, str | None]) -> None:
+    lh.local.remind = bool(items)
+    lh.local.answers[ASKED] = {"reminders": [{"what": w, "when": t, "repeat": None, "until": None} for w, t in items]}
+
+
+def test_a_reminder_finished_in_the_next_turn(lh, env):
+    """第一轮说了要提醒什么、没说几点（扣下了），第二轮只补了时间：备注里写着第一轮的事，归那一类，先问。"""
+    c, conv = lh.client(), uid()
+    remind(lh, ("拿降压药", None))
+    chat(lh, c, conv, "提醒我去拿降压药")
+    remind(lh, ("拿降压药", "明天早上8点"))
+    blind(lh)
+    chat(lh, c, conv, "明天早上8点")
+    p = head(env, conv, 2)
+    assert "拿降压药" in p["local_note"] and p["sensitive"]["found"] == ["health"] and p["answered_by"] == "local"
+    assert card(lh, 2)["topics"] == ["health"]
+    remind(lh)
+    answered_by_cloud(lh, c, conv, 2, learns(env)[-1]["learn_id"], "once", ["好的。"])          # 他点了这一次：发
+    c.set_consent("health", True)
+    remind(lh, ("拿降压药", "后天早上8点"))
+    chat(lh, c, conv, "后天早上8点也要", cloud=["好的。"])
+
+
+def test_a_reminder_finished_after_he_said_no(lh, env):
+    """第一轮说了别往外发，第二轮接着补时间：也只在本机答，不问。第三轮再补：一样。"""
+    c, conv = lh.client(), uid()
+    remind(lh, ("去蓝色盒子那里", None))
+    chat(lh, c, conv, "这件事别告诉云端：提醒我去蓝色盒子那里")
+    blind(lh)
+    for turn, said in ((2, "早一点"), (3, "明天早上8点")):
+        remind(lh, ("去蓝色盒子那里", said if turn == 3 else None))
+        chat(lh, c, conv, said)
+        p = head(env, conv, turn)
+        assert "蓝色盒子" in p["local_note"] and p["stay"] and "held" not in p and "outgoing" not in p
+    assert lh.cloud.calls == 0 and learns(env) == []
+    assert any("前面说过的事" in x for s in c.turn(conv, 3)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
+
+
+def test_changing_a_reminder_made_in_a_held_turn(lh, env):
+    """扣下的那一轮里建的提醒，后来在同一个对话里取消：备注里有它的内容，先问。"""
+    c, conv = lh.client(), uid()
+    remind(lh, ("拿降压药", "明天早上8点"))
+    chat(lh, c, conv, "明天早上8点提醒我拿降压药")
+    remind(lh)
+    blind(lh)
+    lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"target": "r1", "action": "cancel", "once": False, "what": None, "when": None, "reason": None}]}
+    chat(lh, c, conv, "刚才那个不用了")
+    p = head(env, conv, 2)
+    assert "拿降压药" in p["local_note"] and p["sensitive"]["found"] == ["health"] and lh.cloud.calls == 0
+
+
+def remembered(lh, env, c, line: str, kind: str = "fact", said: str = "我的降压药放在蓝色盒子里") -> str:
+    """在一轮里说了一句、记下了一条。返回它的编号。"""
+    lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [item(kind, line)]}
+    chat(lh, c, uid(), said)
+    lh.local.remember = False
+    [e] = [e for e in memory_heads(env) if e["line"] == line]
+    return e["id"]
+
+
+def memory_heads(env) -> list[dict]:
+    with env.pool.connection() as conn:
+        return memory.heads(conn)
+
+
+def picking(lh, ids: list[str], seen: list[str]) -> None:
+    """假模型挑资料：看见什么就往要发的里抄什么，挑 ids 这几条记着的事。"""
+    lh.local.answers["改写"] = lambda prompt: seen.append(prompt) or {**rewritten_from_history(prompt), "facts": ids}
+
+
+def test_a_fact_said_in_a_held_turn(lh, env):
+    """扣下的那一轮里记下的事：这一轮用得上，归那一类，先问；用不上，挑资料那一步看不到它，照常发。他亲手改过的一句不再算那一轮的。"""
+    c, seen = lh.client(), []
+    mid = remembered(lh, env, c, "早上要吃两粒白色的")
+    blind(lh)
+    picking(lh, [mid], seen)
+    assert follow(c.send(conv := uid(), uid(), "早饭前要做什么"))["end"]["type"] == "done"
+    p = head(env, conv, 1)
+    assert lh.cloud.calls == 0 and p["sensitive"]["found"] == ["health"] and p["memory"]["facts"] == [mid]
+    seen.clear()
+    picking(lh, [], seen)
+    lh.cloud.answers.append(["三点。"])
+    assert follow(c.send(conv := uid(), uid(), "现在几点"))["end"]["type"] == "done"
+    assert lh.cloud.calls == 1 and "白色的" not in got_by_cloud(lh) and "白色的" not in seen[-1]
+    assert head(env, conv, 1)["sensitive"]["found"] == []
+    c.rewrite(mid, "早上要吃两粒白色的维生素")
+    lh.wait(lambda: next(e for e in memory_heads(env) if e["id"] == mid)["values"] is not None)
+    picking(lh, [mid], seen)
+    lh.cloud.answers.append(["吃维生素。"])
+    assert follow(c.send(uid(), uid(), "早饭前要做什么"))["end"]["type"] == "done"
+    assert lh.cloud.calls == 2 and "白色的维生素" in got_by_cloud(lh)
+
+
+@pytest.mark.parametrize("kind", ["fact", "habit"])
+def test_what_was_remembered_after_he_said_no(lh, env, kind):
+    """他说了别往外发的那一轮里记下的：以后哪一轮都不带，挑资料那一步也看不到。"""
+    c, seen = lh.client(), []
+    mid = remembered(lh, env, c, "周三下午不在公司", kind, "这件事别告诉云端：周三下午我不在公司")
+    picking(lh, [mid], seen)
+    lh.cloud.answers.append(["三点。"])
+    assert follow(c.send(conv := uid(), uid(), "现在几点"))["end"]["type"] == "done"
+    assert "不在公司" not in got_by_cloud(lh) and not any("不在公司" in x for x in seen)
+    p = head(env, conv, 1)
+    assert p["memory"]["left"] == [mid] and mid not in p["memory"]["facts" if kind == "fact" else "habits"]
+    assert any("没带" in x for s in c.turn(conv, 1)["explain"] for x in s["lines"])
+
+
+def test_a_habit_said_in_a_held_turn(lh, env):
+    """扣下的那一轮里记下的习惯不带；那一类打开了才带。"""
+    c = lh.client()
+    mid = remembered(lh, env, c, "早上说话轻一点", "habit")
+    chat(lh, c, conv := uid(), "现在几点", cloud=["三点。"])
+    assert "轻一点" not in got_by_cloud(lh) and head(env, conv, 1)["memory"]["left"] == [mid]
+    c.set_consent("health", True)
+    chat(lh, c, conv := uid(), "现在几点", cloud=["三点。"])
+    assert "轻一点" in got_by_cloud(lh) and head(env, conv, 1)["memory"]["left"] == []
+    c.set_consent("health", None)
+    chat(lh, c, conv, "那几号了", cloud=["二十三号。"])                       # 上一轮带着它发过：也不进历史
+    assert "轻一点" not in str(lh.cloud.bodies[-1]) and head(env, conv, 2)["outgoing"]["history"] == []
+
+
+def test_reminders_found_by_searching(lh, env):
+    """扣下的那一轮里建的提醒、它到点时说的话，别的对话里搜到了：不给挑资料那一步。发出去的里面说一句有几条没放进来。"""
+    c = lh.client()
+    remind(lh, ("去蓝色盒子那里拿白色的", "明天早上8点"))
+    chat(lh, c, uid(), "明天早上8点提醒我吃降压药")
+    remind(lh)
+    with env.pool.connection() as conn:
+        [r] = conn.execute("SELECT payload FROM records WHERE kind = 'chat.reminder'").fetchall()
+    lh.app.say(INBOX, "reminder", "该去蓝色盒子那里拿白色的了", "该去了", reminder_id=r["payload"]["reminder_id"])
+    env.project()
+    blind(lh)
+    lh.local.keywords, seen = ["蓝色盒子"], []
+    picking(lh, [], seen)
+    lh.cloud.answers.append(["不知道。"])
+    assert follow(c.send(conv := uid(), uid(), "盒子在哪"))["end"]["type"] == "done"
+    p = head(env, conv, 1)
+    assert {x["kind"] for x in p["found"] if x["n"] in p["withheld"]} >= {"chat.reminder", "chat.proactive"}
+    assert "蓝色盒子" in p["local_materials"] and "蓝色盒子" not in got_by_cloud(lh) and not any("蓝色盒子" in x for x in seen)
+    assert "没放进来" in got_by_cloud(lh)
+
+
+def test_withdrawn_after_the_question_was_rewritten(lh, env):
+    """开着的时候，前一轮的话进了改写出来的问题；还没发出去，那一类收回了：拿掉历史不够，这一轮不发。"""
+    c, conv = lh.client(), uid()
+    c.set_consent("health", True)
+    chat(lh, c, conv, "我的降压药还剩几天", cloud=["吃到下周三。"])
+    picking(lh, [], [])
+    lh.local.answers[SENSITIVE] = lambda prompt: (c.set_consent("health", None), {"items": []})[1]
+    assert follow(c.send(conv, uid(), "那天是几号"))["end"]["type"] == "done"
+    p = head(env, conv, 2)
+    assert lh.cloud.calls == 1 and p["answered_by"] == "local" and p["sensitive"]["ask"] == ["health"]
+
+
+def test_the_check_list_sees_everything(lh, env):
+    """心跳看检查清单只在本机看：扣下的那几轮里说的也给它。"""
+    c = lh.client()
+    chat(lh, c, uid(), "我的降压药放在蓝色盒子里")
+    env.project()
+    lh.local.keywords, rec = ["蓝色盒子"], {"usage": {}}
+    gw = gateway.Gateway(env.pool, lh.app.ctx, None, lh.settings, SERVER, preview=True)            # heartbeat.check 就是这样建的
+    gw.look("盒子里的东西", datetime.now().astimezone(), rec)
+    assert "蓝色盒子里" in lh.local.asked("改写")[-1]
 
 
 # ───────────── 重答的时候又问、重答没成（B10） ─────────────
