@@ -1177,7 +1177,7 @@ def nodded(host: str, amount: str) -> list[dict]:
     for g in reversed([g for g in rows("gate.jsonl") if g["decision"] != "deny" and g["t_ms"] >= spoke]):
         if g["tool"] in ("look", "find", "scroll", "output", "fill", *MEMORY, *LOOKUPS, *READS) or g["tool"] == "press" and g["input"]["key"] != "Enter":
             continue
-        if g.get("kind") == "pay" and had is not None and g["at"].get("site") == host and worth(g["pay"]["amount"]) == had and g["id"] in after and not after[g["id"]].keys() & {"failed", "refused"}:
+        if g.get("pay") and had is not None and g["at"].get("site") == host and worth(g["pay"]["amount"]) == had and g["id"] in after and not after[g["id"]].keys() & {"failed", "refused"}:
             out.append(g)
             if g["decision"] == "ask":
                 return out
@@ -1194,7 +1194,7 @@ def priced(page: dict, what: str, st: dict, host: str, row: dict) -> dict:
     if a["pays"] in ("next", "no") or a["pays"] == "unsure" and not host and not judge.COSTS.search(page["what"]):
         return n | {"decision": "allow", "kind": a["does"] if a["does"] in KINDS else None}
     pay = {k: a[k] for k in ("amount", "payee", "line")}
-    n, past = n | {"kind": "pay", "pay": pay}, [x["id"] for x in rows("gate.jsonl") if x["decision"] != "deny" and same_thing(x) == same_thing(row)]
+    n, past = n | {"kind": "pay" if a["pays"] == "now" else a["does"] if a["does"] in KINDS else None, "pay": pay}, [x["id"] for x in rows("gate.jsonl") if x["decision"] != "deny" and same_thing(x) == same_thing(row)]
     if (same := nodded(host, pay["amount"])) and not any(same_thing(g) == same_thing(row) for g in same):
         return n | {"decision": "allow", "note": "你刚点过头的那一笔，网页又要确认一次"}
     after = {r["id"]: r for r in rows("after.jsonl")}
