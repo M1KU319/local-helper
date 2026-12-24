@@ -842,16 +842,13 @@ def named(steps: list[dict], pages: dict[str, dict], proof: dict[str, dict]) -> 
     return {f"第 {s['n']} 步": s["what"] for s in steps} | {k: page(pages[k]) if k in pages else x["text"].split("：")[0] if k[0] == "f" else kinds[k[0]] for k, x in proof.items()}
 
 
-SHOT = re.compile(r"""(^|[「：
-])\s*(?:- '?/?[a-z]+|'?(?:button|link|cell|row|heading|textbox|checkbox|radio|switch|combobox|option|tab|menuitem|img|columnheader|rowheader|listitem|paragraph|group|dialog|alert|status)(?= "| \[ref=))(?: "((?:[^"\
-]|\.)*)")?(?: \[[^\]
-]*\])*'?(: ?)?""")          # 快照里一行的开头：「- button "提交" [ref=e3]」「- paragraph [ref=e2]: 」
+SHOT = re.compile(r"""(^|[「：\n])\s*(?:- '?/?[a-z]+|'?(?:button|link|cell|row|heading|textbox|checkbox|radio|switch|combobox|option|tab|menuitem|img|columnheader|rowheader|listitem|paragraph|group|dialog|alert|status)(?= "| \[ref=))(?: "((?:[^"\\\n]|\\.)*)")?(?: \[[^\]\n]*\])*'?(: ?)?""")          # 快照里一行的开头：「- button "提交" [ref=e3]」「- paragraph [ref=e2]: 」
 REFS = re.compile(r"\s*\[(?:ref|cursor|level)=[^\]]*\]")
 
 
 def onscreen(text: str) -> str:
     """抄的网页给他看：去掉快照的写法（- paragraph:、- button "提交"、[ref=e3]），只剩字。"""
-    return REFS.sub("", SHOT.sub(lambda m: m[1] + (m[2] or "") + "：" * bool(m[2] and m[3]), text))
+    return REFS.sub("", SHOT.sub(lambda m: m[1] + re.sub(r"\\(.)", r"\1", m[2] or "") + "：" * bool(m[2] and m[3]), text))
 
 
 def human(text: str, names: dict[str, str]) -> str:
