@@ -220,10 +220,15 @@ def everything(text: str, action: str, when: str | None, names: list[str]) -> bo
 
 
 def counted(text: str, action: str, names: list[str], base: date) -> list[tuple[str, int | None]]:
-    """他说了是几条的（「那两条都取消」）：他说的那几个字，几条。别的小句里说的是别的东西的（「家里还有两条鱼」）、说的是另一种改法的，不算。"""
+    """他说了是几条的（「那两条都取消」）：他说的那几个字，几条。别的小句里说的是别的东西的（「家里还有两条鱼」）、说的是另一种改法的，不算。
+    一小句里数了好多遍的，不是在说几条：当成没说清（None）。"""
     out = []
     for c in clauses(text)[1]:
-        for a, b, n in _counts(c.text, tuple(map(phrase.norm, names))):
+        many = _counts(c.text, tuple(map(phrase.norm, names)))
+        if len(many) > 5:
+            out.append((c.text[many[0][0]:many[0][1]], None))
+            continue
+        for a, b, n in many:
             x = c.text[:a] + " " + c.text[b:]
             its = STRONG[action].search(x) or not any(p.search(x) for k, p in STRONG.items() if k != action) and (
                 re.search("^[这那].{1,2}条|提醒|跟进", c.text[a:b]) or not re.sub("[一总]共|加起来", "", _WORDS.sub("", x)).strip() or ACT[action].search(x) and not rest(ACT[action].sub(" ", x), _EVERY, base).strip())
