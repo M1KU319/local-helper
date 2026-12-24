@@ -981,6 +981,8 @@ class Entrance:
     def _done(self, run: Run, ev: dict) -> dict:
         with self.pool.connection() as conn:
             row = ledger.by_seq(conn, ev["seq"])
+        if row["erased_by"]:                       # 写进去以后、读回来以前，对话被彻底删了
+            raise gateway.Erased(run.conversation)
         return {"type": "done", "turn": ledger.turn_obj(row, run.message_id), "message": ledger.answer_obj(row),
                 "outgoing": ev["outgoing"], "took_ms": ev["took_ms"]}
 

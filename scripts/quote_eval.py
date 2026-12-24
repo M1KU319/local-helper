@@ -300,7 +300,7 @@ def run(v: Vision, name: str, runs: int) -> int:
                 print(f"    对｜{json.dumps(case, ensure_ascii=False)[:80]} → {json.dumps(out, ensure_ascii=False, default=str)[:200]}")
             except BadAnswer as e:
                 bad += 1
-                print(f"    不合格式｜{json.dumps(case, ensure_ascii=False)[:80]} → {str(e)[:300]}")
+                print(f"    不合格式｜{json.dumps(case, ensure_ascii=False)[:80]} → {e.shown()}")
     print(f"{name}（{VERSIONS[name]}）：{len(cases)} 句 × {runs} 遍，回答不合格式 {bad} 次"
           + (f"；改写的问题照抄最长 {max(copy)} 字（上限 {gateway.COPY_CHARS}），超了的 {sum(c >= gateway.COPY_CHARS for c in copy)} 次"
              if copy else ""))

@@ -12,7 +12,8 @@
 同一批、同一个 10 分钟、同一篇的别的段照样有；错记在它那条记录上（projection_errors，照 chunks 里的 refused 算）。
 要再试：`local-helper replay vectors`，算过的都在缓存里。
 每次删除（erase.py 的删除记录）以后，缓存里没有任何片段在用的向量（各个向量空间的）全部删掉：向量也带着字的意思，
-删掉的字不能留在缓存里；以前重切留下的旧片段的向量也就一起清了。
+删掉的字不能留在缓存里（被删的那几段，erase.py 当场就清了）；以前重切留下的旧片段的向量也就一起清了。
+追上总账再清（state 里的 purge 记着要清）：从头重放时半路遇到删除记录，后面的记录还没轮到，它们的向量还没有片段在用，清了又要全部重算。
 一批记录的所有小段攒在一起送给模型，本地显卡一次多算一些更快。
 屏幕帧（screen.frame）不一帧一帧算，按片段算（kind 写 screen.segment，见 screen.py）；
 片段写好了看图描述的，描述另成一条（kind 写 screen.description，见 describe.py）；
@@ -63,7 +64,7 @@ class VectorProjector(Projector):
         self._buckets = screen.Touched()     # 要重算的 10 分钟（同 search.py）
         self._errands = errand.Touched()     # 要重做的那几件事（同上）
         self._said = screen.Said()           # 要重新挑由哪条占着的那几句消息（同上）
-        self._purge = False                  # 这一批里有删除记录：flush 最后清掉没人用的缓存
+        self._purge = False                  # 这一批里有删除记录：追上总账以后清掉没人用的缓存（committed）
         self._lacking: dict[str, str] = {}   # 缓存里没有、还没问的：文字指纹 → 字
         self._got: dict[tuple[str, str], str | EmbedderError] = {}   # 问来还没写进库的：（向量空间，文字指纹）→ 向量，或算不出来的原因
 
@@ -159,8 +160,8 @@ class VectorProjector(Projector):
         for h in heads:
             self._add(ctx, *screen.message_doc(h))
         self._write(cur, ctx)
-        if self._purge:
-            cur.execute("DELETE FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_sha256 = e.text_sha256)")
+        if self._purge:          # 和这一批一起提交：停在半路，重启以后照样记得
+            cur.execute("UPDATE projections SET state = coalesce(state, '{}') || '{\"purge\": true}' WHERE name = %s", (self.name,))
             self._purge = False
         self._note_refused(cur)
 
@@ -178,6 +179,10 @@ class VectorProjector(Projector):
 
     def committed(self, conn: Connection, ctx: Ctx) -> None:
         self._got = {}
+        with conn.transaction():
+            if conn.execute("UPDATE projections SET state = state - 'purge' WHERE name = %s AND state ? 'purge'"
+                            " AND cursor_seq >= (SELECT max(seq) FROM records)", (self.name,)).rowcount:
+                conn.execute("DELETE FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_sha256 = e.text_sha256)")
 
     def _note_refused(self, cur: Cursor) -> None:
         """projection_errors 里算不出向量的那些，照 chunks 里现在的 refused 对齐：段没了、算出来了，错跟着没；几篇同在一条记录上的，还有一篇有就留着。"""

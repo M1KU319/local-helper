@@ -187,7 +187,7 @@ def hushed(v: Vision, rounds: int) -> None:
                 got = sensitive.hush(v, text)
             except BadAnswer as e:
                 bad += 1
-                print(f"  不合格式｜{text}｜{str(e)[:200]}")
+                print(f"  不合格式｜{text}｜{e.shown()[:200]}")
                 continue
             took.append(time.monotonic() - t0)
             asked[want] += 1
@@ -224,7 +224,7 @@ def main() -> None:
                 items, _ = sensitive.classify(v, messages, originals=[])
             except BadAnswer as e:
                 bad += 1
-                print(f"  不合格式｜{group}·{name}｜{str(e)[:200]}")
+                print(f"  不合格式｜{group}·{name}｜{e.shown()[:200]}")
                 continue
             took.append(time.monotonic() - t0)
             got = {x["topic"] for x in items if x["his"]}
