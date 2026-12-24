@@ -635,7 +635,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
 def test_no_answer(his, box) -> None:
     (box / "do.json").write_text(json.dumps({"error": "authentication required"}))
     _, text = his.ask(HARD)
-    assert text == "没问到 Gemini：authentication required。不要再问，拿不准的停下来问用户。"
+    assert text == "没做：没问到 Gemini：authentication required。不要再问，拿不准的停下来问用户。"
     assert (his.asks()[-1]["state"], his.asks()[-1]["error"], his.asks()[-1]["sent"]) == ("failed", "authentication required", True)
     (box / "do.json").write_text(json.dumps({"error": "timeout", "try": [["proxy", "play.googleapis.com", 443], ["proxy", "example.com", 443], ["proxy", "example.com", 443]]}))
     assert his.ask(HARD)[1].startswith("没问到 Gemini：timeout（没让它连：play.googleapis.com、example.com）。")
@@ -691,7 +691,7 @@ def test_agy_leaves_nothing_behind(his, box) -> None:
 def test_not_configured(his, monkeypatch) -> None:
     """.env 里没配：没有这个工具，叫了也不行，别的照旧。"""
     his.tool()
-    assert his.tools == ["open", "look", "fill", "click", ASK]
+    assert set(his.tools) == {"open", "look", "find", "fill", "click", "upload", "password", "answer", "run", ASK}
     his.env["LOCAL_HELPER_AGY"] = ""
     his.tool()
     assert "ask_expert" not in his.tools and "没配 Gemini" in his.ask(HARD)[1] and not list(his.d.glob("g*.json"))

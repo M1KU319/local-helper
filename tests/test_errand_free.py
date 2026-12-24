@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,15 @@ def test_signing_up_that_costs(gate) -> None:  # noqa: F811
     """「注册」旁边写着按了就扣钱：是付钱；没写的只是注册。"""
     press = lambda *says: gate("click", {"ref": "e1"}, {"text": "Sign up", "words": ["Sign up", *says]} | BUTTON, SAID, {}, terms=["£9 a month"])[0]      # noqa: E731
     assert press() == press("Free for everyone.") == "allow" and press("Once you sign up we'll charge £9 to your card every month.") == "ask"
+
+
+@pytest.mark.parametrize("text", ["看", "查看", "取消", "免费", "支付", "选择", "the ", "add ", "¥1", "1,"])
+def test_a_button_that_says_one_thing_over_and_over(gate, text: str) -> None:  # noqa: F811
+    """网页给的字又长又重复：认它不能认上几分钟，钩子 30 秒没回话就什么都做不了。"""
+    import words as w
+    t, s = time.time(), text * 200 + "😀房"
+    w.pays(s), w.aside(s), w.charges(s), w.kind(s), w.costly(s, "勾上"), w.costly("办理方式", s), w.sums(s)
+    assert time.time() - t < 2
 
 
 def test_a_pay_link(gate) -> None:  # noqa: F811

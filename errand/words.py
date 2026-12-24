@@ -369,7 +369,7 @@ _MONEY_EN = r"payments?|purchases?|orders?|billing|transfers?|subscriptions?|don
 _OFF = r"(?:取消|撤[销回]|关闭|停止|暂停|去掉|删除|移除|退出|拒绝|不要|放弃|跳过|清空|关掉|解除)"
 # 整句是讲钱的事、管着它的，不是付
 ABOUT_PAY = _any(
-    rf"(?:查看|查询|管理|修改|更改|选择|切换|添加|新增|编辑|我的|全部|历史|下载|打印|导出|看看?)+(?:{_MONEY_ZH})", rf"(?:查看|查询|管理|修改|更改|选择|切换|添加|新增|编辑|我的|全部|历史|下载|打印|导出|去|看看?)*(?:{_MONEY_ZH})(?:的)?(?:记录|方式|方法|说明|须知|指南|历史|明细|详情|状态|流程|结果|凭证|条款|条件|政策|帮助|问题|常见问题|管理|设置|信息|资料|教程|攻略|规则|协议|列表|中心|渠道|标准|时间|期限|提醒|通知|权益|介绍|对比|账[户号]|截图|助手)+",
+    rf"(?:查看|查询|管理|修改|更改|选择|切换|添加|新增|编辑|我的|全部|历史|下载|打印|导出|看)+(?:{_MONEY_ZH})", rf"(?:查看|查询|管理|修改|更改|选择|切换|添加|新增|编辑|我的|全部|历史|下载|打印|导出|去|看)*(?:{_MONEY_ZH})(?:的)?(?:记录|方式|方法|说明|须知|指南|历史|明细|详情|状态|流程|结果|凭证|条款|条件|政策|帮助|问题|常见问题|管理|设置|信息|资料|教程|攻略|规则|协议|列表|中心|渠道|标准|时间|期限|提醒|通知|权益|介绍|对比|账[户号]|截图|助手)+",
     r"(?:待|已|未|部分)(?:付款|支付|缴费?|下单|购买|兑换|充值|续费|开通|订阅|退款|发货|收货)", r"(?:免费|不|无需|不用|先不|暂不|以后再|稍后|下次再?)(?:付款|支付|缴费|购买|下单|充值|续[费订]|开通|订阅|升级|兑换|捐款?|打赏)(?:了|吧)?", r"(?:先不|暂不|不用|以后再|稍后|下次再?)试用",
     rf"{_OFF}(?:此|这个|该|本次|当前|我的)?(?:笔|次|张)?(?:的)?(?:自动)?(?:{_MONEY_ZH}|付款方式|支付方式|自动扣款|扣款|出价|代扣|试用)(?:方式|计划|功能|提醒|项)?", r"退订|退款|(?:申请|发起)退款",
     rf"(?:(?:view|see|manage|edit|change|update|add|save|remove|delete|choose|select|your|my|all|the|a|an|new|past|recent|compare|download|print|show|hide|about) )*(?:{_MONEY_EN})(?: (?:an?|the|your|my))?(?: (?:details?|history|methods?|options?|information|info|status|polic(?:y|ies)|terms|settings|guides?|guidance|help|faqs?|records?|summary|plans?|receipts?|address|preferences|reminders?|confirmation|schedule|dates?|types?|centre|center))+",
