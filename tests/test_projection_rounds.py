@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 
+import psycopg
+import psycopg.errors as E
 import pytest
 from conftest import note
 
@@ -137,6 +139,58 @@ def test_many_records_with_the_same_error(env, caplog):
         assert run_all(env.pool, env.ctx, [Boom()]) == {"boom": 50}
     assert len(caplog.records) == 1 and "50 条" in caplog.text and "第 3 条" not in caplog.text
     assert env.scalar("SELECT error FROM projection_errors WHERE record_seq = 4") == "RuntimeError: 坏在第 3 条\ufffd"
+
+
+@pytest.mark.parametrize("error", [E.DiskFull, E.DeadlockDetected, E.OutOfMemory, E.QueryCanceled, psycopg.OperationalError])
+@pytest.mark.parametrize("at", ["project", "flush", "清掉旧的那版"])
+def test_trouble_of_the_database_counts_on_no_record(env, error, at):
+    """投一条时数据库出了毛病：不记在这一条上，位置不动；下一轮做成。"""
+    env.w.upload([note("n0", "第一条")])
+    env.w.upload([{**note("n1", x), "t_captured_ms": t} for t, x in ((1, "旧的"), (2, "新的"))])
+    once, cleared = [error("编的：带着字")], []
+
+    class Shaky(SearchProjector):
+        name = "shaky"
+
+        def project(self, ctx, cur, head):
+            if at == "清掉旧的那版" and once and head["ext_id"] == "n1":
+                raise ValueError("投不出来")
+            super().project(ctx, cur, head)
+            if at == "project" and once and head["ext_id"] == "n1":
+                raise once.pop()
+
+        def clear(self, cur, rec, seqs):
+            cleared.append(rec["seq"])
+            if at == "清掉旧的那版" and once and len(cleared) == 3:      # 整批一次、单独一次、记错以前清旧的那版一次
+                raise once.pop()
+            super().clear(cur, rec, seqs)
+
+        def flush(self, cur, ctx=None):
+            super().flush(cur, ctx)
+            if at == "flush" and once:
+                raise once.pop()
+    p = Shaky()
+    run_all(env.pool, env.ctx, [p])                  # 暂时的：不抛
+    where = env.scalar("SELECT json_build_array(cursor_seq, last_error) FROM projections WHERE name = 'shaky'")
+    assert where[0] == 0 and where[1].startswith(f"数据库出错：{error.__name__}（") and "带着字" not in where[1]
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0 and not once
+    assert run_all(env.pool, env.ctx, [p]) == {"shaky": 3}
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0 and error_of(env, "shaky") is None
+    assert env.scalar("SELECT array_agg(body ORDER BY body) FROM search_docs") == ["新的", "第一条"]
+
+
+def test_a_record_too_big_for_an_index_is_its_own_trouble(env):
+    """一条的字太长，数据库建不成索引（54000，也是 OperationalError）：再试也一样，记在这一条上，别的照常。"""
+    class Big(SearchProjector):
+        name = "big"
+
+        def project(self, ctx, cur, head):
+            if head["ext_id"] == "n1":
+                cur.execute("SELECT to_tsvector('simple', (SELECT string_agg(md5(i::text), ' ') FROM generate_series(1, 60000) i))")
+            super().project(ctx, cur, head)
+    env.w.upload(notes(0, 3))
+    assert run_all(env.pool, env.ctx, [Big()]) == {"big": 3} and error_of(env, "big") is None
+    assert env.scalar("SELECT array_agg(record_seq) FROM projection_errors WHERE error LIKE 'ProgramLimitExceeded%%'") == [2]
 
 
 def test_an_error_the_database_cannot_store(env):

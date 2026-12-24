@@ -5,7 +5,8 @@
   · 版本号变了、指纹变了（比如换了向量模型），或执行 `local-helper replay 名字`：清空自己的存储，从日志开头重放。
   · 新增一种存储：写一个新的投影器并登记进 REGISTRY，它会自动从头补齐。
   · 各投影器轮着来，一次一批：一个落后很多、出了错，别的照常（run_all）。
-  · 外部服务暂时用不了（比如向量模型的机器关了），或者整批出错：它的位置不动，原因记在 projections.last_error，稍后重试。
+  · 外部服务暂时用不了（比如向量模型的机器关了）、数据库自己出了毛病（断线、死锁、磁盘满），或者整批出错：它的位置不动，
+    原因记在 projections.last_error，稍后重试，不记在哪一条上（not_the_records）。
   · 有一条投不出来：记进 projection_errors，往下走；它以前的版本投影出来的清掉（_failed）。
   · 总账以外的输入变了（比如新写好一条看图描述、一条总结）：往 projection_touches 里写“某个投影器重算某个 10 分钟”
     （touch），那个投影器下一轮和新记录一起处理。
@@ -49,6 +50,16 @@ _BLOB = "sha256, role, name, mime"       # 一条记录引用的文件，取的�
 
 class RetryLater(Exception):
     """暂时性失败（比如外部接口不通）：这一批整体回滚，位置不动，稍后重试。"""
+
+
+def not_the_records(e: Exception) -> None:
+    """投一条记录时出的错：不怪这条的，往上抛，这一批回滚、过后再试，一条都不记。
+    RetryLater；数据库自己的毛病（OperationalError：断线、死锁、磁盘满、内存不够、被取消）。
+    54 开头的除外（ProgramLimitExceeded：一条的字太长，建不成索引）：是这一条的事，再试也一样。"""
+    if isinstance(e, RetryLater):
+        raise e
+    if isinstance(e, psycopg.OperationalError) and not (e.sqlstate or "").startswith("54"):
+        raise RetryLater(f"数据库出错：{where(e)}") from e
 
 
 def why(e: BaseException) -> str:
@@ -186,11 +197,9 @@ def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> Non
             with cur.connection.transaction():
                 p.clear(cur, head, [v["seq"] for v in versions])
                 p.flush(cur, ctx)
-        except RetryLater:
+        except Exception as err:  # noqa: BLE001  清的时候要重算的那一片也算不出来：留着，错已经记下
             p.discard()
-            raise
-        except Exception:  # noqa: BLE001  清的时候要重算的那一片也算不出来：留着，错已经记下
-            p.discard()
+            not_the_records(err)
         _clear_errors(cur, p, versions)
     cur.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
                 " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], error_text(f"{type(e).__name__}: {e}")))
@@ -302,13 +311,11 @@ def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tup
                 for r in recs:
                     _handle(ctx, cur, p, r, r["seq"] in multi)
                 p.flush(cur, ctx)
-        except RetryLater:
-            p.discard()
-            raise
-        except Exception:
+        except Exception as e:
             # 整批失败：改成一条一条来，出错的那条记进 projection_errors，其余照常。
             # 要重算的 10 分钟先单独做；它出错就整轮报错，touches 回滚，下一轮再来。
             p.discard()
+            not_the_records(e)
             if touches:
                 with conn.transaction():
                     for t in touches:
@@ -319,11 +326,9 @@ def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tup
                     with conn.transaction():
                         _handle(ctx, cur, p, r, r["seq"] in multi)
                         p.flush(cur, ctx)
-                except RetryLater:
-                    p.discard()
-                    raise
                 except Exception as e:  # noqa: BLE001
                     p.discard()
+                    not_the_records(e)
                     if r["kind"] == ERASE:     # 删掉的内容不能留在投影里：停在这条删除记录上，直到清掉
                         raise RetryLater(f"清不掉删除记录 {r['seq']}：{where(e)}") from e
                     failed[where(e)] = failed.get(where(e), 0) + 1
