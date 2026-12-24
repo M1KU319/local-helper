@@ -201,7 +201,7 @@ def miscounted(text: str, action: str, many: int, names: list[str], base: date) 
         for a, b, n in _counts(c.text, tuple(map(phrase.norm, names))):
             x = c.text[:a] + " " + c.text[b:]
             its = STRONG[action].search(x) or not any(p.search(x) for k, p in STRONG.items() if k != action) and (
-                re.search("^[这那].{1,2}条|提醒|跟进", c.text[a:b]) or not _WORDS.sub("", x).strip() or ACT[action].search(x) and not rest(ACT[action].sub(" ", x), _EVERY, base).strip())
+                re.search("^[这那].{1,2}条|提醒|跟进", c.text[a:b]) or not re.sub("[一总]共|加起来", "", _WORDS.sub("", x)).strip() or ACT[action].search(x) and not rest(ACT[action].sub(" ", x), _EVERY, base).strip())
             if its and n != many:
                 return c.text[a:b]
     return None
