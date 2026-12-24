@@ -157,7 +157,7 @@ ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/ho
 - 设了不录的窗口后，截图那一刻画面正在变，Screenpipe 会扣下这张截图，只存字（日志里是 `window-filtered screenshot withheld`）。
   搬运器把这种帧照样搬进总账，只是没有图。
 - `/Applications` 里没有第三方密码管理器。装了 1Password、Bitwarden 等，就照样加一个 `--ignored-windows 名字::`。
-- 确认生效：日志里有 `Starting vision recording for monitor 3 (2560x1440)` 和 `local retention auto-enabled (7 days, mode=All)`；
+- 确认生效：日志里有 `Starting vision recording for monitor 1 (2560x1440)`（几号屏每次开机会变） 和 `local retention auto-enabled (7 days, mode=All)`；
   `curl -H "Authorization: Bearer $SCREENPIPE_TOKEN" http://127.0.0.1:3030/retention/status` 返回 `"enabled":true,"retention_days":7,"mode":"all"`。
   保留天数和方式不写进 `store.bin`：每次启动时按命令行参数设（启动 5 秒后它自己调 `/retention/configure`），改参数重装就生效。
 - 改保留方式之前先对账（`python -m collectors.screenpipe check`，见 [screen-capture.md](screen-capture.md) 第二节第 1 条），每张表都不缺再改。
