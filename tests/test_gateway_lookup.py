@@ -207,6 +207,14 @@ def test_only_a_plain_wrong_name_is_put_right(answer, right):
     assert gateway.fix_said(answer, _TALK) == right
 
 
+@pytest.mark.parametrize("answer, source, right", [
+    ("爸说「12 月 8 日（周三）见」", "[1] 12-07 周一 10:00 消息｜WeChat｜家人：爸：12 月 8 日（周三）见", None),               # 他原话里就写错了：引的话不动
+    ("锅炉是 12 月 8 日（周一）修的", "[1] 2025-12-08 周一 10:00 消息｜WeChat｜老宋：老宋：锅炉修好了", None),                    # 去年的那天真是周一
+    ("锅炉是 12 月 8 日（周一）修的", "[1] 12-08 周二 10:00 消息｜WeChat｜老宋：老宋：锅炉修好了", "锅炉是 12 月 8 日（周二）修的")])
+def test_a_date_that_is_right_is_left_alone(answer, source, right):
+    assert when.fix_dates(answer, utc("2026-12-09T14:00:00").astimezone(LONDON), source) == (right or answer)
+
+
 def test_words_in_his_question_do_not_count_as_material(env, tmp_path):
     """他问的话里也引了那一句：看的只是查到的资料，照样改对。"""
     env.w.upload([said("2026-12-08T18:12:00", "李雷", "旧表先留十四天再删", "项目群"), said("2026-12-08T18:30:00", "王芳", "好，就这么办", "项目群")])

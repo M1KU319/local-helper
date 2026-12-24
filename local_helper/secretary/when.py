@@ -280,18 +280,20 @@ def day_words(d: date) -> tuple[list[str], list[str]]:
 def fix_dates(text: str, now: datetime, source: str) -> str:
     """回答里日期和星期几对不上的（「12 月 8 日（星期三）」「周日（12 月 14 日）」「12 月 16 日（下周二）」），照日历改对。哪个是对的看
     source（给模型看的资料）：日期是资料里原样写着的，改星期几；日期是它从资料里的「周日」算出来的，改日期（说了上周、下周的取那一周的，
-    没说的取离它最近的那个星期几）。资料里日期旁边就写着星期几的不算数：程序写的，照抄错不了。没写年的取离现在最近的那一年。
+    没说的取离它最近的那个星期几）。资料里日期旁边就写着星期几的不算数：程序写的，照抄错不了。没写年的取离现在最近的那一年；
+    资料里有另一年的那天、正是这个星期几的，说的是那一年，不改。照资料里原样抄的（引的话里本来就写错了的）不改。
     「下周二」是资料里那天说的、后面注着是几号的（said_weekdays），不从今天算。"""
     base = now.replace(tzinfo=None)
     monday = datetime(base.year, base.month, base.day) - timedelta(days=base.weekday())
-    loose = DATE_DOW.sub(" ", source)
+    loose, copied = DATE_DOW.sub(" ", source), flat(source)
 
-    def day(year: str | None, mo: str, d: str) -> datetime | None:
-        days = []
+    def days(year: str | None, mo: str, d: str) -> list[datetime]:
+        """是哪一天：没写年的，去年、今年、明年的都算，离现在最近的在最前。"""
+        out = []
         for y in [int(year)] if year else (base.year - 1, base.year, base.year + 1):
             with contextlib.suppress(ValueError):
-                days.append(datetime(y, int(mo), int(d)))
-        return min(days, key=lambda x: abs(x - base), default=None)
+                out.append(datetime(y, int(mo), int(d)))
+        return sorted(out, key=lambda x: abs(x - base))
 
     def written(t: datetime) -> bool:
         m = MONTHS[t.month - 1]
@@ -301,9 +303,11 @@ def fix_dates(text: str, now: datetime, source: str) -> str:
     def right(m: re.Match, date_first: bool) -> str:
         g = m.groups()
         (year, mo, gap, d, mo2, d2), (which, name, w) = (g[:6], g[7:]) if date_first else (g[3:], g[:3])
-        t = day(year, mo or mo2, d or d2)
-        want = DAYS.index(w.replace("天", "日"))
-        if t is None or (t.weekday() == want and (not which or (t - monday).days // 7 == WEEKS[which] or f"{which}{name}{w}是 {t:%m-%d}" in source)):
+        some, want = days(year, mo or mo2, d or d2), DAYS.index(w.replace("天", "日"))
+        if not some or flat(m[0]) in copied or any(x.weekday() == want and f"{x:%Y-%m-%d}" in source for x in some):
+            return m[0]
+        t = some[0]
+        if t.weekday() == want and (not which or (t - monday).days // 7 == WEEKS[which] or f"{which}{name}{w}是 {t:%m-%d}" in source):
             return m[0]
         if date_first and (written(t) or not re.search(f"(?:星期|周|礼拜){w}", loose)):
             week = {-1: "上", 0: "这", 1: "下"}.get((t - monday).days // 7, "") if which else ""
