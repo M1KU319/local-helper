@@ -2190,7 +2190,7 @@ _SURE_STREETS = {"street", "road", "avenue", "lane", "crescent", "terrace", "rd"
 # 紧挨着地址、地点代号的门牌零头：「<地址1>, Flat 2」「<地点1>, outside no. 212」「Unit 5, <地址2>」
 _DOOR_AFTER = re.compile(r"[ \t]*+(?:,[ \t]*+)?(?:(?i:outside|opposite|near|at)[ \t]+)?(?i:flat|apt\.?|apartment|unit|suite|room|no\.|number)"
                          r"[ \t]?[0-9]{1,4}[A-Za-z]?(?![A-Za-z0-9])")
-_DOOR_BEFORE = re.compile(r"(?i:flat|apt\.?|apartment|unit|suite|room)[ \t]?[0-9]{1,4}[A-Za-z]?[ \t]*+(?:,[ \t]*+)?$")
+_DOOR_BEFORE = re.compile(r"(?i:flat|apt\.?|apartment|unit|suite|room)[ \t]?[0-9]{1,4}[A-Za-z]?[ \t]*+(?:,[ \t]*+)?\n?\Z")          # 门牌写在上一行的，换行一起进代号，换回来还是两行
 # 年级、班级：「三年级 2 班」「初二(3)班」「Year 3, Class 2B」整个换；年级后面、「班」前面紧挨着代号的并进那个代号（_grades）
 _GRADE = r"(?:(?<![A-Za-z])(?i:year|grade)[ ]?[0-9]{1,2}|(?:[一二三四五六七八九]|(?<![0-9])[1-9])年级)"
 # 一种班，不是班名（「三年级重点班」）
@@ -2394,9 +2394,9 @@ _DASH = "[-‐‑‒–—―−]"
 _SHORT_LABELS = "|".join(sorted({w for w in _LABEL_EN | {k for k in PUBLIC_KEYS if k.isascii()} if w.isalpha() and len(w) <= 4},
                                 key=len, reverse=True))
 _CAPS = r"(?<![A-Za-z0-9])(?!(?i:" + _SHORT_LABELS + r")(?![A-Za-z]))[A-Z]{1,4}"
-_NUM_BEFORE = re.compile(_CAPS + r"(?:[ ]?" + _DASH + r"[ ]?)?$")
+_NUM_BEFORE = re.compile(_CAPS + r"(?:[ ]?" + _DASH + r"[ ]?)?\Z")          # \Z：$ 在末尾的换行前面也算，换行会丢
 _NUM_AFTER = re.compile(r"[ ]?" + _DASH + r"[ ]?(?:[0-9]{3,8}|[A-Z]{1,4}[0-9]{1,6})(?![0-9A-Za-z])")
-_CAPS_BEFORE, _DIGITS_AFTER = re.compile(_CAPS + r"[ ]$"), re.compile(r"[ ][0-9]{2,8}(?![0-9A-Za-z])")
+_CAPS_BEFORE, _DIGITS_AFTER = re.compile(_CAPS + r"[ ]\Z"), re.compile(r"[ ][0-9]{2,8}(?![0-9A-Za-z])")
 _CAPS_ONLY, _DIGITS_ONLY = re.compile(_CAPS), re.compile(r"[0-9]{2,8}")
 _LABEL_BIT = re.compile(r"[ \t:#./,'\"()_-]*(?:(?P<zh>[一-鿿]+)|(?P<en>[A-Za-z]+)(?![A-Za-z0-9]))")
 # 很短的号码（「桌号 12」的 12）：前面写着是号的才换，数人、数钱、说几点的那个 12 不换（_numbered）

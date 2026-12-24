@@ -1688,3 +1688,13 @@ def test_a_password_under_a_bold_label_is_remembered():
     for said in ("**密码**：`hq72kdw`", "- **wifi 密码**：hq72kdw", "**Password:** hq72kdw"):
         p = Pseudonymizer(Codebook(), Dictionary(), 1)
         assert "hq72kdw" not in p.apply(said) and "hq72kdw" not in p.apply("昨天说的 hq72kdw 还能用吗"), said
+
+
+@pytest.mark.parametrize("text, item, out", [
+    ("寄到 Flat 3\n27 Harrowgate Lane", ("地址", "27 Harrowgate Lane"), "寄到 <地址1>"), ("Unit 8,\n27 Harrowgate Lane 收", ("地址", "27 Harrowgate Lane"), "<地址1> 收"), ("Room 6\n芦汀路 52 号", ("地址", "芦汀路 52 号"), "<地址1>"),
+    ("选 plan C\n6318", ("号码", "6318"), "选 plan C\n<号码1>"), ("LX -\n0271", ("号码", "0271"), "LX -\n<号码1>"), ("LX - 0271", ("号码", "0271"), "<号码1>")])
+def test_a_line_break_before_a_code_comes_back(text, item, out):
+    """门牌、字母在上一行的末尾：换回来换行还在（「Flat 3\\n27 …」不是「Flat 327 …」）。"""
+    for kw in ("listed", "second"):
+        got, p = sent(text, **{kw: [item]})
+        assert re.sub("[0-9]+>", "1>", got) == out and back(p, got) == text
