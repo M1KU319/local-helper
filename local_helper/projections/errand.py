@@ -140,6 +140,16 @@ def others(ps: list[dict]) -> str:
     return "还按过，没认出是交、发、删这几类的：" + "、".join(x + f" {n} 次" * (n > 1) for x, n in Counter(f"「{button(p)}」{got(p)}" for p in ps).items())
 
 
+def hanging(p: dict) -> bool:
+    """放行了、问了他，还没有下文的一下：正在做，或者做到一半断了（断电、程序没了），下次起 ./do 关卡才补记。以前的（没有 kind）不说。"""
+    return "kind" in p and p["state"] in ("doing", "asking") and p["do"] != "open"
+
+
+def halfway(ps: list[dict]) -> str:
+    """还没有下文的几下（hanging），一句。"""
+    return "做到一半、还没有下文的：" + "、".join(place(STEP, p) + "（停下来问过你）" * (p["state"] == "asking") for p in ps)
+
+
 def answered(p: dict) -> str:
     """停下来问他的，他怎么答的。"""
     if p["state"] == "refused":
@@ -208,7 +218,7 @@ def _write(rs: list[dict]) -> tuple[str, str]:
     asked = [f"{did(p)}：{answered(p)}" for p in steps if p["why"] and p["state"] in ("done", "refused", "failed")]
     own = [f"{what(p)}：{reason(p, r['tz_offset_min'])}" + f"；输出在记录 {r['seq']}" * bool(p.get("output")) for r in rs if r["kind"] == STEP for p in [r["payload"]]
            if alone(p) and (p["do"] != "fill" or r is cells[p["cell"]][-1])]
-    own += [others(rest)] if (rest := [p for p in steps if loose(p)]) else []
+    own += [f(rest) for f, which in ((others, loose), (halfway, hanging)) if (rest := [p for p in steps if which(p)])]
     replied = [p["reply"] + "".join(f"\n（没找到依据：「{x['claim']}」，{x['why']}）" for x in p["unfounded"]) for r in rs if r["kind"] == REPLY for p in [r["payload"]] if not p["redo"]]
     gemini = [f"问：{p['question']}\n" + (f"答：{p['answer']}" if p["state"] == "done" else consulted(p)) for r in rs if r["kind"] == CONSULT for p in [r["payload"]]]
     last = next((r["payload"] for r in rs if r["kind"] == VERDICT), None)

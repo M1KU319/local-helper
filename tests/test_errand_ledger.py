@@ -615,14 +615,14 @@ def test_not_known_to_be_done_is_not_told_as_done(lh):
     put_in(lh, click("提交申请", "submit", late=True), click("发送", "send", changed=False), ran("sleep 900", exit=None, running=True), ran("make", exit=None),
            PAGE | {"do": "upload", "on": "照片", "kind": "upload", "path": "/Users/x/a.jpg", "bytes": 9, "sha256": "ab", "shown": ""},
            PAGE | {"do": "click", "on": "注册", "kind": "register", "state": "failed", "error": "按钮不见了"}, PAGE | {"do": "click", "on": "删除", "kind": "delete", "state": "denied"},
-           PAGE | {"do": "click", "on": "退出", "kind": "submit", "state": "doing"}, click("保存", changed=False))
+           click("保存", changed=False))
     told = ["按「提交申请」（做成没有不知道）（提交）", "按「发送」（网页看着没变）（发送）", "跑命令 sleep 900（到最后看的时候还在跑）", "跑命令 make（没拿到退出码）",
             "把 /Users/x/a.jpg 传到「照片」（9 字节）（网页上没看到它的名字）"]
     assert list(chosen(lh, "act")) == told and len(rows(lh, "chat.decision")) == 5
     [row] = lh.client().decisions()["decisions"]
     assert row["chose"] == f"{SITE}：没问你就做了 5 处（提交 1、发送 1、上传 1、跑命令 2；2 处做成没有不知道），按了「提交申请（做成没有不知道）」「发送（网页看着没变）」"
     assert row["errand"]["unsure"] == ["保存（网页看着没变）"]
-    assert all(x in body(lh) for x in told) and "「保存（网页看着没变）」" in body(lh) and not any(x in body(lh) for x in ("「注册」", "「删除」", "「退出」"))
+    assert all(x in body(lh) for x in told) and "「保存（网页看着没变）」" in body(lh) and not any(x in body(lh) for x in ("「注册」", "「删除」"))
 
 
 def test_a_result_that_came_late(lh):
@@ -632,6 +632,22 @@ def test_a_result_that_came_late(lh):
     app = lh.client()
     assert [d["chose"] for d in app.decisions(errand_id=RUN)["decisions"]] == ["按「提交申请」（提交）"]
     assert app.decisions()["decisions"][0]["chose"] == f"{SITE}：没问你就做了 1 处（提交 1），按了「提交申请」"
+
+
+def test_what_broke_half_way(lh):
+    """放行了、断在中间的：说还没有下文，不说没提交，也不说做了；补记了结果，就照结果说。以前那一版的照旧。"""
+    start = {"changed", "download"}
+    doing = {k: v for k, v in click("提交申请", "submit", state="doing").items() if k not in start}
+    put_in(lh, cell("职业", "会计"), doing, {k: v for k, v in ran("make", state="doing").items() if k not in ("exit", "ms", "running", "output")},
+           {k: v for k, v in click("支付 ¥680", "pay", state="asking", why="付 ¥680").items() if k not in start})
+    app = lh.client()
+    [row] = app.decisions()["decisions"]
+    assert row["chose"].endswith("，没看到提交") and row["errand"]["pressed"] == [] and row["errand"]["unsure"] == ["提交申请（还没有下文）", "支付 ¥680（还没有下文）"]
+    half = "做到一半、还没有下文的：按「提交申请」、跑的一条命令、按「支付 ¥680」（停下来问过你）"
+    assert [d["chose"] for d in app.decisions(errand_id=RUN)["decisions"]] == [half, "「职业」填「会计」"] and f"它自己做的：\n{half}\n" in body(lh)
+    put_in(lh, click("提交申请", "submit", late=True), PAGE | {"do": "run", "state": "failed", "error": "断了"}, PAGE | {"do": "click", "on": "支付 ¥680", "kind": "pay", "state": "refused", "why": "付 ¥680"}, start=2)
+    [row] = app.decisions()["decisions"]
+    assert row["chose"].endswith("（提交 1；1 处做成没有不知道），按了「提交申请（做成没有不知道）」") and row["errand"]["unsure"] == [] and "还没有下文" not in body(lh)
 
 
 def test_paying_is_what_he_nodded_to(lh):

@@ -430,7 +430,7 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
     """这几件事（编号 → 一件）：哪个网站、填了几处、猜了几处、你改过几处、停下来问过几次、做了哪些改不回的（pressed：交、发、删这几类的，和你点了头按的）、
     按过哪些认不出是哪一类的（unsure）、结束没有、办完了没有（verdict：最后一次判的结论和逐条的判定，没判过是 None）；
     acts（没问你就做了的）、cells、asks、others 是它的各条决定，一格只有现在的那一条，填过几次的，前几次的更正都挂到它下面。
-    认不出是哪一类的点击没有决定记录：从那几步里读出来，合成一行（loose）。"""
+    认不出是哪一类的点击、做到一半还没有下文的几下，没有决定记录：从那几步里读出来，各合成一行（loose）。"""
     rows = over(conn, [decision_obj(r) for r in conn.execute(
         f"SELECT r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE {_WRITTEN} AND r.payload->'errand'->>'id' = ANY(%s)"
         " ORDER BY r.seq", (ids,))])
@@ -438,16 +438,16 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
     run = {r["ext_id"]: r["payload"] for r in conn.execute(
         "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY seq",
         (work.SOURCE, [work.SAID, work.RUN, work.VERDICT], [*ids, *(f"{i}/s1" for i in ids), *(f"{i}/verdict" for i in ids)]))}      # 结论有好几版：最后一版
-    clicks: dict[str, list[dict]] = {}                # 条件同 work.loose
+    steps: dict[str, list[dict]] = {}                 # 没有决定记录的几步（work.loose、work.hanging）
     for r in conn.execute("SELECT * FROM (SELECT DISTINCT ON (ext_id) seq, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s"
                           " AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC) r"
-                          " WHERE payload->>'do' = 'click' AND payload->>'state' = 'done' AND payload->>'why' IS NULL AND payload ? 'kind'"
-                          " AND payload->>'kind' IS NULL AND payload->>'insisted' IS NULL ORDER BY seq", (work.SOURCE, work.STEP, ids)):
-        clicks.setdefault(work.id_of(r["ext_id"]), []).append(r)
+                          " WHERE payload ? 'kind' AND (payload->>'state' IN ('doing', 'asking') OR payload->>'do' = 'click') ORDER BY seq", (work.SOURCE, work.STEP, ids)):
+        steps.setdefault(work.id_of(r["ext_id"]), []).append(r)
     last = {d["refs"][0]["id"]: d["seq"] for d in rows if d["point"] in (ACT, ASK)}                 # 同一步先记成不知道、晚到的又说做成了：只留后一条
     out = {}
     for i in ids:
-        mine, now, loose = [d for d in rows if d["errand_id"] == i and (d["point"] not in (ACT, ASK) or d["seq"] == last[d["refs"][0]["id"]])], {}, clicks.get(i, [])
+        mine, now, loose = [d for d in rows if d["errand_id"] == i and (d["point"] not in (ACT, ASK) or d["seq"] == last[d["refs"][0]["id"]])], {}, [r for r in steps.get(i, []) if work.loose(r["payload"])]
+        half = [r for r in steps.get(i, []) if work.hanging(r["payload"])]
         for d in (d for d in mine if "cell" in d["detail"]):
             before = now.pop(d["detail"]["cell"], None)
             now[d["detail"]["cell"]] = {**d, "corrections": (before["corrections"] if before else []) + d["corrections"]}
@@ -463,17 +463,19 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
             "asked": len(asks) + sum(1 for d in mine if d["point"] == FILL and d["detail"]["asked"]),
             "pressed": [work.button(d["detail"]) if d["detail"]["do"] == "click" else d["chose"] for d in sorted(final, key=lambda d: d["seq"])],
             "unsure": [*(work.button(r["payload"]) for r in loose), *(work.button(d["detail"]) if d["detail"]["do"] == "click" else d["chose"] for d in acts
-                                                                      if not d["detail"]["kind"] and (d["detail"]["do"] == "click" or d["detail"].get("ok")))],
+                                                                      if not d["detail"]["kind"] and (d["detail"]["do"] == "click" or d["detail"].get("ok"))),
+                       *(f"{r['payload']['on'] or '没写字的按钮'}（还没有下文）" for r in half if r["payload"]["do"] in ("click", "answer"))],
             "over": i in run, "said": run[f"{i}/s1"]["said"] if f"{i}/s1" in run else None,
             "verdict": work.verdict(run[f"{i}/verdict"]) if f"{i}/verdict" in run else None}
-        pressed = [_row_obj(f"errand/{i}/loose", loose[-1]["seq"], loose[-1]["t_event"], ACT, work.others([r["payload"] for r in loose]), SELF, "它自己做的，没停下来问你", errand_id=i)] if loose else []
-        out[i] = {"about": about, "acts": acts, "loose": pressed, "cells": list(cells.values()), "asks": asks, "gemini": [d for d in mine if d["point"] == GEMINI],
+        more = [_row_obj(f"errand/{i}/{id}", rs[-1]["seq"], rs[-1]["t_event"], ACT, say([r["payload"] for r in rs]), SELF, why, errand_id=i) for id, rs, say, why in (
+            ("loose", loose, work.others, "它自己做的，没停下来问你"), ("half", half, work.halfway, "总账里只有开始，没有结果：正在做，或者断在中间")) if rs]
+        out[i] = {"about": about, "acts": acts, "loose": more, "cells": list(cells.values()), "asks": asks, "gemini": [d for d in mine if d["point"] == GEMINI],
                   "others": [d for d in mine if d["point"] not in (FILL, ACT, ASK, GEMINI)]}
     return out
 
 
 def _errand_obj(e: dict, seq: int, t: datetime) -> dict:
-    """“它替你定的”里办的一件事那一行。没填过、没问过的（跑命令、查东西）不说填了几处、提没提交；按过认不出的、在网页弹的框里点了确定的、填完网页自己走了的，不说没提交，说没看到。"""
+    """“它替你定的”里办的一件事那一行。没填过、没问过的（跑命令、查东西）不说填了几处、提没提交；按过认不出的、在网页弹的框里点了确定的、按到一半的、填完网页自己走了的，不说没提交，说没看到。"""
     a, derived, v = e["about"], sum(not d["detail"]["exact"] for d in e["cells"]), e["about"]["verdict"]
     form, bases = bool(e["cells"] or any(d["detail"]["do"] != "run" for d in e["asks"])), {d["basis"] for d in e["cells"] + e["acts"]}
     kinds, unknown = Counter(work.KINDS.get(d["detail"]["kind"], "别的") for d in e["acts"]), sum(bool(d["detail"].get("late") or d["detail"].get("running")) for d in e["acts"])
