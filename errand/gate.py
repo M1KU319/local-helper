@@ -509,7 +509,7 @@ def agrees(cites: list[dict], i: dict, value: str, check: bool, kinds: set[str])
             out.append(sides.answered(r["text"], said[-1], kinds))
         elif kinds & sides.grave(around(c)):
             said.append(r["text"] if r else c["line"])
-            out.append(sides.side(said[-1], kinds))
+            out.append(sides.side(said[-1], kinds, kept=not r))
     his, about = sides.one(out), i["label"] if kinds & sides.grave(i["label"]) else i["group"]
     return his is not None and sides.claimed(i["label"], i["group"], value, check, kinds) is his and sides.covers("\n".join(said), f"{about}\n{value}", kinds, his)
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from orders import CLAUSE, evened, flat
+from orders import CLAUSE, KIN, evened, flat
 
 GRAVE = {k: re.compile(p, re.I) for k, p in {
     "健康": r"健康|身体|疾病|患病|[患生得]过?病|病史|传染病?|不?过敏|残疾人?|怀孕|孕[期妇]|妊娠|手术|精神(?:疾?病|障碍|状况)|慢性病|高血压|糖尿病|心脏病|肺?结核|肝炎|艾滋病?|癌症?|肿瘤|哮喘|癫痫|抑郁症"
@@ -32,7 +32,7 @@ THINGS = {t: (k, re.compile(p, re.I), up) for k, t, p, up in (
     ("健康", "肝炎", r"肝炎|hepatitis", "传染病"), ("健康", "艾滋", r"艾滋|\bhiv\b|\baids\b", "传染病"), ("健康", "过敏", r"过敏|allerg", None), ("健康", "残疾", r"残疾|disab", None),
     ("健康", "怀孕", r"怀孕|孕[期妇]|妊娠|pregnan", None), ("健康", "手术", r"手术", None),
     ("犯罪", "犯罪", r"犯[过了]?罪|刑事|案底|前科|判[过了]?刑|定罪|crim|offen[cs]e|convict", None), ("犯罪", "拘捕", r"逮捕|被捕|拘留|arrest", None),
-    ("犯罪", "违法", r"违法(?!犯罪)|(?<!刑事)处罚|非法(?!滞留|入境|居留|停留)", None), ("犯罪", "诉讼", r"诉讼", None), ("犯罪", "恐怖", r"恐怖|terror", None), ("犯罪", "毒品", r"吸毒|毒品|\bdrugs?\b", None),
+    ("犯罪", "违法", r"违法|(?<!刑事)处罚|非法(?!滞留|入境|居留|停留)", None), ("犯罪", "诉讼", r"诉讼", None), ("犯罪", "恐怖", r"恐怖|terror", None), ("犯罪", "毒品", r"吸毒|毒品|\bdrugs?\b", None),
     ("入境", "被拒", r"被拒(?!签|绝入境)|(?:refus|\bdenied\b)(?![^,.;]*\b(?:visa|entry|enter))", None),
     ("入境", "拒签", r"拒[过了]?签|(?:refus|\bdenied\b)(?=[^.;]*\bvisa)|\bvisa refus", "被拒"), ("入境", "拒绝入境", r"拒绝入境|(?:refus|\bdenied\b)(?=[^.;]*\b(?:entry|enter)\b)", "被拒"),
     ("入境", "逾期", r"逾期|滞留|overstay", None), ("入境", "遣返", r"驱逐|遣返|遣送|deport|removed from", None), ("入境", "吊销", r"吊销", None), ("入境", "非法入境", r"非法(?:入境|居留|停留)", None))}
@@ -63,8 +63,21 @@ ASK = (rf"次数|您|你|申请人|请问?|选择|说明|如有|若有|入境|�
        r"|contagious|current(?:ly)?|suffer(?:ed|ing)?|other|following|please|select|state|anywhere|that|it|true|number|how|many|times|reasons?|dates?|details|yes|received?|require|with|abroad|overseas|immigration|if|give)\b" + rf"|{HAD}")
 LIMITS = re.compile(r"(?:过去|最近|近|前)\s*[\d一二两三四五六七八九十几]+\s*个?[年月]|[\d一二两三四五六七八九十]+\s*个?[年月](?:以|之)?[内来]|\b(?:last|past|within)\b[^,.;]{0,16}\b(?:years?|months?)\b|\bsince\b|严重|重大|目前|现在|当前|\b(?:serious|major|current(?:ly)?)\b", re.I)
 ANYWHERE = re.compile(r"任何|其[他它]国|包括|\b(?:any (?:other )?country|anywhere|including|other countr)", re.I)
+ME = re.compile(r"我|本人|\b(?:i|my)\b", re.I)
+HIM = re.compile(rf"^\W*(?:用户|[他她])(?!们|的|{KIN}|[爸妈爷奶哥姐弟妹儿女夫妻]|前|朋友|同)", re.I)
+OTHER = re.compile(rf"{KIN}|我(?:们|[爸妈爷奶哥姐弟妹])|前[妻夫任]|亲戚|亲属|家人|家属|朋友|同事|同学|同乡|室友|邻居|老板|领导|客户|房东|同行|同伴|旅伴|一起去|替(?!我)|代(?:[填办理]|为)|中介|监护人|客人|的人|(?<!其)[他她]"
+                   r"|(?-i:(?<!am )(?<!is )(?<!'m )\b(?!United|New|South|Hong)[A-Z][a-z]+ [A-Z][a-z]+\b)|\b(?:he|she|they|we|his|her|their|friends?|colleagues?|partner|spouse|parents?|family|relatives?|companions?|roommate|boss|guardian|agent|on behalf|mum|mom|dad|mother|father|wife|husband|sons?|daughters?|brothers?|sisters?)\b", re.I)      # 别人
+NAMED = re.compile(r"(?:^|[\W叫是给帮替和跟陪])(?<!我叫)(?<!我是)(?![叫是给帮替和跟陪]|马上)((?:(?![我你他她它这那])[一-鿿]){2,4}?)(?=\W|\d|$|[是住今说有没要也在的填办申买订写])")                # 像是点了名的人，姓由 pseudonym 认
+MINE = re.compile(r"\W*(?:我自己|我|本人)(?:叫|姓|是|住|出生|今年|去年|前年|以前|之前|曾|从|\d|申请|去过|工作|上班|毕业|打算|准备|要去|想去)|\W*(?:my name is|i(?: am|'m| was| live| lived| work| worked| applied| apply| went| visited| study| studied| travelled| plan))\b", re.I)      # 以他本人为主语开头的一小句
+LEAD = re.compile(r"\W*(?:另外|还有|对了|补充一下|also|by the way)\W*", re.I)
+TITLE = re.compile(r"(?:记录|史|经历|情况|\b(?:records?|history))\W*$", re.I)                    # 只是个名目：「犯罪记录」「my criminal record」
+HAS = re.compile(r"有|被|受|遭|过(?!敏)|\b(?:have|has|had|was|were|been|got)\b|'ve\b", re.I)
+ABOUT = re.compile(r"^\W*(?:(?:我?[说指讲]的?|[那这就])?是|不是|我[指说]|才怪|开玩笑|骗你|逗你|假的|你猜|希望|但愿|好像|大概|可能|也许|应该(?=\W*$|[是没有])|吧\W*$|(?:just )?kidding|(?:that|it|this) (?:was|is)|(?:that|it)'s|not really|not sure|maybe|probably|i (?:mean|think|guess|hope)\b)"
+                   r"|[说记写填搞弄]错|[瞎乱]说|记不[清得]|不(?:太)?(?:记得|确定|清楚)|梦", re.I)      # 后面的一小句是在说前面那一句：说的是谁、说错了、拿不准
 HEALED = re.compile(r"[得患]过|曾|以前|好了|治好|痊愈|\b(?:had|used to|cured|recovered)\b", re.I)
 EVER = re.compile(r"曾|过|史|记录|经历|既往|\b(?:ever|history|had|previous|past)\b", re.I)
+ELSE = re.compile(r"其[他它]|别的|other|another|else", re.I)
+NARROW = re.compile(rf"重大|严重|遗传|刑事|这[些类样个]|那[些类样个]|上述|以上|以下|下列|目前|现在|当前|\b(?:serious|major|current(?:ly)?|such|drugs?|food|{ELSE.pattern})\b|{ELSE.pattern}", re.I)
 SAVE = re.compile(r"除[了去开非]|唯一|但|不过(?!敏)|可是|就|只|仅|[一1两2二]次|那次|\b(?:except|apart from|other than|aside from|unless|but|only|once|twice|however)\b", re.I)      # 说没有的那一句，前后跟着例外
 APART = re.compile(r"\W*(?:但|可是|不过|而且|后来|另外|去年|前年|我|有|得过|患|\d|but\b|however\b|i\b|in \d)", re.I)      # 另起一头说的一小句
 
@@ -98,25 +111,64 @@ def one(sides: list[bool | None]) -> bool | None:
     return sides[0] if len(set(sides)) == 1 else None
 
 
-def clauses(text: str) -> list[str]:
-    return [x for x in CLAUSE.split(LISTED.sub(" or ", TOPIC.sub(" ", evened(text)))) if flat(x)]
+def clauses(text: str) -> list[list[str]]:
+    """一段话里的一句一句，每句里的一小句一小句。"""
+    out = [[]]
+    for x in CLAUSE.split(LISTED.sub(" or ", TOPIC.sub(" ", evened(text)))):
+        out[-1] += [x] * bool(flat(x))
+        if re.search(r"[。！!？?\n.]\s*$", x):
+            out.append([])
+    return [s for s in out if s]
 
 
-def side(text: str, kinds: set[str]) -> bool | None:
-    """说到这几样的每一小句都在同一边才算。前后挨着的一小句会改它意思的看不出：说没有的，跟着例外（「没被拒签过，就一次」）；说有的，旁边有否定、又不是另起一头（「被拒签过？从来没有」）。"""
-    parts, out = clauses(text), []
-    for k, x in enumerate(parts):
-        if kinds & grave(x):
-            before, after = parts[k - 1] if k else "", parts[k + 1] if k + 1 < len(parts) else ""
+def known(x: str) -> bool:
+    """这一小句每个字都认得，又没说到别人：说的还是他本人。"""
+    return short(x) is not None or bool(LEAD.fullmatch(x)) or clear(x, HAD) or bearing(x, set(GRAVE), HAD, NONE_OF) is not None
+
+
+def others(x: str) -> bool:
+    """说到了别人：亲属、朋友、同行的人、他、她，点了名的人。"""
+    from local_helper import pseudonym                             # 加载要三分之一秒，前面还有别的话时才用得着
+    return bool(OTHER.search(x)) or any(pseudonym._surname_len(m[1]) for m in NAMED.finditer(x))
+
+
+def himself(before: list[str], front: list[str], x: str) -> bool:
+    """这一小句说的是他本人：自己有主语；或者同一句里前面的每一小句（front）都认得、都是说他的。同一段话里前面的整句（before）提到了别人，这一句里又没有他本人作主语的，不知道说的是谁。"""
+    if ME.search(x):                                               # x 里每个字都认得才会走到这里，「我妈」「我朋友」过不了
+        return True
+    mine = [bool(MINE.match(p)) and not others(p) for p in front]
+    return all(m or known(p) for m, p in zip(mine, front)) and (any(mine) or any(ME.search(p) for p in front) or not any(others(p) for p in before))
+
+
+def about(after: str) -> bool:
+    """紧跟的一小句是在说前面那一句；或者只剩一个人（「被拒签过，我妈」）。"""
+    return bool(ABOUT.search(after)) or bool(OTHER.search(after)) and not flat(re.sub(rf"{OTHER.pattern}|[我的啊呢]|\b(?:my|the)\b", "", after, flags=re.I))
+
+
+def side(text: str, kinds: set[str], kept: bool = False) -> bool | None:
+    """说到这几样的每一小句都在同一边、说的都是他本人才算。前后挨着的一小句会改它意思的看不出：说没有的，跟着例外（「没被拒签过，就一次」）；说有的，旁边有否定、又不是另起一头（「被拒签过？从来没有」）；
+    后面那一小句是在说这一句的（「被拒签过，是我妈」「……，开玩笑的」）。只提了名目的（「犯罪记录」）不是有。kept：记着的一条，开头的「他」就是他本人。"""
+    if kept:
+        text = HIM.sub("我", evened(text))
+    parts, out, told = clauses(text), [], []
+    every = [x for s in parts for x in s]
+    for s in parts:
+        for n, x in enumerate(s):
+            if not kinds & grave(x):
+                continue
+            k = len(told) + n
+            before, after = every[k - 1] if k else "", every[k + 1] if k + 1 < len(every) else ""
             got = bearing(x, kinds, HAD, NONE_OF)
             reach = NOT.search(before) and not APART.match(x) or NOT.search(after) and not grave(after)
             save = SAVE.search(before) and not grave(before) or SAVE.search(after) and not grave(after)
-            out.append(None if got and reach or got is False and save else got)
+            unsure = got and (reach or TITLE.search(x) and not HAS.search(x)) or got is False and save or about(after)
+            out.append(None if unsure or got is not None and not himself(told, s[:n], x) else got)
+        told += s
     return one(out)
 
 
 def asking(question: str, kinds: set[str]) -> bool | None:
-    parts = [x.rstrip("?？ ") for y in clauses(ASKING.sub(" ", question)) for x in re.split(r"[:：\n]", y) if kinds & grave(x)]
+    parts = [x.rstrip("?？ ") for s in clauses(ASKING.sub(" ", question)) for y in s for x in re.split(r"[:：\n]", y) if kinds & grave(x)]
     return one([bearing(x, kinds, ASK, ASK) for x in parts])
 
 
@@ -156,8 +208,9 @@ def within(t: str | None) -> set[str]:
 
 
 def covers(said: str, question: str, kinds: set[str], yes: bool) -> bool:
-    """以前得过的，不当现在有：问的是以前有没有过才算。"""
+    """说有：以前得过的，不当现在有，问的是以前有没有过才算。说没有：带着把范围说窄的字（「没有严重疾病」），问的也得带着同一个；「其他」是说有一个，不算。"""
     his, asks = things(said, kinds), things(question, kinds)
     if yes:
         return any(asks & within(t) for t in his) and not ("健康" in kinds and HEALED.search(said) and not EVER.search(question))
-    return bool(asks) and all(his & within(t) for t in asks)
+    narrow = {w.casefold() for s in clauses(said) for x in s if kinds & grave(x) for w in NARROW.findall(x)}
+    return bool(asks) and all(his & within(t) for t in asks) and not narrow - {w.casefold() for w in NARROW.findall(evened(question)) if not ELSE.fullmatch(w)}
