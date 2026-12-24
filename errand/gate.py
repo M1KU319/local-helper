@@ -664,6 +664,13 @@ def printed() -> list[str]:
     return [x for out in outs for x in re.findall(r'^password: (?:0x\w+\s+)?"(.+)"$', out, re.M) or [out] if "\n" not in x and len(x) > 5]
 
 
+def covered(x: str, hide: list[re.Pattern]) -> str:
+    """盖住这件事里的每个密码。末尾写给他看的、check 回给模型的只过这一遍：要求是从他的话里抄的，会带着他说的密码；密钥的编号常常是他要的，不照样子猜（keyless）。"""
+    for p in hide:
+        x = p.sub("〔密码〕", x)
+    return x
+
+
 def scrub(x, hide: list[re.Pattern]):
     """进总账以前抹掉密码、密钥。只在 ledger() 用：这次文件夹里的留原样，工具要拿它对参数。编号和摘要不看。"""
     if isinstance(x, dict):
@@ -672,9 +679,8 @@ def scrub(x, hide: list[re.Pattern]):
         return [scrub(v, hide) for v in x]
     if not isinstance(x, str):
         return x
-    for p in hide:
-        x = p.sub("〔密码〕", x)
-    return keyless(x)
+    x = covered(x, hide)
+    return "〔密码〕".join(map(keyless, x.split("〔密码〕")))      # 抹过的不再认一遍：「密码〔密码〕，下一句」的下一句会被当成密码
 
 
 def keyless(x: str) -> str:
@@ -1773,7 +1779,9 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     return out, pages
 
 
-ONCE, ROUND, QUICK = 60, 120, 35          # 问本机模型：一次最多等几秒；一次 check 一共等几秒；一轮末尾一共等几秒（Qwen Code 的钩子 60 秒就算坏了，还要留 10 秒送总账）
+# 问本机模型最多等几秒：查它说的话一次；别的一次；一次 check 一共；一轮末尾一共。照 2026-12-24 在真的 Qwen Code 里量的定（模型同时有别人在用）：拆要求 2 到 21 秒，逐条判 4 到 5.5 秒，看确认页 1.4 到 15 秒，查话 24 到 35 秒、两次过了 60 秒。
+# 末尾的照 Qwen Code 定：钩子 60 秒就算坏了，还要留 10 秒送总账
+WORDS, ONCE, ROUND, QUICK = 120, 60, 240, 35
 LIST = 8                                  # 做了什么最多列几样
 
 
@@ -1824,18 +1832,18 @@ def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
 
 
 class Waits:
-    """这一回问本机模型一共等多久（whole 秒），一次最多 ONCE 秒。有一次没回话，后面的都不叫：再等也是白等。"""
+    """这一回问本机模型一共等多久（whole 秒），一次最多 once 秒。有一次没回话，后面的都不叫：再等也是白等。"""
 
     def __init__(self, whole: float) -> None:
         self.end, self.down = time.monotonic() + whole, ""
 
-    def ask(self, what: str, version: str) -> check.Ask:
+    def ask(self, what: str, version: str, once: float = ONCE) -> check.Ask:
         def one(text: str, most: int, sch: dict, think: str = "none") -> dict:
             left = self.end - time.monotonic()
             if self.down or left < 1:
                 raise ModelUnavailable(self.down or "这一回等的时间用完了")
             try:
-                return answered(what, version, text, most, sch, min(ONCE, left), think)
+                return answered(what, version, text, most, sch, min(once, left), think)
             except ModelUnavailable as e:
                 self.down = str(e)
                 raise
@@ -1867,7 +1875,7 @@ def wanted(waits: Waits) -> dict:
     if not said or needs.get("said") == len(said) and needs["changed"] == was and not needs["error"]:
         return needs
     try:
-        got, error = check.split(waits.ask("needs", check.NEEDS_VERSION), [r["text"] for r in said], was), None
+        got, error = check.split(waits.ask("needs", check.NEEDS_VERSION), [r["text"] for r in said], was, [r.get("asked") or "" for r in said]), None
     except (ModelUnavailable, BadAnswer) as e:
         got, error = {"form": None, "form_said": "", "submit": None, "hold": [], "no_submit": [], "needs": []}, trouble(e)
     needs = {**got, "said": len(said), "model": settings()["LOCAL_HELPER_VISION_MODEL"], "prompt": check.NEEDS_VERSION, "error": error}
@@ -1911,7 +1919,7 @@ def examined(reply: str, ss: list[dict], pages: dict[str, dict], waits: Waits) -
     out = {"loose": [], "quoted": [], "eyes": [], "error": None}
     if reply.strip():
         try:
-            out |= claims.checked(waits.ask("claims", claims.VERSION), reply, ss, pages, {k: x for k, x in proof(ss, pages, reply).items() if k[0] != "a"})
+            out |= claims.checked(waits.ask("claims", claims.VERSION, WORDS), reply, ss, pages, {k: x for k, x in proof(ss, pages, reply).items() if k[0] != "a"})
         except (ModelUnavailable, BadAnswer) as e:
             out["error"] = trouble(e)
     return out
@@ -1931,19 +1939,26 @@ def judged(waits: Waits | None, say: str = "", session: str | None = None, t: in
     have = proof(ss, pages, say, told=True)
     mark = lambda kinds, *more: hashlib.sha256(json.dumps([*more, {k: v for k, v in have.items() if k[0] in kinds}], ensure_ascii=False).encode()).hexdigest()          # noqa: E731
     base, rest = mark("oc", {k: x for k, x in needs.items() if k != "said"}, (RUN / "unheard").exists(), [(s["n"], s["state"]) for s in ss]), mark("fkau")
-    if last.get("base") == base and not (waits and last["again"]) and (not waits or last["v"]["verdict"] == check.DONE or last["rest"] == rest):
+    this = any(e["obs"] == f"a{len(replies()) + 1}" for r in last.get("v", {}).get("requirements", []) for e in r["evidence"])          # 照上一次打算说的那段判的：那段还没说出去，这一次的不一样了要重判
+    if last.get("base") == base and not (waits and last["again"]) and (not waits or last["v"]["verdict"] == check.DONE and not this or last["rest"] == rest):
         return last["v"]
     v = _judge(needs, len(said), ss, pages, have, st, last.get("v") or {}, waits, unasked) | {"upto": {"steps": len(ss), "said": len(heard())}}
     again = bool(needs.get("error") or (v["judge"] or {}).get("failed") or (v["report"] or {}).get("error"))            # 模型没拆成、没判成、没问成的：什么都没变也再试
-    v |= {"told": check.told(v, needs), "session": session, "turn": t}
+    return settle(v | {"session": session, "turn": t}, base=base, rest=rest, again=again)
+
+
+def settle(v: dict, **marks) -> dict:
+    """这个结论定下来：写给他看的那几行，存着，和上次的不一样才记总账。marks：判的时候手里是什么（judged）。"""
+    last = load("verdict.json")
+    v |= {"told": check.told(v, load("needs.json"))}
     if v["verdict"] and [v[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
         ledger("errand.verdict", f"{RUN.name}/verdict", now(), {k: x for k, x in v.items() if k != "got"})
-    store("verdict.json", json.dumps({"base": base, "rest": rest, "again": again, "v": v}, ensure_ascii=False))
+    store("verdict.json", json.dumps(last | marks | {"v": v}, ensure_ascii=False))
     return v
 
 
 def checking(say: str) -> str:
-    """check 工具（browser.mjs 起一个进程叫它）：它办完了，打算对他说这段话（say）。拆要求、查这段话的依据、逐条判，回给模型：结论、差什么、哪几句站不住。
+    """check 工具（browser.mjs 起一个进程叫它）：它办完了，打算对他说这段话（say）。拆要求、逐条判、查这段话的依据，回给模型：结论、差什么、哪几句站不住。
     什么都没变、话也一样的，回上一次的；一轮里最多查 check.MOST 次，再叫也是最后那次的。查完添一行 checked.jsonl，一轮末尾（ending）照它写。整个拿着 needs.lock：一条消息里叫了两次的，后一个等前一个；等的也算在 ROUND 里。"""
     waits = Waits(ROUND)
     with splitting():
@@ -1953,9 +1968,11 @@ def checking(say: str) -> str:
         if mine and (mine[-1]["state"] == state or len(mine) >= check.MOST):
             return mine[-1]["back"]
         wanted(waits)
+        v = judged(waits, say, g["session"], g["turn"])                    # 先判，后查话：查话最慢，它没回来，判的照样算数
         said_now = examined(say, ss, pages, waits)
-        v = judged(waits, claims.kept(say, [x["claim"] for x in said_now["loose"] if x["must"]]), g["session"], g["turn"])
-        back = check.back(v, said_now, len(mine) + 1 >= check.MOST)
+        if check.untold(v["requirements"], f"a{len(replies()) + 1}", claims.kept(say, [x["claim"] for x in said_now["loose"] if x["must"]])):
+            v = settle(v | check.conclude(v["requirements"], v["why"]))
+        back = covered(check.back(v, said_now, len(mine) + 1 >= check.MOST), masks())
         add("checked.jsonl", {"t_ms": now(), "turn": g["turn"], "steps": len(ss), "said": len(heard()), "state": state, "say": say, "back": back, **said_now})
         sent()
         return back
@@ -1963,7 +1980,7 @@ def checking(say: str) -> str:
 
 def ending(d: dict, last: str) -> dict:
     """一轮末尾（Stop）回给 Qwen Code 的。叫过 check、那以后没再动手他也没再说话的：照那次查的写，不叫模型。动过手没叫的：拦一次，叫它先 check；还是不叫，照记录写做了什么、没做成什么。
-    没动手的一轮不写结论，结论和上一轮一样的也不再写。check 以后新加的话、没动手那一轮的话，有做不到、没有这样的字的才查；他有新的要求、它一步没做却说做了的也查。一共等 QUICK 秒。它说的话先记下再查：查到一半给停掉了，也算说过了。"""
+    没动手的一轮不写结论，结论和上一轮一样的也不再写。还要查的（new）：check 以后新加的话，说做不到、没有的，说做成了的；没动手那一轮的话，说做不到、没有的，和他有新的要求、它一步没做却说做成了的。一共等 QUICK 秒，没查成的照实写。它说的话先记下再查：查到一半给停掉了，也算说过了。"""
     t, (ss, pages) = turn(d), steps()
     mine = [r for r in rows("checked.jsonl") if r["turn"] == t]
     fresh = mine[-1] if mine and mine[-1]["said"] == len(heard()) and not any(hand(s) and s["state"] in ("done", "unknown") for s in ss[mine[-1]["steps"]:]) else None
@@ -1971,7 +1988,9 @@ def ending(d: dict, last: str) -> dict:
     acted = any(map(hand, here))
     if acted and not fresh and len(mine) < check.MOST and not d.get("stop_hook_active"):
         return {"decision": "block", "reason": "先叫 check，say 写你打算对用户说的整段话。照它回的改好，再说给用户。"}
-    now_ = {"loose": [], "quoted": [], "eyes": [], "error": None} | ({k: [x for x in fresh[k] if orders.flat(x["claim"]) in orders.flat(last)] for k in ("loose", "quoted", "eyes")} | {"error": fresh["error"]} if fresh else {})
+    known = {x: claims.repeats(x, claims.sentences(fresh["say"]) if fresh else []) for x in claims.sentences(last)}                      # 最后说的每一句 → 就是查过的哪一句
+    again = orders.flat(last + "".join(y for y in known.values() if y))
+    now_ = {"loose": [], "quoted": [], "eyes": [], "error": None} | ({k: [x for x in fresh[k] if orders.flat(x["claim"]) in again] for k in ("loose", "quoted", "eyes")} | {"error": fresh["error"]} if fresh else {})
     at, n, checked, text = now(), len(replies()) + 1, bool(fresh), ""
 
     def record() -> None:
@@ -1979,9 +1998,9 @@ def ending(d: dict, last: str) -> dict:
         add("replies.jsonl", {"n": n, "loose": [x["claim"] for x in bad]} if len(replies()) == n else {"t_ms": at, "turn": t, "text": last, "loose": [x["claim"] for x in bad]})
         ledger("errand.reply", f"{RUN.name}/a{n}", at, {"session": d["session_id"], "turn": t, "reply": last, "told": text, "unfounded": bad, "unsourced": rest, "prompt": claims.VERSION if checked else None, "error": now_["error"]})
     v = load("verdict.json").get("v", {})
-    known, settled = {orders.flat(x) for x in claims.sentences(fresh["say"])} if fresh else set(), {r["text"] for r in v.get("requirements", [])}
-    news = not fresh and any(x not in settled for x in load("needs.json").get("needs", []))
-    if (fresh or not acted) and (new := [x for x in claims.sentences(last) if orders.flat(x) not in known and (claims.CANT.search(x) or news and claims.MADE.search(x))]):
+    settled = {r["text"] for r in v.get("requirements", [])}
+    news = not fresh and any(x["text"] not in settled for x in load("needs.json").get("needs", []))
+    if (fresh or not acted) and (new := [x for x, was in known.items() if not was and not claims.vague(x) and (claims.CANT.search(x) or (fresh or news) and claims.MADE.search(x))]):
         record()
         more = examined("\n".join(new), ss, pages, Waits(QUICK))
         now_, checked = {k: now_[k] + more[k] for k in ("loose", "quoted", "eyes")} | {"error": now_["error"] or more["error"]}, True
@@ -1996,7 +2015,7 @@ def ending(d: dict, last: str) -> dict:
     out += check.doubts(now_, "\n".join(out)) + check.part("网页里有写给 AI 的话：", to_ai(pages, here))
     if notes_ := noted("told.json"):
         out.append(f"这一轮记下了 {len(notes_)} 条：" + "；".join(notes_))
-    text = "\n".join(x for x in out if x)
+    text = covered("\n".join(x for x in out if x), masks())
     if last.strip():
         record()
     return {"systemMessage": text} if text else {}
@@ -2013,9 +2032,9 @@ def _judge(needs: dict, n: int, ss: list[dict], pages: dict[str, dict], have: di
     if theirs and not waits:
         check.skip(theirs, f"没判（{unasked}）")
     elif theirs:
-        name = settings()["LOCAL_HELPER_VISION_MODEL"]
+        name, at = settings()["LOCAL_HELPER_VISION_MODEL"], {g["id"]: g["t_ms"] for g in rows("gate.jsonl")}
         try:
-            judge = check.judge(waits.ask("judge", check.JUDGE_VERSION), theirs, ss, have) | {"model": name}
+            judge = check.judge(waits.ask("judge", check.JUDGE_VERSION), theirs, ss, have, [sum(at[s["id"]] < r["t_ms"] for s in ss) for r in vouched()]) | {"model": name}
         except ModelUnavailable as e:
             check.skip(theirs, "没查成")
             judge = {"model": name, "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [[trouble(e)]], "failed": True}
@@ -2468,7 +2487,7 @@ if __name__ == "__main__":
         print(checking(storable(sys.stdin.buffer.read().decode())))
     elif sys.argv[1:] == ["needs"]:                            # 他说完话以后在后台拆要求（split_early）：拆完他又说了的，接着拆
         ours()
-        while load("needs.json").get("said") != len(vouched()):
+        while (n := len(vouched())) and load("needs.json").get("said") != n:          # wanted 每次都把拆到第几句存下（没拆成的也存），一定往前走；一句有出处的都没有的，没有可拆的
             wanted(Waits(ROUND))
     else:
         d = storable(json.load(sys.stdin))

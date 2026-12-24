@@ -76,7 +76,7 @@ class Inbox(BaseHTTPRequestHandler):
 
 
 class Model(BaseHTTPRequestHandler):
-    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503；slow 是几秒以后才回。
+    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503（写的是几个字，只有带着这几个字的那一问回 503）；slow 是几秒以后才回。
     prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
     prompts: list[str] = []
     formats: list[dict] = []
@@ -98,7 +98,7 @@ class Model(BaseHTTPRequestHandler):
         ans = (Model.answer or Model.plain)(text)
         time.sleep(Model.slow)
         out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
-        self.send_response(503 if Model.down else 200)
+        self.send_response(503 if Model.down is True or Model.down and Model.down in text else 200)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -1781,13 +1781,13 @@ HUGE = "字" * 200_000                                                # 600 KB�
 def test_half_letters_and_nul_never_stop_the_ledger(run: Run) -> None:
     """他的话、模型的参数、工具的回话、本机模型的回答里有半个字、\\0：换掉、去掉了再记，后面的照样记得进去。"""
     said = f"备注写{HALF}明天\0到"
-    Model.answer = lambda t: {"form": "no", "form_said": "", "submit": "now", "submit_said": "", "needs": [f"备注写{HALF}明天\0到"]} if "拆成几条要求" in t else Model.plain(t)
+    Model.answer = lambda t: {"form": "no", "form_said": "", "submit": "now", "submit_said": "", "needs": [{"text": f"备注写{HALF}明天\0到", "said": 2}]} if "拆成几条要求" in t else Model.plain(t)
     run.hook("UserPromptSubmit", prompt=said, submitted_prompt=said, prompt_id="s########1")
     assert run.put("e1", T, "递签城市").pre("fill", {"ref": "e1", "value": f"上海{HALF}\0", "basis": "guess", "source": f"没写{HALF}"})[0] == "allow" and run.given["value"] == "上海\ufffd"
     run.pre("look", {})
     run.post("mcp__errand__look", {}, "t2", f"网址：https://{SITE}/apply\n标题：a\n好{HALF}\0的")
     run.finish()
-    assert (last("s2")["said"], last("t1")["value"], last("o2")["shown"][-3:], last("needs")["needs"]) == ("备注写\ufffd明天到", "上海\ufffd", "好\ufffd的", ["备注写\ufffd明天到"])
+    assert (last("s2")["said"], last("t1")["value"], last("o2")["shown"][-3:], last("needs")["needs"]) == ("备注写\ufffd明天到", "上海\ufffd", "好\ufffd的", [{"text": "备注写\ufffd明天到", "said": 2}])
     assert load(run, "sent.json")["n"] == len(run.rows("ledger.jsonl"))
 
 
