@@ -891,7 +891,8 @@ def test_weekly_number(lh, env):
     lh.beat(monday + timedelta(days=7))                       # 这一周什么都没定：不发，只留底
     assert len(proactive(env, "weekly")) == 1
     assert lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.weekly'") == 2
-    # 这一周的两个数
+    # 这一周的两个数（钟拨回现在，不然这句话成了三周前说的）
+    lh.now = None
     rid = remind(lh, c, uid(), "明天提醒我交房租", "交房租", "明天")
     c.reminder(rid, status="cancelled")
     wk = c.decisions()["week"]

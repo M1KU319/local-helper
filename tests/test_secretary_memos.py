@@ -145,7 +145,7 @@ def test_nothing_found_says_nothing(lh, env):
 
 def test_long_memo_late_and_overdue(lh, env):
     """长备忘分块筛，时间按那一段在录音里的位置算（录到第 90 分钟时已经过了半夜，“明天”是再后一天）；
-    转写晚到、算出来的时刻已经过了：照建，一次性的记成已发（不再到点发一遍），重复的挪到现在以后，消息里说明已经过点了。"""
+    转写晚到、算出来的时刻已经过了：一次性的不建、说清该在什么时候，重复的从现在以后的下一次开始。"""
     c = lh.client()
     t = datetime(2026, 11, 1, 22, 30).astimezone()
     said = [f"第{i}段，说一些会上的事情，" + "嗯" * 300 for i in range(20)]
@@ -163,12 +163,11 @@ def test_long_memo_late_and_overdue(lh, env):
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.memo'")
     assert audit["chunks"] == len(memos.chunks([{"start": 0, "text": s} for s in said])) > 1
     rs = {r["text"]: r for r in reminders(lh)}
-    once, daily = rs["交报告"], rs["吃药"]
-    assert once["due_ms"] == int(at(t + timedelta(seconds=91), 1, 9).timestamp() * 1000)
-    assert once["fired_ms"] is not None                                   # 已经过点了：不再到点发一遍
-    assert daily["due_ms"] > time.time() * 1000 and daily["fired_ms"] is None
+    assert set(rs) == {"吃药"} and rs["吃药"]["due_ms"] > time.time() * 1000 and rs["吃药"]["fired_ms"] is None
     (msg,) = memo_messages(lh)
-    assert "已经过点了" in msg["text"] and "已经过了" in msg["text"] and msg["summary"].endswith("2 件已经过点了")
+    due = at(t + timedelta(seconds=91), 1, 9)
+    assert f"「交报告」没建：「明天上午九点」该在 {when.day_time(due)} 提醒，已经过了" in msg["text"]
+    assert "照你说的第一次" in msg["text"] and audit["unclear"][0]["gone"]
     time.sleep(1)
     assert len(memo_messages(lh)) == 1                                    # 到点的提醒没有再发
 

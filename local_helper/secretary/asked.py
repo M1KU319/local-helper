@@ -13,6 +13,8 @@
   · 每件多摘一样 deadline：他说的时间是不是截止（「最晚周五下午三点」「周五截止」）。截止怎么换算见 when.py 开头。
   · 模型少摘了紧挨着的字（「明天早上8点」只摘了「早上8点」）：照原话接全再算（phrase.whole、phrase.gather）。
   · 说的是不用提醒（「明天不用提醒我吃药」）：不建（judge）。
+  · 说完过了几小时才看到（手机断网攒着的话、早先录的备忘）：时刻按他说的那一刻算，算出来到现在已经过了的不建、问他，不挪到明天，
+    也不当场就响；重复的下一次从现在往后算，起点照他说的那天（passed）。上一轮没说清、这一轮补的，「明天」还是上一轮说的那个明天。
   · 同一句话在改以前的提醒（「明天提醒我买鸡蛋那条，改成买牛奶」）：等认改动的（correct.Fix）改完，把改了什么写进提示词（FIXED），
     说的是那几条的不再摘成新的。这一句什么都没改：提示词一字不差。
   · 一件事几个时刻（「每天早晚8点」「早上7点和晚上10点」）：每个时刻建一条（提醒列表里一眼看到几条都在）；有一个算不出
@@ -143,21 +145,46 @@ def judge(it: dict, text: str, now: datetime, clocks: dict | None = None, items:
 def joined(it: dict, old: dict, before: str, text: str, today: date) -> dict:
     """上一轮没说清的一件（old，pending_out 里的一条）和这一轮补的（it）合成一件：这一轮说了的照这一轮，没说的照上一轮。
     上一轮说了哪天、哪一周，这一轮只说了几点、周几的：接在一起（「明天」+「下午5点」，「下周」+「周三」）。
-    before：上一轮的原话。模型照着上文把「每天」又写了一遍：它不在这一轮的原话里，在上一轮的里面，一样算原话。"""
+    before：上一轮的原话。模型照着上文把「每天」又写了一遍：它不在这一轮的原话里，在上一轮的里面，一样算原话。
+    哪天是上一轮说的，就从上一轮说的那一刻算（said_ms）。"""
     out = {**it, "deadline": it["deadline"] or old["deadline"], **{k: it[k] or old[k] for k in ("repeat", "until")}}
-    if it["when"] is None or old["when"] is None or not when.verbatim(it["when"], text):
-        return {**out, "when": it["when"] or old["when"]}
-    days = [w for w in phrase.words(phrase.norm(old["when"]), today) if w.kind in "DS"]
+    then = {"said_ms": old["said_ms"]}
+    if it["when"] is None or not when.verbatim(it["when"], text):
+        return {**out, **then, "when": it["when"] or old["when"]}
+    def day_of(k: str) -> list[phrase.Word]:
+        return [w for w in phrase.words(phrase.norm(old[k] or ""), today) if w.kind in "DS"]
+    days = day_of("when")
     new = phrase.words(phrase.norm(it["when"]), today)
     part = [w for w in new if w.kind in "DSLN"]
     if len(days) == 1 and (not part or days[0].kind == "S" and all(w.kind == "D" and all(d.bare in ("周", "号") for d in w.v) for w in part)):
-        out["when"] = days[0].said + phrase.norm(it["when"])
+        out |= {**then, "when": days[0].said + phrase.norm(it["when"])}
+    elif not part and any(day_of(k) and not (it[k] and when.verbatim(it[k], text)) for k in ("repeat", "until")):
+        out |= then                                  # 「从明天开始每天」「到周五为止」是上一轮说的
     return out
 
 
+def passed(it: dict, ws: list[when.When], real: datetime) -> str | None:
+    """照他说的那一刻算好的几个时刻，对着现在（real）再看一遍：平常是刚说完，手机断网攒着的话、早先录的备忘可能隔了几小时、几天。
+    一次性的已经过了：返回是哪句话、该在什么时候、已经过了，这一件就不建。重复的：下一次从现在往后算，规则的起点不动，how.first
+    记下照他说的第一次；到什么时候为止的也过了，同一次性的。"""
+    said, gone = ws[0].how.get("whole") or "".join(it[k] for k in ("repeat", "when") if it[k]), []
+    for w in ws:
+        if w.due > real:
+            continue
+        if w.repeat is None:
+            gone.append(day_time(w.due))
+        elif later := when.next_time(w.repeat, w.due.tzinfo.key, real):
+            w.how["first"], w.due = w.due.isoformat(), later
+        else:
+            return f"「{said}」的截止已经过了"
+    return f"「{said}」该在 {'、'.join(gone)} 提醒，已经过了" if gone else None
+
+
 def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = None,
-           pending: list[dict] = (), before: str = "", found: list[dict] | None = None) -> tuple[list[tuple[dict, when.When]], list[dict]]:
-    """摘出的几件 → （要建的：[(那一件, 一个时刻)]，没说清的：[{那一件, why, times, rest}]）。
+           pending: list[dict] = (), before: str = "", found: list[dict] | None = None,
+           real: datetime | None = None) -> tuple[list[tuple[dict, when.When]], list[dict]]:
+    """摘出的几件 → （要建的：[(那一件, 一个时刻)]，没说清的：[{那一件, why, times, rest, said_ms}]）。
+    now：说这段话的时刻，时间都从它算；real：现在，算出来已经过了的（passed）和没说清的一样不建，gone 是 true。
     同一件事（what 一样）在几件里、或一件里有几个时刻：都算得出才建，有一个算不出就这件事一个都不建，
     免得只留下一个时刻（「每天早晚8点」只剩晚上那次）。rest：同一件事里说清了的另外几个时刻，等那一个补上了一起建。
     pending：上一轮没说清、等他补的（pending_out）；before：说那几样的原话。
@@ -167,16 +194,33 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
     for it in items:
         groups.setdefault(when.flat(it["what"]), []).append(it)
     made, unclear = [], []
+
+    def words(it: dict, old: dict | None) -> str:
+        """这一件要对着哪几句原话看：补上一轮的，连上一轮的一起（模型没摘全的「明天」还在那里），上一轮说几点的那几个字这一轮重新说了，
+        不再算（「明天睡觉前」问过以后答「晚上十点」）；哪天几点全是这一轮重新说的，只看这一轮。"""
+        if old is None:
+            return text
+        said = [w for w in phrase.words(phrase.norm(it["when"] or ""), now.date()) if w.kind in "DSLN"]
+        if (old["gone"] or said) and "said_ms" not in it and all(when.verbatim(it[k], text) for k in ("repeat", "until") if it[k]):
+            return text
+        kept = phrase.lined(before)
+        if old["when"] and it["when"] and it["when"] != old["when"]:
+            kept = kept.replace(phrase.norm(old["when"]), phrase.text_of([w for w in phrase.words(phrase.norm(old["when"]), now.date()) if w.kind in "DS"]))
+        return f"{kept}\n{text}"
     for key, group in groups.items():
-        old, said = waiting.get(key), text
+        old = waiting.get(key)
         if old:
-            said = f"{before}\n{text}"
             group = [*(joined(it, old, before, text, now.date()) for it in group), *({**old, **x} for x in old["rest"])]
-        judged = [(it, *judge(it, said, now, clocks, group if old else found or items)) for it in group]
-        bad = next(((it, why) for it, _, why in judged if why), None)
-        if bad:
-            unclear.append({**bad[0], "why": bad[1], "times": len(group),
-                            "rest": [{k: it[k] for k in (*TIMES, "deadline")} for it in group if it is not bad[0]]})
+        judged = [(it, *judge(it, words(it, old), datetime.fromtimestamp(it["said_ms"] / 1000, now.tzinfo) if "said_ms" in it else now, clocks,
+                              group if old else found or items)) for it in group]
+        bad = [(it, why) for it, _, why in judged if why][:1]
+        gone = [] if bad else [(it, why) for it, ws, _ in judged if (why := passed(it, ws, real or now))]
+        if bad or gone:
+            # 已经过了的，原来说的哪天几点不留：等他说一个新的
+            first, left = (bad or gone)[0][0], [it for it in group if all(it is not x for x, _ in bad or gone)]
+            unclear.append({**first, **({"when": None, "until": None} if gone else {}), "why": "，".join(why for _, why in bad or gone),
+                            "gone": bool(gone), "times": len(group), "said_ms": first.get("said_ms", ledger.ms(now)),
+                            "rest": [{**{k: it[k] for k in (*TIMES, "deadline")}, "said_ms": it.get("said_ms", ledger.ms(now))} for it in left]})
         else:
             seen: set = set()                        # 两件算出来是同一个时刻的（「早上8点」和「8点」）：只建一条
             made += [(it, w) for it, ws, _ in judged for w in ws
@@ -187,16 +231,17 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
 class Screen:
     def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None, fix,
                  abort: Abort | None = None):
-        """app：入口（server.Entrance）。t_ms、tz：消息到达的时刻和时区，时间按它们算。message_id：你发的那句
+        """app：入口（server.Entrance）。t_ms、tz：他说这句话的时刻和时区，时间按它们算；手机断网攒着的，比收到的时刻（got）早几小时、
+        几天。message_id：你发的那句
         （这个对话或这一句被彻底删了就不写，见 Entrance.write）。fix：同一轮认改动的（correct.Fix）。abort：这一轮的停止。"""
         self.app, self.conv, self.turn, self.text, self.tz, self.t_ms = app, conversation, turn, text, tz, t_ms
-        self.message_id, self.fix, self.abort = message_id, fix, abort or Abort()
+        self.message_id, self.fix, self.abort, self.got = message_id, fix, abort or Abort(), app.now()
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
         with app.pool.connection() as conn:
             prev = ledger.head(conn, AUDIT_ASKED, f"{conversation}/{turn - 1}") if turn > 1 else None
-        self.pending = [p for p in prev["payload"]["pending_out"] if "turns" in p] if prev else []       # 没有 turns 的是老记录，只写了 what，接不上
+        self.pending = prev["payload"]["pending_out"] if prev else []
 
     def planned(self, plan: dict) -> dict:
         """网关的钩子：上一轮在等他补时间、定查什么判断为要提醒、话里有“提醒我”这类字，有一样就筛。返回筛没筛、为什么
@@ -264,7 +309,7 @@ class Screen:
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
-        made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before)
+        made, unclear = settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got)
         # 上一轮没答完、他把原话又发了一遍，那一轮里建过了（那一轮的几条是一起写进去的，要么都在要么都不在）
         self.lines += [f"- 已经有了（上一轮建的），没再建：{again.line(p)}。" for p in old]
         if old:
@@ -281,11 +326,12 @@ class Screen:
                                           prompt=version, turn=self.turn, message_id=self.message_id,
                                           said_ms=self.t_ms))
             self.lines.append(
+                f"- 他要提醒「{it['what']}」，但{why}，没建。请告诉他，问他还要不要提醒、改到哪天几点。" if it["gone"] else
                 f"- 他要每次都提醒「{it['what']}」，但没说清（{why}），没建。请问他多久一次、几点"
                 + ("、到什么时候为止" if it["until"] else "") + "。" if it["repeat"] else
                 f"- 他要提醒「{it['what']}」，但没说清什么时候（{why}），没建。请问他具体哪天几点。")
             turns_said = {self.turn} | {n for p in self.pending if when.flat(p["what"]) == when.flat(it["what"]) for n in p["turns"]}
-            rec["pending_out"].append({**{k: it[k] for k in ("what", *TIMES, "deadline", "rest")}, "turns": sorted(turns_said)})
+            rec["pending_out"].append({**{k: it[k] for k in ("what", *TIMES, "deadline", "rest", "said_ms", "gone")}, "turns": sorted(turns_said)})
         with app.reminder_lock:                      # 查有没有一样的到写进去之间，别的对话建不进来
             for it, w in made:
                 due = ledger.ms(w.due)
@@ -301,10 +347,13 @@ class Screen:
                      "prompt": version}
                 recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
                     p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given))]
+                if first := w.how.get("first"):
+                    recs.append(decisions.late(p, datetime.fromisoformat(first), self.got, message_id=self.message_id, said_ms=self.t_ms))
                 rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat(),
                                     "repeat": w.repeat and w.repeat["text"]})
                 told = when.assumed(w)
                 self.lines.append((f"- 已建重复提醒：{again.line(p)}。" if w.repeat else f"- 已建提醒：{again.line(p)}。")
+                                  + (f"照他说的第一次是 {day_time(datetime.fromisoformat(first))}，已经过了。" if first else "")
                                   + (f"{told}，请在回答里说清楚。" if told else ""))
             if failed is not None:
                 self.lines = [NOT_CHECKED]

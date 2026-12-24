@@ -16,6 +16,9 @@ RDATE（改到的那一次），以后照旧。今天那次已经响过（「今
 下一次那一天（那一周、那个月）起用新的；那天的新时刻已经过了、原来的还没响：原来那次照旧响，之后照新的，一次都不漏。
 说了从什么时候起的（「从下周开始」）：那以前的照旧。单独挪过、跳过的几次，只改钟点时都留着。
 换不了的（每天的说改到周四、一周好几天的只说一个周几）、一句里好几个时刻、改到的时候已经过了：不动，问他。
+
+手机断网攒着的话几个小时后才到：now 是他说这话的时刻，日子、钟点、「这一次」都对着它算（then：那时候这条提醒的样子）；real 是现在，
+算出来的那一次到现在已经响过、过去了，改到的时候已经过了的（Past）：不动，也不去改别的那一次。平常 then 就是现在的样子，real 就是 now。
 """
 
 from __future__ import annotations
@@ -28,8 +31,15 @@ from dateutil.rrule import DAILY, HOURLY, MINUTELY, MONTHLY, SECONDLY, WEEKLY, Y
 
 from . import ledger, phrase, when
 from .phrase import Clock, Unclear, Word
+from .when import day_time
 
 OVER, SAME = "改到的时候已经过了", "本来就是这个时候"
+
+
+class Past(Unclear):
+    """听懂了，可是到现在已经过去了（他说完过了一阵才看到）。"""
+
+
 # 说新时间时开头的「改到」「推到」「换成」、中间的「那次」「再」：有没有都一样
 TO = re.compile("^(?:以后|往后(?![推挪移延])|从此)?(?:都|就|再|先)?(?:[改推挪移放换延提调]到|[改换]成|改为|到|成)?|(?<=[天次回一二三四五六日号])(?:[改推挪移放换延提调]到|[改换]成)")
 ONE = re.compile("那一?[次回]|这一?[次回]")
@@ -131,9 +141,16 @@ def _new(said: str, now: datetime) -> tuple[list[Word], list[Word]]:
     return ws[:m.end(1)] if m[1] else [], ws[m.start(2):]
 
 
-def one(said: str, text: str, p: dict, now: datetime, clocks: dict) -> dict:
+def one(said: str, text: str, p: dict, now: datetime, clocks: dict, real: datetime | None = None) -> dict:
     """一次性的提醒 → 要改的几项。"""
     _quoted(said, text)
+    due = _moved(said, text, p, now, clocks)
+    if real and due <= ledger.ms(real):
+        raise Past(f"改到的 {day_time(_local(due, now))} 已经过了")
+    return {"due_ms": due, "status": "active", "fired_ms": None}
+
+
+def _moved(said: str, text: str, p: dict, now: datetime, clocks: dict) -> int:
     base, old = now.replace(tzinfo=None, microsecond=0), _local(p["due_ms"], now)
     if (by := _shift(said, text, now)) is not None:
         due = _add(max(old, base) if by[0] > 0 else old, by, now)     # 响过以后说「晚一个小时」：从现在算
@@ -141,14 +158,14 @@ def one(said: str, text: str, p: dict, now: datetime, clocks: dict) -> dict:
         w = when.parse(_clean(said), now, clocks, about=p["text"])
         if w.due is None:
             raise Unclear(w.how["why"])
-        return {"due_ms": ledger.ms(w.due), "status": "active", "fired_ms": None}
+        return ledger.ms(w.due)
     else:
         day, at = _new(said, now)
         length = next((w.v for w in day if w.kind == "L"), None)
         if length and length.seconds:                                 # 「半小时后再提醒」：从现在算
             if at:
                 raise phrase.puzzled(day + at)
-            return {"due_ms": ledger.ms(when._later(phrase.Moment([], length=length, since=True), now)), "status": "active", "fired_ms": None}
+            return ledger.ms(when._later(phrase.Moment([], length=length, since=True), now))
         if day and day[0].kind == "S":
             raise Unclear(f"「{day[0].said}」是一段日子，没说是哪天")
         if day and day[0].kind == "D" and len(day[0].v) > 1:
@@ -164,7 +181,7 @@ def one(said: str, text: str, p: dict, now: datetime, clocks: dict) -> dict:
         raise Unclear(OVER)
     if due == old:
         raise Unclear(SAME)
-    return {"due_ms": _ms(due, now), "status": "active", "fired_ms": None}
+    return _ms(due, now)
 
 
 # ───────────── 重复的 ─────────────
@@ -337,9 +354,10 @@ def _next(which: str | None, text: str, s: Series, said: str | None = None) -> b
     return True
 
 
-def skip(which: str | None, text: str, p: dict, now: datetime) -> tuple[dict, list[datetime]]:
+def skip(which: str | None, text: str, p: dict, now: datetime, then: dict | None = None,
+         real: datetime | None = None) -> tuple[dict, list[datetime]]:
     """跳过他说的那几天里的（which 空的、「这次」：下一次）→ 要改的几项、跳过的几次。"""
-    s = Series(p, now)
+    s, today = Series(then or p, now), Series(p, real or now)
     if _next(which, text, s):
         gone = [s.cur]
     else:
@@ -352,9 +370,12 @@ def skip(which: str | None, text: str, p: dict, now: datetime) -> tuple[dict, li
         gone = sorted(set(gone))
         if not gone:
             raise Unclear("那天没有还没响的")
-    for x in gone:
-        s.drop(x)
-    return s.saved(), gone
+    left = [x for x in gone if today.left(x, x)]
+    if not left:
+        raise Past(f"说的是 {'、'.join(day_time(x) for x in gone)} 那次，已经过去了")
+    for x in left:
+        today.drop(x)
+    return today.saved(), left
 
 
 def _old(which: str | None, text: str, s: Series, said: str) -> datetime | None:
@@ -403,11 +424,14 @@ def _target(day: list[Word], old: datetime | None, base: datetime) -> date:
     return d.options[0]
 
 
-def once(said: str, which: str | None, text: str, p: dict, now: datetime, clocks: dict) -> tuple[dict, datetime]:
+def once(said: str, which: str | None, text: str, p: dict, now: datetime, clocks: dict, then: dict | None = None,
+         real: datetime | None = None) -> tuple[dict, datetime]:
     """只挪这一次（which：哪一次的原话，空的是下一次）→ 要改的几项、改到的时刻。"""
     _quoted(said, text)
-    s = Series(p, now)
+    s, today = Series(then or p, now), Series(p, real or now)
     old = _old(which, text, s, said)
+    if old is not None and not today.left(old, old):
+        raise Past(f"说的是 {day_time(old)} 那次，已经过去了")
     if (by := _shift(said, text, now)) is not None:
         if old is None and by[0] < 0:
             raise Unclear(OVER)
@@ -428,10 +452,12 @@ def once(said: str, which: str | None, text: str, p: dict, now: datetime, clocks
         raise Unclear(OVER)
     if new == old:
         raise Unclear(SAME)
+    if new <= today.base:
+        raise Past(f"改到的 {day_time(new)} 已经过了")
     if old is not None:
-        s.drop(old)
-    s.add(new)
-    return s.saved(), new
+        today.drop(old)
+    today.add(new)
+    return today.saved(), new
 
 
 def _restated(ws: list[Word], r: rrule, slot: datetime, now: datetime, clocks: dict, what: str) -> rrule:
@@ -515,10 +541,11 @@ def _shape(r: rrule) -> tuple:
     return r._freq, r._interval, r._byweekday, r._bynweekday, r._bymonth, r._bymonthday, r._bynmonthday, r._bysetpos
 
 
-def every(said: str, text: str, p: dict, now: datetime, clocks: dict) -> dict:
+def every(said: str, text: str, p: dict, now: datetime, clocks: dict, real: datetime | None = None) -> dict:
     """以后每次都改 → 要改的几项。"""
     _quoted(said, text)
-    s, base = Series(p, now), now.replace(tzinfo=None, microsecond=0)
+    s = Series(p, real or now)
+    base = s.base
     around = [x for x in (s.r.before(s.cur, inc=True), s.r.after(s.cur)) if x]
     slot = min(around, key=lambda x: (_period(s.r, x) != _period(s.r, s.cur), abs(x - s.cur)))      # 规则上的那一次
     r = _new_rule(said, text, s.r, slot, now, clocks, p["text"])
@@ -538,7 +565,10 @@ def every(said: str, text: str, p: dict, now: datetime, clocks: dict) -> dict:
             if r._dtstart > base:
                 ex.add(r._dtstart)
     s.r, s.ex, s.rd = r, ex, rd
-    return s.saved(when.describe(r))
+    out = s.saved(when.describe(r))
+    if "status" in out:
+        raise Past("照新说的，已经没有下一次了")
+    return out
 
 
 def _period(r: rrule, t: datetime) -> tuple:

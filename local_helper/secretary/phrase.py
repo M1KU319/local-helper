@@ -435,7 +435,7 @@ RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     # 日子
     ("D", "(" + "|".join(sorted(REL, key=len, reverse=True)) + ")" + THAT, lambda m, b: [Day((b + timedelta(days=REL[m[1]]),))]),
     ("D", "(" + "|".join(sorted(PAIRS, key=len, reverse=True)) + ")", lambda m, b: [Day((b + timedelta(days=i),)) for i in PAIRS[m[1]]]),
-    ("D", rf"{_WEEKS}?(?:{W}的(?={W}))?{W}({WD})(?!次){THAT}", lambda m, b: [_week(m[1], _wd(m[2]), b)]),
+    ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?!次){THAT}", lambda m, b: [_week(m[1], _wd(m[2]), b)]),
     ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?:(?:到|至|-|~){W}?(?P<to>{WD})(?!次)|(?P<more>(?:[、,和跟及与]?[一二三四五六日](?![点时十百刻次天号个分小秒周年月]|日[后内之以]))+))", _run),
     ("D", rf"(?:([0-9]{{4}}年|今年|明年|后年)的?)?({NUM})月(?:份的?)?({NUM})[日号]{THAT}", _md),
     ("D", r"([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})", _md),
@@ -473,7 +473,7 @@ RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     # 连着说的字
     ("A", "之后|以后|过后|后", None), ("B", "之前|以前|前", None), ("W", "之内|以内|内", None),
     ("X", "最晚|最迟|至迟|不晚于|不迟于|赶在|截止到|截至到?", None), ("Z", "截止|为止", None),
-    ("F", "从|自", None), ("G", "开始|起(?!床)", None), ("T", "直到|到|至", None), ("U", "除了|除(?!夕)", None), ("O", "之外|以外|除外|外", None),
+    ("F", "从|自", None), ("G", "开始|起(?!床)", None), ("T", "(?<![改推挪移延拖定排换调提放])(?:直到|到|至)", None), ("U", "除了|除(?!夕)", None), ("O", "之外|以外|除外|外", None),
     ("J", "还有|以及|和|跟|及|与|、|,|;", None),
     ("-", "|".join(IDLE), None),
     # 像钟点、像几号可不是的（「25 点」「32 号」「三四点」）：整个当不认得

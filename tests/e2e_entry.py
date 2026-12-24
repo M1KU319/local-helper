@@ -596,9 +596,10 @@ def decisions_demo() -> None:
     made(reminder("面试怎么样了", "明天上午", "inferred"))                    # 秘书自己记下的跟进
     recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”"}, conversation_id=INBOX, tz=tz,
                                   model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
-    first = now - timedelta(hours=1)                                       # 备忘里说的时刻转完文字时已经过了
-    p = reminder("给物业打电话", "一小时前", "asked", when.When(first, {"said": "一小时前", "rule": "取开始的时刻"}),
-                 memo=memo, fired_ms=t)
+    first = datetime.fromtimestamp((memo["t_ms"] + 3500) / 1000, when.zone(tz)) + timedelta(hours=1)   # 备忘里说的第一次，看到的时候已经过了
+    w = when.repeating("每天", f"{first:%H:%M}", None, first - timedelta(hours=1))
+    first, w.due = w.due, when.next_time(w.repeat, tz, now)
+    p = reminder("给阳台的花浇水", f"{first:%H:%M}", "asked", w, memo=memo)
     recs += [*decisions.of_reminder(p), decisions.late(p, first, now)]
     at9 = now.replace(hour=9, minute=0, second=0, microsecond=0)          # 22:10 到点，等到 9:00 才说
     at9 -= timedelta(days=1) if at9 > now else timedelta()

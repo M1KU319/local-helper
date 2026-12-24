@@ -254,27 +254,20 @@ def unclear(it: dict, *, conversation_id: str, tz: str, model: str, prompt: str,
     else:
         ref, said, quote = {"kind": MESSAGE, "id": message_id}, "你", "，让云端问你哪天几点"
     return record(UNCLEAR, f"没建提醒「{it['what']}」，先问你", SAID,
-                  f"{said}没说清什么时候（{it['why']}），我不替你定" + quote, by=CODE, conversation_id=conversation_id,
+                  (f"{said}说的{it['why']}，我不替你挪到别的时候" if it.get("gone") else f"{said}没说清什么时候（{it['why']}），我不替你定") + quote, by=CODE, conversation_id=conversation_id,
                   turn=turn, memo=memo, refs=[ref], detail={"what": it["what"], "why": it["why"], "tz": tz},
                   model=model, prompt=prompt)
 
 
-def late(p: dict, first_due: datetime, now: datetime) -> dict:
-    """口述备忘里说的时刻，筛出来时已经过了（memos._reminder）：一次性的明说的、听出来的记成已发；重复的挪到下一次；
-    跟进下次心跳就来问。"""
+def late(p: dict, first_due: datetime, now: datetime, *, message_id: str | None = None, said_ms: int | None = None) -> dict:
+    """说的第一次，看到的时候（now）已经过了（早先录的备忘、手机断网攒着的话）：重复的从下一次开始；跟进下次心跳就来问。
+    message_id、said_ms 同 of_reminder。"""
     zone = when.zone(p["tz"])
-    first = day_time(first_due.astimezone(zone))
-    if p["origin"] == "inferred":
-        chose = "这个时候已经过了，下次心跳就来问"
-    elif p["repeat"]:
-        chose = (f"录的时候说的第一次（{first}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone))} 开始提醒"
-                 if p["status"] == "active" else "已经过了截止的时候，没再排")
-    else:
-        chose = f"录的时候说的 {first} 已经过了，没再到点提醒，只在“记下了什么”里告诉你"
-    return record(LATE, chose, SELF, f"这段口述备忘 {day_time(now.astimezone(zone))} 才转成文字、筛出来，那时已经过了点："
-                  "这是程序的默认做法", by=CODE, refs=[{"kind": VOICE_MEMO, "id": p["memo"]["ext_id"], "seq": p["memo"]["seq"],
-                                                   "at_s": p["memo"].get("at_s")}],
-                  detail={"due_ms": ledger.ms(first_due)}, **_on(p))
+    cause, _, said = _cause(p, message_id, said_ms)
+    chose = "这个时候已经过了，下次心跳就来问" if p["origin"] == "inferred" else (
+        f"照你说的第一次（{day_time(first_due.astimezone(zone))}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone))} 开始提醒")
+    return record(LATE, chose, SELF, f"{said}，{day_time(now.astimezone(zone))} 才看到，那时已经过了点：这是程序的默认做法",
+                  by=CODE, refs=[cause], detail={"due_ms": ledger.ms(first_due)}, **_on(p))
 
 
 def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None, habit: dict | None = None) -> dict:

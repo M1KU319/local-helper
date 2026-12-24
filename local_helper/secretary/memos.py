@@ -5,7 +5,7 @@
     而且这条备忘（来源 + 编号）的这份录音还没筛过（memo_screens，sql/018）。新录的先转、先转好的先筛。
     转写表会清空重转（换模型），所以“筛过了”不靠它，记在 memo_screens：一份录音只筛一次；换了版本、录音没变不再筛。
   · 时间按录的时候算：这一段话说的那一刻 = 开始录的时刻（t_event）+ 那一段在录音里的起始秒数。转写晚到几个小时、几天都一样。
-    算出来的时刻已经过了：照建，在“记下了什么”里说明已经过点了；一次性的记成已发（不再到点发一遍），重复的挪到现在之后的下一次。
+    算出来的时刻已经过了（asked.passed，和对话里晚到的话一样）：一次性的不建，在“记下了什么”里说清该在几点；重复的从现在以后的下一次开始。
   · 长备忘：按段（转写的分段）拼成每块最多 CHUNK_CHARS 个字，一块一块筛（每块两次调用：摘提醒、找跟进）。
   · 词典里的名字：转写表里记着文字里听着像词典里名字的地方（names，homophones.py）。这一块里有的，在提示词里列出
     「原文的写法 → 词典的写法」，由本地模型看上下文定：说的是那个人，提醒就用词典的写法；碰巧同音的普通的话照原样。
@@ -15,13 +15,13 @@
   · 摘出来的提醒分两种（origin）：模型标成第 1 种（他要你提醒的）、并且说这件事的那一段里有“提醒我”“帮我记”这类字的
     是明说的（asked）；别的都是我听出来的（heard），App 里标“我听出来的”。到点照常发，两种一样。
   · 建出来的提醒、跟进记在“秘书”对话里，带 memo（哪条备忘的哪一版、开始录的时刻、在录音里第几秒说的）。
-    每建一条另写两条决定记录（为什么有这条、时间怎么定的）；过了点的、没说清的各再写一条（decisions.py）。
-    建了东西（或有没说清时间的）就在“秘书”对话里说一句记下了什么（reason memo，推送照旧，不占每天的名额）；
+    每建一条另写两条决定记录（为什么有这条、时间怎么定的）；重复的第一次过了点的、没建的各再写一条（decisions.py）。
+    建了东西（或有没建、要问你的）就在“秘书”对话里说一句记下了什么（reason memo，推送照旧，不占每天的名额）；
     什么都没筛出来就什么都不说。备忘的全文不进对话、不当成你的消息存、不发云端。
   · 删除：写之前拿着收件的锁确认这一版没删（Entrance.write 的 memo），删除命令也拿这把锁。删掉这一版（erase.py）时，
     从它筛出来的提醒、跟进、那条消息、留底、推送记录、memo_screens 的那一行一起删。
 留底：每筛一条写一条 audit.memo（ext_id 是 来源|编号|版本）：摘出的、建的、没说清的、几块、用时、出错。
-出错：本地模型连不上的不记，过一会儿再筛；别的错记进留底、记成筛过了，在“秘书”对话里说一句（job_failed）。
+出错：本地模型连不上的不算，过一会儿从没做完的那步接着来；别的错那一步隔几分钟再做，满 3 次就在“记下了什么”里说清哪一段没筛成（steps.py）。
 """
 
 from __future__ import annotations
@@ -250,9 +250,8 @@ def screen(app, job: dict) -> None:
             if steps.over(done.get(name)) or not ready():
                 continue
             t0 = time.monotonic()
-            made = [m["what"] for d in done.values() if d["done"] for m in d["result"]["made"]]
             try:
-                recs, out = app.asking(lambda: run(app, job, part, start, made))
+                recs, out = app.asking(lambda: run(app, job, part, start))
                 out["took_ms"] = round((time.monotonic() - t0) * 1000)
                 app.write(recs, memo=job, step=(name, out))
                 done[name] = {"done": True, "tries": 0, "result": out}
@@ -282,12 +281,12 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
                 rec["error"] = why["error"]
     audit = ledger.record(AUDIT_MEMO, f"{job['source_id']}|{job['ext_id']}|{job['record_seq']}", rec, ledger.now_ms())
     if lines or lost:
-        n, late = len(rec["made"]), sum(1 for m in rec["made"] if m["late"])
+        n = len(rec["made"])
         app.say(INBOX, "memo", f"从你 {day_time(start)} 录的口述备忘里" + ("记下了：\n" if n else "听到这些：\n" if lines else "没筛完：\n")
                 + "\n".join([*lines, *lost]),
-                (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没说清时间" if rec["unclear"] else
+                (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没建提醒，要问你" if rec["unclear"] else
                  "口述备忘里说的已经记着了" if lines else "有一条口述备忘没筛成")
-                + (f"，{late} 件已经过点了" if late else "") + ("，有一段没筛成" if lines and lost else ""),
+                + ("，有一段没筛成" if lines and lost else ""),
                 extra={"memo": link(job)}, also=[audit], memo=job)
     else:
         app.write([audit], memo=job)
@@ -295,7 +294,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
              len(rec["unclear"]), len(lost), rec["took_ms"] / 1000)
 
 
-def _asked(app, job: dict, part: list[dict], start: datetime, _made: list[str]) -> tuple[list[dict], dict]:
+def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[list[dict], dict]:
     """一块的第一步：摘提醒（照说这件事的那一刻算时间）。返回（要写的记录，这一步的留底：摘出的、建的、没说清的、消息里的几行）。
     在用的习惯：程序照办的几样（rule）照它定时间；别的带进提示词（memory.for_model），模型说照着哪条办的，认过了交给决定记录。"""
     vision, now, tz = app.ctx.vision, app.now(), start.tzinfo.key
@@ -318,11 +317,12 @@ def _asked(app, job: dict, part: list[dict], start: datetime, _made: list[str]) 
     for it in spoken:
         by_time.setdefault(_said_at(part, it), []).append(it)
     for said, group in by_time.items():
-        made, unclear = settle(group, text, start + timedelta(seconds=said), rules.clocks(hs), found=spoken)
+        made, unclear = settle(group, text, start + timedelta(seconds=said), rules.clocks(hs), found=spoken, real=now)
         for it in unclear:
             it = {k: v for k, v in it.items() if k != "spoken"}
             out["unclear"].append({**it, "at_s": said})
-            out["lines"].append(f"- 「{it['what']}」没说清什么时候（{it['why']}），没建：要提醒的话在对话里告诉我哪天几点。")
+            out["lines"].append((f"- 「{it['what']}」没建：{it['why']}。还" if it["gone"] else f"- 「{it['what']}」没说清什么时候（{it['why']}），没建：")
+                                + "要提醒的话在对话里告诉我哪天几点。")
             recs.append(decisions.unclear(it, conversation_id=INBOX, tz=tz, model=vision.model, prompt=prompt,
                                           memo={**link(job), "at_s": said}))
         for it, w in made:
@@ -331,14 +331,12 @@ def _asked(app, job: dict, part: list[dict], start: datetime, _made: list[str]) 
     return recs, out
 
 
-def _inferred(app, job: dict, part: list[dict], start: datetime, made: list[str]) -> tuple[list[dict], dict]:
-    """一块的第二步：找跟进。已经记着的提醒、你最近取消了的跟进不再建。made：从这条备忘里已经建了什么（建的时候就过了点的，
-    不在还等着响的里面）。返回的和 _asked 一样。"""
+def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[list[dict], dict]:
+    """一块的第二步：找跟进。已经记着的提醒、你最近取消了的跟进不再建。返回的和 _asked 一样。"""
     vision, now, tz = app.ctx.vision, app.now(), start.tzinfo.key
     app.catch_up()
     with app.pool.connection() as conn:
         have = active(conn)
-        have += [{"text": t, "due_ms": None} for t in made if t not in {r["text"] for r in have}]
         hs = memory.habits(conn)
         gone = cancelled(conn, now)
     mh = memory.for_model(hs)
@@ -381,15 +379,10 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
               recs: list[dict], out: dict, habit: dict | None = None) -> None:
     """建一条（明说的、听出来的、推断的），记在“秘书”对话里，带出处，连同两条决定记录（decisions.of_reminder）；写进 recs、out。
     同样的事、同样的时刻、同样的重复，已经有一条在等着响：不再建（again.same_reminder）。
-    时刻已经过了：一次性的明说、听出来的提醒记成已发（不再到点发一遍），重复的挪到现在之后的下一次；推断的照常交给心跳
-    （下次心跳就来问）；怎么处理的另写一条决定记录（late）。"""
-    zone, now_ms, due, repeat = when.zone(tz), ledger.ms(real_now), w.due, w.repeat
-    due_ms, fired, status, late = ledger.ms(due), None, "active", due < real_now
-    if late and repeat:
-        nxt = when.next_time(repeat, tz, real_now)
-        due_ms, status = (ledger.ms(nxt), "active") if nxt else (due_ms, "done")
-    elif late and origin != "inferred":
-        fired = now_ms
+    照说的那一刻算的时刻已经过了：重复的已经挪到了现在以后的下一次（asked.passed），推断的照常交给心跳（下次心跳就来问），
+    都另写一条决定记录（late）。"""
+    zone, first = when.zone(tz), datetime.fromisoformat(w.how["first"]) if "first" in w.how else w.due
+    due, due_ms, repeat, late = w.due, ledger.ms(w.due), w.repeat, first <= real_now
     if origin != "inferred":
         with app.pool.connection() as conn:
             have = again.same_reminder(conn, what, due_ms, repeat)
@@ -397,12 +390,12 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
             out["lines"] += [f"- 已经有了，没再建：{again.line(have)}。"] if have else []
             return
     rid, t = str(uuid.uuid4()), ledger.now_ms()
-    p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": status,
-         "fired_ms": fired, "turn": None, "created_ms": t, "origin": origin, "when": said, "how": w.how,
+    p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": "active",
+         "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said, "how": w.how,
          "repeat": repeat, "model": app.ctx.vision.model, "prompt": prompt, "memo": {**link(job), "at_s": at_s}}
     recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, habit=habit)]
     if late:
-        recs.append(decisions.late(p, due, real_now))
+        recs.append(decisions.late(p, first, real_now))
     out["made"].append({"reminder_id": rid, "what": what, "origin": origin, "due": due.isoformat(), "late": late,
                         "repeat": repeat and repeat["text"], "at_s": at_s})
     shown, told = day_time(due.astimezone(zone)), when.assumed(w)
@@ -410,11 +403,10 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
     if origin == "inferred":
         out["lines"].append(f"- {shown} 来问你：{what}" + ("（这个时候已经过了，下次心跳就来问）" if late else ""))
     elif repeat:
-        out["lines"].append(f"- {repeat['text']}提醒你：{what}{heard}。" + (
-            f"录的时候说的第一次（{shown}）已经过了，下一次：{day_time(datetime.fromtimestamp(due_ms / 1000, zone))}。"
-            if late and status == "active" else "已经过了截止的时候，没再排。" if late else f"下一次：{shown}。"))
+        out["lines"].append(f"- {repeat['text']}提醒你：{what}{heard}。"
+                            + (f"照你说的第一次（{day_time(first.astimezone(zone))}）已经过了，" if late else "") + f"下一次：{shown}。")
     else:
-        out["lines"].append(f"- {shown} 提醒你：{what}{heard}" + ("（录的时候说的，已经过点了）" if late else "。"))
+        out["lines"].append(f"- {shown} 提醒你：{what}{heard}。")
 
 
 def excerpt(conn, memo: dict) -> tuple[str | None, datetime | None]:

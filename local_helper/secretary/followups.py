@@ -177,8 +177,8 @@ def active(conn) -> list[dict]:
 
 
 def listed(have: list[dict], zone) -> str:
-    """给模型看的“已经记着的”：一条一行。due_ms 是空的（这条备忘里刚建、已经过了点的）不写时刻。"""
-    return "\n".join(f"- {day_time(_local(r['due_ms'], zone)) + ' ' if r['due_ms'] else ''}{r['text']}" for r in have) or "（没有）"
+    """给模型看的“已经记着的”：一条一行。"""
+    return "\n".join(f"- {day_time(_local(r['due_ms'], zone))} {r['text']}" for r in have) or "（没有）"
 
 
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
@@ -232,6 +232,8 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
              "model": vision.model, "prompt": rec["prompt"]}
         recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
             p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given))]
+        if w.due <= (real := app.now()):             # 手机断网攒着的话，几个小时后才看到：下次心跳就来问
+            recs.append(decisions.late(p, w.due, real, message_id=message_id, said_ms=t_ms))
         rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat()})
     rec["took_ms"] = round((time.monotonic() - t0) * 1000)
     app.write([*recs, ledger.record(AUDIT_INFERRED, f"{conversation}/{turn}", rec, ledger.now_ms())],
@@ -275,21 +277,25 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
         p = h["payload"]
         if p["status"] != "active" or p["fired_ms"] is not None or p["due_ms"] > now.timestamp() * 1000:
             return "skipped"
-        conv, zone = p["conversation_id"], when.zone(p["tz"])
+        conv, zone, made = p["conversation_id"], when.zone(p["tz"]), datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc)
         if p.get("memo"):                             # 从口述备忘筛出来的：原话是备忘里说那件事的几段
             from .memos import excerpt
             origin, said = excerpt(conn, p["memo"])
             said_at = f"{day_time(said.astimezone(zone))} 在口述备忘里"
         else:
             q = ledger.question(conn, conv, p["turn"])
-            origin, said_at = (q["payload"]["text"], f"{day_time(q['t_event'].astimezone(zone))} ") if q else (None, "")
+            said = q["t_event"] if q else made
+            origin, said_at = (q["payload"]["text"], f"{day_time(said.astimezone(zone))} ") if q else (None, "")
         hs = memory.for_model(memory.habits(conn))          # 只给模型看的那几条（程序照办的不给）
-        # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；后台出了什么毛病（job_failed）和他的事无关
+        # 他的话：说了那件事以后说的都算，早于建这条的也算（断网攒着的几句一起到、备忘转得晚）。秘书主动发的：建了这条以后的才算。
+        # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；没答完的那一轮
+        # 建了什么（made）也不是；后台出了什么毛病（job_failed）和他的事无关
         later = conn.execute(
             f"SELECT r.kind, r.ext_id, r.t_event, r.payload->>'text' AS t FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s)"
-            f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND r.t_event > %s AND {TRUSTED_SQL}"
-            " AND coalesce(r.payload->>'reason', '') NOT IN ('memo', 'job_failed') ORDER BY r.seq DESC LIMIT %s",
-            (SOURCE, [MESSAGE, PROACTIVE], conv, datetime.fromtimestamp(p["created_ms"] / 1000, timezone.utc), LATER)
+            f" AND r.erased_by IS NULL AND r.payload->>'conversation_id' = %s AND {TRUSTED_SQL}"
+            f" AND r.t_event > CASE WHEN r.kind = %s THEN %s ELSE %s END"
+            " AND coalesce(r.payload->>'reason', '') NOT IN ('memo', 'made', 'job_failed') ORDER BY r.seq DESC LIMIT %s",
+            (SOURCE, [MESSAGE, PROACTIVE], conv, MESSAGE, said, made, LATER)
         ).fetchall()
     lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"
              for r in reversed(later)]

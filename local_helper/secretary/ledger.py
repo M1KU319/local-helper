@@ -62,6 +62,12 @@ def head(conn: Connection, kind: str, ext_id: str) -> dict | None:
                         f" AND {TRUSTED_SQL}" + _HEAD, (SOURCE, kind, ext_id)).fetchone()
 
 
+def versions(conn: Connection, kind: str, ext_id: str) -> list[dict]:
+    """App 记录的各个版本，先写的在前（只认入口和 App 写的，彻底删了的不算）。"""
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
+                        f" AND r.erased_by IS NULL AND {TRUSTED_SQL} ORDER BY r.seq", (SOURCE, kind, ext_id)).fetchall()
+
+
 def turn_head(conn: Connection, conversation: str, turn: int) -> dict | None:
     """这一轮在总账里的当前版本（只认秘书网关写的）。还没写（查资料、换代号时）是 None。"""
     return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
