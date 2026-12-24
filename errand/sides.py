@@ -77,6 +77,8 @@ HEALED = re.compile(r"[得患]过|曾|以前|好了|治好|痊愈|\b(?:had|used 
 EVER = re.compile(r"曾|过|史|记录|经历|既往|\b(?:ever|history|had|previous|past)\b", re.I)
 ELSE = re.compile(r"其[他它]|别的|other|another|else", re.I)
 NARROW = re.compile(rf"重大|严重|遗传|刑事|这[些类样个]|那[些类样个]|上述|以上|以下|下列|目前|现在|当前|\b(?:serious|major|current(?:ly)?|such|drugs?|food|{ELSE.pattern})\b|{ELSE.pattern}", re.I)
+_ALLERGEN = r"食物|食品|药[物品]|青霉素|头孢|磺胺|阿司匹林|麻醉[药剂]?|花粉|花生|坚果|海鲜|虾蟹?|螃蟹|牛奶|乳制品|鸡蛋|小麦|麸质|大豆|芒果|酒精|乳胶|尘螨|粉尘|猫毛|狗毛|紫外线"
+ALLERGIC = re.compile(rf"对([^\W\d_不没]{{1,8}}?)(?=过敏)|((?:{_ALLERGEN})(?:(?:以及|或者?|[和与及、])(?:{_ALLERGEN}))*)(?=过敏)")      # 对什么过敏。没写「对」的只认这些：「朋友花生过敏」里的「朋友」要留着
 SAVE = re.compile(r"除[了去开非]|唯一|但|不过(?!敏)|可是|就|只|仅|[一1两2二]次|那次|\b(?:except|apart from|other than|aside from|unless|but|only|once|twice|however)\b", re.I)      # 说没有的那一句，前后跟着例外
 APART = re.compile(r"\W*(?:但|可是|不过|而且|后来|另外|去年|前年|我|有|得过|患|\d|but\b|however\b|i\b|in \d)", re.I)      # 另起一头说的一小句
 
@@ -98,7 +100,8 @@ def clear(x: str, words: str) -> bool:
 
 
 def bearing(x: str, kinds: set[str], yes: str, no: str) -> bool | None:
-    """这一小句说的那一样是有、是没有。yes、no：两种说法里各自放过的字。"""
+    """这一小句说的那一样是有、是没有。yes、no：两种说法里各自放过的字。对什么过敏不影响有没有，covers 比。"""
+    x = ALLERGIC.sub("", x)
     if not NOT.search(x):
         return True if clear(x, yes) else None
     rest = JOINED.sub(" ", x)
@@ -206,9 +209,18 @@ def within(t: str | None) -> set[str]:
     return {t} | within(THINGS[t][2]) if t else set()
 
 
+def allergens(text: str) -> set[str]:
+    """写明了对什么过敏的：食物、花生。"""
+    return {t for m in ALLERGIC.finditer(evened(text)) for t in re.split("以及|或者?|[和与及、]", m[1] or m[2]) if t}
+
+
 def covers(said: str, question: str, kinds: set[str], yes: bool) -> bool:
-    """说有：以前得过的，不当现在有，问的是以前有没有过才算。说没有：带着把范围说窄的字（「没有严重疾病」），问的也得带着同一个；「其他」是说有一个，不算。"""
+    """说有：以前得过的，不当现在有，问的是以前有没有过才算。说没有：带着把范围说窄的字（「没有严重疾病」），问的也得带着同一个；「其他」是说有一个，不算。
+    对什么过敏：问的写明了哪一样的，他说的得是它（花生算不算食物，程序不认得）；他只说「没有过敏」的，哪一样都没有。"""
     his, asks = things(said, kinds), things(question, kinds)
+    to, of = allergens(said), allergens(question)
+    if of and not (to & of if yes else to >= of or not to) or to and not of and not yes:
+        return False
     if yes:
         return any(asks & within(t) for t in his) and not ("健康" in kinds and HEALED.search(said) and not EVER.search(question))
     narrow = {w.casefold() for s in clauses(said) for x in s if kinds & grave(x) for w in NARROW.findall(x)}
