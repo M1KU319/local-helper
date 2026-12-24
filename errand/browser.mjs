@@ -69,7 +69,7 @@ const SUM = new RegExp('\\p{Sc}\\s*\\d[\\d,.]*|(?<![\\d.]|\\d,)\\d[\\d,.]*\\s*[�
 const PRICE = new RegExp('(?:总[价计额]|合计|共计|小计|[应实待需]付|[应实]收|[票房单售原现特]价|优惠价|价[格钱]|报价|金额|(?<!免)费用?|每[晚人间位张份天月年次]|\\b(?:(?:grand |sub-?)?total|amount|price|fees?|fare|cost|(?:nightly|daily|room) rate|balance)(?: due)?\\b)'
   + '(?:\\s*[(（][^()（）\\d]{0,8}[)）])?\\s*(?:[为是共约仅:：=]|只要|低至|is\\b|of\\b)?\\s*(?!0+(?:\\.0+)?(?![\\d.]))\\d[\\d,]*(?:\\.\\d+)?'
   + '(?![\\da-z%％]|[,.:：/~-]\\d|\\s*(?:[个人位项件张天晚夜间次份条页步题篇本年月日号时分秒点米层楼室户家名桌台辆岁度站班席折种类款笔单门瓶杯斤例周季粒片包袋盒套倍]|小时|公里)|\\s+(?!(?:incl|including|inclusive|per|for|due|to|in|plus|each|and|or|today|now|tax|vat)\\b)[a-z])', 'gi');
-const DEAL = /[不无没][能可予许得法有支持]{0,2}\s*(?:退|取消|改签|更改)|概不|不改(?!变)|扣[款费除取]|代扣|自动[续扣]|续[费订]|预授权|违约金|手续费|滞纳金|押金|[定订]金|退[款费票订改还]|免费取消|refund|(?:cannot|can't|can not|no) (?:be )?(?:cancel|chang)|(?:will|'ll) (?:be )?(?:charg|bill|debit)|auto-?renew|renews? (?:automatically|every|each)|cancellation (?:fee|charge)|deposit|direct debit/i;
+const DEAL = /[不无没][能可予许得法有支持]{0,2}\s*(?:退|取消|改签|更改)|概不|不改(?!变)|扣[款费除取]|代扣|(?:立即|马上|直接)(?:支付|付款|付钱|扣)|自动[续扣]|续[费订]|预授权|违约金|手续费|滞纳金|押金|[定订]金|退[款费票订改还]|免费取消|refund|(?:cannot|can't|can not|no) (?:be )?(?:cancel|chang)|(?:will|'ll) (?:be )?(?:charg|bill|debit)|auto-?renew|renews? (?:automatically|every|each)|cancellation (?:fee|charge)|deposit|direct debit/i;
 const TOTAL = /总[价计额]|[合总總小共][计計]|[应應实實待需][付付缴]|[金总總]?[额額](?!外|度|头)|价[格钱]|費用|\b(?:total|amount|balance|price|fare)\b/i;
 const FIRST = /总[价计额]|合计|共计|应付|实付|不退|扣[款费]|自动续|不[可能予]|total|amount due|non-?refundable|charged|renew/i;
 // 倒计时、时钟，每一秒都变
@@ -580,7 +580,7 @@ async function look(now, shot) {
   saw(t.id, state.text.split('\n'), locks().length, cells.map((i) => mine(keyOf(i))?.value).filter(Boolean));
   const fresh = [...new Set(Object.values(state.items).filter((i) => i.to && !i.unseen).map((i) => i.to))].filter((u) => !links.has(u));
   if (fresh.length) { add('links.jsonl', { page: state.url, links: fresh }); fresh.forEach((u) => links.add(u)); }
-  view = { ...shot, money, items: state.items, shown, ...arrange(found, shown) };
+  view = { ...shot, money, frames: inner.size, items: state.items, shown, ...arrange(found, shown) };
   views.unshift(view); views.length = Math.min(views.length, 5);
   save();
   return show();
@@ -702,9 +702,13 @@ async function refuse(why, now, shot) { await look(now, shot); throw new Error(`
 let warned = { key: '', of: new Set() };
 function drifted(g, x, what, was, is) {
   if (calm(was) === calm(is) || (dig(was) === dig(is) && ['click', 'press'].includes(g.tool) && !['delete', 'submit', 'send', 'pay'].includes(g.kind))) return false;
+  const of = stops(g, x);
+  return !of.has(what) && Boolean(of.add(what));
+}
+function stops(g, x) {                                               // 正要按的这一样，为哪几处拦过了
   const key = [g.tool, x.i.role, dig(x.i.text || x.i.label)].join('|');
   if (warned.key !== key) warned = { key, of: new Set() };
-  return !warned.of.has(what) && Boolean(warned.of.add(what));
+  return warned.of;
 }
 const turned = (what, was, is) => `页面变了：${what}原来是「${whole(was, 200)}」，现在是「${whole(is, 200)}」。`;
 
@@ -730,7 +734,7 @@ function twin(was, ref, is) {
 }
 
 // 动手以前的最后一眼：x 还是不是关卡看的那个。网页自己重画过、重新加载过的，手里的已经不在网页上了：在新的快照里照字和位置再认一次，换成新的那个。
-// x：{ i state 里的样子, h 拿住的, d 它现在的样子, shot、ref 最后一次在哪一份快照里、第几号, doc 哪一张网页 }
+// x：{ i state 里的样子, h 拿住的, d 它现在的样子, shot、ref 最后一次在哪一份快照里、第几号, money 关卡看的那一眼里说钱的句子, doc 哪一张网页 }
 const FIELDS = { type: '种类', host: '所在的网站', form: '交到哪儿', to: '指的网址', text: '上面的字' };
 async function same(g, x, now, shot) {
   const { step } = now, was = JSON.parse(g.saw.sig);
@@ -758,7 +762,7 @@ async function hold(g, now) {
   const { step } = now, was = g.saw, { ref } = g.input, shot = views.find((v) => v.items[ref]?.sig === was.sig);      // 关卡看的是哪一眼：一条消息里前面几个调用可能又看过几眼
   if (tab.id !== was.tab || state.tab !== was.tab) await refuse('页面变了：换了一个标签页。', now);
   if (!shot) await refuse(`页面变了：${ref} 是上一次快照里的编号，现在认不出了。`, now);
-  const x = { i: shot.items[ref], shot, ref, doc: JSON.parse(was.sig).doc, h: (await step(at(ref).elementHandles()))[0] };
+  const x = { i: shot.items[ref], shot, ref, money: views.find((v) => v.t <= g.t_ms)?.money ?? [], doc: JSON.parse(was.sig).doc, h: (await step(at(ref).elementHandles()))[0] };
   if (['click', 'press'].includes(g.tool)) for (const [a, b, what] of [[was.url, address(await step(tab.url())), '网址'], [was.page, state.page, '这一页的名字']]) if (drifted(g, x, what, a, hide(b))) await refuse(turned(what, a, b), now);
   return same(g, x, now);
 }
@@ -811,12 +815,15 @@ function news(was, ref) {
   return said && `\n网页上多出来的：\n${said}`;
 }
 
+const listed = (all) => `「${all.slice(0, 60).join('」「')}」${all.length > 60 ? `……共 ${all.length} 项` : ''}`;
 async function fill(args, now) {
-  const g = passed('fill', args), { value } = g.input, { step } = now, { i, h, d } = await hold(g, now), p = pageOf(tab), before = view;
+  const g = passed('fill', args), { value } = g.input, { step } = now, x = await hold(g, now);
+  if (g.pay) { await unchanged(g, x, now); await priced(g, x, view, now); }      // 一打开就扣钱的开关
+  const { i, h, d } = x, p = pageOf(tab), before = view;
   const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   if (i.type === 'password') throw new Error('没做：密码格用 password 填。');
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');
-  if (i.options && !i.options.includes(value.trim())) throw new Error(`没做：没有「${value}」这一项。有这些：「${i.options.slice(0, 60).join('」「')}」${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
+  if (i.options && !i.options.includes(value.trim())) throw new Error(`没做：没有「${value}」这一项。有这些：${listed(i.options)}`);
   if (i.readonly && !pick) throw new Error('没做：这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   const f = { id: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value, was, read: null, call: g.input, t: 0 };
   const landed = () => { f.t = Date.now(); if (!state.filled.includes(f)) state.filled.push(f); save(); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
@@ -875,6 +882,29 @@ const flat = (s) => steady(s).normalize('NFKC').toLowerCase().replace(/[\s;:/「
 const wrote = (texts, cells) => [...texts, ...cells.filter(([k]) => state.seen[k]).flatMap(([k, v]) => { const { group, label } = state.seen[k]; return [`${label}${v}`, `${group}${label}${v}`]; })].map(flat);
 const has = (all, s) => { const x = flat(s); return all.some((t) => { for (let k = t.indexOf(x); k >= 0; k = t.indexOf(x, k + 1)) if (!(/^\d/.test(x) && /\d[.,]?$/.test(t.slice(0, k))) && !(/\d$/.test(x) && /^[.,]?\d/.test(t.slice(k + x.length)))) return true; return false; }); };
 
+// 要付钱的，动手以前再比一遍：框里给他看的那一句、金额、付给谁，那时候网页上有的，现在都要还在。那一句没写的，写着这个金额的几处也不能少（「商品 ¥680」还在，「应付 ¥680」已经是 780 了）；那一句和金额都没写的，说钱的几句一句都不能变。
+// 别处的价钱变了不算：框开着的时候他正好去网页上选卡、填卡
+function paying({ saw: was, pay: { line, amount, payee } }, x, words, list) {
+  const { text, exact } = mark(x.d, INPUT.includes(x.i.role), []), sig = JSON.parse(was.sig), quote = (all) => all.slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('');
+  const then = wrote([...was.terms, ...(was.words ?? []).map(steady), ...(was.heads ?? []), ...sig.exact], was.cells), is = wrote([...view.money, ...words, ...state.heads, ...exact, ...text], list);
+  const there = (all) => all.filter((s) => flat(s) && has(then, s)), said = there(line.split('；')), much = there([amount]), told = [...said, ...much, ...there([payee])];
+  const left = was.terms.filter((s) => !state.terms.includes(s)), come = state.terms.filter((s) => !was.terms.includes(s)), shows = (s) => has([flat(s)], amount);
+  const gone = told.filter((s) => !has(is, s)), fewer = !said.length && much.length && was.terms.filter(shows).length > state.terms.filter(shows).length, moved = !said.length && !much.length && (left.length || come.length);
+  if (gone.length || fewer || moved) throw new Error(`没做：网页上的钱变了：原来${quote(gone.length ? gone : fewer ? left.filter(shows) : left) || '没写这一句'}，现在${quote(come) || '没有了'}。再来一次，重新问用户。`);
+}
+
+// 动手以前，网页上多出来的说应付、合计、扣款的句子：关卡没见过这个价，再过一遍。只有数不一样的也算同一句，只拦一次：滚着换的广告、一直在加的合计，不能永远按不下去。
+// 前面那一步是关卡看过以后才做的，别的价钱也算
+const DUE = /[应應实實待需][付付缴繳]|[合总總共][计計]|总[价價额額]|[总總]金[额額]|扣[款费費除取]|代扣|自动[续扣]|续[费費]|(?:立即|马上|直接)(?:支付|付款|付钱|扣)|\b(?:total|(?:amount|balance) due|(?:will|'ll) be (?:charged|billed|debited)|auto-?renew|renews?)\b/i;
+async function priced(g, x, shot, now) {
+  const stepped = rows('used.jsonl').some((u) => u.pass !== g.pass && u.t > g.t_ms), blocked = stops(g, x);
+  const come = shot.money.filter((s) => !g.saw.terms.includes(s) && !x.money.includes(s) && !blocked.has(dig(s)) && (DUE.test(s) || (stepped && (s.match(SUM) || s.match(PRICE)))));
+  if (!come.length) return;
+  for (const s of come) blocked.add(dig(s));
+  await look(now, shot);
+  throw new Error(`没做：网页刚多出这一句：${come.slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('')}。再按一次，程序会重新看。`);
+}
+
 // 他点头的是弹框里写着的那些：和他看的时候不一样了要重新问。要离开这一页的（leaves），关卡看过以后又空了的也要再过一遍关卡
 async function unchanged(g, x, now) {
   const { i } = x;
@@ -885,15 +915,9 @@ async function unchanged(g, x, now) {
   const list = Object.entries(state.seen).map(([k, s]) => [k, s.value, s.required]);      // 和 gate.py 的 saw 里 cells 一样的三样
   const gone = list.filter(([k, v]) => then.get(k) && !v).map(([k]) => `「${state.seen[k].label}」`);
   if (gone.length) throw again(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
-  if (g.decision !== 'ask') return;
-  const { h } = await same(g, x, now, view), words = (await now.step(h.evaluate(nearby)).then(clean).catch(soft([]))).map(steady), old = was.words.map(steady);
-  if (g.pay) {                                                      // 付款：框开着的时候他正好去网页上选卡、填卡，别处的价钱也会变。框里给他看的那一句还在，就按
-    const { text, exact } = mark(x.d, false, []), sig = JSON.parse(was.sig);
-    const then = wrote([...was.terms, ...old, ...was.heads, ...sig.exact], was.cells), is = wrote([...view.money, ...words, ...state.heads, ...exact, ...text], list);
-    const gone = g.pay.line.split('；').filter((s) => flat(s) && has(then, s) && !has(is, s)), say = state.terms.filter((s) => !was.terms.includes(s)).slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('');
-    if (gone.length) throw again(`网页上的钱变了：刚才给用户看的「${whole(gone.join('；'), 200)}」现在没有了${say && `，现在写着${say}`}。再点一次，重新问用户。`);
-    return;
-  }
+  if (g.decision !== 'ask' && !g.pay) return;
+  const { h } = await same(g, x, now, view), words = (await now.step(h.evaluate(nearby)).then(clean).catch(soft([]))).map(steady), old = (was.words ?? []).map(steady);
+  if (g.pay) return paying(g, x, words, list);
   const other = (all) => JSON.stringify(all.filter(([k]) => !cards.has(k) && state.seen[k]?.secret !== '银行卡'));
   if (other(list) !== other(was.cells)) throw again('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   if (drifted(g, x, '焦点', was.front, state.front)) throw again('页面上的焦点或者弹出来的框和刚才问用户的时候不一样了，再点一次。');
@@ -968,18 +992,19 @@ async function type(h, key, now) {
   }
 }
 
-const click = (args, now) => hit('click', args, now), press = (args, now) => hit('press', args, now);
+// 点一个勾、开关、单选，打开的下拉、日历里的一项：关卡照填一格办（gate.py 的 ticked），那一行写的是 fill，这边也照填的走
+const click = (args, now) => (args.pass && rows('gate.jsonl').some((x) => x.pass === args.pass && x.tool === 'fill') ? fill(args, now) : hit('click', args, now)), press = (args, now) => hit('press', args, now);
 // 点一下，或者在一样东西上按一下键：动手以前再看一眼，动完等网页变
 async function hit(tool, args, now) {
   const g = passed(tool, args), { step, over } = now, x = await hold(g, now), { i } = x, { key } = g.input;
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');      // 点了会在他屏幕上弹出选文件的框
-  const name = brief((key && i.label) || i.text || i.label || i.role), did = key ? `在「${name}」里按了 ${key}` : `点了「${name}」`, last = view, asked = g.decision === 'ask' || g.leaves;
+  if (i.options && !/^(Enter|Escape|Tab)$/.test(key)) throw new Error(`没做：这是下拉框，点开了也看不见里面的。用 fill 写要选的那一项，有这些：${listed(i.options)}`);      // 点、按方向键，弹出来的是系统的菜单：快照里没有，还留在他屏幕上
+  const name = brief((key && i.label) || i.text || i.label || i.role), did = key ? `在「${name}」里按了 ${key}` : `点了「${name}」`, last = view, asked = g.decision === 'ask' || g.leaves || g.pay;
   if (asked) await unchanged(g, x, now);
-  const before = asked ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
+  else if (last.frames) await look(now);                             // 嵌进来的付款框里写着的钱，只有整个看一眼才读得到
+  const before = asked || last.frames ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
   if (drifted(g, x, '这一页的名字', g.saw.page, hide(page))) await refuse(turned('这一页的名字', g.saw.page, page), now, before);
-  // 一条消息里前面还有一步，是关卡看过以后才做的，做完价钱才出来：关卡没见过这个价，再过一遍
-  const come = before.money.filter((s) => !g.saw.terms.includes(s) && (s.match(SUM) || s.match(PRICE)));
-  if (!asked && come.length && rows('used.jsonl').some((x) => x.pass !== g.pass && x.t > g.t_ms)) { await look(now, before); throw new Error(`没做：前一步做完，这一页多出来${come.slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('')}，再按一次。`); }
+  await priced(g, x, before, now);
   const tabs = await step(browser.tabs.list());
   await same(g, x, now, before);
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
@@ -1062,9 +1087,10 @@ async function upload(args, now) {
 }
 
 async function password(args, now) {
-  const g = passed('password', args), { i, h } = await hold(g, now), before = view;
+  const g = passed('password', args), x = await hold(g, now), { i, h } = x, before = view;
   if (i.type !== 'password') throw new Error('没做：这一格不是密码格。用 fill。');
-  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: keyOf(i), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal });
+  const ready = async () => { if (g.pay) await unchanged(g, x, now); await priced(g, x, g.pay ? view : await take(now), now); };      // 支付密码填够位数就付了：值拿到手、正要填的时候再比一遍价钱
+  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: keyOf(i), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
   add('did.jsonl', { pass: g.pass, ...did });
   await look(now);
   return `做了：${said}。${news(before, g.input.ref)}`;
