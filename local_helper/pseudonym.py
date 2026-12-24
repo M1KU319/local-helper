@@ -49,11 +49,12 @@ import importlib.util
 import re
 import string
 import unicodedata
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
+from heapq import heappop, heappush
 from itertools import accumulate, islice, product
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
@@ -2339,7 +2340,7 @@ _HIS_NUMBER = re.compile(_HIS_LABEL + _IS + r"[\"'「“(]?$")
 _PATCH = re.compile(r"更新|补丁|安装|装不上|卸载|微软|(?i:windows|microsoft|update|patch|hotfix|install|rollup)")
 # 英国的 share code（九个字，三个一组）、签证申请的 GWF 号，订座码：→ 编号（_references）
 _REFERENCE = re.compile(r"(?:(?i:share[ -]?codes?)|分享码|共享码)" + _IS + r"(?P<share>(?=[A-Za-z0-9 -]*[0-9])[A-Za-z0-9]{3}[ -]?[A-Za-z0-9]{3}[ -]?[A-Za-z0-9]{3})(?![A-Za-z0-9])"
-                        r"|(?<![A-Za-z0-9-])(?P<alone>(?=[A-Z0-9 ]*[0-9][A-Z0-9 ]*[0-9])[WRS][A-Z0-9]{2} [A-Z0-9]{3} [A-Z0-9]{3})(?![A-Za-z0-9-])"
+                        r"|(?<![A-Za-z0-9-])(?P<alone>(?=[WRS][A-Z0-9]{2} [A-Z0-9]{3} )(?=[A-Z0-9 ]*[0-9][A-Z0-9 ]*[0-9])[WRS][A-Z0-9]{2} [A-Z0-9]{3} [A-Z0-9]{3})(?![A-Za-z0-9-])"
                         r"|(?<![A-Za-z0-9])(?P<gwf>(?i:gwf)[ -]?[0-9]{6,12})(?![A-Za-z0-9])"
                         r"|(?:订座码|订座号|订座编码|预订[号码]|确认号|PNR|(?i:(?:booking|reservation)[ ](?:reference|ref|code|number)|confirmation[ ](?:number|code)|record[ ]locator))" + _IS
                         + r"(?P<seat>(?=[A-Za-z0-9]*[0-9]|[A-Z]{5,8}(?![A-Za-z]))[A-Za-z0-9]{5,8})(?![A-Za-z0-9-])")
@@ -2421,6 +2422,12 @@ def _segment(run: str) -> tuple[str, ...]:
     return _parse(run)[1]
 
 
+@lru_cache(maxsize=1)
+def _dept_unlisted() -> list[str]:
+    """分词的词典里没有的部门、产品的叫法（「小程序」），长的在前。"""
+    return sorted(_DEPT - _words().keys(), key=len, reverse=True)
+
+
 def _dept(text: str) -> int:
     """text 开头（紧挨着公司、机构的代号）是部门、小组、产品的叫法（_DEPT）：几个字；不是：0。按分词看，最多看三个词：
     叫法自己成一段（「客服中心」可以连着几个），或者是一段的尾、前面是一个词（「研发部」「测试组」「心内科」「体检中心」「眼科」）；单个字的
@@ -2430,7 +2437,7 @@ def _dept(text: str) -> int:
     if not m:
         return 0
     run, words = m.group()[:12], _words()
-    if e := next((e for e in sorted(_DEPT - words.keys(), key=len, reverse=True) if run.startswith(e)), None):
+    if e := next((e for e in _dept_unlisted() if run.startswith(e)), None):
         return len(e)
     at = best = 0
     mods: list[str] = []                 # 还没接上叫法的修饰词
@@ -2516,16 +2523,35 @@ def _org_core(units: list[str]) -> bool:
     return any(_words().get(u, 99) >= _COMMON_IDF and not public(u) and not common(u) for u in units)
 
 
+_IN_EN_WORD = frozenset(string.ascii_letters + string.digits + "'’&._-")
+
+
+def _back(text: str, end: int, words: int = 1, glued: bool = False) -> int:
+    """text[:end] 末尾的几个英文词（中间、最后各有一个空格，再后面可以断一行）从哪里开始；末尾没有空格的是 end，glued 的不要求。
+    往回看的式子（末尾是 $ 的）从这里找起，不从整段的开头找：一段里有几千处的时候，每一处都从头找就太慢。"""
+    i = end - (text[end - 1:end] == "\n")
+    if not glued and text[i - 1:i] != " ":
+        return end
+    for _ in range(words):
+        i -= text[i - 1:i] == " "
+        while i and text[i - 1] in _IN_EN_WORD:
+            i -= 1
+    return i
+
+
 def _zh_org_name(text: str, end: int) -> int:
     """text[:end] 末尾的单位名的名字那一截从哪里开始（_orgs）：往前按分词一段一段看（_org_word），连着的几个单字合成一段（不认识的名字被分成
     单字：「启」「岚」「新」「蕾」「爱」「福」），碰到虚字（_ORG_STOP_CHARS：「约」「仁和」）就停，最多 8 个字。
     挨着尾巴的「和」只在和前面一个字单独成名字时算（「安和」，前面是虚字或者句首）。名字里要有 _org_core 认的一段；名字本身是带尾巴的单位名的，照它自己的名字算。没有名字返回 end。"""
-    m = re.search(r"[一-鿿]{1,12}$", text[:end])
-    if not m:
+    last = end - (text[end - 1:end] == "\n")          # 名字和尾巴中间断了行（「青藤\n诊所」）
+    a = last
+    while a > max(0, last - 12) and _han(text[a - 1]):
+        a -= 1
+    if a == last:
         return end
     units: list[str] = []
     single = False                       # units[0] 是不是几个单字合成的
-    segs = _segment(m.group())
+    segs = _segment(text[a:last])
     for w in reversed(segs):
         if sum(map(len, units)) + len(w) > 8:
             break
@@ -2546,11 +2572,11 @@ def _zh_org_name(text: str, end: int) -> int:
         units[0] = units[0][cut:]          # 单字拼成的一段打头是动词（「登」「入」「学校」）：去掉
         units = [u for u in units if u]
     name = "".join(units)
-    if segs[-1] == "和" and (len(name) != 2 or end > 2 and _han(text[end - 3]) and text[end - 3] not in _ORG_STOP_CHARS):
+    if segs[-1] == "和" and (len(name) != 2 or last > 2 and _han(text[last - 3]) and text[last - 3] not in _ORG_STOP_CHARS):
         return end                         # 「会员号和健身房」的「和」是连词；「约安和诊所」的「安和」是名字
     if (inner := _ORG_TAIL_ZH.search(name)) and inner.end() == len(name) and _zh_org_name(name, inner.start()) == inner.start():
         return end                         # 名字本身是一个单位，它的名字不算（「浙江大学附属医院」的「浙江大学」）
-    return end - len(name) if len(name) >= 2 and _org_core(units) else end
+    return last - len(name) if len(name) >= 2 and _org_core(units) else end
 
 
 _HAN_RUN = re.compile(r"[一-鿿]+")
@@ -2753,10 +2779,15 @@ def national(digits: str) -> str:
 _GROUPED = ("证件", "银行卡", "银行账户", "电话")
 
 
+@lru_cache(maxsize=4)
+def _num_runs(text: str) -> Callable[[int, int], list[tuple[int, int]]]:
+    return _near([m.span() for m in _NUM.finditer(text)])
+
+
 def _cut_run(text: str, a: int, b: int) -> bool:
     """text[a:b] 是一串分组的数字（中间隔着空格、横杠）里的几组：卡号、电话的规则不认它，整串留给「长数字」换成一个代号（「长数字」也认得出那一串才让）。"""
     return ((bool(_IN_RUN.search(text, max(0, a - 2), a)) or bool(re.match(r"[ -][0-9]", text[b:b + 2])))
-            and any(m.start() <= a and b <= m.end() for m in _NUM.finditer(text)))
+            and any(x <= a and b <= y for x, y in _num_runs(text)(a, b)))
 
 
 def _unwrap(s: str) -> tuple[int, str]:
@@ -2872,6 +2903,18 @@ class _Forms(list):
         grams = {f[k:k + 2] for k in range(len(f) - 1)} | set(f)
         found = [x for g in grams if g in self._index for x in self._index[g]]
         return [form for _, form in sorted(found, key=lambda t: t[0])]
+
+    def hits(self, text: str) -> list[tuple[int, int, _Form]]:
+        """_hits 在 text 里找到的几处。规则一处一处地问同一段文字：记着上一段的，不重找。"""
+        if "_last" not in self.__dict__ or self._last[0] != text:
+            found = _search(text, self)
+            self._last = (text, found, _near(found))
+        return self._last[1]
+
+    def around(self, text: str, a: int, b: int) -> list[tuple[int, int, _Form]]:
+        """hits(text) 里和 text[a:b] 搭着、挨着的那几处。"""
+        self.hits(text)
+        return self._last[2](a, b)
 
     def places(self) -> set:
         if "_places" not in self.__dict__:
@@ -3035,9 +3078,9 @@ _LOWER_START, _LOWER_AFTER2 = re.compile(r"(?:^|[\n.!?] ?)$"), re.compile(r" [a-
 def _in_prose(text: str, a: int, b: int) -> bool:
     """text[a:b] 夹在小写的英文句子里：前面一个英文词、后面一个小写的词（「the willow tree」），或者在句首、后面两个小写的词
     （「willow tree in the garden」）。"""
-    if _LOWER_BEFORE.search(text, 0, a):
+    if _LOWER_BEFORE.search(text, _back(text, a), a):
         return bool(_LOWER_AFTER.match(text, b))
-    return bool(_LOWER_START.search(text, 0, a) and _LOWER_AFTER2.match(text, b))
+    return bool(_LOWER_START.search(text, max(0, a - 3), a) and _LOWER_AFTER2.match(text, b))
 
 
 # 和英文名字粘在一起的字母、数字：下划线（项目名还有横线）后面接着字母、数字的才算粘着，「Emma_事例.pdf」的下划线不是名字的
@@ -3099,40 +3142,73 @@ def _finds(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
     return found
 
 
+class _Room:
+    """占了的地方，互不重叠，按先后排着：问一处占没占，只看它前后那两段。"""
+
+    def __init__(self) -> None:
+        self.at: list[tuple[int, int]] = []
+
+    def take(self, a: int, b: int) -> bool:
+        """[a, b) 还空着就占下。"""
+        i = bisect_right(self.at, (a, b))
+        if i and self.at[i - 1][1] > a or i < len(self.at) and self.at[i][0] < b:
+            return False
+        self.at.insert(i, (a, b))
+        return True
+
+
+def _near(spans: list[tuple]) -> Callable[[int, int], list[tuple]]:
+    """spans（开始，结束，…）里和 [a, b] 搭着、挨着的那几段，次序不变：一段话里有几千处名字的时候，不用为每一处从头看到尾。"""
+    order = sorted(range(len(spans)), key=lambda i: spans[i][0])
+    starts, ends = [spans[i][0] for i in order], list(accumulate((spans[i][1] for i in order), max))          # ends：到这一段为止，最远的结束
+    return lambda a, b: [spans[i] for i in sorted(order[bisect_left(ends, a):bisect_right(starts, b)]) if spans[i][1] >= a]
+
+
 def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
+    """forms 里的写法在 text 里有哪几处（_search）。"""
+    return forms.hits(text) if isinstance(forms, _Forms) else _search(text, forms)
+
+
+def _search(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
     """在折叠过的文字里找各种写法，映射回原文，不重叠：抢同一个地方时词典的先，其次长的先；长的把词典的整个包在里面的，长的先，
     用它自己的代号：单位、地方、项目、群的名字（_THINGS）不管里面是词典哪一节的、有几个（「<青栎>发货群」「<岚溪县>文化旅游局」都整个换），
     人名要里面只有一个、又不是「你」（「张薇薇」对词典的「薇薇」、「欧阳青梧」对词典里公司的「青梧」；「张薇李雷」各换各的，「老<你>」）。字咬在一起的，见 _bitten。"""
     found = _finds(text, forms)
+    his = sorted((x, i) for i, (x, _, g) in enumerate(found) if g.first)          # 词典里写的在哪几处：（开始，第几个）
     for i, (a, b, form) in enumerate(found):
         if not form.first and not form.part:
-            inside = [g for x, y, g in found if g.first and a <= x and y <= b]
+            inside = [found[j][2] for j in sorted(j for _, j in his[bisect_left(his, (a, 0)):bisect_left(his, (b, 0))]) if found[j][1] <= b]
             if inside and (form.cat in _THINGS or len({g.name for g in inside}) == 1 and (inside[0].cat != ME or form.cat == ME)):
                 found[i] = (a, b, replace(form, first=True))
-    taken: list[tuple[int, int, _Form]] = []
-    for a, b, form in sorted(found, key=lambda h: (not h[2].first, -len(h[2].s), h[1] - h[0], h[0])):
-        if all(b <= x or a >= y for x, y, _ in taken):
-            taken.append((a, b, form))
-    return sorted(_bitten(text, found, taken), key=lambda h: h[0])
+                insort(his, (a, i))
+    room = _Room()
+    taken = [h for h in sorted(found, key=lambda h: (not h[2].first, -len(h[2].s), h[1] - h[0], h[0])) if room.take(h[0], h[1])]
+    return _bitten(text, found, sorted(taken, key=lambda h: h[0]))
 
 
 def _bitten(text: str, found: list[tuple[int, int, _Form]], taken: list[tuple[int, int, _Form]]) -> list[tuple[int, int, _Form]]:
     """两个名字的字咬在一起（「张明月饼店」里的张明月和明月饼店）：不知道说的是哪一个，从头到尾是一段，自己一个代号，不留露着的一截。
-    「不换」的不并：放行只认整个对得上。"""
-    left, spans = [h for h in found if h[2].cat != KEEP], {(a, b) for a, b, _ in taken}
-    left, again = [h for h in left if h[:2] not in spans], True
-    while again:
-        again, taken = False, sorted(taken, key=lambda t: t[0])
-        starts = [t[0] for t in taken]
-        for a, b, form in left:
-            i = max(bisect_right(starts, a) - 1, 0)
-            over = [t for t in taken[i:bisect_left(starts, b)] if a < t[1]]
-            if any(x < a < y or x < b < y for x, y, _ in over) and any(c.isalnum() and not any(x <= k < y for x, y, _ in over) for k, c in enumerate(text[a:b], a)):
-                forms = [form, *(t[2] for t in over)]
-                cat = next((f.cat for f in forms if f.cat in _THINGS), next((f.cat for f in forms if f.cat not in ("", ME)), "姓名"))
-                taken = [t for t in taken if t not in over] + [(min(a, over[0][0]), max(b, over[-1][1]), _Form("", cat, "", (), shared=True, first=any(f.first for f in forms)))]
-                again = True
-                break
+    「不换」的不并：放行只认整个对得上。taken 按先后排着。并成一段以后，和它搭着的那几个再看一遍，照 found 的次序。"""
+    spans = {(a, b) for a, b, _ in taken}
+    left = [h for h in found if h[2].cat != KEEP and h[:2] not in spans]
+    starts, near = [t[0] for t in taken], _near([(a, b, i) for i, (a, b, _) in enumerate(left)])
+    todo = list(range(len(left)))          # 还要看的是第几个：一个堆，每次拿最前的；waiting：在不在里面
+    waiting = [True] * len(left)
+    while todo:
+        waiting[n := heappop(todo)] = False
+        a, b, form = left[n]
+        i, j = max(bisect_right(starts, a) - 1, 0), bisect_left(starts, b)
+        i += i < j and taken[i][1] <= a
+        over = taken[i:j]
+        if any(x < a < y or x < b < y for x, y, _ in over) and any(c.isalnum() and not any(x <= k < y for x, y, _ in over) for k, c in enumerate(text[a:b], a)):
+            forms = [form, *(t[2] for t in over)]
+            cat = next((f.cat for f in forms if f.cat in _THINGS), next((f.cat for f in forms if f.cat not in ("", ME)), "姓名"))
+            a, b = min(a, over[0][0]), max(b, over[-1][1])
+            taken[i:j], starts[i:j] = [(a, b, _Form("", cat, "", (), shared=True, first=any(f.first for f in forms)))], [a]
+            for *_, k in near(a, b):
+                if not waiting[k]:
+                    waiting[k] = True
+                    heappush(todo, k)
     return taken
 
 
@@ -3972,6 +4048,9 @@ def _target_forms(cat: str, name: str, also: tuple[str, ...], v: str, person: bo
     return tuple(out)
 
 
+_EN_BEFORE_ZH = re.compile(r"(?<![A-Za-z0-9'’&-])((?:[A-Z][A-Za-z'’-]+[ ]){0,3}[A-Z][A-Za-z'’-]+)[ ]?$")          # 「Fernhill小学」
+
+
 @lru_cache(maxsize=512)
 def _org_spans(text: str) -> tuple[tuple[int, int, str], ...]:
     """按尾巴认出的单位名占的地方：（开始，结束，类别），可能重叠（_orgs）。"""
@@ -3988,7 +4067,7 @@ def _org_spans(text: str) -> tuple[tuple[int, int, str], ...]:
         start = m.start("tail") if m.start() not in cuts and m.start("tail") in cuts else m.start()
         # 「高科技公司」：名字从「公司」前面往前找；「博爱医院」「北京师范大学」分词是一段：从种类前面找
         a = _zh_org_name(text, start)
-        if a == start and (n := re.search(r"(?<![A-Za-z0-9'’&-])((?:[A-Z][A-Za-z'’-]+[ ]){0,3}[A-Z][A-Za-z'’-]+)[ ]?$", text[:a])):
+        if a == start and (n := _EN_BEFORE_ZH.search(text, _back(text, a, 4, True), a)):
             words = n[1].split(" ")
             k = max((i + 1 for i, w in enumerate(words) if w.lower() in _PLAIN_EN | _EN_LEAD), default=0)
             if words[k:] and _en_org_name(words[k:]):
@@ -4014,7 +4093,7 @@ def _en_org(text: str, m: re.Match) -> tuple[int, int] | None:
         if (tail in _ORG_FIRST_EN or at > m.end()) and words and _en_org_name(words) and not _branded([tail, *words]):
             return m.start(), ends[-1]
     words, starts = [], [m.start()]
-    while len(words) < 7 and (n := _EN_NAME_BEFORE.search(text, 0, starts[0])):
+    while len(words) < 7 and (n := _EN_NAME_BEFORE.search(text, _back(text, starts[0]), starts[0])):
         if n["w"] != "&" and n["w"].lower() in _PLAIN_EN | _EN_LEAD and n["w"].lower() not in _ORG_KINDS_EN:
             break
         words.insert(0, n["w"])
@@ -4527,7 +4606,7 @@ class Pseudonymizer:
     def _form_names(self, text: str, forms: list[_Form]) -> list[tuple[int, int]]:
         """官方表格的编号在哪几处（_FORM_NAME）。词典里写了的、前后写着是门牌单号的（「储物柜 P60」「分机 P85」）不算；
         是一个更长的名字、还带着别的数字的号码的一部分的（「P85 2231」；「P45/P60」是两张表）也不算。"""
-        out, longer = [], None
+        out = []
         for m in _FORM_NAME.finditer(text):
             (a, b), before = m.span(), text[max(0, m.start() - 24):m.start()]
             named = bool(_FORM_BEFORE.search(before))
@@ -4535,9 +4614,7 @@ class Pseudonymizer:
                     or not named and (_IS_NUMBER.search(before) or _NAMES_NUMBER.search(before)) or _NOT_FORM_BEFORE.search(before)
                     or _NOT_FORM_AFTER.match(text, b) or _POSTCODE.match(text, a)):
                 continue
-            if longer is None:
-                longer = [(x, y, f.cat) for x, y, f in _hits(text, forms)]
-            if not any(x <= a and b <= y and (x, y) != (a, b) and (cat not in NUMBERS or re.search("[0-9]", _FORM_NAME.sub("", text[x:y]))) for x, y, cat in longer):
+            if not any(x <= a and b <= y and (x, y) != (a, b) and (f.cat not in NUMBERS or re.search("[0-9]", _FORM_NAME.sub("", text[x:y]))) for x, y, f in forms.around(text, a, b)):
                 out.append((a, b))
         return out
 
@@ -4557,9 +4634,9 @@ class Pseudonymizer:
         「阳光路 8 号」照换。唯一的例外是他自己写在「不换」里的、和那一处整个相等的词。"""
         out = [*self._form_names(text, forms), *self._public_ids(text, forms)]
         hits = _hits(text, self._keep_forms)
-        private = self._private(text, forms, known) if hits else []
+        private = _near(self._private(text, forms, known) if hits else [])
         for a, b, form in hits:
-            if all((x, y) == (a, b) and self._let(ME if person else OTHER, text[a:b]) for x, y, person in private if x < b and a < y):
+            if all((x, y) == (a, b) and self._let(ME if person else OTHER, text[a:b]) for x, y, person in private(a, b) if x < b and a < y):
                 out.append((a, b))
         last = 0
         for a, b in sorted(out):
@@ -4590,12 +4667,11 @@ class Pseudonymizer:
         hits = _hits(text, self._whole_forms)
         if not hits:
             return
-        ruled, last = self._ruled(text), 0
-        names = [(x, y) for x, y, _ in _hits(text, self._name_forms)]
+        ruled, last = _near(self._ruled(text)), 0
         for a, b, form in hits:
-            if any(x <= a and b <= y and (x, y) != (a, b) for x, y in names):
+            if any(x <= a and b <= y and (x, y) != (a, b) for x, y, _ in self._name_forms.around(text, a, b)):
                 continue
-            over = [(x, y, name) for x, y, name in ruled if x < b and a < y]
+            over = [(x, y, name) for x, y, name in ruled(a, b) if x < b and a < y]
             cut = [(x, y) for x, y, name in over if name not in _HOLD]
             if not cut or any(x <= a and b <= y or name == "高熵串" for x, y, name in over):
                 continue
@@ -4724,7 +4800,7 @@ class Pseudonymizer:
     def _wechat(self, text: str) -> Iterator[tuple[int, int, str]]:
         for m in _WECHAT.finditer(text):
             g = "v" if m["v"] else "w"
-            if any(x <= m.start(g) and m.end(g) <= y and (x, y) != m.span(g) for x, y, _ in _hits(text, self._name_forms)):          # 「微信 <Larchmere Labs>」
+            if any(x <= m.start(g) and m.end(g) <= y and (x, y) != m.span(g) for x, y, _ in self._name_forms.around(text, *m.span(g))):          # 「微信 <Larchmere Labs>」
                 continue
             if re.search("(?i:is|was)[ ]*$", text[m.start():m.start(g)]) and not re.search("[0-9_-]", m[g]):          # 「WeChat is available」
                 continue
@@ -4776,7 +4852,7 @@ class Pseudonymizer:
         for m in _PLACE.finditer(text):
             if area := m["area"]:
                 a, last = m.start(), m["base"][-1]
-                if _ESTATE.search(text, 0, m.end("area")):
+                if _ESTATE.search(text, max(0, m.end("area") - 12), m.end("area")):
                     continue                                     # 「丽景花园东区」
                 if last in _NOT_DISTRICT or any(c in _ADDR_STOP for c in m["base"]) and m["base"] + "区" not in _words():
                     continue
@@ -4837,7 +4913,7 @@ class Pseudonymizer:
                     continue                                       # 没有路名：不像门牌
             else:
                 name = at - 1 if text[at - 1:at] == " " else at     # 前面的小区、大楼名，隔不隔空格一样：「金沙湖畔花园 7 幢」一起换
-                estate = _ESTATE.search(text[:name])
+                estate = _ESTATE.search(text, max(0, name - 12), name)
                 core = estate.start("part") if estate and re.search("[0-9 ]", estate["part"]) else name          # 「花园 3 期」的「 3 期」不在名字里
                 a = name if name in places else self._name_start(text, core, core - estate.start() if estate else 0, floor, False)
                 # 「花园」前面真有个名字，不是「隔壁小区」「学生公寓」
@@ -4896,9 +4972,9 @@ class Pseudonymizer:
             s += r
         if not any(code for *_, code in spans):
             return ps
-        hits = []
+        hits, near = [], _near(spans)
         for a, b, form in _hits(s, _Forms(f for f in forms if not f.part)):
-            inside = [(x, y, done, code) for x, y, _, done, code in spans if x < b and a < y]
+            inside = [(x, y, done, code) for x, y, _, done, code in near(a, b) if x < b and a < y]
             if (any(code for *_, code in inside) and all(code and a <= x and y <= b or not done for x, y, done, code in inside)
                     and re.search(r"[^\W_]", "".join(s[max(a, x):min(b, y)] for x, y, done, code in inside if not done))):
                 hits.append((a, b, self._found(form, s[a:b], known)))
@@ -4907,7 +4983,7 @@ class Pseudonymizer:
         out: list[Piece] = []
 
         def keep(lo: int, hi: int) -> None:
-            for x, y, t, done, code in spans:
+            for x, y, t, done, code in near(lo, hi):
                 if x < hi and lo < y:
                     out.append((t, done) if done else (s[max(lo, x):min(hi, y)], False))
         at = 0
@@ -5023,12 +5099,12 @@ class Pseudonymizer:
         里面有人名的，让给那个名字（_names），代号旁边的零头再由 _glue 并进去；里面是地方、单位、项目的名字（「<岚溪县>文化旅游局」），
         整个换成一个单位。尾巴要在分词的一段的末尾：「大学生」「科技园」不算。"""
         found = _org_spans(text)
-        names = _hits(text, self._apply_forms) if found else []
         last = 0
         for a, b, cat in sorted(found, key=lambda f: (f[0], -f[1])):
             v = text[a:b]
             if a < last or self._public(v, cat):
                 continue
+            names = self._apply_forms.around(text, a, b)
             same = next((f for x, y, f in names if (x, y) == (a, b) and not (f.shared and f.s != key(v))), None)
             if not same and any(x < b and a < y and not (a <= x and y <= b)
                                 or a <= x and y <= b and f.cat not in _THINGS and not _same_kind(f.cat, cat) for x, y, f in names):
@@ -5072,8 +5148,8 @@ class Pseudonymizer:
             if sure + bool(m or of) < 2:
                 continue
             if longer is None:
-                longer = [(x, y) for x, y, _ in [*_org_spans(text), *_hits(text, self._name_forms)]]
-            if any(x <= a and b <= y and (x, y) != (a, b) for x, y in longer):
+                longer = _near([*_org_spans(text), *_hits(text, self._name_forms)])
+            if any(x <= a and b <= y and (x, y) != (a, b) for x, y, _ in longer(a, b)):
                 continue
             yield a, b, self._code("地点", text[a:b])
             if of:
@@ -5096,11 +5172,11 @@ class Pseudonymizer:
 
     def _splits_name(self, text: str, at: int) -> bool:
         """从 at 开始换会把一个名字从中间切开（「<Tobias Kestrelton>-4402118830217765」）：留给「名字」那一步，剩下的号码由「长数字」换。"""
-        return any(x < at < y for x, y, _ in _hits(text, self._name_forms))
+        return self._name_end(text, at) > at
 
     def _name_end(self, text: str, at: int) -> int:
         """换到 at 为止会把一个名字从中间切开的（「bob@Larchmere Labs」）：连着换到名字的结尾。"""
-        return max((y for x, y, _ in _hits(text, self._name_forms) if x < at < y), default=at)
+        return max((y for x, y, _ in self._name_forms.around(text, at, at) if x < at < y), default=at)
 
     def _code_tokens(self, text: str) -> Iterator[tuple[int, int, str]]:
         for m in _CODE_TOKEN.finditer(_flat(text)):
@@ -5139,13 +5215,15 @@ class Pseudonymizer:
         for m in _PUBLIC_ID.finditer(text):
             (a, b), sure = m.span(), _VULNERABILITY.fullmatch(m.group())
             if ((sure or not _HIS_NUMBER.search(text, max(0, a - 30), a)) and (not m["kb"] or _PATCH.search(text[max(0, a - 40):b + 40]))
-                    and not any(x < b and a < y for x, y, _ in _hits(text, forms))):
+                    and not any(x < b and a < y for x, y, _ in forms.around(text, a, b))):
                 yield a, b
 
     def _names(self, text: str, forms: list[_Form], known: _Known) -> Iterator[tuple[int, int, str]]:
         """名字：词典、记住的事、代号表、列的，和认得的人的名。尾号碰巧是一个日期、金额的一截的（「尾号 2680」对「12680 元」）不算。"""
-        for a, b, form in _hits(text, forms):
-            if form.cat != "尾号" or not any(m.start() <= a < m.end() and m.span() != (a, b) for m in _KEEP_NUM.finditer(text)):
+        hits = _hits(text, forms)
+        amounts = _near([(*m.span(), 0) for m in _KEEP_NUM.finditer(text)] if any(f.cat == "尾号" for _, _, f in hits) else [])
+        for a, b, form in hits:
+            if form.cat != "尾号" or not any(x <= a < y and (x, y) != (a, b) for x, y, _ in amounts(a, b)):
                 yield a, b, self._found(form, text[a:b], known)
 
     def _name_rules(self, forms: list[_Form], known: _Known, log: list[dict] | None = None) -> list[tuple[str, Finder]]:
@@ -5198,6 +5276,7 @@ class Pseudonymizer:
     def _called(self, text: str, known: _Known) -> Iterator[tuple[int, int, str]]:
         """称呼、落款这种位置上认得的人的名和姓（_calls）：「Hi Lei」「Dear Mr Zhang」「陈阿姨」「小张」「祝好\n建国」。"""
         out: list[tuple[int, int, str]] = []
+        room = _Room()
         for rx in known.calls(bare := simplified(text.translate(_BARE))):
             for m in rx.finditer(bare):
                 (a, b), w = m.span("v"), m["v"].lower().replace("’", "'")          # w：去掉音标，拿去对是谁；换回来的是原文那几个字
@@ -5205,7 +5284,7 @@ class Pseudonymizer:
                 if (v[0] != "姓" and not _own_word(text, a, b)) if _han(v[0]) else w in _FUNCTION and not v[0].isupper():
                     continue
                 x, y = (a, b) if _han(v[0]) else _whole_en(text, a, b, known.every)
-                if not any(x < q and p < y for p, q, _ in out):
+                if room.take(x, y):
                     out.append((x, y, self._part(w, v, known, not _han(v[0]) and bool(_TITLED_BEFORE.search(text, max(0, a - 16), a)))
                                 if (x, y) == (a, b) else self._whole(text[x:y], known)))
         yield from sorted(out)
@@ -5245,7 +5324,7 @@ class Pseudonymizer:
                 if w not in words and w[-1:] == "s" and w[:-1] in ours - kept and _a_word(text, a, b - 1):
                     w, b = w[:-1], b - 1
                 if w in words and not re.match(r"['’][tT](?![A-Za-z])", text[b:]) and not any(x <= a < y for x, y in links):      # don't 不是 Don
-                    sure = bool(_TITLE_BEFORE.search(text, 0, a))
+                    sure = bool(_TITLE_BEFORE.search(text, max(0, a - 16), a))
                     n += not sure
                     out.append(_Spot(i, a, b, 0 if sure else n, bool(_LIKE_NAME.match(text, a) or _ALONE.match(text, a))))
         return out
@@ -5318,9 +5397,10 @@ class Pseudonymizer:
         """标签说了是人名、生日的：「姓（拼音）」填「ZHANG」，姓名：林雨辰，标签和值上下两行。拆开的姓和名、不带年的生日各记各的
         （姓名、生日），只在标签后面换；整的记成人物、日期，别处出现也换。词典、记住的事里有的整名、日期留给后面的步骤。"""
         out: list[tuple[int, int, str]] = []
+        room = _Room()
 
         def add(cat: str, a: int, b: int) -> None:
-            if not any(a < y and x < b for x, y, _ in out):
+            if room.take(a, b):
                 out.append((a, b, self._code(cat, text[a:b]) if cat == "日期" else self.book.code(cat, text[a:b], self.turn)))
 
         def name(m: re.Match, a: int, v: str, part: bool) -> None:

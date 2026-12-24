@@ -15,7 +15,7 @@ from contextlib import contextmanager
 import pytest
 
 from local_helper import gateway
-from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, _only_dates, _syllabled, codes_in,
+from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, _near, _only_dates, _syllabled, codes_in,
                                     key, normalize)
 
 
@@ -1314,6 +1314,33 @@ def test_a_repeated_word_is_read_once(text):
     """连着几十个「嗯」，连着几十个「职业技术」：整个走一遍发出去以前的几步。"""
     with within(10):
         sent(text)
+
+
+@pytest.mark.parametrize("piece, entries", [
+    ("a@b.c ", ()), ("公司", ()), ("Acme Ltd ", ()), ("@larkhall ", ()), ("微信 larch_88 ", ()), ("启岚学校青藤诊所", [("公司", ["青藤诊所"])]), ("a@b.c 佟芷兮 ", [("人物", ["佟芷兮"])]),
+    ("张明月饼店，", [("人物", ["张明月"]), ("公司", ["明月饼店"])]), ("Acme Ltd ann@larkhall.example 佟芷兮\n", [("人物", ["佟芷兮"]), ("公司", ["Acme Ltd"])])])
+def test_the_same_thing_again_and_again_is_quick(piece, entries):
+    """转来转去的一封长邮件、一页通讯录：同一个地址、单位、名字几千遍，不为每一处把整段从头看一遍。"""
+    sent("青藤诊所")                                  # 分词的词典先装进来
+    began = time.process_time()
+    sent((piece * 16000)[:16000], entries=entries)
+    assert time.process_time() - began < 2
+
+
+def test_the_ones_nearby_are_the_ones_that_touch():
+    """_near 给的就是从头到尾看一遍、搭着和挨着的那几段，次序也一样。"""
+    rng = random.Random(3)
+    for _ in range(300):
+        spans = [(a, a + rng.randint(1, 12), i) for i, a in enumerate(rng.choices(range(60), k=rng.randint(0, 15)))]
+        a = rng.randint(0, 60)
+        b = a + rng.randint(0, 9)
+        assert _near(spans)(a, b) == [s for s in spans if s[0] <= b and s[1] >= a]
+
+
+@pytest.mark.parametrize("text, out", [("昨天去了启岚\n幼儿园接孩子", "昨天去了<机构1>接孩子"), ("Fernhill\n诊所打来电话", "<机构1>打来电话")])
+def test_a_line_break_before_the_kind_of_place(text, out):
+    """认字认出来的名字和「幼儿园」中间断了行：名字整个换掉，不露着头一个字。"""
+    assert sent(text)[0] == out
 
 
 @pytest.mark.parametrize("text", ["2026-12-20", "20261220", "3月5日 至 4月2日", "9点 30.5元", "9点30分钟", "2023-2024, 5 Mar 2024", "¥1,234.5", "1,234元~2万", "10:30 AM", "12.5%", "3个月"])
