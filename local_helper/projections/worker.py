@@ -19,6 +19,9 @@
      · 模型不收这一个请求（400 这些，vision.Rejected）：再问也一样，马上记。
      · 连不上、服务报错（5xx）：先发那个极小的请求（vision.ping）。它成了，模型好着，算这一件没问成一次，当场再问，一共 3 次；
        它也不成，是模型断了，不算在哪一件上：照框架的做法，记进 state.error，隔 5 秒、10 秒……最多 5 分钟再试。
+     · 截图坏了（video.Unreadable：ffmpeg 起来了，说解不开）：再取也一样，马上记。
+  准备材料时出的别的错（没有 ffmpeg、它被杀掉、过了时限、文件读不到、数据库断了）不算在这一段上，照框架的做法往上抛；这一段照样等着，
+  先做别的，别的都做完了再做它（later）：不知道是这台 Mac 的毛病，还是这一段总是这样，两样都不挡着别的。
   记下错的，`local-helper retry 名字` 重做一遍（retry）。
 """
 
@@ -32,7 +35,7 @@ from typing import Callable, TypeVar
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from ..errors import where
+from .. import video
 from ..vision import BadAnswer, ModelUnavailable, Rejected
 from . import Ctx, Projector, describe, error_text, load_state, save_state, name_scan, screen, summary, touch
 
@@ -66,6 +69,7 @@ class Worker:
         self.scan = name_scan.NameScanProjector.name in enabled
         self.note: str | None = None
         self.pinged: datetime | None = None   # 上一次发保持加载的请求
+        self.later: set[tuple[str, str]] = set()   # 准备材料时出了错、不怪它的那几段（来源，ext_id）：先做别的
 
     def _note(self, note: str) -> None:
         if note != self.note:
@@ -84,9 +88,13 @@ class Worker:
             self.pinged = now
             return 0
         with self.pool.connection() as conn:
-            segs = describe.todo(conn, now)
+            waiting = describe.todo(conn, now)
+            segs = [s for s in waiting if (s["source_id"], s["ext_id"]) not in self.later]
             hours, days = ([], []) if segs else summary.due(conn, now)
             lines = name_scan.todo(conn) if self.scan and not (segs or hours or days) else []
+        if waiting and not (segs or hours or days or lines):
+            self.later.clear()
+            segs = waiting
         if not (segs or hours or days or lines):
             self._note("没有要做的")
             return POLL
@@ -141,13 +149,17 @@ class Worker:
         row = {**seg, "model": self.vision.model, "prompt": describe.PROMPT_VERSION, "width": describe.WIDTH,
                "image_seqs": [], "what": None, "details": None, "entities": None, "category": None, "error": None,
                "usage": None, "took_ms": 0}
+        key = (seg["source_id"], seg["ext_id"])
+        self.later.add(key)
         try:
             with self.pool.connection() as conn:
                 job = describe.build(conn, self.ctx, seg)
-        except Exception as e:  # noqa: BLE001 —— 这一段取不出图之类：记下来跳过，和投影器对一条记录出错的做法一样
-            log.error("描述 %s 时准备材料出错：%s", seg["ext_id"], where(e))
-            self._store_description(seg, {**row, "error": error_text(f"{type(e).__name__}: {e}")})
+        except video.Unreadable as e:     # 截图坏了：记下来跳过。别的错（没有 ffmpeg、数据库断了）不怪这一段，往上抛
+            log.warning("描述 %s：截图坏了", seg["ext_id"])
+            self.later.discard(key)
+            self._store_description(seg, {**row, "error": error_text(f"取不出图：{e}")})
             return False
+        self.later.discard(key)
         row["image_seqs"] = job.image_seqs
         try:
             ans, usage, took = self._ask(lambda: self.vision.ask(job.content, schema=describe.SCHEMA), f"描述 {seg['ext_id']}")

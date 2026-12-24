@@ -10,8 +10,9 @@
     写好一条，让全文、向量、总结把它所在的 10 分钟重算一遍（projection_touches），文字另成一条进检索（kind 是 voice.transcript，
     seq 是那条备忘）。日志里不写转出的字。
 
-没转成（子进程报错）：记进这一行的 error 和 projection_errors，往下走；`local-helper retry voice_transcripts` 重转一遍。
-模型没装：后台活直接报错（state.error），这条照样等着，装好以后接着转。
+录音坏了（transcribe.Failed）：记进这一行的 error 和 projection_errors，往下走；`local-helper retry voice_transcripts` 重转一遍。
+没转完、不怪录音（transcribe.Stopped：子进程没起好、被杀掉、过了时限），模型没装：后台活报错（state.error），这条照样等着，
+先转别的，别的都转过了再转它（later）：不知道是这台 Mac 的毛病，还是这一条总是这样，两样都不挡着别的。
 
 词典里的名字（homophones.py）：转完时和文字一起算出“听着像词典里名字的地方”（names），记下词典的指纹（names_dict）。
 后台活每一步先读词典：词典改了，指纹对不上的行只重算名字（不重转、不重筛），名字变了就让全文、总结把那 10 分钟重算
@@ -36,7 +37,7 @@ from .. import homophones, transcribe
 from ..pseudonym import DictionaryError
 from ..blobstore import blob_key
 from ..ingest import LEDGER_LOCK
-from . import Ctx, Projector, load_state, save_state, screen, touch
+from . import Ctx, Projector, RetryLater, load_state, save_state, screen, touch
 
 log = logging.getLogger("local_helper.voice")
 
@@ -52,7 +53,8 @@ _CURRENT = ("r.erased_by IS NULL AND NOT r.gone AND NOT EXISTS (SELECT 1 FROM re
             " AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
 _JOB = ("SELECT v.record_seq, v.source_id, v.ext_id, v.t_event, v.audio_sha256, r.payload->>'duration_s' AS duration_s"
         " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq")
-_WAITING = _JOB + " WHERE v.transcribed_at IS NULL AND r.erased_by IS NULL ORDER BY v.t_event DESC, v.record_seq DESC"
+_WAITING = _JOB + (" WHERE v.transcribed_at IS NULL AND r.erased_by IS NULL AND NOT v.record_seq = ANY(%s)"
+                   " ORDER BY v.t_event DESC, v.record_seq DESC LIMIT 1")
 
 _STORE = (
     "UPDATE voice_transcripts v SET segments = %(segments)s, text = %(text)s, error = %(error)s, model = %(model)s,"
@@ -145,6 +147,7 @@ class VoiceWorker:
         self.after = [n for n in INDEXERS if n in enabled]
         self.note: str | None = None
         self.dictionary_error: str | None | bool = False     # False：还没写过 state
+        self.later: set[int] = set()                         # 没转完、不怪录音的那几条（record_seq）：先转别的，都轮过一遍再从头来
 
     def _note(self, note: str) -> None:
         if note != self.note:
@@ -173,12 +176,17 @@ class VoiceWorker:
         if names and self._rename(names):
             return 0
         with self.pool.connection() as conn:
-            job = conn.execute(_WAITING + " LIMIT 1").fetchone()
+            job = conn.execute(_WAITING, (list(self.later),)).fetchone()
+            if job is None and self.later:
+                self.later.clear()
+                job = conn.execute(_WAITING, ([],)).fetchone()
         if job is None:
             self._note("没有要转的")
             return POLL
         self._note(f"转写 {job['ext_id']}（{job['t_event'].astimezone():%Y-%m-%d %H:%M} 录的，{job['duration_s']} 秒）")
+        self.later.add(job["record_seq"])
         self._transcribe(job, names)
+        self.later.discard(job["record_seq"])
         return 0
 
     def _rename(self, names: homophones.Names) -> int:
@@ -203,7 +211,7 @@ class VoiceWorker:
 
     def _transcribe(self, job: dict, names: homophones.Names | None) -> bool:
         """转一条，存下来（没转成也存，带着原因），转成了连同听着像词典里名字的地方（词典读不了：不带，留给 _rename 补）。
-        返回转成了没有。模型没装：直接报错，什么都不存。"""
+        返回转成了没有。模型没装、没转完又不怪录音的：直接报错，什么都不存，这一条照样等着。"""
         row = {"record_seq": job["record_seq"], "audio_sha256": job["audio_sha256"], "model": transcribe.VERSION,
                "segments": None, "text": None, "error": None, "audio_s": None, "names": None, "names_dict": None}
         t0 = time.monotonic()
@@ -212,6 +220,8 @@ class VoiceWorker:
         except transcribe.Failed as e:   # 原因在 voice_transcripts.error 里；日志里只写是哪一条
             log.warning("转写 %s 失败", job["ext_id"])
             row["error"] = str(e)[:2000]
+        except transcribe.Stopped as e:
+            raise RetryLater(str(e)) from e
         else:
             row.update(segments=Jsonb(out["segments"]), text=out["text"], audio_s=out["audio_s"])
             if names:

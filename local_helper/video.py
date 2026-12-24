@@ -7,6 +7,8 @@ Screenpipe 压的 MP4 是分段 MP4（frag_keyframe+empty_moov），从管道读
 读截图的文件（read）：删除刚编出来、换了黑帧的新 MP4，提交以后才从 tmp/ 放进文件库（erase.py）。放进去以前那一会儿，
 投影器可能已经指向它了：这时读编它的原文件（新的放进去以前不删）。没删的帧在两个文件里位置一样、画面一样；
 删了的帧不会来读（帧的记录已经标了删除，读图接口回 404，投影器也不列它）。
+
+出错分两种：Unreadable，文件坏了，再试也一样；别的（没有 ffmpeg 这个程序、被杀掉、过了时限）不知道怪不怪文件，照原样抛。
 """
 
 from __future__ import annotations
@@ -16,6 +18,19 @@ import subprocess
 from .blobstore import BlobStore, blob_key
 
 LIMIT = 120        # ffmpeg、ffprobe 做一件事最多多少秒（一段换黑帧约 1 秒）：坏文件能让它们一直不返回，过了就停掉，抛 subprocess.TimeoutExpired
+
+
+class Unreadable(ValueError):
+    """ffmpeg、ffprobe 起来了、自己退出了，说这个文件解不开，或者里面没有要的那一帧。"""
+
+
+def _run(args: list[str], data: bytes) -> bytes:
+    """文件从管道喂进去，要它写到 stdout 的。"""
+    p = subprocess.run(args, input=data, capture_output=True, timeout=LIMIT)
+    if p.returncode > 0:
+        raise Unreadable(f"{args[0]} 解不开（退出码 {p.returncode}）：{p.stderr.decode('utf-8', 'replace').strip()[-500:]}")
+    p.check_returncode()          # 负的：被杀掉了
+    return p.stdout
 
 
 def source(conn, store: BlobStore, sha256: str) -> tuple[str, list[int]]:
@@ -38,8 +53,7 @@ def read(conn, store: BlobStore, sha256: str) -> bytes:
 
 def size(mp4: bytes) -> tuple[int, int]:
     """MP4 画面的（宽，高）。"""
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-                          "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True, timeout=LIMIT).stdout
+    out = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", "pipe:0"], mp4)
     w, h = out.decode().split(",")
     return int(w), int(h)
 
@@ -50,22 +64,17 @@ def frame_jpeg(data: bytes, index: int = 0, max_width: int | None = None) -> byt
     vf = f"select=eq(n\\,{index})"
     if max_width:
         vf += f",scale=min({max_width}\\,iw):-2:flags=lanczos"
-    out = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", vf, "-frames:v", "1",
-         "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"],
-        input=data, capture_output=True, check=True, timeout=LIMIT).stdout
+    out = _run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", vf, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"], data)
     if not out:
-        raise ValueError(f"MP4 里没有第 {index} 帧")
+        raise Unreadable(f"MP4 里没有第 {index} 帧")
     return out
 
 
 def count(mp4: bytes) -> int:
     """MP4 里有几帧：数视频的包（一帧一个包），不解码。2560×1440、100 帧一段约 0.02 秒（一帧一帧解要约 0.9 秒）。
     空文件、不是 MP4 报错。"""
-    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
-                          "stream=nb_read_packets", "-of", "csv=p=0", "pipe:0"], input=mp4, capture_output=True, check=True,
-                         timeout=LIMIT).stdout
-    return int(out)
+    return int(_run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
+                     "stream=nb_read_packets", "-of", "csv=p=0", "pipe:0"], mp4))
 
 
 def black_frames(mp4: bytes, indices: set[int]) -> bytes:
@@ -74,9 +83,8 @@ def black_frames(mp4: bytes, indices: set[int]) -> bytes:
     （SEI，39）每次有一个字节不一样，去掉它：同一段再换一遍，文件一模一样，再搬过来也不会变成新的一版。
     实测 2560×1440、100 帧一段约 1 秒，留下的帧和原来比 SSIM 0.999、PSNR 约 57 dB（docs/删除.md）。"""
     enable = "+".join(f"eq(n,{i})" for i in sorted(indices))
-    return subprocess.run(
+    return _run(
         ["ffmpeg", "-v", "error", "-i", "pipe:0",
          "-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{enable}'", "-fps_mode", "passthrough",
          "-c:v", "hevc_videotoolbox", "-q:v", "85", "-bf", "0", "-g", "25", "-bsf:v", "filter_units=remove_types=39", "-tag:v", "hvc1",
-         "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"],
-        input=mp4, capture_output=True, check=True, timeout=LIMIT).stdout
+         "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"], mp4)

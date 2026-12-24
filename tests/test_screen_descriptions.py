@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import anyio
 import httpx
@@ -22,7 +23,7 @@ from mcp.client import Client
 
 from local_helper.db import migrate
 from local_helper.mcp_server import build as build_mcp
-from local_helper.projections import touch
+from local_helper.projections import describe, touch
 from local_helper.projections import worker as projections_worker
 from local_helper.projections.describe import DESCRIPTION, SCHEMA, doc_text
 from local_helper.projections.registry import REGISTRY
@@ -209,7 +210,8 @@ def prompt(body: dict) -> str:
     return body["messages"][0]["content"][-1]["text"]
 
 
-def test_each_segment_gets_a_description(env):
+def test_each_segment_gets_a_description(env, monkeypatch):
+    monkeypatch.setattr(describe, "IMAGE_WAIT", timedelta(days=36500))      # /v1/status 用的是真的钟，这几帧是 2026-12-08 的
     env.w.upload([
         shot(env, "2026-12-08T12:30:00", "Claude", "Claude", "侧边栏\n旧对话：周末计划", "white"),
         shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "侧边栏\n旧对话：周末计划\n问：CA938 改签到哪天", "red"),
@@ -330,7 +332,7 @@ def test_each_segment_gets_a_description(env):
     run(env, d)
     assert model.calls.count("describe") == 10 and segment_descriptions(env)["13:13:00"]["what"] == "在 Notes 里看东西"
     assert progress(env)["errors"] == 2
-    assert "CalledProcessError" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Preview'")
+    assert env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Preview'").startswith("取不出图：ffmpeg 解不开")
 
     # 换提示词（或模型、图的宽度）：指纹变了，描述全部清空，检索里的也删掉，再从头描述
     import local_helper.projections.describe as describe_module
@@ -487,6 +489,62 @@ def test_a_model_that_is_down_counts_on_no_item(env):
     run(env, w)
     assert model.calls[5:] == ["describe", "ping", "describe", "describe"]
     assert segment_descriptions(env)["13:00:00"]["what"] == "看航班" and progress(env)["errors"] == 0
+
+
+@pytest.mark.parametrize("why", ["没有这个程序", "被杀掉", "过了时限", "读不到文件"])
+def test_trouble_on_this_mac_counts_on_no_segment(env, monkeypatch, tmp_path, why):
+    """取图时出的错不是截图坏了：一段都不记错，照样等着；好了以后接着描述。"""
+    env.w.upload([shot(env, f"2026-12-08T13:0{i}:00", app, "窗口", "字", c) for i, (app, c) in enumerate([("Claude", "red"), ("Mail", "blue")])])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    w = worker(env, FakeModel(clock, loaded=QWEN), clock)
+    w.step()                                                    # 保持加载的极小请求
+    with monkeypatch.context() as m:
+        if why == "没有这个程序":
+            m.setenv("PATH", str(tmp_path))
+        elif why == "读不到文件":
+            m.setattr(env.ctx.blobs, "get_bytes", lambda key: (_ for _ in ()).throw(PermissionError(key)))
+        else:
+            (tmp_path / "ffmpeg").write_text("#!/bin/sh\n" + ("kill -9 $$" if why == "被杀掉" else "exec sleep 60"))
+            (tmp_path / "ffmpeg").chmod(0o755)
+            m.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+            m.setattr(projections_worker.video, "LIMIT", 1 if why == "过了时限" else 60)
+        failed = 0
+        for _ in range(6):                                      # 两段轮着试；中间没有别的事了，去扫名字
+            try:
+                w.step()
+            except (OSError, subprocess.SubprocessError):
+                failed += 1
+    assert failed >= 3 and progress(env)["errors"] == 0 and progress(env)["progress"]["described"] == 0
+    run(env, w)
+    assert progress(env)["errors"] == 0 and {d["what"] for d in segment_descriptions(env).values()} == {"在 Claude 里看东西", "在 Mail 里看东西"}
+
+
+def test_a_segment_that_never_gets_its_image_does_not_hold_up_the_rest(env, monkeypatch):
+    """有一段的图每次都取不出来（不是坏了，是超时）：它一直等着、一直报错，别的段、别的小时照做。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Preview", "怪图", "字", "red"), shot(env, "2026-12-08T13:05:00", "Mail", "收件箱", "字", "blue"),
+                  shot(env, "2026-12-08T14:05:00", "Notes", "笔记", "字", "lime")])
+    env.project()
+    clock = Clock("2026-12-08T15:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    real = projections_worker.video.frame_jpeg
+    odd = jpeg("red")
+
+    def slow(data, *a):
+        if data == odd:
+            raise subprocess.TimeoutExpired("ffmpeg", 120)
+        return real(data, *a)
+    monkeypatch.setattr(projections_worker.video, "frame_jpeg", slow)
+    failed = 0
+    for _ in range(12):
+        try:
+            w.step()
+        except subprocess.TimeoutExpired:
+            failed += 1
+        env.project()
+    assert model.calls == ["ping", "describe", "describe", "hour"] and "14:00–15:00" in model.prompts[0]
+    assert failed >= 3 and progress(env)["errors"] == 0 and segment_descriptions(env)["13:00:00"] is None
 
 
 def test_an_image_that_never_comes_is_waited_for_eight_days(env):
