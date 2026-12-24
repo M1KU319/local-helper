@@ -255,7 +255,8 @@ HUSH_SCHEMA = schema(says={"type": "string", "enum": ["有", "没有"]})
 
 def hush(vision, text: str, abort=None) -> bool:
     """问本机模型：他这一句里有没有别往外说的意思。只用来收紧。两样都不是：BadAnswer。"""
-    ans, _, _ = vision.ask([{"type": "text", "text": HUSH.format(text=text)}], 32, abort, schema=HUSH_SCHEMA, think="none")
+    from .gateway import plain           # 秘书网关也用这个文件
+    ans, _, _ = vision.ask([{"type": "text", "text": HUSH.format(text=plain(text))}], 32, abort, schema=HUSH_SCHEMA, think="none")
     if (says := ans.get("says")) not in ("有", "没有"):
         raise BadAnswer(f"认他说没说别往外说的回答不对：{json.dumps(ans, ensure_ascii=False)[:300]}")
     return says == "有"

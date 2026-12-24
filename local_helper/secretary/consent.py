@@ -24,7 +24,8 @@
               always  这类以后都发：问的每一类 put(true)，再发这一轮
               never   这类不发：问的每一类 put(false)，这一轮的本机回答照旧
             重答在后台线程里（gateway.resend），发的那一刻再核一遍授权
-  reopen()  没发成（云端出错、点了以后又收回了、答到一半入口重启）：卡片回到可以点的样子，写明上次没做成
+  reopen()  没发成（云端出错、点了以后又收回了、答到一半入口重启）：卡片回到可以点的样子，写明上次没做成。这一轮用到的东西彻底删了：
+            再点也不会发，卡片不回去，只写明为什么
   restarted()  入口启动时：上次点了、还没答完的，记成 interrupted、reopen()。不替他补发
 """
 
@@ -36,7 +37,7 @@ from typing import Iterator
 
 from psycopg import Connection
 
-from .. import sensitive
+from .. import erase, sensitive
 from ..blobstore import BlobStore
 from ..ingest import LEDGER_LOCK
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
@@ -273,25 +274,27 @@ def _decision(p: dict, sens: dict, *, message_id: str | None, t: int) -> dict:
 
 
 def after(app, conversation: str, turn: int) -> str | None:
-    """一轮答完：认出了私事就写决定记录；有要问的类，发卡片。返回问的编号（没问是 None）。"""
+    """一轮答完：认出了私事就写决定记录；有要问的类，发卡片。返回问的编号（没问是 None）。
+    读那一轮到写之间有记录被彻底删了：抛 gateway.Stale，调用方重来。"""
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         p = ledger.turn_head(conn, conversation, turn)["payload"]
     sens, t = p.get("sensitive"), ledger.now_ms()
     if p.get("stay"):
         app.write([decisions.record(decisions.CLOUD, "这一轮只在本机答，没发给云端", decisions.SAID if p["stay"] == "now" else decisions.SELF,
                                     sensitive.STAY[p["stay"]], by=decisions.CODE,
                                     conversation_id=conversation, turn=turn, refs=[{"kind": "gateway.turn", "id": f"{conversation}/{turn}"}], t_ms=t)],
-                  conv=conversation)
+                  since=since, conv=conversation)
         return None
     if not sens or not sens["found"]:
         return None
     if not sens["ask"]:
-        app.write([_decision(p, sens, message_id=None, t=t)], conv=conversation)
+        app.write([_decision(p, sens, message_id=None, t=t)], since=since, conv=conversation)
         return None
     lid, mid = str(uuid.uuid4()), str(uuid.uuid4())
     d = _decision(p, sens, message_id=mid, t=t)
     text = QUESTION.format(topics=sensitive.names(sens["ask"]))
-    app.say(conversation, "cloud", text, text[:60], message_id=mid, push=False,
+    app.say(conversation, "cloud", text, text[:60], since=since, message_id=mid, push=False,
             extra={"learn_id": lid, "decision_id": d["payload"]["decision_id"]}, also=[d, ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": conversation, "turn": turn, "topics": sens["ask"],
                 "line": "、".join(TOPICS[k] for k in sens["ask"]), "correction_id": None,
@@ -353,7 +356,8 @@ def answer(app, lid: str, how: str, device_id: str) -> dict:
 
 def reopen(app, conn: Connection, lid: str) -> None:
     """点了发、没发成（调用方在事务里、拿着收件的锁）：卡片回到可以点的样子，写明上次没做成。因为里面还有没开着的
-    别的类才没发的：卡片把那几类也写上一起问，他再点就是连它们一起点的。这一轮已经有云端的回答、卡片已经删了：不动。"""
+    别的类才没发的：卡片把那几类也写上一起问，他再点就是连它们一起点的。用到的东西彻底删了、再点也不会发的（gone）：只写明为什么。
+    这一轮已经有云端的回答、卡片已经删了：不动。"""
     rows = questions(conn, lid)
     if not rows or rows[0]["payload"]["status"] not in (ONCE, ALWAYS):
         return
@@ -361,7 +365,12 @@ def reopen(app, conn: Connection, lid: str) -> None:
     p, t = ledger.turn_head(conn, q["conversation_id"], q["turn"])["payload"], ledger.now_ms()
     if p["answered_by"] == "cloud":
         return
-    back = (p.get("resent") or {}).get("back", [])
+    resent = p.get("resent") or {}
+    if resent.get("state") == "gone":
+        if card := _card(conn, q, f"\n没有重答：{resent['why']}。", t):
+            ledger.append(conn, app.ctx.blobs, SERVER, card, app.s.max_batch_bytes)
+        return
+    back = resent.get("back", [])
     q = {**q, "topics": [k for k in TOPICS if k in q["topics"] or k in back]}
     note = f"\n上次点了“{decisions.CLOUD_ANSWERS[q['status']]}”，没做成：{lost(p.get('resent'))}。这一轮现在是本机的回答，要发再点一次。"
     ledger.append(conn, app.ctx.blobs, SERVER, [*_card(conn, q, note, t), ledger.record(LEARN, lid, {
@@ -369,17 +378,17 @@ def reopen(app, conn: Connection, lid: str) -> None:
 
 
 def lost(resent: dict | None) -> str:
-    """重答没成的原因，一句（resent：网关记的，gateway.resend）。"""
+    """重答没成的原因，一句（resent：网关记的，gateway.resend）。出的错只说是哪一头的：这一句写进对话里，错误的原文里可能有别的字。"""
     state = (resent or {}).get("state")
     if state == "withdrawn":
         return f"没有发，{resent['why']}"
     if state == "failed":
-        return f"出错了（{resent['error'][:200]}）"
+        return "出错了（" + ("云端没答，或者没好好答完" if resent["error_code"] == "cloud" else "是这边的程序") + "）"
     return "还没答完后台就重启了" if state == "interrupted" else "出错了，没发出去"
 
 
 def restarted(app) -> int:
-    """入口启动时：上次点了发、还没有云端回答的，这一轮记成 interrupted，卡片回到可以点的样子。什么都不发。返回几张。"""
+    """入口启动时：上次点了发、还没有云端回答的，这一轮记成 interrupted，卡片回到可以点的样子。什么都不发。返回回到可以点的有几张。"""
     n = 0
     with app.pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
@@ -391,10 +400,11 @@ def restarted(app) -> int:
             p = h["payload"]
             if p["answered_by"] == "cloud":
                 continue
-            if (p.get("resent") or {}).get("state") not in ("failed", "withdrawn"):
+            state = (p.get("resent") or {}).get("state")
+            if state not in ("failed", "withdrawn", "gone"):
                 p = {**p, "resent": {**(p.get("resent") or {"by": q["status"], "learn_id": r["ext_id"]}), "state": "interrupted"}}
                 ledger.append(conn, app.ctx.blobs, GATEWAY, [ledger.record(TURN, h["ext_id"], p, ledger.ms(h["t_event"]), source=GW_SOURCE)],
                               app.s.max_batch_bytes)
             reopen(app, conn, r["ext_id"])
-            n += 1
+            n += state != "gone"
     return n

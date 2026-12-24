@@ -30,7 +30,7 @@ from pathlib import Path
 import httpx
 
 from . import auth, embedcheck, erase, gateway, query
-from .blobstore import make_blobstore
+from .blobstore import BlobStore
 from .config import Settings
 from .db import make_pool, migrate
 from .embedder import make_embedder
@@ -69,8 +69,8 @@ def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
                 said += ev["text"]
                 print(ev["text"], end="", file=out, flush=True)
             elif ev["type"] == "error":
-                print(f"\n出错（{ev['error']}）：{ev['detail']}（对话 {ev['conversation']} 第 {ev['turn']} 轮，已记进留底）",
-                      file=err)
+                at = f"对话 {ev['conversation']} 第 {ev['turn']} 轮" if ev["turn"] else "还没开始答，没有留底"
+                print(f"\n出错（{ev['error']}）：{ev['detail']}（{at}）", file=err)
                 return 1
             else:
                 print(file=out)
@@ -176,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "ask":
-        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0),
+        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0), trust_env=False,
                             headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_CHAT_TOKEN']}"})
         return ask(http, " ".join(args.text), args.conversation, args.outgoing)
 
@@ -195,8 +195,8 @@ def main(argv: list[str] | None = None) -> int:
                 token = auth.create_token(conn, device_id, args.scopes.split(","))
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
         elif args.cmd == "project":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
-                      erase_rules=Path(s.erase_rules), models=Path(s.models_dir),
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
+                      erase_rules=Path(s.erase_rules), errands=Path(s.errand_dir), models=Path(s.models_dir),
                       dictionary=Path(s.dictionary))
             if args.watch:
                 watch(pool, ctx, s.dsn)
@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
                 request_replay(conn, args.name)
             print(f"{args.name} 将在投影器下次运行时清空并从头重放")
         elif args.cmd == "retry":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       models=Path(s.models_dir), dictionary=Path(s.dictionary))
             if args.name == "voice_transcripts":
                 out = VoiceWorker(pool, ctx, next(p for p in REGISTRY if p.name == args.name)).retry()
@@ -216,20 +216,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.name}：重做 {out['retried']} 条，做成 {out['done']} 条，还是不行 {out['failed']} 条"
                   + (f"；过时的错删掉 {out['stale']} 行" if "stale" in out else ""))
         elif args.cmd == "status":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
             with pool.connection() as conn:
                 out = query.status(conn, s.stale_hours, REGISTRY, ctx)
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
         elif args.cmd == "revoke":
             with pool.connection() as conn:
-                auth.revoke_device(conn, args.device_id)
-            print("已作废")
+                print(auth.revoke_device(conn, args.device_id))
         elif args.cmd == "turns":
             with pool.connection() as conn:
                 out = gateway.list_turns(conn, conversation=args.conversation, limit=args.limit)
             print(json.dumps(out if args.full else [_brief(t) for t in out], ensure_ascii=False, indent=2, default=str))
         elif args.cmd == "preview":
-            ctx = Ctx(blobs=make_blobstore(s), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
             gw = gateway.Gateway(pool, ctx, None, s, "preview", preview=True)
             messages, sens = gw.preview(args.conversation, " ".join(args.text))
             for m in messages:
@@ -237,6 +236,9 @@ def main(argv: list[str] | None = None) -> int:
             print(gateway.sensitive_line(sens))
         elif args.cmd == "erase":
             print(erase.cli(args, s, pool))
+    except auth.NoDevice as e:
+        print(e, file=sys.stderr)
+        return 1
     finally:
         pool.close()
     return 0

@@ -566,10 +566,12 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     out = []
     plan = r.get("plan")
     if plan:
+        gap = f"（没说上午还是下午，中间 {_span(*plan['gap'])} 没查）" if plan.get("gap") else ""
         lines = ["搜的词：" + "、".join(plan["keywords"]) if plan["keywords"] else "没定关键词，只按意思搜了你这句话",
                  *(["记录里可能的别的写法，也搜了：" + "、".join(plan["also"])] if plan.get("also") else []),
-                 (f"时间：{_span(plan['from'], plan['to'])}" + (f"（照你说的「{plan['said']}」算的）" if plan.get("said") else ""))
-                 if plan["from"] or plan["to"] else "没限定时间"]
+                 (f"时间：{_span(plan['from'], plan['to'])}{gap}" + (f"（照你说的「{plan['said']}」算的）" if plan.get("said") else ""))
+                 if plan["from"] or plan["to"] else "没限定时间",
+                 *(f"没查全：{x}" for x in r.get("missing", ()))]
         if "found" in r:
             found, total = r["found"], r.get("found_total", len(r["found"]))
             lines.append(f"找到 {total} 条，用了 {len(found)} 条（资料最多给本地模型 2 万字，装不下的没用上）"
@@ -698,6 +700,7 @@ def _sent(r: dict) -> list[str]:
         lines.append(f"你点了“{CLOUD_ANSWERS[sent['by']]}”：" + {
             "sending": "正在发给云端重答", "done": "发给云端重答了，现在的回答是云端的",
             "failed": f"发给云端时出错了（{sent.get('error')}），回答还是本机的", "withdrawn": f"没有发，{sent.get('why')}，回答还是本机的",
+            "gone": f"没有重答，{sent.get('why')}。回答还是本机的",
             "interrupted": "还没答完后台就重启了，没再发，回答还是本机的"}[sent["state"]])
     if r.get("withheld"):
         lines.append(f"查到的资料里有 {len(r['withheld'])} 条是你在没发云端的那几轮里说的，没放进要发的")

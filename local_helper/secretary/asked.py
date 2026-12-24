@@ -29,7 +29,8 @@ import time
 import uuid
 from datetime import datetime
 
-from ..gateway import Erased, error_text
+from .. import erase
+from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_ASKED, REMINDER, decisions, ledger, memory, rules, when
 from .when import day_time
@@ -143,8 +144,17 @@ class Screen:
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
-        with app.pool.connection() as conn:
-            prev = ledger.head(conn, AUDIT_ASKED, f"{conversation}/{turn - 1}") if turn > 1 else None
+        self.read()
+
+    def read(self) -> None:
+        """从头来：记下从哪一刻起读的总账（since，写的时候用），读上一轮等着补时间的。同一轮改过的提醒（fix）里有被彻底删了的：
+        抛 Erased，这一轮不能再写了。"""
+        self.lines = []
+        with self.app.pool.connection() as conn:
+            self.since = erase.ledger_top(conn)
+            if self.fix.erased(conn):
+                raise Erased(self.conv)
+            prev = ledger.head(conn, AUDIT_ASKED, f"{self.conv}/{self.turn - 1}") if self.turn > 1 else None
         self.pending = prev["payload"]["pending_out"] if prev else []
 
     def planned(self, plan: dict) -> dict:
@@ -177,7 +187,11 @@ class Screen:
 
     def run(self) -> None:
         try:
-            self._run()
+            while True:
+                try:
+                    return self._run()
+                except Stale:                        # 他要的提醒不能跟着别的东西丢了：重新读、重新摘
+                    self.read()
         except Erased:                               # 对话（或这一句）刚好被彻底删了：什么都不写
             self.lines = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
@@ -238,7 +252,7 @@ class Screen:
             self.lines = [NOT_CHECKED]
         rec["local_note"] = "\n".join(self.lines) or None
         rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-        app.write([*recs, ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", rec, ledger.now_ms())],
+        app.write([*recs, ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,
                   conv=self.conv, message_id=self.message_id)
         if failed is not None:
             raise failed

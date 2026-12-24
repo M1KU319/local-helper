@@ -35,6 +35,7 @@ from psycopg_pool import ConnectionPool
 from .. import homophones, transcribe
 from ..pseudonym import DictionaryError
 from ..blobstore import blob_key
+from ..ingest import LEDGER_LOCK
 from . import Ctx, Projector, load_state, save_state, screen, touch
 
 log = logging.getLogger("local_helper.voice")
@@ -225,8 +226,10 @@ class VoiceWorker:
         return row["error"] is None
 
     def _store(self, job: dict, row: dict) -> bool:
-        """一个事务里写进那一行（这一行还在、记录没删才写），记下或清掉出错，让全文、向量重算这 10 分钟。返回写了没有。"""
+        """一个事务里写进那一行（这一行还在、记录没删才写），记下或清掉出错，让全文、向量重算这 10 分钟。返回写了没有。
+        先拿收件的锁再看：看完、写以前不会有删除夹进来（erase.py）。"""
         with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
             if conn.execute(_STORE, row).rowcount == 0:
                 return False
             if row["error"]:

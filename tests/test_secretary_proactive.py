@@ -46,7 +46,7 @@ def local(y, mo, d, h, mi=0) -> datetime:
 
 def proactive(env, reason: str | None = None) -> list[dict]:
     rows = env.scalar("SELECT coalesce(json_agg(payload ORDER BY seq), '[]') FROM records WHERE kind = 'chat.proactive'")
-    return [r for r in rows if reason is None or r["reason"] == reason]
+    return [r for r in rows if reason is None or r.get("reason") == reason]          # 彻底删了的内容是空的
 
 
 def reminders(env) -> list[dict]:
@@ -327,6 +327,17 @@ def test_time_period_and_buckets():
     assert when.bucket("一个月后", now).due == datetime(2027, 1, 8, 9, 0, tzinfo=SHANGHAI)
     late = datetime(2026, 12, 9, 19, 45, tzinfo=SHANGHAI)                   # 离 20 点不到 30 分钟：换成明天上午
     assert when.bucket("今晚", late).due == datetime(2026, 12, 10, 9, 0, tzinfo=SHANGHAI)
+
+
+def test_the_question_is_read_on_the_clock_where_he_is(lh, env):
+    """他在外地问「昨天」：查的是他那里的昨天，不是 Mac 这里的。"""
+    c, conv, t0 = lh.client(), uid(), datetime.now(SHANGHAI)
+    day = (t0 - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    lh.local.span = (f"{day:%Y-%m-%dT%H:%M}", f"{day + timedelta(days=1):%Y-%m-%dT%H:%M}")
+    lh.cloud.answers.append(["没查到。"])
+    assert follow(c.send(conv, uid(), "昨天我看了什么", tz="Asia/Shanghai"))["end"]["type"] == "done"
+    plan = env.scalar("SELECT payload->'plan' FROM records WHERE kind = 'gateway.turn' AND ext_id = %s ORDER BY seq DESC LIMIT 1", f"{conv}/1")
+    assert datetime.fromisoformat(plan["from"]) == day and plan["said"] == "昨天"
 
 
 # ───────────── 明说的提醒 ─────────────
@@ -937,25 +948,24 @@ def test_untrusted_versions_are_ignored_by_the_chat_projector(lh, env):
 
 
 def test_append_returns_the_seq_of_its_own_write(env):
-    """同一条内容再写一次（ON CONFLICT 不插）：拿到的是那一条的编号，不是这条记录最新那一版的。"""
+    """拿到的是这次写成的那一版的编号；和现在的一样、没存新的，是现在那一版的。改回旧的样子也是新的一版。"""
     t = ledger.now_ms()
     rec = ledger.record("chat.conversation", "c1", {"conversation_id": "c1", "title": "一"}, t)
     with env.pool.connection() as conn:
         (first,) = ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
-        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("chat.conversation", "c1",
-                                                                  {"conversation_id": "c1", "title": "二"}, t)], 1 << 20)
-        (again,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 5}], 1 << 20)
-    assert again == first
+        (same,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 5}], 1 << 20)
+        (second,) = ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("chat.conversation", "c1",
+                                                                              {"conversation_id": "c1", "title": "二"}, t)], 1 << 20)
+        (back,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 10}], 1 << 20)
+    assert same == first < second < back
 
 
 def test_background_loops_exit_the_process(lh, env):
     # 等通知的连接被数据库断开：进程退出（测试里 die 只记一下）
     with psycopg.connect(env.pool.conninfo, autocommit=True) as conn:
-        pids = [r[0] for r in conn.execute(        # 只断测试库里的：别的库（正式的、联调的）的常驻任务也在 LISTEN
-            "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query LIKE 'LISTEN local_helper_%'")]
-        assert pids
-        for pid in pids:
-            conn.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        assert conn.execute(                        # 只断测试库里的：别的库（正式的、联调的）的常驻任务也在 LISTEN
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()"
+            " AND query LIKE 'LISTEN local_helper_%'").fetchall()
     lh.wait(lambda: lh.died)
     # 一直跑的循环抛错：同样退出
 
@@ -1055,7 +1065,7 @@ def test_turns_are_capped(lh):
 
 
 def test_second_entrance_on_the_same_database_exits(lh, env, tmp_path):
-    other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary"),
+    other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary"), dictionary=str(tmp_path / "词典.md"),
                               about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md")))
     with pytest.raises(RuntimeError, match="已经有一个入口"):
         asyncio.run(other.startup())

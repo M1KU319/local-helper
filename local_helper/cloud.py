@@ -4,6 +4,7 @@
 LOCAL_HELPER_CLOUD_MODEL、LOCAL_HELPER_CLOUD_KEY。出错原样报出来，不重试、不换别家。
 回答好好说完才算数：云端说了自己说完了（finish_reason 是 stop），流也好好收尾了（[DONE]）。截短、被拦下、断在半截都报错（CloudError）。
 点停止（abort.py）：马上断开连接；每个请求都新建连接（Connection: close），断得到。
+地址必须是 https：系统开着代理时照它走，代理只看到连的是哪台。只有 http://127.0.0.1（联调、测试的假云端）例外，直连。
 """
 
 from __future__ import annotations
@@ -28,8 +29,11 @@ UNFINISHED = {"length": "云端的回答太长，被截短了，没说完", "con
 class Cloud:
     def __init__(self, url: str, model: str, key: str, *, transport: httpx.BaseTransport | None = None):
         self.url, self.model = url.rstrip("/"), model
+        u = httpx.URL(url)
+        if u.scheme != "https" and (u.scheme, u.host) != ("http", "127.0.0.1"):
+            raise ValueError(f"云端的地址要是 https：{url}（.env 的 LOCAL_HELPER_CLOUD_URL）")
         self._http = httpx.Client(headers={"Authorization": f"Bearer {key}", "Connection": "close"}, transport=transport,
-                                  timeout=httpx.Timeout(120.0, connect=10.0))
+                                  timeout=httpx.Timeout(120.0, connect=10.0), trust_env=u.scheme == "https")
 
     def stream(self, messages: list[dict], usage: dict, state: dict, abort: Abort | None = None) -> Iterator[str]:
         """一块一块吐出回答的文字；云端报的 token 数写进 usage。正常走完就是好好说完了，不然抛 CloudError（吐出去的是半截）。

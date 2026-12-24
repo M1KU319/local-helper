@@ -1117,7 +1117,7 @@ def test_reminders_found_by_searching(lh, env):
     remind(lh)
     with env.pool.connection() as conn:
         [r] = conn.execute("SELECT payload FROM records WHERE kind = 'chat.reminder'").fetchall()
-    lh.app.say(INBOX, "reminder", "该去蓝色盒子那里拿白色的了", "该去了", reminder_id=r["payload"]["reminder_id"])
+    lh.app.say(INBOX, "reminder", "该去蓝色盒子那里拿白色的了", "该去了", since=None, reminder_id=r["payload"]["reminder_id"])
     env.project()
     blind(lh)
     lh.local.keywords, seen = ["蓝色盒子"], []
@@ -1195,7 +1195,8 @@ def test_he_can_click_again_after_it_failed(lh, env, how):
     lh.cloud.answers.append(httpx.Response(503, text="busy"))
     c.learn(lid, answer=how)
     lh.wait(lambda: learns(env)[0]["status"] == "asked")
-    assert "没做成：出错了" in proactive(env, "cloud")[-1]["text"] and head(env, conv, 1)["resent"]["state"] == "failed"
+    assert "没做成：出错了（云端没答，或者没好好答完）" in proactive(env, "cloud")[-1]["text"] and "busy" not in proactive(env, "cloud")[-1]["text"]
+    assert head(env, conv, 1)["resent"]["state"] == "failed"
     card_now = [i["message"] for i in c.sync("0")["items"] if i["type"] == "message" and i["message"].get("learn_id") == lid][-1]
     assert "再点一次" in card_now["text"]
     explain = {x["title"]: x["lines"] for x in c.turn(conv, 1)["explain"]}
@@ -1458,7 +1459,7 @@ def test_erased_after_the_click_is_not_sent(lh, env, monkeypatch):
 
 def test_erasing_the_memo_wipes_what_was_private_about_its_reminder(lh, env):
     """本机备注里写着「吃降压药」、只在本机答的一轮：建这条提醒的口述备忘删了（不带 --turns），“发不发云端”那条决定、要发的全文里
-    都没有这几个字；之后点“这次发”，发出去的也没有。"""
+    都没有这几个字；之后点“这次发”，不发，卡片上写明为什么。"""
     from test_secretary import CORRECT
     from test_secretary_erase import heard, holding, run, the_memo
     from test_secretary_learn import retimed
@@ -1473,5 +1474,7 @@ def test_erasing_the_memo_wipes_what_was_private_about_its_reminder(lh, env):
     run(env, lh, the_memo(t))
     assert holding(env, "降压药") == {}
     assert decided(env)[0]["why"].startswith("认出这一轮要发的有你的〈健康〉（已删）；")
-    answered_by_cloud(lh, c, INBOX, 1, ln["learn_id"], "once", ["好的。"])
-    assert "降压药" not in str(lh.cloud.bodies[-1]) and "那条提醒改到后天下午四点" in str(lh.cloud.bodies[-1])
+    c.learn(ln["learn_id"], answer="once")
+    lh.wait(lambda: head(env, INBOX, 1).get("resent", {}).get("state") == "gone")
+    lh.wait(lambda: "没有重答" in proactive(env, "cloud")[-1]["text"])
+    assert lh.cloud.calls == 0 and "再点一次" not in proactive(env, "cloud")[-1]["text"]

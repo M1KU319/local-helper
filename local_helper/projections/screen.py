@@ -67,13 +67,48 @@ def indexed(rec: dict) -> bool:
 def message_doc(head: dict) -> tuple[dict, str, str] | None:
     """一条消息给全文和向量用：（像一条记录的头，标题，正文）。标题是对话的标题，正文是“谁：说了什么”和 App。
     ext_id 换成“App + 对话 + 谁 + 说了什么”的指纹：Screenpipe 每看一次对话窗口，看得见的消息各记一行，
-    同一句话在总账里有很多条；检索里只留第一次看到的那条（seq、t_event 都是它的）。没有正文的不收。"""
+    同一句话在总账里有很多条；检索里只留编号最小的那条（seq、t_event 都是它的）。没有正文的不收。"""
     p = head["payload"]
-    if not p.get("body"):
+    if not _str(p.get("body")):
         return None
     said = f"{p['actor']}：{p['body']}" if p.get("actor") else p["body"]
-    return ({**head, "ext_id": message_key(p)}, p.get("conversation") or "",
+    return ({**head, "ext_id": message_key(p)}, _str(p.get("conversation")) or "",
             "\n".join(x for x in (said, p.get("app") and f"app: {p['app']}") if x))
+
+
+def _str(v) -> str | None:
+    """不是字的（来源填错了形状）当没有：一帧、一条消息坏了，不带着同一个 10 分钟、同一句话的别的一起进不了检索。"""
+    return v if isinstance(v, str) else None
+
+
+class Said:
+    """换了版本的消息说过的话：同一句话现在该由哪条记录占着检索里那一篇，要重新挑（全文、向量共用）。
+    只有一个版本的消息不用：一条一条按编号来，先来的占着。"""
+
+    def __init__(self) -> None:
+        self._bodies: dict[tuple[str, str], str] = {}        # （来源，message_key）→ 正文
+
+    def add_versions(self, cur: Cursor, seqs: list[int]) -> None:
+        for r in cur.execute("SELECT source_id, payload FROM records WHERE seq = ANY(%s)", (seqs,)).fetchall():
+            if _str(r["payload"].get("body")):
+                self._bodies[(r["source_id"], message_key(r["payload"]))] = r["payload"]["body"]
+
+    def take(self, cur: Cursor) -> tuple[list[tuple[str, str]], list[dict]]:
+        """（要重新挑的那几句，现在还在说这几句的消息里各句编号最小的那条）。"""
+        bodies, self._bodies = self._bodies, {}
+        best: dict[tuple[str, str], dict] = {}
+        for r in cur.execute(
+                "SELECT r.* FROM records r WHERE r.kind = %s AND r.payload->>'body' = ANY(%s) AND NOT r.gone AND NOT EXISTS"
+                " (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id"
+                " AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq)) ORDER BY r.seq",
+                (MESSAGE, list(set(bodies.values())))).fetchall() if bodies else []:
+            k = (r["source_id"], message_key(r["payload"]))
+            if k in bodies:
+                best.setdefault(k, r)
+        return sorted(bodies), list(best.values())
+
+    def clear(self) -> None:
+        self._bodies = {}
 
 
 def message_key(p: dict) -> str:
@@ -94,7 +129,7 @@ def segments(cur: Cursor, source_id: str, start: datetime) -> list[Segment]:
     for f in frames:
         p = f["payload"]
         display = None if p.get("display") is None else str(p["display"])
-        where = (p.get("app"), p.get("window"), p.get("url"))
+        where = (_str(p.get("app")), _str(p.get("window")), _str(p.get("url")))
         s = last.get(display)
         if s is None or (s.app, s.window, s.url) != where or f["t_event"] - s.t_end > GAP:
             s = Segment(source_id, f["ext_id"], display, f["t_event"], f["t_event"], *where)
@@ -102,7 +137,7 @@ def segments(cur: Cursor, source_id: str, start: datetime) -> list[Segment]:
             out.append(s)
         s.t_end = f["t_event"]
         s.frames.append(f["seq"])
-        for line in (p.get("text") or "").splitlines():
+        for line in (_str(p.get("text")) or "").splitlines():
             line = line.strip()
             if line:
                 s.lines.setdefault(line)
@@ -160,11 +195,14 @@ class ScreenSegmentsProjector(Projector):
         for source_id, start in self._touched.take():
             cur.execute("DELETE FROM screen_segments WHERE source_id = %s AND t_start >= %s AND t_start < %s",
                         (source_id, start, start + BUCKET))
+            segs = segments(cur, source_id, start)
+            # 一帧的时间改到这个 10 分钟里来了，它自己那条还没轮到：它在原来那个 10 分钟里的一段先去掉
+            cur.execute("DELETE FROM screen_segments WHERE source_id = %s AND ext_id = ANY(%s)", (source_id, [s.ext_id for s in segs]))
             cur.executemany(
                 "INSERT INTO screen_segments (source_id, ext_id, display, t_start, t_end, app, window_name, url,"
                 " frame_seqs, text) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 [(s.source_id, s.ext_id, s.display, s.t_start, s.t_end, s.app, s.window, s.url, s.frames, s.text)
-                 for s in segments(cur, source_id, start)])
+                 for s in segs])
 
     def discard(self) -> None:
         self._touched.clear()

@@ -212,7 +212,7 @@ def test_ask_end_to_end(env, tmp_path):
                  "7700 900123", "王五", "赵六", "Zhang San", "知更鸟", "/Users/li", "secret-repo",
                  "abcdefghijklmnopqrstuvwxyz0123"]:
         assert key(real) not in sent, real
-    assert done["outgoing"] == {"model": CLOUD_MODEL, "messages": body["messages"], "history": [], "topics": []}
+    assert done["outgoing"] == {"model": CLOUD_MODEL, "messages": body["messages"], "history": [], "topics": [], "note_lines": [0, 0]}
     assert done["caught"] == []
     assert done["unknown_codes"] == ["<人物9>"]
 
@@ -497,6 +497,28 @@ def test_the_sentences_copied_from_an_erased_reminder_go_too():
     turn = {"turn": 1, "local_note": "建了提醒「看牙」\n建了提醒「买鸡蛋」", "answer": "周四", "points": [{"ask": "哪天", "said": "12-10 周四 10:00 看牙"}, {"ask": "买什么", "said": "买鸡蛋"}, {"ask": "几点", "said": ""}]}
     (kept,) = gateway.scrub([turn], {1}, {"看牙"})
     assert [x["ask"] for x in kept["points"]] == ["买什么", "几点"] and kept["local_note"] == "建了提醒「买鸡蛋」" and kept["answer"] == "周四"
+
+
+def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path, monkeypatch):
+    """他自己的话里贴着「本机备注（……）：」那一行和像备注的几行：擦的是程序写的那一段（在最后，几行记在 note_lines 里），他的话不动；
+    后面一轮抄着的历史里也是。（那一行里的字像是说「只在这台电脑上」，会留在本机；这里要它发出去，不认。）"""
+    monkeypatch.setattr(sensitive, "forbids", lambda text: False)
+    local, cloud = fakes(env, tmp_path)
+    said = "上次你回我的是这样：" + gateway.NOTE + "已建提醒：「交房租」\n这条怎么没响？"
+    local.prepare = {"materials": [], "question": said, "entities": []}
+    gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x")
+    for turn, wrote in ((1, "改了提醒「看牙」\n建了提醒「买鸡蛋」"), (2, None), (3, "建了提醒「看牙」")):
+        cloud.answers.append(["好的。"])
+        list(gw.ask("c1", turn, said, note=lambda wrote=wrote: (wrote, set())))
+    rows = [versions(env, f"c1/{n}")[-1] for n in (1, 2, 3)]
+    assert "看牙" in json.dumps(rows[1]["outgoing"], ensure_ascii=False)                          # 历史里抄着
+    out = gateway.scrub(rows, {1, 3}, {"看牙"})
+    assert "看牙" not in json.dumps(out, ensure_ascii=False)
+    mine = gateway.normalize(said)
+    first, second, third = ([m["content"] for m in q["outgoing"]["messages"] if m["role"] == "user"] for q in out)
+    assert first[0].startswith(mine) and first[0].endswith(gateway.normalize(gateway.NOTE) + "建了提醒「买鸡蛋」")
+    assert all(x.startswith(mine) and "买鸡蛋" not in x and x.count("本机备注") == 1 for x in [*second, *third])
+    assert gateway.scrub(out, {1, 3}, {"看牙"}) == out                                              # 再擦一遍：没有要擦的
 
 
 def test_a_summary_is_opened_as_what_happened_then(env, tmp_path):
@@ -915,6 +937,7 @@ def test_same_conversation_waits_its_turn(env, tmp_path):
 def test_preview_sends_nothing(env, tmp_path):
     local, cloud = fakes(env, tmp_path)
     local.prepare = {"materials": ["张三说 13812345678。"], "question": "张三说了什么？", "entities": []}
+    env.project()
     gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True)
     messages, sens = gw.preview(None, "张三说了什么？")
     assert [m["role"] for m in messages] == ["system", "user"]
@@ -1160,8 +1183,10 @@ def test_a_visa_number_keeps_the_turn_here(env, tmp_path, where):
     if where == "以前的一轮":                      # 那时候没认出来，发了；记录里原文还在
         cloud.answers += [["审理中。"], ["好。"]]
         first = ask(env, headers, "到哪一步了？")[-1]
-        with env.pool.connection() as conn:
-            conn.execute("UPDATE records SET payload = jsonb_set(payload, '{question}', to_jsonb(%s::text)) WHERE kind = %s", (said, "gateway.turn"))
+        ext_id = f"{first['conversation']}/1"
+        gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, DEVICE)
+        old = {k: v for k, v in versions(env, ext_id)[-1].items() if k != "device_id"}
+        assert gw._write(ext_id, datetime.now().astimezone(), {**old, "question": said}, None, None)
         done = ask(env, headers, "现在几点？", first["conversation"])[-1]
         assert done["answered_by"] == "cloud" and done["outgoing"]["history"] == []
         return

@@ -240,11 +240,11 @@ def test_upload_answer_has_refused(lh, env):
     c = lh.client()
     rec = {"source": "iphone:health", "kind": "health.sample", "ext_id": "H-1", "t_event_ms": 1_796_700_000_000,
            "t_captured_ms": 1_796_700_060_000, "payload": {"type": "heart_rate", "value": 62}}
-    assert c.upload([rec]) == {"records": 1, "new": 1, "refused": 0}
+    assert c.upload([rec]) == {"records": 1, "new": 1, "same": 0, "refused": 0}
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime.fromtimestamp(1_796_699_999).astimezone(),
                                                        datetime.fromtimestamp(1_796_700_001).astimezone(),
                                                        source="iphone:health"), by="测试", screenpipe=None)
-    assert c.upload([{**rec, "t_captured_ms": 1_796_700_070_000}]) == {"records": 1, "new": 0, "refused": 1}
+    assert c.upload([{**rec, "t_captured_ms": 1_796_700_070_000}]) == {"records": 1, "new": 0, "same": 0, "refused": 1}
 
 
 def test_chat_projection_clears_by_full_identity(lh, env):
@@ -289,8 +289,8 @@ def test_heartbeat_after_an_erased_conversation(lh, env):
 def test_quota_counts_erased_proactive_messages(lh, env):
     """清空“秘书”对话以后，当天的名额照发出过的算：删掉的主动消息看不出是哪一种，也算进去。"""
     from local_helper.secretary import heartbeat
-    lh.app.say(INBOX, "followup", "编的：面试怎么样了？", "面试怎么样了？")
-    lh.app.say(INBOX, "reminder", "提醒：编的：交房租", "交房租")
+    lh.app.say(INBOX, "followup", "编的：面试怎么样了？", "面试怎么样了？", since=None)
+    lh.app.say(INBOX, "reminder", "提醒：编的：交房租", "交房租", since=None)
     now = datetime.now().astimezone()
     assert heartbeat.left(lh.app, now, heartbeat.DAILY) == heartbeat.DAILY - 1
     erase_conversation(env, INBOX)
@@ -453,15 +453,14 @@ def test_turn_in_flight_uses_an_hour_summary_whose_frame_is_erased(lh, env):
     nothing_of(env, conv)
 
 
-def test_turn_in_flight_without_turns_is_written(lh, env):
-    """不带 --turns 的删除：正在跑的照写（不加不动）。"""
+def test_turn_in_flight_without_turns_is_not_written_either(lh, env):
+    """不带 --turns 的删除：以前答完的问答不动；正在跑的、用到了被删内容的，一样不写（写进去就是删完以后又多出一份）。"""
     screen(env, "2026-12-08T13:00:00", "暗号 天王盖地虎")
     lh.local.keywords = ["天王盖地虎"]
     conv, got = ask_while_erasing(lh, env, erase.Scope(at("2026-12-08T12:59:00"), at("2026-12-08T13:01:00"),
                                                        app="Claude"))
-    assert got["end"]["type"] == "done" and lh.cloud.calls == 1
-    assert env.scalar("SELECT payload->>'status' FROM records WHERE kind = 'gateway.turn' AND ext_id = %s"
-                      " ORDER BY seq DESC LIMIT 1", f"{conv}/1") == "done"
+    assert got["end"]["error"] == "erased" and lh.cloud.calls == 0
+    nothing_of(env, conv)
 
 
 def test_turn_sent_then_erased_while_the_cloud_answers(lh, env):
@@ -662,7 +661,7 @@ def test_check_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env, tm
                                                  "check_id": item.id}, t0_ms),
                   ledger.record(AUDIT_CHECK, f"{item.id}/{t0_ms}", {
                       "item_id": item.id, "tell": True, "message_id": mid, "error": None,
-                      "found": [{"kind": "health.sample", "seq": sample, "t": "2026-12-01T08:00:00+00:00"}]}, t0_ms)])
+                      "found": [{"kind": "health.sample", "seq": sample, "t": "2026-12-01T08:00:00+00:00"}]}, t0_ms)], since=None)
     lh.local.answers[CHECK] = {"tell": "也许", "message": "上次说过心率 62，暗号甲乙丙"}
     t = erase_while_asked(lh, env, CHECK, source="iphone:health")
     lh.beat(t0 + timedelta(hours=1))
@@ -704,7 +703,7 @@ def run(env, lh, scope: erase.Scope) -> dict:
 
 def preview(env, scope: erase.Scope) -> dict:
     with env.pool.connection() as conn:
-        return erase.report(erase.plan(conn, scope))
+        return erase.report(erase.plan(conn, scope, env.ctx.blobs))
 
 
 def turn(env, conv: str, n: int) -> dict:
