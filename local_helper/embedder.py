@@ -27,7 +27,7 @@ CONNECT_TIMEOUT = 5.0        # 放模型的电脑关机时，连接可能一直�
 QUERY_TIMEOUT = 15.0         # 检索时算一个问题的向量，最多等 15 秒
 QUERY_PAUSE = 30.0           # 检索时模型连不上：30 秒内不再试，后面的检索直接只按关键词找
 
-PROBE = "维度探测 dimension probe"      # 一段算得出来的短话：问几维、分是字的错还是服务的错都用它
+PROBE = "维度探测 dimension probe"      # 一段算得出来的短话：问几维、分是字的事还是服务的事都用它
 
 _TASK = "Given a web search query, retrieve relevant passages that answer the query"
 
@@ -56,8 +56,9 @@ class EmbedderError(Exception):
 
     per_input=False：整个接口用不了（连不上、超时、模型名不对、维度配置不对）。
                      向量投影器原地等着，检索退回关键词。
-    per_input=True： 只是这批文字被拒（比如太长），别的照常。
-    unsure=True：    服务说自己出错了（500）：可能是这批文字算不出来，也可能是服务坏了，要再送一段固定的短话才分得出（embed_each）。
+    per_input=True： 这批文字被拒了（400、413、422，比如太长）。
+    unsure=True：    服务说自己出错了（500）。
+                     这两种都可能是这批文字的事，也可能是服务的事（坏了、换了参数，什么都不收），再送一段固定的短话才分得出（embed_each）。
     话里不抄服务回的正文：里面可能有送去的字，写进状态、日志以后删不到。
     """
 
@@ -148,18 +149,20 @@ class BaseEmbedder:
         return [v for i in range(0, len(texts), self.batch) for v in self._each(texts[i : i + self.batch])]
 
     def _each(self, texts: list[str], again: bool = True) -> list[list[float] | EmbedderError]:
-        """一批里有一段不行，整批都没有向量：对半分开再送，直到剩它自己。"""
+        """一批里有一段不行，整批都没有向量：对半分开再送，直到剩它自己。每次都先送那段固定的短话：它也不行，是服务的事。"""
         try:
             return self.embed_documents(texts)
         except EmbedderError as e:
-            if e.unsure:
-                self.embed_documents([PROBE])       # 它也算不出：服务坏了，它抛的错照样往上走
-            elif not e.per_input:
+            if not (e.per_input or e.unsure):
                 raise
+            try:
+                self.embed_documents([PROBE])
+            except EmbedderError as down:
+                raise EmbedderError(f"送一段固定的短话也不行：{down}") from down
             if len(texts) > 1:
                 half = len(texts) // 2
                 return self._each(texts[:half]) + self._each(texts[half:])
-            if e.unsure and again:                  # 也可能是服务刚才没了、又起来了：再送一次
+            if again:                               # 也可能是服务刚才没了、又起来了：再送一次
                 return self._each(texts, False)
             return [e]
 

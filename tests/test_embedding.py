@@ -281,13 +281,13 @@ def test_model_offline_search_falls_back_and_vectors_catch_up_later(env):
 # ───────────── 有一段字算不出向量 ─────────────
 
 def served(bad: dict[str, int] | None = None, down: list | None = None) -> tuple[OpenAICompatEmbedder, list]:
-    """真的客户端，假的服务。bad：带这几个字的一批回这个状态码；down 不是空的：什么都回 500。返回（客户端，每次送了哪几段）。"""
+    """真的客户端，假的服务。bad：带这几个字的一批回这个状态码；down 不是空的：什么都回它的第一个状态码。返回（客户端，每次送了哪几段）。"""
     calls: list[list[str]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         texts = json.loads(request.content)["input"]
         calls.append(texts)
-        code = 500 if down else next((c for w, c in (bad or {}).items() if any(w in t for t in texts)), None)
+        code = down[0] if down else next((c for w, c in (bad or {}).items() if any(w in t for t in texts)), None)
         if code:
             return httpx.Response(code, json={"error": {"message": "抄着送来的字：" + " ".join(texts)}})
         return httpx.Response(200, json={"data": [{"index": i, "embedding": fake_vector(t, 64)} for i, t in enumerate(texts)]})
@@ -326,22 +326,25 @@ def test_a_text_the_model_cannot_do_costs_only_itself(env, status):
     assert errors(env) == [] and with_vectors(env).startswith("a:0,b:0,c:0")
 
 
-def test_a_service_that_fails_on_everything_is_down_not_the_texts(env):
-    """服务什么都回 500：不算在哪一段字上，原地等着；好了接着补，一条错都没有。"""
-    down = [True]
+@pytest.mark.parametrize("status", [400, 413, 422, 500])
+def test_a_service_that_fails_on_everything_is_down_not_the_texts(env, status):
+    """服务什么都不收（坏了，换了参数）：不算在哪一段字上，原地等着；好了接着补，一条错都没有。"""
+    down = [status]
     env.ctx.embedder, calls = served(down=down)
     env.ctx.embedder._native_dim = 64
     env.w.upload([note("a", "甲"), note("b", "乙")])
     env.project()
     st = vectors_status(env)
-    assert st["lag"] == 2 and errors(env) == [] and "返回 500" in st["last_error"] and "抄着" not in st["last_error"]
+    assert st["lag"] == 2 and errors(env) == [] and st["last_error"].startswith("送一段固定的短话也不行") and str(status) in st["last_error"]
+    assert "抄着" not in st["last_error"] and env.scalar("SELECT count(*) FROM chunks") == 0
     down.clear()
     env.project()
     assert with_vectors(env) == "a:0,b:0" and vectors_status(env)["last_error"] is None and errors(env) == []
 
 
-def test_one_failure_of_the_service_is_not_the_texts(env):
-    """服务刚好没了一下（500 一次），马上又好了：再送一次，不算在这段字上。"""
+@pytest.mark.parametrize("how", [{"unsure": True}, {"per_input": True}])
+def test_one_failure_of_the_service_is_not_the_texts(env, how):
+    """服务刚好没了一下（一次），马上又好了：再送一次，不算在这段字上。"""
     env.ctx.embedder, calls = served()
     env.ctx.embedder._native_dim = 64
     real, failed = env.ctx.embedder._raw_embed, []
@@ -349,7 +352,7 @@ def test_one_failure_of_the_service_is_not_the_texts(env):
     def once(texts):
         if "甲" in texts and not failed:
             failed.append(1)
-            raise EmbedderError("向量接口返回 500（型号 m）", unsure=True)
+            raise EmbedderError("刚好没了一下", **how)
         return real(texts)
     env.ctx.embedder._raw_embed = once
     env.w.upload([note("a", "甲")])
