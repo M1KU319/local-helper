@@ -63,12 +63,24 @@ def lookup_token(conn: Connection, token: str) -> dict | None:
         (sha256_hex(token.encode()),)).fetchone()
 
 
-def revoke_device(conn: Connection, device_id: str) -> None:
+class NoDevice(ValueError):
+    """没有这台设备。文字里列着现有的，直接给人看。"""
+
+
+def revoke_device(conn: Connection, device_id: str) -> str:
     """吊销一台设备，不管是采集端还是秘书 App（local-helper revoke 和 local-helper secretary revoke 走的都是这里）：
-    令牌作废；App 的推送令牌作废；通知正在跑的入口（local_helper_secretary 'revoke'），它马上断开这台设备开着的连接。"""
+    令牌作废；App 的推送令牌作废；通知正在跑的入口（local_helper_secretary 'revoke'），它马上断开这台设备开着的连接。
+    返回给人看的一句。没有这台设备（编号抄错了）抛 NoDevice；吊销过的再来一次，时间还是第一次的。"""
     with conn.transaction():
-        conn.execute("UPDATE devices SET revoked_at = now() WHERE device_id = %s", (device_id,))
-        conn.execute("UPDATE tokens SET revoked_at = now() WHERE device_id = %s", (device_id,))
+        d = conn.execute("UPDATE devices SET revoked_at = coalesce(revoked_at, now()) WHERE device_id = %s RETURNING name, platform",
+                         (device_id,)).fetchone()
+        if d is None:
+            rows = conn.execute("SELECT device_id, name, platform, revoked_at FROM devices d WHERE sign_pub IS NOT NULL"
+                                " OR EXISTS (SELECT 1 FROM tokens t WHERE t.device_id = d.device_id) ORDER BY created_at").fetchall()
+            raise NoDevice(f"没有 {device_id} 这台设备，什么都没改。现有的：\n" + "\n".join(
+                f"  {r['device_id']}  {r['name']}  {r['platform']}  {'已吊销' if r['revoked_at'] else '在用'}" for r in rows))
+        conn.execute("UPDATE tokens SET revoked_at = now() WHERE device_id = %s AND revoked_at IS NULL", (device_id,))
         conn.execute("UPDATE push_tokens SET invalid_at = now(), reason = 'revoked' WHERE device_id = %s"
                      " AND invalid_at IS NULL", (device_id,))
         conn.execute("NOTIFY local_helper_secretary, 'revoke'")
+    return f"吊销了 {device_id}（{d['name']}，{d['platform']}）：令牌、推送令牌作废，以后的请求被拒，开着的连接由入口马上断开"

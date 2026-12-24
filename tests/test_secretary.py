@@ -28,6 +28,7 @@ from conftest import DSN, VISION_MODEL, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
+from local_helper import auth
 from local_helper.cloud import Cloud
 from local_helper.config import Settings
 from local_helper.projections import Ctx
@@ -267,6 +268,12 @@ def lh(env, tmp_path):
 
 def uid() -> str:
     return str(uuid.uuid4())
+
+
+def revoke(env, device_id: str) -> None:
+    """命令行的吊销（两条命令都是它）。"""
+    with env.pool.connection() as conn:
+        auth.revoke_device(conn, device_id)
 
 
 def raw_post(lh: Lh, body: bytes, headers: dict) -> httpx.Response:
@@ -858,7 +865,7 @@ def test_revoke_cuts_requests_connections_and_pushes(lh, env):
     t.start()
     time.sleep(0.5)
     t0 = time.monotonic()
-    assert cli.revoke(env.pool, c.device_id)
+    revoke(env, c.device_id)
     t.join(10)
     assert result["poll"] == 401 and time.monotonic() - t0 < 5        # 长轮询马上断
     with pytest.raises(Exception):                                     # 流式回答马上断：没有最后一块

@@ -13,7 +13,7 @@ import time
 import httpx
 import pytest
 from conftest import note
-from test_secretary import Lh, lh, uid  # noqa: F401 —— lh 是夹具
+from test_secretary import Lh, lh, revoke, uid  # noqa: F401 —— lh 是夹具
 
 from local_helper import auth
 from local_helper.secretary import cli
@@ -79,7 +79,7 @@ def test_a_request_finished_after_the_revocation_does_nothing(lh, env, what):   
         "写": ("POST", "/v1/messages", {"conversation_id": uid(), "message_id": uid(), "text": "编的：吊销以后才发完的"}),
         "接着收": ("GET", f"/v1/conversations/{conv}/turns/1/events", {"after": -1})}[what])
     x, n = Held(lh, raw, headers), env.scalar("SELECT count(*) FROM records")
-    assert cli.revoke(env.pool, c.device_id)
+    revoke(env, c.device_id)
     assert x.finish().startswith(b"HTTP/1.1 401")
     assert env.scalar("SELECT count(*) FROM records") == n
     gate.set()
@@ -107,7 +107,7 @@ def test_a_device_revoked_while_its_answer_is_made_does_not_get_it(lh, env, monk
     t = threading.Thread(target=ask)
     t.start()
     assert inside.wait(10)
-    cli.revoke(env.pool, c.device_id)
+    revoke(env, c.device_id)
     try:
         lh.wait(lambda: flagged(lh))
     finally:
@@ -132,7 +132,7 @@ def test_a_device_revoked_just_before_its_stream_starts_gets_none_of_it(lh, env,
 
     async def late(caller, env_, reply, receive):
         if caller.keyid == c.device_id:
-            await asyncio.to_thread(cli.revoke, env.pool, c.device_id)
+            await asyncio.to_thread(revoke, env, c.device_id)
             await done.wait()
         await route(caller, env_, reply, receive)
     monkeypatch.setattr(lh.app, "cut_revoked", cut_and_say)
@@ -153,7 +153,7 @@ def test_the_entrance_exits_when_it_cannot_tell_who_was_revoked(lh, env, monkeyp
     def broken(*_):
         raise RuntimeError("编的：连接池满了")
     monkeypatch.setattr(lh.app, "_revoked", broken)
-    cli.revoke(env.pool, c.device_id)
+    revoke(env, c.device_id)
     lh.wait(lambda: lh.died)
 
 

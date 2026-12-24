@@ -209,8 +209,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
         elif args.cmd == "revoke":
             with pool.connection() as conn:
-                auth.revoke_device(conn, args.device_id)
-            print("已作废")
+                print(auth.revoke_device(conn, args.device_id))
         elif args.cmd == "turns":
             with pool.connection() as conn:
                 out = gateway.list_turns(conn, conversation=args.conversation, limit=args.limit)
@@ -224,6 +223,9 @@ def main(argv: list[str] | None = None) -> int:
             print(gateway.sensitive_line(sens))
         elif args.cmd == "erase":
             print(erase.cli(args, s, pool))
+    except auth.NoDevice as e:
+        print(e, file=sys.stderr)
+        return 1
     finally:
         pool.close()
     return 0

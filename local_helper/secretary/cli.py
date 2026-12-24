@@ -65,14 +65,6 @@ def devices(pool, out=sys.stdout) -> None:
               file=out)
 
 
-def revoke(pool, device_id: str) -> bool:
-    with pool.connection() as conn, conn.transaction():
-        if not conn.execute("SELECT 1 FROM devices WHERE device_id = %s AND sign_pub IS NOT NULL", (device_id,)).fetchone():
-            return False
-        auth.revoke_device(conn, device_id)
-    return True
-
-
 def reset_keys(pool, s: Settings) -> Keys:
     keys = Keys(s.secretary_dir)
     keys.reset()
@@ -225,10 +217,8 @@ def main(argv: list[str]) -> int:
         elif args.cmd == "devices":
             devices(pool)
         elif args.cmd == "revoke":
-            if not revoke(pool, args.device_id):
-                print(f"没有这台 App 设备：{args.device_id}")
-                return 1
-            print(f"已吊销 {args.device_id}：之后的请求被拒，开着的连接已断开，推送令牌作废")
+            with pool.connection() as conn:
+                print(auth.revoke_device(conn, args.device_id))
         elif args.cmd == "reset-keys":
             keys = reset_keys(pool, s)
             print(f"换好了：网关钥匙 {keys.ohttp[0].id}，推送发件钥匙 {keys.push[0].id}。所有设备要重新配对"
@@ -243,6 +233,9 @@ def main(argv: list[str]) -> int:
             due = datetime.fromtimestamp(r["due_ms"] / 1000, ZoneInfo(r["tz"]))
             print(f"建好了提醒 {r['reminder_id']}：{due:%Y-%m-%d %H:%M:%S}（{r['tz']}）{r['text']}"
                   + (f"；重复：{r['repeat']['text']}" if r["repeat"] else ""))
+    except auth.NoDevice as e:
+        print(e, file=sys.stderr)
+        return 1
     finally:
         pool.close()
     return 0
