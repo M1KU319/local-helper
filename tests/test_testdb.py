@@ -152,7 +152,8 @@ def test_a_killed_program_leaves_nothing_behind(kept):
     with another_program() as p, raw() as c:
         p.kill()
         until = time.monotonic() + 10
-        while c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = %s", (testdb.LOCK,)).fetchone() != (0,):
+        while c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = %s AND database = (SELECT oid FROM"
+                        " pg_database WHERE datname = current_database())", (testdb.LOCK,)).fetchone() != (0,):
             assert time.monotonic() < until
             time.sleep(0.01)
         testdb.hold(DSN)
