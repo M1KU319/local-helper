@@ -146,6 +146,7 @@ def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_p
     conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
     lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"what": None, "once": False, "reason": None, **UNDO[0]}]}
     lh.local.remind, lh.local.answers[ASKED] = True, {"reminders": [{"what": "交房租", "when": "明天", "deadline": False, "repeat": None, "until": None}]}
+    lh.local.answers[REMEMBER] = {"items": []}                                   # 这一句里没有要记的
     go = threading.Event()
     lh.local.hold = (ASKED, go)
     lh.cloud.answers.append(["好的。"])

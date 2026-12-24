@@ -74,6 +74,7 @@ from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
 from ..vision import BadAnswer, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, decisions, ledger, rules
+from .plain import undated
 
 log = logging.getLogger("local_helper.secretary")
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
@@ -880,7 +881,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
                                else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
     try:
         ans, _, _ = asking(vision, lambda: vision.ask([{"type": "text", "text": template.format(
-            title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
+            title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{undated(e['line'])}" for i, e in mine.items()),
             types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK))
         if not isinstance(got := ans.get("lines"), list):
             raise BadAnswer("填 values 的回答不对", json.dumps(ans, ensure_ascii=False))

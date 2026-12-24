@@ -330,8 +330,10 @@ class Local(BaseHTTPRequestHandler):
             ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
         elif "他这次有没有叫助手把什么记下来" in prompt:             # 明说「记一下……」的，还有哪几件没记（secretary/remember.py）
             _, text, *done = (x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:])
-            m = re.search(r"^[0-9]+：[^\n]*记一下[^\n]*\n([0-9]+)：", text, re.M)          # 记它后面的那一段
-            ans = {"items": [{"kind": "记下来", "parts": [int(m[1])], "already": []}] if m and not done else []}
+            m = re.search(r"^[0-9]+ [^\n]*记一下[^\n]*\n([0-9]+) ", text, re.M)          # 记它后面的那一段
+            ans = {"items": [{"parts": [int(m[1])], "already": []}] if m and not done else []}
+        elif "一个人叫他的助手记下了几句话" in prompt:                # 那几句是不是说了一件事（secretary/remember.py）：都算
+            ans = {n: "说事" for n in re.findall(r"^([0-9]+) ", prompt.split("<<<\n")[1].split("\n>>>", 1)[0], re.M)}
         elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
             lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
             ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}

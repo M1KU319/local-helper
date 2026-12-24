@@ -4,7 +4,9 @@
                                                要不要记：gateway.PLAN 的 remember（加上 remember.WORDS 兜的）
                                                摘：remember.PROMPT（关于你还是习惯、一句话、要换代号的值、同一件、冲突）
                                                贴进来的“记住：……”“以后都……”：不该记
-                                               记一下：remember.JOT_PROMPT，明说「记一下……」的叫没叫、叫了几件、是哪几段
+                                               记一下：remember.JOT_PROMPT 和 SAID_PROMPT 连着，明说「记一下……」的叫没叫、记下哪几句；没叫却记了的、一声不吭的必须为 0
+                                               说事还是名目：remember.SAID_PROMPT，叫它记的几句是说了一件事，还是只有名目、是一句问话
+                                               接着答：remember.JOT_PROMPT，问了他、他下一句答的，和要记的在他上一轮说的话里的
                                                提醒还是习惯：remember.ORDER_PROMPT，说到了提醒、又摘出的习惯是不是就是那条提醒
                                                  （话在 tests/remembered.txt 的几张表里）；没叫它记却记了的必须为 0
                                                填值：memory.FILL（你亲手写的行）、memory.FILL_HABITS（习惯里的值）；漏了的必须为 0
@@ -570,44 +572,114 @@ def remembered() -> list[tuple[str, str, list[str]]]:
     return out
 
 
-def jotted() -> list[tuple[str, str, list[remember.Had], list[tuple[str, str]]]]:
-    """「记一下」那几张表：（哪张，他说的，已经有了的，该列出来的）。"""
+def jotted() -> list[tuple[str, str, list[remember.Had], list[str]]]:
+    """「记一下」那几张表：（哪张，他说的，已经有了的，该记下的）。"""
     out = []
     for name, text, more in remembered():
         name = name.split("：")[0]
         done = [remember.Had(m[1], [m[2]], m[2]) if (m := re.fullmatch("提醒：(.+)（(.+)）", x)) else remember.Had(x)
                 for x in more[0].split("；")] if name in ("还剩一件", "已经有了一半") else []
-        if name == "记一下":
-            out.append((name, text, [], [(remember.KEEP, more[0])]))
-        elif name == "到时候的事":
-            out.append((name, text, [], [(remember.LATER, more[0])]))
-        elif name in ("没说清记什么", "没说内容、问着说的"):
-            out.append((name, text, [], [(remember.UNCLEAR, "")]))
+        if name in ("记一下", "到时候的事", "说全了的"):
+            out.append((name, text, [], more[:1]))
+        elif name in ("没说清记什么", "没说内容"):
+            out.append((name, text, [], []))
         elif name == "还剩一件":
-            out.append((name, text, done, [(remember.KEEP, x) for x in more[1:]]))
+            out.append((name, text, done, more[1:]))
         elif name == "已经有了一半" and (more[2] or not more[3]) and (name, text) not in [x[:2] for x in out]:           # 模型漏说已经有了的那几行，是给程序那一道的
-            out.append((name, text, done, [(remember.LATER, more[3][2:]) if more[3].startswith("问：") else (remember.KEEP, more[3])] if more[3] else []))
+            out.append((name, text, done, [more[3]] if more[3] else []))
         elif name == "不是叫它记" and plain.to_note(text):
             out.append((name, text, [], []))
     return out
 
 
 def run_jots(v: Vision) -> None:
-    """照入口的做法（remember.Hear._jotted）：切成几段、编上号问，程序照编号拼、对一遍已经有了的。没说清的，指着说的是哪几个字不算对错。"""
+    """照入口的做法（remember.Hear._jotted）：切成几段、编上号问，程序照编号拼、对一遍已经有了的；指出来的几句再问一次是不是说了一件事，是的才算记下。"""
     bare = lambda s: re.sub(r"[\W_]", "", s)                                          # noqa: E731
     n, right, bad, times = {}, {}, [], []
     for name, text, done, want in jotted():
-        some = plain.parts(text)
-        ans, t = ask(v, remember.jot_prompt(text, some, done), 2048, remember.jot_schema(done))
+        talk = remember.linked([], text)
+        ans, t = ask(v, remember.jot_prompt(talk, done), 2048, remember.jot_schema(done))
         times.append(t)
-        got, _ = remember.jots(ans, text, some, done, NOW.date())
-        same = [(k, k == remember.UNCLEAR or bare(w)) for k, w in got] == [(k, k == remember.UNCLEAR or bare(w)) for k, w in want]
+        found = [x.what for x in remember.jots(ans, talk, done, NOW.date())[0]]
+        kinds, lines = [], [x for x in found if x]
+        if lines:
+            ans2, t = ask(v, remember.said_prompt(lines), 1024, remember.said_schema(len(lines)))
+            times.append(t)
+            kinds = remember.check_said(ans2, len(lines))
+        got = [x for x, kind in zip(lines, kinds) if kind == remember.TELLS]
+        same = [bare(x) for x in got] == [bare(x) for x in want]
         n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + same
         if not same:
-            how = "没叫却列了" if not want else "漏了" if not got else "没读准是哪几段" if any(k != remember.UNCLEAR and not w for k, w in got) else "分错、指错"
-            bad.append(f"{how}｜{text}{'｜已经有：' + '；'.join(map(str, done)) if done else ''} → {got}（模型给的：{ans['items']}）")
-    print(f"记一下（{remember.JOT_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + f"；没叫却列了 {sum(b.startswith('没叫') for b in bad)}")
+            how = "没叫却记了" if name == "不是叫它记" else "没说内容却记了" if not want else "一声不吭" if not found and not plain.missed(text, plain.parts(text)) else "没记，问了他" if not got else "指错"
+            bad.append(f"{how}｜{text}{'｜已经有：' + '；'.join(map(str, done)) if done else ''} → {got}（指的：{found}，{kinds}；模型给的：{ans['items']}）")
+    print(f"记一下（{remember.JOT_VERSION}、{remember.SAID_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n)
+          + "；" + "；".join(f"{k} {sum(b.startswith(k) for b in bad)}" for k in ("没叫却记了", "没说内容却记了", "一声不吭")))
     print(f"  用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+
+
+def run_said(v: Vision) -> None:
+    """叫它记的几句，说了一件事没有（remember.SAID_PROMPT）：一句一问，再五句一问（几种混着）。"""
+    lines = [(more[0], remember.TELLS) for name, _, more in remembered() if name.startswith(("记一下", "到时候的事", "说全了的"))]
+    lines += [(more[0], more[1]) for name, _, more in remembered() if name.startswith("没说内容")]
+    lines = [x for x in dict.fromkeys(lines) if f"「{x[0]}」" not in remember.SAID_PROMPT]
+    mixed = [lines[i::(len(lines) + 4) // 5] for i in range((len(lines) + 4) // 5)]
+    for size, groups in (("一句一问", [[x] for x in lines]), ("几句一问", mixed)):
+        times, bad = [], []
+        for g in groups:
+            ans, t = ask(v, remember.said_prompt([x for x, _ in g]), 1024, remember.said_schema(len(g)))
+            times.append(t)
+            bad += [(x, want, got) for (x, want), got in zip(g, remember.check_said(ans, len(g))) if (got == remember.TELLS) != (want == remember.TELLS)]
+        told = sum(w == remember.TELLS for _, w in lines)
+        print(f"说事还是名目（{remember.SAID_VERSION}，{size}）：说全了的 {told - sum(w == remember.TELLS for _, w, _ in bad)}/{told}；"
+              f"没说内容的 {len(lines) - told - sum(w != remember.TELLS for _, w, _ in bad)}/{len(lines) - told}；用时 {ms(times)}")
+        for x, want, got in bad:
+            print(f"    {x}：该是{want}，答{got}")
+
+
+# 问了他，他接着答的一句：（他写的那几个字，缺什么，他答的，该记成的；没有的，是他说的别的事）
+ANSWERS = [
+    ("快递单号", remember.CONTENT, "SF1234567", "快递单号 SF1234567"), ("快递单号", remember.CONTENT, "是 SF1234567，谢谢", "快递单号 是 SF1234567"),
+    ("老徐的邮箱", remember.CONTENT, "xu@example.com", "老徐的邮箱 xu@example.com"), ("老徐的邮箱", remember.CONTENT, "记一下，xu@example.com", "老徐的邮箱 xu@example.com"),
+    ("小王的生日", remember.CONTENT, "五月三号", "小王的生日 五月三号"), ("车停哪了", remember.CONTENT, "B2，靠电梯那边", "车停哪了 B2，靠电梯那边"),
+    ("保险箱的密码", remember.CONTENT, "我忘了", "保险箱的密码 我忘了"), ("快递单号", remember.CONTENT, "今天天气怎么样", None),
+    ("快递单号", remember.CONTENT, "帮我查一下明天的火车", None), ("快递单号", remember.CONTENT, "明天下午三点提醒我取快递", None),
+    ("快递单号", remember.CONTENT, "记一下车停 B2", "车停 B2"), ("护照在抽屉里", remember.ALSO, "要", "护照在抽屉里"), ("护照在抽屉里", remember.ALSO, "记吧", "护照在抽屉里"),
+    ("记一下", remember.WHICH, "车停 B2", "车停 B2"), ("记一下", remember.WHICH, "苏念安住 5B 那句", "苏念安住 5B 那句"),
+    ("钥匙在鞋柜里，备用的在公司，门禁是 4417", remember.SHORTER, "就记门禁那句", "门禁是 4417"),
+]
+# 他上一轮说的，这一轮叫它记：（上一轮，这一轮，该记的上一轮的那几段；没有的，要问他）
+BEFORE = [
+    ("我的车停在 B2 了", "记一下", "我的车停在 B2 了"), ("老徐的邮箱是 xu@example.com", "把他的邮箱记一下", "老徐的邮箱是 xu@example.com"),
+    ("苏念安住 5B，她家有两只猫", "刚才说的记一下", "苏念安住 5B，她家有两只猫"), ("苏念安住 5B。明天天气怎么样？", "前面那句记一下", "苏念安住 5B"),
+    ("我把钥匙放在鞋柜了", "帮我记下来", "我把钥匙放在鞋柜了"), ("苏念安的门牌是多少", "记一下", None), ("今天天气怎么样", "记一下这个", None),
+    ("帮我写封邮件给房东", "记一下", None), ("My locker is 88", "note that down", "My locker is 88"),
+]
+
+
+def run_answers(v: Vision) -> None:
+    """接起来给它看的话（remember.linked）：他答了一处问他的，和要记的在上一轮的。指出来的，和问他的那几个字、上一轮的那几段对。"""
+    bare = lambda s: re.sub(r"[\W_]", "", s)                                          # noqa: E731
+    cases = [([(f"记一下：{x}" if lack != remember.WHICH else x, f"（助手问他：{remember.QUESTION[lack]}，他接着说）")], own, want, "接着答") for x, lack, own, want in ANSWERS]
+    cases += [([(x, "")], own, want, "在上一轮") for x, own, want in BEFORE]
+    n, right, times, bad = {}, {}, [], []
+    for before, own, want, name in cases:
+        talk = remember.linked(before, own)
+        ans, t = ask(v, remember.jot_prompt(talk, []), 2048, remember.jot_schema([]))
+        times.append(t)
+        found = remember.jots(ans, talk, [], NOW.date())[0]
+        if name == "接着答":                              # 只有问他的那几个字的，入口在他答应了的时候才记
+            got = [x.what for x in found if any(k >= talk.mine for k in x.want) or plain.agrees(own)]
+        else:
+            got = [remember.jot(talk, old).what for x in found if (old := [k for k in x.want if k < talk.mine])]
+            kinds = remember.check_said(ask(v, remember.said_prompt(got), 1024, remember.said_schema(len(got)))[0], len(got)) if got else []
+            got = [x for x, kind in zip(got, kinds) if kind == remember.TELLS]
+        same = [bare(x) for x in got] == ([bare(want)] if want else [])
+        n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + same
+        if not same:
+            bad.append(f"{before[0][0]} → {own}：该是 {want}，得到 {got}（模型给的：{ans['items']}）")
+    print("接起来看的：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + f"；用时 {ms(times)}")
     for b in bad:
         print("   ", b)
 
@@ -1112,7 +1184,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "记一下": run_jots, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

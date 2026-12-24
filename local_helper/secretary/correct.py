@@ -779,7 +779,7 @@ class Fix:
         why, lines = plain.his(why, self.text), "；".join(f"「{e['line']}」" for e in es)
         line = (f"- 他说记下的某一条不对、不要了，没说清是哪一条（像是{lines}），没动。请问他是哪一条、该怎么写。" if len(es) > 1 else
                 f"- 记着的{lines}没动：他说不对，改成什么没读准。请问他该怎么写。" if more else
-                f"- 记下的{lines}没动：不能确定他是不是要撤销（{why}）。请问他一句，不要说已经撤销了。")
+                f"- 记下的{lines}没动：不能确定他是不是要撤销（{why}）。请问他一句（要撤销，请他说「撤销那条」），不要说已经撤销了。")
         self.undone += [e["id"] for e in es]
         self.left.append({"ids": [e["id"] for e in es], "line": line, "more": more})
         rec["unclear"].append({**ch, "why": f"又说了「{why}」" if more else why, "left": self.left[-1]})

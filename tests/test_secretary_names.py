@@ -416,8 +416,8 @@ def test_names_he_told_are_private_without_asking_the_model(lh, env):
     lh.judge()
     assert words(lh).keep == ["Raycast"] and words(lh).pending == ["白鹭"]
     n = len(lh.local.asked(JUDGE))
-    tell(lh, c, "我下个月去 Raycast 上班，同事白鹭带我，我同学叫周航", [
-        fact("下个月去 Raycast 上班", "工作和学习", ("Raycast", "公司")), fact("同事叫白鹭", "工作和学习", ("白鹭", "人物")),
+    tell(lh, c, "我在 Raycast 上班，同事白鹭带我，我同学叫周航", [
+        fact("在 Raycast 上班", "工作和学习", ("Raycast", "公司")), fact("同事叫白鹭", "工作和学习", ("白鹭", "人物")),
         fact("同学叫周航", "家人和朋友", ("周航", "人物"))])
     seen(env, "周航", "周航说他晚点到", day=12)
     out = lh.judge()
@@ -426,7 +426,7 @@ def test_names_he_told_are_private_without_asking_the_model(lh, env):
     assert {(s, v[0]) for s, v in d.entries} == {("人物", "张三"), ("公司", "Raycast"), ("人物", "白鹭"), ("人物", "周航")}
     x = judged(env, "Raycast")[-1]
     assert (x["basis"], x["by"], x["memory_id"]) == ("about_me", "code", "f1")
-    assert x["why"] == "关于你记着的「下个月去 Raycast 上班」里有它；以前判成了公开，改过来了"
+    assert x["why"] == "关于你记着的「在 Raycast 上班」里有它；以前判成了公开，改过来了"
     assert out["private"] == 3
 
 

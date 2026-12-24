@@ -84,11 +84,19 @@ RUNS = ["一", "1", " ", "每", "3点，", "8点提醒我看牙，", "看牙改�
 
 def noting(text: str) -> None:
     """「记一下……」：切成几段、问、照编号拼，每一段都指上，都说已经有了。"""
-    some, done = plain.parts(text), [remember.Had("车停 B2"), remember.Had("看牙", ["明天下午3点"], "明天下午3点")]
-    assert plain.to_note(text) and remember.jot_prompt(text, some, done)
-    for kind in (remember.KEEP, remember.LATER):
-        for already in ([], [*range(1, len(some) + 1)]):
-            remember.jots({"items": [{"kind": kind, "parts": [*range(1, len(some) + 1)], "already": already}]}, text, some, done, NOW.date())
+    done = [remember.Had("车停 B2"), remember.Had("看牙", ["明天下午3点"], "明天下午3点")]
+    assert plain.to_note(text)
+    for talk in (remember.linked([], text), remember.linked([(text, "（助手问他：内容是什么，他接着说）")], text)):
+        assert remember.jot_prompt(talk, done)
+        for already in ([], [*range(1, len(talk.some) + 1)]):
+            found, _ = remember.jots({"items": [{"parts": [*range(1, len(talk.some) + 1)], "already": already}]}, talk, done, NOW.date())
+            remember.said_prompt([x.what for x in found])
+
+
+def answering(text: str) -> None:
+    """问了他，他答了这一句：是不是答应、是不是说不用、说的是不是他自己、光是一个号、是不是已经这样了，后面要不要写哪天说的。"""
+    plain.agrees(text), plain.declines(text), plain.myself(text), plain.bare_value(text), plain.settled(text, "车停在 C4", "车停在 B2")
+    plain.missed(text, plain.parts(text)), plain.undated(plain.dated(text, NOW.date())), plain.near(text, "看牙"), plain.near("看牙", text)
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -104,6 +112,7 @@ def test_a_long_run_of_the_same_is_answered_in_seconds(run):
         "记一下，一长串在前面": lambda: noting(f"{long}，记一下车停 B2"),
         "记一下，记的是一长串": lambda: noting(f"记一下{long}"),
         "记一下，后面还有一件": lambda: noting(f"记一下{long}车停 B2"),
+        "问了他，他答的": lambda: [answering(x) for x in (long, f"{long}对", f"对{long}", f"记一下{long}", f"{long}，记一下")],
         "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True, "after": "没有"}], long, NOW),
         **{do + name: lambda do=do, at=at, name=name: orders.change(do, name, text, at, what="洗牙" if do == "改内容" else None)
            for do, at, name in (("取消", None, "看牙"), ("改时间", "四点", "看牙"), ("改时间", "四点", "吃药"), ("改内容", None, "看牙"), ("撤销", None, "住在曼城"))}}

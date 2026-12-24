@@ -90,6 +90,7 @@ from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_FOLLOWUP,
                         MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO, memory)
 from .projections import name_scan, summary
 from .secretary import uploads
+from .secretary.plain import undated
 from .projections.screen import BUCKET, bucket_of
 from .projections.describe import ScreenDescriptionsProjector
 from .projections.screen import ScreenSegmentsProjector
@@ -486,13 +487,14 @@ def _touched(cur: Cursor, ids: set, lost: dict[str, set[str]] = {}) -> set[tuple
 
 
 def _noted(cur: Cursor, ids: set, lost: dict[str, set[str]]) -> set[tuple[str, int]]:
-    """本机备注里写着不再有的这几条记住的事（lost：编号）的那几轮：记下它的、又说了一遍的、换掉它的（摘要记住的事的留底里有编号）。
-    本来就要删的那几轮不算。"""
+    """本机备注里写着不再有的这几条记住的事（lost：编号）的那几轮：记下它的、又说了一遍的、换掉它的、引着它问他的（摘要记住的事的留底里有编号），
+    和记下它以前问他的那一轮（after：那一轮的备注里引着还没记的那一句）。本来就要删的那几轮不算。"""
     mids = [*lost]
     rows = cur.execute(
-        f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s"
-        " AND r.kind = %s AND (r.payload->'same' ?| %s OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.payload->'made') m"
-        " WHERE m->>'id' = ANY(%s) OR m->>'replaced' = ANY(%s)))", (CHAT_SOURCE, AUDIT_REMEMBER, mids, mids, mids)).fetchall()
+        f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, n FROM records r, unnest(ARRAY[{_TURN_NO}, (r.payload->>'after')::int]) n"
+        " WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s AND (r.payload->'same' ?| %s OR r.payload->'quoted' ?| %s"
+        " OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.payload->'made') m WHERE m->>'id' = ANY(%s) OR m->>'replaced' = ANY(%s)))",
+        (CHAT_SOURCE, AUDIT_REMEMBER, mids, mids, mids, mids)).fetchall()
     return {(r["c"], r["n"]) for r in rows if r["n"] is not None and (CHAT_SOURCE, AUDIT_REMEMBER, f"{r['c']}/{r['n']}") not in ids}
 
 
@@ -517,7 +519,7 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
     """改过、问过被删的提醒、记住的事的（_touched），备注里写着被删的记住的事的（_noted），带着它的，自己留着的那几轮：本机写进去的那几行
     擦掉，每条记录写一个擦掉以后的新版本，旧版本清空。返回 [(写它的设备, 新版本)]。
       · 秘书网关的那一轮，和同一个对话后面的几轮（发出去的历史里抄着它）：gateway.scrub；
-      · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；
+      · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；摘要记住的事的留底：问了他、等他答的那几个字（open）不留；
       · 这一轮发不发云端的那条决定：认出的是什么事不留。"""
     from . import sensitive
     from .gateway import scrub           # 秘书网关也用这个文件
@@ -550,6 +552,8 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
                         [CHAT_SOURCE, AUDIT_CORRECT, [f"{c}/{n}" for c, n in touched if c == conv]]):
             again(h, {**h["payload"], "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "local_note": None,
                       "erased": True})
+        for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)", [CHAT_SOURCE, AUDIT_REMEMBER, [f"{conv}/{n}" for n in ns]]):
+            again(h, {**h["payload"], "open": []} if h["payload"].get("open") else h["payload"])
         seen = {h["payload"]["turn"]: [sensitive.seen(p["sensitive"], h["payload"]["codes"]) for p in (h["payload"], q)]
                 for h, q in zip(turns, clean) if q.get("sensitive")}
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->>'point' = 'cloud' AND r.payload->>'conversation_id' = %s"
@@ -640,12 +644,13 @@ def _reworded(cur: Cursor, erased: set[int]) -> list[str]:
 
 
 def _forgotten(cur: Cursor, rows: list[dict]) -> dict[str, set[str]]:
-    """要清空的行（rows）里记住的事：{编号: 不再有的那几句}。别的版本里还有同样一句的不算（换掉它的那条删了，它回到以前的样子）。"""
+    """要清空的行（rows）里记住的事：{编号: 不再有的那几句}。别的版本里还有同样一句的不算（换掉它的那条删了，它回到以前的样子）。
+    后面写着是哪天说的，去掉那几个字的也算一句：问他的时候引的是没写日子的。"""
     seqs, out = [r["seq"] for r in rows if r["source_id"] == CHAT_SOURCE and r["kind"] in (FACT, HABIT)], {}
     for r in cur.execute("SELECT r.ext_id, r.payload->>'line' AS line FROM records r WHERE r.seq = ANY(%s) AND NOT EXISTS (SELECT 1 FROM records k"
                          " WHERE k.source_id = r.source_id AND k.kind = r.kind AND k.ext_id = r.ext_id AND k.erased_by IS NULL AND k.seq <> ALL(%s)"
                          " AND k.payload->>'line' = r.payload->>'line')", (seqs, seqs)).fetchall():
-        out.setdefault(r["ext_id"], set()).add(r["line"])
+        out.setdefault(r["ext_id"], set()).update((r["line"], undated(r["line"])))
     return out
 
 

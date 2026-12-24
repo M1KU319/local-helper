@@ -61,6 +61,11 @@ def added(new: str, said: str) -> bool:
     return bool(_bits(new) - _bits(said))
 
 
+def near(a: str, b: str) -> bool:
+    """两句沾不沾边：有一样的实词、一样的「B2」这样的号，或者就是一样的几个字。"""
+    return mentions(a, b) or mentions(b, a) or bool(codes(a) & codes(b)) or phrase.norm(a) == phrase.norm(b)
+
+
 def lent(new: str, said: str, other: str) -> bool:
     """本机模型写出来的一句（new）里，有没有他没说（said）、别的一条（other）里有的字：两个字连着一样、一个一样的英文词、一串一样的数。
     给它看着别的几条，它会把那里的字补进来（他说「那件事下周给信」，它写「青栎公司下周给信」）：有就也出自那一条（consent.py「出处」），宁可多算。"""
@@ -867,6 +872,8 @@ def disown(text: str, line: str, others: list[str], base: date, elsewhere: list[
         return re.sub(r"[\W_]+", "", y), bool(mine)
     for c in cs:
         x = _HM.sub("", c.text)
+        if not c.asks and _YES.fullmatch(x.strip(_MILDLY)):                          # 「是的，撤销那条」：答应的那一声，不是说对的是什么
+            continue
         if any(not _stands(x[:m.start()]) for m in re.finditer("错了", x)):          # 「车停错了」：那件事办错了，不是记错了
             return "ask", x
         tag = _TAG.search(x)[0]
@@ -983,7 +990,7 @@ def between(text: str, some: list[Part], want: list[int]) -> list[int]:
     for n, p in enumerate(some, 1):                             # near：第几句 → 里面要记的头一段、末一段
         if n in keep:
             near[s] = (near.get(s, (n,))[0], n)
-        s += _FULL.search(text, p.a, p.b) is not None
+        s += _FULL.search(text, p.a, some[n].a if n < len(some) else p.b) is not None
     return [n for x, y in near.values() for n in range(x, y + 1) if not some[n - 1].told]
 
 
@@ -1002,28 +1009,119 @@ def joined(text: str, some: list[Part], want: list[int]) -> str:
     return out.strip()
 
 
-_KEY = re.compile("(?:电话|手机|号码|邮箱|地址|密码|生日|微信|账号|网址|车牌|名字)$")
-
-
-def unsaid(line: str) -> bool:
-    """只说了要记哪一样，没说内容（「老徐的邮箱」）：停在「电话、邮箱、密码」这样的字上，整句没有数字、字母，也没有「是」「在」。"""
-    return _KEY.search(line) is not None and not re.search("[0-9０-９A-Za-z是]|(?<![现正])在", line)
-
-
 _IS_ASKED = re.compile("(?:[吗呢么]|(?<![没不])(?:(?:几[点号]|哪|谁|多少)[^都也]{0,20}|(?:什么|怎么)[^的都也]{0,20}))$")
-_FAVOUR = re.compile("能不能|可不可以|可以|能|can you|could you", re.I)
+_CALLED = re.compile("记(?:录?一下|录?下来|[个件]|一笔)|(?i:note|write|jot)")
+_TAKEN_BACK = re.compile("(?:那|还是|哦|哎)?(?:算[了啦]|(?:不用|不要|别|不必|不)(?:再?[帮给替]我)?记)|(?i:never ?mind)")
+_NOT_HIM = re.compile("^(?:我(?!的)|[你他她它谁咱让叫]|怎么|如果|要是)|(?:[别不没用得说我]|自己)[:：]?$")      # 「我得记一下」「先别记下来」「她说帮我记着」：不是叫助手记
+_STUCK = re.compile("[的了过得呢]|下来过")                                                   # 「小王帮我记的账」「我妈帮我记着呢」
 
 
-def wonders(text: str, some: list[Part], want: list[int]) -> bool:
-    """这几段全是问话（「明天几点开会」「车停哪了？」），不是要记的事。「能不能记一下我车停 B2？」「车停 B2 好吗？」问的是记不记，不算；「哪个都行」不是问。"""
-    favour = any(x.told and _FAVOUR.search(text, x.a, x.b) for x in some)
-    for n in want:
-        said = text[some[n - 1].a:some[n - 1].b].strip()
-        bare = said.rstrip("，。；！？,.;!? ")
-        line = _THANKS.sub("", bare)
-        if not (_IS_ASKED.search(line) or said.endswith(("?", "？")) and line == bare and not favour):
-            return False
-    return bool(want)
+def missed(text: str, some: list[Part]) -> bool:
+    """本机模型一件都没列，可他像是叫它记了：有「记一下」，前面、后面跟着别的话，或者只有这几个字。收回了的（「算了」）、问着说的（「帮我记东西要收费吗」）、
+    说别人记的不算；「记一下车停哪了」分不清，算。"""
+    def said(n: int) -> str:
+        return text[some[n].a:some[n].b].strip()
+    body = [n for n, p in enumerate(some) if not p.told and (core(said(n)) or re.search("[0-9]", said(n)))]
+    if any(_TAKEN_BACK.match(said(n)) for n, p in enumerate(some) if not p.told):
+        return False
+    for n, p in enumerate(some):
+        if not p.told or _KINDLY.fullmatch(said(n)) or re.match("要(?!记)|要.*吗", said(n)):
+            continue
+        if n and not some[n - 1].told and some[n - 1].b == p.a and not _ENDS.match(text, p.a - 1) and _NOT_HIM.search(said(n - 1)):
+            continue
+        after = next((k for k in range(n + 1, len(some)) if not (some[k].told and _KINDLY.fullmatch(said(k)))), None)
+        if after is not None and _STUCK.match(said(after)):
+            continue
+        called = _CALLED.search(said(n))
+        if not body and called or after in body and (called or not _IS_ASKED.search(said(after).rstrip("，。；！？,.;!? "))):
+            return True
+        if any(k < n for k in body) and (after is None or _ENDS.match(text, p.b - 1)):
+            return True
+    return False
+
+
+def bare_value(line: str) -> bool:
+    """光是一个号、一个地址、一个日子（「SF1234567」「5B」「三楼」「5 月 3 号」），没说是什么的。"""
+    return not re.search(r"[\u4e00-\u9fff]|[a-z]\s+[a-z]", re.sub("[零一二两三四五六七八九十百千万点年月日号楼层室栋幢单元路街镑块岁米]", "", line), re.I)
+
+
+_MILDLY = " \t\r\u3000~…、啊哦呀呗嘛呢哈啦"
+_YES = re.compile(r"(?:对|是|嗯|好|行)+(?:的|了|吧)?|(?:成|要|可以|没错|确定|当然|可|换)(?:的|了|吧)?|"
+                  r"(?:就)?(?:这么|这样|照这个|照着|照原样|按这个|照这样|原样)?(?:换|记)(?:掉|上|下来?|录)?(?:这个|这句|这条|那句|那条|它)?(?:吧|就行|就好|了)?|"
+                  r"就(?:是)?(?:这个|这样|这么着|这句|它)(?:吧|了)?|是这样(?:的)?|yes|yeah|yep|ok(?:ay)?|sure|right|correct|please", re.I)
+_NAY = re.compile(r"(?:不|不是|不对|没有?|还没有?|不用|不要|不必|不需要|算|别|不记|不换|别记|别换|不用记|不要记|不用换|没事|没什么|随便|取消)(?:了|的|吧){0,2}|"
+                  r"no|nope|not yet|never ?mind|no need|no,? thanks?", re.I)
+
+
+def _all(what: re.Pattern, text: str) -> bool:
+    """整句话一小句一小句都是 what 这样的，至少有一句；带着客气话、语气词的也算。"""
+    said = []
+    for c in re.split(r"[，。；！,;!\n]|\.(?=\s|$)", text):
+        x = c.strip(_MILDLY).lstrip(_MILDLY + "那")
+        x = x if what.fullmatch(x) else _THANKS.sub("", x).rstrip(_MILDLY)
+        if x and (what.fullmatch(x) or not _KINDLY.fullmatch(x)):
+            said.append(x)
+    return bool(said) and all(what.fullmatch(x) for x in said)
+
+
+def _asking(text: str) -> bool:
+    return re.search("[?？]|[吗么]$", text.strip()) is not None
+
+
+def myself(text: str) -> bool:
+    """问了他说的是谁，他答的是不是他自己：「我」「是我自己」「我，不是她」。"""
+    return re.match(r"(?:是|说的是|说|就是)?我(?:自己|本人)?(?:啊|呀|的|吧)?(?:[\s，。！,.!]|$)", text.strip()) is not None
+
+
+def agrees(text: str) -> bool:
+    """问了他，他整句只是答应（「对」「要」「帮我记一下吧」「就这么记」）。"""
+    return not _asking(text) and _all(_YES, "".join("记，" if p.told and not _KINDLY.fullmatch(text[p.a:p.b]) else text[p.a:p.b] for p in parts(text)))
+
+
+def declines(text: str) -> bool:
+    """问了他，他整句只是说不（「不用了」「算了」「还没」）。"""
+    return not _asking(text) and _all(_NAY, text)
+
+
+_REPEATED = re.compile(r"每[^，,。；;！!?？\n]{0,12}|(?i:\bevery\b[^,.;!?\n]{0,20})")
+_WEEK = "(?:周|星期|礼拜)"
+_THAT_DAY = re.compile(
+    "今[天早晚晨日年儿]|明[天早晚晨日年儿]|昨[天早晚日夜儿]|[前后][天年]|前晚|当[天晚]|去年|(?:上|下|这|本|前)(?:一|两|几)?个?(?:周|星期|礼拜|月(?!亮|饼)|季度|学期)|"
+    f"{_WEEK}[一二三四五六日天末1-6]|[月年][初中底末]|刚刚|刚才|方才|最近|近来|近期|目前|现在|眼下|待会|等会|一会儿?|[这前过]几[天年周]|这阵子|这段时间|"
+    "[0-9一二两三四五六七八九十几半]{1,6}个?(?:分钟|小时|钟头|天|日|周|星期|礼拜|月|年)(?:以|之)?[前后内]|"
+    "(?:^|[，,。；;！!:：]|到|在|从|等|于)(?:[12]?[0-9]|3[01])[号日](?![0-9楼院线桌车门房仓码机店厅座柜馆位台员球幢栋单，,。；;！!]|$)|"
+    r"(?i:\b(?:today|tomorrow|yesterday|tonight|recently|just now|right now|currently|(?:last|next|this) (?:night|week|weekend|month|year|(?:mon|tues|wednes|thurs|fri|satur|sun)day)|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|[0-9]{1,4} (?:minutes?|hours?|days?|weeks?|months?|years?) (?:ago|later)|in [0-9]{1,4} (?:minutes?|hours?|days?|weeks?|months?))\b)")
+_CLOCK = re.compile(
+    "(?:[0-9二两三四五六七八九十]|十一){1,3}点(?!赞|心|评|击|[，,。；;！!0-9]*的?(?:水|钱|米|盐|糖|油))|(?<=[午上晨])一点|一点(?=[钟半整多])|(?<![0-9:])[0-2]?[0-9]:[0-5][0-9](?![0-9:])")
+_ANY_DAY = re.compile("都|总是|一般|通常|平时|平常|以后|习惯|[开关]门|营业|打烊|[上下]班|[上下]课|放学|作息|门禁")       # 只有钟点、又这样说的，天天是这样（「银行九点开门」）
+
+
+def that_day(line: str) -> bool:
+    """这一句离了说它的那一天就说不通（「昨天换了机油」「下周三体检」「最近在学法语」「三点开会」）；「每周三有课」「银行九点开门」不算。多认了不要紧：只是后面多写一句哪天说的。"""
+    t = unicodedata.normalize("NFKC", line).lower()
+    return any(_THAT_DAY.search(y) or _CLOCK.search(y) and not _ANY_DAY.search(y) for x in (t, re.sub(r"\s+", "", t)) for y in [_REPEATED.sub("，", x)])
+
+
+_SAID_ON = re.compile(r"（[0-9]{4} 年 [0-9]{1,2} 月 [0-9]{1,2} 日说的）$")
+
+
+def dated(line: str, day: date) -> str:
+    """记下来的一句：离了说它的那天就说不通的，后面写上是哪天说的。"""
+    return f"{line}（{day.year} 年 {day.month} 月 {day.day} 日说的）" if that_day(line) else line
+
+
+def undated(line: str) -> str:
+    """去掉 dated 加的那一截。"""
+    return _SAID_ON.sub("", line)
+
+
+def is_reminder(part: str, line: str, times: list[str], base: date) -> bool:
+    """他的一段（part）说的就是这条提醒：去掉它的时间（times）、是什么事（line）的那几个字，剩下只有虚字，没有别的数、别的日子。"""
+    rest = said = phrase.norm(part)
+    for x in sorted({phrase.norm(x) for x in [line, *times]} - {""}, key=len, reverse=True):
+        rest = rest.replace(x, " ")
+    return rest != said and not core(rest) and not re.search("[0-9不没别]", rest) and not timed(rest, base)
 
 
 _FIGURE = re.compile(f"[0-9]+(?:\\.[0-9]+)?|[{phrase.CN}]+")
@@ -1095,3 +1193,10 @@ def happened(text: str, new: str, old: str) -> bool:
     t, now = phrase.norm(text), phrase.norm(new)
     more = {c for c in now if c.isalnum()} - set(phrase.norm(old))
     return not re.search(_MIGHT, t) and not any(m[0] not in now for c in re.split(r"[,.;!?\n]", t) if not more or more & set(c) for m in _NOT_YET.finditer(c))
+
+
+def settled(text: str, new: str, old: str) -> bool:
+    """问了他新的样子（new）是不是现在就这样了，他答的（text）是不是说已经这样了：「挪过去了」是，「还没，明天挪」不是；他说了新的地方的
+    （「没有，停 D1 了」），看说它的那一小句（happened）。"""
+    more = {c for c in phrase.norm(new) if c.isalnum()} - set(phrase.norm(old))
+    return happened(text, new, old) and (bool(more & set(phrase.norm(text))) or not _NOT_YET.search(phrase.norm(text)))

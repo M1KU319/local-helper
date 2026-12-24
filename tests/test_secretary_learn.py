@@ -196,8 +196,8 @@ def test_memory_undo_and_file_edits_become_corrections(lh, env):
 def test_dropping_on_the_page_and_in_the_file_is_the_same_change(lh, env):
     """App「记住的事」那一页的“不用了”和在文件里删一行是同一种改动：各一次就是第二次，问“以后都这样吗”；点了又撤回的不算。"""
     c = lh.client()
-    say(lh, c, "我对花生过敏，车位在 B2，最近在读《三体》",
-        [fact("对花生过敏", "健康"), fact("车位在 B2", "其他"), fact("最近在读《三体》", "其他")])
+    say(lh, c, "我对花生过敏，车位在 B2，在读《三体》",
+        [fact("对花生过敏", "健康"), fact("车位在 B2", "其他"), fact("在读《三体》", "其他")])
     day = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
     lh.local.answers[LEARN] = {"habit": "在读什么书不用记"}
     c.rewrite("f1", None)
@@ -206,12 +206,12 @@ def test_dropping_on_the_page_and_in_the_file_is_the_same_change(lh, env):
     lh.beat(day)
     assert lh.local.asked(LEARN) == [] and [(k["memory_id"], k["status"]) for k in corrs(env)] == [("f1", "undone"), ("f2", "done")]
     about = Path(lh.settings.about_me)
-    about.write_text(about.read_text().replace("- 最近在读《三体》 ^f3\n", ""))
+    about.write_text(about.read_text().replace("- 在读《三体》 ^f3\n", ""))
     lh.beat(day + timedelta(minutes=30))
     (p,) = lh.local.asked(LEARN)
     assert "他的改动：在文件里删掉了这一行\n" in p and "他的改动：在 App 里去掉了这一条\n" in p
     (m,) = proactive(env, "learn")
-    assert m["text"] == ("这是你 30 天里第二次去掉我记下的事，这次在文件里删掉了记下的“最近在读《三体》”。"
+    assert m["text"] == ("这是你 30 天里第二次去掉我记下的事，这次在文件里删掉了记下的“在读《三体》”。"
                          "以后都这样吗：在读什么书不用记")
 
 
