@@ -364,6 +364,19 @@ def turns(conn: Connection, conversation: str) -> list[dict]:
     return sorted((r["payload"] for r in rows), key=lambda p: p["turn"])
 
 
+def blank_turn(conversation: str, turn: int, question: str, asked_by: str, vision: Vision | None, cloud: Cloud | None) -> dict:
+    """留底的一轮刚开始时的样子。每一版都有这几项；没答完、入口重启后补写的中断（secretary/server.py）也从它写起。"""
+    return {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None, "question": question,
+            "asked_by": asked_by, "cloud_called": False, "codes": [],
+            "models": {"local": vision and vision.model, "cloud": cloud and cloud.model}, "usage": {}, "took_ms": {}}
+
+
+def resending(conn: Connection) -> list[dict]:
+    """发给云端重答、还没有结果的那几轮（resend 发之前写的那一版还是当前版本）。"""
+    return conn.execute(_turns_sql(True) + " AND r.payload->>'answered_by' = 'local' AND r.payload ? 'resent'"
+                        " AND NOT r.payload->'resent' ? 'error'", (SOURCE, TURN, DEVICE)).fetchall()
+
+
 def next_turn(conn: Connection, conversation: str) -> int:
     """这个对话的下一轮（本机接口、命令行自己问时用；App 的入口也拿它对一下），只数网关自己写的。
     彻底删掉的轮次也算：它们的 ext_id（对话/轮）在拒收名单里，编号不能再用。"""
@@ -1491,9 +1504,7 @@ class Gateway:
         with self.pool.connection() as conn:
             since = erase.ledger_top(conn)           # 这以后带 --turns 删掉了这一轮要用的资料：不写（_write）
         ext_id = f"{conversation}/{turn}"
-        rec: dict = {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None,
-                     "question": question, "asked_by": self.device_id, "cloud_called": False, "codes": [],
-                     "models": {"local": self.vision.model, "cloud": self.cloud and self.cloud.model}, "usage": {}, "took_ms": clock.took}
+        rec = {**blank_turn(conversation, turn, question, self.device_id, self.vision, self.cloud), "took_ms": clock.took}
         raw: list[str] = []            # 云端的原始回答，一块一块
         answer: list[str] = []         # 换回真名后的
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）
