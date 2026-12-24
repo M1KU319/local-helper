@@ -83,7 +83,7 @@ def check(ans: dict) -> list[dict]:
     items = check_asked(ans)
     kinds = [x.get("type") for x in ans["reminders"]]
     if any(k not in (1, 2) or isinstance(k, bool) for k in kinds):
-        raise BadAnswer(f"摘提醒的回答里 type 不对：{kinds}")
+        raise BadAnswer("摘提醒的回答里 type 不对", str(kinds))
     return [{**it, "type": k} for it, k in zip(items, kinds)]
 
 

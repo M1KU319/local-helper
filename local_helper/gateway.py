@@ -1092,7 +1092,7 @@ def plan_times(ans: dict, zone: tzinfo) -> tuple[datetime | None, datetime | Non
 def check_prepare(ans: dict, facts: set[str] | None = None) -> dict:
     """facts：给它看了的关于你的事的编号（没给是 None：回答里没有 facts）。挑出的只认这几个。"""
     if not ans["question"].strip():
-        raise BadAnswer(f"改写的问题是空的：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("改写的问题是空的", json.dumps(ans, ensure_ascii=False))
     return {"materials": [plain(x.strip()) for x in ans["materials"] if x.strip()], "question": ans["question"].strip(),
             "entities": [{"text": x["text"].strip(), "type": x["type"].strip()} for x in ans["entities"] if x["text"].strip()],
             "facts": [x for x in dict.fromkeys(ans["facts"]) if x in facts] if facts is not None else []}

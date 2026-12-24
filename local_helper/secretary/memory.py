@@ -811,7 +811,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
             types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK))
         if not isinstance(got := ans.get("lines"), list):
-            raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+            raise BadAnswer("填 values 的回答不对", json.dumps(ans, ensure_ascii=False))
     except BadAnswer as e:
         log.warning("填 values 没成：%s", where(e))
         got = []
