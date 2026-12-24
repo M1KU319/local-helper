@@ -1227,8 +1227,9 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
     assert (v["status"], v["error_code"], "answer" in v) == ("failed", "local_model", False)
     # 200 以后才报错的
     env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'data: {"error": {"message": "out of memory"}}\n\n')))
-    with pytest.raises(ModelUnavailable, match="out of memory"):
+    with pytest.raises(ModelUnavailable) as e:
         list(env.ctx.vision.stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
+    assert str(e.value) == "模型答到一半报错" and "out of memory" in e.value.answer       # 原文不进话里
 
 
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────
