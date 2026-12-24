@@ -226,7 +226,7 @@ VERB = {"cancel": "(?:取消|删|撤|去掉|关掉|停掉|跳过|(?:不用|不�
         "retime": "(?:改|[推挪移换延调][迟后]?|提前|提早|晚|早)", "reword": "(?:[改换加]|去掉)", "undo": "(?:撤|删|去掉|不是这个意思|记错)"}
 DOING = {"cancel": "取消", "retime": "改时间", "reword": "改内容", "undo": "撤销"}
 PART = re.compile("[，。；！？,;!?\n]")
-REST = re.compile("\\s*(?:别的|其他|其它|剩下|另外|以后|平时|后面)")          # 「明天的改到九点，别的不用改」：反着说的是别的几条
+REST = re.compile(r"(?<!\s)\s*+(?:别的|其他|其它|剩下|另外|以后|平时|后面)")          # 「明天的改到九点，别的不用改」：反着说的是别的几条
 
 
 def refused(text: str, p: dict, ch: dict, others: list[str]) -> str | None:
@@ -301,7 +301,9 @@ class Fix:
         self.lines: list[str] = []
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
-        self.kept_in: set[consent.Source] = set()    # 撤销的那几条记住的事出自哪里
+        self.undone: list[str] = []                  # 撤销的是哪几条记住的事
+        self.kept_in: set[consent.Source] = set()    # 那几条出自哪里
+        self.since = 0                               # 从哪一刻起读的总账（_run）
         self.because: str | None = None              # 为什么看：plan、words、mention
 
     def planned(self, plan: dict) -> None:
@@ -329,9 +331,10 @@ class Fix:
             return self.kept_in.union(*consent.reminded_in(conn, self.touched).values())
 
     def erased(self, conn) -> bool:
-        """这一轮改了的、问他的提醒里有没有这一会儿被彻底删了的：备注里有它的字，这一轮就不能再写。"""
-        return bool(conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) LIMIT 1",
-                                 (SOURCE, REMINDER, self.touched)).fetchone())
+        """这一轮改了的、问他的提醒，撤销的记住的事里有没有这一会儿被彻底删了的（记住的事也有只删几版的）：备注里有它的字，这一轮就不能再写。"""
+        return bool(conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) UNION ALL"
+                                 " SELECT 1 FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND erased_by > %s LIMIT 1",
+                                 (SOURCE, REMINDER, self.touched, SOURCE, list(memory.KINDS), self.undone, self.since)).fetchone())
 
     def changed(self) -> list[str]:
         """这一轮改了哪几处（“提醒「买鸡蛋」改成「买牛奶」”）：等改完再回。摘提醒（asked.Screen）用它，免得同一句话又建一条。"""
@@ -346,7 +349,7 @@ class Fix:
                 try:
                     return self._run()
                 except Stale:                        # 他要改的不能跟着别的东西丢了：重新读、重新认。已经改了几处的不会再改（_already）
-                    self.lines, self.made, self.touched, self.kept_in = [], [], [], set()
+                    self.lines, self.made, self.touched, self.undone, self.kept_in = [], [], [], [], set()
         except (Erased, Cancelled):                  # 对话（或这一句、他要改的那条）刚好被彻底删了、点了停止：不再写
             self.lines = self.made = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
@@ -363,7 +366,7 @@ class Fix:
             shown = {} if turns else targets(conn, self.conv, text, self.t_ms, ledger.late(self.t_ms, ledger.ms(self.got)))
             clocks = rules.clocks(memory.habits(conn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
-               "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
+               "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
                "error": None}
         failed = None
         if shown:
@@ -391,6 +394,7 @@ class Fix:
         if failed is not None:
             self.lines = [NOT_CHECKED]
         rec["took_ms"], rec["reminder_ids"] = round((time.monotonic() - t0) * 1000), list(dict.fromkeys(self.touched))
+        rec["memory_ids"] = list(dict.fromkeys(self.undone))
         rec["local_note"] = "\n".join(self.lines) or None
         self.abort.check()
         app.write([ledger.record(AUDIT_CORRECT, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,
@@ -407,6 +411,7 @@ class Fix:
             return [], []
         self.made = [corrections.said(p) for p in done]
         self.touched = [p["target"]["id"] for p in done if p["target"]["kind"] == REMINDER]
+        self.undone = [p["memory_id"] for p in done if p["memory_id"]]
         self.kept_in = set().union(*(consent.told_in(memory.head(conn, p["target"]["kind"], p["target"]["id"])) for p in done
                                      if p["target"]["kind"] in memory.KINDS))
         self.lines = [f"- 刚才已经改了：{x}。" for x in self.made]
@@ -499,6 +504,7 @@ class Fix:
             return
         line = corrections.said(c)
         rec["made"].append({"id": c["correction_id"], "line": line})
+        self.undone.append(e["id"])
         self.kept_in |= consent.told_in(e)
         self.lines.append(f"- 改了：{line}。")
 

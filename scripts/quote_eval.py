@@ -255,7 +255,7 @@ CASES = {
         what=c[0], every="每小时", now="12 月 9 日（星期三）16:00", last="12 月 9 日（星期三）15:00",
         materials="\n".join(f"- {m}" for m in c[1]), said="（没有）"), 1024, heartbeat.CHECK_SCHEMA, _check_list)),
     "摘要记的事": (REMEMBERS, lambda t: (remember.prompt(NOW, remember.own_words(t), []), 2048, remember.SCHEMA,
-                                    lambda a: remember.check(a, {}))),
+                                    lambda a: remember.check(a, {}, ""))),
     "填值": (FILLS, lambda x: _fill(x, memory.FILL, memory.FILL_SCHEMA, "f")),
     "习惯填值": (FILL_HABITS, lambda x: _fill(x, memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, "h")),
     "认改动": (CORRECTS, lambda t: (correct.prompt(NOW, t, SHOWN), 1024, correct.SCHEMA, correct.check)),

@@ -43,6 +43,14 @@ def did(p: dict) -> str:
     return {"勾上": f"勾上「{name(p)}」", "不勾": f"不勾「{name(p)}」"}.get(p["value"], f"「{name(p)}」填「{p['value']}」") + half
 
 
+def place(kind: str, p: dict) -> str:
+    """一条记录是这件事的哪一处，给人看的（不写填的是什么）。"""
+    if kind == STEP:
+        p = {"do": None, "on": None, "url": None, "value": None, **p}
+        return f"填「{name(p)}」" if p["do"] == "fill" else did(p)
+    return {SAID: "你说的话", PAGE: "存下的网页", NEEDS: "从你的话里拆出的要求", VERDICT: "办完了没有的判定", CONSULT: "问 Gemini 的难题"}.get(kind, kind)
+
+
 def basis(p: dict, offset_min: int) -> str:
     """这一格的值取自哪里，说的是别人的写上是谁，推的写上怎么推的，网页改过的写上填的是什么。offset_min：这条记录的 tz_offset_min，“几点”照它写。"""
     cut = f"；填的是「{p['typed']}」，网页改成了这样" if p.get("typed") else ""

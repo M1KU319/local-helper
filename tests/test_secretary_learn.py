@@ -1128,19 +1128,19 @@ def test_followup_time_from_the_habit():
     assert due("明天上午", evening, late) == "12-10 21:30"
     w = when.bucket("明天晚上", now, rules.followup([morning]))
     assert w.how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点；按你的习惯取不早于它的第一个 09:00",
-                     "bucket_due": "2026-12-10T20:00:00+00:00", "followup_habit": {"id": "h1", "line": "习惯h1"}}
+                     "bucket_due": "2026-12-10T20:00:00+00:00", "followup_habit": {"id": "h1"}}
     assert when.bucket("明天晚上", now, None).how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点"}
     p = {"reminder_id": "r1", "conversation_id": "c1", "turn": 1, "text": "面试怎么样了", "due_ms": ledger.ms(w.due),
          "tz": "Europe/London", "origin": "inferred", "when": "明天晚上", "how": w.how, "repeat": None, "model": "m",
          "prompt": "inferred-4", "created_ms": ledger.ms(now)}
-    _, t = decisions.of_reminder(p, message_id="m1", said_ms=ledger.ms(now), habit=morning)
+    _, t = decisions.of_reminder(p, message_id="m1", said_ms=ledger.ms(now), habit=morning, habits=[morning])
     t = t["payload"]
     assert (t["chose"], t["basis"]) == ("定在 12 月 11 日（星期五）09:00", "habit")
     assert t["why"] == "你没说什么时候问，我挑了“明天晚上”（12 月 10 日（星期四）20:00）；按你的习惯「习惯h1」定在 12 月 11 日（星期五）09:00"
     assert [r["id"] for r in t["refs"]][1:] == ["h1"]                    # 模型也说照它办的：不再指一遍
     w2 = when.bucket("明天上午", now, rules.followup([evening, late]))
     _, t2 = decisions.of_reminder({**p, "due_ms": ledger.ms(w2.due), "when": "明天上午", "how": w2.how},
-                                  message_id="m1", said_ms=ledger.ms(now))
+                                  message_id="m1", said_ms=ledger.ms(now), habits=[evening, late])
     assert t2["payload"]["why"].endswith("按你的习惯「习惯h1」定在 12 月 10 日（星期四）21:30（这个时段按你的习惯「习惯h2」是 21:30）")
     assert [r["id"] for r in t2["payload"]["refs"]][1:] == ["h1", "h2"]
     w3 = when.bucket("明天上午", now)

@@ -6,7 +6,7 @@
   · 说了几点的照说的。没说上午下午的 1 到 5 点当下午；话里或者要提醒的事里有「起床」「早班」「看球」这类的，当凌晨（phrase.DAWN）。
     两样都写进 how.rule，回答里把钟点说全（assumed）。6 到 11 点照说的算，没说哪天、又已经过了的，挪到晚上。
   · 只说了时段的取这个时段的常用钟点：早上 8 点、上午 9 点、中午 12 点、下午 15 点、晚上 20 点（phrase.PARTS）；只说了哪天的取上午 9 点。
-    有管着这几样的习惯（rules.py）：照习惯的钟点，how 里记下 habit。
+    有管着这几样的习惯（rules.py）：照习惯的钟点，how 里记下是哪一条（只记编号，不抄那一句：提醒不跟着习惯删）。
   · 一个日子带几个钟点、几个日子带一个钟点（「周一和周三上午9点」）：各是一个时刻。
   · 多久以后（「3小时20分钟后」「两天三小时后」）：一段一段加，天、周、月按日历，小时、分钟按实际过去的时间（夏令时那天也对）。
     约数（「三四天后」）取小的，写进 how.rule。
@@ -323,7 +323,7 @@ def put(t: datetime, now: datetime) -> datetime | None:
 
 def _habit(how: dict, habit: dict | None) -> None:
     if habit is not None:
-        how["habit"] = {"id": habit["id"], "line": habit["line"]}
+        how["habit"] = {"id": habit["id"]}
 
 
 def _clock(m: phrase.Moment, now: datetime, clocks: dict | None, dawn: bool, start: bool = False) -> tuple[phrase.At, str, dict | None]:
@@ -462,7 +462,7 @@ def _deadline(m: phrase.Moment, by: str, now: datetime, clocks: dict | None, daw
         left = end.timestamp() - now.timestamp()
         if lead and left > lead[0] * 3600:
             back, rule = lead[0] * 3600, f"说的是截止时间：按你的习惯提前 {span(lead[0])}"
-            how["lead_habit"] = {"id": lead[2]["id"], "line": lead[2]["line"]}
+            how["lead_habit"] = {"id": lead[2]["id"]}
         elif not lead and left >= 7199:
             back, rule = 3600, "说的是截止时间：提前 1 小时"
         else:
@@ -476,7 +476,7 @@ def _deadline(m: phrase.Moment, by: str, now: datetime, clocks: dict | None, daw
     how["rule"] = first + (f"说的是截止的那天：按你的习惯提前 {days} 天" if lead else "说的是截止的那天：定在前一天") + (
         "；只说了哪天：取上午 9 点" if habit is None else f"；只说了哪天：按你的习惯取 {h:02d}:{mi:02d}") + tail
     if lead:
-        how["lead_habit"] = {"id": lead[2]["id"], "line": lead[2]["line"]}
+        how["lead_habit"] = {"id": lead[2]["id"]}
     due = put(datetime.combine(day - timedelta(days=days), time(h, mi)), now)
     if due is None:
         raise Unclear("截止的前一天已经过了")
@@ -685,7 +685,7 @@ def _repeating(r: phrase.Repeat, dom: int | None, at_said: tuple | None, until: 
             start = datetime.combine(start.date(), (start - timedelta(hours=hours)).time())
             rule = f"{first}；{rule}"
             if lead:
-                how["lead_habit"] = {"id": lead[2]["id"], "line": lead[2]["line"]}
+                how["lead_habit"] = {"id": lead[2]["id"]}
     if r.until:
         day, at, window = r.until
         end = base + (datetime.combine(day, time()) - datetime.combine(base.date(), time())) if window else _end(day, at, now)
@@ -818,8 +818,7 @@ def bucket(name: str, now: datetime, ask: tuple[int, int, dict, dict | None] | N
         if at < due:
             at += timedelta(days=1)
         how.update(rule=f"{rule}；按你的习惯取不早于它的第一个 {h:02d}:{m:02d}", bucket_due=due.isoformat(),
-                   followup_habit={"id": habit["id"], "line": habit["line"]},
-                   **({"part_habit": {"id": part["id"], "line": part["line"]}} if part else {}))
+                   followup_habit={"id": habit["id"]}, **({"part_habit": {"id": part["id"]}} if part else {}))
         due = at
     return When(due, how)
 

@@ -1294,7 +1294,7 @@ def user_message(question: str, materials: list[str], note: str | None = None, f
 
 def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None) -> list[dict]:
     """彻底删除（erase.py）留下的几轮，把来自被删提醒、被删的记住的事的字擦掉。turns：一个对话里从改过、带过它们的第一轮起的每一轮，先后排好；
-    touched：在第几轮改过、问过那些提醒；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}。
+    touched：在第几轮改过、问过那些提醒，记下、换掉、撤销过那些记住的事；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}。
     返回每一轮擦掉以后的样子（没有要擦的原样）：
       · 那几轮的本机备注里写着它们的行去掉，发出去的全文（outgoing、held）里对应的行也去掉（换过代号，按第几行对）；
       · 后面几轮发出去的历史里抄着前几轮的备注：整段去掉，前几轮自己的记录里有；
@@ -1349,7 +1349,7 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
 
     for p in turns:
         q, rows = dict(p), (p.get("local_note") or "").split("\n")
-        drop = {i for i, x in enumerate(rows) if p["turn"] in touched and any(f"「{t}」" in x for t in texts)}
+        drop = {i for i, x in enumerate(rows) if p["turn"] in touched and (any(f"「{t}」" in x for t in texts) or any(t in x for t in said))}
         if drop:
             hidden += [rows[i] for i in drop]
             q["local_note"] = "\n".join(x for i, x in enumerate(rows) if i not in drop) or None
