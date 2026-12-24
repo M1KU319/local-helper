@@ -518,9 +518,12 @@ def candidates(conn: Connection, words: Dictionary, zone: str) -> list[dict]:
 ON_SCREEN = "屏幕上的字："
 
 
+_BREAK = r"\n\r\v\f\x1c-\x1e\x85\u2028\u2029"            # 换行
+
+
 def plain(text: str) -> str:
     """记录里的字放进提示词以前过一遍：一条只占一行，提示词自己用的记号（围资料的 <<<、>>>，「本机备注」）换个样。网页、别人发来的话里照着写，也造不出提示词的结构。"""
-    text = re.sub(r"\s*[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*", " ", text)
+    text = re.sub(rf"(?<!\s)[^\S{_BREAK}]*+[{_BREAK}]\s*+", " ", text)         # 一串空白只从头看一次：两万个空格也马上有回话
     return re.sub("[<＜]{3,}", lambda m: "‹" * len(m[0]), re.sub("[>＞]{3,}", lambda m: "›" * len(m[0]), text)).replace("本机备注", "本机的备注")
 
 
@@ -718,7 +721,7 @@ def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) ->
 
 def _lacking(conn: Connection, f: datetime | None, t: datetime | None, now: datetime, by_meaning: bool, stale: timedelta) -> list[str]:
     """问的那段时间（f、t，None 是不限）的记录里，这会儿查不到的有哪些、为什么，一条一句：收到了还没整理进检索的（投影器卡住了、正在从头重算）、
-    整理的时候出错跳过了的；屏幕记录一条都没有的、断了 stale 以上的。只看屏幕记录：别的来源（邮件、手机）没有新的不等于断了。什么都不缺就是空的。"""
+    整理的时候出错跳过了的；录音还没有文字的；屏幕记录一条都没有的、断了 stale 以上的。断没断只看屏幕记录：别的来源（邮件、手机）没有新的不等于断了。什么都不缺就是空的。"""
     out, late = [], {}
     readers = ["search", "screen_segments", "events_calendar", *(["vectors"] if by_meaning else [])]
     for name in readers:
@@ -742,6 +745,17 @@ def _lacking(conn: Connection, f: datetime | None, t: datetime | None, now: date
         out.append(f"有 {failed['lost']} 条记录没能整理进检索，可能查不到")
     if failed["words_only"]:
         out.append(f"有 {failed['words_only']} 条记录不能按意思搜，只按关键词查了")
+    mute = conn.execute(                        # 录音只有转出来的文字查得到。带录音、投影器还没走到的也算在等
+        "SELECT count(*) AS n, count(v.error) AS bad FROM records r LEFT JOIN voice_transcripts v ON v.record_seq = r.seq"
+        " WHERE r.kind = %s AND r.erased_by IS NULL AND NOT r.gone AND v.text IS NULL AND (v.record_seq IS NOT NULL"
+        "  OR r.seq > COALESCE((SELECT cursor_seq FROM projections WHERE name = 'voice_transcripts'), 0)"
+        "   AND EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq = r.seq AND b.role = 'original'))"
+        " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
+        "  AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
+        " AND r.t_event >= COALESCE(%s, '-infinity'::timestamptz) AND r.t_event < COALESCE(%s, 'infinity'::timestamptz)", (MEMO, f, t)).fetchone()
+    if mute["n"]:
+        said = [f"{n} 条录音{what}" for n, what in ((mute["n"] - mute["bad"], "还没转成文字"), (mute["bad"], "没能转成文字")) if n]
+        out.append(f"有 {'、'.join(said)}，里面说的可能查不到")
     if f and f >= now:
         return out
 
@@ -1435,9 +1449,9 @@ _CHAT = re.compile(rf"^\[\d+\] {_DAY}(\d\d:\d\d) 消息｜[^｜]*｜([^：]*)：
 _PIECE = re.compile(rf"(?:(?:{_DAY})?(\d\d:\d\d) )?" r"(?:([^：/「」\s]{1,20})：)?(.*)")
 _NEXT = re.compile(rf" / (?=(?:{_DAY})?\d\d:\d\d |[^：/「」\s]{{1,20}}：)")          # 一句话里自己写着的，看着像另一句开头
 _QUOTED = re.compile(r"「([^「」]{4,})」(?:([（(](?:[\d\s月日号周星期一二三四五六天，,-]*[\s日号，,一二三四五六天])?)((?<![\d:])\d{1,2}:\d\d)(?=\s*[）)，,说发]))?")
-_DENIED = re.compile(r"\s*[，,：:]?\s*(?:[?？]|吗|不是|没)")       # 引的话后面跟着这些：在问，或者说不是
+_DENIED = re.compile(r"(?:[，,：:]\s*)?(?:[?？]|吗|不是|没)")       # 引的话后面跟着这些（空白先去掉）：在问，或者说不是
 _SAYS = r"(?:说|问|回|答|发|讲|写|提)"
-_TALKER = re.compile(rf"\s*(?:\d|[：:（(在跟对给和向告当后又也就先还刚都才再]|{_SAYS}|[上下]午|[早晚]上)")      # 说话的人后面跟着的；「你妈说」「在 Claude 里说」不是
+_TALKER = re.compile(rf"(?:\d|[：:（(在跟对给和向告当后又也就先还刚都才再]|{_SAYS}|[上下]午|[早晚]上)")      # 说话的人后面跟着的（空白先去掉）；「你妈说」「在 Claude 里说」不是
 _SAID_AT = re.compile(rf"(?<![\d:])(\d{{1,2}}:\d\d)(?![\d:])((?:(?!\d{{1,2}}:\d\d|那[^条句次段])[^，。；;、\n「」—–]){{0,24}}{_SAYS}[^，。；;\n「」\d]{{0,8}}[，：:,]?\s*)$")
 
 
@@ -1476,7 +1490,7 @@ def fix_said(text: str, source: str) -> str:
         named = list(names.finditer(half))
         to = [x for x in named if half[:x.start()].rstrip().endswith(("跟", "对", "给", "和", "向", "问", "回", "告诉"))]        # 说给谁听的
         by = [x for x in named if x not in to]
-        if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or not _TALKER.match(half, by[0].end()):
+        if len(by) != 1 or len(to) > 1 or by[0][0] == who or (by[0][0] == "你" and not known) or not _TALKER.match(half[by[0].end():].lstrip()):
             return before
         new = {by[0].start(): who} | ({to[0].start(): by[0][0]} if to and to[0][0] == who else {})                       # 说反了的，两个人对调
         return before[:at] + names.sub(lambda x: new.get(x.start(), x[0]), half)
@@ -1487,7 +1501,7 @@ def fix_said(text: str, source: str) -> str:
         words, sentence = when.flat(m[1]).strip("。，！？…,.!?"), re.split(r"[。！!？?；;\n]", re.sub("「[^「」]*」", "", text[:m.start()]))[-1]
         said = [x for x in lines if words in when.flat(x[2])]
         clocks, whose, known = {x[0] for x in said}, {x[1] for x in said}, any(x[3] for x in said)
-        if len(whose) != 1 or words in elsewhere or re.search("[不没]|并非|从未", sentence) or _DENIED.match(text, end):
+        if len(whose) != 1 or words in elsewhere or re.search("[不没]|并非|从未", sentence) or _DENIED.match(text[end:].lstrip()):
             out += before + quote
             continue
         if len(clocks) == 1:

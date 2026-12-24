@@ -203,7 +203,7 @@ def test_switching_model_rebuilds_the_vector_store(env):
     assert env.scalar("SELECT string_agg(DISTINCT space, ',') FROM chunks") == "fake-small@64"
     r = env.r.get("/v1/search", q=text, mode="vector")
     assert r["results"][0]["ext_id"] == "n1"
-    assert r["vector"] == {"status": "ok", "space": "fake-small@64", "behind": 0}
+    assert r["vector"] == {"status": "ok", "space": "fake-small@64", "behind": 0, "failed": 0}
 
     # 换成一个 3000 维的模型又没设维度：向量库原样不动，卡住的原因在状态里写清楚
     env.ctx.embedder = FakeEmbedder("fake-big", native_dim=3000)

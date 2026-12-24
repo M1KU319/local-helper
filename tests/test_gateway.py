@@ -622,6 +622,20 @@ def test_only_the_time_it_was_said_and_the_one_who_said_it_change(answer, source
     assert gateway.fix_said(answer, source) == right
 
 
+def test_a_long_run_of_blanks_is_read_once():
+    """网页、屏幕上的字里常有一长串空格。同一串从每一格重新看一遍，两万个就要好几秒，这期间整个服务都不回话。认得的一样：空白再多，也只当隔开。"""
+    blanks, clean = " " * 20000, "\u3000" * 20000
+    t0 = time.monotonic()
+    assert gateway.plain(f"甲{blanks}乙{clean}丙{blanks}\n{clean}丁\r\n \u2028 戊\x1f己") == f"甲{blanks}乙{clean}丙 丁 戊\x1f己"
+    assert gateway.plain("\n" * 20000 + "甲" + " \n" * 10000) == " 甲 "
+    for gap in ("", " ", blanks):
+        assert gateway.fix_said(f"momo{gap}说「改到周日下午三点」", _GROUP) == f"Sarah{gap}说「改到周日下午三点」"
+        for after in (f"{gap}，{gap}不是", f"{gap}吗", f"，{gap}没有吧", f"{gap}？"):                 # 在问、说不是：不改
+            assert gateway.fix_said(f"momo 说「改到周日下午三点」{after}", _GROUP) == f"momo 说「改到周日下午三点」{after}"
+        assert gateway.fix_said(f"momo 说「改到周日下午三点」{gap}，{gap}行", _GROUP) == f"Sarah 说「改到周日下午三点」{gap}，{gap}行"
+    assert time.monotonic() - t0 < 2
+
+
 def test_the_days_ahead_are_found_where_they_were_talked_about(env, tmp_path):
     """问以后哪天有什么事：那几天的记录还是空的。查日历，和以前的记录里说到那一天的（「14 号」「Monday 14th」「下周一」），别的日子的、门牌号不要。"""
     env.w.upload([said("2026-12-05T18:12:00", "老宋", "那个旧沙发我要了，14 号傍晚六点过来搬", "老宋"), said("2026-12-08T15:02:00", "Hannah", "Kestrel demo is moving to Monday 14th, 10:30", "#proj", "Slack"),
