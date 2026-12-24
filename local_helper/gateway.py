@@ -1384,9 +1384,11 @@ class Gateway:
 
     def open(self, question: str, t_event: datetime, rec: dict, numbers: list[int], conversation: str) -> str:
         """资料里 numbers 这几条的全文，编号接着往下排，每条最多 OPEN_CHARS 字：消息是整条带前后几条，屏幕片段是那一段屏幕上全部的字，
-        一小时、一天的总结是那段时间里和问题最对得上的那些。用到的记录记进 rec["found"]，编号记进 rec["opened"]。"""
-        plan, lines, new, had, n = rec["plan"], [], [], {(x["kind"], x["seq"], x["t"]) for x in rec["found"]}, max(x["n"] for x in rec["found"])
-        with self.pool.connection() as conn:
+        一小时、一天的总结是那段时间里和问题最对得上的那些。没有字的（没写标题的日程、刚删掉的）打不开，跳过；一条都打不开，写一句没有别的字了。
+        用到的记录记进 rec["found"]，打开了的编号记进 rec["opened"]。"""
+        plan, lines, new, opened, had, n = rec["plan"], [], [], [], {(x["kind"], x["seq"], x["t"]) for x in rec["found"]}, max(x["n"] for x in rec["found"])
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")         # 投影器同时在重写这几条时，前后几次读到的也是一样的
             known = known_as(plan["keywords"], Dictionary.load(self.dictionary).entries, memory.active(conn, (memory.FACT,)))
             plan = {**plan, "keywords": plan["keywords"] + known}
             weights = query.rarity(conn, word_weights(question, plan))
@@ -1397,17 +1399,23 @@ class Gateway:
                     left: list[str] = []
                     text, used, *_ = gather(conn, self.ctx.embedder, question, {**plan, "from": at, "to": self._end(kind, at), "gap": None},
                                             t_event, conversation, after=n, missing=left)
+                    if not used:
+                        continue
+                    opened.append(i)
                     lines += [text, *(f"（{x}）" for x in left if x not in rec["missing"])]
                     n, new = max((x["n"] for x in used), default=n), new + used
                     continue
-                n += 1
-                docs = conn.execute(
-                    "SELECT source_id, ext_id, record_seq AS seq, t_event, title, string_agg(body, '' ORDER BY seg) AS body FROM search_docs"
-                    " WHERE kind = %s AND record_seq = ANY(%s) GROUP BY 1, 2, 3, 4, 5 ORDER BY t_event",
-                    (SEGMENT if kind == DESCRIPTION else kind, [x["seq"] for x in refs])).fetchall()
+                docs = conn.execute(                    # 长的分几截存着，后一截的开头和前一截的末尾是同样的字：只接没有的
+                    "SELECT source_id, ext_id, record_seq AS seq, t_event, title, string_agg(CASE WHEN seg = 0 THEN body ELSE substr(body, %s) END, '' ORDER BY seg) AS body"
+                    " FROM search_docs WHERE kind = %s AND record_seq = ANY(%s) GROUP BY 1, 2, 3, 4, 5 ORDER BY t_event",
+                    (cjk.SEGMENT_OVERLAP + 1, SEGMENT if kind == DESCRIPTION else kind, [x["seq"] for x in refs])).fetchall()
+                if not docs:
+                    continue
                 fits = [query.best_part(_said(x)[1], weights, OPEN_CHARS) for x in docs]
                 k = max(range(len(docs)), key=lambda k: fits[k][0])            # 一行里有几条的，打开最对得上的那条
                 x, body = docs[k], fits[k][1]
+                n += 1
+                opened.append(i)
                 if kind == MESSAGE:
                     near, room, shown = _near(conn, x["source_id"], x["ext_id"], x["t_event"]), OPEN_CHARS - len(body), {y["seq"] for y in refs}
                     here = next(j for j, y in enumerate(near) if y["ext_id"] == x["ext_id"])
@@ -1424,8 +1432,10 @@ class Gateway:
                     head = "屏幕" if kind in (SEGMENT, DESCRIPTION) else LABELS.get(kind, kind)
                     lines.append(f"[{n}] {_hm(x['t_event'], t_event)} {head}｜{x['title'] or ''}：{body}")
         new = [x for x in new if (x["kind"], x["seq"], x["t"]) not in had]
-        rec.update(opened=numbers, found=rec["found"] + new, found_total=rec["found_total"] + len(new))
-        return "\n".join(lines)
+        rec.update(found=rec["found"] + new, found_total=rec["found_total"] + len(new))
+        if opened:
+            rec["opened"] = opened
+        return "\n".join(lines) or "（那几条没有别的字了，就是上面写的那些）"
 
     @staticmethod
     def _end(kind: str, at: datetime) -> datetime:

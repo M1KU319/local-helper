@@ -184,6 +184,48 @@ def test_an_odd_clock_in_a_summary_is_only_words(env, tmp_path, start, end, tz):
     assert ("；时间块：改预算；22:30–22:55 回邮件" if tz else f"；时间块：{start}–{end} 改预算；14:30–14:55 回邮件") in prompt
 
 
+# ───────────── 打开看全文 ─────────────
+
+def opening(local, *marks: str) -> list[str]:
+    """本机答：头一次要打开看带着 marks 这些字的几条，第二次照答。返回每次给它的全文。"""
+    asked = []
+
+    def answer(text: str) -> dict:
+        asked.append(text)
+        lines = re.findall(r"^\[(\d+)\] (.*)$", text, re.M)
+        return {"answer": "看完了"} if gateway.OPENED in text else {"open": [int(n) for n, x in lines if any(m in x for m in marks)], "answer": ""}
+    local.local = answer
+    return asked
+
+
+def test_a_record_without_text_cannot_be_opened(env, tmp_path):
+    """要打开看的那条没有字（没写标题的日程）：跳过它，别的照样打开；一条都打不开的，照原来的资料答，不报错。"""
+    env.w.upload([event("e1", "2026-12-15T09:00:00", "2026-12-15T09:30:00", ""), event("e2", "2026-12-15T11:00:00", "2026-12-15T11:30:00", "补牙", note="带上预约单")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    day = {"from": "2026-12-15T00:00", "to": "2026-12-16T00:00"}
+    texts = opening(local, "日历｜")
+    _, v = asked(env, local, "2026-12-09T14:20:00", "15 号有什么安排", day)
+    assert (v["status"], v["answer"], v["opened"], len(texts)) == ("done", "看完了", [2], 2)
+    assert re.findall(r"^\[(\d+)\]", texts[1].split(gateway.OPENED)[1], re.M) == ["3"] and "带上预约单" in texts[1].split(gateway.OPENED)[1]
+    texts = opening(local, "09:00–09:30 日历｜")
+    _, v = asked(env, local, "2026-12-09T14:20:00", "15 号有什么安排", day, turn=2)
+    assert (v["status"], v["answer"], len(texts)) == ("done", "看完了", 2) and "opened" not in v
+    assert texts[1].split(gateway.OPENED)[1].startswith("\n（那几条没有别的字了，就是上面写的那些）\n")
+
+
+def test_a_long_record_is_opened_without_repeats(env, tmp_path):
+    """长的分几截存，前后两截重着 200 字：打开看的时候接成原来的样子，一个字不重。"""
+    env.w.upload([said("2026-12-01T10:01:00", "Claude", "".join(f"第{i:04}条记着批次。" for i in range(900)), "etl", "Claude")])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM search_docs WHERE kind = 'screen.message'") > 1
+    local, _ = fakes(env, tmp_path)
+    texts = opening(local, "｜etl：")
+    asked(env, local, "2026-12-09T14:00:00", "第0380条 第0390条 写的什么", {"keywords": ["0380", "0390"]})
+    got = [int(x) for x in re.findall(r"第(\d{4})条", texts[1].split(gateway.OPENED)[1])]
+    assert len(got) > 300 and got == list(range(got[0], got[-1] + 1)) and 380 in got and 390 in got
+
+
 # ───────────── 引的话是谁说的 ─────────────
 
 _TALK = "[1] 12-05 周六 18:12 消息｜WeChat｜项目群：李雷：旧表先留十四天再删 / 18:30 王芳：好，就这么办"
