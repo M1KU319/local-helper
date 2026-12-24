@@ -863,7 +863,7 @@ class Screen:
         given, version = memory.offered(mh), "+".join(
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([FIXED_VERSION] if fixed else [])])
         rec = {"conversation": self.conv, "turn": self.turn, "again": turns if old else [], "pending_in": self.pending, "found": None,
-               "made": [], "unclear": [], "pending_out": [], "local_note": None, "model": vision.model, "prompt": version,
+               "made": [], "same": [], "unclear": [], "pending_out": [], "local_note": None, "model": vision.model, "prompt": version,
                "usage": None, "took_ms": None, "error": None}
         failed = None
         if not old:
@@ -924,6 +924,7 @@ class Screen:
                     if p := again.same_reminder(conn, it["what"], due, w.repeat):
                         self.past |= consent.reminded_in(conn, [p["reminder_id"]])[p["reminder_id"]]
                 if p:
+                    rec["same"].append(p["reminder_id"])
                     self.lines.append(f"- 已经有了，没再建：{again.line(p, now)}。")
                     continue
                 rid, t = str(uuid.uuid4()), ledger.now_ms()

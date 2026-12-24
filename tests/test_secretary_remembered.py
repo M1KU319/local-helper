@@ -11,7 +11,7 @@ import httpx
 import pytest
 from test_secretary import ASKED, CORRECT, FILL, JOTS, REMEMBER, uid
 from test_secretary_again import cloud_down  # noqa: F401
-from test_secretary_learn import cloud_user, corrs, heads, talk
+from test_secretary_learn import cloud_user, corrs, heads, remind, talk
 from test_secretary_memory import ask, explain, fact, fill_from, habit, lh, picks_all_facts, say  # noqa: F401
 
 from local_helper import erase
@@ -40,13 +40,14 @@ def item(line: str, old: str, **kw) -> dict:
     return {**habit(line), **kw} if old in HABITS else {**fact(line, "其他", *((p, "人物") for p in PEOPLE if p in line)), **kw}
 
 
-def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: list[dict] = (), heard: list[dict] = (), remind: list[dict] = (),
+def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: list[dict] = (), heard: list[dict] = (), remind: list[dict] | None = (),
          jots=(), abort: Abort | None = None) -> str:
     """一轮里认改动、筛提醒、记他说的话的三步，照入口的次序（server.work）走一遍，不问云端。remember：定查什么判断有要记的；points：认改动的模型给什么；
     remind：筛提醒的给什么；heard：摘的那一步给什么；jots：问他叫没叫记什么的给什么，（哪一种，抄的字）几件，或者一个函数。返回本机备注。"""
     lh.local.answers[CORRECT] = {"changes": [{"what": None, "when": None, "once": False, "reason": None, **x} for x in points]}
     lh.local.answers[REMEMBER] = {"items": list(heard)}
-    lh.local.answers[ASKED] = {"reminders": list(remind)}
+    if remind is not None:                               # None：上一次给的还在（出错的回答）
+        lh.local.answers[ASKED] = {"reminders": list(remind)}
     lh.local.answers[JOTS] = jots if callable(jots) else {"items": [{"kind": k, "what": w} for k, w in jots]}
     at = (lh.app, conv, n, text, "Europe/London", int(time.time() * 1000), None, abort or Abort())
     fix = correct.Fix(*at)
@@ -498,3 +499,59 @@ def test_noting_something_while_dropping_another(lh, env, text, jots, points, li
     """一句话里说记着的一条不对、不要了，又让记一下别的，摘的那一步漏了：撤干净了的照记；没撤的、只剩几个字母数字的问他，不会没有声音。"""
     _, h, note = follows(lh, "佟芷兮对花生过敏", text, points, [], jots=jots)
     assert active(h) == lines and said in note and "记一下「那条" not in note and "记一下「过敏那条" not in note, note
+
+
+# ───────────── 说着提醒的话，不另记成习惯 ─────────────
+
+def reminder(col: str) -> list[dict]:
+    """表里的「什么事@什么时候@怎么重复」→ 筛提醒的给的。"""
+    if not col:
+        return []
+    what, when, repeat = (x.strip() or None for x in col.split("@"))
+    return [{"what": what, "when": when, "repeat": repeat}]
+
+
+def test_a_reminder_is_not_also_a_habit(lh, env):  # noqa: F811
+    """「每天晚上十点提醒我吃降压药」：建了提醒，不另记一条习惯。筛提醒的漏了：习惯也不记，请云端问他。同一句里说的别的规矩照记。"""
+    wrong = []
+    for text, col, line, *told in rows("说着提醒：不另"):
+        lines, note = remember_note(lh, text, [habit(line)], remember=True, remind=reminder(col))
+        if lines or "记下了" in note or col.split("@")[0] not in note or (f"「{line}」当成是说那条提醒的，没另记成习惯" in note) != bool(told):
+            wrong.append((text, line, lines, note))
+    for text, line in rows("说着提醒，模型漏了"):
+        lines, note = remember_note(lh, text, [habit(line)], remember=True)
+        if lines or f"- 他说的「{line}」像是要到点提醒他，没建成提醒，也没记成习惯。请问他。" not in note:
+            wrong.append((text, line, lines, note))
+    for text, col, line in rows("说着提醒，又说了"):
+        lines, note = remember_note(lh, text, [habit(line)], remember=True, remind=reminder(col))
+        if lines != [line] or f"记下了（你的习惯）：{line}" not in note:
+            wrong.append((text, line, lines, note))
+    assert not wrong, "\n".join(map(str, wrong))
+
+
+def test_a_reminder_set_changed_and_cancelled_leaves_no_habit(lh, env):  # noqa: F811
+    """提醒 → 改 → 没说清 → 取消，每一轮模型都另摘了一条习惯：习惯文件里什么都不剩。取消的时候又说了别的规矩：那一条记。"""
+    c, conv = lh.client(), uid()
+
+    def heard(*lines: str) -> None:
+        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [habit(x) for x in lines]}
+    heard("每天晚上十点提醒吃降压药")
+    remind(lh, c, conv, "每天晚上十点提醒我吃降压药", "吃降压药", "晚上十点", repeat="每天")
+    heard("提醒都定在九点半")
+    talk(lh, c, conv, "以后都九点半吧", [{"target": "r1", "action": "retime", "when": "晚上九点半"}])
+    heard("周末改成十一点")
+    talk(lh, c, conv, "周末改成十一点", [{"target": None, "action": "retime", "when": "十一点", "which": "周末"}])
+    assert heads(env) == {} and "记下了" not in noted(env, conv)
+    heard("周末别排事")
+    talk(lh, c, conv, "吃药那条取消吧，以后周末都别给我排事", [{"target": "r1", "action": "cancel"}])
+    assert active(heads(env)) == ["周末别排事"]
+    c.memory()
+    assert [x for x in Path(lh.settings.habits).read_text().splitlines() if x.startswith("- ")] == ["- 周末别排事 ^h1"]
+    assert explain(c, conv, 1)["记住"][:2] == ["看了有没有要记住的事：本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）", "有一条说的是这一轮的提醒，没另记成习惯"]
+
+
+def test_a_reminder_that_could_not_be_read_is_not_kept_as_a_habit(lh, env):  # noqa: F811
+    """筛提醒的那一步出错了：不知道建没建，「每天晚上十点提醒吃降压药」也不记成习惯，说一声；和提醒不相干的照记。"""
+    lh.local.answers[ASKED] = httpx.Response(500, text="broken")
+    note = turn(lh, uid(), 1, "每天晚上十点提醒我吃降压药，以后邮件都用英文回", remember=True, heard=[habit("每天晚上十点提醒吃降压药"), habit("邮件都用英文回")], remind=None)
+    assert active(heads(env)) == ["邮件都用英文回"] and "没建成提醒，也没记成习惯" in note
