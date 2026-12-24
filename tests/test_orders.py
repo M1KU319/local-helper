@@ -46,7 +46,8 @@ def shown(only: str | None = None, more: list[dict] = ()) -> dict[str, dict]:
             **{f"f{i}": {"kind": "chat.fact", "e": {"line": x}} for i, x in enumerate(MEMS, 1) if only is None}}
 
 
-def change(do: str, name: str, text: str, when_: str | None = None, sees: dict | None = None, also: list[tuple] = (), just: list[str] | None = None, **ch) -> str:
+def change(do: str, name: str, text: str, when_: str | None = None, sees: dict | None = None, also: list[tuple] = (), just: list[str] | None = None, listed: list[str] | None = None,
+           **ch) -> str:
     """模型说他要改 name 这一条：入口会怎么做。also：这一轮别的几处改动（动作，哪一条，改到什么时候）。just：刚说到的是哪几条（correct.near），
     没给的就是模型指的这几条。"""
     sees = sees or shown()
@@ -57,6 +58,10 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
     ps = [x["p"] for x in sees.values() if x["kind"] == REMINDER]
     just = [n for a, n, _ in [(do, name, None), *also] if a == do] if just is None else just
     by = correct.Near([p for p in ps if p["text"] in just], False, ps)
+    if correct.plain.LEFT.search(text):                       # 列过：上面列出来的几条里还没动的（correct.left_over）
+        by = correct.Near([p for p in ps if p["text"] in (listed or [])], False, [])
+    text, found, _ = correct.beside_day(text, found, sees, NOW)
+    ch = found[0]
     if t["kind"] == REMINDER and (like := correct.pointed(text, ch, sees, found, by, NOW)) is not None:
         return "问：没说是哪一条，只能是 " + "、".join(p["text"] for p in like)
     if t["kind"] == REMINDER and (like := correct.rivals(text, ch, sees, found, NOW)):
@@ -92,7 +97,7 @@ def build(name: str, text: str, items: list[dict]) -> str:
 def run(left: str) -> str:
     head, *rest = left.split("；")
     do, name = head.split(" ", 1)
-    text, bare, ch, also, items, more, only, just = "", None, {}, [], [], [], None, None
+    text, bare, ch, also, items, more, only, just, listed = "", None, {}, [], [], [], None, None, None
     it = {"what": name, "when": None, "repeat": None, "until": None, "deadline": False, "after": "没有"}
     for x in rest:
         k, _, v = x.partition("：")
@@ -106,6 +111,8 @@ def run(left: str) -> str:
             only = name
         elif k == "刚说":
             just = [n for n in v.split("、") if n]
+        elif k == "列过":
+            listed = v.split("、")
         elif k == "同名":
             more.append(once(name, v))
         elif k in ("重复", "到"):
@@ -124,7 +131,7 @@ def run(left: str) -> str:
             bare = x
     if do == "建":
         return build(name, text, [{**it, "when": bare}, *items])
-    return change(do, name, text, bare, shown(only, more), also, just, **ch)
+    return change(do, name, text, bare, shown(only, more), also, just, listed, **ch)
 
 
 def rows() -> list[tuple[str, str, str]]:

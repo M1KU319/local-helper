@@ -275,6 +275,9 @@ class Lh:
     def stop(self):
         self.server.should_exit = True
         self.thread.join(10)
+        for t in threading.enumerate():                 # 答完以后还有几步要写（server.after）：写完了，下一项测试才能清空这个库
+            if t.name.startswith(("turn ", "resend ")):
+                t.join(5)
         shutil.rmtree(self.short, ignore_errors=True)
 
     def scalar(self, sql: str, *args):

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -529,13 +530,16 @@ def old(env, tmp_path, ledger):
 
 
 def test_what_the_old_version_wrote_is_still_read(old):
-    """升级以前办的事：检索、决定、明细、单条记录都读得出，少的那几样不替它编；后台不当成没处理的，记过的不再记一遍；还删得掉。"""
+    """升级以前办的事：检索、决定、明细、单条记录都读得出，少的那几样不替它编；后台不当成没处理的，记过的不再记一遍，
+    只给他说的每一句补认一次说没说别往外说；还删得掉。"""
     steps = [r["payload"] for r in OLD["records"] if r["kind"] == "errand.step"]
     assert {p["state"] for p in steps} >= {"doing", "done", "asking", "denied", "failed"} and not any({"typed", "form", "late", "left", "whose"} & set(p) for p in steps)
-    now = lambda: sorted((r["kind"], r["ext_id"]) for r in everything(old, "source_id = 'secretary' AND payload->'cause'->>'by' IS DISTINCT FROM 'fill'"))      # noqa: E731  fill：记着的一行补看一遍发不发云端（memory.py）
+    now = lambda: Counter((r["kind"], r["ext_id"]) for r in everything(old, "source_id = 'secretary' AND payload->'cause'->>'by' IS DISTINCT FROM 'fill'"))      # noqa: E731  fill：记着的一行补看一遍发不发云端（memory.py）
     before, app = now(), old.client()
     old.app.read_errands()
-    assert errands.next_waiting(old.app) is None and now() == before and not old.local.asked(REMEMBER)
+    assert errands.next_waiting(old.app) is None and not old.local.asked(REMEMBER)
+    assert now() - before == Counter(("audit.remember", r["ext_id"]) for r in OLD["records"] if r["kind"] == "errand.said")
+    assert [r["payload"]["stay"] for r in everything(old, "kind = 'audit.remember' AND payload ? 'stay'")] == [False] * 5
     old.env.project()
     assert old.scalar("SELECT count(*) FROM projection_errors") == 0
     docs = {r["ext_id"]: r["body"].split("\n") for r in everything(old, "kind = 'errand.doc'", "search_docs")}

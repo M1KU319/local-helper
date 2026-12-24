@@ -13,7 +13,7 @@ from test_secretary import ASKED, CORRECT, Lh, uid
 from test_secretary_learn import head
 from test_secretary_proactive import outgoing_user as sent, proactive, reminders
 
-from local_helper.secretary import REMINDER, SERVER, ledger, when
+from local_helper.secretary import REMINDER, SERVER, consent, ledger, when
 from local_helper.secretary.client import follow
 
 RENT = "明天上午九点提醒我交房租"
@@ -52,7 +52,7 @@ def put(lh, env, text: str = "吃药", hours: int = 3, repeat: str | None = "每
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
             "reminder_id": rid, "conversation_id": conv or uid(), "text": text, "due_ms": ledger.ms(w.due), "tz": "Europe/London", "status": "active",
             "fired_ms": None, "turn": 1 if conv else None, "created_ms": t, "origin": "asked", "when": "x", "how": w.how, "repeat": w.repeat, "model": "m",
-            "prompt": "p"}, t)], 1 << 20)
+            "prompt": "p", "seen": consent.pack(set())}, t)], 1 << 20)
     lh.app.catch_up()
     return rid, w.due
 

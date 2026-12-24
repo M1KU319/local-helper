@@ -342,9 +342,10 @@ def unfilled(lh, monkeypatch):
 
 
 def test_what_was_not_filled_yet_stays_off_the_cloud(lh, env, unfilled):
-    """还没填好就被换掉的一条：不知道里面哪些是名字，备注里引着它的那一整句换掉；以后补上了，按里面的名字换。"""
+    """看过没有别往外说的意思、名字还没填好就被换掉的一条：不知道里面哪些是名字，备注里引着它的那一整句换掉；以后补上了，按里面的名字换。"""
     c = lh.client()
     c.remember("fact", "住在晨曦花园")
+    memory.heed(lh.app.memory_files(), lh.app.ctx.vision)
     lh.local.prepare = {"materials": [], "question": "我搬家了", "entities": [], "facts": []}
     say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
     assert found(sent(lh), "换掉了以前记的「", r"<其他\d+>」") and "晨曦" not in sent(lh)

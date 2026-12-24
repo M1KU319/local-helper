@@ -14,10 +14,14 @@
 每一版的 by 记着是谁改的（card、app、cli、line、talk、memo、errand）、指到哪儿；不抄他的原话：那一句彻底删了，这里不留。
 读现在的值按 seq 取最后一版；最后一版被删了也不看以前的，当没定过。
 
-出处：可能要发出去的每一样东西，都说得出自己出自哪里（Source）：对话的一轮、办的一件事、一条口述备忘、用过的资料。出处里有一处这会儿
+出处：可能要发出去的每一样东西，都说得出自己出自哪里（Source）：对话的一轮、办的一件事、一条口述备忘、清单上的一行、用过的资料。出处里有一处这会儿
 不能发（他说过别往外发、彻底删了），它就不能发；说不清的、没认过的，不能发。
-  told_in()、reminded_in()、found_in()、origin()  记住的一条、提醒、查到的资料、一轮要发的那一份，各出自哪里
-  carried() 几样东西照出处各带着哪几类私事，不能发的是 None；shut() 照这一刻的授权能不能照常发
+  told_in()、reminded_in()、found_in()、corrected()、origin()  记住的一条、提醒、查到的资料、一处更正、一轮要发的那一份，各出自哪里
+  drawn()、recalled()、given()  给模型看过的几样资料、几条记住的事：它写出来的东西就出自它们，和它们自己的出处。字里引着的一条也一样
+  carried() 几样东西照出处各带着哪几类私事，不能发的是 None；shut() 照这一刻的授权能不能照常发；held() 哪几样此刻不能
+  offer()   后台几步（筛提醒、找跟进、到点问、看清单、备忘、记住）给模型看哪几条：此刻不能发的，他的话里提到了才给。不相干的也给，写出来的就都
+            跟着它不能发了
+  banner()  推送的横幅上写哪一句：出自他说过别往外说的，不写内容
   pack()    出处写进记录里的样子
 网关认出一轮要发的有他的私事，照授权办；有没定过的类，这一轮先只在本机答。答完（入口 work 的收尾）：
   after()   写一条决定记录（point cloud：认出了哪几类、照哪条授权）；有要问的类，在这个对话里发一张卡片（chat.proactive，
@@ -37,12 +41,14 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Iterator
+from typing import Callable, Iterator
+from urllib.parse import unquote_plus, urlsplit
 
 from psycopg import Connection
 
@@ -54,8 +60,9 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..sensitive import TOPICS
 from ..vision import BadAnswer
-from . import (AUDIT_ASKED, AUDIT_MEMO, AUDIT_REMEMBER, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER,
-               SERVER, SOURCE, VOICE_MEMO, corrections, decisions, ledger, own_window)
+from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, CONSENT, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
+               decisions, ledger, own_window, phrase)
+from .plain import mentions
 from .rules import ONLY_CLICKS
 
 log = logging.getLogger("local_helper.secretary")
@@ -150,24 +157,29 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, topics: list[str],
     return stopped
 
 
-def heard(app, said: list[tuple[str, int]], by: dict) -> Iterator[list[str]]:
-    """备忘里、办事时他随口说的几段（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，那几类停下来（pause）。停一次给一次停了哪几类。
+def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None]) -> bool:
+    """备忘里、办事时他随口说的几段（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，那几类停下来（pause），停一次叫一次 paused（停了哪几类）。
+    返回他有没有说别往外说：由调用方记进那条备忘、那一句的留底（stay），出自它们的东西发不发照它算（_quiet）。
     词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush），它认出来的再停一次。回答不成样子、只有问它才出错的（Entrance.asking）：当他说了。
     连不上：抛 ModelUnavailable，过会儿整个再来一遍，已经停了的不变。"""
     def stop(told: list[tuple[list[str], int]]) -> list[str]:
         with app.pool.connection() as conn, conn.transaction():
             got = {k for topics, t in told for k in pause(conn, app.ctx.blobs, app.s.max_batch_bytes, topics, by, t)}
         return [k for k in TOPICS if k in got]
+    stay = any(sensitive.forbids(text) for text, _ in said)
     if stopped := stop([(sensitive.speaks(text), t) for text, t in said]):
-        yield stopped
+        paused(stopped)
     for text, t in said:
         try:
             says = app.asking(lambda: sensitive.hush(app.ctx.vision, text), TRIES)
         except BadAnswer as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
             says = True
-        if says and (stopped := stop([(sensitive.topics_said(text), t)])):
-            yield stopped
+        if says:
+            stay = True
+            if stopped := stop([(sensitive.topics_said(text), t)]):
+                paused(stopped)
+    return stay
 
 
 def told(stopped: list[str]) -> str:
@@ -222,8 +234,15 @@ class Memo:
 
 
 @dataclass(frozen=True)
+class Check:
+    """检查清单上的一行（heartbeat.Item 的编号，照那几个字算的）。改了字的是新的一行，留底的 was 里写着它以前的编号（heartbeat.line_ids）。"""
+    id: str
+
+
+@dataclass(frozen=True)
 class Used:
-    """用过的一样资料：网关 found 里的一项，用它的时候总账写到哪一行（since）。那以后它彻底删了，出自它的就不能再发。"""
+    """用过的一样资料：网关 found 里的一项，用它的时候总账写到哪一行（since）。那以后它彻底删了，出自它的就不能再发。记住的一条（chat.fact、
+    chat.habit），seq 是用的那一版：他在里面自己写着别往外说的，也不能（written）。"""
     kind: str
     seq: int | None
     t: str
@@ -236,24 +255,28 @@ class Mark(Enum):
 
 
 UNCLEAR, LOST = Mark
-Source = Round | Errand | Memo | Used | Mark
+Told = Errand | Memo | Check          # 对话以外他说的话：说没说别往外发，后台认完记在留底里（_judged）
+Source = Round | Told | Used | Mark
 
 
 def pack(sources: set[Source]) -> dict | None:
-    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息的 seen）：四种各一串。说不清的是 null。"""
+    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：五种各一串。说不清的是 null。
+    同一样资料用过几次的，只写最早的一次：那以后删了的都算。
+    两个 PATCH 接口带的 seen（answer、memory.edit：他在屏幕上看到的那一句）是另一样东西。"""
     if sources & {UNCLEAR, LOST}:
         return None
 
     def of(kind: type) -> list:
         return sorted((x for x in sources if isinstance(x, kind)), key=repr)
+    first = {(x.kind, x.seq, x.t): x for x in sorted(of(Used), key=lambda x: -x.since)}
     return {"turns": [list(x) for x in of(tuple)], "errands": [x.id for x in of(Errand)], "memos": [[x.source, x.ext_id] for x in of(Memo)],
-            "used": [asdict(x) for x in of(Used)]}
+            "checks": [x.id for x in of(Check)], "used": [asdict(x) for x in sorted(first.values(), key=repr)]}
 
 
 def unpack(seen: dict | None) -> set[Source]:
     if seen is None:
         return {UNCLEAR}
-    return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]), *(Used(**x) for x in seen["used"])}
+    return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]), *map(Check, seen["checks"]), *(Used(**x) for x in seen["used"])}
 
 
 def born(origin: dict) -> set[Source]:
@@ -269,31 +292,29 @@ def told_in(e: dict) -> set[Source]:
 
 
 def reminded_in(conn: Connection, ids: list[str]) -> dict[str, set[Source]]:
-    """几条提醒的内容各出自哪里：写着 seen 的照它。没写的：在对话里说的是那一轮，接着上一轮没说清的把上一轮也算上（asked.py 的 pending_in）；
-    命令行建的没有；模型从备忘、对话里找出来的说不清。在对话里改过它内容的那几轮都加上。"""
+    """几条提醒现在的样子各出自哪里：建的时候写的 seen，在对话里改过它的每一轮都加在里面（correct.py）。没写的、彻底删了的，说不清。"""
     out: dict[str, set[Source]] = {i: {UNCLEAR} for i in ids}
-    for r in conn.execute("SELECT DISTINCT ON (ext_id) ext_id, payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s)"
+    for r in conn.execute("SELECT DISTINCT ON (ext_id) ext_id, payload->'seen' AS seen FROM records WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s)"
                           " AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC", (SOURCE, REMINDER, ids)).fetchall():
-        p = r["payload"]
-        if "seen" in p:
-            out[r["ext_id"]] = unpack(p["seen"])
-        elif p["origin"] == "asked" and not p.get("memo"):
-            out[r["ext_id"]] = set() if p["turn"] is None else _asked(conn, p["conversation_id"], p["turn"])
-    for r in conn.execute("SELECT payload->>'reminder_id' AS id, payload->'where' AS at FROM records WHERE source_id = %s AND kind = %s"
-                          " AND payload->>'reminder_id' = ANY(%s) AND payload->>'action' = %s AND payload->'where'->>'by' = 'chat' AND erased_by IS NULL",
-                          (SOURCE, CORRECTION, ids, corrections.REWORD)):
-        out[r["id"]].add((r["at"]["conversation_id"], r["at"]["turn"]))
+        out[r["ext_id"]] = unpack(r["seen"])
     return out
 
 
-def _asked(conn: Connection, conversation: str, turn: int) -> set[Round]:
-    """一轮里说的一条提醒出自哪几轮：这一轮；它接着上一轮没说清的，上一轮也算，一直往前。"""
-    out = {(conversation, turn)}
-    while conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND ext_id = %s AND erased_by IS NULL"
-                       " AND payload->'pending_in' <> '[]' LIMIT 1", (SOURCE, AUDIT_ASKED, SERVER, f"{conversation}/{turn}")).fetchone():
-        turn -= 1
-        out.add((conversation, turn))
-    return out
+def corrected(conn: Connection, c: dict, since: int) -> set[Source]:
+    """一处更正（corrections.py）里的话出自哪里：改的那条提醒的出处；改的那一条记住的事，它自己（写着更正里引的那一句的最后一版）和它的出处；
+    在对话里改的，加上那一轮。改的那一条彻底删了的，说不清。since 同 drawn。"""
+    target, w = c["target"], c["where"]
+    said = {(w["conversation_id"], w["turn"])} if w["by"] == "chat" else set()
+    if target["kind"] == REMINDER:
+        return said | reminded_in(conn, [target["id"]])[target["id"]]
+    r = conn.execute("SELECT seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s"
+                     " AND erased_by IS NULL AND payload->>'line' = %s ORDER BY seq DESC LIMIT 1", (SOURCE, target["kind"], target["id"], SERVER, target["line"])).fetchone()
+    return said | (recalled([ledger.memory_entry(r)], since) if r else {UNCLEAR})
+
+
+def ref(r: dict) -> dict:
+    """总账里的一行是哪一样东西，写成网关 found 里的样子。"""
+    return {"kind": r["kind"], "seq": r["seq"], "t": r["t_event"].isoformat()}
 
 
 def at(x: dict) -> tuple[str, int | None, str]:
@@ -303,16 +324,13 @@ def at(x: dict) -> tuple[str, int | None, str]:
 
 def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
     """查到的资料（网关的 found）各出自哪里：
-      · 他对秘书说的话：那一轮。提醒、到点说的那句：那条提醒（reminded_in）。秘书说的别的话：它的 seen；没写的说不清
-      · 办的事那一篇：那件事。备忘和它的转写：那条备忘
+      · 他对秘书说的话：那一轮。提醒、秘书说的话：它的 seen；没写的说不清
+      · 办的事那一篇：那件事，和里面引着的记住的事（_quoted）。备忘和它的转写：那条备忘
       · 每小时、每天的总结：那一段时间里录的备忘。那一段里录到了秘书自己的窗口的，说不清
       · 秘书自己的窗口（own_window）：说不清，上面有他说过的话，认不出是哪一句
       · 别的（邮件、网页、日历、别的 App）没有出处：里面有没有他的私事，发以前照样认"""
     rows = {r["seq"]: r for r in conn.execute("SELECT seq, source_id, kind, ext_id, payload FROM records WHERE seq = ANY(%s) AND erased_by IS NULL",
                                               ([x["seq"] for x in found if x["seq"] is not None],))}
-    said = {r["seq"]: r["ext_id"] if r["kind"] == REMINDER else r["payload"]["reminder_id"] for r in rows.values() if r["source_id"] == SOURCE and (
-        r["kind"] == REMINDER or r["kind"] == PROACTIVE and r["payload"].get("reason") == "reminder")}
-    reminded = reminded_in(conn, list(said.values()))
 
     def one(x: dict) -> set[Source]:
         if x["kind"] in erase.SUMMARY_SPAN:
@@ -321,16 +339,66 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
         if r is None:
             return {LOST}
         p = r["payload"]
-        if r["seq"] in said:
-            return reminded[said[r["seq"]]]
         if r["source_id"] in (SOURCE, GW_SOURCE):
-            return ({(p["conversation_id"], p["turn"])} if r["kind"] == MESSAGE else unpack(p.get("seen")) if r["kind"] == PROACTIVE else {UNCLEAR})
+            return ({(p["conversation_id"], p["turn"])} if r["kind"] == MESSAGE else unpack(p.get("seen")) if r["kind"] in (PROACTIVE, REMINDER) else {UNCLEAR})
         if r["source_id"] == errand.SOURCE:
-            return {Errand(errand.id_of(r["ext_id"]))}
+            return {Errand(errand.id_of(r["ext_id"])), *_quoted(conn, errand.id_of(r["ext_id"]))}
         if r["kind"] == VOICE_MEMO:
             return {Memo(r["source_id"], r["ext_id"])}
         return {UNCLEAR} if own_window(p.get("app"), p.get("window")) else set()
     return {at(x): one(x) for x in found}
+
+
+def _quoted(conn: Connection, id: str) -> set[Source]:
+    """办的一件事（id）那一篇里引着的记住的事，它们自己和各自的出处。每一格的依据写着编号和那一句：那一句找不到了，是彻底删了（LOST）。
+    执行模型、判办完没有的模型自己写的字（_wrote）里没写引着哪一条：这件事开头到那时候记着过的，照字认（mentioned）：它读的时候还没改、还没去掉。"""
+    kinds = [errand.SAID, errand.STEP, errand.CONSULT, errand.VERDICT]
+    rows = conn.execute("SELECT seq, kind, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = %s AND erased_by IS NULL",
+                        (errand.SOURCE, kinds, id)).fetchall()
+    lines = [ledger.memory_entry(r) for r in conn.execute(
+        "SELECT seq, kind, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL ORDER BY seq",
+        (SOURCE, [FACT, HABIT], SERVER))]
+    out, start = set(), min((r["seq"] for r in rows), default=0)
+    first = {e["id"]: e["seq"] for e in lines if e["seq"] < start}              # 每一条在开头是哪一版：再早的它没读过
+    for r in rows:
+        before = [e for e in lines if e["seq"] < r["seq"]]
+        cited = {(e["id"], e["line"]): e for e in before}
+        cites, wrote = {(c["id"], c["line"]) for c in r["payload"].get("cites") or [] if "id" in c}, _wrote(r["kind"], r["payload"])
+        used = [cited[k] for k in cites & cited.keys()] + [e for e in before if e["seq"] >= first.get(e["id"], 0) and e["status"] == "active" and mentioned(wrote, e["line"])]
+        out |= recalled(used, r["seq"]) | ({LOST} if cites - cited.keys() else set())
+    return out
+
+
+def _wrote(kind: str, p: dict) -> str:
+    """办的事的一条记录里，模型自己写的、会写进那一篇的字（projections/errand.py）：停下来问他的话；填的是什么、怎么推的、猜的理由和说是网页上的那一句；
+    要打开的网址里带着的字（搜的是什么）；问 Gemini 的话；判办完没有的理由。它读过关于他的事。他自己说的、网页的标题、点过的网址不在里面。"""
+    if kind == errand.VERDICT:
+        return "\n".join(x["reason"] or "" for x in p["requirements"])
+    keys = {errand.SAID: ("asked",), errand.CONSULT: ("question",), errand.STEP: ("value", "typed", "how", *(() if p.get("basis") == "said" else ("source",)))}[kind]
+    to = urlsplit(p["url"]) if p.get("do") == "open" else None
+    return "\n".join([*(p[k] for k in keys if p.get(k)), *([unquote_plus(f"{to.path} {to.query} {to.fragment}")] if to else [])])
+
+
+def drawn(conn: Connection, items: list[dict], since: int) -> set[Source]:
+    """给模型看过的几样资料（found 的样子）：它们自己，和它们各自的出处。since：读它们以前总账写到哪一行。
+    它们的出处（seen）在写下的时候已经并齐了，不用再往上找。"""
+    return {*(Used(*at(x), since) for x in items), *(s for x in found_in(conn, items).values() for s in x)}
+
+
+def recalled(entries: list[dict], since: int) -> set[Source]:
+    """给模型看过的、字里引着的几条记住的事：它们自己，和它们各自的出处。since 同上。"""
+    return {*(Used(e["kind"], e["seq"], str(e["changed_ms"]), since) for e in entries), *(s for e in entries for s in told_in(e))}
+
+
+def _ways(conn: Connection, things: list[dict], since: int) -> list[set[Source]]:
+    """几样东西各自的 drawn、recalled。things：记住的事（memory 的 entry，有 line），或者总账里的行（提醒、秘书说过的话，字在 text）。"""
+    of = found_in(conn, [ref(x) for x in things if "line" not in x])
+    return [recalled([x], since) if "line" in x else {Used(*at(ref(x)), since)} | of[at(ref(x))] for x in things]
+
+
+def given(conn: Connection, things: list[dict], since: int) -> set[Source]:
+    """给模型看过的几样东西（things 同上）：写出来的就出自它们，和它们各自的出处。"""
+    return set().union(*_ways(conn, things, since))
 
 
 def span(conn: Connection, x: dict) -> tuple[datetime, datetime]:
@@ -380,27 +448,32 @@ def origin(conn: Connection, rows: list[dict], p: dict, since: int | None = None
 
 
 def answered(conn: Connection, rows: list[dict], p: dict) -> set[Source]:
-    """本机答的一轮（p）的回答出自哪里。本机答的时候什么都看得到，所以全算：它和给它看过的前几轮（behind）说的话；本机答过的那几轮查到的资料、
-    在用的记住的事，它们各自记着的出处（from，本机备注的在里面）。有备注、没记着出处的，没写看过哪几轮的（history），说不清；
-    看过的有一轮彻底删了：LOST。rows：这个对话的每一轮。"""
-    from . import memory
+    """本机答的一轮（p）的回答出自哪里。本机答的时候什么都看得到：它和给它看过的前几轮（behind）说的话；本机答过的那几轮查到的资料
+    （提醒清单在里面）、本机备注，全算。在用的记住的事每一轮都全给，所以照字判：他问的、答的里提到了哪一条（mentioned），才算出自它，不然他写着
+    一句「健康的事别发云端」，每一轮的横幅都写不出内容了。没写备注的出处（note_from）、看过哪几轮（history）的，说不清；
+    看过的有一轮、有一条彻底删了：LOST。rows：这个对话的每一轮。"""
     chain = [*behind(rows, p), p]
     here = [q for q in chain if q.get("answered_by") == "local" or "local_answer" in q]          # 云端答的，后面只给看他问的
-    known, ids = {e["id"]: e for e in memory.heads(conn)}, {i for q in here for k in ("facts", "habits", "here") for i in (q.get("memory") or {}).get(k, [])}
+    read = {i: list((q.get("memory") or {}).get("read", {}).values()) for i, q in enumerate(here)}
+    lines = {r["seq"]: ledger.memory_entry(r) for r in conn.execute("SELECT seq, kind, ext_id, t_event, payload FROM records WHERE seq = ANY(%s) AND erased_by IS NULL",
+                                                                    ([n for ns in read.values() for n in ns],))}
     out: set[Source] = {(q["conversation"], q["turn"]) for q in chain}
-    if any("history" not in q or "from" not in q and q.get("local_note") for q in here):
+    if any("history" not in q for q in here):
         out.add(UNCLEAR)
     if {n for q in here for k in ("shown", "history") for n in q.get(k) or []} - {q["turn"] for q in chain}:
         out.add(LOST)
-    return out.union(*found_in(conn, [x for q in here for x in q.get("found") or []]).values(), *(told_in(known[i]) if i in known else {LOST} for i in ids),
-                     *(unpack(q["from"]) for q in here if "from" in q))
+    for i, q in enumerate(here):
+        text = "\n".join(q.get(k) or "" for k in ("question", "answer", "local_answer"))
+        out |= {s for n in read[i] for s in ({LOST} if n not in lines else recalled([lines[n]], n) if mentioned(text, lines[n]["line"]) else ())}
+    return out.union(*found_in(conn, [x for q in here for x in q.get("found") or []]).values(), *(unpack(q.get("note_from")) for q in here))
 
 
-def rounds(conn: Connection, which: set[Round], here: Round | None = None, clicked: tuple[str, int] | None = None) -> dict[Round, list[str] | None]:
+def rounds(conn: Connection, which: set[Round], here: Round | None = None, clicked: tuple[str, int] | None = None, sure: bool = False) -> dict[Round, list[str] | None]:
     """以前的几轮里他说的话，各带着哪几类私事：那一轮认出的；没配云端的时候说的没有认，是空的，发以前照样认。不能发的是 None：
       · 他在那一轮里说了别往外发的（stay），没认过他说没说的（heeded：出错了、按了停），没走到认私事那一步的，彻底删了的
       · 后来有一轮说了别往外发，它是那一轮的本机模型看得到的（HISTORY）：他指的是前面哪一轮不去猜。后来的一轮还没认过说没说的，当他说了
-    here：正在办的那一轮，不算后来的。clicked：他在哪个对话里点了“这次发”、那一下在总账里的编号：那以前后来的几轮说的，这个对话里不再算（点的在后）。"""
+    here：正在办的那一轮，不算后来的。clicked：他在哪个对话里点了“这次发”、那一下在总账里的编号：那以前后来的几轮说的，这个对话里不再算（点的在后）。
+    sure：不问能不能发，只问他真说了没有（withheld）：没认过的、删了的不当他说了。"""
     from ..gateway import HISTORY
     turns: dict[str, dict[int, dict]] = {c: {} for c, _ in which}
     for r in conn.execute(
@@ -418,36 +491,78 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
     def covers(c: str, m: int, n: int) -> bool:
         """第 m 轮说了（或者没认过说没说）别往外发，第 n 轮算不算在里面。"""
         x = turns[c][m]
-        if m <= n or (c, m) == here or x["heeded"] and x["stay"] != "now" or clicked and c == clicked[0] and x["seq"] < clicked[1]:
+        if m <= n or (c, m) == here or (sure or x["heeded"]) and x["stay"] != "now" or clicked and c == clicked[0] and x["seq"] < clicked[1]:
             return False
         done = [k for k in sorted(turns[c]) if k < m and turns[c][k]["status"] == "done"][-HISTORY:]
         return len(done) < HISTORY or n >= done[0]
 
     def has(c: str, n: int) -> list[str] | None:
         x = turns[c].get(n)
-        if x is None or x["stay"] or not x["heeded"] or any(covers(c, m, n) for m in turns[c]):
+        if x and x["stay"] or any(covers(c, m, n) for m in turns[c]):
             return None
-        return [] if x["no_cloud"] else x["found"]
+        if sure:
+            return []
+        return None if x is None or not x["heeded"] else [] if x["no_cloud"] else x["found"]
     return {(c, n): has(c, n) for c, n in which}
 
 
-def _quiet(conn: Connection, which: set[Errand | Memo]) -> set[Errand | Memo]:
-    """办的哪几件事、哪几条备忘里，他说的都认过、没有一句说了别往外发。认的结果在各自的留底里（stay）：办的事每一句一条（audit.remember），
-    备忘每一版一条（audit.memo）。留底里没有这一项的、还没有留底的，是没认过。"""
+def _judged(conn: Connection, which: set[Told]) -> dict[Told, bool | None]:
+    """办的几件事、几条备忘、清单上的几行里他说没说别往外发：有一句说了是 True，每一句都认过、都没说是 False，别的（有没认过的）是 None。认的结果在各自的
+    留底里（stay）：办的事每一句一条（audit.remember），备忘每一份录音一条（audit.memo；手机补送过一版、录音没换的，不另认），清单的一行看一次一条
+    （audit.check，认过的照抄），它自己写了的、后来改字改成写着的，都是说了。留底里没有这一项的、还没有留底的，是没认过。"""
     ids, memos = [x.id for x in which if isinstance(x, Errand)], [x for x in which if isinstance(x, Memo)]
-    out: set[Errand | Memo] = {Errand(r["id"]) for r in conn.execute(
-        "SELECT split_part(s.ext_id, '/', 1) AS id FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
+    out: dict[Told, bool | None] = dict.fromkeys(which)
+    out |= {Check(r["id"]): True if r["said"] else False if r["own"] else None for r in conn.execute(
+        "SELECT i AS id, bool_or(payload->'stay' = 'true') AS said, bool_or(payload->>'item_id' = i) AS own FROM records, unnest(%s::text[]) i WHERE source_id = %s"
+        " AND kind = %s AND device_id = %s AND erased_by IS NULL AND payload->>'stay' IS NOT NULL AND (payload->>'item_id' = i OR payload->'was' ? i) GROUP BY i",
+        ([x.id for x in which if isinstance(x, Check)], SOURCE, AUDIT_CHECK, SERVER))}
+    out |= {Errand(r["id"]): True if r["said"] else False if r["every"] else None for r in conn.execute(
+        "SELECT split_part(s.ext_id, '/', 1) AS id, bool_or(coalesce(a.stay = 'true', false)) AS said, bool_and(coalesce(a.stay = 'false', false)) AS every"
+        " FROM (SELECT ext_id, max(seq) AS seq FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL"
         " AND split_part(ext_id, '/', 1) = ANY(%s) GROUP BY 1) s LEFT JOIN LATERAL (SELECT payload->'stay' AS stay FROM records a WHERE a.source_id = %s"
         " AND a.kind = %s AND a.device_id = %s AND a.ext_id = s.ext_id AND a.seq > s.seq AND a.erased_by IS NULL ORDER BY a.seq DESC LIMIT 1) a ON true"
-        " GROUP BY 1 HAVING bool_and(coalesce(a.stay = 'false', false))", (errand.SOURCE, errand.SAID, ids, SOURCE, AUDIT_REMEMBER, SERVER))}
+        " GROUP BY 1", (errand.SOURCE, errand.SAID, ids, SOURCE, AUDIT_REMEMBER, SERVER))}
     for x in memos:
-        now = conn.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NULL"
-                           " ORDER BY t_captured DESC, seq DESC LIMIT 1", (x.source, VOICE_MEMO, x.ext_id)).fetchone()
-        said = {r["seq"]: r["stay"] for r in conn.execute(
-            "SELECT (payload->'memo'->>'seq')::bigint AS seq, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
+        now = conn.execute("SELECT v.audio_sha256 AS audio FROM records r LEFT JOIN voice_transcripts v ON v.record_seq = r.seq WHERE r.source_id = %s AND r.kind = %s"
+                           " AND r.ext_id = %s AND r.erased_by IS NULL ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1", (x.source, VOICE_MEMO, x.ext_id)).fetchone()
+        said = {r["audio"]: r["stay"] for r in conn.execute(
+            "SELECT payload->>'audio' AS audio, payload->'stay' AS stay FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
             " AND starts_with(ext_id, %s) AND erased_by IS NULL ORDER BY records.seq", (SOURCE, AUDIT_MEMO, SERVER, f"{x.source}|{x.ext_id}|"))}
-        if now and said.get(now["seq"]) is False and True not in said.values():
-            out.add(x)
+        out[x] = True if True in said.values() else False if now and now["audio"] and said.get(now["audio"]) is False else None
+    return out
+
+
+def _quiet(conn: Connection, which: set[Told]) -> set[Told]:
+    """办的哪几件事、哪几条备忘、清单上的哪几行，他说的都认过、没有一句说了别往外发。"""
+    return {x for x, said in _judged(conn, which).items() if said is False}
+
+
+def written(conn: Connection, ids: list[str] | None = None) -> dict[tuple[str, str], list[tuple[int, str, bool | None]]]:
+    """记住的几条（ids：编号；None 是每一条），他在里面自己写没写着别往外说：（哪一种，编号）→ 每一版的（seq，那一句，写没写着），没认过的是 None。
+    认的是那几个字，一样的字认一次就够：认的结果另写一版（memory.heed），现在这一句的在 hush，改掉了的在 heard（哪一版的 seq → 写没写着）。"""
+    rows = conn.execute("SELECT seq, kind, ext_id, payload->>'line' AS line, payload->'hush' AS hush, payload->'heard' AS heard FROM records WHERE source_id = %s"
+                        " AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL AND (%s::text[] IS NULL OR ext_id = ANY(%s)) ORDER BY seq",
+                        (SOURCE, [FACT, HABIT], SERVER, ids, ids)).fetchall()
+    heard = {int(n): x for r in rows for n, x in (r["heard"] or {}).items()}
+    said: dict[tuple, set] = {}
+    for r in rows:
+        said.setdefault((r["kind"], r["ext_id"], r["line"]), set()).update((r["hush"], heard.get(r["seq"]), sensitive.says_out(r["line"]) or None))
+    out: dict[tuple[str, str], list] = {}
+    for r in rows:
+        got = said[(r["kind"], r["ext_id"], r["line"])]
+        out.setdefault((r["kind"], r["ext_id"]), []).append((r["seq"], r["line"], True if True in got else False if False in got else None))
+    return out
+
+
+def _own(conn: Connection, used: set[Used]) -> dict[Used, bool | None]:
+    """用过的资料里记住的那几条，他自己写没写着别往外说。看用的那一版和它以后的每一版：有一版写着是 True（那时候写着、后来去掉了那几个字的也是；
+    那时候没写、后来补上的也是），每一版都认过、都没写是 False，别的（有一版没认过的）是 None。用的时候已经改掉了的，不算。"""
+    mine = [x for x in used if x.kind in (FACT, HABIT)]
+    ids = {r["seq"]: r["ext_id"] for r in conn.execute("SELECT seq, ext_id FROM records WHERE seq = ANY(%s)", ([x.seq for x in mine],))}
+    lines, out = written(conn, list(set(ids.values()))), {}
+    for x in mine:
+        said = [s for seq, _, s in lines.get((x.kind, ids[x.seq]), []) if seq >= x.seq]
+        out[x] = True if True in said else False if said and None not in said else None
     return out
 
 
@@ -471,8 +586,8 @@ def carried(conn: Connection, things: dict, here: Round | None = None, clicked: 
     here：现在这一轮，不算以前的；clicked 见 rounds。"""
     every = {s for x in things.values() for s in x} - {here}
     of = rounds(conn, {s for s in every if isinstance(s, tuple)}, here, clicked)
-    told = {s for s in every if isinstance(s, Errand | Memo)}
-    bad = every & {UNCLEAR, LOST} | told - _quiet(conn, told) | _erased(conn, {s for s in every if isinstance(s, Used)})
+    told, used = {s for s in every if isinstance(s, Told)}, {s for s in every if isinstance(s, Used)}
+    bad = every & {UNCLEAR, LOST} | told - _quiet(conn, told) | {x for x, said in _own(conn, used).items() if said is not False} | _erased(conn, used)
 
     def total(x: set[Source]) -> list[str] | None:
         got = [of[s] for s in x - {here} if isinstance(s, tuple)]
@@ -480,15 +595,62 @@ def carried(conn: Connection, things: dict, here: Round | None = None, clicked: 
     return {k: total(x) for k, x in things.items()}
 
 
+QUIET = "有一件事要跟你说"
+
+
+def banner(conn: Connection, message_id: str, body: str) -> str:
+    """推送的横幅、锁屏上写的那一句（push.py，每次送以前问）：别人看得到。秘书主动说的一句（message_id）、一轮的回答（「对话/第几轮」），出处里有一处
+    他说过别往外说的，只写 QUIET，点开才看得到全文。回答的出处，本机答的（answered）、发给云端的（origin）都算。照这一刻算：说完、还没送到的时候
+    他才说的，也算。别的照原样（body）：没说清出自哪里的、测试的那条。"""
+    from ..gateway import turns
+    conv, _, turn = message_id.partition("/")
+    if turn:
+        rows = turns(conn, conv)
+        seen = set().union(*(answered(conn, rows, p) | origin(conn, rows, p) for p in rows if p["turn"] == int(turn)))
+    else:
+        h = ledger.head(conn, PROACTIVE, message_id)
+        seen = unpack(h["payload"].get("seen")) if h else set()
+    kept = (None in rounds(conn, {s for s in seen if isinstance(s, tuple)}, sure=True).values()
+            or True in _judged(conn, {s for s in seen if isinstance(s, Told)}).values() or True in _own(conn, {s for s in seen if isinstance(s, Used)}).values())
+    return QUIET if kept else body
+
+
 def shut(topics: list[str] | None, grants: dict[str, dict]) -> bool:
     """带着这几类的一样东西（carried）此刻不能照常发：不能发的那几处的，或者有一类没开着。"""
     return topics is None or any(grants[k]["send"] is not True for k in topics)
 
 
+def held(conn: Connection, ways: dict, here: Round | None = None) -> set:
+    """几样东西（ways：哪一样 → 它的出处）里，此刻不能照常发的那几样。here 见 rounds。"""
+    grants = sendable(conn, [])
+    return {k for k, topics in carried(conn, ways, here).items() if shut(topics, grants)}
+
+
+# 「别告诉别人」「别发给云端」这几个字本身：哪句话里都会有（「告诉我明天的天气」），一样不算提到了同一件事
+_SAYING = re.compile("告诉|别人|外人|旁人|往外|外[说传发面]|云端|保密|发[给到出]|[说传]出去|本机")
+
+
+def mentioned(text: str, line: str) -> bool:
+    """text 里提没提到记着的一句、说过的一句（line）：有两个字连着一样、一个一样的英文词（plain.mentions，宁可多认），或者一样的一个号码。"""
+    return mentions(text, _SAYING.sub(" ", line)) or bool(_figures(text) & _figures(line))
+
+
+def _figures(text: str) -> set[str]:
+    """一句里三位以上的数，怎么分组写都一样；长的只看末八位（前面可能带着国家的号）。光是一个年份的不算。"""
+    return {x[-8:] for x in re.findall(r"\d{3,}", re.sub(r"(?<=\d)[,-](?=\d)", "", phrase.flat(text))) if not re.fullmatch(r"(?:19|20)\d\d", x)}
+
+
+def offer(conn: Connection, things: list[dict], said: str | None, since: int, here: Round | None = None) -> tuple[list[dict], list[dict]]:
+    """后台的一步给模型看 things（同 _ways）里的哪几条：此刻能发的都给；不能发的，这一步在看的他那句话（said）里提到了才给，said 是 None 的一条都不给。
+    返回（给看的，其中不能发的那几条）。写出来的算出自给看的每一条（given）：抄没抄、换没换说法，程序认不出。"""
+    no = held(conn, dict(enumerate(_ways(conn, things, since))), here)
+    shown = [i for i, x in enumerate(things) if i not in no or said is not None and mentioned(said, x["line"] if "line" in x else x["text"])]
+    return [things[i] for i in shown], [things[i] for i in shown if i in no]
+
+
 def ever(conn: Connection, but: str) -> str | None:
-    """总账里他有没有说过别往外说的（没删的）：对话的一轮、办的一件事、一条备忘、记着的一条。有一处还没认过的也算。有：在哪儿，一句。
-    but：正在办的这件事（errand 的编号），它里面说没说由它自己当场认。"""
-    from . import memory
+    """总账里他有没有说过别往外说的（没删的）：对话的一轮、办的一件事、一条备忘、记着的一条（每一版：改掉了、去掉了的，照着它写的还在）。
+    有一处还没认过的也算。有：在哪儿，一句。but：正在办的这件事（errand 的编号），它里面说没说由它自己当场认。"""
     said = conn.execute(
         "SELECT payload->'heeded' IS NOT NULL AS heeded FROM (SELECT DISTINCT ON (ext_id) payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
         " AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC) t WHERE payload->>'stay' = 'now' OR payload->'heeded' IS NULL"
@@ -502,7 +664,7 @@ def ever(conn: Connection, but: str) -> str | None:
     left = things - _quiet(conn, things)
     where = [*(["对话"] if said else []), *(["办的事"] if any(isinstance(x, Errand) for x in left) else []),
              *(["口述备忘"] if any(isinstance(x, Memo) for x in left) else []),
-             *(["记住的事"] if any(e.get("hush") is not False or sensitive.says_out(e["line"]) for e in memory.active(conn)) else [])]
+             *(["记住的事"] if any(s is not False for vs in written(conn).values() for _, _, s in vs) else [])]
     return "、".join(where) or None
 
 
@@ -559,7 +721,7 @@ def after(app, conversation: str, turn: int) -> str | None:
     lid, mid = str(uuid.uuid4()), str(uuid.uuid4())
     d = _decision(p, sens, message_id=mid, t=t)
     text = QUESTION.format(topics=sensitive.names(sens["ask"]))
-    app.say(conversation, "cloud", text, text[:60], since=since, message_id=mid, push=False,
+    app.say(conversation, "cloud", text, text[:60], since=since, seen=set(), message_id=mid, push=False,
             extra={"learn_id": lid, "decision_id": d["payload"]["decision_id"]}, also=[d, ledger.record(LEARN, lid, {
                 "learn_id": lid, "conversation_id": conversation, "turn": turn, "topics": sens["ask"],
                 "line": "、".join(TOPICS[k] for k in sens["ask"]), "correction_id": None,

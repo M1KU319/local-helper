@@ -183,7 +183,7 @@ def _new(said: str, now: datetime) -> tuple[list[Word], list[Word]]:
         raise phrase.puzzled(ws) if ws else Unclear("没说改到什么时候")
     day = ws[:m.end(1)] if m[1] else []
     if m[1] == "S" and (last := phrase.month_end(ws[0].v)):      # 「改到月底」：最后一天
-        day = [Word("D", ws[0].a, ws[0].b, ws[0].said, [last])]
+        day = [Word("D", ws[0].a, ws[0].b, ws[0].said, (last,))]
     return day, ws[m.start(2):]
 
 

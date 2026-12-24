@@ -304,7 +304,8 @@ def test_a_grant_waits_until_every_line_was_looked_at(lh, env, later, vals, hush
     p = head(env, conv, 1)
     assert (p["answered_by"], p["sensitive"]["action"], p["sensitive"]["wait"], p["sensitive"]["ask"]) == ("local", "local", ["health"], [])
     assert grants(lh)["health"] is True and learns(env) == []
-    assert p["sensitive"]["wait_why"] == sensitive.WAIT and sensitive.WAIT in decided(env)[-1]["why"] and decided(env)[-1]["basis"] == "self"
+    d = lh.wait(lambda: [d for d in decided(env) if d.get("turn") == 1])[-1]         # 答完以后才写的；前面那一条是他在 App 里打开的
+    assert p["sensitive"]["wait_why"] == sensitive.WAIT and sensitive.WAIT in d["why"] and d["basis"] == "self"
     assert any(sensitive.WAIT in x for s in decisions.explain({**p, "turn": 1}, None, None) for x in s["lines"])
     chat(lh, c, conv, "今天星期几", cloud=["星期四。"])
     assert "降压药" not in got_by_cloud(lh)
@@ -340,6 +341,21 @@ def test_a_grant_that_is_old_history_waits_too(lh, env, later):
     later()
     chat(lh, c, conv, "那明天呢", cloud=["星期五。"])
     assert "降压药" in got_by_cloud(lh)
+
+
+def test_a_line_read_back_by_the_click_is_looked_at_right_away(lh, env):
+    """他在文件里写了一行，马上点“这次发”：那一行还没看过，不发，写明为什么。后台接着就看，不用等下一次心跳；看完再点，发。"""
+    c, conv = lh.client(), uid()
+    chat(lh, c, conv, "降压药还剩几天")
+    lid = card(lh)["learn_id"]
+    write(lh, files(lh)[0], lambda old: old + "- 体检报告都存成 PDF\n")
+    click(lh, c, lid, "once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"])
+    assert sensitive.WAIT in proactive(env, "cloud")[-1]["text"] and lh.cloud.calls == 0
+    lh.wait(lambda: memory_heads(env) and all(e["values"] is not None and e["hush"] is False for e in memory_heads(env)))
+    lh.cloud.answers.append(["还剩三天。"])
+    click(lh, c, lid, "once")
+    lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud")
 
 
 def test_a_click_covers_only_what_it_asked_while_a_line_waits(lh, env, later):
@@ -1132,7 +1148,7 @@ def test_reminders_found_by_searching(lh, env):
     remind(lh)
     with env.pool.connection() as conn:
         [r] = conn.execute("SELECT payload FROM records WHERE kind = 'chat.reminder'").fetchall()
-    lh.app.say(INBOX, "reminder", "该去蓝色盒子那里拿白色的了", "该去了", since=None, reminder_id=r["payload"]["reminder_id"])
+    lh.app.say(INBOX, "reminder", "该去蓝色盒子那里拿白色的了", "该去了", since=None, seen=consent.unpack(r["payload"]["seen"]), reminder_id=r["payload"]["reminder_id"])
     env.project()
     blind(lh)
     lh.local.keywords, seen = ["蓝色盒子"], []

@@ -977,9 +977,9 @@ class Entrance:
         def tell() -> None:
             with self.pool.connection() as conn:
                 since = erase.ledger_top(conn)
-                told = again.told(conn, conv, turn)
+                told, seen = again.told(conn, conv, turn, since)
             if told:
-                self.say(conv, "made", told, "这一轮没答完，要办的已经办了", since=since, extra={"turn": turn}, push=False)
+                self.say(conv, "made", told, "这一轮没答完，要办的已经办了", since=since, seen=seen, extra={"turn": turn}, push=False)
         try:
             gateway.afresh(tell)
         except gateway.Erased:
@@ -1201,7 +1201,7 @@ class Entrance:
 
     def memory_files(self) -> memory.Files:
         return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits),
-                            lambda e: self.job_error("memory", "重写记忆的两个文件", e), lambda key, text: self.failed(key, text, since=None))
+                            lambda e: self.job_error("memory", "重写记忆的两个文件", e), lambda key, text: self.failed(key, text, since=None, seen=set()))
 
     def sync_memory(self) -> None:
         """读回记忆的两个文件、重写（memory.sync）。出错告诉用户（job_failed），不挡着别的活。"""
@@ -1228,7 +1228,7 @@ class Entrance:
                 still = any(x["id"] == e["id"] and x["line"] == e["line"] for x in memory.active(conn))
             if still:
                 self.failed(f"memory:{e['id']}", f"记住的「{e['line']}」里面有哪些名字，本机模型看了 {memory.TRIES} 次都没答上来。这一条不发给云端，别的照常。改一下这一句会重新看。",
-                            since=since)
+                            since=since, seen=consent.recalled([e], since))
         gateway.afresh(part)
 
     async def fills(self) -> None:
@@ -1534,7 +1534,7 @@ class Entrance:
                 pass
             except Exception as e:  # noqa: BLE001 —— 一条发不出去：别的照常
                 log.error("提醒 %s 到点，没发成：%s", rid, where(e))
-                self.failed(f"reminder:{rid}", "有一条提醒到点了没发成（程序出错），过一分钟再发。在提醒页里看看哪一条到点了还没响。", since=None)
+                self.failed(f"reminder:{rid}", "有一条提醒到点了没发成（程序出错），过一分钟再发。在提醒页里看看哪一条到点了还没响。", since=None, seen=set())
         with self.pool.connection() as conn:             # 没发成的那条还是到点的：不算它，不然一直空转
             return conn.execute("SELECT min(due_ms) AS m FROM chat_reminders WHERE origin IN ('asked', 'heard')"
                                 " AND status = 'active' AND due_ms > %s"
@@ -1545,6 +1545,7 @@ class Entrance:
             with self.pool.connection() as conn:
                 since = erase.ledger_top(conn)
                 h, now = ledger.head(conn, REMINDER, rid), ledger.now_ms()
+                seen = consent.reminded_in(conn, [rid])[rid]
             p = h and h["payload"]
             if not p or p["status"] != "active" or p["due_ms"] > now or (p["fired_ms"] or 0) >= p["due_ms"]:
                 return
@@ -1554,7 +1555,7 @@ class Entrance:
                 new.update({"due_ms": ledger.ms(nxt)} if nxt else {"status": "done", "done_by": "repeat_end"})
             planned = when.day_time(_at(p["due_ms"]).astimezone(when.zone(p["tz"])), _at(now))
             late = f"（原定 {planned}）" if now - p["due_ms"] >= LATE else ""
-            self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}{late}", f"{p['text']}{late}", since=since, reminder_id=rid,
+            self.say(p["conversation_id"], "reminder", f"提醒：{p['text']}{late}", f"{p['text']}{late}", since=since, seen=seen, reminder_id=rid,
                      rang=now, also=[ledger.record(REMINDER, rid, new, now)])
         log.info("提醒到点：%s", rid)
 
@@ -1620,12 +1621,14 @@ class Entrance:
             elif run is not None:
                 del self.runs[key]
 
-    def say(self, conv: str, reason: str, text: str, summary: str, *, since: int | None, reminder_id: str | None = None,
+    def say(self, conv: str, reason: str, text: str, summary: str, *, since: int | None, seen: set[consent.Source], reminder_id: str | None = None,
             extra: dict | None = None, also: list[dict] = (), memo: dict | None = None, errand: int | None = None,
             message_id: str | None = None, push: bool = True, rang: int | None = None) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
         also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里的摘要；push=False 不推）。
         返回消息编号（message_id：调用方事先定好的，also 里要引用它时给）。since、memo、errand 见 write。
+        seen：这句话出自哪里（secretary/consent.py）：写它的时候给模型看过的、抄进去的每一样，和它们自己的出处，记在消息上：发不发得出去
+        照它算。空的：里面没有他的话、他的资料。每个调用方都要说。
         rang：到点的提醒响的那一刻（提醒的 fired_ms），记在消息上（rang_ms）：推送没送成要接着送（push.py）。"""
         mid, t = message_id or str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
@@ -1634,7 +1637,7 @@ class Entrance:
             recs = [ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t)] if first else []
             self.write([*recs, ledger.record(PROACTIVE, mid, {
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
-                "reminder_id": reminder_id, **({"rang_ms": rang} if rang else {}), **(extra or {})}, t), *also], since=since,
+                "reminder_id": reminder_id, "seen": consent.pack(seen), **({"rang_ms": rang} if rang else {}), **(extra or {})}, t), *also], since=since,
                 conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id)
         title = "提醒" if reason == "reminder" else "秘书"
         if push:
@@ -1643,9 +1646,10 @@ class Entrance:
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 
-    def failed(self, key: str, text: str, *, since: int | None) -> bool:
+    def failed(self, key: str, text: str, *, since: int | None, seen: set[consent.Source]) -> bool:
         """出了一次事（后台任务出错、有记录没处理成、推送被拒）：在“秘书”对话里说一句（job_failed，不占名额）。同一个问题（key）
-        一个本地日只说一次。返回这次说没说。看得出好没好的毛病（本地模型连不上……）归 outages.py。since 见 write：text 里有从总账读来的字的给，没有的写 None。"""
+        一个本地日只说一次。返回这次说没说。看得出好没好的毛病（本地模型连不上……）归 outages.py。since 见 write、seen 见 say：
+        text 里有从总账读来的字的给，没有的写 None、空的。"""
         now = self.now()
         with self.fail_lock:
             with self.pool.connection() as conn:
@@ -1654,7 +1658,7 @@ class Entrance:
                                 " AND t_event >= %s"
                                 " LIMIT 1", (SOURCE, PROACTIVE, SERVER, key, heartbeat.day_start(now))).fetchone():
                     return False
-            self.say(INBOX, "job_failed", text, re.split(r"[，。]", text, maxsplit=1)[0][:60], since=since, extra={"problem": key})
+            self.say(INBOX, "job_failed", text, re.split(r"[，。]", text, maxsplit=1)[0][:60], since=since, seen=seen, extra={"problem": key})
             return True
 
     def resend(self, conv: str, turn: int, why: dict) -> None:
@@ -1675,6 +1679,7 @@ class Entrance:
                     self.resending.discard((conv, turn))        # 还拿着锁：他再点的那一下（consent.answer）看到的卡片和这里是一致的
             finally:
                 self.resending.discard((conv, turn))
+            self.loop.call_soon_threadsafe(self.unfilled.set)       # 发以前读回了文件：里面刚写的还没看过的，看完他再点才发得出去
             self.catch_up()
         with self.resend_lock:
             if (conv, turn) in self.resending:
@@ -1689,7 +1694,7 @@ class Entrance:
             self.model_failed(e)
             return
         log.error("%s 出错：%s", label, where(e))
-        self.failed(f"job:{name}", f"{label}出错了：{self.gist(e)}，这一次没做成。详细的在 secretary.log 和总账的留底里。", since=None)
+        self.failed(f"job:{name}", f"{label}出错了：{self.gist(e)}，这一次没做成。详细的在 secretary.log 和总账的留底里。", since=None, seen=set())
 
     @staticmethod
     def gist(e: BaseException) -> str:
