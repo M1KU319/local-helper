@@ -654,6 +654,7 @@ def test_message_stream(lh):
     assert done["outgoing"]["model"] == CLOUD_MODEL and done["took_ms"]["total"] >= 0
     assert "".join(e["text"] for e in evs if e["type"] == "delta") == "你好，我很好。"
     # 总账：chat.conversation、chat.message（记在发的设备名下），gateway.turn（秘书网关写的）
+    lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'"))        # 答完以后那几样都跑过了
     assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary'") == [
         "chat.conversation", "chat.message", "audit.inferred"]          # 平常的问答：不摘提醒，答完找一次跟进（没找到）
     assert lh.local.asked(ASKED) == [] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
