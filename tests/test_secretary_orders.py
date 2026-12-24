@@ -16,7 +16,7 @@ from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import ledger, server, when
+from local_helper.secretary import consent, ledger, server, when
 from local_helper.secretary.client import follow
 
 DAY = 86_400_000
@@ -141,7 +141,7 @@ def test_a_follow_up_moved_into_the_quiet_hours_says_when_it_will_be_asked(lh, e
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, server.SERVER, [ledger.record("chat.reminder", rid, {
             "reminder_id": rid, "conversation_id": uid(), "text": "面试怎么样", "due_ms": ledger.ms(due), "tz": "Europe/London", "status": "active", "fired_ms": None,
-            "turn": None, "created_ms": t, "origin": "inferred", "when": "x", "how": {}, "repeat": None, "model": "m", "prompt": "p"}, t)], 1 << 20)
+            "turn": None, "created_ms": t, "origin": "inferred", "when": "x", "how": {}, "repeat": None, "model": "m", "prompt": "p", "seen": consent.pack(set())}, t)], 1 << 20)
     lh.app.catch_up()
     note = say(lh, c, conv, "面试那个跟进改到明晚十点问我", change=changes({"when": "明晚十点"}))
     assert f"{local(head(env, rid)['due_ms']):%H:%M}" == "22:00"
