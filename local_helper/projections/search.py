@@ -25,7 +25,7 @@ BUCKET_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY, 
 
 class SearchProjector(Projector):
     name = "search"
-    version = 10             # 9：重建时总结不再丢（summary.starts）；10：改回旧值、删了又恢复的也收得到（总账的版本规则），邮件正文换了提取的写法（textview.py），分几组写的号码连起来也是一个词（cjk.py）
+    version = 11             # 9：重建时总结不再丢（summary.starts）；10：改回旧值、删了又恢复的也收得到（总账的版本规则），邮件正文换了提取的写法（textview.py），分几组写的号码连起来也是一个词（cjk.py）；11：办的事那一篇加上它没问就做了的、它说的话
     tables = ("search_docs",)
 
     def __init__(self) -> None:
