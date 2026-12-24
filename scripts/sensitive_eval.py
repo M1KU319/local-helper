@@ -180,7 +180,7 @@ def hushed(v: Vision, rounds: int) -> None:
     print(f"提示词 {sensitive.HUSH_VERSION}；{len(HUSH_CASES)} 句 × {rounds} 遍")
     wrong, asked, bad, took = {True: Counter(), False: Counter()}, Counter(), 0, []
     for text, want in HUSH_CASES:
-        words = sensitive.forbids(text) or bool(sensitive.speaks(text)) or sensitive.says_out(text)
+        words = sensitive.forbids(text) or sensitive.speaks(text) or sensitive.says_out(text)
         for _ in range(rounds):
             t0 = time.monotonic()
             try:

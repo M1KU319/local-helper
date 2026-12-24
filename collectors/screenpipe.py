@@ -59,7 +59,7 @@ TEST_APP = "local-helper-test"
 
 
 def dropped(app: str | None, window: str | None) -> bool:
-    """这个窗口的不搬：测试窗口；秘书自己的窗口（秘书 App、./do 的终端，secretary.own_window），总账里已经有原话。"""
+    """这个窗口的不搬：测试窗口；秘书自己的窗口（秘书 App、./do 的终端、开着它自己的文件的窗口，secretary.own_window），总账里已经有原话。"""
     return app == TEST_APP or own_window(app, window)
 
 

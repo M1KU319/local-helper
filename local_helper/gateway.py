@@ -49,7 +49,7 @@ dev_gateway 名下），只增不改：发给云端之前写一版（status=sent
 只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
 记 refused：原因，没认就不发的记 stay：now 他这句话里说了别往外发，past 接着的是不能发的那几轮的话；都没有 held）。
 heeded：认过他这句话里说没说别往外发。history：本机的几步看过前面第几轮；shown：写要发的那一份的时候给它看过第几轮；from：给它看过的资料、
-记着的事、本机备注，和它们的出处（consent.pack，说不清是 null）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
+记着的事、本机备注，和它们的出处（consent.pack）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
 unread：这一轮开头没读成的那两个文件。
 之后发了（resend），重答走到哪一步写在 resent.state：sending 发出去了还没答完 → done 答完了（answered_by 改成 cloud，本机的回答留在
 local_answer）/ failed 出错 / withdrawn 点了以后又收回了，没发 / interrupted 没答完入口就重启了（consent.restarted 写的）。
@@ -1992,25 +1992,25 @@ class Gateway:
         _check(abort)
         return prep
 
-    def _heed(self, question: str, rec: dict, clock: _Clock, stop: Callable[[list[str]], None], abort: Abort | None = None) -> None:
-        """他这句话里说到发不发出去。说了别往外发：这一轮只在本机答（rec["stay"]）；说到的那几类交给 stop 停下来（ask）。
-        词认得出的当场停，再问本机模型（sensitive.hush），它认出来的再停一次：后面出错、按了停，停了的都还在。认完记 heeded：没有这一项的，
+    def _heed(self, question: str, rec: dict, clock: _Clock, stop: Callable[[], None], abort: Abort | None = None) -> None:
+        """他这句话里说到发不发出去。说了别往外发：这一轮只在本机答（rec["stay"]）；说到了发不发，开着的授权都停下来（stop）。
+        词认得出的当场停，再问本机模型（sensitive.hush）：它说没有，停了的也不变；词没认出来、它认出来的这时候停。后面出错、按了停，停了的都还在。认完记 heeded：没有这一项的，
         说没说还不知道，它和它看得到的前几轮都不能发（consent.rounds）。配没配云端都认：这句话后来也不能发。以前没认过的一轮补认也走这里（_unheeded）。"""
         if sensitive.forbids(question):
             rec["stay"] = "now"
-        if topics := sensitive.speaks(question):
-            stop(topics)
+        if spoke := sensitive.speaks(question):
+            stop()
         if sensitive.hush(self.vision, question, abort):
             rec["stay"] = "now"
-            if more := [k for k in sensitive.topics_said(question) if k not in topics]:
-                stop(more)
+            if not spoke:
+                stop()
         rec["prompts"], rec["heeded"] = {**rec.get("prompts", {}), "hush": sensitive.HUSH_VERSION}, True
         clock.mark("hush")
 
-    def _pause(self, rec: dict, topics: list[str], said_ms: int | None = None) -> None:
-        """rec 这一轮的话里说到了 topics 这几类发不发云端：停下来，停了的记进 rec["paused"]。said_ms：补认的一轮，他那时候说的，以后点开的不动。"""
+    def _pause(self, rec: dict, said_ms: int | None = None) -> None:
+        """rec 这一轮的话里说到了发不发云端：开着的授权都停下来，停了哪几类记进 rec["paused"]。said_ms：补认的一轮，他那时候说的，以后点开的不动。"""
         with self.pool.connection() as conn, conn.transaction():
-            stopped = consent.pause(conn, self.ctx.blobs, self.max_batch_bytes, topics, {"by": "talk", "conversation_id": rec["conversation"], "turn": rec["turn"]}, said_ms)
+            stopped = consent.pause(conn, self.ctx.blobs, self.max_batch_bytes, {"by": "talk", "conversation_id": rec["conversation"], "turn": rec["turn"]}, said_ms)
         if stopped:
             rec["paused"] = [k for k in sensitive.TOPICS if k in [*rec.get("paused", []), *stopped]]
 
@@ -2075,9 +2075,9 @@ class Gateway:
                 rec["refused"] = str(e)
         else:                                       # 什么都不发：不用挑资料、改写、列实体
             self.search(question, t_event, rec, clock, done=done, **look)
-        # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）；他这句话让哪几类授权停了（ask）
+        # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）；他这句话停了哪几类授权（ask）
         noted, noted_in = note() if note else (None, set())
-        rec["local_note"] = "\n".join(x for x in (noted, rec.get("paused") and f"- 因为这句话，{consent.told(rec['paused'])}。") if x) or None
+        rec["local_note"] = "\n".join(x for x in (noted, rec.get("paused") and f"- 因为这句话，{sensitive.paused(rec['paused'], '他')}。") if x) or None
         rec["note_from"] = consent.pack(noted_in)
         clock.mark("note")
         _check(abort)
@@ -2202,10 +2202,10 @@ class Gateway:
             turn = next_turn(conn, conversation)
             since = erase.ledger_top(conn)
         rec, clock = {"conversation": conversation, "turn": turn, "question": question, "usage": {}, "unread": []}, _Clock()      # 不写总账，所以也不读回那两个文件
-        self._heed(question, rec, clock, lambda topics: None)
+        self._heed(question, rec, clock, lambda: None)
         for r in self._unheeded(conversation, turn):
             p = {**r["payload"]}
-            self._heed(p["question"], p, _Clock(), lambda topics: None)
+            self._heed(p["question"], p, _Clock(), lambda: None)
             if p["conversation"] == conversation and p.get("stay") == "now":
                 rec.setdefault("stay", "here")
         steps = self._prepare(conversation, turn, question, rec, clock, self.now(), since)
@@ -2247,7 +2247,7 @@ class Gateway:
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再发（resend）。没配云端：每一轮都这样在本机答，
         没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因），他说了别往外发的、
-        在那个对话里后来说的也是（rec["stay"]）。他这句话里说到发不发云端：先把它说的那几类授权停了（rec["paused"]），再往下走。
+        在那个对话里后来说的也是（rec["stay"]）。他这句话里说到发不发云端：先把开着的授权都停了（rec["paused"]），再往下走。
         一开头先读回记住的事那两个文件：没读成的记进 rec["unread"]，这一轮打开着的授权都不算数（consent.sendable）。"""
         t_event, clock = self.now(tz, at), _Clock()
         unread = memory.unread(self.files)

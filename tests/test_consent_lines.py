@@ -375,18 +375,50 @@ def test_an_errand_whose_model_read_the_line_before_it_changed(lh, env, how, whe
     kept_back(p, errand.DOC, "借用登记") if held else goes_out(p, errand.DOC, "借用登记")
 
 
-@pytest.mark.parametrize("value, held", [("07700900123", True), ("+44 7700-900123", True), ("07700900456", False), ("2026", False)])
+@pytest.mark.parametrize("value, held", [("07700900123", True), ("+44 7700-900123", True), ("07700|900123", True), ("07700900456", False), ("2026", False)])
 def test_a_number_alone_is_enough(lh, env, value, held):                 # noqa: F811
-    """填的只有一个号码：和那一条里的一样，也算提到了，怎么分组写都一样。只是同一个年份的不算。"""
+    """填的只有一个号码：和那一条里的一样，也算提到了，怎么分组写、分两格填都一样。只是同一个年份的不算。"""
     c = lh.client()
     c.remember("fact", "妈妈 2026 年换的电话是 07700 900123，别告诉别人")
     seen_all(lh, env)
     step(env, "填借用登记那张表")
-    errand_with(env, errand.STEP, "t1", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="号码", cell="c1",
-                why=None, new_site=None, value=value, basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
+    for i, part in enumerate(value.split("|"), 1):
+        errand_with(env, errand.STEP, f"t{i}", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on=f"号码 {i}",
+                    cell=f"c{i}", why=None, new_site=None, value=part, basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     p = asked(lh, env, c, "借用登记")
     kept_back(p, errand.DOC, "借用登记") if held else goes_out(p, errand.DOC, "借用登记")
+
+
+BORN = "1987 年 3 月 12 日出生，别告诉别人"
+
+
+@pytest.mark.parametrize("values, held", [(v, True) for v in (["1987-03-12"], ["1987/3/12"], ["12 March 1987"], ["12/03/1987"], ["19870312"], ["3 月 12 日 1987 年"], ["3 月 12 日"], ["12", "3", "1987"], ["1987", "March", "12"])]
+                         + [(v, False) for v in (["1987"], ["1987-03-13"], ["1987-12-03"], ["12", "4", "1987"])], ids=lambda x: " / ".join(x) if isinstance(x, list) else None)
+def test_a_day_alone_is_enough(lh, env, values, held):                   # noqa: F811
+    """填的只有一个日子：和那一条里的是同一天，也算提到了，怎么写、写没写年、是不是分成三格填都一样。只是同一个年份的不算。"""
+    c = lh.client()
+    c.remember("fact", BORN)
+    seen_all(lh, env)
+    step(env, "填借用登记那张表")
+    for i, value in enumerate(values, 1):
+        errand_with(env, errand.STEP, f"t{i}", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on=f"第 {i} 格",
+                    cell=f"c{i}", why=None, new_site=None, value=value, basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
+    lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    p = asked(lh, env, c, "借用登记")
+    kept_back(p, errand.DOC, "借用登记") if held else goes_out(p, errand.DOC, "借用登记")
+
+
+SAME_DAY = ("1987-03-12", "1987-3-12T10:20:00", "1987/3/12", "1987.3.12", "1987 3 12", "19870312", "12/03/1987", "03/12/1987", "12.03.1987", "12 03 1987", "12031987", "03121987", "870312", "120387", "12/03/87",
+            "12 March 1987", "12th of March, 1987", "March 12, 1987", "Mar 12th", "12-Mar-87", "12MAR1987", "3 月 12 日 1987 年", "1987年3月12日", "3月12号", "生日是 3 月 12", "3.12", "03-12", "12/3",
+            "三月十二日", "三月十二", "一九八七年三月十二日", "１９８７－０３－１２", "110101198703120012", "3 月 12 日 15 点", "2026 年 5 月 1 日到 3 月 12 日")
+OTHER_DAY = ("1987", "1987 年", "1987-03-13", "1987-04-12", "1987-12-03", "1987 年 12 月 3 日", "1987 年 3 月", "12", "3", "3 12", "03:12", "312", "3 个人 12 天", "12 marbles", "07700 900456")
+
+
+@pytest.mark.parametrize("line", [BORN, "生日 1987-03-12，别告诉别人", "born 12 March 1987, keep it to yourself", "一九八七年三月十二日出生，别告诉别人", "3 月 12 日出生，别告诉别人"])
+def test_one_day_however_it_is_written(line):
+    assert [x for x in SAME_DAY if not consent.mentioned(x, line)] == []
+    assert [x for x in OTHER_DAY if consent.mentioned(x, line)] == []
 
 
 # ───────────── 备注里引着那一句 ─────────────

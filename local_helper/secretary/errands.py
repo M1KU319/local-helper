@@ -6,7 +6,7 @@
   · 同一格以前填过别的值，这次照他后来说的话换了：再写一条更正，挂到原来那条决定上（corrections.of_errand）。
   · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的；它干活时插进来的一句（loose，不知道是不是他
     亲手打的）不从里面记。记下了什么，写一行进这一次的 noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
-  · 他说的每一句（贴进来的、插进来的都在内），认他有没有说别往外说（consent.heard）：说到发不发云端的，那几类授权停下来，也写一行；认的结果
+  · 他说的每一句（贴进来的、插进来的都在内），认他有没有说别往外说（consent.heard）：说到发不发云端的，开着的授权都停下来，也写一行；认的结果
     记进这一句的留底（audit.remember 的 stay），这件事和从它来的东西发不发照它算（consent.py「出处」）。插进来的一句、处理过了留底里却没有
     这一项的（试满了没摘成的），只认这一样。
 处理过的是哪一版记在 errand_seen，和写出来的同一个事务；这一版已经彻底删了就不写。
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from psycopg import Connection
 
-from .. import erase
+from .. import erase, sensitive
 from ..gateway import Erased
 from ..projections import errand as work
 from ..vision import ModelUnavailable
@@ -133,9 +133,9 @@ class Told(remember.Hear):
         noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made])
 
     def _stays(self) -> bool:
-        """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，那几类停下来，说一声。"""
+        """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，开着的都停下来，说一声。"""
         return consent.heard(self.app, [(self.r["payload"]["said"], self.t_ms)], {"by": "errand", "id": work.id_of(self.r["ext_id"])},
-                             lambda stopped: noted(self.app, self.r, [consent.told(stopped)]))
+                             lambda stopped: noted(self.app, self.r, [sensitive.paused(stopped)]))
 
     def judge(self) -> None:
         """只认这一句说没说别往外说，写成留底的新一版，记成处理过了。"""

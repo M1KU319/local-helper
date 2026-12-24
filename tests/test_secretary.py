@@ -253,7 +253,7 @@ class Lh:
                                       transport=httpx.MockTransport(self.apns.handle)),
                             clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
                             beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
-        for name in ("screen_memos", "read_errands"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
+        for name in ("screen_memos", "read_errands", "hear_typed"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
             setattr(self.app, name, one_at_a_time(getattr(self.app, name)))
         self.now: datetime | None = None
         self.down: set[str] = set()

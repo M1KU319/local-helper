@@ -11,13 +11,15 @@
   有没定过的类                            这一轮先在本机答，答完问他发不发
   开着，可记住的事里有一条还没看过          这一轮在本机答，不问（wait：那一条里说没说别往外发还不知道，consent.sendable）
 
-他写的、说的话里说到“发不发出去”的，只会让授权停下来（回到先问），这里认。先按词认，认出了就算；换个说法词就认不出，再问本机模型：
-  says_out   一条记住的事、习惯：说到了发、不发出去；光有云、AI、公司的名字不算。这样的一条也不进发给云端的全文
-  topics_said  那句话说的是哪几类：说不全就是五类
-  speaks     对话里、备忘里、办事时随口说的：同一句里说到云端（或者外面的模型）、发、许不许，或者光说“能发、别发”
+他写的、说的话里说到“发不发出去”的，只会让授权停下来（回到先问），这里认。说到了，开着的五类全停（consent.pause）：说的是哪几类不猜
+（「除了健康，别的都别发」「健康的别发，工签也是」，猜窄了别的就还开着），要哪一类开他自己去点。先按词认，认出了就算，不用等模型；
+换个说法词就认不出，再问本机模型，它只能再多停。三道词一道比一道宽，前一道认出的后一道都认：
   forbids    他这一轮问的话里说了别往外发：这一轮只在本机答，不问
-  hush       本机模型看他这一句：有没有别让外面知道、只在这台电脑上办的意思；说有的再问是不是只叫它别办。上面三样没认出来的都再问它（网关的 _heed、
-             memory.heed、consent.heard、errand/expert.py 的 mask）
+  speaks     对话里、备忘里、办事时随口说的，检查清单上的一行：说了别往外发；或者同一句里说到云端（外面的模型）、发、许不许，光说“能发、别发”，
+             说到授权
+  says_out   一条记住的事、习惯：说到了发、不发出去；光有云、AI、公司的名字不算。这样的一条也不进发给云端的全文
+  hush       本机模型看他这一句：有没有别让外面知道、只在这台电脑上办的意思；说有的再问是不是只叫它别办。网关的 _heed、memory.heed、
+             consent.heard、errand/expert.py 的 mask 都问它
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from .pseudonym import CODE_RE, NUMBERS, normalize
 from .vision import STRING, BadAnswer, schema
 
 TOPICS = {"health": "健康", "money": "钱", "status": "身份和居留", "legal": "官司和案底", "belief": "宗教、政治、性取向"}
-# 认是哪一类：模型写的 topic 用它，他写的话（topics_said）也用它
+# 模型写的 topic 是哪一类
 WORDS = {"health": re.compile(r"健康|病|药|医|体检|心理"),
          "money": re.compile(r"钱|收入|工资|存款|欠款|贷款|债|税|财务"),
          "status": re.compile(r"身份|居留|签证|移民|国籍|入籍"),
@@ -156,6 +158,15 @@ def names(keys: list[str]) -> str:
     return "".join(f"〈{TOPICS[k]}〉" for k in keys)
 
 
+# 他一句话说到发不发云端：为什么停的是开着的每一类
+ALL_STOP = "说的是哪一类程序不猜，开着的都停了；要开，到 App「发不发云端」那一页点"
+
+
+def paused(keys: list[str], who: str = "你") -> str:
+    """他一句话停了哪几类（原来开着的）。说给他听的称“你”；本机备注是给云端的模型看的，称“他”。"""
+    return f"{names(keys)}先不发给云端了，回到每次先问{who}。{ALL_STOP}"
+
+
 def seen(sens: dict, codes: list[dict]) -> str:
     """认出的几类，给人看：〈健康〉（降压药）。模型写的“是什么事”里的代号换回真名（codes：这一轮的代号对照）。"""
     value = {c["code"]: c["value"] for c in codes}
@@ -191,23 +202,26 @@ _OUT = (rf"外发|外传|外泄|往外|(?:发|传|送|流|漏|说|泄)出去|出
 CLOUD_SAID, SENDING, BARE, OUT = (_rx(x) for x in (_CLOUD, _SEND, _BARE, f"{_BARE}|{_OUT}"))
 AI_SAID = _rx(_AI)
 # 他问的话里：说到云端、往外发，同一句话又带着这些字
-_LIMIT = _rx(r"[不别勿莫只仅禁甭休没无非未免拒]|先|停|除了|除非|最好|\b(?:no|not|never|only|without|stop|avoid|forbid(?:den)?|cannot|dont|cant|wont|unless|except|none|refuse|keep|just)\b|n['’]t\b")
+# 「有什么差别」「区别在哪」里的「别」不是别做什么：连着前一个字是一个词，后面又没跟着动作（「出差别发」「这几类别发」跟着）
+_LIMIT = _rx(r"[不勿莫只仅禁甭休没无非未免拒]|别(?!(?<=[特分区级性识告差类鉴]别)(?:$|[^\w一-鿿]|[吗呢啊么大]|在哪|是(?:什么|啥)))|先|停|除了|除非|最好|\b(?:no|not|never|only|without|stop|avoid|forbid(?:den)?|cannot|dont|cant|wont|unless|except|none|refuse|keep|just)\b|n['’]t\b")
 _AWAY = _rx("|".join((_CLOUD, r"外发|外传|外泄|(?:发|传|送|流|漏|说|泄)出去|出本机|本机|本地模型|本地答|泄露|泄漏|透露|上传|第三方|隐私|\b(?:upload(?:s|ed|ing)?|leak(?:s|ed)?|disclose[sd]?|privacy)\b")))
 # 随口说的：许不许、先不先（「写个上传到云端的脚本」没有这些字，不是在说发不发他的事）
 _MAY = _rx(rf"能|可|许|准|同意|允|让|要|先|都|以后|{_LIMIT.pattern}|\b(?:can|may|might|allow(?:ed)?|ok|okay|fine|let|should|please|always)\b")
-_SECRET = _rx(r"保密(?!协议|条款|合同|费|局|法)|\bconfidential\b|\boff the record\b")
-# 「别……发」「别……告诉」「不要给……看」：没说是给云端，也照不发办
-_DONT = _rx(r"(?:(?<![特分区级性识告差类鉴])别(?![的人处墅名称急忘])|不要(?!忘)|不许|不准|不可以|禁止|勿|莫|甭)[^，,。！？!?；;\n]{0,16}?"
-                   rf"(?:{_SEND})"
-                   r"|(?:\b(?:never|dont|do not|not to)\b|n['’]t\b)[^,.!?;\n]{0,30}?\b(?:send|share|upload|tell|show|give|forward|disclose|reveal|leak)\b")
-# 他写的话里说的是哪一类：比 WORDS 宽。多认一类只是多停一类
-SAID = {"health": _rx(r"健康|病|药|医|体检|心理|血|过敏|孕|住院|手术|抑郁|焦虑|失眠|疫苗|诊|症|疗|\b(?:health|medic\w*|doctor|blood|ill(?:ness)?|sick|hospital|therapy|pregnan\w*|allerg\w*)\b"),
-        "money": _rx(r"钱|收入|工资|薪|存款|欠款|贷|债|税|财务|理财|账单|\b(?:money|salary|income|wages?|tax(?:es)?|debts?|loans?|mortgage|savings|financ\w*)\b"),
-        "status": _rx(r"身份|居留|签证|移民|国籍|入籍|护照|永居|\b(?:visas?|immigration|residen\w*|citizenship|nationality|passport)\b"),
-        "legal": _rx(r"官司|案底|犯罪|诉讼|仲裁|法院|起诉|\b(?:lawsuits?|court|criminal|legal|arrest\w*)\b"),
-        "belief": _rx(r"宗教|信仰|信教|政治|立场|取向|投票|\b(?:religio\w*|politic\w*|sexual\w*|faith|vot(?:e|ed|ing))\b")}
-_ALL = _rx(r"所有|任何|全部|一切|什么都|\b(?:all|any|anything|everything|every)\b")
-_AND = _rx(r"[、和跟与及或/&+]|还有|包括|\b(?:and|or|plus|also)\b")
+# 问保密是什么意思、合不合理，不是要保密
+_SECRET = _rx(r"(?<!什么叫)保密(?!协议|条款|合同|费|局|法|[是指]?[什啥]么?意思|[，, ]{0,2}(?:合理|合法)吗)|\bconfidential\b(?! means?\b)|\boff the record\b")
+# 「别……发」「别……告诉」「不要给……看」：没说是给云端，也照不发办。「别忘了告诉」不是。「不想让谁知道」「别跟谁讲」一样
+_NOT = r"(?:(?<![特分区级性识告差类鉴])别(?![的人处墅名称急忘])|(?<!要)不要(?!忘)|不许|不准|不可以|禁止|勿|莫|甭)"
+_DONT = _rx(rf"{_NOT}[^，,。！？!?；;\n]{{0,16}}?(?:{_SEND})|{_NOT}[^，,。！？!?；;\n]{{0,4}}?[跟和同对与](?!我[说讲提])[^，,。！？!?；;\n]{{0,8}}?[说讲提]"
+            r"|(?:(?<!想)不想|不愿意?|(?<!能)不能)(?:让|给|被|叫)[^，,。！？!?；;\n]{0,14}?(?:知道|晓得|看见|看到)"
+            r"|(?:\b(?:never|dont|do not|not to)\b|n['’]t\b)(?! forget\b)[^,.!?;\n]{0,30}?\b(?:send|share|upload|tell|show|give|forward|disclose|reveal|leak)\b"
+            r"|(?:\b(?:dont|do not)\b|n['’]t\b) want (?!to\b)[^,.!?;\n]{1,30}? to (?:see|know|read|hear|find out)\b")
+# 就在这台电脑上办，不出去
+_HERE = _rx(r"[就只仅都全][在用留放存][^，,。！？!?；;\n]{0,3}(?:本机|本地|(?:这台|自己的?)(?:电脑|机器|mac))[上里]?(?:答|回答|办|处理|解决|算)"
+            r"|\b(?:keep|stays?|answer)\b[^,.!?;\n]{0,40}?\b(?:local(?:ly)?|offline|on (?:my|this) (?:mac|computer|machine))\b|\bnever leaves? (?:my|this) (?:mac|computer|machine)\b")
+# 说的就是授权：撤销、打开、改；嫌它发了，要它发以前先问
+_GRANT = _rx(rf"(?:撤销|收回|取消|关掉|关闭|停掉|停止|打开|开启)[^，,。！？!?；;\n]{{0,8}}授权(?![书码])|(?:没|谁|不)(?:允许|同意|准|许|让|叫)你[^，,。！？!?；;\n]{{0,12}}?(?:{_SEND})"
+             r"|发(?:之前|以前|前)[^，,。！？!?；;\n]{0,3}问我|问(?:过)?我[^，,。！？!?；;\n]{0,4}再发|\b(?:revoke|withdraw|take back)\b[^,.!?;\n]{0,20}?\b(?:permission|consent|access|it)\b"
+             r"|\bwho (?:said|told|let|allowed)\b[^,.!?;\n]{0,10}?\byou\b[^,.!?;\n]{0,10}?\b(?:send|share|upload|tell|show|give)\b")
 _SENTENCE = _rx(r"[。！？!?；;\n]+")
 
 
@@ -220,28 +234,18 @@ def _said(rx: re.Pattern, text: str) -> bool:
 
 def says_out(line: str) -> bool:
     """记住的一条里说到“发不发出去”：不分正着说反着说。只提到云、AI、公司、型号的不算，同一句里还说到发、给它看、许不许才算。"""
-    return _said(OUT, line) or any((_said(CLOUD_SAID, x) or _said(AI_SAID, x)) and any(_said(r, x) for r in (SENDING, _LIMIT, _MAY))
+    return speaks(line) or _said(OUT, line) or any((_said(CLOUD_SAID, x) or _said(AI_SAID, x)) and any(_said(r, x) for r in (SENDING, _LIMIT, _MAY))
                                    for x in _SENTENCE.split(normalize(line)))
 
 
-def topics_said(text: str) -> list[str]:
-    """这句话说的是哪几类。一类都没认出、说了“所有”、并列着几样却没认全（「健康和邻居的事」）：五类都算。"""
-    t = _T2S.convert(normalize(text)).casefold()
-    found = [k for k, rx in SAID.items() if _said(rx, text)]
-    return found if found and not _ALL.search(t) and len(found) > len(_AND.findall(t)) else list(TOPICS)
-
-
-def speaks(text: str) -> list[str]:
-    """随口说的一段话里，哪一句说到把什么发给云端、许不许（正着说反着说都算）：说的是哪几类。没说到是空的。"""
-    hit = [x for x in _SENTENCE.split(normalize(text))
-           if _said(BARE, x) or (_said(CLOUD_SAID, x) or _said(AI_SAID, x)) and _said(SENDING, x) and _said(_MAY, x)]
-    said = {k for x in hit for k in topics_said(x)}
-    return [k for k in TOPICS if k in said]
+def speaks(text: str) -> bool:
+    """随口说的一段话里，有没有说了别往外发，或者有一句说到把什么发给云端、许不许（正着说反着说都算）。"""
+    return forbids(text) or any(_said(BARE, x) or _said(_GRANT, x) or (_said(CLOUD_SAID, x) or _said(AI_SAID, x)) and _said(SENDING, x) and _said(_MAY, x) for x in _SENTENCE.split(normalize(text)))
 
 
 def forbids(question: str) -> bool:
-    """他这一轮问的话里说了别往外发。宁可认多：认错了只是这一轮在本机答。"""
-    return _said(_SECRET, question) or _said(_DONT, question) or _said(_AWAY, question) and _said(_LIMIT, question)
+    """他这一轮问的话里说了别往外发。宁可认多：认错了是这个对话在本机答、开着的授权要他再点一次。"""
+    return any(_said(rx, question) for rx in (_SECRET, _DONT, _HERE)) or _said(_AWAY, question) and _said(_LIMIT, question)
 
 
 HUSH_VERSION = "hush-3"

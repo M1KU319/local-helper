@@ -1289,6 +1289,7 @@ class Entrance:
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
             if c:                                    # 更正记录记在入口名下（和别的它写的记录一样）
                 ledger.append(conn, self.ctx.blobs, SERVER, [c], self.s.max_batch_bytes)
+                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, consent.Typed(c["kind"], c["ext_id"]), reason or "")
             row = ledger.by_seq(conn, seq)
         self.catch_up()
         return ledger.reminder_obj(row)
@@ -1475,14 +1476,29 @@ class Entrance:
                     steps.missed(self, job["record_seq"], f"{job['audio_sha256']}/finish", e)
 
     async def errands(self) -> None:
-        """办的事（./do）进了总账的，一条一条读（errands.py）。有新记录就醒；最多 60 秒看一次。"""
+        """办的事（./do）进了总账的，一条一条读（errands.py）；他在 App、命令行里打的，一句一句认（consent.listen）。有新记录就醒；最多 60 秒看一次。"""
         while True:
             changed = self.changed_event()
+            await asyncio.to_thread(self.hear_typed)
             await asyncio.to_thread(self.read_errands)
             try:
                 await asyncio.wait_for(changed.wait(), 60.0)
             except TimeoutError:
                 pass
+
+    def hear_typed(self) -> None:
+        """他打的、词没认出来的，问本机模型说没说别往外说。问不成的留着，出自它的不发。"""
+        while (r := consent.unheard(self)) is not None:
+            try:
+                consent.listen(self, r)
+            except ModelUnavailable as e:
+                self.model_failed(e)
+                return
+            except gateway.Erased:
+                log.info("认他打的一句的时候有记录被彻底删了：什么都没写")
+            except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
+                self.job_error("typed", "认你打的一句", e)
+                return
 
     def read_errands(self) -> None:
         """读到没有等着的为止。哪一条没读成：过几分钟再读它，先读别的（errands.read）。"""
@@ -1563,7 +1579,7 @@ class Entrance:
 
     def write(self, recs: list[dict], *, since: int | None, conv: str | None = None, message_id: str | None = None,
               memo: dict | None = None, step: tuple[str, dict] | None = None, errand: int | None = None,
-              reminder_id: str | None = None) -> list[int]:
+              reminder_id: str | None = None, typed: tuple[consent.Typed, str] | None = None) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         since：写这批以前最早从总账读东西那一刻的最大编号（erase.ledger_top，读以前取）；这以后有记录被彻底删了：不写，抛
         gateway.Stale，重新读了再来。None：这批里没有一个字是从总账读来的、照读来的东西答的。每个调用方都要说。
@@ -1573,6 +1589,7 @@ class Entrance:
         errand：这批是从办事的这一条记录（它的 seq）写出来的（errands.py）：同上，处理过了记在 errand_seen。
         reminder_id：这批是因为这条提醒写的（到点发的消息、跟进的结论和留底）：这条提醒已经彻底删了（拒收名单里有它：
         删了它所在的对话、它出自的备忘、或者 --turns 删了建它的那一轮）一样不写。“秘书”对话本身不会删，只能靠这个认。
+        typed：这批里有他打的一句（哪一条，那一句），写了就认（consent.typed）。
         和写在同一个事务里、拿着收件的锁查：删除命令也拿这把锁，查完到写进去之间删不进来。先查它自己删了没有，再查 since：
         抛的是 Stale 就是它自己还在，值得重来。"""
         with self.pool.connection() as conn, conn.transaction():
@@ -1589,6 +1606,8 @@ class Entrance:
             if since is not None and erase.wiped(conn, since):
                 raise gateway.Stale("读过以后有记录被彻底删了")
             seqs = ledger.append(conn, self.ctx.blobs, SERVER, recs, self.s.max_batch_bytes)
+            if typed is not None:
+                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, *typed)
         self.catch_up()
         return seqs
 
