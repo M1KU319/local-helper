@@ -46,6 +46,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -59,11 +60,11 @@ from .projections import Ctx, where
 from .projections.registry import REGISTRY
 from .projections.screen import SEGMENT
 from .projections.summary import HOUR
-from .secretary import SOURCE as SECRETARY, memory
+from .secretary import CONVERSATION, SOURCE as SECRETARY, ledger, memory
 from .vision import make_vision
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-CONVERSATION = r"^[A-Za-z0-9_-]{1,64}$"
+CONVERSATION_ID = r"^[A-Za-z0-9_-]{1,64}$"
 _UNSET = object()
 log = logging.getLogger("local_helper.api")
 
@@ -128,7 +129,7 @@ class HeldIn(BaseModel):
 
 class AskIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
-    conversation: str | None = Field(default=None, pattern=CONVERSATION)   # 不给：开一个新对话
+    conversation: str | None = Field(default=None, pattern=CONVERSATION_ID)   # 不给：开一个新对话
 
 
 Order = Literal["asc", "desc"]
@@ -144,6 +145,20 @@ def _kinds(kind: str | None = None) -> list[str] | None:
     return kinds
 
 
+def close_interrupted(pool: ConnectionPool, store: BlobStore, max_bytes: int) -> None:
+    """启动时：上次经这里问、发给了云端没等到回答就断了的轮次（停在 sent），补写一版 failed，error 写 interrupted。
+    App 的对话（总账里有 chat.conversation）不管：它们由 8091 的入口补写，这会儿可能正在答。"""
+    with pool.connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+        for r in conn.execute(gateway._turns_sql(True) + " AND r.payload->>'status' = 'sent' AND NOT EXISTS (SELECT 1 FROM records c"
+                              " WHERE c.source_id = %s AND c.kind = %s AND c.ext_id = r.payload->>'conversation')",
+                              (gateway.SOURCE, gateway.TURN, gateway.DEVICE, SECRETARY, CONVERSATION)).fetchall():
+            p = r["payload"] | {"status": "failed", "error": "interrupted", "error_code": "interrupted", "cloud_called": ledger.cloud_called(r["payload"])}
+            ledger.append(conn, store, gateway.DEVICE, [ledger.record(
+                gateway.TURN, f"{p['conversation']}/{p['turn']}", p, ledger.ms(r["t_event"]), source=gateway.SOURCE)], max_bytes)
+            log.warning("接口重启前没答完：%s 第 %d 轮，补写了 interrupted", p["conversation"], p["turn"])
+
+
 def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
                blobs: BlobStore | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
@@ -154,6 +169,11 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        try:
+            await run_in_threadpool(close_interrupted, pool, store, settings.max_batch_bytes)
+        except Exception as e:  # noqa: BLE001
+            log.error("接口起不来：%s", where(e))
+            raise RuntimeError("接口起不来，原因在上一行") from None      # uvicorn 会把它整段写进日志，不带原来的那个
         yield
         pool.close()
 
@@ -482,7 +502,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/gateway/turns")
-    def gateway_turns(conversation: str | None = Query(None, pattern=CONVERSATION),
+    def gateway_turns(conversation: str | None = Query(None, pattern=CONVERSATION_ID),
                       t_from: str | None = Query(None, alias="from"),
                       t_to: str | None = Query(None, alias="to"),
                       limit: int = Query(20, ge=1, le=500), order: Order = "desc",
