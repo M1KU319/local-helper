@@ -4,6 +4,7 @@ TOPICS 一张表两边用：左边认他的那一条在说什么，右边认这�
 右边认错一次，就是不问直接写进去：只写专门问这一类的说法。
 
   asks(*where)                  一格的名字、组名、提示（各是一段）问的是哪几类
+  titled(head, cells)           一页的大标题是不是表上平常的一页：每个字都认得，或者整句在问他
   promo(label)                  勾选的一项只是收推广的消息、把资料给别的公司做推广：去掉不用问
   tells(line, value, section)   记着的一条里，说到这个值的那一小句是哪几类；那一小句认不出看整条，再认不出看它分在哪一节
   about(text)                   一句话说的是哪几类
@@ -161,6 +162,37 @@ def asks(*where: str) -> set[str]:
     said = [x for w in where for x in {whose.plain(w), plain(w)}]
     who = [_THINGS.sub(" ", x) for x in said]                                   # 公司名称、项目名称、用户名问的不是哪个人
     return {k for k, (_, cell) in TOPICS.items() if any(map(cell.search, who if k == "家里人" else said))}
+
+
+# 大标题里还会有的字：不添意思的，和表上常问、TOPICS 里没有的几样
+_ZH = """步骤 您 你 我 我们 你们 他 她 的 是 在 去 到 从 来 了 过 吗 呢 有 没 没有 还 还有 要 会 和 与 跟 及 或 或者 以及 什么 哪 哪些 哪里 哪个 几 多少 谁 如何 怎么 怎样 为什么 为 个 位 次 里 儿 句 关于 其他 其它 更多 特殊 基本 个人 本人 本次 本校 这次 这 曾 另外 请 填写 信息 资料 情况 类型 种类 类别 方式 方向 安排 计划 经历 经验 历史 要求 偏好 需求 需要 数量 人数 范围 水平 能力 时间 时候 日期 地点 天数 地方 位置 详情 说明 备注 补充 介绍 列表 名称 号 号码 编号 真实 申请人 申请表 联系 在英 在美 在日 国内 国外 境内 境外 得知 何处 何时 何地 了解 当前 目前 现在 以前 之前 过去 最近 主要 常用 房间 房型 房屋 房 床 床型 床位 早餐 晚餐 用餐 行李 宠物 接送 上门 车 车辆 车牌 座位 舱位 尺码 颜色 预算 推荐人 邀请人 同行人 同行 旅伴 孩子 儿童 学生 家长 老师 家庭 家人 成员 父母 父亲 母亲 配偶 子女 监护人 亲属 紧急 课程 上课 上学 班级 年级 学校 来源 学费 费用来源 保险 生效 医保 到访 到店 访问 航班 机场 酒店 旅馆 证件 上次 上一 下一次 旅行 旅游 往返 出发 到达 抵达 返回 签证 护照 签发 住 地址 住址 电话 邮箱 城市 国家 地区 省 市 县 单位 工作 职业 公司 专业 学历 教育 语言 兴趣 爱好 特长 上班 用途 学生 小孩 过敏史 趟 同住 有效日期 年限 证号 习惯 家里 口人 份 入学 有效期 每月 每年 收入 身高 体重 年龄 性别 民族 国籍 婚姻 状况 过敏 饮食 健康 说 做 用 天 晚 岁 年 月 日 地 人""".split()
+_EN = """step section part page your you yours we us the a an of to in on at and or for from with by about is are was were do did does have has had will would can any other more this that it who what where when which how why many much long tell give enter find choose select add first last middle previous next current main own home there both else all personal basic general student students contact travel travels trip trips detail details information info name names type types kind number numbers size date dates time times day days week year years month history preference preferences option options request requests requirement requirements need needs plan plans reason reasons purpose extra extras special additional further background start end order room rooms bed beds night nights guest guests breakfast luggage baggage pet pets car vehicle seat colour color budget property course courses class classes school insurance destination arrival departure booking check out interest interests hobby hobbies language languages child children parent parents guardian guardians family household partner spouse companion companions job jobs work employer employment studies study education birth age gender nationality marital status title address addresses phone email city country countries town place places point pickup pick up drop off flight flights flying passport passports visa visas dietary diet allergies allergy meal meals health medical accessibility emergency visit visits visited visiting stay stays staying live lived speak speaking travelling traveling""".split()
+TITLE = re.compile("(?<!的)选择|选择(?!$)|第? ?[一二三四五六七八九十0-9]+ ?(?:步骤?|[部分页题])*|" + "报名(?=学校|班级|课程|信息|人|表)|所在(?=$|[^一-鿿]|的)|" + "|".join(sorted(_ZH, key=len, reverse=True)) + rf"|\b(?:{'|'.join(_EN)}|[0-9]+)(?:'s)?\b")
+ASKED = re.compile(r"[?？]\s*$|吗\s*$")
+YOU = re.compile(r"您|你|孩子|\b(?:you|your|who|child)\b", re.I)
+WHICH = re.compile(r"什么时候|(?:去|做|带|学|住|坐|要|吃|想)什么|哪[里儿些个天位家趟班年]|和谁|跟谁|多久|多少[天人钱晚岁]|几[天位个晚岁]|怎么[去来走到]", re.I)      # 没写「您」、没打问号，也是在问
+# 问的是要不要现在就办、填得对不对、填了什么、接下来怎样的
+SETTLING = re.compile(r"现在(?=就|.{0,2}(?:申请|报名|预[订约]|办|开始))|马上|立即|接下来|之后|然后|准备好|确定|填[了过好对完]|写[了过好对完得]|看[过好看]|要改|改动|没问题|满意|对吗|对不对|可以了"
+                      r"|\b(?:next(?! of kin)|sure|happy|correct|right(?! to)|ready|good|okay|ok|answers?|selections?|proceed|continue|go ahead|told|look (?:right|ok))\b"
+                      r"|\b(?:apply|book|register|order|enrol|sign up|submit|pay|start|begin|finish)\w* now\b|\b(?:want|like) to (?:apply|book|register|order|enrol|sign up|submit|pay|start|begin|finish|go on)\b", re.I)
+
+
+def titled(head: str, cells: list[str]) -> bool:
+    """一页的大标题认得出是表上平常的一页：每个字都认得，是格子会问的事（TOPICS 右边）、这一页格子的名字、不添意思的字；或者整句在问他（「你怀孕了吗？」），问的又不是要不要现在就办。"""
+    t = norm(head).casefold()
+    if len(t) > 120:                                                         # 这么长的不是标题
+        return False
+    if ASKED.search(t) and YOU.search(t) or WHICH.search(t):
+        return not SETTLING.search(t)
+    cell = [re.compile(re.escape(w) if not w.isascii() else rf"\b{re.escape(w)}\b") for w in {w for c in cells for w in re.findall(r"[一-鿿]{2,}|[a-z]{3,}", norm(c).casefold())}]
+    known = [m.span() for p in (TITLE, *(right for _, right in TOPICS.values()), *cell) for m in p.finditer(t)]
+    left = [n for n, c in enumerate(t) if c.isalnum() and not any(a <= n < b for a, b in known)]
+    return not any(re.match(r"[一-鿿\d]", t[n]) or not any(a <= k < b for a, b in known for k in range(*_word(t, n))) for n in left)
+
+
+def _word(t: str, n: int) -> tuple[int, int]:
+    """第 n 个字母所在的那个英文词：「nationalit」认的是 nationality，认得一截就算认得整个。"""
+    return n - len(re.search(r"[a-z]*$", t[:n])[0]), n + len(re.match(r"[a-z]*", t[n:])[0])
 
 
 # 预先勾好的一项，去掉不用问的只有两种：收推广的消息；把资料给别的公司做推广。

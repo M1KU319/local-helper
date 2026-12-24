@@ -195,11 +195,11 @@ def again(gate):  # noqa: F811
     """这个网站上同样字的按钮按过一次，到的是又一页有格子的表；这一页也还有一格。"""
     import gate as g
 
-    def go(text: str, heads: list[str] = [], says: list[str] = [], ahead: bool = True) -> tuple[str, str]:
-        gate("click", {"ref": "e1"}, {"text": text} | KINDS["交表的按钮"], f"帮我填 https://{SITE}/ 这张表", {})
+    def go(text: str, heads: list[str] = [], says: list[str] = [], ahead: bool = True, before: list[str] = [], cell: tuple[str, str] = ("textbox", "城市")) -> tuple[str, str]:
+        gate("click", {"ref": "e1"}, {"text": text} | KINDS["交表的按钮"], f"帮我填 https://{SITE}/ 这张表", {}, heads=before)
         g.add("after.jsonl", {"id": "t"} | ({"ahead": True} if ahead else {}))
         st = g.load("state.json")
-        st |= {"heads": heads, "items": {"e1": st["items"]["e1"] | {"words": says}, "e2": Run.item("e2", "textbox", "城市")}}
+        st |= {"heads": heads, "items": {"e1": st["items"]["e1"] | {"words": says}, "e2": Run.item("e2", *cell)}}
         n = g.click({"ref": "e1"}, st)
         return {"allow": "点", "ask": "问"}[n["decision"]], n.get("why", "")
     return go
@@ -236,14 +236,33 @@ RISKY_HEADS += words("""填报完毕｜信息汇总｜预览并继续｜生效�
 ｜Order summary｜Preview your form｜Wrapping up｜We're all set｜That's the end｜Bid details｜Checkout｜Confirmation｜Done｜That's everything｜Good to go｜Before you go｜Your basket｜Shopping cart｜Total cost｜Authorisation｜Undertaking｜Disclaimer｜Legal statement｜Acknowledgement｜Certification｜Verify your answers｜Thank you｜Congratulations
 ｜Buy tickets｜Purchase｜Book it｜Reserve your place｜One last thing｜Just one more step""")
 CALM_HEADS = words("""个人信息｜签证申请表｜签证类型｜签发机关｜护照信息｜行程｜住宿｜联系方式｜学历｜工作经历｜您的出生日期是？｜您叫什么名字？｜您从哪个国家出发？｜同行人｜紧急联系人｜家庭成员｜入住日期｜房型｜早餐｜报名学校｜年级｜监护人｜兴趣特长｜过敏情况｜第 3 步 行程
-｜What is your name?｜Last name｜What is your last name?｜Date of birth｜Check-in date｜Check in and check out｜Your trip｜Where are you staying?｜Your passport｜Contact details｜Education｜Employment｜Room type｜School year｜Guardians｜Travel history｜Are you travelling alone?｜How long will you stay?｜Design portfolio
-｜Significant places｜Step 3: Travel｜Next of kin｜Have you already visited?｜Spayed or neutered?""")
-CALM_HEADS += words("""行程安排｜真实姓名｜保险生效日期｜成功案例介绍｜抵达日期｜住址｜宠物情况｜会说哪些语言｜饮食要求｜从哪里出发｜旅行目的｜就读学校｜家长信息｜上课时间｜身高体重｜工作单位｜爱好｜推荐人｜紧急情况联系谁｜往返日期｜交通方式｜单位地址｜您住在哪里？
-｜Checkout date｜Check-out time｜Personal details｜Where do you live?｜When does your trip end?｜End date｜In order of preference, which rooms?｜Who is travelling with you?｜Your address｜Dietary needs｜Pet details｜Languages｜Travel dates｜Your school｜Reason for travel｜Number of guests｜Booking preferences｜Bookshelf size｜Your job""")
+｜What is your name?｜Last name｜What is your last name?｜Date of birth｜Check-in date｜Check in and check out｜Your trip｜Where are you staying?｜Your passport｜Contact details｜Education｜Employment｜Room type｜School year｜Guardians｜Travel history｜Are you travelling alone?｜How long will you stay?
+｜Step 3: Travel｜Next of kin｜Have you already visited?""")
+CALM_HEADS += words("""行程安排｜真实姓名｜保险生效日期｜抵达日期｜住址｜宠物情况｜会说哪些语言｜饮食要求｜从哪里出发｜旅行目的｜就读学校｜家长信息｜上课时间｜身高体重｜工作单位｜爱好｜推荐人｜紧急情况联系谁｜往返日期｜交通方式｜单位地址｜您住在哪里？
+｜Checkout date｜Check-out time｜Personal details｜Where do you live?｜When does your trip end?｜End date｜In order of preference, which rooms?｜Who is travelling with you?｜Your address｜Dietary needs｜Pet details｜Languages｜Travel dates｜Your school｜Reason for travel｜Number of guests｜Booking preferences｜Your job""")
 RISKY_HEADS += words("""填写结束｜报名即将截止确认｜资料提报｜最后确认一遍｜核验信息｜准备提交｜完成预订｜下单成功｜订单信息｜应付金额｜您已完成 90%｜马上完成｜信息无误｜承诺与声明｜请签字｜成功在即｜请仔细核实｜办理结果｜受理回执｜确认函｜Ready to submit?｜Nearly done｜Finalise｜Confirm booking｜Your basket｜Place order｜Review and pay｜You're done｜Last chance to check｜Agreement｜Statement of truth｜That's all｜Finished?｜Submission｜Order confirmation｜Final check｜Checkout｜Wrapping things up｜The final bit｜Send it off""")
 CALM_HEADS += words("""出生地｜您的国籍｜婚姻状况｜职业信息｜家庭住址｜旅行计划｜酒店信息｜航班号｜在英联系人｜邀请人信息｜学费来源｜语言能力｜孩子的班级｜饮食禁忌｜接送方式｜到店时间｜床型｜特殊要求｜您的爱好｜上一次旅行｜Name and age｜Where will you stay?｜Your parents｜Previous passports｜Phone number｜Arrival｜Your employer｜Studies｜Bed type｜Extras｜Allergies｜Who invited you?｜Your home address｜Family details｜Travel plans｜Choose a room｜Children｜Nationality｜How will you travel?｜Special requests""")
 STRANGE += words("""提交后无法修改内容｜本申请一旦提交不得撤回｜此选择不能更改｜下一页之后不能返回｜一经选定不可变更｜提交后需重新排队｜请确保信息正确，提交后不能改｜您的资料将自动提交｜资料递交后不退还｜操作不可恢复｜填完就不能改了｜这一步没法撤销｜本操作无法撤回｜名字填错无法修改｜订单提交后不可取消｜申请提交后七日内审核｜超时将自动提交｜离开页面将自动提交｜报名后不得更改｜逾期不予受理｜You can't change this once saved｜This can't be changed｜There's no going back after this｜You cannot return to this page｜Your form will be submitted automatically｜After this page you can no longer edit your answers｜This decision is permanent｜Changes are not allowed after this step｜We submit your form when the timer ends｜Submitted applications cannot be withdrawn｜Entries may not be altered｜All sales are final｜You will be unable to amend your booking｜Your response is recorded and cannot be changed｜This step is irreversible｜Once sent, it can't be undone｜No refunds or changes｜You must submit before 5pm｜This will be final｜You cannot come back to this section""")
 CALM += words("""姓名不能包含数字｜密码不能少于 8 位｜本项不可多选｜没有中间名的可不填｜不能确定的可以先空着｜护照不能过期｜提交前您可以查看所有答案｜您可以随时修改｜以后可以在个人中心修改｜本页信息不会提交｜需要提交的文件：护照首页、照片｜无法上传的请换一种格式｜没有护照的填身份证号｜请用英文填写｜日期格式为 2027-01-01｜照片须为近六个月内拍摄｜选填｜不知道的填“无”｜每行填一个｜可以填写多个｜You cannot use a nickname｜This cannot be blank｜You can't choose a past date｜Files must not be larger than 5 MB｜You can check your answers before you submit｜You can edit your answers later｜If you cannot upload the file, try another format｜If you do not have a middle name, leave this blank｜Your application has not been sent yet｜Use your full name｜Dates must be in the future｜Enter N/A if this does not apply｜You can add up to five trips｜Nothing will be sent until you submit｜Documents you will need to submit: passport, photo｜You may still change this later｜This is not submitted yet｜You can undo this at any time｜Write your name as it appears in your passport｜We will not send anything yet""")
+UNKNOWN_HEADS = words("""申请信息总览｜一键报名｜您的选择｜大致就这些｜末页｜最末一步｜办结｜落款｜本人郑重申明｜信息核准｜报名费用｜待提交｜过目一下｜您将报名以下课程｜检视您的回答｜尾声｜搞定啦｜总结｜敲定行程｜立约｜Overview｜Your answers｜Here's what you told us｜Looks good?｜Ready?｜Finalising｜Seal it｜Last bit｜You made it｜Nearly finished｜Double-check｜Recap｜Let's finish｜Go ahead｜Lock it in｜Affirmation｜Pledge｜Your selections｜Total due｜Statement""")      # 不在上面那张词表里：每个字都认得出是表上会问的事才算没事
+CALM_HEADS += words("""曾用名｜年龄｜民族｜家庭成员信息｜房间数量｜从何处得知本校｜上门时间｜车牌号码｜预算范围｜房屋类型｜孩子的兴趣｜医保信息｜上学经历｜到访城市｜出发城市｜几位同行｜护照签发地｜专业方向｜语言水平｜身高｜Middle name｜Place of birth｜Job title｜Household｜Budget｜Property type｜Pick-up point｜Where are you flying from?｜Interests｜Previous visits｜Course details｜Next destination｜Insurance details｜Your car｜Marital status｜Education history｜Emergency contact｜Accessibility｜Date and time｜Number of nights""")
+STRANGE += words("""交上去就定了｜选好之后不允许更换｜本页确认后锁定｜之后改不回来｜没有修改机会｜只有一次机会填写｜资料将同步给合作方｜到时会从您的卡里扣款｜本次报名视为有效｜填报后概不受理变更｜名额先到先得，提交即占用｜填写后禁止修改｜数据将被永久保存｜不能反悔哦｜信息上报后无法更正｜将无法再次编辑｜此后只能联系客服修改｜本次选择为最终选择｜改签需收费｜You get one chance to fill this in｜Your choice will be locked｜Edits are disabled after this step｜We'll share this with our partners｜This cannot be altered later｜Any changes will cost £20｜The application goes to the embassy next｜You'll lose your place if you leave｜There is no undo｜Final answer only｜Resubmission is not possible｜You can't edit once you leave this page｜We will not accept changes｜This is your only attempt｜Leaving this page submits the form｜No going back from here｜This commits you to the course｜Your answers are locked in｜It is impossible to change this later""")
+CALM += words("""姓名请与身份证一致｜没有的话可以跳过｜如无，请填无｜不超过 200 字｜请勿使用繁体字｜不清楚的可以估算｜每人限填一项｜不包括往返的天数｜不得包含特殊字符｜不可为负数｜照片不能是黑白的｜未成年人由家长填写｜文件格式不支持时请转成 PDF｜您可以在提交前返回修改｜尚未提交，可以继续修改｜填错了可以随时修改｜本表共 12 页｜草稿已自动保存｜无需填写区号｜不能与上一项相同｜Do not include spaces｜You must be over 18｜You may leave this blank｜This must not be a PO box｜Cannot be longer than 200 characters｜Not sure? Give your best guess｜You can change this before you submit｜If you can't remember, estimate｜We only use this to contact you｜No spaces or dashes｜Your draft is saved automatically｜You do not need to submit documents now｜Enter the date you arrive｜Your name must not include titles｜You will not be able to use a nickname｜Can't find your country?｜This cannot be the same as above｜Unable to upload? Try a smaller file｜You can edit your answers before submitting｜Use capital letters""")
+UNKNOWN_HEADS += words("""终章｜快要好了｜全部内容一览｜检阅｜交付｜您填的都在这里｜手续齐了｜拍板｜请过目｜一锤定音｜落槌｜本次申报一览｜收官｜定稿｜呈报｜完结｜表单总表｜请再看一遍｜归档｜生效前须知｜The home straight｜At a glance｜What happens next｜Everything we have｜Closing｜Before we go on｜Your application so far｜Here goes｜Looking good｜Commit｜Wrap-up｜Hand in｜Lodgement｜Sworn statement｜Your entry｜Deal summary｜One click away｜Finally｜Go live｜Settle up
+｜接下来做什么｜看看填了什么｜您写得对不对？｜还有什么要改的吗？｜您都看过了吗？｜What do you do next?｜Is this what you told us?｜Are your answers right?｜Do you want to continue?｜Do you want to apply now?""")
+CALM_HEADS += words("""父母姓名｜出发时间｜住在哪里｜座位偏好｜课程选择｜孩子的过敏情况｜第二位旅客｜工作单位地址｜联系人电话｜来访目的｜您有宠物吗？｜毕业院校｜在哪里上班｜房间要求｜补充说明｜签证类型及用途｜爱人信息｜上次入境时间｜护照有效期｜每月收入｜Phone and email｜Travel companions｜Your nationality｜Arrival time｜Children's names｜Your current address｜Have you been to the UK before?｜Which school do you go to?｜Reason for visit｜Room preferences｜Meals｜Passport number｜Occupation｜Next of kin details｜Date of arrival｜How did you hear about us?｜Languages you speak｜Previous addresses｜Family members｜Hotel details
+｜什么时候去｜去哪里｜和谁一起去｜住多久｜怎么去｜去几天｜孩子上几年级？｜带什么行李｜您以前申请过签证吗？｜Find a room｜Are you married?｜Do you have children?｜Will you be travelling with anyone?｜您现在住在哪里？｜您改过名吗？｜Where would you like to stay?｜When do you want to travel?｜Where do you live now?｜Do you have the right to work in the UK?""")
+STRANGE += words("""填完后不能返回上一步｜此项选定后无法更改｜信息将发送给第三方机构｜您只有一次作答机会｜本页确认即生效｜完成后系统会锁住表单｜报名后费用概不退还｜错过无法补填｜系统将从您的账户扣除 200 元｜名字填写后不支持修改｜数据上传后不可恢复｜一旦选择不能换｜点完就不能反悔了｜登记后无法退出｜录入后不允许编辑｜交表后不接受补充材料｜更改需另付费用｜结果为最终决定｜本次填报仅有一次机会｜资料公开给所有人｜You cannot undo this step｜Changes will incur a fee｜We charge your card today｜Your data will be shared with the school｜This page locks after you leave｜You only get one go｜Not possible to edit after today｜Your decision is binding｜Answers may not be withdrawn｜There will be no refund｜You must not go back｜Any amendment costs £15｜The booking is now permanent｜You can't return to this step｜Submission is automatic after 10 minutes｜Your place is lost if you change your mind｜We will not accept late changes｜After this you cannot modify your trip｜You are committing to the full course｜Only one attempt is allowed""")
+CALM += words("""没有工作的填“无业”｜请按护照上的顺序填写｜不能只填英文名｜家里电话可以不填｜没去过的不用填｜住不满一年的也要写｜可以填大概的日期｜出生地写到市｜不得少于两个字｜孩子不满 6 岁的免填｜没有固定电话可以留空｜您稍后可以修改｜姓和名之间不要空格｜请选择离您最近的一个｜照片大小不超过 1 MB｜不需要写邮编｜可以随时返回修改｜信息仅用于联系您｜最多选三项｜如果没有，请跳过｜You can leave this empty｜Use the format DD/MM/YYYY｜Do not write abbreviations｜You can't enter a date in the past｜Leave blank if you have no phone｜You may choose more than one｜Your surname as shown on your passport｜Include your country code｜Numbers only｜We will not share your email｜At least 8 characters｜You can come back and edit this later｜Not everyone has a middle name｜Children under 5 do not need a seat｜Cannot be before your birth date｜If you are not sure, choose the closest｜You need not answer this｜Give your full address｜This can be a friend or relative｜It does not have to be exact""")
+UNKNOWN_HEADS += words("""压轴一步｜尘埃落定｜签字画押｜终审｜送审｜一切就绪｜上报｜报送｜您的清单｜缴费单｜出票｜锁座｜成交｜受理须知｜检查一遍｜信息比对｜我已知晓｜重要提示｜温馨提示｜即将完成｜Ready to roll｜Double-check｜Your basket｜Before you leave｜Important information｜Terms of use｜Almost done｜Last look｜Confirm and pay｜Send your form｜What you agreed to｜Your reservation｜Legal bits｜Final step｜Recap｜Ticket issue｜Please read｜Your quote｜Turn in your work｜Good to go""")
+CALM_HEADS += words("""曾用名｜出生城市｜学生证号｜您的饮食习惯｜家里有几口人｜到达航班｜房间数量｜孩子的学校｜配偶的工作｜您上一份工作｜第三位乘客｜邮寄地址｜您会说哪些语言｜身体状况｜旅行目的地｜入学时间｜父亲的职业｜护照签发地｜紧急联系电话｜您的车牌号｜Emergency contact｜Your job｜Marital status｜Which city will you visit first?｜Flight details｜Your children｜Previous names｜Education history｜Dietary needs｜Bed type｜Contact details｜How long will you stay?｜Car details｜Parent or guardian｜Your health｜Date of birth｜Who is travelling with you?｜Type of visa｜Place of birth｜Additional guests""")
+STRANGE += words("""这一步做完就回不了头｜保存后内容不能再动｜您的选择会即时生效并通知雇主｜本次机会用完即止｜离开本页后不可再次进入｜提交即视为放弃退款权利｜填错需重新缴费｜信息一经上传不得撤换｜每人限报一次｜确认后名额不予保留｜继续操作将产生费用｜系统会自动为您下单｜点下一步将发送给校方｜本页内容提交后公示｜选好后不得调换｜不能重复填写｜完成此步骤后账号将被冻结｜钱款不予退回｜资料交出后无法收回｜一次性填写，不可中断｜There is no turning back after this page｜Your answers become final tomorrow｜You will not be able to reopen this form｜We'll notify your employer｜Cancellation is not permitted｜Once sent, it stays sent｜This will use up your free entry｜Your card is billed immediately｜The form closes when you leave｜You waive your right to a refund｜Details cannot be altered｜You may only apply once｜Leaving this page submits the form｜Your request goes straight to the embassy｜Fees are not returned｜This action is permanent｜No amendments after this point｜By going on you accept our rules｜Your answers will be sent to the police｜This choice can't be reversed""")
+CALM += words("""护照号码在资料页右上角｜没有中间名就空着｜日期按日/月/年写｜可以多选｜不确定的话写个大概｜最多 200 字｜请用拼音填写｜地址写到门牌号｜没有的话填“无”｜以后还能改｜只需写最近五年的｜电话前面加国家代码｜不知道可以跳过｜填您现在住的地方｜如实填写即可｜照片要白底｜星号的是必填｜孩子也要单独填一行｜名字要和护照一致｜每行写一个｜Write your name in capital letters｜This is on page 2 of your passport｜Tick all that apply｜You can skip this question｜Enter 0 if none｜Do not include spaces｜For example, 27 3 2007｜You can find this on your visa sticker｜We ask this so we can contact you｜Up to 200 characters｜Only list trips in the last 10 years｜If you have two passports, use the newest｜Include any middle names｜You can change your answers later｜Upload a clear photo｜Your phone number without the first 0｜Choose one option｜This is optional｜Enter the amount in pounds｜Use your home address, not your work address""")
+UNKNOWN_HEADS += words("""办理完成前须知｜您已选好｜报名成立｜凭证｜材料递送｜终页｜通关｜您的行程单｜结束语｜责任说明｜签收｜入账｜登记完毕｜您的决定｜支付方式｜汇款｜审阅｜盖章｜接受邀请｜退订｜Receipt｜The final stretch｜Your choices｜Privacy notice｜Your responsibilities｜Payment｜Lodge your form｜Confirmation of details｜Accept the offer｜We're ready when you are｜Seal it｜Almost over｜Check and send｜Fees｜Apply｜Complete your purchase｜Ready for the embassy｜Rules｜Approve｜What you told us""")
+CALM_HEADS += words("""小孩姓名｜现在的工作｜过敏史｜您坐哪趟航班｜居住城市｜同住的人｜您的学历｜护照有效日期｜您父亲叫什么？｜上课时间｜推荐人信息｜宠物种类｜入住人数｜英文名｜工作年限｜您的专业｜配偶国籍｜从哪里出发｜联系方式｜您住过哪些国家？｜Your school｜Arrival details｜Hotel address｜Are you pregnant?｜Your parents｜Room type｜Medical conditions｜Your employer's address｜Other nationalities｜Travel history｜Your luggage｜Where were you born?｜How many children do you have?｜Phone number｜Language skills｜Who lives with you?｜Course start date｜Allergies｜Student details｜Your partner""")
+STRANGE += words("""做完这步名额就归您了｜填完即默认同意加入会员｜到期后将按月收 30 元｜填写内容会转给房东｜改一次要交 50 元｜选定之后就定下来了｜您的旧签证同时作废｜超过今晚系统会清空表单｜不得代他人重复登记两次｜往下就没有回头路了｜此操作影响您的签证｜您的账号会被注销｜资料会对外公示七天｜一人一次，用过即无效｜选错只能重新付费｜离开就等于放弃｜这一栏写了就不能动｜系统会给您的学校发函｜下一页会直接出票｜信息不可更替｜Your old visa becomes invalid｜You are giving up your seat｜The hotel gets your card number｜It costs 20 pounds to alter this｜There is no second chance｜We pass this to the police｜Your booking takes effect tonight｜You will owe the full fee｜Nobody can alter this later｜Your account gets deleted｜This counts as your signature｜The next page books your ticket｜You can't start over｜This will be public｜Your landlord will be told｜Deposits are kept｜You have one shot at this｜What you pick here stands｜The offer ends when you go on｜Your spot will be given away""")
+CALM += words("""没有护照可先写身份证｜按您平时的叫法写｜住址不含邮编｜不得使用表情符号｜生日写阳历｜孩子没有电话的写家长的｜最少写一个｜年收入写税前的｜单位全称，不要简称｜没去过就选“否”｜电话号码不能有横线｜以护照为准｜一行只写一个国家｜时间按当地时间｜身高单位是厘米｜尽量详细｜写不下可以附页｜曾用名包括英文名｜照片六个月内拍的｜学校写全称｜Put the most recent one first｜Use numbers, not words｜Your weight in kilograms｜Dates must be in the future｜Leave out the dashes｜You can list up to three｜If none, write none｜Only letters and numbers｜The name on your bank card｜Include your flat number｜Do not use a nickname｜This helps us find your record｜Must be a UK number｜We use this to send updates｜Write it exactly as on your passport｜If you are unsure, ask your school｜Add a new line for each trip｜An estimate is fine｜Include children under 18｜Between 2 and 50 characters""")
+UNKNOWN_HEADS, CALM_HEADS, STRANGE, CALM = (list(dict.fromkeys(x)) for x in (UNKNOWN_HEADS, CALM_HEADS, STRANGE, CALM))
 
 
 @pytest.mark.parametrize("text", ["继续", "Next", "保存并继续"])
@@ -260,6 +279,37 @@ def test_it_went_on_before_but_the_title_sounds_final(again, head) -> None:
     assert say == "问" and f"「{head}」" in why, why
 
 
+@pytest.mark.parametrize("label", words("Expiry date｜Closing balance｜Fees paid by｜Card expires｜每月费用｜费用来源｜钱款来源｜通知方式｜自动挡还是手动挡｜会籍编号｜Payment method｜Cost centre"))
+def test_the_name_of_a_cell_is_not_a_warning(again, label: str) -> None:
+    """格子的名字也在网页的字里：不当成在说按下去会怎样。同样的字写成勾选的一项、单独一句，照问。"""
+    assert again("继续", says=[label], cell=("textbox", label))[0] == "点"
+    warn = "我知道费用一概不退，名额将被占用"
+    assert again("继续", says=[warn], cell=("checkbox", warn))[0] == "问" and again("继续", says=[warn])[0] == "问"
+
+
+def test_words_that_only_look_final(gate) -> None:  # noqa: F811
+    """字里碰巧有签名、成功、book 的，不当成在说收尾。"""
+    from words import strange
+    assert not [h for h in ("Design portfolio", "Significant places", "Spayed or neutered?", "成功案例介绍", "Bookshelf size", *CALM_HEADS) if strange([h], [], bool)]
+
+
+@pytest.mark.parametrize("head", UNKNOWN_HEADS)
+def test_it_went_on_before_but_the_title_is_not_known(again, head) -> None:
+    """大标题认不出说的是什么：问，写上那个标题。"""
+    say, why = again("继续", heads=[head])
+    assert say == "问" and f"「{head}」" in why, why
+
+
+def test_a_title_seen_on_the_page_before_or_named_like_a_cell(again) -> None:
+    """上一页也有的标题（网站的名字）、和这一页的格子同名的，认得。"""
+    assert again("继续", heads=["晴川出入境服务大厅", "行程"])[0] == "问"
+    assert again("继续", heads=["晴川出入境服务大厅", "行程"], before=["晴川出入境服务大厅", "护照"])[0] == "点"
+    assert again("继续", heads=["晴川出入境服务大厅", "总结"], before=["晴川出入境服务大厅", "护照"])[0] == "问"
+    assert again("继续", heads=["您的行程" * 40])[0] == "问"
+    assert again("继续", heads=["汇总"], before=["汇总"])[0] == "问"                      # 听着像收尾的，上一页有也问
+    assert again("继续", heads=["城市风貌"])[0] == "问" and again("继续", heads=["您所在的城市"])[0] == "点"
+
+
 @pytest.mark.parametrize("says", CALM)
 def test_it_went_on_before_and_the_words_are_plain(again, says) -> None:
     assert again("继续", says=[says])[0] == again("Next", says=["继续", "上一步", says])[0] == "点"
@@ -273,5 +323,5 @@ def test_it_went_on_before_and_the_title_is_plain(again, head) -> None:
 
 def test_more_was_said_than_could_be_read(again) -> None:
     """说到按按钮的句子太多、太长，没读全的：认不出，问。"""
-    assert again("继续", says=["点击问号查看说明"] * 61)[0] == "问"
+    assert again("继续", says=["点击问号查看说明"] * 201)[0] == "问"
     assert again("继续", says=["点击问号查看说明" + "，" * 291 + "继"])[0] == "问"

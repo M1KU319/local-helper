@@ -10,13 +10,15 @@
   moves(url)      打开这个网址就把一件事做了（/order/3/cancel、?action=del、/tijiao、/buy/3、/activate?token=…）；decoded(url) 解开的网址，给他看的。
   final(heads, words) 网页写着按下去就是交、就算同意、会扣钱的那一句（「点击继续即表示提交」「By continuing you agree」「核对并提交」）。
   midway(text)    网页写着第几步共几步、后面还有。
-  strange(heads, words) 这一页说的里面，认不出没事的那一句：没写第几步、只是同样的按钮按过一次去了又一页表，才看它。
+  strange(heads, words, plain) 这一页说的里面，认不出没事的那一句：没写第几步、只是同样的按钮按过一次去了又一页表，才看它。标题认不认得出，另看 topics.titled。
+  to_come(says)   一句话说了会怎样、不能怎样、要花钱，又认不出是在教他怎么填。
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 # ───────────── 动作 ─────────────
@@ -258,11 +260,24 @@ SOUNDS_FINAL = re.compile(r"确认|核对|检查|提交|递交|最后|最终|完
                           r"|\b(?:summary|preview\w*|nearly|one (?:more|last) (?:thing|step)|wrap(?:ping)?(?: \w+)? up|all set|good to go|before you go|done|that's (?:everything|all|it)|the end(?! of (?:your|the|this) (?:trip|stay|visit|course|contract|lease|tenancy)\b)"
                           r"|(?<!birth )(?<!in )orders?|bid(?:s|ding)?|deal|basket|cart|checkout(?! (?:date|time|day)\b)|total(?! number| income)|buy|purchas\w*|reserve|book (?:it|now|your|this|tickets?)|oath|undertaking|disclaimer|legal(?! (?:name|guardian|status|address))|acknowledg\w*|certif(?:y|ication)|authori[sz]ation|verif\w*|thank\w*|congrat\w*)\b"
                           r"|\b(?:submi\w*|send\w*|sent|confirm\w*|check(?![ -]?(?:in|out)\b)\w*|review\w*|final\w*|last(?! name)|almost|ready|about to|agree\w*|consent\w*|terms|declar\w*|sign(?:s|ed|ing|atures?)?|complet\w*|finish\w*|pay(?:s|ing|ments?)?)\b")
-TOLD = re.compile(r"点击|单击|轻触|点(?=一?下|按|[「“\"'【]|下一|继续|保存|按钮|这里|此处)|按(?!照|时|期|月|年|日|天|周|季|比例|揭|摩|需|规定|要求|顺序|实际)|继续(?!教育)|下一[步页题项]|保存|存(?=[为成好草下])|最后一?[步页题项关]"      # 说到按按钮、往下走、存下，说到最后一页
+TOLD = re.compile(r"点击|单击|轻触|点(?=一?下|按|[「“\"'【]|下一|继续|保存|按钮|这里|此处)|按(?!照|护照|当地|[您你](?:平时|现在|护照|证件)|时|期|月|年|日|天|周|季|比例|揭|摩|需|规定|要求|顺序|实际)|继续(?!教育)|下一[步页题项]|保存|存(?=[为成好草下])|最后一?[步页题项关]"      # 说到按按钮、往下走、存下，说到最后一页
                   r"|\b(?:click|press(?!ure)|tap|hit|continu(?!ous)|proceed|sav(?:e|ing)|next(?! of kin| (?:year|month|week|day))|button|(?:last|final) (?:step|page|section|question|stage|part|screen))")
 # 没提到按按钮，只说交了就改不了、撤不回的；说到提交的也看
-FIXED = re.compile(r"提交|递交|交上去|撤[销回]|反悔|不可逆|概不|不予|不接受|一经|[改退]不了|(?:不[可能得许]|无法|没法|没办法)[^，,。；;]{0,6}(?:改|退|返回|变更|撤|恢复|重来)"
-                   r"|\bsubmi|irrevers|\bundo(?:ne)?\b|\bbinding\b|\bno (?:changes|refunds?|way back|going back)\b|\b(?:is|are|be) (?:final|permanent)\b|\bnot allowed after\b|(?:\b(?:cannot|can not|unable to|not be able to|no longer|not possible to|no way to|(?:may|must|could) not)\b|\b(?:can|won|couldn)'t\b)[^,.;]{0,30}\b(?:chang|edit|amend|alter|modif|undo|(?:go|come) back|return|withdraw|cancel|revers)", re.I)
+_EDIT = r"(?:chang|edit|amend|alter|modif|undo|undone|correct|(?:go|come) back|return|withdraw|cancel|revers)\w*"
+FIXED = re.compile(r"提交|递交|交上去|撤[销回]|反悔|不可逆|概不|不予|不接受|一经|即生效|无法补|扣除|换不[了回]|不能换|[改退]不[了回]|[改退][不没]?回不来|锁(?:定|住|死)|视为|最终(?:选择|决定|结果)|只有一次|仅有?一次|唯一(?:的)?(?:一次)?机会|扣款|扣费|从.{0,8}卡[里中上]|永久"
+                   r"|(?:不[可能得许再予]|不允许|不接受|不受理|不支持|无法|没法|没办法|禁止|严禁|没有(?=.{0,4}(?:机会|余地|可能)))[^，,。；;]{0,8}(?:[修更]改|改[动正回]?|更[正换]|变更|编辑|退|返回|撤|恢复|重来|重填)|没有[修更]?改.{0,3}(?:机会|余地|可能)"
+                   r"|(?:同步|共享|提供|转发|发送|公开|披露)给|只能.{0,8}(?:客服|人工).{0,4}(?:修改|更改|处理)|(?:修改|更改|改签|退改).{0,4}(?:收费|付费|扣)"
+                   rf"|\bsubmi|irrevers|\bundo(?:ne)?\b|\bbinding\b|\block(?:s|ed)?\b|\bcharged?\b|\bcommits? you\b|\bone (?:chance|attempt|try|go)\b|\bonly (?:chance|attempt|try)\b|\bfinal (?:answer|choice|decision)|\b(?:is|are|be) (?:final|permanent)\b|\bdisabled after\b|\bnot allowed after\b"
+                   rf"|\bno (?:changes|refunds?|way back|going back)\b|\bnot accept (?:\w+ )?changes\b|\b(?:changes?|edits?|amendments?) .{{0,20}}\b(?:cost|fee|charge)|\bnow permanent\b|\blost if you\b|\bcommitting\b|\bshared with\b|\blose your\b|\bshare .{{1,20}} with\b|\b(?:not|no longer|im)\W?possible\b(?! to upload)|(?:\b(?:cannot|can not|unable to|not be able to|no longer|no way to|(?:may|must|could) not)\b|\b(?:can|won|couldn)'t\b)[^,.;]{{0,30}}\b{_EDIT}", re.I)
+# 说会怎样、不能怎样、只有这一回、要花钱的：去掉认得出是在教他怎么填的（USUAL），还剩下这样的字，就当成认不出
+AHEAD = re.compile(r"不[可能得许准予再]|不允许|无法|没法|没办法|将|会|限.{0,6}[一1] ?次|一次|即止|回不了|费|钱|款|冻结|注销|作废|失效|公示|公开|下单|放弃|通知|代[您你为]|自动|立即|即时|马上|归.{0,6}(?:所有|了)|就[^，,。；;]{1,8}了$|默认同意|回头路|影响[您你]|生效"
+                   r"|\b(?:will|shall|cannot|can not|(?:may|can) only|only (?:once|one (?:chance|time|go|try))|once(?=\.?$| (?:only|per|sent|done|gone|paid|made|chosen|it))|no (?:turning|way|going|amend\w*|chang\w*|refund\w*|cancel\w*|exception\w*|further|second)|(?:may|must|is|are|be) not|not (?:be )?(?:permitted|allowed|returned|refunded|accepted|possible|reopen\w*|repeat\w*)"
+                   r"|permanent\w*|final\w*|clos(?:es?|ed|ing)|waiv\w*|forfeit\w*|bill(?:s|ed|ing)?|fees?|costs?|money|pay\w*|deduct\w*|straight to|stays?(?= (?:sent|locked|as))|use up|expires?|expired|automatically|immediately|instantly|becomes?|takes? effect|counts? as|giv(?:e|ing) up|gets? (?:your|deleted|cancel\w*)|pass(?:es|ed)? (?:this|it|your .{1,20}) (?:to|on)|nobody can|(?:is|are) kept|ends? (?:when|once|if)|one shot|stands|accept\w*|agree\w*|notif\w*|leaving|go(?:es|ing) (?:to|on|live))\b|(?:\b(?:can|won|mustn|shan)'t|'ll)\b")
+USUAL = re.compile(r"不[可能得要](?:为空|留空|空着?|超过|多于|少于|大于|小于|早于|晚于|低于|高于|短于|包含|含有?|只[填写]|[填写漏用]|使用|输入|[带加]空格|有(?:空格|横线|标点|符号)|相同|一样|重名|模糊|[多单]选|选择?(?:周末|节假日|过去|以前|早于)|确定|过期|为?负|是|[与跟和]|重叠|看不清|出现)|无法(?:上传|显示|看到|看清|确定|提供|记起|记得|填写)|没有?办法提供"
+                   r"|会(?:议|员|计|话|说|讲)|[社工商协]会|将来|(?:我们|信息|资料|号码|邮箱|这[些个]?|它|该信息|只|仅|才)*+(?:会|将)(?:只|仅)?(?:用[于来它这]|联系[您你]|给[您你]打|打[给这]|发(?:邮件|短信|信)?给[您你]|问[您你到]|用到|看到|显示)|通知[您你](?!的)"
+                   r"|第一次|[上每多几]一?次|一次[以及]|自动(?:计算|填[充入好]|补全|带出|保存|识别|换算)|(?:[生学住保路]|住宿|医药|生活)费(?:由|来源|是|谁|多少)|费用(?:来源|由|是|谁)|存款|[付出]钱的?人|谁(?:出钱|付钱|付费|承担)"
+                   r"|\b(?:(?:we|this|it|they)(?: will|'ll) (?:only |also |never |not |then )*(?:use(?! up)|ask|contact|call|email|text|need|show|help|send you|be used|share)|you(?: will|'ll) (?:also |only |then )?(?:need|find|be asked|see|get|be able to (?:change|edit|come back|go back|return|save|add))|you will not be able to (?:use|enter)|will you|who (?:will|is going to) (?:pay|cover)"
+                   r"|(?:cannot|can not|must not|may not|can't|mustn't) (?:be (?:before|after|blank|empty|more|less|longer|shorter|earlier|later|in the|older|younger|larger|smaller|bigger|over|under|negative|zero|an?|the)|enter|use|include|contain|remember|find|exceed|upload|see|read|choose (?:an?|the|dates?|more|both))|(?:not |un)(?:be )?able to (?:use|enter|choose|upload|find)|(?:is|are|do|does) not (?:required|needed|sure|have|need|include)|school fees|tuition fees|stays? (?:in|at|with)|going to (?:stay|visit|study|work))\b")
 NOT_SENT = re.compile(r"(?:不会|并?不|尚未|还未|还没|没有)(?:立即|马上|直接|自动|真的)?(?:被)?(?:提交|递交|交上去|发送|扣款|扣费|收费)(?:您的?|你的?|任何)?(?:申请|表格|信息|资料|内容|东西)?"
                       r"|\bnothing (?:is|will be) (?:submitted|sent) until you (?:(?:press|click|select|tap) )?submit\b(?: (?:button )?(?:on|at) the (?:last|final) page)?|\bnothing (?:is|will be) (?:submitted|sent|charged)\b(?: (?:when|until) you)?|(?:\b(?:we|it|this|your (?:application|form|answers)) )?\b(?:has|have) not (?:yet )?(?:been )?(?:submitted|sent)\b(?: anything)?(?: yet)?|(?:\b(?:we|it|this|your (?:application|form|answers)) )?\b(?:will not|won't|does not|doesn't|do not|don't|is not|isn't|are not|aren't) (?:be )?(?:yet )?(?:submit(?:ted)?|sen[dt]|charged?|lodged?)\b(?: yet\b)?(?: (?:your |the |this |any)?(?:application|form|answers|thing|information)?\b)?")
 STAKE = re.compile(r"送|寄|转交|交给|通知|联系(?!方式|人|电话|信息|地址)|核对|无误|检查|完毕|全部|所有|最后|最终|即将|声明|签(?!证|发)|条款|协议|知情|付|费|扣|款|钱|收取|订单|占用|名额|机会|失效|审|代表|意味|等于|无须|一旦|账[号户]|套餐|方案|优惠|券|车票|机票|门票|选课|合同|将|会(?!议|员)|即(?!可)|自动|锁|排队|名单|我们|人员|系统|使馆|视"
@@ -281,7 +296,7 @@ CALM = _any(
     rf"(?:{_PRESS})(?:后|之后|以后)?(?:您|你|即?可以?|就?能|来|以便?|便可)*+(?:{_SEE})", rf"(?:{_PRESS})(?:即可)?",
     rf"{_FILLED}(?:后|之后|以后)?(?:{_PRESS})?(?:即可)?", rf"(?:在?(?:{_PRESS})(?:之前|以前|前))?(?:请|您|你|需要?|先|提前|务必)*+(?:准备|备|带|拿)(?:好|齐).{{1,24}}",
     r"(?=.{0,20}(?:可以?|能|随时|下次|以后|稍后|后面))(?:(?:本页|信息|内容|资料)?保存(?:后|以后|之后)?|之后|以后|后面|后续|下次|稍后|随时|您|你|也|都|仍|还|可以?|能|先|再|回来|返回|登录后?|继续|接着|来)*+(?:(?:修改|更改|编辑|改|填写?|补填)(?:内容|信息|答案)?)?",
-    rf"{_BY}(?:click|press|tap|select|hit|choose|use)(?: on)? {_THING}(?: (?:to|and) (?:{_DO})| for (?:help|an example|more (?:information|details|help))| (?:if you want to|to) (?:come back|continue|finish) later| (?:when|once) you have (?:answered|filled in) (?:this|the) (?:page|question|section))?", rf"(?:please |then |you can )*continue to the next (?:page|step|section)", rf"(?:再|请|然后)*+(?:{_SEE})", r"(?:your )?(?:answers?|progress|changes) (?:is|are|will be) (?:automatically )?saved(?: automatically)?(?: as you go)?",
+    rf"{_BY}(?:click|press|tap|select|hit|choose|use)(?: on)? {_THING}(?: (?:to|and) (?:{_DO})| for (?:help|an example|more (?:information|details|help))| (?:if you want to|to) (?:come back|continue|finish) later| (?:when|once) you have (?:answered|filled in) (?:this|the) (?:page|question|section))?", rf"(?:please |then |you can )*continue to the next (?:page|step|section)", rf"(?:再|请|然后)*+(?:{_SEE})", r"(?:your )?(?:answers?|progress|changes|drafts?|work) (?:is|are|will be) (?:automatically )?saved(?: automatically)?(?: as you go)?",
     r"(?:please )?(?:once you have |once you've |when you have |after you have )?(?:fill(?:ed)? (?:in|out)|enter(?:ed)?|answer(?:ed)?|choose|chosen|select(?:ed)?) (?:this|the|your|an?)\b.{0,30}",
     r"(?:please )?(?:(?:have|get|keep) .{1,40}? (?:ready|to hand|at hand|handy)|(?:gather|prepare) .{1,40}?)(?: before (?:you )?(?:continu\w+|proceed\w*|start\w*|(?:click|press|select)\w* (?:next|continue)))?",
     rf"(?:you |can |may |also |always |still |please |and )*+(?:save(?: (?:your|this|the) \w+)?(?: and )?)?(?:(?:come back|return|continue|(?:finish|complete) (?:it|this)|(?:go back )?(?:and )?change (?:this|it|them|your answers?)|edit (?:this|it|them|your answers?))(?: to (?:it|this))? (?:{_LATER}))", rf"save your (?:progress|answers|work|draft)")
@@ -291,9 +306,10 @@ LEAD = _any(rf"(?:在)?(?:{_PRESS})(?:之前|以前|前|后|之后|以后)", r"[
 
 # 整句说到提交、撤回，认得出没事的：提交以前还能改、能看；要交哪些材料；填错了能撤回
 SPOKEN = _any(
+    r"(?:您的?|本页)?(?:草稿|内容|进度|信息|答案|资料)?(?:已|会|将)?(?:经)?自动保存(?:草稿|内容|进度)?",
     r"(?:(?:您|你|都|还|也|仍|可以?|能|在)*+(?:最后一页|正式|最终)*+提交(?:之前|以前|前)[,，]?)(?:您|你|都|还|也|仍|可以?|能|随时|再|先|返回|回来|进行)*+(?:修改|更改|编辑|检查|查看|核对)(?:所有|全部|已填)?的?(?:内容|信息|答案|资料)?",
     r"(?:您|你|需要?|须|应|请)*+提交的?(?:以下|下列)?(?:材料|资料|文件|证件|照片|证明)(?:的)?(?:清单|说明|列表|要求)?(?:如下)?", r"(?:填错了?|您|你|都|也|还|以后|之后|随时)*+(?:可以?|能)(?:随时)?撤[回销](?:上一步|修改|更改)?",
-    r"(?:the )?(?:documents?|files?) you(?: will|'ll)? (?:need|have) to submit", r"(?:您|你|的|还|现在|目前|本页|此页|这一页|申请|表格|内容|信息|资料)++",
+    r"(?:the )?(?:documents?|files?) you(?: will|'ll)? (?:need|have) to submit", r"you (?:do not|don't) (?:need|have) to submit \w+(?: \w+)? (?:now|yet|today|at this stage)", r"(?:您|你|的|还|现在|目前|本页|此页|这一页|申请|表格|内容|信息|资料)++",
     r"you (?:can|may|will be able to) (?:still |also |always )*+(?:change|edit|review|check|undo|go back and (?:change|edit|check))(?: (?:this|it|them|your (?:answers?|details|information)))?(?: (?:at any time|any time|later))?(?: before (?:you )?submit(?:ting)?(?: (?:it|your application|the form))?)?")
 
 
@@ -314,8 +330,14 @@ def harmless(says: str) -> bool:
     return all(CALM.fullmatch(p) or LEAD.fullmatch(p) or WHOLE.fullmatch(p) or sent and SPOKEN.fullmatch(p) for p in parts) and (sent or any(not LEAD.fullmatch(p) for p in parts))
 
 
-def strange(heads: list[str], words: list[str]) -> str:
-    """这一页上认不出没事的那一句：大标题里有确认、提交、最后、声明、汇总、订单这些字的，不管整句像不像；这张表单里说到按按钮、往下走、存下，或者说到提交、说改不了撤不回，又不是 harmless 的。没有是空的。
+def strange(heads: list[str], words: list[str], plain: Callable[[str], bool]) -> str:
+    """这一页上认不出没事的那一句：大标题里有确认、提交、最后、声明、汇总、订单这些字的，不管整句像不像；这张表单里说到按按钮、往下走、存下，或者说到提交、说改不了撤不回，或者说了会怎样、不能怎样（to_come），又不是 harmless 的。没有是空的。
+    plain：这一句只是一格的名字、表上平常的几个字（「Expiry date」「每月费用」），不看它说会怎样。提交、按下去这些照看。
     只在「下一步」没写第几步、放行的凭据只是按过一次的时候看。句子太长、太多，browser.mjs 没给全的，也算认不出。"""
     low = lambda x: unicodedata.normalize("NFKC", x).casefold().replace("’", "'")          # noqa: E731
-    return next((h for h in heads if SOUNDS_FINAL.search(low(h))), "") or next((w for n, w in enumerate(words) if n >= 60 or (TOLD.search(low(w)) or FIXED.search(low(w))) and (len(w) >= 300 or not harmless(w))), "")
+    return next((h for h in heads if SOUNDS_FINAL.search(low(h))), "") or next((w for n, w in enumerate(words) if n >= 200 or (TOLD.search(low(w)) or FIXED.search(low(w)) or to_come(low(w)) and not plain(w)) and (len(w) >= 300 or not harmless(w))), "")
+
+
+def to_come(says: str) -> bool:
+    """一句话说了会怎样、不能怎样，又认不出是在教他怎么填。问他的一句（「您会说哪些语言？」）不算。"""
+    return not says.rstrip().endswith(("?", "？")) and bool(AHEAD.search(USUAL.sub(" ", NOT_SENT.sub(" ", says))))

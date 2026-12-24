@@ -89,11 +89,11 @@ const describe = sent(function (el) {
       lines.at(-1).push([n.data, e.closest(KEY)]); last = at;
     }
     const said = lines.flatMap((l) => (l.some(([x, key]) => x.trim() && !key) ? [l.map(([x]) => x).join('')] : [...new Set(l.map(([, key]) => key))].filter(Boolean).map((key) => l.filter(([, k]) => k === key).map(([x]) => x).join(''))));
-    const told = /[点按击继存选]|下一|最后|click|press|continu|select|proceed|submit|sav|tap|choos|last|final|next|button|提交|递交|撤|反悔|不可逆|概不|不予|不接受|一经|[改退]不了|不[可能得许]|无法|没法|没办法|交上去|irrevers|undo|binding|no (?:changes|longer|way|refund|going)|(?:is|are|be) (?:final|permanent)|not allowed|not (?:be able|possible)|cannot|can not|(?:may|must|could) not|unable|(?:can|won|couldn)[’']t/i, on = /^(?:此|这|该|本操作|之后|随后|届时|然后|一旦|(?:this|it|that|these|then|after|once|you|we)\b)/i;
+    const told = /[点按击继存选改退换补锁撤扣费钱款给将会限]|不[可能得许准予再允支受接]|下一|最后|最终|提交|递交|交上去|反悔|不可逆|概不|一[经次]|无法|没法|没办法|即[止时将生]|回不了|视为|机会|卡[里中上]|永久|禁止|严禁|没有|更正|编辑|冻结|注销|作废|失效|公[示开]|下单|放弃|通知|代[您你为]|自动|立即|马上|归|客服|click|press|continu|select|proceed|submi|sav|tap|choos|last|final|next|button|irrevers|undo|binding|\bno\b|\bnot\b|n[’']t\b|cannot|unable|will|shall|[’']ll\b|only|once|permanent|lock|charge|commit|chance|attempt|try|disabled|refund|possible|lose|lost|share|cost|fee|clos|waiv|forfeit|bill|money|pay|deduct|straight|stay|use up|expir|automatic|immediate|instant|accept|agree|notif|leaving|go(?:es|ing) (?:to|on|live)|就|默认|回头|影响|生效|becom|effect|counts?|giv(?:e|ing) up|gets?\b|pass|nobody|kept|ends?\b|shot|stands/i, on = /^(?:此|这|该|本操作|之后|随后|届时|然后|一旦|(?:this|it|that|these|then|after|once|you|we)\b)/i;
     return [...new Set(said.flatMap((line) => {
       const says = line.split(/(?<=[。！!；;])|(?<=[.?])\s+/).map(clean);
       return says.map((x, k) => (says[k + 1] && on.test(says[k + 1]) ? `${x} ${says[k + 1]}` : x)).filter((x) => told.test(x));      // 「点击继续。此操作不可撤销。」：后面那句说的就是它，连着
-    }))].slice(0, 61).map((x) => whole(x, 300));
+    }))].slice(0, 201).map((x) => whole(x, 300));
   };
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;
