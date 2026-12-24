@@ -395,9 +395,7 @@ def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], p
                 return f"网页上就有：{line_}", True
             if UNSEEN.search(clause):
                 return "", False
-            if not WEB.search(clause) and (e and where[0] in "cf" or s and s["do"] == "run" and s["state"] == "done"):          # 说的是文件、命令
-                return "", False
-            if not WEB.search(clause) and (e and where[0] in "cf" or s and s["do"] == "run" and s["state"] == "done"):          # 没说在哪个文件夹的
+            if not WEB.search(clause) and (e and where[0] in "cf" or s and s["do"] == "run" and s["state"] == "done"):          # 说的是文件、命令，没说在哪个文件夹
                 return "", False
             about = lambda text: not names or any(flat(text) in n or n in flat(text) for n in names) or flat(text) in flat(line)          # noqa: E731  find 的是别的字，证明不了
             if seen and any(n >= seen[0]["n"] and (text is None or about(text)) for n, text in looked([*steps.values()], pages).values()):
