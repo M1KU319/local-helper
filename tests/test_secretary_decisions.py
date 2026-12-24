@@ -338,15 +338,15 @@ def test_decisions_go_with_the_conversation_turns_memo_and_check(lh, env, tmp_pa
                                                        source="iphone:voice"), by="测试", screenpipe=None)
     assert rows(env) == []
     # 看清单用到的那条被删（--turns）：那一次的留底、消息、“告诉了你”都删
-    env.w.upload([note("n2", "暗号丁戊己", "2026-12-02T08:00:00")])
+    t = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)          # 头一次看，只看一个周期以内的
+    env.w.upload([note("n2", "暗号丁戊己", t.strftime("%Y-%m-%dT%H:%M:%S"))])
     env.project()
-    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：暗号变了没有\n"))
+    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每周：暗号变了没有\n"))
     lh.local.keywords = ["暗号丁戊己"]
     lh.local.answers[CHECK] = {"tell": True, "message": "暗号变了。", "alert": "暗号"}
     lh.beat(datetime.now().astimezone().replace(hour=12) + timedelta(days=1))
     assert [d["point"] for d in rows(env)] == ["told"]
-    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 2, 7, 59, tzinfo=timezone.utc),
-                                                       datetime(2026, 12, 2, 8, 1, tzinfo=timezone.utc),
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1),
                                                        source="iphone:notes", turns=True), by="测试", screenpipe=None)
     assert rows(env) == []
 
